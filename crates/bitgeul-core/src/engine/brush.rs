@@ -13,7 +13,8 @@
 //!   옮기지 않는다. 보이지 않는 값(꺼진 밑줄·취소선·그림자의 색과 자리)도 옮기지 않는다.
 //! - **줄은 달라져야 할 때만 다시 잰다.** 받은 파일의 줄은 한컴이 잰 값이다. 글의 폭이나 높이를 바꾸지 않는 모양이면 번호만 바꾸고
 //!   줄은 그대로 둔다. 판단은 rhwp와 같고(`char_shape_mods_affect_text_flow`, `cell_para_shape_affects_vpos`), rhwp가 줄을 잴 때 쓰는
-//!   '한 줄로 입력'과 공백 최소값을 더한다.
+//!   '한 줄로 입력', 공백 최소값, (탭이 든 글의) 탭 자리, 글꼴에 어울리는 빈칸을 더한다. 세로 정렬은 줄 나눔을 바꾸지 않으므로 줄마다의
+//!   기준선만 고쳐 적는다.
 //! - 글이 없는 문단에는 이어 칠 글의 모양(문단 끝 모양)을 입힌다.
 //! - 스타일은 바꾸지 않는다: 스타일은 글의 구실(제목, 본문)이고 옮기려는 것은 보이는 모양이다.
 
@@ -23,8 +24,8 @@ use std::sync::Arc;
 use rhwp::model::document::DocInfo;
 use rhwp::model::paragraph::{LineSeg, Paragraph};
 use rhwp::model::style::{
-    BorderFill, BorderLine, BorderLineType, Bullet, CenterLine, CharShape, CharShapeMods, Fill, FillType, HeadType, Numbering, ParaShape,
-    ParaShapeMods, TabDef, UnderlineType, PARA_ATTR2_LINE_WRAP_MASK,
+    BorderFill, BorderLine, BorderLineType, Bullet, CenterLine, CharShape, CharShapeMods, DiagonalLine, Fill, FillType, HeadType, Numbering,
+    ParaShape, ParaShapeMods, SolidFill, TabDef, UnderlineType, PARA_ATTR2_LINE_WRAP_MASK,
 };
 use rhwp::DocumentCore;
 
@@ -101,18 +102,31 @@ const GRID: u32 = 1 << 8;
 
 /// 대각선을 켜는 비트(HWP 테두리·배경 속성의 2~4, 5~7).
 const DIAGONAL: u16 = 0b1111_1100;
+/// 대각선의 꺾임과 방향(8~12). 대각선이 켜졌을 때만 뜻이 있다.
+const BENT: u16 = 0x1f << 8;
+
+/// 무늬를 그리는가.
+fn patterned(s: &SolidFill) -> bool {
+    (0..=5).contains(&s.pattern_type)
+}
 
 /// 아무것도 칠하지 않는 채우기인가. rhwp는 한 가지 배경 없음(면색 없음, 무늬 없음)을 hwp에서는 `Solid`로, hwpx에서는 `None`으로 읽는다.
 fn unfilled(f: &Fill) -> bool {
-    let hollow = |s: &rhwp::model::style::SolidFill| s.background_color == u32::MAX && !(0..=5).contains(&s.pattern_type);
+    let hollow = |s: &SolidFill| s.background_color == u32::MAX && !patterned(s);
     f.fill_type == FillType::None || (f.fill_type == FillType::Solid && f.solid.as_ref().is_none_or(hollow))
 }
 
-/// 보이는 것만 남긴 정의: 긋지 않은 선의 굵기·색과 칠하지 않은 채우기의 무늬색은 파일마다 다르다.
+/// 보이는 것만 남긴 정의: 긋지 않은 선(대각선도)의 굵기·색과 그리지 않는 무늬의 색은 파일마다 다르다.
 fn seen(b: &BorderFill) -> BorderFill {
     let line = |l: BorderLine| if l.line_type == BorderLineType::None { BorderLine { line_type: l.line_type, ..BorderLine::default() } } else { l };
-    let fill = if unfilled(&b.fill) { Fill::default() } else { b.fill.clone() };
-    BorderFill { raw_data: None, borders: b.borders.map(line), fill, ..b.clone() }
+    let mut fill = if unfilled(&b.fill) { Fill::default() } else { b.fill.clone() };
+    if let Some(s) = fill.solid.as_mut().filter(|s| !patterned(s)) {
+        (s.pattern_type, s.pattern_color) = (-1, 0);
+    }
+    // 가운데 선과 칸을 나누는 선도 대각선의 굵기와 색으로 긋는다.
+    let drawn = b.attr & DIAGONAL != 0 || b.center_line != CenterLine::None || b.break_cell_separate_line;
+    let (attr, diagonal) = if drawn { (b.attr, b.diagonal) } else { (b.attr & !BENT, DiagonalLine::default()) };
+    BorderFill { raw_data: None, borders: b.borders.map(line), fill, attr, diagonal, ..b.clone() }
 }
 
 /// 아무것도 그리지 않는 정의인가.
@@ -184,8 +198,8 @@ pub(super) enum Stroke {
     /// 글자 `[s, e)`마다의 글자 모양 번호(비지 않음, 앞에서부터). 글이 없는 문단은 `(0, 0)` 하나다.
     Chars { pieces: Vec<(u32, u32, u32)>, flow: bool },
     /// `wrap`: 줄을 나누는 방식만 달라 줄을 다시 잰다(rhwp가 겹친 표의 칸에서는 재지 않는다). `indent`: 들여쓰기가 바뀌면 새 값.
-    /// `marker`: 문단 머리가 바뀐다.
-    Para { id: u16, flow: bool, wrap: bool, indent: Option<i32>, marker: bool },
+    /// `marker`: 문단 머리가 바뀐다. `point`: 세로 정렬이 바뀌면 새 값.
+    Para { id: u16, flow: bool, wrap: bool, indent: Option<i32>, marker: bool, point: Option<u32> },
 }
 
 impl Stroke {
@@ -203,12 +217,17 @@ impl Stroke {
                     p.apply_char_shape_range(s as usize, e as usize, id);
                 }
             }
-            Stroke::Para { id, indent, marker, .. } => {
+            Stroke::Para { id, indent, marker, point, .. } => {
                 p.para_shape_id = *id;
                 if let Some(indent) = indent {
                     for (i, l) in p.line_segs.iter_mut().enumerate() {
                         let on = if i == 0 { *indent > 0 } else { *indent < 0 };
                         l.tag = if on { l.tag | LineSeg::TAG_INDENTATION } else { l.tag & !LineSeg::TAG_INDENTATION };
+                    }
+                }
+                if let Some(point) = point {
+                    for l in &mut p.line_segs {
+                        l.baseline_distance = baseline(*point, l);
                     }
                 }
                 if *marker {
@@ -219,10 +238,12 @@ impl Stroke {
     }
 }
 
-/// 글자 모양을 바꾸면 줄이 달라지는가(rhwp `char_shape_mods_affect_text_flow`와 같은 값들).
+/// 글자 모양을 바꾸면 줄이 달라지는가(rhwp `char_shape_mods_affect_text_flow`와 같은 값들에, 빈칸의 너비를 바꾸는 '글꼴에 어울리는
+/// 빈칸'을 더한 것).
 fn char_flows(a: &CharShape, b: &CharShape) -> bool {
     (a.base_size, a.font_ids, a.ratios, a.spacings) != (b.base_size, b.font_ids, b.ratios, b.spacings)
         || (a.relative_sizes, a.char_offsets) != (b.relative_sizes, b.char_offsets)
+        || a.use_font_space != b.use_font_space
 }
 
 fn marker_changed(a: &ParaShape, b: &ParaShape) -> bool {
@@ -240,10 +261,31 @@ fn break_units(s: &ParaShape) -> (u8, u8) {
     (latin, ((s.attr1 >> 7) & 1) as u8)
 }
 
-/// 줄을 나누는 방식(한 줄로 입력, 공백 최소값)이 달라지는가.
-fn wraps(a: &ParaShape, b: &ParaShape) -> bool {
+/// 문단 `p`의 줄을 나누는 방식(한 줄로 입력, 공백 최소값, 글에 탭이 있으면 탭 자리)이 달라지는가. 줄의 기준선을 되찾을 길이 다시 재는
+/// 것뿐일 때도 그렇다: 세로 정렬이 글꼴 기준으로 돌아가고 줄에 개체가 있을 수 있는 문단.
+fn wraps(info: &DocInfo, p: &Paragraph, a: &ParaShape, b: &ParaShape) -> bool {
     let single = |s: &ParaShape| s.attr2 & PARA_ATTR2_LINE_WRAP_MASK == 1;
-    single(a) != single(b) || (a.attr1 ^ b.attr1) & CONDENSE != 0
+    let tabs = |s: &ParaShape| info.tab_defs.get(usize::from(s.tab_def_id));
+    single(a) != single(b)
+        || (a.attr1 ^ b.attr1) & CONDENSE != 0
+        || (p.text.contains('\t') && !same_tabs(tabs(a), tabs(b)))
+        || (point_of(a) != 0 && point_of(b) == 0 && !p.controls.is_empty())
+}
+
+/// 세로 정렬(0 글꼴 기준, 1 위, 2 가운데, 3 아래).
+fn point_of(s: &ParaShape) -> u32 {
+    (s.attr1 >> 20) & 3
+}
+
+/// 세로 정렬이 `point`인 줄의 기준선 자리. rhwp가 줄을 잰 뒤 적는 값과 같다(`baseline_distance_hwp`,
+/// `publish_vertical_alignment_baselines`).
+fn baseline(point: u32, l: &LineSeg) -> i32 {
+    match point {
+        0 => (f64::from(l.line_height) * 0.85).round() as i32,
+        1 => 0,
+        2 => l.text_height / 2,
+        _ => l.text_height,
+    }
 }
 
 /// 문단 모양을 바꾸면 줄이나 그 자리가 달라지는가(rhwp `cell_para_shape_affects_vpos`와 같은 값들).
@@ -527,16 +569,17 @@ pub(super) fn plan(core: &mut DocumentCore, cmd: &EditCmd, targets: &[Target]) -
                     Some(new) => new,
                     None => *built.entry(old).or_insert_with(|| b.build_paras(core, old)),
                 };
-                let shapes = &core.document().doc_info.para_shapes;
-                let pair = shapes.get(usize::from(old)).zip(shapes.get(usize::from(id)));
+                let (info, p) = (&core.document().doc_info, format::paragraph(core, &t.pos)?);
+                let pair = info.para_shapes.get(usize::from(old)).zip(info.para_shapes.get(usize::from(id)));
                 jobs.push((id != old).then(|| {
-                    let (flow, wrap) = pair.map_or((true, false), |(a, b)| (para_flows(a, b), wraps(a, b)));
+                    let (flow, wrap) = pair.map_or((true, false), |(a, b)| (para_flows(a, b), wraps(info, p, a, b)));
                     Job::Look(Stroke::Para {
                         id,
                         flow: flow || wrap,
                         wrap: wrap && !flow,
                         indent: pair.filter(|(a, b)| a.indent != b.indent).map(|(_, b)| b.indent),
                         marker: pair.is_none_or(|(a, b)| marker_changed(a, b)),
+                        point: pair.map(|(a, b)| (point_of(a), point_of(b))).filter(|(a, b)| a != b).map(|(_, b)| b),
                     })
                 }));
             }

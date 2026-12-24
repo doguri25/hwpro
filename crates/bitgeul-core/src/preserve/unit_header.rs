@@ -71,6 +71,12 @@ fn lists(x: &str) -> Option<Vec<List>> {
     Some(out)
 }
 
+/// 이름으로 찾는 표들. 이름이 겹치면 `None`.
+fn named(all: &[List]) -> Option<BTreeMap<&str, &List>> {
+    let map: BTreeMap<_, _> = all.iter().map(|l| (l.key.as_str(), l)).collect();
+    (map.len() == all.len()).then_some(map)
+}
+
 /// 요소 하나(접두어를 뗀 이름, 이름순 속성, 자식, 자기 글).
 #[derive(Debug, Default, PartialEq)]
 struct El {
@@ -188,8 +194,9 @@ pub(super) fn header_ok(o: &str, r0: &str, r1: &str, x: &str) -> bool {
 
 fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
     let (lo, lb, ln, lx) = (lists(o)?, lists(r0)?, lists(r1)?, lists(x)?);
-    let keys = |l: &[List]| l.iter().map(|l| l.key.clone()).collect::<Vec<_>>();
-    if keys(&lo) != keys(&lx) || keys(&lb) != keys(&lo) || keys(&ln) != keys(&lo) {
+    // 병합본의 표는 O와 같은 차례다. rhwp가 쓴 두 벌은 늘 rhwp의 차례이므로 이름으로 짝짓는다.
+    let (names_o, by_b, by_n) = (named(&lo)?, named(&lb)?, named(&ln)?);
+    if !lo.iter().map(|l| &l.key).eq(lx.iter().map(|l| &l.key)) || !by_b.keys().eq(names_o.keys()) || !by_n.keys().eq(names_o.keys()) {
         return Some(false);
     }
     let (o_ns, r_ns, x_ns) = (root_namespaces(o).ok()?, root_namespaces(r1).ok()?, root_namespaces(x).ok()?);
@@ -197,7 +204,8 @@ fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
     known.extend(names(r1, &r_ns, false)?);
     // O로 되돌릴 고침(뒤에서부터 입힌다).
     let mut back: Vec<(Range<usize>, &str)> = Vec::new();
-    for (((o_list, b_list), n_list), x_list) in lo.iter().zip(&lb).zip(&ln).zip(&lx) {
+    for (o_list, x_list) in lo.iter().zip(&lx) {
+        let (b_list, n_list) = (by_b.get(o_list.key.as_str())?, by_n.get(o_list.key.as_str())?);
         let had = o_list.items.len();
         let extra = x_list.items.get(had..)?;
         if extra.is_empty() {
@@ -294,6 +302,27 @@ mod tests {
         }
         // 고치지 않았는데 늘었다.
         assert!(!header_ok(&head(&[O0]), &head(&[B0]), &head(&[B0]), &good));
+    }
+
+    /// 받은 파일의 표 차례가 rhwp와 달라도 이름으로 짝짓는다. 병합본의 차례는 받은 파일과 같아야 한다.
+    #[test]
+    fn lists_in_another_order_are_paired_by_name() {
+        const FONTS: &str = r#"<hh:fontfaces itemCnt="1"><hh:fontface lang="HANGUL" fontCnt="1"><hh:font id="0" face="가"/></hh:fontface></hh:fontfaces>"#;
+        // `fonts_first`: rhwp의 차례.
+        let head = |fonts_first: bool, fonts: &str, items: &[&str]| {
+            let chars = format!(r#"<hh:charProperties itemCnt="{}">{}</hh:charProperties>"#, items.len(), items.concat());
+            let (a, b) = if fonts_first { (fonts, chars.as_str()) } else { (chars.as_str(), fonts) };
+            format!(r#"<?xml version="1.0"?><hh:head {NS}><hh:refList>{a}{b}</hh:refList></hh:head>"#)
+        };
+        let (o, b, n) = (head(false, FONTS, &[O0]), head(true, FONTS, &[B0]), head(true, FONTS, &[B0, N1]));
+        assert!(header_ok(&o, &b, &n, &head(false, FONTS, &[O0, X1])));
+        assert!(!header_ok(&o, &b, &n, &head(true, FONTS, &[O0, X1])), "병합본의 차례가 O와 다름");
+        assert!(!header_ok(&o, &b, &n, &head(false, FONTS, &[O0, &X1.replace("BOTTOM", "TOP")])), "바뀐 값");
+        assert!(!header_ok(&o, &b, &n, &head(false, &FONTS.replace("가", "나"), &[O0, X1])), "다른 표의 값");
+        assert!(!header_ok(&o, &b, &head(true, "", &[B0, N1]), &head(false, FONTS, &[O0, X1])), "R1에 표가 없음");
+        assert!(!header_ok(&o, &head(true, "", &[B0]), &n, &head(false, FONTS, &[O0, X1])), "R0'에 표가 없음");
+        let twice = head(true, &FONTS.repeat(2), &[B0, N1]);
+        assert!(!header_ok(&o, &b, &twice, &head(false, FONTS, &[O0, X1])), "R1에 같은 표가 둘");
     }
 
     /// 받은 파일에 없는 자식이라도 그리기 자식이 아니면(장평, 글꼴) 새로 만들지 않는다.

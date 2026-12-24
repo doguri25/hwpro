@@ -261,6 +261,75 @@ fn catalog_pairs_document_fonts_with_drawn_names() {
     assert!(!left.iter().any(|n| n == "가나다체") && left.iter().any(|n| n == "신명 중명조"), "{left:?}");
 }
 
+/// 문단의 글머리표·번호와 빈 누름틀의 안내문도 쪽에 그려지는 글자다. 쓰지 않는 글머리표 정의의 글꼴은 아니다.
+#[test]
+fn fonts_drawn_only_in_markers_and_guides_are_paired() {
+    use rhwp::model::control::Control;
+    use rhwp::model::style::{Bullet, Font, HeadType, Numbering};
+    let mut core = rhwp::DocumentCore::from_bytes(&hwp_fixture(1)).unwrap();
+    // 문단 1~3에 글머리표, 번호, 개요 번호. 문단 5는 빈 누름틀뿐인 줄.
+    let end = core.document().sections[0].paragraphs[4].text.chars().count();
+    core.split_paragraph_native(0, 4, end, None).unwrap();
+    core.insert_click_here_field_at(0, 5, 0, "여기에 쓰세요", "", "칸", true).unwrap();
+    let doc = core.document_mut();
+    let info = &mut doc.doc_info;
+    let names = ["글머리표체", "번호체", "개요체", "안내문체", "안쓰는체"];
+    let shape = info.char_shapes.len() as u32;
+    for n in names {
+        let mut c = info.char_shapes[0].clone();
+        c.raw_data = None;
+        // 머리 글자는 그 글자의 언어(기호, 숫자는 영문)의 글꼴로 그려진다.
+        for (faces, id) in info.font_faces.iter_mut().zip(&mut c.font_ids) {
+            *id = faces.len() as u16;
+            faces.push(Font { name: n.into(), alt_type: 1, ..Default::default() });
+        }
+        info.char_shapes.push(c);
+    }
+    // 안내문은 글이 없는 줄에서 0번 모양으로 그려진다. 글이 쓰던 0번은 자리를 옮긴다.
+    info.char_shapes.swap(0, shape as usize + 3);
+    let bullet = |id| Bullet { bullet_char: '■', char_shape_id: id, ..Bullet::default() };
+    info.bullets.extend([bullet(shape), bullet(shape + 4)]);
+    for id in [shape + 1, shape + 2] {
+        let mut n = Numbering { start_number: 1, level_start_numbers: [1; 10], ..Numbering::default() };
+        n.level_formats[0] = "^1.".into();
+        n.heads[0].char_shape_id = id;
+        info.numberings.push(n);
+    }
+    let number = info.numberings.len() as u16;
+    let heads = [(HeadType::Bullet, info.bullets.len() as u16 - 1), (HeadType::Number, number - 1), (HeadType::Outline, 0)];
+    let shapes = info.para_shapes.len() as u16;
+    for (head, id) in heads {
+        let mut p = info.para_shapes[0].clone();
+        p.raw_data = None;
+        (p.head_type, p.numbering_id, p.para_level) = (head, id, 0);
+        info.para_shapes.push(p);
+    }
+    info.raw_stream = None;
+    info.raw_stream_dirty = true;
+    let sec = &mut doc.sections[0];
+    sec.section_def.outline_numbering_id = number;
+    for c in &mut sec.paragraphs[0].controls {
+        if let Control::SectionDef(d) = c {
+            d.outline_numbering_id = number;
+        }
+    }
+    for p in &mut sec.paragraphs {
+        p.char_shapes.iter_mut().filter(|r| r.char_shape_id == 0).for_each(|r| r.char_shape_id = shape + 3);
+    }
+    for i in 0..3u16 {
+        sec.paragraphs[1 + usize::from(i)].para_shape_id = shapes + i;
+    }
+    sec.raw_stream = None;
+    let mut e = open(&core.export_hwp_native().unwrap());
+    let svg = e.render_svg(0).unwrap();
+    let pairs = e.catalog().unwrap().doc_fonts;
+    for n in names {
+        let drawn = svg.contains(&format!("font-family=\"&apos;{n}&apos;"));
+        assert_eq!(drawn, n != "안쓰는체", "{n}: 쪽 그림");
+        assert_eq!(pairs.iter().any(|p| p.name == n), drawn, "{n}: {pairs:?}");
+    }
+}
+
 #[test]
 fn catalog_colors_cap_at_four() {
     let mut e = fixture();

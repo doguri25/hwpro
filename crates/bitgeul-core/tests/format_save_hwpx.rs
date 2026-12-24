@@ -10,7 +10,7 @@ use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::{
     merge, verify, verify_units, CaptureOptions, MergeReport, PreserveError, PreserveOptions, VerifyFailure, HEADER_APPEND_M3D,
 };
-use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, LineSpacing, NotEditableReason, ParaProps, TextPos};
+use bitgeul_core::protocol::{Align, CellStep, CharProps, EditCmd, LineSpacing, NotEditableReason, ParaProps, TextPos};
 use bitgeul_core::testkit::{format_fixture, hwpx_fixture, inner_hwpx_fixture};
 use rhwp::model::style::{CharShape, UnderlineType};
 use rhwp::DocumentCore;
@@ -540,6 +540,34 @@ fn turning_on_what_the_file_never_had_saves() {
         assert_eq!((char_props(&out, 0, 0)["underline"].clone(), char_props(&out, 0, 3)["underline"].clone()), (true.into(), false.into()));
         e.undo(0).expect("되돌리기").expect("되돌릴 것");
         assert!(save(&mut e).1 == o, "{missing:?}");
+    }
+}
+
+/// 머리의 표 차례가 rhwp와 다른 문서도 서식을 고쳐 저장한다. 차례는 받은 그대로다.
+#[test]
+fn a_header_with_lists_in_another_order_saves() {
+    let o = with_entry(&hwpx_fixture(1), HEADER, |x| {
+        let from = x.find("<hh:charProperties").expect("글자 모양 표");
+        let to = x[from..].find("</hh:charProperties>").expect("끝") + from + "</hh:charProperties>".len();
+        let (list, rest) = (&x[from..to], format!("{}{}", &x[..from], &x[to..]));
+        rest.replacen("<hh:fontfaces", &format!("{list}<hh:fontfaces"), 1)
+    });
+    let order = |x: &str| x.find("<hh:charProperties") < x.find("<hh:fontfaces");
+    assert!(order(&entry(&o, HEADER)));
+    let at = |offset| TextPos { section: 0, para: 0, offset, cell: vec![] };
+    let chars = |props| EditCmd::FormatChars { start: at(0), end: at(2), props };
+    for cmd in [
+        chars(CharProps { bold: Some(true), ..CharProps::default() }),
+        chars(CharProps { underline: Some(true), ..CharProps::default() }),
+        EditCmd::FormatParas { start: at(0), end: at(0), props: ParaProps { align: Some(Align::Center), ..ParaProps::default() } },
+    ] {
+        let mut e = open(&o);
+        e.apply(&[cmd.clone()], 0).expect("모양");
+        let (_, out, report) = save(&mut e);
+        assert_eq!(report.header_appended.len(), 1, "{cmd:?}");
+        assert!(order(&entry(&out, HEADER)), "{cmd:?}");
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+        assert!(save(&mut e).1 == o, "{cmd:?}");
     }
 }
 

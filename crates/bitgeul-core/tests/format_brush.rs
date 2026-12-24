@@ -17,7 +17,8 @@ use rhwp::model::control::Control;
 use rhwp::model::document::DocInfo;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::{
-    Alignment, BorderFill, BorderLine, BorderLineType, Bullet, Fill, FillType, Font, HeadType, Numbering, SolidFill, TabDef, TabItem,
+    Alignment, BorderFill, BorderLine, BorderLineType, Bullet, CenterLine, DiagonalLine, Fill, FillType, Font, HeadType, Numbering, SolidFill,
+    TabDef, TabItem,
 };
 use rhwp::DocumentCore;
 
@@ -744,6 +745,55 @@ fn para_shape(info: &mut DocInfo, f: impl FnOnce(&mut rhwp::model::style::ParaSh
     info.para_shapes.len() as u16 - 1
 }
 
+/// 배경은 있고 무늬는 없는 정의의 무늬색, 긋지 않은 대각선의 굵기·색은 보이지 않는다. 그것만 다른 정의는 같은 정의다.
+#[test]
+fn what_a_painted_background_does_not_show_is_not_compared() {
+    let fill = |pattern_type, pattern_color| Fill {
+        fill_type: FillType::Solid,
+        solid: Some(SolidFill { background_color: 0x00E0_E0E0, pattern_color, pattern_type }),
+        ..Fill::default()
+    };
+    let bare = [BorderLine { line_type: BorderLineType::None, ..BorderLine::default() }; 4];
+    let gray = BorderFill { borders: bare, fill: fill(-1, 0), ..BorderFill::default() };
+    let line = |width, color| DiagonalLine { diagonal_type: 1, width, color };
+    let slash = |width, color| BorderFill { attr: 0b010 << 2, diagonal: line(width, color), ..gray.clone() };
+    let cross = |width| BorderFill { center_line: CenterLine::Cross, attr: 1 << 13, diagonal: line(width, 0), ..gray.clone() };
+    let doc = |own: &BorderFill| {
+        reworked(&format_fixture_with(true, false), true, |doc| {
+            doc.doc_info.border_fills.push(own.clone());
+            let id = doc.doc_info.border_fills.len() as u16;
+            doc.sections[0].paragraphs[1].para_shape_id = para_shape(&mut doc.doc_info, |p| (p.border_fill_id, p.alignment) = (id, Alignment::Right));
+        })
+    };
+    let paint = |from: &BorderFill, to: &BorderFill| {
+        let b = copy(&open(&doc(from)), &body(1, 0), &body(1, 0)).away();
+        // 대상 문서의 문단 1은 정렬이 다르다: 문단 모양은 새로 짓고 테두리 정의만 찾는다.
+        let o = reworked(&doc(to), true, |doc| doc.doc_info.para_shapes.last_mut().expect("모양").alignment = Alignment::Center);
+        let mut e = open(&o);
+        let fills = e.core_for_test().document().doc_info.border_fills.len() as u16;
+        let r = apply(&mut e, &[paste(&body(2, 0), &body(2, 0), &b)], "붙이기");
+        let id = para(e.core_for_test(), &body(2, 0)).para_shape_id;
+        let own = e.core_for_test().document().doc_info.para_shapes[usize::from(id)].border_fill_id;
+        saved_and_undone(&mut e, &o, "배경");
+        if r.left_out.is_empty() { own == fills } else { assert_eq!(r.left_out, [LeftOut::Border]); false }
+    };
+    for (what, from, to) in [
+        ("무늬색", gray.clone(), BorderFill { fill: fill(-1, 0x0099_9999), ..gray.clone() }),
+        ("투명한 무늬색", gray.clone(), BorderFill { fill: fill(-1, 0xFF00_0000), ..gray.clone() }),
+        ("꺼진 대각선", gray.clone(), BorderFill { diagonal: line(7, 0x0000_00FF), ..gray.clone() }),
+    ] {
+        assert!(paint(&from, &to) && paint(&to, &from), "{what}");
+    }
+    for (what, from, to) in [
+        ("무늬가 있는 무늬색", BorderFill { fill: fill(1, 0), ..gray.clone() }, BorderFill { fill: fill(1, 0x0099_9999), ..gray.clone() }),
+        ("켠 대각선의 색", slash(1, 0), slash(1, 0x0000_00FF)),
+        ("켠 대각선과 꺼진 것", slash(1, 0), gray.clone()),
+        ("가운데 선의 굵기", cross(1), cross(7)),
+    ] {
+        assert!(!paint(&from, &to), "{what}");
+    }
+}
+
 /// 칠하지 않은 배경은 파일마다 다르게 적힌다(hwp는 색 없는 면, hwpx는 채우기 없음, 무늬색은 아무 값). 그 차이로 "뺐다"고 하지 않는다.
 #[test]
 fn a_background_that_paints_nothing_is_not_reported() {
@@ -800,13 +850,6 @@ fn a_background_that_paints_nothing_is_not_reported() {
 /// '한 줄로 입력'과 공백 최소값도 줄을 바꾼다: 본문, 칸, 겹친 표의 칸 모두 그 자리에서 다시 잰다.
 #[test]
 fn the_way_lines_break_is_applied_at_once() {
-    const LONG: &str = "가나다 라마바 사아자 차카타 파하가 나다라 마바사 아자차 카타파 하가나 ";
-    let nested = |offset| TextPos {
-        offset,
-        cell: vec![CellStep { control: 0, cell: 1, para: 1 }, CellStep { control: 0, cell: 0, para: 0 }],
-        ..body(6, 0)
-    };
-    let starts = |e: &DocEngine, at: &TextPos| para(e.core_for_test(), at).line_segs.iter().map(|l| l.text_start).collect::<Vec<_>>();
     for hwpx in [false, true] {
         for (what, attr1, attr2) in [("한 줄로 입력", 0, 1), ("공백 최소값", 60 << 9, 0)] {
             // 문단 1의 모양과 대상들의 모양은 이것만 다르다.
@@ -814,29 +857,137 @@ fn the_way_lines_break_is_applied_at_once() {
                 let id = para_shape(&mut doc.doc_info, |p| (p.attr1, p.attr2) = (p.attr1 & !(0x7f << 9) | attr1, p.attr2 & !3 | attr2));
                 doc.sections[0].paragraphs[1].para_shape_id = id;
             });
-            let mut e = open(&o);
-            let b = copy(&e, &body(1, 0), &body(1, 0));
-            for at in [body(2, 0), cell(2, 0, 0), nested(0)] {
+            for at in targets() {
+                let (_, after) = broken_anew(&o, &at, &LONG.repeat(3), &format!("hwpx={hwpx} {what} {at:?}"));
+                assert!(attr2 != 1 || after == [0], "hwpx={hwpx} {at:?}");
+            }
+        }
+    }
+}
+
+const LONG: &str = "가나다 라마바 사아자 차카타 파하가 나다라 마바사 아자차 카타파 하가나 ";
+
+/// 본문, 칸, 겹친 칸.
+fn targets() -> [TextPos; 3] {
+    let nested = TextPos { cell: vec![CellStep { control: 0, cell: 1, para: 1 }, CellStep { control: 0, cell: 0, para: 0 }], ..body(6, 0) };
+    [body(2, 0), cell(2, 0, 0), nested]
+}
+
+fn starts(e: &DocEngine, at: &TextPos) -> Vec<u32> {
+    para(e.core_for_test(), at).line_segs.iter().map(|l| l.text_start).collect()
+}
+
+/// `at`에 `text`를 넣고 문단 1의 서식을 붙인다. 줄이 달라지고, 글을 쳐서 다시 잰 줄과 같으며, 저장되고, 되돌아간다. (앞, 뒤)의 줄 머리.
+fn broken_anew(o: &[u8], at: &TextPos, text: &str, what: &str) -> (Vec<u32>, Vec<u32>) {
+    let mut e = open(o);
+    let b = copy(&e, &body(1, 0), &body(1, 0));
+    let end = TextPos { offset: text.chars().count() as u32, ..at.clone() };
+    apply(&mut e, &[EditCmd::InsertText { at: at.clone(), text: text.into() }], "긴 글");
+    let before = starts(&e, at);
+    assert!(before.len() > 1, "{what}: {before:?}");
+    apply(&mut e, &[paste(at, &end, &b)], what);
+    let after = starts(&e, at);
+    assert_ne!(after, before, "{what}");
+    assert_eq!(state(&open(&save(&mut e))), state(&e), "{what}");
+    apply(&mut e, &[EditCmd::InsertText { at: at.clone(), text: "가".into() }], what);
+    apply(&mut e, &[EditCmd::DeleteRange { from: at.clone(), to: TextPos { offset: 1, ..at.clone() } }], what);
+    assert_eq!(starts(&e, at), after, "{what}: 다시 잰 줄");
+    for _ in 0..3 {
+        undo(&mut e);
+    }
+    assert_eq!(starts(&e, at), before, "{what}: 되돌린 줄");
+    undo(&mut e);
+    assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+    (before, after)
+}
+
+/// 탭 자리만 다른 모양은 글에 탭이 있을 때만 줄을 다시 잰다. 없으면 받은 줄이 그대로다.
+#[test]
+fn tab_stops_break_lines_anew_only_where_there_is_a_tab() {
+    for hwpx in [false, true] {
+        let o = reworked(&format_fixture_with(hwpx, false), hwpx, |doc| {
+            doc.doc_info.tab_defs.push(TabDef { tabs: vec![TabItem { position: 14_000, tab_type: 0, fill_type: 0 }], ..TabDef::default() });
+            let tabs = doc.doc_info.tab_defs.len() as u16 - 1;
+            let id = para_shape(&mut doc.doc_info, |p| p.tab_def_id = tabs);
+            let paras = &mut doc.sections[0].paragraphs;
+            paras[1].para_shape_id = id;
+            // 한컴이 잰 줄이라고 치는, rhwp의 것과 다른 값.
+            paras[2].line_segs[0].line_spacing += 7;
+        });
+        for at in targets() {
+            broken_anew(&o, &at, &format!("가\t{}", LONG.repeat(3)), &format!("hwpx={hwpx} 탭 {at:?}"));
+        }
+        let mut e = open(&o);
+        let b = copy(&e, &body(1, 0), &body(1, 0));
+        let lines = para(e.core_for_test(), &body(2, 0)).line_segs.clone();
+        apply(&mut e, &[paste(&body(2, 0), &body(2, 0), &b)], "탭 없는 글");
+        assert_eq!(look(&e, &body(2, 0)).1, look(&e, &body(1, 0)).1);
+        assert_eq!(para(e.core_for_test(), &body(2, 0)).line_segs, lines, "hwpx={hwpx}");
+        saved_and_undone(&mut e, &o, "탭 없는 글");
+    }
+}
+
+/// '글꼴에 어울리는 빈칸'만 다른 글자 모양도 빈칸의 너비가 다르다.
+#[test]
+fn the_width_of_spaces_breaks_lines_anew() {
+    for hwpx in [false, true] {
+        let o = reworked(&format_fixture_with(hwpx, false), hwpx, |doc| {
+            let info = &mut doc.doc_info;
+            // 빈칸이 반각이 아닌 영문 글꼴.
+            info.font_faces[1].push(Font { name: "바탕".into(), alt_type: 1, ..Font::default() });
+            let latin = info.font_faces[1].len() as u16 - 1;
+            for c in &mut info.char_shapes {
+                c.raw_data = None;
+                c.font_ids[1] = latin;
+            }
+            let mut c = info.char_shapes[0].clone();
+            c.use_font_space = true;
+            info.char_shapes.push(c);
+            let id = info.char_shapes.len() as u32 - 1;
+            let p = &mut doc.sections[0].paragraphs[1];
+            p.para_shape_id = 0;
+            p.apply_char_shape_range(0, p.text.chars().count(), id);
+        });
+        for at in targets() {
+            broken_anew(&o, &at, &"가 나 ".repeat(40), &format!("hwpx={hwpx} 빈칸 {at:?}"));
+        }
+    }
+}
+
+/// 세로 정렬은 줄 나눔을 바꾸지 않는다. 받은 줄은 두고 기준선만 rhwp가 줄을 잴 때와 같게 적는다.
+#[test]
+fn upright_alignment_moves_only_the_baseline() {
+    let lines = |e: &DocEngine, at: &TextPos| para(e.core_for_test(), at).line_segs.clone();
+    for hwpx in [false, true] {
+        for point in 1..=3u32 {
+            let o = reworked(&format_fixture_with(hwpx, false), hwpx, |doc| {
+                let id = para_shape(&mut doc.doc_info, |p| p.attr1 = p.attr1 & !(3 << 20) | point << 20);
+                doc.sections[0].paragraphs[1].para_shape_id = id;
+            });
+            for at in targets() {
+                let what = format!("hwpx={hwpx} {point} {at:?}");
+                let mut e = open(&o);
+                let (to, back) = (copy(&e, &body(1, 0), &body(1, 0)), copy(&e, &body(3, 0), &body(3, 0)));
                 apply(&mut e, &[EditCmd::InsertText { at: at.clone(), text: LONG.repeat(3) }], "긴 글");
-                let before = starts(&e, &at);
-                assert!(before.len() > 1, "{what} {at:?}: {before:?}");
-                apply(&mut e, &[paste(&at, &at, &b)], what);
-                let after = starts(&e, &at);
-                assert_ne!(after, before, "hwpx={hwpx} {what} {at:?}");
-                if attr2 == 1 {
-                    assert_eq!(after, [0], "hwpx={hwpx} {at:?}");
+                let before = lines(&e, &at);
+                apply(&mut e, &[paste(&at, &at, &to)], &what);
+                let after = lines(&e, &at);
+                for (a, b) in after.iter().zip(&before) {
+                    let want = [b.baseline_distance, 0, b.text_height / 2, b.text_height][point as usize];
+                    assert_eq!(*a, rhwp::model::paragraph::LineSeg { baseline_distance: want, ..b.clone() }, "{what}");
                 }
-                assert_eq!(state(&open(&save(&mut e))), state(&e));
-                // 글을 쳐서 다시 잰 줄과 같다.
-                apply(&mut e, &[EditCmd::InsertText { at: at.clone(), text: "가".into() }], what);
-                apply(&mut e, &[EditCmd::DeleteRange { from: at.clone(), to: TextPos { offset: 1, ..at.clone() } }], what);
-                assert_eq!(starts(&e, &at), after, "hwpx={hwpx} {what} {at:?}: 다시 잰 줄");
-                for _ in 0..3 {
+                assert_eq!(state(&open(&save(&mut e))), state(&e), "{what}");
+                apply(&mut e, &[EditCmd::InsertText { at: at.clone(), text: "가".into() }], &what);
+                apply(&mut e, &[EditCmd::DeleteRange { from: at.clone(), to: TextPos { offset: 1, ..at.clone() } }], &what);
+                let points = |all: &[rhwp::model::paragraph::LineSeg]| all.iter().map(|l| l.baseline_distance).collect::<Vec<_>>();
+                assert_eq!(points(&lines(&e, &at)), points(&after), "{what}: 다시 잰 줄");
+                // 글꼴 기준으로 돌아오면 처음 줄이다.
+                apply(&mut e, &[paste(&at, &at, &back)], &what);
+                assert_eq!(points(&lines(&e, &at)), points(&before), "{what}: 글꼴 기준");
+                for _ in 0..5 {
                     undo(&mut e);
                 }
-                assert_eq!(starts(&e, &at), before, "되돌린 줄");
-                undo(&mut e);
-                assert!(save(&mut e) == o, "hwpx={hwpx} {what} {at:?}");
+                assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
             }
         }
     }

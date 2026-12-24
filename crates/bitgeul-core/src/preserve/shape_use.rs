@@ -14,13 +14,14 @@
 //! hwp만 뗀다. hwpx는 머리 덧붙이기 병합(`hwpx_header` 규칙 4)이 R1 머리에서 쓰이지 않는 꼬리를 이미 빼므로 결과가
 //! 같고, R1을 그대로 두어야 그 병합의 시험(`tests/format_save_hwpx.rs`)이 덧붙은 꼬리가 있는 R1을 본다.
 
+use std::collections::BTreeSet;
 use std::ops::Deref;
 
-use rhwp::model::control::Control;
+use rhwp::model::control::{Control, FieldType};
 use rhwp::model::document::{DocInfo, Document};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::shape::{Caption, ShapeObject};
-use rhwp::model::style::{CharShape, Font, ParaShape};
+use rhwp::model::style::{CharShape, Font, HeadType, ParaShape};
 use rhwp::DocumentCore;
 
 use super::records::parse_recs;
@@ -78,8 +79,10 @@ impl OCounts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShapeUse {
     pub char_shapes: Vec<bool>,
-    /// 글자에 입힌 글자 모양(스타일이나 글이 없는 문단만 가리키는 것은 거짓).
+    /// 쪽에 글자로 그려지는 글자 모양: 글, 문단의 글머리표·번호, 빈 누름틀의 안내문. 스타일이나 글이 없는 문단만 가리키는 것은 거짓.
     pub lettered: Vec<bool>,
+    /// 문단들의 (문단 모양, 문단 끝 글자 모양). 문단 머리를 그리는 글자 모양을 찾는 데 쓴다.
+    ends: BTreeSet<(u16, u32)>,
     pub para_shapes: Vec<bool>,
     /// 언어마다: 쓰인 글자 모양이 가리키는 글꼴.
     pub fonts: [Vec<bool>; LANGS],
@@ -125,10 +128,13 @@ impl ShapeUse {
                     self.letters(r.char_shape_id);
                 }
             }
-            if p.char_shapes.is_empty() && !p.char_offsets.is_empty() {
+            // rhwp는 글이 없는 줄의 안내문을 0번 모양으로 그린다(`layout_click_here_and_bookmark_markers`).
+            let guide = |c: &Control| matches!(c, Control::Field(f) if f.field_type == FieldType::ClickHere);
+            if (p.char_shapes.is_empty() && !p.char_offsets.is_empty()) || (p.char_offsets.is_empty() && p.controls.iter().any(guide)) {
                 self.letters(0);
             }
             self.para(p.para_shape_id);
+            self.ends.insert((p.para_shape_id, p.char_shapes.last().map_or(0, |r| r.char_shape_id)));
             for c in &p.controls {
                 self.control(c);
             }
@@ -217,12 +223,25 @@ impl ShapeUse {
     }
 }
 
+/// 문단 모양 `s`의 머리(글머리표·번호)를 그리는 글자 모양들. 정의가 모양을 가리키지 않으면 `u32::MAX`(문단 끝 모양으로 그린다).
+/// `outlines`는 구역들의 개요 번호 정의다.
+fn marker_shapes(info: &DocInfo, outlines: &BTreeSet<u16>, s: &ParaShape) -> Vec<u32> {
+    let number = |id: u16| Some(info.numberings.get(usize::from(id).checked_sub(1)?)?.heads.get(usize::from(s.para_level))?.char_shape_id);
+    match (s.head_type, s.numbering_id) {
+        (HeadType::None, _) => Vec::new(),
+        (HeadType::Bullet, id) => usize::from(id).checked_sub(1).and_then(|i| info.bullets.get(i)).map(|b| b.char_shape_id).into_iter().collect(),
+        (HeadType::Outline, 0) => outlines.iter().filter_map(|&id| number(id)).collect(),
+        (HeadType::Outline | HeadType::Number, id) => number(id).into_iter().collect(),
+    }
+}
+
 /// 모형 전체의 모양 쓰임(모듈 주석).
 pub fn shape_use(doc: &Document) -> ShapeUse {
     let info = &doc.doc_info;
     let mut u = ShapeUse {
         char_shapes: vec![false; info.char_shapes.len()],
         lettered: vec![false; info.char_shapes.len()],
+        ends: BTreeSet::new(),
         para_shapes: vec![false; info.para_shapes.len()],
         fonts: std::array::from_fn(|l| vec![false; info.font_faces.get(l).map_or(0, Vec::len)]),
         complete: true,
@@ -244,6 +263,12 @@ pub fn shape_use(doc: &Document) -> ShapeUse {
             u.paras(&m.paragraphs);
         }
         u.paras(&s.paragraphs);
+    }
+    let outlines = doc.sections.iter().map(|s| s.section_def.outline_numbering_id).collect();
+    for (para, end) in std::mem::take(&mut u.ends) {
+        for id in info.para_shapes.get(usize::from(para)).map_or_else(Vec::new, |s| marker_shapes(info, &outlines, s)) {
+            u.letters(if id == u32::MAX { end } else { id });
+        }
     }
     for (cs, used) in info.char_shapes.iter().zip(u.char_shapes.clone()) {
         if used {
