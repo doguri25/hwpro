@@ -48,7 +48,9 @@
   import { spotOf, topOf, type Spot } from './stayPut';
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
+  import AiEdits from '../ai/AiEdits.svelte';
   import AiMarks from '../ai/AiMarks.svelte';
+  import type { AiSession } from '../ai/aiSession.svelte';
   import CheckMarks from '../check/CheckMarks.svelte';
   import type { CheckSession } from '../check/checkSession.svelte';
   import type { FindSession } from '../find/findSession.svelte';
@@ -104,6 +106,7 @@
     changes = null,
     onfanopen,
     aiMarks = [],
+    ai = null,
     check = null,
     menuBlocked = false,
     hidden = false,
@@ -148,8 +151,10 @@
     changes?: ChangesSession | null;
     /** 겹친 종이 가장자리를 누르거나 끌었다(펼치기는 위쪽이 한다). */
     onfanopen?: () => void;
-    /** AI 제안의 바뀔 곳 네모(첫 바퀴 D3, 찾기 덧그림과 같은 자리 계산). */
+    /** 메모가 가리키는 곳의 네모(찾기 덧그림과 같은 자리 계산). */
     aiMarks?: SelRect[][];
+    /** 이 탭에 띄운 AI 제안(첫 바퀴 D3). 있으면 바뀔 글자를 덧그린다. */
+    ai?: AiSession | null;
     /** 이 탭의 표기 검사(K1). 있으면 찾은 곳을 덧그린다. */
     check?: CheckSession | null;
     /** 종이를 막는 것(AI 카드)이 떠 있어 오른쪽 단추 메뉴를 띄우지 않는다. */
@@ -879,7 +884,7 @@
   /** 포인터가 있는 쪽(여백이 0인 변도 잡히게 종이 밖 8px까지). */
   let hoverPage = $state<number | null>(null);
   const marginsOn = $derived(
-    !!editor && mode !== 'grid' && docCaps(tab.format).format && aiMarks.length === 0 && editor.composing === '' && !dragging && !fan?.open && !zone,
+    !!editor && mode !== 'grid' && docCaps(tab.format).format && aiMarks.length === 0 && !ai && editor.composing === '' && !dragging && !fan?.open && !zone,
   );
   /** 여백 금을 둘 쪽: 포인터가 있는 쪽, 판이 열려 있으면 보이는 쪽 모두. */
   const linePages = $derived(setupOpen ? visiblePlaces.map((p) => p.page) : hoverPage === null ? [] : [hoverPage]);
@@ -1510,6 +1515,9 @@
     {#if aiMarks.length > 0}
       <AiMarks {places} rects={aiMarks} />
     {/if}
+    {#if ai}
+      <AiEdits {places} session={ai} />
+    {/if}
     {#if check?.shown}
       <CheckMarks session={check} {places} {zoom} bars={mode !== 'grid' && !markDiff} />
     {/if}
@@ -1596,7 +1604,7 @@
           {dragging}
           {typing}
           {editable}
-          suspended={toolSuspended || menuOpen}
+          suspended={toolSuspended || menuOpen || !!ai}
           marks={docCaps(tab.format).marks}
           {onformat}
           onexit={() => surface?.focusInput()}

@@ -1,48 +1,93 @@
 <script lang="ts">
-  // 제안 카드(첫 바퀴 D3): 기존 `chrome/Suggestion.svelte`의 자리·모양을 그대로 쓰고, 열리면 "반영" 단추에 초점을 둔다.
-  // Enter는 초점 받은 단추가 누르고(반영), Esc는 카드만 닫는다(문서·기록 그대로).
+  // 제안 카드(첫 바퀴 D3): `chrome/Suggestion.svelte`에 지금 곳 하나를 보인다(표기 검사 카드와 같은 몸짓).
+  // Enter는 아직 보지 않은 곳이 있으면 다음, 다 봤으면 반영. → ← 다른 곳, Delete 빼기·다시 넣기, Esc 닫기(문서·기록 그대로).
+  import { tick, untrack } from 'svelte';
   import Announce from '../a11y/Announce.svelte';
   import Suggestion from '../chrome/Suggestion.svelte';
-  import type { AiSuggestion } from '../backend';
+  import { partsOf, type Part } from './aiParts';
+  import type { AiSession } from './aiSession.svelte';
   import { AI_TEXT } from './aiText';
 
-  let { resp, onaccept, ondismiss }: { resp: AiSuggestion; onaccept: () => void; ondismiss: () => void } = $props();
+  let { session, onaccept, onclose }: { session: AiSession; onaccept: () => void; onclose: () => void } = $props();
+
+  /** 이보다 긴 글은 그 줄만 따로 굴려 본다(글자 수). */
+  const LONG = 60;
 
   let box = $state<HTMLElement>();
-  /** 카드에 보일 줄: 바뀔 곳마다 고치기 전·후(많으면 처음 셋). */
-  const SHOW_MAX = 3;
-  const rows = $derived(
-    resp.changes.slice(0, SHOW_MAX).flatMap((c, i) => [
-      { name: `${AI_TEXT.before}${resp.changes.length > 1 ? ` ${i + 1}` : ''}`, text: c.find },
-      { name: `${AI_TEXT.after}${resp.changes.length > 1 ? ` ${i + 1}` : ''}`, text: c.replace, after: true },
-    ]),
+  const resp = $derived(session.shown?.resp ?? null);
+  const change = $derived(resp?.changes[session.at] ?? null);
+  const many = $derived(session.total > 1);
+  const more = $derived(session.left > 0 && session.unseen !== -1);
+  const skipped = $derived(session.out.has(session.at));
+  const rows = $derived.by(() => {
+    if (!change) return [];
+    const { before, after } = partsOf(change);
+    const row = (name: string, parts: Part[]) => {
+      const text = parts.map((p) => p.text).join('');
+      return { name, text, parts, long: text.length > LONG };
+    };
+    return [row(AI_TEXT.before, before), { ...row(AI_TEXT.after, after), after: true }];
+  });
+  const note = $derived(
+    [skipped ? AI_TEXT.skipped : change?.reason, resp?.note, resp && resp.dropped > 0 ? AI_TEXT.dropped(resp.dropped) : ''].filter(Boolean).join(' '),
   );
-  const note = $derived([...new Set(resp.changes.map((c) => c.reason).filter(Boolean)), resp.note].filter(Boolean).join(' '));
+  const label = $derived(AI_TEXT.cardLabel(session.at, session.total));
+  const title = $derived(AI_TEXT.cardTitle(session.left, session.total));
 
-  /** 카드의 "반영" 단추에 초점을 준다. */
+  /** 카드의 Enter 단추에 초점을 준다. */
   export function focus(): void {
-    box?.querySelector<HTMLButtonElement>('button.ok')?.focus();
+    box?.querySelector<HTMLButtonElement>('button.ok')?.focus({ preventScroll: true });
   }
 
+  /** 막대나 종이에서 글을 치고 있다(적어 둔 글이 있거나 조합하는 중). 초점을 빼앗으면 치던 글이 끊긴다. */
+  function typing(): boolean {
+    const el = document.activeElement;
+    const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+    return (field && el.value !== '') || !!session.shown?.editor.composing;
+  }
+
+  // 뜰 때, 그리고 카드 안에 초점이 있는 채 보이는 곳이 바뀔 때 초점을 맞춘다.
+  let first = true;
   $effect(() => {
-    if (box) focus();
+    void session.at;
+    void session.out;
+    const mine = first || (untrack(() => box)?.contains(document.activeElement) ?? false) || document.activeElement === document.body;
+    first = false;
+    if (mine) void tick().then(() => !typing() && focus());
   });
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.isComposing) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      ondismiss();
-    }
+    const ime = e.isComposing || e.keyCode === 229;
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+    // 누르고 있는 Enter와 조합을 끝맺는 Enter는 단추를 누르지 않게 버린다.
+    if (e.key === 'Enter' ? !(ime || e.repeat) : ime) return;
+    if (e.key === 'Escape') onclose();
+    else if (plain && many && e.key === 'ArrowRight') session.next();
+    else if (plain && many && e.key === 'ArrowLeft') session.next(-1);
+    // 맥의 delete 글쇠는 Backspace로 온다.
+    else if (plain && (e.key === 'Delete' || e.key === 'Backspace')) {
+      if (!e.repeat) session.toggle();
+    } else if (e.key !== 'Enter') return;
+    e.preventDefault();
+    e.stopPropagation();
   }
 </script>
 
-<!-- 카드 안 단추가 키보드 길이다. 바깥 상자는 Esc만 받는다. -->
+<!-- 카드 안 단추가 키보드 길이다. 바깥 상자는 글쇠만 받는다. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="ai-card" bind:this={box} {onkeydown} data-testid="ai-card">
-  <Suggestion label={AI_TEXT.cardLabel} title={AI_TEXT.cardTitle(resp.changes.length)} {rows} {note} {onaccept} oncancel={ondismiss} />
-  <Announce text={[AI_TEXT.cardLabel, AI_TEXT.cardTitle(resp.changes.length), ...rows.map((r) => `${r.name} ${r.text}`), note].filter(Boolean).join('. ')} />
+  <Suggestion
+    {label}
+    {title}
+    {rows}
+    {note}
+    hint={many ? AI_TEXT.keys(skipped) : undefined}
+    dim={skipped}
+    accept={more ? AI_TEXT.next : AI_TEXT.accept}
+    {onaccept}
+    oncancel={onclose}
+  />
+  <Announce text={[label, title, ...rows.map((r) => `${r.name} ${r.text}`), note].filter(Boolean).join('. ')} />
 </div>
 
 <style>

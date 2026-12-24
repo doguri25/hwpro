@@ -12,13 +12,32 @@ export const AI_TEXT = {
   stale: '문서가 바뀌어 제안을 버렸습니다',
   /** 바꿀 곳이 없는 답. */
   nothing: 'AI가 바꿀 곳을 찾지 못했습니다. 요청을 조금 바꿔 다시 적어 주세요.',
-  /** 반영한 뒤. */
-  applied: (n: number) => (n === 1 ? 'AI 제안을 반영했습니다. Ctrl+Z로 되돌릴 수 있습니다.' : `AI 제안 ${n}곳을 반영했습니다. Ctrl+Z로 되돌릴 수 있습니다.`),
+  /** 반영한 뒤. `n`곳을 넣었고 카드에는 `total`곳이 있었다. */
+  applied: (n: number, total: number) =>
+    n < total
+      ? `AI 제안 ${total}곳 가운데 ${n}곳을 반영했습니다. Ctrl+Z로 되돌릴 수 있습니다.`
+      : n === 1
+        ? 'AI 제안을 반영했습니다. Ctrl+Z로 되돌릴 수 있습니다.'
+        : `AI 제안 ${n}곳을 반영했습니다. Ctrl+Z로 되돌릴 수 있습니다.`,
+  /** 핵심부가 받지 않았다. 카드를 그대로 둔다. */
+  rejected: '반영하지 못했습니다. 문서는 그대로이고 제안은 남아 있습니다.',
+  /** 모두 뺐다. */
+  empty: '반영할 곳이 없습니다.',
   /** 제안 카드. */
-  cardLabel: 'AI 제안',
-  cardTitle: (n: number) => (n === 1 ? '이렇게 고칠까요?' : `${n}곳을 이렇게 고칠까요?`),
+  cardLabel: (at: number, total: number) => (total === 1 ? 'AI 제안' : `AI 제안 ${at + 1} / ${total}`),
+  /** `total`곳 가운데 `left`곳을 넣는다. */
+  cardTitle: (left: number, total: number) => (left === 0 ? AI_TEXT.empty : total === 1 ? '이렇게 고칠까요?' : `${left}곳을 이렇게 고칠까요?`),
   before: '고치기 전',
   after: '고친 뒤',
+  accept: '반영',
+  /** 아직 보지 않은 곳이 있을 때의 Enter. */
+  next: '다음',
+  /** 글쇠 안내(여러 곳일 때만). Enter와 Esc는 단추에 적혀 있다. `skipped`: 지금 곳을 뺐다. */
+  keys: (skipped: boolean) => `← → 다른 곳 · Delete ${skipped ? '다시 넣기' : '빼기'}`,
+  skipped: '이 곳은 뺐습니다.',
+  dropped: (n: number) => `문서와 맞지 않는 제안 ${n}곳은 버렸습니다.`,
+  /** 빈칸만 넣는 곳의 딱지. */
+  space: '빈칸',
 } as const;
 
 /** AI 오류 코드의 한 줄. 여기 없는 코드는 핵심부 문구를 그대로 쓴다. */

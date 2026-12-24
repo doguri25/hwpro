@@ -820,6 +820,8 @@
   function onescape() {
     // AI가 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
     if (ai.cancel()) return;
+    // 카드가 떠 있으면 카드만 닫는다(기다리는 동안 막대에 새로 적은 글을 지우지 않게).
+    if (ai.shown) return ai.dismiss();
     if (tab) tab.view.bar = '';
     find?.clear();
     focusViewSoon();
@@ -843,7 +845,10 @@
   }
 
   // ---- 첫 바퀴 D3 말로 고치기: 고른 채 막대에 그냥 적고 Enter → 제안 카드·종이 위 네모 → Enter 반영·Esc 닫기. ----
-  const ai = new AiSession(backend, (text, ms) => say(text, ms));
+  const ai = new AiSession(backend, (text, ms) => say(text, ms), (rects) => {
+    // 답을 기다리는 동안 다른 문서로 갔으면 그 문서를 움직이지 않는다.
+    if (ai.shown?.docId === store.activeId) docView?.revealRects(rects);
+  });
   // 두 번째 바퀴 K1 표기 검사: `/검사`가 규칙으로 살핀다. 카드는 FeatureLayer가, 덧그림은 DocView가 그린다.
   const check = new CheckSession(backend, {
     say: (text, ms) => say(text, ms),
@@ -949,17 +954,22 @@
     if (untrack(() => ai.shown) && untrack(() => ai.shown?.docId) !== id) ai.dismiss();
   });
 
-  /** 고치기 방식의 Enter. 보기만 문서는 기존 고치기 거절 길(onbar)을 탄다. 제안이 뜨면 막대를 비운다. */
+  /** 고치기 방식의 Enter. 보기만 문서는 기존 고치기 거절 길(onbar)을 탄다. 제안이 뜨면 막대를 비운다(기다리는 동안 새로 적은 글은 둔다). */
   async function aiEnter(text: string) {
     const t = tab;
     const st = t?.status;
     const ed = docView?.editSession() ?? null;
     if (!t || st?.state !== 'ready' || !st.editable.editable || !ed) return onbar();
     if (ed.zoneKind) return void say(refusedIn(ed.zoneKind, 'ai'), 5000);
-    const r = ed.formatRange();
-    const range = ed.hasSelection && r ? { from: r.start, to: r.end } : null;
-    const o = await ai.send(text, { docId: t.docId, range, editor: ed, settle: settleFor(t.docId, false) });
-    if (o === 'shown') t.view.bar = '';
+    const range = () => {
+      const r = ed.formatRange();
+      return ed.hasSelection && r ? { from: r.start, to: r.end } : null;
+    };
+    const sent = t.view.bar;
+    const arrived = () => {
+      if (t.view.bar === sent) t.view.bar = '';
+    };
+    await ai.send(text, { docId: t.docId, range, editor: ed, settle: settleFor(t.docId, false), arrived });
   }
 
   /** 입력 막대에서 글을 냈을 때: 고칠 수 없는 문서면 이유를 보인다. */
@@ -1833,7 +1843,7 @@
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
   {#each views.shown as t (t.docId)}
     {@const on = t.docId === store.activeId}
-    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => store.noteRevision(t.docId, rev)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} aiMarks={!on ? [] : ai.shown && ai.shown.docId === t.docId ? ai.shown.rects : memo.docId === t.docId && memo.rects.length > 0 ? [memo.rects] : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => store.noteRevision(t.docId, rev)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); ai.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && ai.shown?.docId === t.docId ? ai : null} aiMarks={on && ai.shown?.docId !== t.docId && memo.docId === t.docId && memo.rects.length > 0 ? [memo.rects] : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
   {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {recent} onrecent={(id) => void openRecent(id)} onmorerecent={() => void feature({ kind: 'recent', arg: '' })} {dragging} />{/if}

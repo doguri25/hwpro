@@ -431,6 +431,10 @@ fn fake_provider_appends_to_selection_without_socket() {
     assert_eq!(resp.changes.len(), 1);
     assert_eq!(resp.changes[0].replace, "2026. 12. 18.(금) (고침)");
     assert_eq!((resp.changes[0].start.clone(), resp.changes[0].end.clone()), (pos(1, 7), pos(1, 23)));
+    // 여러 문단을 고르면 글이 있는 문단마다 하나씩(여러 곳 카드를 보는 화면 시험이 쓴다).
+    let paras = vec![para(0, "첫 문단입니다."), para(1, ""), para(2, "끝.")];
+    let resp = fake.suggest(&SuggestReq { paras, from: pos(0, 2), to: pos(2, 1), ..req() }).unwrap();
+    assert_eq!(resp.changes.iter().map(|c| c.replace.as_str()).collect::<Vec<_>>(), ["문단입니다. (고침)", "끝 (고침)"]);
     fake.set(FakeAnswer::Error(ErrorCode::AiOffline));
     assert_eq!(fake.suggest(&r), Err(ErrorCode::AiOffline));
 }

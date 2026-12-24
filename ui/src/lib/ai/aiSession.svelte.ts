@@ -1,8 +1,10 @@
 // 말로 고치기(첫 바퀴 D3): 고른 글과 요청 말을 핵심부에 보내고(`ai_suggest`) 제안을 받아 종이 위 네모와 카드로 보인다.
-// Enter(accept)는 `ReplaceRange` 묶음을 편집 세션으로 한 번 보내고(되돌리기 한 번에 모두 돌아온다), Esc(dismiss)는 카드만 닫는다.
+// 카드는 한 곳씩 보인다: →←로 옮기고(next) Delete로 뺀다(toggle). 아직 보지 않은 곳이 있으면 Enter는 그곳으로 가고, 다 봤으면
+// 뺀 것 말고 모두를 `ReplaceRange` 묶음 하나로 보낸다(accept, 되돌리기 한 번에 모두 돌아온다). Esc(dismiss)는 카드만 닫는다.
 // 화면은 문서 글을 모아 보내지 않는다 — 문서 번호와 고른 범위, 요청 말만 보낸다. 요청 말·문서 글을 콘솔에 찍지 않는다.
 import { BackendError, type AiSuggestion } from '../backend';
-import type { DocId, EditCmd, EditResult, FindRange, FindRects, SelRect, TextPos } from '../protocol';
+import { FIND_RECTS_MAX, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
+import { marksOf, type Mark } from './aiParts';
 import { AI_TEXT, aiErrorText } from './aiText';
 
 /** 이 세션이 쓰는 백엔드 몫. */
@@ -15,17 +17,22 @@ export interface AiBackend {
 /** 반영에 쓰는 편집 세션 몫(`EditorSession`). */
 export interface AiEditor {
   readonly revision: number;
-  applyBatch(cmds: EditCmd[]): Promise<EditResult | null>;
+  /** 종이에서 조합하고 있는 글. */
+  readonly composing: string;
+  /** 거절이면 `error`, 내려간 세션이면 둘 다 null. */
+  tryBatch(cmds: EditCmd[]): Promise<{ result: EditResult | null; error: BackendError | null }>;
 }
 
 /** 보낼 때 부르는 쪽이 주는 것. */
 export interface AiTarget {
   docId: DocId;
-  /** 문서 차례로 놓은 비지 않은 선택. 없으면 null(보내지 않는다). */
-  range: { from: TextPos; to: TextPos } | null;
+  /** 문서 차례로 놓은 비지 않은 선택. 없으면 null(보내지 않는다). 밀린 글쇠가 선택을 넓힐 수 있어 `settle` 뒤에 읽는다. */
+  range: () => { from: TextPos; to: TextPos } | null;
   editor: AiEditor;
   /** 밀린 입력이 핵심부에 닿을 때까지 기다린다(수정 번호를 맞추려고). */
   settle?: () => Promise<void>;
+  /** 제안이 막 뜬다(막대를 비울 때). 카드가 초점을 정하기 전에 부른다. */
+  arrived?: () => void;
 }
 
 /** 띄운 제안. */
@@ -34,44 +41,68 @@ export interface Shown {
   /** 보낼 때의 수정 번호. 다르면 버린다. */
   revision: number;
   resp: AiSuggestion;
-  /** 바뀔 곳마다의 네모(`doc_find_rects`, 찾기 덧그림과 같은 길). 못 받으면 빈 열. */
-  rects: SelRect[][];
+  /** 종이 위 표시(네모는 `doc_find_rects`, 찾기 덧그림과 같은 길). */
+  marks: Mark[];
   editor: AiEditor;
+  settle?: () => Promise<void>;
 }
 
 export type SendOutcome = 'noSelection' | 'busy' | 'shown' | 'nothing' | 'stale' | 'cancelled' | 'failed';
-export type AcceptOutcome = 'applied' | 'stale' | 'rejected' | 'none';
+/** `next`: 아직 보지 않은 곳으로 갔다. `none`: 반영할 것이 없거나 이미 반영하는 중이다. */
+export type AcceptOutcome = 'applied' | 'next' | 'stale' | 'rejected' | 'none';
 
 export class AiSession {
   /** 답을 기다리는 중(입력 막대가 처리 중 빛을 띤다). */
   asking = $state(false);
   /** 띄운 제안(카드·네모). */
   shown = $state.raw<Shown | null>(null);
+  /** 카드에 보이는 제안의 차례(0부터). */
+  at = $state(0);
+  /** 뺀 제안의 차례. */
+  out = $state.raw<ReadonlySet<number>>(new Set());
+  /** 카드에 한 번이라도 보인 제안의 차례. */
+  private seen = $state.raw<ReadonlySet<number>>(new Set());
+  private busy = false;
   private seq = 0;
   private cancelledSeq = 0;
+
+  readonly total = $derived(this.shown?.resp.changes.length ?? 0);
+  /** 넣을 제안의 수(뺀 것 말고). */
+  readonly left = $derived(this.total - this.out.size);
+  /** 지금 곳 다음부터 처음 만나는, 넣을 것인데 아직 보지 않은 제안. 없으면 -1. */
+  readonly unseen = $derived.by(() => {
+    for (let k = 1; k < this.total; k++) {
+      const i = (this.at + k) % this.total;
+      if (!this.seen.has(i) && !this.out.has(i)) return i;
+    }
+    return -1;
+  });
 
   constructor(
     private backend: AiBackend,
     private say: (text: string, ms?: number) => void,
+    /** 지금 곳이 보이게 종이를 스크롤한다. */
+    private reveal: (rects: SelRect[]) => void = () => {},
   ) {}
 
   /** 입력 막대의 고치기 Enter. 선택이 없으면 보내지 않고 알린다. */
   async send(prompt: string, t: AiTarget): Promise<SendOutcome> {
-    if (!t.range) {
-      this.say(AI_TEXT.noSelection, 5000);
-      return 'noSelection';
-    }
     if (this.asking) return 'busy';
     const my = ++this.seq;
-    this.shown = null;
     this.asking = true;
-    this.say(AI_TEXT.asking, 60_000);
     try {
       await t.settle?.();
       // 기다리는 동안 그만뒀으면 보내지 않는다: 핵심부의 그만두기는 이미 간 요청에만 듣는다.
       if (my <= this.cancelledSeq) return 'cancelled';
+      const range = t.range();
+      if (!range) {
+        this.say(AI_TEXT.noSelection, 5000);
+        return 'noSelection';
+      }
+      this.shown = null;
+      this.say(AI_TEXT.asking, 60_000);
       const revision = t.editor.revision;
-      const resp = await this.backend.aiSuggest(t.docId, t.range.from, t.range.to, prompt);
+      const resp = await this.backend.aiSuggest(t.docId, range.from, range.to, prompt);
       if (my <= this.cancelledSeq) return 'cancelled';
       if (t.editor.revision !== revision) {
         this.say(AI_TEXT.stale, 5000);
@@ -81,17 +112,18 @@ export class AiSession {
         this.say(resp.note || AI_TEXT.nothing, 6000);
         return 'nothing';
       }
-      const rects = await this.backend
-        .docFindRects(t.docId, resp.changes.map((c) => ({ start: c.start, end: c.end })))
-        .then((r) => (r.revision === revision && r.rects.length === resp.changes.length ? r.rects : []))
-        .catch(() => []);
+      const marks = await this.withRects(t.docId, revision, marksOf(resp.changes));
       if (my <= this.cancelledSeq) return 'cancelled';
       if (t.editor.revision !== revision) {
         this.say(AI_TEXT.stale, 5000);
         return 'stale';
       }
       this.say('', 1);
-      this.shown = { docId: t.docId, revision, resp, rects, editor: t.editor };
+      t.arrived?.();
+      this.out = new Set();
+      this.seen = new Set();
+      this.shown = { docId: t.docId, revision, resp, marks, editor: t.editor, settle: t.settle };
+      this.show(0);
       return 'shown';
     } catch (e) {
       if (my <= this.cancelledSeq) return 'cancelled';
@@ -116,28 +148,90 @@ export class AiSession {
     return true;
   }
 
-  /** 카드의 Enter: 바뀔 글자만(`edits`) `ReplaceRange` 묶음 하나로 보낸다. 문서 뒤쪽부터 넣어 앞 자리가 밀리지 않게 한다. */
+  /** 다음(1)·앞(-1) 곳으로. 끝이면 처음으로 돈다. */
+  next(dir: 1 | -1 = 1): void {
+    if (this.shown) this.show((this.at + dir + this.total) % this.total);
+  }
+
+  /** 그 곳을 빼거나 다시 넣고 카드에 보인다. 종이 위 표시를 누르면 그 차례로 부른다. */
+  toggle(i = this.at): void {
+    if (!this.shown || this.busy) return;
+    const out = new Set(this.out);
+    if (!out.delete(i)) out.add(i);
+    this.out = out;
+    if (i !== this.at) this.show(i);
+  }
+
+  /**
+   * 카드의 Enter. 아직 보지 않은 곳이 있으면 그곳을 보인다. 다 봤으면 빼지 않은 제안의 바뀔 글자만(`edits`) 묶음 하나로 보낸다:
+   * 문서 뒤쪽부터 넣어 앞 자리가 밀리지 않게 한다. 거절되면 문서는 그대로이므로 카드를 그대로 둔다.
+   */
   async accept(): Promise<AcceptOutcome> {
     const s = this.shown;
-    if (!s) return 'none';
-    this.shown = null;
-    if (s.editor.revision !== s.revision) {
-      this.say(AI_TEXT.stale, 5000);
-      return 'stale';
+    if (!s || this.busy) return 'none';
+    if (this.left === 0) {
+      this.say(AI_TEXT.empty, 5000);
+      return 'none';
     }
+    if (this.unseen !== -1) {
+      this.show(this.unseen);
+      return 'next';
+    }
+    const { total, left } = this;
     const cmds: EditCmd[] = s.resp.changes
+      .filter((_, i) => !this.out.has(i))
       .flatMap((c) => c.edits)
       .sort((a, b) => comparePos(b.start, a.start))
       .map((e) => ({ kind: 'ReplaceRange', start: e.start, end: e.end, text: e.text, expect: e.expect }));
-    const r = await s.editor.applyBatch(cmds);
-    if (r === null) return 'rejected';
-    this.say(AI_TEXT.applied(s.resp.changes.length), 5000);
-    return 'applied';
+    this.busy = true;
+    try {
+      // 방금 친 글이 아직 가는 중이면 닿은 뒤에 견준다.
+      await s.settle?.();
+      if (this.shown !== s) return 'none';
+      const { result, error } = s.editor.revision === s.revision ? await s.editor.tryBatch(cmds) : { result: null, error: null };
+      if (error && s.editor.revision === s.revision) {
+        this.say(AI_TEXT.rejected, 6000);
+        return 'rejected';
+      }
+      if (this.shown === s) this.shown = null;
+      this.say(result ? AI_TEXT.applied(left, total) : AI_TEXT.stale, 5000);
+      return result ? 'applied' : 'stale';
+    } finally {
+      this.busy = false;
+    }
   }
 
-  /** 카드의 Esc: 카드와 네모만 닫는다(문서·기록 그대로). */
+  /** 카드의 Esc: 카드와 표시만 닫는다(문서·기록 그대로). */
   dismiss(): void {
     this.shown = null;
+  }
+
+  /** 카드를 띄운 채 문서가 바뀌었다: 제안의 자리가 낡았으니 거둔다. 이 카드가 하는 고침이면 `accept`가 마무리한다. */
+  docChanged(docId: DocId, revision: number): void {
+    if (this.busy || this.shown?.docId !== docId || revision === this.shown.revision) return;
+    this.shown = null;
+    this.say(AI_TEXT.stale, 5000);
+  }
+
+  // ---- 안쪽 ----
+
+  private show(i: number): void {
+    this.at = i;
+    this.seen = new Set(this.seen).add(i);
+    const rects = this.shown?.marks.find((m) => m.i === i && m.rects.length > 0)?.rects;
+    if (rects) this.reveal(rects);
+  }
+
+  /** 표시마다 네모를 채운다. 한 번에 `FIND_RECTS_MAX`곳까지 묻고, 못 받은 것은 비워 둔다(카드만으로도 고칠 수 있다). */
+  private async withRects(docId: DocId, revision: number, marks: Mark[]): Promise<Mark[]> {
+    const out: Mark[] = [];
+    for (let k = 0; k < marks.length; k += FIND_RECTS_MAX) {
+      const part = marks.slice(k, k + FIND_RECTS_MAX);
+      const got = await this.backend.docFindRects(docId, part.map((m) => m.range)).catch(() => null);
+      const ok = got?.revision === revision && got.rects.length === part.length;
+      out.push(...(ok ? part.map((m, j) => ({ ...m, rects: got.rects[j] })) : part));
+    }
+    return out;
   }
 }
 

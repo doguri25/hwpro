@@ -4281,7 +4281,7 @@ export class FakeBackend implements AppBackend {
     return { state: this.keyCheck };
   }
 
-  // ---- 첫 바퀴 D3 말로 고치기: 개발 서버의 가짜 제공자와 같은 꼴(고른 글 뒤에 " (고침)"을 붙이는 제안 하나). ----
+  // ---- 첫 바퀴 D3 말로 고치기: 개발 서버의 가짜 제공자와 같은 꼴(고른 문단마다 고른 글 뒤에 " (고침)"을 붙이는 제안). ----
   /** 다음 `ai_suggest`를 이 코드로 거절한다(시험 손잡이). 문구는 핵심부 표가 아니라 코드 이름만 싣는다. */
   aiRejects: ErrorCode[] = [];
   private aiSeq = 0;
@@ -4297,16 +4297,20 @@ export class FakeBackend implements AppBackend {
       this.checkPos(from, paras);
       this.checkPos(to, paras);
       const [a, b] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
-      // 첫 고른 문단의 고른 글(핵심부 가짜 제공자와 같다).
-      const ch = cp(paras[a.para]);
-      const end = b.para === a.para ? b.offset : ch.length;
-      const find = ch.slice(a.offset, end).join('');
-      if (find === '') throw new BackendError({ code: 'AI_NOT_FOUND', message: '고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.' });
-      // 핵심부는 바뀐 글자만 넣는다: 뒤에 붙이기는 끝 글자를 닻으로.
-      const last = { start: { ...a, offset: end - 1, cell: [] }, end: { ...a, offset: end, cell: [] }, text: `${ch[end - 1]} (고침)`, expect: ch[end - 1] };
+      // 고른 글이 있는 문단마다 하나(핵심부 가짜 제공자와 같다). 핵심부는 바뀐 글자만 넣는다: 뒤에 붙이기는 끝 글자를 닻으로.
+      const changes = paras.slice(a.para, b.para + 1).flatMap((text, k) => {
+        const ch = cp(text);
+        const pos = (offset: number) => ({ ...a, para: a.para + k, offset, cell: [] });
+        const [from, end] = [k === 0 ? a.offset : 0, a.para + k === b.para ? b.offset : ch.length];
+        const find = ch.slice(from, end).join('');
+        if (find === '') return [];
+        const last = { start: pos(end - 1), end: pos(end), text: `${ch[end - 1]} (고침)`, expect: ch[end - 1] };
+        return [{ start: pos(from), end: pos(end), find, replace: `${find} (고침)`, reason: '가짜 제안', edits: [last] }];
+      });
+      if (changes.length === 0) throw new BackendError({ code: 'AI_NOT_FOUND', message: '고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.' });
       return {
         id: `ai-${++this.aiSeq}`,
-        changes: [{ start: { ...a, cell: [] }, end: { ...a, offset: end, cell: [] }, find, replace: `${find} (고침)`, reason: '가짜 제안', edits: [last] }],
+        changes,
         note: '가짜 제공자의 제안입니다.',
         dropped: 0,
       };

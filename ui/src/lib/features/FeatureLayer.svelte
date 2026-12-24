@@ -244,7 +244,7 @@
   {#key print}<PrintCard bind:this={printView} deps={print.deps} printers={print.printers} onclose={closeExport} />{/key}
 {/if}
 {#if ai?.shown && aiCard}
-  {#key ai.shown}<AiCard resp={ai.shown.resp} onaccept={() => void ai.accept().then(() => onfocusreturn?.())} ondismiss={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
+  {#key ai.shown}<AiCard session={ai} onaccept={() => void ai.accept().then(() => { if (!ai.shown) onfocusreturn?.(); })} onclose={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
 {/if}
 {#if link?.shown && linkShown}
   {#key link.shown}
