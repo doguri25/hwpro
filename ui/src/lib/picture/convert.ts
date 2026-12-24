@@ -39,6 +39,12 @@ export function needsConvert(b: Uint8Array): boolean {
   return jpegOrientation(b) > 1;
 }
 
+/** 내용으로 보아 그림인가(넣을 수 있거나 바꿔 볼 형식). 핵심부가 올린 바이트로 다시 본다. */
+export function isPictureHead(b: Uint8Array): boolean {
+  const starts = (...head: number[]) => head.every((x, i) => b[i] === x);
+  return starts(0x89, 0x50, 0x4e, 0x47) || starts(0xff, 0xd8, 0xff) || starts(0x47, 0x49, 0x46, 0x38) || starts(0x42, 0x4d) || needsConvert(b);
+}
+
 /** 바꾸기. 풀지 못하면 null. */
 export type Convert = (file: Blob) => Promise<Blob | null>;
 

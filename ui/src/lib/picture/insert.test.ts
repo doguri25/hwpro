@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'vitest';
+import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import { EditorSession } from '../edit/editor.svelte';
 import type { TextPos } from '../protocol';
-import { insertFiles, insertPictures, outcomeNotice, uploader } from './insert';
+import { ofFile } from './files';
+import { insertFiles, insertPictures, outcomeNotice, prepareFiles, uploader } from './insert';
+import { PICTURE_FORMAT_TEXT } from './pictureText';
 
 const at: TextPos = { section: 0, para: 0, offset: 1, cell: [] };
 
@@ -41,6 +44,41 @@ describe('insertPictures', () => {
     expect(o.failed.map((f) => f.name)).toEqual(['a', 'b', 'c']);
     expect(rejected).toEqual(['PICTURE_UNRENDERABLE']);
     expect(fake.calls.filter((x) => x.name === 'pic_put')).toHaveLength(3);
+  });
+});
+
+describe('prepareFiles', () => {
+  test('앱이 준 파일은 이름이 아니라 내용으로 가린다', async () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
+    const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+    const picked = [
+      { name: '사진.jfif', bytes: jpeg },
+      { name: '사진.jpe', bytes: jpeg },
+      { name: '이름만', bytes: png(4, 4) },
+      { name: 'a.dib', bytes: bytes('BM' + ' '.repeat(60)) },
+      { name: 'b.사본', bytes: bytes('GIF89a' + ' '.repeat(20)) },
+      { name: '글.txt', bytes: bytes('GIF 이야기는 아니다'.replace(/[^\x00-\xff]/g, '?')) },
+      { name: '빈 파일', bytes: new Uint8Array() },
+    ];
+    const read: string[] = [];
+    const files = picked.map((f) => ({
+      name: f.name, type: '', size: f.bytes.length,
+      head: async () => f.bytes,
+      read: async () => {
+        read.push(f.name);
+        return new Blob([f.bytes as BlobPart]);
+      },
+    }));
+    const { items, failed } = await prepareFiles(files);
+    expect(items.map((i) => i.name)).toEqual(['사진.jfif', '사진.jpe', '이름만', 'a.dib', 'b.사본']);
+    expect(failed).toEqual(['글.txt', '빈 파일'].map((name) => ({ name, message: PICTURE_FORMAT_TEXT })));
+    expect(read).toEqual([]);
+  });
+
+  test('머리를 읽지 못한 파일은 그것만 까닭과 함께 빠진다', async () => {
+    const lost = { name: '없음', type: '', size: 3, head: () => Promise.reject(new BackendError({ code: 'NOT_FOUND', message: '파일을 찾지 못했습니다.' })), read: async () => new Blob() };
+    const { items, failed } = await prepareFiles([lost, ofFile(pngFile('a.png'))]);
+    expect([items.map((i) => i.name), failed]).toEqual([['a.png'], [{ name: '없음', message: '파일을 찾지 못했습니다.' }]]);
   });
 });
 

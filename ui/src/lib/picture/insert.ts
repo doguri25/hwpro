@@ -2,7 +2,7 @@
 import { BackendError } from '../backend';
 import type { Backend, DocId, EditCmd, EditResult, PicInfo, PicRef, TextPos } from '../protocol';
 import { blobBytes, isPictureCandidate, tooLarge } from './bytes';
-import { preparePicture } from './convert';
+import { isPictureHead, preparePicture } from './convert';
 import { ofFile, type PictureFile } from './files';
 import { PICTURE_FORMAT_TEXT, PICTURE_SLOW_TEXT, PICTURE_TOO_LARGE_TEXT, noneText, partialText, skippedText } from './pictureText';
 
@@ -73,6 +73,12 @@ function inTime<T>(p: Promise<T>, late: T): Promise<T> {
   return Promise.race([p, new Promise<T>((r) => (timer = setTimeout(() => r(late), CONVERT_MAX_MS)))]).finally(() => clearTimeout(timer));
 }
 
+/** 앱의 고르기 창은 '모든 파일'로 어떤 이름이든 준다: 이름과 종류로 모르면 내용을 본다. */
+async function prepareOne(f: PictureFile, onConvert?: () => void): ReturnType<typeof preparePicture> {
+  if (!isPictureCandidate(f.name, f.type) && !isPictureHead(await f.head())) return { error: PICTURE_FORMAT_TEXT };
+  return preparePicture(f, undefined, onConvert);
+}
+
 /** 파일들을 바꾼다(올리지 않는다). 바꾸지 못한 것은 그것만 실패로 적는다. `stop()`이 참이면 더 바꾸지 않는다. */
 export async function prepareFiles(files: PictureFile[], onConvert?: () => void, stop?: () => boolean): Promise<Prepared> {
   const items: Ready[] = [];
@@ -83,10 +89,9 @@ export async function prepareFiles(files: PictureFile[], onConvert?: () => void,
     // 바꿔 넣는 형식은 원본이 커도 바꾼 뒤에 작아질 수 있다. 나머지는 읽기 전에 거른다.
     const convertible = /\.(webp|tiff?|heic|heif|avif)$/i.test(f.name) || /^image\/(webp|tiff|heic|heif|avif)$/i.test(f.type);
     if (tooLarge(f.size) && !convertible) message = PICTURE_TOO_LARGE_TEXT;
-    else if (!isPictureCandidate(f.name, f.type)) message = PICTURE_FORMAT_TEXT;
     else {
       try {
-        const ready = await inTime(preparePicture(f, undefined, onConvert), { error: PICTURE_SLOW_TEXT });
+        const ready = await inTime(prepareOne(f, onConvert), { error: PICTURE_SLOW_TEXT });
         if ('error' in ready) message = ready.error;
         else if (tooLarge(ready.blob?.size ?? f.size)) message = PICTURE_TOO_LARGE_TEXT;
         else {

@@ -28,7 +28,7 @@ pub const DROP_CAP: usize = 8;
 pub const READ_TTL: Duration = Duration::from_secs(600);
 
 /// 고르기 창에 보이는 확장자. 형식은 화면과 핵심부가 내용으로 다시 본다.
-const PICKABLE: [&str; 11] = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "heic", "heif", "avif", "tif", "tiff"];
+const PICKABLE: [&str; 12] = ["png", "jpg", "jpeg", "jfif", "gif", "bmp", "webp", "heic", "heif", "avif", "tif", "tiff"];
 
 /// 그림으로 볼 파일인가(대소문자 무시). SVG는 넣을 수 없지만 문서로 열지 않고, 화면이 까닭을 알린다.
 pub fn is_picture_path(p: &Path) -> bool {
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(pics, vec![p("/x/b.PNG"), p("/x/c.webp"), p("/x/e.Heic")]);
         assert_eq!(docs, vec![p("/x/a.hwp"), p("/x/d.txt")]);
         assert!(!is_picture_path(Path::new("/x/noext")));
-        assert!(is_picture_path(Path::new("/x/a.svg")));
+        assert!(is_picture_path(Path::new("/x/a.svg")) && is_picture_path(Path::new("/x/a.jfif")));
     }
 
     #[test]
