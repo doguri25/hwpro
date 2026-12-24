@@ -14,7 +14,7 @@ use super::edit::{self, positions_of, rhwp_err, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
 use super::look::{looks_of, paragraph_mut, put_looks};
-use super::{cell, zone};
+use super::{cell, zone, zone_edit};
 use crate::protocol::{EditCmd, TextPos};
 
 /// 바꾸기 전 문단의 사본.
@@ -78,7 +78,7 @@ pub(crate) fn put(p: &mut Paragraph, a: usize, b: usize, text: &str) -> Result<(
     }
     let before = p.clone();
     if swap_letters(p, a, b, text).is_none() || !is_laid(&before, p, a, b, text) {
-        *p = before;
+        put_back(p, before);
         return Err(EngineError::edit_failed("바꾸기: 붙어 있는 것의 자리를 지키지 못함"));
     }
     Ok(())
@@ -213,10 +213,17 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, start: &T
 pub(crate) fn restore(core: &mut DocumentCore, journal: &mut EditJournal, undo: &Undo) -> Result<TextPos, EngineError> {
     let Undo::Paragraph { at, before } = undo else { return Err(EngineError::edit_failed("되돌리기: 문단 사본이 아님")) };
     touch(core, journal, at)?;
-    *paragraph_mut(core, at)? = Paragraph::clone(&before.0);
+    put_back(paragraph_mut(core, at)?, Paragraph::clone(&before.0));
     reflow(core, at)?;
     put_looks(core, at, &looks_of(std::slice::from_ref(&before.0), at.cell.last().map_or(at.para, |s| s.para)))?;
     Ok(at.clone())
+}
+
+/// 문단을 사본으로 되돌린다. 표는 지금 상자를 그대로 쓴다(`zone_edit::keep_tables`).
+fn put_back(p: &mut Paragraph, before: Paragraph) {
+    let mut fresh = [before];
+    zone_edit::keep_tables(vec![std::mem::take(p)], &mut fresh);
+    [*p] = fresh;
 }
 
 fn touch(core: &DocumentCore, journal: &mut EditJournal, at: &TextPos) -> Result<(), EngineError> {
@@ -268,6 +275,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 거절해도, 되살려도 표의 상자는 지금 것 그대로다.
+    #[test]
+    fn a_table_keeps_its_box() {
+        use rhwp::model::control::Control;
+
+        let mut p = mixed();
+        p.controls = vec![Control::Table(Box::default())];
+        let table = |p: &Paragraph| if let Some(Control::Table(t)) = p.controls.first() { std::ptr::from_ref(&**t) as usize } else { 0 };
+        let (boxed, before) = (table(&p), p.clone());
+        put_back(&mut p, before.clone());
+        assert_eq!((table(&p), format!("{p:?}")), (boxed, format!("{before:?}")));
     }
 
     /// 글자의 칸이 글과 맞지 않으면 닿은 것의 자리를 지킬 수 없으니 바꾸지 않는다.

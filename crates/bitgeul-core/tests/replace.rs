@@ -624,6 +624,23 @@ fn an_emptied_paragraph_keeps_its_letter_shape() {
     }
 }
 
+/// rhwp는 칸 글을 고친 표를 상자 주소로 기억하므로, 표에 붙은 낱말을 바꾸고 되돌려도 상자는 그대로여야 한다.
+#[test]
+fn undoing_a_word_beside_a_table_keeps_the_table_box() {
+    let table = |e: &DocEngine| {
+        let p = &e.core_for_test().document().sections[0].paragraphs[1];
+        p.controls.iter().find_map(|c| if let Control::Table(t) = c { Some(std::ptr::from_ref(&**t) as usize) } else { None }).expect("표")
+    };
+    let o = object_fixture(ObjectKind::Table);
+    let mut e = DocEngine::open(&o).unwrap();
+    let before = table(&e);
+    e.apply(&[replace(body(1, 3), body(1, 4), "새로운 말", "라")], 0).unwrap();
+    assert_eq!(table(&e), before, "바꾸기");
+    e.undo(10).unwrap().unwrap();
+    assert_eq!((table(&e), text(&e, 1)), (before, "가나다라".to_string()), "되돌리기");
+    assert!(save(&mut e) == o);
+}
+
 /// 형광펜을 칠한 낱말을 바꾸면 새 낱말에 칠이 남고, 곁의 글을 바꾸면 칠이 번지지 않는다.
 #[test]
 fn a_highlight_covers_the_word_that_replaces_its_own() {
