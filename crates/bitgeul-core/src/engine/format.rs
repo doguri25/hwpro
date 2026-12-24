@@ -242,10 +242,22 @@ impl Pending {
 }
 
 impl LayoutSave {
-    /// 잡아 둔 값을 되살린다: 대상 문단은 통째로(표는 rhwp가 상자 주소로 기억하는 것이 있어 상자를 그대로 두고 안만
-    /// 바꾼다), 그 밖의 문단은 줄 배치만. 그다음 rhwp 파생 상태(스타일 해석·문단 조합)를 줄을 다시 재지 않고 맞춘다
-    /// (`refresh_section_native`, 배치 안이면 쪽 나누기는 배치 끝에서). 문단 수가 다르면 아무것도 바꾸지 않고 Err.
+    /// 잡아 둔 값을 되살리고([`Self::lay`]) rhwp 파생 상태(스타일 해석·문단 조합)를 줄을 다시 재지 않고 맞춘다
+    /// (`refresh_section_native`, 배치 안이면 쪽 나누기는 배치 끝에서).
     fn put(&self, core: &mut DocumentCore) -> Result<(), EngineError> {
+        self.lay(core)?;
+        core.refresh_section_native(self.section as usize).map_err(rhwp_err("되돌리기: 구역 다시 맞추기"))
+    }
+
+    /// 명령 뒤에도 최상위 문단들의 줄 배치가 잡아 둔 그대로인가. 칸 안의 문단은 보지 않는다.
+    fn same_lines(&self, core: &DocumentCore) -> bool {
+        let Some(sec) = core.document().sections.get(self.section as usize) else { return false };
+        self.frames.is_empty() && self.hosts.iter().all(|(i, saved)| sec.paragraphs.get(*i).is_some_and(|p| Frame::of(saved).same(p)))
+    }
+
+    /// 잡아 둔 값을 되살린다: 대상 문단은 통째로(표는 rhwp가 상자 주소로 기억하는 것이 있어 상자를 그대로 두고 안만
+    /// 바꾼다), 그 밖의 문단은 줄 배치만. 문단 수가 다르면 아무것도 바꾸지 않고 Err.
+    fn lay(&self, core: &mut DocumentCore) -> Result<(), EngineError> {
         let sec = core.document_mut().sections.get_mut(self.section as usize).ok_or_else(EngineError::bad_position)?;
         if sec.paragraphs.len() != self.count {
             return Err(EngineError::edit_failed("되돌리기: 모양 명령 뒤 문단 수가 다름"));
@@ -267,7 +279,7 @@ impl LayoutSave {
             }
         }
         sec.raw_stream = None;
-        core.refresh_section_native(self.section as usize).map_err(rhwp_err("되돌리기: 구역 다시 맞추기"))
+        Ok(())
     }
 
     /// 바로 뒤에 한 모양 명령의 갈무리를 합친다: 문단마다 더 오래된 값이 남아, 한 번에 두 명령 전으로 돌아간다.
@@ -1034,6 +1046,11 @@ pub(crate) fn exec_targets(
     touch(core, journal, &first.pos)?;
     // 대상은 한 그릇 안의 이어진 문단이다: 본문이면 최상위 문단 first..=last, 칸이면 그 칸을 품은 최상위 문단 하나.
     let pending = Pending::begin(core, &first.pos, &last.pos)?;
+    // 칸이면 그 칸 문단들의 줄 배치도 적어 둔다(아래 "값은 같지만").
+    let beside = |core: &DocumentCore| -> Result<Vec<Frame>, EngineError> {
+        if first.pos.cell.is_empty() { Ok(Vec::new()) } else { Ok(cell::cell_paragraphs(core, &first.pos)?.iter().map(Frame::of).collect()) }
+    };
+    let lines = beside(core)?;
     // 부를 문단이 둘 이상일 때만 창을 쓴다(하나면 구역을 한 번 다시 짜는 것은 같다).
     let mut window = if jobs.iter().flatten().count() > 1 { Window::new(core, cmd, &first.pos) } else { None };
     let mut done = targets.iter().zip(&jobs).try_for_each(|(t, job)| match (job, window.as_mut()) {
@@ -1066,8 +1083,10 @@ pub(crate) fn exec_targets(
         }
     }
     if executed == Executed::Unchanged {
-        // 값은 같지만 rhwp가 줄 배치를 다시 쟀을 수 있다(크기 같은 값 등). 기록하지 않으므로 모형도 입히기 전으로.
-        layout.put(core)?;
+        // 값은 같지만 rhwp가 줄 배치를 다시 쟀을 수 있다(크기 같은 값 등). 기록하지 않으므로 모형도 입히기 전으로. 줄 배치까지 그대로면
+        // 구역은 다시 맞추지 않는다: 맞출 것이 없고, 바로 앞에 넣은 글이 남긴 표 높이 맞춤 표시가 지워진다(`settle_quiet`).
+        let same = layout.same_lines(core) && beside(core)? == lines;
+        if same { layout.lay(core)? } else { layout.put(core)? }
     }
     let saves = Saves { paras: saves, layout: Some(Box::new(layout)) };
     Ok((Applied { forward, undo: Undo::Restyle { saves }, caret }, executed))

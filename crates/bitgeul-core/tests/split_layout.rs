@@ -302,6 +302,57 @@ fn a_paste_with_looks_grows_the_table_as_plain_text_does() {
     }
 }
 
+/// 다음 글 모양을 정하고 친 글과 붙인 글은 넣은 글만 덮는 글자 모양이 따라온다. 앞 글에서 이어받아 이미 그 모양이어도 표가 글만 넣은 것과
+/// 똑같이 자라고, 되돌리면 돌아온다.
+#[test]
+fn text_with_a_chosen_look_grows_the_table_as_plain_text_does() {
+    for x in [false, true] {
+        let long = "줄을 넘기는 긴 글 ".repeat(12);
+        let n = long.chars().count() as u32;
+        let o = table_doc(x, |_| ());
+        let look = |start, end| {
+            let props = CharProps { bold: Some(true), color: Some("#ff0000".into()), ..CharProps::default() };
+            EditCmd::FormatChars { start, end, props }
+        };
+        // 굵은 글은 너비가 같아 줄이 같다.
+        let typing = |look: &dyn Fn(TextPos, TextPos) -> Option<EditCmd>| {
+            let one = [Some(insert(cell(0, 4), "앞")), look(cell(0, 4), cell(0, 5))];
+            let two = [Some(insert(cell(0, 5), &long)), look(cell(0, 5), cell(0, 5 + n))];
+            vec![one.into_iter().flatten().collect::<Vec<_>>(), two.into_iter().flatten().collect()]
+        };
+        // `at` 뒤에 원래 글이 남으면 새 문단은 그 글의 모양으로 들어가 모양이 정말 바뀐다.
+        let pasting = |at: u32, look: &dyn Fn(TextPos, TextPos) -> Option<EditCmd>| {
+            let first = [Some(insert(cell(0, at), &long)), look(cell(0, at), cell(0, at + n)), Some(split(cell(0, at + n)))];
+            let rest = [Some(insert(cell(1, 0), &long)), look(cell(1, 0), cell(1, n))];
+            vec![first.into_iter().chain(rest).flatten().collect::<Vec<_>>()]
+        };
+        for (what, steps) in [
+            ("이어 치기", [typing(&|_, _| None), typing(&|a, b| Some(look(a, b)))]),
+            ("칸 끝에 여러 줄 붙이기", [pasting(4, &|_, _| None), pasting(4, &|a, b| Some(look(a, b)))]),
+            ("칸 가운데에 여러 줄 붙이기", [pasting(2, &|_, _| None), pasting(2, &|a, b| Some(look(a, b)))]),
+        ] {
+            let [plain, dressed] = steps.map(|steps| {
+                let mut e = open(&o);
+                let was = frame(&e);
+                for (i, cmds) in steps.iter().enumerate() {
+                    e.apply(cmds, 10_000 * i as u64).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                }
+                let now = frame(&e);
+                assert_eq!(frame(&open(&save(&mut e))).0, now.0, "hwpx {x} {what}: 저장본의 표 높이");
+                while e.undo(1_000_000).expect("되돌리기").is_some() {}
+                assert_eq!(frame(&e), was, "hwpx {x} {what}: 되돌린 배치");
+                assert!(save(&mut e) == o, "hwpx {x} {what}: 되돌린 저장본은 받은 바이트");
+                while e.redo(2_000_000).expect("다시 하기").is_some() {}
+                assert_eq!(frame(&e), now, "hwpx {x} {what}: 다시 한 배치");
+                now
+            });
+            assert!(frame(&open(&o)).0 < plain.0, "hwpx {x} {what}: 줄이 늘면 표가 자란다");
+            // 나눠 맞춘 표의 기준선은 반올림만큼 다르다.
+            assert_eq!((plain.0, plain.2), (dressed.0, dressed.2), "hwpx {x} {what}");
+        }
+    }
+}
+
 /// 여러 줄인 글의 앞쪽에 표시(빈칸이면 없음)가, 뒤쪽 줄에 글자처럼 놓인 높은 그림이 있는 문서. 칸이면 칸 2, 본문이면 문단 0이다.
 fn tall_doc(hwpx: bool, in_cell: bool, kind: char) -> (Vec<u8>, TextPos) {
     let at = |offset| if in_cell { cell(0, offset) } else { body(0, offset) };
