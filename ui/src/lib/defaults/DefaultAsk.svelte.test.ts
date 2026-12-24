@@ -22,7 +22,7 @@ async function pass(ms = 0): Promise<void> {
   flushSync();
 }
 
-const st = (over: Partial<DefaultsStatus> = {}): DefaultsStatus => ({ supported: true, isDefault: false, canUndo: false, ask: true, manual: false, ...over });
+const st = (over: Partial<DefaultsStatus> = {}): DefaultsStatus => ({ supported: true, isDefault: false, canUndo: false, ask: true, opens: [], manual: [], ...over });
 const refuse = () => Promise.reject(new BackendError({ code: 'WRITE_FAILED', message: '쓰지 못했습니다.' }));
 
 function fake(first: DefaultsStatus) {
@@ -149,9 +149,9 @@ describe('설정의 기본 앱', () => {
     t.api.defaultsUnset.mockImplementationOnce(refuse);
     await t.press('default-unset');
     expect(t.text()).toContain(T.unsetFailed);
-    t.api.defaultsUnset.mockImplementationOnce(async () => st({ isDefault: true, manual: true, ask: false }));
+    t.api.defaultsUnset.mockImplementationOnce(async () => st({ isDefault: true, manual: ['hwp', 'hwpx'], ask: false }));
     await t.press('default-unset');
-    expect(t.text()).toContain(T.manual);
+    expect(t.text()).toContain(T.manual(['hwp', 'hwpx']));
     expect(t.text()).not.toContain(T.unsetFailed);
   });
 

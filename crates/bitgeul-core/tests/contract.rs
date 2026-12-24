@@ -736,7 +736,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("data_opened.json", j(&bitgeul_core::desktop::DataOpened { opened: true })),
         (
             "defaults_status.json",
-            j(&bitgeul_core::defaults::DefaultsStatus { supported: true, is_default: false, can_undo: false, ask: true, manual: false }),
+            j(&bitgeul_core::defaults::DefaultsStatus { supported: true, is_default: false, can_undo: true, ask: true, opens: vec!["hwpx"], manual: vec!["hwpx"] }),
         ),
         ("saved_copy.json", j(&SavedCopy { copy: 1, name: "보고 (사본).hwpx".into() })),
         ("edit_cmds.json", j(&edit_cmds())),

@@ -19,6 +19,7 @@
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession } from './lib/ai/aiSession.svelte';
   import { RecSession } from './lib/rec/recSession.svelte';
+  import { dataChanged } from './lib/settings/dataChanged.svelte';
   import { fmtClock, REC_TEXT } from './lib/rec/recText';
   import { insertLines, type ParaLine } from './lib/rec/insertLines';
   import { CheckSession } from './lib/check/checkSession.svelte';
@@ -1472,6 +1473,18 @@
     void tick().then(() => docView?.focus());
   }
 
+  /** 머리 줄의 알약이나 카드가 사라진 뒤의 초점: 문서가 있으면 종이, 첫 화면이면 그 단추. */
+  const focusBack = () => (tab ? focusViewSoon() : welcome?.focus());
+
+  // "모두 제거"를 막는 까닭(이름 없는 문서, 녹음)이 달라지면 설정이 다시 센다.
+  const blockKey = $derived(JSON.stringify([rec.state, rec.recording, ...store.tabs.map((t) => [t.docId, t.name, t.status.state, t.status.state === 'ready' && t.status.save.state === 'saved', store.revisionOf(t.docId) > 0])]));
+  let blockSeen: string | undefined;
+  $effect(() => {
+    const key = blockKey;
+    if (blockSeen !== undefined && key !== blockSeen) untrack(dataChanged);
+    blockSeen = key;
+  });
+
   // 열어 둔 탭과 보던 쪽을 바뀔 때마다 적어 둔다(다시 켜면 돌아온다). 끝내기 흐름에 기대지 않는다.
   const sessionKey = $derived(store.sessionKey());
   $effect(() => {
@@ -1769,11 +1782,11 @@
       restart={restartApp}
       recording={rec.recording || rec.state === 'starting'}
       say={(m) => say(m, 6000)}
-      onfocusreturn={focusViewSoon}
+      onfocusreturn={focusBack}
       onnotes={() => void feature({ kind: 'update', arg: '' })}
     />
     <!-- 기본 앱으로 쓸지 한 번 묻는 알약: 조용할 때만. -->
-    <DefaultAskPill blocked={askBlocked} quiet={() => performance.now() - lastInputAt} say={(m) => say(m, 6000)} onfocusreturn={focusViewSoon} />
+    <DefaultAskPill blocked={askBlocked} quiet={() => performance.now() - lastInputAt} say={(m) => say(m, 6000)} onfocusreturn={focusBack} />
   </header>
 
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
@@ -1817,7 +1830,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={() => (tab ? focusViewSoon() : welcome?.focus())} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
 
   <input
     bind:this={pictureInput}

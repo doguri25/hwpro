@@ -4,6 +4,7 @@
   // 구역은 `sections.ts`의 목록을 차례로 그린다. 없으면 한 줄 안내. 두 테마의 기존 토큰만 쓴다.
   import { onMount } from 'svelte';
   import { SETTINGS_TEXT, type SettingsSection } from './sections';
+  import { isWiping } from './dataChanged.svelte';
 
   let { sections, onclose }: { sections: readonly SettingsSection[]; onclose?: () => void } = $props();
 
@@ -18,12 +19,17 @@
     root?.focus({ preventScroll: true });
   }
 
+  /** 지우는 동안에는 닫지 않는다. */
+  function close(): void {
+    if (!isWiping()) onclose?.();
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing) return;
     if (e.key === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       // 창 글쇠(App)가 같은 Esc로 다른 일을 하지 않게 막는다(App은 defaultPrevented를 먼저 본다).
       e.preventDefault();
-      onclose?.();
+      close();
     }
   }
 </script>
@@ -42,7 +48,7 @@
   >
     <div class="head">
       <h2 id="settings-island-title">{SETTINGS_TEXT.title}</h2>
-      <button class="close" aria-label={SETTINGS_TEXT.close} onclick={() => onclose?.()}><span class="keycap">Esc</span></button>
+      <button class="close" aria-label={SETTINGS_TEXT.close} aria-disabled={isWiping()} onclick={close}><span class="keycap">Esc</span></button>
     </div>
     {#if sections.length === 0}
       <p class="empty">{SETTINGS_TEXT.empty}</p>

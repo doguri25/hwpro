@@ -8,6 +8,8 @@ export class DefaultsSession {
   busy = $state(false);
   /** 한 번도 읽지 못했다. */
   failed = $state(false);
+  /** 켜거나 빼는 단추에 답이 왔다(성공이든 실패든): 더 묻지 않는다. */
+  answered = $state(false);
   /** 늦게 온 옛 답이 새 상태를 덮지 않게 하는 차례 번호. */
   private turn = 0;
 
@@ -58,6 +60,7 @@ export class DefaultsSession {
       return false;
     } finally {
       this.busy = false;
+      this.answered = true;
     }
   }
 }

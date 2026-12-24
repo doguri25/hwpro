@@ -106,9 +106,15 @@ fn call(t: &Env, name: &str) -> Result<Value, ErrorCode> {
     dispatch(&t.core, name, json!({})).map_err(|e| e.code)
 }
 
-fn told(supported: bool, is_default: bool, can_undo: bool, ask: bool, manual: bool) -> Value {
-    json!({ "supported": supported, "isDefault": is_default, "canUndo": can_undo, "ask": ask, "manual": manual })
+/// `opens`: 지금 빛글로 열리는 종류. `manual`: 방금 뺐는데 사람이 시스템에서 바꿔야 하는 종류.
+fn told(supported: bool, is_default: bool, can_undo: bool, ask: bool, opens: &[&str], manual: &[&str]) -> Value {
+    json!({ "supported": supported, "isDefault": is_default, "canUndo": can_undo, "ask": ask, "opens": opens, "manual": manual })
 }
+
+const NONE: &[&str] = &[];
+const HWP: &[&str] = &["hwp"];
+const HWPX: &[&str] = &["hwpx"];
+const BOTH: &[&str] = &["hwp", "hwpx"];
 
 #[test]
 fn when_to_ask() {
@@ -117,22 +123,22 @@ fn when_to_ask() {
     let both: &[(DocKind, &str)] = &[(Hwp, "bitgeul"), (Hwpx, "bitgeul")];
     let half: &[(DocKind, &str)] = &[(Hwpx, "bitgeul")];
     for (what, os, want) in [
-        ("다른 앱", FakeOs::with(office), told(true, false, false, true, false)),
-        ("아무것도 없음", FakeOs::with(&[]), told(true, false, false, true, false)),
-        ("한 가지만 우리", FakeOs::with(half), told(true, false, true, true, false)),
-        ("이미 기본 앱", FakeOs::with(both), told(true, true, true, false, false)),
-        ("삼을 수 없는 자리", FakeOs { unusable: true, ..FakeOs::with(office) }, told(false, false, false, false, false)),
+        ("다른 앱", FakeOs::with(office), told(true, false, false, true, NONE, NONE)),
+        ("아무것도 없음", FakeOs::with(&[]), told(true, false, false, true, NONE, NONE)),
+        ("한 가지만 우리", FakeOs::with(half), told(true, false, true, true, HWPX, NONE)),
+        ("이미 기본 앱", FakeOs::with(both), told(true, true, true, false, BOTH, NONE)),
+        ("삼을 수 없는 자리", FakeOs { unusable: true, ..FakeOs::with(office) }, told(false, false, false, false, NONE, NONE)),
     ] {
         let os = Arc::new(os);
         assert_eq!(call(&env(&os), "defaults_status").unwrap(), want, "{what}");
     }
     // 운영체제를 다루는 것이 없는 실행(개발 서버).
-    assert_eq!(call(&env_with(None, |_| {}), "defaults_status").unwrap(), told(false, false, false, false, false));
+    assert_eq!(call(&env_with(None, |_| {}), "defaults_status").unwrap(), told(false, false, false, false, NONE, NONE));
     // 업데이트할 수 없는 자리의 앱(맥의 dmg 안).
     let os = Arc::new(FakeOs::with(office));
     let t = env_with(Some(os), |cfg| cfg.update = Some(UpdateConfig::fake()));
     fake_reset(t.core.config(), false, true);
-    assert_eq!(call(&t, "defaults_status").unwrap(), told(false, false, false, false, false));
+    assert_eq!(call(&t, "defaults_status").unwrap(), told(false, false, false, false, NONE, NONE));
     assert_eq!(call(&t, "defaults_set"), Err(ErrorCode::WriteFailed));
 }
 
@@ -140,7 +146,7 @@ fn when_to_ask() {
 fn asked_once_and_nothing_changes_without_a_yes() {
     let os = Arc::new(FakeOs::with(&[(DocKind::Hwp, "office")]));
     let t = env(&os);
-    assert_eq!(call(&t, "defaults_asked").unwrap(), told(true, false, false, false, false));
+    assert_eq!(call(&t, "defaults_asked").unwrap(), told(true, false, false, false, NONE, NONE));
     assert_eq!(call(&t, "defaults_status").unwrap()["ask"], false);
     assert_eq!(os.app(DocKind::Hwp).as_deref(), Some("office"));
     assert_eq!(os.app(DocKind::Hwpx), None);
@@ -161,10 +167,10 @@ fn set_then_undo_puts_back_what_was_there() {
     use DocKind::{Hwp, Hwpx};
     let os = Arc::new(FakeOs::with(&[(Hwp, "office")]));
     let t = env(&os);
-    assert_eq!(call(&t, "defaults_set").unwrap(), told(true, true, true, false, false));
+    assert_eq!(call(&t, "defaults_set").unwrap(), told(true, true, true, false, BOTH, NONE));
     // 두 번 눌러도 처음에 적은 것이 남는다.
-    assert_eq!(call(&t, "defaults_set").unwrap(), told(true, true, true, false, false));
-    assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, false, false, false, false));
+    assert_eq!(call(&t, "defaults_set").unwrap(), told(true, true, true, false, BOTH, NONE));
+    assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, false, false, false, NONE, NONE));
     assert_eq!(os.app(Hwp).as_deref(), Some("office"));
     assert_eq!(os.app(Hwpx), None);
     assert_eq!(*os.forgot.lock().unwrap(), 0, "빼기는 다른 흔적을 건드리지 않는다");
@@ -176,7 +182,7 @@ fn undo_leaves_alone_what_the_person_changed_since() {
     let t = env(&os);
     call(&t, "defaults_set").unwrap();
     os.now.lock().unwrap().insert("hwp", "viewer".into());
-    assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, false, false, false, false));
+    assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, false, false, false, NONE, NONE));
     assert_eq!(os.app(DocKind::Hwp).as_deref(), Some("viewer"));
 }
 
@@ -200,7 +206,7 @@ fn a_refused_change_is_an_error_and_can_still_be_undone() {
     *os.refuses.lock().unwrap() = Some(DocKind::Hwpx);
     let t = env(&os);
     assert_eq!(call(&t, "defaults_set"), Err(ErrorCode::WriteFailed));
-    assert_eq!(call(&t, "defaults_status").unwrap(), told(true, false, true, false, false));
+    assert_eq!(call(&t, "defaults_status").unwrap(), told(true, false, true, false, HWP, NONE));
     call(&t, "defaults_unset").unwrap();
     assert_eq!(os.app(DocKind::Hwp).as_deref(), Some("office"));
 }
@@ -210,7 +216,7 @@ fn without_a_former_app_the_person_is_told_to_do_it() {
     let os = Arc::new(FakeOs { cannot_clear: true, ..FakeOs::default() });
     let t = env(&os);
     call(&t, "defaults_set").unwrap();
-    assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, true, true, false, true));
+    assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, true, true, false, BOTH, BOTH));
 }
 
 #[test]
@@ -437,14 +443,14 @@ fn ours_only_by_fallback_is_asked_and_can_be_handed_over() {
         std::fs::write(&cache, "[MIME Cache]\napplication/x-hwp=bitgeul.desktop;office.desktop;\napplication/hwp+zip=bitgeul.desktop;\n").unwrap();
         assert_eq!(opens("application/x-hwp"), "bitgeul.desktop");
         let t = real(home);
-        assert_eq!(call(&t, "defaults_status").unwrap(), told(true, false, true, true, false));
+        assert_eq!(call(&t, "defaults_status").unwrap(), told(true, false, true, true, BOTH, NONE));
 
-        assert_eq!(call(&t, "defaults_set").unwrap(), told(true, true, true, false, false));
+        assert_eq!(call(&t, "defaults_set").unwrap(), told(true, true, true, false, BOTH, NONE));
         let text = list_text(home).unwrap();
         assert!(text.contains("application/x-hwp=bitgeul.desktop\n") && text.contains("application/hwp+zip=bitgeul.desktop\n"), "{text}");
 
         // 빼기: hwp는 등록된 다음 앱을 적고, hwpx는 적을 앱이 없어 그렇게 알린다.
-        assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, false, true, false, true));
+        assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, false, true, false, HWPX, HWPX));
         assert_eq!(opens("application/x-hwp"), "office.desktop");
         assert_eq!(opens("application/hwp+zip"), "bitgeul.desktop");
         let text = list_text(home).unwrap();
@@ -518,6 +524,81 @@ fn a_linked_list_stays_a_link() {
         assert_eq!(call(&t, "defaults_set"), Err(ErrorCode::WriteFailed));
         assert!(link() && !real_file.exists());
     });
+}
+
+/// 두 번째 검토 1번: 전의 앱을 지운 뒤에 빼도 다음 앱으로 넘긴다. 켠 적 없이 없는 앱 줄만 남은 때도 같다.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_former_app_that_is_gone_is_passed_over() {
+    in_temp_home("a_former_app_that_is_gone_is_passed_over", |home| {
+        let apps = home.join("data/applications");
+        let p = home.join("config/mimeapps.list");
+        std::fs::write(apps.join("mimeinfo.cache"), "[MIME Cache]\napplication/x-hwp=bitgeul.desktop;office.desktop;\n").unwrap();
+        std::fs::write(&p, "[Default Applications]\napplication/x-hwp=roller.desktop\n").unwrap();
+        let t = real(home);
+        call(&t, "defaults_set").unwrap();
+        std::fs::remove_file(apps.join("roller.desktop")).unwrap();
+        // 여기의 hwpx는 캐시에 없어 줄만 빼면 더는 빛글로 열리지 않는다.
+        assert_eq!(call(&t, "defaults_unset").unwrap()["manual"], json!([]));
+        assert_eq!(opens("application/x-hwp"), "office.desktop");
+        assert!(list_text(home).unwrap().contains("\napplication/x-hwp=office.desktop;roller.desktop\n"), "{:?}", list_text(home));
+
+        // 켠 적 없이 없는 앱 줄만 있다(앱 자료도 새것).
+        for (line, want) in [("gone.desktop", "office.desktop;gone.desktop"), ("gone.desktop;office.desktop", "office.desktop;gone.desktop")] {
+            std::fs::write(&p, format!("[Default Applications]\napplication/x-hwp={line}\n")).unwrap();
+            let t = real(home);
+            assert_eq!(call(&t, "defaults_unset").unwrap()["manual"], json!([]), "{line}");
+            assert_eq!(opens("application/x-hwp"), "office.desktop", "{line}");
+            assert_eq!(list_text(home).unwrap(), format!("[Default Applications]\napplication/x-hwp={want}\n"), "{line}");
+        }
+    });
+}
+
+/// 두 번째 검토 3번: `xdg-mime`은 더 앞선 자리의 다른 앱을 답해도, 파일 관리자는 더한 연결의 우리를 연다.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_added_association_of_ours_is_still_taken_back() {
+    in_temp_home("an_added_association_of_ours_is_still_taken_back", |home| {
+        std::fs::write(home.join("data/applications/mimeinfo.cache"), "[MIME Cache]\napplication/x-hwp=office.desktop;\n").unwrap();
+        let p = home.join("config/mimeapps.list");
+        let ours = "[Added Associations]\napplication/x-hwp=bitgeul.desktop;\napplication/hwp+zip=bitgeul.desktop;\n";
+        std::fs::write(&p, format!("[Default Applications]\napplication/x-hwp=bitgeul.desktop\napplication/hwp+zip=bitgeul.desktop\n\n{ours}")).unwrap();
+        let t = real(home);
+        assert_eq!(call(&t, "defaults_unset").unwrap(), told(true, false, true, false, HWPX, HWPX));
+        let text = list_text(home).unwrap();
+        assert!(text.contains("\napplication/x-hwp=office.desktop\n") && text.ends_with(ours), "{text}");
+
+        // 정한 줄 없이 더한 연결만 있어도 빼기가 보이고 듣는다.
+        std::fs::write(&p, "[Added Associations]\napplication/x-hwp=bitgeul.desktop;\n").unwrap();
+        assert_eq!(opens("application/x-hwp"), "office.desktop");
+        assert_eq!(call(&t, "defaults_status").unwrap()["opens"], json!(["hwp"]));
+        assert_eq!(call(&t, "defaults_unset").unwrap()["opens"], json!([]));
+        assert!(list_text(home).unwrap().contains("application/x-hwp=office.desktop\n"));
+    });
+}
+
+/// 두 번째 검토 4번: 기록 없이 뺄 때는 우리만 빼고 뒤에 남긴 앱을 살린다(이름순 다음 앱이 아니어도).
+#[cfg(target_os = "linux")]
+#[test]
+fn without_a_record_only_our_entry_is_taken_out() {
+    in_temp_home("without_a_record_only_our_entry_is_taken_out", |home| {
+        std::fs::write(home.join("data/applications/mimeinfo.cache"), "[MIME Cache]\napplication/x-hwp=bitgeul.desktop;office.desktop;roller.desktop;\n").unwrap();
+        std::fs::write(home.join("config/mimeapps.list"), "[Default Applications]\napplication/x-hwp=bitgeul.desktop;roller.desktop\n").unwrap();
+        let t = real(home);
+        call(&t, "defaults_unset").unwrap();
+        assert_eq!(opens("application/x-hwp"), "roller.desktop");
+        assert_eq!(list_text(home).unwrap(), "[Default Applications]\napplication/x-hwp=roller.desktop\n");
+    });
+}
+
+/// 두 번째 검토 5번: 설정에서 뺀 것도 답이다(모두 제거는 아니다 — 자료를 통째로 지운다).
+#[test]
+fn taking_it_out_in_settings_answers_the_question() {
+    let os = Arc::new(FakeOs::with(&[(DocKind::Hwp, "bitgeul")]));
+    let t = env(&os);
+    assert_eq!(call(&t, "defaults_status").unwrap()["ask"], true);
+    assert_eq!(call(&t, "defaults_unset").unwrap()["ask"], false);
+    assert_eq!(call(&t, "defaults_status").unwrap()["ask"], false);
 }
 
 /// 진짜 `xdg-mime`으로 넣고 묻고 뺀다.

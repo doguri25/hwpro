@@ -1,7 +1,12 @@
 {
   "supported": true,
   "isDefault": false,
-  "canUndo": false,
+  "canUndo": true,
   "ask": true,
-  "manual": false
+  "opens": [
+    "hwpx"
+  ],
+  "manual": [
+    "hwpx"
+  ]
 }

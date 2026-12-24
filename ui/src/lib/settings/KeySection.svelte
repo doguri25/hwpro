@@ -3,10 +3,10 @@
   // 키 글은 이 컴포넌트의 칸 값에만 잠깐 있다: 저장을 누르면(Enter) 곧바로 칸을 비우고 핵심부로 넘긴다.
   // 전역 상태·localStorage·콘솔·알림·오류 글에 넣지 않는다. 저장된 뒤에는 "저장됨"과 가린 점(늘 같은 수)만 보인다.
   // 보안 저장소를 쓸 수 없으면 칸을 막고 한 줄로 알린다.
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { backend as appBackend, BackendError, type AppBackend, type SecretStatus } from '../backend';
   import { KEY_MASK, KEY_PROVIDER, KEY_TEXT } from './keyText';
-  import { dataChanged } from './dataChanged.svelte';
+  import { dataChanged, wipedVersion } from './dataChanged.svelte';
 
   // 시험만 `backend`를 넘긴다. 설정 섬은 props 없이 그린다.
   let { backend = appBackend }: { backend?: AppBackend } = $props();
@@ -20,6 +20,11 @@
 
   onMount(() => {
     void refresh();
+  });
+
+  const wipesBefore = untrack(wipedVersion);
+  $effect(() => {
+    if (wipedVersion() !== wipesBefore) untrack(() => void refresh());
   });
 
   async function refresh(): Promise<void> {

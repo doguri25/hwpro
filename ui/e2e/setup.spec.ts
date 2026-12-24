@@ -39,13 +39,14 @@ test('settings island shows what the app keeps here and asks to open the folder'
 // 개발 서버에는 운영체제를 만지는 것이 없어 `defaults_*`의 답을 여기서 만든다.
 async function fakeDefaults(page: Page): Promise<string[]> {
   const asked: string[] = [];
-  let now = { supported: true, isDefault: false, canUndo: false, ask: true, manual: false };
+  let now = { supported: true, isDefault: false, canUndo: false, ask: true, opens: [] as string[], manual: [] as string[] };
   await page.route(`${DEV_URL}/cmd/defaults_*`, async (r) => {
     const name = r.request().url().split('/').pop()!;
     asked.push(name);
     if (name === 'defaults_asked') now = { ...now, ask: false };
-    if (name === 'defaults_set') now = { ...now, isDefault: true, canUndo: true, ask: false };
-    if (name === 'defaults_unset') now = { ...now, isDefault: false, canUndo: false };
+    if (name === 'defaults_set') now = { ...now, isDefault: true, canUndo: true, ask: false, opens: ['hwp', 'hwpx'] };
+    // 우분투의 흔한 결과: hwp는 다른 앱으로 넘어가고 hwpx는 열 앱이 없어 남는다.
+    if (name === 'defaults_unset') now = { ...now, isDefault: false, ask: false, opens: ['hwpx'], manual: ['hwpx'] };
     await r.fulfill(answer(now));
   });
   return asked;
@@ -68,6 +69,9 @@ test('asks once, quietly, whether to open hwp with this app; settings turns it o
   await shot(page, `default-settings-${theme}`);
   await section.getByRole('button', { name: '기본 앱에서 빼기' }).click();
   await expect(section.getByRole('button', { name: '기본 앱으로 쓰기' })).toBeVisible();
+  await expect(section.getByTestId('defaults-state')).toHaveText('hwp와 hwpx를 늘 빛글로 열도록 정해 두지 않았습니다. 지금은 hwpx가 빛글로 열립니다.');
+  await expect(section.getByTestId('defaults-note')).toContainText('hwpx는 빛글 대신 열 앱을 정하지 못해');
+  await shot(page, `default-settings-left-${theme}`);
   expect(asked.filter((n) => n === 'defaults_asked')).toHaveLength(1);
   expect(foreignRequests(guard.requests())).toEqual([]);
 });

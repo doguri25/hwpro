@@ -76,7 +76,7 @@ pub trait DefaultApps: Send + Sync {
 }
 
 /// `defaults_*`의 답. 경로도 앱 이름도 없다.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DefaultsStatus {
     /// 이 자리에서 기본 앱을 바꿀 수 있다.
@@ -87,8 +87,10 @@ pub struct DefaultsStatus {
     pub can_undo: bool,
     /// 지금 한 번 물어도 된다(묻는 때는 화면이 더 가린다).
     pub ask: bool,
-    /// 방금 뺀 것 가운데 사람이 시스템 설정에서 바꿔야 하는 것이 있다.
-    pub manual: bool,
+    /// 지금 빛글로 열리는 종류(`"hwp"`, `"hwpx"`). 정해 두지 않고 등록 순서만으로 열리는 것도 든다.
+    pub opens: Vec<&'static str>,
+    /// 방금 뺐는데 빛글 대신 열 앱을 정하지 못해 사람이 시스템에서 바꿔야 하는 종류.
+    pub manual: Vec<&'static str>,
 }
 
 const ASKED: &str = "defaultAsked";
@@ -116,18 +118,21 @@ fn keep_records(dir: &Path, records: Map<String, Value>) -> Result<(), ErrorCode
 /// 지금 상태. 아무것도 바꾸지 않는다.
 pub fn status(cfg: &CoreConfig) -> DefaultsStatus {
     let Some(apps) = usable(cfg) else { return DefaultsStatus::default() };
-    let (mut chosen, mut opens) = (true, false);
+    let (mut chosen, mut opens) = (true, Vec::new());
     for kind in DocKind::ALL {
         let (Ok(ours), Ok(picked)) = (apps.is_ours(kind), apps.is_chosen(kind)) else { return DefaultsStatus::default() };
         chosen &= picked;
-        opens |= ours;
+        if ours {
+            opens.push(kind.ext());
+        }
     }
     DefaultsStatus {
         supported: true,
         is_default: chosen,
-        can_undo: opens || !records(&cfg.data_dir).is_empty(),
+        can_undo: !opens.is_empty() || !records(&cfg.data_dir).is_empty(),
         ask: !chosen && !asked_already(&cfg.data_dir),
-        manual: false,
+        opens,
+        manual: Vec::new(),
     }
 }
 
@@ -159,18 +164,19 @@ pub fn set(cfg: &CoreConfig) -> Result<DefaultsStatus, ErrorCode> {
     Ok(status(cfg))
 }
 
-/// 설정의 빼기: 우리가 바꾼 것을 되돌리고, 그래도 빛글로 열리는 것은 다른 앱에 넘긴다.
+/// 설정의 빼기: 우리가 바꾼 것을 되돌리고, 그래도 빛글로 열리는 것은 다른 앱에 넘긴다. 빼는 것도 답이라 다시 묻지 않는다.
 pub fn unset(cfg: &CoreConfig) -> Result<DefaultsStatus, ErrorCode> {
     let Some(apps) = cfg.default_apps.as_ref() else { return Ok(DefaultsStatus::default()) };
+    settings::set_field(&cfg.data_dir, ASKED, Some(Value::Bool(true)))?;
     let manual = give_up(cfg, apps.as_ref(), true)?;
     Ok(DefaultsStatus { manual, ..status(cfg) })
 }
 
-/// 되돌린다. `hand_over`가 거짓(모두 제거)이면 적어 둔 것만 되돌리고 남의 앱을 새로 정하지 않는다. 사람이 해야 하는 것이
-/// 남으면 참. 되돌리지 못한 것은 적어 둔 채 `WRITE_FAILED`.
-fn give_up(cfg: &CoreConfig, apps: &dyn DefaultApps, hand_over: bool) -> Result<bool, ErrorCode> {
+/// 되돌린다. `hand_over`가 거짓(모두 제거)이면 적어 둔 것만 되돌리고 남의 앱을 새로 정하지 않는다. 사람이 해야 하는 종류를
+/// 돌려준다. 되돌리지 못한 것은 적어 둔 채 `WRITE_FAILED`.
+fn give_up(cfg: &CoreConfig, apps: &dyn DefaultApps, hand_over: bool) -> Result<Vec<&'static str>, ErrorCode> {
     let mut before = records(&cfg.data_dir);
-    let (mut manual, mut failed) = (false, false);
+    let (mut manual, mut failed) = (Vec::new(), false);
     // 넣은 차례의 거꾸로: 처음 것이 적어 둔 "구역·파일이 없었다"가 마지막에 듣는다.
     for kind in DocKind::ALL.into_iter().rev() {
         let prior = before.get(kind.ext()).cloned();
@@ -186,7 +192,9 @@ fn give_up(cfg: &CoreConfig, apps: &dyn DefaultApps, hand_over: bool) -> Result<
         });
         match done {
             Ok(done) => {
-                manual |= !done;
+                if !done {
+                    manual.insert(0, kind.ext());
+                }
                 before.remove(kind.ext());
             }
             Err(_) => failed = true,
@@ -293,22 +301,45 @@ impl XdgDefaults {
         Ok(default_line(&lines, kind.mime()).is_some_and(|(_, v)| first_is_ours(v)))
     }
 
-    /// 그 형식을 열 수 있다고 등록한, 우리 말고 다음 앱. 사용자가 더한 연결이 먼저고(파일 관리자와 같게), 그다음 `mimeinfo.cache`.
-    fn next_app(&self, mime: &str, list: &[u8]) -> Option<String> {
+    fn app_dirs(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        std::iter::once(&self.data_home).chain(&self.data_dirs).map(|d| d.join("applications"))
+    }
+
+    /// 그 이름의 프로그램 항목이 지금 깔려 있는가.
+    fn installed(&self, app: &str) -> bool {
+        !app.contains('/') && self.app_dirs().any(|d| d.join(app).is_file() || d.join(app.replacen('-', "/", 1)).is_file())
+    }
+
+    /// 정한 줄이 없을 때 파일 관리자(GIO)가 보는 차례의 깔린 앱들: 사용자가 더한 연결, 그다음 `mimeinfo.cache`. 뺀 연결은 건너뛴다.
+    fn associated<'a>(&'a self, mime: &str, list: &[u8]) -> impl Iterator<Item = String> + 'a {
         let removed = section_entries(list, REMOVED, mime);
-        let dirs: Vec<PathBuf> = std::iter::once(&self.data_home).chain(&self.data_dirs).map(|d| d.join("applications")).collect();
         let mut found = section_entries(list, ADDED, mime);
-        for dir in &dirs {
+        for dir in self.app_dirs() {
             if let Ok(cache) = fsio::read_plain(&dir.join("mimeinfo.cache")) {
                 found.extend(section_entries(&cache, b"[MIME Cache]", mime));
             }
         }
-        found.into_iter().find(|app| {
-            app != DESKTOP_ID
-                && !removed.contains(app)
-                && !app.contains('/')
-                && dirs.iter().any(|d| d.join(app).is_file() || d.join(app.replacen('-', "/", 1)).is_file())
-        })
+        found.into_iter().filter(move |app| !removed.contains(app) && self.installed(app))
+    }
+
+    /// 그 형식을 열 수 있다고 등록한, 우리 말고 다음 앱.
+    fn next_app(&self, mime: &str, list: &[u8]) -> Option<String> {
+        self.associated(mime, list).find(|app| app != DESKTOP_ID)
+    }
+
+    /// 파일 관리자(GIO)가 우리를 여는가: 사용자 목록의 정한 앱 가운데 깔린 첫 것, 없으면 [`Self::associated`]의 첫 것.
+    /// `xdg-mime`은 더한 연결을 보지 않고 정한 줄의 첫 앱만 보아 답이 다를 수 있다.
+    fn file_manager_opens_ours(&self, kind: DocKind) -> Result<bool, ErrorCode> {
+        let list = Self::read(&self.config_home.join(LIST))?.unwrap_or_default();
+        let first = section_entries(&list, DEFAULTS, kind.mime())
+            .into_iter()
+            .find(|app| self.installed(app))
+            .or_else(|| self.associated(kind.mime(), &list).next());
+        Ok(first.as_deref() == Some(DESKTOP_ID))
+    }
+
+    fn xdg_mime_says_ours(&self, kind: DocKind) -> Result<bool, ErrorCode> {
+        Ok(self.xdg_mime(&["query", "default", kind.mime()])?.trim() == DESKTOP_ID)
     }
 }
 
@@ -412,6 +443,18 @@ fn drop_empty_defaults(lines: &mut Vec<Vec<u8>>) {
     }
 }
 
+/// `키=앱;…` 줄(줄 끝 없이)에서 우리를 뺀 줄. 우리가 없으면 `None`, 남는 앱이 없으면 `Some(None)`.
+fn line_without_us(text: &[u8]) -> Option<Option<Vec<u8>>> {
+    let eq = text.iter().position(|&b| b == b'=')?;
+    let entries: Vec<&[u8]> = text[eq + 1..].split(|&b| b == b';').collect();
+    if !entries.iter().any(|e| is_ours_entry(e)) {
+        return None;
+    }
+    let rest: Vec<&[u8]> = entries.into_iter().filter(|e| !is_ours_entry(e)).collect();
+    let left = rest.iter().any(|e| !e.trim_ascii().is_empty());
+    Some(left.then(|| [&text[..=eq], &rest.join(&b';')].concat()))
+}
+
 /// 연결 구역의 목록들에서 우리만 뺀다. 우리만 있던 줄은 없앤다. 바뀐 것이 없으면 `None`.
 fn without_us(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut inside = false;
@@ -422,18 +465,13 @@ fn without_us(bytes: &[u8]) -> Option<Vec<u8>> {
         if text.starts_with(b"[") {
             inside = [DEFAULTS, ADDED, REMOVED].iter().any(|h| text.starts_with(h));
         } else if inside {
-            if let Some(eq) = text.iter().position(|&b| b == b'=') {
-                let entries: Vec<&[u8]> = text[eq + 1..].split(|&b| b == b';').collect();
-                if entries.iter().any(|e| is_ours_entry(e)) {
-                    changed = true;
-                    let rest: Vec<&[u8]> = entries.into_iter().filter(|e| !is_ours_entry(e)).collect();
-                    if rest.iter().any(|e| !e.trim_ascii().is_empty()) {
-                        out.extend_from_slice(&text[..=eq]);
-                        out.extend_from_slice(&rest.join(&b';'));
-                        out.extend_from_slice(eol);
-                    }
-                    continue;
+            if let Some(kept) = line_without_us(text) {
+                changed = true;
+                if let Some(kept) = kept {
+                    out.extend_from_slice(&kept);
+                    out.extend_from_slice(eol);
                 }
+                continue;
             }
         }
         out.extend_from_slice(line);
@@ -446,13 +484,14 @@ impl DefaultApps for XdgDefaults {
         self.usable
     }
 
+    /// `xdg-mime`이나 파일 관리자 가운데 하나라도 우리를 열면 우리로 열리는 것이다(빼기는 둘 다 넘긴다).
     fn is_ours(&self, kind: DocKind) -> Result<bool, ErrorCode> {
-        Ok(self.xdg_mime(&["query", "default", kind.mime()])?.trim() == DESKTOP_ID)
+        Ok(self.xdg_mime_says_ours(kind)? || self.file_manager_opens_ours(kind)?)
     }
 
     fn is_chosen(&self, kind: DocKind) -> Result<bool, ErrorCode> {
         // 데스크톱 이름이 붙은 목록이 앞설 수 있어 묻는 답도 함께 본다.
-        Ok(self.line_is_ours(kind)? && self.is_ours(kind)?)
+        Ok(self.line_is_ours(kind)? && self.xdg_mime_says_ours(kind)?)
     }
 
     /// 사용자의 목록에 있던 그 형식의 줄, 구역과 파일이 있었는지, 파일이 줄 바꿈으로 끝났는지.
@@ -493,11 +532,15 @@ impl DefaultApps for XdgDefaults {
         let mut lines: Vec<Vec<u8>> = lines.iter().map(|l| l.to_vec()).collect();
         // 적어 둔 줄에 줄 바꿈이 들어 있으면(설정 파일이 상했으면) 우리 줄을 빼기만 한다.
         let old = prior.get("line").and_then(Value::as_str).filter(|l| !l.contains(['\n', '\r']));
-        match old {
-            Some(old) => {
-                let eol = split_eol(&lines[at]).1.to_vec();
-                lines[at] = [old.as_bytes(), &eol].concat();
-            }
+        let (text, eol) = split_eol(&lines[at]);
+        // 적어 둔 줄이 없으면(기록이 없거나 전에 줄이 없었다) 우리만 뺀다. 뒤에 남긴 앱이 있으면 그 줄은 남는다.
+        let new = match old {
+            Some(old) => Some(old.as_bytes().to_vec()),
+            None => line_without_us(text).flatten(),
+        };
+        let removed = new.is_none();
+        match new {
+            Some(new) => lines[at] = [new.as_slice(), eol].concat(),
             None => {
                 lines.remove(at);
             }
@@ -506,7 +549,7 @@ impl DefaultApps for XdgDefaults {
             drop_empty_defaults(&mut lines);
         }
         let mut bytes = lines.concat();
-        if old.is_none() && prior.get("newline") == Some(&Value::Bool(false)) && bytes.ends_with(b"\n") {
+        if removed && prior.get("newline") == Some(&Value::Bool(false)) && bytes.ends_with(b"\n") {
             bytes.pop();
         }
         if prior.get("file") == Some(&Value::Bool(false)) && bytes.trim_ascii().is_empty() {
@@ -522,12 +565,23 @@ impl DefaultApps for XdgDefaults {
         let before = Self::read(&path)?;
         let bytes = before.clone().unwrap_or_default();
         let lines: Vec<&[u8]> = bytes.split_inclusive(|&b| b == b'\n').collect();
-        // 줄이 남아 있으면 사람이 정한 것이다. 손대지 않는다.
-        if default_line(&lines, kind.mime()).is_some() {
+        let former: Vec<&[u8]> = default_line(&lines, kind.mime())
+            .map_or(&b""[..], |(_, v)| v)
+            .split(|&b| b == b';')
+            .map(<[u8]>::trim_ascii)
+            .filter(|e| !e.is_empty())
+            .collect();
+        let usable = |e: &&[u8]| !is_ours_entry(e) && std::str::from_utf8(e).is_ok_and(|a| self.installed(a));
+        // 줄의 첫 앱이 깔려 있으면 사람이 정한 것이 듣고 있다(우리를 여는 것은 더 앞서는 다른 목록이다). 손대지 않는다.
+        if former.first().is_some_and(usable) {
             return Ok(false);
         }
-        let Some(app) = self.next_app(kind.mime(), &bytes) else { return Ok(false) };
-        Self::write(&path, &with_default(&bytes, kind.mime(), app.as_bytes()))?;
+        // 줄의 앱이 지워졌으면 줄의 다음 앱, 그것도 없으면 등록된 다음 앱을 앞에 적는다. 남은 값은 뒤에 둔다.
+        let listed = former.iter().copied().find(|e| usable(e)).map(<[u8]>::to_vec);
+        let Some(app) = listed.or_else(|| self.next_app(kind.mime(), &bytes).map(String::into_bytes)) else { return Ok(false) };
+        let mut value = vec![app.as_slice()];
+        value.extend(former.iter().copied().filter(|e| !is_ours_entry(e) && *e != app.as_slice()));
+        Self::write(&path, &with_default(&bytes, kind.mime(), &value.join(&b';')))?;
         if !self.is_ours(kind)? {
             return Ok(true);
         }

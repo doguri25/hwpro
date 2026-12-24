@@ -10,6 +10,8 @@ import DefaultsSection from './DefaultsSection.svelte';
 import StorageSection from './StorageSection.svelte';
 import KeySection from './KeySection.svelte';
 import WipeSection from './WipeSection.svelte';
+import SettingsIsland from './SettingsIsland.svelte';
+import { dataChanged } from './dataChanged.svelte';
 import { ModelState } from './modelState.svelte';
 
 let cleanup: (() => void)[] = [];
@@ -37,7 +39,7 @@ function put(component: Component<any>, props: Record<string, unknown>) {
 }
 
 const q = (el: Element, id: string) => el.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-const st = (over: Partial<DefaultsStatus> = {}): DefaultsStatus => ({ supported: true, isDefault: false, canUndo: false, ask: true, manual: false, ...over });
+const st = (over: Partial<DefaultsStatus> = {}): DefaultsStatus => ({ supported: true, isDefault: false, canUndo: false, ask: true, opens: [], manual: [], ...over });
 
 function fake(first: DefaultsStatus) {
   const world = { now: first };
@@ -105,19 +107,19 @@ describe('기본 앱', () => {
 
   test('창으로 돌아오면 다시 읽고 낡은 안내를 거둔다', async () => {
     const f = fake(st({ isDefault: true, canUndo: true, ask: false }));
-    f.api.defaultsUnset.mockImplementation(async () => (f.world.now = st({ isDefault: true, canUndo: true, ask: false, manual: true })));
+    f.api.defaultsUnset.mockImplementation(async () => (f.world.now = st({ isDefault: true, canUndo: true, ask: false, opens: ['hwpx'], manual: ['hwpx'] })));
     const section = put(DefaultsSection, { session: f.session });
     await settle();
     await click(q(section, 'default-unset'));
-    expect(section.textContent).toContain(T.manual);
+    expect(section.textContent).toContain(T.manual(['hwpx']));
     window.dispatchEvent(new Event('focus'));
     await settle();
-    expect(section.textContent).toContain(T.manual);
+    expect(section.textContent).toContain(T.manual(['hwpx']));
     f.world.now = st({ ask: false });
     window.dispatchEvent(new Event('focus'));
     await settle();
     expect(section.textContent).toContain(T.notDefault);
-    expect(section.textContent).not.toContain(T.manual);
+    expect(section.textContent).not.toContain(T.manual(['hwpx']));
   });
 
   test('늦게 온 옛 답은 방금 바꾼 상태를 덮지 않는다', async () => {
@@ -203,5 +205,104 @@ describe('지운 것이 목록에 바로 보인다', () => {
     expect(kinds(wipe, 'wipe-items')).not.toContain('models');
     expect(q(wipe, 'wipe-confirm')).not.toBeNull();
     expect(c.api.wipeRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('두 번째 검토', () => {
+  test('정해 두지 않았어도 지금 빛글로 열리는 종류를 말한다', async () => {
+    for (const opens of [['hwpx'], ['hwp', 'hwpx']] as const) {
+      const f = fake(st({ ask: false, canUndo: true, opens: [...opens] }));
+      const section = put(DefaultsSection, { session: f.session });
+      await settle();
+      expect(q(section, 'defaults-state')!.textContent).toBe(`${T.notDefault} ${T.opensNow([...opens])}`);
+    }
+    const none = put(DefaultsSection, { session: fake(st({ ask: false })).session });
+    await settle();
+    expect(q(none, 'defaults-state')!.textContent).toBe(T.notDefault);
+  });
+
+  test('남은 종류만 말한다', () => {
+    expect(T.manual(['hwpx'])).toMatch(/^hwpx는 /);
+    expect(T.manual(['hwp', 'hwpx'])).toMatch(/^hwp와 hwpx는 /);
+    expect(T.opensNow(['hwp'])).toContain('hwp가');
+  });
+
+  test('알약이 떠 있을 때 설정에서 빼면 알약이 사라진다', async () => {
+    const t = await shownPill(st({ canUndo: true, opens: ['hwp'] }));
+    const section = put(DefaultsSection, { session: t.session });
+    await settle();
+    await click(q(section, 'default-unset'));
+    expect(q(t.target, 'default-pill')).toBeNull();
+  });
+
+  test('두 구역은 한 번만 세고, 신호에도 한 번만 다시 센다', async () => {
+    const c = computer();
+    put(StorageSection, { backend: c.backend });
+    put(WipeSection, { backend: c.backend });
+    await settle();
+    expect(c.api.wipePlan).toHaveBeenCalledTimes(1);
+    dataChanged();
+    await settle();
+    expect(c.api.wipePlan).toHaveBeenCalledTimes(2);
+  });
+
+  async function startWipe(c: ReturnType<typeof computer>, el: Element) {
+    q(el, 'wipe-start')!.click();
+    await settle();
+    [...el.querySelectorAll('button')].find((b) => b.textContent!.includes('Enter'))!.click();
+    await settle();
+    expect(c.api.wipeRun).toHaveBeenCalledTimes(1);
+  }
+
+  test('지운 뒤에는 다른 구역도 다시 읽는다', async () => {
+    const c = computer();
+    c.api.wipeRun.mockImplementation(async () => {
+      c.world.models = 0;
+      return { removed: 1, leftover: 0, keysRemoved: false };
+    });
+    const f = fake(st({ isDefault: true, canUndo: true, ask: false }));
+    put(KeySection, { backend: c.backend });
+    const storage = put(StorageSection, { backend: c.backend });
+    const wipe = put(WipeSection, { backend: c.backend });
+    put(DefaultsSection, { session: f.session });
+    await settle();
+    const read = [c.api.secretStatus.mock.calls.length, f.api.defaultsStatus.mock.calls.length];
+    await startWipe(c, wipe);
+    expect(kinds(storage, 'storage-items')).not.toContain('models');
+    expect(c.api.secretStatus.mock.calls.length).toBeGreaterThan(read[0]);
+    expect(f.api.defaultsStatus.mock.calls.length).toBeGreaterThan(read[1]);
+    expect(q(wipe, 'wipe-start')).not.toBeNull();
+  });
+
+  test('다 지웠으면 옛 목록을 그리지 않는다', async () => {
+    const c = computer();
+    c.api.wipeRun.mockImplementation(async () => ({ removed: 1, leftover: 0, keysRemoved: true }));
+    const wipe = put(WipeSection, { backend: c.backend, quit: () => {} });
+    await settle();
+    await startWipe(c, wipe);
+    expect(q(wipe, 'wipe-done')).not.toBeNull();
+    expect(q(wipe, 'wipe-items')).toBeNull();
+  });
+
+  test('지우는 동안에는 설정이 닫히지 않는다', async () => {
+    const c = computer();
+    let done!: (v: unknown) => void;
+    c.api.wipeRun.mockImplementation(() => new Promise((r) => (done = r)));
+    const onclose = vi.fn();
+    const island = put(SettingsIsland, { sections: [], onclose });
+    const wipe = put(WipeSection, { backend: c.backend, quit: () => {} });
+    await settle();
+    await startWipe(c, wipe);
+    const esc = () => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    const inSection = esc();
+    q(wipe, 'wipe-section')!.dispatchEvent(inSection);
+    expect(inSection.defaultPrevented).toBe(true);
+    q(island, 'settings-island')!.dispatchEvent(esc());
+    island.querySelector<HTMLButtonElement>('.close')!.click();
+    expect(onclose).not.toHaveBeenCalled();
+    done({ removed: 1, leftover: 1, keysRemoved: true });
+    await settle();
+    q(island, 'settings-island')!.dispatchEvent(esc());
+    expect(onclose).toHaveBeenCalledTimes(1);
   });
 });

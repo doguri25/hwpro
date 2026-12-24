@@ -2,33 +2,28 @@
   // `/설정`의 "이 컴퓨터에 두는 것" 구역. 종류와 크기는 모두 제거가 지울 것을 세는 `wipe_plan` 그대로다(보이는 것 = 지우는 것).
   // "폴더 열기"는 핵심부에 여는 일만 맡긴다. 화면은 경로를 받지도 보내지도 않는다.
   import { untrack } from 'svelte';
-  import { backend as appBackend, type AppBackend, type WipePlan } from '../backend';
+  import { backend as appBackend, type AppBackend } from '../backend';
   import { STORAGE_TEXT } from './storageText';
   import { itemAmount, WIPE_KIND_LABEL } from './wipeText';
   import { dataVersion } from './dataChanged.svelte';
+  import { planOf } from './wipePlan.svelte';
 
   // 시험만 넘긴다. 설정 섬은 props 없이 그린다.
   let { backend = appBackend }: { backend?: AppBackend } = $props();
 
-  let plan = $state<WipePlan | null>(null);
+  // svelte-ignore state_referenced_locally
+  const counts = planOf(backend);
+  const plan = $derived(counts.plan);
   let failed = $state(false);
   let note = $state('');
   let busy = $state(false);
 
   const shown = $derived(plan ? plan.items.filter((i) => i.count > 0) : []);
 
-  // 처음과, 둔 것이 달라질 때마다 센다. 늦게 온 옛 답은 버린다.
-  let asked = 0;
+  // 처음과, 둔 것이 달라질 때마다 센다("모두 제거"와 같은 셈 하나).
   async function count(): Promise<void> {
-    const mine = ++asked;
-    try {
-      const p = await backend.wipePlan();
-      if (mine !== asked) return;
-      plan = p;
-      failed = false;
-    } catch {
-      if (mine === asked) failed = plan === null;
-    }
+    const ok = await counts.load();
+    failed = !ok && counts.plan === null;
   }
 
   $effect(() => {

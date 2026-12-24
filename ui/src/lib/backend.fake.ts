@@ -4206,7 +4206,7 @@ export class FakeBackend implements AppBackend {
   }
 
   // ---- 기본 앱: 처음 상태는 "바꿀 수 없음"이라 알약이 뜨지 않는다. 시험이 `defaults`를 바꾼다. ----
-  defaults: DefaultsStatus = { supported: false, isDefault: false, canUndo: false, ask: false, manual: false };
+  defaults: DefaultsStatus = { supported: false, isDefault: false, canUndo: false, ask: false, opens: [], manual: [] };
   async defaultsStatus(): Promise<DefaultsStatus> {
     this.record('defaults_status', null);
     return { ...this.defaults };
@@ -4218,12 +4218,12 @@ export class FakeBackend implements AppBackend {
   }
   async defaultsSet(): Promise<DefaultsStatus> {
     this.record('defaults_set', null);
-    this.defaults = { ...this.defaults, isDefault: true, canUndo: true, ask: false };
+    this.defaults = { ...this.defaults, isDefault: true, canUndo: true, ask: false, opens: ['hwp', 'hwpx'] };
     return { ...this.defaults };
   }
   async defaultsUnset(): Promise<DefaultsStatus> {
     this.record('defaults_unset', null);
-    this.defaults = { ...this.defaults, isDefault: false, canUndo: false };
+    this.defaults = { ...this.defaults, isDefault: false, canUndo: false, ask: false, opens: [] };
     return { ...this.defaults };
   }
 

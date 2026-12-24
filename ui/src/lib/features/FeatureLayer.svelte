@@ -5,6 +5,7 @@
   // 카드가 닫히면 `onfocusreturn`으로 초점을 종이에 돌려준다.
   import type { ParaLine } from '../rec/insertLines';
   import SettingsIsland from '../settings/SettingsIsland.svelte';
+  import { isWiping } from '../settings/dataChanged.svelte';
   import { SETTINGS_SECTIONS } from '../settings/sections';
   import PdfCard from '../export/PdfCard.svelte';
   import PrintCard from '../export/PrintCard.svelte';
@@ -83,7 +84,7 @@
 
   /** 설정 섬을 닫고 초점을 종이로 돌린다. */
   export function closeSettings(): void {
-    if (!settingsOpen) return;
+    if (!settingsOpen || isWiping()) return;
     settingsOpen = false;
     onfocusreturn?.();
   }
@@ -133,7 +134,7 @@
 
   /** `/최근`: 최근 문서 카드를 연다. 이미 떠 있으면 초점만 옮긴다. */
   export function openRecent(): void {
-    settingsOpen = false;
+    if (!isWiping()) settingsOpen = false;
     pdf = null;
     print = null;
     listOpen = false;
@@ -159,7 +160,7 @@
   /** `/녹음목록`: 지난 녹음 목록을 연다. 이미 떠 있으면 초점만 옮긴다. 제안 카드가 떠 있어 자리가 없으면 false. */
   export function openRecordings(): boolean {
     if (aiCard) return false;
-    settingsOpen = false;
+    if (!isWiping()) settingsOpen = false;
     recentOpen = false;
     pdf = null;
     print = null;

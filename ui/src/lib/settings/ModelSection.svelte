@@ -3,7 +3,8 @@
   // 상태는 없음(받을 크기, 받다 만 것이 있으면 이어 받기)·받는 중 n%·있음(크기) 셋이고, 경로는 보이지 않는다.
   // 받을 모델이 아직 정해지지 않았으면(`available: false`) 단추 대신 "아직 준비 중" 한 줄.
   // 상태를 읽고 받는 일은 `ModelState`가 한다(녹음 패널의 카드와 같은 것 하나를 본다).
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
+  import { wipedVersion } from './dataChanged.svelte';
   import type { AppBackend } from '../backend';
   import { absentLine, downloadingLine, MODEL_TEXT, presentLine, resumeLabel } from './modelText';
   import { ModelState, voiceModel } from './modelState.svelte';
@@ -28,6 +29,12 @@
     });
   });
   onDestroy(() => own?.dispose());
+
+  // 모두 제거가 모델을 지웠을 수 있다.
+  const wipesBefore = untrack(wipedVersion);
+  $effect(() => {
+    if (wipedVersion() !== wipesBefore) untrack(() => void model.refresh());
+  });
 
   async function download(): Promise<void> {
     note = '';

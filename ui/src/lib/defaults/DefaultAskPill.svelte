@@ -28,9 +28,9 @@
   let closed = $state(false);
   const visible = $derived(shown && !closed && !session.status?.isDefault);
 
-  // 설정에서 켰으면 그 뒤에 빼도 다시 묻지 않는다.
+  // 설정에서 켜거나 뺐으면 답한 것이다(떠 있던 물음도 거둔다).
   $effect(() => {
-    if (shown && session.status?.isDefault) closed = true;
+    if (shown && (session.status?.isDefault || session.answered)) closed = true;
   });
 
   onMount(() => {

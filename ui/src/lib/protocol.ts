@@ -78,20 +78,25 @@ export function isSavedCopy(v: unknown): v is SavedCopy {
   return Object.keys(o).sort().join() === 'copy,name' && Number.isInteger(o.copy) && typeof o.name === 'string';
 }
 
-/** `defaults_*`의 답. 경로도 앱 이름도 없다. `manual`은 방금 뺀 것 가운데 사람이 시스템에서 바꿔야 하는 것이 있다는 뜻. */
+/** 기본 앱을 다루는 파일 종류. */
+export type DocKindName = 'hwp' | 'hwpx';
+
+/** `defaults_*`의 답. 경로도 앱 이름도 없다. `opens`는 지금 빛글로 열리는 종류, `manual`은 방금 뺐는데 사람이 시스템에서 바꿔야 하는 종류. */
 export interface DefaultsStatus {
   supported: boolean;
   isDefault: boolean;
   canUndo: boolean;
   ask: boolean;
-  manual: boolean;
+  opens: DocKindName[];
+  manual: DocKindName[];
 }
 
 export function isDefaultsStatus(v: unknown): v is DefaultsStatus {
   if (typeof v !== 'object' || v === null) return false;
   const o = v as Record<string, unknown>;
-  const keys = ['supported', 'isDefault', 'canUndo', 'ask', 'manual'];
-  return Object.keys(o).length === keys.length && keys.every((k) => typeof o[k] === 'boolean');
+  const flags = ['supported', 'isDefault', 'canUndo', 'ask'];
+  const kinds = (v: unknown) => Array.isArray(v) && v.every((k) => k === 'hwp' || k === 'hwpx');
+  return Object.keys(o).length === 6 && flags.every((k) => typeof o[k] === 'boolean') && kinds(o.opens) && kinds(o.manual);
 }
 
 /** `data_open`의 답. 거짓이면 아직 데이터 폴더가 없다. */

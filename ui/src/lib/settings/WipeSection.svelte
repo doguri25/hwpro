@@ -5,8 +5,9 @@
   // (확인 줄이면 확인만 거두고, 아니면 설정 섬이 닫힌다).
   // 다 지우면 운영체제 방식으로 앱을 지우라는 안내를 보인 뒤 기존 끝내기 길(`confirmExit`)을 부른다. 브라우저 개발 서버에서는 안내만.
   import { onDestroy, onMount, tick, untrack } from 'svelte';
-  import { dataVersion } from './dataChanged.svelte';
-  import { backend as appBackend, BackendError, type AppBackend, type WipeDone, type WipePlan } from '../backend';
+  import { dataChanged, dataVersion, setWiping, wiped } from './dataChanged.svelte';
+  import { planOf } from './wipePlan.svelte';
+  import { backend as appBackend, BackendError, type AppBackend, type WipeDone } from '../backend';
   import { confirmExit } from '../native';
   import { blockedUntitled, itemAmount, WIPE_KIND_LABEL, WIPE_TEXT } from './wipeText';
 
@@ -19,7 +20,9 @@
 
   type Phase = 'loading' | 'ready' | 'confirm' | 'running' | 'done' | 'error';
   let phase = $state<Phase>('loading');
-  let plan = $state<WipePlan | null>(null);
+  // svelte-ignore state_referenced_locally
+  const counts = planOf(backend);
+  const plan = $derived(counts.plan);
   let result = $state<WipeDone | null>(null);
   let note = $state('');
   let root = $state<HTMLElement>();
@@ -42,22 +45,15 @@
 
   onDestroy(() => {
     if (exitTimer !== undefined) clearTimeout(exitTimer);
+    setWiping(false);
   });
 
-  // 다른 구역이 지우거나 저장하면 목록만 갈아 끼운다(확인 줄·지우는 중의 단계는 그대로).
-  let asked = 0;
+  // 둔 것이나 막는 까닭(문서·녹음)이 달라지면 목록만 갈아 끼운다(확인 줄의 단계는 그대로). 지우는 중과 다 지운 뒤에는 세지 않는다.
   async function recount(): Promise<void> {
-    const mine = ++asked;
-    try {
-      const p = await backend.wipePlan();
-      if (mine !== asked || phase === 'running' || phase === 'done') return;
-      plan = p;
-      if (phase === 'error' || phase === 'loading') {
-        phase = 'ready';
-        note = '';
-      }
-    } catch {
-      // 다음 신호 때 다시 센다.
+    if (phase === 'running' || (phase === 'done' && clean)) return;
+    if ((await counts.load()) && (phase === 'error' || phase === 'loading')) {
+      phase = 'ready';
+      note = '';
     }
   }
 
@@ -67,17 +63,18 @@
   });
 
   async function load(): Promise<void> {
-    const mine = ++asked;
-    try {
-      const p = await backend.wipePlan();
-      if (mine !== asked) return;
-      plan = p;
+    if (await counts.load()) {
       phase = 'ready';
-    } catch {
-      plan = null;
+    } else {
       phase = 'error';
       note = WIPE_TEXT.loadFailed;
     }
+  }
+
+  /** 지우기가 답했다(일부만 지웠어도): 지운 것을 보이던 곳들이 다시 읽는다. */
+  function reread(): void {
+    dataChanged();
+    wiped();
   }
 
   async function keepFocus(): Promise<void> {
@@ -102,9 +99,12 @@
     if (phase !== 'confirm') return;
     phase = 'running';
     note = '';
+    setWiping(true);
     try {
       result = await backend.wipeRun();
+      setWiping(false);
       phase = 'done';
+      reread();
       if (clean) {
         exitTimer = setTimeout(() => void quit(), exitDelayMs);
       } else {
@@ -113,7 +113,9 @@
         await load();
       }
     } catch (e) {
+      setWiping(false);
       const blocked = e instanceof BackendError && e.code === 'WIPE_BLOCKED';
+      reread();
       await load();
       if (blocked && plan && !plan.blocked) note = WIPE_TEXT.blockedNow;
       else if (!blocked) note = WIPE_TEXT.failed;
@@ -140,6 +142,8 @@
       if (phase === 'confirm') void wipe();
       else if (phase === 'ready') start();
       else if (phase === 'done' && clean) quitNow();
+    } else if (e.key === 'Escape' && phase === 'running') {
+      e.preventDefault();
     } else if (e.key === 'Escape' && phase === 'confirm') {
       // 확인만 거둔다. 설정 섬은 defaultPrevented를 보고 닫지 않는다.
       e.preventDefault();
@@ -156,7 +160,7 @@
 
   {#if phase === 'loading'}
     <p class="line sub">{WIPE_TEXT.loading}</p>
-  {:else if plan}
+  {:else if plan && phase !== 'error' && !(phase === 'done' && clean)}
     {#if shown.length === 0}
       <p class="line sub">{WIPE_TEXT.nothing}</p>
     {:else}
