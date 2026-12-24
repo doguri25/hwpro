@@ -168,7 +168,7 @@ pub fn run() {
                 let _ = app.emit(open::DOCS_ADDED, &opened);
             }
             update::start(app.handle(), &core);
-            ime::enable_preedit(app.handle());
+            ime::connect(app.handle());
             clipboard::watch();
             Ok(())
         })

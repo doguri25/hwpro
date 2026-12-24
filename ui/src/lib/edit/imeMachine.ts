@@ -27,10 +27,14 @@ export interface ImeState {
   preview: string;
   /** 맥의 고쳐 쓰기: 칸에 있고 아직 확정하지 않은 글자. 없으면 ''. */
   held: string;
+  /** 마지막 미리보기 뒤에 입력기가 쓴 글쇠(229)가 왔다: 뒤따르는 확정은 입력기의 것이다. */
+  keyed: boolean;
+  /** 이미 넣은 글. 새 조합 없이 같은 글로 한 번 더 온 확정은 버린다. 없으면 ''. */
+  again: string;
 }
 
 export function initialIme(): ImeState {
-  return { composing: false, preview: '', held: '' };
+  return { composing: false, preview: '', held: '', keyed: false, again: '' };
 }
 
 /** 고쳐 쓰기로 들어오는 글자(한글 음절이나 자모 하나). */
@@ -73,15 +77,18 @@ function step(s: ImeState, ev: InputEv): Step {
   const same = (out: ImeOut[] = [], preventDefault = false): Step => ({ s, out, preventDefault });
   switch (ev.t) {
     case 'compositionstart':
-      return { s: { ...s, composing: true, preview: '' }, out: [], preventDefault: false };
+      return { s: { ...s, composing: true, preview: '', again: '' }, out: [], preventDefault: false };
     case 'compositionupdate':
       // start 없이 update만 와도(미리보기 꺼진 쪽) 조합 중으로 본다.
-      return { s: { ...s, composing: true, preview: ev.data }, out: [{ o: 'compose', text: ev.data }], preventDefault: false };
+      return { s: { ...s, composing: true, preview: ev.data, keyed: false }, out: [{ o: 'compose', text: ev.data }], preventDefault: false };
     case 'compositionend': {
       const next = { ...s, composing: false, preview: '' };
       if (ev.data !== '') {
-        // 확정. 조합 중이었는지와 무관하게 한 번.
-        return { s: next, out: [{ o: 'commit', text: ev.data }, { o: 'clear' }], preventDefault: false };
+        if (ev.data === s.again) return { s: { ...next, keyed: false, again: '' }, out: [{ o: 'clear' }], preventDefault: false };
+        // 확정. 조합 중이었는지와 무관하게 한 번. 글쇠 없이 왔으면 웹킷이 스스로 확정한 것이라, 입력기가 같은 글을 늦게 또 보낼 수
+        // 있다(docs/dev/M2-조사.md 7.6).
+        const again = s.keyed ? '' : ev.data;
+        return { s: { ...next, keyed: false, again }, out: [{ o: 'commit', text: ev.data }, { o: 'clear' }], preventDefault: false };
       }
       // 빈 끝: 취소. ibus는 확정 앞에 빈 끝을 하나 더 보내므로 조합 중일 때만 미리보기를 비운다.
       return { s: next, out: s.composing ? [{ o: 'compose', text: '' }] : [], preventDefault: false };
@@ -99,7 +106,8 @@ function step(s: ImeState, ev: InputEv): Step {
     case 'paste':
       return same(ev.text === '' ? [] : [{ o: 'paste', text: ev.text }], true);
     case 'keydown':
-      if (ev.isComposing || ev.keyCode === 229) return same();
+      if (ev.keyCode === 229) return { s: { ...s, keyed: true }, out: [], preventDefault: false };
+      if (ev.isComposing) return same();
       return same([{ o: 'key', e: { key: ev.key, keyCode: ev.keyCode } }]);
     case 'blur':
     case 'settle':
