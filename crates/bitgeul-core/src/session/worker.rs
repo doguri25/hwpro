@@ -114,6 +114,8 @@ pub(crate) enum Job {
     ExportCopy(Reply<super::source::SaveBody>),
     /// AI 문맥(첫 바퀴 D3): 고른 범위와 앞뒤 문단의 글, 그때의 수정 번호. 문서를 바꾸지 않는다.
     AiContext { from: TextPos, to: TextPos, reply: Reply<super::AiContext> },
+    /// AI 제안 가운데 문서가 받을 수 있는 것과 뺀 수(`ai_fit::fit`). `revision`은 글을 읽을 때의 수정 번호다. 문서를 바꾸지 않는다.
+    AiFit { changes: Vec<crate::ai::SuggestChange>, revision: u64, reply: Reply<(Vec<crate::ai::SuggestChange>, u32)> },
 }
 
 impl Job {
@@ -219,6 +221,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::AiContext { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::AiFit { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::ExportPdf { reply, .. } => {
@@ -833,6 +838,11 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::AiContext { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let (paras, from, to) = e.ai_paras(&from, &to)?;
                 Ok(super::AiContext { paras, from, to, revision: e.revision() })
+            }),
+            Job::AiFit { changes, revision: read, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = super::ai_fit::fit(side.kind(), e, read, changes);
+                publish(shared, e, revision, side);
+                r
             }),
         };
         if panicked {

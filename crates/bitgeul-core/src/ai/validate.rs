@@ -4,7 +4,7 @@
 //! - 변경마다: 자리표를 되돌리고(보낸 적 없는 자리표면 버림) → 번호표가 보낸 **고칠 문단(target)**을 가리키고 →
 //!   `find`가 그 문단 원래 글에 **정확히 한 번**(겹쳐 세기) 나오고 → 그 범위가 고른 범위 안이고 → `replace`에
 //!   줄바꿈이 없고 → `find`가 글자 묶음을 가르지 않고 → 앞서 받은 변경과 겹치지 않으면 받는다. 하나라도 어긋나면 **그 변경만** 버린다.
-//! - 남은 것이 없으면 `AI_NOT_FOUND`.
+//! - 버린 수를 센다. 남은 것이 없으면 `AI_NOT_FOUND`.
 //! - 한도: 변경은 앞에서부터 [`MAX_CHANGES`]개까지만 보고, `find`·`replace`가 [`MAX_TEXT`]자를 넘으면 버린다.
 //!   `reason`·`note`는 [`MAX_NOTE`]자에서 자른다.
 
@@ -61,9 +61,19 @@ struct RawChange {
     reason: String,
 }
 
-/// 답 글을 검증한다. 받은 변경(문서 차례)과 `note`를 돌려준다.
-pub fn check(answer: &str, ctx: &Context, mapping: &Mapping) -> Result<(Vec<SuggestChange>, String), ErrorCode> {
+/// 검증한 답.
+pub struct Checked {
+    /// 받은 변경(문서 차례).
+    pub changes: Vec<SuggestChange>,
+    pub note: String,
+    /// 버린 변경의 수([`MAX_CHANGES`]를 넘어 보지 않은 것도 센다).
+    pub dropped: u32,
+}
+
+/// 답 글을 검증한다.
+pub fn check(answer: &str, ctx: &Context, mapping: &Mapping) -> Result<Checked, ErrorCode> {
     let reply: Reply = serde_json::from_str(answer.trim()).map_err(|_| ErrorCode::AiRefused)?;
+    let total = reply.changes.len();
     // 받은 변경: (보낸 문단 차례, 시작, 끝, 변경).
     let mut kept: Vec<(usize, u32, u32, SuggestChange)> = Vec::new();
     for raw in reply.changes.into_iter().take(MAX_CHANGES) {
@@ -79,7 +89,11 @@ pub fn check(answer: &str, ctx: &Context, mapping: &Mapping) -> Result<(Vec<Sugg
     }
     kept.sort_by_key(|(k, a, _, _)| (*k, *a));
     let note = mask::unmask(mapping, &reply.note).unwrap_or_default();
-    Ok((kept.into_iter().map(|(_, _, _, c)| c).collect(), cut(&note, MAX_NOTE)))
+    Ok(Checked {
+        dropped: u32::try_from(total - kept.len()).unwrap_or(u32::MAX),
+        changes: kept.into_iter().map(|(_, _, _, c)| c).collect(),
+        note: cut(&note, MAX_NOTE),
+    })
 }
 
 fn one(raw: RawChange, ctx: &Context, mapping: &Mapping) -> Option<(usize, u32, u32, SuggestChange)> {

@@ -311,6 +311,8 @@ export interface AiSuggestion {
   id: string;
   changes: AiChange[];
   note: string;
+  /** 문서와 맞지 않거나 잠긴 곳을 건드려 뺀 제안의 수. `changes`에 있는 것은 모두 넣을 수 있다. */
+  dropped: number;
 }
 
 /** `secret_status`의 답. */

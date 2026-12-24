@@ -4299,6 +4299,7 @@ export class FakeBackend implements AppBackend {
         id: `ai-${++this.aiSeq}`,
         changes: [{ start: { ...a, cell: [] }, end: { ...a, offset: end, cell: [] }, find, replace: `${find} (고침)`, reason: '가짜 제안', edits: [last] }],
         note: '가짜 제공자의 제안입니다.',
+        dropped: 0,
       };
     });
   }

@@ -128,6 +128,8 @@ pub struct SuggestResp {
     pub id: String,
     pub changes: Vec<SuggestChange>,
     pub note: String,
+    /// 문서와 맞지 않아 버린 제안의 수(검증에서 버린 것과 문서가 받지 못하는 것).
+    pub dropped: u32,
 }
 
 /// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
@@ -137,6 +139,7 @@ impl std::fmt::Debug for SuggestResp {
             .field("id", &self.id)
             .field("changes", &self.changes.len())
             .field("note_chars", &self.note.chars().count())
+            .field("dropped", &self.dropped)
             .finish()
     }
 }
@@ -186,8 +189,8 @@ pub fn pipeline(
         user: context::render(&ctx, &masked, &masked_sel, &masked_prompt),
     };
     let answer = ask(&prompt)?;
-    let (changes, note) = validate::check(&answer, &ctx, &mapping)?;
-    Ok(SuggestResp { id: next_id(), changes, note })
+    let validate::Checked { changes, note, dropped } = validate::check(&answer, &ctx, &mapping)?;
+    Ok(SuggestResp { id: next_id(), changes, note, dropped })
 }
 
 fn next_id() -> String {

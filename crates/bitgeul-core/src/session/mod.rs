@@ -10,6 +10,7 @@
 //!   닫기는 탭을 바로 지우고 작업 스레드에 `Finish`를 보낸다(조합 칸 비우기 → 남은 저장 → 끝).
 //!   잠금 순서는 `save` 모듈 머리글에 적었다.
 
+mod ai_fit;
 pub mod gate;
 mod md_blocks;
 mod odt_blocks;
@@ -2191,6 +2192,7 @@ impl DocManager {
     /// 고치기 제안(`ai_suggest`). 문맥을 읽고 → AI 스레드에 요청을 넘기고 → 답을 기다린다. 기다리는 동안 다른 명령
     /// (`doc_edit` 따위)은 막히지 않는다. 고칠 수 없는 문서면 보내지 않고 `NotEditable`. 그만뒀으면(`ai_cancel`)
     /// 답을 버리고 `AiCancelled`, 그사이 문서가 바뀌었으면(수정 번호가 다르면) 버리고 `AiStale`.
+    /// 문서가 받지 못할 제안은 여기서 빼고 `dropped`에 센다(`ai_fit`). 남은 것이 없으면 `AiNotFound`.
     pub fn ai_suggest(
         &self,
         id: &str,
@@ -2229,16 +2231,19 @@ impl DocManager {
         if self.ai.cancelled.load(Ordering::SeqCst) >= ticket {
             return Err(ErrorCode::AiCancelled);
         }
-        let resp = r?;
-        if h.shared.is_closed() {
-            return Err(ErrorCode::UnknownDoc);
+        let mut resp = r?;
+        let changes = std::mem::take(&mut resp.changes);
+        let fit = self.call(id, None, |reply| Job::AiFit { changes, revision: ctx.revision, reply });
+        if self.ai.cancelled.load(Ordering::SeqCst) >= ticket {
+            return Err(ErrorCode::AiCancelled);
         }
-        match h.shared.phase() {
-            Phase::Ready { revision, .. } if revision == ctx.revision => Ok(resp),
-            Phase::Ready { .. } => Err(ErrorCode::AiStale),
-            Phase::Opening(_) => Err(ErrorCode::NotReady),
-            Phase::Failed(code) => Err(code),
+        let (kept, left_out) = fit?;
+        if kept.is_empty() {
+            return Err(ErrorCode::AiNotFound);
         }
+        resp.changes = kept;
+        resp.dropped += left_out;
+        Ok(resp)
     }
 
     /// 진행 중이거나 줄에 선 고치기 요청을 모두 그만둔다(`ai_cancel`). 연결은 끊지 못해도 답은 버린다. 녹음 요약은 그대로 둔다.

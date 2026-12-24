@@ -6,16 +6,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::{FakeAnswer, FakeProvider};
-use bitgeul_core::ai::{ParaRef, SuggestResp};
+use bitgeul_core::ai::{AiProvider, ParaRef, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, TextPos};
 use bitgeul_core::session::DocManager;
-use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, EditFixture};
+use bitgeul_core::testkit::{
+    edit_fixture, edit_fixture_hwpx, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, odt_content_xml, EditFixture,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -176,5 +178,161 @@ fn unchanged_letters_keep_their_look() {
             env.m.redo(&id).unwrap().unwrap();
             assert_eq!((env.text(&id, &at), env.bolds(&id, &at)), (new.to_string(), only(new, &bold)), "{hwpx} {at:?}");
         }
+    }
+}
+
+fn finds(r: &SuggestResp) -> Vec<&str> {
+    r.changes.iter().map(|c| c.find.as_str()).collect()
+}
+
+/// 잠긴 문단의 제안만 빠지고 나머지는 그대로 들어간다.
+#[test]
+fn locked_paragraph_is_left_out() {
+    let env = env();
+    for (name, bytes) in [("잠김.hwp", locked_hwp_fixture()), ("잠김.hwpx", locked_hwpx_fixture())] {
+        let id = env.open(&env.put(name, &bytes));
+        let ai = answer(&[(&body(0), "시험", "검사"), (&body(1), "시험", "검사"), (&body(2), "시험", "검사")]);
+        let r = env.suggest(&id, &body(0), &body(2), &ai).unwrap();
+        assert_eq!((r.changes.len(), r.dropped), (2, 1), "{name}");
+        env.accept(&id, &r).unwrap();
+        let texts: Vec<_> = (0..3).map(|p| env.text(&id, &body(p))).collect();
+        assert_eq!(texts, ["빛글 검사 1-1", "빛글 시험 1-2", "빛글 검사 1-3"], "{name}");
+    }
+}
+
+/// 바뀌는 글자 안쪽에 각주가 있거나 새 글에 제어 글자가 있으면 그 제안만 빠진다.
+#[test]
+fn change_over_a_note_or_with_control_letters_is_left_out() {
+    let env = env();
+    for hwpx in [false, true] {
+        let bytes = if hwpx { edit_fixture_hwpx(EditFixture::Footnote) } else { edit_fixture(EditFixture::Footnote) };
+        let id = env.open(&env.put(if hwpx { "각주.hwpx" } else { "각주.hwp" }, &bytes));
+        assert_eq!(env.text(&id, &body(1)), "각주가 있는 문단");
+        let ai = answer(&[
+            (&body(0), "앞", "\u{1}"),
+            (&body(1), "각주가 ", "주석은"),
+            (&body(1), "문단", "단락"),
+            (&body(2), "뒤", "다음"),
+        ]);
+        let r = env.suggest(&id, &body(0), &body(2), &ai).unwrap();
+        assert_eq!((finds(&r), r.dropped), (vec!["문단", "뒤"], 2), "{hwpx}");
+        env.accept(&id, &r).unwrap();
+        assert_eq!((env.text(&id, &body(1)), env.text(&id, &body(2))), ("각주가 있는 단락".into(), "각주 다음".into()));
+        // 바뀐 글자만 넣으므로 각주를 품은 긴 구간을 통째로 적은 답도 들어간다(각주는 그대로 있다).
+        let whole = answer(&[(&body(1), "각주가 있는 단락", "각주가 있는 큰 문단")]);
+        let r = env.suggest(&id, &body(1), &body(1), &whole).unwrap();
+        assert_eq!(r.dropped, 0);
+        env.accept(&id, &r).unwrap();
+        assert_eq!(env.text(&id, &body(1)), "각주가 있는 큰 문단");
+        let (tx, rx) = channel();
+        env.m.engine_for_test(&id, move |e| tx.send(e.core_for_test().document().sections[0].paragraphs[1].controls.len()).unwrap()).unwrap();
+        assert_eq!(rx.recv().unwrap(), 1, "각주");
+    }
+}
+
+/// 들어갈 것이 하나도 없으면 빈 카드를 띄우지 않고 찾지 못했다고 한다. 문서는 그대로다.
+#[test]
+fn nothing_left_is_not_found() {
+    let env = env();
+    let id = env.open(&env.put("각주.hwp", &edit_fixture(EditFixture::Footnote)));
+    let ai = answer(&[(&body(1), "각주가 ", "주석은"), (&body(0), "앞", "\u{1}")]);
+    assert_eq!(env.suggest(&id, &body(0), &body(1), &ai).unwrap_err(), ErrorCode::AiNotFound);
+    assert_eq!(ai.calls(), 1);
+}
+
+/// 마크다운의 표와 코드, ODT의 목록은 원본 서식을 지키려고 잠겨 있다(한컴 문서의 잠김과 다른 곳에서 안다).
+#[test]
+fn locked_pieces_of_md_and_odt_are_left_out() {
+    let env = env();
+    let md = "첫 문단입니다.\n\n| 가 | 나 |\n| --- | --- |\n| 다 | 라 |\n\n```\nlet x = 1;\n```\n\n끝 문단입니다.\n";
+    let id = env.open(&env.put("글.md", md.as_bytes()));
+    let texts = |id: &str| {
+        let (tx, rx) = channel();
+        env.m.engine_for_test(id, move |e| tx.send(e.para_texts().into_iter().map(|t| t.2).collect::<Vec<_>>()).unwrap()).unwrap();
+        rx.recv().unwrap()
+    };
+    let now = texts(&id);
+    let find = |w: &str| body(now.iter().position(|t| t.contains(w)).unwrap() as u32);
+    let last = body(now.len() as u32 - 1);
+    let ai = answer(&[
+        (&find("첫 문단"), "문단", "단락"),
+        (&find("다"), "없는 글", "글"),
+        (&find("라"), "라", "마"),
+        (&find("let x"), "x = 1", "y = 2"),
+        (&find("끝 문단"), "문단", "단락"),
+    ]);
+    let r = env.suggest(&id, &body(0), &last, &ai).unwrap();
+    assert_eq!((r.changes.len(), r.dropped), (2, 3), "{now:?}");
+    env.accept(&id, &r).unwrap();
+    env.m.save_now(&id).unwrap();
+    let saved = std::fs::read_to_string(env.dir.path().join("글.md")).unwrap();
+    assert_eq!(saved, md.replace("첫 문단", "첫 단락").replace("끝 문단", "끝 단락"));
+
+    let p = |t: &str| format!("<text:p text:style-name=\"Standard\">{t}</text:p>");
+    let list = "<text:list><text:list-item><text:p>목록 글</text:p></text:list-item></text:list>";
+    let mixed = "앞 글 <text:span text:style-name=\"T1\">굵은 글</text:span> 뒤 글";
+    let odt = make_odt_with_content(&odt_content_xml(&(p("첫 문단입니다.") + list + &p(mixed))));
+    let id = env.open(&env.put("글.odt", &odt));
+    assert_eq!(texts(&id), ["첫 문단입니다.", "목록 글", "앞 글 굵은 글 뒤 글"]);
+    let ai = answer(&[
+        (&body(0), "문단", "단락"),
+        (&body(1), "글", "말"),
+        (&body(2), "앞 글", "앞 말"),
+        // 서식이 바뀌는 자리를 걸친 고침은 원문에 적을 수 없다.
+        (&body(2), "굵은 글 뒤", "굵은글뒤"),
+    ]);
+    let r = env.suggest(&id, &body(0), &body(2), &ai).unwrap();
+    assert_eq!((finds(&r), r.dropped), (vec!["문단", "앞 글"], 2));
+    env.accept(&id, &r).unwrap();
+    assert_eq!(texts(&id), ["첫 단락입니다.", "목록 글", "앞 말 굵은 글 뒤 글"]);
+    env.m.save_now(&id).unwrap();
+    env.m.undo(&id).unwrap().unwrap();
+    // 따로는 되지만 함께는 원문에 적을 수 없는 둘(서식 하나를 사이에 두었다): 앞의 것만 남는다.
+    let ai = answer(&[(&body(2), "앞 글", "앞 말"), (&body(2), "뒤 글", "뒤 말")]);
+    let r = env.suggest(&id, &body(2), &body(2), &ai).unwrap();
+    assert_eq!((finds(&r), r.dropped), (vec!["앞 글"], 1));
+    env.accept(&id, &r).unwrap();
+    env.m.undo(&id).unwrap().unwrap();
+    let ai = answer(&[(&body(2), "뒤 글", "뒤 말")]);
+    let r = env.suggest(&id, &body(2), &body(2), &ai).unwrap();
+    assert_eq!((finds(&r), r.dropped), (vec!["뒤 글"], 0));
+    env.accept(&id, &r).unwrap();
+    assert_eq!(texts(&id)[2], "앞 글 굵은 글 뒤 말");
+}
+
+/// 답을 기다리는 동안 한글을 치고 있었으면 제안을 버린다. 치던 글자는 그대로 있다.
+#[test]
+fn letters_being_composed_are_kept_when_the_answer_comes() {
+    let env = env();
+    let (id, _) = env.table_doc(false);
+    let ai = Arc::new(Typing { inner: answer(&[(&body(2), "뒤", "다음")]), then: Mutex::new(None) });
+    let m = Arc::new(env.m);
+    let (m2, id2) = (m.clone(), id.clone());
+    *ai.then.lock().unwrap() = Some(Box::new(move || {
+        m2.compose(&id2, off(&body(0), 1), "하".into()).unwrap();
+    }));
+    let r = m.ai_suggest(&id, body(2), off(&body(2), 6), "고쳐 줘".into(), ai);
+    assert_eq!(r.unwrap_err(), ErrorCode::AiStale);
+    let (tx, rx) = channel();
+    m.engine_for_test(&id, move |e| tx.send((e.is_composing(), e.para_texts()[0].2.clone())).unwrap()).unwrap();
+    assert_eq!(rx.recv().unwrap(), (true, "표하 앞 문단".into()));
+}
+
+/// 답을 내기 직전에 `then`을 한 번 하는 제공자.
+struct Typing {
+    inner: Arc<FakeProvider>,
+    then: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl AiProvider for Typing {
+    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+        if let Some(f) = self.then.lock().unwrap().take() {
+            f();
+        }
+        self.inner.suggest(req)
+    }
+
+    fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
+        self.inner.summarize(req)
     }
 }

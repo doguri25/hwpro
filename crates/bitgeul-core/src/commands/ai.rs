@@ -12,11 +12,12 @@
 //! - `provider`는 지금 `"anthropic"` 하나. 다른 값은 `BAD_ARGS`.
 //!
 //! 말로 고치기(D3):
-//! - `ai_suggest { docId, from, to, prompt }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note }`.
+//! - `ai_suggest { docId, from, to, prompt }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped }`.
 //!   화면은 문서 글을 보내지 않는다 — 핵심부가 그 문서의 작업 스레드에서 고른 문단과 앞뒤 문단을 읽고(`DocManager::ai_context`),
 //!   요청은 관리자의 AI 스레드 하나에서 돈다(문서 고치기를 막지 않는다). 제공자는 `CoreConfig::ai`(시험·개발 서버의 가짜),
 //!   없으면 `ClaudeProvider::new(secret)`. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 요청 중 문서가 바뀌면 `AI_STALE`,
 //!   `ai_cancel`로 그만두면 `AI_CANCELLED`, 고칠 수 없는 문서면 보내지 않고 `NOT_EDITABLE`.
+//!   받은 제안은 모두 문서에 넣을 수 있는 것이다. 문서와 맞지 않거나 잠긴 곳을 건드리는 제안은 빼고 `dropped`에 센다.
 //! - `ai_cancel { target? }` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
 //!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만. 다른 값은 `BAD_ARGS`.
 //! - 요청 말(`prompt`)은 앞뒤 공백을 지운 뒤 1~2000자. 아니면 `BAD_ARGS`. 문서 글·요청 말·키는 로그에 찍지 않는다.

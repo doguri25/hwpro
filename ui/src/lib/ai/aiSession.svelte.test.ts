@@ -63,6 +63,7 @@ describe('AiSession', () => {
     const resp: AiSuggestion = {
       id: 'ai-1',
       note: '',
+      dropped: 0,
       changes: [
         // 한 제안이 두 곳을 고칠 수 있다. 가운데 "나"는 보내지 않는다.
         change(at(0, 0), '가나다', '가가나다다', [edit(at(0, 0), '가', '가가'), edit(at(0, 2), '다', '다다')]),

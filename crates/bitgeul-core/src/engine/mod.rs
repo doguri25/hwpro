@@ -1228,6 +1228,12 @@ impl DocEngine {
         Ok(())
     }
 
+    /// 글자를 바꾸는 명령 하나를 지금 문서에 넣을 수 있는지(자리, 지금 글, 컨트롤, 잠김) 본다. 넣지는 않는다.
+    pub(crate) fn check_one(&self, base: &PreserveBase, cmd: &EditCmd) -> Result<(), EngineError> {
+        edit::validate(&self.core, cmd)?;
+        self.check_locks(base, cmd)
+    }
+
     /// 자리 하나가 지금 `need`만큼 열려 있지 않은가. 편집 지도로 칸 길까지 원본 자리를 찾고(`journal.origin`),
     /// 길 어디서든 새 문단이면 열림, 지도 밖이면 잠김, 원본 자리면 기준의 잠금 지도(`lock_at`)를 따른다.
     /// 최상위 문단이 원본의 통째 열린(Open) 단위면 칸 길을 보지 않고 열림(M2와 같다: 칸 목록 지도가
