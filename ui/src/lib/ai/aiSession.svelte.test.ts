@@ -1,5 +1,5 @@
 import { tick } from 'svelte';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { BackendError, type AiChange, type AiEdit, type AiSuggestion } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import { forgotText } from '../find/findText';
@@ -210,6 +210,48 @@ describe('AiSession', () => {
     expect(await again).toBe('shown');
     expect(s.names().filter((n) => n === 'ai_suggest')).toHaveLength(1);
     expect(s.said).not.toContain(AI_TEXT.stale);
+  });
+
+  test('답을 기다리는 문서가 바뀌면 곧바로 거두고 알린다. 늦게 온 답은 아무것도 하지 않는다', async () => {
+    const s = setup();
+    let answer!: () => void;
+    const held = new Promise<void>((r) => (answer = r));
+    const suggest = s.backend.aiSuggest.bind(s.backend);
+    s.backend.aiSuggest = async (...a) => (await held, suggest(...a));
+    const range = () => ({ from: at(0, 0), to: at(0, 1) });
+    let flushed!: () => void;
+    const settle = () => new Promise<void>((r) => (flushed = r));
+    const p = s.ai.send('고쳐', { docId: s.docId, range, editor: s.editor, settle });
+    // 보내기 전에 닿는 고침은 밀려 있던 입력이다.
+    s.editor.revision = 3;
+    s.ai.docChanged(s.docId, 3);
+    expect(s.ai.askingDoc).toBe(s.docId);
+    flushed();
+    await vi.waitFor(() => expect(s.said).toEqual([AI_TEXT.asking]));
+    // 그 고침의 소식이 늦게 한 번 더 오거나 다른 문서가 바뀌어도 그대로다.
+    s.ai.docChanged(s.docId, 3);
+    s.ai.docChanged('다른 문서', 9);
+    expect(s.ai.askingDoc).toBe(s.docId);
+    s.ai.docChanged(s.docId, 4);
+    expect([s.ai.asking, s.said.at(-1)]).toEqual([false, AI_TEXT.staleAsk]);
+    expect(s.names().filter((n) => n === 'ai_cancel')).toHaveLength(1);
+    // 새 부탁은 막히지 않는다. 앞의 답이 와도 카드나 알림을 만들지 않는다.
+    s.editor.revision = 4;
+    const again = s.ai.send('다시', { docId: s.docId, range, editor: s.editor });
+    answer();
+    expect([await p, await again]).toEqual(['cancelled', 'shown']);
+    expect(s.said).not.toContain(AI_TEXT.busy);
+    expect(s.said).not.toContain(AI_TEXT.stale);
+  });
+
+  test('보이지 못한 제안이 있으면 반영한 뒤에 할 일을 알린다', async () => {
+    const s = setup();
+    const suggest = s.backend.aiSuggest.bind(s.backend);
+    s.backend.aiSuggest = async (...a) => ({ ...(await suggest(...a)), more: 30 });
+    await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 1) }), editor: s.editor });
+    look(s.ai);
+    expect(await s.ai.accept()).toBe('applied');
+    expect(s.said.at(-1)).toBe(`${AI_TEXT.applied(1, 1)} ${AI_TEXT.moreLeft(30)}`);
   });
 
   test('오류 코드마다 사용자 말 한 줄', () => {

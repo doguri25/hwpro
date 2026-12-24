@@ -88,6 +88,8 @@ export class AiSession {
   private busy = false;
   private seq = 0;
   private cancelledSeq = 0;
+  /** 부탁을 보낼 때의 수정 번호. 아직 보내지 않았으면 null: 그때까지 닿는 고침은 밀려 있던 입력이다. */
+  private sentAt: number | null = null;
   /** 되돌릴 수 없게 된 고침이 있다고 알린 문서. 한도에 닿은 뒤에는 고칠 때마다 생기므로 한 번만 알린다. */
   private forgotSaid = new Set<DocId>();
 
@@ -127,6 +129,7 @@ export class AiSession {
     }
     const my = ++this.seq;
     this.askingDoc = docId;
+    this.sentAt = null;
     try {
       await t.settle?.();
       // 기다리는 동안 그만뒀으면 보내지 않는다: 핵심부의 그만두기는 이미 간 요청에만 듣는다.
@@ -137,7 +140,7 @@ export class AiSession {
         return 'noSelection';
       }
       this.say(AI_TEXT.asking, WAIT_MS, docId);
-      const revision = t.editor.revision;
+      const revision = (this.sentAt = t.editor.revision);
       const resp = await this.backend.aiSuggest(docId, range.from, range.to, prompt);
       if (my <= this.cancelledSeq) return 'cancelled';
       if (t.editor.revision !== revision) {
@@ -179,11 +182,16 @@ export class AiSession {
   /** 요청 중 Esc: 핵심부에 그만두라고 하고 답이 와도 버린다. 그 문서가 기다리는 요청이 없으면 아무것도 하지 않고 false. */
   cancel(docId: DocId | null): boolean {
     if (this.askingDoc === null || this.askingDoc !== docId) return false;
+    this.drop(docId, AI_TEXT.cancelled, 4000);
+    return true;
+  }
+
+  /** 기다리는 부탁을 거두고 알린다. 핵심부에도 그만두라고 하고, 늦게 온 답은 버린다. */
+  private drop(docId: DocId, text: string, ms: number): void {
     this.cancelledSeq = this.seq;
     this.askingDoc = null;
-    this.say(AI_TEXT.cancelled, 4000, docId);
+    this.say(text, ms, docId);
     void this.backend.aiCancel().catch(() => {});
-    return true;
   }
 
   /** 그 문서를 닫았거나 다시 열었다: 부탁은 그만두고 제안은 거둔다. */
@@ -279,8 +287,12 @@ export class AiSession {
     this.shown = null;
   }
 
-  /** 카드를 띄운 채 문서가 바뀌었다: 제안의 자리가 낡았으니 거둔다. 이 카드가 하는 고침이면 `accept`가 마무리한다. */
+  /**
+   * 문서가 바뀌었다. 답을 기다리는 문서면 부탁을 거둔다: 수정 번호는 되돌려도 앞으로만 가므로 그 답이 쓰일 길이 없다. 카드를 띄운
+   * 문서면 제안의 자리가 낡았으니 거둔다. 이 카드가 하는 고침이면 `accept`가 마무리한다.
+   */
   docChanged(docId: DocId, revision: number): void {
+    if (this.askingDoc === docId && this.sentAt !== null && revision > this.sentAt) return this.drop(docId, AI_TEXT.staleAsk, 6000);
     if (this.busy || this.shown?.docId !== docId || revision === this.shown.revision) return;
     this.shown = null;
     this.say(AI_TEXT.stale, 5000, docId);
