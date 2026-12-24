@@ -1433,6 +1433,9 @@ mod tests {
         assert!(!gate.decide(Phase::Confirmed), "두 번 답하지 않는다");
     }
 
+    /// 저장을 시킬 때 부르는 것. 값을 주면 저장의 결과로 삼는다.
+    type OnSave<'a> = Box<dyn Fn(&Fake) -> Option<bool> + 'a>;
+
     /// 앱 없이 도는 끝내기. `on_*`은 그 일을 시킬 때마다 부른다.
     struct Fake<'a> {
         gate: &'a ExitGate,
@@ -1443,7 +1446,7 @@ mod tests {
         /// 화면이 답하는가.
         alive: Cell<bool>,
         on_settle: Box<dyn Fn(&Fake) + 'a>,
-        on_save: Box<dyn Fn(&Fake) -> Option<bool> + 'a>,
+        on_save: OnSave<'a>,
         on_ping: Box<dyn Fn(&Fake) + 'a>,
         never: RefCell<Vec<std::sync::mpsc::SyncSender<bool>>>,
     }
