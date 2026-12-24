@@ -38,6 +38,7 @@ pub use locks::{
 };
 pub(crate) use locks::UnitAt;
 pub use verify::{format_bad_refs, format_expect, format_walk, FormatExpect, picture_walk, project_rows, table_walk, text_walk, verify, CellMap, Side, TableMap, PictureHash, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
+pub(crate) use unit_check::undone;
 pub(crate) use verify::verify_with;
 pub use verify::{box_walk, break_walk, layout_expect, look_walk, note_bad_refs, note_format_walk, note_walk, open_core, page_walk, para_breaks, table_look_walk, CellLook, TableLook, LayoutExpect, PageLook, BREAK_COLUMN, BREAK_PAGE};
 

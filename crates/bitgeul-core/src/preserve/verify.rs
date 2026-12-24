@@ -1,4 +1,4 @@
-//! 보존 저장본 검증(조사 2.6): 보존본이 열린다 / 보존본 쪽 수 = R1을 다시 연 쪽 수 / 문단 글 = 지금 문서.
+//! 보존 저장본 검증(조사 2.6): 보존본이 열린다 / 보존본 쪽 수 = R1을 다시 연 쪽 수(모두 되돌려 받은 그대로인 저장본은 빼고, `verify_with`) / 문단 글 = 지금 문서.
 //!
 //! 다시 열기는 메모리를 문서 하나만큼 더 쓰므로 앱 전체에서 한 번에 하나(`VERIFY_SLOT`)만 하고,
 //! 보존본을 열어 재고 닫은 뒤 R1을 연다(둘을 같이 들지 않는다).
@@ -1039,17 +1039,22 @@ pub fn verify(
     expected_pictures: &[PictureHash],
     expected_shapes: &FormatExpect,
 ) -> Result<VerifyReport, VerifyFailure> {
-    verify_with(preserved, r1, expected, expected_pictures, expected_shapes, |_| {})
+    verify_with(preserved, r1, expected, expected_pictures, expected_shapes, || false, |_| {})
 }
 
 /// `verify`와 같고, 다시 연 보존본이 견주기를 지나면 닫기 전에 `look`에도 보인다(큰 문서를 한 번 더 열지 않게). `look`은 검사의
 /// 답을 바꾸지 못한다.
+///
+/// "받은 그대로" 규칙: 쪽 수가 R1과 달라도, `received`(저장본이 받은 파일과 바이트까지 같고 R1은 고치기 전과 줄 배치만 다른가)면
+/// 받는다. 고쳤다가 되돌리면 rhwp가 그 문단의 줄을 다시 재어, 받은 파일에 적힌 줄과 다르면 화면과 R1의 쪽만 달라진다. 저장본은 받은
+/// 파일이므로 달라지게 한 것이 없다. 쪽 수 말고는 그대로 본다(글, 그림, 참조, 서식, 표).
 pub(crate) fn verify_with(
     preserved: &[u8],
     r1: &[u8],
     expected: &[String],
     expected_pictures: &[PictureHash],
     expected_shapes: &FormatExpect,
+    received: impl FnOnce() -> bool,
     look: impl FnOnce(&mut DocumentCore),
 ) -> Result<VerifyReport, VerifyFailure> {
     let _slot = VERIFY_SLOT.lock().unwrap_or_else(|p| p.into_inner());
@@ -1084,7 +1089,7 @@ pub(crate) fn verify_with(
         return Err(VerifyFailure::Tables { index, what });
     }
     drop(r1_core);
-    if page_count != r1_page_count {
+    if page_count != r1_page_count && !received() {
         return Err(VerifyFailure::PageCount { preserved: page_count, r1: r1_page_count });
     }
     // 쪽의 생김새는 맨 뒤에 본다: 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.

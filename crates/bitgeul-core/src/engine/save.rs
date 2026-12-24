@@ -86,7 +86,10 @@ impl SaveSnapshot {
 
     /// `check`와 같고, 다시 연 병합본을 `look`에도 보인다(`preserve::verify_with`).
     pub(crate) fn check_with(&self, bytes: &[u8], look: impl FnOnce(&mut DocumentCore)) -> Result<(), Refusal> {
-        preserve::verify_with(bytes, &self.r1, &self.text, &self.pictures, &self.shapes, look).map(drop).map_err(Refusal::Saved)
+        let received = || bytes == &self.base.orig[..] && preserve::undone(&self.base, &self.r1);
+        preserve::verify_with(bytes, &self.r1, &self.text, &self.pictures, &self.shapes, received, look)
+            .map(drop)
+            .map_err(Refusal::Saved)
     }
 }
 

@@ -112,6 +112,37 @@ pub fn verify_units(
     .unwrap_or(Err(BROKEN))
 }
 
+/// "받은 그대로" 규칙(`verify_with`)의 앞 조건: 모두 되돌린 문서인가. R1의 구역 수와 단위 수가 R0'와 같고, 단위마다 줄 배치를 가리면
+/// 같다. 병합이 고침을 놓쳐 원본을 돌려준 것이면 여기서 거짓이다(R1에는 그 고침이 있다).
+pub(crate) fn undone(base: &PreserveBase, r1: &[u8]) -> bool {
+    let same = |k: usize, now: Option<Vec<UnitHash>>| {
+        let was = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
+        now.is_some_and(|now| now.len() == was.len() && now.iter().zip(was).all(|(n, w)| n.masked == w.masked))
+    };
+    let all = || match base.format {
+        BaseFormat::Hwp => {
+            let r = cfb_streams(r1).ok()?;
+            let (comp, names) = (compressed(&r).ok()?, section_names(&r).ok()?);
+            let hashes = |name: &String| {
+                let b = plain(&r, name, comp).ok()?;
+                units(&parse_recs(&b).ok()?).iter().map(|u| unit_hash(b.get(u.start..u.end)?).ok()).collect()
+            };
+            Some(names.len() == base.sections.len() && names.iter().enumerate().all(|(k, n)| same(k, hashes(n))))
+        }
+        BaseFormat::Hwpx => {
+            let paths = section_paths(r1).ok()?;
+            let mut z = open_zip(r1).ok()?;
+            let mut hashes = |path: &String| {
+                let x = read_text(&mut z, path).ok()?;
+                let pfx = para_prefix(&root_namespaces(&x).ok()?).ok()?;
+                top_units(&x, &pfx).ok()?.into_iter().map(|u| hwpx::unit_hash(x.get(u)?, &pfx).ok()).collect()
+            };
+            Some(paths.len() == base.sections.len() && paths.iter().enumerate().all(|(k, p)| same(k, hashes(p))))
+        }
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(all)).ok().flatten().unwrap_or(false)
+}
+
 // ---- 구역 하나: 단위 짝 ----
 
 /// 형식마다 단위 하나를 견주는 도구.
