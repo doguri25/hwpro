@@ -184,10 +184,11 @@ fn refusal_gives_ai_refused() {
     assert_eq!(provider(&server).suggest(&req()), Err(ErrorCode::AiRefused));
 }
 
+/// 길어서 잘린 답이다. 거절이 아니라 나눠 고르라고 알린다.
 #[test]
-fn max_tokens_gives_refused() {
+fn max_tokens_gives_too_long() {
     let server = serve(200, message("{\"changes\":[", "max_tokens"), Duration::ZERO);
-    assert_eq!(provider(&server).suggest(&req()), Err(ErrorCode::AiRefused));
+    assert_eq!(provider(&server).suggest(&req()), Err(ErrorCode::AiTooLong));
 }
 
 /// 계획의 이름 `401_gives_key_invalid`는 Rust 함수 이름이 숫자로 시작할 수 없어 앞에 `http_`를 붙였다.

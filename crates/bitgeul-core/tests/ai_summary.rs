@@ -730,10 +730,10 @@ fn summary_request_shape() {
     assert!(system.contains("지어내지 않습니다"), "{system}");
 
     // 거절·잘림은 요약을 만들지 않는다. 시간 제한은 요약에도 걸린다.
-    for stop in ["refusal", "max_tokens"] {
+    for (stop, code) in [("refusal", ErrorCode::AiRefused), ("max_tokens", ErrorCode::AiTooLong)] {
         let (base, _, _rx) = serve(message(&ok, stop), Duration::ZERO);
         let p = ClaudeProvider::new(with_key()).with_test_server(&base).unwrap();
-        assert_eq!(p.summarize(&req()), Err(ErrorCode::AiRefused), "{stop}");
+        assert_eq!(p.summarize(&req()), Err(code), "{stop}");
     }
     let (base, _, _rx) = serve(message(&ok, "end_turn"), Duration::from_secs(3));
     let p = ClaudeProvider::new(with_key()).with_test_server(&base).unwrap().with_timeout(Duration::from_millis(200));

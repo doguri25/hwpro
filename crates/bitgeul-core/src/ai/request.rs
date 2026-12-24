@@ -14,7 +14,7 @@
 //!   키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 키는 `Debug`·오류·로그 어디에도 싣지 않는다
 //!   (SDK의 `Debug`는 키를 가리지만, 우리는 클라이언트를 아예 밖으로 내보내지 않는다).
 //! - 실패 대응: 연결 실패 `AI_OFFLINE`, 시간 초과 `AI_TIMEOUT`, 401·403 `AI_KEY_INVALID`, 402(결제)·429(한도) `AI_LIMIT`,
-//!   `stop_reason`이 `refusal`·`max_tokens`면 `AI_REFUSED`, 응답이 크기 한도를 넘거나 400·3xx·형식이 틀리면 `AI_REFUSED`,
+//!   `stop_reason`이 `max_tokens`(잘림)면 `AI_TOO_LONG`, `refusal`이면 `AI_REFUSED`, 응답이 크기 한도를 넘거나 400·3xx·형식이 틀리면 `AI_REFUSED`,
 //!   5xx(서비스 쪽 사정)는 `AI_OFFLINE`, 허용 목록 밖 주소는 `FORBIDDEN`. 콘솔에서 스스로 정한 한도에 닿은 것과 여러 작업
 //!   공간에 걸친 키도 400으로 온다(공식 문서). 오류 글을 읽지 않으므로 가르지 못하고, 화면 글이 함께 말한다.
 
@@ -183,7 +183,9 @@ impl ClaudeProvider {
         };
         match message.stop_reason {
             Some(BetaStopReason::EndTurn) => {}
-            // 거절(대체 모델까지 거절)·잘림·그 밖의 멈춤은 제안·요약을 만들지 않는다.
+            // 답 길이 한도에서 잘렸다. 같은 부탁은 또 잘리므로 양을 줄이라고 알린다.
+            Some(BetaStopReason::MaxTokens) => return Err(ErrorCode::AiTooLong),
+            // 거절(대체 모델까지 거절)·그 밖의 멈춤은 제안·요약을 만들지 않는다.
             _ => return Err(ErrorCode::AiRefused),
         }
         // 대체 모델이 이어받았으면(`fallback` 블록) 그 앞 글은 거절한 모델의 것이라 버리고 뒤 글만 쓴다.
