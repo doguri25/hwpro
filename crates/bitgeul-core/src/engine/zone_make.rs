@@ -18,6 +18,7 @@ use serde::Deserialize;
 use super::control_shift::Controls;
 use super::edit::{self, Applied};
 use super::error::EngineError;
+use super::history::Group;
 use super::host_row::Before;
 use super::journal::EditJournal;
 use super::page_break::with_snapshot;
@@ -745,7 +746,7 @@ impl DocEngine {
         }
         let caret = done.caret.clone();
         let after = self.journal.snapshot(&[section]);
-        self.history.record(&mut self.core, vec![done], before, after, caret_before, now_ms, None);
+        self.history.record(&mut self.core, Group { items: vec![done], before, after, caret_before, last_ms: now_ms, held: false, next: None });
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         if let EditCmd::MakeZone { page, .. } = cmd {

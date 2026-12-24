@@ -305,6 +305,7 @@ fn typing_after_a_paste_follows_the_place() {
 /// 칸, 안쪽 표의 칸, 머리말(표 칸도), 각주(칸 안의 것도), 글상자에 붙이고 거기서 복사한다.
 #[test]
 fn it_works_in_cells_margins_notes_and_boxes() {
+    type Is = fn(&Control) -> bool;
     let deep = |cells: &[(u32, u32, u32)], p: u32, offset: u32| TextPos {
         section: 0,
         para: p,
@@ -312,7 +313,7 @@ fn it_works_in_cells_margins_notes_and_boxes() {
         cell: cells.iter().map(|&(control, cell, para)| CellStep { control, cell, para }).collect(),
     };
     for hwpx in [false, true] {
-        let docs: [(&str, u32, Vec<u8>, fn(&Control) -> bool); 7] = [
+        let docs: [(&str, u32, Vec<u8>, Is); 7] = [
             ("칸", 0, format_fixture_with(hwpx, true), |c| matches!(c, Control::Table(_))),
             ("머리말", 0, zone_fixture(hwpx), |c| matches!(c, Control::Header(_))),
             ("꼬리말", 0, zone_fixture(hwpx), |c| matches!(c, Control::Footer(_))),

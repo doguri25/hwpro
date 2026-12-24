@@ -201,52 +201,36 @@ impl UndoStack {
         })
     }
 
-    /// 요청 하나(실행한 명령들)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
+    /// 요청 하나(실행한 명령들, `last_ms`는 지금)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
     /// 연달아 친 글자(모두 넣기 — 그 글만 덮는 글자 모양이 붙어도 된다, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
     /// 만든 머리말·꼬리말에 바로 이어 친 글은 시간과 상관없이 만든 것과 한 묶음이다(N5: 되돌리기 한 번에 함께 사라진다).
     /// 서식까지 붙인 것(`next`)은 합치지 않는다: 치자마자 붙여도 되돌리면 붙인 것만 사라진다.
     /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다. 방금 넣은 묶음은 버리지 않는다.
-    pub fn record(
-        &mut self,
-        core: &mut DocumentCore,
-        items: Vec<Applied>,
-        before: Before,
-        after: JournalSnapshot,
-        caret_before: TextPos,
-        now_ms: u64,
-        next: Option<NextLook>,
-    ) {
-        if items.is_empty() {
+    pub fn record(&mut self, core: &mut DocumentCore, new: Group) {
+        if new.items.is_empty() {
             return;
         }
         let redo = std::mem::take(&mut self.redo);
         discard_groups(core, redo);
 
         let coalesce = !self.after_history
-            && next.is_none()
-            && all_inserts(&items)
+            && new.next.is_none()
+            && new.all_inserts()
             && self.undo.last().is_some_and(|top| {
                 top.next.is_none()
-                    && (top.made_zone() || (top.all_inserts() && now_ms.saturating_sub(top.last_ms) <= COALESCE_MS))
-                    && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&items[0].forward))
+                    && (top.made_zone() || (top.all_inserts() && new.last_ms.saturating_sub(top.last_ms) <= COALESCE_MS))
+                    && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&new.items[0].forward))
             });
         self.after_history = false;
         match self.undo.last_mut() {
             Some(top) if coalesce => {
-                top.items.extend(items);
-                top.after = after;
-                top.last_ms = now_ms;
+                top.items.extend(new.items);
+                top.after = new.after;
+                top.last_ms = new.last_ms;
             }
-            _ => self.undo.push(Group { items, before, after, caret_before, last_ms: now_ms, held: false, next }),
+            _ => self.undo.push(new),
         }
         self.enforce_limits(core);
-    }
-
-    /// 방금 기록한 묶음은 커서를 지킨다.
-    pub(crate) fn hold_last(&mut self) {
-        if let Some(top) = self.undo.last_mut() {
-            top.held = true;
-        }
     }
 
     /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 커서를 지키는 것이면, 지금 `spot`에 있는 커서가 그 뒤에 있을 자리.

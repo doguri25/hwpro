@@ -682,11 +682,11 @@ impl DocEngine {
             _ => None,
         });
         let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), false));
-        self.history.record(&mut self.core, done, before, after, caret_before, now_ms, next_look);
+        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: next_look };
+        self.history.record(&mut self.core, group);
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         if let Some(spot) = held {
-            self.history.hold_last();
             return Ok(EditResult { skipped, ..self.held_result(spot) });
         }
         if let (EditCmd::InsertPicture { .. }, Some(r)) = (first, &picture) {

@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 use super::edit::{self, positions_of, Applied};
 use super::error::EngineError;
+use super::history::Group;
 use super::host_row::Before;
 use super::journal::EditJournal;
 use super::page_break::with_snapshot_of;
@@ -677,7 +678,7 @@ impl DocEngine {
         let caret = done.caret.clone();
         let after = after_done(&self.core, cmd, &caret);
         let journal = self.journal.snapshot(&reach);
-        self.history.record(&mut self.core, vec![done], before, journal, start, now_ms, None);
+        self.history.record(&mut self.core, Group { items: vec![done], before, after: journal, caret_before: start, last_ms: now_ms, held: false, next: None });
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         Ok(self.edit_result_at(caret, after))
