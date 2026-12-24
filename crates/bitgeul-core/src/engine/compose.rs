@@ -54,7 +54,7 @@ fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
 fn put(core: &mut DocumentCore, journal: &EditJournal, at: &TextPos, after: Option<u32>, text: &str) -> Result<(), EngineError> {
     let seam = journal.seam_at(at);
     if let Some(control) = after {
-        return note_make::put_after(core, at, control, text);
+        return note_make::put_after(core, at, control, text, seam);
     }
     if zone_edit::is_in(core, at) {
         return zone_edit::insert_along(core, at, text, seam);

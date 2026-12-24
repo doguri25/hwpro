@@ -230,6 +230,32 @@ describe('번호 뒤에서 하는 다른 일', () => {
     expect(seen()).toEqual(['가나[1]새', '라마바']);
   });
 
+  test('번호 뒤부터 고른 글 위에서 한글을 조합해도 번호 뒤다', async () => {
+    const { fake, s, send, seen } = await setup(ONE);
+    await send(move('right'), { kind: 'move', motion: 'right', extend: true });
+    await send({ kind: 'compose', text: 'ㅈ' }, { kind: 'compose', text: '자' });
+    const composes = fake.calls.filter((c) => c.name === 'doc_compose').map((c) => c.args as { at: TextPos; after?: number });
+    expect(composes.map((c) => [c.at, c.after])).toEqual(composes.map(() => [body(0, 2), 100]));
+    await send({ kind: 'type', text: '자' }, { kind: 'type', text: '리' });
+    expect([composes.length > 0, seen(), s.caret?.after]).toEqual([true, ['가나[1]자리', '라마바'], undefined]);
+  });
+
+  test('번호 뒤부터 고른 글을 지우거나 잘라낸 뒤 이어 치고 붙인 글도 번호 뒤다', async () => {
+    for (const kind of ['delete', 'backspace', 'cut'] as const) {
+      const { s, send, seen } = await setup(ONE);
+      await send(move('right'), { kind: 'move', motion: 'right', extend: true }, { kind });
+      expect([kind, seen(), s.caret?.after]).toEqual([kind, ['가나[1]', '라마바'], 100]);
+      await send({ kind: 'type', text: '새' }, { kind: 'paste', text: ' 글' });
+      expect([kind, seen()]).toEqual([kind, ['가나[1]새 글', '라마바']]);
+    }
+  });
+
+  test('번호 뒤부터 고른 글을 지운 뒤의 Backspace는 번호 앞 글자가 아니라 각주를 지운다', async () => {
+    const { send, seen, said } = await setup(ONE);
+    await send(move('right'), { kind: 'move', motion: 'right', extend: true }, { kind: 'backspace' }, { kind: 'backspace' });
+    expect([seen(), said]).toEqual([['가나', '라마바'], [NOTE_TEXT.dropped]]);
+  });
+
   test('behindNote: 번호 뒤가 아니면 그대로, 뒤면 첫 넣기나 나누기만 바꾼다', () => {
     const cmds = textToCmds(body(0, 2), '가\n나');
     expect(behindNote(cmds, undefined)).toBe(cmds);

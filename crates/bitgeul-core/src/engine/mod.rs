@@ -589,7 +589,12 @@ impl DocEngine {
             } else {
                 let cmd = lines.next(&self.core, &mut self.journal, cmd, &mut todo, paste.as_mut());
                 let looks = format::run_of_looks(&self.core, std::iter::once(&cmd).chain(&todo).map(Cow::as_ref));
-                beside = note_make::before_cut(&self.core, &cmd);
+                // 화면은 고른 글만 지울 때 그 자리에 빈 넣기를 붙인다. 번호 뒤에 남은 커서는 그대로 번호 뒤다. 다른 자리의 빈 넣기(번호 뒤 Enter)는
+                // 새 자리다.
+                let goes_on = matches!(&*cmd, EditCmd::InsertText { at, text } if text.is_empty() && *at == caret);
+                if !goes_on {
+                    beside = note_make::before_cut(&self.core, &cmd);
+                }
                 ran += looks.max(1);
                 if looks > 0 {
                     let run: Vec<_> = std::iter::once(cmd).chain(todo.drain(..looks - 1)).collect();

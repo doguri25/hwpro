@@ -121,10 +121,8 @@ pub(crate) fn typed(
     if text.is_empty() || !reaches(core, at) {
         return put(core);
     }
-    if let Some(seam) = seam {
-        if fitted(core, at, text, seam)? {
-            return Ok(());
-        }
+    if resumed(core, at, text, seam)? {
+        return Ok(());
     }
     let p = para_at(core, at)?;
     let Some(slot) = slot_at(p, at.offset) else { return put(core) };
@@ -153,6 +151,11 @@ pub(crate) fn typed(
         swap::reflow(core, at)?;
     }
     Ok(())
+}
+
+/// 이어 넣는 자리면(`seam`) 거기에 끼운다. 끼웠으면 `true`다.
+pub(crate) fn resumed(core: &mut DocumentCore, at: &TextPos, text: &str, seam: Option<&Seam>) -> Result<bool, EngineError> {
+    seam.map_or(Ok(false), |seam| fitted(core, at, text, seam))
 }
 
 /// 글을 `seam`이 말하는 자리에 끼운다. 그 자리를 지킬 수 없으면 문단을 그대로 두고 `false`다.

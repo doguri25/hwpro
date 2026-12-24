@@ -608,6 +608,57 @@ fn overwriting_beside_a_slot_stays_outside() {
     }
 }
 
+/// 각주 번호와 틀이 한 자리에 모여도 덮어쓴 글은 지운 글이 있던 자리에 든다: 번호와 틀 사이, 틀과 번호의 뒤, 번호 뒤의 틀 안. 고른 글을
+/// 지운 커서는 번호 뒤라고 답한다(그래서 이어 누른 Backspace는 번호를 지운다). 본문에서는 rhwp가 이런 자리의 글을 지우지 못해 막힌다.
+#[test]
+fn text_between_a_note_number_and_a_slot_is_overwritten_in_place() {
+    /// (꼴, 값이 들었는가, 각주의 자리, 고른 글, 뒤의 문단, 틀의 글)
+    type Case = (Form, bool, usize, (usize, usize), &'static str, &'static str);
+    let cases: [Case; 4] = [
+        (("성명: ", &["이름"], " 귀하"), false, 2, (2, 4), "성명김하 귀하", ""),
+        (("성명: ", &["이름"], " 귀하"), true, 2, (2, 4), "성명김하교장 홍길동 귀하", VALUE),
+        (("", &["이름"], " 귀하"), true, 6, (6, 8), "교장 홍길동김하하", VALUE),
+        (("성명: ", &["이름"], ""), true, 4, (4, 10), "성명: 김하", "김하"),
+    ];
+    for kind in [Kind::Hwp, Kind::Hwpx] {
+        for (form, full, note, (a, b), text, value) in cases {
+            let (o, p) = doc(At::Cell, kind, form);
+            let mut e = open(&if full { filled(&o, &p, form) } else { o });
+            let core = e.core_mut_for_test();
+            core.insert_footnote_by_path_native(0, p.para as usize, &path(&p), note).expect("각주");
+            let o = export(core, kind);
+            for how in 0..3 {
+                let what = format!("{kind:?} {form:?} {full} 길 {how}");
+                let mut e = open(&o);
+                let k = para(e.core_for_test(), &p).controls.iter().position(|c| matches!(c, Control::Footnote(_))).expect("각주") as u32;
+                let behind = |offset: usize, after: Option<u32>, text: &str| match after {
+                    Some(control) => EditCmd::InsertTextAfter { at: at(&p, offset), control, text: text.into() },
+                    None => insert(&p, offset, text),
+                };
+                match how {
+                    0 => drop(e.apply(&[delete(&p, a, b), behind(a, Some(k), "김하")], 0).expect(&what)),
+                    1 => {
+                        let r = e.apply(&[delete(&p, a, b), behind(a, Some(k), "김")], 0).expect(&what);
+                        e.apply(&[behind(a + 1, r.caret.after, "하")], 10).expect(&what);
+                    }
+                    _ => {
+                        let r = e.apply(&[delete(&p, a, b), insert(&p, a, "")], 0).expect(&what);
+                        assert_eq!(r.caret.after, Some(k), "{what}: 번호 뒤");
+                        for t in ["ㄱ", "김"] {
+                            e.compose_at(&at(&p, a), r.caret.after, t).unwrap_or_else(|r| panic!("{what}: 조합 {r:?}"));
+                        }
+                        let r = e.apply(&[behind(a, r.caret.after, "김")], 10).expect(&what);
+                        e.apply(&[behind(a + 1, r.caret.after, "하")], 20).expect(&what);
+                    }
+                }
+                let at_note = para(e.core_for_test(), &p).control_text_positions()[k as usize];
+                assert_eq!(at_note, note, "{what}: 번호의 자리");
+                there_and_back(&mut e, &o, &p, &(text.into(), vec![value.into()]));
+            }
+        }
+    }
+}
+
 /// 이름표의 끝을 Backspace로 지우고 치면, 덮어쓰던 자리가 아니므로 커서가 있는 틀에 든다. 틀을 누르고 쳐도 그렇다.
 #[test]
 fn a_plain_backspace_does_not_shut_the_slot() {

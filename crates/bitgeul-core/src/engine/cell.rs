@@ -148,7 +148,7 @@ pub(crate) fn exec(
         EditCmd::InsertTextAfter { at: p, control, text } => {
             let caret = at(p, cell_para_of(p), p.offset + text.chars().count() as u32);
             touch(core, journal, p)?;
-            note_make::put_after(core, p, *control, text)?;
+            note_make::put_after(core, p, *control, text, journal.seam_at(p))?;
             Ok(Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: caret.clone() }, caret })
         }
         EditCmd::DeleteRange { from, to } => {

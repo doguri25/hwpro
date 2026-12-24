@@ -85,6 +85,7 @@ pub(super) fn keeps(cmd: &EditCmd) -> bool {
     matches!(
         cmd,
         EditCmd::InsertText { .. }
+            | EditCmd::InsertTextAfter { .. }
             | EditCmd::DeleteRange { .. }
             | EditCmd::ReplaceRange { .. }
             | EditCmd::SplitParagraph { .. }
@@ -201,7 +202,7 @@ impl EditJournal {
     /// 글 명령을 하기 전: 다른 자리의 명령이면 적어 둔 것을 잊는다.
     fn meet_seam(&mut self, cmd: &EditCmd) {
         let at = match cmd {
-            EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at } => Some(at),
+            EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } | EditCmd::SplitParagraph { at } => Some(at),
             _ => None,
         };
         self.seam = self.seam.take().filter(|s| at == Some(&s.at));
@@ -211,7 +212,7 @@ impl EditJournal {
     fn follow_seam(&mut self, cmd: &EditCmd) {
         let Some(mut s) = self.seam.take() else { return };
         self.seam = match cmd {
-            EditCmd::InsertText { text, .. } => {
+            EditCmd::InsertText { text, .. } | EditCmd::InsertTextAfter { text, .. } => {
                 if !text.is_empty() {
                     s.at.offset += text.chars().count() as u32;
                     s.raw += text.chars().map(width).sum::<u32>();
@@ -289,6 +290,11 @@ impl Lines {
         let at = match cmd {
             EditCmd::InsertText { at, text } if !text.is_empty() => {
                 meet_front(core, journal, cmd, todo.iter().map(Cow::as_ref));
+                self.typed = Some(end_of(at, text));
+                return None;
+            }
+            // 각주 번호 뒤에 붙인 첫 줄.
+            EditCmd::InsertTextAfter { at, text, .. } if !text.is_empty() => {
                 self.typed = Some(end_of(at, text));
                 return None;
             }
