@@ -5,17 +5,23 @@
 //! `/RhwpLineSegTags`는 갈아 쓴 구역의 해시를 끝에 덧붙인다(`merge` 안 주석). O에 그 표지가 없는 구역(한/글이 쓴
 //! 구역)에 그림(개체)을 품은 R1 단위를 쓸 때는 rhwp가 계산한 최상위 줄 배치(bit 31)를 뺀다(`Base::strip_synth`). 고친
 //! 머리말·꼬리말 안의 문단에도 같은 규칙을 쓴다(`strip_head_line_seg`).
+//!
+//! "없던 줄" 규칙(`new_lines`, `PreserveOptions::drop_new_lines`가 켤 때만): 그런 구역에서, 받은 파일에 줄 배치가 없던 문단(다른
+//! 프로그램이 만든 문서)을 고쳐 쓰면 rhwp가 스스로 잰 줄(bit 31)이 새로 생긴다. 다시 열 때 한/글이 적은 줄로 읽혀, 나머지 문단을 스스로
+//! 재는 문서의 쪽이 갈릴 수 있다. 그 줄을 빼면 받은 파일처럼 여는 프로그램이 잰다. 저장은 먼저 예전대로 줄을 두고, 다시 연 쪽 수가 화면과
+//! 다를 때만 뺀 것을 쓴다(`SaveSnapshot::merged`): 저장되던 문서의 바이트는 바뀌지 않는다.
 //! 갈아 쓸 스트림도 더할 스트림도 없으면 O 바이트를 그대로 돌려준다.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
+use std::ops::Range;
 
 use sha2::{Digest, Sha256};
 
 use super::records::{
     align, cfb_streams, clear_line_seg_bit31, compressed, deflate, ext_payloads, graft_layout, has_gso_control, has_line_seg_bit31,
-    header_attr, parse_recs, plain, section_names, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES,
-    TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
+    header_attr, parse_recs, plain, section_names, self_laid, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit,
+    LINE_COUNT_AT, TAG_DOCUMENT_PROPERTIES, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::locks::{open_heads, open_notes, root_lock};
 use super::note_num::{self, NoteGate, Numbers};
@@ -448,6 +454,8 @@ fn merge_section(
         return Err(misfit);
     }
     let mut used = vec![false; uo.len()];
+    // 받은 본문의 최상위 문단에 줄 배치가 하나도 없는가("없던 줄").
+    let bare = base.strip_synth && !parse_recs(o)?.iter().any(|r| r.tag == TAG_PARA_LINE_SEG && r.level == 1);
     let mut out = Vec::with_capacity(r.len().max(o.len()));
     // 문단 단위는 지도대로, 문단 아닌 꼬리 단위는 같은 순번의 O 단위와 짝짓는다.
     let tail = (0..ur.len() - nrp).map(|t| (nrp + t, Some((nop + t) as u32)));
@@ -540,6 +548,13 @@ fn merge_section(
                 picked = strip_line_seg(&picked)?;
             }
         }
+        if base.strip_synth {
+            let lines = new_lines(o_idx.map(|oi| &o[uo[oi as usize].start..uo[oi as usize].end]), bare, &picked)?;
+            report.new_lines += lines.len() as u32;
+            if opt.drop_new_lines {
+                picked = without_lines(picked, &lines);
+            }
+        }
         if let Some(v) = numbers {
             let p = note_num::Hwp::set(&picked, &v).ok_or(misfit.clone())?;
             report.renumbered += u32::from(from_o && p != picked);
@@ -555,6 +570,41 @@ fn merge_section(
         return Err(PreserveError::Locked { section });
     }
     Ok(out)
+}
+
+/// "없던 줄"(모듈 주석): `x`에서 받은 파일에 줄 배치가 없던 문단에 생긴 rhwp가 스스로 잰 줄마다 (문단 머리의 줄 수 자리, 줄 배치 레코드).
+/// O 단위에 줄 배치가 하나도 없으면 안쪽 문단까지 모두, 최상위 문단에만 없으면 최상위 문단만 본다(줄 배치가 섞여 있는 안쪽 문단은 어느
+/// 것이 받은 줄인지 가르지 못한다). 새 문단(`o` 없음)은 O 본문의 최상위 문단에 줄 배치가 하나도 없을 때(`bare`) 최상위 문단만 본다.
+fn new_lines(o: Option<&[u8]>, bare: bool, x: &[u8]) -> Result<Vec<(usize, Range<usize>)>, PreserveError> {
+    let (top, all) = match o {
+        Some(o) => {
+            let segs: Vec<u16> = parse_recs(o)?.iter().filter(|r| r.tag == TAG_PARA_LINE_SEG).map(|r| r.level).collect();
+            (!segs.contains(&1), segs.is_empty())
+        }
+        None => (bare, false),
+    };
+    let mut out = Vec::new();
+    let mut heads: Vec<Rec> = Vec::new();
+    for r in parse_recs(x)? {
+        if r.tag == TAG_PARA_HEADER && r.end - r.body >= LINE_COUNT_AT.end {
+            heads.push(r);
+        } else if r.tag == TAG_PARA_LINE_SEG && (all || top && r.level == 1) && self_laid(&x[r.body..r.end]) {
+            let head = heads.iter().rev().find(|h| h.level + 1 == r.level);
+            out.extend(head.map(|h| (h.body + LINE_COUNT_AT.start, r.start..r.end)));
+        }
+    }
+    Ok(out)
+}
+
+/// `new_lines`가 찾은 줄을 뺀 단위.
+fn without_lines(mut x: Vec<u8>, lines: &[(usize, Range<usize>)]) -> Vec<u8> {
+    for (at, _) in lines {
+        x[*at..*at + LINE_COUNT_AT.len()].fill(0);
+    }
+    for (_, seg) in lines.iter().rev() {
+        x.drain(seg.clone());
+    }
+    x
 }
 
 /// R1 단위를 쓸 때 줄 배치를 어떻게 둘지(`Base::strip_synth`).

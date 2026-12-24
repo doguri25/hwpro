@@ -21,7 +21,7 @@ pub const TAG_PAGE_DEF: u16 = 73;
 pub const TAG_SHAPE_COMPONENT: u16 = 76;
 pub const TAG_TABLE: u16 = 77;
 /// PARA_HEADER 몸에서 줄 수(u16)가 놓인 자리.
-const LINE_COUNT_AT: std::ops::Range<usize> = 16..18;
+pub(super) const LINE_COUNT_AT: std::ops::Range<usize> = 16..18;
 /// PARA_LINE_SEG 항목 하나의 크기.
 const LINE_SEG_ITEM: usize = 36;
 
@@ -265,7 +265,7 @@ pub fn strip_head_line_seg(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
 }
 
 /// 줄 배치 레코드 몸에 rhwp가 스스로 계산한 줄(bit 31)이 있는가.
-fn self_laid(body: &[u8]) -> bool {
+pub(super) fn self_laid(body: &[u8]) -> bool {
     body.as_chunks::<LINE_SEG_ITEM>().0.iter().any(|item| item[LINE_SEG_ITEM - 1] & 0x80 != 0)
 }
 

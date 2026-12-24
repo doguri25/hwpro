@@ -72,11 +72,25 @@ impl fmt::Display for Refusal {
 /// 저장이 하는 일 가운데 파일을 만지지 않는 두 단계. 저장 스레드와, 용지를 바꾼 뒤의 시험 저장(`page_fit`)이 함께 쓴다.
 impl SaveSnapshot {
     /// 병합하고 단위 검사까지 한 병합본. 단위 검사는 단위 안 병합이 고친 곳 밖을 건드리지 않았는지 한 번 더 본다.
+    ///
+    /// "없던 줄" 규칙(`preserve/hwp.rs`): 줄 배치가 없던 문단에 rhwp가 잰 줄이 생겼고, 그대로는 다시 연 쪽 수가 화면과 다르면 그 줄을 뺀
+    /// 것을 쓴다. 뺀 것도 `check`를 지나야 쓰고, 아니면 예전 것을 돌려준다(부른 쪽의 `check`가 예전 까닭으로 거절한다).
     pub fn merged(&self) -> Result<Vec<u8>, Refusal> {
-        let (bytes, _) =
+        let (bytes, report) =
             preserve::merge(&self.base, &self.r1, &self.journal, &PreserveOptions::default()).map_err(Refusal::Merge)?;
         preserve::verify_units(&self.base, &bytes, &self.r1, &self.journal).map_err(Refusal::Units)?;
+        if report.new_lines > 0 && matches!(self.check(&bytes), Err(Refusal::Saved(VerifyFailure::PageCount { .. }))) {
+            return Ok(self.without_new_lines().filter(|bare| self.check(bare).is_ok()).unwrap_or(bytes));
+        }
         Ok(bytes)
+    }
+
+    /// 줄 배치가 없던 문단에 생긴 줄을 뺀 병합본. 단위 검사까지 지난 것만 준다.
+    fn without_new_lines(&self) -> Option<Vec<u8>> {
+        let opt = PreserveOptions { drop_new_lines: true, ..PreserveOptions::default() };
+        let (bytes, _) = preserve::merge(&self.base, &self.r1, &self.journal, &opt).ok()?;
+        preserve::verify_bare_units(&self.base, &bytes, &self.r1, &self.journal).ok()?;
+        Some(bytes)
     }
 
     /// 병합본 `bytes`(저장은 파일에서 다시 읽은 것)를 다시 열어 이 한 벌의 화면과 견준다.

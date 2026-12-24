@@ -86,7 +86,7 @@ pub enum VerifyFailure {
     Boxes { index: usize },
 }
 
-pub use super::unit_check::verify_units;
+pub use super::unit_check::{verify_bare_units, verify_units};
 
 /// 최상위 문단 글, 그 문단의 표 칸 글(재귀)을 문서 순서로.
 pub fn text_walk(core: &DocumentCore) -> Vec<String> {

@@ -53,6 +53,11 @@
 //! 줄 배치(표 칸 따위)와, 본문 폭이 그대로인 구역의 모든 줄 배치가 없어지지 않았는지도 본다(요소 수가 O와 같거나 R1과 통째로
 //! 같다).
 //!
+//! 없던 줄(hwp만, `verify_bare_units`): 줄을 뺀 병합본(`PreserveOptions::drop_new_lines`)에서는, 구역이 표지로 인증되지 않았는데 R1
+//! 구역은 인증된 것이면(R1의 비트 31 = rhwp가 스스로 잰 줄), O에 줄 배치가 없던 문단에 스스로 잰 줄이 남아서는 안 된다(어기면
+//! `Outside`). O 단위에 줄 배치가 하나도 없으면 단위의 모든 문단을, 최상위 문단에만 없으면 그 문단만 본다. O 본문의 최상위 문단에 줄
+//! 배치가 하나도 없으면 새 최상위 문단도 그렇다. 이 셈도 이 파일에 따로 있다(병합의 `new_lines`를 부르지 않는다).
+//!
 //! 그 밖에서 "같다"는 줄 배치를 가린다(hwp: PARA_LINE_SEG를 빼고 PARA_HEADER 몸 16..18을 0으로. hwpx: 정규화 토큰열이라 접두어·
 //! 문단 `id`·`linesegarray`·같은 묶음 경계를 보지 않는다). 허용 필드는 계획 "허용 필드 표"의 것: hwp 표 CTRL_HEADER 몸
 //! 20..24, 목록 머리 LIST_HEADER 몸 0..2·20..24, hwpx 표 자기 부분의 `sz@height`·`cellSz@height`. 값이 맞는지는 보지
@@ -102,11 +107,31 @@ pub fn verify_units(
     r1: &[u8],
     journal: &EditJournal,
 ) -> Result<(), VerifyFailure> {
+    check_units(base, merged, r1, journal, false)
+}
+
+/// `verify_units`에, 뺀다고 한 줄이 남지 않았는지를 더한 것(모듈 주석 "없던 줄").
+pub fn verify_bare_units(
+    base: &PreserveBase,
+    merged: &[u8],
+    r1: &[u8],
+    journal: &EditJournal,
+) -> Result<(), VerifyFailure> {
+    check_units(base, merged, r1, journal, true)
+}
+
+fn check_units(
+    base: &PreserveBase,
+    merged: &[u8],
+    r1: &[u8],
+    journal: &EditJournal,
+    dropped: bool,
+) -> Result<(), VerifyFailure> {
     if merged == &base.orig[..] {
         return Ok(());
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match base.format {
-        BaseFormat::Hwp => hwp_sections(base, merged, r1, journal),
+        BaseFormat::Hwp => hwp_sections(base, merged, r1, journal, dropped),
         BaseFormat::Hwpx => hwpx_sections(base, merged, r1, journal),
     }))
     .unwrap_or(Err(BROKEN))
@@ -160,6 +185,11 @@ trait Units {
     fn body_width(&self, u: &Self::Buf) -> Option<i64>;
     /// 줄 배치가 맞는가. `o`는 원본에서 온(O와 같거나 용지 값만 심은) 단위일 때만, `wide`는 본문 폭이 바뀐 구역인가.
     fn layout_ok(&self, o: Option<&Self::Buf>, r: &Self::Buf, x: &Self::Buf, wide: bool) -> bool;
+    /// 줄을 뺀 병합본인데 줄 배치가 없던 문단에 rhwp가 스스로 잰 줄이 남지 않았는가(모듈 주석 "없던 줄"). `o`는 짝이 되는 원본 단위(새 단위면
+    /// 없다). 표지가 있는 형식(hwp)에만 있다.
+    fn no_new_lines(&self, _o: Option<&Self::Buf>, _x: &Self::Buf) -> bool {
+        true
+    }
     /// 각주 번호 칸의 값들(문서 차례). 읽지 못하면 `None`.
     fn numbers(&self, u: &Self::Buf) -> Option<Vec<u32>>;
     /// 각주 번호 칸의 값을 `v`로 바꾼 것. 칸 수가 다르면 `None`.
@@ -241,7 +271,8 @@ fn check_section<U: Units>(
             }
         };
         let x = back.as_ref().map_or(*x, |(_, x)| x.borrow());
-        if !ok || (i < s.nrp && !u.layout_ok(kept, r, x, wide)) {
+        let from = m.and_then(|oi| s.o.get(oi as usize).copied());
+        if !ok || (i < s.nrp && !(u.layout_ok(kept, r, x, wide) && u.no_new_lines(from, x))) {
             return Err(out(i));
         }
     }
@@ -738,9 +769,29 @@ fn hwp_tagged(s: &BTreeMap<String, Vec<u8>>, section: &[u8]) -> bool {
     })
 }
 
+/// 단위의 문단마다(문서 차례, 맨 앞이 최상위) (줄 배치가 있는가, 그 줄에 rhwp가 스스로 잰 것이 있는가). 줄 배치는 바로 앞에 나온 한 층
+/// 위의 문단 머리의 것이다.
+fn hwp_lines(u: &[u8]) -> Option<Vec<(bool, bool)>> {
+    let (mut out, mut levels) = (Vec::new(), Vec::new());
+    for r in parse_recs(u).ok()? {
+        if r.tag == TAG_PARA_HEADER {
+            out.push((false, false));
+            levels.push(r.level);
+        } else if r.tag == TAG_PARA_LINE_SEG {
+            let p: &mut (bool, bool) = out.get_mut(levels.iter().rposition(|l| l + 1 == r.level)?)?;
+            *p = (true, p.1 || hwp_self_laid(u.get(r.start..r.end)?));
+        }
+    }
+    Some(out)
+}
+
 struct HwpUnits {
     /// 병합본의 이 구역이 rhwp 줄 배치 표지로 인증됐다(스스로 잰 줄의 비트 31이 뜻을 지닌다).
     tagged: bool,
+    /// 줄을 뺀 병합본이고 R1 구역만 인증됐다(R1에서 온 비트 31이 병합본에서는 한/글의 것으로 읽힌다).
+    lost: bool,
+    /// O 본문의 최상위 문단에 줄 배치가 하나도 없다.
+    bare: bool,
     /// ③ 기준이 덧붙은 값을 가려 글을 열었다.
     ext: bool,
 }
@@ -811,6 +862,22 @@ impl Units for HwpUnits {
                         })
             })
     }
+
+    fn no_new_lines(&self, o: Option<&[u8]>, x: &[u8]) -> bool {
+        !self.lost || hwp_no_new_lines(o, x, self.bare).unwrap_or(false)
+    }
+}
+
+/// `HwpUnits::no_new_lines`의 셈. 읽지 못하면 `None`.
+fn hwp_no_new_lines(o: Option<&[u8]>, x: &[u8], bare: bool) -> Option<bool> {
+    let (top, all) = match o {
+        Some(o) => {
+            let o = hwp_lines(o)?;
+            (o.first().is_some_and(|p| !p.0), !o.iter().any(|p| p.0))
+        }
+        None => (bare, false),
+    };
+    Some(!hwp_lines(x)?.iter().enumerate().any(|(i, p)| p.1 && (all || top && i == 0)))
 }
 
 /// 모든 목록 머리(LIST_HEADER) 몸 0..2(u16) = 그 목록 문단 수.
@@ -991,6 +1058,7 @@ fn hwp_sections(
     merged: &[u8],
     r1: &[u8],
     journal: &EditJournal,
+    dropped: bool,
 ) -> Result<(), VerifyFailure> {
     let o = cfb_streams(&base.orig).map_err(|_| BROKEN)?;
     let x = cfb_streams(merged).map_err(|_| BROKEN)?;
@@ -1016,7 +1084,7 @@ fn hwp_sections(
             continue;
         }
         let rb = plain(&r, name, comp_r).map_err(|_| st)?;
-        let tagged = hwp_tagged(&x, &xb);
+        let (tagged, lost) = (hwp_tagged(&x, &xb), dropped && hwp_tagged(&r, &rb) && !hwp_tagged(&o, &ob));
         let slices = |b: &[u8]| -> Option<(Vec<Range<usize>>, usize)> {
             let us = units(&parse_recs(b).ok()?);
             let paras = us.iter().take_while(|u| u.tag == TAG_PARA_HEADER).count();
@@ -1026,10 +1094,11 @@ fn hwp_sections(
             return Err(st);
         };
         let (Some(o), Some(x), Some(r)) = (cut(&ob, &uo), cut(&xb, &ux), cut(&rb, &ur)) else { return Err(st) };
+        let bare = o.iter().take(nop).all(|u| hwp_lines(u).is_some_and(|l| l.first().is_some_and(|p| !p.0)));
         let sec = Sec { was: was(base, k), o, x, r, nop, nrp };
         let locks = base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]);
         let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
-        check_section(&HwpUnits { tagged, ext: base.options.ext_payload }, section, &sec, (hashes, locks), journal)?;
+        check_section(&HwpUnits { tagged, lost, bare, ext: base.options.ext_payload }, section, &sec, (hashes, locks), journal)?;
     }
     Ok(())
 }

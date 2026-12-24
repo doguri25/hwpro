@@ -8,10 +8,15 @@ use std::io::{Cursor, Read, Write};
 
 use bitgeul_core::engine::save::Refusal;
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
-use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, TAG_CTRL_HEADER, TAG_TABLE};
-use bitgeul_core::preserve::{merge, verify_units, PreserveError, PreserveOptions, VerifyFailure};
+use bitgeul_core::preserve::records::{
+    cfb_streams, compressed, deflate, parse_recs, plain, TAG_CTRL_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_TABLE,
+};
+use bitgeul_core::preserve::{merge, verify_bare_units, verify_units, PreserveError, PreserveOptions, VerifyFailure};
 use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TextPos};
-use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, format_fixture_with, hwp_fixture, hwpx_fixture, EditFixture};
+use bitgeul_core::testkit::{
+    clear_synth_lines, edit_fixture, format_fixture_with, hwp_fixture, hwpx_fixture, inner_hwp_fixture, EditFixture,
+};
+use rhwp::model::control::Control;
 use rhwp::DocumentCore;
 
 const HEADER: &str = "Contents/header.xml";
@@ -111,6 +116,21 @@ fn untagged(file: Vec<u8>) -> Vec<u8> {
     c.into_inner().into_inner()
 }
 
+/// 문단(깊이까지)마다 (층, 적힌 줄 수, 줄 배치 레코드가 있는가).
+fn lines(sec: &[u8]) -> Vec<(u16, u16, bool)> {
+    let recs = parse_recs(sec).expect("레코드");
+    let mut out: Vec<(u16, u16, bool)> = Vec::new();
+    for r in &recs {
+        if r.tag == TAG_PARA_HEADER {
+            out.push((r.level, u16::from_le_bytes([sec[r.body + 16], sec[r.body + 17]]), false));
+        } else if r.tag == TAG_PARA_LINE_SEG {
+            let p = out.iter_mut().rev().find(|p| p.0 + 1 == r.level).expect("문단");
+            p.2 = true;
+        }
+    }
+    out
+}
+
 // ---- 받은 그대로 ----
 
 /// 첫 문단의 줄이 rhwp가 재는 것보다 높게 적힌 문서: 그 문단을 고쳤다 되돌리면 줄이 다시 재어져 쪽 수가 준다.
@@ -157,6 +177,119 @@ fn the_received_file_does_not_stand_for_an_edit() {
         assert!(matches!(got, Err(Refusal::Saved(VerifyFailure::PageCount { preserved: 1, r1: 2 }))), "hwpx={hwpx}: {got:?}");
         assert!(save(&mut e).is_ok(), "hwpx={hwpx}");
     }
+}
+
+// ---- 줄 배치가 없던 문단 ----
+
+/// 어느 문단에도 줄 배치가 적혀 있지 않은 hwp(다른 프로그램이 만든 것).
+fn unlined(o: &[u8]) -> Vec<u8> {
+    let sec = section(o);
+    let mut out = Vec::new();
+    for r in parse_recs(&sec).expect("레코드") {
+        if r.tag == TAG_PARA_LINE_SEG {
+            continue;
+        }
+        let at = out.len() + r.body - r.start;
+        out.extend_from_slice(&sec[r.start..r.end]);
+        if r.tag == TAG_PARA_HEADER {
+            out[at + 16..at + 18].fill(0);
+        }
+    }
+    untagged(with_section(o, &out))
+}
+
+/// rhwp가 스스로 잰 줄(bit 31)이 있는 문단들의 순번.
+fn measured(sec: &[u8]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut paras = 0;
+    for r in parse_recs(sec).expect("레코드") {
+        if r.tag == TAG_PARA_HEADER {
+            paras += 1;
+        } else if r.tag == TAG_PARA_LINE_SEG && sec[r.body..r.end].chunks(36).any(|l| l[35] & 0x80 != 0) {
+            out.push(paras - 1);
+        }
+    }
+    out
+}
+
+/// 줄 배치가 없고, 한 문단에 글자처럼 놓인 표 둘이 있는 문서. 그 문단에 rhwp가 잰 줄을 적어 두면 다시 열 때 한/글의 줄로 읽혀 표가
+/// 다른 자리에 놓이고 쪽 수가 준다.
+fn two_tables() -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Table)).expect("열기");
+    let ps = &mut core.document_mut().sections[0].paragraphs;
+    let Control::Table(t) = &mut ps[1].controls[0] else { panic!("표") };
+    (t.common.treat_as_char, t.common.height) = (true, 20_000);
+    let rows = u32::from(t.row_count);
+    t.cells.iter_mut().for_each(|c| c.height = 20_000 / rows * u32::from(c.row_span));
+    let table = ps[1].controls[0].clone();
+    ps[1].controls.push(table);
+    ps[1].ctrl_data_records.push(None);
+    ps[1].char_count += 8;
+    let after = ps[2].clone();
+    ps.extend(std::iter::repeat_n(after, 18));
+    unlined(&export(&core, false))
+}
+
+/// 저장본이 줄 때문에 화면과 다른 쪽 수로 열리면, 받은 파일에 없던 그 줄을 빼고 저장한다.
+#[test]
+fn lines_that_move_pages_are_left_out() {
+    let o = two_tables();
+    let mut e = edited(&o, &insert(at(1, 0), "가"));
+    let snap = e.export_for_save().expect("내보내기");
+    let (kept, report) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
+    assert!(report.new_lines > 0 && !measured(&section(&kept)).is_empty(), "시험 준비");
+    let got = snap.check(&kept);
+    assert!(matches!(got, Err(Refusal::Saved(VerifyFailure::PageCount { preserved: 1, r1: 2 }))), "시험 준비: {got:?}");
+    let (_, x) = save(&mut e).expect("저장");
+    assert!(lines(&section(&x)).iter().all(|l| l.1 == 0 && !l.2));
+}
+
+/// 쪽 수가 맞으면 예전과 바이트까지 같은 저장본이다: rhwp가 잰 줄을 둔다.
+#[test]
+fn lines_that_agree_stay() {
+    let mut e = edited(&unlined(&hwp_fixture(2)), &insert(at(3, 1), "가"));
+    let (snap, x) = save(&mut e).expect("저장");
+    let (kept, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
+    assert!(x == kept && measured(&section(&x)) == [3]);
+}
+
+/// 줄을 빼는 병합은 받은 파일에 줄 배치가 없던 문단에서만 뺀다(본문, 새 문단, 칸, 안쪽만 열린 단위). 단위 검사는 병합을 믿지 않는다: 뺀다고
+/// 한 줄이 남은 저장본을 막는다.
+#[test]
+fn only_lines_the_received_file_did_not_have_are_dropped() {
+    let split = |at: TextPos| EditCmd::SplitParagraph { at };
+    let bare = PreserveOptions { drop_new_lines: true, ..PreserveOptions::default() };
+    for (o, cmds) in [
+        (hwp_fixture(2), vec![insert(at(3, 1), "가")]),
+        (hwp_fixture(2), vec![split(at(3, 1)), insert(at(6, 0), "가")]),
+        (edit_fixture(EditFixture::Table), vec![insert(cell(1, 3, 1), "가")]),
+        (edit_fixture(EditFixture::Table), vec![split(cell(1, 3, 1)), insert(cell(1, 2, 0), "가")]),
+        (inner_hwp_fixture(), vec![insert(cell(1, 1, 1), "가")]),
+    ] {
+        let mut e = DocEngine::open(&unlined(&o)).expect("열기");
+        e.apply(&cmds, 0).expect("고치기");
+        let snap = e.export_for_save().expect("내보내기");
+        let (x, report) = merge(&snap.base, &snap.r1, &snap.journal, &bare).expect("병합");
+        assert!(report.new_lines > 0, "{cmds:?}: 시험 준비");
+        assert_eq!(measured(&section(&x)), [0; 0], "{cmds:?}");
+        let check = |x: &[u8]| verify_bare_units(&snap.base, x, &snap.r1, &snap.journal);
+        assert_eq!(check(&x), Ok(()), "{cmds:?}");
+        let got = check(&with_section(&x, &section(&snap.r1)));
+        assert!(matches!(got, Err(VerifyFailure::Outside { .. })), "{cmds:?}: {got:?}");
+    }
+    // 줄 배치가 있던 문단(3)의 새 줄은 두고, 없던 문단(5)의 것만 뺀다.
+    let mut core = DocumentCore::from_bytes(&hwp_fixture(1)).expect("열기");
+    clear_synth_lines(&mut core);
+    core.document_mut().sections[0].paragraphs[5].line_segs.clear();
+    let o = untagged(export(&core, false));
+    let had = lines(&section(&o));
+    assert!(had.iter().enumerate().all(|(i, l)| l.2 == (i != 5)), "시험 준비: {had:?}");
+    let mut e = DocEngine::open(&o).expect("열기");
+    e.apply(&[insert(at(3, 1), "가"), insert(at(5, 1), "가")], 0).expect("고치기");
+    let snap = e.export_for_save().expect("내보내기");
+    let (x, report) = merge(&snap.base, &snap.r1, &snap.journal, &bare).expect("병합");
+    assert_eq!((report.new_lines, lines(&section(&x))), (1, had));
+    assert_eq!(verify_bare_units(&snap.base, &x, &snap.r1, &snap.journal), Ok(()));
 }
 
 // ---- 설명문이 없는 표 머리 ----
