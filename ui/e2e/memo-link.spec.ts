@@ -1,6 +1,6 @@
 // 받은 문서의 메모(`/메모`)와 링크 열기(Ctrl을 누른 채 누르기).
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { clickGlyph, editBox, expect, glyphBox, glyphCount, inspectFile, notice, openForEdit, settled, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, glyphCount, inspectFile, notice, openForEdit, resizeThenGlyphBox, settled, test, workCopy } from './fixtures';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -157,8 +157,7 @@ test('링크: 주소가 아주 길어도 가는 곳과 단추가 늘 창 안에 
   await openForEdit(page, theme, path);
   const card = linkCard(page);
   for (const size of [{ width: 960, height: 640 }, { width: 1100, height: 700 }, { width: 1440, height: 900 }, { width: 1240, height: 640 }]) {
-    await page.setViewportSize(size);
-    const b = await glyphBox(page, '웹');
+    const b = await resizeThenGlyphBox(page, size, '웹');
     await page.keyboard.down('Control');
     await page.mouse.click(b.x + b.w / 2, b.y + b.h / 2);
     await page.keyboard.up('Control');

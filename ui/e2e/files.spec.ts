@@ -96,6 +96,8 @@ test('최근 문서: 첫 화면과 /최근에서 열고 뺀다', async ({ page, 
 test('다시 켜면 열어 둔 탭과 보던 쪽이 돌아온다', async ({ page, request, theme }) => {
   test.slow();
   await cmd(request, 'dev_restart', {});
+  // 앞 장면이 적어 둔 탭은 비우고 시작한다(앞 장면이 떨어져도 이 장면은 제 탭만 본다).
+  await cmd(request, 'session_remember', { tabs: [], active: null, settled: true });
   const a = await workCopy(request, 'four-pages.hwpx', `tabs-a-${theme}`);
   const b = await workCopy(request, 'four-pages.hwp', `tabs-b-${theme}`);
   const nameOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);

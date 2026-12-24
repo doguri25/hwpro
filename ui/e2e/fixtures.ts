@@ -457,6 +457,23 @@ export async function glyphBox(
   return box;
 }
 
+/** 창 크기를 바꾸고, 종이가 새 자리를 잡은 뒤(여러 화면에 걸쳐 같은 자리)의 글자 자리를 준다. 바꾸자마자 재면 옛 자리를 누르게 된다. */
+export async function resizeThenGlyphBox(page: Page, size: { width: number; height: number }, ch: string): ReturnType<typeof glyphBox> {
+  await page.setViewportSize(size);
+  let box = await glyphBox(page, ch);
+  let same = 0;
+  await expect
+    .poll(async () => {
+      const width = await page.evaluate(() => new Promise<number>((done) => requestAnimationFrame(() => setTimeout(() => done(innerWidth), 30))));
+      const now = await glyphBox(page, ch);
+      same = width === size.width && now.x === box.x && now.y === box.y ? same + 1 : 0;
+      box = now;
+      return same;
+    }, { message: '창 크기를 바꾼 뒤 멈춘 글자 자리', intervals: [0] })
+    .toBeGreaterThanOrEqual(4);
+  return box;
+}
+
 /** 쪽 그림에서 `ch` 글자가 몇 번 나오는가(지금 붙어 있는 svg를 다시 찾아 읽는다). */
 export async function glyphCount(page: Page, ch: string, index = 0): Promise<number> {
   return paperSvg(page, index).evaluate(

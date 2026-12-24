@@ -57,6 +57,11 @@ jobs:
       - name: 개발 서버 빌드
         run: cargo build -p bitgeul-devserver
 
+      # 빌드 캐시는 `target` 아래의 파일만 지우고 빈 폴더는 되살린다. 그러면 데이터 폴더가 "비어 있지 않은데 빛글 표식이 없는" 폴더가 되어
+      # 앱이 남의 폴더로 본다(모두 제거와 저장 자리 보기가 막힌다). 시험 문서와 데이터 폴더는 늘 새로 만들게 한다.
+      - name: 지난 시험이 남긴 폴더 비우기
+        run: rm -rf target/fixtures
+
       - name: 브라우저 길 시험
         run: pnpm -C ui e2e
 

@@ -166,7 +166,11 @@ for (const ext of ['hwp', 'hwpx']) {
     const slot = page.locator('.scroller .slot[data-page="1"]');
     await slot.evaluate((el) => el.scrollIntoView());
     await expect.poll(() => onHead(1), { message: '둘째 쪽 머리말의 표시' }).toBe(true);
+    // 다른 쪽의 수는 보고 있는 쪽을 따른다. 바꾼 뒤의 알림도 그 쪽을 기준으로 세므로, 첫 쪽으로 돌아온 것을 앱이 안 뒤에 바꾼다.
+    const away = (n: number) => expect(page.getByTestId('find-where')).toContainText(`다른 쪽 ${n}곳`);
+    await away(22);
     await page.locator('.scroller').evaluate((el) => (el.scrollTop = 0));
+    await away(20);
 
     await bar(page).press('Enter');
     await expect(notice(page)).toHaveText('34곳을 바꿨습니다(머리말 1곳, 꼬리말 1곳, 각주 2곳). 이 가운데 다른 쪽의 것이 20곳입니다.');
