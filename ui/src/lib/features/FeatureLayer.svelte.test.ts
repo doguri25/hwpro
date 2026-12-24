@@ -111,7 +111,7 @@ async function yielding() {
   const run = (kind: 'check' | 'memo' | 'summary' | 'recordings') =>
     runFeature({ kind, arg: '' }, {
       tab: { docId, name: 'a.hwp', status: { state: 'ready' } } as unknown as FeatureCtx['tab'],
-      backend, layer: layer as unknown as FeatureLayerApi, inApp: false, isMac: false, say, focusDoc() {}, check, memo, summary, view: undefined,
+      backend, layer: layer as unknown as FeatureLayerApi, inApp: false, isMac: false, say, missed: (_, m) => say(m), focusDoc() {}, check, memo, summary, view: undefined,
       rec: { state: 'done', info: { recId: 'r1', hasTranscript: true }, finishing: false } as unknown as FeatureCtx['rec'],
     });
   return { backend, docId, ai, check, memo, link, summary, layer, props, text, calm, suggest, run, said };

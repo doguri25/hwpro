@@ -1,6 +1,7 @@
 // 탭을 바꿔도 하던 일이 그대로 끝난다: 남은 일이 있는 문서 보기는 숨긴 채 살려 두고, 다 하면 내린다.
 import { describe, expect, test, vi } from 'vitest';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
+import { EXPORT_TEXT } from '../export/exportText';
 import { TABLE_TEXT } from '../table/tableText';
 import { clip, commit, compose, key, tabApps, type, type TestApp } from './tabFixture';
 
@@ -61,7 +62,7 @@ describe('탭을 바꿔도 앞서 한 차례대로 끝난다', () => {
     });
   }
 
-  // 상자는 본문 문단 0에 달려 본문에, 또는 아래 여백에 놓였다. 누른 답은 아래 여백에서는 편집 줄 밖으로 온다.
+  // 상자는 본문 문단 0에 달려 본문에, 또는 아래 여백에 놓였다.
   for (const [where, y] of [['본문', 400], ['아래 여백', 1073]] as const) {
     for (const when of ['떠난 사이에', '돌아온 뒤에']) {
       test(`${where}의 글상자를 누르고 치고 붙이다 다녀오면 이어서 상자에 친다(누른 답이 ${when} 온다)`, async () => {
@@ -270,4 +271,53 @@ test('지우던 Backspace를 누른 채 탭을 바꿔도 다른 문서를 지우
   key(s.ta(), 'End');
   await hold();
   expect(s.fake.textOf(s.a)).toEqual(['표 앞 문단입니다.', '', '', '', '', '', '표 뒤 문단']);
+});
+
+// PDF·인쇄 카드는 탭을 옮겨도 남고, 다른 문서의 카드가 뜨면 자리를 내준다.
+describe('다른 문서의 PDF·인쇄 카드를 연 뒤에 온 실패는 문서 이름과 함께 알린다', () => {
+  const open = async (s: TestApp, how: string) => {
+    key(s.ta(), how === 'pdf' ? 'E' : 'p', { ctrlKey: true, shiftKey: how === 'pdf', code: how === 'pdf' ? 'KeyE' : 'KeyP' });
+    await s.calm();
+    const card = document.querySelector<HTMLElement>(`[data-testid="${how}-card"]`)!;
+    expect(card).not.toBeNull();
+    return card;
+  };
+
+  test.each([
+    ['pdf', EXPORT_TEXT.exportFailed, '나.pdf로 내보냈습니다'],
+    ['print', EXPORT_TEXT.printFailed, '보냈습니다'],
+  ] as const)('%s: 뒤이은 문서의 성공 알림도 그것을 덮지 않는다', async (how, why, done) => {
+    const s = await setup();
+    const wait: ((ok: boolean) => void)[] = [];
+    const gate = () => new Promise<void>((r, no) => wait.push((ok) => (ok ? r() : no(new Error('실패')))));
+    const { pdfExport, docPrint } = s.fake;
+    s.fake.pdfExport = async (...a) => (await gate(), pdfExport.apply(s.fake, a));
+    s.fake.docPrint = async (...a) => (await gate(), docPrint.apply(s.fake, a));
+    key(await open(s, how), 'Enter');
+    s.go('나.hwp');
+    await s.calm();
+    key(await open(s, how), 'Enter');
+    await s.flush();
+    expect(wait).toHaveLength(2);
+    wait[0](false);
+    await s.flush();
+    const first = s.notice();
+    wait[1](true);
+    await s.calm();
+    expect(first).toBe(`가.hwp: ${why}`);
+    expect(s.notice()).toContain(done);
+    expect(s.notice()).toContain(first);
+  });
+
+  test('쪽 범위가 틀렸다고 막 적힌 카드를 다른 문서의 카드로 바꾼 때도 같다', async () => {
+    const s = await setup();
+    s.fake.failNextPdf('PAGE_RANGE');
+    key(await open(s, 'pdf'), 'Enter');
+    await s.calm();
+    expect(s.notice()).toBe('');
+    s.go('나.hwp');
+    await s.calm();
+    await open(s, 'pdf');
+    expect(s.notice()).toBe(`가.hwp: ${EXPORT_TEXT.pdfTitle}: ${EXPORT_TEXT.rangeError}`);
+  });
 });

@@ -43,4 +43,6 @@ export interface ExportDeps {
   inApp: boolean;
   /** 가운데 아래 알림 한 줄. */
   say: (msg: string, ms?: number) => void;
+  /** 카드가 사라진 뒤에 온 실패를 알린다. 다른 문서를 보고 있을 수 있어 문서 이름이 붙는다. */
+  missed: (msg: string, ms?: number) => void;
 }

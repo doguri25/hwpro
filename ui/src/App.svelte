@@ -1635,6 +1635,7 @@
       inApp: isTauri(),
       isMac,
       say,
+      missed: (docId, msg, ms) => say(ofDoc(docId, msg), ms, true),
       focusDoc: focusViewSoon,
     };
   }

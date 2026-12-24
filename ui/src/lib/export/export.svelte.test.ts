@@ -28,7 +28,7 @@ function setup(opts: { inApp?: boolean } = {}) {
   const backend = new FakeBackend();
   const doc = backend.addEditable('보고서.hwp', ['가나다']);
   const said: string[] = [];
-  const deps: ExportDeps = { backend, docId: doc.docId, name: '보고서.hwp', inApp: opts.inApp ?? false, say: (m) => void said.push(m) };
+  const deps: ExportDeps = { backend, docId: doc.docId, name: '보고서.hwp', inApp: opts.inApp ?? false, say: (m) => void said.push(m), missed: (m) => void said.push(m) };
   const closed = vi.fn();
   return { backend, doc, said, deps, closed };
 }
@@ -319,6 +319,7 @@ describe('열기(runFeature)', () => {
       inApp,
       isMac: false,
       say: (m) => void said.push(m),
+      missed: (_, m) => void said.push(m),
       focusDoc: () => {},
     };
     return { target, ctx, said, log, paper };

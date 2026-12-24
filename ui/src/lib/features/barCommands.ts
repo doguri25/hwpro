@@ -99,6 +99,8 @@ export interface FeatureCtx {
   newReadyDoc?: () => Promise<DocId | null>;
   /** 가운데 아래 알림 한 줄. */
   say: (msg: string, ms?: number) => void;
+  /** 그 문서의 못 한 일을 알린다. 보고 있지 않은 문서면 이름을 붙이고, 바로 뒤에 다른 알림이 와도 읽을 수 있게 남긴다. */
+  missed: (docId: DocId, msg: string, ms?: number) => void;
   /** 초점을 종이로 돌린다. */
   focusDoc: () => void;
 }
@@ -109,7 +111,8 @@ function exportDeps(ctx: FeatureCtx): ExportDeps | null {
     ctx.say(EXPORT_TEXT.noDoc);
     return null;
   }
-  return { backend: ctx.backend, docId: ctx.tab.docId, name: ctx.tab.name, inApp: ctx.inApp, say: ctx.say };
+  const { docId, name } = ctx.tab;
+  return { backend: ctx.backend, docId, name, inApp: ctx.inApp, say: ctx.say, missed: (msg, ms) => ctx.missed(docId, msg, ms) };
 }
 
 /** 기능 글쇠를 기능 명령으로. 기능 글쇠가 아니면 null. */

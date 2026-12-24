@@ -11,7 +11,8 @@ let now: FakeBackend;
 
 /** `vi.mock('…/backend', fakeModule)`의 공장. */
 export async function fakeModule(original: () => Promise<unknown>): Promise<Record<string, unknown>> {
-  const backend = new Proxy({}, {
+  // 바탕이 여느 객체({})면 카드가 `$state`에 담을 때 Svelte가 다시 감싸 함수를 잃는다.
+  const backend = new Proxy(Object.create(null) as object, {
     get: (_t, k) => {
       const v = (now as unknown as Record<PropertyKey, unknown>)[k];
       return typeof v === 'function' ? v.bind(now) : v;

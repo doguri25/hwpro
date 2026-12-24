@@ -47,7 +47,7 @@ class ExportCard {
 
   protected write(note: string, rangeNote = ''): void {
     if (this.gone) {
-      if (note || rangeNote) this.d.say(note || `${this.title}: ${rangeNote}`, FAILED_MS);
+      if (note || rangeNote) this.d.missed(note || `${this.title}: ${rangeNote}`, FAILED_MS);
       return;
     }
     this.note = note;
