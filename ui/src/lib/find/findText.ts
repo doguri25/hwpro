@@ -1,5 +1,5 @@
 // 찾기·바꾸기 화면 글귀. 계획서 "글귀" 표의 글자 그대로.
-import type { FindMatch, FindOptions } from '../protocol';
+import type { FindMatch, FindOptions, SelRect } from '../protocol';
 
 const num = (n: number) => n.toLocaleString('en-US');
 
@@ -21,17 +21,36 @@ export interface FindTally {
   places: { place: Place; count: number }[];
   /** 지금 화면에 없는 쪽의 것(어느 쪽인지 모르는 것과 `hidden`은 뺀다). */
   away: number;
+  /** 화면 밖까지 이어지는 표나 문단 안에 있고 네모를 몰라, 다른 쪽일 수 있는 것. */
+  unsure: number;
   /** 어느 쪽에도 그려지지 않는 것. */
   hidden: number;
   locked: number;
 }
 
-/** `view`는 지금 보이는 쪽(처음과 끝, 0부터). */
-export function tallyOf(matches: readonly FindMatch[], view: readonly [number, number] | null): FindTally {
+/** 쪽마다 그려지는 것인가. */
+export const onEveryPage = (m: FindMatch): boolean => m.zone === 'header' || m.zone === 'footer';
+
+/**
+ * `view`는 지금 보이는 쪽(처음과 끝, 0부터), `rects`는 아는 네모. 찾은 것의 쪽은 그것이 든 표나 문단의 처음과 끝이라, 여러 쪽에 걸치면
+ * 네모가 놓인 쪽을 본다.
+ */
+export function tallyOf(matches: readonly FindMatch[], view: readonly [number, number] | null, rects?: (i: number) => SelRect[] | undefined): FindTally {
+  const where = (m: FindMatch, i: number): 'away' | 'unsure' | null => {
+    if (!view || m.page === null || m.lastPage === null) return null;
+    const out = (a: number, b: number) => b < view[0] || a > view[1];
+    if (out(m.page, m.lastPage)) return 'away';
+    if (onEveryPage(m) || (m.page >= view[0] && m.lastPage <= view[1])) return null;
+    const known = rects?.(i);
+    if (!known || known.length === 0) return 'unsure';
+    return known.every((r) => out(r.page, r.page)) ? 'away' : null;
+  };
+  const places = matches.map(where);
   const count = (f: (m: FindMatch) => boolean) => matches.filter(f).length;
   return {
     places: (Object.keys(PLACE_NAMES) as Place[]).map((place) => ({ place, count: count((m) => (m.zone ?? 'body') === place) })).filter((p) => p.count > 0),
-    away: view ? count((m) => m.page !== null && m.lastPage !== null && (m.lastPage < view[0] || m.page > view[1])) : 0,
+    away: places.filter((p) => p === 'away').length,
+    unsure: places.filter((p) => p === 'unsure').length,
     hidden: count((m) => m.hidden === true),
     locked: count((m) => m.locked),
   };
@@ -52,7 +71,7 @@ export function whereText(t: FindTally, options: FindOptions, shown: number, tot
     options.matchCase && '대소문자 가림',
     options.wholeWord && '온 낱말',
     !onlyBody(t) && placeList(t.places, ' · '),
-    t.away > 0 && `다른 쪽 ${num(t.away)}곳`,
+    t.away > 0 && `다른 쪽 ${num(t.away)}곳${t.unsure > 0 ? ' 이상' : ''}`,
     t.hidden > 0 && `안 보이는 ${num(t.hidden)}곳`,
     t.locked > 0 && `잠긴 ${num(t.locked)}곳`,
     total > shown && `앞 ${num(shown)}곳만 표시`,
@@ -64,8 +83,13 @@ export function liveText(current: number, total: number, stepped: boolean, tally
   if (total <= 0) return '찾은 곳이 없습니다.';
   const place = placeText(at);
   if (stepped && current >= 0) return `${num(current + 1)}번째${place && `, ${place}`}, 모두 ${num(total)}곳`;
-  const more = tally ? [!onlyBody(tally) && placeList(tally.places, ', '), tally.hidden > 0 && `안 보이는 ${num(tally.hidden)}곳`, tally.locked > 0 && `잠긴 ${num(tally.locked)}곳`].filter(Boolean).join(', ') : '';
-  return `${num(total)}곳을 찾았습니다.${more && ` ${more}.`}`;
+  if (!tally) return `${num(total)}곳을 찾았습니다.`;
+  const more = [!onlyBody(tally) && placeList(tally.places, ', '), tally.hidden > 0 && `안 보이는 ${num(tally.hidden)}곳`, tally.locked > 0 && `잠긴 ${num(tally.locked)}곳`].filter(Boolean).join(', ');
+  // 많으면 앞의 것만 받는다. 센 것은 받은 것뿐이다.
+  const got = tally.places.reduce((sum, p) => sum + p.count, 0);
+  const front = got < total ? `앞 ${num(got)}곳` : '';
+  const rest = more ? [front && `${front} 가운데`, `${more}.`].filter(Boolean).join(' ') : front && `${front}만 표시합니다.`;
+  return `${num(total)}곳을 찾았습니다.${rest && ` ${rest}`}`;
 }
 
 /** 잠겨서 바꾸지 못한 곳(없으면 빈 글). */
@@ -74,7 +98,13 @@ export const lockedKept = (k: number) => (k > 0 ? `잠긴 ${num(k)}곳은 그대
 /** `done`은 바꾼 곳들을 센 것이다. */
 export function replacedNotice(replaced: number, more: boolean, done?: FindTally): string {
   const zones = done?.places.filter((p) => p.place !== 'body') ?? [];
-  const unseen = [done && done.away > 0 && `다른 쪽의 것이 ${num(done.away)}곳`, done && done.hidden > 0 && `어느 쪽에도 안 보이는 것이 ${num(done.hidden)}곳`].filter(Boolean).join(', ');
+  const unseen = !done
+    ? ''
+    : [
+        done.away > 0 && `다른 쪽의 것이 ${num(done.away)}곳`,
+        done.unsure > 0 && `다른 쪽일 수 있는 것이 ${num(done.unsure)}곳`,
+        done.hidden > 0 && `어느 쪽에도 안 보이는 것이 ${num(done.hidden)}곳`,
+      ].filter(Boolean).join(', ');
   return `${num(replaced)}곳을 바꿨습니다${zones.length > 0 ? `(${placeList(zones, ', ')})` : ''}.` + (unseen && ` 이 가운데 ${unseen}입니다.`) + (more ? ' 남은 곳은 다시 찾았습니다.' : '');
 }
 

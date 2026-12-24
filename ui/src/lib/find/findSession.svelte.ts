@@ -4,7 +4,7 @@ import { BackendError } from '../backend';
 import { FIND_RECTS_MAX } from '../protocol';
 import type { Backend, DocId, EditCmd, FindMatch, FindRange, FindResult, SelRect, TextPos } from '../protocol';
 import { parseFindQuery, type FindQuery } from './findQuery';
-import { countText as countTextOf, liveText, NONE_HINT, placeText, tallyOf, whereText, type FindTally } from './findText';
+import { countText as countTextOf, liveText, NONE_HINT, onEveryPage, placeText, tallyOf, whereText, type FindTally } from './findText';
 
 export const FIND_DEBOUNCE_MS = 120;
 
@@ -64,9 +64,6 @@ export function replaceCmds({ start, end, text }: FindMatch, to: string): EditCm
   return cmds.length > 0 ? cmds : whole;
 }
 
-/** 쪽마다 그려지는 것: 네모를 보고 있는 쪽의 것으로 묻는다. */
-const onEveryPage = (m: FindMatch): boolean => m.zone === 'header' || m.zone === 'footer';
-
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
 function quiet(e: unknown): void {
   if (!(e instanceof BackendError)) throw e;
@@ -122,7 +119,7 @@ export class FindSession {
     const q = this.query;
     if (!r || !q) return '';
     if (r.total === 0 && this.state === 'ready' && !q.options.ignoreSpace && size(q.find) > 1) return NONE_HINT;
-    return whereText(tallyOf(r.matches, this.view), q.options, r.matches.length, r.total);
+    return whereText(tallyOf(r.matches, this.view, (i) => this.rects.get(i)), q.options, r.matches.length, r.total);
   }
 
   get replacing(): boolean {
@@ -236,7 +233,7 @@ export class FindSession {
       .sort((a, b) => docOrder(b.m.start, a.m.start));
     if (take.length === 0) return { kind: 'nothing', locked };
     const text = q.replace;
-    const tally = tallyOf(take.map(({ m }) => m), this.view);
+    const tally = tallyOf(take.map(({ m }) => m), this.view, (k) => this.rects.get(take[k].i));
     return { kind: 'replace', cmds: take.flatMap(({ m }) => replaceCmds(m, text)), replaced: take.length, locked, more: r.total > r.matches.length, revision: r.revision, tally };
   }
 

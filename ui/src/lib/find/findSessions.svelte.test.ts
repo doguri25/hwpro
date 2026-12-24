@@ -127,7 +127,7 @@ describe('replaceAll', () => {
     expect(order).toEqual(['settle', 'hold']);
     expect(o).toMatchObject({ kind: 'done', replaced: 2, locked: 0, more: false });
     expect(replaceNotice(o)).toEqual({ did: '2곳을 바꿨습니다.', missed: '' });
-    expect(replaceNotice({ kind: 'done', replaced: 2000, locked: 2, more: true, tally: { places: [], away: 0, hidden: 0, locked: 0 } })).toEqual({ did: '2,000곳을 바꿨습니다. 남은 곳은 다시 찾았습니다.', missed: '잠긴 2곳은 그대로입니다.' });
+    expect(replaceNotice({ kind: 'done', replaced: 2000, locked: 2, more: true, tally: { places: [], away: 0, unsure: 0, hidden: 0, locked: 0 } })).toEqual({ did: '2,000곳을 바꿨습니다. 남은 곳은 다시 찾았습니다.', missed: '잠긴 2곳은 그대로입니다.' });
   });
 
   test('stale revision sends nothing and says STALE_NOTICE', async () => {

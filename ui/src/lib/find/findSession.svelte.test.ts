@@ -490,6 +490,28 @@ describe('본문 밖까지 찾기', () => {
     expect(await t.s.rectsFor(2)).toEqual([]);
   });
 
+  test('여러 쪽에 걸친 문단 안의 것은 네모를 알면 그 쪽으로 세고, 쪽을 모르는 머리말은 늘 묻는다', async () => {
+    const t = wide();
+    const find = t.fake.docFind.bind(t.fake);
+    t.fake.docFind = async (...a) => {
+      const r = await find(...a);
+      const matches = r.matches.map((m) => (m.zone === undefined ? { ...m, page: 0, lastPage: 1 } : m.zone === 'header' ? { ...m, page: null, lastPage: null } : m));
+      return { ...r, matches };
+    };
+    t.s.see(0, 0);
+    await search(t, '"시험" "실습"');
+    // 본문 둘 가운데 하나는 둘째 쪽이다. 각주도 둘째 쪽이다.
+    expect(t.s.whereText).toContain('다른 쪽 1곳 이상');
+    t.s.want(0, 0);
+    await settle();
+    expect(t.s.whereText).toMatch(/다른 쪽 2곳 ·/);
+    const p = t.s.plan(t.s.result!.revision);
+    expect(p.kind === 'replace' && [p.tally.away, p.tally.unsure]).toEqual([2, 0]);
+    t.s.want(7, 8);
+    await settle();
+    expect(rectCalls(t.fake).at(-1)?.args).toMatchObject({ pages: [6, 9] });
+  });
+
   test('찾는 법을 핵심부에 보내고, 바뀌면 다시 찾는다', async () => {
     const t = setup(['띄 어 쓰기 띄어쓰기', 'AI ai']);
     await search(t, '"띄어쓰기"');

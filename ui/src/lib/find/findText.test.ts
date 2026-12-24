@@ -62,3 +62,25 @@ test('바꾼 뒤의 알림은 본문 밖과 못 본 것을 말한다', () => {
   );
   expect(replacedNotice(1, false, tallyOf([m(undefined, 0)], [0, 0]))).toBe('1곳을 바꿨습니다.');
 });
+
+test('여러 쪽에 걸친 표나 문단 안의 것은 네모가 놓인 쪽으로 센다', () => {
+  const at = (page: number) => [{ page, x: 0, y: 0, width: 1, height: 1 }];
+  const wide = { lastPage: 2 };
+  const all = [m(undefined, 0, wide), m(undefined, 0, wide), m(undefined, 0, wide), m('header', 0, wide), m(undefined, 0, wide)];
+  // 차례로: 보는 쪽, 셋째 쪽, 아직 모름, 쪽마다 그려지는 머리말(앞서 본 쪽의 네모), 네모가 없는 것.
+  const rects = [at(0), at(2), undefined, at(2), []];
+  const t = tallyOf(all, [0, 0], (i) => rects[i]);
+  expect([t.away, t.unsure]).toEqual([1, 2]);
+  expect(whereText(t, {}, 5, 5)).toBe('본문 4곳 · 머리말 1곳 · 다른 쪽 1곳 이상');
+  expect(replacedNotice(5, false, t)).toBe('5곳을 바꿨습니다(머리말 1곳). 이 가운데 다른 쪽의 것이 1곳, 다른 쪽일 수 있는 것이 2곳입니다.');
+  expect(tallyOf(all, [2, 2], (i) => rects[i]).away).toBe(1);
+  // 쪽을 모르는 머리말은 다른 쪽으로 세지 않는다.
+  expect(tallyOf([m('header', null)], [40, 41]).away).toBe(0);
+});
+
+test('받은 것이 전부가 아니면 앞의 몇 곳만 센 것임을 말한다', () => {
+  const t = tallyOf([m(undefined, 0), m(undefined, 0), m('footnote', 0, { locked: true })], null);
+  expect(liveText(0, 2500, false, t)).toBe('2,500곳을 찾았습니다. 앞 3곳 가운데 본문 2곳, 각주 1곳, 잠긴 1곳.');
+  expect(liveText(0, 3, false, t)).toBe('3곳을 찾았습니다. 본문 2곳, 각주 1곳, 잠긴 1곳.');
+  expect(liveText(0, 2500, false, tallyOf([m(undefined, 0)], null))).toBe('2,500곳을 찾았습니다. 앞 1곳만 표시합니다.');
+});
