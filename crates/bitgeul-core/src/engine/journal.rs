@@ -59,6 +59,17 @@ pub enum Origin {
 /// 칸 목록 하나의 지도: 지금 칸 문단마다 원본 칸 문단 번호(None = 새 문단).
 type ListMap = Vec<Option<u32>>;
 
+/// 한 요청의 명령들을 함께 되돌리려고 잡아 둔 것.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Hold {
+    #[default]
+    None,
+    /// 최상위 문단(구역, 문단) 하나의 조각.
+    Top((u32, u32)),
+    /// 문서 사본.
+    All,
+}
+
 /// 구역마다 `None`(손대지 않음) 또는 지금 문단마다의 원본 번호.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EditJournal {
@@ -71,10 +82,10 @@ pub struct EditJournal {
     marked: bool,
     /// 각주를 넣거나 지워 각주 번호를 다시 매긴 구역.
     renoted: BTreeSet<u32>,
-    /// 지금 요청에서 되돌리기 조각을 잡아 둔 최상위 문단(구역, 문단)과, 명령이 많아 처음부터 잡을 것인가(`engine/hold.rs`).
-    /// 지도가 아니라 배치 하나 동안만 쓰는 값이다.
-    held: Option<(u32, u32)>,
-    many: bool,
+    /// 지금 요청에서 되돌리려고 잡아 둔 것과, 처음부터 무엇을 잡을 것인가(`engine/hold.rs`). 지도가 아니라 배치 하나 동안만 쓰는
+    /// 값이다.
+    held: Hold,
+    plan: Hold,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
@@ -102,25 +113,25 @@ impl EditJournal {
         self.marked
     }
 
-    pub(crate) fn hold(&mut self, top: Option<(u32, u32)>) {
-        self.held = top;
+    pub(crate) fn hold(&mut self, what: Hold) {
+        self.held = what;
     }
 
-    pub(crate) fn held(&self) -> Option<(u32, u32)> {
+    pub(crate) fn held(&self) -> Hold {
         self.held
     }
 
-    /// 이 문단의 조각을 이미 잡았는가(그러면 역연산을 잡지 않는다).
+    /// 잡아 둔 것이 이 문단을 되살리는가(그러면 역연산을 잡지 않는다).
     pub(crate) fn holds(&self, at: &TextPos) -> bool {
-        self.held == Some((at.section, at.para))
+        self.held == Hold::All || self.held == Hold::Top((at.section, at.para))
     }
 
-    pub(crate) fn set_many(&mut self, many: bool) {
-        self.many = many;
+    pub(crate) fn set_plan(&mut self, plan: Hold) {
+        self.plan = plan;
     }
 
-    pub(crate) fn many(&self) -> bool {
-        self.many
+    pub(crate) fn plan(&self) -> Hold {
+        self.plan
     }
 
     fn slot(&mut self, section: u32) -> &mut Option<Vec<Option<u32>>> {

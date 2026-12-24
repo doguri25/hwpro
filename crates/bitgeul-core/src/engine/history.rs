@@ -329,13 +329,14 @@ impl UndoStack {
             return Ok(None);
         };
         self.after_history = true;
-        // 여기부터 뒤가 되돌린 명령이다. 앞 사본이 덮어쓸 것(`edit::overwritten`)은 건너뛰고 그 사본과 함께 되돌린다.
+        // 여기부터 뒤가 되돌린 명령이다. 앞의 것이 되살리거나(`Undo::Held`) 덮어쓸 것(`edit::overwritten`)은 건너뛰고 그것과 함께
+        // 되돌린다.
         let mut undone = group.items.len();
         for (k, a) in group.items.iter().rev().enumerate() {
             let i = group.items.len() - 1 - k;
             let step = match self.injected_failure(k) {
                 Some(e) => Err(e),
-                None if i > 0 && edit::overwritten(&a.undo, &group.items[i - 1].undo) => continue,
+                None if a.undo == Undo::Held || (i > 0 && edit::overwritten(&a.undo, &group.items[i - 1].undo)) => continue,
                 None => edit::exec_undo(core, journal, &a.undo).map(drop),
             };
             if let Err(e) = step {
@@ -378,7 +379,7 @@ impl UndoStack {
             return Ok(None);
         };
         self.after_history = true;
-        journal.set_many(hold::worth(core, group.items.iter().map(|a| &a.forward)));
+        journal.set_plan(hold::plan(core, group.items.iter().map(|a| &a.forward)));
         let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
         for (k, a) in group.items.iter().enumerate() {
             let step = match self.injected_failure(k) {
@@ -447,6 +448,7 @@ impl UndoStack {
 #[cfg(all(test, feature = "testkit"))]
 mod tests {
     use super::*;
+    use crate::engine::journal::Hold;
     use crate::engine::DocEngine;
     use crate::testkit::{edit_fixture, EditFixture};
 
@@ -568,7 +570,7 @@ mod tests {
         let cmds: Vec<EditCmd> = (0..50).flat_map(|_| [delete((0, 0), (0, 1)), insert(0, 3, "가")]).collect();
         e.apply(&cmds, 5000).unwrap();
         assert_eq!((e.history.fragments(), e.history.len()), (1, (2, 0)));
-        assert_eq!(e.journal().held(), None, "요청이 끝나면 놓는다");
+        assert_eq!(e.journal().held(), Hold::None, "요청이 끝나면 놓는다");
         e.undo(6000).unwrap().expect("되돌림");
         assert_eq!(texts(&e), before);
         e.redo(7000).unwrap().expect("다시 함");

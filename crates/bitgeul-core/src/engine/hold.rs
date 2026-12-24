@@ -1,4 +1,4 @@
-//! 한 요청에서 문단 조각 나눠 쓰기.
+//! 한 요청에서 문단 조각이나 문서 사본 나눠 쓰기.
 //!
 //! 컨트롤이 든 문단을 지우는 명령은 되돌리기를 위해 최상위 문단 하나를 통째로 베껴 둔다(`Undo::Fragment`). 표의 칸 여럿을 한 번에
 //! 고치면 칸마다 표 전체를 베끼게 된다. 그래서 한 요청(배치 하나) 안에서는 그 문단의 조각을 이미 잡았으면 다시 잡지 않는다.
@@ -7,8 +7,10 @@
 //!   조각 하나가 그 문단을 명령들 전으로 되살린다. 조각은 문단을 통째로 갈아 끼우므로 사이에 무엇이 바뀌었는지 보지 않는다.
 //! - 그 문단 밖을 건드리는 명령이 오면 놓는다([`release`](EditJournal::hold)). 최상위 문단 수가 바뀌면 조각의 자리가 어긋나기
 //!   때문이다. 그 뒤 같은 문단을 다시 고치면 새로 잡는다.
-//! - 명령이 많으면([`worth`]) 컨트롤이 없어도 처음에 하나 잡는다: 칸마다 되돌리면 rhwp가 그때마다 표 전체의 칸 너비를 다시 세어
+//! - 명령이 많으면([`plan`]) 컨트롤이 없어도 처음에 하나 잡는다: 칸마다 되돌리면 rhwp가 그때마다 표 전체의 칸 너비를 다시 세어
 //!   칸 수의 제곱으로 느려진다.
+//! - 모두 바꾸기가 칸을 고치면 적어도 처음에 잡는다: 칸의 글을 도로 바꾸면 rhwp가 다시 잰 표의 크기가 남아, 되돌린 저장본이 받은
+//!   파일과 달라진다. 표 하나면 조각이고, 여럿이거나 바꿀 곳이 많으면 문서 사본(`Undo::Snapshot`)이다.
 //!
 //! 잡고 있는 문단은 편집 지도가 배치가 끝날 때까지 들고 있다(`DocEngine::begin_batch`·`end_batch`가 비운다). 요청이 중간에
 //! 실패하면 앞 명령까지 모두 되돌리므로(`roll_back`), `Held` 명령이 하다 만 것도 조각이 되살린다.
@@ -17,7 +19,7 @@ use rhwp::DocumentCore;
 
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
-use super::journal::EditJournal;
+use super::journal::{EditJournal, Hold};
 use super::zone_edit;
 use crate::protocol::{EditCmd, TextPos};
 
@@ -42,12 +44,23 @@ fn stays(core: &DocumentCore, cmd: &EditCmd) -> Option<(u32, u32)> {
     inside.then_some((a.section, a.para))
 }
 
-/// 명령들이 모두 한 문단의 칸 안이고, 하나씩 되돌리는 것보다 조각 하나로 되살리는 편이 나을 만큼 많은가.
-pub(crate) fn worth<'a>(core: &DocumentCore, mut cmds: impl ExactSizeIterator<Item = &'a EditCmd>) -> bool {
-    let n = cmds.len();
-    let Some(first) = cmds.next() else { return false };
-    let top = stays(core, first).filter(|_| n >= WORTH && !edit::start_pos(first).cell.is_empty());
-    top.is_some() && cmds.all(|c| stays(core, c) == top)
+/// 명령들을 처음부터 무엇으로 함께 되돌릴 것인가.
+pub(crate) fn plan<'a>(core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd, IntoIter: ExactSizeIterator>) -> Hold {
+    let mut cmds = cmds.into_iter();
+    let many = cmds.len() >= WORTH;
+    let Some(first) = cmds.next() else { return Hold::None };
+    let top = stays(core, first);
+    let (mut same, mut swaps, mut cells) = (true, true, false);
+    for c in std::iter::once(first).chain(cmds) {
+        same &= stays(core, c) == top;
+        swaps &= matches!(c, EditCmd::ReplaceRange { .. });
+        cells |= !edit::start_pos(c).cell.is_empty() && stays(core, c).is_some();
+    }
+    match top {
+        Some(top) if same && cells && (swaps || many) => Hold::Top(top),
+        _ if swaps && (cells || many) => Hold::All,
+        _ => Hold::None,
+    }
 }
 
 /// 명령 하나를 실행하기 전의 준비. 실행한 뒤 [`Ready::done`], 실패하면 [`Ready::failed`]를 부른다.
@@ -60,26 +73,37 @@ pub(crate) enum Ready {
     Watch((u32, u32)),
     /// 이미 잡은 조각이 되돌린다.
     Covered,
-    /// 이 명령 앞에서 조각을 잡았다.
-    Took { section: u32, frag: u32 },
+    /// 이 명령 앞에서 조각이나 사본을 잡았다.
+    Took(Box<Undo>),
 }
 
 pub(crate) fn before(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Ready, EngineError> {
-    let top = stays(core, cmd);
-    if top.is_some() && journal.held() == top {
+    if journal.held() == Hold::All {
         return Ok(Ready::Covered);
     }
-    journal.hold(None);
+    let idle = edit::is_noop(cmd);
+    if journal.plan() == Hold::All && !idle {
+        let id = core.save_snapshot_native();
+        let sections: Vec<u32> = (0u32..).zip(&core.document().sections).map(|(i, _)| i).collect();
+        let undo = Undo::Snapshot { id, journal: journal.snapshot(&sections) };
+        journal.hold(Hold::All);
+        return Ok(Ready::Took(Box::new(undo)));
+    }
+    let top = stays(core, cmd);
+    if top.is_some_and(|t| journal.held() == Hold::Top(t)) {
+        return Ok(Ready::Covered);
+    }
+    journal.hold(Hold::None);
     let Some(at) = top else { return Ok(Ready::Free) };
-    if !journal.many() || edit::is_noop(cmd) {
+    if journal.plan() == Hold::None || idle {
         return Ok(Ready::Watch(at));
     }
     let (section, para) = at;
     let frag = core
         .capture_delete_range_native(section as usize, para as usize, para as usize)
         .map_err(edit::rhwp_err("조각 잡기"))?;
-    journal.hold(top);
-    Ok(Ready::Took { section, frag })
+    journal.hold(Hold::Top(at));
+    Ok(Ready::Took(Box::new(Undo::Fragment { section, frag })))
 }
 
 impl Ready {
@@ -90,18 +114,19 @@ impl Ready {
             Ready::Free => {}
             Ready::Watch(top) => {
                 if real.any(|a| matches!(a.undo, Undo::Fragment { .. })) {
-                    journal.hold(Some(top));
+                    journal.hold(Hold::Top(top));
                 }
             }
             Ready::Covered => real.for_each(|a| cover(core, a)),
-            Ready::Took { section, frag } => match real.next() {
+            Ready::Took(undo) => match real.next() {
                 Some(first) => {
-                    first.undo = Undo::Fragment { section, frag };
+                    edit::discard_undo(core, &first.undo);
+                    first.undo = *undo;
                     real.for_each(|a| cover(core, a));
                 }
                 None => {
-                    core.discard_delete_fragment_native(frag);
-                    journal.hold(None);
+                    edit::discard_undo(core, &undo);
+                    journal.hold(Hold::None);
                 }
             },
         }
@@ -109,11 +134,14 @@ impl Ready {
 
     /// 명령이 실패했다. 하다 만 것까지 되돌린다(`Covered`는 요청 전체를 되돌릴 때 앞의 조각이 되살린다).
     pub(crate) fn failed(self, core: &mut DocumentCore, journal: &mut EditJournal) {
-        if let Ready::Took { frag, .. } = self {
+        let Ready::Took(undo) = self else { return };
+        if let Undo::Fragment { frag, .. } = *undo {
             edit::restore_after_failure(core, frag);
-            core.discard_delete_fragment_native(frag);
-            journal.hold(None);
+        } else if let Err(e) = edit::exec_undo(core, journal, &undo) {
+            eprintln!("빛글: 실패한 명령 되살리기 실패: {}", e.detail);
         }
+        edit::discard_undo(core, &undo);
+        journal.hold(Hold::None);
     }
 }
 

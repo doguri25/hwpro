@@ -65,6 +65,10 @@ fn drop_stream(bytes: Vec<u8>, name: &str) -> Vec<u8> {
 
 /// testkit 문서 `src`(hwp)를 줄 배치가 rhwp 계산과 다른 문서로 만든다. `hwpx`면 hwpx로 내보낸다.
 fn skewed(src: &[u8], hwpx: bool) -> Vec<u8> {
+    skewed_by(src, hwpx, skew)
+}
+
+fn skewed_by(src: &[u8], hwpx: bool, skew: fn(&mut Paragraph)) -> Vec<u8> {
     let mut core = DocumentCore::from_bytes(src).expect("testkit 문서 열기");
     for s in core.document_mut().sections.iter_mut() {
         s.raw_stream = None;
@@ -84,6 +88,23 @@ fn plain_doc(hwpx: bool) -> Vec<u8> {
 
 fn table_doc(hwpx: bool) -> Vec<u8> {
     skewed(&table_fixture2(false), hwpx)
+}
+
+/// 칸의 줄 높이까지 rhwp 계산과 다르다: 칸의 글을 고치면 rhwp가 표의 크기를 다시 잰다.
+fn tall_table_doc(hwpx: bool) -> Vec<u8> {
+    fn tall(p: &mut Paragraph) {
+        for ls in p.line_segs.iter_mut() {
+            ls.line_height += 400;
+            ls.text_height += 400;
+            ls.tag &= !(1u32 << 31);
+        }
+        for c in p.controls.iter_mut() {
+            if let Control::Table(t) = c {
+                t.cells.iter_mut().flat_map(|cell| cell.paragraphs.iter_mut()).for_each(tall);
+            }
+        }
+    }
+    skewed_by(&table_fixture2(false), hwpx, tall)
 }
 
 fn two_sections_doc(hwpx: bool) -> Vec<u8> {
@@ -191,6 +212,38 @@ fn cell_insert_undo_save_is_received_bytes() {
         insert(&mut e, body(0, 1), "가", 30_000);
         undo(&mut e, 40_000);
         assert!(save(&mut e) == o, "hwpx {hwpx}: 표 문서 본문 넣고 되돌린 뒤 저장");
+    }
+}
+
+/// 모두 바꾸기는 표 여럿의 칸을 한 번에 고친다. 되돌리면 rhwp가 다시 잰 표의 크기도 남지 않는다.
+#[test]
+fn replace_all_undo_save_is_received_bytes() {
+    for hwpx in [false, true] {
+        let o = tall_table_doc(hwpx);
+        // 표 하나의 칸 한 곳, 표 여럿, 본문까지.
+        for (what, only) in [("한 곳", Some(1)), ("모두", None)] {
+            let mut e = open(&o, hwpx);
+            let found = e.find("0").expect("찾기").matches;
+            let cells: Vec<_> = found.iter().filter(|m| !m.locked && !m.start.cell.is_empty()).take(only.unwrap_or(usize::MAX)).collect();
+            assert!(!cells.is_empty() && (only.is_some() || cells[0].start.para != cells[cells.len() - 1].start.para), "표 여럿에 있다");
+            let cmds: Vec<EditCmd> = cells
+                .iter()
+                .rev()
+                .map(|m| EditCmd::ReplaceRange { start: m.start.clone(), end: m.end.clone(), text: "빛글".into(), expect: m.text.clone() })
+                .collect();
+            for round in 0..2u64 {
+                if round == 0 {
+                    e.apply(&cmds, 10_000).expect("바꾸기");
+                } else {
+                    e.redo(30_000).expect("다시 하기").expect("다시 할 것");
+                }
+                assert!(save(&mut e) != o, "hwpx {hwpx} {what}: 바꿨다");
+                undo(&mut e, 20_000 + 20_000 * round);
+                assert!(!e.journal().is_touched());
+                assert!(save(&mut e) == o, "hwpx {hwpx} {what} {round}: 되돌린 저장본");
+                assert_eq!(e.find("0").expect("찾기").matches, found, "hwpx {hwpx} {what} {round}: 찾은 곳");
+            }
+        }
     }
 }
 

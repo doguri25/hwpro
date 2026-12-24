@@ -94,7 +94,7 @@ use crate::protocol::{
 use crate::redraw;
 use control_shift::Controls;
 use edit::Applied;
-use journal::Origin;
+use journal::{Hold, Origin};
 
 /// 배포용 HWP5 문서를 보기로 열지(정할 것 U1). 사용자 답이 오기 전까지 PRD대로 열지 않는다.
 pub const ALLOW_DISTRIBUTION_VIEW: bool = false;
@@ -479,7 +479,7 @@ impl DocEngine {
             }
             return Err(e);
         }
-        self.journal.set_many(hold::worth(&self.core, cmds.iter()));
+        self.journal.set_plan(hold::plan(&self.core, cmds));
         let was = control_shift::section_of(cmds.iter()).map(|s| Controls::of(&self.core, s));
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
@@ -1135,8 +1135,8 @@ impl DocEngine {
     /// 표시가 없어 고친 화면과 저장본이 달라진다.
     pub(crate) fn begin_batch(&mut self) -> Result<(), EngineError> {
         self.release_heights();
-        self.journal.hold(None);
-        self.journal.set_many(false);
+        self.journal.hold(Hold::None);
+        self.journal.set_plan(Hold::None);
         let sections = &mut self.core.document_mut().sections;
         self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
         sections.iter_mut().for_each(|s| s.raw_provenance = None);
@@ -1153,8 +1153,8 @@ impl DocEngine {
     /// 봉인은 원본 바이트가 남은 구역에만 돌려놓는다: 바이트를 다시 써도 되는지는 봉인이 지킨다. 원본 바이트는 받은 파일의 것뿐이므로
     /// 문서 사본을 되살린 뒤에도 처음 봉인이 맞다.
     pub(crate) fn end_batch(&mut self) -> Result<(), EngineError> {
-        self.journal.hold(None);
-        self.journal.set_many(false);
+        self.journal.hold(Hold::None);
+        self.journal.set_plan(Hold::None);
         self.renumber();
         let seals = self.seals.iter().flatten();
         let sections = self.core.document_mut().sections.iter_mut();

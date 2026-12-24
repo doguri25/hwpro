@@ -163,21 +163,30 @@ fn undo_restores_text_and_char_shapes() {
     assert_eq!(text(&e, 1), "가나XYZW마바");
 }
 
+/// 많이 바꾼 묶음은 문서 사본 하나로, 적게 바꾼 묶음은 바꾼 곳마다 도로 바꾸어 되돌린다.
 #[test]
-fn replace_all_is_one_undo_step_without_fragments() {
-    let mut e = plain(60);
+fn replace_all_is_one_undo_step() {
+    let mut e = plain(30);
     let n = all_texts(&e).len() as u32;
-    assert_eq!(n, 600);
+    assert_eq!(n, 300);
     assert!(all_texts(&e).iter().all(|t| t.chars().skip(3).take(2).collect::<String>() == "시험"));
-    let cmds: Vec<EditCmd> =
-        (0..n).rev().map(|p| replace(body(p, 3), body(p, 5), "검사", "시험")).collect();
-    e.apply(&cmds, 0).unwrap();
-    assert!(all_texts(&e).iter().all(|t| !t.contains("시험") && t.contains("검사")));
-    assert_eq!(e.last_applied_for_test().len(), 600);
-    assert!(e.last_applied_for_test().iter().all(|a| matches!(a.undo, UndoView::Unreplace { .. })));
-    e.undo(10).unwrap().unwrap();
-    assert!(all_texts(&e).iter().all(|t| t.contains("시험") && !t.contains("검사")));
-    assert!(e.undo(20).unwrap().is_none(), "되돌리기 한 번에 모두");
+    for (count, whole) in [(n, true), (100, false)] {
+        let cmds: Vec<EditCmd> = (0..count).rev().map(|p| replace(body(p, 3), body(p, 5), "검사", "시험")).collect();
+        e.apply(&cmds, 0).unwrap();
+        let changed = |e: &DocEngine| all_texts(e).iter().filter(|t| !t.contains("시험") && t.contains("검사")).count();
+        assert_eq!(changed(&e), count as usize);
+        let applied = e.last_applied_for_test();
+        let undos: Vec<&UndoView> = applied.iter().map(|a| &a.undo).collect();
+        assert_eq!(undos.len(), count as usize);
+        if whole {
+            assert!(matches!(undos[0], UndoView::Snapshot) && undos[1..].iter().all(|u| matches!(u, UndoView::Held)));
+        } else {
+            assert!(undos.iter().all(|u| matches!(u, UndoView::Unreplace { .. })));
+        }
+        e.undo(10).unwrap().unwrap();
+        assert_eq!(changed(&e), 0);
+        assert!(e.undo(20).unwrap().is_none(), "되돌리기 한 번에 모두");
+    }
 }
 
 #[test]
