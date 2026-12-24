@@ -8,7 +8,8 @@ import type { ZoneToolId } from './zoneText';
 
 export type Intent =
   /** `pending`: 선택 없이 켠 글자 모양(다음 글 모양, T15). 있으면 넣은 글만 덮는 `FormatChars`를 함께 보낸다. */
-  | { kind: 'type'; text: string; pending?: CharProps } | { kind: 'compose'; text: string }
+  /** `later`: 아직 끝나지 않은 조합의 글. 제 차례에 그 끝을 기다린다(`text`는 그동안 보일 글). */
+  | { kind: 'type'; text: string; pending?: CharProps; later?: Promise<string> } | { kind: 'compose'; text: string }
   /** `by`: 한 글자가 아니라 거기까지 지운다(낱말, 줄 처음). 고른 글이 있으면 `by`와 관계없이 그것을 지운다. */
   /** `soft`: 문단은 그대로 두고 그 안에서 줄만 나눈다(Shift+Enter). */
   | { kind: 'enter'; soft?: true } | { kind: 'backspace'; by?: 'wordLeft' | 'lineStart' } | { kind: 'delete'; by?: 'wordRight' }
@@ -121,10 +122,10 @@ export class IntentQueue {
   take(): Intent | null {
     if (this.flying || this.items.length === 0) return null;
     let i = this.items.shift()!;
-    if (i.kind === 'type') {
+    if (i.kind === 'type' && !i.later) {
       let text = i.text;
       const pending = i.pending;
-      for (let n = this.items[0]; n?.kind === 'type' && samePending(n.pending, pending); n = this.items[0]) {
+      for (let n = this.items[0]; n?.kind === 'type' && !n.later && samePending(n.pending, pending); n = this.items[0]) {
         text += n.text;
         this.items.shift();
       }

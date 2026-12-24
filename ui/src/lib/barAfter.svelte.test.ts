@@ -208,7 +208,8 @@ test('조합 중 Alt+G도 조합 글을 넣고 쪽 막대를 연다', async () =
   expect(e.defaultPrevented).toBe(true);
   expect(bar().value).toBe('/쪽 ');
   expect(document.activeElement).toBe(bar());
-  expect(edits()).toMatchObject([{ kind: 'InsertText', text: '한' }]);
+  // 입력기가 끝을 보내지 않으면 잠깐 기다린 뒤 아는 글을 넣는다.
+  await vi.waitFor(() => expect(edits()).toMatchObject([{ kind: 'InsertText', text: '한' }]), 3000);
 });
 
 test('Alt+T로 연 막대와 Esc로 닫은 목록에서도 /기호 목록이 뜬다', async () => {

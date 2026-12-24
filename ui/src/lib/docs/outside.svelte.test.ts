@@ -260,9 +260,9 @@ test('조합하던 글은 버리지 않고 확정해 먼저 보낸 뒤에 다시
   paper().dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: '하', isComposing: true, bubbles: true }));
   await settle();
   note()!.querySelector('button')!.click();
+  const order = () => h.fake.calls.filter((c) => c.name === 'doc_edit' || c.name === 'doc_reload').map((c) => c.name);
+  await vi.waitFor(() => expect(order()).toEqual(['doc_edit', 'doc_reload']), 3000);
   await settle();
-  const order = h.fake.calls.filter((c) => c.name === 'doc_edit' || c.name === 'doc_reload').map((c) => c.name);
-  expect(order).toEqual(['doc_edit', 'doc_reload']);
   expect(JSON.stringify(h.fake.calls.find((c) => c.name === 'doc_edit')!.args)).toContain('하');
 });
 

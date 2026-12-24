@@ -36,7 +36,7 @@ async function setup(paras: string[], isMac = false) {
   flushSync();
   cleanup.push(() => void unmount(comp), () => editor.dispose());
   const ta = scroller.querySelector('textarea')!;
-  return { fake, id, editor, scroller, ta };
+  return { fake, id, editor, scroller, ta, surface: comp as unknown as { stepAside(): void } };
 }
 
 function key(ta: HTMLElement, k: string, init: KeyboardEventInit = {}) {
@@ -390,6 +390,142 @@ describe('EditSurface', () => {
     ta.dispatchEvent(new CompositionEvent('compositionend', { data: '비' }));
     await editor.idle();
     expect(fake.committedTextOf(id)).toEqual(['비비ab']);
+  });
+
+  /** 실제 앱(WebKitGTK)에서 적은 차례의 사건 하나씩. `229`는 입력기가 쓴 글쇠다. */
+  const webkit = (ta: HTMLTextAreaElement) => ({
+    key: (isComposing = false) => key(ta, 'Unidentified', { keyCode: 229, isComposing }),
+    start: () => ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' })),
+    update(data: string) {
+      ta.dispatchEvent(new CompositionEvent('compositionupdate', { data }));
+      ta.value = data;
+    },
+    end(data: string) {
+      ta.value = data;
+      ta.dispatchEvent(new CompositionEvent('compositionend', { data }));
+    },
+  });
+  const press = (scroller: HTMLElement, button: number, x: number, y: number) => {
+    const at = { clientX: FAKE_MODEL.originX + x, clientY: FAKE_MODEL.originY + y, button, bubbles: true, cancelable: true };
+    scroller.dispatchEvent(new PointerEvent('pointerdown', at));
+    window.dispatchEvent(new PointerEvent('pointerup', at));
+  };
+
+  test('fcitx5: 웹킷이 확정한 글을 입력기가 늦게 또 보내도, 커서를 옮긴 자리에 들어가지 않는다', async () => {
+    const { ta, fake, id, editor } = await setup(['가', '나']);
+    const im = webkit(ta);
+    im.key();
+    im.start();
+    im.update('글');
+    im.end('글');
+    // 오른쪽 누르기가 커서를 옮긴 뒤에 온다.
+    editor.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+    im.key();
+    im.end('글');
+    im.key();
+    im.start();
+    im.update('이');
+    im.key(true);
+    im.end('이');
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['글가', '나이']);
+    expect(ta.value).toBe('');
+  });
+
+  test.each([
+    ['누르기 뒤에 온 끝 글자까지 누르기 앞에 들어간다', ['그', '글'], '글', '글'],
+    ['입력기가 끝을 보내지 않으면 아는 글을 넣는다', ['그'], null, '그'],
+  ])('글이 밀린 채 다른 곳을 누른다: %s', async (_name, more, end, want) => {
+    const { ta, fake, id, editor, scroller } = await setup(['가', '나']);
+    const im = webkit(ta);
+    im.key();
+    im.start();
+    im.update('ㄱ');
+    // 누르기는 줄에 남은 글쇠를 앞질러 온다. 웹킷은 초점이 나갔다 와도 조합을 끝내지 않는다.
+    press(scroller, 0, 50, FAKE_MODEL.lineHeight + 2);
+    // 살아 있는 조합의 칸을 비우면 웹킷이 고를 곳을 잃어 뒤에 치는 글이 모두 사라진다.
+    expect(ta.value).toBe('ㄱ');
+    for (const t of more) {
+      im.key(true);
+      im.update(t);
+    }
+    if (end !== null) {
+      im.key(true);
+      im.end(end);
+      im.key();
+      im.start();
+      im.update('이');
+      im.key(true);
+      im.end('이');
+    }
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual([`${want}가`, end === null ? '나' : '나이']);
+    expect(editor.composing).toBe('');
+  });
+
+  test.each([
+    ['글', ['글가', '나']],
+    [null, ['가', '나']],
+  ])('ibus: 빈 끝과 확정 글(%s) 사이에 다른 곳을 누른다', async (end, want) => {
+    const at = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+    const { ta, fake, id, editor, scroller } = await setup(['가', '나']);
+    at.mockRestore();
+    const im = webkit(ta);
+    im.key();
+    im.start();
+    im.update('글');
+    im.key(true);
+    im.end('');
+    press(scroller, 0, 50, FAKE_MODEL.lineHeight + 2);
+    if (end !== null) {
+      im.key();
+      im.end(end);
+    }
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(want);
+    expect(editor.caret?.pos.para).toBe(1);
+  });
+
+  test('글이 밀린 채 다른 문서로 간다: 끝(compositionend) 없이 온 글을 넣고, 새 문서는 빼앗긴 초점을 되찾는다', async () => {
+    const old = await setup(['가']);
+    const next = await setup(['나']);
+    const im = webkit(old.ta);
+    old.ta.focus();
+    im.start();
+    im.update('ㄱ');
+    await old.editor.idle();
+    old.surface.stepAside();
+    next.ta.focus();
+    // 웹킷은 뒤늦은 조합 글을 숨은 칸에 넣고, 새 칸에서 초점을 거둔다. 글쇠는 새 칸으로 온다.
+    webkit(next.ta).key(true);
+    old.ta.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromComposition', data: '글', isComposing: true, bubbles: true }));
+    next.ta.blur();
+    await new Promise((r) => setTimeout(r));
+    expect(document.activeElement).toBe(next.ta);
+    await old.editor.idle();
+    expect(old.fake.committedTextOf(old.id)).toEqual(['글가']);
+    // 스스로 내놓은 초점은 되찾지 않는다.
+    webkit(next.ta).key();
+    next.ta.blur();
+    await new Promise((r) => setTimeout(r));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test.each([
+    ['Linux x86_64', 0],
+    ['Win32', 1],
+  ])('조합 중 누르기: %s에서 입력칸의 초점을 %i번 뺀다', async (platform, times) => {
+    const at = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+    const { ta, scroller } = await setup(['가']);
+    at.mockRestore();
+    let blurs = 0;
+    ta.addEventListener('blur', () => blurs++);
+    ta.focus();
+    webkit(ta).start();
+    webkit(ta).update('ㄱ');
+    press(scroller, 0, 50, 2);
+    expect(blurs).toBe(times);
+    expect(document.activeElement).toBe(ta);
   });
 
   test('waitInputQuiet resolves once input events stop for the quiet time (capped)', async () => {
@@ -1084,7 +1220,12 @@ describe('EditSurface blocked', () => {
     // 조합도 문서로 가지 않는다.
     ta.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }));
     ta.dispatchEvent(new CompositionEvent('compositionupdate', { data: '하' }));
+    // 조합이 살아 있는 칸은 끝난 뒤에 비운다(먼저 비우면 막힘이 풀린 뒤에 치는 글이 사라진다).
+    ta.value = '하';
+    ta.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: '하', isComposing: true, bubbles: true }));
+    expect(ta.value).toBe('하');
     ta.dispatchEvent(new CompositionEvent('compositionend', { data: '하' }));
+    expect(ta.value).toBe('');
     // 편집 글쇠(Enter·Backspace)는 막지 않고(창이 부채로 넘긴다) 문서로도 보내지 않는다.
     const enter = key(ta, 'Enter');
     const back = key(ta, 'Backspace');

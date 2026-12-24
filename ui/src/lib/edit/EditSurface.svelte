@@ -108,9 +108,18 @@
 
   /** 확정 글이 들어간 횟수(commitComposition이 입력기가 확정을 보냈는지 보는 데 쓴다). */
   let commits = 0;
-  /** 힘준 확정으로 이미 넣은 글. 입력기가 같은 글로 늦게 확정을 보내면 버린다(다음 조합이 시작되면 잊는다). */
-  let forced: string | null = null;
+  /** 힘준 확정이 입력기의 끝을 기다린다: 지금까지 안 조합 글과, 정해진 글을 줄에 넘기는 길. */
+  let ending: { text: string; end: (text: string) => void } | null = null;
+  /** 끝을 기다리는 시간: 입력 사건이 앞의 값만큼 그치거나 뒤의 값이 지나면 아는 글로 끝낸다. 누르기는 입력기의 확정이 꼭 오므로 더 기다린다. */
+  const END_MS = [500, 1500] as const;
+  const END_PRESSED_MS = [1500, 5000] as const;
+  const webkitGtk = /Linux/.test(navigator.platform) && !/Chrom/.test(navigator.userAgent);
 
+  /** 조합이 글 없이 끝난 때. ibus는 확정을 빈 끝과 확정 글로 나눠 보내고, 붐비면 그 사이로 누르기가 끼어든다. */
+  let emptied = -Infinity;
+  const SPLIT_MS = 500;
+  /** 다른 칸(방금 숨은 문서)에서 끝나지 않은 조합의 글쇠가 이 칸으로 왔다. 웹킷은 그 조합을 마저 처리하면서 초점을 거둬 간다. */
+  let stray = false;
   /** 마지막 입력 사건(글쇠·입력기·붙여넣기)이 온 때. */
   let lastInputAt = 0;
 
@@ -298,12 +307,13 @@
   /** 입력기 사건 하나를 상태 기계에 넣고 나온 일을 한다. */
   function feed(ev: InputEv, native?: Event): void {
     if (ev.t !== 'blur') lastInputAt = performance.now();
-    if (ev.t === 'compositionstart') forced = null;
-    else if (ev.t === 'compositionend' && forced !== null && ev.data === forced) {
-      forced = null;
-      ime = initialIme();
-      if (ta) ta.value = '';
-      return;
+    if (ev.t === 'compositionend') emptied = ime.composing && ev.data === '' ? performance.now() : -Infinity;
+    // 끝이 오지 않은 채 다음 조합이 시작됐다.
+    if (ev.t === 'compositionstart') endWith();
+    // 다른 문서로 가 숨은 칸에는 끝(compositionend)이 오지 않고 확정 글만 온다.
+    if (ending && ev.t === 'beforeinput' && ev.inputType === 'insertFromComposition' && ev.data && document.activeElement !== ta) {
+      ime = { ...initialIme(), again: ev.data };
+      return endWith(ev.data);
     }
     const r = stepIme(ime, ev, isMac);
     ime = r.s;
@@ -311,7 +321,22 @@
     for (const o of r.out) run(o, native instanceof KeyboardEvent ? native : undefined);
   }
 
+  /** 힘준 확정이 기다리던 글을 정한다. */
+  function endWith(text = ending?.text ?? ''): void {
+    const e = ending;
+    ending = null;
+    e?.end(text);
+  }
+
   function run(o: ImeOut, key?: KeyboardEvent): void {
+    if (ending && o.o !== 'clear') {
+      if (o.o === 'compose') {
+        if (o.text !== '') ending.text = o.text;
+        return;
+      }
+      if (o.o === 'commit') return endWith(o.text);
+      endWith();
+    }
     if (o.o === 'compose' || o.o === 'commit' || o.o === 'type' || o.o === 'paste') {
       if (!turning) dropPicture();
       typing = true;
@@ -347,25 +372,39 @@
 
   /**
    * 입력기가 조합 중이면 확정하게 한다(입력칸에서 초점을 뺐다가 돌려준다. 확정 글은 compositionend로 들어온다).
-   * `force`(닫기·앱 끝내기): 그래도 확정이 오지 않으면(WebKitGTK+ibus는 초점을 빼도 확정하지 않거나 취소한다) 세션이 아는
-   * 조합 글을 직접 확정으로 넣고, 입력기가 같은 글로 늦게 보내는 확정은 버린다. 지금 저장(Ctrl+S)은 힘주지 않는다
-   * (그 글쇠에서 입력기가 먼저 확정하고, 조합이 이어지는 입력기에서 글이 두 번 들어갈 수 있어서).
+   * `force`(닫기·앱 끝내기·누르기): 그 자리에서 확정이 오지 않으면(WebKitGTK는 초점이 나갔다 와도 조합을 끝내지 않는다)
+   * 조합 글의 차례를 줄에 잡아 두고 입력기의 끝을 기다린다. 글이 밀렸으면 확정이 이 부름보다 늦게 온다. 끝내 오지 않으면 아는 글을
+   * 넣고, 입력기가 같은 글로 늦게 보내는 확정은 버린다. 그동안 칸은 비우지 않는다: 조합이 살아 있는 칸을 비우면 웹킷이 고를 곳을
+   * 잃어, 초점을 옮길 때까지 뒤에 치는 글이 모두 사라진다. 지금 저장(Ctrl+S)은 힘주지 않는다(그 글쇠에서 입력기가 먼저 확정하고,
+   * 조합이 이어지는 입력기에서 글이 두 번 들어갈 수 있어서).
+   * `pressed`: 종이를 누른 때. WebKitGTK에서는 입력기가 누르기 앞에 이미 확정했으므로(src-tauri의 ime.rs) 초점을 빼지 않는다. 빼면
+   * 그사이 시작한 다음 글자가 끊긴다.
    */
-  export function commitComposition(force = false): void {
-    if ((!ime.composing && ime.held === '') || !ta) return;
-    const pending = editor.composing;
+  export function commitComposition(force = false, pressed = false): void {
+    const split = force && webkitGtk && performance.now() - emptied < SPLIT_MS;
+    if ((!ime.composing && ime.held === '' && !split) || !ta || ending) return;
+    const pending = split ? '' : editor.composing;
     const before = commits;
-    // 초점은 바로 돌아온다: 누르고 있는 글쇠는 그대로 종이의 것이다.
-    const key = mine;
-    ta.blur();
-    focusInput();
-    mine = key;
-    if (!force || commits !== before || pending === '') return;
-    forced = pending;
-    ime = initialIme();
-    ta.value = '';
+    if (!pressed || !webkitGtk) {
+      // 초점은 바로 돌아온다: 누르고 있는 글쇠는 그대로 종이의 것이다.
+      const key = mine;
+      ta.blur();
+      focusInput();
+      mine = key;
+    }
+    if (!force || commits !== before || (pending === '' && !split)) return;
+    let end!: (text: string) => void;
+    const later = new Promise<string>((r) => (end = r));
+    const wait = (ending = { text: pending, end });
     commits++;
-    editor.dispatch({ kind: 'type', text: pending });
+    editor.dispatch({ kind: 'type', text: pending, later });
+    lastInputAt = performance.now();
+    const [quiet, max] = pressed && !split ? END_PRESSED_MS : END_MS;
+    void waitInputQuiet(quiet, max).then(() => {
+      if (ending !== wait) return;
+      ime = { ...initialIme(), again: wait.text };
+      endWith();
+    });
   }
 
   /** 머리말·꼬리말 안의 Esc는 본문으로 나온다. 조합 중이면 입력기의 몫이다(조합만 풀린다). */
@@ -380,12 +419,23 @@
     return true;
   }
 
+  /** 남의 조합이 거둬 간 초점을 되찾는다(두면 뒤에 치는 글이 갈 곳을 잃는다). */
+  function onblur(): void {
+    focused = false;
+    mine = null;
+    feed({ t: 'blur' });
+    if (!stray) return;
+    stray = false;
+    setTimeout(() => document.activeElement === document.body && focusInput());
+  }
+
   /**
    * 글쇠. 한글 입력 상태에서는 Ctrl/Cmd를 누른 글쇠도 `keyCode` 229('Process')로 올 수 있다. 상태 기계는 229를
    * 입력기 몫으로 버리므로, 조합 중이 아니고 Ctrl/Cmd가 눌린 229는 곧바로 글쇠 의도로 읽는다(글자는 e.code로).
    */
   function onkeydown(e: KeyboardEvent): void {
     lastInputAt = performance.now();
+    stray = e.isComposing && !ime.composing && !ending;
     const byIme = inIme(e) || e.keyCode === 229;
     if (!e.repeat && (byIme || HOLDS.has(e.key))) mine = blocked ? null : byIme ? 'ime' : e.key;
     if (blocked) return;
@@ -447,11 +497,12 @@
   }
 
   function oninput(e: Event): void {
+    const { inputType, isComposing } = e as unknown as InputEvent;
     if (blocked) {
-      if (ta) ta.value = '';
+      // 조합이 끝나면 비운다(`commitComposition`: 살아 있는 조합의 칸을 비우면 막힘이 풀린 뒤의 글이 사라진다).
+      if (ta && !isComposing) ta.value = '';
       return;
     }
-    const { inputType, isComposing } = e as unknown as InputEvent;
     feed({ t: 'input', inputType, isComposing }, e);
   }
 
@@ -621,8 +672,8 @@
       if (!onPaper(e, el)) return;
       // 오른쪽·가운데 단추는 글을 이어 칠 수 있게 초점만 둔다(커서와 고른 글은 그대로, 조합도 끊지 않는다). 맥의 Ctrl+누르기도 오른쪽 단추다.
       if (e.button !== 0 || (isMac && e.ctrlKey)) return void focusInput();
-      // 초점을 입력칸에 둔다. 조합 중이면 blur로 먼저 확정시킨 뒤 다시 준다.
-      if (ime.composing || ime.held !== '') ta?.blur();
+      // 조합 중이면 누르기 앞에 확정한다. 초점은 입력칸에 둔다.
+      commitComposition(true, true);
       focusInput();
       const p = content(e, el);
       const on = pageAt(p);
@@ -829,11 +880,7 @@
   style:height="{box?.height ?? 16}px"
   style:font-size="{(box?.height ?? 16) * 0.75}px"
   onfocus={() => (focused = true)}
-  onblur={() => {
-    focused = false;
-    mine = null;
-    feed({ t: 'blur' });
-  }}
+  {onblur}
   oncompositionstart={() => !blocked && feed({ t: 'compositionstart' })}
   oncompositionupdate={(e) => !blocked && feed({ t: 'compositionupdate', data: e.data }, e)}
   oncompositionend={(e) => (blocked ? ta && (ta.value = '') : feed({ t: 'compositionend', data: e.data }, e))}

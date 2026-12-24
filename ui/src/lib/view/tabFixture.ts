@@ -247,6 +247,12 @@ export function commit(ta: HTMLElement, text: string) {
   flushSync();
 }
 
+/** 조합한 채 떠난 문서의 숨은 칸에 웹킷이 확정 글을 넣는다(끝을 알리는 compositionend는 오지 않는다). */
+export function commitLeft(ta: HTMLElement, text: string) {
+  ta.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromComposition', data: text, isComposing: true, bubbles: true, cancelable: true }));
+  flushSync();
+}
+
 /** 시험마다 화면을 새로 꾸미고 치운다. `os`는 운영체제 클립보드, `setup`은 앱을 띄운다. */
 export function tabApps() {
   let os: ReturnType<typeof pretend>;
