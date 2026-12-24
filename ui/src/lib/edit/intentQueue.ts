@@ -16,7 +16,8 @@ export type Intent =
   | { kind: 'pageBreak'; done?: (ok: boolean) => void }
   /** `later`가 있으면 보낼 때 그 글(null이면 text)을 붙인다(아직 클립보드에 쓰는 중인 앞선 복사의 글). */
   /** `rich`가 있으면 서식까지 붙인다(이 앱이 복사한 글일 때). `known`은 누른 때의 마지막 복사(`lastCopy`)다. */
-  | { kind: 'paste'; text: string; later?: Later; rich?: { known: Copied | null } } | { kind: 'cut' } | { kind: 'eraseSelection' }
+  /** `pending`은 붙이는 글에 입힐 다음 글 모양(`type`과 같다). 줄이 제 차례에 싣고, 서식까지 붙일 때는 쓰지 않는다. */
+  | { kind: 'paste'; text: string; later?: Later; rich?: { known: Copied | null }; pending?: CharProps | null } | { kind: 'cut' } | { kind: 'eraseSelection' }
   | { kind: 'undo' } | { kind: 'redo' }
   | { kind: 'move'; motion: Motion; extend: boolean }
   /** 지금 커서가 든 글의 처음부터 끝까지 고른다(머리말·꼬리말이면 그 안에서만). */

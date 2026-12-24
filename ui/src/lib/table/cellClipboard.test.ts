@@ -102,6 +102,31 @@ describe('칸 붙여넣기', () => {
     expect(s.said).toEqual(['합친 칸에 가린 1칸은 넣지 않았습니다.']);
   });
 
+  test('정해 둔 다음 글 모양은 줄에서 기다린 붙이기에도 실린다. 붙인 뒤에는 풀린다', async () => {
+    const looks = (s: Awaited<ReturnType<typeof setup>>) => s.edits().at(-1)!.map((c) => (c.kind === 'FormatChars' ? c.props : c.kind));
+    // 앞서 친 Enter의 답이 오기 전에 붙인다.
+    const s = await setup();
+    await s.editor.addPending({ bold: true });
+    s.editor.dispatch({ kind: 'enter' });
+    await s.paste('글');
+    expect(looks(s)).toEqual(['InsertText', { bold: true }]);
+    expect(s.editor.pending).toBeNull();
+    // 메뉴로 붙여 클립보드를 읽는 동안 기다린다.
+    const m = await setup();
+    await m.editor.addPending({ italic: true });
+    expect(m.clip.paste({ text: '', html: '' }, wait().then(() => '글'))).toBe(true);
+    await m.settle();
+    expect(looks(m)).toEqual(['InsertText', { italic: true }]);
+    expect(m.editor.pending).toBeNull();
+    // 표로 붙은 뒤에도 풀린다.
+    const c = await setup();
+    await c.editor.addPending({ bold: true });
+    c.editor.dispatch({ kind: 'enter' });
+    await c.paste('1\t2');
+    expect(c.texts()[1]).toEqual(['D', '1', '2']);
+    expect(c.editor.pending).toBeNull();
+  });
+
   test('칸 안이어도 묶음이 아닌 글이나 글을 골랐을 때는 지금처럼 글로', async () => {
     const s = await setup();
     await s.paste('글');

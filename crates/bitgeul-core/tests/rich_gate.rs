@@ -481,18 +481,31 @@ fn a_long_paste_is_timed() {
         // 견줄 것: 화면이 Ctrl+V에 보내는 명령(글만).
         e.undo(0).expect("되돌리기").expect("되돌릴 것");
         lap("둘째 되돌리기");
-        let mut cmds = Vec::new();
+        // 다음 글 모양을 정하고 붙이면 화면은 첫 줄 뒤와 끝에 그 모양을 덧붙인다.
+        let (mut cmds, mut dressed) = (Vec::new(), Vec::new());
         for (i, line) in text.split('\n').enumerate() {
             let from = if i == 0 { at(1, 2) } else { at(1 + i, 0) };
             let end = TextPos { offset: from.offset + line.chars().count() as u32, ..from.clone() };
-            cmds.push(EditCmd::InsertText { at: from, text: line.into() });
+            let put = EditCmd::InsertText { at: from.clone(), text: line.into() };
+            dressed.push(put.clone());
+            cmds.push(put);
+            if i == 0 || i + 1 == n {
+                let start = if i == 0 { from } else { at(2, 0) };
+                dressed.push(EditCmd::FormatChars { start, end: end.clone(), props: bold(Some(1500)) });
+            }
             if i + 1 < n {
-                cmds.push(EditCmd::SplitParagraph { at: end });
+                let split = EditCmd::SplitParagraph { at: end };
+                dressed.push(split.clone());
+                cmds.push(split);
             }
         }
         e.apply(&cmds, 0).expect("글만 붙이기");
         lap("글만 붙이기");
         e.undo(0).expect("되돌리기").expect("되돌릴 것");
         lap("글만 붙인 것 되돌리기");
+        e.apply(&dressed, 0).expect("모양을 정하고 붙이기");
+        lap("모양을 정하고 글만 붙이기");
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+        lap("모양을 정하고 붙인 것 되돌리기");
     }
 }

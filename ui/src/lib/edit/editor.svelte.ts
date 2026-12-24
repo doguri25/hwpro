@@ -1333,7 +1333,11 @@ export class EditorSession {
     // "굵게 → 가 → 누르기 → 나"에서 "가"는 굵고 "나"는 모양이 없으며, 굵게의 지금 값 묻기가 끝나기 전에 친 글도 굵다.
     // Enter 뒤에도 남는다: 새 문단은 앞 글의 모양을 이으므로, 굵은 제목 뒤의 "굵게 끔"이 풀리면 본문이 다시 굵어진다.
     const late = i.kind === 'batch' && i.stay ? i : null;
-    if (!keepsPending(i.kind) && !late) {
+    // 줄에서 기다리는 붙이기(`through`)는 그 안에서 넣는 붙이기나 묶음이 제 차례에 싣고 푼다.
+    const holding = i.kind === 'turn' && i.through;
+    if (!keepsPending(i.kind) && !late && !holding) {
+      // 붙이는 글도 친 글처럼 그 모양을 싣고 간다. 그 뒤에는 푼다.
+      if (i.kind === 'paste') i = { ...i, pending: this.pending };
       if (!this.disposed) this.pending = null;
     } else if (i.kind === 'type' && this.pending && !i.pending) i = { ...i, pending: this.pending };
     if (i.kind === 'format') return this.formatTurn(i);
@@ -1343,7 +1347,7 @@ export class EditorSession {
       if (i.kind === 'paste') {
         const late = i.later ? await due(i.later) : null;
         const text = textOf(late) ?? i.text;
-        i = { kind: 'paste', text, ...(i.rich && { rich: { known: ownCopy(late, text, i.rich.known) } }) };
+        i = { ...i, text, later: undefined, ...(i.rich && { rich: { known: ownCopy(late, text, i.rich.known) } }) };
       }
       const step = draftStep(i);
       if (step === 'say' && !this.disposed) this.onNote?.(i.kind === 'note' ? NOTE_TEXT.inMargin : ZONE_TEXT.pageBreak);
@@ -1477,8 +1481,9 @@ export class EditorSession {
         const late = i.later ? await due(i.later) : null;
         const text = textOf(late) ?? i.text;
         if (text === '') return;
-        if (i.rich) return this.pasteRich(erase, at, after, text, ownCopy(late, text, i.rich.known));
-        return this.edit(behindNote([...erase, ...textToCmds(at, text)], after));
+        const cmds = behindNote([...erase, ...textToCmds(at, text, i.pending)], after);
+        if (i.rich) return this.pasteRich(erase, at, after, text, ownCopy(late, text, i.rich.known), cmds);
+        return this.edit(cmds);
       }
       case 'cut':
       case 'eraseSelection':
@@ -1740,11 +1745,11 @@ export class EditorSession {
     if (rest !== '') await this.typeText([], this.here(), rest, null, turned ? rest : text);
   }
 
-  /** 서식까지 붙인다. `copied`(이 앱이 복사한 그 글)를 핵심부가 기억하고 있을 때만이고, 아니면 글만 붙이고 까닭을 말한다. */
-  private async pasteRich(erase: EditCmd[], at: TextPos, after: number | undefined, text: string, copied: Copied | null): Promise<void> {
+  /** 서식까지 붙인다. `copied`(이 앱이 복사한 그 글)를 핵심부가 기억하고 있을 때만이고, 아니면 글만 붙이고(`bare`) 까닭을 말한다. */
+  private async pasteRich(erase: EditCmd[], at: TextPos, after: number | undefined, text: string, copied: Copied | null, bare: EditCmd[]): Promise<void> {
     const say = (msg: string) => void (msg !== '' && !this.disposed && this.onNote?.(msg));
     const plain = async (why: string) => {
-      await this.edit(behindNote([...erase, ...textToCmds(at, text)], after));
+      await this.edit(bare);
       say(why);
     };
     if (!copied) return plain(RICH_TEXT.foreign);

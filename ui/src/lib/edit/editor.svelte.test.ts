@@ -1501,6 +1501,63 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
     }
   });
 
+  /** 굵은 글에서 '제목' 뒤에 굵게를 끄고 Enter를 친 세션. 커서는 `rest` 앞이고, 거기 넣는 글은 그 모양을 잇는다(가짜 백엔드의 빈 문단은 잇지 않는다). */
+  async function afterBoldTitle(rest = '뒤') {
+    const t = setup([`제목${rest}`], 0);
+    place(t.s, 0, 0);
+    place(t.s, 0, 2 + rest.length, true);
+    await t.s.format({ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 0), props: { bold: true } });
+    place(t.s, 0, 2);
+    await t.s.idle();
+    await t.s.addPending({ bold: false });
+    t.s.dispatch({ kind: 'enter' });
+    await t.s.idle();
+    const bold = async (para: number, from: number, to: number) => (await t.fake.docFormat(t.id, pos(para, from), pos(para, to))).chars.bold;
+    return { ...t, bold };
+  }
+
+  test('굵은 제목 뒤에 굵게를 끄고 Enter를 친 다음 붙인 글도 굵지 않다. 다음 글 모양은 풀리고, 되돌리기는 한 번이다', async () => {
+    for (const rest of ['', '뒤']) {
+      const { fake, id, s, bold } = await afterBoldTitle(rest);
+      s.dispatch({ kind: 'paste', text: '본문\n둘째\n셋째' });
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['제목', '본문', '둘째', `셋째${rest}`]);
+      expect(s.caret?.pos).toEqual(pos(3, 2));
+      expect([await bold(0, 0, 2), await bold(1, 0, 2), await bold(2, 0, 2), await bold(3, 0, 2)]).toEqual([true, false, false, false]);
+      // 뒤에 있던 글은 제 모양이다.
+      if (rest) expect(await bold(3, 2, 3)).toBe(true);
+      expect(s.pending).toBeNull();
+      s.dispatch({ kind: 'undo' });
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['제목', rest]);
+    }
+  });
+
+  test('서식까지 붙이면 붙인 글의 모양이 이기고, 글만 붙게 되면 다음 글 모양을 따른다', async () => {
+    const { fake, id, s, bold } = await afterBoldTitle('');
+    const rich = fake.docCopyRich(id, s.revision, pos(0, 0), pos(0, 2));
+    s.dispatch({ kind: 'paste', text: '제목', rich: { known: { text: '제목', cells: false, rich } } });
+    await s.idle();
+    expect(sentCmds(fake).at(-1)!.map((c) => c.kind)).toEqual(['PasteRich']);
+    expect(await bold(1, 0, 2)).toBe(true);
+    expect(s.pending).toBeNull();
+
+    const b = await afterBoldTitle();
+    b.s.dispatch({ kind: 'paste', text: '바깥', rich: { known: null } });
+    await b.s.idle();
+    expect(b.fake.textOf(b.id)).toEqual(['제목', '바깥뒤']);
+    expect(await b.bold(1, 0, 2)).toBe(false);
+  });
+
+  test('다음 글 모양을 정하고 붙인 바로 뒤에 내려가도 그 모양으로 붙는다', async () => {
+    const { fake, id, s, bold } = await afterBoldTitle();
+    s.dispatch({ kind: 'paste', text: '본문' });
+    s.dispose();
+    await drained(id);
+    expect(fake.committedTextOf(id)).toEqual(['제목', '본문뒤']);
+    expect(await bold(1, 0, 2)).toBe(false);
+  });
+
   test('pending off after inherited bold still sends bold:false', async () => {
     const { fake, id, s } = setup(['ab'], 0);
     s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
