@@ -43,9 +43,9 @@ impl EngineError {
         Self::new(ErrorCode::PartLocked, format!("잠긴 문단: 구역 {section} 원본 문단 {para}"))
     }
 
-    /// 머리말·꼬리말·각주 안에서는 아직 되지 않는 일(`zone.rs`).
+    /// 머리말·꼬리말·각주·미주 안에서는 아직 되지 않는 일(`zone.rs`).
     pub fn zone_unsupported() -> Self {
-        Self::new(ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주 자리에서 지원하지 않는 일")
+        Self::new(ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주·미주 자리에서 지원하지 않는 일")
     }
 
     /// 고치면 글상자의 그 아래 글이 그려지지 않는다(`zone_edit::hidden`).

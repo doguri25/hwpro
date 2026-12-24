@@ -15,7 +15,7 @@ use bitgeul_core::protocol::{
     Align, CellStep, CharProps, EditCmd, EditResult, ErrorCode, FormatState, HeadKind, HeadSet, LineSpacing, LineSpacingVal,
     ParaProps, TextPos,
 };
-use bitgeul_core::testkit::{edit_fixture, format_fixture_with, zone_fixture, EditFixture, ZoneSpot};
+use bitgeul_core::testkit::{edit_fixture, format_fixture_with, EditFixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
@@ -540,7 +540,7 @@ fn the_second_of_the_same_kind_is_refused() {
 
 // ---- 물음 ----
 
-/// 머리말·꼬리말의 자리와 선택에서 모양을 답한다. 미주·머리말 안의 표·표 칸 안의 각주는 아직 없는 자리다(각주는 `note_format.rs`).
+/// 머리말·꼬리말의 자리와 선택에서 모양을 답한다(각주는 `note_format.rs`).
 #[test]
 fn the_shape_is_told_in_headers_and_footers() {
     for hwpx in [false, true] {
@@ -566,8 +566,5 @@ fn the_shape_is_told_in_headers_and_footers() {
             assert_eq!(ask(&mut e, &one, &one).paras.align, Some(Align::Center), "hwpx={hwpx}");
             assert!(s.style.is_some(), "hwpx={hwpx}");
         }
-        let mut e = open(&zone_fixture(hwpx));
-        let a = ZoneSpot::Endnote.find(e.core_for_test());
-        assert_eq!(code(e.format_state(&a, &a)), ErrorCode::BadPosition, "미주 hwpx={hwpx}");
     }
 }

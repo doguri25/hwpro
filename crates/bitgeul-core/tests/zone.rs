@@ -1,9 +1,10 @@
-//! 두 번째 바퀴 N5: 머리말·꼬리말·각주의 글 자리에서 아직 열지 않은 명령은 모두 거절한다.
+//! 두 번째 바퀴 N5: 머리말·꼬리말·각주·미주의 글 자리에서 아직 열지 않은 명령은 모두 거절한다.
 //! `cargo test -p bitgeul-core --all-features --test zone`
 //!
 //! 모든 편집 명령을 새 자리마다 하나씩 보내 거절되는지, 문서가 그대로인지 본다(머리말·꼬리말에서 연 글 명령은
 //! `tests/zone_edit.rs`, 글자·문단 모양은 `tests/zone_format.rs`, 쪽 번호·지우기·홀짝은 `tests/zone_make.rs`, 각주의 글 명령은
-//! `tests/zone_note.rs`, 모양은 `tests/note_format.rs`, 머리말 안 표의 칸은 `tests/zone_cell.rs`). 본문과 표 칸 커서의 json은 전과 같다.
+//! `tests/zone_note.rs`, 모양은 `tests/note_format.rs`, 머리말 안 표의 칸은 `tests/zone_cell.rs`,
+//! 미주의 글 명령과 들어갈 수 없는 미주는 `tests/zone_endnote.rs`). 본문과 표 칸 커서의 json은 전과 같다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeSet;
@@ -32,11 +33,7 @@ const NEW: [ZoneSpot; 6] = [
     ZoneSpot::NoteInCell,
 ];
 
-/// 글 명령과 조합, 글자·문단 모양을 연 자리. 머리말·꼬리말은 쪽 번호 필드·지우기·홀짝도 연다.
-const TEXT_OPEN: [ZoneSpot; 5] =
-    [ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::Footnote, ZoneSpot::TableInHeader, ZoneSpot::NoteInCell];
-
-/// `spot`에서 여는 명령의 `number`.
+/// `spot`에서 여는 명령의 `number`. 머리말·꼬리말은 쪽 번호 필드·지우기·홀짝도 연다.
 fn opened(spot: ZoneSpot, n: usize) -> bool {
     match spot {
         ZoneSpot::Header | ZoneSpot::Footer => n <= 4 || (8..=9).contains(&n) || (23..=25).contains(&n) || (35..=36).contains(&n),
@@ -44,6 +41,8 @@ fn opened(spot: ZoneSpot, n: usize) -> bool {
         ZoneSpot::Footnote | ZoneSpot::NoteInCell => n <= 4 || (8..=9).contains(&n) || n == 28 || (35..=36).contains(&n),
         // 머리말 안 표의 칸은 글과 모양, 쪽 번호 필드(14절). 표 구조와 머리말을 통째로 가리키는 명령은 닫혀 있다.
         ZoneSpot::TableInHeader => n <= 4 || (8..=9).contains(&n) || n == 23 || (35..=36).contains(&n),
+        // 미주는 아직 글만(18절).
+        ZoneSpot::Endnote => n <= 4,
         _ => false,
     }
 }
@@ -194,11 +193,7 @@ fn every_command_is_refused_in_every_new_place() {
             let end = TextPos { offset: 1, ..at.clone() };
             let two = [
                 EditCmd::InsertText { at: body.clone(), text: "앞".into() },
-                if TEXT_OPEN.contains(&spot) {
-                    EditCmd::ApplyStyle { start: at, end, style: 0 }
-                } else {
-                    EditCmd::InsertText { at, text: "뒤".into() }
-                },
+                EditCmd::ApplyStyle { start: at, end, style: 0 },
             ];
             assert_eq!(e.apply(&two, 0).expect_err("막음").code, ErrorCode::ZoneUnsupported, "{spot:?} hwpx={hwpx}");
             assert_eq!((all_text(&e), no_undo(&mut e)), (text.clone(), true), "{spot:?} hwpx={hwpx}");
@@ -206,34 +201,10 @@ fn every_command_is_refused_in_every_new_place() {
     }
 }
 
+/// 머리말·꼬리말(그 안 표의 칸까지)과 각주, 미주는 커서·선택·이동·글·모양 물음을 받는다(자세한 것은 `zone_caret.rs`·`zone_format.rs`·
+/// `zone_cell.rs`, 각주는 `zone_note.rs`·`note_format.rs`, 표 칸의 각주는 `cell_note.rs`, 미주는 `zone_endnote.rs`).
 #[test]
-fn composing_is_refused_too() {
-    for hwpx in [false, true] {
-        for spot in NEW.into_iter().filter(|s| !TEXT_OPEN.contains(s)) {
-            let mut e = open(hwpx);
-            let (at, body) = (spot.find(e.core_for_test()), ZoneSpot::Body.find(e.core_for_test()));
-            let text = all_text(&e);
-            for t in ["ㄱ", ""] {
-                assert_eq!(e.compose(&at, t).expect_err("막음").code, ErrorCode::ZoneUnsupported, "{spot:?} hwpx={hwpx}");
-            }
-            assert_eq!((all_text(&e), e.revision()), (text.clone(), 0), "{spot:?} hwpx={hwpx}");
-
-            // 본문에서 조합하던 글은 그 자리에 남는다.
-            e.compose(&body, "ㄱ").expect("본문 조합");
-            let composing = all_text(&e);
-            assert_eq!(e.compose(&at, "가").expect_err("막음").code, ErrorCode::ZoneUnsupported, "{spot:?} hwpx={hwpx}");
-            assert!(e.is_composing());
-            assert_eq!(all_text(&e), composing, "{spot:?} hwpx={hwpx}");
-            e.clear_composition().expect("비우기");
-            assert_eq!(all_text(&e), text, "{spot:?} hwpx={hwpx}");
-        }
-    }
-}
-
-/// 머리말·꼬리말(그 안 표의 칸까지)과 각주는 커서·선택·이동·글·모양 물음을 받는다(자세한 것은 `zone_caret.rs`·`zone_format.rs`·
-/// `zone_cell.rs`, 각주는 `zone_note.rs`·`note_format.rs`, 표 칸의 각주는 `cell_note.rs`). 나머지 자리는 아직 거절이다.
-#[test]
-fn asking_about_a_new_place_is_a_bad_position() {
+fn asking_about_a_new_place_is_answered() {
     let mut e = open(false);
     let body = ZoneSpot::Body.find(e.core_for_test());
     for spot in NEW {
@@ -247,12 +218,7 @@ fn asking_about_a_new_place_is_a_bad_position() {
             e.format_state(&at, &end).map(drop),
         ]
         .map(|r| r.err().map(|e| e.code));
-        let bad = Some(ErrorCode::BadPosition);
-        let want = match spot {
-            s if TEXT_OPEN.contains(&s) => [None; 5],
-            _ => [bad; 5],
-        };
-        assert_eq!(codes, want, "{spot:?}");
+        assert_eq!(codes, [None; 5], "{spot:?}");
         // 본문에서 시작한 선택은 본문 안에서 멈춘다.
         assert!(e.select(&body, &at).expect("선택").focus.cell.is_empty(), "{spot:?}");
     }

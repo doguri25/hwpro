@@ -1,24 +1,17 @@
-//! 미주 재기(미주 조각 0): 이미 있는 미주의 글을 고치는 길을 열기 전에 표본에서 숫자만 뽑는다. 통과·실패를 가르지 않는다.
+//! 미주 재기: 이미 있는 미주의 글을 고치는 길(M5 18절)을 표본에서 숫자로만 뽑는다. 통과·실패를 가르지 않는다.
 //!
 //! `BITGEUL_CORPUS_DIR=<폴더> cargo test -p bitgeul-core --all-features --test endnote_gate -- --ignored --nocapture <이름>`
 //!
-//! 엔진은 아직 미주 자리를 거절하므로(`zone::locate`) 고치는 것은 rhwp의 각주 글 함수를 바로 불러 해 본다. 그 앞뒤로 하는 일은 각주의 길과
-//! 같다: 묶음 동안 봉인을 떼고(`DocEngine::begin_batch`), 저장본에 남지 않을 줄을 비우고(`zone_edit::as_saved`), 저장할 때 구역의 편집
-//! 지도를 적고, 되돌릴 때는 고치기 전 문단 목록을 도로 놓는다.
+//! 고치기·저장·되돌리기는 제품의 명령이다(`DocEngine::apply`·`export_for_save`·`undo`).
 //!
 //! - `endnote_shape`: 미주가 있는 문서의 갈래(놓이는 곳, 구역 수, 그려지는 단 수, 원래 구역과 그리는 곳의 폭), 개체 없는 문단, 잠긴 본문
 //!   문단, 칸·글상자 안의 미주, 원본 번호와 우리 셈.
-//! - `endnote_edits`: 미주 문단에 글자 하나, 줄이 느는 긴 글, 문단 나누기를 하고 움직인 글자와 저장, 다시 연 화면, 되돌린 것을 본다.
+//! - `endnote_edits`: 미주 문단에 글자 하나, 줄이 느는 긴 글, 문단 나누기와 합치기, 두 문단에 걸친 지우기를 하고 움직인 글자와 저장, 다시 연 화면, 되돌린 것을 본다.
 //! - `endnote_times`(release로): 글자 하나에 걸리는 시간. 본문에 글자를 넣는 시간과 견준다.
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 통과), `BITGEUL_CORPUS_PICK`(`hwp:3,hwpx:*`), `BITGEUL_CORPUS_SHARD`(`k/n`),
 //! `BITGEUL_CORPUS_DOC_SECS`(기본 600), `BITGEUL_ENDNOTE_SPOTS`(문서마다 고칠 문단 수, 기본 3), `BITGEUL_ENDNOTE_OPS`(`글자,긴 글,나누기`),
-//! `BITGEUL_ENDNOTE_SHIFT=1`(고친 문단의 높이가 달라진 만큼 같은 미주의 뒤 문단을 민다),
-//! `BITGEUL_ENDNOTE_FOLD=1`(rhwp가 미주의 줄을 원래 구역의 본문 폭으로 접으므로, 고치는 동안 그 폭을 그려지는 단의 폭에 맞춘다),
-//! `BITGEUL_ENDNOTE_CLEAR=1`(고친 문단의 줄 배치를 비운다. 그릴 때마다 단 폭으로 접고, 저장본에도 줄이 없다),
-//! `BITGEUL_ENDNOTE_FIRST=clear|number`(미주 첫 문단만: 줄을 비운다 / 번호를 글로 바꾼 사본을 접어 그 줄을 쓴다),
-//! `BITGEUL_ENDNOTE_HEADS=1`(미주의 첫 문단만 고친다),
-//! `BITGEUL_ENDNOTE_INNER=1`(안쪽만 열린 본문 문단의 미주도 고쳐 본다. 지금 규칙으로는 저장이 거절되고, 화면만 본다).
+//! `BITGEUL_ENDNOTE_HEADS=1`(미주의 첫 문단만 고친다).
 //! 남의 문서이므로 형식과 순번, 숫자만 찍는다.
 #![cfg(feature = "testkit")]
 
@@ -34,17 +27,16 @@ use bitgeul_core::preserve::records::{
     cfb_streams, compressed, parse_recs, plain, section_names, unit_slices, TAG_CTRL_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
 };
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions, UnitLock};
-use bitgeul_core::protocol::{DocFormat, EditCmd, TextPos};
+use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::footnote::{Endnote, FootnoteNumbering, FootnotePlacement};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
-use rhwp::renderer::{format_number, NumberFormat};
 use rhwp::DocumentCore;
 use serde_json::Value;
 
-/// rhwp가 스스로 잰 줄의 표지(`page_fit::MADE`).
+/// rhwp가 스스로 잰 줄의 표지.
 const MADE: u32 = 0x8000_0000;
 /// 같은 자리로 보는 거리(px).
 const NEAR: f64 = 0.5;
@@ -371,13 +363,6 @@ fn paras_of<'a>(core: &'a DocumentCore, at: &At) -> &'a [Paragraph] {
     match &core.document().sections[at.s].paragraphs[at.p].controls[at.c] {
         Control::Endnote(n) => &n.paragraphs,
         _ => &[],
-    }
-}
-
-fn paras_mut<'a>(core: &'a mut DocumentCore, at: &At) -> &'a mut Vec<Paragraph> {
-    match &mut core.document_mut().sections[at.s].paragraphs[at.p].controls[at.c] {
-        Control::Endnote(n) => &mut n.paragraphs,
-        _ => panic!("미주"),
     }
 }
 
@@ -782,193 +767,42 @@ fn endnote_shape() {
 
 // ---- 고쳐 보기 ----
 
-/// 제품의 묶음처럼 봉인을 떼고 `f`를 한다. 봉인은 원본 바이트가 남은 구역에만 돌려놓는다.
-fn batch<T>(e: &mut DocEngine, f: impl FnOnce(&mut DocumentCore) -> T) -> T {
-    let core = e.core_mut_for_test();
-    let seals: Vec<_> = core.document_mut().sections.iter_mut().map(|s| s.raw_provenance.take()).collect();
-    core.begin_batch_native().expect("묶음 시작");
-    let out = f(core);
-    for (s, seal) in core.document_mut().sections.iter_mut().zip(seals) {
-        s.raw_provenance = seal.filter(|_| s.raw_stream.is_some());
-    }
-    core.end_batch_native().expect("묶음 끝");
-    e.after_change_for_test();
-    out
-}
-
-/// 고친 모형을 저장본을 다시 연 모형과 같게 둔다(`zone_edit::as_saved`).
-fn as_saved(core: &mut DocumentCore, at: &At) {
-    let doc = core.document();
-    let unsaved = doc.layout_profile().hwpx_container() || doc.hwpx_origin_keeps_source_lines();
-    for p in paras_mut(core, at) {
-        let made = !p.line_segs.is_empty() && p.line_segs.iter().all(|l| l.tag & MADE != 0);
-        if p.stored_text_partition_dirty || (unsaved && made) {
-            p.layout_space_metrics.clear();
-            p.layout_object_projection = false;
-            p.layout_float_band = false;
-            p.layout_only_fill_lines = 0;
-            p.line_segs.clear();
-            p.stored_text_partition_dirty = false;
-        }
-    }
-}
-
-/// 문단의 아래 끝(HWPUNIT, 줄 간격까지).
-fn bottom(p: &Paragraph) -> Option<i32> {
-    p.line_segs.last().map(|l| l.vertical_pos + l.line_height + l.line_spacing)
-}
-
-/// `from`부터의 문단을 `by`만큼 민다. 세로 자리가 앞으로 되감기면(원본의 단·쪽 넘김) 거기서 멈춘다.
-fn push(paras: &mut [Paragraph], from: usize, by: i32) {
-    let mut last = i32::MIN;
-    for l in paras.iter_mut().skip(from).flat_map(|p| &mut p.line_segs) {
-        if l.vertical_pos < last {
-            return;
-        }
-        last = l.vertical_pos;
-        l.vertical_pos += by;
-    }
-}
-
 const LETTER: &str = "글자";
 const LONG: &str = "긴 글";
 const SPLIT: &str = "나누기";
+const JOIN: &str = "합치기";
+const WIPE: &str = "지우기";
+const OPS: [&str; 5] = [LETTER, LONG, SPLIT, JOIN, WIPE];
 const SENTENCE: &str = "미주가 길어지면 줄이 늘고 뒤가 밀린다 ";
 
-/// 고칠 때 rhwp가 하지 않는 일을 거드는가.
-#[derive(Debug, Clone, Copy, Default)]
-struct Help {
-    shift: bool,
-    fold: bool,
-    clear: bool,
-    first: First,
+fn pos_in(at: &At, para: usize, offset: usize) -> TextPos {
+    let step = CellStep { control: at.c as u32, cell: 0, para: para as u32 };
+    TextPos { section: at.s as u32, para: at.p as u32, offset: offset as u32, cell: vec![step] }
 }
 
-/// 번호가 붙어 그려지는 미주 첫 문단의 줄. rhwp는 접을 때 번호의 폭을 세지 않는다.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-enum First {
-    /// 다른 문단과 같이 다룬다.
-    #[default]
-    Same,
-    /// 줄을 비운다.
-    Clear,
-    /// 번호를 글로 바꾼 사본을 접어 그 줄을 옮긴다.
-    Number,
-}
-
-impl Help {
-    fn from_env() -> Help {
-        let on = |name: &str| env(&format!("BITGEUL_ENDNOTE_{name}")).is_some();
-        let first = match env("BITGEUL_ENDNOTE_FIRST").as_deref() {
-            Some("clear") => First::Clear,
-            Some("number") => First::Number,
-            _ => First::Same,
-        };
-        Help { shift: on("SHIFT"), fold: on("FOLD"), clear: on("CLEAR"), first }
-    }
-}
-
-/// 미주 문단 하나를 고친다. rhwp의 각주 글 함수는 미주도 받는다.
-fn change(core: &mut DocumentCore, spot: &Spot, op: &str, help: Help) -> Result<(), String> {
-    let at = &spot.from;
-    let right = core.document().sections[at.s].section_def.page_def.margin_right;
-    if help.fold {
-        let d = &mut core.document_mut().sections[at.s].section_def.page_def;
-        d.margin_right = d.width.saturating_sub(d.margin_left).saturating_sub((spot.width * 75.0).round() as u32);
-    }
-    let done = write(core, at, op);
-    if help.first == First::Number && at.np == 0 && done.is_ok() {
-        fold_numbered(core, at)?;
-    }
-    core.document_mut().sections[at.s].section_def.page_def.margin_right = right;
-    let old = done?;
-    if help.shift {
-        settle(paras_mut(core, at), at.np, op, old);
-    }
-    if help.clear {
-        let end = at.np + usize::from(op == SPLIT);
-        paras_mut(core, at)[at.np..=end].iter_mut().for_each(|p| p.stored_text_partition_dirty = true);
-    }
-    if help.first == First::Clear && at.np == 0 {
-        paras_mut(core, at)[0].stored_text_partition_dirty = true;
-    }
-    as_saved(core, at);
-    Ok(())
-}
-
-/// 미주 첫 문단에 붙어 그려지는 번호의 글과, 그 대신 지워지는 앞 글자 수(rhwp의 `prepend_endnote_marker_text`).
-fn number_text(n: &Endnote) -> (String, usize) {
-    let p = &n.paragraphs[0];
-    let field = p.controls.iter().zip(p.control_text_positions()).find_map(|(c, at)| match c {
-        Control::AutoNumber(a) if at == 0 && a.number_type == AutoNumberType::Endnote => Some(a),
-        _ => None,
-    });
-    let decimal = |f: u8| format_number(n.number, NumberFormat::from_hwp_format(f));
-    let letter = |c: u16| char::from_u32(u32::from(c)).filter(|c| *c != '\0');
-    let some = |c: char| Some(c).filter(|c| *c != '\0');
-    let (before, number, after, lead) = match field {
-        Some(a) => (some(a.prefix_char), decimal(a.format), some(a.suffix_char), usize::from(p.text.starts_with(' '))),
-        None => {
-            let blank = p.text.chars().take_while(|c| matches!(c, ' ' | '\u{a0}' | '\u{2007}')).count();
-            let after = letter(n.after_decoration_letter).unwrap_or(')');
-            (letter(n.before_decoration_letter), decimal(n.number_shape as u8), Some(after), blank)
+/// 미주 문단 하나에 하는 일: 명령, 늘어난 문단 수, 그려진 글자가 줄어들지 않아야 하는 수(빈칸을 뺀 글자의 늘고 줆). 할 수 없는 문단이면 None.
+fn command(paras: &[Paragraph], at: &At, op: &str) -> Option<(EditCmd, isize, isize)> {
+    let p = &paras[at.np];
+    let (start, end) = (if at.np == 0 { after_number(p) } else { 0 }, chars(p));
+    let shown = |p: &Paragraph| p.text.chars().filter(|c| !c.is_whitespace()).count() as isize;
+    let next = || paras.get(at.np + 1).filter(|p| !p.controls.iter().any(is_object));
+    Some(match op {
+        LETTER => (EditCmd::InsertText { at: pos_in(at, at.np, end), text: "가".into() }, 0, 1),
+        LONG => {
+            let text = SENTENCE.repeat(12);
+            let put = text.chars().filter(|c| !c.is_whitespace()).count() as isize;
+            (EditCmd::InsertText { at: pos_in(at, at.np, start), text }, 0, put)
         }
-    };
-    let blank = field.is_none().then_some(' ');
-    (before.into_iter().chain(number.chars()).chain(after).chain(blank).collect(), lead)
-}
-
-/// 미주 첫 문단의 줄을, 번호가 글로 들어 있는 사본을 접어 얻는다.
-fn fold_numbered(core: &mut DocumentCore, at: &At) -> Result<(), String> {
-    let Control::Endnote(n) = &core.document().sections[at.s].paragraphs[at.p].controls[at.c] else { return Err("미주".into()) };
-    let ((number, lead), mut kept) = (number_text(n), n.paragraphs[0].clone());
-    let len = number.chars().count();
-    let mut made = kept.clone();
-    let shape = made.char_shape_id_at(0);
-    made.delete_text_at(0, lead);
-    made.insert_text_at(0, &number);
-    if let Some(id) = shape {
-        made.apply_char_shape_range(0, len, id);
-    }
-    let by = kept.char_offsets.get(lead).zip(made.char_offsets.get(len)).map_or(0, |(a, b)| i64::from(*b) - i64::from(*a));
-    paras_mut(core, at)[0] = made;
-    core.insert_text_in_footnote_native(at.s, at.p, at.c, 0, len, "").map_err(|x| short(&x))?;
-    kept.line_segs = std::mem::take(&mut paras_mut(core, at)[0].line_segs);
-    for l in kept.line_segs.iter_mut().skip(1) {
-        l.text_start = (i64::from(l.text_start) - by).max(0) as u32;
-    }
-    paras_mut(core, at)[0] = kept;
-    Ok(())
-}
-
-/// 고치고, 고치기 전 문단의 아래 끝을 답한다.
-fn write(core: &mut DocumentCore, at: &At, op: &str) -> Result<Option<i32>, String> {
-    let p = &paras_of(core, at)[at.np];
-    let (start, end, old) = (if at.np == 0 { after_number(p) } else { 0 }, chars(p), bottom(p));
-    let (s, para, c, np) = (at.s, at.p, at.c, at.np);
-    match op {
-        LETTER => core.insert_text_in_footnote_native(s, para, c, np, end, "가"),
-        LONG => core.insert_text_in_footnote_native(s, para, c, np, start, &SENTENCE.repeat(12)),
-        _ => core.split_paragraph_in_footnote_native(s, para, c, np, start.max(end / 2), None),
-    }
-    .map_err(|x| short(&x))?;
-    Ok(old)
-}
-
-/// 고친 문단 `np`의 아래 끝이 `old`에서 달라진 만큼 같은 미주의 뒤 문단을 민다.
-fn settle(paras: &mut [Paragraph], np: usize, op: &str, old: Option<i32>) {
-    let mut next = np + 1;
-    let mut now = bottom(&paras[np]);
-    if let (SPLIT, Some(top)) = (op, now) {
-        // 나눈 뒤 문단은 앞 문단의 아래에서 시작한다.
-        let first = paras[next].line_segs.first().map_or(0, |l| l.vertical_pos);
-        paras[next].line_segs.iter_mut().for_each(|l| l.vertical_pos += top - first);
-        now = bottom(&paras[next]);
-        next += 1;
-    }
-    if let (Some(old), Some(now)) = (old, now) {
-        push(paras, next, now - old);
-    }
+        // 나눈 한쪽이 비면 그 문단은 그려지지 않아 사이를 견줄 수 없다.
+        SPLIT if end >= start + 2 => (EditCmd::SplitParagraph { at: pos_in(at, at.np, start.max(end / 2)) }, 1, 0),
+        JOIN => (EditCmd::JoinWithPrevious { at: pos_in(at, at.np + 1, 0) }, -1, shown(next()?)),
+        // 이 문단의 가운데부터 다음 문단의 끝까지.
+        WIPE => {
+            let gone: isize = p.text.chars().skip(end / 2).filter(|c| !c.is_whitespace()).count() as isize;
+            (EditCmd::DeleteRange { from: pos_in(at, at.np, start.max(end / 2)), to: pos_in(at, at.np + 1, chars(next()?)) }, -1, -gone)
+        }
+        _ => return None,
+    })
 }
 
 /// 오류의 이름만(값에는 글이 들 수 있다).
@@ -976,12 +810,9 @@ fn short(x: &impl std::fmt::Debug) -> String {
     format!("{x:?}").split([' ', '(', '{']).next().unwrap_or("").to_string()
 }
 
-/// 제품의 저장 길. `touched`는 고친 구역.
-fn save(e: &mut DocEngine, touched: Option<usize>) -> Result<Vec<u8>, String> {
-    let mut snap = e.export_for_save().map_err(|x| format!("내보내기 {:?}", x.code))?;
-    if let Some(s) = touched {
-        snap.journal.touch(s as u32, e.core_for_test().document().sections[s].paragraphs.len() as u32);
-    }
+/// 제품의 저장 길.
+fn save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
+    let snap = e.export_for_save().map_err(|x| format!("내보내기 {:?}", x.code))?;
     let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).map_err(|x| short(&x))?;
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).map_err(|x| short(&x))?;
     verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map_err(|x| short(&x))?;
@@ -1052,6 +883,8 @@ struct Moved {
     broken: usize,
     /// 뒤의 미주 문단 가운데 같은 쪽에서 줄 사이나 앞 문단과의 사이가 달라진 것.
     gaps: usize,
+    /// 그 첫째: 고친 문단에서 몇째 뒤, 앞 문단과의 사이(px)의 앞과 뒤.
+    gap: Option<(usize, i32, i32)>,
     /// 새로 겹친 줄, 단 아래로 넘친 줄.
     piled: usize,
     over: usize,
@@ -1082,8 +915,8 @@ fn crowded(s: &Scene) -> (usize, usize) {
     (piled + same, lines.iter().filter(|l| l.y + l.height > l.col.2 + 2.0).count())
 }
 
-/// `at`은 고친 가상 문단. `grown`은 고친 뒤 늘어난 문단 수, `put`은 넣은 글자 수(빈칸 빼고).
-fn moved(a: &Scene, b: &Scene, at: (usize, usize), grown: usize, put: usize) -> Moved {
+/// `at`은 고친 가상 문단. `grown`은 고친 뒤 늘어난 문단 수, `put`은 그 문단에 늘어난 글자 수(빈칸 빼고).
+fn moved(a: &Scene, b: &Scene, at: (usize, usize), grown: isize, put: isize) -> Moved {
     let mut out = Moved::default();
     let mut keys: Vec<Owner> = a.lines.keys().chain(b.lines.keys()).copied().collect();
     keys.sort();
@@ -1098,28 +931,34 @@ fn moved(a: &Scene, b: &Scene, at: (usize, usize), grown: usize, put: usize) -> 
             Owner::Note(..) => {}
         }
     }
-    let (was, now) = (texts(a, at), (0..=grown).flat_map(|i| texts(b, (at.0, at.1 + i))).collect::<Vec<_>>());
+    let (was, now) = (texts(a, at), (0..=grown.max(0) as usize).flat_map(|i| texts(b, (at.0, at.1 + i))).collect::<Vec<_>>());
     out.lines = (was.len(), now.len());
-    out.lost = letters(&now) < letters(&was) + put;
+    out.lost = (letters(&now) as isize) < letters(&was) as isize + put;
     // 줄 끝의 빈칸은 단 밖에 놓여도 된다.
     let space = |l: &Line| if l.text.ends_with(' ') { l.height / 2.0 } else { 0.0 };
     let past = |v: &[&Line]| v.iter().map(|l| l.right - space(l) - l.col.0 - l.col.1).fold(0.0, f64::max);
     out.wide = past(&now) - past(&was);
 
     let last = a.lines.keys().filter_map(|k| if let Owner::Note(s, v) = k { (*s == at.0).then_some(*v) } else { None }).max().unwrap_or(0);
-    let (mut up_a, mut up_b) = (was.last().copied(), now.last().copied());
-    for v in at.1 + 1..=last {
-        let (x, y) = (a.lines.get(&Owner::Note(at.0, v)), b.lines.get(&Owner::Note(at.0, v + grown)));
+    // 합치거나 지우면 다음 문단이 없어진다. 그것이 빈 문단이면 한 줄이 줄어드는 것이 맞으므로 그 뒤 첫 사이는 견주지 않는다.
+    let gone = (-grown).max(0) as usize;
+    let tail = texts(a, (at.0, at.1 + gone)).last().copied();
+    let (mut up_a, mut up_b) = (if gone > 0 { tail } else { was.last().copied() }, now.last().copied());
+    for v in at.1 + 1 + gone..=last {
+        let to = v.saturating_add_signed(grown);
+        let (x, y) = (a.lines.get(&Owner::Note(at.0, v)), b.lines.get(&Owner::Note(at.0, to)));
         out.after += usize::from(!same_lines(x, y));
-        let (x, y) = (texts(a, (at.0, v)), texts(b, (at.0, v + grown)));
+        let (x, y) = (texts(a, (at.0, v)), texts(b, (at.0, to)));
         let broken = x.len() != y.len() || x.iter().zip(&y).any(|(a, b)| !a.same_shape(b));
         out.broken += usize::from(broken);
         // 사이는 앞뒤 모두 같은 단에 놓인 이웃 줄에서만 견준다.
         let gap = |a: Option<&Line>, b: Option<&Line>| a.zip(b).filter(|(a, b)| a.beside(b)).map(|(a, b)| b.y - a.y);
         let differs = |a: Option<f64>, b: Option<f64>| a.zip(b).is_some_and(|(a, b)| (a - b).abs() > NEAR);
-        let head = differs(gap(up_a, x.first().copied()), gap(up_b, y.first().copied()));
+        let (wide, now) = (gap(up_a, x.first().copied()), gap(up_b, y.first().copied()));
+        let head = differs(wide, now);
         let inner = !broken && x.windows(2).zip(y.windows(2)).any(|(a, b)| differs(gap(Some(a[0]), Some(a[1])), gap(Some(b[0]), Some(b[1]))));
         out.gaps += usize::from(head || inner);
+        out.gap = out.gap.or(wide.zip(now).filter(|_| head).map(|(a, b)| (v - at.1, a.round() as i32, b.round() as i32)));
         (up_a, up_b) = (x.last().copied().or(up_a), y.last().copied().or(up_b));
     }
     let (p, q) = (crowded(a), crowded(b));
@@ -1144,13 +983,9 @@ struct Spot {
 /// 고칠 수 있는 문단(본문 문단에 바로 달리고, 그 문단이 통째로 열리고, 개체가 없고 그려졌다)을 그려진 차례로.
 fn ready(e: &DocEngine, now: &Scene) -> Vec<Spot> {
     let (core, base) = (e.core_for_test(), e.base_for_test());
-    let inner = env("BITGEUL_ENDNOTE_INNER").is_some();
     let heads = env("BITGEUL_ENDNOTE_HEADS").is_some();
     let one = |(k, from): (&(usize, usize), &At)| {
-        let open = base.as_ref().is_some_and(|b| match b.unit_lock(from.s as u32, from.p as u32) {
-            UnitLock::Inner(_) => inner,
-            lock => *lock == UnitLock::Open,
-        });
+        let open = base.as_ref().is_some_and(|b| *b.unit_lock(from.s as u32, from.p as u32) == UnitLock::Open);
         if !from.path.is_empty() || !open || (heads && from.np > 0) {
             return None;
         }
@@ -1182,7 +1017,7 @@ fn body_refused(o: &[u8], at: &At) -> bool {
     let Ok(mut e) = DocEngine::open(o) else { return true };
     let end = chars(&e.core_for_test().document().sections[at.s].paragraphs[at.p]) as u32;
     let pos = TextPos { section: at.s as u32, para: at.p as u32, offset: end, cell: vec![] };
-    e.apply(&[EditCmd::InsertText { at: pos, text: "가".into() }], 0).is_err() || save(&mut e, None).is_err()
+    e.apply(&[EditCmd::InsertText { at: pos, text: "가".into() }], 0).is_err() || save(&mut e).is_err()
 }
 
 fn edit_doc(o: &[u8], name: &str) -> Counts {
@@ -1193,20 +1028,24 @@ fn edit_doc(o: &[u8], name: &str) -> Counts {
         return n;
     }
     let opened = scene(e.core_for_test());
-    let all = ready(&e, &opened);
+    let ops = env("BITGEUL_ENDNOTE_OPS").unwrap_or_else(|| OPS.join(","));
+    let mut all = ready(&e, &opened);
+    // 이웃 문단이 있어야 하는 일만 하는 재기에서는 그런 문단에서 고른다.
+    all.retain(|s| ops.split(',').any(|op| command(paras_of(e.core_for_test(), &s.from), &s.from, op).is_some()));
     let spots = choose(&all, env("BITGEUL_ENDNOTE_SPOTS").and_then(|v| v.parse().ok()).unwrap_or(3));
     if spots.is_empty() {
         add(&mut n, "고칠 수 있는 문단 없음(문서)", 1);
         return n;
     }
-    let help = Help::from_env();
-    let ops = env("BITGEUL_ENDNOTE_OPS").unwrap_or_else(|| [LETTER, LONG, SPLIT].join(","));
 
-    // 견줌: 아무것도 고치지 않고 미주가 있는 구역만 다시 조판한 화면.
-    batch(&mut e, |core| {
-        core.document_mut().sections[spots[0].from.s].raw_stream = None;
-        core.refresh_section_native(spots[0].from.s).expect("다시 조판");
-    });
+    // 견줌: 고쳤다가 되돌려 다시 조판만 한 화면.
+    let first = command(paras_of(e.core_for_test(), &spots[0].from), &spots[0].from, LETTER).expect("글자").0;
+    if let Err(why) = e.apply(&[first], 0) {
+        add(&mut n, format!("고치기 거절 {:?}(문서)", why.code), 1);
+        eprintln!("{name} 거절 {:?}", why.code);
+        return n;
+    }
+    e.undo(0).expect("되돌리기");
     let mut before = scene(e.core_for_test());
     let still = unlike(&opened, &before);
     if still != (0, 0, 0, false) {
@@ -1221,24 +1060,18 @@ fn edit_doc(o: &[u8], name: &str) -> Counts {
             let kept = paras_of(e.core_for_test(), at).to_vec();
             let (got, stacked) = (lines_of(&kept[at.np]), stacks(&kept));
             let key = |what: &str| format!("[{kind}] {op}: {what}");
-            // 나눈 한쪽이 비면 그 문단은 그려지지 않아 사이를 견줄 수 없다.
-            if op == SPLIT && chars(&kept[at.np]) < after_number(&kept[at.np]) + 2 {
-                add(&mut n, key("나눌 글이 없음"), 1);
+            let Some((cmd, grown, put)) = command(&kept, at, op) else {
+                add(&mut n, key("할 수 없는 문단"), 1);
                 continue;
-            }
-            if let Err(why) = batch(&mut e, |core| change(core, spot, op, help)) {
-                add(&mut n, key(&format!("rhwp가 거절 {why}")), 1);
+            };
+            if let Err(why) = e.apply(&[cmd], 0) {
+                add(&mut n, key(&format!("거절 {:?}", why.code)), 1);
                 continue;
             }
             let after = scene(e.core_for_test());
             let folded = lines_of(&paras_of(e.core_for_test(), at)[at.np]);
-            let put = match op {
-                LETTER => 1,
-                LONG => 12 * SENTENCE.chars().filter(|c| *c != ' ').count(),
-                _ => 0,
-            };
-            let m = moved(&before, &after, spot.at, usize::from(op == SPLIT), put);
-            let saved = save(&mut e, Some(at.s));
+            let m = moved(&before, &after, spot.at, grown, put);
+            let saved = save(&mut e);
             let opened = saved.as_ref().ok().map(|b| DocEngine::open(b));
             let again = opened.as_ref().map(|x| match x {
                 Ok(x) => unlike(&after, &scene(x.core_for_test())),
@@ -1277,12 +1110,7 @@ fn edit_doc(o: &[u8], name: &str) -> Counts {
                 let body = if body_refused(o, at) { "본문 글자도 거절" } else { "본문 글자는 저장" };
                 add(&mut n, key(&format!("저장 거절 {why}({body})")), 1);
             }
-            // 되돌리기: 고치기 전 문단 목록을 도로 놓는다.
-            batch(&mut e, |core| {
-                *paras_mut(core, at) = kept;
-                core.document_mut().sections[at.s].raw_stream = None;
-                core.refresh_section_native(at.s).expect("다시 조판");
-            });
+            e.undo(0).expect("되돌리기").expect("되돌릴 것");
             let back = scene(e.core_for_test());
             let same = unlike(&before, &back) == (0, 0, 0, false);
             add(&mut n, key("되돌린 화면이 다름"), usize::from(!same));
@@ -1304,7 +1132,7 @@ fn edit_doc(o: &[u8], name: &str) -> Counts {
             before = back;
         }
     }
-    let restored = save(&mut e, None);
+    let restored = save(&mut e);
     add(&mut n, "되돌린 저장본이 받은 바이트와 같음(문서)", usize::from(restored.as_ref().is_ok_and(|b| b == o)));
     add(&mut n, "되돌린 저장본이 받은 바이트와 다름(문서)", usize::from(restored.as_ref().is_ok_and(|b| b != o)));
     if let Err(why) = &restored {
@@ -1362,7 +1190,8 @@ fn time_doc(o: &[u8], name: &str) -> Counts {
     let (mut typed, mut drawn, mut table) = (Vec::new(), Vec::new(), Vec::new());
     for s in &spots {
         for _ in 0..3 {
-            typed.push(timed(|| batch(&mut e, |core| change(core, s, LETTER, Help::default())).expect("글자")));
+            let cmd = command(paras_of(e.core_for_test(), &s.from), &s.from, LETTER).expect("글자").0;
+            typed.push(timed(|| drop(e.apply(&[cmd], 0).expect("글자"))));
             let page = s.page.min(e.page_count() - 1);
             drawn.push(timed(|| drop(e.render_svg(page))));
             table.push(timed(|| drop(sources(e.core_for_test()))));

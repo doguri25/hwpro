@@ -8,7 +8,7 @@ use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
     Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
-    EditArgs, EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
+    EditArgs, EditResult, Editability, EndnoteShut, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
     FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
     LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
     NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
@@ -430,7 +430,7 @@ fn find_zones() -> Vec<FindMatch> {
         (FindZone::Header, 0, false),
         (FindZone::Footer, 0, false),
         (FindZone::Footnote, 0, false),
-        (FindZone::Endnote, 0, true),
+        (FindZone::Endnote, 0, false),
         (FindZone::TextBox, 1, false),
         (FindZone::Caption, CAPTION_STEP, true),
     ]
@@ -501,7 +501,7 @@ fn edit_result() -> EditResult {
     EditResult {
         doc_id: "d1".into(),
         revision: 7,
-        caret: Caret { pos: cell_pos(), rect: Some(caret_rect()), zone: None, after: None },
+        caret: Caret { pos: cell_pos(), rect: Some(caret_rect()), zone: None, after: None, shut: None },
         page_count: 2,
         picture: None,
         skipped: 0,
@@ -516,10 +516,11 @@ fn edit_result() -> EditResult {
         forgot: 0,
     }
 }
-/// 머리말·꼬리말·각주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
-/// 본문과 표 칸의 커서(`edit_result.json`)에는 `zone`이 아예 없다.
+/// 머리말·꼬리말·각주·미주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
+/// 본문과 표 칸의 커서(`edit_result.json`)에는 `zone`이 아예 없다. 끝의 넷은 고칠 수 없는 미주를 누른 답이다: 들어가지 못한 둘은 본문의
+/// 번호 자리이고 네모가 없다.
 fn caret_zones() -> Vec<Caret> {
-    [CaretZone::Header, CaretZone::Footer, CaretZone::Footnote, CaretZone::TextBox]
+    let inside = [CaretZone::Header, CaretZone::Footer, CaretZone::Footnote, CaretZone::Endnote, CaretZone::TextBox]
         .into_iter()
         .zip(2..)
         .map(|(zone, control)| Caret {
@@ -527,8 +528,12 @@ fn caret_zones() -> Vec<Caret> {
             rect: Some(caret_rect()),
             zone: Some(zone),
             after: None,
-        })
-        .collect()
+            shut: None,
+        });
+    let inside: Vec<Caret> = inside.collect();
+    let stands = [EndnoteShut::Object, EndnoteShut::Locked].map(|s| Caret { shut: Some(s), ..inside[3].clone() });
+    let outside = [EndnoteShut::Place, EndnoteShut::Layout].map(|s| Caret { pos: body(1, 4), rect: None, zone: None, after: None, shut: Some(s) });
+    [inside, stands.to_vec(), outside.to_vec()].concat()
 }
 fn selection() -> Selection {
     Selection {
@@ -561,7 +566,7 @@ struct NoteSides {
 fn note_sides() -> NoteSides {
     let after = Some(2);
     NoteSides {
-        caret: Caret { pos: body(1, 4), rect: Some(caret_rect()), zone: None, after },
+        caret: Caret { pos: body(1, 4), rect: Some(caret_rect()), zone: None, after, shut: None },
         moved: Moved { pos: body(1, 4), rect: Some(caret_rect()), preferred_x: None, zone: None, after },
         states: [NoNote::Place, NoNote::Locked, NoNote::Numbers]
             .into_iter()
@@ -591,7 +596,7 @@ fn zone_infos() -> Vec<ZoneInfo> {
         page: 1,
         which: MarginKind::Footer,
         exists: true,
-        caret: Some(Caret { pos: footer_pos(3), rect: Some(caret_rect()), zone: Some(CaretZone::Footer), after: None }),
+        caret: Some(Caret { pos: footer_pos(3), rect: Some(caret_rect()), zone: Some(CaretZone::Footer), after: None, shut: None }),
         rect: BodyBox { x: 94.5, y: 1009.0, width: 604.75, height: 113.5 },
         apply: Some(ApplyPages::Both),
         section: 0,
@@ -607,7 +612,7 @@ fn zone_infos() -> Vec<ZoneInfo> {
     let header = ZoneInfo { which: MarginKind::Header, rect: BodyBox { x: 94.5, y: 75.5, width: 604.75, height: 56.75 }, ..footer.clone() };
     let pos = TextPos { section: 0, para: 0, offset: 0, cell: vec![CellStep { control: 2, cell: 0, para: 0 }] };
     let hidden = ZoneInfo {
-        caret: Some(Caret { pos, rect: None, zone: Some(CaretZone::Header), after: None }),
+        caret: Some(Caret { pos, rect: None, zone: Some(CaretZone::Header), after: None, shut: None }),
         apply: Some(ApplyPages::Odd),
         inherited: true,
         hidden: true,
@@ -1124,7 +1129,7 @@ fn error_codes_all_have_korean_message() {
             ErrorCode::NameTaken,
             "그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요.",
         ),
-        (ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다."),
+        (ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주·미주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다."),
         (ErrorCode::BoxTooTight, "줄 간격이 좁은 글상자라, 이렇게 바꾸면 그 아래 글이 보이지 않게 됩니다. 그대로 두었습니다."),
         (ErrorCode::SaveRefused, "원본을 지키며 저장할 수 없는 고침이 있어 파일을 만들지 않았습니다. 받은 파일은 그대로입니다."),
         (
