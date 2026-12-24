@@ -108,3 +108,18 @@ export function scrollToReveal(
   }
   return null;
 }
+
+/** 네모들 가운데 쪽마다 첫 것. */
+export const firstOnPages = (rects: SelRect[]): SelRect[] => rects.filter((r, i) => r.page !== rects[i - 1]?.page);
+
+/** 쪽마다 그려지는 것(머리말·꼬리말)의 네모들 가운데 지금 자리에서 가장 덜 움직이고 볼 수 있는 쪽의 것. 배치된 쪽이 없으면 빈 열. */
+export function nearestRects(places: PagePlace[], rects: SelRect[], viewTop: number, viewHeight: number, margin: number): SelRect[] {
+  let best: { page: number; far: number } | null = null;
+  for (const r of firstOnPages(rects)) {
+    const [box] = selBoxes(places, [r]);
+    if (!box) continue;
+    const far = Math.abs((scrollToReveal(viewTop, viewHeight, box.top, box.height, margin) ?? viewTop) - viewTop);
+    if (!best || far < best.far) best = { page: r.page, far };
+  }
+  return best ? rects.filter((r) => r.page === best.page) : [];
+}

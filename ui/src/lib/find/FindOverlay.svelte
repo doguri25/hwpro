@@ -1,8 +1,9 @@
 <script lang="ts">
   // 찾은 곳을 종이 위에 덧그린다(종이 SVG는 건드리지 않는다). 꾸밈이라 aria-hidden이고 키보드 초점은 받지 않는다(읽어 주기는 막대의 aria-live).
   // 편집 세션이 없어도(보기만 문서) 그려지도록 DocView의 `{#if editor}` 밖에 둔다.
-  import { matchBoxes, type PagePlace } from '../edit/geometry';
+  import { firstOnPages, matchBoxes, type Box, type PagePlace } from '../edit/geometry';
   import type { FindSession } from './findSession.svelte';
+  import { onEveryPage } from './findText';
 
   let { places, session }: { places: PagePlace[]; session: FindSession } = $props();
 
@@ -16,13 +17,14 @@
   const items = $derived.by(() => {
     const r = session.result;
     if (!r) return [];
-    const out: { i: number; boxes: ReturnType<typeof matchBoxes>['boxes']; tail: ReturnType<typeof matchBoxes>['tail']; locked: boolean }[] = [];
+    const out: { i: number; boxes: Box[]; chips: Box[]; locked: boolean }[] = [];
     for (const [i, rects] of session.rects) {
       const m = r.matches[i];
       if (!m) continue;
-      const { boxes, tail } = matchBoxes(places, rects);
+      const { boxes } = matchBoxes(places, rects);
       if (boxes.length === 0) continue;
-      out.push({ i, boxes, tail, locked: m.locked });
+      const chips = onEveryPage(m) ? matchBoxes(places, firstOnPages(rects)).boxes : boxes.slice(0, 1);
+      out.push({ i, boxes, chips, locked: m.locked });
     }
     return out;
   });
@@ -32,7 +34,7 @@
   /** 마우스가 올라간 찾은 곳(없으면 -1). */
   let hover = $state(-1);
   /**
-   * 바뀔 글 딱지를 붙일 곳 하나. 딱지는 아래 글을 가리므로(자리를 다시 짜지 못한다) 모든 곳에 붙이지 않는다:
+   * 바뀔 글 딱지를 붙일 곳 하나(머리말·꼬리말이면 그것이 보이는 쪽마다). 딱지는 아래 글을 가리므로(자리를 다시 짜지 못한다) 모든 곳에 붙이지 않는다:
    * 마우스가 올라간 곳, 없으면 지금 차례부터 처음 만나는 "바뀔 곳"(잠기지 않고 빼지 않은 곳). 바뀔 글은 막대에도 보인다.
    */
   const chipAt = $derived.by(() => {
@@ -104,20 +106,21 @@
       </div>
     {/each}
     {#if chipAt === it.i}
-      {@const b = it.boxes[0]}
-      <!-- 꼬리: 딱지가 가리키는 곳(아래의 찾은 곳)을 보인다. 딱지보다 먼저 그려 윗부분이 딱지에 덮인다. -->
-      <span class="find-new-tail" style:left="{b.left + 11}px" style:top="{b.top - CHIP_GAP - 5}px"></span>
-      <span
-        class="find-new"
-        style:left="{b.left}px"
-        style:top="{b.top - CHIP_H - CHIP_GAP}px"
-        style:height="{CHIP_H}px"
-        style:line-height="{CHIP_H}px"
-        style:max-width="{NEW_MAX_EM}em"
-        style:white-space="nowrap"
-        style:overflow="hidden"
-        style:text-overflow="ellipsis">{newText}</span
-      >
+      {#each it.chips as b, k (k)}
+        <!-- 꼬리: 딱지가 가리키는 곳(아래의 찾은 곳)을 보인다. 딱지보다 먼저 그려 윗부분이 딱지에 덮인다. -->
+        <span class="find-new-tail" style:left="{b.left + 11}px" style:top="{b.top - CHIP_GAP - 5}px"></span>
+        <span
+          class="find-new"
+          style:left="{b.left}px"
+          style:top="{b.top - CHIP_H - CHIP_GAP}px"
+          style:height="{CHIP_H}px"
+          style:line-height="{CHIP_H}px"
+          style:max-width="{NEW_MAX_EM}em"
+          style:white-space="nowrap"
+          style:overflow="hidden"
+          style:text-overflow="ellipsis">{newText}</span
+        >
+      {/each}
     {/if}
   {/each}
 </div>

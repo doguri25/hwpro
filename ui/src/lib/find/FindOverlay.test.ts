@@ -5,7 +5,7 @@ import type { PagePlace } from '../edit/geometry';
 import FindOverlay from './FindOverlay.svelte';
 import { FindSession } from './findSession.svelte';
 
-const places: PagePlace[] = [{ page: 0, left: 0, top: 0, scale: 1, width: 794, height: 1123 }];
+const places: PagePlace[] = [0, 1].map((page) => ({ page, left: 0, top: page * 1150, scale: 1, width: 794, height: 1123 }));
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 let cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -149,5 +149,19 @@ describe('FindOverlay', () => {
     const { parent } = await setup('"시험" "검사"');
     const m = parent.querySelector<HTMLElement>('.find-mark:not(.locked)')!;
     expect(m.style.pointerEvents).toBe('auto');
+  });
+
+  test('쪽마다 그려지는 머리말의 딱지는 쪽마다 하나다', async () => {
+    const { s, parent } = await setup('"시험" "검사"', ['시험 하나']);
+    s.result = { ...s.result!, matches: [{ ...s.result!.matches[0], zone: 'header', page: 0, lastPage: 1 }] };
+    const [one] = s.rects.get(0)!;
+    s.rects = new Map([[0, [one, { ...one, y: one.y + 20 }, { ...one, page: 1 }, { ...one, page: 1, y: one.y + 20 }]]]);
+    flushSync();
+    expect(parent.querySelectorAll('.find-mark')).toHaveLength(4);
+    expect(parent.querySelectorAll('.find-new')).toHaveLength(2);
+    // 본문의 것이 두 쪽에 걸치면 앞의 하나다.
+    s.result = { ...s.result, matches: [{ ...s.result.matches[0], zone: undefined }] };
+    flushSync();
+    expect(parent.querySelectorAll('.find-new')).toHaveLength(1);
   });
 });

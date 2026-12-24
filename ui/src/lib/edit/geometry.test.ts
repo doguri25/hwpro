@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   caretBox,
+  firstOnPages,
   matchBoxes,
+  nearestRects,
   picBox,
   placesFrom,
   scrollToReveal,
@@ -126,6 +128,31 @@ describe('matchBoxes', () => {
   it('no visible page gives no boxes and no tail', () => {
     expect(matchBoxes(places2, [{ page: 9, x: 0, y: 0, width: 1, height: 1 }])).toEqual({ boxes: [], tail: null });
   });
+});
+
+describe('쪽마다 그려지는 것의 네모', () => {
+  // 쪽 0~9: 높이 1000, 틈 28. 쪽마다 머리말 한 곳이 두 줄이다.
+  const ten: PagePlace[] = Array.from({ length: 10 }, (_, page) => ({ page, left: 0, top: 24 + page * 1028, scale: 1, width: 800, height: 1000 }));
+  const line = (page: number, y: number) => ({ page, x: 100, y, width: 40, height: 20 });
+  const rects = [3, 4, 5, 6].flatMap((p) => [line(p, 60), line(p, 80)]);
+  it('쪽마다 첫 네모', () => {
+    expect(firstOnPages(rects).map((r) => [r.page, r.y])).toEqual([[3, 60], [4, 60], [5, 60], [6, 60]]);
+    expect(firstOnPages([])).toEqual([]);
+  });
+  it('이미 보이는 쪽의 것을 고른다', () => {
+    const near = (top: number) => nearestRects(ten, rects, top, 800, 140).map((r) => [r.page, r.y]);
+    // 5쪽 머리에 있다: 앞 쪽의 것이 아니다.
+    expect(near(ten[5].top - 100)).toEqual([[5, 60], [5, 80]]);
+    // 4쪽의 아래와 5쪽의 머리말이 함께 보인다.
+    expect(near(ten[5].top - 400)).toEqual([[5, 60], [5, 80]]);
+    // 어느 것도 안 보이면 덜 움직이는 쪽.
+    expect(near(ten[5].top + 150)[0]).toEqual([5, 60]);
+    expect(near(ten[5].top + 250)[0]).toEqual([6, 60]);
+    // 아는 쪽보다 앞이나 뒤에 있으면 끝의 것.
+    expect(near(0)[0]).toEqual([3, 60]);
+    expect(near(ten[9].top)[0]).toEqual([6, 60]);
+  });
+  it('배치된 쪽이 없으면 없다', () => expect(nearestRects([], rects, 0, 800, 140)).toEqual([]));
 });
 
 describe('picBox', () => {

@@ -208,6 +208,38 @@ test('차례를 옮기면 자리 이름이 보이고, 띄어쓰기 무시로 찾
   await shot(page, `find-note-${theme}`);
 });
 
+test('뒤쪽 쪽에서 머리말의 찾은 곳으로 가도 보던 쪽에 머물고, 걸친 문단 안의 것은 놓인 쪽으로 센다', async ({ page, request, theme }) => {
+  // wide-long.hwp: 머리말 "시험 머리말 둘째 머리말", 첫 쪽에서 셋째 쪽까지 걸친 문단의 처음과 끝에 "별말".
+  const path = await workCopy(request, 'wide-long.hwp', 'find-far-head');
+  await openForEdit(page, theme, path);
+  await typeBar(page, '"별말"');
+  await expect(count(page)).toHaveText('1 / 2');
+  await expect(page.getByTestId('find-where')).toHaveText('다른 쪽 1곳');
+  await bar(page).press('Enter');
+  await expect(live(page)).toHaveText('2번째, 모두 2곳');
+  await expect(page.locator('.scroller .slot[data-page="2"]')).toBeInViewport();
+  await expect(page.getByTestId('find-where')).toHaveText('다른 쪽 1곳');
+
+  const slot = page.locator('.scroller .slot[data-page="5"]');
+  await slot.evaluate((el) => el.scrollIntoView());
+  await typeBar(page, '"머리말"');
+  await expect(count(page)).toHaveText('1 / 2 · 머리말');
+  const current = page.locator('.find-mark.current');
+  /** 보던 쪽 머리말의 찾은 곳이 지금 화면에 있는가. */
+  const inSlot = async () => {
+    const s = (await slot.boundingBox())!;
+    const ys = await current.evaluateAll((els) => els.map((el) => el.getBoundingClientRect().top));
+    return ys.some((y) => y > 0 && y > s.y && y < s.y + 200);
+  };
+  await expect.poll(inSlot).toBe(true);
+  for (const at of [2, 1, 2]) {
+    await bar(page).press('Enter');
+    await expect(live(page)).toHaveText(`${at}번째, 머리말, 모두 2곳`);
+    await settled(page);
+    await expect.poll(inSlot).toBe(true);
+  }
+});
+
 test('Ctrl/Cmd+F puts the selection in the bar', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', 'find-modf');
   await openForEdit(page, theme, path);

@@ -51,7 +51,8 @@
   import CheckMarks from '../check/CheckMarks.svelte';
   import type { CheckSession } from '../check/checkSession.svelte';
   import type { FindSession } from '../find/findSession.svelte';
-  import { caretBox, matchBoxes, placesFrom, scrollToReveal, toPage, type PagePlace } from '../edit/geometry';
+  import { onEveryPage } from '../find/findText';
+  import { caretBox, matchBoxes, nearestRects, placesFrom, scrollToReveal, toPage, type PagePlace } from '../edit/geometry';
   import type { TextPos } from '../protocol';
   import { PictureSession } from '../picture/pictureSession.svelte';
   import PictureLayer from '../picture/PictureLayer.svelte';
@@ -1088,8 +1089,8 @@
   });
 
   /**
-   * i번째 찾은 곳이 보이게 스크롤한다(막대가 차례를 옮긴 뒤 부른다). 네모를 모르면 그 하나만 물어 온다. 네모가 없는 곳(미주·캡션 따위)은
-   * 그것이 달린 쪽을 보인다.
+   * i번째 찾은 곳이 보이게 스크롤한다(막대가 차례를 옮긴 뒤 부른다). 네모를 모르면 그 하나만 물어 온다. 머리말·꼬리말은 가장 가까운 쪽의
+   * 것을 보인다. 네모가 없는 곳(미주·캡션 따위)은 그것이 달린 쪽을 보인다.
    */
   export async function revealMatch(i: number): Promise<void> {
     const f = find;
@@ -1097,7 +1098,7 @@
     if (!f || !m) return;
     const rects = await f.rectsFor(i);
     if (f !== find || f.result?.matches[i] !== m) return;
-    if (rects.length > 0) return revealRects(rects);
+    if (rects.length > 0) return revealRects(onEveryPage(m) && scroller ? nearestRects(places, rects, scroller.scrollTop, vh, BOTTOM_PAD) : rects);
     const [first, last] = f.view ?? [0, -1];
     if (m.page !== null && (m.page < first || m.page > last)) await centerPage(layout, m.page);
   }

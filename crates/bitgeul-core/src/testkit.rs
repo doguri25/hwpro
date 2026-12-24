@@ -1193,6 +1193,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `margin-table.hwp`·`.hwpx`: `margin_table_fixture(false/true)` — 머리말·꼬리말 안의 표 장면.
 /// - `cell-note.hwp`·`.hwpx`: `cell_note_fixture(false/true, false)` — 표 칸 안의 각주 장면.
 /// - `wide.hwp`·`.hwpx`: `wide_fixture(false/true, 3, ..)` — 머리말·꼬리말·각주까지 찾는 장면.
+/// - `wide-long.hwp`: 머리말이 "시험 머리말 둘째 머리말"이고, 첫 쪽의 문단 6이 세 쪽에 걸쳐 처음과 끝에 "별말"이 있는 여덟 쪽 넘는 문서.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -1225,6 +1226,11 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("cell-note.hwpx", cell_note_fixture(true, false)),
         ("wide.hwp", wide_fixture(false, 3, |_| {})),
         ("wide.hwpx", wide_fixture(true, 3, |_| {})),
+        ("wide-long.hwp", wide_fixture(false, 6, |d| {
+            d.insert_text_in_header_footer_native(0, true, 0, 0, 6, " 둘째 머리말").expect("머리말 글");
+            let long = format!("별말 {}별말 ", "가나다라 마바사 ".repeat(500));
+            d.insert_text_native(0, 6, 0, &long).expect("긴 문단");
+        })),
         ("boxes.hwp", box_fixture(false, false)),
         ("boxes.hwpx", box_fixture(true, true)),
         ("memo-link.hwp", memo_link_fixture(false)),
