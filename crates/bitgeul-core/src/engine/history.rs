@@ -371,7 +371,7 @@ impl UndoStack {
     }
 
     /// 되돌린 묶음 하나를 다시 한다. 할 것이 없으면 `None`. 앞 명령을 새로 실행하므로 역연산(조각)도
-    /// 새로 잡힌다. 돌려주는 커서는 마지막 명령의 결과 커서.
+    /// 새로 잡힌다. 돌려주는 커서는 마지막 명령의 결과 커서이고, 서식까지 붙인 것이면 붙인 글 뒤다.
     pub fn redo(
         &mut self,
         core: &mut DocumentCore,
@@ -416,7 +416,9 @@ impl UndoStack {
             }
         }
         journal.restore(&group.after);
-        let caret = fresh.last().map_or_else(|| group.caret_before.clone(), |a| a.caret.clone());
+        // 서식까지 붙인 것은 마지막에 입힌 모양이 붙인 글 가운데에서 끝날 수 있다.
+        let end = group.next.as_ref().map(|n| &n.at).or(fresh.last().map(|a| &a.caret));
+        let caret = end.unwrap_or(&group.caret_before).clone();
         // 옛 역연산의 조각은 되돌릴 때 이미 소비됐다(버려도 해가 없다). 새로 잡은 것을 둔다.
         discard_items(core, &group.items);
         self.undo.push(Group { items: fresh, ..group });

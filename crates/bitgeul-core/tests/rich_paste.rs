@@ -126,6 +126,37 @@ fn the_looks_of_a_paste_are_undone_together() {
     }
 }
 
+/// 되돌렸다가 다시 해도 커서는 붙인 글 뒤에 서고, 이어 치는 글은 거기에 붙이는 자리의 모양으로 들어간다. 붙이는 자리와 모양이 같은 토막이나
+/// 제 모양을 지킨 끝 문단에는 입힌 것이 없어, 마지막으로 기록된 명령의 끝은 붙인 글 가운데다.
+#[test]
+fn the_caret_comes_back_to_the_end_when_a_paste_is_redone() {
+    for hwpx in [false, true] {
+        let mut e = open(&doc(hwpx));
+        // 앞 두 글자만 굵은 문단: 뒤 토막은 아래에서 붙이는 자리와 모양이 같다.
+        let bold = CharProps { bold: Some(true), ..CharProps::default() };
+        apply(&mut e, &[EditCmd::FormatChars { start: body(2, 0), end: body(2, 2), props: bold }], "꾸미기");
+        let o = save(&mut e);
+        for (from, to, at) in [(body(2, 0), body(2, 7), body(2, 7)), (body(1, 0), body(2, 7), body(2, 4)), (cell(0, 0, 0), cell(0, 1, 1), cell(1, 0, 1))] {
+            let what = format!("hwpx={hwpx} {from:?} {at:?}");
+            let mut e = open(&o);
+            let own = chars_of(&e, &moved(&at, at.offset - 1));
+            let (rich, ..) = copy(&mut e, &from, &to);
+            let end = apply(&mut e, &[paste(&at, &rich)], &what).caret.pos;
+            let pasted = state(&e);
+            for _ in 0..2 {
+                undo(&mut e);
+                let again = e.redo(0).expect("다시 하기").expect("다시 할 것").caret.pos;
+                assert_eq!((again, state(&e) == pasted), (end.clone(), true), "{what}");
+            }
+            apply(&mut e, &[insert(&end, "뒤")], &what);
+            assert_eq!(chars_of(&e, &end), own, "{what}: 이어 친 글");
+            undo(&mut e);
+            undo(&mut e);
+            assert!(save(&mut e) == o, "{what}");
+        }
+    }
+}
+
 /// 잘라내어 다른 곳에 붙이고 두 번 되돌리면 저장본이 받은 파일이다.
 #[test]
 fn cutting_and_pasting_undone_twice_gives_back_the_file() {
