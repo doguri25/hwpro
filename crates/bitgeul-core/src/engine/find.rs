@@ -323,6 +323,8 @@ impl DocEngine {
             let (page, last_page, hidden) = self.pages_of(&f, &mut trees);
             matches.push(FindMatch { start: f.start, end: f.end, text: f.text, page, last_page, locked, zone: f.zone, hidden });
         }
+        // 이번에 다 보지 못한 머리말은 다음 찾기가 이어서 본다.
+        self.page_index.margins.retain(|_, pages| *pages != Pages::Unknown);
         Ok(FindResult {
             doc_id: String::new(),
             revision: self.revision,
@@ -350,11 +352,12 @@ impl DocEngine {
                     pages
                 }
             };
-            match pages {
-                Pages::On(a, b) => return (Some(a), Some(b), false),
-                Pages::Nowhere => return (None, None, true),
-                Pages::Unknown => {}
-            }
+            return match pages {
+                Pages::On(a, b) => (Some(a), Some(b), false),
+                Pages::Nowhere => (None, None, true),
+                // 머리말이 달린 문단의 쪽으로 어림하면 눈앞의 머리말을 다른 쪽의 것이라 하게 된다.
+                Pages::Unknown => (None, None, false),
+            };
         }
         let key = (f.start.section, f.start.para);
         let (page, last_page) = self.page_index.hint(key);

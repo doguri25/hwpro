@@ -275,6 +275,30 @@ fn a_header_is_one_place_and_tells_its_pages() {
     }
 }
 
+/// 머리말이 많으면 한 번에 다 보지 못한다. 못 본 것은 쪽을 모른다고 답하고(다른 쪽을 대지 않는다) 다음 찾기가 이어서 본다.
+#[test]
+fn a_header_we_did_not_reach_has_no_page() {
+    const SECTIONS: usize = 18;
+    for hwpx in FORMATS {
+        let o = changed(&edit_fixture(EditFixture::Plain { pages: 22 }), hwpx, |d| {
+            for s in 0..SECTIONS - 1 {
+                d.split_section_native(s, 10, 0).expect("구역 나누기");
+            }
+            (0..SECTIONS).for_each(|s| put_margin(d, s, true, 0, "구역 머리말"));
+        });
+        let mut e = open(&o);
+        let mut pages = || find(&mut e, "머리말").matches.iter().map(|m| (m.page, m.last_page, m.hidden)).collect::<Vec<_>>();
+        let on = |a, b| (Some(a), Some(b), false);
+        // 구역 나눔이 쪽 나눔과 겹쳐 구역마다 두 쪽이고, 마지막 구역은 다섯 쪽이다.
+        let mut want: Vec<_> = (0..SECTIONS as u32 - 1).map(|s| on(2 * s, 2 * s + 1)).collect();
+        want.push(on(34, 38));
+        let first = pages();
+        assert_eq!(first[..16], want[..16], "hwpx={hwpx}");
+        assert_eq!(first[16..], [(None, None, false); 2], "hwpx={hwpx}");
+        assert_eq!(pages(), want, "hwpx={hwpx}");
+    }
+}
+
 /// 같은 이름의 뒤엣것은 고칠 수 없으니 잠긴 곳이다. 하나 때문에 나머지까지 막히지 않는다.
 #[test]
 fn the_second_header_of_the_same_kind_is_locked() {

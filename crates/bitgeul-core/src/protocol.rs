@@ -1645,7 +1645,7 @@ pub struct FindMatch {
     pub end: TextPos,
     /// 찾은 자리의 지금 글(찾을 말과 대소문자가 다를 수 있다). `ReplaceRange.expect`로 그대로 돌려보낸다.
     pub text: String,
-    /// 그려진 쪽의 길잡이. 머리말·꼬리말이면 그것이 처음(끝으로) 보이는 쪽이다.
+    /// 그려진 쪽의 길잡이(찾은 것이 든 최상위 문단의 처음과 끝). 머리말·꼬리말이면 그것이 처음(끝으로) 보이는 쪽이고, 모르면 없다.
     pub page: Option<u32>,
     pub last_page: Option<u32>,
     pub locked: bool,

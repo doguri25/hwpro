@@ -395,7 +395,7 @@ export interface FindOptions {
 /** 찾은 곳이 든 그릇. 미주와 캡션은 늘 잠긴 곳이다. */
 export type FindZone = 'header' | 'footer' | 'footnote' | 'endnote' | 'textBox' | 'caption';
 export interface FindMatch { start: TextPos; end: TextPos; text: string;
-  /** 길잡이. 머리말·꼬리말이면 그것이 처음(끝으로) 보이는 쪽이다. */
+  /** 길잡이(찾은 것이 든 최상위 문단의 처음과 끝). 머리말·꼬리말이면 그것이 처음(끝으로) 보이는 쪽이고, 모르면 null. */
   page: number | null; lastPage: number | null; locked: boolean;
   /** 본문과 표 칸이면 없다. */
   zone?: FindZone;
