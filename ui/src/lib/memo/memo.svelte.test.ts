@@ -51,6 +51,20 @@ describe('메모 세션', () => {
     expect(none.said).toEqual([]);
   });
 
+  test('다른 문서의 목록을 띄운 채여도 안내를 버리지 않고, 목록을 연 문서의 안내는 거둔다', async () => {
+    const { backend, docId, session, said } = setup();
+    const other = backend.addEditable('b.hwp', ['가']).docId;
+    backend.setMemos(other, [MEMOS[0]]);
+    const pending = session.tell(other);
+    await session.open(docId);
+    await pending;
+    expect(said).toEqual([MEMO_TEXT.opened(1)]);
+    const gone: string[] = [];
+    const s = new MemoSession(backend, { say: () => {}, hint: () => {}, unhint: (d) => gone.push(d), settle: async () => {}, reveal: () => {}, caretAt: () => {} });
+    await s.open(docId);
+    expect(gone).toEqual([docId]);
+  });
+
   test('목록을 열면 첫 메모의 자리를 보이고, 옮기면 따라간다. 걸린 글이 없으면 커서 자리다', async () => {
     const { docId, session, said, revealed } = setup();
     expect(await session.open(docId)).toBe(true);

@@ -62,6 +62,24 @@ describe('ActionNote', () => {
     expect(log).toEqual(['done']);
   });
 
+  test('`since`가 바뀌면 시간을 처음부터 다시 센다', () => {
+    vi.useFakeTimers();
+    const props = $state({ text: '글', action: '단추', onaction: () => {}, since: 1 });
+    const target = document.createElement('div');
+    const comp = mount(ActionNote, { target, props });
+    cleanup.push(() => void unmount(comp));
+    flushSync();
+    vi.advanceTimersByTime(7_000);
+    props.since = 2;
+    flushSync();
+    vi.advanceTimersByTime(7_999);
+    flushSync();
+    expect(target.querySelector('[role="status"]')).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    flushSync();
+    expect(target.querySelector('[role="status"]')).toBeNull();
+  });
+
   test('단추는 누를 수 있고(pointer-events) 움직임은 reduced-motion에서 없다(소스)', () => {
     expect(source).toMatch(/pointer-events:\s*auto/);
     expect(source).toMatch(/prefers-reduced-motion:\s*reduce/);

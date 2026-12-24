@@ -1,7 +1,7 @@
 // 사본으로 저장과 최근 문서(진짜 핵심부). 브라우저에는 저장 대화 상자가 없어 사본은 개발 명령 `dev_save_copy`로 만든다.
 // `BITGEUL_SHOT_DIR`가 있으면 두 테마의 저장 카드·첫 화면·최근 카드를 남긴다.
 import type { Page } from '@playwright/test';
-import { cmd, docIdByName, expect, inspectFile, openDocs, openForEdit, restart, tabs, test, workCopy, type Theme } from './fixtures';
+import { cmd, docIdByName, editBox, expect, inspectFile, notice, openDocs, openForEdit, restart, tabs, test, workCopy, type Theme } from './fixtures';
 
 const shot = async (page: Page, name: string) => {
   const dir = process.env.BITGEUL_SHOT_DIR;
@@ -140,4 +140,52 @@ test('바깥에서 바뀐 파일: 창이 앞으로 오면 알리고 다시 불�
   const id = await docIdByName(request, file.slice(file.lastIndexOf('/') + 1));
   // 다시 여는 동안에는 NOT_READY다.
   await expect.poll(() => cmd<{ change: string }>(request, 'doc_outside', { docId: id }).then((r) => r.change, () => 'opening')).toBe('same');
+});
+
+test('/바뀐 것 불러오기는 그 자리에서 확인해 답하고, 바깥 변경 알림은 그 문서를 볼 때만 뜬다', async ({ page, request, theme }) => {
+  test.slow();
+  const a = await workCopy(request, 'four-pages.hwp', `ask-a-${theme}`);
+  const b = await workCopy(request, 'four-pages.hwpx', `ask-b-${theme}`);
+  const nameOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+  await openDocs(page, theme, [a, b], { effects: 'plain' });
+  await expect(tabs(page)).toHaveCount(2);
+  const go = async (p: string) => {
+    await page.getByRole('tab', { name: nameOf(p) }).click();
+    await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+  };
+  const ask = async () => {
+    await bar(page).fill('/바뀐 것 불러오기');
+    await bar(page).press('Enter');
+  };
+  const note = page.getByTestId('action-note');
+  const id = await docIdByName(request, nameOf(a));
+  const change = () => cmd<{ change: string }>(request, 'doc_outside', { docId: id }).then((r) => r.change, () => 'opening');
+  await go(a);
+
+  // 창도 탭도 그대로인데 파일만 바뀌었다.
+  await cmd(request, 'dev_alter_file', { path: a, op: 'appendByte' });
+  expect(await change()).toBe('changed');
+  await ask();
+  await expect.poll(change).toBe('same');
+  await expect(note).toHaveCount(0);
+  await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+  await ask();
+  await expect(notice(page)).toHaveText('밖에서 바뀐 것이 없습니다.');
+
+  await cmd(request, 'dev_alter_file', { path: a, op: 'appendByte' });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(note).toContainText('이 파일이 밖에서 바뀌었습니다.');
+  await go(b);
+  await expect(note).toHaveCount(0);
+  await go(a);
+  await expect(note).toContainText('이 파일이 밖에서 바뀌었습니다.');
+
+  // 고침이 함께 있으면 까닭과 사본 저장을 보인다.
+  await editBox(page).focus();
+  await page.keyboard.type('a');
+  await expect.poll(change).toBe('edited');
+  await ask();
+  await expect(note).toContainText('덮어쓰지 않습니다.');
+  await expect(note.getByRole('button', { name: '사본으로 저장' })).toBeVisible();
+  await shot(page, `outside-edited-${theme}`);
 });

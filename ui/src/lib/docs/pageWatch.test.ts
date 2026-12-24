@@ -68,4 +68,24 @@ describe('쪽 수가 달라지면 알리기', () => {
     rest();
     expect(said).toEqual([]);
   });
+
+  test('어느 문서의 것인지 함께 주고, 처음 쪽 수로 돌아오면 앞의 말을 거두게 한다', () => {
+    const log: string[] = [];
+    const w = new PageWatch((m, id) => log.push(`${id} ${m}`), 1000, undefined, (id) => log.push(`${id} 거둠`));
+    w.note(tab(), 3);
+    rest();
+    w.note(tab(), 2);
+    rest();
+    expect(log).toEqual(['d1 2쪽이던 문서가 3쪽이 됐습니다.', 'd1 거둠']);
+  });
+
+  test('다시 연 문서의 남은 말은 하지 않고 새로 센다', () => {
+    note(3);
+    watch.forget('d1');
+    rest();
+    expect(said).toEqual([]);
+    note(3);
+    rest();
+    expect(said).toHaveLength(1);
+  });
 });

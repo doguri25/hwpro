@@ -17,10 +17,12 @@ export class PageWatch {
   private docs = new Map<string, { base: number; said: number; timer?: ReturnType<typeof setTimeout> }>();
 
   constructor(
-    private say: (msg: string) => void,
+    private say: (msg: string, docId: string) => void,
     private delay = PAGE_WATCH_MS,
     /** 말할 때 그 문서가 아직 화면에 있는가. */
     private shown: (docId: string) => boolean = () => true,
+    /** 처음 쪽 수로 돌아왔다: 앞에 한 말이 아직 보이지 않았으면 거둔다. */
+    private back: (docId: string) => void = () => {},
   ) {}
 
   /** 고침 뒤 지금 쪽 수. */
@@ -37,8 +39,15 @@ export class PageWatch {
     d.timer = setTimeout(() => {
       if (count === d.said || !this.shown(tab.docId)) return;
       d.said = count;
-      if (count !== d.base) this.say(pagesChangedText(d.base, count));
+      if (count !== d.base) this.say(pagesChangedText(d.base, count), tab.docId);
+      else this.back(tab.docId);
     }, this.delay);
+  }
+
+  /** 문서를 다시 열었다: 새로 센다. */
+  forget(docId: string): void {
+    clearTimeout(this.docs.get(docId)?.timer);
+    this.docs.delete(docId);
   }
 
   dispose(): void {

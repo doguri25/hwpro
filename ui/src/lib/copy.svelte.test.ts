@@ -1,5 +1,5 @@
 // 사본으로 저장: 글쇠·`/사본`·저장 카드, 알림의 `사본 열기`. 원본 탭은 그대로다.
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { keyAction } from './keys';
 import { parseCommand } from './chrome/commands';
@@ -35,6 +35,8 @@ async function start() {
   await settle();
 }
 
+// 앱을 처음 불러오는 시간은 첫 시험의 시간에 넣지 않는다.
+beforeAll(() => import('../App.svelte'), 300_000);
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class {
     observe() {}

@@ -62,8 +62,9 @@
   import { pillStatus as openPillStatus } from './lib/chrome/openText';
   import { attentionNotice, cardLines, CLOSE_TEXT, closeLines, needsAttention, pillStatus as savePillStatus } from './lib/chrome/saveText';
   import { NEW_DOC_TEXT } from './lib/chrome/newDocText';
+  import { Notes, type Hint, type NoteKind } from './lib/chrome/notes.svelte';
   import { ODT_TEXT, editRejectText, isOdtName, openErrorText } from './lib/odt/odtText';
-  import { NOT_EDITABLE_TEXT, type DocStatus, type NewDocFormat } from './lib/protocol';
+  import { NOT_EDITABLE_TEXT, type DocStatus, type NewDocFormat, type OutsideReport } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
   import { BackendError } from './lib/backend';
   import type { FindSession } from './lib/find/findSession.svelte';
@@ -90,15 +91,17 @@
   const guard = new CloseGuard(isMac);
   /** 기다린 뒤 닫힌 문서의 초점을 두는 빈 자리(CloseGuard). */
   let restSpot = $state<HTMLElement>();
-  const pageWatch = new PageWatch((text) => hint(text, 5000), undefined, (docId) => store.activeId === docId);
+  /** 알림 자리 하나(누가 언제 뜨는지는 Notes가 정한다). */
+  const notes = new Notes({ active: () => store.activeId, open: (docId) => store.tabs.some((t) => t.docId === docId), busy: () => !!store.active?.reloading });
+  const pageWatch = new PageWatch((text, docId) => hint(docId, 'pages', text, 5000), undefined, undefined, (docId) => notes.forget(docId, 'pages'));
   const changesSession = new ChangesSession(backend);
   const fontSubs = new FontSubs();
   const painter = new FormatPainter(isMac);
 
   let started = $state(false);
   let dragging = $state(false);
-  let notice = $state('');
-  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const notice = $derived(notes.text);
+  const actionNote = $derived(notes.action);
   let info = $state<AppInfo | null>(null);
   let connError = $state(false);
   let innerWidth = $state(1440);
@@ -110,11 +113,7 @@
   let pillsView = $state<ReturnType<typeof DocPills>>();
   let fanView = $state<ReturnType<typeof HistoryFanView>>();
   let featureLayer = $state<ReturnType<typeof FeatureLayer>>();
-  /** 단추가 달린 알림(돌아간 뒤 `되돌리기`, 8초). `id`가 바뀌면 새로 그린다. */
-  /** `ended`: 사용자가 단추를 누르거나 Esc로 닫았거나 제 시간이 다 됐다(다른 알림이 밀어낸 것은 아니다). */
-  let actionNote = $state<{ id: number; docId: string; text: string; action: string; ms?: number; run: () => void; ended?: () => void } | null>(null);
   let actionNoteView = $state<ReturnType<typeof ActionNote>>();
-  let actionSeq = 0;
   /** 펼친 부채의 시각 글 기준 시각(펼칠 때 잰다). */
   let fanNow = $state(Date.now());
   /** 입력 막대에 초점이 있다(글자 도구는 그동안 숨는다). */
@@ -567,11 +566,9 @@
     try {
       const made = await store.saveCopy(docId, settleFor(docId, false));
       if (!made) return;
-      clearTimeout(noticeTimer);
-      notice = '';
-      // 쓰는 사이 다른 탭으로 옮겼으면 어느 문서의 일인지 이름을 붙인다.
+      // 쓰는 사이 다른 탭으로 옮겼으면 어느 문서의 일인지 이름을 붙인다. 사본은 따로 있는 파일이라 원본 탭을 닫아도 열 수 있다.
       const text = ofDoc(docId, COPY_TEXT.saved(made.name, docId === store.activeId));
-      actionNote = { id: ++actionSeq, docId, text, action: COPY_TEXT.open, run: () => void openCopy(made.copy) };
+      notes.answer({ kind: 'copy', stays: true, text, button: { text: COPY_TEXT.open, run: () => void openCopy(made.copy) } });
     } catch (e) {
       if (e instanceof BackendError && e.code === 'NAME_TAKEN') say(ofDoc(docId, COPY_TEXT.nameTaken), 6000);
       else onerr(e, docId);
@@ -579,48 +576,80 @@
   }
 
   // 창이 앞으로 오거나 탭을 바꾸면 그 문서의 파일이 바깥에서 바뀌었는지 본다. 같은 바깥 내용은 한 번만 알린다.
-  const outsideTold = new Map<string, string>();
-  /** 알리지 못했거나 다른 알림에 밀렸을 수 있다: 알림 자리가 비면 다시 본다. */
-  let outsideWaits = false;
   /** 바깥에서 바뀌어 다시 읽을 수 있는 문서(`/바뀐 것 불러오기`가 보인다). */
   let reloadable = $state.raw<Readonly<Record<string, boolean>>>({});
+  /** 문서마다 받아들인 마지막 답의 물음 번호. 그 앞에 물은 늦은 답과 다시 열기 전의 답은 버린다. */
+  const outsideSeen = new Map<string, number>();
+  let outsideAsk = 0;
 
-  async function checkOutside(docId: string) {
-    const at = store.tabs.find((t) => t.docId === docId);
-    if (at?.status.state !== 'ready' || at.reloading) return;
-    let report;
-    try {
-      report = await backend.docOutside(docId);
-    } catch {
-      return; // 다음에 다시 본다.
-    }
+  const canAsk = (docId: string) => store.tabs.some((t) => t.docId === docId && t.status.state === 'ready' && !t.reloading);
+  /** 저장이 남았거나 도는 중인가. */
+  const saving = (docId: string) => store.tabs.some((t) => t.docId === docId && t.status.state === 'ready' && (t.status.save.state === 'pending' || t.status.save.state === 'saving'));
+
+  /** 파일이 바깥에서 바뀌었는지 묻는다. 물을 수 없거나 버릴 답이면 null, 묻지 못하면 던진다. */
+  async function askOutside(docId: string): Promise<OutsideReport | null> {
+    if (!canAsk(docId)) return null;
+    const my = ++outsideAsk;
+    const report = await backend.docOutside(docId);
+    if (!canAsk(docId) || (outsideSeen.get(docId) ?? 0) > my) return null;
+    // 저장하는 동안 핵심부는 파일을 견주지 않고 'same'이라 한다: 모르는 것이다.
+    if (report.change === 'same' && saving(docId)) return null;
+    outsideSeen.set(docId, my);
     reloadable = { ...reloadable, [docId]: report.change === 'changed' };
-    if (report.change === 'same') return void outsideTold.delete(docId);
-    const key = `${report.change}:${report.mark}`;
-    if (store.activeId !== docId || outsideTold.get(docId) === key) return;
-    if (actionNote) return void (outsideWaits = true);
-    const edited = report.change === 'edited';
-    outsideNote(docId, edited ? OUTSIDE_TEXT.edited : OUTSIDE_TEXT.changed, edited ? OUTSIDE_TEXT.copy : OUTSIDE_TEXT.reload, () => void (edited ? saveCopy(docId) : reloadOutside(docId)), () => outsideTold.set(docId, key));
+    if (report.change === 'same') notes.forget(docId, 'outside');
+    return report;
   }
 
-  function outsideNote(docId: string, text: string, action: string, run: () => void, ended?: () => void) {
-    outsideWaits = true;
-    clearTimeout(noticeTimer);
-    notice = '';
-    actionNote = { id: ++actionSeq, docId, text, action, ms: 30_000, run, ended };
+  /** `over`: 이 번호까지의 글 알림은 밀어내도 된다(Notes.hint). */
+  async function checkOutside(docId: string, over = 0) {
+    const report = await askOutside(docId).catch(() => null); // 다음에 다시 본다.
+    if (report && report.change !== 'same') notes.hint(outsideNote(docId, report), over);
   }
 
-  async function reloadOutside(docId: string) {
+  function outsideNote(docId: string, r: OutsideReport): Hint {
+    const key = `${r.change}:${r.mark}`;
+    const [text, button] = r.change === 'edited'
+      ? [OUTSIDE_TEXT.edited, { text: OUTSIDE_TEXT.copy, run: () => void saveCopy(docId) }]
+      : [OUTSIDE_TEXT.changed, { text: OUTSIDE_TEXT.reload, run: () => void reloadOutside(docId, key) }];
+    return { docId, kind: 'outside', key, text, button, ms: 30_000, again: () => void checkOutside(docId) };
+  }
+
+  /** `/바뀐 것 불러오기`: 그 자리에서 파일을 묻고 사실대로 답한다. */
+  async function reloadAsked(docId: string) {
+    try {
+      let r = await askOutside(docId);
+      // 버린 답이면 다시 묻는다(남은 저장부터 마친다). 닫았거나 이미 불러오는 중이면 할 말이 없다.
+      for (let i = 0; !r && canAsk(docId) && i < 3; i++) {
+        if (saving(docId)) await store.saveNow(docId, settleFor(docId, false));
+        r = await askOutside(docId);
+      }
+      if (!r) return void (canAsk(docId) && say(ofDoc(docId, OUTSIDE_TEXT.blocked), 6000));
+      if (r.change === 'same') say(ofDoc(docId, OUTSIDE_TEXT.none), 4000);
+      else if (r.change === 'changed') await reloadOutside(docId, `${r.change}:${r.mark}`);
+      else notes.answer(outsideNote(docId, r));
+    } catch (e) {
+      if (canAsk(docId)) onerr(e, docId);
+    }
+  }
+
+  async function reloadOutside(docId: string, key: string) {
+    notes.loading(docId);
     try {
       await store.reload(docId, settleFor(docId));
-      outsideTold.delete(docId);
+      // 다시 읽은 문서에는 되돌릴 지난 모습이 없다.
+      notes.drop(docId, 'undo');
     } catch (e) {
       // 읽는 사이 탭을 닫았다.
       if (e instanceof BackendError && e.code === 'UNKNOWN_DOC') return;
-      if (e instanceof BackendError && e.code === 'RESTORE_BLOCKED') say(ofDoc(docId, OUTSIDE_TEXT.blocked), 6000);
-      else if (store.activeId === docId) {
+      // 바뀐 것은 그대로 남았다.
+      notes.forget(docId, 'outside');
+      if (e instanceof BackendError && e.code === 'RESTORE_BLOCKED') {
+        say(ofDoc(docId, OUTSIDE_TEXT.blocked), 6000);
+        void checkOutside(docId);
+      } else if (store.activeId === docId) {
         // 문서는 그대로다. 파일이 온전해지면 다시 해 볼 수 있게 한다.
-        outsideNote(docId, OUTSIDE_TEXT.failed(e instanceof Error ? e.message : ''), OUTSIDE_TEXT.again, () => void reloadOutside(docId));
+        const button = { text: OUTSIDE_TEXT.again, run: () => void reloadOutside(docId, key) };
+        notes.answer({ docId, kind: 'outside', key, text: OUTSIDE_TEXT.failed(e instanceof Error ? e.message : ''), button, ms: 30_000, again: () => void checkOutside(docId) });
       } else onerr(e, docId);
     }
   }
@@ -629,16 +658,19 @@
   function onReopened(docId: string) {
     if (check.docId === docId) check.close();
     memo.forget(docId);
+    notes.reopened(docId);
+    pageWatch.forget(docId);
+    outsideSeen.set(docId, ++outsideAsk);
     reloadable = { ...reloadable, [docId]: false };
     if (link.shown?.docId === docId) link.close();
     if (ai.shown?.docId === docId) ai.dismiss();
     if (store.activeId === docId) tableList = null;
   }
 
+  // 탭을 옮기거나 닫거나 다 불러왔으면 알림 자리를 다시 본다.
   $effect(() => {
-    if (actionNote || notice || !outsideWaits) return;
-    outsideWaits = false;
-    untrack(() => void (store.activeId && checkOutside(store.activeId)));
+    void [store.activeId, store.active?.reloading, ...store.tabs.map((t) => t.docId)];
+    untrack(() => notes.look());
   });
 
   $effect(() => {
@@ -702,6 +734,7 @@
     try {
       // 되돌리기는 문서를 다시 연다: 그 전에 남은 고침을 모두 보내 둔다(다시 연 문서에 옛 고침이 들어가지 않게).
       await store.revertOriginal(docId, settleFor(docId));
+      notes.drop(docId, 'undo');
     } catch (e) {
       // 저장할 수 없는 상태면 돌아가기와 같이(문구 + 저장 카드). 카드는 단추가 끝나며 닫히므로 그 뒤에 다시 연다.
       blockedNotice(docId, e, true);
@@ -794,7 +827,8 @@
   // 받은 문서의 메모(`/메모`, 읽기만)와 링크 열기(Ctrl/⌘를 누른 채 누르기). 카드는 FeatureLayer가 그린다.
   const memo = new MemoSession(backend, {
     say: (text, ms) => say(text, ms),
-    hint: (text, ms) => hint(text, ms ?? 3000),
+    hint: (text, ms, docId) => hint(docId, 'memo', text, ms),
+    unhint: (docId) => notes.drop(docId, 'memo'),
     settle: (docId) => settleFor(docId, false)(),
     reveal: (rects) => docView?.revealRects(rects),
     caretAt: (pos) => void editorNow()?.caretAt(pos),
@@ -912,7 +946,7 @@
       if (!t || t.status.state !== 'ready') return;
       t.view.bar = '';
       focusViewSoon();
-      return reloadable[t.docId] ? void reloadOutside(t.docId) : say(OUTSIDE_TEXT.none, 4000);
+      return reloadAsked(t.docId);
     }
     if (parsed.kind === 'copy') {
       if (!t) return;
@@ -1334,7 +1368,7 @@
   /** 알림의 `되돌리기`와 돌아간 뒤 Ctrl/Cmd+Z: 마지막 돌아가기를 되돌린다. 되돌릴 것이 없으면 false. */
   function undoRestore(docId: string): boolean {
     if (!store.fan(docId)?.lastRestore) return false;
-    if (actionNote?.docId === docId) actionNote = null;
+    notes.drop(docId, 'undo');
     void store
       .undoRestore(docId, settleFor(docId))
       .then((r) => {
@@ -1363,9 +1397,7 @@
   /** 부채가 알린 것: 돌아간 뒤는 `되돌리기` 단추가 달린 알림(8초), 그 밖은 글만. */
   function fanNotice(docId: string, n: FanNotice) {
     if (n.kind === 'restored') {
-      clearTimeout(noticeTimer);
-      notice = '';
-      actionNote = { id: ++actionSeq, docId, text: n.text, action: HISTORY_TEXT.undo, run: () => void undoRestore(docId) };
+      notes.answer({ docId, kind: 'undo', stays: true, text: n.text, button: { text: HISTORY_TEXT.undo, run: () => void undoRestore(docId) } });
     } else {
       say(n.text, 5000);
     }
@@ -1380,27 +1412,22 @@
   });
 
   // ODT를 열면 한 번 알린다(첫 바퀴 F3): 화면 배치는 다를 수 있어도 저장은 원본 그대로. 여기서 만든 문서에는 다른 원본이 없다.
-  const odtNoticed = new Set<string>();
   $effect(() => {
     for (const t of store.tabs) {
-      // 단추 달린 알림이 떠 있으면 그것이 사라진 뒤에 알린다.
-      if (t.status.state !== 'ready' || t.newDoc || !isOdtName(t.name) || odtNoticed.has(t.docId) || actionNote) continue;
-      odtNoticed.add(t.docId);
-      untrack(() => say(ODT_TEXT.openNotice, 6000));
+      if (t.status.state !== 'ready' || t.newDoc || !isOdtName(t.name)) continue;
+      const id = t.docId;
+      untrack(() => hint(id, 'odt', ODT_TEXT.openNotice, 6000));
     }
   });
 
-  /** 묻지 않은 안내 글: 단추 달린 알림은 지우지 않는다(띄우지 않는다). */
-  function hint(msg: string, ms: number) {
-    if (!actionNote) say(msg, ms);
+  /** 묻지 않은 안내 글: 그 문서를 보고 있고 알림 자리가 비었을 때 뜬다. */
+  function hint(docId: string, kind: NoteKind, msg: string, ms: number) {
+    notes.hint({ docId, kind, text: keysFor(msg, isMac), ms });
   }
 
+  /** 방금 한 일의 답: 늘 곧바로 뜬다(돌아간 뒤의 단추 알림을 밀어내도 Ctrl/Cmd+Z는 그대로 된다). */
   function say(msg: string, ms = 3000) {
-    // 한 자리에 알림 하나: 새 글 알림이 오면 단추 알림은 거둔다(Ctrl/Cmd+Z는 그대로 된다).
-    actionNote = null;
-    notice = keysFor(msg, isMac);
-    clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => (notice = ''), ms);
+    notes.say(keysFor(msg, isMac), ms);
   }
 
   /** `docId`를 주면 그 문서의 일로 알린다(보고 있지 않으면 이름과 함께). */
@@ -1644,7 +1671,7 @@
       finds.dispose();
       for (const v of formats.values()) v.session.dispose();
       formats.clear();
-      clearTimeout(noticeTimer);
+      notes.dispose();
       pageWatch.dispose();
     };
   });
@@ -1652,7 +1679,7 @@
 
 <!-- 앱 어디에 놓아도 브라우저가 파일을 따라 열지 않게 한다(앱에서는 Rust가 받는다). -->
 <svelte:window
-  onfocus={() => { if (store.activeId) void checkOutside(store.activeId); }}
+  onfocus={() => { if (store.activeId) void checkOutside(store.activeId, notes.last); }}
   bind:innerWidth
   onkeydowncapture={oninputseen}
   onpointerdowncapture={oninputseen}
@@ -1780,9 +1807,9 @@
 
   <!-- 단추 알림은 하나뿐이고, 새 알림(id)이면 새로 그린다(8초를 다시 센다). -->
   {#each actionNote ? [actionNote] : [] as n (n.id)}
-    <ActionNote bind:this={actionNoteView} text={n.text} action={n.action} ms={n.ms} above={barShown} onaction={n.run} ondone={() => { n.ended?.(); if (actionNote?.id === n.id) actionNote = null; }} onfocusreturn={focusViewSoon} />
+    <ActionNote bind:this={actionNoteView} text={n.text} action={n.action} ms={n.ms} since={n.since} above={barShown} onaction={() => notes.press(n.id)} ondone={() => notes.done(n.id)} onfocusreturn={focusViewSoon} />
   {/each}
-  <p class="note glass card" class:on={notice !== '' || !!tab?.reloading} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{tab?.reloading ? OUTSIDE_TEXT.loading : notice}</p>
+  <p class="note glass card" class:on={notice !== '' || !!tab?.reloading} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice || (tab?.reloading ? OUTSIDE_TEXT.loading : '')}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
 
   <footer class="ver" aria-label="백엔드 연결">

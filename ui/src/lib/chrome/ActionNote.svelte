@@ -1,7 +1,6 @@
 <script lang="ts">
   // 단추 하나가 달린 알림(M3g: 돌아간 뒤 `… 모습으로 돌아갔습니다.` + `되돌리기`). 글만 있는 알림(App의 `say`)과 같은 자리·모양이고
   // 정한 시간(기본 8초)이 지나거나 단추를 누르면 사라진다. 다시 띄우려면 부르는 쪽이 새로 그린다({#key}).
-  import { onMount } from 'svelte';
 
   let {
     text,
@@ -10,6 +9,7 @@
     ondone,
     onfocusreturn,
     ms = 8000,
+    since = 0,
     above = false,
   }: {
     text: string;
@@ -23,6 +23,8 @@
     onfocusreturn?: () => void;
     /** 스스로 사라지기까지(ms). */
     ms?: number;
+    /** 바뀌면 그 시간을 처음부터 다시 센다. */
+    since?: number;
     /** 입력 막대가 보이는 화면: 막대를 가리지 않게 위로 올린다(글 알림과 같다). */
     above?: boolean;
   } = $props();
@@ -59,7 +61,8 @@
     finish();
   }
 
-  onMount(() => {
+  $effect(() => {
+    void since;
     const t = setTimeout(finish, ms);
     return () => clearTimeout(t);
   });

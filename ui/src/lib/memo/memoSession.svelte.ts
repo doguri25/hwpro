@@ -11,8 +11,10 @@ export interface MemoBackend {
 
 export interface MemoHost {
   say(text: string, ms?: number): void;
-  /** 묻지 않은 안내 글: 단추 달린 알림이 떠 있으면 띄우지 않는다. */
-  hint(text: string, ms?: number): void;
+  /** 묻지 않은 안내 글: 그 문서를 보고 있고 알림 자리가 비었을 때 뜬다. */
+  hint(text: string, ms: number, docId: DocId): void;
+  /** 그 안내를 거둔다(목록을 열었으니 알릴 것이 없다). */
+  unhint?(docId: DocId): void;
   /** 밀린 입력이 핵심부에 닿을 때까지 기다린다. */
   settle(docId: DocId): Promise<void>;
   /** 그 네모가 보이게 스크롤한다. */
@@ -53,7 +55,7 @@ export class MemoSession {
     this.told.add(docId);
     const n = await this.backend.docMemos(docId).then((m) => m.total, () => 0);
     this.counts = { ...this.counts, [docId]: n };
-    if (n > 0 && this.docId === null) this.host.hint(MEMO_TEXT.opened(n), 6000);
+    if (n > 0 && this.docId !== docId) this.host.hint(MEMO_TEXT.opened(n), 6000, docId);
   }
 
   /** 문서를 파일에서 다시 열었다: 띄운 목록을 닫고, 다시 준비되면 새로 센다. */
@@ -68,6 +70,7 @@ export class MemoSession {
   async open(docId: DocId): Promise<boolean> {
     this.close();
     this.told.add(docId);
+    this.host.unhint?.(docId);
     this.docId = docId;
     const my = this.gen;
     await this.host.settle(docId);
