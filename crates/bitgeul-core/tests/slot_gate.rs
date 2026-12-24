@@ -5,7 +5,7 @@
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 바로 통과), `BITGEUL_CORPUS_SKIP`(앞에서 N개 건너뜀), `BITGEUL_CORPUS_LIMIT`
 //! (N개만), `BITGEUL_CORPUS_SHARD`(`i/n`: 순번 % n == i만), `BITGEUL_CORPUS_ONLY`(쉼표로 이은 순번만),
 //! `BITGEUL_CORPUS_DOC_SECS`(문서 하나 시간 한도, 기본 300초), `BITGEUL_SLOT_PICK`(문서마다 해 볼 틀의 수, 기본 8),
-//! `BITGEUL_SLOT_COUNT_ONLY`(있으면 세기만 한다). 시간을 넘긴 문서는 그때까지 해 본 것만 센다.
+//! `BITGEUL_SLOT_COUNT_ONLY`(있으면 세기만 한다), `BITGEUL_SLOT_EMPTY_ONLY`(있으면 비우기만 한다). 시간을 넘긴 문서는 그때까지 해 본 것만 센다.
 //!
 //! 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번(정렬한 경로 순)과 숫자만 찍는다.
 //!
@@ -14,6 +14,9 @@
 //! - 조합 취소: 조합하다 비운 저장본이 받은 파일과 같은가.
 //! - 지우기: 틀의 글을 모두 지울 수 있는가(빈 틀이면 한 글자 넣고), 저장되는가(빈 틀이었으면 받은 모습인가), 되돌리면 받은 파일과 같은가.
 //! - 앞글만: 틀 밖의 앞글만 고친 저장본에서 안내문의 글자 모양이 그대로인가.
+//! - 비우기: 값이 들어 있던 틀을 비운 저장본이 한/글의 미기입 꼴인가(안내문이 글로 있고 "고쳤음" 비트가 0). 그 문서의 다른 틀은 필드
+//!   컨트롤도 든 글도 바이트가 그대로인가(비운 틀과 글이 겹치는 틀은 뺀다). 하나씩, 그리고 문서의 찬 틀을 모두 한 번에(`BITGEUL_SLOT_PICK`과 상관없이 모두) 비워 본다.
+//!   탭이 든 값은 따로 모아 비운다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
@@ -31,7 +34,14 @@ use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
 const DONE: &str = "됨";
-const SCENARIOS: [&str; 4] = ["이어 치기", "조합 취소", "지우기", "앞글만"];
+const SCENARIOS: [&str; 7] = ["이어 치기", "조합 취소", "지우기", "앞글만", "비우기", "모두 비우기", "탭이 든 값 모두 비우기"];
+/// 틀 하나를 골라 해 보는 시나리오의 수(나머지는 문서마다 한 번).
+const PER_SLOT: usize = 5;
+/// 비운 틀의 저장본. 이 넷은 바른 꼴이다.
+const LOWERED: &str = "미기입 꼴, 비트 1→0";
+const WAS_LOW: &str = "미기입 꼴, 비트는 받을 때부터 0";
+const NO_GUIDE: &str = "비트도 안내문도 받은 그대로 빈 채로 둠";
+const HOLDS: &str = "안에 다른 틀이나 개체가 있어 글만 비움(비트는 그대로)";
 
 fn env_usize(name: &str) -> Option<usize> {
     std::env::var(name).ok().and_then(|v| v.parse().ok())
@@ -89,7 +99,17 @@ struct Slot {
     place: &'static str,
     /// 틀의 글 `[a, b)`와 문단 글자 수.
     span: (usize, usize),
+    /// 틀의 글에 탭이 있는가.
+    tabbed: bool,
     len: usize,
+}
+
+impl Slot {
+    /// 같은 문단에서 글이 겹치는가. 틀 안에 틀이 든 문서가 있다: 하나를 비우면 다른 것의 글도 달라진다.
+    fn meets(&self, other: &Slot) -> bool {
+        let home = |s: &Slot| TextPos { offset: 0, ..s.pos.clone() };
+        home(self) == home(other) && self.span.0.max(other.span.0) < self.span.1.min(other.span.1)
+    }
 }
 
 fn click_here(c: &Control) -> Option<&Field> {
@@ -121,7 +141,8 @@ fn walk(paras: &[Paragraph], at: &TextPos, place: &'static str, out: &mut Vec<Sl
                 };
                 let span = (r.start_char_idx, r.end_char_idx);
                 let pos = TextPos { offset: span.0 as u32, ..pos.clone() };
-                out.push(Slot { pos, control: k, state, place, span, len: p.text.chars().count() });
+                let tabbed = p.text.chars().take(span.1).skip(span.0).any(|c| c == '\t');
+                out.push(Slot { pos, control: k, state, place, span, tabbed, len: p.text.chars().count() });
             }
             let mut inside = |cell: usize, inner: &[Paragraph], place: &'static str| {
                 let mut pos = pos.clone();
@@ -255,8 +276,226 @@ fn emptied(e: &mut DocEngine, o: &[u8], s: &Slot) -> Result<(), String> {
     }
 }
 
+/// 파일에 적힌 누름틀들의 바이트: 필드 컨트롤들과, 시작 표지와 끝 표지 사이의 글들. 저장 코드를 부르지 않고 읽는다.
+#[derive(Debug, Default, PartialEq)]
+struct RawSlots {
+    controls: Vec<Vec<u8>>,
+    insides: Vec<Vec<u8>>,
+    /// 글마다 (파일, 자리). 한 문단 안의 글만 보는 hwp에서는 비어 있다.
+    spots: Vec<(usize, std::ops::Range<usize>)>,
+}
+
+fn raw_slots(o: &[u8]) -> Option<RawSlots> {
+    let mut out = RawSlots::default();
+    if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(o)) {
+        let mut names: Vec<String> = (0..zip.len()).filter_map(|i| Some(zip.by_index(i).ok()?.name().ok()?.to_string())).collect();
+        names.retain(|n| n.ends_with(".xml") && !n.contains("META-INF"));
+        names.sort();
+        for (file, n) in names.into_iter().enumerate() {
+            let mut x = String::new();
+            zip.by_name(&n).ok()?.read_to_string(&mut x).ok()?;
+            raw_hwpx(&x, file, &mut out)?;
+        }
+        return Some(out);
+    }
+    let mut file = cfb::CompoundFile::open(std::io::Cursor::new(o)).ok()?;
+    let mut paths: Vec<PathBuf> = file.walk().filter(|e| e.is_stream()).map(|e| e.path().to_path_buf()).collect();
+    paths.retain(|p| p.starts_with("/BodyText"));
+    paths.sort();
+    for p in paths {
+        let mut raw = Vec::new();
+        file.open_stream(p).ok()?.read_to_end(&mut raw).ok()?;
+        let mut body = Vec::new();
+        if flate2::read::DeflateDecoder::new(&raw[..]).read_to_end(&mut body).is_err() {
+            body = raw;
+        }
+        raw_hwp(&body, &mut out)?;
+    }
+    Some(out)
+}
+
+fn raw_hwp(b: &[u8], out: &mut RawSlots) -> Option<()> {
+    let u16_at = |b: &[u8], i: usize| Some(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]));
+    let mut at = 0;
+    while at < b.len() {
+        let head = u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?);
+        at += 4;
+        let mut size = (head >> 20) as usize;
+        if size == 0xfff {
+            size = u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize;
+            at += 4;
+        }
+        let body = b.get(at..at + size)?;
+        at += size;
+        match head & 0x3ff {
+            71 if body.starts_with(b"klc%") => out.controls.push(body.to_vec()),
+            67 => {
+                // 열린 필드들: 누름틀이면 글이 시작하는 자리.
+                let (mut open, mut i) = (Vec::new(), 0);
+                while i < body.len() {
+                    let code = u16_at(body, i)?;
+                    let wide = code < 32 && !matches!(code, 0 | 10 | 13 | 24..=31);
+                    match code {
+                        3 => open.push((body.get(i + 2..i + 6)? == b"klc%").then_some(i + 16)),
+                        4 => {
+                            if let Some(Some(from)) = open.pop() {
+                                out.insides.push(body[from..i].to_vec());
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += if wide { 16 } else { 2 };
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+fn raw_hwpx(x: &str, file: usize, out: &mut RawSlots) -> Option<()> {
+    let mut at = 0;
+    while let Some(i) = x[at..].find("fieldBegin ").map(|i| at + i) {
+        let head = i + x[i..].find('>')?;
+        at = head;
+        if !x[i..head].contains("type=\"CLICK_HERE\"") {
+            continue;
+        }
+        let end = if x[..head].ends_with('/') { head } else { head + x[head..].find("fieldBegin>")? };
+        out.controls.push(x.as_bytes()[i..end].to_vec());
+        let id = x[i..head].split(" id=\"").nth(1)?.split('"').next()?;
+        // 끝 표지가 없는 것(여러 문단에 걸친 틀)은 다음 문단 전까지 본다.
+        let close = x[end..].find(&format!("beginIDRef=\"{id}\"")).or_else(|| x[end..].find("</hp:p>")).unwrap_or(0);
+        out.insides.push(x.as_bytes()[end..end + close].to_vec());
+        out.spots.push((file, end..end + close));
+    }
+    Some(())
+}
+
+/// 필드 컨트롤 `was`에서 "고쳤음" 비트만 내린 것이 `now`인가.
+fn only_lowered(was: &[u8], now: &[u8]) -> bool {
+    if was.starts_with(b"klc%") {
+        let mut v = was.to_vec();
+        v[5] &= !0x80;
+        return v != was && v == now;
+    }
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    was != now && text(was).replacen("dirty=\"1\"", "dirty=\"0\"", 1) == text(now)
+}
+
+/// 해 본 것 하나: (무엇, 답).
+type Row = (&'static str, String);
+
+/// 고치지 않은 틀을 바이트로 견준 수: (견준 틀, 컨트롤이나 글이 다른 틀).
+#[derive(Debug, Default, Clone, Copy)]
+struct Others(usize, usize);
+
+/// `emptied`개(비운 틀과 그것에 글이 겹치는 틀)를 뺀 나머지 틀. 컨트롤은 `lowered`개가 비트만, 글은 `emptied`개까지만 다를 수 있다.
+fn others(o: &[u8], out: &[u8], emptied: usize, lowered: usize) -> Result<Others, String> {
+    let (was, now) = (raw_slots(o).ok_or("바이트를 읽지 못함")?, raw_slots(out).ok_or("저장본의 바이트를 읽지 못함")?);
+    if (was.controls.len(), was.insides.len()) != (now.controls.len(), now.insides.len()) {
+        return Err("틀의 수가 다름".into());
+    }
+    let changed: Vec<_> = was.controls.iter().zip(&now.controls).filter(|(a, b)| a != b).collect();
+    let lone = changed.iter().filter(|(a, b)| only_lowered(a, b)).count();
+    // 여러 문단에 걸친 틀이 비운 틀을 감싸면 그 글도 달라져 보인다. 안의 것은 따로 견주므로 감싼 것은 세지 않는다.
+    let other: Vec<usize> = (0..was.insides.len()).filter(|&i| was.insides[i] != now.insides[i]).collect();
+    let wraps = |i: usize, j: usize| match (was.spots.get(i), was.spots.get(j)) {
+        (Some((f, a)), Some((g, b))) => i != j && f == g && a.start < b.start && b.end < a.end,
+        _ => false,
+    };
+    let texts = other.iter().filter(|&&i| !other.iter().any(|&j| wraps(i, j))).count();
+    let odd = (changed.len() - lone) + lone.abs_diff(lowered) + texts.saturating_sub(emptied);
+    Ok(Others(was.controls.len().saturating_sub(emptied), odd))
+}
+
+/// 비운 틀 하나가 저장본에서 어떤 꼴인가.
+fn unfilled(o: &DocumentCore, out: &DocumentCore, s: &Slot) -> &'static str {
+    let field = |c: &DocumentCore| click_here(para_at(c, &s.pos)?.controls.get(s.control)?).cloned();
+    let (Some(was), Some(now), Some(slot)) = (field(o), field(out), again(out, s)) else { return "틀이 없어짐" };
+    let same_field = (&was.command, was.field_id, was.properties | 1 << 15) == (&now.command, now.field_id, now.properties | 1 << 15);
+    let guide = now.guide_residue.as_ref().map(|g| g.text.as_str()).unwrap_or_default();
+    match slot.state {
+        _ if !same_field => "필드가 달라짐",
+        State::Guide if was.guide_text() != Some(guide) => "안내문이 명령과 다름",
+        State::Guide if was.is_dirty() => LOWERED,
+        State::Guide => WAS_LOW,
+        State::Bare if was.properties == now.properties => NO_GUIDE,
+        State::Bare => "안내문 없이 비트만 달라짐",
+        State::Filled => "값이 남음",
+        State::Holds if was.properties == now.properties => HOLDS,
+        State::Holds => "안내문 없이 비트만 달라짐",
+    }
+}
+
+/// 찬 틀들을 한 번에 비워 저장하고 되돌린다. 막히면 하나씩 지워 보아 잠긴 것을 뺀다. 다른 틀 안에 든 것은 바깥 것과 함께 비워진다.
+/// 답은 틀마다 하나와 저장본마다 하나다.
+fn empty_them(o: &[u8], full: &[Slot], bytes: &mut Others) -> Vec<Row> {
+    let open = || DocEngine::open(o).map_err(|_| vec![("열기", "못 엶".to_string())]);
+    let cut = |s: &Slot| EditCmd::DeleteRange {
+        from: TextPos { offset: s.span.0 as u32, ..s.pos.clone() },
+        to: TextPos { offset: s.span.1 as u32, ..s.pos.clone() },
+    };
+    let mut run = || -> Result<Vec<Row>, Vec<Row>> {
+        let mut rows = Vec::new();
+        // 뒤의 것부터 지워야 앞의 자리가 그대로다.
+        let within = |(i, a): (usize, &Slot)| {
+            let size = |s: &Slot| s.span.1 - s.span.0;
+            full.iter().enumerate().any(|(j, b)| i != j && a.meets(b) && (size(a), i) < (size(b), j))
+        };
+        let mut able: Vec<&Slot> = full.iter().enumerate().filter(|&x| !within(x)).map(|x| x.1).rev().collect();
+        let at_once = |able: &[&Slot]| able.iter().map(|s| cut(s)).collect::<Vec<EditCmd>>();
+        let mut e = open()?;
+        if e.apply(&at_once(&able), 0).is_err() {
+            let mut trial = open()?;
+            able.retain(|s| match trial.apply(&[cut(s)], 0) {
+                Ok(_) => true,
+                Err(e) => {
+                    rows.push(("지우기", if e.code == ErrorCode::PartLocked { "잠김".into() } else { format!("고침 거절 {:?}", e.code) }));
+                    false
+                }
+            });
+            if able.is_empty() {
+                return Ok(rows);
+            }
+            e = open()?;
+            if let Err(err) = e.apply(&at_once(&able), 0) {
+                rows.push(("지우기", format!("한 번에 비우기 거절 {:?}", err.code)));
+                return Ok(rows);
+            }
+        }
+        let out = match save(&mut e) {
+            Ok(out) => out,
+            Err(why) => {
+                rows.push(("저장", why));
+                return Ok(rows);
+            }
+        };
+        rows.push(("저장", DONE.into()));
+        let (was, now) = (open()?, DocEngine::open(&out).map_err(|_| vec![("저장", "못 엶".to_string())])?);
+        let looks: Vec<&str> = able.iter().map(|s| unfilled(was.core_for_test(), now.core_for_test(), s)).collect();
+        let near: Vec<Slot> = slots(was.core_for_test()).0.into_iter().filter(|s| able.iter().any(|a| a.meets(s))).collect();
+        let lowered = near.iter().filter(|s| unfilled(was.core_for_test(), now.core_for_test(), s) == LOWERED).count();
+        rows.extend(looks.iter().map(|l| ("틀", l.to_string())));
+        match others(o, &out, near.len(), lowered) {
+            Ok(n) => {
+                *bytes = Others(bytes.0 + n.0, bytes.1 + n.1);
+                rows.push(("다른 틀의 바이트", if n.1 == 0 { DONE.into() } else { "다름".into() }));
+            }
+            Err(why) => rows.push(("다른 틀의 바이트", why)),
+        }
+        rows.push(("되돌림", undone(&mut e, o).map_or_else(|why| why, |()| DONE.to_string())));
+        Ok(rows)
+    };
+    run().unwrap_or_else(|rows| rows)
+}
+
+fn is_good(answer: &str) -> bool {
+    [DONE, LOWERED, WAS_LOW, NO_GUIDE, HOLDS].contains(&answer)
+}
+
 /// 시나리오 하나. 첫 답은 고친 저장본까지, 둘째 답은 되돌린(비운) 저장본.
-fn attempt(o: &[u8], s: &Slot, scenario: usize) -> Vec<(&'static str, String)> {
+fn attempt(o: &[u8], s: &Slot, scenario: usize) -> Vec<Row> {
     let mut e = match DocEngine::open(o) {
         Ok(e) => e,
         Err(_) => return vec![("열기", "못 엶".into())],
@@ -350,10 +589,12 @@ struct DocResult {
     locks: Vec<(State, &'static str, bool, bool)>,
     /// 해 본 것: (꼴, 시나리오, 무엇, 답).
     tries: Vec<(State, usize, &'static str, String)>,
+    /// 비우기에서 고치지 않은 틀의 바이트(하나씩, 모두).
+    bytes: [Others; 2],
 }
 
-/// 문서마다 해 볼 틀: 꼴과 자리와 앞뒤 글이 다른 것부터.
-fn pick(open: Vec<Slot>) -> Vec<Slot> {
+/// 문서마다 해 볼 틀: 꼴과 자리와 앞뒤 글이 다른 것부터. 남은 수는 `rest`인 틀로 채운다.
+fn pick(open: Vec<Slot>, rest: State) -> Vec<Slot> {
     let most = env_usize("BITGEUL_SLOT_PICK").unwrap_or(8);
     let kind = |s: &Slot| (s.state, s.place, s.span.0 > 0, s.span.1 < s.len);
     let mut out: Vec<Slot> = Vec::new();
@@ -362,8 +603,7 @@ fn pick(open: Vec<Slot>) -> Vec<Slot> {
             out.push(s.clone());
         }
     }
-    let guides = open.iter().filter(|s| s.state == State::Guide);
-    for s in guides {
+    for s in open.iter().filter(|s| s.state == rest) {
         if out.len() < most && !out.iter().any(|x| x.pos == s.pos && x.control == s.control) {
             out.push(s.clone());
         }
@@ -374,6 +614,7 @@ fn pick(open: Vec<Slot>) -> Vec<Slot> {
 
 /// `until`이 지나면 새 시나리오를 시작하지 않는다.
 fn run_doc(o: Vec<u8>, count_only: bool, until: Instant) -> DocResult {
+    let only_empty = std::env::var_os("BITGEUL_SLOT_EMPTY_ONLY").is_some();
     let mut r = DocResult::default();
     if !may_have_slots(&o) {
         r.skipped = Some("누름틀 없음");
@@ -405,14 +646,26 @@ fn run_doc(o: Vec<u8>, count_only: bool, until: Instant) -> DocResult {
     if count_only {
         return r;
     }
-    for s in pick(open) {
-        for k in 0..SCENARIOS.len() {
+    let tried = |f: &mut dyn FnMut() -> Vec<Row>| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| vec![("패닉", "패닉".to_string())])
+    };
+    // hwp의 병합은 탭을 지운 문단을 거절하기도 한다(`inner_hwp`의 ③). 그런 틀은 따로 비워 나머지를 가리지 않게 한다.
+    let (tabbed, plain): (Vec<Slot>, Vec<Slot>) = open.iter().filter(|s| s.state == State::Filled).cloned().partition(|s| s.tabbed);
+    for (k, full) in [(PER_SLOT, plain), (PER_SLOT + 1, tabbed)].into_iter().filter(|(_, full)| !full.is_empty()) {
+        let got = tried(&mut || empty_them(&o, &full, &mut r.bytes[1]));
+        r.tries.extend(got.into_iter().map(|(what, answer)| (State::Filled, k, what, answer)));
+    }
+    for s in pick(open, if only_empty { State::Filled } else { State::Guide }) {
+        let own = |k: &usize| if *k == 4 { s.state == State::Filled } else { !only_empty };
+        for k in (0..PER_SLOT).filter(own) {
             if Instant::now() > until {
                 r.cut = true;
                 return r;
             }
-            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| attempt(&o, &s, k)))
-                .unwrap_or_else(|_| vec![("패닉", "패닉".to_string())]);
+            let got = tried(&mut || match k {
+                4 => empty_them(&o, std::slice::from_ref(&s), &mut r.bytes[0]),
+                _ => attempt(&o, &s, k),
+            });
             r.tries.extend(got.into_iter().map(|(what, answer)| (s.state, k, what, answer)));
         }
     }
@@ -453,6 +706,7 @@ fn slot_gate() {
     let mut tries: BTreeMap<(usize, bool, State, &str), BTreeMap<String, usize>> = BTreeMap::new();
     let mut guides = [0; 3];
     let mut untouched: BTreeMap<String, usize> = BTreeMap::new();
+    let mut kept = [Others::default(); 2];
     let mut seen = Vec::new();
     for (i, path) in files {
         let Ok(bytes) = std::fs::read(&path) else { continue };
@@ -492,9 +746,10 @@ fn slot_gate() {
             let n = locks.entry((r.hwpx, *state, place)).or_default();
             *n = [n[0] + 1, n[1] + usize::from(*text), n[2] + usize::from(*whole)];
         }
+        kept.iter_mut().zip(r.bytes).for_each(|(all, n)| *all = Others(all.0 + n.0, all.1 + n.1));
         let mut bad: BTreeMap<String, usize> = BTreeMap::new();
         for (state, k, what, answer) in r.tries {
-            if answer != DONE {
+            if !is_good(&answer) {
                 *bad.entry(format!("{state:?} {} {what}: {answer}", SCENARIOS[k])).or_default() += 1;
             }
             *tries.entry((k, r.hwpx, state, what)).or_default().entry(answer).or_default() += 1;
@@ -524,5 +779,8 @@ fn slot_gate() {
     }
     for ((k, x, state, what), n) in &tries {
         eprintln!("  {} [{}] {} {state:?}: {n:?}", SCENARIOS[*k], what, kind(*x));
+    }
+    for (what, n) in ["하나씩", "모두"].iter().zip(kept) {
+        eprintln!("{what} 비울 때 고치지 않은 틀 {}개 가운데 바이트가 다른 것 {}", n.0, n.1);
     }
 }
