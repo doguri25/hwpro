@@ -415,6 +415,20 @@ fn timeout_gives_ai_timeout() {
     assert!(t.elapsed() < Duration::from_secs(2), "시간 제한에서 그만둔다: {:?}", t.elapsed());
 }
 
+/// 많이 고르면 답도 길다. 시간 제한은 고른 글의 길이만큼 늘고, 앞뒤 문단의 길이로는 늘지 않는다.
+#[test]
+fn timeout_grows_with_the_selection() {
+    let long = "가".repeat(3000);
+    let paras = vec![para(0, &long), para(1, &format!("{long}끝"))];
+    let ask = |from: u32| {
+        let server = serve(200, message(&reply(json!([{ "paragraph": "p0.1", "find": "끝", "replace": "마침", "reason": "" }])), "end_turn"), Duration::from_millis(900));
+        let r = SuggestReq { paras: paras.clone(), from: pos(1, from), to: pos(1, 3001), prompt: "고쳐 줘".into() };
+        provider(&server).with_timeout(Duration::from_millis(400)).suggest(&r).map(|r| r.changes.len())
+    };
+    assert_eq!(ask(3000), Err(ErrorCode::AiTimeout));
+    assert_eq!(ask(0), Ok(1));
+}
+
 #[test]
 fn oversized_response_is_refused() {
     let big = message(&"가".repeat(20_000), "end_turn");

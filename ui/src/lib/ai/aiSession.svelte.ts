@@ -62,6 +62,9 @@ export interface AiHost {
 /** 제안을 그린 뒤 이만큼은 Enter와 누름을 듣지 않는다(ms). */
 export const READ_MS = 400;
 
+/** 기다린다는 알림을 두는 시간(ms). 핵심부의 시간 제한(길게 고르면 5분)보다 길다. */
+const WAIT_MS = 330_000;
+
 /** `busy`: 앞의 부탁이 답을 기다린다. `pending`: 받은 제안을 아직 반영하거나 닫지 않았다. `long`: 부탁 글이 너무 길다. 모두 보내지 않고 알린다. */
 export type SendOutcome = 'noSelection' | 'busy' | 'pending' | 'long' | 'shown' | 'nothing' | 'stale' | 'cancelled' | 'failed';
 /** `next`: 아직 보지 않은 곳으로 갔다. `none`: 반영할 것이 없거나, 막 그렸거나, 이미 반영하는 중이다. */
@@ -107,7 +110,7 @@ export class AiSession {
   /** 입력 막대의 고치기 Enter. 선택이 없으면 보내지 않고 알린다. */
   async send(prompt: string, t: AiTarget): Promise<SendOutcome> {
     if (this.askingDoc !== null) {
-      this.say(AI_TEXT.busy, 60_000, this.askingDoc);
+      this.say(AI_TEXT.busy, WAIT_MS, this.askingDoc);
       return 'busy';
     }
     if (this.shown) {
@@ -130,7 +133,7 @@ export class AiSession {
         this.say(AI_TEXT.noSelection, 5000, docId);
         return 'noSelection';
       }
-      this.say(AI_TEXT.asking, 60_000, docId);
+      this.say(AI_TEXT.asking, WAIT_MS, docId);
       const revision = t.editor.revision;
       const resp = await this.backend.aiSuggest(docId, range.from, range.to, prompt);
       if (my <= this.cancelledSeq) return 'cancelled';
@@ -188,7 +191,7 @@ export class AiSession {
 
   /** 기다리는 채 다른 문서로 갔다: 어느 문서의 일인지 다시 알린다. */
   remind(): void {
-    if (this.askingDoc !== null) this.say(AI_TEXT.asking, 60_000, this.askingDoc);
+    if (this.askingDoc !== null) this.say(AI_TEXT.asking, WAIT_MS, this.askingDoc);
   }
 
   /** 카드가 지금 곳을 화면에 그렸다: 이제 본 것이다. 초점이 카드로 막 옮겨 왔을 때도 부른다. */

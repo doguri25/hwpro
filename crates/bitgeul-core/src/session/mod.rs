@@ -2151,11 +2151,17 @@ pub struct AiContext {
 
 type AiJob = Box<dyn FnOnce() + Send>;
 
-/// 관리자의 AI 스레드 하나. 요청은 들어온 차례로 하나씩 한다. 문서 작업 스레드와 따로라 AI가 답을 기다리는 동안에도
-/// 문서 고치기·그리기는 막히지 않는다. 관리자가 버려지면 보내는 길이 끊겨 스레드도 (하던 요청을 마치고) 끝난다.
+/// 한꺼번에 도는 AI 스레드의 수. 그만둔 요청은 연결을 끊지 못해 답이 올 때까지 스레드가 남는다.
+const AI_THREADS_MAX: usize = 4;
+
+/// 관리자의 AI 스레드. 요청은 들어온 차례로 하나씩 한다. 문서 작업 스레드와 따로라 AI가 답을 기다리는 동안에도
+/// 문서 고치기·그리기는 막히지 않는다. 그만두면 다음 요청은 새 스레드가 맡는다(그만둔 요청을 기다리지 않게).
+/// 새 스레드를 띄우거나 관리자가 버려지면 보내는 길이 끊겨 옛 스레드도 (하던 요청을 마치고) 끝난다.
 #[derive(Default)]
 struct AiLane {
     tx: Mutex<Option<Sender<AiJob>>>,
+    /// 아직 끝나지 않은 스레드의 수.
+    running: Arc<AtomicUsize>,
     /// 맡은 요청 번호(1부터 늘어난다).
     issued: AtomicU64,
     /// 이 번호까지의 요청은 그만뒀다(아직 시작하지 않았으면 보내지 않고, 답이 와도 버린다).
@@ -2167,17 +2173,29 @@ impl AiLane {
         let mut g = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
             let (tx, rx) = channel::<AiJob>();
+            let running = self.running.clone();
             std::thread::Builder::new()
                 .name("bitgeul-ai".into())
                 .spawn(move || {
                     for job in rx {
                         job();
                     }
+                    running.fetch_sub(1, Ordering::SeqCst);
                 })
                 .map_err(|_| ErrorCode::EngineGone)?;
+            self.running.fetch_add(1, Ordering::SeqCst);
             *g = Some(tx);
         }
         g.as_ref().ok_or(ErrorCode::EngineGone)?.send(job).map_err(|_| ErrorCode::EngineGone)
+    }
+
+    /// 지금까지의 요청을 그만둔다. 스레드가 이미 많으면 새로 띄우지 않고 지금 스레드의 줄에 이어 세운다.
+    fn cancel(&self) {
+        let mut g = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        self.cancelled.fetch_max(self.issued.load(Ordering::SeqCst), Ordering::SeqCst);
+        if self.running.load(Ordering::SeqCst) < AI_THREADS_MAX {
+            *g = None;
+        }
     }
 }
 
@@ -2216,6 +2234,8 @@ impl DocManager {
             return Err(ErrorCode::AiCancelled);
         }
         let ctx = ctx?;
+        // 한도를 넘은 것은 앞 요청의 답을 기다리지 않고 바로 알린다.
+        crate::ai::context::check_size(&ctx.paras)?;
         let req = crate::ai::SuggestReq { paras: ctx.paras, from: ctx.from, to: ctx.to, prompt };
         let (reply, answer) = sync_channel(1);
         self.ai.submit(Box::new(move || {
@@ -2234,8 +2254,6 @@ impl DocManager {
         }
         let mut resp = r?;
         let changes = std::mem::take(&mut resp.changes);
-        // 한도를 넘은 것은 앞 요청의 답을 기다리지 않고 바로 알린다.
-        crate::ai::context::check_size(&ctx.paras)?;
         // 처음부터 비었으면 AI가 고칠 것이 없다고 답한 것이다(`note`에 까닭).
         let nothing = changes.is_empty();
         let fit = self.call(id, None, |reply| Job::AiFit { changes, revision: ctx.revision, reply });
@@ -2253,8 +2271,7 @@ impl DocManager {
 
     /// 진행 중이거나 줄에 선 고치기 요청을 모두 그만둔다(`ai_cancel`). 연결은 끊지 못해도 답은 버린다. 녹음 요약은 그대로 둔다.
     pub fn ai_cancel(&self) {
-        let n = self.ai.issued.load(Ordering::SeqCst);
-        self.ai.cancelled.fetch_max(n, Ordering::SeqCst);
+        self.ai.cancel();
     }
 }
 

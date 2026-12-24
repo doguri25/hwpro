@@ -115,7 +115,7 @@ impl AiProvider for FakeProvider {
                 .to_string())
             }
         };
-        pipeline(req, |p| {
+        pipeline(req, |p, _| {
             self.calls.fetch_add(1, Ordering::SeqCst);
             *self.last_user.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.user.clone());
             json

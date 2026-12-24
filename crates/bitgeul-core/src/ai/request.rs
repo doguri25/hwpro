@@ -41,8 +41,13 @@ pub const MODEL: &str = "claude-opus-5-5";
 pub const MAX_TOKENS: i64 = 16000;
 /// 거절 대비 베타 머리.
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
-/// 고치기 시간 제한.
+/// 고치기 시간 제한의 바탕(한두 문장). 고른 글이 길면 답도 길어 [`suggest_timeout`]만큼 늘린다. 키 확인도 이 값을 쓴다.
 pub const SUGGEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// 고른 글이 이만큼(글자)마다 바탕만큼 늘어난다: 스무 글자에 1초. 답은 고친 문단마다 앞뒤 글과 까닭을 모두 적으므로 고른 글의 두 배를
+/// 넘는다. 빠르기는 요약이 답 길이 한도([`MAX_TOKENS`])를 [`SUMMARY_TIMEOUT`]에 받는다고 친 것(초당 53토큰)과 같게 어림했다.
+const TIMEOUT_STEP_CHARS: usize = 600;
+/// 늘려도 바탕의 이만큼까지다(요약과 같은 5분).
+const TIMEOUT_MAX_STEPS: usize = 10;
 /// 녹음 요약 시간 제한(긴 글을 한 번에 받는다).
 pub const SUMMARY_TIMEOUT: Duration = Duration::from_secs(300);
 const BASE_URL: &str = "https://api.anthropic.com";
@@ -196,8 +201,9 @@ impl ClaudeProvider {
 
 impl AiProvider for ClaudeProvider {
     fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
-        pipeline(req, |p| {
-            self.ask(p, Shape { schema: validate::schema(), effort: BetaEffortLevel::Low, timeout: self.timeout })
+        pipeline(req, |p, picked| {
+            let timeout = suggest_timeout(self.timeout, picked);
+            self.ask(p, Shape { schema: validate::schema(), effort: BetaEffortLevel::Low, timeout })
         })
     }
 
@@ -225,6 +231,12 @@ impl AiProvider for ClaudeProvider {
             Some(_) => KeyCheck::Unknown,
         })
     }
+}
+
+/// 고른 글이 `picked`자일 때의 고치기 시간 제한.
+fn suggest_timeout(base: Duration, picked: usize) -> Duration {
+    let n = (TIMEOUT_STEP_CHARS + picked).min(TIMEOUT_STEP_CHARS * TIMEOUT_MAX_STEPS);
+    base * n as u32 / TIMEOUT_STEP_CHARS as u32
 }
 
 /// 요청 몸.
@@ -315,5 +327,17 @@ fn block_on<F: Future>(fut: F) -> F::Output {
             Poll::Ready(v) => return v,
             Poll::Pending => std::thread::park(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggest_time_limit_follows_the_selection() {
+        let secs = |picked| suggest_timeout(SUGGEST_TIMEOUT, picked).as_secs();
+        assert_eq!([0, 100, 600, 3000].map(secs), [30, 35, 60, 180]);
+        assert_eq!([5400, 60_000].map(secs), [SUMMARY_TIMEOUT.as_secs(); 2]);
     }
 }

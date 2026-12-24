@@ -191,10 +191,10 @@ impl std::fmt::Debug for Prompt {
 }
 
 /// 모든 제공자가 거치는 길: 문맥 고르기 → 가림 → `ask`(모델의 답 글을 돌려준다) → 검증.
-/// `ask`는 문맥이 올바를 때만 불린다.
+/// `ask`는 문맥이 올바를 때만 불리고, 둘째 인자는 고른 글의 글자 수다(잠긴 문단은 빼고).
 pub fn pipeline(
     req: &SuggestReq,
-    ask: impl FnOnce(&Prompt) -> Result<String, ErrorCode>,
+    ask: impl FnOnce(&Prompt, usize) -> Result<String, ErrorCode>,
 ) -> Result<SuggestResp, ErrorCode> {
     let ctx = context::build(&req.paras, &req.from, &req.to)?;
     // 문단 글, 고른 글, 사용자의 말을 한 대응표로 가린다(같은 값은 같은 자리표).
@@ -209,7 +209,7 @@ pub fn pipeline(
         system: context::SYSTEM,
         user: context::render(&ctx, &masked, &masked_sel, &masked_prompt),
     };
-    let answer = ask(&prompt)?;
+    let answer = ask(&prompt, selected.chars().count())?;
     let validate::Checked { changes, note, dropped } = validate::check(&answer, &ctx, &mapping)?;
     Ok(SuggestResp { id: next_id(), changes, note, dropped })
 }

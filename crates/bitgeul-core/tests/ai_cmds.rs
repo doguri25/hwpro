@@ -175,6 +175,45 @@ fn doc_edit_not_blocked_while_ai_pending() {
     assert_eq!(v["changes"][0]["find"], "표");
 }
 
+/// 그만둔 요청은 끊지 못해 답이 올 때까지 남는다. 고쳐 적은 새 요청은 그것을 기다리지 않는다.
+#[test]
+fn new_request_does_not_wait_for_a_cancelled_one() {
+    let (g, entered, release) = gate();
+    let e = env(Some(g));
+    let ask = || {
+        let (core, id) = (e.core.clone(), e.id.clone());
+        std::thread::spawn(move || suggest(&core, &id, &body(0, 0), &body(0, 1)))
+    };
+    let cancel = || dispatch(&e.core, "ai_cancel", json!({})).unwrap();
+    let mut waiting = Vec::new();
+    // 그만두기를 되풀이해도 한꺼번에 나가 있는 요청은 넷까지다.
+    for k in 1..=4 {
+        waiting.push(ask());
+        entered.recv_timeout(SETTLE).unwrap_or_else(|_| panic!("{k}번째 요청이 앞 요청을 기다린다"));
+        cancel();
+    }
+    let last = ask();
+    assert!(entered.recv_timeout(Duration::from_millis(300)).is_err(), "다섯째는 앞의 것이 끝나야 나간다");
+    for _ in 0..5 {
+        release.send(()).unwrap();
+    }
+    entered.recv_timeout(SETTLE).expect("다섯째 요청");
+    for t in waiting {
+        assert_eq!(t.join().unwrap().unwrap_err().code, ErrorCode::AiCancelled);
+    }
+    assert_eq!(last.join().unwrap().unwrap()["changes"][0]["find"], "표");
+    // 다 끝난 뒤에는 다시 곧바로 나간다.
+    let t = ask();
+    entered.recv_timeout(SETTLE).unwrap();
+    cancel();
+    let again = ask();
+    entered.recv_timeout(SETTLE).expect("앞의 넷이 끝난 뒤의 새 요청");
+    for _ in 0..2 {
+        release.send(()).unwrap();
+    }
+    assert!(t.join().unwrap().is_err() && again.join().unwrap().is_ok());
+}
+
 /// 너무 많이 고른 것은 앞 요청의 답을 기다리지 않고 바로 알린다.
 #[test]
 fn too_much_text_is_told_at_once() {
