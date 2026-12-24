@@ -8,10 +8,12 @@ export interface FindQuery {
   options: FindOptions;
 }
 
-/** 따옴표 밖에 적는 낱말. */
-const WORDS: [RegExp, keyof FindOptions][] = [
+/** 따옴표 밖에 적는 낱말. null은 원래 하는 대로라 읽고 넘어가는 말이다. 앞엣것부터 견준다. */
+const WORDS: [RegExp, keyof FindOptions | null][] = [
   [/^띄어쓰기\s*무시/, 'ignoreSpace'],
-  [/^대소문자(\s*(가리기|가려서|구분))?/, 'matchCase'],
+  [/^대소문자\s*(무시|상관\s*없이|안\s*가림|가리지\s*않기|구분\s*(안\s*함|없이|하지\s*않기))/, null],
+  // 모르는 뒷말이 붙으면 거꾸로 켤 수 있으니 켜지 않는다.
+  [/^대소문자(\s*(가리기|가려서|구분))?(?=\s*($|["“”'‘’]|띄어쓰기|온\s*낱말))/, 'matchCase'],
   [/^온\s*낱말/, 'wholeWord'],
 ];
 
@@ -56,7 +58,7 @@ export function parseFindQuery(raw: string): FindQuery | null {
     }
     const word = WORDS.map(([re, key]) => ({ key, size: re.exec(s.slice(i))?.[0].length ?? 0 })).find((w) => w.size > 0);
     if (!word) return q;
-    q.options[word.key] = true;
+    if (word.key) q.options[word.key] = true;
     i += word.size;
   }
 }

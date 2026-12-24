@@ -87,7 +87,7 @@ export const STALE_NOTICE = '문서가 바뀌어 다시 찾았습니다. 확인�
 /** 찾은 곳이 없을 때 막대 아래의 작은 글줄. */
 export const NONE_HINT = '닫는 따옴표 뒤에 띄어쓰기 무시라고 적으면 빈칸을 빼고 찾습니다.';
 
-const WORD_GUIDE = ' 따옴표 뒤에 띄어쓰기 무시, 대소문자, 온 낱말을 적을 수 있습니다.';
+const WORD_GUIDE = ' 따옴표 뒤에 띄어쓰기 무시, 대소문자 가리기, 온 낱말을 적을 수 있습니다.';
 export const FIND_GUIDE = `따옴표 안의 말을 찾습니다. Enter 다음, Shift+Enter 앞, Esc 닫기.${WORD_GUIDE}`;
 export const REPLACE_GUIDE = `둘째 따옴표의 말로 바꿉니다. 찾은 곳을 누르면 빼거나 넣습니다. Enter로 바꿉니다.${WORD_GUIDE}`;
 export const REPLACE_LABEL = '바꾸기';
