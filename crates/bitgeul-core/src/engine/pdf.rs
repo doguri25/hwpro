@@ -18,6 +18,7 @@ use rhwp::renderer::pdf::{PdfExportOptions, SvgPdfPageStatus};
 use super::DocEngine;
 use crate::fsio;
 use crate::protocol::ErrorCode;
+use crate::redraw;
 
 /// 만든 PDF.
 #[derive(Debug, Clone)]
@@ -42,10 +43,12 @@ pub struct PdfWritten {
 impl DocEngine {
     /// 고른 쪽(**0부터**, `pages_range::parse`의 결과)만 PDF로 만든다. 빈 목록이나 없는 쪽이면 `PAGE_RANGE`.
     /// rhwp가 실패하거나 한 쪽이라도 건너뛰었으면(`SkippedSubsetError`) `PDF_FAILED`.
-    pub fn export_pdf(&self, pages: &[u32]) -> Result<PdfOut, ErrorCode> {
+    pub fn export_pdf(&mut self, pages: &[u32]) -> Result<PdfOut, ErrorCode> {
         if pages.is_empty() || pages.iter().any(|&p| p >= self.page_count()) {
             return Err(ErrorCode::PageRange);
         }
+        // 한 번에 여러 쪽을 이어 그리므로 쪽 사이에는 버리지 못한다.
+        redraw::settle(&mut self.core);
         let export = self
             .core
             .render_pages_pdf_native_with_report(pages, RenderProfile::Print, &PdfExportOptions::default())

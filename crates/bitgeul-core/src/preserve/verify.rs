@@ -452,7 +452,7 @@ pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
 
 impl LayoutExpect {
     /// 다시 접은 구역들의 쪽 모습을 화면에서 떠 둔다. 저장 직전 화면의 모형을 준다.
-    pub fn expect_look(&mut self, core: &DocumentCore, refolded: Vec<u32>) {
+    pub fn expect_look(&mut self, core: &mut DocumentCore, refolded: Vec<u32>) {
         self.look = look_walk(core, &refolded);
         self.refolded = refolded;
     }
@@ -471,7 +471,7 @@ const LOOK_X: u32 = 4;
 const LOOK_Y: u32 = 199;
 
 /// 구역 `sections`의 쪽마다 글자의 차례와 자리(머리말·꼬리말·쪽 번호·각주·표 칸 글도 든다). 읽지 못한 쪽은 글자가 없는 것으로 둔다.
-pub fn look_walk(core: &DocumentCore, sections: &[u32]) -> Vec<PageLook> {
+pub fn look_walk(core: &mut DocumentCore, sections: &[u32]) -> Vec<PageLook> {
     if sections.is_empty() {
         return Vec::new();
     }
@@ -482,7 +482,10 @@ pub fn look_walk(core: &DocumentCore, sections: &[u32]) -> Vec<PageLook> {
             let section = info.as_ref().and_then(|v| v.get("sectionIndex")?.as_u64());
             section.is_none_or(|s| sections.iter().any(|x| u64::from(*x) == s))
         })
+        .collect::<Vec<u32>>()
+        .into_iter()
         .map(|page| {
+            crate::redraw::settle(core);
             let v = core.get_page_text_layout_native(page).ok().and_then(json);
             let runs = v.as_ref().and_then(|v| v.get("runs")?.as_array()).map(Vec::as_slice).unwrap_or(&[]);
             PageLook { page, glyphs: runs.iter().flat_map(run_glyphs).collect() }
@@ -728,7 +731,7 @@ fn notes_in_para(para: &Paragraph, at: &str, hf: bool, out: &mut Vec<String>) {
 }
 
 /// 보존본의 쪽 생김새가 화면과 처음 다른 곳.
-fn first_layout_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
+fn first_layout_diff(core: &mut DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
     if let Some(index) = first_mismatch(&break_walk(core), &want.breaks) {
         return Some(VerifyFailure::Breaks { index });
     }
@@ -1043,12 +1046,12 @@ pub(crate) fn verify_with(
     expected: &[String],
     expected_pictures: &[PictureHash],
     expected_shapes: &FormatExpect,
-    look: impl FnOnce(&DocumentCore),
+    look: impl FnOnce(&mut DocumentCore),
 ) -> Result<VerifyReport, VerifyFailure> {
     let _slot = VERIFY_SLOT.lock().unwrap_or_else(|p| p.into_inner());
     let t = Instant::now();
     let page_count = {
-        let core = open(preserved).ok_or(VerifyFailure::DoesNotOpen)?;
+        let mut core = open(preserved).ok_or(VerifyFailure::DoesNotOpen)?;
         let got = text_walk(&core);
         if let Some(index) = first_mismatch(&got, expected) {
             return Err(VerifyFailure::Text { index });
@@ -1063,9 +1066,9 @@ pub(crate) fn verify_with(
         if let Some(index) = first_mismatch(&format_walk(&core), &expected_shapes.lines) {
             return Err(VerifyFailure::Format { index });
         }
-        look(&core);
+        look(&mut core);
         let layout = &expected_shapes.layout;
-        let diff = first_layout_diff(&core, layout)
+        let diff = first_layout_diff(&mut core, layout)
             .or_else(|| first_note_shape_diff(&core, layout))
             .or_else(|| first_box_diff(&core, layout));
         (core.page_count(), table_walk(&core), diff)

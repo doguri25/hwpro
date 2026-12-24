@@ -32,6 +32,7 @@ use crate::protocol::{
     ApplyPages, BodyBox, Caret, CaretRect, CaretZone, CellStep, EditCmd, ErrorCode, FirstHidden, MarginKind, Motion, SelRect, TextPos, ZoneInfo,
     HU_PER_PX,
 };
+use crate::redraw;
 
 /// 보이는 쪽을 찾을 때 그림 나무를 지어 보는 최대 쪽 수. 나무를 짓기 전에 (구역, 적용 쪽)으로 거르므로, 같은 적용 쪽의 머리말이
 /// 한 구역에 여럿이거나 감춘 쪽이 이어질 때만 여러 번 짓는다.
@@ -504,6 +505,7 @@ impl DocEngine {
         let info = self.page_info(page)?;
         let here = pages::section_of(&info)?;
         let rect = pages::margin_of(&info, which)?;
+        redraw::settle(&mut self.core);
         let tree = self
             .core
             .build_page_render_tree(page)

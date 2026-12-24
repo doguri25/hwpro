@@ -28,6 +28,7 @@ use crate::preserve::PreserveBase;
 use crate::protocol::{
     CellStep, DocTables, PageTables, TableCellBox, TableItem, TableRef, TextPos, HU_PER_PX,
 };
+use crate::redraw;
 
 /// 쪽 하나에 싣는 표 수의 상한.
 pub const TABLES_PER_PAGE_MAX: usize = 200;
@@ -100,7 +101,7 @@ fn splits(core: &DocumentCore, at: &TableRef) -> bool {
 /// 표 `at`의 칸마다 지금 그려진 높이(px, 열쇠는 칸의 줄·칸 번호). 쪽이나 단에서 나뉜 표는 조각마다의 높이를 더하고,
 /// 다음 조각에 되풀이된 제목 줄은 세지 않는다. 앞 조각이 제목 줄에서 끝났으면 이 조각의 그 줄은 이어진 몫일 수도 있으므로, 다음 줄이 함께
 /// 있고 높이까지 같을 때만 되풀이로 본다. 표가 그려진 쪽을 못 찾으면 비어 있다.
-pub(crate) fn drawn_cells(core: &DocumentCore, at: &TableRef) -> HashMap<(u16, u16), f32> {
+pub(crate) fn drawn_cells(core: &mut DocumentCore, at: &TableRef) -> HashMap<(u16, u16), f32> {
     let mut cells: HashMap<(u16, u16), f32> = HashMap::new();
     let Some(table) = resolve_table(core, at) else { return cells };
     let titles = look::title_rows(table);
@@ -109,6 +110,7 @@ pub(crate) fn drawn_cells(core: &DocumentCore, at: &TableRef) -> HashMap<(u16, u
     let mut seen = false;
     let (mut last, mut shown) = (None, HashMap::new());
     for page in first.unwrap_or(u32::MAX)..core.page_count() {
+        redraw::settle(core);
         let layout = core.get_page_control_layout_native(page).ok().and_then(|j| serde_json::from_str::<Value>(&j).ok());
         let controls = layout.as_ref().and_then(|v| v.get("controls")).and_then(Value::as_array);
         let before = seen;
@@ -221,6 +223,7 @@ impl DocEngine {
                 continue;
             }
             seen.push(page);
+            redraw::settle(&mut self.core);
             let mut tables = page_items(&self.core, page);
             for under in if tables.is_empty() { Vec::new() } else { covered(&self.core, page, table_of) } {
                 if let Some(item) = tables.iter_mut().find(|i| under.is(&i.at, i.x, i.y)) {

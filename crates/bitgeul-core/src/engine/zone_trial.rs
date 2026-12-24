@@ -12,6 +12,7 @@ use rhwp::DocumentCore;
 use super::error::EngineError;
 use super::place::page_range;
 use super::DocEngine;
+use crate::redraw;
 
 /// 견주는 동안만 넣는 글.
 pub(super) const SAMPLE: &str = "가나다 123";
@@ -42,11 +43,15 @@ fn near(mut a: &str, mut b: &str) -> bool {
 }
 
 /// 두 문서의 쪽 수와, 구역 `section` 첫 쪽부터 `PAGES`쪽의 그림이 같은가. 그릴 수 없는 쪽이 있으면 거짓.
-fn same_look(live: &DocumentCore, saved: &DocumentCore, section: u32) -> bool {
-    let pages = live.page_count();
+fn same_look(live: &mut DocumentCore, saved: &mut DocumentCore, section: u32) -> bool {
+    let (pages, count) = (live.page_count(), saved.page_count());
     let first = page_range(live, section, 0).0;
-    let same = |p| matches!((live.render_page_svg_native(p), saved.render_page_svg_native(p)), (Ok(a), Ok(b)) if near(&a, &b));
-    pages == saved.page_count() && (first..pages).take(PAGES).all(same)
+    let draw = |core: &mut DocumentCore, p| {
+        redraw::settle(core);
+        core.render_page_svg_native(p)
+    };
+    let same = |p| matches!((draw(live, p), draw(saved, p)), (Ok(a), Ok(b)) if near(&a, &b));
+    count == pages && (first..pages).take(PAGES).all(same)
 }
 
 impl DocEngine {
@@ -56,7 +61,7 @@ impl DocEngine {
             let snap = e.export_for_save()?;
             let Ok(bytes) = snap.merged() else { return Ok(false) };
             let mut same = false;
-            Ok(snap.check_with(&bytes, |saved| same = same_look(&e.core, saved, section)).is_ok() && same)
+            Ok(snap.check_with(&bytes, |saved| same = same_look(&mut e.core, saved, section)).is_ok() && same)
         };
         matches!(catch_unwind(AssertUnwindSafe(|| run(self))), Ok(Ok(true)))
     }

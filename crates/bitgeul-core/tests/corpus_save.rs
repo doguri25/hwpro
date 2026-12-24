@@ -895,9 +895,9 @@ fn saved(e: &mut DocEngine) -> Result<Vec<u8>, String> {
 }
 
 /// 화면의 모든 쪽 모습.
-fn screen(e: &DocEngine) -> Vec<bitgeul_core::preserve::PageLook> {
+fn screen(e: &mut DocEngine) -> Vec<bitgeul_core::preserve::PageLook> {
     let all: Vec<u32> = (0..e.core_for_test().document().sections.len() as u32).collect();
-    bitgeul_core::preserve::look_walk(e.core_for_test(), &all)
+    bitgeul_core::preserve::look_walk(e.core_mut_for_test(), &all)
 }
 
 /// 구역마다 첫 쪽에서 물은 지금 용지(값은 다른 구역을 바꿔도 그대로다).
@@ -1049,11 +1049,11 @@ fn run_page(bytes: Vec<u8>) -> PageRun {
     }
     out.pages = e.page_count();
     out.tall = run_tall(&bytes);
-    let was = screen(&e);
+    let was = screen(&mut e);
     let Ok(now) = section_pages(&mut e) else { return refuse(out, "용지 값을 못 읽음".into()) };
     for p in now {
         let less = |v: i32| (v - NARROWER_HU).max(0);
-        let (state, look) = ((e.snapshot_ids_for_test(), e.revision()), screen(&e));
+        let (state, look) = ((e.snapshot_ids_for_test(), e.revision()), screen(&mut e));
         let (r, ms) = set_margins(&mut e, &p, |m| PageMargins { left: less(m.left), right: less(m.right), ..m });
         out.ms.push(ms);
         match r {
@@ -1061,7 +1061,7 @@ fn run_page(bytes: Vec<u8>) -> PageRun {
             Err(ErrorCode::PartLocked) => out.locked += 1,
             Err(c) => {
                 // 막힌 명령은 문서를 그대로 둔다: 화면, 기록, 저장 바이트.
-                if screen(&e) != look || (e.snapshot_ids_for_test(), e.revision()) != state {
+                if screen(&mut e) != look || (e.snapshot_ids_for_test(), e.revision()) != state {
                     out.later.push("막힌 뒤 화면이나 기록이 다름".into());
                 }
                 if out.changed == 0 && saved(&mut e).as_deref() != Ok(&bytes[..]) {

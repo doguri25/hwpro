@@ -89,6 +89,7 @@ use crate::protocol::{
     Caret, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
     PageNumberState, ParaProps, PicInfo, TextPos,
 };
+use crate::redraw;
 use control_shift::Controls;
 use edit::Applied;
 use journal::Origin;
@@ -275,6 +276,7 @@ impl DocEngine {
             return Ok(svg);
         }
 
+        redraw::settle(&mut self.core);
         let rendered = self.core.render_page_svg_native(page).map_err(|e| {
             let code = match e {
                 HwpError::PageOutOfRange(_) => ErrorCode::PageOutOfRange,
@@ -304,11 +306,8 @@ impl DocEngine {
 
     /// rhwp 쪽 캐시 비우기 + (리눅스 glibc) `malloc_trim(0)` + SvgCache 비우기.
     pub fn trim_caches(&mut self) {
-        // rhwp 0.9.2에 공개 캐시 비우기가 없어 전체 무효화를 부르는 공개 setter를 두 번 부른다.
-        // 기본값이 false라 true로 바꿀 때 무효화가 일어나고, 곧바로 false로 되돌린다.
         // 출력은 바뀌지 않음(시험 trim_keeps_output_identical).
-        self.core.set_print_bmp_full_color(true);
-        self.core.set_print_bmp_full_color(false);
+        redraw::forget(&mut self.core);
         self.svg.clear();
         self.budget.reset();
         self.trims = self.trims.saturating_add(1);

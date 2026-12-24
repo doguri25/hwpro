@@ -53,8 +53,9 @@ impl Bands {
 }
 
 /// 지금 그려진 줄 높이. 칸의 높이를 위에서부터 이어 금의 자리를 얻으므로 합친 칸만 지나가는 줄도 잰다.
-fn bands(core: &DocumentCore, at: &TableAt, table: &TableRef) -> Result<Bands, EngineError> {
-    let (tbl, drawn) = (model(core, table)?, drawn_cells(core, table));
+fn bands(core: &mut DocumentCore, at: &TableAt, table: &TableRef) -> Result<Bands, EngineError> {
+    let drawn = drawn_cells(core, table);
+    let tbl = model(core, table)?;
     let gap = i64::from(tbl.cell_spacing);
     let mut cells: Vec<_> = at.grid.cells.iter().map(|g| (g.row.saturating_add(g.row_span), g)).collect();
     // 같은 금에서 끝나는 칸은 짧은 것으로 잰다(반올림이 덜 쌓인다).

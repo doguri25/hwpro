@@ -302,8 +302,8 @@ fn a_page_that_looks_different_is_refused() {
         let look = &snap.shapes.layout.look;
         assert_eq!(look.len(), e.page_count() as usize, "hwpx {x}: 쪽마다 하나");
         assert!(look.iter().all(|p| p.glyphs.len() > 10), "hwpx {x}");
-        assert_eq!(*look, look_walk(e.core_for_test(), &[0]), "hwpx {x}");
-        assert!(look_walk(e.core_for_test(), &[1]).is_empty(), "hwpx {x}: 다른 구역");
+        assert_eq!(*look, look_walk(e.core_mut_for_test(), &[0]), "hwpx {x}");
+        assert!(look_walk(e.core_mut_for_test(), &[1]).is_empty(), "hwpx {x}: 다른 구역");
         let check = |f: &dyn Fn(&mut bitgeul_core::preserve::LayoutExpect)| {
             let mut s = snap.shapes.clone();
             f(&mut s.layout);
@@ -332,9 +332,9 @@ fn made_lines(e: &DocEngine, section: usize) -> usize {
 }
 
 /// 화면의 모든 구역이 `out`을 다시 연 화면과 글자 하나 자리까지 같다.
-fn looks_like(e: &DocEngine, out: &[u8], what: &str) {
+fn looks_like(e: &mut DocEngine, out: &[u8], what: &str) {
     let all: Vec<u32> = (0..e.core_for_test().document().sections.len() as u32).collect();
-    assert_eq!(look_walk(e.core_for_test(), &all), look_walk(open(out).core_for_test(), &all), "{what}");
+    assert_eq!(look_walk(e.core_mut_for_test(), &all), look_walk(open(out).core_mut_for_test(), &all), "{what}");
 }
 
 fn body(para: u32, offset: u32) -> TextPos {
@@ -358,7 +358,7 @@ fn the_screen_stays_what_the_saved_file_shows() {
         bare_heads += u32::from(bare);
         let clean = |e: &DocEngine, when: &str| assert!(!bare || made_lines(e, 0) == 0, "{what}: {when} 스스로 잰 줄");
         clean(&e, "바꾼 뒤");
-        looks_like(&e, &first, &format!("{what}: 바꾼 뒤"));
+        looks_like(&mut e, &first, &format!("{what}: 바꾼 뒤"));
 
         // 여러 줄 문단에서 커서: 끝은 처음보다 아래이고, 줄 끝·아래로가 된다.
         let len = e.core_for_test().document().sections[0].paragraphs[2].text.chars().count() as u32;
@@ -373,7 +373,7 @@ fn the_screen_stays_what_the_saved_file_shows() {
         e.apply(&[EditCmd::InsertText { at: body(2, 3), text }], 10_000).expect("글");
         clean(&e, "글 뒤");
         let typed = saved_like_screen(&mut e, &what);
-        looks_like(&e, &typed, &format!("{what}: 글 뒤"));
+        looks_like(&mut e, &typed, &format!("{what}: 글 뒤"));
         for t in ["ㅎ", "하", "한"] {
             e.compose(&body(3, 1), t).expect("조합");
             clean(&e, "조합 중");
@@ -382,25 +382,25 @@ fn the_screen_stays_what_the_saved_file_shows() {
         // rhwp가 만든 hwp는 저장본에 줄이 남고, 글을 고칠 때마다 rhwp가 그 뒤 문단들의 세로 자리(줄 배치의 값)를 다시 매긴다. 화면은 같다.
         let out = saved_like_screen(&mut e, &what);
         assert!(out == typed || !(x || bare), "{what}: 조합을 지운 뒤 바이트");
-        looks_like(&e, &out, &format!("{what}: 조합 뒤"));
-        looks_like(&e, &typed, &format!("{what}: 조합 전 저장본"));
+        looks_like(&mut e, &out, &format!("{what}: 조합 뒤"));
+        looks_like(&mut e, &typed, &format!("{what}: 조합 전 저장본"));
 
         e.undo(0).expect("되돌리기").expect("글");
         clean(&e, "글을 되돌린 뒤");
         let out = saved_like_screen(&mut e, &what);
         assert!(out == first || !(x || bare), "{what}: 글을 되돌린 뒤 바이트");
-        looks_like(&e, &out, &format!("{what}: 글을 되돌린 뒤"));
+        looks_like(&mut e, &out, &format!("{what}: 글을 되돌린 뒤"));
         e.undo(0).expect("되돌리기").expect("용지");
         assert!(save(&mut e) == o, "{what}: 원본");
-        looks_like(&e, &o, &format!("{what}: 원본"));
+        looks_like(&mut e, &o, &format!("{what}: 원본"));
         e.redo(0).expect("다시 하기").expect("용지");
         clean(&e, "다시 한 뒤");
         assert!(saved_like_screen(&mut e, &what) == first, "{what}: 다시 한 뒤 바이트");
-        looks_like(&e, &first, &format!("{what}: 다시 한 뒤"));
+        looks_like(&mut e, &first, &format!("{what}: 다시 한 뒤"));
         e.redo(0).expect("다시 하기").expect("글");
         let out = saved_like_screen(&mut e, &what);
         assert!(out == typed || !(x || bare), "{what}: 글까지 다시 한 뒤 바이트");
-        looks_like(&e, &typed, &format!("{what}: 글까지 다시 한 뒤"));
+        looks_like(&mut e, &typed, &format!("{what}: 글까지 다시 한 뒤"));
     }
     assert!(bare_heads > 0, "줄을 비우는 문서가 있어야 한다");
 }
@@ -424,12 +424,12 @@ fn a_taller_table_is_saved_as_shown() {
                 let text = "칸에 더 넣는 글 ".repeat(times);
                 e.apply(&[EditCmd::InsertText { at, text }], u64::from(k) * 100_000).expect("칸 글");
                 let out = saved_like_screen(&mut e, &what);
-                looks_like(&e, &out, &format!("{what}: 칸 {k}"));
+                looks_like(&mut e, &out, &format!("{what}: 칸 {k}"));
             }
             for k in 0..2 {
                 e.undo(0).expect("되돌리기").expect("칸 글");
                 let out = saved_like_screen(&mut e, &what);
-                looks_like(&e, &out, &format!("{what}: 되돌리기 {k}"));
+                looks_like(&mut e, &out, &format!("{what}: 되돌리기 {k}"));
             }
         }
     }
@@ -519,11 +519,11 @@ fn a_header_edited_with_the_page_is_saved_as_shown() {
             for c in cmds {
                 e.apply(&[c], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
                 let out = saved_like_screen(&mut e, &what);
-                looks_like(&e, &out, &what);
+                looks_like(&mut e, &out, &what);
             }
             while e.undo(0).expect("되돌리기").is_some() {
                 let out = saved_like_screen(&mut e, &what);
-                looks_like(&e, &out, &format!("{what}: 되돌린 뒤"));
+                looks_like(&mut e, &out, &format!("{what}: 되돌린 뒤"));
             }
             assert!(save(&mut e) == o, "{what}: 원본");
         }
@@ -542,7 +542,7 @@ fn a_page_that_cannot_be_saved_is_put_back() {
             e.apply(&[EditCmd::InsertText { at: body(5, 0), text: "뒤".into() }], 100_000).expect("글");
             e.undo(200_000).expect("되돌리기").expect("뒤의 글");
             let before = save(&mut e);
-            let look = look_walk(e.core_for_test(), &[0]);
+            let look = look_walk(e.core_mut_for_test(), &[0]);
             let (pages, rev, ids) = (page_walk(e.core_for_test()), e.revision(), e.snapshot_ids_for_test());
             let batch = [cmd(&mut e, 0, f), cmd(&mut e, 0, a5_landscape)];
             for cmds in [&batch[..1], &batch] {
@@ -551,7 +551,7 @@ fn a_page_that_cannot_be_saved_is_put_back() {
                 assert_eq!(err.code, ErrorCode::NotEditable, "{what}: {}", err.detail);
                 assert_eq!((page_walk(e.core_for_test()), e.revision()), (pages.clone(), rev), "{what}");
                 assert_eq!(e.snapshot_ids_for_test(), ids, "{what}: 남은 사본 없음");
-                assert_eq!(look_walk(e.core_for_test(), &[0]), look, "{what}: 화면");
+                assert_eq!(look_walk(e.core_mut_for_test(), &[0]), look, "{what}: 화면");
                 assert!(save(&mut e) == before, "{what}: 바이트");
             }
             e.redo(400_000).expect("다시 하기").expect("다시 할 것이 남아 있다");
@@ -574,18 +574,18 @@ fn small_letters_keep_their_size() {
         }
         let o = if x { raw.export_hwpx_native() } else { raw.export_hwp_native() }.expect("내보내기");
         let mut e = open(&o);
-        let look = |e: &DocEngine| look_walk(e.core_for_test(), &[0]);
-        let first = look(&e);
-        assert_ne!(first, look_walk(&DocumentCore::from_bytes(&o).expect("열기"), &[0]), "{what}: rhwp가 연 그대로는 다르다");
+        let look = |e: &mut DocEngine| look_walk(e.core_mut_for_test(), &[0]);
+        let first = look(&mut e);
+        assert_ne!(first, look_walk(&mut DocumentCore::from_bytes(&o).expect("열기"), &[0]), "{what}: rhwp가 연 그대로는 다르다");
         let c = cmd(&mut e, 0, narrower);
         e.apply(&[c], 0).expect("용지");
         let bold = CharProps { bold: Some(true), ..Default::default() };
         e.apply(&[EditCmd::FormatChars { start: body(3, 0), end: body(3, 4), props: bold }], 0).expect("굵게");
         let out = saved_like_screen(&mut e, &what);
-        looks_like(&e, &out, &format!("{what}: 굵게 한 뒤"));
+        looks_like(&mut e, &out, &format!("{what}: 굵게 한 뒤"));
         e.undo(0).expect("되돌리기").expect("굵게");
         e.undo(0).expect("되돌리기").expect("용지");
-        assert_eq!(look(&e), first, "{what}: 되돌린 화면");
+        assert_eq!(look(&mut e), first, "{what}: 되돌린 화면");
         assert!(save(&mut e) == o, "{what}: 원본");
         e.redo(0).expect("다시 하기").expect("용지");
         saved_like_screen(&mut e, &what);
