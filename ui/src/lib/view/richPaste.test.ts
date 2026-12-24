@@ -1,6 +1,8 @@
 // 서식까지 붙이기(Ctrl+Alt+V, 막대의 `/서식까지 붙이기`): 이 앱이 마지막으로 복사한 글일 때만 모양까지, 아니면 글만 붙이고 까닭을 말한다.
 import { describe, expect, test, vi } from 'vitest';
 import type { CharProps, EditCmd, FormatState, TextPos } from '../protocol';
+import { READ_MS } from '../ai/aiSession.svelte';
+import { AI_TEXT } from '../ai/aiText';
 import { RICH_TEXT } from '../edit/richText';
 import { clip, commit, compose, key, sleep, tabApps, type, type TestApp } from './tabFixture';
 
@@ -467,6 +469,19 @@ describe('모양을 옮기지 못하면 글만 붙인다', () => {
   });
 });
 
+const barInput = () => document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
+/** 막대에 적고 Enter를 친다. */
+async function say(text: string): Promise<HTMLInputElement> {
+  const bar = barInput();
+  bar.focus();
+  bar.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true }));
+  bar.value = text;
+  bar.dispatchEvent(new Event('input', { bubbles: true }));
+  await sleep(0);
+  key(bar, 'Enter');
+  return bar;
+}
+
 test('막대의 `/서식까지 붙이기`도 같은 일을 한다', async () => {
   const s = await app();
   s.pick(0);
@@ -474,14 +489,59 @@ test('막대의 `/서식까지 붙이기`도 같은 일을 한다', async () => 
   copy(s);
   s.pressBody(2);
   await s.calm();
-  const bar = document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
-  bar.focus();
-  bar.value = '/서식까지 붙이기';
-  bar.dispatchEvent(new Event('input', { bubbles: true }));
-  await sleep(0);
-  key(bar, 'Enter');
+  const bar = await say('/서식까지 붙이기');
   await s.rest();
   expect(s.fake.textOf(s.b)[2]).toBe(LINES[0]);
   expect((await look(s, s.b, 2, 0, 7)).chars.bold).toBe(true);
   expect(bar.value).toBe('');
+});
+
+// 붙이면 문서가 바뀌므로 제안은 거둔다. 그 앞에 카드가 듣기를 그쳐야 이어 친 Enter가 제안을 받지 않는다.
+describe('AI 제안 카드가 듣는 중에 서식까지 붙인다', () => {
+  const card = () => document.querySelector<HTMLElement>('[data-testid="ai-card"]');
+  const on = () => card()?.dataset.listening !== undefined;
+  const pasted = ['굵은 제목 줄', '가운데 본문 줄', '', '굵은 제목 줄'];
+  const listening = async () => {
+    const s = await app();
+    s.pick(0);
+    await s.calm();
+    copy(s);
+    s.pick(3);
+    await s.calm();
+    await say('더 공손하게');
+    await s.rest();
+    await s.flush(READ_MS + 60);
+    expect(on()).toBe(true);
+    return s;
+  };
+
+  test('종이의 Ctrl+Alt+V: 고른 글 자리에 모양까지 붙고, 이어 친 Enter는 문단을 나눈다', async () => {
+    const s = await listening();
+    s.ta().focus();
+    for (const k of ['Control', 'Alt']) key(s.ta(), k, { ctrlKey: true, altKey: k === 'Alt' });
+    expect(on()).toBe(true);
+    let go = () => {};
+    s.jam(s.b, new Promise<void>((r) => (go = r)));
+    rich(s);
+    const heard = on();
+    key(s.ta(), 'Enter');
+    await s.flush(20);
+    go();
+    await s.rest();
+    expect([heard, card(), s.fake.textOf(s.b)]).toEqual([false, null, [...pasted, '']]);
+    expect((await look(s, s.b, 3, 0, 7)).chars.bold).toBe(true);
+    expect(s.notice()).toContain(AI_TEXT.stale);
+  });
+
+  test('막대의 Ctrl+Alt+V는 듣기만 끄고, `/서식까지 붙이기`는 붙인다', async () => {
+    const s = await listening();
+    expect(document.activeElement).toBe(barInput());
+    key(barInput(), 'v', { ctrlKey: true, altKey: true, code: 'KeyV' });
+    await s.rest();
+    expect([on(), !!card(), s.fake.textOf(s.b)]).toEqual([false, true, LINES]);
+    await say('/서식까지 붙이기');
+    await s.rest();
+    expect([card(), s.fake.textOf(s.b)]).toEqual([null, pasted]);
+    expect((await look(s, s.b, 3, 0, 7)).chars.bold).toBe(true);
+  });
 });
