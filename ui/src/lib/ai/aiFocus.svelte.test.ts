@@ -359,6 +359,63 @@ describe('친 글이 가는 곳', () => {
     expect([s.text(), bar().value, document.activeElement, card()]).toEqual([doc, inBar, place === '막대' ? bar() : s.ta(), null]);
   });
 
+  // 반영의 답이 늦는 문서에서 그사이 다시 친 글쇠. 카드가 아직 떠 있으니 거기 적힌 글쇠는 카드의 것이다.
+  const again = async (paras?: string[]) => {
+    const s = await asked(paras ?? ['가 하나']);
+    await s.came();
+    await read(s);
+    let go = () => {};
+    s.jam(s.docId, new Promise<void>((r) => (go = r)));
+    expect(hears()).toBe(true);
+    hit('Enter');
+    await s.flush(30);
+    expect([document.activeElement, !!card()]).toEqual([s.ta(), true]);
+    const done = async () => {
+      go();
+      await s.calm();
+      expect([card(), document.activeElement]).toEqual([null, s.ta()]);
+    };
+    return { ...s, done };
+  };
+
+  test('반영하는 동안 종이에 다시 친 카드의 글쇠는 문서를 고치지 않고, 글쇠 표시는 감춘다', async () => {
+    const s = await again();
+    const off = card()!.querySelector('.keycap')!.classList.contains('off');
+    for (const [k, init] of [['Enter'], ['Enter', { repeat: true }], ['Backspace'], ['Delete'], ['Escape']] as [string, KeyboardEventInit?][]) {
+      hit(k, init);
+      await s.flush(5);
+    }
+    await s.done();
+    expect([s.text(), s.notice(), off]).toEqual(['가 하나 (고침)', AI_TEXT.applied(1, 1), true]);
+    // 반영한 뒤의 Enter는 여느 때처럼 문단을 나눈다.
+    hit('Enter');
+    await s.calm();
+    expect(s.text()).toBe('가 하나 (고침)/');
+  });
+
+  test.each([
+    ['글자', 'Q', '가 하나 (고침)Q/'],
+    ['화살표', 'ArrowLeft', '가 하나 (고침/)'],
+  ])('반영하는 동안 %s를 친 뒤의 Enter는 문서의 것이다', async (_, k, want) => {
+    const s = await again();
+    if (k === 'Q') type(s.ta(), k);
+    else hit(k);
+    hit('Enter');
+    await s.done();
+    expect(s.text()).toBe(want);
+  });
+
+  test('반영하는 동안 막대에서 친 Esc와 Enter도 버린다', async () => {
+    const s = await again();
+    bar().focus();
+    for (const k of ['Escape', 'Enter']) hit(k);
+    await s.flush(30);
+    const up = !!card();
+    s.ta().focus();
+    await s.done();
+    expect([s.text(), s.notice(), up]).toEqual(['가 하나 (고침)', AI_TEXT.applied(1, 1), true]);
+  });
+
   for (const place of ['막대', '종이']) {
     for (const how of ['Esc', '취소']) {
       test(`검사 카드를 띄워 둔 채 ${place}에서 ${how}로 제안을 닫으면 이어 친 글은 ${place}에 들어간다`, async () => {

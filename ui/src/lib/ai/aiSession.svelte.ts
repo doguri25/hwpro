@@ -87,7 +87,7 @@ export class AiSession {
   private seen = $state.raw<ReadonlySet<number>>(new Set());
   /** 지금 곳을 그린 때. 아직 그리지 않았으면 Infinity. */
   private drawnAt = Infinity;
-  private busy = false;
+  private busy = $state(false);
   /** 반영하는 중이다. */
   get applying(): boolean {
     return this.busy;

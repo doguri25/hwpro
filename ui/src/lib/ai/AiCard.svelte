@@ -7,7 +7,7 @@
   import { partsOf, type Part } from './aiParts';
   import type { AiSession } from './aiSession.svelte';
   import { AI_TEXT } from './aiText';
-  import { cardKey, mayListen, nowhere, type Cause } from './cardFocus';
+  import { callsCard, cardKey, mayListen, nowhere, type Cause } from './cardFocus';
 
   let { session, cause, attext, onpaper, onaccept }: {
     session: AiSession;
@@ -24,8 +24,9 @@
   const LONG = 60;
 
   let box = $state<HTMLElement>();
-  /** 카드가 글쇠를 듣는 중이다. 글쇠 표시와 테두리로 보인다. */
+  /** 카드가 글쇠를 듣는 중이다. 글쇠 표시와 테두리로 보인다(반영하는 동안에는 할 일이 없으니 감춘다). */
   let on = $state(false);
+  const lit = $derived(on && !session.applying);
   const resp = $derived(session.shown?.resp ?? null);
   const change = $derived(resp?.changes[session.at] ?? null);
   const many = $derived(session.total > 1);
@@ -80,6 +81,8 @@
       if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) on = false;
       return false;
     }
+    // 반영하는 중이다. 다시 친 Enter가 문서에 들어가지 않게 받아서 버린다. → ←는 이어 칠 자리를 옮기는 것이니 문서의 것이다.
+    if (session.applying) return (on &&= callsCard(e));
     if (k === 'accept') onaccept();
     else if (k === 'close') session.dismiss();
     else if (k === 'toggle') session.toggle();
@@ -143,7 +146,7 @@
 
 <!-- 글쇠는 글을 치는 칸이 받아 `hear`로 묻는다. 여기서는 Tab으로 온 단추의 글쇠만 듣는다. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="ai-card" class:on bind:this={box} {@attach hold} {onkeydown} data-testid="ai-card" data-listening={on ? '' : undefined}>
+<div class="ai-card" class:on={lit} bind:this={box} {@attach hold} {onkeydown} data-testid="ai-card" data-listening={lit ? '' : undefined}>
   <Suggestion
     {label}
     {title}
@@ -151,7 +154,7 @@
     {note}
     hint={many ? AI_TEXT.keys(skipped) : undefined}
     dim={skipped}
-    keys={on}
+    keys={lit}
     accept={more ? AI_TEXT.next : AI_TEXT.accept}
     {onaccept}
     oncancel={() => session.dismiss()}
