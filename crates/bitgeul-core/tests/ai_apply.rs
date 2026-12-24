@@ -410,3 +410,16 @@ fn half_typed_letter_is_not_sent() {
     env.accept(&id, &r).unwrap();
     assert_eq!(env.text(&id, &body(2)), "표 뒤 단락");
 }
+
+/// AI가 고칠 것이 없다고 답했으면 그 까닭을 그대로 준다. 찾지 못한 것과 다르다.
+#[test]
+fn the_reason_for_an_empty_answer_is_kept() {
+    let env = env();
+    let (id, _) = env.table_doc(false);
+    let empty = |note: &str| Arc::new(FakeProvider::new(FakeAnswer::Json(json!({ "changes": [], "note": note }).to_string())));
+    let r = env.suggest(&id, &body(0), &body(0), &empty("이미 바른 문장입니다.")).unwrap();
+    assert_eq!((r.changes.len(), r.note.as_str(), r.dropped), (0, "이미 바른 문장입니다.", 0));
+    // 냈지만 문서에 없는 글이면 찾지 못한 것이다.
+    let wrong = answer(&[(&body(0), "문서에 없는 글", "글")]);
+    assert_eq!(env.suggest(&id, &body(0), &body(0), &wrong).unwrap_err(), ErrorCode::AiNotFound);
+}

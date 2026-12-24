@@ -2234,12 +2234,14 @@ impl DocManager {
         }
         let mut resp = r?;
         let changes = std::mem::take(&mut resp.changes);
+        // 처음부터 비었으면 AI가 고칠 것이 없다고 답한 것이다(`note`에 까닭).
+        let nothing = changes.is_empty();
         let fit = self.call(id, None, |reply| Job::AiFit { changes, revision: ctx.revision, reply });
         if self.ai.cancelled.load(Ordering::SeqCst) >= ticket {
             return Err(ErrorCode::AiCancelled);
         }
         let (kept, left_out) = fit?;
-        if kept.is_empty() {
+        if kept.is_empty() && !nothing {
             return Err(ErrorCode::AiNotFound);
         }
         resp.changes = kept;

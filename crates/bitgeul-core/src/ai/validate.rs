@@ -4,7 +4,7 @@
 //! - 변경마다: 자리표를 되돌리고(보낸 적 없는 자리표면 버림) → 번호표가 보낸 **고칠 문단(target)**을 가리키고 →
 //!   `find`가 그 문단 원래 글에 **정확히 한 번**(겹쳐 세기) 나오고 → 그 범위가 고른 범위 안이고 → `replace`에
 //!   줄바꿈이 없고 → `find`가 글자 묶음을 가르지 않고 → 앞서 받은 변경과 겹치지 않으면 받는다. 하나라도 어긋나면 **그 변경만** 버린다.
-//! - 버린 수를 센다. 남은 것이 없으면 `AI_NOT_FOUND`.
+//! - 버린 수를 센다. 모두 버렸으면 `AI_NOT_FOUND`, 처음부터 비었으면(고칠 것이 없다는 답) `note`만 준다.
 //! - 한도: 변경은 앞에서부터 [`MAX_CHANGES`]개까지만 보고, `find`·`replace`가 [`MAX_TEXT`]자를 넘으면 버린다.
 //!   `reason`·`note`는 [`MAX_NOTE`]자에서 자른다.
 
@@ -84,7 +84,7 @@ pub fn check(answer: &str, ctx: &Context, mapping: &Mapping) -> Result<Checked, 
             }
         }
     }
-    if kept.is_empty() {
+    if kept.is_empty() && total > 0 {
         return Err(ErrorCode::AiNotFound);
     }
     kept.sort_by_key(|(k, a, _, _)| (*k, *a));
