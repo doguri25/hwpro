@@ -196,6 +196,12 @@ test('부탁과 제안은 그 문서에 남는다: 다른 문서들을 거쳐 �
   await bar(page).fill('적다 만 말');
   await bar(page).press('Escape');
   await expect(bar(page)).toHaveValue('');
+  // 저 문서가 기다리는 동안에도 여기서는 오른쪽 누르기 메뉴가 뜬다.
+  await clickGlyph(page, '빛');
+  await page.keyboard.press('Shift+F10');
+  await expect(page.getByRole('toolbar', { name: '편집 메뉴' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('toolbar', { name: '편집 메뉴' })).toHaveCount(0);
   // 여기서 또 부탁하면 까닭을 알리고 적은 글을 둔다. 답이 온 뒤에도 같다.
   await pickWord(page);
   await bar(page).fill('짧게');

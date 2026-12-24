@@ -1,6 +1,7 @@
 // 제안 카드가 초점과 글쇠를 받는 때를 앱 전체를 띄워 본다: 보지 않은 제안이 들어가거나 버려지지 않아야 한다.
 import { describe, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
+import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { compose, key, sleep, tabApps, type, type TestApp } from '../view/tabFixture';
 import { READ_MS } from './aiSession.svelte';
 import { AI_TEXT } from './aiText';
@@ -226,4 +227,22 @@ test('다른 단추에 있는 초점은 가져가지 않는다', async () => {
   expect(label()).toBe('AI 제안 1 / 3');
   await sleep(40);
   expect(document.activeElement).toBe(plus);
+});
+
+test('한 문서가 답을 기다려도 다른 문서에서는 오른쪽 누르기 메뉴가 뜬다', async () => {
+  const s = await asked();
+  const menu = () => document.querySelector(`[aria-label="${PAPER_MENU_TEXT.label}"]`);
+  const right = async () => {
+    const p = s.point(200, 200);
+    s.view().dispatchEvent(new MouseEvent('contextmenu', { ...p, button: 2, bubbles: true, cancelable: true }));
+    await s.calm();
+  };
+  await right();
+  expect(menu()).toBeNull();
+  s.go('나.hwp');
+  await s.calm();
+  s.pressBody(0);
+  await s.calm();
+  await right();
+  expect(menu()).not.toBeNull();
 });
