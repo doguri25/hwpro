@@ -16,7 +16,8 @@
 //! - 앞글만: 틀 밖의 앞글만 고친 저장본에서 안내문의 글자 모양이 그대로인가.
 //! - 비우기: 값이 들어 있던 틀을 비운 저장본이 한/글의 미기입 꼴인가(안내문이 글로 있고 "고쳤음" 비트가 0). 그 문서의 다른 틀은 필드
 //!   컨트롤도 든 글도 바이트가 그대로인가(비운 틀과 글이 겹치는 틀은 뺀다). 하나씩, 그리고 문서의 찬 틀을 모두 한 번에(`BITGEUL_SLOT_PICK`과 상관없이 모두) 비워 본다.
-//!   탭이 든 값은 따로 모아 비운다.
+//!   탭이 든 값은 따로 모아 비운다. 표 칸의 틀이면 그 표와 바깥 표의 높이(표와 칸마다)가 받은 것과 같은가도 본다. 단위 안 병합을 하는 표는 비운
+//!   문단의 줄 수가 화면에서 그대로면 같아야 한다. 줄 수가 바뀌었거나 통째로 열린 표는 rhwp가 잰 높이를 쓰므로 세기만 한다.
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
@@ -42,6 +43,9 @@ const LOWERED: &str = "미기입 꼴, 비트 1→0";
 const WAS_LOW: &str = "미기입 꼴, 비트는 받을 때부터 0";
 const NO_GUIDE: &str = "비트도 안내문도 받은 그대로 빈 채로 둠";
 const HOLDS: &str = "안에 다른 틀이나 개체가 있어 글만 비움(비트는 그대로)";
+/// 높이를 다시 재도 되는 표의 저장본.
+const AS_WAS: &str = "받은 그대로";
+const MEASURED: &str = "잰 값";
 
 fn env_usize(name: &str) -> Option<usize> {
     std::env::var(name).ok().and_then(|v| v.parse().ok())
@@ -206,6 +210,41 @@ fn para_at<'a>(core: &'a DocumentCore, pos: &TextPos) -> Option<&'a Paragraph> {
         p = inner.get(s.para as usize)?;
     }
     Some(p)
+}
+
+/// 그 자리를 품은 표마다(바깥 것부터) 그 표를 가리키는 자리와, 표와 칸들의 높이.
+fn heights(core: &DocumentCore, pos: &TextPos) -> Vec<(TextPos, Vec<u32>)> {
+    let mut out = Vec::new();
+    for (k, step) in pos.cell.iter().enumerate() {
+        let host = TextPos { offset: step.control, cell: pos.cell[..k].to_vec(), ..pos.clone() };
+        if let Some(Control::Table(t)) = para_at(core, &host).and_then(|p| p.controls.get(step.control as usize)) {
+            out.push((host, std::iter::once(t.common.height).chain(t.cells.iter().map(|c| c.height)).collect()));
+        }
+    }
+    out
+}
+
+/// 틀을 비운 표들의 저장본: 화면의 줄 수가 그대로면 표와 칸의 높이가 받은 것과 같아야 한다.
+fn kept_heights(was: &DocumentCore, live: &mut DocEngine, now: &DocumentCore, able: &[&Slot]) -> Vec<Row> {
+    let mut tables: Vec<(TextPos, bool, bool, bool)> = Vec::new();
+    for s in able {
+        let lines = |c: &DocumentCore| para_at(c, &s.pos).map(|p| p.line_segs.len());
+        let still = lines(was) == lines(live.core_for_test());
+        let top = TextPos { offset: 0, cell: Vec::new(), ..s.pos.clone() };
+        let whole = !live.pos_need_locked_for_test(&top, Need::Whole).unwrap_or(true);
+        for ((at, a), (_, b)) in heights(was, &s.pos).into_iter().zip(heights(now, &s.pos)) {
+            match tables.iter_mut().find(|t| t.0 == at) {
+                Some(t) => t.1 &= still,
+                None => tables.push((at, still, whole, a == b)),
+            }
+        }
+    }
+    let row = |(_, still, whole, same): (TextPos, bool, bool, bool)| match (whole, still) {
+        (true, _) => ("표 높이(통째로 열림)", if same { AS_WAS } else { MEASURED }.to_string()),
+        (_, true) => ("표 높이(줄 그대로)", if same { DONE } else { "받은 것과 다름" }.to_string()),
+        _ => ("표 높이(줄 바뀜)", if same { AS_WAS } else { MEASURED }.to_string()),
+    };
+    tables.into_iter().map(row).collect()
 }
 
 /// 틀의 지금 글.
@@ -477,6 +516,7 @@ fn empty_them(o: &[u8], full: &[Slot], bytes: &mut Others) -> Vec<Row> {
         let near: Vec<Slot> = slots(was.core_for_test()).0.into_iter().filter(|s| able.iter().any(|a| a.meets(s))).collect();
         let lowered = near.iter().filter(|s| unfilled(was.core_for_test(), now.core_for_test(), s) == LOWERED).count();
         rows.extend(looks.iter().map(|l| ("틀", l.to_string())));
+        rows.extend(kept_heights(was.core_for_test(), &mut e, now.core_for_test(), &able));
         match others(o, &out, near.len(), lowered) {
             Ok(n) => {
                 *bytes = Others(bytes.0 + n.0, bytes.1 + n.1);
@@ -491,7 +531,7 @@ fn empty_them(o: &[u8], full: &[Slot], bytes: &mut Others) -> Vec<Row> {
 }
 
 fn is_good(answer: &str) -> bool {
-    [DONE, LOWERED, WAS_LOW, NO_GUIDE, HOLDS].contains(&answer)
+    [DONE, LOWERED, WAS_LOW, NO_GUIDE, HOLDS, AS_WAS, MEASURED].contains(&answer)
 }
 
 /// 시나리오 하나. 첫 답은 고친 저장본까지, 둘째 답은 되돌린(비운) 저장본.
