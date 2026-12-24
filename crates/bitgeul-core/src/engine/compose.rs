@@ -9,6 +9,7 @@
 use rhwp::model::paragraph::CharShapeRef;
 use rhwp::{DocumentCore, HwpError};
 
+use super::band::Beside;
 use super::edit;
 use super::error::EngineError;
 use super::host_row::{self, HostRow, Watch};
@@ -21,7 +22,7 @@ use crate::protocol::{EditCmd, EditResult, TextPos};
 
 /// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라). `text`는 실패했을 때 되돌려 넣으려고 들고 있다.
 /// `after`가 있으면 `at`에 달린 그 각주 번호의 뒤에 넣은 것이다. `saved`는 머리말·꼬리말·각주일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
-/// `row`는 표의 칸일 때 넣기 전의 표 높이와 줄이다.
+/// `row`는 표의 칸일 때 넣기 전의 표 높이와 줄이고, `beside`는 둘러싸기 그림 옆의 본문일 때 넣기 전의 줄들이다.
 /// `runs`는 서식까지 붙인 바로 뒤라 붙이는 자리의 모양을 입혔을 때, 넣기 전 문단의 글자 모양 구간이다.
 #[derive(Debug, Clone)]
 pub(crate) struct Composition {
@@ -31,6 +32,7 @@ pub(crate) struct Composition {
     pub after: Option<u32>,
     pub saved: Option<ParasSave>,
     pub row: Option<HostRow>,
+    pub beside: Option<Beside>,
     pub runs: Option<Vec<CharShapeRef>>,
 }
 
@@ -170,14 +172,22 @@ impl DocEngine {
                 HostRow::of(&self.core, at)
             }
         };
-        self.journal.watch = Watch::at(&self.core, at);
+        // 조합을 이어 가면 옆의 줄은 늘 처음 넣기 전의 것에서 새로 맞춘다.
+        let beside = match old.as_ref().and_then(|o| o.beside.clone()) {
+            Some(held) => {
+                held.put(&mut self.core).map_err(|e| (e, true))?;
+                Some(held).filter(|h| h.holds(at)).or_else(|| Beside::at(&self.core, at))
+            }
+            None => Beside::at(&self.core, at),
+        };
+        self.journal.watch = Watch::at(&self.core, at, beside.as_ref());
         self.journal.watch.see(&self.core, cmd);
         let inserted = self.insert_new(cmd, at, after, text);
         match inserted {
             Ok((saved, runs)) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, row, runs });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, row, beside, runs });
                 }
                 Ok(true)
             }
@@ -223,7 +233,9 @@ impl DocEngine {
     pub fn clear_composition(&mut self) -> Result<bool, EngineError> {
         let Some(old) = self.composition.clone() else { return Ok(false) };
         self.begin_batch()?;
-        let result = take(&mut self.core, &old).and_then(|()| old.row.as_ref().map_or(Ok(()), |row| row.put(&mut self.core)));
+        let result = take(&mut self.core, &old)
+            .and_then(|()| old.row.as_ref().map_or(Ok(()), |row| row.put(&mut self.core)))
+            .and_then(|()| old.beside.as_ref().map_or(Ok(()), |b| b.put(&mut self.core)));
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 비우기 배치 끝내기 실패: {}", e.detail);
         }

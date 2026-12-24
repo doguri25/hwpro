@@ -7,6 +7,7 @@
 //! `history.rs` 되돌리기(T5), `look.rs` 글이 아닌 문단 값 지키기, `left_marks.rs` 나눌 때 남는 표시 옮기기, `compose.rs` 조합 칸(T6), `save.rs` 저장 내보내기(T7),
 //! `journal.rs` 편집 지도, `base.rs` 원본 기준 R0'.
 
+mod band;
 mod base;
 mod brush;
 mod build;

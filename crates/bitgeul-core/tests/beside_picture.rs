@@ -3,10 +3,11 @@
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CharProps, EditCmd, Placement, TextPos};
+use bitgeul_core::protocol::{CharProps, EditCmd, ParaProps, PicRef, Placement, TextPos};
 use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, png_bytes, slot_fixture, EditFixture, SlotKind};
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{LineSeg, Paragraph};
+use rhwp::model::shape::VertRelTo;
 
 fn at(para: u32, offset: u32) -> TextPos {
     TextPos { section: 0, para, offset, cell: vec![] }
@@ -39,80 +40,149 @@ fn lines(e: &DocEngine) -> Vec<Vec<Line>> {
     paras(e).iter().map(of).collect()
 }
 
+/// 저장되는 줄 값 전부.
+fn segs(e: &DocEngine) -> Vec<Vec<LineSeg>> {
+    paras(e).iter().map(|p| p.line_segs.clone()).collect()
+}
+
 const LONG: &str = " 낱말이 이어지는 긴 글";
 
-/// 문단 0에 둘러싸기 그림이 있고, 문단 1("앞말뒷말끝말"과 긴 글, "뒷말"에 메모)과 문단 2(긴 글)가 그 옆을 비켜 흐르는 문서.
-fn beside(hwpx: bool) -> Vec<u8> {
-    let memo = open(&slot_fixture(false, SlotKind::Memo));
-    let noted = |p: &&Paragraph| p.controls.iter().any(|c| matches!(c, Control::Field(f) if !f.memo_paragraphs.is_empty()));
-    let words = paras(&memo).iter().find(noted).expect("메모").clone();
-    let mut e = open(&edit_fixture(EditFixture::Plain { pages: 1 }));
-    let core = e.core_mut_for_test();
-    core.document_mut().sections[0].paragraphs[1] = words;
-    core.insert_text_native(0, 1, 6, &LONG.repeat(8)).expect("긴 글");
-    core.insert_text_native(0, 2, 0, &LONG.repeat(8)).expect("긴 글");
-    let name = e.put_picture(png_bytes(30, 30)).expect("그림").name;
-    let pic = EditCmd::InsertPicture { at: at(0, 0), name, width: Some(12_000), height: Some(12_000), placement: Placement::Wrap };
-    e.apply(&[pic], 0).expect("그림");
+/// 문서 넷: (hwpx인가, 그림 문단).
+const DOCS: [(bool, u32); 4] = [(false, 0), (true, 0), (false, 2), (true, 2)];
+
+fn export(e: &mut DocEngine, hwpx: bool) -> Vec<u8> {
     clear_synth_lines(e.core_mut_for_test());
     let core = e.core_for_test();
     if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
 }
 
-/// 그림의 높이. 이 위에서 시작하는 줄은 그림을 비켜 간다.
-const TALL: i32 = 12_000;
-
-/// 그림 옆의 줄은 모두 비켜 가고 그 아래 줄은 모두 전폭인가.
-fn goes_around(all: &[Vec<Line>]) -> bool {
-    let full = all.iter().flatten().map(|l| l.3).max().unwrap_or(0);
-    all[1..].iter().flatten().all(|&(_, v, left, width)| (v < TALL) == (left > 0) && (v < TALL) == (width < full))
+/// 문단 `host`에 둘러싸기 그림(용지에서 자리를 센다)이 있고, 다음 문단("앞말뒷말끝말"과 긴 글, "뒷말"에 메모)과 그다음 문단(긴 글)이 그
+/// 옆을 비켜 흐르는 문서. 줄은 모두 받은 것이다.
+fn beside(hwpx: bool, host: u32) -> Vec<u8> {
+    let memo = open(&slot_fixture(false, SlotKind::Memo));
+    let noted = |p: &&Paragraph| p.controls.iter().any(|c| matches!(c, Control::Field(f) if !f.memo_paragraphs.is_empty()));
+    let words = paras(&memo).iter().find(noted).expect("메모").clone();
+    let mut e = open(&edit_fixture(EditFixture::Plain { pages: 1 }));
+    let core = e.core_mut_for_test();
+    let next = host as usize + 1;
+    core.document_mut().sections[0].paragraphs[next] = words;
+    core.insert_text_native(0, next, 6, &LONG.repeat(8)).expect("긴 글");
+    core.insert_text_native(0, next + 1, 0, &LONG.repeat(8)).expect("긴 글");
+    let mut e = open(&export(&mut e, hwpx));
+    let name = e.put_picture(png_bytes(30, 30)).expect("그림").name;
+    let pic = EditCmd::InsertPicture { at: at(host, 0), name, width: Some(12_000), height: Some(12_000), placement: Placement::Wrap };
+    e.apply(&[pic], 0).expect("그림");
+    export(&mut e, hwpx)
 }
 
-/// 명령들: (이름, 명령).
-fn cases() -> Vec<(&'static str, EditCmd)> {
+/// 그림의 (위, 아래) 자리. 줄과 같이 본문 맨 위에서 센다.
+fn picture(e: &DocEngine) -> Option<(i32, i32)> {
+    let sec = &e.core_for_test().document().sections[0];
+    let page = &sec.section_def.page_def;
+    let pic = sec.paragraphs.iter().flat_map(|p| &p.controls).find_map(|c| if let Control::Picture(p) = c { Some(&p.common) } else { None })?;
+    assert_eq!(pic.vert_rel_to, VertRelTo::Paper, "용지에서 센 그림");
+    let y = pic.vertical_offset as i32 - (page.margin_top + page.margin_header) as i32;
+    Some((y, y + pic.height as i32))
+}
+
+/// 그림 옆의 줄은 모두 비켜 가고 나머지 줄은 모두 전폭이며, 문단이 틈도 겹침도 없이 이어지는가.
+fn goes_around(e: &DocEngine) -> bool {
+    let all = segs(e);
+    let full = all.iter().flatten().map(|l| l.segment_width).max().unwrap_or(0);
+    let beside = |l: &LineSeg| picture(e).is_some_and(|(y, end)| l.vertical_pos < end && l.vertical_pos + l.text_height > y);
+    let flat: Vec<&LineSeg> = all.iter().flatten().collect();
+    let joined = flat.windows(2).all(|w| w[1].vertical_pos == w[0].vertical_pos + w[0].line_height + w[0].line_spacing);
+    joined && flat.iter().all(|l| beside(l) == (l.column_start >= 12_000) && beside(l) == (l.segment_width < full))
+}
+
+fn typed(para: u32, offset: u32, text: &str) -> EditCmd {
+    EditCmd::InsertText { at: at(para, offset), text: text.into() }
+}
+
+/// 명령들: (이름, 차례로 할 명령, 고친 문단들). `n`은 그림 다음 문단이다.
+fn cases(n: u32) -> Vec<(&'static str, Vec<EditCmd>, std::ops::Range<u32>)> {
+    let split = |offset| EditCmd::SplitParagraph { at: at(n, offset) };
     vec![
-        ("메모가 걸린 글을 빈 글로", EditCmd::ReplaceRange { start: at(1, 2), end: at(1, 4), text: String::new(), expect: "뒷말".into() }),
-        ("글 지우기", erase(at(2, 1), at(2, 3))),
-        ("여러 문단에 걸쳐 지우기", erase(at(1, 5), at(2, 3))),
-        ("문단 나누기", EditCmd::SplitParagraph { at: at(1, 20) }),
-        ("문단 합치기", EditCmd::JoinWithPrevious { at: at(2, 0) }),
-        ("글자 크게", EditCmd::FormatChars { start: at(2, 1), end: at(2, 6), props: CharProps { size: Some(2000), ..CharProps::default() } }),
+        ("메모가 걸린 글을 빈 글로", vec![EditCmd::ReplaceRange { start: at(n, 2), end: at(n, 4), text: String::new(), expect: "뒷말".into() }], n..n + 1),
+        ("글 지우기", vec![erase(at(n + 1, 1), at(n + 1, 3))], n + 1..n + 2),
+        ("글 두 번 지우기", vec![erase(at(n + 1, 5), at(n + 1, 6)), erase(at(n + 1, 4), at(n + 1, 5))], n + 1..n + 2),
+        ("많이 지워 아래 문단이 올라오기", vec![erase(at(n + 1, 1), at(n + 1, 60)), erase(at(n, 10), at(n, 80))], n..n + 2),
+        ("여러 문단에 걸쳐 지우기", vec![erase(at(n, 5), at(n + 1, 3))], n..n + 1),
+        ("문단 나누기", vec![split(20)], n..n + 2),
+        ("문단 두 번 나누기", vec![split(20), EditCmd::SplitParagraph { at: at(n + 1, 0) }], n..n + 3),
+        ("메모가 걸린 글 안에서 나누기", vec![split(3)], n..n + 2),
+        ("그림 문단에서 나누기", vec![EditCmd::SplitParagraph { at: at(n - 1, 3) }], n - 1..n + 1),
+        ("문단 합치기", vec![EditCmd::JoinWithPrevious { at: at(n + 1, 0) }], n..n + 1),
+        ("글자 크게", vec![EditCmd::FormatChars { start: at(n + 1, 1), end: at(n + 1, 6), props: CharProps { size: Some(2000), ..CharProps::default() } }], n + 1..n + 2),
+        ("글 넣기", vec![typed(n, 6, "가"), typed(n, 7, "나"), typed(n, 8, &LONG.repeat(3))], n..n + 1),
     ]
 }
 
-/// 글을 지우고 나누고 합치고 글자를 키워도 그림 옆의 줄은 그림을 비켜 간다. 저장본을 다시 연 줄도 같고, 되돌리면 받은 줄과 받은 바이트다.
+/// 저장본을 다시 연 문서. 쪽 수가 같아야 한다.
+fn again(e: &mut DocEngine, what: &str) -> DocEngine {
+    let saved = open(&save(e));
+    assert_eq!(saved.page_count(), e.page_count(), "{what}: 저장본의 쪽 수");
+    saved
+}
+
+/// 글을 지우고 나누고 합치고 글자를 키워도 그림 옆의 줄은 그림을 비켜 간다. 그림이 쪽의 맨 위에 있든 가운데에 있든, 이어서 여러 번 고치든
+/// 같다. 고치지 않은 문단의 줄은 비켜 가는 자리가 그대로면 바이트까지 받은 대로다. 저장본을 다시 연 줄도 같고, 되돌리면 받은 줄과
+/// 받은 바이트다.
 #[test]
 fn lines_keep_going_around_the_picture() {
-    for hwpx in [false, true] {
-        let o = beside(hwpx);
-        let was = lines(&open(&o));
-        assert!(goes_around(&was) && was[1].len() > 2, "hwpx={hwpx}: 시험 문서 {was:?}");
-        for (name, cmd) in cases() {
-            let what = format!("hwpx={hwpx} {name}");
+    let mut wrong = Vec::new();
+    for (hwpx, host) in DOCS {
+        let o = beside(hwpx, host);
+        let start = open(&o);
+        let (was, was_segs) = (lines(&start), segs(&start));
+        assert!(goes_around(&start) && was[host as usize + 1].len() > 2, "hwpx={hwpx} host={host}: 시험 문서 {was:?}");
+        for (name, cmds, edited) in cases(host + 1) {
+            let what = format!("hwpx={hwpx} 그림 문단 {host} {name}");
             let mut e = open(&o);
-            e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
-            let now = lines(&e);
-            assert!(goes_around(&now), "{what}: {now:?}");
-            let saved = open(&save(&mut e));
-            assert_eq!(saved.page_count(), e.page_count(), "{what}: 저장본의 쪽 수");
-            // hwpx는 병합이 rhwp가 잰 줄을 빼고 적어, 다시 열 때 새로 잰다.
-            if !hwpx {
-                assert_eq!(lines(&saved), now, "{what}: 저장본의 줄");
+            for (k, cmd) in cmds.iter().enumerate() {
+                e.apply(std::slice::from_ref(cmd), k as u64 * 5000).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                if !goes_around(&e) {
+                    wrong.push(format!("{what} {k}: {:?}", lines(&e)));
+                }
             }
-            e.undo(0).expect("되돌리기").expect("기록");
-            assert_eq!(lines(&e), was, "{what}: 되돌린 줄");
-            assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
-            e.redo(0).expect("다시 하기").expect("기록");
-            assert_eq!(lines(&e), now, "{what}: 다시 한 줄");
+            let now = segs(&e);
+            let grown = now.len() as i64 - was_segs.len() as i64;
+            for (i, p) in was_segs.iter().enumerate() {
+                let to = if (i as u32) < edited.start { i } else { (i as i64 + grown) as usize };
+                if edited.contains(&(to as u32)) || to < edited.start as usize && i >= edited.start as usize {
+                    continue;
+                }
+                let flat = |all: &[LineSeg]| all.iter().map(|l| LineSeg { vertical_pos: l.vertical_pos - all[0].vertical_pos, ..l.clone() }).collect::<Vec<_>>();
+                let cuts = |l: &[LineSeg]| l.iter().map(|l| (l.text_start, l.column_start, l.segment_width)).collect::<Vec<_>>();
+                if cuts(p) == cuts(&now[to]) && flat(p) != flat(&now[to]) {
+                    wrong.push(format!("{what}: 고치지 않은 문단 {i}의 줄이 바뀜 {:?} -> {:?}", p, now[to]));
+                }
+            }
+            let saved = again(&mut e, &what);
+            if segs(&saved) != now {
+                wrong.push(format!("{what}: 저장본의 줄"));
+            }
+            (0..cmds.len()).for_each(|_| drop(e.undo(0).expect("되돌리기").expect("기록")));
+            if segs(&e) != was_segs {
+                wrong.push(format!("{what}: 되돌린 줄 {:?}", lines(&e)));
+            }
+            if save(&mut e) != o {
+                wrong.push(format!("{what}: 되돌린 저장본"));
+            }
+            (0..cmds.len()).for_each(|_| drop(e.redo(0).expect("다시 하기").expect("기록")));
+            if segs(&e) != now {
+                wrong.push(format!("{what}: 다시 한 줄"));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// 그림이 앞에 있는 문단에 스타일을 입혀도 문단은 제자리에 있고(쪽이 늘지 않는다) 저장할 수 있다.
 #[test]
 fn a_style_keeps_the_paragraph_in_place() {
     for hwpx in [false, true] {
-        let o = beside(hwpx);
+        let o = beside(hwpx, 0);
         let was = lines(&open(&o));
         // 그림 아래의 문단 하나, 그림 옆의 문단 하나, 이어진 두 문단.
         for (first, last) in [(3, 3), (2, 2), (3, 4), (2, 5)] {
@@ -133,6 +203,186 @@ fn a_style_keeps_the_paragraph_in_place() {
             e.undo(0).expect("되돌리기").expect("기록");
             assert_eq!(lines(&e), was, "{what}: 되돌린 줄");
             assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+        }
+    }
+}
+
+/// 되돌리면 받은 줄과 받은 바이트이고, 다시 하면 처음 한 줄이다. 저장본을 다시 연 줄도 같다.
+fn there_and_back(e: &mut DocEngine, o: &[u8], what: &str) {
+    let (now, was) = (segs(e), segs(&open(o)));
+    assert_eq!(segs(&again(e, what)), now, "{what}: 저장본의 줄");
+    e.undo(0).expect("되돌리기").expect("기록");
+    assert_eq!(segs(e), was, "{what}: 되돌린 줄");
+    assert!(save(e) == o, "{what}: 되돌린 저장본");
+    e.redo(0).expect("다시 하기").expect("기록");
+    assert_eq!(segs(e), now, "{what}: 다시 한 줄");
+}
+
+/// 한글은 늘 조합으로 들어온다. 조합하는 동안에도 줄은 그림을 비켜 가고, 조합을 버리면 받은 줄 그대로다.
+#[test]
+fn composing_goes_around_the_picture() {
+    for (hwpx, host) in DOCS {
+        let what = format!("hwpx={hwpx} 그림 문단 {host}");
+        let (o, n) = (beside(hwpx, host), host + 1);
+        let mut e = open(&o);
+        let was = segs(&e);
+        for (at, text) in [(at(n, 6), "ㅎ"), (at(n, 6), "하"), (at(n, 6), "한"), (at(n + 1, 3), "가"), (at(n + 1, 3), "각"), (at(n + 3, 1), "나")] {
+            e.compose(&at, text).expect("조합");
+            assert!(goes_around(&e), "{what} {text}: {:?}", lines(&e));
+        }
+        e.compose(&at(n + 3, 1), "").expect("조합 버리기");
+        assert_eq!(segs(&e), was, "{what}: 버린 뒤의 줄");
+        assert!(save(&mut e) == o, "{what}: 버린 뒤의 저장본");
+        e.compose(&at(n, 6), "한").expect("조합");
+        e.apply(&[typed(n, 6, "한")], 0).expect("넣기");
+        assert!(goes_around(&e), "{what}: {:?}", lines(&e));
+        there_and_back(&mut e, &o, &what);
+    }
+}
+
+/// 그림을 지우거나 옮기거나 크기를 바꾸거나 그림이 든 문단을 지우면 옆의 줄이 따라간다.
+#[test]
+fn lines_follow_the_picture() {
+    for (hwpx, host) in DOCS {
+        let o = beside(hwpx, host);
+        let start = open(&o);
+        let is_pic = |c: &Control| matches!(c, Control::Picture(_));
+        let control = paras(&start)[host as usize].controls.iter().position(is_pic).expect("그림") as u32;
+        let target = PicRef { section: 0, para: host, cell: Vec::new(), control };
+        let set = |width, height, dx, dy| EditCmd::SetPicture { target: target.clone(), width, height, natural: false, dx, dy, placement: None };
+        let mut cases = vec![
+            ("그림 지우기", EditCmd::DeletePicture { target: target.clone() }),
+            ("그림 크게", set(Some(15_000), Some(15_000), 0, 0)),
+            ("그림 작게", set(Some(12_000), Some(5_000), 0, 0)),
+            ("그림을 아래로", set(None, None, 0, 4_000)),
+        ];
+        if host > 0 {
+            cases.push(("그림이 든 문단 지우기", erase(at(host - 1, 3), at(host + 1, 2))));
+        }
+        for (name, cmd) in cases {
+            let what = format!("hwpx={hwpx} 그림 문단 {host} {name}");
+            let mut e = open(&o);
+            e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert!(goes_around(&e), "{what}: {:?} {:?}", picture(&e), lines(&e));
+            there_and_back(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 그림 옆에서 쪽을 나누면 앞 절반은 그대로 비켜 가고, 새 쪽으로 넘어간 문단은 전폭이다.
+#[test]
+fn a_page_break_beside_the_picture() {
+    for (hwpx, host) in DOCS {
+        let what = format!("hwpx={hwpx} 그림 문단 {host}");
+        let (o, n) = (beside(hwpx, host), host as usize + 1);
+        let mut e = open(&o);
+        let was = segs(&e);
+        e.apply(&[EditCmd::PageBreak { at: at(n as u32, 60), on: true }], 0).expect("쪽 나누기");
+        let now = segs(&e);
+        assert_eq!(e.page_count(), 2, "{what}");
+        assert_eq!(now[..n], was[..n], "{what}: 앞 문단");
+        assert!(now[n].iter().all(|l| l.column_start >= 12_000), "{what}: 앞 절반 {:?}", now[n]);
+        let full = now.iter().flatten().map(|l| l.segment_width).max();
+        assert!(now[n + 1..].iter().flatten().all(|l| l.column_start == 0 && Some(l.segment_width) == full), "{what}: 새 쪽 {:?}", lines(&e));
+        there_and_back(&mut e, &o, &what);
+    }
+}
+
+/// 그림 아래의 문단에 위 간격을 주면 그 문단과 뒤 문단이 그만큼 내려간다.
+#[test]
+fn a_gap_below_the_picture_stays() {
+    for (hwpx, host) in DOCS {
+        let what = format!("hwpx={hwpx} 그림 문단 {host}");
+        let (o, p) = (beside(hwpx, host), host + 4);
+        let mut e = open(&o);
+        let was = segs(&e);
+        let props = ParaProps { space_before: Some(1000), ..ParaProps::default() };
+        e.apply(&[EditCmd::FormatParas { start: at(p, 0), end: at(p, 0), props }], 0).expect("문단 모양");
+        let now = segs(&e);
+        let down: Vec<i32> = was.iter().zip(&now).map(|(a, b)| b[0].vertical_pos - a[0].vertical_pos).collect();
+        let gap = down[p as usize];
+        assert!(gap > 0, "{what}: {down:?}");
+        assert!(down[..p as usize].iter().all(|d| *d == 0) && down[p as usize..].iter().all(|d| *d == gap), "{what}: {down:?}");
+        there_and_back(&mut e, &o, &what);
+    }
+}
+
+/// 앞 그림 옆을 고쳐 뒤 그림의 문단이 오르내려도, 용지에 놓인 뒤 그림 옆의 줄은 그 그림을 비켜 간다. 앞 문단에 그림이 둘이라 rhwp가 그 옆을
+/// 재지 못해도 같다.
+#[test]
+fn a_picture_below_is_measured_where_it_lands() {
+    for (hwpx, host, two) in DOCS.iter().flat_map(|(x, h)| [(*x, *h, false), (*x, *h, true)]) {
+        let below = host + 4;
+        let mut e = open(&beside(hwpx, host));
+        let name = e.put_picture(png_bytes(20, 20)).expect("그림").name;
+        let pic = EditCmd::InsertPicture { at: at(below, 0), name, width: Some(9_000), height: Some(3_000), placement: Placement::Wrap };
+        e.apply(&[pic], 0).expect("그림");
+        if two {
+            let name = e.put_picture(png_bytes(10, 10)).expect("그림").name;
+            let pic = EditCmd::InsertPicture { at: at(host, 0), name, width: Some(3_000), height: Some(3_000), placement: Placement::Wrap };
+            e.apply(&[pic], 10_000).expect("그림");
+        }
+        let o = export(&mut e, hwpx);
+        // 뒤 그림이 든 문단부터의 줄은 뒤 그림 옆일 때만 좁다(그 앞의 줄은 rhwp가 깎지 못한다).
+        let lands = |e: &DocEngine| {
+            let sec = &e.core_for_test().document().sections[0];
+            let has = |p: &Paragraph| p.controls.iter().filter_map(|c| if let Control::Picture(p) = c { Some(p.common.clone()) } else { None }).next();
+            let (k, pic) = sec.paragraphs.iter().enumerate().filter_map(|(k, p)| Some((k, has(p)?))).nth(1).expect("뒤 그림");
+            let y = pic.vertical_offset as i32 - (sec.section_def.page_def.margin_top + sec.section_def.page_def.margin_header) as i32;
+            let beside = |l: &LineSeg| l.vertical_pos < y + pic.height as i32 && l.vertical_pos + l.text_height > y;
+            let rows: Vec<&LineSeg> = sec.paragraphs[k..].iter().flat_map(|p| &p.line_segs).collect();
+            (rows.iter().all(|l| beside(l) == (l.column_start >= 9_000)), rows.iter().filter(|l| beside(l)).count())
+        };
+        let start = lands(&open(&o));
+        assert!(start.0 && start.1 == 2, "hwpx={hwpx} 그림 문단 {host} 둘 {two}: 시험 문서 {start:?}");
+        for (name, cmd) in [
+            ("나누기", EditCmd::SplitParagraph { at: at(host + 3, 1) }),
+            ("줄 늘리기", typed(host + 1, 6, &LONG.repeat(6))),
+            ("줄 줄이기", erase(at(host + 2, 1), at(host + 2, 40))),
+        ] {
+            let what = format!("hwpx={hwpx} 그림 문단 {host} 둘 {two} {name}");
+            let mut e = open(&o);
+            e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert!(two || lines(&e).last() != lines(&open(&o)).last(), "{what}: 뒤 문단이 움직인다");
+            assert!(lands(&e).0, "{what}: {:?}", lines(&e));
+            there_and_back(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 다른 도구가 만든 hwpx에는 줄 배치가 없는 문단이 있다. 고치지 않은 그런 문단에는 줄을 적지 않는다(저장본에는 없는 줄이라 쪽이 갈린다).
+/// 그림 옆을 고치거나 그림을 새로 넣어도 저장되고, 저장본을 다시 연 줄도 같다.
+#[test]
+fn a_paragraph_without_lines_stays_so() {
+    for (host, bare) in [(0, 2), (2, 0), (2, 3)] {
+        let mut e = open(&beside(true, host));
+        e.core_mut_for_test().document_mut().sections[0].paragraphs[bare..].iter_mut().for_each(|p| p.line_segs.clear());
+        let o = export(&mut e, true);
+        let was = segs(&open(&o));
+        assert!(was[bare..].iter().all(Vec::is_empty) && was[..bare].iter().all(|l| !l.is_empty()), "시험 문서 {was:?}");
+        let mut all = cases(host + 1);
+        for (para, placement) in [(host + 1, Placement::Wrap), (host + 2, Placement::Wrap), (host + 1, Placement::Inline)] {
+            let name = open(&o).put_picture(png_bytes(20, 20)).expect("그림").name;
+            let pic = EditCmd::InsertPicture { at: at(para, 0), name, width: Some(9_000), height: Some(6_000), placement };
+            all.push(("그림 넣기", vec![pic], para..para + 1));
+        }
+        for (name, cmds, edited) in all {
+            let what = format!("그림 문단 {host}, 줄 없는 문단 {bare}부터, {name} {edited:?}");
+            let mut e = open(&o);
+            e.put_picture(png_bytes(20, 20)).expect("그림");
+            for (k, cmd) in cmds.iter().enumerate() {
+                e.apply(std::slice::from_ref(cmd), k as u64 * 5000).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            }
+            let now = segs(&e);
+            // 받은 번호로 `bare`부터인 문단 가운데 고친 문단의 뒤.
+            let from = (bare + now.len()).saturating_sub(was.len()).max(edited.end as usize);
+            assert!(now[from..].iter().all(Vec::is_empty), "{what}: {:?}", lines(&e));
+            again(&mut e, &what);
+            (0..cmds.len()).for_each(|_| drop(e.undo(0).expect("되돌리기").expect("기록")));
+            assert_eq!(segs(&e), was, "{what}: 되돌린 줄");
+            assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+            (0..cmds.len()).for_each(|_| drop(e.redo(0).expect("다시 하기").expect("기록")));
+            assert_eq!(segs(&e), now, "{what}: 다시 한 줄");
         }
     }
 }

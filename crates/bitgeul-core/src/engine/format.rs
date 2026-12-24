@@ -116,8 +116,16 @@ impl Frame {
         }
     }
 
+    /// 줄마다 "rhwp가 잰 줄" 표지를 달거나(`made`) 뗀다. 개체 옆이라는 표지는 rhwp가 잰 줄에만 뜻이 있다.
+    pub(super) fn stamped(mut self, made: bool) -> Frame {
+        let mark = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+        self.line_segs.iter_mut().for_each(|l| l.tag = if made { l.tag | mark } else { l.tag & !mark });
+        self.layout_float_band &= made;
+        self
+    }
+
     /// `Frame::of`와 같은 값인가(잡지 않고 견준다: 구역 전체를 볼 때 줄 배치를 베끼지 않게).
-    fn same(&self, p: &Paragraph) -> bool {
+    pub(super) fn same(&self, p: &Paragraph) -> bool {
         self.line_segs == p.line_segs
             && self.hwp3_saved_space_corrections == p.hwp3_saved_space_corrections
             && self.layout_space_metrics == p.layout_space_metrics
@@ -225,7 +233,6 @@ impl Pending {
     /// 입힌 뒤 본문 문단의 줄을 제자리에 둔다. 줄이 그대로면 받은 배치를 건드리지 않는다.
     /// - 스타일을 입히면 rhwp는 그 문단의 줄을 쪽 맨 위(0)에서부터 적고 뒤 문단은 그대로 둔다. 앞에 그림이 있으면 새 쪽으로 읽혀 저장이
     ///   거절된다. 입히기 전 자리로 내리고, 높이가 바뀐 만큼 뒤 문단을 민다.
-    /// - 글자 크기를 바꾸면 그림을 비켜 가던 줄을 전폭으로 접는다([`edit::beside_float`]).
     fn settle_lines(&self, core: &mut DocumentCore) {
         if self.cell {
             return;
@@ -237,12 +244,8 @@ impl Pending {
         let fallen: Vec<(usize, &Paragraph)> = was_now().filter(|(_, was, now)| fell(was, now)).map(|(para, was, _)| (para, was)).collect();
         let shapes = &core.document().doc_info.para_shapes;
         let gaps = |p: &Paragraph| shapes.get(p.para_shape_id as usize).map(|s| (s.spacing_before, s.spacing_after));
-        let wider = |was: &Paragraph, now: &Paragraph| was.line_segs.iter().zip(&now.line_segs).any(|(a, b)| b.segment_width > a.segment_width);
-        // (문단, 위아래 간격까지 바뀌어 rhwp가 앞뒤 문단과 다시 이어야 하는가)
-        let again: Vec<(usize, bool)> = was_now()
-            .filter(|(_, was, now)| fell(was, now) || wider(was, now))
-            .map(|(para, was, now)| (para, fell(was, now) && gaps(was) != gaps(now)))
-            .collect();
+        // 위아래 간격까지 바뀌었으면 rhwp가 앞뒤 문단과 다시 이어야 한다.
+        let again: Vec<usize> = was_now().filter(|(_, was, now)| fell(was, now) && gaps(was) != gaps(now)).map(|(para, ..)| para).collect();
         if !fallen.is_empty() {
             let paras = &mut core.document_mut().sections[self.section as usize].paragraphs;
             // 뒤에서부터: 뒤 문단들이 새 높이로 이어져 있어야 한꺼번에 밀린다.
@@ -253,10 +256,13 @@ impl Pending {
                 // 쪽을 넘기던 문단은 끝이 처음보다 위다. 뒤 문단은 이미 새 쪽의 자리다.
                 shift_following(rest, seg_end(was).filter(|end| *end >= top(was)), seg_end(now));
             }
+            // rhwp가 쪽을 나눌 때 보는 줄은 입힐 때 짠 것이다. 다시 재지는 않는다.
+            if let Err(e) = core.refresh_section_native(self.section as usize) {
+                eprintln!("빛글: 줄 자리 되놓기 실패: {e}");
+            }
         }
-        for (para, joined) in again {
-            let at = TextPos { section: self.section, para: para as u32, offset: 0, cell: Vec::new() };
-            if joined { edit::remeasure(core, &at) } else { edit::beside_float(core, &at) }
+        for para in again {
+            edit::remeasure(core, &TextPos { section: self.section, para: para as u32, offset: 0, cell: Vec::new() });
         }
     }
 

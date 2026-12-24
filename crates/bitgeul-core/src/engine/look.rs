@@ -9,7 +9,7 @@ use rhwp::DocumentCore;
 
 use super::edit::{has_fields, is_split_movable, rhwp_err};
 use super::error::EngineError;
-use super::{cell, edit, format, left_marks, zone, zone_edit};
+use super::{cell, format, left_marks, zone, zone_edit};
 use crate::protocol::TextPos;
 
 /// 고치기 전 문단에서 글을 다시 넣거나 나누는 것만으로는 돌아오지 않는 값. 되살린 문단의 글자 자리가 그때와 같으면
@@ -172,7 +172,6 @@ pub(crate) fn put_looks(core: &mut DocumentCore, near: &TextPos, looks: &[Look])
             let (first, last) = (run[0] as usize, run[run.len() - 1] as usize);
             core.reflow_body_paragraph_range_native(sec, first..last + 1).map_err(rhwp_err("되돌리기: 줄 다시 재기"))?;
         }
-        looks.iter().for_each(|look| edit::beside_float(core, &sibling(near, look.para)));
         return Ok(());
     }
     for q in stale {

@@ -13,6 +13,7 @@ use rhwp::model::paragraph::Paragraph;
 use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 
+use super::band::{Beside, Watched};
 use super::cell::{cell_paragraph, cell_paragraphs};
 use super::edit::{rhwp_err, start_pos};
 use super::error::EngineError;
@@ -28,29 +29,33 @@ use crate::protocol::{CellStep, EditCmd, PicRef, TableRef, TextPos};
 pub(crate) struct Before {
     map: JournalSnapshot,
     rows: Vec<HostRow>,
+    /// 둘러싸기 그림이나 도형 옆 문단들의 줄(`band.rs`).
+    bands: Vec<Beside>,
 }
 
 impl Before {
-    pub(crate) fn of<'a>(core: &DocumentCore, map: JournalSnapshot, cmds: impl IntoIterator<Item = &'a EditCmd>) -> Before {
+    pub(crate) fn of<'a>(core: &DocumentCore, map: JournalSnapshot, cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
+        let bands = Beside::of(core, cmds.clone());
         let mut rows: Vec<HostRow> = Vec::new();
         for pos in cmds.into_iter().map(host_pos) {
             if !rows.iter().rev().any(|r| r.holds(&pos)) {
                 rows.extend(HostRow::of(core, &pos));
             }
         }
-        Before { map, rows }
+        Before { map, rows, bands }
     }
 
     /// `cmds`를 하는(또는 다시 하는) 배치가 지켜볼 것. 칸에 달린 각주나 칸 안 글상자의 글은 표의 높이와 상관없다.
     pub(crate) fn watch<'a>(&self, core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd>) -> Watch {
+        let bands = self.bands.iter().filter_map(|b| b.watch(core)).collect();
         if self.rows.is_empty() {
-            return Watch::default();
+            return Watch { bands, ..Watch::default() };
         }
         let reaches = |c: &&EditCmd| note_make::is_note_cmd(c) || in_table(core, &host_pos(c));
         let mut cells: Vec<TextPos> = cmds.into_iter().filter(reaches).map(host_pos).collect();
         cells.dedup_by_key(|at| (at.section, at.para));
         let rows = self.rows.iter().filter(|r| cells.iter().any(|at| r.holds(at))).cloned().collect();
-        Watch { rows, lost: false }
+        Watch { rows, lost: false, bands }
     }
 
     /// 역연산을 모두 한 뒤에 부른다. 적어 둔 값을 그대로 놓으므로 배치 끝에서 맞출 것이 없다.
@@ -62,12 +67,17 @@ impl Before {
                 eprintln!("빛글: 표 높이 되돌리기 실패: {}", e.detail);
             }
         }
+        for band in &self.bands {
+            if let Err(e) = band.put(core) {
+                eprintln!("빛글: 그림 옆 줄 되돌리기 실패: {}", e.detail);
+            }
+        }
     }
 }
 
 impl From<JournalSnapshot> for Before {
     fn from(map: JournalSnapshot) -> Before {
-        Before { map, rows: Vec::new() }
+        Before { map, rows: Vec::new(), bands: Vec::new() }
     }
 }
 
@@ -78,13 +88,16 @@ pub(crate) struct Watch {
     rows: Vec<HostRow>,
     /// rhwp가 고친 문단의 표시를 잃었을 수 있다.
     lost: bool,
+    /// 요청이 고칠, 둘러싸기 그림이나 도형 옆의 본문 문단들.
+    bands: Vec<Watched>,
 }
 
 impl Watch {
-    /// `at`의 칸에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것.
-    pub(crate) fn at(core: &DocumentCore, at: &TextPos) -> Watch {
+    /// `at`에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것.
+    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>) -> Watch {
         let row = HostRow::of(core, at).filter(|_| in_table(core, at));
-        Watch { rows: row.into_iter().collect(), lost: false }
+        let bands = beside.and_then(|b| b.watch(core)).into_iter().collect();
+        Watch { rows: row.into_iter().collect(), lost: false, bands }
     }
 
     /// 명령을 하기 전에 부른다.
@@ -122,6 +135,7 @@ impl Watch {
         for r in self.rows.iter_mut().filter(|r| r.section == section && r.para >= at) {
             r.para = r.para - gone + new;
         }
+        self.bands.iter_mut().for_each(|b| b.shift(section, at, gone, new));
     }
 }
 
@@ -185,6 +199,13 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     // 바이트만 잃어 rhwp가 본문의 자리를 다른 규칙으로 놓는다(`DocEngine::begin_batch`).
     let edited = |s: u32| core.document().sections.get(s as usize).is_some_and(|sec| sec.raw_stream.is_none());
     watch.rows.retain(|r| !journal.refolded(r.section) && edited(r.section));
+    for band in std::mem::take(&mut watch.bands).iter().filter(|b| !journal.refolded(b.section())) {
+        match band.settle(core) {
+            Ok(changed) => watch.lost |= changed,
+            // 글은 이미 들어갔다. 줄만 rhwp가 잰 대로 남는다.
+            Err(e) => eprintln!("빛글: 그림 옆 줄 맞추기 실패: {}", e.detail),
+        }
+    }
     let done = watch.end(core);
     journal.watch = watch;
     done
