@@ -87,6 +87,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['links', (v) => Array.isArray(v) && v.length === 4 && v.every(isLinkAt)],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
+  ['edit_result_joined', isEditResult],
   ['rich_copy', isRichCopy],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 4 && v.every(isCaret)],
   ['caret_at', (v) => Array.isArray(v) && v.length === 3 && v.every(isCaretAt)],
@@ -441,6 +442,8 @@ describe('찾기 계약', () => {
     // 사라진 되돌리기가 있을 때만 그 수가 있다.
     expect([1, 0, true].map((forgot) => isEditResult({ ...r, forgot }))).toEqual([true, false, false]);
     expect([1, 0, true].map((joined) => isEditResult({ ...r, joined }))).toEqual([true, false, false]);
+    const cmds = find('edit_cmds.json') as unknown[];
+    expect([cmds, [], [...cmds, { kind: 'SplitParagraph' }], cmds[0]].map((ran) => isEditResult({ ...r, ran }))).toEqual([true, false, false, false]);
   });
   test('가짜 백엔드의 찾기는 없는 문서를 UNKNOWN_DOC으로 거절한다', async () => {
     const b = new FakeBackend();

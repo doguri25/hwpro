@@ -1799,11 +1799,13 @@ export class EditorSession {
     const r = await (cmds.some((c) => c.kind === 'InsertZoneField') ? this.arrange(cmds) : this.backend.docEdit(this.docId, cmds, hold ? this.spot() : undefined));
     this.lastRtt = this.now() - t0;
     this.clearSlot();
-    for (const f of this.followers) f.pos = f.pos && followAll(f.pos, cmds, r);
-    const shifts = shiftsOf(cmds, r);
+    // 누름틀 안이라 나누지 않은 줄이 있으면 보낸 것과 다르게 했다. 자리는 정말 한 명령으로 센다.
+    const ran = r.ran ?? cmds;
+    for (const f of this.followers) f.pos = f.pos && followAll(f.pos, ran, r);
+    const shifts = shiftsOf(ran, r);
     for (const s of shifts) this.renumber(s);
     // 순번을 민 고침이 표에 한 일은 그것뿐이다.
-    if (!this.disposed && shifts.length === 0) this.onSent?.(cmds, r);
+    if (!this.disposed && shifts.length === 0) this.onSent?.(ran, r);
     if (this.made) this.made.edits++;
     // 새 고침은 다시 하기를 비운다.
     if (this.vanished?.back === 'redo') this.vanished = null;

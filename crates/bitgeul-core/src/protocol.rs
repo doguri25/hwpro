@@ -1982,6 +1982,10 @@ pub struct EditResult {
     /// 여러 줄을 넣다가 누름틀 안이라 나누지 않고 빈칸으로 이은 줄 수(틀의 값은 한 문단이다). 0이면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub joined: u32,
+    /// 정말 한 명령들. 보낸 묶음의 명령마다 하나씩이다. 누름틀 안이라 나누지 않은 줄이 있어 보낸 것과 다를 때만 채운다(글 끝의 줄바꿈
+    /// 하나뿐이면 `joined`는 0이어도 이것은 있다): 화면은 쥐고 있는 글 자리를 이것으로 옮긴다. 비면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<EditCmd>,
 }
 
 fn is_zero(n: &u32) -> bool {

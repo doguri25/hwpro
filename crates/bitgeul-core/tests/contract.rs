@@ -515,6 +515,18 @@ fn edit_result() -> EditResult {
         held_caret: false,
         forgot: 0,
         joined: 0,
+        ran: vec![],
+    }
+}
+/// 칸의 누름틀에 '가\n나\n'을 붙인 답: 줄 하나를 빈칸으로 이었고, 글 끝의 줄바꿈은 아무것도 넣지 않는 것으로 바뀌었다.
+fn edit_result_joined() -> EditResult {
+    let put = |offset: u32, text: &str| EditCmd::InsertText { at: TextPos { offset, ..cell_pos() }, text: text.into() };
+    EditResult {
+        left_out: vec![],
+        shifts: vec![],
+        joined: 1,
+        ran: vec![put(2, "가"), put(3, " "), put(4, "나"), put(5, "")],
+        ..edit_result()
     }
 }
 /// 머리말·꼬리말·각주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
@@ -780,6 +792,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("rich_copy.json", j(&RichCopy { clip: 3, text: "하나\n둘".into(), dropped: Dropped { tables: 1, pictures: 2, ..Dropped::default() } })),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
+        ("edit_result_joined.json", j(&edit_result_joined())),
         ("caret_zones.json", j(&caret_zones())),
         ("note_sides.json", j(&note_sides())),
         ("format_state.json", j(&format_state())),
@@ -1279,12 +1292,14 @@ fn held_caret_shapes() {
     assert!(stored("edit_result.json").get("heldCaret").is_none());
 }
 
-/// 누름틀 안에 이어 넣은 줄이 있을 때만 `joined`가 있다.
+/// 누름틀 안에 이어 넣은 줄이 있을 때만 `joined`와 `ran`이 있다.
 #[test]
 fn joined_lines_are_told() {
-    let r = serde_json::to_value(EditResult { joined: 2, ..edit_result() }).unwrap();
-    assert_eq!(r["joined"], 2);
-    assert!(stored("edit_result.json").get("joined").is_none());
+    let r = stored("edit_result_joined.json");
+    assert_eq!((&r["joined"], r["ran"].as_array().map(Vec::len)), (&Value::from(1), Some(4)));
+    assert_eq!(serde_json::from_value::<EditResult>(r).unwrap(), edit_result_joined());
+    let plain = stored("edit_result.json");
+    assert!(plain.get("joined").is_none() && plain.get("ran").is_none());
 }
 
 /// 되돌리기 기록에서 사라진 것이 있을 때만 `forgot`이 있다.

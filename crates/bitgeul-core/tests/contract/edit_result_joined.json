@@ -1,0 +1,120 @@
+{
+  "docId": "d1",
+  "revision": 7,
+  "caret": {
+    "pos": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": [
+        {
+          "control": 0,
+          "cell": 0,
+          "para": 1
+        },
+        {
+          "control": 0,
+          "cell": 0,
+          "para": 0
+        }
+      ]
+    },
+    "rect": {
+      "page": 1,
+      "x": 96.5,
+      "y": 120.25,
+      "height": 18.5
+    }
+  },
+  "pageCount": 2,
+  "picture": null,
+  "skipped": 0,
+  "cells": null,
+  "joined": 1,
+  "ran": [
+    {
+      "kind": "InsertText",
+      "at": {
+        "section": 0,
+        "para": 1,
+        "offset": 2,
+        "cell": [
+          {
+            "control": 0,
+            "cell": 0,
+            "para": 1
+          },
+          {
+            "control": 0,
+            "cell": 0,
+            "para": 0
+          }
+        ]
+      },
+      "text": "가"
+    },
+    {
+      "kind": "InsertText",
+      "at": {
+        "section": 0,
+        "para": 1,
+        "offset": 3,
+        "cell": [
+          {
+            "control": 0,
+            "cell": 0,
+            "para": 1
+          },
+          {
+            "control": 0,
+            "cell": 0,
+            "para": 0
+          }
+        ]
+      },
+      "text": " "
+    },
+    {
+      "kind": "InsertText",
+      "at": {
+        "section": 0,
+        "para": 1,
+        "offset": 4,
+        "cell": [
+          {
+            "control": 0,
+            "cell": 0,
+            "para": 1
+          },
+          {
+            "control": 0,
+            "cell": 0,
+            "para": 0
+          }
+        ]
+      },
+      "text": "나"
+    },
+    {
+      "kind": "InsertText",
+      "at": {
+        "section": 0,
+        "para": 1,
+        "offset": 5,
+        "cell": [
+          {
+            "control": 0,
+            "cell": 0,
+            "para": 1
+          },
+          {
+            "control": 0,
+            "cell": 0,
+            "para": 0
+          }
+        ]
+      },
+      "text": ""
+    }
+  ]
+}

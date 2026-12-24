@@ -751,9 +751,18 @@ fn many_lines_pasted_into_a_slot_are_joined() {
         share(i, 3, |o, p, form| {
             let (s, want) = first(form);
             let mut e = open(o);
-            let r = e.apply(&lines(p, s, text), 0).expect("빈 틀에 붙이기");
+            let cmds = lines(p, s, text);
+            let r = e.apply(&cmds, 0).expect("빈 틀에 붙이기");
             assert_eq!(r.caret.pos, at(p, s + joined.chars().count()), "커서는 붙인 글의 끝");
             assert_eq!(r.joined, told, "이은 줄 수");
+            // 답에 실린 명령대로 글자를 세면 문단은 늘지 않고 붙인 글만큼만 는다.
+            assert_eq!(r.ran.len(), cmds.len(), "정말 한 명령: {:?}", r.ran);
+            let end = r.ran.iter().fold(s, |o, c| {
+                let EditCmd::InsertText { at: put, text } = c else { panic!("나누지 않았다: {c:?}") };
+                assert_eq!(*put, at(p, o), "이어서 넣는다");
+                o + text.chars().count()
+            });
+            assert_eq!(end, s + joined.chars().count());
             there_and_back(&mut e, o, p, &want(joined));
             let o = filled(o, p, form);
             for (offset, value) in [(3, format!("교장 {joined}홍길동")), (6, format!("교장 홍길동{joined}"))] {
@@ -768,7 +777,8 @@ fn many_lines_pasted_into_a_slot_are_joined() {
             // 값을 골라 덮어 붙인다.
             let mut e = open(&o);
             let cmds: Vec<EditCmd> = std::iter::once(delete(p, s, s + 6)).chain(lines(p, s, text)).collect();
-            e.apply(&cmds, 0).expect("값을 덮어 붙이기");
+            let r = e.apply(&cmds, 0).expect("값을 덮어 붙이기");
+            assert_eq!((r.ran.len(), &r.ran[..2]), (cmds.len(), &cmds[..2]), "앞의 것은 받은 그대로다");
             there_and_back(&mut e, &o, p, &want(joined));
         });
     }

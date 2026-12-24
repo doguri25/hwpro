@@ -742,6 +742,7 @@ impl DocEngine {
         r.keep_caret = keep_caret;
         r.left_out = left_out;
         r.joined = lines.told();
+        r.ran = lines.ran();
         r.shifts = was.map_or_else(Vec::new, |w| w.shifts(&self.core));
         Ok(r)
     }
@@ -1370,6 +1371,7 @@ impl DocEngine {
             held_caret: false,
             forgot: self.history.take_forgot(),
             joined: 0,
+            ran: Vec::new(),
         }
     }
 

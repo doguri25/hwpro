@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FakeBackend } from '../backend.fake';
+import { FindSession } from '../find/findSession.svelte';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
 import { drained, EditorSession } from './editor.svelte';
 import { follow, followAll, followTable, shiftRef } from './follow';
@@ -302,5 +303,39 @@ describe('편집 세션의 지킴이', () => {
     ed.dispatch({ kind: 'undo' });
     await ed.idle();
     expect(f.at()).toBeNull();
+  });
+
+  // 핵심부는 누름틀 안에 붙인 줄을 나누지 않고 잇는다(값은 한 문단이다). 답의 `ran`이 정말 한 명령이다.
+  it.each([
+    ['가\n나\n다', ['가', ' ', '나', ' ', '다'], 2],
+    ['값\n', ['값', ''], undefined],
+  ])('누름틀에 붙인 여러 줄(%j)은 아래쪽 자리를 밀지 않는다', async (text, pieces, joined) => {
+    const fake = new FakeBackend({ clock: () => 0 });
+    const { docId } = fake.addEditable('a.hwp', ['성명: ', '시험 하나', '시험 둘', '시험 셋']);
+    const ed = new EditorSession(fake, docId, () => {});
+    const real = fake.docEdit.bind(fake);
+    let offset = 4;
+    const ran = pieces.map((t): EditCmd => ({ kind: 'InsertText', at: at(0, (offset += t.length) - t.length), text: t }));
+    vi.spyOn(fake, 'docEdit').mockImplementationOnce(async (id) => ({ ...(await real(id, ran)), ...(joined ? { joined } : {}), ran }));
+    // 늦게 들어올 그림의 자리, 바꾸기에서 뺀 곳, 고른 표.
+    const kept = ed.follow(at(2, 1));
+    const find = new FindSession(fake, docId, () => null, undefined, (pos) => ed.follow(pos));
+    find.setInput('"시험" "검사');
+    await vi.waitFor(() => expect(find.result?.total).toBe(3));
+    find.toggle(1);
+    const table = { section: 0, para: 3, cell: [], control: 0 };
+    let moved: unknown;
+    ed.onSent = (cmds, r) => (moved = followTable(table, cmds, r));
+    await ed.caretAt(at(0, 4));
+    ed.dispatch({ kind: 'paste', text });
+    await ed.idle();
+    expect(fake.textOf(docId)).toEqual([`성명: ${pieces.join('')}`, '시험 하나', '시험 둘', '시험 셋']);
+    expect([kept.at(), moved]).toEqual([at(2, 1), table]);
+    const { revision } = await fake.docFind(docId, '시험');
+    find.docChanged(revision);
+    await vi.waitFor(() => expect(find.result?.revision).toBe(revision));
+    expect([[...find.excluded], find.freed]).toEqual([[1], 0]);
+    find.dispose();
+    ed.dispose();
   });
 });

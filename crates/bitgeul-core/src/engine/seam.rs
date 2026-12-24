@@ -243,6 +243,10 @@ pub(crate) struct Lines {
     typed: Option<TextPos>,
     /// 나누지 않고 이은 줄 가운데 뒤에 줄이 더 있던 것.
     told: u32,
+    /// 정말 한 명령들과, 그 가운데 받은 것과 다르게 한 것(나누지 않은 줄)이 있는가. 여러 줄일 때만 모으고, 엔진이 붙인 모양은 뺀다. 서식까지
+    /// 붙인 것은 모으지 않는다: 화면이 답의 커서로 안다.
+    ran: Vec<EditCmd>,
+    turned: bool,
 }
 
 impl Lines {
@@ -258,6 +262,11 @@ impl Lines {
         self.told
     }
 
+    /// 정말 한 명령들(`EditResult.ran`). 모두 받은 그대로 했으면 비어 있다.
+    pub(crate) fn ran(self) -> Vec<EditCmd> {
+        if self.turned { self.ran } else { Vec::new() }
+    }
+
     /// `cmd`를 지금 문서에서 할 명령으로 바꾼다. `todo`는 그 뒤에 할 명령들이고 `paste`는 이것들을 푼 서식까지 붙이기다. 나누지 않았으면 그
     /// 자리들도 옮긴다.
     pub(crate) fn next<'a>(
@@ -271,7 +280,15 @@ impl Lines {
         if !self.many {
             return cmd;
         }
-        self.join(core, journal, &cmd, todo, paste).map_or(cmd, Cow::Owned)
+        let own = paste.is_none();
+        let cmd = match self.join(core, journal, &cmd, todo, paste) {
+            Some(instead) => Cow::Owned(instead),
+            None => cmd,
+        };
+        if own && !matches!(&*cmd, EditCmd::FormatChars { props, .. } if props.brush.is_some()) {
+            self.ran.push(cmd.clone().into_owned());
+        }
+        cmd
     }
 
     /// 틀 안에서 나누려는 것이면 나누기 대신 할 넣기.
@@ -309,6 +326,7 @@ impl Lines {
         let more = todo.iter().any(|c| matches!(&**c, EditCmd::InsertText { at: next, text } if !text.is_empty() && same_container(next, at)));
         let gap = p.text.chars().take(at.offset as usize).last().is_some_and(|c| !c.is_whitespace());
         self.told += u32::from(more);
+        self.turned = true;
         let text = if more && gap { " " } else { "" };
         let end = end_of(at, text);
         // 이은 줄은 제 문단이 아니다: 그 줄들에 입힐 문단 모양과 빈 줄의 글자 모양은 입힐 데가 없다.
