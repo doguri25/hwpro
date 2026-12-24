@@ -163,6 +163,10 @@ fn shapes_after(p: &Paragraph, (a, b): (usize, usize), (first, last): (u32, u32)
         push(&mut out, raw(last), p.char_shapes.iter().rfind(|r| r.start_pos <= last).or(p.char_shapes.first()).map(|r| r.char_shape_id));
     }
     out.extend(rest);
+    if out.is_empty() {
+        // 글이 하나도 남지 않은 문단도 옛 글의 모양을 지킨다(빈 구간은 0번 모양으로 읽히고 저장된다).
+        push(&mut out, 0, p.char_shape_id_at(a));
+    }
     out
 }
 
@@ -256,7 +260,9 @@ mod tests {
                     theirs.replace_text_inheriting_char_shapes(a, b - a, text);
                     let look = |p: &Paragraph| {
                         let each: Vec<_> = (0..p.text.chars().count()).map(|i| (p.char_shape_id_at(i), p.nb_space_is_control_at(i))).collect();
-                        (p.text.clone(), p.char_offsets.clone(), p.char_count, each, p.literal_figure_spaces.clone(), p.tab_extended.clone(), p.control_mask & (1 << 0x1e))
+                        // 글을 모두 지워도 문단의 모양은 남는다.
+                        let empty = p.text.is_empty().then(|| p.char_shapes.iter().map(|r| (r.start_pos, r.char_shape_id)).collect::<Vec<_>>());
+                        (p.text.clone(), p.char_offsets.clone(), p.char_count, (each, empty), p.literal_figure_spaces.clone(), p.tab_extended.clone(), p.control_mask & (1 << 0x1e))
                     };
                     assert_eq!(look(&mine), look(&theirs), "{a}..{b} {text:?}");
                 }

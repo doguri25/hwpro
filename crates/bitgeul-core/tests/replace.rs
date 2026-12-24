@@ -555,6 +555,75 @@ fn text_beside_a_form_field_stays_out_of_it() {
     }
 }
 
+/// 본문 문단 2와 칸 1의 글을 `texts`로 채우고 `put`으로 표식을 단 문서.
+fn marked_fixture(hwpx: bool, texts: &[&str], put: impl Fn(&mut rhwp::DocumentCore, &TextPos)) -> Vec<u8> {
+    let mut e = DocEngine::open(&edit_fixture(EditFixture::Table)).expect("열기");
+    for at in [body(2, 0), cp(1, 0, 0)] {
+        let old = para_of(&e, &at).text.chars().count() as u32;
+        e.apply(&[EditCmd::DeleteRange { from: at.clone(), to: TextPos { offset: old, ..at.clone() } }], 0).expect("비우기");
+        for (i, t) in texts.iter().enumerate().rev() {
+            if i + 1 < texts.len() {
+                e.apply(&[EditCmd::SplitParagraph { at: at.clone() }], 0).expect("나누기");
+            }
+            e.apply(&[EditCmd::InsertText { at: at.clone(), text: t.to_string() }], 0).expect("글");
+        }
+    }
+    let core = e.core_mut_for_test();
+    for at in [body(2, 0), cp(1, 0, 0)] {
+        put(core, &at);
+    }
+    core.document_mut().sections[0].raw_stream = None;
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+
+/// 형광펜을 칠한 낱말이 문단 글 전부면, 빈 글로 바꾼 뒤에 친 글도 그 문단의 글자 모양이다.
+#[test]
+fn an_emptied_paragraph_keeps_its_letter_shape() {
+    use rhwp::model::paragraph::{CharShapeRef, RangeTag};
+
+    let shape = |e: &DocEngine, at: &TextPos| {
+        let p = para_of(e, at);
+        let id = p.char_shapes.first().map_or(0, |r| r.char_shape_id);
+        let s = &e.core_for_test().document().doc_info.char_shapes[id as usize];
+        (p.char_shapes.len(), s.bold, s.base_size)
+    };
+    let hwp = marked_fixture(false, &["작성"], |core, at| {
+        let raw = r#"{"bold":true,"fontSize":2300}"#;
+        core.apply_char_format_native(0, 2, 0, 2, raw).expect("모양");
+        let id = core.document().sections[0].paragraphs[2].char_shapes[0].char_shape_id;
+        let sec = &mut core.document_mut().sections[0];
+        let p = match at.cell.first() {
+            None => &mut sec.paragraphs[2],
+            Some(s) => {
+                let Control::Table(t) = &mut sec.paragraphs[1].controls[0] else { panic!("표 아님") };
+                &mut t.cells[s.cell as usize].paragraphs[0]
+            }
+        };
+        p.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: id }];
+        p.range_tags = vec![RangeTag { start: 0, end: 2, tag: 0x0200_FFFF }];
+    });
+    let hwpx = rhwp::DocumentCore::from_bytes(&hwp).expect("열기").export_hwpx_native().expect("내보내기");
+    for o in [hwp, hwpx] {
+        for at in [body(2, 0), cp(1, 0, 0)] {
+            let mut e = DocEngine::open(&o).unwrap();
+            let want = shape(&e, &at);
+            assert_eq!(want, (1, true, 2300), "{at:?}");
+            assert_eq!(para_of(&e, &at).markpen_marks.len(), 2, "{at:?}");
+            let end = TextPos { offset: 2, ..at.clone() };
+            e.apply(&[replace(at.clone(), end, "", "작성")], 0).unwrap();
+            assert_eq!(shape(&e, &at), want, "{at:?}: 빈 문단");
+            let saved = save(&mut e);
+            assert_eq!(shape(&DocEngine::open(&saved).unwrap(), &at), want, "{at:?}: 빈 문단의 저장본");
+            e.apply(&[EditCmd::InsertText { at: at.clone(), text: "새".into() }], 5000).unwrap();
+            assert_eq!(shape(&e, &at), want, "{at:?}: 친 글");
+            let saved = save(&mut e);
+            assert_eq!(shape(&DocEngine::open(&saved).unwrap(), &at), want, "{at:?}: 친 글의 저장본");
+            while e.undo(9000).unwrap().is_some() {}
+            assert!(save(&mut e) == o, "{at:?}: 되돌린 저장본");
+        }
+    }
+}
+
 /// 형광펜을 칠한 낱말을 바꾸면 새 낱말에 칠이 남고, 곁의 글을 바꾸면 칠이 번지지 않는다.
 #[test]
 fn a_highlight_covers_the_word_that_replaces_its_own() {
