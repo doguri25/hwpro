@@ -194,6 +194,7 @@
       <input
         type="text"
         bind:this={input}
+        data-rest
         bind:value
         {onkeydown}
         onfocus={() => (focused = true)}

@@ -35,6 +35,7 @@
     cells = null,
     ontablekey,
     ontablelate,
+    aside,
     blocked = false,
     frozen = false,
     hidden = false,
@@ -72,6 +73,8 @@
     ontablekey?: (it: TableIntent) => Promise<void> | false;
     /** 바뀐 표를 제때 읽지 못해 끈 칸을 고르지 못했다. */
     ontablelate?: () => void;
+    /** 글쇠를 편집보다 먼저 보는 쪽(떠 있는 제안 카드). true면 그쪽이 받은 것이라 문서를 고치지 않는다. 조합 중에는 묻지 않는다. */
+    aside?: (e: KeyboardEvent) => boolean;
     /**
      * 기록 부채가 펼쳐져 있다(M3g): 글자 넣기·조합·붙여넣기·잘라내기·끌어 놓기·종이 누르기를 문서로 보내지 않는다.
      * 글쇠는 막지 않고 그대로 올려 보낸다(창 글쇠 처리 앞에서 부채가 받는다).
@@ -373,6 +376,11 @@
   function onkeydown(e: KeyboardEvent): void {
     lastInputAt = performance.now();
     if (blocked) return;
+    if (!inIme(e) && e.keyCode !== 229 && ime.held === '' && aside?.(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // 맥의 고쳐 쓰기: 입력기가 놓은 글쇠면 들고 있던 글자부터 끝맺는다. Backspace는 그 글자를 지우는 것으로 끝난다.
     if (ime.held !== '' && settles(e)) {
       feed({ t: 'settle', erase: e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey }, e);
@@ -794,6 +802,7 @@
 <textarea
   bind:this={ta}
   class="surface"
+  data-rest
   aria-label="문서 편집"
   spellcheck="false"
   autocomplete="off"

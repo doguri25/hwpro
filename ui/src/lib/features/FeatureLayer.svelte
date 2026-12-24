@@ -35,7 +35,7 @@
     onfocusreturn,
     ai = null,
     activeDocId = null,
-    leaving = false,
+    ahead = false,
     rec = null,
     summary = null,
     oninsertsummary,
@@ -52,8 +52,8 @@
     onfocusreturn?: () => void;
     ai?: AiSession | null;
     activeDocId?: string | null;
-    /** 닫기나 끝내기를 묻는 카드가 떠 있다. */
-    leaving?: boolean;
+    /** 이 층 밖의 것이 제안 카드보다 앞에 떠 있다: 닫기·끝내기 물음, 저장 카드, 기록 부채. */
+    ahead?: boolean;
     rec?: RecSession | null;
     summary?: SummarySession | null;
     oninsertsummary?: (text: string, lines: ParaLine[]) => Promise<boolean>;
@@ -132,16 +132,31 @@
   let recentOpen = $state(false);
   let recentView = $state<ReturnType<typeof RecentCard>>();
   const opened = $derived(settingsOpen || pdf !== null || print !== null || recentOpen);
-  // 사용자가 연 카드나 닫기·끝내기 물음이 있으면 제안 카드는 기다렸다가 뜬다(가려진 채 초점을 가져가지 않게).
+  // 지난 녹음 목록(`/녹음목록`).
+  let listOpen = $state(false);
+
+  // ---- 제안 카드: 앞에 열린 것이 있으면 기다렸다가 뜬다(가려지거나 하던 일에서 초점을 가져가지 않게). ----
   const aiHere = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
-  const aiCard = $derived(aiHere && !opened && !leaving);
+  const linkHere = $derived(!!link?.shown && link.shown.docId === activeDocId);
+  const memoHere = $derived(!!memo?.shown && memo.docId === activeDocId);
+  const checkHere = $derived(!!check?.shown && check.docId === activeDocId);
+  const listHere = $derived(listOpen && !!rec && !!recordings);
+  /** 제안 카드가 뜨면 물러날 카드(`.yields`)에 초점이 있었다. 초점이 다른 곳으로 가면 풀린다. */
+  let inOther = $state(false);
+  const working = $derived(inOther && (linkHere || memoHere || checkHere || listHere || !!summary?.open));
+  const held = $derived(opened || ahead || working);
+  const aiCard = $derived(aiHere && !held);
   let aiView = $state<ReturnType<typeof AiCard>>();
   // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
-  const front = $derived(opened || aiHere);
+  const front = $derived(opened || aiCard);
+
+  function onfocusin(e: FocusEvent) {
+    inOther = e.target instanceof Element && !!e.target.closest('.yields');
+  }
 
   /** 제안이 와도 카드가 기다려야 한다. */
   export function holdsAi(): boolean {
-    return opened || leaving;
+    return held;
   }
 
   export function isAiShown(): boolean {
@@ -163,13 +178,12 @@
     recentOpen = true;
   }
   // 링크를 열지 묻는 동안에는 검사·목록·요약이 물러난다.
-  const linkShown = $derived(!!link?.shown && link.shown.docId === activeDocId && !front);
+  const linkShown = $derived(linkHere && !front);
   const others = $derived(front || linkShown);
   // 지난 녹음 목록도 같은 자리다. 검사 카드와 요약 카드는 그동안 물러나고, 닫으면 다시 보인다.
-  let listOpen = $state(false);
-  const listShown = $derived(listOpen && !!rec && !!recordings && !others);
-  const memoShown = $derived(!!memo?.shown && memo.docId === activeDocId && !others && !listShown);
-  const checkShown = $derived(!!check?.shown && check.docId === activeDocId && !others && !listShown && !memoShown);
+  const listShown = $derived(listHere && !others);
+  const memoShown = $derived(memoHere && !others && !listShown);
+  const checkShown = $derived(checkHere && !others && !listShown && !memoShown);
   /** 오른쪽 위에 다른 카드가 떠 있다. 겹치지 않게 그동안 요약 카드는 그리지 않는다(세션은 그대로라 닫히면 다시 보인다). */
   const covered = $derived(others || checkShown || listShown || memoShown);
   const summaryShown = $derived(!!summary?.open && !covered);
@@ -239,6 +253,8 @@
   });
 </script>
 
+<svelte:document {onfocusin} />
+
 {#if recent && recentOpen}
   <RecentCard
     bind:this={recentView}
@@ -267,6 +283,7 @@
 {#if ai?.shown && aiCard}
   {#key ai.shown}<AiCard bind:this={aiView} session={ai} onaccept={() => void ai.accept().then(() => { if (!ai.shown) onfocusreturn?.(); })} onclose={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
 {/if}
+<div class="yields">
 {#if link?.shown && linkShown}
   {#key link.shown}
     <LinkCard link={link.shown} onopen={() => { void link.open(); onfocusreturn?.(); }} onclose={() => { link.close(); onfocusreturn?.(); }} />
@@ -278,6 +295,7 @@
 {#if check && checkShown}
   <CheckCard session={check} onclose={() => { check.close(); onfocusreturn?.(); }} />
 {/if}
+</div>
 {#if rec && panelShown}
   <RecordPanel
     bind:this={recPanel}
@@ -292,6 +310,7 @@
     {player}
   />
 {/if}
+<div class="yields">
 {#if rec && recordings && listShown}
   <RecordingsCard
     bind:this={listView}
@@ -321,3 +340,8 @@
     {recBusy}
   />
 {/if}
+</div>
+
+<style>
+  .yields { display: contents; }
+</style>

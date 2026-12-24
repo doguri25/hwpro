@@ -1,12 +1,13 @@
 <script lang="ts">
   // 제안 카드(첫 바퀴 D3): `chrome/Suggestion.svelte`에 지금 곳 하나를 보인다(표기 검사 카드와 같은 몸짓).
   // Enter는 아직 보지 않은 곳이 있으면 다음, 다 봤으면 반영. → ← 다른 곳, Delete 빼기·다시 넣기, Esc 닫기(문서·기록 그대로).
-  import { tick, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import Announce from '../a11y/Announce.svelte';
   import Suggestion from '../chrome/Suggestion.svelte';
   import { partsOf, type Part } from './aiParts';
   import type { AiSession } from './aiSession.svelte';
   import { AI_TEXT } from './aiText';
+  import { mayTake, typing } from './cardFocus';
 
   let { session, onaccept, onclose }: { session: AiSession; onaccept: () => void; onclose: () => void } = $props();
 
@@ -14,6 +15,8 @@
   const LONG = 60;
 
   let box = $state<HTMLElement>();
+  /** 카드 안에 초점이 있다: 적어 둔 글쇠가 듣는다. */
+  let inside = $state(false);
   const resp = $derived(session.shown?.resp ?? null);
   const change = $derived(resp?.changes[session.at] ?? null);
   const many = $derived(session.total > 1);
@@ -34,7 +37,7 @@
   const label = $derived(AI_TEXT.cardLabel(session.at, session.total));
   const title = $derived(AI_TEXT.cardTitle(session.left, session.total));
 
-  /** 막대에서 카드로 부른다. 방금 친 Enter의 끝이 카드의 단추를 누르지 않게 그린 때를 새로 잰다. */
+  /** 막대나 종이에서 카드로 부른다. 방금 친 Enter의 끝이 카드의 단추를 누르지 않게 그린 때를 새로 잰다. */
   export function call(): void {
     session.drawn();
     focus();
@@ -45,21 +48,18 @@
     box?.querySelector<HTMLButtonElement>('button.ok')?.focus({ preventScroll: true });
   }
 
-  /** 막대나 종이에서 글을 치고 있다(적어 둔 글이 있거나 조합하는 중). 초점을 빼앗으면 치던 글이 끊긴다. */
-  function typing(): boolean {
-    const el = document.activeElement;
-    const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
-    return (field && el.value !== '') || !!session.shown?.editor.composing;
-  }
-
-  // 뜰 때, 그리고 카드 안에 초점이 있는 채 보이는 곳이 바뀔 때 초점을 맞춘다.
+  // 뜰 때, 그리고 카드 안에 초점이 있는 채 보이는 곳이 바뀔 때 초점을 맞춘다. 앞의 카드가 닫히며 돌려놓는 초점보다 늦게, 그릴 때 한다.
   let first = true;
   $effect(() => {
     void session.at;
     void session.out;
-    const mine = first || (untrack(() => box)?.contains(document.activeElement) ?? false) || document.activeElement === document.body;
+    const el = document.activeElement;
+    const [fresh, mine] = [first, first ? mayTake(undefined) : el === document.body || !!untrack(() => box)?.contains(el)];
     first = false;
-    if (mine) void tick().then(() => !typing() && focus());
+    const frame = requestAnimationFrame(() => {
+      if ((mine || (fresh && mayTake(box))) && !typing(session.shown?.editor.composing ?? '')) focus();
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   // 지금 곳을 화면에 그린 때를 세션에 알린다: 그때부터 본 것이다.
@@ -89,9 +89,9 @@
   }
 </script>
 
-<!-- 카드 안 단추가 키보드 길이다. 바깥 상자는 글쇠만 받는다. -->
+<!-- 카드 안 단추가 키보드 길이다. 바깥 상자는 글쇠와 초점만 듣는다. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="ai-card" bind:this={box} {onkeydown} data-testid="ai-card">
+<div class="ai-card" bind:this={box} {onkeydown} onfocusin={() => (inside = true)} onfocusout={() => (inside = false)} data-testid="ai-card">
   <Suggestion
     {label}
     {title}
@@ -99,6 +99,7 @@
     {note}
     hint={many ? AI_TEXT.keys(skipped) : undefined}
     dim={skipped}
+    keys={inside}
     accept={more ? AI_TEXT.next : AI_TEXT.accept}
     {onaccept}
     oncancel={onclose}

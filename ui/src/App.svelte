@@ -19,6 +19,7 @@
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiSession, type AiEditor } from './lib/ai/aiSession.svelte';
   import { AI_TEXT } from './lib/ai/aiText';
+  import { forCard } from './lib/ai/cardFocus';
   import { RecSession } from './lib/rec/recSession.svelte';
   import { dataChanged, wipedVersion } from './lib/settings/dataChanged.svelte';
   import { defaultsSession } from './lib/defaults/defaultsSession.svelte';
@@ -822,7 +823,7 @@
     // AI가 이 문서의 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
     if (ai.cancel(store.activeId)) return;
     // 카드가 떠 있으면 카드만 닫는다(기다리는 동안 막대에 새로 적은 글을 지우지 않게).
-    if (featureLayer?.isAiShown()) return ai.dismiss();
+    if (aiCardUp) return ai.dismiss();
     if (tab) tab.view.bar = '';
     find?.clear();
     focusViewSoon();
@@ -850,6 +851,8 @@
     reveal: (rects) => docView?.revealRects(rects),
     waits: (docId) => (docId !== store.activeId ? 'away' : featureLayer?.holdsAi() ? 'behind' : null),
   });
+  /** 제안 카드가 화면에 떠 있다(기다리는 중이면 false). */
+  const aiCardUp = $derived(featureLayer?.isAiShown() ?? false);
   // 두 번째 바퀴 K1 표기 검사: `/검사`가 규칙으로 살핀다. 카드는 FeatureLayer가, 덧그림은 DocView가 그린다.
   const check = new CheckSession(backend, {
     say: (text, ms) => say(text, ms),
@@ -998,6 +1001,14 @@
     };
     const o = await ai.send(text, { docId: t.docId, range, editor: aiEditor(t.docId), settle: settleFor(t.docId, false), arrived });
     if (o === 'pending') featureLayer?.callAi();
+  }
+
+  /** 제안 카드가 떠 있는 동안 종이에서 친 글쇠: 카드에도 적힌 글쇠면 문서를 고치지 않고 카드로 간다(막대의 Enter와 같다). */
+  function aiKey(e: KeyboardEvent): boolean {
+    if (!aiCardUp || !forCard(e)) return false;
+    say(AI_TEXT.pending, 6000);
+    featureLayer?.callAi();
+    return true;
   }
 
   /** 입력 막대에서 글을 냈을 때: 고칠 수 없는 문서면 이유를 보인다. */
@@ -1421,7 +1432,10 @@
     return { docId, format: t.format, newDoc: !!t.newDoc, editable: s.editable.editable, originalKept: s.originalKept, revision: s.revision, save: s.save };
   }
 
+  /** 저장 카드가 열려 있다. */
+  let saveCard = $state(false);
   function onSaveCard(docId: string | null) {
+    saveCard = docId !== null;
     if (docId === null) return changesSession.close();
     void changesSession.open(() => changesDoc(docId), settleFor(docId, false));
   }
@@ -1871,7 +1885,7 @@
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
   {#each views.shown as t (t.docId)}
     {@const on = t.docId === store.activeId}
-    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => store.noteRevision(t.docId, rev)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); ai.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && ai.shown?.docId === t.docId ? ai : null} aiMarks={on && ai.shown?.docId !== t.docId && memo.docId === t.docId && memo.rects.length > 0 ? [memo.rects] : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || ai.shown?.docId === t.docId} />
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => store.noteRevision(t.docId, rev)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); ai.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && aiCardUp ? ai : null} aiMarks={on && !aiCardUp && memo.docId === t.docId && memo.rects.length > 0 ? [memo.rects] : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || ai.shown?.docId === t.docId} onpaperkey={aiKey} />
   {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {recent} onrecent={(id) => void openRecent(id)} onmorerecent={() => void feature({ kind: 'recent', arg: '' })} {dragging} />{/if}
@@ -1909,7 +1923,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} leaving={exitAsk !== null || closeCard !== null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} ahead={exitAsk !== null || closeCard !== null || saveCard || !!fan?.open} />
 
   <input
     bind:this={pictureInput}

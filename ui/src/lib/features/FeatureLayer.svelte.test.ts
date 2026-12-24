@@ -19,23 +19,24 @@ test('제안 카드는 그 문서에서, 앞에 연 카드와 닫기·끝내기 
   const ai = new AiSession(backend, () => {});
   const editor = { revision: 0, composing: '', tryBatch: async () => ({ result: null, error: null }) };
   await ai.send('고쳐', { docId, range: () => ({ from: at(0), to: at(2) }), editor });
-  const props = $state({ ai, activeDocId: docId, leaving: false });
+  const props = $state({ ai, activeDocId: docId, ahead: false });
   const layer: Record<string, any> = mount(FeatureLayer, { target: document.body, props });
   cleanup = () => void unmount(layer);
   /** 카드가 떠 있고 초점이 거기 있는가. */
   const shown = async () => {
     flushSync();
     for (let i = 0; i < 8; i++) await tick();
+    await new Promise((r) => requestAnimationFrame(r));
     const card = document.querySelector('[data-testid="ai-card"]');
     expect(layer.isAiShown()).toBe(!!card);
     if (card) expect(document.activeElement?.className).toContain('ok');
     return !!card;
   };
   expect(await shown()).toBe(true);
-  props.leaving = true;
+  props.ahead = true;
   expect(await shown()).toBe(false);
   expect(layer.holdsAi()).toBe(true);
-  props.leaving = false;
+  props.ahead = false;
   expect(await shown()).toBe(true);
   props.activeDocId = 'b';
   expect(await shown()).toBe(false);

@@ -109,6 +109,7 @@
     ai = null,
     check = null,
     menuBlocked = false,
+    onpaperkey,
     hidden = false,
     onlink,
   }: {
@@ -159,6 +160,8 @@
     check?: CheckSession | null;
     /** 종이를 막는 것(AI 카드)이 떠 있어 오른쪽 단추 메뉴를 띄우지 않는다. */
     menuBlocked?: boolean;
+    /** 종이에서 친 글쇠를 편집보다 먼저 본다(`EditSurface`의 `aside`). */
+    onpaperkey?: (e: KeyboardEvent) => boolean;
     /** 다른 탭을 보고 있다: 그리지 않고 초점과 글쇠를 받지 않으며, 하던 일만 마친다(DocViews가 띄우고 내린다). */
     hidden?: boolean;
     /** Ctrl(맥은 ⌘)을 누른 채 종이를 눌렀다(쪽 좌표). 링크인지는 위쪽이 묻는다. */
@@ -1464,6 +1467,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
   class="scroller"
+  data-rest
   class:hidden
   inert={hidden}
   bind:this={scroller}
@@ -1635,6 +1639,7 @@
         ontablelate={() => say(TABLE_TEXT.late)}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
+        aside={onpaperkey}
         blocked={!!fan?.open || held}
         frozen={held}
         {hidden}

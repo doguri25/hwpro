@@ -246,7 +246,7 @@ test('설정이 떠 있는 동안 온 제안은 설정을 닫은 뒤에 뜬다',
   await page.keyboard.press('Enter');
   const island = page.getByTestId('settings-island');
   await expect(island).toBeVisible();
-  await expect(notice(page)).toHaveText('AI 제안이 왔습니다. 앞에 열린 카드를 닫으면 볼 수 있습니다.');
+  await expect(notice(page)).toHaveText('AI 제안이 왔습니다. 앞에 열린 것을 닫으면 볼 수 있습니다.');
   await expect(card(page)).toHaveCount(0);
   await read(page);
   await page.keyboard.press('Enter');
@@ -255,6 +255,44 @@ test('설정이 떠 있는 동안 온 제안은 설정을 닫은 뒤에 뜬다',
   await expect(island).toBeHidden();
   await expect(card(page).getByRole('button', { name: /반영/ })).toBeFocused();
   await expect(page.getByTestId('ai-mark').first()).toBeVisible();
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expectPara(request, path, 0, '빛글 (고침) 시험 1-1');
+});
+
+test('기록 부채를 접은 뒤에 카드가 뜨고, 종이에서 친 글쇠는 문서를 고치지 않고 카드로 간다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', `ai-paper-${theme}`);
+  await openForEdit(page, theme, path);
+  const slow = await slowAnswer(page, 1500);
+  await pickWord(page);
+  await bar(page).fill('더 공손하게');
+  await bar(page).press('Enter');
+  await slow.sent;
+  await bar(page).fill('/기록');
+  await bar(page).press('Enter');
+  const fan = page.getByRole('listbox', { name: '지난 모습' });
+  await expect(fan).toBeVisible();
+  await expect(notice(page)).toHaveText('AI 제안이 왔습니다. 앞에 열린 것을 닫으면 볼 수 있습니다.');
+  await expect(card(page)).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(fan).toHaveCount(0);
+  const ok = card(page).locator('button.ok');
+  await expect(ok).toBeFocused();
+  await expect(ok.locator('.keycap')).toBeVisible();
+
+  await bar(page).fill('/쪽 1');
+  await bar(page).press('Enter');
+  await expect(ok).not.toBeFocused();
+  await expect(ok.locator('.keycap')).toBeHidden();
+  const dir = process.env.BITGEUL_SHOT_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/ai-paper-${theme}.png` });
+  for (const key of ['Delete', 'Enter']) {
+    await clickGlyph(page, '시');
+    await page.keyboard.press(key);
+    await expect(ok).toBeFocused();
+  }
+  await expect(card(page)).toContainText('빛글 (고침)');
+  await expectPara(request, path, 0, '빛글 시험 1-1');
   await read(page);
   await page.keyboard.press('Enter');
   await expectPara(request, path, 0, '빛글 (고침) 시험 1-1');

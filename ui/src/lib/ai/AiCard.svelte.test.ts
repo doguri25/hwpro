@@ -48,6 +48,7 @@ async function card(paras = ['가 하나', '나 하나', '다 하나'], before?:
   backend.aiSuggest = async (...a) => ({ ...(await suggest(...a)), dropped });
   const ai = new AiSession(backend, (t) => void said.push(t), { now: () => clock });
   const bar = document.createElement('input');
+  bar.dataset.rest = '';
   const target = document.createElement('div');
   document.body.append(bar, target);
   before?.(bar, editor);
@@ -182,6 +183,17 @@ describe('AiCard', () => {
       editor.composing = '하';
     });
     expect(document.activeElement).toBe(ime.bar);
+    // 다른 카드나 도구의 단추에 있다: 그 단추를 누르려던 Enter를 카드가 받지 않는다. 글쇠 표시도 감춘다.
+    const busy = await card(undefined, (bar) => {
+      delete bar.dataset.rest;
+      bar.focus();
+    });
+    expect(document.activeElement).toBe(busy.bar);
+    const caps = () => [...busy.target.querySelectorAll('.keycap')].map((e) => e.classList.contains('off'));
+    expect(caps()).toEqual([true, true]);
+    busy.call();
+    flushSync();
+    expect(caps()).toEqual([false, false]);
   });
 });
 

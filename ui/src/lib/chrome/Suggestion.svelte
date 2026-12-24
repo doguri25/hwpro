@@ -7,6 +7,7 @@
     note,
     hint,
     dim = false,
+    keys = true,
     accept = '반영',
     cancel = '취소',
     extra = [],
@@ -25,6 +26,8 @@
     hint?: string;
     /** 이 고침은 빠졌다: 고치기 전·후를 흐리게 보인다. */
     dim?: boolean;
+    /** 카드가 글쇠를 듣고 있다. 아니면 글쇠 표시를 감춘다(단추가 옮겨 가지 않게 자리는 둔다). */
+    keys?: boolean;
     /** Enter 단추의 이름. null이면 그 단추가 없다(알리기만 하는 카드). */
     accept?: string | null;
     /** Esc 단추의 이름. */
@@ -54,19 +57,19 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <p class="note" tabindex={note.length > 90 && rows.some((r) => r.parts) ? 0 : undefined}>{note}</p>
   {/if}
-  {#if hint}<p class="hint">{hint}</p>{/if}
+  {#if hint}<p class="hint" class:off={!keys}>{hint}</p>{/if}
   <div class="btns">
     {#if accept !== null}
-      <button class="ok" onclick={() => onaccept?.()}><span>{accept}</span><span class="keycap">Enter</span></button>
+      <button class="ok" onclick={() => onaccept?.()}><span>{accept}</span><span class="keycap" class:off={!keys}>Enter</span></button>
     {/if}
     {#each extra as b (b.text)}
       <button class="no" aria-label={b.label} title={b.label} onclick={b.onclick}>
         <span>{b.text}</span>
-        {#if b.key}<span class="keycap">{b.key}</span>{/if}
+        {#if b.key}<span class="keycap" class:off={!keys}>{b.key}</span>{/if}
         {#if b.count !== undefined}<span class="count">{b.count}</span>{/if}
       </button>
     {/each}
-    <button class="no" onclick={() => oncancel?.()}><span>{cancel}</span><span class="keycap">Esc</span></button>
+    <button class="no" onclick={() => oncancel?.()}><span>{cancel}</span><span class="keycap" class:off={!keys}>Esc</span></button>
   </div>
 </section>
 
@@ -102,6 +105,7 @@
   .tall dd.long { max-height: clamp(60px, calc(50vh - 280px), 200px); }
   .tall .note { max-height: 74px; overflow-y: auto; }
   .hint { margin: 0 0 12px; font-size: 12px; color: var(--sub); }
+  .off { visibility: hidden; }
   .btns { display: flex; flex-wrap: wrap; gap: 10px; }
   .diff + .btns { margin-top: 13px; }
   button {
