@@ -202,7 +202,7 @@ impl DocEngine {
             return Err(EngineError::edit_failed("시험 고리: 실패 흉내"));
         }
         let saved = zone_edit::is_in(&self.core, at).then(|| ParasSave::of(&self.core, at)).transpose()?;
-        let look = self.history.next_look(at).filter(|_| after.is_none()).and_then(|n| n.follow(&self.core, cmd));
+        let look = self.history.next_look(at).and_then(|n| n.follow(&self.core, cmd));
         let runs = look.as_ref().map(|_| format::paragraph(&self.core, at).map(|p| p.char_shapes.clone())).transpose()?;
         put(&mut self.core, at, after, text, self.journal.marked())?;
         if let Some(Err(e)) = look.map(|look| brush::dress(&mut self.core, &look)) {

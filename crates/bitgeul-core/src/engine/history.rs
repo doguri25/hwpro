@@ -86,6 +86,8 @@ pub(crate) struct Group {
     pub held: bool,
     /// 서식까지 붙인 묶음이면 이어 칠 글의 자리와 모양. 이런 묶음은 앞뒤 어느 것과도 합치지 않는다.
     pub next: Option<NextLook>,
+    /// 앞 묶음에서 물려받은 `next`: 붙인 뒤 친 글을 지우고 그 자리로 돌아와도 이어 칠 모양을 안다. `record`가 정한다.
+    pub carry: Option<NextLook>,
 }
 
 impl Default for UndoStack {
@@ -105,6 +107,10 @@ impl Group {
 
     fn all_inserts(&self) -> bool {
         all_inserts(&self.items)
+    }
+
+    fn look(&self) -> Option<&NextLook> {
+        self.next.as_ref().or(self.carry.as_ref())
     }
 
     /// 머리말·꼬리말을 만들고(`MakeZone`) 거기에 이어 친 글뿐인가.
@@ -207,10 +213,11 @@ impl UndoStack {
     /// 만든 머리말·꼬리말에 바로 이어 친 글은 시간과 상관없이 만든 것과 한 묶음이다(N5: 되돌리기 한 번에 함께 사라진다).
     /// 서식까지 붙인 것(`next`)은 합치지 않는다: 치자마자 붙여도 되돌리면 붙인 것만 사라진다.
     /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다. 방금 넣은 묶음은 버리지 않는다.
-    pub fn record(&mut self, core: &mut DocumentCore, new: Group) {
+    pub fn record(&mut self, core: &mut DocumentCore, mut new: Group) {
         if new.items.is_empty() {
             return;
         }
+        new.carry = self.carried(&new);
         let redo = std::mem::take(&mut self.redo);
         discard_groups(core, redo);
 
@@ -246,9 +253,27 @@ impl UndoStack {
         std::mem::take(&mut self.forgot)
     }
 
-    /// 마지막 묶음이 서식까지 붙인 것이고 `at`이 붙인 바로 뒤면, 거기에 칠 글의 모양.
+    /// 서식까지 붙인 바로 뒤가 `at`이고 마지막 묶음이 그 붙이기거나 그 뒤에 친 글을 지우고 거기로 돌아온 것이면, 거기에 칠 글의 모양. 다른 데서
+    /// 쓰다가 돌아온 것이면 여느 자리처럼 앞 글자의 모양을 잇는다.
     pub(super) fn next_look(&self, at: &TextPos) -> Option<&NextLook> {
-        self.undo.last()?.next.as_ref().filter(|n| n.at == *at)
+        let top = self.undo.last()?;
+        let back = |n: &&NextLook| top.next.is_some() || top.items.last().is_some_and(|a| n.is_next_to(&a.caret));
+        top.look().filter(|n| n.at == *at).filter(back)
+    }
+
+    /// `next_look`과 같되, 붙인 바로 뒤의 글을 골라 지우고 그 자리에 넣는 요청의 것.
+    pub(super) fn look_over(&self, from: &TextPos) -> Option<&NextLook> {
+        self.undo.last()?.look().filter(|n| n.at == *from)
+    }
+
+    /// 새 묶음 `new`가 맨 위 묶음에서 물려받을 이어 칠 모양.
+    fn carried(&self, new: &Group) -> Option<NextLook> {
+        let look = self.undo.last()?.look().filter(|_| new.next.is_none())?;
+        let start = edit::start_pos(&new.items.first()?.forward);
+        // 다른 데서 쓰다가 돌아와 앞 글자의 모양으로 이은 것이면 그 뒤도 그 모양을 잇는다.
+        let erases = matches!(new.items[0].forward, EditCmd::DeleteRange { .. } | EditCmd::DropNote { .. });
+        let kept = start != look.at || erases || self.next_look(&start).is_some();
+        (kept && new.items.iter().enumerate().all(|(k, a)| look.survives(k, &a.forward))).then(|| look.clone())
     }
 
     /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각·사본은 `discard`). 마지막 묶음은 혼자 한도를 넘어도 남긴다: 방금 한

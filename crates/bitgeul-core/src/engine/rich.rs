@@ -95,11 +95,46 @@ fn plain(c: char) -> bool {
 }
 
 impl NextLook {
+    /// 이 자리와 그 앞을 그대로 두는 글 고치기인가(치기, 나누기, 지우기, 합치기, 각주 넣고 지우기). `k`는 묶음 안의 차례다: 모양 명령은 넣은
+    /// 글에 붙은 것만 온다.
+    pub fn survives(&self, k: usize, cmd: &EditCmd) -> bool {
+        let start = edit::start_pos(cmd);
+        match cmd {
+            // 이 자리가 문단 맨 앞이면 앞 문단에 붙어 사라진다.
+            EditCmd::JoinWithPrevious { .. } => self.depth(&start).is_some_and(|(p, _)| p > leaf(&self.at)),
+            EditCmd::InsertText { .. }
+            | EditCmd::InsertTextAfter { .. }
+            | EditCmd::SplitParagraph { .. }
+            | EditCmd::PageBreak { .. }
+            | EditCmd::DeleteRange { .. }
+            | EditCmd::MakeNote { .. }
+            | EditCmd::DropNote { .. } => self.is_behind(&start),
+            EditCmd::FormatChars { .. } => k > 0 && self.is_behind(&start),
+            _ => false,
+        }
+    }
+
+    /// 앞의 일을 마친 커서가 `caret`이면 이 자리에 이어 치는 것인가. 이 문단에 달린 각주를 쓰다가 나온 것도 그렇다.
+    pub fn is_next_to(&self, caret: &TextPos) -> bool {
+        *caret == self.at || self.depth(caret).is_some_and(|(p, inside)| inside && p == leaf(&self.at))
+    }
+
+    fn is_behind(&self, p: &TextPos) -> bool {
+        self.depth(p).is_some_and(|(para, inside)| (para, inside || p.offset >= self.at.offset) >= (leaf(&self.at), true))
+    }
+
+    /// `p`가 이 자리와 같은 그릇의 문단이나 그 문단에 달린 것(각주, 칸) 안이면 그 문단 번호와 달린 것 안인가.
+    fn depth(&self, p: &TextPos) -> Option<(u32, bool)> {
+        let n = self.at.cell.len();
+        let same = TextPos { offset: 0, cell: p.cell.get(..n)?.to_vec(), ..p.clone() };
+        (with_leaf(&same, leaf(&self.at), self.at.offset) == self.at).then(|| (leaf(&same), p.cell.len() > n))
+    }
+
     /// 붙인 바로 뒤에 글을 넣는 명령이면 넣은 글에, 문단을 나누는 명령이면 새로 생긴 빈 문단에 입힐 모양 명령. 원래 글이나 개체가 새 문단으로
     /// 따라가면 그것의 모양을 지킨다.
     pub fn follow(&self, core: &DocumentCore, cmd: &EditCmd) -> Option<EditCmd> {
         let (start, end) = match cmd {
-            EditCmd::InsertText { at, text } if *at == self.at && !text.is_empty() => {
+            EditCmd::InsertText { at, text } | EditCmd::InsertTextAfter { at, text, .. } if *at == self.at && !text.is_empty() => {
                 (at.clone(), TextPos { offset: at.offset + text.chars().count() as u32, ..at.clone() })
             }
             // 문단 맨 앞에서 쪽을 나누면 새 문단이 생기지 않는다.
@@ -182,16 +217,16 @@ impl DocEngine {
         Ok(Some((Rich { clip: Arc::new(Clip { paras, part }), here: true }, text, dropped)))
     }
 
-    /// `PasteRich`를 지금 문서에서 할 명령들로 푼다. 붙인 바로 뒤에 칠 글의 모양은 지금 이 자리에 칠 글의 모양이다. `first`는 이 요청이
-    /// 아직 문서를 바꾸지 않았는가.
-    pub(super) fn unfold_rich(&self, cmd: &EditCmd, first: bool) -> Result<Paste, EngineError> {
+    /// `PasteRich`를 지금 문서에서 할 명령들로 푼다. 붙인 바로 뒤에 칠 글의 모양은 지금 이 자리에 칠 글의 모양이다. `next`는 앞서
+    /// 붙인 것에서 이어진 그 모양.
+    pub(super) fn unfold_rich(&self, cmd: &EditCmd, next: Option<&NextLook>) -> Result<Paste, EngineError> {
         let EditCmd::PasteRich { at, after, rich, .. } = cmd else { return Err(EngineError::bad_position()) };
         let bad = |why: &str| EngineError::new(ErrorCode::BadArgs, why);
         if self.has_blocks() {
             return Err(bad("서식을 옮길 수 없는 형식"));
         }
         let rich = rich.as_ref().ok_or_else(|| bad("기억한 글이 없음"))?;
-        let own = match self.history.next_look(at).filter(|_| first && after.is_none()) {
+        let own = match next.filter(|n| n.at == *at) {
             Some(n) => n.brush.clone(),
             None => self.copy_format(at, at)?,
         };

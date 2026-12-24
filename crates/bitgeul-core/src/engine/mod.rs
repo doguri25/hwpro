@@ -544,8 +544,14 @@ impl DocEngine {
             return Err(e);
         }
         let mut todo: VecDeque<Cow<'_, EditCmd>> = cmds.iter().map(Cow::Borrowed).collect();
-        if let Some(cmd) = self.history.next_look(&caret_before).and_then(|n| n.follow(&self.core, first)) {
-            todo.insert(1, Cow::Owned(cmd));
+        // 앞서 서식까지 붙인 바로 뒤에 넣는 것이면 그 자리의 모양. 고른 글을 지우고 넣는 것도 그렇다.
+        let (cut, look) = match first {
+            EditCmd::DeleteRange { from, .. } => (1, self.history.look_over(from).cloned()),
+            _ => (0, self.history.next_look(&caret_before).cloned()),
+        };
+        let typed = cmds.get(cut).filter(|c| cut == 0 || matches!(c, EditCmd::InsertText { .. }));
+        if let Some(cmd) = look.as_ref().zip(typed).and_then(|(n, c)| n.follow(&self.core, c)) {
+            todo.insert(cut + 1, Cow::Owned(cmd));
         }
         self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
         let was = control_shift::section_of(cmds.iter()).map(|s| Controls::of(&self.core, s));
@@ -560,7 +566,7 @@ impl DocEngine {
         let (mut laid, mut next_look) = (Vec::new(), None);
         while let Some(cmd) = todo.pop_front() {
             let step = if matches!(*cmd, EditCmd::PasteRich { .. }) {
-                match self.unfold_rich(&cmd, ran == 0) {
+                match self.unfold_rich(&cmd, look.as_ref().filter(|_| ran <= cut)) {
                     Ok(paste) => {
                         paste.cmds.into_iter().rev().for_each(|c| todo.push_front(Cow::Owned(c)));
                         self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
@@ -692,7 +698,7 @@ impl DocEngine {
             _ => None,
         });
         let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), false));
-        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: next_look };
+        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: next_look, carry: None };
         self.history.record(&mut self.core, group);
         self.after_change();
         self.pictures.retain(self.history.picture_names());

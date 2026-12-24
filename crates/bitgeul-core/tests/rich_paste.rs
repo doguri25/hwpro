@@ -413,6 +413,136 @@ fn a_new_paragraph_after_a_paste_follows_the_place() {
     }
 }
 
+/// 붙인 뒤 친 글을 지우거나 골라서 다시 쳐도, Enter로 나눈 문단을 도로 합치고 쳐도 붙이는 자리의 모양이다. 단추 값과 조합도 같다.
+#[test]
+fn typing_again_after_erasing_follows_the_place() {
+    for hwpx in [false, true] {
+        let o = doc_with_blank(hwpx);
+        for at in [body(2, 3), body(2, 7), body(5, 0), cell(3, 0, 2)] {
+            let what = format!("hwpx={hwpx} {at:?}");
+            let mut e = open(&o);
+            let (own, dressed) = (chars_of(&e, &at), chars_of(&e, &body(1, 0)));
+            let (rich, ..) = copy(&mut e, &body(1, 0), &body(1, 7));
+            let was = e.format_state(&at, &at).expect("값").chars;
+            let end = apply(&mut e, &[paste(&at, &rich)], &what).caret.pos;
+            let on = |i: u32| moved(&end, end.offset + i);
+            let look_at = |e: &DocEngine, i: u32| chars_of(e, &on(i));
+            let button = |e: &mut DocEngine| e.format_state(&end, &end).expect("값").chars;
+            let pasted = state(&e);
+            e.apply(&[insert(&on(0), "가")], 100).expect("치기");
+            e.apply(&[insert(&on(1), "나")], 200).expect("치기");
+            apply(&mut e, &[cut(&on(1), &on(2))], &what);
+            apply(&mut e, &[cut(&on(0), &on(1))], &what);
+            assert_eq!(button(&mut e), was, "{what}: 단추");
+            e.compose(&end, "ㅎ").expect("조합");
+            e.compose(&end, "한").expect("조합");
+            assert_eq!(look_at(&e, 0), own, "{what}: 조합");
+            e.apply(&[insert(&on(0), "한")], 300).expect("확정");
+            e.apply(&[insert(&on(1), "글")], 400).expect("치기");
+            assert_eq!([look_at(&e, 0), look_at(&e, 1)], [own.clone(), own.clone()], "{what}: 다시 친 글");
+            // 친 글을 골라 덮어 친다.
+            apply(&mut e, &[cut(&on(0), &on(2)), insert(&on(0), "새글")], &what);
+            assert_eq!([look_at(&e, 0), look_at(&e, 1)], [own.clone(), own.clone()], "{what}: 덮어 친 글");
+            // 골라서 서식까지 붙인 뒤에 치는 글도 그렇다.
+            let over = apply(&mut e, &[cut(&on(0), &on(2)), paste(&end, &rich)], &what).caret.pos;
+            apply(&mut e, &[insert(&over, "뒤")], &what);
+            assert_eq!([chars_of(&e, &moved(&over, over.offset - 1)), chars_of(&e, &over)], [dressed.clone(), own.clone()], "{what}: 덮어 붙인 뒤");
+            undo(&mut e);
+            undo(&mut e);
+            undo(&mut e);
+            apply(&mut e, &[cut(&on(0), &on(2))], &what);
+            // Enter를 치고 몇 자 쳤다가 다 지우고 합친다.
+            let below = apply(&mut e, &[EditCmd::SplitParagraph { at: end.clone() }], &what).caret.pos;
+            apply(&mut e, &[insert(&below, "아래")], &what);
+            apply(&mut e, &[cut(&below, &moved(&below, 2))], &what);
+            assert_eq!(apply(&mut e, &[EditCmd::JoinWithPrevious { at: below }], &what).caret.pos, end, "{what}: 합친 자리");
+            assert_eq!(button(&mut e), was, "{what}: 합친 뒤 단추");
+            apply(&mut e, &[insert(&end, "끝")], &what);
+            assert_eq!([look_at(&e, 0), chars_of(&e, &moved(&end, end.offset - 1))], [own.clone(), dressed.clone()], "{what}: 합친 뒤");
+            let out = save(&mut e);
+            let done = state(&e);
+            assert_eq!(state(&open(&out)), done, "{what}");
+            // 친 글은 두 번 다 한 묶음이다: 끝, 합치기, 지우기, 아래, Enter, 고른 것 지우기, 한글, 지우기 둘, 가나, 붙이기.
+            for k in 0..11 {
+                if k == 10 {
+                    assert_eq!(state(&e), pasted, "{what}");
+                }
+                undo(&mut e);
+            }
+            assert!(e.undo(0).expect("되돌리기").is_none(), "{what}");
+            assert!(save(&mut e) == o, "{what}");
+            (0..11).for_each(|_| redo(&mut e));
+            assert_eq!(state(&e), done, "{what}: 다시 하기");
+        }
+    }
+}
+
+/// 다른 데서 쓰다가 붙인 글 끝으로 돌아와 치는 글은 앞 글자의 모양이다(제목을 붙이고 본문을 쓴 뒤 제목을 늘린다). 붙인 글을 고쳤을 때도 그렇다.
+#[test]
+fn coming_back_to_a_paste_continues_it() {
+    for hwpx in [false, true] {
+        let mut e = open(&doc_with_blank(hwpx));
+        let dressed = chars_of(&e, &body(1, 0));
+        let (rich, ..) = copy(&mut e, &body(1, 0), &body(1, 7));
+        let end = apply(&mut e, &[paste(&body(5, 0), &rich)], "붙이기").caret.pos;
+        apply(&mut e, &[EditCmd::SplitParagraph { at: end.clone() }], "Enter");
+        apply(&mut e, &[insert(&body(6, 0), "본문")], "치기");
+        for _ in 0..2 {
+            assert!(e.format_state(&end, &end).expect("값").chars_first.bold, "hwpx={hwpx}");
+            apply(&mut e, &[insert(&end, "안")], "돌아와 치기");
+            assert_eq!(chars_of(&e, &end), dressed, "hwpx={hwpx}");
+            apply(&mut e, &[cut(&end, &moved(&end, end.offset + 1))], "지우기");
+        }
+        // 붙인 글의 끝 글자를 지우고 친다.
+        let mut e = open(&doc_with_blank(hwpx));
+        let end = apply(&mut e, &[paste(&body(5, 0), &rich.away())], "붙이기").caret.pos;
+        let last = moved(&end, end.offset - 1);
+        apply(&mut e, &[cut(&last, &end)], "붙인 글 지우기");
+        apply(&mut e, &[insert(&last, "다")], "치기");
+        assert_eq!(chars_of(&e, &last), chars_of(&e, &body(5, 0)), "hwpx={hwpx}");
+    }
+}
+
+/// 붙인 글 끝에 각주를 넣고 번호 뒤에 이어 치는 글도 붙이는 자리의 모양이다. 번호의 모양은 그대로다.
+#[test]
+fn typing_behind_a_new_note_follows_the_place() {
+    for hwpx in [false, true] {
+        let o = doc(hwpx);
+        let mut e = open(&o);
+        let at = body(2, 7);
+        let (own, was) = (chars_of(&e, &at), e.format_state(&at, &at).expect("값").chars);
+        let (rich, ..) = copy(&mut e, &body(1, 0), &body(1, 7));
+        let end = apply(&mut e, &[paste(&at, &rich)], "붙이기").caret.pos;
+        let first = moved(&end, end.offset - 1);
+        let dressed = chars_of(&e, &body(1, 0));
+        assert_ne!(dressed, own, "hwpx={hwpx}");
+        let note = apply(&mut e, &[EditCmd::MakeNote { at: end.clone(), after: None }], "각주").caret.pos;
+        apply(&mut e, &[insert(&note, "각주 글")], "각주 글");
+        let control = note.cell[0].control;
+        let number = |e: &DocEngine| {
+            let q = para(e.core_for_test(), &end);
+            // 번호는 붙인 글의 끝 글자 바로 다음 자리를 쓴다.
+            let raw = q.char_offsets[first.offset as usize] + 1;
+            q.char_shapes.iter().rfind(|r| r.start_pos <= raw).map(|r| r.char_shape_id)
+        };
+        let before = number(&e);
+        let behind = |text: &str| EditCmd::InsertTextAfter { at: end.clone(), control, text: text.into() };
+        for round in ["처음", "지운 뒤"] {
+            let what = format!("hwpx={hwpx} {round}");
+            assert_eq!(e.format_state(&end, &end).expect("값").chars, was, "{what}: 단추");
+            e.compose_at(&end, Some(control), "ㄷ").expect("조합");
+            assert_eq!(chars_of(&e, &end), own, "{what}: 조합");
+            apply(&mut e, &[behind("뒤")], &what);
+            assert_eq!([chars_of(&e, &end), chars_of(&e, &first)], [own.clone(), dressed.clone()], "{what}: 친 글");
+            assert_eq!(number(&e), before, "{what}: 번호");
+            assert_eq!(state(&open(&save(&mut e))), state(&e), "{what}: 저장본");
+            apply(&mut e, &[cut(&end, &moved(&end, end.offset + 1))], &what);
+        }
+        while e.undo(0).expect("되돌리기").is_some() {}
+        assert!(save(&mut e) == o, "hwpx={hwpx}");
+    }
+}
+
 /// 붙인 바로 뒤에 조합하는 글도 붙이는 자리의 모양으로 보인다. 조합을 지우면 문서는 조합하기 전과 같다.
 #[test]
 fn composing_after_a_paste_shows_the_look_of_the_place() {

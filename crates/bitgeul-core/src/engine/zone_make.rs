@@ -746,7 +746,7 @@ impl DocEngine {
         }
         let caret = done.caret.clone();
         let after = self.journal.snapshot(&[section]);
-        self.history.record(&mut self.core, Group { items: vec![done], before, after, caret_before, last_ms: now_ms, held: false, next: None });
+        self.history.record(&mut self.core, Group { items: vec![done], before, after, caret_before, last_ms: now_ms, held: false, next: None, carry: None });
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         if let EditCmd::MakeZone { page, .. } = cmd {
