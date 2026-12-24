@@ -41,6 +41,11 @@ fn make_core(app: &tauri::App) -> Result<Core, Box<dyn std::error::Error>> {
     // 우분투에서는 웹뷰가 같은 데이터 폴더를 먼저 쓴다. 폴더 이름이 앱 식별자와 같으면 비어 있지 않아도 모두 제거의 표식을 둔다.
     cfg.own_dir_name = Some(app.config().identifier.clone());
     cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(audio::CpalSource::opener()));
+    // 입력기 점검(scripts/check-ime.sh)이 제안 카드를 띄울 때 쓰는 가짜 AI 제공자. 배포하는 빌드에는 들어가지 않는다.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("BITGEUL_AI_FAKE").is_some_and(|v| v == "1") {
+        cfg.ai = Some(Arc::new(bitgeul_core::ai::fake::FakeProvider::append_to_selection(" (고침)")));
+    }
     // 자동 업데이트. 새 버전을 깐 뒤에는 실행 파일 경로가 달라 보일 수 있으므로 켤 때 붙잡는다.
     cfg.update = std::env::current_exe().ok().and_then(bitgeul_core::update::UpdateConfig::from_build);
     // 기본 앱으로 쓸지 묻고 바꾸는 일. 설치한 앱에서만 된다(각 구현의 `usable`).

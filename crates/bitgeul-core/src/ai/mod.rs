@@ -12,7 +12,7 @@
 
 pub mod context;
 pub mod edits;
-#[cfg(any(test, feature = "testkit"))]
+#[cfg(any(test, feature = "testkit", debug_assertions))]
 pub mod fake;
 pub mod mask;
 pub mod request;

@@ -7,6 +7,7 @@
 #   cargo build -p bitgeul --features tauri/custom-protocol   (기본으로 쓰는 $CARGO_TARGET_DIR/debug/bitgeul)
 # `--features tauri/custom-protocol` 없이 만든 디버그 앱은 화면을 devUrl(localhost:5173)에서 받으므로 그 포트에
 # 다른 작업의 vite가 떠 있으면 엉뚱한 화면을, 없으면 빈 창을 띄운다. 다른 실행 파일은 CHECK_IME_APP=<경로>.
+# 디버그 빌드여야 한다: AI 제안 장면(S15~S17)의 가짜 제공자는 디버그 빌드에만 들어 있다.
 # 시험 문서는 target/check-ime/ 아래에 둔다(/tmp 아래는 임시 폴더 규칙에 걸려 저장되지 않는다).
 # 앱 데이터는 target/check-ime/data 로 따로 둔다. 띄운 프로세스는 pid로만 끈다.
 # 환경 변수: CHECK_IME_DISPLAY(화면 번호, 기본 83), CHECK_IME_APP(앱 실행 파일), CHECK_IME_ONLY(그 장면만, 예: S13)
@@ -73,6 +74,8 @@ else
 fi
 export GTK_IM_MODULE=$GIM XMODIFIERS="@im=$GIM" QT_IM_MODULE=$GIM
 export WEBKIT_DISABLE_DMABUF_RENDERER=1 LANG=C.UTF-8 NO_AT_BRIDGE=1
+# AI 제안 장면(S15~S17)은 앱에 든 가짜 제공자로 띄운다(디버그 빌드만 본다. 네트워크로 나가지 않는다).
+export BITGEUL_AI_FAKE=1
 
 # 장면 하나: 문서를 새로 복사해 앱을 띄우고, 글쇠를 넣고, 앱을 닫아 저장시킨 뒤 문단 글을 비교한다.
 # 점검 문서(edit-long)에는 "가나다라마바사아자차"가 있으므로 기대글은 그 글자를 피해 고른다.
@@ -177,6 +180,19 @@ s13() { xdotool type --delay 120 gksrmf; xdotool key space; sleep 1
 # 조합 중에 종이의 빈 곳을 오른쪽으로 누르고 그대로 이어 친다(브라우저 메뉴가 뜨면 뒤 글쇠를 모두 삼킨다)
 s14() { xdotool type --delay 120 "gksrmf"; sleep 0.4; xdotool mousemove --window "$W" 700 420 click 3; sleep 1
         xdotool type --delay 120 "dlqfur"; sleep 0.5; }
+# 둘째 문단을 고르고 막대(찾기 글쇠로 열고 비운다)에서 부탁해 제안 카드를 띄운다. 가짜 답은 글 끝에 " (고침)"을 붙인다.
+# 기계가 바쁘면 카드가 늦게 뜬다: 기다리는 시간(초)은 AI_WAIT(기본 5)로 늘린다.
+ai_card() { xdotool mousemove --window "$W" 640 388 click 1; sleep 0.8; xdotool key Home shift+End; sleep 0.8
+            xdotool key ctrl+f; sleep 0.8; xdotool key ctrl+a BackSpace; xdotool type --delay 120 gksrmf; sleep 0.5
+            xdotool key Return; sleep "${AI_WAIT:-5}"; }
+paper() { xdotool mousemove --window "$W" 640 260 click 1; sleep 1; }
+# 제안 카드가 뜬 채 막대에서 이어 친다. 막대 글을 잘라 카드를 닫고 종이에 붙여 저장된 글로 본다.
+s15() { ai_card; xdotool type --delay 120 rmflrh; xdotool key space; sleep 1; xdotool key ctrl+a ctrl+x; sleep 1
+        xdotool key Escape; sleep 1; paper; xdotool key ctrl+v; sleep 2; }
+# 종이로 와 Enter로 카드를 부른 뒤 이어 친다.
+s16() { ai_card; paper; xdotool key Return; sleep 1; xdotool type --delay 120 rmflrh; xdotool key space; sleep 2; }
+# 종이에서 부른 카드를 두 번째 Enter로 받는다(카드가 정말 떠서 글쇠를 듣고 있었는가).
+s17() { ai_card; paper; xdotool key Return; sleep 1; xdotool key Return; sleep 2; }
 
 run_scene S1 s1 "한글"
 run_scene S3 s3 "하"
@@ -188,6 +204,9 @@ run_scene S11 s11 "안녕하세요"
 SCENE_WAIT=0.2 run_scene S12 s12 "안녕하세요"
 run_scene S13 s13 "한글 한글"
 run_scene S14 s14 "한글입력"
+run_scene S15 s15 "그리고 "
+run_scene S16 s16 "그리고 "
+run_scene S17 s17 " (고침)"
 
 if [ "$FAILS" -eq 0 ]; then echo "[통과] 입력기 점검($IM) 모두 통과"; exit 0; fi
 echo "[실패] 입력기 점검($IM) $FAILS건 실패 (로그: $WD)"; exit 1
