@@ -111,7 +111,8 @@
   li { position: relative; padding-left: 18px; }
   li::before { content: ''; position: absolute; left: 0; top: 50%; width: 7px; height: 7px; margin-top: -3px; border-radius: 50%; background: var(--text); }
 
-  .recent { margin-top: 26px; }
+  /* 줄 안쪽 여백(10px)만큼 당겨 위 글머리와 왼쪽을 맞추고, 오른쪽은 놓는 자리 테두리에서 띄운다. */
+  .recent { margin: 26px 20px 0 -10px; }
   .recent header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 4px; padding: 0 10px; }
   .recent h2 { position: static; margin: 0; font-size: 13px; font-weight: 700; color: var(--sub); }
   .recent header button { all: unset; cursor: pointer; font-size: 12px; font-weight: 700; color: var(--sub); border-radius: 6px; padding: 0 4px; }
