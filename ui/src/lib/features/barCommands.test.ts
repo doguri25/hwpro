@@ -23,6 +23,7 @@ function ctx(over: Partial<FeatureCtx> = {}) {
     openPdf() {},
     openRecordings() { return true; },
     openPrint() {},
+    openRecent() {},
   };
   const c: FeatureCtx = {
     tab: null,

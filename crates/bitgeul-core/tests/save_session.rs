@@ -938,3 +938,33 @@ fn save_copy_never_writes_over_an_open_document_or_an_unasked_name() {
     assert_eq!(std::fs::read(t.dir.path().join("보고서.hwp")).unwrap(), "남의 파일".as_bytes());
     assert!(tmp_files(t.dir.path()).is_empty());
 }
+
+// ---------- 최근 문서 ----------
+
+/// 읽어 연 문서와 다른 곳에 저장한 파일만 적는다. 새 문서·열지 못한 파일·사본은 적지 않는다.
+#[test]
+fn recent_documents_follow_what_was_opened() {
+    use bitgeul_core::recent;
+    let t = env();
+    let names = || recent::list(t.data.path()).items.into_iter().map(|i| i.name).collect::<Vec<_>>();
+    let path = t.copy("가.hwp");
+    let other = t.copy("나.hwp");
+    let id = t.open(&path);
+    t.open(&other);
+    assert_eq!(names(), ["나.hwp", "가.hwp"]);
+    t.clock.advance(5);
+    assert!(t.m.open_path(&path).existing, "이미 연 것을 다시 열면 앞으로 온다");
+    assert_eq!(names(), ["가.hwp", "나.hwp"]);
+
+    let broken = t.dir.path().join("깨짐.hwp");
+    std::fs::write(&broken, b"not a document").unwrap();
+    let s = t.m.open_path(&broken);
+    assert!(matches!(t.m.wait_settled(&s.doc_id, LONG).unwrap().status, DocStatus::Failed { .. }));
+    let new = t.m.new_doc(bitgeul_core::protocol::DocFormat::Hwpx).unwrap();
+    ready(&t.m, &new.doc_id);
+    t.m.save_copy(&id, &t.dir.path().join("사본.hwp")).unwrap();
+    assert_eq!(names(), ["가.hwp", "나.hwp"]);
+
+    t.m.save_as(&id, &t.dir.path().join("다.hwp")).unwrap();
+    assert_eq!(names()[0], "다.hwp");
+}

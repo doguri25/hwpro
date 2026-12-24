@@ -66,6 +66,8 @@ export interface FeatureLayerApi {
   openPrint(deps: ExportDeps, printers: readonly Printer[]): void;
   /** 지난 녹음(`/녹음목록`). 제안 카드가 떠 있어 자리가 없으면 false. */
   openRecordings(): boolean;
+  /** 최근 문서 카드(`/최근`). */
+  openRecent(): void;
 }
 
 /** `runFeature`가 받는 것. App이 부를 때마다 새로 만든다(지금 탭·보기가 바뀌므로). */
@@ -119,6 +121,9 @@ export function keyFeature(a: KeyAction): FeatureCommand | null {
  */
 export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<boolean> {
   switch (cmd.kind) {
+    case 'recent':
+      ctx.layer?.openRecent();
+      return ctx.layer !== undefined;
     case 'settings':
       ctx.layer?.openSettings();
       return ctx.layer !== undefined;

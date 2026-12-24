@@ -508,6 +508,11 @@ export class DocsStore {
     this.add([await this.backend.docOpenCopy(copy)]);
   };
 
+  /** 최근 문서를 연다(이미 열려 있으면 그 탭으로). 실패는 던진다. */
+  openRecent = async (id: number): Promise<void> => {
+    this.add([await this.backend.recentOpen(id)]);
+  };
+
   next = (): void => this.step(1);
   prev = (): void => this.step(-1);
 

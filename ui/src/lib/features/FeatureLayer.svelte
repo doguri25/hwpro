@@ -23,6 +23,8 @@
   import RecordingsCard from '../rec/RecordingsCard.svelte';
   import type { Recordings } from '../rec/recordings.svelte';
   import SummaryCard from '../rec/SummaryCard.svelte';
+  import RecentCard from '../recent/RecentCard.svelte';
+  import type { Recent } from '../recent/recent.svelte';
   import type { SummarySession } from '../rec/summarySession.svelte';
   import { tick, untrack } from 'svelte';
 
@@ -42,6 +44,8 @@
     check = null,
     memo = null,
     link = null,
+    recent = null,
+    onrecent,
   }: {
     onfocusreturn?: () => void;
     ai?: AiSession | null;
@@ -62,6 +66,9 @@
     memo?: MemoSession | null;
     /** 누른 링크를 열지 묻기. */
     link?: LinkSession | null;
+    /** 최근 문서(`/최근`)와 그 줄을 눌렀을 때 열기. */
+    recent?: Recent | null;
+    onrecent?: (id: number) => void;
   } = $props();
 
   let settingsOpen = $state(false);
@@ -69,6 +76,7 @@
 
   /** `/설정`: 설정 섬을 연다. 이미 열려 있으면 초점만 섬으로 옮긴다. */
   export function openSettings(): void {
+    recentOpen = false;
     if (settingsOpen) settingsView?.focus();
     settingsOpen = true;
   }
@@ -93,6 +101,7 @@
   /** `/pdf`: PDF 카드를 연다. 이미 열려 있으면 초점만 카드로 옮긴다. */
   export function openPdf(deps: ExportDeps): void {
     print = null;
+    recentOpen = false;
     if (pdf && pdf.deps.docId === deps.docId) pdfView?.focus();
     else pdf = { deps };
   }
@@ -100,6 +109,7 @@
   /** `/인쇄`: 인쇄 카드를 연다(프린터 목록은 부른 쪽이 이미 받아 왔다). */
   export function openPrint(deps: ExportDeps, printers: readonly Printer[]): void {
     pdf = null;
+    recentOpen = false;
     if (print && print.deps.docId === deps.docId) printView?.focus();
     else print = { deps, printers };
   }
@@ -116,7 +126,20 @@
   let recPanel = $state<ReturnType<typeof RecordPanel>>();
   const aiCard = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
   // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
-  const front = $derived(settingsOpen || pdf !== null || print !== null || aiCard);
+  // 최근 문서 카드(`/최근`)도 오른쪽 위를 쓴다.
+  let recentOpen = $state(false);
+  let recentView = $state<ReturnType<typeof RecentCard>>();
+  const front = $derived(settingsOpen || pdf !== null || print !== null || aiCard || recentOpen);
+
+  /** `/최근`: 최근 문서 카드를 연다. 이미 떠 있으면 초점만 옮긴다. */
+  export function openRecent(): void {
+    settingsOpen = false;
+    pdf = null;
+    print = null;
+    listOpen = false;
+    if (recentOpen) recentView?.focus();
+    recentOpen = true;
+  }
   // 링크를 열지 묻는 동안에는 검사·목록·요약이 물러난다.
   const linkShown = $derived(!!link?.shown && link.shown.docId === activeDocId && !front);
   const others = $derived(front || linkShown);
@@ -137,6 +160,7 @@
   export function openRecordings(): boolean {
     if (aiCard) return false;
     settingsOpen = false;
+    recentOpen = false;
     pdf = null;
     print = null;
     if (listOpen) listView?.focus();
@@ -192,6 +216,21 @@
     summaryWasOpen = open;
   });
 </script>
+
+{#if recent && recentOpen}
+  <RecentCard
+    bind:this={recentView}
+    {recent}
+    onopen={(id) => {
+      recentOpen = false;
+      onrecent?.(id);
+    }}
+    onclose={() => {
+      recentOpen = false;
+      onfocusreturn?.();
+    }}
+  />
+{/if}
 
 {#if settingsOpen}
   <SettingsIsland bind:this={settingsView} sections={SETTINGS_SECTIONS} onclose={closeSettings} />

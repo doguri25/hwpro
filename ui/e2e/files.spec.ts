@@ -1,0 +1,80 @@
+// 사본으로 저장과 최근 문서(진짜 핵심부). 브라우저에는 저장 대화 상자가 없어 사본은 개발 명령 `dev_save_copy`로 만든다.
+// `BITGEUL_SHOT_DIR`가 있으면 두 테마의 저장 카드·첫 화면·최근 카드를 남긴다.
+import type { Page } from '@playwright/test';
+import { cmd, docIdByName, expect, inspectFile, openForEdit, tabs, test, workCopy, type Theme } from './fixtures';
+
+const shot = async (page: Page, name: string) => {
+  const dir = process.env.BITGEUL_SHOT_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/${name}.png` });
+};
+const bar = (page: Page) => page.getByLabel('입력 막대');
+const home = (page: Page, theme: Theme) => page.goto(`/?theme=${theme}&effects=plain`);
+
+test('사본은 원본과 바이트까지 같고 원본 탭은 그대로다', async ({ page, request, theme }) => {
+  test.slow(); // 문서를 여러 번 열고 다시 읽는다.
+  for (const src of ['four-pages.hwpx', 'four-pages.hwp']) {
+    const file = await workCopy(request, src, `copy-${theme}`);
+    const name = file.slice(file.lastIndexOf('/') + 1);
+    await openForEdit(page, theme, file);
+    const id = await docIdByName(request, name);
+    const before = await inspectFile(request, file);
+    const to = `work/copy-made-${theme}-${name}`;
+    await cmd(request, 'dev_alter_file', { path: to, op: 'remove' }).catch(() => {});
+    await cmd(request, 'dev_save_copy', { docId: id, path: to });
+    expect(await inspectFile(request, to)).toEqual(before);
+    expect(await inspectFile(request, file)).toEqual(before);
+    await expect(tabs(page)).toHaveCount(1);
+    if (src.endsWith('.hwpx')) await cmd(request, 'doc_close', { docId: id });
+  }
+  await page.keyboard.press('ControlOrMeta+Shift+KeyS');
+  await expect(page.getByText('사본은 앱에서만 저장할 수 있습니다.')).toBeVisible();
+});
+
+test('최근 문서: 첫 화면과 /최근에서 열고 뺀다', async ({ page, request, theme }) => {
+  test.slow(); // 문서를 여러 번 열고 다시 읽는다.
+  await cmd(request, 'recent_set_enabled', { enabled: true });
+  await cmd(request, 'recent_clear');
+  const a = await workCopy(request, 'four-pages.hwpx', `recent-a-${theme}`);
+  const b = await workCopy(request, 'four-pages.hwp', `recent-b-${theme}`);
+  const nameOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+  for (const f of [a, b]) {
+    await openForEdit(page, theme, f);
+    await cmd(request, 'doc_close', { docId: await docIdByName(request, nameOf(f)) });
+  }
+  // 화면이 받는 것은 이름·번호·때뿐이다.
+  const list = await cmd<{ items: Record<string, unknown>[] }>(request, 'recent_list');
+  expect(list.items.map((i) => Object.keys(i).sort().join())).toEqual(['id,name,openedAt', 'id,name,openedAt']);
+
+  await home(page, theme);
+  const rows = page.getByTestId('recent-list').locator('.name');
+  await expect(rows).toHaveText([nameOf(b), nameOf(a)]);
+  await shot(page, `recent-welcome-${theme}`);
+  // 좁은 창에서는 왼쪽 줄 대신 단추로 카드를 연다.
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await expect(rows.first()).toBeHidden();
+  await page.getByRole('button', { name: '최근 문서', exact: true }).click();
+  await expect(page.getByTestId('recent-card').locator('.name')).toHaveText([nameOf(b), nameOf(a)]);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole('button', { name: '최근 문서', exact: true })).toBeHidden();
+  await page.getByTestId('recent-list').getByRole('button', { name: nameOf(a) }).first().click();
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+
+  await bar(page).fill('/최근');
+  await bar(page).press('Enter');
+  const card = page.getByTestId('recent-card');
+  await expect(card.locator('.name')).toHaveText([nameOf(a), nameOf(b)]);
+  await shot(page, `recent-card-${theme}`);
+  await card.getByRole('button', { name: `${nameOf(b)} 목록에서 빼기` }).click();
+  await expect(card.locator('.name')).toHaveText([nameOf(a)]);
+  await card.getByRole('button', { name: '끄기' }).click();
+  await expect(card.getByText('최근 문서를 적지 않습니다.')).toBeVisible();
+  await card.getByRole('button', { name: '켜기' }).click();
+  await page.keyboard.press('Escape');
+  await expect(card).toHaveCount(0);
+
+  await page.locator('.pill.current .state').click();
+  await expect(page.getByRole('button', { name: '사본으로 저장' })).toHaveCount(0); // 브라우저에는 대화 상자가 없다
+  await shot(page, `save-card-${theme}`);
+});

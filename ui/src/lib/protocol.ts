@@ -76,6 +76,29 @@ export function isSavedCopy(v: unknown): v is SavedCopy {
   return Object.keys(o).sort().join() === 'copy,name' && Number.isInteger(o.copy) && typeof o.name === 'string';
 }
 
+/** 최근 문서 한 줄. 경로는 오지 않는다. `openedAt`은 유닉스 밀리초. */
+export interface RecentDoc {
+  id: number;
+  name: string;
+  openedAt: number;
+}
+
+export interface RecentList {
+  enabled: boolean;
+  items: RecentDoc[];
+}
+
+export function isRecentList(v: unknown): v is RecentList {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  const row = (r: unknown): boolean => {
+    if (typeof r !== 'object' || r === null) return false;
+    const x = r as Record<string, unknown>;
+    return Object.keys(x).sort().join() === 'id,name,openedAt' && Number.isInteger(x.id) && typeof x.name === 'string' && Number.isInteger(x.openedAt);
+  };
+  return Object.keys(o).sort().join() === 'enabled,items' && typeof o.enabled === 'boolean' && Array.isArray(o.items) && o.items.every(row);
+}
+
 export interface DocSummary {
   docId: DocId; name: string; format: DocFormat | null;
   status: DocStatus; existing: boolean; newDoc: NewDocInfo | null;
@@ -474,6 +497,15 @@ export interface Backend {
   saveCopyDialog(docId: DocId): Promise<SavedCopy | null>;
   /** 저장한 사본을 연다. 파일이 없어졌으면 NOT_FOUND. */
   docOpenCopy(copy: number): Promise<DocSummary>;
+  /** 최근 문서 목록(새 것 먼저, 지금 없는 파일은 빠짐). */
+  recentList(): Promise<RecentList>;
+  /** 목록의 문서를 연다. 파일이 없어졌으면 NOT_FOUND. */
+  recentOpen(id: number): Promise<DocSummary>;
+  /** 목록에서만 뺀다(파일은 그대로). 아래 셋은 바뀐 목록을 준다. */
+  recentRemove(id: number): Promise<RecentList>;
+  recentClear(): Promise<RecentList>;
+  /** 끄면 적어 둔 것도 지운다. */
+  recentSetEnabled(enabled: boolean): Promise<RecentList>;
   devCopyFixture(src: string, dst: string): Promise<void>; // Tauri에서는 FORBIDDEN
   devInspectFile(path: string): Promise<FileReport>;
   devAlterFile(path: string, op: AlterOp): Promise<void>;

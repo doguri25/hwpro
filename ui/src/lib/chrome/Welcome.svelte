@@ -3,6 +3,9 @@
   import { NEW_DOC_TEXT } from './newDocText';
   import { OPENABLE_TEXT } from './openText';
   import { REC_TEXT } from '../rec/recText';
+  import type { Recent } from '../recent/recent.svelte';
+  import RecentList from '../recent/RecentList.svelte';
+  import { RECENT_TEXT } from '../recent/recentText';
 
   let {
     onopen,
@@ -11,6 +14,9 @@
     recBusy = false,
     pastCount = 0,
     onpast,
+    recent,
+    onrecent,
+    onmorerecent,
     dragging = false,
   }: {
     onopen?: () => void;
@@ -22,6 +28,11 @@
     /** 지난 녹음의 수. 0이면 단추를 보이지 않는다. */
     pastCount?: number;
     onpast?: () => void;
+    /** 최근 문서. 있으면 왼쪽에 몇 줄을 보인다. */
+    recent?: Recent;
+    onrecent?: (id: number) => void;
+    /** 모두 보기(카드). 좁은 창에서는 이 단추만 보인다. */
+    onmorerecent?: () => void;
     dragging?: boolean;
   } = $props();
 
@@ -47,6 +58,12 @@
     <li>계정을 만들지 않습니다.</li>
     <li>인터넷 없이도 열립니다.</li>
   </ul>
+  {#if recent && recent.list.items.length > 0}
+    <section class="recent" aria-label={RECENT_TEXT.title}>
+      <header><h2>{RECENT_TEXT.title}</h2><button onclick={() => onmorerecent?.()}>{RECENT_TEXT.all}</button></header>
+      <RecentList {recent} limit={5} onopen={(id) => onrecent?.(id)} />
+    </section>
+  {/if}
 </div>
 
 <div class="drop" class:over={dragging} role="group" aria-label="문서 놓는 자리">
@@ -69,6 +86,7 @@
     <button class="open" bind:this={first} onclick={() => onopen?.()}>문서 열기</button>
     <button class="new" onclick={() => onnew?.()}>{NEW_DOC_TEXT.welcomeButton}</button>
     {#if onrecord}<button class="record" disabled={recBusy} onclick={onrecord}>{@render mic()}{REC_TEXT.startNew}</button>{/if}
+    {#if onmorerecent && recent && recent.list.items.length > 0}<button class="past recentbtn" onclick={onmorerecent}>{RECENT_TEXT.title}</button>{/if}
     {#if onpast && pastCount > 0}<button class="past" bind:this={past} onclick={onpast}>{REC_TEXT.pastButton(pastCount)}</button>{/if}
   </div>
 </div>
@@ -92,6 +110,13 @@
   ul { margin: 22px 0 0; padding: 0; list-style: none; font-size: 14px; font-weight: 700; display: grid; gap: 10px; }
   li { position: relative; padding-left: 18px; }
   li::before { content: ''; position: absolute; left: 0; top: 50%; width: 7px; height: 7px; margin-top: -3px; border-radius: 50%; background: var(--text); }
+
+  .recent { margin-top: 26px; }
+  .recent header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 4px; padding: 0 10px; }
+  .recent h2 { position: static; margin: 0; font-size: 13px; font-weight: 700; color: var(--sub); }
+  .recent header button { all: unset; cursor: pointer; font-size: 12px; font-weight: 700; color: var(--sub); border-radius: 6px; padding: 0 4px; }
+  .recent header button:focus-visible { outline: 2px solid var(--accent); }
+  .past.recentbtn { display: none; }
 
   .drop {
     position: absolute;
@@ -158,6 +183,7 @@
 
   @media (max-width: 1239px) {
     .stack, .hero { display: none; }
+    .past.recentbtn { display: block; }
   }
   /* 낮은 창: 놓는 자리를 줄여 단추 두 줄이 화면 안에 들게 한다. 글과 단추는 아래에서부터 잰다. */
   @media (max-height: 799px) {

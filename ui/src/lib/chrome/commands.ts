@@ -17,6 +17,7 @@ import { UPDATE_TEXT } from '../update/updateText';
 import { isBlockCmdName } from '../markdown/blockKinds';
 import { TABLE_COMMANDS, isTableCmd, tableItemId, type TableGroup } from '../table/tableCmds';
 import type { CommandItem } from './commandList';
+import { RECENT_TEXT } from '../recent/recentText';
 import { COPY_TEXT } from './copyText';
 import { NEW_DOC_TEXT } from './newDocText';
 
@@ -34,7 +35,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'update' | 'words' | 'theme' | 'effects' | 'symbol';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -70,6 +71,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   효과: 'effects',
   기호: 'symbol',
   특수문자: 'symbol',
+  최근: 'recent',
 };
 
 export function isFeatureCommand(c: BarCommand): c is FeatureCommand {
@@ -133,6 +135,11 @@ export function docCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
 export function copyItem(opts: { mac?: boolean; disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'copy', name: COPY_TEXT.commandName, hint: COPY_TEXT.commandHint, keys: opts.mac ? 'Cmd+Shift+S' : 'Ctrl+Shift+S' };
   return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 명령 목록의 최근 문서 줄. 문서를 고치지 않아 늘 켜져 있다. */
+export function recentItem(): CommandItem {
+  return { id: 'recent', name: RECENT_TEXT.commandName, hint: RECENT_TEXT.commandHint };
 }
 
 /** 명령 목록의 새 마크다운 줄(`/새문서 md`와 같다). `md`로 쳐도, `마크다운`으로 쳐도 걸린다. 문서 줄처럼 늘 켜져 있다. */

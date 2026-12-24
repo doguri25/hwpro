@@ -85,6 +85,7 @@ const KIND_ORDER: [WipeKind; 8] = [
 /// | `logs` | (앞으로) 오류 기록(기술문서 "앱 데이터가 놓이는 곳": 우분투는 데이터 폴더의 `logs`). 지금은 파일로 남기지 않는다 |
 /// | `words.json` | 낱말 목록 `rec/vocab.rs`(R3b) |
 /// | `reopen.json` | 새 버전으로 다시 켠 뒤 열 문서 경로 `update/reopen.rs`(U2). 시작할 때 한 번 읽고 지운다 |
+/// | `recent.json` | 최근 문서 경로 `recent.rs` |
 /// | `settings.json` | 설정 파일 `update/settings.rs`(U2, 자동 업데이트 켬·끔) |
 const DATA_ENTRIES: &[(&str, WipeKind)] = &[
     ("history", WipeKind::History),
@@ -95,6 +96,7 @@ const DATA_ENTRIES: &[(&str, WipeKind)] = &[
     ("logs", WipeKind::Logs),
     ("words.json", WipeKind::Settings),
     ("reopen.json", WipeKind::Settings),
+    ("recent.json", WipeKind::Settings),
     ("settings.json", WipeKind::Settings),
 ];
 

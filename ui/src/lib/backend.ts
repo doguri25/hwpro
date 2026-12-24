@@ -18,6 +18,7 @@ import {
   type DocId,
   type DocSummary,
   type SavedCopy,
+  type RecentList,
   type EditCmd,
   type EditResult,
   type ErrorCode,
@@ -479,6 +480,11 @@ export function createBackend(): AppBackend {
       return invokeTauri<SavedCopy | null>('save_copy_dialog', { docId });
     },
     docOpenCopy: (copy: number) => call<DocSummary>('doc_open_copy', { copy }),
+    recentList: () => call<RecentList>('recent_list'),
+    recentOpen: (id: number) => call<DocSummary>('recent_open', { id }),
+    recentRemove: (id: number) => call<RecentList>('recent_remove', { id }),
+    recentClear: () => call<RecentList>('recent_clear'),
+    recentSetEnabled: (enabled: boolean) => call<RecentList>('recent_set_enabled', { enabled }),
     // ---- 첫 바퀴 D1 키 보관 ----
     secretStatus: (provider: SecretProvider) => call<SecretStatus>('secret_status', { provider }),
     secretSet: async (provider: SecretProvider, key: string) => {

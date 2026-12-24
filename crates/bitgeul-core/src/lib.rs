@@ -21,6 +21,7 @@ pub mod preserve;
 pub mod print;
 pub mod protocol;
 pub mod rec;
+pub mod recent;
 pub mod runner;
 pub mod secret;
 pub mod session;

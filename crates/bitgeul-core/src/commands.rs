@@ -29,6 +29,7 @@ mod export;
 mod ext;
 mod md;
 mod rec;
+mod recent;
 mod settings;
 mod update;
 

@@ -281,7 +281,10 @@ impl DocManager {
                     loc.identity == identity && fsio::current_identity(&loc.canonical) == Some(identity)
                 })
         }) {
-            return e.summary(true);
+            let summary = e.summary(true);
+            drop(inner);
+            crate::recent::note(&self.ctx.cfg.data_dir, &canonical, self.ctx.now());
+            return summary;
         }
         let location = Location { canonical: canonical.clone(), identity };
         self.start(&mut inner, name, Some(location), Source::Path(canonical))
@@ -665,6 +668,8 @@ impl DocManager {
             Ok(Err(SaveFail::Gone)) | Err(_) => return Err(gone_code(&h.shared)),
         }
         let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+        // 이제 고치는 것은 새 파일이다.
+        crate::recent::note(&self.ctx.cfg.data_dir, &target, self.ctx.now());
         let mut inner = self.lock();
         let entry = inner.docs.iter_mut().find(|e| e.id == id).ok_or(ErrorCode::UnknownDoc)?;
         if let Some(name) = name {

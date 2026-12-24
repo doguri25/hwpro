@@ -72,6 +72,7 @@ import type {
   ParaVals,
   DocSummary,
   SavedCopy,
+  RecentList,
   EditCmd,
   EditResult,
   FileReport,
@@ -3906,6 +3907,39 @@ export class FakeBackend implements AppBackend {
     const name = this.copies[copy - 1];
     if (name === undefined) throw new BackendError({ code: 'NOT_FOUND', message: '파일을 찾을 수 없습니다.' });
     return this.addEditable(name, ['']);
+  }
+
+  /** 최근 문서(시험이 채운다). */
+  recents: RecentList = { enabled: true, items: [] };
+
+  async recentList(): Promise<RecentList> {
+    this.record('recent_list', {});
+    return structuredClone(this.recents);
+  }
+
+  async recentOpen(id: number): Promise<DocSummary> {
+    this.record('recent_open', { id });
+    const r = this.recents.items.find((x) => x.id === id);
+    if (!r) throw new BackendError({ code: 'NOT_FOUND', message: '파일을 찾을 수 없습니다.' });
+    return this.addEditable(r.name, ['']);
+  }
+
+  async recentRemove(id: number): Promise<RecentList> {
+    this.record('recent_remove', { id });
+    this.recents.items = this.recents.items.filter((x) => x.id !== id);
+    return structuredClone(this.recents);
+  }
+
+  async recentClear(): Promise<RecentList> {
+    this.record('recent_clear', {});
+    this.recents.items = [];
+    return structuredClone(this.recents);
+  }
+
+  async recentSetEnabled(enabled: boolean): Promise<RecentList> {
+    this.record('recent_set_enabled', { enabled });
+    this.recents = { enabled, items: enabled ? this.recents.items : [] };
+    return structuredClone(this.recents);
   }
 
   // ---- 첫 바퀴 B4 PDF·인쇄: 정해 둔 답을 돌려주고, 시험이 답·오류를 바꾼다. 파일은 만들지 않는다. ----

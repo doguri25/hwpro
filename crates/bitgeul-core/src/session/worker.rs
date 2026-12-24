@@ -475,6 +475,11 @@ fn open(
         }
         Ok(Ok((engine, kind, sha))) => {
             let _ = side.src.set(kind);
+            // 최근 문서: 파일에서 읽어 연 것만(새 문서·바이트로 연 것은 아니다). 첫 `Ready` 요약 앞에 적는다.
+            let from_file = side.doc.location().filter(|_| !side.doc.lock().new_doc);
+            if let Some(loc) = from_file {
+                crate::recent::note(&side.ctx.cfg.data_dir, &loc.canonical, side.ctx.now());
+            }
             // 보관함에 이 문서의 받은 원본이 있는지. 첫 `Ready` 요약에 바로 보이게 먼저 적는다.
             // 새 문서(M3f)는 받은 원본이 없다: 보관함을 보지 않는다.
             let new_doc = side.doc.lock().new_doc;

@@ -1,0 +1,117 @@
+// 최근 문서: 첫 화면의 줄, `/최근` 카드, 열기·빼기·끄기. 화면에는 이름과 번호만 온다.
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { flushSync, mount, tick, unmount } from 'svelte';
+import type { FakeBackend } from '../backend.fake';
+import { parseCommand } from '../chrome/commands';
+import { RECENT_TEXT } from './recentText';
+
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: () => Promise.resolve(null) }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}) }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onDragDropEvent: () => Promise.resolve(() => {}) }) }));
+
+const h = vi.hoisted(() => ({ fake: null as unknown as FakeBackend }));
+vi.mock('../backend', async (original) => {
+  const real = await original<typeof import('../backend')>();
+  const { FakeBackend } = await import('../backend.fake');
+  h.fake = new FakeBackend();
+  return { ...real, backend: h.fake };
+});
+
+let app: Record<string, unknown> | null = null;
+async function settle() {
+  for (let i = 0; i < 20; i++) {
+    await tick();
+    await new Promise((r) => setTimeout(r, 2));
+  }
+  flushSync();
+}
+
+async function start(open = false) {
+  const { default: App } = await import('../../App.svelte');
+  h.fake.recents = {
+    enabled: true,
+    items: [
+      { id: 2, name: '보고.hwpx', openedAt: Date.now() },
+      { id: 1, name: '공문.hwp', openedAt: Date.now() - 86_400_000 },
+    ],
+  };
+  if (open) h.fake.addEditable('열린.hwpx', ['글']);
+  app = mount(App, { target: document.body });
+  await settle();
+}
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+});
+afterEach(async () => {
+  if (app) await unmount(app);
+  app = null;
+  vi.unstubAllGlobals();
+  for (const d of await (h.fake?.docList() ?? [])) await h.fake.docClose(d.docId);
+  if (h.fake) h.fake.calls.length = 0;
+  document.body.innerHTML = '';
+});
+
+const list = () => document.querySelector('[data-testid="recent-list"]');
+const names = () => [...(list()?.querySelectorAll('.name') ?? [])].map((e) => e.textContent);
+const button = (text: string) => [...document.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(text))!;
+const bar = () => document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
+async function command(text: string) {
+  bar().focus();
+  bar().value = text;
+  bar().dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+  bar().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await settle();
+}
+
+test('명령 이름', () => {
+  expect(parseCommand('/최근')).toEqual({ kind: 'recent', arg: '' });
+});
+
+test('첫 화면에 이름과 때를 보이고, 누르면 번호로 연다', async () => {
+  await start();
+  expect(names()).toEqual(['보고.hwpx', '공문.hwp']);
+  expect(list()!.textContent).toContain('어제');
+  list()!.querySelector<HTMLButtonElement>('button.item')!.click();
+  await settle();
+  expect(h.fake.calls.find((c) => c.name === 'recent_open')?.args).toEqual({ id: 2 });
+  expect(list()).toBeNull();
+  expect(document.body.textContent).toContain('보고.hwpx');
+});
+
+test('하나 빼기와 사라진 파일', async () => {
+  await start();
+  list()!.querySelector<HTMLButtonElement>('button.del')!.click();
+  await settle();
+  expect(names()).toEqual(['공문.hwp']);
+  // 목록을 읽은 뒤 파일이 없어졌다.
+  const item = list()!.querySelector<HTMLButtonElement>('button.item')!;
+  h.fake.recents.items = [];
+  item.click();
+  await settle();
+  expect(document.body.textContent).toContain(RECENT_TEXT.gone);
+  expect(list()).toBeNull();
+});
+
+test('/최근 카드: 끄면 비고 다시 켤 수 있으며 Esc로 닫는다', async () => {
+  await start(true);
+  expect(list()).toBeNull();
+  await command('/최근');
+  const card = () => document.querySelector<HTMLElement>('[data-testid="recent-card"]');
+  expect(names()).toEqual(['보고.hwpx', '공문.hwp']);
+  button(RECENT_TEXT.turnOff).click();
+  await settle();
+  expect(card()!.textContent).toContain(RECENT_TEXT.off);
+  expect(h.fake.recents.items).toEqual([]);
+  button(RECENT_TEXT.turnOn).click();
+  await settle();
+  expect(card()!.textContent).toContain(RECENT_TEXT.empty);
+  card()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  expect(card()).toBeNull();
+});

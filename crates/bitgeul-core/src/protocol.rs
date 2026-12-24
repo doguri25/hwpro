@@ -605,6 +605,23 @@ pub struct SavedCopy {
     pub name: String,
 }
 
+/// 최근 문서 한 줄. `openedAt`은 유닉스 밀리초.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentDoc {
+    pub id: u32,
+    pub name: String,
+    pub opened_at: u64,
+}
+
+/// `recent_*`의 답.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentList {
+    pub enabled: bool,
+    pub items: Vec<RecentDoc>,
+}
+
 /// `doc_status`·`doc_pages`·`doc_close`의 인자.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
