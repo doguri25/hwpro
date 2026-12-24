@@ -6,11 +6,10 @@
   import ContextTool from '../chrome/ContextTool.svelte';
   import type { Rect, ToolItem } from '../chrome/contextTool';
   import { keysFor } from '../keys';
-  import { clipRead, clipWrite } from '../native';
+  import { clipWrite } from '../native';
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import type { DocId, MarginKind } from '../protocol';
   import type { TableSession } from '../table/tableSession.svelte';
-  import { inTime, normalizeNewlines } from './clipboard';
   import type { EditorSession } from './editor.svelte';
   import type EditSurface from './EditSurface.svelte';
   import { caretBox, toPage, type PagePlace } from './geometry';
@@ -183,11 +182,7 @@
       const failed = () => say(PAPER_MENU_TEXT.copyFailed);
       void s.copyFromMenu(id === 'cut', clipWrite).then((ok) => ok || failed(), failed);
     } else if (id === 'paste') {
-      const none = () => {
-        say(keysFor(PAPER_MENU_TEXT.noText, isMac));
-        return '';
-      };
-      s.pasteFromMenu(() => inTime(clipRead()).then((t) => (t ? normalizeNewlines(t) : none()), none));
+      s.pasteFromMenu(() => say(keysFor(PAPER_MENU_TEXT.noText, isMac)));
     }
   }
 

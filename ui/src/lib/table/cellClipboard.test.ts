@@ -459,6 +459,32 @@ describe('칸 복사·잘라내기', () => {
     expect(s.texts()[1][0]).toBe(s.texts()[0][1]);
   });
 
+  test('첫 열이 비었거나 표시뿐인 범위도, 고른 칸 여럿과 줄·칸 수가 맞으면 HTML 없이 칸마다 나뉜다', async () => {
+    const cases: [string, string[][]][] = [
+      ['\t1월\n\t10\n', [['', '1월'], ['', '10']]],
+      ['○\t×\n○\t○\n', [['○', '×'], ['○', '○']]],
+      ['-\t1,000\n-\t2,000\n', [['-', '1,000'], ['-', '2,000']]],
+      ['1.\t목적\n', [['1.', '목적'], ['1.', '목적']]],
+    ];
+    for (const menu of [true, false])
+      for (const [text, want] of cases) {
+        const s = await setup();
+        const put = async () => {
+          s.clip.paste(menu ? { text: '', html: '' } : { text, html: '' }, menu ? Promise.resolve(text) : null);
+          await s.settle();
+        };
+        s.select(at(1, 0, 2, 1));
+        await put();
+        expect([menu, s.texts().slice(1).map((r) => r.slice(0, 2))]).toEqual([menu, want]);
+        // 한 칸만 골랐거나 수가 맞지 않으면 글이다.
+        for (const range of [at(1, 2), at(1, 2, 2, 2)]) {
+          s.select(range);
+          await put();
+          expect([menu, s.texts()[1][2]]).toEqual([menu, menu ? text.replace(/\n$/, '') : text]);
+        }
+      }
+  });
+
   test('맨 아래가 빈칸인 한 열도 칸 수대로 붙는다(사건, 글만 싣는 길)', async () => {
     for (const later of [false, true]) {
       const s = await setup();

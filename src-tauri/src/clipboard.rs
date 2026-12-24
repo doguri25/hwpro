@@ -1,11 +1,15 @@
 //! 운영체제 클립보드의 글 읽고 쓰기(종이의 오른쪽 단추 메뉴). 웹뷰는 메뉴에서 `navigator.clipboard.readText()`를
-//! 막거나(WebKitGTK) 따로 묻는다(맥). 클립보드 글은 기록에 남기지 않는다. 화면은 붙여넣기를 고른 순간에만 읽는다.
+//! 막거나(WebKitGTK) 따로 묻는다(맥). 클립보드 글은 기록에 남기지 않는다. 화면은 붙여넣기를 고른 순간에만 받는다.
 //!
-//! 늦게 끝나는 복사가 그 사이 다른 앱에서 복사한 글을 덮지 않게, 글은 읽지 않고 바뀐 횟수만 주는 명령(`clip_changes`)이 있다.
+//! 늦게 끝나는 복사가 그 사이 다른 앱에서 복사한 글을 덮지 않게, 글 대신 바뀐 횟수를 주는 명령(`clip_mark`)이 있다.
+//! 횟수를 셀 수 없는 웨이랜드에서는 든 글의 지문(해시)을 준다.
 
+use std::hash::{BuildHasher, RandomState};
 use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use serde_json::Value;
 use tauri::AppHandle;
 
 /// 주 스레드의 답(다른 앱이 가진 클립보드의 답 포함)을 기다리는 한도.
@@ -98,15 +102,24 @@ pub fn watch() {
     os::watch();
 }
 
-/// 클립보드가 바뀐 횟수. 글은 읽지 않는다. 앞의 답과 다르면 그 사이 바뀌었다(맥은 이 앱이 쓴 것도 세고, 리눅스는 다른 앱의 것만
-/// 센다). 셀 수 없으면 None.
+/// 글의 지문. 같은 글이면 같고, 앱을 켤 때마다 달라져 글을 짐작하는 데 쓸 수 없다. 글이 없으면 빈 글이다.
+fn mark(text: Option<&str>) -> String {
+    static KEY: OnceLock<RandomState> = OnceLock::new();
+    let hash = |t| format!("{:016x}", KEY.get_or_init(RandomState::new).hash_one(t));
+    text.filter(|t| !t.is_empty()).map(hash).unwrap_or_default()
+}
+
+/// 클립보드의 지금. 글은 내보내지 않는다. 앞의 답과 다르면 그 사이 바뀌었다. 바뀐 횟수(수)이고(맥은 이 앱이 쓴 것도 세고, 리눅스는
+/// 다른 앱의 것만 센다), 셀 수 없는 웨이랜드에서는 든 글의 지문(글)이다. 1초 안에 답이 없으면 None.
 #[tauri::command]
-pub async fn clip_changes(app: AppHandle) -> Option<i64> {
-    on_main(app, |tx| {
+pub async fn clip_mark(app: AppHandle) -> Option<Value> {
+    let count = on_main(app.clone(), |tx| {
         let _ = tx.send(os::changes());
-    })
-    .await
-    .flatten()
+    });
+    if let Some(n) = count.await? {
+        return Some(n.into());
+    }
+    on_main(app, os::read).await.map(|t| mark(t.as_deref()).into())
 }
 
 /// 클립보드의 글. 글이 없거나 1초 안에 답이 없으면 None.
@@ -126,5 +139,18 @@ pub async fn clip_write(app: AppHandle, text: String) -> Result<(), ()> {
         Ok(())
     } else {
         Err(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mark;
+
+    #[test]
+    fn a_mark_tells_texts_apart_without_the_text() {
+        assert_eq!(mark(Some("어제 복사한 글")), mark(Some("어제 복사한 글")));
+        assert_ne!(mark(Some("어제 복사한 글")), mark(Some("어제 복사한 글 ")));
+        assert_eq!(mark(Some("어제 복사한 글")).len(), 16);
+        assert_eq!([mark(None), mark(Some(""))], ["", ""]);
     }
 }

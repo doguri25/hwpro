@@ -11,7 +11,7 @@ import { keepsPending, onlyOff, stackPending } from '../format/pending';
 import { followAll, shiftAfter, shiftOf, shiftPos, type Shift } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
-import { due } from './clipboard';
+import { due, textOf } from './clipboard';
 import { IntentQueue, PLACES, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { behindNote, textToCmds } from './textCmds';
@@ -1313,7 +1313,7 @@ export class EditorSession {
     if (i.kind === 'tidy') return this.tidyUp().finally(i.done);
     const draft = this.disposed ? this.ghostDraft : this.draft;
     if (draft && !late) {
-      if (i.kind === 'paste') i = { kind: 'paste', text: (i.later ? await due(i.later) : null) ?? i.text };
+      if (i.kind === 'paste') i = { kind: 'paste', text: (i.later ? textOf(await due(i.later)) : null) ?? i.text };
       const step = draftStep(i);
       if (step === 'say' && !this.disposed) this.onNote?.(i.kind === 'note' ? NOTE_TEXT.inMargin : ZONE_TEXT.pageBreak);
       if (step === 'skip' || step === 'say' || (step === 'make' && !(await this.make(draft)))) {
@@ -1431,7 +1431,7 @@ export class EditorSession {
       }
       case 'paste': {
         // later는 앞선 복사의 글이나 읽는 중인 클립보드의 글이다. 부르는 쪽이 한도를 둔다.
-        const text = i.later ? ((await due(i.later)) ?? i.text) : i.text;
+        const text = (i.later ? textOf(await due(i.later)) : null) ?? i.text;
         if (text === '') return;
         return this.edit(behindNote([...erase, ...textToCmds(at, text)], after));
       }

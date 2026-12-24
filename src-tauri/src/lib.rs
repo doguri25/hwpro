@@ -127,7 +127,7 @@ pub fn run() {
             exit::exit_settled,
             exit::restart_app,
             mic::mic_settings,
-            clipboard::clip_changes,
+            clipboard::clip_mark,
             clipboard::clip_read,
             clipboard::clip_write
         ])

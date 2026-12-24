@@ -23,21 +23,31 @@ export async function fakeModule(original: () => Promise<unknown>): Promise<Reco
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const SIZE = { width: 1000, height: 900 };
 
-/** 운영체제 클립보드. `changes`는 밖에서 바뀐 횟수(`clipChanges`의 답), null이면 셀 수 없는 곳(브라우저)이다. */
+/**
+ * 운영체제 클립보드. `changes`는 밖에서 바뀐 횟수이고, null이면 셀 수 없는 곳이다. 그때 `marks`면 글의 지문은 아는 곳(웨이랜드),
+ * 아니면 아무것도 모르는 곳(브라우저)이다.
+ */
 export interface FakeClipboard {
   board: string;
   changes: number | null;
+  marks: boolean;
+  /** `clipMark`처럼 답한다: 물은 때의 것을 조금 뒤에 준다. */
+  mark: () => Promise<number | string | null>;
   read: () => Promise<string>;
   write: (t: string) => Promise<void>;
   /** 다른 프로그램에 가서 복사하고 돌아온다. */
   outside: (t: string) => void;
 }
 
+const soon = async <T>(v: T): Promise<T> => (await sleep(3), v);
+
 /** 화면 크기와 클립보드가 있는 척한다. */
 export function pretend(): FakeClipboard {
   const os: FakeClipboard = {
     board: '',
     changes: 0,
+    marks: false,
+    mark: () => soon(os.changes ?? (!os.marks ? null : os.board === '' ? '' : `지문 ${os.board}`)),
     read: async () => os.board,
     write: async (t) => void (os.board = t),
     outside: (t) => {

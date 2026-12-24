@@ -1,14 +1,14 @@
 // 표 칸의 복사·잘라내기·붙여넣기를 편집 세션의 줄에 잇는다(편집면이 부른다). 무엇을 어느 칸에 넣을지는 cellClip이 정한다.
 // 클립보드 글은 어디에도 남기지 않는다(마지막으로 복사한 글만 메모리에 두어, 다시 붙일 때 칸이었는지 가린다).
 import { BackendError } from '../backend';
-import { due, writeSelection, type Later } from '../edit/clipboard';
+import { due, textOf, writeSelection, type Copied, type Later } from '../edit/clipboard';
 import { COPIES_TEXT, lastCopy, LateCopy, noteCopy } from '../edit/copies';
 import { holdTurn, type Send } from '../edit/holdTurn';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { keysFor } from '../keys';
 import { PICTURES_PAGES_MAX } from '../protocol';
 import type { Backend, CellRange, CellSel, DocId, TableRef, TextPos } from '../protocol';
-import { changedOnly, columnBlock, fillCmds, fillNotice, planFill, readClip, sameSpot, toBlock, toHtml, toTsv, type Block, type Fill } from './cellClip';
+import { changedOnly, fillCmds, fillNotice, planFill, readClip, sameSpot, textBlock, toBlock, toHtml, toTsv, type Block, type Fill } from './cellClip';
 import { expand, rangeOf, type Grid } from './grid';
 import { clearCellsCmds, sameSel, tableAt, type TableHost } from './tableRoutes';
 import { covered, inParts, pagesFrom, sameTableRef, type Known } from './tableSession.svelte';
@@ -160,15 +160,15 @@ export class CellClipboard {
   }
 
   /**
-   * 제 차례에 고른 칸(없으면 고른 글)을 읽어 `put`으로 쓴다. `text`는 읽은 글(쓰기 전에 풀린다: 곧바로 붙여넣기가 쓴다),
+   * 제 차례에 고른 칸(없으면 고른 글)을 읽어 `put`으로 쓴다. `text`는 읽은 것(쓰기 전에 풀린다: 곧바로 붙여넣기가 쓴다),
    * `done`은 쓴 것이 있었는지. 읽거나 쓰지 못하면 던지고 지우지 않는다.
    */
-  copyLater(cut: boolean, put: (t: string) => Promise<void>): { text: Promise<string | null>; done: Promise<boolean> } {
+  copyLater(cut: boolean, put: (t: string) => Promise<void>): { text: Promise<Copied | null>; done: Promise<boolean> } {
     const { tables, editor: ed } = this.host;
     const copy = new LateCopy(put);
     const n = tables.moment();
-    let ready: (t: string | null) => void = () => {};
-    const text = new Promise<string | null>((r) => (ready = r));
+    let ready: (t: Copied | null) => void = () => {};
+    const text = new Promise<Copied | null>((r) => (ready = r));
     const run = async (): Promise<boolean> => {
       let sel: CellSel | null = null;
       let read: Read | null = null;
@@ -183,7 +183,7 @@ export class CellClipboard {
         () => {
           if (sel) return;
           const t = ed.copyText();
-          void t.then(ready);
+          void t.then((text) => ready(text === null ? null : { text, cells: false }));
           words = writeSelection(ed, t, copy.write, cut);
         },
       );
@@ -193,7 +193,7 @@ export class CellClipboard {
         if (sel) throw new Error(PAPER_MENU_TEXT.copyFailed);
         return false;
       }
-      ready(r.text);
+      ready({ text: r.text, cells: true });
       await copy.write(r.text, true);
       // 그동안 다른 칸을 골랐거나 문서가 달라졌으면 지우지 않는다. 그 칸에 곧바로 붙인 때도 그렇다(글이 같으면 문서는 그대로다).
       if (cut) await ed.inTurn(async () => {}, () => void (ed.revision === r.rev && this.filled === filled && sameSel(tables.selection, r.sel) && this.erase(r)));
@@ -244,26 +244,27 @@ export class CellClipboard {
     const choose = (table: TableRef, range: CellRange) => tables.choose(n, { table, range });
     const work = holdTurn(ed, async (send) => {
       const late = later ? await due(later).catch(() => null) : null;
-      const last = lastCopy();
-      const got = late === null ? (first ?? readClip(data, last)) : readClip({ text: late, html: '' }, last);
+      const clip = late === null ? data : { text: textOf(late)!, html: '' };
+      // 이 앱이 복사한 것인가. 늦은 복사의 글이면 함께 온 것이 맞다: 그것은 아직 `lastCopy`에 적히지 않았을 수 있다.
+      const mine = late !== null && typeof late !== 'string' ? late : ([last, lastCopy()].find((l) => l?.text === clip.text) ?? null);
+      const got = (late === null && first) || readClip(clip, mine);
       if (got.text === '') return;
       const asText = () => ed.dispatch({ kind: 'paste', text: got.text });
       if (ed.zoneKind) return asText;
       try {
         const sel = tables.seen(n);
-        // 메뉴는 글만 읽는다: 엑셀의 한 열인지 여러 줄 글인지는 고른 칸으로 가린다(이 앱의 글이면 이미 안다).
-        const bare = late !== null && late !== last?.text;
-        const block = got.block ?? (bare ? (g: Grid, r: CellRange) => columnBlock(got.text, g, r) : [[got.text]]);
+        // 글만으로는 엑셀의 칸인지 여느 글인지 모른다: 고른 칸으로 가린다(이 앱의 글이면 이미 안다).
+        const block = got.block ?? (mine || clip.html !== '' ? [[got.text]] : (g: Grid, r: CellRange) => textBlock(got.text, g, r, late !== null));
         if (sel) return await this.fill(sel.table, () => sel.range, block, choose, send);
         const here = ed.caret?.pos;
         if (!got.block || ed.hasSelection || !here) return asText;
         if (here.cell.length === 0) return await this.create(here, got.block, choose, send, asText);
         const step = lastStep(here);
         const table = tableAt(here);
-        const mine = (g: Grid) => g.cells.find((c) => lastStep(c.start).cell === step.cell);
+        const under = (g: Grid) => g.cells.find((c) => lastStep(c.start).cell === step.cell);
         // 표가 아닌 칸(글상자, 마크다운의 표)이면 글로 넣는다.
         if (!(await this.know(table, () => ({ top: 0, left: 0, bottom: -1, right: -1 })))) return asText;
-        return await this.fill(table, (g) => { const c = mine(g); return c ? rangeOf(c, c) : null; }, got.block, choose, send);
+        return await this.fill(table, (g) => { const c = under(g); return c ? rangeOf(c, c) : null; }, got.block, choose, send);
       } catch (e) {
         if (!(e instanceof BackendError)) throw e;
         this.host.rejected(e);

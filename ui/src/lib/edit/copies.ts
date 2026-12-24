@@ -1,9 +1,8 @@
 // 앱 전체의 복사 차례. 클립보드는 하나뿐인데 늦은 복사는 문서마다의 편집 줄에서 끝난다. 그래서 늦게 끝난 앞 복사가 뒤 복사를 덮지
 // 않게 하고, 어느 문서에서 붙이든 쓰는 중인 복사를 기다리게 한다. 그 사이 다른 프로그램에서 복사했으면 그것이 가장 새 것이다.
 // 클립보드 글은 기록에 남기지 않는다(마지막 것만 메모리에 둔다).
-import { clipChanges } from '../native';
-import type { LastCopy } from '../table/cellClip';
-import { inTime } from './clipboard';
+import { clipMark, clipRead } from '../native';
+import { inTime, normalizeNewlines, type Copied, type Late, type Later } from './clipboard';
 
 export const COPIES_TEXT = { notReady: '앞서 복사한 글이 아직 준비되지 않아 붙이지 않았습니다. 잠시 뒤 다시 붙여 주세요.' } as const;
 
@@ -11,7 +10,7 @@ export const COPIES_TEXT = { notReady: '앞서 복사한 글이 아직 준비되
 const LANDS_MS = 50;
 
 /** 이 앱이 마지막으로 클립보드에 쓴 것. */
-let last: LastCopy | null = null;
+let last: Copied | null = null;
 /** 붙여넣기가 마지막으로 본 클립보드의 글. */
 let seen = '';
 /** 지금까지 시작한 복사의 수. 시작한 차례가 그 복사의 번호다. */
@@ -25,19 +24,20 @@ let putting: Promise<void> | null = null;
 /** 아직 다 쓰지 못한 복사(시작한 차례대로). */
 let waiting: Pending[] = [];
 
-/** 클립보드가 밖에서 바뀐 횟수. 셀 수 없으면 null. */
-const count = (): Promise<number | null> => clipChanges().catch(() => null);
-// 맥은 이 앱의 쓰기도 센다. 그래서 이 앱이 쓴 뒤에는 그때의 횟수부터 견준다.
-/** 늦은 복사가 쓴 뒤의 횟수. `order`는 복사를 시작한 때와 견주는 차례. */
-let ours: { count: Promise<number | null>; order: number } | null = null;
+/** 클립보드의 지금: 밖에서 바뀐 횟수(수). 셀 수 없는 곳이면 든 글의 지문(글, 든 글이 없으면 빈 글). 그것도 모르면 null. */
+type Mark = number | string | null;
+const mark = (): Promise<Mark> => clipMark().catch(() => null);
+// 맥은 이 앱의 쓰기도 세고, 지문은 누가 썼는지 모른다. 그래서 이 앱이 쓴 뒤에는 그때의 것과도 견준다.
+/** 늦은 복사가 쓴 뒤의 클립보드. `order`는 복사를 시작한 때와 견주는 차례. */
+let ours: { mark: Promise<Mark>; order: number } | null = null;
 let order = 0;
 function wrote(done: Promise<void>): void {
-  ours = { count: done.then(count, count), order: ++order };
+  ours = { mark: done.then(mark, mark), order: ++order };
 }
 /** 사건 안에서 쓴 글이 클립보드에 닿는 중이면 닿을 때 풀린다. */
 let landing: Promise<void> | null = null;
 
-export const lastCopy = (): LastCopy | null => last;
+export const lastCopy = (): Copied | null => last;
 
 /** 복사 사건 안에서 곧바로 썼다. */
 export function noteCopy(text: string, cells: boolean): void {
@@ -60,10 +60,10 @@ export function noteFieldCopy(e: ClipboardEvent): void {
 /** 쓰는 중인 복사 하나를 기다리는 붙여넣기들이 함께 보는 것. */
 interface Pending {
   copy: LateCopy;
-  /** 읽은 글. 고른 것이 없었거나 그 문서를 닫았으면 null이다. */
-  text: Promise<string | null>;
+  /** 읽은 것. 고른 것이 없었거나 그 문서를 닫았으면 null이다. */
+  text: Promise<Copied | null>;
   /** 붙여넣기의 제 차례에 기다리는 글. 한도는 처음 기다린 때부터 한 번만 잰다. 넘었거나 `giveUp`을 부르면 던진다. */
-  take(): Promise<string | null>;
+  take(): Promise<Copied | null>;
   giveUp(): void;
   /** 시작한 뒤 창이 초점을 잃었다. */
   away: boolean;
@@ -73,19 +73,26 @@ interface Pending {
 export class LateCopy {
   readonly turn = ++started;
   private readonly order = ++order;
-  private readonly from: Promise<number | null>;
+  private readonly from: Promise<Mark>;
 
   constructor(private readonly put: (text: string) => Promise<void>) {
-    const now = count();
-    this.from = landing ? now.then(async (n) => (n === null ? null : (await landing, count()))) : now;
+    const now = mark();
+    // 앞서 쓰는 중인 것이 있으면 닿은 뒤에 센다: 그것은 밖에서 바뀐 것이 아니다.
+    const busy = [landing, putting].filter((p) => p !== null);
+    this.from = busy.length > 0 ? now.then(async (n) => (n === null ? null : (await Promise.all(busy), mark()))) : now;
   }
 
-  /** `now`(지금 물은 횟수)까지 밖에서 클립보드가 바뀌었는가. 셀 수 없으면 null. */
-  async changed(now: Promise<number | null>): Promise<boolean | null> {
+  /** `now`(지금 물은 것)까지 밖에서 클립보드가 바뀌었는가. 알 수 없으면 null. */
+  async changed(now: Promise<Mark>): Promise<boolean | null> {
+    const own = () => (ours && ours.order > this.order ? ours.mark : null);
+    const base = own();
+    const [from, to] = [await (base ?? this.from), await now];
     // 쓰는 중인 것이 있으면 견줄 횟수가 물은 것보다 클 수 있다: 늘었을 때만 밖에서 바뀐 것이다.
-    const base = ours && ours.order > this.order ? ours.count : this.from;
-    const [from, to] = [await base, await now];
-    return from === null || to === null ? null : to > from;
+    if (typeof from === 'number' && typeof to === 'number') return to > from;
+    // 빈 클립보드는 밖에서 복사한 것이 아니다(글을 가진 앱이 끝나도 빈다).
+    if (typeof from !== 'string' || typeof to !== 'string' || to === '') return null;
+    // 시작한 때의 글도 그 뒤 이 앱이 쓴 글도 아니면 밖의 것이다(묻는 사이에 썼을 수도 있다).
+    return ![from, await this.from, await own()].includes(to);
   }
 
   /**
@@ -94,7 +101,7 @@ export class LateCopy {
   readonly write = async (text: string, cells = false): Promise<void> => {
     for (;;) {
       const was = ours;
-      const changed = await this.changed(count());
+      const changed = await this.changed(mark());
       // 묻는 사이에 이 앱이 썼으면 다시 묻는다.
       if (was !== ours) continue;
       if (changed) outdated = Math.max(outdated, this.turn);
@@ -135,15 +142,16 @@ export class LateCopy {
   }
 
   /**
-   * 붙여넣기가 기다릴 글(`text`: 쓰기 전에 풀리고, 고른 것이 없으면 null)과 이 복사의 끝을 알린다. `gone`은 그 문서를 닫으면
-   * 풀린다: 답이 없는 문서를 닫았으면 그 복사를 더 기다리지 않는다.
+   * 붙여넣기가 기다릴 글(`text`: 쓰기 전에 풀리고, 고른 것이 없으면 null. 칸이 아니면 글만 준다)과 이 복사의 끝을 알린다. `gone`은
+   * 그 문서를 닫으면 풀린다: 답이 없는 문서를 닫았으면 그 복사를 더 기다리지 않는다.
    */
-  follow<T>(text: Promise<string | null>, done: Promise<T>, gone: Promise<void> = new Promise(() => {})): Promise<T> {
-    const got = Promise.race([text, gone.then(() => null)]);
+  follow<T>(text: Promise<Late>, done: Promise<T>, gone: Promise<void> = new Promise(() => {})): Promise<T> {
+    const copied = text.then((t) => (typeof t === 'string' ? { text: t, cells: false } : t));
+    const got = Promise.race([copied, gone.then(() => null)]);
     let giveUp = () => {};
     const over = new Promise<never>((_, reject) => (giveUp = () => reject(new Error(COPIES_TEXT.notReady))));
     over.catch(() => {});
-    let limit: Promise<string | null> | null = null;
+    let limit: Promise<Copied | null> | null = null;
     // 글이 이미 왔으면 한도가 지났어도 그 글이다.
     const take = () => Promise.race([got, (limit ??= inTime(Promise.race([got, over])))]);
     waiting.push({ copy: this, text: got, take, giveUp, away: false });
@@ -167,36 +175,50 @@ export function stopWaiting(): void {
 /** 편집 줄을 거치지 않는 복사(받아 적은 글, 요약). */
 export const copyText = (text: string): Promise<void> => new LateCopy((t) => navigator.clipboard.writeText(t)).writeNow(text);
 
+/** 클립보드에서 읽은 글. 없거나 읽지 못하면 빈 글. */
+const look = async (): Promise<string> => {
+  const t = normalizeNewlines((await inTime(clipRead()).catch(() => null)) ?? '');
+  sawClipboard(t);
+  return t;
+};
+const found = (t: string, none: () => void): string => {
+  if (t === '') none();
+  return t;
+};
+
 /**
  * 쓰는 중인 앞선 복사가 있으면(다른 문서의 것도) 그 글을 붙여넣기의 제 차례에 얻는 함수, 없으면 null이다(클립보드에 있는 것이 맞다).
- * `board`는 클립보드에 있는 글(사건의 글이나 읽는 함수)이다. 앞선 복사에 고른 것이 없었거나 그 뒤 밖에서 복사했으면 그 글이 맞다:
- * 사건이면 null(부른 쪽이 사건의 것을 쓴다), 읽는 함수면 읽은 글을 준다. 한도까지 오지 않으면 `late`를 부르고 빈 글을 준다:
+ * `board`는 사건에 실려 온 클립보드의 글이거나, 사건이 없는 길(메뉴, 글자만 붙이기)이면 붙일 글이 없을 때 부를 함수다. 앞선
+ * 복사에 고른 것이 없었거나 그 뒤 밖에서 복사했으면 클립보드의 글이 맞다: 사건이면 null(부른 쪽이 사건의 것을 쓴다), 아니면
+ * 읽은 글을 준다. 한도까지 오지 않으면 `late`를 부르고 빈 글을 준다:
  * 다른 문서의 긴 일 때문에 이 문서까지 멈추지 않게. 같은 문서의 복사는 줄에서 앞서므로 제 차례에는 이미 와 있다.
  */
-export function copyInFlight(late: () => void, board: string | (() => Promise<string | null>)): (() => Promise<string | null>) | null {
+export function copyInFlight(late: () => void, board: string | (() => void)): (() => Promise<Late>) | null {
   const ahead = waiting.filter((p) => p.copy.turn >= written && p.copy.turn > outdated).reverse();
   if (ahead.length === 0) return null;
   const known = { last: last?.text, seen };
-  const now = count();
-  let reading: Promise<string | null> | null = null;
-  const read = () => (typeof board === 'string' ? Promise.resolve(board) : (reading ??= board()));
-  /** 그 복사를 시작한 뒤 밖에서 새로 복사했는가. 셀 수 없으면, 창을 떠난 적이 있고 클립보드의 글이 처음 보는 것일 때 그렇게 본다. */
-  const newer = async (p: Pending) => {
+  const now = mark();
+  let reading: Promise<string> | null = null;
+  const read = () => (typeof board === 'string' ? Promise.resolve(board) : (reading ??= look()));
+  /**
+   * 그 복사를 시작한 뒤 밖에서 새로 복사했는가. 알 수 없으면, 창을 떠난 적이 있고 클립보드의 글이 처음 보는 것일 때 그렇게 짐작한다:
+   * 전에 복사해 둔 글일 수도 있어, 짐작으로는 앞선 복사를 버리지 않는다(제때 클립보드에 쓴다).
+   */
+  const newer = async (p: Pending): Promise<boolean | 'guess'> => {
     const changed = await p.copy.changed(now);
     if (changed !== null) return changed;
     if (!p.away) return false;
     const t = await read();
-    return !!t && t !== known.last && t !== known.seen;
+    return t !== '' && t !== known.last && t !== known.seen && 'guess';
   };
   // 밖에서 복사했는지는 붙이기를 누른 지금의 일로 정한다. 새 것부터 본다.
   const checks = ahead.map((p) => ({ p, newer: newer(p).catch(() => false) }));
   return async () => {
     try {
       for (const { p, newer } of checks) {
-        if (await newer) {
-          outdated = Math.max(outdated, p.copy.turn);
-          break;
-        }
+        const over = await newer;
+        if (over === true) outdated = Math.max(outdated, p.copy.turn);
+        if (over) break;
         const t = await p.take();
         if (t !== null) return t;
       }
@@ -204,9 +226,12 @@ export function copyInFlight(late: () => void, board: string | (() => Promise<st
       late();
       return '';
     }
-    return typeof board === 'string' ? null : read();
+    return typeof board === 'string' ? null : found(await read(), board);
   };
 }
+
+/** 메뉴와 글자만 붙이기가 붙일 글: 쓰는 중인 앞선 복사(`copyInFlight`)나 클립보드에서 읽은 글. 붙일 글이 없으면 `none`을 부른다. */
+export const fromBoard = (late: () => void, none: () => void): Later => copyInFlight(late, none) ?? look().then((t) => found(t, none));
 
 /** 붙여넣기가 클립보드의 글을 보았다. */
 export function sawClipboard(text: string): void {

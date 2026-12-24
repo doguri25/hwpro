@@ -170,12 +170,13 @@ export async function clipRead(): Promise<string | null> {
 }
 
 /**
- * 운영체제 클립보드가 바뀐 횟수. 글은 읽지 않는다. 앞에 물은 것과 다르면 그 사이 바뀌었다(맥은 이 앱의 쓰기도 세고 리눅스는 밖의
- * 것만 센다). 셀 수 없으면 null(브라우저, 웨이랜드).
+ * 운영체제 클립보드의 지금. 글은 화면으로 오지 않는다. 앞에 물은 것과 다르면 그 사이 바뀌었다. 바뀐 횟수(수)이고(맥은 이 앱의 쓰기도
+ * 세고 리눅스는 밖의 것만 센다), 셀 수 없는 웨이랜드에서는 든 글의 지문(글, 든 글이 없으면 빈 글)이다. 알 수 없으면(브라우저, 답이
+ * 늦다) null.
  */
-export async function clipChanges(): Promise<number | null> {
+export async function clipMark(): Promise<number | string | null> {
   if (!isTauri()) return null;
-  return (await invoke<number | null>('clip_changes')) ?? null;
+  return (await invoke<number | string | null>('clip_mark')) ?? null;
 }
 
 /** 운영체제 클립보드에 글을 쓴다. 못 쓰면 던진다. */

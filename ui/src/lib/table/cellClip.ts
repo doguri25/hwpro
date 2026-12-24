@@ -1,6 +1,6 @@
 // 표 칸의 복사·붙여넣기(순수 함수): 칸 글 ↔ 엑셀이 쓰는 글(탭·줄바꿈), 다른 프로그램에 줄 표(HTML), 붙일 글이 칸 묶음인지,
 // 어느 칸에 무엇을 넣을지와 그 명령. 클립보드의 HTML은 표의 칸 글을 읽는 데만 쓰고(htmlGrid) 문서나 화면에 넣지 않는다.
-import { normalizeNewlines } from '../edit/clipboard';
+import { normalizeNewlines, type Copied } from '../edit/clipboard';
 import { nextPara, textToCmds } from '../edit/textCmds';
 import type { CellRange, EditCmd, TableCellBox, TextPos } from '../protocol';
 import { cellAt, expand, type Grid } from './grid';
@@ -101,12 +101,6 @@ export function toHtml(range: CellRange, cells: CopiedCell[]): string {
 
 // ---- 붙일 글 ----
 
-/** 이 앱이 마지막으로 클립보드에 쓴 글과, 그것이 칸이었는지. */
-export interface LastCopy {
-  text: string;
-  cells: boolean;
-}
-
 /** 문서에 넣을 수 없는 글자(탭·줄바꿈이 아닌 제어 글자)를 뺀다. 워드의 줄 바꿈(U+000B)은 줄바꿈이다. */
 export const clean = (s: string): string => s.replace(/\u000b/g, '\n').replace(/[\u0000-\u0008\u000c-\u001f\u007f-\u009f]/g, '');
 
@@ -137,9 +131,9 @@ const MARK = /^(?:|\(?(?:\d{1,3}(?:[.-]\d{1,3})*|[가-힣ㄱ-ㅎa-zA-Z]|[ivxlcdm
  *
  * HTML이 있으면 그것이 표 하나뿐일 때만 묶음이다. 글이 그 표의 격자와 같으면 글을 쓰고(빈칸과 탭이 그대로다), 어긋나면 격자를
  * 믿는다. HTML이 없으면 모든 줄의 칸 수가 같고 둘 이상일 때 묶음이다. 다만 첫 칸이 모두 비었거나 목록 표시뿐이면 들여쓴 문장이나
- * 번호 목록이다(오른쪽 단추 메뉴는 글만 읽는다). 이 앱이 쓴 글 그대로면 무엇을 복사했는지로 정한다.
+ * 번호 목록이다(칸 여럿을 골랐으면 `textBlock`이 다시 본다). 이 앱이 쓴 글 그대로면 무엇을 복사했는지로 정한다.
  */
-export function readClip(data: { text: string; html: string }, last: LastCopy | null): { text: string; block: Block | null } {
+export function readClip(data: { text: string; html: string }, last: Copied | null): { text: string; block: Block | null } {
   const raw = normalizeNewlines(data.text);
   const text = clean(raw);
   const none = { text, block: null };
@@ -194,15 +188,19 @@ function oneCell(grid: Grid, r: CellRange): boolean {
 }
 
 /**
- * HTML 없이 글만 읽은 것(오른쪽 단추 메뉴)을 고른 칸에 넣을 묶음. 세로 한 열을 골랐고 그 줄 수가 글의 줄 수로 나누어떨어지면
- * 줄마다 한 칸이고(엑셀의 한 열), 아니면 칸마다 그 글이다. 엑셀이 붙이는 끝 줄바꿈 하나는 떼고, 감싼 칸 하나면 따옴표를 벗긴다.
- * 끝 줄바꿈이 없으면 엑셀의 칸이 아니라 큰따옴표로 묶은 여느 글이다.
+ * 묶음으로 보지 않은 글(HTML도 없고 이 앱의 것도 아니다)을 고른 칸에 넣을 묶음. 고른 칸이 여럿이고 그 줄·칸 수가 글의 것으로
+ * 나누어떨어지면 첫 열이 비었거나 목록 표시뿐이어도 나눈다. 아니면 칸마다 그 글이다.
+ *
+ * `bare`면 HTML이 있었는지도 모른다(오른쪽 단추 메뉴는 글만 읽는다). 그때는 세로 한 열도 줄 수가 맞으면 줄마다 한 칸이다(엑셀의 한
+ * 열). 엑셀이 붙이는 끝 줄바꿈 하나는 떼고, 감싼 칸 하나면 따옴표를 벗긴다. 끝 줄바꿈이 없으면 큰따옴표로 묶은 여느 글이다.
  */
-export function columnBlock(text: string, grid: Grid, at: CellRange): Block {
+export function textBlock(text: string, grid: Grid, at: CellRange, bare: boolean): Block {
   const rows = parseTsv(text);
-  if (text.endsWith('\n') && rows.length === 1 && rows[0].length === 1) return rows;
-  const column = at.left === at.right && !oneCell(grid, at) && rows.length > 1 && (at.bottom - at.top + 1) % rows.length === 0;
-  return column && rows.every((r) => r.length === 1) ? rows : [[text.replace(/\n$/, '')]];
+  const cols = rows[0].length;
+  if (bare && text.endsWith('\n') && rows.length === 1 && cols === 1) return rows;
+  const even = !oneCell(grid, at) && (at.bottom - at.top + 1) % rows.length === 0 && (at.right - at.left + 1) % cols === 0 && rows.every((r) => r.length === cols);
+  if (even && (cols > 1 || (bare && rows.length > 1 && at.left === at.right))) return rows;
+  return [[bare ? text.replace(/\n$/, '') : text]];
 }
 
 /** 묶음이 덮을 범위(표 밖까지 갈 수 있다). 고른 범위가 묶음의 정수배면 그 범위 전부, 아니면 왼쪽 위부터 묶음 크기다. */

@@ -3,15 +3,14 @@
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
   import type { Backend, DocId, MarginKind, TextPos } from '../protocol';
   import type { EditorSession } from './editor.svelte';
-  import { clipboardPictures, clipboardText, inTime, normalizeNewlines, writeSelection } from './clipboard';
+  import { clipboardPictures, clipboardText, writeSelection } from './clipboard';
   import { editIntent } from './editKeys';
   import { caretBox, toPage, type PagePlace } from './geometry';
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import { initialIme, settles, stepIme, type ImeOut, type InputEv } from './imeMachine';
   import type { Intent } from './intentQueue';
   import { PointerTracker } from './pointer';
-  import { clipRead } from '../native';
-  import { copyInFlight, LateCopy, noteCopy, sawClipboard } from './copies';
+  import { copyInFlight, fromBoard, LateCopy, noteCopy, sawClipboard } from './copies';
   import type { CellClipboard } from '../table/cellClipboard';
   import type { TableSession } from '../table/tableSession.svelte';
   import { tableIntent, type TableIntent } from '../table/tableKeys';
@@ -463,13 +462,9 @@
     return copyLater(cut, write);
   }
 
-  /** 클립보드를 읽는 함수에, 읽은 글을 기억하는 일을 더한다. */
-  const watched = (read: () => Promise<string>) => (): Promise<string> => read().then((t) => (sawClipboard(t), t));
-
-  /** 메뉴의 붙여넣기. `read`는 클립보드를 읽는다(던지지 않아야 한다. 글이 없으면 빈 글). 뒤에 친 글은 그 뒤에 들어간다. */
-  export function pasteFromMenu(read: () => Promise<string>): void {
-    const look = watched(read);
-    const later = copyInFlight(notReady, look) ?? look();
+  /** 메뉴의 붙여넣기. 뒤에 친 글은 그 뒤에 들어간다. 붙일 글이 없으면 `none`을 부른다. */
+  export function pasteFromMenu(none: () => void): void {
+    const later = fromBoard(notReady, none);
     lastInputAt = performance.now();
     dropPicture();
     typing = true;
@@ -482,13 +477,7 @@
     dropPicture();
     tables?.clear();
     typing = true;
-    const read = async (): Promise<string> => {
-      const t = await inTime(clipRead()).catch(() => null);
-      if (!t) cells?.noText(isMac);
-      return normalizeNewlines(t ?? '');
-    };
-    const look = watched(read);
-    editor.dispatch({ kind: 'paste', text: '', later: copyInFlight(notReady, look) ?? look() });
+    editor.dispatch({ kind: 'paste', text: '', later: fromBoard(notReady, () => cells?.noText(isMac)) });
   }
   const notReady = (): void => cells?.notReady();
 

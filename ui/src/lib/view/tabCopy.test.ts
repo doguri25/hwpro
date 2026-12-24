@@ -7,7 +7,7 @@ import { clip, key, sleep, tabApps, type, type TestApp } from './tabFixture';
 // 앱을 통째로 띄운다: 붐비는 기계에서는 첫 시험이 5초를 넘긴다.
 vi.setConfig({ testTimeout: 20_000 });
 vi.mock('../backend', async (original) => (await import('./tabFixture')).fakeModule(original));
-vi.mock('../native', async (original) => ({ ...((await original()) as Record<string, unknown>), clipChanges: async () => os().changes }));
+vi.mock('../native', async (original) => ({ ...((await original()) as Record<string, unknown>), clipMark: () => os().mark() }));
 
 const { os, setup } = tabApps();
 /** 고침이 느리고 묻기는 빠른 문서. */
@@ -27,7 +27,7 @@ const plain = (s: TestApp) => key(s.ta(), 'v', { ctrlKey: true, shiftKey: true }
 async function menu(s: TestApp) {
   const e = new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true });
   s.ta().dispatchEvent(e);
-  for (let i = 0; i < 20 && !item(); i++) await s.flush(10);
+  for (let i = 0; i < 200 && !item(); i++) await s.flush(10); // 바쁜 문서면 줄의 제 차례에 뜬다
   item()!.click();
 }
 const item = () => [...document.querySelectorAll<HTMLElement>('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent?.trim())?.startsWith(PAPER_MENU_TEXT.paste));
@@ -146,6 +146,61 @@ describe('쓰는 중인 복사를 다른 문서에서 붙인다', () => {
     });
   }
 
+  describe('무엇을 복사했는지도 함께 온다', () => {
+    /** 나.hwp의 '이름⇥둘째 문서'를 늦게 복사하고 가.hwp의 칸 D에 커서를 둔다. */
+    const words = async () => {
+      const s = await setup(SLOW);
+      s.go('나.hwp');
+      s.pressBody(0);
+      await s.calm();
+      type(s.ta(), '이름');
+      key(s.ta(), 'Tab');
+      key(s.ta(), 'Home');
+      key(s.ta(), 'End', { shiftKey: true });
+      expect(copy(s)).toBe(false);
+      s.go('가.hwp');
+      s.pressCell(1, 0);
+      await s.flush(80);
+      return s;
+    };
+    /** 가.hwp의 칸 D·G를 늦게 복사한다. */
+    const column = async () => {
+      const s = await setup(SLOW);
+      s.pressCell(1, 0);
+      await s.calm();
+      type(s.ta(), '가');
+      key(s.ta(), 'F5');
+      key(s.ta(), 'ArrowDown', { shiftKey: true });
+      expect(copy(s)).toBe(false);
+      return s;
+    };
+    for (const [name, how] of [['Ctrl+V', paste], ['메뉴', menu]] as const) {
+      test(`${name}: 탭이 든 글은 글로 붙는다`, async () => {
+        const s = await words();
+        await how(s);
+        await rest(s);
+        expect([s.texts()[1], s.texts()[2]]).toEqual([['D이름\t둘째 문서', 'E', 'F'], ['G', 'H', 'I']]);
+      });
+
+      test(`${name}: 칸은 칸으로 붙는다`, async () => {
+        const s = await column();
+        s.pressCell(1, 2);
+        await how(s);
+        await rest(s);
+        expect([s.texts()[1], s.texts()[2]]).toEqual([['D가', 'E', 'D가'], ['G', 'H', 'G']]);
+      });
+
+      test(`${name}: 칸을 다른 문서의 본문에 붙이면 표가 생긴다`, async () => {
+        const s = await column();
+        s.go('나.hwp');
+        s.pressBody(0);
+        await how(s);
+        await rest(s);
+        expect([s.fake.tableRefs(s.b).length, s.fake.textOf(s.b).includes('둘째 문서')]).toEqual([1, true]);
+      });
+    }
+  });
+
   test('늦은 복사가 도는 동안 지금 문서에서 곧바로 복사했으면 그것을 붙인다', async () => {
     const s = await lateCell();
     await pickSecond(s);
@@ -248,11 +303,15 @@ const busyCopy = async (ms: number) => {
 };
 
 describe('늦은 복사가 도는 동안 밖에서 더 새로 복사했다', () => {
-  for (const count of [true, false]) {
-    describe(count ? '바뀐 횟수를 아는 곳' : '모르는 곳(창이 초점을 잃었는지로 본다)', () => {
+  const places = { '바뀐 횟수를 아는 곳': [0, false], '글의 지문만 아는 곳(웨이랜드)': [null, true], '아무것도 모르는 곳(창이 초점을 잃었는지로 짐작한다)': [null, false] } as const;
+  for (const [where, [changes, marks]] of Object.entries(places)) {
+    const at = () => Object.assign(os(), { changes, marks });
+    // 짐작한 것이면 앞선 복사를 버리지 않는다.
+    const guess = changes === null && !marks;
+    describe(where, () => {
       for (const [name, how] of [['Ctrl+V', paste], ['글자만 붙이기', plain], ['메뉴', menu]] as const) {
         test(`${name}: 그 글을 곧바로 붙이고, 앞선 복사는 그것을 덮지 않는다`, async () => {
-          if (!count) os().changes = null;
+          at();
           os().board = '옛글';
           const s = await lateCell();
           os().outside('밖의 새 글');
@@ -261,31 +320,75 @@ describe('늦은 복사가 도는 동안 밖에서 더 새로 복사했다', () 
           await how(s);
           await rest(s);
           expect(s.fake.textOf(s.b)).toEqual(['밖의 새 글둘째 문서']);
-          expect(os().board).toBe('밖의 새 글');
+          expect(os().board).toBe(guess ? 'D가' : '밖의 새 글');
           expect(s.texts()[1]).toEqual(['D가', 'E', 'F']);
         });
       }
 
       test('긴 일을 하는 문서의 복사도 기다리지 않는다', async () => {
-        if (!count) os().changes = null;
+        at();
+        os().board = '옛글';
         const s = await busyCopy(62_000);
         os().outside('밖의 새 글');
         paste(s);
         await pass(1_000);
         expect(s.fake.textOf(s.b)).toEqual(['밖의 새 글둘째 문서']);
         await pass(63_000);
-        expect(os().board).toBe('밖의 새 글');
+        expect(os().board).toBe(guess ? '표 앞 문단입니다.' : '밖의 새 글');
+      });
+
+      if (!guess)
+        test('붙이지 않아도 앞선 복사가 밖에서 복사한 글을 덮지 않는다. 잘라내기면 글은 차례대로 지운다', async () => {
+          at();
+          os().board = '옛글';
+          const s = await lateCell('cut');
+          os().outside('밖의 새 글');
+          await rest(s);
+          expect(os().board).toBe('밖의 새 글');
+          expect(s.texts()[1]).toEqual(['', 'E', 'F']);
+        });
+
+      test('창만 떠났다 왔으면 전에 밖에서 복사해 둔 글이 새것이 아니다: 늦은 복사와 잘라낸 글이 클립보드에 남는다', async () => {
+        for (const how of ['copy', 'cut'] as const) {
+          at();
+          os().board = '어제 복사한 글';
+          const s = await lateCell(how);
+          window.dispatchEvent(new Event('blur'));
+          window.dispatchEvent(new Event('focus'));
+          s.go('나.hwp');
+          s.pressBody(0);
+          paste(s);
+          await rest(s);
+          if (!guess) expect([how, s.fake.textOf(s.b)]).toEqual([how, ['D가둘째 문서']]);
+          expect([how, os().board, s.texts()[1][0]]).toEqual([how, 'D가', how === 'cut' ? '' : 'D가']);
+          await s.close();
+          document.body.innerHTML = '';
+        }
+      });
+
+      test('클립보드에 글이 없어도 앞선 복사를 붙이면 붙일 글이 없다고 하지 않는다', async () => {
+        for (const how of [menu, plain]) {
+          at();
+          os().board = '';
+          const s = await lateCell();
+          window.dispatchEvent(new Event('blur'));
+          window.dispatchEvent(new Event('focus'));
+          s.go('나.hwp');
+          s.pressBody(0);
+          await how(s);
+          await rest(s);
+          expect([s.fake.textOf(s.b), s.notice()]).toEqual([['D가둘째 문서'], '']);
+          // 기다릴 복사가 없고 정말 비었으면 알린다.
+          os().board = '';
+          await how(s);
+          await s.calm(8);
+          expect([s.fake.textOf(s.b), s.notice()]).toEqual([['D가둘째 문서'], PAPER_MENU_TEXT.noText]);
+          await s.close();
+          document.body.innerHTML = '';
+        }
       });
     });
   }
-
-  test('붙이지 않아도 앞선 복사가 밖에서 복사한 글을 덮지 않는다. 잘라내기면 글은 차례대로 지운다', async () => {
-    const s = await lateCell('cut');
-    os().outside('밖의 새 글');
-    await rest(s);
-    expect(os().board).toBe('밖의 새 글');
-    expect(s.texts()[1]).toEqual(['', 'E', 'F']);
-  });
 
   test('창만 떠났다 돌아왔으면 방금 복사한 글을 붙인다', async () => {
     for (const count of [true, false]) {
