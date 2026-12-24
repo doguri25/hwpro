@@ -38,8 +38,14 @@ function put(text: string): void {
   flushSync();
 }
 
-/** 세 문단 문서를 열어 모두(또는 처음부터 `chars` 글자를) 고르고 부탁한다. 답은 `came`을 부를 때 온다. `kept`: 받은 원본을 보관해 둔 문서. */
-async function asked(paras = ['가 하나', '나 하나', '다 하나'], kept = false, chars?: number) {
+/**
+ * 세 문단 문서를 열어 모두(또는 처음부터 `chars` 글자를) 고르고 부탁한다. 답은 `came`을 부를 때 온다. `kept`: 받은 원본을 보관해 둔
+ * 문서. `before`: 고르기 전에 하는 일.
+ */
+async function asked(
+  paras = ['가 하나', '나 하나', '다 하나'],
+  { kept = false, chars, before }: { kept?: boolean; chars?: number; before?: (s: TestApp) => Promise<void> } = {},
+) {
   const s = await setup({ edit: 2, ask: 1 });
   const { docId } = s.fake.addEditable('다.hwp', paras);
   s.fake.setOriginalKept(docId, kept);
@@ -59,6 +65,9 @@ async function asked(paras = ['가 하나', '나 하나', '다 하나'], kept = 
     hit('Enter');
     await s.calm();
   };
+  s.ta().focus();
+  await before?.(s);
+  await s.calm();
   if (chars === undefined) {
     s.ta().focus();
     key(s.ta(), 'a', { ctrlKey: true, code: 'KeyA' });
@@ -136,6 +145,52 @@ describe('제안 카드가 떠 있는 종이', () => {
     expect(s.text()).toBe(s.was);
     expect(hears()).toBe(true);
     expect(caps()).toEqual([false, false, false]);
+  });
+});
+
+// 조합 글을 넣고 빼면 글은 그대로여도 문서의 수정 번호가 오른다.
+describe('치다 지운 조합 뒤에 부탁하고 다른 문서를 보고 온다', () => {
+  const hangul = async (s: TestApp) => {
+    s.pressBody(0);
+    await s.calm();
+    compose(s.ta(), 'ㅎ');
+    await s.calm();
+    compose(s.ta(), '', false);
+    commit(s.ta(), '');
+    expect(s.fake.calls.map((c) => c.name)).toContain('doc_compose');
+  };
+  const visit = async (s: TestApp) => {
+    s.go('나.hwp');
+    await s.calm();
+  };
+
+  test.each([['기다리는 동안', false], ['카드가 뜬 뒤', true]])('%s 다녀와도 제안을 받는다', async (_, first) => {
+    const s = await asked(['가 하나'], { before: hangul });
+    if (first) await s.came();
+    await visit(s);
+    if (!first) await s.came();
+    const away = s.notice();
+    s.go('다.hwp');
+    await s.calm();
+    expect([away, label()]).toEqual([first ? '' : `다.hwp: ${AI_TEXT.away}`, 'AI 제안']);
+    await read(s);
+    hit('Enter');
+    await s.calm();
+    expect([s.text(), s.notice()]).toEqual(['가 하나 (고침)', AI_TEXT.applied(1, 1)]);
+  });
+
+  test('다녀온 뒤에 부탁해도 종이에 표시가 뜬다', async () => {
+    const s = await asked(['가 하나'], { before: hangul });
+    hit('Escape');
+    await visit(s);
+    s.go('다.hwp');
+    await s.calm();
+    s.ta().focus();
+    key(s.ta(), 'a', { ctrlKey: true, code: 'KeyA' });
+    await s.calm();
+    await s.say('더 공손하게');
+    await s.came();
+    expect([label(), document.querySelectorAll('[data-testid="ai-mark"]').length]).toEqual(['AI 제안', 1]);
   });
 });
 
@@ -245,7 +300,7 @@ describe('다른 창을 보는 사이에 온 제안', () => {
 
 describe('앞에 다른 것이 있으면 제안 카드는 기다린다', () => {
   test('저장 카드의 되돌리기 물음에 답하는 Enter와 Esc는 그 카드의 것이다', async () => {
-    const s = await asked(undefined, true);
+    const s = await asked(undefined, { kept: true });
     document.querySelector<HTMLButtonElement>('button.state')!.click();
     await s.calm();
     button('받은 원본으로 되돌리기')!.click();
@@ -304,7 +359,7 @@ describe('앞에 다른 것이 있으면 제안 카드는 기다린다', () => {
   });
 
   test('모습이 있는 부채에서는 화살표와 Delete가 가려진 제안을 건드리지 않는다', async () => {
-    const s = await asked(undefined, true);
+    const s = await asked(undefined, { kept: true });
     await s.say('/기록');
     expect(document.querySelectorAll('[role="listbox"] [role="option"]').length).toBeGreaterThan(0);
     await s.came();
@@ -344,7 +399,7 @@ describe('앞에 다른 것이 있으면 제안 카드는 기다린다', () => {
 describe('스스로 찾아간 단추의 글쇠는 그 단추의 것이다', () => {
   for (const css of ['button.plus', 'button.state']) {
     test(css, async () => {
-      const s = await asked(undefined, true);
+      const s = await asked(undefined, { kept: true });
       const at = document.querySelector<HTMLButtonElement>(css)!;
       key(document.activeElement as HTMLElement, 'Tab');
       at.focus();
@@ -358,7 +413,7 @@ describe('스스로 찾아간 단추의 글쇠는 그 단추의 것이다', () =
   }
 
   test('그 단추로 연 저장 카드를 닫으면 제안 카드가 듣는다', async () => {
-    const s = await asked(undefined, true);
+    const s = await asked(undefined, { kept: true });
     const state = document.querySelector<HTMLButtonElement>('button.state')!;
     state.focus();
     await s.came();
@@ -380,7 +435,7 @@ describe('Tab으로 카드 단추에 갔다가 다른 글쇠로 막대에 간다
     ['f', { ctrlKey: true, code: 'KeyF' }, '"둘', '"둘', ['1 / 1', '1 / 1']],
     ['g', { altKey: true, code: 'KeyG' }, '', '/쪽 ', null],
   ] as const)('%s %o(적어 둔 글 %j): 막대의 Enter는 제안을 받지 않는다', async (k, init, wrote, shows, steps) => {
-    const s = await asked(['하나 둘 하나'], false, 2);
+    const s = await asked(['하나 둘 하나'], { chars: 2 });
     if (wrote) put(wrote);
     await s.came();
     s.ta().focus();

@@ -235,6 +235,18 @@ describe('저장 상태 폴링', () => {
     expect(saveOf()).toBe('saved');
   });
 
+  test('조합으로 오른 수정 번호는 기억만 한다: 저장 상태는 그대로고 묻지도 않는다', async () => {
+    const a = fake.addEditable('a.hwp', ['가']);
+    await store.start();
+    const rev0 = store.revisionOf(a.docId);
+    store.noteRevision(a.docId, rev0 + 2);
+    store.noteRevision(a.docId, rev0 + 1);
+    expect(store.revisionOf(a.docId)).toBe(rev0 + 2);
+    expect(store.tabs[0].status.state === 'ready' && store.tabs[0].status.save.state).toBe('saved');
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS * 2);
+    expect(statusCalls().length).toBe(0);
+  });
+
   test('받은 원본으로 되돌리면 수정 번호 기억을 지운다(새 문서의 "저장됨"을 낡았다고 버리지 않는다)', async () => {
     const a = fake.addEditable('a.hwp', ['가']);
     await store.start();

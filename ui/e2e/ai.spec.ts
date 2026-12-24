@@ -197,6 +197,14 @@ test('부탁과 제안은 그 문서에 남는다: 다른 문서들을 거쳐 �
     await held;
     await route.continue().catch(() => {});
   });
+  // 치다 지운 조합: 글은 그대로여도 문서의 수정 번호가 올랐다. 그래도 제안은 버려지지 않는다.
+  const cdp = await page.context().newCDPSession(page);
+  await clickGlyph(page, '시');
+  for (const text of ['ㅎ', '']) {
+    const sent = page.waitForResponse(/\/cmd\/doc_compose$/);
+    await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+    await sent;
+  }
   await pickWord(page);
   await bar(page).fill('더 공손하게');
   await bar(page).press('Enter');
