@@ -216,6 +216,10 @@ name = "ext_payload_gate"
 required-features = ["testkit"]
 
 [[test]]
+name = "slot_gate"
+required-features = ["testkit"]
+
+[[test]]
 name = "slot_fill"
 required-features = ["testkit"]
 
