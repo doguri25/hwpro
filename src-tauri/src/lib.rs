@@ -58,14 +58,11 @@ async fn cmd(
         .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))
 }
 
-/// 시작할 때 문서를 여는 차례: 실행 인자로 온 문서를 먼저, 그다음 새 버전으로 다시 켜기 앞에 열려 있던 문서
-/// (`reopen.json`, 한 번 읽고 지운다), 그다음 이름 없는 폴더의 문서를 되살린다(한 번만).
+/// 시작할 때 문서를 여는 차례: 실행 인자로 온 문서를 먼저, 그다음 이름 없는 폴더의 문서를 되살린다(한 번만).
+/// 지난번에 열어 둔 탭은 화면이 뜬 뒤 `session_restore`로 연다(끊긴 드라이브의 파일이 창 띄우기를 붙들지 않게).
 /// 두 번째 실행에서 넘어온 인자(single-instance)에는 쓰지 않는다 — 이미 되살린 뒤다.
 fn startup_docs(core: &Core, paths: &[std::path::PathBuf]) -> Vec<bitgeul_core::protocol::DocSummary> {
     let mut docs = open::open_paths_in_core(core, paths);
-    let again = open::open_paths_in_core(core, &bitgeul_core::update::reopen::take(&core.config().data_dir));
-    // 인자로 이미 연 문서는 두 번 알리지 않는다.
-    docs.extend(again.into_iter().filter(|d| !d.existing));
     docs.extend(core.docs.restore_untitled());
     docs
 }
@@ -253,33 +250,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// 새 버전으로 다시 켠 시작: 인자 → 다시 열기 → 이름 없는 문서. 겹친 것과 없는 파일은 빼고, 다음 시작에는 되풀이하지 않는다.
-    #[test]
-    fn startup_reopens_documents_once_between_args_and_untitled() {
-        use bitgeul_core::update::reopen;
-        let base = std::env::temp_dir().join(format!("bitgeul-reopen-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let data = base.join("data");
-        let files = write_fixture_dir(&base.join("fix")).unwrap();
-        let four = files.iter().find(|p| p.ends_with("four-pages.hwpx")).unwrap().clone();
-        let other = base.join("둘째.hwpx");
-        std::fs::copy(&four, &other).unwrap();
-        let first = Core::with_config(CoreConfig::new(data.clone()));
-        let s = first.docs.new_doc(DocFormat::Hwpx).unwrap();
-        first.docs.wait_settled(&s.doc_id, Duration::from_secs(30)).unwrap();
-        let at = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
-        first.docs.edit(&s.doc_id, vec![EditCmd::InsertText { at, text: "남음".into() }]).unwrap();
-        assert!(first.docs.flush_all(Duration::from_secs(30)));
-        drop(first);
-        reopen::save(&data, &[four.clone(), base.join("없음.hwpx"), other.clone()]).unwrap();
-        let core = Core::with_config(CoreConfig::new(data.clone()));
-        let docs = startup_docs(&core, &[four]);
-        let names: Vec<&str> = docs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["four-pages.hwpx", "둘째.hwpx", "새 문서 1"]);
-        assert!(!data.join(reopen::FILE_NAME).exists());
-        drop(core);
-        let next = Core::with_config(CoreConfig::new(data));
-        assert_eq!(startup_docs(&next, &[]).len(), 1, "이름 없는 문서만");
-        let _ = std::fs::remove_dir_all(&base);
-    }
 }

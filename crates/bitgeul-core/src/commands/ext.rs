@@ -11,6 +11,7 @@
 //! | `wipe_*`, `settings_*` | `settings.rs` | A3 |
 //! | `doc_open_copy` | `copy.rs` | 사본 |
 //! | `recent_*` | `recent.rs` | 최근 문서 |
+//! | `session_*` | `session.rs` | 열어 둔 탭 |
 //! | 이름 그대로 `doc_check` | `check.rs` | K1 |
 //! | `update_*` | `update.rs` | U2 |
 //!
@@ -38,6 +39,7 @@ enum Family {
     Update,
     Copy,
     Recent,
+    Session,
 }
 
 /// 머리 표. 위에서부터 본다.
@@ -53,6 +55,7 @@ const ROUTES: &[(&str, Family)] = &[
     ("settings_", Family::Settings),
     ("update_", Family::Update),
     ("recent_", Family::Recent),
+    ("session_", Family::Session),
 ];
 
 /// 머리 밖에서 이름 그대로 받는 명령.
@@ -78,6 +81,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         Family::Update => super::update::dispatch(core, name, args),
         Family::Copy => super::copy::dispatch(core, name, args),
         Family::Recent => super::recent::dispatch(core, name, args),
+        Family::Session => super::session::dispatch(core, name, args),
     }
 }
 
@@ -93,7 +97,7 @@ mod tests {
         // 기능 과제가 명령을 더해도 이 목록은 고치지 않는다(실제 명령 이름을 넣지 않는다).
         for name in [
             "pdf_nope", "print_nope", "md_nope", "ai_nope", "secret_nope", "rec_nope",
-            "model_nope", "wipe_nope", "settings_nope", "update_nope", "recent_nope", "zzz", "", "doc_nope",
+            "model_nope", "wipe_nope", "settings_nope", "update_nope", "recent_nope", "session_nope", "zzz", "", "doc_nope",
         ] {
             let e = super::super::dispatch(&core, name, Value::Null).unwrap_err();
             assert_eq!(e.code, ErrorCode::UnknownCommand, "{name}");

@@ -30,6 +30,7 @@ mod ext;
 mod md;
 mod rec;
 mod recent;
+mod session;
 mod settings;
 mod update;
 
@@ -441,6 +442,7 @@ mod dev {
             let _ = core.docs.close(&s.doc_id);
         }
         core.docs.join_closed_for_test();
+        core.docs.forget_restored_for_test();
         json(&core.docs.restore_untitled())
     }
 

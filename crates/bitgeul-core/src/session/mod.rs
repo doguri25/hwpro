@@ -95,6 +95,8 @@ pub struct DocManager {
     brush: Mutex<Option<(String, Brush)>>,
     /// 이번 실행에서 만든 사본의 경로(번호 = 자리 + 1). 화면에는 번호만 간다.
     copies: Mutex<Vec<PathBuf>>,
+    /// 이번 실행에서 열어 둔 탭을 이미 되살렸는가(화면이 다시 읽혀도 닫은 탭을 다시 열지 않는다).
+    restored: std::sync::atomic::AtomicBool,
     /// 녹음 요약이 도는 자리(첫 바퀴 E3). 고치기와 스레드·취소가 따로다. 쓰는 곳은 `commands::ai`.
     pub(crate) summary: crate::ai::summary::SummaryLane,
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
@@ -249,6 +251,7 @@ impl DocManager {
             ai: AiLane::default(),
             brush: Mutex::new(None),
             copies: Mutex::new(Vec::new()),
+            restored: Default::default(),
             summary: Default::default(),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
@@ -1970,6 +1973,46 @@ impl DocManager {
 // ---- U2: 새 버전으로 다시 켠 뒤 열 문서 ----
 
 impl DocManager {
+    /// 화면의 탭 차례대로 (문서, 보던 쪽)을 받아 `reopen.json`에 적는다. 이름 없는 문서·열지 못한 문서·모르는 번호는 뺀다.
+    pub fn remember_tabs(&self, tabs: &[(String, u32)], active: Option<&str>) -> Result<(), ErrorCode> {
+        let mut list = Vec::new();
+        let mut at = None;
+        {
+            let inner = self.lock();
+            for (id, page) in tabs {
+                let Some(e) = inner.docs.iter().find(|e| e.id == *id) else { continue };
+                if matches!(e.shared.phase(), Phase::Failed(_)) {
+                    continue;
+                }
+                let g = e.save.lock();
+                let Some(loc) = g.location.as_ref().filter(|_| g.untitled.is_none()) else { continue };
+                if active == Some(id.as_str()) {
+                    at = Some(list.len());
+                }
+                list.push((loc.canonical.clone(), *page));
+            }
+        }
+        crate::update::reopen::save_tabs(&self.ctx.cfg.data_dir, &list, at)
+    }
+
+    /// 지난번에 열어 둔 문서를 연다(실행마다 한 번). 옮겨지거나 지워진 파일은 빠지고, 하나를 열지 못해도 나머지는 연다.
+    /// 돌려주는 것은 (요약, 보던 쪽)의 차례와 보고 있던 문서.
+    pub fn restore_tabs(&self) -> (Vec<(DocSummary, u32)>, Option<String>) {
+        if self.restored.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return (Vec::new(), None);
+        }
+        let taken = crate::update::reopen::take(&self.ctx.cfg.data_dir);
+        let docs: Vec<(DocSummary, u32)> = taken.tabs.iter().map(|(p, page)| (self.open_path(p), *page)).collect();
+        let active = taken.active.and_then(|i| docs.get(i)).map(|d| d.0.doc_id.clone());
+        (docs, active)
+    }
+
+    /// 개발 서버의 다시 켜기 흉내: 다음 `restore_tabs`가 다시 되살린다.
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn forget_restored_for_test(&self) {
+        self.restored.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// 열린 문서의 파일 자리(연 차례). 이름 없는 문서(다음 시작이 되살린다), 열지 못한 문서, 자리가 없는 문서는 뺀다.
     pub(crate) fn open_files(&self) -> Vec<PathBuf> {
         let inner = self.lock();

@@ -1117,6 +1117,21 @@
     }
   });
 
+  // 다시 켜서 되살린 탭: 보던 쪽으로(쪽 정보와 창 크기가 생긴 뒤 한 번).
+  $effect(() => {
+    const page = tab.view.restorePage;
+    if (page === undefined || !scroller || layout.totalHeight <= 0 || vh <= 0 || pages.length === 0) return;
+    const at = Math.min(page, pages.length - 1);
+    void tick().then(() => {
+      const slot = untrack(() => layout.slots.find((s) => s.index === at));
+      delete tab.view.restorePage;
+      if (!scroller || !slot) return;
+      scroller.scrollTop = Math.max(0, slot.top - TOP_PAD);
+      scrollTop = scroller.scrollTop;
+      emit();
+    });
+  });
+
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   function emit() {
     if (pages.length === 0) return;

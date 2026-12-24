@@ -72,6 +72,8 @@ import type {
   ParaVals,
   DocSummary,
   SavedCopy,
+  SessionRestore,
+  TabRef,
   RecentList,
   EditCmd,
   EditResult,
@@ -3907,6 +3909,24 @@ export class FakeBackend implements AppBackend {
     const name = this.copies[copy - 1];
     if (name === undefined) throw new BackendError({ code: 'NOT_FOUND', message: '파일을 찾을 수 없습니다.' });
     return this.addEditable(name, ['']);
+  }
+
+  /** 지난번에 열어 둔 탭(시험이 채운다): 이름과 쪽. 한 번 되살리면 비운다. */
+  lastSession: { tabs: { name: string; page: number }[]; active: number | null } = { tabs: [], active: null };
+  /** 적어 둔 탭 목록(마지막 것). */
+  remembered: { tabs: TabRef[]; active: DocId | null } | null = null;
+
+  async sessionRemember(tabs: TabRef[], active: DocId | null): Promise<void> {
+    this.record('session_remember', { tabs, active });
+    this.remembered = { tabs: structuredClone(tabs), active };
+  }
+
+  async sessionRestore(): Promise<SessionRestore> {
+    this.record('session_restore', {});
+    const last = this.lastSession;
+    this.lastSession = { tabs: [], active: null };
+    const tabs = last.tabs.map((t) => ({ doc: this.addEditable(t.name, ['']), page: t.page }));
+    return { tabs, active: last.active === null ? null : (tabs[last.active]?.doc.docId ?? null) };
   }
 
   /** 최근 문서(시험이 채운다). */

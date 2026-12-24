@@ -1,7 +1,7 @@
 // 사본으로 저장과 최근 문서(진짜 핵심부). 브라우저에는 저장 대화 상자가 없어 사본은 개발 명령 `dev_save_copy`로 만든다.
 // `BITGEUL_SHOT_DIR`가 있으면 두 테마의 저장 카드·첫 화면·최근 카드를 남긴다.
 import type { Page } from '@playwright/test';
-import { cmd, docIdByName, expect, inspectFile, openForEdit, tabs, test, workCopy, type Theme } from './fixtures';
+import { cmd, docIdByName, expect, inspectFile, openDocs, openForEdit, restart, tabs, test, workCopy, type Theme } from './fixtures';
 
 const shot = async (page: Page, name: string) => {
   const dir = process.env.BITGEUL_SHOT_DIR;
@@ -91,4 +91,34 @@ test('최근 문서: 첫 화면과 /최근에서 열고 뺀다', async ({ page, 
   await page.locator('.pill.current .state').click();
   await expect(page.getByRole('button', { name: '사본으로 저장' })).toHaveCount(0); // 브라우저에는 대화 상자가 없다
   await shot(page, `save-card-${theme}`);
+});
+
+test('다시 켜면 열어 둔 탭과 보던 쪽이 돌아온다', async ({ page, request, theme }) => {
+  test.slow();
+  await cmd(request, 'dev_restart', {});
+  const a = await workCopy(request, 'four-pages.hwpx', `tabs-a-${theme}`);
+  const b = await workCopy(request, 'four-pages.hwp', `tabs-b-${theme}`);
+  const nameOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+  await openDocs(page, theme, [a, b], { effects: 'plain' });
+  await expect(tabs(page)).toHaveCount(2);
+  await page.getByRole('tab', { name: nameOf(a) }).click();
+  await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
+  await bar(page).fill('/쪽 3');
+  await bar(page).press('Enter');
+  await page.waitForTimeout(1500); // 적기(0.3초 모아서)를 기다린다.
+  // 화면이 사라진 뒤 핵심부를 다시 켠 것처럼 만든다(파일 하나는 그 사이 지운다).
+  await page.goto('about:blank');
+  await restart(request);
+  await home(page, theme);
+  await expect(tabs(page)).toHaveCount(2);
+  await expect(page.getByRole('tab', { name: nameOf(a) })).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(() => page.locator('.scroller:not(.hidden)').evaluate((e) => e.scrollTop)).toBeGreaterThan(1000);
+  await shot(page, `tabs-restored-${theme}`);
+
+  await page.goto('about:blank');
+  await restart(request);
+  await cmd(request, 'dev_alter_file', { path: a, op: 'remove' });
+  await home(page, theme);
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(page.getByRole('tab', { name: nameOf(b) })).toBeVisible();
 });

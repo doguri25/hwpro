@@ -1338,6 +1338,15 @@
     void tick().then(() => docView?.focus());
   }
 
+  // 열어 둔 탭과 보던 쪽을 바뀔 때마다 적어 둔다(다시 켜면 돌아온다). 끝내기 흐름에 기대지 않는다.
+  const sessionKey = $derived(store.sessionKey());
+  $effect(() => {
+    const key = sessionKey;
+    if (!key) return;
+    const timer = setTimeout(() => store.remember(key), 300);
+    return () => clearTimeout(timer);
+  });
+
   function onview(docId: string, v: ViewState) {
     const t = store.tabs.find((x) => x.docId === docId);
     if (!t) return;

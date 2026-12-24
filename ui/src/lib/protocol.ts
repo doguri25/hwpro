@@ -99,6 +99,29 @@ export function isRecentList(v: unknown): v is RecentList {
   return Object.keys(o).sort().join() === 'enabled,items' && typeof o.enabled === 'boolean' && Array.isArray(o.items) && o.items.every(row);
 }
 
+/** `sessionRemember`의 탭 하나. `page`는 보던 쪽(0부터). */
+export interface TabRef {
+  docId: DocId;
+  page: number;
+}
+
+/** 지난번에 열어 둔 탭(경로는 오지 않는다). `active`는 보고 있던 문서. */
+export interface SessionRestore {
+  tabs: { doc: DocSummary; page: number }[];
+  active: DocId | null;
+}
+
+export function isSessionRestore(v: unknown): v is SessionRestore {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  const tab = (t: unknown): boolean => {
+    if (typeof t !== 'object' || t === null) return false;
+    const x = t as Record<string, unknown>;
+    return Object.keys(x).sort().join() === 'doc,page' && isDocSummary(x.doc) && Number.isInteger(x.page);
+  };
+  return Object.keys(o).sort().join() === 'active,tabs' && (o.active === null || typeof o.active === 'string') && Array.isArray(o.tabs) && o.tabs.every(tab);
+}
+
 export interface DocSummary {
   docId: DocId; name: string; format: DocFormat | null;
   status: DocStatus; existing: boolean; newDoc: NewDocInfo | null;
@@ -497,6 +520,10 @@ export interface Backend {
   saveCopyDialog(docId: DocId): Promise<SavedCopy | null>;
   /** 저장한 사본을 연다. 파일이 없어졌으면 NOT_FOUND. */
   docOpenCopy(copy: number): Promise<DocSummary>;
+  /** 열어 둔 탭 목록을 핵심부가 적어 둔다(탭이 바뀔 때마다). */
+  sessionRemember(tabs: TabRef[], active: DocId | null): Promise<void>;
+  /** 지난번에 열어 둔 탭을 연다(실행마다 한 번). */
+  sessionRestore(): Promise<SessionRestore>;
   /** 최근 문서 목록(새 것 먼저). 파일을 보지 않고 바로 온다. */
   recentList(): Promise<RecentList>;
   /** 파일이 있는지 확인한 목록(없는 것이 빠짐). 늦을 수 있다. */

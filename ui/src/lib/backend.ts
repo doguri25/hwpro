@@ -18,6 +18,8 @@ import {
   type DocId,
   type DocSummary,
   type SavedCopy,
+  type SessionRestore,
+  type TabRef,
   type RecentList,
   type EditCmd,
   type EditResult,
@@ -480,6 +482,8 @@ export function createBackend(): AppBackend {
       return invokeTauri<SavedCopy | null>('save_copy_dialog', { docId });
     },
     docOpenCopy: (copy: number) => call<DocSummary>('doc_open_copy', { copy }),
+    sessionRemember: (tabs: TabRef[], active: DocId | null) => call<void>('session_remember', { tabs, active }),
+    sessionRestore: () => call<SessionRestore>('session_restore'),
     recentList: () => call<RecentList>('recent_list'),
     recentCheck: () => call<RecentList>('recent_check'),
     recentOpen: (id: number) => call<DocSummary>('recent_open', { id }),

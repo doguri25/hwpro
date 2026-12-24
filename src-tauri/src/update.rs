@@ -62,7 +62,8 @@ fn look(cfg: &CoreConfig, last: &mut Option<u64>) {
 }
 
 /// 앱이 끝나기 바로 앞(`RunEvent::Exit`), 문서 저장이 끝난 뒤. 문지기를 거친 끝내기와 거치지 못한 끝내기가 모두
-/// 여기로 온다. `restarting`이면 지금 열린 문서를 다음 시작이 열게 남기고, 아니면 깔 때 남긴 목록을 지운다.
+/// 여기로 온다. 열어 둔 탭 목록은 화면이 탭이 바뀔 때마다 적어 두므로 여기서 지우지 않는다. `restarting`이면 지금 열린
+/// 문서를 한 번 더 남긴다.
 /// 무엇이 실패해도 끝내기는 이어진다.
 pub fn on_exit(core: &Core, restarting: bool) {
     let cfg = core.config();
@@ -75,8 +76,6 @@ pub fn on_exit(core: &Core, restarting: bool) {
         if update::remember_open_docs(cfg, &core.docs).is_err() {
             eprintln!("빛글: 다시 켠 뒤 열 문서 목록을 남기지 못함");
         }
-    } else {
-        reopen::forget(&cfg.data_dir);
     }
 }
 
@@ -138,7 +137,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// 다시 켤 때만 열린 문서를 남긴다. 보통 끝내기는 깔 때 남긴 목록도 지운다.
+    /// 다시 켤 때 열린 문서를 남기고, 보통 끝내기도 남은 목록을 지우지 않는다.
     #[test]
     fn open_documents_are_kept_only_for_a_restart() {
         let base = std::env::temp_dir().join(format!("bitgeul-update-exit-{}", std::process::id()));
@@ -152,7 +151,7 @@ mod tests {
         on_exit(&core, true);
         assert!(data.join(reopen::FILE_NAME).is_file());
         on_exit(&core, false);
-        assert!(!data.join(reopen::FILE_NAME).exists());
+        assert!(data.join(reopen::FILE_NAME).is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

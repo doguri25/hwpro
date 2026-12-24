@@ -3,7 +3,7 @@ import { BackendError, type AppBackend } from '../backend';
 import { NEW_DOC_TEXT } from '../chrome/newDocText';
 import { HistoryFan, type FanNotice } from '../history/historyFan.svelte';
 import { HISTORY_TEXT } from '../history/historyText';
-import type { DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocFormat, NewDocInfo, PageBox, SavedCopy } from '../protocol';
+import type { DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocFormat, NewDocInfo, PageBox, SavedCopy, SessionRestore, TabRef } from '../protocol';
 
 export interface DocTab {
   docId: DocId;
@@ -17,7 +17,8 @@ export interface DocTab {
   /** 편집으로 바뀐 지금 쪽 수(편집 응답에서 온다). null이면 `pages`(문서를 연 때의 값)를 따른다. */
   livePageCount: number | null;
   /** bar: 이 탭의 입력 막대 글(탭을 바꾸면 그 탭의 글이 돌아온다). */
-  view: { zoom: number | null; scrollTop: number; page: number; bar: string };
+  /** restorePage: 다시 켜서 되살린 탭이 처음 보일 때 갈 쪽(0부터). 가고 나면 지운다. */
+  view: { zoom: number | null; scrollTop: number; page: number; bar: string; restorePage?: number };
 }
 
 /**
@@ -139,6 +140,59 @@ export class DocsStore {
     if (pick && this.tab(pick.docId)) this.activeId = pick.docId;
     const restored = list.filter((s) => s.newDoc?.untitled && !s.newDoc.blank).length;
     if (restored > 0) this.onNotice(NEW_DOC_TEXT.restored(restored));
+    await this.restoreTabs(list);
+  };
+
+  /** 탭 목록을 적어도 되는가: 지난번 탭을 되살린 뒤부터(먼저 적으면 되살릴 목록을 덮는다). */
+  private sessionReady = $state(false);
+  /** 적을 탭이 한 번이라도 있었는가(켜자마자 빈 목록으로 지난 목록을 지우지 않는다). */
+  private hadTabs = false;
+
+  /**
+   * 지난번에 열어 둔 탭을 연다. 탭은 그때 차례로 앞에 서고 보던 탭이 앞에 온다. 파일을 눌러 켰거나(받은 문서가 이미
+   * 있다) 그 사이 탭을 바꿨으면 지금 탭을 둔다.
+   */
+  private async restoreTabs(list: DocSummary[]): Promise<void> {
+    const before = this.activeId;
+    let last: SessionRestore;
+    try {
+      last = await this.backend.sessionRestore();
+    } catch {
+      return; // 되살리지 못했으면 적지도 않는다(지난 목록을 덮지 않는다).
+    }
+    if (this.disposed) return;
+    const own = this.activeId !== before || list.some((s) => s.newDoc === null);
+    const pick = own ? this.activeId : (last.active ?? this.activeId);
+    this.add(last.tabs.map((t) => t.doc));
+    const rank = new Map(last.tabs.map((t, i) => [t.doc.docId, i]));
+    for (const t of last.tabs) {
+      const tab = this.tab(t.doc.docId);
+      if (tab && t.page > 0 && tab.view.page === 0) tab.view.restorePage = t.page;
+    }
+    this.tabs.sort((a, b) => (rank.get(a.docId) ?? rank.size) - (rank.get(b.docId) ?? rank.size));
+    if (pick !== null && this.tab(pick)) this.activeId = pick;
+    this.hadTabs = last.tabs.length > 0;
+    this.sessionReady = true;
+  }
+
+  /**
+   * 지금 적어 둘 탭 목록의 글(바뀌었는지 견주는 데도 쓴다). 아직 적을 때가 아니면(되살리기 전, 여는 중인 탭이 있음) 빈 글.
+   * 이름을 넣어 다른 곳에 저장하면 다시 적힌다.
+   */
+  sessionKey(): string {
+    if (!this.sessionReady || this.tabs.some((t) => t.status.state === 'opening')) return '';
+    const tabs = this.tabs.filter((t) => t.status.state !== 'failed').map((t) => [t.docId, t.view.restorePage ?? t.view.page, t.name]);
+    return JSON.stringify([tabs, this.activeId]);
+  }
+
+  /** `sessionKey`의 글대로 핵심부에 적는다. 적지 못해도 알리지 않는다(다음 바뀜에 다시 적는다). */
+  remember = (key: string): void => {
+    if (!key) return;
+    const [rows, active] = JSON.parse(key) as [[DocId, number, string][], DocId | null];
+    if (rows.length === 0 && !this.hadTabs) return;
+    this.hadTabs = true;
+    const tabs: TabRef[] = rows.map(([docId, page]) => ({ docId, page }));
+    void this.backend.sessionRemember(tabs, active).catch(() => {});
   };
 
   add = (summaries: DocSummary[]): void => {

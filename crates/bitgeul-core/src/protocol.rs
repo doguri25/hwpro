@@ -605,6 +605,30 @@ pub struct SavedCopy {
     pub name: String,
 }
 
+/// `session_remember`의 탭 하나. `page`는 보던 쪽(0부터).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabRef {
+    pub doc_id: String,
+    pub page: u32,
+}
+
+/// 되살린 탭 하나.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredTab {
+    pub doc: DocSummary,
+    pub page: u32,
+}
+
+/// `session_restore`의 답. `active`는 보고 있던 문서(그 파일이 없어졌으면 `null`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRestore {
+    pub tabs: Vec<RestoredTab>,
+    pub active: Option<String>,
+}
+
 /// 최근 문서 한 줄. `openedAt`은 유닉스 밀리초.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
