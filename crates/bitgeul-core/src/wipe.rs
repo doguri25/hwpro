@@ -457,10 +457,10 @@ fn forced_failure(_: &Path) -> bool {
 
 // ---- 명령 ----
 
-/// 키가 저장돼 있으면 1(값은 곧바로 버린다). 저장소에 닿지 못하면 0.
+/// 키가 저장돼 있으면 1(있고 없음만 본다 — 읽어 둔 답을 다시 쓴다). 저장소에 닿지 못하면 0.
 fn key_count(cfg: &CoreConfig) -> u64 {
-    match cfg.secret.get(SecretKey::Anthropic) {
-        Ok(Some(_)) => 1,
+    match cfg.key_presence.saved(cfg.secret.as_ref(), SecretKey::Anthropic) {
+        Ok(true) => 1,
         _ => 0,
     }
 }
@@ -536,6 +536,7 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
 
     // 보안 저장소의 키. 닿지 못해도 멈추지 않는다.
     let keys_removed = cfg.secret.delete(SecretKey::Anthropic).is_ok();
+    cfg.key_presence.forget();
 
     // 기본 앱을 우리가 바꿨으면 되돌리고 연결 목록에서 우리를 뺀다(설정 파일을 지우기 전에). 못 했으면 적어 둔 것이 든
     // 설정 파일을 남겨 다시 부를 때 이어 한다.

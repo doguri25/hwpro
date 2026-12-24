@@ -567,3 +567,60 @@ fn nothing_with_a_path_is_written_after_wipe() {
     assert!(written.contains(path.file_name().unwrap().to_str().unwrap()));
     assert!(!written.contains("먼.hwpx"));
 }
+
+/// 읽은 횟수를 세는 저장소.
+#[derive(Default)]
+struct Counting {
+    inner: MemoryStore,
+    reads: std::sync::atomic::AtomicU32,
+}
+
+impl SecretStore for Counting {
+    fn get(&self, k: SecretKey) -> Result<Option<Secret>, ErrorCode> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.get(k)
+    }
+    fn set(&self, k: SecretKey, v: &str) -> Result<(), ErrorCode> {
+        self.inner.set(k, v)
+    }
+    fn delete(&self, k: SecretKey) -> Result<(), ErrorCode> {
+        self.inner.delete(k)
+    }
+    fn available(&self) -> bool {
+        true
+    }
+}
+
+/// 두 번째 검토 7번: 있고 없음은 한 번만 읽는다(읽을 때마다 운영체제가 암호를 물을 수 있다). 저장·지우기 뒤에만 다시 읽는다.
+#[test]
+fn the_secure_store_is_read_once_until_the_key_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let mut cfg = CoreConfig::new(tmp.path().join("app").join("data"));
+    cfg.temp_roots = Vec::new();
+    cfg.secret = store.clone();
+    let core = Core::with_config(cfg);
+    let call = |name: &str, args: Value| dispatch(&core, name, args).unwrap();
+    let provider = json!({ "provider": "anthropic" });
+    let reads = || store.reads.load(std::sync::atomic::Ordering::SeqCst);
+    let look = || {
+        let saved = call("secret_status", provider.clone())["saved"].as_bool().unwrap();
+        let count = item(&call("wipe_plan", json!({})), "keys").0;
+        call("wipe_plan", json!({}));
+        assert_eq!(saved, count == 1);
+        saved
+    };
+    assert!(!look());
+    assert_eq!(reads(), 1);
+    call("secret_set", json!({ "provider": "anthropic", "key": FAKE }));
+    assert!(look());
+    assert_eq!(reads(), 2);
+    call("secret_delete", provider.clone());
+    assert!(!look());
+    assert_eq!(reads(), 3);
+    call("secret_set", json!({ "provider": "anthropic", "key": FAKE }));
+    assert!(look());
+    call("wipe_run", json!({}));
+    assert!(!look());
+    assert_eq!(reads(), 5);
+}

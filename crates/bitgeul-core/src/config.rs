@@ -14,7 +14,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::defaults::DefaultApps;
 use crate::rec::Recorder;
 use crate::runner::{CmdRunner, SystemRunner};
-use crate::secret::{MemoryStore, SecretStore};
+use crate::secret::{KeyPresence, MemoryStore, SecretStore};
 use crate::stt::Stt;
 use crate::update::{UpdateConfig, Updater};
 
@@ -44,6 +44,8 @@ pub struct CoreConfig {
     pub save: SaveTiming,
     /// 비밀 값(API 키) 저장소. 기본은 `MemoryStore`(앱은 D1에서 OS 보안 저장소를 넣는다).
     pub secret: Arc<dyn SecretStore>,
+    /// 키가 있는가를 읽어 둔 답(값은 없다). 설정을 복제하면 같이 쓴다.
+    pub key_presence: Arc<KeyPresence>,
     /// AI 제공자. 기본 `None`이면 쓸 때마다 `ClaudeProvider::new(secret)`을 만든다(앱).
     /// 시험과 개발 서버(`BITGEUL_AI_FAKE=1`)는 여기에 `ai::fake::FakeProvider`를 넣는다.
     pub ai: Option<Arc<dyn AiProvider>>,
@@ -82,6 +84,7 @@ impl CoreConfig {
         CoreConfig {
             cache_dir: data_dir.join("cache"),
             secret: Arc::new(MemoryStore::new()),
+            key_presence: Arc::new(KeyPresence::default()),
             ai: None,
             runner: Arc::new(SystemRunner),
             data_dir,

@@ -106,12 +106,12 @@ fn secret_status(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: ProviderArgs = super::parse(args)?;
     let k = provider_key(&a.provider)?;
     let store = &core.config().secret;
-    // 값은 "있는가"만 보고 곧바로 버린다(`Secret`이 버릴 때 덮는다).
+    // "있는가"만 본다(읽은 값은 곧바로 버려진다: `Secret`이 버릴 때 덮는다). 한 번 읽은 답을 다시 쓴다.
     let status = if !store.available() {
         Status { saved: false, available: false }
     } else {
-        match store.get(k) {
-            Ok(v) => Status { saved: v.is_some(), available: true },
+        match core.config().key_presence.saved(store.as_ref(), k) {
+            Ok(saved) => Status { saved, available: true },
             Err(_) => Status { saved: false, available: false },
         }
     };
@@ -131,7 +131,9 @@ fn secret_set(core: &Core, args: Value) -> Result<Value, CmdError> {
     if !store.available() {
         return Err(CmdError::new(ErrorCode::KeyStoreUnavailable));
     }
-    store.set(k, key).map_err(|_| CmdError::new(ErrorCode::KeyStoreUnavailable))?;
+    let done = store.set(k, key);
+    core.config().key_presence.forget();
+    done.map_err(|_| CmdError::new(ErrorCode::KeyStoreUnavailable))?;
     // 받은 키는 여기서 바로 버린다(`SetArgs`의 `Drop`이 덮는다).
     drop(a);
     super::json(&Saved { saved: true })
@@ -144,7 +146,9 @@ fn secret_delete(core: &Core, args: Value) -> Result<Value, CmdError> {
     if !store.available() {
         return Err(CmdError::new(ErrorCode::KeyStoreUnavailable));
     }
-    store.delete(k).map_err(|_| CmdError::new(ErrorCode::KeyStoreUnavailable))?;
+    let done = store.delete(k);
+    core.config().key_presence.forget();
+    done.map_err(|_| CmdError::new(ErrorCode::KeyStoreUnavailable))?;
     super::json(&Saved { saved: false })
 }
 

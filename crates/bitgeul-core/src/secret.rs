@@ -81,6 +81,24 @@ pub trait SecretStore: Send + Sync {
     }
 }
 
+/// "키가 있는가"를 한 번 읽은 답(실패 포함). 읽을 때마다 운영체제가 암호를 물을 수 있어, 화면이 보이는 데에는 이 답을 쓴다.
+/// 값은 담지 않는다. 키를 저장하거나 지운 쪽이 [`KeyPresence::forget`]을 부른다.
+#[derive(Default)]
+pub struct KeyPresence(Mutex<HashMap<SecretKey, Result<bool, ErrorCode>>>);
+
+impl KeyPresence {
+    /// 처음이면 저장소를 읽는다. 함께 온 물음은 앞의 읽기가 끝나기를 기다려 같은 답을 받는다.
+    pub fn saved(&self, store: &dyn SecretStore, k: SecretKey) -> Result<bool, ErrorCode> {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *seen.entry(k).or_insert_with(|| store.get(k).map(|v| v.is_some()))
+    }
+
+    /// 다음 물음에서 다시 읽는다.
+    pub fn forget(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
 /// 메모리에만 두는 저장소(앱을 끄면 사라진다). 핵심부 기본값, 시험, 개발 서버.
 #[derive(Default)]
 pub struct MemoryStore {
