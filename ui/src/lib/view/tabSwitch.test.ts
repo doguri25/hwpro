@@ -77,11 +77,9 @@ describe('탭을 바꿔도 앞서 한 차례대로 끝난다', () => {
         s.press(301, y + 5);
         await s.flush();
         s.jam(s.a, new Promise<void>((r) => (rest = r)));
-        if (where === '본문') {
-          type(s.ta(), '가');
-          key(s.ta(), 'Enter');
-          clip(s.ta(), 'paste', { 'text/plain': '1\t2' });
-        }
+        type(s.ta(), '가');
+        key(s.ta(), 'Enter');
+        clip(s.ta(), 'paste', { 'text/plain': '1\t2' });
         const was = s.view();
         const hits = () => s.fake.calls.filter((c) => c.name === 'doc_hit' && (c.args as { docId: string }).docId === s.a).length;
         const before = hits();
@@ -97,13 +95,63 @@ describe('탭을 바꿔도 앞서 한 차례대로 끝난다', () => {
         await s.calm(12);
         type(s.ta(), '끝');
         await s.calm(12);
-        expect(s.fake.marginTextOf(s.a, 'box')).toEqual(where === '본문' ? ['가', '1\t2끝상자', '둘째'] : ['끝상자', '둘째']);
+        expect(s.fake.marginTextOf(s.a, 'box')).toEqual(['가', '1\t2끝상자', '둘째']);
         expect(s.fake.textOf(s.a)).toEqual(['표 앞 문단입니다.', '', '', '', '', '', '표 뒤 문단입니다.']);
         expect(s.fake.textOf(s.b)).toEqual(['나둘째 문서']);
         expect(s.views()).toHaveLength(1);
       });
     }
   }
+
+  describe('아래 여백을 누르고 답이 오기 전에', () => {
+    const panel = () => document.querySelector(`[aria-label="${PAGE_NUMBER_TEXT.tool}"]`);
+    /** 여백에 글상자가 놓인 문서의 본문 끝에서 `x`를 눌렀다. `answer`를 부를 때까지 답이 오지 않는다. */
+    const pressed = async (x: number) => {
+      const s = await setup();
+      s.fake.setBox(s.a, { mark: { para: 0, offset: 1 }, paras: ['상자', '둘째'], frame: { x: 300, y: 1073, lines: 5 } });
+      s.pressBody(6);
+      await s.calm();
+      let answer = () => {};
+      s.jam(s.a, new Promise<void>((r) => (answer = r)));
+      s.press(x, 1078);
+      return { ...s, answer: async () => (answer(), await s.calm(12)) };
+    };
+    const texts = (s: TestApp) => [s.fake.marginTextOf(s.a, 'box'), s.fake.textOf(s.a)[6]];
+
+    test('친 글은 누른 글상자에 들어간다', async () => {
+      const s = await pressed(301);
+      type(s.ta(), '확인');
+      await s.answer();
+      type(s.ta(), '끝');
+      await s.calm();
+      expect(texts(s)).toEqual([['확인끝상자', '둘째'], '표 뒤 문단입니다.']);
+    });
+
+    test('본문을 다시 누르고 치면 거기에 들어가고, 늦은 답이 커서를 끌고 가지 않는다', async () => {
+      const s = await pressed(301);
+      s.pressBody(6);
+      type(s.ta(), '확인');
+      await s.answer();
+      type(s.ta(), '끝');
+      await s.calm();
+      expect([texts(s)[0], s.fake.textOf(s.a)[6].includes('확인끝')]).toEqual([['상자', '둘째'], true]);
+    });
+
+    test('빈 여백을 누른 뒤 본문을 누르면 쪽 번호 판이 뒤늦게 뜨지 않는다', async () => {
+      const s = await pressed(600);
+      s.pressBody(6);
+      await s.answer();
+      expect(panel()).toBeNull();
+    });
+
+    test('빈 여백을 두 번 누르면 친 글은 꼬리말에 들어간다', async () => {
+      const s = await pressed(600);
+      s.pressTwice(600, 1078);
+      type(s.ta(), '꼬리');
+      await s.answer();
+      expect([s.fake.marginTextOf(s.a, 'footer'), texts(s), panel()]).toEqual([['꼬리'], [['상자', '둘째'], '표 뒤 문단입니다.'], null]);
+    });
+  });
 
   // 누른 뒤 떠났다 왔으면 판을 띄우지 않는다: 다른 일을 하다 돌아온 사람 앞에 갑자기 뜬다.
   test('빈 아래 여백을 누르고 답이 오기 전에 다녀오면 쪽 번호 판이 뜨지 않는다', async () => {

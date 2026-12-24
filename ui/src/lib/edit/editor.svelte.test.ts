@@ -447,6 +447,33 @@ describe('EditorSession', () => {
     expect(cmds.map((l) => l.map((c) => c.kind))).toEqual([['InsertText', 'FormatChars']]);
   });
 
+  test('누른 곳을 묻기만 하면 켜 둔 글자 모양이 남고, 커서를 놓으면 풀린다', async () => {
+    const { fake, id, s } = setup(['가나다'], 5);
+    place(s, 0, 1);
+    for (const act of [() => {}, () => place(s, 0, 1)]) {
+      void s.formatWith(async () => ({ pending: { bold: true } }));
+      void s.pressTurn(0, 300, 1100, act);
+      s.dispatch({ kind: 'type', text: '한' });
+      await s.idle();
+    }
+    expect(fake.textOf(id)).toEqual(['가한한나다']);
+    const cmds = editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+    expect(cmds.map((l) => l.map((c) => c.kind))).toEqual([['InsertText', 'FormatChars'], ['InsertText']]);
+  });
+
+  test('누른 곳의 답이 오지 않은 채 세션이 내려가면 아무 일도 하지 않고 풀린다', async () => {
+    const { fake, s } = setup(['가나다'], 5);
+    place(s, 0, 1);
+    await s.idle();
+    fake.docHit = () => new Promise(() => {});
+    const act = vi.fn();
+    const both = [s.pressTurn(0, 300, 1100, act), s.pressTurn(0, 300, 1100, act)];
+    await Promise.resolve();
+    s.dispose();
+    await Promise.all(both);
+    expect(act).not.toHaveBeenCalled();
+  });
+
   test('cancelled live compose clears the slot', async () => {
     const { fake, id, s } = setup(['ab'], 0);
     s.dispatch({ kind: 'compose', text: '하' });

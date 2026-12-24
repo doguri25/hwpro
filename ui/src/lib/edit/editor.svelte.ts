@@ -14,7 +14,7 @@ import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { due, inTime, textOf, type Copied } from './clipboard';
 import { ownCopy } from './copies';
-import { IntentQueue, PLACES, picks, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
+import { IntentQueue, lands, picks, places, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
 import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { RICH_TEXT, richNotice } from './richText';
@@ -375,12 +375,12 @@ export class EditorSession {
 
   /** 커서 옮기기 말고 남은 일이 있다. */
   get owes(): boolean {
-    return this.queue.some((i) => WORK.has(i.kind) || !NAVIGATION.has(i.kind));
+    return this.queue.some((i) => !lands(i) && (WORK.has(i.kind) || !NAVIGATION.has(i.kind)));
   }
 
   /** 커서가 새로 놓이는 중이다(누른 곳의 답이 아직 오지 않았다 따위): 본문인지 글상자인지 아직 모른다. */
   get landing(): boolean {
-    return this.queue.some((i) => PLACES.has(i.kind));
+    return this.queue.some(places);
   }
 
   /** 줄이 비었고 날고 있는 요청도 없다. 복사한 글의 모양을 기억시키는 일은 문서도 화면도 바꾸지 않아 세지 않는다. */
@@ -716,6 +716,19 @@ export class EditorSession {
     if (this.shut) return Promise.resolve();
     return new Promise((done) => {
       this.queue.push({ kind: 'turn', ready, act, through, done });
+      this.pump();
+    });
+  }
+
+  /**
+   * 누른 점에 무엇이 있는지 제 차례에 묻고 `act`에 넘긴다. `act`는 커서를 놓거나(`place`) 다른 일을 한다. 뒤에 친 글은 누르기 뒤에 친
+   * 글처럼 그 일을 기다리고, 뒤의 누르기는 그 뒤에 선다. `act`를 불렀든 버려졌든 끝나면 풀린다.
+   */
+  pressTurn(page: number, x: number, y: number, act: (hit: Caret | null) => void): Promise<void> {
+    if (this.shut) return Promise.resolve();
+    let hit: Caret | null = null;
+    return new Promise((done) => {
+      this.queue.push({ kind: 'turn', ready: async () => (hit = await this.peek(page, x, y)), act: () => act(hit), lands: true, done });
       this.pump();
     });
   }
@@ -1333,8 +1346,8 @@ export class EditorSession {
     // "굵게 → 가 → 누르기 → 나"에서 "가"는 굵고 "나"는 모양이 없으며, 굵게의 지금 값 묻기가 끝나기 전에 친 글도 굵다.
     // Enter 뒤에도 남는다: 새 문단은 앞 글의 모양을 이으므로, 굵은 제목 뒤의 "굵게 끔"이 풀리면 본문이 다시 굵어진다.
     const late = i.kind === 'batch' && i.stay ? i : null;
-    // 줄에서 기다리는 붙이기(`through`)는 그 안에서 넣는 붙이기나 묶음이 제 차례에 싣고 푼다.
-    const holding = i.kind === 'turn' && i.through;
+    // 줄에서 기다리는 붙이기(`through`)와 누른 곳을 묻는 일(`lands`)은 그 안에서 넣는 붙이기·묶음·누르기가 제 차례에 싣고 푼다.
+    const holding = i.kind === 'turn' && (i.through || i.lands);
     if (!keepsPending(i.kind) && !late && !holding) {
       // 붙이는 글도 친 글처럼 그 모양을 싣고 간다. 그 뒤에는 푼다.
       if (i.kind === 'paste') i = { ...i, pending: this.pending };
