@@ -1128,7 +1128,9 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(gate.step(true, false), OnRequest::PreventAndFlush { ask: true });
             let token = gate.settle.begin();
-            let end = gate.settle.wait(Duration::from_millis(60), Duration::from_millis(5), |what| match what {
+            // 한도가 지나기를 기다리지 않고 바로 묻게 한다: 한도가 짧으면 붐비는 기계가 멈칫할 때 답이 없는 것으로 센다.
+            gate.settle.saving(Instant::now());
+            let end = gate.settle.wait(LONG, Duration::from_millis(5), |what| match what {
                 SettleTell::Ping => gate.busy(token, doc()),
                 SettleTell::Ask(ids) => {
                     assert_eq!(ids, doc());
