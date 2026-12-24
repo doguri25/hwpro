@@ -74,7 +74,9 @@ describe('API 키 구역', () => {
     const saved = target.querySelector('[data-testid="key-saved"]')!;
     expect(saved.textContent).toContain(KEY_TEXT.saved);
     expect(saved.textContent).toContain(KEY_MASK);
-    expect(target.querySelector('[data-testid="key-note"]')!.textContent).toBe(KEY_TEXT.didSave);
+    // 저장되면 곧바로 맞는 키인지 묻는다.
+    expect(backend.calls.filter((c) => c.name === 'secret_test')).toEqual([{ name: 'secret_test', args: { provider: 'anthropic' } }]);
+    expect(target.querySelector('[data-testid="key-note"]')!.textContent).toBe(KEY_TEXT.check.valid);
 
     // 지우기 → 저장된 키 없음.
     button(KEY_TEXT.delete)!.click();
@@ -135,5 +137,63 @@ describe('API 키 구역', () => {
     expect(target.querySelector('[data-testid="key-unavailable"]')).not.toBeNull();
     expect(input().disabled).toBe(true);
     expectNoKeyAnywhere(fake);
+  });
+
+  const note = (target: HTMLElement) => target.querySelector('[data-testid="key-note"]')?.textContent;
+
+  test('키를 저장한 뒤 맞는 키인지 말하고, 확인하지 못해도 키는 그대로 둔다', async () => {
+    const { target, backend, input } = await mountKey();
+    for (const state of ['valid', 'invalid', 'noModel', 'unknown'] as const) {
+      backend.keyCheck = state;
+      typeKey(input(), FAKE);
+      pressEnter(input());
+      await settle();
+      expect(note(target)).toBe(KEY_TEXT.check[state]);
+      expect((await backend.secretStatus('anthropic')).saved, state).toBe(true);
+    }
+    // 묻는 일 자체가 실패해도 저장은 저장이다.
+    backend.secretTest = () => Promise.reject(new Error('끊김'));
+    typeKey(input(), FAKE);
+    pressEnter(input());
+    await settle();
+    expect(note(target)).toBe(KEY_TEXT.check.unknown);
+    expect(target.querySelector('[data-testid="key-saved"]')).not.toBeNull();
+    expectNoKeyAnywhere(backend);
+  });
+
+  test('확인하는 동안에도 키를 바꾸거나 지울 수 있고, 늦게 온 답은 버린다', async () => {
+    const { target, backend, input, button } = await mountKey();
+    const answers: ((state: 'valid' | 'invalid') => void)[] = [];
+    backend.secretTest = () => new Promise((r) => answers.push((state) => r({ state })));
+    const save = async () => {
+      typeKey(input(), FAKE);
+      pressEnter(input());
+      await settle();
+    };
+    await save();
+    expect(note(target)).toBe(KEY_TEXT.checking);
+    expect(input().disabled).toBe(false);
+    // 바꾼 키의 답만 보인다.
+    await save();
+    answers[1]!('valid');
+    await settle();
+    answers[0]!('invalid');
+    await settle();
+    expect(note(target)).toBe(KEY_TEXT.check.valid);
+    // 틀린 꼴이라 저장되지 않은 키 뒤에 앞 키의 답이 와도 "저장했습니다"라고 하지 않는다.
+    await save();
+    typeKey(input(), `${FAKE}\u0007`);
+    pressEnter(input());
+    await settle();
+    answers[2]!('valid');
+    await settle();
+    expect(note(target)).toBe(KEY_TEXT.invalid);
+    // 지운 뒤에 온 답.
+    await save();
+    button(KEY_TEXT.delete)!.click();
+    await settle();
+    answers[3]!('valid');
+    await settle();
+    expect(note(target)).toBe(KEY_TEXT.didDelete);
   });
 });

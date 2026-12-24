@@ -48,6 +48,8 @@ export const ERROR_CODES = [
   'BOX_TOO_TIGHT',
   // 사본으로 저장: 병합·검증이 거절해 파일을 만들지 않았음.
   'SAVE_REFUSED',
+  // AI 사용 한도(요청이 많거나 월 한도)에 닿았거나 결제가 막힘.
+  'AI_LIMIT',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }

@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type SecretTest, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import { cellCmdAt, cellSlice, editCell } from './table/cellFake';
 import { behindNote, nextPara } from './edit/textCmds';
@@ -4270,6 +4270,15 @@ export class FakeBackend implements AppBackend {
       throw new BackendError({ code: 'KEY_STORE_UNAVAILABLE', message: '운영체제 보안 저장소를 쓸 수 없어 키를 저장하지 못했습니다.' });
     }
     this.secretSaved = false;
+  }
+
+  /** 다음부터 `secret_test`가 줄 답(시험 손잡이). */
+  keyCheck: SecretTest['state'] = 'valid';
+
+  async secretTest(provider: SecretProvider): Promise<SecretTest> {
+    this.record('secret_test', { provider });
+    if (!this.secretSaved) throw new BackendError({ code: 'AI_NO_KEY', message: '설정에서 API 키를 넣으세요.' });
+    return { state: this.keyCheck };
   }
 
   // ---- 첫 바퀴 D3 말로 고치기: 개발 서버의 가짜 제공자와 같은 꼴(고른 글 뒤에 " (고침)"을 붙이는 제안 하나). ----

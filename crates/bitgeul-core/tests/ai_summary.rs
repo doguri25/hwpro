@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::{FakeAnswer, FakeProvider, FakeSummary};
-use bitgeul_core::ai::{AiProvider, ClaudeProvider, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use bitgeul_core::ai::{AiProvider, ClaudeProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{ErrorCode, TextPos};
@@ -525,6 +525,10 @@ impl AiProvider for Gate {
         let _ = self.summary.lock().unwrap().recv_timeout(SETTLE);
         self.inner.summarize(req)
     }
+
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        self.inner.check_key()
+    }
 }
 
 struct Gated {
@@ -627,6 +631,9 @@ impl AiProvider for Panics {
         panic!("시험 패닉")
     }
     fn summarize(&self, _: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
+        panic!("시험 패닉")
+    }
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
         panic!("시험 패닉")
     }
 }

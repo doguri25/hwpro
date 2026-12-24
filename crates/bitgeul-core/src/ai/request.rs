@@ -6,15 +6,16 @@
 //!   output_config: { effort: "low", format: { type: "json_schema", schema } }, fallbacks: "default" }`.
 //!   `thinking`은 보내지 않는다(이 모델은 끌 수 없고, 깊이는 effort로만 정한다).
 //! - 녹음 요약은 같은 몸에서 틀(schema)·생각 깊이(`effort: "medium"`)·시간 제한([`SUMMARY_TIMEOUT`])만 다르다([`Shape`]).
+//! - 키 확인(`check_key`)은 같은 길로 `GET /v1/models/{MODEL}`만 보낸다(글이 없고 토큰을 쓰지 않는다).
 //! - 전송은 [`NetTransport`]가 `crate::net::send`로만 한다(허용 목록·넘겨받기 없음·크기 한도·시간 제한).
 //!   SDK의 재시도·넘겨받기는 0으로 끄고, SDK 자체 시간 제한은 두지 않는다(`net`이 전체 시간을 잰다).
 //! - SDK는 비동기라 이 파일의 작은 [`block_on`]으로 부른다. 전송이 그 자리에서 끝나므로 런타임이 필요 없다.
 //! - **키:** 요청 직전에 `SecretStore`에서 읽고, 요청이 끝나면 키를 담은 `Secret`과 SDK 클라이언트를 바로 버린다.
 //!   키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 키는 `Debug`·오류·로그 어디에도 싣지 않는다
 //!   (SDK의 `Debug`는 키를 가리지만, 우리는 클라이언트를 아예 밖으로 내보내지 않는다).
-//! - 실패 대응: 연결 실패 `AI_OFFLINE`, 시간 초과 `AI_TIMEOUT`, 401·403 `AI_KEY_INVALID`,
+//! - 실패 대응: 연결 실패 `AI_OFFLINE`, 시간 초과 `AI_TIMEOUT`, 401·403 `AI_KEY_INVALID`, 402(결제)·429(한도) `AI_LIMIT`,
 //!   `stop_reason`이 `refusal`·`max_tokens`면 `AI_REFUSED`, 응답이 크기 한도를 넘거나 400·3xx·형식이 틀리면 `AI_REFUSED`,
-//!   429·5xx(서비스 쪽 사정)는 `AI_OFFLINE`, 허용 목록 밖 주소는 `FORBIDDEN`.
+//!   5xx(서비스 쪽 사정)는 `AI_OFFLINE`, 허용 목록 밖 주소는 `FORBIDDEN`.
 
 use std::future::{Future, IntoFuture};
 use std::pin::pin;
@@ -28,7 +29,7 @@ use anthropic::types::beta::messages::{
     BetaOutputConfig, BetaStopReason, BetaTextBlockParam, MessageCreateParams,
 };
 
-use super::{pipeline, summary, validate, AiProvider, Prompt, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use super::{pipeline, summary, validate, AiProvider, KeyCheck, Prompt, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use crate::net::{self, Limits, NetError, NetPolicy};
 use crate::protocol::ErrorCode;
 use crate::secret::{KeyPresence, SecretKey, SecretStore};
@@ -124,10 +125,10 @@ impl ClaudeProvider {
         self
     }
 
-    fn ask(&self, prompt: &Prompt, shape: Shape) -> Result<String, ErrorCode> {
-        let url = format!("{}/v1/messages", self.base_url);
+    /// 요청 하나를 보낼 SDK 클라이언트와, 그 전송이 남길 결과 자리.
+    fn client(&self, timeout: Duration) -> Result<(anthropic::Client, Last), ErrorCode> {
         // 1. 주소 검사(연결 전).
-        self.net.check(&url).map_err(|_| ErrorCode::Forbidden)?;
+        self.net.check(&self.base_url).map_err(|_| ErrorCode::Forbidden)?;
         // 2. 키(연결 전). 없거나 비었으면 보내지 않는다.
         let read = self.secret.get(SecretKey::Anthropic);
         // 읽은 것만 적는다(이 읽기가 실패해도 앞서 읽은 답은 덮지 않는다).
@@ -138,10 +139,10 @@ impl ClaudeProvider {
         if key.expose().trim().is_empty() {
             return Err(ErrorCode::AiNoKey);
         }
-        let last = Arc::new(Mutex::new(None));
+        let last = Last::default();
         let transport = NetTransport {
             policy: self.net.clone(),
-            limits: Limits { timeout: shape.timeout, max_bytes: self.max_bytes },
+            limits: Limits { timeout, max_bytes: self.max_bytes },
             last: last.clone(),
         };
         let client = anthropic::Client::builder()
@@ -153,8 +154,13 @@ impl ClaudeProvider {
             .max_retries(0)
             .max_redirects(0)
             .build()
-            .map_err(|_| ErrorCode::AiRefused)?;
-        drop(key);
+            // 고정 값 말고 틀릴 수 있는 것은 키뿐이다.
+            .map_err(|_| ErrorCode::AiKeyInvalid)?;
+        Ok((client, last))
+    }
+
+    fn ask(&self, prompt: &Prompt, shape: Shape) -> Result<String, ErrorCode> {
+        let (client, last) = self.client(shape.timeout)?;
         let result = block_on(client.beta().messages().create(params(prompt, shape)).into_future());
         drop(client);
         let outcome = *last.lock().unwrap_or_else(|e| e.into_inner());
@@ -164,7 +170,8 @@ impl ClaudeProvider {
                 return Err(match outcome {
                     Some(Err(e)) => net_code(e),
                     Some(Ok(status)) => status_code(status),
-                    None => ErrorCode::AiOffline,
+                    // 보내기 전에 SDK가 막았다: 머리말에 실을 수 없는 글자(한글 따위)가 든 키.
+                    None => ErrorCode::AiKeyInvalid,
                 })
             }
         };
@@ -198,6 +205,24 @@ impl AiProvider for ClaudeProvider {
             self.ask(p, Shape { schema: summary::schema(), effort: BetaEffortLevel::Medium, timeout: self.summary_timeout })
         })
     }
+
+    /// 이 모델의 정보를 묻는다(`GET /v1/models/{id}`). 답의 상태만 본다.
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        let (client, last) = match self.client(self.timeout) {
+            Err(ErrorCode::AiKeyInvalid) => return Ok(KeyCheck::Invalid),
+            r => r?,
+        };
+        let _ = block_on(client.models().retrieve(MODEL).into_future());
+        drop(client);
+        let outcome = *last.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(match outcome {
+            Some(Ok(200..=299)) => KeyCheck::Valid,
+            // 보내기 전에 막힌 것은 머리말에 실을 수 없는 글자가 든 키다(`ask`와 같다).
+            Some(Ok(401 | 403)) | None => KeyCheck::Invalid,
+            Some(Ok(404)) => KeyCheck::NoModel,
+            Some(_) => KeyCheck::Unknown,
+        })
+    }
 }
 
 /// 요청 몸.
@@ -223,10 +248,12 @@ fn net_code(e: NetError) -> ErrorCode {
     }
 }
 
+/// 상태만 본다. 오류 글에는 보낸 글이 섞일 수 있고 말이 바뀔 수 있어 읽지 않는다.
 fn status_code(status: u16) -> ErrorCode {
     match status {
         401 | 403 => ErrorCode::AiKeyInvalid,
-        429 | 500..=599 => ErrorCode::AiOffline,
+        402 | 429 => ErrorCode::AiLimit,
+        500..=599 => ErrorCode::AiOffline,
         _ => ErrorCode::AiRefused,
     }
 }
@@ -235,8 +262,11 @@ fn status_code(status: u16) -> ErrorCode {
 struct NetTransport {
     policy: NetPolicy,
     limits: Limits,
-    last: Arc<Mutex<Option<Result<u16, NetError>>>>,
+    last: Last,
 }
+
+/// 전송이 남기는 마지막 결과. 보내지 않았으면 비어 있다.
+type Last = Arc<Mutex<Option<Result<u16, NetError>>>>;
 
 impl std::fmt::Debug for NetTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

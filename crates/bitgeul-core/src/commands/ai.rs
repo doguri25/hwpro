@@ -9,6 +9,8 @@
 //! - `secret_set { provider, key }` → `{ saved: true }`. 키는 앞뒤 공백을 지운 뒤 1~512자, 제어 문자(줄바꿈 포함)가 없어야 한다.
 //!   거절은 `BAD_ARGS`이고 넣은 글을 되비추지 않는다. 저장소를 못 쓰면 `KEY_STORE_UNAVAILABLE`.
 //! - `secret_delete { provider }` → `{ saved: false }`. 저장소를 못 쓰면 `KEY_STORE_UNAVAILABLE`.
+//! - `secret_test { provider }` → `{ state: "valid" | "invalid" | "noModel" | "unknown" }`. 저장된 키로 모델 정보 하나를 묻는다(글을 보내지 않고
+//!   토큰을 쓰지 않는다). 연결하지 못했거나 서비스 쪽 사정이면 `unknown`이다. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 키를 지우거나 바꾸지 않는다.
 //! - `provider`는 지금 `"anthropic"` 하나. 다른 값은 `BAD_ARGS`.
 //!
 //! 말로 고치기(D3):
@@ -40,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Core;
-use crate::ai::{summary, AiProvider, ClaudeProvider, SummaryReq};
+use crate::ai::{summary, AiProvider, ClaudeProvider, KeyCheck, SummaryReq};
 use crate::protocol::{CmdError, ErrorCode, TextPos};
 use crate::rec::{read_transcript, store};
 use crate::secret::{wipe, SecretKey};
@@ -55,6 +57,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "secret_status" => secret_status(core, args),
         "secret_set" => secret_set(core, args),
         "secret_delete" => secret_delete(core, args),
+        "secret_test" => secret_test(core, args),
         "ai_suggest" => ai_suggest(core, args),
         "ai_summarize" => ai_summarize(core, args),
         "ai_cancel" => ai_cancel(core, args),
@@ -70,7 +73,7 @@ struct StatusArgs {
     retry: bool,
 }
 
-/// `secret_delete`의 인자. 값이 없으니 `Debug`를 붙여도 된다.
+/// `secret_delete`·`secret_test`의 인자. 값이 없으니 `Debug`를 붙여도 된다.
 #[derive(Debug, Deserialize)]
 struct ProviderArgs {
     provider: String,
@@ -164,6 +167,19 @@ fn secret_delete(core: &Core, args: Value) -> Result<Value, CmdError> {
     core.config().key_presence.forget();
     done.map_err(|_| CmdError::new(ErrorCode::KeyStoreUnavailable))?;
     super::json(&Saved { saved: false })
+}
+
+#[derive(Serialize)]
+struct Tested {
+    state: KeyCheck,
+}
+
+/// 부른 스레드에서 바로 묻는다: 녹음 요약이 도는 AI 스레드 뒤에 줄 서지 않는다.
+fn secret_test(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: ProviderArgs = super::parse(args)?;
+    provider_key(&a.provider)?;
+    let state = provider(core).check_key().map_err(CmdError::new)?;
+    super::json(&Tested { state })
 }
 
 /// `ai_suggest`의 인자. 요청 말은 `Debug`에 싣지 않는다.

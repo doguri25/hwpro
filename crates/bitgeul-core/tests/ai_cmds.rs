@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::FakeProvider;
-use bitgeul_core::ai::{AiProvider, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use bitgeul_core::ai::{AiProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CellStep, CmdError, ErrorCode, TextPos};
@@ -64,6 +64,10 @@ impl AiProvider for Gate {
 
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
         self.inner.summarize(req)
+    }
+
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        self.inner.check_key()
     }
 }
 

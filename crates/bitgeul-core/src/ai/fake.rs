@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::{context, pipeline, summary, AiProvider, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use super::{context, pipeline, summary, AiProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use crate::protocol::ErrorCode;
 
 /// 가짜 제공자가 돌려줄 것.
@@ -112,6 +112,11 @@ impl AiProvider for FakeProvider {
             *self.last_user.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.user.clone());
             json
         })
+    }
+
+    /// 가짜 제공자에게는 모든 키가 맞다(소켓을 만들지 않는다).
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        Ok(KeyCheck::Valid)
     }
 
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {

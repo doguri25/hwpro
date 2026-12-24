@@ -25,7 +25,8 @@ export const AI_TEXT = {
 export const AI_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   AI_NO_KEY: '/설정에서 API 키를 넣으면 AI가 도와줍니다.',
   AI_KEY_INVALID: 'API 키가 맞지 않습니다. /설정에서 키를 다시 넣어 주세요.',
-  AI_OFFLINE: 'AI에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 적어 주세요. 문서는 그대로입니다.',
+  AI_OFFLINE: 'AI에 연결하지 못했습니다. 인터넷 연결을 확인하거나 잠시 뒤 다시 적어 주세요. 문서는 그대로입니다.',
+  AI_LIMIT: 'AI 사용 한도에 닿았습니다. 잠시 뒤 다시 적어 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요. 문서는 그대로입니다.',
   AI_TIMEOUT: 'AI 답이 너무 늦어 그만두었습니다. 잠시 뒤 다시 적어 주세요. 문서는 그대로입니다.',
   AI_REFUSED: 'AI가 이 요청을 처리하지 못했습니다. 요청을 바꿔 다시 적어 주세요. 문서는 그대로입니다.',
   AI_NOT_FOUND: 'AI 제안을 문서에서 찾지 못했습니다. 고칠 곳을 다시 선택하고 적어 주세요.',

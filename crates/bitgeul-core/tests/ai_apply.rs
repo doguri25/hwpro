@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::{FakeAnswer, FakeProvider};
-use bitgeul_core::ai::{AiProvider, ParaRef, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use bitgeul_core::ai::{AiProvider, KeyCheck, ParaRef, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, TextPos};
@@ -334,6 +334,10 @@ impl AiProvider for Typing {
 
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
         self.inner.summarize(req)
+    }
+
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        self.inner.check_key()
     }
 }
 

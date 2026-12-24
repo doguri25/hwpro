@@ -99,6 +99,8 @@ export interface AppBackend extends Backend {
   secretSet(provider: SecretProvider, key: string): Promise<void>;
   /** 저장된 키를 지운다(`secret_delete`). */
   secretDelete(provider: SecretProvider): Promise<void>;
+  /** 저장된 키가 맞는지 묻는다(`secret_test`). 문서 글을 보내지 않고 토큰을 쓰지 않는다. 키가 없으면 `AI_NO_KEY`. */
+  secretTest(provider: SecretProvider): Promise<SecretTest>;
   // ---- 첫 바퀴 D3 말로 고치기 (문서 글은 보내지 않는다: 핵심부가 고른 범위의 글을 읽는다) ----
   /** 고른 범위를 요청 말대로 고치는 제안(`ai_suggest`). 키가 없으면 `AI_NO_KEY`, 그사이 문서가 바뀌면 `AI_STALE`. */
   aiSuggest(docId: DocId, from: TextPos, to: TextPos, prompt: string): Promise<AiSuggestion>;
@@ -321,6 +323,11 @@ export interface SecretStatus {
   available: boolean;
 }
 
+/** `secret_test`의 답: 맞음, 틀림, 맞지만 빛글의 모델을 못 씀, 확인 못 함. 잔액과 한도는 모른다. */
+export interface SecretTest {
+  state: 'valid' | 'invalid' | 'noModel' | 'unknown';
+}
+
 /** 모두 제거가 지우는 것의 종류(`wipe_plan`). */
 export type WipeKind = 'history' | 'untitled' | 'recordings' | 'models' | 'cache' | 'logs' | 'settings' | 'keys';
 
@@ -526,6 +533,7 @@ export function createBackend(): AppBackend {
     secretDelete: async (provider: SecretProvider) => {
       await call<unknown>('secret_delete', { provider });
     },
+    secretTest: (provider: SecretProvider) => call<SecretTest>('secret_test', { provider }),
     // ---- 첫 바퀴 D3 말로 고치기 ----
     aiSuggest: (docId: DocId, from: TextPos, to: TextPos, prompt: string) =>
       call<AiSuggestion>('ai_suggest', { docId, from, to, prompt }),

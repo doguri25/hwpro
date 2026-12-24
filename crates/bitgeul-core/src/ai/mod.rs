@@ -154,6 +154,23 @@ pub trait AiProvider: Send + Sync {
 
     /// 받아 적은 글을 요약한다(소리는 보내지 않는다). 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode>;
+
+    /// 저장된 키가 맞는지 묻는다. 글을 보내지 않고 토큰을 쓰지 않는다. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode>;
+}
+
+/// 저장된 키를 물어본 답.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyCheck {
+    /// 맞는 키(잔액과 한도는 모른다).
+    Valid,
+    /// 틀린 키.
+    Invalid,
+    /// 키는 맞지만 이 키로는 빛글이 쓰는 모델을 쓸 수 없다.
+    NoModel,
+    /// 확인하지 못함(연결 실패, 서비스 쪽 사정).
+    Unknown,
 }
 
 /// 보낼 지시문 두 갈래. `user`의 문서 글은 이미 가려져 있다.

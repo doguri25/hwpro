@@ -3,6 +3,7 @@
   // 키 글은 이 컴포넌트의 칸 값에만 잠깐 있다: 저장을 누르면(Enter) 곧바로 칸을 비우고 핵심부로 넘긴다.
   // 전역 상태·localStorage·콘솔·알림·오류 글에 넣지 않는다. 저장된 뒤에는 "저장됨"과 가린 점(늘 같은 수)만 보인다.
   // 보안 저장소를 쓸 수 없으면 칸을 막고 한 줄로 알린다.
+  // 저장되면 곧바로 맞는 키인지 묻는다. 묻는 동안에도 키를 바꾸거나 지울 수 있고, 틀리거나 확인하지 못해도 키는 그대로 둔다.
   import { onMount, tick, untrack } from 'svelte';
   import { backend as appBackend, BackendError, type AppBackend, type SecretStatus } from '../backend';
   import { KEY_MASK, KEY_PROVIDER, KEY_TEXT } from './keyText';
@@ -16,6 +17,8 @@
   let busy = $state(false);
   let note = $state('');
   let input = $state<HTMLInputElement>();
+  /** 저장·지우기의 차례. 늦게 온 확인 답이 지금 키의 것인지 가른다. */
+  let turn = 0;
 
   const disabled = $derived(busy || status === null || !status.available);
 
@@ -25,7 +28,9 @@
 
   const wipesBefore = untrack(wipedVersion);
   $effect(() => {
-    if (wipedVersion() !== wipesBefore) untrack(() => void refresh());
+    if (wipedVersion() === wipesBefore) return;
+    turn++;
+    untrack(() => void refresh());
   });
 
   async function refresh(): Promise<void> {
@@ -65,12 +70,14 @@
       return;
     }
     busy = true;
+    const mine = ++turn;
     try {
       await backend.secretSet(KEY_PROVIDER, key);
       key = '';
       status = { saved: true, available: true };
-      note = KEY_TEXT.didSave;
+      note = KEY_TEXT.checking;
       dataChanged();
+      void check(mine);
     } catch (e) {
       key = '';
       const code = e instanceof BackendError ? e.code : null;
@@ -85,9 +92,15 @@
     }
   }
 
+  async function check(mine: number): Promise<void> {
+    const { state } = await backend.secretTest(KEY_PROVIDER).catch(() => ({ state: 'unknown' as const }));
+    if (mine === turn) note = KEY_TEXT.check[state];
+  }
+
   async function remove(): Promise<void> {
     if (disabled) return;
     busy = true;
+    turn++;
     try {
       await backend.secretDelete(KEY_PROVIDER);
       status = { saved: false, available: true };

@@ -201,11 +201,13 @@ pub enum ErrorCode {
     // 사본으로 저장
     /// 병합·검증이 거절해 파일을 만들지 않았음(쓰기는 시작하지 않았다).
     SaveRefused,
+    /// AI 사용 한도(요청이 많거나 월 한도)에 닿았거나 결제가 막힘(429·402).
+    AiLimit,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 79] = [
+    pub const ALL: [ErrorCode; 80] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -285,6 +287,7 @@ impl ErrorCode {
         ErrorCode::UpdateMoveDenied,
         ErrorCode::BoxTooTight,
         ErrorCode::SaveRefused,
+        ErrorCode::AiLimit,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -369,6 +372,7 @@ impl ErrorCode {
             ErrorCode::UpdateMoveDenied => 76,
             ErrorCode::BoxTooTight => 77,
             ErrorCode::SaveRefused => 78,
+            ErrorCode::AiLimit => 79,
         }
     }
 }
@@ -572,6 +576,9 @@ impl CmdError {
             ErrorCode::UpdateMoveDenied => "응용 프로그램 폴더에 넣을 권한이 없습니다. 이 맥의 관리자에게 옮겨 달라고 해 주세요.",
             ErrorCode::BoxTooTight => "줄 간격이 좁은 글상자라, 이렇게 바꾸면 그 아래 글이 보이지 않게 됩니다. 그대로 두었습니다.",
             ErrorCode::SaveRefused => "원본을 지키며 저장할 수 없는 고침이 있어 파일을 만들지 않았습니다. 받은 파일은 그대로입니다.",
+            ErrorCode::AiLimit => {
+                "AI 사용 한도에 닿았습니다. 잠시 뒤 다시 해 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요."
+            }
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

@@ -2,8 +2,13 @@
 //! 키는 어떤 응답·오류·`Debug`에도 나가지 않는다. 가짜 키 `test-key-not-real`만 쓴다.
 //! `cargo test -p bitgeul-core --all-features --test secret_cmds`
 
-use std::sync::Arc;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use bitgeul_core::ai::{AiProvider, ClaudeProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CmdError, ErrorCode};
@@ -171,4 +176,140 @@ fn store_unavailable_reports_code() {
             ErrorCode::KeyStoreUnavailable
         );
     }
+}
+
+// ---- 키 시험(`secret_test`): 시험 안의 가짜 서버로만 보낸다 ----
+
+/// 연결마다 요청 머리(소문자)를 넘기고 `status`로 답한다. 몸은 일부러 모델 정보가 아니다.
+fn serve(status: u16) -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            let Ok(mut s) = s else { continue };
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut chunk) {
+                    Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                    _ => break,
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&buf).to_lowercase());
+            let _ = write!(s, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}");
+        }
+    });
+    (base, rx)
+}
+
+fn claude(store: &Arc<MemoryStore>, base: &str) -> Arc<dyn AiProvider> {
+    Arc::new(ClaudeProvider::new(store.clone()).with_test_server(base).unwrap().with_timeout(Duration::from_secs(10)))
+}
+
+fn env_with(ai: impl FnOnce(&Arc<MemoryStore>) -> Arc<dyn AiProvider>) -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(MemoryStore::new());
+    let mut cfg = CoreConfig::new(tmp.path().to_path_buf());
+    cfg.secret = store.clone();
+    cfg.ai = Some(ai(&store));
+    Env { core: Core::with_config(cfg), _tmp: tmp, store }
+}
+
+fn test_key(core: &Core) -> Result<Value, CmdError> {
+    dispatch(core, "secret_test", json!({ "provider": "anthropic" }))
+}
+
+#[test]
+fn secret_test_tells_by_status_and_sends_no_text() {
+    for (status, state) in [
+        (200, "valid"),
+        (401, "invalid"),
+        (403, "invalid"),
+        (404, "noModel"),
+        (400, "unknown"),
+        (429, "unknown"),
+        (529, "unknown"),
+    ] {
+        let (base, rx) = serve(status);
+        let e = env_with(|s| claude(s, &base));
+        e.store.set(SecretKey::Anthropic, FAKE).unwrap();
+        let r = test_key(&e.core);
+        assert_hidden(&r, FAKE);
+        assert_eq!(r.unwrap(), json!({ "state": state }), "{status}");
+        let sent = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // 모델 정보를 묻는 GET 하나뿐이다: 글도 몸도 없고 토큰을 쓰지 않는다.
+        assert!(sent.starts_with("get /v1/models/claude-opus-5-5 http/1.1\r\n"), "{sent}");
+        assert!(sent.ends_with("\r\n\r\n"), "{sent}");
+        assert!(sent.contains(&format!("authorization: bearer {FAKE}")), "{sent}");
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err(), "{status}: 다시 보내지 않는다");
+        // 틀린 키여도 지우지 않는다.
+        assert_eq!(status_saved(&e.core), json!(true));
+    }
+}
+
+fn status_saved(core: &Core) -> Value {
+    status(core)["saved"].clone()
+}
+
+#[test]
+fn secret_test_without_connection_or_key() {
+    // 닿지 못하면 확인하지 못한 것이다(키가 틀렸다고 하지 않는다).
+    let closed = format!("http://{}", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
+    let e = env_with(|s| claude(s, &closed));
+    e.store.set(SecretKey::Anthropic, FAKE).unwrap();
+    assert_eq!(test_key(&e.core).unwrap(), json!({ "state": "unknown" }));
+    // 키가 없으면 소켓을 만들기 전에 멈춘다.
+    let (base, rx) = serve(200);
+    let e = env_with(|s| claude(s, &base));
+    assert_eq!(test_key(&e.core).unwrap_err().code, ErrorCode::AiNoKey);
+    // 머리말에 실을 수 없는 글자가 든 키는 보내지 않아도 틀린 키다.
+    e.store.set(SecretKey::Anthropic, "가짜 키").unwrap();
+    assert_eq!(test_key(&e.core).unwrap(), json!({ "state": "invalid" }));
+    assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_eq!(dispatch(&e.core, "secret_test", json!({ "provider": "openai" })).unwrap_err().code, ErrorCode::BadArgs);
+    // 보안 저장소를 쓸 수 없으면 그렇다고 한다.
+    for store in [Arc::new(BrokenStore) as Arc<dyn SecretStore>, Arc::new(FlakyStore)] {
+        let (_tmp, core) = core_with(store);
+        assert_eq!(test_key(&core).unwrap_err().code, ErrorCode::KeyStoreUnavailable);
+    }
+}
+
+/// 요약을 붙잡아 두는 제공자.
+struct Busy {
+    entered: Mutex<Sender<()>>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl AiProvider for Busy {
+    fn suggest(&self, _: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+        Err(ErrorCode::AiRefused)
+    }
+    fn summarize(&self, _: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.release.lock().unwrap().recv_timeout(Duration::from_secs(60));
+        Err(ErrorCode::AiRefused)
+    }
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        Ok(KeyCheck::Valid)
+    }
+}
+
+/// 녹음 요약은 몇 분이 걸릴 수 있다. 키 확인은 그 뒤에 줄 서지 않는다.
+#[test]
+fn secret_test_answers_while_a_summary_runs() {
+    let (entered_tx, entered) = channel();
+    let (release, release_rx) = channel();
+    let e = env_with(|_| Arc::new(Busy { entered: Mutex::new(entered_tx), release: Mutex::new(release_rx) }));
+    let dir = e.core.config().data_dir.join("recordings").join("1-1");
+    std::fs::create_dir_all(&dir).unwrap();
+    let transcript = json!({ "version": 1, "lines": [{ "startMs": 0, "endMs": 5000, "text": "가짜 글" }] });
+    std::fs::write(dir.join("transcript.json"), transcript.to_string()).unwrap();
+    std::thread::scope(|s| {
+        let job = s.spawn(|| dispatch(&e.core, "ai_summarize", json!({ "recId": "1-1" })).unwrap_err().code);
+        entered.recv_timeout(Duration::from_secs(20)).expect("요약이 돌고 있다");
+        assert_eq!(test_key(&e.core).unwrap(), json!({ "state": "valid" }));
+        release.send(()).unwrap();
+        assert_eq!(job.join().unwrap(), ErrorCode::AiRefused);
+    });
 }

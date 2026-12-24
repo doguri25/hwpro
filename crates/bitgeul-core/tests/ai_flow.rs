@@ -198,6 +198,37 @@ fn http_401_gives_key_invalid() {
     assert_eq!(provider(&server).suggest(&req()), Err(ErrorCode::AiKeyInvalid));
 }
 
+/// 머리말에 실을 수 없는 글자가 든 키는 보내지 않는다. 연결 탓이 아니라 키 탓이라고 한다.
+#[test]
+fn key_with_letters_a_header_cannot_carry_is_invalid() {
+    let server = ok_server(&reply(json!([])));
+    let store = Arc::new(MemoryStore::new());
+    store.set(SecretKey::Anthropic, "가짜 키").unwrap();
+    let p = ClaudeProvider::new(store).with_test_server(&server.base).unwrap();
+    assert_eq!(p.suggest(&req()), Err(ErrorCode::AiKeyInvalid));
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
+}
+
+/// 상태 코드로만 가른다. 오류 글(사용자 글이 섞일 수 있고 바뀔 수 있다)은 읽지 않는다.
+#[test]
+fn status_decides_the_error_code() {
+    let body = json!({ "type": "error", "error": { "type": "api_error", "message": "rate_limit_error billing_error" } }).to_string();
+    for (status, code) in [
+        (429, ErrorCode::AiLimit),
+        (402, ErrorCode::AiLimit),
+        (403, ErrorCode::AiKeyInvalid),
+        (500, ErrorCode::AiOffline),
+        (503, ErrorCode::AiOffline),
+        (529, ErrorCode::AiOffline),
+        (400, ErrorCode::AiRefused),
+        (413, ErrorCode::AiRefused),
+    ] {
+        let server = serve(status, body.clone(), Duration::ZERO);
+        assert_eq!(provider(&server).suggest(&req()), Err(code), "{status}");
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 1, "{status}: 다시 보내지 않는다");
+    }
+}
+
 #[test]
 fn connection_refused_gives_offline() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
