@@ -3,7 +3,8 @@
 //
 // 내려가기(dispose: 탭 바꾸기·보기 다시 만들기·닫기): 줄에 남은 고침(글 넣기·지우기·나누기·합치기·붙여넣기·되돌리기)과
 // 조합 중이던 글(확정으로)은 버리지 않고 끝까지 핵심부에 보낸다. 화면 상태(커서·선택·미리 보이기)와 알림 콜백은 더
-// 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다.
+// 바꾸지 않고, 다음 명령의 위치는 화면 밖의 "그림자 커서"로 이어 간다. 커서 옮기기·누르기는 버린다. 여러 걸음인 일(`holdTurn`)은
+// 시작했으면 남은 걸음도 간다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
 import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, RichCopy, Selection, TextPos, ZoneInfo } from '../protocol';
@@ -481,9 +482,20 @@ export class EditorSession {
     return new Promise((done) => this.dispatch({ kind: 'note', act: 'drop', done }));
   }
 
+  /** 새 의도를 받지 않는다: 내려갔다. 끝까지 가는 제 차례의 일(`inTurn`의 `through`)이 `act`에서 넣는 것은 받는다. */
+  private get shut(): boolean {
+    return this.disposed && !this.queue.fronting;
+  }
+
+  /** 제 차례의 커서와, 고른 글이나 아직 없는 머리말에 있는지. 내려간 뒤에는 화면 밖에서 이어 온 것이다. */
+  get turnSpot(): { caret: Caret | null; held: boolean; zone: CaretZone | null } {
+    const [caret, draft] = this.disposed ? [this.ghostCaret, this.ghostDraft] : [this.caret, this.draft];
+    return { caret, held: this.selRange() !== null, zone: draft?.which ?? caret?.zone ?? null };
+  }
+
   /** 줄에 넣고 돌린다. */
   dispatch(i: Intent): void {
-    if (this.disposed) return;
+    if (this.shut) return;
     if (this.deaf) {
       this.deaf = i.kind === 'compose' && i.text !== '';
       if (i.kind === 'compose' || i.kind === 'type') return;
@@ -538,7 +550,7 @@ export class EditorSession {
    * 같다. 성공이면 `result`, 거절이면 `error`, 내려간 세션·빈 묶음은 둘 다 null.
    */
   tryBatch(cmds: EditCmd[]): Promise<{ result: EditResult | null; error: BackendError | null }> {
-    if (this.disposed || cmds.length === 0) return Promise.resolve({ result: null, error: null });
+    if (this.shut || cmds.length === 0) return Promise.resolve({ result: null, error: null });
     return new Promise((resolve) => {
       this.endComposing();
       const i: Intent = { kind: 'batch', cmds, done: (result, error) => resolve({ result, error }) };
@@ -694,13 +706,14 @@ export class EditorSession {
   /**
    * 제 차례의 일(표 글쇠 따위). 줄 차례가 오면 그때의 커서로 `ready`를 기다린 뒤(그동안 뒤에 온 글쇠·글은 줄에서 기다린다)
    * `act`를 부른다. `act`가 넣은 의도(`caretAt`·`tryBatch` 따위)는 뒤에 온 의도보다 먼저, 넣은 차례대로 돈다(`act` 안에서
-   * 그것들을 기다리면 안 된다: 이 일이 끝나야 돈다). `ready`가 실패하거나 세션이 내려가면 `act`는 부르지 않는다.
+   * 그것들을 기다리면 안 된다: 이 일이 끝나야 돈다). `ready`가 실패하거나 세션이 내려가면 `act`는 부르지 않는다. `through`면
+   * 내려가도 끝까지 간다: `drained`도 그것까지 기다리므로 `ready`는 핵심부의 답만 기다려야 한다.
    * 이 일이 끝나면(버려져도) 풀린다.
    */
-  inTurn(ready: (here: TextPos | null) => Promise<unknown>, act: (here: TextPos | null) => void): Promise<void> {
-    if (this.disposed) return Promise.resolve();
+  inTurn(ready: (here: TextPos | null) => Promise<unknown>, act: (here: TextPos | null) => void, through = false): Promise<void> {
+    if (this.shut) return Promise.resolve();
     return new Promise((done) => {
-      this.queue.push({ kind: 'turn', ready, act, done });
+      this.queue.push({ kind: 'turn', ready, act, through, done });
       this.pump();
     });
   }
@@ -770,6 +783,7 @@ export class EditorSession {
   }
 
   private refreshPreview(): void {
+    if (this.disposed) return;
     while (this.pieces.length > 0 && this.painted(this.pieces[0].after, this.pieces[0].rev)) {
       this.base = this.pieces.shift()!.after;
     }
@@ -805,7 +819,7 @@ export class EditorSession {
       .finally(() => {
         this.queue.done();
         this.running = false;
-        if (!this.disposed) this.refreshPreview();
+        this.refreshPreview();
         this.pump();
       });
   }
@@ -1375,11 +1389,12 @@ export class EditorSession {
     if (i.kind === 'turn') {
       try {
         await this.leaveSlot();
-        if (this.disposed) return;
+        if (this.disposed && !i.through) return;
         let ok = true;
-        await Promise.race([i.ready(this.caret?.pos ?? null), this.gone]).catch(() => (ok = false));
-        if (!ok || this.disposed) return;
-        this.queue.front(() => i.act(this.caret?.pos ?? null));
+        const ready = i.ready(this.turnSpot.caret?.pos ?? null);
+        await (i.through ? ready : Promise.race([ready, this.gone])).catch(() => (ok = false));
+        if (!ok || (this.disposed && !i.through)) return;
+        this.queue.front(() => i.act(this.turnSpot.caret?.pos ?? null));
       } finally {
         i.done();
       }

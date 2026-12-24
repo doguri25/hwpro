@@ -98,6 +98,8 @@ async function send(host: TableHost, n: number, make: () => Promise<Made | null>
       // 글을 조합하다 지우고 탭을 다녀오면 편집 세션의 번호가 핵심부보다 낮다. 표 목록의 번호는 핵심부의 것이다.
       const from = Math.max(ed.revision, tables.revision);
       const out = await put([m.cmd]);
+      ok = out.result !== null;
+      if (ed.left) return;
       if (out.error) {
         const text = tableErrorText(out.error.code, { cmdKind: m.cmd.kind, ...m.size });
         if (text) host.say(text);
@@ -106,7 +108,6 @@ async function send(host: TableHost, n: number, make: () => Promise<Made | null>
       }
       const r = out.result;
       if (!r) return;
-      ok = true;
       if (!r.keepCaret) tables.choose(n, r.cells);
       const same = m.say === announceText.rowLowered ? announceText.rowKept : announceText.unchanged;
       if (m.say) host.say(r.revision === from ? same : m.say, true);

@@ -4,7 +4,8 @@ import EditSurface from './EditSurface.svelte';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
 import { COMPOSE_LIVE_MAX_MS, drained, EditorSession } from './editor.svelte';
-import type { BackendError } from '../backend';
+import { BackendError } from '../backend';
+import { holdAnswer } from './holdAnswer';
 import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { UNDO_TEXT } from './undoText';
@@ -815,6 +816,27 @@ describe('EditorSession: 내려간 뒤에도 고침을 끝까지 보낸다', () 
     b.s.dispose();
     await drained(b.id);
     expect(b.s.error).toBeNull();
+  });
+
+  test('서식까지 붙이는 중에 내려가도 붙고, 모양이 거절되면 글만 붙는다. 뒤에 조합하던 글이 그 뒤에 들어간다', async () => {
+    for (const lost of [false, true]) {
+      const { fake, id, s } = setup(['가나', ''], 0);
+      const said: string[] = [];
+      s.onNote = (m) => said.push(m);
+      const { revision } = await fake.docEdit(id, [{ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 2), props: { bold: true } }]);
+      const known = { text: '가나', cells: false, rich: fake.docCopyRich(id, revision, pos(0, 0), pos(0, 2)) };
+      await s.caretAt(pos(1, 0));
+      const h = holdAnswer(fake, 'docEdit', 1, lost ? new BackendError({ code: 'BAD_ARGS', message: '' }) : undefined);
+      s.dispatch({ kind: 'paste', text: '가나', rich: { known } });
+      s.dispatch({ kind: 'compose', text: '다' });
+      await h.asked;
+      s.dispose();
+      h.free();
+      await drained(id);
+      expect(fake.committedTextOf(id)).toEqual(['가나', '가나다']);
+      expect((await fake.docFormat(id, pos(1, 0), pos(1, 2))).chars.bold).toBe(!lost);
+      expect(said).toEqual([]);
+    }
   });
 
   test('같은 문서의 새 세션은 옛 세션이 다 보낸 뒤 첫 요청을 보낸다', async () => {

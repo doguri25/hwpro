@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest';
 import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
-import { EditorSession } from '../edit/editor.svelte';
+import { drained, EditorSession } from '../edit/editor.svelte';
+import { holdAnswer } from '../edit/holdAnswer';
 import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import type { EditCmd, TextPos } from '../protocol';
 import { cellAt } from './grid';
@@ -9,7 +10,7 @@ import type { LineCmd, Listed } from './lineDrag';
 import { TableSession } from './tableSession.svelte';
 import { TABLE_TEXT, announceText } from './tableText';
 import { tableTools } from './tableTools';
-import { lineDrop, runBar, runTable, tableKey, toolTarget, toolVisible, type TableHost } from './tableRoutes';
+import { lineDrop, runBar, runTable, sendTable, tableKey, toolTarget, toolVisible, type TableHost } from './tableRoutes';
 
 const wait = (ms = 10) => new Promise<void>((r) => setTimeout(r, ms));
 const outside: TextPos = { section: 0, para: 0, offset: 0, cell: [] };
@@ -47,6 +48,22 @@ async function setup(opts: { lock?: boolean; fake?: FakeBackend } = {}) {
   const edits = () => fake.calls.filter((c) => c.name === 'doc_edit' && (c.args as { docId: string }).docId === docId).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
   return { fake, docId, editor, tables, host, said, bars, lists, rejected, t, box, refresh, edits, listed };
 }
+
+test('세션이 내려가면 보내기 전의 표 명령은 버리고, 보낸 것은 말하지도 고르지도 않는다', async () => {
+  for (const waits of [true, false]) {
+    const { fake, docId, editor, tables, host, t, said, rejected } = await setup();
+    const h = holdAnswer(fake, 'docEdit');
+    if (waits) editor.dispatch({ kind: 'type', text: '가' });
+    const sent = sendTable(host, { kind: 'TableMerge', table: t.at, range: { top: 1, left: 0, bottom: 1, right: 1 } }, '합침');
+    await h.asked;
+    editor.dispose();
+    h.free();
+    await drained(docId);
+    expect(await sent).toBe(!waits);
+    expect(fake.tableState(docId, t.at).cells).toHaveLength(waits ? 8 : 7);
+    expect([said, rejected, tables.selection]).toEqual([[], [], null]);
+  }
+});
 
 describe('머리말·꼬리말(N5)·각주(N6) 안', () => {
   test('머리말에 놓인 표: Tab은 옆 칸으로 가고 끝에서는 그대로다. 줄과 칸은 고치지 않는다', async () => {
