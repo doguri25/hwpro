@@ -166,6 +166,7 @@ export class CellClipboard {
   copyLater(cut: boolean, put: (t: string) => Promise<void>): { text: Promise<Copied | null>; done: Promise<boolean> } {
     const { tables, editor: ed } = this.host;
     const copy = new LateCopy(put);
+    const had = tables.selection !== null;
     const n = tables.moment();
     let ready: (t: Copied | null) => void = () => {};
     const text = new Promise<Copied | null>((r) => (ready = r));
@@ -174,14 +175,16 @@ export class CellClipboard {
       let read: Read | null = null;
       let words: Promise<boolean> | null = null;
       let filled = 0;
+      let lost = false;
       await ed.inTurn(
         async () => {
           filled = this.filled;
           sel = tables.seen(n);
+          lost = had && tables.lostAt(n);
           if (sel) read = this.fresh() ?? (await this.readCells(sel).catch(() => null));
         },
         () => {
-          if (sel) return;
+          if (sel || lost) return;
           const t = ed.copyText();
           void t.then((text) => ready(text === null ? null : { text, cells: false }));
           words = writeSelection(ed, t, copy.write, cut);
@@ -190,7 +193,7 @@ export class CellClipboard {
       if (words) return words as Promise<boolean>;
       const r = read as Read | null;
       if (!r) {
-        if (sel) throw new Error(PAPER_MENU_TEXT.copyFailed);
+        if (sel || lost) throw new Error(PAPER_MENU_TEXT.copyFailed);
         return false;
       }
       ready({ text: r.text, cells: true });
@@ -228,7 +231,8 @@ export class CellClipboard {
 
   /**
    * 붙여넣기. 칸과 상관없는 글이면 false(지금 길로). `later`는 클립보드를 읽는 중이거나 방금 복사한 글의 약속(null이면
-   * `data`를 쓴다). 넣을 자리는 제 차례의 커서·칸 선택·표로 정하고, 뒤에 친 글은 붙인 다음에 들어간다.
+   * `data`를 쓴다). 넣을 자리는 제 차례의 커서·칸 선택·표로 정하고, 뒤에 친 글은 붙인 다음에 들어간다. 누른 때 골라져 있던
+   * 칸이 그사이 문서가 바뀌며 사라졌으면 다른 곳에 넣지 않고 알린다.
    */
   paste(data: { text: string; html: string }, later: Later | null = null): boolean {
     const { tables, editor: ed } = this.host;
@@ -239,6 +243,7 @@ export class CellClipboard {
       ed.dispatch({ kind: 'paste', text: first.text });
       return true;
     }
+    const had = tables.selection !== null;
     const n = tables.moment();
     /** 붙인 칸들을 고른다. 그동안 다른 곳을 누르거나 글을 쳤으면 그것이 이긴다. */
     const choose = (table: TableRef, range: CellRange) => tables.choose(n, { table, range });
@@ -249,6 +254,7 @@ export class CellClipboard {
       const mine = late !== null && typeof late !== 'string' ? late : ([last, lastCopy()].find((l) => l?.text === clip.text) ?? null);
       const got = (late === null && first) || readClip(clip, mine);
       if (got.text === '') return;
+      if (had && tables.lostAt(n)) return this.host.say(TABLE_TEXT.lost);
       const asText = () => ed.dispatch({ kind: 'paste', text: got.text });
       if (ed.zoneKind) return asText;
       try {

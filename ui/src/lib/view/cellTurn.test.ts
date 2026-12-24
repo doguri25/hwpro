@@ -37,6 +37,7 @@ const hangul = (t: string, ms = 0) => async (s: TestApp) => {
   compose(s.ta(), t, false);
   commit(s.ta(), t);
 };
+const undo = press('z', { ctrlKey: true });
 const cell = (r: number, c: number) => (s: TestApp) => s.pressCell(r, c);
 const copy = (how: 'copy' | 'cut') => (s: TestApp) => {
   const { store } = clip(s.ta(), how);
@@ -84,6 +85,8 @@ const CASES: [string, ((s: TestApp) => unknown)[]][] = [
   ['합치자마자 지운다', [drag([1, 0], [2, 1]), letter('m', 'KeyM'), press('Delete')]],
   ['칸을 끌어 고르자마자 친 글은 누른 칸에 들어간다', [drag([1, 0], [1, 1]), chars('가')]],
   ['F5를 누르자마자 넓혀 붙인다', [press('F5'), press('ArrowRight', { shiftKey: true }), paste('글')]],
+  ['고른 칸에 붙이고 Esc를 누르고 지운다', [drag([1, 0], [1, 1]), paste(GRID), press('Escape'), press('Delete')]],
+  ['고른 칸에 붙이고 Esc를 누르고 글을 붙인다', [drag([1, 0], [1, 1]), paste(GRID), press('Escape'), paste('글')]],
   ['글을 고르자마자 조합하면 고른 글을 갈음한다', [(s) => s.pressBody(0), press('ArrowRight', { shiftKey: true }), hangul('한', 90)]],
   ['글을 고르고 지우자마자 조합하면 그 자리에 들어간다', [(s) => s.pressBody(0), press('ArrowRight', { shiftKey: true }), press('Delete'), hangul('한', 90), hangul('글')]],
 ];
@@ -102,7 +105,7 @@ describe('쉬지 않고 이어 해도 하나씩 기다린 것과 같다', () => 
           if (wait) await s.calm(8);
         }
         await s.calm(12);
-        const seen = { ...look(s, os), bar: bar() };
+        const seen = { ...look(s, os), bar: bar(), notice: s.notice() };
         await s.close();
         document.body.innerHTML = '';
         return seen;
@@ -140,6 +143,29 @@ test('서식 붙이기도 제 차례에 고른 칸들에 하고, 되돌려 고�
     await s.close();
     document.body.innerHTML = '';
   }
+});
+
+test('칸을 고른 채 되돌리고 곧바로 붙이면 다른 곳에 넣지 않고 알린다', async () => {
+  for (const text of ['글', GRID])
+    for (const [edit, ask] of DELAYS) {
+      const s = await setup({ edit, ask });
+      s.pressBody(6);
+      chars('가')(s);
+      await s.calm(8);
+      drag([1, 0], [1, 1])(s);
+      await s.calm(8);
+      undo(s);
+      paste(text)(s);
+      await s.calm(12);
+      const { body, tables } = look(s, os);
+      expect([edit, { body, tables }, s.notice()]).toEqual([edit, START, TABLE_TEXT.lost]);
+      // 고르기가 풀린 것을 보고 붙이면 커서 자리에 들어간다.
+      paste('글')(s);
+      await s.calm(12);
+      expect([edit, look(s, os).body.join('|')]).toEqual([edit, START.body.join('|').replace('표 뒤', '글표 뒤')]);
+      await s.close();
+      document.body.innerHTML = '';
+    }
 });
 
 for (const seed of SEEDS) {

@@ -202,18 +202,18 @@
       const sel = ts.seen(n);
       return sel ? ts.whenTable(sel.table, editor.revision) : Promise.resolve();
     };
-    void ts.comes(editor.inTurn(table, () => ts.asOf(n, () => listen(e, had))));
+    void ts.comes(editor.inTurn(table, () => ts.asOf(n, () => listen(e, had && ts.lostAt(n)))));
     return true;
   }
 
-  /** 미뤄 둔 글쇠를 제 차례에 듣는다. `had`는 누른 때 칸이 골라져 있었는지. */
-  function listen(e: KeyboardEvent, had: boolean): void {
+  /** 미뤄 둔 글쇠를 제 차례에 듣는다. `lost`면 누른 때 골라져 있던 칸이 그사이 문서가 바뀌며 사라졌다. */
+  function listen(e: KeyboardEvent, lost: boolean): void {
     turning = true;
     try {
       const far = farKey(e);
       const erases = e.key === 'Delete' || e.key === 'Backspace' || (far !== null && far.kind !== 'move');
       // 지우려던 칸이 사라졌다: 커서 자리의 글을 대신 지우지 않는다.
-      if (had && erases && !tables?.selection) void ontablekey?.({ kind: 'clearCells' });
+      if (lost && erases) void ontablekey?.({ kind: 'clearCells' });
       else if (!tableKey(e) && !leaveKey(e)) {
         const letter = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
         run(letter ? { o: 'type', text: e.key } : { o: 'key', e: { key: e.key, keyCode: e.keyCode } }, e);

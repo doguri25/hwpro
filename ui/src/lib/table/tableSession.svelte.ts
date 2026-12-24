@@ -51,8 +51,18 @@ interface Mark {
   anchor: CellAt | null;
   /** Shift+화살표로 움직이는 끝 칸. */
   end: CellAt | null;
+  /** 고르기가 있었는데 문서가 바뀌며 사라졌다(사용자가 푼 것이 아니다). */
+  lost?: boolean;
 }
 const NONE: Omit<Mark, 'n'> = { sel: null, anchor: null, end: null };
+const LOST: Omit<Mark, 'n'> = { ...NONE, lost: true };
+
+/** 쪽 px의 점. */
+export interface Point {
+  page: number;
+  x: number;
+  y: number;
+}
 /** 남겨 두는 자취의 수. 줄이 멈춘 동안 이보다 많이 눌렀으면 가장 앞선 일은 고르기를 잃는다(하지 않고 알린다). */
 const MARKS_MAX = 100;
 
@@ -274,7 +284,8 @@ export class TableSession {
   /** 순번이 어떻게 달라졌는지 모른다(되돌리기·다시 하기): 칸 고르기와 끌기를 풀고, 새 목록이 올 때까지 가진 목록을 믿지 않는다. */
   forget(): void {
     this.pressed = null;
-    this.marks = [];
+    this.cellDrag = false;
+    this.marks = this.marks.map((m) => (m.sel ? { ...LOST, n: m.n } : m));
     this.show();
     this.doubtItems();
   }
@@ -308,7 +319,7 @@ export class TableSession {
     };
     const marks = this.marks.map((m): Mark => {
       const table = m.sel && to(m.sel.table);
-      return !m.sel || (table && samePicRef(table, m.sel.table)) ? m : table ? { ...m, sel: { ...m.sel, table } } : { ...NONE, n: m.n };
+      return !m.sel || (table && samePicRef(table, m.sel.table)) ? m : table ? { ...m, sel: { ...m.sel, table } } : { ...LOST, n: m.n };
     });
     const items = new Map([...this.items].map(([page, list]) => [page, list.map((t) => ({ t, at: to(t.at) }))]));
     const pressed = this.pressed?.flatMap((h) => {
@@ -334,7 +345,7 @@ export class TableSession {
     const r = m.sel.range;
     const range = g && r.bottom < g.rows && r.right < g.cols ? expand(g, r) : null;
     if (range && sameRange(range, r)) return;
-    this.marks[this.marks.length - 1] = range ? { ...m, sel: { table: m.sel.table, range } } : { ...NONE, n: m.n };
+    this.marks[this.marks.length - 1] = range ? { ...m, sel: { table: m.sel.table, range } } : { ...LOST, n: m.n };
     this.show();
   }
 
@@ -450,7 +461,7 @@ export class TableSession {
     let i = this.marks.length;
     while (i > 0 && this.marks[i - 1].n > m.n) i--;
     this.marks.splice(i, 0, m);
-    if (this.marks.length > MARKS_MAX) this.marks.shift();
+    if (this.marks.length > MARKS_MAX) this.marks.splice(0, 2, { ...LOST, n: this.marks[0].n });
     this.show();
   }
 
@@ -493,6 +504,11 @@ export class TableSession {
   /** 그 일이 갈음할 칸들. 앞선 일이 모두 끝난 제 차례에 묻는다. */
   seen(n: number): CellSel | null {
     return this.markAt(n).sel;
+  }
+
+  /** 그 일이 볼 고르기가 있었는데 문서가 바뀌며 사라졌는가. 누른 때 칸이 골라져 있던 일이면 아무것도 고치지 않고 알린다. */
+  lostAt(n: number): boolean {
+    return this.markAt(n).lost === true;
   }
 
   /** `f` 안에서 읽고 바꾸는 고르기를 그 일의 것으로 한다(기다리지 않는 일만). */

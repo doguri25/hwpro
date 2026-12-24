@@ -805,7 +805,7 @@
       async () => {
         const sel = h.tables.seen(n);
         const known = sel && (await readCells(h, sel));
-        cells = known ? cellsIn(known.grid, sel.range).map((c) => ({ from: c.start, to: c.end })) : sel || had ? 'lost' : null;
+        cells = known ? cellsIn(known.grid, sel.range).map((c) => ({ from: c.start, to: c.end })) : sel || (had && h.tables.lostAt(n)) ? 'lost' : null;
       },
       () => act(cells),
     );
