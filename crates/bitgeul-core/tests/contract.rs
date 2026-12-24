@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
+    Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditArgs, EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
     FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -189,6 +189,8 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::TableRowHeight { table: tbl_ref(), top: 1, bottom: 1, height: 2835 },
         EditCmd::TableEqualize { table: tbl_ref(), range: tbl_range(), axis: EqualAxis::Width },
         EditCmd::PasteFormat { start: body(1, 0), end: body(3, 2), brush: None },
+        EditCmd::PasteRich { at: body(1, 0), after: None, clip: 3, rich: None },
+        EditCmd::PasteRich { at: body(1, 2), after: Some(1), clip: 3, rich: None },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -770,6 +772,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("check_result.json", j(&check_result())),
         ("doc_memos.json", j(&doc_memos())),
         ("links.json", j(&links())),
+        ("rich_copy.json", j(&RichCopy { clip: 3, text: "하나\n둘".into(), dropped: Dropped { tables: 1, pictures: 2, ..Dropped::default() } })),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
         ("caret_zones.json", j(&caret_zones())),
@@ -910,7 +913,9 @@ fn edit_cmds_roundtrip() {
             "TableBorder",
             "TableRowHeight",
             "TableEqualize",
-            "PasteFormat"
+            "PasteFormat",
+            "PasteRich",
+            "PasteRich"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

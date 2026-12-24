@@ -30,7 +30,7 @@ use super::table;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
 use super::zone_make;
-use crate::protocol::{EditCmd, PicRef, TextPos};
+use crate::protocol::{EditCmd, ErrorCode, PicRef, TextPos};
 
 /// 역연산 하나. 실행은 `exec_undo`(본문)·`cell::exec_undo`(칸).
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +107,7 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::MakeNote { at, .. }
         | EditCmd::DropNote { at, .. }
         | EditCmd::InsertTextAfter { at, .. }
+        | EditCmd::PasteRich { at, .. }
         | EditCmd::InsertPicture { at, .. } => vec![at.clone()],
         EditCmd::SetPageNumber { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => vec![start_pos(cmd)],
         EditCmd::SetPage { section, .. } => vec![super::page_setup::section_start(*section)],
@@ -165,6 +166,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::MakeNote { at, .. }
         | EditCmd::DropNote { at, .. }
         | EditCmd::InsertTextAfter { at, .. }
+        | EditCmd::PasteRich { at, .. }
         | EditCmd::InsertPicture { at, .. } => at.clone(),
         // 놓을 구역의 처음. 엔진이 고르기 전이면 첫 구역이다(문서에 늘 있다).
         EditCmd::MakeZone { spot, .. } => super::page_setup::section_start(spot.map_or(0, |s| s.section)),
@@ -219,6 +221,7 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::JoinWithPrevious { at } => at.cell.last().map_or(at.para, |s| s.para) == 0,
         EditCmd::SetPicture { .. } => picture::is_noop(cmd),
         EditCmd::InsertPicture { .. } | EditCmd::DeletePicture { .. } => false,
+        EditCmd::PasteRich { .. } => false,
         // 이미 그런 상태인지는 문서를 봐야 안다(`page_break`·`page_number`·`page_setup`의 `exec`가 `None`으로 답한다).
         EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => false,
         EditCmd::MakeZone { .. }
@@ -285,6 +288,11 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             }
         }
         EditCmd::SplitParagraph { .. } => {}
+        EditCmd::PasteRich { rich, .. } => {
+            if rich.is_none() {
+                return Err(EngineError::new(ErrorCode::BadArgs, "기억한 글이 없음"));
+            }
+        }
         EditCmd::PageBreak { at, .. } => super::page_break::precheck(at)?,
         EditCmd::SetPageNumber { pos, style, .. } => super::page_number::precheck(*pos, *style)?,
         EditCmd::SetPage { .. } => super::page_setup::precheck(cmd)?,
@@ -347,7 +355,7 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
     if note_make::is_note_cmd(cmd) {
         return note_make::validate(core, cmd);
     }
-    if let EditCmd::InsertTextAfter { at, control, .. } = cmd {
+    if let EditCmd::InsertTextAfter { at, control, .. } | EditCmd::PasteRich { at, after: Some(control), .. } = cmd {
         return note_make::check_after(core, at, *control);
     }
     if is_cell_cmd(cmd)? {
@@ -616,8 +624,8 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())
         }
-        // 두 모양 명령으로 풀려 실행되고 기록된다(`DocEngine::exec_paste`). 여기로 오지 않는다.
-        EditCmd::PasteFormat { .. } => Err(EngineError::bad_position()),
+        // 다른 명령으로 풀려 실행되고 기록된다(`DocEngine::exec_paste`, `DocEngine::unfold_rich`). 여기로 오지 않는다.
+        EditCmd::PasteFormat { .. } | EditCmd::PasteRich { .. } => Err(EngineError::bad_position()),
         // 모양 명령은 위에서 `format::exec_plain`으로 갔다. 여기로 오지 않는다.
         EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. }

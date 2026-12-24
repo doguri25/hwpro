@@ -414,12 +414,12 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
 }
 
 /// 가장 안쪽 문단 번호(본문이면 최상위 문단, 칸이면 마지막 칸 단계의 문단).
-fn leaf(p: &TextPos) -> u32 {
+pub(super) fn leaf(p: &TextPos) -> u32 {
     p.cell.last().map_or(p.para, |s| s.para)
 }
 
 /// 같은 그릇의 문단 `para`, 글자 `offset`.
-fn with_leaf(p: &TextPos, para: u32, offset: u32) -> TextPos {
+pub(super) fn with_leaf(p: &TextPos, para: u32, offset: u32) -> TextPos {
     let mut q = TextPos { offset, ..p.clone() };
     match q.cell.last_mut() {
         Some(s) => s.para = para,

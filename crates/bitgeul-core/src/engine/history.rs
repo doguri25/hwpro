@@ -40,6 +40,7 @@ use super::host_row::Before;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
+use super::rich::NextLook;
 use crate::protocol::{CaretSpot, EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
@@ -82,6 +83,8 @@ pub(crate) struct Group {
     pub last_ms: u64,
     /// 커서를 지키는 묶음(`held.rs`).
     pub held: bool,
+    /// 서식까지 붙인 묶음이면 이어 칠 글의 자리와 모양. 이런 묶음은 앞뒤 어느 것과도 합치지 않는다.
+    pub next: Option<NextLook>,
 }
 
 impl Default for UndoStack {
@@ -119,7 +122,7 @@ impl Group {
 /// 이어 친 글인가: 넣기만, 또는 넣기 바로 뒤에 그 넣은 글만 덮는 글자 모양(다음 글 모양, T15)이 붙은 것.
 /// 넣은 글 밖을 덮거나 넣기 없이 온 모양 명령, 그 밖의 명령이 섞이면 아니다.
 fn all_inserts(items: &[Applied]) -> bool {
-    // 바로 앞 넣기가 넣은 범위(같은 그릇, 글자 순번). 모양 명령 하나가 쓰면 비운다.
+    // 바로 앞 넣기가 넣은 범위(같은 그릇, 글자 순번). 모양 명령이 둘일 수 있다(서식까지 붙인 뒤에 칠 글의 모양과 다음 글 모양).
     let mut last: Option<(&TextPos, u32)> = None;
     items.iter().all(|a| match &a.forward {
         EditCmd::InsertText { at, text } | EditCmd::InsertTextAfter { at, text, .. } => {
@@ -127,7 +130,7 @@ fn all_inserts(items: &[Applied]) -> bool {
             // 줄 나눔은 이어 친 글에서 따로 되돌아간다(문단 나누기처럼).
             text != super::edit::LINE_BREAK
         }
-        EditCmd::FormatChars { start, end, .. } => last.take().is_some_and(|(at, n)| {
+        EditCmd::FormatChars { start, end, .. } => last.is_some_and(|(at, n)| {
             start == at && *end == TextPos { offset: at.offset.saturating_add(n), ..at.clone() }
         }),
         _ => false,
@@ -201,6 +204,7 @@ impl UndoStack {
     /// 요청 하나(실행한 명령들)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
     /// 연달아 친 글자(모두 넣기 — 그 글만 덮는 글자 모양이 붙어도 된다, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
     /// 만든 머리말·꼬리말에 바로 이어 친 글은 시간과 상관없이 만든 것과 한 묶음이다(N5: 되돌리기 한 번에 함께 사라진다).
+    /// 서식까지 붙인 것(`next`)은 합치지 않는다: 치자마자 붙여도 되돌리면 붙인 것만 사라진다.
     /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다. 방금 넣은 묶음은 버리지 않는다.
     pub fn record(
         &mut self,
@@ -210,6 +214,7 @@ impl UndoStack {
         after: JournalSnapshot,
         caret_before: TextPos,
         now_ms: u64,
+        next: Option<NextLook>,
     ) {
         if items.is_empty() {
             return;
@@ -218,9 +223,11 @@ impl UndoStack {
         discard_groups(core, redo);
 
         let coalesce = !self.after_history
+            && next.is_none()
             && all_inserts(&items)
             && self.undo.last().is_some_and(|top| {
-                (top.made_zone() || (top.all_inserts() && now_ms.saturating_sub(top.last_ms) <= COALESCE_MS))
+                top.next.is_none()
+                    && (top.made_zone() || (top.all_inserts() && now_ms.saturating_sub(top.last_ms) <= COALESCE_MS))
                     && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&items[0].forward))
             });
         self.after_history = false;
@@ -230,7 +237,7 @@ impl UndoStack {
                 top.after = after;
                 top.last_ms = now_ms;
             }
-            _ => self.undo.push(Group { items, before, after, caret_before, last_ms: now_ms, held: false }),
+            _ => self.undo.push(Group { items, before, after, caret_before, last_ms: now_ms, held: false, next }),
         }
         self.enforce_limits(core);
     }
@@ -252,6 +259,11 @@ impl UndoStack {
     /// 앞의 답 뒤로 메모리 때문에 버린 되돌릴 묶음 수. 묶음이 많아(`UNDO_MAX_GROUPS`) 밀려난 것은 세지 않는다.
     pub(crate) fn take_forgot(&mut self) -> u32 {
         std::mem::take(&mut self.forgot)
+    }
+
+    /// 마지막 묶음이 서식까지 붙인 것이고 `at`이 붙인 바로 뒤면, 거기에 칠 글의 모양.
+    pub(super) fn next_look(&self, at: &TextPos) -> Option<&NextLook> {
+        self.undo.last()?.next.as_ref().filter(|n| n.at == *at)
     }
 
     /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각·사본은 `discard`). 마지막 묶음은 혼자 한도를 넘어도 남긴다: 방금 한

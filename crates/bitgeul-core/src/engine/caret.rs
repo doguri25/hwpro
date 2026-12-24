@@ -1075,10 +1075,7 @@ impl DocEngine {
     /// 순서는 상관없다(앞 위치부터 꺼낸다). 머리말·꼬리말의 필드 표지 글자는 공백으로 준다: 자동 번호의 자리표와 같고, 글자
     /// 수는 그대로다(표지 글자를 본문에 붙여 넣으면 문서에 제어 글자가 들어간다).
     pub fn text(&mut self, from: &TextPos, to: &TextPos) -> Result<String, EngineError> {
-        let to = clamp_to_container(&self.core, from, to)?;
-        // 각주의 번호는 글이 아니다.
-        let (from, to) = (note::after_number(&self.core, from), note::after_number(&self.core, &to));
-        let (start, end) = if cmp_pos(&from, &to).is_le() { (&from, &to) } else { (&to, &from) };
+        let (start, end) = &self.text_range(from, to)?;
         let paras = container(&self.core, start)?;
         let margin = caret_zone(&self.core, start).is_some();
         let shown = |c: char| if margin && ('\u{15}'..='\u{17}').contains(&c) { ' ' } else { c };
@@ -1093,6 +1090,14 @@ impl DocEngine {
             out.extend(text.chars().skip(skip).take(take).map(shown));
         }
         Ok(out)
+    }
+
+    /// `text`가 꺼내는 글의 처음과 끝(문서 차례).
+    pub(super) fn text_range(&self, from: &TextPos, to: &TextPos) -> Result<(TextPos, TextPos), EngineError> {
+        let to = clamp_to_container(&self.core, from, to)?;
+        // 각주의 번호는 글이 아니다.
+        let (from, to) = (note::after_number(&self.core, from), note::after_number(&self.core, &to));
+        Ok(if cmp_pos(&from, &to).is_le() { (from, to) } else { (to, from) })
     }
 
     /// AI 문맥(첫 바퀴 D3): 고른 범위의 문단과 그 앞뒤 한 문단의 글(컨트롤을 뺀 문단 글, `TextPos::offset`과 같은 단위).

@@ -677,7 +677,7 @@ impl DocEngine {
         let caret = done.caret.clone();
         let after = after_done(&self.core, cmd, &caret);
         let journal = self.journal.snapshot(&reach);
-        self.history.record(&mut self.core, vec![done], before, journal, start, now_ms);
+        self.history.record(&mut self.core, vec![done], before, journal, start, now_ms, None);
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         Ok(self.edit_result_at(caret, after))

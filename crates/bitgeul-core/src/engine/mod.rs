@@ -43,6 +43,7 @@ pub mod pdf;
 pub(crate) mod para_text;
 pub(crate) mod picture;
 pub(crate) mod place;
+mod rich;
 pub mod picture_store;
 pub(crate) mod pictures;
 pub(crate) mod table;
@@ -58,6 +59,8 @@ mod zone_edit;
 mod zone_make;
 mod zone_trial;
 
+use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
@@ -66,6 +69,7 @@ use rhwp::renderer::render_tree::PageRenderTree;
 use rhwp::{DocumentCore, HwpError};
 
 pub use brush::Brush;
+pub use rich::Rich;
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub use cache::CacheStats;
@@ -539,7 +543,11 @@ impl DocEngine {
             }
             return Err(e);
         }
-        self.journal.set_plan(hold::plan(&self.core, cmds));
+        let mut todo: VecDeque<Cow<'_, EditCmd>> = cmds.iter().map(Cow::Borrowed).collect();
+        if let Some(cmd) = self.history.next_look(&caret_before).and_then(|n| n.follow(first)) {
+            todo.insert(1, Cow::Owned(cmd));
+        }
+        self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
         let was = control_shift::section_of(cmds.iter()).map(|s| Controls::of(&self.core, s));
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
@@ -547,9 +555,26 @@ impl DocEngine {
         let mut cells = None;
         let mut beside = None;
         let mut shut: Vec<EngineError> = Vec::new();
-        for (i, cmd) in cmds.iter().enumerate() {
-            beside = note_make::before_cut(&self.core, cmd);
-            match self.exec_one(i, cmd, &base) {
+        let mut ran = 0;
+        // 서식까지 붙인 것: 입힌 모양들(글자 모양인가)과 이어 칠 글의 모양.
+        let (mut laid, mut next_look) = (Vec::new(), None);
+        while let Some(cmd) = todo.pop_front() {
+            let step = if matches!(*cmd, EditCmd::PasteRich { .. }) {
+                match self.unfold_rich(&cmd, ran == 0) {
+                    Ok(paste) => {
+                        paste.cmds.into_iter().rev().for_each(|c| todo.push_front(Cow::Owned(c)));
+                        self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
+                        (laid, next_look) = (paste.laid, Some(paste.next));
+                        continue;
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                beside = note_make::before_cut(&self.core, &cmd);
+                ran += 1;
+                self.exec_one(ran - 1, &cmd, &base)
+            };
+            match step {
                 Ok(step) => {
                     caret = step.caret;
                     skipped += step.skipped;
@@ -615,20 +640,27 @@ impl DocEngine {
         {
             self.last_applied = done.iter().map(Applied::view).collect();
         }
-        if shut.len() == cmds.len() {
+        if shut.len() == ran {
             // 모두 잠겨 아무것도 하지 않았다.
             before.restore(&mut self.core, &mut self.journal);
             return Err(shut.swap_remove(0));
         }
         // 다른 문서에서 떠 온 서식 가운데 이 문서에 없는 것.
         let mut left_out = Vec::new();
-        for cmd in cmds {
-            let EditCmd::PasteFormat { brush: Some(b), .. } = cmd else { continue };
-            for left in b.missing(&self.core) {
+        let mut leave = |b: &Brush, chars, paras| {
+            for left in b.missing(&self.core, chars, paras) {
                 if !left_out.contains(&left) {
                     left_out.push(left);
                 }
             }
+        };
+        for cmd in cmds {
+            if let EditCmd::PasteFormat { brush: Some(b), .. } = cmd {
+                leave(b, true, true);
+            }
+        }
+        for (b, chars) in &laid {
+            leave(b, *chars, !*chars);
         }
         if done.is_empty() {
             // 실행해 보니 모두 할 일이 없었다(예: 지금 값과 같은 크기만 준 `SetPicture`, 같은 값을 다시 입힌 모양
@@ -650,7 +682,7 @@ impl DocEngine {
             _ => None,
         });
         let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), false));
-        self.history.record(&mut self.core, done, before, after, caret_before, now_ms);
+        self.history.record(&mut self.core, done, before, after, caret_before, now_ms, next_look);
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         if let Some(spot) = held {

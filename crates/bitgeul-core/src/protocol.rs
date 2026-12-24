@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::Brush;
+use crate::engine::{Brush, Rich};
 
 /// 문서 형식. 열기 전이나 실패했을 때는 화면부에 `null`로 간다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -779,6 +779,20 @@ pub enum EditCmd {
         #[serde(skip)]
         brush: Option<Brush>,
     },
+    /// `doc_copy_rich`가 기억한 글을 `at`(`after`가 있으면 그 각주 번호의 뒤, `Caret.after`)에 글자·문단 모양까지 넣는다. 문단 모양은
+    /// 붙인 글뿐인 문단에만 입힌다: 앞이나 뒤에 원래 글이 남은 문단과, 한 문단의 일부를 복사한 것은 붙이는 자리의 것을 따른다. 바로 뒤에
+    /// 이어 치는 글도 붙이는 자리의 모양이다. 기록에는 글과 모양 명령으로 풀려 남고, 앞뒤에 친 글과 한 묶음이 되지 않는다. `clip`이
+    /// 마지막에 기억한 것이 아니거나 마크다운·odt면 `BAD_ARGS`. 이 문서에 없어 뺀 것은 `EditResult.left_out`에 있다.
+    #[serde(rename_all = "camelCase")]
+    PasteRich {
+        at: TextPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u32>,
+        clip: u32,
+        /// 기억한 글. 문서 관리자가 채운다. 화면은 보내지도 받지도 않는다.
+        #[serde(skip)]
+        rich: Option<Rich>,
+    },
     /// `start..end`가 걸친 문단 전부의 종류를 정한다(W2, 마크다운만. 다른 형식은 거절). 결과 커서는 `end`다.
     /// 태그가 `kind`라서 종류의 JSON 열쇠는 `block`이다.
     #[serde(rename_all = "camelCase")]
@@ -1272,6 +1286,42 @@ pub struct FormatArgs {
     pub doc_id: DocId,
     pub start: TextPos,
     pub end: TextPos,
+}
+
+/// `doc_copy_rich`의 인자. `revision`은 화면이 `from..to`를 고른 문서의 수정 번호다.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyRichArgs {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub from: TextPos,
+    pub to: TextPos,
+}
+
+/// 서식까지 기억하는 글의 최대 길이(UTF-16 단위. 화면이 복사해 두는 글의 한도와 같다).
+pub const RICH_TEXT_MAX: usize = 1 << 20;
+
+/// `doc_copy_rich`의 결과. 기억하지 않았으면(고친 뒤의 낡은 자리, 빈 글, 너무 긴 글, 마크다운·odt) null이 온다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RichCopy {
+    /// `EditCmd::PasteRich.clip`. 앱 전체에서 마지막 하나만 기억한다.
+    pub clip: u32,
+    /// `doc_text`와 같은 글. 클립보드의 글이 이것과 같을 때만 붙인다.
+    pub text: String,
+    pub dropped: Dropped,
+}
+
+/// 고른 범위에 있지만 옮기지 않는 것의 수. `fields`(링크·메모·누름틀 따위)는 보이는 글만 옮긴다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dropped {
+    pub tables: u32,
+    pub pictures: u32,
+    pub notes: u32,
+    pub fields: u32,
+    /// 도형, 글상자, 수식 따위.
+    pub others: u32,
 }
 
 /// `doc_catalog`의 인자.
@@ -1911,7 +1961,7 @@ pub struct EditResult {
     /// JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_caret: bool,
-    /// `PasteFormat`이 이 문서에 없어 빼고 입힌 것들. 없으면 JSON에 키가 없다.
+    /// `PasteFormat`·`PasteRich`가 이 문서에 없어 빼고 입힌 것들. 없으면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOut>,
     /// 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다(뒤엣것의
