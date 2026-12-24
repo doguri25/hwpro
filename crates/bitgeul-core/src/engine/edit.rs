@@ -63,7 +63,7 @@ pub(crate) enum Undo {
     Snapshot { id: u32, journal: JournalSnapshot },
     /// 머리말·꼬리말·각주 글 명령 되돌리기(N5·N6, `zone_edit.rs`): 명령 **전** 그 컨트롤의 문단 목록 사본.
     Paras(ParasSave),
-    /// 같은 요청의 앞 명령이 잡은 `Fragment`가 이 명령까지 되돌린다(`hold.rs`). 되돌릴 때 건너뛴다.
+    /// 같은 요청의 앞 명령이 잡은 `Fragment`(`hold.rs`)나 `Restyle`(`format::gather`)이 이 명령까지 되돌린다. 되돌릴 때 건너뛴다.
     Held,
 }
 
@@ -958,7 +958,7 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
 }
 
 /// `older` 바로 뒤의 명령을 되돌리는 `u`를 건너뛰어도 되는가: 둘 다 같은 머리말·꼬리말·각주의 사본이면 더 오래된 것이 덮어쓴다.
-/// 이어 친 글은 글자마다 사본이 있는데, 되살릴 때마다 구역 전체를 다시 조판하지 않게 한다. `Held`는 앞의 조각이 덮어쓴다.
+/// 이어 친 글은 글자마다 사본이 있는데, 되살릴 때마다 구역 전체를 다시 조판하지 않게 한다. `Held`는 앞의 것이 덮어쓴다.
 pub(crate) fn overwritten(u: &Undo, older: &Undo) -> bool {
     matches!(u, Undo::Held) || matches!((u, older), (Undo::Paras(a), Undo::Paras(b)) if a.at() == b.at())
 }
@@ -1149,7 +1149,7 @@ pub enum UndoView {
     Paragraph { at: TextPos },
     /// 머리말·꼬리말·각주의 문단 목록 사본(N5·N6).
     Paras { at: TextPos },
-    /// 같은 요청의 앞 조각이 되돌린다.
+    /// 같은 요청의 앞 명령의 것이 되돌린다.
     Held,
 }
 

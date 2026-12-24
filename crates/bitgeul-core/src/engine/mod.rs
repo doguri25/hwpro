@@ -580,7 +580,11 @@ impl DocEngine {
                     skipped += step.skipped;
                     cells = step.cells;
                     shut.extend(step.shut);
-                    done.extend(step.applied);
+                    if next_look.is_some() {
+                        step.applied.into_iter().for_each(|a| format::gather(&mut done, a));
+                    } else {
+                        done.extend(step.applied);
+                    }
                 }
                 Err(e) => {
                     if let Some((id, _)) = side_snap {

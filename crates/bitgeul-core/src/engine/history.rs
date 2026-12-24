@@ -34,6 +34,7 @@ use rhwp::DocumentCore;
 
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
+use super::format;
 use super::held;
 use super::hold;
 use super::host_row::Before;
@@ -389,6 +390,7 @@ impl UndoStack {
                 None => exec_cmd(core, journal, pics, &a.forward),
             };
             match step {
+                Ok(applied) if group.next.is_some() => format::gather(&mut fresh, applied),
                 Ok(applied) => fresh.push(applied),
                 Err(e) => {
                     // 다시 한 명령을 거꾸로 되돌려 다시 하기 전 상태로 맞춘다.

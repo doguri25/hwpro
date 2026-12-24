@@ -6,7 +6,7 @@
 
 mod looks;
 
-use bitgeul_core::engine::{DocEngine, Rich};
+use bitgeul_core::engine::{DocEngine, Rich, UndoView};
 use bitgeul_core::preserve::CaptureOptions;
 use bitgeul_core::protocol::{Align, CellStep, CharProps, Dropped, EditCmd, ErrorCode, LeftOut, ParaProps, TextPos};
 use bitgeul_core::testkit::{
@@ -86,6 +86,43 @@ fn a_paste_right_after_typing_is_undone_alone() {
         e.apply(&[insert(&body(2, 5), "마")], 600).expect("치기");
         undo(&mut e);
         assert_eq!(state(&e), pasted);
+    }
+}
+
+/// 입힌 모양이 많아도 되돌릴 값은 하나로 모인다(하나씩이면 되돌릴 때마다 구역을 다시 짜고 뒤 문단의 줄 자리를 거듭 든다).
+#[test]
+fn the_looks_of_a_paste_are_undone_together() {
+    for hwpx in [false, true] {
+        for (from, to, at) in [(body(1, 0), body(5, 3), body(2, 2)), (cell(0, 0, 0), cell(0, 2, 2), cell(1, 0, 1)), (body(1, 0), body(4, 2), cell(1, 0, 0))] {
+            let what = format!("hwpx={hwpx} {at:?}");
+            let o = doc(hwpx);
+            let mut e = open(&o);
+            // 줄 높이가 달라 뒤 문단이 밀리는 크기를 섞는다.
+            let last = to.cell.last().map_or(to.para, |s| s.para);
+            for k in 0..=last {
+                let here = TextPos { offset: 0, ..if from.cell.is_empty() { body(k, 0) } else { cell(0, k, 0) } };
+                let n = len(&e, &here).min(2);
+                let props = CharProps { size: Some(1200 + 300 * k), bold: Some(k % 2 == 0), ..Default::default() };
+                apply(&mut e, &[EditCmd::FormatChars { start: here.clone(), end: moved(&here, n), props }], &what);
+            }
+            let dressed = save(&mut e);
+            let was = state(&e);
+            let (rich, ..) = copy(&mut e, &from, &to);
+            apply(&mut e, &[paste(&at, &rich)], &what);
+            let looks = e.last_applied_for_test().iter().filter(|a| matches!(a.undo, UndoView::Restyle { .. })).count();
+            assert_eq!(looks, 1, "{what}");
+            let pasted = (state(&e), save(&mut e));
+            for _ in 0..2 {
+                undo(&mut e);
+                assert_eq!(state(&e), was, "{what}");
+                assert!(save(&mut e) == dressed, "{what}");
+                redo(&mut e);
+                assert_eq!(state(&e), pasted.0, "{what}");
+            }
+            assert!(save(&mut e) == pasted.1, "{what}");
+            while e.undo(0).expect("되돌리기").is_some() {}
+            assert!(save(&mut e) == o, "{what}");
+        }
     }
 }
 

@@ -267,6 +267,42 @@ impl LayoutSave {
         sec.raw_stream = None;
         core.refresh_section_native(self.section as usize).map_err(rhwp_err("되돌리기: 구역 다시 맞추기"))
     }
+
+    /// 바로 뒤에 한 모양 명령의 갈무리를 합친다: 문단마다 더 오래된 값이 남아, 한 번에 두 명령 전으로 돌아간다.
+    fn absorb(&mut self, later: LayoutSave) {
+        for (i, mut p) in later.hosts {
+            let Err(k) = self.hosts.binary_search_by_key(&i, |h| h.0) else { continue };
+            // 앞 명령은 이 문단의 줄 배치만 바꾸었다.
+            if let Ok(f) = self.frames.binary_search_by_key(&i, |f| f.0) {
+                self.frames.remove(f).1.put(&mut p);
+            }
+            self.hosts.insert(k, (i, p));
+        }
+        for (i, f) in later.frames {
+            if self.hosts.binary_search_by_key(&i, |h| h.0).is_ok() {
+                continue;
+            }
+            if let Err(k) = self.frames.binary_search_by_key(&i, |f| f.0) {
+                self.frames.insert(k, (i, f));
+            }
+        }
+    }
+}
+
+/// 실행한 명령을 `done`에 잇는다. 바로 앞이 같은 구역의 모양 명령이면 되돌릴 값을 그것에 합치고 이것은 비운다(`Undo::Held`): 모양을
+/// 수천 번 입혀도 되돌릴 때 구역을 한 번만 다시 짜고, 뒤 문단의 줄 자리를 한 벌만 든다.
+pub(crate) fn gather(done: &mut Vec<Applied>, mut a: Applied) {
+    let head = done.iter_mut().rev().find(|d| !matches!(d.undo, Undo::Held)).map(|d| &mut d.undo);
+    if let (Some(Undo::Restyle { saves: old }), Undo::Restyle { saves: new }) = (head, &mut a.undo) {
+        if let Some(was) = &mut old.layout {
+            if let Some(now) = new.layout.take_if(|n| (n.section, n.count) == (was.section, was.count)) {
+                was.absorb(*now);
+                old.paras.append(&mut new.paras);
+                a.undo = Undo::Held;
+            }
+        }
+    }
+    done.push(a);
 }
 
 /// `live`를 `saved` 값으로 바꾸되 표 상자(`Box<Table>`)는 `live` 것을 그대로 쓴다(안쪽 표까지).
