@@ -169,6 +169,54 @@ test('곧바로 이은 잘라내기·붙여넣기와 글자만 붙이기', async
   await expect.poll(async () => (await texts(s, 4))[1][1]).toBe('끝11칸00\t칸01');
 });
 
+test('되돌린 뒤 표 목록이 끝내 오지 않으면 칸을 끌고 누른 Delete가 글을 지우지 않는다. 한 칸 안의 글은 고른다', async ({ page, request, context, theme }) => {
+  const s = await setup(page, request, context, theme, 'tables.hwpx', 'clip-late-list');
+  await click(s, 2, 1, 1);
+  const before = await texts(s, 2);
+  const one = (await tableAt(s, 2)).cells.find((c) => c.row === 1 && c.col === 1)!;
+  // 칸의 끝은 금 손잡이다: 조금 안쪽에서 끈다.
+  const [start, end] = [await pagePoint(page, { x: one.x + 8, y: one.y + one.h / 2 }, 0), await pagePoint(page, { x: one.x + one.w - 8, y: one.y + one.h / 2 }, 0)];
+  const next = await point(s, 2, 1, 2);
+  /** 글을 쳤다 되돌린 뒤 화면이 묻는 표 목록만 붙들고, 두 점을 끌고 곧바로 Delete를 누른다. */
+  const undoAndDrag = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    await page.keyboard.type('x');
+    await expect.poll(async () => (await texts(s, 2))[1][1]).toContain('x');
+    await page.waitForTimeout(500);
+    let open = () => {};
+    const gate = new Promise<void>((r) => (open = r));
+    await page.route(/\/cmd\/doc_tables$/, async (route) => {
+      await gate;
+      await route.continue().catch(() => {});
+    });
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => texts(s, 2)).toEqual(before);
+    await page.waitForTimeout(100);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.press('Delete');
+    await page.waitForTimeout(2_600);
+    return async () => {
+      open();
+      await page.unroute(/\/cmd\/doc_tables$/);
+      await page.waitForTimeout(300);
+    };
+  };
+  const cells = await undoAndDrag(start, next);
+  await expect(notice(page)).toContainText('칸을 다시 골라 주세요');
+  await cells();
+  expect(await texts(s, 2)).toEqual(before);
+  await expect(page.getByTestId('table-cell-sel')).toHaveCount(0);
+
+  await click(s, 2, 1, 1);
+  const words = await undoAndDrag(start, end);
+  await words();
+  await expect.poll(async () => (await texts(s, 2))[1][1]).toBe('');
+  await page.keyboard.press('Control+z');
+  await expect.poll(() => texts(s, 2)).toEqual(before);
+});
+
 test('오른쪽 단추 메뉴로 칸을 복사하고 여러 칸에 같은 글을 붙인다', async ({ page, request, context, theme }) => {
   const s = await setup(page, request, context, theme, 'tables.hwpx', 'clip-menu');
   const menu = page.getByRole('toolbar', { name: '편집 메뉴' });
