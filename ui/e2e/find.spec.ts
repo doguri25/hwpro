@@ -221,6 +221,13 @@ test('뒤쪽 쪽에서 머리말의 찾은 곳으로 가도 보던 쪽에 머물
   await expect(page.getByTestId('find-where')).toHaveText('다른 쪽 1곳');
 
   const slot = page.locator('.scroller .slot[data-page="5"]');
+  // 화면에서 먼 쪽은 자리도 아직 없다. 한 화면씩 내려간다.
+  const down = async () => {
+    if ((await slot.count()) > 0) return true;
+    await page.locator('.scroller:not(.hidden)').evaluate((el) => (el.scrollTop += el.clientHeight));
+    return false;
+  };
+  await expect.poll(down).toBe(true);
   await slot.evaluate((el) => el.scrollIntoView());
   await typeBar(page, '"머리말"');
   await expect(count(page)).toHaveText('1 / 2 · 머리말');
@@ -431,9 +438,10 @@ test('문서를 고쳐도 빼 둔 곳과 지금 차례는 제자리다. 되돌�
   await expect(marks(page)).toHaveCount(10);
   await page.locator('[data-testid="find-mark"][data-index="4"]').click();
   await expect(excluded).toHaveAttribute('data-index', '4');
-  // 첫째 곳을 손으로 고치면 번호가 하나씩 밀린다.
-  await clickGlyph(page, '험');
+  // 첫째 곳을 손으로 고치면 번호가 하나씩 밀린다. 표식 위를 누르면 빼기이므로 앞 글자에서 걸어간다.
+  await clickGlyph(page, '글');
   await expect(editBox(page)).toBeFocused();
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
   await page.keyboard.press('Backspace');
   await page.keyboard.press('Backspace');
   await page.keyboard.type('연습');

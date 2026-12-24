@@ -1088,6 +1088,9 @@
     untrack(() => c.want(first, last));
   });
 
+  /** 네모를 기다리는 사이 다른 곳으로 갔으면 늦게 온 것이 화면을 도로 끌고 가지 않게 센다. */
+  let reveals = 0;
+
   /**
    * i번째 찾은 곳이 보이게 스크롤한다(막대가 차례를 옮긴 뒤 부른다). 네모를 모르면 그 하나만 물어 온다. 머리말·꼬리말은 가장 가까운 쪽의
    * 것을 보인다. 네모가 없는 곳(미주·캡션 따위)은 그것이 달린 쪽을 보인다.
@@ -1096,8 +1099,9 @@
     const f = find;
     const m = f?.result?.matches[i];
     if (!f || !m) return;
+    const ask = ++reveals;
     const rects = await f.rectsFor(i);
-    if (f !== find || f.result?.matches[i] !== m) return;
+    if (ask !== reveals || f !== find || f.result?.matches[i] !== m) return;
     if (rects.length > 0) return revealRects(onEveryPage(m) && scroller ? nearestRects(places, rects, scroller.scrollTop, vh, BOTTOM_PAD) : rects);
     const [first, last] = f.view ?? [0, -1];
     if (m.page !== null && (m.page < first || m.page > last)) await centerPage(layout, m.page);
@@ -1105,6 +1109,7 @@
 
   /** 그 네모(찾은 곳 하나)가 보이게 스크롤한다. */
   export function revealRects(rects: SelRect[]): void {
+    reveals += 1;
     if (!scroller) return;
     const box = matchBoxes(places, rects).boxes[0];
     if (!box) return;
