@@ -616,7 +616,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }),
             Job::LinkAt { page, x, y, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let address = super::source::link_at(side.kind(), e, page, x, y)?;
-                Ok(address.map(|address| LinkAt { url: crate::link::openable(&address), address }))
+                Ok(address.map(crate::link::describe))
             }),
             Job::FindRects { ranges, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 e.find_rects(&ranges).map(|mut r| {

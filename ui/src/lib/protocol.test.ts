@@ -71,7 +71,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['find_rects', isFindRects],
   ['check_result', isCheckResult],
   ['doc_memos', isDocMemos],
-  ['links', (v) => Array.isArray(v) && v.length === 2 && v.every(isLinkAt)],
+  ['links', (v) => Array.isArray(v) && v.length === 4 && v.every(isLinkAt)],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 4 && v.every(isCaret)],
@@ -436,8 +436,11 @@ describe('메모와 링크 계약', () => {
     expect(isDocMemos({ ...json, memos: [{ ...first, end: null }] })).toBe(false);
     expect(isDocMemos({ ...json, memos: [{ ...first, start: null }] })).toBe(false);
     expect(isDocMemos({ ...json, memos: [{ ...first, author: null }] })).toBe(false);
-    expect(isLinkAt({ address: 'a', url: undefined })).toBe(false);
-    expect(isLinkAt({ url: null })).toBe(false);
+    const web = { address: 'http://a.kr', url: 'http://a.kr', host: 'a.kr', odd: false };
+    expect(isLinkAt(web)).toBe(true);
+    for (const bad of [{ url: undefined }, { address: null }, { url: null }, { odd: true }, { host: undefined }, { odd: undefined }]) {
+      expect(isLinkAt({ ...web, ...bad })).toBe(false);
+    }
   });
 });
 

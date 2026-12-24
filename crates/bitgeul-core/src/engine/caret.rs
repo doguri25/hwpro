@@ -11,6 +11,7 @@
 
 mod boxed;
 mod glyphs;
+mod linked;
 mod mark;
 mod note;
 mod word;

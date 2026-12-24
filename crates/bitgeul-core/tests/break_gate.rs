@@ -19,7 +19,9 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{merge, text_walk, verify, verify_units, PreserveOptions};
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
-use rhwp::model::control::Control;
+use rhwp::model::control::{Control, FieldType};
+use rhwp::model::hyperlink::{command_bookmark, command_uri};
+use rhwp::model::paragraph::Paragraph;
 use rhwp::paint::RenderProfile;
 
 fn env_usize(name: &str) -> Option<usize> {
@@ -194,10 +196,72 @@ fn run_doc(o: &[u8]) -> Out {
             }
         }
     }
+    for (at, address) in aside_links(&e).into_iter().take(ASIDE_MAX) {
+        let sel = e.select(&at, &TextPos { offset: at.offset + 1, ..at.clone() });
+        let Some(r) = sel.ok().and_then(|s| s.rects.first().copied()) else {
+            out.add("각주·머리말 링크: 네모가 없음", 1);
+            continue;
+        };
+        match e.link_at(r.page, r.x + r.width / 2.0, r.y + r.height / 2.0) {
+            Ok(Some(a)) if a == address => out.add("각주·머리말 링크 찾음", 1),
+            // 같은 자리에 다른 것이 겹쳐 그려졌다.
+            Ok(Some(_)) => out.add("각주·머리말 링크: 다른 주소", 1),
+            Ok(None) => out.add("각주·머리말 링크 못 찾음", 1),
+            Err(x) => out.bad.push(format!("각주 링크 {:?}", x.code)),
+        }
+    }
     match save(&mut e) {
         Ok(b) if b == o => out.add("되돌림 같음", 1),
         Ok(_) => out.bad.push("되돌린 저장본이 다름".into()),
         Err(w) => out.add(format!("되돌린 저장 거절 {w}"), 1),
+    }
+    out
+}
+
+/// 한 문서에서 물어보는 각주·머리말·꼬리말 링크 수의 상한.
+const ASIDE_MAX: usize = 150;
+
+/// 각주·머리말·꼬리말(본문 문단과 본문 최상위 표의 칸에 달린 것)의 문단에 걸린 링크: 첫 글자의 자리와 주소.
+fn aside_links(e: &DocEngine) -> Vec<(TextPos, String)> {
+    fn links(paras: &[Paragraph], at: &TextPos, out: &mut Vec<(TextPos, String)>) {
+        for (i, p) in paras.iter().enumerate() {
+            for r in p.field_ranges.iter().filter(|r| r.start_char_idx < r.end_char_idx) {
+                let Some(Control::Field(f)) = p.controls.get(r.control_idx) else { continue };
+                let address = command_uri(&f.command);
+                if f.field_type != FieldType::Hyperlink || address.is_empty() || command_bookmark(&f.command).is_some() {
+                    continue;
+                }
+                let mut pos = TextPos { offset: r.start_char_idx as u32, ..at.clone() };
+                pos.cell.last_mut().expect("안쪽 걸음").para = i as u32;
+                out.push((pos, address));
+            }
+        }
+    }
+    fn host(p: &Paragraph, at: &TextPos, out: &mut Vec<(TextPos, String)>) {
+        for (c, control) in p.controls.iter().enumerate() {
+            let step = |cell: usize, para: usize| {
+                let mut pos = at.clone();
+                pos.cell.push(CellStep { control: c as u32, cell: cell as u32, para: para as u32 });
+                pos
+            };
+            match control {
+                Control::Header(h) => links(&h.paragraphs, &step(0, 0), out),
+                Control::Footer(f) => links(&f.paragraphs, &step(0, 0), out),
+                Control::Footnote(n) => links(&n.paragraphs, &step(0, 0), out),
+                Control::Table(t) if at.cell.is_empty() => {
+                    for (k, cell) in t.cells.iter().enumerate() {
+                        cell.paragraphs.iter().enumerate().for_each(|(q, p)| host(p, &step(k, q), out));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (s, section) in e.core_for_test().document().sections.iter().enumerate() {
+        for (i, p) in section.paragraphs.iter().enumerate() {
+            host(p, &TextPos { section: s as u32, para: i as u32, offset: 0, cell: vec![] }, &mut out);
+        }
     }
     out
 }

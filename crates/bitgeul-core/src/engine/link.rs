@@ -7,7 +7,8 @@ use super::{DocEngine, EngineError};
 use crate::protocol::{ErrorCode, FindRange, TextPos};
 
 impl DocEngine {
-    /// 쪽 `page`(0부터)의 그 점에 그려진 링크의 주소(문서에 적힌 그대로). 없으면 None. 표시 자리를 잴 수 없는 링크는 없는 것과 같다.
+    /// 쪽 `page`(0부터)의 그 점에 그려진 링크의 주소(문서에 적힌 그대로). 없으면 None. 표시 자리를 잴 수 없는
+    /// 링크(세로쓰기, 미주, 바탕쪽)는 없는 것과 같다.
     pub fn link_at(&self, page: u32, x: f32, y: f32) -> Result<Option<String>, EngineError> {
         if page >= self.page_count() {
             return Err(EngineError::new(ErrorCode::PageOutOfRange, format!("{page}쪽 요청, 전체 {}쪽", self.page_count())));
@@ -20,7 +21,7 @@ impl DocEngine {
             let r = &l.rect;
             (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
         });
-        Ok(hit.map(|l| l.uri))
+        Ok(hit.map(|l| l.uri).or_else(|| self.margin_or_note_link(page, x, y)))
     }
 
     /// 마크다운에서 그 점에 그려진 글자의 링크 번호(1부터).

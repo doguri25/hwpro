@@ -6,14 +6,16 @@
 //!
 //! 첫 문단의 번호 앞(`zone::floor`)에는 커서가 서지 않는다. 그 앞의 자리를 물으면 번호 바로 뒤로 옮겨 답한다.
 
+use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::renderer::render_tree::{PageRenderTree, RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 use serde::Deserialize;
 
 use super::glyphs::{self, ParaGlyphs};
+use super::linked::link_on;
 use super::zone::{gaps, nearer, whole, View};
-use super::{char_len, container, with_leaf};
+use super::{char_len, container, leaf, with_leaf};
 use crate::engine::error::EngineError;
 use crate::engine::place::page_range;
 use crate::engine::zone::{self, Zone};
@@ -98,6 +100,14 @@ impl Note {
 
     /// 그 쪽 `index`째 각주. 없거나 글을 고칠 수 없는 각주(글상자, 표 안 표의 칸, 다단 구역의 칸)면 None.
     fn on_page(core: &DocumentCore, page: u32, index: usize) -> Option<Note> {
+        let (host, control) = Self::host_on_page(core, page, index)?;
+        let mut cell = host.cell.clone();
+        cell.push(CellStep { control, cell: 0, para: 0 });
+        Note::of(core, &TextPos { cell, ..host })
+    }
+
+    /// 그 쪽 `index`째 각주의 번호가 달린 문단(offset은 0)과 그 문단의 각주 컨트롤. 고칠 수 없는 각주도 답한다.
+    fn host_on_page(core: &DocumentCore, page: u32, index: usize) -> Option<(TextPos, u32)> {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Info {
@@ -114,10 +124,8 @@ impl Note {
             cell_para_index: u32,
         }
         let i: Info = serde_json::from_str(&core.get_page_footnote_info_native(page, index).ok()?).ok()?;
-        let mut path: Vec<_> =
-            i.note_path.iter().map(|s| CellStep { control: s.control_index, cell: s.cell_index, para: s.cell_para_index }).collect();
-        path.push(CellStep { control: i.note_control_idx, cell: 0, para: 0 });
-        Note::of(core, &TextPos { section: i.section_idx, para: i.para_idx, offset: 0, cell: path })
+        let cell = i.note_path.iter().map(|s| CellStep { control: s.control_index, cell: s.cell_index, para: s.cell_para_index }).collect();
+        Some((TextPos { section: i.section_idx, para: i.para_idx, offset: 0, cell }, i.note_control_idx))
     }
 
     /// 이 각주가 `page`에서 몇째인가(단을 넘어 이어지면 여럿).
@@ -215,6 +223,18 @@ impl DocEngine {
         let within = |v: f64, a: f64, len: f64| (a - 0.5..=a + len + 0.5).contains(&v);
         let area = areas(&tree).find(|a| within(x, a.bbox.x, a.bbox.width) && within(y, a.bbox.y, a.bbox.height))?;
         Some(self.note_in(area, page, x, y))
+    }
+
+    /// 그 점에 그려진 각주 글자의 링크 주소(`linked.rs`). 고칠 수 없는 각주의 것도 준다.
+    pub(super) fn note_link(&self, tree: &PageRenderTree, page: u32, x: f64, y: f64) -> Option<String> {
+        areas(tree).flat_map(|area| indices(area).into_iter().map(move |i| (area, i))).find_map(|(area, index)| {
+            let (host, control) = Note::host_on_page(&self.core, page, index)?;
+            let Control::Footnote(note) = container(&self.core, &host).ok()?.get(leaf(&host) as usize)?.controls.get(control as usize)? else {
+                return None;
+            };
+            let on = |(i, p): (usize, &Paragraph)| link_on(p, (x, y), || ParaGlyphs::read_note(area, page, index, i, p));
+            note.paragraphs.iter().enumerate().find_map(on)
+        })
     }
 
     /// 각주 영역 안의 `(x, y)`에 가장 가까운 글 자리. 그것이 고칠 수 없는 각주(`on_page`)이거나 rhwp의 누르기가 다른 각주를 말하면

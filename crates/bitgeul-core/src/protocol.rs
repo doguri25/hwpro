@@ -1643,6 +1643,10 @@ pub struct LinkAt {
     pub address: String,
     /// 브라우저(메일 프로그램)에 넘길 주소. 열지 않을 주소면 없다(`link::openable`).
     pub url: Option<String>,
+    /// 웹 주소면 여는 곳: 호스트와, 적혀 있으면 포트. 열 때만 있다.
+    pub host: Option<String>,
+    /// 웹·메일 주소이지만 잘못 적혔거나 가는 곳을 헷갈리게 하는 글자가 있어 열지 않는다.
+    pub odd: bool,
 }
 
 /// 커서 사각형. 쪽 px@96dpi.

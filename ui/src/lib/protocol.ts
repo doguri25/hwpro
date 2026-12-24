@@ -279,8 +279,9 @@ export interface CheckResult { docId: DocId; revision: number; total: number; fi
 export interface Memo { author: string; text: string; quote: string; start: TextPos | null; end: TextPos | null; page: number | null }
 /** 문서 차례의 메모. 너무 많으면 앞의 것만 담고 `total`이 더 크다. */
 export interface DocMemos { docId: DocId; revision: number; total: number; memos: Memo[] }
-/** 누른 자리의 링크. `url`은 브라우저(메일 프로그램)에 넘길 주소이고, 열지 않을 주소(파일·책갈피·다른 프로그램)면 null이다. */
-export interface LinkAt { address: string; url: string | null }
+/** 누른 자리의 링크. `url`은 브라우저(메일 프로그램)에 넘길 주소이고, 열지 않을 주소(파일·책갈피·다른 프로그램)면 null이다.
+ *  `host`는 웹 주소를 열 때 실제로 가는 곳(호스트와 포트), `odd`는 웹·메일 주소이지만 가는 곳을 헷갈리게 적혀 열지 않는 것. */
+export interface LinkAt { address: string; url: string | null; host: string | null; odd: boolean }
 export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd' | 'wordLeft' | 'wordRight';
 export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null;
   /** `Caret.zone`·`Caret.after`와 같다. */
@@ -1135,7 +1136,15 @@ export function isDocMemos(v: unknown): v is DocMemos {
 }
 
 export function isLinkAt(v: unknown): v is LinkAt {
-  return isRec(v) && hasExactKeys(v, ['address', 'url']) && isStr(v.address) && (v.url === null || isStr(v.url));
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['address', 'url', 'host', 'odd']) &&
+    isStr(v.address) &&
+    (v.url === null || isStr(v.url)) &&
+    (v.host === null || (isStr(v.host) && v.url !== null)) &&
+    isBool(v.odd) &&
+    !(v.odd && v.url !== null)
+  );
 }
 
 export function isFindRects(v: unknown): v is FindRects {

@@ -409,8 +409,15 @@ fn doc_memos() -> DocMemos {
 }
 fn links() -> Vec<LinkAt> {
     vec![
-        LinkAt { address: "https://example.com/길".into(), url: Some("https://example.com/%EA%B8%B8".into()) },
-        LinkAt { address: "file:///home/a.hwp".into(), url: None },
+        LinkAt {
+            address: "https://예시.한국/길".into(),
+            url: Some("https://%EC%98%88%EC%8B%9C.%ED%95%9C%EA%B5%AD/%EA%B8%B8".into()),
+            host: Some("예시.한국".into()),
+            odd: false,
+        },
+        LinkAt { address: "mailto:a@example.com".into(), url: Some("mailto:a@example.com".into()), host: None, odd: false },
+        LinkAt { address: "file:///home/a.hwp".into(), url: None, host: None, odd: false },
+        LinkAt { address: "https://example.com⁄a.example.net/".into(), url: None, host: None, odd: true },
     ]
 }
 fn check_result() -> CheckResult {
@@ -1153,7 +1160,7 @@ fn memos_and_links_match_json() {
     assert_eq!(v, links());
     assert_eq!(serde_json::to_value(&v).unwrap(), file);
     for l in links() {
-        assert_eq!(bitgeul_core::link::openable(&l.address), l.url);
+        assert_eq!(bitgeul_core::link::describe(l.address.clone()), l);
     }
 }
 

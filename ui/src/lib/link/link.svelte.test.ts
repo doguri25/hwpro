@@ -14,9 +14,10 @@ afterEach(() => {
 function setup(openUrl: (url: string) => Promise<void> = async () => {}) {
   const backend = new FakeBackend();
   const { docId } = backend.addEditable('a.hwp', ['글']);
-  backend.setLink(docId, 0, 10, 50, { address: 'https://예시.한국', url: 'https://%EC%98%88.kr' });
-  backend.setLink(docId, 0, 60, 90, { address: 'C:\\자료\\a.exe', url: null });
-  backend.setLink(docId, 0, 100, 150, { address: 'mailto:a@example.com', url: 'mailto:a@example.com' });
+  backend.setLink(docId, 0, 10, 50, { address: 'https://예시.한국/길', url: 'https://%EC%98%88.kr', host: '예시.한국', odd: false });
+  backend.setLink(docId, 0, 60, 90, { address: 'C:\\자료\\a.exe', url: null, host: null, odd: false });
+  backend.setLink(docId, 0, 100, 150, { address: 'mailto:a@example.com', url: 'mailto:a@example.com', host: null, odd: false });
+  backend.setLink(docId, 0, 160, 190, { address: 'https://example.com⁄a.example.net/', url: null, host: null, odd: true });
   const said: string[] = [];
   const opened = vi.fn(openUrl);
   const session = new LinkSession(backend, opened, (m) => said.push(m));
@@ -33,15 +34,18 @@ function setup(openUrl: (url: string) => Promise<void> = async () => {}) {
     await tick();
   };
   const card = () => target.querySelector('[data-testid="link-card"]');
+  const rows = () => [...(card()?.querySelectorAll('.row') ?? [])].map((r) => [...r.children].map((c) => c.textContent));
   const buttons = () => [...(card()?.querySelectorAll('button') ?? [])].map((b) => b.textContent?.trim());
-  return { session, said, opened, target, back, ask, card, buttons };
+  return { session, said, opened, target, back, ask, card, rows, buttons };
 }
 
 describe('링크 열기', () => {
   test('주소를 보이고 물은 뒤에만, 핵심부가 가려 준 주소로 연다', async () => {
     const t = setup();
     await t.ask(20);
-    expect(t.card()?.textContent).toContain('https://예시.한국');
+    expect(t.rows()).toEqual([[LINK_TEXT.host, '예시.한국'], [LINK_TEXT.address, 'https://예시.한국/길']]);
+    // 긴 주소는 주소 칸만 굴린다(자판으로도).
+    expect([...t.card()!.querySelectorAll('dd')].map((d) => [d.classList.contains('long'), d.tabIndex])).toEqual([[false, -1], [true, 0]]);
     expect(t.card()?.textContent).toContain(LINK_TEXT.web);
     expect(t.opened).not.toHaveBeenCalled();
     expect(document.activeElement?.textContent).toContain(LINK_TEXT.open);
@@ -61,6 +65,17 @@ describe('링크 열기', () => {
     expect(t.opened).not.toHaveBeenCalled();
     await t.ask(120);
     expect(t.card()?.textContent).toContain(LINK_TEXT.mail);
+    expect(t.rows()).toEqual([[LINK_TEXT.address, 'mailto:a@example.com']]);
+  });
+
+  test('가는 곳을 헷갈리게 적은 웹 주소는 까닭을 달리 말하고 열지 않는다', async () => {
+    const t = setup();
+    await t.ask(170);
+    expect(t.card()?.textContent).toContain(LINK_TEXT.odd);
+    expect(t.card()?.textContent).not.toContain(LINK_TEXT.why);
+    expect(t.buttons()).toEqual([expect.stringContaining(LINK_TEXT.cancel)]);
+    await t.session.open();
+    expect(t.opened).not.toHaveBeenCalled();
   });
 
   test('링크가 없는 자리를 누르면 아무것도 뜨지 않고, 떠 있던 카드는 거둔다', async () => {

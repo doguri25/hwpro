@@ -19,6 +19,7 @@ use rhwp::DocumentCore;
 use serde::Deserialize;
 
 use super::glyphs::{self, ParaGlyphs, Spot};
+use super::linked::link_on;
 use super::{char_len, cmp_pos, container, container_end, leaf, next_boundary, with_leaf};
 use crate::engine::error::EngineError;
 use crate::engine::pages;
@@ -303,6 +304,22 @@ impl DocEngine {
         // 머리말은 그 컨트롤이 놓인 문단의 쪽부터 그려진다.
         let mut trees = TREES_MAX;
         (page_range(&self.core, m.section, m.para).0..count).find_map(|page| self.margin_on(m, page, &mut trees))
+    }
+
+    /// 그 점에 그려진 머리말·꼬리말(거기 바로 놓인 표의 칸까지) 글자의 링크 주소(`linked.rs`).
+    pub(super) fn margin_link(&self, tree: &PageRenderTree, page: u32, x: f64, y: f64) -> Option<String> {
+        [MarginKind::Header, MarginKind::Footer].into_iter().find_map(|kind| {
+            let node = node_of(tree, kind)?;
+            let (section, para, control) = source_of(node)?;
+            let m = Margin { cell: glyphs::margin_cell_at(node, x, y), ..Margin::at(&self.core, section, para, control)? };
+            let paras = container(&self.core, &m.start()).ok()?;
+            paras.iter().enumerate().find_map(|(i, p)| {
+                link_on(p, (x, y), || match m.cell {
+                    Some((host, cell)) => ParaGlyphs::read_margin_cell(node, page, host, CellStep { para: i as u32, ..cell }, p),
+                    None => ParaGlyphs::read_margin(node, page, i, p),
+                })
+            })
+        })
     }
 
     /// 머리말·꼬리말 자리의 커서 네모.

@@ -8,7 +8,7 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
 use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
-use bitgeul_core::testkit::{edit_fixture, memo_link_fixture, EditFixture};
+use bitgeul_core::testkit::{edit_fixture, memo_link_fixture, zone_link_fixture, EditFixture};
 use serde_json::{json, Value};
 
 fn body(para: u32, offset: u32) -> TextPos {
@@ -131,6 +131,43 @@ fn a_link_is_found_on_its_letters_only() {
     }
 }
 
+/// 머리말·꼬리말·각주(칸의 각주까지)의 링크도 글자 위에서만 찾는다. 찾아도 들어온 쪽과 문서는 그대로다.
+#[test]
+fn links_outside_the_body_are_found_too() {
+    for hwpx in [false, true] {
+        let (o, spots) = zone_link_fixture(hwpx);
+        let mut e = open(&o);
+        for (i, spot) in spots.iter().enumerate() {
+            let head = spot.find(e.core_for_test());
+            let last = para_in(&e, &head).chars().count() as u32 - 1;
+            let at = |offset| TextPos { offset, ..head.clone() };
+            assert_eq!(link(&mut e, &at(last)), Some(format!("https://example.com/{i}")), "hwpx={hwpx} {spot:?}");
+            assert_eq!(link(&mut e, &at(last - 1)), None, "hwpx={hwpx} {spot:?}: 링크 앞 글자");
+            let (page, x, y) = middle(&mut e, &at(last));
+            assert_eq!(e.link_at(page, x + 200.0, y).expect("링크"), None, "hwpx={hwpx} {spot:?}: 줄 오른쪽");
+        }
+        assert_eq!(e.revision(), 0);
+        assert!(save(&mut e) == o, "hwpx={hwpx}");
+    }
+}
+
+/// 그 자리 문단의 글.
+fn para_in(e: &DocEngine, at: &TextPos) -> String {
+    use rhwp::model::control::Control;
+    let mut p = &e.core_for_test().document().sections[0].paragraphs[at.para as usize];
+    for step in &at.cell {
+        let paras = match &p.controls[step.control as usize] {
+            Control::Table(t) => &t.cells[step.cell as usize].paragraphs,
+            Control::Header(h) => &h.paragraphs,
+            Control::Footer(f) => &f.paragraphs,
+            Control::Footnote(n) => &n.paragraphs,
+            c => panic!("글 자리가 아니다: {c:?}"),
+        };
+        p = &paras[step.para as usize];
+    }
+    p.text.clone()
+}
+
 fn open_in(core: &Core, name: &str) -> String {
     let sum = dispatch(core, "doc_open_path", json!({ "path": name })).unwrap();
     let id = sum["docId"].as_str().unwrap().to_string();
@@ -158,8 +195,8 @@ fn commands_answer_and_never_change_the_document() {
         let id = open_in(&core, name);
         let v = dispatch(&core, "doc_memos", json!({ "docId": id })).unwrap();
         assert_eq!((&v["docId"], &v["total"], &v["memos"][0]["author"]), (&json!(id), &json!(2), &json!("홍길동")));
-        assert_eq!(link_of(&core, &id, 3, 0), json!({ "address": "https://example.com/길?a=1", "url": "https://example.com/%EA%B8%B8?a=1" }));
-        assert_eq!(link_of(&core, &id, 3, 7), json!({ "address": "file:///home/a.hwp", "url": null }));
+        assert_eq!(link_of(&core, &id, 3, 0), json!({ "address": "https://example.com/길?a=1", "url": "https://example.com/%EA%B8%B8?a=1", "host": "example.com", "odd": false }));
+        assert_eq!(link_of(&core, &id, 3, 7), json!({ "address": "file:///home/a.hwp", "url": null, "host": null, "odd": false }));
         assert!(link_of(&core, &id, 0, 0).is_null());
         assert!(dispatch(&core, "doc_undo", json!({ "docId": id })).unwrap().is_null());
         dispatch(&core, "doc_flush", json!({ "docId": id })).unwrap();
@@ -179,9 +216,9 @@ fn markdown_links_are_found_too() {
     let id = open_in(&core, "a.md");
     let url = "https://example.com/a?b=1&c=2";
     for o in [2, 3] {
-        assert_eq!(link_of(&core, &id, 0, o), json!({ "address": url, "url": url }), "{o}");
+        assert_eq!(link_of(&core, &id, 0, o), json!({ "address": url, "url": url, "host": "example.com", "odd": false }), "{o}");
     }
-    assert_eq!(link_of(&core, &id, 0, 7), json!({ "address": "../b c.md", "url": null }));
+    assert_eq!(link_of(&core, &id, 0, 7), json!({ "address": "../b c.md", "url": null, "host": null, "odd": false }));
     for (p, o) in [(0, 0), (0, 1), (0, 4), (0, 5), (1, 0)] {
         assert!(link_of(&core, &id, p, o).is_null(), "{p}:{o}");
     }

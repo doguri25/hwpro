@@ -13,7 +13,8 @@
   }: {
     label: string;
     title: string;
-    rows: { name: string; text: string; after?: boolean }[];
+    /** `long`: 길어도 카드가 창을 넘지 않게 그 줄만 따로 굴려 본다. */
+    rows: { name: string; text: string; after?: boolean; long?: boolean }[];
     note?: string;
     /** Enter 단추의 이름. null이면 그 단추가 없다(알리기만 하는 카드). */
     accept?: string | null;
@@ -33,7 +34,8 @@
     {#each rows as r (r.name)}
       <div class="row">
         <dt>{r.name}</dt>
-        <dd class:after={r.after}>{r.text}</dd>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <dd class:after={r.after} class:long={r.long} tabindex={r.long ? 0 : undefined}>{r.text}</dd>
       </div>
     {/each}
   </dl>
@@ -71,6 +73,8 @@
   dt { width: 52px; font-size: 12px; color: var(--sub); margin: 0; }
   dd { margin: 0; font-size: 16px; color: var(--sub); text-decoration: line-through; letter-spacing: -0.2px; }
   dd.after { color: var(--accent); font-weight: 700; text-decoration: none; }
+  dd.long { max-height: clamp(60px, calc(100vh - 570px), 200px); overflow-y: auto; }
+  dd.long:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .note { margin: 13px 0 12px; font-size: 13px; }
   .btns { display: flex; flex-wrap: wrap; gap: 10px; }
   button {

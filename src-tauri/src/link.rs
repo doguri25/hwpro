@@ -44,7 +44,7 @@ mod tests {
         for url in ["https://example.com/a?b=1#c", "http://a.kr", "mailto:a@example.com?subject=%EA%B0%80"] {
             assert!(allowed(url), "{url}");
         }
-        for url in ["", " https://example.com", "HTTPS://example.com", "https://예시.한국", "file:///etc/passwd", "/etc/passwd", "javascript:alert(1)", "smb://a/b"] {
+        for url in ["", " https://example.com", "HTTPS://example.com", "https://예시.한국", "file:///etc/passwd", "/etc/passwd", "javascript:alert(1)", "smb://a/b", "https://example.com%E2%81%84a.example.net/", "https://ex%D0%B0mple.com/", "https://a.com%2F.example.net/", "https://a.com@example.net/"] {
             assert!(!allowed(url), "{url}");
         }
     }

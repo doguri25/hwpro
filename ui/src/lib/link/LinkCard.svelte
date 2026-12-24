@@ -1,5 +1,6 @@
 <script lang="ts">
-  // 링크를 열지 묻는 카드. 주소를 그대로 다 보인다. Enter 열기, Esc 닫기.
+  // 링크를 열지 묻는 카드. 주소를 그대로 보이고, 웹 주소면 실제로 가는 곳(호스트)을 늘 따로 보인다. 긴 주소는 주소 칸만 굴려 본다.
+  // Enter 열기, Esc 닫기.
   import { onMount } from 'svelte';
   import Announce from '../a11y/Announce.svelte';
   import Suggestion from '../chrome/Suggestion.svelte';
@@ -10,6 +11,10 @@
 
   let box = $state<HTMLElement>();
   const title = $derived(link.url === null ? LINK_TEXT.closed : link.url.startsWith('mailto:') ? LINK_TEXT.mail : LINK_TEXT.web);
+  const rows = $derived([
+    ...(link.host === null ? [] : [{ name: LINK_TEXT.host, text: link.host, after: true }]),
+    { name: LINK_TEXT.address, text: link.address, long: true },
+  ]);
   onMount(() => box?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true }));
 
   function onkeydown(e: KeyboardEvent) {
@@ -26,17 +31,18 @@
   <Suggestion
     label={LINK_TEXT.label}
     {title}
-    rows={[{ name: LINK_TEXT.address, text: link.address, after: true }]}
-    note={link.url === null ? LINK_TEXT.why : undefined}
+    {rows}
+    note={link.url !== null ? undefined : link.odd ? LINK_TEXT.odd : LINK_TEXT.why}
     accept={link.url === null ? null : LINK_TEXT.open}
     cancel={LINK_TEXT.cancel}
     onaccept={onopen}
     oncancel={onclose}
   />
-  <Announce text={`${title} ${link.address}`} />
+  <Announce text={`${title} ${link.host ?? link.address}`} />
 </div>
 
 <style>
   .link-card { display: contents; }
   .link-card :global(dd) { overflow-wrap: anywhere; user-select: text; font-size: 14px; }
+  .link-card :global(dd:not(.after)) { color: inherit; text-decoration: none; }
 </style>

@@ -1,10 +1,26 @@
 [
   {
-    "address": "https://example.com/길",
-    "url": "https://example.com/%EA%B8%B8"
+    "address": "https://예시.한국/길",
+    "url": "https://%EC%98%88%EC%8B%9C.%ED%95%9C%EA%B5%AD/%EA%B8%B8",
+    "host": "예시.한국",
+    "odd": false
+  },
+  {
+    "address": "mailto:a@example.com",
+    "url": "mailto:a@example.com",
+    "host": null,
+    "odd": false
   },
   {
     "address": "file:///home/a.hwp",
-    "url": null
+    "url": null,
+    "host": null,
+    "odd": false
+  },
+  {
+    "address": "https://example.com⁄a.example.net/",
+    "url": null,
+    "host": null,
+    "odd": true
   }
 ]

@@ -1711,6 +1711,53 @@ pub fn memo_link_fixture(hwpx: bool) -> Vec<u8> {
     }
 }
 
+/// `zone_fixture`의 머리말·꼬리말·각주·머리말 안 표의 칸·표 칸의 각주에서, 글의 마지막 한 글자에 링크를 건 문서. 주소는
+/// `https://example.com/<순번>`이고 순번은 돌려주는 차례다.
+pub fn zone_link_fixture(hwpx: bool) -> (Vec<u8>, Vec<ZoneSpot>) {
+    use crate::protocol::TextPos;
+    use rhwp::model::control::{Control, Field, FieldType};
+    use rhwp::model::hyperlink::destination_command;
+    use rhwp::model::paragraph::{FieldRange, Paragraph};
+
+    fn at<'a>(doc: &'a mut DocumentCore, pos: &TextPos) -> &'a mut Paragraph {
+        let mut p = &mut doc.document_mut().sections[0].paragraphs[pos.para as usize];
+        for step in &pos.cell {
+            let paras = match &mut p.controls[step.control as usize] {
+                Control::Table(t) => &mut t.cells[step.cell as usize].paragraphs,
+                Control::Header(h) => &mut h.paragraphs,
+                Control::Footer(f) => &mut f.paragraphs,
+                Control::Footnote(n) => &mut n.paragraphs,
+                _ => unreachable!("글이 든 자리"),
+            };
+            p = &mut paras[step.para as usize];
+        }
+        p
+    }
+    let spots = vec![ZoneSpot::Header, ZoneSpot::Footer, ZoneSpot::Footnote, ZoneSpot::TableInHeader, ZoneSpot::NoteInCell];
+    let mut doc = DocumentCore::from_bytes(&zone_fixture(hwpx)).expect("열기");
+    for (i, spot) in spots.iter().enumerate() {
+        let pos = spot.find(&doc);
+        // rhwp의 링크 넣기는 본문과 칸의, 개체가 없는 문단만 받는다. 필드의 시작 칸과 끝 칸을 손으로 연다.
+        let p = at(&mut doc, &pos);
+        let (n, control_idx) = (p.text.chars().count(), p.controls.len());
+        let link = Control::Field(Field {
+            field_type: FieldType::Hyperlink,
+            ctrl_id: rhwp::parser::tags::FIELD_HYPERLINK,
+            command: destination_command(&format!("https://example.com/{i}")).expect("주소"),
+            field_id: 900 + i as u32,
+            ..Default::default()
+        });
+        crate::engine::open_slot(p, control_idx, p.char_offsets[n - 1], link);
+        p.char_count += 8;
+        p.control_mask |= 1 << 3 | 1 << 4;
+        p.field_ranges.push(FieldRange { start_char_idx: n - 1, end_char_idx: n, control_idx, ..Default::default() });
+    }
+    doc.document_mut().sections[0].raw_stream = None;
+    doc.refresh_section_native(0).expect("조판");
+    let o = if hwpx { doc.export_hwpx_native() } else { doc.export_hwp_native() };
+    (o.expect("내보내기"), spots)
+}
+
 /// `EditFixture::Table`에 각주 다섯을 더한 문서. 번호는 문서 차례다.
 ///
 /// | 번호 | 달린 곳(글자 1 자리) | 글 |
