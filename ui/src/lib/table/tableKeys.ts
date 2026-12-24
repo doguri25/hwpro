@@ -64,7 +64,8 @@ export function tableIntent(e: KeyEv, state: TableKeyState): TableIntent | null 
       case 'Delete':
       case 'Backspace': return shiftKey ? null : { kind: 'clearCells' };
     }
-    // M·S는 한글 입력 상태에서도 e.code로 읽는다(key가 'ㅡ'·'ㄴ'·'Process'로 온다).
+    // M·S는 key가 'ㅡ'·'ㄴ'·'Process'여도 e.code로 읽는다. 다만 앱의 웹뷰에서는 한글 상태의 글쇠가 code 없이 오거나(우분투) 자모가 먼저
+    // 들어간 뒤에 온다(맥): 그때는 자모가 커서 칸에 들어간다. 들어온 'ㄴ'을 S로 듣지 않는다: '나'의 첫 글자와 가릴 수 없다.
     if (!shiftKey) {
       if (e.code === 'KeyM') return { kind: 'merge' };
       if (e.code === 'KeyS') return { kind: 'split' };
