@@ -1,16 +1,16 @@
-//! 개체 곁의 글 바꾸기: 바꿀 글 바로 앞에 붙은 것(각주 번호, 그림, 표)은 새 글 앞에, 바로 뒤에 붙은 것은 새 글 뒤에 남긴다.
+//! 붙어 있는 것 곁의 글 바꾸기: 새 글은 옛 글이 있던 바로 그 자리에 놓인다.
 //!
-//! rhwp의 바꾸기는 지우고 넣기다. 글을 지우면 앞뒤의 것이 한 자리에 모이고, 넣기는 그 자리의 첫 개체 앞에(개체가 없으면 책갈피와
-//! 필드의 시작 뒤에) 넣는다. 그러면 "빛¹글"의 "글"을 바꿀 때 번호가 새 글 뒤로 가고, 되돌려도 돌아오지 않는다. 그래서 바꾸는 동안만
-//! 앞의 개체는 자리만 차지하는 책갈피로, 뒤의 첫 컨트롤은 개체로 바꿔 두어 그 사이에 넣게 한다.
+//! rhwp의 바꾸기는 지우고 넣기다. 글을 지우면 앞뒤의 것이 한 자리에 모이고, 넣기는 정해진 규칙대로 그 가운데 한 곳에 넣는다. 그러면
+//! "빛¹글"의 "글"을 바꿀 때 번호가 새 글 뒤로 가고, 링크 글의 끝을 바꾸면 새 글이 링크 밖으로 나가며, 누름틀 바로 뒤의 글을 바꾸면
+//! 새 글이 누름틀의 값이 된다. 되돌려도 돌아오지 않는다. 그래서 그런 자리에서는 글자만 갈아 끼우고 나머지는 그대로 둔다.
 //!
-//! 되돌리기는 바꾸기 전 문단의 사본이다. 컨트롤마다 많아야 두 곳(앞과 뒤)이라 모두 바꾸기에서도 사본이 쌓이지 않는다.
+//! 되돌리기는 바꾸기 전 문단의 사본이다. 붙어 있는 자리에서만 잡으므로 모두 바꾸기에서도 사본이 쌓이지 않는다.
 
-use rhwp::model::control::{Bookmark, CharOverlap, Control};
-use rhwp::model::paragraph::{FieldRange, Paragraph};
+use rhwp::model::hyperlink_format;
+use rhwp::model::paragraph::{CharShapeRef, Paragraph, TAB_EXT_PLACEHOLDER};
 use rhwp::DocumentCore;
 
-use super::edit::{self, is_split_movable, positions_of, rhwp_err, Applied, Undo};
+use super::edit::{self, positions_of, rhwp_err, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
 use super::look::{looks_of, paragraph_mut, put_looks};
@@ -28,71 +28,158 @@ impl PartialEq for Before {
     }
 }
 
-/// `[a, b)`를 바꿀 때 자리를 지켜 주어야 할 것이 붙어 있는가: 앞의 개체나 뒤의 컨트롤.
+/// `[a, b)`를 바꿀 때 자리를 지켜 주어야 할 것이 닿아 있는가: 컨트롤, 필드(링크·누름틀·메모)의 글, 여러 문단에 걸친 필드의 끝, 제목 차례
+/// 표시, 형광펜 따위의 경계.
 fn is_beside(p: &Paragraph, a: usize, b: usize) -> bool {
-    positions_of(p).iter().zip(&p.controls).any(|(&at, c)| at == b || (at == a && is_split_movable(c)))
+    let near = |at: usize| (a..=b).contains(&at);
+    let raw = |at: u32| raw_span(p, a, b).is_some_and(|(first, last)| (first..=last).contains(&at));
+    p.field_ranges.iter().any(|f| f.start_char_idx <= b && f.end_char_idx >= a)
+        // 구역 정의나 책갈피처럼 글 앞에 있던 것은 넣기도 앞에 둔다.
+        || positions_of(p).iter().zip(&p.controls).any(|(&at, c)| at == b || (at == a && edit::is_split_movable(c)))
+        || p.orphan_field_ends.iter().any(|e| near(e.char_idx))
+        || p.title_marks.iter().any(|m| near(m.char_idx))
+        || p.markpen_marks.iter().any(|m| near(m.char_idx))
+        || p.range_tags.iter().any(|t| raw(t.start) || raw(t.end))
+}
+
+/// 글자 하나가 문단 글줄에서 차지하는 칸(rhwp `Paragraph::char_stream_len`과 같다). 자동 번호의 자리표는 바꿀 글이 아니다
+/// (`edit::check_replace`).
+fn width(c: char) -> u32 {
+    if c == '\t' { 8 } else { c.len_utf16() as u32 }
+}
+
+/// 글자 `[a, b)`의 첫 칸과 끝 칸(끝 글자의 바로 뒤).
+fn raw_span(p: &Paragraph, a: usize, b: usize) -> Option<(u32, u32)> {
+    let last = b.checked_sub(1).filter(|&last| last >= a)?;
+    Some((*p.char_offsets.get(a)?, p.char_offsets.get(last)? + width(p.text.chars().nth(last)?)))
+}
+
+/// 글자마다의 칸이 글과 맞지 않아 닿아 있는 것의 자리를 지킬 수 없는가. 그런 곳은 바꾸지 않는다(`edit::control_inside`).
+pub(crate) fn is_adrift(p: &Paragraph, a: usize, b: usize) -> bool {
+    is_beside(p, a, b) && slots(p, a, b).is_none()
+}
+
+/// 글자 `[a, b)`의 첫 칸과 끝 칸, 그 사이에 낀 표지(필드의 끝 따위)의 칸 수. 글자의 칸이 글과 맞지 않으면 `None`이다.
+fn slots(p: &Paragraph, a: usize, b: usize) -> Option<(u32, u32, u32)> {
+    if p.char_offsets.len() != p.text.chars().count() || !p.char_offsets.is_sorted() {
+        return None;
+    }
+    let (first, last) = raw_span(p, a, b)?;
+    let letters = p.text.chars().skip(a).take(b - a).map(width).sum();
+    Some((first, last, (last - first).checked_sub(letters)?))
 }
 
 /// 문단의 `[a, b)`를 `text`로 바꾼다. 새 글의 모양은 rhwp `replace_text_inheriting_char_shapes`의 규칙이다. 줄은 다시 재지 않는다.
-pub(crate) fn put(p: &mut Paragraph, a: usize, b: usize, text: &str) {
-    if is_beside(p, a, b) {
-        let before = p.clone();
-        put_between(p, a, b, text);
-        if is_laid(&before, p, a, b, text) {
-            return;
-        }
-        // 뜻대로 놓이지 않으면 rhwp의 자리를 따른다(되돌리기는 사본이라 그대로 돌아온다).
+/// 닿아 있는 것이 뜻대로 놓이지 않으면 문단을 그대로 두고 거절한다.
+pub(crate) fn put(p: &mut Paragraph, a: usize, b: usize, text: &str) -> Result<(), EngineError> {
+    if !is_beside(p, a, b) {
+        p.replace_text_inheriting_char_shapes(a, b - a, text);
+        return Ok(());
+    }
+    let before = p.clone();
+    if swap_letters(p, a, b, text).is_none() || !is_laid(&before, p, a, b, text) {
         *p = before;
+        return Err(EngineError::edit_failed("바꾸기: 붙어 있는 것의 자리를 지키지 못함"));
     }
-    p.replace_text_inheriting_char_shapes(a, b - a, text);
+    Ok(())
 }
 
-fn put_between(p: &mut Paragraph, a: usize, b: usize, text: &str) {
-    let (spots, len, n) = (positions_of(p), p.text.chars().count(), text.chars().count());
-    let fields = p.field_ranges.clone();
-    let mut hidden = Vec::new();
-    for (i, _) in spots.iter().enumerate().filter(|(_, at)| **at == a) {
-        if is_split_movable(&p.controls[i]) {
-            hidden.push((i, std::mem::replace(&mut p.controls[i], Control::Bookmark(Bookmark::default()))));
-        }
-    }
-    let after = spots.iter().position(|&at| at == b);
-    if let Some(i) = after.filter(|&i| !is_split_movable(&p.controls[i])) {
-        hidden.push((i, std::mem::replace(&mut p.controls[i], Control::CharOverlap(CharOverlap::default()))));
-    }
-    // 글이 모두 지워진 끝에서는 넣기가 앞의 것보다도 앞에 넣는다. 그동안 끝에 글자를 하나 둔다.
-    let prop = b == len && after.is_none();
-    if prop {
-        p.insert_text_at(len, ".");
-    }
-    p.replace_text_inheriting_char_shapes(a, b - a, text);
-    if prop {
-        p.delete_text_at(a + n, 1);
-    }
-    hidden.into_iter().for_each(|(i, c)| p.controls[i] = c);
-    if p.field_ranges.len() == fields.len() {
-        for (now, old) in p.field_ranges.iter_mut().zip(&fields) {
-            *now = moved(now, old, (a, b), n);
-        }
-    }
-}
-
-/// `[a, b)`가 글자 `n`개가 된 뒤의 필드 자리. 범위 안쪽에서 시작하거나 끝나는 것은 rhwp가 정한 `now` 그대로다.
-fn moved(now: &FieldRange, old: &FieldRange, (a, b): (usize, usize), n: usize) -> FieldRange {
-    let to = |now: usize, old: usize| match old {
-        o if o <= a => o,
-        o if o >= b => o - (b - a) + n,
-        _ => now,
+/// 글자만 갈아 끼운다. 옛 글 앞에 있던 것은 앞에, 뒤에 있던 것은 뒤에 남는다. 옛 글 안에서 끝나던 필드는 새 글의 끝에서 끝난다: 새 글은
+/// 첫 글자가 있던 쪽의 것이고, 옛 글자 사이에 낀 표지(필드의 끝 따위)는 새 글 뒤로 간다. 글자의 칸을 모르면 바꾸지 않고 `None`이다.
+fn swap_letters(p: &mut Paragraph, a: usize, b: usize, text: &str) -> Option<()> {
+    let (first, last, slots) = slots(p, a, b)?;
+    let old: Vec<char> = p.text.chars().collect();
+    let (gone, n) = (old.get(a..b)?, text.chars().count());
+    let grown: u32 = text.chars().map(width).sum();
+    let end = first + grown + slots;
+    let spot = |i: usize| if i <= a { i } else { a + n + i.saturating_sub(b) };
+    let raw = |r: u32| match r {
+        r if r <= first => r,
+        r if r < last => first + grown,
+        r => end + (r - last),
     };
-    FieldRange { start_char_idx: to(now.start_char_idx, old.start_char_idx), end_char_idx: to(now.end_char_idx, old.end_char_idx), ..now.clone() }
+
+    let shapes = shapes_after(p, (a, b), (first, last), text, raw);
+    let bound: Vec<usize> = (0..old.len()).filter(|&i| old[i] == '\u{A0}' && p.nb_space_is_control_at(i)).collect();
+    hyperlink_format::text_edit(p, a, b, n);
+    let kept = |spots: &[usize]| spots.iter().filter(|i| !(a..b).contains(*i)).map(|&i| spot(i)).collect::<Vec<_>>();
+    let mut figures = kept(&p.literal_figure_spaces);
+    figures.extend(text.chars().enumerate().filter(|&(_, c)| c == '\u{2007}').map(|(i, _)| a + i));
+    figures.sort_unstable();
+    p.literal_figure_spaces = figures;
+    let bound = kept(&bound);
+    if bound.is_empty() {
+        p.control_mask &= !(1 << 0x1e);
+    }
+    p.nb_space_control_indices = Some(bound);
+    if !p.tab_extended.is_empty() {
+        let tabs = |chars: &[char]| chars.iter().filter(|&&c| c == '\t').count();
+        let at = tabs(&old[..a]).min(p.tab_extended.len());
+        let to = (at + tabs(gone)).min(p.tab_extended.len());
+        p.tab_extended.splice(at..to, text.chars().filter(|&c| c == '\t').map(|_| TAB_EXT_PLACEHOLDER));
+    }
+
+    p.text = old[..a].iter().copied().chain(text.chars()).chain(old[b..].iter().copied()).collect();
+    let new = text.chars().scan(first, |at, c| Some(std::mem::replace(at, *at + width(c))));
+    p.char_offsets = p.char_offsets[..a].iter().copied().chain(new).chain(p.char_offsets[b..].iter().map(|&r| raw(r))).collect();
+    p.char_count = p.char_count + grown + slots - (last - first);
+    p.char_shapes = shapes;
+    p.line_segs.iter_mut().for_each(|l| l.text_start = raw(l.text_start));
+    for t in &mut p.range_tags {
+        (t.start, t.end) = (raw(t.start), raw(t.end));
+    }
+    for m in &mut p.markpen_marks {
+        (m.char_idx, m.utf16_pos) = (spot(m.char_idx), m.utf16_pos.map(raw));
+    }
+    for f in &mut p.field_ranges {
+        (f.start_char_idx, f.end_char_idx) = (spot(f.start_char_idx), spot(f.end_char_idx));
+    }
+    p.orphan_field_ends.iter_mut().for_each(|e| e.char_idx = spot(e.char_idx));
+    p.title_marks.iter_mut().for_each(|m| m.char_idx = spot(m.char_idx));
+    if p.text.is_empty() && p.controls.is_empty() && p.title_marks.is_empty() && p.orphan_field_ends.iter().all(|e| e.begin_ctrl_id == 0) {
+        // 빈 문단에 글이 있다는 표지를 남기면 한글이 그 hwp를 열지 못한다(rhwp `forget_para_text_if_emptied`).
+        p.has_para_text = false;
+    }
+    Some(())
 }
 
-/// 글과 컨트롤이 바라던 자리에 있는가.
+/// 바꾼 뒤의 글자 모양 구간: i번째 새 글자는 i번째 옛 글자의 모양이고, 옛 글자 수를 넘으면 마지막 옛 글자의 모양이다.
+fn shapes_after(p: &Paragraph, (a, b): (usize, usize), (first, last): (u32, u32), text: &str, raw: impl Fn(u32) -> u32) -> Vec<CharShapeRef> {
+    let mut out: Vec<CharShapeRef> = p.char_shapes.iter().filter(|r| r.start_pos < first).cloned().collect();
+    let push = |out: &mut Vec<CharShapeRef>, start_pos: u32, id: Option<u32>| {
+        if let Some(char_shape_id) = id.filter(|&id| out.last().is_none_or(|r| r.char_shape_id != id)) {
+            out.push(CharShapeRef { start_pos, char_shape_id });
+        }
+    };
+    let mut at = first;
+    for (i, c) in text.chars().enumerate() {
+        push(&mut out, at, p.char_shape_id_at((a + i).min(b - 1)));
+        at += width(c);
+    }
+    let rest: Vec<CharShapeRef> = p.char_shapes.iter().filter(|r| r.start_pos >= last).map(|r| CharShapeRef { start_pos: raw(r.start_pos), ..r.clone() }).collect();
+    let more = b < p.char_offsets.len() || positions_of(p).into_iter().any(|at| at >= b);
+    if more && rest.first().is_none_or(|r| r.start_pos > raw(last)) {
+        // 뒤에 남은 글자와 개체는 제 모양을 잇는다.
+        push(&mut out, raw(last), p.char_shapes.iter().rfind(|r| r.start_pos <= last).or(p.char_shapes.first()).map(|r| r.char_shape_id));
+    }
+    out.extend(rest);
+    out
+}
+
+/// 글과 컨트롤이 바라던 자리에 있고, 필드마다 그 글이 새 글로 바뀐 것 말고는 같은가.
 fn is_laid(before: &Paragraph, p: &Paragraph, a: usize, b: usize, text: &str) -> bool {
     let n = text.chars().count();
-    let right = before.text.chars().take(a).chain(text.chars()).chain(before.text.chars().skip(b));
-    let spots: Vec<usize> = positions_of(before).into_iter().map(|at| if at >= b { at - (b - a) + n } else { at }).collect();
-    p.text.chars().eq(right) && positions_of(p) == spots && p.controls.len() == before.controls.len() && p.char_offsets[..a] == before.char_offsets[..a]
+    let part = |p: &Paragraph, from: usize, to: usize| p.text.chars().skip(from).take(to.saturating_sub(from)).collect::<String>();
+    let spot = |at: usize| if at <= a { at } else { a + n + at.saturating_sub(b) };
+    let fields = before.field_ranges.iter().zip(&p.field_ranges).all(|(old, now)| {
+        let (from, to) = (old.start_char_idx, old.end_char_idx);
+        let inside = if from <= a && to > a { text } else { "" };
+        part(p, now.start_char_idx, now.end_char_idx) == part(before, from, to.min(a)) + inside + &part(before, from.max(b), to)
+    });
+    fields
+        && p.field_ranges.len() == before.field_ranges.len()
+        && p.text == part(before, 0, a) + text + &part(before, b, usize::MAX)
+        && positions_of(p).into_iter().eq(positions_of(before).into_iter().map(spot))
 }
 
 /// 본문이나 표 칸의 `ReplaceRange`. 붙어 있는 것이 없으면 `None`(부르는 쪽의 길로 한다).
@@ -106,7 +193,7 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, start: &T
     let (before, expect) = (Before(Box::new(p.clone())), edit::range_text(p, start.offset, end.offset));
     touch(core, journal, start)?;
     let undo = Undo::Paragraph { at: end.clone(), before };
-    put(paragraph_mut(core, start)?, a, b, text);
+    put(paragraph_mut(core, start)?, a, b, text)?;
     if let Err(e) = reflow(core, start) {
         if let Err(back) = restore(core, journal, &undo) {
             eprintln!("빛글: 실패한 바꾸기 되살리기 실패: {}", back.detail);
@@ -138,4 +225,55 @@ fn reflow(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
     if at.cell.is_empty() { core.delete_text_native(s, p, 0, 0) } else { core.delete_text_in_cell_by_path(s, p, &cell::path_of(at), 0, 0) }
         .map(drop)
         .map_err(rhwp_err("바꾸기: 줄 다시 재기"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 탭, 묶음 빈칸(제어로 적힌 것과 글자로 적힌 것), 고정폭 빈칸, 두 칸짜리 글자가 있고 모양이 셋인 문단.
+    fn mixed() -> Paragraph {
+        let mut p = Paragraph::default();
+        p.insert_text_at(0, "가\t나\u{A0}다\u{2007}라😀마\u{A0}바\t사아");
+        p.nb_space_control_indices = Some(vec![3]);
+        p.control_mask |= 1 << 0x1e;
+        let raw = |i: usize| p.char_offsets[i];
+        let shape = |start_pos, char_shape_id| CharShapeRef { start_pos, char_shape_id };
+        p.char_shapes = vec![shape(0, 1), shape(raw(4), 2), shape(raw(7), 3), shape(raw(9), 1)];
+        p
+    }
+
+    /// 닿은 것이 없는 자리에서는 rhwp의 바꾸기와 같다.
+    #[test]
+    fn letters_swap_the_way_rhwp_replaces_them() {
+        let p = mixed();
+        let len = p.text.chars().count();
+        for a in 0..len {
+            for b in a + 1..=len {
+                for text in ["", "ㄱ", "ㄱ\tㄴ\u{A0}ㄷ\u{2007}😀ㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ"] {
+                    let (mut mine, mut theirs) = (p.clone(), p.clone());
+                    swap_letters(&mut mine, a, b, text).expect("칸이 맞는 문단");
+                    theirs.replace_text_inheriting_char_shapes(a, b - a, text);
+                    let look = |p: &Paragraph| {
+                        let each: Vec<_> = (0..p.text.chars().count()).map(|i| (p.char_shape_id_at(i), p.nb_space_is_control_at(i))).collect();
+                        (p.text.clone(), p.char_offsets.clone(), p.char_count, each, p.literal_figure_spaces.clone(), p.tab_extended.clone(), p.control_mask & (1 << 0x1e))
+                    };
+                    assert_eq!(look(&mine), look(&theirs), "{a}..{b} {text:?}");
+                }
+            }
+        }
+    }
+
+    /// 글자의 칸이 글과 맞지 않으면 닿은 것의 자리를 지킬 수 없으니 바꾸지 않는다.
+    #[test]
+    fn a_paragraph_whose_slots_do_not_match_is_refused() {
+        let mut p = mixed();
+        p.markpen_marks = vec![rhwp::model::paragraph::MarkpenMark { char_idx: 2, ..Default::default() }];
+        assert!(!is_adrift(&p, 1, 2));
+        p.char_offsets.pop();
+        assert!(is_adrift(&p, 1, 2) && !is_adrift(&p, 4, 5));
+        let before = format!("{p:?}");
+        assert!(put(&mut p, 1, 2, "ㄱ").is_err());
+        assert_eq!(format!("{p:?}"), before);
+    }
 }

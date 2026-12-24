@@ -326,11 +326,14 @@ fn pos_locked_follows_journal() {
     assert!(e.pos_locked_for_test(&body(9999, 0)).unwrap());
 }
 
-/// `at`이 가리키는 본문이나 칸의 문단.
+/// `at`이 가리키는 본문, 칸, 각주의 문단.
 fn para_of<'a>(e: &'a DocEngine, at: &TextPos) -> &'a Paragraph {
-    match at.cell.first() {
-        Some(s) => cell_para(e, s.cell as usize, s.para as usize),
-        None => &e.core_for_test().document().sections[0].paragraphs[at.para as usize],
+    let host = &e.core_for_test().document().sections[0].paragraphs[at.para as usize];
+    let Some(s) = at.cell.first() else { return host };
+    match &host.controls[s.control as usize] {
+        Control::Table(t) => &t.cells[s.cell as usize].paragraphs[s.para as usize],
+        Control::Footnote(n) => &n.paragraphs[s.para as usize],
+        _ => panic!("표도 각주도 아님"),
     }
 }
 
@@ -347,14 +350,15 @@ fn save(e: &mut DocEngine) -> Vec<u8> {
     bytes
 }
 
-/// `at` 문단의 `[a, b)`를 `new`로 바꾸면 a에 붙은 것은 새 글 앞에, b에 붙은 것은 새 글 뒤에 남는다. 되돌리면 받은 파일이다.
+/// `at` 문단의 `[a, b)`를 `new`로 바꾸면 a에 붙은 것은 새 글 앞에, b에 붙은 것과 그 사이에서 끝나던 필드의 끝은 새 글 뒤에 남는다.
+/// 되돌리면 받은 파일이고, 그 문단에 글자를 더 쳐도 처음부터 친 것과 같다.
 fn stays_in_place(o: &[u8], at: &TextPos, (a, b): (u32, u32), new: &str) {
     let what = format!("{at:?} {a}..{b} {new:?}");
     let mut e = DocEngine::open(o).expect("열기");
     let before = laid(&e, at);
     let pick = |from: u32, to: u32| before.0.chars().skip(from as usize).take((to - from) as usize).collect::<String>();
     let len = before.0.chars().count() as u32;
-    let shift = |i: usize| if i >= b as usize { i + new.chars().count() - (b - a) as usize } else { i };
+    let shift = |i: usize| if i <= a as usize { i } else { a as usize + new.chars().count() + i.saturating_sub(b as usize) };
     let want = (
         format!("{}{new}{}", pick(0, a), pick(b, len)),
         before.1.iter().map(|i| shift(*i)).collect::<Vec<_>>(),
@@ -371,6 +375,17 @@ fn stays_in_place(o: &[u8], at: &TextPos, (a, b): (u32, u32), new: &str) {
     e.redo(20).unwrap().unwrap();
     assert_eq!(laid(&e, at), want, "{what}: 다시 하기");
     assert!(save(&mut e) == saved, "{what}: 다시 한 저장본");
+    if new.is_empty() {
+        return;
+    }
+    e.undo(30).unwrap().unwrap();
+    let typed = |e: &mut DocEngine| {
+        e.apply(&[EditCmd::InsertText { at: pos(len), text: "더".into() }], 40).unwrap_or_else(|x| panic!("{what}: 더 치기 {x:?}"));
+        (laid(e, at), save(e))
+    };
+    let (after, fresh) = (typed(&mut e), typed(&mut DocEngine::open(o).expect("열기")));
+    assert_eq!(after.0, fresh.0, "{what}: 되돌린 뒤 더 친 문단");
+    assert!(after.1 == fresh.1, "{what}: 되돌린 뒤 더 친 저장본");
 }
 
 #[test]
@@ -440,5 +455,139 @@ fn a_number_that_owns_its_letter_is_not_replaced() {
         let err = e.apply(&[replace(body(2, 2), body(2, 5), "가", " 시험")], 0).unwrap_err();
         assert_eq!(err.code, ErrorCode::BadPosition, "hwpx={hwpx}");
         assert!(save(&mut e) == o);
+    }
+}
+
+/// 문단마다 "빛글 시험 …"인 문서에 필드를 단다. 문단 `LINKED`: 웹 링크 "시험"(3..5)과 누름틀 "값"(6..7). 문단 `HOLLOW`: 빈 누름틀(2).
+/// 같은 두 문단을 칸 0과 문단 5의 각주 끝에도 둔다.
+fn field_fixture(hwpx: bool) -> Vec<u8> {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+
+    let mut core = rhwp::DocumentCore::from_bytes(&edit_fixture(EditFixture::Table)).expect("열기");
+    for para in [LINKED, HOLLOW, NOTED] {
+        core.insert_text_native(0, para as usize, 0, "빛글 시험 1-3").expect("넣기");
+        core.split_paragraph_native(0, para as usize, 9, None).expect("나누기");
+    }
+    core.insert_hyperlink_native(&HyperlinkTarget::body(0, LINKED as usize), 3, 5, "https://example.com").expect("링크");
+    for (para, at) in [(LINKED, 6), (HOLLOW, 2)] {
+        core.insert_click_here_field_at(0, para as usize, at, "안내", "", "이름", true).expect("누름틀");
+    }
+    core.insert_text_native(0, LINKED as usize, 6, "값").expect("값");
+    core.insert_footnote_native(0, NOTED as usize, 1).expect("각주");
+    let paras = &mut core.document_mut().sections[0].paragraphs;
+    let mut id = 100;
+    let mut copy = |p: &mut Paragraph| {
+        for c in &mut p.controls {
+            if let Control::Field(f) = c {
+                // 원래 링크 색을 적어 두는 rhwp만의 정보는 한글이 만든 문서에 없다.
+                (f.field_id, f.hyperlink_format) = (id, None);
+                id += 1;
+            }
+        }
+        p.clone()
+    };
+    let mut both = || [LINKED, HOLLOW].map(|i| copy(&mut paras[i as usize]));
+    let (cell, note, _) = (both(), both(), both());
+    let Control::Table(t) = &mut paras[1].controls[0] else { panic!("표 아님") };
+    t.cells[0].paragraphs.extend(cell);
+    let Some(Control::Footnote(n)) = paras[NOTED as usize].controls.first_mut() else { panic!("각주 아님") };
+    n.paragraphs.extend(note);
+    core.document_mut().sections[0].raw_stream = None;
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+const LINKED: u32 = 2;
+const HOLLOW: u32 = 3;
+const NOTED: u32 = 4;
+
+/// `field_fixture`에서 필드가 든 두 문단의 자리: 본문, 칸 0, 각주.
+fn field_spots(o: &[u8]) -> Vec<[TextPos; 2]> {
+    let e = DocEngine::open(o).unwrap();
+    let last = |para: u32| {
+        let host = &e.core_for_test().document().sections[0].paragraphs[para as usize];
+        let count = match &host.controls[0] {
+            Control::Table(t) => t.cells[0].paragraphs.len(),
+            Control::Footnote(n) => n.paragraphs.len(),
+            _ => panic!("표도 각주도 아님"),
+        } as u32;
+        [count - 2, count - 1].map(|q| TextPos { section: 0, para, offset: 0, cell: vec![CellStep { control: 0, cell: 0, para: q }] })
+    };
+    vec![[body(LINKED, 0), body(HOLLOW, 0)], last(1), last(NOTED)]
+}
+
+#[test]
+fn a_link_keeps_the_text_that_replaces_its_own() {
+    for hwpx in [false, true] {
+        let o = field_fixture(hwpx);
+        for [linked, _] in field_spots(&o) {
+            assert_eq!(laid(&DocEngine::open(&o).unwrap(), &linked).2, [(3, 5), (6, 7)], "hwpx={hwpx} {linked:?}");
+            // 끝 글자, 끝에 걸친 범위. 본문에서는 앞, 첫 글자, 전체, 바로 뒤도.
+            stays_in_place(&o, &linked, (4, 5), "새로운 말");
+            stays_in_place(&o, &linked, (4, 6), "새로운 말");
+            if linked.cell.is_empty() {
+                for range in [(2, 3), (3, 4), (3, 5), (5, 6)] {
+                    stays_in_place(&o, &linked, range, "새로운 말");
+                }
+                for range in [(4, 5), (3, 5), (4, 6)] {
+                    stays_in_place(&o, &linked, range, "");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn text_beside_a_form_field_stays_out_of_it() {
+    for hwpx in [false, true] {
+        let o = field_fixture(hwpx);
+        for [linked, hollow] in field_spots(&o) {
+            assert_eq!(laid(&DocEngine::open(&o).unwrap(), &hollow).2, [(2, 2)], "hwpx={hwpx} {hollow:?}");
+            // 값이 있는 누름틀과 빈 누름틀의 바로 뒤. 본문에서는 값, 끝에 걸친 범위, 빈 누름틀의 바로 앞도.
+            stays_in_place(&o, &linked, (7, 8), "새로운 말");
+            stays_in_place(&o, &hollow, (2, 3), "새로운 말");
+            if linked.cell.is_empty() {
+                for new in ["새로운 말", ""] {
+                    stays_in_place(&o, &linked, (6, 7), new);
+                    stays_in_place(&o, &linked, (6, 8), new);
+                    stays_in_place(&o, &hollow, (1, 2), new);
+                }
+            }
+        }
+    }
+}
+
+/// 형광펜을 칠한 낱말을 바꾸면 새 낱말에 칠이 남고, 곁의 글을 바꾸면 칠이 번지지 않는다.
+#[test]
+fn a_highlight_covers_the_word_that_replaces_its_own() {
+    use rhwp::model::paragraph::RangeTag;
+
+    let painted = |e: &DocEngine| {
+        let p = para_of(e, &body(2, 0));
+        let at = |raw: u32| p.char_offsets.partition_point(|&o| o < raw);
+        let tags: Vec<_> = p.range_tags.iter().map(|t| (at(t.start), at(t.end))).collect();
+        let marks: Vec<_> = p.markpen_marks.iter().map(|m| m.char_idx).collect();
+        (tags, marks)
+    };
+    let mut core = rhwp::DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages: 1 })).expect("열기");
+    let sec = &mut core.document_mut().sections[0];
+    sec.paragraphs[2].range_tags = vec![RangeTag { start: 3, end: 5, tag: 0x0200_FFFF }];
+    sec.raw_stream = None;
+    let hwp = core.export_hwp_native().expect("내보내기");
+    let hwpx = rhwp::DocumentCore::from_bytes(&hwp).expect("열기").export_hwpx_native().expect("내보내기");
+    for o in [hwp, hwpx] {
+        let mut e = DocEngine::open(&o).unwrap();
+        let before = painted(&e);
+        assert_eq!(before.1, [3, 5]);
+        for (a, b, new, end) in [(3, 5, "새로운 말", 8), (4, 5, "새말", 6), (2, 3, "ㄱㄴ", 6), (5, 6, "ㄱㄴ", 5)] {
+            let start = if a < 3 { 4 } else { 3 };
+            let expect: String = text(&e, 2).chars().skip(a).take(b - a).collect();
+            e.apply(&[replace(body(2, a as u32), body(2, b as u32), new, &expect)], 0).unwrap();
+            let want = (before.0.iter().map(|_| (start, end)).collect::<Vec<_>>(), vec![start, end]);
+            assert_eq!(painted(&e), want, "{a}..{b}");
+            let saved = save(&mut e);
+            assert_eq!(painted(&DocEngine::open(&saved).unwrap()), want, "{a}..{b}: 저장본");
+            e.undo(10).unwrap().unwrap();
+            assert_eq!(painted(&e), before);
+            assert!(save(&mut e) == o, "{a}..{b}: 되돌린 저장본");
+        }
     }
 }

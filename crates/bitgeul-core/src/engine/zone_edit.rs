@@ -634,7 +634,7 @@ fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<
             Ok(at.clone())
         }
         EditCmd::ReplaceRange { end, text, .. } => {
-            swap::put(&mut paras_mut(core, at)?[p], a, end.offset as usize, text);
+            swap::put(&mut paras_mut(core, at)?[p], a, end.offset as usize, text)?;
             insert(core, at, "")?;
             Ok(spot(at, p, a + text.chars().count()))
         }

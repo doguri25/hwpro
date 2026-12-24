@@ -51,7 +51,7 @@ pub(crate) enum Undo {
     /// 배치 표지(`marks`)로 되살린다(줄 배치·화면까지 명령 전으로 돌아온다). `inserted`는 넣기면 넣은 그림 자리
     /// (결과·커서). 조각 수명은 `Fragment`와 같다.
     PicRestore { section: u32, frag: u32, marks: picture::LayoutMarks, inserted: Option<PicRef> },
-    /// 개체 곁의 글을 바꾼 명령 되돌리기(`swap.rs`): 바꾸기 전 문단의 사본. `at`은 옛 글의 끝(커서).
+    /// 개체·필드·형광펜 곁의 글을 바꾼 명령 되돌리기(`swap.rs`): 바꾸기 전 문단의 사본. `at`은 옛 글의 끝(커서).
     Paragraph { at: TextPos, before: swap::Before },
     /// 모양 명령 되돌리기(M3d, `format.rs`): 명령 **전에** 잡은 문단마다의 글자 모양 구간·문단 모양 id·스타일 id.
     /// 거꾸로 차례로 지금 값과 다른 것만 되살린다. 문단들은 한 그릇 안의 이어진 무리다.
@@ -376,11 +376,12 @@ pub(crate) fn range_text(p: &Paragraph, a: u32, b: u32) -> String {
 }
 
 /// `[start, end)` 안쪽(양 끝 제외)에 컨트롤이 붙어 있거나 첫 글자가 자동 번호의 자리표인가. 바꾸면 그 개체가 지워지거나 번호가
-/// 제 글자를 잃는다.
+/// 제 글자를 잃는다. 닿아 있는 것의 자리를 지킬 수 없는 곳도 함께 거절한다.
 pub(crate) fn control_inside(p: &Paragraph, start: u32, end: u32) -> bool {
     let (start, end) = (start as usize, end as usize);
     let owned = |c: &Control| matches!(c, Control::AutoNumber(_)) && p.text.chars().nth(start).is_some_and(|c| matches!(c, ' ' | '\u{FFFC}'));
     positions_of(p).into_iter().zip(&p.controls).any(|(at, c)| (start < at && at < end) || (at == start && owned(c)))
+        || swap::is_adrift(p, start, end)
 }
 
 /// 바꾸기 범위의 지금 문서 검사: 글이 `expect`와 글자 그대로 같고 안쪽에 컨트롤이 없다. 틀리면 `BAD_POSITION`.
