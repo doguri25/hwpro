@@ -16,6 +16,8 @@
 //! `BITGEUL_ENDNOTE_SHIFT=1`(고친 문단의 높이가 달라진 만큼 같은 미주의 뒤 문단을 민다),
 //! `BITGEUL_ENDNOTE_FOLD=1`(rhwp가 미주의 줄을 원래 구역의 본문 폭으로 접으므로, 고치는 동안 그 폭을 그려지는 단의 폭에 맞춘다),
 //! `BITGEUL_ENDNOTE_CLEAR=1`(고친 문단의 줄 배치를 비운다. 그릴 때마다 단 폭으로 접고, 저장본에도 줄이 없다),
+//! `BITGEUL_ENDNOTE_FIRST=clear|number`(미주 첫 문단만: 줄을 비운다 / 번호를 글로 바꾼 사본을 접어 그 줄을 쓴다),
+//! `BITGEUL_ENDNOTE_HEADS=1`(미주의 첫 문단만 고친다),
 //! `BITGEUL_ENDNOTE_INNER=1`(안쪽만 열린 본문 문단의 미주도 고쳐 본다. 지금 규칙으로는 저장이 거절되고, 화면만 본다).
 //! 남의 문서이므로 형식과 순번, 숫자만 찍는다.
 #![cfg(feature = "testkit")]
@@ -38,6 +40,7 @@ use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::footnote::{Endnote, FootnoteNumbering, FootnotePlacement};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
+use rhwp::renderer::{format_number, NumberFormat};
 use rhwp::DocumentCore;
 use serde_json::Value;
 
@@ -838,12 +841,30 @@ struct Help {
     shift: bool,
     fold: bool,
     clear: bool,
+    first: First,
+}
+
+/// 번호가 붙어 그려지는 미주 첫 문단의 줄. rhwp는 접을 때 번호의 폭을 세지 않는다.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum First {
+    /// 다른 문단과 같이 다룬다.
+    #[default]
+    Same,
+    /// 줄을 비운다.
+    Clear,
+    /// 번호를 글로 바꾼 사본을 접어 그 줄을 옮긴다.
+    Number,
 }
 
 impl Help {
     fn from_env() -> Help {
         let on = |name: &str| env(&format!("BITGEUL_ENDNOTE_{name}")).is_some();
-        Help { shift: on("SHIFT"), fold: on("FOLD"), clear: on("CLEAR") }
+        let first = match env("BITGEUL_ENDNOTE_FIRST").as_deref() {
+            Some("clear") => First::Clear,
+            Some("number") => First::Number,
+            _ => First::Same,
+        };
+        Help { shift: on("SHIFT"), fold: on("FOLD"), clear: on("CLEAR"), first }
     }
 }
 
@@ -856,6 +877,9 @@ fn change(core: &mut DocumentCore, spot: &Spot, op: &str, help: Help) -> Result<
         d.margin_right = d.width.saturating_sub(d.margin_left).saturating_sub((spot.width * 75.0).round() as u32);
     }
     let done = write(core, at, op);
+    if help.first == First::Number && at.np == 0 && done.is_ok() {
+        fold_numbered(core, at)?;
+    }
     core.document_mut().sections[at.s].section_def.page_def.margin_right = right;
     let old = done?;
     if help.shift {
@@ -865,7 +889,55 @@ fn change(core: &mut DocumentCore, spot: &Spot, op: &str, help: Help) -> Result<
         let end = at.np + usize::from(op == SPLIT);
         paras_mut(core, at)[at.np..=end].iter_mut().for_each(|p| p.stored_text_partition_dirty = true);
     }
+    if help.first == First::Clear && at.np == 0 {
+        paras_mut(core, at)[0].stored_text_partition_dirty = true;
+    }
     as_saved(core, at);
+    Ok(())
+}
+
+/// 미주 첫 문단에 붙어 그려지는 번호의 글과, 그 대신 지워지는 앞 글자 수(rhwp의 `prepend_endnote_marker_text`).
+fn number_text(n: &Endnote) -> (String, usize) {
+    let p = &n.paragraphs[0];
+    let field = p.controls.iter().zip(p.control_text_positions()).find_map(|(c, at)| match c {
+        Control::AutoNumber(a) if at == 0 && a.number_type == AutoNumberType::Endnote => Some(a),
+        _ => None,
+    });
+    let decimal = |f: u8| format_number(n.number, NumberFormat::from_hwp_format(f));
+    let letter = |c: u16| char::from_u32(u32::from(c)).filter(|c| *c != '\0');
+    let some = |c: char| Some(c).filter(|c| *c != '\0');
+    let (before, number, after, lead) = match field {
+        Some(a) => (some(a.prefix_char), decimal(a.format), some(a.suffix_char), usize::from(p.text.starts_with(' '))),
+        None => {
+            let blank = p.text.chars().take_while(|c| matches!(c, ' ' | '\u{a0}' | '\u{2007}')).count();
+            let after = letter(n.after_decoration_letter).unwrap_or(')');
+            (letter(n.before_decoration_letter), decimal(n.number_shape as u8), Some(after), blank)
+        }
+    };
+    let blank = field.is_none().then_some(' ');
+    (before.into_iter().chain(number.chars()).chain(after).chain(blank).collect(), lead)
+}
+
+/// 미주 첫 문단의 줄을, 번호가 글로 들어 있는 사본을 접어 얻는다.
+fn fold_numbered(core: &mut DocumentCore, at: &At) -> Result<(), String> {
+    let Control::Endnote(n) = &core.document().sections[at.s].paragraphs[at.p].controls[at.c] else { return Err("미주".into()) };
+    let ((number, lead), mut kept) = (number_text(n), n.paragraphs[0].clone());
+    let len = number.chars().count();
+    let mut made = kept.clone();
+    let shape = made.char_shape_id_at(0);
+    made.delete_text_at(0, lead);
+    made.insert_text_at(0, &number);
+    if let Some(id) = shape {
+        made.apply_char_shape_range(0, len, id);
+    }
+    let by = kept.char_offsets.get(lead).zip(made.char_offsets.get(len)).map_or(0, |(a, b)| i64::from(*b) - i64::from(*a));
+    paras_mut(core, at)[0] = made;
+    core.insert_text_in_footnote_native(at.s, at.p, at.c, 0, len, "").map_err(|x| short(&x))?;
+    kept.line_segs = std::mem::take(&mut paras_mut(core, at)[0].line_segs);
+    for l in kept.line_segs.iter_mut().skip(1) {
+        l.text_start = (i64::from(l.text_start) - by).max(0) as u32;
+    }
+    paras_mut(core, at)[0] = kept;
     Ok(())
 }
 
@@ -1073,12 +1145,13 @@ struct Spot {
 fn ready(e: &DocEngine, now: &Scene) -> Vec<Spot> {
     let (core, base) = (e.core_for_test(), e.base_for_test());
     let inner = env("BITGEUL_ENDNOTE_INNER").is_some();
+    let heads = env("BITGEUL_ENDNOTE_HEADS").is_some();
     let one = |(k, from): (&(usize, usize), &At)| {
         let open = base.as_ref().is_some_and(|b| match b.unit_lock(from.s as u32, from.p as u32) {
             UnitLock::Inner(_) => inner,
             lock => *lock == UnitLock::Open,
         });
-        if !from.path.is_empty() || !open {
+        if !from.path.is_empty() || !open || (heads && from.np > 0) {
             return None;
         }
         let paras = paras_of(core, from);
