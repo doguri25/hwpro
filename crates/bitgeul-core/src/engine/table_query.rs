@@ -8,7 +8,7 @@
 //! - `locked`: 보기 전용 문서는 모두 참. 아니면 실을 표가 하나라도 있을 때 병합 기준을 만들고(못 만들면 보기 전용으로
 //!   바뀌고 모두 참) 표를 품은 최상위 문단이 통째로 열려 있는지(`Need::Whole`) 묻는다. 표 없는 쪽만 묻는 동안에는
 //!   기준을 만들지 않는다.
-//! - `over`: 그 표 위에 그려진 글상자의 네모(`caret::covered`). 그림 목록의 것과 같다.
+//! - `over`: 그 표 위에 그려진 글상자의 네모(`DocEngine::covered`). 그림 목록의 것과 같다.
 //! - 단위: 자리·크기는 쪽 px, 안 여백·칸 너비는 HU를 `HU_PER_PX`(75)로 나눈다.
 
 use std::collections::HashMap;
@@ -18,7 +18,7 @@ use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 use serde_json::Value;
 
-use super::caret::{covered, table_of};
+use super::caret::table_of;
 use super::error::EngineError;
 use super::picture::anchor_of;
 use super::place;
@@ -165,14 +165,10 @@ fn cell_box(c: &Value, at: &TableRef, table: &Table, by_pos: &HashMap<(u16, u16)
     })
 }
 
-/// 쪽 `page`의 표 목록. `locked`는 모두 참으로 채운다(부른 쪽이 기준을 만든 뒤 고친다). 쪽 밖이면 빈 목록.
-fn page_items(core: &DocumentCore, page: u32) -> Vec<TableItem> {
+/// 쪽 `page`의 표 목록. `layout`은 그 쪽의 개체 목록이다. `locked`는 모두 참으로 채운다(부른 쪽이 기준을 만든 뒤 고친다).
+fn page_items(core: &DocumentCore, page: u32, layout: &str) -> Vec<TableItem> {
     let mut out = Vec::new();
-    if page >= core.page_count() {
-        return out;
-    }
-    let Some(json) = core.get_page_control_layout_native(page).ok() else { return out };
-    let Ok(v) = serde_json::from_str::<Value>(&json) else { return out };
+    let Ok(v) = serde_json::from_str::<Value>(layout) else { return out };
     let Some(controls) = v.get("controls").and_then(Value::as_array) else { return out };
     for c in controls {
         if out.len() >= TABLES_PER_PAGE_MAX {
@@ -218,14 +214,15 @@ impl DocEngine {
     pub fn tables(&mut self, pages: &[u32]) -> Result<DocTables, EngineError> {
         let mut seen: Vec<u32> = Vec::new();
         let mut result = Vec::new();
+        self.read_kept_layout(pages);
         for &page in pages {
             if seen.contains(&page) {
                 continue;
             }
             seen.push(page);
-            self.settle();
-            let mut tables = page_items(&self.core, page);
-            for under in if tables.is_empty() { Vec::new() } else { covered(&self.core, page, table_of) } {
+            let layout = self.page_layout(page);
+            let mut tables = layout.map_or_else(Vec::new, |l| page_items(&self.core, page, &l));
+            for under in if tables.is_empty() { Vec::new() } else { self.covered(page, table_of) } {
                 if let Some(item) = tables.iter_mut().find(|i| under.is(&i.at, i.x, i.y)) {
                     item.over = under.over;
                 }
@@ -278,5 +275,39 @@ mod tests {
         let r = e.tables(&[0]).unwrap();
         assert_eq!(r.pages[0].tables.len(), 2);
         assert!(r.pages[0].tables.iter().all(|t| t.locked));
+    }
+
+    /// 배치 안에서는 수정 번호가 오르지 않은 채 문서가 바뀐다. 그 앞이나 그때 읽은 목록을 뒤에 다시 쓰지 않는다. 배치 밖에서 바뀐 뒤에도 같다.
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn a_list_is_not_kept_past_a_change() {
+        let mut e = DocEngine::open(&crate::testkit::zone_fixture(true)).unwrap();
+        assert!(e.copies_tables(), "베끼는 표가 있는 문서에서만 기억한다");
+        let list = |e: &mut DocEngine| format!("{:?}", e.tables(&[0]).unwrap().pages);
+        // 칸 하나를 세 줄 늘려 표가 커지게 한다.
+        let split = |e: &mut DocEngine| {
+            for _ in 0..3 {
+                e.core.split_paragraph_in_cell_by_path(0, 1, &[(0, 1, 0)], 1, None).unwrap();
+            }
+        };
+        let mut last = list(&mut e);
+        for batch in [true, false] {
+            if batch {
+                e.begin_batch().unwrap();
+                split(&mut e);
+                list(&mut e);
+                split(&mut e);
+                e.end_batch().unwrap();
+            } else {
+                split(&mut e);
+                e.after_change();
+            }
+            let after = list(&mut e);
+            e.trim_caches();
+            e.kept.clear();
+            assert_eq!(after, list(&mut e), "배치 {batch}");
+            assert_ne!(last, after, "배치 {batch}");
+            last = after;
+        }
     }
 }

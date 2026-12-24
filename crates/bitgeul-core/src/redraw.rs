@@ -11,12 +11,19 @@
 //! `DocEngine::settle`). 버리는 것은 언제든 다시 셈할 수 있는 것뿐이다. 칸 글을 고친 표의 표식(`text_reflowed_tables`)도 주소로
 //! 기억하지만 저장할 때 쓰는 **지켜야 할** 것이고, 여기서 건드리지 않는다(`engine::zone_edit::keep_tables`가 지킨다).
 //!
+//! 버리면 rhwp가 그려 둔 쪽 나무도 함께 사라져(셈만 비우는 공개 함수가 없다) 같은 쪽을 물을 때마다 새로 짓게 된다. 그래서 엔진은 버리지
+//! 않아도 되는 것을 `Kept`에 적어 둔다.
+//!
 //! 남는 것: 한 번에 그리는 동안에는 버리지 못한다. 여러 쪽을 이어 그리는 PDF와, 한 쪽 안에서 머리말과 꼬리말을 모두 베끼고 둘 다 칸 안에
 //! 표가 든 경우는 앞에서 풀린 표의 셈을 뒤의 표가 물려받을 수 있다.
 
+use std::sync::Arc;
+
+use rhwp::diagnostics::perf_counters::page_tree_builds;
 use rhwp::model::control::Control;
 use rhwp::model::document::Document;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::renderer::render_tree::PageRenderTree;
 use rhwp::DocumentCore;
 
 /// 놓기 엔진의 셈과 그려 둔 쪽 나무를 모두 버린다. 그림은 달라지지 않는다.
@@ -33,6 +40,80 @@ pub(crate) fn settle(core: &mut DocumentCore) {
     if copies_tables(core.document()) {
         forget(core);
     }
+}
+
+/// 쪽 개체 목록을 기억하는 쪽 수. 화면은 한 번에 8쪽까지 묻는다.
+const LAYOUTS_MAX: usize = 8;
+
+/// 베껴 그리는 문서에서 버리지 않고 다시 쓸 수 있는 것. 문서가 바뀔 수 있는 곳마다 `clear`로 지우고, 배치 안에서는 아무것도 적지 않는다.
+///
+/// rhwp에 남은 쪽 나무는 마지막 `forget` 뒤 맨 처음 지은 것 하나만 믿는다: 두 번째부터는 앞의 셈을 물려받았을 수 있다. 그래서 그 뒤로 쪽을
+/// **한 번만** 지었을 때만 남은 것으로 치고, rhwp가 세는 쪽 짓기 수(프로세스 전체)가 그대로인지로 확인한다. 다른 길이 이 문서를
+/// 그렸거나 다른 스레드가 다른 문서를 그렸으면 수가 달라져 버리는 쪽으로 기운다.
+#[derive(Default)]
+pub(crate) struct Kept {
+    /// 마지막 `forget` 때의 짓기 수.
+    forgot: Option<u64>,
+    /// 나무가 남은 쪽과 그때의 짓기 수.
+    page: Option<(u32, u64)>,
+    /// 버린 직후에 지은 쪽 개체 목록(`get_page_control_layout_native`). 오래된 것부터 지운다.
+    layouts: Vec<(u32, Arc<str>)>,
+    /// 버린 직후에 우리가 지은 나무 하나. rhwp는 `build_page_render_tree`의 나무를 남기지 않는다.
+    tree: Option<(u32, Arc<PageRenderTree>)>,
+    /// 배치 안이라 적지 않는다.
+    pub shut: bool,
+}
+
+impl Kept {
+    pub fn clear(&mut self) {
+        *self = Kept { shut: self.shut, ..Kept::default() };
+    }
+
+    /// 방금 버렸다(`forget`).
+    pub fn forgot(&mut self) {
+        (self.page, self.forgot) = (None, (!self.shut).then(page_tree_builds));
+    }
+
+    /// 방금 쪽 `page`를 rhwp가 나무를 남기는 길로 그렸다. 버린 뒤 지은 것이 그 하나뿐이면 남은 것으로 적는다.
+    pub fn mark(&mut self, page: u32) {
+        let now = page_tree_builds();
+        if self.forgot.is_some_and(|n| now == n + 1) {
+            self.page = Some((page, now));
+        }
+    }
+
+    /// 버리지 않고 다시 볼 수 있는 쪽.
+    pub fn page(&self) -> Option<u32> {
+        self.page.filter(|(_, n)| *n == page_tree_builds()).map(|(p, _)| p)
+    }
+
+    pub fn layout(&self, page: u32) -> Option<Arc<str>> {
+        self.layouts.iter().find(|(p, _)| *p == page).map(|(_, l)| l.clone())
+    }
+
+    pub fn put_layout(&mut self, page: u32, layout: Arc<str>) {
+        if !self.shut {
+            if self.layouts.len() >= LAYOUTS_MAX {
+                self.layouts.remove(0);
+            }
+            self.layouts.push((page, layout));
+        }
+    }
+
+    pub fn tree(&self, page: u32) -> Option<Arc<PageRenderTree>> {
+        self.tree.as_ref().filter(|(p, _)| *p == page).map(|(_, t)| t.clone())
+    }
+
+    pub fn put_tree(&mut self, page: u32, tree: Arc<PageRenderTree>) {
+        if !self.shut {
+            self.tree = Some((page, tree));
+        }
+    }
+}
+
+/// 이제까지 쪽을 지은 횟수. 그대로면 그 사이의 답은 남은 나무에서만 나왔다.
+pub(crate) fn builds() -> u64 {
+    page_tree_builds()
 }
 
 /// rhwp가 그릴 때 베끼는 문단에 표가 있는가: 줄이 없는 문단이 있는 머리말·꼬리말의 표, 글상자의 표, 또는 미주가 있는 문서의 모든 표.

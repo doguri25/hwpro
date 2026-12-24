@@ -106,8 +106,7 @@ impl Covered {
     }
 }
 
-/// `which`가 고르는 것(`picture_of`·`table_of`)마다 그 위에 그려진 글상자(`box_under`가 받는 네모). 머리말·바탕쪽·각주 안의 것은 보지 않는다.
-pub(in crate::engine) fn covered(core: &DocumentCore, page: u32, which: fn(&RenderNode) -> Option<PicRef>) -> Vec<Covered> {
+fn covered(core: &DocumentCore, tree: &PageRenderTree, which: fn(&RenderNode) -> Option<PicRef>) -> Vec<Covered> {
     type Which = fn(&RenderNode) -> Option<PicRef>;
     fn walk(core: &DocumentCore, node: &RenderNode, which: Which, out: &mut Vec<(BoundingBox, Covered)>) {
         for c in painted(node) {
@@ -129,13 +128,8 @@ pub(in crate::engine) fn covered(core: &DocumentCore, page: u32, which: fn(&Rend
             walk(core, c, which, out);
         }
     }
-    if !has_shapes(core) {
-        return Vec::new();
-    }
     let mut out = Vec::new();
-    if let Ok(tree) = core.build_page_render_tree(page) {
-        walk(core, &tree.root, which, &mut out);
-    }
+    walk(core, &tree.root, which, &mut out);
     out.into_iter().map(|(_, c)| c).collect()
 }
 
@@ -233,6 +227,15 @@ pub(super) fn mark(core: &DocumentCore, pos: &TextPos) -> Option<TextPos> {
 }
 
 impl DocEngine {
+    /// `which`가 고르는 것(`picture_of`·`table_of`)마다 그 위에 그려진 글상자(`box_under`가 받는 네모). 머리말·바탕쪽·각주 안의 것은 보지
+    /// 않는다.
+    pub(in crate::engine) fn covered(&mut self, page: u32, which: fn(&RenderNode) -> Option<PicRef>) -> Vec<Covered> {
+        if !has_shapes(&self.core) {
+            return Vec::new();
+        }
+        self.page_tree(page).map_or_else(Vec::new, |tree| covered(&self.core, &tree, which))
+    }
+
     /// `pos`의 글상자가 그려진 쪽에서 읽은 것들. 글이 이어진 다른 글상자로 넘친 것이면 여럿이다.
     fn box_shown(&mut self, pos: &TextPos, trees: &mut Trees) -> Vec<Shown> {
         let (first, last) = page_range(&self.core, pos.section, pos.para);
@@ -279,13 +282,14 @@ impl DocEngine {
         if !(x.is_finite() && y.is_finite()) || !has_shapes(&self.core) {
             return None;
         }
-        let tree = self.core.build_page_render_tree(page).ok()?;
+        let tree = self.page_tree(page)?;
         let node = match box_under(&tree, x, y)? {
             Top::Box(node) => node,
             // rhwp의 누르기는 그 뒤의 글상자를 고른다.
             Top::Text => {
                 let at = glyphs::para_at(&tree, x, y).0?;
                 let caret = self.para_hit(&tree, page, (x, y), &at)?;
+                self.settle_marks(&caret.pos);
                 return Some(Some(self.side_of_hit(caret, x)));
             }
         };

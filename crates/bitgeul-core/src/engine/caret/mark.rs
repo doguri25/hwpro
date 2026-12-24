@@ -72,6 +72,13 @@ impl DocEngine {
         Ok(self.marks(pos).into_iter().find(|m| m.control == after).map(|m| m.rect).or(plain))
     }
 
+    /// `pos`에 각주 번호가 달려 `mark_before`가 쪽을 그리게 되면 먼저 버린다.
+    pub(super) fn settle_marks(&mut self, pos: &TextPos) {
+        if !notes_at(&self.core, pos).is_empty() {
+            self.settle();
+        }
+    }
+
     /// `rect` 줄에서 가운데가 `x`보다 왼쪽인 마지막 번호.
     fn mark_before(&mut self, pos: &TextPos, rect: Option<&CaretRect>, x: f64) -> Option<Mark> {
         self.marks(pos).into_iter().rfind(|m| m.middle < x && rect.is_none_or(|r| same_row(r, &m.rect)))
@@ -120,6 +127,7 @@ impl DocEngine {
             },
             _ => return Ok(m),
         };
+        self.settle_marks(&m.pos);
         if let Some(mark) = self.mark_before(&m.pos, m.rect.as_ref(), limit) {
             (m.rect, m.after) = (Some(mark.rect), Some(mark.control));
         }

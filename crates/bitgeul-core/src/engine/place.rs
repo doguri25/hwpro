@@ -24,14 +24,25 @@ pub(crate) fn place_width(core: &DocumentCore, at: &TextPos) -> Result<u32, Engi
     w.ok_or_else(|| EngineError::edit_failed("놓일 자리 너비를 읽지 못함"))
 }
 
+/// 쪽 `page`의 첫 문단 (구역, 문단).
+fn page_start(core: &DocumentCore, page: u32) -> Option<(u32, u32)> {
+    let v: Value = serde_json::from_str(&core.get_position_of_page_native(page as usize).ok()?).ok()?;
+    Some((u32::try_from(v.get("sec")?.as_u64()?).ok()?, u32::try_from(v.get("para")?.as_u64()?).ok()?))
+}
+
+/// 최상위 문단 `(section, para)`가 쪽 `page`에 놓일 만한가(쪽마다의 첫 문단만 본다). 다음 쪽이 그 문단으로 시작하면 이 쪽에서 이어진 것일 수
+/// 있어 그렇다고 답한다.
+pub(crate) fn may_be_on(core: &DocumentCore, page: u32, section: u32, para: u32) -> bool {
+    let key = (section, para);
+    page_start(core, page).is_some_and(|s| s <= key)
+        && (page + 1 >= core.page_count() || page_start(core, page + 1).is_some_and(|next| key <= next))
+}
+
 /// 최상위 문단 `(section, para)`가 놓인 쪽의 길잡이(첫 쪽 후보, 끝 쪽 후보). 쪽마다 첫 문단(`get_position_of_page_native`)을
 /// 이분 탐색한다. 못 읽으면 (0, 0).
 pub(crate) fn page_range(core: &DocumentCore, section: u32, para: u32) -> (u32, u32) {
     let count = core.page_count();
-    let start = |i: u32| -> Option<(u32, u32)> {
-        let v: Value = serde_json::from_str(&core.get_position_of_page_native(i as usize).ok()?).ok()?;
-        Some((u32::try_from(v.get("sec")?.as_u64()?).ok()?, u32::try_from(v.get("para")?.as_u64()?).ok()?))
-    };
+    let start = |i: u32| page_start(core, i);
     let key = (section, para);
     // 첫 문단이 `key` 이하인 쪽 수(쪽 차례로 늘어난다).
     let (mut lo, mut hi) = (0u32, count);

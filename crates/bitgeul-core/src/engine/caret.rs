@@ -17,7 +17,6 @@ mod note;
 mod word;
 mod zone;
 
-pub(super) use boxed::covered;
 pub(super) use glyphs::{picture_of, table_of};
 
 use std::cmp::Ordering;
@@ -38,7 +37,7 @@ use self::glyphs::ParaGlyphs;
 use self::note::Note;
 use super::edit::{positions_of, split_slot, EndKeep};
 use super::error::EngineError;
-use super::place::page_range;
+use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
 use super::zone::{caret_zone, paragraphs};
@@ -46,6 +45,7 @@ use super::DocEngine;
 use crate::protocol::{
     Caret, CaretAt, CaretRect, CaretZone, CellStep, ErrorCode, Motion, Moved, SelRect, Selection, TextPos,
 };
+use crate::redraw;
 
 /// 물러선 선택 사각형 계산이 보는 최대 글자 수.
 pub const SELECTION_FALLBACK_MAX: u32 = 4096;
@@ -401,12 +401,18 @@ impl DocEngine {
     /// 머리말·꼬리말에 들어온 쪽을 잊는다.
     pub fn hit(&mut self, page: u32, x: f32, y: f32) -> Result<Option<Caret>, EngineError> {
         let (px, py) = (f64::from(x), f64::from(y));
-        self.settle();
+        // 각주가 있는 쪽은 누를 때마다 나무를 새로 짓는다.
+        let notes = self.core.page_has_footnote_footholds_native(page);
+        if notes {
+            self.settle();
+        }
         let caret = match self.note_hit(page, px, py).or_else(|| self.box_hit(page, px, py)) {
             Some(caret) => caret,
             None => {
-                self.settle();
-                self.body_hit(page, x, y)?.map(|c| self.side_of_hit(c, f64::from(x)))
+                let ask = |e: &mut DocEngine| Ok(e.body_hit(page, x, y)?.map(|c| e.side_of_hit(c, f64::from(x))));
+                let caret = self.look((!notes).then_some(page), ask);
+                self.kept.mark(page);
+                caret?
             }
         };
         if caret.is_some() {
@@ -525,8 +531,55 @@ impl DocEngine {
     /// 본문·칸의 자리를 물으면 들어온 쪽을 잊는다.
     pub fn caret_rect(&mut self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
         self.note_place(pos);
+        self.look_caret(pos)
+    }
+
+    /// `rect_of`를 앞서 지은 쪽의 셈에 물들지 않게 묻는다.
+    fn look_caret(&mut self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
+        let rect = self.look(self.kept_for(&[pos]), |e| e.rect_of(pos));
+        if let Ok(Some(r)) = &rect {
+            if self.is_plain(pos) {
+                self.kept.mark(r.page);
+            }
+        }
+        rect
+    }
+
+    /// 커서와 선택을 남은 나무에서 읽는 자리인가: 본문이나 칸의, 개체가 들지 않은 문단. 나머지는 물을 때마다 나무를 새로 짓는다.
+    fn is_plain(&self, pos: &TextPos) -> bool {
+        let para = container(&self.core, pos).ok().and_then(|ps| ps.get(leaf(pos) as usize));
+        para.is_some_and(|p| !has_inline(p)) && caret_zone(&self.core, pos).is_none()
+    }
+
+    /// 나무가 남은 쪽(`Kept::page`)이 `at`이 모두 놓일 만한 쪽이면 그 쪽. 틀려도 `look`이 알아차리고 다시 묻는다.
+    fn kept_for(&self, at: &[&TextPos]) -> Option<u32> {
+        let page = self.kept.page()?;
+        at.iter().all(|p| self.is_plain(p) && may_be_on(&self.core, page, p.section, p.para)).then_some(page)
+    }
+
+    /// 쪽을 새로 짓지 않고 `page`에서 읽은 커서.
+    fn caret_left_on(&mut self, page: u32, pos: &TextPos) -> Option<CaretRect> {
+        let built = redraw::builds();
+        let rect = self.rect_of(pos).ok().flatten().filter(|r| r.page == page);
+        rect.filter(|_| redraw::builds() == built)
+    }
+
+    /// 버리고 `pos`가 놓인 쪽을 맨 처음 지어 그 나무를 남긴다. 그 뒤에 무엇을 짓든 그 쪽의 나무는 그대로다. 다시 읽어 확실할 때만 그 쪽을 주고,
+    /// 아니면 버리기만 한다.
+    fn settle_on(&mut self, pos: &TextPos) -> Option<u32> {
         self.settle();
-        self.rect_of(pos)
+        if !self.copies_tables() || !self.is_plain(pos) {
+            return None;
+        }
+        let page = self.rect_of(pos).ok().flatten().map(|r| r.page);
+        if let Some(page) = page {
+            self.kept.mark(page);
+        }
+        let left = page.filter(|p| self.kept.page() == Some(*p) && self.caret_left_on(*p, pos).is_some());
+        if left.is_none() {
+            self.settle();
+        }
+        left
     }
 
     /// `doc_caret`의 답: `caret_rect`에 자리의 종류를 붙인다. `after`는 `Caret.after`다.
@@ -617,8 +670,9 @@ impl DocEngine {
     /// `BAD_POSITION`이다. 각주 번호 앞의 끝은 번호 바로 뒤로 옮긴다.
     pub fn select(&mut self, anchor: &TextPos, focus: &TextPos) -> Result<Selection, EngineError> {
         self.note_place(anchor);
-        self.settle();
-        self.selection_of(anchor, focus, None, &mut Trees::default())
+        // 칸의 선택은 rhwp가 늘 새로 짓는다.
+        let page = if anchor.cell.is_empty() && focus.cell.is_empty() { self.kept_for(&[anchor, focus]) } else { None };
+        self.look(page, |e| e.selection_of(anchor, focus, None, &mut Trees::default()))
     }
 
     /// `select`에서 들어온 쪽을 잊는 일만 뺀 것(찾은 곳 네모가 쓴다). `pages`는 머리말·꼬리말의 네모를 볼 쪽이다(`margin_boxes`).
@@ -760,29 +814,45 @@ impl DocEngine {
         preferred_x: Option<f32>,
     ) -> Result<Moved, EngineError> {
         para_text(&self.core, pos)?;
-        self.settle();
         if let Some(m) = Margin::of(&self.core, pos) {
+            self.settle();
             let (to, preferred_x) = self.margin_move(&m, pos, motion, preferred_x)?;
             let (rect, zone) = (self.margin_rect(&m, &to), caret_zone(&self.core, &to));
             return Ok(Moved { pos: to, rect, preferred_x, zone, after: None });
         }
         if let Some(n) = Note::of(&self.core, pos) {
+            self.settle();
             return self.note_move(&n, pos, motion, preferred_x);
         }
         if boxed::is_in(&self.core, pos) {
+            self.settle();
             return self.box_move(pos, motion, preferred_x);
         }
+        // 위아래가 떠나는 쪽. 거기로 돌아오면 그 나무에서 커서를 읽는다.
+        let mut from = None;
         let (to, preferred_x) = match motion {
             Motion::Left => (self.step_left(pos)?, None),
             Motion::Right => (self.step_right(pos)?, None),
             Motion::WordLeft => (self.word_left(pos)?, None),
             Motion::WordRight => (self.word_right(pos)?, None),
             Motion::Up | Motion::Down => {
-                let (to, x) = self.step_vertical(pos, motion == Motion::Down, preferred_x)?;
-                (to, x)
+                let step = |e: &mut DocEngine| e.step_vertical(pos, motion == Motion::Down, preferred_x);
+                // rhwp는 칸 안의 위아래를 남은 나무에서 찾고, 본문의 위아래는 늘 새로 지은 나무에서 찾는다.
+                if !pos.cell.is_empty() && self.is_plain(pos) && self.copies_tables() {
+                    let _ = self.look_caret(pos);
+                    self.look(self.kept.page(), step)?
+                } else {
+                    from = self.settle_on(pos);
+                    step(self)?
+                }
             }
             Motion::LineStart | Motion::LineEnd => {
-                (self.line_edge(pos, motion == Motion::LineEnd)?, None)
+                let page = self.kept_for(&[pos]).filter(|p| !self.core.page_has_footnote_footholds_native(*p));
+                let (to, page) = self.look(page, |e| e.line_edge(pos, motion == Motion::LineEnd))?;
+                if let Some(page) = page {
+                    self.kept.mark(page);
+                }
+                (to, None)
             }
             Motion::DocStart => (TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() }, None),
             Motion::DocEnd => {
@@ -793,11 +863,10 @@ impl DocEngine {
             }
         };
         self.note_place(&to);
-        // 위아래와 줄 끝은 자리를 찾느라 쪽을 그렸다. 나머지는 처음에 버린 그대로라 다시 버리지 않는다.
-        if matches!(motion, Motion::Up | Motion::Down | Motion::LineStart | Motion::LineEnd) {
-            self.settle();
-        }
-        let rect = self.rect_of(&to).unwrap_or(None);
+        let rect = match from.and_then(|page| self.caret_left_on(page, &to)) {
+            Some(rect) => Some(rect),
+            None => self.look_caret(&to).unwrap_or(None),
+        };
         Ok(Moved { pos: to, rect, preferred_x, zone: None, after: None })
     }
 
@@ -860,7 +929,7 @@ impl DocEngine {
     }
 
     fn step_vertical(
-        &mut self,
+        &self,
         pos: &TextPos,
         down: bool,
         preferred_x: Option<f32>,
@@ -901,7 +970,7 @@ impl DocEngine {
     /// 물러선 위아래 이동: 지금 줄 바로 아래(위)를 히트 시험하고(같은 줄이 나오면 조금씩 더),
     /// 쪽 밖이거나 같은 줄·빈 곳뿐이면 다음 쪽 y=1(앞 쪽 y=높이−1)로 한 번 더.
     fn legacy_vertical(
-        &mut self,
+        &self,
         pos: &TextPos,
         down: bool,
         preferred_x: Option<f32>,
@@ -973,12 +1042,12 @@ impl DocEngine {
     }
 
     /// 줄 처음·끝: 같은 줄 가운데 높이에서 칸이면 칸 왼쪽+1/오른쪽−1, 본문이면 x=0/쪽 너비로 히트 시험.
-    /// 결과가 같은 문단이 아니면 문단 처음/끝.
-    fn line_edge(&mut self, pos: &TextPos, end: bool) -> Result<TextPos, EngineError> {
+    /// 결과가 같은 문단이 아니면 문단 처음/끝. 본 쪽을 함께 준다.
+    fn line_edge(&self, pos: &TextPos, end: bool) -> Result<(TextPos, Option<u32>), EngineError> {
         let len = char_len(para_text(&self.core, pos)?);
         let fallback = with_leaf(pos, leaf(pos), if end { len } else { 0 });
         let Some(g) = self.geo(pos)? else {
-            return Ok(fallback);
+            return Ok((fallback, None));
         };
         let r = g.rect;
         let y = r.y + r.height / 2.0;
@@ -992,13 +1061,14 @@ impl DocEngine {
             match g.cell_bounds {
                 Some((bx, _, bw, _)) if end => bx + bw - 1.0,
                 Some((bx, _, _, _)) => bx + 1.0,
-                None => return Ok(fallback),
+                None => return Ok((fallback, Some(r.page))),
             }
         };
-        match self.body_hit(r.page, x, y)? {
-            Some(c) if same_container(&c.pos, pos) && leaf(&c.pos) == leaf(pos) => Ok(c.pos),
-            _ => Ok(fallback),
-        }
+        let to = match self.body_hit(r.page, x, y)? {
+            Some(c) if same_container(&c.pos, pos) && leaf(&c.pos) == leaf(pos) => c.pos,
+            _ => fallback,
+        };
+        Ok((to, Some(r.page)))
     }
 
     /// 같은 컨테이너 안 글(문단 사이 `\n`, 탭 `\t`). `to`는 `from`의 컨테이너 안으로 잘린다.

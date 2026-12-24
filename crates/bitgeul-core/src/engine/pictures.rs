@@ -5,7 +5,7 @@
 //!   아니거나, 글 뒤(`BehindText`)면 뺀다.
 //! - `locked`: 보기 전용 문서는 모두 참. 아니면 실을 그림이 하나라도 있을 때 병합 기준을 만들고(못 만들면 보기 전용으로
 //!   바뀌고 모두 참) 잠금 질문(`picture_locked`)을 한다. 그림 없는 쪽만 묻는 동안에는 기준을 만들지 않는다.
-//! - `over`: 그 그림 위에 그려진 글상자의 네모(`caret::covered`). 그린 차례는 핵심부만 알므로, 화면은 그 안을 누르면 그림을 고르지 않는다.
+//! - `over`: 그 그림 위에 그려진 글상자의 네모(`DocEngine::covered`). 그린 차례는 핵심부만 알므로, 화면은 그 안을 누르면 그림을 고르지 않는다.
 //! - 쪽 하나에 `PICTURES_PER_PAGE_MAX`개까지만 싣는다(넘으면 앞에서부터).
 //! - 비용: 쪽 개체 목록은 rhwp가 쪽 트리를 캐시하므로 쪽 그림 SVG와 같은 트리를 다시 쓴다. 그림마다 하는 일은
 //!   문단 찾기·잠금 질문·원래 크기 읽기(묶음 번호별로 한 번)다.
@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use rhwp::DocumentCore;
 use serde_json::Value;
 
-use super::caret::{covered, picture_of};
+use super::caret::picture_of;
 use super::picture::{anchor_of, natural_px, placement_of, resolve};
 use super::{DocEngine, EngineError};
 use crate::preserve::PreserveBase;
@@ -48,14 +48,10 @@ fn pic_ref_of(c: &Value) -> Option<PicRef> {
     }
 }
 
-/// 쪽 `page`의 그림 목록. `locked`는 모두 참으로 채운다(부른 쪽이 기준을 만든 뒤 고친다). 쪽 밖이면 빈 목록.
-fn page_items(core: &DocumentCore, page: u32, natural: &mut HashMap<u16, Option<[u32; 2]>>) -> Vec<PicItem> {
+/// 쪽 `page`의 그림 목록. `layout`은 그 쪽의 개체 목록이다. `locked`는 모두 참으로 채운다(부른 쪽이 기준을 만든 뒤 고친다).
+fn page_items(core: &DocumentCore, page: u32, layout: &str, natural: &mut HashMap<u16, Option<[u32; 2]>>) -> Vec<PicItem> {
     let mut out = Vec::new();
-    if page >= core.page_count() {
-        return out;
-    }
-    let Some(json) = core.get_page_control_layout_native(page).ok() else { return out };
-    let Ok(v) = serde_json::from_str::<Value>(&json) else { return out };
+    let Ok(v) = serde_json::from_str::<Value>(layout) else { return out };
     let Some(controls) = v.get("controls").and_then(Value::as_array) else { return out };
     for c in controls {
         if out.len() >= PICTURES_PER_PAGE_MAX {
@@ -82,14 +78,15 @@ impl DocEngine {
         let mut seen = Vec::new();
         let mut natural = HashMap::new();
         let mut result = Vec::new();
+        self.read_kept_layout(pages);
         for &page in pages {
             if seen.contains(&page) {
                 continue;
             }
             seen.push(page);
-            self.settle();
-            let mut pictures = page_items(&self.core, page, &mut natural);
-            for under in if pictures.is_empty() { Vec::new() } else { covered(&self.core, page, picture_of) } {
+            let layout = self.page_layout(page);
+            let mut pictures = layout.map_or_else(Vec::new, |l| page_items(&self.core, page, &l, &mut natural));
+            for under in if pictures.is_empty() { Vec::new() } else { self.covered(page, picture_of) } {
                 if let Some(item) = pictures.iter_mut().find(|i| under.is(&i.at, i.x, i.y)) {
                     item.over = under.over;
                 }

@@ -62,6 +62,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use rhwp::model::raw_provenance::SectionSeal;
+use rhwp::renderer::render_tree::PageRenderTree;
 use rhwp::{DocumentCore, HwpError};
 
 pub use brush::Brush;
@@ -176,6 +177,8 @@ pub struct DocEngine {
     zone_page: Option<u32>,
     /// 쪽을 그릴 때 베끼는 표가 있는가(`copies_tables`)와 그 답을 찾은 수정 번호.
     copies: Option<(u64, bool)>,
+    /// 쪽을 버리지 않고 다시 볼 수 있는 것(`redraw::Kept`). 베끼는 표가 있는 문서에서만 쓴다.
+    kept: redraw::Kept,
     /// 마크다운 문서의 원문 블록마다의 목록 자리(W2, `build.rs`). 다른 형식은 None이다.
     lists: Option<Vec<ListPlace>>,
 }
@@ -256,6 +259,7 @@ impl DocEngine {
             catalog: format_state::CatalogCache::default(),
             zone_page: None,
             copies: None,
+            kept: redraw::Kept::default(),
             lists: None,
         })
     }
@@ -285,8 +289,9 @@ impl DocEngine {
             return Ok(svg);
         }
 
-        self.settle();
-        let rendered = self.core.render_page_svg_native(page).map_err(|e| {
+        let rendered = self.look(Some(page), |e| e.core.render_page_svg_native(page));
+        self.kept.mark(page);
+        let rendered = rendered.map_err(|e| {
             let code = match e {
                 HwpError::PageOutOfRange(_) => ErrorCode::PageOutOfRange,
                 _ => ErrorCode::RenderFailed,
@@ -317,7 +322,57 @@ impl DocEngine {
     fn settle(&mut self) {
         if self.copies_tables() {
             redraw::forget(&mut self.core);
+            self.kept.forgot();
         }
+    }
+
+    /// 쪽을 그려 찾는 물음 하나. `page`는 그 물음이 볼 하나뿐인 쪽이다(모르거나 여럿이거나, 나무를 새로 짓는 길이면 None). 그 쪽의 나무가
+    /// 남아 있으면 버리지 않고 묻고, 그래도 쪽을 새로 지었으면 그 답은 쓰지 않고 버린 뒤 다시 묻는다.
+    fn look<T>(&mut self, page: Option<u32>, ask: impl Fn(&mut DocEngine) -> T) -> T {
+        if page.is_some() && self.kept.page() == page {
+            let answer = ask(self);
+            if self.kept.page() == page {
+                return answer;
+            }
+        }
+        self.settle();
+        ask(self)
+    }
+
+    /// 쪽 `page`의 개체 목록 JSON(`get_page_control_layout_native`). 표 목록과 그림 목록이 함께 쓴다.
+    fn page_layout(&mut self, page: u32) -> Option<Arc<str>> {
+        if page >= self.core.page_count() {
+            return None;
+        }
+        if let Some(layout) = self.kept.layout(page) {
+            return Some(layout);
+        }
+        let layout: Arc<str> = self.look(Some(page), |e| e.core.get_page_control_layout_native(page).ok())?.into();
+        self.kept.mark(page);
+        if self.copies_tables() {
+            self.kept.put_layout(page, layout.clone());
+        }
+        Some(layout)
+    }
+
+    /// `pages` 가운데 나무가 남은 쪽의 개체 목록을 먼저 읽어 둔다. 다른 쪽을 그리면 그 나무는 사라진다.
+    fn read_kept_layout(&mut self, pages: &[u32]) {
+        if let Some(page) = self.kept.page().filter(|p| pages.contains(p)) {
+            self.page_layout(page);
+        }
+    }
+
+    /// 쪽 `page`의 그림 나무. 한 쪽 안에서 끄는 동안에는 한 번만 짓는다.
+    fn page_tree(&mut self, page: u32) -> Option<Arc<PageRenderTree>> {
+        if let Some(tree) = self.kept.tree(page) {
+            return Some(tree);
+        }
+        self.settle();
+        let tree = Arc::new(self.core.build_page_render_tree(page).ok()?);
+        if self.copies_tables() {
+            self.kept.put_tree(page, tree.clone());
+        }
+        Some(tree)
     }
 
     /// `redraw::copies_tables`의 답. 수정 번호와 함께 기억하고, 묶음을 시작하면 잊는다(수정 번호는 묶음이 끝난 뒤에 오른다).
@@ -332,6 +387,7 @@ impl DocEngine {
     pub fn trim_caches(&mut self) {
         // 출력은 바뀌지 않음(시험 trim_keeps_output_identical).
         redraw::forget(&mut self.core);
+        self.kept.clear();
         self.svg.clear();
         self.budget.reset();
         self.trims = self.trims.saturating_add(1);
@@ -536,6 +592,7 @@ impl DocEngine {
                 self.core.discard_snapshot_native(id);
                 self.adopted = adopted;
                 before.restore(&mut self.core, &mut self.journal);
+                self.kept.clear();
                 if let Err(r) = restored {
                     eprintln!("빛글: 부작용 막기 되살리기 실패: {r}");
                     self.after_change();
@@ -918,6 +975,7 @@ impl DocEngine {
             edit::discard_undo(&mut self.core, &a.undo);
         }
         before.restore(&mut self.core, &mut self.journal);
+        self.kept.clear();
         ok
     }
 
@@ -1146,6 +1204,8 @@ impl DocEngine {
         sections.iter_mut().for_each(|s| s.raw_provenance = None);
         self.raw_sections = sections.iter().filter(|s| s.raw_stream.is_some()).count();
         self.copies = None;
+        self.kept.clear();
+        self.kept.shut = true;
         self.core
             .begin_batch_native()
             .map(drop)
@@ -1164,10 +1224,9 @@ impl DocEngine {
         let sections = self.core.document_mut().sections.iter_mut();
         sections.zip(seals).filter(|(s, _)| s.raw_stream.is_some()).for_each(|(s, seal)| s.raw_provenance.clone_from(seal));
         let settled = self.settle_pages();
-        self.core
-            .end_batch_native()
-            .map(drop)
-            .map_err(|e| EngineError::edit_failed(format!("배치 끝: {e}")))?;
+        let ended = self.core.end_batch_native();
+        self.kept = redraw::Kept::default();
+        ended.map_err(|e| EngineError::edit_failed(format!("배치 끝: {e}")))?;
         settled
     }
 
@@ -1272,6 +1331,7 @@ impl DocEngine {
     #[doc(hidden)]
     pub fn core_mut_for_test(&mut self) -> &mut DocumentCore {
         self.copies = None;
+        self.kept.clear();
         &mut self.core
     }
 
