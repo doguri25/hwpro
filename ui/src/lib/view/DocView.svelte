@@ -801,14 +801,13 @@
   export function withPicked(act: (cells: { from: TextPos; to: TextPos }[] | 'lost' | null) => void): Promise<void> | false {
     const h = tableHost;
     if (!h || (!h.tables.selection && !h.tables.coming)) return false;
-    const had = h.tables.selection !== null;
     const n = h.tables.moment();
     let cells: { from: TextPos; to: TextPos }[] | 'lost' | null = null;
     return h.editor.inTurn(
       async () => {
         const sel = h.tables.seen(n);
         const known = sel && (await readCells(h, sel));
-        cells = known ? cellsIn(known.grid, sel.range).map((c) => ({ from: c.start, to: c.end })) : sel || (had && h.tables.lostAt(n)) ? 'lost' : null;
+        cells = known ? cellsIn(known.grid, sel.range).map((c) => ({ from: c.start, to: c.end })) : sel || h.tables.lostAt(n) ? 'lost' : null;
       },
       () => act(cells),
     );
@@ -1529,6 +1528,7 @@
           const p = tableHost ? tableKey(tableHost, it) : false;
           return p && jobs.track(p);
         }}
+        ontablelate={() => say(TABLE_TEXT.late)}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
         blocked={!!fan?.open}

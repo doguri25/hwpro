@@ -168,7 +168,7 @@ export function runTable(host: TableHost, cmd: TableCmd): Promise<boolean> {
     const sel = tables.seen(n);
     const ready = sel ? (await tables.whenTable(sel.table, ed.revision)) || !tables.behind(ed.revision) : await cellReady(host, caret);
     const table = !ready ? null : sel ? wholeTable(tables, sel.table) : caretTable(tables, caret);
-    if (sel ? !table : had) {
+    if (sel ? !table : had || tables.lostAt(n)) {
       host.say(ready ? TABLE_TEXT.lost : TABLE_TEXT.late);
       return null;
     }

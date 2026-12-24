@@ -12,7 +12,7 @@
   import { PointerTracker, type PointerIntent } from './pointer';
   import { copyInFlight, fromBoard, LateCopy, noteCopy, sawClipboard } from './copies';
   import type { CellClipboard } from '../table/cellClipboard';
-  import type { Point, TableSession } from '../table/tableSession.svelte';
+  import { sameCell, type Point, type TableSession } from '../table/tableSession.svelte';
   import { BY_LIST, tableIntent, type TableIntent } from '../table/tableKeys';
   import { untrack } from 'svelte';
 
@@ -33,6 +33,7 @@
     tables = null,
     cells = null,
     ontablekey,
+    ontablelate,
     blocked = false,
     hidden = false,
     jobs = null,
@@ -67,6 +68,8 @@
     cells?: CellClipboard | null;
     /** 표 글쇠 의도. 받았으면 그 일이 끝나는 약속, 받지 않았으면 false(지금 길로 간다). */
     ontablekey?: (it: TableIntent) => Promise<void> | false;
+    /** 바뀐 표를 제때 읽지 못해 끈 칸을 고르지 못했다. */
+    ontablelate?: () => void;
     /**
      * 기록 부채가 펼쳐져 있다(M3g): 글자 넣기·조합·붙여넣기·잘라내기·끌어 놓기·종이 누르기를 문서로 보내지 않는다.
      * 글쇠는 막지 않고 그대로 올려 보낸다(창 글쇠 처리 앞에서 부채가 받는다).
@@ -201,25 +204,25 @@
     if (!unsure) return false;
     e.preventDefault();
     e.stopPropagation();
-    const had = ts.selection !== null;
     const n = ts.moment();
     // 끝내 오지 않으면 무엇을 할지는 글쇠마다 정한다: 옛 목록이 필요한 것은 하지 않고 알린다(`tableKey`, `runTable`).
     const table = () => {
       const sel = ts.seen(n);
       return sel ? ts.whenTable(sel.table, editor.revision) : Promise.resolve();
     };
-    void ts.comes(editor.inTurn(table, () => ts.asOf(n, () => listen(e, had && ts.lostAt(n)))));
+    void ts.comes(editor.inTurn(table, () => ts.asOf(n, () => listen(e, ts.lostAt(n)))));
     return true;
   }
 
-  /** 미뤄 둔 글쇠를 제 차례에 듣는다. `lost`면 누른 때 골라져 있던 칸이 그사이 문서가 바뀌며 사라졌다. */
+  /** 미뤄 둔 글쇠를 제 차례에 듣는다. `lost`면 갈음할 칸이 누른 뒤에 사라졌다(`TableSession.lostAt`). */
   function listen(e: KeyboardEvent, lost: boolean): void {
     turning = true;
     try {
       const far = farKey(e);
       const erases = e.key === 'Delete' || e.key === 'Backspace' || (far !== null && far.kind !== 'move');
-      // 지우려던 칸이 사라졌다: 커서 자리의 글을 대신 지우지 않는다.
-      if (lost && erases) void ontablekey?.({ kind: 'clearCells' });
+      const kind = lost && tableIntent(e, { inCell: true, cellSel: true, composing: false })?.kind;
+      // 지우거나 합치려던 칸이 사라졌다: 커서 자리의 글을 대신 지우거나 글자를 넣지 않고 알린다.
+      if (lost && (erases || kind === 'merge' || kind === 'split')) void ontablekey?.({ kind: 'clearCells' });
       else if (!tableKey(e) && !leaveKey(e)) {
         const letter = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
         run(letter ? { o: 'type', text: e.key } : { o: 'key', e: { key: e.key, keyCode: e.keyCode } }, e);
@@ -617,17 +620,29 @@
     };
     /**
      * 되돌린 직후라 표 목록이 아직 옛것이면, 끌기가 칸을 넘었는지 새 목록이 온 뒤 줄의 제 차례에 정한다. 그동안의 끌기는 마지막 점만
-     * 보고, 뒤에 누른 글쇠는 그 뒤에 듣는다.
+     * 보고, 뒤에 누른 글쇠는 그 뒤에 듣는다. 목록이 끝내 오지 않았는데 끈 두 점이 한 칸(이나 표 밖)이 아니면 글도 고르지 않고
+     * 알린다: 뒤에 누른 Delete가 고르지도 않은 글을 지운다.
      */
     const dragLater = (from: Point, to: PointerIntent) => {
       if (awaited) return void (awaited.to = to);
       const [ts, ed, mine] = [tables!, editor, (awaited = { to })];
       const n = ts.moment();
+      let words = true;
+      const known = async (here: TextPos | null) => {
+        if ((await ts.whenFresh(ed.revision)) || !here || !ed.inCell) return;
+        const { page, x, y } = mine.to;
+        const to = await ed.peek(page, x, y);
+        words = to !== null && sameCell(here, to.pos);
+      };
       void ts.comes(
-        ed.inTurn(() => ts.whenFresh(ed.revision), () => {
+        ed.inTurn(known, () => {
           const cell = ts.chooseDrag(n, from, mine.to);
           if (cell) gather(cell);
-          else ed.dispatch(mine.to);
+          else if (words) ed.dispatch(mine.to);
+          else {
+            ts.lose(n);
+            ontablelate?.();
+          }
           if (awaited !== mine) return;
           awaited = null;
           cellDragging = cell !== null;

@@ -166,7 +166,6 @@ export class CellClipboard {
   copyLater(cut: boolean, put: (t: string) => Promise<void>): { text: Promise<Copied | null>; done: Promise<boolean> } {
     const { tables, editor: ed } = this.host;
     const copy = new LateCopy(put);
-    const had = tables.selection !== null;
     const n = tables.moment();
     let ready: (t: Copied | null) => void = () => {};
     const text = new Promise<Copied | null>((r) => (ready = r));
@@ -180,7 +179,7 @@ export class CellClipboard {
         async () => {
           filled = this.filled;
           sel = tables.seen(n);
-          lost = had && tables.lostAt(n);
+          lost = tables.lostAt(n);
           if (sel) read = this.fresh() ?? (await this.readCells(sel).catch(() => null));
         },
         () => {
@@ -243,7 +242,6 @@ export class CellClipboard {
       ed.dispatch({ kind: 'paste', text: first.text });
       return true;
     }
-    const had = tables.selection !== null;
     const n = tables.moment();
     /** 붙인 칸들을 고른다. 그동안 다른 곳을 누르거나 글을 쳤으면 그것이 이긴다. */
     const choose = (table: TableRef, range: CellRange) => tables.choose(n, { table, range });
@@ -254,7 +252,7 @@ export class CellClipboard {
       const mine = late !== null && typeof late !== 'string' ? late : ([last, lastCopy()].find((l) => l?.text === clip.text) ?? null);
       const got = (late === null && first) || readClip(clip, mine);
       if (got.text === '') return;
-      if (had && tables.lostAt(n)) return this.host.say(TABLE_TEXT.lost);
+      if (tables.lostAt(n)) return this.host.say(TABLE_TEXT.lost);
       const asText = () => ed.dispatch({ kind: 'paste', text: got.text });
       if (ed.zoneKind) return asText;
       try {

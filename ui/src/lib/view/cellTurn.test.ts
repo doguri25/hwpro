@@ -3,8 +3,9 @@
 import { describe, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import { FAKE_MODEL } from '../backend.fake';
-import type { DocTables, EditCmd } from '../protocol';
+import type { DocTables, EditCmd, TextPos } from '../protocol';
 import { TABLE_TEXT } from '../table/tableText';
+import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { clip, commit, compose, key, sleep, tabApps, type, type TestApp } from './tabFixture';
 import { dice, draw, finish, look, play, SEEDS, START, STEPS, waits, type Op } from './tabPlay';
 
@@ -455,7 +456,14 @@ async function twoTables(delay: { edit: number; ask: number }) {
       const b = await s.box(r, c, n);
       return { ...s.point(b.x + b.w / 2, b.y + b.h / 2), button: 0, buttons: 1, bubbles: true, cancelable: true };
     };
-    const [a, b] = [await init(from), await init(to)];
+    return drawn(await init(from), await init(to));
+  };
+  /** 쪽 px의 두 점을 끌 준비를 한다. */
+  const pull = ([x1, y1]: [number, number], [x2, y2]: [number, number]) => {
+    const init = (x: number, y: number) => ({ ...s.point(x, y), button: 0, buttons: 1, bubbles: true, cancelable: true });
+    return drawn(init(x1, y1), init(x2, y2));
+  };
+  const drawn = (a: PointerEventInit, b: PointerEventInit) => {
     return () => {
       s.view().dispatchEvent(new PointerEvent('pointerdown', a));
       window.dispatchEvent(new PointerEvent('pointermove', a));
@@ -480,7 +488,7 @@ async function twoTables(delay: { edit: number; ask: number }) {
     await s.calm();
     return open;
   };
-  return { ...s, aim, pick, picture, pics: () => inner.model(s.a).pics.length };
+  return { ...s, aim, pull, pick, picture, pics: () => inner.model(s.a).pics.length };
 }
 
 const UPPER = [['합침', 'C'], ['D', 'E', 'F'], ['G', 'H', 'I']];
@@ -581,6 +589,67 @@ describe('표의 순번이 밀리는 동안', () => {
         await s.calm(12);
         expect([s.texts(0), s.texts(1)]).toEqual([cleared(UPPER), LOWER]);
       });
+  });
+
+  describe('되돌린 뒤 표 목록이 끝내 오지 않을 때 끌면', () => {
+    /** 되돌린 뒤 목록을 2.3초 붙들고, 두 점(쪽 px)을 끌고 `acts`를 한다. */
+    const late = async (from: (s: TestApp) => Promise<[number, number]>, to: (s: TestApp) => Promise<[number, number]>, acts: ((s: TestApp) => void)[]) => {
+      const s = await twoTables({ edit: 0, ask: 0 });
+      (await s.picture())();
+      await inserted(s);
+      await s.calm();
+      const drag = s.pull(await from(s), await to(s));
+      const real = s.fake.tables.bind(s.fake);
+      let open = () => {};
+      const gate = new Promise<void>((r) => (open = r));
+      s.fake.tables = async (...a) => (await gate, real(...a));
+      undo(s);
+      for (let i = 0; i < 400 && s.pics() === 1; i++) await sleep(5);
+      await s.flush(30);
+      drag();
+      for (const f of acts) f(s);
+      await s.flush(2_400);
+      const said = s.notice();
+      open();
+      await s.calm(12);
+      return { s, said };
+    };
+    const at = (row: number, col: number, x = 0.5) => async (s: TestApp): Promise<[number, number]> => {
+      const b = await s.box(row, col, 0);
+      return [b.x + b.w * x, b.y + b.h / 2];
+    };
+    const line = (para: number, col: number) => async (): Promise<[number, number]> => [
+      FAKE_MODEL.originX + col * FAKE_MODEL.charWidth + 1,
+      FAKE_MODEL.originY + (para + 0.5) * FAKE_MODEL.lineHeight,
+    ];
+
+    for (const [what, act] of [['Delete', press('Delete')], ['Backspace', press('Backspace')], ['글 붙이기', paste('글')], ['칸 묶음 붙이기', paste(GRID)], ['잘라내기', copy('cut')], ['M', letter('m', 'KeyM')], ['S', letter('s', 'KeyS')]] as const)
+      test(`칸을 넘었으면 ${what}는 아무것도 고치지 않고 알린다`, async () => {
+        const { s } = await late(at(1, 0, 0.1), at(1, 1), [act]);
+        expect([s.texts(0), s.texts(1), s.fake.textOf(s.a), bar()]).toEqual([UPPER, LOWER, START.body, '']);
+        expect([TABLE_TEXT.lost, PAPER_MENU_TEXT.copyFailed]).toContain(s.notice());
+      });
+
+    test('칸을 넘었으면 고르지 못했다고 알리고, 친 글은 누른 칸의 글을 지우지 않는다', async () => {
+      const { s, said } = await late(at(1, 0, 0.1), at(1, 1), []);
+      expect(said).toBe(TABLE_TEXT.late);
+      await s.close();
+      document.body.innerHTML = '';
+      const { s: t } = await late(at(1, 0, 0.1), at(1, 1), [chars('가')]);
+      expect([t.texts(0), t.texts(1)]).toEqual([UPPER.map((r, i) => (i === 1 ? ['가D', r[1], r[2]] : r)), LOWER]);
+    });
+
+    test('본문이나 한 칸 안의 글을 끈 것은 그대로 글을 고른다', async () => {
+      const { s } = await late(line(0, 0), line(0, 2), [press('Delete')]);
+      expect([s.fake.textOf(s.a)[0], s.notice()]).toEqual([START.body[0].slice(2), '']);
+      await s.close();
+      document.body.innerHTML = '';
+      // 가짜 핵심부는 칸 안의 글 고르기를 흉내 내지 못한다: 묻는지만 본다.
+      const picks = (x: TestApp) => x.fake.calls.filter((c) => c.name === 'doc_select').map((c) => c.args as { anchor: TextPos; focus: TextPos });
+      const { s: t, said } = await late(at(1, 0, 0.1), at(1, 0, 0.9), []);
+      expect(said).toBe('');
+      expect(picks(t).map(({ anchor, focus }) => [anchor.cell[0]?.cell, anchor.offset, focus.cell[0]?.cell, focus.offset])).toEqual([[2, 0, 2, 1]]);
+    });
   });
 
   test('표를 끝내 다시 읽지 못하면 지우지 않고 알린다', async () => {
