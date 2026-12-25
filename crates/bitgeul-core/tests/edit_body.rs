@@ -107,7 +107,8 @@ fn delete_of_paragraph_boundary_becomes_join() {
     let r = e.apply(&[delete((1, len(&t1)), (2, 0))], 0).unwrap();
     let applied = e.last_applied_for_test();
     assert_eq!(applied.len(), 1);
-    assert_eq!(applied[0].forward, EditCmd::JoinWithPrevious { at: pos(2, 0) });
+    // 합치기로 하지만 다시 할 명령은 받은 지우기다(이어 넣을 자리를 누름틀의 어느 쪽으로 할지 거기서 안다).
+    assert_eq!(applied[0].forward, delete((1, len(&t1)), (2, 0)));
     assert_eq!(applied[0].undo, UndoView::Split { at: pos(1, len(&t1)) });
     assert_eq!(para_count(&e), n - 1);
     assert_eq!(text(&e, 1), format!("{t1}{t2}"));

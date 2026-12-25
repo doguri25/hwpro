@@ -149,7 +149,7 @@ fn delete_of_cell_paragraph_boundary_becomes_join() {
     e.apply(&[split(cp(1, 0, 1))], 0).unwrap();
     let r = e.apply(&[delete(cp(1, 0, 1), cp(1, 1, 0))], 0).unwrap();
     let a = e.last_applied_for_test();
-    assert_eq!(a[0].forward, join(cp(1, 1, 0)));
+    assert_eq!(a[0].forward, delete(cp(1, 0, 1), cp(1, 1, 0)));
     assert_eq!(a[0].undo, UndoView::Split { at: cp(1, 0, 1) });
     assert_eq!(texts(&e, 1), vec!["칸2".to_string()]);
     assert_eq!(r.caret.pos, cp(1, 0, 1));

@@ -699,6 +699,109 @@ fn new_lines_behind_a_number_are_the_same_as_without_it() {
     assert!(bad.is_empty(), "{all}가지 가운데 {}가지:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// 여러 문단에 걸쳐 고른 글을 덮어써도 새 글은 지운 첫 글자가 있던 쪽에 놓인다: 틀 밖에서 고르기 시작했으면 틀 밖, 값 안에서 시작했으면 틀 안. 문단
+/// 끝에서 시작했으면 지운 첫 글자는 줄바꿈이라 그 앞의 틀 밖이다. 뒤 문단의 틀은 언제나 새 글보다 뒤에 있다. 여러 줄은 틀 밖에서만 나뉜다.
+#[test]
+fn overwriting_across_paragraphs_lands_where_the_old_text_began() {
+    // 이어진 문단들, 첫 문단에서 고르기 시작한 글 자리, 끝 문단에서 멈춘 글 자리, 바라는 줄(`X`가 새 글).
+    let cases: [(&[&str], usize, usize, &str); 22] = [
+        // 틀 바로 뒤에서 시작한다.
+        (&["[김]나", "다라"], 1, 1, "[김]X라"),
+        (&["[김]나", "다"], 1, 1, "[김]X"),
+        (&["가[김]나", "[이]라"], 2, 0, "가[김]X[이]라"),
+        (&["[]나", "다라"], 0, 1, "[]X라"),
+        // 틀 바로 앞에서 끝난다.
+        (&["가나", "다[이]라"], 1, 1, "가X[이]라"),
+        (&["가나", "다[이]라"], 0, 1, "X[이]라"),
+        (&["가나", "[이]"], 0, 0, "X[이]"),
+        (&["가나", "다[]라"], 1, 1, "가X[]라"),
+        // 양쪽이 틀에 닿고, 사이 문단의 틀은 함께 지워진다.
+        (&["[김]나", "다[이]라"], 1, 1, "[김]X[이]라"),
+        (&["[김]나", "[박]", "다[이]라"], 1, 1, "[김]X[이]라"),
+        // 문단의 끝에서 시작한다. 줄바꿈만 고른 것도 있다.
+        (&["[김]", "다라"], 1, 1, "[김]X라"),
+        (&["[김]", "다라"], 1, 0, "[김]X다라"),
+        (&["가", "[이]라"], 1, 0, "가X[이]라"),
+        (&["", "[이]라"], 0, 0, "X[이]라"),
+        (&["가[]", "다라"], 1, 1, "가[]X라"),
+        // 값의 가운데에서 시작하거나 끝난다.
+        (&["[김이]나", "다라"], 1, 1, "[김X]라"),
+        (&["[김]나", "다라"], 0, 1, "[X]라"),
+        (&["가나", "다[이박]라"], 1, 2, "가X[박]라"),
+        (&["[김]나", "다[이박]라"], 1, 2, "[김]X[박]라"),
+        (&["[김이]나", "다[이박]라"], 1, 2, "[김X][박]라"),
+        // 고른 글에 틀이 통째로 든다. 양 끝 문단의 틀은 빈 채로 남는다.
+        (&["가나[김]", "다라"], 1, 1, "가X[]라"),
+        (&["가나", "[이]다라"], 1, 2, "가X[]라"),
+    ];
+    let ways = [("한 번에", "XY"), ("지우고 치기", "XY"), ("지우고 조합", "하Y"), ("여러 줄", "X\nYZ"), ("서식까지 여러 줄", "X\nYZ")];
+    let clip = {
+        let mut e = open(&edit_fixture(EditFixture::Table));
+        let mut h = Hand { e: &mut e, place: Place::Body, line: 0, now: 0 };
+        let two = put_lines(&h, 0, None, &["X", "Y"]);
+        h.apply(&two).expect("복사할 글");
+        e.copy_rich(&at(Place::Body, 0, 0), &at(Place::Body, 1, 1)).expect("복사").expect("복사한 것").0.away()
+    };
+    let (mut all, mut bad) = (0, Vec::new());
+    for (share, (hwpx, place)) in kinds().into_iter().enumerate() {
+        // 한 문서에 넷씩: 표 칸이면 줄들이 표 높이 안에 다 들어가야 한다.
+        for cases in cases.chunks(4) {
+            let lines: Vec<Line> = cases.iter().flat_map(|c| c.0).map(|t| t.chars().collect()).collect();
+            let o = doc(&lines, place, hwpx);
+            let first = place_of(&lines, &o);
+            let mut line = 0;
+            for (i, &(paras, a, b, want)) in cases.iter().enumerate() {
+                for (way, text) in ways.iter().enumerate().filter(|(k, _)| is_mine(share, i + usize::from(matches!(k, 1 | 2)))).map(|x| *x.1) {
+                    all += 1;
+                    let run = || -> Result<(), String> {
+                        let mut e = open(&o);
+                        let mut h = Hand { e: &mut e, place, line, now: 0 };
+                        let cut = EditCmd::DeleteRange { from: h.at(a), to: at(place, line + paras.len() - 1, b) };
+                        let rest = match way {
+                            "한 번에" => vec![h.put(a, None, "X")],
+                            "여러 줄" => put_lines(&h, a, None, &["X", "Y"]),
+                            "서식까지 여러 줄" => vec![EditCmd::PasteRich { at: h.at(a), after: None, clip: 0, rich: Some(clip.clone()) }],
+                            _ => vec![h.put(a, None, "")],
+                        };
+                        let r = h.apply(&[vec![cut], rest].concat())?;
+                        match way {
+                            "한 번에" => drop(h.on(&r.caret, "Y")?),
+                            "여러 줄" | "서식까지 여러 줄" => drop(h.apply(&[EditCmd::InsertText { at: r.caret.pos, text: "Z".into() }])?),
+                            "지우고 치기" => h.typed(a, r.caret.after)?,
+                            _ => h.composed(a, r.caret.after)?,
+                        }
+                        let saved = save(h.e).map_err(|why| format!("저장 거절 {why}"))?;
+                        let got: Vec<String> = read(&saved)[first + line..].iter().map(|t| show(t)).collect();
+                        // 값의 가운데면 여러 줄이 빈칸으로 이어진다. 다음 경우의 줄은 그대로다.
+                        let front = &want[..want.find('X').expect("X")];
+                        let text = if front.matches('[').count() > front.matches(']').count() { text.replace('\n', " ") } else { text.to_string() };
+                        let next = lines.get(line + paras.len()).map(|t| show(t));
+                        let want: Vec<String> = want.replace('X', &text).split('\n').map(String::from).chain(next).collect();
+                        if !got.starts_with(&want) {
+                            return Err(format!("{:?} (바란 것 {want:?})", &got[..want.len().min(got.len())]));
+                        }
+                        while h.e.undo(9_000_000).expect("되돌리기").is_some() {}
+                        if save(h.e).as_deref() != Ok(&o) {
+                            return Err("되돌린 저장본이 받은 파일과 다르다".to_string());
+                        }
+                        while h.e.redo(9_000_000).expect("다시 하기").is_some() {}
+                        if save(h.e).as_ref() != Ok(&saved) {
+                            return Err("다시 한 저장본이 처음 한 것과 다르다".to_string());
+                        }
+                        Ok(())
+                    };
+                    if let Err(why) = run() {
+                        bad.push(format!("{} {place:?} {paras:?} {a}~{b} {way}: {why}", if hwpx { "hwpx" } else { "hwp" }));
+                    }
+                }
+                line += paras.len();
+            }
+        }
+    }
+    println!("{all}가지");
+    assert!(bad.is_empty(), "{all}가지 가운데 {}가지:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// 미주의 번호 곁과 미주 안의 틀. 미주의 번호는 앞뒤를 가리지 않으므로 그 자리에 틀이 닿으면 어느 쪽이든 틀 안이다. 미주 안에서는 각주처럼 틀을
 /// 따지지 않고 글만 고친다: 글은 친 자리에 있고 틀은 없어지지 않는다.
 #[test]

@@ -63,10 +63,10 @@ pub(super) fn following(
     run: impl FnOnce(&mut DocumentCore, &mut EditJournal) -> Result<Applied, EngineError>,
 ) -> Result<Applied, EngineError> {
     let cut = match cmd {
-        EditCmd::DeleteRange { from, to } if (from.para, &from.cell) == (to.para, &to.cell) && from != to => {
+        EditCmd::DeleteRange { from, to } if from != to => {
             // 덮어쓰던 글을 Backspace로 물리는 중이면 아직 덮어쓰는 자리다.
             let used = journal.seam.as_ref().is_some_and(|s| s.used && s.at == *to);
-            Seam::at_cut(core, from, used)
+            Seam::at_cut(core, from, to, used)
         }
         _ => None,
     };
@@ -118,11 +118,22 @@ impl Seam {
         note_make::notes_at(core, &self.at).into_iter().all(|n| self.ahead.get(n as usize).0 == after.is_some_and(|k| n <= k))
     }
 
-    /// `at`의 글자부터 지우기 전의 그 자리.
-    fn at_cut(core: &DocumentCore, at: &TextPos, used: bool) -> Option<Seam> {
-        let p = slot::reaches(core, at).then(|| para_at(core, at).ok()).flatten().filter(|p| !p.field_ranges.is_empty())?;
-        let a = at.offset as usize;
-        Some(Seam { at: at.clone(), ahead: Ahead::of(p, a), raw: *p.char_offsets.get(a)?, shape: p.char_shape_id_at(a), used })
+    /// `from`부터 `to`까지 지우기 전의, 지울 첫 글자가 있는 자리. 여러 문단이면 끝 문단의 남는 것이 첫 문단에 붙는데(사이 문단은 통째로 없어진다)
+    /// 그것은 모두 넣을 글보다 뒤에 있다. 문단 끝에서 시작했으면 지울 첫 글자는 줄바꿈이다: 문단 끝의 틀은 그 앞에 있으므로 새 글은 틀 밖이다.
+    fn at_cut(core: &DocumentCore, from: &TextPos, to: &TextPos, used: bool) -> Option<Seam> {
+        if !slot::reaches(core, from) || !same_container(from, to) {
+            return None;
+        }
+        let p = para_at(core, from).ok()?;
+        let joined = if leaf(from) == leaf(to) { None } else { Some(para_at(core, to).ok()?) };
+        if p.field_ranges.is_empty() && joined.is_none_or(|p| p.field_ranges.is_empty()) {
+            return None;
+        }
+        let a = from.offset as usize;
+        let mut ahead = Ahead::of(p, a);
+        ahead.0.resize(p.controls.len() + joined.map_or(0, |p| p.controls.len()), (false, false));
+        let raw = p.char_offsets.get(a).copied().unwrap_or(p.char_count.saturating_sub(1));
+        Some(Seam { at: from.clone(), ahead, raw, shape: p.char_shape_id_at(a).filter(|_| a < p.char_offsets.len()), used })
     }
 
     /// 여기에 넣는 글이 들 누름틀(컨트롤 순번).
