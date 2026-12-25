@@ -241,7 +241,7 @@ describe('쪽 번호·머리말·감추기가 미는 컨트롤 순번', () => {
     const { docEdit } = fake;
     fake.docEdit = async (...a) => ({ ...(await docEdit.apply(fake, a)), caret, heldCaret: true, shifts });
     const cmd: EditCmd = { kind: 'ReplaceRange', start: at(10, 0), end: at(10, 1), text: '', expect: '표' };
-    await ed.applyBatch([cmd], true);
+    await ed.applyBatch([cmd], 'everywhere');
     expect([ed.caret?.pos, told]).toEqual([caret.pos, [-1]]);
     ed.dispose();
   });
