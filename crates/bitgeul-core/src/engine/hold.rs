@@ -8,7 +8,7 @@
 //! - 그 문단 밖을 건드리는 명령이 오면 놓는다([`release`](EditJournal::hold)). 최상위 문단 수가 바뀌면 조각의 자리가 어긋나기
 //!   때문이다. 그 뒤 같은 문단을 다시 고치면 새로 잡는다.
 //! - 명령이 많으면([`plan`]) 컨트롤이 없어도 처음에 하나 잡는다: 칸마다 되돌리면 rhwp가 그때마다 표 전체의 칸 너비를 다시 세어
-//!   칸 수의 제곱으로 느려진다.
+//!   칸 수의 제곱으로 느려진다. 모양 명령뿐이면 잡지 않는다: 갈무리 하나를 함께 쓴다(`engine/format.rs`의 `Run`).
 //! - 모두 바꾸기(두 곳부터)는 처음에 잡는다: 글을 도로 바꿔도 rhwp가 다시 잰 것은 남는다. 칸이면 표의 크기가 남아 되돌린 저장본이
 //!   받은 파일과 달라지고, 본문이면 뒤 문단의 줄 자리에서 자리차지 표의 높이가 빠져 그 뒤의 고침이 틀린 자리를 저장한다. 표
 //!   하나면 조각이고, 나머지는 문서 사본(`Undo::Snapshot`)이다. 한 곳만 바꾸는 것은 칸일 때만 잡는다(하나씩 고칠 때마다 사본을
@@ -22,7 +22,7 @@ use rhwp::DocumentCore;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::journal::{EditJournal, Hold};
-use super::zone_edit;
+use super::{format, zone_edit};
 use crate::protocol::{EditCmd, TextPos};
 
 /// 한 문단의 명령이 이만큼이면 컨트롤이 없어도 조각으로 되돌린다. 조각은 되살릴 때 문서 전체를 다시 조판하므로 적으면 손해다.
@@ -53,14 +53,15 @@ pub(crate) fn plan<'a>(core: &DocumentCore, cmds: impl IntoIterator<Item = &'a E
     let many = n >= WORTH;
     let Some(first) = cmds.next() else { return Hold::None };
     let top = stays(core, first);
-    let (mut same, mut swaps, mut cells) = (true, true, false);
+    let (mut same, mut swaps, mut looks, mut cells) = (true, true, true, false);
     for c in std::iter::once(first).chain(cmds) {
         same &= stays(core, c) == top;
         swaps &= matches!(c, EditCmd::ReplaceRange { .. });
+        looks &= format::is_look(c);
         cells |= !edit::start_pos(c).cell.is_empty() && stays(core, c).is_some();
     }
     match top {
-        Some(top) if same && cells && (swaps || many) => Hold::Top(top),
+        Some(top) if same && cells && (swaps || (many && !looks)) => Hold::Top(top),
         _ if swaps && (cells || n > 1) => Hold::All,
         _ => Hold::None,
     }

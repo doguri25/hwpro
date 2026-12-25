@@ -19,6 +19,7 @@ use super::caret::{cmp_pos, same_container};
 use super::cell;
 use super::error::EngineError;
 use super::format::{self, Saves};
+use super::host_row;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::left_marks;
 use super::look::{keeping_space_marks, look_to_split, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
@@ -449,6 +450,7 @@ pub(crate) fn exec(
         // 모양 명령은 본문·칸 모두 `format.rs`가 실행한다(잠금은 `DocEngine::exec_format`이 거른다).
         return format::exec_plain(core, journal, cmd);
     }
+    host_row::before_edit(core, journal, Some(&start_pos(cmd)))?;
     if table::is_table_cmd(cmd) {
         // 칸 안 새 표(`TableCreate.at`이 칸 자리)도 칸 명령이 아니다(다시 하기가 여기로 온다, M3e T7).
         return table::exec_table(core, journal, cmd).map(|(a, _)| a);
@@ -958,9 +960,25 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
 }
 
 /// `older` 바로 뒤의 명령을 되돌리는 `u`를 건너뛰어도 되는가: 둘 다 같은 머리말·꼬리말·각주의 사본이면 더 오래된 것이 덮어쓴다.
-/// 이어 친 글은 글자마다 사본이 있는데, 되살릴 때마다 구역 전체를 다시 조판하지 않게 한다. `Held`는 앞의 것이 덮어쓴다.
+/// 이어 친 글은 글자마다 사본이 있는데, 되살릴 때마다 구역 전체를 다시 조판하지 않게 한다. 갈무리를 함께 쓰는 모양 명령들도 그렇다.
+/// `Held`는 앞의 것이 덮어쓴다.
 pub(crate) fn overwritten(u: &Undo, older: &Undo) -> bool {
-    matches!(u, Undo::Held) || matches!((u, older), (Undo::Paras(a), Undo::Paras(b)) if a.at() == b.at())
+    match (u, older) {
+        (Undo::Held, _) => true,
+        (Undo::Paras(a), Undo::Paras(b)) => a.at() == b.at(),
+        (Undo::Restyle { saves }, Undo::Restyle { saves: older }) => saves.shares(older),
+        _ => false,
+    }
+}
+
+/// 한 요청에서 한 일들을 거꾸로 되돌린다. 실패하면 거기서 멈춘다.
+pub(crate) fn undo_all(core: &mut DocumentCore, journal: &mut EditJournal, done: &[Applied]) -> Result<(), EngineError> {
+    for (i, a) in done.iter().enumerate().rev() {
+        if i == 0 || !overwritten(&a.undo, &done[i - 1].undo) {
+            exec_undo(core, journal, &a.undo)?;
+        }
+    }
+    Ok(())
 }
 
 /// 역연산 하나를 실행하고 그 뒤 커서를 돌려준다(Delete → from, Reinsert → 되살린 글 끝,
@@ -974,6 +992,7 @@ pub(crate) fn exec_undo(
     journal: &mut EditJournal,
     u: &Undo,
 ) -> Result<TextPos, EngineError> {
+    format::close(core, journal)?;
     if matches!(u, Undo::PicRestore { .. }) {
         return picture::exec_undo(core, journal, u);
     }
@@ -981,6 +1000,7 @@ pub(crate) fn exec_undo(
         // 본문·칸 모두 `format.rs`가 되살린다.
         return format::undo_restyle(core, journal, saves);
     }
+    host_row::before_edit(core, journal, undo_pos(u))?;
     if undo_pos(u).is_some_and(|p| !p.cell.is_empty()) {
         return cell::exec_undo(core, journal, u);
     }

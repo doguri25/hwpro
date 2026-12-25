@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rhwp::model::document::DocInfo;
-use rhwp::model::paragraph::{LineSeg, Paragraph};
+use rhwp::model::paragraph::{CharShapeRef, LineSeg, Paragraph};
 use rhwp::model::style::{
     BorderFill, BorderLine, BorderLineType, Bullet, CenterLine, CharShape, CharShapeMods, DiagonalLine, Fill, FillType, HeadType, Numbering,
     ParaShape, ParaShapeMods, SolidFill, TabDef, UnderlineType, PARA_ATTR2_LINE_WRAP_MASK,
@@ -32,7 +32,7 @@ use rhwp::DocumentCore;
 use super::caret::{cmp_pos, same_container};
 use super::error::EngineError;
 use super::format::{self, Job, Target};
-use super::{format_state, zone_edit, DocEngine};
+use super::{deco, format_state, zone_edit, DocEngine};
 use crate::protocol::{EditCmd, ErrorCode, LeftOut, TextPos};
 
 /// 기억한 모양 하나. 화면에는 가지 않는다(`EditCmd::PasteFormat`의 숨은 값).
@@ -197,6 +197,8 @@ fn place<T: PartialEq>(list: &mut Vec<T>, dirty: &mut bool, new: T) -> usize {
 pub(super) enum Stroke {
     /// 글자 `[s, e)`마다의 글자 모양 번호(비지 않음, 앞에서부터). 글이 없는 문단은 `(0, 0)` 하나다.
     Chars { pieces: Vec<(u32, u32, u32)>, flow: bool },
+    /// 문단의 모양 구간 전부(`deco.rs`). 줄은 그대로다.
+    Deco(deco::Refs),
     /// `wrap`: 줄을 나누는 방식만 달라 줄을 다시 잰다(rhwp가 겹친 표의 칸에서는 재지 않는다). `indent`: 들여쓰기가 바뀌면 새 값.
     /// `marker`: 문단 머리가 바뀐다. `point`: 세로 정렬이 바뀌면 새 값.
     Para { id: u16, flow: bool, wrap: bool, indent: Option<i32>, marker: bool, point: Option<u32> },
@@ -206,6 +208,7 @@ impl Stroke {
     pub(super) fn flows(&self) -> bool {
         match self {
             Stroke::Chars { flow, .. } | Stroke::Para { flow, .. } => *flow,
+            Stroke::Deco(_) => false,
         }
     }
 
@@ -217,6 +220,7 @@ impl Stroke {
                     p.apply_char_shape_range(s as usize, e as usize, id);
                 }
             }
+            Stroke::Deco(refs) => p.char_shapes = refs.iter().map(|&(start_pos, char_shape_id)| CharShapeRef { start_pos, char_shape_id }).collect(),
             Stroke::Para { id, indent, marker, point, .. } => {
                 p.para_shape_id = *id;
                 if let Some(indent) = indent {
@@ -621,16 +625,23 @@ pub(super) fn apply(core: &mut DocumentCore, t: &Target, stroke: &Stroke) -> Res
                 core.set_char_shape_id_in_cell_by_path(s, para, &path, a as usize, b as usize, id)
             }
         }
+        // 줄이 달라지지 않는 획은 위에서 끝났다.
+        Stroke::Deco(_) => return Ok(()),
         Stroke::Para { id, .. } if path.is_empty() => core.set_para_shape_id_native(s, para, *id),
         Stroke::Para { id, wrap, .. } => {
             let done = core.set_cell_para_shape_id_by_path(s, para, &path, *id);
-            let own = para_mut(core, &t.pos)?;
-            match own.char_shapes.first().map(|r| r.char_shape_id) {
-                // 겹친 표의 칸은 줄을 재지 않았다. 빈 범위에 글자 모양을 주면 모양은 그대로 두고 줄만 잰다.
-                Some(shape) if *wrap && path.len() > 1 && !own.text.is_empty() => {
-                    done.and_then(|_| core.set_char_shape_id_in_cell_by_path(s, para, &path, 0, 0, shape))
-                }
-                _ => done,
+            // 줄 나누는 방식만 달라지면 겹친 표의 칸은 줄을 재지 않고, 1단계 칸은 줄은 재지만 뒤 문단의 자리를 맞추라는 표시
+            // (`cell_format_vpos_dirty`)를 켜지 않는다. 빈 범위에 글자 모양을 주면 모양은 그대로 두고 줄을 재며 표시도 켠다. 문단은 읽기만
+            // 한다: 고치려고 열면 rhwp가 뒤 문단의 자리를 바로 맞추고 표시를 지워, 칸이 바뀐 것을 알 수 없다(`format.rs`의 `cell_frames`).
+            let shape = if *wrap {
+                let own = format::paragraph(core, &t.pos)?;
+                own.char_shapes.first().filter(|_| !own.text.is_empty()).map(|r| r.char_shape_id)
+            } else {
+                None
+            };
+            match shape {
+                Some(shape) => done.and_then(|_| core.set_char_shape_id_in_cell_by_path(s, para, &path, 0, 0, shape)),
+                None => done,
             }
         }
     }

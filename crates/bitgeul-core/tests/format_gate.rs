@@ -7,10 +7,11 @@
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 바로 통과), `BITGEUL_CORPUS_SHARD`(`k/n`: 고른 문서 가운데 차례 % n == k만),
 //! `BITGEUL_CORPUS_DOC_SECS`(문서 하나 시간 한도, 기본 300초), `BITGEUL_GATE_FORMATS`(`hwp`, `hwpx`, 기본 `hwp,hwpx`),
 //! `BITGEUL_FORMAT_MAX_PAGES`(이 쪽 수를 넘는 문서는 "큰 문서"로 건너뜀, 기본 0 = 없음. 시간을 넘긴 문서의 스레드는
-//! 끝까지 돌며 다른 문서를 느리게 하므로 기계가 바쁠 때 쓴다).
+//! 끝까지 돌며 다른 문서를 느리게 하므로 기계가 바쁠 때 쓴다), `BITGEUL_GATE_EDITS`(쉼표로 나눈 고침 이름만).
 //! 남의 문서이므로 이름·경로·내용을 찍지 않는다. 형식과 순번, 숫자만 찍는다. 저장본은 메모리에서만 다룬다.
 //!
-//! 고침(하나씩 따로): 굵게·크기·색·있는 글꼴·새 글꼴·가운데·배분·나눔·줄 간격·들여쓰기·스타일·글머리표(있는 문서).
+//! 고침(하나씩 따로): 굵게·크기·색·있는 글꼴·새 글꼴·가운데·배분·나눔·줄 간격·들여쓰기·스타일·글머리표(있는 문서)·
+//! 취소선·형광펜·형광펜 지우기(색 있는 음영이 있는 첫 문단에서).
 //! 고침마다 그 뒤 되돌리고 저장한 것을 "되돌린 뒤 저장"으로 따로 센다(같음/다름/거절).
 //! 대상: 잠기지 않은 첫 최상위 본문 문단(글이 있는)의 앞 4글자, 그리고 첫 열린 표 칸 문단(글이 있는)의 앞 4글자.
 //! 문서 하나는 한 번 열어 고침 → 저장 → 되돌리기 → 저장을 되풀이한다. 되돌린 뒤 저장이 받은 바이트와 다르거나
@@ -19,6 +20,7 @@
 //! 기준(어기면 실패): ① 저장 ok면 verify(모양 값 포함)를 통과했고 받은 바이트는 그대로다. ② 저장이 거절되면 문서
 //! (글·모양 값)는 그대로이고 다음 고침(되돌리기)이 된다. ③ 패닉 0. ④ 되돌린 뒤 저장이 ok면 받은 바이트와 같다(본문 대상이고
 //! 새 글꼴이 아닌 고침만. 칸 대상과 새 글꼴의 다름은 "알려진 한계"로 순번과 함께 찍기만 하고 단언하지 않는다).
+//! ⑤ 취소선·형광펜은 줄 배치와 쪽 수를 바꾸지 않는다.
 //! 문턱: 본문 대상 ok 수의 바닥 값(`FLOOR_*`, 이번에 잰 값). 계획 목표(`GOAL_*`)는 나란히 찍는다.
 #![cfg(feature = "testkit")]
 
@@ -33,14 +35,19 @@ use bitgeul_core::preserve::{
 };
 use bitgeul_core::protocol::{
     Align, CellStep, CharProps, DocFormat, EditCmd, HeadKind, HeadSet, LineSpacing, LineSpacingVal, ParaProps,
-    TextPos, FIXED_FONTS, INDENT_MAX_HU, SIZE_MAX_HU,
+    TextPos, FIXED_FONTS, INDENT_MAX_HU, NO_SHADE, SIZE_MAX_HU,
 };
 use bitgeul_core::session::WORKER_STACK_BYTES;
+use rhwp::model::color::char_shade;
 use rhwp::model::control::Control;
+use rhwp::model::document::Document;
+use rhwp::model::paragraph::Paragraph;
 use sha2::{Digest, Sha256};
 
-const EDITS: [&str; 12] =
-    ["굵게", "크기", "색", "있는 글꼴", "새 글꼴", "가운데", "배분", "나눔", "줄 간격", "들여쓰기", "스타일", "글머리표"];
+const EDITS: [&str; 15] = [
+    "굵게", "크기", "색", "있는 글꼴", "새 글꼴", "가운데", "배분", "나눔", "줄 간격", "들여쓰기", "스타일", "글머리표", "취소선",
+    "형광펜", "형광펜 지우기",
+];
 const TARGETS: [&str; 2] = ["본문", "칸"];
 const PREFIX: u32 = 4;
 
@@ -266,40 +273,43 @@ fn tpos(section: u32, para: u32, offset: u32, cell: Vec<CellStep>) -> TextPos {
     TextPos { section, para, offset, cell }
 }
 
-/// (시작, 끝) 범위. 본문: 글이 있고 잠기지 않은 첫 최상위 문단. 칸: 표 칸의 글 있는 문단 가운데 잠기지 않은 첫 것.
-fn targets(e: &mut DocEngine) -> [Option<(TextPos, TextPos)>; 2] {
-    let mut body = Vec::new();
-    let mut cells = Vec::new();
-    for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+/// 글이 있는 최상위 본문 문단과 본문 표 칸의 문단, 그 처음 자리(칸이면 `cell`이 있다).
+fn spots(doc: &Document) -> Vec<(TextPos, &Paragraph)> {
+    let mut out = Vec::new();
+    for (s, sec) in doc.sections.iter().enumerate() {
         for (p, para) in sec.paragraphs.iter().enumerate() {
-            let n = para.text.chars().count() as u32;
-            if n > 0 {
-                body.push((tpos(s as u32, p as u32, 0, vec![]), n.min(PREFIX)));
-            }
+            out.push((tpos(s as u32, p as u32, 0, vec![]), para));
             for (ci, c) in para.controls.iter().enumerate() {
                 let Control::Table(t) = c else { continue };
                 for (cj, cell) in t.cells.iter().enumerate() {
                     for (k, cp) in cell.paragraphs.iter().enumerate() {
-                        let n = cp.text.chars().count() as u32;
-                        if n > 0 {
-                            let step = CellStep { control: ci as u32, cell: cj as u32, para: k as u32 };
-                            cells.push((tpos(s as u32, p as u32, 0, vec![step]), n.min(PREFIX)));
-                        }
+                        let step = CellStep { control: ci as u32, cell: cj as u32, para: k as u32 };
+                        out.push((tpos(s as u32, p as u32, 0, vec![step]), cp));
                     }
                 }
             }
         }
     }
-    let mut pick = |cands: Vec<(TextPos, u32)>| {
-        cands.into_iter().find(|(at, _)| !e.pos_locked_for_test(at).unwrap_or(true)).map(|(at, n)| {
-            let mut end = at.clone();
-            end.offset = n;
-            (at, end)
-        })
-    };
-    let b = pick(body);
-    let c = pick(cells);
-    [b, c]
+    out.retain(|(_, p)| !p.text.is_empty());
+    out
+}
+
+/// 본문(칸이면 `cell`)에서 `want`인 첫 열린 문단의 앞 `max`글자.
+fn first_open(e: &mut DocEngine, cell: bool, max: u32, want: impl Fn(&Document, &Paragraph) -> bool) -> Option<(TextPos, TextPos)> {
+    let doc = e.core_for_test().document();
+    let hits: Vec<_> = spots(doc)
+        .into_iter()
+        .filter(|(at, p)| at.cell.is_empty() != cell && want(doc, p))
+        .map(|(at, p)| (at, (p.text.chars().count() as u32).min(max)))
+        .collect();
+    let (at, n) = hits.into_iter().find(|(at, _)| !e.pos_locked_for_test(at).unwrap_or(true))?;
+    let end = TextPos { offset: n, ..at.clone() };
+    Some((at, end))
+}
+
+/// (시작, 끝) 범위. 본문: 글이 있고 잠기지 않은 첫 최상위 문단. 칸: 표 칸의 글 있는 문단 가운데 잠기지 않은 첫 것.
+fn targets(e: &mut DocEngine) -> [Option<(TextPos, TextPos)>; 2] {
+    [false, true].map(|cell| first_open(e, cell, PREFIX, |_, _| true))
 }
 
 fn doc_fonts(e: &DocEngine) -> Vec<String> {
@@ -310,6 +320,35 @@ fn doc_fonts(e: &DocEngine) -> Vec<String> {
         .first()
         .map(|l| l.iter().map(|f| f.name.clone()).collect())
         .unwrap_or_default()
+}
+
+/// 돌릴 고침(`BITGEUL_GATE_EDITS`, 없으면 모두).
+fn edits() -> Vec<&'static str> {
+    let only = std::env::var("BITGEUL_GATE_EDITS").ok();
+    EDITS.into_iter().filter(|e| only.as_ref().is_none_or(|o| o.split(',').any(|x| x.trim() == *e))).collect()
+}
+
+/// 색 있는 음영이 있는 문단인가(문단 끝 표시의 모양은 글이 아니다).
+fn shaded(doc: &Document, p: &Paragraph) -> bool {
+    let shape = |id: u32| doc.doc_info.char_shapes.get(id as usize);
+    let in_text = |start: u32| p.char_offsets.last().is_some_and(|last| start <= *last);
+    let seen = |id: u32| shape(id).is_some_and(|s| char_shade(s.shade_color).is_some());
+    p.char_shapes.iter().any(|r| in_text(r.start_pos) && seen(r.char_shape_id))
+}
+
+/// 본문과 칸 문단의 줄 배치, 쪽 수(기준 ⑤).
+fn frames(e: &DocEngine) -> (Vec<String>, u32) {
+    fn rec(p: &Paragraph, out: &mut Vec<String>) {
+        out.push(format!("{:?}", p.line_segs));
+        for c in &p.controls {
+            if let Control::Table(t) = c {
+                t.cells.iter().flat_map(|c| &c.paragraphs).for_each(|q| rec(q, out));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    e.core_for_test().document().sections.iter().flat_map(|s| &s.paragraphs).for_each(|p| rec(p, &mut out));
+    (out, e.page_count())
 }
 
 /// 고침 하나의 명령. 지금 값과 다른 값을 고른다. 고를 값이 없으면 None(na).
@@ -360,6 +399,14 @@ fn command(e: &mut DocEngine, edit: &str, start: &TextPos, end: &TextPos) -> Res
             }
             _ => None,
         },
+        "취소선" => chars(CharProps { strike: Some(!c.strike), ..Default::default() }),
+        "형광펜" => {
+            let color = if c.shade == "#ffff00" { "#d9d9d9" } else { "#ffff00" };
+            chars(CharProps { shade: Some(color.into()), ..Default::default() })
+        }
+        "형광펜 지우기" => first_open(e, !start.cell.is_empty(), u32::MAX, shaded).map(|(start, end)| {
+            EditCmd::FormatChars { start, end, props: CharProps { shade: Some(NO_SHADE.into()), ..Default::default() } }
+        }),
         _ => None,
     })
 }
@@ -395,9 +442,11 @@ fn attempt(e: &mut DocEngine, o: &[u8], edit: &str, start: &TextPos, end: &TextP
     };
     let rev0 = e.format_state(start, start).map(|s| s.revision).unwrap_or(0);
     *tick += 10_000;
+    let still = matches!(edit, "취소선" | "형광펜" | "형광펜 지우기").then(|| frames(e));
     if let Err(err) = e.apply(std::slice::from_ref(&cmd), *tick) {
         return (Outcome::EditRejected(format!("{:?}", err.code)), Revert::None);
     }
+    let moved = still.is_some_and(|f| f != frames(e));
     let rev1 = e.format_state(start, start).map(|s| s.revision).unwrap_or(0);
     if rev1 == rev0 {
         return (Outcome::Unchanged, Revert::None);
@@ -422,7 +471,7 @@ fn attempt(e: &mut DocEngine, o: &[u8], edit: &str, start: &TextPos, end: &TextP
         }
         _ => outcome,
     };
-    (outcome, revert)
+    (if moved { Outcome::Violation("줄 배치 바뀜".into()) } else { outcome }, revert)
 }
 
 fn run_doc(o: &[u8]) -> DocResult {
@@ -444,7 +493,7 @@ fn run_doc(o: &[u8]) -> DocResult {
     let mut cur = Some(first);
     let mut tick = 0u64;
     for (ti, tg) in tgs.iter().enumerate() {
-        for edit in EDITS {
+        for edit in edits() {
             let target = TARGETS[ti];
             let Some((start, end)) = tg else {
                 r.rows.push(Row { target, edit, outcome: Outcome::Na, revert: Revert::None });
@@ -596,7 +645,7 @@ fn format_gate() {
     let mut known = Vec::new();
     let mut below = Vec::new();
     // 바닥 값은 나누지 않고 간격 10으로 그 형식을 다 돌렸을 때만 본다.
-    let full = shard().is_none() && stride() == 10;
+    let full = shard().is_none() && stride() == 10 && edits().len() == EDITS.len();
     for ext in ["hwp", "hwpx"] {
         if !formats.split(',').any(|f| f.trim() == ext) {
             continue;
@@ -651,6 +700,9 @@ fn format_gate_body_on_testkit() {
         assert_eq!(bold.outcome, Outcome::Ok);
         assert_eq!(bold.revert, Revert::Same);
         assert!(r.rows.iter().any(|x| x.target == "칸" && x.outcome == Outcome::Ok), "칸 대상 ok 없음");
+        for x in r.rows.iter().filter(|x| matches!(x.edit, "취소선" | "형광펜")) {
+            assert_eq!((&x.outcome, &x.revert), (&Outcome::Ok, &Revert::Same), "{} {}", x.target, x.edit);
+        }
     }
 }
 

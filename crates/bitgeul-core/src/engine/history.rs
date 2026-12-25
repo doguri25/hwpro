@@ -32,9 +32,12 @@
 
 use rhwp::DocumentCore;
 
+use super::deco;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::format;
+#[cfg(feature = "testkit")]
+use super::format::Saves;
 use super::held;
 use super::hold;
 use super::host_row::Before;
@@ -131,7 +134,8 @@ impl Group {
     }
 }
 
-/// 이어 친 글인가: 넣기만, 또는 넣기 바로 뒤에 그 넣은 글만 덮는 글자 모양(다음 글 모양, T15)이 붙은 것.
+/// 이어 친 글인가: 넣기만, 또는 넣기 바로 뒤에 그 넣은 글만 덮는 글자 모양(다음 글 모양, T15)이 붙은 것. 꾸밈과 다른 값이 섞인 다음
+/// 글 모양은 모양 기록 둘이 된다(`deco::split`).
 /// 넣은 글 밖을 덮거나 넣기 없이 온 모양 명령, 그 밖의 명령이 섞이면 아니다.
 fn all_inserts(items: &[Applied]) -> bool {
     // 바로 앞 넣기가 넣은 범위(같은 그릇, 글자 순번). 모양 명령이 둘일 수 있다(서식까지 붙인 뒤에 칠 글의 모양과 다음 글 모양).
@@ -371,6 +375,7 @@ impl UndoStack {
             return Ok(None);
         };
         self.after_history = true;
+        journal.redraw_once(group.items.iter().all(|a| matches!(a.undo, Undo::Restyle { .. })));
         // 여기부터 뒤가 되돌린 명령이다. 앞의 것이 되살리거나(`Undo::Held`) 덮어쓸 것(`edit::overwritten`)은 건너뛰고 그것과 함께
         // 되돌린다.
         let mut undone = group.items.len();
@@ -422,6 +427,7 @@ impl UndoStack {
         };
         self.after_history = true;
         journal.set_plan(hold::plan(core, group.items.iter().map(|a| &a.forward)));
+        journal.redraw_once(group.items.iter().all(|a| deco::only(&a.forward)));
         let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
         let looks_at = |core: &DocumentCore, k: usize| format::run_of_looks(core, group.items[k..].iter().map(|a| &a.forward));
         // 넣은 글에 입힌 모양들은 처음처럼 한 번에 입힌다. 모양으로 시작하는 묶음은 있던 글에 입힌 것이다(`PasteFormat`).
@@ -442,17 +448,13 @@ impl UndoStack {
                 Ok(applied) => fresh.extend(applied),
                 Err(e) => {
                     // 다시 한 명령을 거꾸로 되돌려 다시 하기 전 상태로 맞춘다.
-                    let mut ok = true;
-                    for done in fresh.iter().rev() {
-                        if let Err(ue) = edit::exec_undo(core, journal, &done.undo) {
-                            eprintln!("빛글: 다시 하기 실패 뒤 되돌리기 실패: {}", ue.detail);
-                            ok = false;
-                            break;
-                        }
+                    let undone = edit::undo_all(core, journal, &fresh);
+                    if let Err(ue) = &undone {
+                        eprintln!("빛글: 다시 하기 실패 뒤 되돌리기 실패: {}", ue.detail);
                     }
                     discard_items(core, &fresh);
                     discard_items(core, &group.items);
-                    if ok {
+                    if undone.is_ok() {
                         group.before.restore(core, journal);
                         let rest = std::mem::take(&mut self.redo);
                         discard_groups(core, rest);
@@ -486,6 +488,16 @@ impl UndoStack {
         (self.undo.len(), self.redo.len())
     }
 
+    /// 시험용: `DocEngine::look_copies_for_test`.
+    #[cfg(feature = "testkit")]
+    pub fn look_copies(&self) -> (usize, usize) {
+        let looks = self.undo.last().into_iter().flat_map(|g| &g.items).filter_map(|a| if let Undo::Restyle { saves } = &a.undo { Some(saves) } else { None });
+        let mut own: Vec<&Saves> = looks.collect();
+        own.dedup_by(|a, b| a.shares(b));
+        let hosts: Vec<usize> = own.iter().filter_map(|s| s.copied()).collect();
+        (hosts.len(), hosts.iter().sum())
+    }
+
     /// 기록이 들고 있는(rhwp 저장소에 살아 있는) 문단 조각 수. 되돌릴 묶음의 것만 센다.
     pub fn fragments(&self) -> usize {
         self.undo.iter().map(Group::fragments).sum()
@@ -501,6 +513,7 @@ impl UndoStack {
 fn redo_looks(core: &mut DocumentCore, journal: &mut EditJournal, run: &[Applied], stop: Option<usize>) -> Result<Vec<Applied>, EngineError> {
     let cmds = run.iter().map(|a| Ok((&a.forward, format::targets(core, &a.forward)?)));
     let runs = cmds.collect::<Result<Vec<_>, EngineError>>()?;
+    format::close(core, journal)?;
     let ready = hold::before_run(core, journal, run.iter().map(|a| &a.forward))?;
     let mut done = format::exec_looks(core, journal, &runs, stop);
     match &mut done {

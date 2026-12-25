@@ -9,7 +9,9 @@ use std::time::Instant;
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, ErrorCode, HeadSet, ParaProps, TextPos};
-use bitgeul_core::testkit::{format_fixture_with, hwp_fixture, inner_hwp_fixture, locked_format_fixture};
+use bitgeul_core::testkit::{
+    box_fixture, cell_note_fixture, format_fixture_with, hwp_fixture, inner_hwp_fixture, locked_format_fixture, zone_fixture,
+};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::HeadType;
@@ -338,6 +340,63 @@ fn inner_unit_root_style_is_locked() {
     let end = TextPos { offset: 2, ..c.clone() };
     let r = e.apply(&[EditCmd::FormatChars { start: c, end, props: bold() }], 0).unwrap();
     assert_eq!((r.revision, r.skipped), (1, 0));
+}
+
+/// `at`이 든 그릇의 문단마다와 그 문단이 품은 모든 그릇(표 칸, 머리말, 각주, 글상자)의 문단마다 커서 자리, 그릇마다 통째의 범위.
+fn spans(e: &mut DocEngine, at: &TextPos, out: &mut Vec<(TextPos, TextPos)>) {
+    let nth = |n: u32| {
+        let mut p = at.clone();
+        match p.cell.last_mut() {
+            Some(s) => s.para = n,
+            None => p.para = n,
+        }
+        p
+    };
+    let count = (0..).take_while(|&n| e.format_state(&nth(n), &nth(n)).is_ok()).count() as u32;
+    if count == 0 {
+        return;
+    }
+    out.push((nth(0), nth(count - 1)));
+    for p in (0..count).map(nth) {
+        out.push((p.clone(), p.clone()));
+        for (control, cell) in (0..6).flat_map(|k| (0..6).map(move |c| (k, c))) {
+            let mut q = p.clone();
+            q.cell.push(CellStep { control, cell, para: 0 });
+            spans(e, &q, out);
+        }
+    }
+}
+
+/// `doc_format`의 `noStyle`은 스타일 명령이 그 범위를 거절하는 것과 늘 같다. 잠금과 자리는 스타일 번호보다 먼저 보므로 없는
+/// 번호로 물으면 아무것도 바뀌지 않는다.
+#[test]
+fn no_style_says_what_the_command_does() {
+    let (mut seen, mut zoned) = ([0; 4], 0);
+    for (name, file) in [
+        ("inner", inner_hwp_fixture()),
+        ("format hwp", format_fixture_with(false, false)),
+        ("format hwpx", format_fixture_with(true, false)),
+        ("locked hwp", locked_format_fixture(false)),
+        ("locked hwpx", locked_format_fixture(true)),
+        ("zone", zone_fixture(false)),
+        ("box", box_fixture(true, false)),
+        ("note", cell_note_fixture(true, true)),
+    ] {
+        let mut e = open(&file);
+        let mut all = Vec::new();
+        spans(&mut e, &body(0, 0), &mut all);
+        for (a, b) in all {
+            let now = e.format_state(&a, &b).expect("지금 값");
+            let code = err(&mut e, style_cmd(a.clone(), b.clone(), 9999));
+            let refused = code != ErrorCode::StyleNotFound;
+            assert_eq!((now.no_style, now.locked && !refused), (refused, false), "{name} {a:?} ~ {b:?}: {code:?}");
+            seen[usize::from(refused) + 2 * usize::from(!now.locked)] += 1;
+            zoned += u32::from(code == ErrorCode::ZoneUnsupported);
+        }
+        assert_eq!(e.revision(), 0);
+    }
+    // 입힐 수 있는 곳, 글만 고칠 수 있는 곳, 잠긴 곳, 머리말이나 글상자 안을 모두 보았다.
+    assert!(seen[0] == 0 && seen[1..].iter().all(|&n| n > 0) && zoned > 0, "{seen:?} {zoned}");
 }
 
 #[test]

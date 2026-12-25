@@ -1073,9 +1073,12 @@ pub struct CharProps {
     pub color: Option<String>,
     pub spacing: Option<i32>,
     pub ratio: Option<u32>,
-    /// 취소선(W3, 마크다운만. 다른 형식이면 BAD_ARGS).
+    /// 취소선. 마크다운에서는 표시(`~~`), 한글 문서에서는 글자 모양이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strike: Option<bool>,
+    /// 형광펜(글자의 음영 색, 한글 문서만): `#rrggbb` 또는 지우기 `none`. 검정과 흰색은 BAD_ARGS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade: Option<String>,
     /// 줄 안 코드(W3, 마크다운만).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<bool>,
@@ -1138,8 +1141,11 @@ pub struct ParaProps {
     pub brush: Option<Brush>,
 }
 
+/// 형광펜이 없음(`CharProps.shade`·`CharVals.shade`). null은 "여러 값"이므로 글로 적는다.
+pub const NO_SHADE: &str = "none";
+
 /// 범위의 글자 값. 섞이면 None(JSON null).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharMix {
     pub font: Option<String>,
@@ -1150,6 +1156,8 @@ pub struct CharMix {
     pub color: Option<String>,
     pub spacing: Option<i32>,
     pub ratio: Option<u32>,
+    pub strike: Option<bool>,
+    pub shade: Option<String>,
 }
 
 /// 범위 첫 글자의 온전한 글자 값.
@@ -1164,6 +1172,9 @@ pub struct CharVals {
     pub color: String,
     pub spacing: i32,
     pub ratio: u32,
+    pub strike: bool,
+    /// 형광펜(음영) 색. 없으면 `none`. 화면에 보이지 않는 검정과 흰색도 `none`이다.
+    pub shade: String,
 }
 
 /// 읽을 때의 줄 간격. `Minimum`·`SpaceOnly`는 `Other`(값 없음)이고 명령으로는 만들지 않는다.
@@ -1241,6 +1252,18 @@ pub struct FormatState {
     /// 범위의 첫 자리에 각주를 넣을(각주 안이면 그 각주를 지울) 수 없는 까닭(N6 ②). 할 수 있으면 json에 키가 없다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_note: Option<NoNote>,
+    /// 커서가 형광펜(글자의 음영)을 칠한 글의 안(가장자리는 아니다)에 있으면 그 문단에서 같은 색으로 이어진 글자 `[처음, 끝)`. 없으면
+    /// json에 키가 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade_run: Option<(u32, u32)>,
+    /// 범위(커서면 그 앞뒤 글자)에 한컴에서 칠한 형광펜이 있는가. 글자 모양이 아니라 글 사이의 표지라 우리는 지키기만 한다. 거짓이면
+    /// json에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pen_mark: bool,
+    /// 스타일을 입힐 수 있는 문단이 범위에 하나도 없는가(`ApplyStyle`이 거절한다): 글만 고칠 수 있는 표의 칸, 표 안의 표, 머리말·꼬리말·
+    /// 각주·글상자, 그리고 `locked`일 때. 거짓이면 json에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_style: bool,
 }
 
 /// `doc_page_number`의 결과: 물은 쪽이 든 구역의 쪽 번호(N2).

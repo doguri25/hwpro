@@ -15,6 +15,8 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::format::Run;
+use super::host_row::HostRows;
 use crate::protocol::{CellStep, TextPos};
 
 /// 칸 목록 하나(모두 원본 번호). `outer`는 이 목록을 품은 문단까지의 바깥 칸 길(단계의 `para`도 원본 번호),
@@ -86,6 +88,12 @@ pub struct EditJournal {
     /// 값이다.
     held: Hold,
     plan: Hold,
+    /// 글자처럼 놓인 표의 높이를 맞추는 일(`engine/host_row.rs`). 이것도 배치 하나 동안만 쓴다.
+    host_rows: HostRows,
+    /// 줄을 다시 재지 않는 모양 바꾸기만 이어지는 배치에서, 끝에 한 번만 다시 조판할 구역들(`None`이면 그때그때 한다).
+    redraws: Option<BTreeSet<u32>>,
+    /// 이어지는 모양 명령들의 열린 갈무리(`engine/format.rs`). 배치 하나 동안만 있다.
+    run: Option<Box<Run>>,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
@@ -132,6 +140,36 @@ impl EditJournal {
 
     pub(crate) fn plan(&self) -> Hold {
         self.plan
+    }
+
+    pub(crate) fn set_host_rows(&mut self, now: HostRows) {
+        self.host_rows = now;
+    }
+
+    pub(crate) fn host_rows(&self) -> HostRows {
+        self.host_rows
+    }
+
+    /// 이 배치의 다시 조판을 끝으로 미룬다. 배치 전체가 모형에 값을 적기만 할 때 쓴다(고른 칸 수만큼 구역을 다시 조판하지 않는다).
+    pub(crate) fn redraw_once(&mut self, once: bool) {
+        self.redraws = once.then(BTreeSet::new);
+    }
+
+    /// 미루는 배치면 구역을 적고 참.
+    pub(crate) fn redraw_later(&mut self, section: u32) -> bool {
+        self.redraws.as_mut().map(|s| s.insert(section)).is_some()
+    }
+
+    pub(crate) fn take_run(&mut self) -> Option<Box<Run>> {
+        self.run.take()
+    }
+
+    pub(crate) fn put_run(&mut self, run: Option<Box<Run>>) {
+        self.run = run;
+    }
+
+    pub(crate) fn take_redraws(&mut self) -> BTreeSet<u32> {
+        self.redraws.take().unwrap_or_default()
     }
 
     fn slot(&mut self, section: u32) -> &mut Option<Vec<Option<u32>>> {

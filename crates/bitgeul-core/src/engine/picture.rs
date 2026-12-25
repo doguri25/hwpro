@@ -408,6 +408,9 @@ pub(crate) fn exec_cmd(
     pics: &PictureStore,
     cmd: &EditCmd,
 ) -> Result<Applied, EngineError> {
+    if !format::is_look(cmd) {
+        format::close(core, journal)?;
+    }
     if !is_picture_cmd(cmd) {
         let ready = hold::before(core, journal, cmd)?;
         let mut done = edit::exec(core, journal, cmd);

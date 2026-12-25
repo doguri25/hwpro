@@ -191,6 +191,11 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::PasteFormat { start: body(1, 0), end: body(3, 2), brush: None },
         EditCmd::PasteRich { at: body(1, 0), after: None, clip: 3, rich: None },
         EditCmd::PasteRich { at: body(1, 2), after: Some(1), clip: 3, rich: None },
+        EditCmd::FormatChars {
+            start: body(2, 1),
+            end: body(2, 5),
+            props: CharProps { strike: Some(true), shade: Some("none".into()), ..CharProps::default() },
+        },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -274,6 +279,8 @@ fn char_vals(bold: bool) -> CharVals {
         color: "#000000".into(),
         spacing: 0,
         ratio: 100,
+        strike: false,
+        shade: "#ffff00".into(),
     }
 }
 fn para_vals() -> ParaVals {
@@ -304,6 +311,8 @@ fn format_state() -> FormatState {
             color: Some(c.color.clone()),
             spacing: Some(c.spacing),
             ratio: Some(c.ratio),
+            strike: Some(c.strike),
+            shade: None,
         },
         chars_first: c,
         paras: ParaMix {
@@ -325,6 +334,9 @@ fn format_state() -> FormatState {
         strike: None,
         code: None,
         no_note: None,
+        shade_run: None,
+        pen_mark: false,
+        no_style: false,
     }
 }
 fn doc_catalog() -> DocCatalog {
@@ -549,6 +561,11 @@ fn footer_pos(offset: u32) -> TextPos {
 fn note_pos(offset: u32) -> TextPos {
     TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 2, cell: 0, para: 0 }] }
 }
+/// 칠한 글 안에 선 커서, 한컴에서 칠한 형광펜, 스타일을 입힐 수 없는 자리. 셋 다 아니면 키가 아예 없다(`format_state.json`).
+fn format_state_pen() -> FormatState {
+    FormatState { shade_run: Some((2, 5)), pen_mark: true, no_style: true, ..format_state() }
+}
+
 /// 각주 번호 뒤에 선 커서와 이동(N6 ②), 각주를 넣거나 지울 수 없는 까닭. 번호 앞이면 `after`가, 할 수 있으면 `noNote`가 아예 없다
 /// (`edit_result.json`·`moved.json`·`format_state.json`).
 #[derive(Serialize)]
@@ -778,6 +795,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("caret_zones.json", j(&caret_zones())),
         ("note_sides.json", j(&note_sides())),
         ("format_state.json", j(&format_state())),
+        ("format_state_pen.json", j(&format_state_pen())),
         ("page_number_state.json", j(&page_number_state())),
         ("page_setup.json", j(&page_setup())),
         ("doc_catalog.json", j(&doc_catalog())),
@@ -915,7 +933,8 @@ fn edit_cmds_roundtrip() {
             "TableEqualize",
             "PasteFormat",
             "PasteRich",
-            "PasteRich"
+            "PasteRich",
+            "FormatChars"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -1411,6 +1430,14 @@ fn page_setup_matches_json() {
     assert!(serde_json::from_value::<EditCmd>(cmd.clone()).is_ok());
     cmd["margins"].as_object_mut().unwrap().remove("gutter");
     assert!(serde_json::from_value::<EditCmd>(cmd).is_err());
+}
+
+#[test]
+fn format_state_pen_matches_json() {
+    let file = stored("format_state_pen.json");
+    let yes = serde_json::json!(true);
+    assert_eq!((&file["shadeRun"], &file["penMark"], &file["noStyle"]), (&serde_json::json!([2, 5]), &yes, &yes));
+    assert_eq!(serde_json::from_value::<FormatState>(file).unwrap(), format_state_pen());
 }
 
 #[test]

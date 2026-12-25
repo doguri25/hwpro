@@ -181,6 +181,51 @@ fn unchanged_letters_keep_their_look() {
     }
 }
 
+/// 고른 글의 취소선과 형광펜도 그대로다. 갈아 끼운 글은 그 자리 글의 꾸밈을 잇고, 꾸미지 않은 글로 번지지 않으며, 지운 글의 것은 함께
+/// 사라진다. 되돌리기 한 번에 글과 꾸밈이 돌아온다.
+#[test]
+fn accepting_keeps_strike_and_shade() {
+    const YELLOW: &str = "#ffff00";
+    let env = env();
+    for hwpx in [false, true] {
+        let (id, _) = env.table_doc(hwpx);
+        for at in [body(0), cell(3)] {
+            let what = format!("hwpx={hwpx} {at:?}");
+            env.write(&id, &at, "우리는 내일 지울말 그래서 남산에 간다", &[]);
+            let old = env.text(&id, &at);
+            let deco = |word: &str, props: CharProps| {
+                let (a, b) = span(&old, word);
+                env.m.edit(&id, vec![EditCmd::FormatChars { start: off(&at, a), end: off(&at, b), props }]).unwrap();
+            };
+            deco("내일", CharProps { shade: Some(YELLOW.into()), ..Default::default() });
+            deco("지울말 ", CharProps { strike: Some(true), ..Default::default() });
+            deco("남산", CharProps { strike: Some(true), shade: Some(YELLOW.into()), ..Default::default() });
+            // 글자마다: 형광펜은 `=`, 취소선은 `-`, 둘 다는 `#`.
+            let marks = || -> String {
+                let n = env.text(&id, &at).chars().count() as u32;
+                let one = |i: u32| {
+                    let c = env.m.format_state(&id, off(&at, i), off(&at, i + 1)).unwrap().chars;
+                    match (c.strike.unwrap(), c.shade.as_deref() == Some(YELLOW)) {
+                        (false, false) => '.',
+                        (false, true) => '=',
+                        (true, false) => '-',
+                        (true, true) => '#',
+                    }
+                };
+                (0..n).map(one).collect()
+            };
+            let was = marks();
+            assert_eq!(was, "....==.----....##....", "{what}");
+            let new = "우리는 모레 그래서 북한산에 간다";
+            let r = env.suggest(&id, &at, &at, &answer(&[(&at, &old, new)])).unwrap();
+            env.accept(&id, &r).unwrap();
+            assert_eq!((env.text(&id, &at).as_str(), marks().as_str()), (new, "....==.....###...."), "{what}");
+            env.m.undo(&id).unwrap();
+            assert_eq!((env.text(&id, &at), marks()), (old.clone(), was), "{what}: 되돌리기");
+        }
+    }
+}
+
 fn finds(r: &SuggestResp) -> Vec<&str> {
     r.changes.iter().map(|c| c.find.as_str()).collect()
 }

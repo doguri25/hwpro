@@ -223,6 +223,43 @@ fn an_inline_table_grows_back_when_a_join_is_undone() {
     }
 }
 
+/// 한 요청에 꾸밈이나 크기가 나누기와 섞여 있어도 하나씩 한 것과 배치가 같고, 되돌리면 처음 배치와 받은 바이트다. 꾸밈은 구역을 통째로
+/// 다시 조판하므로 나누기가 남긴 표시를 지우고, 되돌리기는 그 차례가 거꾸로다.
+#[test]
+fn looks_and_splits_in_one_request_are_laid_as_one_by_one() {
+    let look = |a: TextPos, b: TextPos, props: CharProps| EditCmd::FormatChars { start: a, end: b, props };
+    let shade = || CharProps { shade: Some("#ffff00".into()), ..CharProps::default() };
+    let big = || CharProps { size: Some(3000), ..shade() };
+    for x in [false, true] {
+        let o = table_doc(x, |_| ());
+        for (what, cmds) in [
+            ("칠하고 나누기", vec![look(cell(0, 0), cell(0, 4), shade()), split(cell(0, 2))]),
+            ("나누고 칠하기", vec![split(cell(0, 2)), look(cell(0, 0), cell(1, 2), shade())]),
+            ("나누고 칠하고 또 나누기", vec![split(cell(0, 2)), look(cell(1, 0), cell(1, 2), shade()), split(cell(1, 1)), insert(cell(2, 0), "새")]),
+            ("키우며 칠하고 나누기", vec![look(cell(0, 0), cell(0, 2), big()), split(cell(0, 2)), look(cell(1, 0), cell(1, 2), big())]),
+            ("표 뒤 문단까지", vec![split(cell(0, 2)), look(body(2, 0), body(2, 1), big()), split(cell(1, 1)), look(cell(0, 0), cell(0, 2), shade())]),
+        ] {
+            let what = format!("{what} hwpx {x}");
+            let (mut once, mut each) = (open(&o), open(&o));
+            let was = frame(&once);
+            for (i, cmd) in cmds.iter().enumerate() {
+                each.apply(std::slice::from_ref(cmd), 10_000 * i as u64).unwrap_or_else(|e| panic!("{what} {i}: {e:?}"));
+            }
+            once.apply(&cmds, 0).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let now = frame(&once);
+            assert_eq!(now, frame(&each), "{what}: 하나씩 한 배치");
+            assert_eq!(frame(&open(&save(&mut once))).0, now.0, "{what}: 저장본의 표 높이");
+            for round in 0..2 {
+                once.undo(1_000_000).expect("되돌리기").expect("되돌릴 것");
+                assert_eq!(frame(&once), was, "{what}: 되돌린 배치({round})");
+                assert!(save(&mut once) == o, "{what}: 되돌린 저장본은 받은 바이트({round})");
+                once.redo(2_000_000).expect("다시 하기").expect("다시 할 것");
+                assert_eq!(frame(&once), now, "{what}: 다시 한 배치({round})");
+            }
+        }
+    }
+}
+
 /// 칸의 모양을 바꾸거나 그림을 넣고 지울 때도 표의 높이가 따라오고 되돌아온다(구역을 다시 조판하는 다른 길들).
 #[test]
 fn other_cell_edits_keep_the_height_too() {

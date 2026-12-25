@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use bitgeul_core::engine::{DocEngine, UndoView};
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
-use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, ErrorCode, TextPos};
+use bitgeul_core::protocol::{Align, CellStep, CharProps, EditCmd, ErrorCode, ParaProps, TextPos};
 use bitgeul_core::testkit::big_table_fixture;
 use rhwp::model::control::{Bookmark, Control};
 use rhwp::model::table::Table;
@@ -192,6 +192,79 @@ fn mixed_requests_undo_and_redo_as_one() {
             there_and_back(&mut e, (&o, &was, &texts), 10_000 * (k as u64 + 1), &why);
             assert_eq!(e.journal().section(0), None, "{why}: 손대기 전 지도");
         }
+    }
+}
+
+fn chars(at: TextPos, to: u32, props: CharProps) -> EditCmd {
+    EditCmd::FormatChars { end: TextPos { offset: to, ..at.clone() }, start: at, props }
+}
+
+fn paras(from: TextPos, to: TextPos, props: ParaProps) -> EditCmd {
+    EditCmd::FormatParas { start: from, end: to, props }
+}
+
+/// 고른 칸마다 모양을 주면 표의 사본은 되돌리기 하나에 하나다(칸 수와 표 크기의 곱으로 자라지 않는다). 이미 그 값인 칸, 같은 칸을 두 번
+/// 고치는 명령, 다른 문단이 섞여도 하나씩 따로 한 것과 같고, 되돌리면 받은 그대로고, 중간에 실패하면 아무것도 바뀌지 않는다.
+#[test]
+fn looks_on_many_cells_keep_one_copy() {
+    let bold = || CharProps { bold: Some(true), ..Default::default() };
+    let big = || CharProps { size: Some(1800), ..bold() };
+    let pen = || CharProps { shade: Some("#ffff00".into()), strike: Some(true), ..big() };
+    let middle = || ParaProps { align: Some(Align::Center), ..Default::default() };
+    let airy = || ParaProps { space_before: Some(600), indent: Some(500), ..middle() };
+    for hwpx in [false, true] {
+        let o = doc(12, 0, hwpx);
+        let mut e = open(&o, hwpx);
+        // 세 칸에 하나는 이미 큰 글자다.
+        let early: Vec<EditCmd> = (0..120).step_by(3).map(|i| chars(cell(i, 0, 0), 2, big())).collect();
+        e.apply(&early, 0).expect("앞 모양");
+        assert_eq!(e.look_copies_for_test(), (1, 1), "hwpx {hwpx}: 앞 모양");
+        let (first, was, texts, journal) = (save(&mut e), cells(&e), body_texts(&e), e.journal().clone());
+        let brush = e.copy_format(&cell(3, 0, 0), &cell(3, 0, 1)).expect("뜨기");
+        let paste = |at: TextPos| EditCmd::PasteFormat { end: TextPos { offset: 2, ..at.clone() }, start: at, brush: Some(brush.clone()) };
+        // 칸 `n`개에 저마다 할 일.
+        let each = |n: u32, f: &dyn Fn(TextPos) -> Vec<EditCmd>| (0..n).flat_map(|i| f(cell(i, 0, 0))).collect::<Vec<_>>();
+        let around = |n: u32| {
+            let mut all = vec![chars(body(0, 0), 2, big())];
+            all.extend(each(n, &|at| vec![chars(at, 2, pen())]));
+            all.extend([paras(body(0, 0), body(2, 0), middle()), chars(body(2, 0), 1, pen())]);
+            all.extend(each(n, &|at| vec![paras(at.clone(), at, airy())]));
+            all
+        };
+        type Make<'a> = Box<dyn Fn(u32) -> Vec<EditCmd> + 'a>;
+        let cases: [(&str, Make, (usize, usize)); 5] = [
+            ("크기", Box::new(|n| each(n, &|at| vec![chars(at, 2, big())])), (1, 1)),
+            ("크기와 꾸밈, 정렬", Box::new(|n| each(n, &|at| vec![chars(at.clone(), 2, pen()), paras(at.clone(), at, middle())])), (1, 1)),
+            ("간격 뒤에 다시 정렬", Box::new(|n| each(n, &|at| vec![paras(at.clone(), at.clone(), airy()), chars(at.clone(), 1, big()), paras(at.clone(), at, middle())])), (1, 1)),
+            ("서식 붙이기", Box::new(|n| each(n, &|at| vec![paste(at)])), (1, 1)),
+            ("본문과 칸", Box::new(around), (1, 3)),
+        ];
+        for (k, (name, make, want)) in cases.into_iter().enumerate() {
+            let why = format!("hwpx {hwpx}, {name}");
+            let looks = |e: &DocEngine| format!("{:?}", e.core_for_test().document().sections[0].paragraphs);
+            let (mut once, mut apart) = (open(&first, hwpx), open(&first, hwpx));
+            once.apply(&make(7), 0).expect(&why);
+            make(7).iter().for_each(|c| drop(apart.apply(std::slice::from_ref(c), 0).expect(&why)));
+            assert!(looks(&once) == looks(&apart), "{why}: 하나씩 한 것과 같은 모형");
+            assert!(save(&mut once) == save(&mut apart), "{why}: 하나씩 한 것과 같은 저장본");
+
+            // 명령이 200개를 넘는 것도 있다.
+            let (cmds, now) = (make(110), 10_000 * (k as u64 + 1));
+            let mut wrong = cmds.clone();
+            wrong.push(chars(cell(0, 5, 0), 1, bold()));
+            assert_eq!(e.apply(&wrong, now).unwrap_err().code, ErrorCode::BadPosition, "{why}");
+            assert!(save(&mut e) == first, "{why}: 실패하면 그대로");
+            assert_eq!(e.journal(), &journal, "{why}: 실패한 뒤 지도");
+            e.apply(&cmds, now).unwrap_or_else(|x| panic!("{why}: {x:?}"));
+            assert_eq!(e.look_copies_for_test(), want, "{why}: 사본");
+            there_and_back(&mut e, (&first, &was, &texts), now + 1, &why);
+            e.redo(now + 9_000).unwrap().expect("다시 하기");
+            assert_eq!(e.look_copies_for_test(), want, "{why}: 다시 한 뒤의 사본");
+            e.undo(now + 9_100).unwrap().expect("되돌리기");
+        }
+        assert!(save(&mut e) == first, "hwpx {hwpx}: 모두 되돌린 저장본");
+        e.undo(100_000).unwrap().expect("앞 모양 되돌리기");
+        assert!(save(&mut e) == o, "hwpx {hwpx}: 받은 바이트");
     }
 }
 

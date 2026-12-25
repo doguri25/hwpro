@@ -8,7 +8,7 @@
 use std::io::{Cursor, Read};
 
 use bitgeul_core::engine::{DocEngine, UndoView};
-use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, MarginKind, TextPos};
 use bitgeul_core::testkit::{edit_fixture, EditFixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::ParaMeta;
@@ -487,6 +487,37 @@ fn insert_with_format_coalesces() {
     e.undo(700).unwrap().expect("되돌림");
     assert_eq!(content(&e), start);
     assert!(e.undo(800).unwrap().is_none());
+}
+
+/// 다음 글 모양에 꾸밈과 다른 값이 섞여 모양 기록이 둘로 나뉘어도 이어 친 글이다. 만든 머리말에 친 글도 그렇다.
+#[test]
+fn insert_with_two_looks_coalesces() {
+    let look = CharProps { bold: Some(true), strike: Some(true), shade: Some("#ffff00".into()), ..CharProps::default() };
+    let typed = |at: &TextPos, k: u32, text: &str| {
+        let (start, end) = (TextPos { offset: k, ..at.clone() }, TextPos { offset: k + 1, ..at.clone() });
+        [EditCmd::InsertText { at: start.clone(), text: text.into() }, EditCmd::FormatChars { start, end, props: look.clone() }]
+    };
+    let mut e = plain();
+    let start = content(&e);
+    for (k, t) in ["가", "나", "다"].into_iter().enumerate() {
+        e.apply(&typed(&pos(1, 0), k as u32, t), k as u64 * 300).unwrap();
+        // 첫 글자만 두 모양이 바뀌고, 뒤 글자는 앞 글자의 모양을 물려받는다.
+        assert_eq!(e.last_applied_for_test().len(), if k == 0 { 3 } else { 1 });
+    }
+    let now = content(&e);
+    e.undo(1000).unwrap().expect("되돌림");
+    assert_eq!(content(&e), start, "이어 친 셋은 한 묶음");
+    assert!(e.undo(1100).unwrap().is_none());
+    e.redo(1200).unwrap().expect("다시 함");
+    assert_eq!(content(&e), now);
+
+    let mut e = plain();
+    let made = e.apply(&[EditCmd::MakeZone { page: 0, which: MarginKind::Header, spot: None }], 0).unwrap();
+    for (k, t) in ["가", "나"].into_iter().enumerate() {
+        e.apply(&typed(&made.caret.pos, k as u32, t), 5000 + k as u64 * 5000).unwrap();
+    }
+    e.undo(20000).unwrap().expect("되돌림");
+    assert!(e.undo(20100).unwrap().is_none(), "만든 머리말과 이어 친 글은 한 묶음");
 }
 
 /// 넣은 글 밖까지 덮는 모양, 다른 자리의 모양, 모양만 있는 요청은 이어 친 글이 아니다.

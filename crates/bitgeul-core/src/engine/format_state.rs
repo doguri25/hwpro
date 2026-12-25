@@ -2,7 +2,8 @@
 //!
 //! - 글자 값은 문단의 글자 모양 구간(`char_shapes`)에서 모양 id 집합을 모으고, id마다 `CharShape`를 한 번만 풀어
 //!   값으로 바꾼다. 글자마다 rhwp에 묻지 않는다(120쪽 전체 범위도 구간 수만큼만 든다).
-//! - 값마다 모두 같으면 그 값, 다르면 None이다. `first`는 범위 첫 글자(첫 문단)의 온전한 값이다.
+//! - 값마다 모두 같으면 그 값, 다르면 None이다. `first`는 범위 첫 글자(첫 문단)의 온전한 값이다. 고칠 수 있는 문단이 하나라도 있으면
+//!   잠긴 문단은 세지 않는다(명령이 건너뛰는 글이다).
 //!   빈 범위(커서)는 커서 앞 글자(오프셋 0이면 첫 글자)의 모양이다.
 //! - 읽는 값은 rhwp 모형 그대로다(`doc_info.char_shapes`·`para_shapes`). 쓰는 쪽(`format.rs`)이 raw 값을 그대로
 //!   주므로 읽어도 같은 수가 나온다(여백·들여쓰기·문단 간격은 raw HWPUNIT).
@@ -24,7 +25,7 @@ use super::format::{self, paragraph};
 use super::marks;
 use super::page_break;
 use super::style;
-use super::{zone, zone_edit};
+use super::{deco, zone, zone_edit};
 use super::DocEngine;
 use crate::markdown::Mark;
 use crate::preserve::shape_use::shape_use;
@@ -74,12 +75,14 @@ fn char_vals(core: &DocumentCore, cs: &CharShape) -> CharVals {
         color: css(cs.text_color),
         spacing: i32::from(cs.spacings[0]),
         ratio: u32::from(cs.ratios[0]),
+        strike: cs.strikethrough,
+        shade: deco::shade_of(cs),
     }
 }
 
 fn mix_of(vals: &[&CharVals]) -> CharMix {
     let Some(first) = vals.first() else {
-        return CharMix { font: None, size: None, bold: None, italic: None, underline: None, color: None, spacing: None, ratio: None };
+        return CharMix::default();
     };
     // 값마다 모두 같을 때만 그 값.
     fn same<T: PartialEq + Clone>(vals: &[&CharVals], get: impl Fn(&CharVals) -> T) -> Option<T> {
@@ -96,6 +99,8 @@ fn mix_of(vals: &[&CharVals]) -> CharMix {
         color: same(vals, |c| c.color.clone()),
         spacing: same(vals, |c| c.spacing),
         ratio: same(vals, |c| c.ratio),
+        strike: same(vals, |c| c.strike),
+        shade: same(vals, |c| c.shade.clone()),
     }
 }
 
@@ -230,6 +235,14 @@ fn leaf_of(p: &TextPos) -> u32 {
     p.cell.last().map_or(p.para, |s| s.para)
 }
 
+/// 범위에 든 문단 하나: 고른 글자의 모양 번호들, 문단 모양과 스타일 번호.
+struct InPara {
+    pos: TextPos,
+    ids: Vec<u32>,
+    shape: u16,
+    style: u8,
+}
+
 /// 문단 값의 첫 글자 값과 다른 구간(`[s,e)`)이 쓰는 글자 모양 값 계산에 쓰는 표(id → 값).
 struct CharTable<'a> {
     core: &'a DocumentCore,
@@ -289,38 +302,39 @@ impl DocEngine {
             }
         }
         let (first, last) = (leaf_of(start), leaf_of(end));
-        let mut table = CharTable { core: &self.core, memo: HashMap::new() };
-        let mut ids: Vec<u32> = Vec::new();
-        let mut para_ids: Vec<u16> = Vec::new();
-        let mut styles: Vec<u8> = Vec::new();
-        let mut positions: Vec<TextPos> = Vec::new();
+        let mut within: Vec<InPara> = Vec::new();
+        let mut pen_mark = false;
         for leaf in first..=last {
             let pos = at_para(start, leaf);
-            let p = paragraph(table.core, &pos)?;
-            let s = if leaf == first { start.offset as usize } else { 0 };
-            let e = if leaf == last { end.offset as usize } else { p.char_offsets.len() };
-            let range_ids = shape_ids(p, s, e);
-            for id in range_ids {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
+            let p = paragraph(&self.core, &pos)?;
+            let len = p.char_offsets.len() as u32;
+            let s = if leaf == first { start.offset } else { 0 };
+            let e = if leaf == last { end.offset } else { len };
+            // 커서는 앞뒤 글자를 본다.
+            pen_mark |= if start == end { deco::pen_marked(p, s.saturating_sub(1), len.min(e + 1)) } else { deco::pen_marked(p, s, e) };
+            within.push(InPara { ids: shape_ids(p, s as usize, e as usize), shape: p.para_shape_id, style: p.style_id, pos });
+        }
+        // 명령은 잠긴 문단을 건너뛴다. 고칠 문단이 있으면 그 값만 센다: 잠긴 글의 값이 섞이면 켠 것을 다시 끌 수 없다.
+        let open = self.open_paras(&within);
+        let counted = if open.is_empty() { within.iter().collect() } else { open.clone() };
+        let mut table = CharTable { core: &self.core, memo: HashMap::new() };
+        let mut ids: Vec<u32> = Vec::new();
+        let written = if counted.iter().all(|p| p.ids.is_empty()) { within.iter().collect() } else { counted.clone() };
+        for id in written.iter().flat_map(|p| &p.ids) {
+            if !ids.contains(id) {
+                ids.push(*id);
             }
-            if leaf == first && ids.is_empty() && (start == end || leaf == last) {
-                // 커서(빈 범위)는 앞 글자의 모양.
-                ids.push(caret_shape_id(p, s));
-            }
-            if !para_ids.contains(&p.para_shape_id) {
-                para_ids.push(p.para_shape_id);
-            }
-            if !styles.contains(&p.style_id) {
-                styles.push(p.style_id);
-            }
-            positions.push(pos);
         }
         if ids.is_empty() {
-            // 글자가 하나도 없는 여러 문단: 첫 문단 처음의 모양.
-            let p = paragraph(table.core, &positions[0])?;
-            ids.push(caret_shape_id(p, 0));
+            // 커서(빈 범위)는 앞 글자의 모양, 글자가 하나도 없는 여러 문단은 첫 문단 처음의 모양.
+            let at = if first == last { start.offset as usize } else { 0 };
+            ids.push(caret_shape_id(paragraph(table.core, start)?, at));
+        }
+        let mut para_ids: Vec<u16> = Vec::new();
+        for p in &counted {
+            if !para_ids.contains(&p.shape) {
+                para_ids.push(p.shape);
+            }
         }
         let mut vals: Vec<CharVals> = ids.iter().map(|&id| table.get(id)).collect();
         // 서식까지 붙인 바로 뒤에 칠 글은 붙인 글이 아니라 그 자리의 모양이다(`rich::NextLook`).
@@ -338,16 +352,25 @@ impl DocEngine {
         let prefs: Vec<&ParaVals> = pvals.iter().collect();
         let paras = para_mix(&prefs);
         let paras_first = pvals[0].clone();
-        let style = (styles.len() == 1).then(|| u32::from(styles[0]));
+        let style = counted.iter().all(|p| p.style == counted[0].style).then(|| u32::from(counted[0].style));
         // 같은 종류의 뒤엣것과 개체를 품은 각주 문단은 고칠 수 없다(`zone::check`).
         let shut = zone_edit::is_margin(&self.core, start) && !zone_edit::is_first(&self.core, start)
-            || positions.iter().any(|p| zone::is_shut_note(&self.core, p));
-        let locked = shut || self.range_locked(&positions);
+            || within.iter().any(|p| zone::is_shut_note(&self.core, &p.pos));
+        let locked = shut || open.is_empty();
+        let shade_run = if start == end && !self.has_blocks() {
+            deco::painted_run(&self.core.document().doc_info, paragraph(&self.core, start)?, start.offset)
+        } else {
+            None
+        };
         let marked = |on: fn(&Mark) -> bool| self.has_blocks().then(|| ids.iter().all(|id| on(&marks::mark_by_id(&self.core, *id))));
         let (strike, code) = (marked(|m| m.strike > 0), marked(|m| m.code > 0));
         let page_break = start.cell.is_empty() && page_break::starts_page(paragraph(&self.core, start)?);
         let base = if self.editability.editable { self.ensure_base().ok() } else { None };
         let no_note = self.no_note(base.as_deref(), start);
+        let no_style = match &base {
+            Some(b) => zone::caret_zone(&self.core, start).is_some() || within.iter().all(|p| self.style_locked(b, &p.pos)),
+            None => true,
+        };
         Ok(FormatState {
             doc_id: String::new(),
             revision: self.revision,
@@ -362,22 +385,21 @@ impl DocEngine {
             strike,
             code,
             no_note,
+            shade_run,
+            pen_mark,
+            no_style,
         })
     }
 
-    /// 범위의 문단이 모두 잠겼는가(보기 전용이면 참).
-    fn range_locked(&mut self, positions: &[TextPos]) -> bool {
-        if !self.editability.editable {
-            return true;
-        }
-        let Ok(base) = self.ensure_base() else {
-            return true;
-        };
+    /// 범위의 문단에서 고칠 수 있는 것만(보기 전용이면 없다).
+    fn open_paras<'p>(&mut self, within: &'p [InPara]) -> Vec<&'p InPara> {
+        let base = if self.editability.editable { self.ensure_base().ok() } else { None };
+        let Some(base) = base else { return Vec::new() };
         #[cfg(feature = "testkit")]
         if self.skip_locks {
-            return false;
+            return within.iter().collect();
         }
-        positions.iter().all(|p| self.pos_locked(&base, p, Need::Text))
+        within.iter().filter(|p| !self.pos_locked(&base, &p.pos, Need::Text)).collect()
     }
 
     /// 문서의 스타일·글꼴 후보·쓰인 색·번호·글머리표 유무. 수정 번호마다 한 번 계산한다. `doc_id`는 비워 둔다.

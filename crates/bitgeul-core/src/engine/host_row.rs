@@ -1,8 +1,16 @@
-//! 고치기 전 상태 가운데 역연산이 되살리지 못하는 것([`Before`]): 편집 지도, 그리고 글자처럼 놓인 표의 높이와 그 표가 놓인 줄.
+
+//! 글자처럼 놓인 표의 높이.
 //!
-//! 칸이 자라거나 줄면 rhwp는 배치 끝에서 글자처럼 놓인 표의 높이를 **다시 잰 값**으로 적는다(`tac_host_rows`). 받은 파일의 높이는 잰 값과
-//! 반올림만큼(10 HWPUNIT 안) 다를 수 있어서, 칸을 되돌려도 높이는 처음 값이 아니라 잰 값이 된다. 그러면 화면은 같아도 저장본이 받은
-//! 파일과 달라진다. 그래서 고치기 전의 값을 적어 두었다가 되돌린 뒤 그대로 놓는다.
+//! **고치기 전의 값**([`Before`]). 칸이 자라거나 줄면 rhwp는 배치 끝에서 글자처럼 놓인 표의 높이를 **다시 잰 값**으로 적는다
+//! (`tac_host_rows`). 받은 파일의 높이는 잰 값과 반올림만큼(10 HWPUNIT 안) 다를 수 있어서, 칸을 되돌려도 높이는 처음 값이 아니라 잰
+//! 값이 된다. 그러면 화면은 같아도 저장본이 받은 파일과 달라진다. 그래서 고치기 전의 값을 적어 두었다가 되돌린 뒤 그대로 놓는다.
+//!
+//! **한 배치에서 맞추는 차례**([`HostRows`]). rhwp는 배치를 끝낼 때 고친 것으로 표시된 문단만 보고 높이와 그 줄, 뒤 문단의 자리를
+//! 맞춘다. 그런데 구역을 통째로 다시 조판하면(`refresh_section_native`: 꾸밈, 모양 되돌리기) 그 표시가 지워져 맞추지 않는다. 또 모양
+//! 명령은 표가 든 문단을 통째로 간직했다가 되살리므로, 맞추기 앞뒤의 값이 섞이면 뒤 문단만 밀린 채 남는다. 그래서 한 배치에서 이런
+//! 일이 이어지면 사이에서 배치를 끝냈다 다시 시작한다: 요청을 하나씩 따로 한 것과 같다. 이어지는 모양 명령은 갈무리 하나를 함께
+//! 쓰므로 그 끝에서 한 번만 한다(`format.rs`의 `Run`). 서식까지 붙인 글의 모양들은 사이에서 끝내지 않고 표시를 남긴다
+//! (`format.rs`의 `exec_looks`). 그런 표의 칸이 아니면 하는 일이 없다.
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -116,4 +124,55 @@ impl HostRow {
         shift_following(rest, was, seg_end(live));
         core.refresh_section_native(s).map_err(rhwp_err("되돌리기: 구역 다시 맞추기"))
     }
+}
+
+/// 지금 배치에서 높이를 맞추는 일이 어디까지 왔는가.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum HostRows {
+    /// 맞출 것이 없고, 고치면 표시된다.
+    #[default]
+    Settled,
+    /// 칸을 고쳤다. 배치를 끝내면 맞춘다.
+    Moved,
+    /// 구역을 통째로 다시 조판했다. 배치를 끝냈다 다시 시작해야 고친 것이 표시된다.
+    Redrawn,
+}
+
+/// 본문에 글자처럼 놓인 표의 칸(그 안쪽 표까지)인가.
+pub(super) fn in_inline_table(core: &DocumentCore, at: &TextPos) -> bool {
+    let host = |c: u32| core.document().sections.get(at.section as usize)?.paragraphs.get(at.para as usize)?.controls.get(c as usize);
+    at.cell.first().is_some_and(|step| host(step.control).is_some_and(|c| inline(c).is_some()))
+}
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    /// 시험용: `settle`을 부른 횟수.
+    pub(super) static SETTLES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// 배치를 끝냈다 다시 시작해 지금 높이를 맞춘다.
+pub(super) fn settle(core: &mut DocumentCore, journal: &mut EditJournal) -> Result<(), EngineError> {
+    #[cfg(feature = "testkit")]
+    SETTLES.set(SETTLES.get() + 1);
+    let failed = |e| EngineError::edit_failed(format!("표 높이 맞추기: {e}"));
+    core.end_batch_native().map_err(failed)?;
+    core.begin_batch_native().map_err(failed)?;
+    journal.set_host_rows(HostRows::Settled);
+    Ok(())
+}
+
+/// `at`의 줄을 바꿀 수 있는 일 앞에 부른다(`None`은 어디를 고치는지 모르는 것: 문단 조각 되살리기 따위).
+pub(super) fn before_edit(core: &mut DocumentCore, journal: &mut EditJournal, at: Option<&TextPos>) -> Result<(), EngineError> {
+    if at.is_none_or(|at| in_inline_table(core, at)) {
+        if journal.host_rows() == HostRows::Redrawn {
+            settle(core, journal)?;
+        }
+        journal.set_host_rows(HostRows::Moved);
+    }
+    Ok(())
+}
+
+/// 문단을 통째로 간직하거나 되살리기 앞에 부른다.
+pub(super) fn before_save(core: &mut DocumentCore, journal: &mut EditJournal) -> Result<(), EngineError> {
+    if journal.host_rows() == HostRows::Moved { settle(core, journal) } else { Ok(()) }
 }

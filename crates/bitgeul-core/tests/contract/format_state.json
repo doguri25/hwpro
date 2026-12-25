@@ -9,7 +9,9 @@
     "underline": false,
     "color": "#000000",
     "spacing": 0,
-    "ratio": 100
+    "ratio": 100,
+    "strike": false,
+    "shade": null
   },
   "charsFirst": {
     "font": "함초롬바탕",
@@ -19,7 +21,9 @@
     "underline": false,
     "color": "#000000",
     "spacing": 0,
-    "ratio": 100
+    "ratio": 100,
+    "strike": false,
+    "shade": "#ffff00"
   },
   "paras": {
     "align": "justify",

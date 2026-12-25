@@ -637,6 +637,64 @@ fn the_way_lines_break_is_applied_at_once() {
     }
 }
 
+/// 붙인 문단의 줄 수가 달라지면 같은 칸의 뒤 문단도 따라 옮겨진다. 저장해 다시 열어도 같고, 되돌리면 제자리다.
+#[test]
+fn paragraphs_below_in_the_cell_follow_the_new_lines() {
+    let cases = [("한 줄로 입력", LONG.repeat(3)), ("공백 최소값", "가 나 ".repeat(40)), ("탭 자리", "가\t가나다 라마바 사아자".into())];
+    let mut stuck = Vec::new();
+    for hwpx in [false, true] {
+        for (kind, text) in &cases {
+            let what = format!("hwpx={hwpx} {kind}");
+            // 문단 1의 모양과 칸 문단들의 모양은 이것만 다르다. 칸 0은 문단이 셋이고 위쪽 정렬이며, 줄은 한/글이 잰 것이라고 친다(rhwp가
+            // 스스로 잰 줄의 표지를 지운다. hwpx는 그런 줄만 싣는다).
+            let o = reworked(&format_fixture_with(false, false), hwpx, |doc| {
+                doc.doc_info.tab_defs.push(TabDef { tabs: vec![TabItem { position: 14_000, tab_type: 0, fill_type: 0 }], ..TabDef::default() });
+                let tabs = doc.doc_info.tab_defs.len() as u16 - 1;
+                for p in &mut doc.doc_info.para_shapes {
+                    (p.raw_data, p.spacing_after) = (None, 600);
+                }
+                let id = para_shape(&mut doc.doc_info, |p| match *kind {
+                    "한 줄로 입력" => p.attr2 = p.attr2 & !3 | 1,
+                    "공백 최소값" => p.attr1 = p.attr1 & !(0x7f << 9) | 60 << 9,
+                    _ => p.tab_def_id = tabs,
+                });
+                let paras = &mut doc.sections[0].paragraphs;
+                paras[1].para_shape_id = id;
+                let Control::Table(t) = &mut paras[6].controls[0] else { panic!("표") };
+                t.cells[0].vertical_align = rhwp::model::table::VerticalAlign::Top;
+                t.cells[0].paragraphs.iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.tag &= !(1 << 31));
+            });
+            let lines = |e: &DocEngine| [0, 1, 2].map(|p| para(e.core_for_test(), &cell(0, p, 0)).line_segs.clone());
+            // 앞 문단의 마지막 줄 끝에서 다음 문단의 첫 줄까지.
+            let gaps = |e: &DocEngine| {
+                let all = lines(e);
+                [0, 1].map(|p| {
+                    let end = all[p].last().expect("줄");
+                    all[p + 1][0].vertical_pos - (end.vertical_pos + end.line_height + end.line_spacing)
+                })
+            };
+            let mut e = open(&o);
+            let b = copy(&e, &body(1, 0), &body(1, 0));
+            let at = cell(0, 0, 0);
+            apply(&mut e, &[EditCmd::InsertText { at: at.clone(), text: text.clone() }], &what);
+            let (before, apart) = (lines(&e), gaps(&e));
+            apply(&mut e, &[paste(&at, &at, &b)], &what);
+            let after = lines(&e);
+            assert_ne!(after[0].len(), before[0].len(), "{what}: 줄 수");
+            if gaps(&e) != apart {
+                stuck.push((what.clone(), before[0].len(), after[0].len(), apart, gaps(&e)));
+            }
+            // 막 잰 줄은 저장본에 실리지 않기도 한다(탭이 있는 글, hwpx). 뒤 문단의 줄은 늘 실린다.
+            let kept = lines(&open(&save(&mut e)));
+            assert_eq!(kept[1..], after[1..], "{what}: 저장본");
+            assert!(kept[0].is_empty() || kept[0] == after[0], "{what}: 저장본");
+            undo(&mut e);
+            assert_eq!(lines(&e), before, "{what}: 되돌린 줄");
+        }
+    }
+    assert!(stuck.is_empty(), "옛 자리에 남은 뒤 문단(앞뒤 줄 수, 문단 사이의 틈): {stuck:#?}");
+}
+
 const LONG: &str = "가나다 라마바 사아자 차카타 파하가 나다라 마바사 아자차 카타파 하가나 ";
 
 /// 본문, 칸, 겹친 칸.

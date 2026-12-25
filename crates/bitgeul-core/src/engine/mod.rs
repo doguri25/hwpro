@@ -18,6 +18,7 @@ pub(crate) mod cell;
 mod check;
 mod compose;
 mod control_shift;
+mod deco;
 pub(crate) mod edit;
 pub mod error;
 pub mod find;
@@ -185,6 +186,8 @@ pub struct DocEngine {
     kept: redraw::Kept,
     /// 마크다운 문서의 원문 블록마다의 목록 자리(W2, `build.rs`). 다른 형식은 None이다.
     lists: Option<Vec<ListPlace>>,
+    /// 취소선과 형광펜을 주기 전의 모양 구간(`deco.rs`).
+    undecorated: deco::Seen,
 }
 
 impl fmt::Debug for DocEngine {
@@ -265,6 +268,7 @@ impl DocEngine {
             copies: None,
             kept: redraw::Kept::default(),
             lists: None,
+            undecorated: deco::Seen::default(),
         })
     }
 
@@ -462,7 +466,8 @@ impl DocEngine {
     /// 순서: 고칠 수 있는지 → 조합 칸 비우기 → 문서를 보지 않는 검사(모든 명령) + 첫 명령 위치 검사 →
     /// (모두 할 일 없는 명령이면 여기서 그대로 답함) → 병합 기준 없으면 만들기(`ensure_base`) → `begin_batch` →
     /// 명령마다 [위치 검사(둘째부터) → 잠김 검사 → 실행] → `end_batch` → 되돌리기 기록 → `after_change` → 결과 커서.
-    /// 잠긴 문단을 건드리는 명령은 `PART_LOCKED`(중간이면 앞 명령을 되돌린다).
+    /// 잠긴 문단을 건드리는 명령은 `PART_LOCKED`(중간이면 앞 명령을 되돌린다). 모양 명령만 여럿이면 잠긴 것은 건너뛰고 `skipped`로
+    /// 센다(모두 잠겼을 때만 `PART_LOCKED`).
     /// 뒤 명령의 위치는 앞 명령 결과 위에서 해석되므로 둘째 명령부터는 실행 직전에 검사한다.
     /// 중간에 실패하면 실행한 명령을 거꾸로 되돌리고 `end_batch` 뒤 그 오류(`BAD_POSITION`·`EDIT_FAILED`)로 답한다.
     /// 결과의 `doc_id`는 비어 있다(문서 관리자가 채운다).
@@ -554,6 +559,7 @@ impl DocEngine {
             todo.insert(cut + 1, Cow::Owned(cmd));
         }
         self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
+        self.journal.redraw_once(cmds.iter().all(deco::only));
         let was = control_shift::section_of(cmds.iter()).map(|s| Controls::of(&self.core, s));
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
@@ -561,6 +567,8 @@ impl DocEngine {
         let mut cells = None;
         let mut beside = None;
         let mut shut: Vec<EngineError> = Vec::new();
+        // 여러 칸에 입히는 모양 묶음: 통째로 잠긴 칸 하나가 나머지를 막지 않는다.
+        let several = cmds.len() > 1 && cmds.iter().all(format::is_format_cmd);
         let mut ran = 0;
         // 서식까지 붙인 것: 입힌 모양들(글자 모양인가)과 이어 칠 글의 모양.
         let (mut laid, mut next_look) = (Vec::new(), None);
@@ -583,7 +591,14 @@ impl DocEngine {
                     let run: Vec<_> = std::iter::once(cmd).chain(todo.drain(..looks - 1)).collect();
                     self.exec_looks(ran - looks, &run, &base)
                 } else {
-                    self.exec_one(ran - 1, &cmd, &base)
+                    match self.exec_one(ran - 1, &cmd, &base) {
+                        Err(e) if several && e.code == ErrorCode::PartLocked => {
+                            skipped += format::targets(&self.core, &cmd).map_or(0, |t| t.len() as u32);
+                            shut.push(e);
+                            continue;
+                        }
+                        done => done,
+                    }
                 }
             };
             match step {
@@ -733,7 +748,7 @@ impl DocEngine {
         if index > 0 {
             edit::validate(&self.core, cmd)?;
         }
-        if format::is_format_cmd(cmd) || matches!(cmd, EditCmd::PasteFormat { .. }) {
+        if format::is_look(cmd) {
             let ready = hold::before(&mut self.core, &mut self.journal, cmd)?;
             let mut step = match cmd {
                 EditCmd::PasteFormat { .. } => self.exec_paste(index, cmd, base),
@@ -745,6 +760,7 @@ impl DocEngine {
             }
             return step;
         }
+        format::close(&mut self.core, &mut self.journal)?;
         if matches!(cmd, EditCmd::PageBreak { .. }) {
             return self.exec_page_break(index, cmd, base);
         }
@@ -918,13 +934,7 @@ impl DocEngine {
         let mut skipped = 0u32;
         let mut first_locked: Option<TextPos> = None;
         for t in format::targets(&self.core, cmd)? {
-            #[cfg(feature = "testkit")]
-            let locked = !self.skip_locks && self.format_locked(base, cmd, &t.pos);
-            #[cfg(not(feature = "testkit"))]
-            let locked = self.format_locked(base, cmd, &t.pos);
-            // 스타일은 칸 길 2단계 이상이면 rhwp 길이 없어 잠김과 같이 건너뛴다(style.rs `skips`).
-            let locked = locked || (matches!(cmd, EditCmd::ApplyStyle { .. }) && style::skips(&t.pos));
-            if locked {
+            if self.format_locked(base, cmd, &t.pos) {
                 skipped += 1;
                 first_locked.get_or_insert(t.pos);
                 open_run = false;
@@ -957,6 +967,7 @@ impl DocEngine {
             skipped += shut;
         }
         let stop = (0..cmds.len()).find(|k| self.injected_failure(index + k).is_err());
+        format::close(&mut self.core, &mut self.journal)?;
         let ready = hold::before_run(&mut self.core, &mut self.journal, cmds.iter().map(Cow::as_ref))?;
         match format::exec_looks(&mut self.core, &mut self.journal, &runs, stop) {
             Ok(mut applied) => {
@@ -976,22 +987,22 @@ impl DocEngine {
         if matches!(cmd, EditCmd::SetBlockKind { .. }) && !self.has_blocks() {
             return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
         }
-        if matches!(cmd, EditCmd::FormatChars { props, .. } if props.strike.is_some() || props.code.is_some()) && !self.has_blocks() {
-            return Err(EngineError::new(ErrorCode::BadArgs, "취소선과 코드는 마크다운에서만 바꾼다"));
+        if matches!(cmd, EditCmd::FormatChars { props, .. } if props.code.is_some()) && !self.has_blocks() {
+            return Err(EngineError::new(ErrorCode::BadArgs, "코드는 마크다운에서만 바꾼다"));
+        }
+        if let (false, Some([rest, deco])) = (self.has_blocks(), deco::split(cmd)) {
+            let step = self.exec_format(index, &rest, base)?;
+            return self.exec_after(index, step, &deco, base);
         }
         let (groups, skipped) = self.open_targets(cmd, base)?;
         self.injected_failure(index)?;
         let mut applied: Vec<Applied> = Vec::with_capacity(groups.len());
         for g in &groups {
-            match format::exec_targets(&mut self.core, &mut self.journal, cmd, g, base.font_addable) {
+            match format::exec_targets(&mut self.core, &mut self.journal, cmd, g, base.font_addable, &mut self.undecorated) {
                 Ok((a, format::Executed::Changed)) => applied.push(a),
                 Ok((_, format::Executed::Unchanged)) => {}
                 Err(e) => {
-                    for a in applied.iter().rev() {
-                        if let Err(ue) = edit::exec_undo(&mut self.core, &mut self.journal, &a.undo) {
-                            eprintln!("빛글: 실패한 모양 명령 되돌리기 실패: {}", ue.detail);
-                        }
-                    }
+                    self.undo_looks(&applied);
                     return Err(e);
                 }
             }
@@ -1015,46 +1026,50 @@ impl DocEngine {
             props: ParaProps { brush: brush.clone(), ..ParaProps::default() },
         };
         let chars = EditCmd::FormatChars { start, end: end.clone(), props: CharProps { brush, ..CharProps::default() } };
-        let mut step = match self.exec_format(index, &paras, base) {
+        let step = match self.exec_format(index, &paras, base) {
             Err(e) if e.code == ErrorCode::PartLocked => {
                 let skipped = format::targets(&self.core, &paras)?.len() as u32;
                 return Ok(Step { applied: Vec::new(), caret: end, skipped, shut: Some(e), cells: None });
             }
             done => done?,
         };
-        match self.exec_format(index, &chars, base) {
+        self.exec_after(index, step, &chars, base)
+    }
+
+    /// 명령 하나가 두 모양 명령으로 나뉠 때 둘째 것을 `step`에 잇는다(기록 하나). 둘째가 실패하면 첫째도 되돌린다.
+    fn exec_after(&mut self, index: usize, mut step: Step, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
+        match self.exec_format(index, cmd, base) {
             Ok(s) => step.applied.extend(s.applied),
-            // 글자를 고른 문단은 모두 잠겼다. 잠긴 문단은 위에서 이미 셌다.
+            // 글자를 고른 문단은 모두 잠겼다. 잠긴 문단은 첫째에서 이미 셌다.
             Err(e) if e.code == ErrorCode::PartLocked => {}
             Err(e) => {
-                for a in step.applied.iter().rev() {
-                    if let Err(ue) = edit::exec_undo(&mut self.core, &mut self.journal, &a.undo) {
-                        eprintln!("빛글: 실패한 서식 옮기기 되돌리기 실패: {}", ue.detail);
-                    }
-                }
+                self.undo_looks(&step.applied);
                 return Err(e);
             }
         }
         Ok(step)
     }
 
+    /// 실패한 모양 명령이 앞서 바꾼 것을 되돌린다. 갈무리를 함께 쓰는 앞 명령까지 되돌아가지만, 실패는 요청 전체를 되돌린다(`apply`).
+    fn undo_looks(&mut self, applied: &[Applied]) {
+        if let Err(e) = edit::undo_all(&mut self.core, &mut self.journal, applied) {
+            eprintln!("빛글: 실패한 모양 명령 되돌리기 실패: {}", e.detail);
+        }
+    }
+
     /// 실행한 명령을 거꾸로 되돌리고 지도를 `before`로 되돌린다. 모두 되돌렸으면 true.
     /// 남은 rhwp 조각은 버린다.
     fn roll_back(&mut self, done: &[Applied], before: &Before) -> bool {
-        let mut ok = true;
-        for a in done.iter().rev() {
-            if let Err(e) = edit::exec_undo(&mut self.core, &mut self.journal, &a.undo) {
-                eprintln!("빛글: 실패한 편집 되돌리기 실패: {}", e.detail);
-                ok = false;
-                break;
-            }
+        let undone = edit::undo_all(&mut self.core, &mut self.journal, done);
+        if let Err(e) = &undone {
+            eprintln!("빛글: 실패한 편집 되돌리기 실패: {}", e.detail);
         }
         for a in done {
             edit::discard_undo(&mut self.core, &a.undo);
         }
         before.restore(&mut self.core, &mut self.journal);
         self.kept.clear();
-        ok
+        undone.is_ok()
     }
 
     /// 되돌리기(`history.rs`로 넘김). 할 것이 없으면 `None`.
@@ -1252,12 +1267,23 @@ impl DocEngine {
         }
     }
 
-    /// 모양 명령이 입힐 문단 하나가 잠겼는가. 글자·문단 명령은 그 문단 글 자리(`Need::Text`), 스타일은
-    /// 품은 최상위 문단 단위가 통째로 열려야 한다(hwp는 스타일이 바뀐 단위의 줄 배치를 버리는데 Inner 병합은
-    /// 그대로 두기만 받는다. 계획 "모양 모형 — 잠금"). 새 문단은 열림, 지도 밖은 잠김.
+    /// 모양 명령이 입힐 문단 하나가 잠겼는가. 글자·문단 명령은 그 문단 글 자리(`Need::Text`)를 묻는다.
     fn format_locked(&self, base: &PreserveBase, cmd: &EditCmd, pos: &TextPos) -> bool {
-        if !matches!(cmd, EditCmd::ApplyStyle { .. }) {
-            return self.pos_locked(base, pos, Need::Text);
+        match cmd {
+            EditCmd::ApplyStyle { .. } => self.style_locked(base, pos),
+            _ => !self.skips_locks() && self.pos_locked(base, pos, Need::Text),
+        }
+    }
+
+    /// 이 문단에 스타일을 입힐 수 없는가. 품은 최상위 문단 단위가 통째로 열려야 한다(hwp는 스타일이 바뀐 단위의 줄 배치를 버리는데
+    /// Inner 병합은 그대로 두기만 받는다. 계획 "모양 모형 — 잠금"). 새 문단은 열림, 지도 밖은 잠김. 칸 길 2단계 이상이면 rhwp 길이
+    /// 없어 잠김과 같이 본다(`style::skips`).
+    fn style_locked(&self, base: &PreserveBase, pos: &TextPos) -> bool {
+        if style::skips(pos) {
+            return true;
+        }
+        if self.skips_locks() {
+            return false;
         }
         match self.orig_para(pos.section, pos.para) {
             Err(()) => true,
@@ -1283,6 +1309,9 @@ impl DocEngine {
         self.release_heights();
         self.journal.hold(Hold::None);
         self.journal.set_plan(Hold::None);
+        self.journal.set_host_rows(Default::default());
+        self.journal.redraw_once(false);
+        self.journal.put_run(None);
         let sections = &mut self.core.document_mut().sections;
         self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
         sections.iter_mut().for_each(|s| s.raw_provenance = None);
@@ -1301,8 +1330,13 @@ impl DocEngine {
     /// 봉인은 원본 바이트가 남은 구역에만 돌려놓는다: 바이트를 다시 써도 되는지는 봉인이 지킨다. 원본 바이트는 받은 파일의 것뿐이므로
     /// 문서 사본을 되살린 뒤에도 처음 봉인이 맞다.
     pub(crate) fn end_batch(&mut self) -> Result<(), EngineError> {
+        let closed = format::close(&mut self.core, &mut self.journal);
         self.journal.hold(Hold::None);
         self.journal.set_plan(Hold::None);
+        self.journal.set_host_rows(Default::default());
+        for s in self.journal.take_redraws() {
+            self.core.refresh_section_native(s as usize).map_err(|e| EngineError::edit_failed(format!("배치 끝: 구역 다시 맞추기: {e}")))?;
+        }
         self.renumber();
         let seals = self.seals.iter().flatten();
         let sections = self.core.document_mut().sections.iter_mut();
@@ -1311,7 +1345,7 @@ impl DocEngine {
         let ended = self.core.end_batch_native();
         self.kept = redraw::Kept::default();
         ended.map_err(|e| EngineError::edit_failed(format!("배치 끝: {e}")))?;
-        settled
+        closed.and(settled)
     }
 
     /// 편집 결과. 커서 사각형은 `caret_rect`(못 구하면 None). `doc_id`는 비워 둔다(문서 관리자가 채운다).
@@ -1512,6 +1546,20 @@ impl DocEngine {
     #[doc(hidden)]
     pub fn last_applied_for_test(&self) -> &[AppliedView] {
         &self.last_applied
+    }
+
+    /// 시험용: 마지막 되돌릴 묶음이 모양을 되살리려고 지닌 사본의 수와, 그 안에 통째로 든 최상위 문단의 수.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn look_copies_for_test(&self) -> (usize, usize) {
+        self.history.look_copies()
+    }
+
+    /// 시험용: 이 실에서 표 높이를 맞추느라 배치 중간에 쪽을 나눈 횟수.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn settles_for_test() -> u32 {
+        host_row::SETTLES.get()
     }
 
     /// 시험용: `after_change`를 그대로 부른다(시간 재기).

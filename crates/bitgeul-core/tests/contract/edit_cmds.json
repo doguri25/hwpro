@@ -678,5 +678,32 @@
     },
     "after": 1,
     "clip": 3
+  },
+  {
+    "kind": "FormatChars",
+    "start": {
+      "section": 0,
+      "para": 2,
+      "offset": 1,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 2,
+      "offset": 5,
+      "cell": []
+    },
+    "props": {
+      "font": null,
+      "size": null,
+      "bold": null,
+      "italic": null,
+      "underline": null,
+      "color": null,
+      "spacing": null,
+      "ratio": null,
+      "strike": true,
+      "shade": "none"
+    }
   }
 ]
