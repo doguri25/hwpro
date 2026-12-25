@@ -3,33 +3,45 @@
 //! rhwp는 그런 개체 곁의 글을 고칠 때 곁의 줄들을 한 벌로 다시 짠다. 고친 뒤 그 줄들이 개체의 끝에 닿지 못하고 글도 없으면(그 뒤로 글이 없는
 //! 자리의 마지막 글을 지우면) 짤 수 없다고 거절하고 문서는 그대로 둔다. 처음부터 글이 없는 그런 문서는 보통 줄로 짠다. 그래서 거절되면
 //! 글을 모형에서 먼저 고친 뒤 줄을 다시 재게 한다.
+//!
+//! rhwp는 뒤 문단에 위아래 간격 따위가 있어 줄을 이어 짤 수 없을 때도 거절한다. 그때 다시 잰 줄은 본문 폭 전체라 남은 글이 개체와 겹친다.
+//! 그래서 글이 있는 이웃 문단의 줄은 건드리지 않고, 고친 문단의 글이 개체 밑으로 퍼지면 새 고침은 거절한다([`Spread`]).
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{LineSeg, Paragraph};
 use rhwp::model::shape::TextWrap;
 use rhwp::{DocumentCore, HwpError};
 
 use super::memo::is_memo;
 use crate::protocol::TextPos;
 
+/// 고친 문단에 남은 글이 개체와 겹치게 퍼질 때.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Spread {
+    /// 거절하고 문서를 그대로 둔다(사람이 시킨 새 고침).
+    Refuse,
+    /// 받는다. 되돌리기와 조합의 임시 글은 막히면 안 된다.
+    Allow,
+}
+
 /// 본문 `at`부터 `n`글자를 지운다. 같은 자리의 개체는 남는다.
-pub(crate) fn delete(core: &mut DocumentCore, at: &TextPos, n: u32) -> Result<(), HwpError> {
+pub(crate) fn delete(core: &mut DocumentCore, at: &TextPos, n: u32, spread: Spread) -> Result<(), HwpError> {
     let (s, p, from, n) = (at.section as usize, at.para as usize, at.offset as usize, n as usize);
     core.delete_text_native(s, p, from, n).map(drop).or_else(|refused| {
-        by_hand(core, at, n, |q| q.delete_text_at_removing_owned_controls(from, n)).then_some(()).ok_or(refused)
+        by_hand(core, at, n, spread, |q| q.delete_text_at_removing_owned_controls(from, n)).then_some(()).ok_or(refused)
     })
 }
 
 /// 본문 `at`부터 `n`글자를 `text`로 바꾼다. 새 글은 옛 글의 글자 모양을 잇는다.
-pub(crate) fn replace(core: &mut DocumentCore, at: &TextPos, n: u32, text: &str) -> Result<(), HwpError> {
+pub(crate) fn replace(core: &mut DocumentCore, at: &TextPos, n: u32, text: &str, spread: Spread) -> Result<(), HwpError> {
     let (s, p, from, n) = (at.section as usize, at.para as usize, at.offset as usize, n as usize);
     core.replace_text_inheriting_char_shapes_native(s, p, from, n, text).map(drop).or_else(|refused| {
-        by_hand(core, at, n, |q| q.replace_text_inheriting_char_shapes(from, n, text)).then_some(()).ok_or(refused)
+        by_hand(core, at, n, spread, |q| q.replace_text_inheriting_char_shapes(from, n, text)).then_some(()).ok_or(refused)
     })
 }
 
-/// `at`부터 `n`글자를 모형에서 고치고, 그 문단과 개체 곁의 줄로 짜 둔 문단들의 줄을 다시 잰다. 못 하면 문단들을 되돌려 놓고 거짓.
-fn by_hand(core: &mut DocumentCore, at: &TextPos, n: usize, edit: impl FnOnce(&mut Paragraph) -> usize) -> bool {
+/// `at`부터 `n`글자를 모형에서 고치고, 그 문단과 개체 곁의 줄로 짜 둔 빈 문단들의 줄을 다시 잰다. 못 하면 문단들을 되돌려 놓고 거짓.
+fn by_hand(core: &mut DocumentCore, at: &TextPos, n: usize, spread: Spread, edit: impl FnOnce(&mut Paragraph) -> usize) -> bool {
     let (s, p) = (at.section as usize, at.para as usize);
     let Some(section) = core.document_mut().sections.get_mut(s) else { return false };
     let paras = &mut section.paragraphs;
@@ -37,18 +49,38 @@ fn by_hand(core: &mut DocumentCore, at: &TextPos, n: usize, edit: impl FnOnce(&m
     if paras[p].text.chars().count() < at.offset as usize + n {
         return false;
     }
-    let banded = (host..paras.len()).filter(|&i| i != p && paras[i].layout_float_band);
+    let banded = (host..paras.len()).filter(|&i| i != p && paras[i].layout_float_band && is_blank(&paras[i]));
     let before: Vec<(usize, Paragraph)> = std::iter::once(p).chain(banded).map(|i| (i, paras[i].clone())).collect();
+    // 줄을 다시 재면 뒤 문단들의 줄 자리도 옮겨 간다.
+    let lines: Vec<Vec<LineSeg>> = paras[host..].iter().map(|q| q.line_segs.clone()).collect();
     before.iter().filter(|(_, q)| q.layout_float_band).for_each(|&(i, _)| whole_rows(&mut paras[i]));
     edit(&mut paras[p]);
     // 걸린 글이 없어진 메모는 rhwp의 지우기만 함께 지운다. 메모만 남기느니 거절한다.
     let lost = bare_memos(&paras[p]) > bare_memos(&before[0].1);
     if !lost && before.iter().all(|&(i, _)| core.delete_text_native(s, i, 0, 0).is_ok()) {
-        return true;
+        let now = &core.document().sections[s].paragraphs[p];
+        if spread == Spread::Allow || is_blank(now) || keeps_width(&before[0].1, now) {
+            return true;
+        }
     }
     let paras = &mut core.document_mut().sections[s].paragraphs;
     before.into_iter().for_each(|(i, q)| paras[i] = q);
+    paras[host..].iter_mut().zip(lines).for_each(|(q, l)| q.line_segs = l);
+    if let Err(e) = core.refresh_section_native(s) {
+        eprintln!("빛글: 거절한 고침 뒤 구역 다시 맞추기 실패: {e}");
+    }
     false
+}
+
+/// 글이 없거나 빈칸뿐인가.
+fn is_blank(p: &Paragraph) -> bool {
+    p.text.chars().all(char::is_whitespace)
+}
+
+/// 다시 잰 줄마다 그 차례의 앞 줄과 왼쪽, 너비가 같은가. 개체 곁의 좁은 줄이 넓어졌으면 거짓.
+fn keeps_width(was: &Paragraph, now: &Paragraph) -> bool {
+    let box_of = |l: &LineSeg| (l.column_start, l.segment_width);
+    now.line_segs.len() <= was.line_segs.len() && now.line_segs.iter().zip(&was.line_segs).all(|(a, b)| box_of(a) == box_of(b))
 }
 
 /// 개체의 왼쪽과 오른쪽으로 나뉜 줄을 한 줄로 잇는다. 줄을 다시 재면 앞 조각의 표지(tag)를 이어받아, 줄의 끝이라는 표지가 없는 줄이 된다.
@@ -68,6 +100,12 @@ fn whole_rows(p: &mut Paragraph) {
 fn bare_memos(p: &Paragraph) -> usize {
     let memo = |i: usize| matches!(p.controls.get(i), Some(Control::Field(f)) if is_memo(f));
     p.field_ranges.iter().filter(|f| f.start_char_idx == f.end_char_idx && memo(f.control_idx)).count()
+}
+
+/// 방금 줄을 다시 잰 문단 `p`와 함께 한 벌로 짜인 문단들의 끝(그다음 번호).
+pub(super) fn laid_with(paras: &[Paragraph], p: usize) -> usize {
+    let along = |q: &&Paragraph| q.layout_float_band && !q.controls.iter().any(sits_beside_text);
+    p + 1 + if paras[p].layout_float_band { paras[p + 1..].iter().take_while(along).count() } else { 0 }
 }
 
 /// rhwp가 곁의 줄을 한 벌로 짜는 개체인가(rhwp `control_owns_body_band`와 같은 판정).

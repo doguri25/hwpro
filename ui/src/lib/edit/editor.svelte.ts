@@ -850,9 +850,9 @@ export class EditorSession {
     void this.resolve(i)
       .then(() => this.syncZone())
       .catch(async (e: unknown) => {
-        const err = e instanceof BackendError ? e : new BackendError({ code: 'ENGINE_GONE', message: '문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요.' });
+        let err = e instanceof BackendError ? e : new BackendError({ code: 'ENGINE_GONE', message: '문서 처리기가 멈췄습니다. 문서를 닫았다가 다시 열어 주세요.' });
         try {
-          await this.fail(i, err);
+          err = await this.fail(i, err);
         } finally {
           if (i.kind === 'batch') i.done(null, err);
           else if (i.kind === 'format') i.done(null);
@@ -868,34 +868,48 @@ export class EditorSession {
       });
   }
 
-  /** 요청이 실패했을 때의 뒷정리(거절이면 recover + onRejected). */
-  private async fail(i: Intent, err: BackendError): Promise<void> {
+  /** 요청이 실패했을 때의 뒷정리(거절이면 recover + onRejected). 부르는 쪽에 돌려줄 오류를 준다: 누름틀 안에서 나누다 막혔으면 그 까닭을 말한다. */
+  private async fail(i: Intent, err: BackendError): Promise<BackendError> {
     if (this.disposed) {
       // 내려간 뒤: 알리지 않는다. 문서가 닫혔거나 엔진이 죽었으면 남은 줄을 버리고 끝낸다. 거절이면 조합 칸만 비우고 잇는다.
       if (FATAL.has(err.code)) this.queue.clear();
       else await this.leaveSlot().catch(() => this.clearSlot());
-      return;
+      return err;
     }
     // 치명 오류와, 문서를 고치지 않는 길(커서 옮기기·누르기)의 실패는 지금처럼 error에 남긴다.
     if (FATAL.has(err.code) || NAVIGATION.has(i.kind)) {
       // 들어가 있던 머리말이 없어졌다(되돌리기 따위): 조용히 본문으로 나온다.
-      if (!FATAL.has(err.code) && this.caret?.zone && (await this.toBody().then(() => true, () => false))) return;
+      if (!FATAL.has(err.code) && this.caret?.zone && (await this.toBody().then(() => true, () => false))) return err;
       this.error = err;
-      return;
+      return err;
     }
     // 뒤늦은 넣기의 거절: 커서·선택·조합은 건드리지 않았으므로 맞출 것이 없다.
-    if (i.kind === 'batch' && i.stay) return void (err.code === PICTURE_ONLY || this.onRejected(err));
+    if (i.kind === 'batch' && i.stay) {
+      if (err.code !== PICTURE_ONLY) this.onRejected(err);
+      return err;
+    }
+    const why = err.code === 'PART_LOCKED' && !this.selRange() ? this.splitting(i) : null;
     // 용지는 글을 건드리지 않는다: 거절돼도 커서·선택은 맞는 자리에 그대로 있다.
-    if (!onlyPage(i) || this.slotFilled) await this.recover(err.code === 'BAD_POSITION');
+    const inSlot = (!onlyPage(i) || this.slotFilled) && (await this.recover(err.code === 'BAD_POSITION'));
+    if (why && inSlot) err = new BackendError({ code: err.code, message: SLOT_TEXT.noSplit[why] });
     if (!this.disposed && !this.silent.has(i)) this.onRejected(err);
+    return err;
+  }
+
+  /** 커서 자리에서 문단을 나누는 의도이면 그 종류. */
+  private splitting(i: Intent): keyof typeof SLOT_TEXT.noSplit | null {
+    if (i.kind === 'pageBreak' || (i.kind === 'enter' && !i.soft)) return i.kind;
+    const here = this.caret?.pos;
+    return i.kind === 'batch' && here && i.cmds.some((c) => c.kind === 'TableCreate' && samePos(c.at, here)) ? 'table' : null;
   }
 
   /**
    * 거절 뒤: 문서는 그대로다. 미리 보이던 글·조합 칸을 치우고(핵심부 칸에 임시 글이 있으면 비운다)
    * 커서 사각형을 문서에 다시 묻고 선택을 거둔다(커서는 선택의 focus 자리). 여기서 난 오류는 삼킨다(다음 요청이 다시 알린다).
    * `misplaced`(자리가 틀려 거절됐다)면 각주 번호의 뒤라는 것도 잊는다: 그것이 틀렸으면 다음 글도 같은 까닭으로 거절된다.
+   * 커서가 누름틀 안이면 true.
    */
-  private async recover(misplaced: boolean): Promise<void> {
+  private async recover(misplaced: boolean): Promise<boolean> {
     // 커서를 다시 맞추므로(선택도 거둔다) 다음 글 모양도 푼다.
     this.pending = null;
     this.pieces = [];
@@ -912,12 +926,14 @@ export class EditorSession {
       // 칸 비우기도 실패: 다음 편집이 칸을 비운다.
     }
     this.clearSlot();
-    if (this.disposed) return;
+    if (this.disposed) return false;
+    let inSlot = false;
     try {
       const pos = this.caret?.pos ?? DOC_START;
       const after = misplaced ? undefined : this.caret?.after;
       const at = await this.backend.docCaret(this.docId, pos, after);
-      if (this.disposed) return;
+      if (this.disposed) return false;
+      inSlot = at?.slot === true;
       this.caret = this.caretFrom(pos, at, undefined, after);
       // 선택은 거둔다: 남겨 두면 다음 글쇠가 같은 지우기를 다시 보내 또 거절된다. 커서는 선택의 focus 자리.
       this.setSelection(null);
@@ -930,6 +946,7 @@ export class EditorSession {
       }
     }
     this.preferredX = null;
+    return inSlot;
   }
 
   /**

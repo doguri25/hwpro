@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::caret::{cmp_pos, same_container};
 use super::cell;
-use super::erase;
+use super::erase::{self, Spread};
 use super::error::EngineError;
 use super::format::{self, Saves};
 use super::journal::{EditJournal, JournalSnapshot};
@@ -533,8 +533,9 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         EditCmd::DeleteRange { from, to } => {
             let from_len = body_para_len(core, from.section, from.para)?;
             if to.para == from.para + 1 && to.offset == 0 && from.offset == from_len {
-                // 문단 경계만 지우면 합치기로 바꿔 실행한다(되돌리기가 정확해지도록).
-                return exec_text(core, journal, &EditCmd::JoinWithPrevious { at: to.clone() });
+                // 문단 경계만 지우면 합치기로 바꿔 실행한다(되돌리기가 정확해지도록). 다시 할 때도 지우기여야 이어 넣을 자리를 안다(`seam.rs`).
+                let join = EditCmd::JoinWithPrevious { at: to.clone() };
+                return Ok(Applied { forward: cmd.clone(), ..exec_text(core, journal, &join)? });
             }
             let plan = plan_protected_delete(
                 &core.document().sections[s(from)].paragraphs,
@@ -584,7 +585,7 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
                 .get_char_shape_runs_native(sec, para, a as usize, b as usize)
                 .map_err(rhwp_err("바꿀 글자 모양 구간"))?;
             touch(core, journal, start.section)?;
-            erase::replace(core, start, b - a, text).map_err(rhwp_err("바꾸기"))?;
+            erase::replace(core, start, b - a, text, Spread::Refuse).map_err(rhwp_err("바꾸기"))?;
             let caret = at(start, start.para, a + text.chars().count() as u32);
             let old = Piece { text: old_text, runs: old_runs, next_meta: None };
             Ok(Applied {
@@ -924,7 +925,7 @@ fn delete_protected(
         changed = true;
     }
     if plan.end > from.offset {
-        erase::delete(core, from, plan.end - from.offset).map_err(|e| (rhwp_err("지우기: 글")(e), changed))?;
+        erase::delete(core, from, plan.end - from.offset, Spread::Refuse).map_err(|e| (rhwp_err("지우기: 글")(e), changed))?;
     }
     Ok(())
 }
@@ -1043,7 +1044,7 @@ pub(crate) fn exec_undo(
                 return Err(EngineError::edit_failed("되돌리기: 넣은 글 범위가 한 문단이 아님"));
             }
             touch(core, journal, from.section)?;
-            erase::delete(core, from, to.offset - from.offset).map_err(rhwp_err("되돌리기: 지우기"))?;
+            erase::delete(core, from, to.offset - from.offset, Spread::Allow).map_err(rhwp_err("되돌리기: 지우기"))?;
             Ok(from.clone())
         }
         Undo::Reinsert { at: start, pieces, looks } => {
@@ -1099,7 +1100,7 @@ pub(crate) fn exec_undo(
             let n = old.text.chars().count() as u32;
             touch(core, journal, start.section)?;
             // 새 글을 옛 글로 바꾼 뒤(메모 범위도 바꾸기 규칙대로 따라간다) 옛 구간을 그대로 입힌다.
-            erase::replace(core, start, end.offset - start.offset, &old.text).map_err(rhwp_err("되돌리기: 바꾸기"))?;
+            erase::replace(core, start, end.offset - start.offset, &old.text, Spread::Allow).map_err(rhwp_err("되돌리기: 바꾸기"))?;
             let shaped = !core.document().sections[sec].paragraphs[para].char_shapes.is_empty();
             if n > 0 && shaped {
                 core.set_char_shape_runs_native(

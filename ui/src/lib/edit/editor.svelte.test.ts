@@ -750,6 +750,51 @@ describe('EditorSession: 고침 거절', () => {
     expect(fake.textOf(id)).toEqual(['abc', 'zdef']);
   });
 
+  describe('누름틀 안에서 막힌 나누기', () => {
+    const LOCKED = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
+    const table: EditCmd = { kind: 'TableCreate', at: pos(0, 1), rows: 2, cols: 2 };
+    const acts: [string, (s: EditorSession) => unknown, string][] = [
+      ['Enter', (s) => s.dispatch({ kind: 'enter' }), SLOT_TEXT.noSplit.enter],
+      ['쪽 나누기', (s) => s.pageBreak(), SLOT_TEXT.noSplit.pageBreak],
+      ['표 만들기', (s) => s.applyBatch([table]), SLOT_TEXT.noSplit.table],
+      ['글자', (s) => s.dispatch({ kind: 'type', text: 'y' }), LOCKED],
+      ['Shift+Enter', (s) => s.dispatch({ kind: 'enter', soft: true }), LOCKED],
+      ['딴 자리의 표', (s) => s.applyBatch([{ ...table, at: pos(1, 0) } as EditCmd]), LOCKED],
+    ];
+    test.each(acts)('%s: 틀 안이면 까닭을, 틀 밖이면 핵심부 문구를 알린다', async (_, act, inside) => {
+      for (const slot of [true, false]) {
+        const { fake, id, s, rejected } = setupR(['abc', 'def']);
+        const real = fake.docCaret.bind(fake);
+        if (slot) vi.spyOn(fake, 'docCaret').mockImplementation(async (...a) => ({ ...(await real(...a))!, slot: true }));
+        place(s, 0, 1);
+        fake.rejectNextEdit('PART_LOCKED');
+        void act(s);
+        await s.idle();
+        expect(rejected.map((e) => [e.code, e.message])).toEqual([['PART_LOCKED', slot ? inside : LOCKED]]);
+        expect([fake.textOf(id), s.caret?.pos]).toEqual([['abc', 'def'], pos(0, 1)]);
+      }
+    });
+
+    test('돌려받는 거절(표 명령)도 까닭을 말하고, 고른 글이 있거나 다른 까닭이면 그대로 둔다', async () => {
+      const { fake, s, rejected } = setupR(['abc', 'def']);
+      const real = fake.docCaret.bind(fake);
+      vi.spyOn(fake, 'docCaret').mockImplementation(async (...a) => ({ ...(await real(...a))!, slot: true }));
+      place(s, 0, 1);
+      fake.rejectNextEdit('PART_LOCKED');
+      expect((await s.tryBatch([table])).error?.message).toBe(SLOT_TEXT.noSplit.table);
+      expect(rejected).toEqual([]);
+      fake.rejectNextEdit('EDIT_FAILED');
+      s.dispatch({ kind: 'enter' });
+      await s.idle();
+      s.selection = { anchor: pos(0, 0), focus: pos(0, 1), rects: [] };
+      fake.rejectNextEdit('PART_LOCKED');
+      s.dispatch({ kind: 'enter' });
+      await s.idle();
+      expect(rejected.map((e) => e.code)).toEqual(['EDIT_FAILED', 'PART_LOCKED']);
+      expect(rejected.map((e) => e.message)).not.toContain(SLOT_TEXT.noSplit.enter);
+    });
+  });
+
   test('첫 고침에서 보기만으로 바뀌면 NOT_EDITABLE을 거절로 알린다(문서는 그대로)', async () => {
     const { fake, id, s, rejected } = setupR(['abc']);
     fake.switchViewOnlyOnNextEdit(id);

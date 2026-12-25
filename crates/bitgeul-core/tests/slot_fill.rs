@@ -759,6 +759,23 @@ fn a_value_is_not_split() {
     });
 }
 
+/// 값의 가운데에서 줄만 바꾸는 것(Shift+Enter)은 된다: 틀 안에 한 문단으로 남고 저장한 파일에도 그렇다. 막힌 Enter의 화면 글이 이것을 권한다.
+#[test]
+fn a_value_takes_a_line_break() {
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let o = filled(o, p, form);
+        let mut e = open(&o);
+        e.apply(&[insert(p, s + 3, "\n")], 0).expect("줄 바꾸기");
+        let broken = format!("{}\n{}", VALUE.chars().take(3).collect::<String>(), VALUE.chars().skip(3).collect::<String>());
+        assert_eq!(seen(e.core_for_test(), p), want(&broken));
+        let saved = save(&mut e);
+        assert_eq!(seen(open(&saved).core_for_test(), p), want(&broken), "다시 연 저장본");
+        undo_all(&mut e);
+        assert!(save(&mut e) == o, "되돌린 저장본 = 받은 파일");
+    });
+}
+
 /// 값의 가운데에 표를 만드는 것도 그 문단을 나누는 일이다: 막고 문서는 그대로다. 양 끝에서는 만들 수 있으면 만들고 값은 틀에 통째로 남는다.
 #[test]
 fn a_table_is_not_made_inside_a_value() {
