@@ -16,6 +16,7 @@ use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 use rhwp::model::page::PageAreas;
+use rhwp::model::shape::{Caption, CaptionDirection};
 use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 use std::cmp::Ordering::{self, Equal, Greater, Less};
@@ -804,12 +805,23 @@ fn paged_doc(hwpx: bool, free: i32, next: ColumnBreakType, note: bool) -> Vec<u8
         let made = e.apply(&[EditCmd::MakeNote { at: body(2, 0), after: None }], 0).expect("각주");
         e.apply(&[insert(made.caret.pos, &"긴 각주 글 ".repeat(60))], 10_000).expect("각주 글");
     }
+    fill(&mut e, 2..45);
+    paged(&mut e, hwpx, free, next, 1)
+}
+
+/// 문단 `at`들 뒤에 글 문단을 하나씩 더한다.
+fn fill(e: &mut DocEngine, at: std::ops::Range<usize>) {
     let core = e.core_mut_for_test();
-    for p in 2..45 {
+    for p in at {
         let end = core.document().sections[0].paragraphs[p].text.chars().count();
         core.split_paragraph_native(0, p, end, None).expect("문단");
         core.insert_text_native(0, p + 1, 0, "이어지는 문단").expect("글");
     }
+}
+
+/// 받은 문서처럼 줄의 세로 자리를 쪽마다 맨 위부터 센다. 앞의 `turns`쪽은 끝을 `free`만큼 비우고, `next`는 새 쪽 첫 문단의 나누기다.
+fn paged(e: &mut DocEngine, hwpx: bool, free: i32, next: ColumnBreakType, turns: usize) -> Vec<u8> {
+    let core = e.core_mut_for_test();
     clear_synth_lines(core);
     let sec = &mut core.document_mut().sections[0];
     let page = PageAreas::from_page_def_for_page(&sec.section_def.page_def, 1).body_area;
@@ -818,19 +830,19 @@ fn paged_doc(hwpx: bool, free: i32, next: ColumnBreakType, note: bool) -> Vec<u8
         _ => 0,
     }).sum();
     let bottom = page.bottom - page.top - notes - free;
-    let (mut y, mut turned) = (0, false);
+    let (mut y, mut turned) = (0, 0);
     for p in &mut sec.paragraphs {
         p.source_line_seg_vertical_pos = None;
         for l in &mut p.line_segs {
-            if y + l.line_height > bottom && !turned {
-                (y, turned) = (0, true);
+            if y + l.line_height > bottom && turned < turns {
+                (y, turned) = (0, turned + 1);
                 p.column_type = next;
             }
             l.vertical_pos = y;
             y += l.line_height + l.line_spacing;
         }
     }
-    assert!(turned, "두 쪽인 시험 문서");
+    assert_eq!(turned, turns, "쪽이 넘어가는 시험 문서");
     export(core, hwpx)
 }
 
@@ -891,4 +903,319 @@ fn a_table_whose_height_is_kept_on_save_stays() {
         assert!(save(&mut e) == o, "hwpx={x}: 되돌린 저장본");
     }
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 문단 1의 줄마다 (글자 높이, 그 줄에 놓인 표마다 바깥 여백까지의 높이). 표는 모두 글자처럼 놓여 있고 줄마다 `each`개다.
+fn row_tables(e: &DocEngine, each: usize) -> Vec<(i32, Vec<i32>)> {
+    let p = &e.core_for_test().document().sections[0].paragraphs[1];
+    let high = |c: &Control| match c {
+        Control::Table(t) => Some(t.common.height as i32 + i32::from(t.outer_margin_top) + i32::from(t.outer_margin_bottom)),
+        _ => None,
+    };
+    let highs: Vec<i32> = p.controls.iter().filter_map(high).collect();
+    p.line_segs.iter().zip(highs.chunks(each)).map(|(l, t)| (l.text_height, t.to_vec())).collect()
+}
+
+/// 문단 1의 줄 끝에서 뒤 문단까지.
+fn gap_below(e: &DocEngine) -> i32 {
+    let paras = &e.core_for_test().document().sections[0].paragraphs;
+    let last = paras[1].line_segs.last().expect("줄");
+    paras[2].line_segs[0].vertical_pos - last.vertical_pos - last.line_height
+}
+
+/// 글자처럼 놓인 표에 캡션이 달린 문서. 줄은 표와 캡션을 함께 담는다.
+fn caption_doc(hwpx: bool) -> Vec<u8> {
+    const CAPTION: i32 = 2000;
+    let mut core = DocumentCore::from_bytes(&high_doc(hwpx, "", 9600)).expect("열기");
+    let sec = &mut core.document_mut().sections[0];
+    let Control::Table(t) = &mut sec.paragraphs[1].controls[0] else { panic!("표") };
+    let mut title = t.cells[1].paragraphs[0].clone();
+    title.insert_text_at(0, "표 제목");
+    t.caption = Some(Caption { direction: CaptionDirection::Bottom, spacing: 1000, max_width: t.common.width, paragraphs: vec![title], ..Caption::default() });
+    t.common.attr |= 1 << 29;
+    let line = &mut sec.paragraphs[1].line_segs[0];
+    (line.line_height, line.text_height) = (line.line_height + CAPTION, line.text_height + CAPTION);
+    sec.paragraphs[2..].iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.vertical_pos += CAPTION);
+    sec.raw_stream = None;
+    export(&core, hwpx)
+}
+
+/// 한 줄에 표 둘이 나란히 놓인 문서. 앞 표의 높이는 `low`의 두 배, 뒤 표는 `high`의 두 배다.
+fn abreast_doc(hwpx: bool, low: u32, high: u32) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&high_doc(false, "", high)).expect("열기");
+    let thin = |c: &mut Control, high: Option<u32>| {
+        let Control::Table(t) = c else { panic!("표") };
+        t.cells.iter_mut().for_each(|c| c.width = 9000);
+        t.common.width = 18_000;
+        t.raw_ctrl_data[12..16].copy_from_slice(&18_000u32.to_le_bytes());
+        if let Some(high) = high {
+            t.cells.iter_mut().for_each(|c| c.height = high);
+            t.common.height = high * 2;
+            t.raw_ctrl_data[16..20].copy_from_slice(&(high * 2).to_le_bytes());
+        }
+    };
+    let mut twin = core.document().sections[0].paragraphs[1].controls[0].clone();
+    thin(&mut twin, Some(low));
+    put_mark(&mut core, &body(1, 0), twin);
+    let sec = &mut core.document_mut().sections[0];
+    let of = |c: &Control| if let Control::Table(t) = c { t.common.height } else { 0 };
+    sec.paragraphs[1].controls.sort_by_key(|c| of(c) != low * 2);
+    sec.paragraphs[1].controls.iter_mut().for_each(|c| thin(c, None));
+    sec.raw_stream = None;
+    export(&core, hwpx)
+}
+
+/// 문단 1의 `control`번 표의 칸.
+fn cell_of(control: u32, cell: u32, para: u32, offset: u32) -> TextPos {
+    TextPos { cell: vec![CellStep { control, cell, para }], ..body(1, offset) }
+}
+
+/// 표가 자라도 표가 놓인 줄이 따라오지 못하면 늘이지 않는다: 캡션이 달린 표, 한 줄의 더 높은 표를 넘어서는 낮은 표. 낮은 표도 줄 안에서는
+/// 자란다. 어느 때든 줄은 표를 담고, 뒤 문단은 받은 만큼 떨어져 있고, 저장본도 같다.
+#[test]
+fn a_table_grows_only_as_far_as_its_line() {
+    let mut wrong = Vec::new();
+    for x in [false, true] {
+        for (name, o, each, times) in [("캡션", caption_doc(x), 1, 8), ("낮은 표", abreast_doc(x, 9600, 12_000), 2, 10), ("높은 표", abreast_doc(x, 9600, 12_000), 2, 10)] {
+            let which = u32::from(name == "높은 표");
+            let mut e = open(&o);
+            let (was, below) = (row_tables(&e, each), gap_below(&e));
+            assert_eq!((was.len(), was[0].1.len()), (1, each), "hwpx={x} {name}: 시험 문서");
+            let slack = was[0].0 - was[0].1.iter().max().expect("표");
+            let splits = (0..times).map(|p| EditCmd::SplitParagraph { at: cell_of(which, 2, p, 0) });
+            let joins = (1..=times).rev().map(|p| EditCmd::JoinWithPrevious { at: cell_of(which, 2, p, 0) });
+            let mut most = 0;
+            for (i, cmd) in splits.chain(joins).enumerate() {
+                e.apply(&[cmd], i as u64 * 10_000).expect("고침");
+                let now = row_tables(&e, each);
+                let tall = *now[0].1.iter().max().expect("표");
+                if now[0].0 - tall != slack || gap_below(&e) != below {
+                    wrong.push(format!("hwpx={x} {name} {i}: 줄 {} 표 {:?} (처음 {was:?}), 뒤 {} (처음 {below})", now[0].0, now[0].1, gap_below(&e)));
+                }
+                let again = open(&save(&mut e));
+                if (row_tables(&again, each), gap_below(&again)) != (now.clone(), gap_below(&e)) {
+                    wrong.push(format!("hwpx={x} {name} {i}: 저장본 {:?} 화면 {now:?}", row_tables(&again, each)));
+                }
+                most = most.max(now[0].1[which as usize]);
+            }
+            // 열 줄이면 낮은 표는 높은 표를 넘어선다. 줄 안에 드는 아홉 줄까지만 자란다.
+            let was_high = was[0].1[which as usize];
+            let want = match name {
+                "캡션" => was_high..was_high + 100,
+                "낮은 표" => was_high + 4000..was[0].0,
+                _ => was_high + 4000..i32::MAX,
+            };
+            if !want.contains(&most) {
+                wrong.push(format!("hwpx={x} {name}: 표 {was_high}에서 가장 높을 때 {most}"));
+            }
+            if !near(row_tables(&e, each)[0].1[which as usize], was_high) {
+                wrong.push(format!("hwpx={x} {name}: 도로 합친 뒤 {:?} 처음 {was:?}", row_tables(&e, each)));
+            }
+            (0..times * 2).for_each(|_| drop(e.undo(1_000_000).expect("되돌리기").expect("기록")));
+            assert!(save(&mut e) == o, "hwpx={x} {name}: 되돌린 저장본");
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 한 줄에 놓인 같은 높이의 두 표를 한 요청으로 함께 키우면 줄은 더 자란 표만큼만 자란다. 하나만 도로 줄여도 줄은 남은 표를 담는다.
+#[test]
+fn two_tables_on_a_line_grow_together() {
+    let mut wrong = Vec::new();
+    for x in [false, true] {
+        let o = abreast_doc(x, 6206, 6206);
+        let mut e = open(&o);
+        let below = gap_below(&e);
+        let (long, longer) = ("긴 글 ".repeat(14), "긴 글 ".repeat(20));
+        let steps = [
+            vec![insert(cell_of(1, 2, 0, 2), &long), insert(cell_of(0, 2, 0, 2), &longer)],
+            vec![erase(cell_of(0, 2, 0, 2), 2 + longer.chars().count() as u32)],
+            vec![erase(cell_of(1, 2, 0, 2), 2 + long.chars().count() as u32)],
+        ];
+        for (i, cmds) in steps.into_iter().enumerate() {
+            e.apply(&cmds, i as u64 * 10_000).expect("고침");
+            let now = row_tables(&e, 2);
+            let again = open(&save(&mut e));
+            if now[0].1.iter().max() != Some(&now[0].0) || gap_below(&e) != below || (i == 0) != (now[0].1[0] > 13_500 && now[0].1[1] > 13_500) {
+                wrong.push(format!("hwpx={x} {i}: 줄과 표 {now:?}, 뒤 {} (처음 {below})", gap_below(&e)));
+            }
+            if (row_tables(&again, 2), gap_below(&again)) != (now.clone(), gap_below(&e)) {
+                wrong.push(format!("hwpx={x} {i}: 저장본 {:?} 화면 {now:?}", row_tables(&again, 2)));
+            }
+        }
+        (0..3).for_each(|_| drop(e.undo(1_000_000).expect("되돌리기").expect("기록")));
+        assert!(save(&mut e) == o, "hwpx={x}: 되돌린 저장본");
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 받을 때부터 눌려 있던 표에서 조합하는 동안 단계마다의 배치는 그 글을 한 번에 넣은 것과 같다. 버리면 받은 바이트다.
+#[test]
+fn a_pressed_table_does_not_creep_while_composing() {
+    let mut wrong = Vec::new();
+    for x in [false, true] {
+        let o = roomy_doc(x, &"긴 글 ".repeat(25));
+        let mut e = open(&o);
+        let was = layout(&e);
+        let long = "긴 글 ".repeat(10);
+        let texts = [format!("{long}ㄱ"), format!("{long}가"), format!("{long}각"), format!("{long}{long}가"), format!("{long}가"), "가".into(), format!("{long}각")];
+        for (i, text) in texts.iter().enumerate() {
+            e.compose(&at(2, 0, 2), text).expect("조합");
+            let mut once = open(&o);
+            once.apply(&[insert(at(2, 0, 2), text)], 0).expect("넣기");
+            if layout(&e) != layout(&once) {
+                wrong.push(format!("hwpx={x} {i}: 처음 {} 조합 {} 넣기 {}, 줄 {:?} {:?}", was.0, layout(&e).0, layout(&once).0, layout(&e).2[1], layout(&once).2[1]));
+            }
+        }
+        e.compose(&at(2, 0, 2), "").expect("조합 버리기");
+        assert_eq!(layout(&e), was, "hwpx={x}: 버린 뒤의 배치");
+        assert!(save(&mut e) == o, "hwpx={x}: 버린 뒤의 저장본");
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 받을 때부터 눌려 있던 표에서 줄을 늘렸다 줄이기를 되풀이해도 표는 받은 높이로 돌아온다. 저장이 높이를 지키는 표도 화면과 저장본이 같다.
+#[test]
+fn a_pressed_table_returns_to_its_height() {
+    let long = "긴 글 ".repeat(10);
+    let split = EditCmd::SplitParagraph { at: at(2, 0, 0) };
+    let join = EditCmd::JoinWithPrevious { at: at(2, 1, 0) };
+    let more = "긴 글 ".repeat(60);
+    let ways = [
+        ("Enter", split.clone(), join.clone()),
+        ("긴 글", insert(at(2, 0, 2), &long), erase(at(2, 0, 2), 2 + long.chars().count() as u32)),
+        ("1.5배를 넘는 글", insert(at(2, 0, 2), &more), erase(at(2, 0, 2), 2 + more.chars().count() as u32)),
+    ];
+    let mut wrong = Vec::new();
+    for x in [false, true] {
+        let pressed = roomy_doc(x, &"긴 글 ".repeat(25));
+        for (doc, o) in [("넓은 표", pressed.clone()), ("높이를 지키는 표", inner_table(pressed, x))] {
+            for (name, grow, back) in &ways {
+                let what = format!("hwpx={x} {doc} {name}");
+                let mut e = open(&o);
+                let was = layout(&e);
+                let mut first = None;
+                for round in 0..3u64 {
+                    e.apply(std::slice::from_ref(grow), round * 20_000).expect("늘리기");
+                    let now = layout(&e);
+                    if now.0 < was.0 + 1000 || *first.get_or_insert(now.clone()) != now {
+                        wrong.push(format!("{what} {round}: 늘린 높이 {} (받은 {}, 처음 늘린 {:?})", now.0, was.0, first.as_ref().map(|l: &Layout| l.0)));
+                    }
+                    e.apply(std::slice::from_ref(back), round * 20_000 + 10_000).expect("줄이기");
+                    let (now, saved) = (layout(&e), layout(&open(&save(&mut e))));
+                    if now != was || (saved.0, &saved.2[1..]) != (was.0, &was.2[1..]) {
+                        wrong.push(format!("{what} {round}: 줄인 높이 {} 저장본 {} (받은 {}), 뒤 {:?} 받은 {:?}", now.0, saved.0, was.0, now.2[2], was.2[2]));
+                    }
+                }
+                (0..6).for_each(|_| drop(e.undo(1_000_000).expect("되돌리기").expect("기록")));
+                assert!(layout(&e) == was && save(&mut e) == o, "{what}: 되돌린 저장본");
+                for i in 0..5 {
+                    e.redo(2_000_000).expect("다시 하기").expect("기록");
+                    let want = if i % 2 == 0 { first.as_ref() } else { Some(&was) };
+                    if Some(&layout(&e)) != want {
+                        wrong.push(format!("{what} 다시 하기 {i}: 높이 {} 바른 값 {:?}", layout(&e).0, want.map(|l| l.0)));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 한 문단의 줄마다 표가 하나씩 있고 쪽 끝이 `free`만큼 빈 문서. 첫 표는 칸 3의 글 때문에 칸 높이의 합보다 높아 칸 2가 자라도 그대로이고,
+/// 둘째 표는 넉넉하다. `front`는 칸 3에 되풀이하는 글의 수, `high`는 둘째 표의 칸 높이.
+fn stacked_doc(hwpx: bool, front: usize, high: u32, free: i32) -> Vec<u8> {
+    let mut e = open(&high_doc(false, "", high));
+    fill(&mut e, 2..45);
+    let core = e.core_mut_for_test();
+    let twin = core.document().sections[0].paragraphs[1].controls[0].clone();
+    put_mark(core, &body(1, 0), twin);
+    core.insert_text_in_cell_by_path(0, 1, &[(0, 3, 0)], 0, &"긴 글 ".repeat(front)).expect("칸 글");
+    clear_synth_lines(core);
+    // 고친 문서를 내보내면 rhwp가 잰 높이를 적으므로, 다시 연 뒤에 높이를 정한다.
+    let mut e = open(&export(core, false));
+    let p = &mut e.core_mut_for_test().document_mut().sections[0].paragraphs[1];
+    let line = p.line_segs[0].clone();
+    let mut size = |k: usize, cell: u32| {
+        let Control::Table(t) = &mut p.controls[k] else { panic!("표") };
+        t.cells.iter_mut().for_each(|c| c.height = cell);
+        let end = t.cells[3].paragraphs[0].line_segs.last().map_or(0, |l| l.vertical_pos + l.line_height);
+        let total = cell + cell.max(end as u32 + t.cells[3].effective_vertical_padding_hu(&t.padding) as u32);
+        t.common.height = total;
+        t.raw_ctrl_data[16..20].copy_from_slice(&total.to_le_bytes());
+        let mut line = line.clone();
+        line.line_height = total as i32 + i32::from(t.outer_margin_top) + i32::from(t.outer_margin_bottom);
+        (line.text_start, line.text_height, line.baseline_distance) = (k as u32 * 8, line.line_height, line.line_height * 17 / 20);
+        line
+    };
+    let lines = vec![size(0, 5000), size(1, high)];
+    p.line_segs = lines;
+    paged(&mut e, hwpx, free, ColumnBreakType::None, 1)
+}
+
+/// 한 문단의 두 표를 한 요청으로 고쳐도 자란 표의 자란 만큼만 쪽에 남은 자리와 견준다. 다른 표의 크기는 상관없다.
+#[test]
+fn only_what_grew_counts_against_the_page() {
+    let mut wrong = Vec::new();
+    for x in [false, true] {
+        for (name, front, high, more, free, grows) in [("앞이 높다, 꽉 찬 쪽", 110, 9600, 55, 0, false), ("앞이 낮다, 자리가 있는 쪽", 50, 12_000, 65, 8000, true)] {
+            let o = stacked_doc(x, front, high, free);
+            let mut e = open(&o);
+            let was = row_tables(&e, 1);
+            let (long, some) = ("긴 글 ".repeat(more), "긴 글 ".repeat(30));
+            e.apply(&[insert(cell_of(1, 2, 0, 2), &long), insert(cell_of(0, 2, 0, 2), &some)], 0).expect("고침");
+            let (now, again) = (row_tables(&e, 1), open(&save(&mut e)));
+            let grown = now[1].1[0] - was[1].1[0];
+            if now[0] != was[0] || (grown > 4000) != grows || (!grows && grown > 10) || now.iter().any(|(l, t)| *l != t[0]) {
+                wrong.push(format!("hwpx={x} {name}: {was:?} > {now:?}"));
+            }
+            if row_tables(&again, 1) != now || again.page_count() != e.page_count() {
+                wrong.push(format!("hwpx={x} {name}: 저장본 {:?} 쪽 {} 화면 {}", row_tables(&again, 1), again.page_count(), e.page_count()));
+            }
+            e.undo(1_000_000).expect("되돌리기").expect("기록");
+            assert!(save(&mut e) == o, "hwpx={x} {name}: 되돌린 저장본");
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 넉넉한 표를 문단 `also`에 하나 더 둔 문서. 앞의 두 쪽은 끝이 `free`만큼 비어 있다.
+fn spread_doc(hwpx: bool, also: usize, free: i32) -> Vec<u8> {
+    let mut e = open(&high_doc(false, "", 8000));
+    fill(&mut e, 2..90);
+    let sec = &mut e.core_mut_for_test().document_mut().sections[0];
+    let twin = sec.paragraphs[1].clone();
+    sec.paragraphs[also] = twin;
+    paged(&mut e, hwpx, free, ColumnBreakType::None, 2)
+}
+
+/// 모두 바꾸기처럼 한 요청이 여러 쪽의 표를 키우면 쪽마다 제 쪽에 남은 자리만 본다. 한 쪽의 표들은 함께 센다.
+#[test]
+fn each_page_has_its_own_room() {
+    let long = "긴 글 ".repeat(60);
+    let mut wrong = Vec::new();
+    for x in [false, true] {
+        for (name, also, both) in [("쪽마다 하나", 40usize, true), ("한 쪽에 둘", 5, false)] {
+            let o = spread_doc(x, also, 8000);
+            let mut e = open(&o);
+            let highs = |e: &DocEngine| {
+                let paras = &e.core_for_test().document().sections[0].paragraphs;
+                [1, also].map(|p| if let Control::Table(t) = &paras[p].controls[0] { t.common.height as i32 } else { panic!("표") })
+            };
+            let (was, pages) = (highs(&e), e.page_count());
+            let into = |para: usize| insert(TextPos { para: para as u32, ..at(2, 0, 2) }, &long);
+            e.apply(&[into(also), into(1)], 0).expect("고침");
+            let (now, again) = (highs(&e), open(&save(&mut e)));
+            let grown = [0, 1].map(|k| now[k] - was[k]);
+            if grown.iter().filter(|g| **g > 4000).count() != if both { 2 } else { 1 } || e.page_count() != pages {
+                wrong.push(format!("hwpx={x} {name}: {was:?} > {now:?}, 쪽 {pages} > {}", e.page_count()));
+            }
+            if highs(&again) != now || again.page_count() != e.page_count() {
+                wrong.push(format!("hwpx={x} {name}: 저장본 {:?} 쪽 {}", highs(&again), again.page_count()));
+            }
+            e.undo(1_000_000).expect("되돌리기").expect("기록");
+            assert!(save(&mut e) == o, "hwpx={x} {name}: 되돌린 저장본");
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }

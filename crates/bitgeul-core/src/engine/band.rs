@@ -98,7 +98,7 @@ fn span(cmd: &EditCmd) -> Option<((u32, u32, u32), bool)> {
     }
 }
 
-fn common(c: &Control) -> Option<&CommonObjAttr> {
+pub(super) fn common(c: &Control) -> Option<&CommonObjAttr> {
     match c {
         Control::Picture(p) => Some(&p.common),
         Control::Shape(s) => Some(s.common()),

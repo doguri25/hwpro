@@ -180,7 +180,7 @@ impl DocEngine {
             }
             None => Beside::at(&self.core, at),
         };
-        self.journal.watch = Watch::at(&self.core, at, beside.as_ref());
+        self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref());
         self.journal.watch.see(&self.core, cmd);
         let inserted = self.insert_new(cmd, at, after, text);
         match inserted {

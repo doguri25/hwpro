@@ -15,7 +15,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::host_row::Watch;
+use super::host_row::{Grown, GrownKey, Watch};
 use super::page_fit::KeptHeights;
 use crate::protocol::{CellStep, TextPos};
 
@@ -92,6 +92,8 @@ pub struct EditJournal {
     pub(super) watch: Watch,
     /// 저장이 적힌 높이를 지키는 표를 가리는 것. 저장 기준을 만들 때 정하고 되돌리지 않는다.
     pub(super) kept_heights: KeptHeights,
+    /// 자란 글에 맞추어 높이를 늘인 표들.
+    pub(super) grown: BTreeMap<GrownKey, Grown>,
 }
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
@@ -104,6 +106,8 @@ pub struct JournalSnapshot {
     refolded: Vec<u32>,
     /// 그 구역들 가운데 각주 번호를 다시 매긴 구역.
     renoted: Vec<u32>,
+    /// 그 구역들의 늘인 표.
+    grown: Vec<(GrownKey, Grown)>,
 }
 
 impl EditJournal {
@@ -247,7 +251,8 @@ impl EditJournal {
             .collect();
         let refolded = entries.iter().map(|(e, _)| *e).filter(|e| self.refolded.contains(e)).collect();
         let renoted = entries.iter().map(|(e, _)| *e).filter(|e| self.renoted.contains(e)).collect();
-        JournalSnapshot { entries, lists, refolded, renoted }
+        let grown = self.grown.iter().filter(|(k, _)| entries.iter().any(|(e, _)| *e == k.0)).map(|(k, v)| (*k, *v)).collect();
+        JournalSnapshot { entries, lists, refolded, renoted, grown }
     }
 
     /// 사본에 든 구역들을 사본 때로 되돌린다(다른 구역은 그대로).
@@ -257,9 +262,11 @@ impl EditJournal {
             self.lists.retain(|k, _| k.section != *section);
             self.refolded.remove(section);
             self.renoted.remove(section);
+            self.grown.retain(|k, _| k.0 != *section);
         }
         self.refolded.extend(&s.refolded);
         self.renoted.extend(&s.renoted);
+        self.grown.extend(s.grown.iter().copied());
         for (k, v) in &s.lists {
             self.lists.insert(k.clone(), v.clone());
         }

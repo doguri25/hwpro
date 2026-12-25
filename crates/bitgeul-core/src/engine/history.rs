@@ -466,7 +466,10 @@ impl UndoStack {
                 }
             }
         }
+        // 늘인 표는 배치 끝에서 다시 한 명령의 앞 상태부터 새로 셈한다(`host_row`).
+        let grown = std::mem::take(&mut journal.grown);
         journal.restore(&group.after);
+        journal.grown = grown;
         // 서식까지 붙인 것은 마지막에 입힌 모양이 붙인 글 가운데에서 끝날 수 있다.
         let end = group.next.as_ref().map(|n| &n.at).or(fresh.last().map(|a| &a.caret));
         let caret = end.unwrap_or(&group.caret_before).clone();
