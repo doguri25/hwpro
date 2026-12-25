@@ -164,8 +164,9 @@ pub(crate) fn exec(
             }
             let from_len = text_len(cell_paragraph(core, from)?);
             if tp == fp + 1 && to.offset == 0 && from.offset == from_len {
-                // 문단 경계만 지우면 합치기로 바꿔 실행한다(되돌리기가 정확해지도록).
-                return exec(core, journal, &EditCmd::JoinWithPrevious { at: to.clone() });
+                // 문단 경계만 지우면 합치기로 바꿔 실행한다(본문과 같다).
+                let join = EditCmd::JoinWithPrevious { at: to.clone() };
+                return Ok(Applied { forward: cmd.clone(), ..exec(core, journal, &join)? });
             }
             let plan = edit::plan_protected_delete(
                 cell_paragraphs(core, from)?,

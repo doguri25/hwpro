@@ -526,8 +526,9 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         EditCmd::DeleteRange { from, to } => {
             let from_len = body_para_len(core, from.section, from.para)?;
             if to.para == from.para + 1 && to.offset == 0 && from.offset == from_len {
-                // 문단 경계만 지우면 합치기로 바꿔 실행한다(되돌리기가 정확해지도록).
-                return exec_text(core, journal, &EditCmd::JoinWithPrevious { at: to.clone() });
+                // 문단 경계만 지우면 합치기로 바꿔 실행한다(되돌리기가 정확해지도록). 다시 할 때도 지우기여야 이어 넣을 자리를 안다(`seam.rs`).
+                let join = EditCmd::JoinWithPrevious { at: to.clone() };
+                return Ok(Applied { forward: cmd.clone(), ..exec_text(core, journal, &join)? });
             }
             let plan = plan_protected_delete(
                 &core.document().sections[s(from)].paragraphs,
