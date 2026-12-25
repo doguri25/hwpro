@@ -39,6 +39,7 @@ use std::ops::Range;
 use super::hwpx::{attr_spans, local, norm_tokens, scan_tags, tok_eq, TagKind, Tok};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::page_def;
+use super::slot_bit;
 use super::tree::{hwpx_tree, pair_paras, same_shape, Item, Kind, Node};
 use super::{LayoutPolicy, PreserveError, PreserveOptions};
 use crate::engine::journal::ListKey;
@@ -141,7 +142,11 @@ impl Merger<'_> {
                 None if full_eq(bc, self.b, rc, self.r) => {
                     Out { text: self.span(oc, self.o)?.to_string(), grew: false }
                 }
-                None => Out { text: self.other_ctrl(oc, bc, rc)?, grew: false },
+                None => {
+                    // 비운 누름틀(`slot_bit`)이거나 규칙 6·8.
+                    let slot = slot_bit::hwpx(self.span(oc, self.o)?, self.span(bc, self.b)?, self.span(rc, self.r)?, self.r, r, t);
+                    Out { text: slot.map_or_else(|| self.other_ctrl(oc, bc, rc), Ok)?, grew: false }
+                }
             };
             grew |= out.grew;
             kids.push(out.text);
@@ -328,7 +333,8 @@ impl Merger<'_> {
                     let mut path = key.outer.clone();
                     path.push(CellStep { control: key.control, cell: key.cell, para: j as u32 });
                     let out = self.para(op, bp, rp, cell.paras.get(j), &path)?;
-                    grew |= out.grew || lines_changed(bp, self.b, rp, self.r);
+                    let unlined = self.at.journal.unlined(self.at.section, self.at.para, &path);
+                    grew |= out.grew || lines_changed(bp, self.b, rp, self.r, unlined);
                     kids.push(out.text);
                 }
                 None => {
@@ -632,8 +638,9 @@ fn full_eq(a: &Node, ax: &str, b: &Node, bx: &str) -> bool {
 }
 
 /// 짝지은 문단의 줄 수(자기 부분의 `lineseg` 요소 수)가 바뀌었는가. 자기 부분이 그대로면 아니다.
-/// 줄 배치 요소가 없는 쪽이 있으면 줄 수를 알 수 없으므로 자기 부분이 달라졌으면 바뀐 것으로 본다.
-fn lines_changed(b: &Node, bx: &str, r: &Node, rx: &str) -> bool {
+/// 줄 배치 요소가 없는 쪽이 있으면 줄 수를 알 수 없으므로 자기 부분이 달라졌으면 바뀐 것으로 본다. `unlined`는 줄 배치를 빼고 내보낸
+/// 문단의 화면 줄 수다(`EditJournal::unlined`).
+fn lines_changed(b: &Node, bx: &str, r: &Node, rx: &str, unlined: Option<usize>) -> bool {
     let (Some(bt), Some(rt)) = (own_toks(b, bx), own_toks(r, rx)) else { return true };
     let count = |n: &Node, x: &str| -> Option<usize> {
         let segs = own_segs(n, x)?;
@@ -646,7 +653,7 @@ fn lines_changed(b: &Node, bx: &str, r: &Node, rx: &str) -> bool {
         }
         Some(k)
     };
-    match (count(b, bx), count(r, rx)) {
+    match (count(b, bx), unlined.or_else(|| count(r, rx))) {
         (Some(x), Some(y)) => x != y,
         _ => !toks_eq(&bt, &rt) || own_segs(b, bx) != own_segs(r, rx),
     }

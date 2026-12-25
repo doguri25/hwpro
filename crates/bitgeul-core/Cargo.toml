@@ -172,6 +172,10 @@ name = "m3c_hancom"
 required-features = ["testkit"]
 
 [[example]]
+name = "slot_hancom"
+required-features = ["testkit"]
+
+[[example]]
 name = "edit_perf"
 required-features = ["testkit"]
 
@@ -213,6 +217,14 @@ required-features = ["testkit"]
 
 [[test]]
 name = "ext_payload_gate"
+required-features = ["testkit"]
+
+[[test]]
+name = "slot_gate"
+required-features = ["testkit"]
+
+[[test]]
+name = "slot_fill"
 required-features = ["testkit"]
 
 [[test]]
@@ -447,4 +459,8 @@ required-features = ["testkit"]
 
 [[test]]
 name = "replace_gate"
+required-features = ["testkit"]
+
+[[test]]
+name = "endnote_gate"
 required-features = ["testkit"]

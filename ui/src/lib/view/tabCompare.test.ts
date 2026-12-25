@@ -2,7 +2,7 @@
 // 다녀오는 쪽(가끔 거기서 글을 복사해 와 붙인다)을 먼저 돌려 실제로 한 차례를 적고, 그 차례를 탭을 바꾸지 않고 다시 돌린다. 차례는
 // 씨앗을 정한 난수로 만든다.
 import { expect, test, vi } from 'vitest';
-import { clip, commit, key, tabApps, type } from './tabFixture';
+import { clip, commit, commitLeft, key, tabApps, type } from './tabFixture';
 import { CELLS, dice, draw, finish, play, SEEDS, START, STEPS, waits, type Op } from './tabPlay';
 
 vi.mock('../backend', async (original) => (await import('./tabFixture')).fakeModule(original));
@@ -32,8 +32,12 @@ for (const seed of SEEDS) {
       // 다녀온다. 조합 중이면 떠날 때 확정된다.
       trips++;
       const was = s.view();
+      const left = s.ta();
       s.go('나.hwp');
-      if (composing !== '') did.push({ do: 'commit', text: composing });
+      if (composing !== '') {
+        commitLeft(left, composing);
+        did.push({ do: 'commit', text: composing });
+      }
       composing = '';
       if (d.chance(0.5)) {
         s.pressBody(0);

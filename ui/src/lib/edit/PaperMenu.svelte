@@ -150,7 +150,7 @@
     // 그림은 지금과 같게 둔다.
     if (onPage && at && !within && pictures?.pick(at.page, at.x, at.y)) return;
     const s = surface();
-    s?.commitComposition(true);
+    s?.commitComposition(true, true);
     pictures?.select(null);
     const cells = (tables?.boxes() ?? []).map((b) => ({ page: b.page, x: b.x, y: b.y, width: b.w, height: b.h }));
     const kept = (!!editor?.hasSelection && inSelection(places, editor.selection?.rects ?? [], x, y)) || inSelection(places, cells, x, y);

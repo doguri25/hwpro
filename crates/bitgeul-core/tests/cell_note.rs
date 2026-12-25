@@ -524,6 +524,30 @@ fn text_goes_behind_the_number() {
     }
 }
 
+/// 번호 뒤의 칸 글을 골라 지우면(빈 넣기가 따라온다) 이어 조합한 글도 번호 뒤에 선다.
+#[test]
+fn text_put_over_cell_text_stays_behind_the_number() {
+    for (hwpx, inner) in DOCS {
+        let what = format!("hwpx={hwpx} inner={inner}");
+        let o = cell_note_fixture(hwpx, inner);
+        let mut e = open(&o);
+        let at = cell(3, 1);
+        let r = e.apply(&[EditCmd::DeleteRange { from: at.clone(), to: cell(3, 2) }, insert(at.clone(), "")], 0).expect("지우기");
+        assert_eq!((&r.caret.pos, r.caret.after), (&at, Some(0)), "{what}: 번호 뒤");
+        for text in ["ㅎ", "하", "한", ""] {
+            e.compose_at(&at, r.caret.after, text).expect("조합");
+        }
+        run(&mut e, after(at.clone(), 0, "한"));
+        let p = cell_para(e.core_for_test(), 3);
+        assert_eq!((p.text.as_str(), p.control_text_positions()), ("칸한", vec![1]), "{what}: 번호는 새 글 앞");
+        saved_as_shown(&mut e, &what);
+        for _ in 0..2 {
+            undo(&mut e);
+        }
+        assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+    }
+}
+
 // ---- 넣기와 지우기 ----
 
 /// 칸에 넣으면 뒤 번호가 밀리고, 되돌리면 처음 바이트다.

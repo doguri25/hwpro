@@ -143,6 +143,51 @@ for (const ext of ['hwp', 'hwpx']) {
   });
 }
 
+test('줄이 접힌 상자를 끌다 옆으로 벗어나면 그 줄의 끝(처음)까지만 고른다', async ({ page, request, context, theme }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
+  await openForEdit(page, theme, await workCopy(request, 'boxes.hwpx', 'box-aside'));
+  // 이 문서의 다른 곳에 없는 글자만 쓴다(글자로 자리를 찾는다).
+  const text = '거너더러머버서어고노도로모보소오구누두루무부수우그느드르므브스으';
+  await clickGlyph(page, '하');
+  await page.keyboard.press('Control+a');
+  await page.keyboard.type(text);
+  await expect.poll(() => flat(page)).toContain(text);
+  await settled(page);
+  // 줄마다의 글: 친 글자를 높이로 묶는다.
+  const at = await Promise.all([...text].map((ch) => glyphBox(page, ch)));
+  const rows = [...new Set(at.map((b) => Math.round(b.y)))].map((y) => at.flatMap((b, i) => (Math.round(b.y) === y ? [i] : [])));
+  expect(rows.length).toBeGreaterThanOrEqual(3);
+  const [first, second] = [rows[0], rows[1]];
+  const y = at[second[0]].y + at[second[0]].h / 2;
+  const paper = (await page.locator(paperSel()).first().boundingBox())!;
+  const drag = async (from: number, x: number) => {
+    const a = at[from];
+    // 고른 것을 풀어 글자 도구가 누를 곳을 가리지 않게 한다.
+    await page.keyboard.press('ArrowLeft');
+    await expect(page.getByRole('toolbar', { name: '글자 도구' })).toHaveCount(0);
+    await page.mouse.move(a.x + 1, a.y + a.h / 2);
+    await page.mouse.down();
+    await page.mouse.move(at[second[1]].x + 1, y, { steps: 4 });
+    await page.mouse.move(x, y, { steps: 4 });
+    // 밖에서 손이 조금 더 움직여도 같다.
+    await page.mouse.move(x + 2, y, { steps: 2 });
+    await page.mouse.up();
+  };
+  const copied = async () => {
+    await page.keyboard.press('Control+c');
+    return page.evaluate(() => navigator.clipboard.readText());
+  };
+  // 줄의 처음에서 끌어도(접히는 곳의 커서는 앞줄 끝에 선다) 둘째 줄의 끝까지다. 오른쪽에는 다른 상자가 있다.
+  for (const from of [first[0], first[3]]) {
+    for (const x of [at[second.at(-1)!].x + 60, paper.x + paper.width - 5]) {
+      await drag(from, x);
+      await expect.poll(copied).toBe(text.slice(from, second.at(-1)! + 1));
+    }
+    await drag(from, paper.x + 5);
+    await expect.poll(copied).toBe(text.slice(from, second[0]));
+  }
+});
+
 test('넘친 줄로 내려가면 한 줄로 알리고, 안 되는 일은 까닭을 말한다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'boxes.hwp', 'box-cut');
   await openForEdit(page, theme, path);

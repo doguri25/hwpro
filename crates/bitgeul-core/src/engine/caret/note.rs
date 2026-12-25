@@ -152,10 +152,10 @@ pub(super) fn after_number(core: &DocumentCore, pos: &TextPos) -> TextPos {
     TextPos { offset: pos.offset.max(zone::floor(core, pos)), ..pos.clone() }
 }
 
-/// 본문이나 표 칸에서 각주 번호가 달린 글 자리. `pos`가 각주 자리가 아니면 None.
+/// 본문이나 표 칸에서 각주·미주 번호가 달린 글 자리. `pos`가 각주나 미주 자리가 아니면 None.
 pub(super) fn mark(core: &DocumentCore, pos: &TextPos) -> Option<TextPos> {
-    Note::of(core, pos)?;
-    super::attached_at(core, pos, pos.cell.len() - 1)
+    let is = zone::zone_of(core, pos).is_ok_and(|z| z.is_footnote() || z == Zone::Endnote);
+    super::attached_at(core, pos, pos.cell.len().checked_sub(1).filter(|_| is)?)
 }
 
 /// `area`에 그려진, 그 쪽 `index`째 각주의 조각. `floor`는 첫 문단에서 번호가 끝나는 글자.
@@ -199,13 +199,18 @@ impl DocEngine {
 
     /// 각주 안의 이동. 모든 이동이 그 각주 안에서 멈추고, 위로는 번호 바로 뒤까지만 간다. `preferred_x`는 위아래만 쓰고 돌려준다.
     pub(super) fn note_move(&mut self, n: &Note, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
-        let pos = &after_number(&self.core, pos);
         // 쪽마다 그림 나무를 지으므로 한 번만 읽는다.
         let views = self.note_views(n, &mut Trees::default());
-        let (to, preferred_x) = self.move_within(&views, pos, motion, preferred_x)?;
+        self.moved_in_note(&views, pos, motion, preferred_x)
+    }
+
+    /// 각주나 미주 하나를 읽은 조각들 `views`에서 옮긴다.
+    pub(super) fn moved_in_note(&self, views: &[View], pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
+        let pos = &after_number(&self.core, pos);
+        let (to, preferred_x) = self.move_within(views, pos, motion, preferred_x)?;
         let to = after_number(&self.core, &to);
         let rect = View::spot(views.iter(), &to).map(|(_, s)| s.rect);
-        Ok(Moved { pos: to, rect, preferred_x, zone: Some(CaretZone::Footnote), after: None })
+        Ok(Moved { zone: zone::caret_zone(&self.core, &to), pos: to, rect, preferred_x, after: None })
     }
 
     /// 쪽 좌표가 각주 영역 밖이면 None, 안이면 그 각주의 글 자리(없으면 `Some(None)`).
@@ -252,6 +257,6 @@ impl DocEngine {
         let rect = view.para(p)?.caret_on(pos.offset, row)?.rect;
         let (cx, cy) = (f64::from(rect.x), f64::from(rect.y + rect.height / 2.0));
         let said: Hit = serde_json::from_str(&self.core.hit_test_in_footnote_native(page, cx, cy).ok()?).ok()?;
-        (said.footnote_index == index).then_some(Caret { pos, rect: Some(rect), zone: Some(CaretZone::Footnote), after: None })
+        (said.footnote_index == index).then_some(Caret { pos, rect: Some(rect), zone: Some(CaretZone::Footnote), after: None, shut: None })
     }
 }

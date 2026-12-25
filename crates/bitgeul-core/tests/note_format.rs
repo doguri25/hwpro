@@ -603,7 +603,7 @@ fn the_number_keeps_its_shape_and_bad_ranges_are_refused() {
     }
 }
 
-/// 미주는 거절되고, 잠긴 문단의 각주는 잠겼다고 답한다. 문서는 그대로다.
+/// 미주의 모양은 거절되고, 잠긴 문단의 각주는 잠겼다고 답한다. 문서는 그대로다.
 #[test]
 fn places_that_stay_closed() {
     for hwpx in FORMATS {
@@ -614,7 +614,6 @@ fn places_that_stay_closed() {
         for cmd in [chars(a.clone(), b.clone(), bold()), paras(a.clone(), b, center())] {
             assert_eq!(code(e.apply(&[cmd], 0)), ErrorCode::ZoneUnsupported, "hwpx={hwpx}");
         }
-        assert_eq!(code(e.format_state(&a, &a)), ErrorCode::BadPosition, "hwpx={hwpx}");
         assert!(e.revision() == 0 && save(&mut e) == o, "hwpx={hwpx}");
 
         let o = lock_paras(three(hwpx), hwpx, |k| k == HOSTS[1] as usize);

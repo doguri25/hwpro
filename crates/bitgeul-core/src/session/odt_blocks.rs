@@ -530,7 +530,8 @@ impl Walk<'_> {
     /// 명령 하나. `p`·`q`는 그 처음과 끝이 든 문단이다(있는 문단인지는 부르는 쪽이 본다).
     fn step(&mut self, cmd: EditCmd, p: usize, q: usize) -> Result<(), EngineError> {
         if let Some((a, b, new)) = text_step(&cmd).filter(|_| p == q) {
-            if self.locked(p) {
+            // 고른 글을 지운 자리에 붙어 오는 빈 넣기는 잠긴 문단에 닿아도 아무것도 고치지 않는다.
+            if self.locked(p) && !(a == b && new.is_empty()) {
                 return self.refuse(p);
             }
             put(&mut self.rows[p].text, a.offset, b.offset, new)?;

@@ -16,6 +16,7 @@ pub mod note_num;
 pub mod page_def;
 pub mod records;
 pub mod shape_use;
+pub(crate) mod slot_bit;
 #[doc(hidden)]
 pub mod tree;
 mod unit_check;
@@ -37,9 +38,10 @@ pub use locks::{
     CaptureOptions, CellLock, CtrlShape, InnerUnit, ModelShape, Need, ParaLock, ParaShape, TableLock, UnitLock,
 };
 pub(crate) use locks::UnitAt;
-pub use verify::{format_bad_refs, format_expect, format_walk, FormatExpect, picture_walk, project_rows, table_walk, text_walk, verify, CellMap, Side, TableMap, PictureHash, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
+pub use verify::{format_bad_refs, format_expect, format_walk, FormatExpect, picture_walk, project_rows, table_walk, text_walk, verify, CellMap, Side, TableMap, PictureHash, verify_bare_units, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
+pub(crate) use unit_check::received_sections;
 pub(crate) use verify::verify_with;
-pub use verify::{box_walk, break_walk, layout_expect, look_walk, note_bad_refs, note_format_walk, note_walk, open_core, page_walk, para_breaks, table_look_walk, CellLook, TableLook, LayoutExpect, PageLook, BREAK_COLUMN, BREAK_PAGE};
+pub use verify::{box_walk, break_walk, layout_expect, look_walk, note_bad_refs, note_format_walk, note_walk, open_core, page_walk, para_breaks, slot_walk, table_look_walk, CellLook, TableLook, LayoutExpect, PageLook, BREAK_COLUMN, BREAK_PAGE};
 
 /// 보존 병합의 원본 형식.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,6 +269,8 @@ pub struct PreserveOptions {
     /// 0으로 되돌리고 bit 31을 켜서 그대로 두면 쪽 수가 달라진다(조사 C3). `Keep`이면 `edited_lineseg` 규칙을 따른다.
     /// hwpx는 보지 않는다.
     pub restyled_lineseg: EditedLineSeg,
+    /// hwp: 받은 파일에 줄 배치가 없던 문단에 생긴, rhwp가 스스로 잰 줄을 뺀다(`hwp.rs`의 "없던 줄"). 기본은 두는 것이다.
+    pub drop_new_lines: bool,
 }
 
 impl Default for PreserveOptions {
@@ -275,6 +279,7 @@ impl Default for PreserveOptions {
             layout: LayoutPolicy::default(),
             edited_lineseg: EditedLineSeg::default(),
             restyled_lineseg: EditedLineSeg::Strip,
+            drop_new_lines: false,
         }
     }
 }
@@ -308,6 +313,8 @@ pub struct MergeReport {
     pub relaid: u32,
     /// 각주 번호만 원본에 심은 단위 수(`note_num`). 위의 셈과 겹쳐 센다.
     pub renumbered: u32,
+    /// hwp: 받은 파일에 줄 배치가 없던 문단에 rhwp가 스스로 잰 줄이 생긴 수(`PreserveOptions::drop_new_lines`면 뺀 수).
+    pub new_lines: u32,
 }
 
 /// hwpx 머리(header.xml)에서 끝에 덧붙기를 받는 표(M3d). M3e가 `borderFill`을 더한다.

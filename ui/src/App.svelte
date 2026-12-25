@@ -270,14 +270,16 @@
     // `/기호`·`/특수문자`는 목록이 통째로 기호표다.
     const asked = parseCommand(raw);
     if (asked.kind === 'symbol') return symbolItems(asked.arg, { disabled: !canEdit });
-    // 머리말·꼬리말·각주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
+    // 머리말·꼬리말·각주·미주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
     const editable = canEdit && !editorNow()?.zoneKind;
     const noFont = fmt?.catalog?.fontAddable === false;
     // 커서만 있을 때 쌓인 다음 글 모양(T15)은 지금 값에 얹어 보인다(`/굵게 · 켬`). 고른 칸에는 쓰지 않는 모양이다.
     const ed = editorNow();
     const state = ed && !ed.hasSelection && !docView?.pickedCells() ? withPending(fmt?.state ?? null, ed.pending) : (fmt?.state ?? null);
     const about = (id: string, name: string) => id === `cmd:${name}` || id.startsWith(`arg:${name}:`);
-    const noShape = !canEdit || ed?.zone?.exists === false;
+    // 미주는 글만 고친다: 모양을 바꾸는 줄은 하나도 듣지 않는다.
+    const textOnly = ed?.zoneKind === 'endnote';
+    const noShape = !canEdit || textOnly || ed?.zone?.exists === false;
     // 마크다운에는 굵게·기울임·취소선만 적을 수 있다. 다른 모양 줄은 끈다(쳐서 내면 까닭을 말한다).
     const { marks } = docCaps(t.format);
     const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac }).map((it) =>
@@ -290,7 +292,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));

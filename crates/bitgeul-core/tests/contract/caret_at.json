@@ -11,5 +11,12 @@
     "y": 120.25,
     "height": 18.5,
     "zone": "footer"
+  },
+  {
+    "page": 1,
+    "x": 96.5,
+    "y": 120.25,
+    "height": 18.5,
+    "slot": true
   }
 ]

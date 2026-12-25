@@ -1,12 +1,12 @@
 <script lang="ts">
-  // 각주에 커서가 있는 동안의 덧그림: 그 각주의 왼쪽에 얇은 금과 "각주" 이름표, 그리고 지우기 단추 하나. 본문은 흐리지 않고, 단추
+  // 각주나 미주에 커서가 있는 동안의 덧그림: 왼쪽에 얇은 금과 이름표("각주"·"미주"), 각주면 지우기 단추 하나. 본문은 흐리지 않고, 단추
   // 말고는 누르기도 막지 않는다. 단추는 글쇠로 닿지 않는다: 글쇠로는 입력 막대의 `/각주지우기`를 쓴다. 글상자는 테두리가 이미 있어
   // 읽기 도구에 알리기만 한다.
   import type { Backend, DocId, TextPos } from '../protocol';
   import type { EditorSession } from './editor.svelte';
   import type { PagePlace } from './geometry';
   import { noteMarks, type NoteMark } from './noteBand';
-  import { BOX_TEXT, NOTE_TEXT } from './zoneText';
+  import { BOX_TEXT, ENDNOTE_TEXT, NOTE_TEXT } from './zoneText';
 
   let { places, editor, backend, docId, ondrop }: {
     /** 보이는 쪽들의 자리. */
@@ -34,10 +34,12 @@
   /** 치는 동안에는 묻지 않는다: 잠깐 멈추면 늘어난 줄까지 다시 잰다. */
   const QUIET_MS = 150;
 
-  /** 커서가 든 각주(처음 자리)를 글로 적은 것. 각주 밖이면 빈 글. */
+  /** 커서가 든 각주나 미주의 글귀. 그 밖이면 null. */
+  const words = $derived(editor.caret?.zone === 'footnote' ? NOTE_TEXT : editor.caret?.zone === 'endnote' ? ENDNOTE_TEXT : null);
+  /** 커서가 든 각주나 미주(처음 자리)를 글로 적은 것. 그 밖이면 빈 글. */
   const note = $derived.by(() => {
     const c = editor.caret;
-    if (c?.zone !== 'footnote') return '';
+    if (!c || !words) return '';
     // 각주 걸음은 맨 끝이다: 표 칸에 달린 각주면 그 앞에 칸의 걸음이 있다.
     const { cell } = c.pos;
     return JSON.stringify({ ...c.pos, offset: 0, cell: [...cell.slice(0, -1), { ...cell[cell.length - 1], para: 0 }] });
@@ -77,11 +79,11 @@
 <div class="layer" aria-hidden="true">
   {#each bars as b (b.i)}
     <div class="bar" data-testid="note-band" style:left="{b.left}px" style:top="{b.top}px" style:height="{b.height}px">
-      {#if b.i === 0}<span>{NOTE_TEXT.label}</span>{/if}
+      {#if b.i === 0}<span>{words?.label}</span>{/if}
     </div>
   {/each}
 </div>
-{#each bars.filter((b) => b.i === 0) as b (b.i)}
+{#each bars.filter((b) => b.i === 0 && words === NOTE_TEXT) as b (b.i)}
   {@const why = editor.noteShut && NOTE_TEXT.cannotDrop[editor.noteShut]}
   <button
     type="button"
@@ -98,7 +100,7 @@
   >
 {/each}
 <!-- 읽기 도구에는 들어갈 때 한 번. 상자는 늘 있고 글만 바뀌어야 읽는다. -->
-<p class="note-say sr-only" role="status">{note !== '' ? NOTE_TEXT.entered : editor.caret?.zone === 'textBox' ? BOX_TEXT.entered : ''}</p>
+<p class="note-say sr-only" role="status">{words ? words.entered : editor.caret?.zone === 'textBox' ? BOX_TEXT.entered : ''}</p>
 
 <style>
   .layer { position: absolute; inset: 0; pointer-events: none; }

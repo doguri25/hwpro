@@ -18,9 +18,9 @@ use bitgeul_core::preserve::{
     merge, text_walk, verify, verify_units, CaptureOptions, LayoutPolicy, Need, PreserveError, PreserveOptions,
     UnitLock, VerifyFailure,
 };
-use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TextPos};
 use bitgeul_core::testkit::{
-    caption_table_fixture, ext_payload_fixture, inner_hwp_fixture, long_table_fixture, LONG_TABLE_ROWS,
+    caption_table_fixture, ext_payload_fixture, inner_hwp_fixture, long_table_fixture, slot_fixture, SlotKind, LONG_TABLE_ROWS,
 };
 use rhwp::DocumentCore;
 
@@ -757,4 +757,258 @@ fn ext_payload_code_order_mismatch_is_refused() {
     let r1 = with_section0(&snap.r1, &sec);
     let err = merge(&snap.base, &r1, &snap.journal, &PreserveOptions::default()).unwrap_err();
     assert_eq!(err, PreserveError::InnerConflict { section: 0, why: "덧붙은 값" });
+}
+
+// ---- ③ 새 탭 ----
+
+/// 필드 끝 표지의 예비 값(한/글이 쓴 것처럼 0이 아니다)과 받은 탭의 값(너비, 채움 종류 따위).
+const MARK: [u8; 8] = [0, 0, 0, 0, 7, 1, 0, 0];
+const TABBED: [u8; 12] = [0x10, 0x27, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0];
+/// 받은 오른쪽 탭(종류 2)의 값 둘(너비만 다르다)과, 글을 넣은 문단에서 rhwp가 그 너비를 지운 것.
+const RIGHT: [u8; 12] = [0x10, 0x27, 0, 0, 3, 2, 0, 0, 0, 0, 0, 0];
+const WIDER: [u8; 12] = [0x20, 0x4e, 0, 0, 3, 2, 0, 0, 0, 0, 0, 0];
+const EMPTIED: [u8; 12] = [0, 0, 0, 0, 3, 2, 0, 0, 0, 0, 0, 0];
+const BLANK: [u8; 12] = [0; 12];
+
+fn marked_fields() -> Vec<u8> {
+    marked_with(&[TABBED])
+}
+
+/// 글이 "앞말뒷<탭>말끝말"이고 "뒷<탭>말"이 누름틀인 본문 문단 2와 표(문단 1) 칸 1. 끝 표지와 탭들(`tabs`)의 덧붙은 값은 한/글이 쓴 것 같다.
+fn marked_with(tabs: &[[u8; 12]]) -> Vec<u8> {
+    let mut e = DocEngine::open(&slot_fixture(false, SlotKind::ClickHere)).expect("열기");
+    let text = "\t".repeat(tabs.len());
+    e.apply(&[insert(body(3), &text), insert(cp(1, 0, 3), &text)], 0).expect("탭");
+    let o = e.export_for_save().expect("내보내기").r1.to_vec();
+    let mut sec = section0(&o);
+    let mut n = [0; 2];
+    for r in parse_recs(&sec).expect("레코드").iter().filter(|r| r.tag == TAG_PARA_TEXT) {
+        for (c, at) in ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값") {
+            match c {
+                4 => sec[r.body + at.start + 4..r.body + at.end].copy_from_slice(&MARK),
+                9 => sec[r.body + at.start..r.body + at.end].copy_from_slice(&tabs[n[1] % tabs.len()]),
+                _ => continue,
+            }
+            n[usize::from(c == 9)] += 1;
+        }
+    }
+    assert_eq!(n, [2, 2 * tabs.len()], "시험 준비");
+    with_section0(&o, &sec)
+}
+
+fn body(offset: u32) -> TextPos {
+    TextPos { section: 0, para: 2, offset, cell: vec![] }
+}
+
+/// 구역 0의 덧붙은 값들: 탭 것과, 나머지 컨트롤 글자의 (코드, 값).
+type Marks = (Vec<Vec<u8>>, Vec<(u16, Vec<u8>)>);
+
+fn marks(file: &[u8]) -> Marks {
+    let sec = section0(file);
+    let recs = parse_recs(&sec).expect("레코드");
+    let texts = recs.iter().filter(|r| r.tag == TAG_PARA_TEXT).map(|r| &sec[r.body..r.end]);
+    let all = texts.flat_map(|b| ext_payloads(b).expect("덧붙은 값").into_iter().map(|(c, at)| (c, b[at].to_vec())));
+    let (tabs, rest): (Vec<_>, Vec<_>) = all.partition(|m| m.0 == 9);
+    (tabs.into_iter().map(|m| m.1).collect(), rest)
+}
+
+/// 필드의 끝 표지에 받은 값이 든 문단에 탭을 넣고(틀 앞, 안, 뒤) 저장한다. 탭 아닌 것과 받은 탭의 값은 받은 파일의 것 그대로고, 새 탭만
+/// rhwp가 적은 빈 값이다. 되돌리면 받은 파일이다.
+#[test]
+fn a_new_tab_beside_a_field_end_saves() {
+    let o = marked_fields();
+    let had = marks(&o);
+    assert_eq!(had.0, [TABBED; 2], "시험 준비");
+    for (k, spots) in [(1, [0, 2, 3, 4, 7].map(body)), (0, [0, 2, 3, 4, 7].map(|n| cp(1, 0, n)))] {
+        for at in spots {
+            let mut e = DocEngine::open(&o).expect("열기");
+            e.apply(&[insert(at.clone(), "가\t나")], 0).expect("넣기");
+            let (snap, x) = save(&mut e);
+            let (tabs, rest) = marks(&x);
+            let mut want = vec![TABBED.to_vec(); 2];
+            want.insert(k + usize::from(at.offset > 3), vec![0; 12]);
+            assert_eq!((&tabs, &rest), (&want, &had.1), "{at:?}");
+            // 단위 검사는 병합을 믿지 않는다: 끝 표지, 받은 탭, 새 탭 가운데 하나라도 값이 다르면 막는다.
+            for (code, nth) in [(4, k), (9, 0), (9, 1), (9, 2)] {
+                let mut sec = section0(&x);
+                let recs = parse_recs(&sec).expect("레코드");
+                let mut all = recs.iter().filter(|r| r.tag == TAG_PARA_TEXT).flat_map(|r| {
+                    let v = ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값");
+                    v.into_iter().filter(|p| p.0 == code).map(|p| r.body + p.1.start + 8)
+                });
+                let i = all.nth(nth).expect("덧붙은 값");
+                drop(all);
+                sec[i] ^= 1;
+                let got = verify_units(&snap.base, &with_section0(&x, &sec), &snap.r1, &snap.journal);
+                assert!(matches!(got, Err(VerifyFailure::Outside { .. })), "{at:?} {code} {nth}: {got:?}");
+            }
+            e.undo(1_000).expect("되돌리기");
+            assert!(save(&mut e).1 == o, "{at:?}: 되돌린 저장본");
+        }
+    }
+}
+
+/// 받은 탭을 지운 문단도 저장된다. 지운 자리에 새 탭을 넣으면 앞뒤 글로 짝이 정해지므로 받은 탭의 값이 남는다.
+#[test]
+fn a_received_tab_beside_a_field_end_goes() {
+    let o = marked_fields();
+    let had = marks(&o);
+    for (from, to) in [(body(3), body(4)), (cp(1, 0, 3), cp(1, 0, 4))] {
+        let mut e = DocEngine::open(&o).expect("열기");
+        e.apply(&[delete(from.clone(), to)], 0).expect("지우기");
+        assert_eq!(marks(&save(&mut e).1), (vec![TABBED.to_vec()], had.1.clone()), "{from:?}");
+        e.apply(&[insert(from.clone(), "\t")], 1_000).expect("다시 넣기");
+        assert!(marks(&save(&mut e).1) == had, "{from:?}");
+    }
+}
+
+/// 명령을 하나씩 하고 저장본을 준다. 모두 되돌린 저장본은 받은 파일이어야 한다.
+fn typed(o: &[u8], cmds: &[EditCmd]) -> (SaveSnapshot, Vec<u8>) {
+    let mut e = DocEngine::open(o).expect("열기");
+    for (i, c) in cmds.iter().enumerate() {
+        e.apply(std::slice::from_ref(c), i as u64 * 10_000).expect("고침");
+    }
+    let saved = save(&mut e);
+    for i in 0..cmds.len() {
+        e.undo(100_000 + i as u64).expect("되돌리기");
+    }
+    assert!(save(&mut e).1 == o, "{cmds:?}: 되돌린 저장본");
+    saved
+}
+
+/// rhwp는 글을 넣은 문단에서 오른쪽 탭의 너비를 지운다(다음에 탭 자리로 다시 잰다). 그 탭의 앞과 뒤를 하나씩 고치거나 바로 곁에 새 탭을
+/// 넣어 앞뒤 글로 짝을 정할 수 없어도 저장된다. 너비는 다시 재도록 빈 채로 두고, 채움과 종류는 받은 것이다.
+#[test]
+fn a_received_right_tab_is_kept_when_its_paragraph_is_typed_in() {
+    let o = marked_with(&[RIGHT]);
+    let had = marks(&o);
+    let cell = |n| cp(1, 0, n);
+    for (k, at) in [(1, &body as &dyn Fn(u32) -> TextPos), (0, &cell)] {
+        for (cmds, want) in [
+            (vec![insert(at(7), "나"), insert(at(0), "가")], vec![EMPTIED]),
+            (vec![insert(at(3), "가")], vec![EMPTIED]),
+            (vec![insert(at(3), "\t")], vec![BLANK, EMPTIED]),
+            (vec![insert(at(4), "\t")], vec![EMPTIED, BLANK]),
+            (vec![insert(at(7), "나"), insert(at(4), "\t"), insert(at(0), "가")], vec![EMPTIED, BLANK]),
+        ] {
+            let (snap, x) = typed(&o, &cmds);
+            let mut all = vec![vec![RIGHT.to_vec()]; 2];
+            all[k] = want.iter().map(|v| v.to_vec()).collect();
+            assert_eq!(marks(&x), (all.concat(), had.1.clone()), "{cmds:?}");
+            // 단위 검사도 따로 본다: 너비가 받은 것도 빈 것도 아니거나, 채움이나 종류가 다르면 막는다.
+            let nth = k + want.iter().position(|v| *v == EMPTIED).expect("받은 탭");
+            for byte in [0, 4, 5] {
+                let got = verify_units(&snap.base, &with_tab(&x, nth, byte), &snap.r1, &snap.journal);
+                assert!(matches!(got, Err(VerifyFailure::Outside { .. })), "{cmds:?} {byte}: {got:?}");
+            }
+        }
+    }
+}
+
+/// 오른쪽 탭의 문단에 글을 넣고 그은 취소선과 형광펜을 한 번에 되돌리면 탭의 너비까지 받은 값이다.
+#[test]
+fn a_right_tab_comes_back_with_the_looks() {
+    let o = marked_with(&[RIGHT]);
+    for at in [&body as &dyn Fn(u32) -> TextPos, &|n| cp(1, 0, n)] {
+        let paint = |a, b, props| EditCmd::FormatChars { start: at(a), end: at(b), props };
+        let strike = || CharProps { strike: Some(true), ..CharProps::default() };
+        let shade = || CharProps { shade: Some("#ffff00".into()), ..CharProps::default() };
+        let mut e = DocEngine::open(&o).expect("열기");
+        // 넣기와 모양이 섞인 묶음, 모양만의 묶음.
+        e.apply(&[insert(at(3), "가나"), paint(3, 5, strike()), paint(0, 9, shade())], 0).expect("넣기와 모양");
+        e.apply(&[paint(0, 2, strike()), paint(6, 9, strike())], 10_000).expect("모양");
+        let edited = save(&mut e).1;
+        for _ in 0..2 {
+            e.undo(20_000).expect("되돌리기").expect("되돌릴 것");
+        }
+        assert!(save(&mut e).1 == o, "되돌린 저장본");
+        for _ in 0..2 {
+            e.redo(20_000).expect("다시 하기").expect("다시 할 것");
+        }
+        assert!(save(&mut e).1 == edited, "다시 한 저장본");
+    }
+}
+
+/// 오른쪽 탭 앞의 글을 늘려 저장하고 다시 열어도, 탭 뒤 글은 고치던 화면의 자리에 있다. 옛 너비를 심으면 130픽셀 밀린다. 저장본의 줄은
+/// 받은 줄로 읽혀(줄 배치 표지가 없다) rhwp가 가장 좁은 탭을 3픽셀 다르게 재는 것은 필드가 없는 문단도 같다.
+#[test]
+fn the_text_after_a_right_tab_stays_where_it_was_typed() {
+    let mut e = DocEngine::open(&marked_with(&[RIGHT])).expect("열기");
+    e.apply(&[insert(body(3), "가나다라마"), insert(cp(1, 0, 3), "가나다라마")], 0).expect("넣기");
+    let mut again = DocEngine::open(&save(&mut e).1).expect("다시 열기");
+    for at in [body(9), cp(1, 0, 9)] {
+        let x = |e: &mut DocEngine| e.caret_rect(&at).expect("커서").expect("자리").x;
+        let (now, then) = (x(&mut e), x(&mut again));
+        assert!((now - then).abs() < 5.0, "{at:?}: {now} → {then}");
+    }
+}
+
+/// 구역 0의 `nth`번 탭 값에서 `byte`번 바이트를 바꾼 파일.
+fn with_tab(file: &[u8], nth: usize, byte: usize) -> Vec<u8> {
+    let mut sec = section0(file);
+    let recs = parse_recs(&sec).expect("레코드");
+    let mut tabs = recs.iter().filter(|r| r.tag == TAG_PARA_TEXT).flat_map(|r| {
+        let v = ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값");
+        v.into_iter().filter(|p| p.0 == 9).map(|p| r.body + p.1.start)
+    });
+    let at = tabs.nth(nth).expect("탭") + byte;
+    drop(tabs);
+    sec[at] ^= 1;
+    with_section0(file, &sec)
+}
+
+/// 나란한 받은 오른쪽 탭 둘 가운데 하나를, 글을 넣어 너비가 지워진 뒤에 지워도 저장된다. 글을 넣지 않은 본문에서 지우면 남은 탭의 너비도 남는다.
+#[test]
+fn one_of_two_received_right_tabs_goes() {
+    let o = marked_with(&[RIGHT, WIDER]);
+    let had = marks(&o);
+    let both = [RIGHT.to_vec(), WIDER.to_vec()];
+    for from in [3, 4] {
+        let gone = [insert(body(8), "나"), delete(body(from), body(from + 1))];
+        assert_eq!(marks(&typed(&o, &gone).1), ([&both[..], &[EMPTIED.to_vec()]].concat(), had.1.clone()), "본문 {from}");
+        let gone = [insert(cp(1, 0, 8), "나"), delete(cp(1, 0, from), cp(1, 0, from + 1))];
+        assert_eq!(marks(&typed(&o, &gone).1), ([&[EMPTIED.to_vec()], &both[..]].concat(), had.1.clone()), "칸 {from}");
+        let left = both[usize::from(from == 3)].clone();
+        let gone = [delete(body(from), body(from + 1))];
+        assert_eq!(marks(&typed(&o, &gone).1), ([&both[..], &[left]].concat(), had.1.clone()), "지우기만 {from}");
+    }
+}
+
+/// 너비가 빈 오른쪽 탭이라도 채움이나 종류가 받은 탭의 것이 아니면, 어느 탭인지 모를 때 거절한다.
+#[test]
+fn an_emptied_right_tab_must_be_a_received_one() {
+    let o = marked_with(&[RIGHT]);
+    let mut e = DocEngine::open(&o).expect("열기");
+    e.apply(&[insert(cp(1, 0, 7), "나"), insert(cp(1, 0, 0), "가")], 0).expect("넣기");
+    let snap = e.export_for_save().expect("내보내기");
+    let go = |r1: &[u8]| merge(&snap.base, r1, &snap.journal, &PreserveOptions::default()).map(drop);
+    assert_eq!(go(&snap.r1), Ok(()));
+    for byte in [0, 4, 5] {
+        assert_eq!(go(&with_tab(&snap.r1, 0, byte)), Err(PreserveError::InnerConflict { section: 0, why: "덧붙은 값" }), "{byte}");
+    }
+}
+
+/// 탭만 늘거나 줄 수 있다: R1의 그 문단에서 새 탭을 다른 컨트롤 글자로 바꾸면(하나 늘어남), 끝 표지를 탭으로 바꾸면(하나 줄어듦) 거절한다.
+#[test]
+fn only_tabs_may_come_or_go_beside_a_field_end() {
+    let o = marked_fields();
+    for (was, now) in [(9, 4), (4, 9)] {
+        let mut e = DocEngine::open(&o).expect("열기");
+        e.apply(&[insert(cp(1, 0, 7), "\t")], 0).expect("넣기");
+        let snap = e.export_for_save().expect("내보내기");
+        let mut sec = section0(&snap.r1);
+        let recs = parse_recs(&sec).expect("레코드");
+        let (r, v) = recs
+            .iter()
+            .filter(|r| r.tag == TAG_PARA_TEXT)
+            .map(|r| (*r, ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값")))
+            .find(|(_, v)| v.iter().filter(|p| p.0 == 9).count() == 2)
+            .expect("새 탭이 든 칸 문단");
+        let at = &v.iter().rfind(|p| p.0 == was).expect("바꿀 글자").1;
+        for i in [at.start - 2, at.end] {
+            sec[r.body + i..r.body + i + 2].copy_from_slice(&u16::to_le_bytes(now));
+        }
+        let got = merge(&snap.base, &with_section0(&snap.r1, &sec), &snap.journal, &PreserveOptions::default());
+        assert_eq!(got.unwrap_err(), PreserveError::InnerConflict { section: 0, why: "덧붙은 값" }, "{was} → {now}");
+    }
 }

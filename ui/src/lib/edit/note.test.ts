@@ -162,6 +162,28 @@ describe('끌기', () => {
     expect([s.selection?.anchor, s.error, rejected]).toEqual([inNote(1, 1, 0, 3), null, []]);
   });
 
+  test('여러 줄 각주를 끌다 옆의 종이 여백으로 벗어나면 그 줄까지만 고른다. 되풀이해도 같다', async () => {
+    const { fake, s, send } = await setup([{ mark: { para: 0, offset: 1 }, paras: ['  첫 각주', '둘째 줄', '셋째 줄', '넷째 줄'] }]);
+    // 각주 영역의 좌우 밖은 본문 자리가 답이다(핵심부와 같다).
+    const real = fake.docHit.bind(fake);
+    const [left, right] = [FAKE_MODEL.originX - 20, 700];
+    fake.docHit = (id, page, x, y) => real(id, page, x, x < FAKE_MODEL.originX || x > 600 ? 80 : y);
+    const y = (row: number) => FOOT - (4 - row) * FAKE_MODEL.lineHeight + 5;
+    await send({ kind: 'place', page: 0, x: X(3), y: y(0), extend: false }, { kind: 'extendTo', page: 0, x: X(3), y: y(1) });
+    for (const [x, at, want] of [
+      [right, y(1), ' 각주\n둘째 줄'],
+      [right, y(1), ' 각주\n둘째 줄'],
+      [left, y(2), ' 각주\n둘째 줄\n'],
+      [left, y(0), '첫'],
+      [right, 80, '첫'],
+      [right, FOOT + 30, ' 각주\n둘째 줄\n셋째 줄\n넷째 줄'],
+    ] as const) {
+      await send({ kind: 'extendTo', page: 0, x, y: at });
+      expect([x, at, s.selectionText]).toEqual([x, at, want]);
+    }
+    expect(s.zoneKind).toBe('footnote');
+  });
+
   test('본문에서 시작해 각주 위로 끌면 고른 것이 그대로다', async () => {
     const { s, send, press } = await setup();
     await send({ kind: 'place', page: 0, x: X(0), y: 75, extend: false }, { kind: 'extendTo', page: 0, x: X(2), y: 95 });

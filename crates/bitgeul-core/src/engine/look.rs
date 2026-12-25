@@ -9,7 +9,7 @@ use rhwp::DocumentCore;
 
 use super::edit::{has_fields, is_split_movable, rhwp_err};
 use super::error::EngineError;
-use super::{cell, format, left_marks, zone, zone_edit};
+use super::{cell, format, left_marks, slot, zone, zone_edit};
 use crate::protocol::TextPos;
 
 /// 고치기 전 문단에서 글을 다시 넣거나 나누는 것만으로는 돌아오지 않는 값. 되살린 문단의 글자 자리가 그때와 같으면
@@ -135,11 +135,22 @@ fn look_of(p: &Paragraph, para: u32) -> Look {
 
 /// `offset`에서 나누기 전 문단의 [`Look`]. 필드 안에서 나누면 rhwp는 필드의 끝을 나눈 자리에 두고, 다시 합쳐도 원래 자리로 돌려놓지
 /// 않는다(되돌린 링크가 짧아지고 저장본이 받은 바이트와 달라진다). 커서 뒤의 책갈피 따위도 다시 합치면 자리나 차례가 달라진다
-/// ([`left_marks::strays`]). 그런 문단은 통째로 잡아 둔다.
+/// ([`left_marks::strays`]). 그런 문단과, 끝의 빈 누름틀을 두고 나누는 문단은 통째로 잡아 둔다.
 pub(crate) fn look_to_split(p: &Paragraph, para: u32, offset: u32) -> Look {
     let inside = p.field_ranges.iter().any(|f| f.start_char_idx < offset as usize && (offset as usize) < f.end_char_idx);
-    let hold = inside || left_marks::strays(p, offset);
+    let hold = inside || left_marks::strays(p, offset) || slot::ends_empty(p, offset);
     Look { whole: hold.then(|| Whole(Box::new(p.clone()))), ..look_of(p, para) }
+}
+
+/// 글을 넣을 문단(`at`, 본문·칸)에 너비가 적힌 오른쪽 탭(종류 2)이 있으면 그 문단의 [`Look`]. rhwp는 글을 넣은 문단에서 그 너비를
+/// 지우고(다음에 탭 자리로 다시 잰다), 넣은 글을 지워도 되돌려 놓지 않는다. 머리말·꼬리말·각주는 문단째 되살리므로 보지 않는다.
+pub(crate) fn look_to_type(core: &DocumentCore, at: &TextPos) -> Option<Look> {
+    if zone_edit::is_in(core, at) {
+        return None;
+    }
+    let para = at.cell.last().map_or(at.para, |step| step.para);
+    let p = container(core, at).ok()?.get(para as usize)?;
+    p.tab_extended.iter().any(|t| t[2] >> 8 == 2 && t[..2] != [0, 0]).then(|| look_of(p, para))
 }
 
 fn tags_of(p: &Paragraph) -> Vec<(u32, u32, u32)> {

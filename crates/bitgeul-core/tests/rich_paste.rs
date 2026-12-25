@@ -462,16 +462,16 @@ fn typing_again_after_erasing_follows_the_place() {
             let out = save(&mut e);
             let done = state(&e);
             assert_eq!(state(&open(&out)), done, "{what}");
-            // 친 글은 두 번 다 한 묶음이다: 끝, 합치기, 지우기, 아래, Enter, 고른 것 지우기, 한글, 지우기 둘, 가나, 붙이기.
-            for k in 0..11 {
-                if k == 10 {
+            // 친 글은 두 번 다 한 묶음이고 한 글자씩 이어 지운 것도 그렇다: 끝, 합치기, 지우기, 아래, Enter, 고른 것 지우기, 한글, 지우기 둘, 가나, 붙이기.
+            for k in 0..10 {
+                if k == 9 {
                     assert_eq!(state(&e), pasted, "{what}");
                 }
                 undo(&mut e);
             }
             assert!(e.undo(0).expect("되돌리기").is_none(), "{what}");
             assert!(save(&mut e) == o, "{what}");
-            (0..11).for_each(|_| redo(&mut e));
+            (0..10).for_each(|_| redo(&mut e));
             assert_eq!(state(&e), done, "{what}: 다시 하기");
         }
     }

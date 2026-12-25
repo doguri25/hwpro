@@ -49,6 +49,24 @@ describe('imeMachine', () => {
     expect(s.preview).toBe('');
   });
 
+  // 실제 앱에서 적은 사건 차례(docs/dev/M2-조사.md 7.6). 글쇠(229)가 앞서지 않은 확정은 웹킷이 스스로 한 것이다.
+  const process = kd('Unidentified', 229, false);
+  const typing = kd('Unidentified', 229, true);
+  const own = [typing, upd('글'), end('글')]; // 누르거나 창을 떠날 때 웹킷이 확정한다
+  it.each<[string, InputEv[], string[]]>([
+    ['fcitx5: 오른쪽 누르기, 창 떠나기. 입력기가 같은 글을 또 확정한다', [start, ...own, process, bi('insertFromComposition', '글', true), end('글')], ['글']],
+    ['ibus: 오른쪽 누르기. 입력기는 버린다', [start, ...own, process, start, upd('이'), typing, end(''), process, end('이')], ['글', '이']],
+    ['겹친 확정이 오지 않으면 같은 글자를 다시 칠 수 있다', [start, ...own, process, start, upd('글'), typing, end('글')], ['글', '글']],
+    ['겹친 확정은 한 번만 버린다', [start, ...own, process, end('글'), process, end('글')], ['글', '글']],
+    ['다른 글은 버리지 않는다', [start, ...own, process, end('漢')], ['글', '漢']],
+    ['ibus: 글쇠로 확정한 같은 글자를 잇달아 친다', [process, start, upd('글'), typing, end(''), process, end('글'), process, start, upd('글'), typing, end(''), process, end('글')], ['글', '글']],
+    ['fcitx5: 왼쪽 누르기. 입력기만 확정한다', [start, typing, upd('글'), typing, end('글')], ['글']],
+  ])('%s', (_name, evs, want) => {
+    const { out, s } = run(evs);
+    expect(committed(out)).toEqual(want);
+    expect(s.composing).toBe(false);
+  });
+
   it('enter during composition', () => {
     const { out } = run([start, upd('한'), end('한'), kd('Enter', 13, false)]);
     expect(out).toEqual([
@@ -133,7 +151,7 @@ describe('imeMachine', () => {
   it('blur emits nothing and keeps state', () => {
     const r = run([start, upd('ㅎ'), { t: 'blur' }]);
     expect(r.out).toEqual([{ o: 'compose', text: 'ㅎ' }]);
-    expect(r.s).toEqual({ composing: true, preview: 'ㅎ', held: '' });
+    expect(r.s).toMatchObject({ composing: true, preview: 'ㅎ', held: '' });
   });
 
   it('does not mutate the input state', () => {

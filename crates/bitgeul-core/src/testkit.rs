@@ -527,6 +527,25 @@ fn rewrite_hwp_section0(o: Vec<u8>, f: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Vec<u
     c.into_inner().into_inner()
 }
 
+/// 구역 0의 필드 끝 표지(코드 4)마다 예비 값을 0이 아니게 바꾼 hwp. 한/글이 쓴 누름틀이 그렇고 rhwp는 0으로 다시 쓰므로, 그 문단은
+/// 글만 열리고 통째로는 열리지 않는다.
+pub fn mark_field_ends(o: Vec<u8>) -> Vec<u8> {
+    use crate::preserve::records::{ext_payloads, parse_recs, TAG_PARA_TEXT};
+
+    rewrite_hwp_section0(o, |mut sec| {
+        let texts: Vec<_> = parse_recs(&sec).expect("레코드").into_iter().filter(|r| r.tag == TAG_PARA_TEXT).collect();
+        for r in texts {
+            for (code, p) in ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값") {
+                if code == 4 {
+                    let reserved = r.body + p.start + 4;
+                    sec[reserved..reserved + 2].copy_from_slice(&0x1234u16.to_le_bytes());
+                }
+            }
+        }
+        sec
+    })
+}
+
 /// 스트림 `sec`의 `at`에서 시작하는 PARA_HEADER(몸 24바이트)를 옛 판 길이 22바이트로 줄인다.
 /// rhwp는 읽은 뒤 24바이트로 다시 쓰므로 그 문단 자기 부분이 R0'에서 달라진다.
 fn shrink_para_header(sec: &[u8], at: usize) -> Vec<u8> {
@@ -786,6 +805,40 @@ pub fn inner_hwpx_fixture() -> Vec<u8> {
         let open = format!("<{pfx}:t>칸4<");
         assert_eq!(u.matches(&open).count(), 1, "칸4 글 조각 하나");
         u.replacen(&open, &format!("<{pfx}:t charStyleIDRef=\"0\">칸4<"), 1)
+    })
+}
+
+/// 구역 0의 최상위 문단 `unit`에 든 표(안쪽 표까지)의 높이를 모두 `height`로 적고 표 머리 손잡이를 단 문서: 그 문단은 단위 안에서
+/// 병합하고, 칸을 고치면 rhwp가 표 높이를 다시 재 더 크게 적는다. hwp의 표 머리는 한/글이 쓰는 길이(몸 46바이트)로 늘린다: rhwp가 만든 문서의
+/// 짧은 머리는 다시 쓸 때 길어지고, 길이가 바뀐 머리는 통째로 받는다.
+pub fn short_tables(o: Vec<u8>, unit: usize, height: u32, hwpx: bool) -> Vec<u8> {
+    use crate::preserve::records::{parse_recs, units, TAG_CTRL_HEADER};
+
+    if hwpx {
+        return mark_hwpx_table_unit(&o, unit, |u, pfx| {
+            let mut parts = u.split(&format!("<{pfx}:sz ")).map(str::to_string).collect::<Vec<_>>();
+            for x in &mut parts[1..] {
+                let at = x.find("height=\"").expect("표 높이") + 8;
+                let end = at + x[at..].find('"').expect("높이 끝");
+                x.replace_range(at..end, &height.to_string());
+            }
+            parts.join(&format!("<{pfx}:sz "))
+        });
+    }
+    rewrite_hwp_section0(o, |mut sec| {
+        mark_hwp_cell_lists(&mut sec, unit);
+        let recs = parse_recs(&sec).expect("레코드");
+        let u = units(&recs)[unit];
+        for r in recs.iter().rev().filter(|r| r.start >= u.start && r.end <= u.end && r.tag == TAG_CTRL_HEADER) {
+            if sec[r.body..r.body + 4] == *b" lbt" {
+                assert!(r.end - r.body <= 46 && r.body == r.start + 4, "표 머리");
+                sec[r.body + 20..r.body + 24].copy_from_slice(&height.to_le_bytes());
+                let head = u32::from(r.tag) | (u32::from(r.level) << 10) | (46 << 20);
+                sec[r.start..r.body].copy_from_slice(&head.to_le_bytes());
+                sec.splice(r.end..r.end, vec![0; 46 - (r.end - r.body)]);
+            }
+        }
+        sec
     })
 }
 
@@ -1194,6 +1247,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `cell-note.hwp`·`.hwpx`: `cell_note_fixture(false/true, false)` — 표 칸 안의 각주 장면.
 /// - `wide.hwp`·`.hwpx`: `wide_fixture(false/true, 3, ..)` — 머리말·꼬리말·각주까지 찾는 장면.
 /// - `wide-long.hwp`: 머리말이 "시험 머리말 둘째 머리말"이고, 첫 쪽의 문단 6이 세 쪽에 걸쳐 처음과 끝에 "별말"이 있는 여덟 쪽 넘는 문서.
+/// - `endnote.hwp`·`.hwpx`, `endnote-long.hwp`·`.hwpx`: `endnote_fixture(false/true, false/true)` — 짧은 미주와 두 단에 걸친 미주 장면.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -1233,6 +1287,10 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         })),
         ("boxes.hwp", box_fixture(false, false)),
         ("boxes.hwpx", box_fixture(true, true)),
+        ("endnote.hwp", endnote_fixture(false, false)),
+        ("endnote.hwpx", endnote_fixture(true, false)),
+        ("endnote-long.hwp", endnote_fixture(false, true)),
+        ("endnote-long.hwpx", endnote_fixture(true, true)),
         ("memo-link.hwp", memo_link_fixture(false)),
         ("memo-link.hwpx", memo_link_fixture(true)),
         ("zone-link.hwp", zone_link_fixture(false).0),
@@ -1563,6 +1621,46 @@ pub fn put_note(d: &mut DocumentCore, para: usize, text: &str) {
     d.insert_footnote_native(0, para, 1).expect("각주 넣기");
     let c = d.document().sections[0].paragraphs[para].controls.iter().position(|c| matches!(c, Control::Footnote(_))).expect("각주");
     d.insert_text_in_footnote_native(0, para, c, 0, 2, text).expect("각주 글");
+}
+
+/// 본문 문단 `para`의 글자 `at`에 미주를 달고 문단마다 글을 넣는다. 그 문단에 미주가 없어야 한다.
+pub fn put_endnote(d: &mut DocumentCore, para: usize, at: usize, texts: &[&str]) {
+    use rhwp::model::control::Control;
+
+    d.insert_endnote_native(0, para, at).expect("미주 넣기");
+    let c = d.document().sections[0].paragraphs[para].controls.iter().position(|c| matches!(c, Control::Endnote(_))).expect("미주");
+    let mut end = 2;
+    for (i, t) in texts.iter().enumerate() {
+        if i > 0 {
+            d.split_paragraph_in_footnote_native(0, para, c, i - 1, end, None).expect("나누기");
+            end = 0;
+        }
+        d.insert_text_in_footnote_native(0, para, c, i, end, t).expect("미주 글");
+        end += t.chars().count();
+    }
+}
+
+/// 본문이 "첫째 문단"부터 "넷째 문단"까지이고 둘째·셋째·넷째 문단의 첫 글자 뒤에 "봄 미주", "여름 미주", "가을 미주"가 하나씩 있는 문서.
+///
+/// `long`이면 낮은 종이의 두 단이다. 둘째 미주는 "여름 끝"으로 끝나며 옆 단으로, 셋째 미주는 둘째 쪽으로 넘어간다. 셋째 미주는 옆 단에서
+/// 둘째 미주의 처음보다 높은 곳에 있고, 둘째 쪽에는 미주만 있다. rhwp가 미주를 놓는 시간은 줄 수보다 빨리 늘어나므로 글은 넘어갈 만큼만 둔다.
+pub fn endnote_fixture(hwpx: bool, long: bool) -> Vec<u8> {
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["첫째 문단", "둘째 문단", "셋째 문단", "넷째 문단"]);
+    let lines = "이어지는 긴 미주의 글 ".repeat(8);
+    let lines = lines.trim_end();
+    let (mut summer, mut autumn) = (vec!["여름 미주"], vec!["가을 미주"]);
+    if long {
+        doc.set_column_def_native(0, 2, 0, true, 1134).expect("단 나누기");
+        doc.set_page_def_native(0, r#"{"height":30000}"#).expect("용지");
+        summer.extend([lines, "여름 끝"]);
+        autumn.extend([lines; 3]);
+    }
+    for (para, texts) in [(1, &vec!["봄 미주"]), (2, &summer), (3, &autumn)] {
+        put_endnote(&mut doc, para, 1, texts);
+    }
+    doc.document_mut().sections[0].raw_stream = None;
+    if hwpx { doc.export_hwpx_native() } else { doc.export_hwp_native() }.expect("내보내기")
 }
 
 /// `EditFixture::Plain`(쪽마다 열 문단, "빛글 시험 …")에 모든 쪽의 머리말 "시험 머리말"과 꼬리말 "시험 꼬리말", 문단 2와 4의 각주("시험

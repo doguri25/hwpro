@@ -38,6 +38,10 @@
 //! 구역 정의 마디도 같다(R0' 바이트가 있으므로 O 값 = R0' 값, 용지 값을 비우면 R0' = R1로 본다). 값을 읽고 비우는 코드는 이
 //! 파일에 따로 있다(병합의 `page_def`를 부르지 않는다).
 //!
+//! 비운 누름틀: 누름틀 컨트롤에서 "고쳤음" 비트(15) 하나가 1에서 0으로 바뀐 것만 받는다. 병합본은 O에서, R1은 R0'에서 그 비트만
+//! 내린 것이고, 병합본에서 그 틀의 글이 명령에 적힌 안내문과 같아야 한다(값이 남은 틀은 받지 않는다). 읽는 코드는 이 파일에 따로
+//! 있다(병합의 `slot_bit`을 부르지 않는다).
+//!
 //! 각주 번호(두 번째 바퀴 N6 ②): 편집 지도가 번호를 다시 매겼다고 적은 구역에서만, 단위의 번호 칸(각주의 번호, 그 각주 글 안 각주
 //! 번호 필드의 값) 수가 O·R0'·R1·병합본에서 같으면 병합본의 번호를 O 것으로, R1의 번호를 R0' 것으로 되돌려 놓고 위의 검사를
 //! 그대로 한다(그러므로 번호 말고 다른 바이트가 달라지면 예전처럼 거절한다. 미주의 번호도 그렇다). 번호의 값은 병합본에서 따로 센다:
@@ -53,6 +57,11 @@
 //! 줄 배치(표 칸 따위)와, 본문 폭이 그대로인 구역의 모든 줄 배치가 없어지지 않았는지도 본다(요소 수가 O와 같거나 R1과 통째로
 //! 같다).
 //!
+//! 없던 줄(hwp만, `verify_bare_units`): 줄을 뺀 병합본(`PreserveOptions::drop_new_lines`)에서는, 구역이 표지로 인증되지 않았는데 R1
+//! 구역은 인증된 것이면(R1의 비트 31 = rhwp가 스스로 잰 줄), O에 줄 배치가 없던 문단에 스스로 잰 줄이 남아서는 안 된다(어기면
+//! `Outside`). O 단위에 줄 배치가 하나도 없으면 단위의 모든 문단을, 최상위 문단에만 없으면 그 문단만 본다. O 본문의 최상위 문단에 줄
+//! 배치가 하나도 없으면 새 최상위 문단도 그렇다. 이 셈도 이 파일에 따로 있다(병합의 `new_lines`를 부르지 않는다).
+//!
 //! 그 밖에서 "같다"는 줄 배치를 가린다(hwp: PARA_LINE_SEG를 빼고 PARA_HEADER 몸 16..18을 0으로. hwpx: 정규화 토큰열이라 접두어·
 //! 문단 `id`·`linesegarray`·같은 묶음 경계를 보지 않는다). 허용 필드는 계획 "허용 필드 표"의 것: hwp 표 CTRL_HEADER 몸
 //! 20..24, 목록 머리 LIST_HEADER 몸 0..2·20..24, hwpx 표 자기 부분의 `sz@height`·`cellSz@height`. 값이 맞는지는 보지
@@ -62,7 +71,9 @@
 //!
 //! ③ 확장 컨트롤 덧붙은 값(기준이 `CaptureOptions::ext_payload`로 만들어졌을 때, hwp만): 문단 마디의 자기 부분이 O ≠ R0'이지만
 //! PARA_TEXT 덧붙은 값을 가리면 O = R0'인 마디(③이 실제로 쓰인 마디)에서만, 병합본 자기 부분 = R1(덧붙은 값 가림)이고
-//! 병합본 덧붙은 값(코드와 바이트) = O 것이면 받는다. 덧붙은 값을 가린 비교는 그 밖 어디에도 쓰지 않는다.
+//! 병합본 덧붙은 값(코드와 바이트) = O 것이면 받는다. 탭만은 늘거나 줄 수 있고 값을 따로 본다(`payloads_ok`, `inner_hwp`의 "새 탭"과
+//! "비운 너비").
+//! 덧붙은 값을 가린 비교는 그 밖 어디에도 쓰지 않는다.
 //!
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`. 그래도 안에서 난 패닉은 `Structure{0, 0}`).
 
@@ -81,12 +92,13 @@ use super::hwpx::{
 use super::inner_hwpx::{drop_run_seams, own_toks};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::records::{
-    cfb_streams, compressed, ext_payloads, header_attr, parse_recs, plain, section_names, unit_hash, units,
-    TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PAGE_DEF, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
+    cfb_streams, compressed, glyphs, header_attr, parse_recs, plain, section_names, settled, unit_hash, units, Glyph, RIGHT_TAB,
+    TAB, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PAGE_DEF, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::hwp::mask_ext_payloads;
 use super::tree::{hwp_tree, hwpx_tree, same_shape, Kind, Node};
-use super::unit_header::header_ok;
+use super::unit_header::{header_ok, refs_ok};
+use super::verify::{open_core, section_pages};
 use super::{BaseFormat, PreserveBase, UnitHash, UnitLock, VerifyFailure};
 use crate::engine::journal::{EditJournal, ListKey};
 use crate::protocol::CellStep;
@@ -101,14 +113,82 @@ pub fn verify_units(
     r1: &[u8],
     journal: &EditJournal,
 ) -> Result<(), VerifyFailure> {
+    check_units(base, merged, r1, journal, false)
+}
+
+/// `verify_units`에, 뺀다고 한 줄이 남지 않았는지를 더한 것(모듈 주석 "없던 줄").
+pub fn verify_bare_units(
+    base: &PreserveBase,
+    merged: &[u8],
+    r1: &[u8],
+    journal: &EditJournal,
+) -> Result<(), VerifyFailure> {
+    check_units(base, merged, r1, journal, true)
+}
+
+fn check_units(
+    base: &PreserveBase,
+    merged: &[u8],
+    r1: &[u8],
+    journal: &EditJournal,
+    dropped: bool,
+) -> Result<(), VerifyFailure> {
     if merged == &base.orig[..] {
         return Ok(());
     }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match base.format {
-        BaseFormat::Hwp => hwp_sections(base, merged, r1, journal),
+        BaseFormat::Hwp => hwp_sections(base, merged, r1, journal, dropped),
         BaseFormat::Hwpx => hwpx_sections(base, merged, r1, journal),
     }))
     .unwrap_or(Err(BROKEN))
+}
+
+/// "받은 그대로" 규칙(`verify_with`): 병합본 `merged`에서 받은 그대로인 구역들. 구역의 바이트가 받은 파일과 같고, 그 구역의 쪽 수(`pages`)도
+/// 받은 파일을 열었을 때와 같고, R1의 단위가 줄 배치를 가리면 R0'와 같다. 병합이 고침을 놓쳐 원본을 돌려준 구역이면 R1에 그 고침이 있어
+/// 거짓이다. 읽지 못하거나 구역 수가 다르면 비었다.
+pub(crate) fn received_sections(base: &PreserveBase, merged: &[u8], r1: &[u8], pages: &[u32]) -> Vec<bool> {
+    let undone = |k: usize, body: &[u8]| {
+        let was = &base.sections[k];
+        hashes(base.format, body).is_some_and(|now| now.len() == was.len() && now.iter().zip(was).all(|(n, w)| n.masked == w.masked))
+    };
+    let all = || {
+        let [o, x, r] = [&base.orig[..], merged, r1].map(|file| bodies(base.format, file));
+        let (o, x, r) = (o?, x?, r?);
+        let was = if merged == &base.orig[..] { pages.to_vec() } else { section_pages(&open_core(&base.orig).ok()?) };
+        let n = base.sections.len();
+        if [o.len(), x.len(), r.len(), was.len(), pages.len()] != [n; 5] {
+            return None;
+        }
+        Some((0..n).map(|k| x[k] == o[k] && pages[k] == was[k] && undone(k, &r[k])).collect())
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(all)).ok().flatten().unwrap_or_default()
+}
+
+/// 구역마다의 바이트(hwp는 푼 레코드, hwpx는 XML).
+fn bodies(format: BaseFormat, file: &[u8]) -> Option<Vec<Vec<u8>>> {
+    match format {
+        BaseFormat::Hwp => {
+            let s = cfb_streams(file).ok()?;
+            let (comp, names) = (compressed(&s).ok()?, section_names(&s).ok()?);
+            names.iter().map(|name| plain(&s, name, comp).ok()).collect()
+        }
+        BaseFormat::Hwpx => {
+            let mut z = open_zip(file).ok()?;
+            section_paths(file).ok()?.iter().map(|path| read_text(&mut z, path).ok().map(String::into_bytes)).collect()
+        }
+    }
+}
+
+/// 구역 하나의 단위마다의 해시.
+fn hashes(format: BaseFormat, body: &[u8]) -> Option<Vec<UnitHash>> {
+    match format {
+        BaseFormat::Hwp => units(&parse_recs(body).ok()?).iter().map(|u| unit_hash(body.get(u.start..u.end)?).ok()).collect(),
+        BaseFormat::Hwpx => {
+            let x = std::str::from_utf8(body).ok()?;
+            let pfx = para_prefix(&root_namespaces(x).ok()?).ok()?;
+            top_units(x, &pfx).ok()?.into_iter().map(|u| hwpx::unit_hash(x.get(u)?, &pfx).ok()).collect()
+        }
+    }
 }
 
 // ---- 구역 하나: 단위 짝 ----
@@ -128,6 +208,11 @@ trait Units {
     fn body_width(&self, u: &Self::Buf) -> Option<i64>;
     /// 줄 배치가 맞는가. `o`는 원본에서 온(O와 같거나 용지 값만 심은) 단위일 때만, `wide`는 본문 폭이 바뀐 구역인가.
     fn layout_ok(&self, o: Option<&Self::Buf>, r: &Self::Buf, x: &Self::Buf, wide: bool) -> bool;
+    /// 줄을 뺀 병합본인데 줄 배치가 없던 문단에 rhwp가 스스로 잰 줄이 남지 않았는가(모듈 주석 "없던 줄"). `o`는 짝이 되는 원본 단위(새 단위면
+    /// 없다). 표지가 있는 형식(hwp)에만 있다.
+    fn no_new_lines(&self, _o: Option<&Self::Buf>, _x: &Self::Buf) -> bool {
+        true
+    }
     /// 각주 번호 칸의 값들(문서 차례). 읽지 못하면 `None`.
     fn numbers(&self, u: &Self::Buf) -> Option<Vec<u32>>;
     /// 각주 번호 칸의 값을 `v`로 바꾼 것. 칸 수가 다르면 `None`.
@@ -209,7 +294,8 @@ fn check_section<U: Units>(
             }
         };
         let x = back.as_ref().map_or(*x, |(_, x)| x.borrow());
-        if !ok || (i < s.nrp && !u.layout_ok(kept, r, x, wide)) {
+        let from = m.and_then(|oi| s.o.get(oi as usize).copied());
+        if !ok || (i < s.nrp && !(u.layout_ok(kept, r, x, wide) && u.no_new_lines(from, x))) {
             return Err(out(i));
         }
     }
@@ -322,6 +408,9 @@ trait Trees {
     /// 그리기 개체나 그 글상자 목록 머리의 자기 부분: 병합본 = O가 바이트까지 같고(줄 배치도 가리지 않는다) R1 = R0'인가. 목록이면
     /// 문단 수를 적은 곳과 문단 사이 조각의 수는 보지 않는다.
     fn frame_kept(&self, n: Four<'_>) -> bool;
+    /// 비운 누름틀인가: 병합본 = O에서, R1 = R0'에서 "고쳤음" 비트(15)만 1에서 0으로 내린 것이고, 병합본에서 그 틀의 글이 명령에 적힌
+    /// 안내문이다. `p`는 이 컨트롤을 든 문단.
+    fn emptied_ok(&self, p: Four<'_>, n: Four<'_>) -> bool;
     /// ③ 문단 자기 부분: O ≠ R0'이고 덧붙은 값을 가리면 O = R0', 병합본 = R1(덧붙은 값 가림), 병합본 덧붙은 값 = O.
     fn ext_own_ok(&self, _n: Four<'_>) -> bool {
         false
@@ -401,6 +490,7 @@ impl<T: Trees> Walk<'_, T> {
                 None => {
                     self.same_o(c)
                         || self.t.page_ok(c)
+                        || self.t.emptied_ok(n, c)
                         || ((self.plain(c) || self.t.numbers_ok(c)) && self.kept(c))
                         || self.t.objects_ok(c, self.at, self.wide)
                 }
@@ -706,9 +796,29 @@ fn hwp_tagged(s: &BTreeMap<String, Vec<u8>>, section: &[u8]) -> bool {
     })
 }
 
+/// 단위의 문단마다(문서 차례, 맨 앞이 최상위) (줄 배치가 있는가, 그 줄에 rhwp가 스스로 잰 것이 있는가). 줄 배치는 바로 앞에 나온 한 층
+/// 위의 문단 머리의 것이다.
+fn hwp_lines(u: &[u8]) -> Option<Vec<(bool, bool)>> {
+    let (mut out, mut levels) = (Vec::new(), Vec::new());
+    for r in parse_recs(u).ok()? {
+        if r.tag == TAG_PARA_HEADER {
+            out.push((false, false));
+            levels.push(r.level);
+        } else if r.tag == TAG_PARA_LINE_SEG {
+            let p: &mut (bool, bool) = out.get_mut(levels.iter().rposition(|l| l + 1 == r.level)?)?;
+            *p = (true, p.1 || hwp_self_laid(u.get(r.start..r.end)?));
+        }
+    }
+    Some(out)
+}
+
 struct HwpUnits {
     /// 병합본의 이 구역이 rhwp 줄 배치 표지로 인증됐다(스스로 잰 줄의 비트 31이 뜻을 지닌다).
     tagged: bool,
+    /// 줄을 뺀 병합본이고 R1 구역만 인증됐다(R1에서 온 비트 31이 병합본에서는 한/글의 것으로 읽힌다).
+    lost: bool,
+    /// O 본문의 최상위 문단에 줄 배치가 하나도 없다.
+    bare: bool,
     /// ③ 기준이 덧붙은 값을 가려 글을 열었다.
     ext: bool,
 }
@@ -779,6 +889,22 @@ impl Units for HwpUnits {
                         })
             })
     }
+
+    fn no_new_lines(&self, o: Option<&[u8]>, x: &[u8]) -> bool {
+        !self.lost || hwp_no_new_lines(o, x, self.bare).unwrap_or(false)
+    }
+}
+
+/// `HwpUnits::no_new_lines`의 셈. 읽지 못하면 `None`.
+fn hwp_no_new_lines(o: Option<&[u8]>, x: &[u8], bare: bool) -> Option<bool> {
+    let (top, all) = match o {
+        Some(o) => {
+            let o = hwp_lines(o)?;
+            (o.first().is_some_and(|p| !p.0), !o.iter().any(|p| p.0))
+        }
+        None => (bare, false),
+    };
+    Some(!hwp_lines(x)?.iter().enumerate().any(|(i, p)| p.1 && (all || top && i == 0)))
 }
 
 /// 모든 목록 머리(LIST_HEADER) 몸 0..2(u16) = 그 목록 문단 수.
@@ -799,6 +925,55 @@ fn list_counts_ok(buf: &[u8], n: &Node) -> bool {
         }
     }
     n.children().all(|c| list_counts_ok(buf, c))
+}
+
+/// 명령이 `text`를 안내문으로 적고 있는가: 길이를 앞세운 꼴이거나, 평문 명령의 첫 항목이다.
+fn says_guide(command: &str, text: &str) -> bool {
+    let sized = format!("Direction:wstring:{}:{text}", text.encode_utf16().count());
+    !text.trim().is_empty()
+        && if command.starts_with("Clickhere:") {
+            command.contains(&format!("{sized} ")) || command.ends_with(&sized)
+        } else {
+            command.starts_with(&format!("{text};"))
+        }
+}
+
+/// 누름틀 마디 → (비트 15를 내린 바이트, 명령). 누름틀이 아니거나 비트가 서 있지 않으면 `None`.
+fn hwp_emptied(u: &[u8]) -> Option<(Vec<u8>, String)> {
+    let r = parse_recs(u).ok()?.first().copied().filter(|r| r.tag == TAG_CTRL_HEADER)?;
+    let b = u.get(r.body..r.end)?;
+    let flags = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?);
+    if !b.starts_with(b"klc%") || flags & (1 << 15) == 0 {
+        return None;
+    }
+    let mut v = u.to_vec();
+    v.get_mut(r.body + 4..r.body + 8)?.copy_from_slice(&(flags & !(1 << 15)).to_le_bytes());
+    let words: Vec<u16> = b.get(11..)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let command = words.get(..usize::try_from(le16(b, 9)?).ok()?)?;
+    Some((v, String::from_utf16(command).ok()?))
+}
+
+/// 문단 글에서 `nth`째 누름틀의 시작 표지와 끝 표지 사이의 글. 표지마다 여덟 칸이고 둘째·셋째 칸이 컨트롤 id다.
+fn hwp_slot_text(text: &[u8], nth: usize) -> Option<String> {
+    let words: Vec<u16> = text.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let (mut i, mut seen, mut from) = (0, 0, None);
+    while let Some(&w) = words.get(i) {
+        match (from, w) {
+            (Some(a), 4) => return String::from_utf16(words.get(a..i)?).ok(),
+            (Some(_), 0..=31) => return None,
+            (None, 3) => {
+                let click = [u16::from_le_bytes(*b"kl"), u16::from_le_bytes(*b"c%")];
+                if words.get(i + 1..i + 3)? == click {
+                    from = (seen == nth).then_some(i + 8);
+                    seen += 1;
+                }
+                i += 8;
+            }
+            (None, 1..=9 | 11 | 12 | 14..=23) => i += 8,
+            _ => i += 1,
+        }
+    }
+    None
 }
 
 struct HwpTrees<'a> {
@@ -872,6 +1047,20 @@ impl Trees for HwpTrees<'_> {
         same(o, b) && same(x, r) && hwp_eq_but_page(o, x) && hwp_eq_but_page(b, r)
     }
 
+    fn emptied_ok(&self, p: Four<'_>, n: Four<'_>) -> bool {
+        let get = |a: &Node, w: Who| self.buf(w).get(a.span());
+        let (Some(o), Some(b), Some(r), Some(x)) = (get(n.o, Who::O), get(n.b, Who::B), get(n.r, Who::R), get(n.x, Who::X))
+        else {
+            return false;
+        };
+        let (Some((o, command)), Some((b, _))) = (hwp_emptied(o), hwp_emptied(b)) else { return false };
+        let nth = p.x.children().take_while(|c| c.span() != n.x.span()).filter(|c| c.label == "%clk").count();
+        let texts: Vec<MaskedRec> = hwp_own(self.buf(Who::X), p.x, false).unwrap_or_default();
+        let mut texts = texts.iter().filter(|r| r.0 == TAG_PARA_TEXT);
+        let (Some(text), None) = (texts.next(), texts.next()) else { return false };
+        x == o && r == b && hwp_slot_text(&text.2, nth).is_some_and(|t| says_guide(&command, &t))
+    }
+
     fn numbers_ok(&self, n: Four<'_>) -> bool {
         let four = [(n.o, Who::O), (n.b, Who::B), (n.r, Who::R), (n.x, Who::X)];
         let Some([mut o, mut b, mut r, mut x]) = four
@@ -913,21 +1102,44 @@ impl Trees for HwpTrees<'_> {
             // ③이 쓰인 마디가 아니다(그 마디는 `own_ok`가 본다).
             return false;
         }
-        let pay = |v: &[MaskedRec]| -> Option<Vec<(u16, Vec<u8>)>> {
-            let mut out = Vec::new();
-            for (_, _, body) in v.iter().filter(|(t, _, _)| *t == TAG_PARA_TEXT) {
-                for (c, rg) in ext_payloads(body)? {
-                    out.push((c, body.get(rg)?.to_vec()));
-                }
-            }
-            Some(out)
-        };
-        let same_pay = matches!((pay(&x), pay(&o)), (Some(p), Some(q)) if p == q);
+        let same_pay = matches!((own_glyphs(&o), own_glyphs(&r), own_glyphs(&x)), (Some(o), Some(r), Some(x)) if payloads_ok(&o, &r, &x));
         let masked = |mut v: Vec<MaskedRec>| mask_ext_payloads(&mut v).map(|()| v);
         same_pay
             && matches!((masked(o), masked(b)), (Some(p), Some(q)) if p == q)
             && matches!((masked(x), masked(r)), (Some(p), Some(q)) if p == q)
     }
+}
+
+/// 문단 자기 부분의 PARA_TEXT를 차례로 이은 글자들.
+fn own_glyphs(v: &[MaskedRec]) -> Option<Vec<Glyph<'_>>> {
+    let bodies = v.iter().filter(|(t, _, _)| *t == TAG_PARA_TEXT);
+    bodies.map(|(_, _, b)| glyphs(b)).collect::<Option<Vec<_>>>().map(|v| v.concat())
+}
+
+/// ③ 병합본의 덧붙은 값: 탭이 아닌 것은 코드와 값의 열이 O 것 그대로다. 탭("새 탭")은 R1의 값이 받은 탭의 값이면 그것이고, 아니면 앞뒤
+/// 글로 짝이 정해지는 받은 탭의 값, 짝이 없으면 빈 값이다. 글이 R1과 같은지는 부르는 쪽이 본다. R1에서 너비만 빈 받은 오른쪽 탭("비운
+/// 너비")은 R1의 값 그대로다. 글이 O와 같은 문단에서는 같은 자리의 받은 탭의 값이다(그 탭이 너비 말고 다르면 역시 R1의 값).
+fn payloads_ok<'a>(o: &[Glyph<'a>], r: &[Glyph<'a>], x: &[Glyph<'a>]) -> bool {
+    let wide = |v: &[Glyph<'a>], tab: bool| v.iter().copied().filter(|g| g.1.is_some() && (g.0 == TAB) == tab).collect::<Vec<_>>();
+    let codes = |v: &[Glyph]| v.iter().map(|g| g.0).collect::<Vec<_>>();
+    let blank = |g: &Glyph| g.1.is_none_or(|v| v.iter().all(|b| *b == 0));
+    let had = wide(o, true);
+    let undone = codes(o) == codes(x);
+    // "비운 너비": 너비(앞 네 바이트)를 빼고 같은 오른쪽 탭인가.
+    let narrow = |r: &Glyph| matches!(r.1, Some([0, 0, 0, 0, _, RIGHT_TAB, ..]));
+    let alike = |o: &Glyph, r: &Glyph| o.0 == TAB && matches!((o.1, r.1), (Some([_, _, _, _, p @ ..]), Some([_, _, _, _, q @ ..])) if p == q);
+    let tab_ok = |i: usize, x: &Glyph, r: &Glyph, pair: Option<usize>| match pair.and_then(|j| o.get(j)) {
+        _ if narrow(r) && had.iter().any(|h| alike(h, r)) => match o.get(i) {
+            Some(o) if undone && alike(o, r) => x == o,
+            _ => x == r,
+        },
+        _ if !blank(r) && had.contains(r) => x == r,
+        Some(o) => x == o,
+        None => blank(x),
+    };
+    wide(x, false) == wide(o, false)
+        && codes(x) == codes(r)
+        && x.iter().zip(r).zip(settled(&codes(o), &codes(x))).enumerate().all(|(i, ((x, r), pair))| x.0 != TAB || tab_ok(i, x, r, pair))
 }
 
 /// 기준에 적힌 R0' 단위마다의 각주 번호.
@@ -945,6 +1157,7 @@ fn hwp_sections(
     merged: &[u8],
     r1: &[u8],
     journal: &EditJournal,
+    dropped: bool,
 ) -> Result<(), VerifyFailure> {
     let o = cfb_streams(&base.orig).map_err(|_| BROKEN)?;
     let x = cfb_streams(merged).map_err(|_| BROKEN)?;
@@ -970,7 +1183,7 @@ fn hwp_sections(
             continue;
         }
         let rb = plain(&r, name, comp_r).map_err(|_| st)?;
-        let tagged = hwp_tagged(&x, &xb);
+        let (tagged, lost) = (hwp_tagged(&x, &xb), dropped && hwp_tagged(&r, &rb) && !hwp_tagged(&o, &ob));
         let slices = |b: &[u8]| -> Option<(Vec<Range<usize>>, usize)> {
             let us = units(&parse_recs(b).ok()?);
             let paras = us.iter().take_while(|u| u.tag == TAG_PARA_HEADER).count();
@@ -980,10 +1193,11 @@ fn hwp_sections(
             return Err(st);
         };
         let (Some(o), Some(x), Some(r)) = (cut(&ob, &uo), cut(&xb, &ux), cut(&rb, &ur)) else { return Err(st) };
+        let bare = o.iter().take(nop).all(|u| hwp_lines(u).is_some_and(|l| l.first().is_some_and(|p| !p.0)));
         let sec = Sec { was: was(base, k), o, x, r, nop, nrp };
         let locks = base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]);
         let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
-        check_section(&HwpUnits { tagged, ext: base.options.ext_payload }, section, &sec, (hashes, locks), journal)?;
+        check_section(&HwpUnits { tagged, lost, bare, ext: base.options.ext_payload }, section, &sec, (hashes, locks), journal)?;
     }
     Ok(())
 }
@@ -1303,6 +1517,40 @@ impl Units for HwpxUnits<'_> {
     }
 }
 
+/// 누름틀을 연 `ctrl` 글 → (`dirty`를 1에서 0으로 바꾼 글, 명령). 필드가 하나가 아니거나 누름틀이 아니거나 0이면 `None`.
+fn hwpx_emptied(s: &str) -> Option<(String, String)> {
+    let toks = norm_tokens(s).ok()?;
+    let begins: Vec<_> = toks.iter().filter_map(|t| if let Tok::Open(n, a) = t { (n == "fieldBegin").then_some(a) } else { None }).collect();
+    let [attrs] = begins[..] else { return None };
+    let has = |a: &[(String, String)], k: &str, v: &str| a.iter().any(|(n, w)| n == k && w == v);
+    if !has(attrs, "type", "CLICK_HERE") || !has(attrs, "dirty", "1") {
+        return None;
+    }
+    let command = toks.windows(2).find_map(|w| match w {
+        [Tok::Open(n, a), Tok::Text(t)] if n == "stringParam" && has(a, "name", "Command") => Some(t.clone()),
+        _ => None,
+    })?;
+    let tag = scan_tags(s).ok()?.into_iter().find(|t| local(t.name(s)) == "fieldBegin")?;
+    let at = attr_spans(s, &tag).into_iter().find(|(n, _)| s.get(n.clone()) == Some("dirty"))?.1;
+    Some((format!("{}0{}", s.get(..at.start)?, s.get(at.end..)?), command))
+}
+
+/// `rest`의 첫 `ctrl`이 필드의 끝이면 그 앞의 글. 그 앞에 묶음과 글 말고 다른 요소가 있으면 `None`.
+fn hwpx_until_end(rest: &str) -> Option<String> {
+    let (mut out, mut from) = (String::new(), 0);
+    let tags = scan_tags(rest).ok()?;
+    for (i, t) in tags.iter().enumerate() {
+        out.push_str(rest.get(from..t.start)?);
+        from = t.end;
+        match local(t.name(rest)) {
+            "ctrl" => return tags.get(i + 1).filter(|t| local(t.name(rest)) == "fieldEnd").map(|_| hwpx::unescape(&out)),
+            "run" | "t" => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 struct HwpxTrees<'a> {
     /// O, B, R, X 차례.
     bufs: [&'a str; 4],
@@ -1463,6 +1711,17 @@ impl Trees for HwpxTrees<'_> {
         let same = |p: &str, q: &str| matches!((hwpx_page(p), hwpx_page(q)), (Some(a), Some(b)) if a == b);
         same(o, b) && same(x, r) && hwpx_eq_but_page(o, x, false) && hwpx_eq_but_page(b, r, true)
     }
+
+    fn emptied_ok(&self, p: Four<'_>, n: Four<'_>) -> bool {
+        let get = |a: &Node, w: Who| self.buf(w).get(a.span());
+        let (Some(o), Some(b), Some(r), Some(x)) = (get(n.o, Who::O), get(n.b, Who::B), get(n.r, Who::R), get(n.x, Who::X))
+        else {
+            return false;
+        };
+        let (Some((o, command)), Some((b, _))) = (hwpx_emptied(o), hwpx_emptied(b)) else { return false };
+        let text = self.buf(Who::X).get(n.x.span().end..p.x.span().end).and_then(hwpx_until_end);
+        x == o && hwpx_eq(&b, r, true) && text.is_some_and(|t| says_guide(&command, &t))
+    }
 }
 
 fn open_zip(b: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>, VerifyFailure> {
@@ -1483,7 +1742,10 @@ fn hwpx_sections(
     if o_head != x_head {
         let r0 = std::str::from_utf8(&base.docinfo_r0).map_err(|_| BROKEN)?;
         let r_head = read_text(&mut rz, hwpx::HEADER_XML).map_err(|_| BROKEN)?;
-        if !header_ok(&o_head, r0, &r_head, &x_head) {
+        let all = |z: &mut ZipArchive<Cursor<&[u8]>>| {
+            o_paths.iter().take(base.sections.len()).map(|p| read_text(z, p).map_err(|_| BROKEN)).collect::<Result<Vec<_>, _>>()
+        };
+        if !header_ok(&o_head, r0, &r_head, &x_head) || !refs_ok((&o_head, &all(&mut oz)?), (&x_head, &all(&mut xz)?)) {
             return Err(VerifyFailure::Header);
         }
     }
@@ -1534,4 +1796,120 @@ fn hwpx_sections(
         check_section(&HwpxUnits { r_pfx: &r_pfx }, section, &sec, (hashes, locks), journal)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::slot_bit;
+    use super::*;
+
+    /// 누름틀 하나: (컨트롤 id, 속성, 이름, 명령). 이름은 hwp에서 CTRL_DATA 자식 레코드다.
+    #[derive(Clone, Copy)]
+    struct Slot(&'static str, u32, &'static str, &'static str);
+
+    const FLAG: u32 = 1 << 15;
+    const FULL: Slot = Slot("%clk", 1 | FLAG, "성명", "이름;");
+    const EMPTY: Slot = Slot("%clk", 1, "성명", "이름;");
+
+    fn rec(tag: u16, level: u32, body: &[u8]) -> Vec<u8> {
+        let head = u32::from(tag) | level << 10 | (body.len() as u32) << 20;
+        [&head.to_le_bytes()[..], body].concat()
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    /// 앞글, 다른 누름틀 하나(표지 1, 글 "남"), 살피는 누름틀 `slot`(글 `text`)이 든 문단.
+    fn hwp(slot: Slot, text: &str) -> Vec<u8> {
+        let id = |s: &str| s.bytes().rev().collect::<Vec<u8>>();
+        let mark = |code: u16, id: &[u8]| [&code.to_le_bytes()[..], id, &[0; 8], &code.to_le_bytes()].concat();
+        let body = |Slot(name, flags, _, command): Slot| {
+            let len = command.encode_utf16().count() as u16;
+            [&id(name)[..], &flags.to_le_bytes(), &[9], &len.to_le_bytes(), &utf16(command), &7u32.to_le_bytes(), &[0; 4]].concat()
+        };
+        let ends = mark(4, b"klc%");
+        let line = [utf16("앞"), mark(3, b"klc%"), utf16("남"), ends.clone(), mark(3, &id(slot.0)), utf16(text), ends, utf16("뒤\r")].concat();
+        [
+            rec(TAG_PARA_HEADER, 0, &[0; 24]),
+            rec(TAG_PARA_TEXT, 1, &line),
+            rec(TAG_CTRL_HEADER, 1, &body(FULL)),
+            rec(TAG_CTRL_HEADER, 1, &body(slot)),
+            rec(87, 2, &utf16(slot.2)),
+        ]
+        .concat()
+    }
+
+    fn hwpx(slot: Slot, text: &str) -> String {
+        let one = |Slot(id, flags, name, command): Slot, n: u32, text: &str| {
+            let kind = if id == "%clk" { "CLICK_HERE" } else { "DATE" };
+            let (editable, dirty) = (flags & 1, flags >> 15 & 1);
+            format!(
+                r#"<hp:ctrl><hp:fieldBegin id="{n}" type="{kind}" name="{name}" editable="{editable}" dirty="{dirty}"><hp:parameters cnt="1" name=""><hp:stringParam name="Command">{command}</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t>{text}</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="{n}"/></hp:ctrl>"#
+            )
+        };
+        format!(r#"<hp:p id="0"><hp:run charPrIDRef="0"><hp:t>앞</hp:t>{}{}<hp:t>뒤</hp:t></hp:run></hp:p>"#, one(FULL, 6, "남"), one(slot, 7, text))
+    }
+
+    /// O, R0', R1, 병합본의 (틀, 글)마다 (병합이 고른 것 = 병합본인가, 독립 검사가 받는가). `t`는 살피는 틀의 자리.
+    fn judged(four: [(Slot, &str); 4], hwpx_form: bool) -> (bool, bool) {
+        // hwpx는 필드의 끝도 컨트롤 마디다.
+        let t = if hwpx_form { 2 } else { 1 };
+        if hwpx_form {
+            let u = four.map(|(s, text)| hwpx(s, text));
+            let n = u.each_ref().map(|x| hwpx_tree(x).expect("나무"));
+            let kid = |i: usize| n[i].children().nth(t).expect("틀");
+            let s = |i: usize| &u[i][kid(i).span()];
+            let took = slot_bit::hwpx(s(0), s(1), s(2), &u[2], &n[2], t);
+            let trees = HwpxTrees { bufs: [&u[0], &u[1], &u[2], &u[3]] };
+            let p = Four { o: &n[0], b: &n[1], r: &n[2], x: &n[3] };
+            let kid = p.kids().nth(t).expect("틀");
+            (took.as_deref() == Some(s(3)), trees.emptied_ok(p, kid))
+        } else {
+            let u = four.map(|(s, text)| hwp(s, text));
+            let n = u.each_ref().map(|x| hwp_tree(x).expect("나무"));
+            let kid = |i: usize| n[i].children().nth(t).expect("틀");
+            let s = |i: usize| &u[i][kid(i).span()];
+            let took = slot_bit::hwp(s(0), s(1), s(2), &u[2], &n[2], t);
+            let trees = HwpTrees { bufs: [&u[0], &u[1], &u[2], &u[3]] };
+            let p = Four { o: &n[0], b: &n[1], r: &n[2], x: &n[3] };
+            let kid = p.kids().nth(t).expect("틀");
+            (took.as_deref() == Some(s(3)), trees.emptied_ok(p, kid))
+        }
+    }
+
+    /// 병합도 독립 검사도, 필드 컨트롤에서 값이 없어진 누름틀의 비트 15가 1에서 0이 된 것만 받는다.
+    #[test]
+    fn only_the_bit_of_an_emptied_slot_is_taken() {
+        let value = (FULL, "홍길동");
+        let guide = (EMPTY, "이름");
+        for form in [false, true] {
+            assert_eq!(judged([value, value, guide, guide], form), (true, true), "hwpx {form}: 비운 틀");
+            // R0'와 원본이 다른 곳(여기서는 이름)은 원본대로 남는다.
+            let own = |s: Slot| Slot(s.0, s.1, "원본", s.3);
+            assert_eq!(judged([(own(FULL), "홍길동"), value, guide, (own(EMPTY), "이름")], form), (true, true), "hwpx {form}: 원본의 이름");
+            assert_eq!(judged([(own(FULL), "홍길동"), value, guide, guide], form), (false, false), "hwpx {form}: 원본의 이름을 잃음");
+
+            let same = |s: Slot, text: &'static str| [value, value, (s, text), (s, text)];
+            let date = |s: Slot| Slot("%dte", s.1, s.2, s.3);
+            let bad = [
+                ("글이 남은 틀", same(EMPTY, "홍길동")),
+                ("글이 조금 남은 틀", same(EMPTY, "이름홍")),
+                ("안내문도 없는 틀", same(EMPTY, "")),
+                ("다른 비트도 바뀜", same(Slot("%clk", 0, "성명", "이름;"), "이름")),
+                ("다른 비트만 바뀜", same(Slot("%clk", FLAG, "성명", "이름;"), "이름")),
+                ("이름이 바뀜", same(Slot("%clk", 1, "직책", "이름;"), "이름")),
+                ("안내문이 바뀜", same(Slot("%clk", 1, "성명", "직책;"), "직책")),
+                ("0에서 1로", [guide, guide, (FULL, "이름"), (FULL, "이름")]),
+                ("다른 필드", [(date(FULL), "홍길동"), (date(FULL), "홍길동"), (date(EMPTY), "이름"), (date(EMPTY), "이름")]),
+            ];
+            for (what, four) in bad {
+                assert_eq!(judged(four, form), (false, false), "hwpx {form}: {what}");
+            }
+            // R1은 맞는데 병합본만 틀린 것도 독립 검사가 거절한다.
+            for (what, x) in [("글이 남음", (EMPTY, "홍길동")), ("다른 비트", (Slot("%clk", 0, "성명", "이름;"), "이름"))] {
+                assert!(!judged([value, value, guide, x], form).1, "hwpx {form}: 병합본만 {what}");
+            }
+        }
+    }
 }

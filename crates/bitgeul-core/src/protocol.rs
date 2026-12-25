@@ -172,7 +172,7 @@ pub enum ErrorCode {
     /// 고른 이름에 확장자를 붙였더니 그 자리에 이미 무엇이 있음(덮어쓸지 묻지 않은 이름이라 쓰지 않는다).
     NameTaken,
     // 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5)
-    /// 머리말·꼬리말·각주(미주, 그 안의 표 포함) 안에서는 아직 되지 않는 일.
+    /// 머리말·꼬리말·각주·미주(그 안의 표 포함) 안에서는 아직 되지 않는 일.
     ZoneUnsupported,
     // 자동 업데이트(U2)
     /// 새 버전을 확인하거나 받을 곳에 닿지 못함.
@@ -568,7 +568,7 @@ impl CmdError {
             ErrorCode::NameTaken => {
                 "그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요."
             }
-            ErrorCode::ZoneUnsupported => "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.",
+            ErrorCode::ZoneUnsupported => "머리말·꼬리말·각주·미주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.",
             ErrorCode::UpdateOffline => "새 버전을 확인하지 못했습니다. 인터넷 연결을 확인해 주세요.",
             ErrorCode::UpdateRejected => "받은 새 버전이 올바르지 않아 지웠습니다. 지금 버전은 그대로입니다.",
             ErrorCode::UpdateCancelled => "그만두었습니다. 지금 버전은 그대로입니다.",
@@ -1715,7 +1715,6 @@ pub enum FindZone {
     Header,
     Footer,
     Footnote,
-    /// 글을 고칠 수 없다(늘 잠긴 곳).
     Endnote,
     TextBox,
     /// 표·그림·도형의 캡션. 글을 고칠 수 없다(늘 잠긴 곳). 걸음의 `cell`은 `CAPTION_STEP`이다.
@@ -1870,13 +1869,31 @@ pub struct CaretRect {
 pub struct Caret {
     pub pos: TextPos,
     pub rect: Option<CaretRect>,
-    /// 커서가 머리말·꼬리말·각주 안이면 그 종류(N5). 본문과 표 칸이면 없고 json에도 적지 않는다.
+    /// 커서가 머리말·꼬리말·각주·미주·글상자 안이면 그 종류(N5). 본문과 표 칸이면 없고 json에도 적지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<CaretZone>,
     /// 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(문단의 컨트롤 순번, N6 ②). 번호는 글자로 세지 않아 `pos`만으로는 번호의
     /// 앞뒤를 가릴 수 없다. 번호 앞이거나 번호가 없으면 json에 적지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u32>,
+    /// 누른 미주의 글을 고칠 수 없는 까닭(`doc_hit`의 답에만). `zone`이 함께 있으면 커서는 그 미주에 섰고(고르고 복사할 수 있다), 없으면
+    /// 들어가지 못해 `pos`는 본문의 그 번호 자리다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shut: Option<EndnoteShut>,
+}
+
+/// 미주의 글을 고칠 수 없는 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EndnoteShut {
+    /// 표 칸이나 글상자에 달렸다.
+    Place,
+    /// 구역이 여럿이거나 단 너비가 서로 다른 문서다.
+    Layout,
+    /// 그림·표 같은 개체가 든 문단이다(같은 미주의 다른 문단은 고칠 수 있다).
+    Object,
+    /// 원본 서식을 지키려고 잠겼다.
+    Locked,
 }
 
 /// 본문도 표 칸도 아닌 글 자리의 종류(N5). 글 자리는 `TextPos.cell`의 첫 걸음 `{control: 그 컨트롤, cell: 0, para: 안쪽 문단}`이다.
@@ -1887,6 +1904,7 @@ pub enum CaretZone {
     Header,
     Footer,
     Footnote,
+    Endnote,
     TextBox,
 }
 
@@ -1898,6 +1916,9 @@ pub struct CaretAt {
     pub rect: CaretRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<CaretZone>,
+    /// 여기에 치면 누름틀 안에 드는가. 거짓이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slot: bool,
 }
 
 /// 쪽의 위 여백(머리말)인가 아래 여백(꼬리말)인가.
@@ -2011,6 +2032,13 @@ pub struct EditResult {
     /// JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub forgot: u32,
+    /// 여러 줄을 넣다가 누름틀 안이라 나누지 않고 빈칸으로 이은 줄 수(틀의 값은 한 문단이다). 0이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub joined: u32,
+    /// 정말 한 명령들. 보낸 묶음의 명령마다 하나씩이다. 누름틀 안이라 나누지 않은 줄이 있어 보낸 것과 다를 때만 채운다(글 끝의 줄바꿈
+    /// 하나뿐이면 `joined`는 0이어도 이것은 있다): 화면은 쥐고 있는 글 자리를 이것으로 옮긴다. 비면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<EditCmd>,
 }
 
 fn is_zero(n: &u32) -> bool {

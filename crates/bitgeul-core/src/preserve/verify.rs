@@ -1,4 +1,4 @@
-//! 보존 저장본 검증(조사 2.6): 보존본이 열린다 / 보존본 쪽 수 = R1을 다시 연 쪽 수 / 문단 글 = 지금 문서.
+//! 보존 저장본 검증(조사 2.6): 보존본이 열린다 / 보존본 쪽 수 = R1을 다시 연 쪽 수(되돌려 받은 그대로인 구역은 빼고, `verify_with`) / 문단 글 = 지금 문서.
 //!
 //! 다시 열기는 메모리를 문서 하나만큼 더 쓰므로 앱 전체에서 한 번에 하나(`VERIFY_SLOT`)만 하고,
 //! 보존본을 열어 재고 닫은 뒤 R1을 연다(둘을 같이 들지 않는다).
@@ -15,6 +15,7 @@
 //! 머리말·꼬리말·각주·미주 안의 글자·문단 모양은 본문과 따로 맨 끝에 견준다(`note_format_walk`, 두 번째 바퀴 N5 ⑤). 본문의
 //! 문단 번호가 밀리지 않아 거절 까닭이 본문인지 안쪽인지 갈리고, 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
 //! 본문에 붙은 글상자의 글과 모양, 컨트롤 수는 그 뒤에 견준다(`box_walk`, 글자리 넓히기).
+//! 누름틀의 자리와 든 글은 맨 끝에 견준다(`slot_walk`). 문단 글이 같아도 값이 틀 밖으로 나간 저장본을 거른다.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -25,10 +26,12 @@ use sha2::{Digest, Sha256};
 use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::BinDataContent;
 use rhwp::model::control::{AutoNumber, AutoNumberType, Control, FieldType};
-use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::paragraph::{ColumnBreakType, FieldRange, Paragraph};
 use rhwp::error::HwpError;
 use rhwp::model::table::{Cell, Table};
 use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
+
+use crate::engine::pages::section_of;
 
 /// 검증용 다시 열기 자리. 앱 전체에서 하나.
 pub static VERIFY_SLOT: Mutex<()> = Mutex::new(());
@@ -84,9 +87,11 @@ pub enum VerifyFailure {
     /// 본문에 붙은 글상자 안의 `index`번째 문단(`box_walk` 순서)의 글, 모양 값, 컨트롤 수가 화면과 다름. 문단 수가 다르면 짧은 쪽
     /// 길이.
     Boxes { index: usize },
+    /// `index`번째 누름틀(`slot_walk` 순서)의 시작·끝 자리나 든 글이 화면과 다름. 틀의 수가 다르면 짧은 쪽 길이.
+    Slots { index: usize },
 }
 
-pub use super::unit_check::verify_units;
+pub use super::unit_check::{verify_bare_units, verify_units};
 
 /// 최상위 문단 글, 그 문단의 표 칸 글(재귀)을 문서 순서로.
 pub fn text_walk(core: &DocumentCore) -> Vec<String> {
@@ -459,6 +464,8 @@ pub struct LayoutExpect {
     pub note_bad_refs: usize,
     /// 본문에 붙은 글상자의 글과 모양(`box_walk`).
     pub boxes: Vec<String>,
+    /// 누름틀의 자리와 든 글(`slot_walk`).
+    pub slots: Vec<String>,
     /// 본문을 새 폭으로 다시 접은 구역들. 비었으면 쪽마다의 글자 자리는 견주지 않는다.
     pub refolded: Vec<u32>,
     /// 그 구역들의 `look_walk`.
@@ -474,6 +481,7 @@ pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
         note_shapes: note_format_walk(core),
         note_bad_refs: note_bad_refs(core),
         boxes: box_walk(core),
+        slots: slot_walk(core),
         ..LayoutExpect::default()
     }
 }
@@ -793,6 +801,42 @@ fn first_box_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFail
     first_mismatch(&box_walk(core), &want.boxes).map(|index| VerifyFailure::Boxes { index })
 }
 
+/// 한 문단 안에서 끝나는 누름틀(본문, 칸, 글상자. 재귀)마다 한 줄: 문단의 차례, 시작과 끝 글자, 든 글. 글은 같고 틀의 끝만 다른
+/// 저장본은 문단 글만 견주면 드러나지 않는다.
+pub fn slot_walk(core: &DocumentCore) -> Vec<String> {
+    fn rec(paras: &[Paragraph], nth: &mut usize, out: &mut Vec<String>) {
+        for p in paras {
+            *nth += 1;
+            let click = |r: &&FieldRange| matches!(p.controls.get(r.control_idx), Some(Control::Field(f)) if f.field_type == FieldType::ClickHere);
+            let mut ranges: Vec<_> = p.field_ranges.iter().filter(click).collect();
+            ranges.sort_by_key(|r| r.control_idx);
+            for r in ranges {
+                let (a, b) = (r.start_char_idx, r.end_char_idx);
+                let text: String = p.text.chars().skip(a).take(b.saturating_sub(a)).collect();
+                out.push(format!("{nth} {a}-{b} {text}"));
+            }
+            for c in &p.controls {
+                match c {
+                    Control::Table(t) => t.cells.iter().for_each(|c| rec(&c.paragraphs, nth, out)),
+                    Control::Shape(s) => {
+                        let boxes = (0..s.textbox_shape_count()).filter_map(|b| s.textbox_shape_at(b)?.drawing()?.text_box.as_ref());
+                        boxes.for_each(|t| rec(&t.paragraphs, nth, out));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let (mut nth, mut out) = (0, Vec::new());
+    core.document().sections.iter().for_each(|s| rec(&s.paragraphs, &mut nth, &mut out));
+    out
+}
+
+/// 보존본의 누름틀이 화면과 처음 다른 곳.
+fn first_slot_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
+    first_mismatch(&slot_walk(core), &want.slots).map(|index| VerifyFailure::Slots { index })
+}
+
 /// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.
 pub type PictureHash = Option<[u8; 32]>;
 
@@ -1067,22 +1111,28 @@ pub fn verify(
     expected_pictures: &[PictureHash],
     expected_shapes: &FormatExpect,
 ) -> Result<VerifyReport, VerifyFailure> {
-    verify_with(preserved, r1, expected, expected_pictures, expected_shapes, |_| {})
+    verify_with(preserved, r1, expected, expected_pictures, expected_shapes, |_| Vec::new(), |_| {})
 }
 
 /// `verify`와 같고, 다시 연 보존본이 견주기를 지나면 닫기 전에 `look`에도 보인다(큰 문서를 한 번 더 열지 않게). `look`은 검사의
 /// 답을 바꾸지 못한다.
+///
+/// "받은 그대로" 규칙: 쪽 수가 R1과 다르면 구역마다 견주고, `received`(저장본의 구역마다의 쪽 수를 받아, 저장본에서 받은 그대로이고
+/// R1에서는 고치기 전과 줄 배치만 다른 구역을 고른다)가 고른 구역의 쪽 수는 달라도 받는다. 고쳤다가 되돌리면 rhwp가 그 문단의 줄을 다시
+/// 재어, 받은 파일에 적힌 줄과 다르면 화면과 R1의 쪽만 달라진다. 그 구역은 받은 파일의 것이므로 달라지게 한 것이 없다. 쪽 수 말고는 그대로
+/// 본다(글, 그림, 참조, 서식, 표).
 pub(crate) fn verify_with(
     preserved: &[u8],
     r1: &[u8],
     expected: &[String],
     expected_pictures: &[PictureHash],
     expected_shapes: &FormatExpect,
+    received: impl FnOnce(&[u32]) -> Vec<bool>,
     look: impl FnOnce(&mut DocumentCore),
 ) -> Result<VerifyReport, VerifyFailure> {
     let _slot = VERIFY_SLOT.lock().unwrap_or_else(|p| p.into_inner());
     let t = Instant::now();
-    let page_count = {
+    let (page_count, pages, preserved_tables, layout_diff) = {
         let mut core = open(preserved).ok_or(VerifyFailure::DoesNotOpen)?;
         let got = text_walk(&core);
         if let Some(index) = first_mismatch(&got, expected) {
@@ -1102,18 +1152,22 @@ pub(crate) fn verify_with(
         let layout = &expected_shapes.layout;
         let diff = first_layout_diff(&mut core, layout)
             .or_else(|| first_note_shape_diff(&core, layout))
-            .or_else(|| first_box_diff(&core, layout));
-        (core.page_count(), table_walk(&core), diff)
+            .or_else(|| first_box_diff(&core, layout))
+            .or_else(|| first_slot_diff(&core, layout));
+        (core.page_count(), section_pages(&core), table_walk(&core), diff)
     };
-    let (page_count, preserved_tables, layout_diff) = page_count;
     let r1_core = open(r1).ok_or(VerifyFailure::DoesNotOpen)?;
-    let r1_page_count = r1_core.page_count();
+    let (r1_page_count, r1_pages) = (r1_core.page_count(), section_pages(&r1_core));
     if let Some((index, what)) = first_table_diff(&preserved_tables, &table_walk(&r1_core)) {
         return Err(VerifyFailure::Tables { index, what });
     }
     drop(r1_core);
     if page_count != r1_page_count {
-        return Err(VerifyFailure::PageCount { preserved: page_count, r1: r1_page_count });
+        let let_go = received(&pages);
+        let same = |k: usize| pages[k] == r1_pages[k] || let_go.get(k) == Some(&true);
+        if pages.is_empty() || pages.len() != r1_pages.len() || !(0..pages.len()).all(same) {
+            return Err(VerifyFailure::PageCount { preserved: page_count, r1: r1_page_count });
+        }
     }
     // 쪽의 생김새는 맨 뒤에 본다: 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
     if let Some(e) = layout_diff {
@@ -1121,6 +1175,20 @@ pub(crate) fn verify_with(
     }
     let ms = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
     Ok(VerifyReport { page_count, r1_page_count, ms })
+}
+
+/// 구역마다의 쪽 수. 어느 구역의 쪽인지 읽지 못하면 비었다.
+pub(super) fn section_pages(core: &DocumentCore) -> Vec<u32> {
+    let mut out = vec![0; core.document().sections.len()];
+    if out.len() == 1 {
+        return vec![core.page_count()];
+    }
+    for page in 0..core.page_count() {
+        let section = core.get_page_info_native(page).ok().and_then(|json| section_of(&json).ok());
+        let Some(n) = section.and_then(|s| out.get_mut(s as usize)) else { return Vec::new() };
+        *n += 1;
+    }
+    out
 }
 
 fn first_mismatch<T: PartialEq>(got: &[T], want: &[T]) -> Option<usize> {

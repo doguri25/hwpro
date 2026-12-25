@@ -15,7 +15,8 @@ export type Keep = boolean | TextPos | 'everywhere';
 
 export type Intent =
   /** `pending`: 선택 없이 켠 글자 모양(다음 글 모양, T15). 있으면 넣은 글만 덮는 `FormatChars`를 함께 보낸다. */
-  | { kind: 'type'; text: string; pending?: CharProps } | { kind: 'compose'; text: string }
+  /** `later`: 아직 끝나지 않은 조합의 글. 제 차례에 그 끝을 기다린다(`text`는 그동안 보일 글). */
+  | { kind: 'type'; text: string; pending?: CharProps; later?: Promise<string> } | { kind: 'compose'; text: string }
   /** `by`: 한 글자가 아니라 거기까지 지운다(낱말, 줄 처음). 고른 글이 있으면 `by`와 관계없이 그것을 지운다. */
   /** `soft`: 문단은 그대로 두고 그 안에서 줄만 나눈다(Shift+Enter). */
   | { kind: 'enter'; soft?: true } | { kind: 'backspace'; by?: 'wordLeft' | 'lineStart' } | { kind: 'delete'; by?: 'wordRight' }
@@ -30,7 +31,8 @@ export type Intent =
   /** 지금 커서가 든 글의 처음부터 끝까지 고른다(머리말·꼬리말이면 그 안에서만). */
   | { kind: 'selectAll' }
   /** `zone`: 누른 곳이 그 여백이다. 같은 여백에 들어가 있을 때만 그 안에 커서를 놓고, 아니면 전과 같이 본문의 누르기다. */
-  | { kind: 'place'; page: number; x: number; y: number; extend: boolean; zone?: MarginKind }
+  /** `body`: 사람이 누른 것이 아니다(`/쪽 N`). 그 자리가 본문이 아니면(각주·미주·글상자) 커서도 말도 없이 그대로 둔다. */
+  | { kind: 'place'; page: number; x: number; y: number; extend: boolean; zone?: MarginKind; body?: true }
   /** 그 쪽의 머리말(꼬리말)에 들어간다. `at`(쪽 px)이 없으면 처음 자리. `after`가 끝나기를 기다렸다 묻는다. 끝나면(버려져도) `done`. */
   | { kind: 'enterZone'; page: number; which: MarginKind; at?: { x: number; y: number }; after?: Promise<Caret | null>; done: (r: ZoneEntry) => void }
   /** 머리말·꼬리말에서 들어오기 전 본문 자리로 나온다. */
@@ -131,10 +133,10 @@ export class IntentQueue {
   take(): Intent | null {
     if (this.flying || this.items.length === 0) return null;
     let i = this.items.shift()!;
-    if (i.kind === 'type') {
+    if (i.kind === 'type' && !i.later) {
       let text = i.text;
       const pending = i.pending;
-      for (let n = this.items[0]; n?.kind === 'type' && samePending(n.pending, pending); n = this.items[0]) {
+      for (let n = this.items[0]; n?.kind === 'type' && !n.later && samePending(n.pending, pending); n = this.items[0]) {
         text += n.text;
         this.items.shift();
       }

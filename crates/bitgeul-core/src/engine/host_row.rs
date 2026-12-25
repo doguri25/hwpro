@@ -21,6 +21,7 @@ use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::{seg_end, shift_following, Frame};
 use super::journal::{EditJournal, JournalSnapshot};
+use super::seam::Seam;
 use crate::protocol::TextPos;
 
 /// 요청 하나를 하기 전의 상태.
@@ -40,6 +41,11 @@ impl Before {
             }
         }
         Before { map, rows }
+    }
+
+    /// 이 요청이 시작할 때 이어 넣던 자리.
+    pub(super) fn seam(&self) -> Option<&Seam> {
+        self.map.seam()
     }
 
     /// 역연산을 모두 한 뒤에 부른다.

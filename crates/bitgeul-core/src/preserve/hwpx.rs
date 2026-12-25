@@ -424,7 +424,7 @@ pub(super) enum Tok {
 }
 
 /// XML 참조(`&amp; &lt; &gt; &quot; &apos; &#N; &#xN;`)를 푼다. 모르는 참조는 글자 그대로 둔다.
-fn unescape(s: &str) -> String {
+pub(super) fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(p) = rest.find('&') {
@@ -1333,7 +1333,7 @@ pub(crate) fn merge(
             None => read_text(&mut fx.oz, HEADER_XML)?,
         };
         let r_header = String::from_utf8(r_header).map_err(|_| perr("R1 header.xml이 UTF-8이 아님"))?;
-        check_header_refs(&taken.rewritten, &o_header, &r_header, header_differs)?;
+        check_header_refs(&taken.rewritten, &taken.replaced, &o_header, &r_header, header_differs)?;
         check_cross_refs(&taken.rewritten, &taken.replaced)?;
         for u in &taken.replaced {
             let tags = scan_tags(u)?;
@@ -1613,8 +1613,13 @@ fn placed_by_id(o: &[String], r: &[String], used: &BTreeSet<String>) -> bool {
 /// rhwp가 O 요소를 `id` 자리에 그대로 놓은 것이 확실하고 쓰는 번호가 O에 있어야 한다.
 /// `augmented`면 `o_header`는 덧붙이기를 거친 머리(O', 넣을 것이 없었으면 O)이고, R1 표 끝에서 넣지 않은
 /// (쓰이지 않는) 요소는 R1 표에서 뗀다.
+///
+/// "처음부터 빈 참조" 규칙: 받은 파일의 단위(`replaced`)가 이미 쓰던 번호로, O'에도 떼기 전 R1 표에도 없는 것은 받는다. 처음부터
+/// 가리키는 것이 없던 번호(1부터 세는 표를 가리키는 "0" 따위)를 옮겨 적었을 뿐이다. 넣지 않은 요소를 가리키면 R1 표에는 있으므로
+/// 거절이고, 받은 파일이 쓰지 않던 빈 번호도 거절이다. 글만 고친 저장(`augmented`가 아님)은 예전부터 이런 번호를 그대로 둔다.
 fn check_header_refs(
     rewritten: &[String],
+    replaced: &[String],
     o_header: &str,
     r_header: &str,
     augmented: bool,
@@ -1626,6 +1631,11 @@ fn check_header_refs(
     let o = header_id_tables(o_header)?;
     let mut r = header_id_tables(r_header)?;
     if augmented {
+        // 처음부터 빈 참조: 표마다 받은 단위가 쓰던 번호 가운데 R1 표에도 없는 것.
+        let mut empty = used_header_refs(replaced)?;
+        for (t, vals) in &mut empty {
+            vals.retain(|v| !r.get(*t).is_some_and(|rv| rv.contains(v)));
+        }
         for (t, ov) in &o {
             if let Some(rv) = r.get_mut(t) {
                 if rv.len() > ov.len() && rv.starts_with(ov) {
@@ -1634,7 +1644,9 @@ fn check_header_refs(
             }
         }
         // 뗀 뒤에는 쓰는 번호가 O' 표에 있어야 한다.
-        let missing = used.iter().any(|(t, vals)| o.get(*t).is_some_and(|ov| vals.iter().any(|v| !ov.contains(v))));
+        let was_empty = |t: &str, v: &String| empty.get(t).is_some_and(|vals| vals.contains(v));
+        let missing =
+            used.iter().any(|(t, vals)| o.get(*t).is_some_and(|ov| vals.iter().any(|v| !ov.contains(v) && !was_empty(t, v))));
         if missing {
             return Err(PreserveError::HeaderChanged);
         }
@@ -1850,6 +1862,19 @@ mod tests {
 
     fn used(x: &[u64]) -> BTreeSet<String> {
         x.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// 처음부터 빈 참조(`check_header_refs`): 받은 단위가 쓰던 빈 번호만 받는다.
+    #[test]
+    fn a_new_empty_reference_is_refused() {
+        let head = |n: usize| -> String { (1..=n).map(|i| format!("<hh:borderFill id=\"{i}\"/>")).collect() };
+        let unit = |n: usize| vec![format!("<hp:p borderFillIDRef=\"{n}\"/>")];
+        // 받은 표는 둘, R1의 표는 `r1`개(뒤의 것은 넣지 않은 요소). 고친 단위가 `now`를, 받은 단위가 `was`를 가리킨다.
+        let ok = |now, was, r1| check_header_refs(&unit(now), &unit(was), &head(2), &head(r1), true).is_ok();
+        assert!(ok(1, 1, 2) && ok(0, 0, 2) && ok(0, 0, 3), "있던 번호와 처음부터 빈 번호");
+        assert!(!ok(0, 1, 2), "받은 단위가 쓰지 않던 빈 번호");
+        assert!(!ok(3, 1, 3) && !ok(3, 3, 3), "넣지 않은 요소를 가리킴");
+        assert!(!ok(4, 0, 3), "다른 빈 번호");
     }
 
     #[test]

@@ -45,6 +45,7 @@ use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
 use super::rich::{Carry, NextLook};
+use super::seam::{self, Seam};
 use crate::protocol::{CaretSpot, EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
@@ -91,6 +92,9 @@ pub(crate) struct Group {
     pub next: Option<NextLook>,
     /// 앞 묶음에서 물려받은 `next`: 붙인 뒤 친 글을 지우고 그 자리로 돌아와도 이어 칠 모양을 안다. `record`가 정한다.
     pub carry: Option<Carry>,
+    /// 요청이 시작하는 명령의 차례와 그때 이어 넣던 자리(`seam.rs`). 요청 사이에 잊은 것(누르기)을 다시 하기도 잊는다.
+    /// `record`가 적는다.
+    pub starts: Vec<(usize, Option<Seam>)>,
 }
 
 impl Default for UndoStack {
@@ -151,6 +155,29 @@ fn all_inserts(items: &[Applied]) -> bool {
         }),
         _ => false,
     })
+}
+
+/// 앞에서 지운 자리에 이어서 지우는가: 모두 글자 하나를 지운 것이고, 새것이 앞의 자리에서 끝나거나(Backspace) 시작한다(Delete).
+/// 낱말이나 고른 글을 지운 것은 저마다 되돌린다.
+fn erases_on(top: &[Applied], items: &[Applied]) -> bool {
+    fn range(a: &Applied) -> Option<(&TextPos, &TextPos)> {
+        match &a.forward {
+            EditCmd::DeleteRange { from, to } if (from.para, &from.cell, from.offset + 1) == (to.para, &to.cell, to.offset) => Some((from, to)),
+            _ => None,
+        }
+    }
+    let [new] = items else { return false };
+    let Some((from, to)) = range(new) else { return false };
+    top.iter().all(|a| range(a).is_some()) && top.last().and_then(range).is_some_and(|(last, _)| last == to || last == from)
+}
+
+/// 묶음의 `i`번 명령을 다시 한다.
+fn again(core: &mut DocumentCore, journal: &mut EditJournal, pics: &PictureStore, group: &Group, i: usize) -> Result<Applied, EngineError> {
+    if let Some((_, seam)) = group.starts.iter().find(|(k, _)| *k == i) {
+        journal.start_seam(seam.clone());
+    }
+    seam::meet_front(core, journal, &group.items[i].forward, group.items[i + 1..].iter().map(|a| &a.forward));
+    exec_cmd(core, journal, pics, &group.items[i].forward)
 }
 
 fn discard_items(core: &mut DocumentCore, items: &[Applied]) {
@@ -220,6 +247,8 @@ impl UndoStack {
     /// 요청 하나(실행한 명령들, `last_ms`는 지금)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
     /// 연달아 친 글자(모두 넣기 — 그 글만 덮는 글자 모양이 붙어도 된다, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
     /// 만든 머리말·꼬리말에 바로 이어 친 글은 시간과 상관없이 만든 것과 한 묶음이다(N5: 되돌리기 한 번에 함께 사라진다).
+    /// 연달아 하나씩 지운 글자(한 문단, 이어진 자리, `COALESCE_MS` 안)도 한 묶음이다. 컨트롤이 든 문단은 지울 때마다 문단 조각을 잡는데, 묶음의
+    /// 첫 조각이 문단을 통째로 되살리므로 나머지는 버린다. 누르고 있는 Backspace가 조각 한도를 채워 앞의 기록을 밀어내지 않는다.
     /// 서식까지 붙인 것(`next`)은 합치지 않는다: 치자마자 붙여도 되돌리면 붙인 것만 사라진다.
     /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다. 방금 넣은 묶음은 버리지 않는다.
     pub fn record(&mut self, core: &mut DocumentCore, mut new: Group) {
@@ -232,20 +261,31 @@ impl UndoStack {
 
         let coalesce = !self.after_history
             && new.next.is_none()
-            && new.all_inserts()
             && self.undo.last().is_some_and(|top| {
-                top.next.is_none()
-                    && (top.made_zone() || (top.all_inserts() && new.last_ms.saturating_sub(top.last_ms) <= COALESCE_MS))
-                    && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&new.items[0].forward))
+                let soon = new.last_ms.saturating_sub(top.last_ms) <= COALESCE_MS;
+                let typed_on = || {
+                    new.all_inserts()
+                        && (top.made_zone() || (top.all_inserts() && soon))
+                        && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&new.items[0].forward))
+                };
+                top.next.is_none() && ((soon && !top.held && erases_on(&top.items, &new.items)) || typed_on())
             });
         self.after_history = false;
         match self.undo.last_mut() {
             Some(top) if coalesce => {
+                if matches!(top.items[0], Applied { forward: EditCmd::DeleteRange { .. }, undo: Undo::Fragment { .. }, .. }) {
+                    discard_items(core, &new.items);
+                    new.items.iter_mut().for_each(|a| a.undo = Undo::Held);
+                }
+                top.starts.push((top.items.len(), new.before.seam().cloned()));
                 top.items.extend(new.items);
-                top.after = new.after;
+                (top.after, top.carry) = (new.after, new.carry);
                 top.last_ms = new.last_ms;
             }
-            _ => self.undo.push(new),
+            _ => {
+                new.starts = vec![(0, new.before.seam().cloned())];
+                self.undo.push(new);
+            }
         }
         self.enforce_limits(core);
     }
@@ -389,8 +429,8 @@ impl UndoStack {
             if let Err(e) = step {
                 // 되돌린 명령을 다시 실행해 묶음 뒤 상태로 맞춘다.
                 let mut ok = true;
-                for done in &group.items[undone..] {
-                    match exec_cmd(core, journal, pics, &done.forward) {
+                for i in undone..group.items.len() {
+                    match again(core, journal, pics, &group, i) {
                         Ok(again) => edit::discard_undo(core, &again.undo),
                         Err(re) => {
                             eprintln!("빛글: 되돌리기 실패 뒤 다시 맞추기 실패: {}", re.detail);
@@ -433,14 +473,14 @@ impl UndoStack {
         // 넣은 글에 입힌 모양들은 처음처럼 한 번에 입힌다. 모양으로 시작하는 묶음은 있던 글에 입힌 것이다(`PasteFormat`).
         let typed = looks_at(core, 0) == 0;
         let mut k = 0;
-        while let Some(a) = group.items.get(k) {
+        while k < group.items.len() {
             let looks = if typed { looks_at(core, k) } else { 0 };
             let run = &group.items[k..k + looks.max(1)];
             let stop = (0..run.len()).find_map(|i| Some((i, self.injected_failure(k + i)?)));
             let step = match stop {
                 stop if looks > 0 => redo_looks(core, journal, run, stop.map(|(i, _)| i)),
                 Some((_, e)) => Err(e),
-                None => exec_cmd(core, journal, pics, &a.forward).map(|a| vec![a]),
+                None => again(core, journal, pics, &group, k).map(|a| vec![a]),
             };
             k += run.len();
             match step {

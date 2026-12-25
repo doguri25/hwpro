@@ -8,6 +8,8 @@
 //       찾아간 단추에 있거나, 사용자가 다른 곳을 눌러서 뜬 것이면 듣지 않는다. 다른 곳을 누르면 듣기를 끈다.
 //   라. 제안이 앞의 것 때문에 기다리는 동안에도 물러난 카드(검사, 메모 따위)는 다시 뜨지 않는다(`stage`).
 
+import { repeats } from '../heldKey';
+
 /** 카드에 적힌 글쇠가 하는 일. `drop`은 누르고 있는 글쇠의 되풀이라 버린다. */
 export type CardKey = 'accept' | 'close' | 'next' | 'back' | 'toggle' | 'drop';
 
@@ -16,7 +18,7 @@ export function cardKey(e: KeyboardEvent): CardKey | null {
   if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return null;
   // 맥의 delete 글쇠는 Backspace로 온다.
   const k = ({ Enter: 'accept', Escape: 'close', ArrowRight: 'next', ArrowLeft: 'back', Delete: 'toggle', Backspace: 'toggle' } as const)[e.key];
-  return k === undefined ? null : e.repeat ? 'drop' : k;
+  return k === undefined ? null : repeats(e) ? 'drop' : k;
 }
 
 /** 듣지 않고 떠 있기만 한 카드도 종이에서 부르는 글쇠: 카드에 적힌 것 가운데 커서만 옮기는 → ← 말고. */

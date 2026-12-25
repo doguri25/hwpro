@@ -18,7 +18,7 @@ use rhwp::DocumentCore;
 use super::edit::{self, LINE_BREAK};
 use super::error::EngineError;
 use super::format::{self, leaf, with_leaf};
-use super::{brush, zone, Brush, DocEngine};
+use super::{brush, slot, zone, Brush, DocEngine};
 use crate::protocol::{CharProps, Dropped, EditCmd, ErrorCode, ParaProps, TextPos, RICH_TEXT_MAX};
 
 /// 기억한 글. 화면에는 가지 않는다(`EditCmd::PasteRich`의 숨은 값).
@@ -237,7 +237,10 @@ impl DocEngine {
         let rich = rich.as_ref().ok_or_else(|| bad("기억한 글이 없음"))?;
         let own = match next.filter(|n| n.at == *at) {
             Some(n) => n.brush.clone(),
-            None => self.copy_format(at, at)?,
+            None => match slot::place_look(&self.core, &self.journal, at, *after) {
+                Some(id) => self.brush_of(id, format::paragraph(&self.core, at)?.para_shape_id)?,
+                None => self.copy_format(at, at)?,
+            },
         };
         let (head, tail) = around(&self.core, at, *after)?;
         let paras = &rich.clip.paras;

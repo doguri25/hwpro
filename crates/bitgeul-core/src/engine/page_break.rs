@@ -145,7 +145,7 @@ fn run(core: &mut DocumentCore, journal: &mut EditJournal, at: &TextPos, act: Ac
         }
         Act::Split => {
             let slot = split_slot(body_para(core, at)?, at.offset, EndKeep::All);
-            left_marks::carrying(core, at, |core| core.insert_page_break_native(s, p, slot).map(drop).map_err(failed))?;
+            left_marks::carrying(core, at, EndKeep::All, |core| core.insert_page_break_native(s, p, slot).map(drop).map_err(failed))?;
             journal.split(at.section, at.para);
             Ok(TextPos { para: at.para + 1, offset: 0, ..at.clone() })
         }

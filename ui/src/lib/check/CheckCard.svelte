@@ -6,6 +6,7 @@
   import Suggestion from '../chrome/Suggestion.svelte';
   import type { CheckSession } from './checkSession.svelte';
   import { CHECK_TEXT, RULE_NAME, findingNote } from './checkText';
+  import { repeats } from '../heldKey';
 
   let { session, back = false, onclose }: {
     session: CheckSession;
@@ -60,9 +61,9 @@
     else if (plain && e.key === 'ArrowLeft') session.next(-1);
     else if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyZ') session.undo();
     // 카드의 글을 눌러 초점이 단추에 없어도 적힌 Enter가 듣는다.
-    else if (plain && e.key === 'Enter' && !e.repeat && fixable && !(e.target as Element).closest('button')) void session.fix();
+    else if (plain && e.key === 'Enter' && !repeats(e) && fixable && !(e.target as Element).closest('button')) void session.fix();
     // 누르고 있는 Enter가 보지 않은 곳까지 고치지 않게 한다.
-    else if (!(e.key === 'Enter' && e.repeat)) return;
+    else if (!(e.key === 'Enter' && repeats(e))) return;
     e.preventDefault();
     e.stopPropagation();
   }
