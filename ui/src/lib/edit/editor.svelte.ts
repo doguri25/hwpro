@@ -1310,8 +1310,9 @@ export class EditorSession {
   }
 
   /**
-   * 각주나 미주, 글상자에서 끌기: 그 안에 머문다. 밖으로 끌면 그쪽 끝까지 고른다. 본문에서 시작해 그 위로 끌었으면 고른 것을 그대로 둔다
-   * (`hit`은 끈 자리의 글). 미주와 각주는 단마다 이어지므로 다른 미주(각주)를 가리키면 높이가 아니라 글 차례로 앞뒤를 정한다.
+   * 각주나 미주, 글상자에서 끌기: 그 안에 머문다. 옆으로 벗어나면 그 줄의 끝(왼쪽이면 처음)까지, 위아래로 벗어나면 그쪽 끝까지 고른다. 본문에서
+   * 시작해 그 위로 끌었으면 고른 것을 그대로 둔다(`hit`은 끈 자리의 글). 미주와 각주는 단마다 이어지므로 다른 미주(각주)를 가리키면 높이가
+   * 아니라 글 차례로 앞뒤를 정한다.
    */
   private async extendAttached(i: Extract<Intent, { kind: 'place' | 'extendTo' }>, hit: Caret | null): Promise<void> {
     const c = this.caret;
@@ -1320,20 +1321,42 @@ export class EditorSession {
     if (!to) {
       let side = noteSide(hit, c);
       if (side === 0) {
-        // 쪽과 높이로 정한다. 커서는 고를 때마다 옮겨 다니므로 끌기 시작한 자리와 견준다.
+        // 커서는 고를 때마다 옮겨 다니므로 끌기 시작한 자리와 견준다.
         const from = this.selection?.anchor;
         const r = from ? await this.backend.docCaret(this.docId, from) : c.rect;
         if (this.disposed || !r) return;
+        to = await this.besideLine(c.pos, i, r.x);
+        if (this.disposed) return;
         const y = (i.page - r.page) * 1e6 + i.y;
-        if (y >= r.y && y <= r.y + r.height) return;
+        if (!to && y >= r.y && y <= r.y + r.height) return;
         side = y - r.y;
       }
-      const m = await this.backend.docMove(this.docId, c.pos, side < 0 ? 'docStart' : 'docEnd', null);
-      if (this.disposed) return;
-      to = this.caretFrom(m.pos, m.rect, m.zone);
+      if (!to) {
+        const m = await this.backend.docMove(this.docId, c.pos, side < 0 ? 'docStart' : 'docEnd', null);
+        if (this.disposed) return;
+        to = this.caretFrom(m.pos, m.rect, m.zone);
+      }
     }
     this.preferredX = null;
     return this.selectTo(this.selection?.anchor ?? c.pos, to);
+  }
+
+  /**
+   * `at`의 높이에 `pos`가 든 글의 줄이 있으면 그 줄의 끝(`at`이 글 안의 자리 `x`보다 왼쪽이면 처음), 없으면 null. 줄이 접히는 곳의 커서는
+   * 앞줄 끝에 서므로, 누른 답이 그런 줄의 처음이면 그 자리에서 옮기지 않는다(앞줄의 처음이나 끝으로 간다).
+   */
+  private async besideLine(pos: TextPos, at: { page: number; x: number; y: number }, x: number): Promise<Caret | null> {
+    const on = await this.backend.docHit(this.docId, at.page, x, at.y);
+    if (this.disposed || !on || !sameList(on.pos, pos)) return null;
+    const stands = await this.backend.docCaret(this.docId, on.pos);
+    if (this.disposed) return null;
+    const folded = !!stands && !!on.rect && (stands.page !== on.rect.page || Math.abs(stands.y - on.rect.y) > 1);
+    const right = at.x >= x;
+    if (folded && !right) return on;
+    const inside = folded ? (await this.backend.docMove(this.docId, on.pos, 'right', null)).pos : on.pos;
+    if (this.disposed) return null;
+    const m = await this.backend.docMove(this.docId, inside, right ? 'lineEnd' : 'lineStart', null);
+    return this.caretFrom(m.pos, m.rect, m.zone);
   }
 
   private flushIdle(): void {
