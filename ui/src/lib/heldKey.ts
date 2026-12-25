@@ -5,7 +5,8 @@ import { webkitGtk } from './platform';
  * - 누른 채 창을 떠나 밖에서 뗐으면, 돌아와 처음 누른 같은 글쇠가 `repeat`로 온다.
  * - 밖에서 누른 채 들어왔으면, 그 첫 되풀이가 `repeat` 없이 온다.
  * 그래서 창에 돌아온 뒤 첫 글쇠는 새로 누른 것으로 보고, 그 뒤로 사람이 새로 눌렀다면 되풀이가 시작될 수 없는 사이에 되풀이가
- * 따라오면 밖에서 누른 채 온 것으로 본다.
+ * 따라오면 밖에서 누른 채 온 것으로 본다. 때가 그대로인 되풀이는 GTK3가 Wayland에서 스스로 만든 것이다: 처음 누른 때를 그대로 싣고,
+ * 밖에서 누른 채 온 글쇠는 되풀이하지 않는다.
  */
 const SOON_MS = 150;
 
@@ -18,7 +19,10 @@ window.addEventListener('keydown', (e) => {
   if (entered || !e.repeat) {
     first = entered ? e : null;
     entered = outside = false;
-  } else if (first !== null && e.key === first.key && e.timeStamp - first.timeStamp < SOON_MS) outside = true;
+  } else if (first !== null && e.key === first.key) {
+    const gap = e.timeStamp - first.timeStamp;
+    if (gap > 0 && gap < SOON_MS) outside = true;
+  }
 }, true);
 window.addEventListener('keyup', () => {
   first = null;
