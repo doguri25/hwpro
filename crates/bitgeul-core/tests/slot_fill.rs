@@ -8,9 +8,9 @@
 use std::io::Read;
 use std::sync::OnceLock;
 
-use bitgeul_core::engine::DocEngine;
+use bitgeul_core::engine::{DocEngine, Rich};
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT};
-use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, ErrorCode, TextPos};
+use bitgeul_core::protocol::{Align, CellStep, CharProps, EditCmd, ErrorCode, ParaProps, TextPos};
 use bitgeul_core::testkit::{box_fixture, edit_fixture, mark_field_ends, short_tables, BoxSpot, EditFixture};
 use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::model::control::{Control, Field, FieldType};
@@ -842,6 +842,76 @@ fn many_lines_pasted_into_a_slot_are_joined() {
         e.apply(&lines(p, s + 2, "\n선생님"), 0).expect("값에 붙이기");
         there_and_back(&mut e, &o, p, &want("교장 선생님 홍길동"));
     });
+}
+
+/// 다른 문서에서 서식까지 복사한 두 가지: 가운데 맞춤인 굵은 세 문단과, 그 가운데 낱말 하나.
+fn rich() -> [Rich; 2] {
+    let mut e = open(&edit_fixture(EditFixture::Table));
+    let start = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+    let mut cmds = lines(&start, 0, "홍길동\n가운데\n이몽룡\n");
+    let end = TextPos { para: 2, offset: 3, ..start.clone() };
+    let looks = (CharProps { bold: Some(true), ..CharProps::default() }, ParaProps { align: Some(Align::Center), ..ParaProps::default() });
+    cmds.push(EditCmd::FormatChars { start: start.clone(), end: end.clone(), props: looks.0 });
+    cmds.push(EditCmd::FormatParas { start: start.clone(), end: end.clone(), props: looks.1 });
+    e.apply(&cmds, 0).expect("복사할 글");
+    let word = (TextPos { para: 1, ..start.clone() }, TextPos { para: 1, offset: 2, ..start.clone() });
+    [(start, end), word].map(|(from, to)| e.copy_rich(&from, &to).expect("복사").expect("복사한 것").0.away())
+}
+
+/// 서식까지 붙인 여러 줄도 이어져 틀 안에 든다. 글자 모양은 붙인 글에만 가고, 이은 줄은 제 문단이 아니므로 문단 모양은 버린다. 이어 치는 글은 붙이는
+/// 자리의 모양이고, 문서에 없다고 알릴 것도 없다.
+#[test]
+fn rich_text_pasted_into_a_slot_is_joined_and_keeps_its_letters() {
+    let [paras, word] = rich();
+    let shape = |e: &DocEngine, p: &TextPos, i: usize| {
+        let core = e.core_for_test();
+        let id = para(core, p).char_shape_id_at(i).expect("모양");
+        let s = &core.document().doc_info.char_shapes[id as usize];
+        (s.bold, s.italic, s.text_color, s.base_size)
+    };
+    for (i, (clip, text, told)) in [(&paras, "홍길동 가운데 이몽룡", 2), (&word, "가운", 0)].into_iter().enumerate() {
+        let n = text.chars().count();
+        share(i, 2, |o, p, form| {
+            let (s, want) = first(form);
+            let full = filled(o, p, form);
+            // (받은 파일, 붙일 자리, 지울 끝, 바라는 값).
+            let mut todo = vec![(o, s, s, text.to_string())];
+            todo.push((&full, s + 3, s + 3, format!("교장 {text}홍길동")));
+            todo.push((&full, s + 1, s + 3, format!("교{text}홍길동")));
+            todo.push((&full, s, s + 6, text.to_string()));
+            if form.1.len() == 1 {
+                todo.push((&full, s + 6, s + 6, format!("교장 홍길동{text}")));
+            }
+            for (o, from, to, value) in todo {
+                let mut e = open(o);
+                let clear: Vec<EditCmd> = (from < to).then(|| delete(p, from, to)).into_iter().collect();
+                // 붙이지 않고 거기에 친 글의 모양.
+                e.apply(&[clear.clone(), vec![insert(p, from, "글")]].concat(), 0).expect("치기");
+                let place = shape(&e, p, from);
+                undo_all(&mut e);
+
+                let ps = para(e.core_for_test(), p).para_shape_id;
+                let count = siblings(e.core_for_test(), p);
+                let put = EditCmd::PasteRich { at: at(p, from), after: None, clip: 0, rich: Some(clip.clone()) };
+                let r = e.apply(&[clear, vec![put]].concat(), 0).expect("붙이기");
+                assert_eq!((&r.caret.pos, r.joined, r.left_out.len()), (&at(p, from + n), told, 0), "커서, 이은 줄, 뺀 것");
+                assert_eq!((para(e.core_for_test(), p).para_shape_id, siblings(e.core_for_test(), p)), (ps, count), "문단은 그대로다");
+                assert!(seen(e.core_for_test(), p) == want(&value), "{:?} != {:?}", seen(e.core_for_test(), p), want(&value));
+                assert!((0..n).all(|i| shape(&e, p, from + i).0 || text.chars().nth(i) == Some(' ')), "붙인 글은 굵다");
+                let old: Vec<bool> = (0..from).chain(from + n..s + value.chars().count()).map(|i| shape(&e, p, i).0).collect();
+                assert!(!old.contains(&true), "있던 글은 그대로다 {old:?}");
+                there_and_back(&mut e, o, p, &want(&value));
+
+                // 이어 친 글도 틀 안에 붙이는 자리의 모양으로 든다.
+                e.redo(9_000_000).expect("다시 하기").expect("다시 할 것");
+                e.apply(&[insert(p, from + n, "글")], 9_100_000).expect("이어 치기");
+                assert_eq!(shape(&e, p, from + n), place, "이어 친 글의 모양");
+                let k = from - s + n;
+                let typed: String = value.chars().take(k).chain(['글']).chain(value.chars().skip(k)).collect();
+                there_and_back(&mut e, o, p, &want(&typed));
+            }
+        });
+    }
 }
 
 /// 끝 표지에 예비 값이 든 문단은 나눌 수 없다: 막히고 문서는 그대로다. 나눌 수 있으면 되돌려 놓고 `false`다.

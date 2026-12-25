@@ -108,6 +108,11 @@ impl Seam {
         Seam { shape, ..self }
     }
 
+    /// 첫 글의 모양. 정하지 않았으면 `None`이다.
+    pub(super) fn look(&self) -> Option<u32> {
+        self.shape
+    }
+
     /// 이 자리가 커서와 같은 쪽인가: `after`까지의 각주는 앞에, 나머지는 뒤에 있다.
     fn beside(&self, core: &DocumentCore, after: Option<u32>) -> bool {
         note_make::notes_at(core, &self.at).into_iter().all(|n| self.ahead.get(n as usize).0 == after.is_some_and(|k| n <= k))

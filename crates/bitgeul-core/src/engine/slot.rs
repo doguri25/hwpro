@@ -198,6 +198,16 @@ pub(crate) fn look_inside(p: &Paragraph, slot: usize, offset: u32) -> Option<u32
     if starts { p.char_shape_id_at(offset as usize) } else { empty_look(p, slot) }
 }
 
+/// 커서가 `at`(`after`가 있으면 그 각주의 번호 뒤)에 있을 때 칠 첫 글자의 모양이 누름틀 때문에 정해지면 그것. 아니면 `None`이고 여느 자리처럼 앞
+/// 글자를 잇는다.
+pub(crate) fn place_look(core: &DocumentCore, journal: &EditJournal, at: &TextPos, after: Option<u32>) -> Option<u32> {
+    let p = reaches(core, at).then(|| para_at(core, at).ok()).flatten()?;
+    match journal.seam_for(core, at, after) {
+        Some(s) => s.look(),
+        None => empty_look(p, slot_at(p, at.offset)?),
+    }
+}
+
 /// 빈 틀 안의 글자 모양. 안내문이 있으면 안내문이 아니라 그 뒤의 모양이다. 글이 든 틀이거나 표지의 자리를 모르면 `None`이다.
 fn empty_look(p: &Paragraph, slot: usize) -> Option<u32> {
     let (r, f) = slots(p).find(|(r, _)| r.control_idx == slot && is_empty(r))?;

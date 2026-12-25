@@ -10,7 +10,7 @@ use std::io::Read;
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_PARA_HEADER, TAG_PARA_TEXT};
-use bitgeul_core::protocol::{Caret, CellStep, EditCmd, EditResult, Motion, TextPos};
+use bitgeul_core::protocol::{Caret, CellStep, CharProps, EditCmd, EditResult, Motion, TextPos};
 use bitgeul_core::testkit::{edit_fixture, EditFixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
@@ -686,4 +686,71 @@ fn new_lines_behind_a_number_are_the_same_as_without_it() {
     }
     println!("{all}가지, 거절 {shut}");
     assert!(bad.is_empty(), "{all}가지 가운데 {}가지:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// 번호 뒤에 서식까지 붙인 글은 글만 붙인 것과 같은 자리에 놓이고, 이어 친 글은 그 뒤에 붙이는 자리의 모양으로 놓인다.
+#[test]
+fn rich_text_behind_a_number_lands_like_plain_text() {
+    // 굵은 세 줄과, 그 가운데 줄의 두 글자.
+    let texts = [&["홍길동", "가운데", "이몽룡"][..], &["가운"]];
+    let clips = {
+        let mut e = open(&edit_fixture(EditFixture::Table));
+        let start = at(Place::Body, 0, 0);
+        let mut h = Hand { e: &mut e, place: Place::Body, line: 0, now: 0 };
+        let mut cmds = put_lines(&h, 0, None, texts[0]);
+        cmds.push(EditCmd::SplitParagraph { at: at(Place::Body, 2, 3) });
+        cmds.push(EditCmd::FormatChars { start: start.clone(), end: at(Place::Body, 2, 3), props: CharProps { bold: Some(true), ..CharProps::default() } });
+        h.apply(&cmds).expect("복사할 글");
+        let ends = [(start, at(Place::Body, 2, 3)), (at(Place::Body, 1, 0), at(Place::Body, 1, 2))];
+        ends.map(|(from, to)| e.copy_rich(&from, &to).expect("복사").expect("복사한 것").0.away())
+    };
+    let lines: Vec<(&str, &str)> =
+        vec![("", ""), ("", "[]"), ("가", "[]"), ("가", "[이박]"), ("[김]", ""), ("[김]", "[]다"), ("[김]", "[이]"), ("가", "나"), ("[김", "이]")];
+    let marked: Vec<Line> = lines.iter().map(|(front, rest)| format!("{front}{NOTE}{rest}").chars().collect()).collect();
+    let (mut all, mut shut, mut bad) = (0, 0, Vec::new());
+    for (hwpx, place) in kinds() {
+        let o = doc(&marked, place, hwpx);
+        let first = place_of(&marked, &o);
+        for (i, (front, rest)) in lines.iter().enumerate() {
+            for (text, clip) in texts.iter().zip(&clips) {
+                all += 1;
+                // 붙이고 이어 친 뒤의 (줄들, 굵은 글자들).
+                let run = |rich: bool| {
+                    let mut e = open(&o);
+                    let mut h = Hand { e: &mut e, place, line: i, now: 0 };
+                    let (offset, after) = (text_len(&front.chars().collect::<Line>()), Some(front.matches('[').count() as u32));
+                    let put = match rich {
+                        true => vec![EditCmd::PasteRich { at: h.at(offset), after, clip: 0, rich: Some(clip.clone()) }],
+                        false => put_lines(&h, offset, after, text),
+                    };
+                    let r = h.apply(&put)?;
+                    let next = EditCmd::InsertText { at: r.caret.pos, text: "Y".into() };
+                    h.apply(&[next])?;
+                    let saved = save(h.e)?;
+                    let got = read(&saved);
+                    let grown = got.len() - read(&o).len();
+                    let mut bold = String::new();
+                    for k in i..=i + grown {
+                        let core = h.e.core_mut_for_test();
+                        let p = para(core, place, k + usize::from(place == Place::Body)).clone();
+                        let looks = &core.document().doc_info.char_shapes;
+                        bold.extend(p.text.chars().enumerate().filter(|(j, c)| *c != ' ' && looks[p.char_shape_id_at(*j).expect("모양") as usize].bold).map(|x| x.1));
+                    }
+                    while h.e.undo(9_000_000).expect("되돌리기").is_some() {}
+                    if save(h.e).as_deref() != Ok(&o) {
+                        return Err("되돌린 저장본이 받은 파일과 다르다".to_string());
+                    }
+                    Ok::<_, String>((got[first + i..=first + i + grown].iter().map(|t| show(t)).collect::<Vec<_>>(), bold))
+                };
+                let what = format!("{} {place:?} {front}{NOTE}|{rest} {text:?}", if hwpx { "hwpx" } else { "hwp" });
+                match (run(true), run(false)) {
+                    (Ok((a, bold)), Ok((b, _))) if a == b && bold == text.concat() => {}
+                    (Err(a), Err(b)) if a == b && (a.starts_with("PartLocked") || a.contains("경계 삭제")) => shut += 1,
+                    (a, b) => bad.push(format!("{what}: {a:?} (글만 붙이면 {b:?})")),
+                }
+            }
+        }
+    }
+    println!("{all}가지, 거절 {shut}");
+    assert!(bad.is_empty() && shut < all / 2, "{all}가지 가운데 {}가지(거절 {shut}):\n{}", bad.len(), bad.join("\n"));
 }
