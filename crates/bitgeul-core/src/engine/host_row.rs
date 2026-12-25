@@ -215,6 +215,8 @@ struct Goal {
     /// 셈의 바탕이 된 높이.
     base: i64,
     grown: Grown,
+    /// 저장이 적힌 높이를 지키는 표다.
+    keeps: bool,
     /// 높이를 고쳐 적었다.
     moved: bool,
 }
@@ -269,13 +271,14 @@ impl Seen {
             let Some(free) = free.get(&control).copied() else { continue };
             let grown = known.unwrap_or(Grown { floor: base, pressed: pressed.get(&control).copied().unwrap_or(0), last: 0 });
             let to = if keeps { grown.floor } else { grown.floor.max(free - grown.pressed) };
-            goals.push((high, free, to, Goal { control, base, grown, moved: false }));
+            goals.push((high, free, to, Goal { control, base, grown, keeps, moved: false }));
         }
         // 눌러 담길 줄 알았는데 rhwp가 누르지 않는 표(모자란 만큼이 작거나 다른 줄에 빈 자리가 없다)는 그려질 높이로 한다.
-        if goals.iter().any(|(_, free, to, _)| *free > to + ROUNDING) {
+        // 저장이 적힌 높이를 지키는 표는 어떻게 그려지든 적힌 높이를 둔다.
+        if goals.iter().any(|(_, free, to, g)| !g.keeps && *free > to + ROUNDING) {
             let tight: BTreeMap<usize, i64> = goals.iter().map(|(_, _, to, g)| (g.control, *to)).collect();
             let drawn = measured(core, s, live, |c| tight.get(&c).copied()).unwrap_or_default();
-            for (_, _, to, g) in &mut goals {
+            for (_, _, to, g) in goals.iter_mut().filter(|(.., g)| !g.keeps) {
                 *to = drawn.get(&g.control).copied().filter(|high| *high > *to + ROUNDING).unwrap_or(*to);
             }
         }
@@ -286,10 +289,16 @@ impl Seen {
                 let mut left = room.map(|(first, left)| (used.entry((self.row.section, first)).or_default(), left));
                 let fits = more(*to).is_some_and(|more| more == 0 || left.as_ref().is_none_or(|(used, left)| **used + more <= *left));
                 if !fits {
+                    *to = g.base;
                     // 다른 줄에 빼앗을 빈 자리가 모자라면 rhwp는 모든 줄을 고르게 줄여 글을 자른다. 글이 사라지는 것보다는 줄이 안 따라오거나
-                    // 쪽이 밀리는 것이 낫다.
-                    let least = pair(g.control).map_or(0, |(now, _)| text_rows(now));
-                    *to = g.base.max(least.min(*to));
+                    // 쪽이 밀리는 것이 낫다. 1.5배를 넘어 누르지 않는 표는 rhwp가 글대로 그리고 그 높이를 적으므로 그대로 둔다.
+                    let least = pair(g.control).filter(|_| !g.keeps).map_or(0, |(now, _)| text_rows(now));
+                    if least > g.base + ROUNDING {
+                        let drawn = measured(core, s, live, |c| (c == g.control).then_some(g.base));
+                        if drawn.and_then(|d| d.get(&g.control).copied()).is_some_and(|high| high + ROUNDING < least) {
+                            *to = least;
+                        }
+                    }
                 }
                 if let Some((used, _)) = &mut left {
                     **used += more(*to).unwrap_or(0).max(0);

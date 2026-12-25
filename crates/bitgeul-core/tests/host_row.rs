@@ -1374,3 +1374,61 @@ fn erasing_letter_by_letter_returns_at_once() {
         }
     }
 }
+
+/// 적힌 높이의 1.5배를 넘게 자란 표는 rhwp가 누르지 않고 글대로 그리며 그 높이를 적는다. 쪽 끝을 넘기는 표라도 글이 잘리지 않으므로 다른 줄의
+/// 빈 자리를 줄여 낮추지 않는다.
+#[test]
+fn a_table_grown_past_pressing_is_not_lowered() {
+    let mut wrong = Vec::new();
+    for x in [false, true] {
+        let mut e = open(&paged_doc(x, 0, ColumnBreakType::None, false));
+        e.apply(&[insert(at(2, 0, 2), &"긴 글 ".repeat(120))], 0).expect("긴 글");
+        let text = filled(&e, 2);
+        assert!((26_000..40_000).contains(&text), "hwpx={x}: 시험 문서 {text}");
+        for (whose, e) in [("저장본", &open(&save(&mut e))), ("화면", &e)] {
+            let (high, rows) = (table(e).common.height as i32, drawn_rows(e));
+            if !near(rows[0], 12_000) || !near(high, 12_000 + text) {
+                wrong.push(format!("hwpx={x} {whose}: 표 {high} 줄 {rows:?} 글 {text}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 저장이 적힌 높이를 지키는 표는 글보다 훨씬 낮은 높이가 적혀 있어도 그대로 둔다. rhwp는 적힌 높이의 1.5배를 넘는 표를 누르지 않고 글대로
+/// 그리므로 잘릴 글도 없다. 나누었다 도로 합치면 줄 수가 돌아와 받은 높이가 남는다.
+#[test]
+fn a_kept_table_far_below_its_text_keeps_what_is_written() {
+    let mut wrong = Vec::new();
+    for (x, caption) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("hwpx={x} 캡션 {caption}");
+        let o = if caption { caption_doc(x) } else { roomy_doc(x, "") };
+        let mut core = DocumentCore::from_bytes(&o).expect("열기");
+        let sec = &mut core.document_mut().sections[0];
+        let Control::Table(t) = &mut sec.paragraphs[1].controls[0] else { panic!("표") };
+        t.cells.iter_mut().for_each(|c| c.height = 576);
+        t.common.height = 1152;
+        if let Some(raw) = t.raw_ctrl_data.get_mut(16..20) {
+            raw.copy_from_slice(&1152u32.to_le_bytes());
+        }
+        sec.raw_stream = None;
+        let o = inner_table(export(&core, x), x);
+        let mut e = open(&o);
+        assert_eq!(table(&e).common.height, 1152, "{what}: 받은 높이");
+        for (i, (cmd, kept)) in [(EditCmd::SplitParagraph { at: at(2, 0, 1) }, false), (EditCmd::JoinWithPrevious { at: at(2, 1, 0) }, true)].into_iter().enumerate() {
+            e.apply(&[cmd], i as u64 * 10_000).expect("고침");
+            let (now, rows) = (table(&e).common.height, drawn_rows(&e));
+            let saved = table(&open(&save(&mut e))).common.height;
+            // 캡션이 달린 표가 1.5배를 넘게 자라면 저장본에만 자란 높이가 적힌다(줄이 따라오지 못해 화면은 적힌 높이를 고치지 않는다).
+            let apart = caption && !kept;
+            if !apart && (now != saved || kept != (now == 1152)) || rows[1] + 12 < filled(&e, 2) {
+                wrong.push(format!("{what} {i}: 화면 {now} 저장본 {saved} 줄 {rows:?} 글 {}", filled(&e, 2)));
+            }
+        }
+        (0..2).for_each(|_| drop(e.undo(9_000_000).expect("되돌리기").expect("기록")));
+        if save(&mut e) != o {
+            wrong.push(format!("{what}: 되돌린 저장본"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
