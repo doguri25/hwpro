@@ -1,11 +1,14 @@
 //! 표본 관문: 남의 hwp 표본마다 시나리오 7개로 고친 뒤 보존 저장(T7), hwpx는 testkit hwpx + 표본 hwpx(T10).
 //!
 //! `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test corpus_save -- --ignored --nocapture`
-//! (hwp만: `corpus_save_scenarios`, hwpx만: `corpus_hwpx_gate`, 용지 바꾸기: `corpus_page_setup`)
+//! (hwp만: `corpus_save_scenarios`, hwpx만: `corpus_hwpx_gate`, 용지 바꾸기: `corpus_page_setup`, 저장이 거절되는 문서 재기:
+//! `corpus_save_refused`)
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 바로 통과), `BITGEUL_CORPUS_SKIP`(앞에서 N개 건너뜀),
 //! `BITGEUL_CORPUS_LIMIT`(N개만), `BITGEUL_CORPUS_SHARD`(`i/n`: 순번 % n == i만), `BITGEUL_CORPUS_DOC_SECS`(문서 하나 시간 한도, 기본 300초),
 //! `BITGEUL_GATE_ONLY`(쉼표로 나눈 순번 목록: 있으면 SKIP·LIMIT·SHARD보다 앞서 그 순번의 문서만 돈다).
+//! `corpus_save_refused`만 보는 것: `BITGEUL_GATE_FORMATS`(기본 `hwp,hwpx`), `BITGEUL_GATE_SCENES`(쉼표로 나눈 장면 이름, 기본 전부),
+//! `BITGEUL_GATE_SPOTS`(본문과 표 칸에서 저마다 고쳐 보는 자리 수, 기본 1 = 관문의 자리만).
 //! `hwp5proc`(pyhwp)가 `PATH`에 있으면 "명령 10개 뒤 저장" 결과를 `hwp5proc xml`로 열어 본다(60초 한도).
 //!
 //! 남의 문서이므로 이름·경로·내용을 찍지 않는다. 순번(정렬한 경로 순)과 숫자만 찍는다.
@@ -36,6 +39,7 @@ use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units, uni
 use bitgeul_core::preserve::{merge, precheck, verify, BaseFormat, PreserveError, PreserveOptions, VerifyFailure};
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, ErrorCode, NotEditableReason, TextPos};
 use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
 
 const SCENARIOS: [&str; 8] =
     ["넣기", "범위 지우기", "나누기", "합치기", "칸 넣기", "명령 10개", "넣기3·undo1", "잠긴 단위"];
@@ -1209,6 +1213,315 @@ fn corpus_page_setup() {
         eprintln!("용지 명령 {}번: 가운데 {mid}ms, 가장 김 {max}ms, 1초를 넘은 문서 {slow}", ms.len());
     }
     assert_eq!(differs, 0, "통과했는데 화면과 다른 문서");
+}
+
+// ---- 저장이 거절되는 문서 ----
+
+/// 흔한 고침 다섯(되돌리기는 본문과 칸 따로). 맨 앞은 견줄 바탕이다: 고치지 않고 저장해도 거절되는 문서는 고침 탓이 아니다.
+const COMMON: [&str; 7] = ["고치지 않음", "넣기", "넣고 되돌리기", "칸 넣기", "칸 넣고 되돌리기", "굵게", "나누기"];
+
+/// 흔한 고침 하나를 하고 제품과 같은 길(병합, 단위 검사, 다시 열어 견주기)로 저장한 결과.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Common {
+    Saved,
+    /// 칠 자리가 없다.
+    NoTarget,
+    /// 고치는 것부터 막혔다(잃을 글이 없다).
+    Blocked(String),
+    /// 고쳤는데 저장이 거절됐다: 갈래, 쪽 수가 갈린 것이면 그 수들.
+    Refused(String, String),
+}
+
+/// 고칠 본문 자리들, 많아야 `most`곳. 맨 앞은 관문의 자리(`body_targets`)이고, 없으면 글을 고칠 수 있는 문단들의 가운데다. 그다음은
+/// 거절이 갈리는 문단들이다: 컨트롤의 종류마다 그것을 품은 첫 문단, 글을 고칠 수 있는 첫 문단과 끝 문단(글 있는 문단 먼저).
+fn common_bodies(e: &DocEngine, base: &PreserveBase, most: usize) -> Vec<Target> {
+    let mut open: Vec<Target> = Vec::new();
+    let mut hosts: BTreeMap<String, Target> = BTreeMap::new();
+    for (sec, s) in (0u32..).zip(&e.core_for_test().document().sections) {
+        for (para, p) in (0u32..).zip(&s.paragraphs) {
+            if !base.lock_at(sec, para, &[], Need::Text) {
+                let t = Target { sec, para, len: p.text.chars().count() as u32 };
+                open.push(t);
+                for c in &p.controls {
+                    hosts.entry(control_kind(c)).or_insert(t);
+                }
+            }
+        }
+    }
+    let full: Vec<Target> = open.iter().filter(|t| t.len > 0).copied().collect();
+    let from = if full.is_empty() { open } else { full };
+    let gate = match body_targets(e, base) {
+        Pick::Found((t, _)) => Some(t),
+        _ => from.get(from.len() / 2).copied(),
+    };
+    let mut out: Vec<Target> = Vec::new();
+    for t in gate.into_iter().chain(hosts.into_values()).chain(from.first().copied()).chain(from.last().copied()) {
+        if out.len() < most && !out.iter().any(|x| (x.sec, x.para) == (t.sec, t.para)) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// 컨트롤의 종류 이름(문서의 글은 담지 않는다).
+fn control_kind(c: &Control) -> String {
+    let field = |f: &rhwp::model::control::Field| format!("Field:{:?}", f.field_type);
+    match c {
+        Control::Field(f) => field(f),
+        c => format!("{c:?}").split(['(', ' ', '{']).next().unwrap_or_default().to_string(),
+    }
+}
+
+/// 고칠 표 칸들, 많아야 `most`곳. 맨 앞은 관문의 자리(`table_target`)이고, 없으면 글을 고칠 수 있는 첫 칸이다. 그다음은 컨트롤의
+/// 종류마다 그것을 품은 첫 칸 문단, 칸 안 표의 첫 칸, 글을 고칠 수 있는 끝 칸이다.
+fn common_cells(e: &DocEngine, base: &PreserveBase, most: usize) -> Vec<TextPos> {
+    fn visit(p: &Paragraph, at: &TextPos, open: &dyn Fn(&TextPos) -> bool, out: &mut Vec<(TextPos, Vec<String>)>) {
+        for (control, c) in (0u32..).zip(&p.controls) {
+            let Control::Table(t) = c else { continue };
+            for (cell, k) in (0u32..).zip(&t.cells) {
+                for (para, q) in (0u32..).zip(&k.paragraphs) {
+                    let mut at = at.clone();
+                    at.cell.push(CellStep { control, cell, para });
+                    if open(&at) {
+                        let mut kinds: Vec<String> = q.controls.iter().map(control_kind).collect();
+                        if at.cell.len() > 1 {
+                            kinds.push("칸 안 표".into());
+                        }
+                        out.push((at.clone(), kinds));
+                    }
+                    visit(q, &at, open, out);
+                }
+            }
+        }
+    }
+    let mut all: Vec<(TextPos, Vec<String>)> = Vec::new();
+    for (section, s) in (0u32..).zip(&e.core_for_test().document().sections) {
+        for (para, p) in (0u32..).zip(&s.paragraphs) {
+            let open = |at: &TextPos| !base.lock_at(at.section, at.para, &at.cell, Need::Text);
+            visit(p, &TextPos { section, para, offset: 0, cell: vec![] }, &open, &mut all);
+        }
+    }
+    let gate = match table_target(e, base) {
+        Pick::Found((section, para, control)) => {
+            Some(TextPos { section, para, offset: 0, cell: vec![CellStep { control, cell: 0, para: 0 }] })
+        }
+        _ => all.first().map(|x| x.0.clone()),
+    };
+    let mut hosts: BTreeMap<&str, &TextPos> = BTreeMap::new();
+    for (at, kinds) in &all {
+        for k in kinds {
+            hosts.entry(k).or_insert(at);
+        }
+    }
+    let mut out: Vec<TextPos> = Vec::new();
+    for at in gate.iter().chain(hosts.into_values()).chain(all.last().map(|x| &x.0)) {
+        if out.len() < most && !out.contains(at) {
+            out.push(at.clone());
+        }
+    }
+    out
+}
+
+/// 거절의 갈래 이름(문서의 글은 담지 않는다).
+fn refusal_kind(r: &bitgeul_core::engine::save::Refusal) -> String {
+    use bitgeul_core::engine::save::Refusal;
+    let head = |t: String| t.split([' ', '(', '{']).next().unwrap_or_default().to_string();
+    match r {
+        Refusal::Merge(PreserveError::InnerConflict { why, .. }) => format!("병합 InnerConflict:{why}"),
+        Refusal::Merge(e) => format!("병합 {}", head(format!("{e:?}"))),
+        Refusal::Units(v) => format!("단위 검사 {}", head(format!("{v:?}"))),
+        Refusal::Saved(VerifyFailure::Tables { what, .. }) => format!("검증 Tables:{what}"),
+        Refusal::Saved(v) => format!("검증 {}", head(format!("{v:?}"))),
+    }
+}
+
+/// 장면 하나: 새로 열고, 고치고, 저장한다.
+fn common_scene(bytes: &[u8], name: &str, body: Option<Target>, cell: Option<&TextPos>) -> Common {
+    use bitgeul_core::engine::save::Refusal;
+    use bitgeul_core::protocol::CharProps;
+    let mut e = match DocEngine::open(bytes) {
+        Ok(e) => e,
+        Err(x) => return Common::Blocked(format!("열기 {:?}", x.code)),
+    };
+    let was = e.page_count();
+    let done = match (name, body, cell) {
+        ("고치지 않음", ..) => Ok(()),
+        ("넣기", Some(t), _) => e.apply(&[ins(t.sec, t.para, t.len / 2, "가")], 0).map(drop),
+        ("넣고 되돌리기", Some(t), _) => {
+            e.apply(&[ins(t.sec, t.para, t.len / 2, "가")], 0).and_then(|_| e.undo(5_000)).map(drop)
+        }
+        ("나누기", Some(t), _) => e.apply(&[EditCmd::SplitParagraph { at: pos(t.sec, t.para, t.len / 2) }], 0).map(drop),
+        ("굵게", Some(t), _) if t.len > 0 => {
+            let bold = |on| EditCmd::FormatChars {
+                start: pos(t.sec, t.para, 0),
+                end: pos(t.sec, t.para, t.len.min(4)),
+                props: CharProps { bold: Some(on), ..CharProps::default() },
+            };
+            // 처음부터 굵은 글이면 끈다(아무것도 바뀌지 않은 저장을 재지 않게).
+            let on = e.apply(&[bold(true)], 0).map(drop);
+            if on.is_ok() && e.revision() == 0 { e.apply(&[bold(false)], 5_000).map(drop) } else { on }
+        }
+        ("칸 넣기" | "칸 넣고 되돌리기", _, Some(at)) => {
+            let done = e.apply(&[EditCmd::InsertText { at: at.clone(), text: "가".into() }], 0).map(drop);
+            if name == "칸 넣기" { done } else { done.and_then(|_| e.undo(5_000)).map(drop) }
+        }
+        _ => return Common::NoTarget,
+    };
+    if let Err(x) = done {
+        return Common::Blocked(format!("{:?}", x.code));
+    }
+    let now = e.page_count();
+    let snap = match e.export_for_save() {
+        Ok(s) => s,
+        Err(x) => return Common::Refused(format!("내보내기 {:?}", x.code), String::new()),
+    };
+    match snap.merged().and_then(|x| snap.check(&x)) {
+        Ok(()) => Common::Saved,
+        Err(r) => {
+            let pages = match &r {
+                Refusal::Saved(VerifyFailure::PageCount { preserved, r1 }) => {
+                    format!("처음 {was}쪽, 지금 {now}쪽, 저장본 {preserved}쪽, R1 {r1}쪽")
+                }
+                _ => String::new(),
+            };
+            Common::Refused(refusal_kind(&r), pages)
+        }
+    }
+}
+
+/// 표본마다 흔한 고침 다섯을 하나씩(장면과 자리마다 새로 열어) 하고 제품과 같은 길로 저장해 본다. 거절을 갈래마다 세기만 한다:
+/// 떨어지는 것은 고치지 않은 문서의 저장이 거절될 때와 패닉뿐이다. 문서는 그 장면에서 한 자리라도 거절되면 거절로 센다.
+#[test]
+#[ignore = "저장이 거절되는 문서 재기: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
+fn corpus_save_refused() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else {
+        eprintln!("BITGEUL_CORPUS_DIR 없음: 건너뜀");
+        return;
+    };
+    let secs = env_usize("BITGEUL_CORPUS_DOC_SECS").unwrap_or(300) as u64;
+    let most = env_usize("BITGEUL_GATE_SPOTS").unwrap_or(1).max(1);
+    let formats = std::env::var("BITGEUL_GATE_FORMATS").unwrap_or_else(|_| "hwp,hwpx".into());
+    let only = std::env::var("BITGEUL_GATE_SCENES").unwrap_or_default();
+    let scenes: Vec<&'static str> =
+        COMMON.into_iter().filter(|n| only.is_empty() || only.split(',').any(|o| o.trim() == *n)).collect();
+    let (mut panics, mut bare) = (0usize, 0usize);
+    for ext in formats.split(',') {
+        let (mut docs, mut shut) = (0usize, BTreeMap::<String, usize>::new());
+        let (mut editable, mut refused_docs, mut late) = (0usize, 0usize, 0usize);
+        // 장면 → 결과 → 문서 수, 장면 → (거절된 자리, 고친 자리), 까닭 → 장면 → (문서, 자리).
+        let mut per: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+        let mut spots: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        let mut why: BTreeMap<String, BTreeMap<&str, (usize, usize)>> = BTreeMap::new();
+        for doc in corpus_docs(Path::new(&dir), ext) {
+            docs += 1;
+            let (tx, rx) = mpsc::channel::<Result<(&'static str, usize, Common), String>>();
+            let (bytes, todo, t) = (doc.bytes, scenes.clone(), Instant::now());
+            // 시간을 넘긴 문서의 스레드가 뒤 문서를 느리게 하지 않게, 하던 장면까지만 하고 멈춘다.
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let stopped = stop.clone();
+            let work = std::thread::Builder::new().stack_size(bitgeul_core::session::WORKER_STACK_BYTES).spawn(move || {
+                let (bodies, cells) = {
+                    let mut e = match DocEngine::open(&bytes) {
+                        Ok(e) => e,
+                        Err(x) => return drop(tx.send(Err(format!("열리지 않음 {:?}", x.code)))),
+                    };
+                    if !e.editability().editable {
+                        return drop(tx.send(Err(format!("보기만 {:?}", e.editability().reason))));
+                    }
+                    let Ok(base) = e.ensure_base_for_test() else { return drop(tx.send(Err("보기만 (첫 고침에서)".into()))) };
+                    (common_bodies(&e, &base, most), common_cells(&e, &base, most))
+                };
+                // 자리 하나씩 모든 장면을 먼저 한다: 시간이 모자라도 관문의 자리는 다 잰다.
+                for i in 0..bodies.len().max(cells.len()).max(1) {
+                    for name in &todo {
+                        let n = match *name {
+                            "고치지 않음" => 1,
+                            "칸 넣기" | "칸 넣고 되돌리기" => cells.len().max(1),
+                            _ => bodies.len().max(1),
+                        };
+                        if stopped.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        if i < n {
+                            let _ = tx.send(Ok((*name, i, common_scene(&bytes, name, bodies.get(i).copied(), cells.get(i)))));
+                        }
+                    }
+                }
+            });
+            let work = work.expect("스레드");
+            let until = Instant::now() + Duration::from_secs(secs);
+            let (mut line, mut open) = (String::new(), true);
+            let mut got: BTreeMap<&str, Vec<Common>> = BTreeMap::new();
+            loop {
+                match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(Err(w)) => {
+                        line.push_str(&format!(" {w}"));
+                        *shut.entry(w).or_default() += 1;
+                        open = false;
+                    }
+                    Ok(Ok((name, _, r))) => got.entry(name).or_default().push(r),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        stop.store(true, Ordering::Relaxed);
+                        late += 1;
+                        line.push_str(" 시간 초과");
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if work.join().is_err() {
+                            panics += 1;
+                            line.push_str(" 패닉");
+                        }
+                        break;
+                    }
+                }
+            }
+            let mut refused = false;
+            for name in &scenes {
+                let Some(all) = got.get(name) else { continue };
+                let count = |f: &dyn Fn(&Common) -> bool| all.iter().filter(|r| f(r)).count();
+                let bad = count(&|r| matches!(r, Common::Refused(..)));
+                let ok = count(&|r| *r == Common::Saved);
+                let key = match (bad, ok) {
+                    (1.., _) => "거절",
+                    (0, 1..) => "저장",
+                    _ if all.contains(&Common::NoTarget) => "자리 없음",
+                    _ => "고침이 막힘",
+                };
+                *per.entry(name).or_default().entry(key).or_default() += 1;
+                let sum = spots.entry(name).or_default();
+                (sum.0, sum.1) = (sum.0 + bad, sum.1 + bad + ok);
+                refused |= bad > 0;
+                bare += usize::from(bad > 0 && *name == COMMON[0]);
+                line.push_str(&format!(" {name}={}", if key == "거절" { format!("거절 {bad}/{}", bad + ok) } else { key.into() }));
+                let mut seen: BTreeSet<&str> = BTreeSet::new();
+                for (i, r) in all.iter().enumerate() {
+                    match r {
+                        Common::Refused(w, pages) => {
+                            line.push_str(&format!(" [{i}: {w}{}{pages}]", if pages.is_empty() { "" } else { ": " }));
+                            let n = why.entry(w.clone()).or_default().entry(name).or_default();
+                            (n.0, n.1) = (n.0 + usize::from(seen.insert(w)), n.1 + 1);
+                        }
+                        Common::Blocked(w) => line.push_str(&format!(" [{i}: 막힘 {w}]")),
+                        _ => {}
+                    }
+                }
+            }
+            editable += usize::from(open);
+            refused_docs += usize::from(refused);
+            eprintln!("{ext} {} {}ms:{line}", doc.label, t.elapsed().as_millis());
+        }
+        eprintln!("==== 저장이 거절되는 문서({ext}) ====");
+        eprintln!("표본 {docs}, 고칠 수 있음 {editable}, 하나라도 거절된 문서 {refused_docs}, 시간 초과 {late}, 고칠 수 없음 {shut:?}");
+        for name in &scenes {
+            let (bad, all) = spots.get(name).copied().unwrap_or_default();
+            eprintln!("  {name}: 문서 {:?}, 거절된 자리 {bad}/{all}", per.get(name).cloned().unwrap_or_default());
+        }
+        for (w, m) in &why {
+            eprintln!("  거절 {w}(문서, 자리): {m:?}");
+        }
+    }
+    assert_eq!((panics, bare), (0, 0), "패닉, 고치지 않았는데 저장이 거절된 문서");
 }
 
 /// 레코드 아닌 스트림 비교의 표지 예외(가짜 바이트).

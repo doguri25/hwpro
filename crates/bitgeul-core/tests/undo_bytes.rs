@@ -603,6 +603,51 @@ fn undo_brings_back_highlights_tabs_and_bookmarks() {
     }
 }
 
+/// 칸(문단 1의 표, 칸 3)의 첫 문단을 고쳤다 되돌려 저장한 것.
+fn settled(o: &[u8], hwpx: bool) -> Vec<u8> {
+    let mut e = open(o, hwpx);
+    insert(&mut e, TextPos { offset: 1, cell: vec![CellStep { control: 0, cell: 3, para: 0 }], ..body(0, 1) }, "하", 0);
+    undo(&mut e, 10_000);
+    save(&mut e)
+}
+
+/// rhwp는 글을 넣은 문단에서 오른쪽 탭의 너비를 지운다. 이어 친 글을 되돌리면 너비도 돌아온다: 저장본은 받은 바이트고, 다른 문단을 고친 뒤에도
+/// 그 문단은 받은 그대로다.
+#[test]
+fn undone_typing_beside_a_right_tab_brings_its_width_back() {
+    for (cell, hwpx) in [(false, false), (false, true), (true, false), (true, true)] {
+        let o = changed_doc(cell, hwpx, |paras| {
+            fill(paras, &[("가나다", &[0; 4]), ("", &[2]), ("제목\t12", &[1; 6]), ("", &[1]), ("바사", &[0; 3])]);
+            let tab = &mut paras[2];
+            (tab.char_offsets, tab.char_count) = (vec![0, 1, 2, 10, 11], 13);
+            tab.tab_extended = vec![[4000, 0, 0x0203, 0, 0, 0, 9]];
+        });
+        // 채운 칸의 줄 자리와 표 높이를 rhwp가 잰 것으로 맞춘 것이 받은 파일이다(탭이 없는 칸 문단을 고쳤다 되돌려도 다시 재므로).
+        let o = if cell { settled(&o, hwpx) } else { o };
+        let at = |row: u32, offset: u32| match cell {
+            true => TextPos { offset, cell: vec![CellStep { control: 0, cell: 3, para: row }], ..body(0, 1) },
+            false => TextPos { offset, ..body(0, 1 + row) },
+        };
+        let mut e = open(&o, hwpx);
+        let tabs = |core: &DocumentCore| spaced_paras(core, cell)[2].tab_extended.clone();
+        let had = tabs(e.core_for_test());
+        assert_eq!(had, [[4000, 0, 0x0203, 0, 0, 0, 9]], "칸 {cell}, hwpx {hwpx}: 시험 준비");
+        for (k, offset) in [0, 2, 3, 5].into_iter().enumerate() {
+            let (why, now) = (format!("칸 {cell}, hwpx {hwpx}, 자리 {offset}"), 100_000 * (k as u64 + 1));
+            for i in 0..3 {
+                insert(&mut e, at(2, offset + i), "하", now + 100 * u64::from(i));
+            }
+            assert_eq!(tabs(e.core_for_test())[0][..3], [0, 0, 0x0203], "{why}: rhwp가 너비를 지운다");
+            undo(&mut e, now + 10_000);
+            assert_eq!(tabs(e.core_for_test()), had, "{why}");
+            assert!(save(&mut e) == o, "{why}: 되돌린 저장본");
+        }
+        insert(&mut e, at(4, 2), "하", 900_000);
+        let again = DocumentCore::from_bytes(&save(&mut e)).expect("다시 열기");
+        assert_eq!(tabs(&again), had, "칸 {cell}, hwpx {hwpx}: 다른 문단을 고친 뒤");
+    }
+}
+
 /// 표본 문서(`BITGEUL_CORPUS_DIR`)의 본문 빈 줄(문서마다 12곳까지)을 앞에 합치고, 뒤 문단과 함께 지우고, 되돌린다. 되돌린 뒤 글자 모양이
 /// 처음과 다른 문서와 저장본이 받은 바이트와 다른 문서를 센다. `BITGEUL_CORPUS_SHARD=k/n`으로 나눈다. 순번과 숫자만 찍는다.
 #[test]

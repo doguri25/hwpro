@@ -21,7 +21,7 @@ use super::error::EngineError;
 use super::format::{self, Saves};
 use super::journal::{EditJournal, JournalSnapshot};
 use super::left_marks;
-use super::look::{keeping_space_marks, look_to_split, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
+use super::look::{keeping_space_marks, look_to_split, look_to_type, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
 use super::marks;
 use super::note_make;
 use super::picture;
@@ -37,6 +37,8 @@ use crate::protocol::{EditCmd, ErrorCode, PicRef, TextPos};
 pub(crate) enum Undo {
     /// 넣은 글 지우기(`from == to`면 할 일 없음).
     Delete { from: TextPos, to: TextPos },
+    /// `undo`를 한 뒤 `look`을 되살린다: 글을 넣으면 rhwp가 지우는 값이 있던 문단에 글을 넣은 명령([`look_to_type`]).
+    Typed { undo: Box<Undo>, look: Look },
     /// 지운 글 되살리기(지울 범위 문단에 컨트롤 따위가 없을 때, `needs_fragment`). `at`에서부터 조각을 차례로 넣고 `looks`를 되살린다.
     Reinsert { at: TextPos, pieces: Vec<Piece>, looks: Vec<Look> },
     /// 나눈 문단 다시 합치기. `at`은 나뉜 뒤 문단의 처음, `look`은 나누기 전 문단의 것.
@@ -480,7 +482,7 @@ fn joined_or_split(cmd: &EditCmd) -> Option<(&TextPos, (u32, u32))> {
 }
 
 /// 글 명령을 그 자리(본문·칸·머리말·꼬리말·각주)의 길로 실행한다.
-fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
+fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
     if let Some(erase) = swap::erasing_memo(core, cmd)? {
         return Ok(Applied { forward: cmd.clone(), ..exec_text(core, journal, &erase)? });
     }
@@ -651,6 +653,17 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
         | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. } => table::exec_table(core, journal, cmd).map(|(a, _)| a),
     }
+}
+
+/// 글 명령을 실행한다. 글을 넣을 때 rhwp가 지우는 값은 역연산에 실어 둔다.
+fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
+    let look = match cmd {
+        EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } => look_to_type(core, at),
+        _ => None,
+    };
+    let done = exec_there(core, journal, cmd)?;
+    let Some(look) = look else { return Ok(done) };
+    Ok(Applied { undo: Undo::Typed { undo: Box::new(done.undo), look }, ..done })
 }
 
 /// 개체를 지키는 지우기 계획. 범위의 문단들을 첫 문단으로 합친 뒤(합치기는 컨트롤을 차례대로 잇는다)
@@ -951,8 +964,8 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
         Undo::Reinsert { at, .. } | Undo::Join { at, .. } | Undo::Split { at, .. } => Some(at),
         Undo::Unreplace { start, .. } => Some(start),
         Undo::Restyle { saves } => saves.first().map(|s| &s.at),
-        // 본문과 칸을 `swap.rs`가 함께 되돌린다.
-        Undo::Paragraph { .. } => None,
+        // 본문과 칸을 `swap.rs`가 함께 되돌린다. `Typed`는 품은 것을 되돌릴 때 가른다.
+        Undo::Paragraph { .. } | Undo::Typed { .. } => None,
         Undo::Fragment { .. } | Undo::PicRestore { .. } | Undo::Snapshot { .. } | Undo::Paras(_) | Undo::Held => None,
     }
 }
@@ -1089,6 +1102,11 @@ pub(crate) fn exec_undo(
                 .unwrap_or(0) as u32;
             Ok(TextPos { section: *section, para, offset: 0, cell: Vec::new() })
         }
+        Undo::Typed { undo, look } => {
+            let at = exec_undo(core, journal, undo)?;
+            put_looks(core, &at, std::slice::from_ref(look))?;
+            Ok(at)
+        }
         // 앞의 조각이 되살린다. 돌려주는 자리는 쓰이지 않는다.
         Undo::Held => Ok(TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() }),
         Undo::PicRestore { .. } => picture::exec_undo(core, journal, u),
@@ -1166,6 +1184,7 @@ pub struct PieceView {
 impl Applied {
     pub(crate) fn view(&self) -> AppliedView {
         let undo = match &self.undo {
+            Undo::Typed { undo, .. } => Applied { undo: Undo::clone(undo), ..self.clone() }.view().undo,
             Undo::Delete { from, to } => UndoView::Delete { from: from.clone(), to: to.clone() },
             Undo::Reinsert { at, pieces, .. } => UndoView::Reinsert {
                 at: at.clone(),

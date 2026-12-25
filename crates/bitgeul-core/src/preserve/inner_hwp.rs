@@ -28,9 +28,20 @@
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
 //! 아니면 O 값. LIST_HEADER 문단 수(몸 0..2)는 늘 O + (R − B).
 //!
+//! "빈 설명" 규칙(`without_empty_note`): 표 머리에 개체 설명문이 없는 문서(CTRL_HEADER 몸 44바이트)가 있다. rhwp는 표의 높이가 바뀌면
+//! 그 머리를 새로 쓰면서 설명문의 길이 0(두 바이트)을 덧붙인다. 그 두 바이트만 늘었으면 없는 것으로 보고 (다)를 쓴다. 저장본의 머리는
+//! O의 것 그대로 44바이트다. 다른 값이나 다른 길이가 늘었으면 지금처럼 거절한다.
+//!
 //! ③ 확장 컨트롤 덧붙은 값(`merge_unit_with`의 `ext`, 기준이 `CaptureOptions::ext_payload`로 만들어졌을 때만): 문단 자기
 //! 부분이 O ≠ B이지만 PARA_TEXT의 8단위 컨트롤 글자 덧붙은 값(`records::ext_payloads`)을 가리면 같을 때, (나) 대신 R 자기
 //! 부분에 O의 덧붙은 값을 같은 차례·같은 코드 자리에 되심어 쓴다(R 틀). O와 R의 코드 열이 다르면 거절("덧붙은 값").
+//! "새 탭" 규칙(`refill`): 탭(코드 9)은 컨트롤이 아니라 사람이 넣고 지우는 글이므로 코드 열에서 빼고 견준다. 나머지(필드의 시작과 끝, 표,
+//! 각주 따위)는 앞의 규칙 그대로다. 탭의 값은 R이 적은 것이 받은 탭의 값이면 그것을 둔다(rhwp가 탭마다 값을 들고 다닌다). 빈 값이면
+//! 앞뒤 글로 짝이 정해지는(`records::settled`) 받은 탭의 값, 짝이 없거나 정할 수 없으면 새 탭으로 보고 빈 값이다(탭 자리는 문단 모양이
+//! 정한다). 받은 파일에 없던 값인데 짝도 없으면 거절("덧붙은 값").
+//! "비운 너비" 규칙(`emptied`): rhwp는 글을 넣은 문단에서 오른쪽 탭의 너비만 0으로 지운다(다음에 문단의 탭 자리로 다시 잰다). 너비를 뺀
+//! 나머지가 받은 어느 오른쪽 탭의 것과 같으면 받은 탭으로 보고, 저장본에도 너비를 비워 둔다(글이 바뀐 줄에 옛 너비를 심으면 탭 뒤 글이
+//! 밀린다). 글이 받은 것과 완전히 같을 때만(되돌린 문단) 같은 자리의 받은 탭의 값을 되심는다.
 //! 덧붙은 값을 가린 비교는 이 갈래에만 쓴다(규칙 1·2·(가)·(나)·목록의 "O = B 하위 나무째"는 가리지 않는다).
 //!
 //! 잠금 지도의 `text`·`whole`은 보지 않는다(나무만 보고 판단한다. 지도는 컨트롤·목록의 모형 순번을 찾는 데만 쓴다).
@@ -43,8 +54,8 @@ use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::hwp::mask_ext_payloads;
 use super::page_def;
 use super::records::{
-    ext_payloads, graft_layout, parse_recs, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
-    TAG_PARA_TEXT,
+    ext_payloads, glyphs, graft_layout, parse_recs, settled, Glyph, RIGHT_TAB, TAB, TAB_KIND_AT, TAB_WIDTH, TAG_CTRL_HEADER,
+    TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::tree::{hwp_tree, pair_paras, same_shape, Item, Kind, Node};
 use super::{EditedLineSeg, LayoutPolicy, PreserveError, PreserveOptions};
@@ -154,6 +165,51 @@ fn span<'b>(buf: &'b [u8], n: &Node) -> Result<&'b [u8], Why> {
 /// 마디의 자기 조각들(각각 레코드 하나 이상).
 fn own_items<'b>(buf: &'b [u8], n: &Node) -> Result<Vec<&'b [u8]>, Why> {
     n.own().map(|r| buf.get(r.clone()).ok_or(W_TREE)).collect()
+}
+
+/// 문단 자기 조각들의 PARA_TEXT를 차례로 이은 글자들.
+fn text_glyphs<'b>(items: &[&'b [u8]]) -> Result<Vec<Glyph<'b>>, Why> {
+    let mut out = Vec::new();
+    for it in items {
+        for x in parse_recs(it).map_err(|_| W_TREE)?.iter().filter(|x| x.tag == TAG_PARA_TEXT) {
+            out.extend(glyphs(it.get(x.body..x.end).ok_or(W_TREE)?).ok_or(W_EXT)?);
+        }
+    }
+    Ok(out)
+}
+
+/// 탭의 덧붙은 값에서 너비 뒤의 것(채움, 종류, 나머지).
+fn past_width(v: &[u8]) -> Option<&[u8]> {
+    v.get(TAB_WIDTH..)
+}
+
+/// 너비가 빈 오른쪽 탭인가(모듈 주석 "비운 너비").
+fn emptied(v: &[u8]) -> bool {
+    v.get(..TAB_WIDTH).is_some_and(|w| w.iter().all(|b| *b == 0)) && v.get(TAB_KIND_AT) == Some(&RIGHT_TAB)
+}
+
+/// ③에서 R의 8단위 컨트롤 글자마다 저장본에 적을 덧붙은 값(모듈 주석 "새 탭", "비운 너비"). 받을 수 없으면 `None`.
+fn refill<'b>(o: &[Glyph<'b>], r: &[Glyph<'b>]) -> Option<Vec<&'b [u8]>> {
+    let codes = |v: &[Glyph]| v.iter().map(|g| g.0).collect::<Vec<_>>();
+    let (oc, rc) = (codes(o), codes(r));
+    let tabs: Vec<_> = o.iter().filter(|g| g.0 == TAB).filter_map(|g| g.1).collect();
+    let mut fixed = o.iter().filter(|g| g.0 != TAB && g.1.is_some());
+    let mut out = Vec::new();
+    for (i, ((code, v), pair)) in r.iter().zip(settled(&oc, &rc)).enumerate() {
+        let Some(v) = *v else { continue };
+        let blank = v.iter().all(|b| *b == 0);
+        let same = |t: &&[u8]| past_width(t) == past_width(v);
+        out.push(if *code != TAB {
+            fixed.next().filter(|g| g.0 == *code)?.1?
+        } else if emptied(v) && tabs.iter().any(same) {
+            o.get(i).filter(|_| oc == rc).and_then(|g| g.1).filter(same).unwrap_or(v)
+        } else if !blank && tabs.contains(&v) {
+            v
+        } else {
+            pair.and_then(|j| o.get(j)?.1).or(blank.then_some(v))?
+        });
+    }
+    fixed.next().is_none().then_some(out)
 }
 
 /// 자기 조각들을 줄 배치를 가려 읽은 것.
@@ -300,44 +356,31 @@ impl Merger<'_> {
             }
         } else if om == bm {
             Side::R
-        } else if self.ext && ext_eq(om, bm) {
-            Side::RPatched(self.reinject(o, r)?)
+        } else if self.ext && ext_eq(om.clone(), bm) {
+            // 되심은 것이 O와 줄 배치만 다르면 되돌린 문단이다: (가)처럼 O를 쓴다("비운 너비"의 탭만 R ≠ B인 때).
+            let v = self.reinject(o, r)?;
+            let back = v.iter().map(|it| masked(it)).collect::<Option<Vec<_>>>().ok_or(W_TREE)?.concat() == om;
+            if back { Side::O } else { Side::RPatched(v) }
         } else {
             return Err(W_OWN);
         };
         Ok((self.assemble(o, r, side, kids, false)?, grew))
     }
 
-    /// ③ R 자기 조각마다 PARA_TEXT의 덧붙은 값을 O 것으로 바꾼 것. 문단의 모든 PARA_TEXT를 차례로 이은 코드 열이
-    /// O와 R에서 같아야 한다(아니면 "덧붙은 값").
+    /// ③ R 자기 조각마다 PARA_TEXT의 덧붙은 값을 `refill`이 고른 것으로 바꾼 것.
     fn reinject(&self, o: &Node, r: &Node) -> Result<Vec<Vec<u8>>, Why> {
-        let mut want: Vec<(u16, Vec<u8>)> = Vec::new();
-        for it in own_items(self.o, o)? {
-            for x in parse_recs(it).map_err(|_| W_TREE)?.iter().filter(|x| x.tag == TAG_PARA_TEXT) {
-                let body = it.get(x.body..x.end).ok_or(W_TREE)?;
-                for (c, rg) in ext_payloads(body).ok_or(W_EXT)? {
-                    want.push((c, body.get(rg).ok_or(W_EXT)?.to_vec()));
-                }
-            }
-        }
-        let mut want = want.into_iter();
+        let (oi, ri) = (own_items(self.o, o)?, own_items(self.r, r)?);
+        let mut want = refill(&text_glyphs(&oi)?, &text_glyphs(&ri)?).ok_or(W_EXT)?.into_iter();
         let mut out = Vec::new();
-        for it in own_items(self.r, r)? {
+        for it in ri {
             let mut v = it.to_vec();
             for x in parse_recs(it).map_err(|_| W_TREE)?.iter().filter(|x| x.tag == TAG_PARA_TEXT) {
-                let body = it.get(x.body..x.end).ok_or(W_TREE)?;
-                for (c, rg) in ext_payloads(body).ok_or(W_EXT)? {
-                    let (wc, wv) = want.next().ok_or(W_EXT)?;
-                    if wc != c || wv.len() != rg.len() {
-                        return Err(W_EXT);
-                    }
-                    v.get_mut(x.body + rg.start..x.body + rg.end).ok_or(W_EXT)?.copy_from_slice(&wv);
+                for (_, rg) in ext_payloads(it.get(x.body..x.end).ok_or(W_TREE)?).ok_or(W_EXT)? {
+                    let w = want.next().filter(|w| w.len() == rg.len()).ok_or(W_EXT)?;
+                    v.get_mut(x.body + rg.start..x.body + rg.end).ok_or(W_EXT)?.copy_from_slice(w);
                 }
             }
             out.push(v);
-        }
-        if want.next().is_some() {
-            return Err(W_EXT);
         }
         Ok(out)
     }
@@ -538,7 +581,9 @@ impl Merger<'_> {
         if own_masked(self.o, o)? == own_masked(self.b, b)? {
             return Ok(Side::R);
         }
-        Err(W_OWN)
+        let bare = without_empty_note(&bi, &ri).ok_or(W_OWN)?;
+        let ri: Vec<&[u8]> = bare.iter().map(Vec::as_slice).collect();
+        patch(&oi, &bi, &ri, fields).map(Side::Patched).ok_or(W_OWN)
     }
 
     /// 규칙 6: 자기 부분을 R에서 가져오면 R 틀, 아니면 O 틀에 자식 결과를 끼운다.
@@ -577,6 +622,29 @@ impl Merger<'_> {
         }
         Ok(out)
     }
+}
+
+/// 설명문이 없는 표 머리 레코드의 몸 길이(개체 공통 속성에서 설명문 앞까지).
+const TABLE_HEAD: usize = 44;
+
+/// "빈 설명" 규칙(모듈 주석): `r`의 표 머리에서 `b`보다 늘어난 끝 두 바이트(길이 0)를 뗀 조각들. 그런 머리가 없으면 `None`.
+fn without_empty_note(b: &[&[u8]], r: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+    let at = b.iter().zip(r).position(|(b, r)| {
+        let one = |x: &[u8]| parse_recs(x).ok().filter(|v| v.len() == 1).and_then(|v| v.first().copied());
+        let (Some(rb), Some(rr)) = (one(b), one(r)) else { return false };
+        rb.tag == TAG_CTRL_HEADER
+            && rr.tag == TAG_CTRL_HEADER
+            && rb.end - rb.body == TABLE_HEAD
+            && b.get(rb.body..rb.body + 4) == Some(b" lbt")
+            && r.get(rr.body + TABLE_HEAD..rr.end) == Some(&[0, 0])
+    })?;
+    // 머리(태그, 층, 크기)는 B의 것과 같아진다.
+    let mut out: Vec<Vec<u8>> = r.iter().map(|x| x.to_vec()).collect();
+    let one = out.get_mut(at)?;
+    let size = u32::from_le_bytes(one.get(..4)?.try_into().ok()?);
+    one.get_mut(..4)?.copy_from_slice(&((size & 0x000f_ffff) | ((TABLE_HEAD as u32) << 20)).to_le_bytes());
+    one.truncate(4 + TABLE_HEAD);
+    Some(out)
 }
 
 /// 문단 아닌 마디의 자기 조각들에 허용 필드 변화량을 더한 것(규칙 3다). 조각·레코드 배치가 다르거나, R − B의 다른
@@ -638,5 +706,135 @@ fn add_delta(o: &[u8], b: &[u8], r: &[u8]) -> Option<Vec<u8>> {
     match o.len() {
         2 => Some(u16::try_from(n).ok()?.to_le_bytes().to_vec()),
         _ => Some(u32::try_from(n).ok()?.to_le_bytes().to_vec()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 글: `[`와 `]`는 필드의 시작(코드 3)과 끝(4), `*`는 표(11), 숫자는 그 값이 든 탭, 나머지는 보통 글자. `kept`면 받은 파일의 것처럼
+    /// 컨트롤의 예비 값이 7이고, 아니면 rhwp가 적은 것처럼 0이다. `R`, `Q`, `S`는 받은 오른쪽 탭(R과 Q는 너비만, S는 채움도 다르다),
+    /// `r`와 `s`는 그 너비가 빈 것이다.
+    fn of(text: &str, kept: bool) -> Vec<Glyph<'static>> {
+        const V: [&[u8]; 10] = [&[0], &[1], &[2], &[3], &[4], &[5], &[6], &[7], &[8], &[9]];
+        let ctrl = V[if kept { 7 } else { 0 }];
+        text.chars()
+            .map(|c| match c {
+                '[' => (3, Some(ctrl)),
+                ']' => (4, Some(ctrl)),
+                '*' => (11, Some(ctrl)),
+                '0'..='9' => (TAB, Some(V[c as usize - '0' as usize])),
+                c => RIGHTS.iter().find(|t| t.0 == c).map_or((c as u16, None), |t| (TAB, Some(t.1))),
+            })
+            .collect()
+    }
+
+    const RIGHTS: [(char, &[u8]); 5] =
+        [('R', &[1, 0, 0, 0, 3, 2]), ('Q', &[2, 0, 0, 0, 3, 2]), ('S', &[1, 0, 0, 0, 4, 2]), ('r', &[0, 0, 0, 0, 3, 2]), ('s', &[0, 0, 0, 0, 4, 2])];
+
+    /// 저장본의 덧붙은 값들. 글자 하나가 값 하나다.
+    fn run(o: &str, r: &str) -> Option<String> {
+        let name = |b: &&[u8]| RIGHTS.iter().find(|t| t.1 == *b).map_or(char::from(b'0' + b[0]), |t| t.0);
+        refill(&of(o, true), &of(r, false)).map(|v| v.iter().map(name).collect())
+    }
+
+    #[test]
+    fn tabs_come_and_go_and_received_values_stay() {
+        assert_eq!(run("a[b]c", "a[xb]c").as_deref(), Some("77"), "글만 고침");
+        // 새 탭: 앞, 안, 뒤, 이미 있던 탭의 앞과 뒤.
+        for (r, want) in [("0a[b]c", "077"), ("a[b0]c", "707"), ("a[b]c0", "770")] {
+            assert_eq!(run("a[b]c", r).as_deref(), Some(want), "{r}");
+        }
+        assert_eq!(run("a[b5c]d", "a0[b5c]d").as_deref(), Some("0757"));
+        assert_eq!(run("a[b5c]d", "a[b05c]d").as_deref(), Some("7057"));
+        assert_eq!(run("a[b5c]d", "a[b50c]d").as_deref(), Some("7507"));
+        // 받은 탭을 지움.
+        assert_eq!(run("a[b5c]d", "a[bc]d").as_deref(), Some("77"));
+        assert_eq!(run("a[55]d", "a[5]d").as_deref(), Some("757"));
+        // 앞뒤 글로는 어느 것인지 모르는 탭은 rhwp가 들고 온 값을 따른다.
+        assert_eq!(run("a[56]d", "a[6]d").as_deref(), Some("767"));
+        assert_eq!(run("a[56]d", "a[506]d").as_deref(), Some("75067"));
+        // 여러 곳을 고쳐 가운데로 몰린 탭도 그렇다.
+        assert_eq!(run("a5b6c[d]", "xa5b6c[d]y").as_deref(), Some("5677"));
+        // rhwp가 값을 잃었으면 앞뒤 글로 짝이 정해질 때 받은 값을 되심는다.
+        assert_eq!(run("a5b[c]", "a0bx[c]").as_deref(), Some("577"));
+        assert_eq!(run("a5b[c]", "a9bx[c]").as_deref(), Some("577"));
+    }
+
+    #[test]
+    fn an_emptied_right_tab_is_the_received_one() {
+        for (o, r, want, why) in [
+            ("aRb[c]", "aRbx[c]", "R77", "너비가 남아 있으면 그대로"),
+            ("aRb[c]", "arbx[c]", "r77", "글이 바뀌었으면 비워 둔다"),
+            ("aRb[c]", "xarb[c]y", "r77", "앞뒤를 하나씩"),
+            ("aR[c]", "a0r[c]", "0r77", "바로 앞에 새 탭"),
+            ("aR[c]", "ar0[c]", "r077", "바로 뒤에 새 탭"),
+            ("aRQ[c]", "ar[cx]", "r77", "나란한 둘 가운데 하나를 지움"),
+            ("aRQb[c]", "arrb[c]", "RQ77", "되돌린 문단은 제자리의 값"),
+            ("aRSb[c]", "arsb[c]", "RS77", "되돌린 문단은 제자리의 값(채움이 다른 둘)"),
+            ("aRSb[c]", "as0b[c]", "sS77", "앞 탭을 지우고 뒤에 새 탭: 글은 같아도 앞의 것은 제자리의 탭이 아니다"),
+        ] {
+            assert_eq!(run(o, r).as_deref(), Some(want), "{why}");
+        }
+        // 채움이 받은 것과 다르면 받은 탭이 아니다.
+        for (o, r) in [("aRb[c]", "xasb[c]y"), ("a[c]", "ar[c]"), ("a5b[c]", "xarb[c]y")] {
+            assert_eq!(run(o, r), None, "{o} → {r}");
+        }
+    }
+
+    #[test]
+    fn nothing_but_tabs_may_come_or_go() {
+        for (o, r, why) in [
+            ("a[b]c", "a[bc", "필드의 끝이 없어짐"),
+            ("a[b]c", "a[b]]c", "필드의 끝이 늘어남"),
+            ("a[b]c", "a]b[c", "차례가 바뀜"),
+            ("a[b*]c", "a[*b", "표 뒤의 끝이 없어짐"),
+            ("a[b*]c", "a[b]*c", "표가 필드 밖으로"),
+            ("a[b]c", "a[b*]c", "표가 늘어남"),
+            ("a[b]c", "a[b*0c", "끝이 표로 바뀌고 새 탭"),
+            ("a[b0]c", "a[b*]c", "탭이 표로 바뀜"),
+            ("a[b]c", "a[b3]c", "받은 파일에 없던 값의 새 탭"),
+        ] {
+            assert_eq!(run(o, r), None, "{why}");
+        }
+    }
+
+    fn rec(tag: u16, body: &[u8]) -> Vec<u8> {
+        let head = u32::from(tag) | (1 << 10) | ((body.len() as u32) << 20);
+        [&head.to_le_bytes()[..], body].concat()
+    }
+
+    /// 표 머리: 설명문 앞 44바이트(높이 `high`) 뒤에 `tail`.
+    fn head(id: &[u8; 4], high: u32, tail: &[u8]) -> Vec<u8> {
+        let mut b = [&id[..], &[7; 40][..], tail].concat();
+        b[HEIGHT].copy_from_slice(&high.to_le_bytes());
+        rec(TAG_CTRL_HEADER, &b)
+    }
+
+    /// 길이 0인 설명문만 뗀다. 뗀 것은 B와 같은 꼴이라 높이 규칙이 그대로 듣는다.
+    #[test]
+    fn only_an_empty_note_is_dropped() {
+        let table = rec(77, &[1, 2, 3]);
+        let cut = |b: &[u8], r: &[u8]| without_empty_note(&[b, &table], &[r, &table]);
+        let b = head(b" lbt", 100, &[]);
+        assert_eq!(cut(&b, &head(b" lbt", 250, &[0, 0])), Some(vec![head(b" lbt", 250, &[]), table.clone()]));
+        for (what, b, r) in [
+            ("설명문이 있음", &b, head(b" lbt", 250, &[1, 0, 65, 0])),
+            ("길이가 0이 아님", &b, head(b" lbt", 250, &[1, 0])),
+            ("더 늘어남", &b, head(b" lbt", 250, &[0, 0, 0, 0])),
+            ("늘지 않음", &b, head(b" lbt", 250, &[])),
+            ("표가 아님", &head(b" osg", 100, &[]), head(b" osg", 250, &[0, 0])),
+            ("받은 머리가 짧음", &rec(TAG_CTRL_HEADER, b" lbt"), rec(TAG_CTRL_HEADER, b" lbt\0\0")),
+            ("받은 머리에 이미 있음", &head(b" lbt", 100, &[0, 0]), head(b" lbt", 250, &[0, 0])),
+        ] {
+            assert_eq!(cut(b, &r), None, "{what}");
+        }
+        // 높이 말고 다른 바이트가 바뀌었으면 떼어도 허용 필드 밖이라 거절이다.
+        let mut r = head(b" lbt", 250, &[0, 0]);
+        r[4 + 30] = 9;
+        let r = without_empty_note(&[&b], &[&r]).expect("빈 설명문");
+        let fields = [Field { tag: TAG_CTRL_HEADER, at: HEIGHT, apply: true }];
+        assert_eq!(patch(&[&b], &[&b], &[&r[0]], &fields), None);
     }
 }
