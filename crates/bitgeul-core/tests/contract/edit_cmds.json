@@ -657,5 +657,26 @@
       "offset": 2,
       "cell": []
     }
+  },
+  {
+    "kind": "PasteRich",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 0,
+      "cell": []
+    },
+    "clip": 3
+  },
+  {
+    "kind": "PasteRich",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "after": 1,
+    "clip": 3
   }
 ]

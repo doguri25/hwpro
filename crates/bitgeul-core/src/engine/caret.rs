@@ -10,6 +10,7 @@
 //! 글쇠마다 불리므로 문서 전체를 훑지 않는다(물러선 선택 사각형만 4,096자까지 잰다).
 
 mod boxed;
+mod endnote;
 mod glyphs;
 mod linked;
 mod mark;
@@ -17,6 +18,7 @@ mod note;
 mod word;
 mod zone;
 
+pub(super) use endnote::drawn_in;
 pub(super) use glyphs::{picture_of, table_of};
 
 use std::cmp::Ordering;
@@ -33,6 +35,7 @@ use rhwp::DocumentCore;
 use serde::Deserialize;
 use unicode_segmentation::UnicodeSegmentation;
 
+use self::endnote::Endnote;
 use self::glyphs::ParaGlyphs;
 use self::note::Note;
 use super::edit::{positions_of, split_slot, EndKeep};
@@ -40,6 +43,7 @@ use super::error::EngineError;
 use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
+use super::slot;
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
 use crate::protocol::{
@@ -91,9 +95,9 @@ fn with_leaf(p: &TextPos, para: u32, offset: u32) -> TextPos {
     out
 }
 
-/// `pos`의 컨테이너 문단들(본문 구역, 칸, 또는 머리말·꼬리말·각주 하나). 없는 자리면 `BAD_POSITION`.
+/// `pos`의 컨테이너 문단들(본문 구역, 칸, 또는 머리말·꼬리말·각주·미주 하나). 없는 자리면 `BAD_POSITION`.
 fn container<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a [Paragraph], EngineError> {
-    // 미주, 각주 안의 표, 머리말 안 표의 칸보다 깊은 곳, 칸 안의 각주에는 커서가 없다.
+    // 칸의 미주, 각주·미주 안의 표, 머리말 안 표의 칸보다 깊은 곳에는 커서가 없다.
     paragraphs(core, pos).map_err(|_| EngineError::bad_position())
 }
 
@@ -166,10 +170,10 @@ fn inner_host_para(anchor: &TextPos, focus: &TextPos) -> Option<u32> {
 
 /// `focus`를 `anchor`의 컨테이너 안으로 자른다. 같은 컨테이너면 그대로(범위 검사만).
 /// focus가 anchor 컨테이너 안쪽(문단 P에 든 표의 칸 …)이면 문단 P로 내린다: anchor가 (P, 0)보다
-/// 앞이거나 같으면 (P, 0), 뒤면 (P, 길이). 본문 문단의 각주면 그 번호가, 글상자면 그 도형이 달린 글 자리로 내린다(화면이 각주와
+/// 앞이거나 같으면 (P, 0), 뒤면 (P, 길이). 본문 문단의 각주·미주면 그 번호가, 글상자면 그 도형이 달린 글 자리로 내린다(화면이 각주와
 /// 글상자에서 본문으로 나올 자리를 이것으로 안다). 그 밖(바깥·옆 컨테이너)은 문서 순서로 focus가 뒤면
 /// 컨테이너 끝, 앞이면 컨테이너 처음. `anchor`가 머리말·꼬리말이면 같은 머리말 안(글과 표 칸 사이)에서만 그렇게 자르고, 그 밖과
-/// 각주·글상자는 자르지 않는다: 다른 컨테이너면 `BAD_POSITION`.
+/// 각주·미주·글상자는 자르지 않는다: 다른 컨테이너면 `BAD_POSITION`.
 pub(crate) fn clamp_to_container(
     core: &DocumentCore,
     anchor: &TextPos,
@@ -182,7 +186,7 @@ pub(crate) fn clamp_to_container(
     }
     if let Some(zone) = caret_zone(core, anchor) {
         let list = |p: &TextPos| (p.section, p.para, p.cell.first().map(|s| s.control));
-        if zone == CaretZone::Footnote || list(anchor) != list(focus) {
+        if matches!(zone, CaretZone::Footnote | CaretZone::Endnote) || list(anchor) != list(focus) {
             return Err(EngineError::bad_position());
         }
         para_text(core, focus)?;
@@ -396,9 +400,9 @@ impl RawHit {
 const VERTICAL_PROBES: u32 = 6;
 
 impl DocEngine {
-    /// 쪽 좌표(px@96dpi)를 글 위치로. 각주 영역이면 그 각주의 자리, 본문에 붙은 글상자면 그 안의 자리다(`note_hit`, `box_hit`).
-    /// 머리말·꼬리말·그 밖의 글상자·빈 곳이면 `None`. 없는 쪽이면 `PAGE_OUT_OF_RANGE`. 답은 늘 본문·칸·각주·글상자이므로 자리가 있으면
-    /// 머리말·꼬리말에 들어온 쪽을 잊는다.
+    /// 쪽 좌표(px@96dpi)를 글 위치로. 각주 영역이면 그 각주의 자리, 본문에 붙은 글상자면 그 안의 자리, 미주면 그 미주의 자리다(`note_hit`,
+    /// `box_hit`, `endnote_hit`). 머리말·꼬리말·그 밖의 글상자·빈 곳이면 `None`. 없는 쪽이면 `PAGE_OUT_OF_RANGE`. 답은 늘 머리말·꼬리말이
+    /// 아니므로 자리가 있으면 거기에 들어온 쪽을 잊는다.
     pub fn hit(&mut self, page: u32, x: f32, y: f32) -> Result<Option<Caret>, EngineError> {
         let (px, py) = (f64::from(x), f64::from(y));
         // 각주가 있는 쪽은 누를 때마다 나무를 새로 짓는다.
@@ -406,7 +410,10 @@ impl DocEngine {
         if notes {
             self.settle();
         }
-        let caret = match self.note_hit(page, px, py).or_else(|| self.box_hit(page, px, py)) {
+        // 누른 자리에서 새로 친다. 앞서 덮어쓰던 글의 자리는 잊는다(`seam.rs`).
+        self.journal.forget_seam();
+        let apart = self.note_hit(page, px, py).or_else(|| self.box_hit(page, px, py)).or_else(|| self.endnote_hit(page, px, py));
+        let caret = match apart {
             Some(caret) => caret,
             None => {
                 let ask = |e: &mut DocEngine| Ok(e.body_hit(page, x, y)?.map(|c| e.side_of_hit(c, f64::from(x))));
@@ -421,7 +428,7 @@ impl DocEngine {
         Ok(caret)
     }
 
-    /// `hit`에서 각주와 글상자를 뺀 것(본문의 위아래·줄 끝 이동이 쓴다: 각주·글상자로 새지 않는다).
+    /// `hit`에서 각주와 글상자, 미주를 뺀 것(본문의 위아래·줄 끝 이동이 쓴다: 그리로 새지 않는다).
     fn body_hit(&self, page: u32, x: f32, y: f32) -> Result<Option<Caret>, EngineError> {
         if page >= self.page_count() {
             return Err(EngineError::new(
@@ -491,7 +498,7 @@ impl DocEngine {
             Some(g) => Some(g.rect),
             None => self.geo(&pos)?.map(|g| g.rect),
         };
-        Ok(Some(Caret { pos, rect, zone: None, after: None }))
+        Ok(Some(Caret { pos, rect, zone: None, after: None, shut: None }))
     }
 
     /// 표가 붙은 문단의 자리인가.
@@ -524,7 +531,7 @@ impl DocEngine {
         // 글자 묶음 가운데면 묶음 뒤.
         let offset = offset.checked_sub(1).and_then(|o| next_boundary(&para.text, o)).unwrap_or(offset);
         let rect = g.caret_on(offset, line)?.rect;
-        Some(Caret { pos: with_leaf(at, leaf(at), offset), rect: Some(rect), zone: None, after: None })
+        Some(Caret { pos: with_leaf(at, leaf(at), offset), rect: Some(rect), zone: None, after: None, shut: None })
     }
 
     /// 위치의 커서 사각형. 못 구하면 `None`. 위치가 문서에 맞지 않으면 `BAD_POSITION`. 머리말·꼬리말은 들어온 쪽의 것이고,
@@ -585,7 +592,8 @@ impl DocEngine {
     /// `doc_caret`의 답: `caret_rect`에 자리의 종류를 붙인다. `after`는 `Caret.after`다.
     pub fn caret_at(&mut self, pos: &TextPos, after: Option<u32>) -> Result<Option<CaretAt>, EngineError> {
         let zone = caret_zone(&self.core, pos);
-        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone }))
+        let slot = slot::takes(&self.core, &self.journal, pos, after);
+        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone, slot }))
     }
 
     /// 커서 사각형. 화면이 물은 것이 아니어서(찾기, 지난 모습) 들어온 쪽을 잊지 않는다.
@@ -597,6 +605,10 @@ impl DocEngine {
         if let Some(n) = Note::of(&self.core, pos) {
             para_text(&self.core, pos)?;
             return Ok(self.note_rect(&n, pos));
+        }
+        if let Some(n) = Endnote::of(&self.core, pos) {
+            para_text(&self.core, pos)?;
+            return Ok(self.endnote_rect(&n, pos));
         }
         if boxed::is_in(&self.core, pos) {
             para_text(&self.core, pos)?;
@@ -666,8 +678,8 @@ impl DocEngine {
         raw.geo(self.page_count())
     }
 
-    /// 선택 사각형. `focus`는 `anchor`의 컨테이너 안으로 잘린다. 머리말·꼬리말·각주·글상자에서 시작했으면 자르지 않고, 끝이 그 밖이면
-    /// `BAD_POSITION`이다. 각주 번호 앞의 끝은 번호 바로 뒤로 옮긴다.
+    /// 선택 사각형. `focus`는 `anchor`의 컨테이너 안으로 잘린다. 머리말·꼬리말·각주·미주·글상자에서 시작했으면 자르지 않고, 끝이 그 밖이면
+    /// `BAD_POSITION`이다. 각주·미주 번호 앞의 끝은 번호 바로 뒤로 옮긴다.
     pub fn select(&mut self, anchor: &TextPos, focus: &TextPos) -> Result<Selection, EngineError> {
         self.note_place(anchor);
         // 칸의 선택은 rhwp가 늘 새로 짓는다.
@@ -688,9 +700,13 @@ impl DocEngine {
             let rects = self.margin_boxes(&m, anchor, &focus, pages, trees);
             return Ok(Selection { anchor: anchor.clone(), focus, rects, zone: caret_zone(&self.core, anchor) });
         }
-        if let Some(n) = Note::of(&self.core, anchor) {
+        let (note, endnote) = (Note::of(&self.core, anchor), Endnote::of(&self.core, anchor));
+        if note.is_some() || endnote.is_some() {
             let (anchor, focus) = (note::after_number(&self.core, anchor), note::after_number(&self.core, &focus));
-            let rects = self.note_boxes(&n, &anchor, &focus, trees);
+            let mut rects = note.map_or_else(Vec::new, |n| self.note_boxes(&n, &anchor, &focus, trees));
+            if let Some(n) = endnote {
+                rects = self.endnote_boxes(&n, &anchor, &focus, trees);
+            }
             return Ok(Selection { zone: caret_zone(&self.core, &anchor), anchor, focus, rects });
         }
         if boxed::is_in(&self.core, anchor) {
@@ -805,7 +821,7 @@ impl DocEngine {
     }
 
     /// 커서 이동. 좌우는 칸 안에서 그 칸을 넘지 않고 본문에서는 구역을 넘는다. 위아래는 표를 넘나든다.
-    /// 머리말·꼬리말·각주·글상자에서는 모든 이동이 그 목록 안에서 멈춘다(`DocStart`·`DocEnd`도 그 목록의 처음과 끝).
+    /// 머리말·꼬리말·각주·미주·글상자에서는 모든 이동이 그 목록 안에서 멈춘다(`DocStart`·`DocEnd`도 그 목록의 처음과 끝).
     /// `preferred_x`는 위아래 이동만 쓰고 돌려준다.
     pub fn move_caret(
         &mut self,
@@ -823,6 +839,10 @@ impl DocEngine {
         if let Some(n) = Note::of(&self.core, pos) {
             self.settle();
             return self.note_move(&n, pos, motion, preferred_x);
+        }
+        if let Some(n) = Endnote::of(&self.core, pos) {
+            self.settle();
+            return self.endnote_move(&n, pos, motion, preferred_x);
         }
         if boxed::is_in(&self.core, pos) {
             self.settle();
@@ -923,7 +943,8 @@ impl DocEngine {
 
     /// 위아래 이동 결과를 받아들이는가: 유효한 편집 위치(본문이나 표 칸 길)면 컨테이너가 달라도
     /// 받는다(본문↔칸, 칸↔칸. 공문은 표가 많아 화살표가 표 앞에서 막히면 안 된다).
-    /// 각주·글상자는 `body_hit`이 이미 None으로 거른다. 머리말·꼬리말·각주·글상자로는 넘어가지 않는다.
+    /// 각주·글상자는 `body_hit`이 이미 None으로 거른다. 머리말·꼬리말·각주·글상자로는 넘어가지 않는다. 미주는 본문에 없는 문단 번호로 와서
+    /// 여기서 걸린다.
     fn accepts(&self, to: &TextPos) -> bool {
         para_text(&self.core, to).is_ok() && caret_zone(&self.core, to).is_none()
     }
@@ -1075,10 +1096,7 @@ impl DocEngine {
     /// 순서는 상관없다(앞 위치부터 꺼낸다). 머리말·꼬리말의 필드 표지 글자는 공백으로 준다: 자동 번호의 자리표와 같고, 글자
     /// 수는 그대로다(표지 글자를 본문에 붙여 넣으면 문서에 제어 글자가 들어간다).
     pub fn text(&mut self, from: &TextPos, to: &TextPos) -> Result<String, EngineError> {
-        let to = clamp_to_container(&self.core, from, to)?;
-        // 각주의 번호는 글이 아니다.
-        let (from, to) = (note::after_number(&self.core, from), note::after_number(&self.core, &to));
-        let (start, end) = if cmp_pos(&from, &to).is_le() { (&from, &to) } else { (&to, &from) };
+        let (start, end) = &self.text_range(from, to)?;
         let paras = container(&self.core, start)?;
         let margin = caret_zone(&self.core, start).is_some();
         let shown = |c: char| if margin && ('\u{15}'..='\u{17}').contains(&c) { ' ' } else { c };
@@ -1095,14 +1113,23 @@ impl DocEngine {
         Ok(out)
     }
 
+    /// `text`가 꺼내는 글의 처음과 끝(문서 차례).
+    pub(super) fn text_range(&self, from: &TextPos, to: &TextPos) -> Result<(TextPos, TextPos), EngineError> {
+        let to = clamp_to_container(&self.core, from, to)?;
+        // 각주·미주의 번호는 글이 아니다.
+        let (from, to) = (note::after_number(&self.core, from), note::after_number(&self.core, &to));
+        Ok(if cmp_pos(&from, &to).is_le() { (from, to) } else { (to, from) })
+    }
+
     /// AI 문맥(첫 바퀴 D3): 고른 범위의 문단과 그 앞뒤 한 문단의 글(컨트롤을 뺀 문단 글, `TextPos::offset`과 같은 단위).
     /// `to`는 `text`처럼 `from`의 컨테이너(본문 구역 하나 또는 칸 하나) 안으로 자른다. 돌려주는 범위는 문서 차례(앞, 뒤).
+    /// 잠긴 문단인지는 채우지 않는다(`session::ai_fit::read`).
     pub fn ai_paras(
         &self,
         from: &TextPos,
         to: &TextPos,
     ) -> Result<(Vec<crate::ai::ParaText>, TextPos, TextPos), EngineError> {
-        // 머리말·꼬리말·각주의 글은 AI에 보내지 않는다.
+        // 머리말·꼬리말·각주·미주의 글은 AI에 보내지 않는다.
         if caret_zone(&self.core, from).is_some() {
             return Err(EngineError::bad_position());
         }
@@ -1117,6 +1144,7 @@ impl DocEngine {
             out.push(crate::ai::ParaText {
                 at: crate::ai::ParaRef::of(&with_leaf(&start, k, 0)),
                 text: p.text.clone(),
+                locked: false,
             });
         }
         Ok((out, start, end))

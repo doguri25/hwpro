@@ -6,8 +6,15 @@
   import Suggestion from '../chrome/Suggestion.svelte';
   import type { LinkAt } from '../protocol';
   import { LINK_TEXT } from './linkText';
+  import { repeats } from '../heldKey';
 
-  let { link, onopen, onclose }: { link: LinkAt; onopen: () => void; onclose: () => void } = $props();
+  let { link, back = false, onopen, onclose }: {
+    link: LinkAt;
+    /** 다른 카드에 내주었던 자리로 돌아왔다: 초점을 가져가지 않는다. */
+    back?: boolean;
+    onopen: () => void;
+    onclose: () => void;
+  } = $props();
 
   let box = $state<HTMLElement>();
   const title = $derived(link.url === null ? LINK_TEXT.closed : link.url.startsWith('mailto:') ? LINK_TEXT.mail : LINK_TEXT.web);
@@ -15,12 +22,18 @@
     ...(link.host === null ? [] : [{ name: LINK_TEXT.host, text: link.host, after: true }]),
     { name: LINK_TEXT.address, text: link.address, long: true },
   ]);
-  onMount(() => box?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true }));
+  onMount(() => {
+    if (!back) box?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
+  });
 
   function onkeydown(e: KeyboardEvent) {
-    // 누르고 있던 Enter로 열지 않는다.
-    if (e.isComposing || (e.key !== 'Escape' && !(e.key === 'Enter' && e.repeat))) return;
+    if (e.isComposing) return;
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
     if (e.key === 'Escape') onclose();
+    // 카드의 글을 눌러 초점이 단추에 없어도 적힌 Enter가 듣는다.
+    else if (plain && e.key === 'Enter' && !repeats(e) && link.url !== null && !(e.target as Element).closest('button')) onopen();
+    // 누르고 있던 Enter로 열지 않는다.
+    else if (!(e.key === 'Enter' && repeats(e))) return;
     e.preventDefault();
     e.stopPropagation();
   }

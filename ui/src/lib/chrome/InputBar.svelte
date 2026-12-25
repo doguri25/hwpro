@@ -30,6 +30,8 @@
     live = '',
     onstep,
     onescape,
+    onblank,
+    aside,
     items = [],
     scope = 'all',
     onpick,
@@ -59,6 +61,10 @@
     onstep?: (dir: 1 | -1) => void;
     /** Esc. */
     onescape?: () => void;
+    /** 빈 막대의 Enter. */
+    onblank?: () => void;
+    /** 막대보다 먼저 글쇠를 듣는 것(제안 카드). 받았으면 true. */
+    aside?: (e: KeyboardEvent) => boolean;
     /** 명령 방식에서 목록에 보일 항목(걸러 내기는 막대 글로 목록이 한다). */
     items?: CommandItem[];
     /** `para`면 문단 명령만(Alt+T). */
@@ -110,6 +116,11 @@
     anchor = { left: r.left, top: r.top, width: r.width, height: r.height };
   });
 
+  /** 입력칸이 초점을 쥐고 있다. 창이 뒤에 있어도 참이다(`focused`는 그때 거짓이 된다). */
+  export function hasFocus(): boolean {
+    return !!input && document.activeElement === input;
+  }
+
   /** 막대에 초점. `selectAll`이면 글 전체를 고르고, 아니면 커서를 끝에 둔다. */
   export function focus(selectAll = false): void {
     if (!input) return;
@@ -131,7 +142,7 @@
 
   function submit() {
     const raw = value;
-    if (!raw.trim()) return;
+    if (!raw.trim()) return onblank?.();
     onsubmit?.({ mode, text: stripPrefix(raw, mode), raw });
   }
   /** Enter 키와 Enter 단추가 같이 쓴다: 찾기 방식은 차례 옮기기(보내지 않는다), 바꾸기·고치기·명령 방식은 보낸다. */
@@ -142,6 +153,11 @@
   function onkeydown(e: KeyboardEvent) {
     // 한글 조합 중의 Enter·Esc는 글자를 끝맺거나 조합을 거두는 키다. 막대 동작으로 쓰지 않는다.
     if (e.isComposing || e.keyCode === 229) return;
+    if (aside?.(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (listOpen && list?.handleKey(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();

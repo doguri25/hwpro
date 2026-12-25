@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::{FakeAnswer, FakeProvider, FakeSummary};
-use bitgeul_core::ai::{AiProvider, ClaudeProvider, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use bitgeul_core::ai::{AiProvider, ClaudeProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{ErrorCode, TextPos};
@@ -381,7 +381,7 @@ fn summary_empty_transcript_not_sent() {
     // 너무 긴 글은 자르지 않고 거절한다.
     let long = "가".repeat(100_000);
     let (big, _) = recording(&t, &[&long, &long, "나"]);
-    assert_eq!(summarize(&t.core, &big).unwrap_err(), ErrorCode::BadArgs);
+    assert_eq!(summarize(&t.core, &big).unwrap_err(), ErrorCode::AiTooLong);
     assert_eq!(ai.summary_calls(), 0);
     let (edge, _) = recording(&t, &[&long, &long]);
     summarize(&t.core, &edge).unwrap();
@@ -525,6 +525,10 @@ impl AiProvider for Gate {
         let _ = self.summary.lock().unwrap().recv_timeout(SETTLE);
         self.inner.summarize(req)
     }
+
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        self.inner.check_key()
+    }
 }
 
 struct Gated {
@@ -629,6 +633,9 @@ impl AiProvider for Panics {
     fn summarize(&self, _: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
         panic!("시험 패닉")
     }
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        panic!("시험 패닉")
+    }
 }
 
 #[test]
@@ -723,10 +730,10 @@ fn summary_request_shape() {
     assert!(system.contains("지어내지 않습니다"), "{system}");
 
     // 거절·잘림은 요약을 만들지 않는다. 시간 제한은 요약에도 걸린다.
-    for stop in ["refusal", "max_tokens"] {
+    for (stop, code) in [("refusal", ErrorCode::AiRefused), ("max_tokens", ErrorCode::AiTooLong)] {
         let (base, _, _rx) = serve(message(&ok, stop), Duration::ZERO);
         let p = ClaudeProvider::new(with_key()).with_test_server(&base).unwrap();
-        assert_eq!(p.summarize(&req()), Err(ErrorCode::AiRefused), "{stop}");
+        assert_eq!(p.summarize(&req()), Err(code), "{stop}");
     }
     let (base, _, _rx) = serve(message(&ok, "end_turn"), Duration::from_secs(3));
     let p = ClaudeProvider::new(with_key()).with_test_server(&base).unwrap().with_timeout(Duration::from_millis(200));
@@ -756,7 +763,7 @@ fn summary_no_key_makes_no_socket() {
 fn debug_of_text_carrying_types_shows_no_content() {
     use bitgeul_core::ai::context::{Context, ParaRef, Sent};
     use bitgeul_core::ai::summary::{Item, Todo};
-    use bitgeul_core::ai::{ParaText, Prompt, SuggestChange};
+    use bitgeul_core::ai::{ParaText, Prompt, SuggestChange, SuggestEdit};
 
     const S: &str = "비밀말";
     let text = || S.to_string();
@@ -766,9 +773,10 @@ fn debug_of_text_carrying_types_shows_no_content() {
     let item = Item { text: text(), sources: vec![], grounded: false };
     let todo = Todo { text: text(), owner: Some(text()), due: Some(text()), sources: vec![], grounded: false };
     let resp = SummaryResp { rec_id: "1-0".into(), summary: text(), decisions: vec![item.clone()], todos: vec![todo.clone()], stale: false };
-    let para = ParaText { at: at.clone(), text: text() };
+    let para = ParaText { at: at.clone(), text: text(), locked: false };
     let sent = Sent { label: "p0.0".into(), at, text: text(), target: true, sel: None };
-    let change = SuggestChange { start: pos.clone(), end: pos.clone(), find: text(), replace: text(), reason: text() };
+    let edit = SuggestEdit { start: pos.clone(), end: pos.clone(), text: text(), expect: text() };
+    let change = SuggestChange { start: pos.clone(), end: pos.clone(), find: text(), replace: text(), reason: text(), edits: vec![edit.clone()] };
     let fake = FakeProvider::new(FakeAnswer::Error(ErrorCode::AiOffline));
     fake.summarize(&SummaryReq { rec_id: "1-0".into(), lines: vec![line.clone()] }).unwrap();
     assert!(fake.last_user().unwrap().contains(S));
@@ -784,8 +792,9 @@ fn debug_of_text_carrying_types_shows_no_content() {
         format!("{sent:?}"),
         format!("{:?}", Context { sent: vec![sent.clone()] }),
         format!("{:?}", SuggestReq { paras: vec![para], from: pos.clone(), to: pos, prompt: text() }),
+        format!("{edit:?}"),
         format!("{change:?}"),
-        format!("{:?}", SuggestResp { id: "ai-1".into(), changes: vec![change], note: text() }),
+        format!("{:?}", SuggestResp { id: "ai-1".into(), changes: vec![change], note: text(), dropped: 0, more: 0 }),
         format!("{:?}", Prompt { system: "지시", user: text() }),
         format!("{fake:?}"),
     ];

@@ -1,6 +1,6 @@
 // 표 칸의 복사·붙여넣기(순수 함수): 칸 글 ↔ 엑셀이 쓰는 글(탭·줄바꿈), 다른 프로그램에 줄 표(HTML), 붙일 글이 칸 묶음인지,
 // 어느 칸에 무엇을 넣을지와 그 명령. 클립보드의 HTML은 표의 칸 글을 읽는 데만 쓰고(htmlGrid) 문서나 화면에 넣지 않는다.
-import { normalizeNewlines, type Copied } from '../edit/clipboard';
+import { copyOf, normalizeNewlines, type Copied } from '../edit/clipboard';
 import { nextPara, textToCmds } from '../edit/textCmds';
 import type { CellRange, EditCmd, TableCellBox, TextPos } from '../protocol';
 import { cellAt, expand, type Grid } from './grid';
@@ -131,7 +131,7 @@ const MARK = /^(?:|\(?(?:\d{1,3}(?:[.-]\d{1,3})*|[가-힣ㄱ-ㅎa-zA-Z]|[ivxlcdm
  *
  * HTML이 있으면 그것이 표 하나뿐일 때만 묶음이다. 글이 그 표의 격자와 같으면 글을 쓰고(빈칸과 탭이 그대로다), 어긋나면 격자를
  * 믿는다. HTML이 없으면 모든 줄의 칸 수가 같고 둘 이상일 때 묶음이다. 다만 첫 칸이 모두 비었거나 목록 표시뿐이면 들여쓴 문장이나
- * 번호 목록이다(칸 여럿을 골랐으면 `textBlock`이 다시 본다). 이 앱이 쓴 글 그대로면 무엇을 복사했는지로 정한다.
+ * 번호 목록이다(칸 여럿을 골랐으면 `textBlock`이 다시 본다). 이 앱이 쓴 글이면(`copyOf`) 무엇을 복사했는지로 정하고, 칸이면 복사한 글을 쓴다.
  */
 export function readClip(data: { text: string; html: string }, last: Copied | null): { text: string; block: Block | null } {
   const raw = normalizeNewlines(data.text);
@@ -143,9 +143,11 @@ export function readClip(data: { text: string; html: string }, last: Copied | nu
     if (rows.length === 1 && cols === 1) return { text: clean(rows[0][0]), block: null };
     return { text, block: rows.map((r) => [...r.map(clean), ...new Array<string>(cols - r.length).fill('')]) };
   };
+  const mine = copyOf(raw, [last]);
+  const source = mine?.cells ? mine.text : raw;
   if (data.html !== '') {
     const table = htmlTable(data.html);
-    const rows = parseTsv(raw);
+    const rows = parseTsv(source);
     // 구글 시트는 칸이 하나면 표가 아니라 span을 주고, 글은 칸처럼 감싼다.
     if (!table) return /\sdata-sheets-/.test(data.html) && rows.length === 1 && rows[0].length === 1 ? shape(rows) : none;
     // 칸 하나: 첫 값이 그 칸의 글이면 나머지는 합친 칸이 덮은 자리(탭과 줄바꿈)다. 아니면 감싸지 않은 여러 줄 글이다.
@@ -153,10 +155,9 @@ export function readClip(data: { text: string; html: string }, last: Copied | nu
     if (!table.grid || fits(rows, table.grid, table.broken)) return shape(rows);
     return table.nested ? none : shape(table.grid);
   }
-  const mine = last?.text === raw ? last : null;
   // 여느 글(대부분)은 나눠 보지 않는다.
   if (mine ? !mine.cells : !raw.includes('\t')) return none;
-  const rows = parseTsv(raw);
+  const rows = parseTsv(source);
   if (mine) return shape(rows);
   return rows[0].length > 1 && rows.every((r) => r.length === rows[0].length) && !rows.every((r) => MARK.test(r[0].trim())) ? shape(rows) : none;
 }

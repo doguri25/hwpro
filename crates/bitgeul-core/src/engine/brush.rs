@@ -298,7 +298,7 @@ fn para_flows(a: &ParaShape, b: &ParaShape) -> bool {
 }
 
 /// 글자 `[s, e)`의 모양 구간 `(처음, 끝, 번호)`. 글이 없는 문단이면 문단 끝 모양 하나.
-fn runs(p: &Paragraph, s: u32, e: u32) -> Vec<(u32, u32, u32)> {
+pub(super) fn runs(p: &Paragraph, s: u32, e: u32) -> Vec<(u32, u32, u32)> {
     if p.char_offsets.is_empty() {
         return vec![(0, 0, p.char_shapes.first().map_or(0, |r| r.char_shape_id))];
     }
@@ -323,6 +323,11 @@ impl Brush {
     /// 다른 문서에 입힐 것.
     pub fn away(&self) -> Brush {
         Brush { here: false, ..self.clone() }
+    }
+
+    /// 기억한 글자 모양. 번호들은 본보기를 뜬 문서의 것이다.
+    pub(super) fn chars(&self) -> &CharShape {
+        &self.look.chars
     }
 
     fn same_chars(&self, info: &DocInfo, id: u32) -> bool {
@@ -357,7 +362,8 @@ impl Brush {
             && same_border(from_one(&info.border_fills, s.border_fill_id), look.para_border.as_ref(), self.here)
     }
 
-    fn char_id(&self, info: &DocInfo) -> Option<u32> {
+    /// 이 모양의 번호. 문서에 없으면 `None`.
+    pub(super) fn char_id(&self, info: &DocInfo) -> Option<u32> {
         pick(self.look.char_id, 0..info.char_shapes.len() as u32, |i| self.same_chars(info, i))
     }
 
@@ -493,12 +499,12 @@ impl Brush {
         place(&mut info.para_shapes, &mut info.raw_stream_dirty, new) as u16
     }
 
-    /// 이 문서에 없어 옮기지 못하는 것들(글꼴, 머리, 탭, 테두리 차례).
-    pub(super) fn missing(&self, core: &DocumentCore) -> Vec<LeftOut> {
+    /// 글자 모양(`chars`)과 문단 모양(`paras`)을 입힐 때 이 문서에 없어 옮기지 못하는 것들(글꼴, 머리, 탭, 테두리 차례).
+    pub(super) fn missing(&self, core: &DocumentCore, chars: bool, paras: bool) -> Vec<LeftOut> {
         let info = &core.document().doc_info;
         let mut out = Vec::new();
         let mut border = false;
-        if self.char_id(info).is_none() {
+        if chars && self.char_id(info).is_none() {
             for (l, name) in self.look.fonts.iter().enumerate() {
                 let Some(name) = name else { continue };
                 let left = LeftOut::Font(name.clone());
@@ -508,7 +514,7 @@ impl Brush {
             }
             border |= self.char_border_id(info).is_none();
         }
-        if self.para_id(info).is_none() {
+        if paras && self.para_id(info).is_none() {
             if self.head_id(info).is_none() {
                 out.push(LeftOut::Head);
             }
@@ -632,6 +638,23 @@ pub(super) fn apply(core: &mut DocumentCore, t: &Target, stroke: &Stroke) -> Res
     .map_err(|e| EngineError::edit_failed(format!("서식 옮기기: {e}")))
 }
 
+/// 조합 중인 임시 글에 글자 모양을 입힌다(기록과 편집 지도에는 남기지 않는다). 넣느라 줄을 다시 잰 문단이라 늘 줄을 재는 길로 한다:
+/// 구역을 통째로 다시 맞추지 않아도 화면에 보인다.
+pub(super) fn dress(core: &mut DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
+    let targets = format::targets(core, cmd)?;
+    let jobs = plan(core, cmd, &targets)?.unwrap_or_default();
+    for (t, job) in targets.iter().zip(jobs) {
+        let Some(Job::Look(Stroke::Chars { pieces, .. })) = job else { continue };
+        let stroke = Stroke::Chars { pieces, flow: true };
+        if zone_edit::is_in(core, &t.pos) {
+            zone_edit::format_one(core, cmd, t, &Job::Look(stroke))?;
+        } else {
+            apply(core, t, &stroke)?;
+        }
+    }
+    Ok(())
+}
+
 /// 본문이나 칸 길 끝의 문단.
 pub(super) fn para_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Paragraph, EngineError> {
     let bad = EngineError::bad_position;
@@ -651,7 +674,11 @@ impl DocEngine {
             return Err(EngineError::new(ErrorCode::BadArgs, "서식을 뜰 수 없는 형식"));
         }
         let char_id = format_state::first_shape_id(&self.core, start, end)?;
-        let para_id = format::paragraph(&self.core, start)?.para_shape_id;
+        self.brush_of(char_id, format::paragraph(&self.core, start)?.para_shape_id)
+    }
+
+    /// 글자 모양 `char_id`와 문단 모양 `para_id`의 본보기.
+    pub(super) fn brush_of(&self, char_id: u32, para_id: u16) -> Result<Brush, EngineError> {
         let info = &self.core.document().doc_info;
         let lost = || EngineError::edit_failed("없는 모양을 가리키는 문단");
         let chars = info.char_shapes.get(char_id as usize).ok_or_else(lost)?.clone();

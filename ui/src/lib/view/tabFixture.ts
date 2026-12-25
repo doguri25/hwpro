@@ -11,7 +11,8 @@ let now: FakeBackend;
 
 /** `vi.mock('…/backend', fakeModule)`의 공장. */
 export async function fakeModule(original: () => Promise<unknown>): Promise<Record<string, unknown>> {
-  const backend = new Proxy({}, {
+  // 바탕이 여느 객체({})면 카드가 `$state`에 담을 때 Svelte가 다시 감싸 함수를 잃는다.
+  const backend = new Proxy(Object.create(null) as object, {
     get: (_t, k) => {
       const v = (now as unknown as Record<PropertyKey, unknown>)[k];
       return typeof v === 'function' ? v.bind(now) : v;
@@ -31,6 +32,10 @@ export interface FakeClipboard {
   board: string;
   changes: number | null;
   marks: boolean;
+  /** 우분투의 웹뷰(WebKitGTK)처럼 쓴다: 묶음 빈칸(U+00A0)이 보통 빈칸으로 적힌다. */
+  gtk: boolean;
+  /** 웹뷰가 복사 사건에서 쓴 글이 클립보드에 닿는다. */
+  put: (t: string) => void;
   /** `clipMark`처럼 답한다: 물은 때의 것을 조금 뒤에 준다. */
   mark: () => Promise<number | string | null>;
   read: () => Promise<string>;
@@ -47,9 +52,11 @@ export function pretend(): FakeClipboard {
     board: '',
     changes: 0,
     marks: false,
+    gtk: false,
+    put: (t) => void (os.board = os.gtk ? t.replace(/\u00a0/g, ' ') : t),
     mark: () => soon(os.changes ?? (!os.marks ? null : os.board === '' ? '' : `지문 ${os.board}`)),
     read: async () => os.board,
-    write: async (t) => void (os.board = t),
+    write: async (t) => os.put(t),
     outside: (t) => {
       window.dispatchEvent(new Event('blur'));
       os.board = t;
@@ -117,11 +124,15 @@ function likeCore(fake: FakeBackend, delay: { edit: number; ask: number }): (id:
   return (id, until) => void lines.set(id, (lines.get(id) ?? Promise.resolve()).then(() => until));
 }
 
-/** 표 문서(`가.hwp`: 문단 1에 3×3 표, 첫 줄 앞 두 칸은 합침)와 여느 문서(`나.hwp`)를 연 앱. 첫 탭이 앞에 있다. */
-export async function startApp(App: Component, delay = { edit: 0, ask: 0 }) {
+/**
+ * 표 문서(`가.hwp`: 문단 1에 3×3 표, 첫 줄 앞 두 칸은 합침)와 여느 문서(`나.hwp`)를 연 앱. 첫 탭이 앞에 있다. `before`는 앱을 띄우기
+ * 앞서 문서를 꾸미거나 더한다.
+ */
+export async function startApp(App: Component, delay = { edit: 0, ask: 0 }, before?: (fake: FakeBackend, second: DocId) => Promise<void>) {
   const fake = (now = new FakeBackend({ clock: () => 0 }));
   const a = fake.addTableSample('가.hwp').docId;
   const b = fake.addEditable('나.hwp', ['둘째 문서']).docId;
+  await before?.(fake, b);
   const app = mount(App, { target: document.body });
   const flush = async (ms = 0) => {
     await sleep(ms);
@@ -154,6 +165,8 @@ export async function startApp(App: Component, delay = { edit: 0, ask: 0 }) {
   const press = (x: number, y: number) => {
     const init = { ...point(x, y), button: 0, buttons: 1, bubbles: true, cancelable: true };
     view().dispatchEvent(new PointerEvent('pointerdown', init));
+    // 브라우저는 사건 사이마다 밀린 화면 고침을 한다.
+    flushSync();
     window.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }));
     flushSync();
   };
@@ -234,6 +247,12 @@ export function commit(ta: HTMLElement, text: string) {
   flushSync();
 }
 
+/** 조합한 채 떠난 문서의 숨은 칸에 웹킷이 확정 글을 넣는다(끝을 알리는 compositionend는 오지 않는다). */
+export function commitLeft(ta: HTMLElement, text: string) {
+  ta.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromComposition', data: text, isComposing: true, bubbles: true, cancelable: true }));
+  flushSync();
+}
+
 /** 시험마다 화면을 새로 꾸미고 치운다. `os`는 운영체제 클립보드, `setup`은 앱을 띄운다. */
 export function tabApps() {
   let os: ReturnType<typeof pretend>;
@@ -255,9 +274,9 @@ export function tabApps() {
   });
   return {
     os: () => os,
-    setup: async (delay = { edit: 40, ask: 2 }) => {
+    setup: async (delay = { edit: 40, ask: 2 }, before?: Parameters<typeof startApp>[2]) => {
       const { default: App } = await import('../../App.svelte');
-      const s = await startApp(App, delay);
+      const s = await startApp(App, delay, before);
       open.push(s);
       return s;
     },

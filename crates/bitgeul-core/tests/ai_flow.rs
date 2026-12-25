@@ -118,7 +118,7 @@ fn reply(changes: Value) -> String {
 // ---- 문서 조각 ----
 
 fn para(n: u32, text: &str) -> ParaText {
-    ParaText { at: ParaRef { section: 0, para: n, cell: vec![] }, text: text.into() }
+    ParaText { at: ParaRef { section: 0, para: n, cell: vec![] }, text: text.into(), locked: false }
 }
 
 fn pos(n: u32, offset: u32) -> TextPos {
@@ -184,10 +184,11 @@ fn refusal_gives_ai_refused() {
     assert_eq!(provider(&server).suggest(&req()), Err(ErrorCode::AiRefused));
 }
 
+/// 길어서 잘린 답이다. 거절이 아니라 나눠 고르라고 알린다.
 #[test]
-fn max_tokens_gives_refused() {
+fn max_tokens_gives_too_long() {
     let server = serve(200, message("{\"changes\":[", "max_tokens"), Duration::ZERO);
-    assert_eq!(provider(&server).suggest(&req()), Err(ErrorCode::AiRefused));
+    assert_eq!(provider(&server).suggest(&req()), Err(ErrorCode::AiTooLong));
 }
 
 /// 계획의 이름 `401_gives_key_invalid`는 Rust 함수 이름이 숫자로 시작할 수 없어 앞에 `http_`를 붙였다.
@@ -196,6 +197,37 @@ fn http_401_gives_key_invalid() {
     let body = json!({ "type": "error", "error": { "type": "authentication_error", "message": "invalid x-api-key" } });
     let server = serve(401, body.to_string(), Duration::ZERO);
     assert_eq!(provider(&server).suggest(&req()), Err(ErrorCode::AiKeyInvalid));
+}
+
+/// 머리말에 실을 수 없는 글자가 든 키는 보내지 않는다. 연결 탓이 아니라 키 탓이라고 한다.
+#[test]
+fn key_with_letters_a_header_cannot_carry_is_invalid() {
+    let server = ok_server(&reply(json!([])));
+    let store = Arc::new(MemoryStore::new());
+    store.set(SecretKey::Anthropic, "가짜 키").unwrap();
+    let p = ClaudeProvider::new(store).with_test_server(&server.base).unwrap();
+    assert_eq!(p.suggest(&req()), Err(ErrorCode::AiKeyInvalid));
+    assert_eq!(server.accepted.load(Ordering::SeqCst), 0);
+}
+
+/// 상태 코드로만 가른다. 오류 글(사용자 글이 섞일 수 있고 바뀔 수 있다)은 읽지 않는다.
+#[test]
+fn status_decides_the_error_code() {
+    let body = json!({ "type": "error", "error": { "type": "api_error", "message": "rate_limit_error billing_error" } }).to_string();
+    for (status, code) in [
+        (429, ErrorCode::AiLimit),
+        (402, ErrorCode::AiLimit),
+        (403, ErrorCode::AiKeyInvalid),
+        (500, ErrorCode::AiOffline),
+        (503, ErrorCode::AiOffline),
+        (529, ErrorCode::AiOffline),
+        (400, ErrorCode::AiRefused),
+        (413, ErrorCode::AiRefused),
+    ] {
+        let server = serve(status, body.clone(), Duration::ZERO);
+        assert_eq!(provider(&server).suggest(&req()), Err(code), "{status}");
+        assert_eq!(server.accepted.load(Ordering::SeqCst), 1, "{status}: 다시 보내지 않는다");
+    }
 }
 
 #[test]
@@ -375,13 +407,46 @@ fn document_text_with_closing_tag_cannot_break_frame() {
     assert_eq!(resp.changes[0].start.para, 1);
 }
 
+/// 한 번에 50곳까지만 살핀다. 살피지 않은 것은 문서에 넣을 수 없는 것과 따로 센다.
+#[test]
+fn changes_past_the_limit_are_counted_apart() {
+    let paras: Vec<ParaText> = (0..60).map(|n| para(n, "문장 하나")).collect();
+    let last = 59;
+    let ask = |n: u32, bad: &[u32]| {
+        let changes: Vec<Value> = (0..n)
+            .map(|k| json!({ "paragraph": format!("p0.{k}"), "find": if bad.contains(&k) { "없는 글" } else { "하나" }, "replace": "둘", "reason": "" }))
+            .collect();
+        let server = ok_server(&reply(json!(changes)));
+        let r = SuggestReq { paras: paras.clone(), from: pos(0, 0), to: pos(last, 5), prompt: "고쳐 줘".into() };
+        provider(&server).suggest(&r).map(|r| (r.changes.len(), r.dropped, r.more))
+    };
+    assert_eq!(ask(50, &[]), Ok((50, 0, 0)));
+    assert_eq!(ask(51, &[]), Ok((50, 0, 1)));
+    assert_eq!(ask(60, &[3, 7, 55]), Ok((48, 2, 10)));
+}
+
 #[test]
 fn timeout_gives_ai_timeout() {
     let server = serve(200, message(&reply(json!([])), "end_turn"), Duration::from_secs(3));
     let p = provider(&server).with_timeout(Duration::from_millis(300));
     let t = std::time::Instant::now();
-    assert_eq!(p.suggest(&req()), Err(ErrorCode::AiTimeout));
+    // 짧게 고르면 바탕만큼만 기다린다.
+    assert_eq!(p.suggest(&SuggestReq { to: pos(1, 10), ..req() }), Err(ErrorCode::AiTimeout));
     assert!(t.elapsed() < Duration::from_secs(2), "시간 제한에서 그만둔다: {:?}", t.elapsed());
+}
+
+/// 많이 고르면 답도 길다. 시간 제한은 고른 글의 길이만큼 늘고, 앞뒤 문단의 길이로는 늘지 않는다.
+#[test]
+fn timeout_grows_with_the_selection() {
+    let long = "가".repeat(3000);
+    let paras = vec![para(0, &long), para(1, &format!("{long}끝"))];
+    let ask = |from: u32| {
+        let server = serve(200, message(&reply(json!([{ "paragraph": "p0.1", "find": "끝", "replace": "마침", "reason": "" }])), "end_turn"), Duration::from_millis(900));
+        let r = SuggestReq { paras: paras.clone(), from: pos(1, from), to: pos(1, 3001), prompt: "고쳐 줘".into() };
+        provider(&server).with_timeout(Duration::from_millis(400)).suggest(&r).map(|r| r.changes.len())
+    };
+    assert_eq!(ask(3000), Err(ErrorCode::AiTimeout));
+    assert_eq!(ask(0), Ok(1));
 }
 
 #[test]
@@ -400,6 +465,10 @@ fn fake_provider_appends_to_selection_without_socket() {
     assert_eq!(resp.changes.len(), 1);
     assert_eq!(resp.changes[0].replace, "2026. 12. 18.(금) (고침)");
     assert_eq!((resp.changes[0].start.clone(), resp.changes[0].end.clone()), (pos(1, 7), pos(1, 23)));
+    // 여러 문단을 고르면 글이 있는 문단마다 하나씩(여러 곳 카드를 보는 화면 시험이 쓴다).
+    let paras = vec![para(0, "첫 문단입니다."), para(1, ""), para(2, "끝.")];
+    let resp = fake.suggest(&SuggestReq { paras, from: pos(0, 2), to: pos(2, 1), ..req() }).unwrap();
+    assert_eq!(resp.changes.iter().map(|c| c.replace.as_str()).collect::<Vec<_>>(), ["문단입니다. (고침)", "끝 (고침)"]);
     fake.set(FakeAnswer::Error(ErrorCode::AiOffline));
     assert_eq!(fake.suggest(&r), Err(ErrorCode::AiOffline));
 }
@@ -422,4 +491,154 @@ fn text_before_fallback_switch_is_ignored() {
     let resp = provider(&server).suggest(&req()).unwrap();
     assert_eq!(resp.changes.len(), 1);
     assert_eq!(resp.changes[0].replace, "(수)");
+}
+
+// ---- 바뀐 글자만 바꾸기(`edits`) ----
+
+/// 문단 `text`의 `find`를 `replace`로 바꾸자는 답에서 문서에 넣을 것: (시작, 끝, 옛 글, 새 글).
+fn edits_of(text: &str, find: &str, replace: &str) -> Vec<(u32, u32, String, String)> {
+    let len = text.chars().count() as u32;
+    let r = SuggestReq { paras: vec![para(0, text)], from: pos(0, 0), to: pos(0, len), prompt: "고쳐".into() };
+    let fake = FakeProvider::new(FakeAnswer::Json(reply(json!([
+        { "paragraph": "p0.0", "find": find, "replace": replace, "reason": "" }
+    ]))));
+    let resp = fake.suggest(&r).unwrap();
+    let c = &resp.changes[0];
+    assert_eq!((c.find.as_str(), c.replace.as_str()), (find, replace), "보일 글은 그대로다");
+    let chars: Vec<char> = text.chars().collect();
+    let slice = |a: u32, b: u32| chars[a as usize..b as usize].iter().collect::<String>();
+    // 넣은 뒤의 글은 `find` 자리만 `replace`로 바뀐 것과 같다. 서로 겹치지 않고 비지 않는다.
+    let (mut out, mut last) = (String::new(), 0);
+    for e in &c.edits {
+        assert!(last <= e.start.offset && e.start.offset < e.end.offset, "{e:?}");
+        assert!(c.start.offset <= e.start.offset && e.end.offset <= c.end.offset, "{e:?}");
+        assert_eq!(slice(e.start.offset, e.end.offset), e.expect);
+        out += &slice(last, e.start.offset);
+        out += &e.text;
+        last = e.end.offset;
+    }
+    out += &slice(last, len);
+    let want = slice(0, c.start.offset) + replace + &slice(c.end.offset, len);
+    assert_eq!(out, want);
+    c.edits.iter().map(|e| (e.start.offset, e.end.offset, e.expect.clone(), e.text.clone())).collect()
+}
+
+fn e(a: u32, b: u32, old: &str, new: &str) -> (u32, u32, String, String) {
+    (a, b, old.into(), new.into())
+}
+
+#[test]
+fn edits_cut_the_same_head_and_tail() {
+    // 앞만 다름, 뒤만 다름, 가운데만 다름.
+    assert_eq!(edits_of("오전 회의", "오전 회의", "오후 회의"), [e(1, 2, "전", "후")]);
+    assert_eq!(edits_of("회의 오전", "회의 오전", "회의 저녁"), [e(3, 5, "오전", "저녁")]);
+    assert_eq!(edits_of("기한: 12. 1.까지", "기한: 12. 1.까지", "기한: 12. 15.까지"), [e(8, 9, "1", "15")]);
+    // 모두 다르면 통째로.
+    assert_eq!(edits_of("가나", "가나", "다라마"), [e(0, 2, "가나", "다라마")]);
+}
+
+#[test]
+fn edits_that_only_insert_keep_a_neighbour_as_anchor() {
+    // 왼쪽 글자를 닻으로 남긴다. 왼쪽이 없으면 오른쪽.
+    assert_eq!(edits_of("회의실", "회의실", "회의실 예약"), [e(2, 3, "실", "실 예약")]);
+    assert_eq!(edits_of("회의실", "회의실", "대회의실"), [e(0, 1, "회", "대회")]);
+    // 고른 범위 밖의 글자를 닻으로 쓰지 않는다.
+    assert_eq!(edits_of("가 회의", "회의", "큰 회의"), [e(2, 3, "회", "큰 회")]);
+    // 같은 닻을 둘이 나누어 쓰지 않는다.
+    assert_eq!(edits_of(".", ".", "가.나"), [e(0, 1, ".", "가.나")]);
+}
+
+#[test]
+fn edits_that_only_delete_have_empty_text() {
+    assert_eq!(edits_of("아주 큰 방", "아주 큰 방", "큰 방"), [e(0, 3, "아주 ", "")]);
+    assert_eq!(edits_of("큰 방 안에", "큰 방 안에", "큰 방"), [e(3, 6, " 안에", "")]);
+}
+
+#[test]
+fn edits_keep_equal_words_in_the_middle() {
+    let old = "기한: 12. 1.까지 장소: 시청 강당";
+    let new = "기한: 2027. 1. 15.까지 장소: 도청 회의실";
+    let got = edits_of(old, old, new);
+    let kept = old.chars().position(|c| c == '장').unwrap() as u32;
+    assert!(got.len() >= 2 && got.iter().all(|(a, b, _, _)| *b <= kept || kept + 3 < *a), "장소:는 그대로다: {got:?}");
+    // 낱말 안에서도 바뀐 글자만.
+    assert_eq!(edits_of("회의를 열어 자료를 본다", "회의를 열어 자료를 본다", "회의가 열려 자료를 본다"), [
+        e(2, 3, "를", "가"),
+        e(5, 6, "어", "려"),
+    ]);
+}
+
+/// 이모지와 결합 글자는 묶음째로만 자른다.
+#[test]
+fn edits_never_split_a_grapheme() {
+    // 가족 이모지 둘은 앞의 두 스칼라(남자, 이음 글자)가 같다.
+    let (a, b) = ("\u{1F468}\u{200D}\u{1F469}", "\u{1F468}\u{200D}\u{1F467}");
+    assert_eq!(edits_of(&format!("가{a}나"), &format!("가{a}나"), &format!("가{b}나")), [e(1, 4, a, b)]);
+    // e + 결합 악센트.
+    assert_eq!(edits_of("xe\u{301}y", "xe\u{301}y", "xe\u{300}y"), [e(1, 3, "e\u{301}", "e\u{300}")]);
+    // 넣기의 닻도 묶음째.
+    assert_eq!(edits_of(a, a, &format!("{a}나")), [e(0, 3, a, &format!("{a}나"))]);
+}
+
+/// 글자 묶음을 가르는 `find`는 버린다.
+#[test]
+fn find_that_splits_a_grapheme_is_dropped() {
+    let text = "xe\u{301}y";
+    let r = SuggestReq { paras: vec![para(0, text)], from: pos(0, 0), to: pos(0, 4), prompt: "고쳐".into() };
+    let fake = FakeProvider::new(FakeAnswer::Json(reply(json!([
+        { "paragraph": "p0.0", "find": "xe", "replace": "a", "reason": "" },
+        { "paragraph": "p0.0", "find": "y", "replace": "z", "reason": "" }
+    ]))));
+    let resp = fake.suggest(&r).unwrap();
+    assert_eq!(resp.changes.len(), 1);
+    assert_eq!(resp.changes[0].find, "y");
+}
+
+/// 문단 `text`를 통째로 `replace`로 바꾸자는 답 하나를 받는지.
+fn takes(text: &str, replace: &str) -> bool {
+    let len = text.chars().count() as u32;
+    let r = SuggestReq { paras: vec![para(0, text)], from: pos(0, 0), to: pos(0, len), prompt: "고쳐".into() };
+    let fake = FakeProvider::new(FakeAnswer::Json(reply(json!([
+        { "paragraph": "p0.0", "find": text, "replace": replace, "reason": "" }
+    ]))));
+    match fake.suggest(&r) {
+        Ok(resp) => resp.changes.len() == 1,
+        Err(code) => {
+            assert_eq!(code, ErrorCode::AiNotFound);
+            false
+        }
+    }
+}
+
+/// 문단 안의 줄 나눔(Shift+Enter)은 그대로 둔 답만 받는다.
+#[test]
+fn line_breaks_stay_where_they_are() {
+    let text = "서울시 중구\n전화 문이";
+    assert_eq!(edits_of(text, text, "서울시 중구\n전화 문의"), [e(11, 12, "이", "의")]);
+    // 줄 나눔 바로 뒤에 넣는 글은 줄 나눔을 닻으로 쓰지 않는다.
+    assert_eq!(edits_of(text, text, "서울시 중구\n새 전화 문이"), [e(7, 8, "전", "새 전")]);
+    assert!(!takes(text, "서울시\n중구\n전화 문이"), "더한 답");
+    assert!(!takes(text, "서울시 중구 전화 문이"), "지운 답");
+    assert!(!takes("서울시 중구", "서울시\r\n중구"));
+}
+
+/// 카드에 보이지 않거나 글의 차례를 뒤집는 글자를 새로 넣는 제안은 버린다. 원래 있던 것과 이모지는 괜찮다.
+#[test]
+fn hidden_letters_the_text_did_not_have_are_dropped() {
+    for bad in ["금액 \u{202E}001원", "금\u{200B}액 100원", "금액 100원\u{3164}", "금액 100원\u{E0041}", "금\u{200D}액 200원"] {
+        assert!(!takes("금액 100원", bad), "{bad:?}");
+    }
+    assert!(takes("금\u{200B}액 100원", "금\u{200B}액 200원"), "원래 있던 것");
+    assert!(!takes("금\u{200B}액 100원", "금\u{200B}액 2\u{200B}00원"), "하나 더");
+    assert!(takes("금\u{200B}액 100원", "금액 100원"), "지우기");
+    assert!(takes("가족", "가족 \u{1F468}\u{200D}\u{1F469}"));
+    // 버린 것은 세고, 까닭과 알림 글에서는 숨은 글자를 뺀다.
+    let r = SuggestReq { paras: vec![para(0, "가나 다라")], from: pos(0, 0), to: pos(0, 5), prompt: "고쳐".into() };
+    let answer = json!({ "note": "고\u{202E}침", "changes": [
+        { "paragraph": "p0.0", "find": "가나", "replace": "가\u{2066}나", "reason": "" },
+        { "paragraph": "p0.0", "find": "다라", "replace": "마바", "reason": "까\u{200B}닭" }
+    ] });
+    let resp = FakeProvider::new(FakeAnswer::Json(answer.to_string())).suggest(&r).unwrap();
+    assert_eq!((resp.changes.len(), resp.dropped), (1, 1));
+    assert_eq!((resp.changes[0].reason.as_str(), resp.note.as_str()), ("까닭", "고침"));
 }

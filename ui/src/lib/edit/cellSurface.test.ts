@@ -10,6 +10,7 @@ import { tableKey, type TableHost } from '../table/tableRoutes';
 import { TableSession } from '../table/tableSession.svelte';
 import { noteCopy } from './copies';
 import { drained, EditorSession } from './editor.svelte';
+import { holdAnswer } from './holdAnswer';
 import EditSurface from './EditSurface.svelte';
 import type { PagePlace } from './geometry';
 import PaperMenu from './PaperMenu.svelte';
@@ -172,23 +173,27 @@ describe('붙이는 동안과 붙인 뒤', () => {
   };
 
   test('뒤에 시작한 한글 조합은 붙이는 묶음이 나가도 남고, 편집 세션이 내려가면 문서에 들어간다', async () => {
-    for (const text of ['보통', '1\t2']) {
-      const { fake, docId, editor, ta, texts } = await setup();
-      // 가짜는 칸 안 조합을 모른다: 핵심부처럼 받아 준다.
-      const whole = fake.docCompose.bind(fake);
-      fake.docCompose = (id, pos, t, after) =>
-        pos.cell.length === 0 ? whole(id, pos, t, after) : Promise.resolve({ docId: id, revision: editor.revision, pageCount: 1, caret: { pos: { ...pos, offset: pos.offset + t.length }, rect: null } } as unknown as EditResult);
-      await editor.caretAt(body);
-      fake.setLatency(10);
-      typed(ta, '앞');
-      clip(ta, 'paste', { 'text/plain': text });
-      compose(ta, '가');
-      await wait(150);
-      expect(editor.composing).toBe('가');
-      editor.dispose();
-      await drained(docId);
-      if (text === '보통') expect(fake.textOf(docId)[6]).toBe('앞보통가표 뒤 문단입니다.');
-      else expect(texts(1)).toEqual([['1가', '2']]);
+    // 친 글, 표 만들기, 채우기의 답을 하나씩 붙든 채 내려간다. 0이면 모두 끝난 뒤다.
+    for (const [text, nths] of [['보통', [0, 1, 2]], ['1\t2', [0, 1, 2, 3]]] as const) {
+      for (const nth of nths) {
+        const { fake, docId, editor, ta, texts } = await setup();
+        // 가짜는 칸 안 조합을 모른다: 핵심부처럼 받아 준다.
+        const whole = fake.docCompose.bind(fake);
+        fake.docCompose = (id, pos, t, after) =>
+          pos.cell.length === 0 ? whole(id, pos, t, after) : Promise.resolve({ docId: id, revision: editor.revision, pageCount: 1, caret: { pos: { ...pos, offset: pos.offset + t.length }, rect: null } } as unknown as EditResult);
+        await editor.caretAt(body);
+        const h = holdAnswer(fake, 'docEdit', nth);
+        typed(ta, '앞');
+        clip(ta, 'paste', { 'text/plain': text });
+        compose(ta, '가');
+        await (nth ? h.asked : editor.idle());
+        expect(editor.composing).toBe('가');
+        editor.dispose();
+        h.free();
+        await drained(docId);
+        if (text === '보통') expect(fake.textOf(docId)[6], `${nth}`).toBe('앞보통가표 뒤 문단입니다.');
+        else expect(texts(1), `${nth}`).toEqual([['1가', '2']]);
+      }
     }
   });
 

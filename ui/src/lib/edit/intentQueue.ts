@@ -1,27 +1,31 @@
 // 의도 줄: 문서마다 요청은 하나만 난다. 그동안 온 의도는 여기서 기다리며 합쳐진다.
 // 의도는 보낼 때(take 뒤) 최신 커서·선택으로 명령이 된다.
 import type { BackendError } from '../backend';
-import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Motion, TextPos } from '../protocol';
+import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Motion, RichCopy, TextPos } from '../protocol';
 import { pendingCmd, samePending } from '../format/pending';
-import type { Later } from './clipboard';
+import type { Copied, Later } from './clipboard';
 import type { ZoneToolId } from './zoneText';
 
 export type Intent =
   /** `pending`: 선택 없이 켠 글자 모양(다음 글 모양, T15). 있으면 넣은 글만 덮는 `FormatChars`를 함께 보낸다. */
-  | { kind: 'type'; text: string; pending?: CharProps } | { kind: 'compose'; text: string }
+  /** `later`: 아직 끝나지 않은 조합의 글. 제 차례에 그 끝을 기다린다(`text`는 그동안 보일 글). */
+  | { kind: 'type'; text: string; pending?: CharProps; later?: Promise<string> } | { kind: 'compose'; text: string }
   /** `by`: 한 글자가 아니라 거기까지 지운다(낱말, 줄 처음). 고른 글이 있으면 `by`와 관계없이 그것을 지운다. */
   /** `soft`: 문단은 그대로 두고 그 안에서 줄만 나눈다(Shift+Enter). */
   | { kind: 'enter'; soft?: true } | { kind: 'backspace'; by?: 'wordLeft' | 'lineStart' } | { kind: 'delete'; by?: 'wordRight' }
   /** 커서 자리에서 새 쪽을 시작한다. `done`: 나눴으면(이미 나뉜 자리도) true, 거절·버림·칸 안이면 false. */
   | { kind: 'pageBreak'; done?: (ok: boolean) => void }
   /** `later`가 있으면 보낼 때 그 글(null이면 text)을 붙인다(아직 클립보드에 쓰는 중인 앞선 복사의 글). */
-  | { kind: 'paste'; text: string; later?: Later } | { kind: 'cut' } | { kind: 'eraseSelection' }
+  /** `rich`가 있으면 서식까지 붙인다(이 앱이 복사한 글일 때). `known`은 누른 때의 마지막 복사(`lastCopy`)다. */
+  /** `pending`은 붙이는 글에 입힐 다음 글 모양(`type`과 같다). 줄이 제 차례에 싣고, 서식까지 붙일 때는 쓰지 않는다. */
+  | { kind: 'paste'; text: string; later?: Later; rich?: { known: Copied | null }; pending?: CharProps | null } | { kind: 'cut' } | { kind: 'eraseSelection' }
   | { kind: 'undo' } | { kind: 'redo' }
   | { kind: 'move'; motion: Motion; extend: boolean }
   /** 지금 커서가 든 글의 처음부터 끝까지 고른다(머리말·꼬리말이면 그 안에서만). */
   | { kind: 'selectAll' }
   /** `zone`: 누른 곳이 그 여백이다. 같은 여백에 들어가 있을 때만 그 안에 커서를 놓고, 아니면 전과 같이 본문의 누르기다. */
-  | { kind: 'place'; page: number; x: number; y: number; extend: boolean; zone?: MarginKind }
+  /** `body`: 사람이 누른 것이 아니다(`/쪽 N`). 그 자리가 본문이 아니면(각주·미주·글상자) 커서도 말도 없이 그대로 둔다. */
+  | { kind: 'place'; page: number; x: number; y: number; extend: boolean; zone?: MarginKind; body?: true }
   /** 그 쪽의 머리말(꼬리말)에 들어간다. `at`(쪽 px)이 없으면 처음 자리. `after`가 끝나기를 기다렸다 묻는다. 끝나면(버려져도) `done`. */
   | { kind: 'enterZone'; page: number; which: MarginKind; at?: { x: number; y: number }; after?: Promise<Caret | null>; done: (r: ZoneEntry) => void }
   /** 머리말·꼬리말에서 들어오기 전 본문 자리로 나온다. */
@@ -40,12 +44,15 @@ export type Intent =
   | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); zone?: CaretZone; done: () => void }
   /**
    * 제 차례의 일(`inTurn`. 표 글쇠 따위): 줄 차례가 오면 그때의 커서로 `ready`를 기다리고(줄은 그동안 멈춘다), 이어 `act`를
-   * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. 끝나면(버려져도) `done`.
+   * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. `through`면 세션이 내려가도 한다. `lands`면 누른 곳을 묻는
+   * 것이라 커서를 놓는 의도로 친다. 끝나면(버려져도) `done`.
    */
-  | { kind: 'turn'; ready: (here: TextPos | null) => Promise<unknown>; act: (here: TextPos | null) => void; done: () => void }
+  | { kind: 'turn'; ready: (here: TextPos | null) => Promise<unknown>; act: (here: TextPos | null) => void; through?: boolean; lands?: boolean; done: () => void }
   | { kind: 'extendTo'; page: number; x: number; y: number }
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
   | { kind: 'probe'; done: (text: string | null) => void }
+  /** 그때의 선택을 글자·문단 모양까지 핵심부에 기억시킨다(`docCopyRich`). 기억하지 못했으면 null. 문서도 화면도 바꾸지 않는다. */
+  | { kind: 'remember'; done: (r: RichCopy | null) => void }
   /** 명령 묶음(모두 바꾸기): 줄 순서대로 한 요청으로 보낸다. 선택은 지우지 않는다. 거절이면 `done(null, 오류)`, 줄이 버려지면 `done(null, null)`. */
   /**
    * `build`가 있으면 명령은 제 차례에 만든다. `stay`가 있으면 뒤늦게 끼어드는 넣기(사진)다: 조합을 끊지 않고, 제 차례에
@@ -75,7 +82,7 @@ export interface FormatOutcome<S extends FormatStep = FormatStep> {
 
 /** 줄에서 버리는 의도에 답한다. 기다리던 물음·묶음·모양 명령은 null이다. */
 function answer(i: Intent): void {
-  if (i.kind === 'probe') i.done(null);
+  if (i.kind === 'probe' || i.kind === 'remember') i.done(null);
   else if (i.kind === 'batch') i.done(null, null);
   else if (i.kind === 'format') i.done(null);
   else if (i.kind === 'pageBreak') i.done?.(false);
@@ -85,11 +92,14 @@ function answer(i: Intent): void {
 }
 
 /** 커서가 놓일 곳을 새로 정하는 의도. 이 뒤의 입력은 그곳에 하는 것이다. */
-export const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'enterZone', 'leaveZone']);
+const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'enterZone', 'leaveZone']);
+export const places = (i: Intent): boolean => PLACES.has(i.kind) || lands(i);
+/** 누른 곳에 무엇이 있는지 묻는 제 차례의 일(`pressTurn`)인가. */
+export const lands = (i: Intent): boolean => i.kind === 'turn' && i.lands === true;
 /** 글을 고를 수 있는 의도(`turn`은 무엇을 할지 모른다). */
 export const picks = (i: Intent): boolean => ['extendTo', 'selectAll', 'turn'].includes(i.kind) || ((i.kind === 'move' || i.kind === 'place') && i.extend);
 /** 지금 자리에 하는 입력이 아닌 의도. */
-const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'batch', 'tidy', 'turn']);
+const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'remember', 'batch', 'tidy', 'turn']);
 
 export class IntentQueue {
   private items: Intent[] = [];
@@ -113,10 +123,10 @@ export class IntentQueue {
   take(): Intent | null {
     if (this.flying || this.items.length === 0) return null;
     let i = this.items.shift()!;
-    if (i.kind === 'type') {
+    if (i.kind === 'type' && !i.later) {
       let text = i.text;
       const pending = i.pending;
-      for (let n = this.items[0]; n?.kind === 'type' && samePending(n.pending, pending); n = this.items[0]) {
+      for (let n = this.items[0]; n?.kind === 'type' && !n.later && samePending(n.pending, pending); n = this.items[0]) {
         text += n.text;
         this.items.shift();
       }
@@ -135,7 +145,7 @@ export class IntentQueue {
 
   /** 지금 자리에 하려던 입력만 버린다: 커서를 새로 놓는 의도 앞까지. */
   dropInput(): void {
-    const n = this.items.findIndex((i) => PLACES.has(i.kind));
+    const n = this.items.findIndex(places);
     const head = this.items.splice(0, n < 0 ? this.items.length : n);
     this.items.unshift(...head.filter((i) => NOT_INPUT.has(i.kind)));
     head.filter((i) => !NOT_INPUT.has(i.kind)).forEach(answer);

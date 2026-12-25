@@ -4,8 +4,14 @@
   import { onMount } from 'svelte';
   import type { MemoSession } from './memoSession.svelte';
   import { MEMO_TEXT } from './memoText';
+  import { repeats } from '../heldKey';
 
-  let { session, onclose }: { session: MemoSession; onclose: () => void } = $props();
+  let { session, back = false, onclose }: {
+    session: MemoSession;
+    /** 다른 카드에 내주었던 자리로 돌아왔다: 초점을 가져가지 않는다. */
+    back?: boolean;
+    onclose: () => void;
+  } = $props();
 
   let list = $state<HTMLElement>();
   const memos = $derived(session.shown?.memos ?? []);
@@ -14,7 +20,9 @@
   export function focus(): void {
     list?.focus({ preventScroll: true });
   }
-  onMount(focus);
+  onMount(() => {
+    if (!back) focus();
+  });
 
   $effect(() => {
     list?.querySelector(`#memo-${session.at}`)?.scrollIntoView?.({ block: 'nearest' });
@@ -28,7 +36,7 @@
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     const to = { ArrowDown: session.at + 1, ArrowUp: session.at - 1, Home: 0, End: memos.length - 1 }[e.key];
     if (to !== undefined) session.select(to);
-    else if (e.key === 'Enter' && !e.repeat) go();
+    else if (e.key === 'Enter' && !repeats(e)) go();
     else if (e.key === 'Escape') onclose();
     else return;
     e.preventDefault();
@@ -36,7 +44,9 @@
   }
 </script>
 
-<section class="card glass" aria-label={MEMO_TEXT.title(total)} data-testid="memo-card">
+<!-- 제목이나 빈 곳을 눌러도 초점이 카드에 남아 적힌 글쇠가 듣는다(Tab으로는 멈추지 않는다). -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+<section class="card glass" aria-label={MEMO_TEXT.title(total)} tabindex="-1" {onkeydown} data-testid="memo-card">
   <h2>{MEMO_TEXT.title(total)}</h2>
   <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
   <ul
@@ -45,7 +55,6 @@
     tabindex="0"
     aria-label={MEMO_TEXT.title(total)}
     aria-activedescendant="memo-{session.at}"
-    {onkeydown}
   >
     {#each memos as m, i (i)}
       <!-- 글쇠는 목록이 받는다. -->
@@ -69,6 +78,7 @@
     position: absolute; right: 39px; top: 96px; width: 306px; max-height: min(560px, calc(100vh - 230px));
     display: flex; flex-direction: column; padding: 18px 14px 14px; border-radius: 24px; background: var(--glass-card); z-index: 3;
   }
+  .card:focus { outline: none; }
   h2 { margin: 0 7px 10px; font-size: 17px; line-height: 1.25; font-weight: 700; }
   ul { flex: 1 1 auto; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; border-radius: 13px; }
   ul:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

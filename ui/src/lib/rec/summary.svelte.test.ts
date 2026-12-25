@@ -151,7 +151,7 @@ describe('SummarySession', () => {
       ['AI_NO_KEY', '/설정에서 API 키를 넣으면 AI가 도와줍니다.'],
       ['NO_TRANSCRIPT', '받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.'],
       ['REC_BUSY', '녹음을 멈춘 뒤에 요약할 수 있습니다.'],
-      ['BAD_ARGS', '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.'],
+      ['AI_TOO_LONG', '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.'],
     ];
     for (const [code, text] of want) {
       s.backend.summaryRejects.push(code as never);
@@ -403,6 +403,26 @@ describe('insertLines', () => {
       e.ed.dispatch({ kind: 'undo' });
       await e.ed.idle();
       expect(await e.all(), why).toEqual(paras);
+    }
+  });
+
+  test('누름틀로 시작하는 문단이면 틀에 들지 않게 나눈 뒤에 넣는다', async () => {
+    const split = (p: ReturnType<typeof at>) => ({ kind: 'SplitParagraph', at: p });
+    const type = (p: ReturnType<typeof at>, text: string) => ({ kind: 'InsertText', at: p, text });
+    for (const [para, cmds, want] of [
+      // 틀뿐인 문단은 글이 없어 빈 문단처럼 보인다. 그 뒤에 넣는다.
+      [1, [split(at(1, 0)), type(at(2, 0), '요약'), split(at(2, 2)), type(at(3, 0), '둘째')], ['가나다라', '', '요약', '둘째', '끝']],
+      // 글이 더 있으면 먼저 나누고 앞 문단에 넣는다.
+      [0, [split(at(0, 0)), type(at(0, 0), '요약'), split(at(0, 2)), type(at(1, 0), '둘째')], ['요약', '둘째', '가나다라', '', '끝']],
+    ] as const) {
+      const e = await editor('가.hwp', ['가나다라', '', '끝']);
+      put(e.ed, at(para, 0));
+      const real = e.backend.docCaret.bind(e.backend);
+      vi.spyOn(e.backend, 'docCaret').mockImplementation(async (...a) => ({ ...(await real(...a))!, slot: true }));
+      const edit = vi.spyOn(e.backend, 'docEdit');
+      expect(await insertLines(e.ed, e.backend, e.id, '요약\n둘째')).toBe('done');
+      expect(edit.mock.calls[0][1]).toEqual(cmds);
+      expect(await e.all()).toEqual(want);
     }
   });
 

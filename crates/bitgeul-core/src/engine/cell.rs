@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{left_marks, look, note_make, swap};
+use super::{left_marks, look, note_make, slot, swap};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -92,7 +92,7 @@ pub(crate) fn touch(core: &DocumentCore, journal: &mut EditJournal, pos: &TextPo
 }
 
 /// 칸 문단을 글 자리 `pos`에서 나눈다(자리 바꾸기는 `edit::split_slot`).
-fn split_cell(
+pub(crate) fn split_cell(
     core: &mut DocumentCore,
     pos: &TextPos,
     keep: EndKeep,
@@ -100,7 +100,7 @@ fn split_cell(
     what: &'static str,
 ) -> Result<(), EngineError> {
     let slot = edit::split_slot(cell_paragraph(core, pos)?, pos.offset, keep);
-    left_marks::carrying(core, pos, |core| {
+    left_marks::carrying(core, pos, keep, |core| {
         core.split_paragraph_in_cell_by_path(pos.section as usize, pos.para as usize, &path_of(pos), slot, meta)
             .map(drop)
             .map_err(rhwp_err(what))
@@ -134,14 +134,12 @@ pub(crate) fn exec(
         EditCmd::InsertText { at: p, text } => {
             let caret = at(p, cell_para_of(p), p.offset + text.chars().count() as u32);
             touch(core, journal, p)?;
-            core.insert_text_in_cell_by_path(
-                p.section as usize,
-                p.para as usize,
-                &path_of(p),
-                p.offset as usize,
-                text,
-            )
-            .map_err(rhwp_err("칸 넣기"))?;
+            let seam = journal.seam_for(core, p, None);
+            slot::typed(core, p, text, seam.as_ref(), |core| {
+                core.insert_text_in_cell_by_path(p.section as usize, p.para as usize, &path_of(p), p.offset as usize, text)
+                    .map(drop)
+                    .map_err(rhwp_err("칸 넣기"))
+            })?;
             Ok(Applied {
                 forward: cmd.clone(),
                 undo: Undo::Delete { from: p.clone(), to: caret.clone() },
@@ -151,7 +149,8 @@ pub(crate) fn exec(
         EditCmd::InsertTextAfter { at: p, control, text } => {
             let caret = at(p, cell_para_of(p), p.offset + text.chars().count() as u32);
             touch(core, journal, p)?;
-            note_make::put_after(core, p, *control, text)?;
+            let seam = journal.seam_for(core, p, Some(*control));
+            note_make::put_after(core, p, *control, text, seam.as_ref())?;
             Ok(Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: caret.clone() }, caret })
         }
         EditCmd::DeleteRange { from, to } => {
@@ -260,7 +259,7 @@ pub(crate) fn exec(
         // 각주 넣기·지우기는 `edit::exec`가 `note_make.rs`로 보낸다.
         | EditCmd::MakeNote { .. }
         | EditCmd::DropNote { .. } => Err(EngineError::bad_position()),
-        EditCmd::PasteFormat { .. } => Err(EngineError::bad_position()),
+        EditCmd::PasteFormat { .. } | EditCmd::PasteRich { .. } => Err(EngineError::bad_position()),
         // 모양 명령은 칸 길도 `engine/format.rs`가 실행한다(`edit::exec`가 먼저 보낸다).
         EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. }

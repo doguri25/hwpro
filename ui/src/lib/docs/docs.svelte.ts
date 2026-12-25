@@ -106,6 +106,8 @@ export class DocsStore {
   private saveMs = SAVE_POLL_MS;
   /** 편집 쪽이 알려 준 문서별 마지막 수정 번호(낡은 "저장됨" 답을 가리는 데 쓴다). 다시 열면 지운다. */
   private editedRev = new Map<DocId, number>();
+  /** 보기가 본 문서별 마지막 수정 번호. 조합하는 글도 번호를 올리므로 고친 번호보다 클 수 있다. 다시 열면 지운다. */
+  private seenRev = new Map<DocId, number>();
   /** 첫 찾기 결과 뒤 상태를 다시 물은 문서(탭마다 한 번). 다시 열면 지운다. */
   private findAsked = new Set<DocId>();
 
@@ -490,7 +492,12 @@ export class DocsStore {
   /** 이 문서의 가장 최근 수정 번호. 다시 띄운 보기의 편집 세션이 여기서 이어 센다. */
   revisionOf = (docId: DocId): number => {
     const st = this.tab(docId)?.status;
-    return Math.max(st?.state === 'ready' ? st.revision : 0, this.editedRev.get(docId) ?? 0);
+    return Math.max(st?.state === 'ready' ? st.revision : 0, this.editedRev.get(docId) ?? 0, this.seenRev.get(docId) ?? 0);
+  };
+
+  /** 보기가 새 수정 번호를 보았다. 고쳤다는 뜻은 아니다(`markEdited`). */
+  noteRevision = (docId: DocId, revision: number): void => {
+    if (this.tab(docId)?.status.state === 'ready') this.seenRev.set(docId, Math.max(revision, this.seenRev.get(docId) ?? 0));
   };
 
   /**
@@ -679,6 +686,7 @@ export class DocsStore {
     if (i < 0) return;
     this.stopPoll(docId);
     this.editedRev.delete(docId);
+    this.seenRev.delete(docId);
     this.findAsked.delete(docId);
     this.histFailed.delete(docId);
     // 펼친 채 닫히면 부채 상태를 버리고 미리 보기를 내린다(history_close).
@@ -705,6 +713,7 @@ export class DocsStore {
       t.livePageCount = null;
       this.askedFatal.delete(s.docId);
       this.editedRev.delete(s.docId);
+      this.seenRev.delete(s.docId);
       this.findAsked.delete(s.docId);
       this.onReopened(s.docId);
     }

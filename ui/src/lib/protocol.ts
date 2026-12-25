@@ -34,7 +34,7 @@ export const ERROR_CODES = [
   'NO_TRANSCRIPT', 'AI_BUSY',
   // 첫 바퀴 S2: 확장자를 붙인 이름이 이미 있어 쓰지 않음.
   'NAME_TAKEN',
-  // 두 번째 바퀴 N5: 머리말·꼬리말·각주 안에서는 아직 되지 않는 일.
+  // 두 번째 바퀴 N5: 머리말·꼬리말·각주·미주 안에서는 아직 되지 않는 일.
   'ZONE_UNSUPPORTED',
   // 자동 업데이트: 닿지 못함, 서명·크기·SHA 다름, 암호 창을 닫음, 앱 자리 때문에 못 바꿈, 그 밖의 실패, 녹음 중.
   'UPDATE_OFFLINE', 'UPDATE_REJECTED', 'UPDATE_CANCELLED', 'UPDATE_MOVE_APP', 'UPDATE_FAILED', 'UPDATE_BUSY',
@@ -48,6 +48,10 @@ export const ERROR_CODES = [
   'BOX_TOO_TIGHT',
   // 사본으로 저장: 병합·검증이 거절해 파일을 만들지 않았음.
   'SAVE_REFUSED',
+  // AI 사용 한도(요청이 많거나 월 한도)에 닿았거나 결제가 막힘.
+  'AI_LIMIT',
+  // 한 번에 AI에 맡길 수 있는 양을 넘어 보내지 않았음.
+  'AI_TOO_LONG',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -220,6 +224,11 @@ export type EditCmd =
   | { kind: 'ApplyStyle'; start: TextPos; end: TextPos; style: number }
   /** `docCopyFormat`이 기억한 글자·문단 모양을 그대로. 글 없는 문단에는 이어 칠 글의 모양을. 칸 여럿은 칸마다 하나씩 한 묶음으로. */
   | { kind: 'PasteFormat'; start: TextPos; end: TextPos }
+  /**
+   * `docCopyRich`가 기억한 글을 `at`(`after`가 있으면 그 각주 번호의 뒤)에 글자·문단 모양까지 넣는다. 문단 모양은 붙인 글뿐인 문단에만
+   * 입힌다. 마지막에 기억한 `clip`이 아니면 BAD_ARGS.
+   */
+  | { kind: 'PasteRich'; at: TextPos; after?: number; clip: number }
   /** 마크다운에서만: 범위에 걸친 문단을 모두 그 종류로. 바꿀 수 없는 문단이 끼면 MD_BLOCK_KIND(묶음 전체가 거절된다). */
   | { kind: 'SetBlockKind'; start: TextPos; end: TextPos; block: BlockKind }
   // ---- M3e 표 고치기 (표 명령은 `docEdit`의 cmds에 혼자 온다) ----
@@ -271,14 +280,20 @@ export type ZoneCmd =
   | { kind: 'InsertZoneField'; at: TextPos; field: 'page' | 'pages' };
 export interface CaretRect { page: number; x: number; y: number; height: number }
 /** 본문도 표 칸도 아닌 글 자리의 종류(N5). */
-export type CaretZone = 'header' | 'footer' | 'footnote' | 'textBox';
+export type CaretZone = 'header' | 'footer' | 'footnote' | 'endnote' | 'textBox';
+/** 누른 미주의 글을 고칠 수 없는 까닭: 칸·글상자에 달림, 구역이 여럿이거나 단 너비가 다른 문서, 개체가 든 문단, 원본 서식을 지키려고 잠김. */
+export type EndnoteShut = 'place' | 'layout' | 'object' | 'locked';
 export interface Caret { pos: TextPos; rect: CaretRect | null;
-  /** 커서가 머리말·꼬리말·각주·글상자(그 안의 표 칸도) 안이면 그 종류. 본문과 표 칸이면 없다. */
+  /** 커서가 머리말·꼬리말·각주·미주·글상자(그 안의 표 칸도) 안이면 그 종류. 본문과 표 칸이면 없다. */
   zone?: CaretZone;
   /** 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(컨트롤 순번). 번호는 글자로 세지 않아 `pos`는 앞뒤가 같다. 앞이면 없다. */
-  after?: number }
+  after?: number;
+  /** `docHit`의 답에만: 누른 미주의 글을 고칠 수 없는 까닭. `zone`이 없으면 들어가지 못해 `pos`는 본문의 그 번호 자리다. */
+  shut?: EndnoteShut }
 /** `docCaret`의 답: 네모에 자리의 종류를 붙인 것. 본문과 표 칸이면 `zone`이 없다. */
-export interface CaretAt extends CaretRect { zone?: CaretZone }
+export interface CaretAt extends CaretRect { zone?: CaretZone;
+  /** 여기에 치면 누름틀 안에 든다. */
+  slot?: true }
 export type MarginKind = 'header' | 'footer';
 /** `docZone`의 답(N5): 그 쪽의 머리말(꼬리말)과 들어갈 자리. 있으면 핵심부가 이 쪽을 기억해, 같은 머리말 자리를 다시 물으면 이 쪽의
  * 네모를 준다. 본문·표 칸의 자리를 물으면(누르기·커서·선택·이동) 잊는다. */
@@ -311,6 +326,10 @@ export interface ZoneInfo { docId: DocId; revision: number; page: number; which:
   canArrange?: boolean }
 /** 다른 문서로 서식을 옮길 때 그 문서에 같은 것이 없어 뺀 것. */
 export type LeftOut = { kind: 'font'; name: string } | { kind: 'head' | 'tabs' | 'border' };
+/** 서식까지 기억한 글. `text`는 `docText`와 같다. */
+export interface RichCopy { clip: number; text: string; dropped: RichDropped }
+/** 고른 범위에 있지만 옮기지 않는 것의 수. `fields`(링크·누름틀 따위)는 보이는 글만 옮긴다. */
+export interface RichDropped { tables: number; pictures: number; notes: number; fields: number; others: number }
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
   /** 보던 자리를 지키는 답(용지, 표의 금·줄 높이·같게·제목 줄, 그리고 이것들과 쪽 번호의 되돌리기·다시 하기): 커서·선택의 글 자리와 화면을 그대로 둔다. */
   keepCaret?: true;
@@ -318,7 +337,11 @@ export interface EditResult { docId: DocId; revision: number; caret: Caret; page
   heldCaret?: true;
   /** 이번에 되돌리기 기록에서 사라진 앞의 고침 수(되돌리기 몇 번인가). 문서 사본이 메모리 한도를 넘으면 오래된 것부터 버린다. */
   forgot?: number;
-  /** `PasteFormat`이 빼고 입힌 것. */
+  /** 여러 줄을 넣다가 누름틀 안이라 나누지 않고 빈칸으로 이은 줄 수(틀의 값은 한 문단이다). */
+  joined?: number;
+  /** 핵심부가 정말 한 명령들(하나에 하나씩). 틀 안이라 나누지 않은 줄이 있어 보낸 것과 다를 때만 있다: 글 자리는 이것으로 센다. */
+  ran?: EditCmd[];
+  /** `PasteFormat`·`PasteRich`가 빼고 입힌 것. */
   leftOut?: LeftOut[];
   /** 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다. */
   shifts?: ControlShift[] }
@@ -386,6 +409,10 @@ export interface PickedPictures { pick: number; files: { name: string; bytes: nu
 export const FIND_MAX_MATCHES = 2000;
 export const FIND_RECTS_MAX = 64;
 export const FIND_QUERY_MAX_CHARS = 256;
+/** AI에 부탁하는 글의 길이 한도(글자 수, 핵심부 `PROMPT_MAX_CHARS`). */
+export const AI_PROMPT_MAX_CHARS = 2000;
+/** AI 제안을 한 번에 살피고 보이는 수(핵심부 `validate::MAX_CHANGES`). */
+export const AI_CHANGES_MAX = 50;
 /** 찾는 법. 묶음 빈칸·고정폭 빈칸은 늘 보통 빈칸과 같게 본다. 없는 것은 끈 것이다. */
 export interface FindOptions {
   /** 빈칸을 빼고 견준다. */
@@ -394,7 +421,7 @@ export interface FindOptions {
   matchCase?: boolean;
   /** 끝이 숫자나 로마자면 거기 이어진 숫자·로마자가 없어야 한다. 한글에는 뜻이 없다. */
   wholeWord?: boolean }
-/** 찾은 곳이 든 그릇. 미주와 캡션은 늘 잠긴 곳이다. */
+/** 찾은 곳이 든 그릇. 캡션은 늘 잠긴 곳이다. */
 export type FindZone = 'header' | 'footer' | 'footnote' | 'endnote' | 'textBox' | 'caption';
 export interface FindMatch { start: TextPos; end: TextPos; text: string;
   /** 길잡이(찾은 것이 든 최상위 문단의 처음과 끝). 머리말·꼬리말이면 그것이 처음(끝으로) 보이는 쪽이고, 모르면 null. */
@@ -595,6 +622,11 @@ export interface Backend {
   docFormat(docId: DocId, start: TextPos, end: TextPos): Promise<FormatState>;
   /** 이 자리의 글자·문단 모양을 핵심부에 기억시킨다(`PasteFormat`이 쓴다). 앱에 하나만 기억한다. */
   docCopyFormat(docId: DocId, start: TextPos, end: TextPos): Promise<void>;
+  /**
+   * 고른 글을 글자·문단 모양까지 핵심부에 기억시킨다(`PasteRich`가 쓴다). 앱에 하나만 기억한다. `revision`이 지금 문서의 것이 아니거나,
+   * 너무 길거나, 모양을 옮길 수 없는 형식이면 null.
+   */
+  docCopyRich(docId: DocId, revision: number, from: TextPos, to: TextPos): Promise<RichCopy | null>;
   docCatalog(docId: DocId): Promise<DocCatalog>;
   docPageNumber(docId: DocId, page: number): Promise<PageNumberState>;
   docPageSetup(docId: DocId, page: number): Promise<PageSetup>;
@@ -643,7 +675,8 @@ const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
 const NO_NOTES: readonly string[] = ['place', 'locked', 'numbers'] satisfies NoNote[];
-const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote', 'textBox'] satisfies CaretZone[];
+const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote', 'endnote', 'textBox'] satisfies CaretZone[];
+const ENDNOTE_SHUTS: readonly string[] = ['place', 'layout', 'object', 'locked'] satisfies EndnoteShut[];
 const MARGIN_KINDS: readonly unknown[] = ['header', 'footer'] satisfies MarginKind[];
 const APPLY_PAGES: readonly unknown[] = ['both', 'odd', 'even', null] satisfies ZoneInfo['apply'][];
 const FIRST_HIDDEN: readonly unknown[] = [undefined, 'on', 'off', 'fixed'] satisfies ZoneInfo['firstHidden'][];
@@ -1076,6 +1109,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'start', 'end', 'style']) && isTextPos(v.start) && isTextPos(v.end) && isUint(v.style);
     case 'PasteFormat':
       return hasExactKeys(v, ['kind', 'start', 'end']) && isTextPos(v.start) && isTextPos(v.end);
+    case 'PasteRich':
+      return hasExactKeys(v, ['kind', 'at', 'clip', ...given(v, ['after'])]) && isTextPos(v.at) && isUint(v.clip) && isAfterKey(v);
     case 'SetBlockKind':
       return hasExactKeys(v, ['kind', 'start', 'end', 'block']) && isTextPos(v.start) && isTextPos(v.end) && isBlockKind(v.block);
     case 'TableInsertRow':
@@ -1133,15 +1168,16 @@ const isAfterKey = (v: Rec): boolean => v.after === undefined || isUint(v.after)
 const isZoneKey = (v: Rec): boolean => v.zone === undefined || CARET_ZONES.includes(v.zone as string);
 
 export function isCaretAt(v: unknown): v is CaretAt {
-  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height', ...given(v, ['zone'])]) && isRectVals(v) && isZoneKey(v);
+  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height', ...given(v, ['zone', 'slot'])]) && isRectVals(v) && isZoneKey(v) && (v.slot === undefined || v.slot === true);
 }
 
 export function isCaret(v: unknown): v is Caret {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['pos', 'rect', ...given(v, ['zone', 'after'])]) &&
+    hasExactKeys(v, ['pos', 'rect', ...given(v, ['zone', 'after', 'shut'])]) &&
     isTextPos(v.pos) &&
     (v.rect === null || isCaretRect(v.rect)) &&
+    (v.shut === undefined || ENDNOTE_SHUTS.includes(v.shut as string)) &&
     isAfterKey(v) &&
     isZoneKey(v)
   );
@@ -1173,15 +1209,22 @@ const isLeftOut = (v: unknown): v is LeftOut =>
   isRec(v) &&
   (v.kind === 'font' ? hasExactKeys(v, ['kind', 'name']) && isStr(v.name) : hasExactKeys(v, ['kind']) && (v.kind === 'head' || v.kind === 'tabs' || v.kind === 'border'));
 
+const DROPPED = ['tables', 'pictures', 'notes', 'fields', 'others'] as const;
+export const isRichCopy = (v: unknown): v is RichCopy =>
+  isRec(v) && hasExactKeys(v, ['clip', 'text', 'dropped']) && isUint(v.clip) && isStr(v.text) &&
+  isRec(v.dropped) && hasExactKeys(v.dropped, [...DROPPED]) && Object.values(v.dropped).every(isUint);
+
 const isControlShift = (v: unknown): v is ControlShift => isRec(v) && hasExactKeys(v, ['at', 'delta']) && isPicRef(v.at) && (v.delta === 1 || v.delta === -1);
 
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...given(v, ['keepCaret', 'heldCaret', 'forgot', 'leftOut', 'shifts'])]) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...given(v, ['keepCaret', 'heldCaret', 'forgot', 'joined', 'ran', 'leftOut', 'shifts'])]) &&
     (v.keepCaret === undefined || v.keepCaret === true) &&
     (v.heldCaret === undefined || v.heldCaret === true) &&
     (v.forgot === undefined || (isUint(v.forgot) && v.forgot > 0)) &&
+    (v.joined === undefined || (isUint(v.joined) && v.joined > 0)) &&
+    (v.ran === undefined || (Array.isArray(v.ran) && v.ran.length > 0 && v.ran.every(isEditCmd))) &&
     (v.leftOut === undefined || (Array.isArray(v.leftOut) && v.leftOut.length > 0 && v.leftOut.every(isLeftOut))) &&
     (v.shifts === undefined || (Array.isArray(v.shifts) && v.shifts.length > 0 && v.shifts.every(isControlShift))) &&
     isStr(v.docId) &&

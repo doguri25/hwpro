@@ -147,18 +147,21 @@ describe('두 번 누르기와 쪽 번호 판', () => {
   test('누름의 docHit이 늦게 끝나도 판이 남지 않고, 들어온 쪽을 잊지 않는다', async () => {
     const h = await setup(FOOTER, LONG);
     const hit = h.fake.docHit.bind(h.fake);
-    const late: (() => void)[] = [];
+    let answer = () => {};
+    const late = new Promise<void>((r) => (answer = r));
+    let asked = 0;
     h.fake.docHit = async (...a: Parameters<typeof hit>) => {
-      await new Promise<void>((r) => late.push(r));
+      asked++;
+      await late;
       return hit(...a);
     };
     h.twice(72, FOOT);
     await new Promise((r) => setTimeout(r, 0)); // 줄은 docHit을 기다리므로 비지 않는다
     expect(h.fake.calls.some((c) => c.name === 'doc_zone')).toBe(false);
     h.typed('늦'); // 들어가기를 기다리는 동안 친 글도 꼬리말로 간다
-    late.forEach((r) => r());
+    answer();
     await h.settle();
-    expect(late).toHaveLength(2);
+    expect(asked).toBe(2);
     expect(h.panel()).toBeNull();
     expect(h.editor.zone?.which).toBe('footer');
     expect(h.fake.marginTextOf(h.id, 'footer')).toEqual(['늦꼬리말 글']);

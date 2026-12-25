@@ -322,7 +322,11 @@ impl DocEngine {
             let p = paragraph(table.core, &positions[0])?;
             ids.push(caret_shape_id(p, 0));
         }
-        let vals: Vec<CharVals> = ids.iter().map(|&id| table.get(id)).collect();
+        let mut vals: Vec<CharVals> = ids.iter().map(|&id| table.get(id)).collect();
+        // 서식까지 붙인 바로 뒤에 칠 글은 붙인 글이 아니라 그 자리의 모양이다(`rich::NextLook`).
+        if let Some(next) = self.history.next_look(start).filter(|_| start == end) {
+            vals = vec![char_vals(table.core, next.brush.chars())];
+        }
         let refs: Vec<&CharVals> = vals.iter().collect();
         let chars = mix_of(&refs);
         let chars_first = vals[0].clone();

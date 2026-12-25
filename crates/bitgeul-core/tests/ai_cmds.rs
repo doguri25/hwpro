@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::FakeProvider;
-use bitgeul_core::ai::{AiProvider, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use bitgeul_core::ai::{AiProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CellStep, CmdError, ErrorCode, TextPos};
@@ -65,6 +65,10 @@ impl AiProvider for Gate {
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
         self.inner.summarize(req)
     }
+
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        self.inner.check_key()
+    }
 }
 
 fn gate() -> (Arc<Gate>, Receiver<()>, Sender<()>) {
@@ -109,8 +113,14 @@ fn ai_suggest_with_fake_returns_ranges() {
     assert_eq!(v["changes"][0]["end"], json!(cell(1)));
 
     // 빈 요청 말은 보내지 않는다.
-    let r = dispatch(&e.core, "ai_suggest", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 1), "prompt": "  " }));
-    assert_eq!(r.unwrap_err().code, ErrorCode::BadArgs);
+    let ask = |prompt: &str| {
+        let r = dispatch(&e.core, "ai_suggest", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 1), "prompt": prompt }));
+        r.map(drop).map_err(|e| e.code)
+    };
+    assert_eq!(ask("  "), Err(ErrorCode::BadArgs));
+    // 요청 말이 너무 길어도 보내지 않는다.
+    assert_eq!(ask(&"가".repeat(2000)), Ok(()));
+    assert_eq!(ask(&"가".repeat(2001)), Err(ErrorCode::AiTooLong));
 }
 
 #[test]
@@ -163,6 +173,64 @@ fn doc_edit_not_blocked_while_ai_pending() {
     release.send(()).unwrap();
     let v = t.join().unwrap().unwrap();
     assert_eq!(v["changes"][0]["find"], "표");
+}
+
+/// 그만둔 요청은 끊지 못해 답이 올 때까지 남는다. 고쳐 적은 새 요청은 그것을 기다리지 않는다.
+#[test]
+fn new_request_does_not_wait_for_a_cancelled_one() {
+    let (g, entered, release) = gate();
+    let e = env(Some(g));
+    let ask = || {
+        let (core, id) = (e.core.clone(), e.id.clone());
+        std::thread::spawn(move || suggest(&core, &id, &body(0, 0), &body(0, 1)))
+    };
+    let cancel = || dispatch(&e.core, "ai_cancel", json!({})).unwrap();
+    let mut waiting = Vec::new();
+    // 그만두기를 되풀이해도 한꺼번에 나가 있는 요청은 넷까지다.
+    for k in 1..=4 {
+        waiting.push(ask());
+        entered.recv_timeout(SETTLE).unwrap_or_else(|_| panic!("{k}번째 요청이 앞 요청을 기다린다"));
+        cancel();
+    }
+    let last = ask();
+    assert!(entered.recv_timeout(Duration::from_millis(300)).is_err(), "다섯째는 앞의 것이 끝나야 나간다");
+    for _ in 0..5 {
+        release.send(()).unwrap();
+    }
+    entered.recv_timeout(SETTLE).expect("다섯째 요청");
+    for t in waiting {
+        assert_eq!(t.join().unwrap().unwrap_err().code, ErrorCode::AiCancelled);
+    }
+    assert_eq!(last.join().unwrap().unwrap()["changes"][0]["find"], "표");
+    // 다 끝난 뒤에는 다시 곧바로 나간다.
+    let t = ask();
+    entered.recv_timeout(SETTLE).unwrap();
+    cancel();
+    let again = ask();
+    entered.recv_timeout(SETTLE).expect("앞의 넷이 끝난 뒤의 새 요청");
+    for _ in 0..2 {
+        release.send(()).unwrap();
+    }
+    assert!(t.join().unwrap().is_err() && again.join().unwrap().is_ok());
+}
+
+/// 너무 많이 고른 것은 앞 요청의 답을 기다리지 않고 바로 알린다.
+#[test]
+fn too_much_text_is_told_at_once() {
+    let (g, entered, release) = gate();
+    let e = env(Some(g));
+    let long = e.core.docs.open_bytes("긴 글.md", "글\n\n".repeat(210).into_bytes());
+    e.core.docs.wait_settled(&long.doc_id, SETTLE).unwrap();
+    let (core, id) = (e.core.clone(), e.id.clone());
+    let t = std::thread::spawn(move || suggest(&core, &id, &body(0, 0), &body(0, 1)));
+    entered.recv_timeout(SETTLE).unwrap();
+    let (core, id) = (e.core.clone(), long.doc_id);
+    let (tx, rx) = channel();
+    std::thread::spawn(move || tx.send(suggest(&core, &id, &body(0, 0), &body(209, 1)).map(drop).map_err(|e| e.code)));
+    let got = rx.recv_timeout(Duration::from_secs(5));
+    release.send(()).unwrap();
+    t.join().unwrap().unwrap();
+    assert_eq!(got, Ok(Err(ErrorCode::AiTooLong)));
 }
 
 /// 문맥 읽기가 작업 줄에서 기다리는 동안 그만두면 제공자까지 가지 않는다(번호표를 문맥 앞에서 뗀다).

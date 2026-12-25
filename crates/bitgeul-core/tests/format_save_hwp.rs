@@ -18,9 +18,11 @@ use bitgeul_core::preserve::{
 use bitgeul_core::protocol::{
     Align, CellStep, CharProps, EditCmd, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
 };
-use bitgeul_core::testkit::{format_fixture, inner_hwp_fixture};
+use bitgeul_core::testkit::{edit_fixture, format_fixture, inner_hwp_fixture, EditFixture};
 use rhwp::model::control::{Control, UnknownControl};
+use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::{Bullet, Numbering};
+use rhwp::DocumentCore;
 
 const TAG_ID_MAPPINGS: u16 = 17;
 const TAG_FACE_NAME: u16 = 19;
@@ -527,6 +529,75 @@ fn restyled_unit_strips_lineseg() {
     assert_eq!(unit(&out, 1), unit(&snap.r1, 1));
     assert_eq!(report.restyled, 0);
     assert_eq!(PreserveOptions::default().restyled_lineseg, EditedLineSeg::Strip);
+}
+
+/// 각주·미주·머리말·꼬리말·글상자 안의 스타일이 다른 두 문단을 합쳤다 도로 나누면 둘째 문단의 스타일만 달라진다. 그것은 그 컨트롤이 달린
+/// 본문 문단의 스타일이 아니므로 본문 문단의 줄 배치는 원본 그대로 남는다.
+#[test]
+fn a_restyled_note_paragraph_keeps_the_host_lines() {
+    let lines = |b: &[u8]| -> Vec<Vec<u8>> {
+        let u = unit(b, 1);
+        parse_recs(&u).unwrap().iter().filter(|r| r.tag == TAG_PARA_LINE_SEG && r.level == 1).map(|r| u[r.start..r.end].to_vec()).collect()
+    };
+    for what in ["각주", "미주", "머리말", "꼬리말", "글상자"] {
+        let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages: 1 })).expect("열기");
+        match what {
+            "각주" => drop(core.insert_footnote_native(0, 1, 2).expect(what)),
+            "미주" => drop(core.insert_endnote_native(0, 1, 2).expect(what)),
+            "글상자" => {
+                let inline = false;
+                core.create_shape_control_native(0, 1, 0, 20_000, 9_000, 10_000, 30_000, inline, "InFrontOfText", "textbox", false, false, &[]).expect(what);
+            }
+            _ => {
+                // rhwp는 머리말을 구역의 첫 문단에 단다. 문단 1로 옮긴다.
+                core.create_header_footer_native(0, what == "머리말", 0).expect(what);
+                let paras = &mut core.document_mut().sections[0].paragraphs;
+                let i = paras[0].controls.iter().position(|c| matches!(c, Control::Header(_) | Control::Footer(_))).expect(what);
+                let c = paras[0].controls.remove(i);
+                let p = &mut paras[1];
+                p.controls.push(c);
+                p.ctrl_data_records.push(None);
+                p.char_offsets.iter_mut().for_each(|o| *o += 8);
+                p.char_count += 8;
+            }
+        }
+        let inside = |core: &mut DocumentCore, f: &mut dyn FnMut(&mut Vec<Paragraph>)| match &mut core.document_mut().sections[0].paragraphs[1].controls[0] {
+            Control::Footnote(n) => f(&mut n.paragraphs),
+            Control::Endnote(n) => f(&mut n.paragraphs),
+            Control::Header(h) => f(&mut h.paragraphs),
+            Control::Footer(h) => f(&mut h.paragraphs),
+            Control::Shape(s) => f(&mut s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자").paragraphs),
+            c => panic!("{what}: {c:?}"),
+        };
+        let mut len = 0;
+        inside(&mut core, &mut |p| {
+            len = p[0].text.chars().count();
+            p[0].insert_text_at(len, "첫째");
+            let mut second = Paragraph::new_empty_like(&p[0]);
+            second.insert_text_at(0, "둘째");
+            second.style_id = u8::from(p[0].style_id == 0);
+            p.push(second);
+        });
+        core.document_mut().sections[0].raw_stream = None;
+        let o = core.export_hwp_native().expect("내보내기");
+        let styles = |b: &[u8]| {
+            let mut c = DocumentCore::from_bytes(b).expect("다시 열기");
+            let mut out = Vec::new();
+            inside(&mut c, &mut |p| out = p.iter().map(|p| p.style_id).collect());
+            out
+        };
+        let had = styles(&o);
+        assert!(had.len() == 2 && had[0] != had[1] && !lines(&o).is_empty(), "{what}: {had:?}");
+
+        let mut e = open(&o);
+        let at = |para, offset| TextPos { offset, cell: vec![CellStep { control: 0, cell: 0, para }], ..body(1, 0) };
+        e.apply(&[EditCmd::JoinWithPrevious { at: at(1, 0) }], 1_000).expect("합치기");
+        e.apply(&[EditCmd::SplitParagraph { at: at(0, len as u32 + 2) }], 20_000).expect("나누기");
+        let (_, out, report) = save(&mut e);
+        assert_eq!(styles(&out), [had[0]; 2], "{what}: 둘째의 스타일이 달라졌다");
+        assert_eq!((report.rewritten, report.restyled), (1, 0), "{what}: {report:?}");
+        assert_eq!(lines(&out), lines(&o), "{what}: 본문 문단의 줄 배치");
+    }
 }
 
 /// M3a Inner 단위(표 머리를 rhwp가 다르게 씀)의 열린 칸 문단에 굵게·가운데 → 저장 → 다시 열어 값이 남는다

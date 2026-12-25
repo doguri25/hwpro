@@ -1,7 +1,8 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type SecretTest, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import { cellCmdAt, cellSlice, editCell } from './table/cellFake';
+import { behindNote, nextPara } from './edit/textCmds';
 import { encodeWav } from './rec/wavPcm';
 import {
   type UpdateStatus,
@@ -41,6 +42,7 @@ import {
 } from './protocol';
 import type {
   LeftOut,
+  RichCopy,
   LineEdit,
   RecAudio,
   RecEdited,
@@ -81,6 +83,7 @@ import type {
   RecentList,
   EditCmd,
   EditResult,
+  EndnoteShut,
   FileReport,
   FindMatch,
   FindOptions,
@@ -198,6 +201,9 @@ export interface FakeMargin {
   mark?: FakeMark;
   /** 글상자만: 쪽 안의 왼쪽 위(px)와 보이는 줄 수. 넘친 줄에는 커서 네모가 없다. */
   frame?: { x: number; y: number; lines: number };
+  /** 각주 대신 미주다(글만 고친다). `shut`은 누르면 답하는 까닭이고, 칸('place')과 문서 배치('layout')면 들어가지 못한다. */
+  end?: boolean;
+  shut?: EndnoteShut;
 }
 
 /** 각주 번호가 달린 자리: 본문이나 본문 표의 칸(`cell` 한 걸음). 칸의 글은 가짜 문서가 고치지 않아 칸의 번호는 움직이지 않는다. */
@@ -213,7 +219,7 @@ const samePath = (a: CellStep[], b: CellStep[]): boolean => JSON.stringify(a) ==
 export type FakeBox = Required<Pick<FakeMargin, 'paras' | 'mark' | 'frame'>> & Pick<FakeMargin, 'locked'>;
 
 /** 가짜 문서의 각주 하나(`setNotes`). 첫 문단의 글은 핵심부처럼 번호 자리표와 빈칸 두 글자로 시작한다. */
-export type FakeNote = Required<Pick<FakeMargin, 'paras' | 'mark'>> & Pick<FakeMargin, 'locked'>;
+export type FakeNote = Required<Pick<FakeMargin, 'paras' | 'mark'>> & Pick<FakeMargin, 'locked' | 'end' | 'shut'>;
 
 /** 새로 만들기와 첫 쪽 감추기의 답(`setZoneRules`). 없으면 만들 수 있고, 구역 정의가 감추지 않는다. */
 export interface FakeZoneRules {
@@ -432,6 +438,12 @@ const pageControls = (m: Pick<EditModel, 'shapes' | 'margins'>): string[] => [
   ...(MARGIN_SLOTS.some((s) => m.margins?.[s]?.hiddenOn?.includes(0)) ? ['hide'] : []),
 ];
 
+/** 푼 `PasteRich`: 글 명령들과, 다 넣은 뒤 그 글에 모양을 입히는 일(`own`은 그 문단 목록의 자리로 바꾼다). */
+interface Unfolded {
+  cmds: EditCmd[];
+  lay(w: Work, own: (p: TextPos) => TextPos): void;
+}
+
 const withLeft = (r: EditResult, w: Work): EditResult => (w.leftOut.length > 0 ? { ...r, leftOut: w.leftOut } : r);
 
 interface Snapshot {
@@ -563,6 +575,7 @@ const MESSAGES = {
   ENGINE_PANIC: '이 문서를 처리하다 문제가 생겼습니다. 다른 문서는 영향이 없습니다.',
   NOT_EDITABLE: '이 문서는 아직 고칠 수 없습니다.',
   MD_EDIT_UNSUPPORTED: '마크다운으로 적을 수 없는 서식입니다.',
+  ODT_EDIT_UNSUPPORTED: 'ODT 원본 서식대로 적을 수 없는 고침입니다. 문서는 고치기 전 그대로입니다.',
   BAD_POSITION: '커서 위치가 맞지 않습니다. 문서를 다시 눌러 주세요.',
   EDIT_FAILED: '이 고침을 적용하지 못했습니다. 문서는 고치기 전 그대로입니다.',
   NO_ORIGINAL: '받은 원본을 보관함에서 찾을 수 없습니다.',
@@ -591,7 +604,7 @@ const MESSAGES = {
   HISTORY_UNREADABLE: '이 모습은 읽을 수 없습니다.',
   RESTORE_BLOCKED: '저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요.',
   NO_TRANSCRIPT: '받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.',
-  ZONE_UNSUPPORTED: '머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.',
+  ZONE_UNSUPPORTED: '머리말·꼬리말·각주·미주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.',
 } as const;
 
 const unknownCommand = () =>
@@ -1326,7 +1339,11 @@ export class FakeBackend implements AppBackend {
   private zoneKey(m: EditModel, p: TextPos): { zone?: CaretZone } {
     const zone = this.marginOf(m, p);
     if (!zone) m.zonePage = null;
-    return zone ? { zone: zoneOf(zone) } : {};
+    return zone ? { zone: this.zoneName(m, zone) } : {};
+  }
+
+  private zoneName(m: EditModel, which: Slot): CaretZone {
+    return m.margins?.[which]?.end ? 'endnote' : zoneOf(which);
   }
 
   /** 만들기와 정리(N5 ④). 규칙과 오류 코드는 핵심부 `zone_make`를 따른다. */
@@ -1461,7 +1478,7 @@ export class FakeBackend implements AppBackend {
   }
 
   /** 머리말·꼬리말·각주·글상자 안의 고침: 그 문단 목록만 든 작업 사본에 본문과 같은 명령을 적용한다. */
-  private editMargin(e: Entry, m: EditModel, which: Slot, cmds: EditCmd[]): EditResult {
+  private editMargin(e: Entry, m: EditModel, which: Slot, cmds: EditCmd[], rich: Unfolded | null = null): EditResult {
     const z = m.margins![which]!;
     const paras = [...z.paras];
     const work: Work = {
@@ -1477,6 +1494,7 @@ export class FakeBackend implements AppBackend {
     for (const c of cmds) {
       let own: EditCmd;
       if ((isNote(which) || which === 'box') && !['InsertText', 'SplitParagraph', 'JoinWithPrevious', 'DeleteRange', 'ReplaceRange', 'FormatChars', 'FormatParas', 'PasteFormat'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
+      if (z.end && ['FormatChars', 'FormatParas', 'PasteFormat'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
       if (c.kind === 'InsertText' || c.kind === 'SplitParagraph' || c.kind === 'JoinWithPrevious') own = { ...c, at: inside(c.at) };
       else if (c.kind === 'DeleteRange') own = { ...c, from: inside(c.from), to: inside(c.to) };
       else if (c.kind === 'ReplaceRange' || c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'PasteFormat') own = { ...c, start: inside(c.start), end: inside(c.end) };
@@ -1489,6 +1507,7 @@ export class FakeBackend implements AppBackend {
       first ??= 'at' in own ? own.at : 'to' in own ? own.to : own.start;
       caret = this.applyCmd(work, own, undefined, () => undefined);
     }
+    rich?.lay(work, innerPos);
     this.clearCompose(m);
     m.fonts = work.fonts;
     const after = { ...m.margins, [which]: { ...z, paras: work.paras, shapes: work.shapes } };
@@ -2675,7 +2694,8 @@ export class FakeBackend implements AppBackend {
       case 'InsertZoneField':
       case 'MakeNote':
       case 'DropNote':
-        // 머리말·꼬리말 자리의 것은 `docEdit`이 먼저 가른다. 여기까지 온 것은 본문 자리다.
+      case 'PasteRich':
+        // 머리말·꼬리말 자리의 것은 `docEdit`이 먼저 가른다. 여기까지 온 것은 본문 자리다. 서식까지 붙이기도 먼저 푼다.
         throw fail('BAD_POSITION');
       default:
         // 표 명령(M3e): 혼자 오고 값 검사는 `checkTableCmds`가 마쳤다.
@@ -2876,6 +2896,7 @@ export class FakeBackend implements AppBackend {
       case 'PasteFormat':
       case 'SetBlockKind':
         return { ...c.start, cell: [] };
+      case 'PasteRich':
       case 'TableCreate':
         return { ...c.at, cell: [] };
       case 'SetPageNumber':
@@ -3025,9 +3046,16 @@ export class FakeBackend implements AppBackend {
       if (cmds.length > 1) throw fail('BAD_ARGS');
       return this.changeNote(e, m, note);
     }
+    const rich = this.unfoldRich(cmds);
+    if (rich) {
+      const format: string | null = this.summary(e, true).format;
+      if (format === 'md') throw fail('MD_EDIT_UNSUPPORTED');
+      if (format === 'odt') throw fail('ODT_EDIT_UNSUPPORTED');
+    }
+    if (rich) cmds = rich.cmds;
     const spots = cmds.flatMap((c) => ('at' in c && 'cell' in c.at ? [c.at] : 'from' in c ? [c.from, c.to] : 'start' in c ? [c.start, c.end] : []));
     const margin = spots.map((p) => this.marginOf(m, p)).find((w) => w !== null);
-    if (margin) return this.editMargin(e, m, margin, cmds);
+    if (margin) return this.editMargin(e, m, margin, cmds, rich);
     this.checkTableCmds(cmds);
     if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture')) {
       const code = this.pictureRejects.shift();
@@ -3055,14 +3083,19 @@ export class FakeBackend implements AppBackend {
     let side: number | undefined;
     for (const c of cmds) {
       if (c.kind === 'InsertTextAfter' && !notes.some((n, i) => NOTE_CONTROL + i === c.control && n.mark.para === c.at.para && n.mark.offset === c.at.offset)) throw fail('BAD_POSITION');
-      const cut = c.kind === 'DeleteRange' ? notes.findLastIndex((n) => n.mark.para === c.from.para && n.mark.offset === c.from.offset) : -1;
-      side = cut < 0 ? undefined : NOTE_CONTROL + cut;
+      // 지운 자리에 붙은 빈 넣기는 번호의 같은 쪽에 남는다(핵심부와 같다).
+      const goesOn = c.kind === 'InsertText' && c.text === '' && c.at.para === caret.para && c.at.offset === caret.offset && JSON.stringify(c.at.cell) === JSON.stringify(caret.cell);
+      if (!goesOn) {
+        const cut = c.kind === 'DeleteRange' ? notes.findLastIndex((n) => n.mark.para === c.from.para && n.mark.offset === c.from.offset) : -1;
+        side = cut < 0 ? undefined : NOTE_CONTROL + cut;
+      }
       // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
       const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;
       caret = this.applyCmd(work, own, locks, (name) => store?.get(name));
       notes = notes.map((n, i) => ({ ...n, mark: movedMark(n.mark, i, c) }));
     }
     if (work.shut === cmds.length) throw fail('PART_LOCKED');
+    rich?.lay(work, (p) => p);
     const margins = notes.length > 0 ? { before: m.margins, after: withNotes(m.margins, notes) } : undefined;
     // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
     const cleared = this.clearCompose(m);
@@ -3184,7 +3217,9 @@ export class FakeBackend implements AppBackend {
         const at = Math.floor((x - FAKE_MODEL.originX) / FAKE_MODEL.charWidth);
         const pos = this.outer(m, row.slot, afterNumber(row.slot, at0(row.para, Math.max(0, Math.min(at, cpLen(row.text))))));
         m.zonePage = null;
-        return { pos, rect: this.anyRect(m, pos), zone: 'footnote' };
+        const { shut, mark } = m.margins![row.slot]!;
+        if (shut === 'place' || shut === 'layout') return { pos: markPos(mark!), rect: null, shut };
+        return { pos, rect: this.anyRect(m, pos), zone: this.zoneName(m, row.slot), ...(shut ? { shut } : {}) };
       }
       const box = m.margins?.box;
       const f = box?.frame;
@@ -3332,24 +3367,26 @@ export class FakeBackend implements AppBackend {
   }
 
   async docText(docId: DocId, from: TextPos, to: TextPos): Promise<string> {
-    return this.request('doc_text', { docId, from, to }, docId, (_e, m) => {
-      const which = this.marginOf(m, from);
-      if (which && which === this.marginOf(m, to)) [from, to] = [innerPos(from), innerPos(to)];
-      const paras = which ? this.marginParas(m, which) : this.effective(m);
-      const cell = which ? null : this.cellAt(m.tables, from.para, from.cell);
-      if (cell) return cellSlice(cell.text, from, to) ?? this.badPos();
-      this.checkPos(from, paras);
-      // 핵심부처럼 뒤 구역의 자리는 이 구역의 끝으로 자른다.
-      if (to.section > from.section) to = at0(paras.length - 1, cpLen(paras[paras.length - 1]));
-      this.checkPos(to, paras);
-      const [s, t] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
-      const out: string[] = [];
-      for (let p = s.para; p <= t.para; p++) {
-        const ch = cp(paras[p]);
-        out.push(ch.slice(p === s.para ? s.offset : 0, p === t.para ? t.offset : ch.length).join(''));
-      }
-      return out.join('\n');
-    });
+    return this.request('doc_text', { docId, from, to }, docId, (_e, m) => this.textIn(m, from, to));
+  }
+
+  private textIn(m: EditModel, from: TextPos, to: TextPos): string {
+    const which = this.marginOf(m, from);
+    if (which && which === this.marginOf(m, to)) [from, to] = [innerPos(from), innerPos(to)];
+    const paras = which ? this.marginParas(m, which) : this.effective(m);
+    const cell = which ? null : this.cellAt(m.tables, from.para, from.cell);
+    if (cell) return cellSlice(cell.text, from, to) ?? this.badPos();
+    this.checkPos(from, paras);
+    // 핵심부처럼 뒤 구역의 자리는 이 구역의 끝으로 자른다.
+    if (to.section > from.section) to = at0(paras.length - 1, cpLen(paras[paras.length - 1]));
+    this.checkPos(to, paras);
+    const [s, t] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
+    const out: string[] = [];
+    for (let p = s.para; p <= t.para; p++) {
+      const ch = cp(paras[p]);
+      out.push(ch.slice(p === s.para ? s.offset : 0, p === t.para ? t.offset : ch.length).join(''));
+    }
+    return out.join('\n');
   }
 
   /** 접기: 소문자가 글자 하나면 그것, 아니면 그대로(길이가 변하지 않는다). */
@@ -3422,7 +3459,7 @@ export class FakeBackend implements AppBackend {
       here.sort((x, y) => x.first.cell[0].control - y.first.cell[0].control || x.first.cell.length - y.first.cell.length);
       for (const { slot } of here) {
         const z = m.margins![slot]!;
-        const zone = zoneOf(slot);
+        const zone = this.zoneName(m, slot);
         const shown = isMarginZone(zone) ? this.shownOn(m, z) : [pageOf(para)];
         const [page, lastPage] = shown.length > 0 ? [shown[0], shown[shown.length - 1]] : [null, null];
         z.paras.forEach((own, i) =>
@@ -3890,6 +3927,73 @@ export class FakeBackend implements AppBackend {
     this.brush = { char: s.charsFirst, para: s.parasFirst };
   }
 
+  /** 기억한 글 하나(`docCopyRich`). `shapes`의 글자는 고른 것만이다. */
+  private rich: { clip: number; paras: string[]; shapes: FakeParaShape[]; part: boolean } | null = null;
+  private clips = 0;
+
+  async docCopyRich(docId: DocId, revision: number, from: TextPos, to: TextPos): Promise<RichCopy | null> {
+    return this.request('doc_copy_rich', { docId, revision, from, to }, docId, (e, m) => {
+      const clip = ++this.clips;
+      this.rich = null;
+      if (m.revision !== revision || this.summary(e, true).format === 'md') return null;
+      const text = this.textIn(m, from, to);
+      if (text === '') return null;
+      const which = this.marginOf(m, from);
+      const [a, b] = which ? [innerPos(from), innerPos(to)] : [from, to];
+      const list = which ? m.margins![which]!.shapes : m.shapes;
+      const inTable = !which && from.cell.length > 0;
+      const paras = text.split('\n');
+      // 표 칸의 글에는 모양이 없다(가짜의 한계).
+      const shapes = paras.map((t, i) => {
+        const sh = inTable || !list ? newShape(cpLen(t)) : list[a.para + i];
+        const s = inTable || i > 0 ? 0 : a.offset;
+        return { ...sh, chars: sh.chars.slice(s, s + cpLen(t)) };
+      });
+      const whole = paras.length > 1 || (!inTable && a.offset === 0 && b.offset === (list?.[a.para].chars.length ?? b.offset));
+      this.rich = { clip, paras, shapes, part: !whole };
+      const inside = (p: { para: number; offset: number }) => !which && !inTable && (p.para > a.para || (p.para === a.para && p.offset >= a.offset)) && (p.para < b.para || (p.para === b.para && p.offset < b.offset));
+      const [tables, pictures, notes] = [m.tables.filter(inside), m.pics.filter(inside), notesIn(m.margins).filter((n) => !n.mark.cell && inside(n.mark))];
+      return { clip, text, dropped: { tables: tables.length, pictures: pictures.length, notes: notes.length, fields: 0, others: 0 } };
+    });
+  }
+
+  /** `PasteRich`(묶음의 마지막 명령)를 글 명령으로 푼다. 없으면 null. */
+  private unfoldRich(cmds: EditCmd[]): Unfolded | null {
+    const c = cmds.at(-1);
+    if (c?.kind !== 'PasteRich') return null;
+    const rich = this.rich;
+    if (rich?.clip !== c.clip) throw fail('BAD_ARGS');
+    const text: EditCmd[] = [];
+    let cur = c.at;
+    rich.paras.forEach((t, i) => {
+      if (i > 0) {
+        text.push({ kind: 'SplitParagraph', at: cur });
+        cur = nextPara(cur);
+      }
+      text.push({ kind: 'InsertText', at: cur, text: t });
+      cur = { ...cur, offset: cur.offset + cpLen(t) };
+    });
+    const lay = (w: Work, own: (p: TextPos) => TextPos): void => {
+      const at = own(c.at);
+      if (at.cell.length > 0) return;
+      const last = rich.paras.length - 1;
+      rich.shapes.forEach((sh, i) => {
+        const mine = w.shapes[at.para + i];
+        const s = i === 0 ? at.offset : 0;
+        const look = (v: FakeChar, was: FakeChar): FakeChar => {
+          if (w.fonts.has(v.font)) return v;
+          if (!w.leftOut.some((l) => l.kind === 'font' && l.name === v.font)) w.leftOut.push({ kind: 'font', name: v.font });
+          return { ...v, font: was.font };
+        };
+        sh.chars.forEach((v, k) => (mine.chars[s + k] = look(v, mine.chars[s + k])));
+        // 붙인 글뿐인 문단만 문단 모양을 입는다.
+        const alone = s === 0 && (i < last || mine.chars.length === s + sh.chars.length);
+        if (alone && !rich.part) mine.para = { ...sh.para };
+      });
+    };
+    return { cmds: [...cmds.slice(0, -1), ...behindNote(text, c.after)], lay };
+  }
+
   async docCatalog(docId: DocId): Promise<DocCatalog> {
     this.record('doc_catalog', { docId });
     if (this.latencyMs > 0) await this.sleep();
@@ -4183,7 +4287,16 @@ export class FakeBackend implements AppBackend {
     this.secretSaved = false;
   }
 
-  // ---- 첫 바퀴 D3 말로 고치기: 개발 서버의 가짜 제공자와 같은 꼴(고른 글 뒤에 " (고침)"을 붙이는 제안 하나). ----
+  /** 다음부터 `secret_test`가 줄 답(시험 손잡이). */
+  keyCheck: SecretTest['state'] = 'valid';
+
+  async secretTest(provider: SecretProvider): Promise<SecretTest> {
+    this.record('secret_test', { provider });
+    if (!this.secretSaved) throw new BackendError({ code: 'AI_NO_KEY', message: '설정에서 API 키를 넣으세요.' });
+    return { state: this.keyCheck };
+  }
+
+  // ---- 첫 바퀴 D3 말로 고치기: 개발 서버의 가짜 제공자와 같은 꼴(고른 문단마다 고른 글 뒤에 " (고침)"을 붙이는 제안). ----
   /** 다음 `ai_suggest`를 이 코드로 거절한다(시험 손잡이). 문구는 핵심부 표가 아니라 코드 이름만 싣는다. */
   aiRejects: ErrorCode[] = [];
   private aiSeq = 0;
@@ -4199,15 +4312,23 @@ export class FakeBackend implements AppBackend {
       this.checkPos(from, paras);
       this.checkPos(to, paras);
       const [a, b] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
-      // 첫 고른 문단의 고른 글(핵심부 가짜 제공자와 같다).
-      const ch = cp(paras[a.para]);
-      const end = b.para === a.para ? b.offset : ch.length;
-      const find = ch.slice(a.offset, end).join('');
-      if (find === '') throw new BackendError({ code: 'AI_NOT_FOUND', message: '고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.' });
+      // 고른 글이 있는 문단마다 하나(핵심부 가짜 제공자와 같다). 핵심부는 바뀐 글자만 넣는다: 뒤에 붙이기는 끝 글자를 닻으로.
+      const changes = paras.slice(a.para, b.para + 1).flatMap((text, k) => {
+        const ch = cp(text);
+        const pos = (offset: number) => ({ ...a, para: a.para + k, offset, cell: [] });
+        const [from, end] = [k === 0 ? a.offset : 0, a.para + k === b.para ? b.offset : ch.length];
+        const find = ch.slice(from, end).join('');
+        if (find === '') return [];
+        const last = { start: pos(end - 1), end: pos(end), text: `${ch[end - 1]} (고침)`, expect: ch[end - 1] };
+        return [{ start: pos(from), end: pos(end), find, replace: `${find} (고침)`, reason: '가짜 제안', edits: [last] }];
+      });
+      if (changes.length === 0) throw new BackendError({ code: 'AI_NOT_FOUND', message: '고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.' });
       return {
         id: `ai-${++this.aiSeq}`,
-        changes: [{ start: { ...a, cell: [] }, end: { ...a, offset: end, cell: [] }, find, replace: `${find} (고침)`, reason: '가짜 제안' }],
+        changes,
         note: '가짜 제공자의 제안입니다.',
+        dropped: 0,
+        more: 0,
       };
     });
   }

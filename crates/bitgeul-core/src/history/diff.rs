@@ -11,6 +11,7 @@
 //! - 지난 모습 글은 믿지 않는 입력이다. 색인은 `get`으로만 한다.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use crate::engine::para_text::ParaRow;
@@ -85,7 +86,7 @@ pub(crate) fn diff_paras<A: AsRef<str>, B: AsRef<str>>(
     let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
     let (am, bm) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
-    let ops = myers(am, bm, deadline)?;
+    let ops = myers(am, bm, DIFF_MAX_D, Some(deadline))?;
 
     let is_break = |id: u32| brk == Some(id);
     let mut out = Vec::new();
@@ -134,6 +135,33 @@ pub(crate) fn diff_paras<A: AsRef<str>, B: AsRef<str>>(
     Some(out)
 }
 
+/// 번호 열 둘에서 다른 덩이들: (앞 열 범위, 뒤 열 범위). 차례대로이고 이웃한 덩이 사이에는 같은 것이 하나는 있다.
+/// 다른 수가 `max_d`를 넘으면 `None`.
+pub(crate) fn hunks(a: &[u32], b: &[u32], max_d: usize) -> Option<Vec<(Range<usize>, Range<usize>)>> {
+    let mut out: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    let mut open = false;
+    for op in myers(a, b, max_d, None)? {
+        if op == Op::Same {
+            (i, j, open) = (i + 1, j + 1, false);
+            continue;
+        }
+        if !open {
+            out.push((i..i, j..j));
+            open = true;
+        }
+        if op == Op::Del {
+            i += 1;
+        } else {
+            j += 1;
+        }
+        if let Some(last) = out.last_mut() {
+            (last.0.end, last.1.end) = (i, j);
+        }
+    }
+    Some(out)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Same,
@@ -142,19 +170,19 @@ enum Op {
 }
 
 /// Myers 최단 편집. 대각선마다 그 d에서 닿은 x를 남겨(`trace[d]`는 k = -d..=d) 거꾸로 따라간다.
-/// `DIFF_MAX_D`를 넘거나 `deadline`이 지나면 `None`.
-fn myers(a: &[u32], b: &[u32], deadline: Instant) -> Option<Vec<Op>> {
+/// 다른 수가 `max_d`를 넘거나 `deadline`이 지나면 `None`.
+fn myers(a: &[u32], b: &[u32], max_d: usize, deadline: Option<Instant>) -> Option<Vec<Op>> {
     let (n, m) = (a.len() as i64, b.len() as i64);
     if n == 0 && m == 0 {
         return Some(Vec::new());
     }
-    let max_d = (n + m).min(DIFF_MAX_D as i64);
+    let max_d = (n + m).min(max_d as i64);
     let off = max_d + 1;
     let mut v = vec![0i64; (2 * max_d + 3) as usize];
     let mut trace: Vec<Vec<i32>> = Vec::new();
     let at = |k: i64| (k + off) as usize;
     for d in 0..=max_d {
-        if Instant::now() > deadline {
+        if deadline.is_some_and(|d| Instant::now() > d) {
             return None;
         }
         let mut done = false;

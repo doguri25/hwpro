@@ -1,5 +1,5 @@
 //! 문단 모양·스타일·글머리표·번호를 여러 문단에 한 명령으로 줄 때(줄 배치를 구역마다 한 번만 다시 잡는 길)
-//! 결과가 "같은 고침을 문단 하나씩 차례로 준 문서"와 같은지 본다.
+//! 결과가 "같은 고침을 문단 하나씩 차례로 준 문서"와 같은지 본다. 서식까지 붙인 글에 잇달아 입히는 모양들(`a_paste_equals_one_by_one_*`)도 그렇다.
 //! `cargo test -p bitgeul-core --all-features --test format_batch`
 //!
 //! 하나씩 준 문서는 창을 끄고(`set_format_window_for_test`) 문단마다 rhwp가 구역 전체를 다시 짜는 본디 길로 만든다.
@@ -327,6 +327,147 @@ fn batch_equals_one_by_one_pages() {
                 ("전체 문단 위", pp(|p| p.space_before = Some(2000))),
             ] {
                 same_as_one_by_one(&o, &format!("{tag} {name}"), &[], &all, &fix);
+            }
+        }
+    });
+}
+
+// ---- 서식까지 붙이기 ----
+
+/// 모양이 번갈아 나오게 꾸민 글을 복사해 붙인 것이, 모양을 하나씩 본디 길로 입힌 것과 같다. 되돌리기와 다시 하기, 실패도 같다.
+fn same_paste_as_one_by_one(o: &[u8], name: &str, dress: &[EditCmd], (from, to): (TextPos, TextPos), at: TextPos) {
+    let mut now = 1_000u64;
+    let mut open_dressed = || {
+        let mut e = open(o);
+        for c in dress {
+            now += 10_000;
+            e.apply(std::slice::from_ref(c), now).unwrap_or_else(|x| panic!("{name}: 꾸미기 {x:?}"));
+        }
+        e
+    };
+    let (mut once, mut single) = (open_dressed(), open_dressed());
+    // 두 문서가 같으므로 한쪽에서 뜬 것을 함께 쓴다.
+    let (rich, ..) = once.copy_rich(&from, &to).expect("뜨기").expect("뜬 것");
+    let cmd = EditCmd::PasteRich { at, after: None, clip: 0, rich: Some(rich) };
+    let was = state(&mut once);
+    // 넣었다 뺀 글은 저장본에 들지 않는 줄 배치 표지를 남기므로 모형 문단 값은 보지 않는다.
+    let as_was = |e: &mut DocEngine| {
+        let s = state(e);
+        (s.0, s.1, s.2, s.3) == (was.0.clone(), was.1.clone(), was.2, was.3.clone())
+    };
+    let same = |once: &mut DocEngine, single: &mut DocEngine, what: &str| {
+        let (a, b) = (state(once), state(single));
+        assert!(a.4 == b.4, "{name} {what}: 모형 문단 다름 — {}", first_diff(&a.4, &b.4));
+        assert!(a.0 == b.0, "{name} {what}: format_walk 다름 — {}", first_diff(&a.0, &b.0));
+        assert_eq!((&a.1, a.2), (&b.1, b.2), "{name} {what}: 글과 쪽 수");
+        assert!(a.3 == b.3, "{name} {what}: 저장 결과");
+    };
+    let one_by_one = |f: &mut dyn FnMut()| {
+        set_format_window_for_test(Some(false));
+        f();
+        set_format_window_for_test(None);
+    };
+    let steps = |e: &DocEngine| e.last_applied_for_test().to_vec();
+    once.apply(std::slice::from_ref(&cmd), 900_000).unwrap_or_else(|x| panic!("{name}: 한 번 {x:?}"));
+    one_by_one(&mut || drop(single.apply(std::slice::from_ref(&cmd), 900_000).unwrap_or_else(|x| panic!("{name}: 하나씩 {x:?}"))));
+    assert!(steps(&once) == steps(&single), "{name}: 기록\n{:?}\n{:?}", steps(&once), steps(&single));
+    same(&mut once, &mut single, "붙이기");
+    for e in [&mut once, &mut single] {
+        e.undo(910_000).expect("되돌리기").expect("되돌릴 것");
+    }
+    same(&mut once, &mut single, "되돌리기");
+    assert!(as_was(&mut once), "{name}: 되돌린 문서");
+    once.redo(910_000).expect("다시 하기").expect("다시 할 것");
+    one_by_one(&mut || drop(single.redo(910_000).expect("다시 하기").expect("다시 할 것")));
+    same(&mut once, &mut single, "다시 하기");
+    // 모양을 입히는 가운데 실패하면 문서가 그대로다.
+    let texts = steps(&once).iter().take_while(|a| !matches!(a.forward, EditCmd::FormatChars { .. } | EditCmd::FormatParas { .. })).count();
+    once.undo(920_000).expect("되돌리기").expect("되돌릴 것");
+    for k in [1, 5] {
+        once.fail_after_for_test(texts + k);
+        let r = once.apply(std::slice::from_ref(&cmd), 930_000);
+        once.fail_after_for_test(usize::MAX);
+        if r.is_ok() {
+            // 모양 명령이 그만큼 없다.
+            once.undo(930_000).expect("되돌리기").expect("되돌릴 것");
+        }
+        assert!(as_was(&mut once), "{name}: 모양 {k}개 뒤 실패 {r:?}");
+    }
+}
+
+/// `at` 문단 앞 글자 `n`개에 글자 모양.
+fn letters(at: TextPos, n: u32, f: impl FnOnce(&mut CharProps)) -> EditCmd {
+    let mut props = CharProps::default();
+    f(&mut props);
+    EditCmd::FormatChars { end: TextPos { offset: n, ..at.clone() }, start: at, props }
+}
+
+/// 문단들을 꾸미는 여러 꼴. `head`면 글머리표와 번호가 있는 문서다.
+fn dresses(paras: &[TextPos], head: bool) -> Vec<(&'static str, Vec<EditCmd>)> {
+    let each = |f: &dyn Fn(usize, TextPos) -> Vec<EditCmd>| paras.iter().cloned().enumerate().flat_map(|(k, p)| f(k, p)).collect::<Vec<_>>();
+    let para = |p: &TextPos, f: Fix| f.cmd(p.clone(), p.clone());
+    let align = |k: usize| pp(|p| p.align = Some(if k.is_multiple_of(2) { Align::Center } else { Align::Right }));
+    let mut out = vec![
+        ("앞 글자만 굵게", each(&|_, p| vec![letters(p, 1, |c| c.bold = Some(true))])),
+        ("크기 섞기", each(&|k, p| vec![letters(p, 1, |c| c.size = Some(900 + 700 * (k as u32 % 3)))])),
+        ("문단 모양 번갈아", each(&|k, p| vec![para(&p, align(k)), para(&p, pp(|q| q.indent = Some(500 * (k as i32 % 3))))])),
+        ("모두 섞기", each(&|k, p| {
+            let spacing = LineSpacing::Percent(130 + 40 * (k as u32 % 3));
+            vec![
+                para(&p, pp(|q| (q.line_spacing, q.space_before) = (Some(spacing), Some(300)))),
+                letters(p.clone(), 1, |c| c.italic = Some(k % 2 == 0)),
+                letters(TextPos { offset: 0, ..p }, 1, |c| c.size = Some(1000 + 500 * (k as u32 % 2))),
+            ]
+        })),
+    ];
+    if head {
+        let heads = |k: usize| [HeadSet::Number(1), HeadSet::Bullet(1), HeadSet::Off][k % 3];
+        out.push(("머리 번갈아", each(&|k, p| vec![para(&p, pp(|q| q.head = Some(heads(k)))), letters(p, 1, |c| c.bold = Some(k % 2 == 0))])));
+        out.push(("모두 번호", each(&|k, p| vec![para(&p, pp(|q| q.head = Some(HeadSet::Number(1)))), para(&p, align(k))])));
+    }
+    out
+}
+
+fn check_paste(hwpx: bool) {
+    let o = format_fixture_with(hwpx, true);
+    let tag = if hwpx { "hwpx" } else { "hwp" };
+    let n = |at: &TextPos| open(&o).core_for_test().document().sections[0].paragraphs[at.para as usize].text.chars().count() as u32;
+    let end = |at: TextPos| TextPos { offset: n(&at), ..at };
+    let paras: Vec<TextPos> = (0..=5).map(body).collect();
+    // 꼴마다 자리 둘(본문 하나, 다른 문단이나 칸 하나)을 돌아가며 본다.
+    let places = [end(body(5)), TextPos { offset: 1, ..body(2) }, body(3), body(7), cell0(0), cell0(1)];
+    for (k, (name, dress)) in dresses(&paras, true).into_iter().enumerate() {
+        for at in [places[k % 3].clone(), places[3 + k % 3].clone()] {
+            same_paste_as_one_by_one(&o, &format!("{tag} {name} {at:?}"), &dress, (body(0), end(body(5))), at);
+        }
+    }
+    let cells: Vec<TextPos> = (0..=2).map(cell0).collect();
+    for (k, (name, dress)) in dresses(&cells, true).into_iter().enumerate() {
+        let (to, at) = (TextPos { offset: 1, ..cell0(2) }, if k % 2 == 0 { cell0(1) } else { end(body(4)) });
+        same_paste_as_one_by_one(&o, &format!("{tag} 칸에서 {name} {at:?}"), &dress, (cell0(0), to), at);
+    }
+}
+
+#[test]
+fn a_paste_equals_one_by_one_hwp() {
+    run_big_stack(|| check_paste(false));
+}
+
+#[test]
+fn a_paste_equals_one_by_one_hwpx() {
+    run_big_stack(|| check_paste(true));
+}
+
+/// 쪽을 넘는 글.
+#[test]
+fn a_paste_equals_one_by_one_pages() {
+    run_big_stack(|| {
+        for hwpx in [false, true] {
+            let o = if hwpx { hwpx_fixture(3) } else { hwp_fixture(3) };
+            let paras: Vec<TextPos> = (2..=20).map(body).collect();
+            for (name, dress) in dresses(&paras, false) {
+                let to = TextPos { offset: 2, ..body(20) };
+                same_paste_as_one_by_one(&o, &format!("hwpx={hwpx} 3쪽 {name}"), &dress, (body(2), to), TextPos { offset: 1, ..body(10) });
             }
         }
     });

@@ -48,11 +48,11 @@ export function withPending(state: FormatState | null, p: CharProps | null): For
 /**
  * 풀기 규칙: 이 의도 뒤에도 다음 글 모양이 남는가. 우리가 친 글(`type`, 조합 확정도 `type`으로 온다)과 조합 중 글, Enter와 쪽
  * 나누기(나누고 이어 친다), 문서를 건드리지 않는 물음, 모양 명령(다음 글 모양을 쌓거나, 커서만 있을 때의 문단 모양·스타일)만 남는다.
- * 다른 커서 옮기기·누르기·선택·되돌리기·다시 하기·지우기·붙여넣기·바깥 묶음(모두 바꾸기·그림)은 푼다. 문서(탭)를 바꾸면
- * 편집 세션이 새로 서므로 따로 풀 것이 없다. 편집 세션은 이 규칙을 의도가 줄에서 제 차례에 실행될 때 적용한다(누른 차례).
+ * 다른 커서 옮기기·누르기·선택·되돌리기·다시 하기·지우기·붙여넣기·바깥 묶음(모두 바꾸기·그림)은 푼다. 글만 붙이면 그 글에는
+ * 입히고 푼다(`textToCmds`의 `look`). 문서(탭)를 바꾸면 편집 세션이 새로 서므로 따로 풀 것이 없다. 편집 세션은 이 규칙을 의도가 줄에서 제 차례에 실행될 때 적용한다(누른 차례).
  */
 export function keepsPending(kind: string): boolean {
-  return kind === 'type' || kind === 'compose' || kind === 'enter' || kind === 'pageBreak' || kind === 'probe' || kind === 'format' || kind === 'tidy';
+  return kind === 'type' || kind === 'compose' || kind === 'enter' || kind === 'pageBreak' || kind === 'probe' || kind === 'remember' || kind === 'format' || kind === 'tidy';
 }
 
 /** `at`에 넣은 글 `text`만 덮는 글자 모양 명령. 핵심부의 길이는 글자(스칼라) 수다(서로게이트 쌍은 한 글자). */

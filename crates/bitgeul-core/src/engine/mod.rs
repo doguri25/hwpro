@@ -4,7 +4,7 @@
 //! M2 편집(계획서 "편집 모형"): `apply`가 요청 하나를 rhwp 배치 하나(조판 1회)로 실행하고,
 //! 문서가 바뀔 때마다 `after_change`가 수정 번호를 올리고 쪽 캐시를 버리고 쪽 정보를 다시 모은다.
 //! 파일 나눔: `edit.rs` 본문 명령, `cell.rs` 칸 명령(T3), `caret.rs` 커서·선택(T4),
-//! `history.rs` 되돌리기(T5), `look.rs` 글이 아닌 문단 값 지키기, `left_marks.rs` 나눌 때 남는 표시 옮기기, `compose.rs` 조합 칸(T6), `save.rs` 저장 내보내기(T7),
+//! `slot.rs` 누름틀, `seam.rs` 이어 넣을 자리와 여러 줄 넣기, `history.rs` 되돌리기(T5), `look.rs` 글이 아닌 문단 값 지키기, `left_marks.rs` 나눌 때 남는 표시 옮기기, `compose.rs` 조합 칸(T6), `save.rs` 저장 내보내기(T7),
 //! `journal.rs` 편집 지도, `base.rs` 원본 기준 R0'.
 
 mod base;
@@ -19,11 +19,13 @@ mod check;
 mod compose;
 mod control_shift;
 pub(crate) mod edit;
+mod endnote_lines;
 mod erase;
 pub mod error;
 pub mod find;
 pub(crate) mod format;
 pub mod history;
+mod gap;
 mod held;
 mod hold;
 mod host_row;
@@ -44,11 +46,14 @@ pub mod pdf;
 pub(crate) mod para_text;
 pub(crate) mod picture;
 pub(crate) mod place;
+mod rich;
 pub mod picture_store;
 pub(crate) mod pictures;
 pub(crate) mod table;
 pub(crate) mod table_query;
 pub mod save;
+mod seam;
+pub(crate) mod slot;
 pub mod style;
 mod swap;
 mod weigh;
@@ -59,6 +64,8 @@ mod zone_edit;
 mod zone_make;
 mod zone_trial;
 
+use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
 
@@ -67,6 +74,7 @@ use rhwp::renderer::render_tree::PageRenderTree;
 use rhwp::{DocumentCore, HwpError};
 
 pub use brush::Brush;
+pub use rich::Rich;
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub use cache::CacheStats;
@@ -153,6 +161,8 @@ pub struct DocEngine {
     save_slot: save::SaveSlot,
     /// 고치기 전의 줄과 표(`page_fit`). 기준을 만들 때 적는다.
     before: page_fit::Before,
+    /// 받은 누름틀 문단의 글자 모양 구간(저장할 때 안내문의 모양을 되살린다).
+    guides: slot::ReceivedLooks,
     /// 화면에 옮겨 둔 표 높이(`page_fit` 머리 3)와, 그것을 도로 놓고 아직 다시 짜지 않았는가.
     adopted: Vec<page_fit::Adopted>,
     heights_released: bool,
@@ -223,6 +233,7 @@ impl DocEngine {
         let snapshot_cap = history::snapshot_cap(weigh::copy_of(core.document()));
 
         Ok(DocEngine {
+            guides: slot::ReceivedLooks::of(&core),
             core,
             format,
             pages,
@@ -512,6 +523,9 @@ impl DocEngine {
             return Ok(r);
         }
         let base = self.ensure_base()?;
+        if !cmds.iter().all(seam::keeps) {
+            self.journal.forget_seam();
+        }
         if zone_make::is_arrange(first) {
             return self.arrange(first, &base, now_ms);
         }
@@ -540,7 +554,17 @@ impl DocEngine {
             }
             return Err(e);
         }
-        self.journal.set_plan(hold::plan(&self.core, cmds));
+        let mut todo: VecDeque<Cow<'_, EditCmd>> = cmds.iter().map(Cow::Borrowed).collect();
+        // 앞서 서식까지 붙인 바로 뒤에 넣는 것이면 그 자리의 모양. 고른 글을 지우고 넣는 것도 그렇다.
+        let (cut, look) = match first {
+            EditCmd::DeleteRange { from, .. } => (1, self.history.look_over(from).cloned()),
+            _ => (0, self.history.next_look(&caret_before).cloned()),
+        };
+        let typed = cmds.get(cut).filter(|c| cut == 0 || matches!(c, EditCmd::InsertText { .. }));
+        if let Some(cmd) = look.as_ref().zip(typed).and_then(|(n, c)| n.follow(&self.core, c)) {
+            todo.insert(cut + 1, Cow::Owned(cmd));
+        }
+        self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
         let was = control_shift::section_of(cmds.iter()).map(|s| Controls::of(&self.core, s));
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
@@ -548,15 +572,51 @@ impl DocEngine {
         let mut cells = None;
         let mut beside = None;
         let mut shut: Vec<EngineError> = Vec::new();
-        for (i, cmd) in cmds.iter().enumerate() {
-            beside = note_make::before_cut(&self.core, cmd);
-            match self.exec_one(i, cmd, &base) {
+        let mut ran = 0;
+        // 서식까지 붙인 것(명령은 `todo`로 옮긴다).
+        let mut paste: Option<rich::Paste> = None;
+        let mut lines = seam::Lines::default();
+        lines.expect(&todo);
+        while let Some(cmd) = todo.pop_front() {
+            let step = if matches!(*cmd, EditCmd::PasteRich { .. }) {
+                match self.unfold_rich(&cmd, look.as_ref().filter(|_| ran <= cut)) {
+                    Ok(mut p) => {
+                        p.cmds.drain(..).rev().for_each(|c| todo.push_front(Cow::Owned(c)));
+                        self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
+                        lines.expect(&todo);
+                        paste = Some(p);
+                        continue;
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                let cmd = lines.next(&self.core, &mut self.journal, cmd, &mut todo, paste.as_mut());
+                let looks = format::run_of_looks(&self.core, std::iter::once(&cmd).chain(&todo).map(Cow::as_ref));
+                // 화면은 고른 글만 지울 때 그 자리에 빈 넣기를 붙인다. 번호 뒤에 남은 커서는 그대로 번호 뒤다. 다른 자리의 빈 넣기(번호 뒤 Enter)는
+                // 새 자리다.
+                let goes_on = matches!(&*cmd, EditCmd::InsertText { at, text } if text.is_empty() && *at == caret);
+                if !goes_on {
+                    beside = note_make::before_cut(&self.core, &cmd);
+                }
+                ran += looks.max(1);
+                if looks > 0 {
+                    let run: Vec<_> = std::iter::once(cmd).chain(todo.drain(..looks - 1)).collect();
+                    self.exec_looks(ran - looks, &run, &base)
+                } else {
+                    self.exec_one(ran - 1, &cmd, &base)
+                }
+            };
+            match step {
                 Ok(step) => {
                     caret = step.caret;
                     skipped += step.skipped;
                     cells = step.cells;
                     shut.extend(step.shut);
-                    done.extend(step.applied);
+                    if paste.is_some() {
+                        step.applied.into_iter().for_each(|a| format::gather(&mut done, a));
+                    } else {
+                        done.extend(step.applied);
+                    }
                 }
                 Err(e) => {
                     if let Some((id, _)) = side_snap {
@@ -616,20 +676,27 @@ impl DocEngine {
         {
             self.last_applied = done.iter().map(Applied::view).collect();
         }
-        if shut.len() == cmds.len() {
+        if shut.len() == ran {
             // 모두 잠겨 아무것도 하지 않았다.
             before.restore(&mut self.core, &mut self.journal);
             return Err(shut.swap_remove(0));
         }
         // 다른 문서에서 떠 온 서식 가운데 이 문서에 없는 것.
         let mut left_out = Vec::new();
-        for cmd in cmds {
-            let EditCmd::PasteFormat { brush: Some(b), .. } = cmd else { continue };
-            for left in b.missing(&self.core) {
+        let mut leave = |b: &Brush, chars, paras| {
+            for left in b.missing(&self.core, chars, paras) {
                 if !left_out.contains(&left) {
                     left_out.push(left);
                 }
             }
+        };
+        for cmd in cmds {
+            if let EditCmd::PasteFormat { brush: Some(b), .. } = cmd {
+                leave(b, true, true);
+            }
+        }
+        for (b, chars) in paste.iter().flat_map(|p| &p.laid) {
+            leave(b, *chars, !*chars);
         }
         if done.is_empty() {
             // 실행해 보니 모두 할 일이 없었다(예: 지금 값과 같은 크기만 준 `SetPicture`, 같은 값을 다시 입힌 모양
@@ -644,6 +711,7 @@ impl DocEngine {
             r.left_out = left_out;
             return Ok(r);
         }
+        self.journal.settle_seam();
         let after = self.journal.snapshot(&sections);
         let picture = done.first().and_then(|a| match (&a.forward, &a.undo) {
             (EditCmd::InsertPicture { .. }, edit::Undo::PicRestore { inserted: Some(target), .. }) => Some(target.clone()),
@@ -651,11 +719,12 @@ impl DocEngine {
             _ => None,
         });
         let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), false));
-        self.history.record(&mut self.core, done, before, after, caret_before, now_ms);
+        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: paste.map(|p| p.next), carry: None, starts: Vec::new() };
+        self.history.record(&mut self.core, group);
         self.after_change();
+        self.part_endnotes(cmds);
         self.pictures.retain(self.history.picture_names());
         if let Some(spot) = held {
-            self.history.hold_last();
             return Ok(EditResult { skipped, ..self.held_result(spot) });
         }
         if let (EditCmd::InsertPicture { .. }, Some(r)) = (first, &picture) {
@@ -676,6 +745,8 @@ impl DocEngine {
         r.cells = cells;
         r.keep_caret = keep_caret;
         r.left_out = left_out;
+        r.joined = lines.told();
+        r.ran = lines.ran();
         r.shifts = was.map_or_else(Vec::new, |w| w.shifts(&self.core));
         Ok(r)
     }
@@ -863,17 +934,9 @@ impl DocEngine {
         Ok(())
     }
 
-    /// 모양 명령 하나(계획 "모양 모형 — 잠금"): 입힐 문단마다 `lock_queries`와 같은 질문(`Need::Text`)으로 잠김을
-    /// 묻고, 잠긴 문단을 뺀 이어진 무리마다 `format::exec_targets`를 부른다. 잠긴 문단 수는 `skipped`다.
-    /// 입힐 문단이 있는데 모두 잠겼으면 `PART_LOCKED`(아무것도 바꾸지 않는다). 같은 값이라 바뀌지 않은 무리는
-    /// 기록하지 않는다(`Executed::Unchanged`). 중간 무리가 실패하면 이 명령이 바꾼 무리를 되돌리고 그 오류로 답한다.
-    fn exec_format(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
-        if matches!(cmd, EditCmd::SetBlockKind { .. }) && !self.has_blocks() {
-            return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
-        }
-        if matches!(cmd, EditCmd::FormatChars { props, .. } if props.strike.is_some() || props.code.is_some()) && !self.has_blocks() {
-            return Err(EngineError::new(ErrorCode::BadArgs, "취소선과 코드는 마크다운에서만 바꾼다"));
-        }
+    /// 모양 명령이 입힐 문단들(계획 "모양 모형 — 잠금"): 문단마다 `lock_queries`와 같은 질문(`Need::Text`)으로 잠김을 묻는다. 돌려주는
+    /// 것은 잠긴 문단을 뺀 이어진 무리들과 잠긴 문단 수다. 입힐 문단이 있는데 모두 잠겼으면 `PART_LOCKED`.
+    fn open_targets(&self, cmd: &EditCmd, base: &PreserveBase) -> Result<(Vec<Vec<format::Target>>, u32), EngineError> {
         let mut groups: Vec<Vec<format::Target>> = Vec::new();
         let mut open_run = false;
         let mut skipped = 0u32;
@@ -903,6 +966,44 @@ impl DocEngine {
                 return Err(EngineError::part_locked(p.section, o));
             }
         }
+        Ok((groups, skipped))
+    }
+
+    /// 방금 넣은 글에 잇달아 입히는 모양들(서식까지 붙이기와 그 바로 뒤의 글): 하나씩 `exec_one`으로 한 것과 같고, 구역은 한 번만 다시
+    /// 맞춘다(`format::exec_looks`).
+    fn exec_looks(&mut self, index: usize, cmds: &[Cow<'_, EditCmd>], base: &PreserveBase) -> Result<Step, EngineError> {
+        let last = cmds.last().ok_or_else(EngineError::bad_position)?;
+        let (mut runs, mut skipped) = (Vec::with_capacity(cmds.len()), 0);
+        for cmd in cmds {
+            edit::validate(&self.core, cmd)?;
+            let (groups, shut) = self.open_targets(cmd, base)?;
+            runs.extend(groups.into_iter().map(|g| (cmd.as_ref(), g)));
+            skipped += shut;
+        }
+        let stop = (0..cmds.len()).find(|k| self.injected_failure(index + k).is_err());
+        let ready = hold::before_run(&mut self.core, &mut self.journal, cmds.iter().map(Cow::as_ref))?;
+        match format::exec_looks(&mut self.core, &mut self.journal, &runs, stop) {
+            Ok(mut applied) => {
+                ready.done(&mut self.core, &mut self.journal, &mut applied);
+                Ok(Step { applied, caret: edit::positions(last).pop().unwrap_or_else(|| edit::start_pos(last)), skipped, shut: None, cells: None })
+            }
+            Err(e) => {
+                ready.failed(&mut self.core, &mut self.journal);
+                Err(e)
+            }
+        }
+    }
+
+    /// 모양 명령 하나: 열린 무리마다(`open_targets`) `format::exec_targets`를 부른다. 같은 값이라 바뀌지 않은 무리는
+    /// 기록하지 않는다(`Executed::Unchanged`). 중간 무리가 실패하면 이 명령이 바꾼 무리를 되돌리고 그 오류로 답한다.
+    fn exec_format(&mut self, index: usize, cmd: &EditCmd, base: &PreserveBase) -> Result<Step, EngineError> {
+        if matches!(cmd, EditCmd::SetBlockKind { .. }) && !self.has_blocks() {
+            return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
+        }
+        if matches!(cmd, EditCmd::FormatChars { props, .. } if props.strike.is_some() || props.code.is_some()) && !self.has_blocks() {
+            return Err(EngineError::new(ErrorCode::BadArgs, "취소선과 코드는 마크다운에서만 바꾼다"));
+        }
+        let (groups, skipped) = self.open_targets(cmd, base)?;
         self.injected_failure(index)?;
         let mut applied: Vec<Applied> = Vec::with_capacity(groups.len());
         for g in &groups {
@@ -1015,6 +1116,7 @@ impl DocEngine {
         let edge = self.history.next_edge(redo).cloned();
         let was = control_shift::section_of(self.history.next_cmds(redo)).map(|s| Controls::of(&self.core, s));
         let held = caret.and_then(|c| self.history.held_caret(redo, c));
+        let inside: Vec<EditCmd> = self.history.next_cmds(true).filter(|c| redo && !edit::start_pos(c).cell.is_empty()).cloned().collect();
         self.begin_batch()?;
         let result = if redo {
             self.history.redo(&mut self.core, &mut self.journal, &self.pictures)
@@ -1032,6 +1134,7 @@ impl DocEngine {
             Ok(None) => Ok(None),
             Ok(Some(pos)) => {
                 self.after_change();
+                self.part_endnotes(&inside);
                 if let Some(spot) = held {
                     return Ok(Some(self.held_result(spot)));
                 }
@@ -1056,6 +1159,11 @@ impl DocEngine {
     /// 문서를 바꾸는 모든 길(`apply`·`undo`·`redo`·`compose`·`clear_composition`)이 끝에 부른다.
     pub(crate) fn after_change(&mut self) {
         self.revision += 1;
+        self.repaint();
+    }
+
+    /// `after_change`에서 수정 번호만 올리지 않는다.
+    fn repaint(&mut self) {
         self.trim_caches();
         match collect_pages(&self.core) {
             Ok(pages) => self.pages = pages,
@@ -1137,18 +1245,44 @@ impl DocEngine {
         if self.skip_locks {
             return Ok(());
         }
+        // 오류에는 원본 최상위 번호를 싣는다(지도 밖 번호면 지금 번호).
+        let shut = |pos: &TextPos| {
+            let o = self.orig_para(pos.section, pos.para).ok().flatten().unwrap_or(pos.para);
+            EngineError::part_locked(pos.section, o)
+        };
         for (pos, need) in lock_queries(&self.core, cmd)? {
             if self.pos_locked(base, &pos, need) {
-                // 오류에는 원본 최상위 번호를 싣는다(지도 밖 번호면 지금 번호).
-                let o = self.orig_para(pos.section, pos.para).ok().flatten().unwrap_or(pos.para);
-                return Err(EngineError::part_locked(pos.section, o));
+                return Err(shut(&pos));
             }
+        }
+        match cmd {
+            EditCmd::InsertText { at, .. } => {
+                let p = para_at(&self.core, at)?;
+                // 틀 밖의 글을 덮어쓰는 자리거나 번호의 앞이면 틀에 들지 않는다.
+                let beside = self.journal.seam_for(&self.core, at, None).is_some_and(|s| s.home(p).is_none());
+                if !beside && slot::shuts_out(p, at.offset, self.format == DocFormat::Hwpx) {
+                    return Err(shut(at));
+                }
+            }
+            // 누름틀의 값은 한 문단이다. 가운데에서 나누면(표를 만들 때도 나눈다) 뒤의 글이 틀 밖으로 나간다.
+            EditCmd::SplitParagraph { at } | EditCmd::PageBreak { at, on: true } | EditCmd::TableCreate { at, .. }
+                if slot::reaches(&self.core, at) && slot::splits(para_at(&self.core, at)?, at.offset) =>
+            {
+                return Err(shut(at));
+            }
+            _ => {}
         }
         if let EditCmd::DeletePicture { target } = cmd {
             // hwp에서 지우면 내보낼 때 뒤 묶음 번호가 당겨진다(계획 "잠금" 3).
             self.check_renumber(base, target)?;
         }
         Ok(())
+    }
+
+    /// 글자를 바꾸는 명령 하나를 지금 문서에 넣을 수 있는지(자리, 지금 글, 컨트롤, 잠김) 본다. 넣지는 않는다.
+    pub(crate) fn check_one(&self, base: &PreserveBase, cmd: &EditCmd) -> Result<(), EngineError> {
+        edit::validate(&self.core, cmd)?;
+        self.check_locks(base, cmd)
     }
 
     /// 자리 하나가 지금 `need`만큼 열려 있지 않은가. 편집 지도로 칸 길까지 원본 자리를 찾고(`journal.origin`),
@@ -1243,7 +1377,7 @@ impl DocEngine {
         EditResult {
             doc_id: String::new(),
             revision: self.revision,
-            caret: Caret { pos, rect, zone, after },
+            caret: Caret { pos, rect, zone, after, shut: None },
             page_count: self.page_count(),
             picture: None,
             skipped: 0,
@@ -1253,6 +1387,8 @@ impl DocEngine {
             shifts: Vec::new(),
             held_caret: false,
             forgot: self.history.take_forgot(),
+            joined: 0,
+            ran: Vec::new(),
         }
     }
 
@@ -1306,6 +1442,13 @@ impl DocEngine {
         table::create::force_check_for_test();
     }
 
+    /// 시험용: 이 스레드의 저장이 비운 틀에 안내문을 담은 hwp 문단에도 줄 배치를 남긴다(한컴 확인 꾸러미).
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn keep_guide_lines_for_test(&mut self, on: bool) {
+        slot::keep_lines_for_test(on);
+    }
+
     /// 시험용: 이 스레드의 (부작용 검사 수, 마지막 검사 시간 µs).
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
@@ -1350,6 +1493,13 @@ impl DocEngine {
     pub fn pos_need_locked_for_test(&mut self, pos: &TextPos, need: Need) -> Result<bool, EngineError> {
         let base = self.ensure_base_for_test()?;
         Ok(self.pos_locked(&base, pos, need))
+    }
+
+    /// 시험용: 안내문 자리가 빈 누름틀의 수, 그 가운데 자리를 세지 못한 수, 저장할 때 안내문의 모양을 고칠 문단의 수.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn guides_for_test(&self) -> [usize; 3] {
+        slot::guides_for_test(&self.core, &self.guides)
     }
 
     /// 시험용: 기준을 만들 때 쓸 선택지를 정한다(기준을 만들기 전에만 뜻이 있다).
@@ -1475,7 +1625,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         EditCmd::ReplaceRange { start, end, .. } => {
             // 안쪽 컨트롤은 이미 `BAD_POSITION`이다. rhwp 지우기는 `[a, b)` 첫 자리의 컨트롤이 차지한
             // 글자도 함께 지울 수 있어(`delete_text_at_removing_owned_controls`) 그 자리도 보수적으로 본다.
-            let need = if deletes_control(para_at(core, start)?, start.offset, end.offset) {
+            let need = if deletes_other_than_slots(para_at(core, start)?, start.offset, end.offset) {
                 Need::Whole
             } else {
                 Need::Text
@@ -1485,7 +1635,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         EditCmd::DeleteRange { from, to } => {
             let (a, b) = (leaf(from), leaf(to));
             if a == b {
-                let need = if deletes_control(para_at(core, from)?, from.offset, to.offset) {
+                let need = if deletes_other_than_slots(para_at(core, from)?, from.offset, to.offset) {
                     Need::Whole
                 } else {
                     Need::Text
@@ -1560,12 +1710,14 @@ fn para_at<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a rhwp::model:
     zone::paragraphs(core, pos)?.get(leaf(pos) as usize).ok_or_else(EngineError::bad_position)
 }
 
-/// 한 문단 `[a, b)`를 지우면 컨트롤이 지워질 수 있는가. rhwp 지우기 규칙(`a <= at < b`, 범위가 문단 끝까지면
-/// 끝 자리 `at == b`도)을 보수적으로 쓴다(edit.rs `plan_protected_delete` 주석). 자리를 모르는 컨트롤은 글 끝에 둔다.
-fn deletes_control(p: &rhwp::model::paragraph::Paragraph, a: u32, b: u32) -> bool {
+/// 한 문단 `[a, b)`를 지우면 누름틀 말고 다른 컨트롤이 지워질 수 있는가. rhwp 지우기 규칙(`a <= at < b`, 범위가 문단 끝까지면
+/// 끝 자리 `at == b`도)을 보수적으로 쓴다(edit.rs `plan_protected_delete` 주석). 자리를 모르는 컨트롤은 글 끝에 둔다. 누름틀은 글을
+/// 지워도 남는다(지운 뒤에 `slot::keeping`이 한 번 더 본다).
+fn deletes_other_than_slots(p: &rhwp::model::paragraph::Paragraph, a: u32, b: u32) -> bool {
     let (a, b) = (a as usize, b as usize);
     let len = p.text.chars().count();
-    a < b && edit::positions_of(p).into_iter().any(|at| a <= at && (at < b || (at == b && b >= len)))
+    let cut = |at: usize| a <= at && (at < b || (at == b && b >= len));
+    a < b && edit::positions_of(p).into_iter().enumerate().any(|(i, at)| cut(at) && !slot::stays(p, i))
 }
 
 /// 쪽 정보 전부. 하나라도 못 읽으면 그 쪽 번호를 담은 오류.

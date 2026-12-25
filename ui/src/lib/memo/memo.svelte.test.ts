@@ -149,8 +149,15 @@ describe('메모 카드', () => {
     expect(target.querySelectorAll('[role="option"]')[2].textContent).toContain(MEMO_TEXT.nowhere);
   });
 
-  test('↑↓로 옮기고 Enter로 가며 Esc로 닫는다. 닫히면 초점을 종이로 돌린다', async () => {
-    const { press, picked, target, back, carets } = await card();
+  // 제목이나 안내 글을 누르면 초점은 카드로 간다.
+  test.each(['목록', '카드'])('초점이 %s에 있어도 ↑↓로 옮기고 Enter로 가며 Esc로 닫는다. 닫히면 초점을 종이로 돌린다', async (where) => {
+    const open = async () => {
+      const c = await card();
+      if (where === '카드') c.target.querySelector<HTMLElement>('[data-testid="memo-card"]')!.focus();
+      expect(document.activeElement?.getAttribute('role')).toBe(where === '카드' ? null : 'listbox');
+      return c;
+    };
+    const { press, picked, target, back, carets } = await open();
     press('ArrowDown');
     expect(picked()).toBe('1쪽 둘째 줄');
     press('End');
@@ -159,7 +166,7 @@ describe('메모 카드', () => {
     press('ArrowUp');
     press('Enter');
     expect([target.querySelector('[data-testid="memo-card"]'), back.mock.calls.length, carets]).toEqual([null, 1, [at(2, 0)]]);
-    const again = await card();
+    const again = await open();
     again.press('Escape');
     expect([again.target.querySelector('[data-testid="memo-card"]'), again.back.mock.calls.length, again.carets]).toEqual([null, 1, []]);
   });

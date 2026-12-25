@@ -109,6 +109,23 @@ pub(crate) fn before(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &E
     Ok(Ready::Took(Box::new(Undo::Fragment { section, frag })))
 }
 
+/// 한 번에 할 여러 명령 앞의 준비([`before`]와 같다). 한 최상위 문단 안의 것이 아니면 나눠 쓰지 않는다.
+pub(crate) fn before_run<'a>(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmds: impl IntoIterator<Item = &'a EditCmd>,
+) -> Result<Ready, EngineError> {
+    let mut cmds = cmds.into_iter();
+    let Some(first) = cmds.next() else { return Ok(Ready::Free) };
+    let top = stays(core, first);
+    let whole = [journal.held(), journal.plan()].contains(&Hold::All);
+    if whole || cmds.all(|c| stays(core, c) == top) {
+        return before(core, journal, first);
+    }
+    journal.hold(Hold::None);
+    Ok(Ready::Free)
+}
+
 impl Ready {
     /// 명령이 끝났다: 되돌리기를 조각 하나로 맞춘다. `applied`는 이 명령이 한 일들(바꾼 것이 없으면 비었거나 할 일 없는 명령).
     pub(crate) fn done(self, core: &mut DocumentCore, journal: &mut EditJournal, applied: &mut [Applied]) {

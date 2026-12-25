@@ -12,6 +12,7 @@
   import type { ExportDeps, Printer } from '../export/types';
   import AiCard from '../ai/AiCard.svelte';
   import type { AiSession } from '../ai/aiSession.svelte';
+  import { stage, type Cause } from '../ai/cardFocus';
   import CheckCard from '../check/CheckCard.svelte';
   import type { CheckSession } from '../check/checkSession.svelte';
   import LinkCard from '../link/LinkCard.svelte';
@@ -23,6 +24,7 @@
   import type { RecPlayer } from '../rec/player.svelte';
   import RecordingsCard from '../rec/RecordingsCard.svelte';
   import type { Recordings } from '../rec/recordings.svelte';
+  import { REC_TEXT } from '../rec/recText';
   import SummaryCard from '../rec/SummaryCard.svelte';
   import RecentCard from '../recent/RecentCard.svelte';
   import type { Recent } from '../recent/recent.svelte';
@@ -33,8 +35,12 @@
   // E3: 녹음 패널과 요약 카드는 탭과 무관하게 떠 있다(탭을 닫거나 옮겨도 녹음을 멈출 수 있어야 한다). 넣기는 App이 지금 탭에 한다.
   let {
     onfocusreturn,
+    onpaper,
+    attext = () => false,
+    say,
     ai = null,
     activeDocId = null,
+    ahead = false,
     rec = null,
     summary = null,
     oninsertsummary,
@@ -49,8 +55,15 @@
     onrecent,
   }: {
     onfocusreturn?: () => void;
+    /** 지금 종이에 곧바로 초점을 준다(글쇠를 듣는 도중이라 기다릴 수 없다). */
+    onpaper?: () => void;
+    /** 초점이 글을 치는 칸(막대나 종이)에 있다. */
+    attext?: () => boolean;
+    say?: (text: string, ms: number) => void;
     ai?: AiSession | null;
     activeDocId?: string | null;
+    /** 이 층 밖의 것이 제안 카드보다 앞에 떠 있다: 닫기·끝내기 물음, 저장 카드, 기록 부채. */
+    ahead?: boolean;
     rec?: RecSession | null;
     summary?: SummarySession | null;
     oninsertsummary?: (text: string, lines: ParaLine[]) => Promise<boolean>;
@@ -125,12 +138,124 @@
 
   // ---- E3: 녹음 요약 카드 ----
   let recPanel = $state<ReturnType<typeof RecordPanel>>();
-  const aiCard = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
-  // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
   // 최근 문서 카드(`/최근`)도 오른쪽 위를 쓴다.
   let recentOpen = $state(false);
   let recentView = $state<ReturnType<typeof RecentCard>>();
-  const front = $derived(settingsOpen || pdf !== null || print !== null || aiCard || recentOpen);
+  const opened = $derived(settingsOpen || pdf !== null || print !== null || recentOpen);
+  // 지난 녹음 목록(`/녹음목록`).
+  let listOpen = $state(false);
+
+  // ---- 제안 카드: 앞에 열린 것이 있으면 기다렸다가 뜬다(가려지거나 하던 일에서 초점을 가져가지 않게). 규칙은 cardFocus.ts에 있다. ----
+  const aiHere = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
+  const linkHere = $derived(!!link?.shown && link.shown.docId === activeDocId);
+  const memoHere = $derived(!!memo?.shown && memo.docId === activeDocId);
+  const checkHere = $derived(!!check?.shown && check.docId === activeDocId);
+  const listHere = $derived(listOpen && !!rec && !!recordings);
+  /** 제안 카드가 뜨면 물러날 카드(`.yields`)에 초점이 있었다. 초점이 다른 곳으로 가면 풀린다. */
+  let inOther = $state(false);
+  const working = $derived(inOther && (linkHere || memoHere || checkHere || listHere || !!summary?.open));
+  const held = $derived(opened || ahead || working);
+  const turn = $derived(stage(aiHere, opened || ahead, working));
+  const aiCard = $derived(turn.up);
+  let aiView = $state<ReturnType<typeof AiCard>>();
+  // K1: 표기 검사 카드도 같은 자리를 쓴다. 설정·PDF·인쇄·AI 카드가 떠 있는 동안에는 그리지 않는다(닫히면 다시 보인다).
+  const front = $derived(opened || turn.aside);
+
+  /** 사용자가 방금 다른 곳을 눌렀거나 일하던 카드를 떠났다. 그 일로 앞의 것이 닫혀 뜨는 제안 카드는 글쇠를 듣지 않는다. */
+  let left = false;
+  function leaving() {
+    left = true;
+    setTimeout(() => (left = false));
+  }
+  function onfocusin(e: FocusEvent) {
+    const to = e.target instanceof Element && !!e.target.closest('.yields');
+    if (working && !to) leaving();
+    inOther = to;
+  }
+  /** 앞 그리기까지 이 문서의 제안이 앞의 것 때문에 기다렸다. */
+  let waited = false;
+  $effect(() => void (waited = aiHere && !turn.up));
+  const cause = (): Cause => (!waited ? 'came' : left ? 'left' : 'freed');
+
+  // 제안이 사라져(닫기·거두기·반영) 초점이 갈 곳을 잃었으면 종이로 돌린다. 글을 치는 칸에 있던 초점은 거기 남는다.
+  let aiWasHere = false;
+  $effect(() => {
+    if (aiWasHere && !aiHere) returnLostFocus();
+    aiWasHere = aiHere;
+  });
+
+  /** 카드의 반영. 시작되면 곧바로 종이로 간다: 이어 친 글은 반영한 뒤의 문서에 들어간다. */
+  function acceptAi(pressed = false) {
+    void ai?.accept(pressed);
+    if (ai?.applying) onpaper?.();
+  }
+
+  /** 제안이 와도 카드가 기다려야 한다. */
+  export function holdsAi(): boolean {
+    return held;
+  }
+
+  export function isAiShown(): boolean {
+    return aiCard;
+  }
+
+  /** 떠 있는 제안 카드가 글쇠를 듣게 한다. */
+  export function callAi(): void {
+    aiView?.call();
+  }
+
+  /** 글을 치는 칸에서 친 글쇠를 제안 카드에 먼저 묻는다. 카드가 받았으면 true. */
+  export function hearAi(e: KeyboardEvent): boolean {
+    return aiView?.hear(e) ?? false;
+  }
+
+  /** 제안 카드의 단추로 초점을 옮긴다. 카드가 없으면 false. */
+  export function enterAi(): boolean {
+    aiView?.enter();
+    return !!aiView;
+  }
+
+  // ---- 오른쪽 위 자리 ----
+  // 링크 물음, 지난 녹음 목록, 메모, 표기 검사, 요약은 이 차례로 앞서고, 앞의 것이 떠 있는 동안 물러났다가 다시 보인다.
+  type Place = 'link' | 'list' | 'memo' | 'check' | 'summary';
+  /** 한 번 떴던 카드. 자리를 내주었다 돌아온 것이라 초점을 가져가지 않는다: 그사이 사용자는 다른 곳에서 글을 치고 있을 수 있다. */
+  const been = new Set<Place>();
+  /** 새로 부른 횟수: 이미 떠 있는 카드를 다시 불러도 `been`을 새로 적게 한다. */
+  let called = $state(0);
+  $effect(() => {
+    void called;
+    for (const [p, here, shown] of [
+      ['link', linkHere, linkShown],
+      ['list', listHere, listShown],
+      ['memo', memoHere, memoShown],
+      ['check', checkHere, checkShown],
+      ['summary', !!summary?.open, summaryShown],
+    ] as const) {
+      if (shown) been.add(p);
+      else if (!here) been.delete(p);
+    }
+  });
+
+  /** 새 카드가 뜰 자리가 있는가. 이 문서의 제안이 자리를 쓰고 있으면 알리고 false. */
+  export function hasRoom(): boolean {
+    if (aiHere) say?.(REC_TEXT.listBlocked, 5000);
+    return !aiHere;
+  }
+
+  /** 새로 부른 카드가 보이게 그 앞의 것을 모두 거둔다. */
+  export function makeRoom(card: Place): void {
+    if (!isWiping()) settingsOpen = false;
+    recentOpen = false;
+    pdf = null;
+    print = null;
+    been.delete(card);
+    called++;
+    const close = { link: () => link?.close(), list: () => (listOpen = false), memo: () => memo?.close(), check: () => check?.close(), summary: () => {} };
+    for (const p of ['link', 'list', 'memo', 'check', 'summary'] as const) {
+      if (p === card) return;
+      close[p]();
+    }
+  }
 
   /** `/최근`: 최근 문서 카드를 연다. 이미 떠 있으면 목록을 새로 읽고 초점을 옮긴다. */
   export function openRecent(): void {
@@ -142,13 +267,12 @@
     recentOpen = true;
   }
   // 링크를 열지 묻는 동안에는 검사·목록·요약이 물러난다.
-  const linkShown = $derived(!!link?.shown && link.shown.docId === activeDocId && !front);
+  const linkShown = $derived(linkHere && !front);
   const others = $derived(front || linkShown);
   // 지난 녹음 목록도 같은 자리다. 검사 카드와 요약 카드는 그동안 물러나고, 닫으면 다시 보인다.
-  let listOpen = $state(false);
-  const listShown = $derived(listOpen && !!rec && !!recordings && !others);
-  const memoShown = $derived(!!memo?.shown && memo.docId === activeDocId && !others && !listShown);
-  const checkShown = $derived(!!check?.shown && check.docId === activeDocId && !others && !listShown && !memoShown);
+  const listShown = $derived(listHere && !others);
+  const memoShown = $derived(memoHere && !others && !listShown);
+  const checkShown = $derived(checkHere && !others && !listShown && !memoShown);
   /** 오른쪽 위에 다른 카드가 떠 있다. 겹치지 않게 그동안 요약 카드는 그리지 않는다(세션은 그대로라 닫히면 다시 보인다). */
   const covered = $derived(others || checkShown || listShown || memoShown);
   const summaryShown = $derived(!!summary?.open && !covered);
@@ -157,16 +281,19 @@
   /** 목록이 떠 있으면 멈춘 녹음의 패널은 그리지 않는다(목록에서 고르면 다시 뜬다). 녹음 중이면 아래에 줄여 둔다. */
   const panelShown = $derived(!!rec?.open && !(listShown && rec.state === 'done' && !rec.denied));
 
-  /** `/녹음목록`: 지난 녹음 목록을 연다. 이미 떠 있으면 초점만 옮긴다. 제안 카드가 떠 있어 자리가 없으면 false. */
+  /** `/녹음목록`: 지난 녹음 목록을 연다. 이미 떠 있으면 초점만 옮긴다. 자리가 없으면 알리고 false. */
   export function openRecordings(): boolean {
-    if (aiCard) return false;
-    if (!isWiping()) settingsOpen = false;
-    recentOpen = false;
-    pdf = null;
-    print = null;
+    if (!hasRoom()) return false;
+    makeRoom('list');
     if (listOpen) listView?.focus();
     listOpen = true;
     return true;
+  }
+  /** 녹음 패널의 "요약하기". */
+  function summarize(recId: string) {
+    if (!hasRoom()) return;
+    makeRoom('summary');
+    void summary?.run(recId);
   }
   function closeRecordings() {
     listOpen = false;
@@ -218,6 +345,8 @@
   });
 </script>
 
+<svelte:document {onfocusin} onpointerdowncapture={leaving} />
+
 {#if recent && recentOpen}
   <RecentCard
     bind:this={recentView}
@@ -244,25 +373,27 @@
   {#key print}<PrintCard bind:this={printView} deps={print.deps} printers={print.printers} onclose={closeExport} />{/key}
 {/if}
 {#if ai?.shown && aiCard}
-  {#key ai.shown}<AiCard resp={ai.shown.resp} onaccept={() => void ai.accept().then(() => onfocusreturn?.())} ondismiss={() => { ai.dismiss(); onfocusreturn?.(); }} />{/key}
+  {#key ai.shown}<AiCard bind:this={aiView} session={ai} cause={cause()} {attext} onpaper={() => onpaper?.()} onaccept={acceptAi} />{/key}
 {/if}
+<div class="yields">
 {#if link?.shown && linkShown}
   {#key link.shown}
-    <LinkCard link={link.shown} onopen={() => { void link.open(); onfocusreturn?.(); }} onclose={() => { link.close(); onfocusreturn?.(); }} />
+    <LinkCard link={link.shown} back={been.has('link')} onopen={() => { void link.open(); onfocusreturn?.(); }} onclose={() => { link.close(); onfocusreturn?.(); }} />
   {/key}
 {/if}
 {#if memo && memoShown}
-  <MemoCard session={memo} onclose={() => { memo.close(); onfocusreturn?.(); }} />
+  <MemoCard session={memo} back={been.has('memo')} onclose={() => { memo.close(); onfocusreturn?.(); }} />
 {/if}
 {#if check && checkShown}
-  <CheckCard session={check} onclose={() => { check.close(); onfocusreturn?.(); }} />
+  <CheckCard session={check} back={been.has('check')} onclose={() => { check.close(); onfocusreturn?.(); }} />
 {/if}
+</div>
 {#if rec && panelShown}
   <RecordPanel
     bind:this={recPanel}
     session={rec}
     onclose={() => onfocusreturn?.()}
-    onsummarize={summary && !summary.open ? (id) => void summary.run(id) : undefined}
+    onsummarize={summary && !summary.open ? summarize : undefined}
     oninsert={oninserttranscript}
     {onmicsettings}
     onlist={recordings && !listShown ? openRecordings : undefined}
@@ -271,6 +402,7 @@
     {player}
   />
 {/if}
+<div class="yields">
 {#if rec && recordings && listShown}
   <RecordingsCard
     bind:this={listView}
@@ -278,6 +410,7 @@
     session={rec}
     docId={activeDocId}
     withPanel={panelShown}
+    back={been.has('list')}
     onopen={() => {
       listOpen = false;
       void tick().then(() => recPanel?.focusOpened());
@@ -293,6 +426,7 @@
   <SummaryCard
     session={summary}
     withPanel={!!rec?.open}
+    back={been.has('summary')}
     lineCount={rec?.info && rec.info.recId === summary.recId ? rec.lines.length : 0}
     oninsert={oninsertsummary}
     onjump={(i) => recPanel?.showLine(i)}
@@ -300,3 +434,8 @@
     {recBusy}
   />
 {/if}
+</div>
+
+<style>
+  .yields { display: contents; }
+</style>

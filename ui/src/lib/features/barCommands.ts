@@ -64,8 +64,12 @@ export interface FeatureLayerApi {
   openPdf(deps: ExportDeps): void;
   /** B4: 인쇄 카드(`/인쇄`). 프린터 목록은 미리 받아 온 것. */
   openPrint(deps: ExportDeps, printers: readonly Printer[]): void;
-  /** 지난 녹음(`/녹음목록`). 제안 카드가 떠 있어 자리가 없으면 false. */
+  /** 지난 녹음(`/녹음목록`). 제안 카드가 떠 있어 자리가 없으면 알리고 false. */
   openRecordings(): boolean;
+  /** 오른쪽 위에 카드가 뜰 자리가 있는가. 이 문서의 AI 제안이 쓰고 있으면 알리고 false. */
+  hasRoom(): boolean;
+  /** 그 카드가 보이게 앞에 떠 있는 것을 거둔다. */
+  makeRoom(card: 'memo' | 'check' | 'summary'): void;
   /** 최근 문서 카드(`/최근`). */
   openRecent(): void;
 }
@@ -95,6 +99,8 @@ export interface FeatureCtx {
   newReadyDoc?: () => Promise<DocId | null>;
   /** 가운데 아래 알림 한 줄. */
   say: (msg: string, ms?: number) => void;
+  /** 그 문서의 못 한 일을 알린다. 보고 있지 않은 문서면 이름을 붙이고, 바로 뒤에 다른 알림이 와도 읽을 수 있게 남긴다. */
+  missed: (docId: DocId, msg: string, ms?: number) => void;
   /** 초점을 종이로 돌린다. */
   focusDoc: () => void;
 }
@@ -105,7 +111,8 @@ function exportDeps(ctx: FeatureCtx): ExportDeps | null {
     ctx.say(EXPORT_TEXT.noDoc);
     return null;
   }
-  return { backend: ctx.backend, docId: ctx.tab.docId, name: ctx.tab.name, inApp: ctx.inApp, say: ctx.say };
+  const { docId, name } = ctx.tab;
+  return { backend: ctx.backend, docId, name, inApp: ctx.inApp, say: ctx.say, missed: (msg, ms) => ctx.missed(docId, msg, ms) };
 }
 
 /** 기능 글쇠를 기능 명령으로. 기능 글쇠가 아니면 null. */
@@ -275,8 +282,10 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         ctx.say(CHECK_TEXT.noDoc);
         return false;
       }
+      if (!hasRoom(ctx)) return false;
       const done = await ctx.check.open(ctx.tab.docId);
-      if (done && !ctx.check.shown) ctx.focusDoc();
+      if (done && ctx.check.shown) ctx.layer?.makeRoom('check');
+      else if (done) ctx.focusDoc();
       return done;
     }
     case 'memo': {
@@ -286,8 +295,10 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         ctx.say(MEMO_TEXT.noDoc);
         return false;
       }
+      if (!hasRoom(ctx)) return false;
       const done = await ctx.memo.open(ctx.tab.docId);
-      if (done && !ctx.memo.shown) ctx.focusDoc();
+      if (done && ctx.memo.shown) ctx.layer?.makeRoom('memo');
+      else if (done) ctx.focusDoc();
       return done;
     }
     case 'record': {
@@ -308,10 +319,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
     }
     case 'recordings':
       // 지난 녹음: 문서가 없어도, 녹음 중에도 볼 수 있다.
-      if (!ctx.layer) return false;
-      if (ctx.layer.openRecordings()) return true;
-      ctx.say(REC_TEXT.listBlocked, 5000);
-      return false;
+      return ctx.layer?.openRecordings() ?? false;
     case 'summary': {
       // E3: 패널에 멈춘 녹음이 있으면 그것, 없으면 이 문서에서 가장 나중에 녹음한(받아 적은 글이 있는) 것. 카드만 열고 기다리지 않는다.
       const { rec, summary } = ctx;
@@ -350,8 +358,13 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         ctx.say(SUMMARY_TEXT.noTranscript, 6000);
         return false;
       }
+      if (!hasRoom(ctx)) return false;
+      ctx.layer?.makeRoom('summary');
       summary.request(target.recId);
       return true;
     }
   }
 }
+
+/** 새 카드가 뜰 자리가 있는가(없으면 층이 알렸다). 일을 시작하기 전에 묻는다: 보이지 않는 카드를 열거나 요청을 보내지 않게. */
+const hasRoom = (ctx: FeatureCtx): boolean => ctx.layer?.hasRoom() ?? true;

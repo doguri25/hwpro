@@ -46,14 +46,15 @@ export const SUMMARY_TEXT = {
 const SUMMARY_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   AI_NO_KEY: AI_ERROR_TEXT.AI_NO_KEY,
   AI_KEY_INVALID: AI_ERROR_TEXT.AI_KEY_INVALID,
-  AI_OFFLINE: 'AI에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 요약해 주세요. 녹음은 그대로입니다.',
+  AI_OFFLINE: 'AI에 연결하지 못했습니다. 인터넷 연결을 확인하거나 잠시 뒤 다시 요약해 주세요. 녹음은 그대로입니다.',
+  AI_LIMIT: 'AI 사용 한도에 닿았습니다. 잠시 뒤 다시 요약해 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요. 녹음은 그대로입니다.',
   AI_TIMEOUT: 'AI 답이 너무 늦어 그만두었습니다. 잠시 뒤 다시 요약해 주세요. 녹음은 그대로입니다.',
-  AI_REFUSED: 'AI가 이 녹음을 요약하지 못했습니다. 잠시 뒤 다시 요약해 주세요. 녹음은 그대로입니다.',
+  AI_REFUSED:
+    'AI가 이 녹음을 요약하지 못했습니다. 잠시 뒤 다시 요약해 주세요. 계속되면 Claude 콘솔에서 사용 한도와 키 설정을 확인해 주세요. 녹음은 그대로입니다.',
   AI_CANCELLED: SUMMARY_TEXT.cancelled,
   NO_TRANSCRIPT: SUMMARY_TEXT.noTranscript,
   REC_BUSY: SUMMARY_TEXT.stopFirst,
-  // 화면이 보내는 녹음 번호는 늘 맞으므로 남는 까닭은 길이 한도(20만 자)뿐이다.
-  BAD_ARGS: '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.',
+  AI_TOO_LONG: '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.',
 };
 
 export function summaryErrorText(code: ErrorCode, message: string): string {

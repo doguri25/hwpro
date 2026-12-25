@@ -43,6 +43,7 @@ import {
   isSavedCopy,
   isDataOpened, isDefaultsStatus,
   isRecentList,
+  isRichCopy,
   isSessionRestore,
   isOutsideReport,
   isSelection,
@@ -73,7 +74,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 47 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 49 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -86,8 +87,10 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['links', (v) => Array.isArray(v) && v.length === 4 && v.every(isLinkAt)],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
-  ['caret_zones', (v) => Array.isArray(v) && v.length === 4 && v.every(isCaret)],
-  ['caret_at', (v) => Array.isArray(v) && v.length === 2 && v.every(isCaretAt)],
+  ['edit_result_joined', isEditResult],
+  ['rich_copy', isRichCopy],
+  ['caret_zones', (v) => Array.isArray(v) && v.length === 9 && v.every(isCaret)],
+  ['caret_at', (v) => Array.isArray(v) && v.length === 3 && v.every(isCaretAt)],
   ['note_sides', (v) => {
     const s = v as { caret: unknown; moved: unknown; states: unknown[] };
     return Object.keys(s).join() === 'caret,moved,states' && isCaret(s.caret) && isMoved(s.moved) && s.states.length === 3 && s.states.every(isFormatState);
@@ -172,6 +175,9 @@ describe('계약 JSON', () => {
       // 글상자의 글
       'BOX_TOO_TIGHT',
       'SAVE_REFUSED',
+      // AI 사용 한도
+      'AI_LIMIT',
+      'AI_TOO_LONG',
     ]);
   });
 });
@@ -438,6 +444,9 @@ describe('찾기 계약', () => {
     expect(isEditResult({ ...r, heldCaret: false })).toBe(false);
     // 사라진 되돌리기가 있을 때만 그 수가 있다.
     expect([1, 0, true].map((forgot) => isEditResult({ ...r, forgot }))).toEqual([true, false, false]);
+    expect([1, 0, true].map((joined) => isEditResult({ ...r, joined }))).toEqual([true, false, false]);
+    const cmds = find('edit_cmds.json') as unknown[];
+    expect([cmds, [], [...cmds, { kind: 'SplitParagraph' }], cmds[0]].map((ran) => isEditResult({ ...r, ran }))).toEqual([true, false, false, false]);
   });
   test('가짜 백엔드의 찾기는 없는 문서를 UNKNOWN_DOC으로 거절한다', async () => {
     const b = new FakeBackend();
@@ -783,7 +792,7 @@ describe('모양 계약', () => {
   });
 
   test('오류 코드 목록 끝에 모양 코드 다섯이 있다', () => {
-    expect(ERROR_CODES).toHaveLength(79); // 그 뒤 둘은 M3g 기록 코드, 그 뒤 스물하나는 첫 바퀴 P0 코드, 그 뒤 둘은 D3 코드, 하나는 E2 코드, 둘은 E3 코드, 하나는 S2 코드, 하나는 N5 코드, 여섯은 자동 업데이트 코드, 하나는 녹음 둘째 판 코드, 하나는 마크다운 문단 종류 코드, 하나는 맥 앱 옮기기 코드, 맨 뒤 하나는 글상자 코드
+    expect(ERROR_CODES).toHaveLength(81); // 그 뒤 둘은 M3g 기록 코드, 그 뒤 스물하나는 첫 바퀴 P0 코드, 그 뒤 둘은 D3 코드, 하나는 E2 코드, 둘은 E3 코드, 하나는 S2 코드, 하나는 N5 코드, 여섯은 자동 업데이트 코드, 하나는 녹음 둘째 판 코드, 하나는 마크다운 문단 종류 코드, 하나는 맥 앱 옮기기 코드, 하나는 글상자 코드, 하나는 사본 저장 코드, 하나는 AI 한도 코드, 맨 뒤 하나는 AI에 보낼 양 코드
     expect(ERROR_CODES.slice(27, 32)).toEqual(['FONT_NOT_FOUND', 'FONT_NOT_ALLOWED', 'NO_BULLET', 'NO_NUMBERING', 'STYLE_NOT_FOUND']);
   });
 
@@ -793,7 +802,7 @@ describe('모양 계약', () => {
     await expect(b.docCatalog('d1')).rejects.toMatchObject({ code: 'UNKNOWN_DOC' });
   });
 
-  test('docFormat·docCatalog·docCopyFormat은 doc_format·doc_catalog·doc_copy_format으로 보낸다', async () => {
+  test('docFormat·docCatalog·docCopyFormat·docCopyRich는 doc_format·doc_catalog·doc_copy_format·doc_copy_rich로 보낸다', async () => {
     const sent: { url: string; body: unknown }[] = [];
     vi.stubGlobal('fetch', async (url: string, init: { body: string }) => {
       sent.push({ url, body: JSON.parse(init.body) });
@@ -803,6 +812,7 @@ describe('모양 계약', () => {
       await createBackend().docFormat('d1', P, P);
       await createBackend().docCatalog('d1');
       await createBackend().docCopyFormat('d1', P, P);
+      await createBackend().docCopyRich('d1', 3, P, P);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -812,6 +822,8 @@ describe('모양 계약', () => {
     expect(sent[1].body).toEqual({ docId: 'd1' });
     expect(sent[2].url.endsWith('/cmd/doc_copy_format')).toBe(true);
     expect(sent[2].body).toEqual({ docId: 'd1', start: P, end: P });
+    expect(sent[3].url.endsWith('/cmd/doc_copy_rich')).toBe(true);
+    expect(sent[3].body).toEqual({ docId: 'd1', revision: 3, from: P, to: P });
   });
 });
 
@@ -834,7 +846,7 @@ describe('표 계약', () => {
     expect(isEditResult({ ...find('edit_result.json'), cells: { table: R, range: { ...range, top: -1 } } })).toBe(false);
     expect(isEditResult({ ...find('edit_result.json'), cells: undefined })).toBe(false);
     const codes = (find('error_codes.json') as { code: string }[]).map((e) => e.code);
-    expect(codes).toHaveLength(79); // M3g 둘·첫 바퀴 P0 스물하나·D3 둘·E2 하나·E3 둘·S2 하나·N5 하나·자동 업데이트 여섯·녹음 둘째 판 하나·마크다운 문단 종류 하나·맥 앱 옮기기 하나·글상자 하나가 뒤에 붙었다
+    expect(codes).toHaveLength(81); // M3g 둘·첫 바퀴 P0 스물하나·D3 둘·E2 하나·E3 둘·S2 하나·N5 하나·자동 업데이트 여섯·녹음 둘째 판 하나·마크다운 문단 종류 하나·맥 앱 옮기기 하나·글상자 하나·사본 저장 하나·AI 한도 하나·AI에 보낼 양 하나가 뒤에 붙었다
     expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
   });
 

@@ -6,9 +6,9 @@ use std::path::PathBuf;
 
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
+    Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
-    EditArgs, EditResult, Editability, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
+    EditArgs, EditResult, Editability, EndnoteShut, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
     FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
     LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
     NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
@@ -189,6 +189,8 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::TableRowHeight { table: tbl_ref(), top: 1, bottom: 1, height: 2835 },
         EditCmd::TableEqualize { table: tbl_ref(), range: tbl_range(), axis: EqualAxis::Width },
         EditCmd::PasteFormat { start: body(1, 0), end: body(3, 2), brush: None },
+        EditCmd::PasteRich { at: body(1, 0), after: None, clip: 3, rich: None },
+        EditCmd::PasteRich { at: body(1, 2), after: Some(1), clip: 3, rich: None },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -428,7 +430,7 @@ fn find_zones() -> Vec<FindMatch> {
         (FindZone::Header, 0, false),
         (FindZone::Footer, 0, false),
         (FindZone::Footnote, 0, false),
-        (FindZone::Endnote, 0, true),
+        (FindZone::Endnote, 0, false),
         (FindZone::TextBox, 1, false),
         (FindZone::Caption, CAPTION_STEP, true),
     ]
@@ -499,7 +501,7 @@ fn edit_result() -> EditResult {
     EditResult {
         doc_id: "d1".into(),
         revision: 7,
-        caret: Caret { pos: cell_pos(), rect: Some(caret_rect()), zone: None, after: None },
+        caret: Caret { pos: cell_pos(), rect: Some(caret_rect()), zone: None, after: None, shut: None },
         page_count: 2,
         picture: None,
         skipped: 0,
@@ -512,12 +514,26 @@ fn edit_result() -> EditResult {
         ],
         held_caret: false,
         forgot: 0,
+        joined: 0,
+        ran: vec![],
     }
 }
-/// 머리말·꼬리말·각주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
-/// 본문과 표 칸의 커서(`edit_result.json`)에는 `zone`이 아예 없다.
+/// 칸의 누름틀에 '가\n나\n'을 붙인 답: 줄 하나를 빈칸으로 이었고, 글 끝의 줄바꿈은 아무것도 넣지 않는 것으로 바뀌었다.
+fn edit_result_joined() -> EditResult {
+    let put = |offset: u32, text: &str| EditCmd::InsertText { at: TextPos { offset, ..cell_pos() }, text: text.into() };
+    EditResult {
+        left_out: vec![],
+        shifts: vec![],
+        joined: 1,
+        ran: vec![put(2, "가"), put(3, " "), put(4, "나"), put(5, "")],
+        ..edit_result()
+    }
+}
+/// 머리말·꼬리말·각주·미주 안의 커서(N5)와 글상자 안의 커서. 글 자리는 그 컨트롤을 가리키는 `cell` 한 걸음이고 종류는 `zone`에 적힌다.
+/// 본문과 표 칸의 커서(`edit_result.json`)에는 `zone`이 아예 없다. 끝의 넷은 고칠 수 없는 미주를 누른 답이다: 들어가지 못한 둘은 본문의
+/// 번호 자리이고 네모가 없다.
 fn caret_zones() -> Vec<Caret> {
-    [CaretZone::Header, CaretZone::Footer, CaretZone::Footnote, CaretZone::TextBox]
+    let inside = [CaretZone::Header, CaretZone::Footer, CaretZone::Footnote, CaretZone::Endnote, CaretZone::TextBox]
         .into_iter()
         .zip(2..)
         .map(|(zone, control)| Caret {
@@ -525,8 +541,12 @@ fn caret_zones() -> Vec<Caret> {
             rect: Some(caret_rect()),
             zone: Some(zone),
             after: None,
-        })
-        .collect()
+            shut: None,
+        });
+    let inside: Vec<Caret> = inside.collect();
+    let stands = [EndnoteShut::Object, EndnoteShut::Locked].map(|s| Caret { shut: Some(s), ..inside[3].clone() });
+    let outside = [EndnoteShut::Place, EndnoteShut::Layout].map(|s| Caret { pos: body(1, 4), rect: None, zone: None, after: None, shut: Some(s) });
+    [inside, stands.to_vec(), outside.to_vec()].concat()
 }
 fn selection() -> Selection {
     Selection {
@@ -559,7 +579,7 @@ struct NoteSides {
 fn note_sides() -> NoteSides {
     let after = Some(2);
     NoteSides {
-        caret: Caret { pos: body(1, 4), rect: Some(caret_rect()), zone: None, after },
+        caret: Caret { pos: body(1, 4), rect: Some(caret_rect()), zone: None, after, shut: None },
         moved: Moved { pos: body(1, 4), rect: Some(caret_rect()), preferred_x: None, zone: None, after },
         states: [NoNote::Place, NoNote::Locked, NoNote::Numbers]
             .into_iter()
@@ -576,9 +596,13 @@ fn selection_zone() -> Selection {
         zone: Some(CaretZone::Footer),
     }
 }
-/// `doc_caret`의 답. 본문과 표 칸이면 네모뿐이고, 머리말·꼬리말이면 `zone`이 붙는다.
+/// `doc_caret`의 답. 본문과 표 칸이면 네모뿐이고, 머리말·꼬리말이면 `zone`이, 누름틀의 자리면 `slot`이 붙는다.
 fn caret_ats() -> Vec<CaretAt> {
-    vec![CaretAt { rect: caret_rect(), zone: None }, CaretAt { rect: caret_rect(), zone: Some(CaretZone::Footer) }]
+    vec![
+        CaretAt { rect: caret_rect(), zone: None, slot: false },
+        CaretAt { rect: caret_rect(), zone: Some(CaretZone::Footer), slot: false },
+        CaretAt { rect: caret_rect(), zone: None, slot: true },
+    ]
 }
 /// `doc_zone`의 답: 들어간 꼬리말, 앞 구역에서 이어받았지만 이 쪽에서 감춘 머리말, 표 칸 안에 놓여 못 들어가는 머리말, 없음,
 /// 앞에 같은 것이 또 있어 못 고치는 머리말.
@@ -589,7 +613,7 @@ fn zone_infos() -> Vec<ZoneInfo> {
         page: 1,
         which: MarginKind::Footer,
         exists: true,
-        caret: Some(Caret { pos: footer_pos(3), rect: Some(caret_rect()), zone: Some(CaretZone::Footer), after: None }),
+        caret: Some(Caret { pos: footer_pos(3), rect: Some(caret_rect()), zone: Some(CaretZone::Footer), after: None, shut: None }),
         rect: BodyBox { x: 94.5, y: 1009.0, width: 604.75, height: 113.5 },
         apply: Some(ApplyPages::Both),
         section: 0,
@@ -605,7 +629,7 @@ fn zone_infos() -> Vec<ZoneInfo> {
     let header = ZoneInfo { which: MarginKind::Header, rect: BodyBox { x: 94.5, y: 75.5, width: 604.75, height: 56.75 }, ..footer.clone() };
     let pos = TextPos { section: 0, para: 0, offset: 0, cell: vec![CellStep { control: 2, cell: 0, para: 0 }] };
     let hidden = ZoneInfo {
-        caret: Some(Caret { pos, rect: None, zone: Some(CaretZone::Header), after: None }),
+        caret: Some(Caret { pos, rect: None, zone: Some(CaretZone::Header), after: None, shut: None }),
         apply: Some(ApplyPages::Odd),
         inherited: true,
         hidden: true,
@@ -770,8 +794,10 @@ fn cases() -> Vec<(&'static str, String)> {
         ("check_result.json", j(&check_result())),
         ("doc_memos.json", j(&doc_memos())),
         ("links.json", j(&links())),
+        ("rich_copy.json", j(&RichCopy { clip: 3, text: "하나\n둘".into(), dropped: Dropped { tables: 1, pictures: 2, ..Dropped::default() } })),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
+        ("edit_result_joined.json", j(&edit_result_joined())),
         ("caret_zones.json", j(&caret_zones())),
         ("note_sides.json", j(&note_sides())),
         ("format_state.json", j(&format_state())),
@@ -910,7 +936,9 @@ fn edit_cmds_roundtrip() {
             "TableBorder",
             "TableRowHeight",
             "TableEqualize",
-            "PasteFormat"
+            "PasteFormat",
+            "PasteRich",
+            "PasteRich"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -1096,6 +1124,9 @@ fn error_codes_all_have_korean_message() {
             "UPDATE_MOVE_DENIED",
             "BOX_TOO_TIGHT",
             "SAVE_REFUSED",
+            // AI 고치기 다듬기
+            "AI_LIMIT",
+            "AI_TOO_LONG",
         ]
     );
     for (code, text) in [
@@ -1116,9 +1147,14 @@ fn error_codes_all_have_korean_message() {
             ErrorCode::NameTaken,
             "그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요.",
         ),
-        (ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다."),
+        (ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주·미주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다."),
         (ErrorCode::BoxTooTight, "줄 간격이 좁은 글상자라, 이렇게 바꾸면 그 아래 글이 보이지 않게 됩니다. 그대로 두었습니다."),
         (ErrorCode::SaveRefused, "원본을 지키며 저장할 수 없는 고침이 있어 파일을 만들지 않았습니다. 받은 파일은 그대로입니다."),
+        (
+            ErrorCode::AiLimit,
+            "AI 사용 한도에 닿았습니다. 잠시 뒤 다시 해 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요.",
+        ),
+        (ErrorCode::AiTooLong, "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요."),
     ] {
         assert_eq!(CmdError::new(code).message, text);
     }
@@ -1139,9 +1175,9 @@ fn error_codes_json_lists_all() {
         .collect();
     assert_eq!(codes, all, "순서 = ErrorCode::ALL");
     // M2 새 코드 5개는 옛 코드 뒤에, T10b의 `PART_LOCKED`는 그 뒤, M3c 그림 코드 셋, M3d 코드 다섯, M3e 코드 여섯, M3g 코드 둘,
-    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 녹음 둘째 판 코드 하나, W2 코드 하나, 맥 앱 옮기기 코드 하나, 글상자 코드 하나, 맨 끝에 사본 저장 코드 하나가 붙는다.
+    // 그 뒤에 첫 바퀴 P0 코드 스물하나, D3 코드 둘, E2 코드 하나, E3 코드 둘, S2 코드 하나, N5 코드 하나, U2 코드 여섯, 녹음 둘째 판 코드 하나, W2 코드 하나, 맥 앱 옮기기 코드 하나, 글상자 코드 하나, 사본 저장 코드 하나, AI 한도 코드 하나, 맨 끝에 AI 보낼 양 코드 하나가 붙는다.
     // 그림 코드 셋이 끝나는 자리는 27이다(뒤에 붙는 코드 수와 무관).
-    let end = codes.len() - 13 - 21 - 2 - 1 - 2 - 1 - 1 - 6 - 1 - 1 - 1 - 1 - 1;
+    let end = 27;
     assert_eq!(
         &codes[end - 9..end],
         [
@@ -1267,6 +1303,16 @@ fn held_caret_shapes() {
     let held = serde_json::to_value(EditResult { held_caret: true, ..edit_result() }).unwrap();
     assert_eq!(held["heldCaret"], true);
     assert!(stored("edit_result.json").get("heldCaret").is_none());
+}
+
+/// 누름틀 안에 이어 넣은 줄이 있을 때만 `joined`와 `ran`이 있다.
+#[test]
+fn joined_lines_are_told() {
+    let r = stored("edit_result_joined.json");
+    assert_eq!((&r["joined"], r["ran"].as_array().map(Vec::len)), (&Value::from(1), Some(4)));
+    assert_eq!(serde_json::from_value::<EditResult>(r).unwrap(), edit_result_joined());
+    let plain = stored("edit_result.json");
+    assert!(plain.get("joined").is_none() && plain.get("ran").is_none());
 }
 
 /// 되돌리기 기록에서 사라진 것이 있을 때만 `forgot`이 있다.
@@ -1450,7 +1496,7 @@ fn edit_result_leaves_out_the_keys_of_empty_lists() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 79);
+    assert_eq!(ErrorCode::ALL.len(), 81);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1531,7 +1577,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 79);
+    assert_eq!(ErrorCode::ALL.len(), 81);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1635,7 +1681,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 79);
+    assert_eq!(ErrorCode::ALL.len(), 81);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

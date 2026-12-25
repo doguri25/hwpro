@@ -3,7 +3,9 @@ import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import { drained, EditorSession } from '../edit/editor.svelte';
 import type { CellRange, DocTables, EditCmd, PicItem, TextPos } from '../protocol';
+import type { Copied } from '../edit/clipboard';
 import { noteCopy } from '../edit/copies';
+import { holdAnswer } from '../edit/holdAnswer';
 import { CellClipboard, FILL_MAX } from './cellClipboard';
 import { cellAt } from './grid';
 import { tableKey, type TableHost } from './tableRoutes';
@@ -98,6 +100,31 @@ describe('칸 붙여넣기', () => {
     await s.paste('1\t2\t3');
     expect(s.texts()[0]).toEqual(['1', '3']);
     expect(s.said).toEqual(['합친 칸에 가린 1칸은 넣지 않았습니다.']);
+  });
+
+  test('정해 둔 다음 글 모양은 줄에서 기다린 붙이기에도 실린다. 붙인 뒤에는 풀린다', async () => {
+    const looks = (s: Awaited<ReturnType<typeof setup>>) => s.edits().at(-1)!.map((c) => (c.kind === 'FormatChars' ? c.props : c.kind));
+    // 앞서 친 Enter의 답이 오기 전에 붙인다.
+    const s = await setup();
+    await s.editor.addPending({ bold: true });
+    s.editor.dispatch({ kind: 'enter' });
+    await s.paste('글');
+    expect(looks(s)).toEqual(['InsertText', { bold: true }]);
+    expect(s.editor.pending).toBeNull();
+    // 메뉴로 붙여 클립보드를 읽는 동안 기다린다.
+    const m = await setup();
+    await m.editor.addPending({ italic: true });
+    expect(m.clip.paste({ text: '', html: '' }, wait().then(() => '글'))).toBe(true);
+    await m.settle();
+    expect(looks(m)).toEqual(['InsertText', { italic: true }]);
+    expect(m.editor.pending).toBeNull();
+    // 표로 붙은 뒤에도 풀린다.
+    const c = await setup();
+    await c.editor.addPending({ bold: true });
+    c.editor.dispatch({ kind: 'enter' });
+    await c.paste('1\t2');
+    expect(c.texts()[1]).toEqual(['D', '1', '2']);
+    expect(c.editor.pending).toBeNull();
   });
 
   test('칸 안이어도 묶음이 아닌 글이나 글을 골랐을 때는 지금처럼 글로', async () => {
@@ -338,6 +365,116 @@ test('붙이는 동안 세션이 내려가도 멈춰 있지 않고, 말하지 �
   }
 });
 
+describe('붙이는 동안 세션이 내려가면(시작한 붙이기는 끝까지 간다)', () => {
+  /** 커서를 `caret`에 두거나 칸 `sel`을 고르고 붙인다. `start`가 시킨 답을 붙든 채 세션을 내리고, 풀어 다 보낸 뒤를 돌려준다. */
+  async function leaveAt(start: (s: Awaited<ReturnType<typeof setup>>) => ReturnType<typeof holdAnswer>, sel: CellRange | null = null, opts = {}, text = '1\t2') {
+    const s = await setup(opts);
+    if (sel) s.select(sel);
+    else await s.editor.caretAt(body(6));
+    const h = start(s);
+    s.clip.paste({ text, html: '' });
+    await h.asked;
+    const seen = { caret: s.editor.caret, revision: s.editor.revision, preview: s.editor.preview, picked: s.tables.selection };
+    s.editor.dispose();
+    let sent = false;
+    const all = drained(s.docId).then(() => (sent = true));
+    await wait();
+    expect(sent).toBe(false);
+    h.free();
+    await all;
+    // 화면 상태와 알림은 그대로다.
+    expect({ caret: s.editor.caret, revision: s.editor.revision, preview: s.editor.preview, picked: s.tables.selection }).toEqual(seen);
+    expect([s.said, s.rejected]).toEqual([[], []]);
+    return s;
+  }
+  const NO = (code: 'EDIT_FAILED' | 'PART_LOCKED' | 'UNKNOWN_DOC') => new BackendError({ code, message: '' });
+
+  test('새 표를 만드는 중이거나 채우는 중이어도 표와 글이 모두 들어간다', async () => {
+    for (const nth of [1, 2]) {
+      const s = await leaveAt((x) => holdAnswer(x.fake, 'docEdit', nth));
+      expect(s.texts(1)).toEqual([['1', '2']]);
+    }
+  });
+
+  test('채우기가 거절되면 빈 표를 거두고 글로 넣는다', async () => {
+    const s = await leaveAt((x) => holdAnswer(x.fake, 'docEdit', 2, NO('EDIT_FAILED')));
+    expect(s.fake.tableRefs(s.docId)).toHaveLength(1);
+    expect(s.fake.textOf(s.docId)[6]).toBe('1\t2표 뒤 문단입니다.');
+  });
+
+  test('새 표가 거절되면 글로 넣는다', async () => {
+    const s = await leaveAt((x) => holdAnswer(x.fake, 'docEdit', 1, NO('EDIT_FAILED')));
+    expect(s.fake.textOf(s.docId)[6]).toBe('1\t2표 뒤 문단입니다.');
+  });
+
+  test('있는 표에 붙일 칸을 묻는 중이어도 그 칸들에 들어간다', async () => {
+    const texts = [['합침', 'C'], ['D', '1', '2'], ['G', 'H', 'I']];
+    expect((await leaveAt((x) => holdAnswer(x.fake, 'docText'), at(1, 1))).texts()).toEqual(texts);
+    expect((await leaveAt((x) => ((x.tables.revision = -1), holdAnswer(x.fake, 'tables')), at(1, 1))).texts()).toEqual(texts);
+  });
+
+  test('잠긴 칸을 빼고 다시 하는 것까지 간다', async () => {
+    const s = await leaveAt((x) => holdAnswer(x.fake, 'docEdit', 1, NO('PART_LOCKED')), at(1, 1), {}, '1\t"2\n3"');
+    expect(s.texts()[1]).toEqual(['D', '1', 'F']);
+  });
+
+  test('문서가 닫혔으면 그만둔다', async () => {
+    const s = await leaveAt((x) => holdAnswer(x.fake, 'docEdit', 1, NO('UNKNOWN_DOC')));
+    expect(s.edits()).toEqual([]);
+  });
+
+  test('앞에 친 글을 기다리던 것도 그 뒤에 들어간다', async () => {
+    const s = await leaveAt((x) => {
+      const h = holdAnswer(x.fake, 'docEdit');
+      x.editor.dispatch({ kind: 'type', text: '앞' });
+      return h;
+    });
+    expect(s.fake.textOf(s.docId)[6]).toBe('앞표 뒤 문단입니다.');
+    expect(s.texts(1)).toEqual([['1', '2']]);
+  });
+
+  test('앞에서 칸의 글을 고치면 고친 뒤의 칸에 넣는다', async () => {
+    const s = await setup();
+    const h = holdAnswer(s.fake, 'docEdit');
+    s.editor.dispatch({ kind: 'type', text: '새' });
+    s.clip.paste({ text: '1\t2', html: '' });
+    s.editor.dispose();
+    h.free();
+    await drained(s.docId);
+    expect(s.texts()[1]).toEqual(['D', '1', '2']);
+  });
+
+  test('클립보드를 아직 읽는 중이면 시작하지 않고, 답을 기다리지도 않는다', async () => {
+    const s = await setup();
+    await s.editor.caretAt(body(6));
+    const read = Promise.withResolvers<string>();
+    s.clip.paste({ text: '', html: '' }, read.promise);
+    await wait();
+    s.editor.dispose();
+    await drained(s.docId);
+    read.resolve('1\t2');
+    await wait();
+    expect(s.edits()).toEqual([]);
+  });
+
+  // 글 붙이기는 앞선 복사를 끝까지 기다린다: 서식까지 붙이기도 온 것이 글이면 그렇다.
+  test('서식까지 붙이기가 기다리던 글은 내려간 뒤에 와도 모양까지 넣고, 온 것이 칸이면 그만둔다', async () => {
+    for (const cells of [false, true]) {
+      const s = await setup();
+      await s.editor.caretAt(body(6));
+      const text = s.fake.textOf(s.docId)[0];
+      const kept = await s.fake.docCopyRich(s.docId, s.editor.revision, body(0), body(0, [...text].length));
+      const read = Promise.withResolvers<Copied>();
+      s.clip.paste({ text: '', html: '' }, read.promise, true);
+      await wait();
+      s.editor.dispose();
+      read.resolve(cells ? { text: '1\t2', cells } : { text, cells, rich: Promise.resolve(kept) });
+      await drained(s.docId);
+      expect(s.edits()).toEqual(cells ? [] : [[{ kind: 'PasteRich', at: body(6), clip: kept!.clip }]]);
+    }
+  });
+});
+
 describe('본문에 붙이기', () => {
   test('문서에 넣을 수 없는 제어 글자가 섞여도 빈 표만 남지 않는다', async () => {
     const s = await setup();
@@ -386,6 +523,22 @@ describe('본문에 붙이기', () => {
     expect(s.said[1]).toBe(TABLE_TEXT.pasteBigAsText);
     expect(s.fake.tableRefs(s.docId)).toHaveLength(1);
     expect(s.rejected).toEqual([]);
+  });
+
+  test('표를 막은 자리에도 글은 들어가면(누름틀의 값 가운데) 글로 넣었다고 알리고, 잠긴 곳이면 말없이 그 거절에 맡긴다', async () => {
+    const s = await setup();
+    await s.editor.caretAt(body(6));
+    s.fake.rejectNextEdit('PART_LOCKED');
+    await s.paste('1\t2');
+    // 탭이 들면 저장하지 못하는 문서가 있다.
+    expect(s.fake.textOf(s.docId)[6]).toBe('1 2표 뒤 문단입니다.');
+    expect(s.said).toEqual([TABLE_TEXT.pasteAsText]);
+    expect(s.rejected).toEqual([]);
+    s.fake.lockParagraph(s.docId, 6);
+    await s.paste('3\t4');
+    expect(s.fake.textOf(s.docId)[6]).toBe('1 2표 뒤 문단입니다.');
+    expect(s.said).toHaveLength(1);
+    expect(s.rejected.map((e) => e.code)).toEqual(['PART_LOCKED']);
   });
 
   test('머리말 안에서는 글로 넣는다', async () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { CLIP_WAIT_MS, textOf } from './clipboard';
-import { copyInFlight, copyText, lastCopy, LateCopy, noteCopy } from './copies';
+import { copyInFlight, copyText, lastCopy, LateCopy, noteCopy, ownCopy } from './copies';
 
 /** 클립보드가 바뀐 횟수를 묻는 명령. 셀 수 없는 곳이면 null을 답한다. */
 let changes: () => Promise<number | null> = async () => null;
@@ -29,6 +29,31 @@ function late(write = put) {
   return { open, done };
 }
 const waiting = async () => textOf((await copyInFlight(() => {}, '')?.()) ?? null);
+
+describe('클립보드에 묶음 빈칸이 보통 빈칸으로 적혔을 때(우분투)', () => {
+  const [hard, soft] = [{ text: '가\u00a0나', cells: false }, { text: '가 나', cells: false }];
+
+  test('그대로 같은 복사가 먼저이고, 없을 때만 접어 견준다', () => {
+    noteCopy(soft.text, false);
+    expect(ownCopy(null, '가 나', hard)).toBe(lastCopy());
+    expect(ownCopy(null, '가\u00a0나', hard)).toBe(hard);
+    noteCopy('다른 글', false);
+    expect(ownCopy(null, '가 나', hard)).toBe(hard);
+    expect(ownCopy(null, '가  나', hard)).toBeNull();
+    // 읽은 글에 묶음 빈칸이 있으면 이 앱이 보통 빈칸으로 쓴 글이 아니다.
+    expect(ownCopy(null, '가\u00a0나', soft)).toBeNull();
+  });
+
+  test('창만 떠났다 왔으면 앞서 복사한 그 글을 밖에서 새로 복사한 글로 짐작하지 않는다', async () => {
+    noteCopy(hard.text, false);
+    const a = late();
+    window.dispatchEvent(new Event('blur'));
+    const got = copyInFlight(() => {}, soft.text)!();
+    a.open('뒤 복사');
+    expect(textOf(await got)).toBe('뒤 복사');
+    await a.done;
+  });
+});
 
 describe('복사의 차례', () => {
   test('늦게 시작한 것이 이미 썼으면 쓰지 않는다. 시작만 하고 쓸 글이 없었으면 앞 것이 남는다', async () => {

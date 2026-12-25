@@ -86,6 +86,34 @@ test('기다리는 것은 문서마다 종류마다 하나: 새것으로 바뀐�
   expect(seen()).toBe('9쪽');
 });
 
+test('딸려 일어난 일의 알림은 읽기 전에 그 일의 답에 밀려나면 답 뒤에 이어 보인다', () => {
+  // [거둔 알림이 떠 있던 시간, 뒤에 온 답, 그 답의 갈래, 보이는 글]
+  for (const [read, text, tail, want] of [
+    [0, '굵게 켬', undefined, '굵게 켬. 부탁을 거뒀습니다.'],
+    [SEEN_MS - 1, '3곳을 바꿨습니다.', undefined, '3곳을 바꿨습니다. 부탁을 거뒀습니다.'],
+    // 다 읽었으면 답만.
+    [SEEN_MS, '굵게 켬', undefined, '굵게 켬'],
+    // 새 부탁처럼 거둔 것을 갈음하는 말은 이어 보이지 않는다.
+    [0, '찾고 있습니다…', false, '찾고 있습니다…'],
+    [0, '', undefined, ''],
+  ] as const) {
+    notes.say('부탁을 거뒀습니다.', 6000, true);
+    pass(read);
+    notes.say(text, 1000, tail);
+    expect(seen(), `${read} ${text}`).toBe(want);
+    notes.say('');
+  }
+  // 이어 보인 것은 읽을 만큼 보이고, 답이 거푸 와도 남는다.
+  notes.say('부탁을 거뒀습니다.', 6000, true);
+  notes.say('굵게 켬', 1000);
+  notes.say('굵게 끔', 1000);
+  expect(seen()).toBe('굵게 끔. 부탁을 거뒀습니다.');
+  pass(7999);
+  expect(seen()).toBe('굵게 끔. 부탁을 거뒀습니다.');
+  pass(1);
+  expect(seen()).toBe('');
+});
+
 test('다 읽을 새 없이 밀려난 글 안내는 다시 뜨고, 충분히 보인 것은 다시 뜨지 않는다', () => {
   notes.hint(memo());
   pass(SEEN_MS - 1);
@@ -312,17 +340,34 @@ test('불러오는 동안 안내는 기다리고 답은 보인다', () => {
 test('확인이 길어지면 떠 있던 것이 자리를 내주고, 끝나면 안내는 다시 나온다', async () => {
   notes.hint(outside('changed:1'));
   busy = true;
-  notes.makeRoom('b');
+  notes.makeRoom('b', notes.last);
   expect(seen()).toBe('바뀜 [불러오기]');
-  notes.makeRoom('a');
+  notes.makeRoom('a', notes.last);
   expect(seen()).toBe('');
   notes.answer(undo());
-  notes.makeRoom('a');
+  notes.makeRoom('a', notes.last);
   expect(seen()).toBe('');
   busy = false;
   notes.look();
   await answered();
   expect(seen()).toBe('바뀜 [불러오기]');
+});
+
+test('길어진 확인은 묻기 전에 뜬 것만 치운다. 읽기 전인 못 한 일의 알림은 확인도 불러오기도 치우지 않는다', () => {
+  notes.say('앞의 답', 5000);
+  const before = notes.last;
+  notes.say('방금 온 답', 5000);
+  notes.makeRoom('a', before);
+  expect(seen()).toBe('방금 온 답');
+  notes.makeRoom('a', notes.last);
+  expect(seen()).toBe('');
+  notes.say('못 했습니다', 6000, true);
+  notes.makeRoom('a', notes.last);
+  notes.loading('a');
+  expect(seen()).toBe('못 했습니다');
+  pass(SEEN_MS);
+  notes.makeRoom('a', notes.last);
+  expect(seen()).toBe('');
 });
 
 test('불러오기를 시작하면 그 문서의 바깥 변경 알림을 거두고, 다른 알림은 남긴다', () => {

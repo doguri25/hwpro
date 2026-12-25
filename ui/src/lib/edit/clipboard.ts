@@ -1,5 +1,5 @@
 // 클립보드 글 다루기. 붙인 줄바꿈은 모두 \n으로 맞춘다(문단 나누기는 textCmds가 한다).
-import type { Selection, TextPos } from '../protocol';
+import type { RichCopy, Selection, TextPos } from '../protocol';
 import type { Intent } from './intentQueue';
 
 export function normalizeNewlines(text: string): string {
@@ -24,6 +24,14 @@ export function inTime<T>(p: Promise<T>, ms = CLIP_WAIT_MS): Promise<T> {
 export interface Copied {
   text: string;
   cells: boolean;
+  /** 핵심부가 이 글의 모양까지 기억한 것(기억하지 못했으면 null). 편집 화면의 글을 복사한 때만 있다. */
+  rich?: Promise<RichCopy | null>;
+}
+/** 우분투의 웹뷰(WebKitGTK)가 클립보드에 쓴 글: 묶음 빈칸(U+00A0)을 보통 빈칸으로 바꾼다. */
+export const folded = (s: string): string => s.replace(/\u00a0/g, ' ');
+/** 클립보드에서 읽은 `text`가 이 앱의 복사 가운데 어느 것인가. 그대로 같은 것이 먼저고, 없을 때만 묶음 빈칸이 바뀐 것으로 견준다. */
+export function copyOf(text: string, copies: readonly (Copied | null)[]): Copied | null {
+  return copies.find((c) => c?.text === text) ?? copies.find((c) => c && folded(c.text) === text) ?? null;
 }
 /** 늦게 온 붙일 글: 클립보드에서 읽은 글이거나 이 앱의 앞선 복사(무엇을 복사했는지도 안다). */
 export type Late = string | Copied | null;

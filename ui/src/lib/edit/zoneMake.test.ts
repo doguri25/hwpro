@@ -390,13 +390,16 @@ describe('만들기가 거절되면', () => {
     expect(fake.textOf(id)[1]).toBe('라마글바');
   });
 
-  test('그 뒤에 누른 곳에 친 글은 버리지 않는다', async () => {
+  test.each<[string, (s: EditorSession) => void]>([
+    ['누른 곳', (s) => s.dispatch({ kind: 'place', page: 0, x: 72 + 10, y: 75, extend: false })],
+    ['무엇이 있는지 묻고 커서를 놓은 곳', (s) => void s.pressTurn(0, 72 + 10, 75, () => s.dispatch({ kind: 'place', page: 0, x: 72 + 10, y: 75, extend: false }))],
+  ])('그 뒤에 %s에 친 글은 버리지 않는다', async (_, press) => {
     const { fake, id, editor } = await setup();
     await editor.enterZone(0, 'header');
     fake.setLatency(5);
     fake.rejectNextEdit('PART_LOCKED');
     editor.dispatch(type('가'));
-    editor.dispatch({ kind: 'place', page: 0, x: 72 + 10, y: 75, extend: false });
+    press(editor);
     editor.dispatch(type('나'));
     await editor.idle();
     expect(fake.committedTextOf(id)).toEqual(['가나나다', '라마바']);

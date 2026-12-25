@@ -1,7 +1,7 @@
 <script lang="ts">
   // `/인쇄`·Mod+P로 뜨는 작은 카드(첫 바퀴 B4). 프린터(기본 프린터가 미리 골라짐)·쪽 범위·부수·양면만 묻고 Enter로 찍는다.
   // 열리면 초점이 카드 자신에게 와서 Enter만 누르면 된다. Esc는 어디서나 닫는다. 조합 중의 Enter·Esc는 가로채지 않는다.
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { PrintCard } from './export.svelte';
   import { COPIES_MAX, COPIES_MIN, EXPORT_TEXT } from './exportText';
   import type { ExportDeps, Printer } from './types';
@@ -16,6 +16,14 @@
     root?.focus({ preventScroll: true });
   });
 
+  /** 사용자가 이 카드를 닫았다. 아니면 다른 카드가 자리를 쓰느라 치운 것이다. */
+  let closed = false;
+  function close() {
+    closed = true;
+    onclose?.();
+  }
+  onDestroy(() => card.leave(closed));
+
   export function focus(): void {
     root?.focus({ preventScroll: true });
   }
@@ -25,7 +33,7 @@
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Escape' && !e.shiftKey) {
       e.preventDefault();
-      onclose?.();
+      close();
     } else if (e.key === 'Enter' && !e.shiftKey && !(e.target instanceof HTMLButtonElement)) {
       e.preventDefault();
       void card.submit();
@@ -53,7 +61,7 @@
 >
   <div class="head">
     <h2 id="print-card-title">{EXPORT_TEXT.printTitle}</h2>
-    <button class="close" aria-label={EXPORT_TEXT.close} onclick={() => onclose?.()}><span class="keycap">Esc</span></button>
+    <button class="close" aria-label={EXPORT_TEXT.close} onclick={close}><span class="keycap">Esc</span></button>
   </div>
 
   <label class="field" for="print-printer">

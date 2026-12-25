@@ -18,14 +18,16 @@ use serde::Deserialize;
 
 use super::edit::{self, positions_of, Applied};
 use super::error::EngineError;
+use super::history::Group;
 use super::host_row::Before;
 use super::journal::EditJournal;
 use super::page_break::with_snapshot_of;
 use super::picture::{visit_held, Held};
 use super::place::page_range;
+use super::seam::Seam;
 use super::zone::{self, Zone};
 use super::zone_make::{close_slot, open_slot, slot_of, text_end, SLOT};
-use super::{zone_edit, DocEngine};
+use super::{slot, zone_edit, DocEngine};
 use crate::preserve::PreserveBase;
 use crate::protocol::{CellStep, EditCmd, EditResult, NoNote, TextPos};
 
@@ -568,8 +570,9 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
 
 /// 본문이나 표 칸의 `at`에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다(조합도 이것을 부른다). rhwp의 넣기는 그 자리의 첫 개체 앞에 넣으므로,
 /// 넣는 동안만 그 각주까지의 개체를 자리만 차지하는 컨트롤로 바꿔 둔다. 뜻대로 되지 않으면 문단을 되살리고 오류로 답한다.
-pub(crate) fn put_after(core: &mut DocumentCore, at: &TextPos, control: u32, text: &str) -> Result<(), EngineError> {
-    if text.is_empty() {
+/// 번호 뒤의 글을 덮어쓰는 중이면(`seam`) 지운 글이 있던 자리에 둔다: 같은 자리에 모인 누름틀의 안팎까지 그것이 안다.
+pub(crate) fn put_after(core: &mut DocumentCore, at: &TextPos, control: u32, text: &str, seam: Option<&Seam>) -> Result<(), EngineError> {
+    if text.is_empty() || slot::resumed(core, at, text, seam)? {
         return Ok(());
     }
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
@@ -677,7 +680,7 @@ impl DocEngine {
         let caret = done.caret.clone();
         let after = after_done(&self.core, cmd, &caret);
         let journal = self.journal.snapshot(&reach);
-        self.history.record(&mut self.core, vec![done], before, journal, start, now_ms);
+        self.history.record(&mut self.core, Group { items: vec![done], before, after: journal, caret_before: start, last_ms: now_ms, held: false, next: None, carry: None, starts: Vec::new() });
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         Ok(self.edit_result_at(caret, after))

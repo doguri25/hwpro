@@ -23,10 +23,12 @@
 //! 9. 짝지은 그리기 개체(글상자): 목록과 문단은 4를 따르되, 개체의 자기 부분은 R = B(바이트)여야 하고 O를 둔다. 글상자 목록 머리도
 //!    문단 수(몸 0..2) 말고는 그렇다. O = B라도 R 것을 받지 않으므로, 글을 고쳐도 도형의 크기, 테두리, 채우기, 모르는 확장은 원본
 //!    바이트 그대로다. 높이 규칙은 없다(그 안의 표는 자기 규칙을 따른다).
+//! 10. 누름틀: 사람이 비워 글이 안내문이 된 것이면 O에서 "고쳤음" 비트만 내린다(`slot_bit`). 그 밖의 필드 변화는 거절.
 //!
 //! 높이 규칙: 표 높이(표 CTRL_HEADER 몸 20..24)와 칸 높이(칸 LIST_HEADER 몸 20..24)는 그 표 안(모든 깊이) 칸 목록
 //! 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(PARA_HEADER 몸 16..18)가 바뀌었을 때만 O + (R − B),
-//! 아니면 O 값. LIST_HEADER 문단 수(몸 0..2)는 늘 O + (R − B).
+//! 아니면 O 값. LIST_HEADER 문단 수(몸 0..2)는 늘 O + (R − B). 비운 누름틀의 문단처럼 줄 배치를 빼고 내보낸 문단은 R에 적힌 0이 아니라
+//! 화면의 줄 수로 견준다(`EditJournal::unlined`).
 //!
 //! "빈 설명" 규칙(`without_empty_note`): 표 머리에 개체 설명문이 없는 문서(CTRL_HEADER 몸 44바이트)가 있다. rhwp는 표의 높이가 바뀌면
 //! 그 머리를 새로 쓰면서 설명문의 길이 0(두 바이트)을 덧붙인다. 그 두 바이트만 늘었으면 없는 것으로 보고 (다)를 쓴다. 저장본의 머리는
@@ -53,6 +55,7 @@ use std::ops::Range;
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::hwp::mask_ext_payloads;
 use super::page_def;
+use super::slot_bit;
 use super::records::{
     ext_payloads, glyphs, graft_layout, parse_recs, settled, Glyph, RIGHT_TAB, TAB, TAB_KIND_AT, TAB_WIDTH, TAG_CTRL_HEADER,
     TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
@@ -287,7 +290,7 @@ fn same_children(x: &Node, y: &Node) -> bool {
 }
 
 /// 문단 마디의 줄 수(첫 자기 레코드인 PARA_HEADER 몸 16..18).
-fn lines(buf: &[u8], p: &Node) -> Option<[u8; 2]> {
+fn lines(buf: &[u8], p: &Node) -> Option<usize> {
     let first = p.own().next()?;
     let unit = buf.get(first.clone())?;
     let rec = *parse_recs(unit).ok()?.first()?;
@@ -295,7 +298,7 @@ fn lines(buf: &[u8], p: &Node) -> Option<[u8; 2]> {
         return None;
     }
     let lc = unit.get(rec.body + LINE_COUNT.start..rec.body + LINE_COUNT.end)?;
-    Some([lc[0], lc[1]])
+    Some(usize::from(u16::from_le_bytes([lc[0], lc[1]])))
 }
 
 /// 자기 부분을 어디서 가져오나.
@@ -342,7 +345,15 @@ impl Merger<'_> {
                     .enumerate()
                     .find_map(|(c, tl)| tl.as_ref().filter(|tl| tl.tree as usize == t).map(|tl| (c, tl)))
             });
-            let (bytes, g) = self.ctrl(oc, bc, rc, table, path)?;
+            // 비운 누름틀(규칙 10).
+            let slot = match table {
+                None => slot_bit::hwp(span(self.o, oc)?, span(self.b, bc)?, span(self.r, rc)?, self.r, r, t),
+                Some(_) => None,
+            };
+            let (bytes, g) = match slot {
+                Some(bytes) => (bytes, false),
+                None => self.ctrl(oc, bc, rc, table, path)?,
+            };
             grew |= g;
             kids.push(bytes);
         }
@@ -542,7 +553,8 @@ impl Merger<'_> {
                     let mut p = key.outer.clone();
                     p.push(CellStep { control: key.control, cell: key.cell, para: oi as u32 });
                     let (bytes, g) = self.para(op, bp, rp, cell.paras.get(oi), &p)?;
-                    grew |= g || lines(self.b, bp) != lines(self.r, rp);
+                    let unlined = self.at.journal.unlined(self.at.section, self.at.para, &p);
+                    grew |= g || lines(self.b, bp) != unlined.or_else(|| lines(self.r, rp));
                     out.push(bytes);
                 }
                 None => {

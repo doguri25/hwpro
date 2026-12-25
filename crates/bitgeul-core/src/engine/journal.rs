@@ -15,6 +15,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::seam::Seam;
 use crate::protocol::{CellStep, TextPos};
 
 /// 칸 목록 하나(모두 원본 번호). `outer`는 이 목록을 품은 문단까지의 바깥 칸 길(단계의 `para`도 원본 번호),
@@ -86,7 +87,14 @@ pub struct EditJournal {
     /// 값이다.
     held: Hold,
     plan: Hold,
+    /// 글을 이어 넣을 자리가 누름틀의 안인가 밖인가(`engine/seam.rs`).
+    pub(super) seam: Option<Box<Seam>>,
+    /// 줄 배치를 빼고 내보낸 문단과 화면의 줄 수. 저장 한 벌이 든 사본에만 적는다([`Self::without_lines`]).
+    unlined: Vec<Unlined>,
 }
+
+/// 원본의 구역, 최상위 문단, 칸 길과 줄 수.
+type Unlined = (u32, u32, Vec<CellStep>, usize);
 
 /// 몇 구역의 지도 사본(되돌리기 묶음·실패 되돌리기에서 쓴다). 손대지 않았던 구역은 `None`으로 남는다.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -98,6 +106,7 @@ pub struct JournalSnapshot {
     refolded: Vec<u32>,
     /// 그 구역들 가운데 각주 번호를 다시 매긴 구역.
     renoted: Vec<u32>,
+    seam: Option<Box<Seam>>,
 }
 
 impl EditJournal {
@@ -238,7 +247,7 @@ impl EditJournal {
             .collect();
         let refolded = entries.iter().map(|(e, _)| *e).filter(|e| self.refolded.contains(e)).collect();
         let renoted = entries.iter().map(|(e, _)| *e).filter(|e| self.renoted.contains(e)).collect();
-        JournalSnapshot { entries, lists, refolded, renoted }
+        JournalSnapshot { entries, lists, refolded, renoted, seam: self.seam.clone() }
     }
 
     /// 사본에 든 구역들을 사본 때로 되돌린다(다른 구역은 그대로).
@@ -254,6 +263,7 @@ impl EditJournal {
         for (k, v) in &s.lists {
             self.lists.insert(k.clone(), v.clone());
         }
+        self.seam.clone_from(&s.seam);
     }
 
     /// 지금 (최상위 문단, 칸 길) → 원본. 길 어디서든 새 문단이면 `New`, 지도 밖이면 `Unknown`.
@@ -287,6 +297,21 @@ impl EditJournal {
             orig.push(CellStep { control: step.control, cell: step.cell, para: p });
         }
         Origin::Orig { para: top, cell: orig }
+    }
+
+    /// 저장에 실을 사본. `paras`는 줄 배치를 빼고 내보낸 문단(지금 자리)과 그 화면의 줄 수다: 저장본에는 줄이 없으므로 병합의 높이 규칙은
+    /// 이 수로 견준다.
+    pub(crate) fn without_lines<'a>(&self, paras: impl Iterator<Item = (&'a TextPos, usize)>) -> EditJournal {
+        let from = |(at, n): (&TextPos, usize)| match self.origin(at.section, at.para, &at.cell) {
+            Origin::Orig { para, cell } => Some((at.section, para, cell, n)),
+            _ => None,
+        };
+        EditJournal { unlined: paras.filter_map(from).collect(), ..self.clone() }
+    }
+
+    /// 원본 자리의 문단을 줄 배치 없이 내보냈으면 그 화면의 줄 수.
+    pub(crate) fn unlined(&self, section: u32, para: u32, cell: &[CellStep]) -> Option<usize> {
+        self.unlined.iter().find(|x| (x.0, x.1, x.2.as_slice()) == (section, para, cell)).map(|x| x.3)
     }
 
     /// 지금 최상위 문단 `para`(구역 `section`)가 품은 칸 목록 지도를 모두 버린다(바깥 칸 길 아래 것까지).
@@ -392,6 +417,10 @@ impl JournalSnapshot {
     /// 사본에 든 구역 번호들.
     pub fn sections(&self) -> impl Iterator<Item = u32> + '_ {
         self.entries.iter().map(|(s, _)| *s)
+    }
+
+    pub(super) fn seam(&self) -> Option<&Seam> {
+        self.seam.as_deref()
     }
 }
 

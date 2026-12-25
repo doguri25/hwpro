@@ -114,12 +114,12 @@
     cardId = cardId === id ? null : id;
   }
 
-  function closeCard() {
+  function closeCard(pressed = false) {
     if (cardId === null) return;
     cardId = null;
     const back = goBack;
     goBack = null;
-    void tick().then(() => (back ? back() : statusBtn?.focus()));
+    if (!pressed) void tick().then(() => (back ? back() : statusBtn?.focus()));
   }
 </script>
 

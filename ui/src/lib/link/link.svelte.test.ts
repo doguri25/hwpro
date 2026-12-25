@@ -88,6 +88,46 @@ describe('링크 열기', () => {
     expect(t.card()).toBeNull();
   });
 
+  // [초점을 둔 곳, 꾸밈, 여는가]
+  test.each<[string, KeyboardEventInit, boolean]>([
+    ['dd.long', {}, true],
+    ['section', {}, true],
+    ['section', { repeat: true }, false],
+    ['section', { shiftKey: true }, false],
+    ['section', { isComposing: true }, false],
+    // 단추 위의 Enter는 그 단추의 것이다(여기서는 누름으로 바꾸지 않는다).
+    ['button:last-of-type', {}, false],
+  ])('카드의 %s에서 친 Enter %o: 적힌 대로 한 번 연다 %s', async (css, init, opens) => {
+    const t = setup();
+    await t.ask(20);
+    const el = t.target.querySelector<HTMLElement>(`[data-testid="link-card"] ${css}, ${css}[data-testid="link-card"]`)!;
+    el.focus();
+    expect(document.activeElement).toBe(el);
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init }));
+    flushSync();
+    expect([t.opened.mock.calls.length, !!t.card(), t.back.mock.calls.length]).toEqual(opens ? [1, false, 1] : [0, true, 0]);
+  });
+
+  test('열 수 없는 주소에서는 Enter가 아무것도 열지 않는다', async () => {
+    const t = setup();
+    await t.ask(70);
+    t.target.querySelector<HTMLElement>('dd.long')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    flushSync();
+    expect([t.opened.mock.calls.length, !!t.card()]).toEqual([0, true]);
+  });
+
+  test('카드가 뜰 자리가 없으면 띄우지 않는다. 링크가 없는 자리에서는 묻지도 않는다', async () => {
+    const backend = new FakeBackend();
+    const { docId } = backend.addEditable('a.hwp', ['글']);
+    backend.setLink(docId, 0, 10, 50, { address: 'https://a.example', url: 'https://a.example/', host: 'a.example', odd: false });
+    const room = vi.fn(() => false);
+    const session = new LinkSession(backend, async () => {}, () => {}, room);
+    await session.ask(docId, 0, 5, 5);
+    expect(room).not.toHaveBeenCalled();
+    await session.ask(docId, 0, 20, 5);
+    expect([room.mock.calls.length, session.shown]).toEqual([1, null]);
+  });
+
   test('Esc는 열지 않고 닫고, 누르고 있는 Enter로는 열지 않는다. 열지 못하면 알린다', async () => {
     const t = setup(async () => {
       throw new Error('x');

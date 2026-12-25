@@ -21,6 +21,7 @@ import {
   workCopy,
   type FmtPos,
 } from './fixtures';
+import { WEB_URL } from './env';
 import type { DocCatalog, FormatState } from '../src/lib/protocol';
 
 /** format.hwp·format.hwpx의 글(testkit `format_fixture`): 문단 0 "첫 문단 글", 1 "하나둘셋넷다섯", 2 "둘째 문단 글", 3 "셋째 문단 글", 5 "다섯째 문단". */
@@ -305,6 +306,28 @@ test('caret bold then type: the next text is bold, and turning it off lasts past
   expect((await fmt(request, path, at(1))).chars.bold, '이어 친 문단').toBe(true);
   expect((await fmt(request, path, at(2))).chars.bold, '끄고 친 문단').toBe(false);
 });
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: 굵은 제목 끝에서 굵게를 끄고 Enter를 친 다음 붙인 글은 굵지 않다`, async ({ page, request, context, theme }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
+    const path = await openFormat(page, request, theme, `format.${ext}`, `fmt-pending-paste-${ext}`);
+    await selectLine(page, '첫');
+    await press(page, 'Control+b', '굵게 켬');
+    await page.keyboard.press('End');
+    await press(page, 'Control+b', '굵게 끔');
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => navigator.clipboard.writeText('본문\n둘째\n셋째'));
+    await page.keyboard.press('Control+v');
+    await page.keyboard.type('z');
+    await expect.poll(async () => (await savedText(request, path)).slice(0, 5)).toEqual(['첫 문단 글', '본문', '둘째', '셋째z', '하나둘셋넷다섯']);
+    const bold = async (para: number, to: number) => (await fmt(request, path, { start: { para, offset: 0 }, end: { para, offset: to } })).chars.bold;
+    expect([await bold(0, 6), await bold(1, 2), await bold(2, 2), await bold(3, 3)]).toEqual([true, false, false, false]);
+    // 되돌리기 두 번(이어 친 글, 붙인 것)이면 빈 문단으로 돌아온다.
+    await page.keyboard.press('Control+z');
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await savedText(request, path)).slice(0, 3)).toEqual(['첫 문단 글', '', '하나둘셋넷다섯']);
+  });
+}
 
 test('ime then bold: ctrl+b during a composition commits it once, the next text is bold', async ({ page, request, theme }) => {
   const path = await openFormat(page, request, theme, 'format.hwp', 'fmt-ime');

@@ -2,12 +2,12 @@
 //! 문맥 고르기·가림·검증은 진짜 제공자와 같은 [`pipeline`]을 거친다(D3의 화면 e2e와 명령 시험이 쓴다).
 //!
 //! 개발 서버에서 켜는 법(D3): `BITGEUL_AI_FAKE=1`이면 `FakeProvider::append_to_selection(" (고침)")`을 꽂는다 —
-//! 고른 글 뒤에 " (고침)"을 붙이는 제안 하나를 낸다. 녹음 요약(E3)은 따로 꽂지 않아도 [`FakeSummary::Sample`]로 답한다.
+//! 고른 문단마다 고른 글 뒤에 " (고침)"을 붙이는 제안을 하나씩 낸다. 녹음 요약(E3)은 따로 꽂지 않아도 [`FakeSummary::Sample`]로 답한다.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::{context, pipeline, summary, AiProvider, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use super::{context, pipeline, summary, AiProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
 use crate::protocol::ErrorCode;
 
 /// 가짜 제공자가 돌려줄 것.
@@ -17,7 +17,7 @@ pub enum FakeAnswer {
     Json(String),
     /// 이 오류를 돌려준다(`AI_REFUSED`·`AI_OFFLINE` 따위). 문맥이 틀렸으면 그 오류가 먼저다.
     Error(ErrorCode),
-    /// 첫 고른 문단의 고른 글 뒤에 이 글을 붙이는 제안 하나.
+    /// 고른 글이 있는 문단마다 그 뒤에 이 글을 붙이는 제안 하나씩.
     AppendToSelection(String),
 }
 
@@ -97,21 +97,34 @@ impl AiProvider for FakeProvider {
             FakeAnswer::Error(code) => Err(code),
             FakeAnswer::AppendToSelection(suffix) => {
                 let ctx = context::build(&req.paras, &req.from, &req.to)?;
-                let first = ctx.sent.iter().find(|s| s.target).ok_or(ErrorCode::AiNotFound)?;
-                let (a, b) = first.sel.unwrap_or((0, 0));
-                let find: String = first.text.chars().skip(a as usize).take((b - a) as usize).collect();
+                let changes: Vec<_> = (ctx.sent.iter())
+                    .filter_map(|p| {
+                        let (a, b) = p.sel.filter(|(a, b)| p.target && a < b)?;
+                        let find: String = p.text.chars().skip(a as usize).take((b - a) as usize).collect();
+                        let replace = format!("{find}{suffix}");
+                        Some(serde_json::json!({ "paragraph": p.label, "find": find, "replace": replace, "reason": "가짜 제안" }))
+                    })
+                    .collect();
+                if changes.is_empty() {
+                    return Err(ErrorCode::AiNotFound);
+                }
                 Ok(serde_json::json!({
-                    "changes": [{ "paragraph": first.label, "find": find, "replace": format!("{find}{suffix}"), "reason": "가짜 제안" }],
+                    "changes": changes,
                     "note": "가짜 제공자의 제안입니다."
                 })
                 .to_string())
             }
         };
-        pipeline(req, |p| {
+        pipeline(req, |p, _| {
             self.calls.fetch_add(1, Ordering::SeqCst);
             *self.last_user.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.user.clone());
             json
         })
+    }
+
+    /// 가짜 제공자에게는 모든 키가 맞다(소켓을 만들지 않는다).
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode> {
+        Ok(KeyCheck::Valid)
     }
 
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {

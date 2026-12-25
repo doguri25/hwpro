@@ -2,7 +2,7 @@
 //!
 //! 흐름(기술문서 "AI 계층"): 고른 문단과 앞뒤 한 문단에 번호표를 붙인다([`context`]) → 개인정보를 자리표로
 //! 가린다([`mask`]) → Claude Messages API로 보낸다([`request`], 네트워크는 `crate::net`만) → 답의 자리표를
-//! 되돌리고 번호표·`find`를 검증한다([`validate`]) → [`SuggestResp`].
+//! 되돌리고 번호표·`find`를 검증한다([`validate`]) → 바뀐 글자만 뽑는다([`edits`]) → [`SuggestResp`].
 //! 이 모듈은 **문서를 고치지 않는다.** 제안을 받아 `ReplaceRange` 묶음으로 바꿔 반영하는 일은 다음 과제(D3)다.
 //!
 //! 제공자는 [`AiProvider`] 트레잇 하나로 다룬다: 실제 [`ClaudeProvider`], 시험·개발 서버용 `fake::FakeProvider`(testkit).
@@ -11,7 +11,8 @@
 //! 녹음 요약(첫 바퀴 E3)은 [`summary`]에 있다. 같은 차례(가림 → 묻기 → 검증 → 가림 풀기)를 [`summary::pipeline`]이 돈다.
 
 pub mod context;
-#[cfg(any(test, feature = "testkit"))]
+pub mod edits;
+#[cfg(any(test, feature = "testkit", debug_assertions))]
 pub mod fake;
 pub mod mask;
 pub mod request;
@@ -35,6 +36,8 @@ pub use summary::{SummaryReq, SummaryResp};
 pub struct ParaText {
     pub at: ParaRef,
     pub text: String,
+    /// 원본 서식을 지키려고 잠겨 고칠 수 없는 문단. 골랐어도 고칠 문단이 아니라 앞뒤 흐름으로만 보낸다.
+    pub locked: bool,
 }
 
 /// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
@@ -43,6 +46,7 @@ impl std::fmt::Debug for ParaText {
         f.debug_struct("ParaText")
             .field("at", &self.at)
             .field("chars", &self.text.chars().count())
+            .field("locked", &self.locked)
             .finish()
     }
 }
@@ -70,8 +74,8 @@ impl std::fmt::Debug for SuggestReq {
     }
 }
 
-/// 검증을 통과한 변경 하나. `start`·`end`는 한 문단 안 `[start, end)`이고 그 범위의 지금 글이 `find`다
-/// (`EditCmd::ReplaceRange { start, end, text: replace, expect: find }`로 바로 바꿀 수 있다).
+/// 검증을 통과한 변경 하나. `start`·`end`는 한 문단 안 `[start, end)`이고 그 범위의 지금 글이 `find`다.
+/// `find`·`replace`는 사람에게 보일 글이고, 문서에는 `edits`를 넣는다.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestChange {
@@ -80,6 +84,30 @@ pub struct SuggestChange {
     pub find: String,
     pub replace: String,
     pub reason: String,
+    /// 정말 바뀌는 글자만([`edits`]). 문서 차례이고 겹치지 않는다. 하나도 빼지 않고 함께 넣는다.
+    pub edits: Vec<SuggestEdit>,
+}
+
+/// `EditCmd::ReplaceRange` 하나와 같은 값: 한 문단 안 비지 않은 범위 `[start, end)`의 지금 글 `expect`를 `text`로 바꾼다.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestEdit {
+    pub start: TextPos,
+    pub end: TextPos,
+    pub text: String,
+    pub expect: String,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
+impl std::fmt::Debug for SuggestEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SuggestEdit")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("text_chars", &self.text.chars().count())
+            .field("expect_chars", &self.expect.chars().count())
+            .finish()
+    }
 }
 
 /// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
@@ -91,6 +119,7 @@ impl std::fmt::Debug for SuggestChange {
             .field("find_chars", &self.find.chars().count())
             .field("replace_chars", &self.replace.chars().count())
             .field("reason_chars", &self.reason.chars().count())
+            .field("edits", &self.edits.len())
             .finish()
     }
 }
@@ -102,6 +131,10 @@ pub struct SuggestResp {
     pub id: String,
     pub changes: Vec<SuggestChange>,
     pub note: String,
+    /// 문서와 맞지 않아 버린 제안의 수(검증에서 버린 것과 문서가 받지 못하는 것).
+    pub dropped: u32,
+    /// 한 번에 보일 수 있는 수([`validate::MAX_CHANGES`])를 넘어 살펴보지 않은 제안의 수. 다시 부탁하면 받을 수 있다.
+    pub more: u32,
 }
 
 /// 글 내용은 `Debug`에 싣지 않는다(개수·길이만).
@@ -111,6 +144,8 @@ impl std::fmt::Debug for SuggestResp {
             .field("id", &self.id)
             .field("changes", &self.changes.len())
             .field("note_chars", &self.note.chars().count())
+            .field("dropped", &self.dropped)
+            .field("more", &self.more)
             .finish()
     }
 }
@@ -122,6 +157,24 @@ pub trait AiProvider: Send + Sync {
 
     /// 받아 적은 글을 요약한다(소리는 보내지 않는다). 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode>;
+
+    /// 저장된 키가 맞는지 묻는다. 글을 보내지 않고 토큰을 쓰지 않는다. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
+    fn check_key(&self) -> Result<KeyCheck, ErrorCode>;
+}
+
+/// 저장된 키를 물어본 답.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyCheck {
+    /// 맞는 키(잔액과 한도는 모른다).
+    Valid,
+    /// 틀린 키.
+    Invalid,
+    /// 답은 받았지만 지금 이 키로는 빛글의 AI를 쓸 수 없다: 여러 작업 공간에 걸친 키나 스스로 정한 한도(400), 권한이나 허용 IP(403),
+    /// 모델(404). 까닭은 가르지 않는다.
+    Unusable,
+    /// 확인하지 못함(연결 실패, 요청 한도, 서비스 쪽 사정).
+    Unknown,
 }
 
 /// 보낼 지시문 두 갈래. `user`의 문서 글은 이미 가려져 있다.
@@ -141,10 +194,10 @@ impl std::fmt::Debug for Prompt {
 }
 
 /// 모든 제공자가 거치는 길: 문맥 고르기 → 가림 → `ask`(모델의 답 글을 돌려준다) → 검증.
-/// `ask`는 문맥이 올바를 때만 불린다.
+/// `ask`는 문맥이 올바를 때만 불리고, 둘째 인자는 고른 글의 글자 수다(잠긴 문단은 빼고).
 pub fn pipeline(
     req: &SuggestReq,
-    ask: impl FnOnce(&Prompt) -> Result<String, ErrorCode>,
+    ask: impl FnOnce(&Prompt, usize) -> Result<String, ErrorCode>,
 ) -> Result<SuggestResp, ErrorCode> {
     let ctx = context::build(&req.paras, &req.from, &req.to)?;
     // 문단 글, 고른 글, 사용자의 말을 한 대응표로 가린다(같은 값은 같은 자리표).
@@ -159,9 +212,9 @@ pub fn pipeline(
         system: context::SYSTEM,
         user: context::render(&ctx, &masked, &masked_sel, &masked_prompt),
     };
-    let answer = ask(&prompt)?;
-    let (changes, note) = validate::check(&answer, &ctx, &mapping)?;
-    Ok(SuggestResp { id: next_id(), changes, note })
+    let answer = ask(&prompt, selected.chars().count())?;
+    let validate::Checked { changes, note, dropped, more } = validate::check(&answer, &ctx, &mapping)?;
+    Ok(SuggestResp { id: next_id(), changes, note, dropped, more })
 }
 
 fn next_id() -> String {

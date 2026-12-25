@@ -30,6 +30,12 @@ export function shortcutLetter(e: { key: string; code?: string }): string | null
   return (m[1] ?? m[2]).toLowerCase();
 }
 
+/** 글자를 치는 글쇠인가(입력기에 넘어간 229도 친다). 단추를 누르는 Space는 `space`를 줄 때만 친다. */
+export function typesText(e: KeyboardEvent, space = false): boolean {
+  if (e.ctrlKey || e.metaKey || e.altKey || (e.key === ' ' && !space)) return false;
+  return [...e.key].length === 1 || e.keyCode === 229;
+}
+
 /** 알림 글 속 글쇠 이름을 이 컴퓨터에 맞춘다: 맥이면 `Ctrl+`를 `Cmd+`로(탭 옮기기 `Ctrl+Tab`은 맥도 Ctrl이다). */
 export function keysFor(text: string, isMac: boolean): string {
   return isMac ? text.replace(/Ctrl\+(?!(?:Shift\+)?Tab)/g, 'Cmd+') : text;

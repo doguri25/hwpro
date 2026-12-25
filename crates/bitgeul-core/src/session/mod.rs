@@ -10,6 +10,7 @@
 //!   닫기는 탭을 바로 지우고 작업 스레드에 `Finish`를 보낸다(조합 칸 비우기 → 남은 저장 → 끝).
 //!   잠금 순서는 `save` 모듈 머리글에 적었다.
 
+mod ai_fit;
 pub mod gate;
 mod md_blocks;
 mod odt_blocks;
@@ -31,12 +32,12 @@ pub use gate::{OpenGate, OpenPermit, OPEN_SLOTS};
 pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
 use crate::config::CoreConfig;
-use crate::engine::Brush;
+use crate::engine::{Brush, Rich};
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, TextPos, ZoneInfo,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -93,6 +94,8 @@ pub struct DocManager {
     ai: AiLane,
     /// 마지막으로 뜬 서식과 뜬 문서(`doc_copy_format`). 그 문서를 닫아도 다른 문서에 입힐 수 있다.
     brush: Mutex<Option<(String, Brush)>>,
+    /// 마지막으로 서식까지 복사한 글(`doc_copy_rich`)과 그 번호를 센 것. 하나만 든다.
+    rich: Mutex<KeptRich>,
     /// 이번 실행에서 만든 사본의 경로(번호 = 자리 + 1). 화면에는 번호만 간다.
     copies: Mutex<Vec<PathBuf>>,
     /// 이번 실행에서 열어 둔 탭을 이미 되살렸는가(화면이 다시 읽혀도 닫은 탭을 다시 열지 않는다).
@@ -124,6 +127,14 @@ pub struct DocManager {
 /// 시험용 돌아가기 틈 고리.
 #[cfg(any(test, feature = "testkit"))]
 type RestoreGapHook = Box<dyn FnOnce(&DocManager) + Send>;
+
+#[derive(Default)]
+struct KeptRich {
+    /// 지금까지 센 번호(`RichCopy.clip`).
+    last: u32,
+    /// 복사한 문서와 글. `last`번이 기억한 것이다.
+    kept: Option<(String, Rich)>,
+}
 
 #[derive(Default)]
 struct Inner {
@@ -264,6 +275,7 @@ impl DocManager {
             ctx: SaveCtx::start(cfg),
             ai: AiLane::default(),
             brush: Mutex::new(None),
+            rich: Mutex::default(),
             copies: Mutex::new(Vec::new()),
             restored: Default::default(),
             held: Default::default(),
@@ -407,8 +419,10 @@ impl DocManager {
     /// `edit`과 같다. `caret`이 있으면 커서를 지키는 묶음이다(`EditArgs.caret`).
     pub fn edit_held(&self, id: &str, mut cmds: Vec<EditCmd>, caret: Option<CaretSpot>) -> Result<EditResult, ErrorCode> {
         for cmd in &mut cmds {
-            if let EditCmd::PasteFormat { brush, .. } = cmd {
-                *brush = self.brush_for(id);
+            match cmd {
+                EditCmd::PasteFormat { brush, .. } => *brush = self.brush_for(id),
+                EditCmd::PasteRich { clip, rich, .. } => *rich = self.rich_for(id, *clip),
+                _ => {}
             }
         }
         self.call(id, None, |reply| Job::Edit { cmds, caret, reply })
@@ -427,6 +441,34 @@ impl DocManager {
         let brush = self.call(id, None, |reply| Job::CopyFormat { start, end, reply })?;
         *self.brush.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), brush));
         Ok(())
+    }
+
+    /// 기억한 글 `clip`번을 문서 `id`에 붙일 꼴로. 그 뒤에 다른 글을 복사했으면 `None`.
+    fn rich_for(&self, id: &str, clip: u32) -> Option<Rich> {
+        let r = self.rich.lock().unwrap_or_else(|e| e.into_inner());
+        let (from, rich) = r.kept.as_ref().filter(|_| r.last == clip)?;
+        Some(if from == id { rich.clone() } else { rich.away() })
+    }
+
+    /// 수정 번호 `revision`의 문서에서 고른 글을 모양까지 기억한다(`doc_copy_rich`). 앞에 기억한 것은 버린다. 그 뒤 문서가 바뀌었거나
+    /// 기억할 수 없는 글이면 `None`.
+    pub fn copy_rich(&self, id: &str, revision: u64, from: TextPos, to: TextPos) -> Result<Option<RichCopy>, ErrorCode> {
+        let kept = || self.rich.lock().unwrap_or_else(|e| e.into_inner());
+        let clip = {
+            let mut r = kept();
+            r.last = r.last.wrapping_add(1);
+            r.kept = None;
+            r.last
+        };
+        let Some((rich, text, dropped)) = self.call(id, None, |reply| Job::CopyRich { revision, from, to, reply })? else {
+            return Ok(None);
+        };
+        let mut r = kept();
+        if r.last != clip {
+            return Ok(None);
+        }
+        r.kept = Some((id.to_string(), rich));
+        Ok(Some(RichCopy { clip, text, dropped }))
     }
 
     /// 되돌리기. 할 것이 없으면 `None`.
@@ -2109,11 +2151,17 @@ pub struct AiContext {
 
 type AiJob = Box<dyn FnOnce() + Send>;
 
-/// 관리자의 AI 스레드 하나. 요청은 들어온 차례로 하나씩 한다. 문서 작업 스레드와 따로라 AI가 답을 기다리는 동안에도
-/// 문서 고치기·그리기는 막히지 않는다. 관리자가 버려지면 보내는 길이 끊겨 스레드도 (하던 요청을 마치고) 끝난다.
+/// 한꺼번에 도는 AI 스레드의 수. 그만둔 요청은 연결을 끊지 못해 답이 올 때까지 스레드가 남는다.
+const AI_THREADS_MAX: usize = 4;
+
+/// 관리자의 AI 스레드. 요청은 들어온 차례로 하나씩 한다. 문서 작업 스레드와 따로라 AI가 답을 기다리는 동안에도
+/// 문서 고치기·그리기는 막히지 않는다. 그만두면 다음 요청은 새 스레드가 맡는다(그만둔 요청을 기다리지 않게).
+/// 새 스레드를 띄우거나 관리자가 버려지면 보내는 길이 끊겨 옛 스레드도 (하던 요청을 마치고) 끝난다.
 #[derive(Default)]
 struct AiLane {
     tx: Mutex<Option<Sender<AiJob>>>,
+    /// 아직 끝나지 않은 스레드의 수.
+    running: Arc<AtomicUsize>,
     /// 맡은 요청 번호(1부터 늘어난다).
     issued: AtomicU64,
     /// 이 번호까지의 요청은 그만뒀다(아직 시작하지 않았으면 보내지 않고, 답이 와도 버린다).
@@ -2125,31 +2173,45 @@ impl AiLane {
         let mut g = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
             let (tx, rx) = channel::<AiJob>();
+            let running = self.running.clone();
             std::thread::Builder::new()
                 .name("bitgeul-ai".into())
                 .spawn(move || {
                     for job in rx {
                         job();
                     }
+                    running.fetch_sub(1, Ordering::SeqCst);
                 })
                 .map_err(|_| ErrorCode::EngineGone)?;
+            self.running.fetch_add(1, Ordering::SeqCst);
             *g = Some(tx);
         }
         g.as_ref().ok_or(ErrorCode::EngineGone)?.send(job).map_err(|_| ErrorCode::EngineGone)
+    }
+
+    /// 지금까지의 요청을 그만둔다. 스레드가 이미 많으면 새로 띄우지 않고 지금 스레드의 줄에 이어 세운다.
+    fn cancel(&self) {
+        let mut g = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        self.cancelled.fetch_max(self.issued.load(Ordering::SeqCst), Ordering::SeqCst);
+        if self.running.load(Ordering::SeqCst) < AI_THREADS_MAX {
+            *g = None;
+        }
     }
 }
 
 impl DocManager {
     /// AI 문맥: 고른 범위(`from`·`to`, 차례는 상관없다)의 문단과 앞뒤 한 문단의 글, 그때의 수정 번호.
-    /// 그 문서의 작업 스레드에서 읽는다(문서를 바꾸지 않는다). 칸 안 선택은 그 칸의 문단만 준다.
-    /// 없는 자리면 `BadPosition`.
+    /// 그 문서의 작업 스레드에서 읽는다. 문서의 글은 바꾸지 않지만 찾기처럼 치다 만 글자를 치우고 원본을 지킬 기준을 만든다.
+    /// 칸 안 선택은 그 칸의 문단만 준다. 없는 자리면 `BadPosition`, 기준을 만들 수 없으면 보기만으로 바꾸고 `NotEditable`.
     pub fn ai_context(&self, id: &str, from: TextPos, to: TextPos) -> Result<AiContext, ErrorCode> {
         self.call(id, None, |reply| Job::AiContext { from, to, reply })
     }
 
     /// 고치기 제안(`ai_suggest`). 문맥을 읽고 → AI 스레드에 요청을 넘기고 → 답을 기다린다. 기다리는 동안 다른 명령
-    /// (`doc_edit` 따위)은 막히지 않는다. 고칠 수 없는 문서면 보내지 않고 `NotEditable`. 그만뒀으면(`ai_cancel`)
-    /// 답을 버리고 `AiCancelled`, 그사이 문서가 바뀌었으면(수정 번호가 다르면) 버리고 `AiStale`.
+    /// (`doc_edit` 따위)은 막히지 않는다. 고칠 수 없는 문서면 `NotEditable`, 고른 글이 모두 잠겼으면 `PartLocked`, 한 번에 보낼
+    /// 양을 넘으면 `AiTooLong`이고 모두 보내지 않는다. 그만뒀으면(`ai_cancel`) 답을 버리고 `AiCancelled`,
+    /// 그사이 문서가 바뀌었으면(수정 번호가 다르면) 버리고 `AiStale`.
+    /// 문서가 받지 못할 제안은 여기서 빼고 `dropped`에 센다(`ai_fit`). 남은 것이 없으면 `AiNotFound`.
     pub fn ai_suggest(
         &self,
         id: &str,
@@ -2172,6 +2234,8 @@ impl DocManager {
             return Err(ErrorCode::AiCancelled);
         }
         let ctx = ctx?;
+        // 한도를 넘은 것은 앞 요청의 답을 기다리지 않고 바로 알린다.
+        crate::ai::context::check_size(&ctx.paras)?;
         let req = crate::ai::SuggestReq { paras: ctx.paras, from: ctx.from, to: ctx.to, prompt };
         let (reply, answer) = sync_channel(1);
         self.ai.submit(Box::new(move || {
@@ -2188,22 +2252,26 @@ impl DocManager {
         if self.ai.cancelled.load(Ordering::SeqCst) >= ticket {
             return Err(ErrorCode::AiCancelled);
         }
-        let resp = r?;
-        if h.shared.is_closed() {
-            return Err(ErrorCode::UnknownDoc);
+        let mut resp = r?;
+        let changes = std::mem::take(&mut resp.changes);
+        // 처음부터 비었으면 AI가 고칠 것이 없다고 답한 것이다(`note`에 까닭).
+        let nothing = changes.is_empty();
+        let fit = self.call(id, None, |reply| Job::AiFit { changes, revision: ctx.revision, reply });
+        if self.ai.cancelled.load(Ordering::SeqCst) >= ticket {
+            return Err(ErrorCode::AiCancelled);
         }
-        match h.shared.phase() {
-            Phase::Ready { revision, .. } if revision == ctx.revision => Ok(resp),
-            Phase::Ready { .. } => Err(ErrorCode::AiStale),
-            Phase::Opening(_) => Err(ErrorCode::NotReady),
-            Phase::Failed(code) => Err(code),
+        let (kept, left_out) = fit?;
+        if kept.is_empty() && !nothing {
+            return Err(ErrorCode::AiNotFound);
         }
+        resp.changes = kept;
+        resp.dropped += left_out;
+        Ok(resp)
     }
 
     /// 진행 중이거나 줄에 선 고치기 요청을 모두 그만둔다(`ai_cancel`). 연결은 끊지 못해도 답은 버린다. 녹음 요약은 그대로 둔다.
     pub fn ai_cancel(&self) {
-        let n = self.ai.issued.load(Ordering::SeqCst);
-        self.ai.cancelled.fetch_max(n, Ordering::SeqCst);
+        self.ai.cancel();
     }
 }
 

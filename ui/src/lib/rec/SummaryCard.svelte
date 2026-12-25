@@ -13,6 +13,7 @@
   let {
     session,
     withPanel = false,
+    back = false,
     lineCount = 0,
     oninsert,
     onjump,
@@ -22,6 +23,8 @@
     session: SummarySession;
     /** 녹음 패널이 아래에 함께 떠 있다. */
     withPanel?: boolean;
+    /** 다른 카드에 내주었던 자리로 돌아왔다: 초점을 가져가지 않는다. */
+    back?: boolean;
     /** 패널에 보이는 이 녹음의 줄 수. 그보다 뒤의 근거는 시각만 글로 보인다. */
     lineCount?: number;
     /** 문서에 넣는다. 넣었으면 true(카드를 닫는다). */
@@ -41,7 +44,7 @@
 
   // 사용자가 연 카드라 처음에는 초점을 받는다(다른 카드가 닫혀 다시 그려진 때는 받지 않는다).
   onMount(() => {
-    if (session.phase !== 'shown') focusCard();
+    if (!back && session.phase !== 'shown') focusCard();
   });
 
   /** 안내 단계면 "요약하기" 단추에, 아니면 카드 상자에. */

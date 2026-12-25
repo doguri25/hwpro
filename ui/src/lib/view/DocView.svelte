@@ -33,6 +33,7 @@
   import EditSurface from '../edit/EditSurface.svelte';
   import PaperMenu from '../edit/PaperMenu.svelte';
   import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+  import { RICH_TEXT } from '../edit/richText';
   import PageNumberTool from '../edit/PageNumberTool.svelte';
   import { nearSpot } from '../edit/pageNumber';
   import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
@@ -43,11 +44,13 @@
   import NoteBand from '../edit/NoteBand.svelte';
   import ZoneBand from '../edit/ZoneBand.svelte';
   import { keysFor } from '../keys';
-  import { BOX_TEXT, isMargin, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from '../edit/zoneText';
+  import { BOX_TEXT, ENDNOTE_TEXT, isMargin, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from '../edit/zoneText';
   import { spotOf, topOf, type Spot } from './stayPut';
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
+  import AiEdits from '../ai/AiEdits.svelte';
   import AiMarks from '../ai/AiMarks.svelte';
+  import type { AiSession } from '../ai/aiSession.svelte';
   import CheckMarks from '../check/CheckMarks.svelte';
   import type { CheckSession } from '../check/checkSession.svelte';
   import type { FindSession } from '../find/findSession.svelte';
@@ -78,6 +81,7 @@
   import type { ChangesSession } from '../history/changes.svelte';
   import type { HistoryFan } from '../history/historyFan.svelte';
   import { CellClipboard } from '../table/cellClipboard';
+  import { repeats } from '../heldKey';
   import { cellsIn, lineDrop, readCells, runBar, runTable, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
 
   let {
@@ -87,6 +91,7 @@
     onview,
     onpageerror,
     onEdited,
+    onrevision,
     onPageCount,
     onpagesvg,
     onEditRejected,
@@ -102,8 +107,10 @@
     changes = null,
     onfanopen,
     aiMarks = [],
+    ai = null,
     check = null,
     menuBlocked = false,
+    onpaperkey,
     hidden = false,
     onlink,
   }: {
@@ -116,6 +123,8 @@
     onpageerror?: (code: ErrorCode) => void;
     /** 편집으로 문서가 바뀔 때마다(커서 이동·선택·조합 갱신은 아님). 위쪽이 저장 상태를 "고치는 중"으로 둔다. */
     onEdited?: (revision: number) => void;
+    /** 문서의 수정 번호가 바뀌었다(고침이 아닌 조합도). 다시 띄운 보기가 `revision`으로 이어 센다. */
+    onrevision?: (revision: number) => void;
     /** 편집 응답이 알려 준 지금 쪽 수(쪽 수 표시용). */
     onPageCount?: (count: number) => void;
     /** 쪽 그림이 올 때마다(대체 글꼴 알림이 읽는다). */
@@ -144,12 +153,16 @@
     changes?: ChangesSession | null;
     /** 겹친 종이 가장자리를 누르거나 끌었다(펼치기는 위쪽이 한다). */
     onfanopen?: () => void;
-    /** AI 제안의 바뀔 곳 네모(첫 바퀴 D3, 찾기 덧그림과 같은 자리 계산). */
+    /** 메모가 가리키는 곳의 네모(찾기 덧그림과 같은 자리 계산). */
     aiMarks?: SelRect[][];
+    /** 이 탭에 띄운 AI 제안(첫 바퀴 D3). 있으면 바뀔 글자를 덧그린다. */
+    ai?: AiSession | null;
     /** 이 탭의 표기 검사(K1). 있으면 찾은 곳을 덧그린다. */
     check?: CheckSession | null;
     /** 종이를 막는 것(AI 카드)이 떠 있어 오른쪽 단추 메뉴를 띄우지 않는다. */
     menuBlocked?: boolean;
+    /** 종이에서 친 글쇠를 먼저 본다(`EditSurface`의 `aside`. 모두 보기에서는 쪽 보기 상자가 묻는다). */
+    onpaperkey?: (e: KeyboardEvent) => boolean;
     /** 다른 탭을 보고 있다: 그리지 않고 초점과 글쇠를 받지 않으며, 하던 일만 마친다(DocViews가 띄우고 내린다). */
     hidden?: boolean;
     /** Ctrl(맥은 ⌘)을 누른 채 종이를 눌렀다(쪽 좌표). 링크인지는 위쪽이 묻는다. */
@@ -357,10 +370,11 @@
           true,
         );
       }
+      onrevision?.(rev);
       if (edited) onEdited?.(rev);
     }, undefined, (e) => onEditRejected?.(e));
     s.revision = untrack(() => revision?.() ?? 0);
-    ({ blocks: s.blocks, breaks: s.breaks } = untrack(() => docCaps(tab.format)));
+    ({ blocks: s.blocks, breaks: s.breaks, format: s.formats } = untrack(() => docCaps(tab.format)));
     s.onNote = (m) => {
       // 만들기가 거절돼 막 나왔다: Esc로 나온 것처럼 보던 곳도 되돌린다.
       if (zoneSpot && !s.zone) void backTo(zoneSpot, s);
@@ -556,7 +570,8 @@
     const p = toPage(places, clientX - r.left + scroller.scrollLeft, clientY - r.top + scroller.scrollTop);
     await insertSrc(ed, src, async (here) => {
       const hit = p ? await ed.peek(p.page, p.x, p.y) : null;
-      if (hit?.zone) return refused(hit.zone);
+      const inside = hit?.zone ?? (hit?.shut && 'endnote');
+      if (inside) return refused(inside);
       if (ed.zoneKind) {
         // 위아래 여백에 놓았으면 머리말에 넣으려는 것이다(핵심부는 거기서도 가까운 본문을 답한다). 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
         const margin = p && isMargin(ed.zoneKind) ? zones?.at(p.page, p.y) : null;
@@ -621,6 +636,17 @@
     return (await editor?.pageBreak()) ?? false;
   }
 
+  /** 복사한 글을 서식까지 붙인다(막대 `/서식까지 붙이기`. 글쇠와 같은 길). 맡았으면 true. 모두 보기·편집할 수 없는 문서면 false. */
+  export function pasteRich(): boolean {
+    if (mode === 'grid') {
+      say(RICH_TEXT.grid);
+      return false;
+    }
+    if (!surface) return false;
+    surface.pasteRich();
+    return true;
+  }
+
   // ---- 쪽 번호(N2) ----
   /** 열린 쪽 번호 판: 누른 쪽과 쪽 좌표. 연 편집 세션이 내려가거나 모두 보기로 가면 보이지 않는다. */
   let numberTool = $state.raw<{ editor: EditorSession; page: number; x: number; y: number } | null>(null);
@@ -645,6 +671,8 @@
 
   /** 두 번 누르기가 앞선 한 번 누르기를 덮을 때마다 오른다. */
   let numberTurn = 0;
+  /** 종이를 누르거나 다른 탭으로 갈 때마다 오른다: 그 앞에 누른 판은 답이 늦게 와도 띄우지 않는다. */
+  let presses = 0;
   /** 아직 끝나지 않은 한 번 누르기의 물음(`docHit`)들. 답은 마지막 것이다. */
   let numberAsks: Promise<Caret | null> = Promise.resolve(null);
 
@@ -656,18 +684,22 @@
     const ed = editor;
     if (!ed) return;
     const turn = numberTurn;
-    const ask = backend.docHit(tab.docId, page, x, y).catch(() => null);
-    numberAsks = Promise.all([numberAsks, ask]).then(([, last]) => last);
-    const hit = await ask;
-    // 그사이 두 번 누르기로 머리말·꼬리말에 들어갔으면 이 누름의 판은 띄우지 않는다. 다른 탭으로 갔으면 커서만 놓는다.
-    if (ed !== editor || (turn !== numberTurn && !hidden)) return;
-    if ((hit && onLine(hit, page, y)) || hit?.zone === 'textBox') return ed.dispatch({ kind: 'place', page, x, y, extend: false });
-    if (!hidden) numberTool = { editor: ed, page, x, y };
+    const at = presses;
+    let last: Caret | null = null;
+    const ask = ed.pressTurn(page, x, y, (hit) => {
+      last = hit;
+      // 그사이 두 번 누르기로 머리말·꼬리말에 들어갔으면 이 누름은 덮였다. 다른 탭에 갔으면(그새 돌아왔어도) 커서만 놓는다.
+      if (ed !== editor || turn !== numberTurn) return;
+      if ((hit && onLine(hit, page, y)) || hit?.zone === 'textBox') ed.dispatch({ kind: 'place', page, x, y, extend: false });
+      else if (at === presses) numberTool = { editor: ed, page, x, y };
+    });
+    numberAsks = Promise.all([numberAsks, ask]).then(() => last);
+    await ask;
   }
 
   /**
    * 지금 쪽의 아래 여백에 쪽 번호 판을 연다(막대 `/쪽번호`). 열었으면 true. 모두 보기·편집할 수 없는 문서면 false.
-   * 머리말·꼬리말 안이면 판 대신 커서 자리에 쪽 번호를 넣고, 각주나 글상자 안이면 까닭을 말한다.
+   * 머리말·꼬리말 안이면 판 대신 커서 자리에 쪽 번호를 넣고, 각주나 미주, 글상자 안이면 까닭을 말한다.
    */
   export function pageNumber(): boolean | Promise<boolean> {
     if (mode === 'grid') {
@@ -677,7 +709,7 @@
     const inside = inZone();
     if (isMargin(inside)) return zoneTool('page');
     if (inside) {
-      say((inside === 'footnote' ? NOTE_TEXT : BOX_TEXT).pageNumber);
+      say((inside === 'footnote' ? NOTE_TEXT : inside === 'endnote' ? ENDNOTE_TEXT : BOX_TEXT).pageNumber);
       return false;
     }
     const b = boxOf(curIndex);
@@ -702,7 +734,7 @@
 
   // ---- 머리말·꼬리말에 들어가 고치기(N5) ----
   const zone = $derived(editor?.zone ?? null);
-  /** 커서가 든 머리말·꼬리말·각주·글상자. 거기서 안 되는 명령을 끄거나 까닭을 말하는 데 쓴다. */
+  /** 커서가 든 머리말·꼬리말·각주·미주·글상자. 거기서 안 되는 명령을 끄거나 까닭을 말하는 데 쓴다. */
   export function inZone(): CaretZone | null { return editor?.zoneKind ?? null; }
   /** 들어오기 전에 보던 곳(Esc가 되돌린다). */
   let zoneSpot: Spot | null = null;
@@ -751,7 +783,7 @@
     return b ? enterZone(b.index, which) : false;
   }
 
-  /** Esc: 머리말·꼬리말이면 들어오기 전 본문 자리와 보던 곳으로, 각주와 글상자면 그것이 달린 자리로(안 보이면 보이게). */
+  /** Esc: 머리말·꼬리말이면 들어오기 전 본문 자리와 보던 곳으로, 각주와 미주, 글상자면 그것이 달린 자리로(안 보이면 보이게). */
   async function leaveZone(): Promise<void> {
     const ed = editor;
     const was = zoneSpot;
@@ -863,7 +895,7 @@
   /** 포인터가 있는 쪽(여백이 0인 변도 잡히게 종이 밖 8px까지). */
   let hoverPage = $state<number | null>(null);
   const marginsOn = $derived(
-    !!editor && mode !== 'grid' && docCaps(tab.format).format && aiMarks.length === 0 && editor.composing === '' && !dragging && !fan?.open && !zone,
+    !!editor && mode !== 'grid' && docCaps(tab.format).format && aiMarks.length === 0 && !ai && editor.composing === '' && !dragging && !fan?.open && !zone,
   );
   /** 여백 금을 둘 쪽: 포인터가 있는 쪽, 판이 열려 있으면 보이는 쪽 모두. */
   const linePages = $derived(setupOpen ? visiblePlaces.map((p) => p.page) : hoverPage === null ? [] : [hoverPage]);
@@ -972,7 +1004,7 @@
   });
   function stepAside(): void {
     surface?.stepAside();
-    numberTurn++;
+    presses++;
     numberTool = null;
     hoverPage = null;
     if (setupOpen) closeSetupTool(false);
@@ -1053,8 +1085,9 @@
   function revealCaret(): void {
     const box = caretNow();
     if (!scroller || !box) return;
-    // 각주는 쪽 맨 아래라 그냥 두면 치는 글이 입력 막대에 가린다.
-    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height, inZone() === 'footnote' ? BOTTOM_PAD : undefined);
+    // 각주는 쪽 맨 아래, 미주는 문서의 끝이라 그냥 두면 치는 글이 입력 막대에 가린다.
+    const low = inZone() === 'footnote' || inZone() === 'endnote';
+    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height, low ? BOTTOM_PAD : undefined);
     if (next !== null) {
       scroller.scrollTop = next;
       scrollTop = scroller.scrollTop;
@@ -1119,7 +1152,7 @@
 
   /**
    * i번째 찾은 곳이 보이게 스크롤한다(막대가 차례를 옮긴 뒤 부른다). 네모를 모르면 그 하나만 물어 온다. 머리말·꼬리말은 가장 가까운 쪽의
-   * 것을 보인다. 네모가 없는 곳(미주·캡션 따위)은 그것이 달린 쪽을 보인다.
+   * 것을 보인다. 네모가 없는 곳(캡션 따위)은 그것이 달린 쪽을 보인다.
    */
   export async function revealMatch(i: number): Promise<void> {
     const f = find;
@@ -1321,7 +1354,8 @@
 
   /**
    * 문서 차례로 `n`번째 쪽(1부터)의 머리를 보이고 커서를 거기에 둔다(`/쪽 12`). 갔으면 null, 없는 쪽이면 전체 쪽 수.
-   * 모두 보기에서는 한 쪽 보기로 돌아온다. 머리말·꼬리말·각주·글상자 안이면 커서는 두고 보기만 옮긴다.
+   * 모두 보기에서는 한 쪽 보기로 돌아온다. 머리말·꼬리말·각주·미주·글상자 안이거나 그 쪽의 머리가 본문이 아니면(미주만 있는 쪽)
+   * 커서는 두고 보기만 옮긴다.
    */
   export async function goToPage(n: number): Promise<number | null> {
     const page = pages[n - 1];
@@ -1335,7 +1369,7 @@
     scroller.scrollTop = Math.max(0, slot.top - TOP_PAD);
     scrollTop = scroller.scrollTop;
     dropPicks();
-    if (editor && !inZone()) editor.dispatch({ kind: 'place', page: page.index, x: 0, y: (page.headerBottom ?? page.height * 0.1) + 4, extend: false });
+    if (editor && !inZone()) editor.dispatch({ kind: 'place', page: page.index, x: 0, y: (page.headerBottom ?? page.height * 0.1) + 4, extend: false, body: true });
     emit();
     return null;
   }
@@ -1366,6 +1400,7 @@
     if (dragging) press = null;
   });
   function onpointerdowncapture(e: PointerEvent) {
+    presses++;
     pressTop = scroller?.scrollTop ?? 0;
     press = { x: e.clientX, y: e.clientY };
   }
@@ -1413,6 +1448,12 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (e.isComposing) return;
+    // 모두 보기에는 편집면이 없어 여기서 제안 카드에 먼저 묻는다.
+    if (mode === 'grid' && onpaperkey?.(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     // Esc: 글자 도구의 색 줄이 열려 있으면 그것만 닫는다(선택과 도구 첫 줄은 그대로).
     if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && charTool?.closeColorRow()) {
       e.preventDefault();
@@ -1428,13 +1469,19 @@
     }
     if (e.altKey) return;
     // 모두 보기에서는 글쇠 입력을 받지 않는다. Enter만 지금 쪽으로 돌아가는 길로 쓴다(마우스 없이도 돌아올 수 있게).
-    if (mode === 'grid' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void leaveGrid(curIndex); return; }
+    if (mode === 'grid' && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      // 다른 곳(막대, 제안 카드)에서 누른 채로 온 되풀이로는 나가지 않는다.
+      if (!repeats(e)) void leaveGrid(curIndex);
+      return;
+    }
     if (e.key === 'PageDown') { e.preventDefault(); scrollByPage(1); }
     else if (e.key === 'PageUp') { e.preventDefault(); scrollByPage(-1); }
   }
 
-  // 처음 뜨거나 다시 보일 때 다른 곳에 초점이 없으면 이 상자가 받아 PageUp/PageDown이 바로 듣게 한다.
+  // 처음 뜨거나 다시 보일 때, 모두 보기로 가며 편집면이 사라졌을 때 다른 곳에 초점이 없으면 이 상자가 받아 PageUp/PageDown이 바로 듣게 한다.
   $effect(() => {
+    void mode;
     if (!hidden && scroller && (document.activeElement === document.body || document.activeElement === null)) scroller.focus({ preventScroll: true });
   });
 </script>
@@ -1493,6 +1540,9 @@
     {/if}
     {#if aiMarks.length > 0}
       <AiMarks {places} rects={aiMarks} />
+    {/if}
+    {#if ai}
+      <AiEdits {places} session={ai} />
     {/if}
     {#if check?.shown}
       <CheckMarks session={check} {places} {zoom} bars={mode !== 'grid' && !markDiff} />
@@ -1570,7 +1620,8 @@
           onlocked={() => say(LOCKED_ANNOUNCE)}
         />
       {/if}
-      {#if fmt && onformat && !pictures?.selected}
+      <!-- 미주는 글만 고친다: 하나도 듣지 않는 도구를 띄우지 않는다. -->
+      {#if fmt && onformat && !pictures?.selected && editor.zoneKind !== 'endnote'}
         <CharTool
           bind:this={charTool}
           state={fmt.state}
@@ -1580,7 +1631,7 @@
           {dragging}
           {typing}
           {editable}
-          suspended={toolSuspended || menuOpen}
+          suspended={toolSuspended || menuOpen || !!ai}
           marks={docCaps(tab.format).marks}
           {onformat}
           onexit={() => surface?.focusInput()}
@@ -1611,6 +1662,7 @@
         ontablelate={() => say(TABLE_TEXT.late)}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
+        aside={onpaperkey}
         blocked={!!fan?.open || held}
         frozen={held}
         {hidden}

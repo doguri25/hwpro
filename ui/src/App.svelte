@@ -17,7 +17,9 @@
   import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, memoItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
-  import { AiSession } from './lib/ai/aiSession.svelte';
+  import { AiSession, type AiEditor } from './lib/ai/aiSession.svelte';
+  import { AI_TEXT } from './lib/ai/aiText';
+  import { callsCard } from './lib/ai/cardFocus';
   import { RecSession } from './lib/rec/recSession.svelte';
   import { dataChanged, wipedVersion } from './lib/settings/dataChanged.svelte';
   import { defaultsSession } from './lib/defaults/defaultsSession.svelte';
@@ -269,14 +271,16 @@
     // `/기호`·`/특수문자`는 목록이 통째로 기호표다.
     const asked = parseCommand(raw);
     if (asked.kind === 'symbol') return symbolItems(asked.arg, { disabled: !canEdit });
-    // 머리말·꼬리말·각주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
+    // 머리말·꼬리말·각주·미주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
     const editable = canEdit && !editorNow()?.zoneKind;
     const noFont = fmt?.catalog?.fontAddable === false;
     // 커서만 있을 때 쌓인 다음 글 모양(T15)은 지금 값에 얹어 보인다(`/굵게 · 켬`).
     const ed = editorNow();
     const state = ed && !ed.hasSelection ? withPending(fmt?.state ?? null, ed.pending) : (fmt?.state ?? null);
     const about = (id: string, name: string) => id === `cmd:${name}` || id.startsWith(`arg:${name}:`);
-    const noShape = !canEdit || ed?.zone?.exists === false;
+    // 미주는 글만 고친다: 모양을 바꾸는 줄은 하나도 듣지 않는다.
+    const textOnly = ed?.zoneKind === 'endnote';
+    const noShape = !canEdit || textOnly || ed?.zone?.exists === false;
     // 마크다운에는 굵게·기울임·취소선만 적을 수 있다. 다른 모양 줄은 끈다(쳐서 내면 까닭을 말한다).
     const { marks } = docCaps(t.format);
     const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac, strike: marks }).map((it) =>
@@ -289,7 +293,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -645,8 +649,9 @@
       else if (r.change === 'edited') notes.answer(outsideNote(docId, r));
       else notLoaded(docId, `unread:${r.error.code}`, r.error.message, () => void reloadAsked(docId));
     };
+    const before = notes.last;
     try {
-      await store.whileAsking(docId, settleFor(docId), ask, () => notes.makeRoom(docId));
+      await store.whileAsking(docId, settleFor(docId), ask, () => notes.makeRoom(docId, before));
     } catch (e) {
       if (canAsk(docId)) onerr(e, docId);
     }
@@ -685,7 +690,7 @@
     outsideSeen.set(docId, ++outsideAsk);
     reloadable = { ...reloadable, [docId]: false };
     if (link.shown?.docId === docId) link.close();
-    if (ai.shown?.docId === docId) ai.dismiss();
+    ai.forget(docId);
     if (store.activeId === docId) tableList = null;
   }
 
@@ -818,8 +823,10 @@
   }
 
   function onescape() {
-    // AI가 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
-    if (ai.cancel()) return;
+    // AI가 이 문서의 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
+    if (ai.cancel(store.activeId)) return;
+    // 카드가 떠 있으면 카드만 닫는다(기다리는 동안 막대에 새로 적은 글을 지우지 않게).
+    if (aiCardUp) return ai.dismiss();
     if (tab) tab.view.bar = '';
     find?.clear();
     focusViewSoon();
@@ -843,7 +850,12 @@
   }
 
   // ---- 첫 바퀴 D3 말로 고치기: 고른 채 막대에 그냥 적고 Enter → 제안 카드·종이 위 네모 → Enter 반영·Esc 닫기. ----
-  const ai = new AiSession(backend, (text, ms) => say(text, ms));
+  const ai = new AiSession(backend, (text, ms, docId, tail = false) => say(text && ofDoc(docId, text), ms, tail), {
+    reveal: (rects) => docView?.revealRects(rects),
+    waits: (docId) => (docId !== store.activeId ? 'away' : featureLayer?.holdsAi() ? 'behind' : null),
+  });
+  /** 제안 카드가 화면에 떠 있다(기다리는 중이면 false). */
+  const aiCardUp = $derived(featureLayer?.isAiShown() ?? false);
   // 두 번째 바퀴 K1 표기 검사: `/검사`가 규칙으로 살핀다. 카드는 FeatureLayer가, 덧그림은 DocView가 그린다.
   const check = new CheckSession(backend, {
     say: (text, ms) => say(text, ms),
@@ -860,7 +872,11 @@
     reveal: (rects) => docView?.revealRects(rects),
     caretAt: (pos) => void editorNow()?.caretAt(pos),
   });
-  const link = new LinkSession(backend, openLink, (text, ms) => say(text, ms));
+  const link = new LinkSession(backend, openLink, (text, ms) => say(text, ms), () => {
+    const room = featureLayer?.hasRoom() ?? true;
+    if (room) featureLayer?.makeRoom('link');
+    return room;
+  });
   const recent = new Recent(backend, (text, ms) => say(text, ms));
   $effect(() => {
     if (tab?.status.state === 'ready' && docCaps(tab.format).memos) {
@@ -943,23 +959,83 @@
     focusViewSoon();
     return true;
   }
-  // 다른 탭으로 가면 띄운 제안을 닫는다(제안은 그 탭의 그때 글에만 맞다).
+  // 부탁과 제안은 그 문서에 묶여 있다: 다른 문서로 가도 남고, 닫으면 거둔다.
   $effect(() => {
-    const id = tab?.docId ?? null;
-    if (untrack(() => ai.shown) && untrack(() => ai.shown?.docId) !== id) ai.dismiss();
+    const open = store.tabs.map((t) => t.docId);
+    untrack(() => {
+      for (const id of [ai.askingDoc, ai.shown?.docId]) if (id && !open.includes(id)) ai.forget(id);
+    });
+  });
+  // 답을 기다리는 채 탭을 옮기면 떠 있는 알림에 문서 이름을 붙인다(돌아오면 뗀다).
+  $effect(() => {
+    void store.activeId;
+    untrack(() => {
+      if (notice.endsWith(AI_TEXT.asking)) ai.remind();
+    });
   });
 
-  /** 고치기 방식의 Enter. 보기만 문서는 기존 고치기 거절 길(onbar)을 탄다. 제안이 뜨면 막대를 비운다. */
+  /** AI 제안을 넣을 편집 세션. 답을 기다리는 동안 다른 문서를 보고 오면 세션이 새로 뜨므로 쓸 때마다 찾는다. */
+  function aiEditor(docId: string): AiEditor {
+    const live = () => views.live[docId]?.editSession() ?? null;
+    return {
+      get revision() {
+        return live()?.revision ?? store.revisionOf(docId);
+      },
+      get composing() {
+        return live()?.composing ?? '';
+      },
+      get owes() {
+        return live()?.owes ?? false;
+      },
+      tryBatch: async (cmds) => (await live()?.tryBatch(cmds)) ?? { result: null, error: null },
+    };
+  }
+
+  /**
+   * 고치기 방식의 Enter. 보기만 문서는 기존 고치기 거절 길(onbar)을 탄다. 제안이 뜨면 막대를 비운다(기다리는 동안 새로 적은 글은 둔다).
+   * 이 문서의 제안이 떠 있으면 보내지 않고 카드로 간다.
+   */
   async function aiEnter(text: string) {
     const t = tab;
     const st = t?.status;
     const ed = docView?.editSession() ?? null;
     if (!t || st?.state !== 'ready' || !st.editable.editable || !ed) return onbar();
     if (ed.zoneKind) return void say(refusedIn(ed.zoneKind, 'ai'), 5000);
-    const r = ed.formatRange();
-    const range = ed.hasSelection && r ? { from: r.start, to: r.end } : null;
-    const o = await ai.send(text, { docId: t.docId, range, editor: ed, settle: settleFor(t.docId, false) });
-    if (o === 'shown') t.view.bar = '';
+    const range = () => {
+      const r = ed.formatRange();
+      return ed.hasSelection && r ? { from: r.start, to: r.end } : null;
+    };
+    const sent = t.view.bar;
+    const arrived = () => {
+      if (t.view.bar === sent) t.view.bar = '';
+    };
+    const o = await ai.send(text, { docId: t.docId, range, editor: aiEditor(t.docId), settle: settleFor(t.docId, false), arrived });
+    if (o === 'pending') featureLayer?.callAi();
+  }
+
+  /** 떠 있는 제안 카드를 부르고 알린다(빈 막대의 Enter). */
+  function toAiCard(): boolean {
+    if (!aiCardUp) return false;
+    say(AI_TEXT.pending, 6000);
+    featureLayer?.callAi();
+    return true;
+  }
+
+  /** 초점이 글을 치는 칸(막대나 종이)에 있다. 종이 옆의 겹친 종이 단추는 아니다. 다른 창을 보는 동안에도 참이다: 그사이 뜬 카드가 돌아왔을 때 듣는다. */
+  const atText = () => !!bar?.hasFocus() || (!!docView?.hasFocus() && !(document.activeElement instanceof HTMLButtonElement));
+
+  /** 막대에서 친 글쇠는 제안 카드가 먼저 듣는다. */
+  const barAside = (e: KeyboardEvent): boolean => featureLayer?.hearAi(e) ?? false;
+
+  /**
+   * 종이에서 친 글쇠도 제안 카드가 먼저 듣는다. 듣지 않던 카드도 거기 적힌 글쇠면 부른다(막대의 Enter와 같다). 앞서 친 글이 아직
+   * 가는 중이면 이어 친 것이니 묻지 않고 문서로 보낸다. 가는 중인 것이 그 제안의 반영이면 카드가 아직 듣는다.
+   * 모두 보기의 Enter는 문서를 고치지 않고 쪽을 여는 글쇠라, 듣지 않는 카드를 부르지 않는다.
+   */
+  function paperAside(e: KeyboardEvent): boolean {
+    if (ai.applying && barAside(e)) return true;
+    if (docView?.editSession()?.owes) return false;
+    return barAside(e) || (callsCard(e) && (e.key !== 'Enter' || !!docView?.canFormat()) && toAiCard());
   }
 
   /** 입력 막대에서 글을 냈을 때: 고칠 수 없는 문서면 이유를 보인다. */
@@ -1003,6 +1079,12 @@
     if (parsed.kind === 'symbol' && t && editorNow() && findSymbols(parsed.arg).length > 0) return bar?.openList(t.view.bar);
     if (parsed.kind === 'painter') {
       if (t && (await runPainter(parsed.act))) leaveBar(t);
+      return;
+    }
+    if (parsed.kind === 'pasteRich') {
+      if (t?.status.state !== 'ready') return;
+      if (!t.status.editable.editable) return onbar();
+      if (docView?.pasteRich()) leaveBar(t);
       return;
     }
     // 첫 바퀴 기능 명령(`/pdf`·`/설정` 따위): 기능 입구 하나로 넘긴다. 마쳤으면 막대만 비운다(초점은 기능이 정한다).
@@ -1053,6 +1135,7 @@
     if (item.id === 'reload') return void runCommand(OUTSIDE_TEXT.reload);
     if (item.id === 'painterCopy') return void runCommand('서식 복사');
     if (item.id === 'painterPaste') return void runCommand('서식 붙이기');
+    if (item.id === 'pasteRich') return void runCommand(item.name);
     if (item.id === 'symbol') {
       t.view.bar = '/기호 ';
       await tick();
@@ -1376,7 +1459,10 @@
     return { docId, format: t.format, newDoc: !!t.newDoc, editable: s.editable.editable, originalKept: s.originalKept, revision: s.revision, save: s.save };
   }
 
+  /** 저장 카드가 열려 있다. */
+  let saveCard = $state(false);
   function onSaveCard(docId: string | null) {
+    saveCard = docId !== null;
     if (docId === null) return changesSession.close();
     void changesSession.open(() => changesDoc(docId), settleFor(docId, false));
   }
@@ -1475,8 +1561,8 @@
   }
 
   /** 방금 한 일의 답: 늘 곧바로 뜬다(돌아간 뒤의 단추 알림을 밀어내도 Ctrl/Cmd+Z는 그대로 된다). */
-  function say(msg: string, ms = 3000) {
-    notes.say(keysFor(msg, isMac), ms);
+  function say(msg: string, ms = 3000, tail?: boolean) {
+    notes.say(keysFor(msg, isMac), ms, tail);
   }
 
   /** 기본 앱을 지금은 묻지 않는다: 녹음, 다른 알림·카드, 여는 중인 문서. */
@@ -1552,6 +1638,7 @@
       inApp: isTauri(),
       isMac,
       say,
+      missed: (docId, msg, ms) => say(ofDoc(docId, msg), ms, true),
       focusDoc: focusViewSoon,
     };
   }
@@ -1664,6 +1751,11 @@
     // 돌아간 뒤 알림이 떠 있는 동안 종이에서 Shift+Tab은 그 알림의 되돌리기 단추로 간다(Tab은 탭 글자·표 칸 이동이라 건드리지 않는다).
     // 표 칸 안 Shift+Tab(앞 칸)은 표 길이 먼저 받아 defaultPrevented로 위에서 걸러진다.
     if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && actionNote && !barFocused && docView?.hasFocus() && actionNoteView?.focus()) {
+      e.preventDefault();
+      return;
+    }
+    // 제안 카드의 단추에도 같은 글쇠로 간다.
+    if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && aiCardUp && !barFocused && docView?.hasFocus() && featureLayer?.enterAi()) {
       e.preventDefault();
       return;
     }
@@ -1826,7 +1918,7 @@
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
   {#each views.shown as t (t.docId)}
     {@const on = t.docId === store.activeId}
-    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} aiMarks={!on ? [] : ai.shown && ai.shown.docId === t.docId ? ai.shown.rects : memo.docId === t.docId && memo.rects.length > 0 ? [memo.rects] : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.asking || !!ai.shown} />
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => { store.noteRevision(t.docId, rev); ai.docChanged(t.docId, rev); }} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && aiCardUp ? ai : null} aiMarks={on && !aiCardUp && memo.docId === t.docId && memo.rects.length > 0 ? [memo.rects] : []} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.askingDoc === t.docId || ai.shown?.docId === t.docId} onpaperkey={paperAside} />
   {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {recent} onrecent={(id) => void openRecent(id)} onmorerecent={() => void feature({ kind: 'recent', arg: '' })} {dragging} />{/if}
@@ -1840,7 +1932,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.asking} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={find?.whereText ?? ''} live={find?.live ?? ''} {onstep} {onescape} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text))} busy={ai.askingDoc === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={find?.whereText ?? ''} live={find?.live ?? ''} {onstep} {onescape} onblank={toAiCard} aside={barAside} />
     {/if}
   {/if}
 
@@ -1864,7 +1956,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} onpaper={() => docView?.focus()} attext={atText} {say} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} ahead={exitAsk !== null || closeCard !== null || saveCard || !!fan?.open} />
 
   <input
     bind:this={pictureInput}

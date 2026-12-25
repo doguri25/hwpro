@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::Brush;
+use crate::engine::{Brush, Rich};
 
 /// 문서 형식. 열기 전이나 실패했을 때는 화면부에 `null`로 간다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -172,7 +172,7 @@ pub enum ErrorCode {
     /// 고른 이름에 확장자를 붙였더니 그 자리에 이미 무엇이 있음(덮어쓸지 묻지 않은 이름이라 쓰지 않는다).
     NameTaken,
     // 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5)
-    /// 머리말·꼬리말·각주(미주, 그 안의 표 포함) 안에서는 아직 되지 않는 일.
+    /// 머리말·꼬리말·각주·미주(그 안의 표 포함) 안에서는 아직 되지 않는 일.
     ZoneUnsupported,
     // 자동 업데이트(U2)
     /// 새 버전을 확인하거나 받을 곳에 닿지 못함.
@@ -201,11 +201,15 @@ pub enum ErrorCode {
     // 사본으로 저장
     /// 병합·검증이 거절해 파일을 만들지 않았음(쓰기는 시작하지 않았다).
     SaveRefused,
+    /// AI 사용 한도(요청이 많거나 월 한도)에 닿았거나 결제가 막힘(429·402).
+    AiLimit,
+    /// 한 번에 AI에 맡길 수 있는 양을 넘어 보내지 않았음.
+    AiTooLong,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 79] = [
+    pub const ALL: [ErrorCode; 81] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -285,6 +289,8 @@ impl ErrorCode {
         ErrorCode::UpdateMoveDenied,
         ErrorCode::BoxTooTight,
         ErrorCode::SaveRefused,
+        ErrorCode::AiLimit,
+        ErrorCode::AiTooLong,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -369,6 +375,8 @@ impl ErrorCode {
             ErrorCode::UpdateMoveDenied => 76,
             ErrorCode::BoxTooTight => 77,
             ErrorCode::SaveRefused => 78,
+            ErrorCode::AiLimit => 79,
+            ErrorCode::AiTooLong => 80,
         }
     }
 }
@@ -560,7 +568,7 @@ impl CmdError {
             ErrorCode::NameTaken => {
                 "그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요."
             }
-            ErrorCode::ZoneUnsupported => "머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.",
+            ErrorCode::ZoneUnsupported => "머리말·꼬리말·각주·미주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.",
             ErrorCode::UpdateOffline => "새 버전을 확인하지 못했습니다. 인터넷 연결을 확인해 주세요.",
             ErrorCode::UpdateRejected => "받은 새 버전이 올바르지 않아 지웠습니다. 지금 버전은 그대로입니다.",
             ErrorCode::UpdateCancelled => "그만두었습니다. 지금 버전은 그대로입니다.",
@@ -572,6 +580,10 @@ impl CmdError {
             ErrorCode::UpdateMoveDenied => "응용 프로그램 폴더에 넣을 권한이 없습니다. 이 맥의 관리자에게 옮겨 달라고 해 주세요.",
             ErrorCode::BoxTooTight => "줄 간격이 좁은 글상자라, 이렇게 바꾸면 그 아래 글이 보이지 않게 됩니다. 그대로 두었습니다.",
             ErrorCode::SaveRefused => "원본을 지키며 저장할 수 없는 고침이 있어 파일을 만들지 않았습니다. 받은 파일은 그대로입니다.",
+            ErrorCode::AiLimit => {
+                "AI 사용 한도에 닿았습니다. 잠시 뒤 다시 해 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요."
+            }
+            ErrorCode::AiTooLong => "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -778,6 +790,20 @@ pub enum EditCmd {
         /// 기억한 모양. 문서 관리자가 채운다. 화면은 보내지도 받지도 않는다.
         #[serde(skip)]
         brush: Option<Brush>,
+    },
+    /// `doc_copy_rich`가 기억한 글을 `at`(`after`가 있으면 그 각주 번호의 뒤, `Caret.after`)에 글자·문단 모양까지 넣는다. 문단 모양은
+    /// 붙인 글뿐인 문단에만 입힌다: 앞이나 뒤에 원래 글이 남은 문단과, 한 문단의 일부를 복사한 것은 붙이는 자리의 것을 따른다. 바로 뒤에
+    /// 이어 치는 글도 붙이는 자리의 모양이다. 기록에는 글과 모양 명령으로 풀려 남고, 앞뒤에 친 글과 한 묶음이 되지 않는다. `clip`이
+    /// 마지막에 기억한 것이 아니거나 마크다운·odt면 `BAD_ARGS`. 이 문서에 없어 뺀 것은 `EditResult.left_out`에 있다.
+    #[serde(rename_all = "camelCase")]
+    PasteRich {
+        at: TextPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u32>,
+        clip: u32,
+        /// 기억한 글. 문서 관리자가 채운다. 화면은 보내지도 받지도 않는다.
+        #[serde(skip)]
+        rich: Option<Rich>,
     },
     /// `start..end`가 걸친 문단 전부의 종류를 정한다(W2, 마크다운만. 다른 형식은 거절). 결과 커서는 `end`다.
     /// 태그가 `kind`라서 종류의 JSON 열쇠는 `block`이다.
@@ -1274,6 +1300,42 @@ pub struct FormatArgs {
     pub end: TextPos,
 }
 
+/// `doc_copy_rich`의 인자. `revision`은 화면이 `from..to`를 고른 문서의 수정 번호다.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyRichArgs {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub from: TextPos,
+    pub to: TextPos,
+}
+
+/// 서식까지 기억하는 글의 최대 길이(UTF-16 단위. 화면이 복사해 두는 글의 한도와 같다).
+pub const RICH_TEXT_MAX: usize = 1 << 20;
+
+/// `doc_copy_rich`의 결과. 기억하지 않았으면(고친 뒤의 낡은 자리, 빈 글, 너무 긴 글, 마크다운·odt) null이 온다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RichCopy {
+    /// `EditCmd::PasteRich.clip`. 앱 전체에서 마지막 하나만 기억한다.
+    pub clip: u32,
+    /// `doc_text`와 같은 글. 클립보드의 글이 이것과 같을 때만 붙인다.
+    pub text: String,
+    pub dropped: Dropped,
+}
+
+/// 고른 범위에 있지만 옮기지 않는 것의 수. `fields`(링크·메모·누름틀 따위)는 보이는 글만 옮긴다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dropped {
+    pub tables: u32,
+    pub pictures: u32,
+    pub notes: u32,
+    pub fields: u32,
+    /// 도형, 글상자, 수식 따위.
+    pub others: u32,
+}
+
 /// `doc_catalog`의 인자.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1630,7 +1692,6 @@ pub enum FindZone {
     Header,
     Footer,
     Footnote,
-    /// 글을 고칠 수 없다(늘 잠긴 곳).
     Endnote,
     TextBox,
     /// 표·그림·도형의 캡션. 글을 고칠 수 없다(늘 잠긴 곳). 걸음의 `cell`은 `CAPTION_STEP`이다.
@@ -1785,13 +1846,31 @@ pub struct CaretRect {
 pub struct Caret {
     pub pos: TextPos,
     pub rect: Option<CaretRect>,
-    /// 커서가 머리말·꼬리말·각주 안이면 그 종류(N5). 본문과 표 칸이면 없고 json에도 적지 않는다.
+    /// 커서가 머리말·꼬리말·각주·미주·글상자 안이면 그 종류(N5). 본문과 표 칸이면 없고 json에도 적지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<CaretZone>,
     /// 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(문단의 컨트롤 순번, N6 ②). 번호는 글자로 세지 않아 `pos`만으로는 번호의
     /// 앞뒤를 가릴 수 없다. 번호 앞이거나 번호가 없으면 json에 적지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u32>,
+    /// 누른 미주의 글을 고칠 수 없는 까닭(`doc_hit`의 답에만). `zone`이 함께 있으면 커서는 그 미주에 섰고(고르고 복사할 수 있다), 없으면
+    /// 들어가지 못해 `pos`는 본문의 그 번호 자리다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shut: Option<EndnoteShut>,
+}
+
+/// 미주의 글을 고칠 수 없는 까닭.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EndnoteShut {
+    /// 표 칸이나 글상자에 달렸다.
+    Place,
+    /// 구역이 여럿이거나 단 너비가 서로 다른 문서다.
+    Layout,
+    /// 그림·표 같은 개체가 든 문단이다(같은 미주의 다른 문단은 고칠 수 있다).
+    Object,
+    /// 원본 서식을 지키려고 잠겼다.
+    Locked,
 }
 
 /// 본문도 표 칸도 아닌 글 자리의 종류(N5). 글 자리는 `TextPos.cell`의 첫 걸음 `{control: 그 컨트롤, cell: 0, para: 안쪽 문단}`이다.
@@ -1802,6 +1881,7 @@ pub enum CaretZone {
     Header,
     Footer,
     Footnote,
+    Endnote,
     TextBox,
 }
 
@@ -1813,6 +1893,9 @@ pub struct CaretAt {
     pub rect: CaretRect,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<CaretZone>,
+    /// 여기에 치면 누름틀 안에 드는가. 거짓이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slot: bool,
 }
 
 /// 쪽의 위 여백(머리말)인가 아래 여백(꼬리말)인가.
@@ -1911,7 +1994,7 @@ pub struct EditResult {
     /// JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_caret: bool,
-    /// `PasteFormat`이 이 문서에 없어 빼고 입힌 것들. 없으면 JSON에 키가 없다.
+    /// `PasteFormat`·`PasteRich`가 이 문서에 없어 빼고 입힌 것들. 없으면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOut>,
     /// 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다(뒤엣것의
@@ -1926,6 +2009,13 @@ pub struct EditResult {
     /// JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub forgot: u32,
+    /// 여러 줄을 넣다가 누름틀 안이라 나누지 않고 빈칸으로 이은 줄 수(틀의 값은 한 문단이다). 0이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub joined: u32,
+    /// 정말 한 명령들. 보낸 묶음의 명령마다 하나씩이다. 누름틀 안이라 나누지 않은 줄이 있어 보낸 것과 다를 때만 채운다(글 끝의 줄바꿈
+    /// 하나뿐이면 `joined`는 0이어도 이것은 있다): 화면은 쥐고 있는 글 자리를 이것으로 옮긴다. 비면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<EditCmd>,
 }
 
 fn is_zero(n: &u32) -> bool {

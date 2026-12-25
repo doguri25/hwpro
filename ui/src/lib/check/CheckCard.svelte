@@ -6,8 +6,14 @@
   import Suggestion from '../chrome/Suggestion.svelte';
   import type { CheckSession } from './checkSession.svelte';
   import { CHECK_TEXT, RULE_NAME, findingNote } from './checkText';
+  import { repeats } from '../heldKey';
 
-  let { session, onclose }: { session: CheckSession; onclose: () => void } = $props();
+  let { session, back = false, onclose }: {
+    session: CheckSession;
+    /** 다른 카드에 내주었던 자리로 돌아왔다: 초점을 가져가지 않는다. */
+    back?: boolean;
+    onclose: () => void;
+  } = $props();
 
   let box = $state<HTMLElement>();
   const f = $derived(session.current);
@@ -36,12 +42,13 @@
   }
 
   // 처음 뜰 때, 그리고 카드 안에 초점이 있는 채 보이는 곳이 바뀔 때 초점을 맞춘다. 종이에서 글을 치는 중이면 빼앗지 않는다.
-  let first = true;
+  let fresh = true;
+  const returned = untrack(() => back);
   $effect(() => {
     void session.shown;
     void session.at;
-    const mine = first || (untrack(() => box)?.contains(document.activeElement) ?? false) || document.activeElement === document.body;
-    first = false;
+    const mine = fresh ? !returned : (untrack(() => box)?.contains(document.activeElement) ?? false) || document.activeElement === document.body;
+    fresh = false;
     if (mine) void tick().then(focus);
   });
 
@@ -53,8 +60,10 @@
     else if (plain && e.key === 'ArrowRight') session.next();
     else if (plain && e.key === 'ArrowLeft') session.next(-1);
     else if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyZ') session.undo();
+    // 카드의 글을 눌러 초점이 단추에 없어도 적힌 Enter가 듣는다.
+    else if (plain && e.key === 'Enter' && !repeats(e) && fixable && !(e.target as Element).closest('button')) void session.fix();
     // 누르고 있는 Enter가 보지 않은 곳까지 고치지 않게 한다.
-    else if (!(e.key === 'Enter' && e.repeat)) return;
+    else if (!(e.key === 'Enter' && repeats(e))) return;
     e.preventDefault();
     e.stopPropagation();
   }

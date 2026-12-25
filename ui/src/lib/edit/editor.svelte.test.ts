@@ -4,9 +4,11 @@ import EditSurface from './EditSurface.svelte';
 import { FakeBackend, FAKE_MODEL } from '../backend.fake';
 import type { EditCmd, EditResult, TextPos } from '../protocol';
 import { COMPOSE_LIVE_MAX_MS, drained, EditorSession } from './editor.svelte';
-import type { BackendError } from '../backend';
+import { BackendError } from '../backend';
+import { holdAnswer } from './holdAnswer';
 import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
+import { SLOT_TEXT } from './slotText';
 import { UNDO_TEXT } from './undoText';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -362,6 +364,23 @@ describe('EditorSession', () => {
     expect(last.cmds.map((c) => c.kind)).toEqual(['DeleteRange', 'InsertText']);
   });
 
+  // 핵심부는 지운 글이 누름틀의 안이었는지 밖이었는지를 이어지는 글까지만 기억한다(`engine/seam.rs`).
+  test.each(['eraseSelection', 'backspace', 'delete', 'cut'] as const)('고른 글만 지우면(%s) 그 자리에 이어 칠 것이라고 알린다', async (kind) => {
+    const { fake, id, s } = setup(['abcd'], 0);
+    place(s, 0, 1);
+    place(s, 0, 3, true);
+    s.dispatch({ kind });
+    await s.idle();
+    expect((editCalls(fake).at(-1)!.args as { cmds: EditCmd[] }).cmds).toEqual([
+      { kind: 'DeleteRange', from: pos(0, 1), to: pos(0, 3) }, { kind: 'InsertText', at: pos(0, 1), text: '' },
+    ]);
+    expect([fake.textOf(id), s.caret?.pos]).toEqual([['ad'], pos(0, 1)]);
+    // 고른 것이 없으면 글자 하나를 지울 뿐이다.
+    s.dispatch({ kind: 'backspace' });
+    await s.idle();
+    expect((editCalls(fake).at(-1)!.args as { cmds: EditCmd[] }).cmds).toHaveLength(1);
+  });
+
   test('paste with newlines is one request', async () => {
     const { fake, id, s } = setup(['ab'], 30, () => 0);
     place(s, 0, 1);
@@ -444,6 +463,33 @@ describe('EditorSession', () => {
     expect(fake.textOf(id)).toEqual(['가한나다']);
     const cmds = editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
     expect(cmds.map((l) => l.map((c) => c.kind))).toEqual([['InsertText', 'FormatChars']]);
+  });
+
+  test('누른 곳을 묻기만 하면 켜 둔 글자 모양이 남고, 커서를 놓으면 풀린다', async () => {
+    const { fake, id, s } = setup(['가나다'], 5);
+    place(s, 0, 1);
+    for (const act of [() => {}, () => place(s, 0, 1)]) {
+      void s.formatWith(async () => ({ pending: { bold: true } }));
+      void s.pressTurn(0, 300, 1100, act);
+      s.dispatch({ kind: 'type', text: '한' });
+      await s.idle();
+    }
+    expect(fake.textOf(id)).toEqual(['가한한나다']);
+    const cmds = editCalls(fake).map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+    expect(cmds.map((l) => l.map((c) => c.kind))).toEqual([['InsertText', 'FormatChars'], ['InsertText']]);
+  });
+
+  test('누른 곳의 답이 오지 않은 채 세션이 내려가면 아무 일도 하지 않고 풀린다', async () => {
+    const { fake, s } = setup(['가나다'], 5);
+    place(s, 0, 1);
+    await s.idle();
+    fake.docHit = () => new Promise(() => {});
+    const act = vi.fn();
+    const both = [s.pressTurn(0, 300, 1100, act), s.pressTurn(0, 300, 1100, act)];
+    await Promise.resolve();
+    s.dispose();
+    await Promise.all(both);
+    expect(act).not.toHaveBeenCalled();
   });
 
   test('cancelled live compose clears the slot', async () => {
@@ -817,6 +863,27 @@ describe('EditorSession: 내려간 뒤에도 고침을 끝까지 보낸다', () 
     expect(b.s.error).toBeNull();
   });
 
+  test('서식까지 붙이는 중에 내려가도 붙고, 모양이 거절되면 글만 붙는다. 뒤에 조합하던 글이 그 뒤에 들어간다', async () => {
+    for (const lost of [false, true]) {
+      const { fake, id, s } = setup(['가나', ''], 0);
+      const said: string[] = [];
+      s.onNote = (m) => said.push(m);
+      const { revision } = await fake.docEdit(id, [{ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 2), props: { bold: true } }]);
+      const known = { text: '가나', cells: false, rich: fake.docCopyRich(id, revision, pos(0, 0), pos(0, 2)) };
+      await s.caretAt(pos(1, 0));
+      const h = holdAnswer(fake, 'docEdit', 1, lost ? new BackendError({ code: 'BAD_ARGS', message: '' }) : undefined);
+      s.dispatch({ kind: 'paste', text: '가나', rich: { known } });
+      s.dispatch({ kind: 'compose', text: '다' });
+      await h.asked;
+      s.dispose();
+      h.free();
+      await drained(id);
+      expect(fake.committedTextOf(id)).toEqual(['가나', '가나다']);
+      expect((await fake.docFormat(id, pos(1, 0), pos(1, 2))).chars.bold).toBe(!lost);
+      expect(said).toEqual([]);
+    }
+  });
+
   test('같은 문서의 새 세션은 옛 세션이 다 보낸 뒤 첫 요청을 보낸다', async () => {
     const { fake, id, s } = setup([''], 20, () => 0);
     s.dispatch({ kind: 'type', text: 'a' });
@@ -970,6 +1037,24 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     s.dispatch({ kind: 'type', text: '!' });
     await s.idle();
     expect([fake.textOf(id), fake.marginTextOf(id, 'header')]).toEqual([['시험 하나', '시험 둘!'], ['시험 머리말']]);
+  });
+
+  test('여러 줄을 누름틀에 이어 넣었으면 그때마다 말한다', async () => {
+    const { fake, s } = setupB(['abc']);
+    const said: string[] = [];
+    s.onNote = (m) => said.push(m);
+    const real = fake.docEdit.bind(fake);
+    const edit = vi.spyOn(fake, 'docEdit');
+    await s.caretAt(pos(0, 0));
+    for (const joined of [1, 3]) {
+      edit.mockImplementationOnce(async (...a) => ({ ...(await real(...a)), joined }));
+      s.dispatch({ kind: 'paste', text: '홍길동\n이몽룡' });
+      await s.idle();
+    }
+    expect(said).toEqual([SLOT_TEXT.joined, SLOT_TEXT.joined]);
+    s.dispatch({ kind: 'paste', text: '가\n나' });
+    await s.idle();
+    expect(said).toHaveLength(2);
   });
 
   test('되돌리기 기록이 사라지면 한 번 말한다. 모두 바꾸기는 답으로 알려 부른 쪽이 말한다', async () => {
@@ -1477,6 +1562,63 @@ describe('EditorSession next-glyph format (M3d T15)', () => {
         { kind: 'FormatChars', start: pos(1, 0), end: pos(1, 2), props: { bold: false } },
       ]);
     }
+  });
+
+  /** 굵은 글에서 '제목' 뒤에 굵게를 끄고 Enter를 친 세션. 커서는 `rest` 앞이고, 거기 넣는 글은 그 모양을 잇는다(가짜 백엔드의 빈 문단은 잇지 않는다). */
+  async function afterBoldTitle(rest = '뒤') {
+    const t = setup([`제목${rest}`], 0);
+    place(t.s, 0, 0);
+    place(t.s, 0, 2 + rest.length, true);
+    await t.s.format({ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 0), props: { bold: true } });
+    place(t.s, 0, 2);
+    await t.s.idle();
+    await t.s.addPending({ bold: false });
+    t.s.dispatch({ kind: 'enter' });
+    await t.s.idle();
+    const bold = async (para: number, from: number, to: number) => (await t.fake.docFormat(t.id, pos(para, from), pos(para, to))).chars.bold;
+    return { ...t, bold };
+  }
+
+  test('굵은 제목 뒤에 굵게를 끄고 Enter를 친 다음 붙인 글도 굵지 않다. 다음 글 모양은 풀리고, 되돌리기는 한 번이다', async () => {
+    for (const rest of ['', '뒤']) {
+      const { fake, id, s, bold } = await afterBoldTitle(rest);
+      s.dispatch({ kind: 'paste', text: '본문\n둘째\n셋째' });
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['제목', '본문', '둘째', `셋째${rest}`]);
+      expect(s.caret?.pos).toEqual(pos(3, 2));
+      expect([await bold(0, 0, 2), await bold(1, 0, 2), await bold(2, 0, 2), await bold(3, 0, 2)]).toEqual([true, false, false, false]);
+      // 뒤에 있던 글은 제 모양이다.
+      if (rest) expect(await bold(3, 2, 3)).toBe(true);
+      expect(s.pending).toBeNull();
+      s.dispatch({ kind: 'undo' });
+      await s.idle();
+      expect(fake.textOf(id)).toEqual(['제목', rest]);
+    }
+  });
+
+  test('서식까지 붙이면 붙인 글의 모양이 이기고, 글만 붙게 되면 다음 글 모양을 따른다', async () => {
+    const { fake, id, s, bold } = await afterBoldTitle('');
+    const rich = fake.docCopyRich(id, s.revision, pos(0, 0), pos(0, 2));
+    s.dispatch({ kind: 'paste', text: '제목', rich: { known: { text: '제목', cells: false, rich } } });
+    await s.idle();
+    expect(sentCmds(fake).at(-1)!.map((c) => c.kind)).toEqual(['PasteRich']);
+    expect(await bold(1, 0, 2)).toBe(true);
+    expect(s.pending).toBeNull();
+
+    const b = await afterBoldTitle();
+    b.s.dispatch({ kind: 'paste', text: '바깥', rich: { known: null } });
+    await b.s.idle();
+    expect(b.fake.textOf(b.id)).toEqual(['제목', '바깥뒤']);
+    expect(await b.bold(1, 0, 2)).toBe(false);
+  });
+
+  test('다음 글 모양을 정하고 붙인 바로 뒤에 내려가도 그 모양으로 붙는다', async () => {
+    const { fake, id, s, bold } = await afterBoldTitle();
+    s.dispatch({ kind: 'paste', text: '본문' });
+    s.dispose();
+    await drained(id);
+    expect(fake.committedTextOf(id)).toEqual(['제목', '본문뒤']);
+    expect(await bold(1, 0, 2)).toBe(false);
   });
 
   test('pending off after inherited bold still sends bold:false', async () => {

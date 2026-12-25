@@ -23,6 +23,7 @@ import {
   type OutsideReport,
   type TabRef,
   type RecentList,
+  type RichCopy,
   type EditCmd,
   type EditResult,
   type ErrorCode,
@@ -98,6 +99,8 @@ export interface AppBackend extends Backend {
   secretSet(provider: SecretProvider, key: string): Promise<void>;
   /** 저장된 키를 지운다(`secret_delete`). */
   secretDelete(provider: SecretProvider): Promise<void>;
+  /** 저장된 키가 맞는지 묻는다(`secret_test`). 문서 글을 보내지 않고 토큰을 쓰지 않는다. 키가 없으면 `AI_NO_KEY`. */
+  secretTest(provider: SecretProvider): Promise<SecretTest>;
   // ---- 첫 바퀴 D3 말로 고치기 (문서 글은 보내지 않는다: 핵심부가 고른 범위의 글을 읽는다) ----
   /** 고른 범위를 요청 말대로 고치는 제안(`ai_suggest`). 키가 없으면 `AI_NO_KEY`, 그사이 문서가 바뀌면 `AI_STALE`. */
   aiSuggest(docId: DocId, from: TextPos, to: TextPos, prompt: string): Promise<AiSuggestion>;
@@ -293,6 +296,16 @@ export interface AiChange {
   find: string;
   replace: string;
   reason: string;
+  /** 문서에 넣을 것: 정말 바뀌는 글자만(문서 차례, 서로 겹치지 않음). 하나도 빼지 않고 함께 넣는다. */
+  edits: AiEdit[];
+}
+
+/** `ReplaceRange` 하나와 같은 값: `start`~`end`의 지금 글 `expect`를 `text`로. */
+export interface AiEdit {
+  start: TextPos;
+  end: TextPos;
+  text: string;
+  expect: string;
 }
 
 /** `ai_suggest`의 답. */
@@ -300,12 +313,21 @@ export interface AiSuggestion {
   id: string;
   changes: AiChange[];
   note: string;
+  /** 문서와 맞지 않거나 잠긴 곳을 건드려 뺀 제안의 수. `changes`에 있는 것은 모두 넣을 수 있다. */
+  dropped: number;
+  /** 한 번에 보일 수 있는 수(`AI_CHANGES_MAX`)를 넘어 살펴보지 않은 제안의 수. 다시 부탁하면 받을 수 있다. */
+  more: number;
 }
 
 /** `secret_status`의 답. */
 export interface SecretStatus {
   saved: boolean;
   available: boolean;
+}
+
+/** `secret_test`의 답: 맞음, 틀림, 지금 이 키로는 쓸 수 없음(까닭은 가르지 않는다), 확인 못 함. 잔액과 한도는 모른다. */
+export interface SecretTest {
+  state: 'valid' | 'invalid' | 'unusable' | 'unknown';
 }
 
 /** 모두 제거가 지우는 것의 종류(`wipe_plan`). */
@@ -468,6 +490,7 @@ export function createBackend(): AppBackend {
     docCopyFormat: async (docId: DocId, start: TextPos, end: TextPos) => {
       await call<null>('doc_copy_format', { docId, start, end });
     },
+    docCopyRich: (docId: DocId, revision: number, from: TextPos, to: TextPos) => call<RichCopy | null>('doc_copy_rich', { docId, revision, from, to }),
     docCatalog: (docId: DocId) => call<DocCatalog>('doc_catalog', { docId }),
     docPageNumber: (docId: DocId, page: number) => call<PageNumberState>('doc_page_number', { docId, page }),
     docPageSetup: (docId: DocId, page: number) => call<PageSetup>('doc_page_setup', { docId, page }),
@@ -512,6 +535,7 @@ export function createBackend(): AppBackend {
     secretDelete: async (provider: SecretProvider) => {
       await call<unknown>('secret_delete', { provider });
     },
+    secretTest: (provider: SecretProvider) => call<SecretTest>('secret_test', { provider }),
     // ---- 첫 바퀴 D3 말로 고치기 ----
     aiSuggest: (docId: DocId, from: TextPos, to: TextPos, prompt: string) =>
       call<AiSuggestion>('ai_suggest', { docId, from, to, prompt }),

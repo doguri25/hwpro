@@ -1,5 +1,7 @@
 // 탭을 바꿔도 하던 일이 그대로 끝난다: 남은 일이 있는 문서 보기는 숨긴 채 살려 두고, 다 하면 내린다.
 import { describe, expect, test, vi } from 'vitest';
+import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
+import { EXPORT_TEXT } from '../export/exportText';
 import { TABLE_TEXT } from '../table/tableText';
 import { clip, commit, compose, key, tabApps, type, type TestApp } from './tabFixture';
 
@@ -60,34 +62,116 @@ describe('탭을 바꿔도 앞서 한 차례대로 끝난다', () => {
     });
   }
 
-  // 상자는 본문 문단 0에 달려 본문에, 또는 아래 여백에 놓였다. 누른 답은 아래 여백에서는 편집 줄 밖으로 온다.
+  // 상자는 본문 문단 0에 달려 본문에, 또는 아래 여백에 놓였다.
   for (const [where, y] of [['본문', 400], ['아래 여백', 1073]] as const) {
-    test(`${where}의 글상자를 누르고 치고 붙이다 다녀오면 이어서 상자에 친다`, async () => {
-      const s = await setup();
-      s.fake.setBox(s.a, { mark: { para: 0, offset: 1 }, paras: ['상자', '둘째'], frame: { x: 300, y, lines: 5 } });
-      s.pressBody(6);
-      await s.calm();
-      s.press(301, y + 5);
-      if (where === '본문') {
+    for (const when of ['떠난 사이에', '돌아온 뒤에']) {
+      test(`${where}의 글상자를 누르고 치고 붙이다 다녀오면 이어서 상자에 친다(누른 답이 ${when} 온다)`, async () => {
+        const s = await setup();
+        s.fake.setBox(s.a, { mark: { para: 0, offset: 1 }, paras: ['상자', '둘째'], frame: { x: 300, y, lines: 5 } });
+        s.pressBody(6);
+        await s.calm();
+        // 누른 답을 붙잡고, 그 뒤의 요청은 돌아온 뒤에 답하게 한다(그동안 보기가 살아 있다).
+        let answer = () => {};
+        let rest = () => {};
+        s.jam(s.a, new Promise<void>((r) => (answer = r)));
+        s.press(301, y + 5);
+        await s.flush();
+        s.jam(s.a, new Promise<void>((r) => (rest = r)));
         type(s.ta(), '가');
         key(s.ta(), 'Enter');
         clip(s.ta(), 'paste', { 'text/plain': '1\t2' });
-      }
-      const was = s.view();
-      s.go('나.hwp');
-      type(s.ta(), '나');
-      await s.flush(10);
-      s.go('가.hwp');
-      expect(s.view()).toBe(was);
-      await s.calm(12);
-      type(s.ta(), '끝');
-      await s.calm(12);
-      expect(s.fake.marginTextOf(s.a, 'box')).toEqual(where === '본문' ? ['가', '1\t2끝상자', '둘째'] : ['끝상자', '둘째']);
-      expect(s.fake.textOf(s.a)).toEqual(['표 앞 문단입니다.', '', '', '', '', '', '표 뒤 문단입니다.']);
-      expect(s.fake.textOf(s.b)).toEqual(['나둘째 문서']);
-      expect(s.views()).toHaveLength(1);
-    });
+        const was = s.view();
+        const hits = () => s.fake.calls.filter((c) => c.name === 'doc_hit' && (c.args as { docId: string }).docId === s.a).length;
+        const before = hits();
+        s.go('나.hwp');
+        type(s.ta(), '나');
+        if (when === '떠난 사이에') answer();
+        await s.calm();
+        expect(hits() - before).toBe(when === '떠난 사이에' ? 1 : 0);
+        s.go('가.hwp');
+        expect(s.view()).toBe(was);
+        answer();
+        rest();
+        await s.calm(12);
+        type(s.ta(), '끝');
+        await s.calm(12);
+        expect(s.fake.marginTextOf(s.a, 'box')).toEqual(['가', '1\t2끝상자', '둘째']);
+        expect(s.fake.textOf(s.a)).toEqual(['표 앞 문단입니다.', '', '', '', '', '', '표 뒤 문단입니다.']);
+        expect(s.fake.textOf(s.b)).toEqual(['나둘째 문서']);
+        expect(s.views()).toHaveLength(1);
+      });
+    }
   }
+
+  describe('아래 여백을 누르고 답이 오기 전에', () => {
+    const panel = () => document.querySelector(`[aria-label="${PAGE_NUMBER_TEXT.tool}"]`);
+    /** 여백에 글상자가 놓인 문서의 본문 끝에서 `x`를 눌렀다. `answer`를 부를 때까지 답이 오지 않는다. */
+    const pressed = async (x: number) => {
+      const s = await setup();
+      s.fake.setBox(s.a, { mark: { para: 0, offset: 1 }, paras: ['상자', '둘째'], frame: { x: 300, y: 1073, lines: 5 } });
+      s.pressBody(6);
+      await s.calm();
+      let answer = () => {};
+      s.jam(s.a, new Promise<void>((r) => (answer = r)));
+      s.press(x, 1078);
+      return { ...s, answer: async () => (answer(), await s.calm(12)) };
+    };
+    const texts = (s: TestApp) => [s.fake.marginTextOf(s.a, 'box'), s.fake.textOf(s.a)[6]];
+
+    test('친 글은 누른 글상자에 들어간다', async () => {
+      const s = await pressed(301);
+      type(s.ta(), '확인');
+      await s.answer();
+      type(s.ta(), '끝');
+      await s.calm();
+      expect(texts(s)).toEqual([['확인끝상자', '둘째'], '표 뒤 문단입니다.']);
+    });
+
+    test('본문을 다시 누르고 치면 거기에 들어가고, 늦은 답이 커서를 끌고 가지 않는다', async () => {
+      const s = await pressed(301);
+      s.pressBody(6);
+      type(s.ta(), '확인');
+      await s.answer();
+      type(s.ta(), '끝');
+      await s.calm();
+      expect([texts(s)[0], s.fake.textOf(s.a)[6].includes('확인끝')]).toEqual([['상자', '둘째'], true]);
+    });
+
+    test('빈 여백을 누른 뒤 본문을 누르면 쪽 번호 판이 뒤늦게 뜨지 않는다', async () => {
+      const s = await pressed(600);
+      s.pressBody(6);
+      await s.answer();
+      expect(panel()).toBeNull();
+    });
+
+    test('빈 여백을 두 번 누르면 친 글은 꼬리말에 들어간다', async () => {
+      const s = await pressed(600);
+      s.pressTwice(600, 1078);
+      type(s.ta(), '꼬리');
+      await s.answer();
+      expect([s.fake.marginTextOf(s.a, 'footer'), texts(s), panel()]).toEqual([['꼬리'], [['상자', '둘째'], '표 뒤 문단입니다.'], null]);
+    });
+  });
+
+  // 누른 뒤 떠났다 왔으면 판을 띄우지 않는다: 다른 일을 하다 돌아온 사람 앞에 갑자기 뜬다.
+  test('빈 아래 여백을 누르고 답이 오기 전에 다녀오면 쪽 번호 판이 뜨지 않는다', async () => {
+    const s = await setup();
+    s.pressBody(6);
+    await s.calm();
+    let answer = () => {};
+    s.jam(s.a, new Promise<void>((r) => (answer = r)));
+    s.press(400, 1078);
+    s.go('나.hwp');
+    await s.calm();
+    s.go('가.hwp');
+    answer();
+    await s.calm(12);
+    const panel = () => document.querySelector(`[aria-label="${PAGE_NUMBER_TEXT.tool}"]`);
+    expect(panel()).toBeNull();
+    s.press(400, 1078);
+    await s.calm();
+    expect(panel()).not.toBeNull();
+  });
 
   test('붙인 뒤 곧바로 다녀오면 종이도 그 뒤의 일도 그대로다', async () => {
     const s = await setup();
@@ -208,4 +292,80 @@ test('사진과 문서를 함께 놓으면 사진은 놓은 문서에 들어가�
   expect(put.map((c) => (c.args as { docId: string }).docId)).toEqual([s.a]);
   expect(s.fake.calls.some((c) => c.name === 'pictures_done')).toBe(true);
   expect(document.body.textContent).not.toContain('먼저 열어');
+});
+
+// 누른 채로 다른 탭으로 가면 되풀이는 그 탭의 종이로 온다.
+test('지우던 Backspace를 누른 채 탭을 바꿔도 다른 문서를 지우지 않고, 새로 누르면 되풀이까지 듣는다', async () => {
+  const s = await setup();
+  const hold = async () => {
+    for (let i = 0; i < 3; i++) key(s.ta(), 'Backspace', { repeat: true });
+    await s.calm();
+  };
+  s.pressBody(6);
+  key(s.ta(), 'End');
+  key(s.ta(), 'Backspace');
+  await hold();
+  const a = s.fake.textOf(s.a)[6];
+  s.go('나.hwp');
+  await s.calm();
+  key(s.ta(), 'End');
+  await hold();
+  const b = s.fake.textOf(s.b)[0];
+  key(s.ta(), 'Backspace');
+  await hold();
+  expect([a, b, s.fake.textOf(s.b)[0]]).toEqual(['표 뒤 문단', '둘째 문서', '둘']);
+  s.go('가.hwp');
+  await s.calm();
+  key(s.ta(), 'End');
+  await hold();
+  expect(s.fake.textOf(s.a)).toEqual(['표 앞 문단입니다.', '', '', '', '', '', '표 뒤 문단']);
+});
+
+// PDF·인쇄 카드는 탭을 옮겨도 남고, 다른 문서의 카드가 뜨면 자리를 내준다.
+describe('다른 문서의 PDF·인쇄 카드를 연 뒤에 온 실패는 문서 이름과 함께 알린다', () => {
+  const open = async (s: TestApp, how: string) => {
+    key(s.ta(), how === 'pdf' ? 'E' : 'p', { ctrlKey: true, shiftKey: how === 'pdf', code: how === 'pdf' ? 'KeyE' : 'KeyP' });
+    await s.calm();
+    const card = document.querySelector<HTMLElement>(`[data-testid="${how}-card"]`)!;
+    expect(card).not.toBeNull();
+    return card;
+  };
+
+  test.each([
+    ['pdf', EXPORT_TEXT.exportFailed, '나.pdf로 내보냈습니다'],
+    ['print', EXPORT_TEXT.printFailed, '보냈습니다'],
+  ] as const)('%s: 뒤이은 문서의 성공 알림도 그것을 덮지 않는다', async (how, why, done) => {
+    const s = await setup();
+    const wait: ((ok: boolean) => void)[] = [];
+    const gate = () => new Promise<void>((r, no) => wait.push((ok) => (ok ? r() : no(new Error('실패')))));
+    const { pdfExport, docPrint } = s.fake;
+    s.fake.pdfExport = async (...a) => (await gate(), pdfExport.apply(s.fake, a));
+    s.fake.docPrint = async (...a) => (await gate(), docPrint.apply(s.fake, a));
+    key(await open(s, how), 'Enter');
+    s.go('나.hwp');
+    await s.calm();
+    key(await open(s, how), 'Enter');
+    await s.flush();
+    expect(wait).toHaveLength(2);
+    wait[0](false);
+    await s.flush();
+    const first = s.notice();
+    wait[1](true);
+    await s.calm();
+    expect(first).toBe(`가.hwp: ${why}`);
+    expect(s.notice()).toContain(done);
+    expect(s.notice()).toContain(first);
+  });
+
+  test('쪽 범위가 틀렸다고 막 적힌 카드를 다른 문서의 카드로 바꾼 때도 같다', async () => {
+    const s = await setup();
+    s.fake.failNextPdf('PAGE_RANGE');
+    key(await open(s, 'pdf'), 'Enter');
+    await s.calm();
+    expect(s.notice()).toBe('');
+    s.go('나.hwp');
+    await s.calm();
+    await open(s, 'pdf');
+    expect(s.notice()).toBe(`가.hwp: ${EXPORT_TEXT.pdfTitle}: ${EXPORT_TEXT.rangeError}`);
+  });
 });

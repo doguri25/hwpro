@@ -663,7 +663,7 @@ impl DocEngine {
             MarginKind::Header => CaretZone::Header,
             MarginKind::Footer => CaretZone::Footer,
         };
-        out.caret = Some(Caret { pos, rect, zone: Some(zone), after: None });
+        out.caret = Some(Caret { pos, rect, zone: Some(zone), after: None, shut: None });
         self.tell_arrange(&mut out, Some(para), hides);
         Ok(out)
     }

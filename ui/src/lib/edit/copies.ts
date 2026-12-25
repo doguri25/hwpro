@@ -2,7 +2,7 @@
 // 않게 하고, 어느 문서에서 붙이든 쓰는 중인 복사를 기다리게 한다. 그 사이 다른 프로그램에서 복사했으면 그것이 가장 새 것이다.
 // 클립보드 글은 기록에 남기지 않는다(마지막 것만 메모리에 둔다).
 import { clipMark, clipRead } from '../native';
-import { inTime, normalizeNewlines, type Copied, type Late, type Later } from './clipboard';
+import { copyOf, folded, inTime, normalizeNewlines, type Copied, type Late, type Later } from './clipboard';
 
 export const COPIES_TEXT = { notReady: '앞서 복사한 글이 아직 준비되지 않아 붙이지 않았습니다. 잠시 뒤 다시 붙여 주세요.' } as const;
 
@@ -39,10 +39,17 @@ let landing: Promise<void> | null = null;
 
 export const lastCopy = (): Copied | null => last;
 
+/** 붙일 글이 이 앱이 복사한 것이면 그것(`copyOf`). `known`은 붙이기를 누른 때의 `lastCopy()`다: 그 뒤의 복사보다 먼저 본다. */
+export function ownCopy(late: Late, text: string, known: Copied | null): Copied | null {
+  // 늦은 복사의 글이면 함께 온 것이 맞다: 그것은 아직 `lastCopy`에 적히지 않았을 수 있다.
+  if (late !== null && typeof late !== 'string') return late;
+  return copyOf(text, [known, last]);
+}
+
 /** 복사 사건 안에서 곧바로 썼다. */
-export function noteCopy(text: string, cells: boolean): void {
+export function noteCopy(text: string, cells: boolean, rich?: Copied['rich']): void {
   written = ++started;
-  last = { text, cells };
+  last = { text, cells, rich };
   const land: Promise<void> = new Promise<void>((r) => setTimeout(r, LANDS_MS)).then(() => void (landing === land && (landing = null)));
   landing = land;
 }
@@ -72,6 +79,8 @@ interface Pending {
 /** 편집 줄에서 제 차례를 기다려 쓰는 복사 하나. 복사를 시킨 때 만든다. */
 export class LateCopy {
   readonly turn = ++started;
+  /** 이 글의 모양(`Copied.rich`). 쓰기 전에 넣는다. */
+  rich: Copied['rich'];
   private readonly order = ++order;
   private readonly from: Promise<Mark>;
 
@@ -119,7 +128,7 @@ export class LateCopy {
     if (this.turn <= outdated) return;
     const was = { written, last };
     written = this.turn;
-    last = { text, cells };
+    last = { text, cells, rich: this.rich };
     const put = this.put(text);
     const done = inTime(put);
     const over: Promise<void> = done
@@ -146,7 +155,7 @@ export class LateCopy {
    * 그 문서를 닫으면 풀린다: 답이 없는 문서를 닫았으면 그 복사를 더 기다리지 않는다.
    */
   follow<T>(text: Promise<Late>, done: Promise<T>, gone: Promise<void> = new Promise(() => {})): Promise<T> {
-    const copied = text.then((t) => (typeof t === 'string' ? { text: t, cells: false } : t));
+    const copied = text.then((t) => (typeof t === 'string' ? { text: t, cells: false, rich: this.rich } : t));
     const got = Promise.race([copied, gone.then(() => null)]);
     let giveUp = () => {};
     const over = new Promise<never>((_, reject) => (giveUp = () => reject(new Error(COPIES_TEXT.notReady))));
@@ -196,7 +205,7 @@ const found = (t: string, none: () => void): string => {
 export function copyInFlight(late: () => void, board: string | (() => void)): (() => Promise<Late>) | null {
   const ahead = waiting.filter((p) => p.copy.turn >= written && p.copy.turn > outdated).reverse();
   if (ahead.length === 0) return null;
-  const known = { last: last?.text, seen };
+  const known = [last?.text, last && folded(last.text), seen];
   const now = mark();
   let reading: Promise<string> | null = null;
   const read = () => (typeof board === 'string' ? Promise.resolve(board) : (reading ??= look()));
@@ -209,7 +218,7 @@ export function copyInFlight(late: () => void, board: string | (() => void)): ((
     if (changed !== null) return changed;
     if (!p.away) return false;
     const t = await read();
-    return t !== '' && t !== known.last && t !== known.seen && 'guess';
+    return t !== '' && !known.includes(t) && 'guess';
   };
   // 밖에서 복사했는지는 붙이기를 누른 지금의 일로 정한다. 새 것부터 본다.
   const checks = ahead.map((p) => ({ p, newer: newer(p).catch(() => false) }));

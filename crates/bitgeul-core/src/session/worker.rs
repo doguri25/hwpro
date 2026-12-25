@@ -23,11 +23,11 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::engine::{Brush, DocEngine, EngineError};
+use crate::engine::{Brush, DocEngine, EngineError, Rich};
 use crate::fsio;
 use crate::history;
 use crate::protocol::{
-    Caret, CaretAt, CaretSpot, CheckResult, DocFormat, EditCmd, EditResult, Editability, ErrorCode, FindOptions, FindRange, FindRects,
+    Caret, CaretAt, CaretSpot, CheckResult, DocFormat, Dropped, EditCmd, EditResult, Editability, ErrorCode, FindOptions, FindRange, FindRects,
     DocCatalog, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
     Selection, TextPos, ZoneInfo,
 };
@@ -68,6 +68,8 @@ pub(crate) enum Job {
     FormatState { start: TextPos, end: TextPos, reply: Reply<FormatState> },
     /// 서식 뜨기. 문서를 바꾸지 않는다.
     CopyFormat { start: TextPos, end: TextPos, reply: Reply<Brush> },
+    /// 고른 글을 모양까지 뜨기. 수정 번호가 `revision`이 아니면 뜨지 않는다. 문서를 바꾸지 않는다.
+    CopyRich { revision: u64, from: TextPos, to: TextPos, reply: Reply<Option<(Rich, String, Dropped)>> },
     PageNumber { page: u32, reply: Reply<PageNumberState> },
     Zone { page: u32, which: MarginKind, at: Option<(f32, f32)>, reply: Reply<ZoneInfo> },
     PageSetup { page: u32, reply: Reply<PageSetup> },
@@ -110,8 +112,10 @@ pub(crate) enum Job {
     ExportPdf { range: Option<String>, reply: Reply<crate::engine::pdf::PdfOut> },
     /// 사본 저장: 지금 문서의 저장 한 벌만 뜬다. 저장 상태·저장 자리·보관은 건드리지 않는다.
     ExportCopy(Reply<super::source::SaveBody>),
-    /// AI 문맥(첫 바퀴 D3): 고른 범위와 앞뒤 문단의 글, 그때의 수정 번호. 문서를 바꾸지 않는다.
+    /// AI 문맥(첫 바퀴 D3): 고른 범위와 앞뒤 문단의 글과 잠김, 그때의 수정 번호(`ai_fit::read`).
     AiContext { from: TextPos, to: TextPos, reply: Reply<super::AiContext> },
+    /// AI 제안 가운데 문서가 받을 수 있는 것과 뺀 수(`ai_fit::fit`). `revision`은 글을 읽을 때의 수정 번호다. 문서를 바꾸지 않는다.
+    AiFit { changes: Vec<crate::ai::SuggestChange>, revision: u64, reply: Reply<(Vec<crate::ai::SuggestChange>, u32)> },
 }
 
 impl Job {
@@ -167,6 +171,9 @@ impl Job {
             Job::CopyFormat { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
+            Job::CopyRich { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
             Job::PageNumber { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
@@ -214,6 +221,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::AiContext { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::AiFit { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::ExportPdf { reply, .. } => {
@@ -716,6 +726,9 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 r
             }),
             Job::CopyFormat { start, end, reply } => run_job(id, &mut engine, shared, reply, |e| e.copy_format(&start, &end)),
+            Job::CopyRich { revision: seen, from, to, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                if e.revision() == seen { e.copy_rich(&from, &to) } else { Ok(None) }
+            }),
             Job::PageNumber { page, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.page_number_state(page).map(|mut r| {
                     r.doc_id = id.to_string();
@@ -823,8 +836,14 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 e.export_pdf(&pages).map_err(|code| EngineError::new(code, "PDF 만들기"))
             }),
             Job::AiContext { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                let (paras, from, to) = e.ai_paras(&from, &to)?;
-                Ok(super::AiContext { paras, from, to, revision: e.revision() })
+                let r = super::ai_fit::read(side.kind(), e, &from, &to);
+                publish(shared, e, revision, side);
+                r
+            }),
+            Job::AiFit { changes, revision: read, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = super::ai_fit::fit(side.kind(), e, read, changes);
+                publish(shared, e, revision, side);
+                r
             }),
         };
         if panicked {

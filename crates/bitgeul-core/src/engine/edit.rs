@@ -26,12 +26,14 @@ use super::look::{keeping_space_marks, look_to_split, look_to_type, looks_of, ne
 use super::marks;
 use super::note_make;
 use super::picture;
+use super::seam;
 use super::swap;
 use super::table;
+use super::slot;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
 use super::zone_make;
-use crate::protocol::{EditCmd, PicRef, TextPos};
+use crate::protocol::{EditCmd, ErrorCode, PicRef, TextPos};
 
 /// 역연산 하나. 실행은 `exec_undo`(본문)·`cell::exec_undo`(칸).
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +68,7 @@ pub(crate) enum Undo {
     Snapshot { id: u32, journal: JournalSnapshot },
     /// 머리말·꼬리말·각주 글 명령 되돌리기(N5·N6, `zone_edit.rs`): 명령 **전** 그 컨트롤의 문단 목록 사본.
     Paras(ParasSave),
-    /// 같은 요청의 앞 명령이 잡은 `Fragment`가 이 명령까지 되돌린다(`hold.rs`). 되돌릴 때 건너뛴다.
+    /// 같은 요청의 앞 명령이 잡은 `Fragment`(`hold.rs`)나 `Restyle`(`format::gather`)이 이 명령까지 되돌린다. 되돌릴 때 건너뛴다.
     Held,
 }
 
@@ -110,6 +112,7 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::MakeNote { at, .. }
         | EditCmd::DropNote { at, .. }
         | EditCmd::InsertTextAfter { at, .. }
+        | EditCmd::PasteRich { at, .. }
         | EditCmd::InsertPicture { at, .. } => vec![at.clone()],
         EditCmd::SetPageNumber { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => vec![start_pos(cmd)],
         EditCmd::SetPage { section, .. } => vec![super::page_setup::section_start(*section)],
@@ -168,6 +171,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::MakeNote { at, .. }
         | EditCmd::DropNote { at, .. }
         | EditCmd::InsertTextAfter { at, .. }
+        | EditCmd::PasteRich { at, .. }
         | EditCmd::InsertPicture { at, .. } => at.clone(),
         // 놓을 구역의 처음. 엔진이 고르기 전이면 첫 구역이다(문서에 늘 있다).
         EditCmd::MakeZone { spot, .. } => super::page_setup::section_start(spot.map_or(0, |s| s.section)),
@@ -222,6 +226,7 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::JoinWithPrevious { at } => at.cell.last().map_or(at.para, |s| s.para) == 0,
         EditCmd::SetPicture { .. } => picture::is_noop(cmd),
         EditCmd::InsertPicture { .. } | EditCmd::DeletePicture { .. } => false,
+        EditCmd::PasteRich { .. } => false,
         // 이미 그런 상태인지는 문서를 봐야 안다(`page_break`·`page_number`·`page_setup`의 `exec`가 `None`으로 답한다).
         EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => false,
         EditCmd::MakeZone { .. }
@@ -288,6 +293,11 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             }
         }
         EditCmd::SplitParagraph { .. } => {}
+        EditCmd::PasteRich { rich, .. } => {
+            if rich.is_none() {
+                return Err(EngineError::new(ErrorCode::BadArgs, "기억한 글이 없음"));
+            }
+        }
         EditCmd::PageBreak { at, .. } => super::page_break::precheck(at)?,
         EditCmd::SetPageNumber { pos, style, .. } => super::page_number::precheck(*pos, *style)?,
         EditCmd::SetPage { .. } => super::page_setup::precheck(cmd)?,
@@ -350,7 +360,7 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
     if note_make::is_note_cmd(cmd) {
         return note_make::validate(core, cmd);
     }
-    if let EditCmd::InsertTextAfter { at, control, .. } = cmd {
+    if let EditCmd::InsertTextAfter { at, control, .. } | EditCmd::PasteRich { at, after: Some(control), .. } = cmd {
         return note_make::check_after(core, at, *control);
     }
     if is_cell_cmd(cmd)? {
@@ -456,10 +466,12 @@ pub(crate) fn exec(
         // 이것도 다시 하기만 온다(처음은 `DocEngine::change_note`).
         return note_make::exec(core, journal, cmd);
     }
-    match joined_or_split(cmd) {
-        Some((near, span)) => keeping_space_marks(core, near, span, |core| exec_text(core, journal, cmd)),
-        None => exec_text(core, journal, cmd),
-    }
+    seam::following(core, journal, cmd, |core, journal| {
+        slot::keeping(core, journal, cmd, |core, journal| match joined_or_split(cmd) {
+            Some((near, span)) => keeping_space_marks(core, near, span, |core| exec_text(core, journal, cmd)),
+            None => exec_text(core, journal, cmd),
+        })
+    })
 }
 
 /// 문단을 나누거나 합칠 수 있는 글 명령이면 그 자리와, 그 그릇에서 닿는 문단들(첫 번호, 끝 번호). 쪽 나누기는 `page_break`가 스스로 지킨다.
@@ -491,8 +503,10 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
             let caret = at(p, p.para, p.offset + text.chars().count() as u32);
             touch(core, journal, p.section)?;
             let mark = journal.marked().then(|| marks::typed_at(core, p));
-            core.insert_text_native(s(p), p.para as usize, p.offset as usize, text)
-                .map_err(rhwp_err("넣기"))?;
+            let seam = journal.seam_for(core, p, None);
+            slot::typed(core, p, text, seam.as_ref(), |core| {
+                core.insert_text_native(s(p), p.para as usize, p.offset as usize, text).map(drop).map_err(rhwp_err("넣기"))
+            })?;
             if let Some(m) = mark {
                 marks::settle(core, p, caret.offset - p.offset, m)?;
             }
@@ -505,7 +519,8 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         EditCmd::InsertTextAfter { at: p, control, text } => {
             let caret = at(p, p.para, p.offset + text.chars().count() as u32);
             touch(core, journal, p.section)?;
-            note_make::put_after(core, p, *control, text)?;
+            let seam = journal.seam_for(core, p, Some(*control));
+            note_make::put_after(core, p, *control, text, seam.as_ref())?;
             Ok(Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: caret.clone() }, caret })
         }
         EditCmd::DeleteRange { from, to } => {
@@ -618,8 +633,8 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())
         }
-        // 두 모양 명령으로 풀려 실행되고 기록된다(`DocEngine::exec_paste`). 여기로 오지 않는다.
-        EditCmd::PasteFormat { .. } => Err(EngineError::bad_position()),
+        // 다른 명령으로 풀려 실행되고 기록된다(`DocEngine::exec_paste`, `DocEngine::unfold_rich`). 여기로 오지 않는다.
+        EditCmd::PasteFormat { .. } | EditCmd::PasteRich { .. } => Err(EngineError::bad_position()),
         // 모양 명령은 위에서 `format::exec_plain`으로 갔다. 여기로 오지 않는다.
         EditCmd::FormatChars { .. }
         | EditCmd::FormatParas { .. }
@@ -740,7 +755,7 @@ pub(crate) fn split_slot(p: &Paragraph, offset: u32, keep: EndKeep) -> usize {
 }
 
 /// 본문 문단을 글 자리 `at`에서 나눈다.
-fn split_body(
+pub(crate) fn split_body(
     core: &mut DocumentCore,
     at: &TextPos,
     keep: EndKeep,
@@ -750,7 +765,7 @@ fn split_body(
     let (s, p) = (at.section as usize, at.para as usize);
     let para = core.document().sections.get(s).and_then(|s| s.paragraphs.get(p)).ok_or_else(EngineError::bad_position)?;
     let slot = split_slot(para, at.offset, keep);
-    left_marks::carrying(core, at, |core| core.split_paragraph_native(s, p, slot, meta).map(drop).map_err(rhwp_err(what)))
+    left_marks::carrying(core, at, keep, |core| core.split_paragraph_native(s, p, slot, meta).map(drop).map_err(rhwp_err(what)))
 }
 
 /// 문단 글 끝 자리에 컨트롤이 있는가(나누면 그 컨트롤이 뒤 문단으로 넘어간다).
@@ -962,7 +977,7 @@ fn undo_pos(u: &Undo) -> Option<&TextPos> {
 }
 
 /// `older` 바로 뒤의 명령을 되돌리는 `u`를 건너뛰어도 되는가: 둘 다 같은 머리말·꼬리말·각주의 사본이면 더 오래된 것이 덮어쓴다.
-/// 이어 친 글은 글자마다 사본이 있는데, 되살릴 때마다 구역 전체를 다시 조판하지 않게 한다. `Held`는 앞의 조각이 덮어쓴다.
+/// 이어 친 글은 글자마다 사본이 있는데, 되살릴 때마다 구역 전체를 다시 조판하지 않게 한다. `Held`는 앞의 것이 덮어쓴다.
 pub(crate) fn overwritten(u: &Undo, older: &Undo) -> bool {
     matches!(u, Undo::Held) || matches!((u, older), (Undo::Paras(a), Undo::Paras(b)) if a.at() == b.at())
 }
@@ -1145,7 +1160,7 @@ pub enum UndoView {
     Paragraph { at: TextPos },
     /// 머리말·꼬리말·각주의 문단 목록 사본(N5·N6).
     Paras { at: TextPos },
-    /// 같은 요청의 앞 조각이 되돌린다.
+    /// 같은 요청의 앞 명령의 것이 되돌린다.
     Held,
 }
 

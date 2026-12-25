@@ -34,12 +34,15 @@ use rhwp::DocumentCore;
 
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
+use super::format;
 use super::held;
 use super::hold;
 use super::host_row::Before;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
+use super::rich::{Carry, NextLook};
+use super::seam::{self, Seam};
 use crate::protocol::{CaretSpot, EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
@@ -82,6 +85,13 @@ pub(crate) struct Group {
     pub last_ms: u64,
     /// 커서를 지키는 묶음(`held.rs`).
     pub held: bool,
+    /// 서식까지 붙인 묶음이면 이어 칠 글의 자리와 모양. 이런 묶음은 앞뒤 어느 것과도 합치지 않는다.
+    pub next: Option<NextLook>,
+    /// 앞 묶음에서 물려받은 `next`: 붙인 뒤 친 글을 지우고 그 자리로 돌아와도 이어 칠 모양을 안다. `record`가 정한다.
+    pub carry: Option<Carry>,
+    /// 요청이 시작하는 명령의 차례와 그때 이어 넣던 자리(`seam.rs`). 요청 사이에 잊은 것(누르기)을 다시 하기도 잊는다.
+    /// `record`가 적는다.
+    pub starts: Vec<(usize, Option<Seam>)>,
 }
 
 impl Default for UndoStack {
@@ -103,6 +113,15 @@ impl Group {
         all_inserts(&self.items)
     }
 
+    fn look(&self) -> Option<&NextLook> {
+        self.next.as_ref().or(self.carry.as_ref().map(|c| &c.look))
+    }
+
+    /// 서식까지 붙인 바로 뒤의 자리를 떠나지 않았는가(`Carry::stays`).
+    fn stays(&self) -> bool {
+        self.next.is_some() || self.carry.as_ref().is_some_and(|c| c.stays)
+    }
+
     /// 머리말·꼬리말을 만들고(`MakeZone`) 거기에 이어 친 글뿐인가.
     fn made_zone(&self) -> bool {
         self.made_page().is_some() && all_inserts(&self.items[1..])
@@ -119,7 +138,7 @@ impl Group {
 /// 이어 친 글인가: 넣기만, 또는 넣기 바로 뒤에 그 넣은 글만 덮는 글자 모양(다음 글 모양, T15)이 붙은 것.
 /// 넣은 글 밖을 덮거나 넣기 없이 온 모양 명령, 그 밖의 명령이 섞이면 아니다.
 fn all_inserts(items: &[Applied]) -> bool {
-    // 바로 앞 넣기가 넣은 범위(같은 그릇, 글자 순번). 모양 명령 하나가 쓰면 비운다.
+    // 바로 앞 넣기가 넣은 범위(같은 그릇, 글자 순번). 모양 명령이 둘일 수 있다(서식까지 붙인 뒤에 칠 글의 모양과 다음 글 모양).
     let mut last: Option<(&TextPos, u32)> = None;
     items.iter().all(|a| match &a.forward {
         EditCmd::InsertText { at, text } | EditCmd::InsertTextAfter { at, text, .. } => {
@@ -127,11 +146,34 @@ fn all_inserts(items: &[Applied]) -> bool {
             // 줄 나눔은 이어 친 글에서 따로 되돌아간다(문단 나누기처럼).
             text != super::edit::LINE_BREAK
         }
-        EditCmd::FormatChars { start, end, .. } => last.take().is_some_and(|(at, n)| {
+        EditCmd::FormatChars { start, end, .. } => last.is_some_and(|(at, n)| {
             start == at && *end == TextPos { offset: at.offset.saturating_add(n), ..at.clone() }
         }),
         _ => false,
     })
+}
+
+/// 앞에서 지운 자리에 이어서 지우는가: 모두 글자 하나를 지운 것이고, 새것이 앞의 자리에서 끝나거나(Backspace) 시작한다(Delete).
+/// 낱말이나 고른 글을 지운 것은 저마다 되돌린다.
+fn erases_on(top: &[Applied], items: &[Applied]) -> bool {
+    fn range(a: &Applied) -> Option<(&TextPos, &TextPos)> {
+        match &a.forward {
+            EditCmd::DeleteRange { from, to } if (from.para, &from.cell, from.offset + 1) == (to.para, &to.cell, to.offset) => Some((from, to)),
+            _ => None,
+        }
+    }
+    let [new] = items else { return false };
+    let Some((from, to)) = range(new) else { return false };
+    top.iter().all(|a| range(a).is_some()) && top.last().and_then(range).is_some_and(|(last, _)| last == to || last == from)
+}
+
+/// 묶음의 `i`번 명령을 다시 한다.
+fn again(core: &mut DocumentCore, journal: &mut EditJournal, pics: &PictureStore, group: &Group, i: usize) -> Result<Applied, EngineError> {
+    if let Some((_, seam)) = group.starts.iter().find(|(k, _)| *k == i) {
+        journal.start_seam(seam.clone());
+    }
+    seam::meet_front(core, journal, &group.items[i].forward, group.items[i + 1..].iter().map(|a| &a.forward));
+    exec_cmd(core, journal, pics, &group.items[i].forward)
 }
 
 fn discard_items(core: &mut DocumentCore, items: &[Applied]) {
@@ -198,48 +240,50 @@ impl UndoStack {
         })
     }
 
-    /// 요청 하나(실행한 명령들)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
+    /// 요청 하나(실행한 명령들, `last_ms`는 지금)를 기록한다. 새 기록은 다시 할 묶음을 비운다(그 조각은 버림).
     /// 연달아 친 글자(모두 넣기 — 그 글만 덮는 글자 모양이 붙어도 된다, 이어진 자리, `COALESCE_MS` 안)는 앞 묶음에 붙인다.
     /// 만든 머리말·꼬리말에 바로 이어 친 글은 시간과 상관없이 만든 것과 한 묶음이다(N5: 되돌리기 한 번에 함께 사라진다).
+    /// 연달아 하나씩 지운 글자(한 문단, 이어진 자리, `COALESCE_MS` 안)도 한 묶음이다. 컨트롤이 든 문단은 지울 때마다 문단 조각을 잡는데, 묶음의
+    /// 첫 조각이 문단을 통째로 되살리므로 나머지는 버린다. 누르고 있는 Backspace가 조각 한도를 채워 앞의 기록을 밀어내지 않는다.
+    /// 서식까지 붙인 것(`next`)은 합치지 않는다: 치자마자 붙여도 되돌리면 붙인 것만 사라진다.
     /// 한도(`UNDO_MAX_GROUPS`, `UNDO_MAX_FRAGMENTS`)를 넘으면 가장 오래된 묶음부터 버린다. 방금 넣은 묶음은 버리지 않는다.
-    pub fn record(
-        &mut self,
-        core: &mut DocumentCore,
-        items: Vec<Applied>,
-        before: Before,
-        after: JournalSnapshot,
-        caret_before: TextPos,
-        now_ms: u64,
-    ) {
-        if items.is_empty() {
+    pub fn record(&mut self, core: &mut DocumentCore, mut new: Group) {
+        if new.items.is_empty() {
             return;
         }
+        new.carry = self.carried(&new);
         let redo = std::mem::take(&mut self.redo);
         discard_groups(core, redo);
 
         let coalesce = !self.after_history
-            && all_inserts(&items)
+            && new.next.is_none()
             && self.undo.last().is_some_and(|top| {
-                (top.made_zone() || (top.all_inserts() && now_ms.saturating_sub(top.last_ms) <= COALESCE_MS))
-                    && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&items[0].forward))
+                let soon = new.last_ms.saturating_sub(top.last_ms) <= COALESCE_MS;
+                let typed_on = || {
+                    new.all_inserts()
+                        && (top.made_zone() || (top.all_inserts() && soon))
+                        && top.items.last().map(|a| &a.caret) == Some(&edit::start_pos(&new.items[0].forward))
+                };
+                top.next.is_none() && ((soon && !top.held && erases_on(&top.items, &new.items)) || typed_on())
             });
         self.after_history = false;
         match self.undo.last_mut() {
             Some(top) if coalesce => {
-                top.items.extend(items);
-                top.after = after;
-                top.last_ms = now_ms;
+                if matches!(top.items[0], Applied { forward: EditCmd::DeleteRange { .. }, undo: Undo::Fragment { .. }, .. }) {
+                    discard_items(core, &new.items);
+                    new.items.iter_mut().for_each(|a| a.undo = Undo::Held);
+                }
+                top.starts.push((top.items.len(), new.before.seam().cloned()));
+                top.items.extend(new.items);
+                (top.after, top.carry) = (new.after, new.carry);
+                top.last_ms = new.last_ms;
             }
-            _ => self.undo.push(Group { items, before, after, caret_before, last_ms: now_ms, held: false }),
+            _ => {
+                new.starts = vec![(0, new.before.seam().cloned())];
+                self.undo.push(new);
+            }
         }
         self.enforce_limits(core);
-    }
-
-    /// 방금 기록한 묶음은 커서를 지킨다.
-    pub(crate) fn hold_last(&mut self) {
-        if let Some(top) = self.undo.last_mut() {
-            top.held = true;
-        }
     }
 
     /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 커서를 지키는 것이면, 지금 `spot`에 있는 커서가 그 뒤에 있을 자리.
@@ -252,6 +296,38 @@ impl UndoStack {
     /// 앞의 답 뒤로 메모리 때문에 버린 되돌릴 묶음 수. 묶음이 많아(`UNDO_MAX_GROUPS`) 밀려난 것은 세지 않는다.
     pub(crate) fn take_forgot(&mut self) -> u32 {
         std::mem::take(&mut self.forgot)
+    }
+
+    /// 서식까지 붙인 바로 뒤가 `at`이고 그 자리를 떠나지 않았으면(`Carry::stays`), 거기에 칠 글의 모양.
+    pub(super) fn next_look(&self, at: &TextPos) -> Option<&NextLook> {
+        let top = self.undo.last().filter(|g| g.stays())?;
+        top.look().filter(|n| n.at == *at)
+    }
+
+    /// `next_look`과 같되, 붙인 바로 뒤의 글을 골라 지우고 그 자리에 넣는 요청의 것.
+    pub(super) fn look_over(&self, from: &TextPos) -> Option<&NextLook> {
+        self.undo.last()?.look().filter(|n| n.at == *from)
+    }
+
+    /// 새 묶음 `new`가 맨 위 묶음에서 물려받을 이어 칠 모양.
+    fn carried(&self, new: &Group) -> Option<Carry> {
+        let top = self.undo.last()?;
+        let look = top.look().filter(|_| new.next.is_none())?;
+        let (was, first, last) = (&top.items.last()?.caret, &new.items.first()?.forward, &new.items.last()?.caret);
+        let start = edit::start_pos(first);
+        // 다른 데서 쓰다가 돌아와 앞 글자의 모양으로 이은 것이면 그 뒤도 그 모양을 잇는다.
+        let erases = matches!(first, EditCmd::DeleteRange { .. } | EditCmd::DropNote { .. });
+        let kept = start != look.at || erases || top.stays();
+        if !kept || !new.items.iter().enumerate().all(|(k, a)| look.survives(k, &a.forward)) {
+            return None;
+        }
+        // 번호 뒤에서 나누는 것(화면의 `behindNote`)은 빈칸을 지우며 끝나지만 커서는 새 문단에 있다.
+        let splits = new.items.iter().any(|a| matches!(a.forward, EditCmd::SplitParagraph { .. }));
+        // 그 자리에 단 각주를 이어 쓰는 것은 떠난 것이 아니다. 머리말이나 표 칸, 다른 각주로 간 것은 떠난 것이다.
+        let makes = matches!(first, EditCmd::MakeNote { .. }) && start == look.at;
+        let writes = look.hung(was).is_some_and(|c| [&start, last].iter().all(|p| look.hung(p) == Some(c)));
+        let stays = (*last == look.at && !splits) || (top.stays() && (makes || writes));
+        Some(Carry { look: look.clone(), stays })
     }
 
     /// 한도를 넘으면 가장 오래된 되돌릴 묶음부터 버린다(조각·사본은 `discard`). 마지막 묶음은 혼자 한도를 넘어도 남긴다: 방금 한
@@ -348,8 +424,8 @@ impl UndoStack {
             if let Err(e) = step {
                 // 되돌린 명령을 다시 실행해 묶음 뒤 상태로 맞춘다.
                 let mut ok = true;
-                for done in &group.items[undone..] {
-                    match exec_cmd(core, journal, pics, &done.forward) {
+                for i in undone..group.items.len() {
+                    match again(core, journal, pics, &group, i) {
                         Ok(again) => edit::discard_undo(core, &again.undo),
                         Err(re) => {
                             eprintln!("빛글: 되돌리기 실패 뒤 다시 맞추기 실패: {}", re.detail);
@@ -374,7 +450,7 @@ impl UndoStack {
     }
 
     /// 되돌린 묶음 하나를 다시 한다. 할 것이 없으면 `None`. 앞 명령을 새로 실행하므로 역연산(조각)도
-    /// 새로 잡힌다. 돌려주는 커서는 마지막 명령의 결과 커서.
+    /// 새로 잡힌다. 돌려주는 커서는 마지막 명령의 결과 커서이고, 서식까지 붙인 것이면 붙인 글 뒤다.
     pub fn redo(
         &mut self,
         core: &mut DocumentCore,
@@ -387,13 +463,23 @@ impl UndoStack {
         self.after_history = true;
         journal.set_plan(hold::plan(core, group.items.iter().map(|a| &a.forward)));
         let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
-        for (k, a) in group.items.iter().enumerate() {
-            let step = match self.injected_failure(k) {
-                Some(e) => Err(e),
-                None => exec_cmd(core, journal, pics, &a.forward),
+        let looks_at = |core: &DocumentCore, k: usize| format::run_of_looks(core, group.items[k..].iter().map(|a| &a.forward));
+        // 넣은 글에 입힌 모양들은 처음처럼 한 번에 입힌다. 모양으로 시작하는 묶음은 있던 글에 입힌 것이다(`PasteFormat`).
+        let typed = looks_at(core, 0) == 0;
+        let mut k = 0;
+        while k < group.items.len() {
+            let looks = if typed { looks_at(core, k) } else { 0 };
+            let run = &group.items[k..k + looks.max(1)];
+            let stop = (0..run.len()).find_map(|i| Some((i, self.injected_failure(k + i)?)));
+            let step = match stop {
+                stop if looks > 0 => redo_looks(core, journal, run, stop.map(|(i, _)| i)),
+                Some((_, e)) => Err(e),
+                None => again(core, journal, pics, &group, k).map(|a| vec![a]),
             };
+            k += run.len();
             match step {
-                Ok(applied) => fresh.push(applied),
+                Ok(applied) if group.next.is_some() => applied.into_iter().for_each(|a| format::gather(&mut fresh, a)),
+                Ok(applied) => fresh.extend(applied),
                 Err(e) => {
                     // 다시 한 명령을 거꾸로 되돌려 다시 하기 전 상태로 맞춘다.
                     let mut ok = true;
@@ -418,7 +504,9 @@ impl UndoStack {
             }
         }
         journal.restore(&group.after);
-        let caret = fresh.last().map_or_else(|| group.caret_before.clone(), |a| a.caret.clone());
+        // 서식까지 붙인 것은 마지막에 입힌 모양이 붙인 글 가운데에서 끝날 수 있다.
+        let end = group.next.as_ref().map(|n| &n.at).or(fresh.last().map(|a| &a.caret));
+        let caret = end.unwrap_or(&group.caret_before).clone();
         // 옛 역연산의 조각은 되돌릴 때 이미 소비됐다(버려도 해가 없다). 새로 잡은 것을 둔다.
         discard_items(core, &group.items);
         self.undo.push(Group { items: fresh, ..group });
@@ -447,6 +535,19 @@ impl UndoStack {
     pub fn snapshots(&self) -> usize {
         self.undo.iter().map(Group::snapshots).sum()
     }
+}
+
+/// 넣은 글에 잇달아 입힌 모양들을 다시 한 번에 입힌다(잠긴 문단은 처음 할 때 이미 걸렀다).
+fn redo_looks(core: &mut DocumentCore, journal: &mut EditJournal, run: &[Applied], stop: Option<usize>) -> Result<Vec<Applied>, EngineError> {
+    let cmds = run.iter().map(|a| Ok((&a.forward, format::targets(core, &a.forward)?)));
+    let runs = cmds.collect::<Result<Vec<_>, EngineError>>()?;
+    let ready = hold::before_run(core, journal, run.iter().map(|a| &a.forward))?;
+    let mut done = format::exec_looks(core, journal, &runs, stop);
+    match &mut done {
+        Ok(applied) => ready.done(core, journal, applied),
+        Err(_) => ready.failed(core, journal),
+    }
+    done
 }
 
 /// 공개 API로 닿지 않는 것(묶음·조각 수, 되돌리기·다시 하기 도중 실패)을 엔진 안에서 본다.
