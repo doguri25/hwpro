@@ -68,7 +68,7 @@ export function drainingDocs(): DocId[] {
   return [...draining.keys()];
 }
 
-function samePos(a: TextPos, b: TextPos): boolean {
+export function samePos(a: TextPos, b: TextPos): boolean {
   return (
     a.section === b.section &&
     a.para === b.para &&

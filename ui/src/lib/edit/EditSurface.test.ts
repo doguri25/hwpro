@@ -36,7 +36,7 @@ async function setup(paras: string[], isMac = false) {
   flushSync();
   cleanup.push(() => void unmount(comp), () => editor.dispose());
   const ta = scroller.querySelector('textarea')!;
-  return { fake, id, editor, scroller, ta, surface: comp as unknown as { stepAside(): void } };
+  return { fake, id, editor, scroller, ta, surface: comp as unknown as { stepAside(): void; commitComposition(force?: boolean): void } };
 }
 
 function key(ta: HTMLElement, k: string, init: KeyboardEventInit = {}) {
@@ -528,6 +528,48 @@ describe('EditSurface', () => {
     expect(document.activeElement).toBe(ta);
   });
 
+  /** 끝을 기다리다 아는 글을 넣은 뒤에야 온 조합의 나머지. `u:`는 고친 글, `e:`는 끝, `s`는 새 조합, `←`는 커서 옮기기. */
+  test.each<[string, string, string[], string]>([
+    ['글자가 마저 이어진다', 'ㄴ', ['u:녀', 'u:녕', 'e:녕'], '녕|가'],
+    ['받침이 다음 글자로 간다(fcitx5)', '핫', ['e:하', 's', 'u:세', 'e:세'], '하세|가'],
+    ['받침이 다음 글자로 간다(ibus는 빈 끝부터 보낸다)', '핫', ['e:', 'e:하', 's', 'u:세', 'e:', 'e:세'], '하세|가'],
+    ['이어진 글까지 확정하지 못한 채 끝난다', 'ㄴ', ['u:녀'], '녀|가'],
+    ['고쳤다가 처음 글로 끝난다', '하', ['u:핫', 'e:하'], '하|가'],
+    ['같은 글로 끝난다', '하', ['e:하', 's', 'u:세', 'e:세'], '하세|가'],
+    ['그사이 커서를 옮겼으면 넣은 글을 건드리지 않는다', 'ㄴ', ['←', 'e:녕'], '녕ㄴ|가'],
+  ])('끝을 기다리다 넣은 글은 조합이 이어지면 고쳐 쓴다: %s', async (_name, known, rest, want) => {
+    const s = await setup(['', '가']);
+    const im = webkit(s.ta);
+    im.key();
+    im.start();
+    im.update(known);
+    s.surface.commitComposition(true);
+    await s.editor.idle();
+    expect(s.fake.committedTextOf(s.id)).toEqual([known, '가']);
+    for (const r of rest) {
+      if (r === '←') s.editor.dispatch({ kind: 'move', motion: 'left', extend: false });
+      else im.key(true);
+      if (r === 's') im.start();
+      if (r.startsWith('u:')) im.update(r.slice(2));
+      if (r.startsWith('e:')) im.end(r.slice(2));
+    }
+    await s.editor.idle();
+    expect(s.fake.committedTextOf(s.id).join('|')).toBe(want);
+    expect(s.editor.composing).toBe('');
+  });
+
+  test('끝을 기다리다 넣은 글은 숨은 뒤에 온 조합 글로도 고쳐 쓴다', async () => {
+    const s = await setup(['가']);
+    const im = webkit(s.ta);
+    im.start();
+    im.update('ㄴ');
+    s.surface.stepAside();
+    await s.editor.idle();
+    s.ta.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromComposition', data: '녕', isComposing: true, bubbles: true }));
+    await s.editor.idle();
+    expect(s.fake.committedTextOf(s.id)).toEqual(['녕가']);
+  });
+
   test('waitInputQuiet resolves once input events stop for the quiet time (capped)', async () => {
     const fake = new FakeBackend({ clock: () => 0 });
     const id = fake.addEditable('a.hwp', ['']).docId;
@@ -553,6 +595,39 @@ describe('EditSurface', () => {
     const took = performance.now() - t1;
     expect(took).toBeGreaterThanOrEqual(140);
     expect(took).toBeLessThan(600);
+  });
+
+  test('화면이 바빠 글쇠를 받지 못한 시간은 그친 시간으로 세지 않는다', async () => {
+    const s = await setup(['가']);
+    const surface = s.surface as unknown as { waitInputQuiet(quietMs: number, maxMs: number): Promise<void> };
+    let got = 0;
+    const press = () => {
+      got++;
+      s.ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', keyCode: 229, bubbles: true }));
+    };
+    press();
+    const quiet = surface.waitInputQuiet(200, 3000).then(() => got);
+    // 0.6초 동안 화면이 멈췄고, 그사이 친 글쇠는 멈춤이 풀린 뒤에야 하나씩 온다.
+    const until = performance.now() + 600;
+    setTimeout(press, 400);
+    setTimeout(press, 640);
+    while (performance.now() < until);
+    expect(await quiet).toBe(3);
+  });
+
+  test('방금 친 글이 있으면, 마지막 글쇠가 온 지 오래여도 더 올 것이 있는지 본다', async () => {
+    const s = await setup(['가']);
+    const surface = s.surface as unknown as { waitInputQuiet(quietMs: number, maxMs: number): Promise<void> };
+    let got = 0;
+    const press = () => {
+      got++;
+      s.ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', keyCode: 229, bubbles: true }));
+    };
+    press();
+    await new Promise((r) => setTimeout(r, 300));
+    setTimeout(press, 60);
+    await surface.waitInputQuiet(200, 3000);
+    expect(got).toBe(2);
   });
 
   test('copy without selection is left alone', async () => {

@@ -80,7 +80,7 @@ function step(s: ImeState, ev: InputEv): Step {
       return { s: { ...s, composing: true, preview: '', again: '' }, out: [], preventDefault: false };
     case 'compositionupdate':
       // start 없이 update만 와도(미리보기 꺼진 쪽) 조합 중으로 본다.
-      return { s: { ...s, composing: true, preview: ev.data, keyed: false }, out: [{ o: 'compose', text: ev.data }], preventDefault: false };
+      return { s: { ...s, composing: true, preview: ev.data, keyed: false, again: ev.data === '' ? s.again : '' }, out: [{ o: 'compose', text: ev.data }], preventDefault: false };
     case 'compositionend': {
       const next = { ...s, composing: false, preview: '' };
       if (ev.data !== '') {

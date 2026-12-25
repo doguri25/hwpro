@@ -160,9 +160,9 @@ x.XSendEvent(d, w, 0, 0, ctypes.byref(e)); x.XFlush(d); x.XCloseDisplay(d)
 PY
 }
 close_app() {
-  # 창을 정상 종료시킨다(자동 저장이 끝난 뒤 닫힌다)
+  # 창을 정상 종료시킨다(자동 저장이 끝난 뒤 닫힌다). 붐비면 오래 걸릴 수 있어 60초까지 기다린다.
   wm_close "$W" || echo "[알림] 닫기 요청을 보내지 못함"
-  for _ in $(seq 1 50); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.3; done
+  for _ in $(seq 1 200); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.3; done
   kill -0 "$APP_PID" 2>/dev/null && { kill "$APP_PID" 2>/dev/null; echo "[알림] 앱이 스스로 끝나지 않아 pid로 끝냄"; }
   wait "$APP_PID" 2>/dev/null; APP_PID=""
 }

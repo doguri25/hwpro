@@ -2,7 +2,7 @@
   // 숨은 입력칸: 글쇠·입력기·복사·붙여넣기를 받아 편집 의도로 바꾸고, 종이 누르기·끌기를 의도로 보낸다.
   // 입력기 사건 규칙은 imeMachine(docs/dev/M2-조사.md 7.3), 글쇠는 editKeys가 정한다.
   import type { Backend, DocId, MarginKind, TextPos } from '../protocol';
-  import type { EditorSession } from './editor.svelte';
+  import { samePos, type EditorSession } from './editor.svelte';
   import { clipboardPictures, clipboardText, writeSelection, type Copied } from './clipboard';
   import { editIntent } from './editKeys';
   import { caretBox, toPage, type PagePlace } from './geometry';
@@ -116,6 +116,11 @@
   const END_MS = [500, 1500] as const;
   const END_PRESSED_MS = [1500, 5000] as const;
   const onGtk = webkitGtk();
+  /**
+   * 끝을 기다리다 못해 넣은 글과 그 뒤 커서 자리. 조합은 아직 살아 있을 수 있다(기계가 붐벼 입력기의 답이 늦다). 이어진 조합 글이 오면
+   * 뒤에 덧붙이지 않고 이 글을 고쳐 쓴다.
+   */
+  let guess: { text: string; at: TextPos | null } | null = null;
 
   /** 조합이 글 없이 끝난 때. ibus는 확정을 빈 끝과 확정 글로 나눠 보내고, 붐비면 그 사이로 누르기가 끼어든다. */
   let emptied = -Infinity;
@@ -123,7 +128,9 @@
   /** 다른 칸(방금 숨은 문서)에서 끝나지 않은 조합의 글쇠가 이 칸으로 왔다. 웹킷은 그 조합을 마저 처리하면서 초점을 거둬 간다. */
   let stray = false;
   /** 마지막 입력 사건(글쇠·입력기·붙여넣기)이 온 때. */
-  let lastInputAt = 0;
+  let lastInputAt = -Infinity;
+  /** 입력이 그쳤는지 살피는 걸음. */
+  const QUIET_STEP_MS = 50;
 
   /** 누르고 있으면 문서를 거듭 고치는 글쇠. */
   const HOLDS: ReadonlySet<string> = new Set(['Enter', 'Backspace', 'Delete']);
@@ -135,15 +142,18 @@
 
   /**
    * 입력 사건이 `quietMs` 동안 오지 않을 때까지(길어도 `maxMs`) 기다린다. 앱 끝내기 마무리가 쓴다: 실제 입력기(ibus)는 글쇠를
-   * 늦게 넘겨서, 빠르게 친 직후 창을 닫으면 끝 글자들이 아직 입력기 쪽에 있다(check-ime S11·S12).
+   * 늦게 넘겨서, 빠르게 친 직후 창을 닫으면 끝 글자들이 아직 입력기 쪽에 있다(check-ime S11·S12). 화면이 바쁘면 글쇠도 줄에 서 있으므로
+   * 짧은 걸음으로 세고, 늦게 돌아온 걸음도 한 걸음만 친다. 한동안 아무것도 치지 않았으면 기다리지 않는다.
    */
   export async function waitInputQuiet(quietMs: number, maxMs: number): Promise<void> {
     const start = performance.now();
-    for (;;) {
-      const now = performance.now();
-      const left = Math.min(quietMs - (now - lastInputAt), maxMs - (now - start));
-      if (left <= 0) return;
-      await new Promise((r) => setTimeout(r, left));
+    if (start - lastInputAt > maxMs) return;
+    let seen = lastInputAt;
+    for (let quiet = 0; quiet < quietMs && performance.now() - start < maxMs; quiet += QUIET_STEP_MS) {
+      await new Promise((r) => setTimeout(r, Math.min(QUIET_STEP_MS, quietMs - quiet)));
+      if (lastInputAt === seen) continue;
+      seen = lastInputAt;
+      quiet = -QUIET_STEP_MS;
     }
   }
 
@@ -311,11 +321,14 @@
     if (ev.t !== 'blur') lastInputAt = performance.now();
     if (ev.t === 'compositionend') emptied = ime.composing && ev.data === '' ? performance.now() : -Infinity;
     // 끝이 오지 않은 채 다음 조합이 시작됐다.
-    if (ev.t === 'compositionstart') endWith();
+    if (ev.t === 'compositionstart') {
+      endWith();
+      guess = null;
+    }
     // 다른 문서로 가 숨은 칸에는 끝(compositionend)이 오지 않고 확정 글만 온다.
-    if (ending && ev.t === 'beforeinput' && ev.inputType === 'insertFromComposition' && ev.data && document.activeElement !== ta) {
+    if ((ending || guess) && ev.t === 'beforeinput' && ev.inputType === 'insertFromComposition' && ev.data && document.activeElement !== ta) {
       ime = { ...initialIme(), again: ev.data };
-      return endWith(ev.data);
+      return ending || !guess ? endWith(ev.data) : amend(guess, ev.data, true);
     }
     const r = stepIme(ime, ev, isMac);
     ime = r.s;
@@ -330,7 +343,28 @@
     e?.end(text);
   }
 
+  /** 줄의 이 차례에 선 커서 자리를 `g`에 적는다. */
+  function mark(g: { at: TextPos | null }): void {
+    void editor.inTurn(() => Promise.resolve(), (here) => (g.at = here));
+  }
+
+  /** 넣어 둔 글(`guess`)을 이어진 조합의 글로 고쳐 쓴다. 그사이 커서가 옮겨 갔으면 그 글은 두고, 확정한 글만 커서 자리에 넣는다. */
+  function amend(g: { text: string; at: TextPos | null }, text: string, last: boolean): void {
+    if (last) guess = null;
+    if (text === '' || text === g.text) return;
+    const old = g.text;
+    g.text = text;
+    void editor.inTurn(() => Promise.resolve(), (here) => {
+      const there = here !== null && g.at !== null && samePos(here, g.at) && !editor.turnSpot.held;
+      if (there) for (const _ of old) editor.dispatch({ kind: 'backspace' });
+      if (!there && !last) return;
+      editor.dispatch({ kind: 'type', text });
+      mark(g);
+    });
+  }
+
   function run(o: ImeOut, key?: KeyboardEvent): void {
+    if (guess && (o.o === 'compose' || o.o === 'commit')) return amend(guess, o.text, o.o === 'commit');
     if (ending && o.o !== 'clear') {
       if (o.o === 'compose') {
         if (o.text !== '') ending.text = o.text;
@@ -402,9 +436,12 @@
     editor.dispatch({ kind: 'type', text: pending, later });
     lastInputAt = performance.now();
     const [quiet, max] = pressed && !split ? END_PRESSED_MS : END_MS;
+    const spot: { at: TextPos | null } = { at: null };
+    mark(spot);
     void waitInputQuiet(quiet, max).then(() => {
       if (ending !== wait) return;
       ime = { ...initialIme(), again: wait.text };
+      if (wait.text !== '') guess = Object.assign(spot, { text: wait.text });
       endWith();
     });
   }
