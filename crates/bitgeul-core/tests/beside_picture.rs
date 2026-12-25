@@ -467,13 +467,6 @@ fn a_paste_with_looks_goes_around_the_picture() {
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// 첫 그림의 자리.
-fn pic_ref(e: &DocEngine) -> PicRef {
-    let has = |(p, x): (usize, &Paragraph)| Some((p, x.controls.iter().position(|c| matches!(c, Control::Picture(_)))?));
-    let (para, control) = paras(e).iter().enumerate().find_map(has).expect("그림");
-    PicRef { section: 0, para: para as u32, cell: Vec::new(), control: control as u32 }
-}
-
 /// 화면은 그림을 늘 글자처럼 넣고, 놓임은 그 뒤에 바꾼다. 놓임과 크기를 어떻게 바꾸든 줄은 처음부터 그렇게 넣은 것과 같다: 둘러싸기면
 /// 옆의 줄이 그림을 비켜 가고 아니면 모두 전폭이다.
 #[test]
