@@ -52,6 +52,7 @@ fn span(cmd: &EditCmd) -> Option<((u32, u32, u32), bool)> {
         | EditCmd::SplitParagraph { at }
         | EditCmd::PageBreak { at, .. }
         | EditCmd::PasteRich { at, .. }
+        | EditCmd::TableCreate { at, .. }
         | EditCmd::MakeNote { at, .. }
         | EditCmd::DropNote { at, .. } => old(body(at, at)),
         EditCmd::JoinWithPrevious { at } => old(body(at, at).map(|(s, _, para)| (s, para.saturating_sub(1), para))),
@@ -66,10 +67,9 @@ fn span(cmd: &EditCmd) -> Option<((u32, u32, u32), bool)> {
         EditCmd::InsertPicture { at, .. } => Some((body(at, at)?, true)),
         EditCmd::SetPicture { target, placement, .. } => Some((object(target)?, *placement == Some(Placement::Wrap))),
         EditCmd::DeletePicture { target } => old(object(target)),
+        EditCmd::TableDelete { table } => old(object(table)),
         // 표 안만 고친다. 표의 높이가 달라져 뒤 문단이 개체 옆에 들거나 나는 것은 맞추지 않는다.
-        EditCmd::TableCreate { .. }
-        | EditCmd::TableDelete { .. }
-        | EditCmd::TableInsertRow { .. }
+        EditCmd::TableInsertRow { .. }
         | EditCmd::TableInsertCol { .. }
         | EditCmd::TableDeleteRows { .. }
         | EditCmd::TableDeleteCols { .. }

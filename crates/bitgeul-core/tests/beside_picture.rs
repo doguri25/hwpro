@@ -574,6 +574,108 @@ fn drawn_wrong(e: &DocEngine) -> Vec<String> {
     rows.iter().filter(wrong).map(|l| format!("{l:?}")).collect()
 }
 
+/// 그림 옆에서 표를 넣고 지워도 표 앞의 글은 그림을 비켜 가고, 그림 아래로 밀린 표 뒤의 글은 전폭이다. 지우면 다시 옆으로 올라와 비켜 간다.
+#[test]
+fn a_table_beside_the_picture() {
+    let mut wrong = Vec::new();
+    for (hwpx, host) in DOCS {
+        let o = beside(hwpx, host);
+        let n = host + 1;
+        assert!(drawn_wrong(&open(&o)).is_empty(), "시험 문서 {:?}", drawn_wrong(&open(&o)));
+        let places = [("글 가운데", n, 60), ("글 처음", n, 0), ("글 끝", n + 1, 104), ("다음 문단 처음", n + 1, 0), ("그림 문단 처음", host, 0), ("그림 문단 가운데", host, 3), ("그림 아래", n + 3, 1)];
+        for (name, p, offset) in places {
+            let what = format!("hwpx={hwpx} 그림 문단 {host} {name}");
+            let mut e = open(&o);
+            let was = segs(&e);
+            e.apply(&[EditCmd::TableCreate { at: at(p, offset), rows: 2, cols: 2 }], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let bad = drawn_wrong(&e);
+            if !bad.is_empty() {
+                wrong.push(format!("{what} 넣기: {bad:?} {:?}", drawn(&e).1));
+            }
+            let made = segs(&e);
+            if !saved_alike(&mut e, &what) || drawn(&again(&mut e, &what)) != drawn(&e) {
+                wrong.push(format!("{what} 넣기: 저장본의 줄"));
+            }
+            let table = object(&e, |c| matches!(c, Control::Table(_)));
+            e.apply(&[EditCmd::TableDelete { table }], 10_000).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let bad = drawn_wrong(&e);
+            if !bad.is_empty() || !goes_around(&e) {
+                wrong.push(format!("{what} 지우기: {bad:?} {:?}", lines(&e)));
+            }
+            let gone = segs(&e);
+            if !saved_alike(&mut e, &what) || drawn(&again(&mut e, &what)) != drawn(&e) {
+                wrong.push(format!("{what} 지우기: 저장본의 줄"));
+            }
+            e.undo(0).expect("되돌리기").expect("기록");
+            if segs(&e) != made {
+                wrong.push(format!("{what}: 지우기를 되돌린 줄"));
+            }
+            e.undo(0).expect("되돌리기").expect("기록");
+            if segs(&e) != was || save(&mut e) != o {
+                wrong.push(format!("{what}: 되돌린 저장본"));
+            }
+            (0..2).for_each(|_| drop(e.redo(0).expect("다시 하기").expect("기록")));
+            if segs(&e) != gone {
+                wrong.push(format!("{what}: 다시 한 줄"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 표가 있는 문서를 받아 표 앞이나 뒤의 글을 고치고 표를 지운다. 표 뒤의 자리는 적힌 줄이 아니라 그려진 데서 센다.
+#[test]
+fn edits_around_a_received_table() {
+    let mut wrong = Vec::new();
+    for (hwpx, host) in DOCS {
+        let n = host + 1;
+        let mut e = open(&beside(hwpx, host));
+        e.apply(&[EditCmd::TableCreate { at: at(n, 60), rows: 2, cols: 2 }], 0).expect("표");
+        let o = save(&mut e);
+        // 표지 없는 줄로만 받은 표는 rhwp가 그림 아래로 밀지 않는다. 그런 표 뒤의 글은 표 아래에서도 그림을 비켜야 한다.
+        let flat_table = export(&mut e, hwpx);
+        let e = open(&o);
+        assert!(drawn_wrong(&e).is_empty(), "시험 문서 {:?}", drawn_wrong(&e));
+        let (was, table) = (segs(&e), object(&e, |c| matches!(c, Control::Table(_))));
+        let after = table.para + 2;
+        let cases = [
+            ("앞에 치기", typed(n, 6, "가"), n),
+            ("앞을 지우기", erase(at(n, 10), at(n, 40)), n),
+            ("뒤에 치기", typed(after, 5, "가"), after),
+            ("뒤를 나누기", EditCmd::SplitParagraph { at: at(after, 5) }, after),
+            ("뒤를 지우기", erase(at(after, 5), at(after, 7)), after),
+            ("표 지우기", EditCmd::TableDelete { table: table.clone() }, table.para),
+        ];
+        for (name, cmd, edited) in cases {
+            let what = format!("hwpx={hwpx} 그림 문단 {host} {name}");
+            let mut e = open(&o);
+            e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let bad = drawn_wrong(&e);
+            if !bad.is_empty() {
+                wrong.push(format!("{what}: {bad:?} {:?}", lines(&e)));
+            }
+            let flat = |p: &[LineSeg]| p.iter().map(|l| LineSeg { vertical_pos: l.vertical_pos - p[0].vertical_pos, ..l.clone() }).collect::<Vec<_>>();
+            let now = segs(&e);
+            if name != "표 지우기" && (0..edited as usize).any(|i| flat(&was[i]) != flat(&now[i])) {
+                wrong.push(format!("{what}: 앞 문단의 줄이 바뀜"));
+            }
+            if name.starts_with("앞") && (edited as usize + 1..was.len()).any(|i| flat(&was[i]) != flat(&now[i])) {
+                wrong.push(format!("{what}: 뒤 문단의 줄이 바뀜 {:?} -> {:?}", lines(&open(&o)), lines(&e)));
+            }
+            there_and_back(&mut e, &o, &what);
+        }
+        let what = format!("hwpx={hwpx} 그림 문단 {host} 밀리지 않은 표 뒤에 치기");
+        let mut e = open(&flat_table);
+        assert!(drawn_wrong(&e).iter().any(|l| l.starts_with(&format!("({after}, 0"))), "{what}: 시험 문서 {:?}", drawn(&e));
+        e.apply(&[typed(after, 5, "가")], 0).expect("치기");
+        if let Some(l) = drawn_wrong(&e).iter().find(|l| l.starts_with(&format!("({after},"))) {
+            wrong.push(format!("{what}: {l} {:?}", lines(&e)));
+        }
+        there_and_back(&mut e, &flat_table, &what);
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// 글 앞에 놓인 그림은 줄과 상관없다. 둘러싸기 그림의 옆에 넣고, 그 문단과 뒤 문단을 고쳐도 줄은 둘러싸기 그림만 비켜 간다.
 #[test]
 fn a_picture_in_front_does_not_matter() {
