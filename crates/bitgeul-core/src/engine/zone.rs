@@ -15,7 +15,7 @@
 //! 구역의 것은 받지 않는다: rhwp가 그 각주의 줄을 단이 아니라 쪽의 폭으로 잰다.
 //!
 //! 본문 문단에 바로 달린 미주(18절)는 글 명령만 받는다(`zone_edit.rs`, `endnote_lines.rs`, `caret/endnote.rs`). 표 칸과 글상자의
-//! 미주, 구역이 여럿이거나 단 너비가 서로 다른 문서의 미주는 받지 않는다(`opens_endnotes`).
+//! 미주, 구역이 여럿이거나 미주가 놓이는 단들의 너비가 서로 다른 문서의 미주는 받지 않는다(`opens_endnotes`).
 //!
 //! 본문 문단에 바로 붙은 도형의 글상자는 `cell`이 그 도형 안 글상자의 순번(rhwp `textbox_shape_at`: 묶음이면 자식을 깊이 우선으로
 //! 센다)이다. 글상자 안 표의 칸은 걸음이 하나 더 붙는다. 글과 모양 명령(`zone_edit.rs`), 커서·선택·이동(`caret/boxed.rs`)을 받는다.
@@ -127,10 +127,10 @@ fn has_columns(section: &Section) -> bool {
     section.paragraphs.iter().flat_map(|p| &p.controls).any(|c| matches!(c, Control::ColumnDef(d) if d.column_count > 1))
 }
 
-/// 미주의 글을 고칠 수 있는 문서인가: 미주는 문서 끝에 모여 그려지므로 구역이 하나이고 단 너비가 모두 같아야 줄의 폭을 안다.
+/// 미주의 글을 고칠 수 있는 문서인가: 미주는 문서 끝에 모여 그려지므로 구역이 하나이고, 미주가 놓이는 단들의 너비가 같아야 줄의 폭을
+/// 안다. 너비가 다르면 고친 미주에 밀려 다른 단으로 옮겨 간 뒤 미주의 줄이 저장본에 옛 폭으로 남는다(화면은 rhwp가 그릴 때 다시 접는다).
 pub(crate) fn opens_endnotes(doc: &Document) -> bool {
-    let uneven = |c: &Control| matches!(c, Control::ColumnDef(d) if !d.same_width && d.widths.windows(2).any(|w| w[0] != w[1]));
-    matches!(&doc.sections[..], [only] if !only.paragraphs.iter().flat_map(|p| &p.controls).any(uneven))
+    matches!(&doc.sections[..], [only] if endnote_lines::columns(only).windows(2).all(|w| (w[0] - w[1]).abs() < 0.1))
 }
 
 /// 각주를 달 수 있는 글 자리인가: 본문이나 본문 최상위 표의 칸(`Zone::CellFootnote`가 되는 곳).

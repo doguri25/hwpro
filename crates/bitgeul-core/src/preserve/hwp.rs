@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 
 use super::records::{
     align, cfb_streams, clear_line_seg_bit31, compressed, deflate, ext_payloads, graft_layout, has_gso_control, has_line_seg_bit31,
-    header_attr, parse_recs, plain, section_names, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit, TAG_DOCUMENT_PROPERTIES,
-    TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
+    header_attr, parse_recs, plain, section_names, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit, TAG_CTRL_HEADER,
+    TAG_DOCUMENT_PROPERTIES, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::locks::{open_heads, open_notes, root_lock};
 use super::note_num::{self, NoteGate, Numbers};
@@ -581,21 +581,32 @@ fn same_but_props(a: &[u8], ra: &[Rec], b: &[u8], rb: &[Rec]) -> bool {
         })
 }
 
-/// 단위 안 PARA_HEADER들의 문단 스타일 id(최상위 먼저, 그다음 칸·글상자 등 안쪽 문단, 문서 차례). 몸이 짧으면 `None`.
-fn para_styles(unit: &[u8]) -> Result<Vec<Option<u8>>, PreserveError> {
-    Ok(parse_recs(unit)?
-        .iter()
-        .filter(|r| r.tag == TAG_PARA_HEADER)
-        .map(|r| unit.get(r.body..r.end).and_then(|b| b.get(PARA_STYLE_AT)).copied())
-        .collect())
+/// 단위 안 PARA_HEADER들의 (문단 스타일 id, 각주·미주 안인가). 최상위 먼저, 그다음 칸·글상자 등 안쪽 문단, 문서 차례다. 몸이 짧으면
+/// 스타일이 `None`이다.
+fn para_styles(unit: &[u8]) -> Result<Vec<(Option<u8>, bool)>, PreserveError> {
+    let mut out = Vec::new();
+    // 지금 들어가 있는 각주·미주 컨트롤의 level.
+    let mut note = None;
+    for r in &parse_recs(unit)? {
+        note = note.filter(|n| r.level > *n);
+        let body = unit.get(r.body..r.end).unwrap_or_default();
+        if r.tag == TAG_CTRL_HEADER && note.is_none() && (body.starts_with(b"  nf") || body.starts_with(b"  ne")) {
+            note = Some(r.level);
+        } else if r.tag == TAG_PARA_HEADER {
+            out.push((body.get(PARA_STYLE_AT).copied(), note.is_some()));
+        }
+    }
+    Ok(out)
 }
 
 /// O 단위와 R1 단위의 문단 스타일이 다른가(M3d, 계획 "저장 모형" hwp 2). 최상위 문단 스타일이 다르면 참이고,
 /// 안쪽 문단 수가 같으면 그 스타일 열이 하나라도 다를 때도 참이다. 안쪽 문단 수가 다르면(칸 나누기·합치기)
-/// 짝을 지을 수 없으므로 최상위만 본다.
+/// 짝을 지을 수 없으므로 최상위만 본다. 각주·미주 안의 문단은 세지 않는다: 스타일이 다른 두 문단을 합쳤다 나누면 스타일이
+/// 달라지지만, 빼는 줄 배치는 최상위 문단의 것뿐이고 그 문단은 그대로다.
 pub(crate) fn restyled(o_unit: &[u8], r_unit: &[u8]) -> Result<bool, PreserveError> {
     let (a, b) = (para_styles(o_unit)?, para_styles(r_unit)?);
-    Ok(a.first() != b.first() || (a.len() == b.len() && a != b))
+    let body = |((x, in_x), (y, in_y)): (&(Option<u8>, bool), &(Option<u8>, bool))| x != y && !(*in_x && *in_y);
+    Ok(a.first().map(|x| x.0) != b.first().map(|x| x.0) || (a.len() == b.len() && a.iter().zip(&b).any(body)))
 }
 
 /// 레코드 하나의 무리 열쇠: (태그, 언어 칸, level). FACE_NAME만 언어 칸이 있고(그 스트림의 ID_MAPPINGS 글꼴 수로

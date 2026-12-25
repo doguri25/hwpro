@@ -6,7 +6,9 @@
 //!
 //! - `endnote_shape`: 미주가 있는 문서의 갈래(놓이는 곳, 구역 수, 그려지는 단 수, 원래 구역과 그리는 곳의 폭), 개체 없는 문단, 잠긴 본문
 //!   문단, 칸·글상자 안의 미주, 원본 번호와 우리 셈.
+//! - `endnote_columns`: 줄을 접을 때 쓰는 단의 폭이 미주가 그려진 단의 폭과 같은가, 단들의 너비가 달라 닫은 문서가 있는가.
 //! - `endnote_edits`: 미주 문단에 글자 하나, 줄이 느는 긴 글, 문단 나누기와 합치기, 두 문단에 걸친 지우기를 하고 움직인 글자와 저장, 다시 연 화면, 되돌린 것을 본다.
+//! - `note_restyled`: hwp의 각주와 미주에서 스타일이 다른 두 문단을 합쳤다 나눈 뒤 본문 문단의 줄 배치가 받은 그대로 저장되는가.
 //! - `endnote_times`(release로): 글자 하나에 걸리는 시간. 본문에 글자를 넣는 시간과 견준다.
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 통과), `BITGEUL_CORPUS_PICK`(`hwp:3,hwpx:*`), `BITGEUL_CORPUS_SHARD`(`k/n`),
@@ -30,6 +32,7 @@ use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions, UnitL
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use rhwp::model::control::{AutoNumberType, Control};
+use rhwp::model::document::Section;
 use rhwp::model::footnote::{Endnote, FootnoteNumbering, FootnotePlacement};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
@@ -223,8 +226,13 @@ fn add(c: &mut Counts, k: impl Into<String>, n: usize) {
     }
 }
 
-/// 미주가 있는 표본마다 `f`를 따로 난 실에서 돌리고 센 것을 더해 찍는다. `f`는 (바이트, `hwp#3` 꼴의 이름)을 받는다.
+/// 미주가 있는 표본마다 `f`를 돌린다(`each_with`).
 fn each(f: fn(&[u8], &str) -> Counts) {
+    each_with(|b| written(b).is_none_or(|v| !v.is_empty()), f);
+}
+
+/// 어느 구역의 본문이든 `has`인 표본마다 `f`를 따로 난 실에서 돌리고 센 것을 더해 찍는다. `f`는 (바이트, `hwp#3` 꼴의 이름)을 받는다.
+fn each_with(has: fn(&[u8]) -> bool, f: fn(&[u8], &str) -> Counts) {
     let Some(dir) = std::env::var_os("BITGEUL_CORPUS_DIR") else { return };
     let secs = env("BITGEUL_CORPUS_DOC_SECS").and_then(|v| v.parse().ok()).unwrap_or(600);
     let pick = env("BITGEUL_CORPUS_PICK");
@@ -249,7 +257,7 @@ fn each(f: fn(&[u8], &str) -> Counts) {
                 add(&mut total, format!("{ext} 구역을 읽지 못함(문서)"), 1);
                 continue;
             };
-            if !bodies.iter().any(|b| written(b).is_none_or(|v| !v.is_empty())) {
+            if !bodies.iter().any(|b| has(b)) {
                 continue;
             }
             seen += 1;
@@ -765,6 +773,52 @@ fn endnote_shape() {
     each(shape_doc);
 }
 
+// ---- 단의 폭 ----
+
+fn columns_doc(o: &[u8], name: &str) -> Counts {
+    let mut n = Counts::new();
+    let Ok(e) = DocEngine::open(o) else {
+        add(&mut n, "열지 못함(문서)", 1);
+        return n;
+    };
+    let core = e.core_for_test();
+    let now = scene(core);
+    let (mut same, mut other, mut worst) = (0, 0, 0f64);
+    for (s, v) in sources(core).keys() {
+        let (used, _) = e.endnote_columns_for_test(*s);
+        for l in now.lines.get(&Owner::Note(*s, *v)).into_iter().flatten().filter(|l| !l.object) {
+            let far = used.iter().map(|w| (w - l.col.1).abs()).fold(f64::MAX, f64::min);
+            worst = worst.max(far);
+            *(if far < 0.1 { &mut same } else { &mut other }) += 1;
+        }
+    }
+    add(&mut n, "미주 줄: 접는 폭이 그린 단의 폭", same);
+    add(&mut n, "미주 줄: 접는 폭이 그린 단과 다름", other);
+    add(&mut n, "접는 폭이 다른 줄이 있음(문서)", usize::from(other > 0));
+    let defs = |s: &Section| s.paragraphs.iter().flat_map(|p| &p.controls).filter(|c| matches!(c, Control::ColumnDef(_))).count();
+    let sections = &core.document().sections;
+    add(&mut n, "단 정의가 여럿(문서)", usize::from(sections.iter().any(|s| defs(s) > 1)));
+    let (used, open) = e.endnote_columns_for_test(sections.len() - 1);
+    let uneven = used.windows(2).any(|w| (w[0] - w[1]).abs() >= 0.1);
+    add(&mut n, "미주가 놓이는 단들의 너비가 다름(문서)", usize::from(uneven));
+    add(&mut n, if open { "여는 문서(문서)" } else { "닫은 문서(문서)" }, 1);
+    // 쪽 정보의 단은 그 쪽이 시작할 때의 것이다.
+    let page: Option<Value> = core.get_page_info_native(core.page_count() - 1).ok().and_then(|v| serde_json::from_str(&v).ok());
+    let first = page.as_ref().and_then(|v| v["columns"][0]["width"].as_f64()).unwrap_or(0.0);
+    add(&mut n, "마지막 쪽이 시작할 때의 단과 다름(문서)", usize::from((first - used[0]).abs() >= 1.0));
+    add(&mut n, "가로로 놓은 용지(문서)", usize::from(sections.iter().any(|s| s.section_def.page_def.landscape)));
+    if other > 0 || uneven || !open {
+        eprintln!("{name}\t다른 줄 {other}/{}\t가장 먼 차이 {worst:.1}\t단 {used:.1?}\t연 문서 {open}\t구역 {}", same + other, sections.len());
+    }
+    n
+}
+
+#[test]
+#[ignore = "미주 재기: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
+fn endnote_columns() {
+    each(columns_doc);
+}
+
 // ---- 고쳐 보기 ----
 
 const LETTER: &str = "글자";
@@ -812,11 +866,16 @@ fn short(x: &impl std::fmt::Debug) -> String {
 
 /// 제품의 저장 길.
 fn save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
+    save_report(e).map(|(out, _)| out)
+}
+
+/// 저장본과, 스타일이 바뀌어 줄 배치를 뺀 단위 수(`MergeReport::restyled`).
+fn save_report(e: &mut DocEngine) -> Result<(Vec<u8>, u32), String> {
     let snap = e.export_for_save().map_err(|x| format!("내보내기 {:?}", x.code))?;
-    let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).map_err(|x| short(&x))?;
+    let (out, report) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).map_err(|x| short(&x))?;
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).map_err(|x| short(&x))?;
     verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).map_err(|x| short(&x))?;
-    Ok(out)
+    Ok((out, report.restyled))
 }
 
 /// 문단에 남은 줄 배치: 줄 수, 가장 넓은 줄의 오른쪽 끝(px), rhwp가 스스로 잰 줄인가. 줄이 없으면 그릴 때마다 단 폭으로 접는다.
@@ -1154,6 +1213,93 @@ fn endnote_edits() {
     each(edit_doc);
 }
 
+// ---- 스타일이 다른 문단을 합쳤다 나누기 ----
+
+/// 본문 문단의 줄 배치 레코드(hwp). 안쪽 문단의 것은 뺀다.
+fn host_lines(o: &[u8], s: usize, p: usize) -> Option<Vec<Vec<u8>>> {
+    let paras = top_paras(o)?;
+    let unit = paras.get(s)?.get(p)?;
+    let recs = parse_recs(unit).ok()?;
+    Some(recs.iter().filter(|r| r.tag == TAG_PARA_LINE_SEG && r.level == 1).map(|r| unit[r.body..r.end].to_vec()).collect())
+}
+
+/// 스타일이 다른 이웃 문단이 있는 각주와 미주마다 한 쌍씩: (뒤 문단의 처음, 앞 문단의 글자 수).
+fn unlike_pairs(core: &DocumentCore) -> BTreeMap<&'static str, Vec<(TextPos, usize)>> {
+    let plain = |p: &Paragraph| !p.controls.iter().any(is_object);
+    let mut out: BTreeMap<&str, Vec<(TextPos, usize)>> = BTreeMap::new();
+    for (s, section) in core.document().sections.iter().enumerate() {
+        for (p, host) in section.paragraphs.iter().enumerate() {
+            for (c, x) in host.controls.iter().enumerate() {
+                let (kind, paras) = match x {
+                    Control::Footnote(x) => ("각주", &x.paragraphs),
+                    Control::Endnote(x) => ("미주", &x.paragraphs),
+                    _ => continue,
+                };
+                if let Some(i) = paras.windows(2).position(|w| w[0].style_id != w[1].style_id && w.iter().all(plain)) {
+                    let at = At { s, p, path: Vec::new(), c, np: 0 };
+                    out.entry(kind).or_default().push((pos_in(&at, i + 1, 0), chars(&paras[i])));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 각주와 미주에서 세 곳씩, 스타일이 다른 이웃 문단을 합쳤다 도로 나누고 저장한다(hwp).
+fn restyled_doc(o: &[u8], name: &str) -> Counts {
+    let mut n = Counts::new();
+    let Ok(mut e) = DocEngine::open(o) else { return n };
+    if e.format() != DocFormat::Hwp || !e.editability().editable || e.ensure_base_for_test().is_err() {
+        return n;
+    }
+    let pairs = unlike_pairs(e.core_for_test());
+    for (kind, v) in &pairs {
+        let mut count = |what: &str, k: usize| add(&mut n, format!("[{kind}] {what}"), k);
+        count("스타일이 다른 이웃 문단이 있는 것", v.len());
+        let mut done = 0;
+        for (at, len) in v {
+            if done == 3 {
+                break;
+            }
+            if e.apply(&[EditCmd::JoinWithPrevious { at: at.clone() }], 0).is_err() {
+                count("합치기 거절", 1);
+                continue;
+            }
+            done += 1;
+            let mut mid = at.clone();
+            (mid.cell[0].para, mid.offset) = (at.cell[0].para - 1, *len as u32);
+            e.apply(&[EditCmd::SplitParagraph { at: mid }], 60_000).expect("나누기");
+            count("해 봄", 1);
+            let saved = save_report(&mut e);
+            match &saved {
+                Ok((b, restyled)) => {
+                    let (was, now) = (host_lines(o, at.section as usize, at.para as usize), host_lines(b, at.section as usize, at.para as usize));
+                    let empty = |v: &Option<Vec<Vec<u8>>>| v.as_ref().is_some_and(Vec::is_empty);
+                    count("저장됨", 1);
+                    count("본문 문단의 스타일이 바뀐 것으로 셈", usize::from(*restyled > 0));
+                    count("본문 문단의 줄 배치가 빠짐", usize::from(!empty(&was) && empty(&now)));
+                    count("본문 문단의 줄 배치가 받은 그대로", usize::from(was == now));
+                    let again = DocEngine::open(b).map(|x| unlike(&scene(e.core_for_test()), &scene(x.core_for_test())));
+                    count("다시 연 화면이 같음", usize::from(again.is_ok_and(|x| x == (0, 0, 0, false))));
+                }
+                Err(why) => count(&format!("저장 거절 {why}"), 1),
+            }
+            eprintln!("{name} [{kind}] {:?}", saved.map(|(b, r)| (b.len(), r)));
+            while e.undo(0).expect("되돌리기").is_some() {}
+        }
+        count("해 본 문서(문서)", usize::from(done > 0));
+    }
+    add(&mut n, "되돌린 저장본이 받은 바이트와 다름(문서)", usize::from(!pairs.is_empty() && save(&mut e).is_ok_and(|b| b != o)));
+    n
+}
+
+#[test]
+#[ignore = "각주·미주 재기: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
+fn note_restyled() {
+    let has = |b: &[u8]| b.windows(4).any(|w| w == b"  nf" || w == b"  ne");
+    each_with(has, restyled_doc);
+}
+
 // ---- 걸리는 시간 ----
 
 /// `f`에 걸린 시간(ms): (이 실이 CPU를 쓴 시간, 벽시계). 다른 일로 바쁜 컴퓨터에서는 벽시계가 훨씬 길다. CPU 시간을 못 읽으면 벽시계를
@@ -1272,6 +1418,8 @@ fn endnote_gate_body_on_testkit() {
         ] {
             assert_eq!(n.get(k), Some(&v), "hwpx={hwpx} {k}: {n:?}");
         }
+        let n = columns_doc(&o, "시험");
+        assert_eq!((n.get("미주 줄: 접는 폭이 그린 단의 폭"), n.get("여는 문서(문서)")), (Some(&3), Some(&1)), "hwpx={hwpx}: {n:?}");
         let n = edit_doc(&o, "시험");
         for op in [LETTER, LONG, SPLIT] {
             for (what, v) in [("해 봄", Some(&3)), ("저장됨", Some(&3)), ("본문이 움직임", None), ("앞 미주가 움직임", None)] {

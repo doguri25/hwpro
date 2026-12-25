@@ -1,20 +1,24 @@
 //! 본문 문단에 바로 달린 미주의 줄 배치(docs/dev/M5-글자리-넓히기.md 18절).
 //!
 //! rhwp의 각주 글 함수는 미주도 고치지만, 미주는 문서 끝의 본문 단 안에 그려지는데도 각주처럼 다룬다. 그래서 세 가지를 여기서 거든다.
-//! - 폭: 줄을 본문 전체의 폭으로 접는다. 고치는 동안만 오른쪽 여백을 늘려 단 하나의 폭으로 접게 한다.
+//! - 폭: 줄을 용지의 적힌 너비(가로로 놓은 용지도 짧은 변)에서 여백을 뺀 폭으로 접는다. 고치는 동안만 용지를 바꾸어 미주가 놓이는
+//!   단의 폭(`columns`)으로 접게 한다.
 //! - 뒤 문단: 고친 문단이 길어지거나 짧아져도 같은 미주의 뒤 문단은 옛 세로 자리에 둔다. 달라진 만큼 민다.
 //! - 번호: 첫 문단은 번호를 글 앞에 붙여 그리는데 접을 때는 그 폭을 세지 않는다. 번호를 글로 넣은 사본을 접어 그 줄을 옮겨 적는다.
 
 use rhwp::model::control::{AutoNumber, AutoNumberType, Control};
+use rhwp::model::document::Section;
 use rhwp::model::footnote::Endnote;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::page::ColumnDef;
+use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::renderer::page_layout::PageLayoutInfo;
 use rhwp::renderer::{format_number, NumberFormat};
 use rhwp::DocumentCore;
 
 use super::error::EngineError;
 use super::zone_edit::{note_insert, paras_mut};
-use super::{place, zone};
-use crate::protocol::TextPos;
+use super::zone;
+use crate::protocol::{TextPos, HU_PER_PX};
 
 /// 첫 문단의 글 맨 앞에 놓인 번호 필드. rhwp가 모르는 번호 모양이면 필드가 없는 것과 같다(`note_marker::leading`).
 fn field(p: &Paragraph) -> Option<&AutoNumber> {
@@ -138,17 +142,43 @@ fn measure(core: &mut DocumentCore, at: &TextPos, para: usize) -> Result<(), Eng
     Ok(())
 }
 
-/// `f`가 접는 줄의 폭을 미주가 놓이는 단의 폭으로 바꾼 채로 `f`를 한다.
+/// 구역의 글이 끝나는 곳의 단마다의 폭(px). 미주는 그 단들에 이어 그려진다.
+///
+/// 마지막 쪽의 정보(`get_page_info_native`)는 그 쪽이 시작할 때의 단이라 쪽 가운데에서 단이 바뀐 문서에서 틀린다. 그래서 rhwp가 쪽을 나눌
+/// 때처럼 단 정의를 차례로 따라간다(`typeset/section/entry.rs`): 구역의 첫 정의에서 시작해 다단·쪽·구역 나누기에 놓인 정의로 바뀌고, 단
+/// 나누기에 놓인 것은 단의 수나 종류가 다를 때만 바뀐다. 그린 단과 같은지는 `endnote_gate`의 `endnote_columns`가 표본에서 본다.
+pub(super) fn columns(section: &Section) -> Vec<f64> {
+    let mut now: Option<&ColumnDef> = None;
+    for p in &section.paragraphs {
+        let Some(def) = p.controls.iter().find_map(|c| if let Control::ColumnDef(d) = c { Some(d) } else { None }) else { continue };
+        let turns = |now: &ColumnDef| match p.column_type {
+            ColumnBreakType::None => false,
+            ColumnBreakType::Column => (def.column_count.max(1), def.column_type) != (now.column_count.max(1), now.column_type),
+            ColumnBreakType::MultiColumn | ColumnBreakType::Page | ColumnBreakType::Section => true,
+        };
+        if now.is_none_or(turns) {
+            now = Some(def);
+        }
+    }
+    let layout = PageLayoutInfo::from_page_def_default(&section.section_def.page_def, now.unwrap_or(&ColumnDef::default()));
+    layout.column_areas.iter().map(|c| c.width).collect()
+}
+
+/// `f`가 접는 줄의 폭을 미주가 놓이는 단의 폭으로 바꾼 채로 `f`를 한다. 배치(`begin_batch`) 안에서만 부른다: 그 사이 쪽을 나누면 안 된다.
 fn in_column<T>(core: &mut DocumentCore, at: &TextPos, f: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>) -> Result<T, EngineError> {
-    // 미주는 문서 끝에 놓인다.
-    let last = core.page_count().saturating_sub(1);
-    let width = place::column_width_hu(core, last).ok_or_else(|| EngineError::edit_failed("미주: 단 너비를 읽지 못함"))?;
     let s = at.section as usize;
-    let page = &mut core.document_mut().sections.get_mut(s).ok_or_else(EngineError::bad_position)?.section_def.page_def;
-    let right = page.margin_right;
-    page.margin_right = page.width.saturating_sub(page.margin_left).saturating_sub(width);
+    let section = core.document_mut().sections.get_mut(s).ok_or_else(EngineError::bad_position)?;
+    let width = columns(section).into_iter().fold(f64::INFINITY, f64::min);
+    if !(width.is_finite() && width > 0.0) {
+        return Err(EngineError::edit_failed("미주: 단 너비를 읽지 못함"));
+    }
+    // rhwp는 이 셋으로만 폭을 센다(`reflow_footnote_paragraph`).
+    let page = &mut section.section_def.page_def;
+    let was = (page.width, page.margin_right);
+    (page.width, page.margin_right) = (page.margin_left.saturating_add((width * f64::from(HU_PER_PX)).round() as u32), 0);
     let out = f(core);
-    core.document_mut().sections[s].section_def.page_def.margin_right = right;
+    let page = &mut core.document_mut().sections[s].section_def.page_def;
+    (page.width, page.margin_right) = was;
     out
 }
 

@@ -11,12 +11,15 @@ use std::io::Cursor;
 use bitgeul_core::engine::{DocEngine, EngineError};
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{
-    CaretRect, CaretZone, CellStep, EditCmd, EditResult, EndnoteShut, ErrorCode, FindRange, FindZone, Motion, TextPos,
+    Caret, CaretRect, CaretZone, CellStep, EditCmd, EditResult, EndnoteShut, ErrorCode, FindRange, FindZone, Motion, TextPos,
 };
 use bitgeul_core::testkit::{edit_fixture, lock_paras, picture_fixture, EditFixture};
 use rhwp::model::control::Control;
 use rhwp::model::footnote::Endnote;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::page::{ColumnDef, PageDef};
+use rhwp::model::shape::{HorzRelTo, TextWrap, VertAlign, VertRelTo};
+use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::table::Table;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
@@ -89,7 +92,12 @@ fn export(mut core: DocumentCore, hwpx: bool) -> Vec<u8> {
 
 /// 세 쪽짜리 본문에 미주 셋. 가운데 미주는 세 문단("주 첫째", "주 둘째", "주 셋째")이다.
 fn three_with(hwpx: bool, columns: u16, f: impl FnOnce(&mut DocumentCore)) -> Vec<u8> {
-    let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages: 3 })).expect("열기");
+    three_on(3, hwpx, columns, f)
+}
+
+/// 본문이 `pages`쪽인 `three_with`.
+fn three_on(pages: u32, hwpx: bool, columns: u16, f: impl FnOnce(&mut DocumentCore)) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages })).expect("열기");
     if columns > 1 {
         core.set_column_def_native(0, columns, 0, true, 1134).expect("단 나누기");
     }
@@ -98,6 +106,26 @@ fn three_with(hwpx: bool, columns: u16, f: impl FnOnce(&mut DocumentCore)) -> Ve
     note(&mut core, HOSTS[2], 2, &["뒤 미주"]);
     f(&mut core);
     export(core, hwpx)
+}
+
+/// 본문 문단 `para`부터 같은 쪽 안에서 단을 `change`한 대로 바꾼다(한/글의 다단 나누기).
+fn turn(core: &mut DocumentCore, para: usize, change: impl FnOnce(&mut ColumnDef)) {
+    let paras = &mut core.document_mut().sections[0].paragraphs;
+    let first = paras[0].controls.iter().find_map(|c| if let Control::ColumnDef(d) = c { Some(d.clone()) } else { None });
+    let mut def = first.expect("단 정의");
+    def.raw_attr = 0;
+    change(&mut def);
+    let p = &mut paras[para];
+    p.controls.insert(0, Control::ColumnDef(def));
+    p.ctrl_data_records.insert(0, None);
+    p.char_offsets.iter_mut().for_each(|o| *o += 8);
+    p.char_count += 8;
+    p.control_mask |= 1 << 2;
+    p.column_type = ColumnBreakType::MultiColumn;
+}
+
+fn even(count: u16) -> impl Fn(&mut ColumnDef) {
+    move |d| (d.column_count, d.same_width, d.spacing) = (count, true, 1134)
 }
 
 fn three(hwpx: bool, columns: u16) -> Vec<u8> {
@@ -341,6 +369,92 @@ fn lines_fit_the_column_and_push_what_follows() {
     }
 }
 
+/// 문단 번호마다 첫 줄이 그려진 단의 폭(px).
+fn column_widths(e: &DocEngine) -> BTreeMap<usize, f64> {
+    fn walk(n: &RenderNode, width: f64, out: &mut BTreeMap<usize, f64>) {
+        let width = if matches!(n.node_type, RenderNodeType::Column(_)) { n.bbox.width } else { width };
+        if let RenderNodeType::TextLine(l) = &n.node_type {
+            out.entry(l.para_index.unwrap_or(usize::MAX)).or_insert(width);
+        }
+        n.children.iter().for_each(|c| walk(c, width, out));
+    }
+    let mut out = BTreeMap::new();
+    for p in 0..e.page_count() {
+        walk(&e.core_for_test().build_page_render_tree(p).expect("그림 나무").root, 0.0, &mut out);
+    }
+    out
+}
+
+/// 쪽 가운데에서 단이 바뀌거나 용지를 가로로 놓아도 미주가 그려지는 단의 폭으로 접는다: 저장된 줄의 폭이 단 너비이고, 뒤 문단은 고친 문단의
+/// 마지막 줄 바로 아래에 있고, 저장본도 그대로 그려진다.
+#[test]
+fn lines_are_folded_to_the_column_the_endnote_is_drawn_in() {
+    type Made = fn(bool) -> Vec<u8>;
+    // hwp는 첫 문단의 구역 정의에서, hwpx는 구역에서 용지를 적는다.
+    fn page(core: &mut DocumentCore, change: fn(&mut PageDef)) {
+        let section = &mut core.document_mut().sections[0];
+        change(&mut section.section_def.page_def);
+        let def = section.paragraphs[0].controls.iter_mut().find_map(|c| if let Control::SectionDef(d) = c { Some(d) } else { None });
+        change(&mut def.expect("구역 정의").page_def);
+    }
+    fn sideways(core: &mut DocumentCore) {
+        page(core, |d| (d.landscape, d.attr) = (true, d.attr | 1));
+    }
+    // 여백은 좌우 30mm씩이고 단 사이는 4mm다.
+    let cases: [(&str, f64, Made); 6] = [
+        ("1단 뒤 2단", 275.9, |hwpx| three_on(1, hwpx, 1, |c| turn(c, 3, even(2)))),
+        ("2단 뒤 1단", 566.9, |hwpx| three_on(1, hwpx, 2, |c| turn(c, 3, even(1)))),
+        ("너비가 다른 단 뒤 2단", 275.9, |hwpx| {
+            three_on(1, hwpx, 1, |c| {
+                turn(c, 1, |d| (d.column_count, d.same_width, d.widths, d.gaps) = (2, false, vec![12_000, 27_000], vec![1134, 0]));
+                turn(c, 4, even(2));
+            })
+        }),
+        ("가로 용지 1단", 895.7, |hwpx| three_on(1, hwpx, 1, sideways)),
+        ("가로 용지 2단", 440.3, |hwpx| three_on(1, hwpx, 2, sideways)),
+        ("제본 여백", 486.9, |hwpx| three_on(1, hwpx, 1, |c| page(c, |d| d.margin_gutter = 6000))),
+    ];
+    let long = "단의 폭에 맞추어 접히는 미주의 글이다 ".repeat(12);
+    let check = |o: &[u8], about: f64, para: u32| -> Result<(), String> {
+        let not = |ok: bool, why: String| if ok { Ok(()) } else { Err(why) };
+        let mut e = open(o);
+        let (was, k) = (lines(&e), count(&e) + 1 + para as usize);
+        let width = column_widths(&e)[&k];
+        not((width - about).abs() < 0.5, format!("그린 단 {width}"))?;
+        e.apply(&[insert(mid(&e, para, 2), &long)], 0).map_err(|x| format!("{x:?}"))?;
+        let now = lines(&e);
+        // 뒤 문단은 고친 문단의 마지막 줄 바로 아래에 있다.
+        let gap = |v: &BTreeMap<usize, Vec<Drawn>>| v[&(k + 1)][0].y - v[&k].last().expect("줄").y;
+        not((gap(&now) - gap(&was)).abs() < 2.0, format!("뒤 문단과의 사이 {} {}", gap(&was), gap(&now)))?;
+        // 줄은 단을 넘지 않고, 다음 낱말이 들어갈 자리가 없을 만큼 찼다.
+        let left = now[&k].iter().map(|l| l.x).fold(f64::MAX, f64::min);
+        let (last, full) = now[&k].split_last().expect("줄");
+        not(!full.is_empty() && last.right - left < width + 1.0, format!("단 {width} {last:?}"))?;
+        for l in full {
+            not((width - 100.0..width + 8.0).contains(&(l.right - left)), format!("단 {width} 줄 {} {l:?}", l.right - left))?;
+        }
+        let kept = &note_of(e.core_for_test(), HOSTS[1]).paragraphs[para as usize].line_segs;
+        not(!kept.is_empty(), "줄이 없음".into())?;
+        for l in kept {
+            let right = f64::from(l.column_start + l.segment_width) / 75.0;
+            not((right - width).abs() < 0.1, format!("단 {width} 저장된 줄 {right}"))?;
+        }
+        in_order(&e, "차례");
+        let shown = screen(&e);
+        not(screen(&open(&save(&mut e))) == shown, "저장본의 화면".into())?;
+        undo(&mut e);
+        not(save(&mut e) == o, "되돌린 저장본".into())
+    };
+    let mut bad = Vec::new();
+    for (name, about, made) in &cases {
+        for hwpx in FORMATS {
+            let o = made(hwpx);
+            bad.extend((0..3).filter_map(|para| Some(format!("{name} hwpx={hwpx} {para}: {}", check(&o, *about, para).err()?))));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 /// 구분선이 없는 문서의 첫 미주를 나누면 rhwp가 둘째 문단을 첫 문단 위로 되당긴다. 첫 문단의 줄을 비워 차례대로 놓고, 이어 쳐도 비운 채로
 /// 둔다. 저장본도 그대로 그려지고 되돌리면 받은 파일이다.
 #[test]
@@ -563,6 +677,71 @@ fn an_endnote_in_a_cell_stays_closed() {
         let deep = TextPos { cell: [at.cell.clone(), vec![CellStep { control: 0, cell: 0, para: 0 }]].concat(), offset: 2, ..at.clone() };
         assert_eq!(code(e.apply(&[insert(deep, "가")], 0)), ErrorCode::ZoneUnsupported, "hwpx={hwpx}");
         assert!(save(&mut e) == o, "hwpx={hwpx}");
+    }
+}
+
+/// 미주 위에 떠 있는 표의 칸을 누르면 미주가 아니라 칸이다. 글 뒤로 놓은 표는 미주의 줄이 없는 곳에서만 칸이다. 표 밖의 줄은 미주다.
+#[test]
+fn a_floating_table_over_endnotes_is_pressed() {
+    let long = "미주의 글이 한 줄을 넘도록 길게 적는다 ".repeat(4);
+    let made = |hwpx: bool, f: &dyn Fn(&mut Table)| {
+        let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Table)).expect("열기");
+        note(&mut core, 2, 1, &[&long, "둘째", &long, "넷째"]);
+        let controls = &mut core.document_mut().sections[0].paragraphs[1].controls;
+        f(controls.iter_mut().find_map(|c| if let Control::Table(t) = c { Some(&mut **t) } else { None }).expect("표"));
+        export(core, hwpx)
+    };
+    for hwpx in FORMATS {
+        let drawn = lines(&open(&made(hwpx, &|_| {})));
+        let top = drawn[&3][0].clone();
+        for (wrap, rel) in [
+            (TextWrap::InFrontOfText, VertRelTo::Paper),
+            (TextWrap::BehindText, VertRelTo::Paper),
+            // 쪽 아래에 맞추어 본문 밖에 걸친다.
+            (TextWrap::TopAndBottom, VertRelTo::Page),
+        ] {
+            let what = format!("hwpx={hwpx} {wrap:?}");
+            let o = made(hwpx, &|t| {
+                let c = &mut t.common;
+                (c.treat_as_char, c.text_wrap, c.vert_rel_to, c.horz_rel_to) = (false, wrap, rel, HorzRelTo::Paper);
+                c.horizontal_offset = ((top.x + 100.0) * 75.0) as u32;
+                if rel == VertRelTo::Page {
+                    (c.vert_align, c.vertical_offset) = (VertAlign::Bottom, 0);
+                } else {
+                    c.vertical_offset = ((top.y - 4.0) * 75.0) as u32;
+                }
+                t.attr = 0;
+            });
+            let mut e = open(&o);
+            let table = e.tables(&[0]).expect("쪽 표").pages.remove(0).tables.into_iter().find(|t| t.at.para == 1).expect("표");
+            // 미주의 줄(그린 번호는 본문 문단 다음이고, 표 칸의 줄에는 번호가 없거나 작다).
+            let notes = count(&e)..usize::MAX;
+            let rows: Vec<Drawn> = lines(&e).into_iter().filter(|(k, _)| notes.contains(k)).flat_map(|(_, v)| v).collect();
+            let mut at = |page: u32, x: f64, y: f64| e.hit(page, x as f32, y as f32).expect("누르기").expect("자리");
+            let cell = |hit: &Caret| hit.pos.cell.first().filter(|_| hit.zone.is_none() && hit.shut.is_none()).map(|s| (hit.pos.para, s.cell as usize));
+            // 표와 겹친 미주의 줄 위.
+            let (left, right) = (f64::from(table.x), f64::from(table.x + table.w));
+            let over: Vec<&Drawn> = rows.iter().filter(|l| l.page == 0 && l.right > left && l.x < right && l.y > f64::from(table.y) && l.bottom < f64::from(table.y + table.h)).collect();
+            assert_eq!(!over.is_empty(), rel == VertRelTo::Paper, "{what}: {over:?}");
+            for l in over {
+                let hit = at(0, (left + l.right.min(right)) / 2.0, (l.y + l.bottom) / 2.0);
+                if wrap == TextWrap::BehindText {
+                    assert_eq!(hit.zone, Some(CaretZone::Endnote), "{what} {l:?}");
+                } else {
+                    assert_eq!(cell(&hit).map(|c| c.0), Some(1), "{what} {l:?}");
+                }
+            }
+            // 줄과 줄 사이의 칸. 줄은 글이 끝난 뒤에도 단의 끝까지다.
+            let clear: Vec<_> = table.cells.iter().enumerate().map(|(i, c)| (i, f64::from(c.x + c.w * 0.6), f64::from(c.y + c.h / 2.0))).collect();
+            let clear: Vec<_> = clear.into_iter().filter(|(_, _, y)| !rows.iter().any(|l| l.page == 0 && (l.y..=l.bottom).contains(y))).collect();
+            assert!(!clear.is_empty(), "{what}");
+            for (i, x, y) in clear {
+                assert_eq!(cell(&at(0, x, y)), Some((1, i)), "{what} 칸 {i}");
+            }
+            let out = &rows[0];
+            let hit = at(out.page, out.x + 40.0, (out.y + out.bottom) / 2.0);
+            assert_eq!(hit.zone, Some(CaretZone::Endnote), "{what} 표 밖 {out:?}");
+        }
     }
 }
 

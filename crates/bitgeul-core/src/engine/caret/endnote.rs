@@ -8,6 +8,7 @@
 //!
 //! 첫 문단을 고친 뒤 rhwp가 다음 문단을 그 위에 겹쳐 놓는 것도 여기서 그린 쪽을 보고 푼다(`part_endnotes`).
 
+use rhwp::model::shape::TextWrap;
 use rhwp::renderer::render_tree::{BoundingBox, PageRenderTree, RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 use serde::Deserialize;
@@ -133,13 +134,16 @@ fn covered(n: &RenderNode, own: (u32, u32), next: (u32, u32), advance: f64) -> b
 }
 
 /// 그 점에서 가장 가까운 줄이나 표의 문단: (구역, 그린 번호나 본문 문단). 점이 든 단을 먼저 고르고(옆 단으로 튀지 않게) 그 안에서 세로로
-/// 가까운 것을 고른다. 줄 위가 아니고 그림 같은 개체 위면 그 개체의 문단이다.
+/// 가까운 것을 고른다. 줄 위가 아니고 그림 같은 개체 위면 그 개체의 문단이다. 떠 있는 표는 rhwp가 단이 아니라 쪽에 바로 붙이므로 따로 본다:
+/// 점을 덮으면 그 표의 문단이고, 글 뒤로 놓인 표만 줄에게 진다.
 fn nearest(tree: &PageRenderTree, x: f64, y: f64) -> Option<(u32, u32)> {
     type Owner = (u32, u32);
     #[derive(Default)]
     struct Found {
         best: Option<([f64; 4], Owner)>,
         object: Option<Owner>,
+        /// 점을 덮은 떠 있는 표의 문단과, 글 뒤에 놓였는가.
+        table: Option<(Owner, bool)>,
     }
     fn far(b: &BoundingBox, x: f64, y: f64) -> [f64; 3] {
         gaps((x, y), (b.x, b.y, b.x + b.width, b.y + b.height))
@@ -155,6 +159,13 @@ fn nearest(tree: &PageRenderTree, x: f64, y: f64) -> Option<(u32, u32)> {
             let closer = |old: &[f64; 4]| key.iter().zip(old).map(|(a, b)| a.total_cmp(b)).find(|o| o.is_ne()).is_some_and(|o| o.is_lt());
             if out.best.as_ref().is_none_or(|(old, _)| closer(old)) {
                 out.best = Some((key, own));
+            }
+            return;
+        }
+        if matches!(n.node_type, RenderNodeType::Table(_)) {
+            if far(&n.bbox, x, y)[..2] == [0.0, 0.0] {
+                let behind = n.layer.as_ref().is_some_and(|l| l.text_wrap == Some(TextWrap::BehindText));
+                out.table = owner(n).map(|own| (own, behind)).or(out.table);
             }
             return;
         }
@@ -174,7 +185,11 @@ fn nearest(tree: &PageRenderTree, x: f64, y: f64) -> Option<(u32, u32)> {
     let mut out = Found::default();
     walk(&tree.root, None, (x, y), &mut out);
     let (key, line) = out.best?;
-    Some(if key[..3] == [0.0; 3] { line } else { out.object.unwrap_or(line) })
+    let on_line = key[..3] == [0.0; 3];
+    if let Some((own, _)) = out.table.filter(|(_, behind)| !(on_line && *behind)) {
+        return Some(own);
+    }
+    Some(if on_line { line } else { out.object.unwrap_or(line) })
 }
 
 impl DocEngine {
@@ -305,6 +320,14 @@ impl DocEngine {
             let pos = host.unwrap_or_else(|| TextPos { offset: 0, cell: Vec::new(), ..*at });
             Some(Caret { pos, rect: None, zone: None, after: None, shut })
         })
+    }
+
+    /// 시험용: 구역 `section`의 미주를 접는 단들의 폭(px)과, 미주를 여는 문서인가.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn endnote_columns_for_test(&self, section: usize) -> (Vec<f64>, bool) {
+        let doc = self.core.document();
+        (doc.sections.get(section).map(endnote_lines::columns).unwrap_or_default(), zone::opens_endnotes(doc))
     }
 
     /// 원본 서식을 지키려고 잠긴 문단인가.
