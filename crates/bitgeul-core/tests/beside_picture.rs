@@ -676,6 +676,30 @@ fn edits_around_a_received_table() {
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// 각주는 각주 안에 커서를 두고도 지운다. 그때도 본문에서 지운 것과 줄이 같다.
+#[test]
+fn dropping_a_note_from_inside() {
+    for (hwpx, host) in DOCS {
+        let n = host + 1;
+        let mut e = open(&beside(hwpx, host));
+        e.apply(&[EditCmd::MakeNote { at: at(n, 20), after: None }], 0).expect("각주");
+        let o = export(&mut e, hwpx);
+        let note = object(&open(&o), |c| matches!(c, Control::Footnote(_)));
+        assert_eq!(note.para, n);
+        let mut body = open(&o);
+        assert!(goes_around(&body), "각주를 넣은 줄 {:?}", lines(&body));
+        body.apply(&[EditCmd::DropNote { at: at(n, 20), control: Some(note.control) }], 0).expect("본문에서");
+        assert!(goes_around(&body), "본문에서 지운 줄 {:?}", lines(&body));
+        let mut inside = open(&o);
+        let on = TextPos { cell: vec![CellStep { control: note.control, cell: 0, para: 0 }], ..at(n, 0) };
+        inside.apply(&[EditCmd::DropNote { at: on, control: None }], 0).expect("각주 안에서");
+        let what = format!("hwpx={hwpx} 그림 문단 {host}");
+        assert_eq!(segs(&inside), segs(&body), "{what}: 줄");
+        assert!(save(&mut inside) == save(&mut body), "{what}: 저장본");
+        there_and_back(&mut inside, &o, &what);
+    }
+}
+
 /// 글 앞에 놓인 그림은 줄과 상관없다. 둘러싸기 그림의 옆에 넣고, 그 문단과 뒤 문단을 고쳐도 줄은 둘러싸기 그림만 비켜 간다.
 #[test]
 fn a_picture_in_front_does_not_matter() {

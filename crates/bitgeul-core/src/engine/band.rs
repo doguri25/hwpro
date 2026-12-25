@@ -53,8 +53,12 @@ fn span(cmd: &EditCmd) -> Option<((u32, u32, u32), bool)> {
         | EditCmd::PageBreak { at, .. }
         | EditCmd::PasteRich { at, .. }
         | EditCmd::TableCreate { at, .. }
-        | EditCmd::MakeNote { at, .. }
-        | EditCmd::DropNote { at, .. } => old(body(at, at)),
+        | EditCmd::MakeNote { at, .. } => old(body(at, at)),
+        // 커서가 각주 안이면 `at`은 그 각주를 단 문단이다. 표 칸에 달린 각주는 길이 더 깊다.
+        EditCmd::DropNote { at, control } => {
+            let on_body = at.cell.is_empty() || control.is_none() && at.cell.len() == 1;
+            old(on_body.then_some((at.section, at.para, at.para)))
+        }
         EditCmd::JoinWithPrevious { at } => old(body(at, at).map(|(s, _, para)| (s, para.saturating_sub(1), para))),
         EditCmd::DeleteRange { from: start, to: end }
         | EditCmd::ReplaceRange { start, end, .. }
