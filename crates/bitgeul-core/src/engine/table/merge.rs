@@ -21,7 +21,7 @@
 use rhwp::DocumentCore;
 
 use super::grid::{self, GridCell};
-use super::{bad_args, model, resolve, rhwp_refused, run, TableAt};
+use super::{bad_args, height, model, resolve, rhwp_refused, run, TableAt};
 use crate::engine::edit::Applied;
 use crate::engine::error::EngineError;
 use crate::engine::journal::EditJournal;
@@ -49,15 +49,17 @@ fn unmerge(core: &mut DocumentCore, at: &TableAt, row: u16, col: u16) -> Result<
     .map_err(rhwp_refused("합침 풀기"))
 }
 
-fn split_into(core: &mut DocumentCore, at: &TableAt, row: u16, col: u16, n: u16, m: u16) -> Result<(), EngineError> {
+fn split_into(core: &mut DocumentCore, at: &TableAt, table: &TableRef, (row, col): (u16, u16), [n, m]: [u16; 2]) -> Result<(), EngineError> {
     let (s, p) = (at.section as usize, at.para as usize);
+    let was = model(core, table).map(|t| (t.row_count, t.common.height))?;
     if at.in_body() {
         core.split_table_cell_into_native(s, p, at.control(), row, col, n, m, true, false)
     } else {
         core.split_table_cell_into_by_path_native(s, p, &at.path, row, col, n, m, true, false)
     }
     .map(drop)
-    .map_err(rhwp_refused("칸 나누기"))
+    .map_err(rhwp_refused("칸 나누기"))?;
+    height::after_split(core, table, was)
 }
 
 /// 격자 점을 덮는 칸.
@@ -126,7 +128,7 @@ fn exec_split(
     };
     let op = |core: &mut DocumentCore, t: &TableAt| match into {
         None => unmerge(core, t, row, col),
-        Some([n, m]) => split_into(core, t, row, col, n, m),
+        Some(parts) => split_into(core, t, table, (row, col), parts),
     };
     let a = run(core, journal, cmd, table, op, |_| (row, col))?;
     let range = CellRange { top: row, left: col, bottom: row.saturating_add(rows).saturating_sub(1), right: col.saturating_add(cols).saturating_sub(1) };

@@ -11,9 +11,11 @@
 //! - 단위: 크기·오프셋은 HWPUNIT, 쪽 좌표는 px@96dpi, 1px = 75HU(`HU_PER_PX`).
 
 use rhwp::model::control::{AutoNumber, Control};
+use rhwp::model::document::DocInfo;
 use rhwp::model::image::Picture;
-use rhwp::model::paragraph::{Paragraph, SpaceMetric};
+use rhwp::model::paragraph::{LineSeg, Paragraph, SpaceMetric};
 use rhwp::model::shape::{HorzRelTo, ShapeObject, TextWrap, VertRelTo};
+use rhwp::model::table::{Cell, Table};
 use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
 
@@ -24,7 +26,7 @@ use super::hold;
 use super::journal::EditJournal;
 use super::picture_store::PictureStore;
 use super::place::{self, page_range};
-use super::DocEngine;
+use super::{note_make, DocEngine};
 use crate::protocol::{CellStep, EditCmd, ErrorCode, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
 use crate::redraw;
 
@@ -294,6 +296,144 @@ fn touch(core: &DocumentCore, journal: &mut EditJournal, section: u32, para: u32
     Ok(())
 }
 
+/// 그림을 넣거나 고치기 전의, 본문 표의 칸에 적힌 높이와 표의 크기, 표가 놓인 첫 줄.
+///
+/// rhwp는 그때마다 칸의 높이를 그 그림의 높이로 적고 표의 크기를 다시 더한다(`sync_direct_owner_cell_for_picture`). 그대로 두면
+/// 넉넉히 둔 칸이 작은 그림 하나로 줄어든다. 그래서 칸의 높이는 앞서 그 그림에 맞춰 적힌 것일 때만 그림을 따라 줄게 하고, 아니면 받은
+/// 높이보다 낮추지 않는다. 글자처럼 놓인 표에 글자처럼 놓인 그림은 줄의 높이로 재어 배치 끝에서 표를 맞추므로(`host_row.rs`) 받은
+/// 높이를 그대로 둔다: 그림을 지우면 칸도 돌아온다. 표의 높이는 받은 값에 그 줄이 실제로 자란 만큼만 더한다(`grown`).
+struct CellSize {
+    at: (usize, usize, usize, usize),
+    cell: u32,
+    /// 칸의 높이가 그 그림에 맞춰 적혔다.
+    fitted: bool,
+    table: (u32, u32),
+    raw: Vec<u8>,
+    rows: Rows,
+    line: Option<LineSeg>,
+}
+
+/// 표에 적힌 줄 높이(칸 높이에서 나온다).
+struct Rows {
+    /// 모든 줄의 합.
+    sum: i64,
+    /// 그 칸이 든 줄.
+    own: i64,
+    /// 그 줄의 글이 차지하는 높이([`text_height`]).
+    need: Option<i64>,
+}
+
+impl Rows {
+    fn of(t: &Table, cell: usize) -> Option<Rows> {
+        let heights = t.get_row_heights();
+        let own = i64::from(*heights.get(usize::from(t.cells.get(cell)?.row))?);
+        Some(Rows { sum: heights.iter().map(|h| i64::from(*h)).sum(), own, need: None })
+    }
+
+    /// 높이가 `table`이던 표가 자란 만큼. 표가 적힌 줄 높이의 합보다 높으면 글이 줄을 키운 것이라, 글에 가린 만큼은 자라지 않는다. 글의
+    /// 높이를 모르면 넘치지 않게만 적는다(모자란 것은 저장할 때 rhwp가 잰 높이로 키우고, 넘친 것은 그대로 남는다).
+    fn grown(&self, now: &Rows, table: u32, fitted: bool) -> i64 {
+        let (table, plain) = (i64::from(table), now.sum - self.sum);
+        match self.need {
+            _ if table <= self.sum => plain,
+            Some(need) => now.own.max(need) - self.own.max(need),
+            None if fitted || plain <= 0 => plain,
+            None => (now.sum - table).max(0),
+        }
+    }
+}
+
+/// 표의 `cell`번 칸이 든 줄의 글이 차지하는 높이. 칸이 여러 줄에 걸치면 모른다. 줄 배치가 없는 문단(hwpx)은 한 줄로 보고, 그렇게 셈한
+/// 모든 줄의 합이 표의 높이와 맞을 때만 믿는다.
+fn text_height(info: &DocInfo, t: &Table, cell: usize) -> Option<i64> {
+    let letters = |p: &Paragraph| {
+        let shape = info.char_shapes.get(p.char_shapes.first()?.char_shape_id as usize)?;
+        Some(i64::from(shape.base_size))
+    };
+    // 높이와, 줄 배치로 안 것인가.
+    let bottom = |c: &Cell| {
+        let last = c.paragraphs.last()?.line_segs.last();
+        match last.filter(|_| c.paragraphs.iter().all(|p| !p.line_segs.is_empty())) {
+            Some(l) => Some((i64::from(l.vertical_pos) + i64::from(l.line_height) + pads(c), true)),
+            None if c.paragraphs.len() == 1 => Some((letters(&c.paragraphs[0])? + pads(c), false)),
+            None => None,
+        }
+    };
+    let row = |r: u16| {
+        let cells = t.cells.iter().filter(|c| c.row == r && c.row_span == 1);
+        let all = cells.map(bottom).collect::<Option<Vec<_>>>()?;
+        Some((all.iter().map(|b| b.0).max()?, all.iter().all(|b| b.1)))
+    };
+    let own = t.cells.get(cell).filter(|c| c.row_span == 1)?.row;
+    let (need, sure) = row(own)?;
+    let fits = || {
+        let heights = t.get_row_heights();
+        let real = (0u16..).zip(&heights).map(|(r, h)| Some(row(r)?.0.max(i64::from(*h)))).sum::<Option<i64>>();
+        real.is_some_and(|real| (real - i64::from(t.common.height)).abs() <= 10)
+    };
+    (sure || fits()).then_some(need)
+}
+
+/// 칸의 위아래 안 여백.
+fn pads(c: &Cell) -> i64 {
+    i64::from(c.padding.top.max(0)) + i64::from(c.padding.bottom.max(0))
+}
+
+impl CellSize {
+    /// `cell`이 본문 표의 칸일 때만. `pic`은 고칠 그림(새로 넣으면 없음)이다.
+    fn of(core: &DocumentCore, section: u32, para: u32, cell: &[CellStep], pic: Option<u32>) -> Option<CellSize> {
+        let [step] = cell else { return None };
+        let at = (section as usize, para as usize, step.control as usize, step.cell as usize);
+        let p = core.document().sections.get(at.0)?.paragraphs.get(at.1)?;
+        let Control::Table(t) = p.controls.get(at.2)? else { return None };
+        let c = t.cells.get(at.3)?;
+        let fitted = |i: u32| match c.paragraphs.get(step.para as usize).and_then(|p| p.controls.get(i as usize)) {
+            Some(Control::Picture(pic)) => {
+                let high = i64::from((pic.common.vertical_offset as i32).max(0)) + i64::from(pic.common.height) + pads(c);
+                i64::from(c.height) == high
+            }
+            _ => false,
+        };
+        let (table, raw) = ((t.common.width, t.common.height), t.raw_ctrl_data.clone());
+        let line = p.line_segs.first().cloned();
+        let rows = Rows { need: text_height(&core.document().doc_info, t, at.3), ..Rows::of(t, at.3)? };
+        Some(CellSize { at, cell: c.height, fitted: pic.is_some_and(fitted), table, raw, rows, line })
+    }
+
+    /// `inline`은 그 그림이 이제 글자처럼 놓였는가.
+    fn put(self, core: &mut DocumentCore, inline: bool) {
+        let (s, p, c, k) = self.at;
+        let Some(p) = core.document_mut().sections.get_mut(s).and_then(|s| s.paragraphs.get_mut(p)) else { return };
+        p.line_segs.iter_mut().zip(self.line).for_each(|(l, was)| *l = was);
+        let Some(Control::Table(t)) = p.controls.get_mut(c) else { return };
+        let by_line = inline && t.common.treat_as_char;
+        if !self.fitted {
+            t.cells.get_mut(k).into_iter().for_each(|c| c.height = if by_line { self.cell } else { c.height.max(self.cell) });
+        }
+        let more = Rows::of(t, k).map_or(0, |now| self.rows.grown(&now, self.table.1, self.fitted));
+        let height = u32::try_from(i64::from(self.table.1) + more).unwrap_or(self.table.1);
+        (t.common.width, t.common.height) = (self.table.0, height);
+        t.raw_ctrl_data = self.raw;
+        if let Some(raw) = t.raw_ctrl_data.get_mut(16..20) {
+            raw.copy_from_slice(&t.common.height.to_le_bytes());
+        }
+    }
+}
+
+/// 칸의 그림을 넣거나 고친 뒤: 칸과 표의 크기를 바로잡고(`CellSize`), 그림이 글자처럼 놓였거나 놓였었으면(`was_inline`) 그 문단의 줄을
+/// 다시 잰다. rhwp는 그림의 배치나 크기를 바꿀 때 칸 문단의 줄을 다시 재지 않아, 글자처럼 놓인 그림의 높이가 줄에 없다.
+fn settle_cell(core: &mut DocumentCore, r: &PicRef, size: Option<CellSize>, was_inline: bool) -> Result<(), EngineError> {
+    if r.cell.is_empty() {
+        return Ok(());
+    }
+    let inline = resolve(core, r)?.common.treat_as_char;
+    size.into_iter().for_each(|s| s.put(core, inline));
+    if !inline && !was_inline {
+        return Ok(());
+    }
+    note_make::reflow(core, &TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() })
+}
+
 /// 그림 속성 JSON 입히기(본문·칸).
 fn set_props(core: &mut DocumentCore, r: &PicRef, props: &Value) -> Result<(), EngineError> {
     let json = props.to_string();
@@ -435,6 +575,7 @@ pub(crate) fn exec_cmd(
                 return Err(e);
             }
             let (wpx, hpx) = (entry.info.width_px, entry.info.height_px);
+            let size = CellSize::of(core, at.section, at.para, &at.cell, None);
             let inserted = if at.cell.is_empty() {
                 core.insert_picture_native(s, p, off, &[], &entry.bytes, w, h, wpx, hpx, entry.ext, "", None, None)
             } else {
@@ -459,7 +600,11 @@ pub(crate) fn exec_cmd(
                 control_idx(&json).ok_or_else(|| EngineError::edit_failed("그림 넣기: 컨트롤 번호 없음"))
             })
             .map(|control| PicRef { section: at.section, para: at.para, cell: at.cell.clone(), control })
-            .and_then(|target| place_new(core, &target, *placement).map(|()| target));
+            .and_then(|target| {
+                place_new(core, &target, *placement)?;
+                settle_cell(core, &target, size, false)?;
+                Ok(target)
+            });
             match inserted {
                 Ok(target) => {
                     let undo = Undo::PicRestore { section: at.section, frag, marks, inserted: Some(target) };
@@ -583,10 +728,20 @@ fn exec_set(
     // 줄 배치는 다시 재므로 화면이 바꾸기 전과 달라진다(T3b 시험 `other_picture_commands_undo_restores_every_page_svg`).
     let (frag, marks) = capture(core, target.section, target.para)?;
     let undo = Undo::PicRestore { section: target.section, frag, marks, inserted: None };
+    let cell = CellSize::of(core, target.section, target.para, &target.cell, Some(target.control));
     if let Err(e) =
         touch(core, journal, target.section, target.para).and_then(|()| set_props(core, target, &Value::Object(props)))
     {
         // 속성 입히기는 모형을 반쯤 바꾸지 않는다(JSON 해석 뒤 한 번에 입힌다). 잡은 것만 버린다.
+        edit::discard_undo(core, &undo);
+        return Err(e);
+    }
+    if let Err(e) = settle_cell(core, target, cell, current == Some(Placement::Inline)) {
+        if let Undo::PicRestore { frag, marks, .. } = &undo {
+            if let Err(r) = restore(core, target.section, *frag, marks) {
+                eprintln!("빛글: 실패한 그림 바꾸기 되살리기 실패: {}", r.detail);
+            }
+        }
         edit::discard_undo(core, &undo);
         return Err(e);
     }
@@ -864,6 +1019,21 @@ mod tests {
         assert_eq!(fit_size(40, 30, Some(100_000)), (3000, 2250));
         assert_eq!(fit_size(4000, 3000, Some(30_000)), (30_000, 22_500));
         assert_eq!(fit_size(40, 30, None), (3000, 2250));
+    }
+
+    /// 글이 칸에 적힌 높이보다 높던 줄은 그림이 그 글을 넘긴 만큼만 자란다.
+    #[test]
+    fn a_row_grows_by_what_the_picture_adds() {
+        let rows = |own: i64, need| Rows { sum: own + 282, own, need };
+        let grown = |need, table, to, fitted| rows(282, need).grown(&rows(to, None), table, fitted);
+        assert_eq!(grown(Some(1282), 2564, 3882, false), 2600);
+        assert_eq!(grown(Some(1282), 2564, 1000, false), 0);
+        // 글의 높이를 모르면 적힌 줄들의 합까지만 키운다. 앞서 그림에 맞춘 줄이면 자란 만큼이다.
+        assert_eq!(grown(None, 2564, 3882, false), 1600);
+        assert_eq!(grown(None, 2564, 3882, true), 3600);
+        // 표의 높이가 줄들의 합이면 적힌 그대로다.
+        assert_eq!(grown(Some(1282), 564, 3882, false), 3600);
+        assert_eq!(rows(3882, Some(1282)).grown(&rows(1000, None), 5164, true), -2600);
     }
 
     #[test]

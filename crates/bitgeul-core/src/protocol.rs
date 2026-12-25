@@ -2020,8 +2020,9 @@ pub struct EditResult {
     /// `PasteFormat`·`PasteRich`가 이 문서에 없어 빼고 입힌 것들. 없으면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOut>,
-    /// 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다(뒤엣것의
-    /// 자리는 앞엣것까지 맞춘 뒤의 자리다). 그림 넣기·지우기는 `picture`와 명령으로 안다. 없으면 JSON에 키가 없다.
+    /// 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령, 메모가 걸린 글을 빈 글로 바꾸는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번.
+    /// 차례대로 하나씩 맞춘다(뒤엣것의 자리는 앞엣것까지 맞춘 뒤의 자리다). `caret`은 이미 맞춘 자리다. 그림 넣기·지우기는 `picture`와
+    /// 명령으로 안다. 없으면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shifts: Vec<ControlShift>,
     /// 커서를 지키는 묶음(`EditArgs.caret`)의 답, 또는 그 묶음의 되돌리기·다시 하기면 참: `caret`은 화면이 보낸 커서가 있던 글

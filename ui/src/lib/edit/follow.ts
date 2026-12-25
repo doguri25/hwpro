@@ -3,10 +3,10 @@
 import type { ControlShift, EditCmd, EditResult, PicRef, TableRef, TextPos } from '../protocol';
 
 // ---- 밀리는 컨트롤 순번 ----
-// 그림, 쪽 번호, 머리말·꼬리말, 감추기는 글 자리를 차지하지 않지만 문단의 컨트롤 목록에 끼거나 빠져, 같은 문단에 달린 것(그림·표·
-// 각주)의 순번이 밀린다. 커서·선택, 고른 그림·표, 지킴이가 모두 이 셈을 쓴다.
+// 그림, 쪽 번호, 머리말·꼬리말, 감추기, 메모는 글 자리를 차지하지 않지만 문단의 컨트롤 목록에 끼거나 빠져, 같은 문단에 달린 것(그림·
+// 표·각주)의 순번이 밀린다. 커서·선택, 고른 그림·표, 지킴이가 모두 이 셈을 쓴다.
 
-/** 묶음과 그 답이 민 것(차례대로 맞춘다). 그림은 명령과 답의 그림으로, 쪽 컨트롤은 답에 실린 것으로 안다. */
+/** 묶음과 그 답이 민 것(차례대로 맞춘다). 그림은 명령과 답의 그림으로, 쪽 컨트롤과 빈 글로 바꿔 사라진 메모는 답에 실린 것으로 안다. */
 export function shiftsOf(cmds: readonly EditCmd[], result: EditResult): ControlShift[] {
   const [cmd] = cmds;
   if (cmds.length === 1 && cmd.kind === 'InsertPicture') return result.picture ? [{ at: result.picture, delta: 1 }] : [];
@@ -139,6 +139,8 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
     case 'ReplaceRange': {
       const { start, end, text } = cmd;
       const d = start.cell.length;
+      // 빈 글로 바꾸면 거기 걸린 메모도 사라져 뒤에 달린 것의 순번이 당겨진다.
+      if (pos.cell.length > d) return result ? shiftAll(pos, shiftsOf([cmd], result)) : pos;
       if (!onPath(pos, start) || pos.cell.length !== d || paraAt(pos, d) !== paraAt(start, d) || pos.offset <= start.offset) return pos;
       return { ...pos, offset: pos.offset < end.offset ? start.offset : pos.offset + [...text].length - (end.offset - start.offset) };
     }

@@ -46,7 +46,7 @@ use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
 use super::rich::{Carry, NextLook};
 use super::seam::{self, Seam};
-use crate::protocol::{CaretSpot, EditCmd, ErrorCode, PicName, TextPos};
+use crate::protocol::{CaretSpot, ControlShift, EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
 pub const UNDO_MAX_FRAGMENTS: usize = 32;
@@ -290,11 +290,12 @@ impl UndoStack {
         self.enforce_limits(core);
     }
 
-    /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 커서를 지키는 것이면, 지금 `spot`에 있는 커서가 그 뒤에 있을 자리.
-    pub(crate) fn held_caret(&self, redo: bool, spot: &CaretSpot) -> Option<CaretSpot> {
-        let g = if redo { self.redo.last() } else { self.undo.last() }.filter(|g| g.held)?;
+    /// 방금 되돌린(`redo`면 다시 한) 묶음이 커서를 지키는 것이면, 그 전에 `spot`에 있던 커서가 이제 있을 자리. `shifts`는 그 일이 민
+    /// 컨트롤 순번이다.
+    pub(crate) fn held_caret(&self, redo: bool, spot: &CaretSpot, shifts: &[ControlShift]) -> Option<CaretSpot> {
+        let g = if redo { self.undo.last() } else { self.redo.last() }.filter(|g| g.held)?;
         let cmds = g.items.iter().map(|a| &a.forward);
-        Some(if redo { held::follow(spot, cmds, false) } else { held::follow(spot, cmds.rev(), true) })
+        Some(if redo { held::follow(spot, cmds, shifts, false) } else { held::follow(spot, cmds.rev(), shifts, true) })
     }
 
     /// 앞의 답 뒤로 메모리 때문에 버린 되돌릴 묶음 수. 묶음이 많아(`UNDO_MAX_GROUPS`) 밀려난 것은 세지 않는다.
@@ -429,7 +430,9 @@ impl UndoStack {
             if let Err(e) = step {
                 // 되돌린 명령을 다시 실행해 묶음 뒤 상태로 맞춘다.
                 let mut ok = true;
+                journal.watch = group.before.watch(core, group.items[undone..].iter().map(|a| &a.forward));
                 for i in undone..group.items.len() {
+                    journal.watch.see(core, &group.items[i].forward);
                     match again(core, journal, pics, &group, i) {
                         Ok(again) => edit::discard_undo(core, &again.undo),
                         Err(re) => {
@@ -466,6 +469,7 @@ impl UndoStack {
             return Ok(None);
         };
         self.after_history = true;
+        journal.watch = group.before.watch(core, group.items.iter().map(|a| &a.forward));
         journal.set_plan(hold::plan(core, group.items.iter().map(|a| &a.forward)));
         journal.redraw_once(group.items.iter().all(|a| deco::only(&a.forward)));
         let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
@@ -477,6 +481,7 @@ impl UndoStack {
             let looks = if typed { looks_at(core, k) } else { 0 };
             let run = &group.items[k..k + looks.max(1)];
             let stop = (0..run.len()).find_map(|i| Some((i, self.injected_failure(k + i)?)));
+            run.iter().for_each(|a| journal.watch.see(core, &a.forward));
             let step = match stop {
                 stop if looks > 0 => redo_looks(core, journal, run, stop.map(|(i, _)| i)),
                 Some((_, e)) => Err(e),
@@ -505,7 +510,10 @@ impl UndoStack {
                 }
             }
         }
+        // 늘인 표는 배치 끝에서 다시 한 명령의 앞 상태부터 새로 셈한다(`host_row`).
+        let grown = std::mem::take(&mut journal.grown);
         journal.restore(&group.after);
+        journal.grown = grown;
         // 서식까지 붙인 것은 마지막에 입힌 모양이 붙인 글 가운데에서 끝날 수 있다.
         let end = group.next.as_ref().map(|n| &n.at).or(fresh.last().map(|a| &a.caret));
         let caret = end.unwrap_or(&group.caret_before).clone();
@@ -728,6 +736,48 @@ mod tests {
                 assert!(e.export_for_save().unwrap().r1 == before, "{why}: 하기 전 그대로");
                 assert_eq!((e.journal(), e.history.len(), e.history.fragments()), (&journal, (0, 0), 0), "{why}");
                 assert_gone(&mut e, &ids);
+            }
+        }
+    }
+
+    /// 글자처럼 놓인 표를 키운 묶음이 되돌리기나 다시 하기 도중에 실패해도 표의 높이와 그 줄, 뒤 문단의 자리가 하기 전 그대로다. 모양을
+    /// 되돌리면 표가 든 문단이 통째로 옛 값이 되므로 다시 맞춰야 한다.
+    #[test]
+    fn a_grown_table_survives_failing_undo_and_redo() {
+        use crate::protocol::{CellStep, CharProps};
+        use crate::testkit::inline_table;
+        use rhwp::model::{control::Control, paragraph::Paragraph};
+        let o = inline_table(&edit_fixture(EditFixture::Table), false);
+        let at = |cell, offset| TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell, para: 0 }] };
+        let props = |props| EditCmd::FormatChars { start: at(2, 0), end: at(2, 2), props };
+        let cmds = [
+            EditCmd::InsertText { at: at(3, 1), text: "긴 글 ".repeat(40) },
+            props(CharProps { size: Some(3000), ..CharProps::default() }),
+            props(CharProps { strike: Some(true), ..CharProps::default() }),
+            EditCmd::InsertText { at: at(2, 1), text: "끝말".into() },
+        ];
+        // 표의 높이와 본문 문단마다의 줄 자리.
+        let placed = |e: &DocEngine| {
+            let paras = &e.core.document().sections[0].paragraphs;
+            let Control::Table(t) = &paras[1].controls[0] else { panic!("표") };
+            let rows = |p: &Paragraph| p.line_segs.iter().map(|l| (l.vertical_pos, l.line_height)).collect::<Vec<_>>();
+            (t.common.height, paras.iter().map(rows).collect::<Vec<_>>())
+        };
+        for redo in [false, true] {
+            for k in 0..cmds.len() {
+                let mut e = DocEngine::open(&o).expect("열기");
+                let received = placed(&e);
+                e.apply(&cmds, 0).expect("고침");
+                assert!(placed(&e).0 > received.0 + 1000, "표가 자란다");
+                if redo {
+                    e.undo(10_000).unwrap().unwrap();
+                    assert_eq!(placed(&e), received);
+                }
+                let was = placed(&e);
+                e.history.fail_after = Some(k);
+                let failed = if redo { e.redo(20_000) } else { e.undo(20_000) };
+                assert_eq!(failed.unwrap_err().code, ErrorCode::EditFailed);
+                assert_eq!(placed(&e), was, "redo={redo} {k}");
             }
         }
     }

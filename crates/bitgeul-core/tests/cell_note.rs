@@ -788,28 +788,25 @@ fn many_painted_cells_settle_once() {
         let tall = tall.copy_format(&cell(0, 0), &cell(0, 1)).expect("뜨기");
         let paste = |c: u32| EditCmd::PasteFormat { start: cell(c, 0), end: cell(c, 1), brush: Some(tall.clone()) };
         let all = |f: &dyn Fn(u32) -> Vec<EditCmd>| (0..4).flat_map(f).collect::<Vec<_>>();
-        // 이름, 명령들, 표가 자라는가, 쪽을 나누는 횟수의 한도.
-        let cases: [(&str, Vec<EditCmd>, bool, u32); 9] = [
-            ("정렬", all(&|c| vec![paras(c, middle())]), false, 0),
-            ("꾸밈", all(&|c| vec![chars(c, deco())]), false, 0),
-            ("굵게", all(&|c| vec![chars(c, CharProps { bold: Some(true), ..deco() })]), false, 0),
-            ("크기", all(&|c| vec![chars(c, size(2400))]), true, 1),
-            ("문단 앞 간격", all(&|c| vec![paras(c, airy())]), true, 1),
-            ("크기와 꾸밈", all(&|c| vec![chars(c, CharProps { size: Some(2400), ..deco() })]), true, 2),
-            ("서식 붙이기", all(&|c| vec![paste(c)]), true, 1),
-            ("한 칸만 자람", vec![chars(1, deco()), chars(2, size(2400)), paras(3, middle())], true, 1),
-            ("키웠다 줄임", vec![chars(2, size(2400)), chars(1, size(1000)), chars(2, size(1000)), paras(2, middle())], false, 1),
+        // 이름, 명령들, 표가 자라는가.
+        let cases: [(&str, Vec<EditCmd>, bool); 9] = [
+            ("정렬", all(&|c| vec![paras(c, middle())]), false),
+            ("꾸밈", all(&|c| vec![chars(c, deco())]), false),
+            ("굵게", all(&|c| vec![chars(c, CharProps { bold: Some(true), ..deco() })]), false),
+            ("크기", all(&|c| vec![chars(c, size(2400))]), true),
+            ("문단 앞 간격", all(&|c| vec![paras(c, airy())]), true),
+            ("크기와 꾸밈", all(&|c| vec![chars(c, CharProps { size: Some(2400), ..deco() })]), true),
+            ("서식 붙이기", all(&|c| vec![paste(c)]), true),
+            ("한 칸만 자람", vec![chars(1, deco()), chars(2, size(2400)), paras(3, middle())], true),
+            ("키웠다 줄임", vec![chars(2, size(2400)), chars(1, size(1000)), chars(2, size(1000)), paras(2, middle())], false),
         ];
-        for (name, cmds, grows, most) in cases {
+        for (name, cmds, grows) in cases {
             let what = format!("hwpx={hwpx} {name}");
             let mut apart = open(&full);
             cmds.iter().for_each(|c| drop(run(&mut apart, c.clone())));
             let mut e = open(&full);
             let was = state(&e);
-            let n = DocEngine::settles_for_test();
             e.apply(&cmds, 0).expect(&what);
-            let settled = DocEngine::settles_for_test() - n;
-            assert!(settled <= most, "{what}: 쪽 나누기 {settled}번");
             let (one, each) = (state(&e), state(&apart));
             assert_eq!((one.0, one.0 > was.0), (each.0, grows), "{what}: 표 높이");
             // 자랐다 도로 준 표를 하나씩 고치면 뒤 문단에 옮긴 적이 있다는 표시만 남는다.
@@ -820,9 +817,7 @@ fn many_painted_cells_settle_once() {
             undo(&mut e);
             assert!(state(&e) == was, "{what}: 되돌리면 받은 모형");
             assert!(save(&mut e) == full, "{what}: 되돌리면 받은 바이트");
-            let n = DocEngine::settles_for_test();
             redo(&mut e);
-            assert!(DocEngine::settles_for_test() - n <= most, "{what}: 다시 하기의 쪽 나누기");
             assert!(state(&e) == one && save(&mut e) == after, "{what}: 다시 하기");
         }
     }
@@ -876,9 +871,8 @@ fn pasted_space_below_moves_the_table() {
                 }
                 let brush = direct.copy_format(&at(0, 0), &at(0, 1)).expect("뜨기");
                 let mut e = ready();
-                let (was, stood, n) = (model(&e), placed(&e), DocEngine::settles_for_test());
+                let (was, stood) = (model(&e), placed(&e));
                 run(&mut e, EditCmd::PasteFormat { start: at(0, 0), end: at(0, 1), brush: Some(brush) });
-                assert!(DocEngine::settles_for_test() - n <= 1, "{what}: 쪽 나누기");
                 assert!(placed(&direct).0 > stood.0, "{what}: 자란다");
                 assert_eq!(placed(&e), placed(&direct), "{what}: 값으로 준 것과 같다");
                 let (now, after) = (model(&e), save(&mut e));

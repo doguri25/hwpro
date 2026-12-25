@@ -343,7 +343,8 @@ export interface EditResult { docId: DocId; revision: number; caret: Caret; page
   ran?: EditCmd[];
   /** `PasteFormat`·`PasteRich`가 빼고 입힌 것. */
   leftOut?: LeftOut[];
-  /** 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다. */
+  /** 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령, 메모가 걸린 글을 빈 글로 바꾸는 명령과 그 되돌리기·다시 하기가 민 컨트롤
+   * 순번. 차례대로 하나씩 맞춘다. `caret`은 이미 맞춘 자리다. */
   shifts?: ControlShift[] }
 /** `at`에 컨트롤이 끼었거나(1. 그 순번부터 뒤가 밀린다) `at`의 것이 빠졌다(-1. 그 뒤가 당겨진다). */
 export interface ControlShift { at: PicRef; delta: 1 | -1 }

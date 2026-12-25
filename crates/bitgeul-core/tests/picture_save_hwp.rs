@@ -108,19 +108,10 @@ fn save_case(hwpx: bool, spot: Spot, placement: Placement) -> Result<(), String>
     Ok(())
 }
 
-/// rhwp가 R1 자체를 다시 읽어도 엔진과 다르게 그리는 경우(병합과 무관): hwpx 쪽 가운데 둘러싸기 그림의 어울림 띠
-/// 줄(문단 10~12)이 다시 연 R1에서 그림을 비켜 가지 않는다. 따로 `hwpx_wrap_middle_reopens_same_svg`(ignore)로 둔다.
-fn r1_itself_differs(hwpx: bool, spot: Spot, placement: Placement) -> bool {
-    hwpx && matches!(spot, Spot::BodyMiddle) && placement == Placement::Wrap
-}
-
 fn run_all(hwpx: bool) {
     let mut failed = Vec::new();
     for spot in SPOTS {
         for placement in PLACEMENTS {
-            if r1_itself_differs(hwpx, spot, placement) {
-                continue;
-            }
             if let Err(why) = save_case(hwpx, spot, placement) {
                 failed.push(format!("{spot:?}/{placement:?}: {why}"));
             }
@@ -137,12 +128,6 @@ fn hwp_insert_picture_then_save() {
 #[test]
 fn hwpx_insert_picture_then_save() {
     run_all(true);
-}
-
-#[test]
-#[ignore = "T3b: rhwp가 hwpx R1을 다시 읽으면 둘러싸기 그림 옆 어울림 띠 줄이 그림을 비켜 가지 않는다(병합본 = 다시 읽은 R1, 보고 참고)"]
-fn hwpx_wrap_middle_reopens_same_svg() {
-    save_case(true, Spot::BodyMiddle, Placement::Wrap).unwrap();
 }
 
 /// 엔진 길(병합 → 단위 검사 → 검증)로 같은 것을 본다.
@@ -245,22 +230,12 @@ fn hancom_like_insert_matches_engine() {
     let mut failed = Vec::new();
     for spot in SPOTS {
         for placement in PLACEMENTS {
-            if matches!(spot, Spot::BodyMiddle) && placement == Placement::Wrap {
-                continue; // `hancom_like_wrap_insert_verifies`
-            }
             if let Err(why) = hancom_like_case(spot, placement) {
                 failed.push(format!("{spot:?}/{placement:?}: {why}"));
             }
         }
     }
     assert!(failed.is_empty(), "실패:\n{}", failed.join("\n"));
-}
-
-/// 둘러싸기 그림이 쪽 가운데: 이식한 표 문단(문단 6)의 rhwp 줄이 한/글 저장 줄로 읽혀 쪽 수가 R1과 다르다.
-#[test]
-#[ignore = "T3b: 표지 없는 원본에서 R1 줄 배치를 이식한 표 문단이 한/글 저장 줄로 읽혀 쪽 수가 R1과 다르다(보고 참고)"]
-fn hancom_like_wrap_insert_verifies() {
-    hancom_like_case(Spot::BodyMiddle, Placement::Wrap).unwrap();
 }
 
 #[test]

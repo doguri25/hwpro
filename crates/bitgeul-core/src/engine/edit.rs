@@ -20,7 +20,6 @@ use super::cell;
 use super::erase;
 use super::error::EngineError;
 use super::format::{self, Saves};
-use super::host_row;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::left_marks;
 use super::look::{keeping_space_marks, look_to_split, look_to_type, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
@@ -455,7 +454,6 @@ pub(crate) fn exec(
         // 모양 명령은 본문·칸 모두 `format.rs`가 실행한다(잠금은 `DocEngine::exec_format`이 거른다).
         return format::exec_plain(core, journal, cmd);
     }
-    host_row::before_edit(core, journal, Some(&start_pos(cmd)))?;
     if table::is_table_cmd(cmd) {
         // 칸 안 새 표(`TableCreate.at`이 칸 자리)도 칸 명령이 아니다(다시 하기가 여기로 온다, M3e T7).
         return table::exec_table(core, journal, cmd).map(|(a, _)| a);
@@ -485,6 +483,13 @@ fn joined_or_split(cmd: &EditCmd) -> Option<(&TextPos, (u32, u32))> {
         EditCmd::DeleteRange { from, to } => Some((from, (para(from), para(to)))),
         EditCmd::ReplaceRange { start, .. } => Some((start, (para(start), para(start)))),
         _ => None,
+    }
+}
+
+/// 문단의 줄과 그 뒤 문단의 자리를 다시 잰다. 실패하면 로그만 남긴다.
+pub(super) fn remeasure(core: &mut DocumentCore, at: &TextPos) {
+    if let Err(e) = swap::reflow(core, at) {
+        eprintln!("빛글: 줄 다시 재기 실패: {}", e.detail);
     }
 }
 
@@ -1025,7 +1030,6 @@ pub(crate) fn exec_undo(
         put_looks(core, &at, std::slice::from_ref(look))?;
         return Ok(at);
     }
-    host_row::before_edit(core, journal, undo_pos(u))?;
     if undo_pos(u).is_some_and(|p| !p.cell.is_empty()) {
         return cell::exec_undo(core, journal, u);
     }

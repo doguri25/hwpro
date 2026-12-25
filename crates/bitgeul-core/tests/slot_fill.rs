@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use bitgeul_core::engine::{DocEngine, Rich};
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT};
 use bitgeul_core::protocol::{Align, CellStep, CharProps, EditCmd, ErrorCode, ParaProps, TextPos};
-use bitgeul_core::testkit::{box_fixture, edit_fixture, mark_field_ends, short_tables, BoxSpot, EditFixture};
+use bitgeul_core::testkit::{box_fixture, edit_fixture, inline_table, inner_table, mark_field_ends, short_tables, BoxSpot, EditFixture};
 use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::model::control::{Control, Field, FieldType};
 use rhwp::model::paragraph::{CharShapeRef, Paragraph};
@@ -1373,6 +1373,10 @@ fn a_paragraph_with_the_guide_put_back_is_saved_without_lines() {
 
 /// 문서의 표마다 표 높이와 칸 높이들(안쪽 표까지).
 fn heights(o: &[u8]) -> Vec<u32> {
+    heights_in(&open(o))
+}
+
+fn heights_in(e: &DocEngine) -> Vec<u32> {
     fn walk(p: &Paragraph, out: &mut Vec<u32>) {
         for c in &p.controls {
             match c {
@@ -1392,7 +1396,7 @@ fn heights(o: &[u8]) -> Vec<u32> {
         }
     }
     let mut out = Vec::new();
-    open(o).core_for_test().document().sections[0].paragraphs.iter().for_each(|p| walk(p, &mut out));
+    e.core_for_test().document().sections[0].paragraphs.iter().for_each(|p| walk(p, &mut out));
     out
 }
 
@@ -1441,6 +1445,54 @@ fn emptying_a_slot_keeps_the_height_of_its_table() {
         }
     }
     assert!(bad.is_empty(), "{all}벌 가운데 {}벌의 표 높이:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// 글자처럼 놓인 표의 칸에서 틀을 비우고 옆 글자를 키워도, 줄 수가 그대로면 저장은 적힌 높이를 지킨다. 화면의 표도 그대로다. 줄이 늘면
+/// 둘 다 자란다.
+#[test]
+fn an_emptied_slot_leaves_an_inline_table_as_it_is_saved() {
+    let mut bad = Vec::new();
+    for (kind, x) in [(Kind::Hwp, false), (Kind::Hwpx, true)] {
+        let form = ("성명: ", &["이름"][..], " 귀하");
+        let (o, p) = doc(At::Cell, kind, form);
+        let s = first(form).0;
+        let mut e = open(&o);
+        e.apply(&[insert(&p, s, VALUE)], 0).expect("채우기");
+        // 넉넉히 적힌 표: 키운 글자가 줄을 조금 넘겨도 rhwp가 적힌 높이에 눌러 담는다.
+        let core = e.core_mut_for_test();
+        let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+        t.cells.iter_mut().for_each(|c| c.height = 6206);
+        t.common.height = 6206 * u32::from(t.row_count);
+        let high = t.common.height.to_le_bytes();
+        if let Some(raw) = t.raw_ctrl_data.get_mut(16..20) {
+            raw.copy_from_slice(&high);
+        }
+        let given = if x { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기");
+        let o = inner_table(inline_table(&given, x), x);
+        let empty = delete(&p, s, s + VALUE.chars().count());
+        let big = |n: u32| EditCmd::FormatChars { start: p.clone(), end: TextPos { offset: n, ..p.clone() }, props: CharProps { size: Some(6500), ..CharProps::default() } };
+        for (name, cmds) in [("비우고 키우기", vec![empty.clone(), big(1)]), ("키우고 비우기", vec![big(1), empty.clone()]), ("키우기만", vec![big(1)])] {
+            let what = format!("{kind:?} {name}");
+            let mut e = open(&o);
+            let was = heights_in(&e)[0];
+            for (i, c) in cmds.into_iter().enumerate() {
+                e.apply(&[c], i as u64 * 10_000).unwrap_or_else(|r| panic!("{what}: {r:?}"));
+            }
+            assert_eq!(para(e.core_for_test(), &p).line_segs.len(), 1, "{what}: 줄 수");
+            let (now, saved) = (heights_in(&e)[0], heights(&save(&mut e))[0]);
+            if (now, saved) != (was, was) {
+                bad.push(format!("{what}: 표 {was} 화면 {now} 저장본 {saved}"));
+            }
+            e.apply(&[insert(&p, 0, &"긴 글 ".repeat(40))], 30_000).expect("줄 늘리기");
+            let (now, saved) = (heights_in(&e)[0], heights(&save(&mut e))[0]);
+            if now != saved || now <= was + 1000 {
+                bad.push(format!("{what} 줄 늘리기: 표 {was} 화면 {now} 저장본 {saved}"));
+            }
+            undo_all(&mut e);
+            assert!(save(&mut e) == o, "{what}: 되돌린 저장본 = 받은 파일");
+        }
+    }
+    assert!(bad.is_empty(), "{}건\n{}", bad.len(), bad.join("\n"));
 }
 
 /// 용지를 바꾼 문서에서 칸의 틀을 비워도, 비운 뒤에 용지를 바꿔도 저장된다.

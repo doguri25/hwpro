@@ -631,8 +631,7 @@ pub(super) fn apply(core: &mut DocumentCore, t: &Target, stroke: &Stroke) -> Res
         Stroke::Para { id, wrap, .. } => {
             let done = core.set_cell_para_shape_id_by_path(s, para, &path, *id);
             // 줄 나누는 방식만 달라지면 겹친 표의 칸은 줄을 재지 않고, 1단계 칸은 줄은 재지만 뒤 문단의 자리를 맞추라는 표시
-            // (`cell_format_vpos_dirty`)를 켜지 않는다. 빈 범위에 글자 모양을 주면 모양은 그대로 두고 줄을 재며 표시도 켠다. 문단은 읽기만
-            // 한다: 고치려고 열면 rhwp가 뒤 문단의 자리를 바로 맞추고 표시를 지워, 칸이 바뀐 것을 알 수 없다(`format.rs`의 `cell_frames`).
+            // (`cell_format_vpos_dirty`)를 켜지 않는다. 빈 범위에 글자 모양을 주면 모양은 그대로 두고 줄을 재며 표시도 켠다.
             let shape = if *wrap {
                 let own = format::paragraph(core, &t.pos)?;
                 own.char_shapes.first().filter(|_| !own.text.is_empty()).map(|r| r.char_shape_id)

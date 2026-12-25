@@ -9,10 +9,11 @@
 use rhwp::model::paragraph::CharShapeRef;
 use rhwp::{DocumentCore, HwpError};
 
+use super::band::Beside;
 use super::edit;
 use super::erase;
 use super::error::EngineError;
-use super::host_row::HostRow;
+use super::host_row::{self, HostRow, Watch};
 use super::journal::EditJournal;
 use super::look::{self, Look};
 use super::marks;
@@ -25,7 +26,7 @@ use crate::protocol::{EditCmd, EditResult, TextPos};
 
 /// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라). `text`는 실패했을 때 되돌려 넣으려고 들고 있다.
 /// `after`가 있으면 `at`에 달린 그 각주 번호의 뒤에 넣은 것이다. `saved`는 머리말·꼬리말·각주일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
-/// `row`는 표의 칸일 때 넣기 전의 표 높이와 줄이다.
+/// `row`는 표의 칸일 때 넣기 전의 표 높이와 줄이고, `beside`는 둘러싸기 그림 옆의 본문일 때 넣기 전의 줄들이다.
 /// `runs`는 서식까지 붙인 바로 뒤라 붙이는 자리의 모양을 입혔을 때, 넣기 전 문단의 글자 모양 구간이다.
 #[derive(Debug, Clone)]
 pub(crate) struct Composition {
@@ -37,6 +38,7 @@ pub(crate) struct Composition {
     /// 넣으면 잃는 문단 모양(`look::look_to_type`). 임시 글을 지울 때 되살린다.
     pub look: Option<Look>,
     pub row: Option<HostRow>,
+    pub beside: Option<Beside>,
     pub runs: Option<Vec<CharShapeRef>>,
 }
 
@@ -170,23 +172,39 @@ impl DocEngine {
         let row = match old.as_ref().and_then(|o| o.row.clone()) {
             Some(row) if !text.is_empty() && row.holds(at) => Some(row),
             held => {
-                held.map_or(Ok(()), |row| row.put(&mut self.core)).map_err(|e| (e, true))?;
+                if let Some(row) = held {
+                    row.put(&mut self.core).map_err(|e| (e, true))?;
+                    // 새 글이 다른 칸에 들어간다. rhwp가 견줄 높이를 옛 글이 없는 것으로 새로 잰다.
+                    let again = host_row::finish(&mut self.core, &mut self.journal);
+                    again.and_then(|()| self.core.begin_batch_native().map(drop).map_err(rhwp_err("조합 배치"))).map_err(|e| (e, true))?;
+                }
                 HostRow::of(&self.core, at)
             }
         };
+        // 조합을 이어 가면 옆의 줄은 늘 처음 넣기 전의 것에서 새로 맞춘다.
+        let beside = match old.as_ref().and_then(|o| o.beside.clone()) {
+            Some(held) => {
+                held.put(&mut self.core).map_err(|e| (e, true))?;
+                Some(held).filter(|h| h.holds(at)).or_else(|| Beside::at(&self.core, at))
+            }
+            None => Beside::at(&self.core, at),
+        };
+        self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref());
+        self.journal.watch.see(&self.core, cmd);
         let look = look::look_to_type(&self.core, at);
         let inserted = self.insert_new(cmd, at, after, text);
         match inserted {
             Ok((saved, runs)) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, runs });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, runs });
                 }
                 Ok(true)
             }
             Err(e) => {
                 let Some(old) = old else { return Err((e, false)) };
-                // 옛 임시 글을 되돌려 놓는다. 되돌리면 문서·칸이 처음과 같다.
+                // 옛 임시 글을 되돌려 놓는다. 되돌리면 문서·칸이 처음과 같다. 누름틀에 넣으면 구역을 통째로 다시 조판할 수 있어 표를 다시 맞춘다.
+                self.journal.watch.lose();
                 match put(&mut self.core, &self.journal, &old.at, old.after, &old.text) {
                     Ok(()) => {
                         self.composition = Some(old);
@@ -215,6 +233,7 @@ impl DocEngine {
         let look = self.history.next_look(at).and_then(|n| n.follow(&self.core, cmd));
         let runs = look.as_ref().map(|_| format::paragraph(&self.core, at).map(|p| p.char_shapes.clone())).transpose()?;
         put(&mut self.core, &self.journal, at, after, text)?;
+        look.iter().for_each(|look| self.journal.watch.see(&self.core, look));
         if let Some(Err(e)) = look.map(|look| brush::dress(&mut self.core, &look)) {
             // 임시 글은 들어갔다: 모양만 앞 글자의 것으로 보인다.
             eprintln!("빛글: 조합 글 모양 입히기 실패: {}", e.detail);
@@ -226,7 +245,9 @@ impl DocEngine {
     pub fn clear_composition(&mut self) -> Result<bool, EngineError> {
         let Some(old) = self.composition.clone() else { return Ok(false) };
         self.begin_batch()?;
-        let result = take(&mut self.core, &old).and_then(|()| old.row.as_ref().map_or(Ok(()), |row| row.put(&mut self.core)));
+        let result = take(&mut self.core, &old)
+            .and_then(|()| old.row.as_ref().map_or(Ok(()), |row| row.put(&mut self.core)))
+            .and_then(|()| old.beside.as_ref().map_or(Ok(()), |b| b.put(&mut self.core)));
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 비우기 배치 끝내기 실패: {}", e.detail);
         }
