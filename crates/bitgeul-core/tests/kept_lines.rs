@@ -211,6 +211,20 @@ fn a_right_tab_paragraph_keeps_every_line_in_place() {
 
 const LONG: &str = "가나다라마 바사아자차 카타파하가 나다라마바 사아자차카 타파하가나 다라마바사 아자차카타 ";
 
+/// 문단 0의 오른쪽에 그림을 놓는다. `y`는 종이 위에서의 자리.
+fn put_picture(doc: &mut DocumentCore, y: i32) {
+    doc.insert_picture_native(0, 0, 0, &[], &png_bytes(80, 60), 18_000, 14_000, 80, 60, "png", "", Some(33_000), Some(y)).unwrap();
+}
+
+/// 한/글이 적은 문서처럼, 문단 0의 그림 곁의 줄을 그림 곁의 너비로 적어 둔다. 받은 줄이 본문 폭이면 고치지 않은 문단의 줄도 그대로 본문 폭이다.
+fn lay_beside(doc: &mut DocumentCore) {
+    doc.delete_text_native(0, 0, 0, 0).unwrap();
+    for p in &mut doc.document_mut().sections[0].paragraphs {
+        p.layout_float_band = false;
+        p.line_segs.iter_mut().for_each(|l| l.tag &= !(1 << 31));
+    }
+}
+
 /// 문단 0이 오른쪽에 그림을 품고, 문단 0·1·2가 그 왼쪽을 채우고, 문단 3에는 위 간격이 있는 문서. `tail`은 문단 2의 글.
 fn beside_doc(tail: &str, hwpx: bool) -> Vec<u8> {
     let mut doc = doc_of(&[LONG, LONG, tail, "제목"]);
@@ -218,7 +232,8 @@ fn beside_doc(tail: &str, hwpx: bool) -> Vec<u8> {
     let shape = d.doc_info.para_shapes[d.sections[0].paragraphs[3].para_shape_id as usize].clone();
     d.doc_info.para_shapes.push(ParaShape { spacing_before: 1_000, raw_data: None, ..shape });
     d.sections[0].paragraphs[3].para_shape_id = d.doc_info.para_shapes.len() as u16 - 1;
-    doc.insert_picture_native(0, 0, 0, &[], &png_bytes(80, 60), 18_000, 14_000, 80, 60, "png", "", Some(33_000), Some(8_504)).unwrap();
+    put_picture(&mut doc, 8_504);
+    lay_beside(&mut doc);
     export(&DocumentCore::from_bytes(&export(&doc, hwpx)).unwrap(), hwpx)
 }
 
@@ -239,6 +254,7 @@ fn a_right_tab_paragraph_beside_a_picture_stays_beside_it() {
         let s = &mut doc.document_mut().sections[0];
         s.raw_stream = None;
         tabbed(&mut s.paragraphs[1], 4_000);
+        lay_beside(&mut doc);
         let mut e = open(&export(&doc, hwpx), hwpx);
         let tab = |e: &DocEngine| e.core_for_test().document().sections[0].paragraphs[1].tab_extended.clone();
         let had = tab(&e);
@@ -262,11 +278,14 @@ fn undoing_a_delete_of_many_right_tab_paragraphs_keeps_their_places() {
         let long = LONG.repeat(4);
         let mut doc = doc_of(&["가나", "가나", "가나", "가나", "가나", &long]);
         if picture {
-            doc.insert_picture_native(0, 0, 0, &[], &png_bytes(80, 60), 18_000, 14_000, 80, 60, "png", "", Some(33_000), Some(8_504)).unwrap();
+            put_picture(&mut doc, 8_504);
         }
         let s = &mut doc.document_mut().sections[0];
         s.raw_stream = None;
         s.paragraphs[1..5].iter_mut().for_each(|p| tabbed(p, 4_000));
+        if picture {
+            lay_beside(&mut doc);
+        }
         let o = export(&DocumentCore::from_bytes(&export(&doc, hwpx)).unwrap(), hwpx);
         let mut e = open(&o, hwpx);
         let tabs = |e: &DocEngine| e.core_for_test().document().sections[0].paragraphs.iter().map(|p| p.tab_extended.clone()).collect::<Vec<_>>();
@@ -331,7 +350,7 @@ fn text_above_a_picture_can_still_lose_its_last_row() {
         let first = doc_of(&[&long]).document().sections[0].paragraphs[0].line_segs[1].text_start;
         let text: String = long.chars().take(first as usize).collect();
         let mut doc = doc_of(&[&text]);
-        doc.insert_picture_native(0, 0, 0, &[], &png_bytes(80, 60), 18_000, 14_000, 80, 60, "png", "", Some(33_000), Some(8_504 + 1_600)).unwrap();
+        put_picture(&mut doc, 8_504 + 1_600);
         let o = export(&DocumentCore::from_bytes(&export(&doc, hwpx)).unwrap(), hwpx);
         let mut e = open(&o, hwpx);
         e.apply(&[insert(&at(0, first), "가")], 0).unwrap();
