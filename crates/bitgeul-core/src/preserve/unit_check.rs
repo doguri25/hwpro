@@ -24,6 +24,11 @@
 //! 머리말·꼬리말 안의 개체(14절, hwpx만): 그림 같은 개체 때문에 O ≠ R0'인 머리말·꼬리말은 개체를 도려낸 넷이 앞 문단의 규칙을 모두
 //! 지키고, 도려낸 개체의 수가 넷 다 같으며, 저마다 병합본 = O(바이트까지)이고 R1 = R0'(줄 배치까지)일 때 받는다.
 //!
+//! 미주의 글(글자리 넓히기 18절, hwpx만): 미주 하나만 든 `ctrl`에서 문단 안의 컨트롤을 모두 도려내면 O = R0'인 것을 받는다. 도려낸
+//! 컨트롤은 병합본 = O(바이트까지)이고 R1 = R0'(줄 배치까지), 첫 문단 앞과 마지막 문단 뒤(번호와 모양)도 그렇다. R1이 R0'와 글까지
+//! 같은 문단(앞과 뒤에서 이어 짝지은 것)은 줄 배치만 빼고 병합본 = O 바이트이고, 줄 배치는 R1이 옮겼을 때만 R1 것이다. 나머지
+//! 문단은 병합본 = R1이다. 문단이 쓰는 모양 번호는 O의 그 미주에 있던 것뿐이어야 한다(`note_ok`. 병합의 셈을 부르지 않는다).
+//!
 //! 글상자(글자리 넓히기): 짝지은 그리기 개체 마디는 표와 다르게 본다. 도형의 자기 부분은 가림 없이 병합본 = O(바이트)이고 R1 =
 //! R0'여야 하며, 글상자 목록 머리도 문단 수만 빼고 그렇다(`Trees::frame_kept`). O = R0'라도 R1의 것을 받지 않는다. 문단들은 칸 문단과
 //! 똑같이 편집 지도로 짝지어 걷는다.
@@ -78,7 +83,7 @@
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`. 그래도 안에서 난 패닉은 `Structure{0, 0}`).
 
 use std::borrow::Borrow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 use std::ops::Range;
 
@@ -405,6 +410,10 @@ trait Trees {
     fn objects_ok(&self, _n: Four<'_>, _at: UnitAt<'_>, _wide: bool) -> bool {
         false
     }
+    /// 글 문단만 고친 미주 마디인가: 번호·모양·컨트롤은 원본 바이트이고 글은 R1이다. 수식을 다르게 쓰는 형식(hwpx)에만 있다.
+    fn note_ok(&self, _n: Four<'_>) -> bool {
+        false
+    }
     /// 그리기 개체나 그 글상자 목록 머리의 자기 부분: 병합본 = O가 바이트까지 같고(줄 배치도 가리지 않는다) R1 = R0'인가. 목록이면
     /// 문단 수를 적은 곳과 문단 사이 조각의 수는 보지 않는다.
     fn frame_kept(&self, n: Four<'_>) -> bool;
@@ -493,6 +502,7 @@ impl<T: Trees> Walk<'_, T> {
                         || self.t.emptied_ok(n, c)
                         || ((self.plain(c) || self.t.numbers_ok(c)) && self.kept(c))
                         || self.t.objects_ok(c, self.at, self.wide)
+                        || self.t.note_ok(c)
                 }
             }
         })
@@ -1610,7 +1620,149 @@ fn cut_objects(s: &str) -> Option<(String, Vec<&str>)> {
     open.is_none().then_some((text, out))
 }
 
+/// 미주 하나만 든 `ctrl` 글을 가른 것.
+struct NoteCut<'a> {
+    /// 첫 문단 앞, 마지막 문단 뒤.
+    frame: (&'a str, &'a str),
+    /// 문단마다: 안의 컨트롤을 `<obj/>`로 바꾼 글, 컨트롤 글들.
+    paras: Vec<(String, Vec<&'a str>)>,
+}
+
+/// `ctrl > endNote > subList > p…` 하나뿐인 꼴만 가른다. 문단 사이에는 빈칸만 있어야 한다.
+fn cut_note(s: &str) -> Option<NoteCut<'_>> {
+    const FRAME: [&str; 3] = ["ctrl", "endNote", "subList"];
+    const CONTROLS: [&str; 17] = [
+        "tbl", "pic", "rect", "line", "ellipse", "arc", "polygon", "curve", "connectLine", "container", "equation", "ole",
+        "chart", "textart", "video", "ctrl", "secPr",
+    ];
+    let mut path: Vec<&str> = Vec::new();
+    // 연 틀의 수, 지금 문단의 (글, 컨트롤들), 지금 컨트롤의 (시작, 그 깊이), 여기까지 옮긴 자리, 첫 문단의 시작.
+    let mut opened = 0;
+    let mut para: Option<(String, Vec<&str>)> = None;
+    // 지금 지나는 컨트롤의 (시작 자리, 깊이).
+    let mut control: Option<(usize, usize)> = None;
+    let (mut done, mut first, mut paras) = (0usize, None, Vec::new());
+    for t in scan_tags(s).ok()? {
+        let name = local(t.name(s));
+        if t.kind != TagKind::Close {
+            let depth = path.len();
+            match (&mut para, &control) {
+                (None, _) if depth == 3 && name == "p" => {
+                    if first.get_or_insert(t.start) != &t.start && !s.get(done..t.start)?.trim().is_empty() {
+                        return None;
+                    }
+                    (para, done) = (Some(Default::default()), t.start);
+                }
+                // 문단 밖: 틀 셋이 저마다 한 번.
+                (None, _) => {
+                    if t.kind == TagKind::Empty || opened != depth || FRAME.get(depth) != Some(&name) {
+                        return None;
+                    }
+                    opened += 1;
+                }
+                (Some((text, _)), None) if CONTROLS.contains(&name) => {
+                    text.push_str(s.get(done..t.start)?);
+                    (control, done) = (Some((t.start, depth)), t.start);
+                }
+                _ => {}
+            }
+            path.push(name);
+        }
+        if t.kind != TagKind::Open {
+            path.pop()?;
+            if let (Some((text, found)), Some((at, _))) = (&mut para, control.take_if(|c| c.1 == path.len())) {
+                found.push(s.get(at..t.end)?);
+                text.push_str("<obj/>");
+                done = t.end;
+            }
+            if path.len() == 3 {
+                if let Some((mut text, found)) = para.take() {
+                    text.push_str(s.get(done..t.end)?);
+                    paras.push((text, found));
+                    done = t.end;
+                }
+            }
+        }
+    }
+    let frame = (s.get(..first?)?, s.get(done..)?);
+    (path.is_empty() && opened == 3).then_some(NoteCut { frame, paras })
+}
+
+/// 글에서 줄 배치 요소를 뺀 것.
+fn without_segs(s: &str) -> Option<String> {
+    let (mut out, mut done, mut inside) = (String::new(), 0, false);
+    for t in scan_tags(s).ok()?.iter().filter(|t| local(t.name(s)) == "linesegarray") {
+        if !inside {
+            out.push_str(s.get(done..t.start)?);
+        }
+        inside = t.kind == TagKind::Open;
+        done = t.end;
+    }
+    out.push_str(s.get(done..)?);
+    (!inside).then_some(out)
+}
+
+/// 글이 쓰는 모양 번호: (요소, 속성, 값).
+fn shape_refs(s: &str) -> Option<HashSet<(String, String, String)>> {
+    let mut out = HashSet::new();
+    for t in scan_tags(s).ok()?.iter().filter(|t| t.kind != TagKind::Close) {
+        for (n, v) in attr_spans(s, t) {
+            let n = s.get(n)?;
+            if n.ends_with("IDRef") {
+                out.insert((local(t.name(s)).to_string(), n.to_string(), s.get(v)?.to_string()));
+            }
+        }
+    }
+    Some(out)
+}
+
 impl Trees for HwpxTrees<'_> {
+    fn note_ok(&self, n: Four<'_>) -> bool {
+        let cut = |c: &Node, w: Who| self.buf(w).get(c.span()).and_then(cut_note);
+        let (Some(o), Some(b), Some(r), Some(x)) = (cut(n.o, Who::O), cut(n.b, Who::B), cut(n.r, Who::R), cut(n.x, Who::X)) else {
+            return false;
+        };
+        let segs_eq = |p: &str, q: &str| matches!((hwpx_segs_in(p), hwpx_segs_in(q)), (Some(p), Some(q)) if p == q);
+        // 번호와 모양.
+        let whole = |c: &NoteCut<'_>| format!("{}{}", c.frame.0, c.frame.1);
+        if x.frame != o.frame || !hwpx_eq(&whole(&b), &whole(&r), true) || !hwpx_eq(&whole(&o), &whole(&b), false) {
+            return false;
+        }
+        // 컨트롤.
+        let all = |c: &NoteCut<'_>| c.paras.iter().flat_map(|p| p.1.iter()).map(|s| s.to_string()).collect::<Vec<_>>();
+        let (co, cb, cr, cx) = (all(&o), all(&b), all(&r), all(&x));
+        if cx != co || cb.len() != co.len() || cr.len() != cb.len() || !cb.iter().zip(&cr).all(|(b, r)| hwpx_eq(b, r, true) && segs_eq(b, r)) {
+            return false;
+        }
+        // 문단.
+        let (o, b, r, x) = (&o.paras, &b.paras, &r.paras, &x.paras);
+        if o.len() != b.len() || r.len() != x.len() || !o.iter().zip(b).all(|(o, b)| hwpx_eq(&o.0, &b.0, false)) {
+            return false;
+        }
+        let refs = |v: &[(String, Vec<&str>)]| v.iter().map(|p| shape_refs(&p.0)).collect::<Option<Vec<_>>>().map(|v| v.into_iter().flatten().collect::<HashSet<_>>());
+        if !matches!((refs(x), refs(o)), (Some(x), Some(o)) if x.is_subset(&o)) {
+            return false;
+        }
+        let (n0, n1) = (b.len(), r.len());
+        let same = |i: usize, j: usize| hwpx_eq(&b[i].0, &r[j].0, true);
+        let front = (0..n0.min(n1)).take_while(|&k| same(k, k)).count();
+        let back = (1..=n0.min(n1) - front).take_while(|&k| same(n0 - k, n1 - k)).count();
+        (0..n1).all(|j| {
+            let i = if j < front { Some(j) } else if j >= n1 - back { Some(n0 - (n1 - j)) } else { (n0 == n1 && same(j, j)).then_some(j) };
+            let (xt, rt) = (&x[j].0, &r[j].0);
+            let taken = hwpx_eq(xt, rt, true) && segs_eq(xt, rt);
+            let Some(i) = i else { return taken };
+            let (ot, bt) = (&o[i].0, &b[i].0);
+            if segs_eq(bt, rt) {
+                return xt == ot;
+            }
+            // 줄이 밀렸다. 이식할 자리가 원본에 없으면 문단을 통째로 받는다. 줄을 옮기지 않는 저장(`KeepOriginal`)은 O 그대로다.
+            let count = |s: &str| hwpx_segs_in(s).map(|v| v.len());
+            let text = matches!((without_segs(xt), without_segs(ot)), (Some(p), Some(q)) if p == q);
+            xt == ot || (text && segs_eq(xt, rt)) || (count(ot) != count(rt) && taken)
+        })
+    }
+
     fn untouched(&self, b: &Node, r: &Node, own: bool) -> bool {
         let (Some(b), Some(r)) = (self.text(b, Who::B, own), self.text(r, Who::R, own)) else { return false };
         hwpx_eq(&b, &r, true) && matches!((hwpx_segs_in(&b), hwpx_segs_in(&r)), (Some(p), Some(q)) if p == q)

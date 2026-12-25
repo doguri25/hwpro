@@ -34,7 +34,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use super::hwpx_header::augment_header;
-use super::locks::{open_heads, open_notes, root_lock};
+use super::locks::{open_ends, open_heads, open_notes, root_lock};
 use super::note_num::{self, NoteGate, Numbers};
 use super::page_def::{self, PageVals};
 use super::tree::{hwpx_tree, Item, Node};
@@ -911,7 +911,8 @@ fn inner_lock(o: &str, b: &str, model: &ParaShape, opt: CaptureOptions) -> Optio
     let mut root = root_lock(&to, &tb, model, opt, &mut eq)?;
     let heads = open_heads(&to, &tb, model, |n| inner_hwpx::head_kinds(n, b), |x, y| inner_hwpx::opens_head(x, o, y, b));
     open_notes(&mut root, &to, &tb, model, |n| inner_hwpx::note_count(n, b), |x, y| inner_hwpx::takes_whole(x, o, y, b));
-    Some(UnitLock::Inner(Box::new(InnerUnit { r0: b.as_bytes().into(), root, heads })))
+    let ends = open_ends(&to, &tb, model, |n| usize::from(inner_hwpx::is_endnote(n, b)), |x, y| inner_hwpx::opens_endnote(x, o, y, b));
+    Some(UnitLock::Inner(Box::new(InnerUnit { r0: b.as_bytes().into(), root, heads, ends })))
 }
 
 /// 마디 자기 부분의 정규화 토큰열. 자식 마디 자리는 빈 표지 요소 하나로 둔다(자식 차례를 지킨다).

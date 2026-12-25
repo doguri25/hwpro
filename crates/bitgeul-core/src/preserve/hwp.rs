@@ -185,7 +185,7 @@ fn inner_lock(o: &[u8], r: &[u8], model: &ParaShape, opt: CaptureOptions) -> Opt
         matches!((o.get(x.span()).and_then(masked), r.get(y.span()).and_then(masked)), (Some(a), Some(b)) if a == b)
     };
     open_notes(&mut root, &to, &tb, model, |n| usize::from(n.label == "fn  "), same);
-    Some(UnitLock::Inner(Box::new(InnerUnit { r0: r.into(), root, heads })))
+    Some(UnitLock::Inner(Box::new(InnerUnit { r0: r.into(), root, heads, ends: Vec::new() })))
 }
 
 /// 레코드 하나의 (태그, level, 줄 배치를 가린 몸).

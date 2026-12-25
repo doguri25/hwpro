@@ -28,6 +28,7 @@ use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
 use bitgeul_core::preserve::records::{
     cfb_streams, compressed, parse_recs, plain, section_names, unit_slices, TAG_CTRL_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG,
 };
+use bitgeul_core::preserve::locks::Need;
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions, UnitLock};
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
@@ -1039,12 +1040,13 @@ struct Spot {
     followed: bool,
 }
 
-/// 고칠 수 있는 문단(본문 문단에 바로 달리고, 그 문단이 통째로 열리고, 개체가 없고 그려졌다)을 그려진 차례로.
+/// 고칠 수 있는 문단(본문 문단에 바로 달리고, 저장 지도가 그 글을 열었고, 개체가 없고 그려졌다)을 그려진 차례로.
 fn ready(e: &DocEngine, now: &Scene) -> Vec<Spot> {
     let (core, base) = (e.core_for_test(), e.base_for_test());
     let heads = env("BITGEUL_ENDNOTE_HEADS").is_some();
     let one = |(k, from): (&(usize, usize), &At)| {
-        let open = base.as_ref().is_some_and(|b| *b.unit_lock(from.s as u32, from.p as u32) == UnitLock::Open);
+        let step = CellStep { control: from.c as u32, cell: 0, para: from.np as u32 };
+        let open = base.as_ref().is_some_and(|b| !b.lock_at(from.s as u32, from.p as u32, &[step], Need::Text));
         if !from.path.is_empty() || !open || (heads && from.np > 0) {
             return None;
         }
@@ -1435,4 +1437,150 @@ fn endnote_gate_body_on_testkit() {
         assert_eq!(n.get("되돌린 저장본이 받은 바이트와 같음(문서)"), Some(&1), "hwpx={hwpx}: {n:?}");
         assert_eq!(time_doc(&o, "시험").get("잰 문서(문서)"), Some(&1));
     }
+}
+
+// ---- 안쪽만 열린 까닭 ----
+
+type Attrs = Vec<(String, String)>;
+
+/// 줄 배치와 문단 id를 뺀 요소마다 (이름, 이름순 속성, 뒤따르는 글).
+fn elems(x: &str) -> Vec<(String, Attrs, String)> {
+    let (mut out, mut lines) = (Vec::new(), false);
+    for t in x.split('<').skip(1) {
+        let (tag, text) = t.split_once('>').unwrap_or((t, ""));
+        let (close, empty) = (tag.starts_with('/'), tag.ends_with('/'));
+        let tag = tag.trim_start_matches('/').trim_end_matches('/');
+        let name = tag.split(' ').next().unwrap_or("").rsplit(':').next().unwrap_or("").to_string();
+        if name == "linesegarray" {
+            lines = !close && !empty;
+            continue;
+        }
+        if lines {
+            continue;
+        }
+        let mut attrs = Attrs::new();
+        let mut rest = tag.split_once(' ').map_or("", |r| r.1);
+        while let Some((k, v)) = rest.split_once("=\"") {
+            let Some((v, r)) = v.split_once('"') else { break };
+            let k = k.trim().to_string();
+            if !(name == "p" && k == "id") && !k.starts_with("xmlns") {
+                attrs.push((k, v.to_string()));
+            }
+            rest = r;
+        }
+        attrs.sort();
+        out.push((if close { format!("/{name}") } else { name }, attrs, text.to_string()));
+    }
+    out
+}
+
+/// 두 조각이 다른 까닭: 요소마다 한쪽에만 있는 속성, 값이 다른 속성, 요소 수, 글, 차례.
+fn why(a: &str, b: &str) -> Vec<String> {
+    let group = |x: &str| {
+        let mut m: BTreeMap<String, Vec<(Attrs, String)>> = BTreeMap::new();
+        elems(x).into_iter().for_each(|(n, a, t)| m.entry(n).or_default().push((a, t)));
+        m
+    };
+    let (p, q) = (group(a), group(b));
+    let mut out = std::collections::BTreeSet::new();
+    let names: std::collections::BTreeSet<&String> = p.keys().chain(q.keys()).collect();
+    for n in names.into_iter().filter(|n| !n.starts_with('/')) {
+        let (x, y) = (p.get(n).map_or(&[][..], |v| v), q.get(n).map_or(&[][..], |v| v));
+        if x.len() != y.len() {
+            out.insert(format!("{n} 수"));
+            continue;
+        }
+        for ((a, t), (b, u)) in x.iter().zip(y) {
+            let keys = |v: &[(String, String)]| v.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
+            for k in keys(a).iter().filter(|k| !keys(b).contains(k)) {
+                out.insert(format!("{n}@{k} 없어짐"));
+            }
+            for k in keys(b).iter().filter(|k| !keys(a).contains(k)) {
+                out.insert(format!("{n}@{k} 생김"));
+            }
+            for (k, v) in a {
+                if b.iter().any(|(j, w)| j == k && w != v && w.parse::<f64>().ok().zip(v.parse::<f64>().ok()).is_none_or(|(x, y)| x != y)) {
+                    out.insert(format!("{n}@{k} 값"));
+                }
+            }
+            if t.trim() != u.trim() {
+                out.insert(format!("{n} 글"));
+            }
+        }
+    }
+    if out.is_empty() && elems(a).iter().map(|e| &e.0).ne(elems(b).iter().map(|e| &e.0)) {
+        out.insert("차례".into());
+    }
+    out.into_iter().collect()
+}
+
+fn hosts_doc(o: &[u8], name: &str) -> Counts {
+    let mut n = Counts::new();
+    let Ok(mut e) = DocEngine::open(o) else { return n };
+    let Ok(base) = e.ensure_base_for_test() else { return n };
+    let units = top_paras(o).unwrap_or_default();
+    let doc = e.core_for_test().document();
+    let mut locked = 0;
+    for (s, sec) in doc.sections.iter().enumerate() {
+        for (p, para) in sec.paragraphs.iter().enumerate() {
+            let ends = para.controls.iter().filter(|c| matches!(c, Control::Endnote(_))).count();
+            let foots = para.controls.iter().filter(|c| matches!(c, Control::Footnote(_))).count();
+            if ends + foots == 0 {
+                continue;
+            }
+            let lock = base.unit_lock(s as u32, p as u32);
+            let state = match lock {
+                UnitLock::Open => "열림",
+                UnitLock::Locked => "잠김",
+                UnitLock::Inner(_) => "안쪽",
+            };
+            add(&mut n, format!("미주 {state}"), ends);
+            add(&mut n, format!("각주 {state}"), foots);
+            locked += usize::from(ends > 0 && state == "잠김");
+            let UnitLock::Inner(u) = lock else { continue };
+            add(&mut n, format!("안쪽 문단: 자기 글 {}", if u.root.text { "같음" } else { "다름" }), 1);
+            let unit = &units[s][p];
+            let kids: Vec<(String, bool, Vec<String>)> = if unit.first() == Some(&b'<') {
+                let (a, b) = (std::str::from_utf8(unit).unwrap(), std::str::from_utf8(&u.r0).unwrap());
+                let (x, y) = (bitgeul_core::preserve::tree::hwpx_tree(a).unwrap(), bitgeul_core::preserve::tree::hwpx_tree(b).unwrap());
+                x.children()
+                    .zip(y.children())
+                    .map(|(c, d)| {
+                        let (a, b) = (&a[c.span()], &b[d.span()]);
+                        let label = if c.label == "ctrl" { format!("ctrl/{}", elems(a)[1].0) } else { c.label.clone() };
+                        let w = why(a, b);
+                        (label, w.is_empty(), w)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let differ: std::collections::BTreeSet<String> = kids.iter().filter(|k| !k.1).map(|k| k.0.clone()).collect();
+            let all: Vec<String> = differ.into_iter().collect();
+            add(&mut n, format!("안쪽 문단: 다른 컨트롤 [{}]", all.join(" ")), 1);
+            for (l, _, w) in kids.iter().filter(|k| !k.1) {
+                for x in w {
+                    add(&mut n, format!("다름 {l}: {x}"), 1);
+                }
+            }
+            for (l, same, _) in &kids {
+                if l == "ctrl/endNote" || l == "ctrl/footNote" {
+                    add(&mut n, format!("안쪽 {l} {}", if *same { "같음" } else { "다름" }), 1);
+                }
+            }
+        }
+    }
+    add(&mut n, "잠긴 문단에 미주(문서)", usize::from(locked > 0));
+    eprintln!("{name} {n:?}");
+    n
+}
+
+#[test]
+#[ignore = "미주 재기: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
+fn endnote_hosts() {
+    let has: fn(&[u8]) -> bool = |b| {
+        let x = String::from_utf8_lossy(b);
+        x.contains("endNote ") || x.contains("footNote ") || b.first() != Some(&b'<')
+    };
+    each_with(has, hosts_doc);
 }
