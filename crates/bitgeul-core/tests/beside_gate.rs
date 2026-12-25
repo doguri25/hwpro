@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
-use bitgeul_core::protocol::{CharProps, DocFormat, EditCmd, PicRef, Placement, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, DocFormat, EditCmd, PicRef, Placement, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use bitgeul_core::testkit::png_bytes;
 use rhwp::model::control::Control;
@@ -187,8 +187,8 @@ impl Out {
     }
 }
 
-/// 일: (이름, 명령 묶음들, 고친 문단의 처음과 끝, 문단 수가 바뀐 만큼).
-type Work = (&'static str, Vec<EditCmd>, usize, usize, isize);
+/// 일: (이름, 명령 묶음들, 고치는 문단의 처음과 끝).
+type Work = (&'static str, Vec<EditCmd>, usize, usize);
 
 fn works(list: &[Paragraph], s: usize, h: usize, i: usize, png: &str) -> Vec<Work> {
     let len = list[i].text.chars().count();
@@ -196,22 +196,37 @@ fn works(list: &[Paragraph], s: usize, h: usize, i: usize, png: &str) -> Vec<Wor
     let typed = |text: &str, offset| EditCmd::InsertText { at: at(s, i, offset), text: text.into() };
     let size = CharProps { size: Some(1800), ..CharProps::default() };
     let mut out: Vec<Work> = vec![
-        ("지우기", vec![EditCmd::DeleteRange { from: at(s, i, mid), to: at(s, i, mid + 1) }], i, i, 0),
-        ("나누기", vec![EditCmd::SplitParagraph { at: at(s, i, mid) }], i, i + 1, 1),
-        ("크기", vec![EditCmd::FormatChars { start: at(s, i, 0), end: at(s, i, len.min(4)), props: size }], i, i, 0),
-        ("치기 둘", vec![typed("가", mid), typed("나", mid + 1)], i, i, 0),
+        ("지우기", vec![EditCmd::DeleteRange { from: at(s, i, mid), to: at(s, i, mid + 1) }], i, i),
+        ("나누기", vec![EditCmd::SplitParagraph { at: at(s, i, mid) }], i, i),
+        ("크기", vec![EditCmd::FormatChars { start: at(s, i, 0), end: at(s, i, len.min(4)), props: size }], i, i),
+        ("치기 둘", vec![typed("가", mid), typed("나", mid + 1)], i, i),
+        ("표 넣기", vec![EditCmd::TableCreate { at: at(s, i, mid), rows: 2, cols: 2 }], i, i),
     ];
     if i > 0 {
-        out.push(("합치기", vec![EditCmd::JoinWithPrevious { at: at(s, i, 0) }], i - 1, i - 1, -1));
+        out.push(("합치기", vec![EditCmd::JoinWithPrevious { at: at(s, i, 0) }], i - 1, i));
     }
     let (width, height) = (Some(9_000), Some(6_000));
-    out.push(("그림 넣기", vec![EditCmd::InsertPicture { at: at(s, i, 0), name: png.into(), width, height, placement: Placement::Wrap }], i, i, 0));
+    out.push(("그림 넣기", vec![EditCmd::InsertPicture { at: at(s, i, 0), name: png.into(), width, height, placement: Placement::Wrap }], i, i));
+    if list[i].controls.is_empty() {
+        // 앱은 그림을 늘 글자처럼 넣은 뒤 놓임을 바꾼다.
+        let target = PicRef { section: s as u32, para: i as u32, cell: vec![], control: 0 };
+        let put = EditCmd::InsertPicture { at: at(s, i, 0), name: png.into(), width, height, placement: Placement::Inline };
+        let turn = EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Wrap) };
+        out.push(("둘러싸기로 바꾸기", vec![put, turn], i, i));
+        let inside = TextPos { cell: vec![CellStep { control: 0, cell: 0, para: 0 }], ..at(s, i, 0) };
+        out.push(("각주 지우기", vec![EditCmd::MakeNote { at: at(s, i, mid), after: None }, EditCmd::DropNote { at: inside, control: None }], i, i));
+    }
+    let table = (h..(h + 30).min(list.len())).find_map(|k| Some((k, list[k].controls.iter().position(|c| matches!(c, Control::Table(_)))?)));
+    if let Some((k, control)) = table {
+        let table = PicRef { section: s as u32, para: k as u32, cell: vec![], control: control as u32 };
+        out.push(("표 지우기", vec![EditCmd::TableDelete { table }], k, k));
+    }
     let held = list[h].controls.iter().position(|c| matches!(c, Control::Picture(_)) && float(c).is_some());
     if let Some(control) = held {
         let target = PicRef { section: s as u32, para: h as u32, cell: vec![], control: control as u32 };
         let set = EditCmd::SetPicture { target: target.clone(), width: None, height: None, natural: false, dx: 0, dy: 3_000, placement: None };
-        out.push(("그림 옮기기", vec![set], h, h, 0));
-        out.push(("그림 지우기", vec![EditCmd::DeletePicture { target }], h, h, 0));
+        out.push(("그림 옮기기", vec![set], h, h));
+        out.push(("그림 지우기", vec![EditCmd::DeletePicture { target }], h, h));
     }
     out
 }
@@ -239,9 +254,9 @@ fn run_doc(o: &[u8], name: &str) -> Out {
     for (s, h, i) in spots {
         let once = held.insert((s, h));
         let Ok(png) = e.put_picture(png_bytes(20, 20)) else { continue };
-        for (what, cmds, first, last, grown) in works(paras(&e, s), s, h, i, &png.name) {
-            // 그림을 옮기고 지우는 일은 그림마다 한 번.
-            if !once && matches!(what, "그림 옮기기" | "그림 지우기") {
+        for (what, cmds, first, last) in works(paras(&e, s), s, h, i, &png.name) {
+            // 그림을 옮기고 지우는 일과 받은 표를 지우는 일은 그림마다 한 번.
+            if !once && matches!(what, "그림 옮기기" | "그림 지우기" | "표 지우기") {
                 continue;
             }
             let was = all_rows(paras(&e, s));
@@ -263,11 +278,12 @@ fn run_doc(o: &[u8], name: &str) -> Out {
             }
             // 고치지 않은 문단의 줄이 받은 것과 다른가.
             let now = all_rows(paras(&e, s));
+            let grown = now.len() as isize - was.len() as isize;
             let mut moved = (0, 0);
             for (k, l) in was.iter().enumerate() {
                 let to = match k {
                     k if k < first => k,
-                    k if k as isize > last as isize - grown => (k as isize + grown) as usize,
+                    k if k > last => (k as isize + grown) as usize,
                     _ => continue,
                 };
                 let there = now.get(to).cloned().unwrap_or_default();
