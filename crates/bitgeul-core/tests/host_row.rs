@@ -7,7 +7,7 @@
 
 use bitgeul_core::engine::{DocEngine, Rich};
 use bitgeul_core::protocol::{
-    Align, CellAt, CellPad, CellRange, CellStep, CharProps, EditCmd, EqualAxis, LineSpacing, ParaProps, PicRef, Placement, TableRef, TextPos,
+    Align, CellAt, CellPad, CellRange, CellStep, CharProps, EditCmd, EqualAxis, ErrorCode, LineSpacing, ParaProps, PicRef, Placement, TableRef, TextPos,
 };
 use bitgeul_core::testkit::{
     clear_synth_lines, edit_fixture, inline_table, inner_table, paragraph_of, png_bytes, put_mark, slot_fixture, EditFixture, SlotKind,
@@ -438,7 +438,8 @@ fn reshaping_a_table_moves_the_row() {
     }
 }
 
-/// 칸의 누름틀·링크·메모 글 가운데를 나누었다 되돌리면 표가 놓인 줄이 돌아온다. 같은 구역의 다른 문단을 고친 채 저장해도 받은 높이다.
+/// 칸의 링크·메모 글 가운데를 나누었다 되돌리면 표가 놓인 줄이 돌아온다. 같은 구역의 다른 문단을 고친 채 저장해도 받은 높이다. 누름틀의 값
+/// 가운데는 나누지 않으며, 거절하면 표도 줄도 그대로다.
 #[test]
 fn a_split_inside_a_field_returns_with_the_row() {
     let source = open(&slot_fixture(false, SlotKind::Memo));
@@ -457,7 +458,11 @@ fn a_split_inside_a_field_returns_with_the_row() {
             let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
             t.cells[2].paragraphs[0] = cell.clone();
         });
-        for (name, o, offset) in [("누름틀", click, 3), ("링크", link, 2), ("메모", memo, 3)] {
+        let mut e = open(&click);
+        let was = layout(&e);
+        assert_eq!(e.apply(&[EditCmd::SplitParagraph { at: at(2, 0, 3) }], 0).expect_err("값 가운데").code, ErrorCode::PartLocked);
+        assert!(layout(&e) == was && save(&mut e) == click, "hwpx {x}: 거절하면 그대로다");
+        for (name, o, offset) in [("링크", link, 2), ("메모", memo, 3)] {
             let split = EditCmd::SplitParagraph { at: at(2, 0, offset) };
             let steps = [vec![insert(body(2, 0), "뒤 ")], vec![split], vec![insert(at(2, 1, 0), "새")]];
             let high = there_and_back(&o, &[], &steps, &format!("{name} hwpx {x}"));
@@ -1310,26 +1315,30 @@ fn spread_doc(hwpx: bool, also: usize, free: i32) -> Vec<u8> {
     paged(&mut e, hwpx, free, ColumnBreakType::None, 2)
 }
 
-/// 모두 바꾸기처럼 한 요청이 여러 쪽의 표를 키우면 쪽마다 제 쪽에 남은 자리만 본다. 한 쪽의 표들은 함께 센다.
+/// 모두 바꾸기처럼 한 요청이 여러 쪽의 표를 키우면 쪽마다 제 쪽에 남은 자리만 본다. 한 쪽의 표들은 함께 센다. 눌러 두면 글이 잘리는
+/// 표는 자리가 모자라도 글을 담는 높이까지 자란다.
 #[test]
 fn each_page_has_its_own_room() {
-    let long = "긴 글 ".repeat(60);
     let mut wrong = Vec::new();
     for x in [false, true] {
-        for (name, also, both) in [("쪽마다 하나", 40usize, true), ("한 쪽에 둘", 5, false)] {
-            let o = spread_doc(x, also, 8000);
+        for (name, also, free, long) in [("쪽마다 하나", 40usize, 8000, 60), ("한 쪽에 둘", 5, 4000, 40), ("한 쪽에 둘, 누르면 잘림", 5, 8000, 60)] {
+            let o = spread_doc(x, also, free);
             let mut e = open(&o);
-            let highs = |e: &DocEngine| {
-                let paras = &e.core_for_test().document().sections[0].paragraphs;
-                [1, also].map(|p| if let Control::Table(t) = &paras[p].controls[0] { t.common.height as i32 } else { panic!("표") })
+            let of = |e: &DocEngine, p: usize| {
+                if let Control::Table(t) = &e.core_for_test().document().sections[0].paragraphs[p].controls[0] { t.clone() } else { panic!("표") }
             };
+            let highs = |e: &DocEngine| [1, also].map(|p| of(e, p).common.height as i32);
             let (was, pages) = (highs(&e), e.page_count());
-            let into = |para: usize| insert(TextPos { para: para as u32, ..at(2, 0, 2) }, &long);
+            let into = |para: usize| insert(TextPos { para: para as u32, ..at(2, 0, 2) }, &"긴 글 ".repeat(long));
             e.apply(&[into(also), into(1)], 0).expect("고침");
             let (now, again) = (highs(&e), open(&save(&mut e)));
-            let grown = [0, 1].map(|k| now[k] - was[k]);
-            if grown.iter().filter(|g| **g > 4000).count() != if both { 2 } else { 1 } || e.page_count() != pages {
-                wrong.push(format!("hwpx={x} {name}: {was:?} > {now:?}, 쪽 {pages} > {}", e.page_count()));
+            // 두 표의 글은 같다. 누르지 않은 높이와 글을 담는 높이.
+            let (free, text): (i32, i32) = (was[0] / 2 + filled(&e, 2), filled(&e, 0).max(filled(&e, 1)) + filled(&e, 2));
+            assert_eq!(text > was[1], long == 60, "hwpx={x} {name}: 시험 문서 {text}");
+            // 먼저 고친 표(`also`)가 자리를 먼저 갖는다.
+            let left = if also == 40 { free } else { was[0].max(text) };
+            if !near(now[1], free) || !near(now[0], left) || e.page_count() != pages {
+                wrong.push(format!("hwpx={x} {name}: {was:?} > {now:?} 바람 {:?}, 쪽 {pages} > {}", [left, free], e.page_count()));
             }
             if highs(&again) != now || again.page_count() != e.page_count() {
                 wrong.push(format!("hwpx={x} {name}: 저장본 {:?} 쪽 {}", highs(&again), again.page_count()));
