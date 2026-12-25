@@ -766,7 +766,7 @@ fn a_low_picture_leaves_the_next_page_alone() {
             let now = segs(&e);
             let changed: Vec<usize> = (next..was.len()).filter(|k| now[*k] != was[*k]).collect();
             if !changed.is_empty() {
-                wrong.push(format!("{what}: 다음 쪽 {next}부터 바뀐 문단 {changed:?} {:?} 처음 {:?}", &lines(&e)[changed[0]], &lines(&open(&o))[changed[0]]));
+                wrong.push(format!("{what}: 다음 쪽 {next}부터 바뀐 문단 {changed:?} {:?} 처음 {:?}", lines(&e)[changed[0]], lines(&open(&o))[changed[0]]));
             }
             if now[host + 1].iter().chain(&now[host]).all(|l| l.column_start == 0) {
                 wrong.push(format!("{what}: 비켜 가지 않음"));

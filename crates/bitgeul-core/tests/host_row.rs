@@ -1349,7 +1349,7 @@ fn erasing_letter_by_letter_returns_at_once() {
             let what = format!("hwpx={x} 표시 {marked}");
             let o = table_doc(x, |core| {
                 if marked {
-                    put_mark(core, &at(2, 0, 1), Control::Bookmark(rhwp::model::control::Bookmark { name: "자리".into(), ..Default::default() }));
+                    put_mark(core, &at(2, 0, 1), Control::Bookmark(rhwp::model::control::Bookmark { name: "자리".into() }));
                 }
             });
             let mut e = open(&o);
