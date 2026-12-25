@@ -450,6 +450,8 @@ impl Differ<'_, '_> {
             if ba.get(k).and_then(|(_, v, _)| b.x.get(v.clone())) == Some(nval) {
                 continue;
             }
+            // rhwp는 음영 없음을 `#FFFFFFFF`로 쓴다. 한/글이 쓰는 말로 적는다(다시 열면 같은 값이다).
+            let nval = if root && n.name(ni) == "charPr" && *k == "shadeColor" && nval == "#FFFFFFFF" { "none" } else { nval };
             cost += 1;
             if !self.applying() {
                 continue;
@@ -740,6 +742,19 @@ mod tests {
             .unwrap();
         let want = r##"<hh:charPr id="1" height="2000" textColor="#000000" y="2"><hh:fontRef hangul="0" latin="3"/></hh:charPr>"##;
         assert_eq!(a.header, head(NS, &chars(&[o0, want])));
+    }
+
+    /// 새 글자 모양의 지운 음영은 한/글의 말(`none`)로 적는다. 받은 요소와 바뀌지 않은 값은 그대로다.
+    #[test]
+    fn a_cleared_shade_is_written_as_none() {
+        let shaded = |s: &str, c: &str| s.replace("\"none\"", &format!("\"{c}\"")).replace("#FFFFFFFF", c);
+        for (new, want) in [("#FFFFFFFF", "none"), ("#D9D9D9", "#D9D9D9")] {
+            let (o, r0) = (shaded(O0, "#FFFF00"), shaded(R0, "#FFFF00"));
+            let r1 = head(NS, &chars(&[&r0, &shaded(R1, new)]));
+            let a = augment_header(&head(NS, &chars(&[&o])), &head(NS, &chars(&[&r0])), &r1, &used("charPr", &["1"]), ALLOW).unwrap();
+            assert!(a.header.contains(&o), "{}", a.header);
+            assert!(a.header.contains(&format!("id=\"1\" height=\"1000\" shadeColor=\"{want}\"")), "{}", a.header);
+        }
     }
 
     #[test]

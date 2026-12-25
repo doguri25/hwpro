@@ -6,12 +6,13 @@
 
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::{
-    format_bad_refs, format_walk, merge, text_walk, verify, verify_units, PreserveOptions, VerifyFailure,
+    format_bad_refs, format_expect, format_walk, merge, text_walk, verify, verify_units, PreserveOptions, VerifyFailure,
 };
 use bitgeul_core::protocol::{
     Align, CellStep, CharProps, EditCmd, HeadSet, LineSpacing, NotEditableReason, ParaProps, TextPos,
 };
 use bitgeul_core::testkit::{format_fixture, format_fixture_with};
+use rhwp::model::style::{CharShape, UnderlineType};
 use rhwp::DocumentCore;
 
 // ---- 도우미 ----
@@ -106,8 +107,8 @@ fn walk_lists_runs_and_para_values_in_text_order() {
     assert_eq!(runs.len(), 2, "{line}");
     assert!(runs[0].starts_with("[0,3)") && runs[0].contains("|true|"), "{line}");
     assert!(runs[1].starts_with("[3,7)") && runs[1].contains("|false|"), "{line}");
-    // 글자 모양 열: 글꼴|크기|굵게|기울임|밑줄|색|자간|장평.
-    assert_eq!(runs[0].trim_start_matches("[0,3)").split('|').count(), 8, "{line}");
+    // 글자 모양 열: 글꼴|크기|굵게|기울임|밑줄|색|자간|장평|밑줄 모양:색|취소선 모양:색|첨자|음영.
+    assert_eq!(runs[0].trim_start_matches("[0,3)").split('|').count(), 12, "{line}");
 
     // 칸 안 문단은 text_walk 순서 자리에 있다.
     let i = index_of(core, "칸 첫째");
@@ -161,6 +162,79 @@ fn verify_catches_lost_bold() {
             VerifyFailure::Format { index: n }
         );
     }
+}
+
+/// 글자 꾸밈 값이 저장에서 사라지거나 바뀌면 검증이 잡는다(취소선, 첨자, 음영, 밑줄 모양·색).
+#[test]
+fn verify_catches_lost_decorations() {
+    type Set = fn(&mut CharShape);
+    // (이름, 있어야 하는 값, 저장본에 남은 값)
+    let cases: [(&str, Set, Set); 10] = [
+        ("취소선이 사라짐", |c| c.strikethrough = true, |_| {}),
+        ("취소선 모양", |c| c.strikethrough = true, |c| {
+            c.strikethrough = true;
+            c.strike_shape = 2;
+        }),
+        ("취소선 색", |c| {
+            c.strikethrough = true;
+            c.strike_color = 0x0000_00FF;
+        }, |c| c.strikethrough = true),
+        ("위첨자", |c| c.superscript = true, |_| {}),
+        ("아래첨자가 위첨자로", |c| c.subscript = true, |c| c.superscript = true),
+        ("음영이 사라짐", |c| c.shade_color = 0x0000_FFFF, |_| {}),
+        ("음영 색", |c| c.shade_color = 0x0000_FFFF, |c| c.shade_color = 0x00D9_D9D9),
+        ("없음이 흰 음영으로", |_| {}, |c| c.shade_color = 0x00FF_FFFF),
+        ("밑줄 모양", |c| {
+            c.underline_type = UnderlineType::Bottom;
+            c.underline_shape = 7;
+        }, |c| c.underline_type = UnderlineType::Bottom),
+        ("밑줄 색", |c| {
+            c.underline_type = UnderlineType::Bottom;
+            c.underline_color = 0x0000_00FF;
+        }, |c| c.underline_type = UnderlineType::Bottom),
+    ];
+    for hwpx in [false, true] {
+        let o = format_fixture(hwpx);
+        let made = |set: Set| {
+            let mut core = DocumentCore::from_bytes(&o).expect("열기");
+            let doc = core.document_mut();
+            let base = doc.sections[0].paragraphs[1].char_shapes[0].char_shape_id as usize;
+            let mut cs = doc.doc_info.char_shapes[base].clone();
+            (cs.raw_data, cs.strike_shape, cs.shade_color) = (None, 0, 0xFFFF_FFFF);
+            set(&mut cs);
+            doc.doc_info.char_shapes.push(cs);
+            doc.doc_info.raw_stream = None;
+            let id = doc.doc_info.char_shapes.len() as u32 - 1;
+            doc.sections[0].raw_stream = None;
+            doc.sections[0].paragraphs[1].apply_char_shape_range(0, 3, id);
+            if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+        };
+        let mut e = open(&o);
+        let snap = e.export_for_save().expect("내보내기");
+        for (name, want, left) in cases {
+            let (good, bad) = (made(want), made(left));
+            let shapes = format_expect(&DocumentCore::from_bytes(&good).expect("열기"));
+            verify(&good, &good, &snap.text, &snap.pictures, &shapes)
+                .unwrap_or_else(|f| panic!("hwpx={hwpx} {name}: 멀쩡한 저장본을 거절했다 {f:?}"));
+            match verify(&bad, &good, &snap.text, &snap.pictures, &shapes) {
+                Err(VerifyFailure::Format { index }) => assert_eq!(index, 1, "hwpx={hwpx} {name}"),
+                other => panic!("hwpx={hwpx} {name}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// 화면과 파일에서 뜻이 같은 값은 같은 줄이다: 꺼진 취소선·밑줄의 모양과 색, '없음'의 여러 꼴.
+#[test]
+fn walk_ignores_values_that_mean_nothing() {
+    let mut core = DocumentCore::from_bytes(&format_fixture(false)).expect("열기");
+    let id = core.document().sections[0].paragraphs[1].char_shapes[0].char_shape_id as usize;
+    core.document_mut().doc_info.char_shapes[id].shade_color = 0xFFFF_FFFF;
+    let before = format_walk(&core);
+    let cs = &mut core.document_mut().doc_info.char_shapes[id];
+    (cs.strike_shape, cs.strike_color, cs.underline_shape, cs.underline_color) = (15, 0xFF, 7, 0xFF);
+    cs.shade_color = 0xFF00_0000;
+    assert_eq!(format_walk(&core), before);
 }
 
 #[test]

@@ -6,6 +6,7 @@
 //!   R1로 바뀌지 않은 것은 O의 것(O에 없으면 없다), 바뀐 것은 R1의 것이다.
 //! - R0'에서 바뀐 자식이 O에 없으면 받지 않는다: rhwp가 채운 기본값과 받은 파일의 뜻이 같은지 모른다. 글자 모양의 밑줄·취소선·
 //!   외곽선·그림자만 받는다(없으면 그리지 않는다는 뜻뿐이다). 그때는 R1의 자식이 통째로 있어야 한다.
+//! - 글자 모양의 음영이 '없음'으로 바뀐 것은 rhwp의 `#FFFFFFFF`가 아니라 `none`으로 적혀 있어야 한다(rhwp는 둘을 같은 값으로 읽는다).
 //! - 글자 모양의 자식은 O에서 차례가 맞았으면 병합본에서도 정해진 차례다.
 //! - 늘어난 요소의 이름은 O나 R1에 나오는 이름공간의 것이다.
 
@@ -136,8 +137,10 @@ fn grown(o: &El, b: &El, n: &El, x: &El, root: bool) -> bool {
     }
     let names: BTreeSet<&String> = [o, b, n, x].iter().flat_map(|e| e.attrs.keys()).filter(|k| !(root && *k == "id")).collect();
     let attr_ok = |k: &String| {
-        let from = if b.attrs.get(k) == n.attrs.get(k) { o } else { n };
-        x.attrs.get(k) == from.attrs.get(k)
+        let changed = b.attrs.get(k) != n.attrs.get(k);
+        let want = if changed { n.attrs.get(k) } else { o.attrs.get(k) }.map(String::as_str);
+        let unshaded = root && changed && o.name == "charPr" && k == "shadeColor" && want == Some("#FFFFFFFF");
+        x.attrs.get(k).map(String::as_str) == if unshaded { Some("none") } else { want }
     };
     if !names.into_iter().all(attr_ok) {
         return false;
@@ -335,5 +338,28 @@ mod tests {
         // 바뀌지 않았으면 O처럼 없는 채로 둔다.
         let n = N1.replace("<hh:bold/>", r#"<hh:ratio hangul="100"/><hh:bold/>"#);
         assert!(header_ok(&head(&[O0]), &head(&[&b]), &head(&[&b, &n]), &head(&[O0, X1])));
+    }
+
+    /// 음영을 지운 것은 `none`으로만 적는다. 색이 바뀐 것과 바뀌지 않은 것은 그 규칙에 들지 않는다.
+    #[test]
+    fn a_cleared_shade_is_none_and_nothing_else() {
+        let shaded = |s: &str, c: &str| s.replace("shadeColor=\"none\"", &format!("shadeColor=\"{c}\"")).replace("#FFFFFFFF", c);
+        let ok = |o: &str, n: &str, x: &str| {
+            let (o, b) = (shaded(O0, o), shaded(B0, o));
+            header_ok(&head(&[&o]), &head(&[&b]), &head(&[&b, &shaded(N1, n)]), &head(&[&o, &shaded(X1, x)]))
+        };
+        assert!(ok("#FFFF00", "#FFFFFFFF", "none"));
+        assert!(ok("#FFFF00", "#D9D9D9", "#D9D9D9"));
+        for (what, o, n, x) in [
+            ("rhwp의 꼴 그대로", "#FFFF00", "#FFFFFFFF", "#FFFFFFFF"),
+            ("지우지 않고 남음", "#FFFF00", "#FFFFFFFF", "#FFFF00"),
+            ("흰색으로 바뀜", "#FFFF00", "#FFFFFFFF", "#FFFFFF"),
+            ("흰색은 없음이 아니다", "#FFFF00", "#FFFFFF", "none"),
+            ("색이 사라짐", "#FFFF00", "#D9D9D9", "none"),
+            ("바뀌지 않았는데 지워짐", "#FFFF00", "#FFFF00", "none"),
+            ("받은 꼴이 바뀜", "#FFFFFFFF", "#FFFFFFFF", "none"),
+        ] {
+            assert!(!ok(o, n, x), "{what}");
+        }
     }
 }

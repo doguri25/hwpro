@@ -147,7 +147,34 @@ fn align_name(a: Alignment) -> &'static str {
     }
 }
 
-/// 글자 모양 값 한 줄: `글꼴(한글)|크기|굵게|기울임|밑줄|색|자간(한글)|장평(한글)`.
+/// 색 값 한 토막. 높은 바이트가 0이 아니면 모두 "없음"이다(HWP의 색 규칙). 흰색은 흰색으로 둔다.
+fn color_word(color: u32) -> String {
+    if color >> 24 == 0 {
+        format!("#{color:06x}")
+    } else {
+        "none".to_string()
+    }
+}
+
+/// 글자 꾸밈 값: `밑줄 모양:색|취소선 모양:색|첨자|음영`. 밑줄과 취소선의 모양·색은 켜져 있을 때만 적는다. 꺼진 자리의
+/// 값은 파일마다 제각각이고(취소선은 모양 15나 `3D`가 자리표다) 화면에도 나오지 않아, 견주면 멀쩡한 저장을 막는다.
+fn deco_line(cs: &CharShape) -> String {
+    let line = |on: bool, shape: u8, color: u32| if on { format!("{shape}:{}", color_word(color)) } else { "-".to_string() };
+    let script = match (cs.superscript, cs.subscript) {
+        (false, false) => "-",
+        (true, false) => "super",
+        (false, true) => "sub",
+        (true, true) => "super+sub",
+    };
+    format!(
+        "{}|{}|{script}|{}",
+        line(!matches!(cs.underline_type, UnderlineType::None), cs.underline_shape, cs.underline_color),
+        line(cs.strikethrough, cs.strike_shape, cs.strike_color),
+        color_word(cs.shade_color),
+    )
+}
+
+/// 글자 모양 값 한 줄: `글꼴(한글)|크기|굵게|기울임|밑줄|색|자간(한글)|장평(한글)|꾸밈(deco_line)`.
 fn char_line(core: &DocumentCore, cs: &CharShape) -> String {
     let font = core
         .document()
@@ -157,7 +184,7 @@ fn char_line(core: &DocumentCore, cs: &CharShape) -> String {
         .and_then(|l| l.get(usize::from(cs.font_ids[0])))
         .map_or("", |f| f.name.as_str());
     format!(
-        "{font}|{}|{}|{}|{}|#{:06x}|{}|{}",
+        "{font}|{}|{}|{}|{}|#{:06x}|{}|{}|{}",
         cs.base_size,
         cs.bold,
         cs.italic,
@@ -165,6 +192,7 @@ fn char_line(core: &DocumentCore, cs: &CharShape) -> String {
         cs.text_color & 0x00FF_FFFF,
         cs.spacings[0],
         cs.ratios[0],
+        deco_line(cs),
     )
 }
 
