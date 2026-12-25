@@ -581,9 +581,11 @@ fn same_but_props(a: &[u8], ra: &[Rec], b: &[u8], rb: &[Rec]) -> bool {
         })
 }
 
-/// 단위 안 PARA_HEADER들의 (문단 스타일 id, 각주·미주 안인가). 최상위 먼저, 그다음 칸·글상자 등 안쪽 문단, 문서 차례다. 몸이 짧으면
-/// 스타일이 `None`이다.
-fn para_styles(unit: &[u8]) -> Result<Vec<(Option<u8>, bool)>, PreserveError> {
+/// 문단의 스타일 id(몸이 짧으면 `None`)와, 각주·미주 안의 문단인가.
+type ParaStyle = (Option<u8>, bool);
+
+/// 단위 안 PARA_HEADER들의 스타일(최상위 먼저, 그다음 칸·글상자 등 안쪽 문단, 문서 차례).
+fn para_styles(unit: &[u8]) -> Result<Vec<ParaStyle>, PreserveError> {
     let mut out = Vec::new();
     // 지금 들어가 있는 각주·미주 컨트롤의 level.
     let mut note = None;
@@ -605,8 +607,8 @@ fn para_styles(unit: &[u8]) -> Result<Vec<(Option<u8>, bool)>, PreserveError> {
 /// 달라지지만, 빼는 줄 배치는 최상위 문단의 것뿐이고 그 문단은 그대로다.
 pub(crate) fn restyled(o_unit: &[u8], r_unit: &[u8]) -> Result<bool, PreserveError> {
     let (a, b) = (para_styles(o_unit)?, para_styles(r_unit)?);
-    let body = |((x, in_x), (y, in_y)): (&(Option<u8>, bool), &(Option<u8>, bool))| x != y && !(*in_x && *in_y);
-    Ok(a.first().map(|x| x.0) != b.first().map(|x| x.0) || (a.len() == b.len() && a.iter().zip(&b).any(body)))
+    let differs = |(x, y): (&ParaStyle, &ParaStyle)| x != y && !(x.1 && y.1);
+    Ok(a.first() != b.first() || (a.len() == b.len() && a.iter().zip(&b).any(differs)))
 }
 
 /// 레코드 하나의 무리 열쇠: (태그, 언어 칸, level). FACE_NAME만 언어 칸이 있고(그 스트림의 ID_MAPPINGS 글꼴 수로
