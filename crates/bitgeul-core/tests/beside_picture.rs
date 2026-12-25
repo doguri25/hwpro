@@ -871,3 +871,23 @@ fn edits_beside_two_pictures_leave_no_mark() {
         }
     }
 }
+
+/// 이어 누른 Backspace는 되돌리기 한 번이다. 줄이 줄어 뒤 문단이 올라왔어도 한 번에 되돌리면 받은 그대로다. 그림이 든 문단도 그렇다.
+#[test]
+fn erasing_letter_by_letter_beside_the_picture_returns_at_once() {
+    for (hwpx, host) in DOCS {
+        for (name, para, times) in [("옆 문단", host + 1, 60), ("다음 문단", host + 2, 60), ("그림 문단", host, 3)] {
+            let what = format!("hwpx={hwpx} 그림 문단 {host} {name}");
+            let o = beside(hwpx, host);
+            let mut e = open(&o);
+            let end = paras(&e)[para as usize].text.chars().count() as u32;
+            for k in 0..times.min(end) {
+                e.apply(&[erase(at(para, end - k - 1), at(para, end - k))], u64::from(k) * 100).unwrap_or_else(|x| panic!("{what} {k}: {x:?}"));
+            }
+            assert!(goes_around(&e), "{what}: {:?}", lines(&e));
+            there_and_back(&mut e, &o, &what);
+            e.undo(0).expect("되돌리기").expect("기록");
+            assert!(e.undo(0).expect("되돌리기").is_none(), "{what}: 한 묶음");
+        }
+    }
+}

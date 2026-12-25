@@ -114,12 +114,15 @@ fn settle_cells(p: &mut Paragraph, path: &mut Vec<CellStep>, state: &impl Fn(&[C
     changed
 }
 
+/// (구역, 원본 문단) → 그 문단의 컨트롤마다 표의 줄 수.
+type HostTables = BTreeMap<(u32, u32), Vec<Option<CellLines>>>;
+
 /// 단위 안 병합을 하는 문단의 표마다 받은 줄 수. 저장은 줄 수가 그대로인 표의 적힌 높이를 지킨다(`preserve::inner_hwp`·`inner_hwpx`
-/// "높이 규칙"). (구역, 원본 문단)이 열쇠다.
+/// "높이 규칙").
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct KeptHeights {
     hwpx: bool,
-    tables: Arc<BTreeMap<(u32, u32), Vec<Option<CellLines>>>>,
+    tables: Arc<HostTables>,
     /// 비운 누름틀의 문단을 가리는 것([`slot::leaves_lines_out`]).
     bare: Bare,
 }
@@ -556,5 +559,38 @@ impl DocEngine {
                 eprintln!("빛글: 다시 한 용지를 저장본과 맞추지 못함: {}", e.detail);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 받은 값을 비운 누름틀의 문단은 rhwp가 잰 줄이라도 줄 수로만 견준다: 병합이 화면의 줄 수를 따로 받는다. 값이 든 틀과 받을 때부터 빈
+    /// 틀의 문단은 hwpx에 줄이 적히지 않으므로 같다고 하지 못한다.
+    #[test]
+    fn an_emptied_slot_is_counted_by_its_lines() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().expect("빈 문서");
+        core.insert_text_native(0, 0, 0, "가나다라").expect("글");
+        core.insert_click_here_field_at(0, 0, 1, "안내", "", "틀", true).expect("누름틀");
+        let fill = |core: &mut DocumentCore, end: usize| core.document_mut().sections[0].paragraphs[0].field_ranges[0].end_char_idx = end;
+        let kept = |core: &DocumentCore, hwpx: bool| KeptHeights { hwpx, bare: ReceivedLooks::of(core).bare(), ..KeptHeights::default() };
+        let same = |k: &KeptHeights, core: &DocumentCore, lines: usize| {
+            let mut p = core.document().sections[0].paragraphs[0].clone();
+            assert!(!p.line_segs.is_empty(), "줄");
+            p.line_segs.iter_mut().for_each(|l| l.tag |= MADE);
+            let lines = p.line_segs.len() + lines;
+            k.same_count(&p, &CellPara { lines, unstored: None, tables: Vec::new() })
+        };
+        let bare = kept(&core, true);
+        assert!(!same(&bare, &core, 0), "받을 때부터 빈 틀");
+        fill(&mut core, 3);
+        let (hwpx, hwp) = (kept(&core, true), kept(&core, false));
+        assert!(!same(&hwpx, &core, 0), "값이 든 틀");
+        assert!(same(&hwp, &core, 0), "hwp는 줄 수만 본다");
+        fill(&mut core, 1);
+        assert!(same(&hwpx, &core, 0), "비운 틀");
+        assert!(!same(&hwpx, &core, 1), "비운 틀이라도 줄 수가 다르면 아니다");
     }
 }

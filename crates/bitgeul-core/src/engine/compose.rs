@@ -11,9 +11,11 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::band::Beside;
 use super::edit;
+use super::erase;
 use super::error::EngineError;
 use super::host_row::{self, HostRow, Watch};
 use super::journal::EditJournal;
+use super::look::{self, Look};
 use super::marks;
 use super::note_make;
 use super::slot;
@@ -33,6 +35,8 @@ pub(crate) struct Composition {
     pub text: String,
     pub after: Option<u32>,
     pub saved: Option<ParasSave>,
+    /// 넣으면 잃는 문단 모양(`look::look_to_type`). 임시 글을 지울 때 되살린다.
+    pub look: Option<Look>,
     pub row: Option<HostRow>,
     pub beside: Option<Beside>,
     pub runs: Option<Vec<CharShapeRef>>,
@@ -82,7 +86,7 @@ fn take(core: &mut DocumentCore, old: &Composition) -> Result<(), EngineError> {
     let (at, len) = (&old.at, old.len);
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
     if at.cell.is_empty() {
-        core.delete_text_native(s, p, o, len as usize).map(drop).map_err(rhwp_err("조합 지우기"))?;
+        erase::delete(core, at, len).map_err(rhwp_err("조합 지우기"))?;
     } else {
         core.delete_text_in_cell_by_path(s, p, &cell_path(at), o, len as usize)
             .map(drop)
@@ -91,7 +95,7 @@ fn take(core: &mut DocumentCore, old: &Composition) -> Result<(), EngineError> {
     if let Some(runs) = &old.runs {
         brush::para_mut(core, at)?.char_shapes.clone_from(runs);
     }
-    Ok(())
+    old.look.as_ref().map_or(Ok(()), |look| look::put_looks(core, at, std::slice::from_ref(look)))
 }
 
 fn pos_after(at: &TextPos, len: u32) -> TextPos {
@@ -187,12 +191,13 @@ impl DocEngine {
         };
         self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref());
         self.journal.watch.see(&self.core, cmd);
+        let look = look::look_to_type(&self.core, at);
         let inserted = self.insert_new(cmd, at, after, text);
         match inserted {
             Ok((saved, runs)) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, row, beside, runs });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, runs });
                 }
                 Ok(true)
             }

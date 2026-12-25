@@ -135,10 +135,14 @@ fn lines(sec: &[u8]) -> Vec<(u16, u16, bool)> {
 
 /// 첫 문단의 줄이 rhwp가 재는 것보다 높게 적힌 문서: 그 문단을 고쳤다 되돌리면 줄이 다시 재어져 쪽 수가 준다.
 fn tall(hwpx: bool) -> Vec<u8> {
-    let mut core = DocumentCore::from_bytes(&if hwpx { hwpx_fixture(1) } else { hwp_fixture(1) }).expect("열기");
+    raised(&if hwpx { hwpx_fixture(1) } else { hwp_fixture(1) }, hwpx, 60_000)
+}
+
+/// 구역 0의 첫 문단의 줄을 `more`만큼 높인 문서.
+fn raised(o: &[u8], hwpx: bool, more: i32) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(o).expect("열기");
     clear_synth_lines(&mut core);
     let ps = &mut core.document_mut().sections[0].paragraphs;
-    let more = 60_000;
     for (i, l) in ps.iter_mut().enumerate().flat_map(|(i, p)| p.line_segs.iter_mut().map(move |l| (i, l))) {
         if i == 0 {
             (l.line_height, l.text_height, l.baseline_distance) = (l.line_height + more, l.text_height + more, l.baseline_distance + more);
@@ -176,6 +180,78 @@ fn the_received_file_does_not_stand_for_an_edit() {
         let got = snap.check(&o);
         assert!(matches!(got, Err(Refusal::Saved(VerifyFailure::PageCount { preserved: 1, r1: 2 }))), "hwpx={hwpx}: {got:?}");
         assert!(save(&mut e).is_ok(), "hwpx={hwpx}");
+    }
+}
+
+/// 구역이 둘이고, 첫 구역이 [`tall`]처럼 첫 줄을 `more`만큼 높인 것인 문서.
+fn tall_first_section(hwpx: bool, more: i32) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&hwp_fixture(1)).expect("열기");
+    let last = core.document().sections[0].paragraphs.len() - 3;
+    core.split_section_native(0, last, 0).expect("구역 나누기");
+    raised(&export(&core, hwpx), hwpx, more)
+}
+
+fn at2(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 1, ..at(para, offset) }
+}
+
+/// 구역 0의 바이트를 `from`의 것으로 바꾼 `file`.
+fn with_first_section_of(file: &[u8], from: &[u8], hwpx: bool) -> Vec<u8> {
+    if hwpx { with_entry(file, SECTION, |_| entry(from, SECTION)) } else { with_section(file, &section(from)) }
+}
+
+fn first_section(file: &[u8], hwpx: bool) -> Vec<u8> {
+    if hwpx { entry(file, SECTION).into_bytes() } else { section(file) }
+}
+
+/// 한 구역을 고쳤다 되돌리고 다른 구역을 고쳐도 저장한다. 되돌린 구역은 받은 그대로다.
+#[test]
+fn an_undone_section_does_not_hold_back_the_others() {
+    for hwpx in [false, true] {
+        let o = tall_first_section(hwpx, 60_000);
+        let mut e = edited(&o, &insert(at(0, 0), "가"));
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+        e.apply(&[insert(at2(0, 0), "새 글 ")], 0).expect("둘째 구역 고치기");
+        e.apply(&[EditCmd::FormatChars { start: at2(1, 0), end: at2(1, 2), props: CharProps { bold: Some(true), ..CharProps::default() } }], 0)
+            .expect("둘째 구역 모양");
+        let snap = e.export_for_save().expect("내보내기");
+        let x = snap.merged().unwrap_or_else(|why| panic!("hwpx={hwpx}: {why}"));
+        let count = |b: &[u8]| DocEngine::open(b).expect("열기").page_count();
+        assert_ne!(count(&snap.r1), count(&x), "hwpx={hwpx}: 시험 준비(되돌린 화면의 쪽 수가 다르다)");
+        assert!(first_section(&x, hwpx) == first_section(&o, hwpx), "hwpx={hwpx}: 첫 구역은 받은 그대로");
+        snap.check(&x).unwrap_or_else(|why| panic!("hwpx={hwpx}: {why}"));
+        let again = DocumentCore::from_bytes(&x).expect("다시 열기");
+        assert!(again.document().sections[1].paragraphs[0].text.starts_with("새 글 "), "hwpx={hwpx}");
+    }
+}
+
+/// 그래도 고침이 빠진 구역이나 받은 것이 아닌 구역의 쪽 수는 견준다.
+#[test]
+fn only_the_undone_section_is_let_go() {
+    let refused = |r: Result<(), Refusal>| matches!(r, Err(Refusal::Saved(VerifyFailure::PageCount { .. })));
+    for hwpx in [false, true] {
+        let o = tall_first_section(hwpx, 60_000);
+        let breaks = |e: &mut DocEngine, section: u32| {
+            for para in [1, 2] {
+                e.apply(&[EditCmd::PageBreak { at: TextPos { section, ..at(para, 0) }, on: true }], 0).expect("쪽 나누기");
+            }
+        };
+        let mut e = edited(&o, &insert(at(0, 0), "가"));
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+        breaks(&mut e, 1);
+        let snap = e.export_for_save().expect("내보내기");
+        let x = snap.merged().expect("병합");
+        assert!(snap.check(&x).is_ok(), "hwpx={hwpx}: {:?}", snap.check(&x));
+        // 둘째 구역의 쪽 나눔이 빠진 것(받은 파일).
+        assert!(refused(snap.check(&o)), "hwpx={hwpx}: 둘째 구역의 고침이 빠짐: {:?}", snap.check(&o));
+        // 첫 구역이 받은 것도 화면의 것도 아닌 것.
+        let odd = with_first_section_of(&x, &tall_first_section(hwpx, 60_001), hwpx);
+        assert!(refused(snap.check(&odd)), "hwpx={hwpx}: 첫 구역이 받은 것이 아님: {:?}", snap.check(&odd));
+        // 첫 구역의 고침이 남아 있는데 받은 것인 것.
+        breaks(&mut e, 0);
+        let snap = e.export_for_save().expect("내보내기");
+        let lost = with_first_section_of(&snap.merged().expect("병합"), &o, hwpx);
+        assert!(refused(snap.check(&lost)), "hwpx={hwpx}: 첫 구역의 고침이 빠짐: {:?}", snap.check(&lost));
     }
 }
 

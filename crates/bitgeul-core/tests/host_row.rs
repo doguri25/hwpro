@@ -1340,3 +1340,37 @@ fn each_page_has_its_own_room() {
     }
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// 이어 누른 Backspace는 되돌리기 한 번이다. 지우는 동안 표가 줄었어도 한 번에 되돌리면 표와 줄이 받은 그대로다.
+#[test]
+fn erasing_letter_by_letter_returns_at_once() {
+    for x in [false, true] {
+        for marked in [false, true] {
+            let what = format!("hwpx={x} 표시 {marked}");
+            let o = table_doc(x, |core| {
+                if marked {
+                    put_mark(core, &at(2, 0, 1), Control::Bookmark(rhwp::model::control::Bookmark { name: "자리".into(), ..Default::default() }));
+                }
+            });
+            let mut e = open(&o);
+            e.apply(&[insert(at(2, 0, 2), &"긴 글 ".repeat(40))], 0).expect("긴 글");
+            let o = save(&mut e);
+            let mut e = open(&o);
+            let was = layout(&e);
+            let high = table(&e).common.height;
+            let end = table(&e).cells[2].paragraphs[0].text.chars().count() as u32;
+            for k in 0..100 {
+                e.apply(&[erase(at(2, 0, end - k - 1), end - k)], u64::from(k) * 100).unwrap_or_else(|r| panic!("{what} {k}: {r:?}"));
+            }
+            assert!(table(&e).common.height + 1000 < high, "{what}: 표가 줄었다 {high} → {}", table(&e).common.height);
+            let gone = layout(&e);
+            assert_eq!(layout(&open(&save(&mut e))), gone, "{what}: 지운 저장본");
+            e.undo(20_000).expect("되돌리기").expect("기록");
+            assert_eq!(layout(&e), was, "{what}: 되돌린 배치");
+            assert!(e.undo(20_000).expect("되돌리기").is_none(), "{what}: 한 묶음");
+            assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+            e.redo(30_000).expect("다시 하기").expect("기록");
+            assert_eq!(layout(&e), gone, "{what}: 다시 한 배치");
+        }
+    }
+}

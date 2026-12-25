@@ -98,6 +98,7 @@ use super::records::{
 use super::hwp::mask_ext_payloads;
 use super::tree::{hwp_tree, hwpx_tree, same_shape, Kind, Node};
 use super::unit_header::{header_ok, refs_ok};
+use super::verify::{open_core, section_pages};
 use super::{BaseFormat, PreserveBase, UnitHash, UnitLock, VerifyFailure};
 use crate::engine::journal::{EditJournal, ListKey};
 use crate::protocol::CellStep;
@@ -142,35 +143,52 @@ fn check_units(
     .unwrap_or(Err(BROKEN))
 }
 
-/// "받은 그대로" 규칙(`verify_with`)의 앞 조건: 모두 되돌린 문서인가. R1의 구역 수와 단위 수가 R0'와 같고, 단위마다 줄 배치를 가리면
-/// 같다. 병합이 고침을 놓쳐 원본을 돌려준 것이면 여기서 거짓이다(R1에는 그 고침이 있다).
-pub(crate) fn undone(base: &PreserveBase, r1: &[u8]) -> bool {
-    let same = |k: usize, now: Option<Vec<UnitHash>>| {
-        let was = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
-        now.is_some_and(|now| now.len() == was.len() && now.iter().zip(was).all(|(n, w)| n.masked == w.masked))
+/// "받은 그대로" 규칙(`verify_with`): 병합본 `merged`에서 받은 그대로인 구역들. 구역의 바이트가 받은 파일과 같고, 그 구역의 쪽 수(`pages`)도
+/// 받은 파일을 열었을 때와 같고, R1의 단위가 줄 배치를 가리면 R0'와 같다. 병합이 고침을 놓쳐 원본을 돌려준 구역이면 R1에 그 고침이 있어
+/// 거짓이다. 읽지 못하거나 구역 수가 다르면 비었다.
+pub(crate) fn received_sections(base: &PreserveBase, merged: &[u8], r1: &[u8], pages: &[u32]) -> Vec<bool> {
+    let undone = |k: usize, body: &[u8]| {
+        let was = &base.sections[k];
+        hashes(base.format, body).is_some_and(|now| now.len() == was.len() && now.iter().zip(was).all(|(n, w)| n.masked == w.masked))
     };
-    let all = || match base.format {
+    let all = || {
+        let [o, x, r] = [&base.orig[..], merged, r1].map(|file| bodies(base.format, file));
+        let (o, x, r) = (o?, x?, r?);
+        let was = if merged == &base.orig[..] { pages.to_vec() } else { section_pages(&open_core(&base.orig).ok()?) };
+        let n = base.sections.len();
+        if [o.len(), x.len(), r.len(), was.len(), pages.len()] != [n; 5] {
+            return None;
+        }
+        Some((0..n).map(|k| x[k] == o[k] && pages[k] == was[k] && undone(k, &r[k])).collect())
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(all)).ok().flatten().unwrap_or_default()
+}
+
+/// 구역마다의 바이트(hwp는 푼 레코드, hwpx는 XML).
+fn bodies(format: BaseFormat, file: &[u8]) -> Option<Vec<Vec<u8>>> {
+    match format {
         BaseFormat::Hwp => {
-            let r = cfb_streams(r1).ok()?;
-            let (comp, names) = (compressed(&r).ok()?, section_names(&r).ok()?);
-            let hashes = |name: &String| {
-                let b = plain(&r, name, comp).ok()?;
-                units(&parse_recs(&b).ok()?).iter().map(|u| unit_hash(b.get(u.start..u.end)?).ok()).collect()
-            };
-            Some(names.len() == base.sections.len() && names.iter().enumerate().all(|(k, n)| same(k, hashes(n))))
+            let s = cfb_streams(file).ok()?;
+            let (comp, names) = (compressed(&s).ok()?, section_names(&s).ok()?);
+            names.iter().map(|name| plain(&s, name, comp).ok()).collect()
         }
         BaseFormat::Hwpx => {
-            let paths = section_paths(r1).ok()?;
-            let mut z = open_zip(r1).ok()?;
-            let mut hashes = |path: &String| {
-                let x = read_text(&mut z, path).ok()?;
-                let pfx = para_prefix(&root_namespaces(&x).ok()?).ok()?;
-                top_units(&x, &pfx).ok()?.into_iter().map(|u| hwpx::unit_hash(x.get(u)?, &pfx).ok()).collect()
-            };
-            Some(paths.len() == base.sections.len() && paths.iter().enumerate().all(|(k, p)| same(k, hashes(p))))
+            let mut z = open_zip(file).ok()?;
+            section_paths(file).ok()?.iter().map(|path| read_text(&mut z, path).ok().map(String::into_bytes)).collect()
         }
-    };
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(all)).ok().flatten().unwrap_or(false)
+    }
+}
+
+/// 구역 하나의 단위마다의 해시.
+fn hashes(format: BaseFormat, body: &[u8]) -> Option<Vec<UnitHash>> {
+    match format {
+        BaseFormat::Hwp => units(&parse_recs(body).ok()?).iter().map(|u| unit_hash(body.get(u.start..u.end)?).ok()).collect(),
+        BaseFormat::Hwpx => {
+            let x = std::str::from_utf8(body).ok()?;
+            let pfx = para_prefix(&root_namespaces(x).ok()?).ok()?;
+            top_units(x, &pfx).ok()?.into_iter().map(|u| hwpx::unit_hash(x.get(u)?, &pfx).ok()).collect()
+        }
+    }
 }
 
 // ---- 구역 하나: 단위 짝 ----
