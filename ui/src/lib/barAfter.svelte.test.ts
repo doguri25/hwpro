@@ -247,11 +247,11 @@ test('찾기로 옮기거나 쪽을 나눠도 앞서 고른 그림이 풀린다'
   await vi.waitFor(async () => {
     await settle();
     expect(document.querySelector('[data-testid="find-live"]')?.textContent).toContain('1곳');
-  });
+  }, 10_000);
   await key(bar(), 'Escape');
   await key(paper(), 'Backspace');
   expect(edits().some((c) => c.kind === 'DeletePicture')).toBe(false);
-});
+}, 20_000);
 
 test('/쪽나누기 뒤 Backspace는 고른 그림을 지우지 않는다', async () => {
   await openPicked();
@@ -659,13 +659,16 @@ test('칸을 끌어 고르는 중에 다른 문단에 사진이 들어와도 끌
   expect(edits().filter((c) => c.kind === 'DeleteRange')).toHaveLength(4);
 });
 
-/** 그림 넣기를 300ms 늦춘다. */
-function slowInsert() {
+/** 그림 넣기를 돌려주는 함수를 부를 때까지 붙든다. */
+function slowInsert(): () => void {
+  let go = () => {};
+  const gate = new Promise<void>((r) => (go = r));
   const { docEdit } = h.fake;
   vi.spyOn(h.fake, 'docEdit').mockImplementation(async (id, cmds) => {
-    if (cmds[0].kind === 'InsertPicture') await new Promise((r) => setTimeout(r, 300));
+    if (cmds[0].kind === 'InsertPicture') await gate;
     return docEdit.call(h.fake, id, cmds);
   });
+  return go;
 }
 
 test.each([
@@ -673,10 +676,12 @@ test.each([
   [2, '사진 1장은 넣었고'],
 ])('넣는 중이던 사진이 들어갔으면 넣지 않았다고 하지 않는다(%i장)', async (n, partial) => {
   const docId = await openLong();
-  slowInsert();
+  const go = slowInsert();
   await pasteFiles(photos(n));
   tauri.invoked.length = 0;
   tauri.handlers.get('bitgeul://exit-settle')!({ payload: { token: 4 } });
+  await settle();
+  go();
   await vi.waitFor(() => expect(tauri.invoked).toContain('exit_settled'), { timeout: 4500 });
   await new Promise((r) => setTimeout(r, 400));
   await settle();

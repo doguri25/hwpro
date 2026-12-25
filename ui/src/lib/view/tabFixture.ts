@@ -196,13 +196,17 @@ export async function startApp(App: Component, delay = { edit: 0, ask: 0 }, befo
   };
   /** 본문 문단 `para`의 맨 앞을 누른다(종이의 둘째 쪽은 쓰지 않는다). */
   const pressBody = (para: number) => press(FAKE_MODEL.originX + 1, FAKE_MODEL.originY + (para + 0.5) * FAKE_MODEL.lineHeight);
-  /** 요청이 한동안 없을 때까지 기다린다. */
+  /**
+   * 요청이 한동안 없을 때까지 기다린다. 저장이 끝났는지 0.25초마다 묻는 것(`doc_status`)은 세지 않는다: 느린 기계에서는 그사이가
+   * 조용할 틈이 없어, 끝까지 기다리다 알림이 사라진 뒤에야 본다.
+   */
   const calm = async (rounds = 6, ms = 10) => {
     let same = 0;
     for (let i = 0, last = -1; i < 400 && same < rounds; i++) {
       await flush(ms);
-      same = fake.calls.length === last ? same + 1 : 0;
-      last = fake.calls.length;
+      const n = fake.calls.filter((c) => c.name !== 'doc_status').length;
+      same = n === last ? same + 1 : 0;
+      last = n;
     }
   };
   await calm();

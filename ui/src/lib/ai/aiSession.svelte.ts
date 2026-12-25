@@ -2,7 +2,7 @@
 // 카드는 한 곳씩 보인다: →←로 옮기고(next) Delete로 뺀다(toggle). 아직 보지 않은 곳이 있으면 Enter는 그곳으로 가고, 다 봤으면
 // 뺀 것 말고 모두를 `ReplaceRange` 묶음 하나로 보낸다(accept, 되돌리기 한 번에 모두 돌아온다). Esc(dismiss)는 카드만 닫는다.
 // 본 것은 카드가 실제로 그린 것이다(drawn). 그린 지 `READ_MS`가 안 된 Enter는 앞의 것을 보고 누른 것이라 듣지 않는다. 창이 뒤에 있는
-// 동안은 읽은 것으로 치지 않고, 다시 앞에 온 때부터 잰다(front).
+// 동안은 읽은 것으로 치지 않고, 다시 앞에 온 때부터 잰다(front). 화면이 멈춘 동안 누른 것은 늦게 오므로 누른 때로 가린다(pressedAt).
 // 부탁과 제안은 그 문서의 것이고 한 번에 하나다: 다른 문서로 가도 남고, 그 문서로 돌아오면 카드가 다시 뜬다.
 // 화면은 문서 글을 모아 보내지 않는다 — 문서 번호와 고른 범위, 요청 말만 보낸다. 요청 말·문서 글을 콘솔에 찍지 않는다.
 import { BackendError, type AiSuggestion } from '../backend';
@@ -66,6 +66,9 @@ export interface AiHost {
 /** 제안을 그린 뒤 이만큼은 Enter와 누름을 듣지 않는다(ms). */
 export const READ_MS = 400;
 
+/** 이보다 오래된 때는 믿지 않는다(ms). X 서버의 때는 49.7일마다 처음으로 돌아간다. */
+const STALL_MAX_MS = 60_000;
+
 /** 기다린다는 알림을 두는 시간(ms). 핵심부의 시간 제한(길게 고르면 5분)보다 길다. */
 const WAIT_MS = 330_000;
 
@@ -90,6 +93,8 @@ export class AiSession {
   private drawnAt = Infinity;
   /** 창이 앞에 온 때. */
   private frontAt = -Infinity;
+  /** 그린 뒤로 늦게 온 것을 한 번 버렸다. */
+  private doubted = false;
   private busy = $state(false);
   /** 반영하는 중이다. */
   get applying(): boolean {
@@ -220,6 +225,7 @@ export class AiSession {
     if (!this.shown) return;
     this.undrawn();
     this.drawnAt = this.now();
+    this.doubted = false;
     const rects = this.shown.marks.find((m) => m.i === this.at && m.rects.length > 0)?.rects;
     if (rects) this.host.reveal?.(rects);
   }
@@ -234,6 +240,22 @@ export class AiSession {
   front(on: boolean): void {
     if (on) this.frontAt = this.now();
     else this.look();
+  }
+
+  /**
+   * 글쇠나 마우스를 눌렀다. `at`: 누른 때. 읽기 전에 누른 것이 멈춘 화면 탓에 이제야 왔으면 지금부터 다시 잰다. 묵은 때를 싣는
+   * 입력기도 있어(M2 조사 7.8) 그린 뒤 한 번만 그렇게 한다: 그런 곳에서도 다시 친 Enter는 듣는다.
+   */
+  pressedAt(at: number): void {
+    const now = this.now();
+    if (this.doubted || now - at > STALL_MAX_MS) return;
+    const again = (since: number) => {
+      if (now - since < READ_MS || at - since >= READ_MS) return since;
+      this.doubted = true;
+      return now;
+    };
+    this.drawnAt = again(this.drawnAt);
+    this.frontAt = again(this.frontAt);
   }
 
   /** 다음(1)·앞(-1) 곳으로. 끝이면 처음으로 돈다. */

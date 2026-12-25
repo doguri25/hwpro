@@ -28,6 +28,7 @@ async function settle(read = READ_MS): Promise<void> {
   }
   flushSync();
   await new Promise((r) => requestAnimationFrame(r));
+  await new Promise((r) => setTimeout(r));
   clock += read;
 }
 
@@ -279,6 +280,89 @@ describe('AiCard', () => {
     e.comp.enter();
     other.focus();
     expect(e.listening()).toBe(false);
+  });
+
+  // 화면이 멈춘 동안 누른 글쇠는 줄을 섰다가 멈춤이 풀린 뒤에 온다. 읽은 만큼은 누른 때로 잰다. [누른 때, 온 때(그린 뒤 ms), 읽고 눌렀다]
+  describe.each<[string, number, number, boolean]>([
+    ['그리기 전에 누른 것이 늦게 왔다', -300, 800, false],
+    ['읽기 전에 누른 것이 늦게 왔다', READ_MS - 1, 800, false],
+    ['읽고 누른 것이 늦게 왔다', READ_MS, 800, true],
+    ['곧바로 왔다', 800, 800, true],
+    // X 서버의 때는 49.7일마다 처음으로 돌아간다. 믿지 못할 때면 온 때로 본다.
+    ['누른 때가 터무니없이 이르다', -(2 ** 32), 800, true],
+    ['누른 때가 온 때보다 늦다', 90_000, 800, true],
+  ])('%s', (_, pressed, came, read) => {
+    const send = (el: HTMLElement, e: Event, at: number) => {
+      Object.defineProperty(e, 'timeStamp', { value: at });
+      el.dispatchEvent(e);
+      return e;
+    };
+    const down = (k: string) => new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+    type Card = Awaited<ReturnType<typeof card>>;
+    test.each<[string, (c: Card, at: number) => void]>([
+      ['글 칸의 Enter', (c, at) => void send(c.bar, down('Enter'), at)],
+      ['Tab으로 간 단추의 Enter', (c, at) => {
+        c.comp.enter();
+        if (!send(c.button(0), down('Enter'), at).defaultPrevented) c.button(0).click();
+      }],
+      ['마우스로 누른 단추', (c, at) => {
+        send(c.button(0), new PointerEvent('pointerdown', { bubbles: true, cancelable: true }), at);
+        c.button(0).click();
+      }],
+    ])('%s', async (_, hit) => {
+      const c = await card(['가 하나']);
+      c.ai.drawn();
+      const drawn = clock;
+      clock += came;
+      hit(c, drawn + pressed);
+      await settle(0);
+      expect(await c.text()).toBe(read ? '가 하나 (고침)' : '가 하나');
+      if (read) return;
+      // 버린 뒤로 다시 읽을 만큼 지나야 듣는다.
+      hit(c, clock);
+      await settle();
+      expect(await c.text()).toBe('가 하나');
+      hit(c, clock);
+      await settle();
+      expect(await c.text()).toBe('가 하나 (고침)');
+    });
+
+    test('→로 떠난 곳', async () => {
+      const c = await card(['가 하나', '나 하나']);
+      await c.key('ArrowRight', {}, 0);
+      await c.key('ArrowLeft');
+      // 첫 곳은 읽었다. 둘째 곳을 그린 뒤를 본다.
+      await c.key('ArrowRight', {}, 0);
+      const drawn = clock;
+      clock += came;
+      send(c.bar, down('ArrowRight'), drawn + pressed);
+      await settle();
+      expect(c.title()).toContain('1 / 2');
+      expect(c.buttons()[0], '읽지 않은 곳이 남았으면 다음이다').toBe(read ? '반영 Enter' : '다음 Enter');
+    });
+  });
+
+  test('누르고 있는 글쇠의 되풀이는 읽는 시간을 다시 재지 않는다(GTK3는 처음 누른 때를 그대로 싣는다)', async () => {
+    const c = await card(['가 하나']);
+    const e = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'timeStamp', { value: clock - READ_MS - 100 });
+    c.bar.dispatchEvent(e);
+    await c.key('Enter');
+    expect(await c.text()).toBe('가 하나 (고침)');
+  });
+
+  test('카드를 화면에 다 그린 뒤부터 잰다: 그리는 데 오래 걸려도 그사이는 읽은 것이 아니다', async () => {
+    const c = await card(['가 하나', '나 하나']);
+    c.bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    flushSync();
+    // 그리기 직전의 일(requestAnimationFrame)이 끝난 뒤 화면을 그리느라 멈춘다.
+    requestAnimationFrame(() => (clock += 2 * READ_MS));
+    await settle(0);
+    expect(c.title()).toContain('2 / 2');
+    await c.key('Enter');
+    expect(await c.text()).toBe('가 하나\n나 하나');
+    await c.key('Enter');
+    expect(await c.text()).toBe('가 하나 (고침)\n나 하나 (고침)');
   });
 
   test.each<[Cause, boolean]>([['came', true], ['left', false]])('갈 곳을 잃은 초점은 뜰 때(%s) 종이로 간다. 듣는가: %s', async (cause, on) => {

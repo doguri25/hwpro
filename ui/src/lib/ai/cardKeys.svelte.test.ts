@@ -4,9 +4,9 @@
 //   2. 친 글은 종이나 막대에 들어간다.
 //   3. 글쇠만으로 카드를 받을 수도 닫을 수도 있다.
 import { flushSync } from 'svelte';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { commit, compose, key, tabApps, type, type TestApp } from '../view/tabFixture';
-import { READ_MS } from './aiSession.svelte';
+import { aiClock } from './aiClock';
 import { AI_TEXT } from './aiText';
 
 vi.setConfig({ testTimeout: 120_000 });
@@ -19,13 +19,7 @@ async function setup() {
   return { ...s, calm: () => s.calm(6, 4) };
 }
 /** 읽을 만큼 기다리는 대신 시계를 돌린다. */
-let ahead = 0;
-beforeEach(() => {
-  ahead = 0;
-  const now = performance.now.bind(performance);
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + ahead);
-});
-const read = () => void (ahead += READ_MS + 60);
+const read = aiClock();
 
 const find = <T extends HTMLElement>(css: string) => document.querySelector<T>(css);
 const card = () => find('[data-testid="ai-card"]');
@@ -181,13 +175,16 @@ describe.each(Object.keys(PLACES))('초점이 있던 곳: %s', (place) => {
       const n = (t: string) => t.split(c).length;
       const before = n(typed(d));
       // 이어 친다: 제안을 거두며 물러났던 검사 카드가 돌아와도 초점은 글에 남는다.
+      // 알림은 5초 뒤에 사라진다: 느린 기계에서는 다 치기 전일 수 있어 그때그때 본다.
+      let told = false;
       for (let i = 0; i < 3; i++) {
         press(k);
         await s.calm();
+        told ||= s.notice() === AI_TEXT.stale;
       }
       expect(n(typed(d)), `${k}: 친 글이 들어간다`).toBe(before + 3);
       expect(d.text(), `${k}: 제안도 표기 고침도 들어가지 않는다`).not.toMatch(FIXED);
-      if (d.text() !== d.was) expect([card(), s.notice()], `${k}: 거두고 알린다`).toEqual([null, AI_TEXT.stale]);
+      if (d.text() !== d.was) expect([card(), told], `${k}: 거두고 알린다`).toEqual([null, true]);
     }
     // 막 떴을 때의 Enter는 앞의 것을 보고 친 것이다.
     const take = await scene(s, place, front);

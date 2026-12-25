@@ -1,7 +1,7 @@
 // 서식까지 붙이기(Ctrl+Alt+V, 막대의 `/서식까지 붙이기`): 이 앱이 마지막으로 복사한 글일 때만 모양까지, 아니면 글만 붙이고 까닭을 말한다.
 import { describe, expect, test, vi } from 'vitest';
 import type { CharProps, EditCmd, FormatState, TextPos } from '../protocol';
-import { READ_MS } from '../ai/aiSession.svelte';
+import { aiClock } from '../ai/aiClock';
 import { AI_TEXT } from '../ai/aiText';
 import { RICH_TEXT } from '../edit/richText';
 import { clip, commit, compose, key, sleep, tabApps, type, type TestApp } from './tabFixture';
@@ -501,6 +501,7 @@ describe('AI 제안 카드가 듣는 중에 서식까지 붙인다', () => {
   const card = () => document.querySelector<HTMLElement>('[data-testid="ai-card"]');
   const on = () => card()?.dataset.listening !== undefined;
   const pasted = ['굵은 제목 줄', '가운데 본문 줄', '', '굵은 제목 줄'];
+  const read = aiClock();
   const listening = async () => {
     const s = await app();
     s.pick(0);
@@ -510,7 +511,7 @@ describe('AI 제안 카드가 듣는 중에 서식까지 붙인다', () => {
     await s.calm();
     await say('더 공손하게');
     await s.rest();
-    await s.flush(READ_MS + 60);
+    read();
     expect(on()).toBe(true);
     return s;
   };

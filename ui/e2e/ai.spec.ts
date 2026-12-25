@@ -61,6 +61,40 @@ test('ai_suggest_accept_undo', async ({ page, request, theme }) => {
   await expectPara(request, path, 0, '빛글 시험 1-1');
 });
 
+// 멈춘 동안 누른 글쇠는 멈춤이 풀린 뒤에 온다. 그때 재면 카드를 보기도 전에 친 Enter가 읽고 친 것이 된다. 누른 때는 진짜 브라우저만 싣는다.
+test('카드가 뜨며 화면이 멈춘 동안 친 Enter는 제안을 받지 않는다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', `ai-stall-${theme}`);
+  await openForEdit(page, theme, path);
+  await pickWord(page);
+  for (const when of ['그리기 앞', '그린 뒤']) {
+    await page.evaluate((when) => {
+      const stall = () => {
+        console.log('멈춤');
+        for (const from = performance.now(); performance.now() - from < 1500; );
+      };
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector('[data-testid="ai-card"]')) return;
+        watch.disconnect();
+        requestAnimationFrame(() => (when === '그리기 앞' ? stall() : setTimeout(() => setTimeout(stall))));
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    }, when);
+    const stalled = page.waitForEvent('console', (m) => m.text() === '멈춤');
+    await bar(page).fill('더 공손하게');
+    await bar(page).press('Enter');
+    await stalled;
+    await page.keyboard.press('Enter');
+    await hears(page, bar(page));
+    await expect(card(page), when).toContainText('빛글 (고침)');
+    await expectPara(request, path, 0, '빛글 시험 1-1');
+    if (when === '그리기 앞') await page.keyboard.press('Escape');
+  }
+  // 읽은 뒤의 Enter는 듣는다.
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expectPara(request, path, 0, '빛글 (고침) 시험 1-1');
+});
+
 /** 답을 `ms`만큼 늦춘다. 돌려주는 약속은 요청이 나갔을 때 풀린다. */
 async function slowAnswer(page: Page, ms: number): Promise<{ sent: Promise<void> }> {
   let tell = () => {};

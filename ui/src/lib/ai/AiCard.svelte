@@ -102,12 +102,14 @@
     return () => cancelAnimationFrame(frame);
   });
 
-  // 지금 곳을 화면에 그린 때를 세션에 알린다: 그때부터 본 것이다.
+  // 지금 곳을 화면에 그린 때를 세션에 알린다: 그때부터 본 것이다. `requestAnimationFrame`은 그리기 직전이라 그 뒤의 차례에 알린다.
   $effect(() => {
     void session.at;
-    const frame = requestAnimationFrame(() => session.drawn());
+    let after: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => (after = setTimeout(() => session.drawn())));
     return () => {
       cancelAnimationFrame(frame);
+      clearTimeout(after);
       session.undrawn();
     };
   });
@@ -121,8 +123,14 @@
     e.stopPropagation();
   }
 
+  /** 글쇠가 어디로 가든 그 앞에 누른 때를 알린다. 되풀이는 처음 누른 때를 싣고 오기도 해서 뺀다. */
+  function onkeydowncapture(e: KeyboardEvent) {
+    if (!repeats(e)) session.pressedAt(e.timeStamp);
+  }
+
   /** 다른 곳을 눌렀으면 그리로 간 것이다. 종이 위 제안 표시는 카드의 것이다. */
   function onpointerdowncapture(e: Event) {
+    session.pressedAt(e.timeStamp);
     if (box?.contains(e.target as Node)) listen();
     else if (!(e.target as Element).closest?.('.ai-mark')) on = false;
   }
@@ -145,7 +153,7 @@
 </script>
 
 <svelte:window onfocus={() => session.front(true)} onblur={() => session.front(false)} />
-<svelte:document {onpointerdowncapture} {onfocusin} onbeforeinputcapture={deaf} oncompositionstartcapture={deaf} />
+<svelte:document {onkeydowncapture} {onpointerdowncapture} {onfocusin} onbeforeinputcapture={deaf} oncompositionstartcapture={deaf} />
 
 <!-- 글쇠는 글을 치는 칸이 받아 `hear`로 묻는다. 여기서는 Tab으로 온 단추의 글쇠만 듣는다. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
