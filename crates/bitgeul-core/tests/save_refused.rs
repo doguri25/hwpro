@@ -409,6 +409,11 @@ fn padding_after_the_document_info_stays() {
     let o = with_stream(&whole, "/DocInfo", &info);
     let (_, x) = save(&mut edited(&o, &insert(at(3, 1), "가"))).expect("저장");
     assert!(x != o && stream(&x, "/DocInfo") == info);
+    // 고치지 않은 저장과 문단 나누기에서는 rhwp도 문서 정보를 받은 바이트(채움까지) 그대로 쓴다.
+    let (_, x) = save(&mut DocEngine::open(&o).unwrap()).expect("고치지 않은 저장");
+    assert!(x == o);
+    let (_, x) = save(&mut edited(&o, &EditCmd::SplitParagraph { at: at(3, 1) })).expect("나눈 저장");
+    assert!(x != o && stream(&x, "/DocInfo") == info);
     let got = save(&mut edited(&o, &bold(3)));
     assert!(matches!(got, Err(Refusal::Merge(PreserveError::Parse(_)))), "{:?}", got.map(|_| ()));
 }

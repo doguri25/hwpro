@@ -714,6 +714,10 @@ fn appended_name(k: GroupKey) -> Option<String> {
 /// 어기면 `HeaderChanged`. O와 R0'의 레코드 구성(수·태그·level)이 다르면 `HeaderChanged`.
 /// 돌려주는 둘째 값은 덧붙인 모양 표와 수(`MergeReport::header_appended`, 표 이름 차례).
 fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<(Vec<u8>, Appended), PreserveError> {
+    // rhwp는 문서 정보를 건드리지 않은 고침이면 받은 바이트를 그대로 쓴다(끝의 채움까지). 바이트가 같으면 풀어 볼 것이 없다.
+    if r1 == o {
+        return Ok((o.to_vec(), Vec::new()));
+    }
     let rr = parse_recs(r1)?;
     let r0r = parse_recs(r0)?;
     // R1이 O나 R0'(기준)와 태그 16만 다르면 DocInfo는 바뀌지 않은 것이다 → O 그대로.
