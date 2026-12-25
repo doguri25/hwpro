@@ -1115,6 +1115,97 @@ fn a_value_takes_the_look_of_its_slot() {
     });
 }
 
+/// `앞글[이름][값]`: 첫 틀은 비었고 둘째 틀에는 값이 있다. 표지마다 글자 모양이 다르다: 첫 틀의 끝 표지는 굵게, 둘째 틀의 시작 표지는 여느 모양,
+/// 값은 밑줄. 답은 파일, 문단의 처음, 굵게와 밑줄의 모양 번호.
+fn beside_a_filled_slot(at: At, kind: Kind, before: &str) -> (Vec<u8>, TextPos, (u32, u32)) {
+    let mut e = open(&edit_fixture(EditFixture::Table));
+    let core = e.core_mut_for_test();
+    let start = pos(core, at, 0);
+    let (p, old, s) = (start.para as usize, para(core, &start).text.chars().count(), before.chars().count());
+    match at {
+        At::Body => core.delete_text_native(0, p, 0, old).map(drop),
+        _ => core.delete_text_in_cell_by_path(0, p, &path(&start), 0, old).map(drop),
+    }
+    .expect("비우기");
+    if !before.is_empty() {
+        put(core, &start, before);
+    }
+    let plain = para(core, &start).char_shapes[0].char_shape_id;
+    let mut slot = |o: usize, guide: &str, text: &str, look: &str| {
+        let end = o + text.chars().count();
+        match at {
+            At::Body => core.insert_click_here_field_at(0, p, o, guide, "", guide, true),
+            _ => core.insert_click_here_field_at_by_path(0, p, &path(&start), o, guide, "", guide, true),
+        }
+        .expect("누름틀");
+        put(core, &TextPos { offset: o as u32, ..start.clone() }, text);
+        let mut dress = |look: &str| {
+            match at {
+                At::Body => core.apply_char_format_native(0, p, o, end, look).map(drop),
+                _ => core.apply_char_format_in_cell_by_path(0, p, &path(&start), o, end, look).map(drop),
+            }
+            .expect("모양");
+            para(core, &start).char_shape_id_at(o).expect("모양")
+        };
+        // 굵게는 표지에만 쓴다.
+        (dress(r#"{"bold":true}"#), dress(look))
+    };
+    let (_, red) = slot(s, "이름", "이름", r##"{"bold":false,"textColor":"#ff0000","italic":true}"##);
+    let (bold, lined) = slot(s + 2, "직책", "값", r#"{"bold":false,"underline":true}"#);
+    let p = para_mut(core, &start);
+    let (guide, value) = (p.char_offsets[s], p.char_offsets[s + 2]);
+    let run = |start_pos, char_shape_id| CharShapeRef { start_pos, char_shape_id };
+    p.char_shapes = vec![run(0, plain), run(guide, red), run(guide + 2, bold), run(guide + 10, plain), run(value, lined)];
+    assert_eq!(value, guide + 18, "표지 둘이 값 앞에 있다");
+    let o = export(core, kind);
+    let again = open(&o);
+    assert_eq!(seen(again.core_for_test(), &start), (format!("{before}값"), vec![String::new(), "값".into()]), "만든 문서");
+    let p = para(again.core_for_test(), &start);
+    let ids: Vec<u32> = p.char_shapes.iter().map(|r| r.char_shape_id).collect();
+    let [.., bold, _, lined] = ids[..] else { panic!("구간 {ids:?}") };
+    (o, start, (bold, lined))
+}
+
+/// 맞붙은 두 틀의 표지에 저마다 글자 모양이 있어도, 첫 틀에 친 글은 한 모양이고 뒤 표지의 모양은 표지를 따라간다. 여덟 글자를 넘으면 친 글이 뒤
+/// 표지의 옛 자리에 닿는다.
+#[test]
+fn the_looks_of_the_marks_behind_move_with_the_text() {
+    let mut bad = Vec::new();
+    for (place, kind) in [At::Body, At::Cell].into_iter().flat_map(|place| KINDS.map(|kind| (place, kind))) {
+        for before in ["", "성명: "] {
+            let (o, p, (bold, lined)) = beside_a_filled_slot(place, kind, before);
+            let s = before.chars().count();
+            for typed in [&["가", "나"][..], &["가나다라마바사아자차카타"], &["가", "나다라마바사아자차카타"]] {
+                let run = || {
+                    let mut e = open(&o);
+                    let mut n = 0;
+                    let in_order = |e: &DocEngine, why: &str| {
+                        let runs = &para(e.core_for_test(), &p).char_shapes;
+                        assert!(runs.is_sorted_by_key(|r| r.start_pos), "{why}: 구간의 차례 {runs:?}");
+                    };
+                    for (i, t) in typed.iter().enumerate() {
+                        e.compose(&at(&p, s + n), t).expect("조합");
+                        in_order(&e, "조합 중");
+                        e.apply(&[insert(&p, s + n, t)], i as u64 * 10).expect("치기");
+                        in_order(&e, "친 뒤");
+                        n += t.chars().count();
+                    }
+                    let q = para(e.core_for_test(), &p);
+                    let ids: Vec<_> = (s..=s + n).map(|i| q.char_shape_id_at(i)).collect();
+                    let want: Vec<_> = (0..n).map(|_| Some(bold)).chain([Some(lined)]).collect();
+                    assert_eq!(ids, want, "친 글과 값의 모양");
+                    there_and_back(&mut e, &o, &p, &(format!("{before}{}값", typed.concat()), vec![typed.concat(), "값".into()]));
+                };
+                if let Err(e) = std::panic::catch_unwind(run) {
+                    let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+                    bad.push(format!("{place:?} {kind:?} {before:?} {typed:?}: {}", why.unwrap_or_default()));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "36벌 가운데 {}벌:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// 낱말째 지운 것(Ctrl+Backspace, Ctrl+Delete)은 곧바로 이어도 저마다 되돌아간다.
 #[test]
 fn erased_words_come_back_one_by_one() {

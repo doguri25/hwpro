@@ -181,27 +181,69 @@ impl Seam {
             && positions_of(&was).into_iter().enumerate().all(kept)
     }
 
-    /// 넣은 뒤의 글자 모양 구간: 넣은 글은 한 모양이고 뒤에 남은 것은 제 모양을 잇는다.
+    /// 넣은 뒤의 글자 모양 구간.
     fn shapes(&self, was: &Paragraph, a: usize, grown: u32) -> Vec<CharShapeRef> {
-        let run = |start_pos, char_shape_id| CharShapeRef { start_pos, char_shape_id };
         let old = &was.char_shapes;
-        let mut out: Vec<CharShapeRef> = old.iter().filter(|r| r.start_pos < self.raw).cloned().collect();
         // 앞 글자가 없으면 바로 앞 표지의 모양이다.
         let front = || old.iter().rfind(|r| r.start_pos < self.raw.max(1)).or(old.first()).map(|r| r.char_shape_id);
         let mine = self.shape.or_else(|| a.checked_sub(1).map_or_else(front, |i| was.char_shape_id_at(i)));
-        if let Some(id) = mine.filter(|&id| out.last().is_none_or(|r| r.char_shape_id != id)) {
-            out.push(run(self.raw, id));
+        parted(old, self.raw, grown, mine)
+    }
+}
+
+/// `raw`에 `grown`칸의 글을 `mine` 모양으로 끼운 뒤의 구간: 넣은 글은 한 모양이고 뒤에 남은 것은 제 모양을 잇는다.
+fn parted(old: &[CharShapeRef], raw: u32, grown: u32, mine: Option<u32>) -> Vec<CharShapeRef> {
+    let run = |start_pos, char_shape_id| CharShapeRef { start_pos, char_shape_id };
+    let mut out: Vec<CharShapeRef> = old.iter().filter(|r| r.start_pos < raw).cloned().collect();
+    if let Some(id) = mine.filter(|&id| out.last().is_none_or(|r| r.char_shape_id != id)) {
+        out.push(run(raw, id));
+    }
+    let rest: Vec<CharShapeRef> = old.iter().filter(|r| r.start_pos >= raw).map(|r| run(r.start_pos + grown, r.char_shape_id)).collect();
+    if rest.first().is_none_or(|r| r.start_pos > raw + grown) {
+        let here = old.iter().rfind(|r| r.start_pos <= raw).or(old.first()).map(|r| r.char_shape_id);
+        if let Some(id) = here.filter(|&id| Some(id) != out.last().map(|r| r.char_shape_id)) {
+            out.push(run(raw + grown, id));
         }
-        let rest: Vec<CharShapeRef> = old.iter().filter(|r| r.start_pos >= self.raw).map(|r| run(r.start_pos + grown, r.char_shape_id)).collect();
-        if rest.first().is_none_or(|r| r.start_pos > self.raw + grown) {
-            let here = old.iter().rfind(|r| r.start_pos <= self.raw).or(old.first()).map(|r| r.char_shape_id);
-            if let Some(id) = here.filter(|&id| Some(id) != out.last().map(|r| r.char_shape_id)) {
-                out.push(run(self.raw + grown, id));
+    }
+    out.extend(rest);
+    out
+}
+
+/// 글자 `[a, a + n)`를 rhwp로 넣은 문단 `p`에서, rhwp가 두고 간 글자 모양 구간을 바로잡는다(`was`는 넣기 전). 바로잡았으면 `true`다.
+///
+/// rhwp는 글을 다음 글자 바로 앞에 넣었다가 틀 안으로 당기면서 글자를 덮는 구간만 함께 옮긴다. 친 글과 다음 글자 사이의 표지들(그 틀의 끝 표지,
+/// 맞붙은 다음 틀의 시작 표지)에서 시작하는 구간은 옛 자리에 남는다. 그래서 친 글이 길면 뒤 표지의 모양이 글에 묻고, 문단의 첫 글자 앞이면 구간의
+/// 차례가 뒤바뀐다(`0, 8, 16, 8`). 뒤바뀐 구간은 읽는 쪽마다 다르게 읽어 저장 검증이 거절한다.
+///
+/// 뒤에 글자가 없으면 두고 본다: 그때는 표지의 구간이 넣은 글과 함께 밀리고, 여기서 끝 표지의 구간을 세워 두면 되돌릴 때 rhwp가 그것을 버린다(문단
+/// 끝까지 지우면 한자리에 모인 구간 가운데 앞의 것을 남긴다).
+pub(super) fn settle_shapes(was: &Paragraph, p: &mut Paragraph, a: usize, n: usize) -> bool {
+    let grown: u32 = p.text.chars().skip(a).take(n).map(width).sum();
+    let ends = || was.char_offsets.get(a..).unwrap_or_default().iter().map(|o| o + grown);
+    // 표지의 자리가 넣기 전과 다르게 세어졌으면 옛 구간의 새 자리를 모른다.
+    let known = p.char_count == was.char_count + grown
+        && p.char_offsets.iter().take(a).eq(was.char_offsets.iter().take(a))
+        && p.char_offsets.iter().skip(a + n).copied().eq(ends());
+    let followed = a < was.char_offsets.len() && !was.char_shapes.is_empty();
+    let Some(&raw) = p.char_offsets.get(a).filter(|_| known && followed) else { return false };
+    // 겹친 구간은 뒤의 것이, 이어진 같은 모양은 앞의 것이 말한다.
+    let plain = |runs: &[CharShapeRef]| {
+        let mut out: Vec<CharShapeRef> = Vec::new();
+        for r in runs {
+            out.pop_if(|last| last.start_pos == r.start_pos);
+            if out.last().is_none_or(|last| last.char_shape_id != r.char_shape_id) {
+                out.push(r.clone());
             }
         }
-        out.extend(rest);
         out
+    };
+    let key = |runs: &[CharShapeRef]| runs.iter().map(|r| (r.start_pos, r.char_shape_id)).collect::<Vec<_>>();
+    let want = plain(&parted(&was.char_shapes, raw, grown, p.char_shape_id_at(a)));
+    let wrong = key(&plain(&p.char_shapes)) != key(&want);
+    if wrong {
+        p.char_shapes = want;
     }
+    wrong
 }
 
 // ---- 편집 지도가 들고 있는 자리 ----
