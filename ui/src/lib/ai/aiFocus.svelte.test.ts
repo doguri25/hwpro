@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { commit, compose, key, tabApps, type, type TestApp } from '../view/tabFixture';
-import { READ_MS } from './aiSession.svelte';
+import { aiClock } from './aiClock';
 import { AI_TEXT } from './aiText';
 import { REC_TEXT } from '../rec/recText';
 
@@ -85,8 +85,12 @@ async function asked(
   };
   return { ...s, docId, say, came, text, was: text() };
 }
-/** 읽을 만큼 기다린다. */
-const read = (s: Pick<TestApp, 'flush'>) => s.flush(READ_MS + 60);
+/** 카드를 그리게 하고 읽을 만큼 시계를 돌린다. */
+const pass = aiClock();
+const read = async (s: Pick<TestApp, 'calm'>) => {
+  await s.calm();
+  pass();
+};
 
 describe('제안 카드가 떠 있는 종이', () => {
   for (const k of ['Enter', 'Delete', 'Backspace', 'Escape']) {
