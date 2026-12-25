@@ -3,6 +3,7 @@
   // 다 되면 저절로 끝난다) 화면 가운데에 뜬다(OpenError 카드 모양).
   // 처음 초점은 "취소". Esc = 취소. Tab은 카드 안에서 돈다. 닫히면 초점을 카드를 열기 전 자리로 돌려 놓는다.
   // 글을 치던 중에 뜬 기다리는 카드는 초점을 가져오지 않는다: 입력기가 늦게 넘긴 빈칸이나 Enter가 끝내기를 거두고 글에서도 빠진다.
+  // 그때 Tab은 문서보다 먼저 받아 '취소'로 간다. 뒤따라 늦게 온 빈칸이 '기다리지 않고 끝내기'를 누르면 글을 잃는다.
   import { onMount } from 'svelte';
   import { trapTab } from './focusTrap';
   import { EXIT_TEXT, exitNames } from './saveText';
@@ -33,6 +34,16 @@
     }
   }
 
+  /** 카드가 받는 Tab: 입력기의 것과 꾸밈 글쇠를 붙인 것(탭 바꾸기)은 아니다. */
+  const plainTab = (e: KeyboardEvent) => e.key === 'Tab' && !e.isComposing && e.keyCode !== 229 && !e.ctrlKey && !e.altKey && !e.metaKey;
+
+  function onkeydowncapture(e: KeyboardEvent) {
+    if (!waiting || !plainTab(e) || root?.contains(document.activeElement)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelBtn?.focus();
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (e.defaultPrevented) return;
     if (e.key === 'Escape') {
@@ -40,11 +51,11 @@
       oncancel?.();
       return;
     }
-    trapTab(e, root);
+    if (plainTab(e)) trapTab(e, root);
   }
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} {onkeydowncapture} />
 
 <div class="card" tabindex="-1" bind:this={root} role="alertdialog" aria-modal="true" aria-labelledby="exit-card-title" aria-describedby="exit-card-body">
   <div class="head"><span class="dot" aria-hidden="true"></span><h2 id="exit-card-title">{waiting ? EXIT_TEXT.busyTitle : EXIT_TEXT.riskyTitle}</h2></div>

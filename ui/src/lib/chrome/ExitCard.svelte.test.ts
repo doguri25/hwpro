@@ -23,8 +23,11 @@ function show(waiting: boolean, on: 'textarea' | 'button') {
 test('글을 치던 중에 뜬 기다리는 카드는 초점을 가져가지 않는다: 늦게 온 빈칸이 끝내기를 거두지 않는다', () => {
   const s = show(true, 'textarea');
   expect(document.activeElement).toBe(s.was);
-  // 글쇠로도 고를 수 있다: Tab은 카드로 들어가고 Esc는 거둔다.
-  s.was.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  // 글쇠로도 고를 수 있다: Tab은 '취소'로 들어가 카드 안에서 돌고(실제 종이에서는 EditSurface.test.ts), Esc는 거둔다.
+  const tab = () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+  tab();
+  expect(document.activeElement).toBe(s.cancel());
+  tab();
   expect(document.activeElement?.textContent).toBe('기다리지 않고 끝내기');
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   expect(s.props.oncancel).toHaveBeenCalledOnce();
