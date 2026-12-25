@@ -1,4 +1,4 @@
-//! 보존 저장본 검증(조사 2.6): 보존본이 열린다 / 보존본 쪽 수 = R1을 다시 연 쪽 수(모두 되돌려 받은 그대로인 저장본은 빼고, `verify_with`) / 문단 글 = 지금 문서.
+//! 보존 저장본 검증(조사 2.6): 보존본이 열린다 / 보존본 쪽 수 = R1을 다시 연 쪽 수(되돌려 받은 그대로인 구역은 빼고, `verify_with`) / 문단 글 = 지금 문서.
 //!
 //! 다시 열기는 메모리를 문서 하나만큼 더 쓰므로 앱 전체에서 한 번에 하나(`VERIFY_SLOT`)만 하고,
 //! 보존본을 열어 재고 닫은 뒤 R1을 연다(둘을 같이 들지 않는다).
@@ -29,6 +29,8 @@ use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 use rhwp::error::HwpError;
 use rhwp::model::table::{Cell, Table};
 use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
+
+use crate::engine::pages::section_of;
 
 /// 검증용 다시 열기 자리. 앱 전체에서 하나.
 pub static VERIFY_SLOT: Mutex<()> = Mutex::new(());
@@ -1039,27 +1041,28 @@ pub fn verify(
     expected_pictures: &[PictureHash],
     expected_shapes: &FormatExpect,
 ) -> Result<VerifyReport, VerifyFailure> {
-    verify_with(preserved, r1, expected, expected_pictures, expected_shapes, || false, |_| {})
+    verify_with(preserved, r1, expected, expected_pictures, expected_shapes, |_| Vec::new(), |_| {})
 }
 
 /// `verify`와 같고, 다시 연 보존본이 견주기를 지나면 닫기 전에 `look`에도 보인다(큰 문서를 한 번 더 열지 않게). `look`은 검사의
 /// 답을 바꾸지 못한다.
 ///
-/// "받은 그대로" 규칙: 쪽 수가 R1과 달라도, `received`(저장본이 받은 파일과 바이트까지 같고 R1은 고치기 전과 줄 배치만 다른가)면
-/// 받는다. 고쳤다가 되돌리면 rhwp가 그 문단의 줄을 다시 재어, 받은 파일에 적힌 줄과 다르면 화면과 R1의 쪽만 달라진다. 저장본은 받은
-/// 파일이므로 달라지게 한 것이 없다. 쪽 수 말고는 그대로 본다(글, 그림, 참조, 서식, 표).
+/// "받은 그대로" 규칙: 쪽 수가 R1과 다르면 구역마다 견주고, `received`(저장본의 구역마다의 쪽 수를 받아, 저장본에서 받은 그대로이고
+/// R1에서는 고치기 전과 줄 배치만 다른 구역을 고른다)가 고른 구역의 쪽 수는 달라도 받는다. 고쳤다가 되돌리면 rhwp가 그 문단의 줄을 다시
+/// 재어, 받은 파일에 적힌 줄과 다르면 화면과 R1의 쪽만 달라진다. 그 구역은 받은 파일의 것이므로 달라지게 한 것이 없다. 쪽 수 말고는 그대로
+/// 본다(글, 그림, 참조, 서식, 표).
 pub(crate) fn verify_with(
     preserved: &[u8],
     r1: &[u8],
     expected: &[String],
     expected_pictures: &[PictureHash],
     expected_shapes: &FormatExpect,
-    received: impl FnOnce() -> bool,
+    received: impl FnOnce(&[u32]) -> Vec<bool>,
     look: impl FnOnce(&mut DocumentCore),
 ) -> Result<VerifyReport, VerifyFailure> {
     let _slot = VERIFY_SLOT.lock().unwrap_or_else(|p| p.into_inner());
     let t = Instant::now();
-    let page_count = {
+    let (page_count, pages, preserved_tables, layout_diff) = {
         let mut core = open(preserved).ok_or(VerifyFailure::DoesNotOpen)?;
         let got = text_walk(&core);
         if let Some(index) = first_mismatch(&got, expected) {
@@ -1080,17 +1083,20 @@ pub(crate) fn verify_with(
         let diff = first_layout_diff(&mut core, layout)
             .or_else(|| first_note_shape_diff(&core, layout))
             .or_else(|| first_box_diff(&core, layout));
-        (core.page_count(), table_walk(&core), diff)
+        (core.page_count(), section_pages(&core), table_walk(&core), diff)
     };
-    let (page_count, preserved_tables, layout_diff) = page_count;
     let r1_core = open(r1).ok_or(VerifyFailure::DoesNotOpen)?;
-    let r1_page_count = r1_core.page_count();
+    let (r1_page_count, r1_pages) = (r1_core.page_count(), section_pages(&r1_core));
     if let Some((index, what)) = first_table_diff(&preserved_tables, &table_walk(&r1_core)) {
         return Err(VerifyFailure::Tables { index, what });
     }
     drop(r1_core);
-    if page_count != r1_page_count && !received() {
-        return Err(VerifyFailure::PageCount { preserved: page_count, r1: r1_page_count });
+    if page_count != r1_page_count {
+        let let_go = received(&pages);
+        let same = |k: usize| pages[k] == r1_pages[k] || let_go.get(k) == Some(&true);
+        if pages.is_empty() || pages.len() != r1_pages.len() || !(0..pages.len()).all(same) {
+            return Err(VerifyFailure::PageCount { preserved: page_count, r1: r1_page_count });
+        }
     }
     // 쪽의 생김새는 맨 뒤에 본다: 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
     if let Some(e) = layout_diff {
@@ -1098,6 +1104,20 @@ pub(crate) fn verify_with(
     }
     let ms = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
     Ok(VerifyReport { page_count, r1_page_count, ms })
+}
+
+/// 구역마다의 쪽 수. 어느 구역의 쪽인지 읽지 못하면 비었다.
+pub(super) fn section_pages(core: &DocumentCore) -> Vec<u32> {
+    let mut out = vec![0; core.document().sections.len()];
+    if out.len() == 1 {
+        return vec![core.page_count()];
+    }
+    for page in 0..core.page_count() {
+        let section = core.get_page_info_native(page).ok().and_then(|json| section_of(&json).ok());
+        let Some(n) = section.and_then(|s| out.get_mut(s as usize)) else { return Vec::new() };
+        *n += 1;
+    }
+    out
 }
 
 fn first_mismatch<T: PartialEq>(got: &[T], want: &[T]) -> Option<usize> {
