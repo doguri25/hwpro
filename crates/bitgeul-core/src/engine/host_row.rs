@@ -11,8 +11,9 @@
 use std::collections::BTreeMap;
 
 use rhwp::model::control::Control;
-use rhwp::model::document::Section;
+use rhwp::model::document::{Document, Section};
 use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::provenance::SourceFormat;
 use rhwp::model::table::{Cell, Table};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
@@ -275,7 +276,7 @@ impl Seen {
         let room = goals.iter().any(|(high, _, to, _)| to > high).then(|| room(core, s, p)).flatten();
         for (high, _, to, g) in &mut goals {
             if *to > *high {
-                let fits = line_growth(live, g.control, *high, *to).is_some_and(|more| {
+                let fits = line_growth(core.document(), live, g.control, *high, *to).is_some_and(|more| {
                     let Some((first, left)) = room else { return true };
                     let used = used.entry((self.row.section, first)).or_default();
                     let fits = more == 0 || *used + more <= left;
@@ -507,29 +508,35 @@ fn inline(c: &Control) -> Option<&Table> {
 
 impl Height {
     /// 표의 높이는 바뀌었는데 옛 높이로 남은 줄: (줄, 그 줄의 높이). 표가 그 줄을 다 차지할 때만(rhwp `move_host_row`와 같다).
-    fn line_left_behind(&self, p: &Paragraph) -> Option<(usize, i32)> {
+    fn line_left_behind(&self, p: &Paragraph, unsaved: bool) -> Option<(usize, i32)> {
         p.controls.get(self.control).and_then(inline).filter(|t| t.common.height != self.height)?;
-        line_held(p, self.control, i64::from(self.height))
+        line_held(p, self.control, i64::from(self.height), unsaved)
     }
 }
 
+/// 저장본에 줄 배치가 적히지 않는 문단인가: 줄이 없거나, hwpx에서 rhwp가 줄을 모두 재었다.
+fn unsaved(doc: &Document, p: &Paragraph) -> bool {
+    p.line_segs.is_empty() || doc.provenance.format == SourceFormat::Hwpx && p.line_segs.iter().all(|l| l.tag & MADE != 0)
+}
+
 /// 위아래 바깥 여백까지 `high` 높이인 `control`번 표가 줄을 다 차지하고 있으면 (줄, 그 줄의 높이). 표의 높이가 바뀌면 그 줄도 따라 바뀔 수
-/// 있다. 캡션이 달린 표와 rhwp가 잰 줄은 따라가지 않는다.
-fn line_held(p: &Paragraph, control: usize, high: i64) -> Option<(usize, i32)> {
+/// 있다. 캡션이 달린 표와, rhwp가 잰 줄이 저장본에 적히는 문단(`unsaved`가 아닌)은 따라가지 않는다.
+fn line_held(p: &Paragraph, control: usize, high: i64, unsaved: bool) -> Option<(usize, i32)> {
     let t = p.controls.get(control).and_then(inline).filter(|t| t.caption.is_none())?;
     let band = i32::try_from(high + around(t)).ok().filter(|b| *b > 0)?;
     let row = line_of(p, control)?;
-    p.line_segs.get(row).filter(|l| l.tag & MADE == 0 && l.text_height == band)?;
+    p.line_segs.get(row).filter(|l| (unsaved || l.tag & MADE == 0) && l.text_height == band)?;
     Some((row, band))
 }
 
 /// `control`번 표가 `from`에서 `to`로 자랄 때 그 표가 놓인 줄이 자랄 만큼. 더 높은 것이 있는 줄 안에서 자라면 0이고, 줄이 따라올 수 없으면
-/// `None`이다.
-fn line_growth(p: &Paragraph, control: usize, from: i64, to: i64) -> Option<i64> {
-    if line_held(p, control, from).is_some() {
+/// `None`이다. 저장본에 줄이 적히지 않는 문단은 다시 열 때 자란 표에 맞춰 잰다.
+fn line_growth(doc: &Document, p: &Paragraph, control: usize, from: i64, to: i64) -> Option<i64> {
+    let t = p.controls.get(control).and_then(inline).filter(|t| t.caption.is_none())?;
+    let unsaved = unsaved(doc, p);
+    if unsaved || line_held(p, control, from, unsaved).is_some() {
         return Some(to - from);
     }
-    let t = p.controls.get(control).and_then(inline).filter(|t| t.caption.is_none())?;
     let line = p.line_segs.get(line_of(p, control)?)?;
     (to + around(t) <= i64::from(line.text_height)).then_some(0)
 }
@@ -619,8 +626,9 @@ impl HostRow {
             let on_row = p.controls.iter().enumerate().filter(|(k, _)| line_of(p, *k) == Some(row));
             i32::try_from(on_row.filter_map(|(_, c)| high(c)).max().unwrap_or(0)).unwrap_or(i32::MAX)
         };
+        let unsaved = self.live(core).is_some_and(|p| unsaved(core.document(), p));
         let moved = |p: &Paragraph| {
-            let left: BTreeMap<usize, i32> = self.tables.iter().filter(|_| same(p)).filter_map(|h| h.line_left_behind(p)).collect();
+            let left: BTreeMap<usize, i32> = self.tables.iter().filter(|_| same(p)).filter_map(|h| h.line_left_behind(p, unsaved)).collect();
             left.into_iter().map(|(row, band)| (row, band, tallest(p, row) - band)).filter(|m| m.2 != 0).collect::<Vec<_>>()
         };
         if self.live(core).is_none_or(|p| moved(p).is_empty()) {

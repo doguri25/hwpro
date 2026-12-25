@@ -18,6 +18,7 @@ use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 use rhwp::model::page::PageAreas;
 use rhwp::model::shape::{Caption, CaptionDirection};
 use rhwp::model::table::Table;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 use std::cmp::Ordering::{self, Equal, Greater, Less};
 
@@ -1016,6 +1017,54 @@ fn a_table_grows_only_as_far_as_its_line() {
         }
     }
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 다른 도구가 만든 문서에는 줄 배치가 없다. 저장본에도 줄을 적지 않으므로 다시 열면 rhwp가 자란 표에 맞춰 줄을 새로 잰다. 화면의 표와 줄도
+/// 함께 자라, 뒤 문단이 다시 연 저장본과 같은 자리에 놓인다.
+#[test]
+fn a_table_whose_line_is_not_saved_grows_with_it() {
+    let mut wrong = Vec::new();
+    for (x, from) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+        let mut core = DocumentCore::from_bytes(&high_doc(x, "", 9600)).expect("열기");
+        let sec = &mut core.document_mut().sections[0];
+        sec.paragraphs[from..].iter_mut().for_each(|p| p.line_segs.clear());
+        sec.raw_stream = None;
+        let o = export(&core, x);
+        let mut e = open(&o);
+        let what = format!("hwpx={x} 문단 {from}부터 줄 없음");
+        let see = |e: &DocEngine| {
+            let p = &e.core_for_test().document().sections[0].paragraphs[1];
+            let Control::Table(t) = &p.controls[0] else { panic!("표") };
+            (t.common.height, p.line_segs.last().map(|l| l.text_height), e.page_count(), first_line(e, 2))
+        };
+        let was = see(&e);
+        for p in 0..8 {
+            e.apply(&[EditCmd::SplitParagraph { at: cell_of(0, 2, p, 0) }], u64::from(p) * 10_000).expect("나누기");
+            let (now, again) = (see(&e), see(&open(&save(&mut e))));
+            if now != again {
+                wrong.push(format!("{what} {p}: 화면 {now:?} 저장본 {again:?} 처음 {was:?}"));
+            }
+        }
+        if see(&e).0 < was.0 + 4000 {
+            wrong.push(format!("{what}: 표 {:?} 처음 {was:?}", see(&e)));
+        }
+        (0..8).for_each(|_| drop(e.undo(1_000_000).expect("되돌리기").expect("기록")));
+        assert_eq!(see(&e), was, "{what}: 되돌린 자리");
+        assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 본문 문단 `para`의 첫 줄이 그려진 자리(1/10 픽셀).
+fn first_line(e: &DocEngine, para: usize) -> Option<i64> {
+    fn walk(n: &RenderNode, para: usize) -> Option<i64> {
+        match &n.node_type {
+            RenderNodeType::Table(_) => None,
+            RenderNodeType::TextLine(l) if l.para_index == Some(para) => Some((n.bbox.y * 10.0).round() as i64),
+            _ => n.children.iter().find_map(|c| walk(c, para)),
+        }
+    }
+    walk(&e.core_for_test().build_page_render_tree(0).expect("쪽").root, para)
 }
 
 /// 한 줄에 놓인 같은 높이의 두 표를 한 요청으로 함께 키우면 줄은 더 자란 표만큼만 자란다. 하나만 도로 줄여도 줄은 남은 표를 담는다.
