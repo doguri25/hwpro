@@ -795,6 +795,41 @@ fn a_table_is_not_made_inside_a_value() {
     assert!(made.get() > 0, "양 끝에서 만들 수 있는 곳이 있다");
 }
 
+/// 빈 틀로 끝나는 문단의 끝에 표를 만들면 틀은 이름표 곁에 남는다: 표는 그 아래에 서고, 표 아래에 쓴 글은 틀에 들지 않는다(Enter와 같다).
+#[test]
+fn a_table_made_at_an_empty_slot_leaves_the_slot_behind() {
+    let made = std::cell::Cell::new(0);
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        if !form.2.is_empty() {
+            return;
+        }
+        let mut e = open(o);
+        if e.apply(&[EditCmd::TableCreate { at: at(p, s), rows: 2, cols: 2 }], 0).is_err() {
+            assert!(save(&mut e) == o, "막힌 뒤의 저장본 = 받은 파일");
+            return;
+        }
+        made.set(made.get() + 1);
+        let old = guides(open(o).core_for_test(), p);
+        let check = |e: &DocEngine, why: &str| {
+            let core = e.core_for_test();
+            assert_eq!((seen(core, p), guides(core, p)), (want(""), old.clone()), "{why}: 있던 문단");
+            let table = para(core, &after(p, 1));
+            assert!(matches!(table.controls[..], [Control::Table(_)]) && table.text.is_empty(), "{why}: 다음 문단이 표다");
+        };
+        check(&e, "화면");
+        there_and_back(&mut e, o, p, &want(""));
+        e.redo(9_000_000).expect("다시 하기").expect("다시 할 것");
+        check(&e, "다시 한 화면");
+        let below = after(p, 2);
+        e.apply(&[insert(&below, 0, "표 아래")], 9_100_000).expect("표 아래에 쓰기");
+        assert_eq!(seen(e.core_for_test(), &below), ("표 아래".to_string(), vec![]));
+        check(&open(&save(&mut e)), "저장본");
+        there_and_back(&mut e, o, p, &want(""));
+    });
+    assert!(made.get() > 0, "만들 수 있는 문서가 있다");
+}
+
 /// 틀에 붙인 여러 줄은 빈칸으로 이어 틀 안에 든다. 글은 하나도 잃지 않고, 잠긴 문단에서도 된다(문단을 나누지 않는다).
 #[test]
 fn many_lines_pasted_into_a_slot_are_joined() {

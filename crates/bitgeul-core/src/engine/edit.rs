@@ -742,7 +742,7 @@ pub(crate) fn split_slot(p: &Paragraph, offset: u32, keep: EndKeep) -> usize {
 }
 
 /// 본문 문단을 글 자리 `at`에서 나눈다.
-fn split_body(
+pub(crate) fn split_body(
     core: &mut DocumentCore,
     at: &TextPos,
     keep: EndKeep,

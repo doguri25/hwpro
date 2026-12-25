@@ -92,7 +92,7 @@ pub(crate) fn touch(core: &DocumentCore, journal: &mut EditJournal, pos: &TextPo
 }
 
 /// 칸 문단을 글 자리 `pos`에서 나눈다(자리 바꾸기는 `edit::split_slot`).
-fn split_cell(
+pub(crate) fn split_cell(
     core: &mut DocumentCore,
     pos: &TextPos,
     keep: EndKeep,

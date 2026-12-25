@@ -6,7 +6,7 @@
 //!   `create_table_in_cell_by_path_native`(같은 너비, 글자처럼 취급)다. 본문 새 표는 한컴 새 표처럼 쪽에서 줄 단위로
 //!   나뉜다. 결과 커서는 새 표 (0,0) 칸 첫 자리.
 //!   본문 새 표는 최상위 문단 수를 바꾼다(빈 문단이면 +1, 표만 든 문단 끝이면 +2, 글 가운데면 앞 글·표·빈 문단·뒤 글로 +3).
-//!   지도는 `Guard::map`이 그만큼 나누기로 적는다.
+//!   지도는 `Guard::map`이 그만큼 나누기로 적는다. 빈 누름틀로 끝나는 문단의 끝이면 틀을 그 문단에 남긴다(`past_slot`).
 //! - 표 지우기(`TableDelete`): 본문은 `delete_table_control_native`, 칸 안은 `delete_cell_table_control_by_path_native`.
 //!   문단 수는 그대로다. 결과 커서는 표가 있던 문단의 그 컨트롤 글 자리(지우기 전 자리).
 //!   지운 뒤 뒤 문단 저장 줄 세로 자리가 앞 문단 줄 끝에 이어지게 민다(`shift_after`, M3c 그림 지우기와 같은 보정).
@@ -21,13 +21,14 @@ use rhwp::DocumentCore;
 use serde_json::{json, Value};
 
 use super::{cell_start, resolve, rhwp_refused, run, Guard, TableAt};
-use crate::engine::edit::{self, Applied};
+use crate::engine::cell;
+use crate::engine::edit::{self, Applied, EndKeep};
 use crate::engine::error::EngineError;
 use crate::engine::format;
 use crate::engine::journal::EditJournal;
 use crate::engine::place::place_width;
-use crate::engine::slot::{GuideLooks, LinesOut, Spelled};
-use crate::engine::DocEngine;
+use crate::engine::slot::{self, GuideLooks, LinesOut, Spelled};
+use crate::engine::{leaf, para_at, with_leaf, DocEngine};
 use crate::preserve::shape_use::TrimGuard;
 use crate::preserve::{self, PreserveBase, PreserveError, PreserveOptions, UnitLock};
 use crate::protocol::{
@@ -76,7 +77,7 @@ pub(crate) fn exec_create(
     };
     let widths = even_widths(place_width(core, at)?, *cols)?;
     let guard = Guard::begin(core, journal, at.section, at.para)?;
-    let made = create(core, at, *rows, *cols, &widths);
+    let made = past_slot(core, at).and_then(|at| create(core, &at, *rows, *cols, &widths));
     let new_ref = match made {
         Ok(r) => r,
         Err(e) => {
@@ -94,6 +95,18 @@ pub(crate) fn exec_create(
         Err(_) => at.clone(),
     };
     Ok((Applied { forward: cmd.clone(), undo, caret }, None))
+}
+
+/// 표를 만들 자리. 빈 누름틀로 끝나는 문단의 끝이면 Enter처럼 그 아래에 빈 문단을 만들고 거기로 간다: rhwp는 그 자리에서 문단을 나누며 틀을 표 아래
+/// 문단으로 보낸다. 글이 없는 본문 문단에서는 나누지 않고 뒤에 만든다.
+fn past_slot(core: &mut DocumentCore, at: &TextPos) -> Result<TextPos, EngineError> {
+    let p = para_at(core, at)?;
+    if !slot::reaches(core, at) || !slot::ends_empty(p, at.offset) || (at.cell.is_empty() && p.text.is_empty()) {
+        return Ok(at.clone());
+    }
+    let split = if at.cell.is_empty() { edit::split_body } else { cell::split_cell };
+    split(core, at, EndKeep::Inline, None, "새 표: 나누기")?;
+    Ok(with_leaf(at, leaf(at) + 1))
 }
 
 /// rhwp로 새 표를 만들고 그 표 자리를 돌려준다.
