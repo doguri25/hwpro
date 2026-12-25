@@ -227,7 +227,7 @@ impl Seen {
     /// 두고 자란 만큼만 더한다.
     ///
     /// 화면과 다시 연 저장본이 달라질 세 때는 늘이지 않는다: 저장이 적힌 높이를 지키는 표(`KeptHeights`), 표가 놓인 줄이 따라오지 못하는 표
-    /// ([`line_growth`]), 자라면 받은 쪽의 끝을 넘기는 표([`room`]). `used`는 이 배치에서 쪽(구역, 쪽의 첫 문단)마다 이미 늘인 만큼이다.
+    /// ([`line_growth`]), 자라면 받은 쪽의 끝을 넘기는 표([`room`]). 뒤의 둘도 눌러서 글이 잘리게 되면 글을 담는 높이까지는 늘인다. `used`는 이 배치에서 쪽(구역, 쪽의 첫 문단)마다 이미 늘인 만큼이다.
     fn release(&self, core: &mut DocumentCore, ledger: &Ledger<'_>, used: &mut BTreeMap<(u32, usize), i64>) -> Vec<Goal> {
         let (s, p) = (self.row.section as usize, self.row.para as usize);
         let was = &self.was.0[0];
@@ -276,15 +276,17 @@ impl Seen {
         let room = goals.iter().any(|(high, _, to, _)| to > high).then(|| room(core, s, p)).flatten();
         for (high, _, to, g) in &mut goals {
             if *to > *high {
-                let fits = line_growth(core.document(), live, g.control, *high, *to).is_some_and(|more| {
-                    let Some((first, left)) = room else { return true };
-                    let used = used.entry((self.row.section, first)).or_default();
-                    let fits = more == 0 || *used + more <= left;
-                    *used += if fits { more } else { 0 };
-                    fits
-                });
+                let more = |to: i64| line_growth(core.document(), live, g.control, *high, to);
+                let mut left = room.map(|(first, left)| (used.entry((self.row.section, first)).or_default(), left));
+                let fits = more(*to).is_some_and(|more| more == 0 || left.as_ref().is_none_or(|(used, left)| **used + more <= *left));
                 if !fits {
-                    *to = g.base;
+                    // 다른 줄에 빼앗을 빈 자리가 모자라면 rhwp는 모든 줄을 고르게 줄여 글을 자른다. 글이 사라지는 것보다는 줄이 안 따라오거나
+                    // 쪽이 밀리는 것이 낫다.
+                    let least = pair(g.control).map_or(0, |(now, _)| text_rows(now));
+                    *to = g.base.max(least.min(*to));
+                }
+                if let Some((used, _)) = &mut left {
+                    **used += more(*to).unwrap_or(0).max(0);
                 }
             }
             g.moved = (*to - *high).abs() > ROUNDING || *to != *high && *to == g.grown.floor;
@@ -371,6 +373,22 @@ fn texts(t: &Table) -> Vec<i64> {
         end.unwrap_or(0) + i64::from(c.effective_vertical_padding_hu(&t.padding))
     };
     t.cells.iter().map(text).collect()
+}
+
+/// 글이 잘리지 않는 가장 낮은 높이: 줄마다 가장 높은 글(여백까지)의 합. 여러 줄에 걸친 칸은 걸친 줄들로 모자라는 만큼을 마지막 줄에 더한다.
+fn text_rows(t: &Table) -> i64 {
+    let mut rows = vec![0; usize::from(t.row_count)];
+    let mut cells: Vec<(&Cell, i64)> = t.cells.iter().zip(texts(t)).collect();
+    cells.sort_by_key(|(c, _)| c.row_span);
+    for (c, text) in cells {
+        let from = usize::from(c.row);
+        let Some(over) = rows.get_mut(from..from + usize::from(c.row_span.max(1))) else { continue };
+        let short = text - over.iter().sum::<i64>();
+        if let Some(last) = over.last_mut() {
+            *last += short.max(0);
+        }
+    }
+    rows.iter().sum::<i64>() + i64::from(t.cell_spacing) * i64::from(t.row_count.saturating_sub(1))
 }
 
 /// 글이 자라 칸에 적힌 높이를 넘긴 칸이 있는가.

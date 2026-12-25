@@ -1171,6 +1171,78 @@ fn a_pressed_table_returns_to_its_height() {
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// 줄 높이가 글에 꼭 맞아 빈 자리가 없는 `rows`줄 표의 문서. 쪽 끝이 `free`만큼 비어 있다.
+fn tight_doc(hwpx: bool, rows: usize, caption: bool, free: i32) -> Vec<u8> {
+    const CAPTION: i32 = 2000;
+    let mut e = open(&high_doc(false, "", 5000));
+    for i in 2..rows {
+        e.apply(&[EditCmd::TableInsertRow { table: whole(0), row: 1, below: true }], i as u64 * 10_000).expect("줄");
+    }
+    let some = (2..rows as u32 * 2).map(|k| insert(at(k, 0, 0), "글")).collect::<Vec<_>>();
+    e.apply(&some, 1_000_000).expect("칸 글");
+    fill(&mut e, 2..45);
+    clear_synth_lines(e.core_mut_for_test());
+    let mut e = open(&export(e.core_for_test(), false));
+    // 첫 줄은 rhwp가 글의 높이보다 조금 더 높게 그린다. 적힌 높이가 그보다 낮으면 그 차이로 이미 조금 눌린 표가 된다.
+    let highs: Vec<i32> = (0..rows).map(|r| filled(&e, r * 2).max(filled(&e, r * 2 + 1)).max(if r == 0 { 4730 } else { 0 })).collect();
+    let p = &mut e.core_mut_for_test().document_mut().sections[0].paragraphs[1];
+    let Control::Table(t) = &mut p.controls[0] else { panic!("표") };
+    t.cells.iter_mut().for_each(|c| c.height = highs[c.row as usize] as u32);
+    let total: i32 = highs.iter().sum();
+    t.common.height = total as u32;
+    t.raw_ctrl_data[16..20].copy_from_slice(&total.to_le_bytes());
+    let mut high = total + i32::from(t.outer_margin_top) + i32::from(t.outer_margin_bottom);
+    if caption {
+        let mut title = t.cells[1].paragraphs[0].clone();
+        title.insert_text_at(0, "표 제목");
+        t.caption = Some(Caption { direction: CaptionDirection::Bottom, spacing: 1000, max_width: t.common.width, paragraphs: vec![title], ..Caption::default() });
+        t.common.attr |= 1 << 29;
+        high += CAPTION;
+    }
+    let line = &mut p.line_segs[0];
+    (line.line_height, line.text_height, line.baseline_distance) = (high, high, high * 17 / 20);
+    paged(&mut e, hwpx, free, ColumnBreakType::None, 1)
+}
+
+/// 줄이 따라올 수 없거나 자라면 쪽 끝을 넘겨 늘이지 않는 표라도, 빼앗을 빈 자리가 모자라 글이 잘리게 되면 글을 담는 높이까지는 늘인다.
+#[test]
+fn a_table_never_hides_what_was_typed() {
+    let mut wrong = Vec::new();
+    for x in [false, true] {
+        for (name, rows, caption, free, turns) in [("캡션 여덟 줄", 8, true, 12_000, 4), ("캡션 열여섯 줄", 16, true, 12_000, 6), ("꽉 찬 쪽", 16, false, 0, 6)] {
+            let what = format!("hwpx={x} {name}");
+            let o = tight_doc(x, rows, caption, free);
+            let hidden = |e: &DocEngine| {
+                let boxes = e.core_for_test().get_table_cell_bboxes_at_page_native(0, 1, 0, 0).expect("칸 상자");
+                let boxes: Vec<serde_json::Value> = serde_json::from_str(&boxes).expect("칸 상자");
+                let high = |k: usize| (boxes[k]["h"].as_f64().expect("수") * 75.0).round() as i32;
+                (0..boxes.len()).map(|k| (k, high(k), filled(e, k))).filter(|(_, high, text)| *high + 12 < *text).collect::<Vec<_>>()
+            };
+            let mut e = open(&o);
+            let was = table(&e).common.height;
+            assert!(hidden(&e).is_empty() && table(&e).cells.len() == rows * 2, "{what}: 시험 문서 {:?}", hidden(&e));
+            for p in 0..turns {
+                e.apply(&[EditCmd::SplitParagraph { at: at(4, p, if p == 0 { 1 } else { 0 }) }], u64::from(p) * 10_000).expect("나누기");
+                let again = open(&save(&mut e));
+                for (whose, e) in [("화면", &e), ("저장본", &again)] {
+                    if !hidden(e).is_empty() {
+                        wrong.push(format!("{what} {p} {whose}: 표 {was} > {}, (칸, 높이, 글) {:?}", table(e).common.height, hidden(e)));
+                    }
+                }
+            }
+            for p in (1..=turns).rev() {
+                e.apply(&[EditCmd::JoinWithPrevious { at: at(4, p, 0) }], 1_000_000 + u64::from(turns - p) * 10_000).expect("합치기");
+            }
+            if table(&e).common.height != was {
+                wrong.push(format!("{what}: 도로 합친 뒤 {} 처음 {was}", table(&e).common.height));
+            }
+            (0..turns * 2).for_each(|_| drop(e.undo(9_000_000).expect("되돌리기").expect("기록")));
+            assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// 한 문단의 줄마다 표가 하나씩 있고 쪽 끝이 `free`만큼 빈 문서. 첫 표는 칸 3의 글 때문에 칸 높이의 합보다 높아 칸 2가 자라도 그대로이고,
 /// 둘째 표는 넉넉하다. `front`는 칸 3에 되풀이하는 글의 수, `high`는 둘째 표의 칸 높이.
 fn stacked_doc(hwpx: bool, front: usize, high: u32, free: i32) -> Vec<u8> {
