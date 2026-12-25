@@ -1,6 +1,7 @@
 // 미주의 글 고치기: 문서 끝의 미주를 눌러 치고, Esc로 본문의 그 번호에 돌아와 이어 치고, 저장본을 다시 열어 본다. 두 단에 걸친 미주를 끌어
 // 고르기, 미주만 있는 쪽으로 가는 `/쪽 N`, 글만 고치는 미주에서 글자 도구가 뜨지 않는 것도 본다.
-// 시험 문서는 testkit::endnote_fixture다: 두 단이고, 짧은 본문 뒤에 "봄…", "여름…", "가을…"로 시작하는 미주 셋이 둘째 쪽까지 이어진다.
+// 시험 문서는 testkit::endnote_fixture다: 짧은 본문 뒤에 "봄…", "여름…", "가을…"로 시작하는 미주 셋이 있다. endnote-long은 두 단이고 미주가
+// 둘째 쪽까지 이어진다. 긴 미주는 한 글자를 칠 때마다 다시 놓는 데 오래 걸리므로, 치고 저장하고 되돌리는 장면은 짧은 endnote로 본다.
 import type { Page } from '@playwright/test';
 import { WEB_URL } from './env';
 import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, pageGlyph, paperText, pillState, settled, test, workCopy } from './fixtures';
@@ -55,7 +56,7 @@ for (const ext of ['hwp', 'hwpx']) {
 
 test('두 단에서 옆 단의 다음 미주로 끌면 그 미주의 끝까지, 앞 미주로 끌면 처음까지 고르고, 글자 도구는 뜨지 않는다', async ({ page, request, context, theme }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
-  await openForEdit(page, theme, await workCopy(request, 'endnote.hwpx', 'endnote-drag'));
+  await openForEdit(page, theme, await workCopy(request, 'endnote-long.hwpx', 'endnote-drag'));
   const copied = async () => {
     await page.keyboard.press('Control+c');
     return page.evaluate(() => navigator.clipboard.readText());
@@ -91,7 +92,7 @@ test('두 단에서 옆 단의 다음 미주로 끌면 그 미주의 끝까지, 
 });
 
 test('미주만 있는 쪽으로 가면 보기만 옮기고 커서는 본문에 남는다', async ({ page, request, theme }) => {
-  const path = await workCopy(request, 'endnote.hwp', 'endnote-goto');
+  const path = await workCopy(request, 'endnote-long.hwp', 'endnote-goto');
   await openForEdit(page, theme, path);
   await clickGlyph(page, '셋');
   await goTo(page, 2);
