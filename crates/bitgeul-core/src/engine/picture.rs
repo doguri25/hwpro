@@ -5,8 +5,8 @@
 //!   순번)가 `Control::Picture`를 가리켜야 한다(아니면 `BAD_POSITION`). 도형 안 그림·글상자 안은 다루지 않는다.
 //! - 편집 지도: 최상위 문단 수는 바뀌지 않으므로 구역 지도는 `touch`만 하고, 컨트롤 순번이 바뀔 수 있는 그 최상위
 //!   문단의 칸 목록 지도는 버린다(`forget_cell_lists`, 계획 "M3a와 맞물림" 6). 되돌리기는 `JournalSnapshot`이 되살린다.
-//! - 되돌리기: 셋 다 `PicRestore` — 그 최상위 문단 하나를 명령 **전에** 잡은 rhwp 조각과 뒤 문단들의 배치 표지
-//!   (`LayoutMarks`)로 되살린다. 그림을 지우거나 변형만 맞바꿔 되돌리면 rhwp가 둘레 문단의 줄 배치를 다시 재어
+//! - 되돌리기: 셋 다 `PicRestore` — 그 최상위 문단 하나를 명령 **전에** 잡은 rhwp 조각과, 옆에 그림이 있는 앞 문단들의 줄,
+//!   뒤 문단들의 배치 표지(`LayoutMarks`)로 되살린다. 그림을 지우거나 변형만 맞바꿔 되돌리면 rhwp가 둘레 문단의 줄 배치를 다시 재어
 //!   화면이 명령 전과 달라진다(T3b). 조각은 줄 배치까지 명령 전 그대로다.
 //! - 단위: 크기·오프셋은 HWPUNIT, 쪽 좌표는 px@96dpi, 1px = 75HU(`HU_PER_PX`).
 
@@ -19,9 +19,10 @@ use rhwp::model::table::{Cell, Table};
 use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
 
+use super::band;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
-use super::format;
+use super::format::{self, Frame};
 use super::hold;
 use super::journal::EditJournal;
 use super::picture_store::PictureStore;
@@ -212,6 +213,11 @@ fn rect_on_page(core: &DocumentCore, page: u32, r: &PicRef) -> Option<[f64; 4]> 
     })
 }
 
+/// 조각이 되살리지 않는 줄 배치: 앞 문단들의 줄과 뒤 문단들의 표지.
+///
+/// 앞 문단들: 그림을 글자처럼 넣거나 바꾸면 rhwp는 앞에 있는 둘러싸기 그림의 문단부터 줄을 다시 잰다([`band::first_redone`]). 조각은 그림을
+/// 넣은 문단과 그 뒤만 잡으므로 앞 문단의 줄은 따로 잡는다.
+///
 /// 뒤 문단들의 배치 표지(`layout_float_band`·`layout_object_projection`·`layout_space_metrics`). rhwp는 떠 있는 그림
 /// 둘레(어울림 띠) 문단에 이 표지를 쓰는데, 조각 복원은 뒤 문단의 줄·좌표만 되살리고 이 표지는 두므로 화면이
 /// 명령 전과 달라진다(T3b, hwpx 둘러싸기 넣기 되돌리기). 그래서 따로 잡아 두었다가 복원 직전에 되돌린다.
@@ -223,6 +229,8 @@ pub(crate) struct LayoutMarks {
     /// 잡을 때 구역의 문단 수(복원 전제와 같은 수일 때만 되돌린다).
     count: usize,
     marks: Vec<ParaMarks>,
+    /// `para` 바로 앞까지의 줄 배치.
+    before: Vec<Frame>,
 }
 
 /// 문단 하나의 배치 표지: (문단 번호, 띠, 투영, 공백 측정).
@@ -238,16 +246,20 @@ impl LayoutMarks {
             .filter(|(_, p)| p.layout_float_band || p.layout_object_projection || !p.layout_space_metrics.is_empty())
             .map(|(i, p)| (i, p.layout_float_band, p.layout_object_projection, p.layout_space_metrics.clone()))
             .collect();
-        LayoutMarks { para, count: ps.len(), marks }
+        let end = (para as usize).min(ps.len());
+        let before = ps[band::first_redone(ps, end)..end].iter().map(Frame::of).collect();
+        LayoutMarks { para, count: ps.len(), marks, before }
     }
 
-    /// 잡은 문단 뒤 문단들의 표지를 잡을 때 값으로 되돌린다. 문단 수가 다르면 하지 않는다(복원이 거절된다).
+    /// 앞 문단들의 줄과 뒤 문단들의 표지를 잡을 때 값으로 되돌린다. 문단 수가 다르면 하지 않는다(복원이 거절된다).
     fn put(&self, core: &mut DocumentCore, section: u32) {
         let para = self.para;
         if core.document().sections.get(section as usize).map(|s| s.paragraphs.len()) != Some(self.count) {
             return;
         }
         let Some(sec) = core.document_mut().sections.get_mut(section as usize) else { return };
+        let first = para as usize - self.before.len();
+        self.before.iter().zip(&mut sec.paragraphs[first..]).filter(|(f, p)| !f.same(p)).for_each(|(f, p)| f.put(p));
         let mut it = self.marks.iter().peekable();
         for (i, p) in sec.paragraphs.iter_mut().enumerate().skip(para as usize + 1) {
             match it.peek() {
@@ -267,7 +279,7 @@ impl LayoutMarks {
     }
 }
 
-/// 그림 명령 전에 되돌리기를 잡는다: 최상위 문단 하나의 rhwp 조각과 뒤 문단들의 배치 표지.
+/// 그림 명령 전에 되돌리기를 잡는다: 최상위 문단 하나의 rhwp 조각과 앞뒤 문단들의 줄 배치.
 fn capture(core: &mut DocumentCore, section: u32, para: u32) -> Result<(u32, LayoutMarks), EngineError> {
     let marks = LayoutMarks::of(core, section, para);
     let frag = core
@@ -276,7 +288,7 @@ fn capture(core: &mut DocumentCore, section: u32, para: u32) -> Result<(u32, Lay
     Ok((frag, marks))
 }
 
-/// `capture`로 잡은 것을 되살린다(표지 → 조각 순서: 조각 복원이 조판을 다시 한다). 성공하면 조각은 소비된다.
+/// `capture`로 잡은 것을 되살린다(줄 배치 → 조각 순서: 조각 복원이 조판을 다시 한다). 성공하면 조각은 소비된다.
 fn restore(core: &mut DocumentCore, section: u32, frag: u32, marks: &LayoutMarks) -> Result<(), EngineError> {
     marks.put(core, section);
     core.restore_delete_fragment_native(frag).map(drop).map_err(rhwp_err("되돌리기: 그림 명령 전 조각"))

@@ -889,6 +889,125 @@ fn edits_beside_two_pictures_leave_no_mark() {
     }
 }
 
+/// 지금 놓인 줄을 받은 줄로 한 문서.
+fn received(e: &mut DocEngine, hwpx: bool) -> Vec<u8> {
+    unmark(e);
+    export(e, hwpx)
+}
+
+fn unmark(e: &mut DocEngine) {
+    for p in &mut e.core_mut_for_test().document_mut().sections[0].paragraphs {
+        p.line_segs.iter_mut().for_each(|l| l.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY);
+        p.layout_float_band = false;
+    }
+}
+
+/// 둘러싸기 그림 옆의 문단에 그림을 글자처럼 넣거나 바꾸면 rhwp는 앞의 그림 문단부터 줄을 다시 잰다. 되돌리면 앞 문단의 줄까지 받은
+/// 대로다. 다른 곳을 고쳐 둔 문서도 그 고침만 한 문서와 바이트까지 같다.
+#[test]
+fn undoing_a_picture_in_the_line_returns_the_lines_before_it() {
+    let mut wrong = Vec::new();
+    for (hwpx, host) in DOCS {
+        let n = host + 1;
+        let with = |placement| {
+            let mut e = open(&beside(hwpx, host));
+            let name = e.put_picture(png_bytes(20, 20)).expect("그림").name;
+            e.apply(&[EditCmd::InsertPicture { at: at(n, 4), name, width: Some(3_000), height: Some(3_000), placement }], 0).expect("그림");
+            received(&mut e, hwpx)
+        };
+        let set = |o: &[u8], width, placement| {
+            let control = paras(&open(o))[n as usize].controls.iter().position(is_pic).expect("그림") as u32;
+            let target = PicRef { section: 0, para: n, cell: Vec::new(), control };
+            EditCmd::SetPicture { target, width, height: width, natural: false, dx: 0, dy: 0, placement }
+        };
+        let insert = |para| EditCmd::InsertPicture { at: at(para, 4), name: String::new(), width: Some(3_000), height: Some(3_000), placement: Placement::Inline };
+        let (plain, inline, wrap) = (beside(hwpx, host), with(Placement::Inline), with(Placement::Wrap));
+        let cases = [
+            ("옆 문단에 넣기", &plain, insert(n)),
+            ("다음 문단에 넣기", &plain, insert(n + 1)),
+            ("글자처럼 놓인 그림 크게", &inline, set(&inline, Some(5_000), None)),
+            ("둘러싸기 그림을 글자처럼", &wrap, set(&wrap, None, Some(Placement::Inline))),
+        ];
+        for (name, o, cmd) in cases {
+            for other in [false, true] {
+                let what = format!("hwpx={hwpx} 그림 문단 {host} {name} 다른 고침 {other}");
+                let mut e = open(o);
+                let mut cmd = cmd.clone();
+                if let EditCmd::InsertPicture { name, .. } = &mut cmd {
+                    *name = e.put_picture(png_bytes(20, 20)).expect("그림").name;
+                }
+                if other {
+                    let last = paras(&e).len() as u32 - 1;
+                    e.apply(&[typed(last, 0, "가")], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                }
+                let (was, kept) = (segs(&e), save(&mut e));
+                e.apply(&[cmd], 10_000).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let now = segs(&e);
+                assert_ne!(now[n as usize - 1..], was[n as usize - 1..], "{what}: 달라지는 줄");
+                e.undo(0).expect("되돌리기").expect("기록");
+                let back = segs(&e);
+                let differ: Vec<usize> = (0..was.len()).filter(|k| back[*k] != was[*k]).collect();
+                if !differ.is_empty() {
+                    wrong.push(format!("{what}: 되돌린 줄이 다른 문단 {differ:?}"));
+                }
+                if save(&mut e) != kept {
+                    wrong.push(format!("{what}: 되돌린 저장본이 다름"));
+                }
+                e.redo(0).expect("다시 하기").expect("기록");
+                if segs(&e) != now {
+                    wrong.push(format!("{what}: 다시 한 줄이 다름"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 그림이 둘인 문서에서 두 그림의 옆을 한 요청에 바꾼다(모두 바꾸기). 고친 문단에 rhwp가 잰 줄이라는 표지가 남으면 hwpx 저장본에서 그
+/// 문단의 줄이 빠지고, 다시 열면 글이 그림 밑을 지난다.
+#[test]
+fn one_request_beside_two_pictures_leaves_no_mark() {
+    let mut wrong = Vec::new();
+    for hwpx in [false, true] {
+        for (name, across, second) in [("나란한 두 그림", false, Some(4)), ("다음 쪽 첫 문단", false, None), ("쪽을 넘는 문단 뒤", true, None)] {
+            let what = format!("hwpx={hwpx} {name}");
+            let mut e = open(&pages(false, across));
+            let turned = |e: &DocEngine| {
+                let l = lines(e);
+                let k = (1..l.len()).find(|k| l[*k][0].1 < l[*k - 1][0].1).expect("다음 쪽");
+                if across { k + 1 } else { k }
+            };
+            let b = second.unwrap_or_else(|| turned(&e));
+            put_picture(&mut e, 2, 12_000, 12_000, Placement::Wrap);
+            let mut e = open(&received(&mut e, hwpx));
+            put_picture(&mut e, b as u32, 12_000, 12_000, Placement::Wrap);
+            let o = received(&mut e, hwpx);
+            let mut e = open(&o);
+            let was = lines(&e);
+            assert!([3, b + 1].iter().all(|k| was[*k].iter().any(|l| l.2 > 0)), "{what}: 시험 문서 {b} {was:?}");
+            let swap = |para: usize| {
+                let expect: String = paras(&e)[para].text.chars().skip(2).take(2).collect();
+                EditCmd::ReplaceRange { start: at(para as u32, 2), end: at(para as u32, 4), text: "바꾼 말".into(), expect }
+            };
+            let cmds = [swap(3), swap(b + 1)];
+            e.apply(&cmds, 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let marked: Vec<usize> = (0..was.len()).filter(|k| segs(&e)[*k].iter().any(|l| l.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)).collect();
+            if !marked.is_empty() {
+                wrong.push(format!("{what}: 그림 문단 2, {b}. 표지가 남은 문단 {marked:?}"));
+            }
+            let reopened = open(&save(&mut e));
+            let differ: Vec<usize> = (0..was.len()).filter(|k| lines(&reopened)[*k] != lines(&e)[*k]).collect();
+            if !differ.is_empty() || reopened.page_count() != e.page_count() {
+                let pages = (e.page_count(), reopened.page_count());
+                wrong.push(format!("{what}: 쪽 {pages:?} 다시 연 줄이 다른 문단 {differ:?} {:?}", differ.first().map(|k| (lines(&e)[*k].clone(), lines(&reopened)[*k].clone()))));
+                continue;
+            }
+            there_and_back(&mut e, &o, &what);
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// 이어 누른 Backspace는 되돌리기 한 번이다. 줄이 줄어 뒤 문단이 올라왔어도 한 번에 되돌리면 받은 그대로다. 그림이 든 문단도 그렇다.
 #[test]
 fn erasing_letter_by_letter_beside_the_picture_returns_at_once() {

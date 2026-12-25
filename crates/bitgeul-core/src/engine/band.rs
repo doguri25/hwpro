@@ -172,6 +172,14 @@ fn host_near(paras: &[Paragraph], para: usize) -> Option<usize> {
     None
 }
 
+/// `para`번 문단의 그림을 넣거나 바꿀 때 rhwp가 줄을 다시 잴 수 있는 첫 문단. rhwp는 앞에서 가장 가까운, 글자처럼 놓이지 않은 그림이나 글이
+/// 비켜 가는 도형을 찾아(`control_owns_body_band`) 그 문단부터 다시 잰다. 없으면 `para`다.
+pub(super) fn first_redone(paras: &[Paragraph], para: usize) -> usize {
+    let owns = |c: &Control| floats(c) || matches!(c, Control::Picture(p) if !p.common.treat_as_char);
+    let before = paras.iter().enumerate().take(para).rev().take(FAR);
+    before.filter(|(_, p)| p.controls.iter().any(owns)).map(|(k, _)| k).next().unwrap_or(para)
+}
+
 /// 본문의 위아래 자리(용지에서 센 HWPUNIT).
 pub(super) fn body_rows(section: &Section) -> (i32, i32) {
     let body = PageAreas::from_page_def_for_page(&section.section_def.page_def, 1).body_area;
@@ -584,8 +592,8 @@ fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Be
                 // 넣을 때는 옆이었다가 아래로 밀려난 문단에는 rhwp가 잰 줄이라는 표지만 남아 있다.
                 (!made && marked(p)).then(|| fresh(p))
             }
-            // 재지 못하는 곳이다. rhwp가 놓은 대로 둔다.
-            Side::Unknown => None,
+            // 재지 못하는 곳이다. rhwp가 놓은 줄은 두고 표지만 뗀다. 표지가 남으면 hwpx 저장본에 그 문단의 줄이 적히지 않는다.
+            Side::Unknown => (!made && marked(p)).then(|| fresh(p)),
         };
     };
     let keep = Frame::of(was);
