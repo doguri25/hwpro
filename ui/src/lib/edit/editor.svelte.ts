@@ -20,6 +20,7 @@ import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { RICH_TEXT, richNotice } from './richText';
 import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, type Made } from './zoneDraft';
+import { SLOT_TEXT } from './slotText';
 import { UNDO_TEXT } from './undoText';
 import { BOX_TEXT, ENDNOTE_TEXT, inMarginCell, inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
 
@@ -934,7 +935,7 @@ export class EditorSession {
     const had = this.caret;
     const near = !!had && (sameList(had.pos, pos) || (had.zone !== undefined && had.zone !== 'footnote' && had.zone !== 'endnote' && sameMargin(had.pos, pos)));
     if (!at && !zone && near) zone = had.zone;
-    const rect = at?.zone ? { page: at.page, x: at.x, y: at.y, height: at.height } : at;
+    const rect = at && { page: at.page, x: at.x, y: at.y, height: at.height };
     return { pos, rect, ...(zone ? { zone } : {}), ...(after === undefined ? {} : { after }) };
   }
 
@@ -1519,6 +1520,8 @@ export class EditorSession {
     if (this.disposed && NAVIGATION.has(i.kind)) return this.leaveSlot();
     const sel = this.selRange();
     const erase: EditCmd[] = sel ? [{ kind: 'DeleteRange', from: sel.from, to: sel.to }] : [];
+    // 고른 글만 지울 때는 그 자리에 이어 칠 것이라고 빈 넣기로 알린다. 뒤따르는 글(조합 따위)이 지운 글이 있던 쪽(누름틀의 안이나 밖)에 든다.
+    const clear: EditCmd[] = sel ? [...erase, { kind: 'InsertText', at: sel.from, text: '' }] : [];
     const at = sel ? sel.from : this.here();
     const after = sel ? this.sideOf(sel.from) : this.hereAfter();
     switch (i.kind) {
@@ -1555,9 +1558,9 @@ export class EditorSession {
       }
       case 'cut':
       case 'eraseSelection':
-        return this.edit(erase);
+        return this.edit(clear);
       case 'backspace': {
-        if (sel) return this.edit(erase);
+        if (sel) return this.edit(clear);
         // 번호는 보통 Backspace로만 지운다. 낱말로는 그 앞에서 멈추고, 줄 처음까지 지울 때는 앞의 글만 지운다.
         if (after !== undefined && !i.by) return this.cutNote(at, after);
         if (after !== undefined && (i.by === 'wordLeft' || at.offset === 0)) return;
@@ -1577,7 +1580,7 @@ export class EditorSession {
         return this.keepHead(at, before && before.slice(0, m.pos.offset), '');
       }
       case 'delete': {
-        if (sel) return this.edit(erase);
+        if (sel) return this.edit(clear);
         const m = await this.backend.docMove(this.docId, at, i.by ?? 'right', null, after);
         // 움직임이 번호뿐이다. 낱말로는 번호를 지우지 않는다.
         if (samePos(m.pos, at)) return i.by || m.after === undefined || m.after === after ? undefined : this.cutNote(at, m.after);
@@ -1870,11 +1873,13 @@ export class EditorSession {
     const r = await (cmds.some((c) => c.kind === 'InsertZoneField') ? this.arrange(cmds) : this.backend.docEdit(this.docId, cmds, hold ? this.spot() : undefined));
     this.lastRtt = this.now() - t0;
     this.clearSlot();
-    for (const f of this.followers) f.pos = f.pos && followAll(f.pos, cmds, r);
-    const shifts = shiftsOf(cmds, r);
+    // 누름틀 안이라 나누지 않은 줄이 있으면 보낸 것과 다르게 했다. 자리는 정말 한 명령으로 센다.
+    const ran = r.ran ?? cmds;
+    for (const f of this.followers) f.pos = f.pos && followAll(f.pos, ran, r);
+    const shifts = shiftsOf(ran, r);
     for (const s of shifts) this.renumber(s);
     // 순번을 민 고침이 표에 한 일은 그것뿐이다.
-    if (!this.disposed && shifts.length === 0) this.onSent?.(cmds, r);
+    if (!this.disposed && shifts.length === 0) this.onSent?.(ran, r);
     if (this.made) this.made.edits++;
     // 새 고침은 다시 하기를 비운다.
     if (this.vanished?.back === 'redo') this.vanished = null;
@@ -2010,6 +2015,7 @@ export class EditorSession {
   /** `still`은 보던 자리를 지키는 답일 때 화면을 조금도 넘기지 않는다(표의 금을 막 끌어 놓았다). */
   private applyResult(r: EditResult, edited: boolean, still = false): void {
     this.tellForgot(r);
+    if (r.joined && !this.disposed) this.onNote?.(SLOT_TEXT.joined);
     if (r.keepCaret) {
       // 쪽 번호·표 모양의 되돌리기·다시 하기와 용지, 표 모양: 커서·선택의 글 자리는 그대로다. 그 자리가 놓인 곳은 달라질 수 있다.
       if (!this.disposed) {

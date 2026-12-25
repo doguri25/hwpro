@@ -25,8 +25,10 @@ use super::look::{keeping_space_marks, look_to_split, look_to_type, looks_of, ne
 use super::marks;
 use super::note_make;
 use super::picture;
+use super::seam;
 use super::swap;
 use super::table;
+use super::slot;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
 use super::zone_make;
@@ -463,10 +465,12 @@ pub(crate) fn exec(
         // 이것도 다시 하기만 온다(처음은 `DocEngine::change_note`).
         return note_make::exec(core, journal, cmd);
     }
-    match joined_or_split(cmd) {
-        Some((near, span)) => keeping_space_marks(core, near, span, |core| exec_text(core, journal, cmd)),
-        None => exec_text(core, journal, cmd),
-    }
+    seam::following(core, journal, cmd, |core, journal| {
+        slot::keeping(core, journal, cmd, |core, journal| match joined_or_split(cmd) {
+            Some((near, span)) => keeping_space_marks(core, near, span, |core| exec_text(core, journal, cmd)),
+            None => exec_text(core, journal, cmd),
+        })
+    })
 }
 
 /// 문단을 나누거나 합칠 수 있는 글 명령이면 그 자리와, 그 그릇에서 닿는 문단들(첫 번호, 끝 번호). 쪽 나누기는 `page_break`가 스스로 지킨다.
@@ -498,8 +502,10 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
             let caret = at(p, p.para, p.offset + text.chars().count() as u32);
             touch(core, journal, p.section)?;
             let mark = journal.marked().then(|| marks::typed_at(core, p));
-            core.insert_text_native(s(p), p.para as usize, p.offset as usize, text)
-                .map_err(rhwp_err("넣기"))?;
+            let seam = journal.seam_for(core, p, None);
+            slot::typed(core, p, text, seam.as_ref(), |core| {
+                core.insert_text_native(s(p), p.para as usize, p.offset as usize, text).map(drop).map_err(rhwp_err("넣기"))
+            })?;
             if let Some(m) = mark {
                 marks::settle(core, p, caret.offset - p.offset, m)?;
             }
@@ -512,7 +518,8 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         EditCmd::InsertTextAfter { at: p, control, text } => {
             let caret = at(p, p.para, p.offset + text.chars().count() as u32);
             touch(core, journal, p.section)?;
-            note_make::put_after(core, p, *control, text)?;
+            let seam = journal.seam_for(core, p, Some(*control));
+            note_make::put_after(core, p, *control, text, seam.as_ref())?;
             Ok(Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: caret.clone() }, caret })
         }
         EditCmd::DeleteRange { from, to } => {
@@ -748,7 +755,7 @@ pub(crate) fn split_slot(p: &Paragraph, offset: u32, keep: EndKeep) -> usize {
 }
 
 /// 본문 문단을 글 자리 `at`에서 나눈다.
-fn split_body(
+pub(crate) fn split_body(
     core: &mut DocumentCore,
     at: &TextPos,
     keep: EndKeep,
@@ -758,7 +765,7 @@ fn split_body(
     let (s, p) = (at.section as usize, at.para as usize);
     let para = core.document().sections.get(s).and_then(|s| s.paragraphs.get(p)).ok_or_else(EngineError::bad_position)?;
     let slot = split_slot(para, at.offset, keep);
-    left_marks::carrying(core, at, |core| core.split_paragraph_native(s, p, slot, meta).map(drop).map_err(rhwp_err(what)))
+    left_marks::carrying(core, at, keep, |core| core.split_paragraph_native(s, p, slot, meta).map(drop).map_err(rhwp_err(what)))
 }
 
 /// 문단 글 끝 자리에 컨트롤이 있는가(나누면 그 컨트롤이 뒤 문단으로 넘어간다).

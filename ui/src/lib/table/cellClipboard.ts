@@ -277,7 +277,7 @@ export class CellClipboard {
       const got = (late === null && first) || readClip(clip, mine);
       if (got.text === '') return;
       if (tables.lostAt(n)) return this.say(TABLE_TEXT.lost);
-      const asText = () => ed.dispatch({ kind: 'paste', text: got.text });
+      const asText = (text = got.text) => ed.dispatch({ kind: 'paste', text });
       const { caret, held, zone } = ed.turnSpot;
       if (zone) return asText;
       try {
@@ -286,7 +286,7 @@ export class CellClipboard {
         if (sel) return await this.fill(sel.table, () => sel.range, block, choose, send);
         const here = caret?.pos;
         if (!got.block || held || !here) return asText;
-        if (here.cell.length === 0) return await this.create(here, got.block, choose, send, asText);
+        if (here.cell.length === 0) return await this.create(here, got.block, choose, send, asText, got.text);
         const step = lastStep(here);
         const table = tableAt(here);
         const under = (g: Grid) => g.cells.find((c) => lastStep(c.start).cell === step.cell);
@@ -380,7 +380,8 @@ export class CellClipboard {
     block: Block,
     choose: (table: TableRef, range: CellRange) => void,
     send: Send,
-    asText: () => void,
+    asText: (text?: string) => void,
+    text: string,
   ): Promise<(() => void) | void> {
     const ed = this.host.editor;
     const [rows, cols] = [block.length, block[0].length];
@@ -389,9 +390,11 @@ export class CellClipboard {
       return () => (this.say(TABLE_TEXT.pasteBigAsText), asText());
     const made = await send([{ kind: 'TableCreate', at: here, rows, cols }]);
     if (made.error) {
-      // 잠긴 곳이면 글도 들어가지 않는다: 그 거절이 까닭을 알린다.
-      const locked = made.error.code === 'PART_LOCKED';
-      return () => (locked || this.say(TABLE_TEXT.pasteAsText), asText());
+      if (made.error.code !== 'PART_LOCKED') return () => (this.say(TABLE_TEXT.pasteAsText), asText());
+      // 잠긴 곳이면 글도 들어가지 않는다: 그 거절이 까닭을 알린다. 문단을 나눌 수 없어 막힌 곳(누름틀의 값 가운데 따위)에는 글이 들어간다.
+      // 그런 문단에 새 탭이 들면 저장을 거절하는 문서가 있어 칸 사이는 빈칸으로 넣는다.
+      if ((await this.backend.docFormat(this.docId, here, here)).locked) return asText;
+      return () => (this.say(TABLE_TEXT.pasteAsText), asText(text.replace(/\t/g, ' ')));
     }
     if (!made.result) return;
     // 새 표의 칸 번호는 줄 우선 차례이고, 결과의 커서가 첫 칸이다.

@@ -8,14 +8,14 @@
 //! 새 문단이 다음 쪽으로 넘어가면 그 쪽부터 듣게 되므로 앞 문단에 남기고 새 문단의 빈칸만 닫는다.
 
 use rhwp::model::control::{AutoNumberType, Control, FieldType};
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{CharShapeRef, Paragraph};
 use rhwp::DocumentCore;
 
-use super::edit::{is_split_movable, positions_of, rhwp_err};
+use super::edit::{is_split_movable, positions_of, rhwp_err, EndKeep};
 use super::error::EngineError;
 use super::look::{container, container_mut, sibling};
 use super::zone_make::{close_slot, seat, SLOT};
-use super::{note_make, zone_edit};
+use super::{note_make, slot, zone_edit};
 use crate::protocol::TextPos;
 
 /// rhwp의 문단 나누기가 뒤 글과 함께 옮기지 않는 것인가.
@@ -59,10 +59,12 @@ fn page_bound(c: &Control) -> bool {
     }
 }
 
-/// 문단 `at`을 글 자리 `at.offset`에서 나누는 `split` 뒤에, rhwp가 두고 간 표시를 제자리에 놓는다.
+/// 문단 `at`을 글 자리 `at.offset`에서 나누는 `split` 뒤에, rhwp가 두고 간 표시를 제자리에 놓는다. 빈 누름틀로 끝나는 문단을 그 끝에서
+/// 나누면(되돌리기가 아니면) 앞 문단은 그대로 두고 빈 문단만 뒤에 만든다.
 pub(super) fn carrying<T>(
     core: &mut DocumentCore,
     at: &TextPos,
+    keep: EndKeep,
     split: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
     let para = at.cell.last().map_or(at.para, |step| step.para) as usize;
@@ -79,18 +81,22 @@ pub(super) fn carrying<T>(
         }
         left.clear();
     }
+    let whole = (keep != EndKeep::Nothing && slot::ends_empty(p, at.offset)).then(|| p.clone());
     let done = split(core)?;
-    if left.is_empty() {
+    if left.is_empty() && whole.is_none() {
         return Ok(done);
     }
     let Some([front, back]) = container_mut(core, at)?.get_mut(para..para + 2) else {
         return Err(EngineError::edit_failed("나누기: 새 문단이 없음"));
     };
-    hand_over(front, back, &left)?;
+    match whole {
+        Some(was) => stay(front, back, was),
+        None => hand_over(front, back, &left)?,
+    }
     // rhwp는 표시가 빠진 채 새 문단의 줄을 쟀다: 뒤에 있는 그림이나 수식이 표시의 자리에 있는 것으로 세었다.
     let next = sibling(at, para as u32 + 1);
     if zone_edit::is_in(core, at) {
-        zone_edit::insert_lined(core, &next, "")?;
+        zone_edit::insert_lined(core, &next, "", None)?;
     } else {
         note_make::reflow(core, &next)?;
         if !at.cell.is_empty() {
@@ -102,6 +108,24 @@ pub(super) fn carrying<T>(
     // 두 문단의 컨트롤 순번이 달라졌다. rhwp가 쪽마다 적어 둔 순번(머리말, 표)을 다시 모은다.
     core.refresh_section_native(at.section as usize).map_err(rhwp_err("나누기: 구역 다시 맞추기"))?;
     Ok(done)
+}
+
+/// 앞 문단을 나누기 전 모습(`was`)으로 되돌리고, 뒤 문단은 마지막 모양을 이은 빈 문단으로 만든다.
+fn stay(front: &mut Paragraph, back: &mut Paragraph, was: Paragraph) {
+    let char_shape_id = was.char_shapes.last().map_or(0, |run| run.char_shape_id);
+    let msb = front.char_count_msb;
+    *front = was;
+    front.char_count_msb = msb;
+    back.controls.clear();
+    back.ctrl_data_records.clear();
+    back.field_ranges.clear();
+    back.title_marks.clear();
+    back.markpen_marks.clear();
+    back.range_tags.clear();
+    back.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id }];
+    back.char_count = 1;
+    back.control_mask = 0;
+    back.has_para_text = false;
 }
 
 /// `front`의 끝에 남은 것들(나누기 전 순번이 `left`)을 `back`의 제자리로 옮기고, 쪽에 매인 것은 `front` 끝에 되돌려 놓는다.

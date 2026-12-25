@@ -30,8 +30,9 @@ use super::edit::{self, Applied, EndKeep, Undo};
 use super::error::EngineError;
 use super::format::{Executed, Job};
 use super::journal::EditJournal;
+use super::seam::Seam;
 use super::zone::Zone;
-use super::{endnote_lines, format, left_marks, page_fit, picture, save, swap, zone, zone_make};
+use super::{endnote_lines, format, left_marks, page_fit, picture, save, slot, swap, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -390,21 +391,32 @@ fn with_lines<T>(
 
 /// 글을 넣는다(조합도 이것을 부른다). 빈 글이면 글은 그대로 두고 그 문단의 줄만 다시 잰다.
 pub(crate) fn insert(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
-    with_lines(core, at, &[leaf(at)], |core| insert_lined(core, at, text))
+    insert_along(core, at, text, None)
+}
+
+/// [`insert`]와 같다. `seam`은 누름틀의 안팎을 아는 자리다(`seam.rs`).
+pub(crate) fn insert_along(core: &mut DocumentCore, at: &TextPos, text: &str, seam: Option<&Seam>) -> Result<(), EngineError> {
+    with_lines(core, at, &[leaf(at)], |core| insert_lined(core, at, text, seam))
 }
 
 /// [`insert`]에서 줄 없이 받은 문단을 챙기는 일을 뺀 것(부르는 쪽이 이미 [`with_lines`] 안에 있다).
-pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
+pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str, seam: Option<&Seam>) -> Result<(), EngineError> {
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
     match place_at(core, at).ok_or_else(EngineError::bad_position)? {
         Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text),
-        Place::MarginCell | Place::Box => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text),
+        Place::MarginCell => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text),
+        Place::Box => {
+            slot::typed(core, at, text, seam, |core| {
+                core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text).map(drop).map_err(failed("글상자 넣기"))
+            })?;
+            return as_saved(core, at);
+        }
         Place::Note => {
             note_insert(core, at, text)?;
             return as_saved(core, at);
         }
     }
-    .map_err(failed("머리말·꼬리말·글상자 넣기"))?;
+    .map_err(failed("머리말·꼬리말 넣기"))?;
     as_saved(core, at)
 }
 
@@ -483,7 +495,7 @@ pub(crate) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
     let at = edit::start_pos(cmd);
     let save = ParasSave::of(core, &at)?;
     touch(core, journal, &at)?;
-    match all_shown(core, &at, |core| change(core, &at, cmd)) {
+    match all_shown(core, &at, |core| change(core, &at, cmd, journal.seam_at(&at))) {
         Ok(caret) => {
             if is_box(core, &at) {
                 follow(journal, cmd);
@@ -615,25 +627,26 @@ fn note_chars(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Target, json: 
 }
 
 /// 문서를 고치고 결과 커서를 돌려준다.
-fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPos, EngineError> {
+fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd, seam: Option<&Seam>) -> Result<TextPos, EngineError> {
     let p = leaf(at);
     let touched: Vec<usize> = match cmd {
         EditCmd::DeleteRange { to, .. } => (p..=leaf(to)).collect(),
         EditCmd::JoinWithPrevious { .. } => (p.saturating_sub(1)..=p).collect(),
         _ => vec![p],
     };
-    with_lines(core, at, &touched, |core| change_lined(core, at, cmd))
+    with_lines(core, at, &touched, |core| change_lined(core, at, cmd, seam))
 }
 
 /// `insert`로 끝나지 않는 갈래는 `as_saved`를 스스로 부른다.
-fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPos, EngineError> {
+fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd, seam: Option<&Seam>) -> Result<TextPos, EngineError> {
     let place = place_at(core, at).ok_or_else(EngineError::bad_position)?;
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
     // 미주의 줄은 이 함수를 감싼 `with_lines`가 한 번만 맞춘다.
-    let insert = if is_endnote(core, at) { insert_lined } else { insert };
+    let put = if is_endnote(core, at) { insert_lined } else { insert_along };
+    let insert = |core: &mut DocumentCore, at: &TextPos, text: &str| put(core, at, text, None);
     match cmd {
         EditCmd::InsertText { text, .. } => {
-            insert(core, at, text)?;
+            put(core, at, text, seam)?;
             Ok(spot(at, p, a + text.chars().count()))
         }
         EditCmd::DeleteRange { to, .. } if leaf(to) == p => {
@@ -667,7 +680,7 @@ fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<
         }
         EditCmd::SplitParagraph { .. } => {
             let slot = edit::split_slot(&paras_mut(core, at)?[p], at.offset, EndKeep::Inline);
-            left_marks::carrying(core, at, |core| {
+            left_marks::carrying(core, at, EndKeep::Inline, |core| {
                 match place {
                     Place::Margin(header, apply) => core.split_paragraph_in_header_footer_native(s, header, apply, p, slot, None),
                     Place::MarginCell | Place::Box => core.split_paragraph_in_cell_by_path(s, at.para as usize, &path_of(at), slot, None),

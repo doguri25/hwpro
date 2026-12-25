@@ -527,6 +527,25 @@ fn rewrite_hwp_section0(o: Vec<u8>, f: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Vec<u
     c.into_inner().into_inner()
 }
 
+/// 구역 0의 필드 끝 표지(코드 4)마다 예비 값을 0이 아니게 바꾼 hwp. 한/글이 쓴 누름틀이 그렇고 rhwp는 0으로 다시 쓰므로, 그 문단은
+/// 글만 열리고 통째로는 열리지 않는다.
+pub fn mark_field_ends(o: Vec<u8>) -> Vec<u8> {
+    use crate::preserve::records::{ext_payloads, parse_recs, TAG_PARA_TEXT};
+
+    rewrite_hwp_section0(o, |mut sec| {
+        let texts: Vec<_> = parse_recs(&sec).expect("레코드").into_iter().filter(|r| r.tag == TAG_PARA_TEXT).collect();
+        for r in texts {
+            for (code, p) in ext_payloads(&sec[r.body..r.end]).expect("덧붙은 값") {
+                if code == 4 {
+                    let reserved = r.body + p.start + 4;
+                    sec[reserved..reserved + 2].copy_from_slice(&0x1234u16.to_le_bytes());
+                }
+            }
+        }
+        sec
+    })
+}
+
 /// 스트림 `sec`의 `at`에서 시작하는 PARA_HEADER(몸 24바이트)를 옛 판 길이 22바이트로 줄인다.
 /// rhwp는 읽은 뒤 24바이트로 다시 쓰므로 그 문단 자기 부분이 R0'에서 달라진다.
 fn shrink_para_header(sec: &[u8], at: usize) -> Vec<u8> {
@@ -786,6 +805,40 @@ pub fn inner_hwpx_fixture() -> Vec<u8> {
         let open = format!("<{pfx}:t>칸4<");
         assert_eq!(u.matches(&open).count(), 1, "칸4 글 조각 하나");
         u.replacen(&open, &format!("<{pfx}:t charStyleIDRef=\"0\">칸4<"), 1)
+    })
+}
+
+/// 구역 0의 최상위 문단 `unit`에 든 표(안쪽 표까지)의 높이를 모두 `height`로 적고 표 머리 손잡이를 단 문서: 그 문단은 단위 안에서
+/// 병합하고, 칸을 고치면 rhwp가 표 높이를 다시 재 더 크게 적는다. hwp의 표 머리는 한/글이 쓰는 길이(몸 46바이트)로 늘린다: rhwp가 만든 문서의
+/// 짧은 머리는 다시 쓸 때 길어지고, 길이가 바뀐 머리는 통째로 받는다.
+pub fn short_tables(o: Vec<u8>, unit: usize, height: u32, hwpx: bool) -> Vec<u8> {
+    use crate::preserve::records::{parse_recs, units, TAG_CTRL_HEADER};
+
+    if hwpx {
+        return mark_hwpx_table_unit(&o, unit, |u, pfx| {
+            let mut parts = u.split(&format!("<{pfx}:sz ")).map(str::to_string).collect::<Vec<_>>();
+            for x in &mut parts[1..] {
+                let at = x.find("height=\"").expect("표 높이") + 8;
+                let end = at + x[at..].find('"').expect("높이 끝");
+                x.replace_range(at..end, &height.to_string());
+            }
+            parts.join(&format!("<{pfx}:sz "))
+        });
+    }
+    rewrite_hwp_section0(o, |mut sec| {
+        mark_hwp_cell_lists(&mut sec, unit);
+        let recs = parse_recs(&sec).expect("레코드");
+        let u = units(&recs)[unit];
+        for r in recs.iter().rev().filter(|r| r.start >= u.start && r.end <= u.end && r.tag == TAG_CTRL_HEADER) {
+            if sec[r.body..r.body + 4] == *b" lbt" {
+                assert!(r.end - r.body <= 46 && r.body == r.start + 4, "표 머리");
+                sec[r.body + 20..r.body + 24].copy_from_slice(&height.to_le_bytes());
+                let head = u32::from(r.tag) | (u32::from(r.level) << 10) | (46 << 20);
+                sec[r.start..r.body].copy_from_slice(&head.to_le_bytes());
+                sec.splice(r.end..r.end, vec![0; 46 - (r.end - r.body)]);
+            }
+        }
+        sec
     })
 }
 

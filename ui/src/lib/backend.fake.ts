@@ -3083,8 +3083,12 @@ export class FakeBackend implements AppBackend {
     let side: number | undefined;
     for (const c of cmds) {
       if (c.kind === 'InsertTextAfter' && !notes.some((n, i) => NOTE_CONTROL + i === c.control && n.mark.para === c.at.para && n.mark.offset === c.at.offset)) throw fail('BAD_POSITION');
-      const cut = c.kind === 'DeleteRange' ? notes.findLastIndex((n) => n.mark.para === c.from.para && n.mark.offset === c.from.offset) : -1;
-      side = cut < 0 ? undefined : NOTE_CONTROL + cut;
+      // 지운 자리에 붙은 빈 넣기는 번호의 같은 쪽에 남는다(핵심부와 같다).
+      const goesOn = c.kind === 'InsertText' && c.text === '' && c.at.para === caret.para && c.at.offset === caret.offset && JSON.stringify(c.at.cell) === JSON.stringify(caret.cell);
+      if (!goesOn) {
+        const cut = c.kind === 'DeleteRange' ? notes.findLastIndex((n) => n.mark.para === c.from.para && n.mark.offset === c.from.offset) : -1;
+        side = cut < 0 ? undefined : NOTE_CONTROL + cut;
+      }
       // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
       const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;
       caret = this.applyCmd(work, own, locks, (name) => store?.get(name));

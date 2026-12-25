@@ -43,6 +43,7 @@ use super::error::EngineError;
 use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
+use super::slot;
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
 use crate::protocol::{
@@ -409,6 +410,8 @@ impl DocEngine {
         if notes {
             self.settle();
         }
+        // 누른 자리에서 새로 친다. 앞서 덮어쓰던 글의 자리는 잊는다(`seam.rs`).
+        self.journal.forget_seam();
         let apart = self.note_hit(page, px, py).or_else(|| self.box_hit(page, px, py)).or_else(|| self.endnote_hit(page, px, py));
         let caret = match apart {
             Some(caret) => caret,
@@ -589,7 +592,8 @@ impl DocEngine {
     /// `doc_caret`의 답: `caret_rect`에 자리의 종류를 붙인다. `after`는 `Caret.after`다.
     pub fn caret_at(&mut self, pos: &TextPos, after: Option<u32>) -> Result<Option<CaretAt>, EngineError> {
         let zone = caret_zone(&self.core, pos);
-        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone }))
+        let slot = slot::takes(&self.core, &self.journal, pos, after);
+        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone, slot }))
     }
 
     /// 커서 사각형. 화면이 물은 것이 아니어서(찾기, 지난 모습) 들어온 쪽을 잊지 않는다.

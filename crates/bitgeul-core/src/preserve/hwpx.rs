@@ -424,7 +424,7 @@ pub(super) enum Tok {
 }
 
 /// XML 참조(`&amp; &lt; &gt; &quot; &apos; &#N; &#xN;`)를 푼다. 모르는 참조는 글자 그대로 둔다.
-fn unescape(s: &str) -> String {
+pub(super) fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(p) = rest.find('&') {

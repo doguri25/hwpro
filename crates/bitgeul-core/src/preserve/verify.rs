@@ -15,6 +15,7 @@
 //! 머리말·꼬리말·각주·미주 안의 글자·문단 모양은 본문과 따로 맨 끝에 견준다(`note_format_walk`, 두 번째 바퀴 N5 ⑤). 본문의
 //! 문단 번호가 밀리지 않아 거절 까닭이 본문인지 안쪽인지 갈리고, 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
 //! 본문에 붙은 글상자의 글과 모양, 컨트롤 수는 그 뒤에 견준다(`box_walk`, 글자리 넓히기).
+//! 누름틀의 자리와 든 글은 맨 끝에 견준다(`slot_walk`). 문단 글이 같아도 값이 틀 밖으로 나간 저장본을 거른다.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -25,7 +26,7 @@ use sha2::{Digest, Sha256};
 use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::BinDataContent;
 use rhwp::model::control::{AutoNumber, AutoNumberType, Control, FieldType};
-use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::paragraph::{ColumnBreakType, FieldRange, Paragraph};
 use rhwp::error::HwpError;
 use rhwp::model::table::{Cell, Table};
 use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
@@ -84,6 +85,8 @@ pub enum VerifyFailure {
     /// 본문에 붙은 글상자 안의 `index`번째 문단(`box_walk` 순서)의 글, 모양 값, 컨트롤 수가 화면과 다름. 문단 수가 다르면 짧은 쪽
     /// 길이.
     Boxes { index: usize },
+    /// `index`번째 누름틀(`slot_walk` 순서)의 시작·끝 자리나 든 글이 화면과 다름. 틀의 수가 다르면 짧은 쪽 길이.
+    Slots { index: usize },
 }
 
 pub use super::unit_check::{verify_bare_units, verify_units};
@@ -431,6 +434,8 @@ pub struct LayoutExpect {
     pub note_bad_refs: usize,
     /// 본문에 붙은 글상자의 글과 모양(`box_walk`).
     pub boxes: Vec<String>,
+    /// 누름틀의 자리와 든 글(`slot_walk`).
+    pub slots: Vec<String>,
     /// 본문을 새 폭으로 다시 접은 구역들. 비었으면 쪽마다의 글자 자리는 견주지 않는다.
     pub refolded: Vec<u32>,
     /// 그 구역들의 `look_walk`.
@@ -446,6 +451,7 @@ pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
         note_shapes: note_format_walk(core),
         note_bad_refs: note_bad_refs(core),
         boxes: box_walk(core),
+        slots: slot_walk(core),
         ..LayoutExpect::default()
     }
 }
@@ -765,6 +771,42 @@ fn first_box_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFail
     first_mismatch(&box_walk(core), &want.boxes).map(|index| VerifyFailure::Boxes { index })
 }
 
+/// 한 문단 안에서 끝나는 누름틀(본문, 칸, 글상자. 재귀)마다 한 줄: 문단의 차례, 시작과 끝 글자, 든 글. 글은 같고 틀의 끝만 다른
+/// 저장본은 문단 글만 견주면 드러나지 않는다.
+pub fn slot_walk(core: &DocumentCore) -> Vec<String> {
+    fn rec(paras: &[Paragraph], nth: &mut usize, out: &mut Vec<String>) {
+        for p in paras {
+            *nth += 1;
+            let click = |r: &&FieldRange| matches!(p.controls.get(r.control_idx), Some(Control::Field(f)) if f.field_type == FieldType::ClickHere);
+            let mut ranges: Vec<_> = p.field_ranges.iter().filter(click).collect();
+            ranges.sort_by_key(|r| r.control_idx);
+            for r in ranges {
+                let (a, b) = (r.start_char_idx, r.end_char_idx);
+                let text: String = p.text.chars().skip(a).take(b.saturating_sub(a)).collect();
+                out.push(format!("{nth} {a}-{b} {text}"));
+            }
+            for c in &p.controls {
+                match c {
+                    Control::Table(t) => t.cells.iter().for_each(|c| rec(&c.paragraphs, nth, out)),
+                    Control::Shape(s) => {
+                        let boxes = (0..s.textbox_shape_count()).filter_map(|b| s.textbox_shape_at(b)?.drawing()?.text_box.as_ref());
+                        boxes.for_each(|t| rec(&t.paragraphs, nth, out));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let (mut nth, mut out) = (0, Vec::new());
+    core.document().sections.iter().for_each(|s| rec(&s.paragraphs, &mut nth, &mut out));
+    out
+}
+
+/// 보존본의 누름틀이 화면과 처음 다른 곳.
+fn first_slot_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
+    first_mismatch(&slot_walk(core), &want.slots).map(|index| VerifyFailure::Slots { index })
+}
+
 /// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.
 pub type PictureHash = Option<[u8; 32]>;
 
@@ -1079,7 +1121,8 @@ pub(crate) fn verify_with(
         let layout = &expected_shapes.layout;
         let diff = first_layout_diff(&mut core, layout)
             .or_else(|| first_note_shape_diff(&core, layout))
-            .or_else(|| first_box_diff(&core, layout));
+            .or_else(|| first_box_diff(&core, layout))
+            .or_else(|| first_slot_diff(&core, layout));
         (core.page_count(), table_walk(&core), diff)
     };
     let (page_count, preserved_tables, layout_diff) = page_count;

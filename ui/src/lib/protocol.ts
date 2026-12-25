@@ -291,7 +291,9 @@ export interface Caret { pos: TextPos; rect: CaretRect | null;
   /** `docHit`의 답에만: 누른 미주의 글을 고칠 수 없는 까닭. `zone`이 없으면 들어가지 못해 `pos`는 본문의 그 번호 자리다. */
   shut?: EndnoteShut }
 /** `docCaret`의 답: 네모에 자리의 종류를 붙인 것. 본문과 표 칸이면 `zone`이 없다. */
-export interface CaretAt extends CaretRect { zone?: CaretZone }
+export interface CaretAt extends CaretRect { zone?: CaretZone;
+  /** 여기에 치면 누름틀 안에 든다. */
+  slot?: true }
 export type MarginKind = 'header' | 'footer';
 /** `docZone`의 답(N5): 그 쪽의 머리말(꼬리말)과 들어갈 자리. 있으면 핵심부가 이 쪽을 기억해, 같은 머리말 자리를 다시 물으면 이 쪽의
  * 네모를 준다. 본문·표 칸의 자리를 물으면(누르기·커서·선택·이동) 잊는다. */
@@ -335,6 +337,10 @@ export interface EditResult { docId: DocId; revision: number; caret: Caret; page
   heldCaret?: true;
   /** 이번에 되돌리기 기록에서 사라진 앞의 고침 수(되돌리기 몇 번인가). 문서 사본이 메모리 한도를 넘으면 오래된 것부터 버린다. */
   forgot?: number;
+  /** 여러 줄을 넣다가 누름틀 안이라 나누지 않고 빈칸으로 이은 줄 수(틀의 값은 한 문단이다). */
+  joined?: number;
+  /** 핵심부가 정말 한 명령들(하나에 하나씩). 틀 안이라 나누지 않은 줄이 있어 보낸 것과 다를 때만 있다: 글 자리는 이것으로 센다. */
+  ran?: EditCmd[];
   /** `PasteFormat`·`PasteRich`가 빼고 입힌 것. */
   leftOut?: LeftOut[];
   /** 쪽 번호·머리말·꼬리말·첫 쪽 감추기를 넣고 빼는 명령과 그 되돌리기·다시 하기가 민 컨트롤 순번. 차례대로 하나씩 맞춘다. */
@@ -1162,7 +1168,7 @@ const isAfterKey = (v: Rec): boolean => v.after === undefined || isUint(v.after)
 const isZoneKey = (v: Rec): boolean => v.zone === undefined || CARET_ZONES.includes(v.zone as string);
 
 export function isCaretAt(v: unknown): v is CaretAt {
-  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height', ...given(v, ['zone'])]) && isRectVals(v) && isZoneKey(v);
+  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height', ...given(v, ['zone', 'slot'])]) && isRectVals(v) && isZoneKey(v) && (v.slot === undefined || v.slot === true);
 }
 
 export function isCaret(v: unknown): v is Caret {
@@ -1213,10 +1219,12 @@ const isControlShift = (v: unknown): v is ControlShift => isRec(v) && hasExactKe
 export function isEditResult(v: unknown): v is EditResult {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...given(v, ['keepCaret', 'heldCaret', 'forgot', 'leftOut', 'shifts'])]) &&
+    hasExactKeys(v, ['docId', 'revision', 'caret', 'pageCount', 'picture', 'skipped', 'cells', ...given(v, ['keepCaret', 'heldCaret', 'forgot', 'joined', 'ran', 'leftOut', 'shifts'])]) &&
     (v.keepCaret === undefined || v.keepCaret === true) &&
     (v.heldCaret === undefined || v.heldCaret === true) &&
     (v.forgot === undefined || (isUint(v.forgot) && v.forgot > 0)) &&
+    (v.joined === undefined || (isUint(v.joined) && v.joined > 0)) &&
+    (v.ran === undefined || (Array.isArray(v.ran) && v.ran.length > 0 && v.ran.every(isEditCmd))) &&
     (v.leftOut === undefined || (Array.isArray(v.leftOut) && v.leftOut.length > 0 && v.leftOut.every(isLeftOut))) &&
     (v.shifts === undefined || (Array.isArray(v.shifts) && v.shifts.length > 0 && v.shifts.every(isControlShift))) &&
     isStr(v.docId) &&

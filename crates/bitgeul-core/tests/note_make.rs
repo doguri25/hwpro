@@ -657,6 +657,50 @@ fn other_edits_right_behind_a_number() {
     }
 }
 
+/// 고른 글만 지울 때 화면은 그 자리에 빈 넣기를 붙인다(`editor.svelte.ts`의 `clear`). 그래도 커서는 번호 뒤에 남고, 이어 조합한 글도
+/// 번호 뒤에 놓인다.
+#[test]
+fn an_empty_insert_behind_a_cut_keeps_the_side_of_the_number() {
+    for hwpx in FORMATS {
+        let what = format!("hwpx={hwpx}");
+        let o = three(hwpx);
+        let clear = |from: u32, to: u32| [EditCmd::DeleteRange { from: body(4, from), to: body(4, to) }, insert(body(4, from), "")];
+        let mark = |e: &DocEngine| notes(e.core_for_test())[1].clone();
+        let at = body(4, 2);
+        // 문단 4의 각주는 글자 2에 달렸다.
+        let mut e = open(&o);
+        let c = first(e.core_for_test(), 0, 4);
+        let was: Vec<char> = para(e.core_for_test(), 0, 4).text.chars().collect();
+        let r = e.apply(&clear(2, 3), 0).expect("지우기");
+        assert_eq!((&r.caret.pos, r.caret.after), (&at, Some(c)), "{what}: 번호 뒤");
+        for text in ["ㅎ", "하", "한"] {
+            e.compose_at(&at, r.caret.after, text).expect("조합");
+        }
+        let r = e.compose_at(&at, r.caret.after, "").expect("조합 지움");
+        assert_eq!(r.caret.after, Some(c), "{what}: 조합을 지워도 번호 뒤");
+        run(&mut e, after(at.clone(), c, "한"));
+        let want: String = was[..2].iter().chain(&['한']).chain(&was[3..]).collect();
+        assert_eq!((para(e.core_for_test(), 0, 4).text.clone(), mark(&e).2), (want, 2), "{what}: 번호는 새 글 앞");
+        round_trip(&mut e, &what);
+        for _ in 0..2 {
+            undo(&mut e);
+        }
+        assert_eq!(save(&mut e), o, "{what}: 되돌린 저장본");
+
+        // 번호 앞의 글을 지우면 앞에 남는다.
+        let r = e.apply(&clear(1, 2), 0).expect("앞 지우기");
+        assert_eq!((r.caret.pos.offset, r.caret.after), (1, None), "{what}: 번호 앞");
+        undo(&mut e);
+
+        // 다른 자리의 빈 넣기는 잇지 않는다. 다음 문단에 순번이 같은 각주가 있어도 그 번호의 앞이다(번호 뒤 Enter 묶음이 이렇게 끝난다).
+        let made = run(&mut e, make(body(5, 0)));
+        assert_eq!(made.caret.pos.cell[0].control, c, "{what}: 같은 순번");
+        let [cut, _] = clear(2, 3);
+        let r = e.apply(&[cut, insert(body(5, 0), "")], 0).expect("다른 자리");
+        assert_eq!((r.caret.pos, r.caret.after), (body(5, 0), None), "{what}: 다른 자리");
+    }
+}
+
 /// 각주 둘인 문단의 앞에 그림을 넣으면 두 각주의 순번이 함께 밀린다. 둘째 각주에 이어 친 글은 둘째 각주에만 들어간다.
 #[test]
 fn typing_goes_on_in_the_second_note_behind_a_new_picture() {
