@@ -15,7 +15,7 @@ use super::cell::path_of;
 use super::edit::{self, positions_of, rhwp_err, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::seam::Seam;
+use super::seam::{self, Seam};
 use super::{gap, look, note_make, para_at, swap, zone_edit};
 use crate::preserve::slot_bit;
 use crate::protocol::{CellStep, DocFormat, EditCmd, TextPos};
@@ -154,8 +154,13 @@ pub(crate) fn typed(
         filling(look::paragraph_mut(core, at)?, slot, a);
     }
     // 문단 끝의 빈 틀에 넣은 글은 앞글의 모양을 잇는다. 틀의 모양으로 바로잡고, 글자 폭이 달라졌으니 줄을 다시 잰다.
-    if let Some(look) = look.filter(|&look| (a..a + n).any(|i| para_at(core, at).is_ok_and(|p| p.char_shape_id_at(i) != Some(look)))) {
-        look::paragraph_mut(core, at)?.apply_char_shape_range(a, a + n, look);
+    let p = look::paragraph_mut(core, at)?;
+    let settled = chosen && seam::settle_shapes(&was, p, a, n);
+    let look = look.filter(|&look| (a..a + n).any(|i| p.char_shape_id_at(i) != Some(look)));
+    if let Some(look) = look {
+        p.apply_char_shape_range(a, a + n, look);
+    }
+    if settled || look.is_some() {
         swap::reflow(core, at)?;
     }
     Ok(())
