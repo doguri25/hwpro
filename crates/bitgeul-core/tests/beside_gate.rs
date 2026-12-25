@@ -1,6 +1,6 @@
 //! 그림 옆 관문: hwp·hwpx 표본에서 둘러싸기 그림이나 도형 옆의 본문 문단을 고쳐 본다(글자 하나 지우기, 나누기, 합치기, 글자 크기, 글자 두
 //! 번 치기, 둘러싸기 그림 넣기). 그 그림은 옮기고 지워 본다. 저장이 되는지, 고치지 않은 이웃 문단의 줄이 받은 대로인지, 고친 줄이 그림과 겹치지 않는지, 되돌리면 줄과 저장본이 받은
-//! 것인지 센다.
+//! 것인지 센다. 표와 글줄과 다른 개체가 둘러싸기 그림에 겹쳐 그려진 넓이도 고치기 전, 고친 화면, 다시 연 저장본에서 잰다.
 //!
 //! `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test beside_gate -- --ignored --nocapture`
 //!
@@ -24,6 +24,7 @@ use bitgeul_core::testkit::png_bytes;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{LineSeg, Paragraph};
 use rhwp::model::shape::{CommonObjAttr, HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 
 /// 한 문서에서 보는 그림 수와, 그림마다 고쳐 보는 문단 수.
 const HOSTS: usize = 3;
@@ -120,6 +121,79 @@ fn covered(list: &[Paragraph], host: usize, b: &[i64; 4]) -> usize {
         }
     }
     n
+}
+
+/// 상자(왼쪽, 위, 오른쪽, 아래), px.
+type Area = [f64; 4];
+
+/// 본문에 그려진 글줄의 상자: 보이는 글이 있는 데까지만. 표, 글상자, 머리말과 각주의 글은 뺀다.
+fn drawn_lines(n: &RenderNode, s: usize, out: &mut Vec<Area>) {
+    match &n.node_type {
+        RenderNodeType::TextLine(l) => {
+            let seen = n.children.iter().filter(|c| matches!(&c.node_type, RenderNodeType::TextRun(r) if !r.text.trim().is_empty()));
+            let area = |c: &RenderNode| [c.bbox.x, c.bbox.y, c.bbox.x + c.bbox.width, c.bbox.y + c.bbox.height];
+            let whole = seen.map(area).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+            out.extend(whole.filter(|_| l.section_index == Some(s)));
+        }
+        RenderNodeType::Page(_) | RenderNodeType::Body { .. } | RenderNodeType::Column(_) => n.children.iter().for_each(|c| drawn_lines(c, s, out)),
+        _ => {}
+    }
+}
+
+/// 구역 `s`의 둘러싸기 그림과 도형에 겹쳐 그려진 [표, 글줄, 다른 개체]의 넓이(px²). 글 앞이나 뒤에 두는 개체와 칸 안의 것은 뺀다.
+fn overlaps(e: &DocEngine, s: usize) -> [i64; 3] {
+    let core = e.core_for_test();
+    let mut sum = [0.0; 3];
+    for page in 0..e.page_count() {
+        let list: serde_json::Value = core.get_page_control_layout_native(page).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        // 같은 개체의 조각(묶음, 테두리)은 하나로 본다.
+        let mut seen: BTreeMap<(usize, usize), Area> = BTreeMap::new();
+        for c in list["controls"].as_array().into_iter().flatten() {
+            let n = |k: &str| c[k].as_u64().map(|v| v as usize);
+            let inner = ["cellPath", "cellIdx", "headerFooter", "outerTableControlIdx", "noteRef"].iter().any(|k| !c[*k].is_null());
+            let (Some(sec), Some(p), Some(k)) = (n("secIdx"), n("paraIdx"), n("controlIdx")) else { continue };
+            if sec != s || inner {
+                continue;
+            }
+            let [x, y, w, h] = ["x", "y", "w", "h"].map(|k| c[k].as_f64().unwrap_or(0.0));
+            let a = seen.entry((p, k)).or_insert([x, y, x + w, y + h]);
+            *a = [a[0].min(x), a[1].min(y), a[2].max(x + w), a[3].max(y + h)];
+        }
+        let control = |(p, k): &(usize, usize)| paras(e, s).get(*p)?.controls.get(*k);
+        let common = |c: &Control| match c {
+            Control::Picture(p) => Some(p.common.clone()),
+            Control::Shape(s) => Some(s.common().clone()),
+            Control::Table(t) => Some(t.common.clone()),
+            Control::Equation(q) => Some(q.common.clone()),
+            _ => None,
+        };
+        let floats: Vec<((usize, usize), Area)> = seen.iter().filter(|(at, _)| control(at).and_then(float).is_some()).map(|(at, a)| (*at, *a)).collect();
+        if floats.is_empty() {
+            continue;
+        }
+        let mut lines = Vec::new();
+        if let Ok(tree) = core.build_page_render_tree(page) {
+            drawn_lines(&tree.root, s, &mut lines);
+        }
+        let mut add = |kind: usize, own: Option<(usize, usize)>, a: &Area| {
+            for (at, b) in &floats {
+                // 둘러싸기 개체끼리는 앞의 것과만 견준다. 테두리와 반올림은 1px까지 본다.
+                if own.is_none_or(|own| own != *at && !floats.iter().any(|(f, _)| *f == own && f < at)) {
+                    let (w, h) = (a[2].min(b[2]) - a[0].max(b[0]) - 1.0, a[3].min(b[3]) - a[1].max(b[1]) - 1.0);
+                    sum[kind] += if w > 0.0 && h > 0.0 { w * h } else { 0.0 };
+                }
+            }
+        };
+        lines.iter().for_each(|a| add(1, None, a));
+        for (at, a) in &seen {
+            let Some(c) = control(at) else { continue };
+            let apart = common(c).is_some_and(|c| !c.treat_as_char && matches!(c.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText));
+            if !apart {
+                add(if matches!(c, Control::Table(_)) { 0 } else { 2 }, Some(*at), a);
+            }
+        }
+    }
+    sum.map(|v| v.round() as i64)
 }
 
 /// 세로 자리를 뺀 줄들.
@@ -263,6 +337,7 @@ fn run_doc(o: &[u8], name: &str) -> Out {
             let boxed: Vec<_> = boxes(&e, s).into_iter().filter(|(k, _)| *k == h).collect();
             let under = |e: &DocEngine| boxed.iter().map(|(k, b)| covered(paras(e, s), *k, b)).sum::<usize>();
             let before = under(&e);
+            let lay = overlaps(&e, s);
             let mut n = 0;
             let mut failed = None;
             for cmd in &cmds {
@@ -291,22 +366,25 @@ fn run_doc(o: &[u8], name: &str) -> Out {
                 moved.1 += usize::from(cuts(&there) != cuts(l));
             }
             let after = under(&e);
-            let saved = save(&mut e);
+            let lies = overlaps(&e, s);
+            let saved = save(&mut e).map(|b| DocEngine::open(&b));
             let result = match &saved {
-                Ok(b) => match DocEngine::open(b) {
-                    Ok(again) if again.page_count() == e.page_count() => "저장".to_string(),
-                    Ok(_) => "저장(쪽 수 다름)".to_string(),
-                    Err(_) => "다시 열지 못함".to_string(),
-                },
+                Ok(Ok(again)) if again.page_count() == e.page_count() => "저장".to_string(),
+                Ok(Ok(_)) => "저장(쪽 수 다름)".to_string(),
+                Ok(Err(_)) => "다시 열지 못함".to_string(),
                 Err(why) => format!("거절:{why}"),
             };
-            eprintln!("R {name} {s}.{h}.{i} {what}\t{result}\t이웃 {}/{}\t겹친 줄 {before}>{after}", moved.0, moved.1);
+            let kept = saved.ok().and_then(|r| r.ok()).map_or(lies, |again| overlaps(&again, s));
+            eprintln!("R {name} {s}.{h}.{i} {what}\t{result}\t이웃 {}/{}\t겹친 줄 {before}>{after}\t넓이 {}", moved.0, moved.1, (0..3).map(|k| format!("{}>{}>{}", lay[k], lies[k], kept[k])).collect::<Vec<_>>().join(" "));
             out.add(format!("{what} {}", result.split(':').next().unwrap_or("")));
             if moved.0 > 0 {
                 out.add(format!("{what} 이웃의 줄이 바뀐 자리"));
             }
             if moved.1 > 0 {
                 out.add(format!("{what} 이웃의 줄 나눔이 바뀐 자리"));
+            }
+            if (0..3).any(|k| lies[k].max(kept[k]) > lay[k] + 4) {
+                out.add(format!("{what} 그림에 겹친 넓이가 늘어난 자리"));
             }
             if after > before {
                 out.add(format!("{what} 그림에 겹친 줄이 늘어난 자리"));

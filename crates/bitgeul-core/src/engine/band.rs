@@ -577,7 +577,8 @@ fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Be
                 // 넣을 때는 옆이었다가 아래로 밀려난 문단에는 rhwp가 잰 줄이라는 표지만 남아 있다.
                 (!made && marked(p)).then(|| fresh(p))
             }
-            Side::Unknown => (!made && marked(p)).then(|| fresh(p)),
+            // 가르는 개체가 든 문단은 늘 재지 못한 것으로 온다. rhwp는 그 표지가 있어야 개체를 그림 아래로 민다.
+            Side::Unknown => (!made && marked(p) && !parts(p)).then(|| fresh(p)),
         };
     };
     let keep = Frame::of(was);

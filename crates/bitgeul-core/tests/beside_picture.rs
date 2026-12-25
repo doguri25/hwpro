@@ -600,6 +600,23 @@ fn drawn_wrong(e: &DocEngine) -> Vec<String> {
     rows.iter().filter(wrong).map(|l| format!("{l:?}")).collect()
 }
 
+/// 그림과 겹쳐 그려진 표들의 (위, 아래).
+fn on_picture(e: &DocEngine) -> Vec<(i32, i32)> {
+    fn walk(n: &RenderNode, tables: &mut Vec<(f64, f64)>, pics: &mut Vec<(f64, f64)>) {
+        let row = (n.bbox.y, n.bbox.y + n.bbox.height);
+        match n.node_type {
+            RenderNodeType::Table(_) => tables.push(row),
+            RenderNodeType::Image(_) => pics.push(row),
+            _ => {}
+        }
+        n.children.iter().for_each(|c| walk(c, tables, pics));
+    }
+    let (mut tables, mut pics) = (Vec::new(), Vec::new());
+    walk(&e.core_for_test().build_page_render_tree(0).expect("쪽").root, &mut tables, &mut pics);
+    let meets = |(y, end): &&(f64, f64)| pics.iter().any(|(top, bottom)| *y < bottom - 1.0 && *end > top + 1.0);
+    tables.iter().filter(meets).map(|(y, end)| (*y as i32, *end as i32)).collect()
+}
+
 /// 그림 옆에서 표를 넣고 지워도 표 앞의 글은 그림을 비켜 가고, 그림 아래로 밀린 표 뒤의 글은 전폭이다. 지우면 다시 옆으로 올라와 비켜 간다.
 #[test]
 fn a_table_beside_the_picture() {
@@ -617,6 +634,12 @@ fn a_table_beside_the_picture() {
             let bad = drawn_wrong(&e);
             if !bad.is_empty() {
                 wrong.push(format!("{what} 넣기: {bad:?} {:?}", drawn(&e).1));
+            }
+            let reopened = again(&mut e, &what);
+            for (whose, e) in [("화면", &e), ("저장본", &reopened)] {
+                if !on_picture(e).is_empty() {
+                    wrong.push(format!("{what} 넣기: {whose}의 표 {:?}가 그림 {:?}과 겹침", on_picture(e), drawn(e).1));
+                }
             }
             let made = segs(&e);
             if !saved_alike(&mut e, &what) || drawn(&again(&mut e, &what)) != drawn(&e) {
@@ -873,8 +896,8 @@ fn a_deleted_table_leaves_no_hole() {
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// 한 문단에 그림이 둘이면 rhwp가 옆의 줄을 재지 못한다. 그래도 고친 문단에 rhwp가 잰 줄이라는 표지를 남기지 않는다. 저장본에는 그 표지가
-/// 없어, 화면과 쪽이 다르게 나뉘고 저장이 거절될 수 있다.
+/// 한 문단에 그림이 둘이면 rhwp가 옆의 줄을 재지 못한다. 그래도 고친 글 문단에 rhwp가 잰 줄이라는 표지를 남기지 않는다. 저장본에는 그
+/// 표지가 없어, 화면과 쪽이 다르게 나뉘고 저장이 거절될 수 있다. 넣은 표의 문단에는 남긴다: rhwp는 그 표지가 있어야 표를 그림 아래로 민다.
 #[test]
 fn edits_beside_two_pictures_leave_no_mark() {
     for (hwpx, host) in DOCS {
@@ -897,8 +920,11 @@ fn edits_beside_two_pictures_leave_no_mark() {
             let what = format!("hwpx={hwpx} 그림 문단 {host} {name}");
             let mut e = open(&o);
             e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
-            let marked = segs(&e).iter().flatten().filter(|l| l.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0).count();
-            assert_eq!(marked, 0, "{what}: 표지가 남은 줄 {:?}", lines(&e));
+            let holds = |p: &Paragraph| p.controls.iter().any(|c| matches!(c, Control::Table(_)));
+            let marked = |p: &&Paragraph| p.line_segs.iter().any(|l| l.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);
+            assert!(paras(&e).iter().filter(marked).all(holds), "{what}: 표지가 남은 줄 {:?}", lines(&e));
+            let reopened = again(&mut e, &what);
+            assert_eq!((on_picture(&e), on_picture(&reopened)), (vec![], vec![]), "{what}: 그림과 겹친 표");
             there_and_back(&mut e, &o, &what);
         }
     }
