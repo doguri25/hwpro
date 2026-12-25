@@ -573,9 +573,9 @@ fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Be
                     return Some(fresh(&wide));
                 }
                 // 넣을 때는 옆이었다가 아래로 밀려난 문단에는 rhwp가 잰 줄이라는 표지만 남아 있다.
-                (!made && p.line_segs.iter().any(|l| l.tag & MADE != 0)).then(|| fresh(p))
+                (!made && marked(p)).then(|| fresh(p))
             }
-            Side::Unknown => None,
+            Side::Unknown => (!made && marked(p)).then(|| fresh(p)),
         };
     };
     let keep = Frame::of(was);
@@ -592,6 +592,11 @@ fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Be
         // rhwp가 옆을 재지 못하는 곳이다. rhwp가 옆 문단을 바꾸었으면 물린다.
         Side::Unknown => (p.layout_float_band && !keep.same(p)).then_some(keep),
     }
+}
+
+/// rhwp가 잰 줄이 있는가.
+fn marked(p: &Paragraph) -> bool {
+    p.line_segs.iter().any(|l| l.tag & MADE != 0)
 }
 
 /// 줄 나눔: (글 자리, 왼쪽, 너비).

@@ -847,3 +847,34 @@ fn a_deleted_table_leaves_no_hole() {
     }
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// 한 문단에 그림이 둘이면 rhwp가 옆의 줄을 재지 못한다. 그래도 고친 문단에 rhwp가 잰 줄이라는 표지를 남기지 않는다. 저장본에는 그 표지가
+/// 없어, 화면과 쪽이 다르게 나뉘고 저장이 거절될 수 있다.
+#[test]
+fn edits_beside_two_pictures_leave_no_mark() {
+    for (hwpx, host) in DOCS {
+        let mut e = open(&beside(false, host));
+        let mut second = paras(&e)[host as usize].controls.iter().find(|c| is_pic(c)).expect("그림").clone();
+        if let Control::Picture(p) = &mut second {
+            p.common.horizontal_offset += 20_000;
+        }
+        put_mark(e.core_mut_for_test(), &at(host, 0), second);
+        let o = export(&mut e, hwpx);
+        assert_eq!(paras(&open(&o))[host as usize].controls.iter().filter(|c| is_pic(c)).count(), 2, "시험 문서");
+        let n = host + 1;
+        let cases = [
+            ("표 넣기", EditCmd::TableCreate { at: at(n, 60), rows: 2, cols: 2 }),
+            ("치기", typed(n, 6, "가")),
+            ("나누기", EditCmd::SplitParagraph { at: at(n, 60) }),
+            ("지우기", erase(at(n, 10), at(n, 40))),
+        ];
+        for (name, cmd) in cases {
+            let what = format!("hwpx={hwpx} 그림 문단 {host} {name}");
+            let mut e = open(&o);
+            e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            let marked = segs(&e).iter().flatten().filter(|l| l.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0).count();
+            assert_eq!(marked, 0, "{what}: 표지가 남은 줄 {:?}", lines(&e));
+            there_and_back(&mut e, &o, &what);
+        }
+    }
+}
