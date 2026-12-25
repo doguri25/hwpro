@@ -20,6 +20,7 @@ mod compose;
 mod control_shift;
 pub(crate) mod edit;
 mod endnote_lines;
+mod erase;
 pub mod error;
 pub mod find;
 pub(crate) mod format;
