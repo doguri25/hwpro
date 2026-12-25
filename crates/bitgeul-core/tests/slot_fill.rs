@@ -1199,6 +1199,25 @@ fn first_slot(o: &[u8], p: &TextPos) -> (String, bool) {
     (f.guide_residue.as_ref().map(|g| g.text.clone()).unwrap_or_default(), f.is_dirty())
 }
 
+/// 값에 든 탭은 글이다: 탭이 든 값도 비우면 안내문이 돌아온 채로 저장되고, 탭이나 그 앞뒤만 지우거나 탭을 더 넣어도 저장된다.
+#[test]
+fn a_value_with_a_tab_is_emptied_and_saved() {
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let mut e = open(o);
+        e.apply(&[insert(p, s, "가\t나")], 0).expect("채우기");
+        let given = save(&mut e);
+        for (cmd, value) in [(delete(p, s, s + 3), ""), (delete(p, s + 1, s + 2), "가나"), (delete(p, s, s + 1), "\t나"), (insert(p, s + 1, "\t다"), "가\t다\t나")] {
+            let mut e = open(&given);
+            e.apply(&[cmd], 0).expect("고치기");
+            if value.is_empty() {
+                assert_eq!(first_slot(&save(&mut e), p), (form.1[0].to_string(), false), "저장본의 안내문");
+            }
+            there_and_back(&mut e, &given, p, &want(value));
+        }
+    });
+}
+
 /// 받을 때 값이 들어 있던 틀을 비우면 저장본은 한/글의 미기입 꼴이다: 안내문이 글로 있고 "고쳤음" 비트가 0이다. 받은 비트가 0이든 1이든.
 #[test]
 fn an_emptied_value_leaves_the_guide_in_the_file() {

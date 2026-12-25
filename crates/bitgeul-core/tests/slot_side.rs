@@ -150,17 +150,27 @@ fn built(t: &[char], base: &Paragraph, slot: &Control, note: &Control, id: &mut 
 
 /// 줄마다 문단 하나인 문서. 다시 열어 잰 줄을 받은 줄로 적는다(한/글이 쓴 문서에는 줄이 있다).
 fn doc(lines: &[Line], place: Place, hwpx: bool) -> Vec<u8> {
+    doc_with(lines, place, hwpx, &[])
+}
+
+/// [`doc`]와 같되, `inside`가 있으면 번호가 각주가 아니라 미주의 것이고 그 미주의 둘째 문단부터가 `inside`다.
+fn doc_with(lines: &[Line], place: Place, hwpx: bool, inside: &[Line]) -> Vec<u8> {
     let mut e = open(&edit_fixture(EditFixture::Table));
     let core = e.core_mut_for_test();
-    core.insert_footnote_native(0, 2, 0).expect("각주");
+    if inside.is_empty() { core.insert_footnote_native(0, 2, 0) } else { core.insert_endnote_native(0, 2, 0) }.expect("각주·미주");
     core.insert_click_here_field_at(0, 2, 1, GUIDE, "", "틀", true).expect("누름틀");
     let (mut base, mut id) = (para(core, Place::Body, 2).clone(), 0);
     let take = |p: &mut Paragraph, f: fn(&Control) -> bool| p.controls.iter().find(|c| f(c)).cloned().expect("본보기");
-    let mut note = take(&mut base, |c| matches!(c, Control::Footnote(_)));
-    if let Control::Footnote(n) = &mut note {
-        n.paragraphs.truncate(1);
-    }
+    let mut note = take(&mut base, |c| matches!(c, Control::Footnote(_) | Control::Endnote(_)));
     let slot = take(&mut base, |c| matches!(c, Control::Field(_)));
+    let within: Vec<Paragraph> = inside.iter().map(|t| built(t, &base, &slot, &note, &mut id)).collect();
+    let paras = match &mut note {
+        Control::Footnote(n) => &mut n.paragraphs,
+        Control::Endnote(n) => &mut n.paragraphs,
+        _ => panic!("본보기"),
+    };
+    paras.truncate(1);
+    paras.extend(within);
     let made: Vec<Paragraph> = lines.iter().map(|t| built(t, &base, &slot, &note, &mut id)).collect();
     let end = built(&['끝'], &base, &slot, &note, &mut id);
     let body = &mut core.document_mut().sections[0].paragraphs;
@@ -224,7 +234,7 @@ fn save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
 
 // ---- 파일에서 읽은 줄 ----
 
-/// 각주 안의 문단을 뺀 모든 문단의 줄. 안내문은 뺀다.
+/// 각주 안의 문단을 뺀 모든 문단의 줄(미주 안의 것은 든다). 안내문은 뺀다.
 fn read(o: &[u8]) -> Vec<Line> {
     let all = if o.starts_with(b"PK") { read_hwpx(o) } else { read_hwp(o) };
     all.into_iter().map(|t| t.replace(&format!("[{GUIDE}]"), "[]").chars().collect()).collect()
@@ -289,6 +299,7 @@ fn read_hwpx(o: &[u8]) -> Vec<String> {
                 push("¹");
                 in_note = true;
             }
+            _ if tag.starts_with("hp:endNote ") => push("¹"),
             _ if tag.starts_with("hp:fieldBegin") => push("["),
             _ if tag.starts_with("hp:fieldEnd") => push("]"),
             _ if tag.starts_with("hp:t>") => push(&tag["hp:t>".len()..]),
@@ -686,6 +697,48 @@ fn new_lines_behind_a_number_are_the_same_as_without_it() {
     }
     println!("{all}가지, 거절 {shut}");
     assert!(bad.is_empty(), "{all}가지 가운데 {}가지:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// 미주의 번호 곁과 미주 안의 틀. 미주의 번호는 앞뒤를 가리지 않으므로 그 자리에 틀이 닿으면 어느 쪽이든 틀 안이다. 미주 안에서는 각주처럼 틀을
+/// 따지지 않고 글만 고친다: 글은 친 자리에 있고 틀은 없어지지 않는다.
+#[test]
+fn endnotes_beside_and_around_slots() {
+    let line = |t: &str| t.chars().collect::<Line>();
+    let inside = ["가[김]나", "다[]라"];
+    let beside = [("가¹[]", 1, "가¹[X]"), ("가¹[이박]", 1, "가¹[X이박]"), ("[김]¹나", 1, "[김X]¹나"), ("가¹[]나", 2, "가¹[]나X")];
+    for (hwpx, (host, offset, want)) in [false, true].into_iter().flat_map(|h| beside.map(|b| (h, b))) {
+        let o = doc_with(&[line(host)], Place::Body, hwpx, &inside.map(line));
+        let first = read(&o).iter().position(|t| show(t) == host).expect("받은 파일의 줄");
+        let control = host[..host.find(NOTE).expect("번호")].matches('[').count() as u32;
+        let note = |i: usize, offset: usize| {
+            let cell = vec![CellStep { control, cell: 0, para: i as u32 + 1 }];
+            TextPos { cell, ..at(Place::Body, 0, offset) }
+        };
+        let run = |cmd: EditCmd| -> Vec<String> {
+            let what = format!("hwpx={hwpx} {host} {cmd:?}");
+            let mut e = open(&o);
+            e.apply(&[cmd], 0).unwrap_or_else(|e| panic!("{what}: {:?} {}", e.code, e.detail));
+            let saved = save(&mut e).unwrap_or_else(|why| panic!("{what}: {why}"));
+            e.undo(9_000_000).expect("되돌리기").expect("되돌릴 것");
+            assert!(save(&mut e).as_deref() == Ok(&o), "{what}: 되돌린 저장본");
+            // 본문의 줄, 미주의 첫 문단, 미주의 두 줄.
+            read(&saved)[first..first + 4].iter().map(|t| show(t)).collect()
+        };
+        let put = |at: TextPos| EditCmd::InsertText { at, text: "X".into() };
+        let got = run(put(at(Place::Body, 0, offset)));
+        assert_eq!((got[0].as_str(), &got[2..]), (want, &inside.map(String::from)[..]), "hwpx={hwpx} {host}");
+        for (i, t) in inside.into_iter().enumerate() {
+            let bare: Vec<char> = t.chars().filter(|c| is_text(*c)).collect();
+            for k in 0..=bare.len() {
+                let got = run(put(note(i, k)));
+                assert_eq!(got[2 + i].replace(['[', ']'], ""), show(&with(&bare, k, "X")), "hwpx={hwpx} {t} {k}: 친 자리");
+                assert_eq!(got[2 + i].matches(['[', ']']).count(), 2, "hwpx={hwpx} {t} {k}: 틀");
+                assert_eq!((got[0].as_str(), got[3 - i].as_str()), (host, inside[1 - i]), "hwpx={hwpx} {t} {k}: 다른 줄");
+            }
+        }
+        let empty = run(EditCmd::DeleteRange { from: note(0, 1), to: note(0, 2) });
+        assert_eq!((empty[2].as_str(), empty[3].as_str()), ("가[]나", inside[1]), "hwpx={hwpx}: 값을 다 지움");
+    }
 }
 
 /// 번호 뒤에 서식까지 붙인 글은 글만 붙인 것과 같은 자리에 놓이고, 이어 친 글은 그 뒤에 붙이는 자리의 모양으로 놓인다.
