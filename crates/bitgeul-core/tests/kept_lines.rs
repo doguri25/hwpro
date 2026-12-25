@@ -254,6 +254,35 @@ fn a_right_tab_paragraph_beside_a_picture_stays_beside_it() {
     }
 }
 
+/// 오른쪽 탭 문단 여럿을 골라 지우고 되돌려도 줄 자리가 0으로 남지 않고, 그림 곁에서는 그림 곁의 너비다. 탭의 너비도 돌아온다.
+#[test]
+fn undoing_a_delete_of_many_right_tab_paragraphs_keeps_their_places() {
+    for (picture, hwpx) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("그림={picture} hwpx={hwpx}");
+        let long = LONG.repeat(4);
+        let mut doc = doc_of(&["가나", "가나", "가나", "가나", "가나", &long]);
+        if picture {
+            doc.insert_picture_native(0, 0, 0, &[], &png_bytes(80, 60), 18_000, 14_000, 80, 60, "png", "", Some(33_000), Some(8_504)).unwrap();
+        }
+        let s = &mut doc.document_mut().sections[0];
+        s.raw_stream = None;
+        s.paragraphs[1..5].iter_mut().for_each(|p| tabbed(p, 4_000));
+        let o = export(&DocumentCore::from_bytes(&export(&doc, hwpx)).unwrap(), hwpx);
+        let mut e = open(&o, hwpx);
+        let tabs = |e: &DocEngine| e.core_for_test().document().sections[0].paragraphs.iter().map(|p| p.tab_extended.clone()).collect::<Vec<_>>();
+        let had = tabs(&e);
+        assert_eq!(had[4][0][0], 4_000, "{what}: 시험 준비");
+        e.apply(&[EditCmd::DeleteRange { from: at(1, 0), to: at(4, 5) }], 0).unwrap();
+        e.undo(5_000).unwrap().unwrap();
+        assert_eq!(tabs(&e), had, "{what}: 탭의 너비");
+        let now = rows(e.core_for_test());
+        let first: Vec<i32> = now.iter().map(|p| p[0].0).collect();
+        assert_eq!(first[..6], [0, 1_600, 3_200, 4_800, 6_400, 8_000], "{what}: 줄 자리");
+        assert!(now[..5].iter().flatten().all(|r| (r.2 < 30_000) == picture), "{what}: 줄 너비 {now:?}");
+        assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
+    }
+}
+
 /// 저장본에서도 문단 0·1의 줄은 너비가 `narrow`를 넘지 않는다. hwpx에는 rhwp가 잰 줄을 적지 않으므로 저장되는지만 본다.
 fn saved_beside(e: &mut DocEngine, hwpx: bool, narrow: i32) {
     let saved = DocumentCore::from_bytes(&save(e)).unwrap();

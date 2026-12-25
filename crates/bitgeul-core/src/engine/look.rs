@@ -9,7 +9,7 @@ use rhwp::DocumentCore;
 
 use super::edit::{has_fields, is_split_movable, rhwp_err};
 use super::error::EngineError;
-use super::{cell, format, left_marks, slot, zone, zone_edit};
+use super::{cell, erase, format, left_marks, slot, zone, zone_edit};
 use crate::protocol::TextPos;
 
 /// 고치기 전 문단에서 글을 다시 넣거나 나누는 것만으로는 돌아오지 않는 값. 되살린 문단의 글자 자리가 그때와 같으면
@@ -181,8 +181,13 @@ pub(crate) fn put_looks(core: &mut DocumentCore, near: &TextPos, looks: &[Look])
     if near.cell.is_empty() {
         // 0글자를 지우면 줄만 다시 잰다. `reflow_body_paragraph_range_native`는 줄을 비우고 재어 줄 자리가 0이 되고, 뒤 문단과 잇지도 않는다.
         // 그러면 다음 고침이 그 0을 고치기 전의 끝으로 알고 뒤 문단들을 민다.
-        for q in stale {
-            core.delete_text_native(sec, q as usize, 0, 0).map_err(rhwp_err("되돌리기: 줄 다시 재기"))?;
+        // 개체 곁의 문단들은 하나를 재면 rhwp가 문서를 베껴 가며 모두 함께 잰다. 그 문단들은 다시 재지 않는다.
+        let mut together = 0..0;
+        for q in stale.into_iter().map(|q| q as usize) {
+            if !together.contains(&q) {
+                core.delete_text_native(sec, q, 0, 0).map_err(rhwp_err("되돌리기: 줄 다시 재기"))?;
+                together = q..erase::laid_with(&core.document().sections[sec].paragraphs, q);
+            }
         }
         return Ok(());
     }

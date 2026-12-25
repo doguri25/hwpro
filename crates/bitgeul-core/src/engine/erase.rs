@@ -102,6 +102,12 @@ fn bare_memos(p: &Paragraph) -> usize {
     p.field_ranges.iter().filter(|f| f.start_char_idx == f.end_char_idx && memo(f.control_idx)).count()
 }
 
+/// 방금 줄을 다시 잰 문단 `p`와 함께 한 벌로 짜인 문단들의 끝(그다음 번호).
+pub(super) fn laid_with(paras: &[Paragraph], p: usize) -> usize {
+    let along = |q: &&Paragraph| q.layout_float_band && !q.controls.iter().any(sits_beside_text);
+    p + 1 + if paras[p].layout_float_band { paras[p + 1..].iter().take_while(along).count() } else { 0 }
+}
+
 /// rhwp가 곁의 줄을 한 벌로 짜는 개체인가(rhwp `control_owns_body_band`와 같은 판정).
 fn sits_beside_text(c: &Control) -> bool {
     match c {
