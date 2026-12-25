@@ -23,8 +23,10 @@
 //! `check`)을 파일 없이 해 보고, 거절이면 `apply`가 실행 전 사본으로 되돌려 `NOT_EDITABLE`로 답한다.
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 
 use rhwp::model::control::Control;
 use rhwp::model::document::Document;
@@ -37,6 +39,7 @@ use super::error::EngineError;
 use super::format::Frame;
 use super::journal::Origin;
 use super::save::Refusal;
+use super::slot::{self, Bare, ReceivedLooks};
 use super::DocEngine;
 use crate::preserve::{open_core, PreserveBase, UnitLock, VerifyFailure};
 use crate::protocol::{CellStep, DocFormat, ErrorCode};
@@ -111,6 +114,36 @@ fn settle_cells(p: &mut Paragraph, path: &mut Vec<CellStep>, state: &impl Fn(&[C
     changed
 }
 
+/// 단위 안 병합을 하는 문단의 표마다 받은 줄 수. 저장은 줄 수가 그대로인 표의 적힌 높이를 지킨다(`preserve::inner_hwp`·`inner_hwpx`
+/// "높이 규칙"). (구역, 원본 문단)이 열쇠다.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct KeptHeights {
+    hwpx: bool,
+    tables: Arc<BTreeMap<(u32, u32), Vec<Option<CellLines>>>>,
+    /// 비운 누름틀의 문단을 가리는 것([`slot::leaves_lines_out`]).
+    bare: Bare,
+}
+
+impl KeptHeights {
+    /// 지금 저장하면 원본 문단 `para`의 `control`번 표 `t`의 적힌 높이가 받은 값으로 남는가.
+    pub(super) fn holds(&self, section: u32, para: u32, control: usize, t: &Table) -> bool {
+        let was = self.tables.get(&(section, para)).and_then(|v| v.get(control)?.as_ref());
+        was.is_some_and(|o| same_lines(t, o, &|p, o| self.same_count(p, o)))
+    }
+
+    /// 병합이 세는 줄 수가 같은가. hwpx에는 rhwp가 잰 줄을 적지 않고, 적힌 줄이 없으면 글과 모양이 그대로여야 한다. 받은 값을 비운 누름틀의
+    /// 문단은 줄을 빼고 내보내지만 병합이 화면의 줄 수를 따로 받는다(`EditJournal::unlined`).
+    fn same_count(&self, p: &Paragraph, o: &CellPara) -> bool {
+        if !self.hwpx {
+            return p.line_segs.len() == o.lines;
+        }
+        match o.unstored {
+            Some(was) => para_digest(p) == was,
+            None => p.line_segs.len() == o.lines && (p.line_segs.iter().all(|l| l.tag & MADE == 0) || slot::leaves_lines_out(p, &self.bare)),
+        }
+    }
+}
+
 /// 고치기 전 모형(파일 머리 1·3): 구역 → 최상위 문단(원본 번호). 기준을 만들 때 적는다.
 #[derive(Default)]
 pub(super) struct Before(Vec<Vec<ParaBefore>>);
@@ -132,9 +165,11 @@ struct HostPara {
 }
 
 /// 표 하나: 칸마다 그 문단들.
+#[derive(Clone, Debug, PartialEq)]
 struct CellLines(Vec<Vec<CellPara>>);
 
 /// 칸 문단 하나.
+#[derive(Clone, Debug, PartialEq)]
 struct CellPara {
     lines: usize,
     /// 원본에 줄 배치가 없던 문단이면(줄이 없거나 rhwp가 열 때 쟀다) 그 글의 지문(`para_digest`).
@@ -163,6 +198,22 @@ impl Before {
 
     fn host(&self, section: u32, para: u32) -> Option<&HostPara> {
         self.at(section, para)?.host.as_ref()
+    }
+
+    /// 기준 `base`로 저장할 때 적힌 높이를 지킬 수 있는 표들. 없으면 처음 값이라, 되돌린 편집 지도가 처음과 같다.
+    pub(super) fn kept_heights(&self, base: &PreserveBase, hwpx: bool, received: &ReceivedLooks) -> KeptHeights {
+        let mut tables = BTreeMap::new();
+        for (s, paras) in (0u32..).zip(&self.0) {
+            for (p, host) in (0u32..).zip(paras).filter_map(|(p, b)| Some((p, b.host.as_ref()?))) {
+                if matches!(base.unit_lock(s, p), UnitLock::Inner(_)) {
+                    tables.insert((s, p), host.tables.clone());
+                }
+            }
+        }
+        if tables.is_empty() {
+            return KeptHeights::default();
+        }
+        KeptHeights { hwpx, tables: Arc::new(tables), bare: received.bare() }
     }
 }
 
@@ -241,14 +292,14 @@ fn tables_of(p: &Paragraph) -> Vec<Option<CellLines>> {
     }
 }
 
-/// 표 안(모든 깊이)의 문단 수와 줄 수가 `o`와 같은가: 그러면 단위 안 병합이 원본 높이를 지킨다.
-fn same_lines(t: &Table, o: &CellLines) -> bool {
+/// 표 안(모든 깊이)의 문단 수와 줄 수(`same`)가 `o`와 같은가: 그러면 단위 안 병합이 원본 높이를 지킨다.
+fn same_lines(t: &Table, o: &CellLines, same: &impl Fn(&Paragraph, &CellPara) -> bool) -> bool {
     let inner = |(c, o): (&Control, &Option<CellLines>)| match (c, o) {
-        (Control::Table(t), Some(o)) => same_lines(t, o),
+        (Control::Table(t), Some(o)) => same_lines(t, o, same),
         (c, o) => o.is_none() && !is_table(c),
     };
     let para = |(p, o): (&Paragraph, &CellPara)| {
-        p.line_segs.len() == o.lines
+        same(p, o)
             && match o.tables.is_empty() {
                 true => !p.controls.iter().any(is_table),
                 false => p.controls.len() == o.tables.len() && p.controls.iter().zip(&o.tables).all(inner),
@@ -286,7 +337,7 @@ fn adopt_heights(p: &mut Paragraph, out: &Paragraph, kept: &[Option<CellLines>])
     for (k, (c, o)) in p.controls.iter_mut().zip(&out.controls).enumerate() {
         let (Control::Table(t), Control::Table(u)) = (c, o) else { continue };
         let was = kept.get(k).and_then(Option::as_ref);
-        let keep = was.is_some_and(|o| same_lines(t, o));
+        let keep = was.is_some_and(|o| same_lines(t, o, &|p, o| p.line_segs.len() == o.lines));
         if !keep {
             changed |= std::mem::replace(&mut t.common.height, u.common.height) != u.common.height;
         }

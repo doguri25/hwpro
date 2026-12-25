@@ -65,6 +65,21 @@ describe('넣기', () => {
     expect(seen()).toEqual(['가나[1]다', '라마바']);
   });
 
+  test('번호 뒤라는 것이 맞지 않아 자리를 거절당하면 번호를 잊는다: 다음 글까지 거절되지 않는다', async () => {
+    const { fake, s, send, seen, rejected } = await setup(ONE);
+    await send(move('right'));
+    expect(s.caret).toMatchObject({ pos: body(0, 2), after: 100 });
+    // 다른 까닭의 거절은 번호 뒤를 그대로 둔다.
+    fake.rejectNextEdit('PART_LOCKED');
+    await send({ kind: 'type', text: '이' });
+    expect(s.caret).toMatchObject({ pos: body(0, 2), after: 100 });
+    fake.rejectNextEdit('BAD_POSITION');
+    await send({ kind: 'type', text: '이' });
+    expect([s.caret?.pos, s.caret?.after]).toEqual([body(0, 2), undefined]);
+    await send({ kind: 'type', text: '이' });
+    expect([seen()[0].replace('[1]', ''), rejected.map((e) => e.code)]).toEqual(['가나이다', ['PART_LOCKED', 'BAD_POSITION']]);
+  });
+
   test('조합하는 첫 글자도 번호 뒤다: 미리 보기, 확정, 취소', async () => {
     const { fake, s, send, seen } = await setup();
     await s.makeNote();

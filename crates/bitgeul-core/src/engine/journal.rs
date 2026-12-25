@@ -15,6 +15,8 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::host_row::{Grown, GrownKey, Watch};
+use super::page_fit::KeptHeights;
 use super::seam::Seam;
 use crate::protocol::{CellStep, TextPos};
 
@@ -91,6 +93,12 @@ pub struct EditJournal {
     pub(super) seam: Option<Box<Seam>>,
     /// 줄 배치를 빼고 내보낸 문단과 화면의 줄 수. 저장 한 벌이 든 사본에만 적는다([`Self::without_lines`]).
     unlined: Vec<Unlined>,
+    /// 이것도 배치 하나 동안만 쓴다: 고치고 있는, 글자처럼 놓인 표(`engine/host_row.rs`).
+    pub(super) watch: Watch,
+    /// 저장이 적힌 높이를 지키는 표를 가리는 것. 저장 기준을 만들 때 정하고 되돌리지 않는다.
+    pub(super) kept_heights: KeptHeights,
+    /// 자란 글에 맞추어 높이를 늘인 표들.
+    pub(super) grown: BTreeMap<GrownKey, Grown>,
 }
 
 /// 원본의 구역, 최상위 문단, 칸 길과 줄 수.
@@ -107,6 +115,8 @@ pub struct JournalSnapshot {
     /// 그 구역들 가운데 각주 번호를 다시 매긴 구역.
     renoted: Vec<u32>,
     seam: Option<Box<Seam>>,
+    /// 그 구역들의 늘인 표.
+    grown: Vec<(GrownKey, Grown)>,
 }
 
 impl EditJournal {
@@ -187,6 +197,7 @@ impl EditJournal {
 
     /// 문단 `para`를 나눴다: `para + 1` 자리에 새 문단(None)을 끼운다.
     pub fn split(&mut self, section: u32, para: u32) {
+        self.watch.shift(section, para + 1, 0, 1);
         if let Some(map) = self.slot(section) {
             let at = (para as usize + 1).min(map.len());
             map.insert(at, None);
@@ -195,6 +206,7 @@ impl EditJournal {
 
     /// 문단 `para`를 앞 문단에 합쳤다: `para` 자리를 지운다.
     pub fn join(&mut self, section: u32, para: u32) {
+        self.watch.shift(section, para, 1, 0);
         if let Some(map) = self.slot(section) {
             if (para as usize) < map.len() {
                 map.remove(para as usize);
@@ -204,6 +216,7 @@ impl EditJournal {
 
     /// `from_para`부터 `to_para`까지 걸친 지우기: `from_para + 1 ..= to_para` 자리를 지운다.
     pub fn remove(&mut self, section: u32, from_para: u32, to_para: u32) {
+        self.watch.shift(section, from_para + 1, to_para.saturating_sub(from_para), 0);
         if let Some(map) = self.slot(section) {
             let start = (from_para as usize + 1).min(map.len());
             let end = (to_para as usize + 1).min(map.len());
@@ -247,7 +260,8 @@ impl EditJournal {
             .collect();
         let refolded = entries.iter().map(|(e, _)| *e).filter(|e| self.refolded.contains(e)).collect();
         let renoted = entries.iter().map(|(e, _)| *e).filter(|e| self.renoted.contains(e)).collect();
-        JournalSnapshot { entries, lists, refolded, renoted, seam: self.seam.clone() }
+        let grown = self.grown.iter().filter(|(k, _)| entries.iter().any(|(e, _)| *e == k.0)).map(|(k, v)| (*k, *v)).collect();
+        JournalSnapshot { entries, lists, refolded, renoted, grown, seam: self.seam.clone() }
     }
 
     /// 사본에 든 구역들을 사본 때로 되돌린다(다른 구역은 그대로).
@@ -257,9 +271,11 @@ impl EditJournal {
             self.lists.retain(|k, _| k.section != *section);
             self.refolded.remove(section);
             self.renoted.remove(section);
+            self.grown.retain(|k, _| k.0 != *section);
         }
         self.refolded.extend(&s.refolded);
         self.renoted.extend(&s.renoted);
+        self.grown.extend(s.grown.iter().copied());
         for (k, v) in &s.lists {
             self.lists.insert(k.clone(), v.clone());
         }

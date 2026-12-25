@@ -4,6 +4,7 @@
 //! 틀에는 범위가 없다). rhwp는 글이 든 틀의 양 끝에 친 글을 틀 밖에 두므로, 넣는 동안 그 틀을 "활성"으로 둔다([`typed`]).
 
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::model::control::{Control, Field, FieldType, GuideResidue};
@@ -280,23 +281,32 @@ pub(crate) fn keeping(
 #[derive(Default)]
 pub(crate) struct ReceivedLooks {
     runs: Vec<(TextPos, Content, Vec<CharShapeRef>)>,
-    /// 받을 때부터 안내문 글 없이 비어 있던 틀들의 (번호, 명령). 이런 틀은 저장할 때도 받은 꼴 그대로 둔다.
-    bare: Vec<(u32, String)>,
+    bare: Bare,
 }
+
+/// 받을 때부터 안내문 글 없이 비어 있던 틀들의 (번호, 명령). 이런 틀은 저장할 때도 받은 꼴 그대로 둔다.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Bare(Arc<Vec<(u32, String)>>);
 
 impl ReceivedLooks {
     pub(crate) fn of(core: &DocumentCore) -> ReceivedLooks {
         let mut all = ReceivedLooks::default();
+        let mut bares = Vec::new();
         for (s, section) in core.document().sections.iter().enumerate() {
             each_para(&section.paragraphs, s, &mut |at, p| {
                 if slots(p).next().is_some() {
                     all.runs.push((at.clone(), Content::of(p), p.char_shapes.clone()));
                 }
                 let bare = slots(p).filter(|(r, f)| is_empty(r) && guide(f).is_none());
-                all.bare.extend(bare.map(|(_, f)| (f.field_id, f.command.clone())));
+                bares.extend(bare.map(|(_, f)| (f.field_id, f.command.clone())));
             });
         }
+        all.bare = Bare(Arc::new(bares));
         all
+    }
+
+    pub(super) fn bare(&self) -> Bare {
+        self.bare.clone()
     }
 
     /// 받은 문단과 내용이 같은 문단의 구간들. 같은 내용의 문단이 여럿이면 제자리의 것을 먼저 본다(앞에 문단이 늘면 자리는 밀린다).
@@ -541,32 +551,38 @@ const DIRTY: u32 = 1 << 15;
 
 /// 받을 때 값이 들어 있었는데 지금은 빈 틀마다 저장본에 담을 안내문. 안내문의 모양은 그 틀에 지금 치면 갖게 될 모양이다.
 ///
-/// 비운 틀에 다시 쳤다가 또 비웠으면 글 없는 안내문이 남아 있다([`filling`]). 그것도 본다. 명령에서 안내문을 틀림없이 읽지 못하거나 자리를
-/// 세지 못하면 두고 본다: 병합이 받지 않을 꼴을 만들지 않는다.
 fn emptied(core: &DocumentCore, received: &ReceivedLooks) -> Vec<(TextPos, usize, GuideResidue)> {
     let mut out = Vec::new();
     for (s, section) in core.document().sections.iter().enumerate().filter(|(_, s)| s.raw_stream.is_none()) {
-        each_para(&section.paragraphs, s, &mut |at, p| {
-            for (r, f) in slots(p).filter(|(r, f)| is_empty(r) && r.inner_slot_count == 0 && guide(f).is_none()) {
-                let known = || {
-                    let text = slot_bit::guide_of(&f.command)?;
-                    let same = f.raw_parameters_xml.as_deref().is_none_or(|x| {
-                        slot_bit::hwpx_command(x).and_then(|c| slot_bit::guide_of(&c)).as_ref() == Some(&text)
-                    });
-                    let u = guide_start(p, r).filter(|_| same)?;
-                    let run = p.char_shapes.iter().rev().find(|c| c.start_pos <= u)?;
-                    Some(GuideResidue { text, char_shape_id: run.char_shape_id })
-                };
-                if received.bare.iter().any(|(id, command)| *id == f.field_id && *command == f.command) {
-                    continue;
-                }
-                if let Some(guide) = known() {
-                    out.push((at.clone(), r.control_idx, guide));
-                }
-            }
-        });
+        each_para(&section.paragraphs, s, &mut |at, p| out.extend(emptied_in(p, &received.bare).map(|(slot, guide)| (at.clone(), slot, guide))));
     }
     out
+}
+
+/// 저장이 이 문단의 줄 배치를 빼고 내보내는가([`LinesOut`]).
+pub(super) fn leaves_lines_out(p: &Paragraph, bare: &Bare) -> bool {
+    emptied_in(p, bare).next().is_some()
+}
+
+/// 문단 하나의 [`emptied`].
+///
+/// 비운 틀에 다시 쳤다가 또 비웠으면 글 없는 안내문이 남아 있다([`filling`]). 그것도 본다. 명령에서 안내문을 틀림없이 읽지 못하거나 자리를
+/// 세지 못하면 두고 본다: 병합이 받지 않을 꼴을 만들지 않는다.
+fn emptied_in<'a>(p: &'a Paragraph, bare: &'a Bare) -> impl Iterator<Item = (usize, GuideResidue)> + 'a {
+    let known = |r: &FieldRange, f: &Field| {
+        let text = slot_bit::guide_of(&f.command)?;
+        let same = f
+            .raw_parameters_xml
+            .as_deref()
+            .is_none_or(|x| slot_bit::hwpx_command(x).and_then(|c| slot_bit::guide_of(&c)).as_ref() == Some(&text));
+        let u = guide_start(p, r).filter(|_| same)?;
+        let run = p.char_shapes.iter().rev().find(|c| c.start_pos <= u)?;
+        Some(GuideResidue { text, char_shape_id: run.char_shape_id })
+    };
+    slots(p)
+        .filter(|(r, f)| is_empty(r) && r.inner_slot_count == 0 && guide(f).is_none())
+        .filter(|(_, f)| !bare.0.iter().any(|(id, command)| *id == f.field_id && *command == f.command))
+        .filter_map(move |(r, f)| Some((r.control_idx, known(r, f)?)))
 }
 
 /// 구간을 고칠 문단들과 고친 구간들.

@@ -14,6 +14,7 @@ use rhwp::DocumentCore;
 
 use super::edit::{Applied, Undo};
 use super::error::EngineError;
+use super::host_row::HostRow;
 use super::journal::{EditJournal, JournalSnapshot};
 use crate::protocol::{
     CellRange, CellSel, CellStep, EditCmd, EqualAxis, ErrorCode, TableRef, TextPos, ROW_HEIGHT_HU, SPLIT_MAX, TABLE_MAX_COLS,
@@ -399,10 +400,12 @@ pub(crate) fn run(
 ) -> Result<Applied, EngineError> {
     let at = resolve(core, table)?;
     let guard = Guard::begin(core, journal, table.section, table.para)?;
+    let host = HostRow::of_table(core, table);
     if let Err(e) = op(core, &at) {
         guard.abort(core, journal);
         return Err(e);
     }
+    host.into_iter().for_each(|h| h.relay(core));
     #[cfg(feature = "testkit")]
     grow_docinfo_if_hooked(core);
     if let Err(e) = guard.map(core, journal) {

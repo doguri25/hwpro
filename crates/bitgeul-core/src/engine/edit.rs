@@ -485,6 +485,13 @@ fn joined_or_split(cmd: &EditCmd) -> Option<(&TextPos, (u32, u32))> {
     }
 }
 
+/// 문단의 줄과 그 뒤 문단의 자리를 다시 잰다. 실패하면 로그만 남긴다.
+pub(super) fn remeasure(core: &mut DocumentCore, at: &TextPos) {
+    if let Err(e) = swap::reflow(core, at) {
+        eprintln!("빛글: 줄 다시 재기 실패: {}", e.detail);
+    }
+}
+
 /// 글 명령을 그 자리(본문·칸·머리말·꼬리말·각주)의 길로 실행한다.
 fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
     if let Some(erase) = swap::erasing_memo(core, cmd)? {

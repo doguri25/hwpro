@@ -116,8 +116,16 @@ impl Frame {
         }
     }
 
+    /// 줄마다 "rhwp가 잰 줄" 표지를 달거나(`made`) 뗀다. 개체 옆이라는 표지는 rhwp가 잰 줄에만 뜻이 있다.
+    pub(super) fn stamped(mut self, made: bool) -> Frame {
+        let mark = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+        self.line_segs.iter_mut().for_each(|l| l.tag = if made { l.tag | mark } else { l.tag & !mark });
+        self.layout_float_band &= made;
+        self
+    }
+
     /// `Frame::of`와 같은 값인가(잡지 않고 견준다: 구역 전체를 볼 때 줄 배치를 베끼지 않게).
-    fn same(&self, p: &Paragraph) -> bool {
+    pub(super) fn same(&self, p: &Paragraph) -> bool {
         self.line_segs == p.line_segs
             && self.hwp3_saved_space_corrections == p.hwp3_saved_space_corrections
             && self.layout_space_metrics == p.layout_space_metrics
@@ -220,6 +228,42 @@ impl Pending {
             .collect();
         let before = sec.paragraphs.iter().map(Frame::of).collect();
         Ok(Pending { section, count: sec.paragraphs.len(), cell, hosts, before })
+    }
+
+    /// 입힌 뒤 본문 문단의 줄을 제자리에 둔다. 줄이 그대로면 받은 배치를 건드리지 않는다.
+    /// - 스타일을 입히면 rhwp는 그 문단의 줄을 쪽 맨 위(0)에서부터 적고 뒤 문단은 그대로 둔다. 앞에 그림이 있으면 새 쪽으로 읽혀 저장이
+    ///   거절된다. 입히기 전 자리로 내리고, 높이가 바뀐 만큼 뒤 문단을 민다.
+    fn settle_lines(&self, core: &mut DocumentCore) {
+        if self.cell {
+            return;
+        }
+        let top = |p: &Paragraph| p.line_segs.first().map_or(0, |l| l.vertical_pos);
+        let Some(sec) = core.document().sections.get(self.section as usize) else { return };
+        let was_now = || self.hosts.iter().filter_map(|(para, was)| Some((*para, was, sec.paragraphs.get(*para)?)));
+        let fell = |was: &Paragraph, now: &Paragraph| top(was) > 0 && !now.line_segs.is_empty() && top(now) == 0;
+        let fallen: Vec<(usize, &Paragraph)> = was_now().filter(|(_, was, now)| fell(was, now)).map(|(para, was, _)| (para, was)).collect();
+        let shapes = &core.document().doc_info.para_shapes;
+        let gaps = |p: &Paragraph| shapes.get(p.para_shape_id as usize).map(|s| (s.spacing_before, s.spacing_after));
+        // 위아래 간격까지 바뀌었으면 rhwp가 앞뒤 문단과 다시 이어야 한다.
+        let again: Vec<usize> = was_now().filter(|(_, was, now)| fell(was, now) && gaps(was) != gaps(now)).map(|(para, ..)| para).collect();
+        if !fallen.is_empty() {
+            let paras = &mut core.document_mut().sections[self.section as usize].paragraphs;
+            // 뒤에서부터: 뒤 문단들이 새 높이로 이어져 있어야 한꺼번에 밀린다.
+            for (para, was) in fallen.into_iter().rev() {
+                let (head, rest) = paras.split_at_mut(para + 1);
+                let now = &mut head[para];
+                now.line_segs.iter_mut().for_each(|l| l.vertical_pos = l.vertical_pos.saturating_add(top(was)));
+                // 쪽을 넘기던 문단은 끝이 처음보다 위다. 뒤 문단은 이미 새 쪽의 자리다.
+                shift_following(rest, seg_end(was).filter(|end| *end >= top(was)), seg_end(now));
+            }
+            // rhwp가 쪽을 나눌 때 보는 줄은 입힐 때 짠 것이다. 다시 재지는 않는다.
+            if let Err(e) = core.refresh_section_native(self.section as usize) {
+                eprintln!("빛글: 줄 자리 되놓기 실패: {e}");
+            }
+        }
+        for para in again {
+            edit::remeasure(core, &TextPos { section: self.section, para: para as u32, offset: 0, cell: Vec::new() });
+        }
     }
 
     /// 입힌 뒤: 대상 밖 문단 가운데 줄 배치가 바뀐 것만 남긴다.
@@ -768,7 +812,7 @@ struct Window {
 }
 
 /// 줄 한 개의 세로 전진량(rhwp `recalculate_section_vpos`의 `seg_advance`와 같은 셈).
-fn seg_advance(ls: &LineSeg) -> i32 {
+pub(super) fn seg_advance(ls: &LineSeg) -> i32 {
     let height = if ls.line_height > ls.text_height && ls.text_height > 0 { ls.text_height } else { ls.line_height };
     height.saturating_add(ls.line_spacing)
 }
@@ -778,22 +822,25 @@ pub(super) fn seg_end(p: &Paragraph) -> Option<i32> {
 }
 
 /// 앞 문단의 줄 끝이 `was`에서 `now`로 바뀐 만큼, 그 문단에 이어진 뒤 문단들의 줄을 민다. 앞 문단 끝보다 위에서 시작하는 문단(새 쪽이나
-/// 단)부터는 그대로 둔다. rhwp가 글자처럼 놓인 표의 줄을 맞출 때 하는 셈과 같다(`tac_host_rows::shift_following`).
-pub(super) fn shift_following(rest: &mut [Paragraph], was: Option<i32>, now: Option<i32>) {
-    let (Some(mut end), Some(now)) = (was, now) else { return };
+/// 단)부터는 그대로 둔다. rhwp가 글자처럼 놓인 표의 줄을 맞출 때 하는 셈과 같다(`tac_host_rows::shift_following`). 민 문단까지의 수를
+/// 돌려준다.
+pub(super) fn shift_following(rest: &mut [Paragraph], was: Option<i32>, now: Option<i32>) -> usize {
+    let (Some(mut end), Some(now)) = (was, now) else { return 0 };
     let delta = now.saturating_sub(end);
     if delta == 0 {
-        return;
+        return 0;
     }
-    for p in rest {
+    let n = rest.len();
+    for (i, p) in rest.iter_mut().enumerate() {
         let Some(first) = p.line_segs.first() else { continue };
         if first.vertical_pos < end {
-            return;
+            return i;
         }
         end = seg_end(p).unwrap_or(end);
         let stored = p.source_line_seg_vertical_pos.iter_mut().flatten();
         p.line_segs.iter_mut().map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y = y.saturating_add(delta));
     }
+    n
 }
 
 /// rhwp `recalculate_section_vpos`가 대상도 대상 바로 뒤도 아닌 문단에 하는 일(리셋 감지, 줄 없는 문단 건너뛰기,
@@ -1067,6 +1114,9 @@ pub(crate) fn exec_targets(
         }
         None => Ok(()),
     });
+    if done.is_ok() {
+        pending.settle_lines(core);
+    }
     if let Err(e) = done {
         // 이미 바꾼 문단(일부 바뀌었을 수 있다)과 그 때문에 줄 배치가 바뀐 문단을 입히기 전으로 되살린다.
         if let Err(re) = pending.finish(core).put(core) {
@@ -1200,6 +1250,9 @@ pub(crate) fn exec_looks(
         coat.finish(core, end)
     };
     let done = lay(core);
+    if let (Ok(()), Some(p)) = (&done, &pending) {
+        p.settle_lines(core);
+    }
     let layout = pending.map(|p| p.finish(core));
     if let Err(e) = done {
         if let Some(Err(re)) = layout.map(|l| l.put(core)) {

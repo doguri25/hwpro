@@ -522,6 +522,7 @@ impl DocEngine {
         if changes.is_empty() {
             return;
         }
+        self.journal.watch.lose();
         let paras = &mut self.core.document_mut().sections[0].paragraphs;
         for (i, want) in changes {
             paras[i].numbering_restart = want;

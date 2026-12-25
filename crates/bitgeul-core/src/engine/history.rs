@@ -43,7 +43,7 @@ use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
 use super::rich::{Carry, NextLook};
 use super::seam::{self, Seam};
-use crate::protocol::{CaretSpot, EditCmd, ErrorCode, PicName, TextPos};
+use crate::protocol::{CaretSpot, ControlShift, EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
 pub const UNDO_MAX_FRAGMENTS: usize = 32;
@@ -286,11 +286,12 @@ impl UndoStack {
         self.enforce_limits(core);
     }
 
-    /// 다음에 되돌릴(`redo`면 다시 할) 묶음이 커서를 지키는 것이면, 지금 `spot`에 있는 커서가 그 뒤에 있을 자리.
-    pub(crate) fn held_caret(&self, redo: bool, spot: &CaretSpot) -> Option<CaretSpot> {
-        let g = if redo { self.redo.last() } else { self.undo.last() }.filter(|g| g.held)?;
+    /// 방금 되돌린(`redo`면 다시 한) 묶음이 커서를 지키는 것이면, 그 전에 `spot`에 있던 커서가 이제 있을 자리. `shifts`는 그 일이 민
+    /// 컨트롤 순번이다.
+    pub(crate) fn held_caret(&self, redo: bool, spot: &CaretSpot, shifts: &[ControlShift]) -> Option<CaretSpot> {
+        let g = if redo { self.undo.last() } else { self.redo.last() }.filter(|g| g.held)?;
         let cmds = g.items.iter().map(|a| &a.forward);
-        Some(if redo { held::follow(spot, cmds, false) } else { held::follow(spot, cmds.rev(), true) })
+        Some(if redo { held::follow(spot, cmds, shifts, false) } else { held::follow(spot, cmds.rev(), shifts, true) })
     }
 
     /// 앞의 답 뒤로 메모리 때문에 버린 되돌릴 묶음 수. 묶음이 많아(`UNDO_MAX_GROUPS`) 밀려난 것은 세지 않는다.
@@ -461,6 +462,7 @@ impl UndoStack {
             return Ok(None);
         };
         self.after_history = true;
+        journal.watch = group.before.watch(core, group.items.iter().map(|a| &a.forward));
         journal.set_plan(hold::plan(core, group.items.iter().map(|a| &a.forward)));
         let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
         let looks_at = |core: &DocumentCore, k: usize| format::run_of_looks(core, group.items[k..].iter().map(|a| &a.forward));
@@ -471,6 +473,7 @@ impl UndoStack {
             let looks = if typed { looks_at(core, k) } else { 0 };
             let run = &group.items[k..k + looks.max(1)];
             let stop = (0..run.len()).find_map(|i| Some((i, self.injected_failure(k + i)?)));
+            run.iter().for_each(|a| journal.watch.see(core, &a.forward));
             let step = match stop {
                 stop if looks > 0 => redo_looks(core, journal, run, stop.map(|(i, _)| i)),
                 Some((_, e)) => Err(e),
@@ -503,7 +506,10 @@ impl UndoStack {
                 }
             }
         }
+        // 늘인 표는 배치 끝에서 다시 한 명령의 앞 상태부터 새로 셈한다(`host_row`).
+        let grown = std::mem::take(&mut journal.grown);
         journal.restore(&group.after);
+        journal.grown = grown;
         // 서식까지 붙인 것은 마지막에 입힌 모양이 붙인 글 가운데에서 끝날 수 있다.
         let end = group.next.as_ref().map(|n| &n.at).or(fresh.last().map(|a| &a.caret));
         let caret = end.unwrap_or(&group.caret_before).clone();
