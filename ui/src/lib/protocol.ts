@@ -482,8 +482,12 @@ export const USED_COLORS_MAX = 4;
 export const FIXED_FONTS = ['함초롬바탕', '함초롬돋움', '맑은 고딕', '바탕', '돋움', '굴림', '궁서', '휴먼명조', 'HY헤드라인M', 'HY견고딕'] as const;
 export interface CharProps { font?: string | null; size?: number | null; bold?: boolean | null; italic?: boolean | null;
   underline?: boolean | null; color?: string | null; spacing?: number | null; ratio?: number | null;
-  /** 취소선과 줄 안 코드(마크다운만. 다른 형식은 BAD_ARGS). */
-  strike?: boolean | null; code?: boolean | null }
+  /** 취소선. 마크다운에서는 표시(`~~`), 한글 문서에서는 글자 모양이다. */
+  strike?: boolean | null;
+  /** 형광펜(글자의 음영 색, 한글 문서만): `#rrggbb` 또는 지우기 `none`. 검정과 흰색은 BAD_ARGS. */
+  shade?: string | null;
+  /** 줄 안 코드(마크다운만. 다른 형식은 BAD_ARGS). */
+  code?: boolean | null }
 export type Align = 'left' | 'center' | 'right' | 'justify' | 'distribute' | 'split';
 export type LineSpacing = { kind: 'percent'; value: number } | { kind: 'fixed'; value: number };
 export type HeadSet = { kind: 'off' } | { kind: 'bullet'; value: number } | { kind: 'number'; value: number } | { kind: 'level'; value: number };
@@ -491,7 +495,12 @@ export interface ParaProps { align?: Align | null; lineSpacing?: LineSpacing | n
   marginLeft?: number | null; marginRight?: number | null; spaceBefore?: number | null; spaceAfter?: number | null; head?: HeadSet | null }
 export type LineSpacingVal = LineSpacing | { kind: 'other' };
 export type HeadKind = 'none' | 'bullet' | 'number' | 'outline';
-export interface CharVals { font: string; size: number; bold: boolean; italic: boolean; underline: boolean; color: string; spacing: number; ratio: number }
+/** 형광펜이 없음(`CharProps.shade`·`CharVals.shade`). null은 "여러 값"이다. */
+export const NO_SHADE = 'none';
+export interface CharVals { font: string; size: number; bold: boolean; italic: boolean; underline: boolean; color: string; spacing: number; ratio: number;
+  strike: boolean;
+  /** 형광펜(음영) 색. 없으면 `none`. 화면에 보이지 않는 검정과 흰색도 `none`이다. */
+  shade: string }
 export type CharMix = { [K in keyof CharVals]: CharVals[K] | null };
 export interface ParaVals { align: Align; lineSpacing: LineSpacingVal; indent: number; marginLeft: number; marginRight: number;
   spaceBefore: number; spaceAfter: number; head: HeadKind; level: number }
@@ -505,7 +514,13 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   /** 마크다운: 범위(커서면 앞 글자)의 글이 모두 취소선(줄 안 코드)인가. 다른 형식에서는 없다. */
   strike?: boolean; code?: boolean;
   /** 범위의 첫 자리에 각주를 넣을 수 없는 까닭. 넣을 수 있으면 없다. */
-  noNote?: NoNote }
+  noNote?: NoNote;
+  /** 커서가 형광펜을 칠한 글의 안(가장자리는 아니다)에 있으면 그 문단에서 같은 색으로 이어진 글자 `[처음, 끝)`. */
+  shadeRun?: [number, number];
+  /** 범위(커서면 그 앞뒤 글자)에 한컴에서 칠한 형광펜이 있다. 지키기만 하고 지우지 못한다. */
+  penMark?: true;
+  /** 스타일을 입힐 수 있는 문단이 범위에 하나도 없다: 글만 고칠 수 있는 표의 칸, 표 안의 표, 머리말·꼬리말·각주·글상자, `locked`. */
+  noStyle?: true }
 /** 물은 쪽이 든 구역의 쪽 번호(N2). `pos` 0이면 없다. `locked`: 바꿀 수 없다. */
 export interface PageNumberState { docId: DocId; revision: number; section: number; pos: number; style: number; dash: boolean; locked: boolean }
 /** 용지 여백(HWPUNIT). `gutter`는 제본 여백. */
@@ -896,7 +911,7 @@ function isHeadSet(v: unknown): v is HeadSet {
 function isCharProps(v: unknown): v is CharProps {
   return isPartial(v, {
     font: isStr, size: isUint, bold: isBool, italic: isBool, underline: isBool, color: isStr, spacing: isInt, ratio: isUint,
-    strike: isBool, code: isBool,
+    strike: isBool, shade: isStr, code: isBool,
   });
 }
 function isParaProps(v: unknown): v is ParaProps {
@@ -918,6 +933,7 @@ function isMixOf(v: unknown, checks: Record<string, (x: unknown) => boolean>, nu
 }
 const CHAR_CHECKS: Record<string, (x: unknown) => boolean> = {
   font: isStr, size: isUint, bold: isBool, italic: isBool, underline: isBool, color: isStr, spacing: isInt, ratio: isUint,
+  strike: isBool, shade: isStr,
 };
 const PARA_CHECKS: Record<string, (x: unknown) => boolean> = {
   align: isAlign, lineSpacing: isLineSpacingVal, indent: isInt, marginLeft: isInt, marginRight: isInt,
@@ -933,11 +949,14 @@ function isBlockKind(v: unknown): v is BlockKind {
 export function isFormatState(v: unknown): v is FormatState {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code', 'noNote'].filter((k) => k in v)]) &&
+    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code', 'noNote', 'shadeRun', 'penMark', 'noStyle'].filter((k) => k in v)]) &&
     (!('block' in v) || isBlockKind(v.block)) &&
     (!('strike' in v) || isBool(v.strike)) &&
     (!('code' in v) || isBool(v.code)) &&
     (v.noNote === undefined || NO_NOTES.includes(v.noNote as string)) &&
+    (!('shadeRun' in v) || (Array.isArray(v.shadeRun) && v.shadeRun.length === 2 && v.shadeRun.every(isUint))) &&
+    (!('penMark' in v) || v.penMark === true) &&
+    (!('noStyle' in v) || v.noStyle === true) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isMixOf(v.chars, CHAR_CHECKS, true) &&

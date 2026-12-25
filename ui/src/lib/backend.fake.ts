@@ -17,6 +17,7 @@ import {
   LEVEL_MAX,
   LINE_PCT_MAX,
   MARGIN_MAX_HU,
+  NO_SHADE,
   PAGE_MAX_HU,
   PICTURE_MAX_BYTES,
   PICTURE_MIN_PX,
@@ -139,8 +140,8 @@ export interface FakeDoc {
   svg?: (page: number) => string;
 }
 
-/** 마크다운의 취소선·코드는 값 표(`CharVals`)에 없어 켜졌을 때만 곁에 둔다. */
-type FakeChar = CharVals & { strike?: true; code?: true };
+/** 마크다운의 줄 안 코드는 값 표(`CharVals`)에 없어 켜졌을 때만 곁에 둔다. */
+type FakeChar = CharVals & { code?: true };
 
 /** 문단 하나의 모양. 값 객체는 바꾸지 않고 새로 만들어 갈아 끼운다(되돌리기 기록이 배열만 얕게 복사해 쓴다). */
 interface FakeParaShape {
@@ -416,7 +417,9 @@ interface Work {
   cfg: FormatCfg;
   /** 잠겨서 건너뛴 문단 수(요청 전체). */
   skipped: number;
-  /** 문단이 모두 잠겨 아무것도 하지 않은 `PasteFormat` 수. 요청의 명령이 모두 그러면 PART_LOCKED다. */
+  /** 모양 명령만 여럿인 요청(고른 칸마다): 모두 잠긴 명령은 건너뛴다. */
+  looks: boolean;
+  /** 문단이 모두 잠겨 아무것도 하지 않은 모양 명령 수. 요청의 명령이 모두 그러면 PART_LOCKED다. */
   shut: number;
   /** `PasteFormat`이 이 문서에 없어 뺀 것. */
   leftOut: LeftOut[];
@@ -493,6 +496,7 @@ export const FAKE_MODEL = {
 const BASE_FONT = '함초롬바탕';
 const DEFAULT_CHAR: CharVals = {
   font: BASE_FONT, size: 1000, bold: false, italic: false, underline: false, color: '#000000', spacing: 0, ratio: 100,
+  strike: false, shade: NO_SHADE,
 };
 const DEFAULT_PARA: ParaVals = {
   align: 'justify', lineSpacing: { kind: 'percent', value: 160 }, indent: 0, marginLeft: 0, marginRight: 0,
@@ -540,6 +544,10 @@ function mixOf<T extends object>(list: T[]): { [K in keyof T]: T[K] | null } {
   }
   return out as { [K in keyof T]: T[K] | null };
 }
+
+/** 글자·문단 모양과 스타일, 서식 붙이기. */
+const isLook = (c: EditCmd): c is Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' | 'PasteFormat' }> =>
+  c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PasteFormat';
 
 const cp = (s: string): string[] => Array.from(s);
 const cpLen = (s: string): number => cp(s).length;
@@ -717,6 +725,8 @@ interface FakeCell {
   /** 안 여백(HU). */
   pad: { left: number; right: number; top: number; bottom: number };
   inner: FakeTable[];
+  /** 칸 글 전체에 입힌 글자 모양. */
+  look?: Partial<CharVals>;
 }
 /** 가짜 표. `para`·`offset`은 본문 표의 글 자리다(칸 안 표는 쓰지 않는다). 칸은 줄 우선 차례다. */
 interface FakeTable {
@@ -1419,6 +1429,14 @@ export class FakeBackend implements AppBackend {
     return m.zoneRules?.oddNumbers ? { noNote: 'numbers' } : {};
   }
 
+  /** `start`부터 `end`까지에 스타일을 입힐 수 있는 문단이 하나도 없으면 참이 실린다(핵심부 `no_style`): 표는 든 문단이 통째로 열려야 한다. */
+  private noStyle(e: Entry, m: EditModel, start: TextPos, end: TextPos): { noStyle?: true } {
+    const locks = this.locked.get(e.docId);
+    let open = !m.viewOnly && !this.marginOf(m, start) && start.cell.length <= 1;
+    if (open && locks) open = Array.from({ length: end.para - start.para + 1 }, (_, i) => start.para + i).some((p) => !locks.has(p));
+    return open ? {} : { noStyle: true };
+  }
+
   /** 각주 넣기와 지우기(N6 ②). 규칙과 오류 코드는 핵심부 `note_make`를 따른다. */
   private changeNote(e: Entry, m: EditModel, c: Extract<EditCmd, { kind: 'MakeNote' | 'DropNote' }>): EditResult {
     const notes = notesIn(m.margins);
@@ -1475,7 +1493,7 @@ export class FakeBackend implements AppBackend {
     const paras = [...z.paras];
     const work: Work = {
       paras, pics: [], picture: null, tables: [], cells: null, shapes: z.shapes ? cloneShapes(z.shapes) : paras.map((t) => newShape(cpLen(t))),
-      page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, shut: 0, leftOut: [],
+      page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, looks: cmds.every(isLook), shut: 0, leftOut: [],
     };
     const inside = (p: TextPos) => {
       if (this.marginOf(m, p) !== which) throw fail('BAD_POSITION');
@@ -2077,13 +2095,13 @@ export class FakeBackend implements AppBackend {
     return doc;
   }
 
-  /** 칸 안 표 시험 문서: 둘째 문단(번호 1)에 2×2 표, 그 (1,1) 칸 안에 2×2 표. */
-  addNestedTableSample(name: string): DocSummary {
+  /** 칸 안 표 시험 문서: 둘째 문단(번호 1)에 2×2 표, 그 (1,`col`) 칸 안에 2×2 표. (1,0) 칸이면 그 칸에 글도 있다. */
+  addNestedTableSample(name: string, col: 0 | 1 = 1): DocSummary {
     const doc = this.addEditable(name, ['표 앞 문단입니다.', '', '', '', '', '', '', '', '표 뒤 문단입니다.']);
     const m = this.model(doc.docId);
     const t = makeTable(1, 0, 2, 2, TEXT_WIDTH_PX * HU_PER_PX - NEW_TABLE_SIDE_GAP_HU);
-    t.cells.forEach((c, i) => (c.text = ['가', '나', '다', ''][i]));
-    const host = coverOf(t, 1, 1)!;
+    t.cells.forEach((c, i) => (c.text = ['가', '나', '다', col === 1 ? '' : '라'][i]));
+    const host = coverOf(t, 1, col)!;
     const inner = makeTable(0, 0, 2, 2, host.width - 2 * CELL_MARGIN_HU);
     inner.cells.forEach((c, i) => (c.text = ['1', '2', '3', '4'][i]));
     host.inner.push(inner);
@@ -2448,6 +2466,20 @@ export class FakeBackend implements AppBackend {
       cell.text = r.text;
       return r.caret;
     }
+    if (isLook(c) && c.start.cell.length > 0) {
+      const cell = this.cellAt(w.tables, c.start.para, c.start.cell)!;
+      if (c.kind === 'PasteFormat' && !this.brush) throw fail('BAD_ARGS');
+      const whole = c.kind === 'ApplyStyle';
+      if ((locks?.has(c.start.para) && (whole || !this.openCells.has(c.start.cell.at(-1)!.cell))) || (whole && c.start.cell.length > 1)) {
+        if (!w.looks) throw fail('PART_LOCKED');
+        w.skipped++;
+        w.shut++;
+      } else if (c.kind === 'FormatChars') {
+        this.checkCharProps(c.props);
+        if (JSON.stringify(c.start) !== JSON.stringify(c.end)) cell.look = { ...cell.look, ...(c.props as Partial<CharVals>) };
+      }
+      return c.end;
+    }
     switch (c.kind) {
       case 'InsertText':
       case 'InsertTextAfter': {
@@ -2696,13 +2728,14 @@ export class FakeBackend implements AppBackend {
 
   /** 글자 모양 값 검사(문서를 보지 않는다): 모두 비면 BAD_ARGS, 범위 밖도 BAD_ARGS. 글꼴 이름은 `checkDoc`이 본다. */
   private checkCharProps(p: CharProps): void {
-    const keys = (['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio', 'strike', 'code'] as const).filter((k) => p[k] != null);
+    const keys = (['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio', 'strike', 'shade', 'code'] as const).filter((k) => p[k] != null);
     if (keys.length === 0) throw fail('BAD_ARGS');
     if (p.size != null && !inRange(p.size, SIZE_MIN_HU, SIZE_MAX_HU)) throw fail('BAD_ARGS');
     if (p.spacing != null && !inRange(p.spacing, SPACING_MIN, SPACING_MAX)) throw fail('BAD_ARGS');
     if (p.ratio != null && !inRange(p.ratio, RATIO_MIN, RATIO_MAX)) throw fail('BAD_ARGS');
     for (const k of ['bold', 'italic', 'underline', 'strike', 'code'] as const) if (p[k] != null && typeof p[k] !== 'boolean') throw fail('BAD_ARGS');
     if (p.color != null && !(typeof p.color === 'string' && /^#[0-9a-f]{6}$/.test(p.color))) throw fail('BAD_ARGS');
+    if (p.shade != null && p.shade !== NO_SHADE && !(/^#[0-9a-f]{6}$/.test(p.shade) && !['#000000', '#ffffff'].includes(p.shade))) throw fail('BAD_ARGS');
     if (p.font != null && (typeof p.font !== 'string' || p.font === '')) throw fail('BAD_ARGS');
   }
 
@@ -2764,7 +2797,7 @@ export class FakeBackend implements AppBackend {
   /**
    * 모양 명령 하나. 검사 차례는 핵심부와 같다: ① 고칠 수 있는 문서(docEdit가 먼저 본다) ② 범위 규칙(같은 그릇, start ≤ end:
    * BAD_POSITION) ③ 값(BAD_ARGS) ④ 문서 위치(BAD_POSITION) ⑤ 잠금(모두 잠김 PART_LOCKED, 일부면 건너뛰고 `w.skipped`에 센다.
-   * `PasteFormat`은 모두 잠겨도 건너뛰기만 하고 요청의 명령이 모두 그럴 때 거절한다)
+   * 요청이 모양 명령뿐이면 모두 잠겨도 건너뛰기만 하고 요청의 명령이 모두 그럴 때 거절한다)
    * ⑥ 문서를 보는 검사(`checkDoc`) ⑦ 실행. 칠 곳이 없으면(빈 구간뿐) ⑤·⑥ 없이 아무것도 안 한다.
    */
   private applyFormat(w: Work, c: Extract<EditCmd, { kind: 'FormatChars' | 'FormatParas' | 'ApplyStyle' | 'PasteFormat' }>, locks: Set<number> | undefined): TextPos {
@@ -2791,7 +2824,7 @@ export class FakeBackend implements AppBackend {
     if (targets.length === 0) return caret;
     const open = targets.filter((t) => !locks?.has(t.para));
     if (open.length === 0) {
-      if (c.kind !== 'PasteFormat') throw fail('PART_LOCKED');
+      if (!w.looks) throw fail('PART_LOCKED');
       w.skipped += targets.length;
       w.shut++;
       return caret;
@@ -2802,11 +2835,10 @@ export class FakeBackend implements AppBackend {
       const sh = w.shapes[t.para];
       if (c.kind === 'FormatChars') {
         const pr = c.props;
-        const flag = (v: true | undefined, p?: boolean | null) => (p == null ? v : p || undefined);
         const next = (v: FakeChar): FakeChar => ({
-          strike: flag(v.strike, pr.strike), code: flag(v.code, pr.code),
           font: pr.font ?? v.font, size: pr.size ?? v.size, bold: pr.bold ?? v.bold, italic: pr.italic ?? v.italic,
           underline: pr.underline ?? v.underline, color: pr.color ?? v.color, spacing: pr.spacing ?? v.spacing, ratio: pr.ratio ?? v.ratio,
+          strike: pr.strike ?? v.strike, shade: pr.shade ?? v.shade, code: pr.code == null ? v.code : pr.code || undefined,
         });
         for (let i = t.s; i < t.e; i++) sh.chars[i] = next(sh.chars[i]);
       } else if (c.kind === 'FormatParas') {
@@ -3054,7 +3086,7 @@ export class FakeBackend implements AppBackend {
     }
     const work: Work = {
       paras: [...m.paragraphs], pics: m.pics.map((p) => ({ ...p })), picture: null, tables: cloneTables(m.tables), cells: null,
-      shapes: cloneShapes(m.shapes), page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, shut: 0, leftOut: [],
+      shapes: cloneShapes(m.shapes), page: m.page, fonts: new Set(m.fonts), cfg: m.cfg, skipped: 0, looks: cmds.every(isLook), shut: 0, leftOut: [],
     };
     let caret = at0(0, 0);
     const locks = this.locked.get(docId);
@@ -3066,8 +3098,8 @@ export class FakeBackend implements AppBackend {
     for (const c of cmds) {
       if (c.kind === 'SetBlockKind' && !md) throw fail('BAD_ARGS');
       if (c.kind !== 'FormatChars') continue;
-      const { bold: _b, italic: _i, strike, code, ...others } = c.props;
-      if (!md && (strike != null || code != null)) throw fail('BAD_ARGS');
+      const { bold: _b, italic: _i, strike: _s, code, ...others } = c.props;
+      if (!md && code != null) throw fail('BAD_ARGS');
       if (md && Object.values(others).some((v) => v != null)) throw fail('MD_EDIT_UNSUPPORTED');
     }
     let notes = notesIn(m.margins);
@@ -3088,8 +3120,8 @@ export class FakeBackend implements AppBackend {
     const cleared = this.clearCompose(m);
     m.fonts = work.fonts;
     // 모양 명령뿐이고 아무것도 바뀌지 않았으면 같은 값이다: 기록·수정 번호·저장 표시 모두 그대로(조합 칸을 비웠으면 글이 바뀐 것이라 번호만 올린다).
-    const onlyFormat = cmds.every((c) => c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'ApplyStyle' || c.kind === 'PasteFormat' || c.kind === 'PageBreak' || c.kind === 'SetPageNumber' || c.kind === 'SetPage');
-    if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics, work.page]) === JSON.stringify([m.paragraphs, m.shapes, m.pics, m.page])) {
+    const onlyFormat = cmds.every((c) => isLook(c) || c.kind === 'PageBreak' || c.kind === 'SetPageNumber' || c.kind === 'SetPage');
+    if (onlyFormat && JSON.stringify([work.paras, work.shapes, work.pics, work.page, work.tables]) === JSON.stringify([m.paragraphs, m.shapes, m.pics, m.page, m.tables])) {
       if (cleared) m.revision++;
       return withLeft(this.result(e, m, caret, null, work.skipped, null, stays), work);
     }
@@ -3827,15 +3859,19 @@ export class FakeBackend implements AppBackend {
     if (!m) {
       return {
         docId, revision: 0, chars: { ...DEFAULT_CHAR }, charsFirst: { ...DEFAULT_CHAR }, paras: { ...DEFAULT_PARA },
-        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: true, pageBreak: false,
+        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: true, pageBreak: false, noStyle: true,
       };
     }
+    const shut = this.noStyle(e, m, start, end);
     const which = this.marginOf(m, start);
     if (which !== this.marginOf(m, end)) throw fail('BAD_POSITION');
     if (!which && this.cellAt(m.tables, start.para, start.cell)) {
       const locked = !!this.locked.get(docId)?.has(start.para) && !this.openCells.has(start.cell[start.cell.length - 1].cell);
       const at = start;
-      return this.docFormat(docId, at0(at.para, 0), at0(at.para, 0)).then(({ noNote: _, ...f }) => ({ ...f, locked, ...this.noNote(e, m, at) }));
+      const look = this.cellAt(m.tables, at.para, at.cell)?.look;
+      return this.docFormat(docId, at0(at.para, 0), at0(at.para, 0)).then(({ noNote: _, ...f }) => ({
+        ...f, chars: { ...f.chars, ...look }, charsFirst: { ...f.charsFirst, ...look }, locked, ...this.noNote(e, m, at), ...shut,
+      }));
     }
     const z = which && m.margins![which]!;
     // 각주를 넣거나 지울 수 있는지는 번호가 달린 문단이 정한다. 머리말·꼬리말에는 넣을 수 없다.
@@ -3844,7 +3880,7 @@ export class FakeBackend implements AppBackend {
       // 표 칸(각주 시험): 글과 모양은 들고 있지 않아 처음 값으로 답한다.
       return {
         docId, revision: m.revision, chars: { ...DEFAULT_CHAR }, charsFirst: { ...DEFAULT_CHAR }, paras: { ...DEFAULT_PARA },
-        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: false, pageBreak: false, ...this.noNote(e, m, host),
+        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: false, pageBreak: false, ...this.noNote(e, m, host), ...shut,
       };
     }
     if (z) [start, end] = [innerPos(start), innerPos(end)];
@@ -3852,8 +3888,13 @@ export class FakeBackend implements AppBackend {
     this.checkPos(start, z ? z.paras : m.paragraphs);
     this.checkPos(end, z ? z.paras : m.paragraphs);
     if (start.para > end.para || (start.para === end.para && start.offset > end.offset)) throw fail('BAD_POSITION');
+    const locks = z ? undefined : this.locked.get(docId);
+    // 잠긴 문단은 명령이 건너뛰므로 열린 문단이 하나라도 있으면 세지 않는다.
+    const span = Array.from({ length: end.para - start.para + 1 }, (_, i) => start.para + i);
+    const open = span.some((p) => !locks?.has(p)) ? span.filter((p) => !locks?.has(p)) : span;
     const vals: FakeChar[] = [];
-    for (let p = start.para; p <= end.para; p++) {
+    const lettered = (p: number) => (p === end.para ? end.offset : all[p].chars.length) > (p === start.para ? start.offset : 0);
+    for (const p of open.some(lettered) ? open : span) {
       const sh = all[p];
       const s = p === start.para ? start.offset : 0;
       const t = p === end.para ? end.offset : sh.chars.length;
@@ -3865,26 +3906,37 @@ export class FakeBackend implements AppBackend {
       vals.push(sh.chars[start.offset - 1] ?? sh.chars[start.offset] ?? sh.tail);
     }
     const shapes = all.slice(start.para, end.para + 1);
-    const locks = this.locked.get(docId);
-    const styles = new Set(shapes.map((x) => x.style));
+    const opened = open.map((p) => all[p]);
+    const styles = new Set(opened.map((x) => x.style));
+    // 커서가 형광펜을 칠한 글의 안에 있으면 그 이어진 칠.
+    const line = all[start.para].chars;
+    const pen = start.para === end.para && start.offset === end.offset ? line[start.offset]?.shade : undefined;
+    let [from, to] = [start.offset, start.offset];
+    if (pen !== undefined && pen !== 'none') {
+      while (line[from - 1]?.shade === pen) from--;
+      while (line[to]?.shade === pen) to++;
+    }
+    const run = from < start.offset ? { shadeRun: [from, to] as [number, number] } : {};
     const kinds = new Set(shapes.map((x, i) => (locks?.has(start.para + i) ? '' : JSON.stringify(x.block ?? { kind: 'body' }))));
     const md = this.summary(e, true).format === 'md';
     const block = md && kinds.size === 1 && !kinds.has('') ? { block: shapes[0].block ?? { kind: 'body' as const } } : {};
-    const marks = md ? { strike: vals.every((v) => v.strike === true), code: vals.every((v) => v.code === true) } : {};
-    const plain = vals.map(({ strike: _s, code: _c, ...v }): CharVals => v);
+    const marks = md ? { strike: vals.every((v) => v.strike), code: vals.every((v) => v.code === true) } : {};
+    const plain = vals.map(({ code: _c, ...v }): CharVals => v);
     return {
       docId,
       revision: m.revision,
       chars: mixOf(plain),
       charsFirst: plain[0],
-      paras: mixOf(shapes.map((x) => x.para)),
-      parasFirst: { ...shapes[0].para },
-      style: styles.size === 1 ? shapes[0].style : null,
+      paras: mixOf(opened.map((x) => x.para)),
+      parasFirst: { ...opened[0].para },
+      style: styles.size === 1 ? opened[0].style : null,
       locked: m.viewOnly !== undefined || (z ? z.locked === true : shapes.every((_, i) => locks?.has(start.para + i))),
       pageBreak: shapes[0].pageBreak,
       ...block,
       ...marks,
+      ...run,
       ...this.noNote(e, m, host),
+      ...shut,
     };
   }
 

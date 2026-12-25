@@ -232,6 +232,104 @@ describe('TableSession', () => {
     expect(s.anchor).toBeNull();
   });
 
+  /** 표 하나(3줄)가 `at` 쪽에 놓인 여섯 쪽 문서. `at`이 null이면 표가 없다. */
+  const placed = (at: () => number | null, rev: () => number) =>
+    new StubBackend((pages) => ({
+      docId: 'd',
+      revision: rev(),
+      pages: pages.map((page) => ({ page, tables: page === at() ? [piece(page, [0, 1, 2].flatMap((r) => [box(r, 0, r * 20), box(r, 1, r * 20)]))] : [] })),
+    }));
+
+  test('고른 표가 화면에서 멀어도 고치면 고르기가 남고, 정말 없어졌을 때만 풀린다', async () => {
+    let [at, rev]: [number | null, number] = [0, 1];
+    const s = new TableSession(placed(() => at, () => rev) as unknown as Backend, 'd');
+    const sel = { table: ref0, range: { top: 0, left: 0, bottom: 1, right: 1 } };
+    const edit = async () => (s.want([5], ++rev), await wait());
+    s.want([0], rev);
+    await wait();
+    s.adopt(sel);
+    // 넘기기만 해도, 그 뒤 거듭 고쳐도 남는다. 화살표로 고르기를 넓힐 수도 있다(표를 안다).
+    s.want([5], rev);
+    await wait();
+    for (let i = 0; i < 3; i++) (await edit(), expect([i, s.selection, s.grid(ref0)?.rows]).toEqual([i, sel, 3]));
+    // 고친 칸이 커져 표가 다음 쪽으로 밀렸다.
+    at = 1;
+    for (let i = 0; i < 2; i++) (await edit(), expect([i, s.selection, s.byRef(ref0).map((t) => t.page)]).toEqual([i, sel, [1]]));
+    expect(s.key('down', true)).toBe(true);
+    expect(s.selection!.range.bottom).toBe(2);
+    at = null;
+    const n = s.moment();
+    await edit();
+    expect([s.selection, s.lostAt(n)]).toEqual([null, true]);
+  });
+
+  test('한 요청에 다 싣지 못할 만큼 여러 쪽에 걸친 칸을 골랐어도, 고치면 남고 표가 없어지면 풀린다', async () => {
+    const homes = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    const sel = { table: ref0, range: { top: 0, left: 0, bottom: 19, right: 0 } };
+    for (const gone of [false, true]) {
+      let rev = 1;
+      // 쪽마다 두 줄씩 놓인 표.
+      const stub = new StubBackend((pages) => ({
+        docId: 'd', revision: rev,
+        pages: pages.map((page) => ({ page, tables: homes.includes(page) && !(gone && rev > 1) ? [{ ...piece(page, [0, 1].map((r) => box((page - 2) * 2 + r, 0, r * 20))), rows: 20, cols: 1 }] : [] })),
+      }));
+      const s = new TableSession(stub as unknown as Backend, 'd');
+      for (const p of [3, 6, 9, 11]) (s.want([p], rev), await wait());
+      s.adopt(sel);
+      s.want([20], ++rev);
+      await wait();
+      expect([gone, s.selection]).toEqual([gone, gone ? null : sel]);
+      expect(Math.max(...stub.calls.map((c) => c.length))).toBeLessThanOrEqual(8);
+    }
+  });
+
+  test('표가 있는 쪽을 묻지 않은 답으로는 고르기를 풀지 않는다', async () => {
+    let rev = 1;
+    const stub = placed(() => 3, () => rev);
+    const s = new TableSession(stub as unknown as Backend, 'd');
+    s.want([0], rev);
+    await wait();
+    // 묶음이 끝나며 고른 칸이다: 그 표는 아직 목록에 없다.
+    const sel = { table: ref0, range: { top: 0, left: 0, bottom: 1, right: 1 } };
+    s.adopt(sel);
+    s.want([0], ++rev);
+    await wait();
+    expect(s.selection).toEqual(sel);
+    // 그 쪽이 보이면 표를 안다. 거기서 없어지면 푼다.
+    s.want([3], rev);
+    await wait();
+    expect([s.selection, s.grid(ref0)?.rows]).toEqual([sel, 3]);
+    stub.answer = (pages) => ({ docId: 'd', revision: rev, pages: pages.map((page) => ({ page, tables: [] })) });
+    s.want([0], ++rev);
+    await wait();
+    expect(s.selection).toBeNull();
+  });
+
+  test('통째로 다시 묻는 동안 옛 목록에 있던 쪽으로 넘기면 그 쪽도 묻는다', async () => {
+    let rev = 1;
+    const stub = placed(() => 0, () => rev);
+    const s = new TableSession(stub as unknown as Backend, 'd');
+    s.want([0], rev);
+    await wait();
+    s.want([5], rev);
+    await wait();
+    let late: (() => void) | null = null;
+    stub.hold = (go) => (late = go);
+    s.want([5], ++rev);
+    await wait();
+    // 화면이 표가 있는 쪽으로 돌아온다. 답은 아직이다.
+    s.want([0], rev);
+    stub.hold = null;
+    late!();
+    await wait();
+    expect([s.items.has(0), s.byRef(ref0).length]).toEqual([true, 1]);
+    // 더 물을 것이 없으면 묻지 않는다.
+    const n = stub.calls.length;
+    s.want([0], rev);
+    await wait();
+    expect(stub.calls.length).toBe(n);
+  });
+
   test('reload while one is in flight asks once more with the last revision', async () => {
     let rev = 5;
     const stub = new StubBackend((pages) => ({

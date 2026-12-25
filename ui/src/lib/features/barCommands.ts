@@ -15,6 +15,8 @@ import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import { docCaps } from '../format/docCaps';
+import { FORMAT_TEXT } from '../format/formatText';
+import { parseSwitch } from '../format/units';
 import { newestFirst } from '../rec/recList';
 import { runLook } from '../theme/lookCommand';
 import { findSymbols } from '../symbols/symbols';
@@ -227,12 +229,17 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       const v = ctx.view;
       if (cmd.kind === 'pageNumber') return (await v?.pageNumber()) ?? false;
       if (cmd.kind === 'pageSetup') return (await v?.pageSetup()) ?? false;
+      const on = cmd.kind === 'oddEven' || cmd.kind === 'firstHidden' ? parseSwitch(cmd.arg) : undefined;
+      if (on === null) {
+        ctx.say(FORMAT_TEXT.switchUnreadable, 5000);
+        return false;
+      }
       const act = {
         pageBreak: () => v?.pageBreak(),
         header: () => v?.enterMargin('header'),
         footer: () => v?.enterMargin('footer'),
-        oddEven: () => v?.zoneTool('oddEven'),
-        firstHidden: () => v?.zoneTool('firstHidden'),
+        oddEven: () => v?.zoneTool('oddEven', undefined, on),
+        firstHidden: () => v?.zoneTool('firstHidden', undefined, on),
         totalPages: () => v?.zoneTool('pages'),
         dropHeader: () => v?.zoneTool('drop', 'header'),
         dropFooter: () => v?.zoneTool('drop', 'footer'),

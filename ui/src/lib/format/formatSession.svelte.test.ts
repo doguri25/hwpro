@@ -109,6 +109,29 @@ describe('current value', () => {
     expect(s.state).not.toBe(first);
   });
 
+  test('고른 칸은 물을 때 읽어 모두의 값을 합치고, 읽지 못하면 앞 값을 버린다', async () => {
+    const { fake, id, s } = setup();
+    await fake.docEdit(id, [{ kind: 'FormatChars', start: pos(0, 0), end: pos(0, 1), props: { bold: true } }]);
+    const cells = { table: { section: 0, para: 1, cell: [], control: 0 }, range: { top: 0, left: 0, bottom: 0, right: 1 } };
+    const spans = [{ from: pos(0, 0), to: pos(0, 1) }, { from: pos(1, 0), to: pos(1, 2) }];
+    const read = vi.fn(async (): Promise<typeof spans | null> => spans);
+    s.refresh(sel(0, 1), 1);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(s.state?.chars.bold).toBe(true);
+    for (let i = 0; i < 3; i++) s.refresh({ cells: { ...cells }, read }, 1);
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(150);
+    expect([read.mock.calls.length, s.state?.chars.bold]).toEqual([1, null]);
+    expect(s.state).toEqual(await s.now(spans));
+    read.mockResolvedValueOnce(null);
+    s.refresh({ cells, read }, 2);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(s.state).toBeNull();
+    s.refresh({ cells, read }, 2);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(s.state?.chars.bold).toBeNull();
+  });
+
   test('dispose stops timers and answers', async () => {
     const { fake, s } = setup();
     s.refresh(sel(0, 1), 0);
@@ -189,5 +212,6 @@ describe('say', () => {
     expect(s.say({ skipped: 2 })).toBe('잠긴 문단 2개는 그대로 두었습니다.');
     expect(s.say({ skipped: 0 }, '굵게 켬')).toBe('굵게 켬');
     expect(s.say({ skipped: 1 }, '굵게 켬')).toBe('굵게 켬. 잠긴 문단 1개는 그대로 두었습니다.');
+    expect(s.say({ skipped: 1 }, '형광펜을 지웠습니다.')).toBe('형광펜을 지웠습니다. 잠긴 문단 1개는 그대로 두었습니다.');
   });
 });

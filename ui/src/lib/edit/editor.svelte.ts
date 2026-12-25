@@ -14,7 +14,7 @@ import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { due, inTime, textOf, type Copied } from './clipboard';
 import { ownCopy } from './copies';
-import { IntentQueue, lands, picks, places, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type ZoneEntry } from './intentQueue';
+import { IntentQueue, lands, picks, places, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type Keep, type ZoneEntry } from './intentQueue';
 import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { RICH_TEXT, richNotice } from './richText';
@@ -248,8 +248,11 @@ export class EditorSession {
 
   private queue = new IntentQueue();
   private followers = new Set<{ pos: TextPos | null }>();
-  /** 지금 보내는 뒤늦은 넣기의 `stay`(`insertLate`). */
-  private late: { cmds: EditCmd[]; stay: () => boolean } | null = null;
+  /**
+   * 지금 보내는 묶음이 커서를 그대로 둘 것인가(`insertLate`, `applyBatch`의 `keep`). `follows`면 묶음이 커서가 선 글도 지우는지 셈해
+   * 옮겨 두고, `at`이 있으면 커서 대신 그 자리다. 뒤늦은 넣기는 순번을 맞출 때(`renumber`) 이미 옮겼다.
+   */
+  private late: { cmds: EditCmd[]; stay: () => boolean; follows: boolean; at?: TextPos } | null = null;
   private lastRtt = 0;
   /** 조합을 시작할 때의 커서(임시 글이 없는 문서 기준). 조합이 없으면 null. */
   private composeAnchor: TextPos | null = null;
@@ -296,8 +299,8 @@ export class EditorSession {
   onNote: ((msg: string) => void) | null = null;
   /** 보던 자리를 지키는 답 뒤의 `refit`. 뒤 의도는 이것이 끝난 뒤에 돈다. */
   private staying: Promise<void> | null = null;
-  /** 모양 명령(`format`)이 보낸 묶음과 그때의 선택: 그 결과를 반영할 때 선택을 거두지 않는다. */
-  private hold: { cmds: EditCmd[]; sel: Selection; text: string | null } | null = null;
+  /** 모양 명령(`format`)이 보낸 묶음과 그때의 선택: 그 결과를 반영할 때 선택을 거두지 않는다. 선택이 null이면 커서를 그대로 둔다. */
+  private hold: { cmds: EditCmd[]; sel: Selection | null; text: string | null } | null = null;
   // 시간 표지(scripts/measure-edit.mjs가 읽는다. 개발 빌드 전용): 글 넣기 의도마다 번호, 보낸 요청이 품은 마지막 번호와 그 수정 번호.
   private markSeq = 0;
   private markPainted = 0;
@@ -530,15 +533,16 @@ export class EditorSession {
 
   /**
    * 명령 묶음을 줄 순서대로 한 요청(`docEdit` 한 번)으로 보낸다. 줄에 먼저 들어온 입력 뒤에서 차례를 기다리고,
-   * 선택은 지우지 않는다(위치는 부르는 쪽이 정한다). 성공하면 결과를 돌려주고, 거절이면 다른 고침 거절과 같이
-   * `onRejected`로 알린 뒤 null. 내려간 세션·빈 묶음도 null. `hold`면 커서를 고친 곳으로 옮기지 않는다(되돌릴 때도).
+   * 선택은 지우지 않는다(위치는 부르는 쪽이 정한다). 커서는 고친 곳으로 옮기고, `keep`이면 지킨다(`Keep`). `keep`이 자리면 보낼 명령이
+   * 없어도 옮긴다. 성공하면 결과를 돌려주고, 거절이면 다른 고침 거절과 같이 `onRejected`로 알린 뒤 null. 내려간 세션·빈 묶음도 null.
    */
-  applyBatch(cmds: EditCmd[], hold = false): Promise<EditResult | null> {
+  applyBatch(cmds: EditCmd[], keep: Keep = false): Promise<EditResult | null> {
+    if (cmds.length === 0 && typeof keep === 'object') return this.caretAt(keep, undefined, true).then(() => null);
     // 바깥 묶음(모두 바꾸기·그림 넣기 따위)은 커서를 다른 까닭으로 옮기므로 제 차례에 다음 글 모양을 푼다(keepsPending).
     if (this.disposed || cmds.length === 0) return Promise.resolve(null);
     return new Promise((resolve) => {
       this.endComposing();
-      this.queue.push({ kind: 'batch', cmds, hold, done: (r) => resolve(r) });
+      this.queue.push({ kind: 'batch', cmds, keep, done: (r) => resolve(r) });
       this.refreshPreview();
       this.pump();
     });
@@ -590,7 +594,7 @@ export class EditorSession {
    *
    * 범위: 선택은 M2 규칙대로 한 그릇 안으로 자르고(`docSelect`) 문서 차례로 정렬하며, 없으면 커서 자리다. 만든 것이
    * - `pending`(선택 없는 글자 명령): 다음 글 모양에 쌓는다. 그 차례에 선택이 있으면 받지 않는다.
-   * - `cmd`(모양 명령): 범위를 맞춰 보낸다. 모양은 글을 옮기지 않으므로 결과를 받아도 선택을 거두지 않는다: 다음 모양을
+   * - `cmd`(모양 명령): 범위를 맞춰 보낸다(`own`이면 적은 범위 그대로, 커서는 옮기지 않는다). 모양은 글을 옮기지 않으므로 결과를 받아도 선택을 거두지 않는다: 다음 모양을
    *   이어 입힐 수 있고, 글자 도구가 닫혔다 다시 뜨지 않는다(커서 네모도 그대로 두어 도구가 움직이지 않는다). 크기·글꼴이
    *   바뀌어 선택 네모가 달라질 수 있어 선택 네모만 다시 묻는다.
    * - `error`: 보내지 않고 그대로 돌려준다(부르는 쪽이 알린다).
@@ -655,9 +659,9 @@ export class EditorSession {
       this.onNote?.(refusedIn(this.zoneKind, 'style'));
       return i.done(null);
     }
-    const cmds: EditCmd[] = [cmd, ...(step.more ?? [])].map((c) => ({ ...c, start: range.from, end: range.to }) as EditCmd);
+    const cmds: EditCmd[] = step.own ? [cmd] : [cmd, ...(step.more ?? [])].map((c) => ({ ...c, start: range.from, end: range.to }) as EditCmd);
     const text = keep === held ? this.selectionText : null;
-    this.hold = keep ? { cmds, sel: keep, text } : null;
+    this.hold = keep || step.own ? { cmds, sel: keep, text } : null;
     let r: EditResult;
     try {
       // 거절이면 던진다: pump가 거절 처리(recover + onRejected)를 마친 뒤 done(null)로 답한다.
@@ -693,14 +697,14 @@ export class EditorSession {
   /**
    * 커서를 글 자리 `pos`에 놓고 선택을 거둔다(그림 고르기를 Esc로 풀 때: 그림의 글 자리로, 표 칸 Tab 따위). 줄 차례에
    * 돈다: 먼저 온 의도가 끝난 뒤에 옮기고, 뒤에 온 의도는 옮긴 자리에서 돈다. `pos`가 함수면 그 차례의 커서로 자리를
-   * 정한다(null이면 그대로). 묻기가 실패하면 그대로 둔다.
+   * 정한다(null이면 그대로). 묻기가 실패하면 그대로 둔다. `still`이면 커서가 화면 밖이어도 화면을 넘기지 않는다.
    */
-  caretAt(pos: TextPos | ((here: TextPos | null) => TextPos | null), zone?: CaretZone): Promise<void> {
+  caretAt(pos: TextPos | ((here: TextPos | null) => TextPos | null), zone?: CaretZone, still = false): Promise<void> {
     if (this.disposed) return Promise.resolve();
     // 줄 차례에 옮긴다: 앞서 온 의도(친 글)가 끝난 뒤에 옮기고, 옮기는 동안 뒤에 친 글은 옮긴 자리에 들어간다
     // (표 칸 Tab 바로 뒤에 친 글이 앞 칸에 들어가던 것을 막는다).
     return new Promise((done) => {
-      this.queue.push({ kind: 'goto', pos, zone, done });
+      this.queue.push({ kind: 'goto', pos, zone, still, done });
       this.pump();
     });
   }
@@ -1381,14 +1385,17 @@ export class EditorSession {
     if (i.kind === 'batch') {
       // 실패는 pump가 거절 처리(recover + onRejected)를 마친 뒤 done(null, 오류)로 답한다.
       this.stale = true;
-      if (!i.stay) return void i.done(await this.send(i.cmds, i.hold), null);
-      // 내려간 뒤에는 넣지 않는다(화면에서 고른 자리다).
-      if (this.disposed) return void i.done(null, null);
-      await this.leaveSlot();
+      if (i.stay) {
+        // 내려간 뒤에는 넣지 않는다(화면에서 고른 자리다).
+        if (this.disposed) return void i.done(null, null);
+        await this.leaveSlot();
+      }
       const cmds = i.build?.() ?? i.cmds;
-      this.late = { cmds, stay: i.stay };
+      const everywhere = i.keep === 'everywhere';
+      const stay = i.stay ?? (i.keep && !everywhere ? () => true : null);
+      this.late = stay && { cmds, stay, follows: !i.stay, ...(typeof i.keep === 'object' ? { at: i.keep } : {}) };
       try {
-        i.done(await this.send(cmds), null);
+        i.done(await this.send(cmds, everywhere), null);
       } finally {
         this.late = null;
       }
@@ -1430,6 +1437,7 @@ export class EditorSession {
         this.preferredX = null;
         this.draft = null;
         this.caret = this.caretFrom(to, at, at ? at.zone : i.zone);
+        if (i.still) this.returned = this.caret;
         this.setSelection(null);
       } finally {
         i.done();
@@ -1810,6 +1818,12 @@ export class EditorSession {
     this.lastRtt = this.now() - t0;
     this.clearSlot();
     for (const f of this.followers) f.pos = f.pos && followAll(f.pos, cmds, r);
+    const late = this.late?.cmds === cmds ? this.late : null;
+    const from = this.disposed ? this.ghostCaret : this.caret;
+    // 순번을 맞추기 전의 자리로 셈한다. 어디로 갔는지 모르면 답의 커서를 쓴다.
+    const at = late?.follows ? (late.at ?? from?.pos) : undefined;
+    const spot = at ? followAll(at, cmds, r) : null;
+    const kept = spot && (from && samePos(spot, from.pos) ? from : this.caretFrom(spot, null, late?.at ? undefined : from?.zone));
     const shifts = shiftsOf(cmds, r);
     for (const s of shifts) this.renumber(s);
     // 순번을 민 고침이 표에 한 일은 그것뿐이다.
@@ -1826,12 +1840,15 @@ export class EditorSession {
       return r;
     }
     const before = this.caret;
-    if (this.late?.cmds === cmds && !this.disposed && before && (await this.keepCaret(r, this.late.stay))) return r;
-    // 모두 바꾸기가 비운 되돌리기 기록은 제 알림에 함께 적는다.
-    this.applyResult(hold ? { ...r, forgot: undefined } : r, true, cmds[0].kind.startsWith('Table'));
+    const to = late?.follows ? kept : before;
+    if (late && !this.disposed && to && (await this.keepCaret(r, to, late.stay))) return r;
+    // 탭을 떠났으면 이어 칠 자리만 그대로 둔다. 모두 바꾸기가 비운 되돌리기 기록은 제 알림에 함께 적는다.
+    const answer = { ...r, ...(this.disposed && kept && { caret: kept }), ...(hold && { forgot: undefined }) };
+    this.applyResult(answer, true, cmds[0].kind.startsWith('Table'));
     if (r.keepCaret) await this.staying;
     const h = this.hold;
-    if (h && h.cmds === cmds && !this.disposed) {
+    if (h && h.cmds === cmds && !this.disposed && !h.sel) this.caret = before;
+    else if (h?.sel && h.cmds === cmds && !this.disposed) {
       // 모양 명령: 선택과 커서(선택 끝)를 그대로 둔다. 커서 네모는 같은 자리면 앞 네모(글자 도구의 닻이 움직이지 않게).
       const focus = h.sel.focus;
       const rect = before && samePos(before.pos, focus) ? before.rect : samePos(r.caret.pos, focus) ? r.caret.rect : (before?.rect ?? null);
@@ -1877,10 +1894,10 @@ export class EditorSession {
     this.onShift?.(shift);
   }
 
-  /** 뒤늦은 넣기의 답: 커서·선택(과 아직 없는 머리말)을 그대로 두고 네모만 다시 맞춘다. 그대로 두지 않으면 false. */
-  private async keepCaret(r: EditResult, stay: () => boolean): Promise<boolean> {
-    const c = this.caret!;
-    const held = this.hasSelection ? this.selection : null;
+  /** 뒤늦은 넣기나 고른 칸에 한 일의 답: 커서(둘 자리 `c`)·선택(과 아직 없는 머리말)을 그대로 두고 네모만 다시 맞춘다. 그대로 두지 않으면 false. */
+  private async keepCaret(r: EditResult, c: Caret, stay: () => boolean): Promise<boolean> {
+    // 커서가 옮겨졌으면 고른 글도 지워진 것이다.
+    const held = this.hasSelection && samePos(c.pos, this.caret!.pos) ? this.selection : null;
     const text = this.selectionText;
     const draft = this.draft;
     const [rect, sel] = await Promise.all([

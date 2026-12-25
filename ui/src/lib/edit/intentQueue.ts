@@ -6,6 +6,13 @@ import { pendingCmd, samePending } from '../format/pending';
 import type { Copied, Later } from './clipboard';
 import type { ZoneToolId } from './zoneText';
 
+/**
+ * 묶음 뒤의 커서: 거짓이면 고친 곳으로 간다. 참이면 커서와 보던 자리가 그대로다(고른 칸에 하는 일: 선 자리의 글이 지워졌으면 지운 곳에 선다).
+ * 자리면 거기 두고 보던 자리만 지킨다. `everywhere`는 문서 여기저기를 고치는 묶음(모두 바꾸기)이다: 핵심부가 커서를 있던 글 자리에 두고,
+ * 되돌릴 때도 그렇다.
+ */
+export type Keep = boolean | TextPos | 'everywhere';
+
 export type Intent =
   /** `pending`: 선택 없이 켠 글자 모양(다음 글 모양, T15). 있으면 넣은 글만 덮는 `FormatChars`를 함께 보낸다. */
   | { kind: 'type'; text: string; pending?: CharProps } | { kind: 'compose'; text: string }
@@ -39,7 +46,7 @@ export type Intent =
    * 커서로 자리를 정한다(null이면 옮기지 않는다). `zone`은 그 자리의 종류를 미리 알 때만: 커서 네모가 없으면 핵심부가 종류도 답하지
    * 않는다. 끝나면(버려져도) `done`.
    */
-  | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); zone?: CaretZone; done: () => void }
+  | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); zone?: CaretZone; still?: boolean; done: () => void }
   /**
    * 제 차례의 일(`inTurn`. 표 글쇠 따위): 줄 차례가 오면 그때의 커서로 `ready`를 기다리고(줄은 그동안 멈춘다), 이어 `act`를
    * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. `through`면 세션이 내려가도 한다. `lands`면 누른 곳을 묻는
@@ -54,9 +61,9 @@ export type Intent =
   /** 명령 묶음(모두 바꾸기): 줄 순서대로 한 요청으로 보낸다. 선택은 지우지 않는다. 거절이면 `done(null, 오류)`, 줄이 버려지면 `done(null, null)`. */
   /**
    * `build`가 있으면 명령은 제 차례에 만든다. `stay`가 있으면 뒤늦게 끼어드는 넣기(사진)다: 조합을 끊지 않고, 제 차례에
-   * `stay()`가 참이면 커서·선택을 그대로 둔다. `hold`는 문서 여기저기를 고치는 묶음(모두 바꾸기)이다: 커서는 있던 글 자리에 남는다.
+   * `stay()`가 참이면 커서·선택을 그대로 둔다. `keep`은 커서를 어떻게 지키는가다(`Keep`).
    */
-  | { kind: 'batch'; cmds: EditCmd[]; build?: () => EditCmd[]; stay?: () => boolean; hold?: boolean; done: (r: EditResult | null, e: BackendError | null) => void }
+  | { kind: 'batch'; cmds: EditCmd[]; build?: () => EditCmd[]; stay?: () => boolean; keep?: Keep; done: (r: EditResult | null, e: BackendError | null) => void }
   /**
    * 모양 명령(단축키·막대·글자 도구): 줄에서 제 차례가 오면 그때의 범위와 다음 글 모양으로 `build`가 명령을 만들고
    * (지금 값 묻기도 그 안에서), 세션이 보내거나 다음 글 모양으로 쌓는다. 그동안 뒤에 온 글쇠·누르기는 줄에서 기다린다.
@@ -67,8 +74,11 @@ export type Intent =
 /** 들어가기의 끝: 들어갔다, 아직 없어 치면 만든다, 만들 수 없다, 표 칸 안에 놓여 들어갈 수 없다, 묻지 못했다, 여백에 놓인 글상자였다. */
 export type ZoneEntry = 'in' | 'draft' | 'none' | 'inTable' | 'failed' | 'box';
 
-/** 모양 명령을 만든 것: 보낼 명령, 다음 글 모양(선택이 없을 때의 글자 명령), 또는 알릴 오류 글. */
-export type FormatStep = { cmd: EditCmd; more?: EditCmd[] } | { pending: CharProps } | { error: string };
+/**
+ * 모양 명령을 만든 것: 보낼 명령, 다음 글 모양(선택이 없을 때의 글자 명령), 또는 알릴 오류 글. `own`이면 줄 차례의 범위로 맞추지 않고
+ * 명령에 적은 범위에 입힌다(커서가 든 칠).
+ */
+export type FormatStep = { cmd: EditCmd; more?: EditCmd[]; own?: true } | { pending: CharProps } | { error: string };
 /** 줄 차례의 범위(선택은 한 그릇 안으로 자르고 문서 차례로 정렬한 것, 없으면 커서)와 그때의 다음 글 모양으로 만든다. */
 export type FormatBuild = (range: { start: TextPos; end: TextPos }, pending: CharProps | null) => Promise<FormatStep | null>;
 /** 모양 명령의 끝: `ok`는 보냈거나(그 결과 `result`) 다음 글 모양으로 받았다는 뜻. 오류 글·받지 않은 것은 false. */

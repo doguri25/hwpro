@@ -49,6 +49,7 @@ import {
   isSelection,
   isTextPos,
   isZoneInfo,
+  NO_SHADE,
   type NotEditableReason,
   type SaveReason,
 } from './protocol';
@@ -74,7 +75,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 49 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 50 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -580,6 +581,9 @@ describe('모양 계약', () => {
 
   test('format contract files pass guards', () => {
     expect(isFormatState(formatStateJson)).toBe(true);
+    const pen = find('format_state_pen.json');
+    expect([isFormatState(pen), pen.shadeRun, pen.penMark, pen.noStyle]).toEqual([true, [2, 5], true, true]);
+    for (const bad of [{ shadeRun: [2] }, { shadeRun: null }, { penMark: false }, { noStyle: false }]) expect(isFormatState({ ...pen, ...bad })).toBe(false);
     expect(isDocCatalog(docCatalogJson)).toBe(true);
     expect(isEditCmd({ kind: 'ApplyStyle', start: P, end: P })).toBe(false); // style 없음
     expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { align: 'middle' } })).toBe(false);
@@ -735,6 +739,8 @@ describe('모양 계약', () => {
     expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { bold: true, size: null } })).toBe(true);
     expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { bold: 1 } })).toBe(false);
     expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { strike: true, code: false } })).toBe(true);
+    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { shade: NO_SHADE } })).toBe(true);
+    expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { shade: false } })).toBe(false);
     expect(isEditCmd({ kind: 'FormatChars', start: P, end: P, props: { blink: true } })).toBe(false);
     expect(isEditCmd({ kind: 'FormatChars', start: P, end: P })).toBe(false);
     expect(isEditCmd({ kind: 'FormatParas', start: P, end: P, props: { head: { kind: 'off' } } })).toBe(true);

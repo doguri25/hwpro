@@ -1,10 +1,12 @@
 // 마크다운 문단의 종류(제목·목록): 줄머리 기호 알아보기와 입력 막대 명령(`/제목 2`·`/글머리표`·`/번호`·`/본문`).
 import type { CommandItem } from '../chrome/commandList';
 import type { BlockKind, EditCmd, TextPos } from '../protocol';
+import { parseSwitch } from '../format/units';
 
 export const BLOCK_TEXT = {
   headingRange: '제목은 1에서 6까지입니다.',
   bodyHint: '보통 문단',
+  listArg: '목록은 이름만 적으면 됩니다. 보통 문단으로 되돌리려면 /본문을 써 주세요.',
   spaceHint: (mark: string) => `${mark} 다음 빈칸`,
 } as const;
 
@@ -33,6 +35,7 @@ export const isBlockCmdName = (name: string): boolean => NAMES.has(name);
 /** 막대 명령을 고침으로. 범위는 고른 문단 모두(없으면 커서 문단)이고, `say`는 읽어 주기 글이다. */
 export function blockCmd(name: string, arg: string, sel: { start: TextPos; end: TextPos }): { cmd: EditCmd; say: string } | { error: string } {
   const to = (block: BlockKind, say: string) => ({ cmd: { kind: 'SetBlockKind' as const, start: sel.start, end: sel.end, block }, say });
+  if ((name === '글머리표' || name === '번호') && !(parseSwitch(arg) ?? arg.trim() === '')) return { error: BLOCK_TEXT.listArg };
   if (name === '글머리표') return to({ kind: 'bullet' }, name);
   if (name === '번호') return to({ kind: 'number' }, name);
   if (name === '본문') return to({ kind: 'body' }, name);

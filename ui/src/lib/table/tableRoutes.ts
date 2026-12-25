@@ -9,7 +9,7 @@ import { cellAt, joinGrid, rowHeights, type Grid } from './grid';
 import type { LineCmd, Listed } from './lineDrag';
 import { parseTableCmdParts, rowSay, toEdit, type TableCmd, type TableGroup } from './tableCmds';
 import { BY_LIST, type TableIntent } from './tableKeys';
-import { covered, sameTableRef, type Known, type TableSession } from './tableSession.svelte';
+import { covered, sameCell, sameTableRef, type Known, type TableSession } from './tableSession.svelte';
 import { announceText, TABLE_TEXT, tableErrorText } from './tableText';
 
 /** 표 갈래가 쓰는 것(탭마다 하나. 문서 보기가 만든다). */
@@ -253,6 +253,16 @@ export function clearCellsCmds(grid: Grid, range: CellRange): EditCmd[] {
   return out;
 }
 
+/**
+ * 고른 칸들을 비운 뒤 커서를 둘 곳(`applyBatch`의 `keep`). 커서가 고른 칸에 있으면 그대로 둔다(true). 화살표로 고르기를 옮겼거나 안쪽
+ * 표의 칸을 눌러 바깥 칸들을 끌어 커서가 딴 칸에 있으면 고르기의 닻 칸 처음이다: 이어 친 글이 고르지 않은 칸의 글에 끼지 않는다.
+ */
+export function caretAfterClear(ed: EditorSession, grid: Grid, range: CellRange, anchor: CellAt | null): true | TextPos {
+  const here = ed.caret?.pos;
+  if (here && cellsIn(grid, range).some((c) => sameCell(c.start, here))) return true;
+  return (anchor && cellAt(grid, anchor.row, anchor.col)?.start) ?? true;
+}
+
 /** 줄 우선 차례의 다음(1)·앞(-1) 칸. 없으면 null. */
 export function stepCell(grid: Grid, cell: TableCellBox, dir: 1 | -1): TableCellBox | null {
   const order = [...grid.cells].sort((a, b) => a.row - b.row || a.col - b.col);
@@ -282,18 +292,18 @@ function caretTo(ed: EditorSession, pos: TextPos): Promise<void> {
 async function clearCells(host: TableHost): Promise<void> {
   const { tables, editor: ed } = host;
   const n = tables.moment();
-  let cmds: EditCmd[] | null = null;
+  let clear: (() => Promise<unknown>) | null = null;
   let after: Promise<unknown> = Promise.resolve();
   await ed.inTurn(
     async () => {
-      const sel = tables.seen(n);
+      const [sel, anchor] = [tables.seen(n), tables.anchorAt(n)];
       const known = sel && (await readCells(host, sel));
-      if (known) cmds = clearCellsCmds(known.grid, sel.range);
+      // 칸 선택은 그대로 둔다(지운 칸들을 이어서 칠하거나 고칠 수 있게).
+      if (known) clear = () => ed.applyBatch(clearCellsCmds(known.grid, sel.range), caretAfterClear(ed, known.grid, sel.range, anchor));
     },
     () => {
-      if (!cmds) return host.say(TABLE_TEXT.lost);
-      // 칸 선택은 그대로 둔다(지운 칸들을 이어서 칠하거나 고칠 수 있게).
-      after = ed.applyBatch(cmds);
+      if (!clear) return host.say(TABLE_TEXT.lost);
+      after = clear();
     },
   );
   await after;

@@ -16,12 +16,13 @@ import {
 import { FORMAT_TEXT } from './formatText';
 import { withPending } from './pending';
 import { FORMAT_KEYS } from './shortcuts';
+import { SHADES } from './units';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const RANGE: FormatSel = { start: pos(0, 0), end: pos(1, 3) };
 const CARET: FormatSel = { start: pos(0, 2), end: pos(0, 2) };
 
-const CV: CharVals = { font: '함초롬바탕', size: 1000, bold: false, italic: false, underline: false, color: '#000000', spacing: 0, ratio: 100 };
+const CV: CharVals = { font: '함초롬바탕', size: 1000, bold: false, italic: false, underline: false, color: '#000000', spacing: 0, ratio: 100, strike: false, shade: 'none' };
 const PV: ParaVals = {
   align: 'justify', lineSpacing: { kind: 'percent', value: 160 }, indent: 0, marginLeft: 0, marginRight: 0,
   spaceBefore: 0, spaceAfter: 0, head: 'none', level: 0,
@@ -107,6 +108,24 @@ describe('toggle rule', () => {
     expect(buildCmd('굵게', '', RANGE, st({ chars: { bold: false } }), CAT)).toMatchObject({ cmd: { props: { bold: true } } });
     expect(buildCmd('기울임', '', RANGE, st({ chars: { italic: true } }), CAT)).toMatchObject({ cmd: { props: { italic: false } }, say: '기울임 끔' });
     expect(buildCmd('밑줄', '', RANGE, st({ chars: { underline: null } }), CAT)).toMatchObject({ cmd: { props: { underline: true } } });
+  });
+  test('켬과 끔을 적으면 뒤집지 않고 그대로 한다', () => {
+    for (const [name, key] of [['굵게', 'bold'], ['기울임', 'italic'], ['밑줄', 'underline'], ['취소선', 'strike']] as const) {
+      for (const now of [true, false, null]) {
+        const put = (arg: string) => buildCmd(name, arg, RANGE, st({ chars: { [key]: now } }), CAT);
+        for (const arg of ['끔', ' 끄기 ', '없음']) expect(put(arg), `${name} ${arg} ${now}`).toMatchObject({ cmd: { props: { [key]: false } }, say: `${name} 끔` });
+        for (const arg of ['켬', '켜기']) expect(put(arg), `${name} ${arg} ${now}`).toMatchObject({ cmd: { props: { [key]: true } }, say: `${name} 켬` });
+        expect(put('빨강')).toEqual({ error: FORMAT_TEXT.switchUnreadable });
+      }
+    }
+    for (const [name, head] of [['글머리표', 'bullet'], ['번호', 'number']] as const) {
+      for (const now of [head, 'none', null] as const) {
+        const put = (arg: string) => buildCmd(name, arg, RANGE, st({ paras: { head: now } }), CAT);
+        expect(put('끔')).toMatchObject({ cmd: { props: { head: { kind: 'off' } } }, say: `${name} 끔` });
+        expect(put('켬')).toMatchObject({ cmd: { props: { head: { kind: head } } }, say: `${name} 켬` });
+        expect(put('3')).toEqual({ error: FORMAT_TEXT.switchUnreadable });
+      }
+    }
   });
   test('no state yet turns on', () => {
     expect(buildCmd('굵게', '', RANGE, null, null)).toMatchObject({ cmd: { props: { bold: true } } });
@@ -207,6 +226,62 @@ describe('style', () => {
   });
 });
 
+describe('형광펜', () => {
+  const pen = (arg: string, s = st(), sel = RANGE) => buildCmd('형광펜', arg, sel, s, CAT);
+  test('이름이나 #rrggbb로 칠한다', () => {
+    expect(pen('노랑')).toMatchObject({ cmd: { kind: 'FormatChars', props: { shade: '#ffff00' } }, say: '형광펜 노랑' });
+    expect(pen(' #CDF2E4 ')).toMatchObject({ cmd: { props: { shade: '#cdf2e4' } }, say: '형광펜 연두' });
+    expect(pen('#12ab34')).toMatchObject({ cmd: { props: { shade: '#12ab34' } }, say: '형광펜 #12ab34' });
+    expect(SHADES.map((c) => c.name)).toEqual(['노랑', '연두', '하늘', '분홍', '주황', '회색']);
+  });
+  test('회색은 글자 색의 회색과 다른 옅은 회색이다', () => {
+    expect(pen('회색')).toMatchObject({ cmd: { props: { shade: '#d9d9d9' } } });
+    expect(buildCmd('색', '회색', RANGE, st(), CAT)).toMatchObject({ cmd: { props: { color: '#808080' } } });
+  });
+  test('검정·흰색과 모르는 말은 보내지 않고 까닭을 말한다', () => {
+    for (const bad of ['', '검정', '흰색', '#000000', '#FFFFFF', '빨강', '#fff', 'none']) expect(pen(bad), bad).toEqual({ error: FORMAT_TEXT.shadeUnreadable });
+  });
+  test('없음은 지우고, 지울 것이 없으면 그렇게 말한다', () => {
+    expect(pen('없음')).toMatchObject({ cmd: { props: { shade: 'none' } }, say: '형광펜을 지웠습니다.', same: '지울 형광펜이 없습니다.' });
+  });
+  test('커서만 있으면: 칠한 글 안은 그 칠을 지우고, 가장자리는 다음 글만, 칠이 없으면 아무 일도 하지 않는다', () => {
+    const yellow = st({ chars: { shade: '#ffff00' } });
+    expect(pen('없음', { ...yellow, shadeRun: [1, 4] }, CARET)).toEqual({
+      cmd: { kind: 'FormatChars', start: pos(0, 1), end: pos(0, 4), props: { shade: 'none' } }, own: true, say: '형광펜을 지웠습니다.', same: '지울 형광펜이 없습니다.',
+    });
+    expect(pen('없음', yellow, CARET)).toEqual({ pending: { shade: 'none' }, say: FORMAT_TEXT.shadeOffNext });
+    expect(pen('없음', st(), CARET)).toEqual({ error: FORMAT_TEXT.noShadeHere });
+    // 형광펜을 쌓아 둔 채면 칠한 글 안이라도 쌓은 것만 거둔다.
+    expect(pen('없음', withPending({ ...yellow, shadeRun: [1, 4] }, { shade: '#ffcfe1' })!, CARET)).toMatchObject({ pending: { shade: 'none' } });
+    expect(withPending({ ...yellow, shadeRun: [1, 4] }, { bold: true })).toMatchObject({ shadeRun: [1, 4] });
+  });
+  test('한컴에서 칠한 형광펜은 지우지 못한다고 말한다', () => {
+    const marked = (chars: Partial<CharMix> = {}): FormatState => ({ ...st({ chars }), penMark: true });
+    expect(pen('없음', marked())).toMatchObject({ cmd: { props: { shade: 'none' } }, say: `형광펜을 지웠습니다. ${FORMAT_TEXT.penMark}`, same: FORMAT_TEXT.penMark });
+    expect(pen('없음', marked(), CARET)).toEqual({ error: FORMAT_TEXT.penMark });
+    const now = (s: FormatState) => [commandItems(s, CAT, '/').find((i) => i.name === '형광펜')!.value, commandItems(s, null, '/형광펜 ').filter((i) => i.value).map((i) => i.name)];
+    expect(now(marked())).toEqual(['한컴에서 칠함', []]);
+    expect(now(marked({ shade: '#ffff00' }))).toEqual(['노랑', ['형광펜 노랑']]);
+  });
+  test('목록의 지금 값', () => {
+    const row = (shade: string | null) => commandItems(st({ chars: { shade } }), CAT, '/').find((i) => i.name === '형광펜')!;
+    expect(['#ffff00', '#12ab34', null, 'none'].map((x) => row(x).value)).toEqual(['노랑', '#12ab34', '여러 값', '없음']);
+    expect(row('none')).toMatchObject({ hint: '이름 또는 #rrggbb, 없음' });
+    expect(pickItem(row('none'))).toEqual({ fill: '/형광펜 ' });
+  });
+  test('후보는 문서 목록을 기다리지 않고, 지금 색에 켬이 붙는다', () => {
+    const rows = commandItems(st({ chars: { shade: '#ffff00' } }), null, '/형광펜 ');
+    expect(rows.map((i) => [i.name, i.value])).toEqual([
+      ['형광펜 노랑', '켬'], ['형광펜 연두', undefined], ['형광펜 하늘', undefined], ['형광펜 분홍', undefined],
+      ['형광펜 주황', undefined], ['형광펜 회색', undefined], ['형광펜 없음', undefined],
+    ]);
+    expect(filterItems(rows, '/형광펜 분').map((i) => i.name)).toEqual(['형광펜 분홍']);
+    expect(pickItem(rows[0])).toEqual({ run: { name: '형광펜', arg: '노랑' } });
+    expect(commandItems(st(), null, '/형광펜 ').at(-1)).toMatchObject({ name: '형광펜 없음', value: '켬' });
+    expect(commandItems(st({ locked: true }), CAT, '/형광펜 ').every((i) => i.disabled)).toBe(true);
+  });
+});
+
 describe('unknown name', () => {
   test('is the M3c wording', () => {
     expect(buildCmd('표', '', RANGE, st(), CAT)).toEqual({ error: '아직 없는 명령입니다: /표' });
@@ -281,22 +356,39 @@ describe('items', () => {
   test('command table order and names', () => {
     expect(names('/')).toEqual(FORMAT_COMMANDS.map((c) => c.name));
     expect(names('/')).toEqual([
-      '굵게', '기울임', '밑줄', '크기', '글꼴', '색', '자간', '장평', '왼쪽', '가운데', '오른쪽', '양쪽', '배분', '나눔',
+      '굵게', '기울임', '밑줄', '취소선', '크기', '글꼴', '색', '형광펜', '자간', '장평', '왼쪽', '가운데', '오른쪽', '양쪽', '배분', '나눔',
       '줄간격', '들여쓰기', '왼여백', '오른여백', '문단위', '문단아래', '글머리표', '번호', '수준', '스타일',
     ]);
   });
-  test('취소선은 마크다운 목록에만 있고, 지금 값과 켜고 끄기는 `strike`를 본다', () => {
+  test('취소선: 한글 문서는 글자 값을, 마크다운은 `strike`를 본다', () => {
+    const row = (x: FormatState) => commandItems(x, CAT, '/').find((i) => i.name === '취소선')!;
+    expect(row(st())).toMatchObject({ value: '끔', keys: 'Ctrl+Shift+X' });
+    expect(row(st({ chars: { strike: true } })).value).toBe('켬');
+    expect(row(st({ chars: { strike: null } })).value).toBe('여러 값');
+    expect(buildCmd('취소선', '', RANGE, st({ chars: { strike: null } }), CAT)).toMatchObject({ cmd: { props: { strike: true } }, say: '취소선 켬' });
+    expect(buildCmd('취소선', '', RANGE, st({ chars: { strike: true } }), CAT)).toMatchObject({ cmd: { props: { strike: false } }, say: '취소선 끔' });
+    expect(actionCmd({ t: 'toggle', key: 'strike' }, RANGE, st(), CAT)).toMatchObject({ cmd: { props: { strike: true } } });
     const s: FormatState = { ...st(), strike: true, code: false };
-    const rows = commandItems(s, CAT, '/', { strike: true });
-    expect(rows.slice(0, 4).map((i) => i.name)).toEqual(['굵게', '기울임', '취소선', '밑줄']);
-    expect(rows[2]).toMatchObject({ value: '켬', keys: 'Ctrl+Shift+X' });
-    expect(pickItem(rows[2])).toEqual({ run: { name: '취소선', arg: '' } });
+    expect(row(s).value).toBe('켬');
+    expect(pickItem(row(s))).toEqual({ run: { name: '취소선', arg: '' } });
     const sel = { start: { section: 0, para: 0, offset: 0, cell: [] }, end: { section: 0, para: 0, offset: 1, cell: [] } };
     expect(buildCmd('취소선', '', sel, s, CAT)).toMatchObject({ cmd: { props: { strike: false } }, say: '취소선 끔' });
     // 커서만 있으면 다음에 칠 글의 모양으로 쌓이고, 그 값 위에서 다시 누르면 꺼진다.
     const caret = { start: sel.start, end: sel.start };
     expect(buildCmd('취소선', '', caret, { ...s, strike: false }, CAT)).toMatchObject({ pending: { strike: true } });
-    expect(withPending({ ...s, strike: false }, { strike: true })).toMatchObject({ strike: true, chars: s.chars });
+    expect(withPending({ ...s, strike: false }, { strike: true })).toMatchObject({ strike: true });
+    // 한글 문서의 답에는 `strike`가 없다: 얹은 뒤에도 없고 글자 값만 바뀐다.
+    const over = withPending(st(), { strike: true, shade: '#ffff00' })!;
+    expect(over.chars).toMatchObject({ strike: true, shade: '#ffff00' });
+    expect('strike' in over).toBe(false);
+  });
+  test('스타일을 입힐 수 없는 자리면 스타일 줄과 그 후보만 꺼진다', () => {
+    const s: FormatState = { ...st(), noStyle: true };
+    const shut = (q: string, x = s) => commandItems(x, CAT, q).filter((i) => i.disabled).map((i) => i.name);
+    expect(shut('/')).toEqual(['스타일']);
+    expect(shut('/스타일 ')).toEqual(CAT.styles.map((x) => `스타일 ${x.name}`));
+    expect([shut('/글꼴 '), shut('/', st()), shut('/스타일 ', st())]).toEqual([[], [], []]);
+    expect(commandItems(s, CAT, '/').find((i) => i.name === '스타일')!.value).toBe('본문');
   });
   test('names never carry the slash', () => {
     for (const n of names('/')) expect(n.startsWith('/')).toBe(false);

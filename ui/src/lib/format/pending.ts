@@ -1,13 +1,13 @@
 // 다음 글 모양(계획 "화면 모형" — 다음 글 모양, T15): 선택 없이 낸 글자 명령은 문서에 보내지 않고 쌓아 두었다가,
 // 다음에 친 글(글쇠·조합 확정)을 넣을 때 그 글만 덮는 `FormatChars`로 함께 보낸다(묶음 하나, 되돌리기 한 번).
 // 쌓인 값은 편집 세션(문서·탭마다 하나)이 들고, 우리가 친 글로 커서가 옮겨 가는 동안만 남는다.
-import type { CharProps, CharVals, EditCmd, FormatState, TextPos } from '../protocol';
+import { NO_SHADE, type CharProps, type CharVals, type EditCmd, type FormatState, type TextPos } from '../protocol';
 import { announceText } from './formatText';
-import { colorName } from './units';
+import { colorName, shadeName } from './units';
 
-const KEYS = ['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio', 'strike', 'code'] as const satisfies readonly (keyof CharProps)[];
+const KEYS = ['font', 'size', 'bold', 'italic', 'underline', 'color', 'spacing', 'ratio', 'strike', 'shade', 'code'] as const satisfies readonly (keyof CharProps)[];
 
-type Vals = Partial<CharVals & { strike: boolean; code: boolean }>;
+type Vals = Partial<CharVals & { code: boolean }>;
 
 /** 값이 있는 항목만 남긴 사본. 없으면 null. */
 function clean(p: CharProps | null | undefined): Vals | null {
@@ -40,9 +40,16 @@ export function samePending(a: CharProps | null | undefined, b: CharProps | null
 export function withPending(state: FormatState | null, p: CharProps | null): FormatState | null {
   const q = clean(p);
   if (state === null || q === null) return state;
-  const { strike, code, ...vals } = q;
-  const marks = { ...(strike === undefined ? {} : { strike }), ...(code === undefined ? {} : { code }) };
-  return { ...state, ...marks, chars: { ...state.chars, ...vals }, charsFirst: { ...state.charsFirst, ...vals } };
+  const { code, ...vals } = q;
+  // 형광펜을 쌓아 두었으면 다음 글은 커서가 든 칠과 다르다: 그 칠의 범위를 말하지 않는다.
+  const { shadeRun, ...rest } = state;
+  const run = shadeRun && vals.shade === undefined ? { shadeRun } : {};
+  // 마크다운의 취소선은 답의 `strike`가 말한다(다른 형식에는 없다).
+  const marks = {
+    ...(state.strike === undefined || vals.strike === undefined ? {} : { strike: vals.strike }),
+    ...(code === undefined ? {} : { code }),
+  };
+  return { ...rest, ...run, ...marks, chars: { ...state.chars, ...vals }, charsFirst: { ...state.charsFirst, ...vals } };
 }
 
 /**
@@ -68,6 +75,7 @@ export function charPropsSay(p: CharProps): string {
   if (p.italic != null) return announceText.toggle('기울임', p.italic);
   if (p.underline != null) return announceText.toggle('밑줄', p.underline);
   if (p.strike != null) return announceText.toggle('취소선', p.strike);
+  if (p.shade != null) return announceText.shade(shadeName(p.shade));
   if (p.size != null) return announceText.size(p.size);
   if (p.color != null) return announceText.value('색', colorName(p.color) ?? p.color);
   return '';

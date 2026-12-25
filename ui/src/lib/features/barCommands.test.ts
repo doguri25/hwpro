@@ -239,7 +239,8 @@ describe('머리말·꼬리말 띠의 단추와 같은 명령(N5)', () => {
 
   test('보기의 단추와 같은 길로 가고, 했으면 종이로 돌아간다', async () => {
     for (const [name, args] of [
-      ['홀짝', ['oddEven']], ['첫쪽감추기', ['firstHidden']], ['전체쪽수', ['pages']], ['머리말지우기', ['drop', 'header']], ['꼬리말지우기', ['drop', 'footer']],
+      ['홀짝', ['oddEven', undefined, undefined]], ['첫쪽감추기', ['firstHidden', undefined, undefined]],
+      ['홀짝 켬', ['oddEven', undefined, true]], ['첫쪽감추기 끔', ['firstHidden', undefined, false]], ['전체쪽수', ['pages']], ['머리말지우기', ['drop', 'header']], ['꼬리말지우기', ['drop', 'footer']],
     ] as const) {
       for (const ok of [true, false]) {
         const zoneTool = vi.fn(async () => ok);
@@ -249,6 +250,13 @@ describe('머리말·꼬리말 띠의 단추와 같은 명령(N5)', () => {
         expect([said, vi.mocked(c.focusDoc).mock.calls.length]).toEqual([[], ok ? 1 : 0]);
       }
     }
+  });
+
+  test('켜고 끄는 명령에 모르는 말을 붙이면 아무것도 하지 않고 까닭을 말한다', async () => {
+    const zoneTool = vi.fn(async () => true);
+    const { c, said } = ctx({ tab: { docId: 'd1', name: 'a', status: ready, format: 'hwp' }, view: { zoneTool } as unknown as FeatureCtx['view'] });
+    expect(await runFeature(parseCommand('/홀짝 3') as FeatureCommand, c)).toBe(false);
+    expect([zoneTool.mock.calls.length, said.length]).toEqual([0, 1]);
   });
 
   test('명령 목록의 줄: 띠의 단추와 같은 차례와 켜짐이고, 모두 명령으로 읽힌다', () => {

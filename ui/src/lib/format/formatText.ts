@@ -1,6 +1,6 @@
 // 모양 명령의 화면 글귀(계획서 "글귀" 표를 글자 그대로). 핵심부 문구는 `CmdError.message`가 같은 글을 준다.
 import type { Align } from '../protocol';
-import { ptText } from './units';
+import { NO_SHADE_NAME, ptText } from './units';
 
 export const FORMAT_TEXT = {
   sizeRange: '크기는 1pt부터 4096pt까지 넣을 수 있습니다.',
@@ -10,6 +10,15 @@ export const FORMAT_TEXT = {
   indentRange: '들여쓰기는 -200pt부터 200pt까지 넣을 수 있습니다.',
   levelRange: '수준은 1부터 7까지 넣을 수 있습니다.',
   colorUnreadable: '색은 이름(검정·빨강·파랑·초록·회색·흰색)이나 #rrggbb로 넣을 수 있습니다.',
+  shadeUnreadable: '형광펜 색은 노랑·연두·하늘·분홍·주황·회색이나 #rrggbb로 적어 주세요. 검정과 흰색은 쓸 수 없습니다.',
+  noShade: '지울 형광펜이 없습니다.',
+  /** 커서만 있을 때 */
+  noShadeHere: '커서 자리에는 지울 형광펜이 없습니다. 지울 글을 골라 주세요.',
+  shadeOffNext: '다음에 치는 글은 형광펜 없이 씁니다. 칠해 둔 글은 골라서 지워 주세요.',
+  penMark: '한컴에서 칠한 형광펜은 아직 지울 수 없습니다.',
+  penMarkNow: '한컴에서 칠함',
+  switchUnreadable: '이 명령 뒤에는 켬이나 끔만 적을 수 있습니다. 명령만 적으면 켜고 끄기가 바뀝니다.',
+  noLetters: '고른 곳에 바꿀 글자가 없습니다.',
   // 핵심부 문구와 글자 그대로
   fontNotFound: '그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.',
   fontNotAllowed: '이 문서에서는 글꼴을 바꿀 수 없습니다. 글꼴을 바꾸면 원본 서식대로 저장할 수 없기 때문입니다.',
@@ -44,6 +53,8 @@ export const announceText = {
   align: (a: Align): string => `${ALIGN_NAME[a]} 정렬`,
   size: (hu: number): string => `크기 ${ptText(hu)}`,
   style: (name: string): string => `스타일 ${name}`,
+  /** `name`이 `없음`이면 지운 것이다. */
+  shade: (name: string): string => (name === NO_SHADE_NAME ? '형광펜을 지웠습니다.' : `형광펜 ${name}`),
   /** 크기 말고 값이 있는 글자·문단 명령. 예: `자간 5%`, `글꼴 맑은 고딕`. */
   value: (label: string, value: string): string => `${label} ${value}`,
 } as const;

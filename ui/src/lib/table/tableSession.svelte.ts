@@ -159,8 +159,28 @@ export class TableSession {
       this.reload();
       return;
     }
+    this.askMissing();
+  }
+
+  private askMissing(): void {
     const missing = this.wanted.filter((p) => !this.items.has(p) && !this.asking.has(p));
     if (missing.length > 0) void this.fetch(missing, this.gen, false);
+  }
+
+  /** 고른 칸이 놓인 쪽들(가진 목록에서, 한 요청이 싣는 만큼만). 고르지 않았거나 그 표를 모르면 빈 목록. */
+  private pickedPages(): number[] {
+    const sel = this.marks[this.marks.length - 1]?.sel;
+    if (!sel) return [];
+    const { top, bottom } = sel.range;
+    const on = this.byRef(sel.table).filter((t) => t.cells.some((c) => c.row <= bottom && c.row + c.rowSpan > top));
+    return on.map((t) => t.page).slice(0, TABLES_PAGES_MAX);
+  }
+
+  /** 통째로 다시 물을 쪽: 원하는 쪽과, 화면 밖이어도 고른 칸이 놓인 쪽과 그 앞뒤(고친 만큼 표가 밀린다. 한 요청이 싣는 만큼만). */
+  private pagesToReload(): number[] {
+    const homes = this.pickedPages();
+    const near = new Set([...homes, ...homes.flatMap((p) => [p + 1, p - 1])].filter((p) => p >= 0));
+    return [...new Set([...this.wanted, ...[...near].slice(0, TABLES_PAGES_MAX)])].sort((a, b) => a - b);
   }
 
   /** 통째로 다시 묻는 요청이 오가는 중인가. */
@@ -188,13 +208,17 @@ export class TableSession {
     this.reloading = true;
     this.failed = false;
     try {
-      await this.fetch(this.wanted, this.gen, true);
+      await this.fetch(this.pagesToReload(), this.gen, true);
     } finally {
       this.reloading = false;
       if (this.reloadAgain) {
         this.reloadAgain = false;
         void this.runReload();
-      } else this.settle(false);
+      } else {
+        // 묻는 동안 옛 목록에 있던 쪽으로 넘겼으면 그 쪽은 새 목록에 없다.
+        if (!this.failed) this.askMissing();
+        this.settle(false);
+      }
     }
   }
 
@@ -222,16 +246,16 @@ export class TableSession {
     if (got.some((r) => r.revision < this.revision)) return;
     // 그사이 문서가 바뀌었다: 다른 쪽의 표는 옛것이므로 섞지 않고 모두 다시 묻는다.
     if (!replace && this.items.size > 0 && got.some((r) => r.revision > this.revision)) return this.reload();
+    const homes = this.pickedPages();
     const next = replace ? new Map<number, TableItem[]>() : new Map(this.items);
     for (const r of got) {
       for (const pg of r.pages) next.set(pg.page, pg.tables);
       this.revision = Math.max(this.revision, r.revision);
     }
     this.items = next;
-    if (replace) {
-      this.outdated = false;
-      this.resolve();
-    }
+    if (replace) this.outdated = false;
+    // 묻지 않은 쪽의 표는 없어진 것이 아니다: 놓였던 쪽을 모두 다시 물었는데도 없을 때만 고르기를 버린다.
+    if (replace || homes.length === 0) this.resolve(homes.length > 0 && homes.every((p) => next.has(p)));
     this.settle(false);
   }
 
@@ -358,11 +382,12 @@ export class TableSession {
     this.show();
   }
 
-  /** 목록을 통째로 받은 뒤 칸 선택을 다시 잡는다. 표가 없거나 범위가 표 밖이면 버린다. */
-  private resolve(): void {
+  /** 새 목록으로 칸 선택을 다시 잡는다. 범위가 표 밖이면 버린다. 표가 목록에 없으면 놓였던 쪽을 물었을(`asked`) 때만 버린다. */
+  private resolve(asked: boolean): void {
     const m = this.marks[this.marks.length - 1];
     if (!m?.sel) return;
     const g = this.grid(m.sel.table);
+    if (!g && !asked) return;
     const r = m.sel.range;
     const range = g && r.bottom < g.rows && r.right < g.cols ? expand(g, r) : null;
     if (range && sameRange(range, r)) return;
@@ -525,6 +550,11 @@ export class TableSession {
   /** 그 일이 갈음할 칸들. 앞선 일이 모두 끝난 제 차례에 묻는다. */
   seen(n: number): CellSel | null {
     return this.markAt(n).sel;
+  }
+
+  /** `seen(n)`의 닻 칸(Esc가 커서를 두는 칸). 고르기가 없으면 null. */
+  anchorAt(n: number): CellAt | null {
+    return this.markAt(n).anchor;
   }
 
   /** 그 일이 볼 고르기가 누른 뒤에 사라졌는가(`Mark.lost`). 그러면 커서 자리에 대신 하지 않고 알린다. */

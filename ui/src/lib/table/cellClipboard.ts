@@ -7,10 +7,10 @@ import { holdTurn, type Send } from '../edit/holdTurn';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { keysFor } from '../keys';
 import { PICTURES_PAGES_MAX } from '../protocol';
-import type { Backend, CellRange, CellSel, DocId, TableRef, TextPos } from '../protocol';
+import type { Backend, CellAt, CellRange, CellSel, DocId, TableRef, TextPos } from '../protocol';
 import { changedOnly, fillCmds, fillNotice, planFill, readClip, sameSpot, textBlock, toBlock, toHtml, toTsv, type Block, type Fill } from './cellClip';
 import { expand, rangeOf, type Grid } from './grid';
-import { clearCellsCmds, sameSel, tableAt, type TableHost } from './tableRoutes';
+import { caretAfterClear, clearCellsCmds, sameSel, tableAt, type TableHost } from './tableRoutes';
 import { covered, inParts, pagesFrom, sameTableRef, type Known } from './tableSession.svelte';
 import { TABLE_TEXT, tableErrorText } from './tableText';
 
@@ -155,7 +155,7 @@ export class CellClipboard {
     data.setData('text/plain', r.text);
     data.setData('text/html', r.html);
     noteCopy(r.text, true);
-    if (cut) this.erase(r);
+    if (cut) this.erase(r, this.host.tables.anchor);
     return true;
   }
 
@@ -199,7 +199,7 @@ export class CellClipboard {
       ready({ text: r.text, cells: true });
       await copy.write(r.text, true);
       // 그동안 다른 칸을 골랐거나 문서가 달라졌으면 지우지 않는다. 그 칸에 곧바로 붙인 때도 그렇다(글이 같으면 문서는 그대로다).
-      if (cut) await ed.inTurn(async () => {}, () => void (ed.revision === r.rev && this.filled === filled && sameSel(tables.selection, r.sel) && this.erase(r)));
+      if (cut) await ed.inTurn(async () => {}, () => void (ed.revision === r.rev && this.filled === filled && sameSel(tables.selection, r.sel) && this.erase(r, tables.anchorAt(n))));
       return true;
     };
     return { text, done: copy.follow(text, run().finally(() => ready(null)), ed.whenLeft()) };
@@ -220,10 +220,10 @@ export class CellClipboard {
     this.host.say(keysFor(PAPER_MENU_TEXT.noText, isMac));
   }
 
-  /** 잘라낸 칸의 글을 지운다(칸 지우기와 같은 묶음 하나). 칸 선택은 남는다. 안에 표나 그림이 든 칸은 두고 알린다. */
-  private erase(r: Read): void {
+  /** 잘라낸 칸의 글을 지운다(칸 지우기와 같은 묶음 하나이고 커서도 같은 곳에 둔다). 칸 선택은 남는다. 안에 표나 그림이 든 칸은 두고 알린다. */
+  private erase(r: Read, anchor: CellAt | null): void {
     const cmds = clearCellsCmds(r.grid, r.sel.range).filter((c) => c.kind !== 'DeleteRange' || !r.kept.has(lastStep(c.from).cell));
-    void this.host.editor.applyBatch(cmds);
+    void this.host.editor.applyBatch(cmds, caretAfterClear(this.host.editor, r.grid, r.sel.range, anchor));
     if (r.kept.size > 0) this.host.say(TABLE_TEXT.cutKept(r.kept.size));
   }
 

@@ -96,8 +96,8 @@ export interface BatchEditor {
   readonly revision: number;
   /** 화면이 내려가 새 묶음을 받지 않는다. */
   readonly left: boolean;
-  /** `hold`: 커서를 고친 곳으로 옮기지 않고 있던 글 자리에 둔다(되돌릴 때도). */
-  applyBatch(cmds: EditCmd[], hold?: boolean): Promise<EditResult | null>;
+  /** `everywhere`: 커서를 고친 곳으로 옮기지 않고 있던 글 자리에 둔다(되돌릴 때도). */
+  applyBatch(cmds: EditCmd[], keep: 'everywhere'): Promise<EditResult | null>;
 }
 
 /**
@@ -121,7 +121,7 @@ export async function replaceAll(session: FindSession, editor: BatchEditor, sett
       return { kind: 'stale' };
     }
     // 마지막에 고친 곳이 머리말이면 커서가 거기로 들어가 다음 글자가 모든 쪽에 찍힌다.
-    const r = await editor.applyBatch(p.cmds, true);
+    const r = await editor.applyBatch(p.cmds, 'everywhere');
     if (r === null) return { kind: 'rejected' };
     session.docChanged(r.revision);
     return { kind: 'done', replaced: p.replaced, same: p.same, locked: p.locked, tally: p.tally, forgot: r.forgot ?? 0 };

@@ -3,7 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import CharTool from './CharTool.svelte';
 import type { CharProps, CharVals, DocCatalog, FormatState, ParaVals } from '../protocol';
 
-const vals: CharVals = { font: '함초롬바탕', size: 1200, bold: false, italic: false, underline: false, color: '#000000', spacing: 0, ratio: 100 };
+const vals: CharVals = { font: '함초롬바탕', size: 1200, bold: false, italic: false, underline: false, color: '#000000', spacing: 0, ratio: 100, strike: false, shade: 'none' };
 const para: ParaVals = {
   align: 'justify', lineSpacing: { kind: 'percent', value: 160 }, indent: 0, marginLeft: 0, marginRight: 0,
   spaceBefore: 0, spaceAfter: 0, head: 'none', level: 0,

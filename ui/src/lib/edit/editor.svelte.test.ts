@@ -1004,7 +1004,7 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     expect(found.map((m) => m.zone)).toEqual([undefined, 'header', undefined]);
     // 마지막으로 고치는 곳이 머리말이다.
     const cmds = [found[2], found[0], found[1]].map((m): EditCmd => ({ kind: 'ReplaceRange', start: m.start, end: m.end, text: '연습용', expect: m.text }));
-    const r = await s.applyBatch(cmds, true);
+    const r = await s.applyBatch(cmds, 'everywhere');
     expect((editCalls(fake).at(-1)!.args as { caret?: unknown }).caret).toEqual({ pos: pos(1, 4) });
     // 앞의 글이 한 글자 길어진 만큼만 옮겨 간다.
     expect([r?.heldCaret, s.caret?.pos, s.zone]).toEqual([true, pos(1, 5), null]);
@@ -1032,7 +1032,7 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     await s.caretAt(pos(0, 0));
     const swap: EditCmd[] = [{ kind: 'ReplaceRange', start: pos(0, 0), end: pos(0, 1), text: 'x', expect: 'a' }];
     tell('docEdit', 4);
-    expect((await s.applyBatch(swap, true))?.forgot).toBe(4);
+    expect((await s.applyBatch(swap, 'everywhere'))?.forgot).toBe(4);
     expect(said).toEqual([]);
     s.dispatch({ kind: 'undo' });
     tell('docRedo', 2);
@@ -1101,6 +1101,26 @@ describe('EditorSession: 묶음 명령(모두 바꾸기용)', () => {
     expect(s.caret?.pos.cell.length).toBe(1);
     const t = await s.applyBatch([{ kind: 'TableInsertRow', table, row: 0, below: true }]);
     expect(t?.cells).toBeNull();
+  });
+
+  test('a batch that names a spot leaves the caret there, also when the session is left midway or nothing is sent', async () => {
+    const cut: EditCmd[] = [{ kind: 'DeleteRange', from: pos(0, 1), to: pos(0, 4) }];
+    for (const [cmds, left, want] of [[cut, false, 'a가ef'], [cut, true, 'a가ef'], [[], false, 'abc가def']] as const) {
+      const { fake, id, s } = setupB(['abcdef', 'xyz']);
+      place(s, 1, 2);
+      await s.idle();
+      // 그 자리도 묶음을 따라간다: 지운 글 안이면 지운 곳이다.
+      const sent = s.applyBatch([...cmds], pos(0, 3));
+      if (!left) {
+        await sent;
+        expect([s.caret?.pos, s.returned === s.caret]).toEqual([pos(0, cmds.length > 0 ? 1 : 3), true]);
+      }
+      s.dispatch({ kind: 'type', text: '가' });
+      if (left) s.dispose();
+      await drained(id);
+      await s.idle();
+      expect([left, fake.textOf(id)]).toEqual([left, [want, 'xyz']]);
+    }
   });
 
   test('batch does not erase the selection first', async () => {
@@ -1745,6 +1765,32 @@ describe('EditorSession format keeps the pressed order (M3d)', () => {
     expect((await fake.docFormat(id, pos(0, 2), pos(0, 4))).chars.bold).toBe(false);
     expect(s.hasSelection).toBe(false);
     expect(s.caret?.pos).toEqual(pos(0, 4));
+  });
+
+  test('커서가 든 칠을 지우는 명령은 제 범위에 가고 커서는 그대로다. 이어 치거나 누르면 그 자리에서 이어진다', async () => {
+    const { fake, id, s } = setup(['가나다라마'], 5);
+    await fake.docEdit(id, [{ kind: 'FormatChars', start: pos(0, 1), end: pos(0, 4), props: { shade: '#ffff00' } }]);
+    for (const [at, next] of [[2, () => s.dispatch({ kind: 'type', text: 'x' })], [3, () => place(s, 0, 0)]] as const) {
+      await fake.docEdit(id, [{ kind: 'FormatChars', start: pos(0, 1), end: pos(0, 4), props: { shade: '#ffff00' } }]);
+      place(s, 0, at);
+      await s.idle();
+      const done = s.formatWith(async (r) => {
+        const run = (await fake.docFormat(id, r.start, r.end)).shadeRun!;
+        return { own: true, cmd: { kind: 'FormatChars', start: pos(0, run[0]), end: pos(0, run[1]), props: { shade: 'none' } } };
+      });
+      next();
+      expect((await done)?.result).not.toBeNull();
+      await s.idle();
+      expect(sentCmds(fake).filter((c) => c[0].kind === 'FormatChars').at(-1)).toEqual([
+        { kind: 'FormatChars', start: pos(0, 1), end: pos(0, 4), props: { shade: 'none' } },
+      ]);
+      expect((await fake.docFormat(id, pos(0, 0), pos(0, 5))).chars.shade).toBe('none');
+      if (at === 2) {
+        expect([fake.textOf(id), s.caret?.pos]).toEqual([['가나x다라마'], pos(0, 3)]);
+        s.dispatch({ kind: 'undo' });
+        await s.idle();
+      } else expect(s.caret?.pos).toEqual(pos(0, 0));
+    }
   });
 
   test('a click before the shortcut wins: the shortcut sees the caret it left', async () => {

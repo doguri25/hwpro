@@ -135,8 +135,8 @@ describe('replaceAll', () => {
     const editor = {
       revision: s.result!.revision,
       left: false,
-      applyBatch: async (cmds: EditCmd[], hold?: boolean): Promise<EditResult | null> => {
-        order.push(hold ? 'hold' : 'batch');
+      applyBatch: async (cmds: EditCmd[], keep: 'everywhere'): Promise<EditResult | null> => {
+        order.push(keep);
         return fake.docEdit(id, cmds);
       },
     };
@@ -144,7 +144,7 @@ describe('replaceAll', () => {
       order.push('settle');
     });
     // 커서는 있던 자리에 두라고 한다.
-    expect(order).toEqual(['settle', 'hold']);
+    expect(order).toEqual(['settle', 'everywhere']);
     expect(o).toMatchObject({ kind: 'done', replaced: 2, same: 0, locked: 0, forgot: 0 });
     expect(replaceNotice(o)).toEqual({ did: '2곳을 바꿨습니다.', missed: '' });
     expect(replaceNotice({ ...done, replaced: 2, same: 30, locked: 2, forgot: 3 })).toEqual({

@@ -5,6 +5,7 @@ import {
   LEVEL_MAX,
   LINE_PCT_MAX,
   MARGIN_MAX_HU,
+  NO_SHADE,
   SIZE_MAX_HU,
   SIZE_MIN_HU,
   type LineSpacing,
@@ -19,6 +20,18 @@ export const COLOR_NAMES: readonly { name: string; hex: string }[] = [
   { name: '회색', hex: '#808080' },
   { name: '흰색', hex: '#ffffff' },
 ];
+
+/** 형광펜 색 여섯. 글자 색의 회색과 달리 뒤에 깔려도 글이 읽히는 옅은 색이다. */
+export const SHADES: readonly { name: string; hex: string }[] = [
+  { name: '노랑', hex: '#ffff00' },
+  { name: '연두', hex: '#cdf2e4' },
+  { name: '하늘', hex: '#bfe3ff' },
+  { name: '분홍', hex: '#ffcfe1' },
+  { name: '주황', hex: '#ffd9a8' },
+  { name: '회색', hex: '#d9d9d9' },
+];
+
+export const NO_SHADE_NAME = '없음';
 
 /** 수학 빼기(−)도 음수로 받는다. */
 const fixSign = (s: string): string => s.trim().replace(/^[−–]/, '-');
@@ -103,4 +116,23 @@ export function parseColor(arg: string): string | null {
 export function colorName(hex: string): string | null {
   const h = hex.toLowerCase();
   return COLOR_NAMES.find((c) => c.hex === h)?.name ?? null;
+}
+
+/** 형광펜 이름·`#rrggbb` → 소문자 `#rrggbb`, `없음` → `none`. 못 읽거나 칠해도 보이지 않는 검정·흰색이면 null. */
+export function parseShade(arg: string): string | null {
+  const t = arg.trim();
+  if (t === NO_SHADE_NAME) return NO_SHADE;
+  const hex = SHADES.find((c) => c.name === t)?.hex ?? (/^#[0-9a-f]{6}$/i.test(t) ? t.toLowerCase() : null);
+  return hex === '#000000' || hex === '#ffffff' ? null : hex;
+}
+
+/** 형광펜 값의 이름. 이름이 없는 색은 `#rrggbb` 그대로다. */
+export const shadeName = (shade: string): string =>
+  shade === NO_SHADE ? NO_SHADE_NAME : (SHADES.find((c) => c.hex === shade)?.name ?? shade);
+
+/** 켜고 끄는 명령에 붙인 말: 켬은 true, 끔은 false, 없으면 undefined(지금 값을 뒤집는다). 그 밖의 말은 null. */
+export function parseSwitch(arg: string): boolean | null | undefined {
+  const t = arg.trim();
+  if (t === '') return undefined;
+  return /^(켬|켜기)$/.test(t) ? true : /^(끔|끄기|없음)$/.test(t) ? false : null;
 }

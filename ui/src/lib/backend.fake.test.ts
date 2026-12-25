@@ -891,6 +891,7 @@ describe('FakeBackend 모양 모형', () => {
     await bad(fc({ color: '#FF0000' }));
     await bad(fc({ color: '#f00' }));
     await bad(fc({ font: '' }));
+    for (const shade of ['#000000', '#ffffff', '#FFFF00', 'yellow', '']) await bad(fc({ shade }));
     const fp = (props: ParaProps): EditCmd => ({ kind: 'FormatParas', start: pos(0, 0), end: pos(0, 0), props });
     await bad(fp({}));
     await bad(fp({ lineSpacing: { kind: 'percent', value: 501 } }));
@@ -904,6 +905,35 @@ describe('FakeBackend 모양 모형', () => {
     expect(await rev(fake, id)).toBe(0);
     await fake.docEdit(id, [fp({ lineSpacing: { kind: 'percent', value: 0 }, indent: -20_000, marginLeft: 20_000 })]);
     expect(await rev(fake, id)).toBe(1);
+  });
+
+  test('취소선과 형광펜: 켜고, 섞이면 null, 서식 옮기기로도 간다', async () => {
+    const { fake, id } = setup(['가나다', '라마']);
+    const put = (props: CharProps, e = 2) => fake.docEdit(id, [{ kind: 'FormatChars', start: pos(0, 0), end: pos(0, e), props }]);
+    await put({ strike: true, shade: '#ffff00' });
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 2))).chars).toMatchObject({ strike: true, shade: '#ffff00' });
+    const mixed = await fake.docFormat(id, pos(0, 0), pos(0, 3));
+    expect(mixed.chars).toMatchObject({ strike: null, shade: null });
+    expect('strike' in mixed).toBe(false); // 한글 문서의 답
+    await fake.docCopyFormat(id, pos(0, 1), pos(0, 1));
+    await fake.docEdit(id, [{ kind: 'PasteFormat', start: pos(1, 0), end: pos(1, 2) }]);
+    expect((await fake.docFormat(id, pos(1, 0), pos(1, 2))).chars).toMatchObject({ strike: true, shade: '#ffff00' });
+    await put({ strike: false, shade: 'none' });
+    expect((await fake.docFormat(id, pos(0, 0), pos(0, 3))).chars).toMatchObject({ strike: false, shade: 'none' });
+    const at = await rev(fake, id);
+    expect((await put({ shade: 'none' })).revision).toBe(at); // 지울 것이 없다
+  });
+
+  test('커서가 칠한 글 안이면 그 이어진 칠을, 잠긴 문단이 끼면 열린 문단의 값을 답한다', async () => {
+    const { fake, id } = setup(['가나다라마', '바사']);
+    const put = (p: number, s: number, e: number, props: CharProps) => fake.docEdit(id, [{ kind: 'FormatChars', start: pos(p, s), end: pos(p, e), props }]);
+    await put(0, 1, 4, { shade: '#ffff00' });
+    const run = async (o: number, e = o) => (await fake.docFormat(id, pos(0, o), pos(0, e))).shadeRun;
+    expect([await run(0), await run(1), await run(2), await run(3), await run(4), await run(2, 3)]).toEqual([undefined, undefined, [1, 4], [1, 4], undefined, undefined]);
+    await put(0, 0, 5, { bold: true });
+    fake.lockParagraph(id, 1);
+    expect((await fake.docFormat(id, pos(0, 0), pos(1, 2))).chars.bold).toBe(true);
+    expect((await fake.docFormat(id, pos(0, 5), pos(1, 2))).chars.bold).toBe(false); // 열린 문단에 고른 글이 없다
   });
 
   test('range errors are BAD_POSITION', async () => {

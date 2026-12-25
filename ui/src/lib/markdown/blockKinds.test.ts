@@ -55,6 +55,11 @@ describe('막대 명령', () => {
     expect(cmd('/본문')).toMatchObject({ cmd: { block: { kind: 'body' } } });
   });
 
+  test('목록은 뒤집지 않는다: 끄라는 말에 켜지 않고 /본문을 알려 준다', () => {
+    for (const arg of ['끔', '끄기', '없음', '3']) for (const name of ['글머리표', '번호']) expect(cmd(`/${name} ${arg}`)).toEqual({ error: BLOCK_TEXT.listArg });
+    expect(cmd('/글머리표 켬')).toMatchObject({ cmd: { block: { kind: 'bullet' } } });
+  });
+
   test('제목 수준은 1~6만', () => {
     for (const bad of ['0', '7', '-1', '1.5', '큰', '1 2']) expect(cmd(`/제목 ${bad}`)).toEqual({ error: BLOCK_TEXT.headingRange });
   });

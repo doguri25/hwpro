@@ -77,7 +77,7 @@ function colorSwatches(catalog: DocCatalog | null): { base: typeof BASE_COLORS[n
 
 type Flag = 'bold' | 'italic' | 'underline' | 'strike';
 
-const flagOf = (id: Flag, state: FormatState): boolean | null => (id === 'strike' ? (state.strike ?? false) : state.chars[id]);
+const flagOf = (id: Flag, state: FormatState): boolean | null => ((id === 'strike' ? state.strike : undefined) ?? state.chars[id]);
 
 function flagItem(id: Flag, state: FormatState): ToolItem {
   const v = flagOf(id, state);

@@ -124,13 +124,15 @@ function likeCore(fake: FakeBackend, delay: { edit: number; ask: number }): (id:
   return (id, until) => void lines.set(id, (lines.get(id) ?? Promise.resolve()).then(() => until));
 }
 
+const threeByThree = (fake: FakeBackend) => fake.addTableSample('가.hwp');
+
 /**
- * 표 문서(`가.hwp`: 문단 1에 3×3 표, 첫 줄 앞 두 칸은 합침)와 여느 문서(`나.hwp`)를 연 앱. 첫 탭이 앞에 있다. `before`는 앱을 띄우기
- * 앞서 문서를 꾸미거나 더한다.
+ * 표 문서(`가.hwp`: 문단 1에 3×3 표, 첫 줄 앞 두 칸은 합침. `make`로 바꾼다)와 여느 문서(`나.hwp`)를 연 앱. 첫 탭이 앞에 있다. `before`는
+ * 앱을 띄우기 앞서 문서를 꾸미거나 더한다.
  */
-export async function startApp(App: Component, delay = { edit: 0, ask: 0 }, before?: (fake: FakeBackend, second: DocId) => Promise<void>) {
+export async function startApp(App: Component, delay = { edit: 0, ask: 0 }, before?: (fake: FakeBackend, second: DocId) => Promise<void>, make = threeByThree) {
   const fake = (now = new FakeBackend({ clock: () => 0 }));
-  const a = fake.addTableSample('가.hwp').docId;
+  const a = make(fake).docId;
   const b = fake.addEditable('나.hwp', ['둘째 문서']).docId;
   await before?.(fake, b);
   const app = mount(App, { target: document.body });
@@ -268,9 +270,9 @@ export function tabApps() {
   });
   return {
     os: () => os,
-    setup: async (delay = { edit: 40, ask: 2 }, before?: Parameters<typeof startApp>[2]) => {
+    setup: async (delay = { edit: 40, ask: 2 }, before?: Parameters<typeof startApp>[2], make = threeByThree) => {
       const { default: App } = await import('../../App.svelte');
-      const s = await startApp(App, delay, before);
+      const s = await startApp(App, delay, before, make);
       open.push(s);
       return s;
     },

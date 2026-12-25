@@ -81,11 +81,11 @@
   import { docCaps } from './lib/format/docCaps';
   import { mdRejectText } from './lib/markdown/mdText';
   import { blockCmd, blockItems, isBlockCmdName } from './lib/markdown/blockKinds';
-  import { unknownCommandText } from './lib/picture/pictureText';
   import { isMarkCmdName, onlyMarks } from './lib/markdown/inlineMarks';
   import { FormatSession } from './lib/format/formatSession.svelte';
-  import { actionCmd, buildCmd, commandItems, isEmptySel, pickItem, type BuildResult, type FormatSel } from './lib/format/formatCmds';
+  import { CANDIDATES, actionCmd, buildCmd, commandItems, isEmptySel, pickItem, type BuildResult, type FormatBuilder, type FormatSel } from './lib/format/formatCmds';
   import { FORMAT_TEXT } from './lib/format/formatText';
+  import { noLetters, toCells } from './lib/format/cellFormat';
   import { charPropsSay, withPending } from './lib/format/pending';
   import type { EditorSession } from './lib/edit/editor.svelte';
   import type { CharProps, DocCatalog, EditResult, FormatState } from './lib/protocol';
@@ -226,7 +226,7 @@
   });
   /** 지금 탭의 편집 세션(편집할 수 없는 문서면 null). */
   const editorNow = (): EditorSession | null => docView?.editSession() ?? null;
-  // 선택(없으면 커서)이나 수정 번호가 바뀌면 지금 값을 다시 묻는다(150ms 미루기·낡은 답 버리기는 세션이 한다).
+  // 고른 것(칸, 글, 없으면 커서)이나 수정 번호가 바뀌면 지금 값을 다시 묻는다(150ms 미루기·낡은 답 버리기는 세션이 한다).
   $effect(() => {
     const f = fmt;
     if (!f) return;
@@ -234,7 +234,7 @@
     void ed?.selection;
     void ed?.caret;
     // 아직 만들지 않은 머리말·꼬리말에는 물을 글이 없다(커서는 본문의 것이다).
-    const sel = ed?.zone?.exists === false ? null : (ed?.formatRange() ?? null);
+    const sel = ed?.zone?.exists === false ? null : (docView?.pickedCells() ?? ed?.formatRange() ?? null);
     const rev = ed?.revision ?? 0;
     untrack(() => f.refresh(sel, rev));
   });
@@ -261,7 +261,6 @@
   });
   /** Alt+Insert·Alt+Delete로 연 표 넣기·지우기 목록. 막대가 명령 방식을 벗어나거나 탭이 바뀌면 처음으로. */
   let tableList = $state<TableGroup | null>(null);
-  const CANDIDATES = /^\s*\/?\s*(글꼴|색|스타일)\s/;
   /** 막대 명령 목록의 줄: 모양 명령(지금 값) + `/그림`. 글꼴을 바꿀 수 없는 문서면 글꼴 줄을, 보기만 문서면 모든 줄을 끈다. */
   const barItems = $derived.by<CommandItem[]>(() => {
     const t = tab;
@@ -274,14 +273,14 @@
     // 머리말·꼬리말·각주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
     const editable = canEdit && !editorNow()?.zoneKind;
     const noFont = fmt?.catalog?.fontAddable === false;
-    // 커서만 있을 때 쌓인 다음 글 모양(T15)은 지금 값에 얹어 보인다(`/굵게 · 켬`).
+    // 커서만 있을 때 쌓인 다음 글 모양(T15)은 지금 값에 얹어 보인다(`/굵게 · 켬`). 고른 칸에는 쓰지 않는 모양이다.
     const ed = editorNow();
-    const state = ed && !ed.hasSelection ? withPending(fmt?.state ?? null, ed.pending) : (fmt?.state ?? null);
+    const state = ed && !ed.hasSelection && !docView?.pickedCells() ? withPending(fmt?.state ?? null, ed.pending) : (fmt?.state ?? null);
     const about = (id: string, name: string) => id === `cmd:${name}` || id.startsWith(`arg:${name}:`);
     const noShape = !canEdit || ed?.zone?.exists === false;
     // 마크다운에는 굵게·기울임·취소선만 적을 수 있다. 다른 모양 줄은 끈다(쳐서 내면 까닭을 말한다).
     const { marks } = docCaps(t.format);
-    const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac, strike: marks }).map((it) =>
+    const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac }).map((it) =>
       marks && !isMarkCmdName(it.name) ? { ...it, value: undefined, disabled: true } :
       noShape || (noFont && about(it.id, '글꼴')) || (ed?.zoneKind && about(it.id, '스타일')) ? { ...it, disabled: true } : it,
     );
@@ -1236,40 +1235,57 @@
    * 명령을 만들 때의 지금 값: 세션 값은 150ms 늦을 수 있으므로 그 범위를 바로 묻는다(못 물으면 세션 값). 커서만 있으면
    * 그 차례의 다음 글 모양을 얹는다(쌓인 굵게 켬 위에서 다시 굵게면 끔, 쌓인 크기에서 한 칸).
    */
-  async function stateFor(docId: string, sel: FormatSel, f: FormatSession, pending: CharProps | null): Promise<FormatState | null> {
-    let state: FormatState | null;
-    try {
-      state = await backend.docFormat(docId, sel.start, sel.end);
-    } catch {
-      state = f.state;
-    }
+  async function stateFor(sel: FormatSel, f: FormatSession, pending: CharProps | null): Promise<FormatState | null> {
+    const state = (await f.now(sel)) ?? f.state;
     return isEmptySel(sel) ? withPending(state, pending) : state;
   }
 
   /**
-   * 모양 명령을 누른 차례대로 실행하고 알린다. `build`는 편집 세션의 의도 줄에서 제 차례가 왔을 때의 범위와 다음 글
-   * 모양으로 명령을 만든다(앞서 친 글·앞 모양 명령이 끝난 뒤, 뒤에 친 글은 그동안 기다린다). 선택 없이 낸 글자 명령은
-   * 문서에 보내지 않고 다음 글 모양으로 쌓인다(T15). 오류 글·읽어 주기·건너뛴 잠긴 문단은 알림(aria-live)으로, 핵심부
-   * 거절은 편집 세션이 문구 그대로 알린다(onEditRejected). 실행했으면(또는 다음 글 모양으로 받았으면) true.
+   * 모양 명령을 누른 차례대로 실행하고 알린다. `build`는 편집 세션의 의도 줄에서 제 차례가 왔을 때의 범위와 지금 값(`now`, 다음 글
+   * 모양을 얹은 것)으로 명령을 만든다(앞서 친 글·앞 모양 명령이 끝난 뒤, 뒤에 친 글은 그동안 기다린다). 선택 없이 낸 글자 명령은
+   * 문서에 보내지 않고 다음 글 모양으로 쌓인다(T15). 칸을 골랐으면 고른 칸마다 입히고(되돌리기 한 번) 커서와 보던 자리, 고르기는
+   * 그대로 둔다. 오류 글·읽어 주기·건너뛴 잠긴 문단은 알림(aria-live)으로, 핵심부 거절은 편집 세션이 문구 그대로 알린다(onEditRejected).
+   * 실행했으면(또는 다음 글 모양으로 받았으면) true.
    */
-  async function applyFormat(
-    ed: EditorSession,
-    f: FormatSession,
-    build: (sel: FormatSel, pending: CharProps | null) => Promise<BuildResult | null>,
-  ): Promise<boolean> {
-    const out = await ed.formatWith(build);
-    if (!out) return false;
-    const b = out.step;
+  async function applyFormat(ed: EditorSession, f: FormatSession, build: FormatBuilder): Promise<boolean> {
+    let was = -1;
+    let state: FormatState | null = null;
+    const known = async (ask: Promise<FormatState | null>) => (state = await ask);
+    const onWords = () => ed.formatWith(async (sel, pending) => {
+      const step = await build(sel, () => known(stateFor(sel, f, pending)));
+      was = ed.revision;
+      return step;
+    });
+    // 칸 고르기는 글 선택이 아니다: 커서 자리에 쌓지 않는다.
+    const picked: { step: BuildResult | null; sent: Promise<EditResult | null> | null; words: ReturnType<typeof onWords> | null } = { step: null, sent: null, words: null };
+    const turn = docView?.withPicked(
+      (cells) => {
+        if (!cells) return void (picked.words = onWords());
+        if (cells === 'lost') picked.step = { error: TABLE_TEXT.lost };
+        if (cells === 'lost' || !picked.step || !('cmd' in picked.step)) return;
+        was = ed.revision;
+        picked.sent = ed.applyBatch(toCells(picked.step.cmd, cells), true);
+      },
+      async (cells) => {
+        picked.step = await build({ start: cells[0].from, end: cells[0].to, cell: true }, () => known(f.now(cells)));
+      },
+    );
+    if (turn) await turn;
+    const words = turn && !picked.words ? null : await (picked.words ?? onWords());
+    const b = words ? words.step : picked.step;
+    if (!b) return false;
     if ('error' in b) {
       tell(f.docId, '', b.error);
       return false;
     }
     if ('pending' in b) {
-      if (out.ok) tell(f.docId, b.say);
-      return out.ok;
+      if (words?.ok) tell(f.docId, b.say);
+      return words?.ok ?? false;
     }
-    if (!out.result) return false;
-    const msg = f.say(out.result, f.docId === store.activeId ? b.say : undefined);
+    const result = words ? words.result : await picked.sent;
+    if (!result) return false;
+    const said = result.revision !== was ? b.say : (b.same ?? (noLetters(b.cmd, state) ? FORMAT_TEXT.noLetters : b.say));
+    const msg = f.say(result, f.docId === store.activeId ? said : undefined);
     if (msg) say(ofDoc(f.docId, msg), 4000);
     return true;
   }
@@ -1315,7 +1331,7 @@
       // 글에 할 일도 이 차례에 세운다: 뒤에 누른 자리로 가면 그곳의 서식을 기억하고 만다.
       if (!cells || (act === 'toggle' && !painter.holds)) return void (queued = onWords());
       const out = cells === 'lost' ? { error: TABLE_TEXT.lost } : painter.cells(cells);
-      sent = 'error' in out ? Promise.resolve(null) : ed.applyBatch(out.cmds);
+      sent = 'error' in out ? Promise.resolve(null) : ed.applyBatch(out.cmds, true);
       if ('error' in out) tell(docId, '', out.error);
     });
     if (turn) {
@@ -1352,15 +1368,11 @@
   /** 막대·목록의 모양 명령(`/크기 12` → name `크기`, arg `12`). 실행했으면 true(막대를 비운다). */
   async function runFormat(name: string, arg: string): Promise<boolean> {
     if (docCaps(tab?.format).blocks && isBlockCmdName(name)) return runBlock(name, arg);
-    if (name === '취소선' && docCaps(tab?.format).format) {
-      say(unknownCommandText(name), 5000);
-      return false;
-    }
     const g = formatTarget(isMarkCmdName(name));
     if (!g) return false;
     const { ed, f, docId } = g;
-    return applyFormat(ed, f, async (sel, pending) => {
-      const [state, catalog] = await Promise.all([stateFor(docId, sel, f, pending), f.ensureCatalog(ed.revision)]);
+    return applyFormat(ed, f, async (sel, now) => {
+      const [state, catalog] = await Promise.all([now(), f.ensureCatalog(ed.revision)]);
       const cat: DocCatalog | null = catalog ?? f.catalog;
       // 글꼴을 바꿀 수 없는 문서: 핵심부가 거절할 것을 미리 알린다(문구는 핵심부와 같다).
       if (name === '글꼴' && cat?.fontAddable === false) return { error: FORMAT_TEXT.fontNotAllowed };
@@ -1401,7 +1413,7 @@
     // settle은 확정 글을 곧바로(첫 기다림 전에) 줄에 넣는다. 줄이 비기를 기다리지 않는다: 모양 명령도 줄에서 차례를 지킨다.
     if (composing) void docView?.settle(true);
     try {
-      await applyFormat(ed, f, async (sel, pending) => actionCmd(a, sel, await stateFor(docId, sel, f, pending), f.catalog));
+      await applyFormat(ed, f, async (sel, now) => actionCmd(a, sel, await now(), f.catalog));
     } catch (e) {
       onerr(e);
     }
@@ -1416,7 +1428,6 @@
     const a = formatKey(k, isMac);
     const t = tab;
     if (!a || !t || t.status.state !== 'ready' || !docView?.canFormat()) return false;
-    if (a.t === 'toggle' && a.key === 'strike' && !docCaps(t.format).marks) return false; // 마크다운에만 있는 모양이다.
     e.preventDefault();
     if (!t.status.editable.editable) {
       onbar();

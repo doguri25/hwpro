@@ -758,11 +758,11 @@ describe('첫 문단에 표가 둘인 문서: 쪽 번호와 머리말이 표의 
     await h.cell(1, 0);
     await h.press('F5');
     await h.press('ArrowRight', { shiftKey: true });
-    expect(h.view.pickedCells()).toHaveLength(2);
+    expect(await h.view.pickedCells()?.read()).toHaveLength(2);
     expect(h.at()).toEqual([0, 1]);
     await h.pick(SPOT);
     expect(h.at()).toEqual([1, 2]);
-    expect(h.view.pickedCells()?.map((c) => c.from.cell[0].control)).toEqual([2, 2]);
+    expect((await h.view.pickedCells()?.read())?.map((c) => c.from.cell[0].control)).toEqual([2, 2]);
     await h.press('Delete');
     expect(h.texts()).toEqual([TOP, ['1', '2', '', '']]);
     await h.press('z', { ctrlKey: true });
@@ -778,7 +778,7 @@ describe('첫 문단에 표가 둘인 문서: 쪽 번호와 머리말이 표의 
     await h.pick(SPOT);
     await h.press('z', { ctrlKey: true });
     expect(h.at()).toEqual([0, 1]);
-    expect(h.view.pickedCells()?.map((c) => c.from.cell[0].control)).toEqual([1]);
+    expect((await h.view.pickedCells()?.read())?.map((c) => c.from.cell[0].control)).toEqual([1]);
     await h.press('z', { ctrlKey: true, shiftKey: true });
     expect(h.at()).toEqual([1, 2]);
     await h.press('Delete');

@@ -6,7 +6,7 @@ import type { DocTab } from '../docs/docs.svelte';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { BOX_TEXT } from '../edit/zoneText';
 import { FormatSession } from '../format/formatSession.svelte';
-import type { CharProps } from '../protocol';
+import type { CharProps, TableCellBox } from '../protocol';
 import { sendTable, type TableHost } from '../table/tableRoutes';
 import { TableSession } from '../table/tableSession.svelte';
 import DocView from './DocView.svelte';
@@ -183,7 +183,7 @@ const NUMBER_TOOL = '[aria-label="쪽 번호"]';
 
 /** 표의 둘째 줄 첫 칸과 둘째 칸의 금 위에 글상자가 놓인 문서. 상자의 첫 글자를 눌러 옆 칸까지 끌면 `picked`가 골라져야 한다. */
 async function overTable() {
-  let d = { x: 0, y: 0, w: 0 };
+  let d = {} as TableCellBox;
   const h = await setup(async (f) => {
     const id = f.addTableSample('t.hwp').docId;
     d = (await f.tables(id, [0])).pages[0].tables[0].cells.find((c) => c.row === 1 && c.col === 0)!;
@@ -198,7 +198,7 @@ async function overTable() {
     const real = h.fake[name].bind(h.fake) as (...a: unknown[]) => Promise<unknown>;
     vi.spyOn(h.fake, name).mockImplementation((async (...a: unknown[]) => (await new Promise((r) => setTimeout(r, 120)), real(...a))) as never);
   };
-  return { ...h, texts, x, y, left: d.x + 10, picked, slow, rest: '상자의글자입니다'.slice(picked.length) };
+  return { ...h, texts, x, y, left: d.x + 10, cell: d, picked, slow, rest: '상자의글자입니다'.slice(picked.length) };
 }
 
 test('표 위의 상자에서 칸 경계를 넘겨 끌어도 상자의 글을 고른다', async () => {
@@ -343,7 +343,7 @@ describe('표 위의 상자를 끌다가 답보다 먼저 뗀다', () => {
       h.send('pointermove', h.x + 61, h.y, { buttons: 1 });
       h.send('pointerup', h.x + 61, h.y);
       await h.settle(500);
-      expect([first, h.view.pickedCells()?.length ?? 0, h.editor.selectionText]).toEqual([first, first === '칸' ? 0 : 2, first === '칸' ? h.picked : null]);
+      expect([first, (await h.view.pickedCells()?.read())?.length ?? 0, h.editor.selectionText]).toEqual([first, first === '칸' ? 0 : 2, first === '칸' ? h.picked : null]);
       await h.key('Delete');
       await h.settle(200);
       const [, , a, b] = cells;
@@ -365,16 +365,19 @@ describe('표 위의 상자를 끌다가 답보다 먼저 뗀다', () => {
 
   test('칸에서 시작한 끌기는 답이 늦어도 칸을 고르고, 떼자마자 누른 Delete는 그 칸들을 비운다', async () => {
     const h = await overTable();
-    h.slow('docHit');
+    // 가짜는 이 표의 칸 누르기를 모르므로 핵심부처럼 누른 칸을 답하게 한다.
+    const { start: pos, x, y } = h.cell;
+    vi.spyOn(h.fake, 'docHit').mockImplementation(async () => (await new Promise((r) => setTimeout(r, 120)), { pos, rect: { page: 0, x, y, height: 20 } }));
     const cells = h.texts();
     drag(h, h.left);
-    expect(h.view.pickedCells()).toHaveLength(2);
+    const { left, right } = h.view.pickedCells()!.cells.range;
+    expect(right - left).toBe(1);
     h.send('pointerup', h.x + 61, h.y);
     fast(h, 'Delete');
     await h.typed('뒤');
     await h.settle(300);
-    // 뒤에 친 글은 비운 뒤에 들어간다.
-    expect(h.texts()).toEqual(cells.map((t) => (t === 'D' ? '' : t === 'E' ? '뒤' : t)));
+    // 뒤에 친 글은 비운 뒤에, 누른 칸(커서가 선 칸)에 들어간다.
+    expect(h.texts()).toEqual(cells.map((t) => (t === 'D' ? '뒤' : t === 'E' ? '' : t)));
     expect(h.text()).toEqual(['상자의글자입니다']);
   });
 });

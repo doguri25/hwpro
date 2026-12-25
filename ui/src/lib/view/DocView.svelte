@@ -20,7 +20,7 @@
   // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
-  import type { Backend, Caret, CaretZone, ErrorCode, MarginKind, PageBox, SelRect } from '../protocol';
+  import type { Backend, Caret, CaretZone, CellSel, ErrorCode, MarginKind, PageBox, SelRect } from '../protocol';
   import type { BackendError } from '../backend';
   import { BOTTOM_PAD, TOP_PAD, clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
@@ -57,6 +57,7 @@
   import { onEveryPage } from '../find/findText';
   import { caretBox, matchBoxes, nearestRects, placesFrom, scrollToReveal, toPage, type PagePlace } from '../edit/geometry';
   import type { TextPos } from '../protocol';
+  import type { CellSpan } from '../format/cellFormat';
   import { PictureSession } from '../picture/pictureSession.svelte';
   import PictureLayer from '../picture/PictureLayer.svelte';
   import CaretReader from '../a11y/CaretReader.svelte';
@@ -804,20 +805,21 @@
 
   /**
    * 띠의 단추와 막대의 같은 이름 명령. 했으면 true. 들어가 있지 않거나(`which`: 그것에) 꺼진 것이면 까닭을 알린다. 핵심부가
-   * 거절한 까닭은 편집 세션이 알린다.
+   * 거절한 까닭은 편집 세션이 알린다. `on`은 켜고 끄는 단추를 뒤집지 않고 그 값으로(이미 그 값이면 그대로 둔다).
    */
-  export async function zoneTool(id: ZoneToolId, which?: MarginKind): Promise<boolean> {
+  export async function zoneTool(id: ZoneToolId, which?: MarginKind, on?: boolean): Promise<boolean> {
     const ed = editor;
     const z = ed?.zone;
     if (!ed || !z || (which && which !== z.which)) {
       say(ZONE_TEXT.outside(which));
       return false;
     }
-    const why = zoneTools(z).find((t) => t.id === id)?.why;
-    if (why) {
-      say(why);
+    const tool = zoneTools(z).find((t) => t.id === id);
+    if (tool?.why) {
+      say(tool.why);
       return false;
     }
+    if (on !== undefined && tool?.pressed === on) return true;
     const was = zoneSpot;
     surface?.commitComposition(true);
     surface?.focusInput();
@@ -851,27 +853,32 @@
     pictures?.select(null);
     tables?.clear();
   }
-  /** 고른 칸들의 글 범위(줄 우선). 칸을 고르지 않았으면 null. */
-  export function pickedCells(): { from: TextPos; to: TextPos }[] | null {
-    const sel = tables?.selection;
-    const grid = sel && tables?.grid(sel.table);
-    return sel && grid ? cellsIn(grid, sel.range).map((c) => ({ from: c.start, to: c.end })) : null;
+  /** `sel`의 칸들의 글 범위(줄 우선)를 지금 문서대로 읽는다. 읽지 못하면 null. */
+  async function spansOf(h: TableHost, sel: CellSel): Promise<CellSpan[] | null> {
+    const known = await readCells(h, sel);
+    return known && cellsIn(known.grid, sel.range).map((c) => ({ from: c.start, to: c.end }));
+  }
+  /** 고른 칸들과 그 글 범위를 읽는 길(명령이 제 차례에 읽는 것과 같다). 칸을 고르지 않았으면 null. */
+  export function pickedCells(): { cells: CellSel; read: () => Promise<CellSpan[] | null> } | null {
+    const h = tableHost;
+    const cells = h?.tables.selection;
+    return h && cells ? { cells, read: () => spansOf(h, cells) } : null;
   }
   /**
    * 고른 칸들(앞선 일이 곧 고를 수 있으면 그것까지)에 할 일을 줄에 세운다. 제 차례에 그 칸들의 글 범위를 지금 문서대로 읽어 `act`에
    * 준다. 그 차례에 칸이 골라져 있지 않으면 `null`, 고른 칸을 다시 읽지 못했거나 고르기가 사라졌으면 'lost'. 칸을 고르지 않았으면
-   * 줄에 세우지 않고 그 자리에서 false(부르는 쪽이 이어서 줄에 세운다).
+   * 줄에 세우지 않고 그 자리에서 false(부르는 쪽이 이어서 줄에 세운다). `ready`는 칸들을 읽은 뒤 `act`에 앞서 기다릴 일이다.
    */
-  export function withPicked(act: (cells: { from: TextPos; to: TextPos }[] | 'lost' | null) => void): Promise<void> | false {
+  export function withPicked(act: (cells: CellSpan[] | 'lost' | null) => void, ready?: (cells: CellSpan[]) => Promise<unknown>): Promise<void> | false {
     const h = tableHost;
     if (!h || (!h.tables.selection && !h.tables.coming)) return false;
     const n = h.tables.moment();
-    let cells: { from: TextPos; to: TextPos }[] | 'lost' | null = null;
+    let cells: CellSpan[] | 'lost' | null = null;
     return h.editor.inTurn(
       async () => {
         const sel = h.tables.seen(n);
-        const known = sel && (await readCells(h, sel));
-        cells = known ? cellsIn(known.grid, sel.range).map((c) => ({ from: c.start, to: c.end })) : sel || h.tables.lostAt(n) ? 'lost' : null;
+        cells = (sel && (await spansOf(h, sel))) ?? (sel || h.tables.lostAt(n) ? 'lost' : null);
+        if (Array.isArray(cells)) await ready?.(cells);
       },
       () => act(cells),
     );

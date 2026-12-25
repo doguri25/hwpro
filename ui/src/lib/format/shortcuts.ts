@@ -4,7 +4,6 @@ import type { Align } from '../protocol';
 import { shortcutLetter } from '../keys';
 
 export type FormatAction =
-  /** `strike`는 마크다운에서만 듣는다(부르는 쪽이 가린다). */
   | { t: 'toggle'; key: 'bold' | 'italic' | 'underline' | 'strike' }
   | { t: 'step'; key: 'size' | 'spacing' | 'ratio' | 'line'; by: number }
   | { t: 'align'; value: Align }

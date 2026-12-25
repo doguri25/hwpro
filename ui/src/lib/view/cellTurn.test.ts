@@ -4,6 +4,8 @@ import { describe, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import { FAKE_MODEL } from '../backend.fake';
 import type { DocTables, EditCmd, TextPos } from '../protocol';
+import { FORMAT_DEBOUNCE_MS } from '../format/formatSession.svelte';
+import { FORMAT_TEXT } from '../format/formatText';
 import { TABLE_TEXT } from '../table/tableText';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { clip, commit, compose, key, sleep, tabApps, type, type TestApp } from './tabFixture';
@@ -41,6 +43,11 @@ const hangul = (t: string, ms = 0) => async (s: TestApp) => {
 };
 const undo = press('z', { ctrlKey: true });
 const cell = (r: number, c: number) => (s: TestApp) => s.pressCell(r, c);
+/** 그 칸 글의 맨 앞을 누른다. */
+const front = (r: number, c: number) => async (s: TestApp) => {
+  const b = await s.box(r, c);
+  s.press(b.x + b.w * 0.25, b.y + b.h / 2);
+};
 const copy = (how: 'copy' | 'cut') => (s: TestApp) => {
   const { store } = clip(s.ta(), how);
   if (store['text/plain'] !== undefined) os().board = store['text/plain'];
@@ -66,6 +73,9 @@ const CASES: [string, ((s: TestApp) => unknown)[]][] = [
   ['붙인 칸을 낱말 지우기로 지운다', [paste(GRID), press('Backspace', { ctrlKey: true })]],
   ['붙인 뒤 치면 고르기가 풀리고 커서 칸에 들어간다', [paste(GRID), chars('가'), chars('나')]],
   ['붙인 뒤 화살표는 고른 칸을 옮긴다', [paste(GRID), press('ArrowRight'), press('Delete')]],
+  ['붙인 뒤 고르기를 옮겨 지우고 친다', [paste(GRID), press('ArrowRight'), press('Delete'), chars('가')]],
+  ['고르기를 옆 칸으로 옮겨 지우고 친다', [chars('나다'), press('F5'), press('ArrowRight'), press('Delete'), chars('가')]],
+  ['빈 칸을 골라 지우고 친다', [press('F5'), press('ArrowRight'), press('Delete'), press('Delete'), chars('가')]],
   ['붙인 뒤 고르기를 넓혀 지운다', [paste('ㄷ'), press('F5'), press('ArrowRight', { shiftKey: true }), press('Delete')]],
   ['붙인 뒤 Esc를 누르고 친다', [paste(GRID), press('Escape'), chars('가')]],
   ['붙인 뒤 Tab을 누르고 친다', [paste(GRID), press('Tab'), chars('가')]],
@@ -199,6 +209,338 @@ test('서식을 기억하자마자 칸을 골라 붙이면 고른 칸마다 입�
   const want = await run(0, 0, true);
   expect([want.put.length, want.kept]).toEqual([2, 1]);
   for (const [edit, ask] of DELAYS) expect(await run(edit, ask, false), `고침 ${edit}ms, 물음 ${ask}ms`).toEqual(want);
+});
+
+/** 막대에 명령을 쳐서 보낸다. */
+const order = (text: string) => (s: TestApp) => {
+  const el = document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
+  el.focus();
+  el.value = text;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  key(el, 'Enter');
+  void s;
+};
+const edits = (s: TestApp) => s.fake.calls.filter((c) => c.name === 'doc_edit').map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+
+test('칸을 고르고 낸 모양 명령은 고른 칸마다 한 묶음으로 입히고, 다시 내면 끈다', async () => {
+  for (const [edit, ask] of DELAYS) {
+    const s = await setup({ edit, ask });
+    s.pressCell(1, 0);
+    await s.calm(8);
+    chars('가')(s);
+    drag([1, 0], [1, 1])(s);
+    await s.calm(12);
+    const from = edits(s).length;
+    const steps: [(s: TestApp) => unknown, string, object][] = [
+      [press('b', { ctrlKey: true, code: 'KeyB' }), '굵게 켬', { bold: true }],
+      [press('b', { ctrlKey: true, code: 'KeyB' }), '굵게 끔', { bold: false }],
+      [order('/형광펜 노랑'), '형광펜 노랑', { shade: '#ffff00' }],
+      [order('/형광펜 없음'), '형광펜을 지웠습니다.', { shade: 'none' }],
+      [order('/가운데'), '가운데 정렬', { align: 'center' }],
+    ];
+    const seen = [];
+    for (const [f, , ] of steps) {
+      f(s);
+      await s.calm(12);
+      seen.push(s.notice());
+    }
+    expect(seen).toEqual(steps.map(([, says]) => says));
+    // 묶음 하나가 명령 하나다. 합친 칸 하나와 옆 칸 하나가 있는 표의 둘째 줄: 고른 칸은 둘이다.
+    expect(edits(s).slice(from).map((cmds) => cmds.map((c) => [(c as { start: TextPos }).start.cell[0].cell, (c as { props: object }).props]))).toEqual(
+      steps.map(([, , props]) => [[2, props], [3, props]]),
+    );
+    // 다음에 칠 글의 모양으로 쌓이지 않았다.
+    press('Escape')(s);
+    chars('나')(s);
+    await s.calm(12);
+    expect(edits(s).at(-1)!.map((c) => c.kind)).toEqual(['InsertText']);
+    await s.close();
+    document.body.innerHTML = '';
+  }
+});
+
+/** 막대에 `text`를 쳐 둔 채, 목록에서 이름이 `name`인 줄. */
+const listed = async (s: TestApp, name: string, text = '/') => {
+  const el = document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
+  el.focus();
+  el.value = text;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  await s.flush(FORMAT_DEBOUNCE_MS + 20);
+  await s.calm(8);
+  const row = [...document.querySelectorAll<HTMLElement>('[data-testid="command-list"] [role="option"]')].find((r) => r.querySelector('.name')!.textContent === `/${name}`)!;
+  return { row, value: row.querySelector('.value')?.textContent ?? '', shut: row.getAttribute('aria-disabled') === 'true' };
+};
+const bold = press('b', { ctrlKey: true, code: 'KeyB' });
+
+test('칸을 고르면 명령 목록의 지금 값은 고른 칸들의 것이다: 보이는 켬·끔과 그 줄이 할 일이 같다', async () => {
+  const s = await setup({ edit: 0, ask: 0 });
+  s.pressCell(1, 0);
+  for (const f of [press('F5'), bold]) (f(s), await s.calm(8));
+  // 첫 칸만 굵다.
+  expect(await listed(s, '굵게')).toMatchObject({ value: '켬', shut: false });
+  press('ArrowRight', { shiftKey: true })(s);
+  const both = await listed(s, '굵게');
+  expect(both.value).toBe('여러 값');
+  both.row.click();
+  await s.calm(12);
+  expect(s.notice()).toBe('굵게 켬');
+  const now = await listed(s, '굵게');
+  expect(now.value).toBe('켬');
+  now.row.click();
+  await s.calm(12);
+  expect([s.notice(), (await listed(s, '굵게')).value]).toEqual(['굵게 끔', '끔']);
+  await s.close();
+});
+
+test('고르기를 다른 칸으로 옮기면 목록도 그 칸의 값이고, 다음에 칠 글의 모양은 얹지 않는다', async () => {
+  const s = await setup({ edit: 0, ask: 0 });
+  s.pressCell(1, 0);
+  await s.calm(8);
+  bold(s); // 커서에서: 다음에 칠 글의 모양으로 쌓인다.
+  await s.calm(8);
+  expect((await listed(s, '굵게')).value).toBe('켬');
+  for (const f of [press('F5'), order('/크기 20'), press('ArrowRight')]) (f(s), await s.calm(8));
+  expect([(await listed(s, '굵게')).value, (await listed(s, '크기')).value]).toEqual(['끔', '10pt']);
+  press('ArrowLeft')(s);
+  expect((await listed(s, '크기')).value).toBe('20pt');
+  await s.close();
+});
+
+test('커서 칸이 잠겼어도 고칠 수 있는 칸을 함께 골랐으면 목록의 모양 줄이 켜져 있다', async () => {
+  const s = await setup({ edit: 0, ask: 0 });
+  s.fake.lockParagraph(s.a, 1);
+  s.fake.openCells.add(3);
+  s.pressCell(1, 0);
+  await s.calm(8);
+  expect((await listed(s, '굵게')).shut).toBe(true);
+  for (const f of [press('F5'), press('ArrowRight', { shiftKey: true })]) (f(s), await s.calm(8));
+  const { row, shut } = await listed(s, '굵게');
+  expect(shut).toBe(false);
+  row.click();
+  await s.calm(12);
+  expect(s.notice()).toContain('굵게 켬');
+  // 잠긴 칸만 고르면 꺼진다.
+  for (const f of [press('Escape'), press('F5')]) (f(s), await s.calm(8));
+  expect((await listed(s, '굵게')).shut).toBe(true);
+  await s.close();
+});
+
+test('글만 고칠 수 있는 표의 칸이면 목록의 스타일 줄만 꺼져 있다', async () => {
+  const s = await setup({ edit: 0, ask: 0 });
+  const rows = async () => [(await listed(s, '굵게')).shut, (await listed(s, '스타일')).shut];
+  s.pressCell(1, 0);
+  await s.calm(8);
+  expect(await rows()).toEqual([false, false]);
+  await s.close();
+  const t = await setup({ edit: 0, ask: 0 });
+  const shut = async () => [(await listed(t, '굵게')).shut, (await listed(t, '스타일')).shut];
+  t.fake.lockParagraph(t.a, 1);
+  for (const c of [2, 3]) t.fake.openCells.add(c);
+  t.pressCell(1, 0);
+  await t.calm(8);
+  expect(await shut()).toEqual([false, true]);
+  for (const f of [press('F5'), press('ArrowRight', { shiftKey: true })]) (f(t), await t.calm(8));
+  expect(await shut()).toEqual([false, true]);
+  // 본문으로 나오면 다시 켜진다.
+  t.pressBody(0);
+  await t.calm(8);
+  expect(await shut()).toEqual([false, false]);
+  await t.close();
+});
+
+test('고른 칸에 모양을 입혀도 커서와 보던 자리, 고른 칸이 그대로다: 이어 친 글은 커서 칸에 들어간다', async () => {
+  const picked = () => document.querySelectorAll('[data-testid="table-cell-sel"]').length;
+  const painter = press('c', { code: 'KeyC', altKey: true });
+  for (const [what, act] of [['굵게', bold], ['서식 붙이기', painter]] as const)
+    for (const [edit, ask] of DELAYS) {
+      const s = await setup({ edit, ask });
+      if (act === painter) {
+        s.pressBody(0);
+        await s.calm(8);
+        painter(s);
+        await s.calm(8);
+      }
+      s.pressCell(1, 0);
+      await s.calm(8);
+      for (const f of [press('F5'), press('ArrowRight', { shiftKey: true }), press('ArrowDown', { shiftKey: true })]) (f(s), await s.calm(8));
+      expect([what, picked()]).toEqual([what, 4]);
+      // 커서가 화면 위로 지나간 자리를 본다.
+      s.view().scrollTop = 700;
+      s.view().dispatchEvent(new Event('scroll'));
+      await s.calm(8);
+      const n = edits(s).length;
+      act(s);
+      await s.calm(12);
+      expect([what, edit, edits(s).slice(n).map((c) => c.length), picked(), s.view().scrollTop]).toEqual([what, edit, [4], 4, 700]);
+      act(s);
+      chars('가')(s);
+      await s.calm(12);
+      expect([what, edit, edits(s).length - n, s.texts()[1][0].endsWith('가'), s.texts()[2][1].endsWith('가'), picked()]).toEqual([what, edit, 3, true, false, 0]);
+      await s.close();
+      document.body.innerHTML = '';
+    }
+});
+
+test('고른 칸을 비우거나 잘라내도 커서는 그 칸에, 보던 자리는 그대로 남는다: 이어 친 글은 커서 칸에 들어간다', async () => {
+  const picked = () => document.querySelectorAll('[data-testid="table-cell-sel"]').length;
+  for (const [what, act] of [['지우기', press('Delete')], ['잘라내기', copy('cut')]] as const)
+    for (const [edit, ask] of DELAYS) {
+      const s = await setup({ edit, ask });
+      // 글 한가운데다: 지운 뒤에는 없는 자리.
+      for (const f of [front(1, 0), chars('나다'), press('F5'), press('ArrowRight', { shiftKey: true }), press('ArrowDown', { shiftKey: true })]) (await f(s), await s.calm(8));
+      s.view().scrollTop = 700;
+      s.view().dispatchEvent(new Event('scroll'));
+      await s.calm(8);
+      act(s);
+      await s.calm(12);
+      const cells = () => [1, 2].map((r) => s.texts()[r].slice(0, 2));
+      expect([what, edit, cells(), picked(), s.view().scrollTop]).toEqual([what, edit, [['', ''], ['', '']], 4, 700]);
+      chars('가')(s);
+      await s.calm(12);
+      expect([what, edit, cells(), picked(), s.notice()]).toEqual([what, edit, [['가', ''], ['', '']], 0, '']);
+      await s.close();
+      document.body.innerHTML = '';
+    }
+});
+
+test('고른 칸을 비우고 치자마자 탭을 떠나도 친 글은 커서 칸에 들어간다', async () => {
+  for (const [edit, ask] of DELAYS) {
+    const s = await setup({ edit, ask });
+    s.pressCell(1, 0);
+    await s.calm(8);
+    drag([1, 0], [2, 1])(s);
+    await s.calm(8);
+    press('Delete')(s);
+    chars('가')(s);
+    s.go('나.hwp');
+    await s.calm(12);
+    expect([edit, [1, 2].map((r) => s.texts()[r].slice(0, 2))]).toEqual([edit, [['가', ''], ['', '']]]);
+    await s.close();
+    document.body.innerHTML = '';
+  }
+});
+
+describe('커서가 없는 칸들을 골라 비우면 이어 친 글은 고르기를 시작한 칸에 들어간다', () => {
+  const [right, down, wide] = [press('ArrowRight'), press('ArrowDown'), { shiftKey: true }];
+  /** 고르기까지의 차례와, 비우고 '가'를 친 뒤의 둘째·셋째 줄. */
+  const PICKS: [string, ((s: TestApp) => unknown)[], string[][]][] = [
+    ['커서를 글 가운데에 두고 옆 칸', [front(1, 0), chars('나다'), press('F5'), right], [['나다D', '가', 'F'], ['G', 'H', 'I']]],
+    ['옆 칸부터 넓힌 네 칸', [press('F5'), right, press('ArrowRight', wide), press('ArrowDown', wide)], [['D', '가', ''], ['G', '', '']]],
+    ['끝 칸에서 거꾸로 넓힌 네 칸', [press('F5'), right, right, down, press('ArrowLeft', wide), press('ArrowUp', wide)], [['D', '', ''], ['G', '', '가']]],
+    ['칸 묶음을 붙인 뒤 옆 칸', [paste(GRID), right], [['ㄷ', '가', 'F'], ['ㅁ', 'ㅂ', 'I']]],
+    ['이미 빈 옆 칸', [cell(1, 1), press('F5'), press('Delete'), cell(1, 0), press('F5'), right], [['D', '가', 'F'], ['G', 'H', 'I']]],
+  ];
+  const rows = (s: TestApp) => s.texts().slice(1);
+  const SOON = { edit: 12, ask: 2 };
+  const ready = async (steps: ((s: TestApp) => unknown)[], delay: { edit: number; ask: number }) => {
+    const s = await setup(delay);
+    s.pressCell(1, 0);
+    await s.calm(8);
+    for (const f of steps) (await f(s), await s.calm(8));
+    return s;
+  };
+  for (const [what, act] of [['지우기', press('Delete')], ['잘라내기', copy('cut')]] as const)
+    for (const [which, steps, want] of PICKS)
+      test(`${what}: ${which}`, async () => {
+        const s = await ready(steps, SOON);
+        // 보던 자리는 그대로다.
+        s.view().scrollTop = 700;
+        s.view().dispatchEvent(new Event('scroll'));
+        await s.calm(8);
+        const picked = look(s, os).cells;
+        act(s);
+        await s.calm(12);
+        expect([s.view().scrollTop, look(s, os).cells]).toEqual([700, picked]);
+        chars('가')(s);
+        await s.calm(12);
+        expect([rows(s), look(s, os).cells, s.notice()]).toEqual([want, [], '']);
+      });
+
+  test('안쪽 표의 칸을 눌러 바깥 칸들을 끌어 고른 때도 누른 바깥 칸에 들어간다', async () => {
+    // 안에 표가 든 칸은 잘라내도 글이 남는다.
+    for (const [what, act, want, said] of [['지우기', press('Delete'), ['가', ''], ''], ['잘라내기', copy('cut'), ['가다', ''], TABLE_TEXT.cutKept(1)]] as const) {
+      const s = await setup(SOON, undefined, (f) => f.addNestedTableSample('가.hwp', 0));
+      const [from, to] = [await s.box(1, 1, 1), await s.box(1, 1)].map((b) => ({ ...s.point(b.x + b.w / 2, b.y + b.h / 2), button: 0, buttons: 1, bubbles: true, cancelable: true }));
+      s.view().dispatchEvent(new PointerEvent('pointerdown', from));
+      await s.calm(8);
+      for (const at of [from, to]) window.dispatchEvent(new PointerEvent('pointermove', at));
+      window.dispatchEvent(new PointerEvent('pointerup', { ...to, buttons: 0 }));
+      await s.calm(8);
+      const picked = look(s, os).cells;
+      expect([what, picked.length, rows(s)[0]]).toEqual([what, 2, ['다', '라']]);
+      s.view().scrollTop = 700;
+      s.view().dispatchEvent(new Event('scroll'));
+      await s.calm(8);
+      act(s);
+      await s.calm(12);
+      expect([what, s.view().scrollTop, look(s, os).cells, s.notice()]).toEqual([what, 700, picked, said]);
+      chars('가')(s);
+      await s.calm(12);
+      expect([what, rows(s)[0]]).toEqual([what, want]);
+      await s.close();
+      document.body.innerHTML = '';
+    }
+  });
+
+  test('치자마자 탭을 떠나도 그렇다', async () => {
+    for (const [which, steps, want] of [PICKS[0], PICKS[PICKS.length - 1]])
+      for (const [edit, ask] of DELAYS) {
+        const s = await ready(steps, { edit, ask });
+        press('Delete')(s);
+        chars('가')(s);
+        s.go('나.hwp');
+        await s.calm(12);
+        expect([which, edit, rows(s)]).toEqual([which, edit, want]);
+        await s.close();
+        document.body.innerHTML = '';
+      }
+  });
+});
+
+test('고른 칸에서 여러 쪽 떨어진 곳을 보며 모양을 거듭 주어도 고른 칸에 들어간다', async () => {
+  const s = await setup({ edit: 0, ask: 0 });
+  s.pressBody(7);
+  await s.calm(8);
+  paste('줄\n'.repeat(120))(s);
+  await s.calm(8);
+  s.pressCell(1, 0);
+  await s.calm(8);
+  for (const f of [press('F5'), press('ArrowRight', { shiftKey: true }), press('ArrowDown', { shiftKey: true })]) (f(s), await s.calm(8));
+  s.view().scrollTop = 6000;
+  s.view().dispatchEvent(new Event('scroll'));
+  await s.calm(8);
+  const n = edits(s).length;
+  for (const want of ['굵게 켬', '굵게 끔', '굵게 켬']) {
+    bold(s);
+    await s.calm(12);
+    expect([want, s.notice(), s.view().scrollTop]).toEqual([want, want, 6000]);
+  }
+  expect(edits(s).slice(n).map((c) => c.length)).toEqual([4, 4, 4]);
+});
+
+test('고른 칸에 글자가 없으면 했다고 하지 않고, 고르기가 사라졌으면 그렇게 알린다', async () => {
+  const s = await setup({ edit: 0, ask: 0 });
+  s.pressCell(1, 0);
+  await s.calm(8);
+  drag([1, 0], [1, 1])(s);
+  await s.calm(8);
+  press('Delete')(s);
+  await s.calm(8);
+  press('b', { ctrlKey: true, code: 'KeyB' })(s);
+  await s.calm(8);
+  expect(s.notice()).toBe(FORMAT_TEXT.noLetters);
+  chars('가')(s);
+  await s.calm(8);
+  drag([1, 0], [1, 1])(s);
+  await s.calm(8);
+  const n = edits(s).length;
+  undo(s);
+  press('b', { ctrlKey: true, code: 'KeyB' })(s);
+  await s.calm(12);
+  expect([edits(s).length, s.notice()]).toEqual([n, TABLE_TEXT.lost]);
+  await s.close();
+  document.body.innerHTML = '';
 });
 
 test('칸을 고른 채 되돌리고 곧바로 붙이면 다른 곳에 넣지 않고 알린다', async () => {
