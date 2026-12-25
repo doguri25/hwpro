@@ -6,7 +6,7 @@
 //! - 저장본을 다시 읽으면 표지가 없다. rhwp는 표지에 따라 쪽을 다르게 나누므로 화면과 저장본의 쪽이 갈려 저장이 거절될 수 있다.
 //! - 고치지 않은 옆 문단의 줄까지 바뀐다.
 //!
-//! 그래서 배치마다 고칠 문단 둘레의 문단들을 잡아 두었다가([`Beside`]), 배치 끝에서 고치기 전과 뒤의 자리를 작은 문서에서 따로 재어
+//! 그래서 글을 고치는 배치마다([`span`]) 고칠 문단 둘레의 문단들을 잡아 두었다가([`Beside`]), 배치 끝에서 고치기 전과 뒤의 자리를 작은 문서에서 따로 재어
 //! ([`Bench`]) 맞춘다([`Watched::settle`]). 고치지 않은 문단은 잰 자리가 달라졌을 때만 줄을 바꾸고, 아니면 받은 줄을 그대로 두고 세로로만
 //! 민다. 줄 없이 받은 문단(다른 도구가 만든 hwpx)에는 줄을 적지 않는다. 되돌릴 때는 잡아 둔 줄을 그대로 놓는다([`Beside::put`]).
 //!
@@ -31,7 +31,7 @@ use super::error::EngineError;
 use super::format::{seg_advance, seg_end, shift_following, Frame};
 use super::host_row::line_of;
 use super::place::page_range;
-use crate::protocol::{EditCmd, PicRef, Placement, TextPos, HU_PER_PX};
+use crate::protocol::{EditCmd, TextPos, HU_PER_PX};
 
 /// 한 쪽에 든 문단보다 넉넉한 수.
 const FAR: usize = 200;
@@ -41,12 +41,10 @@ const CARVED: i32 = 200;
 
 const MADE: u32 = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
 
-/// 명령이 고치는 본문 문단들: (구역, 처음, 끝). 둘째 값은 개체를 새로 놓아 이제껏 개체가 없던 둘레의 줄을 바꿀 수 있는가다. 본문의 줄을
-/// 바꾸지 않는 명령은 `None`이다. 새 명령이 생기면 여기서 정하도록 갈래를 모두 적는다.
-fn span(cmd: &EditCmd) -> Option<((u32, u32, u32), bool)> {
+/// 글을 고치는 명령이 고치는 본문 문단들: (구역, 처음, 끝). 개체 옆의 줄을 맞추지 않는 명령은 `None`이다. 새 명령이 생기면 여기서 정하도록
+/// 갈래를 모두 적는다.
+fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
     let body = |from: &TextPos, to: &TextPos| (from.cell.is_empty() && to.cell.is_empty()).then_some((from.section, from.para, to.para));
-    let object = |r: &PicRef| r.cell.is_empty().then_some((r.section, r.para, r.para));
-    let old = |span| Some((span?, false));
     match cmd {
         cmd if deco::only(cmd) => None,
         EditCmd::InsertText { at, .. }
@@ -54,26 +52,27 @@ fn span(cmd: &EditCmd) -> Option<((u32, u32, u32), bool)> {
         | EditCmd::SplitParagraph { at }
         | EditCmd::PageBreak { at, .. }
         | EditCmd::PasteRich { at, .. }
-        | EditCmd::TableCreate { at, .. }
-        | EditCmd::MakeNote { at, .. } => old(body(at, at)),
+        | EditCmd::MakeNote { at, .. } => body(at, at),
         // 커서가 각주 안이면 `at`은 그 각주를 단 문단이다. 표 칸에 달린 각주는 길이 더 깊다.
         EditCmd::DropNote { at, control } => {
             let on_body = at.cell.is_empty() || control.is_none() && at.cell.len() == 1;
-            old(on_body.then_some((at.section, at.para, at.para)))
+            on_body.then_some((at.section, at.para, at.para))
         }
-        EditCmd::JoinWithPrevious { at } => old(body(at, at).map(|(s, _, para)| (s, para.saturating_sub(1), para))),
+        EditCmd::JoinWithPrevious { at } => body(at, at).map(|(s, _, para)| (s, para.saturating_sub(1), para)),
         EditCmd::DeleteRange { from: start, to: end }
         | EditCmd::ReplaceRange { start, end, .. }
         | EditCmd::FormatChars { start, end, .. }
         | EditCmd::FormatParas { start, end, .. }
         | EditCmd::ApplyStyle { start, end, .. }
         | EditCmd::PasteFormat { start, end, .. }
-        | EditCmd::SetBlockKind { start, end, .. } => old(body(start, end)),
-        // rhwp는 어떤 놓임으로 넣든 먼저 둘러싸기로 놓는다.
-        EditCmd::InsertPicture { at, .. } => Some((body(at, at)?, true)),
-        EditCmd::SetPicture { target, placement, .. } => Some((object(target)?, *placement == Some(Placement::Wrap))),
-        EditCmd::DeletePicture { target } => old(object(target)),
-        EditCmd::TableDelete { table } => old(object(table)),
+        | EditCmd::SetBlockKind { start, end, .. } => body(start, end),
+        // 개체와 표를 놓고 바꾸고 지운 둘레는 rhwp가 놓은 대로 둔다. 맞추면 글이나 다른 개체가 그림과 새로 겹치는 문서가 있다
+        // (`tests/beside_gate.rs`). 이 명령들은 한 요청에 혼자 오므로 글 고침과 섞이지 않는다.
+        EditCmd::InsertPicture { .. }
+        | EditCmd::SetPicture { .. }
+        | EditCmd::DeletePicture { .. }
+        | EditCmd::TableCreate { .. }
+        | EditCmd::TableDelete { .. } => None,
         // 표 안만 고친다. 표의 높이가 달라져 뒤 문단이 개체 옆에 들거나 나는 것은 맞추지 않는다.
         EditCmd::TableInsertRow { .. }
         | EditCmd::TableInsertCol { .. }
@@ -203,6 +202,8 @@ pub(crate) struct Beside {
     /// 구역의 문단 수.
     count: usize,
     frames: Vec<Frame>,
+    /// 그 뒤 두 쪽 높이만큼의 문단들([`beyond`]). 되돌리는 역연산도 rhwp가 하므로 거기까지 깎일 수 있다.
+    beyond: Vec<Frame>,
     /// 바로 뒤 문단의 세로 자리.
     next: Option<i32>,
     /// 줄에 적힌 세로 자리에 더하면 쪽 맨 위에서 센 자리가 되는 값.
@@ -216,13 +217,13 @@ impl Beside {
     pub(super) fn of<'a>(core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd>) -> Vec<Beside> {
         let mut found: Vec<(u32, usize, usize)> = Vec::new();
         for cmd in cmds {
-            let Some(((s, from, to), makes)) = span(cmd) else { continue };
+            let Some((s, from, to)) = span(cmd) else { continue };
             let (from, to) = (from as usize, to as usize);
             let inside = |(z, first, end): &(u32, usize, usize)| *z == s && *first <= from && to < *end;
             let Some(section) = core.document().sections.get(s as usize).filter(|_| !found.iter().any(inside)) else { continue };
             let Some(changed) = section.paragraphs.get(from..=to) else { continue };
             let near = host_near(&section.paragraphs, from);
-            if near.is_none() && !makes && !changed.iter().any(hosts) {
+            if near.is_none() && !changed.iter().any(hosts) {
                 continue;
             }
             let first = near.map_or(from, |h| h.min(from));
@@ -250,13 +251,15 @@ impl Beside {
         let host = paras.iter().position(hosts);
         let mut lost = (0..paras.len()).filter(|k| host.is_some_and(|h| h < *k) && parted(paras, *k)).peekable();
         let seats = lost.peek().map(|_| Seats::of(core, s, first..end)).unwrap_or_default();
+        let beyond: Vec<Frame> = beyond(section, end).iter().map(Frame::of).collect();
         Some(Beside {
             drawn: lost.filter_map(|k| Some((k, seats.beside(first, paras, k)?))).collect(),
             section: s,
             first: first as u32,
             count: section.paragraphs.len(),
             frames: paras.iter().map(Frame::of).collect(),
-            next: section.paragraphs.get(end).and_then(top),
+            next: section.paragraphs.get(end + beyond.len()).and_then(top),
+            beyond,
             lift: lift(core, section, s, first),
         })
     }
@@ -278,13 +281,14 @@ impl Beside {
     pub(super) fn put(&self, core: &mut DocumentCore) -> Result<(), EngineError> {
         let (s, first) = (self.section as usize, self.first as usize);
         let sec = core.document().sections.get(s).filter(|sec| sec.paragraphs.len() == self.count).ok_or_else(EngineError::bad_position)?;
-        let end = first + self.frames.len();
+        let frames = || self.frames.iter().chain(&self.beyond);
+        let end = first + frames().count();
         let next = sec.paragraphs.get(end).and_then(top);
-        if next == self.next && self.frames.iter().zip(&sec.paragraphs[first..]).all(|(f, p)| f.same(p)) {
+        if next == self.next && frames().zip(&sec.paragraphs[first..]).all(|(f, p)| f.same(p)) {
             return Ok(());
         }
         let paras = &mut core.document_mut().sections[s].paragraphs;
-        self.frames.iter().zip(&mut paras[first..]).for_each(|(f, p)| f.put(p));
+        frames().zip(&mut paras[first..]).for_each(|(f, p)| f.put(p));
         shift_following(&mut paras[end..], next, self.next);
         core.refresh_section_native(s).map_err(rhwp_err("되돌리기: 그림 옆 줄"))
     }
@@ -553,15 +557,18 @@ impl Watched {
     }
 }
 
-/// 첫 줄이 `to`에 오게 문단의 줄들을 민다.
+/// 첫 줄이 `to`에 오게 문단의 줄들을 민다. 다음 쪽이나 단으로 넘어가 자리를 다시 세는 줄부터는 그대로 둔다.
 pub(super) fn slide(p: &mut Paragraph, to: i32) {
     let by = top(p).map_or(0, |t| to.saturating_sub(t));
-    let stored = p.source_line_seg_vertical_pos.iter_mut().flatten();
-    p.line_segs.iter_mut().map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y = y.saturating_add(by));
+    let here = 1 + p.line_segs.windows(2).take_while(|w| w[0].vertical_pos <= w[1].vertical_pos).count();
+    let stored = p.source_line_seg_vertical_pos.iter_mut().flatten().take(here);
+    p.line_segs.iter_mut().take(here).map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y = y.saturating_add(by));
 }
 
 /// `k`번 문단이 가질 줄 배치. 지금 것을 그대로 두려면 `None`이다. 세로 자리는 부르는 쪽이 맞춘다.
 fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Bench, after: &mut Bench, made: bool) -> Option<Frame> {
+    // 가르는 개체가 든 문단에 rhwp가 달아 둔 표지는 남긴다. rhwp는 그 표지가 있어야 개체를 그림 아래로 민다.
+    let made = made || parts(p) && marked(p);
     let fresh = |p: &Paragraph| Frame::of(p).stamped(made);
     let carved = |a: &Paragraph, wide: &Paragraph| a.line_segs.iter().zip(&wide.line_segs).any(|(a, w)| a.segment_width + CARVED < w.segment_width);
     let now = after.side(k);
@@ -577,8 +584,8 @@ fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Be
                 // 넣을 때는 옆이었다가 아래로 밀려난 문단에는 rhwp가 잰 줄이라는 표지만 남아 있다.
                 (!made && marked(p)).then(|| fresh(p))
             }
-            // 가르는 개체가 든 문단은 늘 재지 못한 것으로 온다. rhwp는 그 표지가 있어야 개체를 그림 아래로 민다.
-            Side::Unknown => (!made && marked(p) && !parts(p)).then(|| fresh(p)),
+            // 재지 못하는 곳이다. rhwp가 놓은 대로 둔다.
+            Side::Unknown => None,
         };
     };
     let keep = Frame::of(was);
