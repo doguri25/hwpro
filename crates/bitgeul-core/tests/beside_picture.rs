@@ -6,6 +6,7 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{Align, CellStep, CharProps, EditCmd, ParaProps, PicRef, Placement, TextPos};
 use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, png_bytes, slot_fixture, EditFixture, SlotKind};
 use rhwp::model::control::Control;
+use rhwp::model::page::PageAreas;
 use rhwp::model::paragraph::{LineSeg, Paragraph};
 use rhwp::model::shape::VertRelTo;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
@@ -719,4 +720,83 @@ fn a_picture_in_front_does_not_matter() {
         (0..steps).for_each(|_| drop(e.undo(0).expect("되돌리기").expect("기록")));
         assert!(save(&mut e) == o, "{what}: 되돌린 저장본");
     }
+}
+
+/// 두 쪽 넘는 문서. 받은 문서처럼 줄의 세로 자리를 쪽마다 맨 위부터 세고, 쪽은 문단과 문단 사이에서 갈린다.
+fn pages(hwpx: bool) -> Vec<u8> {
+    let mut e = open(&words(false, 0));
+    let core = e.core_mut_for_test();
+    for p in 2..32 {
+        let end = core.document().sections[0].paragraphs[p].text.chars().count();
+        core.split_paragraph_native(0, p, end, None).expect("문단");
+        core.insert_text_native(0, p + 1, 0, &LONG.repeat(6)).expect("글");
+    }
+    let sec = &mut core.document_mut().sections[0];
+    let page = PageAreas::from_page_def_for_page(&sec.section_def.page_def, 1).body_area;
+    let mut y = 0;
+    for p in &mut sec.paragraphs {
+        p.source_line_seg_vertical_pos = None;
+        let high: i32 = p.line_segs.iter().map(|l| l.line_height + l.line_spacing).sum();
+        y = if y + high > page.bottom - page.top { 0 } else { y };
+        for l in &mut p.line_segs {
+            (l.vertical_pos, y) = (y, y + l.line_height + l.line_spacing);
+        }
+    }
+    export(&mut e, hwpx)
+}
+
+/// 쪽 아래쪽에 둘러싸기 그림을 놓아도 그림이 없는 다음 쪽의 줄은 받은 그대로다. rhwp는 쪽의 끝을 보지 않고 다음 쪽 문단까지 비켜 놓는다.
+#[test]
+fn a_low_picture_leaves_the_next_page_alone() {
+    let mut wrong = Vec::new();
+    for hwpx in [false, true] {
+        let o = pages(hwpx);
+        let (was, tops) = (segs(&open(&o)), lines(&open(&o)).iter().map(|p| p[0].1).collect::<Vec<_>>());
+        let next = (1..tops.len()).find(|k| tops[*k] < tops[*k - 1]).expect("다음 쪽");
+        let pages = open(&o).page_count();
+        assert!(pages > 1 && next > 8, "시험 문서 {pages}쪽 {tops:?}");
+        let half = tops[..next].iter().position(|y| *y > tops[next - 1] * 55 / 100).expect("아래쪽 문단");
+        for (name, host, straight) in [("절반 아래", half, false), ("쪽 끝", next - 2, false), ("절반 아래에 바로", half, true), ("쪽 끝에 바로", next - 2, true), ("첫 쪽 위", 2, false)] {
+            let what = format!("hwpx={hwpx} {name} 문단 {host}");
+            let mut e = open(&o);
+            let picture = e.put_picture(png_bytes(30, 30)).expect("그림").name;
+            let put = |placement| EditCmd::InsertPicture { at: at(host as u32, 0), name: picture.clone(), width: Some(12_000), height: Some(12_000), placement };
+            let mut steps = 1;
+            if straight {
+                e.apply(&[put(Placement::Wrap)], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            } else {
+                e.apply(&[put(Placement::Inline)], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let set = EditCmd::SetPicture { target: object(&e, is_pic), width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Wrap) };
+                e.apply(&[set], 10_000).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                steps = 2;
+            }
+            let now = segs(&e);
+            let changed: Vec<usize> = (next..was.len()).filter(|k| now[*k] != was[*k]).collect();
+            if !changed.is_empty() {
+                wrong.push(format!("{what}: 다음 쪽 {next}부터 바뀐 문단 {changed:?} {:?} 처음 {:?}", &lines(&e)[changed[0]], &lines(&open(&o))[changed[0]]));
+            }
+            if now[host + 1].iter().chain(&now[host]).all(|l| l.column_start == 0) {
+                wrong.push(format!("{what}: 비켜 가지 않음"));
+            }
+            if !saved_alike(&mut e, &what) {
+                wrong.push(format!("{what}: 저장본의 줄"));
+            }
+            // 그 뒤의 글을 쳐도 다음 쪽은 그대로다.
+            e.apply(&[typed(host as u32 + 1, 3, "가")], 20_000).expect("치기");
+            let typed: Vec<usize> = (next..was.len()).filter(|k| segs(&e)[*k] != was[*k]).collect();
+            if !typed.is_empty() {
+                wrong.push(format!("{what}: 친 뒤 바뀐 문단 {typed:?}"));
+            }
+            e.undo(0).expect("되돌리기").expect("기록");
+            (0..steps).for_each(|_| drop(e.undo(0).expect("되돌리기").expect("기록")));
+            if segs(&e) != was || save(&mut e) != o {
+                wrong.push(format!("{what}: 되돌린 저장본"));
+            }
+            (0..steps).for_each(|_| drop(e.redo(0).expect("다시 하기").expect("기록")));
+            if segs(&e) != now {
+                wrong.push(format!("{what}: 다시 한 줄"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }

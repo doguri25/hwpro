@@ -27,7 +27,7 @@ use rhwp::DocumentCore;
 
 use super::edit::rhwp_err;
 use super::error::EngineError;
-use super::format::{seg_end, shift_following, Frame};
+use super::format::{seg_advance, seg_end, shift_following, Frame};
 use super::host_row::line_of;
 use super::place::page_range;
 use crate::protocol::{EditCmd, PicRef, Placement, TextPos, HU_PER_PX};
@@ -254,7 +254,8 @@ impl Beside {
         let (first, end) = (self.first as usize, self.first as usize + self.frames.len());
         let was = core.document().sections.get(self.section as usize)?.paragraphs.get(first..end)?.to_vec();
         let now = (self.first..end as u32).map(Some).collect();
-        Some(Watched { section: self.section, first: self.first, end: end as u32, lift: self.lift, drawn: self.drawn.clone(), now, was: Kept(was) })
+        let section = &core.document().sections[self.section as usize];
+        Some(Watched { section: self.section, first: self.first, end: end as u32, lift: self.lift, drawn: self.drawn.clone(), now, was: Kept(was), beyond: Kept(beyond(section, end)) })
     }
 
     /// 되돌린 문단들에 잡아 둔 줄을 그대로 놓고, 뒤 문단을 그만큼 되민다. 다시 재지 않는다.
@@ -271,6 +272,20 @@ impl Beside {
         shift_following(&mut paras[end..], next, self.next);
         core.refresh_section_native(s).map_err(rhwp_err("되돌리기: 그림 옆 줄"))
     }
+}
+
+/// `end`번부터 두 쪽 높이만큼의 문단. rhwp는 쪽의 끝을 보지 않고 개체의 높이가 다할 때까지 뒤 문단을 비켜 놓고, 그림 문단의 줄이 모두 rhwp가
+/// 잰 것이면 비켜 갈 자리를 그림 문단의 자리만큼 더 아래로 셈한다.
+fn beyond(section: &Section, end: usize) -> Vec<Paragraph> {
+    let (above, below) = body_rows(section);
+    let mut room = 2 * i64::from(below - above);
+    let rows = |p: &Paragraph| p.line_segs.iter().map(|l| i64::from(seg_advance(l))).sum::<i64>();
+    let within = |p: &&Paragraph| {
+        let more = room > 0;
+        room -= rows(p);
+        more
+    };
+    section.paragraphs[end..].iter().take(FAR).take_while(within).cloned().collect()
 }
 
 /// `first`번 문단의 줄에 적힌 자리에 더하면 쪽 맨 위에서 센 자리가 되는 값. 한/글이 적은 줄은 이미 그 자리다. rhwp가 줄을 잰 문서는 구역의
@@ -351,6 +366,8 @@ pub(super) struct Watched {
     /// `was`의 문단마다 지금 번호. 사라졌으면 `None`이다.
     now: Vec<Option<u32>>,
     was: Kept,
+    /// `end`부터의 문단들([`beyond`]). 개체 옆이 아니므로 재지 않고, rhwp가 줄을 바꾸었으면 도로 놓는다.
+    beyond: Kept,
 }
 
 impl Watched {
@@ -360,10 +377,16 @@ impl Watched {
 
     /// 최상위 문단 `gone`개가 `at`에서 사라지고 그 자리에 `new`개가 생겼다. 첫 문단이 앞 문단에 합쳐졌으면 그 문단부터 본다.
     pub(super) fn shift(&mut self, section: u32, at: u32, gone: u32, new: u32) {
-        if self.section != section || at > self.end {
+        if self.section != section {
+            return;
+        }
+        if at > self.end {
+            self.beyond.0.truncate((at - self.end) as usize);
             return;
         }
         let past = at + gone;
+        let over = (past.saturating_sub(self.end) as usize).min(self.beyond.0.len());
+        self.beyond.0.drain(..over);
         let moved = |k: u32| k - gone + new;
         for k in &mut self.now {
             *k = k.filter(|k| !(at..past).contains(k)).map(|k| if k >= past { moved(k) } else { k });
@@ -384,7 +407,8 @@ impl Watched {
         let was = &self.was.0;
         let origin = |k: usize| self.now.iter().position(|n| *n == Some((first + k) as u32));
         let whole = live.len() == was.len();
-        if whole && live.iter().zip(was).enumerate().all(|(k, (p, was))| origin(k) == Some(k) && same_words(was, p) && Frame::of(was).same(p)) {
+        let spilled = self.spilled(&section.paragraphs);
+        if whole && spilled == 0 && live.iter().zip(was).enumerate().all(|(k, (p, was))| origin(k) == Some(k) && same_words(was, p) && Frame::of(was).same(p)) {
             return Ok(false);
         }
         if !live.iter().chain(was).any(hosts) {
@@ -453,17 +477,46 @@ impl Watched {
         }
         let paras = &mut core.document_mut().sections[s].paragraphs;
         let (head, rest) = paras.split_at_mut(end);
-        let changed = settled.iter().zip(&head[first..]).any(|(new, old)| !Frame::of(new).same(old));
+        let changed = spilled > 0 || settled.iter().zip(&head[first..]).any(|(new, old)| !Frame::of(new).same(old));
         if changed {
             head[first..].iter_mut().zip(&settled).for_each(|(p, new)| Frame::of(new).put(p));
         }
         if let Some((old, new)) = prev {
-            shift_following(rest, Some(old), Some(new));
+            let (spilt, rest) = rest.split_at_mut(spilled);
+            // 도로 놓은 문단들은 받은 자리에서, 그 뒤는 rhwp가 이은 자리에서 민다.
+            let last = |list: &[Paragraph], end: i32| list.iter().rev().find_map(seg_end).unwrap_or(end);
+            let from = last(spilt, old);
+            spilt.iter_mut().zip(&self.beyond.0).for_each(|(p, was)| Frame::of(was).put(p));
+            shift_following(spilt, Some(last(was, new)), Some(new));
+            let to = last(spilt, new);
+            shift_following(rest, Some(from), Some(to));
         }
         if changed {
             core.refresh_section_native(s).map_err(rhwp_err("그림 옆 줄 맞추기"))?;
         }
         Ok(changed || drew)
+    }
+
+    /// [`beyond`]에서 rhwp가 줄이나 쪽 나눔을 바꾼 문단까지의 수. 세로로 밀기만 했으면 0이다.
+    fn spilled(&self, paras: &[Paragraph]) -> usize {
+        let end = self.end as usize;
+        let flat = |p: &Paragraph| p.line_segs.iter().map(|l| LineSeg { vertical_pos: l.vertical_pos - p.line_segs[0].vertical_pos, ..l.clone() }).collect::<Vec<_>>();
+        let gap = |before: Option<&Paragraph>, p: &Paragraph| Some(top(p)?.saturating_sub(seg_end(before?)?));
+        let mut spilled = 0;
+        let mut prev = (self.was.0.last(), end.checked_sub(1).and_then(|k| paras.get(k)));
+        for (k, (was, now)) in self.beyond.0.iter().zip(paras.get(end..).unwrap_or_default()).enumerate() {
+            if !same_words(was, now) {
+                break;
+            }
+            // 새 쪽에서 시작하던 문단은 앞 문단의 끝이 달라져도 그 자리다.
+            let turned = |g: Option<i32>| g.is_some_and(|g| g < 0);
+            let (a, b) = (gap(prev.0, was), gap(prev.1, now));
+            if flat(was) != flat(now) || turned(a) != turned(b) || !turned(a) && a != b && k > 0 {
+                spilled = k + 1;
+            }
+            prev = (Some(was), Some(now));
+        }
+        spilled
     }
 
     /// 앞 문단들(`ready`)을 정한 대로 놓고 다음 문단을 `to`에 이은 뒤 쪽을 나누어, 문단들이 그려진 자리를 본다.

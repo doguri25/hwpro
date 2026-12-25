@@ -812,7 +812,7 @@ struct Window {
 }
 
 /// 줄 한 개의 세로 전진량(rhwp `recalculate_section_vpos`의 `seg_advance`와 같은 셈).
-fn seg_advance(ls: &LineSeg) -> i32 {
+pub(super) fn seg_advance(ls: &LineSeg) -> i32 {
     let height = if ls.line_height > ls.text_height && ls.text_height > 0 { ls.text_height } else { ls.line_height };
     height.saturating_add(ls.line_spacing)
 }
