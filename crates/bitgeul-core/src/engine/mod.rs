@@ -19,6 +19,7 @@ mod check;
 mod compose;
 mod control_shift;
 pub(crate) mod edit;
+mod erase;
 pub mod error;
 pub mod find;
 pub(crate) mod format;

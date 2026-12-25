@@ -17,7 +17,7 @@ const QUOTE_MAX: usize = 200;
 /// 칸 안의 칸, 글상자 안의 글상자를 이보다 깊이 들어가지 않는다.
 const DEPTH_MAX: usize = 32;
 
-fn is_memo(f: &Field) -> bool {
+pub(super) fn is_memo(f: &Field) -> bool {
     f.field_type == FieldType::Memo || f.command.starts_with("MEMO/")
 }
 

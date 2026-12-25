@@ -17,6 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::caret::{cmp_pos, same_container};
 use super::cell;
+use super::erase;
 use super::error::EngineError;
 use super::format::{self, Saves};
 use super::journal::{EditJournal, JournalSnapshot};
@@ -561,8 +562,7 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
                 .get_char_shape_runs_native(sec, para, a as usize, b as usize)
                 .map_err(rhwp_err("바꿀 글자 모양 구간"))?;
             touch(core, journal, start.section)?;
-            core.replace_text_inheriting_char_shapes_native(sec, para, a as usize, (b - a) as usize, text)
-                .map_err(rhwp_err("바꾸기"))?;
+            erase::replace(core, start, b - a, text).map_err(rhwp_err("바꾸기"))?;
             let caret = at(start, start.para, a + text.chars().count() as u32);
             let old = Piece { text: old_text, runs: old_runs, next_meta: None };
             Ok(Applied {
@@ -902,8 +902,7 @@ fn delete_protected(
         changed = true;
     }
     if plan.end > from.offset {
-        core.delete_text_native(s, p, from.offset as usize, (plan.end - from.offset) as usize)
-            .map_err(|e| (rhwp_err("지우기: 글")(e), changed))?;
+        erase::delete(core, from, plan.end - from.offset).map_err(|e| (rhwp_err("지우기: 글")(e), changed))?;
     }
     Ok(())
 }
@@ -999,13 +998,7 @@ pub(crate) fn exec_undo(
                 return Err(EngineError::edit_failed("되돌리기: 넣은 글 범위가 한 문단이 아님"));
             }
             touch(core, journal, from.section)?;
-            core.delete_text_native(
-                from.section as usize,
-                from.para as usize,
-                from.offset as usize,
-                (to.offset - from.offset) as usize,
-            )
-            .map_err(rhwp_err("되돌리기: 지우기"))?;
+            erase::delete(core, from, to.offset - from.offset).map_err(rhwp_err("되돌리기: 지우기"))?;
             Ok(from.clone())
         }
         Undo::Reinsert { at: start, pieces, looks } => {
@@ -1061,14 +1054,7 @@ pub(crate) fn exec_undo(
             let n = old.text.chars().count() as u32;
             touch(core, journal, start.section)?;
             // 새 글을 옛 글로 바꾼 뒤(메모 범위도 바꾸기 규칙대로 따라간다) 옛 구간을 그대로 입힌다.
-            core.replace_text_inheriting_char_shapes_native(
-                sec,
-                para,
-                start.offset as usize,
-                (end.offset - start.offset) as usize,
-                &old.text,
-            )
-            .map_err(rhwp_err("되돌리기: 바꾸기"))?;
+            erase::replace(core, start, end.offset - start.offset, &old.text).map_err(rhwp_err("되돌리기: 바꾸기"))?;
             let shaped = !core.document().sections[sec].paragraphs[para].char_shapes.is_empty();
             if n > 0 && shaped {
                 core.set_char_shape_runs_native(
