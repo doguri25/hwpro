@@ -179,9 +179,10 @@ pub(crate) fn put_looks(core: &mut DocumentCore, near: &TextPos, looks: &[Look])
     }
     let (sec, para) = (near.section as usize, near.para as usize);
     if near.cell.is_empty() {
-        for run in stale.chunk_by(|a, b| a + 1 == *b) {
-            let (first, last) = (run[0] as usize, run[run.len() - 1] as usize);
-            core.reflow_body_paragraph_range_native(sec, first..last + 1).map_err(rhwp_err("되돌리기: 줄 다시 재기"))?;
+        // 0글자를 지우면 줄만 다시 잰다. `reflow_body_paragraph_range_native`는 줄을 비우고 재어 줄 자리가 0이 되고, 뒤 문단과 잇지도 않는다.
+        // 그러면 다음 고침이 그 0을 고치기 전의 끝으로 알고 뒤 문단들을 민다.
+        for q in stale {
+            core.delete_text_native(sec, q as usize, 0, 0).map_err(rhwp_err("되돌리기: 줄 다시 재기"))?;
         }
         return Ok(());
     }

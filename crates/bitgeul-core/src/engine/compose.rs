@@ -10,7 +10,7 @@ use rhwp::model::paragraph::CharShapeRef;
 use rhwp::{DocumentCore, HwpError};
 
 use super::edit;
-use super::erase;
+use super::erase::{self, Spread};
 use super::error::EngineError;
 use super::host_row::HostRow;
 use super::journal::EditJournal;
@@ -84,7 +84,7 @@ fn take(core: &mut DocumentCore, old: &Composition) -> Result<(), EngineError> {
     let (at, len) = (&old.at, old.len);
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
     if at.cell.is_empty() {
-        erase::delete(core, at, len).map_err(rhwp_err("조합 지우기"))?;
+        erase::delete(core, at, len, Spread::Allow).map_err(rhwp_err("조합 지우기"))?;
     } else {
         core.delete_text_in_cell_by_path(s, p, &cell_path(at), o, len as usize)
             .map(drop)
