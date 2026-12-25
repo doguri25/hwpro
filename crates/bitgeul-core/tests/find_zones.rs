@@ -164,7 +164,7 @@ fn the_note_number_is_not_text() {
     }
 }
 
-/// 미주, 캡션, 세로쓰기 글상자, 칸 안 글상자도 찾되 잠긴 곳이다. 네모는 모른다(물음은 실패하지 않는다). 나머지는 한 번에 바뀐다.
+/// 캡션, 세로쓰기 글상자, 칸 안 글상자도 찾되 잠긴 곳이다. 네모는 모른다(물음은 실패하지 않는다). 나머지는 한 번에 바뀐다. 미주는 바꿀 수 있다.
 #[test]
 fn places_we_cannot_edit_are_locked() {
     for hwpx in FORMATS {
@@ -201,10 +201,11 @@ fn places_we_cannot_edit_are_locked() {
         });
         let mut e = open(&noted);
         let r = find(&mut e, "미주");
-        assert_eq!((r.matches.len(), r.matches[0].zone, r.matches[0].locked), (1, Some(Endnote), true), "hwpx={hwpx}");
-        assert_eq!(e.find_rects(&ranges(&r.matches)).expect("네모").rects, [vec![]], "hwpx={hwpx}");
+        assert_eq!((r.matches.len(), r.matches[0].zone, r.matches[0].locked), (1, Some(Endnote), false), "hwpx={hwpx}");
+        assert_eq!(e.find_rects(&ranges(&r.matches)).expect("네모").rects[0].len(), 1, "hwpx={hwpx}");
         // 미주의 번호도 글이 아니다.
         assert!(find(&mut e, " ").matches.iter().all(|m| m.zone != Some(Endnote) || m.start.offset > 2), "hwpx={hwpx}");
+        assert!(can_replace(&mut e, &r.matches[0]), "hwpx={hwpx}");
     }
 }
 

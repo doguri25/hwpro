@@ -19,6 +19,7 @@ mod check;
 mod compose;
 mod control_shift;
 pub(crate) mod edit;
+mod endnote_lines;
 pub mod error;
 pub mod find;
 pub(crate) mod format;
@@ -701,6 +702,7 @@ impl DocEngine {
         let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: next_look, carry: None };
         self.history.record(&mut self.core, group);
         self.after_change();
+        self.part_endnotes(cmds);
         self.pictures.retain(self.history.picture_names());
         if let Some(spot) = held {
             return Ok(EditResult { skipped, ..self.held_result(spot) });
@@ -1092,6 +1094,7 @@ impl DocEngine {
         let edge = self.history.next_edge(redo).cloned();
         let was = control_shift::section_of(self.history.next_cmds(redo)).map(|s| Controls::of(&self.core, s));
         let held = caret.and_then(|c| self.history.held_caret(redo, c));
+        let inside: Vec<EditCmd> = self.history.next_cmds(true).filter(|c| redo && !edit::start_pos(c).cell.is_empty()).cloned().collect();
         self.begin_batch()?;
         let result = if redo {
             self.history.redo(&mut self.core, &mut self.journal, &self.pictures)
@@ -1109,6 +1112,7 @@ impl DocEngine {
             Ok(None) => Ok(None),
             Ok(Some(pos)) => {
                 self.after_change();
+                self.part_endnotes(&inside);
                 if let Some(spot) = held {
                     return Ok(Some(self.held_result(spot)));
                 }
@@ -1133,6 +1137,11 @@ impl DocEngine {
     /// 문서를 바꾸는 모든 길(`apply`·`undo`·`redo`·`compose`·`clear_composition`)이 끝에 부른다.
     pub(crate) fn after_change(&mut self) {
         self.revision += 1;
+        self.repaint();
+    }
+
+    /// `after_change`에서 수정 번호만 올리지 않는다.
+    fn repaint(&mut self) {
         self.trim_caches();
         match collect_pages(&self.core) {
             Ok(pages) => self.pages = pages,
@@ -1326,7 +1335,7 @@ impl DocEngine {
         EditResult {
             doc_id: String::new(),
             revision: self.revision,
-            caret: Caret { pos, rect, zone, after },
+            caret: Caret { pos, rect, zone, after, shut: None },
             page_count: self.page_count(),
             picture: None,
             skipped: 0,

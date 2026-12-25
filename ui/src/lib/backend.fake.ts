@@ -83,6 +83,7 @@ import type {
   RecentList,
   EditCmd,
   EditResult,
+  EndnoteShut,
   FileReport,
   FindMatch,
   FindOptions,
@@ -200,6 +201,9 @@ export interface FakeMargin {
   mark?: FakeMark;
   /** 글상자만: 쪽 안의 왼쪽 위(px)와 보이는 줄 수. 넘친 줄에는 커서 네모가 없다. */
   frame?: { x: number; y: number; lines: number };
+  /** 각주 대신 미주다(글만 고친다). `shut`은 누르면 답하는 까닭이고, 칸('place')과 문서 배치('layout')면 들어가지 못한다. */
+  end?: boolean;
+  shut?: EndnoteShut;
 }
 
 /** 각주 번호가 달린 자리: 본문이나 본문 표의 칸(`cell` 한 걸음). 칸의 글은 가짜 문서가 고치지 않아 칸의 번호는 움직이지 않는다. */
@@ -215,7 +219,7 @@ const samePath = (a: CellStep[], b: CellStep[]): boolean => JSON.stringify(a) ==
 export type FakeBox = Required<Pick<FakeMargin, 'paras' | 'mark' | 'frame'>> & Pick<FakeMargin, 'locked'>;
 
 /** 가짜 문서의 각주 하나(`setNotes`). 첫 문단의 글은 핵심부처럼 번호 자리표와 빈칸 두 글자로 시작한다. */
-export type FakeNote = Required<Pick<FakeMargin, 'paras' | 'mark'>> & Pick<FakeMargin, 'locked'>;
+export type FakeNote = Required<Pick<FakeMargin, 'paras' | 'mark'>> & Pick<FakeMargin, 'locked' | 'end' | 'shut'>;
 
 /** 새로 만들기와 첫 쪽 감추기의 답(`setZoneRules`). 없으면 만들 수 있고, 구역 정의가 감추지 않는다. */
 export interface FakeZoneRules {
@@ -600,7 +604,7 @@ const MESSAGES = {
   HISTORY_UNREADABLE: '이 모습은 읽을 수 없습니다.',
   RESTORE_BLOCKED: '저장할 수 없는 상태라 돌아가지 않았습니다. 저장 상태를 먼저 확인해 주세요.',
   NO_TRANSCRIPT: '받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.',
-  ZONE_UNSUPPORTED: '머리말·꼬리말·각주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.',
+  ZONE_UNSUPPORTED: '머리말·꼬리말·각주·미주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다.',
 } as const;
 
 const unknownCommand = () =>
@@ -1335,7 +1339,11 @@ export class FakeBackend implements AppBackend {
   private zoneKey(m: EditModel, p: TextPos): { zone?: CaretZone } {
     const zone = this.marginOf(m, p);
     if (!zone) m.zonePage = null;
-    return zone ? { zone: zoneOf(zone) } : {};
+    return zone ? { zone: this.zoneName(m, zone) } : {};
+  }
+
+  private zoneName(m: EditModel, which: Slot): CaretZone {
+    return m.margins?.[which]?.end ? 'endnote' : zoneOf(which);
   }
 
   /** 만들기와 정리(N5 ④). 규칙과 오류 코드는 핵심부 `zone_make`를 따른다. */
@@ -1486,6 +1494,7 @@ export class FakeBackend implements AppBackend {
     for (const c of cmds) {
       let own: EditCmd;
       if ((isNote(which) || which === 'box') && !['InsertText', 'SplitParagraph', 'JoinWithPrevious', 'DeleteRange', 'ReplaceRange', 'FormatChars', 'FormatParas', 'PasteFormat'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
+      if (z.end && ['FormatChars', 'FormatParas', 'PasteFormat'].includes(c.kind)) throw fail('ZONE_UNSUPPORTED');
       if (c.kind === 'InsertText' || c.kind === 'SplitParagraph' || c.kind === 'JoinWithPrevious') own = { ...c, at: inside(c.at) };
       else if (c.kind === 'DeleteRange') own = { ...c, from: inside(c.from), to: inside(c.to) };
       else if (c.kind === 'ReplaceRange' || c.kind === 'FormatChars' || c.kind === 'FormatParas' || c.kind === 'PasteFormat') own = { ...c, start: inside(c.start), end: inside(c.end) };
@@ -3204,7 +3213,9 @@ export class FakeBackend implements AppBackend {
         const at = Math.floor((x - FAKE_MODEL.originX) / FAKE_MODEL.charWidth);
         const pos = this.outer(m, row.slot, afterNumber(row.slot, at0(row.para, Math.max(0, Math.min(at, cpLen(row.text))))));
         m.zonePage = null;
-        return { pos, rect: this.anyRect(m, pos), zone: 'footnote' };
+        const { shut, mark } = m.margins![row.slot]!;
+        if (shut === 'place' || shut === 'layout') return { pos: markPos(mark!), rect: null, shut };
+        return { pos, rect: this.anyRect(m, pos), zone: this.zoneName(m, row.slot), ...(shut ? { shut } : {}) };
       }
       const box = m.margins?.box;
       const f = box?.frame;
@@ -3444,7 +3455,7 @@ export class FakeBackend implements AppBackend {
       here.sort((x, y) => x.first.cell[0].control - y.first.cell[0].control || x.first.cell.length - y.first.cell.length);
       for (const { slot } of here) {
         const z = m.margins![slot]!;
-        const zone = zoneOf(slot);
+        const zone = this.zoneName(m, slot);
         const shown = isMarginZone(zone) ? this.shownOn(m, z) : [pageOf(para)];
         const [page, lastPage] = shown.length > 0 ? [shown[0], shown[shown.length - 1]] : [null, null];
         z.paras.forEach((own, i) =>

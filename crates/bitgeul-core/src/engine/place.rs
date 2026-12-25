@@ -38,6 +38,12 @@ pub(crate) fn may_be_on(core: &DocumentCore, page: u32, section: u32, para: u32)
         && (page + 1 >= core.page_count() || page_start(core, page + 1).is_some_and(|next| key <= next))
 }
 
+/// 최상위 문단 `key`(구역, 문단. 미주는 그린 번호)가 시작하는 쪽.
+pub(crate) fn first_page(core: &DocumentCore, (section, para): (u32, u32)) -> Option<u32> {
+    let v: Value = serde_json::from_str(&core.get_page_of_position_native(section as usize, para as usize).ok()?).ok()?;
+    u32::try_from(v.get("page")?.as_u64()?).ok()
+}
+
 /// 최상위 문단 `(section, para)`가 놓인 쪽의 길잡이(첫 쪽 후보, 끝 쪽 후보). 쪽마다 첫 문단(`get_position_of_page_native`)을
 /// 이분 탐색한다. 못 읽으면 (0, 0).
 pub(crate) fn page_range(core: &DocumentCore, section: u32, para: u32) -> (u32, u32) {

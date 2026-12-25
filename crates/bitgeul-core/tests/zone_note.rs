@@ -10,7 +10,7 @@ use std::io::Cursor;
 use bitgeul_core::engine::{DocEngine, EngineError};
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{CaretRect, CaretZone, CellStep, EditCmd, EditResult, ErrorCode, Motion, TextPos};
-use bitgeul_core::testkit::{edit_fixture, head_fixture, lock_paras, picture_fixture, zone_fixture, EditFixture, HeadDiff, ZoneSpot, HEAD_NOTE_PARA};
+use bitgeul_core::testkit::{edit_fixture, head_fixture, lock_paras, picture_fixture, EditFixture, HeadDiff, HEAD_NOTE_PARA};
 use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
@@ -429,17 +429,10 @@ fn the_other_section_stays() {
     }
 }
 
-/// 미주는 거절되고, 잠긴 문단의 각주는 잠겼다고 답한다. 문서는 그대로다.
+/// 잠긴 문단의 각주는 잠겼다고 답한다. 문서는 그대로다.
 #[test]
 fn places_that_stay_closed() {
     for hwpx in FORMATS {
-        let o = zone_fixture(hwpx);
-        let mut e = open(&o);
-        let at = TextPos { offset: 2, ..ZoneSpot::Endnote.find(e.core_for_test()) };
-        assert_eq!(code(e.apply(&[insert(at.clone(), "가")], 0)), ErrorCode::ZoneUnsupported, "hwpx={hwpx}");
-        assert_eq!(code(e.compose(&at, "ㄱ")), ErrorCode::ZoneUnsupported, "hwpx={hwpx}");
-        assert!(save(&mut e) == o, "hwpx={hwpx}");
-
         let o = lock_paras(three(hwpx), hwpx, |k| k == HOSTS[1] as usize);
         let mut e = open(&o);
         let (p, open_note) = (mid(&e, 0, 2), at_in(&e, 0, HOSTS[0], 0, 2));

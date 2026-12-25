@@ -1,11 +1,12 @@
 //! 머리말·꼬리말의 글과 모양 고치기(두 번째 바퀴 N5 ②·⑤), 각주의 글과 모양 고치기(N6 ①·③), 본문에 붙은 글상자의 글과 모양
-//! 고치기. docs/dev/M5-글자리-넓히기.md.
+//! 고치기, 본문에 바로 달린 미주의 글 고치기. docs/dev/M5-글자리-넓히기.md.
 //!
 //! - 고침과 줄 배치는 rhwp의 머리말 함수가 한다. 그 함수는 컨트롤을 (머리말인가, 적용 쪽)으로만 부르고 구역에서 맞는 **첫** 것을
 //!   고친다. 그래서 같은 이름의 뒤엣것은 `is_first`로 걸러 `zone::check`가 거절한다. 여러 문단 지우기와 바꾸기는 맞는 함수가
 //!   없어 모형의 문단을 같은 rhwp 문단 연산으로 고친 뒤 빈 글을 넣어(글은 그대로) 줄만 다시 재게 한다.
 //! - 각주는 rhwp 각주 함수가 고친다. 그 함수는 컨트롤을 바로 가리켜 다른 각주를 고칠 수 없다. 첫 문단의 번호와 그 자리표(`zone::floor`
 //!   앞)를 건드리는 고침은 `BAD_POSITION`이다: 자리표를 지우면 rhwp가 번호 컨트롤도 지운다.
+//! - 미주(18절)도 같은 함수가 고친다. 줄의 폭과 뒤 문단의 자리, 첫 문단의 번호 폭은 `endnote_lines`가 맞춘다.
 //! - 표 칸의 각주(15절)는 rhwp 각주 함수가 가리키지 못한다. 부르는 동안만 그 각주를 표를 품은 본문 문단의 마지막 컨트롤로 옮겨 놓고,
 //!   돌아오면 제자리에 놓는다(`on_note`). 고침은 늘 묶음 안이라 그 사이에 쪽을 나누지 않는다.
 //! - 글상자(그 안 표의 칸도)는 rhwp 칸 함수(`*_in_cell_by_path`)가 고친다. 그 함수는 길 `(컨트롤, 글상자 순번, 문단)`으로 글상자도
@@ -30,7 +31,7 @@ use super::error::EngineError;
 use super::format::{Executed, Job};
 use super::journal::EditJournal;
 use super::zone::Zone;
-use super::{format, left_marks, page_fit, picture, save, swap, zone, zone_make};
+use super::{endnote_lines, format, left_marks, page_fit, picture, save, swap, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -60,7 +61,7 @@ pub(crate) fn is_margin(core: &DocumentCore, pos: &TextPos) -> bool {
     name_at(core, pos).is_some()
 }
 
-/// 머리말·꼬리말이나 각주, 글상자의 글 자리인가(그 글과 모양 명령은 이 파일이 맡는다).
+/// 머리말·꼬리말이나 각주·미주, 글상자의 글 자리인가(그 글과 모양 명령은 이 파일이 맡는다).
 pub(crate) fn is_in(core: &DocumentCore, pos: &TextPos) -> bool {
     place_at(core, pos).is_some()
 }
@@ -73,7 +74,7 @@ enum Place {
     /// 머리말·꼬리말 안 표의 칸. rhwp의 칸 길 함수가 첫 걸음으로 머리말을 받는다. 컨트롤을 바로 가리키지만, 같은 이름의 뒤엣것은
     /// 머리말 글과 같이 받지 않는다(한 띠 안에서 되는 곳과 안 되는 곳이 갈리지 않게).
     MarginCell,
-    /// 각주(본문이나 표 칸). 부를 이름은 `on_note`가 준다.
+    /// 각주(본문이나 표 칸)와 미주(본문). 부를 이름은 `on_note`가 준다.
     Note,
     /// 글상자와 그 안 표의 칸. 길은 자리의 `cell` 그대로다.
     Box,
@@ -84,12 +85,12 @@ fn place_at(core: &DocumentCore, pos: &TextPos) -> Option<Place> {
         Zone::Body | Zone::Cell => None,
         Zone::Header | Zone::Footer => name_at(core, pos).map(|(header, apply)| Place::Margin(header, apply)),
         Zone::HeaderCell | Zone::FooterCell => Some(Place::MarginCell),
-        Zone::Footnote | Zone::CellFootnote => Some(Place::Note),
+        Zone::Footnote | Zone::CellFootnote | Zone::Endnote => Some(Place::Note),
         Zone::Box | Zone::BoxCell => Some(Place::Box),
     }
 }
 
-/// rhwp 각주 함수 `f(core, 본문 문단, 컨트롤 순번)`를 각주 자리 `pos`의 각주에 부른다. 표 칸의 각주면 부르는 동안만 표를 품은 본문
+/// rhwp 각주 함수 `f(core, 본문 문단, 컨트롤 순번)`를 각주 자리 `pos`의 각주(미주)에 부른다. 표 칸의 각주면 부르는 동안만 표를 품은 본문
 /// 문단의 마지막 컨트롤이 된다(제자리에는 자리만 차지하는 컨트롤). 실패해도 제자리로 돌려놓는다.
 fn on_note<T>(
     core: &mut DocumentCore,
@@ -124,6 +125,10 @@ fn on_note<T>(
 /// 글상자(그 안 표의 칸도)의 글 자리인가. 저장이 문단마다 견주므로 잠금도 문단마다 묻고 문단 목록의 지도를 적는다.
 pub(crate) fn is_box(core: &DocumentCore, pos: &TextPos) -> bool {
     matches!(place_at(core, pos), Some(Place::Box))
+}
+
+fn is_endnote(core: &DocumentCore, pos: &TextPos) -> bool {
+    zone::zone_of(core, pos) == Ok(Zone::Endnote)
 }
 
 /// 구역에서 이 이름의 첫 머리말·꼬리말인가. rhwp `find_header_footer_control`과 같은 차례(문단, 그 안의 컨트롤)로 본다.
@@ -169,6 +174,7 @@ pub(crate) fn walk_mut<'a>(mut paras: &'a mut Vec<Paragraph>, mut at: u32, cell:
             Control::Header(h) => &mut h.paragraphs,
             Control::Footer(f) => &mut f.paragraphs,
             Control::Footnote(n) => &mut n.paragraphs,
+            Control::Endnote(n) => &mut n.paragraphs,
             Control::Shape(s) => &mut s.textbox_shape_at_mut(step.cell as usize)?.drawing_mut()?.text_box.as_mut()?.paragraphs,
             _ => return None,
         };
@@ -330,12 +336,18 @@ fn deletes_object(paras: &[Paragraph], from: &TextPos, to: &TextPos) -> bool {
 ///
 /// 글상자는 고친 문단도 줄 없이 받았으면 비운다. rhwp는 글상자의 모든 문단에 줄이 없어야 글 높이를 흐름대로 세고, 하나라도 있으면 줄이
 /// 있는 마지막 문단의 아래 끝까지만 센다. 고친 문단에만 줄이 남으면 가운데·아래로 맞춘 글이 통째로 밀려 상자 밖으로 나간다.
+///
+/// 미주면 `endnote_lines`가 줄을 맞추고, 저장본과 같게 두는 일은 그 뒤에 한다.
 fn with_lines<T>(
     core: &mut DocumentCore,
     at: &TextPos,
     touched: &[usize],
     f: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
+    if is_endnote(core, at) {
+        let out = endnote_lines::keeping(core, at, touched, f)?;
+        return lines_as_saved(core, at).map(|()| out);
+    }
     let (old, boxed): (Vec<_>, _) = match place_at(core, at) {
         Some(place @ (Place::MarginCell | Place::Box)) => {
             (zone::paragraphs(core, at)?.iter().map(|p| p.line_segs.clone()).collect(), matches!(place, Place::Box))
@@ -388,7 +400,7 @@ pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str) ->
         Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text),
         Place::MarginCell | Place::Box => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text),
         Place::Note => {
-            on_note(core, at, |core, para, control| core.insert_text_in_footnote_native(s, para, control, p, a, text))?;
+            note_insert(core, at, text)?;
             return as_saved(core, at);
         }
     }
@@ -396,17 +408,29 @@ pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str) ->
     as_saved(core, at)
 }
 
+/// rhwp 각주 함수로 글을 넣기만 한다.
+pub(super) fn note_insert(core: &mut DocumentCore, at: &TextPos, text: &str) -> Result<(), EngineError> {
+    let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
+    on_note(core, at, |core, para, control| core.insert_text_in_footnote_native(s, para, control, p, a, text)).map(drop)
+}
+
 /// 고친 모형을 저장본을 다시 연 모형과 같게 둔다.
 /// - 글이 들 폭이 없는 문단은 rhwp가 줄을 다시 재지 않고 옛 줄에 "글과 맞지 않음"만 적는다. 내보내기는 그 줄을 쓰지 않으므로 비운다.
 /// - hwpx와, rhwp가 hwpx에서 만들어 그 줄 규칙을 지니는 hwp의 내보내기는 rhwp가 스스로 잰 줄도 쓰지 않는다. 저장본의 그 문단에는 줄이
 ///   없고, 줄이 없는 꼬리말은 아래 맞춤을 다른 띠로 한다(`textHeight`가 아니라 그 쪽 구역의 꼬리말 여백). 줄이 없는 글상자와 그 안의
 ///   표도 다른 높이에 놓인다. 그래서 모형에서도 그 줄을 비운다(그릴 때 rhwp가 같은 줄을 다시 잰다).
-/// - 줄 배치 표지가 없는 hwp(한/글이 쓴 문서)의 글상자: 잰 줄은 저장본에 남지만 "스스로 잼"은 rhwp가 열 때 지운다. rhwp는 그 표지에
+/// - 줄 배치 표지가 없는 hwp(한/글이 쓴 문서)의 글상자와 미주: 잰 줄은 저장본에 남지만 "스스로 잼"은 rhwp가 열 때 지운다. rhwp는 그 표지에
 ///   따라 글자의 가로 자리를 달리 잡으므로 모형에서도 지운다(표 칸의 `page_fit::settle_pages`와 같다).
+///
+/// 미주는 줄을 다 맞춘 뒤 `with_lines`가 한다: 여기서 비우면 뒤 문단을 얼마나 밀지 모른다.
 pub(crate) fn as_saved(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
+    if is_endnote(core, at) { Ok(()) } else { lines_as_saved(core, at) }
+}
+
+fn lines_as_saved(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
     let doc = core.document();
     let unsaved = doc.layout_profile().hwpx_container() || doc.hwpx_origin_keeps_source_lines();
-    let unmarked = !unsaved && is_box(core, at) && !doc.extra_streams.iter().any(|(n, _)| n == save::LINE_SEG_TAGS);
+    let unmarked = !unsaved && (is_box(core, at) || is_endnote(core, at)) && !doc.extra_streams.iter().any(|(n, _)| n == save::LINE_SEG_TAGS);
     for p in paras_mut(core, at)? {
         let made = !p.line_segs.is_empty() && p.line_segs.iter().all(|l| l.tag & page_fit::MADE != 0);
         if p.stored_text_partition_dirty || (unsaved && made) {
@@ -605,6 +629,8 @@ fn change(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPo
 fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd) -> Result<TextPos, EngineError> {
     let place = place_at(core, at).ok_or_else(EngineError::bad_position)?;
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
+    // 미주의 줄은 이 함수를 감싼 `with_lines`가 한 번만 맞춘다.
+    let insert = if is_endnote(core, at) { insert_lined } else { insert };
     match cmd {
         EditCmd::InsertText { text, .. } => {
             insert(core, at, text)?;

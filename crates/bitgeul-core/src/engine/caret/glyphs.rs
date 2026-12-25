@@ -487,6 +487,21 @@ impl ParaGlyphs {
         ParaGlyphs { page, glyphs: Vec::new(), blanks: vec![blank], lines: vec![line], objects: Vec::new(), areas: vec![area.bbox], in_cell: true }
     }
 
+    /// 미주의 첫 문단은 번호 `len`글자를 글에 섞어 그린다. 그 글로 읽은 자리를 문단 글의 자리로 옮긴다. 문단 글에서는 앞 `lead`글자가 번호에
+    /// 자리를 내주고 그려지지 않는다. 번호의 글자는 버리되, 번호가 선 줄에 다른 글이 없으면 번호 바로 뒤에 커서가 선다.
+    pub(super) fn after_prefix(mut self, len: usize, lead: usize) -> Self {
+        let last = self.glyphs.iter().rfind(|g| g.index < len).copied();
+        self.glyphs.retain(|g| g.index >= len);
+        let places = self.glyphs.iter_mut().chain(&mut self.blanks).map(|g| &mut g.index);
+        for at in places.chain(self.objects.iter_mut().map(|o| &mut o.index)) {
+            *at = at.saturating_sub(len) + lead;
+        }
+        if let Some(g) = last.filter(|l| self.glyphs.iter().all(|g| g.line != l.line)) {
+            self.blanks.push(Glyph { index: lead, x0: g.x1, ..g });
+        }
+        self
+    }
+
     /// 모은 것을 글 자리에 맞춘다. `top`은 본문 최상위 문단 번호(칸과 머리말이면 None). `extra`면 자리 0의 첫 런은 문단 글에 없는
     /// 것이다. `edges`는 런·너비·런이 시작하는 글 자리로 런 안 글자 경계를 잰다.
     fn build(

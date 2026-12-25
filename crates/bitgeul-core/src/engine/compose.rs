@@ -128,6 +128,7 @@ impl DocEngine {
             Ok(changed) => {
                 if changed {
                     self.after_change();
+                    self.part_endnotes([&cmd]);
                 }
                 let len = self.composition.as_ref().map_or(0, |c| c.len);
                 // 글이 남아 있으면 커서는 그 글 뒤라 번호와 상관없다.

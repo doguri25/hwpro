@@ -24,7 +24,8 @@ export type Intent =
   /** 지금 커서가 든 글의 처음부터 끝까지 고른다(머리말·꼬리말이면 그 안에서만). */
   | { kind: 'selectAll' }
   /** `zone`: 누른 곳이 그 여백이다. 같은 여백에 들어가 있을 때만 그 안에 커서를 놓고, 아니면 전과 같이 본문의 누르기다. */
-  | { kind: 'place'; page: number; x: number; y: number; extend: boolean; zone?: MarginKind }
+  /** `body`: 사람이 누른 것이 아니다(`/쪽 N`). 그 자리가 본문이 아니면(각주·미주·글상자) 커서도 말도 없이 그대로 둔다. */
+  | { kind: 'place'; page: number; x: number; y: number; extend: boolean; zone?: MarginKind; body?: true }
   /** 그 쪽의 머리말(꼬리말)에 들어간다. `at`(쪽 px)이 없으면 처음 자리. `after`가 끝나기를 기다렸다 묻는다. 끝나면(버려져도) `done`. */
   | { kind: 'enterZone'; page: number; which: MarginKind; at?: { x: number; y: number }; after?: Promise<Caret | null>; done: (r: ZoneEntry) => void }
   /** 머리말·꼬리말에서 들어오기 전 본문 자리로 나온다. */

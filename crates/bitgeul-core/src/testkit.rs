@@ -1194,6 +1194,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `cell-note.hwp`·`.hwpx`: `cell_note_fixture(false/true, false)` — 표 칸 안의 각주 장면.
 /// - `wide.hwp`·`.hwpx`: `wide_fixture(false/true, 3, ..)` — 머리말·꼬리말·각주까지 찾는 장면.
 /// - `wide-long.hwp`: 머리말이 "시험 머리말 둘째 머리말"이고, 첫 쪽의 문단 6이 세 쪽에 걸쳐 처음과 끝에 "별말"이 있는 여덟 쪽 넘는 문서.
+/// - `endnote.hwp`·`.hwpx`: `endnote_fixture(false/true)` — 두 단에 걸친 미주 장면.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let files = [
@@ -1233,6 +1234,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         })),
         ("boxes.hwp", box_fixture(false, false)),
         ("boxes.hwpx", box_fixture(true, true)),
+        ("endnote.hwp", endnote_fixture(false)),
+        ("endnote.hwpx", endnote_fixture(true)),
         ("memo-link.hwp", memo_link_fixture(false)),
         ("memo-link.hwpx", memo_link_fixture(true)),
         ("zone-link.hwp", zone_link_fixture(false).0),
@@ -1563,6 +1566,40 @@ pub fn put_note(d: &mut DocumentCore, para: usize, text: &str) {
     d.insert_footnote_native(0, para, 1).expect("각주 넣기");
     let c = d.document().sections[0].paragraphs[para].controls.iter().position(|c| matches!(c, Control::Footnote(_))).expect("각주");
     d.insert_text_in_footnote_native(0, para, c, 0, 2, text).expect("각주 글");
+}
+
+/// 본문 문단 `para`의 글자 `at`에 미주를 달고 문단마다 글을 넣는다. 그 문단에 미주가 없어야 한다.
+pub fn put_endnote(d: &mut DocumentCore, para: usize, at: usize, texts: &[&str]) {
+    use rhwp::model::control::Control;
+
+    d.insert_endnote_native(0, para, at).expect("미주 넣기");
+    let c = d.document().sections[0].paragraphs[para].controls.iter().position(|c| matches!(c, Control::Endnote(_))).expect("미주");
+    let mut end = 2;
+    for (i, t) in texts.iter().enumerate() {
+        if i > 0 {
+            d.split_paragraph_in_footnote_native(0, para, c, i - 1, end, None).expect("나누기");
+            end = 0;
+        }
+        d.insert_text_in_footnote_native(0, para, c, i, end, t).expect("미주 글");
+        end += t.chars().count();
+    }
+}
+
+/// 낮은 종이의 두 단 문서: 본문은 "첫째 문단"부터 "다섯째 문단"까지이고, 둘째·셋째·넷째 문단의 첫 글자 뒤에 미주가 하나씩 있다. "봄 미주",
+/// "여름 미주"로 시작해 "여름 끝"으로 끝나며 옆 단으로 넘어가는 것, "가을 미주"로 시작해 둘째 쪽으로 넘어가는 것. 셋째 미주는 옆 단에서
+/// 둘째 미주의 처음보다 높은 곳에 있고, 둘째 쪽에는 미주만 있다. 종이가 낮은 까닭: rhwp가 미주를 놓는 시간은 줄 수보다 빨리 늘어난다.
+pub fn endnote_fixture(hwpx: bool) -> Vec<u8> {
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["첫째 문단", "둘째 문단", "셋째 문단", "넷째 문단", "다섯째 문단"]);
+    doc.set_column_def_native(0, 2, 0, true, 1134).expect("단 나누기");
+    doc.set_page_def_native(0, r#"{"height":34000}"#).expect("용지");
+    let long = "이어지는 긴 미주의 글 ".repeat(12);
+    let long = long.trim_end();
+    put_endnote(&mut doc, 1, 1, &["봄 미주"]);
+    put_endnote(&mut doc, 2, 1, &["여름 미주", long, "여름 끝"]);
+    put_endnote(&mut doc, 3, 1, &["가을 미주", long, long, long]);
+    doc.document_mut().sections[0].raw_stream = None;
+    if hwpx { doc.export_hwpx_native() } else { doc.export_hwp_native() }.expect("내보내기")
 }
 
 /// `EditFixture::Plain`(쪽마다 열 문단, "빛글 시험 …")에 모든 쪽의 머리말 "시험 머리말"과 꼬리말 "시험 꼬리말", 문단 2와 4의 각주("시험

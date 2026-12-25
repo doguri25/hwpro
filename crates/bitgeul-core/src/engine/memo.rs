@@ -136,7 +136,7 @@ impl DocEngine {
             .map(|f| {
                 let mut text = String::new();
                 text_of(&f.field.memo_paragraphs, 0, &mut text);
-                // 커서가 갈 수 없는 자리(미주, 묶은 개체 따위)의 메모는 글만 준다.
+                // 커서가 갈 수 없는 자리(칸에 달린 미주, 묶은 개체 따위)의 메모는 글만 준다.
                 let there = has_text_at(&self.core, &f.start);
                 Memo {
                     author: author(&f.field.command),

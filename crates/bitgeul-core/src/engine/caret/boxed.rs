@@ -305,6 +305,6 @@ impl DocEngine {
         let text = &container(&self.core, &at).ok()?.get(p as usize)?.text;
         let pos = with_leaf(&at, p, whole(text, offset));
         let rect = shown.view.para(p)?.caret_on(pos.offset, row)?.rect;
-        Some(Caret { zone: caret_zone(&self.core, &pos), pos, rect: Some(rect), after: None })
+        Some(Caret { zone: caret_zone(&self.core, &pos), pos, rect: Some(rect), after: None, shut: None })
     }
 }

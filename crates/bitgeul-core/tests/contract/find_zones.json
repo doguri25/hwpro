@@ -121,7 +121,7 @@
     "text": "시험",
     "page": 1,
     "lastPage": 1,
-    "locked": true,
+    "locked": false,
     "zone": "endnote"
   },
   {

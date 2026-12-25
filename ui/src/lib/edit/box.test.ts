@@ -91,6 +91,72 @@ test('끌기와 Shift 고르기는 그 상자 안에 머문다. 본문에서 상
   expect([s.selection?.anchor, s.selection?.focus]).toEqual([body(0, 0), body(0, 1)]);
 });
 
+describe('여러 줄을 끌다 상자 옆으로 벗어나면 그 줄까지만 고른다', () => {
+  /** 네 줄이 다 보이는 상자. */
+  const FOUR: FakeBox = { mark: { para: 1, offset: 2 }, paras: ['첫째 줄', '둘째 줄', '셋째 줄', '넷째 줄'], frame: { x: 300, y: 400, lines: 4 } };
+  const [LEFT, RIGHT] = [BOX.frame.x - 20, 700];
+
+  test('같은 자리로 되풀이해 끌어도 같고, 위나 아래로 벗어나면 글의 처음이나 끝까지다', async () => {
+    const { s, press, send } = await setup(FOUR);
+    const drag = (x: number, y: number) => send({ kind: 'extendTo', page: 0, x, y });
+    await press(1, 0);
+    await drag(X(3), Y(2));
+    for (const [x, y, want] of [
+      [RIGHT, Y(2), '째 줄\n둘째 줄\n셋째 줄'],
+      [RIGHT, Y(2), '째 줄\n둘째 줄\n셋째 줄'],
+      [LEFT, Y(2), '째 줄\n둘째 줄\n'],
+      [RIGHT, Y(1), '째 줄\n둘째 줄'],
+      [RIGHT, Y(0), '째 줄'],
+      [LEFT, Y(0), '첫'],
+      [RIGHT, Y(4), '째 줄\n둘째 줄\n셋째 줄\n넷째 줄'],
+      // 끝까지 고른 뒤에 줄의 높이로 돌아오면 다시 그 줄까지다.
+      [RIGHT, Y(2), '째 줄\n둘째 줄\n셋째 줄'],
+      [LEFT, FAKE_MODEL.originY + 5, '첫'],
+    ] as const) {
+      await drag(x, y);
+      expect([x, y, s.selectionText]).toEqual([x, y, want]);
+    }
+    // 아래 줄에서 위로 끌 때도 같다.
+    await press(1, 2);
+    for (const [x, y, want] of [[LEFT, Y(1), '둘째 줄\n셋'], [LEFT, Y(1), '둘째 줄\n셋'], [RIGHT, Y(1), '\n셋'], [LEFT, Y(3), '째 줄\n']] as const) {
+      await drag(x, y);
+      expect([x, y, s.selectionText]).toEqual([x, y, want]);
+    }
+    expect(s.zoneKind).toBe('textBox');
+  });
+
+  test('줄이 접히는 곳의 자리는 앞줄 끝에 서지만, 누른 줄을 따른다', async () => {
+    // 한 문단이 네 글자씩 세 줄로 접힌다. 핵심부처럼 접히는 곳(4와 8)의 커서는 앞줄 끝이고, 누르기만 누른 줄을 안다.
+    const { fake, s } = await setup({ ...FOUR, paras: ['가나다라마바사아자차카타'] });
+    const at = (row: number, col: number) => ({ page: 0, x: X(col) - 1, y: Y(row) - 5, height: FAKE_MODEL.lineHeight });
+    const rowOf = (offset: number) => Math.max(0, Math.ceil(offset / 4) - 1);
+    const rectOf = (offset: number) => at(rowOf(offset), offset - rowOf(offset) * 4);
+    const [realHit, realMove] = [fake.docHit.bind(fake), fake.docMove.bind(fake)];
+    fake.docHit = async (id, page, x, y) => {
+      const row = Math.floor((y - BOX.frame.y) / FAKE_MODEL.lineHeight);
+      if (x < BOX.frame.x || x >= BOX.frame.x + 200 || row < 0 || row > 2) return realHit(id, page, x, y);
+      const col = Math.min(Math.floor((x - BOX.frame.x) / FAKE_MODEL.charWidth), 4);
+      return { pos: inBox(0, row * 4 + col), rect: at(row, col), zone: 'textBox' };
+    };
+    fake.docCaret = async (_id, pos) => ({ ...rectOf(pos.offset), zone: 'textBox' }) as Awaited<ReturnType<FakeBackend['docCaret']>>;
+    fake.docMove = async (id, pos, motion, x) => {
+      const row = rowOf(pos.offset);
+      const to = motion === 'lineStart' ? row * 4 : motion === 'lineEnd' ? row * 4 + 4 : motion === 'right' ? pos.offset + 1 : null;
+      return to === null ? realMove(id, pos, motion, x) : { pos: { ...pos, offset: to }, rect: rectOf(to), preferredX: null, zone: 'textBox' };
+    };
+    const send = async (i: Parameters<EditorSession['dispatch']>[0]) => (s.dispatch(i), s.idle());
+    for (const [col, row, x, want] of [
+      [0, 0, RIGHT, [0, 8]], [2, 0, RIGHT, [2, 8]], [4, 0, RIGHT, [4, 8]],
+      [0, 0, LEFT, [0, 4]], [2, 0, LEFT, [2, 4]], [4, 2, LEFT, [12, 4]], [0, 2, LEFT, [8, 4]], [0, 2, RIGHT, [8, 8]],
+    ] as const) {
+      await send({ kind: 'place', page: 0, x: X(col), y: Y(row), extend: false });
+      await send({ kind: 'extendTo', page: 0, x: X(1), y: Y(1) });
+      for (let i = 0; i < 2; i++) await send({ kind: 'extendTo', page: 0, x, y: Y(1) });
+      expect([col, row, x, s.caret?.pos.offset]).toEqual([col, row, x, want[1]]);
+    }
+  });
+});
+
 test('넘친 줄로 커서가 내려가면 한 번만 알린다. 다시 보였다가 또 넘치면 다시 알린다', async () => {
   const { press, send, said, s, text } = await setup();
   await press(2, 1);
