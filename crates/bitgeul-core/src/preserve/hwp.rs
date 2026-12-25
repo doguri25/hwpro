@@ -581,21 +581,23 @@ fn same_but_props(a: &[u8], ra: &[Rec], b: &[u8], rb: &[Rec]) -> bool {
         })
 }
 
-/// 문단의 스타일 id(몸이 짧으면 `None`)와, 각주·미주 안의 문단인가.
+/// 문단의 스타일 id(몸이 짧으면 `None`)와, 각주·미주·머리말·꼬리말·그리기 개체 안의 문단인가.
 type ParaStyle = (Option<u8>, bool);
 
 /// 단위 안 PARA_HEADER들의 스타일(최상위 먼저, 그다음 칸·글상자 등 안쪽 문단, 문서 차례).
 fn para_styles(unit: &[u8]) -> Result<Vec<ParaStyle>, PreserveError> {
     let mut out = Vec::new();
-    // 지금 들어가 있는 각주·미주 컨트롤의 level.
-    let mut note = None;
+    // 글에 스타일을 입히지 못하는 컨트롤: 각주, 미주, 머리말, 꼬리말, 그리기 개체. 그 안의 표도 함께 센다.
+    let closed = |body: &[u8]| [b"  nf", b"  ne", b"daeh", b"toof", b" osg"].iter().any(|id| body.starts_with(*id));
+    // 지금 들어가 있는 그런 컨트롤의 level.
+    let mut within = None;
     for r in &parse_recs(unit)? {
-        note = note.filter(|n| r.level > *n);
+        within = within.filter(|n| r.level > *n);
         let body = unit.get(r.body..r.end).unwrap_or_default();
-        if r.tag == TAG_CTRL_HEADER && note.is_none() && (body.starts_with(b"  nf") || body.starts_with(b"  ne")) {
-            note = Some(r.level);
+        if r.tag == TAG_CTRL_HEADER && within.is_none() && closed(body) {
+            within = Some(r.level);
         } else if r.tag == TAG_PARA_HEADER {
-            out.push((body.get(PARA_STYLE_AT).copied(), note.is_some()));
+            out.push((body.get(PARA_STYLE_AT).copied(), within.is_some()));
         }
     }
     Ok(out)
@@ -603,8 +605,8 @@ fn para_styles(unit: &[u8]) -> Result<Vec<ParaStyle>, PreserveError> {
 
 /// O 단위와 R1 단위의 문단 스타일이 다른가(M3d, 계획 "저장 모형" hwp 2). 최상위 문단 스타일이 다르면 참이고,
 /// 안쪽 문단 수가 같으면 그 스타일 열이 하나라도 다를 때도 참이다. 안쪽 문단 수가 다르면(칸 나누기·합치기)
-/// 짝을 지을 수 없으므로 최상위만 본다. 각주·미주 안의 문단은 세지 않는다: 스타일이 다른 두 문단을 합쳤다 나누면 스타일이
-/// 달라지지만, 빼는 줄 배치는 최상위 문단의 것뿐이고 그 문단은 그대로다.
+/// 짝을 지을 수 없으므로 최상위만 본다. 각주·미주·머리말·꼬리말·글상자 안의 문단은 세지 않는다: 스타일을 입힐 수는 없고, 스타일이 다른
+/// 두 문단을 합쳤다 나누면 스타일이 달라지지만 빼는 줄 배치는 최상위 문단의 것뿐이고 그 문단은 그대로다. 표의 칸은 센다.
 pub(crate) fn restyled(o_unit: &[u8], r_unit: &[u8]) -> Result<bool, PreserveError> {
     let (a, b) = (para_styles(o_unit)?, para_styles(r_unit)?);
     let differs = |(x, y): (&ParaStyle, &ParaStyle)| x != y && !(x.1 && y.1);

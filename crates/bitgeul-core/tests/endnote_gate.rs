@@ -8,7 +8,7 @@
 //!   문단, 칸·글상자 안의 미주, 원본 번호와 우리 셈.
 //! - `endnote_columns`: 줄을 접을 때 쓰는 단의 폭이 미주가 그려진 단의 폭과 같은가, 단들의 너비가 달라 닫은 문서가 있는가.
 //! - `endnote_edits`: 미주 문단에 글자 하나, 줄이 느는 긴 글, 문단 나누기와 합치기, 두 문단에 걸친 지우기를 하고 움직인 글자와 저장, 다시 연 화면, 되돌린 것을 본다.
-//! - `note_restyled`: hwp의 각주와 미주에서 스타일이 다른 두 문단을 합쳤다 나눈 뒤 본문 문단의 줄 배치가 받은 그대로 저장되는가.
+//! - `note_restyled`: hwp의 각주·미주·머리말·꼬리말·글상자에서 스타일이 다른 두 문단을 합쳤다 나눈 뒤 본문 문단의 줄 배치가 받은 그대로 저장되는가.
 //! - `endnote_times`(release로): 글자 하나에 걸리는 시간. 본문에 글자를 넣는 시간과 견준다.
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 통과), `BITGEUL_CORPUS_PICK`(`hwp:3,hwpx:*`), `BITGEUL_CORPUS_SHARD`(`k/n`),
@@ -1223,7 +1223,7 @@ fn host_lines(o: &[u8], s: usize, p: usize) -> Option<Vec<Vec<u8>>> {
     Some(recs.iter().filter(|r| r.tag == TAG_PARA_LINE_SEG && r.level == 1).map(|r| unit[r.body..r.end].to_vec()).collect())
 }
 
-/// 스타일이 다른 이웃 문단이 있는 각주와 미주마다 한 쌍씩: (뒤 문단의 처음, 앞 문단의 글자 수).
+/// 스타일이 다른 이웃 문단이 있는 각주·미주·머리말·꼬리말·글상자마다 한 쌍씩: (뒤 문단의 처음, 앞 문단의 글자 수).
 fn unlike_pairs(core: &DocumentCore) -> BTreeMap<&'static str, Vec<(TextPos, usize)>> {
     let plain = |p: &Paragraph| !p.controls.iter().any(is_object);
     let mut out: BTreeMap<&str, Vec<(TextPos, usize)>> = BTreeMap::new();
@@ -1233,6 +1233,12 @@ fn unlike_pairs(core: &DocumentCore) -> BTreeMap<&'static str, Vec<(TextPos, usi
                 let (kind, paras) = match x {
                     Control::Footnote(x) => ("각주", &x.paragraphs),
                     Control::Endnote(x) => ("미주", &x.paragraphs),
+                    Control::Header(x) => ("머리말", &x.paragraphs),
+                    Control::Footer(x) => ("꼬리말", &x.paragraphs),
+                    Control::Shape(x) => match x.drawing().and_then(|d| d.text_box.as_ref()) {
+                        Some(x) => ("글상자", &x.paragraphs),
+                        None => continue,
+                    },
                     _ => continue,
                 };
                 if let Some(i) = paras.windows(2).position(|w| w[0].style_id != w[1].style_id && w.iter().all(plain)) {
@@ -1245,7 +1251,7 @@ fn unlike_pairs(core: &DocumentCore) -> BTreeMap<&'static str, Vec<(TextPos, usi
     out
 }
 
-/// 각주와 미주에서 세 곳씩, 스타일이 다른 이웃 문단을 합쳤다 도로 나누고 저장한다(hwp).
+/// 갈래마다 세 곳씩, 스타일이 다른 이웃 문단을 합쳤다 도로 나누고 저장한다(hwp).
 fn restyled_doc(o: &[u8], name: &str) -> Counts {
     let mut n = Counts::new();
     let Ok(mut e) = DocEngine::open(o) else { return n };
@@ -1296,7 +1302,7 @@ fn restyled_doc(o: &[u8], name: &str) -> Counts {
 #[test]
 #[ignore = "각주·미주 재기: BITGEUL_CORPUS_DIR가 있을 때 --ignored로 돌린다"]
 fn note_restyled() {
-    let has = |b: &[u8]| b.windows(4).any(|w| w == b"  nf" || w == b"  ne");
+    let has = |b: &[u8]| b.windows(4).any(|w| [b"  nf", b"  ne", b"daeh", b"toof", b" osg"].iter().any(|id| w == *id));
     each_with(has, restyled_doc);
 }
 
