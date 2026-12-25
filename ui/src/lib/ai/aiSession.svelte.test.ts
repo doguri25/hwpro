@@ -514,6 +514,32 @@ describe('AiSession', () => {
     expect(await s.ai.accept(true)).toBe('applied');
   });
 
+  test('돌아오며 누른 것이 멈춘 화면 탓에 늦게 왔다: 글쇠는 앞의 것을 보고 친 것이고, 단추는 보고 누른 것이다', async () => {
+    const s = setup(['가 하나', '나 하나']);
+    await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(1, 4) }), editor: s.editor });
+    s.ai.drawn();
+    clock += READ_MS;
+    s.ai.front(true);
+    const pressed = clock;
+    clock += 800;
+    s.ai.pressedAt(pressed);
+    expect(await s.ai.accept()).toBe('none');
+    expect(await s.ai.accept(true)).toBe('next');
+  });
+
+  test('늘 묵은 때를 싣는 입력기에서도 다시 친 Enter는 듣는다', async () => {
+    const s = setup(['가 하나', '나 하나']);
+    await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(1, 4) }), editor: s.editor });
+    const enter = () => (s.ai.pressedAt(clock - 2000), s.ai.accept());
+    for (const done of ['next', 'applied']) {
+      s.ai.drawn();
+      clock += 1000;
+      expect(await enter()).toBe('none');
+      clock += READ_MS;
+      expect(await enter()).toBe(done);
+    }
+  });
+
   // ---- 문서에 묶인 부탁과 제안 ----
 
   test('답을 기다리거나 제안을 두고 또 부탁하면 보내지 않고 어느 문서의 일인지 알린다', async () => {
