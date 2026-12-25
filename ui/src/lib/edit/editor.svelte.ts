@@ -1393,7 +1393,12 @@ export class EditorSession {
 
   /** 내부: 최신 커서·선택으로 명령을 만들어 보낸다. */
   async resolve(i: Intent): Promise<void> {
-    if (i.kind === 'type' && i.later) i = { kind: 'type', text: await i.later };
+    if (i.kind === 'type' && i.later) {
+      const text = await i.later;
+      // 끝내 글이 없었다: 친 것이 아니므로 고른 글은 그대로 두고 조합 칸만 비운다.
+      if (text === '') return this.leaveSlot();
+      i = { kind: 'type', text };
+    }
     // 지울 선택이 없으면 아무 일도 아니다(다음 글 모양도 그대로 둔다).
     if (i.kind === 'eraseSelection' && !this.selRange()) return;
     // 다음 글 모양(T15)은 의도가 제 차례에 실행될 때 정한다(누른 차례): 친 글은 지금 쌓인 값을 싣고 가고(보낼 때 그 글만

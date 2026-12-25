@@ -32,6 +32,8 @@ test.each<[string, Step[], string]>([
   ['누른 채 떠나 밖에서 뗐다: 돌아와 처음 누른 것은 되풀이가 아니다', [['Enter', 0], 'focus', ['Enter', 900, true], 'up', ['Enter', 1500]], '---'],
   ['그 글쇠를 그대로 누르고 있으면 다시 되풀이다', [['Enter', 0], 'focus', ['Enter', 900, true], ['Enter', 1560, true]], '--r'],
   ['밖에서 누른 채 들어왔다: 첫 하나 뒤로는 남의 되풀이다', ['focus', ['Enter', 0], ['Enter', 40, true], ['Enter', 80, true], ['Enter', 400, true], 'up', ['Enter', 500], ['Enter', 1200, true]], '-ooo-r'],
+  // GTK3의 Wayland 쪽은 되풀이를 스스로 만들며 처음 누른 때를 그대로 싣는다(소스로 본 것).
+  ['Wayland: 돌아와 처음 누른 글쇠를 누르고 있으면 되풀이다', ['focus', ['Backspace', 0], ['Backspace', 0, true], ['Backspace', 0, true]], '-rr'],
   ['돌아와 다른 글쇠를 먼저 누르면 뒤의 되풀이는 그대로 믿는다', ['focus', ['a', 0], ['Enter', 20], ['Enter', 90, true]], '--r'],
 ])('%s', (_name, steps, want) => {
   expect(play(steps)).toBe(want);

@@ -476,6 +476,8 @@
     lastInputAt = performance.now();
     stray = e.isComposing && !ime.composing && !ending;
     const byIme = inIme(e) || e.keyCode === 229;
+    // 입력기가 놓은 글쇠가 왔으면 앞의 빈 끝은 나뉜 확정이 아니라 조합을 지운 것이다.
+    if (!inIme(e) && settles(e)) emptied = -Infinity;
     if (heldOutside(e)) mine = null;
     else if (!repeats(e) && (byIme || HOLDS.has(e.key))) mine = blocked ? null : byIme ? 'ime' : e.key;
     if (blocked) return;

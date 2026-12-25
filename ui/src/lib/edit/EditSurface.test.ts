@@ -10,6 +10,7 @@ import type { EditCmd, Placement } from '../protocol';
 import { PictureSession } from '../picture/pictureSession.svelte';
 import PictureLayer from '../picture/PictureLayer.svelte';
 import { insertAndSelect } from '../picture/pictureRoutes';
+import ExitCard from '../chrome/ExitCard.svelte';
 import { HANDLE_IDS, TOOL_ITEM_TEXT, TOOL_LABEL, handleLabel } from '../picture/pictureText';
 import { cellAt } from '../table/grid';
 import type { TableIntent } from '../table/tableKeys';
@@ -484,6 +485,43 @@ describe('EditSurface', () => {
     await editor.idle();
     expect(fake.committedTextOf(id)).toEqual(want);
     expect(editor.caret?.pos.para).toBe(1);
+  });
+
+  test.each([
+    ['제 이름으로 온 Ctrl+A', 65],
+    ['229로 온 Ctrl+A', 229],
+  ])('조합하던 자모를 지우고 곧바로 모두 고른 뒤 종이를 눌러도 고른 글이 지워지지 않는다: %s', async (_name, keyCode) => {
+    const at = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+    const { ta, fake, id, editor, scroller } = await setup(['가', '나']);
+    at.mockRestore();
+    const im = webkit(ta);
+    im.key();
+    im.start();
+    im.update('ㅁ');
+    im.key(true);
+    im.end('');
+    key(ta, keyCode === 229 ? 'Unidentified' : 'a', { keyCode, code: 'KeyA', ctrlKey: true });
+    press(scroller, 0, 50, FAKE_MODEL.lineHeight + 2);
+    // 기다릴 확정이 없으므로 누르기가 멈추지 않는다.
+    await new Promise((r) => setTimeout(r, 100));
+    expect(editor.quiet).toBe(true);
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['가', '나']);
+  });
+
+  test('끝을 기다린 조합 글이 비었으면 고른 글을 지우지 않고 조합 칸만 비운다', async () => {
+    const { fake, id, editor } = await setup(['가', '나']);
+    editor.dispatch({ kind: 'compose', text: 'ㅁ' });
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['ㅁ가', '나']);
+    editor.dispatch({ kind: 'type', text: 'ㅁ', later: Promise.resolve('') });
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['가', '나']);
+    editor.dispatch({ kind: 'selectAll' });
+    editor.dispatch({ kind: 'type', text: '', later: Promise.resolve('') });
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['가', '나']);
+    expect(editor.hasSelection).toBe(true);
   });
 
   test('글이 밀린 채 다른 문서로 간다: 끝(compositionend) 없이 온 글을 넣고, 새 문서는 빼앗긴 초점을 되찾는다', async () => {
@@ -1030,6 +1068,50 @@ describe('EditSurface tables', () => {
     const edits = () => fake.calls.filter((c) => c.name === 'doc_edit').map((c) => (c.args as { cmds: EditCmd[] }).cmds);
     return { fake, editor, tables, t, box, scroller, ta, edits };
   }
+
+  /** 종이에 초점을 둔 채 기다리는 끝내기 카드를 띄운다. */
+  async function setupExit() {
+    const s = await setupTable();
+    s.ta.focus();
+    const card = mount(ExitCard, { target: document.body, props: { names: ['t.hwp'], waiting: true } });
+    cleanup.push(() => void unmount(card));
+    flushSync();
+    expect(document.activeElement).toBe(s.ta);
+    return s;
+  }
+  type Exit = Awaited<ReturnType<typeof setupExit>>;
+  const spots: [string, (s: Exit) => Promise<void> | void][] = [
+    ['본문', ({ editor }) => editor.caretAt({ section: 0, para: 0, offset: 0, cell: [] })],
+    ['표의 마지막 칸', ({ editor, tables, t, box }) => editor.caretAt(box(tables.grid(t.at)!.rows - 1, tables.grid(t.at)!.cols - 1).start)],
+    ['줄이 바쁜 때', ({ fake, editor }) => {
+      fake.setLatency(20);
+      typed(document.activeElement as HTMLElement, '가');
+      expect(editor.quiet).toBe(false);
+    }],
+  ];
+  test.each(spots.flatMap(([name, go]) => [false, true].map((shiftKey) => [name, shiftKey, go] as const)))(
+    '기다리는 끝내기 카드가 떠 있으면 Tab은 문서가 아니라 카드로 간다: %s, Shift %s', async (_name, shiftKey, go) => {
+      const s = await setupExit();
+      await go(s);
+      const [before, at] = [s.edits().length + (s.editor.quiet ? 0 : 1), s.editor.caret!.pos];
+      key(s.ta, 'Tab', { shiftKey });
+      expect(document.activeElement?.textContent).toBe('취소Esc');
+      await wait(120);
+      await s.editor.idle();
+      expect(s.edits().length).toBeLessThanOrEqual(before);
+      expect(JSON.stringify(s.edits())).not.toContain('\\t');
+      if (before === 0) expect(s.editor.caret!.pos).toEqual(at);
+    });
+
+  test.each<[string, KeyboardEventInit]>([
+    ['입력기가 쓴 글쇠', { keyCode: 229 }],
+    ['조합 중', { isComposing: true }],
+    ['탭 바꾸기', { ctrlKey: true }],
+  ])('끝내기 카드는 다른 Tab을 가로채지 않는다: %s', async (_name, init) => {
+    const s = await setupExit();
+    key(s.ta, 'Tab', init);
+    expect(document.activeElement).toBe(s.ta);
+  });
 
   test('caret in a cell before the table list arrives: F5 is swallowed, Alt+Insert opens the list (e2e)', async () => {
     const fake = new FakeBackend({ clock: () => 0 });

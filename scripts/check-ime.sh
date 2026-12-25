@@ -137,6 +137,30 @@ if not d: sys.exit(1)
 x.XSetInputFocus(d, 0, 0, 0); x.XSync(d, 0)
 PY
 }
+# 핵심부의 문서 스레드만 멈춘다: PDF 만들기 같은 긴 일을 하는 것과 같다. `thaw`나 2분 뒤에 풀린다. 앱을 ptrace할 수 있어야 한다(root 따위).
+freeze() {
+  rm -f "$WD/frozen"
+  python3 - "$APP_PID" "$WD/frozen" <<'PY' &
+import ctypes, glob, os, signal, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+signal.alarm(120)
+n = 0
+for t in glob.glob(f'/proc/{sys.argv[1]}/task/*'):
+    if not open(t + '/comm').read().startswith('doc-'): continue
+    tid = int(os.path.basename(t))
+    if libc.ptrace(0x4206, tid, None, None) or libc.ptrace(0x4207, tid, None, None): sys.exit(1)  # SEIZE, INTERRUPT
+    os.waitpid(tid, 0x40000000)  # __WALL
+    n += 1
+if n == 0: sys.exit(1)
+open(sys.argv[2], 'w').close()
+signal.pause()
+PY
+  FREEZER=$!
+  for _ in $(seq 1 100); do [ -e "$WD/frozen" ] && return 0; kill -0 "$FREEZER" 2>/dev/null || break; sleep 0.1; done
+  echo "[알림] 문서 스레드를 멈추지 못함"; return 1
+}
+thaw() { kill "$FREEZER" 2>/dev/null; wait "$FREEZER" 2>/dev/null; }
 # 창 관리자 없이 창 닫기 단추를 누른 것과 같은 요청(WM_DELETE_WINDOW)을 보낸다.
 # `xdotool windowclose`는 창을 부숴(XDestroyWindow) 앱이 X 오류로 바로 끝나므로 닫기 길을 시험하지 못한다.
 wm_close() {
@@ -161,7 +185,7 @@ PY
 }
 close_app() {
   # 창을 정상 종료시킨다(자동 저장이 끝난 뒤 닫힌다). 붐비면 오래 걸릴 수 있어 60초까지 기다린다.
-  wm_close "$W" || echo "[알림] 닫기 요청을 보내지 못함"
+  kill -0 "$APP_PID" 2>/dev/null && { wm_close "$W" || echo "[알림] 닫기 요청을 보내지 못함"; }
   for _ in $(seq 1 200); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 0.3; done
   kill -0 "$APP_PID" 2>/dev/null && { kill "$APP_PID" 2>/dev/null; echo "[알림] 앱이 스스로 끝나지 않아 pid로 끝냄"; }
   wait "$APP_PID" 2>/dev/null; APP_PID=""
@@ -235,6 +259,11 @@ s23() { bar; calm; xdotool keydown Delete; leave; xdotool keyup Delete; calm; xd
         press 434 237 1; calm; xdotool key Delete; }
 # 창 밖에서 누른 채 들어온 Enter는 문단을 한 번만 나눈다.
 s24() { leave; calm; xdotool keydown Return; sleep 1.2; xdotool windowfocus "$W"; sleep 1.2; xdotool keyup Return; }
+# 끝내기가 오래 걸려 카드가 떴다: 늦게 온 빈칸은 글에 들어가고, Tab은 문서가 아니라 카드로 간다. 하던 일이 끝나면 저장하고 저절로 끝난다.
+s25() { keys gk; xdotool key space; calm; freeze || return; keys ql; xdotool key space; sleep 1; wm_close "$W"; sleep "${CARD_WAIT:-10}"
+        xdotool key space; sleep 1; xdotool key Tab; sleep 1; thaw
+        for _ in $(seq 1 100); do kill -0 "$APP_PID" 2>/dev/null || return; sleep 0.3; done
+        echo "[실패] S25: 하던 일이 끝나도 앱이 저절로 끝나지 않음"; FAILS=$((FAILS+1)); }
 # 둘째 문단을 고르고 막대(찾기 글쇠로 열고 비운다)에서 부탁해 제안 카드를 띄운다. 가짜 답은 글 끝에 " (고침)"을 붙인다.
 # 답을 기다리는 시간(초)은 AI_WAIT(기본 5)로 바꾼다.
 ai_card() { press 640 388 1; calm; xdotool key Home shift+End; calm; xdotool key ctrl+f; calm
@@ -268,6 +297,7 @@ OTHER="$WD/ime-other.hwp" run_scene S21 s21 "=한글#|둘째 문단" "다른문�
 run_scene S22 s22 "=#|둘째 문단"
 run_scene S23 s23 "=나다라마바사아자차#|둘째 문단"
 run_scene S24 s24 "=|#|둘째 문단"
+run_scene S25 s25 "=하 비  #|둘째 문단"
 
 if [ "$FAILS" -eq 0 ]; then echo "[통과] 입력기 점검($IM) 모두 통과"; exit 0; fi
 echo "[실패] 입력기 점검($IM) $FAILS건 실패 (로그: $WD)"; exit 1
