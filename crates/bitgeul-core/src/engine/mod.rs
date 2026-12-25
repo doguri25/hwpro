@@ -23,6 +23,7 @@ pub mod error;
 pub mod find;
 pub(crate) mod format;
 pub mod history;
+mod gap;
 mod held;
 mod hold;
 mod host_row;
@@ -1247,8 +1248,8 @@ impl DocEngine {
         match cmd {
             EditCmd::InsertText { at, .. } => {
                 let p = para_at(&self.core, at)?;
-                // 틀 밖의 글을 덮어쓰는 자리면 틀에 들지 않는다.
-                let beside = self.journal.seam_at(at).is_some_and(|s| s.home(p).is_none());
+                // 틀 밖의 글을 덮어쓰는 자리거나 번호의 앞이면 틀에 들지 않는다.
+                let beside = self.journal.seam_for(&self.core, at, None).is_some_and(|s| s.home(p).is_none());
                 if !beside && slot::shuts_out(p, at.offset, self.format == DocFormat::Hwpx) {
                     return Err(shut(at));
                 }

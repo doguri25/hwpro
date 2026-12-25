@@ -52,7 +52,8 @@ fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
 /// `at`(`after`가 있으면 그 각주 번호 뒤)에 글을 넣는다(본문·칸·머리말·각주). 편집 지도·되돌리기에는 손대지 않는다.
 /// 마크다운 문서면 친 글의 표시를 정하고(`marks.rs`), 덮어쓰는 자리면 지운 글이 있던 쪽에 둔다(`seam.rs`).
 fn put(core: &mut DocumentCore, journal: &EditJournal, at: &TextPos, after: Option<u32>, text: &str) -> Result<(), EngineError> {
-    let seam = journal.seam_at(at);
+    let seam = journal.seam_for(core, at, after);
+    let seam = seam.as_ref();
     if let Some(control) = after {
         return note_make::put_after(core, at, control, text, seam);
     }

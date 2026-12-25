@@ -1,0 +1,689 @@
+//! 각주 번호와 누름틀이 맞붙은 자리: 친 글은 커서가 보이던 쪽에 놓인다.
+//!
+//! 번호는 글자로 세지 않고 틀의 표지도 그렇다. 그래서 `가¹[값]`의 번호 앞, 번호 뒤, 값의 처음은 `offset`이 모두 1이고, 번호의 앞뒤만
+//! `Caret.after`로 가린다. 원소 넷(번호, 빈 틀, 찬 틀, 글)을 길이 셋까지 늘어놓은 모든 줄에서, 커서가 설 수 있는 모든 자리에 넣는다.
+//! 바라는 자리는 여기서 따로 센다([`landing`]). 저장한 파일의 표지 차례와 견준다.
+//!
+//! 저장은 비싸므로 한 문서에 여러 줄을 문단으로 두고 줄마다 같은 순번의 경우를 한 뒤 한 번만 저장한다.
+
+use std::io::Read;
+
+use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_PARA_HEADER, TAG_PARA_TEXT};
+use bitgeul_core::protocol::{Caret, CellStep, EditCmd, EditResult, Motion, TextPos};
+use bitgeul_core::testkit::{edit_fixture, EditFixture};
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
+use rhwp::DocumentCore;
+
+/// 문단의 글, 틀의 표지(`[`, `]`), 각주 번호(`¹`)를 놓인 차례로.
+type Line = Vec<char>;
+
+const NOTE: char = '¹';
+const GUIDE: &str = "안내";
+
+fn is_text(c: char) -> bool {
+    !matches!(c, '[' | ']' | NOTE)
+}
+
+/// 원소 넷을 길이 셋까지 늘어놓은 줄들. 글자는 자리마다 다르다.
+fn all_lines() -> Vec<Line> {
+    let one = |e: usize, i: usize| match e {
+        0 => vec![NOTE],
+        1 => vec!['[', ']'],
+        2 => vec!['[', ['김', '이', '박'][i], ']'],
+        _ => vec![['가', '나', '다'][i]],
+    };
+    let mut out: Vec<Line> = Vec::new();
+    for len in 1..=3u32 {
+        for n in 0..4usize.pow(len) {
+            out.push((0..len as usize).flat_map(|i| one(n / 4usize.pow(i as u32) % 4, i)).collect());
+        }
+    }
+    out
+}
+
+/// 글 자리 `offset`에 모인 표지들의 처음과 끝.
+fn gap(t: &[char], offset: usize) -> (usize, usize) {
+    let texts: Vec<usize> = (0..t.len()).filter(|&i| is_text(t[i])).collect();
+    (offset.checked_sub(1).map_or(0, |i| texts[i] + 1), texts.get(offset).copied().unwrap_or(t.len()))
+}
+
+/// `offset`에 달린 각주들의 (컨트롤 순번, 놓인 자리).
+fn notes(t: &[char], offset: usize) -> Vec<(u32, usize)> {
+    let (lo, hi) = gap(t, offset);
+    let control = |i: usize| t[..i].iter().filter(|c| matches!(**c, '[' | NOTE)).count() as u32;
+    (lo..hi).filter(|&i| t[i] == NOTE).map(|i| (control(i), i)).collect()
+}
+
+/// 커서가 `offset`(`after`가 있으면 그 번호 바로 뒤)에 있을 때 친 글이 놓일 자리. 커서가 닿는 곳은 이웃한 두 번호의 사이다. 거기에 틀이 있으면
+/// 틀 안이고(빈 틀, 앞의 틀 차례), 없으면 번호에 바로 붙는다.
+fn landing(t: &[char], offset: usize, after: Option<u32>) -> usize {
+    let (lo, hi) = gap(t, offset);
+    let here = notes(t, offset);
+    let from = after.map_or(lo, |k| here.iter().find(|n| n.0 == k).expect("번호").1 + 1);
+    let to = here.iter().map(|n| n.1).find(|&i| i >= from).unwrap_or(hi);
+    let left = |m: usize| m.checked_sub(1).map(|i| t[i]);
+    let empty = |m: &usize| left(*m) == Some('[') && t.get(*m) == Some(&']');
+    let end = |m: &usize| left(*m).is_some_and(is_text) && t.get(*m) == Some(&']');
+    let front = |m: &usize| left(*m) == Some('[') && t.get(*m).is_some_and(|c| is_text(*c));
+    (from..=to).find(empty).or_else(|| (from..=to).find(end)).or_else(|| (from..=to).find(front)).unwrap_or(from)
+}
+
+fn with(t: &[char], m: usize, text: &str) -> Line {
+    t[..m].iter().copied().chain(text.chars()).chain(t[m..].iter().copied()).collect()
+}
+
+fn show(t: &[char]) -> String {
+    t.iter().collect()
+}
+
+// ---- 문서 ----
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    Body,
+    Cell,
+}
+
+fn para(core: &mut DocumentCore, place: Place, i: usize) -> &mut Paragraph {
+    let body = &mut core.document_mut().sections[0].paragraphs;
+    match place {
+        Place::Body => &mut body[i],
+        Place::Cell => match &mut body[1].controls[0] {
+            Control::Table(t) => &mut t.cells[1].paragraphs[i],
+            _ => panic!("표"),
+        },
+    }
+}
+
+fn at(place: Place, i: usize, offset: usize) -> TextPos {
+    let (i, offset) = (i as u32, offset as u32);
+    match place {
+        Place::Body => TextPos { section: 0, para: i + 1, offset, cell: vec![] },
+        Place::Cell => TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 1, para: i }] },
+    }
+}
+
+/// 줄 하나를 문단으로. 표지와 번호는 여덟 칸이고, 빈 틀에는 안내문이 글로 든다(열면 빠진다).
+fn built(t: &[char], base: &Paragraph, slot: &Control, note: &Control, id: &mut u32) -> Paragraph {
+    let mut p = Paragraph { para_shape_id: base.para_shape_id, style_id: base.style_id, ..Paragraph::default() };
+    let mut raw = 0;
+    let push = |p: &mut Paragraph, c: char, raw: &mut u32| {
+        p.text.push(c);
+        p.char_offsets.push(*raw);
+        *raw += 1;
+    };
+    for (i, &c) in t.iter().enumerate() {
+        let here = p.text.chars().count();
+        match c {
+            '[' => {
+                *id += 1;
+                let mut slot = slot.clone();
+                if let Control::Field(f) = &mut slot {
+                    f.field_id = *id;
+                }
+                p.field_ranges.push(FieldRange { start_char_idx: here, end_char_idx: here, control_idx: p.controls.len(), end_field_id: 0, inner_slot_count: 0 });
+                p.controls.push(slot);
+                raw += 8;
+                if t[i + 1] == ']' {
+                    GUIDE.chars().for_each(|c| push(&mut p, c, &mut raw));
+                }
+            }
+            ']' => {
+                let r = p.field_ranges.last_mut().expect("틀");
+                (r.end_char_idx, r.inner_slot_count) = (here, p.controls.len() - 1 - r.control_idx);
+                raw += 8;
+            }
+            NOTE => {
+                p.controls.push(note.clone());
+                raw += 8;
+            }
+            c => push(&mut p, c, &mut raw),
+        }
+    }
+    p.char_count = raw + 1;
+    p.ctrl_data_records = vec![None; p.controls.len()];
+    p.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: base.char_shapes[0].char_shape_id }];
+    p
+}
+
+/// 줄마다 문단 하나인 문서. 다시 열어 잰 줄을 받은 줄로 적는다(한/글이 쓴 문서에는 줄이 있다).
+fn doc(lines: &[Line], place: Place, hwpx: bool) -> Vec<u8> {
+    let mut e = open(&edit_fixture(EditFixture::Table));
+    let core = e.core_mut_for_test();
+    core.insert_footnote_native(0, 2, 0).expect("각주");
+    core.insert_click_here_field_at(0, 2, 1, GUIDE, "", "틀", true).expect("누름틀");
+    let (mut base, mut id) = (para(core, Place::Body, 2).clone(), 0);
+    let take = |p: &mut Paragraph, f: fn(&Control) -> bool| p.controls.iter().find(|c| f(c)).cloned().expect("본보기");
+    let mut note = take(&mut base, |c| matches!(c, Control::Footnote(_)));
+    if let Control::Footnote(n) = &mut note {
+        n.paragraphs.truncate(1);
+    }
+    let slot = take(&mut base, |c| matches!(c, Control::Field(_)));
+    let made: Vec<Paragraph> = lines.iter().map(|t| built(t, &base, &slot, &note, &mut id)).collect();
+    let end = built(&['끝'], &base, &slot, &note, &mut id);
+    let body = &mut core.document_mut().sections[0].paragraphs;
+    match place {
+        Place::Body => {
+            body.truncate(1);
+            body.extend(made);
+        }
+        Place::Cell => {
+            body.truncate(3);
+            body[2] = end;
+            let Control::Table(t) = &mut body[1].controls[0] else { panic!("표") };
+            // 글이 다 들어가는 높이. 모자라면 rhwp가 고칠 때마다 표를 다시 잰다.
+            let (row, tall) = (t.cells[1].row, 24_000);
+            let old = t.cells[1].height;
+            t.cells.iter_mut().filter(|c| c.row == row).for_each(|c| c.height = tall);
+            t.common.height += tall - old;
+            let height = t.common.height.to_le_bytes();
+            t.raw_ctrl_data[16..20].copy_from_slice(&height);
+            t.cells[1].paragraphs = made;
+        }
+    }
+    let mut laid = open(&export(core, hwpx));
+    let first = if place == Place::Body { 1 } else { 0 };
+    for i in first..first + lines.len() {
+        let segs = para(laid.core_mut_for_test(), place, i).line_segs.clone();
+        para(core, place, i).line_segs = segs;
+    }
+    let out = export(core, hwpx);
+    // rhwp가 다시 써도 같은 hwp여야 문단을 나눌 수 있다. hwpx는 한 번으로 그렇다.
+    if hwpx { out } else { export(open(&out).core_mut_for_test(), hwpx) }
+}
+
+fn export(core: &mut DocumentCore, hwpx: bool) -> Vec<u8> {
+    fn as_stored(p: &mut Paragraph) {
+        p.line_segs.iter_mut().for_each(|l| l.tag &= !(1 << 31));
+        for c in &mut p.controls {
+            if let Control::Table(t) = c {
+                t.cells.iter_mut().flat_map(|c| &mut c.paragraphs).for_each(as_stored);
+            }
+        }
+    }
+    for s in &mut core.document_mut().sections {
+        s.raw_stream = None;
+        s.paragraphs.iter_mut().for_each(as_stored);
+    }
+    core.document_mut().extra_streams.retain(|(n, _)| n != "/RhwpLineSegTags");
+    if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.expect("내보내기")
+}
+
+fn open(o: &[u8]) -> DocEngine {
+    DocEngine::open(o).expect("열기")
+}
+
+/// 제품과 같은 길의 저장.
+fn save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
+    let snap = e.export_for_save().map_err(|e| format!("내보내기 {}", e.detail))?;
+    let out = snap.merged().map_err(|r| format!("병합 {r}"))?;
+    snap.check(&out).map_err(|r| format!("검증 {r}")).map(|()| out)
+}
+
+// ---- 파일에서 읽은 줄 ----
+
+/// 각주 안의 문단을 뺀 모든 문단의 줄. 안내문은 뺀다.
+fn read(o: &[u8]) -> Vec<Line> {
+    let all = if o.starts_with(b"PK") { read_hwpx(o) } else { read_hwp(o) };
+    all.into_iter().map(|t| t.replace(&format!("[{GUIDE}]"), "[]").chars().collect()).collect()
+}
+
+/// `lines`가 시작하는 문단의 차례. 만든 문서에 그 줄들이 있는지도 본다.
+fn place_of(lines: &[Line], o: &[u8]) -> usize {
+    let all = read(o);
+    let shown = |all: &[Line]| all.iter().map(|t| show(t)).collect::<Vec<_>>();
+    all.windows(lines.len()).position(|w| w == lines).unwrap_or_else(|| panic!("받은 파일의 줄 {:?}: {:?}", shown(lines), shown(&all)))
+}
+
+fn read_hwp(o: &[u8]) -> Vec<String> {
+    let streams = cfb_streams(o).expect("CFB");
+    let sec = plain(&streams, "/BodyText/Section0", compressed(&streams).expect("압축")).expect("구역");
+    let (mut out, mut note): (Vec<String>, Option<u16>) = (Vec::new(), None);
+    for r in parse_recs(&sec).expect("레코드") {
+        let body = &sec[r.body..r.end];
+        note = note.filter(|&level| r.level > level);
+        if note.is_some() {
+            continue;
+        }
+        match r.tag {
+            TAG_PARA_HEADER => out.push(String::new()),
+            TAG_PARA_TEXT => {
+                let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+                let (mut i, line) = (0, out.last_mut().expect("문단"));
+                while i < units.len() {
+                    match units[i] {
+                        3 => line.push('['),
+                        4 => line.push(']'),
+                        17 => line.push(NOTE),
+                        c if c >= 32 => line.push(char::from_u32(u32::from(c)).expect("글자")),
+                        _ => {}
+                    }
+                    i += if matches!(units[i], 0 | 10 | 13 | 24..) { 1 } else { 8 };
+                }
+            }
+            _ if body.starts_with(b"  nf") => note = Some(r.level),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn read_hwpx(o: &[u8]) -> Vec<String> {
+    let mut xml = String::new();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(o)).expect("zip");
+    z.by_name("Contents/section0.xml").expect("구역").read_to_string(&mut xml).expect("구역");
+    let (mut out, mut open, mut in_note): (Vec<String>, Vec<usize>, bool) = (Vec::new(), Vec::new(), false);
+    for tag in xml.split('<') {
+        if tag.starts_with("/hp:footNote") {
+            in_note = false;
+            continue;
+        }
+        if in_note {
+            continue;
+        }
+        let mut push = |s: &str| out[*open.last().expect("문단")].push_str(s);
+        match tag {
+            _ if tag.starts_with("hp:footNote ") => {
+                push("¹");
+                in_note = true;
+            }
+            _ if tag.starts_with("hp:fieldBegin") => push("["),
+            _ if tag.starts_with("hp:fieldEnd") => push("]"),
+            _ if tag.starts_with("hp:t>") => push(&tag["hp:t>".len()..]),
+            _ if tag.starts_with("hp:p ") => {
+                open.push(out.len());
+                out.push(String::new());
+                if tag.ends_with("/>") {
+                    open.pop();
+                }
+            }
+            _ if tag.starts_with("/hp:p>") => drop(open.pop()),
+            _ => {}
+        }
+    }
+    out
+}
+
+// ---- 하는 일 ----
+
+/// 줄 하나에 하는 일.
+struct Hand<'a> {
+    e: &'a mut DocEngine,
+    place: Place,
+    line: usize,
+    now: u64,
+}
+
+impl Hand<'_> {
+    fn at(&self, offset: usize) -> TextPos {
+        at(self.place, self.line, offset)
+    }
+
+    /// 화면이 보내는 넣기: 번호 뒤에 선 커서면 그렇게 말한다.
+    fn put(&self, offset: usize, after: Option<u32>, text: &str) -> EditCmd {
+        match after {
+            Some(control) => EditCmd::InsertTextAfter { at: self.at(offset), control, text: text.into() },
+            None => EditCmd::InsertText { at: self.at(offset), text: text.into() },
+        }
+    }
+
+    fn cut(&self, i: usize) -> EditCmd {
+        EditCmd::DeleteRange { from: self.at(i), to: self.at(i + 1) }
+    }
+
+    fn apply(&mut self, cmds: &[EditCmd]) -> Result<EditResult, String> {
+        self.now += 5_000;
+        self.e.apply(cmds, self.now).map_err(|e| format!("{:?} {}", e.code, e.detail))
+    }
+
+    /// 답의 커서에서 이어 친다.
+    fn on(&mut self, c: &Caret, text: &str) -> Result<EditResult, String> {
+        self.apply(&[self.put(c.pos.offset as usize, c.after, text)])
+    }
+
+    fn typed(&mut self, offset: usize, after: Option<u32>) -> Result<(), String> {
+        let r = self.apply(&[self.put(offset, after, "X")])?;
+        self.on(&r.caret, "Y").map(drop)
+    }
+
+    fn composed(&mut self, offset: usize, after: Option<u32>) -> Result<(), String> {
+        let p = self.at(offset);
+        for t in ["ㅎ", "하"] {
+            self.e.compose_at(&p, after, t).map_err(|e| format!("조합 {:?} {}", e.code, e.detail))?;
+        }
+        let r = self.apply(&[self.put(offset, after, "하")])?;
+        self.on(&r.caret, "Y").map(drop)
+    }
+}
+
+/// 줄에서 할 수 있는 한 가지 일: (이름, 바라는 줄, 하기). 하기의 오류는 거절된 까닭이다.
+type Case = (String, Line, Box<dyn Fn(&mut Hand) -> Result<(), String>>);
+
+/// 커서가 설 수 있는 자리: (글 자리, 번호 뒤면 그 각주).
+fn carets(t: &[char]) -> Vec<(usize, Option<u32>)> {
+    let len = t.iter().filter(|c| is_text(**c)).count();
+    (0..=len).flat_map(|o| std::iter::once((o, None)).chain(notes(t, o).into_iter().map(move |n| (o, Some(n.0))))).collect()
+}
+
+/// 형식과 자리.
+fn kinds() -> [(bool, Place); 4] {
+    [(false, Place::Body), (false, Place::Cell), (true, Place::Cell), (true, Place::Body)]
+}
+
+/// 형식과 자리(`share`번째)마다 문서를 반씩 나누어 본다. `BITGEUL_SLOT_ALL`이 있으면 모두 본다.
+fn is_mine(share: usize, i: usize) -> bool {
+    std::env::var_os("BITGEUL_SLOT_ALL").is_some() || i % 2 == share % 2
+}
+
+/// 형식과 자리마다, 줄마다 `cases`가 주는 일을 모두 한다. 저장한 줄이 바라는 줄인지, 되돌린 저장본이 받은 파일인지, 다시 한 것이 처음 한 것과
+/// 같은지 본다. 거절된 것은 `may`가 받아들일 때만 그대로인 것으로 본다.
+fn run(cases: impl Fn(&Line) -> Vec<Case>, may: impl Fn(Place, &Line, &str) -> bool) {
+    let (mut all, mut shut, mut bad) = (0, 0, Vec::new());
+    for (share, (hwpx, place)) in kinds().into_iter().enumerate() {
+        for lines in all_lines().chunks(12).enumerate().filter(|(i, _)| is_mine(share, *i)).map(|x| x.1) {
+            let o = doc(lines, place, hwpx);
+            let first = place_of(lines, &o);
+            let told = bad.len();
+            let mut e = open(&o);
+            let todo: Vec<Vec<Case>> = lines.iter().map(&cases).collect();
+            for round in 0..todo.iter().map(Vec::len).max().unwrap_or(0) {
+                let what = |i: usize| format!("{} {place:?} {} {}", if hwpx { "hwpx" } else { "hwp" }, show(&lines[i]), todo[i].get(round).map_or("", |c| &c.0));
+                let mut want = lines.to_vec();
+                for (i, mine) in todo.iter().enumerate() {
+                    let Some((name, line, act)) = mine.get(round) else { continue };
+                    all += 1;
+                    match act(&mut Hand { e: &mut e, place, line: i, now: (i as u64 + 1) * 100_000 }) {
+                        Ok(()) => want[i] = line.clone(),
+                        Err(why) if may(place, &lines[i], name) => {
+                            shut += 1;
+                            drop(why);
+                        }
+                        Err(why) => bad.push(format!("{}: 거절 {why}", what(i))),
+                    }
+                }
+                let Ok(saved) = save(&mut e) else {
+                    // 어느 줄 때문인지 하나씩 다시 본다.
+                    for (i, mine) in todo.iter().enumerate().filter(|(_, mine)| mine.len() > round) {
+                        e = open(&o);
+                        let done = (mine[round].2)(&mut Hand { e: &mut e, place, line: i, now: 100_000 });
+                        if let (Ok(()), Err(why)) = (done, save(&mut e)) {
+                            bad.push(format!("{}: 저장 거절 {why}", what(i)));
+                        }
+                    }
+                    e = open(&o);
+                    continue;
+                };
+                let got = read(&saved);
+                for (i, w) in want.iter().enumerate().filter(|(i, w)| got.get(first + i) != Some(w)) {
+                    bad.push(format!("{}: {} (바란 것 {})", what(i), got.get(first + i).map_or("없음".into(), |t| show(t)), show(w)));
+                }
+                let undone = (0..).take_while(|_| e.undo(9_000_000).expect("되돌리기").is_some()).count();
+                let back = save(&mut e);
+                if back.as_ref() != Ok(&o) {
+                    let back = back.map(|b| read(&b)).unwrap_or_default();
+                    let i = lines.iter().enumerate().find(|(i, w)| back.get(first + i) != Some(w)).map_or(0, |x| x.0);
+                    bad.push(format!("{}: 되돌린 저장본이 받은 파일과 다르다", what(i)));
+                    e = open(&o);
+                    continue;
+                }
+                (0..undone).for_each(|_| drop(e.redo(9_000_000).expect("다시 하기")));
+                let again = save(&mut e);
+                if again.as_ref() != Ok(&saved) {
+                    let again = again.map(|b| read(&b));
+                    for (i, w) in want.iter().enumerate().filter(|(i, w)| again.as_ref().ok().and_then(|t| t.get(first + i)) != Some(w)) {
+                        bad.push(format!("{}: 다시 하면 {:?} (처음 {})", what(i), again.as_ref().map(|t| t.get(first + i).map(|t| show(t))), show(w)));
+                    }
+                    bad.push(format!("{}: 다시 한 저장본이 처음 한 것과 다르다", what(0)));
+                }
+                while e.undo(9_000_000).expect("되돌리기").is_some() {}
+            }
+            bad[told..].iter().for_each(|b| println!("{b}"));
+        }
+    }
+    println!("{all}가지, 거절 {shut}");
+    assert!(shut < all * 3 / 4, "{all}가지 가운데 {shut}가지가 거절됨");
+    assert!(bad.is_empty(), "{all}가지 가운데 {}가지:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// 커서가 선 자리에 친다. 이어 친 글자는 앞 글자에 붙는다. 치기 전에 화면에 알리는 것(틀 안인가)도 놓이는 자리와 같다.
+#[test]
+fn typing_lands_on_the_side_of_the_caret() {
+    run(
+        |t| {
+            carets(t)
+                .into_iter()
+                .map(|(o, after)| -> Case {
+                    let spot = landing(t, o, after);
+                    let home = t[..spot].iter().rfind(|c| matches!(c, '[' | ']')) == Some(&'[');
+                    let act = move |h: &mut Hand| {
+                        let told = h.e.caret_at(&h.at(o), after).map_err(|e| e.detail)?;
+                        assert_eq!(told.map(|c| c.slot), Some(home), "틀 안이라고 알리는가");
+                        h.typed(o, after)
+                    };
+                    (format!("{o} {after:?} 치기"), with(t, spot, "XY"), Box::new(act))
+                })
+                .collect()
+        },
+        |_, _, _| false,
+    );
+}
+
+/// 조합하고 확정한다. 그 뒤에 이어 친 글자도 붙는다.
+#[test]
+fn composing_lands_on_the_side_of_the_caret() {
+    run(
+        |t| {
+            carets(t)
+                .into_iter()
+                .map(|(o, after)| -> Case {
+                    let want = with(t, landing(t, o, after), "하Y");
+                    (format!("{o} {after:?} 조합"), want, Box::new(move |h| h.composed(o, after)))
+                })
+                .collect()
+        },
+        |_, _, _| false,
+    );
+}
+
+/// `i`번째 글자를 지운 줄과 그 글자가 있던 자리.
+fn without(t: &[char], i: usize) -> (Line, usize) {
+    let m = (0..t.len()).filter(|&m| is_text(t[m])).nth(i).expect("글자");
+    ([&t[..m], &t[m + 1..]].concat(), m)
+}
+
+fn text_len(t: &[char]) -> usize {
+    t.iter().filter(|c| is_text(**c)).count()
+}
+
+/// 본문에서 번호 바로 뒤의 글자와 번호 바로 앞의 마지막 글자는 rhwp가 지우지 못해 막힌다.
+fn cut_is_shut(place: Place, t: &Line, name: &str) -> bool {
+    let i: usize = name.split(' ').next().and_then(|i| i.parse().ok()).expect("글자");
+    place == Place::Body && (!notes(t, i).is_empty() || (i + 1 == text_len(t) && !notes(t, i + 1).is_empty()))
+}
+
+/// 고른 글자를 덮어쓰면 새 글이 그 글자가 있던 자리에 놓인다: 한 요청으로, 지우고 나서 이어 치기로, 조합으로. 번호 앞에서 고르기 시작했으면 번호
+/// 앞에 놓인다.
+#[test]
+fn overwriting_lands_where_the_old_text_was() {
+    run(
+        |t| {
+            let mut out: Vec<Case> = Vec::new();
+            for i in 0..text_len(t) {
+                let (rest, m) = without(t, i);
+                let last = notes(t, i).last().map(|n| n.0);
+                for after in [None, last] {
+                    let want = with(&rest, if after == last { m } else { landing(&rest, i, None) }, "XY");
+                    let act = move |h: &mut Hand| {
+                        let r = h.apply(&[h.cut(i), h.put(i, after, "X")])?;
+                        h.on(&r.caret, "Y").map(drop)
+                    };
+                    out.push((format!("{i} {after:?} 한 번에"), want, Box::new(act)));
+                }
+                let clear = move |h: &mut Hand| h.apply(&[h.cut(i), h.put(i, None, "")]);
+                let act = move |h: &mut Hand| {
+                    let r = clear(h)?;
+                    h.typed(r.caret.pos.offset as usize, r.caret.after)
+                };
+                out.push((format!("{i} 지우고 치기"), with(&rest, m, "XY"), Box::new(act)));
+                let act = move |h: &mut Hand| {
+                    let r = clear(h)?;
+                    h.composed(r.caret.pos.offset as usize, r.caret.after)
+                };
+                out.push((format!("{i} 지우고 조합"), with(&rest, m, "하Y"), Box::new(act)));
+            }
+            out
+        },
+        cut_is_shut,
+    );
+}
+
+/// 글자를 지운 뒤 화살표로 번호를 넘어가 치면 넘어간 쪽에 놓인다. 지운 자리를 기억하고 있어도 그렇다.
+#[test]
+fn crossing_a_number_after_a_cut_lands_on_the_other_side() {
+    run(
+        |t| {
+            let mut out: Vec<Case> = Vec::new();
+            for i in 0..text_len(t) {
+                let (rest, m) = without(t, i);
+                let here = notes(&rest, i);
+                // 지운 커서는 그 글자 앞에 있던 번호의 뒤다. 거기서 왼쪽, 오른쪽으로 번호를 하나씩 넘는다.
+                let before = here.iter().filter(|n| n.1 < m).count();
+                for to in (0..=here.len()).filter(|&to| to != before) {
+                    let after = to.checked_sub(1).map(|n| here[n].0);
+                    let (motion, steps) = if to > before { (Motion::Right, to - before) } else { (Motion::Left, before - to) };
+                    for by_hand in [true, false] {
+                        let want = with(&rest, landing(&rest, i, after), if by_hand { "XY" } else { "하Y" });
+                        let act = move |h: &mut Hand| {
+                            let mut c = h.apply(&[h.cut(i), h.put(i, None, "")])?.caret;
+                            for _ in 0..steps {
+                                let r = h.e.move_from(&c.pos, c.after, motion, None).map_err(|e| format!("화살표 {:?}", e.code))?;
+                                assert_eq!(r.pos, h.at(i), "번호를 넘는 화살표");
+                                c.after = r.after;
+                            }
+                            assert_eq!(c.after, after, "넘어간 쪽");
+                            if by_hand { h.typed(i, c.after) } else { h.composed(i, c.after) }
+                        };
+                        out.push((format!("{i} 지우고 {motion:?} {steps} {}", if by_hand { "치기" } else { "조합" }), want, Box::new(act)));
+                    }
+                }
+            }
+            out
+        },
+        cut_is_shut,
+    );
+}
+
+/// 여러 줄을 붙일 때(Enter는 빈 두 줄이다) 화면이 보내는 명령들(`textToCmds`). 번호 뒤에서는 첫 명령만 번호 뒤에 한다(`behindNote`): 나누기면 번호가
+/// 다음 줄로 따라가지 않게 빈칸을 넣고 그 뒤에서 나눈 뒤 지운다.
+fn put_lines(h: &Hand, offset: usize, after: Option<u32>, lines: &[&str]) -> Vec<EditCmd> {
+    let below = |p: &TextPos| {
+        let mut p = TextPos { offset: 0, ..p.clone() };
+        match p.cell.last_mut() {
+            Some(step) => step.para += 1,
+            None => p.para += 1,
+        }
+        p
+    };
+    let mut cur = h.at(offset);
+    let mut out = Vec::new();
+    for (k, text) in lines.iter().enumerate() {
+        if !text.is_empty() {
+            out.push(EditCmd::InsertText { at: cur.clone(), text: text.to_string() });
+            cur.offset += text.chars().count() as u32;
+        }
+        if k + 1 < lines.len() {
+            out.push(EditCmd::SplitParagraph { at: cur.clone() });
+            cur = below(&cur);
+        }
+    }
+    let Some(control) = after else { return out };
+    let first = match out.remove(0) {
+        EditCmd::InsertText { at, text } => vec![EditCmd::InsertTextAfter { at, control, text }],
+        EditCmd::SplitParagraph { at } => {
+            let end = TextPos { offset: at.offset + 1, ..at.clone() };
+            vec![
+                EditCmd::InsertTextAfter { at: at.clone(), control, text: " ".into() },
+                EditCmd::SplitParagraph { at: end.clone() },
+                EditCmd::DeleteRange { from: at.clone(), to: end },
+                EditCmd::InsertText { at: below(&at), text: String::new() },
+            ]
+        }
+        c => panic!("첫 명령 {c:?}"),
+    };
+    first.into_iter().chain(out).collect()
+}
+
+/// 번호 뒤에서 Enter를 치거나 여러 줄을 붙이면 번호가 없는 줄에서 한 것과 같다. 고른 글 위에서 한 것도, 번호가 값 가운데에 있는 것도 그렇다.
+/// 본문에서 그 번호 자리에 틀도 있으면 rhwp가 빈칸을 도로 지우지 못해 모두 거절된다.
+#[test]
+fn new_lines_behind_a_number_are_the_same_as_without_it() {
+    let line = |t: &str| t.chars().collect::<Line>();
+    // 번호 앞의 것과, 번호 없는 줄에서 그 자리에 둘 것. 값의 끝은 번호가 없으면 커서가 닿으므로 여느 글로 바꾼다.
+    let fronts = [("", ""), ("가", "가"), ("[김]", "가")];
+    let rests = ["", "[]", "[이]", "[이박]", "나", "[]다", "[이]다", "[이박]다", "[][박]", "[이][박]", "나[박]"];
+    let mut cases: Vec<(&str, &str, &str, bool)> = fronts.iter().flat_map(|f| rests.map(|rest| (f.0, f.1, rest, false))).collect();
+    cases.extend(["이]", "이]다"].map(|rest| ("[김", "[김", rest, false)));
+    let picked: Vec<_> = cases.iter().filter(|c| c.2.chars().any(is_text)).map(|c| (c.0, c.1, c.2, true)).collect();
+    cases.extend(picked);
+    let (mut all, mut shut, mut bad) = (0, 0, Vec::new());
+    for (share, (hwpx, place)) in kinds().into_iter().enumerate() {
+        for cases in cases.chunks(12).enumerate().filter(|(i, _)| is_mine(share, *i)).map(|x| x.1) {
+            let marked: Vec<Line> = cases.iter().map(|(front, _, rest, _)| line(&format!("{front}{NOTE}{rest}"))).collect();
+            let bare: Vec<Line> = cases.iter().map(|(_, front, rest, _)| line(&format!("{front}{rest}"))).collect();
+            let (o, plain) = (doc(&marked, place, hwpx), doc(&bare, place, hwpx));
+            let first = place_of(&marked, &o);
+            assert_eq!(first, place_of(&bare, &plain), "줄이 시작하는 문단");
+            for (i, &(front, bare, rest, cut)) in cases.iter().enumerate() {
+                for lines in [&["", ""][..], &["X", "Y"], &["", "Y"], &["X", ""], &["X", "", "Y"]] {
+                    all += 1;
+                    let k = front.matches('[').count() as u32;
+                    let what = format!("{} {place:?} {front}{NOTE}|{rest} {lines:?}{}", if hwpx { "hwpx" } else { "hwp" }, if cut { " 고른 글" } else { "" });
+                    // 한 뒤의 줄들. 첫 줄은 번호 뒤부터다.
+                    let run = |o: &[u8], front: &str, after: Option<u32>| {
+                        let mut e = open(o);
+                        let h = Hand { e: &mut e, place, line: i, now: 0 };
+                        let offset = text_len(&line(front));
+                        let mut cmds: Vec<EditCmd> = cut.then(|| h.cut(offset)).into_iter().collect();
+                        cmds.extend(put_lines(&h, offset, after, lines));
+                        if let Err(e) = e.apply(&cmds, 0) {
+                            return Ok(Err(format!("{:?} {}", e.code, e.detail)));
+                        }
+                        let saved = save(&mut e).map_err(|why| format!("저장 거절 {why}"))?;
+                        let shown = |b: &[u8]| {
+                            let got = read(b);
+                            let grown = got.len() - read(o).len();
+                            let mut got: Vec<String> = got[first + i..=first + i + grown].iter().map(|t| show(t)).collect();
+                            // rhwp의 hwpx 저장기는 값의 끝에 있는 번호를 틀 뒤에 적는다.
+                            if hwpx && k == 1 && !front.contains(']') {
+                                got[0] = got[0].replace("]¹", "¹]");
+                            }
+                            got[0] = got[0].strip_prefix(front).unwrap_or(&got[0]).to_string();
+                            got
+                        };
+                        while e.undo(9_000_000).expect("되돌리기").is_some() {}
+                        if save(&mut e).as_deref() != Ok(o) {
+                            return Err("되돌린 저장본이 받은 파일과 다르다".to_string());
+                        }
+                        while e.redo(9_000_000).expect("다시 하기").is_some() {}
+                        let again = save(&mut e).map_err(|why| format!("다시 한 뒤 저장 거절 {why}"))?;
+                        if again != saved {
+                            return Err(format!("다시 하면 {:?} (처음 {:?})", shown(&again), shown(&saved)));
+                        }
+                        Ok(Ok(shown(&saved)))
+                    };
+                    let mine: Result<_, String> = run(&o, &format!("{front}{NOTE}"), Some(k));
+                    let want: Result<_, String> = run(&plain, bare, None);
+                    match (&mine, &want) {
+                        (Ok(Ok(a)), Ok(Ok(b))) if a == b => {}
+                        (Ok(Err(why)), Ok(b)) if b.is_err() || (place == Place::Body && why.contains("경계 삭제")) => shut += 1,
+                        _ => bad.push(format!("{what}: {mine:?} (번호가 없으면 {want:?})")),
+                    }
+                }
+            }
+        }
+    }
+    println!("{all}가지, 거절 {shut}");
+    assert!(bad.is_empty(), "{all}가지 가운데 {}가지:\n{}", bad.len(), bad.join("\n"));
+}

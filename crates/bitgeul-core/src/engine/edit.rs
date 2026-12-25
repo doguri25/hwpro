@@ -500,7 +500,8 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
             let caret = at(p, p.para, p.offset + text.chars().count() as u32);
             touch(core, journal, p.section)?;
             let mark = journal.marked().then(|| marks::typed_at(core, p));
-            slot::typed(core, p, text, journal.seam_at(p), |core| {
+            let seam = journal.seam_for(core, p, None);
+            slot::typed(core, p, text, seam.as_ref(), |core| {
                 core.insert_text_native(s(p), p.para as usize, p.offset as usize, text).map(drop).map_err(rhwp_err("넣기"))
             })?;
             if let Some(m) = mark {
@@ -515,7 +516,8 @@ fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) 
         EditCmd::InsertTextAfter { at: p, control, text } => {
             let caret = at(p, p.para, p.offset + text.chars().count() as u32);
             touch(core, journal, p.section)?;
-            note_make::put_after(core, p, *control, text, journal.seam_at(p))?;
+            let seam = journal.seam_for(core, p, Some(*control));
+            note_make::put_after(core, p, *control, text, seam.as_ref())?;
             Ok(Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: caret.clone() }, caret })
         }
         EditCmd::DeleteRange { from, to } => {

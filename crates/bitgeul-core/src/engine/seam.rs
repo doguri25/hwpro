@@ -4,6 +4,8 @@
 //! 글이 어느 틀의 것인지는 남은 문단만 봐서 알 수 없다. 그래서 지운 글이 표지들 사이의 어디에 있었는지 적어 두고([`Seam`]), 그 자리에 이어
 //! 넣는 글을 거기에 끼운다. 편집 지도(`EditJournal`)가 들고 다니며 지도의 사본에도 들어, 되돌리기와 다시 하기가 같은 쪽을 고른다.
 //!
+//! 번호와 틀이 한 자리에 모이면 커서가 번호의 어느 쪽인지도 보아야 한다. 적어 둔 자리가 커서와 다른 쪽이면 쓰지 않고 `gap.rs`가 고른다.
+//!
 //! 여러 줄 넣기도 여기서 본다([`Lines`]): 틀 안에 붙인 줄은 문단을 나누지 않고 빈칸으로 이어 틀 안에 둔다.
 
 use std::borrow::Cow;
@@ -18,7 +20,7 @@ use super::error::EngineError;
 use super::journal::EditJournal;
 use super::rich::Paste;
 use super::swap::width;
-use super::{leaf, para_at, slot, with_leaf};
+use super::{gap, leaf, note_make, para_at, slot, with_leaf};
 use crate::protocol::{EditCmd, TextPos};
 
 /// 이어 넣을 자리와, 그 자리의 표지 가운데 넣을 글보다 앞에 있는 것.
@@ -36,7 +38,7 @@ pub(crate) struct Seam {
 
 /// 컨트롤마다 (시작이나 개체, 끝 표지)가 넣을 글보다 앞에 있는가. 적지 않은 것은 뒤에 있다.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Ahead(Vec<(bool, bool)>);
+pub(super) struct Ahead(pub(super) Vec<(bool, bool)>);
 
 impl Ahead {
     fn of(p: &Paragraph, at: usize) -> Ahead {
@@ -68,7 +70,7 @@ pub(super) fn following(
         }
         _ => None,
     };
-    journal.meet_seam(cmd);
+    journal.meet_seam(core, cmd);
     let done = run(core, journal)?;
     match cut {
         // 누름틀이 닿지 않았거나 개체까지 지웠으면 적지 않는다.
@@ -97,20 +99,25 @@ pub(super) fn keeps(cmd: &EditCmd) -> bool {
 }
 
 impl Seam {
+    pub(super) fn new(at: &TextPos, ahead: Ahead, raw: u32) -> Seam {
+        Seam { at: at.clone(), ahead, raw, shape: None, used: false }
+    }
+
+    /// 첫 글의 모양을 정한 자리.
+    pub(super) fn looking(self, shape: Option<u32>) -> Seam {
+        Seam { shape, ..self }
+    }
+
+    /// 이 자리가 커서와 같은 쪽인가: `after`까지의 각주는 앞에, 나머지는 뒤에 있다.
+    fn beside(&self, core: &DocumentCore, after: Option<u32>) -> bool {
+        note_make::notes_at(core, &self.at).into_iter().all(|n| self.ahead.get(n as usize).0 == after.is_some_and(|k| n <= k))
+    }
+
     /// `at`의 글자부터 지우기 전의 그 자리.
     fn at_cut(core: &DocumentCore, at: &TextPos, used: bool) -> Option<Seam> {
         let p = slot::reaches(core, at).then(|| para_at(core, at).ok()).flatten().filter(|p| !p.field_ranges.is_empty())?;
         let a = at.offset as usize;
         Some(Seam { at: at.clone(), ahead: Ahead::of(p, a), raw: *p.char_offsets.get(a)?, shape: p.char_shape_id_at(a), used })
-    }
-
-    /// 문단이 글이 든 누름틀로 시작할 때, 그 틀보다 앞.
-    fn in_front(core: &DocumentCore, at: &TextPos) -> Option<Seam> {
-        let p = slot::reaches(core, at).then(|| para_at(core, at).ok()).flatten().filter(|_| at.offset == 0)?;
-        let (first, raw) = slot::filled_front(p)?;
-        // 구역 정의 따위는 넣을 글보다 앞에 남는다.
-        let ahead = Ahead(vec![(true, true); first]);
-        Some(Seam { at: at.clone(), ahead, raw, shape: None, used: false })
     }
 
     /// 여기에 넣는 글이 들 누름틀(컨트롤 순번).
@@ -149,7 +156,9 @@ impl Seam {
         p.char_shapes = self.shapes(&was, a, grown);
 
         let landed = positions_of(p);
-        let kept = |(c, x): (usize, usize)| landed.get(c) == Some(&spot(x, self.ahead.get(c).0));
+        // 글이 없는 문단에서는 자리가 컨트롤의 차례다.
+        let len = was.text.chars().count();
+        let kept = |(c, x): (usize, usize)| landed.get(c) == Some(&spot(x.min(len), self.ahead.get(c).0));
         p.controls.len() == was.controls.len()
             && p.field_ranges.len() == was.field_ranges.len()
             && p.char_offsets.is_sorted()
@@ -161,7 +170,9 @@ impl Seam {
         let run = |start_pos, char_shape_id| CharShapeRef { start_pos, char_shape_id };
         let old = &was.char_shapes;
         let mut out: Vec<CharShapeRef> = old.iter().filter(|r| r.start_pos < self.raw).cloned().collect();
-        let mine = self.shape.or_else(|| was.char_shape_id_at(a.saturating_sub(1)));
+        // 앞 글자가 없으면 바로 앞 표지의 모양이다.
+        let front = || old.iter().rfind(|r| r.start_pos < self.raw.max(1)).or(old.first()).map(|r| r.char_shape_id);
+        let mine = self.shape.or_else(|| a.checked_sub(1).map_or_else(front, |i| was.char_shape_id_at(i)));
         if let Some(id) = mine.filter(|&id| out.last().is_none_or(|r| r.char_shape_id != id)) {
             out.push(run(self.raw, id));
         }
@@ -185,6 +196,13 @@ impl EditJournal {
         self.seam.as_deref().filter(|s| s.at == *at)
     }
 
+    /// 커서가 `at`(`after`가 있으면 그 각주의 번호 뒤)에 있을 때 넣을 글의 자리. 적어 둔 자리가 커서와 같은 쪽이면 그것이고, 아니면 번호와 틀이
+    /// 모인 자리에서 고른 곳이다(`gap.rs`). 둘 다 아니면 `None`이고 rhwp의 넣기에 맡긴다.
+    pub(crate) fn seam_for(&self, core: &DocumentCore, at: &TextPos, after: Option<u32>) -> Option<Seam> {
+        let kept = self.seam_at(at).filter(|s| s.beside(core, after));
+        kept.cloned().or_else(|| gap::landing(core, at, after))
+    }
+
     /// 다시 하는 요청이 처음 할 때 이어 넣던 자리에서 시작한다.
     pub(super) fn start_seam(&mut self, seam: Option<Seam>) {
         self.seam = seam.map(Box::new);
@@ -199,13 +217,16 @@ impl EditJournal {
         self.seam = self.seam.take().filter(|s| s.used);
     }
 
-    /// 글 명령을 하기 전: 다른 자리의 명령이면 적어 둔 것을 잊는다.
-    fn meet_seam(&mut self, cmd: &EditCmd) {
-        let at = match cmd {
-            EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } | EditCmd::SplitParagraph { at } => Some(at),
-            _ => None,
+    /// 글 명령을 하기 전: 다른 자리의 명령이거나 번호의 다른 쪽에 넣는 것이면 적어 둔 것을 잊는다. 빈 넣기는 이어 치겠다고 알릴 뿐 어느 쪽인지는
+    /// 말하지 않는다.
+    fn meet_seam(&mut self, core: &DocumentCore, cmd: &EditCmd) {
+        let ours = |s: &Seam| match cmd {
+            EditCmd::InsertText { at, text } => *at == s.at && (text.is_empty() || s.beside(core, None)),
+            EditCmd::InsertTextAfter { at, control, .. } => *at == s.at && s.beside(core, Some(*control)),
+            EditCmd::SplitParagraph { at } => *at == s.at,
+            _ => false,
         };
-        self.seam = self.seam.take().filter(|s| at == Some(&s.at));
+        self.seam = self.seam.take().filter(|s| ours(s));
     }
 
     /// 글 명령을 한 뒤: 넣은 글 뒤로 옮기고, 넣다가 나눈 줄이면 다음 줄의 처음으로 옮긴다.
@@ -223,7 +244,7 @@ impl EditJournal {
             }
             // 나눈 자리의 틀은 통째로 다음 줄로 간다.
             EditCmd::SplitParagraph { at } if s.used => {
-                Some(Box::new(Seam { at: with_leaf(at, leaf(at) + 1), ahead: Ahead::default(), raw: 0, shape: None, used: false }))
+                Some(Box::new(Seam::new(&with_leaf(at, leaf(at) + 1), Ahead::default(), 0)))
             }
             _ => None,
         };
@@ -252,7 +273,12 @@ pub(crate) struct Lines {
 impl Lines {
     /// 앞으로 할 명령들을 본다. 서식까지 붙이기를 풀면 다시 부른다.
     pub(crate) fn expect(&mut self, todo: &VecDeque<Cow<'_, EditCmd>>) {
-        let types = todo.iter().any(|c| matches!(&**c, EditCmd::InsertText { text, .. } if !text.is_empty()));
+        let types = |(i, c): (usize, &Cow<'_, EditCmd>)| match &**c {
+            EditCmd::InsertText { text, .. } => !text.is_empty(),
+            EditCmd::InsertTextAfter { at, text, .. } => !text.is_empty() && !takes_back(todo.get(i + 2).map(Cow::as_ref), at, &end_of(at, text)),
+            _ => false,
+        };
+        let types = todo.iter().enumerate().any(types);
         let splits = todo.iter().any(|c| matches!(&**c, EditCmd::SplitParagraph { .. }));
         self.many = types && splits;
     }
@@ -277,6 +303,7 @@ impl Lines {
         todo: &mut VecDeque<Cow<'a, EditCmd>>,
         paste: Option<&mut Paste>,
     ) -> Cow<'a, EditCmd> {
+        meet_front(core, journal, &cmd, todo.iter().map(Cow::as_ref));
         if !self.many {
             return cmd;
         }
@@ -305,13 +332,8 @@ impl Lines {
         }
         let typed = self.typed.take();
         let at = match cmd {
-            EditCmd::InsertText { at, text } if !text.is_empty() => {
-                meet_front(core, journal, cmd, todo.iter().map(Cow::as_ref));
-                self.typed = Some(end_of(at, text));
-                return None;
-            }
-            // 각주 번호 뒤에 붙인 첫 줄.
-            EditCmd::InsertTextAfter { at, text, .. } if !text.is_empty() => {
+            // 둘째 것은 각주 번호 뒤에 붙인 첫 줄이다.
+            EditCmd::InsertText { at, text } | EditCmd::InsertTextAfter { at, text, .. } if !text.is_empty() => {
                 self.typed = Some(end_of(at, text));
                 return None;
             }
@@ -319,7 +341,7 @@ impl Lines {
             _ => return None,
         };
         let p = para_at(core, at).ok()?;
-        let home = journal.seam_at(at).map_or_else(|| slot::slot_at(p, at.offset), |s| s.home(p));
+        let home = journal.seam_for(core, at, None).map_or_else(|| slot::slot_at(p, at.offset), |s| s.home(p));
         if !(slot::splits(p, at.offset) || (typed.as_ref() == Some(at) && home.is_some())) {
             return None;
         }
@@ -327,6 +349,11 @@ impl Lines {
         let gap = p.text.chars().take(at.offset as usize).last().is_some_and(|c| !c.is_whitespace());
         self.told += u32::from(more);
         self.turned = true;
+        // 번호 뒤에서 나누려고 넣은 빈칸은 지우지 않고 잇는 빈칸으로 쓴다.
+        let blank = at.offset > 0 && takes_back(todo.front().map(Cow::as_ref), &TextPos { offset: at.offset - 1, ..at.clone() }, at);
+        if blank {
+            todo.pop_front();
+        }
         let text = if more && gap { " " } else { "" };
         let end = end_of(at, text);
         // 이은 줄은 제 문단이 아니다: 그 줄들에 입힐 문단 모양과 빈 줄의 글자 모양은 입힐 데가 없다.
@@ -365,13 +392,33 @@ fn end_of(at: &TextPos, text: &str) -> TextPos {
     TextPos { offset: at.offset + text.chars().count() as u32, ..at.clone() }
 }
 
-/// 글을 넣고(`cmd`) 바로 그 끝에서 나눌(`rest`의 처음, 넣은 글의 모양은 건너뛴다) 것이면 글이 든 틀로 시작하는 문단의 맨 앞에서는 틀보다 앞에
-/// 넣는다. 다시 하기도 부른다.
+/// 넣은 글(`from`부터 `to`까지)을 도로 지우는 명령인가. 각주 번호 뒤의 Enter는 번호 뒤에 빈칸을 넣고 거기서 나눈 뒤 지운다(`behindNote`).
+fn takes_back(cmd: Option<&EditCmd>, from: &TextPos, to: &TextPos) -> bool {
+    matches!(cmd, Some(EditCmd::DeleteRange { from: a, to: b }) if a == from && b == to)
+}
+
+/// 글을 넣고(`cmd`) 바로 그 끝에서 나눌(`rest`의 처음, 넣은 글의 모양은 건너뛴다) 것이면 다음 두 곳에서는 틀보다 앞에 넣는다. 다시 하기도 부른다.
+/// - 글이 든 틀로 시작하는 문단의 맨 앞.
+/// - 각주 번호 뒤의 Enter([`takes_back`]). 빈칸이 틀에 들면 값을 나누는 것이 된다.
 pub(super) fn meet_front<'a>(core: &DocumentCore, journal: &mut EditJournal, cmd: &EditCmd, rest: impl IntoIterator<Item = &'a EditCmd>) {
-    let then = rest.into_iter().find(|c| !is_look(c));
-    let (EditCmd::InsertText { at, text }, Some(EditCmd::SplitParagraph { at: end })) = (cmd, then) else { return };
-    if !text.is_empty() && *end == end_of(at, text) && journal.seam_at(at).is_none() {
-        journal.seam = Seam::in_front(core, at).map(Box::new).or(journal.seam.take());
+    let (at, text, after) = match cmd {
+        EditCmd::InsertText { at, text } => (at, text, None),
+        EditCmd::InsertTextAfter { at, control, text } => (at, text, Some(*control)),
+        _ => return,
+    };
+    let mut rest = rest.into_iter().filter(|c| !is_look(c));
+    let end = end_of(at, text);
+    if text.is_empty() || !matches!(rest.next(), Some(EditCmd::SplitParagraph { at }) if *at == end) {
+        return;
+    }
+    let taken_back = takes_back(rest.next(), at, &end);
+    let seam = match after {
+        Some(control) if taken_back => gap::outside(core, at, control),
+        _ if journal.seam_at(at).is_none() => gap::front(core, at, after),
+        _ => None,
+    };
+    if let Some(seam) = seam {
+        journal.seam = Some(Box::new(seam));
     }
 }
 

@@ -15,9 +15,9 @@ use super::edit::{self, positions_of, rhwp_err, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
 use super::seam::Seam;
-use super::{look, para_at, swap, zone_edit};
+use super::{gap, look, note_make, para_at, swap, zone_edit};
 use crate::preserve::slot_bit;
-use crate::protocol::{CellStep, EditCmd, TextPos};
+use crate::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 
 /// 표지 하나가 문단 글줄에서 차지하는 칸.
 const MARK: u32 = 8;
@@ -52,9 +52,13 @@ fn holds_object(r: &FieldRange) -> bool {
 /// 넘어가지 않는다), 그다음은 빈 틀, 그다음은 앞의 틀이다. 겹친 틀은 안쪽이다. 받을 때 비어 있던 틀에는 안내문이 남아 있거나, 안내문이
 /// 없었으면 [`typed`]가 글 없는 안내문을 둔다.
 pub(crate) fn slot_at(p: &Paragraph, offset: u32) -> Option<usize> {
+    first_of(p, offset, |r| r.start_char_idx <= offset as usize && offset as usize <= r.end_char_idx)
+}
+
+/// `offset`에 닿는(`near`) 틀 가운데 친 글이 들 틀.
+pub(crate) fn first_of(p: &Paragraph, offset: u32, near: impl Fn(&FieldRange) -> bool) -> Option<usize> {
     let at = offset as usize;
-    let mut near: Vec<_> =
-        slots(p).filter(|(r, _)| r.start_char_idx <= at && at <= r.end_char_idx && !holds_object(r)).collect();
+    let mut near: Vec<_> = slots(p).filter(|(r, _)| near(r) && !holds_object(r)).collect();
     near.sort_by_key(|(r, _)| r.control_idx);
     let being_filled = near.iter().filter(|(r, f)| !is_empty(r) && r.end_char_idx == at && f.guide_residue.is_some());
     innermost(being_filled.map(|x| x.0))
@@ -75,9 +79,10 @@ pub(crate) fn reaches(core: &DocumentCore, at: &TextPos) -> bool {
     !zone_edit::is_in(core, at) || zone_edit::is_box(core, at)
 }
 
-/// `at`에 치면 누름틀 안에 드는가.
-pub(crate) fn takes(core: &DocumentCore, at: &TextPos) -> bool {
-    reaches(core, at) && para_at(core, at).is_ok_and(|p| slot_at(p, at.offset).is_some())
+/// `at`(`after`가 있으면 그 각주의 번호 뒤)에 치면 누름틀 안에 드는가.
+pub(crate) fn takes(core: &DocumentCore, journal: &EditJournal, at: &TextPos, after: Option<u32>) -> bool {
+    let home = |p| journal.seam_for(core, at, after).map_or_else(|| slot_at(p, at.offset), |s| s.home(p));
+    reaches(core, at) && para_at(core, at).is_ok_and(|p| home(p).is_some())
 }
 
 /// 글 자리 `offset`이 틀의 안이거나 끝인가.
@@ -92,14 +97,9 @@ pub(crate) fn splits(p: &Paragraph, offset: u32) -> bool {
     slots(p).any(|(r, _)| r.start_char_idx < at && at < r.end_char_idx)
 }
 
-/// 문단이 글이 든 틀로 시작하면, 그 앞에 놓인 컨트롤의 수와 시작 표지의 칸. 앞의 것이 모두 여덟 칸짜리일 때만 안다.
-pub(crate) fn filled_front(p: &Paragraph) -> Option<(usize, u32)> {
-    slots(p).find(|(r, _)| r.start_char_idx == 0 && !is_empty(r))?;
-    let first = p.field_ranges.iter().filter(|r| r.start_char_idx == 0).map(|r| r.control_idx).min()?;
-    let here = positions_of(p).into_iter().filter(|&at| at == 0).count();
-    let ends = p.field_ranges.iter().any(|r| r.end_char_idx == 0) || p.orphan_field_ends.iter().any(|e| e.char_idx == 0);
-    let plain = !ends && p.title_marks.iter().all(|m| m.char_idx != 0) && p.char_offsets.first() == Some(&(MARK * here as u32));
-    plain.then_some((first, MARK * first as u32))
+/// 문단이 글이 든 틀로 시작하는가.
+pub(crate) fn starts_filled(p: &Paragraph) -> bool {
+    slots(p).any(|(r, _)| r.start_char_idx == 0 && !is_empty(r))
 }
 
 /// 시작한 차례로 늘어선 틀 가운데 가장 안쪽 것. 겹치지 않으면 앞의 것.
@@ -126,23 +126,30 @@ pub(crate) fn typed(
     }
     let p = para_at(core, at)?;
     let Some(slot) = slot_at(p, at.offset) else { return put(core) };
+    // 번호와 틀이 맞붙었으면 `gap.rs`가 자리를 정한다. 그것이 모르는 자리(형광펜의 경계 따위)만 여기로 온다. 번호 뒤에서 시작하는 틀에는 번호
+    // 앞의 커서가 닿지 않는다.
+    let note = note_make::notes_at(core, at).first().map(|&k| k as usize);
+    let chosen = note.is_none_or(|k| slot < k);
     let was = p.clone();
-    let look = empty_look(p, slot);
+    let look = empty_look(p, slot).filter(|_| chosen);
     let place = BookmarkPlace { section: at.section as usize, para: at.para as usize, cell_path: path_of(at), header_footer: None };
-    core.set_active_field_at(&place, slot).map_err(rhwp_err("누름틀 고르기"))?;
+    if chosen {
+        core.set_active_field_at(&place, slot).map_err(rhwp_err("누름틀 고르기"))?;
+    }
     let done = put(core);
     core.clear_active_field();
     done?;
     let span = |p: &Paragraph| slots(p).find(|(r, _)| r.control_idx == slot).map(|(r, _)| (r.start_char_idx, r.end_char_idx));
     let (a, n) = (at.offset as usize, text.chars().count());
     let p = para_at(core, at)?;
-    let want = span(&was).map(|(start, end)| (start, end + n));
-    if p.controls.len() != was.controls.len() || span(p) != want {
+    let want = span(&was).map(|(start, end)| if chosen { (start, end + n) } else { (start + n, end + n) });
+    let beside = note.is_none_or(|k| positions_of(p).get(k) == Some(&(a + n)));
+    if p.controls.len() != was.controls.len() || span(p) != want || !beside {
         *look::paragraph_mut(core, at)? = was;
         core.refresh_section_native(at.section as usize).map_err(rhwp_err("누름틀에 넣기: 되살리기"))?;
         return Err(EngineError::edit_failed("누름틀에 넣기: 글이 틀 밖에 놓임"));
     }
-    if span(&was).is_some_and(|(start, end)| start == end) {
+    if chosen && span(&was).is_some_and(|(start, end)| start == end) {
         filling(look::paragraph_mut(core, at)?, slot, a);
     }
     // 문단 끝의 빈 틀에 넣은 글은 앞글의 모양을 잇는다. 틀의 모양으로 바로잡고, 글자 폭이 달라졌으니 줄을 다시 잰다.
@@ -183,6 +190,12 @@ fn filling(p: &mut Paragraph, slot: usize, at: usize) {
     if let Some(Control::Field(f)) = p.controls.get_mut(slot) {
         f.guide_residue.get_or_insert(GuideResidue { text: String::new(), char_shape_id });
     }
+}
+
+/// `offset`에서 `slot`에 드는 첫 글의 모양. 틀의 끝이면 `None`이고 앞 글자를 잇는다.
+pub(crate) fn look_inside(p: &Paragraph, slot: usize, offset: u32) -> Option<u32> {
+    let starts = slots(p).any(|(r, _)| r.control_idx == slot && !is_empty(r) && r.start_char_idx == offset as usize);
+    if starts { p.char_shape_id_at(offset as usize) } else { empty_look(p, slot) }
 }
 
 /// 빈 틀 안의 글자 모양. 안내문이 있으면 안내문이 아니라 그 뒤의 모양이다. 글이 든 틀이거나 표지의 자리를 모르면 `None`이다.
@@ -394,6 +407,87 @@ impl<'a, 'b> LinesOut<'a, 'b> {
         }
         guard
     }
+}
+
+/// hwpx로 내보내는 동안만 빈 틀의 안내문을 글로 넣어 두는 보호자. 저장 기준(R0', `base.rs`)도 이것으로 뜬다.
+///
+/// rhwp의 hwpx 저장기는 빈 틀에 안내문을 되살리며 그 길이만큼 자리를 더 세지만 뒤 글자의 자리(`char_offsets`)에는 그 길이가 없다. 그래서 그 뒤의
+/// 컨트롤이 제자리를 얻지 못하고 다음 글자 뒤로 밀린다: `[안내]¹글`이 `[안내]글¹`이 된다. 안내문이 글이면 그런 셈이 없다. 틀 뒤에 다른 컨트롤이 있고
+/// 그 뒤에 글이 있는 문단만 그렇게 한다.
+pub(crate) struct Spelled<'a> {
+    core: &'a mut DocumentCore,
+    saved: Vec<(TextPos, Paragraph)>,
+}
+
+impl<'a> Spelled<'a> {
+    pub(crate) fn new(core: &'a mut DocumentCore, format: DocFormat) -> Spelled<'a> {
+        let mut twisted = Vec::new();
+        for (s, section) in core.document().sections.iter().enumerate().filter(|_| format == DocFormat::Hwpx) {
+            each_para(&section.paragraphs, s, &mut |at, p| twisted.extend(spelled(p).map(|now| (at.clone(), now))));
+        }
+        let mut guard = Spelled { core, saved: Vec::new() };
+        for (at, now) in twisted {
+            if let Ok(p) = look::paragraph_mut(guard.core, &at) {
+                let was = std::mem::replace(p, now);
+                guard.saved.push((at, was));
+            }
+        }
+        guard
+    }
+}
+
+impl Deref for Spelled<'_> {
+    type Target = DocumentCore;
+
+    fn deref(&self) -> &DocumentCore {
+        self.core
+    }
+}
+
+impl DerefMut for Spelled<'_> {
+    fn deref_mut(&mut self) -> &mut DocumentCore {
+        self.core
+    }
+}
+
+impl Drop for Spelled<'_> {
+    fn drop(&mut self) {
+        for (at, was) in self.saved.drain(..) {
+            if let Ok(p) = look::paragraph_mut(self.core, &at) {
+                *p = was;
+            }
+        }
+    }
+}
+
+/// 안내문을 글로 넣은 모습. 넣지 않아도 되는 문단이면 `None`이다.
+fn spelled(p: &Paragraph) -> Option<Paragraph> {
+    slots(p).next()?;
+    let next = |p: &Paragraph| {
+        let len = p.text.chars().count();
+        let last = positions_of(p).into_iter().rposition(|at| at < len)?;
+        let open = |(r, f): &(&FieldRange, &Field)| is_empty(r) && r.inner_slot_count == 0 && r.control_idx < last && !f.is_dirty();
+        slots(p).filter(open).find_map(|(r, f)| Some((r.control_idx, r.start_char_idx, guide(f)?.clone())))
+    };
+    let mut out: Option<Paragraph> = None;
+    while let Some((slot, at, guide)) = next(out.as_ref().unwrap_or(p)) {
+        let now = out.get_or_insert_with(|| p.clone());
+        let (runs, start) = (now.char_shapes.clone(), slots(now).find(|(r, _)| r.control_idx == slot).and_then(|(r, _)| guide_start(now, r))?);
+        if !gap::within(now, at, slot)?.put(now, &guide.text) {
+            return None;
+        }
+        if let Some(Control::Field(f)) = now.controls.get_mut(slot) {
+            f.guide_residue = None;
+        }
+        // 표지 뒤의 구간 가운데 안내문의 것까지는 안내문 앞에, 나머지는 뒤에 선다.
+        let before = runs.partition_point(|c| c.start_pos + MARK <= start);
+        let there = runs.partition_point(|c| c.start_pos <= start);
+        let own = (before.max(1) - 1..there).find(|&i| runs[i].char_shape_id == guide.char_shape_id).unwrap_or(there.max(1) - 1);
+        let grown: u32 = guide.text.chars().map(swap::width).sum();
+        let moved = |(i, c): (usize, &CharShapeRef)| CharShapeRef { start_pos: if i > own { c.start_pos.max(start) + grown } else { c.start_pos }, ..c.clone() };
+        now.char_shapes = runs.iter().enumerate().map(moved).collect();
+    }
+    out
 }
 
 impl Deref for LinesOut<'_, '_> {

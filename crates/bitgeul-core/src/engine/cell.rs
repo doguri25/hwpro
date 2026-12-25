@@ -134,7 +134,8 @@ pub(crate) fn exec(
         EditCmd::InsertText { at: p, text } => {
             let caret = at(p, cell_para_of(p), p.offset + text.chars().count() as u32);
             touch(core, journal, p)?;
-            slot::typed(core, p, text, journal.seam_at(p), |core| {
+            let seam = journal.seam_for(core, p, None);
+            slot::typed(core, p, text, seam.as_ref(), |core| {
                 core.insert_text_in_cell_by_path(p.section as usize, p.para as usize, &path_of(p), p.offset as usize, text)
                     .map(drop)
                     .map_err(rhwp_err("칸 넣기"))
@@ -148,7 +149,8 @@ pub(crate) fn exec(
         EditCmd::InsertTextAfter { at: p, control, text } => {
             let caret = at(p, cell_para_of(p), p.offset + text.chars().count() as u32);
             touch(core, journal, p)?;
-            note_make::put_after(core, p, *control, text, journal.seam_at(p))?;
+            let seam = journal.seam_for(core, p, Some(*control));
+            note_make::put_after(core, p, *control, text, seam.as_ref())?;
             Ok(Applied { forward: cmd.clone(), undo: Undo::Delete { from: p.clone(), to: caret.clone() }, caret })
         }
         EditCmd::DeleteRange { from, to } => {

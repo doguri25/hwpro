@@ -588,7 +588,7 @@ impl DocEngine {
     /// `doc_caret`의 답: `caret_rect`에 자리의 종류를 붙인다. `after`는 `Caret.after`다.
     pub fn caret_at(&mut self, pos: &TextPos, after: Option<u32>) -> Result<Option<CaretAt>, EngineError> {
         let zone = caret_zone(&self.core, pos);
-        let slot = slot::takes(&self.core, pos);
+        let slot = slot::takes(&self.core, &self.journal, pos, after);
         Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone, slot }))
     }
 

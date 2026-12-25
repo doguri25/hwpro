@@ -14,7 +14,7 @@ use rhwp::DocumentCore;
 
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::slot::{GuideLooks, LinesOut};
+use super::slot::{GuideLooks, LinesOut, Spelled};
 use super::DocEngine;
 use crate::preserve::shape_use::TrimGuard;
 use crate::preserve::{
@@ -127,9 +127,10 @@ impl DocEngine {
         let mut core = GuideLooks::new(&mut self.core, &self.guides);
         let r1 = {
             // hwp는 rhwp 줄 배치 표지도(`TagsHidden`), 꼬리도 내보내는 동안만 뗀다(놓을 때 되붙는다, 실패해도).
-            // 안내문을 담은 문단의 줄 배치도 그동안만 뺀다(`LinesOut`).
+            // 안내문을 담은 문단의 줄 배치도 그동안만 빼고(`LinesOut`), hwpx에서는 안내문을 글로 넣어 둔다(`Spelled`).
             let mut lines = LinesOut::new(&mut core);
-            let mut hidden = TagsHidden::new(&mut lines, self.format == DocFormat::Hwp);
+            let mut spelled = Spelled::new(&mut lines, self.format);
+            let mut hidden = TagsHidden::new(&mut spelled, self.format == DocFormat::Hwp);
             let doc = TrimGuard::new(&mut hidden, base.o_counts.as_ref());
             match self.format {
                 DocFormat::Hwpx => doc.export_hwpx_native(),
