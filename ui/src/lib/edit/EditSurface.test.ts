@@ -487,6 +487,43 @@ describe('EditSurface', () => {
   });
 
   test('글이 밀린 채 다른 문서로 간다: 끝(compositionend) 없이 온 글을 넣고, 새 문서는 빼앗긴 초점을 되찾는다', async () => {
+  test.each([
+    ['제 이름으로 온 Ctrl+A', 65],
+    ['229로 온 Ctrl+A', 229],
+  ])('조합하던 자모를 지우고 곧바로 모두 고른 뒤 종이를 눌러도 고른 글이 지워지지 않는다: %s', async (_name, keyCode) => {
+    const at = vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+    const { ta, fake, id, editor, scroller } = await setup(['가', '나']);
+    at.mockRestore();
+    const im = webkit(ta);
+    im.key();
+    im.start();
+    im.update('ㅁ');
+    im.key(true);
+    im.end('');
+    key(ta, keyCode === 229 ? 'Unidentified' : 'a', { keyCode, code: 'KeyA', ctrlKey: true });
+    press(scroller, 0, 50, FAKE_MODEL.lineHeight + 2);
+    // 기다릴 확정이 없으므로 누르기가 멈추지 않는다.
+    await new Promise((r) => setTimeout(r, 100));
+    expect(editor.quiet).toBe(true);
+    await editor.idle();
+    expect(fake.committedTextOf(id)).toEqual(['가', '나']);
+  });
+
+  test('끝을 기다린 조합 글이 비었으면 고른 글을 지우지 않고 조합 칸만 비운다', async () => {
+    const { fake, id, editor } = await setup(['가', '나']);
+    editor.dispatch({ kind: 'compose', text: 'ㅁ' });
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['ㅁ가', '나']);
+    editor.dispatch({ kind: 'type', text: 'ㅁ', later: Promise.resolve('') });
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['가', '나']);
+    editor.dispatch({ kind: 'selectAll' });
+    editor.dispatch({ kind: 'type', text: '', later: Promise.resolve('') });
+    await editor.idle();
+    expect(fake.textOf(id)).toEqual(['가', '나']);
+    expect(editor.hasSelection).toBe(true);
+  });
+
     const old = await setup(['가']);
     const next = await setup(['나']);
     const im = webkit(old.ta);
