@@ -196,7 +196,7 @@ impl Before {
         self.at(section, para)?.host.as_ref()
     }
 
-    /// 기준 `base`로 저장할 때 적힌 높이를 지킬 수 있는 표들.
+    /// 기준 `base`로 저장할 때 적힌 높이를 지킬 수 있는 표들. 없으면 처음 값이라, 되돌린 편집 지도가 처음과 같다.
     pub(super) fn kept_heights(&self, base: &PreserveBase, hwpx: bool) -> KeptHeights {
         let mut tables = BTreeMap::new();
         for (s, paras) in (0u32..).zip(&self.0) {
@@ -206,7 +206,7 @@ impl Before {
                 }
             }
         }
-        KeptHeights { hwpx, tables: Arc::new(tables) }
+        KeptHeights { hwpx: hwpx && !tables.is_empty(), tables: Arc::new(tables) }
     }
 }
 
