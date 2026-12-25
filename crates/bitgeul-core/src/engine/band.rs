@@ -127,6 +127,20 @@ fn parts(p: &Paragraph) -> bool {
     p.controls.iter().any(|c| wrap(c) == Some(TextWrap::TopAndBottom))
 }
 
+/// 가르는 개체 하나가 차지하는 높이: (높이, 위 여백, 아래 여백).
+type Wall = (u32, i16, i16);
+
+fn walls_of(p: &Paragraph) -> Vec<Wall> {
+    let of = |c: &Control| {
+        let (own, apart) = (common(c)?, wrap(c) == Some(TextWrap::TopAndBottom));
+        apart.then_some(match c {
+            Control::Table(t) => (own.height, t.outer_margin_top, t.outer_margin_bottom),
+            _ => (own.height, own.margin.top, own.margin.bottom),
+        })
+    };
+    p.controls.iter().filter_map(of).collect()
+}
+
 /// `paras`의 `k`번이, 줄에 적힌 자리로는 어디에 놓이는지 알 수 없는 문단인가: 가르는 개체가 든 문단과 그 바로 뒤.
 fn parted(paras: &[Paragraph], k: usize) -> bool {
     parts(&paras[k]) || k.checked_sub(1).is_some_and(|k| parts(&paras[k]))
@@ -427,7 +441,9 @@ impl Watched {
         let mut settled = live.to_vec();
         // 앞 문단과의 틈: 받은 문서에서 이웃이던 두 문단은 받은 틈 그대로다. 문단 모양이 바뀌었으면 위아래 간격도 바뀌었을 수 있다.
         let shapes: Vec<u16> = settled.iter().map(|p| p.para_shape_id).collect();
-        let looks = |k: usize, b: usize| shapes[k] == was[b].para_shape_id;
+        // 가르는 개체가 없어졌거나 달라졌으면 받은 틈에 그 높이가 들어 있을 수 있다. 그때는 rhwp가 이은 틈을 쓴다.
+        let walls: Vec<Vec<Wall>> = settled.iter().map(walls_of).collect();
+        let looks = |k: usize, b: usize| shapes[k] == was[b].para_shape_id && walls[k] == walls_of(&was[b]);
         let gap = |k: usize| {
             let (a, b) = (origin(k.checked_sub(1)?)?, origin(k)?);
             let next = a + 1 == b && looks(k - 1, a) && looks(k, b);

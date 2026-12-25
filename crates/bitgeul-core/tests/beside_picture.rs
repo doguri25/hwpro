@@ -4,7 +4,7 @@
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{Align, CellStep, CharProps, EditCmd, ParaProps, PicRef, Placement, TextPos};
-use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, png_bytes, slot_fixture, EditFixture, SlotKind};
+use bitgeul_core::testkit::{clear_synth_lines, edit_fixture, png_bytes, put_mark, slot_fixture, EditFixture, SlotKind};
 use rhwp::model::control::Control;
 use rhwp::model::page::PageAreas;
 use rhwp::model::paragraph::{LineSeg, Paragraph};
@@ -795,6 +795,53 @@ fn a_low_picture_leaves_the_next_page_alone() {
             (0..steps).for_each(|_| drop(e.redo(0).expect("다시 하기").expect("기록")));
             if segs(&e) != now {
                 wrong.push(format!("{what}: 다시 한 줄"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 한/글은 자리차지 표의 높이를 줄의 세로 자리에 넣는다: 표 뒤 문단을 그만큼 내려 적거나, 표가 든 문단의 줄을 표 아래에 적는다. 그런 표를
+/// 지우면 뒤 글이 표가 있던 자리로 올라온다.
+#[test]
+fn a_deleted_table_leaves_no_hole() {
+    const HIGH: i32 = 9_000;
+    let mut wrong = Vec::new();
+    for (hwpx, host) in DOCS {
+        for (name, below, own) in [("뒤 문단을 내려 적은 표", 1, false), ("줄을 표 아래에 적은 표", 0, false), ("그림과 한 문단의 표", 1, true)] {
+            for (place, para, offset) in [("그림 옆", host + 1, 60), ("그림 아래", host + 3, 1)] {
+                let what = format!("hwpx={hwpx} 그림 문단 {host} {name} {place}");
+                if own && place == "그림 아래" {
+                    continue;
+                }
+                let mut e = open(&beside(false, host));
+                e.apply(&[EditCmd::TableCreate { at: at(para, offset), rows: 2, cols: 2 }], 0).expect("표");
+                let made = object(&e, |c| matches!(c, Control::Table(_)));
+                let core = e.core_mut_for_test();
+                let list = &mut core.document_mut().sections[0].paragraphs;
+                let mut table = list[made.para as usize].controls[made.control as usize].clone();
+                if let Control::Table(t) = &mut table {
+                    t.cells.iter_mut().for_each(|c| c.height = HIGH as u32 / 2);
+                    t.common.height = HIGH as u32;
+                    if let Some(raw) = t.raw_ctrl_data.get_mut(16..20) {
+                        raw.copy_from_slice(&(HIGH as u32).to_le_bytes());
+                    }
+                }
+                let mut o = open(&beside(false, host));
+                let core = o.core_mut_for_test();
+                let on = if own { host } else { para };
+                put_mark(core, &at(on, 0), table);
+                let list = &mut core.document_mut().sections[0].paragraphs;
+                list[on as usize + below..].iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.vertical_pos += HIGH);
+                let o = export(&mut o, hwpx);
+                let mut e = open(&o);
+                let tops = |e: &DocEngine| lines(e).iter().map(|p| p[0].1).collect::<Vec<_>>();
+                let was = tops(&e);
+                e.apply(&[EditCmd::TableDelete { table: object(&e, |c| matches!(c, Control::Table(_))) }], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                if !goes_around(&e) {
+                    wrong.push(format!("{what}: {:?} 처음 {was:?}", lines(&e)));
+                }
+                there_and_back(&mut e, &o, &what);
             }
         }
     }
