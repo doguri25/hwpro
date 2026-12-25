@@ -6,6 +6,7 @@
   import Suggestion from '../chrome/Suggestion.svelte';
   import type { LinkAt } from '../protocol';
   import { LINK_TEXT } from './linkText';
+  import { repeats } from '../heldKey';
 
   let { link, back = false, onopen, onclose }: {
     link: LinkAt;
@@ -30,9 +31,9 @@
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
     if (e.key === 'Escape') onclose();
     // 카드의 글을 눌러 초점이 단추에 없어도 적힌 Enter가 듣는다.
-    else if (plain && e.key === 'Enter' && !e.repeat && link.url !== null && !(e.target as Element).closest('button')) onopen();
+    else if (plain && e.key === 'Enter' && !repeats(e) && link.url !== null && !(e.target as Element).closest('button')) onopen();
     // 누르고 있던 Enter로 열지 않는다.
-    else if (!(e.key === 'Enter' && e.repeat)) return;
+    else if (!(e.key === 'Enter' && repeats(e))) return;
     e.preventDefault();
     e.stopPropagation();
   }

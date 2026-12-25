@@ -124,18 +124,17 @@ open_app() {
   return 0
 }
 press() { xdotool mousemove --window "$W" "$1" "$2" click "$3"; }
-# 글쇠 초점을 앱 창 밖(뿌리 창)으로 옮긴다: 다른 창으로 간 것과 같다. 돌아오기는 `xdotool windowfocus "$W"`.
+# 글쇠 초점을 앱에서 거둔다: 다른 창으로 간 것과 같다. 돌아오기는 `xdotool windowfocus "$W"`.
 leave() {
   python3 - <<'PY'
 import ctypes, ctypes.util, sys
 x = ctypes.cdll.LoadLibrary(ctypes.util.find_library('X11'))
 x.XOpenDisplay.restype = ctypes.c_void_p; x.XOpenDisplay.argtypes = [ctypes.c_char_p]
-x.XDefaultRootWindow.restype = ctypes.c_ulong; x.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
 x.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
 x.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 d = x.XOpenDisplay(None)
 if not d: sys.exit(1)
-x.XSetInputFocus(d, x.XDefaultRootWindow(d), 0, 0); x.XSync(d, 0)
+x.XSetInputFocus(d, 0, 0, 0); x.XSync(d, 0)
 PY
 }
 # 창 관리자 없이 창 닫기 단추를 누른 것과 같은 요청(WM_DELETE_WINDOW)을 보낸다.
@@ -228,6 +227,14 @@ s20() { elsewhere 3; go_on; }
 s19() { keys gksrmf; calm; leave; calm; xdotool windowfocus "$W"; calm; go_on; }
 # 조합 중에 다른 탭으로 가서 이어 친다.
 s21() { keys gksrmf; calm; xdotool key ctrl+Tab; calm; go_on; }
+# 막대 명령의 Enter를 길게 눌러도 종이로 옮겨 온 되풀이가 문단을 나누지 않는다.
+bar() { xdotool key ctrl+f; calm; xdotool key ctrl+a BackSpace; }
+s22() { bar; keys /Whr; xdotool key space 1; calm; xdotool keydown Return; sleep 1.6; xdotool keyup Return; }
+# 누른 채 창을 떠나 밖에서 뗀 글쇠도, 돌아와 처음 누르면 듣는다(종이 맨 앞의 Delete가 한 글자를 지운다).
+s23() { bar; calm; xdotool keydown Delete; leave; xdotool keyup Delete; calm; xdotool windowfocus "$W"; calm
+        press 434 237 1; calm; xdotool key Delete; }
+# 창 밖에서 누른 채 들어온 Enter는 문단을 한 번만 나눈다.
+s24() { leave; calm; xdotool keydown Return; sleep 1.2; xdotool windowfocus "$W"; sleep 1.2; xdotool keyup Return; }
 # 둘째 문단을 고르고 막대(찾기 글쇠로 열고 비운다)에서 부탁해 제안 카드를 띄운다. 가짜 답은 글 끝에 " (고침)"을 붙인다.
 # 답을 기다리는 시간(초)은 AI_WAIT(기본 5)로 바꾼다.
 ai_card() { press 640 388 1; calm; xdotool key Home shift+End; calm; xdotool key ctrl+f; calm
@@ -258,6 +265,9 @@ run_scene S18 s18 "=한글#|둘째 문단입력 "
 run_scene S19 s19 "=한글입력 #|둘째 문단"
 run_scene S20 s20 "=한글#|둘째 문단입력 "
 OTHER="$WD/ime-other.hwp" run_scene S21 s21 "=한글#|둘째 문단" "다른문서=입력 #|둘째 문단"
+run_scene S22 s22 "=#|둘째 문단"
+run_scene S23 s23 "=나다라마바사아자차#|둘째 문단"
+run_scene S24 s24 "=|#|둘째 문단"
 
 if [ "$FAILS" -eq 0 ]; then echo "[통과] 입력기 점검($IM) 모두 통과"; exit 0; fi
 echo "[실패] 입력기 점검($IM) $FAILS건 실패 (로그: $WD)"; exit 1

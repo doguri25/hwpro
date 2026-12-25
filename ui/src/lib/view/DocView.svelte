@@ -81,6 +81,7 @@
   import type { ChangesSession } from '../history/changes.svelte';
   import type { HistoryFan } from '../history/historyFan.svelte';
   import { CellClipboard } from '../table/cellClipboard';
+  import { repeats } from '../heldKey';
   import { cellsIn, lineDrop, readCells, runBar, runTable, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
 
   let {
@@ -1468,7 +1469,7 @@
     if (mode === 'grid' && e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       // 다른 곳(막대, 제안 카드)에서 누른 채로 온 되풀이로는 나가지 않는다.
-      if (!e.repeat) void leaveGrid(curIndex);
+      if (!repeats(e)) void leaveGrid(curIndex);
       return;
     }
     if (e.key === 'PageDown') { e.preventDefault(); scrollByPage(1); }

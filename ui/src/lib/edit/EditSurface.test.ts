@@ -1426,4 +1426,32 @@ describe('누른 채로 있는 글쇠의 되풀이', () => {
     await again(s, 'Backspace', { ctrlKey: true, keyCode: 8 }, 1);
     expect(texts(s)[0].length).toBeLessThan(one.length);
   });
+
+  test('WebKitGTK: 창 밖에서 뗀 글쇠를 돌아와 다시 누르면 한 번 듣고, 밖에서 누른 채 온 것은 하나만 듣는다', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Linux x86_64');
+    const s = await setup(['가']);
+    s.ta.focus();
+    const at = (n: number, repeat: boolean) => {
+      const e = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'timeStamp', { value: n });
+      s.ta.dispatchEvent(e);
+    };
+    const back = () => {
+      s.ta.blur();
+      s.ta.focus();
+      window.dispatchEvent(new Event('focus'));
+    };
+    at(0, false);
+    back();
+    at(900, true);
+    await s.editor.idle();
+    expect(texts(s)).toEqual(['', '', '가']);
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }));
+    back();
+    at(2000, false);
+    for (let n = 1; n < 20; n++) at(2000 + n * 40, true);
+    await s.editor.idle();
+    expect(texts(s)).toEqual(['', '', '', '가']);
+    vi.restoreAllMocks();
+  });
 });

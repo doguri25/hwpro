@@ -7,6 +7,7 @@
   import { partsOf, type Part } from './aiParts';
   import type { AiSession } from './aiSession.svelte';
   import { AI_TEXT } from './aiText';
+  import { repeats } from '../heldKey';
   import { callsCard, cardKey, mayListen, nowhere, type Cause } from './cardFocus';
 
   let { session, cause, attext, onpaper, onaccept }: {
@@ -114,7 +115,7 @@
   // Tab으로 온 단추의 글쇠. Enter와 Space는 그 단추가 스스로 듣고, Tab으로 가는 곳은 `onfocusin`이 본다. 막대를 여는 글쇠(찾기 따위)면
   // 듣기를 끈다: 거기서 이어 친 Enter는 막대의 것이다.
   function onkeydown(e: KeyboardEvent) {
-    const own = e.key === ' ' || (e.key === 'Enter' && !e.repeat);
+    const own = e.key === ' ' || (e.key === 'Enter' && !repeats(e));
     if ((own && e.target instanceof HTMLButtonElement) || e.key === 'Tab' || !press(e)) return;
     e.preventDefault();
     e.stopPropagation();

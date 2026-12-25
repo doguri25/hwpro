@@ -15,6 +15,8 @@
   import type { CellClipboard } from '../table/cellClipboard';
   import { sameCell, type Point, type TableSession } from '../table/tableSession.svelte';
   import { BY_LIST, tableIntent, type TableIntent } from '../table/tableKeys';
+  import { heldOutside, repeats } from '../heldKey';
+  import { webkitGtk } from '../platform';
   import { untrack } from 'svelte';
 
   let {
@@ -113,7 +115,7 @@
   /** 끝을 기다리는 시간: 입력 사건이 앞의 값만큼 그치거나 뒤의 값이 지나면 아는 글로 끝낸다. 누르기는 입력기의 확정이 꼭 오므로 더 기다린다. */
   const END_MS = [500, 1500] as const;
   const END_PRESSED_MS = [1500, 5000] as const;
-  const webkitGtk = /Linux/.test(navigator.platform) && !/Chrom/.test(navigator.userAgent);
+  const onGtk = webkitGtk();
 
   /** 조합이 글 없이 끝난 때. ibus는 확정을 빈 끝과 확정 글로 나눠 보내고, 붐비면 그 사이로 누르기가 끼어든다. */
   let emptied = -Infinity;
@@ -381,11 +383,11 @@
    * 그사이 시작한 다음 글자가 끊긴다.
    */
   export function commitComposition(force = false, pressed = false): void {
-    const split = force && webkitGtk && performance.now() - emptied < SPLIT_MS;
+    const split = force && onGtk && performance.now() - emptied < SPLIT_MS;
     if ((!ime.composing && ime.held === '' && !split) || !ta || ending) return;
     const pending = split ? '' : editor.composing;
     const before = commits;
-    if (!pressed || !webkitGtk) {
+    if (!pressed || !onGtk) {
       // 초점은 바로 돌아온다: 누르고 있는 글쇠는 그대로 종이의 것이다.
       const key = mine;
       ta.blur();
@@ -437,12 +439,13 @@
     lastInputAt = performance.now();
     stray = e.isComposing && !ime.composing && !ending;
     const byIme = inIme(e) || e.keyCode === 229;
-    if (!e.repeat && (byIme || HOLDS.has(e.key))) mine = blocked ? null : byIme ? 'ime' : e.key;
+    if (heldOutside(e)) mine = null;
+    else if (!repeats(e) && (byIme || HOLDS.has(e.key))) mine = blocked ? null : byIme ? 'ime' : e.key;
     if (blocked) return;
     const taken = !byIme && ime.held === '' && !!aside?.(e);
     if (taken) mine = null;
     // 입력기가 쥔 글쇠는 버리지 않는다(조합이 깨진다).
-    if (taken || (e.repeat && !byIme && HOLDS.has(e.key) && mine !== e.key && mine !== 'ime')) {
+    if (taken || (repeats(e) && !byIme && HOLDS.has(e.key) && mine !== e.key && mine !== 'ime')) {
       e.preventDefault();
       e.stopPropagation();
       return;

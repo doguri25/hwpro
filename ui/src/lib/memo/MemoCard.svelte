@@ -4,6 +4,7 @@
   import { onMount } from 'svelte';
   import type { MemoSession } from './memoSession.svelte';
   import { MEMO_TEXT } from './memoText';
+  import { repeats } from '../heldKey';
 
   let { session, back = false, onclose }: {
     session: MemoSession;
@@ -35,7 +36,7 @@
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     const to = { ArrowDown: session.at + 1, ArrowUp: session.at - 1, Home: 0, End: memos.length - 1 }[e.key];
     if (to !== undefined) session.select(to);
-    else if (e.key === 'Enter' && !e.repeat) go();
+    else if (e.key === 'Enter' && !repeats(e)) go();
     else if (e.key === 'Escape') onclose();
     else return;
     e.preventDefault();
