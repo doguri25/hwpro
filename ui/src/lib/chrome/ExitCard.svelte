@@ -2,6 +2,7 @@
   // 끝내기 확인 카드: 앱을 끝내려는데 저장할 곳 필요·문제인 문서가 있거나(`waiting` 아님) 하던 일이 오래 걸릴 때(`waiting`:
   // 다 되면 저절로 끝난다) 화면 가운데에 뜬다(OpenError 카드 모양).
   // 처음 초점은 "취소". Esc = 취소. Tab은 카드 안에서 돈다. 닫히면 초점을 카드를 열기 전 자리로 돌려 놓는다.
+  // 글을 치던 중에 뜬 기다리는 카드는 초점을 가져오지 않는다: 입력기가 늦게 넘긴 빈칸이나 Enter가 끝내기를 거두고 글에서도 빠진다.
   import { onMount } from 'svelte';
   import { trapTab } from './focusTrap';
   import { EXIT_TEXT, exitNames } from './saveText';
@@ -14,10 +15,12 @@
 
   onMount(() => {
     const before = document.activeElement as HTMLElement | null;
-    cancelBtn?.focus();
     return () => {
       if (before && before.isConnected && before !== document.body) before.focus({ preventScroll: true });
     };
+  });
+  $effect(() => {
+    if (!waiting || !document.activeElement?.matches('textarea, input')) cancelBtn?.focus();
   });
 
   async function discard() {
