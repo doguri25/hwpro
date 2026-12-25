@@ -9,11 +9,18 @@
 //! 그래서 배치마다 고칠 문단 둘레의 문단들을 잡아 두었다가([`Beside`]), 배치 끝에서 고치기 전과 뒤의 자리를 작은 문서에서 따로 재어
 //! ([`Bench`]) 맞춘다([`Watched::settle`]). 고치지 않은 문단은 잰 자리가 달라졌을 때만 줄을 바꾸고, 아니면 받은 줄을 그대로 두고 세로로만
 //! 민다. 줄 없이 받은 문단(다른 도구가 만든 hwpx)에는 줄을 적지 않는다. 되돌릴 때는 잡아 둔 줄을 그대로 놓는다([`Beside::put`]).
+//!
+//! 자리차지 표는 개체 옆의 글을 둘로 가른다. 표는 개체 아래로 밀려 그려질 수 있고 줄의 세로 자리에는 표의 높이가 들지 않을 수 있다. 그래서
+//! 표 앞과 뒤를 따로 재고, 표가 든 문단과 그 뒤 문단의 자리는 그려진 데서 읽는다. 글 앞이나 뒤에 놓인 개체는 줄을 비키게 하지 않으므로 없는
+//! 것으로 보고 잰다.
 
-use rhwp::model::control::Control;
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use rhwp::model::control::{Bookmark, Control};
 use rhwp::model::document::{Document, Section};
 use rhwp::model::page::{ColumnDef, PageAreas};
-use rhwp::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
+use rhwp::model::paragraph::{CharShapeRef, ColumnBreakType, LineSeg, Paragraph};
 use rhwp::model::shape::{CommonObjAttr, TextWrap, VertAlign, VertRelTo};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
@@ -21,8 +28,9 @@ use rhwp::DocumentCore;
 use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::{seg_end, shift_following, Frame};
+use super::host_row::line_of;
 use super::place::page_range;
-use crate::protocol::{EditCmd, PicRef, TextPos};
+use crate::protocol::{EditCmd, PicRef, Placement, TextPos, HU_PER_PX};
 
 /// 한 쪽에 든 문단보다 넉넉한 수.
 const FAR: usize = 200;
@@ -32,29 +40,57 @@ const CARVED: i32 = 200;
 
 const MADE: u32 = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
 
-/// 명령이 고치는 본문 문단들: (구역, 처음, 끝). 표와 칸, 머리말·꼬리말·각주, 용지의 명령은 `None`이다.
-fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
+/// 명령이 고치는 본문 문단들: (구역, 처음, 끝). 둘째 값은 개체를 새로 놓아 이제껏 개체가 없던 둘레의 줄을 바꿀 수 있는가다. 본문의 줄을
+/// 바꾸지 않는 명령은 `None`이다. 새 명령이 생기면 여기서 정하도록 갈래를 모두 적는다.
+fn span(cmd: &EditCmd) -> Option<((u32, u32, u32), bool)> {
     let body = |from: &TextPos, to: &TextPos| (from.cell.is_empty() && to.cell.is_empty()).then_some((from.section, from.para, to.para));
-    let picture = |r: &PicRef| r.cell.is_empty().then_some((r.section, r.para, r.para));
+    let object = |r: &PicRef| r.cell.is_empty().then_some((r.section, r.para, r.para));
+    let old = |span| Some((span?, false));
     match cmd {
         EditCmd::InsertText { at, .. }
         | EditCmd::InsertTextAfter { at, .. }
         | EditCmd::SplitParagraph { at }
         | EditCmd::PageBreak { at, .. }
-        | EditCmd::InsertPicture { at, .. }
         | EditCmd::PasteRich { at, .. }
         | EditCmd::MakeNote { at, .. }
-        | EditCmd::DropNote { at, .. } => body(at, at),
-        EditCmd::JoinWithPrevious { at } => body(at, at).map(|(s, _, para)| (s, para.saturating_sub(1), para)),
+        | EditCmd::DropNote { at, .. } => old(body(at, at)),
+        EditCmd::JoinWithPrevious { at } => old(body(at, at).map(|(s, _, para)| (s, para.saturating_sub(1), para))),
         EditCmd::DeleteRange { from: start, to: end }
         | EditCmd::ReplaceRange { start, end, .. }
         | EditCmd::FormatChars { start, end, .. }
         | EditCmd::FormatParas { start, end, .. }
         | EditCmd::ApplyStyle { start, end, .. }
         | EditCmd::PasteFormat { start, end, .. }
-        | EditCmd::SetBlockKind { start, end, .. } => body(start, end),
-        EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => picture(target),
-        _ => None,
+        | EditCmd::SetBlockKind { start, end, .. } => old(body(start, end)),
+        // rhwp는 어떤 놓임으로 넣든 먼저 둘러싸기로 놓는다.
+        EditCmd::InsertPicture { at, .. } => Some((body(at, at)?, true)),
+        EditCmd::SetPicture { target, placement, .. } => Some((object(target)?, *placement == Some(Placement::Wrap))),
+        EditCmd::DeletePicture { target } => old(object(target)),
+        // 표 안만 고친다. 표의 높이가 달라져 뒤 문단이 개체 옆에 들거나 나는 것은 맞추지 않는다.
+        EditCmd::TableCreate { .. }
+        | EditCmd::TableDelete { .. }
+        | EditCmd::TableInsertRow { .. }
+        | EditCmd::TableInsertCol { .. }
+        | EditCmd::TableDeleteRows { .. }
+        | EditCmd::TableDeleteCols { .. }
+        | EditCmd::TableMerge { .. }
+        | EditCmd::TableSplit { .. }
+        | EditCmd::TableMoveLine { .. }
+        | EditCmd::TableFill { .. }
+        | EditCmd::TableBorder { .. }
+        | EditCmd::TableAlign { .. }
+        | EditCmd::TablePad { .. }
+        | EditCmd::TableTitle { .. }
+        | EditCmd::TableRowHeight { .. }
+        | EditCmd::TableEqualize { .. } => None,
+        // 용지를 바꾸면 `page_fit`이 구역을 통째로 다시 접는다. 나머지는 머리말·꼬리말과 쪽 번호다.
+        EditCmd::SetPage { .. }
+        | EditCmd::SetPageNumber { .. }
+        | EditCmd::MakeZone { .. }
+        | EditCmd::DropZone { .. }
+        | EditCmd::SplitOddEven { .. }
+        | EditCmd::HideOnFirst { .. }
+        | EditCmd::InsertZoneField { .. } => None,
     }
 }
 
@@ -68,18 +104,28 @@ fn common(c: &Control) -> Option<&CommonObjAttr> {
     }
 }
 
-/// rhwp가 줄을 비키게 하는 개체인가(rhwp `control_owns_body_band`와 같다). 그림은 배치를 보지 않는다: 글 앞뒤에 놓인 그림이 가까이 있으면
-/// rhwp는 그 앞의 둘러싸기 그림을 보지 못한다.
+/// 글자처럼 놓이지 않은 개체의 놓임.
+fn wrap(c: &Control) -> Option<TextWrap> {
+    common(c).filter(|c| !c.treat_as_char).map(|c| c.text_wrap)
+}
+
+/// 줄을 비키게 하는 개체인가. rhwp는 그림과 도형만 비켜 간다.
 fn floats(c: &Control) -> bool {
-    match c {
-        Control::Picture(p) => !p.common.treat_as_char,
-        Control::Shape(s) => !s.common().treat_as_char && matches!(s.common().text_wrap, TextWrap::Square | TextWrap::Tight | TextWrap::Through),
-        _ => false,
-    }
+    matches!(c, Control::Picture(_) | Control::Shape(_)) && matches!(wrap(c), Some(TextWrap::Square | TextWrap::Tight | TextWrap::Through))
 }
 
 fn hosts(p: &Paragraph) -> bool {
     p.controls.iter().any(floats)
+}
+
+/// 제자리를 차지해 앞뒤의 글을 가르는 개체가 있는가.
+fn parts(p: &Paragraph) -> bool {
+    p.controls.iter().any(|c| wrap(c) == Some(TextWrap::TopAndBottom))
+}
+
+/// `paras`의 `k`번이, 줄에 적힌 자리로는 어디에 놓이는지 알 수 없는 문단인가: 가르는 개체가 든 문단과 그 바로 뒤.
+fn parted(paras: &[Paragraph], k: usize) -> bool {
+    parts(&paras[k]) || k.checked_sub(1).is_some_and(|k| parts(&paras[k]))
 }
 
 fn top(p: &Paragraph) -> Option<i32> {
@@ -141,6 +187,8 @@ pub(crate) struct Beside {
     next: Option<i32>,
     /// 줄에 적힌 세로 자리에 더하면 쪽 맨 위에서 센 자리가 되는 값.
     lift: i32,
+    /// 적힌 자리로는 알 수 없는 문단([`parted`])이 그려진 자리.
+    drawn: BTreeMap<usize, i32>,
 }
 
 impl Beside {
@@ -148,10 +196,8 @@ impl Beside {
     pub(super) fn of<'a>(core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd>) -> Vec<Beside> {
         let mut found: Vec<(u32, usize, usize)> = Vec::new();
         for cmd in cmds {
-            let Some((s, from, to)) = span(cmd) else { continue };
+            let Some(((s, from, to), makes)) = span(cmd) else { continue };
             let (from, to) = (from as usize, to as usize);
-            // 이 명령이 개체를 새로 놓는다.
-            let makes = matches!(cmd, EditCmd::InsertPicture { .. });
             let inside = |(z, first, end): &(u32, usize, usize)| *z == s && *first <= from && to < *end;
             let Some(section) = core.document().sections.get(s as usize).filter(|_| !found.iter().any(inside)) else { continue };
             let Some(changed) = section.paragraphs.get(from..=to) else { continue };
@@ -181,7 +227,11 @@ impl Beside {
     fn seen(core: &DocumentCore, s: u32, first: usize, end: usize) -> Option<Beside> {
         let section = core.document().sections.get(s as usize)?;
         let paras = section.paragraphs.get(first..end)?;
+        let host = paras.iter().position(hosts);
+        let mut lost = (0..paras.len()).filter(|k| host.is_some_and(|h| h < *k) && parted(paras, *k)).peekable();
+        let seats = lost.peek().map(|_| Seats::of(core, s, first..end)).unwrap_or_default();
         Some(Beside {
+            drawn: lost.filter_map(|k| Some((k, seats.beside(first, paras, k)?))).collect(),
             section: s,
             first: first as u32,
             count: section.paragraphs.len(),
@@ -200,7 +250,7 @@ impl Beside {
         let (first, end) = (self.first as usize, self.first as usize + self.frames.len());
         let was = core.document().sections.get(self.section as usize)?.paragraphs.get(first..end)?.to_vec();
         let now = (self.first..end as u32).map(Some).collect();
-        Some(Watched { section: self.section, first: self.first, end: end as u32, lift: self.lift, now, was: Kept(was) })
+        Some(Watched { section: self.section, first: self.first, end: end as u32, lift: self.lift, drawn: self.drawn.clone(), now, was: Kept(was) })
     }
 
     /// 되돌린 문단들에 잡아 둔 줄을 그대로 놓고, 뒤 문단을 그만큼 되민다. 다시 재지 않는다.
@@ -227,21 +277,51 @@ fn lift(core: &DocumentCore, section: &Section, s: u32, first: usize) -> i32 {
     if line.tag & MADE == 0 && (0..below - above).contains(&line.vertical_pos) {
         return 0;
     }
-    let drawn = |page| {
-        let tree = core.build_page_render_tree(page).ok()?;
-        first_line(&tree.root, s as usize, first).map(|y| (y * 75.0).round() as i32 - above)
-    };
-    let (from, to) = page_range(core, s, first as u32);
-    (from..=to).find_map(drawn).map_or(0, |y| y - line.vertical_pos)
+    Seats::of(core, s, first..first + 1).0.get(&first).map_or(0, |(_, y)| y - line.vertical_pos)
 }
 
-/// 문단 첫 줄의 위 자리(쪽에서 센 px).
-fn first_line(node: &RenderNode, section: usize, para: usize) -> Option<f64> {
+/// 본문 문단들의 첫 줄마다 (문단, 위 자리)를 넘긴다. 자리는 쪽에서 센 HWPUNIT이다.
+fn first_lines(node: &RenderNode, section: usize, f: &mut dyn FnMut(usize, i32)) {
     match &node.node_type {
-        RenderNodeType::TextLine(l) if l.section_index == Some(section) && l.para_index == Some(para) && l.line_index == Some(0) => Some(node.bbox.y),
+        RenderNodeType::TextLine(l) if l.section_index == Some(section) && l.line_index == Some(0) => {
+            l.para_index.into_iter().for_each(|p| f(p, (node.bbox.y * f64::from(HU_PER_PX)).round() as i32));
+        }
         // 칸과 글상자의 줄도 자기 순번을 적는다.
-        RenderNodeType::Table(_) | RenderNodeType::TextBox | RenderNodeType::Header | RenderNodeType::Footer | RenderNodeType::FootnoteArea => None,
-        _ => node.children.iter().find_map(|c| first_line(c, section, para)),
+        RenderNodeType::Table(_) | RenderNodeType::TextBox | RenderNodeType::Header | RenderNodeType::Footer | RenderNodeType::FootnoteArea => {}
+        _ => node.children.iter().for_each(|c| first_lines(c, section, f)),
+    }
+}
+
+/// 문단들의 첫 줄이 그려진 곳: 문단마다 (쪽, 본문 맨 위에서 센 자리).
+#[derive(Default)]
+struct Seats(BTreeMap<usize, (u32, i32)>);
+
+/// 다른 쪽에 놓인 문단의 자리: 어느 개체의 아래 끝보다도 멀다.
+const ELSEWHERE: i32 = i32::MAX / 2;
+
+impl Seats {
+    fn of(core: &DocumentCore, s: u32, paras: Range<usize>) -> Seats {
+        let mut seats = Seats::default();
+        let Some(section) = core.document().sections.get(s as usize) else { return seats };
+        let above = body_rows(section).0;
+        let pages = page_range(core, s, paras.start as u32).0..=page_range(core, s, paras.end as u32 - 1).1;
+        for page in pages {
+            let Ok(tree) = core.build_page_render_tree(page) else { continue };
+            first_lines(&tree.root, s as usize, &mut |p, y| {
+                if paras.contains(&p) {
+                    seats.0.entry(p).or_insert((page, y - above));
+                }
+            });
+        }
+        seats
+    }
+
+    /// `first`번부터 놓인 `paras`의 `k`번이 그려진 자리. 앞의 개체 문단과 다른 쪽이면 [`ELSEWHERE`]다.
+    fn beside(&self, first: usize, paras: &[Paragraph], k: usize) -> Option<i32> {
+        let (page, y) = *self.0.get(&(first + k))?;
+        let host = paras[..k].iter().rposition(hosts)?;
+        let home = self.0.range(first + host..).next()?.1 .0;
+        Some(if page == home { y } else { ELSEWHERE })
     }
 }
 
@@ -263,6 +343,7 @@ pub(super) struct Watched {
     first: u32,
     end: u32,
     lift: i32,
+    drawn: BTreeMap<usize, i32>,
     /// `was`의 문단마다 지금 번호. 사라졌으면 `None`이다.
     now: Vec<Option<u32>>,
     was: Kept,
@@ -291,43 +372,55 @@ impl Watched {
         };
     }
 
-    /// 개체 옆의 줄을 맞춘다. 바꾼 것이 있으면 구역을 다시 짜고 `true`를 돌려준다.
+    /// 개체 옆의 줄을 맞춘다. 바꾼 것이 있거나 쪽을 나누어 보았으면 `true`를 돌려준다.
     pub(super) fn settle(&self, core: &mut DocumentCore) -> Result<bool, EngineError> {
         let (s, first, end) = (self.section as usize, self.first as usize, self.end as usize);
         let section = core.document().sections.get(s).ok_or_else(EngineError::bad_position)?;
         let live = section.paragraphs.get(first..end).ok_or_else(EngineError::bad_position)?;
+        let was = &self.was.0;
         let origin = |k: usize| self.now.iter().position(|n| *n == Some((first + k) as u32));
-        let whole = live.len() == self.was.0.len();
-        if whole && live.iter().zip(&self.was.0).enumerate().all(|(k, (p, was))| origin(k) == Some(k) && same_words(was, p) && Frame::of(was).same(p)) {
+        let whole = live.len() == was.len();
+        if whole && live.iter().zip(was).enumerate().all(|(k, (p, was))| origin(k) == Some(k) && same_words(was, p) && Frame::of(was).same(p)) {
             return Ok(false);
         }
-        if !live.iter().chain(&self.was.0).any(hosts) {
+        if !live.iter().chain(was).any(hosts) {
             return Ok(false);
         }
-        let Some(mut before) = Bench::of(core, s, first, &self.was.0, self.lift) else { return Ok(false) };
-        let Some(mut after) = Bench::of(core, s, first, live, self.lift) else { return Ok(false) };
-        (0..self.was.0.len()).for_each(|k| before.measure(k, None));
+        let Some(mut before) = Bench::of(core, s, first, was) else { return Ok(false) };
+        let Some(mut after) = Bench::of(core, s, first, live) else { return Ok(false) };
+        let mut lift = self.lift;
+        for (b, p) in was.iter().enumerate() {
+            let (at, drawn) = (top(p).map(|t| t.saturating_add(lift)), self.drawn.get(&b));
+            if let Some((t, y)) = top(p).zip(drawn).filter(|_| before.unsure(b, at)) {
+                lift = y.saturating_sub(t);
+            }
+            before.measure(b, if before.unsure(b, at) { drawn.copied() } else { at });
+        }
+        let mut settled = live.to_vec();
         // 앞 문단과의 틈: 받은 문서에서 이웃이던 두 문단은 받은 틈 그대로다. 문단 모양이 바뀌었으면 위아래 간격도 바뀌었을 수 있다.
-        let looks = |k: usize, b: usize| live[k].para_shape_id == self.was.0[b].para_shape_id;
+        let shapes: Vec<u16> = settled.iter().map(|p| p.para_shape_id).collect();
+        let looks = |k: usize, b: usize| shapes[k] == was[b].para_shape_id;
         let gap = |k: usize| {
             let (a, b) = (origin(k.checked_sub(1)?)?, origin(k)?);
             let next = a + 1 == b && looks(k - 1, a) && looks(k, b);
-            next.then(|| Some(top(&self.was.0[b])?.saturating_sub(seg_end(&self.was.0[a])?))).flatten()
+            next.then(|| Some(top(&was[b])?.saturating_sub(seg_end(&was[a])?))).flatten()
         };
-        let mut settled = live.to_vec();
+        // 받은 줄에는 rhwp가 잰 줄이라는 표지가 없다. 새로 잰 줄도 둘레에 받은 줄이 있으면 표지를 달지 않는다.
+        let made = !was.iter().flat_map(|p| &p.line_segs).any(|l| l.tag & MADE == 0);
         // 바로 앞 줄 있는 문단의 끝: (맞추기 전, 맞춘 뒤).
         let mut prev: Option<(i32, i32)> = None;
-        for (k, p) in settled.iter_mut().enumerate() {
-            let was = origin(k).map(|b| (b, &self.was.0[b]));
+        let (mut lift, mut drew) = (self.lift, false);
+        for k in 0..settled.len() {
+            let old = origin(k).map(|b| (b, &was[b]));
             // 줄 없이 받은 문단은 rhwp가 열 때마다 스스로 놓는다. 고치지 않았으면 줄을 적지 않는다: 저장본에는 없는 줄이라 쪽이 갈린다.
-            if let Some((_, bare)) = was.filter(|(_, was)| was.line_segs.is_empty() && same_words(was, p)) {
-                Frame::of(bare).put(p);
+            if let Some((_, bare)) = old.filter(|(_, was)| was.line_segs.is_empty() && same_words(was, &settled[k])) {
+                Frame::of(bare).put(&mut settled[k]);
             }
-            let Some(was_top) = top(p) else {
+            let Some(was_top) = top(&settled[k]) else {
                 after.measure(k, None);
                 continue;
             };
-            let was_end = seg_end(p).unwrap_or(was_top);
+            let was_end = seg_end(&settled[k]).unwrap_or(was_top);
             let to = match prev {
                 None => was_top,
                 Some((old, new)) => match gap(k).unwrap_or(was_top.saturating_sub(old)) {
@@ -337,21 +430,26 @@ impl Watched {
                 },
             };
             // 개체의 자리는 개체 문단이 놓일 자리에서 셈하므로, 앞 문단들의 줄을 다 정한 뒤에 잰다.
-            after.measure(k, Some(to.saturating_add(self.lift)));
-            // 새로 잰 줄의 표지는 그 문단이나 바로 앞 문단이 받은 줄을 따른다.
-            let near = (0..=k).rev().find_map(origin).and_then(|b| self.was.0[b].line_segs.first());
-            let made = near.is_none_or(|l| l.tag & MADE != 0);
-            if let Some(row) = choose(p, k, was, &before, &mut after, made) {
+            let mut at = Some(to.saturating_add(lift));
+            if after.unsure(k, at) {
+                at = None;
+                if after.drawable(k) {
+                    at = self.draw(core, &settled[..k], to)?.beside(first, &settled, k);
+                    drew = true;
+                }
+                lift = at.map_or(lift, |y| y.saturating_sub(to));
+            }
+            after.measure(k, at);
+            let p = &mut settled[k];
+            if let Some(row) = choose(p, k, old, &before, &mut after, made) {
                 row.put(p);
             }
-            let by = top(p).map_or(0, |t| to.saturating_sub(t));
-            let stored = p.source_line_seg_vertical_pos.iter_mut().flatten();
-            p.line_segs.iter_mut().map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y = y.saturating_add(by));
+            slide(p, to);
             prev = Some((was_end, seg_end(p).unwrap_or(to)));
         }
-        let changed = settled.iter().zip(live).any(|(new, old)| !Frame::of(new).same(old));
         let paras = &mut core.document_mut().sections[s].paragraphs;
         let (head, rest) = paras.split_at_mut(end);
+        let changed = settled.iter().zip(&head[first..]).any(|(new, old)| !Frame::of(new).same(old));
         if changed {
             head[first..].iter_mut().zip(&settled).for_each(|(p, new)| Frame::of(new).put(p));
         }
@@ -361,8 +459,30 @@ impl Watched {
         if changed {
             core.refresh_section_native(s).map_err(rhwp_err("그림 옆 줄 맞추기"))?;
         }
-        Ok(changed)
+        Ok(changed || drew)
     }
+
+    /// 앞 문단들(`ready`)을 정한 대로 놓고 다음 문단을 `to`에 이은 뒤 쪽을 나누어, 문단들이 그려진 자리를 본다.
+    fn draw(&self, core: &mut DocumentCore, ready: &[Paragraph], to: i32) -> Result<Seats, EngineError> {
+        let (s, first, end) = (self.section as usize, self.first as usize, self.end as usize);
+        let paras = &mut core.document_mut().sections[s].paragraphs[first..end];
+        let (head, rest) = paras.split_at_mut(ready.len());
+        head.iter_mut().zip(ready).for_each(|(p, new)| Frame::of(new).put(p));
+        let by = to.saturating_sub(rest.first().and_then(top).unwrap_or(to));
+        rest.iter_mut().filter_map(|p| Some((top(p)?.saturating_add(by), p))).for_each(|(y, p)| slide(p, y));
+        core.refresh_section_native(s)
+            .and_then(|()| core.end_batch_native())
+            .and_then(|_| core.begin_batch_native())
+            .map_err(rhwp_err("그림 옆 줄 맞추기: 쪽 나누기"))?;
+        Ok(Seats::of(core, self.section, first..end))
+    }
+}
+
+/// 첫 줄이 `to`에 오게 문단의 줄들을 민다.
+fn slide(p: &mut Paragraph, to: i32) {
+    let by = top(p).map_or(0, |t| to.saturating_sub(t));
+    let stored = p.source_line_seg_vertical_pos.iter_mut().flatten();
+    p.line_segs.iter_mut().map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y = y.saturating_add(by));
 }
 
 /// `k`번 문단이 가질 줄 배치. 지금 것을 그대로 두려면 `None`이다. 세로 자리는 부르는 쪽이 맞춘다.
@@ -433,10 +553,14 @@ enum Side {
 }
 
 /// 문단들만 담은 작은 문서. 살아 있는 문서를 건드리지 않고 개체 옆의 줄을 잰다. 쪽 나누기 앞과 개체 문단 앞에서 구역을 끊는다: rhwp는 한
-/// 개체의 옆에서 쪽이 나뉘거나 다른 개체가 나오면 재지 않는다.
+/// 개체의 옆에서 쪽이 나뉘거나 다른 개체가 나오면 재지 않는다. 가르는 개체의 앞뒤도 끊고, 뒤에는 앞의 개체를 단 대역 문단을 세운다.
 struct Bench {
     core: DocumentCore,
     slots: Vec<Slot>,
+    /// 앞에서 잰 개체. 자리는 용지에서 센 것으로 바꾸었다. 그 옆을 이어 잴 수 없으면 `None`이다.
+    object: Option<Control>,
+    /// 단이 하나뿐인가.
+    single: bool,
     /// 본문의 위 자리(용지에서 센 HWPUNIT).
     above: i32,
     /// 지금까지 잰 개체들의 아래 끝.
@@ -467,12 +591,24 @@ struct Slot {
     para: usize,
     /// 새 쪽이나 단에서 시작한다.
     fresh: bool,
+    cut: Cut,
     side: Side,
+}
+
+/// 앞 문단과 어떻게 이어지는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// 바로 이어진다.
+    Joined,
+    /// 가르는 개체가 사이에 있다. 바로 앞에 대역 문단이 서 있다.
+    Parted,
+    /// 가르는 개체가 든 빈 문단. 줄이 그려지지 않는다.
+    Bare,
 }
 
 impl Bench {
     /// `paras`는 구역 `s`의 `first`번부터 놓일 문단들. 단의 너비가 저마다 다르면 재지 않는다.
-    fn of(core: &DocumentCore, s: usize, first: usize, paras: &[Paragraph], lift: i32) -> Option<Bench> {
+    fn of(core: &DocumentCore, s: usize, first: usize, paras: &[Paragraph]) -> Option<Bench> {
         let doc = core.document();
         let section = doc.sections.get(s)?;
         let columns = |p: &Paragraph| p.controls.iter().rev().find_map(|c| if let Control::ColumnDef(d) = c { Some(d.clone()) } else { None });
@@ -483,11 +619,21 @@ impl Bench {
         };
         let mut sections: Vec<Section> = Vec::new();
         let mut slots = Vec::with_capacity(paras.len());
+        let mut single = true;
+        // 이 쪽에서 앞에 나온 개체 문단.
+        let mut host: Option<&Paragraph> = None;
         for (k, p) in paras.iter().enumerate() {
             let fresh = k == 0 || breaks(p);
-            if fresh || hosts(p) {
+            host = host.filter(|_| !fresh);
+            let apart = host.filter(|_| parted(paras, k));
+            if fresh || hosts(p) || apart.is_some() {
+                // rhwp는 개체 옆이 글 있는 문단에서 끝나야 잰다.
+                if let Some((h, last)) = apart.zip(sections.last_mut()) {
+                    last.paragraphs.push(Paragraph { text: "가".into(), char_offsets: vec![0], char_count: 2, has_para_text: true, ..stand(h) });
+                }
                 let lead = Paragraph { controls: vec![Control::ColumnDef(column.clone())], ctrl_data_records: vec![None], line_segs: Vec::new(), ..Paragraph::new_empty() };
-                sections.push(Section { section_def: section.section_def.clone(), paragraphs: vec![lead], ..Section::default() });
+                let double = apart.map(stand);
+                sections.push(Section { section_def: section.section_def.clone(), paragraphs: std::iter::once(lead).chain(double).collect(), ..Section::default() });
             }
             if let Some(d) = columns(p) {
                 column = d;
@@ -495,42 +641,87 @@ impl Bench {
             if column.column_count > 1 && !column.same_width {
                 return None;
             }
+            single &= column.column_count <= 1;
+            let cut = match apart {
+                None => Cut::Joined,
+                Some(_) if parts(p) && p.text.is_empty() => Cut::Bare,
+                Some(_) => Cut::Parted,
+            };
+            if hosts(p) {
+                host = Some(p);
+            }
             let mut p = p.clone();
             p.layout_float_band = false;
-            p.line_segs.iter_mut().for_each(|l| l.vertical_pos = l.vertical_pos.saturating_add(lift));
+            // 가르는 개체의 자리는 따로 셈하고, 글 앞뒤에 놓인 개체는 줄과 상관없다. 자리만 지키는 표식으로 바꾼다.
+            let aside = |c: &&mut Control| matches!(wrap(c), Some(TextWrap::TopAndBottom | TextWrap::InFrontOfText | TextWrap::BehindText));
+            p.controls.iter_mut().filter(aside).for_each(|c| *c = Control::Bookmark(Bookmark::default()));
             let n = sections.len() - 1;
-            slots.push(Slot { section: n, para: sections[n].paragraphs.len(), fresh, side: Side::Clear });
+            slots.push(Slot { section: n, para: sections[n].paragraphs.len(), fresh, cut, side: Side::Clear });
             sections[n].paragraphs.push(p);
         }
-        Some(Bench { core: stand_in(doc, sections), slots, above: body_rows(section).0, reach: i32::MIN, lost: false })
+        Some(Bench { core: stand_in(doc, sections), slots, object: None, single, above: body_rows(section).0, reach: i32::MIN, lost: false })
     }
 
-    /// `k`번 문단에 개체가 달렸으면 그 옆의 줄을 재고, 이 문단이 개체 옆인지 정한다. 앞에서부터 차례로 부른다. `to`는 쪽 맨 위에서 센 이
-    /// 문단의 자리다(없으면 적힌 대로).
-    fn measure(&mut self, k: usize, to: Option<i32>) {
-        let Slot { section: s, para: i, fresh, .. } = self.slots[k];
+    /// `at`(줄에 적힌 대로 센 자리)만으로는 `k`번 문단이 개체 옆인지 알 수 없는가. 적힌 자리에는 표의 높이가 빠져 있을 수 있으므로, 적힌
+    /// 자리가 이미 개체 아래면 틀림없이 아래다.
+    fn unsure(&self, k: usize, at: Option<i32>) -> bool {
+        self.slots[k].cut != Cut::Joined && at.is_none_or(|y| y < self.reach)
+    }
+
+    /// 그려 보면 자리를 알 수 있는가.
+    fn drawable(&self, k: usize) -> bool {
+        self.slots[k].cut == Cut::Parted && self.single
+    }
+
+    /// `k`번 문단에 개체가 달렸으면 그 옆의 줄을 재고, 이 문단이 개체 옆인지 정한다. 앞에서부터 차례로 부른다. `y`는 쪽 맨 위에서 센 이
+    /// 문단의 자리다(모르면 `None`).
+    fn measure(&mut self, k: usize, y: Option<i32>) {
+        let Slot { section: s, para: i, fresh, cut, .. } = self.slots[k];
         if fresh {
-            (self.reach, self.lost) = (i32::MIN, false);
+            (self.reach, self.lost, self.object) = (i32::MIN, false, None);
         }
-        let p = &mut self.core.document_mut().sections[s].paragraphs[i];
-        let y = to.or(top(p));
         let within = y.is_none_or(|y| y < self.reach);
+        if cut != Cut::Joined && within {
+            self.lost = !y.is_some_and(|y| self.stand_above(s, i, y));
+        }
+        let above = self.above;
+        let p = &mut self.core.document_mut().sections[s].paragraphs[i];
         if hosts(p) {
             // 용지나 쪽에서 센 개체의 자리는 개체 문단의 표지 없는 첫 줄에서 셈한다.
             if let Some(l) = p.line_segs.first_mut() {
                 l.tag &= !MADE;
-                l.vertical_pos = to.unwrap_or(l.vertical_pos);
+                l.vertical_pos = y.unwrap_or(l.vertical_pos);
             }
-            let end = p.controls.iter().filter(|c| floats(c)).filter_map(common).map(|c| bottom(c, y.unwrap_or(0), self.above)).max();
+            let end = p.controls.iter().filter(|c| floats(c)).filter_map(common).map(|c| bottom(c, y.unwrap_or(0), above)).max();
+            let object = y.filter(|_| !within).and_then(|y| fixed(p, y, above));
             let done = !p.line_segs.is_empty() && self.core.delete_text_native(s, i, 0, 0).is_ok();
             self.lost = within || !done || !self.para(k).layout_float_band;
             self.reach = self.reach.max(end.unwrap_or(i32::MAX));
+            self.object = object;
         }
         self.slots[k].side = match self.para(k).layout_float_band {
             _ if self.lost && y.is_none_or(|y| y < self.reach) => Side::Unknown,
             true => Side::Beside,
             false => Side::Clear,
         };
+    }
+
+    /// 앞의 개체를 단 대역 문단을 `i`번 문단 바로 위에 세워 `y`부터의 줄을 잰다.
+    fn stand_above(&mut self, s: usize, i: usize, y: i32) -> bool {
+        let Some(d) = i.checked_sub(1).filter(|d| *d > 0) else { return false };
+        let Some(object) = self.object.clone() else { return false };
+        // 대역의 줄은 전폭으로 접어 그 높이를 안다.
+        if self.core.reflow_body_paragraph_range_native(s, d..d + 1).is_err() {
+            return false;
+        }
+        let double = &mut self.core.document_mut().sections[s].paragraphs[d];
+        let Some(high) = top(double).and_then(|t| Some(seg_end(double)?.saturating_sub(t))) else { return false };
+        (double.controls, double.ctrl_data_records) = (vec![object], vec![None]);
+        double.char_count = 9;
+        double.line_segs.iter_mut().for_each(|l| l.tag &= !MADE);
+        slide(double, y.saturating_sub(high));
+        let done = self.core.delete_text_native(s, d, 0, 0).is_ok();
+        done && self.core.document().sections[s].paragraphs[d].layout_float_band
     }
 
     fn side(&self, k: usize) -> Side {
@@ -560,4 +751,30 @@ fn bottom(c: &CommonObjAttr, host: i32, above: i32) -> i32 {
     };
     let high = i64::from(c.vertical_offset as i32) + i64::from(c.height) + i64::from(c.margin.bottom);
     i32::try_from(i64::from(from) + high).unwrap_or(i32::MAX)
+}
+
+/// `host`와 같은 모양의 빈 문단.
+fn stand(host: &Paragraph) -> Paragraph {
+    let shape = host.char_shapes.first().map(|r| CharShapeRef { start_pos: 0, char_shape_id: r.char_shape_id });
+    Paragraph { para_shape_id: host.para_shape_id, style_id: host.style_id, char_shapes: shape.into_iter().collect(), ..Paragraph::new_empty() }
+}
+
+/// `y`에 놓인 개체 문단의 개체를, 자리를 용지에서 센 것으로 바꾼다. 개체가 둘이면 rhwp가 재지 못한다.
+fn fixed(host: &Paragraph, y: i32, above: i32) -> Option<Control> {
+    let mut found = host.controls.iter().enumerate().filter(|(_, c)| floats(c));
+    let (at, object) = found.next().filter(|_| found.next().is_none())?;
+    let mut object = object.clone();
+    let c = match &mut object {
+        Control::Picture(p) => &mut p.common,
+        Control::Shape(s) => s.common_mut(),
+        _ => return None,
+    };
+    if c.vert_rel_to == VertRelTo::Para {
+        // 문단에서 센 개체는 개체가 놓인 줄에서 센다.
+        let down = host.line_segs.get(line_of(host, at)?)?.vertical_pos.saturating_sub(top(host)?);
+        let from = y.saturating_add(down).saturating_add(above);
+        c.vertical_offset = from.saturating_add(c.vertical_offset as i32) as u32;
+        c.vert_rel_to = VertRelTo::Paper;
+    }
+    Some(object)
 }

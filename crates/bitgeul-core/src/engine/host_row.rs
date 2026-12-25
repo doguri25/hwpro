@@ -418,7 +418,7 @@ impl Height {
 }
 
 /// `control`번 개체가 놓인 줄: 줄이 시작하는 자리가 개체의 자리를 넘지 않는 마지막 줄(rhwp `control_line_seg_index`와 같다).
-fn line_of(p: &Paragraph, control: usize) -> Option<usize> {
+pub(super) fn line_of(p: &Paragraph, control: usize) -> Option<usize> {
     /// 개체 하나가 문단 글줄에서 차지하는 칸.
     const SLOT: usize = 8;
     let at = p.control_text_positions();
