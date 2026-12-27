@@ -371,6 +371,213 @@ describe('보지 않은 것은 나가지 않는다', () => {
     await held(s, ['기한 0', '기한 55']);
   });
 
+  /** 종이 위 이 네모에 떠 있는 것. */
+  function float([left, top, width, height]: [number, number, number, number]): HTMLElement {
+    const el = document.body.appendChild(document.createElement('div'));
+    el.dataset.floats = '';
+    el.getBoundingClientRect = () => new DOMRect(left, top, width, height);
+    return el;
+  }
+  const area = (p: HTMLElement) => ['left', 'top', 'width', 'height'].map((k) => parseFloat(p.style.getPropertyValue(k)));
+  const recheck = (s: { flush(ms?: number): Promise<void> }) => s.flush(230);
+
+  test('떠 있는 것이 칠한 문단을 가리면 카드로 보인다. 걷히면 그때부터 다시 본 것이고 Enter 한 번이다', async () => {
+    const s = await open();
+    put('기한을 고쳐 줘');
+    await s.settle();
+    const [left, top, width, height] = area(paints()[0]);
+    // 칠의 오른쪽 끝만 살짝 가렸다.
+    const over = float([left + width - 8, top - 200, 300, 200 + height / 2]);
+    await recheck(s);
+    pass();
+    enter();
+    await held(s, [PARAS[0]]);
+    key(bar(), 'Escape');
+    await s.settle();
+    pass();
+    enter();
+    await held(s, [PARAS[0]]);
+    key(bar(), 'Escape');
+    // 보이지 않거나 닿지 않는 것은 가리지 않는다. 걷힌 바로 뒤에는 아직 보지 않은 것이다.
+    over.style.opacity = '0';
+    const aside = float([left + width + 6, top, 300, 200]);
+    await s.settle();
+    await recheck(s);
+    enter();
+    await held(s, [PARAS[0]]);
+    key(bar(), 'Escape');
+    await s.settle();
+    await recheck(s);
+    pass();
+    enter();
+    await s.calm();
+    expect([s.sent().length, !!sendCard()]).toEqual([1, false]);
+    over.remove();
+    aside.remove();
+  });
+
+  test('본 뒤에 떠올라 가린 것이 있어도 카드로 보인다', async () => {
+    const s = await open();
+    put('기한을 고쳐 줘');
+    await s.settle();
+    pass();
+    const [left, top] = area(paints()[0]);
+    const over = float([left, top, 40, 10]);
+    await recheck(s);
+    enter();
+    await held(s, [PARAS[0]]);
+    over.remove();
+  });
+
+  test('종이에서 잘 보이지 않는 글이 든 문단은 늘 카드로 보이고 까닭을 적는다. 고른 글도 그렇다', async () => {
+    const s = await open();
+    s.fake.onPrepared = (r) => (r.state === 'ready' ? { ...r, parts: r.parts.map((p) => ({ ...p, faint: p.text === PARAS[0] })) } : r);
+    put('기한을 고쳐 줘');
+    await s.settle();
+    pass();
+    enter();
+    await held(s, [PARAS[0]]);
+    expect(sendCard()!.textContent).toContain('종이에서 잘 보이지 않는 글이 들어 있습니다.');
+    expect(sendCard()!.querySelectorAll('li .dim')).toHaveLength(1);
+    key(bar(), 'Escape');
+    // 고른 글은 멀쩡해도 함께 나가는 앞 문단에 들었다.
+    s.pressBody(1);
+    for (let i = 0; i < 2; i++) key(s.ta(), 'ArrowRight', { shiftKey: true });
+    await s.calm();
+    put('더 공손하게');
+    await s.settle();
+    pass();
+    enter();
+    await held(s, ['제출 기한은 3일이다', '장소는 강당이다', '문의 〔전화1〕']);
+    pass();
+    enter();
+    await s.calm();
+    expect(s.sent()).toHaveLength(1);
+  });
+
+  test('칠한 네모가 글의 줄보다 적거나 너무 낮으면 다 보인 것이 아니다', async () => {
+    const s = await open();
+    let lines = 2;
+    s.fake.onPrepared = (r) => (r.state === 'ready' ? { ...r, parts: r.parts.map((p) => ({ ...p, lines })) } : r);
+    put('기한을 고쳐 줘');
+    await s.settle();
+    expect(paints()).toHaveLength(1);
+    pass();
+    enter();
+    await held(s, [PARAS[0]]);
+    key(bar(), 'Escape');
+    lines = 1;
+    const rects = s.fake.docFindRects.bind(s.fake);
+    s.fake.docFindRects = async (...a) => {
+      const r = await rects(...a);
+      return { ...r, rects: r.rects.map((l) => l.map((b) => ({ ...b, height: 2 }))) };
+    };
+    put('장소를 고쳐 줘');
+    await s.settle();
+    pass();
+    enter();
+    await held(s, [PARAS[1]]);
+  });
+
+  test('글을 덮은 그림이 있으면 카드로 보인다', async () => {
+    const s = await open();
+    await s.fake.docEdit(s.docId, []).catch(() => {});
+    const pictures = s.fake.docPictures.bind(s.fake);
+    let on = true;
+    s.fake.docPictures = async (...a) => {
+      const r = await pictures(...a);
+      const item = {
+        at: { section: 0, para: 3, cell: [], control: 0 }, anchor: { section: 0, para: 3, offset: 0, cell: [] }, page: 0,
+        x: 0, y: 0, width: 794, height: 1123, placement: on ? ('front' as const) : ('wrap' as const), z: 2,
+        natural: null, locked: false, over: [],
+      };
+      return { ...r, pages: r.pages.map((p) => (p.page === 0 ? { ...p, pictures: [item] } : p)) };
+    };
+    // 글을 고쳐 그림 자리를 다시 묻게 한다.
+    s.pressBody(3);
+    type(s.ta(), '가');
+    await s.calm();
+    put('기한을 고쳐 줘');
+    await s.settle();
+    pass();
+    enter();
+    await held(s, [PARAS[0]]);
+    key(bar(), 'Escape');
+    on = false;
+    s.pressBody(3);
+    type(s.ta(), '나');
+    await s.calm();
+    put('기한을 고쳐 줘');
+    await s.settle();
+    pass();
+    enter();
+    await s.calm();
+    expect(s.sent()).toHaveLength(1);
+  });
+
+  test('카드가 한 화면을 넘으면 끝까지 내려 본 뒤의 Enter만 보낸다. Enter는 아래로 넘긴다', async () => {
+    // 한 화면은 100px, 글은 문단마다 20px다.
+    const list = (el: Element) => el.classList.contains('body') && !!el.closest('.send');
+    const rows = () => document.querySelectorAll('.send li').length;
+    const size = (name: 'clientHeight' | 'scrollHeight' | 'offsetTop' | 'offsetHeight', px: (el: HTMLElement) => number | null) => {
+      const mine = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
+      const was = mine ?? Object.getOwnPropertyDescriptor(Element.prototype, name)!;
+      const get = function (this: HTMLElement) {
+        return px(this) ?? (was.get ? was.get.call(this) : was.value);
+      };
+      Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get });
+      return () => {
+        if (mine) Object.defineProperty(HTMLElement.prototype, name, mine);
+        else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+      };
+    };
+    const row = (el: Element) => (el.matches('.send li') ? [...el.parentElement!.children].indexOf(el) : null);
+    const sizes = [
+      size('clientHeight', (el) => (list(el) ? 100 : null)),
+      size('scrollHeight', (el) => (list(el) ? rows() * 20 : null)),
+      size('offsetTop', (el) => (row(el) === null ? null : row(el)! * 20)),
+      size('offsetHeight', (el) => (row(el) === null ? null : 20)),
+    ];
+    try {
+      const paras = Array.from({ length: 10 }, (_, i) => `기한 ${i}`);
+      const s = await open(paras);
+      put('기한을 고쳐 줘');
+      await s.settle();
+      pass();
+      enter({ shiftKey: true });
+      await s.calm();
+      const ok = () => sendCard()!.querySelector('button.ok')!.textContent;
+      const rest = () => sendCard()!.querySelector('[data-testid="send-rest"]')?.textContent ?? null;
+      expect(ok()).toContain(AI_TEXT.sendDown);
+      expect(rest()).toMatch(/^아래로 [67]문단 더$/);
+      const body = sendCard()!.querySelector<HTMLElement>('.body')!;
+      let pages = 0;
+      while (rest() !== null) {
+        const was = body.scrollTop;
+        // 막 보인 화면에서 친 Enter는 넘기지도 보내지도 않는다.
+        enter();
+        expect([body.scrollTop, s.sent().length]).toEqual([was, 0]);
+        pass();
+        enter();
+        await s.calm();
+        expect(body.scrollTop - was).toBeGreaterThan(0);
+        expect(body.scrollTop - was).toBeLessThan(100);
+        expect([s.sent().length, ++pages < 6]).toEqual([0, true]);
+      }
+      expect(ok()).toContain(AI_TEXT.sendOk);
+      // 끝을 막 보았다.
+      enter();
+      await s.calm();
+      expect(s.sent()).toHaveLength(0);
+      pass();
+      enter();
+      await s.calm();
+      expect(s.sent()).toHaveLength(1);
+    } finally {
+      for (const undo of sizes) undo();
+    }
+  });
+
   test('아무렇게나 해도 나간 글은 그때 화면에 보이던 글이다', async () => {
     const s = await open(PARAS, { edit: 5 });
     let seed = 20261227;

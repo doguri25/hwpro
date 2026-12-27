@@ -1979,7 +1979,7 @@
       {#key tab.docId}<FontNote fonts={tab.format === 'md' ? [] : fontSubs.list(tab.docId)} />{/key}
       </div>
     {:else}
-      <div class="pill glass" role="status"><span class="dot"></span><b>빛글</b><span>열린 문서가 없습니다</span></div>
+      <div data-floats class="pill glass" role="status"><span class="dot"></span><b>빛글</b><span>열린 문서가 없습니다</span></div>
     {/if}
     <!-- 새 버전 알약: 준비됐을 때만 오른쪽 위에. 누르면 앱 끝내기와 같은 마무리(조합 확정·편집 줄 비우기) 뒤에 깔고 다시 켠다. -->
     <UpdatePill
@@ -2055,7 +2055,7 @@
   {#each actionNote ? [actionNote] : [] as n (n.id)}
     <ActionNote bind:this={actionNoteView} text={n.docId === undefined ? n.text : ofDoc(n.docId, n.text)} action={n.action} ms={n.ms} since={n.since} above={barShown} onaction={() => notes.press(n.id)} ondone={() => notes.done(n.id)} onfocusreturn={focusViewSoon} />
   {/each}
-  <p class="note glass card" class:on={notice !== '' || working !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice || working}</p>
+  <p data-floats class="note glass card" class:on={notice !== '' || working !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice || working}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
 
   <footer class="ver" aria-label="백엔드 연결">

@@ -174,7 +174,7 @@
 <!-- 화면 위쪽에 붙어 있다: 문서를 넘겨도 판은 그 자리다. -->
 <div class="dock" style:width="{width}px">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <div
+  <div data-floats
     class="tool glass"
     role="toolbar"
     aria-label={PAGE_SETUP_TEXT.tool}

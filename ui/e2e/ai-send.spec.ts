@@ -2,7 +2,7 @@
 // 다음부터는 칠한 것을 본 뒤의 Enter 한 번으로 보낸다. 화면에 보여 주지 않은 글은 나가지 않는다. 개발 서버의 가짜 AI로, 두 테마로 본다.
 // `BITGEUL_SHOT_DIR`가 있으면 칠과 카드를 남긴다.
 import type { APIRequestContext, Page } from '@playwright/test';
-import { cdpKey, clickGlyph, expect, inspectFile, openForEdit, test, workCopy } from './fixtures';
+import { cdpKey, clickGlyph, cmd, expect, inspectFile, notice, openForEdit, test, workCopy } from './fixtures';
 
 // 남기는 그림은 두 배로 찍는다.
 if (process.env.BITGEUL_SHOT_DIR) test.use({ deviceScaleFactor: 2 });
@@ -25,6 +25,8 @@ function sends(page: Page): Record<string, unknown>[] {
   page.on('request', (r) => void (r.url().endsWith('/cmd/ai_suggest') && out.push(r.postDataJSON() as Record<string, unknown>)));
   return out;
 }
+/** 가짜 AI가 받은 글 가운데 이 부탁이 든 것. 서버 하나를 여러 장면이 나눠 쓰니 부탁마다 다른 말을 넣는다. */
+const got = (request: APIRequestContext, has: string) => cmd<string[]>(request, 'test_ai_sent', { has });
 /** 고르지 않고 보낸 적이 있는 컴퓨터. */
 const known = (page: Page) => page.addInitScript(() => localStorage.setItem('bitgeul.ai.sendSeen', '1'));
 const lines = async (request: APIRequestContext, path: string) => (await inspectFile(request, path)).paragraphs;
@@ -280,4 +282,165 @@ test('/ai 끄기를 친 문서는 딱지도 칠도 없이 껐다고 알리고, �
   await page.keyboard.press('Enter');
   await expect(answer(page)).toContainText('(고침)');
   expect(sent).toHaveLength(1);
+});
+
+/**
+ * 칠이 떠 있고 볼 만큼 지난 뒤의 Enter가 보내지 않고 카드를 연다. 가짜 AI도 받은 것이 없다. 이어서 카드에서 보내면 카드에 보인 글만 나간다.
+ */
+async function held(page: Page, request: APIRequestContext, tag: string): Promise<void> {
+  await expect(paint(page).first()).toBeVisible();
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expect(sendCard(page)).toBeVisible();
+  await page.waitForTimeout(200);
+  expect(await got(request, tag)).toEqual([]);
+}
+const boxOf = async (l: ReturnType<Page['locator']>) => (await l.first().boundingBox())!;
+type Area = Awaited<ReturnType<typeof boxOf>>;
+const meet = (a: Area, b: Area) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+test('종이를 가린 것이 있으면 Enter 한 번으로 나가지 않는다: 좁은 창의 메모 카드', async ({ page, request, theme }) => {
+  await known(page);
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await openForEdit(page, theme, await workCopy(request, 'memo-link.hwpx', `send-memo-${theme}`));
+  await clickGlyph(page, '모', { side: 'before' });
+  await page.keyboard.type('준비물은 연필과 지우개와 색종이와 풀과 가위와 물통과 편한 옷이고 비가 오면 우산도 챙깁니다. ');
+  const tag = `메모${theme}`;
+  await say(page, '/메모');
+  await page.keyboard.press('Enter');
+  const memo = page.getByTestId('memo-card');
+  await expect(memo).toBeVisible();
+  await say(page, `준비물을 ${tag} 말로 고쳐 줘`);
+  await expect(memo).toBeVisible();
+  await expect(paint(page)).toHaveCount(1);
+  expect(meet(await boxOf(paint(page)), await boxOf(memo))).toBe(true);
+  await shot(page, `send-covered-${theme}`);
+  await held(page, request, tag);
+  await expect(part(page)).toContainText('우산도 챙깁니다');
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expect(answer(page)).toContainText('(고침)');
+  expect(await got(request, tag)).toHaveLength(1);
+});
+
+test('종이를 가린 것이 있으면 Enter 한 번으로 나가지 않는다: 150%에서 녹음 패널', async ({ page, request, theme }) => {
+  test.slow();
+  await known(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openForEdit(page, theme, await workCopy(request, 'many.hwpx', `send-rec-${theme}`));
+  try {
+    await say(page, '/녹음');
+    await page.keyboard.press('Enter');
+    const rec = page.getByRole('region', { name: '녹음', exact: true });
+    await expect(rec).toBeVisible();
+    await clickGlyph(page, '봉');
+    for (let i = 0; i < 5; i++) await page.keyboard.press('Control+=');
+    const tag = `녹음${theme}`;
+    await say(page, `${tag} 말로 '활동 3.'을 고쳐 줘`);
+    await page.keyboard.press('Shift+Enter');
+    await expect(sendCard(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(paint(page).first()).toBeVisible();
+    expect(meet(await boxOf(paint(page)), await boxOf(rec))).toBe(true);
+    await held(page, request, tag);
+  } finally {
+    await cmd(request, 'rec_stop', {}).catch(() => {});
+  }
+});
+
+test('종이를 가린 것이 있으면 Enter 한 번으로 나가지 않는다: 떠 있는 알림. 알림이 사라지면 한 번이다', async ({ page, request, theme }) => {
+  test.slow();
+  await known(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openForEdit(page, theme, await workCopy(request, 'many.hwpx', `send-note-${theme}`));
+  await clickGlyph(page, '봉');
+  const tag = `알림${theme}`;
+  await bar(page).fill('없는말을 고쳐 줘');
+  await page.keyboard.press('Enter');
+  await expect(notice(page)).toContainText("'없는말'을 문서에서 찾지 못했습니다");
+  // 알림보다 아래에 있는 문단이라야 위로 굴려 알림 자리에 둘 수 있다.
+  await bar(page).fill(`${tag} 말로 '활동 16.'을 고쳐 줘`);
+  await expect(paint(page)).toHaveCount(1);
+  // 칠한 문단이 알림이 뜬 자리에 오게 굴린다.
+  await page.evaluate(() => {
+    const at = document.querySelector('[data-testid="ai-paint"]')!.getBoundingClientRect();
+    const note = document.querySelector('p.note.glass')!.getBoundingClientRect();
+    document.querySelector<HTMLElement>('.scroller:not(.hidden)')!.scrollTop += Math.round(at.bottom - note.top - 10);
+  });
+  await expect.poll(async () => meet(await boxOf(paint(page)), await boxOf(notice(page)))).toBe(true);
+  await shot(page, `send-note-${theme}`);
+  await held(page, request, tag);
+  await page.keyboard.press('Escape');
+  // 알림이 사라지고 볼 만큼 지나면 여느 때처럼 한 번이다.
+  await expect(notice(page)).not.toHaveClass(/\bon\b/, { timeout: 15_000 });
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expect(answer(page)).toContainText('(고침)');
+  await expect(sendCard(page)).toHaveCount(0);
+  expect(await got(request, tag)).toHaveLength(1);
+});
+
+test('종이에서 보이지 않는 글이 섞인 문단은 늘 카드로 보인다. 옆 문단은 여느 때처럼 Enter 한 번이다', async ({ page, request, theme }) => {
+  await known(page);
+  await openForEdit(page, theme, await workCopy(request, 'faint.hwpx', `send-faint-${theme}`));
+  await clickGlyph(page, '모');
+  const tag = `흰글${theme}`;
+  await say(page, `장소를 ${tag} 말로 고쳐 줘`);
+  await held(page, request, tag);
+  await expect(part(page)).toHaveText(['장소: 도서관 흰 메모']);
+  await expect(page.getByTestId('send-faint')).toHaveText('종이에서 잘 보이지 않는 글이 들어 있습니다.');
+  await shot(page, `send-faint-${theme}`);
+  await page.keyboard.press('Escape');
+  const plain = `보통${theme}`;
+  await say(page, `일시를 ${plain} 말로 고쳐 줘`);
+  await expect(paint(page)).toHaveCount(1);
+  await expect(chip(page)).toHaveText('1문단 보냄');
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expect(answer(page)).toContainText('(고침)');
+  await expect(sendCard(page)).toHaveCount(0);
+  const sent = await got(request, plain);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).not.toContain('흰 메모');
+});
+
+test('카드에 다 들지 않는 글은 크게 펴고, 끝까지 내려 본 뒤에만 나간다', async ({ page, request, theme }) => {
+  test.slow();
+  await known(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openForEdit(page, theme, await workCopy(request, 'many.hwpx', `send-many-${theme}`));
+  await clickGlyph(page, '봉');
+  const tag = `스무${theme}`;
+  await say(page, `그림책을 모두 ${tag} 말로 고쳐 줘`);
+  await expect(chip(page)).toHaveText('20문단 보냄');
+  await held(page, request, tag);
+  const card = sendCard(page);
+  const rest = page.getByTestId('send-rest');
+  const ok = card.locator('button.ok');
+  await expect(rest).toHaveText(/^아래로 \d+문단 더$/);
+  await expect(ok).toContainText('아래 더 보기');
+  const box = await boxOf(card);
+  expect([box.width > 800, box.height > 560, box.y > 60, box.y + box.height < 800 - 90]).toEqual([true, true, true, true]);
+  await shot(page, `send-many-${theme}`);
+  // 곧장 친 Enter는 보내지 않는다. 읽고 친 Enter도 아래로 넘길 뿐이다.
+  const body = card.locator('.body');
+  const top = () => body.evaluate((el) => el.scrollTop);
+  let pages = 0;
+  while (await rest.count()) {
+    const was = await top();
+    expect(++pages).toBeLessThan(10);
+    await read(page);
+    await page.keyboard.press('Enter');
+    expect(await top()).toBeGreaterThan(was);
+    await page.keyboard.press('Enter');
+    expect(await got(request, tag)).toEqual([]);
+  }
+  expect(pages).toBeGreaterThan(0);
+  await expect(ok).toContainText('보내기');
+  await shot(page, `send-many-end-${theme}`);
+  await expect(card).toBeVisible();
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expect(answer(page)).toContainText('1 / 20');
+  expect(await got(request, tag)).toHaveLength(1);
 });

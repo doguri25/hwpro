@@ -416,8 +416,8 @@ fn ai_prepared() -> Vec<AiPrepared> {
             revision: 3,
             kind: AskKind::Word,
             parts: vec![
-                AiPart { at: at(0), role: PartRole::Label, chars: 2, text: "문의".into() },
-                AiPart { at: at(1), role: PartRole::Target, chars: 13, text: "〔전화1〕".into() },
+                AiPart { at: at(0), role: PartRole::Label, chars: 2, text: "문의".into(), lines: 1, faint: false },
+                AiPart { at: at(1), role: PartRole::Target, chars: 13, text: "〔전화1〕".into(), lines: 1, faint: true },
             ],
             selection: String::new(),
             request: "문의를 〔전화2〕로 바꿔 줘".into(),
@@ -427,6 +427,7 @@ fn ai_prepared() -> Vec<AiPrepared> {
         },
         AiPrepared::Miss { why: MissWhy::Many, word: Some("기한".into()), count: Some(37) },
         AiPrepared::Miss { why: MissWhy::NoTarget, word: None, count: None },
+        AiPrepared::Miss { why: MissWhy::Masked, word: None, count: None },
     ]
 }
 fn doc_memos() -> DocMemos {

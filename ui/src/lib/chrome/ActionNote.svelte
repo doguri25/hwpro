@@ -69,7 +69,7 @@
 </script>
 
 {#if shown}
-  <div bind:this={box} class="anote glass card" class:above role="status" aria-live="polite" data-testid="action-note">
+  <div data-floats bind:this={box} class="anote glass card" class:above role="status" aria-live="polite" data-testid="action-note">
     <span class="text">{text}</span>
     <button bind:this={btn} type="button" onclick={press} {onkeydown}>{action}</button>
   </div>

@@ -11,6 +11,7 @@
 //!   잠금 순서는 `save` 모듈 머리글에 적었다.
 
 mod ai_fit;
+mod ai_look;
 mod ai_prep;
 pub mod gate;
 mod md_blocks;
@@ -33,7 +34,7 @@ pub use ai_prep::AiAsk;
 pub use gate::{OpenGate, OpenPermit, OPEN_SLOTS};
 pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
-use crate::ai::ready::AiPrepared;
+use crate::ai::ready::{AiPart, AiPrepared};
 use crate::config::CoreConfig;
 use crate::engine::{Brush, Rich};
 use crate::fsio;
@@ -2249,8 +2250,8 @@ impl DocManager {
         let (revision, made) = self.call(id, None, |reply| Job::AiPrepare { ask, reply })?;
         Ok(match made {
             Err(ai_prep::NotFound { why, word, count }) => AiPrepared::Miss { why, word, count },
-            Ok(ai_prep::Prep { ready, kind, confirm }) => {
-                let parts = ready.parts();
+            Ok(ai_prep::Prep { ready, kind, confirm, looks }) => {
+                let parts: Vec<_> = ready.parts().into_iter().zip(looks).map(|(p, l)| AiPart { lines: l.lines, faint: l.faint, ..p }).collect();
                 AiPrepared::Ready {
                     revision,
                     kind,

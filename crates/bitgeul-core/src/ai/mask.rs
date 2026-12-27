@@ -102,15 +102,69 @@ pub fn apply(text: &str) -> (String, Mapping) {
 
 /// 여러 글을 한 대응표로 가린다(같은 값은 어느 글에 있어도 같은 자리표).
 pub fn apply_all(texts: &[&str]) -> (Vec<String>, Mapping) {
-    mask_all(texts, find_spans)
+    let (covered, m) = cover_all(texts, find_spans);
+    (covered.iter().map(Covered::whole).collect(), m)
+}
+
+/// [`apply_all`]과 같되 가린 자리를 함께 준다. 글의 일부([`Covered::cut`])도 같은 자리표로 가려진다.
+pub(super) fn cover(texts: &[&str]) -> (Vec<Covered>, Mapping) {
+    cover_all(texts, find_spans)
+}
+
+/// 가린 자리를 아는 글. 원래 글은 `Debug`에 보이지 않는다.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Covered {
+    chars: Vec<char>,
+    /// 가린 구간 `[시작, 끝)`(글자 순번)과 자리표. 겹치지 않고 차례대로.
+    spots: Vec<(usize, usize, String)>,
+}
+
+impl std::fmt::Debug for Covered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Covered").field("chars", &self.chars.len()).field("spots", &self.spots.len()).finish()
+    }
+}
+
+impl Covered {
+    /// 가린 글 모두.
+    pub fn whole(&self) -> String {
+        self.cut(0, self.chars.len())
+    }
+
+    /// `[from, to)`의 가린 글. 끝이 가린 구간 안에 걸리면 그 자리표를 통째로 싣는다: 가린 값의 일부가 드러나지 않는다.
+    pub fn cut(&self, from: usize, to: usize) -> String {
+        let mut out = String::new();
+        let mut i = from;
+        for (a, b, token) in self.spots.iter().filter(|(a, b, _)| *a < to && from < *b) {
+            out.extend(self.chars.get(i..(*a).max(i)).unwrap_or_default());
+            out.push_str(token);
+            i = *b;
+        }
+        out.extend(self.chars.get(i..to).unwrap_or_default());
+        out
+    }
+
+    /// `[from, to)`에서 빈칸을 뺀 글이 모두 가린 구간의 일부인가(어느 구간도 통째로 들지 않는다).
+    pub fn only_part(&self, from: usize, to: usize) -> bool {
+        let mut cut = false;
+        for i in (from..to).filter(|i| self.chars.get(*i).is_some_and(|c| !c.is_whitespace())) {
+            match self.spots.iter().find(|(a, b, _)| (*a..*b).contains(&i)) {
+                Some((a, b, _)) if from <= *a && *b <= to => return false,
+                Some(_) => cut = true,
+                None => return false,
+            }
+        }
+        cut
+    }
 }
 
 /// 받아 적은 글(녹음 요약)을 가린다: [`apply_all`]의 규칙에 "받아 적은 글" 규칙을 더한다(모듈 머리).
 pub fn apply_all_spoken(texts: &[&str]) -> (Vec<String>, Mapping) {
-    mask_all(texts, spoken_spans)
+    let (covered, m) = cover_all(texts, spoken_spans);
+    (covered.iter().map(Covered::whole).collect(), m)
 }
 
-fn mask_all(texts: &[&str], find: impl Fn(&[char]) -> Vec<Span>) -> (Vec<String>, Mapping) {
+fn cover_all(texts: &[&str], find: impl Fn(&[char]) -> Vec<Span>) -> (Vec<Covered>, Mapping) {
     let mut m = Mapping::default();
     for t in texts {
         for tok in placeholder_tokens(t) {
@@ -124,17 +178,14 @@ fn mask_all(texts: &[&str], find: impl Fn(&[char]) -> Vec<Span>) -> (Vec<String>
         .iter()
         .map(|t| {
             let chars: Vec<char> = t.chars().collect();
-            let spans = find(&chars);
-            let mut s = String::with_capacity(t.len());
-            let mut i = 0;
-            for (a, b, kind) in spans {
-                s.extend(&chars[i..a]);
-                let value: String = chars[a..b].iter().collect();
-                s.push_str(&m.placeholder_for(kind, &value, &mut counters));
-                i = b;
-            }
-            s.extend(&chars[i..]);
-            s
+            let spots = find(&chars)
+                .into_iter()
+                .map(|(a, b, kind)| {
+                    let value: String = chars[a..b].iter().collect();
+                    (a, b, m.placeholder_for(kind, &value, &mut counters))
+                })
+                .collect();
+            Covered { chars, spots }
         })
         .collect();
     (out, m)

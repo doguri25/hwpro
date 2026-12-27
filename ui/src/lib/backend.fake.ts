@@ -4392,7 +4392,7 @@ export class FakeBackend implements AppBackend {
       const mask = (t: string) => t.replace(/01[016-9]-\d{3,4}-\d{4}/g, '〔전화1〕');
       const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
       const made = (kind: AiReady['kind'], list: { para: number; role: AiPart['role'] }[], targets: { at: TextPos; find: string }[], selection = '') => {
-        const parts = list.map(({ para, role }) => ({ at: { section: 0, para, cell: [] }, role, chars: cpLen(paras[para]), text: mask(paras[para]) }));
+        const parts = list.map(({ para, role }) => ({ at: { section: 0, para, cell: [] }, role, chars: cpLen(paras[para]), lines: 1, faint: false, text: mask(paras[para]) }));
         const prepId = `prep-${++this.aiSeq}`;
         this.preps.set(prepId, { docId, revision: m.revision, targets });
         const all = [...parts.map((p) => p.text), mask(prompt.trim())].join('\n');

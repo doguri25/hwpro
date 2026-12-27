@@ -30,6 +30,10 @@ pub struct AiPart {
     pub role: PartRole,
     /// 가리기 전 문단 글의 글자 수(종이에 칠할 범위의 끝).
     pub chars: u32,
+    /// 종이에서 글이 든 줄의 수. 화면은 칠한 네모가 이보다 적으면 다 보인 것으로 치지 않는다.
+    pub lines: u32,
+    /// 종이에서 잘 보이지 않는 글(바탕과 거의 같은 색, 읽을 수 없이 작은 글)이 들었다. 내용을 글로 보인 뒤에만 보낸다.
+    pub faint: bool,
     pub text: String,
 }
 
@@ -72,6 +76,8 @@ pub enum MissWhy {
     NoTarget,
     /// 가리킨 곳이 모두 잠겼다. `word`가 없으면 커서가 있는 문단이다.
     Locked,
+    /// 고른 글이 가린 개인정보의 일부뿐이다.
+    Masked,
 }
 
 /// `ai_prepare`의 답.
@@ -126,6 +132,8 @@ pub struct Ready {
     /// 가린 문단 글(`ctx.sent`와 같은 차례), 고른 글, 요청 말.
     masked: Vec<String>,
     selection: String,
+    /// 고른 글이 가린 값의 일부뿐이다.
+    only_part: bool,
     request: String,
     prompt: Prompt,
 }
@@ -149,16 +157,21 @@ impl Ready {
     }
 
     fn seal(ctx: Context, system: &'static str, request: &str) -> Ready {
-        // 문단 글, 고른 글, 사용자의 말을 한 대응표로 가린다(같은 값은 같은 자리표).
+        // 문단 글과 사용자의 말을 한 대응표로 가린다(같은 값은 같은 자리표). 고른 글은 따로 가리지 않고 가린 문단에서 오려 낸다: 따로 가리면
+        // 가린 값의 일부만 골랐을 때 그 글자가 드러난다.
         let mut sources: Vec<&str> = ctx.sent.iter().map(|s| s.text.as_str()).collect();
-        let selected = if ctx.picked { String::new() } else { ctx.selected_text() };
-        sources.push(&selected);
         sources.push(request);
-        let (mut masked, mapping) = mask::apply_all(&sources);
+        let (covered, mapping) = mask::cover(&sources);
+        let mut masked: Vec<String> = covered.iter().map(mask::Covered::whole).collect();
         let request = masked.pop().unwrap_or_default();
-        let selection = masked.pop().unwrap_or_default();
+        let picks = || ctx.sent.iter().zip(&covered).filter_map(|(s, c)| s.sel.map(|(a, b)| (c, a as usize, b as usize)));
+        let selection = if ctx.picked { String::new() } else { picks().map(|(c, a, b)| c.cut(a, b)).collect::<Vec<_>>().join("\n") };
+        let only_part = !ctx.picked && {
+            let mut filled = picks().filter(|(_, a, b)| a < b).peekable();
+            filled.peek().is_some() && filled.all(|(c, a, b)| c.only_part(a, b))
+        };
         let prompt = Prompt { system, user: context::render(&ctx, &masked, &selection, &request) };
-        Ready { ctx, mapping, masked, selection, request, prompt }
+        Ready { ctx, mapping, masked, selection, only_part, request, prompt }
     }
 
     pub fn context(&self) -> &Context {
@@ -178,7 +191,7 @@ impl Ready {
         self.ctx.selected_text().chars().count()
     }
 
-    /// 보내는 문단들(가린 뒤).
+    /// 보내는 문단들(가린 뒤). 종이에 어떻게 보이는지(`lines`, `faint`)는 문서를 아는 쪽이 채운다.
     pub fn parts(&self) -> Vec<AiPart> {
         let aside = if self.ctx.picked { PartRole::Label } else { PartRole::Around };
         self.ctx
@@ -189,6 +202,8 @@ impl Ready {
                 at: s.at.clone(),
                 role: if s.target { PartRole::Target } else { aside },
                 chars: s.text.chars().count() as u32,
+                lines: 0,
+                faint: false,
                 text: text.clone(),
             })
             .collect()
@@ -197,6 +212,11 @@ impl Ready {
     /// 고른 글(가린 뒤). 고르지 않았으면 빈 글.
     pub fn selection(&self) -> &str {
         &self.selection
+    }
+
+    /// 고른 글이 가린 값의 일부뿐인가. AI에는 자리표만 보여 그 일부를 고칠 길이 없다.
+    pub fn picks_only_a_masked_part(&self) -> bool {
+        self.only_part
     }
 
     /// 요청 말(가린 뒤).

@@ -15,7 +15,7 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CellStep, ErrorCode, TextPos};
 use bitgeul_core::secret::{MemoryStore, Secret, SecretKey, SecretStore};
-use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, odt_content_xml, zone_fixture, EditFixture};
+use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, faint_fixture, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, many_fixture, odt_content_xml, zone_fixture, EditFixture};
 use serde_json::{json, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -152,6 +152,101 @@ fn private_values_are_masked_before_they_are_shown() {
     e.send(&id, &prep).unwrap();
     let sent = e.ai.last_user().unwrap();
     assert!(!sent.contains("1234") && !sent.contains("2222") && !sent.contains("a@b"), "{sent}");
+}
+
+/// 가린 값의 일부만 골라도 원래 숫자가 나가지 않는다: 고른 글에도 문단에서 가린 자리표를 통째로 싣는다. 고른 것이 가린 값의 일부뿐이면 보내지
+/// 않고 까닭을 준다.
+#[test]
+fn a_part_of_a_masked_value_never_goes_out() {
+    let e = env();
+    let id = e.md("주민번호는 900101-1234568입니다.\n\n전화는 010-1234-5678이고 급하면 01098765432입니다.\n");
+    let sel = |para: u32, from: u32, to: u32| {
+        let args = json!({ "docId": id, "from": body(para, from), "to": body(para, to), "prompt": "고쳐 줘" });
+        e.call("ai_prepare", args).unwrap()
+    };
+    let only = json!({ "state": "miss", "why": "masked" });
+    // 뒷자리만, 가운데부터 끝까지, 붙여 쓴 번호의 둘째 글자부터.
+    for (para, from, to) in [(0, 13, 20), (1, 8, 17), (1, 24, 34), (1, 25, 35), (1, 23, 33)] {
+        assert_eq!(sel(para, from, to), only, "{para} {from}..{to}");
+    }
+    // 가린 값을 걸치거나 품은 것은 자리표를 통째로 싣는다.
+    for (para, from, to, want) in [
+        (0, 13, 23, "〔주민1〕입니다"),
+        (0, 0, 9, "주민번호는 〔주민1〕"),
+        (0, 6, 20, "〔주민1〕"),
+        (1, 8, 26, "〔전화1〕이고 급하면 〔전화2〕"),
+        (1, 0, 4, "전화는 "),
+    ] {
+        let prep = sel(para, from, to);
+        assert_eq!(prep["selection"], want, "{para} {from}..{to}");
+        e.send(&id, &prep).unwrap();
+        let sent = e.ai.last_user().unwrap();
+        for raw in ["9001", "1234", "5678", "0109", "8765", "5432"] {
+            assert!(!sent.contains(raw), "{raw}: {sent}");
+        }
+    }
+    // 여러 문단에 걸쳐도 그렇다.
+    let args = json!({ "docId": id, "from": body(0, 13), "to": body(1, 9), "prompt": "고쳐 줘" });
+    let prep = e.call("ai_prepare", args).unwrap();
+    assert_eq!(prep["selection"], "〔주민1〕입니다.\n전화는 〔전화1〕");
+}
+
+/// 바탕과 거의 같은 색이거나 읽을 수 없이 작은 글이 든 문단은 표시를 단다. 고른 글도, 함께 나가는 앞뒤 문단과 이름표도 그렇다.
+#[test]
+fn text_that_cannot_be_read_on_paper_is_flagged() {
+    for hwpx in [false, true] {
+        let e = env();
+        let id = e.open(if hwpx { "글.hwpx" } else { "글.hwp" }, &faint_fixture(hwpx));
+        let faint = |prep: &Value| -> Vec<(String, bool)> {
+            let one = |p: &Value| (p["text"].as_str().unwrap().trim_end().to_owned(), p["faint"].as_bool().unwrap());
+            prep["parts"].as_array().unwrap().iter().map(one).collect()
+        };
+        let all = e.ask(&id, "문서 전체를 다듬어 줘");
+        let want = [
+            ("모임 안내", false),
+            ("일시: 12월 3일 오후 3시", false),
+            ("장소: 도서관 흰 메모", true),
+            ("준비물: 연필 작은 메모", true),
+            ("회비: 없음", false),
+            ("제목 띠", false),
+            ("노란 띠 메모", true),
+            ("담당", false),
+            ("홍길동", true),
+            ("기간", false),
+            ("이틀", false),
+        ];
+        let want: Vec<(String, bool)> = want.iter().map(|(t, f)| ((*t).to_owned(), *f)).collect();
+        assert_eq!(faint(&all), want, "{hwpx}");
+        assert_eq!(faint(&e.ask(&id, "장소를 강당으로 바꿔 줘")), [want[2].clone()], "{hwpx}");
+        let sel = json!({ "docId": id, "from": body(1, 0), "to": body(1, 2), "prompt": "고쳐 줘" });
+        assert_eq!(faint(&e.call("ai_prepare", sel).unwrap()), want[..3], "{hwpx}: 앞뒤 문단도 본다");
+    }
+}
+
+/// 문단마다 글이 든 줄의 수를 준다. 화면은 칠한 네모가 그보다 적으면 다 보인 것으로 치지 않는다. 많게 세면 멀쩡한 문서가 늘 카드로 가고,
+/// 적게 세면(마크다운은 문서에 줄 정보가 없어 한 줄로 센다) 덜 따질 뿐이다.
+#[test]
+fn every_part_says_how_many_lines_it_takes() {
+    let counts = |e: &Env, id: &str| -> Vec<(usize, usize)> {
+        let prep = e.ask(id, "문서 전체를 다듬어 줘");
+        let parts = prep["parts"].as_array().unwrap();
+        let pos = |p: &Value, offset: &Value| json!({ "section": p["at"]["section"], "para": p["at"]["para"], "cell": p["at"]["cell"], "offset": offset });
+        let ranges: Vec<Value> = parts.iter().map(|p| json!({ "start": pos(p, &json!(0)), "end": pos(p, &p["chars"]) })).collect();
+        let rects = e.call("doc_find_rects", json!({ "docId": id, "ranges": ranges })).unwrap();
+        parts.iter().zip(rects["rects"].as_array().unwrap()).map(|(p, r)| (p["lines"].as_u64().unwrap() as usize, r.as_array().unwrap().len())).collect()
+    };
+    for hwpx in [false, true] {
+        let e = env();
+        let id = e.open(if hwpx { "글.hwpx" } else { "글.hwp" }, &many_fixture(hwpx));
+        let all = counts(&e, &id);
+        assert_eq!(all.len(), 33, "문단 21, 칸 12");
+        assert!(all.iter().all(|(lines, rects)| lines == rects), "{hwpx}: {all:?}");
+        assert_eq!(all[0].0, 1);
+        assert!(all[1..21].iter().all(|(lines, _)| *lines >= 2), "{hwpx}: {all:?}");
+    }
+    let e = env();
+    let id = e.md(&format!("첫 줄\n\n{}\n", "가나다라 마바사 아자차카 타파하 ".repeat(20)));
+    assert!(counts(&e, &id).iter().all(|(lines, rects)| (1..=*rects).contains(lines)));
 }
 
 /// 고르지 않은 요청은 가리킨 문단만 나간다. 앞뒤 문단은 딸려 가지 않고, 표의 이름표는 고칠 수 없는 글로만 간다.

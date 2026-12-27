@@ -21,9 +21,10 @@ mod http;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use bitgeul_core::ai::fake::FakeProvider;
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CmdError, ErrorCode};
@@ -112,6 +113,8 @@ pub fn route(core: &Core, port: u16, req: &Req) -> Reply {
                 bitgeul_core::update::fake_reset(core.config(), a["arrived"] == true, a["misplaced"] == true);
                 Ok(Value::Null)
             }
+            // 브라우저 시험 전용: 가짜 AI가 여태 받은 글 가운데 `has`가 든 것(밖으로 나갔을 글 그대로).
+            "test_ai_sent" => Ok(Value::from(FAKE_AI.get().map_or(Vec::new(), |f| f.sent_with(a["has"].as_str().unwrap_or(""))))),
             _ => dispatch(core, name, a),
         }) {
             Ok(v) => (200, v.to_string()),
@@ -271,6 +274,9 @@ fn serve_fake_model(takes: Duration) -> std::io::Result<String> {
     Ok(base)
 }
 
+/// 가짜 AI 하나. 받은 글을 브라우저 시험이 본다(`test_ai_sent`).
+static FAKE_AI: OnceLock<Arc<FakeProvider>> = OnceLock::new();
+
 /// 개발 서버 설정: 픽스처 폴더, 데이터 폴더, 임시 폴더 규칙 `[<픽스처>/mail-tmp]`, (디버그) 조용한 시간,
 /// `BITGEUL_AI_FAKE=1`이면 가짜 AI 제공자, `BITGEUL_STT_FAKE=1`이면 가짜 전사기, `BITGEUL_UPDATE_FAKE=1`이면 가짜 업데이트.
 fn make_config(dir: PathBuf) -> CoreConfig {
@@ -282,7 +288,7 @@ fn make_config(dir: PathBuf) -> CoreConfig {
     cfg.fixture_root = Some(dir);
     // 화면 시험(e2e)용 가짜 AI 제공자: 고른 글 뒤에 " (고침)"을 붙이는 제안 하나(소켓을 만들지 않는다).
     if std::env::var_os("BITGEUL_AI_FAKE").is_some_and(|v| v == "1") {
-        cfg.ai = Some(Arc::new(bitgeul_core::ai::fake::FakeProvider::append_to_selection(" (고침)")));
+        cfg.ai = Some(FAKE_AI.get_or_init(|| Arc::new(FakeProvider::append_to_selection(" (고침)"))).clone());
     }
     cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(bitgeul_core::rec::SineSource::opener(48_000, 1)));
     // 화면 시험(e2e)용 가짜 전사기: 5초마다 정해 둔 글 한 줄(손잡이 없이는 모델 파일을 보지 않고 정밀 전사도 곧 끝난다).

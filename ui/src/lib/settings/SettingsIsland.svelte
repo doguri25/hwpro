@@ -35,7 +35,7 @@
 </script>
 
 <!-- 유리 테두리는 상자 안쪽에 그려지므로, 굴러가는 상자는 유리 안에 따로 둔다(테두리가 내용과 함께 올라가지 않게). -->
-<div class="frame glass card">
+<div data-floats class="frame glass card">
   <div
     class="island"
     bind:this={root}

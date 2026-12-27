@@ -422,7 +422,12 @@ export interface ParaRef { section: number; para: number; cell: CellStep[] }
 export interface AiPart { at: ParaRef;
   /** 고칠 문단, 고른 글의 앞뒤 문단, 표의 이름표 칸. */
   role: 'target' | 'around' | 'label';
-  chars: number; text: string }
+  chars: number;
+  /** 종이에서 글이 든 줄의 수. 칠한 네모가 이보다 적으면 다 보인 것이 아니다. */
+  lines: number;
+  /** 종이에서 잘 보이지 않는 글(바탕과 거의 같은 색, 읽을 수 없이 작은 글)이 들었다. */
+  faint: boolean;
+  text: string }
 /** 짜 두고 아직 보내지 않은 것. `ai_suggest`에 `prepId`를 주면 여기 적힌 글만 그대로 나간다. */
 export interface AiReady { state: 'ready'; prepId: string; revision: number;
   /** 고른 글, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. */
@@ -437,7 +442,7 @@ export interface AiReady { state: 'ready'; prepId: string; revision: number;
   /** 양이 많다: 내용을 보이고 다시 물은 뒤에만 보낸다. */
   confirm: boolean }
 /** 고칠 곳을 추리지 못했다. `word`는 부탁하는 글에서 읽은 찾을 말. */
-export interface AiMiss { state: 'miss'; why: 'none' | 'zoneOnly' | 'many' | 'tooMany' | 'noTarget' | 'locked'; word?: string; count?: number }
+export interface AiMiss { state: 'miss'; why: 'none' | 'zoneOnly' | 'many' | 'tooMany' | 'noTarget' | 'locked' | 'masked'; word?: string; count?: number }
 /** `ai_prepare`의 답. */
 export type AiPrepared = AiReady | AiMiss;
 /** 찾는 법. 묶음 빈칸·고정폭 빈칸은 늘 보통 빈칸과 같게 본다. 없는 것은 끈 것이다. */
@@ -1398,7 +1403,7 @@ export function isDocMemos(v: unknown): v is DocMemos {
 
 const isAiPart = (v: unknown): v is AiPart =>
   isRec(v) &&
-  hasExactKeys(v, ['at', 'role', 'chars', 'text']) &&
+  hasExactKeys(v, ['at', 'role', 'chars', 'lines', 'faint', 'text']) &&
   isRec(v.at) &&
   hasExactKeys(v.at, ['section', 'para', 'cell']) &&
   isUint(v.at.section) &&
@@ -1407,6 +1412,8 @@ const isAiPart = (v: unknown): v is AiPart =>
   v.at.cell.every(isCellStep) &&
   ['target', 'around', 'label'].includes(v.role as string) &&
   isUint(v.chars) &&
+  isUint(v.lines) &&
+  isBool(v.faint) &&
   isStr(v.text);
 
 export function isAiPrepared(v: unknown): v is AiPrepared {
@@ -1414,7 +1421,7 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
   if (v.state === 'miss') {
     return (
       hasExactKeys(v, ['state', 'why', ...given(v, ['word', 'count'])]) &&
-      ['none', 'zoneOnly', 'many', 'tooMany', 'noTarget', 'locked'].includes(v.why as string) &&
+      ['none', 'zoneOnly', 'many', 'tooMany', 'noTarget', 'locked', 'masked'].includes(v.why as string) &&
       (v.word === undefined || isStr(v.word)) &&
       (v.count === undefined || isUint(v.count))
     );

@@ -19,6 +19,8 @@
         },
         "role": "label",
         "chars": 2,
+        "lines": 1,
+        "faint": false,
         "text": "문의"
       },
       {
@@ -35,6 +37,8 @@
         },
         "role": "target",
         "chars": 13,
+        "lines": 1,
+        "faint": true,
         "text": "〔전화1〕"
       }
     ],
@@ -53,5 +57,9 @@
   {
     "state": "miss",
     "why": "noTarget"
+  },
+  {
+    "state": "miss",
+    "why": "masked"
   }
 ]

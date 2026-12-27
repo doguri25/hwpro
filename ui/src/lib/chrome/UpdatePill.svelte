@@ -80,7 +80,7 @@
 
 <span class="sr-only" role="status" data-testid="update-live">{kind ? label : ''}</span>
 {#if kind}
-  <div class="update glass" data-testid="update-pill">
+  <div data-floats class="update glass" data-testid="update-pill">
     <button type="button" class="main" aria-disabled={stuck} onmousedown={keepFocus} onclick={press}>
       <span class="dot" aria-hidden="true"></span>{label}
     </button>

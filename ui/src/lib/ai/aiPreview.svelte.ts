@@ -3,10 +3,14 @@
 //
 // 지키는 것: 화면에 보여 준 것만 나간다.
 //   가. Enter 한 번으로 보내는 것은, 누른 때에 그려져 있던 묶음(`seen`)이 그때 다시 짠 묶음과 글자까지 같을 때뿐이다. 그려졌다는 것은
-//       칠한 문단이 모두 화면 안에 `SEEN_MS` 넘게 떠 있었다는 뜻이다. 적은 말이 바뀐 것은 상관없다(그 글은 막대에 보인다).
-//   나. 아니면 카드로 보이고, 카드에서 누른 Enter가 보낸다. 카드에 보인 것과 글자까지 같은 것만 보낸다(`shows`).
-//   다. 이 컴퓨터에서 처음 보낼 때, 양이 많을 때, 보자고 했을 때(Shift+Enter)는 늘 카드다.
-//   라. 고른 글은 사용자가 종이에서 고른 것이니 Enter 한 번으로 보낸다. 딱지와 칠은 앞뒤 문단도 함께 나간다는 것을 보인다.
+//       칠한 문단이 모두 화면 안에 가려지지 않은 채 `SEEN_MS` 넘게 떠 있었다는 뜻이다(`AiPaint`). 적은 말이 바뀐 것은 상관없다(그 글은
+//       막대에 보인다).
+//   나. 아니면 카드로 보이고, 카드에서 누른 Enter가 보낸다. 카드에 끝까지 보인 것(`SendCard`)과 글자까지 같은 것만 보낸다(`shows`).
+//   다. 이 컴퓨터에서 처음 보낼 때, 양이 많을 때, 종이에서 잘 보이지 않는 글(흰 종이의 흰 글처럼)이 들었을 때, 보자고 했을 때
+//       (Shift+Enter)는 늘 카드다.
+//   라. 고른 글은 사용자가 종이에서 고른 것이니, 다의 경우가 아니면 칠을 다 보지 않았어도 Enter 한 번으로 보낸다. **이때는 고른 글만 나가는
+//       것이 아니다: 바로 앞 문단과 바로 뒤 문단도 함께 나간다**(흐름을 보라고 주는 글이고 고치지는 않는다). 그 문단은 화면 밖일 수 있다. 딱지의
+//       문단 수와 종이의 점줄 칠, Shift+Enter로 여는 카드가 그것을 보이고, 사용안내에도 적어 둔다.
 // 문서 글과 적은 말을 콘솔에 찍지 않는다.
 import { BackendError, type AiAt } from '../backend';
 import type { AiPart, AiPrepared, AiReady, DocId, FindRange, FindRects, SelRect, TextPos } from '../protocol';
@@ -205,7 +209,7 @@ export class AiPreview {
 
   /** 카드를 띄우지 않고 곧장 보내도 되는가. `seen`은 누른 때에 보고 있던 묶음, `look`은 보자고 한 것(Shift+Enter, 딱지). */
   may(docId: DocId, ready: AiReady, seen: string | null, look: boolean): boolean {
-    if (look) return false;
+    if (look || ready.parts.some((p) => p.faint)) return false;
     if (ready.kind === 'selection') return true;
     return !this.isFirst() && !ready.confirm && seen === keyOf(docId, ready.parts);
   }
@@ -233,6 +237,11 @@ export class AiPreview {
   /** 그 문서의 막대 글. 카드에 적힌 것과 다르면 카드는 옛것이다. */
   typed(docId: DocId | null, prompt: string): void {
     if (this.card && (this.card.docId !== docId || this.card.prompt !== prompt)) this.close();
+  }
+
+  /** 카드에 처음 보이는 글이 생겼다(아래로 굴렸다). 그려지고(`cardDrawn`) 읽을 만큼 지나야 다음 Enter를 듣는다. */
+  cardMoved(): void {
+    this.cardAt = Infinity;
   }
 
   cardDrawn(): void {

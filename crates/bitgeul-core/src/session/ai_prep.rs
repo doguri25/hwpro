@@ -12,6 +12,7 @@ use rhwp::model::document::Document;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::{BorderFill, FillType};
 
+use super::ai_look::Look;
 use super::source::{source_lock, SourceKind};
 use crate::ai::context::{ParaRef, MAX_PARAS};
 use crate::ai::pick::{self, CellAt, Kind, Miss, Spot};
@@ -46,6 +47,8 @@ pub(crate) struct Prep {
     pub ready: Ready,
     pub kind: AskKind,
     pub confirm: bool,
+    /// 보내는 문단마다 종이에 어떻게 보이는가(`ready.context().sent`와 같은 차례).
+    pub looks: Vec<Look>,
 }
 
 /// 추리지 못한 까닭.
@@ -73,11 +76,21 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
     let made = match (&ask.from, &ask.to) {
         (Some(from), Some(to)) if from != to => {
             let ready = Ready::selected(&selected(kind, engine, from, to, &ask.request)?).map_err(failed)?;
-            Ok(Prep { ready, kind: AskKind::Selection, confirm: false })
+            if ready.picks_only_a_masked_part() {
+                Err(NotFound { why: MissWhy::Masked, word: None, count: None })
+            } else {
+                let looks = looks(engine.document(), &ready);
+                Ok(Prep { ready, kind: AskKind::Selection, confirm: false, looks })
+            }
         }
         (from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
     };
     Ok((engine.revision(), made))
+}
+
+/// 보내는 문단이 종이에 어떻게 보이는가.
+fn looks(doc: &Document, ready: &Ready) -> Vec<Look> {
+    ready.context().sent.iter().map(|s| Look::of(doc, &s.at)).collect()
 }
 
 /// 고른 범위와 앞뒤 문단.
@@ -125,7 +138,8 @@ fn picked(
                     Kind::Word => AskKind::Word,
                     Kind::Caret => AskKind::Caret,
                 };
-                return Ok(Ok(Prep { ready, kind, confirm: found.confirm }));
+                let looks = looks(engine.document(), &ready);
+                return Ok(Ok(Prep { ready, kind, confirm: found.confirm, looks }));
             }
             Err(miss) => miss,
         }

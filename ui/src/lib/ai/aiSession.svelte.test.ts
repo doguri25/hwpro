@@ -206,6 +206,7 @@ describe('AiSession', () => {
     expect(await miss({ why: 'noTarget' })).toBe('어디를 고칠지 알 수 없습니다. 고칠 곳을 선택하고 다시 적어 주세요.');
     expect(await miss({ why: 'locked', word: '제출 기한' })).toBe("'제출 기한'이 있는 곳은 원본 서식을 지키려고 잠겨 있어 고칠 수 없습니다.");
     expect(await miss({ why: 'locked' })).toContain('커서가 있는 문단은');
+    expect(await miss({ why: 'masked' })).toBe('가린 개인정보의 일부만 AI로 고칠 수는 없습니다. 그 값을 모두 고르거나 직접 고쳐 주세요.');
     expect(s.names()).not.toContain('ai_suggest');
   });
 

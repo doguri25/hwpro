@@ -37,10 +37,10 @@ pub struct FakeProvider {
     calls: AtomicUsize,
     summary: Mutex<FakeSummary>,
     summary_calls: AtomicUsize,
-    last_user: Mutex<Option<String>>,
+    sent: Mutex<Vec<String>>,
 }
 
-/// 마지막으로 받은 지시문(문서·전사 글)은 `Debug`에 싣지 않는다.
+/// 받은 지시문(문서·전사 글)은 `Debug`에 싣지 않는다.
 impl std::fmt::Debug for FakeProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FakeProvider").field("calls", &self.calls()).finish_non_exhaustive()
@@ -54,7 +54,7 @@ impl FakeProvider {
             calls: AtomicUsize::new(0),
             summary: Mutex::new(FakeSummary::Sample),
             summary_calls: AtomicUsize::new(0),
-            last_user: Mutex::new(None),
+            sent: Mutex::new(Vec::new()),
         }
     }
 
@@ -85,7 +85,12 @@ impl FakeProvider {
 
     /// 마지막으로 "보냈을" 사용자 메시지(가린 뒤, 고치기·요약 모두).
     pub fn last_user(&self) -> Option<String> {
-        self.last_user.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).last().cloned()
+    }
+
+    /// 여태 "보냈을" 사용자 메시지 가운데 `has`가 든 것.
+    pub fn sent_with(&self, has: &str) -> Vec<String> {
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|u| u.contains(has)).cloned().collect()
     }
 }
 
@@ -116,7 +121,7 @@ impl AiProvider for FakeProvider {
         };
         pipeline(ready, |p, _| {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            *self.last_user.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.user.clone());
+            self.sent.lock().unwrap_or_else(|e| e.into_inner()).push(p.user.clone());
             json
         })
     }
@@ -142,7 +147,7 @@ impl AiProvider for FakeProvider {
         };
         summary::pipeline(req, |p| {
             self.summary_calls.fetch_add(1, Ordering::SeqCst);
-            *self.last_user.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.user.clone());
+            self.sent.lock().unwrap_or_else(|e| e.into_inner()).push(p.user.clone());
             answer
         })
     }

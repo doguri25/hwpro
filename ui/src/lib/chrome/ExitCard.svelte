@@ -57,7 +57,7 @@
 
 <svelte:window {onkeydown} {onkeydowncapture} />
 
-<div class="card" tabindex="-1" bind:this={root} role="alertdialog" aria-modal="true" aria-labelledby="exit-card-title" aria-describedby="exit-card-body">
+<div data-floats class="card" tabindex="-1" bind:this={root} role="alertdialog" aria-modal="true" aria-labelledby="exit-card-title" aria-describedby="exit-card-body">
   <div class="head"><span class="dot" aria-hidden="true"></span><h2 id="exit-card-title">{waiting ? EXIT_TEXT.busyTitle : EXIT_TEXT.riskyTitle}</h2></div>
   <div id="exit-card-body">
     <p class="names">{exitNames(names)}</p>

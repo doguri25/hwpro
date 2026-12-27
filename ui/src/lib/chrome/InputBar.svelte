@@ -220,7 +220,7 @@
   />
 {/if}
 
-<div class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode} data-busy={busy ? '' : undefined} data-recording={recording ? '' : undefined} aria-busy={busy} bind:this={barEl}>
+<div data-floats class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode} data-busy={busy ? '' : undefined} data-recording={recording ? '' : undefined} aria-busy={busy} bind:this={barEl}>
   <div class="ring"></div>
   {#if recording && voice}<VoiceRing {voice} />{/if}
   <div class="inner">

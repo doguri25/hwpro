@@ -351,7 +351,7 @@
 
 <!-- 패널 안 단추가 키보드 길이다. 바깥 상자는 Esc만 받는다. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section class="rec glass card" class:compact class:tall class:noted={warned || !!session.fix} bind:this={box} {onkeydown} aria-label={REC_TEXT.panelLabel} data-testid="rec-panel" data-state={session.state}>
+<section data-floats class="rec glass card" class:compact class:tall class:noted={warned || !!session.fix} bind:this={box} {onkeydown} aria-label={REC_TEXT.panelLabel} data-testid="rec-panel" data-state={session.state}>
   <header>
     {#if recording}
       <span class="dot" aria-hidden="true"></span>

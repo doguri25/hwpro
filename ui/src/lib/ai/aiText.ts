@@ -70,12 +70,21 @@ export const AI_TEXT = {
   sendSize: (r: AiReady) => [`${count(r.parts.length)}문단`, `${count(r.chars)}자`, r.masked ? `가림 ${count(r.masked)}곳` : ''].filter(Boolean).join(' · '),
   sendFirst: '고르지 않고 보내는 것은 처음이라 먼저 보여 드립니다. 다음부터는 종이에 칠한 곳을 보고 Enter 한 번으로 보냅니다.',
   sendMany: '양이 많아 보내기 전에 보여 드립니다.',
+  sendFaint: '종이에서 잘 보이지 않는 글이 들어 있습니다.',
+  /** 그 문단에 붙이는 딱지. */
+  faint: '잘 안 보임',
   sendAsk: '부탁하는 말',
   sendChosen: '고른 글',
   /** 고칠 문단이 아닌데 함께 보내는 것. */
   sendRole: { target: '', around: '앞뒤 글', label: '이름표' },
   sendNote: '이 글만 Claude로 보냅니다. 가리지 못한 개인정보가 있을 수 있습니다.',
   sendOk: '보내기',
+  /** 아직 다 보이지 않았다: 보내는 대신 아래로 넘긴다. */
+  sendDown: '아래 더 보기',
+  sendRest: (n: number) => `아래로 ${count(n)}문단 더`,
+  /** 막대를 끌어 건너뛰었다. */
+  sendUp: '건너뛴 곳 보기',
+  sendSkipped: '위에 보지 않은 글이 있습니다',
   sendBack: '돌아가기',
 } as const;
 
@@ -100,6 +109,8 @@ export function missText({ why, word, count: n = 0 }: AiMiss): string {
       return word === undefined
         ? '커서가 있는 문단은 원본 서식을 지키려고 잠겨 있어 고칠 수 없습니다. 다른 곳을 선택해 주세요.'
         : `${w}${iGa(w)} 있는 곳은 원본 서식을 지키려고 잠겨 있어 고칠 수 없습니다.`;
+    case 'masked':
+      return '가린 개인정보의 일부만 AI로 고칠 수는 없습니다. 그 값을 모두 고르거나 직접 고쳐 주세요.';
     case 'noTarget':
       return `어디를 고칠지 알 수 없습니다. ${pick}`;
   }

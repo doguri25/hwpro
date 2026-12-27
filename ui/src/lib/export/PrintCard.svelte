@@ -49,7 +49,7 @@
   }
 </script>
 
-<div
+<div data-floats
   class="card-print glass card"
   bind:this={root}
   tabindex="-1"
