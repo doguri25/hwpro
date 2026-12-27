@@ -858,10 +858,10 @@ export class EditorSession {
     this.preview = text;
   }
 
-  /** 떠난 자리의 글에서 그려진 것을 뺀다. */
+  /** 떠난 자리의 글에서, 그 글이 보이는 쪽이 새로 그려진 것을 뺀다(글 뒤 커서의 쪽은 지우기로 없어졌을 수 있다). */
   private unpainted(run: LeftRun): LeftRun {
     let { at, pieces } = run;
-    while (pieces.length > 0 && this.painted(pieces[0].after ?? at, pieces[0].rev)) {
+    while (pieces.length > 0 && this.painted(at, pieces[0].rev)) {
       at = pieces[0].after ?? at;
       pieces = pieces.slice(1);
     }

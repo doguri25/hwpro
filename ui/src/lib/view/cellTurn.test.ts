@@ -611,9 +611,10 @@ describe('표를 고친 답은 왔고 새 목록은 아직일 때', () => {
     for (const f of keys) f(s);
     await s.flush(ms);
     const said = s.notice();
+    const floating = [...document.querySelectorAll('.overlay .preview')].map((el) => el.textContent);
     open();
     await s.calm(12);
-    return { s, said };
+    return { s, said, floating };
   };
   const right = press('ArrowRight');
 
@@ -637,6 +638,12 @@ describe('표를 고친 답은 왔고 새 목록은 아직일 때', () => {
       await now.s.close();
       document.body.innerHTML = '';
     }
+  });
+
+  test('미뤄 둔 Tab 뒤에 친 글은 옮길 때까지 옛 칸에 보이지 않는다', async () => {
+    const { s, floating } = await merged(60, [press('Tab'), chars('가')]);
+    expect(floating).toEqual([]);
+    expect(s.texts()[1].join('|')).toContain('가');
   });
 
   test('끝내 오지 않으면 옛 짜임으로 옮기지 않고 알린다', async () => {

@@ -93,6 +93,27 @@ test('the first key after scrolling away from the pressed place brings the caret
   await expect(page.locator('.slot[data-page="0"] svg text').filter({ hasText: /^Z$/ })).toBeAttached();
 });
 
+test('a page that went away and came back is painted', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `page-again-${theme}`));
+  const added = page.locator('.slot[data-page="4"]');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.press('Control+Enter');
+  await expect(added.locator('svg')).toBeAttached();
+  // 보고 있는 쪽을 가장 먼저 다시 묻는다: 되돌려 없어진 쪽을 물어 거절된다.
+  await page.locator('.scroller:not(.hidden)').hover();
+  await page.mouse.wheel(0, 5000);
+  await expect(page.locator('.stage .glyph:not(.vertical)')).toHaveText(/^5\/5$/);
+  const refused = page.waitForResponse(async (r) => /\/cmd\/page_svg$/.test(r.url()) && (await r.text()).includes('PAGE_OUT_OF_RANGE'));
+  await page.keyboard.press('Control+z');
+  await refused;
+  await expect(added).toHaveCount(0);
+  await page.keyboard.press('Control+Enter');
+  await page.keyboard.type('Z');
+  await expect(added.locator('svg text').filter({ hasText: /^Z$/ })).toBeAttached();
+  await expect(added).not.toContainText('그리지 못했습니다');
+  await expect(page.locator('.overlay .preview')).toHaveCount(0);
+});
+
 test('/기호 inserts a symbol at the caret, newest first, and one undo takes it back', async ({ page, request, theme }) => {
   await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `symbol-${theme}`));
   const list = page.getByTestId('command-list');

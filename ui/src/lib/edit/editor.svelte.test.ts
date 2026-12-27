@@ -613,6 +613,24 @@ describe('EditorSession', () => {
       expect(leftOf(s)).toEqual([]);
     });
 
+    test('다음 쪽으로 넘친 글자를 지워 그 쪽이 없어져도, 떠난 글은 보이던 쪽이 그려지면 빠진다', async () => {
+      const { s, fake } = await atStart(0);
+      const edit = fake.docEdit.bind(fake);
+      // 친 글자가 줄을 넘겨 커서는 다음 쪽에 선다.
+      fake.docEdit = async (...a) => {
+        const r = await edit(...a);
+        return { ...r, caret: { ...r.caret, rect: { ...r.caret.rect!, page: 1 } } };
+      };
+      s.dispatch({ kind: 'type', text: '가' });
+      await s.idle();
+      fake.docEdit = edit;
+      s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+      await s.idle();
+      expect(leftOf(s)).toEqual([['가', 0]]);
+      s.setPaperRevision(0, s.revision);
+      expect(leftOf(s)).toEqual([]);
+    });
+
     test('같은 쪽에서 옮긴 뒤 친 글도 새 자리에 보이고, 앞서 친 글은 그려질 때까지 제자리에 남는다', async () => {
       const { s, start } = await atStart(0);
       s.dispatch({ kind: 'type', text: '()' });

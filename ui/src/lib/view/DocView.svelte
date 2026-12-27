@@ -287,10 +287,10 @@
     let introTimer: ReturnType<typeof setTimeout> | undefined;
     const q = new RenderQueue(
       (page) => be.pageSvg(docId, page),
-      (page, node, rev) => {
+      (page, node) => {
         version++;
+        if (errors[page]) errors = Object.fromEntries(Object.entries(errors).filter(([p]) => Number(p) !== page));
         onpagesvg?.(node);
-        editor?.setPaperRevision(page, rev);
         if (!introShown) {
           introShown = true;
           introPage = page;
@@ -298,9 +298,11 @@
         }
       },
       (page, e) => {
-        errors = { ...errors, [page]: true };
+        // 고침으로 없어진 쪽이다: 쪽 목록이 오면 자리도 없어진다.
+        if (e.code !== 'PAGE_OUT_OF_RANGE') errors = { ...errors, [page]: true };
         onpageerror?.(e.code);
       },
+      (page, rev) => editor?.setPaperRevision(page, rev),
     );
     queue = q;
     return () => {
@@ -1659,6 +1661,7 @@
         docId={tab.docId}
         {places}
         {scroller}
+        view={viewRect}
         {isMac}
         bind:focused={editFocused}
         {pictures}

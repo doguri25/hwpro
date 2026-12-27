@@ -88,7 +88,7 @@ interface Made {
  * 것이 된다(없으면 옛 선택을 버린다. 그사이 다른 칸을 눌렀으면 누른 것이 보인다). 커서를 지키는 답(금 옮기기·줄 높이·같게·제목 줄)이면
  * 칸 선택도 그대로 둔다. 수정 번호가 그대로면 `say` 대신 바뀐 것이 없다고 알린다. 보냈으면 true.
  */
-async function send(host: TableHost, n: number, make: () => Promise<Made | null>): Promise<boolean> {
+async function send(host: TableHost, n: number, make: () => Promise<Made | null>, moves = false): Promise<boolean> {
   const { editor: ed, tables } = host;
   let ok = false;
   await tables.comes(
@@ -111,7 +111,7 @@ async function send(host: TableHost, n: number, make: () => Promise<Made | null>
       if (!r.keepCaret) tables.choose(n, r.cells);
       const same = m.say === announceText.rowLowered ? announceText.rowKept : announceText.unchanged;
       if (m.say) host.say(r.revision === from ? same : m.say, true);
-    }),
+    }, { moves }),
   );
   return ok;
 }
@@ -179,7 +179,7 @@ export function runTable(host: TableHost, cmd: TableCmd): Promise<boolean> {
       return null;
     }
     return { cmd: b.cmd, say: b.say, size: { rows: table?.rows, cols: table?.cols } };
-  });
+  }, cmd.name === '줄아래'); // 커서가 새 줄로 간다
 }
 
 /** 입력 막대의 표 명령(`/표 3x4` → name `표`, arg `3x4`). 실행했으면 true(막대를 비운다). 표 명령이 아니면 false. */
