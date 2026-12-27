@@ -542,8 +542,8 @@ impl DocManager {
     }
 
     /// 다음(`back`이면 앞) 채울 곳. `enter`면 `DocEngine::slot_to`, 아니면 `DocEngine::slot_from`과 같다.
-    pub fn slot(&self, id: &str, from: Option<TextPos>, back: bool, empty: bool, enter: bool) -> Result<Option<SlotAt>, ErrorCode> {
-        self.call(id, None, |reply| Job::Slot { from, back, empty, enter, reply })
+    pub fn slot(&self, id: &str, from: Option<TextPos>, start: Option<TextPos>, back: bool, empty: bool, enter: bool) -> Result<Option<SlotAt>, ErrorCode> {
+        self.call(id, None, |reply| Job::Slot { from, start, back, empty, enter, reply })
     }
 
     pub fn text(&self, id: &str, from: TextPos, to: TextPos) -> Result<String, ErrorCode> {

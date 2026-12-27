@@ -3594,14 +3594,25 @@ export class FakeBackend implements AppBackend {
     return { docId, revision: e.model?.revision ?? 0, total: memos.length, memos };
   }
 
-  /** 채울 곳: `at`에서 시작하고 그 문단의 끝에서 `after`글자 앞까지다. 문서 차례로 둔다. 문단이 늘거나 줄면 다시 둔다. */
-  setSlots(docId: DocId, slots: { at: TextPos; after?: number; guide: string }[]): void {
-    this.slotsOf.set(docId, slots.map((s) => ({ after: 0, ...s })));
+  /**
+   * 채울 곳: `at`에서 시작하고 그 문단의 끝에서 `after`글자 앞까지다. 문서 차례로 둔다. 문단이 늘거나 줄면 다시 둔다. 지금 든 값은 받을 때의
+   * 것이고, `fresh`면 이번에 채운 것이다.
+   */
+  setSlots(docId: DocId, slots: { at: TextPos; after?: number; guide: string; fresh?: boolean }[]): void {
+    const m = this.model(docId);
+    this.slotsOf.set(docId, slots.map(({ fresh, ...s }) => {
+      const slot = { after: 0, ...s };
+      return { ...slot, given: !fresh && this.slotEnd(m, slot) > s.at.offset };
+    }));
   }
-  private slotsOf = new Map<DocId, { at: TextPos; after: number; guide: string }[]>();
+  /** `given`은 값이 든 채 받은 것. */
+  private slotsOf = new Map<DocId, { at: TextPos; after: number; guide: string; given: boolean }[]>();
+  private slotEnd(m: EditModel, s: { at: TextPos; after: number }): number {
+    return cpLen(this.cellAt(m.tables, s.at.para, s.at.cell)?.text ?? this.effective(m)[s.at.para]) - s.after;
+  }
 
-  async docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean, enter: boolean): Promise<SlotAt | null> {
-    return this.request('doc_slot', { docId, from, dir, empty, enter }, docId, (_e, m) => {
+  async docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean, enter: boolean, start?: TextPos): Promise<SlotAt | null> {
+    return this.request('doc_slot', { docId, from, dir, empty, enter, ...(start && { start }) }, docId, (_e, m) => {
       const order = (p: TextPos) => [p.para, ...(p.cell.length > 0 ? [0, p.cell[0].control, p.cell[0].cell, p.offset] : [p.offset])];
       const less = (a: TextPos, b: TextPos) => {
         const [x, y] = [order(a), order(b)];
@@ -3610,12 +3621,16 @@ export class FakeBackend implements AppBackend {
       };
       const same = (a: TextPos, b: TextPos) => !less(a, b) && !less(b, a);
       const read = (this.slotsOf.get(docId) ?? []).map((s) => {
-        const text = this.cellAt(m.tables, s.at.para, s.at.cell)?.text ?? this.effective(m)[s.at.para];
-        const end = { ...s.at, offset: cpLen(text) - s.after };
-        return { start: s.at, end, guide: s.guide, filled: end.offset > s.at.offset };
+        const end = { ...s.at, offset: this.slotEnd(m, s) };
+        const filled = end.offset > s.at.offset;
+        return { start: s.at, end, guide: s.guide, filled, given: s.given && filled };
       });
-      // 앞 틀의 끝에 맞붙은 빈 틀에는 칠 수 없다(글이 앞 틀에 든다). 그리로는 옮기지 않는다.
-      const all = read.map((s, i) => ({ ...s, ready: !s.filled && !(i > 0 && same(read[i - 1].end, s.start)) }));
+      // 비었거나 이번에 채운 틀에 맞붙은 뒤의 빈 틀에는 칠 수 없다(글이 앞 틀에 든다). 그리로는 옮기지 않는다.
+      const all = read.map((s, i) => ({ ...s, ready: !s.filled && !(i > 0 && !read[i - 1].given && same(read[i - 1].end, s.start)) }));
+      // 물은 자리가 든 틀: 통째로 고른 값의 틀, 그 자리까지 이번에 채운 틀, 빈 틀, 그 밖의 앞의 틀.
+      const near = all.filter((s) => from && same({ ...s.start, offset: 0 }, { ...from, offset: 0 }) && s.start.offset <= from.offset && from.offset <= s.end.offset);
+      const picked = start && near.find((s) => s.filled && same(s.start, start) && s.end.offset === from?.offset);
+      const here = picked ?? near.find((s) => s.filled && !s.given && s.end.offset === from?.offset) ?? near.find((s) => !s.filled) ?? near[0];
       const list = dir === 1 ? all : [...all].reverse();
       const fits = list.filter((s) => s.ready || (!empty && s.filled));
       let to = fits[0];
@@ -3625,13 +3640,14 @@ export class FakeBackend implements AppBackend {
         to = list.filter((s) => !s.filled)[0];
         moved = false;
       } else if (from && empty) {
-        const next = fits.find((s) => (dir === 1 ? less(from, s.start) : less(s.start, from)));
+        const at = picked?.start ?? from;
+        const next = fits.find((s) => (dir === 1 ? less(at, s.start) : less(s.start, at)));
         to = next ?? fits[0];
         wrapped = !next;
-        moved = !same(to.start, from);
+        moved = !!next || to !== here;
       } else if (from) {
-        const now = list.findIndex((s) => same({ ...s.start, offset: 0 }, { ...from, offset: 0 }) && s.start.offset <= from.offset && from.offset <= s.end.offset);
-        if (now < 0) return null;
+        if (!here) return null;
+        const now = list.indexOf(here);
         const next = list.slice(now + 1).find((s) => s.ready || s.filled);
         moved = !!next;
         to = next ?? list[now];
@@ -3642,7 +3658,8 @@ export class FakeBackend implements AppBackend {
       const table = step && this.tablesOn(m.tables, from.para)[step.control];
       const inside = to.start.para === from?.para && to.start.cell[0]?.control === step?.control;
       const skips = !!table && table.cells.length > 1 && (wrapped || (!inside && step.cell !== table.cells.length - 1));
-      return { ...to, moved, index: all.indexOf(to) + 1, total: all.length, left: count((s) => !s.filled), ready: count((s) => s.ready), skips };
+      const { given: _, ...found } = to;
+      return { ...found, moved, index: all.indexOf(to) + 1, total: all.length, left: count((s) => !s.filled), ready: count((s) => s.ready), skips };
     });
   }
 

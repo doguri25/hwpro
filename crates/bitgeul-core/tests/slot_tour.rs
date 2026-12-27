@@ -35,13 +35,18 @@ fn forms() -> [DocEngine; 2] {
 }
 
 fn ask(e: &DocEngine, from: Option<&TextPos>, back: bool, empty: bool) -> Option<SlotAt> {
-    e.slot_from(from, back, empty).expect("채울 곳")
+    e.slot_from(from, None, back, empty).expect("채울 곳")
+}
+
+/// 채울 곳 `x`에 간 화면이 이어 묻는 것. 값이 있으면 통째로 골라 커서가 값의 끝에 있다.
+fn onward(e: &DocEngine, x: &SlotAt, back: bool, empty: bool) -> Option<SlotAt> {
+    e.slot_from(Some(&x.end), x.filled.then_some(&x.start), back, empty).expect("채울 곳")
 }
 
 /// 처음(`back`이면 끝)부터 더 갈 곳이 없을 때까지 옮겨 다닌 채울 곳들.
 fn tour(e: &DocEngine, back: bool) -> Vec<SlotAt> {
     let mut all: Vec<SlotAt> = ask(e, None, back, false).into_iter().collect();
-    while let Some(next) = all.last().and_then(|x| ask(e, Some(&x.end), back, false)).filter(|x| x.moved) {
+    while let Some(next) = all.last().and_then(|x| onward(e, x, back, false)).filter(|x| x.moved) {
         assert!(all.len() < 50, "끝나지 않는다");
         all.push(next);
     }
@@ -244,7 +249,7 @@ fn a_slot_beside_an_overwritten_label_is_the_next_stop() {
                 let here = at(&at0, 3);
                 // 남은 수를 세는 물음은 덮어쓰던 자리를 잊지 않는다.
                 ask(&e, None, false, true).expect("남은 빈 곳");
-                let go = |e: &mut DocEngine, from: &TextPos, back, empty| e.slot_to(Some(from), back, empty).expect("채울 곳").map(|x| (x.start, x.moved));
+                let go = |e: &mut DocEngine, from: &TextPos, back, empty| e.slot_to(Some(from), None, back, empty).expect("채울 곳").map(|x| (x.start, x.moved));
                 assert_eq!(ask(&e, Some(&here), true, false).map(|x| (x.start, x.moved)), Some((before.clone(), true)), "앞");
                 assert_eq!(go(&mut e, &here, false, false), Some((here.clone(), true)), "바로 옆의 틀");
                 // 거기서 다시 옮겼다가 돌아와도 틀 안이다.
@@ -275,10 +280,10 @@ fn a_value_typed_right_after_its_label_is_undone_alone() {
         let put = |o, text: &str| EditCmd::InsertText { at: body(3, o), text: text.into() };
         e.apply(&[EditCmd::DeleteRange { from: body(3, 0), to: body(3, 4) }, put(0, "")], 0).expect("지우기");
         e.apply(&[put(0, "이름은")], 100).expect("이름표");
-        assert!(e.slot_to(Some(&body(3, 3)), false, false).expect("채울 곳").is_some_and(|x| x.moved && x.start == body(3, 3)));
+        assert!(e.slot_to(Some(&body(3, 3)), None, false, false).expect("채울 곳").is_some_and(|x| x.moved && x.start == body(3, 3)));
         e.apply(&[put(3, "홍")], 600).expect("값");
         // 마지막 채울 곳이라 더 갈 곳이 없다.
-        assert!(e.slot_to(Some(&body(3, 4)), false, false).expect("채울 곳").is_some_and(|x| !x.moved));
+        assert!(e.slot_to(Some(&body(3, 4)), None, false, false).expect("채울 곳").is_some_and(|x| !x.moved));
         e.apply(&[put(4, "길동")], 1_100).expect("값");
         assert_eq!(text(&e), "이름은홍길동까지");
         e.undo(2_000).expect("되돌리기");
@@ -381,6 +386,9 @@ fn the_command_answers_and_refuses() {
     let v = ask(json!({ "docId": id, "from": null, "dir": 1, "empty": true, "enter": false })).expect("답");
     let want = json!({ "start": cell(1, 1, 0), "end": cell(1, 1, 0), "moved": true, "guide": "이름을 적으세요", "filled": false, "index": 1, "total": 3, "left": 3, "ready": 3, "skips": false });
     assert_eq!(v, want);
+    // 고른 글의 시작은 없어도 되고 있어도 된다.
+    let v = ask(json!({ "docId": id, "from": cell(1, 1, 0), "start": body(0, 0), "dir": 1, "empty": false, "enter": false })).expect("답");
+    assert_eq!((&v["start"], &v["moved"]), (&json!(cell(1, 3, 0)), &json!(true)));
     assert_eq!(ask(json!({ "docId": id, "from": body(0, 0), "dir": -1, "empty": false, "enter": true })).expect("답"), Value::Null);
     for (args, code) in [
         (json!({ "docId": id, "from": null, "dir": 0, "empty": true, "enter": false }), ErrorCode::BadArgs),
@@ -434,12 +442,38 @@ fn filled_slots_side_by_side_are_two_stops() {
     put_slot(&mut doc, &a, "성", "홍");
     put_slot(&mut doc, &at(&a, 1), "이름", "길동");
     for mut e in both(doc) {
-        let spans: Vec<_> = tour(&e, false).into_iter().map(|x| (x.start, x.end)).collect();
+        let mut spans: Vec<_> = tour(&e, false).into_iter().map(|x| (x.start, x.end)).collect();
         assert_eq!(spans[2..4], [(a.clone(), at(&a, 1)), (at(&a, 1), at(&a, 3))]);
+        spans.reverse();
+        assert_eq!(tour(&e, true).into_iter().map(|x| (x.start, x.end)).collect::<Vec<_>>(), spans);
         assert_eq!(ask(&e, Some(&body(3, 4)), true, false).map(|x| x.start), Some(at(&a, 1)));
         // 뒤 틀의 값을 골라 지우고 이어 치려는 커서는 뒤 틀에 있다.
         let here = at(&a, 1);
         e.apply(&[EditCmd::DeleteRange { from: here.clone(), to: at(&a, 3) }, EditCmd::InsertText { at: here.clone(), text: String::new() }], 0).expect("지우기");
         assert_eq!([false, true].map(|back| ask(&e, Some(&here), back, false).map(|x| x.start)), [Some(body(3, 4)), Some(a.clone())]);
+    }
+}
+
+/// 값이 든 채 받은 틀 바로 뒤에 빈 틀이 맞붙어 있어도 둘 다 선다. 고른 값의 끝은 빈 틀의 자리이기도 하다.
+#[test]
+fn a_filled_slot_and_the_empty_one_behind_it_are_two_stops() {
+    let mut doc = DocumentCore::from_bytes(&form_fixture(false)).expect("열기");
+    let a = cell(1, 5, 0);
+    put_slot(&mut doc, &a, "성", "홍");
+    put_slot(&mut doc, &at(&a, 1), "이름", "이름");
+    for e in both(doc) {
+        let mut want = vec![cell(1, 1, 0), cell(1, 3, 0), a.clone(), at(&a, 1), body(3, 4)];
+        let starts = |back| tour(&e, back).into_iter().map(|x| x.start).collect::<Vec<_>>();
+        assert_eq!(starts(false), want);
+        want.reverse();
+        assert_eq!(starts(true), want);
+        // 값을 고른 채 빈 곳만 찾아도 바로 뒤의 틀이 먼저다. 뒤로는 앞의 빈 곳이다.
+        let picked = ask(&e, Some(&at(&a, 1)), true, false).expect("앞의 것");
+        assert_eq!((picked.start.clone(), picked.filled), (a.clone(), true));
+        assert_eq!([false, true].map(|back| onward(&e, &picked, back, true).map(|x| (x.start, x.moved))), [Some((at(&a, 1), true)), Some((cell(1, 3, 0), true))]);
+        // 고른 글이 그 값과 똑같지 않으면 커서만 본다.
+        for start in [at(&a, 1), cell(1, 1, 0), body(3, 0)] {
+            assert_eq!(e.slot_from(Some(&at(&a, 1)), Some(&start), false, false).expect("채울 곳").map(|x| x.start), Some(body(3, 4)), "{start:?}");
+        }
     }
 }

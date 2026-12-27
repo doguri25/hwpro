@@ -616,12 +616,12 @@ fn a_slot_entered_after_overwriting_beside_it_takes_the_text() {
     for how in 0..3 {
         share(how, 3, |o, p, form| {
             let (s, _) = first(form);
-            let ask = |e: &DocEngine, o: usize, back, empty| e.slot_from(Some(&at(p, o)), back, empty).expect("채울 곳").map(|x| (x.start.offset as usize, x.moved));
+            let ask = |e: &DocEngine, o: usize, back, empty| e.slot_from(Some(&at(p, o)), None, back, empty).expect("채울 곳").map(|x| (x.start.offset as usize, x.moved));
             if s > 0 {
                 for empty in [false, true] {
                     let mut e = open(o);
                     overwrite(&mut e, p, 0, s, "이름은", how);
-                    assert_eq!(e.slot_to(Some(&at(p, 3)), false, empty).expect("채울 곳").map(|x| (x.start, x.moved)), Some((at(p, 3), true)), "가기");
+                    assert_eq!(e.slot_to(Some(&at(p, 3)), None, false, empty).expect("채울 곳").map(|x| (x.start, x.moved)), Some((at(p, 3), true)), "가기");
                     assert_eq!(ask(&e, 3, false, empty), Some((3, false)), "이제 틀 안이다");
                     e.apply(&[insert(p, 3, "홍")], 9_000).expect("치기");
                     there_and_back(&mut e, o, p, &(format!("이름은홍{}", form.2), vec!["홍".into()]));
@@ -630,7 +630,7 @@ fn a_slot_entered_after_overwriting_beside_it_takes_the_text() {
                 let mut e = open(o);
                 overwrite(&mut e, p, 0, s, "이름은", how);
                 assert_eq!(ask(&e, 3, false, false), Some((3, true)), "묻기");
-                e.slot_from(None, false, true).expect("남은 수");
+                e.slot_from(None, None, false, true).expect("남은 수");
                 e.apply(&[insert(p, 3, "표")], 9_000).expect("이어 치기");
                 there_and_back(&mut e, o, p, &(format!("이름은표{}", form.2), vec![String::new()]));
             }
@@ -638,12 +638,12 @@ fn a_slot_entered_after_overwriting_beside_it_takes_the_text() {
             if !form.2.is_empty() {
                 let mut e = open(o);
                 e.apply(&[delete(p, s, s + 3), insert(p, s, "")], 0).expect("골라 지우기");
-                assert_eq!(e.slot_to(Some(&at(p, s)), false, false).expect("채울 곳").map(|x| x.moved), Some(false), "뒤");
+                assert_eq!(e.slot_to(Some(&at(p, s)), None, false, false).expect("채울 곳").map(|x| x.moved), Some(false), "뒤");
                 e.apply(&[insert(p, s, "님")], 2_000).expect("이어 치기");
                 assert_eq!(seen(e.core_for_test(), p), (format!("{}님", form.0), vec![String::new()]), "그대로 틀 밖");
                 let mut e = open(o);
                 e.apply(&[delete(p, s, s + 3), insert(p, s, "")], 0).expect("골라 지우기");
-                assert_eq!(e.slot_to(Some(&at(p, s)), true, false).expect("채울 곳").map(|x| (x.start, x.moved)), Some((at(p, s), true)), "앞");
+                assert_eq!(e.slot_to(Some(&at(p, s)), None, true, false).expect("채울 곳").map(|x| (x.start, x.moved)), Some((at(p, s), true)), "앞");
                 e.apply(&[insert(p, s, "홍")], 2_000).expect("치기");
                 there_and_back(&mut e, o, p, &(format!("{}홍", form.0), vec!["홍".into()]));
             }

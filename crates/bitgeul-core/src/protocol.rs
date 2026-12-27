@@ -2354,6 +2354,8 @@ pub struct SlotArgs {
     pub doc_id: DocId,
     /// 여기에서부터. 없으면 문서의 처음(앞으로 가면 끝)에서부터.
     pub from: Option<TextPos>,
+    /// 고른 글이 있으면 그 시작. `from`은 그 끝이다. 값을 통째로 골랐으면 그 채울 곳에서부터 찾는다.
+    pub start: Option<TextPos>,
     /// 1이면 뒤, -1이면 앞.
     pub dir: i8,
     /// 빈 곳만 찾는다(끝까지 없으면 처음부터 다시). 아니면 `from`이 채울 곳 안일 때만 답한다.

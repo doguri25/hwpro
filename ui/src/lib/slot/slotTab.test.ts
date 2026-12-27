@@ -46,6 +46,15 @@ const read = () => document.querySelector('[data-testid="save-live"]')!.textCont
 /** 커서 자리로 물은 수. 남은 수를 세는 물음(`from`이 null)은 앞 시험의 늦은 타이머가 이 가짜에 묻기도 한다. */
 const asks = (s: TestApp) => s.fake.calls.filter((c) => c.name === 'doc_slot' && (c.args as { from: TextPos | null }).from !== null).length;
 const rows = (s: TestApp) => s.texts().length;
+const bar = () => document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
+const run = async (s: TestApp, text: string) => {
+  bar().focus();
+  bar().value = text;
+  bar().dispatchEvent(new Event('input', { bubbles: true }));
+  await s.calm();
+  key(bar(), 'Enter');
+  await s.calm(12);
+};
 
 describe('Tab으로 채울 곳을 옮긴다', () => {
   test('열 때 한 번 알리고, 커서를 놓기 전의 Tab은 첫 빈 곳으로 간다', async () => {
@@ -352,6 +361,40 @@ describe('Tab으로 채울 곳을 옮긴다', () => {
     expect(asks(s)).toBe(n);
   });
 
+  test('값이 든 채 받은 곳 바로 뒤에 맞붙은 빈 곳에도 앞뒤로 다 선다', async () => {
+    const [FIRST, LAST] = ['글을 적으세요', '성을 적으세요'];
+    const s = await setup(FAST, undefined, (fake) => {
+      const doc = form({ name: '홍' })(fake);
+      fake.setSlots(doc.docId, [
+        { at: at(1, 0, 0), guide: FIRST },
+        { at: at(1, 0, NAME_CELL), guide: LAST },
+        { at: at(1, 1, NAME_CELL), guide: NAME },
+        { at: at(6, 4), after: 2, guide: WHEN },
+      ]);
+      return doc;
+    });
+    await s.calm();
+    const go = async (press: (s: TestApp) => unknown, times: number) => {
+      const seen: (string | null)[] = [];
+      for (let i = 0; i < times; i++) {
+        press(s);
+        await s.calm();
+        seen.push(read());
+      }
+      return seen;
+    };
+    const all = [FIRST, LAST, NAME, WHEN].map((guide, i) => SLOT_TEXT.at(i + 1, 4, guide));
+    expect(await go(tab, 4)).toEqual(all);
+    expect(await go(back, 3)).toEqual([all[2], all[1], all[0]]);
+    // 고른 글이 있을 때만 그 시작을 보낸다.
+    const starts = s.fake.calls.filter((c) => c.name === 'doc_slot').map((c) => c.args as { from: TextPos | null; start?: TextPos });
+    expect(starts.filter((c) => c.start).map((c) => [c.start, c.from])).toEqual([1, 2].map(() => [at(1, 0, NAME_CELL), at(1, 1, NAME_CELL)]));
+    // 값을 고른 채 찾는 빈 곳도 바로 뒤의 것이다.
+    await go(tab, 1);
+    await run(s, '/채울곳');
+    expect(read()).toBe(all[2]);
+  });
+
   test('머리말 안에서는 채울 곳으로 가지 않는다', async () => {
     const s = await open();
     s.pressTwice(300, 40);
@@ -437,16 +480,6 @@ describe('한글을 조합하다가 Tab을 누른다', () => {
 });
 
 describe('/채울곳', () => {
-  const bar = () => document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
-  const run = async (s: TestApp, text: string) => {
-    bar().focus();
-    bar().value = text;
-    bar().dispatchEvent(new Event('input', { bubbles: true }));
-    await s.calm();
-    key(bar(), 'Enter');
-    await s.calm(12);
-  };
-
   test('목록에 남은 수를 보이고, 고르면 커서 뒤의 첫 빈 곳으로 간다. 끝까지 없으면 처음부터 찾는다', async () => {
     const s = await open({ team: '교무부' });
     bar().focus();
@@ -489,7 +522,7 @@ describe('/채울곳', () => {
   test('남은 것이 이번에 채운 틀에 맞붙은 빈 틀뿐이면 옮기지 않고 다시 열라고 알린다', async () => {
     const s = await setup(FAST, undefined, (fake) => {
       const doc = form({ name: '홍길동' })(fake);
-      fake.setSlots(doc.docId, [{ at: at(1, 0, NAME_CELL), guide: NAME }, { at: at(1, 3, NAME_CELL), guide: TEAM }]);
+      fake.setSlots(doc.docId, [{ at: at(1, 0, NAME_CELL), guide: NAME, fresh: true }, { at: at(1, 3, NAME_CELL), guide: TEAM }]);
       return doc;
     });
     await s.calm();
@@ -567,4 +600,19 @@ test('가짜 뒤끝은 핵심부처럼 답한다', async () => {
   expect(way(await ask(at(6, 5), 1, true))).toEqual([1, false]);
   await s.fake.docEdit(s.a, [{ kind: 'InsertText', at: at(6, 4), text: '3월' }]);
   expect(way(await ask(at(1, 0, 7), 1, true))).toEqual([1, true]);
+  // 맞붙은 틀: 값이 든 채 받은 것 뒤의 빈 틀에는 칠 수 있다. 빈 것이나 이번에 채운 것 뒤에는 칠 수 없다.
+  const beside = (fresh: boolean) => s.fake.setSlots(s.a, [{ at: at(1, 0, TEAM_CELL), guide: NAME, fresh }, { at: at(1, 3, TEAM_CELL), guide: TEAM }, { at: at(6, 4), guide: WHEN }]);
+  const from = at(1, 3, TEAM_CELL);
+  const picked = (dir: 1 | -1, empty: boolean, start?: TextPos) => s.fake.docSlot(s.a, from, dir, empty, false, start);
+  beside(false);
+  expect(brief(await picked(1, false))).toEqual([3, true, true, 1, 3, 4, 8]);
+  expect(brief(await picked(-1, false))).toEqual([1, true, true, 1, 3, 0, 3]);
+  expect(brief(await picked(1, false, at(1, 0, TEAM_CELL)))).toEqual([2, true, false, 1, 3, 3, 3]);
+  expect(brief(await picked(-1, false, at(1, 0, TEAM_CELL)))).toEqual([1, false, true, 1, 3, 0, 3]);
+  expect(brief(await picked(1, true, at(1, 0, TEAM_CELL)))).toEqual([2, true, false, 1, 3, 3, 3]);
+  expect(brief(await picked(1, false, at(1, 1, TEAM_CELL)))).toEqual([3, true, true, 1, 3, 4, 8]);
+  beside(true);
+  expect(brief(await picked(1, false))).toEqual([3, true, true, 1, 3, 4, 8]);
+  expect(brief(await picked(-1, false))).toEqual([1, false, true, 1, 3, 0, 3]);
+  expect((await picked(1, true))?.moved).toBe(false);
 });

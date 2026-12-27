@@ -1262,7 +1262,11 @@ fn slots_match_json() {
     assert_eq!(v, slot_stops());
     assert_eq!(serde_json::to_value(&v).unwrap(), file);
     let a: SlotArgs = serde_json::from_str(r#"{"docId":"d1","from":null,"dir":-1,"empty":true,"enter":false}"#).unwrap();
-    assert_eq!(a, SlotArgs { doc_id: "d1".into(), from: None, dir: -1, empty: true, enter: false });
+    assert_eq!(a, SlotArgs { doc_id: "d1".into(), from: None, start: None, dir: -1, empty: true, enter: false });
+    let p = r#"{"section":0,"para":3,"offset":4,"cell":[]}"#;
+    let a: SlotArgs = serde_json::from_str(&format!(r#"{{"docId":"d1","from":{p},"start":{p},"dir":1,"empty":false,"enter":true}}"#)).unwrap();
+    assert_eq!(a.start, a.from);
+    assert_eq!(a.start.unwrap().offset, 4);
     assert!(serde_json::from_str::<SlotArgs>(r#"{"docId":"d1","from":null,"empty":true,"enter":true}"#).is_err());
     assert!(serde_json::from_str::<SlotArgs>(r#"{"docId":"d1","from":null,"dir":1,"empty":true}"#).is_err());
 }

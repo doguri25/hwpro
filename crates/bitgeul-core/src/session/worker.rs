@@ -78,7 +78,7 @@ pub(crate) enum Job {
     /// 공문 표기 검사(K1). 찾기와 같은 까닭으로 상태를 새로 적는다.
     Check(Reply<CheckResult>),
     Memos(Reply<DocMemos>),
-    Slot { from: Option<TextPos>, back: bool, empty: bool, enter: bool, reply: Reply<Option<SlotAt>> },
+    Slot { from: Option<TextPos>, start: Option<TextPos>, back: bool, empty: bool, enter: bool, reply: Reply<Option<SlotAt>> },
     LinkAt { page: u32, x: f32, y: f32, reply: Reply<Option<LinkAt>> },
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
     FindRects { ranges: Vec<FindRange>, pages: Option<(u32, u32)>, reply: Reply<FindRects> },
@@ -733,9 +733,9 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     r
                 })
             }),
-            Job::Slot { from, back, empty, enter, reply } => run_job(id, &mut engine, shared, reply, |e| match enter {
-                true => e.slot_to(from.as_ref(), back, empty),
-                false => e.slot_from(from.as_ref(), back, empty),
+            Job::Slot { from, start, back, empty, enter, reply } => run_job(id, &mut engine, shared, reply, |e| match enter {
+                true => e.slot_to(from.as_ref(), start.as_ref(), back, empty),
+                false => e.slot_from(from.as_ref(), start.as_ref(), back, empty),
             }),
             Job::LinkAt { page, x, y, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let address = super::source::link_at(side.kind(), e, page, x, y)?;

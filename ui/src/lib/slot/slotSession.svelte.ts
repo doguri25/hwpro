@@ -7,7 +7,7 @@ import type { DocId, SlotAt, TextPos } from '../protocol';
 
 /** 이 세션이 쓰는 백엔드 몫. */
 export interface SlotBackend {
-  docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean, enter: boolean): Promise<SlotAt | null>;
+  docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean, enter: boolean, start?: TextPos): Promise<SlotAt | null>;
 }
 
 export interface SlotHost {
@@ -106,13 +106,14 @@ export class SlotSession {
    * 표의 칸에서는 다음 칸이 먼저다: 그 표의 남은 칸을 건너뛰거나 문서 앞쪽으로 되돌아가지 않는다. 칸이 하나뿐인 표는 본문과 같다.
    */
   private async find(docId: DocId, ed: SlotEditor, here: TextPos | null, back: boolean): Promise<SlotAt | null> {
-    const inCell = inTableCell(ed.turnSpot.caret);
+    const { caret, start } = ed.turnSpot;
+    const inCell = inTableCell(caret);
     const blank = async () => {
-      const to = await this.backend.docSlot(docId, here, 1, true, true);
+      const to = await this.backend.docSlot(docId, here, 1, true, true, start);
       return to && to.ready > 0 && !(inCell && to.skips) ? to : null;
     };
     if (!here) return (await blank()) ?? this.backend.docSlot(docId, null, 1, false, true);
-    const to = await this.backend.docSlot(docId, here, back ? -1 : 1, false, true);
+    const to = await this.backend.docSlot(docId, here, back ? -1 : 1, false, true, start);
     return to || back || this.begun.has(docId) ? to : blank();
   }
 
@@ -124,7 +125,8 @@ export class SlotSession {
     let to: SlotAt | null | undefined;
     await ed.inTurn(
       async (here) => {
-        to = await this.backend.docSlot(docId, ed.unplaced || inMargin(ed) ? null : here, 1, true, true);
+        const from = ed.unplaced || inMargin(ed) ? null : here;
+        to = await this.backend.docSlot(docId, from, 1, true, true, from ? ed.turnSpot.start : undefined);
       },
       () => {
         this.host.unhint(docId);

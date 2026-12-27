@@ -543,10 +543,11 @@ export class EditorSession {
     return this.caret === this.first;
   }
 
-  /** 제 차례의 커서와, 고른 글이나 아직 없는 머리말에 있는지. 내려간 뒤에는 화면 밖에서 이어 온 것이다. */
-  get turnSpot(): { caret: Caret | null; held: boolean; zone: CaretZone | null } {
+  /** 제 차례의 커서와, 고른 글이나 아직 없는 머리말에 있는지. `start`는 고른 글의 시작이다. 내려간 뒤에는 화면 밖에서 이어 온 것이다. */
+  get turnSpot(): { caret: Caret | null; held: boolean; start?: TextPos; zone: CaretZone | null } {
     const [caret, draft] = this.disposed ? [this.ghostCaret, this.ghostDraft] : [this.caret, this.draft];
-    return { caret, held: this.selRange() !== null, zone: draft?.which ?? caret?.zone ?? null };
+    const sel = this.selRange();
+    return { caret, held: sel !== null, start: sel?.from, zone: draft?.which ?? caret?.zone ?? null };
   }
 
   /** 줄에 넣고 돌린다. */

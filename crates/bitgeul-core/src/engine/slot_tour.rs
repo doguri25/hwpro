@@ -124,8 +124,8 @@ fn skips(core: &DocumentCore, from: &TextPos, to: &TextPos, wrapped: bool) -> bo
 impl DocEngine {
     /// [`DocEngine::slot_from`]의 답으로 커서를 옮기겠다는 물음. 옮겨 가면 앞서 덮어쓰던 글의 자리를 잊는다: 거기에 친 글은 채울 곳에 들고, 앞서 친
     /// 글과 따로 되돌아간다.
-    pub fn slot_to(&mut self, from: Option<&TextPos>, back: bool, empty: bool) -> Result<Option<SlotAt>, EngineError> {
-        let to = self.slot_from(from, back, empty)?;
+    pub fn slot_to(&mut self, from: Option<&TextPos>, start: Option<&TextPos>, back: bool, empty: bool) -> Result<Option<SlotAt>, EngineError> {
+        let to = self.slot_from(from, start, back, empty)?;
         if to.as_ref().is_some_and(|x| x.moved) {
             self.journal.forget_seam();
             self.history.part();
@@ -135,10 +135,13 @@ impl DocEngine {
 
     /// `from`에서 `back`이면 앞, 아니면 뒤의 채울 곳. `from`이 없으면 문서의 처음(`back`이면 끝)이다.
     ///
+    /// `start`는 고른 글의 시작이고 그때 `from`은 끝이다. 둘이 어느 틀의 값과 똑같으면 그 틀에 있는 것이다: 값이 있는 곳에 가면 화면은 값을 통째로
+    /// 골라 커서를 끝에 두는데, 거기에서 맞붙은 뒤 틀이 시작하기도 한다.
+    ///
     /// - `empty`면 빈 곳만 보고, 끝까지 없으면 처음부터 다시 찾는다. 남은 것이 지금은 칠 수 없는 빈 곳뿐이면(`SlotAt::ready`가 0) 그것을 주되
     ///   옮기지 않는다. 빈 곳이 없으면 `None`.
     /// - 아니면 `from`이 채울 곳의 안(양 끝도)일 때만 답한다. 더 갈 곳이 없으면 지금 있는 곳을 준다. 밖이면 `None`.
-    pub fn slot_from(&self, from: Option<&TextPos>, back: bool, empty: bool) -> Result<Option<SlotAt>, EngineError> {
+    pub fn slot_from(&self, from: Option<&TextPos>, start: Option<&TextPos>, back: bool, empty: bool) -> Result<Option<SlotAt>, EngineError> {
         let core = &self.core;
         if let Some(at) = from {
             let len = para_at(core, at)?.text.chars().count();
@@ -155,9 +158,10 @@ impl DocEngine {
             None if empty => ends(&|x| x.ready).map(go).or_else(held),
             None => ends(&Stop::opens).map(go),
             Some(at) => {
-                let here = order_of(core, at)?;
+                let picked = start.and_then(|s| all.iter().position(|x| x.at == *s && !x.is_empty() && TextPos { offset: x.end, ..s.clone() } == *at));
+                let here = picked.map_or_else(|| order_of(core, at), |i| Ok(all[i].order.clone()))?;
                 let p = para_at(core, at)?;
-                let seam = self.journal.seam_kept(core, at, None);
+                let seam = self.journal.seam_kept(core, at, None).filter(|_| picked.is_none());
                 let home = seam.map_or_else(|| slot::slot_at(p, at.offset), |s| s.home(p)).filter(|_| slot::reaches(core, at));
                 // 틀에 맞붙은 글을 덮어쓰는 중이면 커서는 틀 밖이다. 그 자리에서 시작하는 틀도 앞이나 뒤에 있다.
                 let outside = seam.filter(|_| home.is_none());
@@ -166,9 +170,9 @@ impl DocEngine {
                     _ if back => x.order < here,
                     _ => x.order > here,
                 };
-                let start = TextPos { offset: 0, ..at.clone() };
-                let mine = |x: &Stop| TextPos { offset: 0, ..x.at.clone() } == start;
-                let now = home.and_then(|slot| all.iter().position(|x| x.slot == slot && mine(x)));
+                let para = TextPos { offset: 0, ..at.clone() };
+                let mine = |x: &Stop| TextPos { offset: 0, ..x.at.clone() } == para;
+                let now = picked.or_else(|| home.and_then(|slot| all.iter().position(|x| x.slot == slot && mine(x))));
                 if empty {
                     let around = || ends(&|x| x.ready).map(|i| (i, now != Some(i), true));
                     ends(&|x| x.ready && beyond(x)).map(go).or_else(around).or_else(held)
