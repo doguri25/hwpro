@@ -24,6 +24,7 @@ import {
   untitledFiles,
   workCopy,
   type Theme,
+  SAVED_PILL,
 } from './fixtures';
 
 const SAVED = '새 문서 · 자동 저장됨';
@@ -289,7 +290,7 @@ test.describe('new document', () => {
     await editBox(page).focus();
     await page.keyboard.press('Control+s');
     await expect(currentTab(page)).toContainText('nd-name-pill-doc.hwpx');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await pillState(page).click();
     await expect(saveCard(page)).toBeVisible();
     await expect(saveCard(page).getByRole('button', { name: '받은 원본으로 되돌리기' })).toHaveCount(0);

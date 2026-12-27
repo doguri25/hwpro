@@ -587,6 +587,8 @@ export interface RecEdited {
 }
 export type DiffKind = 'added' | 'changed' | 'removed';
 export interface DiffMark { kind: DiffKind; at: TextPos; page: number; y: number; height: number }
+/** 저장 알약의 "글 바뀐 곳"(`history_count`). `count`는 `/바뀐 곳`의 수의 합, 셀 수 없으면 null. `same`은 파일이 받은 원본과 바이트까지 같다. */
+export interface HistoryCount { docId: DocId; revision: number; same: boolean; count: number | null }
 export interface HistoryDiff { docId: DocId; version: number; revision: number; tooMany: boolean; added: number; changed: number; removed: number; marks: DiffMark[] }
 export interface HistoryRestored { summary: DocSummary; before: number; targetAtMs: number }
 
@@ -618,6 +620,7 @@ export interface Backend {
   historyList(docId: DocId): Promise<HistoryList>;
   historyPageSvg(docId: DocId, version: number, page: number): Promise<HistorySvg>;
   historyDiff(docId: DocId, version: number): Promise<HistoryDiff>;
+  historyCount(docId: DocId): Promise<HistoryCount>;
   historyClose(docId: DocId): Promise<void>;
   historyRestore(docId: DocId, version: number): Promise<HistoryRestored>;
   // ---- M3b 찾기·바꾸기 ----
@@ -1606,6 +1609,17 @@ function isDiffMark(v: unknown): v is DiffMark {
     isUint(v.page) &&
     isNum(v.y) &&
     isNum(v.height)
+  );
+}
+
+export function isHistoryCount(v: unknown): v is HistoryCount {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'same', 'count']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    typeof v.same === 'boolean' &&
+    (v.count === null || isUint(v.count))
   );
 }
 

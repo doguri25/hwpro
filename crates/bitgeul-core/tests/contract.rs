@@ -15,7 +15,7 @@ use bitgeul_core::protocol::{
     PicInfo, PicItem, PicPutArgs, PicRef, PickedFile, PickedPictures, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, TextPos,
     BorderKind, BorderLine, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
-    DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
+    DiffKind, DiffMark, HistoryArgs, HistoryCount, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
     ApplyPages, CaretAt, FirstHidden, MarginKind, NoNote, ZoneField, ZoneInfo,
 };
@@ -742,6 +742,11 @@ fn history_svg() -> HistorySvg {
         svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"793.7\" height=\"1122.5\"><text x=\"1\" y=\"2\">빛</text></svg>".into(),
     }
 }
+/// 저장 알약의 "글 바뀐 곳".
+fn history_count() -> HistoryCount {
+    HistoryCount { doc_id: "d1".into(), revision: 5, same: false, count: Some(3) }
+}
+
 fn history_diff() -> HistoryDiff {
     HistoryDiff {
         doc_id: "d1".into(),
@@ -835,6 +840,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("history_list.json", j(&history_list())),
         ("history_svg.json", j(&history_svg())),
         ("history_diff.json", j(&history_diff())),
+        ("history_count.json", j(&history_count())),
         ("history_restored.json", j(&history_restored())),
         ("file_report.json", j(&file_report())),
         ("rec_audio.json", j(&rec_audio())),
@@ -1685,6 +1691,17 @@ fn history_svg_matches_contract() {
     assert_eq!(v["version"], 3);
     let back: HistorySvg = serde_json::from_value(v).unwrap();
     assert_eq!(back, history_svg());
+}
+
+#[test]
+fn history_count_matches_contract() {
+    let v = stored("history_count.json");
+    assert_eq!(v["count"], 3);
+    let back: HistoryCount = serde_json::from_value(v).unwrap();
+    assert_eq!(back, history_count());
+    // 셀 수 없으면 칸이 빠지지 않고 null이다.
+    let none = HistoryCount { count: None, ..history_count() };
+    assert_eq!(serde_json::to_value(&none).unwrap()["count"], serde_json::Value::Null);
 }
 
 #[test]

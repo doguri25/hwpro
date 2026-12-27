@@ -78,6 +78,9 @@ pub(crate) struct SaveInner {
     pub expect: Option<DiskStamp>,
     pub archive: Option<ArchiveInfo>,
     pub original_kept: bool,
+    /// 받은 원본의 견주는 글 줄(저장 알약의 "글 바뀐 곳" 수). 0번 모습은 바뀌지 않아 한 번만 뽑는다.
+    /// 열쇠는 문서 번호.
+    pub original_rows: Option<(crate::archive::ArchiveId, super::preview::TextsSlot)>,
     pub state: SaveState,
     pub editable: bool,
     /// 엔진의 지금 수정 번호(작업 스레드가 적는다).
@@ -170,6 +173,7 @@ impl SaveDoc {
                 expect: None,
                 archive: None,
                 original_kept: false,
+                original_rows: None,
                 state: SaveState::Saved,
                 editable: false,
                 revision: 0,

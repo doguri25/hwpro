@@ -33,6 +33,7 @@ import {
   type FindRects,
   type FindResult,
   type FormatState,
+  type HistoryCount,
   type HistoryDiff,
   type HistoryList,
   type HistoryRestored,
@@ -464,6 +465,7 @@ export function createBackend(): AppBackend {
     historyPageSvg: (docId: DocId, version: number, page: number) =>
       call<HistorySvg>('history_page_svg', { docId, version, page }),
     historyDiff: (docId: DocId, version: number) => call<HistoryDiff>('history_diff', { docId, version }),
+    historyCount: (docId: DocId) => call<HistoryCount>('history_count', { docId }),
     historyClose: async (docId: DocId) => {
       await call<null>('history_close', { docId });
     },

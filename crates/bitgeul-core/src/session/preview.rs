@@ -15,7 +15,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::gate::OpenGate;
@@ -46,6 +46,9 @@ pub(crate) enum Opened<'a> {
 }
 
 /// 엔진을 받아 답을 보내는 일. 답 보내기 길은 닫힘 안에 있다(패닉하면 길이 끊겨 부른 쪽이 안다).
+/// 한 번 뽑아 두는 원본의 견주는 줄. 비어 있으면 아직 뽑는 중, `None`은 열 수 없었다.
+pub(crate) type TextsSlot = Arc<OnceLock<Option<Arc<Vec<String>>>>>;
+
 type Work = Box<dyn for<'a> FnOnce(Opened<'a>) + Send>;
 
 /// 부른 쪽의 일. 한 번만 쓰므로 두 번 묻는 동안 공용 칸에 둔다(첫 물음이 "없음"이면 둘째가 꺼낸다).
@@ -54,6 +57,8 @@ type Once<T> = Arc<Mutex<Option<Box<dyn FnOnce(&mut DocEngine) -> Result<T, Erro
 enum Job {
     /// 열쇠의 엔진으로 일 하나. `bytes`가 있으면 캐시에 없을 때 그것으로 연다.
     Run { key: PreviewKey, bytes: Option<Vec<u8>>, work: Work },
+    /// 글 줄만 뽑고 엔진을 버린다(저장 알약의 수). 캐시에는 아무것도 남기지 않는다.
+    Texts { key: PreviewKey, bytes: Vec<u8>, slot: TextsSlot, done: std::sync::mpsc::SyncSender<()> },
     /// 그 문서 것이면 엔진을 내린다.
     DropDoc(DocId),
     /// 시험용: 지금 캐시의 문서.
@@ -215,6 +220,15 @@ impl Preview {
         })
     }
 
+    /// 그 바이트의 견주는 줄(`history::diff::past_rows`)을 뽑아 `slot`에 넣는다. 연 엔진은 바로 버린다. 한도까지 기다리고,
+    /// 넘어도 스레드는 하던 일을 끝내 `slot`을 채운다(부른 쪽은 같은 원본을 다시 줄 세우지 않는다). 오류는 보내지 못했을 때만.
+    pub fn texts_into(&self, key: PreviewKey, bytes: Vec<u8>, slot: TextsSlot) -> Result<(), ErrorCode> {
+        let (done, finished) = sync_channel(1);
+        self.send(Job::Texts { key, bytes, slot, done })?;
+        let _ = finished.recv_timeout(self.wait());
+        Ok(())
+    }
+
     /// 그 모습의 견주는 줄(구역 경계 줄 포함, `history::diff::past_rows`). 마지막 열쇠 하나는 부른 쪽에 둔다.
     pub fn para_texts(
         &self,
@@ -305,6 +319,16 @@ impl Thread {
         for job in jobs.iter() {
             match job {
                 Job::Run { key, bytes, work } => self.run(&mut cache, key, bytes, work),
+                Job::Texts { key, bytes, slot, done } => {
+                    // 엔진은 한 번에 하나: 캐시를 먼저 비운다(지난 모습을 보던 중이면 다음에 다시 연다).
+                    release(&mut cache);
+                    let texts = self.open(&key, bytes).and_then(|engine| {
+                        catch_unwind(AssertUnwindSafe(move || crate::history::diff::past_rows(&engine)))
+                            .map_err(|_| ErrorCode::HistoryUnreadable)
+                    });
+                    let _ = slot.set(texts.ok().map(Arc::new));
+                    let _ = done.send(());
+                }
                 Job::DropDoc(doc_id) => {
                     if cache.key().is_some_and(|k| k.doc_id == doc_id) {
                         release(&mut cache);

@@ -49,6 +49,7 @@ import type {
   RecEdited,
   DiffKind,
   DiffMark,
+  HistoryCount,
   HistoryDiff,
   HistoryEntry,
   HistoryList,
@@ -3630,6 +3631,18 @@ export class FakeBackend implements AppBackend {
     const pageCount = this.histPageCount(v.paras);
     if (!Number.isInteger(page) || page < 0 || page >= pageCount) throw fail('PAGE_OUT_OF_RANGE');
     return { docId, version, page, pageCount, svg: this.histSvg(v.paras, page) };
+  }
+
+  private countAnswer: { same: boolean; count: number | null } = { same: false, count: null };
+  /** `historyCount`의 답을 정한다(시험 손잡이). 기본은 셀 것이 없음. */
+  setHistoryCount(answer: { same: boolean; count: number | null }): void {
+    this.countAnswer = answer;
+  }
+
+  async historyCount(docId: DocId): Promise<HistoryCount> {
+    this.record('history_count', { docId });
+    const e = this.find(docId);
+    return { docId, revision: e.model?.revision ?? 0, ...this.countAnswer };
   }
 
   async historyDiff(docId: DocId, version: number): Promise<HistoryDiff> {

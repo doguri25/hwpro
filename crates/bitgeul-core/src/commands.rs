@@ -274,6 +274,10 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             let a: HistoryArgs = parse(args)?;
             json(&core.docs.history_diff(&a.doc_id, a.version).map_err(CmdError::new)?)
         }
+        "history_count" => {
+            let a: DocArgs = parse(args)?;
+            json(&core.docs.history_count(&a.doc_id).map_err(CmdError::new)?)
+        }
         "history_restore" => {
             let a: HistoryArgs = parse(args)?;
             json(&core.docs.history_restore(&a.doc_id, a.version).map_err(CmdError::new)?)

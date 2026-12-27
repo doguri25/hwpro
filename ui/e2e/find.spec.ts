@@ -19,6 +19,7 @@ import {
   settled,
   test,
   workCopy,
+  SAVED_PILL,
 } from './fixtures';
 
 /** edit-locked.*·four-pages.*: 문단마다 "빛글 시험 {쪽}-{줄}". `word`로 "시험" 자리를 바꾼 글. */
@@ -109,7 +110,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(editBox(page)).toBeFocused();
     const want = LOCKED_DOC.map((t, i) => (i === 1 || i === 2 ? t : P('검사', 1, i + 1)));
     await expect.poll(() => fileParas(request, path), { message: '바꾼 파일' }).toEqual(want);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
 
     // 되돌리기 한 번에 모두.
     await page.keyboard.press('Control+z');

@@ -28,6 +28,7 @@ import {
   workCopy,
   type PicEntry,
   type PicFile,
+  SAVED_PILL,
 } from './fixtures';
 
 const LOCKED_TEXT = '잠긴 그림입니다. 고칠 수 없습니다.';
@@ -103,7 +104,7 @@ async function dragBy(page: Page, from: { x: number; y: number }, dx: number, dy
 
 /** 저장이 끝나고(저장됨) 저장된 파일을 다시 열었을 때의 그림 수·쪽 수. */
 async function savedState(page: Page, request: APIRequestContext, s: Scene): Promise<{ pictures: PicEntry[]; pageCount: number }> {
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   return reopenPictures(request, s.path);
 }
 
@@ -243,7 +244,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(frame(page)).toHaveCount(0);
     // 지운 문서(받은 파일과 같은 내용)도 자동 저장이 통과한다(알약이 "문제"에 머물지 않는다).
     // 다시 열어 보기는 장면 끝에서 한다(`savedState`가 문서를 다시 열면 이 장면의 문서가 닫힌다).
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await editBox(page).focus();
     await page.keyboard.press('Control+z');
     await expect.poll(async () => (await list(request, s)).length).toBe(4);

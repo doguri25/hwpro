@@ -17,6 +17,7 @@ import {
   tabs,
   test,
   workCopy,
+  SAVED_PILL,
 } from './fixtures';
 
 const P11 = '빛글 시험 1-1';
@@ -55,10 +56,10 @@ const closeBtn = (page: Page, name: string) => page.getByRole('button', { name: 
 test('autosave turns the pill to 저장됨 and writes the file', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', 'autosave');
   await openForEdit(page, theme, path);
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   await typeAtFirst(page, 'abc');
   await expect(pillState(page)).toHaveText('고치는 중');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   expect(await para0(request, path)).toBe('빛글 시험abc 1-1');
 });
 
@@ -68,7 +69,7 @@ test('ctrl+s saves right away', async ({ page, request, theme }) => {
   await typeAtFirst(page, 'abc');
   await expect(pillState(page)).toHaveText('고치는 중');
   await page.keyboard.press('Control+s');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   expect(await para0(request, path)).toBe('빛글 시험abc 1-1');
 });
 
@@ -87,7 +88,7 @@ test('read-only file needs a location, shows the reason, then save-as saves', as
   const other = path.replace(/\.hwp$/, '-다른곳.hwp');
   await cmd(request, 'dev_alter_file', { path: other, op: 'remove' }).catch(() => {});
   await cmd(request, 'dev_save_as', { docId: await docId(request, path_name(path)), path: other });
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   expect(await para0(request, other)).toBe('빛글 시험abc 1-1');
   expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
 });
@@ -123,7 +124,7 @@ test('revert to the received original after two saves, then typing works in the 
   await expect.poll(() => para0(request, path)).toBe('빛글 시험a 1-1');
   await page.keyboard.type('b');
   await expect.poll(() => para0(request, path)).toBe('빛글 시험ab 1-1');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
 
   await pillState(page).click();
   await page.getByRole('button', { name: '받은 원본으로 되돌리기' }).click();
@@ -136,7 +137,7 @@ test('revert to the received original after two saves, then typing works in the 
   // 같은 탭에서 바로 고친다(편집 세션이 다시 연 문서로 새로 만들어진다).
   await typeAtFirst(page, 'z');
   await expect.poll(() => para0(request, path)).toBe('빛글 시험z 1-1');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
 });
 
 test('closing right after typing saves before closing', async ({ page, request, theme }) => {
@@ -231,12 +232,33 @@ test("closing a hidden tab right after typing there saves before closing", async
 test('hwpx: typing autosaves and the saved file holds the text', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwpx', 'hwpx');
   await openForEdit(page, theme, path);
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   await typeAtFirst(page, 'abc');
   await expect(pillState(page)).toHaveText('고치는 중');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   const after = await inspectFile(request, path);
   expect(after.paragraphs[0]).toBe('빛글 시험abc 1-1');
   expect(after.paragraphs[1]).toBe('빛글 시험 1-2');
   expect(after.pageCount).toBe(4);
+});
+
+test('after saving the pill counts changed text; typing hides it; a failed save shows none', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwp', `changedcount-${theme}`);
+  await openForEdit(page, theme, path);
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
+  await typeAtFirst(page, 'abc');
+  await expect(pillState(page)).toHaveText('저장됨 · 글 바뀐 곳 1');
+  await page.keyboard.type('d');
+  await expect(pillState(page)).toHaveText('고치는 중');
+  await expect(pillState(page)).toHaveText('저장됨 · 글 바뀐 곳 1');
+  // 알약을 누르면 지금처럼 저장 카드가 열린다.
+  await pillState(page).click();
+  await expect(page.getByRole('region', { name: '저장 상태' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // 다른 프로그램이 파일을 바꾸면 저장하지 못하고, 수를 붙이지 않는다.
+  await cmd(request, 'dev_alter_file', { path, op: 'appendByte' });
+  await typeAtFirst(page, 'e');
+  await expect(pillState(page)).toHaveText('저장할 곳 필요');
+  await expect(pillState(page)).not.toContainText('바뀐 곳');
 });

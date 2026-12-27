@@ -26,6 +26,7 @@ import {
   isFileReport,
   isFormatState,
   isPageSetup,
+  isHistoryCount,
   isHistoryDiff,
   isHistoryList,
   isHistoryRestored,
@@ -107,6 +108,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['file_report', isFileReport],
   ['history_list', isHistoryList],
   ['history_svg', isHistorySvg],
+  ['history_count', isHistoryCount],
   ['history_diff', isHistoryDiff],
   ['history_restored', isHistoryRestored],
   ['rec_audio', isRecAudio],
@@ -987,6 +989,15 @@ describe('M3g 지난 모습 규약', () => {
     expect(isRecEdited({ ...a, word: { from: '가', to: '나' } })).toBe(false);
     expect(isRecEdited({ ...a, undo: [{ line: -1, was: '', text: '' }] })).toBe(false);
     expect(isRecEdited({ ...a, extra: 1 })).toBe(false);
+  });
+
+  test('isHistoryCount는 수가 null이어도 받고, 모양이 다르면 거절한다', () => {
+    const c = { docId: 'd1', revision: 5, same: false, count: 3 };
+    expect(isHistoryCount(c)).toBe(true);
+    expect(isHistoryCount({ ...c, count: null })).toBe(true);
+    expect(isHistoryCount({ ...c, count: -1 })).toBe(false);
+    expect(isHistoryCount({ ...c, same: 'no' })).toBe(false);
+    expect(isHistoryCount({ docId: 'd1', revision: 5, same: false })).toBe(false);
   });
 
   test('isHistorySvg·isHistoryDiff·isHistoryRestored는 모양이 다르면 거절한다', () => {

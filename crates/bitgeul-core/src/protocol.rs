@@ -2456,6 +2456,19 @@ pub struct HistoryDiff {
     pub marks: Vec<DiffMark>,
 }
 
+/// 저장 알약의 "글 바뀐 곳" 수(`history_count`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCount {
+    pub doc_id: DocId,
+    /// 센 때 지금 문서의 수정 번호.
+    pub revision: u64,
+    /// 파일이 받은 원본과 바이트까지 같다.
+    pub same: bool,
+    /// `/바뀐 곳`의 더함·바뀜·지움의 합. 셀 수 없으면(원본 보관 없음·열 수 없음·한도 초과) `null`.
+    pub count: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryRestored {

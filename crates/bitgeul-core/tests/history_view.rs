@@ -20,7 +20,7 @@ use bitgeul_core::protocol::{
     HistorySource, HistorySvg, SaveState, TextPos,
 };
 use bitgeul_core::session::{DocManager, OpenHook};
-use bitgeul_core::testkit::hwp_fixture;
+use bitgeul_core::testkit::{hwp_fixture, make_odt};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -753,4 +753,137 @@ fn diff_command_round_trip() {
     assert_eq!(e.code, ErrorCode::BadArgs);
     let e = dispatch(&core, "history_diff", json!({ "docId": "d999", "version": 1 })).unwrap_err();
     assert_eq!(e.code, ErrorCode::UnknownDoc);
+}
+
+// ---------- 글 바뀐 곳 수 (저장 알약) ----------
+
+/// `history_count`의 (원본 그대로, 수). 수정 번호가 지금 것인지도 본다.
+fn count(m: &DocManager, id: &str) -> (bool, Option<u32>) {
+    let c = m.history_count(id).unwrap();
+    assert_eq!(c.doc_id, id);
+    assert_eq!(c.revision, status_revision(m, id), "센 때의 수정 번호");
+    (c.same, c.count)
+}
+
+/// `/바뀐 곳`(받은 원본과 견줌)의 수의 합.
+fn diff_total(m: &DocManager, id: &str) -> u32 {
+    let d = m.history_diff(id, 0).unwrap();
+    assert!(!d.too_many);
+    d.added + d.changed + d.removed
+}
+
+#[test]
+fn count_matches_history_diff_and_survives_reopen() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    // 저장한 적이 없으면 받은 원본 보관이 없어 셀 것이 없다.
+    assert_eq!(count(&t.m, &id), (false, None));
+    // 문단 1 고침, 문단 3에서 나눠 하나 더함, 문단 5 지움.
+    t.insert(&id, 1, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(count(&t.m, &id), (false, Some(1)));
+    t.m.edit(&id, vec![EditCmd::SplitParagraph { at: pos(3, 0) }]).unwrap();
+    t.insert(&id, 3, 0, "새 문단");
+    t.m.edit(&id, vec![EditCmd::DeleteRange { from: pos(6, 9), to: pos(7, 9) }]).unwrap();
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(diff_total(&t.m, &id), 3);
+    assert_eq!(count(&t.m, &id), (false, Some(3)));
+
+    // 닫았다 다시 열어 하나 더 고쳐도 받은 원본에서부터 센다.
+    t.m.close(&id).unwrap();
+    let id = t.open(&path);
+    t.insert(&id, 9, 0, "또");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(diff_total(&t.m, &id), 4);
+    t.m.history_close(&id);
+    let opens = t.m.preview_opens_for_test();
+    assert_eq!(count(&t.m, &id), (false, Some(4)));
+    assert_eq!(count(&t.m, &id), (false, Some(4)));
+    assert!(t.m.preview_opens_for_test() <= opens + 1, "받은 원본은 문서마다 한 번만 연다");
+}
+
+#[test]
+fn count_is_zero_for_format_only_and_same_after_undoing_all() {
+    let t = env();
+    let path = t.copy("a.hwp");
+    let id = t.open(&path);
+    let props = CharProps { bold: Some(true), ..Default::default() };
+    t.m.edit(&id, vec![EditCmd::FormatChars { start: pos(0, 0), end: pos(0, 2), props }]).unwrap();
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(count(&t.m, &id), (false, Some(0)), "모양만 바뀜");
+    while t.m.undo(&id).unwrap().is_some() {}
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(std::fs::read(&path).unwrap(), original());
+    assert_eq!(count(&t.m, &id), (true, Some(0)), "받은 원본과 바이트까지 같다");
+}
+
+#[test]
+fn count_leaves_no_preview_engine_and_does_not_touch_the_doc() {
+    let t = env();
+    let (id, _) = t.saved(&["하나"]);
+    let before = doc_state(&t.m, &id);
+    let exports = t.m.exports_requested_for_test();
+    assert_eq!(count(&t.m, &id), (false, Some(1)));
+    assert_eq!(t.m.preview_engine_doc_for_test(), None, "뽑은 뒤 미리 보기 엔진을 남기지 않는다");
+    assert_eq!(doc_state(&t.m, &id), before);
+    assert_eq!(t.m.exports_requested_for_test(), exports);
+}
+
+#[test]
+fn count_is_null_without_a_kept_original() {
+    let t = env();
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        let s = t.m.new_doc(format).unwrap();
+        ready(&t.m, &s.doc_id);
+        t.insert(&s.doc_id, 0, 0, "새 글");
+        assert_eq!(t.quiet_save(&s.doc_id), SaveState::Saved);
+        assert_eq!(count(&t.m, &s.doc_id), (false, None), "새 문서 {format:?}");
+    }
+    for (name, bytes) in [("a.md", "# 제목\n\n본문\n".as_bytes().to_vec()), ("a.odt", make_odt(&["본문"]))] {
+        let path = t.dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let id = t.open(&path);
+        t.insert(&id, 0, 0, "고침");
+        assert_eq!(t.quiet_save(&id), SaveState::Saved, "{name}");
+        assert_eq!(count(&t.m, &id), (false, None), "{name}");
+    }
+    assert_eq!(err(t.m.history_count("d999")), ErrorCode::UnknownDoc);
+
+    // 받은 원본을 열 수 없으면 수는 없음(오류가 아니다).
+    let (id, _) = t.saved(&["하나"]);
+    std::fs::write(t.history_dir(&id_of(original())).join("original"), b"broken").unwrap();
+    assert_eq!(count(&t.m, &id), (false, None));
+}
+
+#[test]
+fn slow_original_open_is_not_queued_again() {
+    let t = env();
+    let (id, _) = t.saved(&["하나"]);
+    let opens = t.m.preview_opens_for_test();
+    t.m.set_preview_wait_for_test(Duration::from_millis(100));
+    t.hold.set(true);
+    assert_eq!(count(&t.m, &id), (false, None), "아직 여는 중");
+    let started = Instant::now();
+    assert_eq!(count(&t.m, &id), (false, None));
+    assert!(started.elapsed() < Duration::from_millis(90), "여는 중이면 기다리지 않는다: {:?}", started.elapsed());
+    t.hold.set(false);
+    // 하던 열기의 결과를 버리지 않고 쓴다. 다시 열지 않는다.
+    while count(&t.m, &id).1.is_none() {
+        assert!(started.elapsed() < LONG, "원본의 글 줄이 오지 않음");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(count(&t.m, &id), (false, Some(1)));
+    assert_eq!(t.m.preview_opens_for_test(), opens + 1);
+}
+
+#[test]
+fn history_count_command() {
+    let t = env();
+    let core = Core { docs: DocManager::with_config(Arc::new(config(t.data.path(), &t.clock))), fixture_root: None };
+    let s = core.docs.open_path(&t.copy("a.hwp"));
+    ready(&core.docs, &s.doc_id);
+    let v = dispatch(&core, "history_count", json!({ "docId": s.doc_id })).unwrap();
+    assert_eq!(v, json!({ "docId": s.doc_id, "revision": 0, "same": false, "count": null }));
+    assert_eq!(dispatch(&core, "history_count", json!({})).unwrap_err().code, ErrorCode::BadArgs);
 }

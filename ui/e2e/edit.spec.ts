@@ -23,6 +23,7 @@ import {
   slowEdits,
   test,
   workCopy,
+  SAVED_PILL,
 } from './fixtures';
 
 /** four-pages.hwp: 쪽마다 10문단 "빛글 시험 {쪽}-{줄}". */
@@ -50,7 +51,7 @@ test('click and type abc goes into the paragraph and the saved file', async ({ p
   await page.keyboard.type('abc');
   await expect.poll(() => paperText(page)).toContain('시험abc1-1');
   await expectPara(request, path, 0, '빛글 시험abc 1-1');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
 });
 
 test('enter splits, backspace joins, delete joins the next paragraph', async ({ page, request, theme }) => {
@@ -357,13 +358,13 @@ for (const ext of ['hwp', 'hwpx']) {
     await settled(page);
     expect(await paperText(page)).toContain('빛글시험1-2');
     expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
 
     await clickGlyph(page, '험');
     await page.keyboard.type('Q');
     await expectPara(request, path, 0, '빛글 시험Q 1-1');
     expect((await fileParas(request, path))[1]).toBe(P(1, 2));
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
   });
 }
 
@@ -388,7 +389,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await clickGlyph(page, '2'); // "칸2" 끝
     await page.keyboard.type('가');
     await expect.poll(async () => (await fileParas(request, path)).includes('칸2가'), { message: '칸 글' }).toBe(true);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     // 저장된 파일을 백엔드가 다시 열어 읽은 문단 글에 고친 글이 남아 있고, 이웃 칸과 표 밖 글은 그대로다.
     const paras = await fileParas(request, path);
     expect(paras[0]).toBe('표 앞 문단');
@@ -406,7 +407,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(notice(page)).toHaveClass(/\bon\b/);
     await settled(page);
     expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
   });
 }
 

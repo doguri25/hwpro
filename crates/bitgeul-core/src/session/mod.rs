@@ -36,10 +36,10 @@ use crate::engine::{Brush, Rich};
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
+    DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryCount, HistoryDiff, HistoryEntry, HistoryList,
     HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, TextPos, ZoneInfo,
 };
-use preview::{Preview, PreviewKey};
+use preview::{Preview, PreviewKey, TextsSlot};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
 use worker::{AliveGuard, DocShared, Job, Phase, Reply, Source, WorkerSpec};
 
@@ -1422,6 +1422,62 @@ impl DocManager {
         let mut diff = self.call(id, None, |reply| Job::HistoryDiff { past, reply })?;
         diff.version = version;
         Ok(diff)
+    }
+
+    /// 저장 알약의 수: 파일이 받은 원본과 바이트까지 같은가(`same`)와, `/바뀐 곳`(0번 모습과 견줌)의 수의 합.
+    /// 자리는 재지 않는다. 받은 원본 보관이 없거나(새 문서·마크다운·ODT·처음 저장 전) 열 수 없거나 한도를 넘으면
+    /// `count`는 `None`. 문서를 바꾸지 않고 저장 길에도 끼지 않는다.
+    pub fn history_count(&self, id: &str) -> Result<HistoryCount, ErrorCode> {
+        let revision = match self.status(id)?.status {
+            DocStatus::Ready { revision, .. } => revision,
+            _ => return Err(ErrorCode::NotReady),
+        };
+        let mut out = HistoryCount { doc_id: id.to_string(), revision, same: false, count: None };
+        let HistoryTarget { info, kept, now_sha } = self.history_target(id)?;
+        let Some(info) = info.filter(|_| kept) else { return Ok(out) };
+        out.same = now_sha == Some(info.orig_sha);
+        let save = self.handle(id, None)?.save;
+        {
+            let g = save.lock();
+            // 저장까지 끝났고 파일이 원본 그대로면 원본을 열 것도 없다.
+            if out.same && g.state == SaveState::Saved {
+                out.count = Some(0);
+                return Ok(out);
+            }
+        }
+        // 원본의 글 줄은 한 번만 뽑는다. 자리를 먼저 잡아, 여는 중에 또 물어도 다시 열지 않는다.
+        let (slot, fresh) = {
+            let mut g = save.lock();
+            match &g.original_rows {
+                Some((aid, slot)) if *aid == info.id => (slot.clone(), false),
+                _ => {
+                    let slot = TextsSlot::default();
+                    g.original_rows = Some((info.id.clone(), slot.clone()));
+                    (slot, true)
+                }
+            }
+        };
+        if fresh {
+            let bytes = {
+                let _g = crate::history::doc_guard(&info.id);
+                self.ctx.history.read(&info.id, 0)
+            };
+            match bytes {
+                Ok(bytes) => {
+                    let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version: 0 };
+                    if self.preview.texts_into(key, bytes, slot.clone()).is_err() {
+                        save.lock().original_rows = None;
+                    }
+                }
+                Err(_) => {
+                    let _ = slot.set(None);
+                }
+            }
+        }
+        if let Some(Some(past)) = slot.get().cloned() {
+            (out.revision, out.count) = self.call(id, None, |reply| Job::HistoryCount { past, reply })?;
+        }
+        Ok(out)
     }
 
     /// 부채를 접었다: 그 문서의 미리 보기 엔진을 내린다. 없는 문서도 할 일이 없을 뿐이다.
