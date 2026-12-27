@@ -939,6 +939,31 @@ fn count_and_diff_open_the_original_once_between_them() {
 }
 
 #[test]
+fn same_is_decided_when_the_count_is_answered() {
+    for revert in [false, true] {
+        let t = env();
+        let (id, path) = t.saved(&["하나"]);
+        t.hold.set(true);
+        let got = std::thread::scope(|s| {
+            let asked = s.spawn(|| count(&t.m, &id));
+            std::thread::sleep(Duration::from_millis(200));
+            // 원본을 여는 사이에 파일이 받은 원본과 같아진다.
+            if revert {
+                t.m.revert_original(&id).unwrap();
+                ready(&t.m, &id);
+            } else {
+                while t.m.undo(&id).unwrap().is_some() {}
+                assert_eq!(t.quiet_save(&id), SaveState::Saved);
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), original());
+            t.hold.set(false);
+            asked.join().unwrap()
+        });
+        assert_eq!(got, (true, Some(0)), "revert={revert}");
+    }
+}
+
+#[test]
 fn history_count_command() {
     let t = env();
     let core = Core { docs: DocManager::with_config(Arc::new(config(t.data.path(), &t.clock))), fixture_root: None };

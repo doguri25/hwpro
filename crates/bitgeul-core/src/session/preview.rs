@@ -356,7 +356,11 @@ impl Thread {
                         _ => {
                             // 엔진은 한 번에 하나: 캐시를 먼저 비운다(지난 모습을 보던 중이면 다음에 다시 연다).
                             release(&mut cache);
-                            self.open(&key, bytes).and_then(|engine| rows(&engine))
+                            // 버리는 것까지 잡는 안에서 한다: 거기서 죽으면 이 스레드가 끝나고 빈 자리가 남는다.
+                            self.open(&key, bytes).and_then(|engine| {
+                                catch_unwind(AssertUnwindSafe(move || crate::history::diff::past_rows(&engine)))
+                                    .map_err(|_| ErrorCode::HistoryUnreadable)
+                            })
                         }
                     };
                     slot.set(texts.ok().map(Arc::new));

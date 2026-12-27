@@ -351,11 +351,58 @@ describe('인쇄 카드', () => {
     wait[2]();
     await settle();
     expect(p.duplex().disabled).toBe(true);
-    // 아직 모르는 프린터에 찍으면 Duplex=None을 말하지 않는다.
+    // 답이 끝내 오지 않는 프린터에 찍으면 한도 뒤에 Duplex=None 없이 보낸다.
+    vi.useFakeTimers();
     choose('C');
     key(p.card(), 'Enter');
+    await vi.advanceTimersByTimeAsync(1600);
+    vi.useRealTimers();
     await settle();
     expect(s.backend.calls.find((c) => c.name === 'doc_print')!.args).toEqual({ docId: s.doc.docId, printer: 'C', copies: 1, duplex: false });
+  });
+
+  test('보내는 사이에 프린터와 양면을 바꿔도 알림과 기억은 보낸 값이다', async () => {
+    const s = setup();
+    let answer = () => {};
+    const gate = new Promise<void>((r) => (answer = r));
+    const { docPrint } = s.backend;
+    s.backend.docPrint = async (...a) => (await gate, docPrint.apply(s.backend, a));
+    s.backend.setDuplex('A', { duplex: true, duplexNone: false });
+    const p = mountPrint(s, [{ name: 'A', isDefault: true }, { name: 'B', isDefault: false }]);
+    await settle();
+    p.duplex().click();
+    key(p.card(), 'Enter');
+    await settle();
+    p.printer().value = 'B';
+    p.printer().dispatchEvent(new Event('change', { bubbles: true }));
+    p.duplex().click();
+    flushSync();
+    answer();
+    await settle();
+    expect(s.said).toEqual([printedText('A')]);
+    expect(JSON.parse(localStorage.getItem('bitgeul.print.last')!)).toEqual({ printer: 'A', duplex: true });
+  });
+
+  test('양면을 끈 채 답보다 먼저 Enter를 치면 답을 잠깐 기다려 Duplex=None을 말한다', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const answers of [true, false]) {
+        const s = setup();
+        let answer = () => {};
+        s.backend.printDuplex = () => new Promise((r) => (answer = () => r({ duplex: true, duplexNone: true })));
+        const p = mountPrint(s, [{ name: 'A', isDefault: true }]);
+        key(p.card(), 'Enter');
+        key(p.card(), 'Enter');
+        await vi.advanceTimersByTimeAsync(1400);
+        const sent = () => s.backend.calls.filter((c) => c.name === 'doc_print').map((c) => c.args);
+        expect(sent()).toEqual([]);
+        if (answers) answer();
+        await vi.advanceTimersByTimeAsync(answers ? 0 : 200);
+        expect(sent()).toEqual([{ docId: s.doc.docId, printer: 'A', copies: 1, duplex: false, ...(answers ? { duplexNone: true } : {}) }]);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('카드 제목 곁에 문서 이름이 보인다', () => {
@@ -450,11 +497,39 @@ describe('열기(runFeature)', () => {
     const s = setup();
     if (none) s.backend.setPrinters(null);
     const l = mountLayer(s);
-    expect(await runFeature({ kind: 'print', arg: '' }, { ...l.ctx, unmoved: () => false })).toBe(false);
+    const missed: [string, string][] = [];
+    expect(await runFeature({ kind: 'print', arg: '' }, { ...l.ctx, unmoved: () => false, missed: (d, m) => void missed.push([d, m]) })).toBe(false);
     await settle();
-    expect(l.said).toEqual([]);
+    // 카드는 열지 않고 한 줄만. 프린터가 없다는 말은 검사보다 앞이다.
+    if (none) expect([l.said, missed]).toEqual([['프린터가 없습니다. PDF로 저장해 보세요.'], []]);
+    else expect([l.said, missed]).toEqual([[], [[s.doc.docId, '그사이 다른 것을 눌러 인쇄 카드를 열지 않았습니다. 다시 인쇄를 눌러 주세요.']]]);
     expect(l.target.querySelector('[data-testid="print-card"], [data-testid="pdf-card"]')).toBeNull();
   });
+
+  test.each([['성공', 'print', null], ['보냈는지 모름', 'print', 'PRINT_UNSURE'], ['PDF', 'pdf', null]] as const)(
+    '일하는 사이 다른 칸으로 간 초점은 카드가 닫혀도 빼앗지 않는다(%s)',
+    async (_, kind, reject) => {
+      const s = setup();
+      if (reject) s.backend.failNextPrint(reject);
+      let answer = () => {};
+      const gate = new Promise<void>((r) => (answer = r));
+      const { pdfExport, docPrint } = s.backend;
+      s.backend.pdfExport = async (...a) => (await gate, pdfExport.apply(s.backend, a));
+      s.backend.docPrint = async (...a) => (await gate, docPrint.apply(s.backend, a));
+      const l = mountLayer(s);
+      const other = document.createElement('input');
+      document.body.append(other);
+      await runFeature({ kind, arg: '' }, l.ctx);
+      await settle();
+      key(l.target.querySelector<HTMLElement>(`[data-testid="${kind}-card"]`)!, 'Enter');
+      await settle();
+      other.focus();
+      answer();
+      await settle();
+      expect(l.target.querySelector(`[data-testid="${kind}-card"]`)).toBeNull();
+      expect([l.log, document.activeElement === other]).toEqual([[], true]);
+    },
+  );
 
   test('/pdf는 PDF 카드를 열고 Enter로 내보내면 닫히며 초점이 종이로 돌아온다', async () => {
     const s = setup();

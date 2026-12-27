@@ -1499,6 +1499,13 @@ impl DocManager {
         }
         if let Some(Some(past)) = slot.get() {
             (out.revision, out.count) = self.call(id, None, |reply| Job::HistoryCount { past, reply })?;
+            // 원본을 여는 사이에 저장·돌아가기가 지나갔을 수 있다: 답을 낼 때의 파일로 다시 정한다.
+            // (돌아가기는 문서를 다시 열어 핸들이 바뀐다.)
+            let save = self.handle(id, None)?.save;
+            let g = save.lock();
+            out.same = g.state == SaveState::Saved
+                && g.saved_revision == out.revision
+                && g.expect.as_ref().is_some_and(|e| e.sha256 == info.orig_sha);
         }
         Ok(out)
     }

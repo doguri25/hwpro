@@ -23,6 +23,7 @@ export const EXPORT_TEXT = {
   saveFirst: '이 문서는 먼저 저장해야 PDF로 내보낼 수 있습니다.',
   rangeError: '쪽 범위를 확인해 주세요. 예: 1-3, 5',
   noPrinter: '프린터가 없습니다. PDF로 저장해 보세요.',
+  printSkipped: '그사이 다른 것을 눌러 인쇄 카드를 열지 않았습니다. 다시 인쇄를 눌러 주세요.',
   copiesError: '부수는 1부터 99까지입니다.',
   exportFailed: 'PDF를 만들지 못했습니다. 파일은 그대로입니다.',
   printFailed: '인쇄하지 못했습니다. 프린터 상태를 확인해 주세요.',

@@ -162,13 +162,16 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         printers = (await ctx.backend.printList()).printers;
       } catch (e) {
         if (!(e instanceof BackendError) || e.code !== 'NO_PRINTER') throw e;
-        if (!ctx.unmoved()) return false;
-        // 프린터가 없으면 카드 대신 알림, 그리고 PDF 카드.
+        // 프린터가 없으면 카드 대신 알림, 그리고 PDF 카드. 없다는 말은 카드를 열지 않을 때에도 한다.
         ctx.say(EXPORT_TEXT.noPrinter, 5000);
+        if (!ctx.unmoved()) return false;
         ctx.layer.openPdf(deps);
         return true;
       }
-      if (!ctx.unmoved()) return false;
+      if (!ctx.unmoved()) {
+        ctx.missed(deps.docId, EXPORT_TEXT.printSkipped, 5000);
+        return false;
+      }
       ctx.layer.openPrint(deps, printers);
       return true;
     }

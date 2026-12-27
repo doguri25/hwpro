@@ -1502,7 +1502,7 @@
     const t = store.tabs.find((x) => x.docId === docId);
     if (!t || t.status.state !== 'ready') return null;
     const s = t.status;
-    return { docId, format: t.format, newDoc: !!t.newDoc, editable: s.editable.editable, originalKept: s.originalKept, revision: s.revision, save: s.save };
+    return { docId, format: t.format, newDoc: !!t.newDoc, editable: s.editable.editable, originalKept: s.originalKept, revision: s.revision, save: s.save, outside: !!reloadable[docId] };
   }
 
   /** 저장 카드가 열려 있다. */

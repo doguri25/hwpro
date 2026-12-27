@@ -128,12 +128,14 @@
     else print = { deps, printers };
   }
 
-  /** PDF·인쇄 카드를 닫고 초점을 종이로 돌린다. */
+  /** PDF·인쇄 카드를 닫는다. 초점이 카드 안에 있었거나 갈 곳이 없을 때만 종이로 돌린다(다른 칸의 것은 빼앗지 않는다). */
   export function closeExport(): void {
     if (!pdf && !print) return;
+    const at = document.activeElement;
+    const mine = !at || at === document.body || !!at.closest('.card-pdf, .card-print');
     pdf = null;
     print = null;
-    onfocusreturn?.();
+    if (mine) onfocusreturn?.();
   }
 
   // ---- E3: 녹음 요약 카드 ----
