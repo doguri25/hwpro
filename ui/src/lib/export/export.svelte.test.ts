@@ -6,7 +6,7 @@ import { runFeature, type FeatureCtx, type FeatureLayerApi } from '../features/b
 import PdfCard from './PdfCard.svelte';
 import PrintCard from './PrintCard.svelte';
 import { EXPORT_TEXT, clampCopies, exportedText, pathsWarning, pdfNameOf, printedText } from './exportText';
-import type { ExportDeps } from './types';
+import type { ExportDeps, Printer } from './types';
 
 let cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -289,6 +289,43 @@ describe('인쇄 카드', () => {
     key(p.card(), 'Enter');
     await settle();
     expect(s.closed).toHaveBeenCalledTimes(1);
+  });
+
+  test('양면을 지원하지 않는 프린터만 흐리게 하고 까닭을 말한다. 기억한 고름은 지우지 않는다', async () => {
+    const s = setup();
+    localStorage.setItem('bitgeul.print.last', JSON.stringify({ printer: 'Yes', duplex: true }));
+    const p = mountPrint(s, [
+      { name: 'Yes', isDefault: false, duplex: true },
+      { name: 'No', isDefault: false, duplex: false },
+      { name: 'Unknown', isDefault: false, duplex: null },
+    ] as Printer[]);
+    const choose = (name: string) => {
+      p.printer().value = name;
+      p.printer().dispatchEvent(new Event('change', { bubbles: true }));
+      flushSync();
+    };
+    const why = () => p.card().querySelector('[data-testid="print-duplex-why"]')?.textContent;
+    expect([p.duplex().disabled, p.duplex().checked, why()]).toEqual([false, true, undefined]);
+    choose('No');
+    expect([p.duplex().disabled, p.duplex().checked, why()]).toEqual([true, false, '이 프린터는 양면을 지원하지 않습니다.']);
+    expect(p.duplex().getAttribute('aria-describedby')).toBe('print-duplex-why');
+    choose('Unknown');
+    expect([p.duplex().disabled, p.duplex().checked, why()]).toEqual([false, true, undefined]);
+    choose('No');
+    key(p.card(), 'Enter');
+    await settle();
+    expect(s.backend.calls.find((c) => c.name === 'doc_print')!.args).toEqual({ docId: s.doc.docId, printer: 'No', copies: 1, duplex: false });
+    expect(JSON.parse(localStorage.getItem('bitgeul.print.last')!)).toEqual({ printer: 'No', duplex: true });
+  });
+
+  test('lp가 답하지 않으면 카드를 닫고 보냈는지 모른다고 말한다(다시 눌러 두 번 찍지 않게)', async () => {
+    const s = setup();
+    s.backend.failNextPrint('PRINT_UNSURE');
+    const p = mountPrint(s);
+    key(p.card(), 'Enter');
+    await settle();
+    expect(s.closed).toHaveBeenCalledTimes(1);
+    expect(s.said).toEqual(['프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.']);
   });
 
   test('조합 중 Enter는 인쇄하지 않는다', async () => {

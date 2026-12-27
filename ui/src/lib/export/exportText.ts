@@ -15,6 +15,7 @@ export const EXPORT_TEXT = {
   defaultPrinter: '기본',
   copiesLabel: '부수',
   duplexLabel: '양면',
+  noDuplex: '이 프린터는 양면을 지원하지 않습니다.',
   printButton: '인쇄',
   busy: '잠시만 기다려 주세요…',
   // 알림·오류 한 줄

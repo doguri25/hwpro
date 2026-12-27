@@ -9,10 +9,12 @@
 //! - CUPS의 `lp`는 파일 내용을 요청에 실어 보내므로, `lp`가 돌아온 뒤에는 성공·실패와 상관없이 임시 PDF를 지운다.
 //!   지난번에 남은 것(앱이 꺼지는 등)은 다음 인쇄를 시작할 때 그 폴더 바로 아래 `.pdf` 파일만 치운다(링크는 따라가지 않는다).
 //! - 응답·오류에는 경로가 없다. `lp`의 오류 글은 임시 경로를 가린 뒤 표준 오류에만 적는다.
-//! - 시간 제한은 없다(실행기에 없다). 두 번째 바퀴.
+//! - 시간 제한: `lpstat`·`lpoptions` 5초, `lp` 60초. 넘으면 그 자식만 끈다. `lp`가 넘으면 이미 보냈을 수 있어
+//!   실패라고 하지 않고 `PRINT_UNSURE`로 답한다.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,12 @@ use crate::session::DocManager;
 
 /// 자식에게 더 넘길 환경 변수(실행기가 `PATH`·`LANG=C`는 늘 둔다).
 const ENV_KEEP: &[&str] = &["HOME", "CUPS_SERVER"];
+
+/// 프린터 서비스에 묻는 것(`lpstat`, 그리고 `lpoptions` 전부를 합친 것)의 시간 한도.
+const ASK_LIMIT: Duration = Duration::from_secs(5);
+
+/// `lp`로 보내는 시간 한도.
+const SEND_LIMIT: Duration = Duration::from_secs(60);
 
 /// 인쇄 작업 제목 글자 수 한도.
 const MAX_TITLE_CHARS: usize = 100;
@@ -38,9 +46,11 @@ const PRINT_DIR: &str = "print";
 pub struct Printer {
     pub name: String,
     pub is_default: bool,
+    /// 양면을 찍을 수 있는가. 모르면 `None`(화면은 그대로 둔다). `false`일 때만 흐리게 한다.
+    pub duplex: Option<bool>,
 }
 
-/// `print_list`의 응답: `{ "printers": [{ "name": "Office", "isDefault": true }] }`.
+/// `print_list`의 응답: `{ "printers": [{ "name": "Office", "isDefault": true, "duplex": null }] }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Printers {
     pub printers: Vec<Printer>,
@@ -86,18 +96,54 @@ pub fn parse_lpstat(out: &str) -> Vec<Printer> {
             default = rest.split_whitespace().next();
         }
     }
-    names.into_iter().map(|name| Printer { is_default: default == Some(name.as_str()), name }).collect()
+    names.into_iter().map(|name| Printer { is_default: default == Some(name.as_str()), name, duplex: None }).collect()
 }
 
-/// 프린터 목록. `lpstat`이 없거나 0이 아닌 종료이거나 한 대도 없으면 `NO_PRINTER`.
+/// 프린터 목록(양면 지원은 묻지 않는다). `lpstat`이 없거나 0이 아닌 종료이거나 한 대도 없으면 `NO_PRINTER`,
+/// 한도 안에 답하지 않으면 `PRINTER_SILENT`.
 pub fn list(runner: &dyn CmdRunner) -> Result<Vec<Printer>, ErrorCode> {
-    let out = runner.run("lpstat", &["-p", "-d"], ENV_KEEP).map_err(|_| ErrorCode::NoPrinter)?;
+    let out = runner
+        .run_within("lpstat", &["-p", "-d"], ENV_KEEP, ASK_LIMIT)
+        .map_err(|_| ErrorCode::NoPrinter)?
+        .ok_or(ErrorCode::PrinterSilent)?;
     if !out.ok() {
         return Err(ErrorCode::NoPrinter);
     }
     let printers = parse_lpstat(&out.stdout);
     if printers.is_empty() {
         return Err(ErrorCode::NoPrinter);
+    }
+    Ok(printers)
+}
+
+/// `lpoptions -p <이름> -l`(LANG=C)의 출력에서 양면 지원. 줄이 `이름/설명: 값 값…` 꼴이고 지금 값에는 `*`가 붙는다.
+/// PPD의 `Duplex`, 드라이버 없는 프린터의 `sides`를 본다. 한 면 값뿐이면 `false`, 다른 값이 있으면 `true`, 줄이 없으면 `None`.
+pub fn parse_duplex(out: &str) -> Option<bool> {
+    let values = out.lines().find_map(|line| {
+        let (head, values) = line.split_once(':')?;
+        let key = head.split('/').next().unwrap_or(head).trim();
+        (key == "Duplex" || key == "sides" || key.ends_with("Duplex")).then_some(values)
+    })?;
+    let mut values = values.split_whitespace().map(|v| v.trim_start_matches('*')).peekable();
+    values.peek()?;
+    Some(values.any(|v| !["None", "Off", "False", "Simplex", "one-sided"].iter().any(|one| v.eq_ignore_ascii_case(one))))
+}
+
+/// 화면의 프린터 목록: `list`에 양면 지원을 더한다. 방금 읽은 목록의 이름으로만 묻는다. 모두 합쳐 [`ASK_LIMIT`]까지만
+/// 기다리고, 넘은 뒤의 프린터는 모름으로 둔다. 묻지 못해도 목록은 그대로 돌려준다.
+pub fn list_with_duplex(runner: &dyn CmdRunner) -> Result<Vec<Printer>, ErrorCode> {
+    let mut printers = list(runner)?;
+    let deadline = Instant::now() + ASK_LIMIT;
+    for p in &mut printers {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match runner.run_within("lpoptions", &["-p", &p.name, "-l"], ENV_KEEP, left) {
+            Ok(Some(out)) if out.ok() => p.duplex = parse_duplex(&out.stdout),
+            Ok(None) => break,
+            _ => {}
+        }
     }
     Ok(printers)
 }
@@ -139,7 +185,8 @@ static PRINT_LOCK: Mutex<()> = Mutex::new(());
 
 /// 문서를 인쇄로 보낸다(`doc_print`).
 /// 부수가 맞지 않으면 `BAD_ARGS`, 프린터를 못 읽으면 `NO_PRINTER`, 목록에 없는 프린터면 `BAD_ARGS`,
-/// 쪽 범위가 틀리면 `PAGE_RANGE`, PDF를 못 만들거나 `lp`가 실패하면 `PRINT_FAILED`. 문서 찾기 오류는 그대로.
+/// 쪽 범위가 틀리면 `PAGE_RANGE`, PDF를 못 만들거나 `lp`가 실패하면 `PRINT_FAILED`, `lpstat`이 답하지 않으면
+/// `PRINTER_SILENT`, `lp`가 답하지 않으면 `PRINT_UNSURE`. 문서 찾기 오류는 그대로.
 pub fn print_doc(docs: &DocManager, a: &DocPrintArgs) -> Result<PrintSent, ErrorCode> {
     if !(1..=MAX_COPIES).contains(&a.copies) {
         return Err(ErrorCode::BadArgs);
@@ -164,12 +211,16 @@ pub fn print_doc(docs: &DocManager, a: &DocPrintArgs) -> Result<PrintSent, Error
     let file = temp.path.to_string_lossy().into_owned();
     let args = lp_args(&a.printer, a.copies, a.duplex, &title, &file);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let res = runner.run("lp", &argv, ENV_KEEP);
-    // lp가 돌아왔다: 성공·실패와 상관없이 지운다(내용은 이미 요청에 실려 갔다).
+    let res = runner.run_within("lp", &argv, ENV_KEEP, SEND_LIMIT);
+    // lp가 돌아왔거나 껐다: 어느 쪽이든 지운다.
     drop(temp);
     match res {
-        Ok(out) if out.ok() => Ok(PrintSent { job: parse_job(&out.stdout) }),
-        Ok(out) => {
+        Ok(Some(out)) if out.ok() => Ok(PrintSent { job: parse_job(&out.stdout) }),
+        Ok(None) => {
+            eprintln!("빛글: lp가 {}초 안에 답하지 않아 껐다. 보냈는지 알 수 없다", SEND_LIMIT.as_secs());
+            Err(ErrorCode::PrintUnsure)
+        }
+        Ok(Some(out)) => {
             eprintln!(
                 "빛글: 인쇄 실패(lp 종료 {:?}): {}",
                 out.code,

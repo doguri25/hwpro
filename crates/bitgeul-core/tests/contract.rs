@@ -1146,6 +1146,8 @@ fn error_codes_all_have_korean_message() {
             // AI 고치기 다듬기
             "AI_LIMIT",
             "AI_TOO_LONG",
+            // 인쇄의 시간 제한
+            "PRINTER_SILENT", "PRINT_UNSURE",
         ]
     );
     for (code, text) in [
@@ -1523,7 +1525,7 @@ fn edit_result_leaves_out_the_keys_of_empty_lists() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 81);
+    assert_eq!(ErrorCode::ALL.len(), 83);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1604,7 +1606,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 81);
+    assert_eq!(ErrorCode::ALL.len(), 83);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1708,7 +1710,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 81);
+    assert_eq!(ErrorCode::ALL.len(), 83);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

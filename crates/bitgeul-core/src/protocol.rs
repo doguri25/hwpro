@@ -205,11 +205,16 @@ pub enum ErrorCode {
     AiLimit,
     /// 한 번에 AI에 맡길 수 있는 양을 넘어 보내지 않았음.
     AiTooLong,
+    // 인쇄의 시간 제한
+    /// 프린터 서비스(`lpstat`)가 한도 안에 답하지 않아 목록을 읽지 못함.
+    PrinterSilent,
+    /// `lp`가 한도 안에 답하지 않음: 보냈는지 알 수 없다.
+    PrintUnsure,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 81] = [
+    pub const ALL: [ErrorCode; 83] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -291,6 +296,8 @@ impl ErrorCode {
         ErrorCode::SaveRefused,
         ErrorCode::AiLimit,
         ErrorCode::AiTooLong,
+        ErrorCode::PrinterSilent,
+        ErrorCode::PrintUnsure,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -377,6 +384,8 @@ impl ErrorCode {
             ErrorCode::SaveRefused => 78,
             ErrorCode::AiLimit => 79,
             ErrorCode::AiTooLong => 80,
+            ErrorCode::PrinterSilent => 81,
+            ErrorCode::PrintUnsure => 82,
         }
     }
 }
@@ -584,6 +593,8 @@ impl CmdError {
                 "AI 사용 한도에 닿았습니다. 잠시 뒤 다시 해 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요."
             }
             ErrorCode::AiTooLong => "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요.",
+            ErrorCode::PrinterSilent => "프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.",
+            ErrorCode::PrintUnsure => "프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

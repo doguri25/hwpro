@@ -153,6 +153,11 @@ export class PrintCard extends ExportCard {
     this.duplex = last.duplex === true;
   }
 
+  /** 고른 프린터가 양면을 지원하지 않는다고 답했다. 모르면 거짓. */
+  get noDuplex(): boolean {
+    return this.printers.find((p) => p.name === this.printer)?.duplex === false;
+  }
+
   get copies(): number {
     return clampCopies(this.copiesText);
   }
@@ -181,12 +186,19 @@ export class PrintCard extends ExportCard {
     try {
       const copies = this.copies;
       this.copiesText = String(copies);
-      await this.d.backend.docPrint(this.d.docId, this.printer, { range: rangeOf(this.range), copies, duplex: this.duplex });
+      const duplex = this.duplex && !this.noDuplex;
+      await this.d.backend.docPrint(this.d.docId, this.printer, { range: rangeOf(this.range), copies, duplex });
       const printer = this.printer;
       writeStored(PRINT_KEY, JSON.stringify({ printer, duplex: this.duplex }));
       this.close();
       this.d.say(printedText(printer));
     } catch (e) {
+      // 보냈는지 모른다: 카드를 남기면 Enter로 두 번 찍을 수 있어 닫고 알린다.
+      if (e instanceof BackendError && e.code === 'PRINT_UNSURE') {
+        this.close();
+        this.d.say(e.message, FAILED_MS);
+        return;
+      }
       this.fail(e, EXPORT_TEXT.printFailed);
     } finally {
       this.busy = false;

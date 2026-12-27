@@ -14,9 +14,11 @@ export interface PdfExported {
 export interface Printer {
   name: string;
   isDefault: boolean;
+  /** 양면 지원. 모르면 null(또는 없음) — `false`일 때만 흐리게 한다. */
+  duplex?: boolean | null;
 }
 
-/** `print_list`의 응답. 프린터가 없으면 이 응답 대신 오류 `NO_PRINTER`가 온다. */
+/** `print_list`의 응답. 프린터가 없으면 오류 `NO_PRINTER`, 프린터 서비스가 답하지 않으면 `PRINTER_SILENT`가 온다. */
 export interface Printers {
   printers: Printer[];
 }

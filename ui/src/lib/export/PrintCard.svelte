@@ -108,11 +108,20 @@
         onkeydown={oncopieskey}
       />
     </label>
-    <label class="check">
-      <input type="checkbox" bind:checked={card.duplex} />
+    <label class="check" class:off={card.noDuplex}>
+      <input
+        type="checkbox"
+        checked={card.duplex && !card.noDuplex}
+        disabled={card.noDuplex}
+        aria-describedby={card.noDuplex ? 'print-duplex-why' : undefined}
+        onchange={(e) => (card.duplex = e.currentTarget.checked)}
+      />
       <span>{EXPORT_TEXT.duplexLabel}</span>
     </label>
   </div>
+  {#if card.noDuplex}
+    <p class="why" id="print-duplex-why" data-testid="print-duplex-why">{EXPORT_TEXT.noDuplex}</p>
+  {/if}
 
   {#if card.note}
     <p class="warn" role="alert" data-testid="print-note">{card.note}</p>
@@ -157,6 +166,9 @@
   .copies { width: 84px; }
   .check { display: flex; align-items: center; gap: 8px; height: 34px; font-size: 13px; cursor: pointer; }
   .check input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+  .check.off { opacity: 0.45; cursor: default; }
+  .check.off input { cursor: default; }
+  .why { margin: 6px 0 0; font-size: 12px; line-height: 19px; color: var(--sub); }
   .warn { margin: 6px 0 0; font-size: 12px; line-height: 19px; color: var(--warn, var(--text)); overflow-wrap: anywhere; }
   .btns { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
   .btns button {

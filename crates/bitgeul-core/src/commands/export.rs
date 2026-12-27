@@ -30,9 +30,10 @@ fn pdf_export(core: &Core, args: Value) -> Result<Value, CmdError> {
     super::json(&out.map(PdfExported::from).unwrap_or_else(PdfExported::needs_place))
 }
 
-/// `print_list {}` → `{ "printers": [{ "name", "isDefault" }] }`(B2). 프린터를 못 읽거나 0대면 `NO_PRINTER`.
+/// `print_list {}` → `{ "printers": [{ "name", "isDefault", "duplex" }] }`(B2). 프린터를 못 읽거나 0대면 `NO_PRINTER`,
+/// 답하지 않으면 `PRINTER_SILENT`.
 fn print_list(core: &Core) -> Result<Value, CmdError> {
-    let printers = crate::print::list(core.config().runner.as_ref()).map_err(CmdError::new)?;
+    let printers = crate::print::list_with_duplex(core.config().runner.as_ref()).map_err(CmdError::new)?;
     super::json(&crate::print::Printers { printers })
 }
 

@@ -52,6 +52,8 @@ export const ERROR_CODES = [
   'AI_LIMIT',
   // 한 번에 AI에 맡길 수 있는 양을 넘어 보내지 않았음.
   'AI_TOO_LONG',
+  // 인쇄의 시간 제한: 프린터 서비스가 답하지 않음(목록), `lp`가 답하지 않음(보냈는지 알 수 없음).
+  'PRINTER_SILENT', 'PRINT_UNSURE',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
