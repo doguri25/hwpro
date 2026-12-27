@@ -108,6 +108,19 @@ fn order_of(core: &DocumentCore, at: &TextPos) -> Result<Order, EngineError> {
     Ok(order)
 }
 
+/// 표의 칸 `from`에서 `to`로 가면 그 표의 다음 칸을 건너뛰는가: `to`가 그 표 밖이고 `from`이 마지막 칸이 아니다. 화면은 칸을 줄, 자리의 차례로
+/// 옮긴다(`stepCell`).
+fn skips(core: &DocumentCore, from: &TextPos, to: &TextPos) -> bool {
+    let Some((step, up)) = from.cell.split_last() else { return false };
+    let host = TextPos { offset: 0, cell: up.to_vec(), ..from.clone() };
+    let Some(Control::Table(t)) = para_at(core, &host).ok().and_then(|p| p.controls.get(step.control as usize)) else { return false };
+    let inside = (to.section, to.para) == (from.section, from.para)
+        && to.cell.starts_with(up)
+        && to.cell.get(up.len()).is_some_and(|x| x.control == step.control);
+    let last = (0..t.cells.len()).max_by_key(|&i| (t.cells[i].row, t.cells[i].col));
+    !inside && last != Some(step.cell as usize)
+}
+
 impl DocEngine {
     /// `from`에서 `back`이면 앞, 아니면 뒤의 채울 곳. `from`이 없으면 문서의 처음(`back`이면 끝)이다.
     ///
@@ -124,14 +137,17 @@ impl DocEngine {
         }
         let all = stops(core);
         let ends = |keep: &dyn Fn(&Stop) -> bool| if back { all.iter().rposition(keep) } else { all.iter().position(keep) };
-        let held = || ends(&Stop::is_empty).map(|i| (i, false));
+        let go = |i| (i, true, false);
+        let held = || ends(&Stop::is_empty).map(|i| (i, false, false));
+        // (어느 것, 옮겨 가는가, 처음부터 다시 찾았는가)
         let found = match from {
-            None if empty => ends(&|x| x.ready).map(|i| (i, true)).or_else(held),
-            None => ends(&Stop::opens).map(|i| (i, true)),
+            None if empty => ends(&|x| x.ready).map(go).or_else(held),
+            None => ends(&Stop::opens).map(go),
             Some(at) if empty => {
                 let here = order_of(core, at)?;
                 let past = |x: &Stop| x.ready && if back { x.order < here } else { x.order > here };
-                ends(&past).or_else(|| ends(&|x| x.ready)).map(|i| (i, all[i].at != *at)).or_else(held)
+                let around = || ends(&|x| x.ready).map(|i| (i, all[i].at != *at, true));
+                ends(&past).map(go).or_else(around).or_else(held)
             }
             Some(at) => {
                 let home = slot::reaches(core, at).then(|| slot::slot_at(para_at(core, at).ok()?, at.offset)).flatten();
@@ -140,13 +156,13 @@ impl DocEngine {
                 now.map(|now| {
                     let opens = |i: &usize| all[*i].opens();
                     let next = if back { (0..now).rev().find(opens) } else { (now + 1..all.len()).find(opens) };
-                    next.map_or((now, false), |i| (i, true))
+                    next.map_or((now, false, false), go)
                 })
             }
         };
         let left = all.iter().filter(|x| x.is_empty()).count() as u32;
         let ready = all.iter().filter(|x| x.ready).count() as u32;
-        Ok(found.map(|(i, moved)| {
+        Ok(found.map(|(i, moved, wrapped)| {
             let x = &all[i];
             SlotAt {
                 start: x.at.clone(),
@@ -158,6 +174,8 @@ impl DocEngine {
                 total: all.len() as u32,
                 left,
                 ready,
+                wrapped,
+                skips: from.is_some_and(|from| skips(core, from, &x.at)),
             }
         }))
     }

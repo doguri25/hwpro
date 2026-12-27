@@ -238,6 +238,45 @@ describe('Tab으로 채울 곳을 옮긴다', () => {
     }
   });
 
+  test('표의 여느 칸에서 처음 누른 Tab은 표 밖이나 문서 앞쪽의 빈 곳으로 가지 않고 다음 칸으로 간다', async () => {
+    /** 제목(표 앞)과 기간(표 뒤) 가운데 `slots`만 빈 양식. 표에는 채울 곳이 없다. */
+    const around = (...slots: ('title' | 'when')[]) => (fake: FakeBackend) => {
+      const doc = form({ name: '홍길동', team: '교무부' })(fake);
+      const all = { title: { at: at(0, 0), after: 10, guide: '제목' }, when: { at: at(6, 4), after: 2, guide: WHEN } };
+      fake.setSlots(doc.docId, slots.map((k) => all[k]));
+      return doc;
+    };
+    // (빈 곳, 누를 칸, 글이 드는 칸, 늘어난 줄)
+    for (const [slots, [r, c], [r2, c2], more] of [
+      [['when'], [2, 0], [2, 1], 0],
+      [['title'], [2, 1], [2, 2], 0],
+      // 마지막 칸이라도 되돌아가지 않는다: 전처럼 줄을 넣는다.
+      [['title'], [2, 2], [3, 0], 1],
+    ] as const) {
+      const s = await setup(FAST, undefined, around(...slots));
+      await s.calm();
+      const n = rows(s);
+      const before = s.fake.textOf(s.a);
+      s.pressCell(r, c);
+      await s.calm();
+      tab(s);
+      type(s.ta(), '글');
+      await s.calm();
+      expect([s.texts()[r2][c2], rows(s), s.fake.textOf(s.a)]).toEqual([expect.stringContaining('글'), n + more, before]);
+      await s.close();
+      document.body.innerHTML = '';
+    }
+    // 본문에서는 앞의 빈 곳으로 간다. 탭 글자를 넣지 않는다.
+    const s = await setup(FAST, undefined, around('title'));
+    await s.calm();
+    const before = s.fake.textOf(s.a);
+    s.pressBody(6);
+    await s.calm();
+    tab(s);
+    await s.calm();
+    expect([read(), s.fake.textOf(s.a)]).toEqual([SLOT_TEXT.at(1, 1, '제목'), before]);
+  });
+
   test('옮긴 적이 없어도 한 번 고친 뒤의 Tab과 Shift+Tab은 전과 같다', async () => {
     const s = await open({}, SLOW);
     s.pressCell(2, 0);
@@ -411,6 +450,14 @@ describe('/채울곳', () => {
     expect(read()).toBe(SLOT_TEXT.at(2, 2, WHEN));
   });
 
+  test('표의 칸에서도 커서 뒤에 없으면 처음부터 찾는다', async () => {
+    const s = await open({ team: '교무부', when: '3월' });
+    s.pressCell(2, 0);
+    await s.calm();
+    await run(s, '/채울곳');
+    expect(read()).toBe(SLOT_TEXT.at(1, 3, NAME));
+  });
+
   test('남은 것이 이번에 채운 틀에 맞붙은 빈 틀뿐이면 옮기지 않고 다시 열라고 알린다', async () => {
     const s = await setup(FAST, undefined, (fake) => {
       const doc = form({ name: '홍길동' })(fake);
@@ -462,6 +509,7 @@ test('가짜 뒤끝은 핵심부처럼 답한다', async () => {
   const s = await open({ team: '교무부' });
   const ask = (from: TextPos | null, dir: 1 | -1, empty: boolean) => s.fake.docSlot(s.a, from, dir, empty);
   const brief = (a: SlotAt | null) => a && [a.index, a.moved, a.filled, a.left, a.total, a.start.offset, a.end.offset];
+  const way = (a: SlotAt | null) => a && [a.index, a.wrapped, a.skips];
   expect(brief(await ask(null, 1, true))).toEqual([1, true, false, 2, 3, 0, 0]);
   expect(brief(await ask(at(1, 0, NAME_CELL), 1, false))).toEqual([2, true, true, 2, 3, 0, 3]);
   expect(brief(await ask(at(1, 2, TEAM_CELL), -1, false))).toEqual([1, true, false, 2, 3, 0, 0]);
@@ -469,4 +517,8 @@ test('가짜 뒤끝은 핵심부처럼 답한다', async () => {
   expect(await ask(at(0, 0), 1, false)).toBeNull();
   expect(brief(await ask(at(1, 0, NAME_CELL), 1, true))).toEqual([3, true, false, 2, 3, 4, 4]);
   expect(brief(await ask(at(6, 4), 1, true))).toEqual([1, true, false, 2, 3, 0, 0]);
+  expect(way(await ask(at(0, 0), 1, true))).toEqual([1, false, false]);
+  expect(way(await ask(at(1, 0, 5), 1, true))).toEqual([3, false, true]);
+  expect(way(await ask(at(1, 0, 7), 1, true))).toEqual([3, false, false]);
+  expect(way(await ask(at(6, 5), 1, true))).toEqual([1, true, false]);
 });

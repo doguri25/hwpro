@@ -3617,11 +3617,14 @@ export class FakeBackend implements AppBackend {
       const fits = list.filter((s) => s.ready || (!empty && s.filled));
       let to = fits[0];
       let moved = true;
+      let wrapped = false;
       if (empty && !to) {
         to = list.filter((s) => !s.filled)[0];
         moved = false;
       } else if (from && empty) {
-        to = fits.find((s) => (dir === 1 ? less(from, s.start) : less(s.start, from))) ?? fits[0];
+        const next = fits.find((s) => (dir === 1 ? less(from, s.start) : less(s.start, from)));
+        to = next ?? fits[0];
+        wrapped = !next;
         moved = !same(to.start, from);
       } else if (from) {
         const now = list.findIndex((s) => same({ ...s.start, offset: 0 }, { ...from, offset: 0 }) && s.start.offset <= from.offset && from.offset <= s.end.offset);
@@ -3631,7 +3634,12 @@ export class FakeBackend implements AppBackend {
         to = next ?? list[now];
       }
       const count = (keep: (s: (typeof all)[number]) => boolean) => all.filter(keep).length;
-      return to ? { ...to, moved, index: all.indexOf(to) + 1, total: all.length, left: count((s) => !s.filled), ready: count((s) => s.ready) } : null;
+      if (!to) return null;
+      const step = from?.cell[0];
+      const table = step && this.tablesOn(m.tables, from.para)[step.control];
+      const inside = to.start.para === from?.para && to.start.cell[0]?.control === step?.control;
+      const skips = !!table && !inside && step.cell !== table.cells.length - 1;
+      return { ...to, moved, index: all.indexOf(to) + 1, total: all.length, left: count((s) => !s.filled), ready: count((s) => s.ready), wrapped, skips };
     });
   }
 

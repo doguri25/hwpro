@@ -66,6 +66,8 @@ fn a_form_is_walked_in_the_order_of_the_text() {
             total: 3,
             left: 3,
             ready: 3,
+            wrapped: false,
+            skips: false,
         };
         assert_eq!(first, want);
         let there: Vec<_> = tour(&e, false).into_iter().map(|x| (x.start, x.guide, x.index)).collect();
@@ -132,6 +134,39 @@ fn empty_places_are_found_from_anywhere_and_around_the_end() {
         // 비우면 다시 빈 곳이다.
         e.apply(&[EditCmd::DeleteRange { from: cell(1, 1, 0), to: cell(1, 1, 3) }], 0).expect("비우기");
         assert_eq!(ask(&e, None, false, true).map(|x| (x.start, x.left)), Some((cell(1, 1, 0), 1)));
+    }
+}
+
+/// 답은 처음부터 다시 찾은 것인지, 물은 칸의 표에 갈 칸이 남았는데 표 밖으로 나가는 것인지를 말한다.
+#[test]
+fn an_answer_tells_what_a_tab_would_leave_behind() {
+    let line = body(3, 4);
+    for mut e in forms() {
+        // (자리, 갈 곳, 되돌아갔는가, 칸을 건너뛰는가)
+        let see = |e: &DocEngine, rows: &[(TextPos, TextPos, bool, bool)]| {
+            for (from, to, wrapped, skips) in rows {
+                let x = ask(e, Some(from), false, true).expect("빈 곳");
+                assert_eq!((&x.start, x.wrapped, x.skips), (to, *wrapped, *skips), "{from:?}");
+            }
+        };
+        let (name, team) = (cell(1, 1, 0), cell(1, 3, 0));
+        see(&e, &[(body(0, 0), name.clone(), false, false), (cell(1, 0, 0), name.clone(), false, false), (cell(1, 2, 1), team.clone(), false, false)]);
+        see(&e, &[(cell(1, 4, 0), line.clone(), false, true), (cell(1, 5, 0), line.clone(), false, false), (body(4, 0), name.clone(), true, false)]);
+        // 앞의 빈 곳은 같은 표에 있어도 되돌아간 답이다.
+        fill(&mut e, &line, "오월");
+        see(&e, &[(cell(1, 4, 0), name.clone(), true, false), (cell(1, 5, 0), name.clone(), true, false)]);
+        let x = ask(&e, Some(&team), false, false).expect("다음");
+        assert_eq!((x.start, x.wrapped), (line.clone(), false));
+    }
+    // 글상자는 표가 아니고, 그 안의 표는 표다. 칸 안의 표에서는 그 표의 마지막 칸이다.
+    let mut doc = DocumentCore::from_bytes(&box_fixture(false, false)).expect("열기");
+    put_slot(&mut doc, &body(6, 0), "끝", "끝");
+    let spots = [(BoxSpot::Plain, false), (BoxSpot::TableCell(0), true), (BoxSpot::TableCell(1), false)].map(|(s, skips)| (s.find(&doc), skips));
+    for e in both(doc) {
+        for (from, skips) in &spots {
+            let x = ask(&e, Some(from), false, true).expect("빈 곳");
+            assert_eq!((x.start, x.wrapped, x.skips), (body(6, 0), false, *skips), "{from:?}");
+        }
     }
 }
 
@@ -224,7 +259,7 @@ fn the_command_answers_and_refuses() {
     core.docs.wait_settled(&id, Duration::from_secs(60)).expect("다 열림");
     let ask = |args: Value| dispatch(&core, "doc_slot", args);
     let v = ask(json!({ "docId": id, "from": null, "dir": 1, "empty": true })).expect("답");
-    let want = json!({ "start": cell(1, 1, 0), "end": cell(1, 1, 0), "moved": true, "guide": "이름을 적으세요", "filled": false, "index": 1, "total": 3, "left": 3, "ready": 3 });
+    let want = json!({ "start": cell(1, 1, 0), "end": cell(1, 1, 0), "moved": true, "guide": "이름을 적으세요", "filled": false, "index": 1, "total": 3, "left": 3, "ready": 3, "wrapped": false, "skips": false });
     assert_eq!(v, want);
     assert_eq!(ask(json!({ "docId": id, "from": body(0, 0), "dir": -1, "empty": false })).expect("답"), Value::Null);
     for (args, code) in [

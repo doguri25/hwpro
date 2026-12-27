@@ -18,7 +18,9 @@
     "index": 1,
     "total": 2,
     "left": 1,
-    "ready": 1
+    "ready": 1,
+    "wrapped": false,
+    "skips": true
   },
   {
     "start": {
@@ -51,6 +53,8 @@
     "index": 2,
     "total": 2,
     "left": 1,
-    "ready": 0
+    "ready": 0,
+    "wrapped": true,
+    "skips": false
   }
 ]
