@@ -9,6 +9,10 @@ edition = "2021"
 license = "UNLICENSED"
 publish = false
 
+# 설치 파일을 30MB 아래로 두려고 배포 실행 파일에서 기호표를 뺀다(deb 약 2.4MB). 오류 때의 함수 이름은 남지 않는다.
+[profile.release]
+strip = true
+
 # 개발 빌드에서 의존 꾸러미의 디버그 정보를 뺀다. 문서 엔진을 통째로 링크하는 시험 실행 파일이
 # 하나에 수백 MB가 되어 디스크와 링크 시간을 크게 쓰기 때문이다. 우리 코드의 디버그 정보는 그대로 둔다.
 [profile.dev.package."*"]

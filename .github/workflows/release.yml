@@ -284,6 +284,18 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # 설치 파일 크기(PRD: 30MB 이하). deb는 scripts/check-deb.sh가 CI에서 본다.
+      - name: dmg 크기 확인(30,000,000바이트 이하)
+        run: |
+          set -euo pipefail
+          dmg=$(ls target/aarch64-apple-darwin/release/bundle/dmg/*.dmg | head -n 1)
+          size=$(wc -c < "$dmg" | tr -d '[:space:]')
+          echo "- dmg 크기: $size 바이트(한도 30000000)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -gt 30000000 ]; then
+            echo "::error::dmg가 30MB를 넘습니다: $size 바이트"
+            exit 1
+          fi
+
       # 자동 업데이트가 받는 파일. 위에서 확인한 .app을 그대로 묶고, 풀어서도 서명이 맞는지 본다.
       # 올리는 파일은 dmg 옆에 둔다(폴더가 갈리면 artifact 안에도 폴더가 생겨 publish 작업이 못 찾는다).
       - name: 업데이트용 앱 묶음(.app.tar.gz)

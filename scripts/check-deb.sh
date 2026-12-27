@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 사용법: scripts/check-deb.sh <deb 경로> [문서 경로]
-# .deb를 설치해 보고(Depends의 libasound2, Recommends의 한글 글꼴, 실행 파일, .desktop의 MimeType 넷, 아이콘, mime 정의, 허가서 알림 파일,
+# .deb의 크기가 30,000,000바이트 이하인지 보고 설치해 보고(Depends의 libasound2, Recommends의 한글 글꼴, 실행 파일, .desktop의 MimeType 넷, 아이콘, mime 정의, 허가서 알림 파일,
 # 앱 데이터 폴더의 표식이 생기기까지 걸린 시간, 그 뒤 8초 동안 살아 있는지) 지운 뒤 지워졌는지(mime 정의·아이콘 포함) 확인한다.
 # 문서 경로가 .hwpx이면 `gio`(우분투 파일 앱이 쓰는 길)가 형식을 application/hwp+zip으로 알아보는지도 본다.
 # 앱 데이터 폴더(${XDG_DATA_HOME:-$HOME/.local/share}/kr.bitgeul.editor)는 지우지 않는다(이미 있으면 그대로 두고 표식이 생겼는지만 본다).
@@ -41,7 +41,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-step "꾸러미 이름: $PKG ($(dpkg-deb -f "$DEB" Version), $(stat -c %s "$DEB") 바이트)"
+SIZE="$(stat -c %s "$DEB")"
+step "꾸러미 이름: $PKG ($(dpkg-deb -f "$DEB" Version), $SIZE 바이트)"
+
+# 0-0. 설치 파일 크기(PRD: 30MB 이하). 설치하기 전에 본다.
+MAX_BYTES=30000000
+if [ "$SIZE" -gt "$MAX_BYTES" ]; then fail "설치 파일이 30MB를 넘음: $SIZE 바이트(한도 $MAX_BYTES)"; exit 1; fi
+step "크기 $SIZE 바이트 (한도 $MAX_BYTES 이하)"
 
 # 0. Recommends에 한글 글꼴(fonts-noto-cjk)이 있는지(한자는 시스템 글꼴을 쓴다)
 RECLINE="$(dpkg-deb -I "$DEB" | grep -E '^ *Recommends:' || true)"
