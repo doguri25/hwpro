@@ -145,7 +145,7 @@ pub(crate) fn look_to_split(p: &Paragraph, para: u32, offset: u32) -> Look {
 /// 글을 넣을 문단(`at`, 본문·칸)이 넣은 글을 지우는 것만으로는 돌아오지 않으면 그 문단의 [`Look`]. 머리말·꼬리말·각주는 문단째 되살리므로 보지
 /// 않는다.
 /// - 너비가 적힌 오른쪽 탭(종류 2)이 있으면. rhwp는 글을 넣은 문단에서 그 너비를 지우고(다음에 탭 자리로 다시 잰다) 되돌려 놓지 않는다.
-/// - 끝의 빈 누름틀에 넣으면. 문단 끝까지 지우면 rhwp는 한자리에 모인 글자 모양 구간 가운데 앞의 것만 남긴다(`seam::settle_shapes`).
+/// - 문단 끝의 누름틀에 넣으면. 문단 끝까지 지우면 rhwp는 한자리에 모인 글자 모양 구간 가운데 앞의 것만 남긴다(`seam::settle_shapes`).
 pub(crate) fn look_to_type(core: &DocumentCore, at: &TextPos) -> Option<Look> {
     if zone_edit::is_in(core, at) {
         return None;
@@ -153,7 +153,7 @@ pub(crate) fn look_to_type(core: &DocumentCore, at: &TextPos) -> Option<Look> {
     let para = at.cell.last().map_or(at.para, |step| step.para);
     let p = container(core, at).ok()?.get(para as usize)?;
     let tabbed = p.tab_extended.iter().any(|t| t[2] >> 8 == 2 && t[..2] != [0, 0]);
-    (tabbed || slot::ends_empty(p, at.offset)).then(|| look_of(p, para))
+    (tabbed || slot::ends(p, at.offset)).then(|| look_of(p, para))
 }
 
 fn tags_of(p: &Paragraph) -> Vec<(u32, u32, u32)> {

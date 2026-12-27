@@ -170,9 +170,12 @@ pub(crate) fn typed(
         filling(look::paragraph_mut(core, at)?, slot, a);
     }
     // 문단 끝의 빈 틀에 넣은 글은 앞글의 모양을, 값 끝에 넣은 글은 뒤에 글이 있으면 끝 표지의 모양을 잇는다. 빈 틀이면 틀의 모양으로, 값이 있으면 그
-    // 앞 글자의 모양으로 바로잡고, 글자 폭이 달라졌으니 줄을 다시 잰다.
-    let mine = look.or_else(|| span(&was).filter(|(start, _)| *start < a).and_then(|_| was.char_shape_id_at(a - 1)));
+    // 앞 글자의 모양으로 바로잡고, 글자 폭이 달라졌으니 줄을 다시 잰다. 앞 글자와 친 글 사이에 표지가 남았으면 앞 글자는 다른 것에 든 글이다(값의
+    // 끝까지 걸린 링크, 날짜 코드). 그러면 rhwp가 준 모양 그대로다.
     let p = look::paragraph_mut(core, at)?;
+    let end = |i: usize| Some(*p.char_offsets.get(i)? + swap::width(p.text.chars().nth(i)?));
+    let follows = a.checked_sub(1).is_some_and(|i| end(i).is_some_and(|end| p.char_offsets.get(a) == Some(&end)));
+    let mine = look.or_else(|| span(&was).filter(|(start, _)| follows && *start < a).and_then(|_| was.char_shape_id_at(a - 1)));
     let settled = chosen && seam::settle_shapes(&was, p, (a, n), mine);
     let look = look.filter(|&look| (a..a + n).any(|i| p.char_shape_id_at(i) != Some(look)));
     if let Some(look) = look {
@@ -261,6 +264,12 @@ pub(crate) fn shuts_out(p: &Paragraph, offset: u32, hwpx: bool) -> bool {
 pub(crate) fn ends_empty(p: &Paragraph, offset: u32) -> bool {
     let at = offset as usize;
     at == p.text.chars().count() && slots(p).any(|(r, _)| is_empty(r) && r.start_char_idx == at)
+}
+
+/// 글 자리 `offset`이 문단의 글 끝이고 거기서 틀이 끝나는가.
+pub(crate) fn ends(p: &Paragraph, offset: u32) -> bool {
+    let at = offset as usize;
+    at == p.text.chars().count() && slots(p).any(|(r, _)| r.end_char_idx == at)
 }
 
 // ---- 글 지우기 ----

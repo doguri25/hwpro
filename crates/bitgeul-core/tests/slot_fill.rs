@@ -1318,6 +1318,122 @@ fn typing_at_the_end_of_a_value_keeps_the_look_of_the_value() {
     all.end();
 }
 
+/// 값이 링크나 날짜 코드로 끝나는 틀 `앞글[값 [코드 글]]뒤글`. 코드의 글만 파랑·밑줄이고, 여느 모양이 `late`면 틀의 끝 표지부터, 아니면 코드의 끝
+/// 표지부터 다시 시작한다. 답은 파일, 문단의 처음, (코드 글과 여느 모양의 번호).
+fn ending_in_a_code(at: At, kind: Kind, code: FieldType, (before, value, after): (&str, &str, &str), late: bool) -> (Vec<u8>, TextPos, (u32, u32)) {
+    let mut d = Bare::new(at, &format!("{before}{after}"));
+    let (s, n) = (before.chars().count(), value.chars().count());
+    let [blue] = d.slot(s, "연락처", value, [r##"{"underline":true,"textColor":"#0000ff"}"##]);
+    let (plain, p) = (d.plain, d.para());
+    // 코드는 값의 마지막 두 글자를 품는다.
+    let (from, to) = (s + n - 2, s + n);
+    let slot = p.field_ranges[0].control_idx;
+    let (id, command) = match code {
+        FieldType::Hyperlink => (*b"%hlk", "http\\://example.com;1;0;0;"),
+        _ => (*b"%dte", "%Y-%m-%d"),
+    };
+    let inner = Field { field_type: code, ctrl_id: u32::from_be_bytes(id), field_id: 77, command: command.into(), ..Default::default() };
+    p.ctrl_data_records.resize(p.controls.len(), None);
+    p.controls.insert(slot + 1, Control::Field(inner));
+    p.ctrl_data_records.insert(slot + 1, None);
+    let mut range = p.field_ranges[0].clone();
+    (range.start_char_idx, range.end_char_idx, range.control_idx) = (from, to, slot + 1);
+    p.field_ranges.iter_mut().filter(|r| r.control_idx > slot).for_each(|r| r.control_idx += 1);
+    // 안쪽 필드가 먼저 끝난다. 읽을 때처럼 바깥 틀이 안의 표지 하나를 센다.
+    p.field_ranges[0].inner_slot_count = 1;
+    p.field_ranges.insert(0, range);
+    for (i, o) in p.char_offsets.iter_mut().enumerate() {
+        *o += if i >= to { 16 } else if i >= from { 8 } else { 0 };
+    }
+    p.char_count += 16;
+    let u = p.char_offsets[from];
+    p.char_shapes = vec![run(0, plain), run(u, blue), run(u + if late { 10 } else { 2 }, plain)];
+    let (o, start) = d.export(kind);
+    let again = open(&o);
+    assert_eq!(seen(again.core_for_test(), &start), (format!("{before}{value}{after}"), vec![value.into(), tail(value, 2)]), "만든 문서");
+    assert_eq!(codes(again.core_for_test(), &start), [(code, from, to)], "코드의 범위");
+    let p = para(again.core_for_test(), &start);
+    let ids = (p.char_shape_id_at(from).expect("코드 글"), p.char_shapes[0].char_shape_id);
+    assert_eq!(runs(again.core_for_test(), &start), [(0, ids.1), (u, ids.0), (u + if late { 10 } else { 2 }, ids.1)], "받은 구간");
+    (o, start, ids)
+}
+
+/// 글의 마지막 `n`글자.
+fn tail(text: &str, n: usize) -> String {
+    text.chars().skip(text.chars().count() - n).collect()
+}
+
+/// 누름틀이 아닌 필드의 종류와 범위.
+fn codes(core: &DocumentCore, p: &TextPos) -> Vec<(FieldType, usize, usize)> {
+    let p = para(core, p);
+    let other = |r: &rhwp::model::paragraph::FieldRange| match &p.controls[r.control_idx] {
+        Control::Field(f) if f.field_type != FieldType::ClickHere => Some((f.field_type, r.start_char_idx, r.end_char_idx)),
+        _ => None,
+    };
+    p.field_ranges.iter().filter_map(other).collect()
+}
+
+/// 값이 링크나 날짜 코드로 끝나면 값 끝에 친 글은 그 코드 밖, 틀 안이다. 그래서 코드 글의 모양을 잇지 않는다. 되돌리거나 조합하다 비우면 저장본은
+/// 받은 파일이다.
+#[test]
+fn typing_behind_a_code_that_ends_a_value_does_not_take_its_look() {
+    let mut all = Tally::default();
+    for (place, kind) in [At::Body, At::Cell].into_iter().flat_map(|place| KINDS.map(|kind| (place, kind))) {
+        for (code, form, late) in [
+            (FieldType::Hyperlink, ("", "주소", ""), false),
+            (FieldType::Hyperlink, ("연락처: ", "메일 주소", ""), false),
+            (FieldType::Hyperlink, ("연락처: ", "주소", " 로"), false),
+            (FieldType::Hyperlink, ("", "주소", ""), true),
+            (FieldType::Date, ("", "3월 1일", ""), false),
+            (FieldType::Date, ("날짜: ", "1일", " 까지"), false),
+        ] {
+            let name = format!("{place:?} {kind:?} {code:?} {form:?} {late}");
+            let made = std::panic::catch_unwind(|| ending_in_a_code(place, kind, code, form, late));
+            all.check(format!("{name} 만들기"), || drop(made.as_ref().map_err(|e| e.downcast_ref::<String>().cloned().unwrap_or_default()).unwrap()));
+            let Ok((o, p, (blue, plain))) = made else { continue };
+            let (before, value, after) = form;
+            let end = before.chars().count() + value.chars().count();
+            for (typed, compose) in [(&["가", "나"][..], false), (&[" (내선 12)"], false), (&["가", "나"], true)] {
+                all.check(format!("{name} {typed:?} 조합 {compose}"), || {
+                    let mut e = open(&o);
+                    let check = |core: &DocumentCore, n: usize, why: &str| {
+                        let q = para(core, &p);
+                        assert_eq!(codes(core, &p), [(code, end - 2, end)], "{why}: 코드의 범위");
+                        if !late {
+                            let ids: Vec<_> = (end - 2..q.text.chars().count()).map(|i| q.char_shape_id_at(i)).collect();
+                            let want: Vec<_> = [Some(blue); 2].into_iter().chain(std::iter::repeat_n(Some(plain), n + after.chars().count())).collect();
+                            assert_eq!(ids, want, "{why}: 코드 글, 친 글, 뒤글의 모양 {:?}", q.char_shapes);
+                        }
+                    };
+                    let mut n = 0;
+                    for (i, t) in typed.iter().enumerate() {
+                        if compose {
+                            e.compose(&at(&p, end + n), "ㅎ").expect("조합");
+                            e.compose(&at(&p, end + n), t).expect("조합");
+                            check(e.core_for_test(), n + t.chars().count(), "조합 중");
+                        }
+                        e.apply(&[insert(&p, end + n, t)], i as u64 * 10).expect("치기");
+                        n += t.chars().count();
+                        check(e.core_for_test(), n, "친 뒤");
+                    }
+                    check(open(&save(&mut e)).core_for_test(), n, "저장본");
+                    there_and_back(&mut e, &o, &p, &(format!("{before}{value}{}{after}", typed.concat()), vec![format!("{value}{}", typed.concat()), tail(value, 2)]));
+                });
+            }
+            all.check(format!("{name} 조합하다 비움"), || {
+                let mut e = open(&o);
+                let was = runs(e.core_for_test(), &p);
+                for t in ["ㅎ", "하", ""] {
+                    e.compose(&at(&p, end), t).expect("조합");
+                }
+                assert_eq!(runs(e.core_for_test(), &p), was, "비운 뒤의 구간");
+                assert!(save(&mut e) == o, "비운 저장본 = 받은 파일");
+            });
+        }
+    }
+    all.end();
+}
+
 fn runs(core: &DocumentCore, p: &TextPos) -> Vec<(u32, u32)> {
     para(core, p).char_shapes.iter().map(|r| (r.start_pos, r.char_shape_id)).collect()
 }
