@@ -66,7 +66,7 @@
     placeholder?: string;
     /** 찾기 방식에서 이름표 대신(바꾸기면 이름표 옆에) 보이는 차례 글('3 / 12', '없음', '…'). */
     count?: string;
-    /** 찾기 방식에서 막대 위에 작게 보이는 글줄(어디서 몇 곳을 찾았는지). */
+    /** 막대 아래에 작게 보이는 글줄: 찾기 방식에서 어디서 몇 곳을 찾았는지, 고치기 방식에서 AI를 끈 문서라는 것. */
     note?: string;
     /** 화면 읽기용 찾기 알림(aria-live). */
     live?: string;
@@ -262,7 +262,7 @@
         spellcheck="false"
       />
       <span id={hintId} class="sr-only">{guide}</span>
-      <span class="sr-only" aria-live="polite" data-testid="find-live">{live || (mode === 'edit' && sending ? sending.text : '')}</span>
+      <span class="sr-only" aria-live="polite" data-testid="find-live">{live || (mode !== 'edit' ? '' : (sending?.text ?? note))}</span>
       {#if replacing}<span class="chip">{replaceInfo.label}</span>{/if}
       {#if mode === 'find' && count !== ''}<span class="chip count" data-testid="find-count">{count}</span>
       {:else if mode === 'edit' && sending}<button class="chip send" data-testid="send-chip" aria-label={sending.label} title={sending.label} onclick={look} {@attach keep}>{sending.text}</button>
@@ -271,7 +271,7 @@
       <button class="enter" aria-label={mode === 'find' && !replacing ? '다음 찾기' : '보내기'} onclick={(e) => enter(1, e.timeStamp)} {@attach keep}>Enter</button>
     {/if}
   </div>
-  {#if variant === 'input' && mode === 'find' && note}<p class="where" data-testid="find-where">{note}</p>{/if}
+  {#if variant === 'input' && mode !== 'command' && note}<p class="where" data-testid="find-where">{note}</p>{/if}
 </div>
 
 <style>

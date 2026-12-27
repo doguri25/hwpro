@@ -111,6 +111,21 @@ describe('치는 동안 추리기', () => {
     expect(s.p.latest).toBeNull();
   });
 
+  test('AI를 끈 문서면 칠하지 않고 껐다고만 적어 둔다. 막대를 떠나거나 다른 문서로 가면 지운다', async () => {
+    const s = await setup();
+    s.backend.aiOff.add(s.docId);
+    await s.look('기한을 바꿔 줘');
+    expect([s.p.off, s.p.painted]).toEqual([true, null]);
+    s.p.want(null, false);
+    expect(s.p.off).toBe(false);
+    await s.look('기한을 바꿔 줘');
+    s.p.want(s.ask('기한을 바꿔 줘', { docId: 'd9' }), false);
+    expect(s.p.off).toBe(false);
+    s.backend.aiOff.clear();
+    await s.look('기한을 바꿔 줘');
+    expect([s.p.off, s.p.painted === null]).toEqual([false, false]);
+  });
+
   test('찾은 문단 묶음과 네모를 들고 있다. 못 찾았거나 거절되면 조용히 거둔다', async () => {
     const s = await setup();
     await s.look('기한을 바꿔 줘');

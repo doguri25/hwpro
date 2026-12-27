@@ -61,11 +61,14 @@ describe('InputBar 찾기·바꾸기', () => {
     expect(guideOf(target, input)).toBe(FIND_GUIDE);
   });
 
-  test('찾기 방식에서만 막대 아래 글줄이 보인다', () => {
+  test('막대 아래 글줄은 찾기와 고치기에서 보이고 명령에서는 보이지 않는다', () => {
     const note = '본문 9곳 · 머리말 1곳 · 다른 쪽 8곳';
     expect(byId(setup({ value: '"시험', count: '3 / 12', note }).target, 'find-where')?.textContent).toBe(note);
     expect(byId(setup({ value: '"시험" "검사"', count: '3 / 12', note }).target, 'find-where')?.textContent).toBe(note);
-    for (const props of [{ value: '"시험', note: '' }, { value: '굵게', note }]) expect(byId(setup(props).target, 'find-where')).toBeNull();
+    for (const props of [{ value: '"시험', note: '' }, { value: '굵게', note: '' }, { value: '/굵게', note }]) expect(byId(setup(props).target, 'find-where')).toBeNull();
+    // 고치기 방식의 글줄(AI를 끈 문서)은 딱지가 없으므로 화면 읽기로도 알린다.
+    const { target } = setup({ value: '굵게', note: '껐습니다' });
+    expect([byId(target, 'find-where')?.textContent, byId(target, 'find-live')?.textContent]).toEqual(['껐습니다', '껐습니다']);
   });
 
   test('find mode with empty count keeps the label', () => {

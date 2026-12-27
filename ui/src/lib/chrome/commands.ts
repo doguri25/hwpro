@@ -1,5 +1,5 @@
 // 입력 막대의 명령("/그림", "/굵게", "/표" 따위). 그림은 M3c, 글자·문단 모양은 M3d(이름 표는 format/formatCmds), 표는 M3e(table/tableCmds),
-// 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/업데이트`)과 표기 검사(`/검사`, K1)는 P0이
+// 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/업데이트`·`/ai`)과 표기 검사(`/검사`, K1)는 P0이
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
@@ -16,6 +16,7 @@ import { WORDS_TEXT } from '../settings/wordsText';
 import { UPDATE_TEXT } from '../update/updateText';
 import { isBlockCmdName } from '../markdown/blockKinds';
 import { TABLE_COMMANDS, isTableCmd, tableItemId, type TableGroup } from '../table/tableCmds';
+import { AI_TEXT } from '../ai/aiText';
 import type { CommandItem } from './commandList';
 import { OUTSIDE_TEXT } from '../docs/outsideText';
 import { RECENT_TEXT } from '../recent/recentText';
@@ -38,7 +39,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent' | 'ai';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -75,6 +76,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   기호: 'symbol',
   특수문자: 'symbol',
   최근: 'recent',
+  ai: 'ai',
 };
 
 export function isFeatureCommand(c: BarCommand): c is FeatureCommand {
@@ -264,6 +266,14 @@ export function pagesItem(): CommandItem {
 export function symbolItem(opts: { disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'symbol', name: '기호', alias: '특수문자', hint: '○ ※ → ① ㎡ 따위 넣기' };
   return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 명령 목록의 AI 줄(`/ai 끄기`·`/ai 켜기`). 문서를 고치지 않으므로 보기만 되는 문서에서도 켜져 있다(녹음 요약도 막는다). */
+export function aiItems(): CommandItem[] {
+  return [
+    { id: 'aiOff', name: 'ai 끄기', hint: AI_TEXT.offHint },
+    { id: 'aiOn', name: 'ai 켜기', hint: AI_TEXT.onHint },
+  ];
 }
 
 /** 명령 목록의 겉모습 줄(`/테마`·`/효과`). 문서를 고치지 않으므로 늘 켜져 있다. */

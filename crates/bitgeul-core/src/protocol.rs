@@ -205,11 +205,13 @@ pub enum ErrorCode {
     AiLimit,
     /// 한 번에 AI에 맡길 수 있는 양을 넘어 보내지 않았음.
     AiTooLong,
+    /// 이 문서에서는 AI를 껐음. 아무것도 보내지 않았다.
+    AiOff,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 81] = [
+    pub const ALL: [ErrorCode; 82] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -291,6 +293,7 @@ impl ErrorCode {
         ErrorCode::SaveRefused,
         ErrorCode::AiLimit,
         ErrorCode::AiTooLong,
+        ErrorCode::AiOff,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -377,6 +380,7 @@ impl ErrorCode {
             ErrorCode::SaveRefused => 78,
             ErrorCode::AiLimit => 79,
             ErrorCode::AiTooLong => 80,
+            ErrorCode::AiOff => 81,
         }
     }
 }
@@ -584,6 +588,7 @@ impl CmdError {
                 "AI 사용 한도에 닿았습니다. 잠시 뒤 다시 해 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요."
             }
             ErrorCode::AiTooLong => "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요.",
+            ErrorCode::AiOff => "이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

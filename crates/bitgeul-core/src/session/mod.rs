@@ -806,6 +806,7 @@ impl DocManager {
         if h.save.lock().force_verify_failure {
             return Err(ErrorCode::SaveRefused);
         }
+        self.carry_ai_off(id, &h.save, &bytes);
         save::write_copy(&target, expect.as_ref(), &bytes)?;
         let name = fsio::display_name(&target, &target);
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
@@ -932,6 +933,7 @@ impl DocManager {
         // 새 파일이 열리는지 먼저 본다. 열리지 않으면 지금 문서를 그대로 두고 그 까닭을 돌려준다.
         // 확인한 바이트를 그대로 연다(다시 읽으면 그 틈에 또 바뀔 수 있다).
         let read = self.check_new_file(&location.canonical)?;
+        self.carry_ai_off(id, &h.save, &read.bytes);
         #[cfg(any(test, feature = "testkit"))]
         if let Some(hook) = self.reload_gap_hook.lock().unwrap_or_else(|e| e.into_inner()).take() {
             hook(self);
@@ -945,6 +947,15 @@ impl DocManager {
         let summary = self.start_reopened(id, &new_shared, &new_save, Source::Read(read))?;
         self.preview.drop_doc(id);
         Ok(summary)
+    }
+
+    /// AI를 끈 문서의 글이 `bytes`인 파일로도 놓인다: 그 파일도 끈다.
+    fn carry_ai_off(&self, id: &str, doc: &SaveDoc, bytes: &[u8]) {
+        use sha2::{Digest, Sha256};
+        let old = self.ctx.rec_key(id, doc);
+        crate::ai::off::carry(&self.ctx.cfg.data_dir, old.as_deref(), || {
+            self.ctx.archive_info(Sha256::digest(bytes).into()).0.id
+        });
     }
 
     /// 새 파일을 읽고 열어 본다. 다른 스레드에서 하고 한도만큼만 기다린다(답이 없는 드라이브가 문서를 붙들지 않게).
@@ -1300,21 +1311,19 @@ impl DocManager {
     /// 임시 번호다(저장 스레드가 저장할 때마다 새 번호로 옮겨 적는다). 아직 여는 중이라 모르면 `None`.
     pub fn rec_key(&self, id: &str) -> Result<Option<crate::archive::ArchiveId>, ErrorCode> {
         let h = self.handle(id, None)?;
-        let mut g = h.save.lock();
-        if !g.new_doc {
-            return Ok(g.archive.as_ref().map(|i| i.id.clone()));
-        }
-        if g.rec_key.is_none() {
-            let sha = match &g.expect {
-                Some(e) => e.sha256,
-                None => {
-                    use sha2::{Digest, Sha256};
-                    Sha256::digest(format!("빛글 새 문서 {id} {}", self.ctx.now())).into()
-                }
-            };
-            g.rec_key = Some(crate::archive::archive_id(&sha));
-        }
-        Ok(g.rec_key.clone())
+        Ok(self.ctx.rec_key(id, &h.save))
+    }
+
+    /// 이 문서에서 AI를 껐는가(`ai_doc`). 끈 문서의 글과 녹음은 AI로 나가지 않는다.
+    pub fn ai_off(&self, id: &str) -> Result<bool, ErrorCode> {
+        let h = self.handle(id, None)?;
+        Ok(self.ctx.ai_off(id, &h.save))
+    }
+
+    /// 이 문서의 AI를 끄거나 켠다. 문서는 바뀌지 않는다. 아직 여는 중이면 `NotReady`, 적지 못하면 `WriteFailed`.
+    pub fn set_ai_off(&self, id: &str, off: bool) -> Result<(), ErrorCode> {
+        let h = self.handle(id, None)?;
+        crate::ai::off::set(&self.ctx.cfg.data_dir, off, || self.ctx.rec_key(id, &h.save))
     }
 
     /// 받은 원본 파일의 수정 시각(ms)과 크기. 없으면 `None`.
@@ -2260,6 +2269,7 @@ impl DocManager {
     /// 짜 둔 것을 그대로 보내고 제안을 받는다(`ai_suggest`). AI 스레드에 요청을 넘기고 답을 기다린다. 기다리는 동안 다른 명령
     /// (`doc_edit` 따위)은 막히지 않는다. 짠 뒤 문서가 바뀌었거나, 이미 보냈거나, 오래되어 버린 것이면 아무것도 보내지 않고 `AiStale`.
     /// 그만뒀으면(`ai_cancel`) 답을 버리고 `AiCancelled`, 기다리는 동안 문서가 바뀌었으면 버리고 `AiStale`.
+    /// 이 문서의 AI를 껐으면 `AiOff`(줄을 서 있는 동안 꺼도 보내지 않는다).
     /// 문서가 받지 못할 제안은 여기서 빼고 `dropped`에 센다(`ai_fit`). 남은 것이 없으면 `AiNotFound`.
     pub fn ai_send(
         &self,
@@ -2267,7 +2277,14 @@ impl DocManager {
         prep: &str,
         provider: Arc<dyn crate::ai::AiProvider>,
     ) -> Result<crate::ai::SuggestResp, ErrorCode> {
-        self.handle(id, None)?;
+        let h = self.handle(id, None)?;
+        let off = {
+            let (ctx, id, save) = (self.ctx.clone(), id.to_owned(), h.save.clone());
+            move || ctx.ai_off(&id, &save)
+        };
+        if off() {
+            return Err(ErrorCode::AiOff);
+        }
         // 번호표는 문서에 묻기 **앞에서** 뗀다: 큰 문서의 작업 줄을 기다리는 동안 그만둬도 보내지 않는다.
         let ticket = self.ai.issued.fetch_add(1, Ordering::SeqCst) + 1;
         let cancelled = self.ai.cancelled.clone();
@@ -2281,6 +2298,9 @@ impl DocManager {
         self.ai.submit(Box::new(move || {
             let r = if cancelled.load(Ordering::SeqCst) >= ticket {
                 Err(ErrorCode::AiCancelled)
+            } else if off() {
+                // 줄을 서 있는 동안 껐다.
+                Err(ErrorCode::AiOff)
             } else {
                 // 제공자의 패닉은 이 요청만 실패로 둔다(스레드는 다음 요청을 받는다).
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.send(&ready)))

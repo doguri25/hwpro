@@ -241,3 +241,43 @@ test('찾지 못하면 까닭과 할 일을 알리고 아무것도 보내지 않
   await expect(bar(page)).toHaveValue('제출 기한을 다음 주로 바꿔 줘');
   expect(sent).toEqual([]);
 });
+
+test('/ai 끄기를 친 문서는 딱지도 칠도 없이 껐다고 알리고, 새로 열어도 꺼져 있다. /ai 켜기로 돌아온다', async ({ page, request, theme }) => {
+  test.slow(); // 문서를 두 번 연다.
+  await known(page);
+  const path = await workCopy(request, 'letter.hwpx', `send-off-${theme}`);
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '초');
+  const sent = sends(page);
+  const off = page.getByTestId('find-where');
+  await say(page, '/ai 끄기');
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('이 문서에서 AI를 껐습니다. 글과 녹음을 AI로 보내지 않습니다. 켜려면 /ai 켜기')).toBeVisible();
+  const quiet = async () => {
+    await say(page, '대상을 6학년으로 바꿔 줘');
+    await expect(off).toHaveText('이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기');
+    await read(page);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Shift+Enter');
+    await read(page);
+    await expect(chip(page)).toHaveCount(0);
+    await expect(paint(page)).toHaveCount(0);
+    await expect(sendCard(page)).toHaveCount(0);
+    await expect(bar(page)).toHaveValue('대상을 6학년으로 바꿔 줘');
+  };
+  await quiet();
+  await shot(page, `send-off-${theme}`);
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '초');
+  await quiet();
+  expect(sent).toEqual([]);
+  await say(page, '/ai 켜기');
+  await page.keyboard.press('Enter');
+  await say(page, '대상을 6학년으로 바꿔 줘');
+  await expect(chip(page)).toHaveText('1문단 보냄');
+  await expect(off).toHaveCount(0);
+  await read(page);
+  await page.keyboard.press('Enter');
+  await expect(answer(page)).toContainText('(고침)');
+  expect(sent).toHaveLength(1);
+});

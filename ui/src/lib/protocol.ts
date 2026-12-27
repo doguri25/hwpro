@@ -52,6 +52,8 @@ export const ERROR_CODES = [
   'AI_LIMIT',
   // 한 번에 AI에 맡길 수 있는 양을 넘어 보내지 않았음.
   'AI_TOO_LONG',
+  // 이 문서에서는 AI를 껐음. 아무것도 보내지 않았다.
+  'AI_OFF',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }

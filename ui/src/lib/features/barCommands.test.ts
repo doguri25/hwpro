@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { dropNoteItem, FEATURE_NAMES, isFeatureCommand, marginItems, noteItem, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, zoneToolItems, type FeatureCommand } from '../chrome/commands';
+import { aiItems, dropNoteItem, FEATURE_NAMES, isFeatureCommand, marginItems, noteItem, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, zoneToolItems, type FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
@@ -9,7 +9,8 @@ import { MD_FORMAT_NOTE, ODT_FORMAT_NOTE } from '../format/docCaps';
 import { NOT_EDITABLE_TEXT, type DocStatus, type Editability, type ZoneInfo } from '../protocol';
 import { FORMAT_COMMANDS } from '../format/formatCmds';
 import { TABLE_COMMANDS } from '../table/tableCmds';
-import type { RecStatus } from '../backend';
+import { BackendError, type RecStatus } from '../backend';
+import { AI_ERROR_TEXT, AI_TEXT } from '../ai/aiText';
 import { HISTORY_TEXT } from '../history/historyText';
 import { keyFeature, runFeature, type FeatureCtx, type FeatureLayerApi } from './barCommands';
 
@@ -63,6 +64,8 @@ describe('기능 명령 읽기', () => {
       ['/꼬리말', 'footer'],
       ['/검사', 'check'],
       ['/메모', 'memo'],
+      ['/ai', 'ai'],
+      ['/AI', 'ai'],
     ];
     for (const [text, kind] of want) {
       const c = parseCommand(text);
@@ -599,6 +602,55 @@ describe('/요약 (E3)', () => {
     const p = setup('done', info('패널'), [], null);
     expect(await run(p.c)).toBe(true);
     expect(p.summary.request).toHaveBeenCalledWith('패널');
+  });
+});
+
+describe('/ai 끄기·/ai 켜기', () => {
+  const ready = { docId: 'd1', name: 'a.hwp', status: { state: 'ready', editable: { editable: false, reason: 'PROTECTED' } } as unknown as DocStatus };
+  async function run(arg: string, over: Partial<FeatureCtx> = {}, was = false) {
+    let off = was;
+    const aiDoc = vi.fn(async (_: string, to?: boolean) => ({ off: (off = to ?? off) }));
+    const ai = { cancel: vi.fn(() => true) };
+    const { c, said } = ctx({ tab: ready, backend: { aiDoc } as unknown as FeatureCtx['backend'], ai, ...over });
+    const done = await runFeature({ kind: 'ai', arg }, c);
+    return { done, said, aiDoc, ai };
+  }
+
+  test('보기만 되는 문서도 끌 수 있고, 끄면 기다리던 부탁을 그만둔다', async () => {
+    let r = await run('끄기');
+    expect([r.done, r.said]).toEqual([true, [AI_TEXT.offDone]]);
+    expect(r.aiDoc).toHaveBeenCalledWith('d1', true);
+    expect(r.ai.cancel).toHaveBeenCalledWith('d1');
+    r = await run('켜기', {}, true);
+    expect([r.done, r.said]).toEqual([true, [AI_TEXT.onDone]]);
+    expect(r.aiDoc).toHaveBeenCalledWith('d1', false);
+    expect(r.ai.cancel).not.toHaveBeenCalled();
+  });
+
+  test('인자가 없으면 지금 어떤지 알린다. 모르는 말이면 쓰는 법을 알리고 아무것도 바꾸지 않는다', async () => {
+    let r = await run('');
+    expect([r.done, r.said, r.aiDoc.mock.calls]).toEqual([true, [AI_TEXT.isOn], [['d1']]]);
+    r = await run('', {}, true);
+    expect(r.said).toEqual([AI_ERROR_TEXT.AI_OFF]);
+    r = await run('살살');
+    expect([r.done, r.said, r.aiDoc.mock.calls]).toEqual([false, [AI_TEXT.offUsage], []]);
+  });
+
+  test('적지 못하면 껐다고 하지 않는다. 문서가 없으면 먼저 열라고 한다', async () => {
+    const aiDoc = vi.fn(async () => { throw new BackendError({ code: 'WRITE_FAILED', message: '파일을 쓰지 못했습니다.' }); });
+    let r = await run('끄기', { backend: { aiDoc } as unknown as FeatureCtx['backend'] });
+    expect([r.done, r.said]).toEqual([false, [AI_TEXT.offFailed(true)]]);
+    r = await run('켜기', { backend: { aiDoc } as unknown as FeatureCtx['backend'] });
+    expect([r.done, r.said]).toEqual([false, [AI_TEXT.offFailed(false)]]);
+    for (const tab of [null, { ...ready, status: { state: 'opening', elapsedMs: 0, stage: 'reading' } as unknown as DocStatus }]) {
+      r = await run('끄기', { tab });
+      expect([r.done, r.said, r.aiDoc.mock.calls]).toEqual([false, [AI_TEXT.offNoDoc], []]);
+    }
+  });
+
+  test('명령 목록의 두 줄은 명령으로 읽힌다', () => {
+    expect(aiItems().map((i) => parseCommand(i.name))).toEqual([{ kind: 'ai', arg: '끄기' }, { kind: 'ai', arg: '켜기' }]);
+    expect(filterItems(aiItems(), '/ai').map((i) => i.id)).toEqual(['aiOff', 'aiOn']);
   });
 });
 

@@ -16,6 +16,7 @@ pub mod edits;
 #[cfg(any(test, feature = "testkit", debug_assertions))]
 pub mod fake;
 pub mod mask;
+pub mod off;
 pub mod pick;
 pub mod ready;
 pub mod request;

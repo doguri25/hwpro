@@ -4354,6 +4354,19 @@ export class FakeBackend implements AppBackend {
 
   // ---- 첫 바퀴 D3 말로 고치기: 개발 서버의 가짜 제공자와 같은 꼴(고칠 문단마다 고른 글 뒤에 " (고침)"을 붙이는 제안). ----
   /** 다음 `ai_prepare`나 `ai_suggest`를 이 코드로 거절한다(시험 손잡이). 문구는 핵심부 표가 아니라 코드 이름만 싣는다. */
+  /** AI를 끈 문서. */
+  aiOff = new Set<DocId>();
+  private refuseOff(docId: DocId | undefined): void {
+    if (docId !== undefined && this.aiOff.has(docId)) throw new BackendError({ code: 'AI_OFF', message: '이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기' });
+  }
+  async aiDoc(docId: DocId, off?: boolean): Promise<{ off: boolean }> {
+    return this.request('ai_doc', { docId, ...(off === undefined ? {} : { off }) }, docId, () => {
+      if (off === true) this.aiOff.add(docId);
+      if (off === false) this.aiOff.delete(docId);
+      return { off: this.aiOff.has(docId) };
+    });
+  }
+
   prepareRejects: ErrorCode[] = [];
   aiRejects: ErrorCode[] = [];
   /** 다음 `ai_prepare`의 답을 고쳐 준다(시험 손잡이). */
@@ -4370,6 +4383,7 @@ export class FakeBackend implements AppBackend {
     return this.request('ai_prepare', { docId, ...at }, docId, (_e, m) => {
       if (m.viewOnly) throw fail('NOT_EDITABLE');
       if (prompt.trim() === '') throw fail('BAD_ARGS');
+      this.refuseOff(docId);
       const reject = this.prepareRejects.shift();
       if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
       if (typing && m.compose) throw staleAi();
@@ -4417,6 +4431,7 @@ export class FakeBackend implements AppBackend {
 
   async aiSuggest(docId: DocId, prepId: string): Promise<AiSuggestion> {
     return this.request('ai_suggest', { docId, prepId }, docId, (_e, m) => {
+      this.refuseOff(docId);
       const prep = this.preps.get(prepId);
       this.preps.delete(prepId);
       if (!prep || prep.docId !== docId || prep.revision !== m.revision) throw staleAi();
@@ -4452,6 +4467,7 @@ export class FakeBackend implements AppBackend {
     if (this.recNow?.recId === recId || this.recFinishing === recId) throw new BackendError({ code: 'REC_BUSY', message: '이미 녹음 중입니다.' });
     const lines = this.recTexts.get(recId) ?? [];
     if (lines.length === 0) throw fail('NO_TRANSCRIPT');
+    if (again || !this.recSummed.has(recId)) this.refuseOff(this.recDone.find((r) => r.recId === recId)?.docId);
     this.recSummed.add(recId);
     const at = (n: number) => (n < lines.length ? [{ line: n, startMs: lines[n].startMs }] : []);
     return {

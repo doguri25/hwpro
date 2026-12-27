@@ -30,6 +30,9 @@
 //!   `ai_cancel`로 그만두면 `AI_CANCELLED`.
 //!   받은 제안은 모두 문서에 넣을 수 있는 것이다. 문서와 맞지 않거나 잠긴 곳을 건드리는 제안은 빼고 `dropped`에 센다. 한 번에 50곳까지 살피고, 넘어서 살피지 않은 수는 `more`다. 모두 빠졌으면
 //!   `AI_NOT_FOUND`, AI가 고칠 것이 없다고 답했으면 `changes`가 비고 `note`에 까닭이 있다.
+//! - `ai_doc { docId, off? }` → `{ off }`. 이 문서의 AI를 끄거나(`true`) 켜고(`false`), 없으면 지금 값만 준다. 끈 문서에서는 `ai_prepare`와
+//!   `ai_suggest`, 그 문서에서 한 녹음의 `ai_summarize`가 보내지 않고 `AI_OFF`다(키가 있는지보다 먼저 본다). 문서 파일에는 적지 않는다
+//!   (`crate::ai::off`). 여는 중이면 `NOT_READY`, 적지 못하면 `WRITE_FAILED`.
 //! - `ai_cancel { target? }` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
 //!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만. 다른 값은 `BAD_ARGS`.
 //! - 요청 말(`prompt`)은 앞뒤 공백을 지운 뒤 1~2000자. 없으면 `BAD_ARGS`, 넘으면 `AI_TOO_LONG`. 문서 글·요청 말·키는 로그에 찍지 않는다.
@@ -38,6 +41,7 @@
 //! - `ai_summarize { recId, again? }` → `SummaryResp { recId, summary, decisions: [{ text, sources: [{ line, startMs }], grounded }],
 //!   todos: [{ text, owner?, due?, sources, grounded }] }`. 받아 적은 글만 가려서 보낸다(소리는 보내지 않는다).
 //!   같은 전사로 만들어 둔 `summary.json`이 있고 `again`이 아니면 보내지 않고 그것을 준다(키가 없어도 된다).
+//!   AI를 끈 문서의 녹음도 그렇다(보내지 않으므로).
 //!   만든 뒤 사용자가 글을 고쳤으면(`rec_edit`) 그래도 그것을 주고 `stale: true`를 붙인다.
 //! - 거절: 번호 꼴이 틀리면 `BAD_ARGS`(경로를 짜기 전), 그 녹음 폴더에 아직 쓰고 있으면(녹음 중·멈추는 중·멈춘 뒤 받아 적기
 //!   마무리 중) `REC_BUSY`, 받아 적은 글이 없으면 `NO_TRANSCRIPT`, 20만 자를 넘으면 `BAD_ARGS`, 앞 요약이 아직 돌고 있으면
@@ -50,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Core;
-use crate::ai::{summary, AiProvider, ClaudeProvider, KeyCheck, SummaryReq};
+use crate::ai::{off, summary, AiProvider, ClaudeProvider, KeyCheck, SummaryReq};
 use crate::protocol::{CmdError, ErrorCode, TextPos};
 use crate::rec::{read_transcript, store};
 use crate::secret::{wipe, SecretKey};
@@ -67,6 +71,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "secret_set" => secret_set(core, args),
         "secret_delete" => secret_delete(core, args),
         "secret_test" => secret_test(core, args),
+        "ai_doc" => ai_doc(core, args),
         "ai_prepare" => ai_prepare(core, args),
         "ai_suggest" => ai_suggest(core, args),
         "ai_summarize" => ai_summarize(core, args),
@@ -192,6 +197,23 @@ fn secret_test(core: &Core, args: Value) -> Result<Value, CmdError> {
     super::json(&Tested { state })
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocArgs {
+    doc_id: String,
+    #[serde(default)]
+    off: Option<bool>,
+}
+
+fn ai_doc(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: DocArgs = super::parse(args)?;
+    if let Some(off) = a.off {
+        core.docs.set_ai_off(&a.doc_id, off).map_err(CmdError::new)?;
+    }
+    let off = core.docs.ai_off(&a.doc_id).map_err(CmdError::new)?;
+    Ok(serde_json::json!({ "off": off }))
+}
+
 /// `ai_prepare`의 인자. 요청 말이 있으므로 `Debug`를 붙이지 않는다.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,6 +248,9 @@ fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
         0 => return Err(CmdError::new(ErrorCode::BadArgs)),
         n if n > PROMPT_MAX_CHARS => return Err(CmdError::new(ErrorCode::AiTooLong)),
         _ => {}
+    }
+    if core.docs.ai_off(&a.doc_id).map_err(CmdError::new)? {
+        return Err(CmdError::new(ErrorCode::AiOff));
     }
     // 물어야만 알 수 있으면(`None`) 사람이 시킨 일은 이어 가고 보낼 때 읽는다. 치는 동안에는 없는 것으로 본다.
     match provider(core).has_key() {
@@ -289,6 +314,19 @@ fn summarize(core: &Core, a: SummarizeArgs) -> Result<summary::SummaryResp, Erro
         if let Some(saved) = summary::load(&dir, &req) {
             return Ok(saved);
         }
+    }
+    let doc = || store::read_meta(&dir).and_then(|m| m.archive_id);
+    let mut key = doc();
+    loop {
+        if off::is_off(&cfg.data_dir, key.as_deref()) {
+            return Err(ErrorCode::AiOff);
+        }
+        // 묻는 사이 새 문서가 저장되어 번호가 바뀌었으면 다시 본다.
+        let now = doc();
+        if now == key {
+            break;
+        }
+        key = now;
     }
     let mut resp = lane.run(ticket, req.clone(), provider(core))?;
     let _one = store::text_lock();

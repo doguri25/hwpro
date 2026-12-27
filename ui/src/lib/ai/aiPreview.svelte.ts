@@ -63,6 +63,8 @@ export class AiPreview {
   /** 칠한 문단을 담은 가장 새 답. 문단이 같으면 칠은 두고 이것만 바뀐다: 요청 말에서 가린 수는 치는 대로 달라진다. */
   latest = $state.raw<AiReady | null>(null);
   card = $state.raw<SendCardState | null>(null);
+  /** 물어보니 AI를 끈 문서였다. */
+  off = $state(false);
 
   private readonly now: () => number;
   private readonly timers: Timers;
@@ -105,12 +107,14 @@ export class AiPreview {
     this.composing = composing;
     if (!ask) {
       this.last = null;
+      this.off = false;
       this.halt();
       if (!this.card) this.paint(null);
       return;
     }
     if (this.last && (this.last.docId !== ask.docId || this.last.revision !== ask.revision)) {
       this.gen++;
+      this.off &&= this.last.docId === ask.docId;
       this.paint(null);
     }
     if (!same(this.last, ask)) {
@@ -147,13 +151,16 @@ export class AiPreview {
 
   private async ask({ docId, prompt, revision, from, to }: PreviewAsk, gen: number): Promise<void> {
     let ready: AiPrepared | null = null;
+    let off = false;
     try {
       ready = await this.backend.aiPrepare(docId, prompt, { ...(from ? { from } : {}), ...(to ? { to } : {}), typing: true });
     } catch (e) {
       // 키가 없거나 문서가 앞서 나갔다. 치는 동안에는 알리지 않는다.
       if (!(e instanceof BackendError)) throw e;
+      off = e.code === 'AI_OFF';
     }
     if (gen !== this.gen) return;
+    this.off = off;
     if (ready?.state !== 'ready' || ready.revision !== revision) return this.paint(null);
     await this.show(docId, ready, gen);
   }

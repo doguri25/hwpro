@@ -52,6 +52,15 @@ export const AI_TEXT = {
   moreLeft: (n: number) => `아직 보지 않은 제안이 ${n}곳 있습니다. 남은 곳을 골라 다시 부탁해 주세요.`,
   /** 빈칸만 넣는 곳의 딱지. */
   space: '빈칸',
+  // ---- 문서마다 AI 끄기 (`/ai 끄기`) ----
+  offHint: '이 문서의 글과 녹음을 AI로 보내지 않기',
+  onHint: '이 문서에서 다시 AI 쓰기',
+  offDone: '이 문서에서 AI를 껐습니다. 글과 녹음을 AI로 보내지 않습니다. 켜려면 /ai 켜기',
+  onDone: '이 문서에서 다시 AI를 쓸 수 있습니다.',
+  isOn: '이 문서에서는 AI를 쓸 수 있습니다. 끄려면 /ai 끄기',
+  offUsage: '/ai 끄기나 /ai 켜기로 적어 주세요.',
+  offNoDoc: '먼저 문서를 여세요.',
+  offFailed: (off: boolean) => `AI를 ${off ? '끄지' : '켜지'} 못했습니다. 디스크 공간과 권한을 확인하고 다시 해 주세요.`,
   // ---- 보낼 글 보기 ----
   /** 막대의 딱지. 커서가 있는 문단 하나면 그렇게 적는다. */
   chip: (r: AiReady) => (r.kind === 'caret' && r.parts.length === 1 ? '커서 문단 보냄' : `${count(r.parts.length)}문단 보냄`) + (r.masked ? ` · 가림 ${count(r.masked)}곳` : ''),
@@ -110,6 +119,7 @@ export const AI_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   AI_NOT_FOUND: 'AI 제안을 문서에 넣을 수 없어 버렸습니다. 고칠 곳을 다시 선택하고 적어 주세요.',
   // 보내기 전에 핵심부가 거른 것: 고른 글이 모두 잠겼다.
   PART_LOCKED: '고른 곳은 원본 서식을 지키려고 잠겨 있어 고칠 수 없습니다. 다른 곳을 선택해 주세요.',
+  AI_OFF: '이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기',
   AI_STALE: AI_TEXT.stale,
   AI_CANCELLED: AI_TEXT.cancelled,
 };

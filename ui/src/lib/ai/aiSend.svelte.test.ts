@@ -44,6 +44,9 @@ async function open(paras = PARAS, { known = true, edit = 2 } = {}) {
   const settle = async () => {
     await s.flush(230);
     await s.calm();
+    // 그려졌다는 것은 다음 그림 뒤에 알려진다.
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+    await s.calm();
   };
   const text = () => s.fake.textOf(docId).join('/');
   return { ...s, docId, sent, settle, text, was: text() };
@@ -439,3 +442,70 @@ function paraOf(s: TestApp, paint: HTMLElement): number {
   expect(Math.abs(para / FAKE_MODEL.lineHeight - Math.round(para / FAKE_MODEL.lineHeight))).toBeLessThan(0.05);
   return Math.round(para / FAKE_MODEL.lineHeight);
 }
+
+describe('문서마다 AI 끄기', () => {
+  const where = () => document.querySelector<HTMLElement>('[data-testid="find-where"]')?.textContent ?? null;
+  const command = async (s: Awaited<ReturnType<typeof open>>, text: string) => {
+    put(text);
+    enter();
+    await s.calm();
+  };
+
+  test('/ai 끄기면 딱지도 칠도 없이 까닭을 보이고, Enter로도 보내지 않는다. /ai 켜기면 그대로 돌아온다', async () => {
+    const s = await open();
+    await command(s, '/ai 끄기');
+    expect(bar().value).toBe('');
+    expect(document.body.textContent).toContain(AI_TEXT.offDone);
+    put('기한을 고쳐 줘');
+    await s.settle();
+    expect([chip(), paints().length, where()]).toEqual([null, 0, AI_ERROR_TEXT.AI_OFF]);
+    pass();
+    enter();
+    enter({ shiftKey: true });
+    await s.calm();
+    expect([s.sent(), !!sendCard(), bar().value]).toEqual([[], false, '기한을 고쳐 줘']);
+    // 알림이 같은 말을 하는 동안에는 막대 아래에 또 적지 않는다.
+    expect([s.notice(), where()]).toEqual([AI_ERROR_TEXT.AI_OFF, null]);
+    // 다른 문서는 그대로다. 그 문서의 막대에는 까닭도 뜨지 않는다.
+    const other = s.fake.addEditable('라.hwp', PARAS);
+    s.fake.emitDocsAdded([await s.fake.docStatus(other.docId)]);
+    await s.calm();
+    put('기한을 고쳐 줘');
+    await s.settle();
+    expect([chip(), where()]).toEqual(['1문단 보냄', null]);
+    expect(await s.fake.aiDoc(s.docId)).toEqual({ off: true });
+    s.fake.aiOff.add(other.docId);
+    await command(s, '/ai 켜기');
+    put('기한을 고쳐 줘');
+    await s.settle();
+    pass();
+    enter();
+    await s.calm();
+    expect(s.sent()).toHaveLength(1);
+    expect(s.fake.aiOff).toEqual(new Set([s.docId]));
+  });
+
+  test('답을 기다리는 동안 끄면 그 부탁을 그만두고, 늦게 온 답은 버린다', async () => {
+    const s = await open();
+    let come!: () => void;
+    const gate = new Promise<void>((r) => (come = r));
+    const suggest = s.fake.aiSuggest.bind(s.fake);
+    s.fake.aiSuggest = async (...a) => {
+      const r = suggest(...a);
+      await gate;
+      return r;
+    };
+    put('기한을 고쳐 줘');
+    await s.settle();
+    pass();
+    enter();
+    await s.calm();
+    expect(s.fake.calls.some((c) => c.name === 'ai_suggest')).toBe(true);
+    await command(s, '/ai 끄기');
+    expect(s.fake.calls.some((c) => c.name === 'ai_cancel')).toBe(true);
+    expect(document.body.textContent).toContain(AI_TEXT.offDone);
+    come();
+    await s.calm();
+    expect([!!answer(), s.text()]).toEqual([false, s.was]);
+  });
+});

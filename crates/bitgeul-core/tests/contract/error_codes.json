@@ -322,5 +322,9 @@
   {
     "code": "AI_TOO_LONG",
     "message": "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요."
+  },
+  {
+    "code": "AI_OFF",
+    "message": "이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기"
   }
 ]

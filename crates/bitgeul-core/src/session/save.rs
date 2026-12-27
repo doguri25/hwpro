@@ -617,6 +617,35 @@ impl SaveCtx {
         true
     }
 
+    /// 녹음과 AI 끔이 이 문서를 가리키는 번호([`super::DocManager::rec_key`]).
+    pub(crate) fn rec_key(&self, id: &str, doc: &SaveDoc) -> Option<ArchiveId> {
+        let mut g = doc.lock();
+        if !g.new_doc {
+            return g.archive.as_ref().map(|i| i.id.clone());
+        }
+        if g.rec_key.is_none() {
+            let sha = match &g.expect {
+                Some(e) => e.sha256,
+                None => Sha256::digest(format!("빛글 새 문서 {id} {}", self.now())).into(),
+            };
+            g.rec_key = Some(archive_id(&sha));
+        }
+        g.rec_key.clone()
+    }
+
+    /// 이 문서에서 AI를 껐는가(`ai::off`). 묻는 사이 저장되어 번호가 바뀌었으면 다시 본다.
+    pub(crate) fn ai_off(&self, id: &str, doc: &SaveDoc) -> bool {
+        let mut key = self.rec_key(id, doc);
+        loop {
+            let off = crate::ai::off::is_off(&self.cfg.data_dir, key.as_deref());
+            let now = self.rec_key(id, doc);
+            if off || now == key {
+                return off;
+            }
+            key = now;
+        }
+    }
+
     /// 열 때(작업 스레드): 이 바이트의 보관함 번호와 받은 원본이 보관돼 있는지.
     pub(crate) fn archive_info(&self, sha: [u8; 32]) -> (ArchiveInfo, bool) {
         if let Some(id) = self.archive.lookup(&sha) {
@@ -999,7 +1028,7 @@ fn save_one(
     SaveOutcome::Saved { stamp, revision: snap.revision, history }
 }
 
-/// 새 문서를 저장했다: 녹음을 방금 쓴 파일의 번호로 옮겨 적는다. 이 파일을 나중에 열면 그 번호다.
+/// 새 문서를 저장했다: 녹음과 AI 끔을 방금 쓴 파일의 번호로 옮겨 적는다. 이 파일을 나중에 열면 그 번호다.
 /// 결과를 `SaveDoc`에 적기 전에(`expect`가 앞선 파일의 지문일 때) 부른다.
 pub(crate) fn relink_new_doc(ctx: &SaveCtx, doc: &SaveDoc, stamp: &DiskStamp) {
     let now = archive_id(&stamp.sha256);
@@ -1007,10 +1036,14 @@ pub(crate) fn relink_new_doc(ctx: &SaveCtx, doc: &SaveDoc, stamp: &DiskStamp) {
         let g = doc.lock();
         g.rec_key.clone().or_else(|| g.expect.as_ref().map(|e| archive_id(&e.sha256)))
     };
-    if let Some(old) = old.filter(|old| *old != now) {
-        crate::rec::store::relink(&ctx.cfg.data_dir, &old, &now);
-    }
-    doc.update(|g| g.rec_key = Some(now));
+    let Some(old) = old.filter(|old| *old != now) else {
+        return doc.update(|g| g.rec_key = Some(now));
+    };
+    let dir = &ctx.cfg.data_dir;
+    crate::ai::off::relink(dir, &old, &now, || {
+        crate::rec::store::relink(dir, &old, &now);
+        doc.update(|g| g.rec_key = Some(now.clone()));
+    });
 }
 
 /// 저장본 하나를 지난 모습으로 남기고(출처가 비었으면 직접 고침) 쌓인 것을 솎아 낸다. 같은 `doc_guard` 안에서
