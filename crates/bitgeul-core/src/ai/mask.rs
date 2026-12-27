@@ -210,6 +210,12 @@ fn placeholder_tokens(t: &str) -> Vec<String> {
 /// 가릴 구간 `(시작, 끝, 종류)`(글자 순번).
 type Span = (usize, usize, Kind);
 
+/// 전화번호가 있는가(보통 글의 규칙).
+pub(super) fn has_phone(text: &str) -> bool {
+    let c: Vec<char> = text.chars().collect();
+    find_spans(&c).iter().any(|s| s.2 == Kind::Phone)
+}
+
 /// 가릴 구간들(겹치지 않고 차례대로).
 fn find_spans(c: &[char]) -> Vec<Span> {
     let mut spans = email_spans(c);
