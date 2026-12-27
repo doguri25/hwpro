@@ -224,7 +224,7 @@ fn pdf_has_no_user_or_host_or_tmp_path() {
 }
 
 /// 빈 누름틀의 안내문은 찍지 않고 채운 값은 찍는다. 글꼴이 없는 기계에서는 글자가 윤곽선이라 글을 찾을 수 없으므로, 안내문만 다른 두
-/// 문서의 PDF가 같고 값만 다른 두 문서의 PDF가 다른 것으로 본다.
+/// 문서의 PDF가 같고 값만 다른 두 문서의 PDF가 다른 것으로 본다. 한글 글꼴이 없으면 한글은 모두 같은 네모로 그려지므로 글은 로마자로 쓴다.
 #[test]
 fn pdf_has_the_values_of_slots_but_not_their_guides() {
     let t = env();
@@ -241,11 +241,11 @@ fn pdf_has_the_values_of_slots_but_not_their_guides() {
             let v = export(&t, &id, Some("1")).unwrap();
             std::fs::read(t.dir.path().join(v["name"].as_str().unwrap())).unwrap()
         };
-        let empty = pdf("이름을 적으세요", "");
-        assert!(empty == pdf("소속과 자리를 적으세요", ""), "hwpx={hwpx}: 안내문이 PDF에 들어갔다");
-        let filled = pdf("이름을 적으세요", "홍길동");
-        assert!(filled != empty && filled != pdf("이름을 적으세요", "김철수"), "hwpx={hwpx}: 값이 PDF에 없다");
-        assert!(filled == pdf("소속과 자리를 적으세요", "홍길동"), "hwpx={hwpx}: 채운 틀의 안내문이 PDF에 들어갔다");
+        let empty = pdf("Type name", "");
+        assert!(empty == pdf("Type department", ""), "hwpx={hwpx}: 안내문이 PDF에 들어갔다");
+        let filled = pdf("Type name", "Hong");
+        assert!(filled != empty && filled != pdf("Type name", "Kim"), "hwpx={hwpx}: 값이 PDF에 없다");
+        assert!(filled == pdf("Type department", "Hong"), "hwpx={hwpx}: 채운 틀의 안내문이 PDF에 들어갔다");
     }
 }
 
