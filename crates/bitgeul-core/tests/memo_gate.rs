@@ -276,7 +276,16 @@ fn saved(out: &[u8], c: &Case, at: &TextPos, (start, end): (&TextPos, &TextPos),
         };
         add(s, "!! 목록에 자리나 글이 다른 메모", usize::from(!list.memos.iter().any(here)));
     }
-    add(s, "!! 다시 연 저장본에서 줄 배치가 달라진 문단", changed(&section_lines(again.core_for_test(), at.section), &was.lines));
+    // 파일에 줄이 없는 칸의 폭 값은 rhwp가 여는 차례에 따라 다르게 잰다. 메모 없이 내보내 다시 연 것도 똑같이 달라진 문단은 따로 센다.
+    let now = section_lines(again.core_for_test(), at.section);
+    let far = changed(&now, &was.lines);
+    let resaved = (far > 0).then(|| open_core(&open_core(&c.o).ok()?.export_hwpx_native().ok()?).ok()).flatten();
+    let resaved = resaved.map(|r| section_lines(&r, at.section));
+    let own = resaved.filter(|r| r.len() == now.len() && now.len() == was.lines.len()).map_or(far, |r| {
+        now.iter().zip(&was.lines).zip(&r).filter(|((now, was), r)| now != was && now != r).count()
+    });
+    add(s, "!! 다시 연 저장본에서 줄 배치가 달라진 문단", own);
+    add(s, "메모 없이 다시 저장해도 줄 배치가 똑같이 달라지는 문단", far - own);
     add(s, "!! 다시 연 저장본에서 글자 자리가 다름", usize::from(look_walk(again.core_mut_for_test(), &[at.section]) != was.look));
     match (&c.units, units(out)) {
         (Some(o), Some(x)) => {
