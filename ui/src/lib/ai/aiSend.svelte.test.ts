@@ -719,6 +719,28 @@ describe('문서마다 AI 끄기', () => {
     expect(s.notice()).toBe(`${AI_TEXT.isOn}. 다.hwp: ${AI_TEXT.offLost}`);
   });
 
+  test('끈 문서를 고치고 바로 닫을 때 끔을 적지 못했으면, 뒤에 남은 문서의 일로 읽히지 않게 이름을 붙인다', async () => {
+    const s = await open();
+    s.fake.aiOffLost.add(s.docId);
+    type(s.ta(), '새 ');
+    key(s.ta(), 'w', { ctrlKey: true, code: 'KeyW' });
+    await s.flush(600);
+    await s.calm();
+    expect(document.querySelector('[role="tablist"]')!.textContent).not.toContain('다.hwp');
+    expect(s.notice()).toBe(`다.hwp: ${AI_TEXT.offLost}`);
+  });
+
+  test('보고 있는 동안 뜬 알림도 이름을 붙여, 다른 문서로 옮긴 뒤에 그 문서의 일로 읽히지 않는다', async () => {
+    const s = await open();
+    s.fake.aiOffLost.add(s.docId);
+    type(s.ta(), '새 ');
+    await s.flush(2000);
+    await s.calm();
+    expect(s.notice()).toBe(`다.hwp: ${AI_TEXT.offLost}`);
+    s.go('나.hwp');
+    expect(s.notice()).toBe(`다.hwp: ${AI_TEXT.offLost}`);
+  });
+
   test('/ai만 치고 Enter를 누르면 켜져 있는지 보여 줄 뿐 끄지 않는다', async () => {
     const s = await open();
     const asked = () => s.fake.calls.filter((c) => c.name === 'ai_doc').map((c) => c.args);
