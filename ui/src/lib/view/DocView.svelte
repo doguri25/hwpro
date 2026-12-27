@@ -1187,14 +1187,15 @@
     if (m.page !== null && (m.page < first || m.page > last)) await centerPage(layout, m.page);
   }
 
-  /** 그 네모(찾은 곳 하나)가 보이게 스크롤한다. */
-  export function revealRects(rects: SelRect[]): void {
+  /** 그 네모(찾은 곳 하나)가 보이게 스크롤한다. `keep`이면 고른 칸 안의 것일 때 칸을 고른 채 둔다: 이어 하는 부탁도 그 칸들의 것이다. */
+  export function revealRects(rects: SelRect[], keep = false): void {
     reveals += 1;
     if (!scroller) return;
     const box = matchBoxes(places, rects).boxes[0];
     if (!box) return;
     // 다른 곳으로 옮겨 갔다: 앞서 고른 것이 보이지 않는 채 글쇠를 받지 않게 푼다.
-    dropPicks();
+    const { page, x, y } = rects[0];
+    if (!keep || !tables?.boxes().some((b) => b.page === page && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h)) dropPicks();
     // 쪽 아래의 각주가 입력 막대에 가리지 않게 한다.
     const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height, BOTTOM_PAD);
     if (next !== null) {

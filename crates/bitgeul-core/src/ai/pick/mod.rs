@@ -76,6 +76,8 @@ pub struct Found {
     pub label: Vec<usize>,
     /// 양이 많아 늘 내용을 보이고 보내야 한다.
     pub confirm: bool,
+    /// 가리켰지만 잠겨서 뺀 문단의 수.
+    pub locked: usize,
 }
 
 impl Found {
@@ -589,9 +591,10 @@ impl Picker<'_> {
     /// 잠긴 곳을 빼고 양을 본다.
     fn finish(self, word: Option<String>, locked: &mut dyn FnMut(usize) -> bool) -> Result<Found, Miss> {
         let count = self.got.iter().flat_map(|p| &p.target).collect::<BTreeSet<_>>().len();
-        let (mut target, mut label) = (BTreeSet::new(), BTreeSet::new());
+        let (mut target, mut label, mut shut) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         for p in &self.got {
-            let open: Vec<usize> = p.target.iter().copied().filter(|&i| target.contains(&i) || !locked(i)).collect();
+            let (open, gone): (Vec<usize>, Vec<usize>) = p.target.iter().partition(|&i| target.contains(i) || !locked(*i));
+            shut.extend(gone);
             if open.is_empty() {
                 continue;
             }
@@ -611,6 +614,6 @@ impl Picker<'_> {
         if paras > MOST_PARAS || chars > MOST_CHARS {
             return Err(Miss::TooMany { count: paras });
         }
-        Ok(Found { confirm: self.kind == Kind::Whole || paras > FEW_PARAS || chars > FEW_CHARS, kind: self.kind, target, label })
+        Ok(Found { confirm: self.kind == Kind::Whole || paras > FEW_PARAS || chars > FEW_CHARS, kind: self.kind, target, label, locked: shut.len() })
     }
 }

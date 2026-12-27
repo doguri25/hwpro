@@ -441,6 +441,8 @@ export interface AiReady { state: 'ready'; prepId: string; revision: number;
   request: string;
   /** `parts`의 글자 수와 가린 곳의 수. */
   chars: number; masked: number;
+  /** 고칠 곳이지만 잠겨서 싣지 않은 문단의 수. */
+  locked: number;
   /** 양이 많다: 내용을 보이고 다시 물은 뒤에만 보낸다. */
   confirm: boolean }
 /** 고칠 곳을 추리지 못했다. `word`는 부탁하는 글에서 읽은 찾을 말. */
@@ -1431,7 +1433,7 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
   }
   return (
     v.state === 'ready' &&
-    hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'confirm']) &&
+    hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'locked', 'confirm']) &&
     isStr(v.prepId) &&
     isUint(v.revision) &&
     ['selection', 'cells', 'whole', 'sort', 'word', 'caret'].includes(v.kind as string) &&
@@ -1442,6 +1444,7 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
     isStr(v.request) &&
     isUint(v.chars) &&
     isUint(v.masked) &&
+    isUint(v.locked) &&
     isBool(v.confirm)
   );
 }

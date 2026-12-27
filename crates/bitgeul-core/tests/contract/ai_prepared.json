@@ -48,6 +48,7 @@
     "request": "문의를 〔전화2〕로 바꿔 줘",
     "chars": 7,
     "masked": 2,
+    "locked": 1,
     "confirm": false
   },
   {

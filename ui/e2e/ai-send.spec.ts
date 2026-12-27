@@ -549,4 +549,9 @@ test('표의 칸들을 고르고 적으면 그 칸들의 글만 나가고 고쳐
   await expect(answer(page)).toBeHidden();
   const cells = ['4학년', '정리', '5학년', '기록'];
   await expect.poll(() => lines(request, path)).toEqual(was.map((t) => (cells.includes(t) ? `${t} (고침)` : t)));
+  // 고른 칸은 그대로라, 이어 하는 부탁도 그 칸들의 것이다.
+  await expect(page.getByTestId('table-cell-sel')).toHaveCount(4);
+  await say(page, '더 짧게 고쳐 줘');
+  await expect(chip(page)).toHaveText('4문단 보냄');
+  await expect(page.getByTestId('send-part')).toHaveText(cells.map((t) => `${t} (고침)`));
 });

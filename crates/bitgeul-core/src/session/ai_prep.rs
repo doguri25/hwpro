@@ -49,6 +49,8 @@ pub(crate) struct Prep {
     pub ready: Ready,
     pub kind: AskKind,
     pub confirm: bool,
+    /// 잠겨서 싣지 않은 문단의 수.
+    pub locked: u32,
     /// 화면에 보일 문단들.
     pub parts: Vec<AiPart>,
 }
@@ -81,8 +83,9 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
             if paras.is_empty() {
                 Err(NotFound { why: MissWhy::Blank, word: None, count: None })
             } else {
+                let locked = paras.iter().filter(|p| p.locked).count() as u32;
                 let ready = Ready::cells(paras, &ask.request).map_err(failed)?;
-                Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Cells, confirm: false })
+                Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Cells, confirm: false, locked })
             }
         }
         (None, Some(from), Some(to)) if from != to => {
@@ -90,7 +93,7 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
             if ready.picks_only_a_masked_part() {
                 Err(NotFound { why: MissWhy::Masked, word: None, count: None })
             } else {
-                Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Selection, confirm: false })
+                Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Selection, confirm: false, locked: 0 })
             }
         }
         (None, from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
@@ -166,7 +169,7 @@ fn picked(
                     Kind::Word => AskKind::Word,
                     Kind::Caret => AskKind::Caret,
                 };
-                return Ok(Ok(Prep { ready, kind, confirm: found.confirm, parts }));
+                return Ok(Ok(Prep { ready, kind, confirm: found.confirm, locked: found.locked as u32, parts }));
             }
             Err(miss) => miss,
         }

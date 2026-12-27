@@ -852,7 +852,7 @@
 
   // ---- 첫 바퀴 D3 말로 고치기: 고른 채 막대에 그냥 적고 Enter → 제안 카드·종이 위 네모 → Enter 반영·Esc 닫기. ----
   const ai = new AiSession(backend, (text, ms, docId, tail = false) => say(text && ofDoc(docId, text), ms, tail), {
-    reveal: (rects) => docView?.revealRects(rects),
+    reveal: (rects) => docView?.revealRects(rects, true),
     waits: (docId) => (docId !== store.activeId ? 'away' : featureLayer?.holdsAi() ? 'behind' : null),
   });
   /** 제안 카드가 화면에 떠 있다(기다리는 중이면 false). */

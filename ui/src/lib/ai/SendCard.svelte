@@ -30,7 +30,9 @@
   const ready = $derived(card ? card.ready : (session.latest ?? of.ready));
   /** 고른 글이 문단의 일부면 따로 적는다(핵심부도 따로 한 번 더 보낸다). */
   const chosen = $derived(ready.selection !== ready.parts.filter((p) => p.role === 'target').map((p) => p.text).join('\n') ? ready.selection : '');
-  const why = $derived(card?.why === 'first' ? AI_TEXT.sendFirst : card?.why === 'many' ? AI_TEXT.sendMany : '');
+  const why = $derived(
+    [card?.why === 'first' ? AI_TEXT.sendFirst : card?.why === 'many' ? AI_TEXT.sendMany : '', ready.locked ? AI_TEXT.sendLocked(ready.locked) : ''].filter(Boolean).join(' '),
+  );
   /** 줄마다 문단 하나. 표의 값은 이름표를 앞에 붙여 한 줄로 적는다. 어느 값에도 붙지 않은 이름표는 제 줄에 적는다. */
   const rows = $derived.by(() => {
     const named = new Set(ready.parts.flatMap((p) => p.labels));

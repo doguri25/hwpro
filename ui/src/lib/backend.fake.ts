@@ -4414,7 +4414,7 @@ export class FakeBackend implements AppBackend {
         const all = [...parts.map((p) => p.text), mask(prompt.trim())].join('\n');
         const ready: AiReady = {
           state: 'ready', prepId, revision: m.revision, kind, parts, selection: mask(selection), request: mask(prompt.trim()),
-          chars: parts.reduce((n, p) => n + cpLen(p.text), 0), masked: all.split('〔').length - 1, confirm: parts.length > 12,
+          chars: parts.reduce((n, p) => n + cpLen(p.text), 0), masked: all.split('〔').length - 1, locked: 0, confirm: parts.length > 12,
         };
         this.ready.set(prepId, ready);
         return ready;

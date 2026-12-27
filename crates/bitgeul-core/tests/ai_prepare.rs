@@ -15,7 +15,7 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CellStep, ErrorCode, TextPos};
 use bitgeul_core::secret::{MemoryStore, Secret, SecretKey, SecretStore};
-use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, faint_fixture, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, many_fixture, odt_content_xml, zone_fixture, EditFixture};
+use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, faint_fixture, inner_hwp_fixture, inner_hwpx_fixture, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, many_fixture, odt_content_xml, zone_fixture, EditFixture};
 use serde_json::{json, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -363,6 +363,34 @@ fn picked_cells_send_only_those_cells() {
         assert_eq!(ask(&nowhere, [0, 0, 0, 0], "고쳐 줘"), Err(ErrorCode::BadPosition));
         assert_eq!(ask(&table, [1, 0, 0, 0], "고쳐 줘"), Err(ErrorCode::BadArgs));
         assert_eq!(e.ai.calls(), 3);
+    }
+}
+
+/// 고른 칸에 든 표의 글도 고른 것이다. 잠겨서 빠진 문단은 몇인지 말한다.
+#[test]
+fn picked_cells_take_the_tables_inside_and_count_locked_paragraphs() {
+    for (name, bytes) in [("글.hwp", inner_hwp_fixture()), ("글.hwpx", inner_hwpx_fixture())] {
+        let e = env();
+        let id = e.open(name, &bytes);
+        let ask = |[top, left, bottom, right]: [u32; 4]| {
+            let table = json!({ "section": 0, "para": 1, "cell": [], "control": 0 });
+            let range = json!({ "top": top, "left": left, "bottom": bottom, "right": right });
+            e.call("ai_prepare", json!({ "docId": id, "cells": { "table": table, "range": range }, "prompt": "더 짧게" }))
+        };
+        let words = |prep: &Value| texts(prep).into_iter().map(|(_, t)| t).collect::<Vec<_>>();
+        let prep = ask([0, 0, 1, 1]).unwrap();
+        assert_eq!((words(&prep), &prep["locked"]), (["칸1", "안칸", "칸2", "칸3"].map(str::to_owned).to_vec(), &json!(1)), "{name}");
+        assert_eq!(e.send(&id, &prep).unwrap()["changes"].as_array().unwrap().len(), 4);
+        assert_eq!(e.ai.last_user().unwrap(), shown(&prep));
+        assert_eq!(ask([1, 1, 1, 1]), Err(ErrorCode::PartLocked));
+        // 고르지 않은 요청도 같다.
+        let prep = e.ask(&id, "칸을 모두 고쳐 줘");
+        assert_eq!((words(&prep).contains(&"안칸".to_owned()), &prep["locked"]), (true, &json!(1)), "{name}");
+        // 제 글이 없고 표만 든 칸은 빈 칸이 아니다.
+        let at = |offset| TextPos { offset, ..cell(0) };
+        e.call("doc_edit", json!({ "docId": id, "cmds": [{ "kind": "DeleteRange", "from": at(0), "to": at(2) }] })).unwrap();
+        let prep = ask([0, 0, 0, 0]).unwrap();
+        assert_eq!((words(&prep), &prep["locked"]), (vec!["안칸".to_owned()], &json!(0)), "{name}");
     }
 }
 

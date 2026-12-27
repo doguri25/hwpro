@@ -350,11 +350,12 @@ fn limits_ask_instead_of_cutting() {
 #[test]
 fn locked_places_are_never_targets() {
     let doc = Doc::body(&["기한: 5월 1일", "기한: 5월 2일"]);
-    assert_eq!(doc.pick_at("기한을 5월 3일로", None, &[0]).unwrap().target, [1]);
+    let r = doc.pick_at("기한을 5월 3일로", None, &[0]).unwrap();
+    assert_eq!((r.target, r.locked), (vec![1], 1));
     assert_eq!(doc.pick_at("기한을 5월 3일로", None, &[0, 1]), Err(Miss::Locked { word: Some("기한".into()) }));
     let cells = Doc::body(&[]).grid(&["기한 | 5월 1일"]);
     let r = cells.pick_at("기한을 5월 3일로", None, &[0]).unwrap();
-    assert_eq!((r.target, r.label), (vec![1], vec![0]));
+    assert_eq!((r.target, r.label, r.locked), (vec![1], vec![0], 0));
     assert_eq!(cells.pick_at("기한을 5월 3일로", None, &[1]), Err(Miss::Locked { word: Some("기한".into()) }));
 }
 

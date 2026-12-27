@@ -666,15 +666,18 @@ describe('고른 칸에 부탁하기', () => {
   /** 표 문서에서 (1,1)부터 (2,2)까지 네 칸(E, F, H, I)을 끌어 고른다. */
   async function picked() {
     const s = await setup({ edit: 2, ask: 1 });
-    const init = (r: number, c: number) => ({ ...s.pointOf(r, c), button: 0, buttons: 1, bubbles: true, cancelable: true });
-    s.view().dispatchEvent(new PointerEvent('pointerdown', init(1, 1)));
-    window.dispatchEvent(new PointerEvent('pointermove', init(1, 1)));
-    window.dispatchEvent(new PointerEvent('pointermove', init(2, 2)));
-    window.dispatchEvent(new PointerEvent('pointerup', { ...init(2, 2), buttons: 0 }));
-    await s.calm();
+    const init = (at: [number, number]) => ({ ...s.pointOf(...at), button: 0, buttons: 1, bubbles: true, cancelable: true });
+    const drag = async (from: [number, number], to: [number, number]) => {
+      s.view().dispatchEvent(new PointerEvent('pointerdown', init(from)));
+      window.dispatchEvent(new PointerEvent('pointermove', init(from)));
+      window.dispatchEvent(new PointerEvent('pointermove', init(to)));
+      window.dispatchEvent(new PointerEvent('pointerup', { ...init(to), buttons: 0 }));
+      await s.calm();
+    };
+    await drag([1, 1], [2, 2]);
     const asked = () => s.fake.calls.filter((c) => c.name === 'ai_prepare').map((c) => c.args as Record<string, unknown>);
     const sent = () => s.fake.aiSent.map((r) => r.parts.map((p) => p.text));
-    return { ...s, asked, sent };
+    return { ...s, asked, sent, drag };
   }
   const range = { top: 1, left: 1, bottom: 2, right: 2 };
 
@@ -697,6 +700,60 @@ describe('고른 칸에 부탁하기', () => {
     expect(s.asked().at(-1)).toMatchObject({ cells: { range } });
     expect([s.sent(), !!sendCard()]).toEqual([[['E', 'F', 'H', 'I']], false]);
     expect(answer()?.textContent).toContain('AI 제안 1 / 4');
+  });
+
+  test('제안을 넘겨 보고 닫은 뒤에도 고른 칸이 남아, 이어 하는 부탁도 그 칸들의 것이다', async () => {
+    const s = await picked();
+    const again = async (prompt: string) => {
+      put(prompt);
+      enter({ shiftKey: true });
+      await s.calm();
+      const got = s.asked().at(-1);
+      pass();
+      enter();
+      await s.calm();
+      expect(answer()?.textContent).toContain('AI 제안 1 / 4');
+      return got;
+    };
+    await again('더 공손하게 고쳐 줘');
+    key(bar(), 'ArrowRight');
+    await s.calm();
+    expect(answer()?.textContent).toContain('AI 제안 2 / 4');
+    key(bar(), 'Escape');
+    await s.calm();
+    expect(await again('날짜를 모두 2027년으로 바꿔 줘')).toMatchObject({ cells: { range } });
+    key(bar(), 'Escape');
+    await s.calm();
+    // 기다리는 사이 다른 칸을 골랐으면 푼다: 제안은 거기 것이 아니다.
+    put('고쳐 줘');
+    enter({ shiftKey: true });
+    await s.calm();
+    let come!: () => void;
+    const gate = new Promise<void>((r) => (come = r));
+    const suggest = s.fake.aiSuggest.bind(s.fake);
+    s.fake.aiSuggest = async (...a) => suggest(...a).then((r) => gate.then(() => r));
+    pass();
+    enter();
+    await s.calm();
+    await s.drag([2, 1], [2, 2]);
+    expect(document.querySelectorAll('[data-testid="table-cell-sel"]')).toHaveLength(2);
+    come();
+    await s.calm();
+    expect(answer()?.textContent).toContain('AI 제안 1 / 4');
+    expect(document.querySelectorAll('[data-testid="table-cell-sel"]')).toHaveLength(0);
+  });
+
+  test('잠겨서 빠진 문단이 있으면 띠와 카드가 몇인지 말한다', async () => {
+    const s = await picked();
+    s.fake.onPrepared = (p) => (p.state === 'ready' ? { ...p, locked: 2 } : p);
+    put('더 공손하게');
+    await s.flush(230);
+    await s.calm();
+    expect(strip()?.textContent).toContain('잠긴 2문단은 빠졌습니다');
+    expect(document.querySelector('[data-testid="find-live"]')?.textContent).toBe('보낼 글 4문단. 잠긴 2문단은 빠졌습니다.');
+    enter({ shiftKey: true });
+    await s.calm();
+    expect(sendCard()?.querySelector('.why')?.textContent).toBe('잠긴 2문단은 빠졌습니다.');
   });
 
   test('Shift+Enter로 나갈 글을 보고 보낸다', async () => {

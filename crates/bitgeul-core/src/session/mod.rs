@@ -2296,7 +2296,8 @@ impl DocManager {
         let (revision, made) = self.call(id, None, |reply| Job::AiPrepare { ask, reply })?;
         Ok(match made {
             Err(ai_prep::NotFound { why, word, count }) => AiPrepared::Miss { why, word, count },
-            Ok(ai_prep::Prep { ready, kind, confirm, parts }) => AiPrepared::Ready {
+            Ok(ai_prep::Prep { ready, kind, confirm, locked, parts }) => AiPrepared::Ready {
+                locked,
                 revision,
                 kind,
                 chars: parts.iter().map(|p| p.text.chars().count() as u32).sum(),

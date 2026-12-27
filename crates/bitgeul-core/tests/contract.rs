@@ -423,6 +423,7 @@ fn ai_prepared() -> Vec<AiPrepared> {
             request: "문의를 〔전화2〕로 바꿔 줘".into(),
             chars: 7,
             masked: 2,
+            locked: 1,
             confirm: false,
         },
         AiPrepared::Miss { why: MissWhy::Many, word: Some("기한".into()), count: Some(37) },

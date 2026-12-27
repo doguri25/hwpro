@@ -790,6 +790,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
         request: text(),
         chars: 3,
         masked: 0,
+        locked: 0,
         confirm: false,
     };
     let fake = FakeProvider::new(FakeAnswer::Error(ErrorCode::AiOffline));
