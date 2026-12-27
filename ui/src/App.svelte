@@ -993,7 +993,7 @@
   }
 
   /** 고른 칸들이나 고른 글의 두 끝, 고르지 않았으면 커서만. 기다리는 동안 다른 문서로 갔을 수 있어 그 문서의 화면에 묻는다. */
-  function aiRange(docId: string, ed: EditorSession): Omit<AiAt, 'typing'> {
+  function aiRange(docId: string, ed: EditorSession): Omit<AiAt, 'typing' | 'bare'> {
     const cells = views.live[docId]?.pickedCells()?.cells;
     if (cells) return { cells };
     const r = ed.formatRange();
@@ -1076,7 +1076,7 @@
     const o = await ai.send(stripPrefix(card.prompt, 'edit'), {
       ...aiTarget(t, ed),
       made: card.ready,
-      may: (ready) => aiPreview.card === card && aiPreview.shows(ready),
+      may: (ready) => (aiPreview.card === card && aiPreview.shows(ready) ? 'go' : 'hold'),
       hold: (ready) => {
         if (aiPreview.card === card) aiPreview.open(t.docId, card.prompt, ready);
       },

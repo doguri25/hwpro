@@ -1,7 +1,7 @@
 <script lang="ts">
   // AI로 나갈 글을 한 글자도 빼지 않고 막대 바로 위에 적는다. 한 부품의 두 크기다.
   //   띠: 막대에 적는 동안 저절로 뜬다. 한눈에 다 들어 읽을 만큼 보였으면 막대의 Enter가 곧장 보낸다. 다 들지 않으면 앞부분만 보이고, Enter는
-  //       카드로 편다.
+  //       카드로 편다(고른 글이면 앞뒤 문단을 빼고 보낸다).
   //   카드: 보낼지 묻는다. 끝까지 보인 뒤에만 보낸다(`ReadDown`). 아래가 남았으면 Enter와 단추는 보내는 대신 아래로 넘긴다.
   // 다른 떠 있는 것보다 늘 위에 있다: 여기 보인 글만 보인 것으로 치기 때문이다(`stack.test.ts`). 초점은 막대의 입력칸에 남는다(이어 친 글은
   // 막대로 들어가고, 그러면 카드는 옛것이라 닫힌다). 카드일 때는 막대가 글쇠를 먼저 `hear`로 묻는다: Enter 보내기, Esc 돌아가기, ↑↓와
@@ -10,6 +10,7 @@
   import Announce from '../a11y/Announce.svelte';
   import { repeats } from '../heldKey';
   import type { AiPreview, Painted, SendCardState } from './aiPreview.svelte';
+  import { pickedOnly } from './aiSession.svelte';
   import { AI_TEXT, filled } from './aiText';
   import { FADE, ReadDown } from './readDown';
 
@@ -51,6 +52,8 @@
   let items = $state<HTMLElement>();
   /** 다 보였으면 null. 아니면 아래로 넘겨 볼 문단 수, 건너뛴 곳이 위에 있으면 -1. */
   let rest = $state<number | null>(null);
+  /** 띠에서 Enter가 하는 일. 다 보이지 않았으면 고른 문단만 보내거나 카드로 편다. */
+  const does = $derived(session.asks(ready) ? AI_TEXT.sendOpen : { go: AI_TEXT.sendOk, bare: AI_TEXT.sendBare, hold: AI_TEXT.sendOpen }[rest === null ? 'go' : pickedOnly(ready)]);
   let big = $state(false);
   /** 처음 그리기 전에 크기를 정한다. 그 전에는 아무것도 본 것이 아니다. */
   let sized = false;
@@ -203,7 +206,7 @@
   <header>
     <h2>{card ? AI_TEXT.sendTitle : AI_TEXT.stripTitle}</h2>
     <span class="size" data-testid="send-size">{AI_TEXT.sendSize(ready)}</span>
-    {#if !card}<span class="go" data-testid="send-go"><span class="keycap">Enter</span>{(rest === null || session.chosen(ready)) && !session.asks(ready) ? AI_TEXT.sendOk : AI_TEXT.sendOpen}</span>{/if}
+    {#if !card}<span class="go" data-testid="send-go"><span class="keycap">Enter</span>{does}</span>{/if}
   </header>
   {#if why}<p class="why">{why}</p>{/if}
   <div class="pane">

@@ -32,6 +32,8 @@ pub struct AiAsk {
     pub to: Option<TextPos>,
     /// 고른 칸들. 있으면 `from`과 `to`는 보지 않는다.
     pub cells: Option<CellSel>,
+    /// 고른 글에 앞뒤 문단을 붙이지 않는다. 화면이 그 문단을 다 보이지 못한 채 보내라는 말을 들었다.
+    pub bare: bool,
     /// 글을 치는 동안 화면이 저절로 묻는다. 문서도 운영체제도 건드리지 않는다.
     pub typing: bool,
 }
@@ -39,7 +41,7 @@ pub struct AiAsk {
 /// 요청 말은 `Debug`에 싣지 않는다.
 impl std::fmt::Debug for AiAsk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AiAsk").field("from", &self.from).field("to", &self.to).field("cells", &self.cells).field("typing", &self.typing).finish()
+        f.debug_struct("AiAsk").field("from", &self.from).field("to", &self.to).field("cells", &self.cells).field("bare", &self.bare).field("typing", &self.typing).finish()
     }
 }
 
@@ -89,11 +91,17 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
             }
         }
         (None, Some(from), Some(to)) if from != to => {
-            let ready = Ready::selected(&selected(kind, engine, from, to, &ask.request)?).map_err(failed)?;
-            if ready.picks_only_a_masked_part() {
-                Err(NotFound { why: MissWhy::Masked, word: None, count: None })
-            } else {
-                Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Selection, confirm: false, locked: 0 })
+            let miss = |why| Err(NotFound { why, word: None, count: None });
+            match Ready::selected(&selected(kind, engine, from, to, &ask.request)?, ask.bare) {
+                Err(ErrorCode::AiNotFound) => miss(MissWhy::NoTarget),
+                ready => {
+                    let ready = ready.map_err(failed)?;
+                    if ready.picks_only_a_masked_part() {
+                        miss(MissWhy::Masked)
+                    } else {
+                        Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Selection, confirm: false, locked: 0 })
+                    }
+                }
             }
         }
         (None, from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,

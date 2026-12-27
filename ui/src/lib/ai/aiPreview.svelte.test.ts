@@ -219,7 +219,7 @@ describe('보여 준 것만 나간다', () => {
     await s.c.pass(1);
     const seen = s.p.seen(s.c.now());
     expect(seen).not.toBeNull();
-    expect(s.p.may(s.docId, await s.fresh('기한을 바꿔 줘'), seen, false)).toBe(true);
+    expect(s.p.may(s.docId, await s.fresh('기한을 바꿔 줘'), seen, false)).toBe('go');
     // 화면이 멈춘 동안 누른 것은 늦게 온다: 누른 때로 가린다. 믿을 수 없는 때도 본 것으로 치지 않는다.
     expect(s.p.seen(s.c.now() - 100)).toBeNull();
     await s.c.pass(70_000);
@@ -235,9 +235,9 @@ describe('보여 준 것만 나간다', () => {
     s.p.want(s.ask('기한을 바꿔 줘'), false);
     await s.c.pass(PAUSE_MS);
     expect(s.p.painted).toBe(painted);
-    expect(s.p.may(s.docId, await s.fresh('기한을 바꿔 줘'), s.p.seen(s.c.now()), false)).toBe(true);
+    expect(s.p.may(s.docId, await s.fresh('기한을 바꿔 줘'), s.p.seen(s.c.now()), false)).toBe('go');
     // 옛 칠이 아직 떠 있는데 다른 곳을 가리키는 말로 고쳐 곧장 보냈다.
-    expect(s.p.may(s.docId, await s.fresh('장소를 바꿔 줘'), s.p.seen(s.c.now()), false)).toBe(false);
+    expect(s.p.may(s.docId, await s.fresh('장소를 바꿔 줘'), s.p.seen(s.c.now()), false)).toBe('hold');
     s.p.want(s.ask('장소를 바꿔 줘'), false);
     await s.c.pass(PAUSE_MS);
     expect(s.p.painted).not.toBe(painted);
@@ -260,10 +260,10 @@ describe('보여 준 것만 나간다', () => {
     const seen = s.p.seen(s.c.now());
     const ready = await s.fresh('연락처를 바꿔 줘');
     expect(ready.parts[0].text).toBe('연락처 〔전화1〕');
-    expect(s.p.may(s.docId, ready, seen, false)).toBe(true);
-    expect(s.p.may(s.docId, { ...ready, parts: [{ ...ready.parts[0], text: '연락처 〔전화1〕 끝' }] }, seen, false)).toBe(false);
-    expect(s.p.may(s.docId, { ...ready, parts: [{ ...ready.parts[0], role: 'label' }] }, seen, false)).toBe(false);
-    expect(s.p.may('d2', ready, seen, false)).toBe(false);
+    expect(s.p.may(s.docId, ready, seen, false)).toBe('go');
+    expect(s.p.may(s.docId, { ...ready, parts: [{ ...ready.parts[0], text: '연락처 〔전화1〕 끝' }] }, seen, false)).toBe('hold');
+    expect(s.p.may(s.docId, { ...ready, parts: [{ ...ready.parts[0], role: 'label' }] }, seen, false)).toBe('hold');
+    expect(s.p.may('d2', ready, seen, false)).toBe('hold');
   });
 
   test('고른 칸과 잘 보이지 않는 글이 든 고른 글은 띠에 다 보인 뒤에만 곧장 보낸다', async () => {
@@ -273,12 +273,35 @@ describe('보여 준 것만 나간다', () => {
     const ready = await s.fresh('기한을 바꿔 줘');
     const white: AiReady = { ...ready, kind: 'selection', parts: ready.parts.map((x) => ({ ...x, faint: true })) };
     for (const r of [{ ...ready, kind: 'cells' as const }, white]) {
-      expect([s.p.may(s.docId, r, null, false), s.p.may(s.docId, r, seen, false), s.p.may(s.docId, r, seen, true)]).toEqual([false, true, false]);
+      expect([s.p.may(s.docId, r, null, false), s.p.may(s.docId, r, seen, false), s.p.may(s.docId, r, seen, true)]).toEqual(['hold', 'go', 'hold']);
       expect(s.p.asks(r)).toBeNull();
     }
     // 추린 것은 잘 보이지 않는 글이 들었어도 띠에 보였으면 여느 때와 같다.
     known();
-    expect(s.p.may(s.docId, { ...white, kind: 'word' }, seen, false)).toBe(true);
+    expect(s.p.may(s.docId, { ...white, kind: 'word' }, seen, false)).toBe('go');
+  });
+
+  test('고른 글에 앱이 덧붙인 앞뒤 문단은 띠에 다 보인 뒤에만 나간다. 아니면 빼고 다시 짠다', async () => {
+    const s = await setup();
+    // 둘째 문단의 두 글자를 골랐다.
+    const ask = { docId: s.docId, prompt: '더 짧게', revision: 0, from: at(1), to: { ...at(1), offset: 2 } };
+    s.p.want(ask, false);
+    await s.c.pass(PAUSE_MS);
+    const ready = s.p.latest!;
+    expect([ready.kind, ready.parts.map((x) => x.role)]).toEqual(['selection', ['around', 'target', 'around']]);
+    const may = (r: AiReady, look = false) => s.p.may(s.docId, r, s.p.seen(s.c.now()), look);
+    // 띠에 다 들지 않으면 `drawn`이 불리지 않는다. 막 그려진 때도 본 것이 아니다.
+    await s.c.pass(READ_MS * 3);
+    expect(may(ready)).toBe('bare');
+    s.p.drawn(s.p.painted!);
+    await s.c.pass(READ_MS - 1);
+    expect(may(ready)).toBe('bare');
+    await s.c.pass(1);
+    expect([may(ready), may(ready, true)]).toEqual(['go', 'hold']);
+    // 본 뒤에 앞 문단이 바뀌었으면 그것은 보지 않은 글이다.
+    expect(may({ ...ready, parts: ready.parts.map((x, i) => (i === 0 ? { ...x, text: '바뀐 글' } : x)) })).toBe('bare');
+    // 뺀 묶음은 고른 문단뿐이라 곧장 나간다.
+    expect(may({ ...ready, parts: ready.parts.filter((x) => x.role === 'target') })).toBe('go');
   });
 
   test('카드가 떠 있는 동안에는 띠에서 본 것이 없다', async () => {
@@ -297,31 +320,31 @@ describe('보여 준 것만 나간다', () => {
     expect(s.p.seen(s.c.now())).not.toBeNull();
   });
 
-  test('처음 한 번, 많은 양, 보자고 한 것은 늘 카드다. 고른 글은 지금처럼 곧장 보낸다', async () => {
+  test('처음 한 번, 많은 양, 보자고 한 것은 늘 카드다. 고른 문단은 지금처럼 곧장 보낸다', async () => {
     const s = await setup();
     await s.look('기한을 바꿔 줘');
     const seen = s.p.seen(s.c.now());
     const ready = await s.fresh('기한을 바꿔 줘');
-    expect(s.p.may(s.docId, ready, seen, false)).toBe(false);
+    expect(s.p.may(s.docId, ready, seen, false)).toBe('hold');
     const chosen: AiReady = { ...ready, kind: 'selection' };
-    expect(s.p.may(s.docId, chosen, null, false)).toBe(true);
-    expect(s.p.may(s.docId, chosen, seen, true)).toBe(false);
+    expect(s.p.may(s.docId, chosen, null, false)).toBe('go');
+    expect(s.p.may(s.docId, chosen, seen, true)).toBe('hold');
     // 고른 글을 보낸 것은 고르지 않은 것을 본 것으로 치지 않는다.
     s.p.open(s.docId, '기한을 바꿔 줘', chosen);
     s.p.sent();
-    expect(s.p.may(s.docId, ready, seen, false)).toBe(false);
+    expect(s.p.may(s.docId, ready, seen, false)).toBe('hold');
     s.p.open(s.docId, '기한을 바꿔 줘', ready);
     expect(s.p.card?.why).toBe('first');
     s.p.sent();
     expect(s.p.card).toBeNull();
-    expect(s.p.may(s.docId, ready, seen, false)).toBe(true);
-    expect(s.p.may(s.docId, { ...ready, confirm: true }, seen, false)).toBe(false);
-    expect(s.p.may(s.docId, ready, seen, true)).toBe(false);
+    expect(s.p.may(s.docId, ready, seen, false)).toBe('go');
+    expect(s.p.may(s.docId, { ...ready, confirm: true }, seen, false)).toBe('hold');
+    expect(s.p.may(s.docId, ready, seen, true)).toBe('hold');
     // 다시 켜도 기억한다. 기억하지 못하는 곳이면 늘 카드다.
     const next = new AiPreview(s.backend, { now: s.c.now, timers: s.c.timers });
-    expect(next.may(s.docId, ready, seen, false)).toBe(true);
+    expect(next.may(s.docId, ready, seen, false)).toBe('go');
     localStorage.clear();
-    expect(new AiPreview(s.backend, { now: s.c.now, timers: s.c.timers }).may(s.docId, ready, seen, false)).toBe(false);
+    expect(new AiPreview(s.backend, { now: s.c.now, timers: s.c.timers }).may(s.docId, ready, seen, false)).toBe('hold');
   });
 });
 

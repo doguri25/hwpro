@@ -52,7 +52,7 @@ fn answer(changes: &[Change]) -> Arc<FakeProvider> {
 
 /// 고른 글로 짜서 보낸다.
 fn ask(m: &DocManager, id: &str, from: TextPos, to: TextPos, ai: Arc<dyn AiProvider>) -> Result<SuggestResp, ErrorCode> {
-    let ask = AiAsk { request: "고쳐 줘".into(), from: Some(from), to: Some(to), cells: None, typing: false };
+    let ask = AiAsk { request: "고쳐 줘".into(), from: Some(from), to: Some(to), cells: None, bare: false, typing: false };
     match m.ai_prepare(id, ask)? {
         AiPrepared::Ready { prep_id, .. } => m.ai_send(id, &prep_id, ai),
         miss => panic!("고른 글인데 추렸다: {miss:?}"),

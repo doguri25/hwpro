@@ -225,6 +225,57 @@ fn text_that_cannot_be_read_on_paper_is_flagged() {
     }
 }
 
+/// `bare`면 앱이 덧붙인 문단은 하나도 싣지 않는다: 앞뒤 문단과, 고른 범위의 끝이 닿았을 뿐 고른 글자가 없는 문단. 고른 글과 요청은 그대로다.
+#[test]
+fn a_bare_selection_takes_only_the_picked_paragraphs() {
+    let e = env();
+    let id = e.md(LETTER);
+    let ask = |from: TextPos, to: TextPos, bare: bool| {
+        let args = json!({ "docId": id, "from": from, "to": to, "prompt": "더 공손하게", "bare": bare });
+        e.call("ai_prepare", args).unwrap()
+    };
+    let (title, dear, due, call) = ("가정통신문", "학부모님께", "제출 기한은 12월 20일입니다.", "문의는 〔전화1〕이나 〔메일1〕로 <평일>에 해 주세요.");
+    let rows = |list: &[(&str, &str)]| -> Vec<(String, String)> { list.iter().map(|(r, t)| ((*r).into(), (*t).into())).collect() };
+    for (from, to, want, selection) in [
+        (body(2, 0), body(2, 2), rows(&[("around", dear), ("target", due), ("around", call)]), "제출"),
+        // Shift+↓: 끝이 다음 문단의 첫머리에 닿는다. 그 문단은 고른 것이 아니다.
+        (body(1, 0), body(2, 0), rows(&[("around", title), ("target", dear), ("around", due)]), dear),
+        // 앞 문단의 끝에서 골랐다. 거꾸로 골라도 같다.
+        (body(2, 2), body(0, 5), rows(&[("around", title), ("target", dear), ("target", due), ("around", call)]), "학부모님께\n제출"),
+    ] {
+        let full = ask(from.clone(), to.clone(), false);
+        assert_eq!((texts(&full), full["selection"].as_str()), (want.clone(), Some(selection)));
+        let bare = ask(from, to, true);
+        let targets: Vec<_> = want.into_iter().filter(|(role, _)| role == "target").collect();
+        assert_eq!((texts(&bare), bare["selection"].as_str(), bare["kind"].as_str()), (targets, Some(selection), Some("selection")));
+        assert_eq!(bare["request"], full["request"]);
+        e.send(&id, &bare).unwrap();
+        assert_eq!(e.ai.last_user().unwrap(), shown(&bare));
+    }
+    // 글자를 하나도 고르지 않았으면(문단 사이만 골랐다) 어디를 고칠지 모른다. 이웃 문단을 고칠 곳으로 보내지 않는다.
+    for bare in [false, true] {
+        assert_eq!(ask(body(1, 5), body(2, 0), bare), json!({ "state": "miss", "why": "noTarget" }));
+    }
+}
+
+/// 고른 글에 섞인 잠긴 문단은 앞뒤 글로만 나가므로, `bare`면 싣지 않는다.
+#[test]
+fn a_bare_selection_leaves_out_locked_paragraphs() {
+    for (name, bytes) in [("글.hwp", locked_hwp_fixture()), ("글.hwpx", locked_hwpx_fixture())] {
+        let e = env();
+        let id = e.open(name, &bytes);
+        let last = e.ask(&id, "문서 전체를 다듬어 줘")["parts"].as_array().unwrap().iter().map(|p| p["at"]["para"].as_u64().unwrap()).max().unwrap() as u32;
+        let ask = |bare: bool| {
+            let args = json!({ "docId": id, "from": body(0, 0), "to": body(last, 1), "prompt": "고쳐 줘", "bare": bare });
+            texts(&e.call("ai_prepare", args).unwrap())
+        };
+        let full = ask(false);
+        assert!(full.iter().any(|(role, t)| role == "around" && !t.is_empty()), "{name}: 잠긴 문단이 섞여 있다: {full:?}");
+        let want: Vec<_> = full.into_iter().filter(|(role, _)| role == "target").collect();
+        assert_eq!(ask(true), want, "{name}");
+    }
+}
+
 /// 고르지 않은 요청은 가리킨 문단만 나간다. 앞뒤 문단은 딸려 가지 않고, 표의 이름표는 고칠 수 없는 글로만 간다.
 #[test]
 fn only_the_pointed_paragraphs_go_out() {

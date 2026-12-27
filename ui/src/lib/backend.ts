@@ -316,12 +316,16 @@ export interface AiEdit {
   expect: string;
 }
 
-/** `ai_prepare`에 주는 자리: 커서나 고른 글의 한쪽 끝(`from`)과 다른 끝(`to`). `typing`: 글을 치는 동안 저절로 묻는다. */
+/**
+ * `ai_prepare`에 주는 자리: 커서나 고른 글의 한쪽 끝(`from`)과 다른 끝(`to`). `bare`: 고른 글에 앞뒤 문단을 붙이지 않는다. `typing`: 글을
+ * 치는 동안 저절로 묻는다.
+ */
 export interface AiAt {
   from?: TextPos;
   to?: TextPos;
   /** 고른 칸들. 있으면 핵심부는 `from`과 `to`를 보지 않는다. */
   cells?: CellSel;
+  bare?: boolean;
   typing?: boolean;
 }
 

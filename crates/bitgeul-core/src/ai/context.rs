@@ -155,9 +155,11 @@ pub fn check_size(paras: &[ParaText]) -> Result<(), ErrorCode> {
 }
 
 /// 고른 문단과 앞뒤 한 문단을 고른다. `from`·`to`가 가리키는 문단이 `paras`에 없거나, 차례가 거꾸로거나,
-/// 글자 순번이 문단 길이를 넘으면 `BAD_ARGS`, 한도를 넘으면 `AI_TOO_LONG`([`check_size`]). 잠긴 문단은 골랐어도 앞뒤
-/// 흐름(context)으로만 넣고, 고른 글이 모두 잠겼으면 `PART_LOCKED`.
-pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos) -> Result<Context, ErrorCode> {
+/// 글자 순번이 문단 길이를 넘으면 `BAD_ARGS`, 한도를 넘으면 `AI_TOO_LONG`([`check_size`]), 고른 글자가 하나도 없으면
+/// `AI_NOT_FOUND`. 잠긴 문단은 골랐어도 앞뒤 흐름(context)으로만 넣고, 고른 글이 모두 잠겼으면 `PART_LOCKED`.
+///
+/// `bare`면 흐름으로 넣는 것 없이 고칠 문단만 넣는다.
+pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos, bare: bool) -> Result<Context, ErrorCode> {
     let fr = ParaRef::of(from);
     let tr = ParaRef::of(to);
     let i = paras.iter().position(|p| p.at == fr).ok_or(ErrorCode::BadArgs)?;
@@ -169,24 +171,30 @@ pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos) -> Result<Context
     if from.offset > len(i) || to.offset > len(j) {
         return Err(ErrorCode::BadArgs);
     }
-    let lo = i.saturating_sub(1);
-    let hi = (j + 1).min(paras.len() - 1);
+    // 끝이 닿았을 뿐 고른 글자가 없는 문단은 고른 것이 아니다(Shift+↓는 다음 문단의 첫머리에서 끝난다).
+    let range = |k: usize| (if k == i { from.offset } else { 0 }, if k == j { to.offset } else { len(k) });
+    let grazed = |k: usize| len(k) > 0 && range(k).0 == range(k).1;
+    let first = i + usize::from(i < j && grazed(i));
+    let last = j - usize::from(i < j && grazed(j));
+    if (first..=last).all(|k| range(k).0 == range(k).1) {
+        return Err(ErrorCode::AiNotFound);
+    }
+    let (lo, hi) = if bare { (first, last) } else { (first.saturating_sub(1), (last + 1).min(paras.len() - 1)) };
     check_size(&paras[lo..=hi])?;
     let mut sent = Vec::with_capacity(hi - lo + 1);
     // 고른 글이 있는 문단 가운데 열린 것과 잠긴 것이 있는가.
     let (mut open, mut shut) = (false, false);
     for (k, p) in paras.iter().enumerate().take(hi + 1).skip(lo) {
-        let picked = (i..=j).contains(&k).then(|| {
-            let a = if k == i { from.offset } else { 0 };
-            let b = if k == j { to.offset } else { len(k) };
-            (a, b)
-        });
+        let picked = (first..=last).contains(&k).then(|| range(k));
         if picked.is_some_and(|(a, b)| a < b) {
             open |= !p.locked;
             shut |= p.locked;
         }
         let sel = picked.filter(|_| !p.locked);
         let target = sel.is_some();
+        if bare && !target {
+            continue;
+        }
         sent.push(Sent { label: p.at.label(), at: p.at.clone(), text: p.text.clone(), target, sel });
     }
     if shut && !open {
@@ -285,19 +293,19 @@ mod tests {
     fn locked_paragraph_is_never_a_target() {
         let mut paras: Vec<_> = (0..4).map(|k| p(k, &format!("문단{k}"))).collect();
         paras[1].locked = true;
-        let ctx = build(&paras, &paras[1].at.pos(0), &paras[2].at.pos(3)).unwrap();
+        let ctx = build(&paras, &paras[1].at.pos(0), &paras[2].at.pos(3), false).unwrap();
         let roles: Vec<_> = ctx.sent.iter().map(|s| (s.target, s.sel)).collect();
         assert_eq!(roles, vec![(false, None), (false, None), (true, Some((0, 3))), (false, None)]);
         assert_eq!(ctx.selected_text(), "문단2");
         // 열린 문단에는 고른 글이 없다: 고칠 것은 모두 잠겼다.
-        assert_eq!(build(&paras, &paras[1].at.pos(0), &paras[2].at.pos(0)), Err(ErrorCode::PartLocked));
-        assert_eq!(build(&paras, &paras[0].at.pos(3), &paras[1].at.pos(1)), Err(ErrorCode::PartLocked));
+        assert_eq!(build(&paras, &paras[1].at.pos(0), &paras[2].at.pos(0), false), Err(ErrorCode::PartLocked));
+        assert_eq!(build(&paras, &paras[0].at.pos(3), &paras[1].at.pos(1), true), Err(ErrorCode::PartLocked));
     }
 
     #[test]
     fn picks_selected_and_one_neighbor_each_side() {
         let paras: Vec<_> = (0..6).map(|k| p(k, &format!("문단{k}"))).collect();
-        let ctx = build(&paras, &paras[2].at.pos(1), &paras[3].at.pos(2)).unwrap();
+        let ctx = build(&paras, &paras[2].at.pos(1), &paras[3].at.pos(2), false).unwrap();
         let labels: Vec<_> = ctx.sent.iter().map(|s| (s.label.as_str(), s.target, s.sel)).collect();
         assert_eq!(
             labels,
@@ -315,9 +323,10 @@ mod tests {
     #[test]
     fn bad_selection_is_bad_args() {
         let paras = vec![p(0, "가나"), p(1, "다라")];
-        assert_eq!(build(&paras, &paras[1].at.pos(0), &paras[0].at.pos(0)), Err(ErrorCode::BadArgs));
-        assert_eq!(build(&paras, &paras[0].at.pos(3), &paras[0].at.pos(3)), Err(ErrorCode::BadArgs));
-        assert_eq!(build(&paras, &p(9, "").at.pos(0), &paras[0].at.pos(0)), Err(ErrorCode::BadArgs));
+        assert_eq!(build(&paras, &paras[1].at.pos(0), &paras[0].at.pos(0), false), Err(ErrorCode::BadArgs));
+        assert_eq!(build(&paras, &paras[0].at.pos(3), &paras[0].at.pos(3), false), Err(ErrorCode::BadArgs));
+        assert_eq!(build(&paras, &p(9, "").at.pos(0), &paras[0].at.pos(0), false), Err(ErrorCode::BadArgs));
+        assert_eq!(build(&paras, &paras[0].at.pos(2), &paras[1].at.pos(0), false), Err(ErrorCode::AiNotFound));
     }
 
     /// 지시문들은 1·2번만 다르다.
@@ -363,10 +372,12 @@ mod tests {
     /// 한도는 앞뒤 문단까지 센다. 넘으면 고를 곳을 줄이라고 말할 수 있게 잘못된 인자와 다른 코드를 준다.
     #[test]
     fn too_much_is_its_own_code() {
-        let ends = |paras: &[ParaText], i: usize, j: usize| build(paras, &paras[i].at.pos(0), &paras[j].at.pos(1)).map(|c| c.sent.len());
+        let cut = |paras: &[ParaText], i: usize, j: usize, bare| build(paras, &paras[i].at.pos(0), &paras[j].at.pos(1), bare).map(|c| c.sent.len());
+        let ends = |paras: &[ParaText], i, j| cut(paras, i, j, false);
         let many: Vec<_> = (0..=MAX_PARAS as u32).map(|k| p(k, "글")).collect();
         assert_eq!(ends(&many, 0, MAX_PARAS - 2), Ok(MAX_PARAS));
         assert_eq!(ends(&many, 0, MAX_PARAS - 1), Err(ErrorCode::AiTooLong));
+        assert_eq!(cut(&many, 0, MAX_PARAS - 1, true), Ok(MAX_PARAS));
         let mut long = vec![p(0, &"가".repeat(MAX_CHARS - 1)), p(1, "나")];
         assert_eq!(ends(&long, 1, 1), Ok(2));
         long[1].text.push('다');

@@ -810,7 +810,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
         format!("{ready:?} {:?}", ready.parts()),
         format!("{prepared:?}"),
         format!("{:?}", AiPrepared::Miss { why: MissWhy::Many, word: Some(text()), count: Some(2) }),
-        format!("{:?}", AiAsk { request: text(), from: Some(pos.clone()), to: None, cells: None, typing: true }),
+        format!("{:?}", AiAsk { request: text(), from: Some(pos.clone()), to: None, cells: None, bare: false, typing: true }),
         format!("{:?}", SuggestReq { paras: vec![para], from: pos.clone(), to: pos, prompt: text() }),
         format!("{edit:?}"),
         format!("{change:?}"),

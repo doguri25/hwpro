@@ -56,7 +56,8 @@ async function open(paras = PARAS, { known = true, edit = 2 } = {}) {
 }
 /** 띠나 카드에 적힌 문단 글과, 카드에 적힌 부탁하는 말. */
 const written = () => ({ parts: all('send-part'), request: all('send-request')[0] });
-const partsOf = (r: AiReady) => ({ parts: r.parts.map((p) => p.text), request: r.request });
+const sentParts = (r: AiReady) => r.parts.map((p) => p.text);
+const partsOf = (r: AiReady) => ({ parts: sentParts(r), request: r.request });
 
 beforeEach(() => localStorage.clear());
 
@@ -157,12 +158,27 @@ describe('보고 보내기', () => {
     expect(!!answer()).toBe(true);
     key(bar(), 'Escape');
     await s.calm();
-    // 카드를 거치지 않고 치자마자 친 Enter도 나간다. 고르지 않은 요청을 본 것으로 치지는 않는다.
+    // 카드를 거치지 않고 치자마자 친 Enter도 나간다. 앱이 덧붙인 앞뒤 글은 아직 보이지 않았으니 빼고 보낸다.
     put('더 짧게');
     enter();
     await s.calm();
-    expect([s.sent().length, !!answer()]).toEqual([2, true]);
-    expect(localStorage.getItem(FIRST_KEY)).toBeNull();
+    expect([s.sent().slice(1).map(sentParts), !!answer(), !!sendCard()]).toEqual([[['장소는 강당이다']], true, false]);
+    key(bar(), 'Escape');
+    await s.calm();
+    // 띠가 막 그려진 때도 그렇고, 다 보인 채 읽을 만큼 지난 뒤에는 앞뒤 글까지 나간다. 어느 쪽이든 Enter 한 번이다.
+    for (const [read, want] of [[false, ['장소는 강당이다']], [true, ['제출 기한은 3일이다', '장소는 강당이다', '문의 〔전화1〕']]] as const) {
+      put(`더 짧게 ${read}`);
+      await s.settle();
+      expect(all('send-go')[0]).toBe(`Enter${AI_TEXT.sendOk}`);
+      if (read) pass();
+      enter();
+      await s.calm();
+      expect([sentParts(s.sent().at(-1)!), !!answer(), !!sendCard()]).toEqual([want, true, false]);
+      key(bar(), 'Escape');
+      await s.calm();
+    }
+    // 고르지 않은 요청을 본 것으로 치지는 않는다.
+    expect([s.sent().length, localStorage.getItem(FIRST_KEY)]).toEqual([4, null]);
   });
 
   test('추리지 못하면 까닭을 알리고, 키가 없으면 딱지 없이 설정을 안내한다', async () => {
@@ -382,7 +398,8 @@ describe('보지 않은 것은 나가지 않는다', () => {
 
   test('종이에서 잘 보이지 않는 글은 띠에 적고 표시만 붙인다. 고른 글에 들었으면 띠에 보인 뒤에만 곧장 나간다', async () => {
     const s = await open();
-    s.fake.onPrepared = (r) => (r.state === 'ready' ? { ...r, parts: r.parts.map((p) => ({ ...p, faint: p.text === PARAS[0] })) } : r);
+    const white = (text: string) => void (s.fake.onPrepared = (r) => (r.state === 'ready' ? { ...r, parts: r.parts.map((p) => ({ ...p, faint: p.text === text })) } : r));
+    white(PARAS[0]);
     put('기한을 고쳐 줘');
     await s.settle();
     expect(rows()).toEqual([`${AI_TEXT.faint}${PARAS[0]}`]);
@@ -391,19 +408,27 @@ describe('보지 않은 것은 나가지 않는다', () => {
     await s.calm();
     expect([s.sent().length, !!sendCard()]).toEqual([1, false]);
     key(bar(), 'Escape');
-    // 고른 글은 멀쩡해도 함께 나가는 앞 문단에 들었다.
+    // 고른 글은 멀쩡하고 앱이 덧붙인 앞 문단에 들었으면, 그 문단을 빼고 나간다.
     s.pressBody(1);
     for (let i = 0; i < 2; i++) key(s.ta(), 'ArrowRight', { shiftKey: true });
     await s.calm();
     put('더 공손하게');
     enter();
-    await held(s, ['제출 기한은 3일이다', '장소는 강당이다', '문의 〔전화1〕'], 1);
+    await s.calm();
+    expect([s.sent().slice(1).map(sentParts), !!sendCard()]).toEqual([[['장소는 강당이다']], false]);
+    key(bar(), 'Escape');
+    await s.calm();
+    // 고른 글에 들었으면 고른 줄 모르는 글이다.
+    white(PARAS[1]);
+    put('더 짧게');
+    enter();
+    await held(s, ['제출 기한은 3일이다', '장소는 강당이다', '문의 〔전화1〕'], 2);
     key(bar(), 'Escape');
     await s.settle();
     pass();
     enter();
     await s.calm();
-    expect([s.sent().length, !!sendCard()]).toEqual([2, false]);
+    expect([s.sent().length, !!sendCard()]).toEqual([3, false]);
   });
 
   test('표의 값은 이름표를 앞에 붙여 한 줄로 적고, 어느 값에도 붙지 않은 이름표와 보이지 않는 글자도 빠뜨리지 않는다', async () => {
@@ -482,6 +507,21 @@ describe('보지 않은 것은 나가지 않는다', () => {
       enter();
       await s.calm();
       expect([s.sent().length, !!sendCard()]).toEqual([1, false]);
+      key(bar(), 'Escape');
+      await s.calm();
+      // 앱이 덧붙인 앞뒤 글이 있으면 다 보이지 않았으니 빼고 보내고, 띠가 그렇게 말한다. 아무리 오래 두어도 그렇다.
+      s.pressBody(3);
+      for (let i = 0; i < 9; i++) key(s.ta(), 'ArrowDown', { shiftKey: true });
+      await s.calm();
+      put('더 쉽게');
+      await s.settle();
+      expect([rest(), all('send-go')[0]]).toEqual(['아래로 8문단 더', `Enter${AI_TEXT.sendBare}`]);
+      expect([rows()[0], strip()!.textContent]).toEqual(['앞뒤 글기한 2', expect.not.stringContaining('기한 13')]);
+      pass();
+      pass();
+      enter();
+      await s.calm();
+      expect([sentParts(s.sent()[1]), !!sendCard()]).toEqual([Array.from({ length: 9 }, (_, i) => `기한 ${i + 3}`), false]);
     } finally {
       undo();
     }
@@ -532,12 +572,14 @@ describe('보지 않은 것은 나가지 않는다', () => {
     const s = await open(PARAS, { edit: 5 });
     let seed = 20261227;
     const dice = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
-    let sends = 0;
-    for (let i = 0; i < 200; i++) {
+    let [sends, chosen] = [0, 0];
+    // 종이에서 고른 문단. 그 글은 고를 때 본 것이다.
+    let picked: number | null = null;
+    for (let i = 0; i < 260; i++) {
       const n = s.sent().length;
       // 띠나 카드에 적혀 있던 글. 칠은 보지 않는다.
       const before = all('send-part');
-      switch (dice(12)) {
+      switch (dice(14)) {
         case 0:
         case 1:
           if (!answer()) put(`${['기한', '장소', '문의', '없는말', '이 문단'][dice(5)]}을 고쳐 줘${'요'.repeat(dice(3))}`);
@@ -553,6 +595,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
           s.pressBody(dice(4));
           type(s.ta(), '가');
           bar().focus();
+          picked = null;
           break;
         case 5:
           s.go('나.hwp');
@@ -561,6 +604,13 @@ describe('보지 않은 것은 나가지 않는다', () => {
           break;
         case 6:
           enter({ shiftKey: true });
+          break;
+        case 7:
+        case 8:
+          picked = dice(3);
+          s.pressBody(picked);
+          key(s.ta(), 'ArrowRight', { shiftKey: true });
+          bar().focus();
           break;
         default:
           // 읽을 만큼 두고 누르기도 하고 곧장 누르기도 한다.
@@ -573,7 +623,11 @@ describe('보지 않은 것은 나가지 않는다', () => {
       if (s.sent().length > n) {
         sends++;
         expect(s.sent().length).toBe(n + 1);
-        expect(before).toEqual(s.sent()[n].parts.map((p) => p.text).filter(Boolean));
+        const { kind, parts } = s.sent()[n];
+        if (kind === 'selection') {
+          chosen++;
+          expect(parts.filter((p) => p.at.para !== picked && p.text && !before.includes(p.text))).toEqual([]);
+        } else expect(before).toEqual(parts.map((p) => p.text).filter(Boolean));
       }
       if (answer()) {
         key(bar(), 'Escape');
@@ -582,7 +636,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
         flushSync();
       }
     }
-    expect(sends).toBeGreaterThan(5);
+    expect([sends > 10, chosen > 3]).toEqual([true, true]);
   });
 });
 

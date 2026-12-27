@@ -1,5 +1,6 @@
 // 말로 고치기(첫 바퀴 D3): 핵심부가 짠 것(`ai_prepare`)을 보내고(`ai_suggest`) 제안을 받아 종이 위 네모와 카드로 보인다.
-// 짠 것을 그대로 보내도 되는지는 부르는 쪽이 정한다(`AiTarget.may`, 규칙은 aiPreview.svelte.ts). 정해 주지 않으면 고른 글만 보낸다.
+// 짠 것을 그대로 보내도 되는지는 부르는 쪽이 정한다(`AiTarget.may`, 규칙은 aiPreview.svelte.ts). 정해 주지 않으면 고른 문단만 보낸다
+// (`pickedOnly`).
 // 카드는 한 곳씩 보인다: →←로 옮기고(next) Delete로 뺀다(toggle). 아직 보지 않은 곳이 있으면 Enter는 그곳으로 가고, 다 봤으면
 // 뺀 것 말고 모두를 `ReplaceRange` 묶음 하나로 보낸다(accept, 되돌리기 한 번에 모두 돌아온다). Esc(dismiss)는 카드만 닫는다.
 // 본 것은 카드가 실제로 그린 것이다(drawn). 그린 지 `READ_MS`가 안 된 Enter는 앞의 것을 보고 누른 것이라 듣지 않는다. 창이 뒤에 있는
@@ -31,16 +32,28 @@ export interface AiEditor {
   tryBatch(cmds: EditCmd[]): Promise<{ result: EditResult | null; error: BackendError | null }>;
 }
 
+/** 짠 것을 어떻게 할까. `go`: 그대로 보낸다. `bare`: 앱이 고른 글에 덧붙인 문단을 빼고 다시 짠다. `hold`: 보내지 않고 보인다. */
+export type Verdict = 'go' | 'bare' | 'hold';
+
+/**
+ * 짠 것이 아직 다 보이지 않았을 때: 사용자가 종이에서 고른 문단만 보낸다. 앱이 덧붙인 문단은 뺀다. 종이에서 잘 보이지 않는 글(흰 종이의 흰
+ * 글)이 고른 문단에 들었으면 고른 줄 모르는 글이니 보인다. 고른 칸들도 그렇다: 합친 칸은 고른 범위를 다음 쪽까지 넓힌다.
+ */
+export function pickedOnly({ kind, parts }: AiReady): Verdict {
+  if (kind !== 'selection' || parts.some((p) => p.role === 'target' && p.faint)) return 'hold';
+  return parts.every((p) => p.role === 'target') ? 'go' : 'bare';
+}
+
 /** 보낼 때 부르는 쪽이 주는 것. */
 export interface AiTarget {
   docId: DocId;
   /** 고른 글의 두 끝, 고르지 않았으면 커서만. 밀린 글쇠가 선택을 넓힐 수 있어 `settle` 뒤에 읽는다. */
-  range: () => Omit<AiAt, 'typing'>;
+  range: () => Omit<AiAt, 'typing' | 'bare'>;
   editor: AiEditor;
   /** 밀린 입력이 핵심부에 닿을 때까지 기다린다(수정 번호를 맞추려고). */
   settle?: () => Promise<void>;
-  /** 짠 것을 그대로 보내도 되는가. 없으면 고른 글만 보낸다. */
-  may?: (ready: AiReady) => boolean;
+  /** 짠 것을 그대로 보내도 되는가. 없으면 고른 문단만 보낸다. */
+  may?: (ready: AiReady) => Verdict;
   /** 보내지 않고 보일 것(보내는 내용 카드). */
   hold?: (ready: AiReady) => void;
   /** 이미 짜서 보인 것. 문서가 그대로면 다시 짜지 않고 이것을 보낸다. */
@@ -165,25 +178,39 @@ export class AiSession {
     this.sentAt = null;
     try {
       let ready: AiPrepared;
-      for (let turn = 1; ; turn++) {
+      let verdict: Verdict = 'hold';
+      /** 앞뒤 문단을 빼고 다시 짜는 고른 글. */
+      let bare: ReturnType<AiTarget['range']> | null = null;
+      for (let turn = 1; ; ) {
         await t.settle?.();
         // 기다리는 동안 그만뒀으면 보내지 않는다: 핵심부의 그만두기는 이미 간 요청에만 듣는다.
         if (my <= this.cancelledSeq) return 'cancelled';
-        const made = turn === 1 && t.made?.revision === t.editor.revision ? t.made : null;
-        ready = made ?? (await this.backend.aiPrepare(docId, prompt, t.range()));
+        const made = turn === 1 && !bare && t.made?.revision === t.editor.revision ? t.made : null;
+        const range = t.range();
+        ready = made ?? (await this.backend.aiPrepare(docId, prompt, bare ? { ...bare, bare: true } : range));
         if (my <= this.cancelledSeq) return 'cancelled';
         if (ready.state === 'miss') {
           this.say(missText(ready), 7000, docId);
           return 'missed';
         }
-        // 짜는 사이에 문서가 바뀌었으면 아직 아무것도 보내지 않았으니 조용히 다시 짠다.
-        if (t.editor.revision === ready.revision) break;
-        if (turn === PREPARE_TURNS) {
-          this.say(AI_TEXT.staleAsk, 6000, docId);
+        // 짜는 사이에 문서가 바뀌었으면 아직 아무것도 보내지 않았으니 조용히 처음부터 다시 짠다.
+        if (t.editor.revision !== ready.revision) {
+          if (turn++ === PREPARE_TURNS) {
+            this.say(AI_TEXT.staleAsk, 6000, docId);
+            return 'stale';
+          }
+          bare = null;
+          continue;
+        }
+        if (bare && JSON.stringify(t.range()) !== JSON.stringify(bare)) {
+          this.say(AI_TEXT.movedAsk, 6000, docId);
           return 'stale';
         }
+        verdict = (t.may ?? pickedOnly)(ready);
+        if (verdict !== 'bare' || bare) break;
+        bare = range;
       }
-      if (!(t.may?.(ready) ?? ready.kind === 'selection')) {
+      if (verdict !== 'go') {
         this.say('', 1, docId);
         t.hold?.(ready);
         return 'held';

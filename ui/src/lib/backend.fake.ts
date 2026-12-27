@@ -4393,9 +4393,9 @@ export class FakeBackend implements AppBackend {
   /** `ai_suggest`가 보낸 글(시험이 화면에 보인 것과 견준다). */
   aiSent: AiReady[] = [];
 
-  async aiPrepare(docId: DocId, prompt: string, { from, to, cells, typing }: AiAt): Promise<AiPrepared> {
+  async aiPrepare(docId: DocId, prompt: string, { from, to, cells, bare, typing }: AiAt): Promise<AiPrepared> {
     // 요청 말은 기록하지 않는다(문서 글·요청 말을 남기지 않는 규칙과 같게).
-    const at = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(cells ? { cells } : {}), ...(typing ? { typing } : {}) };
+    const at = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(cells ? { cells } : {}), ...(bare ? { bare } : {}), ...(typing ? { typing } : {}) };
     return this.request('ai_prepare', { docId, ...at }, docId, (_e, m) => {
       if (m.viewOnly) throw fail('NOT_EDITABLE');
       if (prompt.trim() === '') throw fail('BAD_ARGS');
@@ -4437,9 +4437,13 @@ export class FakeBackend implements AppBackend {
           const [start, end] = [k === 0 ? a.offset : 0, a.para + k === b.para ? b.offset : ch.length];
           return end > start ? [{ at: pos(a.para + k, start), find: ch.slice(start, end).join('') }] : [];
         });
-        const list = paras.flatMap((text, para) =>
-          text === '' || para < a.para - 1 || para > b.para + 1 ? [] : [{ para, role: para < a.para || para > b.para ? ('around' as const) : ('target' as const) }],
-        );
+        if (targets.length === 0) return this.onPrepared({ state: 'miss', why: 'noTarget' });
+        // 끝이 닿았을 뿐 고른 글자가 없는 문단은 고른 것이 아니다.
+        const [first, last] = [targets[0].at.para, targets[targets.length - 1].at.para];
+        const list = paras.flatMap((text, para) => {
+          const role = para < first || para > last ? ('around' as const) : ('target' as const);
+          return text === '' || para < first - 1 || para > last + 1 || (bare && role === 'around') ? [] : [{ para, role }];
+        });
         return this.onPrepared(made('selection', list, targets, targets.map((t) => t.find).join('\n')));
       }
       // 핵심부의 추리기를 흉내만 낸다: 따옴표에 든 말이나 첫 낱말(조사를 뗀 것)이 있는 문단, "이 문단"이면 커서 문단.

@@ -15,13 +15,14 @@
 //!
 //! 말로 고치기(D3). 두 걸음이다: 보낼 것을 짜서 화면에 보이고(`ai_prepare`, 통신 없음), 화면이 그 번호를 주면 그대로 보낸다
 //! (`ai_suggest`). 글을 주고받지 않으므로 화면에 준 적 없는 문서 글이 나갈 길이 없다.
-//! - `ai_prepare { docId, prompt, from?, to?, cells?, typing? }` → `AiPrepared`(`crate::ai::ready`):
+//! - `ai_prepare { docId, prompt, from?, to?, cells?, bare?, typing? }` → `AiPrepared`(`crate::ai::ready`):
 //!   `{ state: "ready", prepId, revision, kind, parts: [{ at, role, chars, text }], selection, request, chars, masked, confirm }` 또는
 //!   `{ state: "miss", why, word?, count? }`. `from`은 커서나 고른 글의 한쪽 끝, `to`는 다른 끝이다. 고른 글이 있으면 그 문단과 앞뒤 한
-//!   문단이고, 없으면 요청 말로 추린 문단이다(`crate::ai::pick`). `cells { table, range }`는 고른 칸들이고, 있으면 `from`과 `to`를 보지
-//!   않고 그 칸들의 글이 있는 문단만 싣는다(잠긴 문단은 뺀다. 칸이 모두 비었으면 `miss`의 `blank`). 글은 모두 가린 뒤의 것이다. 핵심부는 짠 것을 넷까지 메모리에 들고
-//!   있는다. `typing`은 글을 치는 동안 저절로 묻는 것: 문서의 조합 중인 글자를 건드리지 않고(`AI_STALE`), 운영체제가 암호를 물어야
-//!   키가 있는지 알 수 있으면 묻지 않고 `AI_NO_KEY`다.
+//!   문단이고, 없으면 요청 말로 추린 문단이다(`crate::ai::pick`). `bare`면 고른 글에 앞뒤 문단을 붙이지 않고 고칠 문단만 싣는다(잠긴 문단도
+//!   뺀다). `cells { table, range }`는 고른 칸들이고, 있으면 `from`과 `to`를 보지 않고 그 칸들의 글이 있는 문단만 싣는다(잠긴 문단은 뺀다.
+//!   칸이 모두 비었으면 `miss`의 `blank`). 글은 모두 가린 뒤의 것이다. 핵심부는 짠 것을 넷까지 메모리에 들고 있는다. `typing`은 글을 치는
+//!   동안 저절로 묻는 것: 문서의 조합 중인 글자를 건드리지 않고(`AI_STALE`), 운영체제가 암호를 물어야 키가 있는지 알 수 있으면 묻지 않고
+//!   `AI_NO_KEY`다.
 //!   거절: 키가 없으면 `AI_NO_KEY`, 고칠 수 없는 문서면 `NOT_EDITABLE`, 고른 글이 모두 잠겼으면 `PART_LOCKED`(섞였으면 잠긴 문단은
 //!   앞뒤 흐름으로만), 고른 양이 넘으면 `AI_TOO_LONG`, 머리말이나 각주를 골랐으면 `BAD_POSITION`.
 //! - `ai_suggest { docId, prepId }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped, more }`.
@@ -232,6 +233,8 @@ struct PrepareArgs {
     #[serde(default)]
     cells: Option<CellSel>,
     #[serde(default)]
+    bare: bool,
+    #[serde(default)]
     typing: bool,
 }
 
@@ -265,7 +268,7 @@ fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
         None if !a.typing => {}
         _ => return Err(CmdError::new(ErrorCode::AiNoKey)),
     }
-    let ask = AiAsk { request: request.to_owned(), from: a.from, to: a.to, cells: a.cells, typing: a.typing };
+    let ask = AiAsk { request: request.to_owned(), from: a.from, to: a.to, cells: a.cells, bare: a.bare, typing: a.typing };
     super::json(&core.docs.ai_prepare(&a.doc_id, ask).map_err(CmdError::new)?)
 }
 

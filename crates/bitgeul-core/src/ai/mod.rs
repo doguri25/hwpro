@@ -162,7 +162,7 @@ pub trait AiProvider: Send + Sync {
 
     /// 고른 글로 한 벌을 짜서 보낸다.
     fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
-        self.send(&Ready::selected(req)?)
+        self.send(&Ready::selected(req, false)?)
     }
 
     /// 보낼 키가 있는가. 운영체제가 사람에게 물어야만 알 수 있으면 `None`(묻지 않는다).

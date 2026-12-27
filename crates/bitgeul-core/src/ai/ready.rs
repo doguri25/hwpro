@@ -16,7 +16,7 @@ use crate::protocol::ErrorCode;
 pub enum PartRole {
     /// 고칠 수 있는 문단.
     Target,
-    /// 고른 글의 앞뒤 문단(골랐지만 잠긴 문단도).
+    /// 앱이 고른 글에 덧붙인 앞뒤 문단(골랐지만 잠긴 문단도).
     Around,
     /// 표의 이름표 칸.
     Label,
@@ -48,7 +48,7 @@ impl std::fmt::Debug for AiPart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AskKind {
-    /// 고른 글과 앞뒤 문단.
+    /// 고른 글과 앞뒤 문단(`bare`로 짰으면 고른 글뿐).
     Selection,
     /// 고른 칸들의 글. 합친 칸 때문에 앱이 범위를 넓히기도 하므로, 고른 글과 달리 보인 뒤에만 보낸다.
     Cells,
@@ -152,9 +152,9 @@ impl std::fmt::Debug for Ready {
 }
 
 impl Ready {
-    /// 고른 글과 앞뒤 한 문단.
-    pub fn selected(req: &SuggestReq) -> Result<Ready, ErrorCode> {
-        Ok(Ready::seal(context::build(&req.paras, &req.from, &req.to)?, context::SYSTEM, &req.prompt))
+    /// 고른 글과 앞뒤 한 문단. `bare`면 앞뒤 문단을 뺀다.
+    pub fn selected(req: &SuggestReq, bare: bool) -> Result<Ready, ErrorCode> {
+        Ok(Ready::seal(context::build(&req.paras, &req.from, &req.to, bare)?, context::SYSTEM, &req.prompt))
     }
 
     /// 고른 칸들의 문단. 고른 글과 같되 앞뒤 문단이 없다.

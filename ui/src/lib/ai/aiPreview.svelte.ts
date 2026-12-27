@@ -7,15 +7,16 @@
 //       때뿐이다. 적은 말이 바뀐 것은 상관없다(그 글은 막대에 보인다).
 //   나. 아니면 카드로 펴고, 카드에서 누른 Enter가 보낸다. 카드에 끝까지 보인 것(`SendCard`)과 글자까지 같은 것만 보낸다(`shows`).
 //   다. 고르지 않고 처음 보낼 때와 양이 많을 때(`asks`), 보자고 했을 때(Shift+Enter)는 띠에 다 보였어도 카드로 묻는다.
-//   라. 고른 글은 사용자가 종이에서 고른 것이니 띠를 다 보지 않았어도 Enter 한 번으로 보낸다. **이때는 고른 글만 나가는 것이 아니다: 바로 앞
-//       문단과 바로 뒤 문단도 함께 나간다**(흐름을 보라고 주는 글이고 고치지는 않는다). 띠와 사용안내에 적어 둔다. 종이에서 잘 보이지 않는
-//       글(흰 종이의 흰 글)이 들었으면 고른 줄 모르는 글이니 가를 따른다. 칸들을 골랐을 때도 그렇다: 합친 칸은 고른 범위를 다음 쪽까지 넓힌다.
+//   라. 고른 문단은 사용자가 종이에서 고른 것이니 띠를 다 보지 않았어도 Enter 한 번으로 보낸다. 앱이 거기 덧붙이는 바로 앞뒤 문단(흐름을
+//       보라고 주는 글이고 고치지는 않는다)은 가대로 다 보였을 때만 함께 나가고, 아니면 빼고 다시 짜서 보낸다(`pickedOnly`). 고른 문단에
+//       종이에서 잘 보이지 않는 글(흰 종이의 흰 글)이 들었으면 고른 줄 모르는 글이니 가를 따른다. 칸들을 골랐을 때도 그렇다: 합친 칸은
+//       고른 범위를 다음 쪽까지 넓힌다.
 // 문서 글과 적은 말을 콘솔에 찍지 않는다.
 import { BackendError, type AiAt } from '../backend';
 import type { AiPart, AiPrepared, AiReady, CellSel, DocId, FindRange, FindRects, SelRect, TextPos } from '../protocol';
 import type { Timers } from '../find/findSession.svelte';
 import { readStored, writeStored } from '../storage';
-import { findRects, READ_MS, STALL_MAX_MS } from './aiSession.svelte';
+import { findRects, pickedOnly, READ_MS, STALL_MAX_MS, type Verdict } from './aiSession.svelte';
 import { aiErrorText } from './aiText';
 
 /** 치다가 이만큼 멈추면 묻는다. 쉬지 않고 쳐도 `MOST_MS`마다는 묻는다. */
@@ -206,14 +207,9 @@ export class AiPreview {
   }
 
   /** 카드를 띄우지 않고 곧장 보내도 되는가. `seen`은 누른 때에 보고 있던 묶음, `look`은 보자고 한 것(Shift+Enter, 딱지). */
-  may(docId: DocId, ready: AiReady, seen: string | null, look: boolean): boolean {
-    if (look || this.asks(ready)) return false;
-    return seen === keyOf(docId, ready.parts) || this.chosen(ready);
-  }
-
-  /** 종이에서 고른, 잘 보이는 글인가. 띠에 다 보이지 않았어도 Enter가 곧장 보낸다. */
-  chosen(ready: AiReady): boolean {
-    return ready.kind === 'selection' && !ready.parts.some((p) => p.faint);
+  may(docId: DocId, ready: AiReady, seen: string | null, look: boolean): Verdict {
+    if (look || this.asks(ready)) return 'hold';
+    return seen === keyOf(docId, ready.parts) ? 'go' : pickedOnly(ready);
   }
 
   private isFirst(): boolean {
