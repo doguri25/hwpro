@@ -577,7 +577,8 @@ fn a_new_document_takes_notes() {
         round_trip(&mut e, &format!("{what} 다시 연 문서"));
     }
 }
-/// 여러 문단을 지우면 그 안의 각주도 사라진다(번호는 그대로 남는다). 그 뒤에 넣으면 번호를 모두 다시 센다.
+
+/// 여러 문단을 지우면 그 안의 각주도 사라지고 뒤 번호가 당겨진다(M5 20절, 모든 길은 `note_gone.rs`). 그 뒤에도 넣을 수 있다.
 #[test]
 fn a_gap_left_by_deleted_paragraphs_is_closed() {
     for hwpx in FORMATS {
@@ -585,7 +586,7 @@ fn a_gap_left_by_deleted_paragraphs_is_closed() {
         let o = three(hwpx);
         let mut e = open(&o);
         run(&mut e, EditCmd::DeleteRange { from: body(3, 1), to: body(5, 1) });
-        assert_eq!(list(&e), named(&[(1, "앞 각주"), (3, "뒤 각주")]), "{what}");
+        assert_eq!(list(&e), named(&[(1, "앞 각주"), (2, "뒤 각주")]), "{what}");
         round_trip(&mut e, &format!("{what} 문단 지우기"));
         let r = run(&mut e, make(body(0, 1)));
         run(&mut e, insert(r.caret.pos, "새"));

@@ -1,0 +1,594 @@
+//! 각주·미주가 든 문단이나 표를 지우면 남은 번호를 바로 다시 센다(docs/dev/M5-글자리-넓히기.md 20절).
+//! `cargo test -p bitgeul-core --all-features --test note_gone`
+//!
+//! 저장은 제품과 같은 길이다(내보내기 → 병합 → 단위 검사 → 검증). 번호를 넣고 지우는 명령은 `note_make.rs`와 `endnote_make.rs`에, 저장본의
+//! 번호 칸은 `note_num.rs`에 있다. 표본은 `endnote_gate`의 `note_cuts`가 잰다.
+#![cfg(feature = "testkit")]
+
+use std::io::Cursor;
+
+use bitgeul_core::engine::{DocEngine, NoteKind, UndoView};
+use bitgeul_core::preserve::text_walk;
+use bitgeul_core::protocol::{CellAt, CellRange, CellStep, EditCmd, EditResult, ErrorCode, TableRef, TextPos};
+use bitgeul_core::testkit::{cell_note_fixture, edit_fixture, inline_table, lock_paras, EditFixture};
+use rhwp::model::control::Control;
+use rhwp::model::footnote::{FootnoteNumbering, FootnoteShape};
+use rhwp::model::paragraph::Paragraph;
+use rhwp::DocumentCore;
+
+/// (hwpx, 종류).
+const EVERY: [(bool, NoteKind); 4] = [(false, NoteKind::Foot), (false, NoteKind::End), (true, NoteKind::Foot), (true, NoteKind::End)];
+const TAGS: &str = "/RhwpLineSegTags";
+/// `three`에서 주가 달린 본문 문단.
+const HOSTS: [u32; 3] = [2, 4, 6];
+
+// ---- 시험 문서 ----
+
+/// 주의 번호와, 안의 번호 필드까지 든 문단들.
+fn note_of(c: &mut Control, kind: NoteKind) -> Option<(&mut u16, &mut Vec<Paragraph>)> {
+    match (c, kind) {
+        (Control::Footnote(n), NoteKind::Foot) => Some((&mut n.number, &mut n.paragraphs)),
+        (Control::Endnote(n), NoteKind::End) => Some((&mut n.number, &mut n.paragraphs)),
+        _ => None,
+    }
+}
+
+/// 구역 `s`의 본문 문단 `p`의 글자 2에 글이 `text`인 주를 단다.
+fn note(core: &mut DocumentCore, kind: NoteKind, s: usize, p: usize, text: &str) {
+    match kind {
+        NoteKind::Foot => core.insert_footnote_native(s, p, 2),
+        NoteKind::End => core.insert_endnote_native(s, p, 2),
+    }
+    .expect("넣기");
+    let c = core.document().sections[s].paragraphs[p].controls.iter().position(|c| matches!(c, Control::Footnote(_) | Control::Endnote(_)));
+    core.insert_text_in_footnote_native(s, p, c.expect("주"), 0, 2, text).expect("글");
+}
+
+/// 내보낸다. rhwp의 줄 배치 표지를 빼 한/글이 쓴 문서처럼 만든다.
+fn export(mut core: DocumentCore, hwpx: bool) -> Vec<u8> {
+    core.document_mut().sections.iter_mut().for_each(|s| s.raw_stream = None);
+    core.document_mut().extra_streams.retain(|(n, _)| n != TAGS);
+    if hwpx {
+        return core.export_hwpx_native().expect("hwpx 내보내기");
+    }
+    let mut c = cfb::CompoundFile::open(Cursor::new(core.export_hwp_native().expect("hwp 내보내기"))).expect("CFB");
+    if c.is_stream(TAGS) {
+        c.remove_stream(TAGS).expect("표지 빼기");
+    }
+    c.flush().expect("CFB 쓰기");
+    c.into_inner().into_inner()
+}
+
+/// 구역 `s`의 번호 방식을 바꾸고(구역 정의 컨트롤에 든 사본까지) 본문의 주마다 차례로 번호를 적는다.
+fn numbered(core: &mut DocumentCore, kind: NoteKind, s: usize, how: FootnoteNumbering, numbers: &[u16]) {
+    let set = |x: &mut FootnoteShape| {
+        x.numbering = how;
+        x.attr = x.encode_attr();
+    };
+    let mut numbers = numbers.iter().copied();
+    let sec = &mut core.document_mut().sections[s];
+    set(if kind == NoteKind::Foot { &mut sec.section_def.footnote_shape } else { &mut sec.section_def.endnote_shape });
+    for c in sec.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        if let Control::SectionDef(d) = c {
+            set(if kind == NoteKind::Foot { &mut d.footnote_shape } else { &mut d.endnote_shape });
+        } else if let Some((number, paras)) = note_of(c, kind) {
+            *number = numbers.next().expect("번호");
+            for c in paras.iter_mut().flat_map(|p| &mut p.controls) {
+                if let Control::AutoNumber(a) = c {
+                    (a.number, a.assigned_number) = (*number, *number);
+                }
+            }
+        }
+    }
+}
+
+fn three_with(hwpx: bool, kind: NoteKind, f: impl FnOnce(&mut DocumentCore)) -> Vec<u8> {
+    let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages: 1 })).expect("열기");
+    for (p, text) in HOSTS.into_iter().zip(["앞", "가운데", "뒤"]) {
+        note(&mut core, kind, 0, p as usize, text);
+    }
+    f(&mut core);
+    export(core, hwpx)
+}
+
+/// 한 쪽짜리 본문의 세 문단(`HOSTS`)에 주가 하나씩 있다.
+fn three(hwpx: bool, kind: NoteKind) -> Vec<u8> {
+    three_with(hwpx, kind, |_| {})
+}
+
+// ---- 도우미 ----
+
+/// 하는 일의 이름, 명령들, 한 뒤의 번호와 글.
+type Case = (&'static str, Vec<EditCmd>, Vec<(u16, &'static str)>);
+
+fn open(o: &[u8]) -> DocEngine {
+    DocEngine::open(o).expect("열기")
+}
+
+fn at(section: u32, para: u32, offset: u32) -> TextPos {
+    TextPos { section, para, offset, cell: vec![] }
+}
+
+fn body(para: u32, offset: u32) -> TextPos {
+    at(0, para, offset)
+}
+
+/// 표(문단 1)의 칸 `cell`의 문단 `para`.
+fn cell(cell: u32, para: u32, offset: u32) -> TextPos {
+    TextPos { cell: vec![CellStep { control: 0, cell, para }], ..body(1, offset) }
+}
+
+fn insert(at: TextPos, text: &str) -> EditCmd {
+    EditCmd::InsertText { at, text: text.into() }
+}
+
+fn cut(from: TextPos, to: TextPos) -> EditCmd {
+    EditCmd::DeleteRange { from, to }
+}
+
+/// `three`의 가운데 주가 든 문단을 앞뒤 문단에 걸쳐 지운다.
+fn middle() -> EditCmd {
+    cut(body(3, 1), body(5, 1))
+}
+
+fn make(kind: NoteKind, at: TextPos) -> EditCmd {
+    match kind {
+        NoteKind::Foot => EditCmd::MakeNote { at, after: None },
+        NoteKind::End => EditCmd::MakeEndnote { at, after: None },
+    }
+}
+
+/// 문단 `p`의 첫 주를 본문에서 지운다.
+fn drop_note(e: &DocEngine, kind: NoteKind, p: u32) -> EditCmd {
+    let para = &e.core_for_test().document().sections[0].paragraphs[p as usize];
+    let k = para.controls.iter().position(|c| matches!(c, Control::Footnote(_) | Control::Endnote(_))).expect("주");
+    let (at, control) = (body(p, para.control_text_positions()[k] as u32), Some(k as u32));
+    match kind {
+        NoteKind::Foot => EditCmd::DropNote { at, control },
+        NoteKind::End => EditCmd::DropEndnote { at, control },
+    }
+}
+
+fn run(e: &mut DocEngine, cmds: &[EditCmd]) -> EditResult {
+    e.apply(cmds, 0).expect("편집")
+}
+
+/// 문서의 모든 주(칸과 글상자 속까지, 문서 차례)의 번호와 글.
+fn list(core: &DocumentCore) -> Vec<(u16, String)> {
+    listed(core, |_| false)
+}
+
+/// `inner`인 구역에서는 안의 번호도 같은지 본다. rhwp가 hwp를 열며 그 값을 제 셈으로 덮으므로(구역·쪽마다 세는 것을 모른다) 우리가 센
+/// 구역에서만 볼 수 있다.
+fn listed(core: &DocumentCore, inner: impl Fn(usize) -> bool) -> Vec<(u16, String)> {
+    fn walk(paras: &[Paragraph], inner: bool, out: &mut Vec<(u16, String)>) {
+        for c in paras.iter().flat_map(|p| &p.controls) {
+            let (number, paras) = match c {
+                Control::Table(t) => {
+                    t.cells.iter().for_each(|c| walk(&c.paragraphs, inner, out));
+                    continue;
+                }
+                Control::Shape(s) => {
+                    s.drawing().and_then(|d| d.text_box.as_ref()).into_iter().for_each(|t| walk(&t.paragraphs, inner, out));
+                    continue;
+                }
+                Control::Footnote(n) => (n.number, &n.paragraphs),
+                Control::Endnote(n) => (n.number, &n.paragraphs),
+                _ => continue,
+            };
+            if inner {
+                for c in paras.iter().flat_map(|p| &p.controls) {
+                    if let Control::AutoNumber(a) = c {
+                        assert_eq!(a.number, number, "안의 번호");
+                    }
+                }
+            }
+            out.push((number, paras.iter().map(|p| p.text.trim()).collect::<Vec<_>>().join("/")));
+        }
+    }
+    let mut out = Vec::new();
+    core.document().sections.iter().enumerate().for_each(|(i, s)| walk(&s.paragraphs, inner(i), &mut out));
+    out
+}
+
+fn named(want: &[(u16, &str)]) -> Vec<(u16, String)> {
+    want.iter().map(|(n, t)| (*n, t.to_string())).collect()
+}
+
+fn numbers(e: &DocEngine) -> Vec<u16> {
+    list(e.core_for_test()).into_iter().map(|n| n.0).collect()
+}
+
+fn save(e: &mut DocEngine, what: &str) -> Vec<u8> {
+    let snap = e.export_for_save().expect("내보내기");
+    let bytes = snap.merged().unwrap_or_else(|r| panic!("{what}: 저장이 막힘: {r}"));
+    snap.check(&bytes).unwrap_or_else(|r| panic!("{what}: 저장본이 다름: {r}"));
+    bytes
+}
+
+fn screen(e: &DocEngine) -> Vec<String> {
+    let core = e.core_for_test();
+    let page = |p| {
+        let svg = core.render_page_svg_native(p).expect("그리기");
+        svg.split('"').map(|t| t.parse::<f64>().map_or(t.to_string(), |n| format!("{n:.6}"))).collect::<Vec<_>>().join("\"")
+    };
+    (0..core.page_count()).map(page).collect()
+}
+
+/// 저장하고 다시 연 문서가 고친 문서와 글·번호·그림이 같다. 저장본을 돌려준다.
+fn round_trip(e: &mut DocEngine, what: &str) -> Vec<u8> {
+    let saved = save(e, what);
+    let back = open(&saved);
+    assert_eq!(list(back.core_for_test()), list(e.core_for_test()), "{what}: 저장본의 번호");
+    assert_eq!(text_walk(back.core_for_test()), text_walk(e.core_for_test()), "{what}: 저장본의 글");
+    // 칸을 합치면 줄 높이가 저장본을 막 연 것과 다를 수 있다. 번호와 상관없이 전부터 그렇다.
+    assert!(what.contains("칸 합치기") || screen(&back) == screen(e), "{what}: 저장본의 그림");
+    saved
+}
+
+/// 되돌릴 것을 모두 되돌리면 받은 바이트다.
+fn all_back(e: &mut DocEngine, o: &[u8], what: &str) {
+    while e.undo(0).expect("되돌리기").is_some() {}
+    assert!(save(e, what) == o, "{what}: 되돌리면 받은 바이트");
+}
+
+/// 지우는 요청 하나를 하고 되돌리고 다시 한다. 번호는 `want`이고, 어느 때나 저장된다.
+fn cuts(e: &mut DocEngine, cmds: &[EditCmd], want: &[(u16, &str)], what: &str) {
+    let (was, seen, saved) = (list(e.core_for_test()), screen(e), save(e, what));
+    run(e, cmds);
+    let ours = |s: usize| [NoteKind::Foot, NoteKind::End].iter().any(|k| e.journal().renoted(s as _, *k));
+    assert_eq!(listed(e.core_for_test(), ours), named(want), "{what}");
+    round_trip(e, what);
+    e.undo(0).expect("되돌리기").expect("되돌릴 것");
+    assert_eq!(list(e.core_for_test()), was, "{what}: 되돌린 번호");
+    assert!(screen(e) == seen, "{what}: 되돌린 그림");
+    assert!(save(e, what) == saved, "{what}: 되돌린 저장본");
+    e.redo(0).expect("다시 하기").expect("다시 할 것");
+    assert_eq!(list(e.core_for_test()), named(want), "{what}: 다시 하기");
+    round_trip(e, &format!("{what}: 다시 하기"));
+}
+
+// ---- 본문 문단 ----
+
+/// 넣거나 지운 뒤에 가운데 주가 든 문단을 걸쳐 지워도, 그것만 지워도 번호가 이어지고 저장된다.
+#[test]
+fn numbers_close_up_behind_a_deleted_paragraph() {
+    for (hwpx, kind) in EVERY {
+        for first in ["없이", "넣고", "지우고"] {
+            let what = format!("hwpx={hwpx} {kind:?} {first}");
+            let o = three(hwpx, kind);
+            let mut e = open(&o);
+            let want: &[(u16, &str)] = match first {
+                "넣고" => {
+                    let r = run(&mut e, &[make(kind, body(0, 1))]);
+                    run(&mut e, &[insert(r.caret.pos, "새")]);
+                    &[(1, "새"), (2, "앞"), (3, "뒤")]
+                }
+                "지우고" => {
+                    let cmd = drop_note(&e, kind, HOSTS[0]);
+                    run(&mut e, &[cmd]);
+                    &[(1, "뒤")]
+                }
+                _ => &[(1, "앞"), (2, "뒤")],
+            };
+            cuts(&mut e, &[middle()], want, &what);
+            // 이어서 넣고 지운다.
+            run(&mut e, &[make(kind, body(0, 0))]);
+            let n = want.len() as u16 + 1;
+            assert_eq!(numbers(&e), (1..=n).collect::<Vec<_>>(), "{what}: 이어서 넣기");
+            save(&mut e, &what);
+            all_back(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 지우기만 하고 저장해 다시 연 문서에서도 넣고 지울 수 있다.
+#[test]
+fn a_document_saved_after_a_cut_still_takes_notes() {
+    for (hwpx, kind) in EVERY {
+        let what = format!("hwpx={hwpx} {kind:?}");
+        let mut e = open(&three(hwpx, kind));
+        run(&mut e, &[middle()]);
+        let o = save(&mut e, &what);
+        let mut e = open(&o);
+        let state = e.format_state(&body(0, 1), &body(0, 1)).expect("묻기");
+        assert_eq!((state.no_note, state.no_endnote), (None, None), "{what}");
+        run(&mut e, &[make(kind, body(0, 1))]);
+        assert_eq!(numbers(&e), [1, 2, 3], "{what}: 넣기");
+        round_trip(&mut e, &what);
+        let cmd = drop_note(&e, kind, HOSTS[0]);
+        run(&mut e, &[cmd]);
+        assert_eq!(numbers(&e), [1, 2], "{what}: 지우기");
+        round_trip(&mut e, &what);
+        all_back(&mut e, &o, &what);
+    }
+}
+
+/// 손댈 수 없는 뒤 문단의 번호도 당겨진다.
+#[test]
+fn a_locked_paragraph_behind_is_pulled() {
+    for (hwpx, kind) in EVERY {
+        let what = format!("hwpx={hwpx} {kind:?}");
+        let o = lock_paras(three(hwpx, kind), hwpx, |i| i == HOSTS[2] as usize);
+        let mut e = open(&o);
+        assert_eq!(e.apply(&[insert(body(HOSTS[2], 0), "가")], 0).expect_err("잠김").code, ErrorCode::PartLocked, "{what}");
+        cuts(&mut e, &[middle()], &[(1, "앞"), (2, "뒤")], &what);
+        all_back(&mut e, &o, &what);
+    }
+}
+
+/// 받은 때부터 번호가 다른 문서는 지우기만 하고 번호에는 손대지 않는다.
+#[test]
+fn a_document_that_counts_otherwise_is_left_alone() {
+    for (hwpx, kind) in EVERY {
+        let what = format!("hwpx={hwpx} {kind:?}");
+        let o = three_with(hwpx, kind, |core| numbered(core, kind, 0, FootnoteNumbering::Continue, &[1, 2, 9]));
+        let mut e = open(&o);
+        cuts(&mut e, &[middle()], &[(1, "앞"), (9, "뒤")], &what);
+        assert!(e.snapshot_ids_for_test().is_empty(), "{what}: 사본을 뜨지 않는다");
+        all_back(&mut e, &o, &what);
+    }
+}
+
+/// 이어 세는 뒤 구역의 번호도 당겨진다. 구역마다 새로 세면 그대로다.
+#[test]
+fn numbers_of_the_next_section_are_pulled() {
+    for (hwpx, kind) in EVERY {
+        for (how, second, then) in [(FootnoteNumbering::Continue, [3, 4], [2, 3]), (FootnoteNumbering::RestartSection, [1, 2], [1, 2])] {
+            let what = format!("hwpx={hwpx} {kind:?} {how:?}");
+            let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::TwoSections)).expect("열기");
+            core.split_paragraph_native(0, 0, 3, None).expect("문단 하나 더");
+            for (s, p, text) in [(0, 0, "하나"), (0, 1, "둘"), (1, 0, "셋"), (1, 1, "넷")] {
+                note(&mut core, kind, s, p, text);
+            }
+            numbered(&mut core, kind, 1, how, &second);
+            let o = export(core, hwpx);
+            let mut e = open(&o);
+            cuts(&mut e, &[cut(body(0, 3), body(2, 1))], &[(1, "하나"), (then[0], "셋"), (then[1], "넷")], &what);
+            all_back(&mut e, &o, &what);
+            // 앞 구역이 그대로여도 뒤 구역을 고칠 수 있다.
+            run(&mut e, &[insert(at(1, 0, 0), "가")]);
+            save(&mut e, &what);
+            all_back(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 쪽마다 새로 세는 각주: 지운 쪽의 번호만 이어진다.
+#[test]
+fn numbers_of_one_page_close_up() {
+    for hwpx in [false, true] {
+        for first in [false, true] {
+            let what = format!("hwpx={hwpx} 넣고={first}");
+            let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Plain { pages: 2 })).expect("열기");
+            for (p, text) in [(2, "하나"), (4, "둘"), (6, "셋"), (12, "넷"), (14, "다섯")] {
+                note(&mut core, NoteKind::Foot, 0, p, text);
+            }
+            numbered(&mut core, NoteKind::Foot, 0, FootnoteNumbering::RestartPage, &[1, 2, 3, 1, 2]);
+            let o = export(core, hwpx);
+            let mut e = open(&o);
+            let mut want = vec![(1, "하나"), (2, "셋"), (1, "넷"), (2, "다섯")];
+            if first {
+                run(&mut e, &[make(NoteKind::Foot, body(0, 1))]);
+                want = vec![(1, ""), (2, "하나"), (3, "셋"), (1, "넷"), (2, "다섯")];
+            }
+            cuts(&mut e, &[middle()], &want, &what);
+            all_back(&mut e, &o, &what);
+        }
+    }
+}
+
+// ---- 표와 글상자 ----
+
+fn table() -> TableRef {
+    TableRef { section: 0, para: 1, cell: vec![], control: 0 }
+}
+
+/// 칸의 문단, 줄, 칸, 표를 지우거나 칸을 합쳐도 번호가 이어진다. 각주는 앞 1, 안쪽 표 2, 둘째 칸 3, 넷째 칸 4, 뒤 5다.
+#[test]
+fn numbers_close_up_around_a_table() {
+    let long = "주 첫째/주 둘째/주 셋째";
+    let row = |top, bottom| EditCmd::TableDeleteRows { table: table(), top, bottom };
+    let left = CellRange { top: 0, left: 0, bottom: 1, right: 0 };
+    // 칸의 각주가 든 문단을 가운데에 두고 걸쳐 지운다.
+    let inside = |c| {
+        vec![EditCmd::SplitParagraph { at: cell(c, 0, 0) }, EditCmd::SplitParagraph { at: cell(c, 1, 2) }, cut(cell(c, 0, 0), cell(c, 2, 0))]
+    };
+    let cases: [Case; 7] = [
+        ("앞 칸의 문단", inside(1), vec![(1, "앞 각주"), (2, "안 각주"), (3, long), (4, "뒤 각주")]),
+        ("뒤 칸의 문단", inside(3), vec![(1, "앞 각주"), (2, "안 각주"), (3, "둘째 칸 각주"), (4, "뒤 각주")]),
+        ("첫 줄", vec![row(0, 0)], vec![(1, "앞 각주"), (2, long), (3, "뒤 각주")]),
+        ("둘째 칸", vec![EditCmd::TableDeleteCols { table: table(), left: 1, right: 1 }], vec![(1, "앞 각주"), (2, "안 각주"), (3, "뒤 각주")]),
+        ("표", vec![EditCmd::TableDelete { table: table() }], vec![(1, "앞 각주"), (2, "뒤 각주")]),
+        ("표를 걸친 본문", vec![cut(body(0, 2), body(2, 1))], vec![(1, "앞 각주"), (2, "뒤 각주")]),
+        // 셋째 칸에 새로 단 각주 4가 첫 칸으로 옮겨 가 둘째 칸의 3보다 앞에 온다.
+        ("칸 합치기", vec![EditCmd::TableMerge { table: table(), range: left }], vec![(1, "앞 각주"), (2, "안 각주"), (3, ""), (4, "둘째 칸 각주"), (5, long), (6, "뒤 각주")]),
+    ];
+    for hwpx in [false, true] {
+        // 본문에 뜬 표, 글자처럼 놓인 표, 안쪽만 열린 표(칸의 글만 고칠 수 있다).
+        let tables = [("뜬", cell_note_fixture(hwpx, false)), ("글자처럼", inline_table(&cell_note_fixture(hwpx, false), hwpx)), ("안쪽만", cell_note_fixture(hwpx, true))];
+        for (kind, o) in &tables {
+            for first in [false, true] {
+                for (name, cmds, want) in cases.iter().take(if *kind == "안쪽만" { 2 } else { 7 }) {
+                    let what = format!("hwpx={hwpx} {kind} 넣고={first} {name}");
+                    let mut e = open(o);
+                    let mut want = want.clone();
+                    if *name == "칸 합치기" {
+                        run(&mut e, &[make(NoteKind::Foot, cell(2, 0, 1))]);
+                    }
+                    if first {
+                        run(&mut e, &[make(NoteKind::Foot, body(0, 0))]);
+                        want.iter_mut().for_each(|w| w.0 += 1);
+                        want.insert(0, (1, ""));
+                    }
+                    cuts(&mut e, cmds, &want, &what);
+                    all_back(&mut e, o, &what);
+                }
+            }
+        }
+    }
+}
+
+/// 줄과 칸을 넣거나 칸을 나누거나 서식까지 붙여도 각주가 늘지 않는다. 번호도 그대로다.
+#[test]
+fn copies_carry_no_note() {
+    let at = |row, col| CellAt { row, col };
+    for hwpx in [false, true] {
+        let o = cell_note_fixture(hwpx, false);
+        let mut e = open(&o);
+        let (rich, ..) = e.copy_rich(&body(0, 0), &body(0, 3)).expect("복사").expect("복사할 것");
+        let cases = [
+            ("줄 넣기", EditCmd::TableInsertRow { table: table(), row: 0, below: true }),
+            ("칸 넣기", EditCmd::TableInsertCol { table: table(), col: 1, right: false }),
+            ("칸 나누기", EditCmd::TableSplit { table: table(), at: at(0, 1), into: Some([2, 2]) }),
+            ("붙이기", EditCmd::PasteRich { at: body(2, 1), after: None, clip: 0, rich: Some(rich) }),
+        ];
+        for (name, cmd) in cases {
+            let what = format!("hwpx={hwpx} {name}");
+            let mut e = open(&o);
+            let was = list(e.core_for_test());
+            run(&mut e, &[cmd]);
+            assert_eq!(list(e.core_for_test()), was, "{what}");
+            assert!(!e.journal().renoted(0, NoteKind::Foot), "{what}");
+            save(&mut e, &what);
+            all_back(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 글상자에 달린 각주는 그 글상자가 든 문단과 함께 사라진다.
+#[test]
+fn numbers_close_up_behind_a_deleted_text_box() {
+    for hwpx in [false, true] {
+        let what = format!("hwpx={hwpx}");
+        let o = three_with(hwpx, NoteKind::Foot, |core| {
+            core.create_shape_control_native(0, 4, 0, 12_000, 4000, 0, 6000, false, "InFrontOfText", "textbox", false, false, &[]).expect("글상자");
+            let p = &mut core.document_mut().sections[0].paragraphs[4];
+            let mut boxed = p.controls.iter().find(|c| matches!(c, Control::Footnote(_))).expect("각주").clone();
+            let (_, paras) = note_of(&mut boxed, NoteKind::Foot).expect("각주");
+            let end = paras[0].text.chars().count();
+            paras[0].insert_text_at(end, " 상자");
+            let s = p.controls.iter_mut().find_map(|c| if let Control::Shape(s) = c { Some(s) } else { None }).expect("글상자");
+            let text = &mut s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자 글").paragraphs[0];
+            text.insert_text_at(0, "상자");
+            text.controls.insert(0, boxed);
+            text.ctrl_data_records.insert(0, None);
+            text.char_count += 8;
+            text.control_mask |= 1 << 0x11;
+            text.char_offsets = vec![0, 9];
+            // 글상자의 것까지 문서 차례로 다시 센다.
+            let mut n = 0;
+            fn count(paras: &mut [Paragraph], n: &mut u16) {
+                for c in paras.iter_mut().flat_map(|p| &mut p.controls) {
+                    if let Control::Shape(s) = c {
+                        count(&mut s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자").paragraphs, n);
+                    } else if let Some((number, paras)) = note_of(c, NoteKind::Foot) {
+                        *n += 1;
+                        *number = *n;
+                        for c in paras.iter_mut().flat_map(|p| &mut p.controls) {
+                            if let Control::AutoNumber(a) = c {
+                                (a.number, a.assigned_number) = (*n, *n);
+                            }
+                        }
+                    }
+                }
+            }
+            count(&mut core.document_mut().sections[0].paragraphs, &mut n);
+            assert_eq!(n, 4);
+        });
+        let mut e = open(&o);
+        assert_eq!(numbers(&e), [1, 2, 3, 4], "{what}");
+        cuts(&mut e, &[middle()], &[(1, "앞"), (2, "뒤")], &what);
+        all_back(&mut e, &o, &what);
+    }
+}
+
+// ---- 여러 명령이 든 요청 ----
+
+/// 고른 글 위에 치고 조합하고 붙이는 것, 여러 문단을 한 번에 바꾸는 것(AI). 번호는 끝에 한 번 세고, 되돌리기는 요청 하나에 하나다.
+#[test]
+fn requests_with_several_commands_count_once() {
+    for (hwpx, kind) in EVERY {
+        let o = three(hwpx, kind);
+        let mut e = open(&o);
+        let (rich, ..) = e.copy_rich(&body(0, 0), &body(1, 2)).expect("복사").expect("복사할 것");
+        let paste = EditCmd::PasteRich { at: body(3, 1), after: None, clip: 0, rich: Some(rich) };
+        let swap = |p: u32| {
+            let text: String = e.core_for_test().document().sections[0].paragraphs[p as usize].text.chars().take(2).collect();
+            EditCmd::ReplaceRange { start: body(p, 0), end: body(p, 2), text: "바꾼".into(), expect: text }
+        };
+        // 아래에서 위로 고친다: 뒤 문단을 바꾸고, 뒤 주가 든 문단을 지우고, 앞 주가 든 문단을 지우고, 맨 앞을 바꾼다.
+        let many = vec![swap(8), cut(body(5, 1), body(7, 1)), insert(body(5, 1), "새 글"), cut(body(1, 1), body(3, 1)), swap(0)];
+        let two = vec![(1, "앞"), (2, "뒤")];
+        let cases: [Case; 4] = [
+            ("치기", vec![middle(), insert(body(3, 1), "친 글")], two.clone()),
+            ("고른 글만 지우기", vec![middle(), insert(body(3, 1), "")], two.clone()),
+            ("붙이기", vec![middle(), paste], two),
+            ("여러 곳", many, vec![(1, "가운데")]),
+        ];
+        for (name, cmds, want) in cases {
+            let what = format!("hwpx={hwpx} {kind:?} {name}");
+            let mut e = open(&o);
+            cuts(&mut e, &cmds, &want, &what);
+            assert_eq!(e.snapshot_ids_for_test().len(), 1, "{what}: 사본은 하나");
+            if name == "치기" {
+                // 이어 친 글은 따로 되돌린다.
+                e.apply(&[insert(body(3, 4), "더")], 10).expect("이어 치기");
+                e.undo(0).expect("되돌리기").expect("되돌릴 것");
+                assert_eq!(list(e.core_for_test()), named(&want), "{what}: 이어 친 글만 되돌림");
+            }
+            if name == "고른 글만 지우기" {
+                for text in ["ㅎ", "하", "한"] {
+                    e.compose(&body(3, 1), text).expect("조합");
+                }
+                e.compose(&body(3, 1), "").expect("조합 지움");
+                run(&mut e, &[insert(body(3, 1), "한")]);
+                assert_eq!(list(e.core_for_test()), named(&want), "{what}: 조합한 뒤");
+                round_trip(&mut e, &what);
+            }
+            all_back(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 요청이 가운데에서 실패하면 문서와 번호가 하기 전 그대로다.
+#[test]
+fn a_failed_request_leaves_the_numbers() {
+    for (hwpx, kind) in EVERY {
+        let what = format!("hwpx={hwpx} {kind:?}");
+        let o = three(hwpx, kind);
+        let mut e = open(&o);
+        e.fail_after_for_test(1);
+        assert!(e.apply(&[middle(), insert(body(3, 1), "친 글")], 0).is_err(), "{what}");
+        assert_eq!(numbers(&e), [1, 2, 3], "{what}");
+        assert!(save(&mut e, &what) == o, "{what}");
+        assert!(e.snapshot_ids_for_test().is_empty(), "{what}");
+    }
+}
+
+/// 주가 없어지지 않는 고침은 전과 같다: 사본을 뜨지 않고 번호를 다시 매긴 것으로 적지도 않는다.
+#[test]
+fn edits_that_keep_every_note_stay_light() {
+    for (hwpx, kind) in EVERY {
+        let o = three(hwpx, kind);
+        let cases: [(&str, Vec<EditCmd>); 7] = [
+            ("주 없는 문단", vec![cut(body(7, 1), body(9, 1))]),
+            ("주가 달린 문단까지", vec![cut(body(3, 1), body(4, 1))]),
+            ("번호를 걸친 글", vec![cut(body(4, 1), body(4, 3))]),
+            ("번호 앞 글자", vec![cut(body(4, 1), body(4, 2))]),
+            ("잇기", vec![EditCmd::JoinWithPrevious { at: body(4, 0) }]),
+            ("나누기", vec![EditCmd::SplitParagraph { at: body(4, 2) }]),
+            ("치기", vec![insert(body(4, 2), "글")]),
+        ];
+        for (name, cmds) in cases {
+            let what = format!("hwpx={hwpx} {kind:?} {name}");
+            let mut e = open(&o);
+            run(&mut e, &cmds);
+            assert_eq!(numbers(&e), [1, 2, 3], "{what}");
+            assert!(e.last_applied_for_test().iter().all(|a| a.undo != UndoView::Snapshot), "{what}");
+            assert!(!e.journal().renoted(0, kind), "{what}");
+            save(&mut e, &what);
+            all_back(&mut e, &o, &what);
+        }
+    }
+}

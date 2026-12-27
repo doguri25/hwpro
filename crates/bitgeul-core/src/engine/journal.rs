@@ -86,6 +86,11 @@ pub struct EditJournal {
     marked: bool,
     /// 각주나 미주를 넣거나 지워 그 번호를 다시 매긴 구역.
     renoted: BTreeSet<(u32, NoteKind)>,
+    /// 받은 파일의 번호가 우리가 세는 것과 달라, 다시 매기면 저장이 받지 않는 구역(`NoteGate::ok`가 거짓). 저장 기준을 만들 때(첫 고침
+    /// 전) 정하고 되돌리지 않는다.
+    odd_notes: BTreeSet<(u32, NoteKind)>,
+    /// 각주나 미주가 없어졌거나 옮겨져 배치 끝에 번호를 다시 셀 구역(`engine/renote.rs`). 배치 하나 동안만 쓴다.
+    pub(super) recount: BTreeSet<(u32, NoteKind)>,
     /// 지금 요청에서 되돌리려고 잡아 둔 것과, 처음부터 무엇을 잡을 것인가(`engine/hold.rs`). 지도가 아니라 배치 하나 동안만 쓰는
     /// 값이다.
     held: Hold,
@@ -227,6 +232,15 @@ impl EditJournal {
     /// 새로 심는다(`preserve::note_num`).
     pub fn renoted(&self, section: u32, kind: NoteKind) -> bool {
         self.renoted.contains(&(section, kind))
+    }
+
+    pub(super) fn set_odd_notes(&mut self, sections: impl IntoIterator<Item = (u32, NoteKind)>) {
+        self.odd_notes = sections.into_iter().collect();
+    }
+
+    /// 구역의 각주(미주) 번호를 우리가 세는가.
+    pub(super) fn counted(&self, section: u32, kind: NoteKind) -> bool {
+        !self.odd_notes.contains(&(section, kind))
     }
 
     /// 문단 `para`를 나눴다: `para + 1` 자리에 새 문단(None)을 끼운다.

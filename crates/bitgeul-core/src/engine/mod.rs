@@ -48,6 +48,7 @@ pub mod pdf;
 pub(crate) mod para_text;
 pub(crate) mod picture;
 pub(crate) mod place;
+mod renote;
 mod rich;
 pub mod picture_store;
 pub(crate) mod pictures;
@@ -551,11 +552,11 @@ impl DocEngine {
         let side_snap = (sets_page
             || (matches!(first, EditCmd::TableCreate { .. } | EditCmd::TableDelete { .. })
                 && table::create::needs_check(&base)))
-        .then(|| (self.core.save_snapshot_native(), self.adopted.clone()));
+        .then(|| (hold::copy(&mut self.core, &self.journal), self.adopted.clone()));
 
         if let Err(e) = self.begin_batch() {
-            if let Some((id, _)) = side_snap {
-                self.core.discard_snapshot_native(id);
+            if let Some((copy, _)) = side_snap {
+                edit::discard_undo(&mut self.core, &copy);
             }
             return Err(e);
         }
@@ -636,8 +637,8 @@ impl DocEngine {
                     }
                 }
                 Err(e) => {
-                    if let Some((id, _)) = side_snap {
-                        self.core.discard_snapshot_native(id);
+                    if let Some((copy, _)) = side_snap {
+                        edit::discard_undo(&mut self.core, &copy);
                     }
                     let rolled_back = self.roll_back(&done, &before);
                     if let Err(end) = self.end_batch() {
@@ -655,29 +656,39 @@ impl DocEngine {
             // 명령은 모두 들어갔다. 조판만 실패한 것이라 기록은 남기고 로그만 한다.
             eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);
         }
-        if let Some((id, adopted)) = side_snap {
+        if !self.journal.recount.is_empty() {
+            // 남은 번호를 셀 수 없다. 저장이 막힐 번호를 남기지 않는다.
+            if let Some((copy, _)) = side_snap {
+                edit::discard_undo(&mut self.core, &copy);
+            }
+            if !self.roll_back(&done, &before) {
+                self.after_change();
+            }
+            return Err(EngineError::not_editable());
+        }
+        if let Some((copy, adopted)) = side_snap {
             let checked = match (done.is_empty(), sets_page) {
                 (true, _) => Ok(()),
                 (_, true) => self.fit_to_saved(),
                 _ => self.side_effect_check(&base),
             };
             if let Err(e) = checked {
-                // 실행 전 사본으로 문서를 되돌리고 지도도 되돌린다. 기록·수정 번호·다시 하기 목록은 그대로다.
+                // 실행 전 사본으로 문서를 되돌리고 지도도 되돌린다(번호를 다시 센 뒤 구역까지). 기록·수정 번호·다시 하기 목록은 그대로다.
                 for a in &done {
                     edit::discard_undo(&mut self.core, &a.undo);
                 }
-                let restored = self.core.restore_snapshot_native(id);
-                self.core.discard_snapshot_native(id);
+                let restored = edit::exec_undo(&mut self.core, &mut self.journal, &copy);
+                edit::discard_undo(&mut self.core, &copy);
                 self.adopted = adopted;
                 before.restore(&mut self.core, &mut self.journal);
                 self.kept.clear();
                 if let Err(r) = restored {
-                    eprintln!("빛글: 부작용 막기 되살리기 실패: {r}");
+                    eprintln!("빛글: 부작용 막기 되살리기 실패: {}", r.detail);
                     self.after_change();
                 }
                 return Err(e);
             }
-            self.core.discard_snapshot_native(id);
+            edit::discard_undo(&mut self.core, &copy);
         }
         // 쪽 번호·쪽 수는 만들기와 같은 문을 지난다(`zone_trial`).
         if let Some(at) = cmds.iter().find(|c| matches!(c, EditCmd::InsertZoneField { .. })).map(edit::start_pos) {
@@ -801,11 +812,10 @@ impl DocEngine {
         }
         self.check_locks(base, cmd)?;
         self.injected_failure(index)?;
-        let (a, cells) = if table::is_table_cmd(cmd) {
-            table::exec_table(&mut self.core, &mut self.journal, cmd)?
-        } else {
-            (picture::exec_cmd(&mut self.core, &mut self.journal, &self.pictures, cmd)?, None)
-        };
+        let pictures = &self.pictures;
+        let (a, cells) = renote::keeping(&mut self.core, &mut self.journal, cmd, |core, journal| {
+            if table::is_table_cmd(cmd) { table::exec_table(core, journal, cmd) } else { Ok((picture::exec_cmd(core, journal, pictures, cmd)?, None)) }
+        })?;
         let caret = a.caret.clone();
         let applied = if edit::is_noop(&a.forward) { Vec::new() } else { vec![a] };
         Ok(Step { applied, caret, skipped: 0, shut: None, cells })
@@ -1248,6 +1258,8 @@ impl DocEngine {
             for (kind, counts) in counts {
                 b.notes.iter_mut().zip(counts).for_each(|(g, ok)| g.of_mut(kind).ok &= ok);
             }
+            let every = (0..b.notes.len() as u32).flat_map(|s| [(s, NoteKind::Foot), (s, NoteKind::End)]);
+            self.journal.set_odd_notes(every.filter(|(s, kind)| !b.notes_open(*s, *kind)));
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]
@@ -1370,6 +1382,7 @@ impl DocEngine {
         self.journal.watch = Watch::default();
         self.journal.redraw_once(false);
         self.journal.put_run(None);
+        self.journal.recount.clear();
         let sections = &mut self.core.document_mut().sections;
         self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
         sections.iter_mut().for_each(|s| s.raw_provenance = None);
@@ -1396,6 +1409,7 @@ impl DocEngine {
             self.core.refresh_section_native(s as usize).map_err(|e| EngineError::edit_failed(format!("배치 끝: 구역 다시 맞추기: {e}")))?;
         }
         self.renumber();
+        renote::recount(&mut self.core, &mut self.journal);
         let seals = self.seals.iter().flatten();
         let sections = self.core.document_mut().sections.iter_mut();
         sections.zip(seals).filter(|(s, _)| s.raw_stream.is_some()).for_each(|(s, seal)| s.raw_provenance.clone_from(seal));

@@ -121,7 +121,7 @@ fn kind_of(c: &Control) -> Option<NoteKind> {
 }
 
 /// 각주나 미주의 번호.
-fn number_of(c: &Control) -> Option<u16> {
+pub(super) fn number_of(c: &Control) -> Option<u16> {
     match c {
         Control::Footnote(n) => Some(n.number),
         Control::Endnote(n) => Some(n.number),
@@ -290,9 +290,20 @@ fn numbering(core: &DocumentCore, kind: NoteKind, s: usize) -> Option<FootnoteNu
 }
 
 /// 구역 `s`의 각주(미주)가 늘거나 줄면 번호가 바뀔 수 있는 구역들: 그 구역과, 바로 이어 세는 뒤 구역들.
-fn reach(core: &DocumentCore, kind: NoteKind, s: u32) -> Vec<u32> {
+pub(super) fn reach(core: &DocumentCore, kind: NoteKind, s: u32) -> Vec<u32> {
     let rest = s + 1..core.document().sections.len() as u32;
     std::iter::once(s).chain(rest.take_while(|n| numbering(core, kind, *n as usize) == Some(FootnoteNumbering::Continue))).collect()
+}
+
+/// 구역 `s`의 번호들(문서 차례).
+pub(super) fn numbers(core: &DocumentCore, kind: NoteKind, s: u32) -> Vec<u16> {
+    let mut out = Vec::new();
+    each(core, kind, s as usize, &mut |x| {
+        if let Seen::Note(_, c) = x {
+            out.extend(number_of(c));
+        }
+    });
+    out
 }
 
 /// 구역 `s`의 마지막 번호.
@@ -411,7 +422,7 @@ fn anywhere(core: &DocumentCore, kind: NoteKind, s: usize) -> usize {
 
 /// `reach`의 구역들의 번호를 다시 센다. 첫 구역은 손댄 구역이라(`touch`) 번호가 그대로여도 다시 조판한다. 다른 구역은 번호가 바뀐
 /// 것만 손댄다. 배치 안에서 부른다.
-fn renumber(core: &mut DocumentCore, journal: &mut EditJournal, kind: NoteKind, reach: &[u32]) -> Result<(), EngineError> {
+pub(super) fn renumber(core: &mut DocumentCore, journal: &mut EditJournal, kind: NoteKind, reach: &[u32]) -> Result<(), EngineError> {
     let Some(&first) = reach.first() else { return Ok(()) };
     let mut last = last_before(core, kind, first as usize);
     for &s in reach {

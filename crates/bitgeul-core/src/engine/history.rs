@@ -44,6 +44,7 @@ use super::host_row::Before;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
+use super::renote;
 use super::rich::{Carry, NextLook};
 use super::seam::{self, Seam};
 use crate::protocol::{CaretSpot, ControlShift, EditCmd, ErrorCode, PicName, TextPos};
@@ -177,7 +178,8 @@ fn again(core: &mut DocumentCore, journal: &mut EditJournal, pics: &PictureStore
         journal.start_seam(seam.clone());
     }
     seam::meet_front(core, journal, &group.items[i].forward, group.items[i + 1..].iter().map(|a| &a.forward));
-    exec_cmd(core, journal, pics, &group.items[i].forward)
+    let cmd = &group.items[i].forward;
+    renote::keeping(core, journal, cmd, |core, journal| Ok((exec_cmd(core, journal, pics, cmd)?, ()))).map(|(a, ())| a)
 }
 
 fn discard_items(core: &mut DocumentCore, items: &[Applied]) {
@@ -259,8 +261,10 @@ impl UndoStack {
         let redo = std::mem::take(&mut self.redo);
         discard_groups(core, redo);
 
+        // 문서 사본을 든 것(각주나 미주가 사라져 번호를 다시 센 것)은 앞 묶음의 조각이 되살리지 못한다.
         let coalesce = !self.after_history
             && new.next.is_none()
+            && new.snapshots() == 0
             && self.undo.last().is_some_and(|top| {
                 let soon = new.last_ms.saturating_sub(top.last_ms) <= COALESCE_MS;
                 let typed_on = || {

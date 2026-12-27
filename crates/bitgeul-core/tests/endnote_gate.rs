@@ -11,10 +11,12 @@
 //! - `note_restyled`: hwp의 각주·미주·머리말·꼬리말·글상자에서 스타일이 다른 두 문단을 합쳤다 나눈 뒤 본문 문단의 줄 배치가 받은 그대로 저장되는가.
 //! - `endnote_makes`: 첫째·가운데·마지막 미주의 바로 앞에 넣기, 그 번호 뒤에 글자 하나, 그 미주 지우기(M5 19절). 먼저 말한 까닭과 명령의 답, 저장본의
 //!   번호, 다른 문단의 바이트(미주 번호 말고), 다시 연 화면, 되돌린 바이트를 본다. `endnote_makes_new`는 미주가 없던 문서에 하나를 넣는다.
+//! - `note_cuts`: 각주나 미주가 든 본문 문단을 앞뒤 문단에 걸쳐 지우고, 그것이 든 표와 그 표의 줄을 지운다. 그대로 한 것과 먼저 하나를 넣고 한 것마다
+//!   명령의 답과 저장, 저장본을 다시 열었을 때 번호가 우리 셈과 같은가, 되돌린 바이트를 본다(M5 20절). 한 줄에 하나씩(`CASE`) 찍어 두 판을 견준다.
 //! - `endnote_times`(release로): 글자 하나에 걸리는 시간. 본문에 글자를 넣는 시간과 견준다.
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 통과), `BITGEUL_CORPUS_PICK`(`hwp:3,hwpx:*`), `BITGEUL_CORPUS_SHARD`(`k/n`),
-//! `BITGEUL_CORPUS_DOC_SECS`(기본 600), `BITGEUL_ENDNOTE_SPOTS`(문서마다 고칠 문단 수, 기본 3), `BITGEUL_ENDNOTE_OPS`(`글자,긴 글,나누기`),
+//! `BITGEUL_CORPUS_DOC_SECS`(기본 600), `BITGEUL_ENDNOTE_SPOTS`(문서마다 고칠 문단 수, 기본 3. `note_cuts`는 1이면 가운데 것만), `BITGEUL_ENDNOTE_OPS`(`글자,긴 글,나누기`),
 //! `BITGEUL_ENDNOTE_HEADS=1`(미주의 첫 문단만 고친다).
 //! 남의 문서이므로 형식과 순번, 숫자만 찍는다.
 #![cfg(feature = "testkit")]
@@ -32,7 +34,7 @@ use bitgeul_core::preserve::records::{
 };
 use bitgeul_core::preserve::locks::Need;
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions, UnitLock};
-use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, TextPos};
+use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, NoEndnote, NoNote, TableRef, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
 use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::document::Section;
@@ -1851,4 +1853,133 @@ fn new_doc(o: &[u8], name: &str) -> Counts {
 #[ignore = "미주 재기: BITGEUL_CORPUS_DIR가 있을 때 release로 --ignored"]
 fn endnote_makes_new() {
     each_with(|b| written(b).is_some_and(|v| v.is_empty()), new_doc);
+}
+
+// ---- 걸쳐 지우기 ----
+
+/// 컨트롤이 각주(`end`면 미주)이거나 표 칸·글상자에 품었는가.
+fn holds(c: &Control, end: bool) -> bool {
+    let any = |v: &[Paragraph]| v.iter().flat_map(|p| &p.controls).any(|c| holds(c, end));
+    match c {
+        Control::Footnote(_) => !end,
+        Control::Endnote(_) => end,
+        Control::Table(t) => t.cells.iter().any(|c| any(&c.paragraphs)),
+        Control::Shape(s) => s.drawing().and_then(|d| d.text_box.as_ref()).is_some_and(|t| any(&t.paragraphs)),
+        _ => false,
+    }
+}
+
+/// 본문에 각주나 미주가 있는가.
+fn has_notes(body: &[u8]) -> bool {
+    if let Ok(x) = std::str::from_utf8(body) {
+        return x.contains("footNote") || x.contains("endNote");
+    }
+    parse_recs(body).is_ok_and(|v| v.iter().any(|r| r.tag == TAG_CTRL_HEADER && [b"  nf", b"  ne"].iter().any(|k| body[r.body..r.end].starts_with(*k))))
+}
+
+/// 이 문단에 각주(미주)를 넣을 수 없는 까닭: 없으면 `None`, 번호가 우리 셈과 다르면 `Some(true)`.
+fn shut_for(e: &mut DocEngine, at: &TextPos, end: bool) -> Option<bool> {
+    let f = e.format_state(at, at).ok();
+    let Some(f) = f else { return Some(false) };
+    if end { f.no_endnote.map(|w| w == NoEndnote::Numbers) } else { f.no_note.map(|w| w == NoNote::Numbers) }
+}
+
+fn cut_doc(o: &[u8], name: &str) -> Counts {
+    let mut n = Counts::new();
+    let Some(mut e) = openable(o) else {
+        add(&mut n, "보기만(문서)", 1);
+        return n;
+    };
+    let at = |s: usize, p: usize, offset: usize| TextPos { section: s as u32, para: p as u32, offset: offset as u32, cell: vec![] };
+    let one = env("BITGEUL_ENDNOTE_SPOTS").as_deref() == Some("1");
+    for (kind, end) in [("각주", false), ("미주", true)] {
+        // (구역, 문단, 앞뒤 문단의 글자 수). 앞뒤에 문단이 있는 것만.
+        let mut hosts: Vec<(usize, usize, usize, usize)> = Vec::new();
+        // (구역, 문단, 컨트롤, 그것이 든 첫 칸의 줄, 줄 수)
+        let mut tables: Vec<(usize, usize, usize, u16, u16)> = Vec::new();
+        for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+            for (p, para) in sec.paragraphs.iter().enumerate().filter(|(_, p)| p.controls.iter().any(|c| holds(c, end))) {
+                if p > 0 && p + 1 < sec.paragraphs.len() {
+                    hosts.push((s, p, chars(&sec.paragraphs[p - 1]), chars(&sec.paragraphs[p + 1])));
+                }
+                for (i, c) in para.controls.iter().enumerate() {
+                    let Control::Table(t) = c else { continue };
+                    let row = t.cells.iter().find(|c| c.paragraphs.iter().flat_map(|p| &p.controls).any(|c| holds(c, end))).map(|c| c.row);
+                    tables.extend(row.map(|r| (s, p, i, r, t.row_count)));
+                }
+            }
+        }
+        add(&mut n, format!("{kind}가 든 본문 문단이 있음(문서)"), usize::from(!hosts.is_empty()));
+        let some = |len: usize| {
+            let mut v = if one { vec![len / 2] } else { vec![0, len / 2, len.saturating_sub(1)] };
+            v.dedup();
+            v.into_iter().filter(move |k| *k < len)
+        };
+        let mut cases: Vec<(&str, usize, usize, EditCmd)> = Vec::new();
+        for (s, p, before, after) in some(hosts.len()).map(|k| hosts[k]) {
+            cases.push(("걸쳐 지우기", s, p, EditCmd::DeleteRange { from: at(s, p - 1, before.min(1)), to: at(s, p + 1, after.min(1)) }));
+        }
+        for (s, p, i, row, rows) in some(tables.len()).map(|k| tables[k]) {
+            let table = TableRef { section: s as u32, para: p as u32, cell: vec![], control: i as u32 };
+            cases.push(("표 지우기", s, p, EditCmd::TableDelete { table: table.clone() }));
+            if rows > 1 {
+                cases.push(("줄 지우기", s, p, EditCmd::TableDeleteRows { table, top: row, bottom: row }));
+            }
+        }
+        for (op, s, p, cmd) in cases {
+            // 이 구역에서 넣을 수 있는 첫 문단(앞 50개). 그래야 앞 번호가 달라진다.
+            let last = e.core_for_test().document().sections[s].paragraphs.len().min(50);
+            let open = (0..last).find(|q| q.abs_diff(p) > 1 && shut_for(&mut e, &at(s, *q, 0), end).is_none());
+            let ours = shut_for(&mut e, &at(s, p, 0), end) != Some(true);
+            for first in [false, true] {
+                let what = format!("{kind} {op}{}", if first { "(먼저 하나 넣고)" } else { "" });
+                let mut steps = 0;
+                if first {
+                    let Some(q) = open else {
+                        add(&mut n, format!("{what}: 넣을 곳 없음"), 1);
+                        continue;
+                    };
+                    let spot = at(s, q, 0);
+                    let make = if end { EditCmd::MakeEndnote { at: spot, after: None } } else { EditCmd::MakeNote { at: spot, after: None } };
+                    if e.apply(&[make], 0).is_err() {
+                        add(&mut n, format!("{what}: 넣기부터 거절"), 1);
+                        continue;
+                    }
+                    steps += 1;
+                }
+                let t = Instant::now();
+                let done = e.apply(std::slice::from_ref(&cmd), 0);
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                let told = match done {
+                    Err(why) => format!("거절 {:?}", why.code),
+                    Ok(_) => {
+                        steps += 1;
+                        match save(&mut e) {
+                            Err(why) => format!("저장 막힘 {}", why.split(['{', '(']).next().unwrap_or("").trim()),
+                            Ok(saved) => {
+                                let mut back = DocEngine::open(&saved).expect("저장본 열기");
+                                let good = back.ensure_base_for_test().is_ok() && shut_for(&mut back, &at(s, p - usize::from(op == "걸쳐 지우기"), 0), end) != Some(true);
+                                format!("저장됨, 번호 {}", if !ours { "받은 때부터 다름" } else if good { "이어짐" } else { "빈 곳" })
+                            }
+                        }
+                    }
+                };
+                for _ in 0..steps {
+                    e.undo(0).expect("되돌리기").expect("되돌릴 것");
+                }
+                let same = save(&mut e).is_ok_and(|b| b == o);
+                eprintln!("CASE\t{name}\t{what}\t{s}:{p}\t{told}\t{}\t{ms:.0}", if same { "되돌리면 같음" } else { "되돌리면 다름" });
+                add(&mut n, format!("{what}: {told}"), 1);
+                add(&mut n, format!("{what}: 되돌린 바이트가 다름"), usize::from(!same));
+            }
+        }
+    }
+    add(&mut n, "해 본 문서(문서)", 1);
+    n
+}
+
+#[test]
+#[ignore = "각주·미주 재기: BITGEUL_CORPUS_DIR가 있을 때 release로 --ignored"]
+fn note_cuts() {
+    each_with(has_notes, cut_doc);
 }
