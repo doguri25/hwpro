@@ -143,6 +143,7 @@ describe('첫 글쇠에서 만들기', () => {
   test('답이 늦는 동안 친 글자가 빠지거나 뒤바뀌지 않고, 그동안 여백 자리에 미리 보인다', async () => {
     const { fake, editor, sent, text } = await setup();
     await editor.enterZone(0, 'header');
+    await editor.idle(); // 들어가기가 줄에서 내려온 뒤(그 전에 친 글은 놓일 자리를 기다린다)
     const where = editor.caretRect;
     fake.setLatency(15);
     editor.dispatch(type('가'));

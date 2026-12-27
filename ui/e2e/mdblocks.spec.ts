@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { FIXTURE_DIR } from './env';
-import { clickGlyph, cmd, docIdByName, editBox, expect, notice, openForEdit, paperSvg, paperText, pillState, settled, tabs, test, workCopy, type Theme } from './fixtures';
+import { clickGlyph, cmd, docIdByName, editBox, expect, notice, openForEdit, paperSvg, paperText, pillState, settled, tabs, test, untilPending, workCopy, type Theme } from './fixtures';
 
 const bytesOf = (rel: string): string => readFileSync(join(FIXTURE_DIR, rel)).toString('utf8');
 const bar = (page: Page) => page.getByLabel('입력 막대');
@@ -29,9 +29,9 @@ async function savedAs(request: APIRequestContext, scene: string): Promise<strin
   return bytesOf(path);
 }
 
-/** 고침이 핵심부에 닿은 뒤 저장한 바이트. 알약이 `저장됨`으로 돌아올 때까지 기다려 다음 고침의 `고치는 중`과 섞이지 않게 한다. */
-async function flushed(page: Page, request: APIRequestContext, path: string): Promise<string> {
-  await expect(pillState(page)).toHaveText('고치는 중');
+/** `act`의 고침이 핵심부에 닿은 뒤 저장한 바이트. 알약이 `저장됨`으로 돌아올 때까지 기다려 다음 고침의 `고치는 중`과 섞이지 않게 한다. */
+async function flushed(page: Page, request: APIRequestContext, path: string, act: () => Promise<void>): Promise<string> {
+  await untilPending(page, act);
   await cmd(request, 'doc_flush', { docId: await docIdByName(request, path.slice(path.lastIndexOf('/') + 1)) });
   await expect(pillState(page)).toHaveText('저장됨');
   return bytesOf(path);
@@ -85,15 +85,13 @@ test('bar commands and Backspace change only the lines they touch', async ({ pag
   await bar(page).press('Enter');
   await expect(notice(page)).toHaveText('제목은 1에서 6까지입니다.');
   await bar(page).fill('/제목 2');
-  await bar(page).press('Enter');
   const line = before.split('\n').find((l) => l.includes('책 한 권입니다.'))!;
-  expect(await flushed(page, request, path)).toBe(before.replace(line, `## ${line}`));
+  expect(await flushed(page, request, path, () => bar(page).press('Enter'))).toBe(before.replace(line, `## ${line}`));
 
   // 맨 앞 Backspace는 앞 문단과 붙이지 않고 본문으로 되돌린다: 파일이 처음과 같다.
   await clickGlyph(page, '참'); // 문단 첫 글자(제목은 두 줄로 접혀 Home만으로는 문단 처음이 아닐 수 있다)
   await page.keyboard.press('Home');
-  await page.keyboard.press('Backspace');
-  expect(await flushed(page, request, path)).toBe(before);
+  expect(await flushed(page, request, path, () => page.keyboard.press('Backspace'))).toBe(before);
 });
 
 test('the command list shows the kinds only for markdown', async ({ page, request, theme }) => {

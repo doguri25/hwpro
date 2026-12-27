@@ -104,6 +104,8 @@ function answer(i: Intent): void {
 /** 커서가 놓일 곳을 새로 정하는 의도. 이 뒤의 입력은 그곳에 하는 것이다. */
 const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'enterZone', 'leaveZone']);
 export const places = (i: Intent): boolean => PLACES.has(i.kind) || lands(i);
+/** 끝나야 커서 자리를 아는 의도: 놓는 것과 옮기는 것. 이 뒤에 친 글이 어디에 보일지는 그때 안다. */
+const moves = (i: Intent): boolean => places(i) || i.kind === 'move';
 /** 누른 곳에 무엇이 있는지 묻는 제 차례의 일(`pressTurn`)인가. */
 export const lands = (i: Intent): boolean => i.kind === 'turn' && i.lands === true;
 /** 글을 고를 수 있는 의도(`turn`은 무엇을 할지 모른다). */
@@ -195,11 +197,19 @@ export class IntentQueue {
     return this.flying !== null;
   }
 
-  /** 줄에 있는 type과 날고 있는 type의 글(미리 보이기용). */
+  /** 줄에 있는 type과 날고 있는 type의 글(미리 보이기용). 커서가 놓이기를 기다리는 글은 뺀다: 아직 보일 자리가 없다. */
   pendingText(): string {
-    let s = this.flying?.kind === 'type' ? this.flying.text : '';
-    for (const i of this.items) if (i.kind === 'type') s += i.text;
+    let s = '';
+    for (const i of this.flying ? [this.flying, ...this.items] : this.items) {
+      if (moves(i)) break;
+      if (i.kind === 'type') s += i.text;
+    }
     return s;
+  }
+
+  /** 커서가 놓이기를 기다린다: 지금 조합 중인 글이 보일 자리를 아직 모른다. */
+  get adrift(): boolean {
+    return this.some(moves);
   }
 
   get size(): number {

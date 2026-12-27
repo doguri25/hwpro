@@ -47,6 +47,21 @@ test('/쪽 3 and Alt+G jump to a page and typing goes there', async ({ page, req
   await expect(page.getByRole('document', { name: '문서 쪽 보기' })).toHaveAttribute('data-view-mode', 'grid');
 });
 
+test('typing before the jump is answered shows on that page and the view stays there', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `goto-slow-${theme}`));
+  // 큰 문서처럼 커서 자리의 답이 늦다.
+  await page.route(/\/cmd\/doc_hit$/, async (route) => {
+    await new Promise((r) => setTimeout(r, 1000));
+    await route.continue();
+  });
+  await command(page, '/쪽 3');
+  const current = page.locator('.stage .glyph:not(.vertical)');
+  await expect(current).toHaveText(/^3\/4$/);
+  await editBox(page).pressSequentially('Z');
+  await expect(page.locator('.slot[data-page="2"] svg text').filter({ hasText: /^Z$/ })).toBeAttached();
+  await expect(current).toHaveText(/^3\/4$/);
+});
+
 test('/기호 inserts a symbol at the caret, newest first, and one undo takes it back', async ({ page, request, theme }) => {
   await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `symbol-${theme}`));
   const list = page.getByTestId('command-list');

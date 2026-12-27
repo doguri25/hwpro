@@ -21,6 +21,7 @@ import {
   restart,
   tabs,
   test,
+  untilPending,
   untitledFiles,
   workCopy,
   type Theme,
@@ -79,8 +80,7 @@ async function focusPaper(page: Page): Promise<void> {
  * (그러지 않으면 마지막 글자가 핵심부에 닿기 전에 지나간다).
  */
 async function typeSaved(page: Page, text: string): Promise<void> {
-  await page.keyboard.type(text);
-  await expect(pillState(page)).toHaveText('고치는 중');
+  await untilPending(page, () => page.keyboard.type(text));
   await expect(pillState(page)).toHaveText(SAVED);
 }
 

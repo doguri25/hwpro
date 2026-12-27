@@ -831,12 +831,25 @@ export class EditorSession {
     while (this.pieces.length > 0 && this.painted(this.pieces[0].after, this.pieces[0].rev)) {
       this.base = this.pieces.shift()!.after;
     }
-    let composeText = this.composing;
+    let composeText = this.queue.adrift ? '' : this.composing;
     const shown = this.slotShown;
     if (composeText !== '' && shown && shown.text === composeText && this.painted(shown.after, shown.rev)) composeText = '';
     const text = this.pieces.map((p) => p.text).join('') + this.queue.pendingText() + composeText;
     if (text === '') this.base = null;
+    // 커서가 놓이기를 기다리던 글이다: 이제 놓인 자리에서 보인다.
+    else if (this.preview === '') this.base ??= this.caretRect;
     this.preview = text;
+  }
+
+  /**
+   * 커서가 다른 쪽으로 옮겨 갔으면 미리 보이는 글을 새 자리에서 다시 시작한다. 떠난 쪽은 화면 밖이면 다시 그려지지 않아, 그 쪽이
+   * 그려지기를 기다리는 글이 남아 있으면 커서와 새로 친 글이 옛 자리에 붙들린다(화면도 그리로 간다).
+   */
+  private rebase(): void {
+    const at = this.caret?.rect;
+    if (this.slotFilled || !at || !this.base || this.base.page === at.page) return;
+    this.pieces = [];
+    this.base = at;
   }
 
   private pump(): void {
@@ -863,6 +876,8 @@ export class EditorSession {
       .finally(() => {
         this.queue.done();
         this.running = false;
+        // 친 글은 이어지는 쪽으로 넘어가기도 한다: 그 글은 시작한 자리에서 보인다.
+        if (i.kind !== 'type' && i.kind !== 'compose' && i.kind !== 'enter') this.rebase();
         this.refreshPreview();
         this.pump();
       });
