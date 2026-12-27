@@ -4,6 +4,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 
+use super::ask::ATTACHED;
 use super::sort::{self, Moment, Sort};
 use super::{blank, key, CellAt, Place, Spot, LABEL_EXTRA};
 
@@ -101,13 +102,26 @@ impl<'a> Map<'a> {
         self.open().filter(|&i| moment.is_in(self.spots[i].text)).collect()
     }
 
-    /// 글머리 번호가 `mark`인 문단(`3. 운영 대상`).
+    /// 글머리 번호가 `mark`인 문단(`3. 운영 대상`). `붙임2`는 붙임 줄부터 이어지는 번호에서 본다.
     pub fn numbered(&self, mark: &str) -> Vec<usize> {
+        if let Some(n) = mark.strip_prefix(ATTACHED) {
+            return self.open().filter_map(|i| self.attached(i, n)).collect();
+        }
         let starts = |i: usize| {
             let body = self.keys()[i].trim_start_matches(['(', '제']);
             body.strip_prefix(mark).is_some_and(|rest| rest.starts_with(['.', ')', '．'])) && !sort::starts_with_day(self.spots[i].text)
         };
         self.open().filter(|&i| starts(i)).collect()
+    }
+
+    /// `i`가 붙임 줄이면 그 `n`번째. 번호 없이 하나만 적었으면 그것이 1번이다.
+    fn attached(&self, i: usize, n: &str) -> Option<usize> {
+        let rest = self.spots[i].text.trim_start().strip_prefix(ATTACHED).filter(|r| !r.starts_with(char::is_alphabetic))?;
+        let mark = |text: &str| text.trim_start_matches([' ', '\u{3000}', ':', '：']).split_once(['.', ')']).map(|(n, _)| n.trim().to_owned());
+        let number = |text: &str| mark(text).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let after = || (i + 1..self.spots.len()).filter(|&k| self.spots[k].list == self.spots[i].list).map_while(|k| Some((k, number(self.spots[k].text)?)));
+        let first = number(rest).or_else(|| (!blank(rest) || after().next().is_none()).then(|| "1".to_owned()));
+        first.map(|n| (i, n)).into_iter().chain(after()).find(|(_, m)| m == n).map(|(k, _)| k)
     }
 
     fn filled(&self, i: usize) -> bool {
@@ -154,13 +168,14 @@ impl<'a> Map<'a> {
         // 값이나 빈 칸이 끼었으면 이름표 줄이 아니다.
         let valued = |v: &[&Cell]| v.iter().skip(1).any(|c| self.is_blank(c) || c.paras.iter().any(|&i| self.has(i, &Sort::ALL)));
         let names = |v: &[&Cell]| v.iter().filter(|c| self.is_name(c)).count();
+        // 이름표와 값이 번갈아 온다(`담당자 | 김하나 | 부서 | 교무부`).
+        let paired = first.len() > 3 && first.len().is_multiple_of(2) && first.iter().enumerate().all(|(i, c)| self.is_name(c) == (i % 2 == 0));
         let (across, down) = (names(&first), names(&left));
         // 둘째 줄부터 모두 숫자가 든 열이 있고 그 이름표에는 없다.
-        let digits = |c: &Cell| c.paras.iter().any(|&i| self.spots[i].text.bytes().any(|b| b.is_ascii_digit()));
         let counted = || {
             first.iter().any(|h| {
                 let under: Vec<&Cell> = cells.iter().filter(|c| c.at.row > top && cols_meet(&c.at, &h.at) && !self.is_blank(c)).collect();
-                under.len() > 1 && !digits(h) && under.iter().all(|c| digits(c))
+                under.len() > 1 && !self.digits(h) && under.iter().all(|c| self.digits(c))
             })
         };
         let axis = if rows < top + 2 || cols < 2 {
@@ -169,7 +184,9 @@ impl<'a> Map<'a> {
             Axis::Top
         } else if shaded && dark_left {
             Axis::Side
-        } else if !valued(&first) && across > 1 && across > down {
+        } else if paired {
+            Axis::Side
+        } else if !valued(&first) && across > 1 && across > down && across * 2 > first.len() {
             Axis::Top
         } else if down > 1 && down > across {
             Axis::Side
@@ -201,7 +218,19 @@ impl<'a> Map<'a> {
 
     /// 왼쪽 이름표인 표에서 이름표 칸인가.
     fn is_side_label(&self, g: &Grid, c: &Cell) -> bool {
-        if g.shaded { c.at.shade != 0 } else { c.at.col == 0 || self.is_name(c) }
+        if g.shaded {
+            return c.at.shade != 0;
+        }
+        // 두 줄에 걸친 이름표(`여비`) 옆의 윗줄이 글뿐이고 아랫줄이 모두 숫자면 윗줄은 이름표다(`운임 | 일비` 아래 `12,000 | 20,000`).
+        let digits = |o: &Cell| self.digits(o);
+        let tall = g.cells.iter().any(|l| l.at.col == 0 && l.at.row == c.at.row && l.at.rows > 1);
+        let mut row = g.cells.iter().filter(|o| o.at.row == c.at.row && o.at.col > 0);
+        let under = |o: &Cell| g.cells.iter().find(|u| u.at.row == o.at.row + o.at.rows && u.at.col == o.at.col).is_some_and(digits);
+        c.at.col == 0 || self.is_name(c) || (tall && row.all(|o| !digits(o) && under(o)))
+    }
+
+    fn digits(&self, c: &Cell) -> bool {
+        c.paras.iter().any(|&i| self.spots[i].text.bytes().any(|b| b.is_ascii_digit()))
     }
 
     /// 갈래의 꼴이 든 곳(갈래를 모르면 글이 있는 곳)을 이름표 `i`에서 찾는다.
@@ -213,24 +242,24 @@ impl<'a> Map<'a> {
         let here = |target: Vec<usize>, label: Vec<usize>| Read::Here(Place { target, label, row: Some((c.at.table, c.at.row)) });
         let mut row: Vec<&Cell> = g.cells.iter().filter(|o| rows_meet(&o.at, &c.at) && !cols_meet(&o.at, &c.at)).collect();
         row.sort_by_key(|o| (o.at.col, o.at.row));
-        let in_row = || row.iter().flat_map(|o| keep(o)).collect::<Vec<_>>();
+        // 줄의 이름이나 값 칸에서 찾은 것. 여러 줄이나 열에 있으면(`행정실`이 걸친 세 사람, 단가와 금액) 어느 것인지 모른다.
+        let in_row = || {
+            let found: Vec<&Cell> = row.iter().copied().filter(|o| !sorts.is_empty() && !keep(o).is_empty()).collect();
+            let count = |f: fn(&Cell) -> u32| found.iter().map(|o| f(o)).collect::<BTreeSet<_>>().len();
+            let target = found.iter().flat_map(|o| keep(o)).collect();
+            match (here(target, vec![i]), count(|o| o.at.row).max(count(|o| o.at.col))) {
+                (Read::Here(place), count) if count > 1 => Read::Several { count, place },
+                (_, 0) => Read::Nothing,
+                (one, _) => one,
+            }
+        };
         match g.axis {
             _ if self.is_head(g, c) && g.axis == Axis::Top => self.down(g, c, i, &keep, !sorts.is_empty()),
-            Axis::Top => {
-                // 줄의 이름(`재료비`)이나 값 칸. 새 값의 갈래를 알면 같은 줄에서 그 꼴을 찾는다.
-                let found = if sorts.is_empty() { Vec::new() } else { in_row() };
-                if !found.is_empty() {
-                    here(found, vec![i])
-                } else if !sorts.is_empty() && row.iter().any(|o| self.is_blank(o)) {
-                    Read::Blank
-                } else {
-                    Read::Nothing
-                }
-            }
-            Axis::Side if !self.is_side_label(g, c) => {
-                let found = if sorts.is_empty() { Vec::new() } else { in_row() };
-                if found.is_empty() { Read::Nothing } else { here(found, vec![i]) }
-            }
+            Axis::Top => match in_row() {
+                Read::Nothing if !sorts.is_empty() && row.iter().any(|o| self.is_blank(o)) => Read::Blank,
+                found => found,
+            },
+            Axis::Side if !self.is_side_label(g, c) => in_row(),
             Axis::Side => self.across(g, c, i, &row, &keep, !sorts.is_empty()),
             Axis::Unknown => self.either(g, c, i, &row, &keep, !sorts.is_empty()),
         }
@@ -253,7 +282,8 @@ impl<'a> Map<'a> {
     /// 왼쪽 이름표의 오른쪽 칸들. 다음 이름표가 나오기 전까지가 이 이름표의 값이다.
     fn across(&self, g: &Grid, c: &Cell, i: usize, row: &[&Cell], keep: &dyn Fn(&Cell) -> Vec<usize>, sorted: bool) -> Read {
         let (mut label, mut firsts, mut every) = (BTreeSet::from([i]), Vec::new(), Vec::new());
-        let mut empty = true;
+        // 값 칸이 있기는 한가, 그리고 모두 비었는가.
+        let (mut any, mut empty) = (false, true);
         for r in c.at.row..c.at.row + c.at.rows {
             let mut right = row.iter().filter(|o| o.at.col > c.at.col && o.at.row <= r && r < o.at.row + o.at.rows).peekable();
             // 두 겹 이름표(`신청인 | 성명 | …`)의 안쪽 이름표.
@@ -262,6 +292,7 @@ impl<'a> Map<'a> {
                 inner.extend(o.paras.iter().copied().filter(|&k| self.filled(k)));
             }
             let values: Vec<&&Cell> = right.take_while(|o| !self.is_side_label(g, o)).collect();
+            any |= !values.is_empty();
             empty &= values.iter().all(|o| self.is_blank(o));
             let kept: Vec<&&Cell> = values.into_iter().filter(|o| !keep(o).is_empty()).collect();
             if let Some(first) = kept.first() {
@@ -275,6 +306,12 @@ impl<'a> Map<'a> {
             label: label.iter().copied().collect(),
             row: Some((c.at.table, c.at.row)),
         };
+        if !any {
+            // 옆이 모두 이름표다(`운임 | 일비 | 식비`): 값은 바로 아래 줄에 있다.
+            let under = |o: &&Cell| o.at.row == c.at.row + c.at.rows && cols_meet(&o.at, &c.at) && !self.is_side_label(g, o) && !keep(o).is_empty();
+            let found: Vec<&Cell> = g.cells.iter().filter(under).collect();
+            return if found.is_empty() { Read::Nothing } else { Read::Here(place(&found)) };
+        }
         if firsts.is_empty() {
             let rest: Vec<&Cell> = row.iter().copied().filter(|o| sorted && !empty && !keep(o).is_empty()).collect();
             return match (rest.is_empty(), sorted && empty) {
@@ -373,10 +410,8 @@ impl<'a> Map<'a> {
         let mut owners: Vec<Vec<&Cell>> = Vec::new();
         for w in before {
             let of = |w: &str, exact| g.cells.iter().filter(|c| !mine(c) && holds(c, w, exact)).collect::<Vec<_>>();
-            // 똑같은 칸이 있으면 그것만(`1학년`은 `11학년`이 아니다). `김하나님`은 `김하나`다.
-            let plain = ["선생님", "님", "씨"].iter().find_map(|e| w.strip_suffix(e)).unwrap_or(w);
-            let ways = [(w.as_str(), true), (plain, true), (w.as_str(), false), (plain, false)];
-            let cells = ways.into_iter().map(|(w, exact)| of(w, exact)).find(|v| !v.is_empty()).unwrap_or_default();
+            // 똑같은 칸이 있으면 그것만(`1학년`은 `11학년`이 아니다).
+            let cells = Some(of(w, true)).filter(|v| !v.is_empty()).unwrap_or_else(|| of(w, false));
             if !cells.is_empty() {
                 owners.push(cells);
             } else if w.chars().any(|c| c.is_ascii_digit()) {
@@ -435,7 +470,7 @@ impl<'a> Map<'a> {
             return self.join(out);
         }
         for (i, _, c) in labels {
-            let across = c.at.row > g.top;
+            let across = if g.axis == Axis::Side { c.at.row > g.top } else { !self.is_head(g, c) };
             // 앞말마다 걸치는 줄(또는 열)을 모아 겹치는 것만 남긴다.
             let line = |m: &Cell| if across { m.at.col..m.at.col + m.at.cols } else { m.at.row..m.at.row + m.at.rows };
             let fits = |m: &&Cell| {

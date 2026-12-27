@@ -251,7 +251,8 @@ fn sort_words_find_every_shape() {
     // 꾸미는 말이 있으면 그 말 곁의 날짜.
     let two = Doc::body(&["회의: 2026. 5. 1.", "소풍: 2026. 5. 9."]);
     assert_eq!(two.sent("회의 날짜를 5월 2일로 바꿔 줘"), ["회의: 2026. 5. 1."]);
-    assert_eq!(two.sent("행사 날짜를 5월 2일로 바꿔 줘").len(), 2);
+    // 앞말이 문서에 없고 날짜가 여럿이면 어느 것인지 묻는다.
+    assert_eq!(two.pick("행사 날짜를 5월 2일로 바꿔 줘"), Err(Miss::Many { word: "날짜".into(), count: 2 }));
     assert!(none("날짜")(&Doc::body(&["안녕하세요"]).pick("날짜를 바꿔 줘")));
 }
 

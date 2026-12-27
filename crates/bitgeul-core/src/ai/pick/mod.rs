@@ -1,9 +1,10 @@
 //! 추리기: 고르지 않고 적은 요청("제출 기한을 12월 23일로 바꿔 줘")이 가리키는 문단을 문서에서 찾는다. 통신도 문서 고치기도 없는 순수
 //! 함수다. 여기서 나온 문단만 밖으로 나갈 수 있고, 나가기 전에 화면에 보인다(기술문서 "AI 계층").
 //!
-//! 차례로 보고 처음 맞는 것을 쓴다. 확신이 없으면 넓게 고르지 않고 묻는다.
+//! 할 일이 여럿이면(`일시를 …로 바꾸고 장소는 …`) 갈라서([`ask::clauses`]) 저마다 찾아 모은다. 하나라도 찾지 못하면 그 말을 알리고 아무것도
+//! 고르지 않는다. `제목 빼고 모두`의 제목은 찾아서 뺀다. 저마다 차례로 보고 처음 맞는 것을 쓴다. 확신이 없으면 넓게 고르지 않고 묻는다.
 //! 0. "이 문단", "여기": 커서가 있는 문단. "위 문단", "두 번째 항목", "맨 끝에"처럼 커서가 아닌 자리는 모른다고 한다. "3번 항목"은
-//!    글머리 번호로 찾는다.
+//!    글머리 번호로, "붙임 2"는 붙임 줄부터 이어지는 번호로 찾는다.
 //! 1. 따옴표 안의 말. 그 말이 없으면 없다고 하고 다른 말로 넘어가지 않는다. 새로 넣을 글("'돗자리'를 추가해")은 찾지 않는다.
 //! 2. 을·를의 앞말([`ask`]), 없으면 은·는, 이·가, 의, 에의 앞말, 조사 없이 적은 말. 긴 말부터 찾는다. 갈래 낱말(날짜, 전화번호, 금액,
 //!    시간)이면 이름표를 먼저 보고 그 꼴이 든 문단을 찾는다. 모두라고 했으면 이름표를 보지 않는다. 날짜와 시각은 값으로 견준다.
@@ -11,8 +12,9 @@
 //! 4. 그것도 없으면("더 공손하게 고쳐 줘") 커서가 있는 문단.
 //!
 //! 새 값이 날짜 같은 갈래면 그 꼴이 곁에 있는 곳만 쓴다: 같은 문단 → 표의 값 칸 → 바로 다음 문단. 표는 이름표가 윗줄에 있는지 왼쪽에
-//! 있는지 가려 읽고([`map`]), 앞말이 있으면 줄과 열이 만나는 칸만 쓴다(`김하나 연락처`). 값이 여러 줄에 있으면 어느 줄인지 묻는다. 표
-//! 칸이 고칠 곳이면 이름표 칸을 함께 보낸다(`label`). 앞뒤 문단은 딸려 보내지 않는다.
+//! 있는지 가려 읽고([`map`]), 앞말이 있으면 줄과 열이 만나는 칸만 쓴다(`김하나 연락처`). 문서에 없는 호칭(`김하나 선생님`)은 떼고 본다. 앞말이
+//! 문서에 없거나 값이 여러 줄에 있으면 누구의 것인지 묻는다. 표 칸이 고칠 곳이면 이름표 칸을 함께 보낸다(`label`). 앞뒤 문단은 딸려
+//! 보내지 않는다.
 //!
 //! 양이 많으면 자르지 않는다: 한 낱말이 [`FEW_PARAS`]곳을 넘으면 묻고([`Miss::Many`]), 모두라고 했으면 [`MOST_PARAS`]문단까지 받되
 //! 늘 보이고 보내게 한다(`confirm`). 그보다 많으면 보내지 않는다([`Miss::TooMany`]).
@@ -27,7 +29,7 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ask::{Ask, Key, Link, Number, Phrase};
+use ask::{josa_of, Ask, Key, Link, Number, Phrase};
 use map::{cols_meet, is_label, rows_meet, Map, Read};
 pub use sort::Sort;
 
@@ -124,26 +126,42 @@ impl std::fmt::Debug for Miss {
 }
 
 /// 추린다. `caret`은 커서가 있는 문단, `locked`는 그 문단이 잠겼는지(고칠 곳으로 고른 것만 묻는다).
+/// 고치는 법만 이어 적은 것(`… 줄이고 공손하게`)은 앞에서 찾은 곳의 일이다.
 pub fn pick(request: &str, spots: &[Spot], caret: Option<usize>, locked: &mut dyn FnMut(usize) -> bool) -> Result<Found, Miss> {
-    let ask = Ask::read(request);
-    let mut p = Picker { map: Map::new(spots), all: ask.all || ask.whole, wants: &ask.wants, got: Vec::new(), kind: Kind::Word };
-    // `표에서`라고 했으면 표 안에서 먼저 찾고, 거기 없으면 문서에서 찾는다.
-    p.map.tables_only = ask.tables && spots.iter().any(|s| s.cell.is_some());
-    let mut found = p.places(&ask);
-    if p.map.tables_only && matches!(found, Err(Stop::Miss(Miss::None { .. }))) {
-        p.map.tables_only = false;
-        found = p.places(&ask);
-    }
-    let word = match found {
-        Ok(word) => word,
-        Err(Stop::Miss(m)) => return Err(m),
-        Err(Stop::Caret) => {
-            let at = caret.filter(|&i| spots.get(i).is_some_and(|s| !blank(s.text))).ok_or(Miss::NoTarget)?;
-            p.kind = Kind::Caret;
-            p.got = vec![Place::one(at)];
-            None
+    let asks: Vec<Ask> = ask::clauses(request).iter().map(|c| Ask::read(c)).collect();
+    let mut p = Picker { map: Map::new(spots), all: asks.iter().any(|a| a.all || a.whole), wants: &[], got: Vec::new(), kind: Kind::Word };
+    let tables = asks.iter().any(|a| a.tables) && spots.iter().any(|s| s.cell.is_some());
+    let (mut word, mut here, mut kinds) = (None, false, Vec::new());
+    for ask in &asks {
+        p.wants = &ask.wants;
+        p.kind = Kind::Word;
+        // `표에서`라고 했으면 표 안에서 먼저 찾고, 거기 없으면 문서에서 찾는다.
+        p.map.tables_only = tables;
+        let mut found = p.places(ask);
+        if tables && matches!(found, Err(Stop::Miss(Miss::None { .. }))) {
+            p.map.tables_only = false;
+            found = p.places(ask);
         }
+        match found {
+            Ok(w) => {
+                word = word.or(w);
+                kinds.push(p.kind);
+            }
+            Err(Stop::Caret) => here |= ask.here,
+            // 뒷말은 아직 적는 중이다.
+            Err(Stop::Miss(Miss::NoTarget)) if !ask.complete && !p.got.is_empty() => {}
+            Err(Stop::Miss(m)) => return Err(m),
+        }
+    }
+    p.kind = match kinds.as_slice() {
+        [] => Kind::Caret,
+        [first, rest @ ..] if rest.iter().all(|k| k == first) => *first,
+        _ if kinds.contains(&Kind::Whole) => Kind::Whole,
+        _ => Kind::Word,
     };
+    if here || p.kind == Kind::Caret {
+        p.got.push(Place::one(caret.filter(|&i| spots.get(i).is_some_and(|s| !blank(s.text))).ok_or(Miss::NoTarget)?));
+    }
     p.finish(word, locked)
 }
 
@@ -171,6 +189,11 @@ impl Place {
     }
 }
 
+fn missing(p: &Phrase) -> Stop {
+    let tried = p.keys().into_iter().filter(|k| k.from <= p.shown).map(|k| k.text).collect();
+    Stop::Miss(Miss::None { word: p.name(), tried })
+}
+
 enum Stop {
     /// 가리키는 말이 없다: 커서가 있는 문단.
     Caret,
@@ -195,34 +218,81 @@ struct Picker<'a> {
     kind: Kind,
 }
 
-impl Picker<'_> {
+const NOWHERE: Stop = Stop::Miss(Miss::NoTarget);
+
+impl<'a> Picker<'a> {
     /// 요청이 가리키는 곳을 `got`에 모은다. 돌려주는 것은 사람에게 말할 때 쓸 말.
     fn places(&mut self, ask: &Ask) -> Result<Option<String>, Stop> {
-        const NOWHERE: Stop = Stop::Miss(Miss::NoTarget);
-        if ask.here {
-            return Err(Stop::Caret);
-        }
         if ask.elsewhere || ask.edge {
             return Err(NOWHERE);
         }
+        if ask.here {
+            return Err(Stop::Caret);
+        }
+        if ask.except.is_empty() || !(ask.all || ask.whole) {
+            return self.said(ask);
+        }
+        // `제목 빼고 전부`: 뺀 곳을 뺀다. 지우라는 말이면 어디까지인지 묻는다.
+        if ask.deletes {
+            return Err(NOWHERE);
+        }
+        // 뺀 문단과, 표에서 뺀 줄(`김하나 빼고 연락처를 모두`: 이름표가 아닌 칸을 말했으면 그 줄).
+        let (mut out, mut rows) = (BTreeSet::new(), Vec::new());
+        for p in &ask.except {
+            let places = match (p.words.as_slice(), self.phrase(p)) {
+                ([w], _) if ask::number_mark(w).is_some() => {
+                    self.map.numbered(&ask::number_mark(w).unwrap_or_default()).into_iter().map(Place::one).collect()
+                }
+                (_, Answer::Got(_, places) | Answer::Which(_, _, places)) => places,
+                _ => return Err(missing(p)),
+            };
+            if places.is_empty() {
+                return Err(missing(p));
+            }
+            for p in places {
+                rows.extend(p.target.iter().filter(|_| p.label.is_empty()).filter_map(|&i| self.map.spots[i].cell));
+                out.extend([p.target, p.label].concat());
+            }
+        }
+        let from = self.got.len();
+        let word = self.said(ask)?;
+        let near = |i: usize| out.contains(&i) || self.map.spots[i].cell.is_some_and(|a| rows.iter().any(|b| a.table == b.table && rows_meet(&a, b)));
+        let mut left = 0;
+        for p in &mut self.got[from..] {
+            let all = p.target.len();
+            p.target.retain(|&i| !near(i));
+            left += all - p.target.len();
+        }
+        self.got.retain(|p| !p.target.is_empty());
+        if left == 0 || self.got.len() == from { Err(NOWHERE) } else { Ok(word) }
+    }
+
+    fn said(&mut self, ask: &Ask) -> Result<Option<String>, Stop> {
         if !ask.quoted.is_empty() {
             return self.named(&ask.quoted, true);
         }
         if !ask.numbers.is_empty() {
             // `2번 장소를`: 순번이 있는 표의 줄일 수 있다.
-            let said = if ask.objects.is_empty() { ask.bare.as_slice() } else { &ask.objects };
+            let said = if ask.objects.is_empty() { &ask.bare } else { &ask.objects };
             for p in said.iter().filter(|p| p.link == Link::Main) {
                 match (1..p.words.len()).find_map(|from| self.cross(p, from)) {
                     Some(Answer::Which(word, count, places)) if !self.all => return Err(self.which(word, count, &places)),
                     Some(Answer::Got(_, places) | Answer::Which(_, _, places)) => {
-                        self.got = places;
+                        self.got.extend(places);
                         return Ok(Some(p.name()));
                     }
                     Some(Answer::Blank(word)) => return Err(Stop::Miss(Miss::Blank { word })),
                     _ => {}
                 }
             }
-            return self.numbered(&ask.numbers);
+            let word = self.numbered(&ask.numbers)?;
+            // `3번과 장소를`: 번호가 아닌 말도 찾는다.
+            let other: Vec<Phrase> = said.iter().filter(|p| !ask.numbers.iter().any(|n| p.words.join(" ").contains(&n.word))).cloned().collect();
+            let joined = said.iter().any(|p| p.link != Link::Main);
+            return match self.named(&other, joined) {
+                Err(Stop::Caret) => Ok(word),
+                done => done,
+            };
         }
         if ask.adds && !ask.places.is_empty() {
             // 넣을 글을 따옴표로 적었으면 자리 말은 틀림없이 자리다.
@@ -237,15 +307,12 @@ impl Picker<'_> {
         // 넣을 글은 문서에 없는 것이 마땅하고, 문서 전체라고 했으면 문서에 없는 말(`외래어를`)도 볼 곳은 안다.
         if !ask.objects.is_empty() {
             match self.named(&ask.objects, !(ask.adds || ask.whole || ask.paper)) {
-                Err(Stop::Caret) => {
-                    self.all |= ask.paper;
-                    return self.rest(ask);
-                }
+                Err(Stop::Caret) => return self.rest(ask),
                 done => return done,
             }
         }
         if !ask.topics.is_empty() {
-            match self.named(&ask.topics, !ask.wants.is_empty()) {
+            match self.named(&ask.topics, ask.bare_must || !ask.wants.is_empty()) {
                 Err(Stop::Caret) => {}
                 done => return done,
             }
@@ -258,14 +325,14 @@ impl Picker<'_> {
                 }
             }
             for list in [&ask.owners, &ask.places] {
-                if let Some(word) = self.try_named(list)? {
+                if let Some(word) = self.try_named(list, false)? {
                     return Ok(Some(word));
                 }
             }
         }
-        if let Some(p) = ask.bare.as_ref().filter(|_| ask.complete) {
-            let must = ask.bare_must || !ask.wants.is_empty() || (ask.all && !ask.whole);
-            match self.named(std::slice::from_ref(p), must && !ask.adds) {
+        if ask.complete && !ask.bare.is_empty() {
+            let must = ask.bare_must || !ask.wants.is_empty() || (ask.all && !ask.whole) || ask.bare.len() > 1;
+            match self.named(&ask.bare, must && !ask.adds) {
                 Err(Stop::Caret) => {}
                 done => return done,
             }
@@ -275,16 +342,17 @@ impl Picker<'_> {
 
     /// 찾을 말이 없다: 문서 전체이거나 커서가 있는 문단.
     fn rest(&mut self, ask: &Ask) -> Result<Option<String>, Stop> {
+        let all = ask.all || ask.whole || ask.paper;
         // 표라고만 하면 어느 표의 무엇인지 모르고, 모두 지우라고만 하면 무엇을 지울지 모른다.
-        if (!ask.complete && !ask.whole) || ask.tables || (ask.wipes && self.all) {
-            return Err(Stop::Miss(Miss::NoTarget));
+        if (!ask.complete && !ask.whole) || ask.tables || (ask.wipes && all) {
+            return Err(NOWHERE);
         }
-        if !self.all {
+        if !all {
             return Err(Stop::Caret);
         }
         self.kind = Kind::Whole;
-        self.got = (0..self.map.spots.len()).filter(|&i| !blank(self.map.spots[i].text)).map(Place::one).collect();
-        if self.got.is_empty() { Err(Stop::Miss(Miss::NoTarget)) } else { Ok(None) }
+        self.got.extend((0..self.map.spots.len()).filter(|&i| !blank(self.map.spots[i].text)).map(Place::one));
+        if self.got.is_empty() { Err(NOWHERE) } else { Ok(None) }
     }
 
     /// 글머리 번호로 적은 자리. 여러 곳이면 어느 것인지 묻는다.
@@ -319,31 +387,45 @@ impl Picker<'_> {
 
     /// 말들이 가리키는 곳을 모은다. 하나도 없으면 `must`일 때 없는 말이라고 하고, 아니면 커서 문단으로 돌린다.
     fn named(&mut self, list: &[Phrase], must: bool) -> Result<Option<String>, Stop> {
-        if let Some(word) = self.try_named(list)? {
-            return Ok(Some(word));
-        }
-        let owners: Vec<Phrase> = list.iter().filter_map(|p| p.owner_phrase()).collect();
-        if let Some(word) = self.try_named(&owners)? {
+        if let Some(word) = self.try_named(list, must)? {
             return Ok(Some(word));
         }
         match list.iter().find(|p| p.link == Link::Main) {
-            Some(p) if must && !p.vague => {
-                let tried = p.keys().into_iter().filter(|k| k.from <= p.shown).map(|k| k.text).collect();
-                Err(Stop::Miss(Miss::None { word: p.name(), tried }))
-            }
+            Some(p) if must && !p.vague => Err(missing(p)),
             _ => Err(Stop::Caret),
         }
     }
 
-    /// 말들이 가리키는 곳을 모은다. 찾은 첫 말을 돌려준다. 빈 칸뿐이면 그렇게 말한다.
-    fn try_named(&mut self, list: &[Phrase]) -> Result<Option<String>, Stop> {
-        let mut first = None;
-        let mut empty = None;
-        let mut sorts = Vec::new();
-        for (i, p) in list.iter().enumerate() {
+    /// 말들이 가리키는 곳을 모은다. 찾은 첫 말을 돌려준다. 빈 칸뿐이면 그렇게 말한다. 이어 적은 말(`일시와 장소를`) 가운데 하나만 없으면
+    /// `must`일 때 그 말이 없다고 한다.
+    fn try_named(&mut self, list: &[Phrase], must: bool) -> Result<Option<String>, Stop> {
+        let (mut first, mut empty, mut sorts) = (None, None, Vec::new());
+        // 이어 적은 말마다: 찾은 것이 있는가, 찾지 못한 말.
+        let (mut some, mut lost) = (false, None);
+        for (i, said) in list.iter().enumerate() {
+            let p = &self.plain(said);
             // `이은주와 김하나 연락처를`: 이은주의 것도 연락처다.
-            let main = list[i..].iter().find(|m| m.link == Link::Main).filter(|_| p.link != Link::Main);
-            let (sort, places) = match main.and_then(|m| self.shared(p, m)).unwrap_or_else(|| self.phrase(p)) {
+            let main = (i + 1..list.len()).find(|&k| list[k].link == Link::Main).filter(|_| p.link != Link::Main);
+            let answer = main.and_then(|k| self.shared(p, &self.plain(&list[k]), list[k - 1].link == Link::Maybe)).unwrap_or_else(|| self.phrase(p));
+            let answer = match (answer, p.owner_phrase()) {
+                (Answer::Nothing, Some(owner)) => self.phrase(&owner),
+                (a, _) => a,
+            };
+            match answer {
+                // `교육과`는 한 낱말일 수도 있다.
+                Answer::Nothing if !p.vague && !(p.link == Link::Maybe && !self.map.hits(&format!("{}과", key(&said.name()))).is_empty()) => {
+                    lost = lost.or(Some(said));
+                }
+                Answer::Nothing | Answer::Blank(_) => {}
+                _ => some = true,
+            }
+            if p.link == Link::Main {
+                if let (true, true, Some(p)) = (must, some, lost.take()) {
+                    return Err(missing(p));
+                }
+                some = false;
+            }
+            let (sort, places) = match answer {
                 Answer::Got(sort, places) => (sort, places),
                 Answer::Which(_, _, places) if self.all => (None, places),
                 Answer::Which(word, count, places) => return Err(self.which(word, count, &places)),
@@ -441,12 +523,42 @@ impl Picker<'_> {
         }
         let row = |i: usize| self.map.spots[i].cell.map(|c| (c.table, c.row));
         let every: Vec<Place> = self.map.open().filter(|&i| self.map.has(i, sorts)).map(|i| Place { row: row(i), ..Place::one(i) }).collect();
-        self.judge(Some(*sort), p.name(), None, every)
+        let word = p.shown_from(p.words.len() - 1);
+        // 앞말(`최나리 전화번호`)이 어디에도 없었다. 여럿이면 누구의 것인지 모른다.
+        if every.len() > 1 && !rest.is_empty() && !self.all {
+            return Answer::Which(word, every.len(), every);
+        }
+        self.judge(Some(*sort), word, None, every)
     }
 
-    /// `이은주와 김하나 연락처`의 `이은주`를 뒷말의 이름표와 함께 읽는다.
-    fn shared(&self, p: &Phrase, main: &Phrase) -> Option<Answer> {
-        for from in 1..main.words.len() {
+    /// 문서에 없는 호칭을 뗀다(`이은주 선생님 전화번호` → `이은주 전화번호`). 호칭만으로 찾으면 다른 사람의 것이 된다.
+    fn plain(&self, p: &Phrase) -> Phrase {
+        const TITLES: [&str; 14] =
+            ["선생님", "선생", "씨", "님", "교사", "교수", "교감", "교장", "과장", "부장", "실장", "팀장", "차장", "주무관"];
+        let mut p = p.clone();
+        let absent = |w: &str| self.map.hits(&key(w)).is_empty();
+        for i in (0..p.words.len()).rev().filter(|_| !p.quoted) {
+            let w = josa_of(&p.words[i]).unwrap_or(&p.words[i]).to_owned();
+            let stem = ["선생님", "님", "씨"].iter().find_map(|t| w.strip_suffix(t)).filter(|s| s.chars().count() > 1);
+            let title = TITLES.contains(&w.as_str()) || w.strip_suffix('님').is_some_and(|w| TITLES.contains(&w));
+            if i > 0 && title && absent(&format!("{}{w}", p.words[i - 1])) {
+                p.words.remove(i);
+                p.raws.remove(i);
+                p.owner = p.owner.map(|o| if o == w { p.words[i - 1].clone() } else { o });
+                p.shown = p.shown.min(p.words.len() - 1);
+            } else if let Some(stem) = stem.filter(|_| absent(&w)) {
+                p.words[i] = stem.to_owned();
+                p.raws[i] = stem.to_owned();
+            }
+        }
+        p
+    }
+
+    /// `이은주와 김하나 연락처`의 `이은주`를 뒷말의 이름표와 함께 읽는다. 뒷말에 제 앞말이 있을 때만이다: `성명과 소속`은 저마다
+    /// 이름표다. `glued`면 `main`의 첫 어절은 `p`를 다시 적은 것이다(`교육과`일 수도 있어 붙여 둔다).
+    fn shared(&self, p: &Phrase, main: &Phrase, glued: bool) -> Option<Answer> {
+        let own = 1 + usize::from(glued);
+        for from in own..main.words.len() {
             let mut both = p.clone();
             both.words.extend_from_slice(&main.words[from..]);
             both.raws.extend_from_slice(&main.raws[from..]);
@@ -454,7 +566,7 @@ impl Picker<'_> {
                 return Some(a);
             }
         }
-        let (sort, _) = main.sort.as_ref().filter(|_| main.words.len() > 1)?;
+        let (sort, _) = main.sort.as_ref().filter(|_| main.words.len() > own)?;
         self.near(p, &self.found(p, p.keys()), &[*sort])
     }
 
