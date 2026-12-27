@@ -26,9 +26,16 @@ const RISE: f64 = 0.82;
 const DROP: f64 = 0.14;
 
 struct Piece<'t> {
-    op: &'t PaintOp,
+    /// 글자와 거기에 딸린 밑줄·취소선·강조점·탭 채움.
+    ops: &'t [PaintOp],
     run: &'t TextRunNode,
     ink: Vec<BoundingBox>,
+}
+
+impl Piece<'_> {
+    fn bounds(&self) -> BoundingBox {
+        self.ops[0].bounds()
+    }
 }
 
 /// 안내문이 그려진 빈 틀과 그 줄들.
@@ -64,7 +71,7 @@ pub(super) fn settle(core: &DocumentCore, page: u32, svg: String) -> String {
 pub(super) fn hides(core: &DocumentCore, page: u32, x: f64, y: f64) -> bool {
     let Ok(tree) = core.build_page_layer_tree_shared_with_profile(page, RenderProfile::Screen) else { return false };
     let on = |p: &Piece| {
-        let b = p.op.bounds();
+        let b = p.bounds();
         (b.x..=b.x + b.width).contains(&x) && (b.y..=b.y + b.height).contains(&y)
     };
     cuts(core, &tree).iter().any(|(s, first)| s.pieces[*first..].iter().any(on))
@@ -78,13 +85,13 @@ fn cuts<'t>(core: &DocumentCore, tree: &'t PageLayerTree) -> Vec<(Shown<'t>, usi
     let Seen { guides, runs, text } = seen;
     let mut out: Vec<(Shown, usize)> = Vec::new();
     for s in slots_of(core, guides, &runs) {
-        let b = s.pieces[0].op.bounds();
+        let b = s.pieces[0].bounds();
         let covers = |(i, p): (usize, &Piece)| {
             let by = if i == 0 { s.x - b.x } else { 0.0 };
             p.ink.iter().any(|a| text.iter().any(|t| meets(&BoundingBox { x: a.x + by, ..*a }, t)))
         };
         let follows = out.iter().any(|(o, first)| {
-            let a = o.pieces[0].op.bounds();
+            let a = o.pieces[0].bounds();
             *first == 0 && host_of(o.pieces[0].run) == host_of(s.pieces[0].run) && (a.y - b.y).abs() < 1.0 && a.x < b.x
         });
         let first = if follows { Some(0) } else { s.pieces.iter().enumerate().position(covers) };
@@ -95,7 +102,7 @@ fn cuts<'t>(core: &DocumentCore, tree: &'t PageLayerTree) -> Vec<(Shown<'t>, usi
 
 /// 문단 `p`에서 그 안내문의 줄에 놓인 글 자리 `at`의 x: 앞 글자의 오른쪽. 그 줄에 앞 글자가 없으면 안내문이 놓인 곳이다.
 fn place_of(piece: &Piece, p: &Paragraph, at: usize, runs: &[(&TextRunNode, &BoundingBox)]) -> f64 {
-    let (b, host) = (piece.op.bounds(), host_of(piece.run));
+    let (b, host) = (piece.bounds(), host_of(piece.run));
     let x = |(run, r): &(&TextRunNode, &BoundingBox)| {
         let (start, n) = (run.char_start?, run.text.chars().count());
         let i = at.checked_sub(start).filter(|i| (1..=n).contains(i))?;
@@ -114,7 +121,7 @@ fn walk<'t>(node: &'t LayerNode, out: &mut Seen<'t>) {
         LayerNodeKind::Group { children, .. } => children.iter().for_each(|c| walk(c, out)),
         LayerNodeKind::ClipRect { child, .. } | LayerNodeKind::ClipPath { child, .. } => walk(child, out),
         LayerNodeKind::Leaf { ops } => {
-            for op in ops {
+            for (i, op) in ops.iter().enumerate() {
                 let PaintOp::TextRun { bbox, run, paint_transform: None, .. } = op else { continue };
                 if run.rotation != 0.0 || run.is_vertical {
                     continue;
@@ -122,7 +129,8 @@ fn walk<'t>(node: &'t LayerNode, out: &mut Seen<'t>) {
                 let ink = ink(run, bbox);
                 let guide = run.char_start.is_none() && run.char_shape_id.is_none() && run.style.color == RED && run.style.italic;
                 if guide {
-                    out.guides.push(Piece { op, run, ink });
+                    let more = ops[i + 1..].iter().take_while(|op| !matches!(op, PaintOp::TextRun { .. })).count();
+                    out.guides.push(Piece { ops: &ops[i..=i + more], run, ink });
                 } else {
                     out.text.extend(ink);
                     out.runs.push((run, bbox));
@@ -170,7 +178,7 @@ fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>, runs: &[(&TextRunNo
             s.pieces.push(piece);
         }
     }
-    out.iter_mut().for_each(|s| s.pieces.sort_by(|a, b| a.op.bounds().y.total_cmp(&b.op.bounds().y)));
+    out.iter_mut().for_each(|s| s.pieces.sort_by(|a, b| a.bounds().y.total_cmp(&b.bounds().y)));
     out
 }
 
@@ -178,7 +186,7 @@ fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>, runs: &[(&TextRunNo
 fn replaced(svg: &str, tree: &PageLayerTree, slot: &Shown, first: usize) -> Option<String> {
     let mut out = svg.to_string();
     for (i, piece) in slot.pieces.iter().enumerate().skip(first) {
-        let drawn = drawn(piece.op, tree)?;
+        let drawn = drawn(piece.ops, tree)?;
         let at = out.find(&drawn)?;
         let mark = if i == first { mark(slot, first == 0) } else { String::new() };
         out.replace_range(at..at + drawn.len(), &mark);
@@ -186,15 +194,15 @@ fn replaced(svg: &str, tree: &PageLayerTree, slot: &Shown, first: usize) -> Opti
     Some(out)
 }
 
-/// 그 글 하나를 그린 SVG 조각.
-fn drawn(op: &PaintOp, tree: &PageLayerTree) -> Option<String> {
+/// 그것들을 그린 SVG 조각.
+fn drawn(ops: &[PaintOp], tree: &PageLayerTree) -> Option<String> {
     let page = |ops: Vec<PaintOp>| {
         let root = LayerNode::leaf(tree.root.bounds, None, ops);
         let mut out = SvgLayerRenderer::new();
         out.render_page(&PageLayerTree::new(tree.page_width, tree.page_height, root).with_output_options(tree.output_options)).ok()?;
         Some(out.output().to_string())
     };
-    let (blank, full) = (page(Vec::new())?, page(vec![op.clone()])?);
+    let (blank, full) = (page(Vec::new())?, page(ops.to_vec())?);
     let (head, tail) = blank.split_at(blank.rfind("</svg>")?);
     Some(full.strip_prefix(head)?.strip_suffix(tail)?.to_string()).filter(|s| !s.is_empty())
 }
@@ -205,7 +213,7 @@ fn mark(slot: &Shown, drawn: bool) -> String {
     let at = format!("{}/{}/{}{steps}", slot.at.section, slot.at.para, slot.at.offset);
     let title = slot.guide.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let piece = &slot.pieces[0];
-    let shape = drawn.then_some(piece.op.bounds()).map(|b| {
+    let shape = drawn.then_some(piece.bounds()).map(|b| {
         let size = piece.run.style.font_size;
         // 뒤 글자의 첫 획을 가리지 않게 조금 앞에 둔다.
         let (x, top, bottom) = (slot.x - size * 0.08, b.y + piece.run.baseline - size * RISE, b.y + piece.run.baseline + size * DROP);

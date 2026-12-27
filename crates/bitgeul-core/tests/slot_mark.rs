@@ -176,6 +176,12 @@ fn the_paragraph_under_a_dropped_line_takes_the_press() {
     assert_eq!(e.hit(0, x + w + 40.0, y).expect("누르기").expect("자리").pos, body(3, 8));
 }
 
+/// 남은 안내문의 줄 수(기준선의 높이로 센다). 칸의 것은 뺀다.
+fn guide_lines(svg: &str) -> usize {
+    let red = svg.split("<text ").skip(1).filter(|t| t.contains("fill=\"#ff0000\"") && t.contains("oblique"));
+    red.filter_map(|t| t.split_once(" y=\"")?.1.split('"').next()).collect::<std::collections::BTreeSet<_>>().len()
+}
+
 /// 표지마다 그린 자리의 x.
 fn places(svg: &str) -> Vec<f32> {
     svg.split("data-rhwp-slot=\"").skip(1).filter_map(|s| s.split_once("<path d=\"M")?.1.split_once(' ')?.0.parse().ok()).collect()
@@ -245,5 +251,37 @@ fn a_mark_follows_the_text_that_was_pushed() {
         let mark = *places(&svg).last().expect("표지");
         assert!((mark - x).abs() < 3.0, "{mark} {x}");
         assert_eq!(e.hit(0, mark, y).expect("누르기").expect("자리").pos, body(4, 7));
+    }
+}
+
+/// 안내문의 밑줄과 취소선, 강조점은 글과 따로 그려진다. 글자만 지우면 종이에 없는 줄이 뒤 글과 다음 문단에 남는다.
+#[test]
+fn the_lines_of_a_dropped_guide_go_with_it() {
+    let long = "사업의 이름과 목적과 기간을 모두 적고 ".repeat(5).trim().to_string();
+    // (모양, 안내문 한 줄에 딸린 줄, 한 글자에 딸린 점)
+    for (look, rules, dots) in [
+        (r#"{"underline":true}"#, 1, 0),
+        (r#"{"strikethrough":true}"#, 1, 0),
+        (r#"{"emphasisDot":1}"#, 0, 1),
+        (r#"{"underline":true,"strikethrough":true,"emphasisDot":1}"#, 2, 1),
+    ] {
+        // 한 줄짜리는 통째로, 접힌 것은 뒷줄만 지운다.
+        for (text, slot, whole) in [("기간은 까지 제출한다", "기간을 적으세요", true), ("사업명은 ", long.as_str(), false)] {
+            let mut doc = line(text, &[(4, slot)]);
+            let end = doc.document().sections[0].paragraphs[4].text.chars().count();
+            doc.apply_char_format_native(0, 4, 0, end, look).expect("모양");
+            doc.split_paragraph_native(0, 4, end, None).expect("문단");
+            doc.insert_text_native(0, 5, 0, "이 문단의 글은 앞 문단의 틀보다 오른쪽까지 이어진다.").expect("글");
+            doc.apply_char_format_native(0, 5, 0, 30, r#"{"underline":false,"strikethrough":false,"emphasisDot":0}"#).expect("모양");
+            let [mut e, _] = both(doc);
+            let svg = e.render_svg(0).expect("화면");
+            let paper = e.core_for_test().render_page_svg_layer_with_profile_native(0, RenderProfile::Print).expect("인쇄");
+            assert!(marks(&svg).contains(&("0/4/4".into(), slot.into(), whole)), "{look} {text}");
+            // 칸의 안내문 두 줄, 열네 글자는 늘 남는다.
+            let (lines, letters) = (guide_lines(&svg) - 2, guide(&svg).chars().count() - 14);
+            assert_eq!(lines == 0, whole, "{look} {text}");
+            let more = |tag: &str| svg.matches(tag).count() - paper.matches(tag).count();
+            assert_eq!((more("<line "), more("<text ")), (lines * rules, 14 + letters * (1 + dots)), "{look} {text}");
+        }
     }
 }
