@@ -267,7 +267,7 @@ fn the_lines_of_a_dropped_guide_go_with_it() {
         (r#"{"underline":true,"strikethrough":true,"emphasisDot":1}"#, 2, 1),
     ] {
         // 한 줄짜리는 통째로, 접힌 것은 뒷줄만 지운다.
-        for (text, slot, whole) in [("기간은 까지 제출한다", "기간을 적으세요", true), ("사업명은 ", long.as_str(), false)] {
+        for (text, slot, whole) in [("기간은 까지 제출한다", "기간을 적으세요", true), ("사업명은", long.as_str(), false)] {
             let mut doc = line(text, &[(4, slot)]);
             let end = doc.document().sections[0].paragraphs[4].text.chars().count();
             doc.apply_char_format_native(0, 4, 0, end, look).expect("모양");
@@ -513,5 +513,26 @@ fn the_folded_lines_of_twin_guides_go_to_their_own_slots() {
             assert_eq!(e.hit(0, x + 4.0, y - 4.5).expect("누르기").expect("자리").pos, spots[n], "{guide} {x} {y}");
         }
         assert!(own > 0 && twin > own, "{guide} {own} {twin}");
+    }
+}
+
+/// 앞 안내문은 빈칸에 들어맞고, 둘째는 제자리라면 들어맞지만 앞 안내문의 폭만큼 밀려 뒤 글 위에 그려진다. 둘째만 표지로 바꾼다.
+#[test]
+fn a_guide_pushed_over_text_becomes_a_mark() {
+    // rhwp는 런의 너비를 글자 수로 나누어 틀 자리를 어림한다. 좁은 글자만 두면 어림한 자리도 틈 안이다.
+    let text = format!("(1){}(2){}(3)", " ".repeat(10), " ".repeat(22));
+    let doc = line(&text, &[(3, "이름"), (16, "번호를 모두 적으세요")]);
+    for mut e in both(doc) {
+        // 둘째 안내문은 약 130px, 앞 안내문은 약 26px다. 뒤 글까지의 틈은 둘째보다 넓고 둘을 더한 것보다 좁다.
+        let gap = letter(&mut e, 4, 38).0 - letter(&mut e, 4, 15).0;
+        assert!((138.0..157.0).contains(&gap), "{gap}");
+        let svg = e.render_svg(0).expect("화면");
+        let own: Vec<_> = marks(&svg).into_iter().filter(|m| m.0.starts_with("0/4/")).collect();
+        assert_eq!(own, [("0/4/16".into(), "번호를 모두 적으세요".into(), true)]);
+        let base = letter(&mut e, 4, 0).1;
+        let left: Vec<_> = red(&svg).into_iter().filter(|l| (l.2 - base).abs() < 8.0).collect();
+        assert_eq!(left.iter().map(|l| l.0).collect::<String>(), "이름");
+        assert_eq!(press(&mut e, 4), 9);
+        assert_eq!(e.hit(0, left[0].1 + 4.0, base).expect("누르기").expect("자리").pos, body(4, 3));
     }
 }
