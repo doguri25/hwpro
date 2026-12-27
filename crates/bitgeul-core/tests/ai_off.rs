@@ -516,7 +516,7 @@ fn the_number_is_written_before_the_file() {
                     if now != last {
                         let book = std::fs::read(e.dir.path().join("data/ai_off.bin")).unwrap();
                         let sha = Sha256::digest(&now);
-                        assert!(book.chunks_exact(17).any(|row| row[0] == b'F' && row[1..] == sha[..16]), "{name}: 파일이 번호보다 먼저 바뀌었다");
+                        assert!(book.as_chunks::<17>().0.iter().any(|row| row[0] == b'F' && row[1..] == sha[..16]), "{name}: 파일이 번호보다 먼저 바뀌었다");
                         (last, seen) = (now, seen + 1);
                     }
                 }
