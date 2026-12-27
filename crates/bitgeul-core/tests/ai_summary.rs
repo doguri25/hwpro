@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::{FakeAnswer, FakeProvider, FakeSummary};
-use bitgeul_core::ai::{AiProvider, ClaudeProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use bitgeul_core::ai::{AiProvider, ClaudeProvider, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{ErrorCode, TextPos};
@@ -514,10 +514,10 @@ struct Gate {
 }
 
 impl AiProvider for Gate {
-    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+    fn send(&self, ready: &Ready) -> Result<SuggestResp, ErrorCode> {
         let _ = self.entered.lock().unwrap().send("suggest");
         let _ = self.suggest.lock().unwrap().recv_timeout(SETTLE);
-        self.inner.suggest(req)
+        self.inner.send(ready)
     }
 
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
@@ -560,7 +560,8 @@ fn spawn_suggest(t: &Env, doc: &str) -> std::thread::JoinHandle<Result<Value, Er
     let (core, doc) = (t.core.clone(), doc.to_owned());
     let at = |offset| TextPos { section: 0, para: 0, offset, cell: Vec::new() };
     let args = json!({ "docId": doc, "from": at(0), "to": at(1), "prompt": "고쳐 줘" });
-    std::thread::spawn(move || dispatch(&core, "ai_suggest", args).map_err(|e| e.code))
+    let prep = dispatch(&core, "ai_prepare", args).unwrap()["prepId"].clone();
+    std::thread::spawn(move || dispatch(&core, "ai_suggest", json!({ "docId": doc, "prepId": prep })).map_err(|e| e.code))
 }
 
 #[test]
@@ -627,7 +628,7 @@ fn summary_does_not_recreate_wiped_folder() {
 struct Panics;
 
 impl AiProvider for Panics {
-    fn suggest(&self, _: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+    fn send(&self, _: &Ready) -> Result<SuggestResp, ErrorCode> {
         panic!("시험 패닉")
     }
     fn summarize(&self, _: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
@@ -763,7 +764,9 @@ fn summary_no_key_makes_no_socket() {
 fn debug_of_text_carrying_types_shows_no_content() {
     use bitgeul_core::ai::context::{Context, ParaRef, Sent};
     use bitgeul_core::ai::summary::{Item, Todo};
-    use bitgeul_core::ai::{ParaText, Prompt, SuggestChange, SuggestEdit};
+    use bitgeul_core::ai::ready::{AskKind, MissWhy};
+    use bitgeul_core::ai::{AiPrepared, ParaText, Prompt, SuggestChange, SuggestEdit, SuggestReq};
+    use bitgeul_core::session::AiAsk;
 
     const S: &str = "비밀말";
     let text = || S.to_string();
@@ -777,6 +780,18 @@ fn debug_of_text_carrying_types_shows_no_content() {
     let sent = Sent { label: "p0.0".into(), at, text: text(), target: true, sel: None };
     let edit = SuggestEdit { start: pos.clone(), end: pos.clone(), text: text(), expect: text() };
     let change = SuggestChange { start: pos.clone(), end: pos.clone(), find: text(), replace: text(), reason: text(), edits: vec![edit.clone()] };
+    let ready = Ready::picked(vec![(para.clone(), true)], S).unwrap();
+    let prepared = AiPrepared::Ready {
+        prep_id: "prep-1".into(),
+        revision: 0,
+        kind: AskKind::Word,
+        parts: ready.parts(),
+        selection: text(),
+        request: text(),
+        chars: 3,
+        masked: 0,
+        confirm: false,
+    };
     let fake = FakeProvider::new(FakeAnswer::Error(ErrorCode::AiOffline));
     fake.summarize(&SummaryReq { rec_id: "1-0".into(), lines: vec![line.clone()] }).unwrap();
     assert!(fake.last_user().unwrap().contains(S));
@@ -790,7 +805,11 @@ fn debug_of_text_carrying_types_shows_no_content() {
         format!("{resp:?}"),
         format!("{para:?}"),
         format!("{sent:?}"),
-        format!("{:?}", Context { sent: vec![sent.clone()] }),
+        format!("{:?}", Context { sent: vec![sent.clone()], picked: false }),
+        format!("{ready:?} {:?}", ready.parts()),
+        format!("{prepared:?}"),
+        format!("{:?}", AiPrepared::Miss { why: MissWhy::Many, word: Some(text()), count: Some(2) }),
+        format!("{:?}", AiAsk { request: text(), from: Some(pos.clone()), to: None, typing: true }),
         format!("{:?}", SuggestReq { paras: vec![para], from: pos.clone(), to: pos, prompt: text() }),
         format!("{edit:?}"),
         format!("{change:?}"),

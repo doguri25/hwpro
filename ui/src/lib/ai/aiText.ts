@@ -1,5 +1,6 @@
 // 말로 고치기(첫 바퀴 D3)의 화면 글. 사용자 말로: 무엇이 잘못됐고 어떻게 하면 되는지.
-import { AI_CHANGES_MAX, AI_PROMPT_MAX_CHARS, type ErrorCode } from '../protocol';
+import { eulReul, iGa } from '../chrome/openText';
+import { AI_CHANGES_MAX, AI_PROMPT_MAX_CHARS, type AiMiss, type AiReady, type ErrorCode } from '../protocol';
 
 export const AI_TEXT = {
   /** 처리 중 한 줄 알림. */
@@ -12,8 +13,6 @@ export const AI_TEXT = {
   away: 'AI 제안이 왔습니다. 이 문서로 돌아오면 볼 수 있습니다.',
   /** 앞에 설정이나 기록 같은 것이 열려 있는 동안 제안이 왔다. */
   behind: 'AI 제안이 왔습니다. 앞에 열린 것을 닫으면 볼 수 있습니다.',
-  /** 선택 없이 적었다(보내지 않는다). */
-  noSelection: '고칠 곳을 선택하고 다시 적어 주세요.',
   /** 부탁 글이 한도를 넘었다(보내지 않는다). */
   promptLong: `부탁하는 글이 너무 깁니다. ${AI_PROMPT_MAX_CHARS.toLocaleString('ko-KR')}자 안으로 줄여 다시 보내 주세요.`,
   /** 요청 중 Esc. */
@@ -21,7 +20,7 @@ export const AI_TEXT = {
   /** 요청 중(또는 카드를 띄운 뒤) 문서가 바뀌었다. */
   stale: '문서가 바뀌어 제안을 버렸습니다',
   /** 답을 기다리는 동안 그 문서를 고쳤다: 답이 와도 쓸 수 없어 부탁을 거둔다. */
-  staleAsk: '문서가 바뀌어 AI에 한 부탁을 거두었습니다. 고칠 곳을 골라 다시 부탁해 주세요.',
+  staleAsk: '문서가 바뀌어 AI에 한 부탁을 거두었습니다. 다시 부탁해 주세요.',
   /** 바꿀 곳이 없는 답. */
   nothing: 'AI가 바꿀 곳을 찾지 못했습니다. 요청을 조금 바꿔 다시 적어 주세요.',
   /** 반영한 뒤. `n`곳을 넣었고 카드에는 `total`곳이 있었다. */
@@ -53,7 +52,49 @@ export const AI_TEXT = {
   moreLeft: (n: number) => `아직 보지 않은 제안이 ${n}곳 있습니다. 남은 곳을 골라 다시 부탁해 주세요.`,
   /** 빈칸만 넣는 곳의 딱지. */
   space: '빈칸',
+  // ---- 보낼 글 보기 ----
+  /** 막대의 딱지. 커서가 있는 문단 하나면 그렇게 적는다. */
+  chip: (r: AiReady) => (r.kind === 'caret' && r.parts.length === 1 ? '커서 문단 보냄' : `${count(r.parts.length)}문단 보냄`) + (r.masked ? ` · 가림 ${count(r.masked)}곳` : ''),
+  chipLabel: (chip: string) => `${chip}. 누르면 보내는 내용을 보입니다(Shift+Enter)`,
+  /** 보내는 내용 카드. */
+  sendTitle: 'Claude로 보내는 내용',
+  sendSize: (r: AiReady) => [`${count(r.parts.length)}문단`, `${count(r.chars)}자`, r.masked ? `가림 ${count(r.masked)}곳` : ''].filter(Boolean).join(' · '),
+  sendFirst: '고르지 않고 보내는 것은 처음이라 먼저 보여 드립니다. 다음부터는 종이에 칠한 곳을 보고 Enter 한 번으로 보냅니다.',
+  sendMany: '양이 많아 보내기 전에 보여 드립니다.',
+  sendAsk: '부탁하는 말',
+  sendChosen: '고른 글',
+  /** 고칠 문단이 아닌데 함께 보내는 것. */
+  sendRole: { target: '', around: '앞뒤 글', label: '이름표' },
+  sendNote: '이 글만 Claude로 보냅니다. 가리지 못한 개인정보가 있을 수 있습니다.',
+  sendOk: '보내기',
+  sendBack: '돌아가기',
 } as const;
+
+function count(n: number): string {
+  return n.toLocaleString('ko-KR');
+}
+
+/** 고칠 곳을 추리지 못했다(아무것도 보내지 않았다). */
+export function missText({ why, word, count: n = 0 }: AiMiss): string {
+  const w = `'${word ?? ''}'`;
+  const pick = '고칠 곳을 선택하고 다시 적어 주세요.';
+  switch (why) {
+    case 'none':
+      return `${w}${eulReul(w)} 문서에서 찾지 못했습니다. ${pick}`;
+    case 'zoneOnly':
+      return `${w}${iGa(w)} 머리말, 각주, 글상자에만 있습니다. 그곳은 AI로 고칠 수 없습니다.`;
+    case 'many':
+      return `${w}${iGa(w)} ${count(n)}곳 있습니다. 고칠 곳을 고르거나, 모두 고치려면 '모두'를 넣어 다시 적어 주세요.`;
+    case 'tooMany':
+      return `${count(n)}문단은 한 번에 보내기에 너무 많습니다. ${pick}`;
+    case 'locked':
+      return word === undefined
+        ? '커서가 있는 문단은 원본 서식을 지키려고 잠겨 있어 고칠 수 없습니다. 다른 곳을 선택해 주세요.'
+        : `${w}${iGa(w)} 있는 곳은 원본 서식을 지키려고 잠겨 있어 고칠 수 없습니다.`;
+    case 'noTarget':
+      return `어디를 고칠지 알 수 없습니다. ${pick}`;
+  }
+}
 
 /** AI 오류 코드의 한 줄. 여기 없는 코드는 핵심부 문구를 그대로 쓴다. */
 export const AI_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {

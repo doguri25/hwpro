@@ -201,7 +201,7 @@ test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글�
   await clickGlyph(page, '험');
   const cdp = await page.context().newCDPSession(page);
   for (const text of ['ㅎ', '하']) await cdp.send('Input.imeSetComposition', { text, selectionStart: 1, selectionEnd: 1 });
-  await expect(notice(page)).toHaveText('문서가 바뀌어 AI에 한 부탁을 거두었습니다. 고칠 곳을 골라 다시 부탁해 주세요.');
+  await expect(notice(page)).toHaveText('문서가 바뀌어 AI에 한 부탁을 거두었습니다. 다시 부탁해 주세요.');
   await expect(card(page)).toBeHidden();
   await cdp.send('Input.imeSetComposition', { text: '한', selectionStart: 1, selectionEnd: 1 });
   await cdp.send('Input.insertText', { text: '한' });
@@ -446,7 +446,7 @@ test('답을 기다리는 문서를 고치면 곧바로 부탁을 거두고 알�
   await slow.sent;
   await clickGlyph(page, '시');
   await page.keyboard.type('X');
-  await expect(notice(page)).toHaveText('문서가 바뀌어 AI에 한 부탁을 거두었습니다. 고칠 곳을 골라 다시 부탁해 주세요.', { timeout: 2500 });
+  await expect(notice(page)).toHaveText('문서가 바뀌어 AI에 한 부탁을 거두었습니다. 다시 부탁해 주세요.', { timeout: 2500 });
   const dir = process.env.BITGEUL_SHOT_DIR;
   if (dir) await page.screenshot({ path: `${dir}/ai-dropped-${theme}.png` });
   await page.waitForTimeout(4500);

@@ -4,6 +4,7 @@ import { onDocsAdded } from './native';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import {
   isCmdError,
+  type AiPrepared,
   type AlterOp,
   type AppInfo,
   type Power,
@@ -101,9 +102,11 @@ export interface AppBackend extends Backend {
   secretDelete(provider: SecretProvider): Promise<void>;
   /** 저장된 키가 맞는지 묻는다(`secret_test`). 문서 글을 보내지 않고 토큰을 쓰지 않는다. 키가 없으면 `AI_NO_KEY`. */
   secretTest(provider: SecretProvider): Promise<SecretTest>;
-  // ---- 첫 바퀴 D3 말로 고치기 (문서 글은 보내지 않는다: 핵심부가 고른 범위의 글을 읽는다) ----
-  /** 고른 범위를 요청 말대로 고치는 제안(`ai_suggest`). 키가 없으면 `AI_NO_KEY`, 그사이 문서가 바뀌면 `AI_STALE`. */
-  aiSuggest(docId: DocId, from: TextPos, to: TextPos, prompt: string): Promise<AiSuggestion>;
+  // ---- 첫 바퀴 D3 말로 고치기 (문서 글은 화면이 모으지 않는다: 핵심부가 읽어 가리고, 보낼 글을 그대로 보여 준다) ----
+  /** 보낼 것을 짜 두고 보여 준다(`ai_prepare`, 통신 없음). 키가 없으면 `AI_NO_KEY`. */
+  aiPrepare(docId: DocId, prompt: string, at: AiAt): Promise<AiPrepared>;
+  /** 짜 둔 것을 그대로 보내고 제안을 받는다(`ai_suggest`). 짠 뒤나 기다리는 동안 문서가 바뀌면 `AI_STALE`. */
+  aiSuggest(docId: DocId, prepId: string): Promise<AiSuggestion>;
   /** 진행 중인 AI 요청을 그만둔다(`ai_cancel`). 답이 와도 버린다. `target`이 없으면 고치기만, `'summary'`면 녹음 요약만. */
   aiCancel(target?: AiCancelTarget): Promise<void>;
   // ---- 첫 바퀴 E3 녹음 요약 (화면은 녹음 번호만 보낸다: 핵심부가 받아 적은 글을 읽어 가려서 보낸다. 소리는 보내지 않는다) ----
@@ -306,6 +309,13 @@ export interface AiEdit {
   end: TextPos;
   text: string;
   expect: string;
+}
+
+/** `ai_prepare`에 주는 자리: 커서나 고른 글의 한쪽 끝(`from`)과 다른 끝(`to`). `typing`: 글을 치는 동안 저절로 묻는다. */
+export interface AiAt {
+  from?: TextPos;
+  to?: TextPos;
+  typing?: boolean;
 }
 
 /** `ai_suggest`의 답. */
@@ -537,8 +547,8 @@ export function createBackend(): AppBackend {
     },
     secretTest: (provider: SecretProvider) => call<SecretTest>('secret_test', { provider }),
     // ---- 첫 바퀴 D3 말로 고치기 ----
-    aiSuggest: (docId: DocId, from: TextPos, to: TextPos, prompt: string) =>
-      call<AiSuggestion>('ai_suggest', { docId, from, to, prompt }),
+    aiPrepare: (docId: DocId, prompt: string, at: AiAt) => call<AiPrepared>('ai_prepare', { docId, prompt, ...at }),
+    aiSuggest: (docId: DocId, prepId: string) => call<AiSuggestion>('ai_suggest', { docId, prepId }),
     aiCancel: async (target?: AiCancelTarget) => {
       await call<unknown>('ai_cancel', target === undefined ? {} : { target });
     },

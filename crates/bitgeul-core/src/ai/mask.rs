@@ -65,6 +65,11 @@ impl Mapping {
         self.pairs.is_empty()
     }
 
+    /// 가린 글 `s`에 든, 우리가 넣은 자리표의 수.
+    pub fn count_in(&self, s: &str) -> usize {
+        placeholder_tokens(s).iter().filter(|t| self.get(t).is_some()).count()
+    }
+
     fn get(&self, placeholder: &str) -> Option<&str> {
         self.pairs.iter().find(|(p, _)| p == placeholder).map(|(_, v)| v.as_str())
     }

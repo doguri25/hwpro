@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type SecretTest, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiAt, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type SecretTest, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import { cellCmdAt, cellSlice, editCell } from './table/cellFake';
 import { behindNote, nextPara } from './edit/textCmds';
@@ -42,6 +42,9 @@ import {
   type DefaultsStatus,
 } from './protocol';
 import type {
+  AiPart,
+  AiPrepared,
+  AiReady,
   LeftOut,
   RichCopy,
   LineEdit,
@@ -617,6 +620,7 @@ const MESSAGES = {
 
 const unknownCommand = () =>
   new BackendError({ code: 'UNKNOWN_COMMAND', message: '내부 오류입니다(코드: UNKNOWN_COMMAND).' });
+const staleAi = () => new BackendError({ code: 'AI_STALE', message: '문서가 바뀌어 제안을 버렸습니다.' });
 const fail = (code: keyof typeof MESSAGES) => new BackendError({ code, message: MESSAGES[code] });
 
 const PICTURE_MAX_SIDE_PX = 30000;
@@ -4348,40 +4352,86 @@ export class FakeBackend implements AppBackend {
     return { state: this.keyCheck };
   }
 
-  // ---- 첫 바퀴 D3 말로 고치기: 개발 서버의 가짜 제공자와 같은 꼴(고른 문단마다 고른 글 뒤에 " (고침)"을 붙이는 제안). ----
-  /** 다음 `ai_suggest`를 이 코드로 거절한다(시험 손잡이). 문구는 핵심부 표가 아니라 코드 이름만 싣는다. */
+  // ---- 첫 바퀴 D3 말로 고치기: 개발 서버의 가짜 제공자와 같은 꼴(고칠 문단마다 고른 글 뒤에 " (고침)"을 붙이는 제안). ----
+  /** 다음 `ai_prepare`나 `ai_suggest`를 이 코드로 거절한다(시험 손잡이). 문구는 핵심부 표가 아니라 코드 이름만 싣는다. */
+  prepareRejects: ErrorCode[] = [];
   aiRejects: ErrorCode[] = [];
+  /** 다음 `ai_prepare`의 답을 고쳐 준다(시험 손잡이). */
+  onPrepared: (p: AiPrepared) => AiPrepared = (p) => p;
   private aiSeq = 0;
+  /** 짜 둔 것: 번호 → 문서, 수정 번호, 고칠 글들. */
+  private preps = new Map<string, { docId: DocId; revision: number; targets: { at: TextPos; find: string }[] }>();
+  /** `ai_suggest`가 보낸 글(시험이 화면에 보인 것과 견준다). */
+  aiSent: AiReady[] = [];
 
-  async aiSuggest(docId: DocId, from: TextPos, to: TextPos, prompt: string): Promise<AiSuggestion> {
+  async aiPrepare(docId: DocId, prompt: string, { from, to, typing }: AiAt): Promise<AiPrepared> {
     // 요청 말은 기록하지 않는다(문서 글·요청 말을 남기지 않는 규칙과 같게).
-    return this.request('ai_suggest', { docId, from, to }, docId, (_e, m) => {
+    const at = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(typing ? { typing } : {}) };
+    return this.request('ai_prepare', { docId, ...at }, docId, (_e, m) => {
       if (m.viewOnly) throw fail('NOT_EDITABLE');
       if (prompt.trim() === '') throw fail('BAD_ARGS');
+      const reject = this.prepareRejects.shift();
+      if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
+      if (typing && m.compose) throw staleAi();
+      const paras = this.effective(m);
+      for (const p of [from, to]) if (p) this.checkPos(p, paras);
+      const mask = (t: string) => t.replace(/01[016-9]-\d{3,4}-\d{4}/g, '〔전화1〕');
+      const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+      const made = (kind: AiReady['kind'], list: { para: number; role: AiPart['role'] }[], targets: { at: TextPos; find: string }[], selection = '') => {
+        const parts = list.map(({ para, role }) => ({ at: { section: 0, para, cell: [] }, role, chars: cpLen(paras[para]), text: mask(paras[para]) }));
+        const prepId = `prep-${++this.aiSeq}`;
+        this.preps.set(prepId, { docId, revision: m.revision, targets });
+        const all = [...parts.map((p) => p.text), mask(prompt.trim())].join('\n');
+        const ready: AiReady = {
+          state: 'ready', prepId, revision: m.revision, kind, parts, selection: mask(selection), request: mask(prompt.trim()),
+          chars: parts.reduce((n, p) => n + cpLen(p.text), 0), masked: all.split('〔').length - 1, confirm: parts.length > 12,
+        };
+        this.ready.set(prepId, ready);
+        return ready;
+      };
+      if (from && to && JSON.stringify(from) !== JSON.stringify(to)) {
+        const [a, b] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
+        // 고른 글이 있는 문단마다 하나(핵심부 가짜 제공자와 같다).
+        const targets = paras.slice(a.para, b.para + 1).flatMap((text, k) => {
+          const ch = cp(text);
+          const [start, end] = [k === 0 ? a.offset : 0, a.para + k === b.para ? b.offset : ch.length];
+          return end > start ? [{ at: pos(a.para + k, start), find: ch.slice(start, end).join('') }] : [];
+        });
+        const list = paras.flatMap((text, para) =>
+          text === '' || para < a.para - 1 || para > b.para + 1 ? [] : [{ para, role: para < a.para || para > b.para ? ('around' as const) : ('target' as const) }],
+        );
+        return this.onPrepared(made('selection', list, targets, targets.map((t) => t.find).join('\n')));
+      }
+      // 핵심부의 추리기를 흉내만 낸다: 따옴표에 든 말이나 첫 낱말(조사를 뗀 것)이 있는 문단, "이 문단"이면 커서 문단.
+      const pick = (kind: AiReady['kind'], hits: number[]) =>
+        this.onPrepared(made(kind, hits.map((para) => ({ para, role: 'target' })), hits.map((para) => ({ at: pos(para, 0), find: paras[para] }))));
+      if (prompt.trim().startsWith('이 문단')) return from && paras[from.para] !== '' ? pick('caret', [from.para]) : this.onPrepared({ state: 'miss', why: 'noTarget' });
+      const word = /['‘](.+?)['’]/.exec(prompt)?.[1] ?? /^\s*(\S+?)(?:을|를|은|는|이|가)?(?=\s|$)/.exec(prompt)?.[1] ?? '';
+      const hits = paras.flatMap((text, i) => (text.includes(word) ? [i] : []));
+      return hits.length > 0 ? pick('word', hits) : this.onPrepared({ state: 'miss', why: 'none', word });
+    });
+  }
+
+  /** 짜 둔 것이 화면에 준 글. */
+  private ready = new Map<string, AiReady>();
+
+  async aiSuggest(docId: DocId, prepId: string): Promise<AiSuggestion> {
+    return this.request('ai_suggest', { docId, prepId }, docId, (_e, m) => {
+      const prep = this.preps.get(prepId);
+      this.preps.delete(prepId);
+      if (!prep || prep.docId !== docId || prep.revision !== m.revision) throw staleAi();
       const reject = this.aiRejects.shift();
       if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
-      const paras = this.effective(m);
-      this.checkPos(from, paras);
-      this.checkPos(to, paras);
-      const [a, b] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
-      // 고른 글이 있는 문단마다 하나(핵심부 가짜 제공자와 같다). 핵심부는 바뀐 글자만 넣는다: 뒤에 붙이기는 끝 글자를 닻으로.
-      const changes = paras.slice(a.para, b.para + 1).flatMap((text, k) => {
-        const ch = cp(text);
-        const pos = (offset: number) => ({ ...a, para: a.para + k, offset, cell: [] });
-        const [from, end] = [k === 0 ? a.offset : 0, a.para + k === b.para ? b.offset : ch.length];
-        const find = ch.slice(from, end).join('');
-        if (find === '') return [];
-        const last = { start: pos(end - 1), end: pos(end), text: `${ch[end - 1]} (고침)`, expect: ch[end - 1] };
-        return [{ start: pos(from), end: pos(end), find, replace: `${find} (고침)`, reason: '가짜 제안', edits: [last] }];
+      this.aiSent.push(this.ready.get(prepId)!);
+      // 핵심부는 바뀐 글자만 넣는다: 뒤에 붙이기는 끝 글자를 닻으로.
+      const changes = prep.targets.map(({ at, find }) => {
+        const ch = cp(find);
+        const end = { ...at, offset: at.offset + ch.length };
+        const last = { start: { ...end, offset: end.offset - 1 }, end, text: `${ch[ch.length - 1]} (고침)`, expect: ch[ch.length - 1] };
+        return { start: at, end, find, replace: `${find} (고침)`, reason: '가짜 제안', edits: [last] };
       });
       if (changes.length === 0) throw new BackendError({ code: 'AI_NOT_FOUND', message: '고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.' });
-      return {
-        id: `ai-${++this.aiSeq}`,
-        changes,
-        note: '가짜 제공자의 제안입니다.',
-        dropped: 0,
-        more: 0,
-      };
+      return { id: `ai-${++this.aiSeq}`, changes, note: '가짜 제공자의 제안입니다.', dropped: 0, more: 0 };
     });
   }
 

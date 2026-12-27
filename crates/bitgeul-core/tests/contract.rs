@@ -4,6 +4,8 @@
 
 use std::path::PathBuf;
 
+use bitgeul_core::ai::ready::{AiPart, AiPrepared, AskKind, MissWhy, PartRole};
+use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
     Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
@@ -404,6 +406,28 @@ fn find_result() -> FindResult {
             hidden: false,
         }],
     }
+}
+/// 보낼 것 짜기의 답: 표의 이름표와 값, 추리지 못한 까닭 둘.
+fn ai_prepared() -> Vec<AiPrepared> {
+    let at = |cell| ParaRef { section: 0, para: 1, cell: vec![CellStep { control: 0, cell, para: 0 }] };
+    vec![
+        AiPrepared::Ready {
+            prep_id: "prep-7".into(),
+            revision: 3,
+            kind: AskKind::Word,
+            parts: vec![
+                AiPart { at: at(0), role: PartRole::Label, chars: 2, text: "문의".into() },
+                AiPart { at: at(1), role: PartRole::Target, chars: 13, text: "〔전화1〕".into() },
+            ],
+            selection: String::new(),
+            request: "문의를 〔전화2〕로 바꿔 줘".into(),
+            chars: 7,
+            masked: 2,
+            confirm: false,
+        },
+        AiPrepared::Miss { why: MissWhy::Many, word: Some("기한".into()), count: Some(37) },
+        AiPrepared::Miss { why: MissWhy::NoTarget, word: None, count: None },
+    ]
 }
 fn doc_memos() -> DocMemos {
     DocMemos {
@@ -809,6 +833,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("find_zones.json", j(&find_zones())),
         ("find_rects.json", j(&find_rects())),
         ("check_result.json", j(&check_result())),
+        ("ai_prepared.json", j(&ai_prepared())),
         ("doc_memos.json", j(&doc_memos())),
         ("links.json", j(&links())),
         ("rich_copy.json", j(&RichCopy { clip: 3, text: "하나\n둘".into(), dropped: Dropped { tables: 1, pictures: 2, ..Dropped::default() } })),

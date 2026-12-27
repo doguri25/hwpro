@@ -49,6 +49,8 @@
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
   import AiEdits from '../ai/AiEdits.svelte';
+  import AiPaint from '../ai/AiPaint.svelte';
+  import type { AiPreview } from '../ai/aiPreview.svelte';
   import AiMarks from '../ai/AiMarks.svelte';
   import type { AiSession } from '../ai/aiSession.svelte';
   import CheckMarks from '../check/CheckMarks.svelte';
@@ -109,6 +111,7 @@
     onfanopen,
     aiMarks = [],
     ai = null,
+    aiPreview = null,
     check = null,
     menuBlocked = false,
     onpaperkey,
@@ -158,6 +161,8 @@
     aiMarks?: SelRect[][];
     /** 이 탭에 띄운 AI 제안(첫 바퀴 D3). 있으면 바뀔 글자를 덧그린다. */
     ai?: AiSession | null;
+    /** 막대에 적은 말로 AI에 보낼 문단(이 탭의 것). 있으면 종이에 옅게 칠한다. */
+    aiPreview?: AiPreview | null;
     /** 이 탭의 표기 검사(K1). 있으면 찾은 곳을 덧그린다. */
     check?: CheckSession | null;
     /** 종이를 막는 것(AI 카드)이 떠 있어 오른쪽 단추 메뉴를 띄우지 않는다. */
@@ -1130,6 +1135,21 @@
     return queue?.get(index);
   }
 
+  /** 그 쪽의 그림이 이 수정 번호까지 그려져 있는가. */
+  function paperAt(page: number, revision: number): boolean {
+    void version;
+    return (queue?.drawnRev(page) ?? -1) >= revision;
+  }
+
+  /** 이 높이가 알약 줄과 입력 막대에 가리지 않고 보이게 스크롤한다. */
+  function revealArea(top: number, height: number): void {
+    if (!scroller) return;
+    const next = scrollToReveal(scroller.scrollTop, vh, top, height, BOTTOM_PAD);
+    if (next === null) return;
+    scroller.scrollTop = next;
+    scrollTop = scroller.scrollTop;
+  }
+
   // ---- 찾기 ----
   // 보이는 쪽 범위가 바뀌면(결과가 새로 와도) 그 둘레 찾은 곳의 네모를 묻는다.
   $effect(() => {
@@ -1544,6 +1564,9 @@
     {/each}
     {#if find}
       <FindOverlay {places} session={find} />
+    {/if}
+    {#if aiPreview?.painted?.docId === tab.docId && mode !== 'grid' && !fan?.open}
+      <AiPaint {places} view={viewRect} session={aiPreview!} paper={paperAt} onreveal={revealArea} />
     {/if}
     {#if aiMarks.length > 0}
       <AiMarks {places} rects={aiMarks} />

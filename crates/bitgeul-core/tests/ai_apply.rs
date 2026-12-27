@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::{FakeAnswer, FakeProvider};
-use bitgeul_core::ai::{AiProvider, KeyCheck, ParaRef, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use bitgeul_core::ai::{AiPrepared, AiProvider, KeyCheck, ParaRef, Ready, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, SaveState, TextPos};
-use bitgeul_core::session::DocManager;
+use bitgeul_core::session::{AiAsk, DocManager};
 use bitgeul_core::testkit::{
     all_locked_hwpx_fixture, edit_fixture, edit_fixture_hwpx, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, odt_content_xml, EditFixture,
 };
@@ -48,6 +48,15 @@ fn answer(changes: &[Change]) -> Arc<FakeProvider> {
         .map(|(at, find, replace)| json!({ "paragraph": ParaRef::of(at).label(), "find": find, "replace": replace, "reason": "" }))
         .collect();
     Arc::new(FakeProvider::new(FakeAnswer::Json(json!({ "changes": list, "note": "고쳤습니다." }).to_string())))
+}
+
+/// 고른 글로 짜서 보낸다.
+fn ask(m: &DocManager, id: &str, from: TextPos, to: TextPos, ai: Arc<dyn AiProvider>) -> Result<SuggestResp, ErrorCode> {
+    let ask = AiAsk { request: "고쳐 줘".into(), from: Some(from), to: Some(to), typing: false };
+    match m.ai_prepare(id, ask)? {
+        AiPrepared::Ready { prep_id, .. } => m.ai_send(id, &prep_id, ai),
+        miss => panic!("고른 글인데 추렸다: {miss:?}"),
+    }
 }
 
 impl Env {
@@ -114,7 +123,7 @@ impl Env {
     /// `from`~`to` 문단을 통째로 골라 제안을 받는다.
     fn suggest(&self, id: &str, from: &TextPos, to: &TextPos, ai: &Arc<FakeProvider>) -> Result<SuggestResp, ErrorCode> {
         let end = off(to, self.text(id, to).chars().count() as u32);
-        self.m.ai_suggest(id, off(from, 0), end, "고쳐 줘".into(), ai.clone())
+        ask(&self.m, id, off(from, 0), end, ai.clone())
     }
 
     /// 화면이 하는 것처럼 뒤에서부터 한 묶음으로 넣는다.
@@ -356,7 +365,7 @@ fn letters_being_composed_are_kept_when_the_answer_comes() {
     *ai.then.lock().unwrap() = Some(Box::new(move || {
         m2.compose(&id2, off(&body(0), 1), "하".into()).unwrap();
     }));
-    let r = m.ai_suggest(&id, body(2), off(&body(2), 6), "고쳐 줘".into(), ai);
+    let r = ask(&m, &id, body(2), off(&body(2), 6), ai);
     assert_eq!(r.unwrap_err(), ErrorCode::AiStale);
     let (tx, rx) = channel();
     m.engine_for_test(&id, move |e| tx.send((e.is_composing(), e.para_texts()[0].2.clone())).unwrap()).unwrap();
@@ -370,11 +379,11 @@ struct Typing {
 }
 
 impl AiProvider for Typing {
-    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+    fn send(&self, ready: &Ready) -> Result<SuggestResp, ErrorCode> {
         if let Some(f) = self.then.lock().unwrap().take() {
             f();
         }
-        self.inner.suggest(req)
+        self.inner.send(ready)
     }
 
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
@@ -425,7 +434,7 @@ fn nothing_is_sent_when_the_whole_selection_is_locked() {
         assert_eq!(ai.calls(), 0, "{name}");
         // 앞 문단에서 넘어온 빈 선택(문단 끝에서 시작)은 고칠 글이 아니다.
         let end = off(&body(0), env.text(&id, &body(0)).chars().count() as u32);
-        let r = env.m.ai_suggest(&id, end, off(&body(to), 1), "고쳐 줘".into(), ai.clone());
+        let r = ask(&env.m, &id, end, off(&body(to), 1), ai.clone());
         assert_eq!((r.unwrap_err(), ai.calls()), (ErrorCode::PartLocked, 0), "{name}");
     }
 }
@@ -453,7 +462,7 @@ fn half_typed_letter_is_not_sent() {
     let (id, _) = env.table_doc(false);
     env.m.compose(&id, off(&body(2), 1), "하".into()).unwrap();
     let ai = answer(&[(&body(2), "뒤 문단", "뒤 단락")]);
-    let r = env.m.ai_suggest(&id, body(2), off(&body(2), 6), "고쳐 줘".into(), ai.clone()).unwrap();
+    let r = ask(&env.m, &id, body(2), off(&body(2), 6), ai.clone()).unwrap();
     let sent = ai.last_user().unwrap();
     assert!(sent.contains(">표 뒤 문단</p>"), "{sent}");
     env.accept(&id, &r).unwrap();

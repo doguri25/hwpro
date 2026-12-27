@@ -1,0 +1,211 @@
+//! 보낼 것 한 벌: 문맥을 고르고 가려 지시문까지 다 짜 둔 것([`Ready`]). 제공자는 이것만 받아 그대로 보낸다. 그래서 화면에 보인 글
+//! ([`Ready::parts`]·[`Ready::selection`]·[`Ready::request`])과 나가는 글이 어긋날 길이 없다.
+//!
+//! 화면에 보이지 않는 것은 고정 지시문과 틀(번호표, `role`, 문자 참조)뿐이다.
+
+use serde::{Deserialize, Serialize};
+
+use super::context::{self, Context};
+use super::mask::{self, Mapping};
+use super::{ParaRef, ParaText, Prompt, SuggestReq};
+use crate::protocol::ErrorCode;
+
+/// 보내는 문단의 몫.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartRole {
+    /// 고칠 수 있는 문단.
+    Target,
+    /// 고른 글의 앞뒤 문단(골랐지만 잠긴 문단도).
+    Around,
+    /// 표의 이름표 칸.
+    Label,
+}
+
+/// 보내는 문단 하나. `text`는 가린 뒤의, 곧 실제로 나가는 글이다.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPart {
+    pub at: ParaRef,
+    pub role: PartRole,
+    /// 가리기 전 문단 글의 글자 수(종이에 칠할 범위의 끝).
+    pub chars: u32,
+    pub text: String,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다.
+impl std::fmt::Debug for AiPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiPart").field("at", &self.at).field("role", &self.role).field("chars", &self.chars).finish()
+    }
+}
+
+/// 무엇을 보내는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AskKind {
+    /// 고른 글과 앞뒤 문단.
+    Selection,
+    /// 문서 전체.
+    Whole,
+    /// 날짜나 전화번호 같은 갈래의 꼴이 든 문단.
+    Sort,
+    /// 요청에 적은 말이 있는 문단.
+    Word,
+    /// 커서가 있는 문단.
+    Caret,
+}
+
+/// 추리지 못한 까닭. 아무것도 보내지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MissWhy {
+    /// 그 말이 문서에 없다.
+    None,
+    /// 본문과 표에는 없고 머리말, 각주, 글상자에만 있다.
+    ZoneOnly,
+    /// 여러 곳에 있다.
+    Many,
+    /// 한 번에 보낼 수 있는 양을 넘는다.
+    TooMany,
+    /// 어디를 고칠지 알 수 없다.
+    NoTarget,
+    /// 가리킨 곳이 모두 잠겼다. `word`가 없으면 커서가 있는 문단이다.
+    Locked,
+}
+
+/// `ai_prepare`의 답.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum AiPrepared {
+    /// `ai_suggest { docId, prepId }`가 이 글을 그대로 보낸다.
+    Ready {
+        prep_id: String,
+        revision: u64,
+        kind: AskKind,
+        /// 보내는 문단 모두(문서 차례). 여기 없는 문서 글은 나가지 않는다.
+        parts: Vec<AiPart>,
+        /// 고른 글(가린 뒤). `parts`의 문단에 든 글을 다시 적은 것이다. 고르지 않았으면 빈 글.
+        selection: String,
+        /// 요청 말(가린 뒤).
+        request: String,
+        /// `parts`의 글자 수.
+        chars: u32,
+        /// 자리표로 가린 곳의 수.
+        masked: u32,
+        /// 양이 많다. 내용을 보이고 다시 물은 뒤에만 보낸다.
+        confirm: bool,
+    },
+    Miss {
+        why: MissWhy,
+        /// 요청에서 읽은 찾을 말.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        word: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+    },
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다.
+impl std::fmt::Debug for AiPrepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AiPrepared::Ready { prep_id, revision, kind, parts, .. } => {
+                f.debug_struct("Ready").field("prep_id", prep_id).field("revision", revision).field("kind", kind).field("parts", parts).finish()
+            }
+            AiPrepared::Miss { why, count, .. } => f.debug_struct("Miss").field("why", why).field("count", count).finish(),
+        }
+    }
+}
+
+/// 보낼 것 한 벌.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Ready {
+    ctx: Context,
+    mapping: Mapping,
+    /// 가린 문단 글(`ctx.sent`와 같은 차례), 고른 글, 요청 말.
+    masked: Vec<String>,
+    selection: String,
+    request: String,
+    prompt: Prompt,
+}
+
+/// 글 내용은 `Debug`에 싣지 않는다.
+impl std::fmt::Debug for Ready {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ready").field("ctx", &self.ctx).field("mapping", &self.mapping).field("prompt", &self.prompt).finish()
+    }
+}
+
+impl Ready {
+    /// 고른 글과 앞뒤 한 문단.
+    pub fn selected(req: &SuggestReq) -> Result<Ready, ErrorCode> {
+        Ok(Ready::seal(context::build(&req.paras, &req.from, &req.to)?, context::SYSTEM, &req.prompt))
+    }
+
+    /// 요청 말로 추린 문단들. `paras`는 문서 차례이고 거짓은 이름표 칸이다.
+    pub fn picked(paras: Vec<(ParaText, bool)>, request: &str) -> Result<Ready, ErrorCode> {
+        Ok(Ready::seal(context::build_picked(paras)?, context::SYSTEM_PICKED, request))
+    }
+
+    fn seal(ctx: Context, system: &'static str, request: &str) -> Ready {
+        // 문단 글, 고른 글, 사용자의 말을 한 대응표로 가린다(같은 값은 같은 자리표).
+        let mut sources: Vec<&str> = ctx.sent.iter().map(|s| s.text.as_str()).collect();
+        let selected = if ctx.picked { String::new() } else { ctx.selected_text() };
+        sources.push(&selected);
+        sources.push(request);
+        let (mut masked, mapping) = mask::apply_all(&sources);
+        let request = masked.pop().unwrap_or_default();
+        let selection = masked.pop().unwrap_or_default();
+        let prompt = Prompt { system, user: context::render(&ctx, &masked, &selection, &request) };
+        Ready { ctx, mapping, masked, selection, request, prompt }
+    }
+
+    pub fn context(&self) -> &Context {
+        &self.ctx
+    }
+
+    pub fn mapping(&self) -> &Mapping {
+        &self.mapping
+    }
+
+    pub fn prompt(&self) -> &Prompt {
+        &self.prompt
+    }
+
+    /// 고칠 수 있는 글의 글자 수(시간 제한을 정하는 데 쓴다).
+    pub fn size(&self) -> usize {
+        self.ctx.selected_text().chars().count()
+    }
+
+    /// 보내는 문단들(가린 뒤).
+    pub fn parts(&self) -> Vec<AiPart> {
+        let aside = if self.ctx.picked { PartRole::Label } else { PartRole::Around };
+        self.ctx
+            .sent
+            .iter()
+            .zip(&self.masked)
+            .map(|(s, text)| AiPart {
+                at: s.at.clone(),
+                role: if s.target { PartRole::Target } else { aside },
+                chars: s.text.chars().count() as u32,
+                text: text.clone(),
+            })
+            .collect()
+    }
+
+    /// 고른 글(가린 뒤). 고르지 않았으면 빈 글.
+    pub fn selection(&self) -> &str {
+        &self.selection
+    }
+
+    /// 요청 말(가린 뒤).
+    pub fn request(&self) -> &str {
+        &self.request
+    }
+
+    /// 자리표로 가린 곳의 수. 고른 글은 문단에 이미 들어 있어 세지 않는다.
+    pub fn masked(&self) -> usize {
+        self.masked.iter().chain([&self.request]).map(|t| self.mapping.count_in(t)).sum()
+    }
+}

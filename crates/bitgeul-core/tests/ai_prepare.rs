@@ -1,0 +1,377 @@
+//! 보낼 것 짜기(`ai_prepare`)와 짜 둔 것 보내기(`ai_suggest`): 화면에 준 글과 나간 글이 글자까지 같은지, 무엇이 나가지 않는지.
+//! 제공자는 가짜뿐이다(소켓 없음). 추리는 규칙은 `ai/pick/tests.rs`가 본다.
+//! `cargo test -p bitgeul-core --all-features --test ai_prepare`
+#![cfg(feature = "testkit")]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bitgeul_core::ai::fake::{FakeAnswer, FakeProvider};
+use bitgeul_core::ai::AiProvider;
+use bitgeul_core::commands::{dispatch, Core};
+use bitgeul_core::config::CoreConfig;
+use bitgeul_core::protocol::{CellStep, ErrorCode, TextPos};
+use bitgeul_core::secret::{MemoryStore, Secret, SecretKey, SecretStore};
+use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, locked_hwp_fixture, locked_hwpx_fixture, make_odt_with_content, odt_content_xml, zone_fixture, EditFixture};
+use serde_json::{json, Value};
+
+const SETTLE: Duration = Duration::from_secs(30);
+
+struct Env {
+    dir: tempfile::TempDir,
+    core: Arc<Core>,
+    ai: Arc<FakeProvider>,
+}
+
+fn env() -> Env {
+    with(Arc::new(FakeProvider::append_to_selection(" (고침)")))
+}
+
+fn with(ai: Arc<FakeProvider>) -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = CoreConfig::new(dir.path().join("data"));
+    cfg.secret = Arc::new(MemoryStore::new());
+    cfg.ai = Some(ai.clone());
+    cfg.temp_roots = Vec::new();
+    Env { core: Arc::new(Core::with_config(cfg)), ai, dir }
+}
+
+impl Env {
+    fn open(&self, name: &str, bytes: &[u8]) -> String {
+        let s = self.core.docs.open_bytes(name, bytes.to_vec());
+        self.core.docs.wait_settled(&s.doc_id, SETTLE).unwrap();
+        s.doc_id
+    }
+
+    fn md(&self, text: &str) -> String {
+        self.open("글.md", text.as_bytes())
+    }
+
+    fn call(&self, name: &str, args: Value) -> Result<Value, ErrorCode> {
+        dispatch(&self.core, name, args).map_err(|e| e.code)
+    }
+
+    /// 고르지 않고 묻는다. 커서는 첫 문단.
+    fn ask(&self, id: &str, request: &str) -> Value {
+        self.call("ai_prepare", json!({ "docId": id, "from": body(0, 0), "prompt": request })).unwrap()
+    }
+
+    fn send(&self, id: &str, prep: &Value) -> Result<Value, ErrorCode> {
+        self.call("ai_suggest", json!({ "docId": id, "prepId": prep["prepId"] }))
+    }
+
+    fn text(&self, id: &str, at: &TextPos) -> String {
+        let (tx, rx) = channel();
+        let at = at.clone();
+        self.core
+            .docs
+            .engine_for_test(id, move |e| {
+                let own = e.ai_paras(&at, &at).unwrap().0.into_iter().find(|p| p.at.pos(0) == TextPos { offset: 0, ..at.clone() });
+                tx.send(own.unwrap().text).unwrap();
+            })
+            .unwrap();
+        rx.recv().unwrap()
+    }
+}
+
+fn body(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: Vec::new() }
+}
+
+fn cell(k: u32) -> TextPos {
+    TextPos { section: 0, para: 1, offset: 0, cell: vec![CellStep { control: 0, cell: k, para: 0 }] }
+}
+
+fn texts(prep: &Value) -> Vec<(String, String)> {
+    let one = |p: &Value| (p["role"].as_str().unwrap().to_owned(), p["text"].as_str().unwrap().to_owned());
+    prep["parts"].as_array().unwrap().iter().map(one).collect()
+}
+
+/// 화면이 받은 것만으로 다시 짠 사용자 메시지. 나간 글과 같아야 한다.
+fn shown(prep: &Value) -> String {
+    let esc = |v: &Value| v.as_str().unwrap().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut out = String::from("<document>\n");
+    for p in prep["parts"].as_array().unwrap() {
+        let at = &p["at"];
+        let mut id = format!("p{}.{}", at["section"], at["para"]);
+        for c in at["cell"].as_array().unwrap() {
+            id += &format!(".c{}-{}-{}", c["control"], c["cell"], c["para"]);
+        }
+        let role = if p["role"] == "target" { "target" } else { "context" };
+        out += &format!("<p id=\"{id}\" role=\"{role}\">{}</p>\n", esc(&p["text"]));
+    }
+    out += "</document>\n";
+    if prep["selection"] != "" {
+        out += &format!("<selection>{}</selection>\n", esc(&prep["selection"]));
+    }
+    out + &format!("<request>{}</request>", esc(&prep["request"]))
+}
+
+const LETTER: &str = "가정통신문\n\n학부모님께\n\n제출 기한은 12월 20일입니다.\n\n문의는 010-1234-5678이나 a@b.kr로 <평일>에 해 주세요.\n\n감사합니다.\n";
+
+/// 화면에 준 글과 나간 글이 글자까지 같다: 고른 글, 추린 글, 표 칸, 가린 개인정보, 꺾쇠.
+#[test]
+fn what_is_shown_is_what_is_sent() {
+    let e = env();
+    let id = e.md(LETTER);
+    let table = e.open("표.hwpx", &edit_fixture_hwpx(EditFixture::Table));
+    let cases = [
+        (&id, json!({ "from": body(3, 4), "to": body(3, 17), "prompt": "010-9999-8888로 & <고쳐>" })),
+        (&id, json!({ "from": body(2, 5), "to": body(1, 0), "prompt": "더 공손하게" })),
+        (&id, json!({ "from": body(0, 0), "prompt": "문의를 010-1234-5678에서 010-2222-3333으로 바꿔 줘" })),
+        (&id, json!({ "from": body(0, 0), "prompt": "문서 전체를 높임말로 바꿔 줘" })),
+        (&id, json!({ "from": body(4, 0), "prompt": "더 공손하게 고쳐 줘" })),
+        (&table, json!({ "from": body(0, 0), "prompt": "칸1을 바꿔 줘" })),
+        (&table, json!({ "from": cell(1), "to": TextPos { offset: 2, ..cell(1) }, "prompt": "바꿔 줘" })),
+    ];
+    for (id, mut args) in cases {
+        args["docId"] = json!(id);
+        let prep = e.call("ai_prepare", args.clone()).unwrap();
+        assert_eq!(prep["state"], "ready", "{args}");
+        let calls = e.ai.calls();
+        e.send(id, &prep).unwrap();
+        assert_eq!(e.ai.calls(), calls + 1);
+        assert_eq!(e.ai.last_user().unwrap(), shown(&prep), "{args}");
+        let chars: usize = texts(&prep).iter().map(|(_, t)| t.chars().count()).sum();
+        assert_eq!(prep["chars"], chars, "{args}");
+    }
+}
+
+/// 개인정보는 가려서 보이고 그대로 가려서 보낸다. 가린 곳을 센다.
+#[test]
+fn private_values_are_masked_before_they_are_shown() {
+    let e = env();
+    let id = e.md(LETTER);
+    let prep = e.ask(&id, "문의를 010-1234-5678에서 010-2222-3333으로 바꿔 줘");
+    assert_eq!(texts(&prep), [("target".into(), "문의는 〔전화1〕이나 〔메일1〕로 <평일>에 해 주세요.".into())]);
+    assert_eq!(prep["request"], "문의를 〔전화1〕에서 〔전화2〕으로 바꿔 줘");
+    assert_eq!(prep["masked"], 4);
+    e.send(&id, &prep).unwrap();
+    let sent = e.ai.last_user().unwrap();
+    assert!(!sent.contains("1234") && !sent.contains("2222") && !sent.contains("a@b"), "{sent}");
+}
+
+/// 고르지 않은 요청은 가리킨 문단만 나간다. 앞뒤 문단은 딸려 가지 않고, 표의 이름표는 고칠 수 없는 글로만 간다.
+#[test]
+fn only_the_pointed_paragraphs_go_out() {
+    let e = env();
+    let id = e.md(LETTER);
+    let prep = e.ask(&id, "제출 기한을 12월 23일로 바꿔 줘");
+    assert_eq!((prep["kind"].as_str(), prep["confirm"].as_bool()), (Some("word"), Some(false)));
+    assert_eq!(texts(&prep), [("target".into(), "제출 기한은 12월 20일입니다.".into())]);
+    assert_eq!(prep["parts"][0]["at"], json!({ "section": 0, "para": 2, "cell": [] }));
+    assert_eq!(prep["parts"][0]["chars"], 18);
+    let v = e.send(&id, &prep).unwrap();
+    // 문단 전체가 고칠 글이다.
+    assert_eq!(v["changes"][0]["find"], "제출 기한은 12월 20일입니다.");
+    let sent = e.ai.last_user().unwrap();
+    for other in ["가정통신문", "학부모님께", "문의는", "감사합니다", "<selection>"] {
+        assert!(!sent.contains(other), "{other}: {sent}");
+    }
+    // 이름표와 값: 칸 0 "칸1"의 오른쪽 칸 1과 아래 칸 2(첫 줄은 옆이 값인지 아래가 값인지 모른다).
+    let id = e.open("표.hwp", &edit_fixture(EditFixture::Table));
+    let prep = e.ask(&id, "칸1을 '학교'로 바꿔 줘");
+    assert_eq!(texts(&prep).into_iter().map(|t| t.0).collect::<Vec<_>>(), ["label", "target", "target"]);
+    let v = e.send(&id, &prep).unwrap();
+    assert!(v["changes"].as_array().unwrap().iter().all(|c| c["start"] != json!(cell(0))), "이름표는 고치지 않는다");
+}
+
+/// 글을 주고받지 않는다: 번호 없이는 보낼 수 없고, 없는 번호나 남의 번호로는 아무것도 나가지 않는다.
+#[test]
+fn nothing_goes_out_without_a_prepared_number() {
+    let e = env();
+    let (id, other) = (e.md(LETTER), e.md("다른 문서입니다.\n"));
+    let sel = json!({ "docId": id, "from": body(0, 0), "to": body(0, 2), "prompt": "고쳐 줘" });
+    assert_eq!(e.call("ai_suggest", sel.clone()), Err(ErrorCode::BadArgs));
+    assert_eq!(e.send(&id, &json!({ "prepId": "prep-999" })), Err(ErrorCode::AiStale));
+    let prep = e.call("ai_prepare", sel).unwrap();
+    assert_eq!(e.send(&other, &prep), Err(ErrorCode::AiStale));
+    assert_eq!(e.ai.calls(), 0);
+    // 한 번 보낸 것은 다시 보내지 않는다.
+    e.send(&id, &prep).unwrap();
+    assert_eq!(e.send(&id, &prep), Err(ErrorCode::AiStale));
+    assert_eq!(e.ai.calls(), 1);
+    // 오래된 것은 버린다(넷까지 든다).
+    let old: Vec<Value> = (0..5).map(|_| e.ask(&id, "학부모님께를 고쳐 줘")).collect();
+    assert_eq!(e.send(&id, &old[0]), Err(ErrorCode::AiStale));
+    e.send(&id, &old[1]).unwrap();
+    // 닫은 문서의 것도 버린다.
+    e.call("doc_close", json!({ "docId": id })).unwrap();
+    assert_eq!(e.send(&id, &old[4]), Err(ErrorCode::UnknownDoc));
+    assert_eq!(e.ai.calls(), 2);
+}
+
+/// 보인 뒤 문서가 바뀌었으면 옛 글을 보내지 않는다. 조합 중인 글자가 들어 있어도 그렇다.
+#[test]
+fn a_changed_document_is_not_sent() {
+    let e = env();
+    let id = e.md(LETTER);
+    let prep = e.ask(&id, "제출 기한을 12월 23일로 바꿔 줘");
+    let cmds = json!([{ "kind": "InsertText", "at": body(4, 0), "text": "가" }]);
+    e.call("doc_edit", json!({ "docId": id, "cmds": cmds })).unwrap();
+    assert_eq!(e.send(&id, &prep), Err(ErrorCode::AiStale));
+    let prep = e.ask(&id, "제출 기한을 12월 23일로 바꿔 줘");
+    e.core.docs.compose(&id, body(0, 0), "하".into()).unwrap();
+    assert_eq!(e.send(&id, &prep), Err(ErrorCode::AiStale));
+    assert_eq!(e.ai.calls(), 0);
+}
+
+/// 치는 동안 저절로 묻는 것은 문서에 조합 중인 글자를 치우지 않는다.
+#[test]
+fn typing_never_touches_a_letter_being_composed() {
+    let e = env();
+    let id = e.md(LETTER);
+    e.core.docs.compose(&id, body(0, 0), "하".into()).unwrap();
+    let args = json!({ "docId": id, "from": body(0, 0), "prompt": "제출 기한을 12월 23일로 바꿔 줘", "typing": true });
+    assert_eq!(e.call("ai_prepare", args.clone()), Err(ErrorCode::AiStale));
+    let (tx, rx) = channel();
+    e.core.docs.engine_for_test(&id, move |e| tx.send((e.is_composing(), e.para_texts()[0].2.clone())).unwrap()).unwrap();
+    assert_eq!(rx.recv().unwrap(), (true, "하가정통신문".into()));
+    e.core.docs.compose(&id, body(0, 0), String::new()).unwrap();
+    assert_eq!(e.call("ai_prepare", args).unwrap()["state"], "ready");
+}
+
+/// 추리지 못하면 번호가 없고 까닭만 온다. 아무것도 나가지 않는다.
+#[test]
+fn misses_say_why_and_send_nothing() {
+    let e = env();
+    let many: String = (0..70).map(|k| format!("기한 {k}\n\n")).collect();
+    let cases = [
+        (e.md(LETTER), "수업 장소를 도서관으로 바꿔 줘", json!({ "why": "none", "word": "수업 장소" })),
+        (e.md(LETTER), "위 문단을 고쳐 줘", json!({ "why": "noTarget" })),
+        (e.md(&many), "기한을 바꿔 줘", json!({ "why": "many", "word": "기한", "count": 70 })),
+        (e.md(&many), "기한을 모두 바꿔 줘", json!({ "why": "tooMany", "count": 70 })),
+        (e.open("구역.hwp", &zone_fixture(false)), "머리말 글을 바꿔 줘", json!({ "why": "zoneOnly", "word": "머리말" })),
+        (e.open("구역.hwpx", &zone_fixture(true)), "'각주 글'을 '주'로 바꿔 줘", json!({ "why": "zoneOnly", "word": "각주 글" })),
+        (e.open("잠김.hwp", &locked_hwp_fixture()), "'시험 1-2'를 바꿔 줘", json!({ "why": "locked", "word": "시험 1-2" })),
+        (e.open("잠김.hwpx", &locked_hwpx_fixture()), "'시험 1-2'를 바꿔 줘", json!({ "why": "locked", "word": "시험 1-2" })),
+        (e.md("첫 문단\n\n| 가격 | 이천 원 |\n| --- | --- |\n| 수량 | 둘 |\n"), "이천 원을 바꿔 줘", json!({ "why": "locked", "word": "이천 원" })),
+    ];
+    for (id, request, mut want) in cases {
+        want["state"] = "miss".into();
+        assert_eq!(e.ask(&id, request), want, "{request}");
+    }
+    // ODT의 목록은 잠겨 있다.
+    let odt = "<text:p text:style-name=\"Standard\">첫 문단입니다.</text:p><text:list><text:list-item><text:p>목록 글</text:p></text:list-item></text:list>";
+    let id = e.open("글.odt", &make_odt_with_content(&odt_content_xml(odt)));
+    assert_eq!(e.ask(&id, "'목록 글'을 바꿔 줘")["why"], "locked");
+    assert_eq!(texts(&e.ask(&id, "'첫 문단'을 바꿔 줘")), [("target".into(), "첫 문단입니다.".into())]);
+    // 머리말에 커서가 있으면 그 문단은 대상이 아니다.
+    assert_eq!(e.ai.calls(), 0);
+}
+
+/// 많으면 물어야 하고, 모두라고 해도 60문단까지다.
+#[test]
+fn a_lot_of_text_asks_first() {
+    let e = env();
+    let id = e.md(&(0..40).map(|k| format!("기한 {k}\n\n")).collect::<String>());
+    let prep = e.ask(&id, "기한을 모두 바꿔 줘");
+    assert_eq!((prep["confirm"].as_bool(), texts(&prep).len()), (Some(true), 40));
+    // 고른 글은 지금처럼 묻지 않는다.
+    let sel = e.call("ai_prepare", json!({ "docId": id, "from": body(0, 0), "to": body(39, 1), "prompt": "고쳐 줘" })).unwrap();
+    assert_eq!((sel["confirm"].as_bool(), sel["kind"].as_str()), (Some(false), Some("selection")));
+}
+
+/// 말로 고친 것을 넣고 한 번 되돌리면 그것만 돌아온다. 되돌려 저장하면 받은 파일과 바이트까지 같다.
+#[test]
+fn a_picked_change_undoes_at_once_and_leaves_the_file_as_received() {
+    for hwpx in [false, true] {
+        let ai = json!({ "changes": [{ "paragraph": "p0.2", "find": "뒤 문단", "replace": "뒤 단락", "reason": "" }], "note": "" });
+        let e = with(Arc::new(FakeProvider::new(FakeAnswer::Json(ai.to_string()))));
+        let bytes = if hwpx { edit_fixture_hwpx(EditFixture::Table) } else { edit_fixture(EditFixture::Table) };
+        let path: PathBuf = e.dir.path().join(if hwpx { "가.hwpx" } else { "가.hwp" });
+        std::fs::write(&path, &bytes).unwrap();
+        let id = e.core.docs.open_path(&path).doc_id;
+        e.core.docs.wait_settled(&id, SETTLE).unwrap();
+        let prep = e.ask(&id, "'뒤 문단'을 '뒤 단락'으로 바꿔 줘");
+        assert_eq!(prep["state"], "ready", "{hwpx}: {prep}");
+        assert_eq!(texts(&prep), [("target".into(), "표 뒤 문단".into())]);
+        let v = e.send(&id, &prep).unwrap();
+        let cmds: Vec<Value> = v["changes"][0]["edits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| json!({ "kind": "ReplaceRange", "start": x["start"], "end": x["end"], "text": x["text"], "expect": x["expect"] }))
+            .collect();
+        e.call("doc_edit", json!({ "docId": id, "cmds": cmds })).unwrap();
+        assert_eq!(e.text(&id, &body(2, 0)), "표 뒤 단락", "{hwpx}");
+        e.core.docs.save_now(&id).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), bytes);
+        e.call("doc_undo", json!({ "docId": id })).unwrap();
+        assert_eq!(e.text(&id, &body(2, 0)), "표 뒤 문단", "{hwpx}");
+        e.core.docs.save_now(&id).unwrap();
+        assert!(std::fs::read(&path).unwrap() == bytes, "{hwpx}: 받은 파일과 다르다");
+    }
+}
+
+/// 물어야만 열리는 저장소. 조용히 읽으라고 하면 읽지 못하고, 그냥 읽으면 사람에게 묻는다(`asked`).
+#[derive(Default)]
+struct Asking {
+    quiet: std::sync::atomic::AtomicBool,
+    asked: AtomicUsize,
+}
+
+impl SecretStore for Asking {
+    fn get(&self, _: SecretKey) -> Result<Option<Secret>, ErrorCode> {
+        if self.quiet.load(Ordering::SeqCst) {
+            return Err(ErrorCode::KeyStoreUnavailable);
+        }
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
+    }
+    fn set(&self, _: SecretKey, _: &str) -> Result<(), ErrorCode> {
+        Ok(())
+    }
+    fn delete(&self, _: SecretKey) -> Result<(), ErrorCode> {
+        Ok(())
+    }
+    fn available(&self) -> bool {
+        true
+    }
+    fn quietly(&self, f: &mut dyn FnMut()) -> bool {
+        self.quiet.store(true, Ordering::SeqCst);
+        f();
+        self.quiet.store(false, Ordering::SeqCst);
+        true
+    }
+}
+
+/// 키가 없으면 문서를 읽기 전에 알린다. 글을 치는 동안에는 암호 창을 띄우지 않는다.
+#[test]
+fn without_a_key_nothing_is_prepared_and_typing_never_asks_for_a_password() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = |cfg: CoreConfig| {
+        let core = Core::with_config(cfg);
+        let id = core.docs.open_bytes("글.md", LETTER.as_bytes().to_vec()).doc_id;
+        core.docs.wait_settled(&id, SETTLE).unwrap();
+        (core, id)
+    };
+    let ask = |core: &Core, id: &str, typing: bool| {
+        let args = json!({ "docId": id, "from": body(0, 0), "prompt": "제출 기한을 바꿔 줘", "typing": typing });
+        dispatch(core, "ai_prepare", args).map_err(|e| e.code)
+    };
+    let mut cfg = CoreConfig::new(tmp.path().join("a"));
+    cfg.secret = Arc::new(MemoryStore::new());
+    let (core, id) = open(cfg);
+    assert_eq!((ask(&core, &id, true), ask(&core, &id, false)), (Err(ErrorCode::AiNoKey), Err(ErrorCode::AiNoKey)));
+
+    let store = Arc::new(Asking::default());
+    let mut cfg = CoreConfig::new(tmp.path().join("b"));
+    cfg.secret = store.clone();
+    let (core, id) = open(cfg);
+    assert_eq!(ask(&core, &id, true), Err(ErrorCode::AiNoKey));
+    assert_eq!(ask(&core, &id, true), Err(ErrorCode::AiNoKey));
+    let prep = ask(&core, &id, false).expect("사람이 시킨 것은 짜 두고 보낼 때 읽는다");
+    assert_eq!(store.asked.load(Ordering::SeqCst), 0);
+    let sent = dispatch(&core, "ai_suggest", json!({ "docId": id, "prepId": prep["prepId"] })).map_err(|e| e.code);
+    assert_eq!((sent, store.asked.load(Ordering::SeqCst)), (Err(ErrorCode::AiNoKey), 1));
+}
+
+#[test]
+fn the_fake_has_a_key() {
+    let ai: Arc<dyn AiProvider> = Arc::new(FakeProvider::append_to_selection(""));
+    assert_eq!(ai.has_key(), Some(true));
+}

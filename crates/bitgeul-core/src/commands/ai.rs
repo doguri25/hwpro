@@ -13,18 +13,26 @@
 //!   토큰을 쓰지 않는다). 연결하지 못했거나 서비스 쪽 사정이면 `unknown`이다. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 키를 지우거나 바꾸지 않는다.
 //! - `provider`는 지금 `"anthropic"` 하나. 다른 값은 `BAD_ARGS`.
 //!
-//! 말로 고치기(D3):
-//! - `ai_suggest { docId, from, to, prompt }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped, more }`.
-//!   화면은 문서 글을 보내지 않는다 — 핵심부가 그 문서의 작업 스레드에서 고른 문단과 앞뒤 문단을 읽고(`DocManager::ai_context`),
-//!   요청은 관리자의 AI 스레드 하나에서 돈다(문서 고치기를 막지 않는다). 제공자는 `CoreConfig::ai`(시험·개발 서버의 가짜),
-//!   없으면 `ClaudeProvider::new(secret)`. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 요청 중 문서가 바뀌면 `AI_STALE`,
-//!   `ai_cancel`로 그만두면 `AI_CANCELLED`, 고칠 수 없는 문서면 보내지 않고 `NOT_EDITABLE`,
-//!   고른 글이 모두 잠겼으면 보내지 않고 `PART_LOCKED`. 잠긴 문단이 섞였으면 앞뒤 흐름으로만 보낸다.
+//! 말로 고치기(D3). 두 걸음이다: 보낼 것을 짜서 화면에 보이고(`ai_prepare`, 통신 없음), 화면이 그 번호를 주면 그대로 보낸다
+//! (`ai_suggest`). 글을 주고받지 않으므로 화면에 준 적 없는 문서 글이 나갈 길이 없다.
+//! - `ai_prepare { docId, prompt, from?, to?, typing? }` → `AiPrepared`(`crate::ai::ready`):
+//!   `{ state: "ready", prepId, revision, kind, parts: [{ at, role, chars, text }], selection, request, chars, masked, confirm }` 또는
+//!   `{ state: "miss", why, word?, count? }`. `from`은 커서나 고른 글의 한쪽 끝, `to`는 다른 끝이다. 고른 글이 있으면 그 문단과 앞뒤 한
+//!   문단이고, 없으면 요청 말로 추린 문단이다(`crate::ai::pick`). 글은 모두 가린 뒤의 것이다. 핵심부는 짠 것을 넷까지 메모리에 들고
+//!   있는다. `typing`은 글을 치는 동안 저절로 묻는 것: 문서의 조합 중인 글자를 건드리지 않고(`AI_STALE`), 운영체제가 암호를 물어야
+//!   키가 있는지 알 수 있으면 묻지 않고 `AI_NO_KEY`다.
+//!   거절: 키가 없으면 `AI_NO_KEY`, 고칠 수 없는 문서면 `NOT_EDITABLE`, 고른 글이 모두 잠겼으면 `PART_LOCKED`(섞였으면 잠긴 문단은
+//!   앞뒤 흐름으로만), 고른 양이 넘으면 `AI_TOO_LONG`, 머리말이나 각주를 골랐으면 `BAD_POSITION`.
+//! - `ai_suggest { docId, prepId }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped, more }`.
+//!   짜 둔 것을 그대로 보낸다. 한 번 보내면 버린다. 짠 뒤 문서가 바뀌었거나 없는 번호면 보내지 않고 `AI_STALE`(화면은 다시 짜서
+//!   보인다). 요청은 관리자의 AI 스레드 하나에서 돈다(문서 고치기를 막지 않는다). 제공자는 `CoreConfig::ai`(시험·개발 서버의 가짜),
+//!   없으면 `ClaudeProvider::new(secret)`. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 기다리는 동안 문서가 바뀌면 `AI_STALE`,
+//!   `ai_cancel`로 그만두면 `AI_CANCELLED`.
 //!   받은 제안은 모두 문서에 넣을 수 있는 것이다. 문서와 맞지 않거나 잠긴 곳을 건드리는 제안은 빼고 `dropped`에 센다. 한 번에 50곳까지 살피고, 넘어서 살피지 않은 수는 `more`다. 모두 빠졌으면
 //!   `AI_NOT_FOUND`, AI가 고칠 것이 없다고 답했으면 `changes`가 비고 `note`에 까닭이 있다.
 //! - `ai_cancel { target? }` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
 //!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만. 다른 값은 `BAD_ARGS`.
-//! - 요청 말(`prompt`)은 앞뒤 공백을 지운 뒤 1~2000자. 아니면 `BAD_ARGS`. 문서 글·요청 말·키는 로그에 찍지 않는다.
+//! - 요청 말(`prompt`)은 앞뒤 공백을 지운 뒤 1~2000자. 없으면 `BAD_ARGS`, 넘으면 `AI_TOO_LONG`. 문서 글·요청 말·키는 로그에 찍지 않는다.
 //!
 //! 녹음 요약(E3, 규칙은 `crate::ai::summary`):
 //! - `ai_summarize { recId, again? }` → `SummaryResp { recId, summary, decisions: [{ text, sources: [{ line, startMs }], grounded }],
@@ -46,6 +54,7 @@ use crate::ai::{summary, AiProvider, ClaudeProvider, KeyCheck, SummaryReq};
 use crate::protocol::{CmdError, ErrorCode, TextPos};
 use crate::rec::{read_transcript, store};
 use crate::secret::{wipe, SecretKey};
+use crate::session::AiAsk;
 
 /// 키 길이 상한(글자 수, 앞뒤 공백을 지운 뒤).
 pub const SECRET_KEY_MAX_CHARS: usize = 512;
@@ -58,6 +67,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "secret_set" => secret_set(core, args),
         "secret_delete" => secret_delete(core, args),
         "secret_test" => secret_test(core, args),
+        "ai_prepare" => ai_prepare(core, args),
         "ai_suggest" => ai_suggest(core, args),
         "ai_summarize" => ai_summarize(core, args),
         "ai_cancel" => ai_cancel(core, args),
@@ -182,14 +192,25 @@ fn secret_test(core: &Core, args: Value) -> Result<Value, CmdError> {
     super::json(&Tested { state })
 }
 
-/// `ai_suggest`의 인자. 요청 말은 `Debug`에 싣지 않는다.
+/// `ai_prepare`의 인자. 요청 말이 있으므로 `Debug`를 붙이지 않는다.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrepareArgs {
+    doc_id: String,
+    prompt: String,
+    #[serde(default)]
+    from: Option<TextPos>,
+    #[serde(default)]
+    to: Option<TextPos>,
+    #[serde(default)]
+    typing: bool,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SuggestArgs {
     doc_id: String,
-    from: TextPos,
-    to: TextPos,
-    prompt: String,
+    prep_id: String,
 }
 
 /// 쓸 제공자: 설정에 꽂힌 것(시험·개발 서버의 가짜), 없으면 실제 Claude 제공자(키는 요청 때 저장소에서 읽는다).
@@ -198,19 +219,27 @@ fn provider(core: &Core) -> Arc<dyn AiProvider> {
     cfg.ai.clone().unwrap_or_else(|| Arc::new(ClaudeProvider::new(cfg.secret.clone()).remembering(cfg.key_presence.clone())))
 }
 
-fn ai_suggest(core: &Core, args: Value) -> Result<Value, CmdError> {
-    let a: SuggestArgs = super::parse(args)?;
-    let prompt = a.prompt.trim();
-    match prompt.chars().count() {
+fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: PrepareArgs = super::parse(args)?;
+    let request = a.prompt.trim();
+    match request.chars().count() {
         0 => return Err(CmdError::new(ErrorCode::BadArgs)),
         n if n > PROMPT_MAX_CHARS => return Err(CmdError::new(ErrorCode::AiTooLong)),
         _ => {}
     }
-    let resp = core
-        .docs
-        .ai_suggest(&a.doc_id, a.from, a.to, prompt.to_owned(), provider(core))
-        .map_err(CmdError::new)?;
-    super::json(&resp)
+    // 물어야만 알 수 있으면(`None`) 사람이 시킨 일은 이어 가고 보낼 때 읽는다. 치는 동안에는 없는 것으로 본다.
+    match provider(core).has_key() {
+        Some(true) => {}
+        None if !a.typing => {}
+        _ => return Err(CmdError::new(ErrorCode::AiNoKey)),
+    }
+    let ask = AiAsk { request: request.to_owned(), from: a.from, to: a.to, typing: a.typing };
+    super::json(&core.docs.ai_prepare(&a.doc_id, ask).map_err(CmdError::new)?)
+}
+
+fn ai_suggest(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: SuggestArgs = super::parse(args)?;
+    super::json(&core.docs.ai_send(&a.doc_id, &a.prep_id, provider(core)).map_err(CmdError::new)?)
 }
 
 #[derive(Debug, Default, Deserialize)]

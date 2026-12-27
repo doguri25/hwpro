@@ -1,9 +1,8 @@
-import { tick } from 'svelte';
 import { describe, expect, test, vi } from 'vitest';
 import { BackendError, type AiChange, type AiEdit, type AiSuggestion } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import { forgotText } from '../find/findText';
-import { AI_PROMPT_MAX_CHARS, type EditCmd, type EditResult, type SelRect, type TextPos } from '../protocol';
+import { AI_PROMPT_MAX_CHARS, type AiMiss, type AiReady, type EditCmd, type EditResult, type SelRect, type TextPos } from '../protocol';
 import { AiSession, READ_MS, type AiBackend, type AiEditor } from './aiSession.svelte';
 import { AI_TEXT, AI_ERROR_TEXT } from './aiText';
 
@@ -62,7 +61,8 @@ describe('AiSession', () => {
     expect(s.ai.shown?.marks).toHaveLength(1);
     expect(s.said).toContain(AI_TEXT.asking);
     // 보낸 것은 문서 번호·범위뿐: 문서 글은 화면이 모아 보내지 않는다.
-    expect(s.backend.calls.find((c) => c.name === 'ai_suggest')?.args).toEqual({ docId: s.docId, from: at(0, 1), to: at(0, 3) });
+    expect(s.backend.calls.find((c) => c.name === 'ai_prepare')?.args).toEqual({ docId: s.docId, from: at(0, 1), to: at(0, 3) });
+    expect(s.backend.calls.find((c) => c.name === 'ai_suggest')?.args).toEqual({ docId: s.docId, prepId: 'prep-1' });
     const before = s.names().filter((n) => n === 'doc_edit').length;
     look(s.ai);
     expect(await s.ai.accept()).toBe('applied');
@@ -90,6 +90,7 @@ describe('AiSession', () => {
       ],
     };
     const backend: AiBackend = {
+      aiPrepare: (d, p, at) => s.backend.aiPrepare(d, p, at),
       aiSuggest: async () => resp,
       aiCancel: async () => {},
       docFindRects: (d, r) => s.backend.docFindRects(d, r),
@@ -125,9 +126,10 @@ describe('AiSession', () => {
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
     const backend: AiBackend = {
-      aiSuggest: async (d, f, t, p) => {
+      aiPrepare: (d, p, at) => s.backend.aiPrepare(d, p, at),
+      aiSuggest: async (d, id) => {
         await held;
-        return s.backend.aiSuggest(d, f, t, p);
+        return s.backend.aiSuggest(d, id);
       },
       aiCancel: async () => {},
       docFindRects: (d, r) => s.backend.docFindRects(d, r),
@@ -135,6 +137,7 @@ describe('AiSession', () => {
     const said: string[] = [];
     const ai = new AiSession(backend, (t) => void said.push(t), { now });
     const p = ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 2) }), editor: s.editor });
+    await vi.waitFor(() => expect(said).toEqual([AI_TEXT.asking]));
     await s.editor.tryBatch([{ kind: 'InsertText', at: at(1, 0), text: '새' }]);
     release();
     expect(await p).toBe('stale');
@@ -155,12 +158,55 @@ describe('AiSession', () => {
     expect(s.names().filter((n) => n === 'doc_edit').length).toBe(edits);
   });
 
-  test('no_selection_does_not_send', async () => {
+  test('고르지 않은 것은 부르는 쪽이 된다고 할 때만 나간다. 아니면 보일 것으로 넘긴다', async () => {
     const s = setup();
-    expect(await s.ai.send('더 공손하게', { docId: s.docId, range: () => null, editor: s.editor })).toBe('noSelection');
+    const held: AiReady[] = [];
+    const t = { docId: s.docId, range: () => ({ from: at(0, 0) }), editor: s.editor, hold: (r: AiReady) => void held.push(r) };
+    // 정해 주지 않으면 보내지 않는다.
+    expect(await s.ai.send('나다를 바꿔 줘', t)).toBe('held');
+    expect(await s.ai.send('나다를 바꿔 줘', { ...t, may: () => false })).toBe('held');
     expect(s.names()).not.toContain('ai_suggest');
-    expect(s.said).toEqual([AI_TEXT.noSelection]);
-    expect(s.ai.asking).toBe(false);
+    expect(held.map((r) => [r.kind, r.parts.map((p) => p.text)])).toEqual([['word', ['가나다라마']], ['word', ['가나다라마']]]);
+    expect([s.said.at(-1), s.ai.asking]).toEqual(['', false]);
+    // 넘겨받은 것을 그대로 보낸다. 다시 짜지 않는다.
+    const prepared = () => s.names().filter((n) => n === 'ai_prepare').length;
+    const before = prepared();
+    const asked: AiReady[] = [];
+    const left: string[] = [];
+    const may = (r: AiReady) => (asked.push(r), true);
+    expect(await s.ai.send('나다를 바꿔 줘', { ...t, made: held[1], may, leaving: () => left.push(s.ai.sentDoc ?? '') })).toBe('shown');
+    expect([prepared(), asked, s.backend.aiSent]).toEqual([before, [held[1]], [held[1]]]);
+    expect(left).toEqual([s.docId]);
+  });
+
+  test('들고 있던 것을 짠 뒤에 문서가 바뀌었으면 새로 짠 것을 다시 묻는다', async () => {
+    const s = setup();
+    const held: AiReady[] = [];
+    const t = { docId: s.docId, range: () => ({ from: at(0, 0) }), editor: s.editor, hold: (r: AiReady) => void held.push(r) };
+    await s.ai.send('나다를 바꿔 줘', t);
+    await s.editor.tryBatch([{ kind: 'InsertText', at: at(0, 0), text: '새 ' }]);
+    expect(await s.ai.send('나다를 바꿔 줘', { ...t, made: held[0], may: (r) => r === held[0] })).toBe('held');
+    expect(held[1].parts.map((p) => p.text)).toEqual(['새 가나다라마']);
+    expect(s.names()).not.toContain('ai_suggest');
+  });
+
+  test('추리지 못하면 보내지 않고 까닭과 할 일을 알린다', async () => {
+    const s = setup();
+    const t = { docId: s.docId, range: () => ({ from: at(0, 0) }), editor: s.editor, may: () => true };
+    const miss = async (m: Omit<AiMiss, 'state'>) => {
+      s.backend.onPrepared = () => ({ state: 'miss', ...m });
+      expect(await s.ai.send('고쳐', t)).toBe('missed');
+      return s.said.at(-1);
+    };
+    expect(await miss({ why: 'none', word: '제출 기한' })).toBe("'제출 기한'을 문서에서 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.");
+    expect(await miss({ why: 'none', word: '장소' })).toContain("'장소'를 문서에서");
+    expect(await miss({ why: 'zoneOnly', word: '날짜' })).toBe("'날짜'가 머리말, 각주, 글상자에만 있습니다. 그곳은 AI로 고칠 수 없습니다.");
+    expect(await miss({ why: 'many', word: '기한', count: 37 })).toBe("'기한'이 37곳 있습니다. 고칠 곳을 고르거나, 모두 고치려면 '모두'를 넣어 다시 적어 주세요.");
+    expect(await miss({ why: 'tooMany', count: 1234 })).toBe('1,234문단은 한 번에 보내기에 너무 많습니다. 고칠 곳을 선택하고 다시 적어 주세요.');
+    expect(await miss({ why: 'noTarget' })).toBe('어디를 고칠지 알 수 없습니다. 고칠 곳을 선택하고 다시 적어 주세요.');
+    expect(await miss({ why: 'locked', word: '제출 기한' })).toBe("'제출 기한'이 있는 곳은 원본 서식을 지키려고 잠겨 있어 고칠 수 없습니다.");
+    expect(await miss({ why: 'locked' })).toContain('커서가 있는 문단은');
+    expect(s.names()).not.toContain('ai_suggest');
   });
 
   test('키가 없으면 설정 안내 한 줄, 요청 중 Esc는 그만두기', async () => {
@@ -174,9 +220,10 @@ describe('AiSession', () => {
     const held = new Promise<void>((r) => (release = r));
     let cancelled = 0;
     const backend: AiBackend = {
-      aiSuggest: async (d, f, t, p) => {
+      aiPrepare: (d, p, at) => s.backend.aiPrepare(d, p, at),
+      aiSuggest: async (d, id) => {
         await held;
-        return s.backend.aiSuggest(d, f, t, p);
+        return s.backend.aiSuggest(d, id);
       },
       aiCancel: async () => void cancelled++,
       docFindRects: (d, r) => s.backend.docFindRects(d, r),
@@ -213,6 +260,25 @@ describe('AiSession', () => {
     expect(s.said).not.toContain(AI_TEXT.stale);
   });
 
+  test('짜는 사이에 문서가 바뀌면 보내지 않고 조용히 다시 짜서 보낸다. 자꾸 바뀌면 그만둔다', async () => {
+    const s = setup();
+    const range = () => ({ from: at(0, 0), to: at(0, 2) });
+    let edits = 1;
+    const prepare = s.backend.aiPrepare.bind(s.backend);
+    s.backend.aiPrepare = async (...a) => {
+      const p = await prepare(...a);
+      if (edits-- > 0) await s.editor.tryBatch([{ kind: 'InsertText', at: at(1, 0), text: '새' }]);
+      return p;
+    };
+    expect(await s.ai.send('고쳐', { docId: s.docId, range, editor: s.editor })).toBe('shown');
+    const sent = () => s.backend.calls.filter((c) => c.name === 'ai_suggest').map((c) => (c.args as { prepId: string }).prepId);
+    expect([sent(), s.said.filter((t) => t !== '')]).toEqual([['prep-2'], [AI_TEXT.asking]]);
+    s.ai.dismiss();
+    edits = 9;
+    expect(await s.ai.send('고쳐', { docId: s.docId, range, editor: s.editor })).toBe('stale');
+    expect([sent().length, s.said.at(-1), s.ai.asking]).toEqual([1, AI_TEXT.staleAsk, false]);
+  });
+
   test('답을 기다리는 문서가 바뀌면 곧바로 거두고 알린다. 늦게 온 답은 아무것도 하지 않는다', async () => {
     const s = setup();
     let answer!: () => void;
@@ -224,6 +290,7 @@ describe('AiSession', () => {
     const settle = () => new Promise<void>((r) => (flushed = r));
     const p = s.ai.send('고쳐', { docId: s.docId, range, editor: s.editor, settle });
     // 보내기 전에 닿는 고침은 밀려 있던 입력이다.
+    s.backend.onPrepared = (p) => (p.state === 'ready' ? { ...p, revision: s.editor.revision } : p);
     s.editor.revision = 3;
     s.ai.docChanged(s.docId, 3);
     expect(s.ai.askingDoc).toBe(s.docId);
@@ -300,7 +367,8 @@ describe('AiSession', () => {
     const revealed: SelRect[][] = [];
     const settled: number[] = [];
     const backend: AiBackend = {
-      aiSuggest: async (d, f, t, p) => ({ ...(await s.backend.aiSuggest(d, f, t, p)), dropped }),
+      aiPrepare: (d, p, at) => s.backend.aiPrepare(d, p, at),
+      aiSuggest: async (d, id) => ({ ...(await s.backend.aiSuggest(d, id)), dropped }),
       aiCancel: async () => {},
       docFindRects: (d, r) => s.backend.docFindRects(d, r),
     };
@@ -550,8 +618,12 @@ describe('AiSession', () => {
     const range = () => ({ from: at(0, 0), to: at(0, 2) });
     const ask = (docId: string) => ai.send('고쳐', { docId, range, editor: s.editor });
     const p = ask(s.docId);
-    expect([ai.askingDoc, ai.asking]).toEqual([s.docId, true]);
-    await tick();
+    expect([ai.askingDoc, ai.asking, ai.sentDoc]).toEqual([s.docId, true, null]);
+    // 짜는 동안에 또 부탁한 것은 조용히 버린다.
+    expect(await ask(s.docId)).toBe('busy');
+    expect(said).toEqual([]);
+    for (let i = 0; i < 50 && ai.sentDoc === null; i++) await Promise.resolve();
+    expect(ai.sentDoc).toBe(s.docId);
     expect(await ask('b')).toBe('busy');
     expect(said.at(-1)).toEqual([s.docId, AI_TEXT.busy]);
     ai.remind();
@@ -621,6 +693,7 @@ describe('AiSession', () => {
     );
     const asked: number[] = [];
     const backend: AiBackend = {
+      aiPrepare: (d, p, at) => s.backend.aiPrepare(d, p, at),
       aiSuggest: async () => ({ id: 'a', note: '', dropped: 0, more: 0, changes }),
       aiCancel: async () => {},
       docFindRects: (d, r) => (asked.push(r.length), asked.length === 1 ? s.backend.docFindRects(d, r) : Promise.reject(new Error('못 받음'))),

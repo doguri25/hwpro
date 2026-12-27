@@ -1,19 +1,21 @@
-// 말로 고치기(첫 바퀴 D3): 고른 글과 요청 말을 핵심부에 보내고(`ai_suggest`) 제안을 받아 종이 위 네모와 카드로 보인다.
+// 말로 고치기(첫 바퀴 D3): 핵심부가 짠 것(`ai_prepare`)을 보내고(`ai_suggest`) 제안을 받아 종이 위 네모와 카드로 보인다.
+// 짠 것을 그대로 보내도 되는지는 부르는 쪽이 정한다(`AiTarget.may`, 규칙은 aiPreview.svelte.ts). 정해 주지 않으면 고른 글만 보낸다.
 // 카드는 한 곳씩 보인다: →←로 옮기고(next) Delete로 뺀다(toggle). 아직 보지 않은 곳이 있으면 Enter는 그곳으로 가고, 다 봤으면
 // 뺀 것 말고 모두를 `ReplaceRange` 묶음 하나로 보낸다(accept, 되돌리기 한 번에 모두 돌아온다). Esc(dismiss)는 카드만 닫는다.
 // 본 것은 카드가 실제로 그린 것이다(drawn). 그린 지 `READ_MS`가 안 된 Enter는 앞의 것을 보고 누른 것이라 듣지 않는다. 창이 뒤에 있는
 // 동안은 읽은 것으로 치지 않고, 다시 앞에 온 때부터 잰다(front). 화면이 멈춘 동안 누른 것은 늦게 오므로 누른 때로 가린다(pressedAt).
 // 부탁과 제안은 그 문서의 것이고 한 번에 하나다: 다른 문서로 가도 남고, 그 문서로 돌아오면 카드가 다시 뜬다.
-// 화면은 문서 글을 모아 보내지 않는다 — 문서 번호와 고른 범위, 요청 말만 보낸다. 요청 말·문서 글을 콘솔에 찍지 않는다.
-import { BackendError, type AiSuggestion } from '../backend';
+// 화면은 문서 글을 모아 보내지 않는다 — 문서 번호와 고른 범위나 커서, 요청 말만 핵심부에 준다. 요청 말·문서 글을 콘솔에 찍지 않는다.
+import { BackendError, type AiAt, type AiSuggestion } from '../backend';
 import { forgotText } from '../find/findText';
-import { AI_PROMPT_MAX_CHARS, FIND_RECTS_MAX, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
+import { AI_PROMPT_MAX_CHARS, FIND_RECTS_MAX, type AiPrepared, type AiReady, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
 import { marksOf, type Mark } from './aiParts';
-import { AI_TEXT, aiErrorText } from './aiText';
+import { AI_TEXT, aiErrorText, missText } from './aiText';
 
 /** 이 세션이 쓰는 백엔드 몫. */
 export interface AiBackend {
-  aiSuggest(docId: DocId, from: TextPos, to: TextPos, prompt: string): Promise<AiSuggestion>;
+  aiPrepare(docId: DocId, prompt: string, at: AiAt): Promise<AiPrepared>;
+  aiSuggest(docId: DocId, prepId: string): Promise<AiSuggestion>;
   aiCancel(): Promise<void>;
   docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects>;
 }
@@ -32,11 +34,19 @@ export interface AiEditor {
 /** 보낼 때 부르는 쪽이 주는 것. */
 export interface AiTarget {
   docId: DocId;
-  /** 문서 차례로 놓은 비지 않은 선택. 없으면 null(보내지 않는다). 밀린 글쇠가 선택을 넓힐 수 있어 `settle` 뒤에 읽는다. */
-  range: () => { from: TextPos; to: TextPos } | null;
+  /** 고른 글의 두 끝, 고르지 않았으면 커서만. 밀린 글쇠가 선택을 넓힐 수 있어 `settle` 뒤에 읽는다. */
+  range: () => { from?: TextPos; to?: TextPos };
   editor: AiEditor;
   /** 밀린 입력이 핵심부에 닿을 때까지 기다린다(수정 번호를 맞추려고). */
   settle?: () => Promise<void>;
+  /** 짠 것을 그대로 보내도 되는가. 없으면 고른 글만 보낸다. */
+  may?: (ready: AiReady) => boolean;
+  /** 보내지 않고 보일 것(보내는 내용 카드). */
+  hold?: (ready: AiReady) => void;
+  /** 이미 짜서 보인 것. 문서가 그대로면 다시 짜지 않고 이것을 보낸다. */
+  made?: AiReady;
+  /** 이제 보낸다. */
+  leaving?: () => void;
   /** 제안이 막 뜬다(막대를 비울 때). 카드가 초점을 정하기 전에 부른다. */
   arrived?: () => void;
 }
@@ -67,13 +77,19 @@ export interface AiHost {
 export const READ_MS = 400;
 
 /** 이보다 오래된 때는 믿지 않는다(ms). X 서버의 때는 49.7일마다 처음으로 돌아간다. */
-const STALL_MAX_MS = 60_000;
+export const STALL_MAX_MS = 60_000;
 
 /** 기다린다는 알림을 두는 시간(ms). 핵심부의 시간 제한(길게 고르면 5분)보다 길다. */
 const WAIT_MS = 330_000;
 
-/** `busy`: 앞의 부탁이 답을 기다린다. `pending`: 받은 제안을 아직 반영하거나 닫지 않았다. `long`: 부탁 글이 너무 길다. 모두 보내지 않고 알린다. */
-export type SendOutcome = 'noSelection' | 'busy' | 'pending' | 'long' | 'shown' | 'nothing' | 'stale' | 'cancelled' | 'failed';
+/** 짜는 사이에 문서가 자꾸 바뀌면 이만큼까지만 다시 짠다. */
+const PREPARE_TURNS = 3;
+
+/**
+ * `busy`: 앞의 부탁이 답을 기다린다. `pending`: 받은 제안을 아직 반영하거나 닫지 않았다. `long`: 부탁 글이 너무 길다. `missed`: 고칠 곳을
+ * 추리지 못했다. 모두 보내지 않고 알린다. `held`: 보내지 않고 보일 것으로 넘겼다.
+ */
+export type SendOutcome = 'missed' | 'held' | 'busy' | 'pending' | 'long' | 'shown' | 'nothing' | 'stale' | 'cancelled' | 'failed';
 /** `next`: 아직 보지 않은 곳으로 갔다. `none`: 반영할 것이 없거나, 막 그렸거나, 이미 반영하는 중이다. */
 export type AcceptOutcome = 'applied' | 'next' | 'stale' | 'rejected' | 'none';
 
@@ -103,7 +119,9 @@ export class AiSession {
   private seq = 0;
   private cancelledSeq = 0;
   /** 부탁을 보낼 때의 수정 번호. 아직 보내지 않았으면 null: 그때까지 닿는 고침은 밀려 있던 입력이다. */
-  private sentAt: number | null = null;
+  private sentAt = $state<number | null>(null);
+  /** 답을 기다리는 문서. 보낼 것을 짜는 동안은 아니다. */
+  readonly sentDoc = $derived(this.sentAt === null ? null : this.askingDoc);
   /** 되돌릴 수 없게 된 고침이 있다고 알린 문서. 한도에 닿은 뒤에는 고칠 때마다 생기므로 한 번만 알린다. */
   private forgotSaid = new Set<DocId>();
 
@@ -126,10 +144,11 @@ export class AiSession {
     private host: AiHost = {},
   ) {}
 
-  /** 입력 막대의 고치기 Enter. 선택이 없으면 보내지 않고 알린다. */
+  /** 입력 막대의 고치기 Enter, 또는 보내는 내용 카드의 Enter. 보내도 되는 것이 아니면 보내지 않고 `hold`로 넘긴다. */
   async send(prompt: string, t: AiTarget): Promise<SendOutcome> {
     if (this.askingDoc !== null) {
-      this.say(AI_TEXT.busy, WAIT_MS, this.askingDoc);
+      // 짜는 동안이면 곧 카드나 알림이 뜬다.
+      if (this.sentDoc !== null) this.say(AI_TEXT.busy, WAIT_MS, this.askingDoc);
       return 'busy';
     }
     if (this.shown) {
@@ -145,17 +164,34 @@ export class AiSession {
     this.askingDoc = docId;
     this.sentAt = null;
     try {
-      await t.settle?.();
-      // 기다리는 동안 그만뒀으면 보내지 않는다: 핵심부의 그만두기는 이미 간 요청에만 듣는다.
-      if (my <= this.cancelledSeq) return 'cancelled';
-      const range = t.range();
-      if (!range) {
-        this.say(AI_TEXT.noSelection, 5000, docId);
-        return 'noSelection';
+      let ready: AiPrepared;
+      for (let turn = 1; ; turn++) {
+        await t.settle?.();
+        // 기다리는 동안 그만뒀으면 보내지 않는다: 핵심부의 그만두기는 이미 간 요청에만 듣는다.
+        if (my <= this.cancelledSeq) return 'cancelled';
+        const made = turn === 1 && t.made?.revision === t.editor.revision ? t.made : null;
+        ready = made ?? (await this.backend.aiPrepare(docId, prompt, t.range()));
+        if (my <= this.cancelledSeq) return 'cancelled';
+        if (ready.state === 'miss') {
+          this.say(missText(ready), 7000, docId);
+          return 'missed';
+        }
+        // 짜는 사이에 문서가 바뀌었으면 아직 아무것도 보내지 않았으니 조용히 다시 짠다.
+        if (t.editor.revision === ready.revision) break;
+        if (turn === PREPARE_TURNS) {
+          this.say(AI_TEXT.staleAsk, 6000, docId);
+          return 'stale';
+        }
+      }
+      if (!(t.may?.(ready) ?? ready.kind === 'selection')) {
+        this.say('', 1, docId);
+        t.hold?.(ready);
+        return 'held';
       }
       this.say(AI_TEXT.asking, WAIT_MS, docId);
-      const revision = (this.sentAt = t.editor.revision);
-      const resp = await this.backend.aiSuggest(docId, range.from, range.to, prompt);
+      const revision = (this.sentAt = ready.revision);
+      t.leaving?.();
+      const resp = await this.backend.aiSuggest(docId, ready.prepId);
       if (my <= this.cancelledSeq) return 'cancelled';
       if (t.editor.revision !== revision) {
         this.say(AI_TEXT.stale, 5000, docId);
@@ -189,7 +225,10 @@ export class AiSession {
       this.say(e instanceof Error ? e.message : AI_TEXT.nothing, 6000, docId);
       return 'failed';
     } finally {
-      if (my === this.seq) this.askingDoc = null;
+      if (my === this.seq) {
+        this.askingDoc = null;
+        this.sentAt = null;
+      }
     }
   }
 

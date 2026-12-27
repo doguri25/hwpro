@@ -1,0 +1,57 @@
+[
+  {
+    "state": "ready",
+    "prepId": "prep-7",
+    "revision": 3,
+    "kind": "word",
+    "parts": [
+      {
+        "at": {
+          "section": 0,
+          "para": 1,
+          "cell": [
+            {
+              "control": 0,
+              "cell": 0,
+              "para": 0
+            }
+          ]
+        },
+        "role": "label",
+        "chars": 2,
+        "text": "문의"
+      },
+      {
+        "at": {
+          "section": 0,
+          "para": 1,
+          "cell": [
+            {
+              "control": 0,
+              "cell": 1,
+              "para": 0
+            }
+          ]
+        },
+        "role": "target",
+        "chars": 13,
+        "text": "〔전화1〕"
+      }
+    ],
+    "selection": "",
+    "request": "문의를 〔전화2〕로 바꿔 줘",
+    "chars": 7,
+    "masked": 2,
+    "confirm": false
+  },
+  {
+    "state": "miss",
+    "why": "many",
+    "word": "기한",
+    "count": 37
+  },
+  {
+    "state": "miss",
+    "why": "noTarget"
+  }
+]

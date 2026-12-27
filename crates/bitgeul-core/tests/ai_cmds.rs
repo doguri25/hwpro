@@ -1,4 +1,4 @@
-//! 첫 바퀴 D3: 말로 고치기 명령(`ai_suggest`·`ai_cancel`)과 관리자의 AI 스레드.
+//! 첫 바퀴 D3: 말로 고치기 명령(`ai_suggest`·`ai_cancel`)과 관리자의 AI 스레드. 보낼 것을 짜는 길은 `ai_prepare`가 본다.
 //! 제공자는 `CoreConfig::ai`에 꽂은 가짜만 쓴다(소켓 없음). 키는 넣지 않거나 가짜 값만 쓴다.
 //! `cargo test -p bitgeul-core --all-features --test ai_cmds`
 
@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bitgeul_core::ai::fake::FakeProvider;
-use bitgeul_core::ai::{AiProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use bitgeul_core::ai::{AiProvider, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CellStep, CmdError, ErrorCode, TextPos};
@@ -39,8 +39,17 @@ fn body(para: u32, offset: u32) -> TextPos {
     TextPos { section: 0, para, offset, cell: Vec::new() }
 }
 
+fn prepare(core: &Core, id: &str, from: &TextPos, to: &TextPos) -> Result<Value, CmdError> {
+    dispatch(core, "ai_prepare", json!({ "docId": id, "from": from, "to": to, "prompt": "더 공손하게" }))
+}
+
+fn send(core: &Core, id: &str, prep: &Value) -> Result<Value, CmdError> {
+    dispatch(core, "ai_suggest", json!({ "docId": id, "prepId": prep["prepId"] }))
+}
+
+/// 화면이 하는 것처럼 짜서 보낸다.
 fn suggest(core: &Core, id: &str, from: &TextPos, to: &TextPos) -> Result<Value, CmdError> {
-    dispatch(core, "ai_suggest", json!({ "docId": id, "from": from, "to": to, "prompt": "더 공손하게" }))
+    send(core, id, &prepare(core, id, from, to)?)
 }
 
 fn revision(core: &Core, id: &str) -> u64 {
@@ -56,10 +65,10 @@ struct Gate {
 }
 
 impl AiProvider for Gate {
-    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+    fn send(&self, ready: &Ready) -> Result<SuggestResp, ErrorCode> {
         let _ = self.entered.lock().unwrap().send(());
         let _ = self.release.lock().unwrap().recv_timeout(SETTLE);
-        self.inner.suggest(req)
+        self.inner.send(ready)
     }
 
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
@@ -114,7 +123,7 @@ fn ai_suggest_with_fake_returns_ranges() {
 
     // 빈 요청 말은 보내지 않는다.
     let ask = |prompt: &str| {
-        let r = dispatch(&e.core, "ai_suggest", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 1), "prompt": prompt }));
+        let r = dispatch(&e.core, "ai_prepare", json!({ "docId": e.id, "from": body(0, 0), "to": body(0, 1), "prompt": prompt }));
         r.map(drop).map_err(|e| e.code)
     };
     assert_eq!(ask("  "), Err(ErrorCode::BadArgs));
@@ -233,19 +242,20 @@ fn too_much_text_is_told_at_once() {
     assert_eq!(got, Ok(Err(ErrorCode::AiTooLong)));
 }
 
-/// 문맥 읽기가 작업 줄에서 기다리는 동안 그만두면 제공자까지 가지 않는다(번호표를 문맥 앞에서 뗀다).
+/// 문서가 바뀌었는지 묻는 일이 작업 줄에서 기다리는 동안 그만두면 제공자까지 가지 않는다(번호표를 그 앞에서 뗀다).
 #[test]
-fn cancel_during_context_is_honoured() {
+fn cancel_before_sending_is_honoured() {
     let ai = Arc::new(FakeProvider::append_to_selection(" (고침)"));
     let e = env(Some(ai.clone()));
+    let prep = prepare(&e.core, &e.id, &body(0, 0), &body(0, 1)).unwrap();
     let latch = e.core.docs.block_worker_for_test(&e.id).unwrap();
     let queued = e.core.docs.queued_jobs_for_test(&e.id);
     let (core, id) = (e.core.clone(), e.id.clone());
-    let t = std::thread::spawn(move || suggest(&core, &id, &body(0, 0), &body(0, 1)));
-    // 문맥 읽기가 작업 줄에 섰다(그 앞에서 번호표를 뗐다).
+    let t = std::thread::spawn(move || send(&core, &id, &prep));
+    // 물음이 작업 줄에 섰다(그 앞에서 번호표를 뗐다).
     let end = std::time::Instant::now() + SETTLE;
     while e.core.docs.queued_jobs_for_test(&e.id) <= queued {
-        assert!(std::time::Instant::now() < end, "문맥 요청이 줄에 서지 않음");
+        assert!(std::time::Instant::now() < end, "물음이 줄에 서지 않음");
         std::thread::sleep(Duration::from_millis(5));
     }
     dispatch(&e.core, "ai_cancel", json!({})).unwrap();

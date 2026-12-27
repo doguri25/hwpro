@@ -112,8 +112,8 @@ pub(crate) enum Job {
     ExportPdf { range: Option<String>, reply: Reply<crate::engine::pdf::PdfOut> },
     /// 사본 저장: 지금 문서의 저장 한 벌만 뜬다. 저장 상태·저장 자리·보관은 건드리지 않는다.
     ExportCopy(Reply<super::source::SaveBody>),
-    /// AI 문맥(첫 바퀴 D3): 고른 범위와 앞뒤 문단의 글과 잠김, 그때의 수정 번호(`ai_fit::read`).
-    AiContext { from: TextPos, to: TextPos, reply: Reply<super::AiContext> },
+    /// AI에 보낼 것을 짠다(`ai_prep::prepare`). 통신은 없다.
+    AiPrepare { ask: super::AiAsk, reply: Reply<super::ai_prep::Prepared> },
     /// AI 제안 가운데 문서가 받을 수 있는 것과 뺀 수(`ai_fit::fit`). `revision`은 글을 읽을 때의 수정 번호다. 문서를 바꾸지 않는다.
     AiFit { changes: Vec<crate::ai::SuggestChange>, revision: u64, reply: Reply<(Vec<crate::ai::SuggestChange>, u32)> },
 }
@@ -220,7 +220,7 @@ impl Job {
             Job::EngineForTest(_, reply) => {
                 let _ = reply.send(Err(err()));
             }
-            Job::AiContext { reply, .. } => {
+            Job::AiPrepare { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::AiFit { reply, .. } => {
@@ -835,8 +835,8 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     .map_err(|code| EngineError::new(code, "쪽 범위가 맞지 않음"))?;
                 e.export_pdf(&pages).map_err(|code| EngineError::new(code, "PDF 만들기"))
             }),
-            Job::AiContext { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                let r = super::ai_fit::read(side.kind(), e, &from, &to);
+            Job::AiPrepare { ask, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = super::ai_prep::prepare(side.kind(), e, &ask);
                 publish(shared, e, revision, side);
                 r
             }),

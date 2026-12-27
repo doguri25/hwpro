@@ -76,7 +76,7 @@ pub struct Found {
 /// 추리지 못했다. 모두 보내지 않는다.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Miss {
-    /// 문서에 없는 말. `tried`: 찾아본 말들(머리말이나 각주에라도 있는지 묻는 데 쓴다).
+    /// 문서에 없는 말. `tried`: 그 말을 다 담은 찾아본 말들(머리말이나 각주에라도 있는지 묻는 데 쓴다).
     None { word: String, tried: Vec<String> },
     /// 여러 곳에 있다.
     Many { word: String, count: usize },
@@ -332,7 +332,7 @@ impl Picker<'_> {
         }
         match list.iter().find(|p| p.link == Link::Main) {
             Some(p) if must && !p.vague => {
-                Err(Stop::Miss(Miss::None { word: p.name(), tried: p.keys().into_iter().map(|(_, k)| k).collect() }))
+                Err(Stop::Miss(Miss::None { word: p.name(), tried: p.keys().into_iter().take(p.shown + 1).map(|(_, k)| k).collect() }))
             }
             _ => Err(Stop::Caret),
         }

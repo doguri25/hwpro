@@ -414,6 +414,30 @@ export const FIND_QUERY_MAX_CHARS = 256;
 export const AI_PROMPT_MAX_CHARS = 2000;
 /** AI 제안을 한 번에 살피고 보이는 수(핵심부 `validate::MAX_CHANGES`). */
 export const AI_CHANGES_MAX = 50;
+/** 문단이 있는 자리(핵심부 `ai::ParaRef`). */
+export interface ParaRef { section: number; para: number; cell: CellStep[] }
+/** AI에 보내는 문단 하나. `text`는 가린 뒤의, 곧 실제로 나가는 글이다. `chars`는 가리기 전 글의 글자 수(종이에 칠할 범위의 끝). */
+export interface AiPart { at: ParaRef;
+  /** 고칠 문단, 고른 글의 앞뒤 문단, 표의 이름표 칸. */
+  role: 'target' | 'around' | 'label';
+  chars: number; text: string }
+/** 짜 두고 아직 보내지 않은 것. `ai_suggest`에 `prepId`를 주면 여기 적힌 글만 그대로 나간다. */
+export interface AiReady { state: 'ready'; prepId: string; revision: number;
+  /** 고른 글, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. */
+  kind: 'selection' | 'whole' | 'sort' | 'word' | 'caret';
+  parts: AiPart[];
+  /** 고른 글(가린 뒤). `parts`에 든 글을 다시 적은 것이다. 고르지 않았으면 빈 글. */
+  selection: string;
+  /** 부탁하는 글(가린 뒤). */
+  request: string;
+  /** `parts`의 글자 수와 가린 곳의 수. */
+  chars: number; masked: number;
+  /** 양이 많다: 내용을 보이고 다시 물은 뒤에만 보낸다. */
+  confirm: boolean }
+/** 고칠 곳을 추리지 못했다. `word`는 부탁하는 글에서 읽은 찾을 말. */
+export interface AiMiss { state: 'miss'; why: 'none' | 'zoneOnly' | 'many' | 'tooMany' | 'noTarget' | 'locked'; word?: string; count?: number }
+/** `ai_prepare`의 답. */
+export type AiPrepared = AiReady | AiMiss;
 /** 찾는 법. 묶음 빈칸·고정폭 빈칸은 늘 보통 빈칸과 같게 본다. 없는 것은 끈 것이다. */
 export interface FindOptions {
   /** 빈칸을 빼고 견준다. */
@@ -1367,6 +1391,46 @@ export function isDocMemos(v: unknown): v is DocMemos {
     isUint(v.total) &&
     Array.isArray(v.memos) &&
     v.memos.every(isMemo)
+  );
+}
+
+const isAiPart = (v: unknown): v is AiPart =>
+  isRec(v) &&
+  hasExactKeys(v, ['at', 'role', 'chars', 'text']) &&
+  isRec(v.at) &&
+  hasExactKeys(v.at, ['section', 'para', 'cell']) &&
+  isUint(v.at.section) &&
+  isUint(v.at.para) &&
+  Array.isArray(v.at.cell) &&
+  v.at.cell.every(isCellStep) &&
+  ['target', 'around', 'label'].includes(v.role as string) &&
+  isUint(v.chars) &&
+  isStr(v.text);
+
+export function isAiPrepared(v: unknown): v is AiPrepared {
+  if (!isRec(v)) return false;
+  if (v.state === 'miss') {
+    return (
+      hasExactKeys(v, ['state', 'why', ...given(v, ['word', 'count'])]) &&
+      ['none', 'zoneOnly', 'many', 'tooMany', 'noTarget', 'locked'].includes(v.why as string) &&
+      (v.word === undefined || isStr(v.word)) &&
+      (v.count === undefined || isUint(v.count))
+    );
+  }
+  return (
+    v.state === 'ready' &&
+    hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'confirm']) &&
+    isStr(v.prepId) &&
+    isUint(v.revision) &&
+    ['selection', 'whole', 'sort', 'word', 'caret'].includes(v.kind as string) &&
+    Array.isArray(v.parts) &&
+    v.parts.length > 0 &&
+    v.parts.every(isAiPart) &&
+    isStr(v.selection) &&
+    isStr(v.request) &&
+    isUint(v.chars) &&
+    isUint(v.masked) &&
+    isBool(v.confirm)
   );
 }
 
