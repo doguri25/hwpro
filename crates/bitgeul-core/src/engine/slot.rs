@@ -153,9 +153,11 @@ pub(crate) fn typed(
     if chosen && span(&was).is_some_and(|(start, end)| start == end) {
         filling(look::paragraph_mut(core, at)?, slot, a);
     }
-    // 문단 끝의 빈 틀에 넣은 글은 앞글의 모양을 잇는다. 틀의 모양으로 바로잡고, 글자 폭이 달라졌으니 줄을 다시 잰다.
+    // 문단 끝의 빈 틀에 넣은 글은 앞글의 모양을, 값 끝에 넣은 글은 뒤에 글이 있으면 끝 표지의 모양을 잇는다. 빈 틀이면 틀의 모양으로, 값이 있으면 그
+    // 앞 글자의 모양으로 바로잡고, 글자 폭이 달라졌으니 줄을 다시 잰다.
+    let mine = look.or_else(|| span(&was).filter(|(start, _)| *start < a).and_then(|_| was.char_shape_id_at(a - 1)));
     let p = look::paragraph_mut(core, at)?;
-    let settled = chosen && seam::settle_shapes(&was, p, a, n);
+    let settled = chosen && seam::settle_shapes(&was, p, (a, n), mine);
     let look = look.filter(|&look| (a..a + n).any(|i| p.char_shape_id_at(i) != Some(look)));
     if let Some(look) = look {
         p.apply_char_shape_range(a, a + n, look);

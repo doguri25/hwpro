@@ -209,23 +209,23 @@ fn parted(old: &[CharShapeRef], raw: u32, grown: u32, mine: Option<u32>) -> Vec<
     out
 }
 
-/// 글자 `[a, a + n)`를 rhwp로 넣은 문단 `p`에서, rhwp가 두고 간 글자 모양 구간을 바로잡는다(`was`는 넣기 전). 바로잡았으면 `true`다.
+/// 글자 `[a, a + n)`를 rhwp로 누름틀에 넣은 문단 `p`에서, rhwp가 두고 간 글자 모양 구간을 바로잡는다(`was`는 넣기 전). 바로잡았으면 `true`다.
+/// 넣은 글은 `mine` 모양이고, 없으면 rhwp가 준 모양이다.
 ///
 /// rhwp는 글을 다음 글자 바로 앞에 넣었다가 틀 안으로 당기면서 글자를 덮는 구간만 함께 옮긴다. 친 글과 다음 글자 사이의 표지들(그 틀의 끝 표지,
-/// 맞붙은 다음 틀의 시작 표지)에서 시작하는 구간은 옛 자리에 남는다. 그래서 친 글이 길면 뒤 표지의 모양이 글에 묻고, 문단의 첫 글자 앞이면 구간의
-/// 차례가 뒤바뀐다(`0, 8, 16, 8`). 뒤바뀐 구간은 읽는 쪽마다 다르게 읽어 저장 검증이 거절한다.
+/// 맞붙은 다음 틀의 시작 표지)에서 시작하는 구간은 옛 자리에 남는다. 그래서 뒤 표지의 모양이 글에 묻고, 문단의 첫 글자 앞이면 구간의 차례가
+/// 뒤바뀐다(`0, 8, 16, 8`). 뒤바뀐 구간은 읽는 쪽마다 다르게 읽어 저장 검증이 거절한다.
 ///
-/// 뒤에 글자가 없으면 두고 본다: 그때는 표지의 구간이 넣은 글과 함께 밀리고, 여기서 끝 표지의 구간을 세워 두면 되돌릴 때 rhwp가 그것을 버린다(문단
-/// 끝까지 지우면 한자리에 모인 구간 가운데 앞의 것을 남긴다).
-pub(super) fn settle_shapes(was: &Paragraph, p: &mut Paragraph, a: usize, n: usize) -> bool {
+/// 글이 문단의 마지막 글자 바로 뒤에 들면 거꾸로다. 문단 끝의 빈 틀에 넣은 글은 시작 표지 앞에 들었다가 틀 안으로 밀리는데, 뒤 표지의 구간도 그
+/// 여덟 칸을 함께 밀린다. 여기서 세운 구간은 넣은 글을 지우는 것으로는 돌아오지 않으므로 넣기 전의 것을 적어 둔다(`look::look_to_type`).
+pub(super) fn settle_shapes(was: &Paragraph, p: &mut Paragraph, (a, n): (usize, usize), mine: Option<u32>) -> bool {
     let grown: u32 = p.text.chars().skip(a).take(n).map(width).sum();
     let ends = || was.char_offsets.get(a..).unwrap_or_default().iter().map(|o| o + grown);
     // 표지의 자리가 넣기 전과 다르게 세어졌으면 옛 구간의 새 자리를 모른다.
     let known = p.char_count == was.char_count + grown
         && p.char_offsets.iter().take(a).eq(was.char_offsets.iter().take(a))
         && p.char_offsets.iter().skip(a + n).copied().eq(ends());
-    let followed = a < was.char_offsets.len() && !was.char_shapes.is_empty();
-    let Some(&raw) = p.char_offsets.get(a).filter(|_| known && followed) else { return false };
+    let Some(&raw) = p.char_offsets.get(a).filter(|_| known && !was.char_shapes.is_empty()) else { return false };
     // 겹친 구간은 뒤의 것이, 이어진 같은 모양은 앞의 것이 말한다.
     let plain = |runs: &[CharShapeRef]| {
         let mut out: Vec<CharShapeRef> = Vec::new();
@@ -238,7 +238,7 @@ pub(super) fn settle_shapes(was: &Paragraph, p: &mut Paragraph, a: usize, n: usi
         out
     };
     let key = |runs: &[CharShapeRef]| runs.iter().map(|r| (r.start_pos, r.char_shape_id)).collect::<Vec<_>>();
-    let want = plain(&parted(&was.char_shapes, raw, grown, p.char_shape_id_at(a)));
+    let want = plain(&parted(&was.char_shapes, raw, grown, mine.or_else(|| p.char_shape_id_at(a))));
     let wrong = key(&plain(&p.char_shapes)) != key(&want);
     if wrong {
         p.char_shapes = want;

@@ -1115,49 +1115,80 @@ fn a_value_takes_the_look_of_its_slot() {
     });
 }
 
+/// 여느 모양인 글 `text` 하나만 든 문단과, 그 문단의 `offset`에 안내문 `guide`인 틀을 두고 글 `value`를 넣는 도구.
+struct Bare {
+    e: DocEngine,
+    at: At,
+    start: TextPos,
+    plain: u32,
+}
+
+impl Bare {
+    fn new(at: At, text: &str) -> Bare {
+        let mut e = open(&edit_fixture(EditFixture::Table));
+        let core = e.core_mut_for_test();
+        let start = pos(core, at, 0);
+        let (p, old) = (start.para as usize, para(core, &start).text.chars().count());
+        match at {
+            At::Body => core.delete_text_native(0, p, 0, old).map(drop),
+            _ => core.delete_text_in_cell_by_path(0, p, &path(&start), 0, old).map(drop),
+        }
+        .expect("비우기");
+        if !text.is_empty() {
+            put(core, &start, text);
+        }
+        let plain = para(core, &start).char_shapes[0].char_shape_id;
+        Bare { e, at, start, plain }
+    }
+
+    /// 틀을 넣고, 값에 `looks`를 차례로 입히며 얻은 모양 번호들을 준다.
+    fn slot<const N: usize>(&mut self, offset: usize, guide: &str, value: &str, looks: [&str; N]) -> [u32; N] {
+        let (core, start, p) = (self.e.core_mut_for_test(), &self.start, self.start.para as usize);
+        match self.at {
+            At::Body => core.insert_click_here_field_at(0, p, offset, guide, "", guide, true),
+            _ => core.insert_click_here_field_at_by_path(0, p, &path(start), offset, guide, "", guide, true),
+        }
+        .expect("누름틀");
+        put(core, &TextPos { offset: offset as u32, ..start.clone() }, value);
+        let end = offset + value.chars().count();
+        looks.map(|look| {
+            match self.at {
+                At::Body => core.apply_char_format_native(0, p, offset, end, look).map(drop),
+                _ => core.apply_char_format_in_cell_by_path(0, p, &path(start), offset, end, look).map(drop),
+            }
+            .expect("모양");
+            para(core, start).char_shape_id_at(offset).expect("모양")
+        })
+    }
+
+    fn para(&mut self) -> &mut Paragraph {
+        para_mut(self.e.core_mut_for_test(), &self.start)
+    }
+
+    fn export(mut self, kind: Kind) -> (Vec<u8>, TextPos) {
+        (export(self.e.core_mut_for_test(), kind), self.start)
+    }
+}
+
+fn run(start_pos: u32, char_shape_id: u32) -> CharShapeRef {
+    CharShapeRef { start_pos, char_shape_id }
+}
+
+const GUIDE_LOOK: &str = r##"{"bold":false,"textColor":"#ff0000","italic":true}"##;
+
 /// `앞글[이름][값]`: 첫 틀은 비었고 둘째 틀에는 값이 있다. 표지마다 글자 모양이 다르다: 첫 틀의 끝 표지는 굵게, 둘째 틀의 시작 표지는 여느 모양,
 /// 값은 밑줄. 답은 파일, 문단의 처음, 굵게와 밑줄의 모양 번호.
 fn beside_a_filled_slot(at: At, kind: Kind, before: &str) -> (Vec<u8>, TextPos, (u32, u32)) {
-    let mut e = open(&edit_fixture(EditFixture::Table));
-    let core = e.core_mut_for_test();
-    let start = pos(core, at, 0);
-    let (p, old, s) = (start.para as usize, para(core, &start).text.chars().count(), before.chars().count());
-    match at {
-        At::Body => core.delete_text_native(0, p, 0, old).map(drop),
-        _ => core.delete_text_in_cell_by_path(0, p, &path(&start), 0, old).map(drop),
-    }
-    .expect("비우기");
-    if !before.is_empty() {
-        put(core, &start, before);
-    }
-    let plain = para(core, &start).char_shapes[0].char_shape_id;
-    let mut slot = |o: usize, guide: &str, text: &str, look: &str| {
-        let end = o + text.chars().count();
-        match at {
-            At::Body => core.insert_click_here_field_at(0, p, o, guide, "", guide, true),
-            _ => core.insert_click_here_field_at_by_path(0, p, &path(&start), o, guide, "", guide, true),
-        }
-        .expect("누름틀");
-        put(core, &TextPos { offset: o as u32, ..start.clone() }, text);
-        let mut dress = |look: &str| {
-            match at {
-                At::Body => core.apply_char_format_native(0, p, o, end, look).map(drop),
-                _ => core.apply_char_format_in_cell_by_path(0, p, &path(&start), o, end, look).map(drop),
-            }
-            .expect("모양");
-            para(core, &start).char_shape_id_at(o).expect("모양")
-        };
-        // 굵게는 표지에만 쓴다.
-        (dress(r#"{"bold":true}"#), dress(look))
-    };
-    let (_, red) = slot(s, "이름", "이름", r##"{"bold":false,"textColor":"#ff0000","italic":true}"##);
-    let (bold, lined) = slot(s + 2, "직책", "값", r#"{"bold":false,"underline":true}"#);
-    let p = para_mut(core, &start);
+    let mut d = Bare::new(at, before);
+    let s = before.chars().count();
+    // 굵게는 표지에만 쓴다.
+    let [_, red] = d.slot(s, "이름", "이름", [r#"{"bold":true}"#, GUIDE_LOOK]);
+    let [bold, lined] = d.slot(s + 2, "직책", "값", [r#"{"bold":true}"#, r#"{"bold":false,"underline":true}"#]);
+    let (plain, p) = (d.plain, d.para());
     let (guide, value) = (p.char_offsets[s], p.char_offsets[s + 2]);
-    let run = |start_pos, char_shape_id| CharShapeRef { start_pos, char_shape_id };
     p.char_shapes = vec![run(0, plain), run(guide, red), run(guide + 2, bold), run(guide + 10, plain), run(value, lined)];
     assert_eq!(value, guide + 18, "표지 둘이 값 앞에 있다");
-    let o = export(core, kind);
+    let (o, start) = d.export(kind);
     let again = open(&o);
     assert_eq!(seen(again.core_for_test(), &start), (format!("{before}값"), vec![String::new(), "값".into()]), "만든 문서");
     let p = para(again.core_for_test(), &start);
@@ -1204,6 +1235,167 @@ fn the_looks_of_the_marks_behind_move_with_the_text() {
         }
     }
     assert!(bad.is_empty(), "36벌 가운데 {}벌:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `앞글[값]뒤글`, `more`면 그 뒤에 빈 틀이 하나 더 있다. 값만 굵고 표지와 뒤글은 여느 모양이다. 뒤의 빈 틀에는 안내문의 구간과 그 뒤 구간이 겹쳐
+/// 있다. 답은 파일, 문단의 처음, 굵게와 여느 모양의 번호.
+fn a_bold_value(at: At, kind: Kind, before: &str, after: &str, more: bool) -> (Vec<u8>, TextPos, (u32, u32)) {
+    let mut d = Bare::new(at, &format!("{before}{after}"));
+    let (s, len) = (before.chars().count(), before.chars().count() + after.chars().count());
+    let guide = more.then(|| d.slot(len, "직책", "직책", [GUIDE_LOOK]));
+    let [bold] = d.slot(s, "이름", "값", [r#"{"bold":true}"#]);
+    let (plain, p) = (d.plain, d.para());
+    let value = p.char_offsets[s];
+    p.char_shapes = vec![run(0, plain), run(value, bold), run(value + 1, plain)];
+    if let Some([red]) = guide {
+        let u = p.char_offsets[len + 1];
+        p.char_shapes.extend([run(u, red), run(u + 2, plain)]);
+    }
+    let (o, start) = d.export(kind);
+    let again = open(&o);
+    let values = std::iter::once("값".to_string()).chain(more.then(String::new)).collect();
+    assert_eq!(seen(again.core_for_test(), &start), (format!("{before}값{after}"), values), "만든 문서");
+    let p = para(again.core_for_test(), &start);
+    let ids = (p.char_shape_id_at(s).expect("값"), p.char_shapes.last().expect("뒤글").char_shape_id);
+    assert_ne!(ids.0, ids.1, "값과 뒤글의 모양");
+    assert_eq!(p.char_shapes.windows(2).filter(|w| w[0].start_pos == w[1].start_pos).count(), more as usize, "겹친 구간 {:?}", p.char_shapes);
+    (o, start, ids)
+}
+
+/// 떨어진 것을 모두 모아 말한다.
+#[derive(Default)]
+struct Tally(usize, Vec<String>);
+
+impl Tally {
+    fn check(&mut self, what: String, f: impl FnOnce()) {
+        self.0 += 1;
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+            self.1.push(format!("{what}: {}", why.unwrap_or_default()));
+        }
+    }
+
+    fn end(self) {
+        assert!(self.1.is_empty(), "{}벌 가운데 {}벌:\n{}", self.0, self.1.len(), self.1.join("\n"));
+    }
+}
+
+/// 값 끝에 이어 친 글은 값의 모양이다. 뒤에 글이 이어지고 끝 표지부터 모양이 달라도 그렇고, 뒤글의 모양은 그대로다.
+#[test]
+fn typing_at_the_end_of_a_value_keeps_the_look_of_the_value() {
+    let mut all = Tally::default();
+    for (place, kind) in [At::Body, At::Cell].into_iter().flat_map(|place| KINDS.map(|kind| (place, kind))) {
+        for (before, after, more) in [("", " 귀하", false), ("성명: ", " 귀하", true), ("성명: ", "", false)] {
+            let (o, p, (bold, plain)) = a_bold_value(place, kind, before, after, more);
+            let (s, behind) = (before.chars().count(), after.chars().count());
+            for (typed, compose) in [(&["가", "나", "다"][..], false), (&["가", "나"], true), (&["가나다라마바사아자차카타"], true), (&["가\t나", "\t"], false)] {
+                all.check(format!("{place:?} {kind:?} {before:?} {after:?} {typed:?} 조합 {compose}"), || {
+                    let mut e = open(&o);
+                    let check = |core: &DocumentCore, n: usize, why: &str| {
+                        let q = para(core, &p);
+                        let ids: Vec<_> = (s..q.text.chars().count()).map(|i| q.char_shape_id_at(i)).collect();
+                        let want: Vec<_> = std::iter::repeat_n(Some(bold), 1 + n).chain(std::iter::repeat_n(Some(plain), behind)).collect();
+                        assert_eq!(ids, want, "{why}: 값과 뒤글의 모양 {:?}", q.char_shapes);
+                    };
+                    let mut n = 0;
+                    for (i, t) in typed.iter().enumerate() {
+                        if compose {
+                            e.compose(&at(&p, s + 1 + n), "ㅎ").expect("조합");
+                            e.compose(&at(&p, s + 1 + n), t).expect("조합");
+                            check(e.core_for_test(), n + t.chars().count(), "조합 중");
+                        }
+                        e.apply(&[insert(&p, s + 1 + n, t)], i as u64 * 10).expect("치기");
+                        n += t.chars().count();
+                        check(e.core_for_test(), n, "친 뒤");
+                    }
+                    check(open(&save(&mut e)).core_for_test(), n, "저장본");
+                    let values = std::iter::once(format!("값{}", typed.concat())).chain(more.then(String::new)).collect();
+                    there_and_back(&mut e, &o, &p, &(format!("{before}값{}{after}", typed.concat()), values));
+                });
+            }
+        }
+    }
+    all.end();
+}
+
+fn runs(core: &DocumentCore, p: &TextPos) -> Vec<(u32, u32)> {
+    para(core, p).char_shapes.iter().map(|r| (r.start_pos, r.char_shape_id)).collect()
+}
+
+/// 문단 끝의 틀을 몇 번을 비우고 채우고 되돌려도, 뒤 표지의 구간은 글이 는 만큼만 옮겨 간다.
+#[test]
+fn the_runs_behind_a_slot_at_the_end_do_not_drift() {
+    let mut all = Tally::default();
+    for (place, kind) in [At::Body, At::Cell].into_iter().flat_map(|place| KINDS.map(|kind| (place, kind))) {
+        // 채워 받은 틀. 값의 모양은 시작 표지부터이고 끝 표지부터 다르다.
+        for before in ["", "성명: "] {
+            all.check(format!("{place:?} {kind:?} {before:?} 채워 받음"), || {
+                let mut d = Bare::new(place, before);
+                let s = before.chars().count();
+                let [bold] = d.slot(s, "이름", "홍길동", [r#"{"bold":true}"#]);
+                let (plain, q) = (d.plain, d.para());
+                q.char_shapes = vec![run(0, bold), run(q.char_offsets[s] + 3, plain)];
+                let (o, p) = d.export(kind);
+                let mut e = open(&o);
+                let was = runs(e.core_for_test(), &p);
+                let mut seen_runs = Vec::new();
+                for i in 0..4 {
+                    e.apply(&[delete(&p, s, s + 3)], i * 20_000).expect("비우기");
+                    // 다른 곳을 고치고 오면 지운 자리를 기억하지 않는다.
+                    e.apply(&[insert(&TextPos { section: 0, para: 0, offset: 0, cell: vec![] }, 0, "가")], i * 20_000 + 5_000).expect("다른 고침");
+                    e.compose(&at(&p, s), "ㄱ").expect("조합");
+                    e.compose(&at(&p, s), "김").expect("조합");
+                    e.apply(&[insert(&p, s, "김철수")], i * 20_000 + 10_000).expect("채우기");
+                    seen_runs.push(runs(e.core_for_test(), &p));
+                }
+                assert!(seen_runs.iter().all(|r| *r == seen_runs[0]), "채울 때마다 {seen_runs:?}");
+                let end = para(e.core_for_test(), &p).char_offsets[s] + 3;
+                assert!(seen_runs[0].iter().all(|r| r.0 <= end), "끝 표지는 {end}에 있다 {seen_runs:?}");
+                there_and_back(&mut e, &o, &p, &(format!("{before}김철수"), vec!["김철수".into()]));
+                undo_all(&mut e);
+                assert_eq!(runs(e.core_for_test(), &p), was, "되돌린 뒤");
+            });
+        }
+        // 맞붙은 빈 틀 둘. 두 틀의 끝 표지만 굵다.
+        all.check(format!("{place:?} {kind:?} 빈 틀 둘"), || {
+            let mut d = Bare::new(place, "");
+            let [bold, red] = d.slot(0, "이름", "이름", [r#"{"bold":true}"#, GUIDE_LOOK]);
+            d.slot(2, "직책", "직책", [GUIDE_LOOK]);
+            let (plain, q) = (d.plain, d.para());
+            let (a, b) = (q.char_offsets[0], q.char_offsets[2]);
+            q.char_shapes = vec![run(0, plain), run(a, red), run(a + 2, bold), run(a + 10, plain), run(b, red), run(b + 2, bold)];
+            let (o, p) = d.export(kind);
+            let mut e = open(&o);
+            let was = runs(e.core_for_test(), &p);
+            let [(0, plain), (8, red), (8, bold), (16, _), (24, _), (24, _)] = was[..] else { panic!("받은 구간 {was:?}") };
+            assert!(red != bold && bold != plain, "받은 구간 {was:?}");
+            e.apply(&[insert(&p, 0, "김철수")], 0).expect("채우기");
+            assert_eq!(runs(e.core_for_test(), &p), [(0, plain), (8, bold), (19, plain), (27, bold)], "뒤 표지의 구간");
+            there_and_back(&mut e, &o, &p, &("김철수".into(), vec!["김철수".into(), String::new()]));
+            undo_all(&mut e);
+            assert_eq!(runs(e.core_for_test(), &p), was, "되돌린 뒤");
+        });
+        // 비어 있는 채로 받은 틀(혼자, 앞글, 맞붙은 둘).
+        for form in FORMS.into_iter().filter(|f| f.2.is_empty()) {
+            all.check(format!("{place:?} {kind:?} {form:?} 비어 받음"), || {
+                let (o, p) = doc(place, kind, form);
+                let (s, want) = first(form);
+                let mut e = open(&o);
+                let was = runs(e.core_for_test(), &p);
+                e.apply(&[insert(&p, s, "김철수")], 0).expect("채우기");
+                let filled = runs(e.core_for_test(), &p);
+                assert!(filled.iter().all(|r| r.0 < para(e.core_for_test(), &p).char_count), "문단 안 {filled:?}");
+                for _ in 0..3 {
+                    e.undo(9_000_000).expect("되돌리기").expect("되돌릴 것");
+                    assert_eq!(runs(e.core_for_test(), &p), was, "되돌린 뒤");
+                    e.redo(9_000_000).expect("다시 하기").expect("다시 할 것");
+                    assert_eq!(runs(e.core_for_test(), &p), filled, "다시 한 뒤");
+                }
+                there_and_back(&mut e, &o, &p, &want("김철수"));
+            });
+        }
+    }
+    all.end();
 }
 
 /// 낱말째 지운 것(Ctrl+Backspace, Ctrl+Delete)은 곧바로 이어도 저마다 되돌아간다.
