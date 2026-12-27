@@ -164,8 +164,8 @@ pub fn pick(request: &str, spots: &[Spot], caret: Option<usize>, locked: &mut dy
                 kinds.push(p.kind);
             }
             Err(Stop::Caret) => here |= ask.here,
-            // 뒷말은 아직 적는 중이다.
-            Err(Stop::Miss(Miss::NoTarget)) if !ask.complete && !ends.is_empty() => {}
+            // 뒷말은 아직 적는 중이다. 자리를 가리켰으면(`위 문단도`) 지나치지 않는다.
+            Err(Stop::Miss(Miss::NoTarget)) if !(ask.complete || ask.elsewhere || ask.edge || ends.is_empty()) => {}
             Err(Stop::Miss(m)) => return Err(m),
         }
         ends.push((p.got.len(), !ask.except.is_empty() && (ask.all || ask.whole)));
@@ -282,7 +282,8 @@ impl<'a> Picker<'a> {
         for p in said {
             let word = key(p.words.last().map_or("", String::as_str));
             let line = |i: &usize| LINES.iter().any(|n| word.starts_with(n)) && heads(&self.map.keys()[*i], &word).next().is_some();
-            let named = |q: &Place| !q.label.is_empty() || q.target.iter().any(|&i| is_label(&self.map.keys()[i], &word));
+            // `담당자 전화번호는 그대로`: 담당자 칸의 글 일부일 뿐이다.
+            let named = |q: &Place| q.label.iter().any(|&i| self.map.keys()[i].contains(&word)) || q.target.iter().any(|&i| is_label(&self.map.keys()[i], &word));
             let cells = |q: &Place| named(q) && q.target.iter().all(|&i| self.map.spots[i].cell.is_some());
             let numbered = ask::number_mark(&p.words.concat()).is_some();
             let mut places: Vec<Place> = self.all_of(p).into_iter().filter(|q| numbered || cells(q)).collect();

@@ -363,6 +363,10 @@ fn keeps(toks: &[Tok], i: usize) -> Option<usize> {
     // `바꾸지`, `건드리지`. `표지`와 `활동지`는 이름씨다.
     let not = |w: &str| w.strip_suffix('지').is_some_and(|stem| is_verb(w) || stem.ends_with(['하', '리', '대', '지', '기', '치', '우']));
     let word = toks[i].text.as_str();
+    // `쓰레기를 버리지 말라는 문장`, `버리지 마십시오를`: 문서에 적힌 줄을 이르는 말이다.
+    if ["라는", "자는", "다는", "라고", "다고", "자고"].iter().any(|e| word.ends_with(e)) || (word.starts_with('마') && matches!(josa(word), Some((_, Josa::Obj)))) {
+        return None;
+    }
     let before = |ok: &dyn Fn(&Tok) -> bool| toks[..i].last().is_some_and(ok);
     let as_is = before(&|b| AS_IS.contains(&b.text.as_str()));
     // `제목은 둬`, `제목 두고`. `정해 둬`처럼 동사가 오는 자리에는 받침이 없다.
@@ -410,17 +414,32 @@ fn set_aside(request: &str, kept: &mut Vec<Phrase>, spare: &mut Vec<Ask>) -> (St
         // `지우지 말고`, `지우지 말아 주시고`. `바꾸지 말고`는 지키라는 말이지만 `영어로 바꾸지 말고`는 아니다.
         let not = (done + verb < i || all[i].text.contains("지말")) && all[next - 1].text.ends_with('고');
         let keep = || how == from && (starts(&toks[verb].text, &LEFT_AS_IS) || matches!(josa(&toks[how - 1].text), Some((_, Josa::Top))));
-        // `제목을 번역하지 말고 본문만 번역해 줘`: 고칠 곳을 따로 적었다.
-        let other = || all[next..].iter().take_while(|t| !is_verb(&t.text)).any(|t| starts(&t.text, &["본문", "내용", "다른"]));
-        if not && !alone && !keep() && !other() {
-            let said: String = c[at(done + start)..at(done + from)].iter().collect();
-            spare.push(Ask::read(&format!("{said} 고쳐 줘"), false));
+        // `제목을 번역하지 말고 본문만 번역해 줘`: 고칠 곳을 따로 적었다. `다른 말로`는 곳이 아니다.
+        let body = &["본문", "내용"][..1 + usize::from(not)];
+        let part = |k: usize| starts(&all[k].text, body) || (all[k].text == "다른" && !all.get(k + 1).is_some_and(|t| t.text.ends_with('로')));
+        let open = !alone && !(next..all.len()).take_while(|&k| !is_verb(&all[k].text)).any(part);
+        let goes_on = ["고", "면서", "되"].iter().any(|e| all[next - 1].text.ends_with(e)) || all.get(next).is_some_and(|t| t.text == "채");
+        let said = |end: usize| c[at(done + start)..at(done + end)].iter().collect::<String>();
+        if open && not && !keep() {
+            spare.push(Ask::read(&format!("{} 고쳐 줘", said(from)), false));
+        } else if open && goes_on && kept.last().is_some_and(keeps_a_side) {
+            let of = toks[how - 2].text.as_str();
+            spare.push(Ask::read(&format!("{}{} 고쳐 줘", said(how - 2), josa_of(of).unwrap_or(of)), false));
         }
         rest.extend(&c[at(done)..at(done + start)]);
         done = next;
     }
     rest.extend(&c[at(done)..]);
     (rest, done > 0)
+}
+
+/// `3번의 뜻`처럼 앞말의 뜻이나 꼴만 지키라는 말인가. 앞말은 고칠 곳일 수 있다.
+fn keeps_a_side(p: &Phrase) -> bool {
+    const SIDES: [&str; 9] = ["뜻", "의미", "내용", "길이", "번호", "금액", "서식", "형식", "양식"];
+    let [.., of, side] = p.words.as_slice() else { return false };
+    let of = josa_of(of).unwrap_or(of);
+    let form = side.ends_with('식') && PAPERS.contains(&of);
+    SIDES.contains(&side.as_str()) && !(form || is_modifier(of) || of.ends_with('과') || NEAR.contains(&of))
 }
 
 /// `end` 바로 앞의 말(`제목 빼고`, `제목은 그대로 둬`의 제목)을 `out`에 모으고, 그 첫 어절의 차례를 돌려준다.
@@ -623,8 +642,8 @@ fn clauses(request: &str) -> Vec<String> {
         let (t, next) = (&pair[0], &pair[1]);
         placed |= is_place(t);
         let verb = t.quoted.is_none() && !LEAVE_OUT.contains(&t.text.as_str()) && is_verb(&t.text);
-        // `강당으로 하고`.
-        let does = t.text == "하고" && i > 0 && value_to(&toks[i - 1]);
+        // `강당으로 하고`, `짧게 하고`.
+        let does = t.text == "하고" && i > 0 && (value_to(&toks[i - 1]) || is_style(&toks[i - 1].text));
         let and = (does || (verb && ["고", "며", "면서"].iter().any(|e| t.text.ends_with(e)))) && !next.text.starts_with(['싶', '있']);
         let ends = verb && t.raw.ends_with(['.', ',', '!', ';']);
         if (and || ends || (placed && value_to(t) && (t.comma || is_place(next)))) && add(from, i + 1, false) {
@@ -902,6 +921,10 @@ fn phrase(toks: &[Tok], i: usize, stem: &str, link: Link, out: &mut Vec<Phrase>)
         }
         // `이 문서의 제출 기한을`: 문서는 찾을 말이 아니다.
         if of_paper(t) && (["문서", "공문", "본문", "글"].iter().any(|w| t.text.starts_with(w)) || toks[..k].last().is_some_and(|b| b.text == "이" || b.text == "본")) {
+            break;
+        }
+        // `공손하게 하고`는 할 일의 끝이다.
+        if t.text == "하고" && k > 0 && is_style(&toks[k - 1].text) {
             break;
         }
         if JOIN.contains(&t.text.as_str()) {
