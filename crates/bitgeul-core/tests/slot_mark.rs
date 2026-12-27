@@ -34,6 +34,23 @@ fn both(mut doc: DocumentCore) -> [DocEngine; 2] {
     [doc.export_hwp_native(), doc.export_hwpx_native()].map(|o| DocEngine::open(&o.expect("내보내기")).expect("열기"))
 }
 
+/// 문단 `para`의 글자 `from`부터 끝까지, 왼쪽과 오른쪽 4분의 1을 눌러 그 글자의 앞과 뒤로 가는지 본다. 누른 수를 준다.
+fn press(e: &mut DocEngine, para: u32, from: u32) -> usize {
+    let text: Vec<char> = e.core_for_test().document().sections[0].paragraphs[para as usize].text.chars().collect();
+    let mut n = 0;
+    for i in (from..text.len() as u32).filter(|&i| !text[i as usize].is_whitespace()) {
+        let r = e.select(&body(para, i), &body(para, i + 1)).expect("고르기").rects[0];
+        for (part, to) in [(0.25, i), (0.75, i + 1)] {
+            let c = e.hit(r.page, r.x + r.width * part, r.y + r.height / 2.0).expect("누르기").expect("자리");
+            let rect = c.rect.expect("커서");
+            assert_eq!(c.pos, body(para, to), "{i}째 글자");
+            assert!((rect.y - r.y).abs() < 2.0 && (rect.x - (r.x + r.width * (part * 2.0 - 0.5))).abs() < 2.0, "{i}째 글자: {rect:?} {r:?}");
+            n += 1;
+        }
+    }
+    n
+}
+
 fn form() -> DocumentCore {
     DocumentCore::from_bytes(&form_fixture(false)).expect("열기")
 }
@@ -91,4 +108,46 @@ fn only_the_folded_lines_over_the_next_paragraph_are_dropped() {
     let (left, first) = (guide(&svg), "사업의이름과&lt;목적&gt;");
     assert!(was.matches(first).count() > left.matches(first).count(), "{left}");
     assert!(left.contains(first) && left.ends_with("소속을적으세요"), "{left}");
+}
+
+/// 표지로 바꾼 자리에는 안내문이 보이지 않는다. 거기의 글을 누르면 그 글자로 가고, 표지를 누르면 틀로 간다.
+#[test]
+fn the_text_behind_a_mark_takes_the_press() {
+    let mut doc = form();
+    doc.insert_text_native(0, 3, 6, " 제출한다").expect("글");
+    for mut e in both(doc) {
+        assert_eq!(marks(&e.render_svg(0).expect("화면")).len(), 1);
+        // 그린 뒤에도, 고쳐서 나무를 새로 지은 뒤에도 같다.
+        assert_eq!(press(&mut e, 3, 0), 18);
+        e.apply(&[EditCmd::InsertText { at: body(3, 11), text: ".".into() }], 0).expect("넣기");
+        assert_eq!(press(&mut e, 3, 0), 20);
+        let r = e.select(&body(3, 7), &body(3, 8)).expect("고르기").rects[0];
+        let at = e.hit(0, r.x + 1.0, r.y + 2.0).expect("누르기").expect("자리").pos;
+        e.apply(&[EditCmd::InsertText { at, text: "꼭 ".into() }], 0).expect("넣기");
+        assert_eq!(marks(&e.render_svg(0).expect("화면")).len(), 1, "글이 틀에 들었다");
+        // 표지를 누르고 치면 틀에 든다.
+        let r = e.select(&body(3, 4), &body(3, 5)).expect("고르기").rects[0];
+        let at = e.hit(0, r.x - 1.0, r.y + 2.0).expect("누르기").expect("자리").pos;
+        e.apply(&[EditCmd::InsertText { at, text: "오월".into() }], 0).expect("넣기");
+        assert_eq!(marks(&e.render_svg(0).expect("화면")), []);
+    }
+}
+
+/// 접힌 뒷줄을 지운 자리에는 다음 문단의 글만 보인다. 줄 사이를 눌러도 앞 문단의 틀로 가지 않는다. 남긴 앞줄은 틀로 간다.
+#[test]
+fn the_paragraph_under_a_dropped_line_takes_the_press() {
+    let mut doc = form();
+    let long = "사업의 이름과 목적과 기간을 모두 적고 ".repeat(6).trim().to_string();
+    put_slot(&mut doc, &body(3, 6), &long, &long);
+    doc.insert_text_native(0, 4, 0, "이 문단의 글은 앞 문단의 틀보다 오른쪽까지 이어진다. ").expect("글");
+    let [mut e, _] = both(doc);
+    e.apply(&[EditCmd::InsertText { at: body(3, 4), text: "오월".into() }], 0).expect("채우기");
+    assert_eq!(marks(&e.render_svg(0).expect("화면")).len(), 1);
+    assert!(press(&mut e, 4, 0) > 50);
+    let r = e.select(&body(4, 20), &body(4, 21)).expect("고르기").rects[0];
+    let gap = e.hit(0, r.x + 2.0, r.y - 4.0).expect("누르기").expect("자리");
+    assert_eq!(gap.pos, body(4, 20));
+    assert!((gap.rect.expect("커서").y - r.y).abs() < 2.0);
+    let r = e.select(&body(3, 7), &body(3, 8)).expect("고르기").rects[0];
+    assert_eq!(e.hit(0, r.x + r.width + 40.0, r.y + 3.0).expect("누르기").expect("자리").pos, body(3, 8));
 }

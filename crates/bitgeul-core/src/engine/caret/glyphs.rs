@@ -278,6 +278,34 @@ pub(super) fn para_at(tree: &PageRenderTree, x: f64, y: f64) -> (Option<TextPos>
     out
 }
 
+/// 어느 줄도 `(x, y)`를 덮지 않을 때: 그 점이 든 가장 안쪽 칸(없으면 단)에서 위아래로 가장 가까운 줄의 문단.
+pub(super) fn para_near(tree: &PageRenderTree, x: f64, y: f64) -> Option<TextPos> {
+    type Near = Option<(usize, f64, TextPos)>;
+    fn walk(node: &RenderNode, line: Option<&BoundingBox>, depth: usize, at: (f64, f64), out: &mut Near) {
+        let is_area = matches!(node.node_type, RenderNodeType::Column(_) | RenderNodeType::TableCell(_));
+        if is_apart(node) || (is_area && !contains(&node.bbox, at.0, at.1)) {
+            return;
+        }
+        let (line, depth) = match &node.node_type {
+            RenderNodeType::TextLine(_) => (Some(&node.bbox), depth),
+            _ if is_area => (None, depth + 1),
+            _ => (line, depth),
+        };
+        if let RenderNodeType::TextRun(run) = &node.node_type {
+            let b = line.unwrap_or(&node.bbox);
+            let far = (b.y - at.1).max(at.1 - b.y - b.height).max(0.0);
+            let closer = out.as_ref().is_none_or(|(d, f, _)| depth > *d || (depth == *d && far < *f));
+            if let Some(p) = para_of(run).filter(|_| closer) {
+                *out = Some((depth, far, p));
+            }
+        }
+        node.children.iter().for_each(|c| walk(c, line, depth, at, out));
+    }
+    let mut out = None;
+    walk(&tree.root, None, 0, (x, y), &mut out);
+    out.map(|(_, _, p)| p)
+}
+
 fn collect<'t>(node: &'t RenderNode, area: usize, want: &Want, out: &mut Found<'t>) {
     if is_apart(node) {
         return;

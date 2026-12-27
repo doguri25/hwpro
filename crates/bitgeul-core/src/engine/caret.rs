@@ -43,7 +43,7 @@ use super::error::EngineError;
 use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
-use super::slot;
+use super::{slot, slot_mark};
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
 use crate::protocol::{
@@ -451,6 +451,9 @@ impl DocEngine {
             Ok(h) => {
                 let geo = h.caret.as_ref().map(geo_from_native);
                 let pos = from_native(h.position);
+                if let Some(c) = self.behind_mark(page, (px, py), &pos) {
+                    return Ok(Some(c));
+                }
                 // 칸 안의 글자처럼 놓인 그림을 누르면 rhwp는 표를 품은 바깥 문단을 준다. 그런 답일 때만 다시 본다.
                 if self.holds_table(&pos) {
                     if let Some(c) = self.inline_hit(page, (px, py), &pos, true) {
@@ -473,6 +476,9 @@ impl DocEngine {
                 let Some(mut pos) = raw.position() else {
                     return Ok(None);
                 };
+                if let Some(c) = self.behind_mark(page, (px, py), &pos) {
+                    return Ok(Some(c));
+                }
                 // 옛 히트 시험은 개체도 센 자리를 준다. 그래서 글 끝을 눌러도 rhwp는 문단 밖이라며 물린다.
                 let bad = is_bad_input(&e);
                 if let Some(c) = self.inline_hit(page, (px, py), &pos, bad) {
@@ -499,6 +505,19 @@ impl DocEngine {
             None => self.geo(&pos)?.map(|g| g.rect),
         };
         Ok(Some(Caret { pos, rect, zone: None, after: None, shut: None }))
+    }
+
+    /// rhwp가 고른 `pos`가 빈 누름틀이고 누른 점이 글과 겹쳐 지운 안내문의 자리면(`slot_mark`), 거기에 보이는 글의 자리.
+    fn behind_mark(&self, page: u32, (x, y): (f64, f64), pos: &TextPos) -> Option<Caret> {
+        let para = container(&self.core, pos).ok()?.get(leaf(pos) as usize)?;
+        let at = pos.offset as usize;
+        let on_slot = para.field_ranges.iter().any(|r| (r.start_char_idx, r.end_char_idx) == (at, at));
+        if !on_slot || !slot_mark::hides(&self.core, page, x, y) {
+            return None;
+        }
+        let tree = self.core.build_page_render_tree(page).ok()?;
+        let at = glyphs::para_at(&tree, x, y).0.or_else(|| glyphs::para_near(&tree, x, y)).filter(|p| self.accepts(p))?;
+        self.para_hit(&tree, page, (x, y), &at)
     }
 
     /// 표가 붙은 문단의 자리인가.
