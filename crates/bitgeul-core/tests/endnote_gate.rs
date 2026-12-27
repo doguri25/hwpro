@@ -9,6 +9,8 @@
 //! - `endnote_columns`: 줄을 접을 때 쓰는 단의 폭이 미주가 그려진 단의 폭과 같은가, 단들의 너비가 달라 닫은 문서가 있는가.
 //! - `endnote_edits`: 미주 문단에 글자 하나, 줄이 느는 긴 글, 문단 나누기와 합치기, 두 문단에 걸친 지우기를 하고 움직인 글자와 저장, 다시 연 화면, 되돌린 것을 본다.
 //! - `note_restyled`: hwp의 각주·미주·머리말·꼬리말·글상자에서 스타일이 다른 두 문단을 합쳤다 나눈 뒤 본문 문단의 줄 배치가 받은 그대로 저장되는가.
+//! - `endnote_makes`: 첫째·가운데·마지막 미주의 바로 앞에 넣기, 그 번호 뒤에 글자 하나, 그 미주 지우기(M5 19절). 먼저 말한 까닭과 명령의 답, 저장본의
+//!   번호, 다른 문단의 바이트(미주 번호 말고), 다시 연 화면, 되돌린 바이트를 본다. `endnote_makes_new`는 미주가 없던 문서에 하나를 넣는다.
 //! - `endnote_times`(release로): 글자 하나에 걸리는 시간. 본문에 글자를 넣는 시간과 견준다.
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 통과), `BITGEUL_CORPUS_PICK`(`hwp:3,hwpx:*`), `BITGEUL_CORPUS_SHARD`(`k/n`),
@@ -42,6 +44,8 @@ use serde_json::Value;
 
 /// rhwp가 스스로 잰 줄의 표지.
 const MADE: u32 = 0x8000_0000;
+/// 그림의 레코드(HWPTAG_SHAPE_COMPONENT_PICTURE). 몸 71..73이 묶음 번호다.
+const TAG_PICTURE: u16 = 85;
 /// 같은 자리로 보는 거리(px).
 const NEAR: f64 = 0.5;
 
@@ -546,6 +550,20 @@ fn scene(core: &DocumentCore) -> Scene {
         }
     }
     Scene { pages: core.page_count(), lines: look.lines }
+}
+
+/// `scene`과 같되 쪽마다 rhwp의 묵은 셈을 버린다(엔진의 길과 같다. `src/redraw.rs`): 미주와 표가 함께 든 문서는 쪽을 이어 지으면 칸 글이 밀릴 수 있다.
+fn fresh(e: &mut DocEngine) -> Scene {
+    let (pages, mut lines) = (e.core_for_test().page_count(), BTreeMap::new());
+    for page in 0..pages {
+        e.trim_caches();
+        let mut look = Look { core: e.core_for_test(), page, lines };
+        if let Ok(t) = look.core.build_page_render_tree(page) {
+            look.walk(&t.root, None, (0.0, 0.0, 0.0));
+        }
+        lines = look.lines;
+    }
+    Scene { pages, lines }
 }
 
 /// 쪽에서 단이 차지하는 폭 전체와 단 수.
@@ -1583,4 +1601,254 @@ fn endnote_hosts() {
         x.contains("endNote ") || x.contains("footNote ") || b.first() != Some(&b'<')
     };
     each_with(has, hosts_doc);
+}
+
+// ---- 넣기와 지우기(M5 19절) ----
+
+/// 단위 바이트에서 미주의 번호 값만 지운 것.
+fn unnumbered(unit: &[u8]) -> Vec<u8> {
+    if unit.first() == Some(&b'<') {
+        let x = std::str::from_utf8(unit).expect("UTF-8");
+        let one = |t: &str| {
+            let key = match t.split(' ').next().and_then(|n| n.rsplit(':').next()) {
+                Some("endNote") => " number=\"",
+                Some("autoNum") if t.contains("\"ENDNOTE\"") => " num=\"",
+                _ => return t.to_string(),
+            };
+            t.split_once(key).map_or(t.to_string(), |(a, b)| format!("{a}{key}{}", b.trim_start_matches(|c: char| c.is_ascii_digit())))
+        };
+        return x.split('<').map(one).collect::<Vec<_>>().join("<").into_bytes();
+    }
+    let mut out = unit.to_vec();
+    for r in parse_recs(unit).expect("레코드").iter().filter(|r| r.tag == TAG_CTRL_HEADER) {
+        let b = &unit[r.body..r.end];
+        let at = if b.starts_with(b"  ne") {
+            4
+        } else if b.starts_with(b"onta") && b[4] & 15 == 2 {
+            8
+        } else {
+            continue;
+        };
+        out[r.body + at..r.body + at + 2].fill(0);
+    }
+    out
+}
+
+/// 단위 바이트에서 줄 배치(와 줄 수)를 뺀 것.
+fn unlined(unit: &[u8]) -> Vec<u8> {
+    if unit.first() == Some(&b'<') {
+        let x = std::str::from_utf8(unit).expect("UTF-8");
+        let end = "linesegarray>";
+        let mut parts = x.split("<hp:linesegarray");
+        let first = parts.next().unwrap_or("").to_string();
+        return parts.fold(first, |out, t| out + t.split_once(end).map_or(t, |v| v.1)).into_bytes();
+    }
+    let mut out = Vec::new();
+    for r in parse_recs(unit).expect("레코드").iter().filter(|r| r.tag != TAG_PARA_LINE_SEG) {
+        let mut body = unit[r.body..r.end].to_vec();
+        if r.tag == TAG_PARA_HEADER {
+            body[16..18].fill(0);
+        }
+        out.extend([r.tag as u8, r.level as u8]);
+        out.extend(body);
+    }
+    out
+}
+
+/// hwp 단위에서 그림의 묶음 번호만 지운 것. 그림이 든 미주를 지우면 뒤 묶음의 번호가 당겨진다(M3c의 그림 지우기와 같다).
+fn unbinned(unit: &[u8]) -> Vec<u8> {
+    let mut out = unit.to_vec();
+    if unit.first() != Some(&b'<') {
+        for r in parse_recs(unit).expect("레코드").iter().filter(|r| r.tag == TAG_PICTURE && r.end - r.body >= 73) {
+            out[r.body + 71..r.body + 73].fill(0);
+        }
+    }
+    out
+}
+
+/// 문서 차례로 본 각주의 번호.
+fn foot_numbers(core: &DocumentCore) -> Vec<u16> {
+    let paras = core.document().sections.iter().flat_map(|s| &s.paragraphs);
+    paras.flat_map(|p| &p.controls).filter_map(|c| if let Control::Footnote(n) = c { Some(n.number) } else { None }).collect()
+}
+
+/// 두 화면에서 처음 다른 곳 셋: 임자, 줄 수, 처음 다른 줄의 순번과 자리의 차이(px), 글이 같은가.
+fn apart(a: &Scene, b: &Scene) -> String {
+    let mut keys: Vec<&Owner> = a.lines.keys().chain(b.lines.keys()).filter(|k| !same_lines(a.lines.get(k), b.lines.get(k))).collect();
+    keys.sort();
+    keys.dedup();
+    let one = |k: &&Owner| {
+        let (x, y) = (a.lines.get(k).map_or(&[][..], Vec::as_slice), b.lines.get(k).map_or(&[][..], Vec::as_slice));
+        let first = x.iter().zip(y).enumerate().find(|(_, (x, y))| !x.same(y)).map(|(i, (x, y))| {
+            let text = if x.text == y.text { "글 같음" } else { "글 다름" };
+            format!("{i}번째 줄 쪽 {}→{} ({:.1}, {:.1}) {text} 개체 {}", x.page, y.page, y.x - x.x, y.y - x.y, x.object)
+        });
+        format!("{k:?} 줄 {}→{} {}", x.len(), y.len(), first.unwrap_or_default())
+    };
+    keys.iter().take(3).map(one).collect::<Vec<_>>().join("; ")
+}
+
+/// 넣거나 지운 문서를 저장해 다시 연 것과 견준다. 까닭이 없으면 빈 목록이다.
+fn made_flaws(e: &mut DocEngine, o: &[u8], host: (usize, usize), was: &Scene) -> Vec<String> {
+    let foot = foot_numbers(DocEngine::open(o).expect("열기").core_for_test());
+    let saved = match save(e) {
+        Ok(x) => x,
+        Err(why) => return vec![format!("저장 막힘 {why}")],
+    };
+    let mut out = Vec::new();
+    let mut again = DocEngine::open(&saved).expect("저장본 열기");
+    let (now, reopened) = (fresh(e), fresh(&mut again));
+    let seen = unlike(&now, &reopened);
+    if seen != (0, 0, 0, false) {
+        out.push(format!("막 연 화면과 다름 {seen:?} {}", apart(&now, &reopened)));
+    }
+    let (p, q) = (crowded(was), crowded(&now));
+    if q.0 > p.0 || q.1 > p.1 {
+        out.push(format!("줄이 새로 겹치거나 넘침 {p:?} {q:?}"));
+    }
+    let file: Vec<_> = bodies(&saved).expect("구역").iter().map(|b| written(b).expect("번호")).collect();
+    let numbers: Vec<Vec<u32>> = file.iter().map(|v| v.iter().map(|x| x.0).collect()).collect();
+    if numbers != counted(again.core_for_test()) || file.iter().flatten().any(|(n, inner)| inner.iter().any(|x| x != n)) {
+        out.push("번호가 셈과 다름".into());
+    }
+    if foot_numbers(again.core_for_test()) != foot {
+        out.push("각주 번호가 바뀜".into());
+    }
+    let (a, b) = (top_paras(o).expect("문단"), top_paras(&saved).expect("문단"));
+    let others = a.iter().zip(&b).enumerate().flat_map(|(s, (x, y))| x.iter().zip(y).enumerate().map(move |(p, v)| ((s, p), v)));
+    let changed = others.filter(|(k, (x, y))| *k != host && x != y).map(|(_, (x, y))| (unnumbered(x), unnumbered(y))).filter(|(x, y)| x != y);
+    let (spoiled, moved): (Vec<_>, Vec<_>) = changed.partition(|(x, y)| unlined(x) != unlined(y));
+    let (spoiled, bins): (Vec<_>, Vec<_>) = spoiled.into_iter().partition(|(x, y)| unlined(&unbinned(x)) != unlined(&unbinned(y)));
+    if !bins.is_empty() {
+        out.push(format!("다른 문단의 그림 묶음 번호만 바뀜 {}", bins.len()));
+    }
+    if !spoiled.is_empty() || a.iter().map(Vec::len).ne(b.iter().map(Vec::len)) {
+        out.push(format!("다른 문단의 바이트가 바뀜 {}", spoiled.len()));
+    }
+    if !moved.is_empty() {
+        out.push(format!("다른 문단의 줄 배치만 바뀜 {}", moved.len()));
+    }
+    out
+}
+
+/// `at`에서 `op`를 해 보고 센 뒤 되돌린다.
+fn make_once(e: &mut DocEngine, o: &[u8], name: &str, op: &str, at: &TextPos, cmd: EditCmd, n: &mut Counts) {
+    let told = e.format_state(at, at).ok().and_then(|f| f.no_endnote);
+    let was = fresh(e);
+    let (making, asked) = (matches!(cmd, EditCmd::MakeEndnote { .. }), !matches!(cmd, EditCmd::InsertTextAfter { .. }));
+    add(n, format!("{op}: 해 봄"), 1);
+    let t = Instant::now();
+    let r = e.apply(&[cmd], 0);
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    let r = match r {
+        Ok(r) => r,
+        Err(why) => {
+            add(n, format!("{op}: 거절 {:?}(먼저 말한 까닭 {told:?})", why.code), 1);
+            return;
+        }
+    };
+    if asked && told.is_some() {
+        add(n, format!("{op}: 까닭을 말했는데 됨"), 1);
+    }
+    if making {
+        e.apply(&[EditCmd::InsertText { at: r.caret.pos, text: "가".into() }], 0).expect("새 미주에 글자");
+    }
+    let host = (at.section as usize, at.para as usize);
+    let mut flaws = made_flaws(e, o, host, &was);
+    for _ in 0..1 + usize::from(making) {
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+    }
+    if !flaws.is_empty() {
+        // 본문에 글자 하나만 넣어도 그런가.
+        let plain = e.apply(&[EditCmd::InsertText { at: at.clone(), text: "가".into() }], 0).map(|_| {
+            let v = made_flaws(e, o, host, &was);
+            e.undo(0).expect("되돌리기").expect("되돌릴 것");
+            v
+        });
+        let mut plain = plain.unwrap_or_default();
+        // 각주를 넣어도 그런가(12-5의 문서들).
+        let foot = e.apply(&[EditCmd::MakeNote { at: at.clone(), after: None }], 0).map(|_| {
+            let v = made_flaws(e, o, host, &was);
+            e.undo(0).expect("되돌리기").expect("되돌릴 것");
+            v
+        });
+        let kind = |x: &String| x.split(['(', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '[']).next().unwrap_or("").trim().to_string();
+        eprintln!("{name} {op} {host:?}: {flaws:?} 글자 하나만 넣으면 {plain:?} 각주를 넣으면 {foot:?}");
+        let had: Vec<_> = plain.drain(..).map(|x| kind(&x)).collect();
+        let noted: Vec<_> = foot.iter().flatten().map(kind).collect();
+        let also = |k: &String| if had.contains(k) { "(글자 하나만 넣어도)" } else if noted.contains(k) { "(각주를 넣어도)" } else { "" };
+        flaws.iter().map(kind).for_each(|k| add(n, format!("{op}: {k}{}", also(&k)), 1));
+        flaws.retain(|f| !had.contains(&kind(f)));
+    }
+    add(n, format!("{op}: 됨"), 1);
+    add(n, format!("{op}: 흠 없음"), usize::from(flaws.is_empty()));
+    eprintln!("{name} {op} {host:?} {ms:.1}ms");
+}
+
+fn openable(o: &[u8]) -> Option<DocEngine> {
+    let mut e = DocEngine::open(o).ok()?;
+    let good = matches!(e.format(), DocFormat::Hwp | DocFormat::Hwpx) && e.editability().editable && e.ensure_base_for_test().is_ok();
+    good.then_some(e)
+}
+
+fn undone(e: &mut DocEngine, o: &[u8], n: &mut Counts) {
+    let same = save(e).is_ok_and(|b| b == o);
+    add(n, if same { "되돌린 저장본이 받은 바이트와 같음(문서)" } else { "되돌린 저장본이 받은 바이트와 다름(문서)" }, 1);
+}
+
+fn make_doc(o: &[u8], name: &str) -> Counts {
+    let mut n = Counts::new();
+    let Some(mut e) = openable(o) else {
+        add(&mut n, "보기만(문서)", 1);
+        return n;
+    };
+    let hosts: Vec<At> = notes(e.core_for_test()).into_iter().map(|(at, _)| at).filter(|at| at.path.is_empty()).collect();
+    let mut spots = vec![0, hosts.len() / 2, hosts.len().saturating_sub(1)];
+    spots.dedup();
+    let place = |e: &DocEngine, at: &At| {
+        let p = &e.core_for_test().document().sections[at.s].paragraphs[at.p];
+        let offset = p.control_text_positions()[at.c].min(chars(p)) as u32;
+        TextPos { section: at.s as u32, para: at.p as u32, offset, cell: vec![] }
+    };
+    // 통째로 열린 문단이 있으면 그 가운데서도 본다.
+    let open: Vec<usize> = (0..hosts.len()).filter(|k| e.format_state(&place(&e, &hosts[*k]), &place(&e, &hosts[*k])).is_ok_and(|f| f.no_endnote.is_none())).collect();
+    spots.extend([open.first(), open.get(open.len() / 2), open.last()].into_iter().flatten());
+    spots.sort_unstable();
+    spots.dedup();
+    for at in spots.into_iter().filter_map(|k| hosts.get(k)) {
+        let (pos, control) = (place(&e, at), at.c as u32);
+        let inside = TextPos { offset: 0, cell: vec![CellStep { control, cell: 0, para: 0 }], ..pos.clone() };
+        make_once(&mut e, o, name, "앞에 넣기", &pos, EditCmd::MakeEndnote { at: pos.clone(), after: None }, &mut n);
+        make_once(&mut e, o, name, "번호 뒤 글자", &pos, EditCmd::InsertTextAfter { at: pos.clone(), control, text: "가".into() }, &mut n);
+        make_once(&mut e, o, name, "지우기", &pos, EditCmd::DropEndnote { at: inside, control: None }, &mut n);
+    }
+    add(&mut n, "해 본 문서(문서)", 1);
+    add(&mut n, "넣을 수 있는 문단이 있음(문서)", usize::from(!open.is_empty()));
+    undone(&mut e, o, &mut n);
+    n
+}
+
+#[test]
+#[ignore = "미주 재기: BITGEUL_CORPUS_DIR가 있을 때 release로 --ignored"]
+fn endnote_makes() {
+    each(make_doc);
+}
+
+/// 미주가 없던 문서의 넣을 수 있는 첫 본문 문단(앞 50개)에 하나를 넣는다.
+fn new_doc(o: &[u8], name: &str) -> Counts {
+    let mut n = Counts::new();
+    let Some(mut e) = openable(o).filter(|e| notes(e.core_for_test()).is_empty()) else { return n };
+    let last = e.core_for_test().document().sections[0].paragraphs.len().min(50) as u32;
+    let at = |para| TextPos { section: 0, para, offset: 0, cell: vec![] };
+    let open = (0..last).find(|p| e.format_state(&at(*p), &at(*p)).is_ok_and(|f| f.no_endnote.is_none())).unwrap_or(0);
+    make_once(&mut e, o, name, "없던 문서에 넣기", &at(open), EditCmd::MakeEndnote { at: at(open), after: None }, &mut n);
+    add(&mut n, "해 본 문서(문서)", 1);
+    undone(&mut e, o, &mut n);
+    n
+}
+
+#[test]
+#[ignore = "미주 재기: BITGEUL_CORPUS_DIR가 있을 때 release로 --ignored"]
+fn endnote_makes_new() {
+    each_with(|b| written(b).is_some_and(|v| v.is_empty()), new_doc);
 }
