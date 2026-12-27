@@ -446,6 +446,9 @@ export interface CheckResult { docId: DocId; revision: number; total: number; fi
 export interface Memo { author: string; text: string; quote: string; start: TextPos | null; end: TextPos | null; page: number | null }
 /** 문서 차례의 메모. 너무 많으면 앞의 것만 담고 `total`이 더 크다. */
 export interface DocMemos { docId: DocId; revision: number; total: number; memos: Memo[] }
+/** 채울 곳(누름틀) 하나. `start`와 `end`가 같으면 비었고, 다르면 그 사이가 값이다. `moved`가 거짓이면 그쪽으로 더 갈 곳이 없어 물은 자리의
+ *  채울 곳을 준 것이다. `index`는 문서 차례(1부터), `left`는 빈 곳의 수. */
+export interface SlotAt { start: TextPos; end: TextPos; moved: boolean; guide: string; filled: boolean; index: number; total: number; left: number }
 /** 누른 자리의 링크. `url`은 브라우저(메일 프로그램)에 넘길 주소이고, 열지 않을 주소(파일·책갈피·다른 프로그램)면 null이다.
  *  `host`는 웹 주소를 열 때 실제로 가는 곳(호스트와 포트), `odd`는 웹·메일 주소이지만 가는 곳을 헷갈리게 적혀 열지 않는 것. */
 export interface LinkAt { address: string; url: string | null; host: string | null; odd: boolean }
@@ -627,6 +630,11 @@ export interface Backend {
   docCheck(docId: DocId): Promise<CheckResult>;
   /** 문서의 메모(읽기만). */
   docMemos(docId: DocId): Promise<DocMemos>;
+  /**
+   * `from`(없으면 문서의 처음)에서 다음(1)·앞(-1) 채울 곳. `empty`면 빈 곳만 찾고(끝까지 없으면 처음부터 다시), 아니면 `from`이 채울 곳의
+   * 안일 때만 답한다. 없으면 null. 문서를 바꾸지 않는다.
+   */
+  docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean): Promise<SlotAt | null>;
   /** 쪽 `page`의 `x`,`y`(쪽 px)에 보이는 링크. 없으면 null. */
   docLinkAt(docId: DocId, page: number, x: number, y: number): Promise<LinkAt | null>;
   // ---- M3c 그림 넣기 ----
@@ -1367,6 +1375,19 @@ export function isDocMemos(v: unknown): v is DocMemos {
     isUint(v.total) &&
     Array.isArray(v.memos) &&
     v.memos.every(isMemo)
+  );
+}
+
+export function isSlotAt(v: unknown): v is SlotAt {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['start', 'end', 'moved', 'guide', 'filled', 'index', 'total', 'left']) &&
+    isTextPos(v.start) &&
+    isTextPos(v.end) &&
+    isBool(v.moved) &&
+    isStr(v.guide) &&
+    isBool(v.filled) &&
+    [v.index, v.total, v.left].every(isUint)
   );
 }
 

@@ -37,6 +37,7 @@
     cells = null,
     ontablekey,
     ontablelate,
+    onslotkey = null,
     aside,
     blocked = false,
     frozen = false,
@@ -73,6 +74,8 @@
     cells?: CellClipboard | null;
     /** 표 글쇠 의도. 받았으면 그 일이 끝나는 약속, 받지 않았으면 false(지금 길로 간다). */
     ontablekey?: (it: TableIntent) => Promise<void> | false;
+    /** 채울 곳이 있는 양식의 Tab(`back`이면 Shift+Tab). 커서가 채울 곳 밖이면 `miss`를 부른다. 그런 양식이 아니면 null. */
+    onslotkey?: ((back: boolean, miss: () => void) => void) | null;
     /** 바뀐 표를 제때 읽지 못해 끈 칸을 고르지 못했다. */
     ontablelate?: () => void;
     /** 글쇠를 편집보다 먼저 보는 쪽(떠 있는 제안 카드). true면 그쪽이 받은 것이라 문서를 고치지 않는다. 조합 중에는 묻지 않는다. */
@@ -298,6 +301,21 @@
     return true;
   }
 
+  /**
+   * 양식의 Tab: 채울 곳 사이를 옮긴다. 채울 곳 안인지는 제 차례의 커서로 핵심부가 답하므로, 밖이면 그 글쇠를 제 차례에 다시 듣는다(칸이면
+   * 다음 칸, 본문이면 탭 글자). 칸을 골랐거나 머리말·꼬리말·각주 안이면 받지 않는다. 입력기가 쓴 글쇠(229)는 확정한 뒤 제 이름으로 다시 온다.
+   */
+  function slotKey(e: KeyboardEvent): boolean {
+    if (!onslotkey || e.key !== 'Tab' || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (tables?.selection || tables?.coming || (editor.quiet && editor.zoneKind && editor.zoneKind !== 'textBox')) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    commitComposition(true);
+    typing = false;
+    onslotkey(e.shiftKey, () => listen(e, false));
+    return true;
+  }
+
   // 글 선택이 새로 생기면(누르기·Shift+화살표·모두 고르기 따위) 칸 선택을 푼다. 칸을 넘는 끌기 중에 남은 글 선택은 그대로 둔다.
   let hadTextSel = false;
   $effect(() => {
@@ -507,6 +525,7 @@
       return pasteRich();
     }
     if (pictureKey(e)) return;
+    if (slotKey(e)) return;
     if (tableKey(e)) return;
     if (leaveKey(e)) return;
     // 조합 중 쪽 나누기: 입력기가 먼저 확정하지 않고 글쇠를 넘긴 때다. 조합을 확정해 줄에 넣은 뒤 나눈다(모양 단축키와 같은 길).

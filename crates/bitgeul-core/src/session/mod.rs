@@ -37,7 +37,7 @@ use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, TextPos, ZoneInfo,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, SlotAt, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -539,6 +539,11 @@ impl DocManager {
         preferred_x: Option<f32>,
     ) -> Result<Moved, ErrorCode> {
         self.call(id, None, |reply| Job::Move { pos, after, motion, preferred_x, reply })
+    }
+
+    /// 다음(`back`이면 앞) 채울 곳. `DocEngine::slot_from`과 같다.
+    pub fn slot(&self, id: &str, from: Option<TextPos>, back: bool, empty: bool) -> Result<Option<SlotAt>, ErrorCode> {
+        self.call(id, None, |reply| Job::Slot { from, back, empty, reply })
     }
 
     pub fn text(&self, id: &str, from: TextPos, to: TextPos) -> Result<String, ErrorCode> {

@@ -1251,6 +1251,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `cell-note.hwp`·`.hwpx`: `cell_note_fixture(false/true, false)` — 표 칸 안의 각주 장면.
 /// - `wide.hwp`·`.hwpx`: `wide_fixture(false/true, 3, ..)` — 머리말·꼬리말·각주까지 찾는 장면.
 /// - `wide-long.hwp`: 머리말이 "시험 머리말 둘째 머리말"이고, 첫 쪽의 문단 6이 세 쪽에 걸쳐 처음과 끝에 "별말"이 있는 여덟 쪽 넘는 문서.
+/// - `form.hwp`·`.hwpx`: `form_fixture(false/true)` — 빈 양식의 채울 곳을 Tab으로 옮겨 다니며 채우는 장면.
 /// - `endnote.hwp`·`.hwpx`, `endnote-long.hwp`·`.hwpx`: `endnote_fixture(false/true, false/true)` — 짧은 미주와 두 단에 걸친 미주 장면.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
@@ -1299,6 +1300,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("memo-link.hwpx", memo_link_fixture(true)),
         ("zone-link.hwp", zone_link_fixture(false).0),
         ("zone-link.hwpx", zone_link_fixture(true).0),
+        ("form.hwp", form_fixture(false)),
+        ("form.hwpx", form_fixture(true)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
@@ -2036,6 +2039,56 @@ pub fn slot_fixture(hwpx: bool, kind: SlotKind) -> Vec<u8> {
     }
     doc.document_mut().sections[0].raw_stream = None;
     doc.refresh_section_native(0).expect("다시 조판");
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// 글 자리 `at`(본문, 칸, 본문에 붙은 글상자)에 안내문이 `guide`인 누름틀을 만들고 `value`를 넣는다. 값이 안내문과 같으면 파일에서 다시 열 때
+/// 빈 틀이 된다.
+pub fn put_slot(doc: &mut DocumentCore, at: &crate::protocol::TextPos, guide: &str, value: &str) {
+    let (p, o) = (at.para as usize, at.offset as usize);
+    let path: Vec<_> = at.cell.iter().map(|c| (c.control as usize, c.cell as usize, c.para as usize)).collect();
+    if path.is_empty() {
+        doc.insert_click_here_field_at(0, p, o, guide, "", guide, true).expect("누름틀");
+        doc.insert_text_native(0, p, o, value).map(drop)
+    } else {
+        doc.insert_click_here_field_at_by_path(0, p, &path, o, guide, "", guide, true).expect("누름틀");
+        doc.insert_text_in_cell_by_path(0, p, &path, o, value).map(drop)
+    }
+    .expect("누름틀 글");
+}
+
+/// 채울 곳이 셋인 빈 양식.
+///
+/// | 문단 | 글 | 채울 곳 |
+/// |---|---|---|
+/// | 0 | "신청서" | |
+/// | 1 | 3×2 표: "이름", "", "소속", "", "비고", "" | 칸 1 "이름을 적으세요", 칸 3 "소속을 적으세요" |
+/// | 2 | (빈 문단) | |
+/// | 3 | "기간은 까지" | 글자 4 앞 "기간을 적으세요" |
+/// | 4 | "마지막 문단" | |
+pub fn form_fixture(hwpx: bool) -> Vec<u8> {
+    use crate::protocol::{CellStep, TextPos};
+
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["신청서", "", "기간은 까지", "마지막 문단"]);
+    doc.create_table_native(0, 1, 0, 3, 2).expect("표 만들기");
+    for (cell, text) in [(0, "이름"), (2, "소속"), (4, "비고")] {
+        doc.insert_text_in_cell_by_path(0, 1, &[(0, cell, 0)], 0, text).expect("칸 글");
+    }
+    let cell = |cell| TextPos { section: 0, para: 1, offset: 0, cell: vec![CellStep { control: 0, cell, para: 0 }] };
+    let line = doc.document().sections[0].paragraphs.iter().position(|p| p.text.starts_with("기간")).expect("기간 문단");
+    let spots = [
+        (cell(1), "이름을 적으세요"),
+        (cell(3), "소속을 적으세요"),
+        (TextPos { section: 0, para: line as u32, offset: 4, cell: vec![] }, "기간을 적으세요"),
+    ];
+    for (at, guide) in &spots {
+        put_slot(&mut doc, at, guide, guide);
+    }
     if hwpx {
         doc.export_hwpx_native().expect("hwpx 내보내기")
     } else {

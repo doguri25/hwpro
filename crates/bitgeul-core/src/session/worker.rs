@@ -29,7 +29,7 @@ use crate::history;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, DocFormat, Dropped, EditCmd, EditResult, Editability, ErrorCode, FindOptions, FindRange, FindRects,
     DocCatalog, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
-    Selection, TextPos, ZoneInfo,
+    Selection, SlotAt, TextPos, ZoneInfo,
 };
 
 use super::gate::OpenGate;
@@ -78,6 +78,7 @@ pub(crate) enum Job {
     /// 공문 표기 검사(K1). 찾기와 같은 까닭으로 상태를 새로 적는다.
     Check(Reply<CheckResult>),
     Memos(Reply<DocMemos>),
+    Slot { from: Option<TextPos>, back: bool, empty: bool, reply: Reply<Option<SlotAt>> },
     LinkAt { page: u32, x: f32, y: f32, reply: Reply<Option<LinkAt>> },
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
     FindRects { ranges: Vec<FindRange>, pages: Option<(u32, u32)>, reply: Reply<FindRects> },
@@ -154,6 +155,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::Memos(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Slot { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::LinkAt { reply, .. } => {
@@ -681,6 +685,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     r
                 })
             }),
+            Job::Slot { from, back, empty, reply } => run_job(id, &mut engine, shared, reply, |e| e.slot_from(from.as_ref(), back, empty)),
             Job::LinkAt { page, x, y, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let address = super::source::link_at(side.kind(), e, page, x, y)?;
                 Ok(address.map(crate::link::describe))

@@ -117,6 +117,7 @@ import type {
   SaveState,
   Selection,
   SelRect,
+  SlotAt,
   CellAt,
   CellAlign,
   CellRange,
@@ -3312,6 +3313,9 @@ export class FakeBackend implements AppBackend {
         if (!samePath(anchor.cell, focus.cell)) throw fail('BAD_POSITION');
         return { anchor, focus, rects: [] };
       }
+      // 본문 표의 한 칸 안: 가짜의 칸 글은 한 줄이라 네모는 두지 않는다.
+      const cell = which === null && anchor.para === focus.para && samePath(anchor.cell, focus.cell) ? this.cellAt(m.tables, anchor.para, anchor.cell) : null;
+      if (cell) return { anchor, focus: { ...focus, offset: Math.max(0, Math.min(focus.offset, cpLen(cell.text))) }, rects: [] };
       const key = this.zoneKey(m, anchor);
       const own = (p: TextPos) => (which ? this.outer(m, which, p) : p);
       if (which) [anchor, focus] = [afterNumber(which, innerPos(anchor)), afterNumber(which, innerPos(focus))];
@@ -3585,6 +3589,43 @@ export class FakeBackend implements AppBackend {
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
     const memos = this.memosOf.get(docId) ?? [];
     return { docId, revision: e.model?.revision ?? 0, total: memos.length, memos };
+  }
+
+  /** 채울 곳: `at`에서 시작하고 그 문단의 끝에서 `after`글자 앞까지다. 문서 차례로 둔다. 문단이 늘거나 줄면 다시 둔다. */
+  setSlots(docId: DocId, slots: { at: TextPos; after?: number; guide: string }[]): void {
+    this.slotsOf.set(docId, slots.map((s) => ({ after: 0, ...s })));
+  }
+  private slotsOf = new Map<DocId, { at: TextPos; after: number; guide: string }[]>();
+
+  async docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean): Promise<SlotAt | null> {
+    return this.request('doc_slot', { docId, from, dir, empty }, docId, (_e, m) => {
+      const order = (p: TextPos) => [p.para, ...(p.cell.length > 0 ? [0, p.cell[0].control, p.cell[0].cell, p.offset] : [p.offset])];
+      const less = (a: TextPos, b: TextPos) => {
+        const [x, y] = [order(a), order(b)];
+        const i = y.findIndex((v, k) => v !== x[k]);
+        return i >= 0 && (x[i] === undefined || x[i] < y[i]);
+      };
+      const same = (a: TextPos, b: TextPos) => !less(a, b) && !less(b, a);
+      const all = (this.slotsOf.get(docId) ?? []).map((s) => {
+        const text = this.cellAt(m.tables, s.at.para, s.at.cell)?.text ?? this.effective(m)[s.at.para];
+        const end = { ...s.at, offset: cpLen(text) - s.after };
+        return { start: s.at, end, guide: s.guide, filled: end.offset > s.at.offset };
+      });
+      const list = dir === 1 ? all : [...all].reverse();
+      const fits = list.filter((s) => !empty || !s.filled);
+      let to = fits[0];
+      let moved = true;
+      if (from && empty) {
+        to = fits.find((s) => (dir === 1 ? less(from, s.start) : less(s.start, from))) ?? fits[0];
+        moved = !!to && !same(to.start, from);
+      } else if (from) {
+        const now = list.findIndex((s) => same({ ...s.start, offset: 0 }, { ...from, offset: 0 }) && s.start.offset <= from.offset && from.offset <= s.end.offset);
+        if (now < 0) return null;
+        moved = now + 1 < list.length;
+        to = list[moved ? now + 1 : now];
+      }
+      return to ? { ...to, moved, index: all.indexOf(to) + 1, total: all.length, left: all.filter((s) => !s.filled).length } : null;
+    });
   }
 
   async docLinkAt(docId: DocId, page: number, x: number, y: number): Promise<LinkAt | null> {

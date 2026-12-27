@@ -11,6 +11,7 @@ import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
 import { REC_TEXT } from '../rec/recText';
 import { MEMO_TEXT } from '../memo/memoText';
+import { SLOT_TEXT } from '../edit/slotText';
 import { LOOK_TEXT } from '../theme/lookText';
 import { WORDS_TEXT } from '../settings/wordsText';
 import { UPDATE_TEXT } from '../update/updateText';
@@ -38,7 +39,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'slot' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -69,6 +70,8 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   각주지우기: 'dropNote',
   검사: 'check',
   메모: 'memo',
+  채울곳: 'slot',
+  누름틀: 'slot',
   업데이트: 'update',
   테마: 'theme',
   효과: 'effects',
@@ -258,6 +261,11 @@ export function recCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
 /** 명령 목록의 쪽 줄(`/쪽`: 모두 보기, `/쪽 12`: 그 쪽으로). `/쪽`만 치고 Enter를 누르면 이 줄이 먼저 걸린다. */
 export function pagesItem(): CommandItem {
   return { id: 'pages', name: '쪽', hint: '모두 보기 · /쪽 12로 바로 가기', keys: 'Alt+G' };
+}
+
+/** 명령 목록의 채울 곳 줄(`/채울곳`·`/누름틀`). 빈 곳이 `left`군데 남은 양식에서만 부르는 쪽이 넣는다. */
+export function slotItem(left: number): CommandItem {
+  return { id: 'slot', name: SLOT_TEXT.commandName, alias: SLOT_TEXT.commandAlias, hint: SLOT_TEXT.commandHint, value: SLOT_TEXT.left(left) };
 }
 
 /** 명령 목록의 기호 줄(`/기호`·`/특수문자`). 고르면 기호 목록이 뜬다. 보기만 문서면 부르는 쪽이 끈다. */

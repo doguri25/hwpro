@@ -1840,6 +1840,24 @@ pub struct DocMemos {
     pub memos: Vec<Memo>,
 }
 
+/// `doc_slot`의 결과: 채울 곳(누름틀) 하나. `start`와 `end`가 같으면 비었고, 다르면 그 사이가 값이다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotAt {
+    pub start: TextPos,
+    pub end: TextPos,
+    /// 물은 자리에서 옮겨 갈 곳인가. 그쪽으로 더 갈 곳이 없어 지금 있는 채울 곳을 답했으면 거짓이다.
+    pub moved: bool,
+    /// 안내문. 적히지 않았으면 빈 글.
+    pub guide: String,
+    pub filled: bool,
+    /// 문서 차례로 몇째인가(1부터)와 모두 몇 군데인가.
+    pub index: u32,
+    pub total: u32,
+    /// 빈 곳의 수.
+    pub left: u32,
+}
+
 /// `doc_link_at`의 결과: 누른 자리의 링크.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2310,6 +2328,19 @@ pub struct MoveArgs {
     pub preferred_x: Option<f32>,
     /// `Caret.after`.
     pub after: Option<u32>,
+}
+
+/// `doc_slot`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotArgs {
+    pub doc_id: DocId,
+    /// 여기에서부터. 없으면 문서의 처음(앞으로 가면 끝)에서부터.
+    pub from: Option<TextPos>,
+    /// 1이면 뒤, -1이면 앞.
+    pub dir: i8,
+    /// 빈 곳만 찾는다(끝까지 없으면 처음부터 다시). 아니면 `from`이 채울 곳 안일 때만 답한다.
+    pub empty: bool,
 }
 
 /// `doc_text`의 인자.

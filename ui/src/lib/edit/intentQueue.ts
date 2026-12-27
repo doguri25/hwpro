@@ -46,9 +46,9 @@ export type Intent =
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
    * 커서로 자리를 정한다(null이면 옮기지 않는다). `zone`은 그 자리의 종류를 미리 알 때만: 커서 네모가 없으면 핵심부가 종류도 답하지
-   * 않는다. 끝나면(버려져도) `done`.
+   * 않는다. `upTo`가 있으면 거기까지 고르고 커서를 그 끝에 둔다(`pick`). 끝나면(버려져도) `done`.
    */
-  | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); zone?: CaretZone; still?: boolean; done: () => void }
+  | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); zone?: CaretZone; still?: boolean; upTo?: TextPos; done: () => void }
   /**
    * 제 차례의 일(`inTurn`. 표 글쇠 따위): 줄 차례가 오면 그때의 커서로 `ready`를 기다리고(줄은 그동안 멈춘다), 이어 `act`를
    * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. `through`면 세션이 내려가도 한다. `lands`면 누른 곳을 묻는
@@ -107,7 +107,7 @@ export const places = (i: Intent): boolean => PLACES.has(i.kind) || lands(i);
 /** 누른 곳에 무엇이 있는지 묻는 제 차례의 일(`pressTurn`)인가. */
 export const lands = (i: Intent): boolean => i.kind === 'turn' && i.lands === true;
 /** 글을 고를 수 있는 의도(`turn`은 무엇을 할지 모른다). */
-export const picks = (i: Intent): boolean => ['extendTo', 'selectAll', 'turn'].includes(i.kind) || ((i.kind === 'move' || i.kind === 'place') && i.extend);
+export const picks = (i: Intent): boolean => ['extendTo', 'selectAll', 'turn'].includes(i.kind) || (i.kind === 'goto' && i.upTo !== undefined) || ((i.kind === 'move' || i.kind === 'place') && i.extend);
 /** 지금 자리에 하는 입력이 아닌 의도. */
 const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'remember', 'batch', 'tidy', 'turn']);
 

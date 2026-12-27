@@ -24,6 +24,7 @@ import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
 import { CHECK_TEXT } from '../check/checkText';
 import { MEMO_TEXT } from '../memo/memoText';
+import { SLOT_TEXT } from '../edit/slotText';
 import type DocView from '../view/DocView.svelte';
 
 /** `/녹음`·`/요약`이 쓰는 녹음 세션의 몫(`RecSession`). */
@@ -97,6 +98,8 @@ export interface FeatureCtx {
   check?: CheckControl;
   /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
   memo?: MemoControl;
+  /** 채울 곳으로 가기(`/채울곳`). 지금 문서를 고칠 수 없으면 null. 갔거나 빈 곳이 없으면 true. */
+  slot?: (() => Promise<boolean>) | null;
   /** 새 문서를 만들고 열린 뒤 그 번호를 준다. 못 만들었거나 이미 만드는 중이면 null(까닭은 저장소가 알린다). 없으면 문서 없이 녹음을 시작하지 못한다. */
   newReadyDoc?: () => Promise<DocId | null>;
   /** 가운데 아래 알림 한 줄. */
@@ -306,6 +309,20 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       const done = await ctx.memo.open(ctx.tab.docId);
       if (done && ctx.memo.shown) ctx.layer?.makeRoom('memo');
       else if (done) ctx.focusDoc();
+      return done;
+    }
+    case 'slot': {
+      if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+        ctx.say(SLOT_TEXT.noDoc);
+        return false;
+      }
+      const { editable, reason } = ctx.tab.status.editable;
+      if (!editable) {
+        ctx.say(reason ? NOT_EDITABLE_TEXT[reason] : SLOT_TEXT.viewOnly, 5000);
+        return false;
+      }
+      const done = (await ctx.slot?.()) ?? false;
+      if (done) ctx.focusDoc();
       return done;
     }
     case 'record': {

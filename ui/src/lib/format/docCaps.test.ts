@@ -16,6 +16,7 @@ describe('docCaps', () => {
       blocks: true,
       breaks: false,
       memos: false,
+      slots: false,
       tables: false,
       history: false,
       note: '마크다운으로 적을 수 없는 서식입니다.',

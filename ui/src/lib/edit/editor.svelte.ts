@@ -202,6 +202,8 @@ export class EditorSession {
    * 이 커서로는 화면을 넘기지 않는다(보던 곳은 화면이 되돌린다).
    */
   returned: Caret | null = null;
+  /** 문서를 열며 맨 앞에 둔 커서. */
+  private first: Caret | null = null;
   /** 마지막으로 눌러서 놓은 커서. 누른 뒤 화면을 넘겼으면 늦게 온 이 커서를 따라 되돌아가지 않는다(쪽 보기가 읽는다). */
   placed: Caret | null = null;
 
@@ -513,6 +515,11 @@ export class EditorSession {
     return this.disposed && !this.queue.fronting;
   }
 
+  /** 사용자가 아직 커서를 놓지 않았다: 문서를 열며 맨 앞에 둔 그대로다. */
+  get unplaced(): boolean {
+    return this.caret === this.first;
+  }
+
   /** 제 차례의 커서와, 고른 글이나 아직 없는 머리말에 있는지. 내려간 뒤에는 화면 밖에서 이어 온 것이다. */
   get turnSpot(): { caret: Caret | null; held: boolean; zone: CaretZone | null } {
     const [caret, draft] = this.disposed ? [this.ghostCaret, this.ghostDraft] : [this.caret, this.draft];
@@ -730,6 +737,15 @@ export class EditorSession {
     // (표 칸 Tab 바로 뒤에 친 글이 앞 칸에 들어가던 것을 막는다).
     return new Promise((done) => {
       this.queue.push({ kind: 'goto', pos, zone, still, done });
+      this.pump();
+    });
+  }
+
+  /** `start`부터 `end`까지 고르고 커서를 끝에 둔다. `caretAt`처럼 줄 차례에 돈다. */
+  pick(start: TextPos, end: TextPos): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    return new Promise((done) => {
+      this.queue.push({ kind: 'goto', pos: start, upTo: end, done });
       this.pump();
     });
   }
@@ -1517,6 +1533,9 @@ export class EditorSession {
         this.caret = this.caretFrom(to, at, at ? at.zone : i.zone);
         if (i.still) this.returned = this.caret;
         this.setSelection(null);
+        if (!i.upTo) return;
+        const end = await this.backend.docCaret(this.docId, i.upTo);
+        if (!this.disposed) await this.selectTo(to, this.caretFrom(i.upTo, end));
       } finally {
         i.done();
       }
@@ -1657,6 +1676,7 @@ export class EditorSession {
         this.preferredX = vertical ? m.preferredX : null;
         const to = this.caretFrom(m.pos, m.rect, m.zone, m.after);
         if (i.extend) return this.selectTo(this.selection?.anchor ?? from, to);
+        if (!this.caret) this.first = to;
         this.caret = to;
         this.setSelection(null);
         return;

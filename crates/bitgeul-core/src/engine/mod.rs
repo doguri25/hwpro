@@ -56,6 +56,7 @@ pub(crate) mod table_query;
 pub mod save;
 mod seam;
 pub(crate) mod slot;
+mod slot_tour;
 pub mod style;
 mod swap;
 mod weigh;

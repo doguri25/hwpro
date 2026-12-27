@@ -63,6 +63,8 @@ describe('기능 명령 읽기', () => {
       ['/꼬리말', 'footer'],
       ['/검사', 'check'],
       ['/메모', 'memo'],
+      ['/채울곳', 'slot'],
+      ['/누름틀', 'slot'],
     ];
     for (const [text, kind] of want) {
       const c = parseCommand(text);
@@ -418,6 +420,24 @@ describe('runFeature', () => {
     const none = ctx({ memo });
     expect(await runFeature({ kind: 'memo', arg: '' }, none.c)).toBe(false);
     expect(none.said).toHaveLength(1);
+  });
+
+  test('/채울곳은 고칠 수 있는 문서에서만 가고, 갔으면 종이로 돌아간다', async () => {
+    const tabOf = (editable: object) => ({ docId: 'd1', name: 'a.hwp', status: { state: 'ready', pageCount: 1, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0 } }) as unknown as NonNullable<FeatureCtx['tab']>;
+    const slot = vi.fn(async () => true);
+    const { c, said } = ctx({ tab: tabOf({ editable: true, reason: null }), slot });
+    expect(await runFeature({ kind: 'slot', arg: '' }, c)).toBe(true);
+    expect(c.focusDoc).toHaveBeenCalledTimes(1);
+    expect(said).toEqual([]);
+    slot.mockResolvedValueOnce(false);
+    expect(await runFeature({ kind: 'slot', arg: '' }, c)).toBe(false);
+    expect(c.focusDoc).toHaveBeenCalledTimes(1);
+    const view = ctx({ tab: tabOf({ editable: false, reason: 'DISTRIBUTION' }), slot });
+    expect(await runFeature({ kind: 'slot', arg: '' }, view.c)).toBe(false);
+    const none = ctx({ slot });
+    expect(await runFeature({ kind: 'slot', arg: '' }, none.c)).toBe(false);
+    expect([view.said, none.said].map((x) => x.length)).toEqual([1, 1]);
+    expect(slot).toHaveBeenCalledTimes(2);
   });
 
   test('/음성모델은 설정 섬을 열기만 하고 받지 않는다(E2)', async () => {

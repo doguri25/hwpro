@@ -60,6 +60,7 @@
   import type { CellSpan } from '../format/cellFormat';
   import { PictureSession } from '../picture/pictureSession.svelte';
   import PictureLayer from '../picture/PictureLayer.svelte';
+  import type { SlotSession } from '../slot/slotSession.svelte';
   import CaretReader from '../a11y/CaretReader.svelte';
   import { pictureGate, type HeldCaret, type PictureSource } from '../picture/pictureRoutes';
   import { insertLate } from '../picture/lateInsert';
@@ -103,6 +104,7 @@
     toolSuspended = false,
     onopenbar,
     ontablelist,
+    slots = null,
     historyCount = 0,
     fan = null,
     changes = null,
@@ -146,6 +148,8 @@
     onopenbar?: (text: string) => void;
     /** Alt+Insert·Alt+Delete: 입력 막대를 명령 방식으로 열고 표 넣기·지우기 목록만 보인다. */
     ontablelist?: (group: TableGroup) => void;
+    /** 받은 양식의 채울 곳. 있으면 그런 양식에서 Tab이 채울 곳 사이를 옮긴다. */
+    slots?: SlotSession | null;
     /** 이 문서의 지난 모습 수(M3g). 0보다 크면 지금 쪽 뒤에 겹친 종이(최대 3장)를 그린다. */
     historyCount?: number;
     /** 이 탭의 기록 부채 상태. 펼쳐져 있으면 겹친 종이 대신, 고른 모습과 다른 곳을 쪽 왼쪽 바깥 빛 띠로 그린다. */
@@ -1667,6 +1671,7 @@
           return p && jobs.track(p);
         }}
         ontablelate={() => say(TABLE_TEXT.late)}
+        onslotkey={slots?.isForm(tab.docId) ? (back, miss) => editor && void jobs.track(slots.step(tab.docId, editor, back, miss)) : null}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
         aside={onpaperkey}

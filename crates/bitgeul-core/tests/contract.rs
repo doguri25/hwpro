@@ -13,7 +13,7 @@ use bitgeul_core::protocol::{
     LineSpacingVal, Moved, NewDocInfo, ParaMix, ParaProps, ParaVals, StyleItem,
     NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicRef, PickedFile, PickedPictures, PicturesArgs, Placement,
-    SaveReason, SaveState, SelRect, Selection, TextPos,
+    SaveReason, SaveState, SelRect, Selection, SlotArgs, SlotAt, TextPos,
     BorderKind, BorderLine, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
@@ -423,6 +423,14 @@ fn doc_memos() -> DocMemos {
         ],
     }
 }
+/// 다음 빈 곳, 더 갈 곳이 없어 지금 있는 곳(값이 들었다).
+fn slot_stops() -> Vec<SlotAt> {
+    let cell = |offset| TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 3, para: 0 }] };
+    vec![
+        SlotAt { start: body(4, 3), end: body(4, 3), moved: true, guide: "이름을 적으세요".into(), filled: false, index: 1, total: 2, left: 1 },
+        SlotAt { start: cell(0), end: cell(3), moved: false, guide: String::new(), filled: true, index: 2, total: 2, left: 1 },
+    ]
+}
 fn links() -> Vec<LinkAt> {
     vec![
         LinkAt {
@@ -810,6 +818,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("find_rects.json", j(&find_rects())),
         ("check_result.json", j(&check_result())),
         ("doc_memos.json", j(&doc_memos())),
+        ("doc_slot.json", j(&slot_stops())),
         ("links.json", j(&links())),
         ("rich_copy.json", j(&RichCopy { clip: 3, text: "하나\n둘".into(), dropped: Dropped { tables: 1, pictures: 2, ..Dropped::default() } })),
         ("text_pos_cell.json", j(&cell_pos())),
@@ -1236,6 +1245,17 @@ fn find_result_matches_json() {
     assert_eq!(v.matches[0].last_page, Some(0));
     assert_eq!(serde_json::to_value(&v).unwrap(), file);
     assert_eq!(v, find_result());
+}
+
+#[test]
+fn slots_match_json() {
+    let file = stored("doc_slot.json");
+    let v: Vec<SlotAt> = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, slot_stops());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    let a: SlotArgs = serde_json::from_str(r#"{"docId":"d1","from":null,"dir":-1,"empty":true}"#).unwrap();
+    assert_eq!(a, SlotArgs { doc_id: "d1".into(), from: None, dir: -1, empty: true });
+    assert!(serde_json::from_str::<SlotArgs>(r#"{"docId":"d1","from":null,"empty":true}"#).is_err());
 }
 
 #[test]

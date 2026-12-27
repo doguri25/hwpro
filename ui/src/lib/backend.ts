@@ -52,6 +52,7 @@ import {
   type LineEdit,
   type RecEdited,
   type Selection,
+  type SlotAt,
   type TextPos,
   type UpdateStatus,
   type ZoneInfo,
@@ -473,6 +474,7 @@ export function createBackend(): AppBackend {
       call<FindRects>('doc_find_rects', { docId, ranges, pages }),
     docCheck: (docId: DocId) => call<CheckResult>('doc_check', { docId }),
     docMemos: (docId: DocId) => call<DocMemos>('doc_memos', { docId }),
+    docSlot: (docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean) => call<SlotAt | null>('doc_slot', { docId, from, dir, empty }),
     docLinkAt: (docId: DocId, page: number, x: number, y: number) => call<LinkAt | null>('doc_link_at', { docId, page, x, y }),
     docFlush: (docId: DocId) => call<DocSummary>('doc_flush', { docId }),
     // ---- M3f 새 문서 ----

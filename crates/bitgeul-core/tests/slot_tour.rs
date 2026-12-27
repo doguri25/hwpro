@@ -1,0 +1,237 @@
+//! 채울 곳(누름틀) 옮겨 다니기: `doc_slot`.
+//! `cargo test -p bitgeul-core --all-features --test slot_tour`
+#![cfg(feature = "testkit")]
+
+use std::time::Duration;
+
+use bitgeul_core::commands::{dispatch, Core};
+use bitgeul_core::engine::DocEngine;
+use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, SlotAt, TextPos};
+use bitgeul_core::testkit::{box_fixture, form_fixture, paragraph_of, put_margin, put_slot, BoxSpot};
+use rhwp::model::control::Control;
+use rhwp::DocumentCore;
+use serde_json::{json, Value};
+
+fn body(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: vec![] }
+}
+
+fn cell(para: u32, cell: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: vec![CellStep { control: 0, cell, para: 0 }] }
+}
+
+fn at(p: &TextPos, offset: u32) -> TextPos {
+    TextPos { offset, ..p.clone() }
+}
+
+/// `doc`을 두 형식으로 내보내 다시 연 것.
+fn both(mut doc: DocumentCore) -> [DocEngine; 2] {
+    doc.document_mut().sections[0].raw_stream = None;
+    [doc.export_hwp_native(), doc.export_hwpx_native()].map(|o| DocEngine::open(&o.expect("내보내기")).expect("열기"))
+}
+
+fn forms() -> [DocEngine; 2] {
+    [false, true].map(|hwpx| DocEngine::open(&form_fixture(hwpx)).expect("열기"))
+}
+
+fn ask(e: &DocEngine, from: Option<&TextPos>, back: bool, empty: bool) -> Option<SlotAt> {
+    e.slot_from(from, back, empty).expect("채울 곳")
+}
+
+/// 처음(`back`이면 끝)부터 더 갈 곳이 없을 때까지 옮겨 다닌 채울 곳들.
+fn tour(e: &DocEngine, back: bool) -> Vec<SlotAt> {
+    let mut all: Vec<SlotAt> = ask(e, None, back, false).into_iter().collect();
+    while let Some(next) = all.last().and_then(|x| ask(e, Some(&x.end), back, false)).filter(|x| x.moved) {
+        assert!(all.len() < 50, "끝나지 않는다");
+        all.push(next);
+    }
+    all
+}
+
+fn fill(e: &mut DocEngine, p: &TextPos, text: &str) {
+    e.apply(&[EditCmd::InsertText { at: p.clone(), text: text.into() }], 0).expect("채우기");
+}
+
+#[test]
+fn a_form_is_walked_in_the_order_of_the_text() {
+    for mut e in forms() {
+        let first = ask(&e, None, false, true).expect("첫 빈 곳");
+        let want = SlotAt {
+            start: cell(1, 1, 0),
+            end: cell(1, 1, 0),
+            moved: true,
+            guide: "이름을 적으세요".into(),
+            filled: false,
+            index: 1,
+            total: 3,
+            left: 3,
+        };
+        assert_eq!(first, want);
+        let there: Vec<_> = tour(&e, false).into_iter().map(|x| (x.start, x.guide, x.index)).collect();
+        let line = body(3, 4);
+        let want = [(cell(1, 1, 0), "이름을 적으세요", 1), (cell(1, 3, 0), "소속을 적으세요", 2), (line.clone(), "기간을 적으세요", 3)];
+        let want: Vec<_> = want.into_iter().map(|(p, g, i)| (p, g.to_string(), i)).collect();
+        assert_eq!(there, want);
+        let mut back: Vec<_> = tour(&e, true).into_iter().map(|x| (x.start, x.guide, x.index)).collect();
+        back.reverse();
+        assert_eq!(back, want);
+
+        // 값이 든 곳은 값의 범위를 준다. 값의 양 끝과 가운데가 모두 그 안이다.
+        fill(&mut e, &cell(1, 3, 0), "총무과");
+        for o in 0..=3 {
+            let next = ask(&e, Some(&cell(1, 3, o)), false, false).expect("다음");
+            assert_eq!((next.start, next.moved, next.left), (line.clone(), true, 2), "{o}");
+        }
+        let there = ask(&e, Some(&line), true, false).expect("앞");
+        assert_eq!((there.start, there.end, there.filled, there.index), (cell(1, 3, 0), cell(1, 3, 3), true, 2));
+
+        // 끝에서는 지금 있는 곳을 준다.
+        let last = ask(&e, Some(&line), false, false).expect("마지막");
+        assert_eq!((last.start, last.moved, last.index, last.left), (line.clone(), false, 3, 2));
+        let first = ask(&e, Some(&cell(1, 1, 0)), true, false).expect("처음");
+        assert_eq!((first.start, first.moved, first.index), (cell(1, 1, 0), false, 1));
+
+        // 채울 곳 밖에서는 답하지 않는다.
+        for p in [body(0, 0), body(3, 3), body(3, 5), cell(1, 0, 1), cell(1, 5, 0)] {
+            for back in [false, true] {
+                assert_eq!(ask(&e, Some(&p), back, false), None, "{p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_places_are_found_from_anywhere_and_around_the_end() {
+    for mut e in forms() {
+        fill(&mut e, &cell(1, 3, 0), "총무과");
+        let line = body(3, 4);
+        let go = |e: &DocEngine, p: &TextPos, back| ask(e, Some(p), back, true).map(|x| (x.start, x.moved));
+        for (from, next, before) in [
+            (body(0, 0), cell(1, 1, 0), line.clone()),
+            // 표보다 앞인 글 자리.
+            (body(1, 0), cell(1, 1, 0), line.clone()),
+            (cell(1, 0, 2), cell(1, 1, 0), line.clone()),
+            (cell(1, 1, 0), line.clone(), line.clone()),
+            (cell(1, 2, 0), line.clone(), cell(1, 1, 0)),
+            (cell(1, 3, 1), line.clone(), cell(1, 1, 0)),
+            (line.clone(), cell(1, 1, 0), cell(1, 1, 0)),
+            (body(4, 2), cell(1, 1, 0), line.clone()),
+        ] {
+            assert_eq!(go(&e, &from, false), Some((next, true)), "{from:?} 뒤");
+            assert_eq!(go(&e, &from, true), Some((before, true)), "{from:?} 앞");
+        }
+        fill(&mut e, &cell(1, 1, 0), "홍길동");
+        // 하나 남은 곳에 이미 있으면 옮기지 않는다.
+        assert_eq!(go(&e, &line, false), Some((line.clone(), false)));
+        fill(&mut e, &line, "오월");
+        assert_eq!(go(&e, &body(0, 0), false), None);
+        assert_eq!(ask(&e, None, false, true), None);
+        let all = ask(&e, None, false, false).expect("첫 채울 곳");
+        assert_eq!((all.start, all.end, all.left, all.total), (cell(1, 1, 0), cell(1, 1, 3), 0, 3));
+        // 비우면 다시 빈 곳이다.
+        e.apply(&[EditCmd::DeleteRange { from: cell(1, 1, 0), to: cell(1, 1, 3) }], 0).expect("비우기");
+        assert_eq!(ask(&e, None, false, true).map(|x| (x.start, x.left)), Some((cell(1, 1, 0), 1)));
+    }
+}
+
+/// 글상자와 겹친 표까지 문서 차례로 돌고, 커서가 갈 수 없는 곳과 화면에 보이지 않는 틀은 지난다.
+#[test]
+fn boxes_and_tables_inside_are_walked_and_hidden_slots_are_not() {
+    let mut doc = DocumentCore::from_bytes(&box_fixture(false, false)).expect("열기");
+    let table = |doc: &DocumentCore, para: usize| {
+        let p = &doc.document().sections[0].paragraphs[para];
+        p.controls.iter().position(|c| matches!(c, Control::Table(_))).expect("표") as u32
+    };
+    let mut in_cell = cell(5, 1, 0);
+    in_cell.cell[0].control = table(&doc, 5);
+    let plain = BoxSpot::Plain.find(&doc);
+    let mut third = plain.clone();
+    third.cell[0].para = 2;
+    let spots = [
+        (plain.clone(), "글상자"),
+        (third, "글상자의 셋째 문단"),
+        (BoxSpot::GroupFirst.find(&doc), "묶음 하나"),
+        (BoxSpot::GroupSecond.find(&doc), "묶음 둘"),
+        (BoxSpot::TableCell(1).find(&doc), "글상자 안의 표"),
+        (BoxSpot::Inline.find(&doc), "줄 안"),
+        (in_cell, "칸"),
+        (body(6, 0), "본문"),
+    ];
+    for (at, guide) in &spots {
+        put_slot(&mut doc, at, guide, guide);
+    }
+    // 세지 않는 것: 칸 안의 글상자(커서가 가지 않는다), 머리말, 안내문이 없는 빈 틀.
+    let deep = BoxSpot::InCell.find(&doc);
+    let (p, path) = (deep.para as usize, deep.cell.iter().map(|c| (c.control as usize, c.cell as usize, c.para as usize)).collect::<Vec<_>>());
+    doc.insert_click_here_field_at_by_path(0, p, &path, 0, "칸 안의 글상자", "", "", true).expect("누름틀");
+    doc.insert_text_in_cell_by_path(0, p, &path, 0, "칸 안의 글상자").expect("글");
+    let end = paragraph_len(&doc, 4);
+    doc.insert_click_here_field_at(0, 4, end, "", "", "", true).expect("누름틀");
+    put_margin(&mut doc, 0, true, 0, "머리말");
+    for e in both(doc) {
+        let guides: Vec<_> = tour(&e, false).into_iter().map(|x| x.guide).collect();
+        assert_eq!(guides, spots.iter().map(|s| s.1).collect::<Vec<_>>());
+        let first = ask(&e, None, false, false).expect("처음");
+        assert_eq!((first.total, first.left), (spots.len() as u32, spots.len() as u32));
+    }
+}
+
+fn paragraph_len(doc: &DocumentCore, para: u32) -> usize {
+    paragraph_of(doc, &body(para, 0)).text.chars().count()
+}
+
+/// 맞붙은 빈 틀 둘은 커서 자리가 같다. 앞의 것이 차면 뒤의 것도 같은 자리에서 시작하므로 지나간다.
+#[test]
+fn slots_side_by_side_are_one_stop() {
+    let mut doc = DocumentCore::from_bytes(&form_fixture(false)).expect("열기");
+    let end = paragraph_len(&doc, 4) as u32;
+    put_slot(&mut doc, &body(4, end), "성", "성");
+    put_slot(&mut doc, &body(4, end + 1), "이름", "이름");
+    for mut e in both(doc) {
+        let here = body(4, end);
+        assert_eq!(tour(&e, false).len(), 4);
+        let last = ask(&e, Some(&here), false, false).expect("마지막");
+        assert!(!last.moved && last.total == 5 && last.start == here, "{last:?}");
+        fill(&mut e, &here, "홍");
+        let last = ask(&e, Some(&at(&here, end + 1)), false, false).expect("마지막");
+        assert!(!last.moved && last.start == here && last.end == at(&here, end + 1), "{last:?}");
+        assert_eq!(ask(&e, Some(&here), true, false).map(|x| x.start), Some(body(3, 4)));
+    }
+}
+
+/// 물어도 문서와 저장본이 그대로다.
+#[test]
+fn asking_changes_nothing() {
+    for (e, hwpx) in forms().into_iter().zip([false, true]) {
+        let mut e = e;
+        let revision = e.revision();
+        assert_eq!(tour(&e, false).len(), 3);
+        assert_eq!(e.revision(), revision);
+        let snap = e.export_for_save().expect("내보내기");
+        let out = snap.merged().expect("병합");
+        snap.check(&out).expect("검증");
+        assert!(out == form_fixture(hwpx), "저장본이 받은 파일과 다르다");
+    }
+}
+
+#[test]
+fn the_command_answers_and_refuses() {
+    let dir = tempfile::tempdir().expect("임시 폴더");
+    std::fs::write(dir.path().join("form.hwpx"), form_fixture(true)).expect("쓰기");
+    let core = Core::with_fixture_root(dir.path().to_path_buf());
+    let id = dispatch(&core, "doc_open_path", json!({ "path": "form.hwpx" })).expect("열기")["docId"].as_str().expect("번호").to_string();
+    core.docs.wait_settled(&id, Duration::from_secs(60)).expect("다 열림");
+    let ask = |args: Value| dispatch(&core, "doc_slot", args);
+    let v = ask(json!({ "docId": id, "from": null, "dir": 1, "empty": true })).expect("답");
+    let want = json!({ "start": cell(1, 1, 0), "end": cell(1, 1, 0), "moved": true, "guide": "이름을 적으세요", "filled": false, "index": 1, "total": 3, "left": 3 });
+    assert_eq!(v, want);
+    assert_eq!(ask(json!({ "docId": id, "from": body(0, 0), "dir": -1, "empty": false })).expect("답"), Value::Null);
+    for (args, code) in [
+        (json!({ "docId": id, "from": null, "dir": 0, "empty": true }), ErrorCode::BadArgs),
+        (json!({ "docId": id, "from": null, "dir": 2, "empty": true }), ErrorCode::BadArgs),
+        (json!({ "docId": id, "from": body(99, 0), "dir": 1, "empty": true }), ErrorCode::BadPosition),
+        (json!({ "docId": id, "from": body(0, 99), "dir": 1, "empty": false }), ErrorCode::BadPosition),
+    ] {
+        assert_eq!(ask(args.clone()).unwrap_err().code, code, "{args}");
+    }
+}

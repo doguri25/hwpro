@@ -68,6 +68,22 @@ pub(crate) fn first_of(p: &Paragraph, offset: u32, near: impl Fn(&FieldRange) ->
         .map(|r| r.control_idx)
 }
 
+/// 사람이 채울 틀 하나: 글 자리와 안내문.
+pub(super) struct Blank<'a> {
+    pub start: usize,
+    pub end: usize,
+    pub guide: &'a str,
+}
+
+/// `control`이 사람이 채울 틀이면 그것. 표나 그림을 품은 틀(통째로 고르면 그것까지 지워진다)과, 비었는데 안내문이 없어 화면에 보이지 않는 틀은
+/// 아니다.
+pub(super) fn blank(p: &Paragraph, control: usize) -> Option<Blank<'_>> {
+    let (r, f) = slots(p).find(|(r, _)| r.control_idx == control)?;
+    let guide = f.guide_text().unwrap_or_default().trim();
+    let shown = r.inner_slot_count == 0 && !(is_empty(r) && guide.is_empty());
+    shown.then_some(Blank { start: r.start_char_idx, end: r.end_char_idx, guide })
+}
+
 /// `keep`인 틀 가운데 가장 안쪽 것(컨트롤 순번).
 pub(crate) fn innermost_where(p: &Paragraph, keep: impl Fn(&FieldRange) -> bool) -> Option<usize> {
     let mut near: Vec<_> = slots(p).map(|x| x.0).filter(|r| keep(r)).collect();
