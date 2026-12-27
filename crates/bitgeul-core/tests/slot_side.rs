@@ -1,4 +1,4 @@
-//! 각주 번호와 누름틀이 맞붙은 자리: 친 글은 커서가 보이던 쪽에 놓인다.
+//! 각주나 미주의 번호와 누름틀이 맞붙은 자리: 친 글은 커서가 보이던 쪽에 놓인다.
 //!
 //! 번호는 글자로 세지 않고 틀의 표지도 그렇다. 그래서 `가¹[값]`의 번호 앞, 번호 뒤, 값의 처음은 `offset`이 모두 1이고, 번호의 앞뒤만
 //! `Caret.after`로 가린다. 원소 넷(번호, 빈 틀, 찬 틀, 글)을 길이 셋까지 늘어놓은 모든 줄에서, 커서가 설 수 있는 모든 자리에 넣는다.
@@ -80,16 +80,19 @@ fn show(t: &[char]) -> String {
 
 // ---- 문서 ----
 
+/// 줄이 놓이는 곳과 번호의 종류.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Place {
     Body,
     Cell,
+    /// 본문이고, 번호가 각주가 아니라 미주의 것이다.
+    End,
 }
 
 fn para(core: &mut DocumentCore, place: Place, i: usize) -> &mut Paragraph {
     let body = &mut core.document_mut().sections[0].paragraphs;
     match place {
-        Place::Body => &mut body[i],
+        Place::Body | Place::End => &mut body[i],
         Place::Cell => match &mut body[1].controls[0] {
             Control::Table(t) => &mut t.cells[1].paragraphs[i],
             _ => panic!("표"),
@@ -100,7 +103,7 @@ fn para(core: &mut DocumentCore, place: Place, i: usize) -> &mut Paragraph {
 fn at(place: Place, i: usize, offset: usize) -> TextPos {
     let (i, offset) = (i as u32, offset as u32);
     match place {
-        Place::Body => TextPos { section: 0, para: i + 1, offset, cell: vec![] },
+        Place::Body | Place::End => TextPos { section: 0, para: i + 1, offset, cell: vec![] },
         Place::Cell => TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 1, para: i }] },
     }
 }
@@ -153,11 +156,11 @@ fn doc(lines: &[Line], place: Place, hwpx: bool) -> Vec<u8> {
     doc_with(lines, place, hwpx, &[])
 }
 
-/// [`doc`]와 같되, `inside`가 있으면 번호가 각주가 아니라 미주의 것이고 그 미주의 둘째 문단부터가 `inside`다.
+/// [`doc`]와 같되, 번호를 단 각주나 미주의 둘째 문단부터가 `inside`다.
 fn doc_with(lines: &[Line], place: Place, hwpx: bool, inside: &[Line]) -> Vec<u8> {
     let mut e = open(&edit_fixture(EditFixture::Table));
     let core = e.core_mut_for_test();
-    if inside.is_empty() { core.insert_footnote_native(0, 2, 0) } else { core.insert_endnote_native(0, 2, 0) }.expect("각주·미주");
+    if place == Place::End { core.insert_endnote_native(0, 2, 0) } else { core.insert_footnote_native(0, 2, 0) }.expect("각주·미주");
     core.insert_click_here_field_at(0, 2, 1, GUIDE, "", "틀", true).expect("누름틀");
     let (mut base, mut id) = (para(core, Place::Body, 2).clone(), 0);
     let take = |p: &mut Paragraph, f: fn(&Control) -> bool| p.controls.iter().find(|c| f(c)).cloned().expect("본보기");
@@ -175,7 +178,7 @@ fn doc_with(lines: &[Line], place: Place, hwpx: bool, inside: &[Line]) -> Vec<u8
     let end = built(&['끝'], &base, &slot, &note, &mut id);
     let body = &mut core.document_mut().sections[0].paragraphs;
     match place {
-        Place::Body => {
+        Place::Body | Place::End => {
             body.truncate(1);
             body.extend(made);
         }
@@ -194,7 +197,7 @@ fn doc_with(lines: &[Line], place: Place, hwpx: bool, inside: &[Line]) -> Vec<u8
         }
     }
     let mut laid = open(&export(core, hwpx));
-    let first = if place == Place::Body { 1 } else { 0 };
+    let first = if place == Place::Cell { 0 } else { 1 };
     for i in first..first + lines.len() {
         let segs = para(laid.core_mut_for_test(), place, i).line_segs.clone();
         para(core, place, i).line_segs = segs;
@@ -234,9 +237,14 @@ fn save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
 
 // ---- 파일에서 읽은 줄 ----
 
-/// 각주 안의 문단을 뺀 모든 문단의 줄(미주 안의 것은 든다). 안내문은 뺀다.
+/// 각주와 미주 안의 문단을 뺀 모든 문단의 줄. 안내문은 뺀다.
 fn read(o: &[u8]) -> Vec<Line> {
-    let all = if o.starts_with(b"PK") { read_hwpx(o) } else { read_hwp(o) };
+    read_with(o, false)
+}
+
+/// [`read`]와 같되, `ends`면 미주 안의 문단도 든다(미주를 단 줄의 다음 줄부터).
+fn read_with(o: &[u8], ends: bool) -> Vec<Line> {
+    let all = if o.starts_with(b"PK") { read_hwpx(o, ends) } else { read_hwp(o, ends) };
     all.into_iter().map(|t| t.replace(&format!("[{GUIDE}]"), "[]").chars().collect()).collect()
 }
 
@@ -247,7 +255,7 @@ fn place_of(lines: &[Line], o: &[u8]) -> usize {
     all.windows(lines.len()).position(|w| w == lines).unwrap_or_else(|| panic!("받은 파일의 줄 {:?}: {:?}", shown(lines), shown(&all)))
 }
 
-fn read_hwp(o: &[u8]) -> Vec<String> {
+fn read_hwp(o: &[u8], ends: bool) -> Vec<String> {
     let streams = cfb_streams(o).expect("CFB");
     let sec = plain(&streams, "/BodyText/Section0", compressed(&streams).expect("압축")).expect("구역");
     let (mut out, mut note): (Vec<String>, Option<u16>) = (Vec::new(), None);
@@ -273,20 +281,20 @@ fn read_hwp(o: &[u8]) -> Vec<String> {
                     i += if matches!(units[i], 0 | 10 | 13 | 24..) { 1 } else { 8 };
                 }
             }
-            _ if body.starts_with(b"  nf") => note = Some(r.level),
+            _ if body.starts_with(b"  nf") || (!ends && body.starts_with(b"  ne")) => note = Some(r.level),
             _ => {}
         }
     }
     out
 }
 
-fn read_hwpx(o: &[u8]) -> Vec<String> {
+fn read_hwpx(o: &[u8], ends: bool) -> Vec<String> {
     let mut xml = String::new();
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(o)).expect("zip");
     z.by_name("Contents/section0.xml").expect("구역").read_to_string(&mut xml).expect("구역");
     let (mut out, mut open, mut in_note): (Vec<String>, Vec<usize>, bool) = (Vec::new(), Vec::new(), false);
     for tag in xml.split('<') {
-        if tag.starts_with("/hp:footNote") {
+        if tag.starts_with("/hp:footNote") || tag.starts_with("/hp:endNote") {
             in_note = false;
             continue;
         }
@@ -295,11 +303,10 @@ fn read_hwpx(o: &[u8]) -> Vec<String> {
         }
         let mut push = |s: &str| out[*open.last().expect("문단")].push_str(s);
         match tag {
-            _ if tag.starts_with("hp:footNote ") => {
+            _ if tag.starts_with("hp:footNote ") || tag.starts_with("hp:endNote ") => {
                 push("¹");
-                in_note = true;
+                in_note = !(ends && tag.starts_with("hp:endNote "));
             }
-            _ if tag.starts_with("hp:endNote ") => push("¹"),
             _ if tag.starts_with("hp:fieldBegin") => push("["),
             _ if tag.starts_with("hp:fieldEnd") => push("]"),
             _ if tag.starts_with("hp:t>") => push(&tag["hp:t>".len()..]),
@@ -379,13 +386,14 @@ fn carets(t: &[char]) -> Vec<(usize, Option<u32>)> {
 }
 
 /// 형식과 자리.
-fn kinds() -> [(bool, Place); 4] {
-    [(false, Place::Body), (false, Place::Cell), (true, Place::Cell), (true, Place::Body)]
+fn kinds() -> [(bool, Place); 6] {
+    [(false, Place::Body), (false, Place::Cell), (true, Place::Cell), (true, Place::Body), (false, Place::End), (true, Place::End)]
 }
 
-/// 형식과 자리(`share`번째)마다 문서를 반씩 나누어 본다. `BITGEUL_SLOT_ALL`이 있으면 모두 본다.
+/// 형식과 자리(`share`번째)마다 문서를 반씩, 각주와 같은 길을 가는 미주는 넷에 하나씩 나누어 본다. `BITGEUL_SLOT_ALL`이 있으면 모두 본다.
 fn is_mine(share: usize, i: usize) -> bool {
-    std::env::var_os("BITGEUL_SLOT_ALL").is_some() || i % 2 == share % 2
+    let of = if kinds()[share].1 == Place::End { 4 } else { 2 };
+    std::env::var_os("BITGEUL_SLOT_ALL").is_some() || i % of == share % of
 }
 
 /// 형식과 자리마다, 줄마다 `cases`가 주는 일을 모두 한다. 저장한 줄이 바라는 줄인지, 되돌린 저장본이 받은 파일인지, 다시 한 것이 처음 한 것과
@@ -511,7 +519,7 @@ fn text_len(t: &[char]) -> usize {
 /// 본문에서 번호 바로 뒤의 글자와 번호 바로 앞의 마지막 글자는 rhwp가 지우지 못해 막힌다.
 fn cut_is_shut(place: Place, t: &Line, name: &str) -> bool {
     let i: usize = name.split(' ').next().and_then(|i| i.parse().ok()).expect("글자");
-    place == Place::Body && (!notes(t, i).is_empty() || (i + 1 == text_len(t) && !notes(t, i + 1).is_empty()))
+    place != Place::Cell && (!notes(t, i).is_empty() || (i + 1 == text_len(t) && !notes(t, i + 1).is_empty()))
 }
 
 /// 고른 글자를 덮어쓰면 새 글이 그 글자가 있던 자리에 놓인다: 한 요청으로, 지우고 나서 이어 치기로, 조합으로. 번호 앞에서 고르기 시작했으면 번호
@@ -688,7 +696,7 @@ fn new_lines_behind_a_number_are_the_same_as_without_it() {
                     let want: Result<_, String> = run(&plain, bare, None);
                     match (&mine, &want) {
                         (Ok(Ok(a)), Ok(Ok(b))) if a == b => {}
-                        (Ok(Err(why)), Ok(b)) if b.is_err() || (place == Place::Body && why.contains("경계 삭제")) => shut += 1,
+                        (Ok(Err(why)), Ok(b)) if b.is_err() || (place != Place::Cell && why.contains("경계 삭제")) => shut += 1,
                         _ => bad.push(format!("{what}: {mine:?} (번호가 없으면 {want:?})")),
                     }
                 }
@@ -743,7 +751,8 @@ fn overwriting_across_paragraphs_lands_where_the_old_text_began() {
         e.copy_rich(&at(Place::Body, 0, 0), &at(Place::Body, 1, 1)).expect("복사").expect("복사한 것").0.away()
     };
     let (mut all, mut bad) = (0, Vec::new());
-    for (share, (hwpx, place)) in kinds().into_iter().enumerate() {
+    // 번호가 없는 줄들이라 번호의 종류는 가리지 않는다.
+    for (share, (hwpx, place)) in kinds().into_iter().enumerate().filter(|k| k.1.1 != Place::End) {
         // 한 문서에 넷씩: 표 칸이면 줄들이 표 높이 안에 다 들어가야 한다.
         for cases in cases.chunks(4) {
             let lines: Vec<Line> = cases.iter().flat_map(|c| c.0).map(|t| t.chars().collect()).collect();
@@ -802,16 +811,16 @@ fn overwriting_across_paragraphs_lands_where_the_old_text_began() {
     assert!(bad.is_empty(), "{all}가지 가운데 {}가지:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// 미주의 번호 곁과 미주 안의 틀. 미주의 번호는 앞뒤를 가리지 않으므로 그 자리에 틀이 닿으면 어느 쪽이든 틀 안이다. 미주 안에서는 각주처럼 틀을
-/// 따지지 않고 글만 고친다: 글은 친 자리에 있고 틀은 없어지지 않는다.
+/// 미주 안의 틀. 각주처럼 틀을 따지지 않고 글만 고친다: 글은 친 자리에 있고 틀은 없어지지 않는다. 틀 곁의 번호를 단 본문을 고쳐도 미주 안은
+/// 그대로다(번호의 앞뒤는 위의 시험들이 `Place::End`로 본다).
 #[test]
 fn endnotes_beside_and_around_slots() {
     let line = |t: &str| t.chars().collect::<Line>();
     let inside = ["가[김]나", "다[]라"];
-    let beside = [("가¹[]", 1, "가¹[X]"), ("가¹[이박]", 1, "가¹[X이박]"), ("[김]¹나", 1, "[김X]¹나"), ("가¹[]나", 2, "가¹[]나X")];
+    let beside = [("가¹[]", 1, "가X¹[]"), ("가¹[이박]", 1, "가X¹[이박]"), ("[김]¹나", 1, "[김X]¹나"), ("가¹[]나", 2, "가¹[]나X")];
     for (hwpx, (host, offset, want)) in [false, true].into_iter().flat_map(|h| beside.map(|b| (h, b))) {
-        let o = doc_with(&[line(host)], Place::Body, hwpx, &inside.map(line));
-        let first = read(&o).iter().position(|t| show(t) == host).expect("받은 파일의 줄");
+        let o = doc_with(&[line(host)], Place::End, hwpx, &inside.map(line));
+        let first = read_with(&o, true).iter().position(|t| show(t) == host).expect("받은 파일의 줄");
         let control = host[..host.find(NOTE).expect("번호")].matches('[').count() as u32;
         let note = |i: usize, offset: usize| {
             let cell = vec![CellStep { control, cell: 0, para: i as u32 + 1 }];
@@ -825,7 +834,7 @@ fn endnotes_beside_and_around_slots() {
             e.undo(9_000_000).expect("되돌리기").expect("되돌릴 것");
             assert!(save(&mut e).as_deref() == Ok(&o), "{what}: 되돌린 저장본");
             // 본문의 줄, 미주의 첫 문단, 미주의 두 줄.
-            read(&saved)[first..first + 4].iter().map(|t| show(t)).collect()
+            read_with(&saved, true)[first..first + 4].iter().map(|t| show(t)).collect()
         };
         let put = |at: TextPos| EditCmd::InsertText { at, text: "X".into() };
         let got = run(put(at(Place::Body, 0, offset)));
@@ -888,7 +897,7 @@ fn rich_text_behind_a_number_lands_like_plain_text() {
                     let mut bold = String::new();
                     for k in i..=i + grown {
                         let core = h.e.core_mut_for_test();
-                        let p = para(core, place, k + usize::from(place == Place::Body)).clone();
+                        let p = para(core, place, k + usize::from(place != Place::Cell)).clone();
                         let looks = &core.document().doc_info.char_shapes;
                         bold.extend(p.text.chars().enumerate().filter(|(j, c)| *c != ' ' && looks[p.char_shape_id_at(*j).expect("모양") as usize].bold).map(|x| x.1));
                     }

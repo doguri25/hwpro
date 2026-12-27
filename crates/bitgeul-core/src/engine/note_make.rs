@@ -252,7 +252,7 @@ fn host_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Par
 }
 
 /// `pos`의 문단에 달린 컨트롤 `c`의 번호에 앞뒤가 있는가: 각주와, 본문 문단에 바로 달린 미주.
-fn sided(pos: &TextPos, c: &Control) -> bool {
+pub(super) fn sided(pos: &TextPos, c: &Control) -> bool {
     kind_of(c).is_some_and(|k| k == NoteKind::Foot || pos.cell.is_empty())
 }
 
