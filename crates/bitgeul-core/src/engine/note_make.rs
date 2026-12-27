@@ -277,10 +277,20 @@ pub(crate) fn is_endnote_at(core: &DocumentCore, pos: &TextPos, control: u32) ->
     notes_at(core, pos).contains(&control) && host(core, pos).and_then(|p| p.controls.get(control as usize)).and_then(kind_of) == Some(NoteKind::End)
 }
 
-/// 지우기(`DeleteRange`)가 시작하는 자리에 이미 달려 있던 마지막 각주나 미주. 번호 뒤의 글을 지운 커서는 번호 뒤에 남는다.
+/// 지우거나 이은 뒤 커서가 서는 자리에 이미 달려 있던 마지막 각주나 미주. 번호 뒤의 글을 지우거나 번호로 끝나는 문단에 다음 문단을
+/// 이으면(`JoinWithPrevious`) 커서는 번호 뒤에 남는다. 잇는 문단의 컨트롤은 뒤에 붙으므로 순번은 그대로다.
 pub(crate) fn before_cut(core: &DocumentCore, cmd: &EditCmd) -> Option<u32> {
-    let EditCmd::DeleteRange { from, .. } = cmd else { return None };
-    notes_at(core, from).pop()
+    match cmd {
+        EditCmd::DeleteRange { from, .. } => notes_at(core, from).pop(),
+        EditCmd::JoinWithPrevious { at } => {
+            let mut end = at.clone();
+            let para = end.cell.last_mut().map_or(&mut end.para, |s| &mut s.para);
+            *para = para.checked_sub(1)?;
+            end.offset = host(core, &end)?.text.chars().count() as u32;
+            notes_at(core, &end).pop()
+        }
+        _ => None,
+    }
 }
 
 // ---- 번호 세기 ----

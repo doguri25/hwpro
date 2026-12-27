@@ -97,6 +97,16 @@ describe('넣기', () => {
   });
 });
 
+describe('번호 뒤', () => {
+  test('번호로 끝나는 문단에 Backspace로 다음 문단을 이으면 번호 뒤에서 이어 친다', async () => {
+    const { fake, id, s, send, notes } = await setup([END]);
+    await send(right, { kind: 'enter' }, { kind: 'backspace' });
+    expect([fake.textOf(id), s.caret?.pos, s.caret?.after]).toEqual([['가나다', '라마바'], body(0, 2), 100]);
+    await send({ kind: 'type', text: '마' });
+    expect([fake.textOf(id), notes()]).toEqual([['가나마다', '라마바'], [[0, 2, '미주']]]);
+  });
+});
+
 describe('지우기', () => {
   test('번호 바로 뒤 Backspace와 바로 앞 Delete는 미주를 지우고 알린다. 되돌리기 한 번에 돌아온다', async () => {
     for (const back of [true, false]) {

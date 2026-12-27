@@ -239,6 +239,29 @@ describe('번호 뒤에서 하는 다른 일', () => {
     expect(paste.seen()).toEqual(['가나[1]한 줄', '두 줄다', '라마바']);
   });
 
+  test('번호로 끝나는 문단에 Backspace로 다음 문단을 이으면 번호 뒤에서 이어 친다', async () => {
+    const { s, send, seen } = await setup(ONE);
+    await send(move('right'), { kind: 'enter' }, { kind: 'backspace' });
+    expect([seen(), s.caret?.pos, s.caret?.after]).toEqual([['가나[1]다', '라마바'], body(0, 2), 100]);
+    await send({ kind: 'type', text: '마' });
+    expect(seen()).toEqual(['가나[1]마다', '라마바']);
+    // 이은 문단이 번호로 시작하면 커서는 전처럼 그 앞이다.
+    const next = await setup([{ mark: { para: 1, offset: 0 }, paras: ['  하나'] }], body(1, 0));
+    await next.send({ kind: 'backspace' });
+    expect([next.seen(), next.s.caret?.pos, next.s.caret?.after]).toEqual([['가나다[1]라마바'], body(0, 3), undefined]);
+  });
+
+  test('각주가 든 문단을 걸쳐 지우면 각주도 사라지고 뒤 번호가 당겨진다', async () => {
+    const all: FakeNote[] = [[0, 0, '하나'], [0, 2, '둘'], [1, 1, '셋']].map(([para, offset, t]) => ({ mark: { para: Number(para), offset: Number(offset) }, paras: [`  ${t}`] }));
+    const { fake, id, send, seen, notes } = await setup(all, body(0, 1));
+    await send({ kind: 'enter' });
+    expect(seen()).toEqual(['[1]가', '나[2]다', '라[3]마바']);
+    await fake.docEdit(id, [{ kind: 'DeleteRange', from: body(0, 1), to: body(2, 1) }]);
+    expect([seen(), notes()]).toEqual([['[1]가[2]마바'], ['하나', '셋']]);
+    await fake.docUndo(id);
+    expect([seen(), notes()]).toEqual([['[1]가', '나[2]다', '라[3]마바'], ['하나', '둘', '셋']]);
+  });
+
   test('번호 뒤부터 고른 글을 바꿔 쳐도 번호 뒤다', async () => {
     const { send, seen } = await setup(ONE);
     await send(move('right'), { kind: 'move', motion: 'right', extend: true }, { kind: 'type', text: '새' });

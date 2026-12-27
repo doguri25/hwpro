@@ -658,6 +658,36 @@ fn other_edits_right_behind_a_number() {
     }
 }
 
+/// 번호로 끝나는 문단에 Backspace로 다음 문단을 이으면 커서는 번호 뒤다. 거기서 친 글도 번호 뒤에 놓인다.
+#[test]
+fn joining_to_a_paragraph_that_ends_with_a_number_stays_behind_it() {
+    for hwpx in FORMATS {
+        let what = format!("hwpx={hwpx}");
+        let o = three(hwpx);
+        let mut e = open(&o);
+        let (at, next, c) = (body(4, 2), body(5, 0), first(e.core_for_test(), 0, 4));
+        let was: Vec<char> = para(e.core_for_test(), 0, 4).text.chars().collect();
+        // 번호 뒤 Enter(화면이 보내는 묶음) → Backspace → 이어 치기.
+        let gap = EditCmd::DeleteRange { from: at.clone(), to: body(4, 3) };
+        e.apply(&[after(at.clone(), c, " "), EditCmd::SplitParagraph { at: body(4, 3) }, gap, insert(next.clone(), "")], 0).expect("나누기");
+        let r = run(&mut e, EditCmd::JoinWithPrevious { at: next.clone() });
+        assert_eq!((&r.caret.pos, r.caret.after), (&at, Some(c)), "{what}: 번호 뒤");
+        run(&mut e, after(at.clone(), c, "마"));
+        let want: String = was[..2].iter().chain(&['마']).chain(&was[2..]).collect();
+        assert_eq!((para(e.core_for_test(), 0, 4).text.clone(), notes(e.core_for_test())[1].2), (want, 2), "{what}: 이어 친 글");
+        round_trip(&mut e, &what);
+        for _ in 0..3 {
+            undo(&mut e);
+        }
+        assert_eq!(save(&mut e), o, "{what}");
+
+        // 이은 문단이 번호로 시작하고 앞 문단은 글로 끝나면 전처럼 그 앞이다.
+        run(&mut e, EditCmd::SplitParagraph { at: at.clone() });
+        let r = run(&mut e, EditCmd::JoinWithPrevious { at: next });
+        assert_eq!((r.caret.pos, r.caret.after), (at, None), "{what}: 번호 앞");
+    }
+}
+
 /// 고른 글만 지울 때 화면은 그 자리에 빈 넣기를 붙인다(`editor.svelte.ts`의 `clear`). 그래도 커서는 번호 뒤에 남고, 이어 조합한 글도
 /// 번호 뒤에 놓인다.
 #[test]

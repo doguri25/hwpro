@@ -399,6 +399,27 @@ fn text_goes_behind_the_number() {
 }
 
 #[test]
+fn joining_to_a_paragraph_that_ends_with_a_number_stays_behind_it() {
+    for hwpx in FORMATS {
+        let what = format!("hwpx={hwpx}");
+        let o = three(hwpx, 1);
+        let mut e = open(&o);
+        let (at, c) = (body(4, 2), first(&e, 4));
+        let was = para(e.core_for_test(), 4).text.clone();
+        let split = [after(at.clone(), c, " "), EditCmd::SplitParagraph { at: body(4, 3) }, EditCmd::DeleteRange { from: at.clone(), to: body(4, 3) }, insert(body(5, 0), "")];
+        e.apply(&split, 0).expect("나누기");
+        let r = run(&mut e, EditCmd::JoinWithPrevious { at: body(5, 0) });
+        assert_eq!((r.caret.pos, r.caret.after), (at.clone(), Some(c)), "{what}: 번호 뒤");
+        run(&mut e, after(at, c, "마"));
+        let want: String = was.chars().take(2).chain(['마']).chain(was.chars().skip(2)).collect();
+        assert_eq!((para(e.core_for_test(), 4).text.clone(), first(&e, 4)), (want, c), "{what}: 이어 친 글");
+        assert_eq!(notes(&e).iter().find(|n| n.0 && n.1 == 4).unwrap().2, 2, "{what}: 번호의 자리");
+        round_trip(&mut e, &what);
+        all_back(&mut e, &o, &what);
+    }
+}
+
+#[test]
 fn the_caret_stands_on_both_sides_of_an_endnote_number() {
     for hwpx in FORMATS {
         let mut e = open(&three(hwpx, 1));

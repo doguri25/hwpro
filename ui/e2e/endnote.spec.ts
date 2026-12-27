@@ -166,6 +166,45 @@ for (const ext of ['hwp', 'hwpx']) {
   });
 }
 
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: 미주를 넣은 뒤 미주가 든 문단을 걸쳐 지우면 뒤 번호가 당겨지고 저장된다. 번호로 끝나는 문단에 이으면 번호 뒤에서 이어 친다`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `endnote.${ext}`, `endnote-cut-${ext}`);
+    await openForEdit(page, theme, path);
+    const [before, received] = [(await inspectFile(request, path)).sha256, await flat(page)];
+    await clickGlyph(page, '첫');
+    await page.keyboard.press('End');
+    await command(page, '/미주');
+    await expect(band(page)).toHaveText('미주');
+    await page.keyboard.type('Zed');
+    await page.keyboard.press('Escape');
+    await expect(band(page)).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await inspectFile(request, path)).paragraphs.slice(0, 2)).toEqual(['첫째 문단', '']);
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('N');
+    await expect.poll(() => lineOf(page, '첫')).toBe('첫째문단1)N');
+
+    // 첫째 문단 끝부터 셋째 문단까지 고르면 사이의 둘째 문단과 함께 봄 미주가 사라진다.
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Shift+ArrowDown');
+    await page.keyboard.press('Backspace');
+    await expect.poll(() => flat(page)).toContain('1)Zed2)여름미주3)가을미주');
+    await expect.poll(async () => (await inspectFile(request, path)).paragraphs.length).toBe(2);
+    await expect(pillState(page)).toHaveText('저장됨');
+    await shot(page, `endnote-cut-${ext}-${theme}`);
+    const seen = await flat(page);
+    for (let k = 0; k < 6; k++) await page.keyboard.press('Control+z');
+    await expect.poll(() => flat(page)).toBe(received);
+    await expect.poll(async () => (await inspectFile(request, path)).sha256).toBe(before);
+    for (let k = 0; k < 6; k++) await page.keyboard.press('Control+Shift+z');
+    await expect.poll(() => flat(page)).toBe(seen);
+    await expect.poll(async () => (await inspectFile(request, path)).paragraphs.length).toBe(2);
+    await expect(pillState(page)).toHaveText('저장됨');
+    await openForEdit(page, theme, path);
+    await expect.poll(() => flat(page)).toBe(seen);
+  });
+}
+
 test('받은 파일에 미주를 넣었다가 되돌리면 받은 바이트다. 표 칸과 미주 안에서는 넣기 전에 까닭을 말한다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'endnote.hwpx', 'endnote-refused');
   await openForEdit(page, theme, path);

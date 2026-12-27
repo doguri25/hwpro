@@ -263,8 +263,9 @@ const withNotes = (margins: EditModel['margins'], notes: FakeNote[]): NonNullabl
   ...Object.fromEntries(Object.entries(margins ?? {}).filter(([k]) => !isNote(k as Slot))),
   ...Object.fromEntries(notes.map((n, i) => [`note${i}`, n])),
 });
-/** 본문을 고친 뒤 번호가 달린 자리. 번호 자리에 넣은 글은 번호 앞에 들어간다(`InsertTextAfter`는 그 각주까지는 뒤에). */
-function movedMark(mark: FakeMark, i: number, c: EditCmd): FakeMark {
+/** 본문을 고친 뒤 번호가 달린 자리. 번호 자리에 넣은 글은 번호 앞에 들어간다(`InsertTextAfter`는 그 각주까지는 뒤에).
+ *  걸쳐 지운 문단들 사이에 든 번호는 `null`(함께 사라진다). `paras`는 고치기 전의 문단들이다. */
+function movedMark(mark: FakeMark, i: number, c: EditCmd, paras: string[]): FakeMark | null {
   const { para, offset } = mark;
   if (mark.cell) return mark;
   if (c.kind === 'InsertText' || c.kind === 'InsertTextAfter') {
@@ -272,9 +273,18 @@ function movedMark(mark: FakeMark, i: number, c: EditCmd): FakeMark {
     return stays ? mark : { para, offset: offset + cpLen(c.text) };
   }
   if (c.kind === 'SplitParagraph') return para < c.at.para || (para === c.at.para && offset < c.at.offset) ? mark : para > c.at.para ? { para: para + 1, offset } : { para: para + 1, offset: offset - c.at.offset };
+  if (c.kind === 'JoinWithPrevious' && c.at.para > 0 && para >= c.at.para) return { para: para - 1, offset: para === c.at.para ? cpLen(paras[para - 1]) + offset : offset };
   if (c.kind === 'DeleteRange' && c.from.para === c.to.para) return para !== c.from.para || offset <= c.from.offset ? mark : { para, offset: Math.max(c.from.offset, offset - (c.to.offset - c.from.offset)) };
+  if (c.kind === 'DeleteRange' && para >= c.from.para) {
+    if (para === c.from.para) return { para, offset: Math.min(offset, c.from.offset) };
+    if (para < c.to.para) return null;
+    return para === c.to.para ? { para: c.from.para, offset: c.from.offset + Math.max(0, offset - c.to.offset) } : { para: para - (c.to.para - c.from.para), offset };
+  }
   return mark;
 }
+/** 지우거나 이은 뒤 커서가 설 자리(고치기 전의 자리로). 거기 달린 번호가 있으면 커서는 그 뒤다(핵심부의 `before_cut`). */
+const cutSpot = (c: EditCmd, paras: string[]): FakeMark | null =>
+  c.kind === 'DeleteRange' ? c.from : c.kind === 'JoinWithPrevious' && c.at.para > 0 ? { para: c.at.para - 1, offset: cpLen(paras[c.at.para - 1]) } : null;
 /** 번호 앞의 자리면 번호 뒤. `p`는 그 문단 목록의 자리다. */
 const afterNumber = (s: Slot | null, p: TextPos): TextPos => (isNote(s) && p.para === 0 ? at0(0, Math.max(p.offset, FAKE_NOTE_START)) : p);
 const slotKind = (s: MarginSlot | CellSlot): MarginKind => (s.startsWith('header') ? 'header' : 'footer');
@@ -3146,17 +3156,22 @@ export class FakeBackend implements AppBackend {
       // 지운 자리에 붙은 빈 넣기는 번호의 같은 쪽에 남는다(핵심부와 같다).
       const goesOn = c.kind === 'InsertText' && c.text === '' && c.at.para === caret.para && c.at.offset === caret.offset && JSON.stringify(c.at.cell) === JSON.stringify(caret.cell);
       if (!goesOn) {
-        const cut = c.kind === 'DeleteRange' ? notes.findLastIndex((n) => n.mark.para === c.from.para && n.mark.offset === c.from.offset) : -1;
+        const spot = cutSpot(c, work.paras);
+        const cut = spot ? notes.findLastIndex((n) => n.mark.para === spot.para && n.mark.offset === spot.offset) : -1;
         side = cut < 0 ? undefined : NOTE_CONTROL + cut;
       }
       // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
       const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;
+      const paras = [...work.paras];
       caret = this.applyCmd(work, own, locks, (name) => store?.get(name));
-      notes = notes.map((n, i) => ({ ...n, mark: movedMark(n.mark, i, c) }));
+      notes = notes.flatMap((n, i) => {
+        const mark = movedMark(n.mark, i, c, paras);
+        return mark ? [{ ...n, mark }] : [];
+      });
     }
     if (work.shut === cmds.length) throw fail('PART_LOCKED');
     rich?.lay(work, (p) => p);
-    const margins = notes.length > 0 ? { before: m.margins, after: withNotes(m.margins, notes) } : undefined;
+    const margins = notesIn(m.margins).length > 0 ? { before: m.margins, after: withNotes(m.margins, notes) } : undefined;
     // 여기까지 오류가 없었다: 이제 조합 칸을 비우고 반영한다(수정 번호는 요청 하나에 1).
     const cleared = this.clearCompose(m);
     m.fonts = work.fonts;
