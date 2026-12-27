@@ -1,5 +1,5 @@
 // 바뀐 곳 보기: 저장 상태를 누르거나 `/바뀐 곳`. 견줌은 진짜 핵심부가 받은 원본과 한다.
-import { cmd, editBox, expect, openForEdit, test, workCopy } from './fixtures';
+import { cmd, editBox, expect, openForEdit, test, workCopy, SAVED_PILL } from './fixtures';
 import type { Page } from '@playwright/test';
 
 const shot = async (page: Page, name: string) => {
@@ -30,7 +30,7 @@ test('바뀐 곳: 원본 그대로, 고친 뒤 하나씩 옮기고 Esc로 닫는
   await editBox(page).pressSequentially('Q');
   // 알약의 "저장됨"은 앞 상태일 수 있다: 파일에 담길 때까지 본다.
   await expect.poll(async () => (await cmd<{ paragraphs: string[] }>(request, 'dev_inspect_file', { path })).paragraphs.join('')).toContain('Q');
-  await expect(state(page)).toHaveText('저장됨');
+  await expect(state(page)).toHaveText(SAVED_PILL);
   await state(page).click();
   await expect(changes(page)).toContainText('나머지 글은 원본 그대로');
   await expect(changes(page)).toContainText('모양만 바꾼 곳');

@@ -22,6 +22,7 @@ export class RenderQueue {
   private wantedSet = new Set<number>();
   private keep = KEEP_SVG_PAGES; // 보관 한도: 원하는 쪽 수(보이는 쪽 포함)보다 작아지지 않는다
   private inFlight = new Set<number>();
+  /** 이 수정 번호에서 그리지 못한 쪽. 문서가 바뀌면 다시 묻는다: 없어졌던 쪽이 다시 생기기도 한다. */
   private failed = new Set<number>();
   /** 쪽마다 지금 붙든(그린) 그림의 수정 번호. 보관에서 버려도 남겨 낡은 응답을 가린다. */
   private drawn = new Map<number, number>();
@@ -34,6 +35,8 @@ export class RenderQueue {
     private fetchPage: (page: number) => Promise<PageSvg>,
     private onReady: (page: number, node: SVGSVGElement, rev: number) => void,
     private onError: (page: number, e: BackendError) => void,
+    /** 그린 수정 번호. 이제 원하지 않는 쪽이어서 `onReady`를 부르지 않을 때도 알린다. */
+    private onDrawn: (page: number, rev: number) => void = () => {},
   ) {}
 
   /** 우선순위 순(보이는 쪽 먼저). 목록에 없는 대기 요청은 버린다(이미 보낸 것은 끝나면 캐시만 한다). */
@@ -67,6 +70,7 @@ export class RenderQueue {
   invalidateAll(rev: number): void {
     if (this.disposed || rev <= this.targetRev) return;
     this.targetRev = rev;
+    this.failed.clear();
     for (const p of this.cache.keys()) this.stale.add(p);
     this.pump();
   }
@@ -100,9 +104,15 @@ export class RenderQueue {
 
   private start(page: number): void {
     this.inFlight.add(page);
+    const rev = this.targetRev;
     new Promise<PageSvg>((resolve) => resolve(this.fetchPage(page))).then(
       (res) => this.arrived(page, res),
-      (e) => this.fail(page, toBackendError(e)),
+      (e) => {
+        if (rev === this.targetRev) return this.fail(page, toBackendError(e));
+        // 묻는 사이 문서가 또 바뀌었다: 옛 문서의 거절이라 다시 묻는다.
+        this.inFlight.delete(page);
+        this.pump();
+      },
     );
   }
 
@@ -128,6 +138,7 @@ export class RenderQueue {
     if (res.rev >= this.targetRev) this.stale.delete(page);
     else this.stale.add(page);
     this.evict();
+    this.onDrawn(page, res.rev);
     if (this.wantedSet.has(page)) this.onReady(page, out.node, res.rev);
     this.pump();
   }

@@ -270,6 +270,20 @@ describe('table routes', () => {
     ]);
   });
 
+  test('마지막 칸의 Tab이 줄을 넣는 동안 친 글은 옛 칸에 보이지 않는다', async () => {
+    const { host, editor, box, fake } = await setup();
+    await editor.caretAt(box(2, 2).start);
+    const row = holdAnswer(fake, 'docEdit');
+    const tab = tableKey(host, { kind: 'nextCell' }) as Promise<void>;
+    editor.dispatch({ kind: 'type', text: 'Z' });
+    await row.asked;
+    expect(editor.preview).toBe('');
+    row.free();
+    await tab;
+    await editor.idle();
+    expect(editor.preview).toBe('Z');
+  });
+
   test('ctrl+enter pressed while the row insert is still flying inserts below the new row (table list late)', async () => {
     const { host, editor, tables, box, edits, t, fake } = await setup();
     await editor.caretAt(box(2, 2).start);

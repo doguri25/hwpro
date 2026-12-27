@@ -549,6 +549,182 @@ describe('EditorSession', () => {
     expect(s.overlayCaret).toEqual(s.caret!.rect);
   });
 
+  describe('커서가 새로 놓이는 동안 친 글', () => {
+    const long = Array.from({ length: 60 }, (_, i) => `p${i}`); // 한 쪽에 20문단: 세 쪽
+    async function atStart(latency: number) {
+      const t = setup(long, latency, () => 0);
+      t.s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+      await t.s.idle();
+      return { ...t, start: t.s.caret!.rect! };
+    }
+    /** 셋째 쪽 첫 줄을 누른다. */
+    const far = (s: EditorSession) => s.dispatch({ kind: 'place', page: 2, x: FAKE_MODEL.originX + 1, y: FAKE_MODEL.originY + 5, extend: false });
+
+    // 옛 자리에 미리 보이면 화면이 그 자리를 따라가고, 글이 든 쪽은 화면 밖이라 그려지지 않아 끝내 돌아오지 않는다(`/쪽 3` 뒤에 바로 친 글).
+    for (const [name, go] of [
+      ['누르기', far],
+      ['문서 끝으로', (s: EditorSession) => s.dispatch({ kind: 'move', motion: 'docEnd', extend: false })],
+    ] as const)
+      for (const kind of ['type', 'compose'] as const)
+        test(`${name} 뒤의 ${kind === 'type' ? '글쇠' : '조합'}는 옛 자리에 보이지 않고 놓인 뒤 그 자리에 보인다`, async () => {
+          const { s, fake, start } = await atStart(30);
+          const seen: string[] = [];
+          const stop = $effect.root(() => {
+            $effect(() => void seen.push(`${s.preview}@${s.overlayCaret?.page}`));
+          });
+          go(s);
+          s.dispatch({ kind, text: '가' });
+          flushSync();
+          expect(s.preview).toBe('');
+          expect(s.overlayCaret).toEqual(start);
+          const answer = holdAnswer(fake, kind === 'type' ? 'docEdit' : 'docCompose');
+          await answer.asked;
+          flushSync();
+          // 놓였고 글의 답은 아직이다: 새 자리에 미리 보인다.
+          expect(s.preview).toBe('가');
+          expect(s.overlayCaret?.page).toBe(2);
+          answer.free();
+          await s.idle();
+          flushSync();
+          s.setPaperRevision(2, s.revision);
+          expect(s.preview).toBe('');
+          expect(s.overlayCaret).toEqual(s.caret!.rect);
+          expect(seen.filter((x) => x.startsWith('가') && !x.endsWith('@2'))).toEqual([]);
+          stop();
+        });
+
+    const leftOf = (s: EditorSession) => s.leftRuns.map((r) => [r.text, r.at.page]);
+
+    test('아직 안 그려진 글을 두고 다른 쪽으로 가면 그 글은 제자리에 남고, 커서와 새 글은 새 자리에 보인다', async () => {
+      const { s } = await atStart(0);
+      s.dispatch({ kind: 'type', text: '가' });
+      await s.idle();
+      expect(s.preview).toBe('가');
+      far(s);
+      await s.idle();
+      // 첫 쪽은 화면 밖으로 나가 다시 그려지지 않을 수 있다: 그 글이 커서를 붙들지 않는다. 보이는 쪽이면 그려질 때까지 남는다.
+      expect([s.preview, s.overlayCaret?.page, leftOf(s)]).toEqual(['', 2, [['가', 0]]]);
+      s.dispatch({ kind: 'type', text: '나' });
+      expect([s.preview, s.overlayCaret?.page]).toEqual(['나', 2]);
+      await s.idle();
+      s.setPaperRevision(2, s.revision);
+      expect([s.preview, leftOf(s)]).toEqual(['', [['가', 0]]]);
+      s.setPaperRevision(0, s.revision);
+      expect(leftOf(s)).toEqual([]);
+    });
+
+    test('다음 쪽으로 넘친 글자를 지워 그 쪽이 없어져도, 떠난 글은 보이던 쪽이 그려지면 빠진다', async () => {
+      const { s, fake } = await atStart(0);
+      const edit = fake.docEdit.bind(fake);
+      // 친 글자가 줄을 넘겨 커서는 다음 쪽에 선다.
+      fake.docEdit = async (...a) => {
+        const r = await edit(...a);
+        return { ...r, caret: { ...r.caret, rect: { ...r.caret.rect!, page: 1 } } };
+      };
+      s.dispatch({ kind: 'type', text: '가' });
+      await s.idle();
+      fake.docEdit = edit;
+      s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+      await s.idle();
+      expect(leftOf(s)).toEqual([['가', 0]]);
+      s.setPaperRevision(0, s.revision);
+      expect(leftOf(s)).toEqual([]);
+    });
+
+    test('같은 쪽에서 옮긴 뒤 친 글도 새 자리에 보이고, 앞서 친 글은 그려질 때까지 제자리에 남는다', async () => {
+      const { s, start } = await atStart(0);
+      s.dispatch({ kind: 'type', text: '()' });
+      await s.idle();
+      s.dispatch({ kind: 'move', motion: 'left', extend: false });
+      s.dispatch({ kind: 'type', text: 'a' });
+      const inside = { ...start, x: start.x + FAKE_MODEL.charWidth };
+      await s.idle();
+      expect([s.preview, s.overlayCaret]).toEqual(['a', inside]);
+      expect(s.leftRuns).toEqual([{ at: start, text: '()' }]);
+      s.setPaperRevision(0, s.revision);
+      expect([s.preview, s.leftRuns, s.overlayCaret]).toEqual(['', [], s.caret!.rect]);
+    });
+
+    test('커서를 옮기지 않는 일(복사)은 미리 보이는 글을 건드리지 않는다', async () => {
+      const { s, start } = await atStart(0);
+      s.dispatch({ kind: 'type', text: '가' });
+      s.dispatch({ kind: 'probe', done: () => {} });
+      s.dispatch({ kind: 'type', text: '나' });
+      await s.idle();
+      expect([s.preview, s.overlayCaret, s.leftRuns]).toEqual(['가나', start, []]);
+    });
+
+    test.each<[string, (s: EditorSession) => void]>([
+      ['글쇠', (s) => s.dispatch({ kind: 'type', text: 'x' })],
+      ['Enter', (s) => s.dispatch({ kind: 'enter' })],
+    ])('여러 쪽을 골라 %s로 갈아 치고 답이 오기 전에 친 글은 고른 끝이 아니라 커서에 보인다', async (_, first) => {
+      const { s, fake } = await atStart(0);
+      s.dispatch({ kind: 'extendTo', page: 2, x: FAKE_MODEL.originX + 1, y: FAKE_MODEL.originY + 5 });
+      await s.idle();
+      expect(s.caret!.rect!.page).toBe(2);
+      const answer = holdAnswer(fake, 'docEdit');
+      first(s);
+      await answer.asked;
+      s.dispatch({ kind: 'type', text: 'y' });
+      answer.free();
+      await s.idle();
+      expect([s.preview, s.overlayCaret?.page]).toEqual(['y', 0]);
+    });
+
+    test('느린 문서에서 고른 글 위에 조합한 글은 고른 글의 처음에 보인다', async () => {
+      const { s, fake } = setup(['hello'], 60);
+      place(s, 0, 0);
+      await s.idle();
+      const start = s.caret!.rect!;
+      s.dispatch({ kind: 'extendTo', page: 0, x: FAKE_MODEL.originX + 31, y: FAKE_MODEL.originY + 5 });
+      await s.idle();
+      expect(s.overlayCaret).not.toEqual(start);
+      s.dispatch({ kind: 'compose', text: 'ㅎ' });
+      await s.idle();
+      expect(fake.calls.some((c) => c.name === 'doc_compose')).toBe(false);
+      s.setPaperRevision(0, s.revision);
+      expect([s.preview, s.overlayCaret]).toEqual(['ㅎ', start]);
+    });
+
+    test('커서를 옮기는 제 차례의 일(표 Tab)을 기다리는 글도 옛 자리에 보이지 않는다', async () => {
+      const { s } = await atStart(0);
+      const gate = Promise.withResolvers<void>();
+      const turn = s.inTurn(() => gate.promise, () => void s.caretAt(pos(3, 0)), { moves: true });
+      s.dispatch({ kind: 'type', text: '가' });
+      expect(s.preview).toBe('');
+      gate.resolve();
+      await turn;
+      await s.idle();
+      expect([s.preview, s.caret!.pos]).toEqual(['가', pos(3, 1)]);
+      expect(s.overlayCaret?.y).toBeGreaterThan(FAKE_MODEL.originY);
+    });
+
+    test('되돌리기가 커서를 다른 쪽으로 옮긴 뒤에 친 글도 새 자리에 보인다', async () => {
+      const { s } = await atStart(0);
+      far(s);
+      s.dispatch({ kind: 'type', text: '가' });
+      await s.idle();
+      s.setPaperRevision(2, s.revision);
+      s.dispatch({ kind: 'move', motion: 'docStart', extend: false });
+      await s.idle();
+      s.dispatch({ kind: 'undo' });
+      s.dispatch({ kind: 'type', text: '나' });
+      await s.idle();
+      expect([s.preview, s.overlayCaret?.page]).toEqual(['나', 2]);
+    });
+
+    test('누르기 앞에 친 글은 답을 기다리는 동안에도 그대로 보인다', async () => {
+      const { s, start } = await atStart(30);
+      s.dispatch({ kind: 'type', text: '가' });
+      far(s);
+      s.dispatch({ kind: 'type', text: '나' });
+      expect(s.preview).toBe('가');
+      expect(s.overlayCaret).toEqual(start);
+      await s.idle();
+      expect([s.preview, s.overlayCaret?.page]).toEqual(['나', 2]);
+    });
+  });
+
   test('종이에 그려진 조합 글을 고쳐 쓰는 동안에는 새 글을 그 글의 처음 자리에 덮어 보인다', async () => {
     const { s } = setup(['ab'], 0);
     place(s, 0, 1);

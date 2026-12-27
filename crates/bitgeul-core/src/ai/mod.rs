@@ -1,8 +1,9 @@
-//! AI 도움(첫 바퀴 D2): 고른 글을 "이렇게 고쳐 달라"고 보내고 **제안**만 받아 검증한다.
+//! AI 도움(첫 바퀴 D2): 고칠 글을 "이렇게 고쳐 달라"고 보내고 **제안**만 받아 검증한다.
 //!
-//! 흐름(기술문서 "AI 계층"): 고른 문단과 앞뒤 한 문단에 번호표를 붙인다([`context`]) → 개인정보를 자리표로
-//! 가린다([`mask`]) → Claude Messages API로 보낸다([`request`], 네트워크는 `crate::net`만) → 답의 자리표를
-//! 되돌리고 번호표·`find`를 검증한다([`validate`]) → 바뀐 글자만 뽑는다([`edits`]) → [`SuggestResp`].
+//! 흐름(기술문서 "AI 계층"): 고른 문단과 앞뒤 한 문단, 고르지 않았으면 요청 말로 추린 문단([`pick`])에 번호표를 붙인다
+//! ([`context`]) → 개인정보를 자리표로 가린다([`mask`]) → 여기까지를 한 벌로 묶어 화면에 보인다([`ready`]) → 그 한 벌을 그대로
+//! Claude Messages API로 보낸다([`request`], 네트워크는 `crate::net`만) → 답의 자리표를 되돌리고 번호표·`find`를 검증한다
+//! ([`validate`]) → 바뀐 글자만 뽑는다([`edits`]) → [`SuggestResp`].
 //! 이 모듈은 **문서를 고치지 않는다.** 제안을 받아 `ReplaceRange` 묶음으로 바꿔 반영하는 일은 다음 과제(D3)다.
 //!
 //! 제공자는 [`AiProvider`] 트레잇 하나로 다룬다: 실제 [`ClaudeProvider`], 시험·개발 서버용 `fake::FakeProvider`(testkit).
@@ -15,6 +16,9 @@ pub mod edits;
 #[cfg(any(test, feature = "testkit", debug_assertions))]
 pub mod fake;
 pub mod mask;
+pub mod off;
+pub mod pick;
+pub mod ready;
 pub mod request;
 pub mod summary;
 pub mod validate;
@@ -26,11 +30,12 @@ use serde::{Deserialize, Serialize};
 use crate::protocol::{ErrorCode, TextPos};
 
 pub use context::ParaRef;
+pub use ready::{AiPart, AiPrepared, PartRole, Ready};
 pub use request::ClaudeProvider;
 pub use summary::{SummaryReq, SummaryResp};
 
 /// 문단 하나의 글. `text`는 `TextPos::offset`과 같은 단위의 글이어야 한다:
-/// **컨트롤을 뺀 문단 글**(유니코드 스칼라 순번이 곧 offset). D3의 `DocManager::ai_context`가 만든다.
+/// **컨트롤을 뺀 문단 글**(유니코드 스칼라 순번이 곧 offset). `session::ai_prep`이 만든다.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParaText {
@@ -152,8 +157,18 @@ impl std::fmt::Debug for SuggestResp {
 
 /// AI 제공자. 실패는 `ErrorCode`뿐이다(키·문서 글·응답 원문을 싣지 않는다).
 pub trait AiProvider: Send + Sync {
-    /// 고른 글을 고치는 제안을 받는다. 네트워크가 필요한 제공자는 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
-    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode>;
+    /// 짜 둔 한 벌을 그대로 보내고 제안을 받는다. 네트워크가 필요한 제공자는 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
+    fn send(&self, ready: &Ready) -> Result<SuggestResp, ErrorCode>;
+
+    /// 고른 글로 한 벌을 짜서 보낸다.
+    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+        self.send(&Ready::selected(req, false)?)
+    }
+
+    /// 보낼 키가 있는가. 운영체제가 사람에게 물어야만 알 수 있으면 `None`(묻지 않는다).
+    fn has_key(&self) -> Option<bool> {
+        Some(true)
+    }
 
     /// 받아 적은 글을 요약한다(소리는 보내지 않는다). 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode>;
@@ -193,27 +208,10 @@ impl std::fmt::Debug for Prompt {
     }
 }
 
-/// 모든 제공자가 거치는 길: 문맥 고르기 → 가림 → `ask`(모델의 답 글을 돌려준다) → 검증.
-/// `ask`는 문맥이 올바를 때만 불리고, 둘째 인자는 고른 글의 글자 수다(잠긴 문단은 빼고).
-pub fn pipeline(
-    req: &SuggestReq,
-    ask: impl FnOnce(&Prompt, usize) -> Result<String, ErrorCode>,
-) -> Result<SuggestResp, ErrorCode> {
-    let ctx = context::build(&req.paras, &req.from, &req.to)?;
-    // 문단 글, 고른 글, 사용자의 말을 한 대응표로 가린다(같은 값은 같은 자리표).
-    let mut sources: Vec<&str> = ctx.sent.iter().map(|s| s.text.as_str()).collect();
-    let selected = ctx.selected_text();
-    sources.push(&selected);
-    sources.push(&req.prompt);
-    let (mut masked, mapping) = mask::apply_all(&sources);
-    let masked_prompt = masked.pop().unwrap_or_default();
-    let masked_sel = masked.pop().unwrap_or_default();
-    let prompt = Prompt {
-        system: context::SYSTEM,
-        user: context::render(&ctx, &masked, &masked_sel, &masked_prompt),
-    };
-    let answer = ask(&prompt, selected.chars().count())?;
-    let validate::Checked { changes, note, dropped, more } = validate::check(&answer, &ctx, &mapping)?;
+/// 모든 제공자가 거치는 길: 짜 둔 지시문을 `ask`에 준다(모델의 답 글을 돌려준다) → 검증. 둘째 인자는 고칠 수 있는 글의 글자 수다.
+pub fn pipeline(ready: &Ready, ask: impl FnOnce(&Prompt, usize) -> Result<String, ErrorCode>) -> Result<SuggestResp, ErrorCode> {
+    let answer = ask(ready.prompt(), ready.size())?;
+    let validate::Checked { changes, note, dropped, more } = validate::check(&answer, ready.context(), ready.mapping())?;
     Ok(SuggestResp { id: next_id(), changes, note, dropped, more })
 }
 

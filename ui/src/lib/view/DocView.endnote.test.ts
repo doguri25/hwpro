@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { FakeBackend, FAKE_MODEL, type FakeNote } from '../backend.fake';
 import type { DocTab } from '../docs/docs.svelte';
+import type { CaretRect, TextPos } from '../protocol';
 import { ENDNOTE_TEXT } from '../edit/zoneText';
 import { FormatSession } from '../format/formatSession.svelte';
 import DocView from './DocView.svelte';
@@ -125,6 +126,36 @@ test('/미주는 커서 자리에 넣고 그 안에 선다. Esc 뒤의 첫 글�
   await h.press(...NOTE);
   expect(await h.view.endnote('drop')).toBe(true);
   expect([h.editor.caret?.pos, h.band(), h.fake.notesOf(h.id)]).toEqual([body(1, 2), [], []]);
+});
+
+test('/미주로 문서 끝에 새 쪽이 생기면 쪽 목록이 늦게 와도 화면이 그 미주로 간다', async () => {
+  const h = await setup({}, Array.from({ length: 2 * FAKE_MODEL.parasPerPage }, (_, i) => `글${i}`));
+  h.fake.setNotes(h.id, []);
+  // 미주가 있으면 마지막 쪽 뒤에 미주만의 쪽이 하나 더 있다.
+  const inner = h.fake as unknown as { pagesOf(e: unknown): object[]; anyRect(m: unknown, pos: TextPos): CaretRect | null };
+  const [real, rect] = [inner.pagesOf.bind(h.fake), inner.anyRect.bind(h.fake)];
+  inner.anyRect = (m, pos) => {
+    const r = rect(m, pos);
+    return r && pos.cell.length > 0 ? { ...r, page: 2 } : r;
+  };
+  inner.pagesOf = (e) => {
+    const pages = real(e);
+    return h.fake.notesOf(h.id).length > 0 ? [...pages, { ...pages[pages.length - 1], index: pages.length }] : pages;
+  };
+  const list = h.fake.docPages.bind(h.fake);
+  h.fake.docPages = async (id) => {
+    await new Promise((r) => setTimeout(r, 30));
+    return list(id);
+  };
+  await h.press(FAKE_MODEL.originX + 11, FAKE_MODEL.originY + 5);
+  expect(await h.view.endnote('make')).toBe(true);
+  await h.settle(60);
+  expect([h.editor.zoneKind, h.editor.caretRect?.page]).toEqual(['endnote', 2]);
+  const tops = [...document.querySelectorAll<HTMLElement>('.slot')].map((el) => parseFloat(el.style.top));
+  expect(h.scroller.scrollTop + VIEW.height).toBeGreaterThan(Math.max(...tops) + FAKE_MODEL.originY);
+  expect(h.scroller.scrollTop).toBeGreaterThan(FAKE_MODEL.pageHeight);
+  await h.typed('끝주');
+  expect([h.text(), h.fake.textOf(h.id)[0]]).toEqual([['  끝주'], '글0']);
 });
 
 test('안 되는 명령은 미주의 말로 까닭을 말한다', async () => {

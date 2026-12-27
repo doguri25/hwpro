@@ -36,3 +36,37 @@ test('pdf_card_enter_exports_beside', async ({ page, request, theme }) => {
   await cmd(request, 'dev_alter_file', { path: pdf, op: 'remove' }).catch(() => {});
   expect(await fileExists(request, pdf)).toBe(false); // 확인 방법이 헛돌지 않는다는 반대 확인
 });
+
+test('the print card grays duplex, and a silent printer service closes it with a note', async ({ page, request, theme }) => {
+  const printers = [{ name: 'Office_Laser', isDefault: true, duplex: false }, { name: 'Color_Inkjet', isDefault: false, duplex: true }];
+  const headers = { 'access-control-allow-origin': '*' };
+  const answer = (body: unknown) => ({ status: 200, contentType: 'application/json', headers, body: JSON.stringify(body) });
+  const failure = (code: string, message: string) => ({ status: 400, contentType: 'application/json', headers, body: JSON.stringify({ error: { code, message } }) });
+  let silent = false;
+  await page.route(`${DEV_URL}/cmd/print_list`, (r) =>
+    r.fulfill(silent ? failure('PRINTER_SILENT', '프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.') : answer({ printers })));
+  await page.route(`${DEV_URL}/cmd/print_duplex`, (r) => {
+    const name = (r.request().postDataJSON() as { printer: string }).printer;
+    return r.fulfill(answer({ duplex: printers.find((p) => p.name === name)?.duplex ?? null, duplexNone: false }));
+  });
+  await page.route(`${DEV_URL}/cmd/doc_print`, (r) =>
+    r.fulfill(failure('PRINT_UNSURE', '프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.')));
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `print-silent-${theme}`));
+  await bar(page).fill('/인쇄');
+  await bar(page).press('Enter');
+  const card = page.getByTestId('print-card');
+  await expect(card.getByRole('checkbox')).toBeDisabled();
+  await expect(card.getByTestId('print-duplex-why')).toHaveText('이 프린터는 양면을 지원하지 않습니다.');
+  await card.getByRole('combobox').selectOption('Color_Inkjet');
+  await expect(card.getByRole('checkbox')).toBeEnabled();
+  await card.locator('#print-copies').press('Enter');
+  await expect(card).toBeHidden();
+  await expect(note(page)).toHaveText('프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.');
+  silent = true;
+  await bar(page).fill('/인쇄');
+  await bar(page).press('Enter');
+  // 보냈는지 모른다는 글은 바로 다음 알림 뒤에도 이어 보인다.
+  await expect(note(page)).toContainText('프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.');
+  await expect(note(page)).toContainText('보냈는지 알 수 없습니다');
+  await expect(card).toBeHidden();
+});

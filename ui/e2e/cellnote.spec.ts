@@ -1,7 +1,7 @@
 // 표 칸에 달린 각주(M5 15절): 쪽 아래의 그 각주를 눌러 글과 모양을 고치고, Esc로 칸 안의 번호 뒤에 돌아오고, 칸에 각주를 넣고 지운다.
 // 문서는 `testkit::cell_note_fixture`: 2×2 표의 칸 글 "칸1"~"칸4"(칸1 안에 "안칸" 표). 각주 1 본문, 2 안쪽 표의 칸, 3 칸2, 4 칸4, 5 본문.
 import type { Page } from '@playwright/test';
-import { clickGlyph, editBox, expect, inspectFile, lineOf, notice, openForEdit, paperCells, paperText, pillState, savedFormat, settled, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, inspectFile, lineOf, notice, openForEdit, paperCells, paperText, pillState, savedFormat, settled, test, workCopy, SAVED_PILL } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
 const band = (page: Page) => page.getByTestId('note-band');
@@ -57,7 +57,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.type('Q');
     await expect.poll(() => cells34(page)).toMatch(/^칸3칸4\D?Q4$/);
     expect(await paperCells(page)).toBe(cells);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const step = [{ control: 0, cell: 3, para: 0 }, { control: 0, cell: 0, para: 1 }];
     const saved = () => savedFormat(request, path, { para: 1, offset: 0, cell: step }, { para: 1, offset: 4, cell: step }).then((f) => f.chars.bold);
     await expect.poll(saved).toBe(true);
@@ -71,7 +71,7 @@ for (const ext of ['hwp', 'hwpx']) {
     for (let i = 0; i < 6; i++) await page.keyboard.press('Control+Shift+z');
     await expect.poll(() => flat(page)).toBe(seen);
     await expect.poll(async () => (await inspectFile(request, path)).sha256).not.toBe(before);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await openForEdit(page, theme, path);
     await expect.poll(() => flat(page)).toBe(seen);
   });
@@ -90,7 +90,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(band(page)).toHaveCount(0);
     await page.keyboard.type('W');
     await expect.poll(() => cells34(page)).toMatch(/^칸34\D?W칸5\D?4$/);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await shot(page, `cell-note-make-${ext}-${theme}`);
     await settled(page);
     const seen = await flat(page);
@@ -105,7 +105,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => flat(page)).not.toContain('Zed');
     await page.keyboard.press('Delete');
     await expect.poll(() => flat(page)).toBe(first);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
 
     // 번호 뒤 Backspace와 되돌리기 한 번.
     const kept = (await inspectFile(request, path)).sha256;

@@ -32,7 +32,7 @@ export const modeInfo: Record<InputMode, { label: string; placeholder: string; g
   edit: {
     label: '고치기',
     placeholder: '고칠 내용을 적으세요',
-    guide: '적은 말대로 AI가 고칠 곳을 보여 줍니다. Enter로 보냅니다.',
+    guide: '적은 말대로 AI가 고칠 곳을 보여 줍니다. Enter로 보내고, 보낼 글은 Shift+Enter로 봅니다.',
   },
   command: {
     label: '명령',

@@ -16,13 +16,14 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, SyncSender, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use crate::ai::off::Side;
 use crate::engine::{Brush, DocEngine, EngineError, Rich};
 use crate::fsio;
 use crate::history;
@@ -83,6 +84,8 @@ pub(crate) enum Job {
     FindRects { ranges: Vec<FindRange>, pages: Option<(u32, u32)>, reply: Reply<FindRects> },
     /// 지난 모습의 견주는 줄과 지금 문서를 견준다(M3g). 문서를 바꾸지 않는다. 답의 `version`은 부른 쪽이 채운다.
     HistoryDiff { past: Arc<Vec<String>>, reply: Reply<HistoryDiff> },
+    /// 받은 원본의 줄과 지금 글의 다른 문단 수(저장 알약). 답은 (수정 번호, 수). 문서를 바꾸지 않는다.
+    HistoryCount { past: Arc<Vec<String>>, reply: Reply<(u64, Option<u32>)> },
     /// 저장할 한 벌을 내보내 저장 스레드로 넘긴다. `force`면 조합 칸을 먼저 비운다(닫기·종료·되돌리기·다른 곳에 저장).
     ExportForSave { ticket: SaveTicket, dest: Dest, force: bool, reply: Option<SaveReply> },
     /// 마지막 작업. `save`면 조합 칸을 비우고 남은 저장을 넘긴 뒤 끝난다.
@@ -112,8 +115,8 @@ pub(crate) enum Job {
     ExportPdf { range: Option<String>, reply: Reply<crate::engine::pdf::PdfOut> },
     /// 사본 저장: 지금 문서의 저장 한 벌만 뜬다. 저장 상태·저장 자리·보관은 건드리지 않는다.
     ExportCopy(Reply<super::source::SaveBody>),
-    /// AI 문맥(첫 바퀴 D3): 고른 범위와 앞뒤 문단의 글과 잠김, 그때의 수정 번호(`ai_fit::read`).
-    AiContext { from: TextPos, to: TextPos, reply: Reply<super::AiContext> },
+    /// AI에 보낼 것을 짠다(`ai_prep::prepare`). 통신은 없다.
+    AiPrepare { ask: super::AiAsk, reply: Reply<super::ai_prep::Prepared> },
     /// AI 제안 가운데 문서가 받을 수 있는 것과 뺀 수(`ai_fit::fit`). `revision`은 글을 읽을 때의 수정 번호다. 문서를 바꾸지 않는다.
     AiFit { changes: Vec<crate::ai::SuggestChange>, revision: u64, reply: Reply<(Vec<crate::ai::SuggestChange>, u32)> },
 }
@@ -163,6 +166,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::HistoryDiff { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::HistoryCount { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::FormatState { reply, .. } => {
@@ -220,7 +226,7 @@ impl Job {
             Job::EngineForTest(_, reply) => {
                 let _ = reply.send(Err(err()));
             }
-            Job::AiContext { reply, .. } => {
+            Job::AiPrepare { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::AiFit { reply, .. } => {
@@ -478,6 +484,7 @@ fn open(
         Source::Blank(_) => OpenAs::Hancom,
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
+        let blank = matches!(source, Source::Blank(_));
         let (bytes, sha) = match source {
             Source::Path(path) => {
                 let read = fsio::read_document(&path)
@@ -503,6 +510,15 @@ fn open(
                 (bytes, sha)
             }
         };
+        // AI를 끈 파일인가. 다시 여는 문서(다시 불러오기, 지난 모습으로 돌아가기)는 하던 대로이고, 새로 읽은 파일도 그 문서의 것이 된다. 처음
+        // 여는 문서는 방금 그 번호로 가렸으니 적을 것이 없다. 새 문서는 모두 막은 때만 막는다.
+        let file = if blank { "0".into() } else { crate::archive::archive_id(&sha) };
+        let stopped = side.ctx.ai_off.stop(Side::File, Some(&file)).is_some();
+        let again = side.doc.lock().ai_off.is_some();
+        side.doc.update(|g| g.ai_off = g.ai_off.or(Some(stopped)));
+        if !blank && again {
+            side.ctx.follow_file(side.doc, || sha, || {});
+        }
         shared.set(Phase::Opening(OpenStage::Layout));
         if let Some(hook) = hook {
             hook(name);
@@ -542,6 +558,10 @@ fn open(
                 side.ctx.history.count(&info.id, *kept)
             });
             let (editable, revision) = (engine.editability().editable, engine.revision());
+            let rows_from_engine = archived
+                .as_ref()
+                .filter(|(info, _)| !text_source && info.orig_sha == sha)
+                .map(|(info, _)| info.id.clone());
             side.doc.update(|g| {
                 let (info, kept) = match archived {
                     Some((info, kept)) => (Some(info), kept),
@@ -555,6 +575,7 @@ fn open(
                 g.editable = editable;
                 g.revision = revision;
                 g.saved_revision = revision;
+                g.rows_from_engine = rows_from_engine;
             });
             shared.set(Phase::ready(&engine, side));
             Some(engine)
@@ -573,13 +594,51 @@ fn open(
     }
 }
 
+/// 첫 쪽 뒤 이만큼 일이 없으면 원본의 글 줄을 뽑는다.
+const ROWS_IDLE: Duration = Duration::from_millis(200);
+
+/// 연 뒤로 고치지 않은 엔진(`revision`이 그대로)의 글 줄을 원본(0번)의 것으로 둔다. 고쳤으면 두지 않는다.
+fn keep_original_rows(engine: &DocEngine, revision: u64, aid: crate::archive::ArchiveId, side: &SaveSide) {
+    if engine.revision() != revision || engine.is_composing() {
+        return;
+    }
+    let Ok(rows) = catch_unwind(AssertUnwindSafe(|| crate::history::diff::past_rows(engine))) else { return };
+    let mut g = side.doc.lock();
+    g.original_rows.get_or_insert_with(|| {
+        let slot = super::preview::TextsSlot::default();
+        slot.set(Some(Arc::new(rows)));
+        (aid, slot)
+    });
+}
+
 /// 수신 고리. `Finish`가 오거나 보내는 쪽이 모두 사라지면 끝난다.
 fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShared, side: &SaveSide) {
     // 돌아가기·되돌리기가 봉했다(`Job::Seal`): 물리는 `Finish`만 기다린다.
     let mut sealed = false;
     // 걸려 있는 잠깐 멈춤(`Job::Pause`)의 수.
     let mut paused = 0u32;
-    for job in jobs.iter() {
+    // 연 바이트가 받은 원본이면, 첫 쪽을 그려 준 뒤 일이 없을 때 고치기 전의 엔진에서 원본의 글 줄을 뽑는다.
+    let mut rows_from = side.doc.lock().rows_from_engine.take().map(|aid| (aid, engine.revision()));
+    let mut drawn = false;
+    loop {
+        let job = if rows_from.is_some() && drawn {
+            match jobs.recv_timeout(ROWS_IDLE) {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some((aid, revision)) = rows_from.take() {
+                        keep_original_rows(&engine, revision, aid, side);
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match jobs.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            }
+        };
+        drawn |= matches!(job, Job::Svg(..));
         shared.queued.fetch_sub(1, Ordering::SeqCst);
         let job = match job {
             Job::Finish { save } => {
@@ -695,6 +754,10 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 let mut d = crate::history::diff::diff_engine(e, &past);
                 d.doc_id = id.to_string();
                 Ok(d)
+            }),
+            Job::HistoryCount { past, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let budget = Duration::from_millis(crate::history::diff::COUNT_TIME_MS);
+                Ok((e.revision(), crate::history::diff::count_engine(e, &past, budget)))
             }),
             Job::Pictures { pages, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.pictures(&pages).map(|mut r| {
@@ -836,8 +899,8 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     .map_err(|code| EngineError::new(code, "쪽 범위가 맞지 않음"))?;
                 e.export_pdf(&pages).map_err(|code| EngineError::new(code, "PDF 만들기"))
             }),
-            Job::AiContext { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| {
-                let r = super::ai_fit::read(side.kind(), e, &from, &to);
+            Job::AiPrepare { ask, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = super::ai_prep::prepare(side.kind(), e, &ask);
                 publish(shared, e, revision, side);
                 r
             }),

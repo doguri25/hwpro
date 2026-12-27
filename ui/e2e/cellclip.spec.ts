@@ -5,7 +5,7 @@
 import type { APIRequestContext, BrowserContext, Page } from '@playwright/test';
 import { join } from 'node:path';
 import { WEB_URL } from './env';
-import { cmd, docIdByName, docPictures, docTablesAll, editBox, expect, inspectFile, newDocCmd, notice, openDocs, openForEdit, pagePoint, paperSvg, paperText, pasteFiles, pillState, pngBytes, slowEdits, test, workCopy, type TableCellEntry, type TableEntry, type Theme } from './fixtures';
+import { cmd, docIdByName, docPictures, docTablesAll, editBox, expect, inspectFile, newDocCmd, notice, openDocs, openForEdit, pagePoint, paperSvg, paperText, pasteFiles, pillState, pngBytes, slowEdits, test, workCopy, type TableCellEntry, type TableEntry, type Theme, SAVED_PILL } from './fixtures';
 
 type Cell = TableCellEntry & { start: unknown; end: unknown };
 interface Scene {
@@ -107,7 +107,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => texts(s, 4)).toEqual([['칸10', '칸11'], ['', '칸21']]);
     await expect(page.getByTestId('table-cell-sel')).toHaveCount(4);
     await shot(s, `clip-paste-${ext}`);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     // 저장된 파일을 다시 연 글: 큰 표의 것과 붙인 것, 둘이다.
     const saved = (await inspectFile(request, s.path)).paragraphs;
     for (const t of ['칸10', '칸11', '칸21']) expect(saved.filter((p) => p === t)).toHaveLength(2);
@@ -140,7 +140,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => texts(s, made.at.para)).toEqual([['품목들', '수량', '값'], ['사과', '3\n상자', '1,000']]);
     await expect(page.getByTestId('table-cell-sel')).toHaveCount(0);
     await shot(s, `clip-newtable-${ext}`);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const saved = (await inspectFile(request, s.path)).paragraphs;
     expect(saved).toContain('품목들');
     expect(saved).toContain('1,000');
@@ -282,7 +282,7 @@ test('odt: 칸에는 나눠 넣고, 본문에서는 표 대신 글로 넣는다'
   await page.keyboard.press('Control+v');
   await expect.poll(async () => (await texts(s, 1))[3]).toEqual(['가', '나']);
   await expect(notice(page)).toHaveText('표 밖의 2칸은 넣지 않았습니다.');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   await shot(s, 'clip-odt');
   const t = await tableAt(s, 1);
   const p = await pagePoint(page, { x: t.x + 4, y: t.y - 14 }, t.page);

@@ -3,7 +3,7 @@
 // 시험 문서는 testkit::box_fixture다(boxes.hwp는 단위가 통째로, boxes.hwpx는 상자의 문단만 열린다).
 import type { Page } from '@playwright/test';
 import { WEB_URL } from './env';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperCells, paperSel, paperText, pillState, savedFormat, settled, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperCells, paperSel, paperText, pillState, savedFormat, settled, test, workCopy, SAVED_PILL } from './fixtures';
 import type { FmtPos } from './fixtures';
 
 const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
@@ -34,7 +34,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Escape');
     await page.keyboard.type('Q');
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs[3]).toMatch(/Q/);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const seen = await flat(page);
     await openForEdit(page, theme, path);
     await expect.poll(() => flat(page)).toBe(seen);
@@ -55,7 +55,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => flat(page)).toContain('새줄나');
     await page.keyboard.press('Control+a');
     await page.keyboard.press('Control+b');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const start: FmtPos = { section: 0, para: 1, offset: 0, cell: [{ control: 0, cell: 0, para: 0 }] };
     await expect.poll(async () => (await savedFormat(request, path, start, { ...start, offset: 2 })).chars.bold).toBe(true);
     for (let i = 0; i < 8 && (await flat(page)) !== first; i++) {
@@ -82,7 +82,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => flat(page)).toContain('줄안네모');
     // 칸 안에 든 상자는 아직 고치지 않는다.
     expect(await flat(page)).toContain('칸안상자');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await openForEdit(page, theme, path);
     await expect.poll(() => flat(page)).toContain('네모셋째');
   });
@@ -131,7 +131,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Control+a');
     await page.keyboard.press('Alt+c');
     await expect(notice(page)).toContainText('서식을 입혔습니다');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const inline: FmtPos = { section: 0, para: 3, offset: 0, cell: [{ control: 0, cell: 0, para: 0 }] };
     await expect.poll(async () => (await savedFormat(request, path, inline, { ...inline, offset: 6 })).chars.bold).toBe(true);
 

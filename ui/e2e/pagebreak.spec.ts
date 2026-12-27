@@ -16,6 +16,7 @@ import {
   settled,
   test,
   workCopy,
+  SAVED_PILL,
 } from './fixtures';
 
 // 목록이 열리면 입력 막대의 역할이 combobox로 바뀌므로 이름으로 찾는다.
@@ -50,7 +51,7 @@ for (const ext of ['hwp', 'hwpx']) {
     // 커서가 새 쪽 맨 위에 있다: 바로 치면 그 글 앞에 들어간다.
     await page.keyboard.type('Z');
     await expectFile(request, path, 5, { 3: 'Z 1-3' });
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
 
     // 모두 보기에 다섯 쪽이 놓인다. 거기서는 글쇠로 나누지 않는다.
     const scroller = page.locator('.scroller');
@@ -109,7 +110,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Control+Enter');
     await expect(notice(page)).toContainText('앞 문단 끝에서 쪽을 나눴습니다');
     await expectFile(request, path, 2, { 0: P(1, 1), 1: '', 2: P(1, 2) });
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
   });
 
   test(`${ext}: inside a table cell /쪽나누기 changes nothing and says why`, async ({ page, request, theme }) => {

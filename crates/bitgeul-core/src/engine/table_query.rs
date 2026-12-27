@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 
 use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
 use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 use serde_json::Value;
@@ -22,11 +23,13 @@ use super::caret::table_of;
 use super::error::EngineError;
 use super::picture::anchor_of;
 use super::place;
-use super::table::look;
+use super::table::grid::grid_of;
+use super::table::{look, paint::overlapping};
 use super::DocEngine;
+use crate::ai::{ParaRef, ParaText};
 use crate::preserve::PreserveBase;
 use crate::protocol::{
-    CellStep, DocTables, PageTables, TableCellBox, TableItem, TableRef, TextPos, HU_PER_PX,
+    CellSel, CellStep, DocTables, ErrorCode, PageTables, TableCellBox, TableItem, TableRef, TextPos, HU_PER_PX,
 };
 use crate::redraw;
 
@@ -78,6 +81,45 @@ fn resolve_table<'a>(core: &'a DocumentCore, r: &TableRef) -> Option<&'a Table> 
     match p.controls.get(r.control as usize) {
         Some(Control::Table(t)) => Some(t),
         _ => None,
+    }
+}
+
+impl DocEngine {
+    /// AI 문맥: 고른 칸들의 문단 가운데 글이 있는 것(칸 차례). 합친 칸은 조금만 걸쳐도 넣고, 칸 안에 든 표의 글도 넣는다. 범위가
+    /// 뒤집혔으면 `BAD_ARGS`, 없는 표나 칸이면 `BAD_POSITION`. 잠긴 문단인지는 채우지 않는다(`session::ai_prep`).
+    pub fn ai_cells(&self, sel: &CellSel) -> Result<Vec<ParaText>, EngineError> {
+        let CellSel { table: at, range } = sel;
+        if range.top > range.bottom || range.left > range.right {
+            return Err(EngineError::new(ErrorCode::BadArgs, "칸 범위 순서"));
+        }
+        let table = resolve_table(&self.core, at).ok_or_else(EngineError::bad_position)?;
+        let grid = grid_of(table);
+        if range.bottom >= grid.rows || range.right >= grid.cols {
+            return Err(EngineError::bad_position());
+        }
+        let host = ParaRef { section: at.section, para: at.para, cell: at.cell.clone() };
+        let mut out = Vec::new();
+        for g in overlapping(&grid.cells, range) {
+            texts_in(&table.cells[g.idx].paragraphs, &host, (at.control, g.idx as u32), &mut out);
+        }
+        Ok(out)
+    }
+}
+
+/// 칸 하나의 글이 있는 문단과, 그 안에 든 표의 것(문서 차례).
+fn texts_in(paras: &[Paragraph], host: &ParaRef, (control, cell): (u32, u32), out: &mut Vec<ParaText>) {
+    for (para, p) in (0u32..).zip(paras) {
+        let mut at = host.clone();
+        at.cell.push(CellStep { control, cell, para });
+        if !p.text.chars().all(char::is_whitespace) {
+            out.push(ParaText { at: at.clone(), text: p.text.clone(), locked: false });
+        }
+        for (control, c) in (0u32..).zip(&p.controls) {
+            let Control::Table(t) = c else { continue };
+            for (cell, c) in (0u32..).zip(&t.cells) {
+                texts_in(&c.paragraphs, &at, (control, cell), out);
+            }
+        }
     }
 }
 

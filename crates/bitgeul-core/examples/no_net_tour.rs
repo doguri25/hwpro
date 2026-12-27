@@ -1,7 +1,7 @@
 //! 네트워크로 나가지 않음 확인용 순회: `no_net_tour <fixture_dir>` (`scripts/check-no-network.sh`가 strace 아래 돌린다).
 //!
 //! 임시 데이터 폴더로 핵심부를 만들고 앱이 쓰는 것과 같은 `dispatch` 명령으로 문서 열기·고치기·저장(hwpx·md·odt),
-//! PDF 내보내기, 키 없는 `ai_suggest`·`ai_summarize`(`AI_NO_KEY`), 모델 없는 녹음(사인파)과 그 소리 조각 읽기(`rec_audio`), 비밀 값 상태와 키 없는 `secret_test`(`AI_NO_KEY`), 모두 제거 미리 보기를 차례로 한다.
+//! PDF 내보내기, 보낼 글 짜기(`ai_prepare`)와 키 없는 `ai_suggest`·`ai_summarize`(`AI_NO_KEY`), 모델 없는 녹음(사인파)과 그 소리 조각 읽기(`rec_audio`), 비밀 값 상태와 키 없는 `secret_test`(`AI_NO_KEY`), 모두 제거 미리 보기를 차례로 한다.
 //! 네트워크 정책·AI 제공자는 가짜로 바꾸지 않는다: 진짜 제공자가 키가 없어 소켓을 만들기 전에 멈추는 것을 보는 것이 목적이다.
 //! 단계마다 기대와 다르면 한 줄 적고 종료 코드 1, 쓰임새 오류는 2. 문서는 `<fixture_dir>`에 있으면 그것을 복사해 쓰고,
 //! 없으면 `testkit`으로 임시 폴더에 만든다(원본은 고치지 않는다).
@@ -28,6 +28,8 @@ struct Tour {
     ids: Vec<(String, String)>,
     /// 첫 문서(hwpx)의 번호.
     first: String,
+    /// 마지막으로 짠 것의 번호.
+    prep: String,
 }
 
 type Step = (&'static str, fn(&mut Tour) -> Result<(), String>);
@@ -42,6 +44,8 @@ fn steps() -> Vec<Step> {
         ("odt 열기", |t| t.open("tour.odt")),
         ("odt 글 넣고 저장", |t| t.edit_and_save("tour.odt")),
         ("PDF 내보내기", pdf_export),
+        ("키 없이 ai_prepare", ai_prepare_no_key),
+        ("ai_prepare(고른 글, 고르지 않은 요청)", ai_prepare),
         ("키 없이 ai_suggest", ai_no_key),
         ("secret_status", secret_status),
         ("키 없이 secret_test", secret_test_no_key),
@@ -122,9 +126,37 @@ fn pdf_export(t: &mut Tour) -> Result<(), String> {
     Ok(())
 }
 
-fn ai_no_key(t: &mut Tour) -> Result<(), String> {
+fn ai_prepare_no_key(t: &mut Tour) -> Result<(), String> {
     let args = json!({ "docId": t.first, "from": pos(0, 0), "to": pos(0, 2), "prompt": "더 공손하게" });
-    match dispatch(&t.core, "ai_suggest", args) {
+    match dispatch(&t.core, "ai_prepare", args) {
+        Err(e) if e.code == ErrorCode::AiNoKey => Ok(()),
+        Err(e) => Err(format!("ai_prepare가 AI_NO_KEY가 아닌 오류를 줌: {:?}", e.code)),
+        Ok(_) => Err("ai_prepare가 키 없이 성공함".into()),
+    }
+}
+
+/// 가짜 키를 넣고 짠다: 화면에 보일 글을 만드는 데에는 네트워크가 필요 없다. 끝나면 키를 지운다.
+fn ai_prepare(t: &mut Tour) -> Result<(), String> {
+    call(&t.core, "secret_set", json!({ "provider": "anthropic", "key": "test-key-not-real" }))?;
+    for (args, state) in [
+        (json!({ "docId": t.first, "from": pos(0, 0), "to": pos(0, 2), "prompt": "더 공손하게" }), "ready"),
+        (json!({ "docId": t.first, "from": pos(0, 0), "prompt": "더 공손하게 고쳐 줘" }), "ready"),
+        (json!({ "docId": t.first, "from": pos(0, 0), "prompt": "순회를 여행으로 바꿔 줘", "typing": true }), "ready"),
+        (json!({ "docId": t.first, "prompt": "문서에 없는 낱말을 바꿔 줘" }), "miss"),
+    ] {
+        let r = call(&t.core, "ai_prepare", args)?;
+        if r["state"] != state {
+            return Err(format!("ai_prepare의 답이 {state}가 아님: {}", r["state"]));
+        }
+        if state == "ready" {
+            t.prep = r["prepId"].as_str().unwrap_or_default().to_string();
+        }
+    }
+    call(&t.core, "secret_delete", json!({ "provider": "anthropic" })).map(drop)
+}
+
+fn ai_no_key(t: &mut Tour) -> Result<(), String> {
+    match dispatch(&t.core, "ai_suggest", json!({ "docId": t.first, "prepId": t.prep })) {
         Err(e) if e.code == ErrorCode::AiNoKey => Ok(()),
         Err(e) => Err(format!("ai_suggest가 AI_NO_KEY가 아닌 오류를 줌: {:?}", e.code)),
         Ok(_) => Err("ai_suggest가 키 없이 성공함".into()),
@@ -273,7 +305,7 @@ fn main() -> ExitCode {
     let mut cfg = CoreConfig::new(data);
     cfg.fixture_root = Some(fix);
     cfg.recorder = std::sync::Arc::new(bitgeul_core::rec::Recorder::new(bitgeul_core::rec::SineSource::opener(48_000, 1)));
-    let mut tour = Tour { core: Core::with_config(cfg), ids: Vec::new(), first: String::new() };
+    let mut tour = Tour { core: Core::with_config(cfg), ids: Vec::new(), first: String::new(), prep: String::new() };
 
     let list = steps();
     let mut done = 0usize;

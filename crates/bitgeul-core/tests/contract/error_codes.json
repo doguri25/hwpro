@@ -322,5 +322,25 @@
   {
     "code": "AI_TOO_LONG",
     "message": "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요."
+  },
+  {
+    "code": "PRINTER_SILENT",
+    "message": "프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요."
+  },
+  {
+    "code": "PRINT_UNSURE",
+    "message": "프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요."
+  },
+  {
+    "code": "AI_OFF",
+    "message": "이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기"
+  },
+  {
+    "code": "AI_OFF_FULL",
+    "message": "AI를 끈 기록이 가득 차서 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
+  },
+  {
+    "code": "AI_OFF_UNREAD",
+    "message": "AI를 끈 기록을 읽을 수 없어 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
   }
 ]

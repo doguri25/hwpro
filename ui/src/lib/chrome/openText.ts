@@ -6,18 +6,30 @@ const LATIN_BATCHIM = new Set(['l', 'm', 'n', 'r']);
 // 숫자를 읽을 때 받침으로 끝나는 것: 영, 일, 삼, 육, 칠, 팔.
 const DIGIT_BATCHIM = new Set(['0', '1', '3', '6', '7', '8']);
 
-/** 이름 끝 글자의 받침을 보고 "을"이나 "를". 판단할 글자가 없으면 "을(를)". */
-export function eulReul(name: string): '을' | '를' | '을(를)' {
+/** 이름 끝 글자에 받침이 있는가. 판단할 글자가 없으면 null. */
+function batchim(name: string): boolean | null {
   const chars = [...name];
   for (let i = chars.length - 1; i >= 0; i--) {
     const c = chars[i];
     const code = c.codePointAt(0)!;
-    if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 === 0 ? '를' : '을';
-    if (/[0-9]/.test(c)) return DIGIT_BATCHIM.has(c) ? '을' : '를';
-    if (/[A-Za-z]/.test(c)) return LATIN_BATCHIM.has(c.toLowerCase()) ? '을' : '를';
+    if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 !== 0;
+    if (/[0-9]/.test(c)) return DIGIT_BATCHIM.has(c);
+    if (/[A-Za-z]/.test(c)) return LATIN_BATCHIM.has(c.toLowerCase());
     // 공백·기호는 건너뛰고 앞 글자를 본다.
   }
-  return '을(를)';
+  return null;
+}
+
+/** 이름 뒤의 조사: "을"이나 "를". 판단할 글자가 없으면 "을(를)". */
+export function eulReul(name: string): '을' | '를' | '을(를)' {
+  const b = batchim(name);
+  return b === null ? '을(를)' : b ? '을' : '를';
+}
+
+/** 이름 뒤의 조사: "이"나 "가". 판단할 글자가 없으면 "이(가)". */
+export function iGa(name: string): '이' | '가' | '이(가)' {
+  const b = batchim(name);
+  return b === null ? '이(가)' : b ? '이' : '가';
 }
 
 export const failedTitle = (name: string): string => `${name}${eulReul(name)} 열지 못했습니다`;

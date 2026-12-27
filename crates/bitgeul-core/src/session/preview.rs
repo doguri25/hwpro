@@ -15,7 +15,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::gate::OpenGate;
@@ -46,6 +46,37 @@ pub(crate) enum Opened<'a> {
 }
 
 /// 엔진을 받아 답을 보내는 일. 답 보내기 길은 닫힘 안에 있다(패닉하면 길이 끊겨 부른 쪽이 안다).
+/// 한 번 뽑아 두는 원본의 견주는 줄. 비어 있으면 아직 뽑는 중, `None`은 열 수 없었다.
+#[derive(Default)]
+pub(crate) struct Slot {
+    rows: Mutex<Option<Option<Arc<Vec<String>>>>>,
+    filled: Condvar,
+}
+
+pub(crate) type TextsSlot = Arc<Slot>;
+
+impl Slot {
+    fn lock(&self) -> MutexGuard<'_, Option<Option<Arc<Vec<String>>>>> {
+        self.rows.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 처음 것만 남는다.
+    pub fn set(&self, rows: Option<Arc<Vec<String>>>) {
+        self.lock().get_or_insert(rows);
+        self.filled.notify_all();
+    }
+
+    pub fn get(&self) -> Option<Option<Arc<Vec<String>>>> {
+        self.lock().clone()
+    }
+
+    /// 채워지기를 `limit`까지 기다린다.
+    pub fn wait(&self, limit: Duration) -> Option<Option<Arc<Vec<String>>>> {
+        let (got, _) = self.filled.wait_timeout_while(self.lock(), limit, |r| r.is_none()).unwrap_or_else(|e| e.into_inner());
+        got.clone()
+    }
+}
+
 type Work = Box<dyn for<'a> FnOnce(Opened<'a>) + Send>;
 
 /// 부른 쪽의 일. 한 번만 쓰므로 두 번 묻는 동안 공용 칸에 둔다(첫 물음이 "없음"이면 둘째가 꺼낸다).
@@ -54,6 +85,8 @@ type Once<T> = Arc<Mutex<Option<Box<dyn FnOnce(&mut DocEngine) -> Result<T, Erro
 enum Job {
     /// 열쇠의 엔진으로 일 하나. `bytes`가 있으면 캐시에 없을 때 그것으로 연다.
     Run { key: PreviewKey, bytes: Option<Vec<u8>>, work: Work },
+    /// 글 줄만 뽑는다(저장 알약의 수). 캐시에 같은 열쇠의 엔진이 있으면 그것에서 뽑고, 아니면 열어 뽑고 버린다.
+    Texts { key: PreviewKey, bytes: Vec<u8>, slot: TextsSlot },
     /// 그 문서 것이면 엔진을 내린다.
     DropDoc(DocId),
     /// 시험용: 지금 캐시의 문서.
@@ -139,7 +172,7 @@ impl Preview {
         Ok(tx)
     }
 
-    fn wait(&self) -> Duration {
+    pub fn wait(&self) -> Duration {
         match self.shared.wait_ms.load(Ordering::SeqCst) {
             0 => PREVIEW_WAIT,
             ms => Duration::from_millis(ms),
@@ -213,6 +246,14 @@ impl Preview {
             let svg = e.render_svg(page).map_err(|err| err.code)?;
             Ok((svg.to_string(), count))
         })
+    }
+
+    /// 그 바이트의 견주는 줄(`history::diff::past_rows`)을 뽑아 `slot`에 넣는다. 한도까지 기다리고, 넘어도 스레드는 하던
+    /// 일을 끝내 `slot`을 채운다(부른 쪽은 같은 원본을 다시 줄 세우지 않는다). 오류는 보내지 못했을 때만.
+    pub fn texts_into(&self, key: PreviewKey, bytes: Vec<u8>, slot: TextsSlot) -> Result<(), ErrorCode> {
+        self.send(Job::Texts { key, bytes, slot: slot.clone() })?;
+        let _ = slot.wait(self.wait());
+        Ok(())
     }
 
     /// 그 모습의 견주는 줄(구역 경계 줄 포함, `history::diff::past_rows`). 마지막 열쇠 하나는 부른 쪽에 둔다.
@@ -305,6 +346,25 @@ impl Thread {
         for job in jobs.iter() {
             match job {
                 Job::Run { key, bytes, work } => self.run(&mut cache, key, bytes, work),
+                Job::Texts { key, bytes, slot } => {
+                    let rows = |engine: &DocEngine| {
+                        catch_unwind(AssertUnwindSafe(|| crate::history::diff::past_rows(engine)))
+                            .map_err(|_| ErrorCode::HistoryUnreadable)
+                    };
+                    let texts = match &cache {
+                        Cache::Open(k, engine) if *k == key => rows(engine),
+                        _ => {
+                            // 엔진은 한 번에 하나: 캐시를 먼저 비운다(지난 모습을 보던 중이면 다음에 다시 연다).
+                            release(&mut cache);
+                            // 버리는 것까지 잡는 안에서 한다: 거기서 죽으면 이 스레드가 끝나고 빈 자리가 남는다.
+                            self.open(&key, bytes).and_then(|engine| {
+                                catch_unwind(AssertUnwindSafe(move || crate::history::diff::past_rows(&engine)))
+                                    .map_err(|_| ErrorCode::HistoryUnreadable)
+                            })
+                        }
+                    };
+                    slot.set(texts.ok().map(Arc::new));
+                }
                 Job::DropDoc(doc_id) => {
                     if cache.key().is_some_and(|k| k.doc_id == doc_id) {
                         release(&mut cache);

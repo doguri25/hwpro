@@ -6,7 +6,7 @@ import { runFeature, type FeatureCtx, type FeatureLayerApi } from '../features/b
 import PdfCard from './PdfCard.svelte';
 import PrintCard from './PrintCard.svelte';
 import { EXPORT_TEXT, clampCopies, exportedText, pathsWarning, pdfNameOf, printedText } from './exportText';
-import type { ExportDeps } from './types';
+import type { ExportDeps, Printer } from './types';
 
 let cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -291,6 +291,147 @@ describe('인쇄 카드', () => {
     expect(s.closed).toHaveBeenCalledTimes(1);
   });
 
+  test('양면을 지원하지 않는 프린터만 흐리게 하고 까닭을 말한다. 기억한 고름은 지우지 않는다', async () => {
+    const s = setup();
+    localStorage.setItem('bitgeul.print.last', JSON.stringify({ printer: 'Yes', duplex: true }));
+    s.backend.setDuplex('Yes', { duplex: true, duplexNone: false });
+    s.backend.setDuplex('No', { duplex: false, duplexNone: true });
+    const p = mountPrint(s, [
+      { name: 'Yes', isDefault: false },
+      { name: 'No', isDefault: false },
+      { name: 'Unknown', isDefault: false },
+    ]);
+    const choose = (name: string) => {
+      p.printer().value = name;
+      p.printer().dispatchEvent(new Event('change', { bubbles: true }));
+      flushSync();
+    };
+    await settle();
+    const why = () => p.card().querySelector('[data-testid="print-duplex-why"]')?.textContent;
+    expect([p.duplex().disabled, p.duplex().checked, why()]).toEqual([false, true, undefined]);
+    choose('No');
+    await settle();
+    expect([p.duplex().disabled, p.duplex().checked, why()]).toEqual([true, false, '이 프린터는 양면을 지원하지 않습니다.']);
+    expect(p.duplex().getAttribute('aria-describedby')).toBe('print-duplex-why');
+    choose('Unknown');
+    await settle();
+    expect([p.duplex().disabled, p.duplex().checked, why()]).toEqual([false, true, undefined]);
+    choose('No');
+    await settle();
+    key(p.card(), 'Enter');
+    await settle();
+    expect(s.backend.calls.find((c) => c.name === 'doc_print')!.args).toEqual({ docId: s.doc.docId, printer: 'No', copies: 1, duplex: false, duplexNone: true });
+    expect(JSON.parse(localStorage.getItem('bitgeul.print.last')!)).toEqual({ printer: 'No', duplex: true });
+  });
+
+  test('양면 지원은 고른 프린터만 묻고, 늦게 온 답은 그 프린터를 아직 고르고 있을 때만 쓴다', async () => {
+    const s = setup();
+    const asked: string[] = [];
+    const wait: (() => void)[] = [];
+    s.backend.printDuplex = async (name) => {
+      asked.push(name);
+      await new Promise<void>((r) => wait.push(r));
+      return { duplex: false, duplexNone: true };
+    };
+    const p = mountPrint(s, [{ name: 'A', isDefault: true }, { name: 'B', isDefault: false }, { name: 'C', isDefault: false }]);
+    const choose = (name: string) => {
+      p.printer().value = name;
+      p.printer().dispatchEvent(new Event('change', { bubbles: true }));
+      flushSync();
+    };
+    await settle();
+    expect(asked).toEqual(['A']);
+    choose('B');
+    wait[0]();
+    await settle();
+    expect([asked, p.duplex().disabled]).toEqual([['A', 'B'], false]);
+    // 떠난 뒤에 온 A의 답은 쓰지 않았으니 다시 고르면 다시 묻는다.
+    choose('A');
+    expect(asked).toEqual(['A', 'B', 'A']);
+    wait[2]();
+    await settle();
+    expect(p.duplex().disabled).toBe(true);
+    // 답이 끝내 오지 않는 프린터에 찍으면 한도 뒤에 Duplex=None 없이 보낸다.
+    vi.useFakeTimers();
+    choose('C');
+    key(p.card(), 'Enter');
+    await vi.advanceTimersByTimeAsync(1600);
+    vi.useRealTimers();
+    await settle();
+    expect(s.backend.calls.find((c) => c.name === 'doc_print')!.args).toEqual({ docId: s.doc.docId, printer: 'C', copies: 1, duplex: false });
+  });
+
+  test('보내는 사이에 프린터와 양면을 바꿔도 알림과 기억은 보낸 값이다', async () => {
+    const s = setup();
+    let answer = () => {};
+    const gate = new Promise<void>((r) => (answer = r));
+    const { docPrint } = s.backend;
+    s.backend.docPrint = async (...a) => (await gate, docPrint.apply(s.backend, a));
+    s.backend.setDuplex('A', { duplex: true, duplexNone: false });
+    const p = mountPrint(s, [{ name: 'A', isDefault: true }, { name: 'B', isDefault: false }]);
+    await settle();
+    p.duplex().click();
+    key(p.card(), 'Enter');
+    await settle();
+    p.printer().value = 'B';
+    p.printer().dispatchEvent(new Event('change', { bubbles: true }));
+    p.duplex().click();
+    flushSync();
+    answer();
+    await settle();
+    expect(s.said).toEqual([printedText('A')]);
+    expect(JSON.parse(localStorage.getItem('bitgeul.print.last')!)).toEqual({ printer: 'A', duplex: true });
+  });
+
+  test('양면을 끈 채 답보다 먼저 Enter를 치면 답을 잠깐 기다려 Duplex=None을 말한다', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const answers of [true, false]) {
+        const s = setup();
+        let answer = () => {};
+        s.backend.printDuplex = () => new Promise((r) => (answer = () => r({ duplex: true, duplexNone: true })));
+        const p = mountPrint(s, [{ name: 'A', isDefault: true }]);
+        key(p.card(), 'Enter');
+        key(p.card(), 'Enter');
+        await vi.advanceTimersByTimeAsync(1400);
+        const sent = () => s.backend.calls.filter((c) => c.name === 'doc_print').map((c) => c.args);
+        expect(sent()).toEqual([]);
+        if (answers) answer();
+        await vi.advanceTimersByTimeAsync(answers ? 0 : 200);
+        expect(sent()).toEqual([{ docId: s.doc.docId, printer: 'A', copies: 1, duplex: false, ...(answers ? { duplexNone: true } : {}) }]);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('카드 제목 곁에 문서 이름이 보인다', () => {
+    const s = setup();
+    const p = mountPrint(s);
+    expect(p.target.querySelector('[data-testid="print-doc"]')?.textContent).toBe('보고서.hwp');
+  });
+
+  test('lp가 답하지 않았다는 알림은 문서의 못 한 일(missed) 길로 간다', async () => {
+    const s = setup();
+    const missed: string[] = [];
+    s.deps.missed = (m) => void missed.push(m);
+    s.backend.failNextPrint('PRINT_UNSURE');
+    const p = mountPrint(s);
+    key(p.card(), 'Enter');
+    await settle();
+    expect([s.said, missed.length]).toEqual([[], 1]);
+  });
+
+  test('lp가 답하지 않으면 카드를 닫고 보냈는지 모른다고 말한다(다시 눌러 두 번 찍지 않게)', async () => {
+    const s = setup();
+    s.backend.failNextPrint('PRINT_UNSURE');
+    const p = mountPrint(s);
+    key(p.card(), 'Enter');
+    await settle();
+    expect(s.closed).toHaveBeenCalledTimes(1);
+    expect(s.said).toEqual(['프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.']);
+  });
+
   test('조합 중 Enter는 인쇄하지 않는다', async () => {
     const s = setup();
     const p = mountPrint(s);
@@ -320,6 +461,7 @@ describe('열기(runFeature)', () => {
       isMac: false,
       say: (m) => void said.push(m),
       missed: (_, m) => void said.push(m),
+      unmoved: () => true,
       focusDoc: () => {},
     };
     return { target, ctx, said, log, paper };
@@ -350,6 +492,44 @@ describe('열기(runFeature)', () => {
     expect(l.log).toEqual(['return']);
     expect(document.activeElement).toBe(l.paper);
   });
+
+  test.each([['프린터 있음', false], ['프린터 없음', true]] as const)('목록을 기다리는 사이에 다른 일을 했으면 카드를 열지 않는다(%s)', async (_, none) => {
+    const s = setup();
+    if (none) s.backend.setPrinters(null);
+    const l = mountLayer(s);
+    const missed: [string, string][] = [];
+    expect(await runFeature({ kind: 'print', arg: '' }, { ...l.ctx, unmoved: () => false, missed: (d, m) => void missed.push([d, m]) })).toBe(false);
+    await settle();
+    // 카드는 열지 않고 한 줄만. 프린터가 없다는 말은 검사보다 앞이다.
+    if (none) expect([l.said, missed]).toEqual([['프린터가 없습니다. PDF로 저장해 보세요.'], []]);
+    else expect([l.said, missed]).toEqual([[], [[s.doc.docId, '그사이 다른 것을 눌러 인쇄 카드를 열지 않았습니다. 다시 인쇄를 눌러 주세요.']]]);
+    expect(l.target.querySelector('[data-testid="print-card"], [data-testid="pdf-card"]')).toBeNull();
+  });
+
+  test.each([['성공', 'print', null], ['보냈는지 모름', 'print', 'PRINT_UNSURE'], ['PDF', 'pdf', null]] as const)(
+    '일하는 사이 다른 칸으로 간 초점은 카드가 닫혀도 빼앗지 않는다(%s)',
+    async (_, kind, reject) => {
+      const s = setup();
+      if (reject) s.backend.failNextPrint(reject);
+      let answer = () => {};
+      const gate = new Promise<void>((r) => (answer = r));
+      const { pdfExport, docPrint } = s.backend;
+      s.backend.pdfExport = async (...a) => (await gate, pdfExport.apply(s.backend, a));
+      s.backend.docPrint = async (...a) => (await gate, docPrint.apply(s.backend, a));
+      const l = mountLayer(s);
+      const other = document.createElement('input');
+      document.body.append(other);
+      await runFeature({ kind, arg: '' }, l.ctx);
+      await settle();
+      key(l.target.querySelector<HTMLElement>(`[data-testid="${kind}-card"]`)!, 'Enter');
+      await settle();
+      other.focus();
+      answer();
+      await settle();
+      expect(l.target.querySelector(`[data-testid="${kind}-card"]`)).toBeNull();
+      expect([l.log, document.activeElement === other]).toEqual([[], true]);
+    },
+  );
 
   test('/pdf는 PDF 카드를 열고 Enter로 내보내면 닫히며 초점이 종이로 돌아온다', async () => {
     const s = setup();

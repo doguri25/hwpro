@@ -86,7 +86,7 @@
     z-index: 7; pointer-events: auto;
     animation: anote-in 0.16s ease-out;
   }
-  .anote.above { bottom: 112px; }
+  .anote.above { bottom: calc(112px + var(--strip, 0px)); }
   .text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   button {
     flex: none; height: 28px; padding: 0 14px; border-radius: 14px;

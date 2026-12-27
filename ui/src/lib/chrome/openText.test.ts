@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'vitest';
-import { eulReul, failedTitle, OPENABLE_TEXT, openingStageText, pillStatus } from './openText';
+import { eulReul, failedTitle, iGa, OPENABLE_TEXT, openingStageText, pillStatus } from './openText';
+
+test('iGa: 받침을 보고 이/가', () => {
+  expect(['기한', '날짜', '3', '2', 'plan', '표(1)', '…'].map(iGa)).toEqual(['이', '가', '이', '가', '이', '이', '이(가)']);
+});
 
 describe('eulReul: 받침을 보고 을/를', () => {
   test('한글: 받침 있으면 을, 없으면 를', () => {
@@ -58,6 +62,7 @@ describe('pillStatus', () => {
         originalKept: false,
         historyCount: 0,
         historyFailed: false,
+        aiOffLost: false,
       }),
     ).toBe('4쪽');
   });

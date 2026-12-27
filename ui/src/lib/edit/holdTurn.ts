@@ -11,10 +11,10 @@ export type Send = (cmds: EditCmd[]) => Promise<Sent>;
  * 뒤에 온 것보다 앞선다(일 안에서 줄에 넣고 기다리면 안 된다: 이 일이 끝나야 돈다). 그 함수까지 불렸거나 일이 버려지면 풀린다.
  *
  * 묶음을 하나라도 보냈으면 세션이 내려가도 끝까지 간다: 걸음 사이에 그만두면 문서에 반쪽(빈 표)이 남는다. 보내기 전에 내려가면
- * 버리고, `through`면 그때도 끝까지 간다. 내려간 뒤의 일은 화면과 알림을 건드리지 말고(`EditorSession.left`) 핵심부의 답만 기다려야
+ * 버리고, `through`면 그때도 끝까지 간다. `moves`면 커서를 옮기는 일이다(`EditorSession.inTurn`). 내려간 뒤의 일은 화면과 알림을 건드리지 말고(`EditorSession.left`) 핵심부의 답만 기다려야
  * 한다(닫기와 끝내기가 기다린다). 버려진 뒤의 `send`는 둘 다 null이다.
  */
-export function holdTurn(ed: EditorSession, work: (send: Send) => Promise<(() => void) | void>, through = false): Promise<void> {
+export function holdTurn(ed: EditorSession, work: (send: Send) => Promise<(() => void) | void>, { through = false, moves = false } = {}): Promise<void> {
   return new Promise((finish) => {
     const NOTHING: Sent = { result: null, error: null };
     let wake = () => {};
@@ -40,7 +40,7 @@ export function holdTurn(ed: EditorSession, work: (send: Send) => Promise<(() =>
             const sent = ed.tryBatch(cmds);
             turn(() => void sent.then((s) => answer?.(s)), true);
           },
-          through,
+          { through, moves },
         )
         .then(() => {
           if (more) return;

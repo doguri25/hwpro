@@ -138,6 +138,8 @@ mod tests {
         assert_eq!(route("print_list"), Some(Family::Export));
         assert_eq!(route("md_x"), Some(Family::Md));
         assert_eq!(route("secret_set"), Some(Family::Ai));
+        assert_eq!(route("ai_doc"), Some(Family::Ai));
+        assert_eq!(route("ai_prepare"), Some(Family::Ai));
         assert_eq!(route("ai_suggest"), Some(Family::Ai));
         assert_eq!(route("model_download"), Some(Family::Rec));
         assert_eq!(route("rec_stop"), Some(Family::Rec));

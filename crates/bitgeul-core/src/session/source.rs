@@ -349,6 +349,19 @@ pub(crate) fn check_compose(kind: &SourceKind, engine: &DocEngine, at: &TextPos,
     need(&para_states(md, engine), at, at).unwrap_or(Ok(()))
 }
 
+/// 문단이 원문의 잠긴 조각에 들었는지 묻는 것(마크다운·ODT의 잠김은 병합 기준이 모른다). 여러 문단을 물어도 문서는 한 번만 살핀다.
+pub(crate) fn source_lock<'a>(kind: &'a SourceKind, engine: &'a DocEngine) -> Box<dyn Fn(&TextPos) -> bool + 'a> {
+    let locked = |r: Result<(), EngineError>| r.is_err_and(|e| e.code == ErrorCode::PartLocked);
+    match kind {
+        SourceKind::Hancom => Box::new(|_| false),
+        SourceKind::Odt(odt) => Box::new(move |at| locked(odt_blocks::check_compose(odt, engine, at, "가"))),
+        SourceKind::Markdown(md) => {
+            let states = para_states(md, engine);
+            Box::new(move |at| locked(need(&states, at, at).unwrap_or(Ok(()))))
+        }
+    }
+}
+
 // ───────────────────────── 저장 ─────────────────────────
 
 /// 저장 스레드로 넘기는 한 벌.
@@ -688,6 +701,8 @@ fn commit_bytes(
             return Err(Problem(SaveReason::ArchiveFailed));
         }
     }
+    // AI를 끈 문서면 쓸 파일의 번호부터 적는다(`save::save_one`과 같다).
+    ctx.follow_file(doc, || Sha256::digest(bytes).into(), || {});
     // 기대 지문이 없으면 비어 있어야 하는 이름이다.
     let committed = match expect {
         Some(e) => staged.commit(Some(e)),

@@ -572,6 +572,21 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), ErrorCode> {
 /// `line` 끝에 `\n`이 없으면 붙인다. 쓰기는 한 번의 `write_all`. 유닉스에서는 링크를 따라가지 않는다
 /// (`O_NOFOLLOW`, 링크면 `WriteFailed`). 잘라 내기와 덧붙이기 사이의 배타는 부르는 쪽 잠금이 맡는다.
 pub fn append_line(path: &Path, line: &[u8]) -> Result<(), ErrorCode> {
+    let mut buf = Vec::with_capacity(line.len() + 1);
+    buf.extend_from_slice(line);
+    if line.last() != Some(&b'\n') {
+        buf.push(b'\n');
+    }
+    append(path, &buf, whole_lines_len)
+}
+
+/// 길이가 `row`인 줄의 이어짐에 줄들을 덧붙인다. 쓰다 만 끝 줄은 잘라 낸 뒤 붙인다. 나머지는 [`append_line`]과 같다.
+pub(crate) fn append_rows(path: &Path, rows: &[u8], row: usize) -> Result<(), ErrorCode> {
+    append(path, rows, |_, len| Ok(len - len % row as u64))
+}
+
+/// `keep`이 정한 길이 뒤를 잘라 내고 `bytes`를 붙인다.
+fn append(path: &Path, bytes: &[u8], keep: impl FnOnce(&mut File, u64) -> std::io::Result<u64>) -> Result<(), ErrorCode> {
     use std::io::{Seek, SeekFrom, Write};
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true).append(true).create(true);
@@ -585,17 +600,12 @@ pub fn append_line(path: &Path, line: &[u8]) -> Result<(), ErrorCode> {
         return Err(ErrorCode::WriteFailed);
     }
     let len = file.seek(SeekFrom::End(0)).map_err(|_| ErrorCode::WriteFailed)?;
-    let keep = whole_lines_len(&mut file, len).map_err(|_| ErrorCode::WriteFailed)?;
+    let keep = keep(&mut file, len).map_err(|_| ErrorCode::WriteFailed)?;
     if keep < len {
         file.set_len(keep).map_err(|_| ErrorCode::WriteFailed)?;
     }
-    let mut buf = Vec::with_capacity(line.len() + 1);
-    buf.extend_from_slice(line);
-    if line.last() != Some(&b'\n') {
-        buf.push(b'\n');
-    }
     // append 모드라 쓰기는 늘 (잘라 낸 뒤의) 파일 끝에 붙는다(읽느라 옮긴 자리와 상관없다).
-    file.write_all(&buf).map_err(|_| ErrorCode::WriteFailed)?;
+    file.write_all(bytes).map_err(|_| ErrorCode::WriteFailed)?;
     sync_file(&file).map_err(|_| ErrorCode::WriteFailed)
 }
 

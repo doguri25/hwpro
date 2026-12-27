@@ -1,13 +1,13 @@
 //! 가짜 AI 제공자(testkit). 소켓을 만들지 않고 정해 둔 답·거절·오류를 돌려준다.
-//! 문맥 고르기·가림·검증은 진짜 제공자와 같은 [`pipeline`]을 거친다(D3의 화면 e2e와 명령 시험이 쓴다).
+//! 문맥 고르기·가림은 앞에서 끝났고([`Ready`]) 검증은 진짜 제공자와 같은 [`pipeline`]을 거친다(D3의 화면 e2e와 명령 시험이 쓴다).
 //!
 //! 개발 서버에서 켜는 법(D3): `BITGEUL_AI_FAKE=1`이면 `FakeProvider::append_to_selection(" (고침)")`을 꽂는다 —
-//! 고른 문단마다 고른 글 뒤에 " (고침)"을 붙이는 제안을 하나씩 낸다. 녹음 요약(E3)은 따로 꽂지 않아도 [`FakeSummary::Sample`]로 답한다.
+//! 고칠 문단마다 고른 글(고르지 않았으면 문단) 뒤에 " (고침)"을 붙이는 제안을 하나씩 낸다. 녹음 요약(E3)은 따로 꽂지 않아도 [`FakeSummary::Sample`]로 답한다.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::{context, pipeline, summary, AiProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use super::{pipeline, summary, AiProvider, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
 use crate::protocol::ErrorCode;
 
 /// 가짜 제공자가 돌려줄 것.
@@ -15,9 +15,9 @@ use crate::protocol::ErrorCode;
 pub enum FakeAnswer {
     /// 모델이 낸 답 글(제안 JSON) 그대로. 검증을 거친다.
     Json(String),
-    /// 이 오류를 돌려준다(`AI_REFUSED`·`AI_OFFLINE` 따위). 문맥이 틀렸으면 그 오류가 먼저다.
+    /// 이 오류를 돌려준다(`AI_REFUSED`·`AI_OFFLINE` 따위).
     Error(ErrorCode),
-    /// 고른 글이 있는 문단마다 그 뒤에 이 글을 붙이는 제안 하나씩.
+    /// 고칠 글이 있는 문단마다 그 뒤에 이 글을 붙이는 제안 하나씩.
     AppendToSelection(String),
 }
 
@@ -37,10 +37,11 @@ pub struct FakeProvider {
     calls: AtomicUsize,
     summary: Mutex<FakeSummary>,
     summary_calls: AtomicUsize,
-    last_user: Mutex<Option<String>>,
+    sent: Mutex<Vec<String>>,
+    system: Mutex<&'static str>,
 }
 
-/// 마지막으로 받은 지시문(문서·전사 글)은 `Debug`에 싣지 않는다.
+/// 받은 지시문(문서·전사 글)은 `Debug`에 싣지 않는다.
 impl std::fmt::Debug for FakeProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FakeProvider").field("calls", &self.calls()).finish_non_exhaustive()
@@ -54,7 +55,8 @@ impl FakeProvider {
             calls: AtomicUsize::new(0),
             summary: Mutex::new(FakeSummary::Sample),
             summary_calls: AtomicUsize::new(0),
-            last_user: Mutex::new(None),
+            sent: Mutex::new(Vec::new()),
+            system: Mutex::new(""),
         }
     }
 
@@ -73,7 +75,7 @@ impl FakeProvider {
         *self.summary.lock().unwrap_or_else(|e| e.into_inner()) = answer;
     }
 
-    /// `ask`까지 간(문맥이 올바랐던) 고치기 요청 수.
+    /// "보냈을" 고치기 요청 수.
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -85,19 +87,28 @@ impl FakeProvider {
 
     /// 마지막으로 "보냈을" 사용자 메시지(가린 뒤, 고치기·요약 모두).
     pub fn last_user(&self) -> Option<String> {
-        self.last_user.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).last().cloned()
+    }
+
+    /// 마지막 고치기 요청의 시스템 지시문.
+    pub fn last_system(&self) -> &'static str {
+        *self.system.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 여태 "보냈을" 사용자 메시지 가운데 `has`가 든 것.
+    pub fn sent_with(&self, has: &str) -> Vec<String> {
+        self.sent.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|u| u.contains(has)).cloned().collect()
     }
 }
 
 impl AiProvider for FakeProvider {
-    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+    fn send(&self, ready: &Ready) -> Result<SuggestResp, ErrorCode> {
         let answer = self.answer.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let json = match answer {
             FakeAnswer::Json(s) => Ok(s),
             FakeAnswer::Error(code) => Err(code),
             FakeAnswer::AppendToSelection(suffix) => {
-                let ctx = context::build(&req.paras, &req.from, &req.to)?;
-                let changes: Vec<_> = (ctx.sent.iter())
+                let changes: Vec<_> = (ready.context().sent.iter())
                     .filter_map(|p| {
                         let (a, b) = p.sel.filter(|(a, b)| p.target && a < b)?;
                         let find: String = p.text.chars().skip(a as usize).take((b - a) as usize).collect();
@@ -115,9 +126,10 @@ impl AiProvider for FakeProvider {
                 .to_string())
             }
         };
-        pipeline(req, |p, _| {
+        pipeline(ready, |p, _| {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            *self.last_user.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.user.clone());
+            *self.system.lock().unwrap_or_else(|e| e.into_inner()) = p.system;
+            self.sent.lock().unwrap_or_else(|e| e.into_inner()).push(p.user.clone());
             json
         })
     }
@@ -143,7 +155,7 @@ impl AiProvider for FakeProvider {
         };
         summary::pipeline(req, |p| {
             self.summary_calls.fetch_add(1, Ordering::SeqCst);
-            *self.last_user.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.user.clone());
+            self.sent.lock().unwrap_or_else(|e| e.into_inner()).push(p.user.clone());
             answer
         })
     }

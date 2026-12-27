@@ -166,22 +166,33 @@ describe('RenderQueue 수정 번호', () => {
   function revHarness() {
     const requested: number[] = [];
     const waiting = new Map<number, (s: PageSvg) => void>();
+    const failing = new Map<number, (e: unknown) => void>();
     const ready: Array<[number, number]> = [];
+    const drawn: Array<[number, number]> = [];
+    const errors: number[] = [];
     const q = new RenderQueue(
       (page) => {
         requested.push(page);
-        return new Promise<PageSvg>((ok) => waiting.set(page, ok));
+        return new Promise<PageSvg>((ok, no) => {
+          waiting.set(page, ok);
+          failing.set(page, no);
+        });
       },
       (page, _node, rev) => ready.push([page, rev]),
-      () => {},
+      (page) => errors.push(page),
+      (page, rev) => drawn.push([page, rev]),
     );
+    const refuse = async (page: number) => {
+      failing.get(page)!(new BackendError({ code: 'PAGE_OUT_OF_RANGE', message: '없는 쪽' }));
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    };
     const finish = async (page: number, rev: number) => {
       const ok = waiting.get(page)!;
       waiting.delete(page);
       ok({ docId: 'd1', page, rev, svg: svgFor(page * 100 + rev) });
       for (let i = 0; i < 5; i++) await Promise.resolve();
     };
-    return { q, requested, waiting, ready, finish };
+    return { q, requested, waiting, ready, drawn, errors, finish, refuse };
   }
 
   it('drops svg older than drawn revision', async () => {
@@ -239,6 +250,41 @@ describe('RenderQueue 수정 번호', () => {
     await h.finish(0, 2);
     expect(h.ready).toEqual([[0, 1], [0, 2]]);
     expect(h.waiting.size).toBe(0);
+  });
+
+  it('a page that went away is asked again once the document changes', async () => {
+    const h = revHarness();
+    h.q.want([0, 1]);
+    await h.finish(0, 1);
+    await h.finish(1, 1);
+    h.q.invalidateAll(2); // 되돌려 둘째 쪽이 없어졌다. 쪽 목록은 아직이라 그 쪽도 묻는다.
+    await h.finish(0, 2);
+    await h.refuse(1);
+    expect(h.errors).toEqual([1]);
+    h.q.want([0]);
+    h.q.invalidateAll(3); // 다시 생겼다
+    await h.finish(0, 3);
+    h.q.want([0, 1]);
+    await h.finish(1, 3);
+    expect([h.q.drawnRev(1), h.ready.at(-1)]).toEqual([3, [1, 3]]);
+  });
+
+  it('a refusal that arrives after another change is not reported, the page is asked again', async () => {
+    const h = revHarness();
+    h.q.want([1]);
+    h.q.invalidateAll(2); // 물은 뒤에 또 바뀌었다
+    await h.refuse(1);
+    expect([h.errors, h.requested]).toEqual([[], [1, 1]]);
+    await h.refuse(1);
+    expect([h.errors, h.requested]).toEqual([[1], [1, 1]]);
+  });
+
+  it('tells the drawn revision even when the page is no longer wanted', async () => {
+    const h = revHarness();
+    h.q.want([0]);
+    h.q.want([5]);
+    await h.finish(0, 7);
+    expect([h.ready, h.drawn]).toEqual([[], [[0, 7]]]);
   });
 });
 

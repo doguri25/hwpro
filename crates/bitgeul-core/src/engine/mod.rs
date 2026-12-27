@@ -1201,6 +1201,11 @@ impl DocEngine {
     }
 
     /// 고칠 수 없는 문서면 `NOT_EDITABLE`.
+    /// 지금 문서(읽기만).
+    pub(crate) fn document(&self) -> &rhwp::model::document::Document {
+        self.core.document()
+    }
+
     pub(crate) fn ensure_editable(&self) -> Result<(), EngineError> {
         if self.editability.editable {
             Ok(())

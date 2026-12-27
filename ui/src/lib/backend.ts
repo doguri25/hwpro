@@ -1,9 +1,10 @@
 // 백엔드와 말하는 유일한 곳. Tauri 안에서는 invoke, 일반 브라우저에서는 개발 서버(HTTP).
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { onDocsAdded } from './native';
-import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
+import type { PdfExported, PrintOptions, PrintSent, PrinterDuplex, Printers } from './export/types';
 import {
   isCmdError,
+  type AiPrepared,
   type AlterOp,
   type AppInfo,
   type Power,
@@ -11,6 +12,7 @@ import {
   type Caret,
   type CaretAt,
   type CaretSpot,
+  type CellSel,
   type CheckResult,
   type CmdError,
   type DocCatalog,
@@ -33,6 +35,7 @@ import {
   type FindRects,
   type FindResult,
   type FormatState,
+  type HistoryCount,
   type HistoryDiff,
   type HistoryList,
   type HistoryRestored,
@@ -91,6 +94,8 @@ export interface AppBackend extends Backend {
   pdfSaveDialog(docId: DocId, range?: string): Promise<PdfExported | null>;
   /** 프린터 목록(`print_list`). 하나도 없으면 오류 `NO_PRINTER`. */
   printList(): Promise<Printers>;
+  /** 고른 프린터 하나의 양면 지원(`print_duplex`). 목록에 있던 이름만. */
+  printDuplex(printer: string): Promise<PrinterDuplex>;
   /** 고른 프린터로 보낸다(`doc_print`). */
   docPrint(docId: DocId, printer: string, opts: PrintOptions): Promise<PrintSent>;
   /** 키가 저장돼 있는지와 보안 저장소를 쓸 수 있는지(`secret_status`). 값·길이는 오지 않는다. `retry`면 읽지 못한 답을 다시 읽는다. */
@@ -101,9 +106,15 @@ export interface AppBackend extends Backend {
   secretDelete(provider: SecretProvider): Promise<void>;
   /** 저장된 키가 맞는지 묻는다(`secret_test`). 문서 글을 보내지 않고 토큰을 쓰지 않는다. 키가 없으면 `AI_NO_KEY`. */
   secretTest(provider: SecretProvider): Promise<SecretTest>;
-  // ---- 첫 바퀴 D3 말로 고치기 (문서 글은 보내지 않는다: 핵심부가 고른 범위의 글을 읽는다) ----
-  /** 고른 범위를 요청 말대로 고치는 제안(`ai_suggest`). 키가 없으면 `AI_NO_KEY`, 그사이 문서가 바뀌면 `AI_STALE`. */
-  aiSuggest(docId: DocId, from: TextPos, to: TextPos, prompt: string): Promise<AiSuggestion>;
+  // ---- 첫 바퀴 D3 말로 고치기 (문서 글은 화면이 모으지 않는다: 핵심부가 읽어 가리고, 보낼 글을 그대로 보여 준다) ----
+  /** 보낼 것을 짜 두고 보여 준다(`ai_prepare`, 통신 없음). 키가 없으면 `AI_NO_KEY`. */
+  aiPrepare(docId: DocId, prompt: string, at: AiAt): Promise<AiPrepared>;
+  /** 짜 둔 것을 그대로 보내고 제안을 받는다(`ai_suggest`). 짠 뒤나 기다리는 동안 문서가 바뀌면 `AI_STALE`. */
+  aiSuggest(docId: DocId, prepId: string): Promise<AiSuggestion>;
+  /** 이 문서의 AI를 끄거나(`off: true`) 켠다. `off`가 없으면 지금 값만 준다(`ai_doc`). 막혔으면 `why`가 그 까닭이다. */
+  aiDoc(docId: DocId, off?: boolean): Promise<AiDoc>;
+  /** AI를 끈 기록을 비운다(`ai_off_clear`). 앞서 끈 문서도 모두 풀린다. */
+  aiOffClear(): Promise<void>;
   /** 진행 중인 AI 요청을 그만둔다(`ai_cancel`). 답이 와도 버린다. `target`이 없으면 고치기만, `'summary'`면 녹음 요약만. */
   aiCancel(target?: AiCancelTarget): Promise<void>;
   // ---- 첫 바퀴 E3 녹음 요약 (화면은 녹음 번호만 보낸다: 핵심부가 받아 적은 글을 읽어 가려서 보낸다. 소리는 보내지 않는다) ----
@@ -308,7 +319,22 @@ export interface AiEdit {
   expect: string;
 }
 
+/**
+ * `ai_prepare`에 주는 자리: 커서나 고른 글의 한쪽 끝(`from`)과 다른 끝(`to`). `bare`: 고른 글에 앞뒤 문단을 붙이지 않는다. `typing`: 글을
+ * 치는 동안 저절로 묻는다.
+ */
+export interface AiAt {
+  from?: TextPos;
+  to?: TextPos;
+  /** 고른 칸들. 있으면 핵심부는 `from`과 `to`를 보지 않는다. */
+  cells?: CellSel;
+  bare?: boolean;
+  typing?: boolean;
+}
+
 /** `ai_suggest`의 답. */
+/** `ai_doc`의 답. */
+export interface AiDoc { off: boolean; why: ErrorCode | null }
 export interface AiSuggestion {
   id: string;
   changes: AiChange[];
@@ -464,6 +490,7 @@ export function createBackend(): AppBackend {
     historyPageSvg: (docId: DocId, version: number, page: number) =>
       call<HistorySvg>('history_page_svg', { docId, version, page }),
     historyDiff: (docId: DocId, version: number) => call<HistoryDiff>('history_diff', { docId, version }),
+    historyCount: (docId: DocId) => call<HistoryCount>('history_count', { docId }),
     historyClose: async (docId: DocId) => {
       await call<null>('history_close', { docId });
     },
@@ -537,8 +564,10 @@ export function createBackend(): AppBackend {
     },
     secretTest: (provider: SecretProvider) => call<SecretTest>('secret_test', { provider }),
     // ---- 첫 바퀴 D3 말로 고치기 ----
-    aiSuggest: (docId: DocId, from: TextPos, to: TextPos, prompt: string) =>
-      call<AiSuggestion>('ai_suggest', { docId, from, to, prompt }),
+    aiPrepare: (docId: DocId, prompt: string, at: AiAt) => call<AiPrepared>('ai_prepare', { docId, prompt, ...at }),
+    aiSuggest: (docId: DocId, prepId: string) => call<AiSuggestion>('ai_suggest', { docId, prepId }),
+    aiDoc: (docId: DocId, off?: boolean) => call<AiDoc>('ai_doc', off === undefined ? { docId } : { docId, off }),
+    aiOffClear: () => call<void>('ai_off_clear'),
     aiCancel: async (target?: AiCancelTarget) => {
       await call<unknown>('ai_cancel', target === undefined ? {} : { target });
     },
@@ -584,6 +613,7 @@ export function createBackend(): AppBackend {
       return invokeTauri<PdfExported | null>('pdf_save_dialog', range === undefined ? { docId } : { docId, range });
     },
     printList: () => call<Printers>('print_list', {}),
+    printDuplex: (printer: string) => call<PrinterDuplex>('print_duplex', { printer }),
     docPrint: (docId: DocId, printer: string, opts: PrintOptions) =>
       call<PrintSent>('doc_print', {
         docId,
@@ -591,6 +621,7 @@ export function createBackend(): AppBackend {
         ...(opts.range === undefined ? {} : { range: opts.range }),
         copies: opts.copies,
         duplex: opts.duplex,
+        ...(opts.duplexNone ? { duplexNone: true } : {}),
       }),
     devCopyFixture: async (src: string, dst: string) => {
       await devCall<null>('dev_copy_fixture', { src, dst });

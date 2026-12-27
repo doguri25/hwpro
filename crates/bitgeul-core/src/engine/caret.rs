@@ -1124,7 +1124,7 @@ impl DocEngine {
 
     /// AI 문맥(첫 바퀴 D3): 고른 범위의 문단과 그 앞뒤 한 문단의 글(컨트롤을 뺀 문단 글, `TextPos::offset`과 같은 단위).
     /// `to`는 `text`처럼 `from`의 컨테이너(본문 구역 하나 또는 칸 하나) 안으로 자른다. 돌려주는 범위는 문서 차례(앞, 뒤).
-    /// 잠긴 문단인지는 채우지 않는다(`session::ai_fit::read`).
+    /// 잠긴 문단인지는 채우지 않는다(`session::ai_prep`).
     pub fn ai_paras(
         &self,
         from: &TextPos,

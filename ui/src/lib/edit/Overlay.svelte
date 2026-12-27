@@ -9,17 +9,21 @@
     caret,
     selection,
     preview,
+    left = [],
     showCaret,
   }: {
     places: PagePlace[];
     caret: CaretRect | null;
     selection: SelRect[];
     preview: string;
+    /** 커서가 떠난 자리에서 그려지기를 기다리는 글. */
+    left?: { at: CaretRect; text: string }[];
     showCaret: boolean;
   } = $props();
 
   const boxes = $derived(selBoxes(places, selection));
   const cbox = $derived(caret ? caretBox(places, caret) : null);
+  const runs = $derived(left.map((r) => ({ text: r.text, box: caretBox(places, r.at) })));
   const fontSize = $derived(cbox ? cbox.height * 0.75 : 0);
   let textEl = $state<HTMLSpanElement>();
   let textWidth = $state(0);
@@ -35,6 +39,18 @@
 <div class="overlay" aria-hidden="true">
   {#each boxes as b, i (i)}
     <div class="sel" style:left="{b.left}px" style:top="{b.top}px" style:width="{b.width}px" style:height="{b.height}px"></div>
+  {/each}
+  {#each runs as { text, box: b }, i (i)}
+    {#if b}
+      <span
+        class="preview"
+        style:left="{b.left}px"
+        style:top="{b.top}px"
+        style:height="{b.height}px"
+        style:line-height="{b.height}px"
+        style:font-size="{b.height * 0.75}px">{text}</span
+      >
+    {/if}
   {/each}
   {#if cbox}
     {#if preview}

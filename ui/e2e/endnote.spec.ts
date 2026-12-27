@@ -5,7 +5,7 @@
 // 둘째 쪽까지 이어진다. 긴 미주는 한 글자를 칠 때마다 다시 놓는 데 오래 걸리므로, 치고 저장하고 되돌리는 장면은 짧은 endnote로 본다.
 import type { Page } from '@playwright/test';
 import { WEB_URL } from './env';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, lineOf, notice, openForEdit, pageGlyph, paperText, pillState, settled, test, untitledFiles, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, lineOf, notice, openForEdit, pageGlyph, paperText, pillState, settled, test, untitledFiles, workCopy, SAVED_PILL } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
 const band = (page: Page) => page.getByTestId('note-band');
@@ -44,7 +44,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(band(page)).toHaveCount(0);
     await page.keyboard.type('Q');
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs[1]).toBe('둘Q째 문단');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const seen = await flat(page);
     for (let i = 0; i < 6 && (await flat(page)) !== received; i++) {
       await page.keyboard.press('Control+z');
@@ -56,7 +56,7 @@ for (const ext of ['hwp', 'hwpx']) {
       await settled(page);
     }
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs[1]).toBe('둘Q째 문단');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
 
     await openForEdit(page, theme, path);
     await expect.poll(() => flat(page)).toBe(seen);
@@ -140,7 +140,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => lineOf(page, '첫')).toMatch(/^첫째문단1\)한$/);
     await cdp.send('Input.insertText', { text: '한' });
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs[0]).toBe('첫째 문단한');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const seen = await flat(page);
     await openForEdit(page, theme, path);
     await expect.poll(() => flat(page)).toBe(seen);
@@ -190,7 +190,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Backspace');
     await expect.poll(() => flat(page)).toContain('1)Zed2)여름미주3)가을미주');
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs.length).toBe(2);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await shot(page, `endnote-cut-${ext}-${theme}`);
     const seen = await flat(page);
     for (let k = 0; k < 6; k++) await page.keyboard.press('Control+z');
@@ -199,7 +199,7 @@ for (const ext of ['hwp', 'hwpx']) {
     for (let k = 0; k < 6; k++) await page.keyboard.press('Control+Shift+z');
     await expect.poll(() => flat(page)).toBe(seen);
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs.length).toBe(2);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await openForEdit(page, theme, path);
     await expect.poll(() => flat(page)).toBe(seen);
   });

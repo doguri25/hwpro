@@ -1,4 +1,4 @@
-// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/낱말`·`/검사`·`/메모`·`/업데이트`)과
+// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/낱말`·`/검사`·`/메모`·`/업데이트`·`/ai`)과
 // 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R)가 모두 `runFeature`로 온다. App은 이 함수만 부른다.
 // 기능 과제는 아래 `switch`의 자기 갈래 하나만 채운다(인자 풀기도 거기서). 카드는 `FeatureLayer.svelte`에 얹고,
 // 여는 함수를 `FeatureLayerApi`에 더한다.
@@ -22,6 +22,8 @@ import { runLook } from '../theme/lookCommand';
 import { findSymbols } from '../symbols/symbols';
 import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
+import { aiErrorText, AI_TEXT } from '../ai/aiText';
+import { READ_MS } from '../ai/aiSession.svelte';
 import { CHECK_TEXT } from '../check/checkText';
 import { MEMO_TEXT } from '../memo/memoText';
 import type DocView from '../view/DocView.svelte';
@@ -95,6 +97,8 @@ export interface FeatureCtx {
   summary?: SummaryControl;
   /** 표기 검사 세션(K1). 없으면 `/검사`는 마치지 못한다. */
   check?: CheckControl;
+  /** `/ai 끄기`가 쓰는 말로 고치기 세션의 몫(`AiSession`): 그 문서가 기다리는 부탁을 그만둔다. */
+  ai?: { cancel(docId: DocId): boolean };
   /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
   memo?: MemoControl;
   /** 새 문서를 만들고 열린 뒤 그 번호를 준다. 못 만들었거나 이미 만드는 중이면 null(까닭은 저장소가 알린다). 없으면 문서 없이 녹음을 시작하지 못한다. */
@@ -103,6 +107,8 @@ export interface FeatureCtx {
   say: (msg: string, ms?: number) => void;
   /** 그 문서의 못 한 일을 알린다. 보고 있지 않은 문서면 이름을 붙이고, 바로 뒤에 다른 알림이 와도 읽을 수 있게 남긴다. */
   missed: (docId: DocId, msg: string, ms?: number) => void;
+  /** 부른 때의 탭 그대로이고 그 뒤에 글쇠·누름이 없었는가. 늦게 뜨는 카드가 남의 일 위에 뜨지 않게 본다. */
+  unmoved: () => boolean;
   /** 초점을 종이로 돌린다. */
   focusDoc: () => void;
 }
@@ -123,6 +129,29 @@ export function keyFeature(a: KeyAction): FeatureCommand | null {
   if (a === 'print') return { kind: 'print', arg: '' };
   if (a === 'record') return { kind: 'record', arg: '' };
   return null;
+}
+
+/** `/ai 끈 기록 비우기`를 묻고 한 번 더 기다리는 때. */
+let clearAsked = -Infinity;
+
+/** 끈 문서가 모두 풀리는 일이라 한 번 더 묻는다. 묻자마자 온 Enter는 글을 읽지 않은 것이라 다시 묻는다. */
+async function clearAiOff(ctx: FeatureCtx): Promise<boolean> {
+  const waited = performance.now() - clearAsked;
+  if (waited < READ_MS || waited > 15_000) {
+    if (waited > 15_000) clearAsked = performance.now();
+    ctx.say(AI_TEXT.offClearAsk, 15_000);
+    return false;
+  }
+  clearAsked = -Infinity;
+  try {
+    await ctx.backend.aiOffClear();
+  } catch (e) {
+    if (!(e instanceof BackendError) || e.code !== 'WRITE_FAILED') throw e;
+    ctx.say(AI_TEXT.offClearFailed, 6000);
+    return false;
+  }
+  ctx.say(AI_TEXT.offCleared, 8000);
+  return true;
 }
 
 /**
@@ -160,10 +189,15 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         printers = (await ctx.backend.printList()).printers;
       } catch (e) {
         if (!(e instanceof BackendError) || e.code !== 'NO_PRINTER') throw e;
-        // 프린터가 없으면 카드 대신 알림, 그리고 PDF 카드.
+        // 프린터가 없으면 카드 대신 알림, 그리고 PDF 카드. 없다는 말은 카드를 열지 않을 때에도 한다.
         ctx.say(EXPORT_TEXT.noPrinter, 5000);
+        if (!ctx.unmoved()) return false;
         ctx.layer.openPdf(deps);
         return true;
+      }
+      if (!ctx.unmoved()) {
+        ctx.missed(deps.docId, EXPORT_TEXT.printSkipped, 5000);
+        return false;
       }
       ctx.layer.openPrint(deps, printers);
       return true;
@@ -327,6 +361,35 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         return false;
       }
       return rec.start(ctx.tab.docId);
+    }
+    case 'ai': {
+      // 문서마다 AI 끄기. 적어 두는 것은 핵심부이고, 막는 것도 핵심부다. 화면은 끈 문서를 따로 들고 있지 않는다.
+      if (/^끈\s*기록\s*(비우기|지우기)$/.test(cmd.arg.trim())) return clearAiOff(ctx);
+      const t = ctx.tab;
+      if (!t || t.status.state !== 'ready') {
+        ctx.say(AI_TEXT.offNoDoc);
+        return false;
+      }
+      const on = parseSwitch(cmd.arg);
+      if (on === null) {
+        ctx.say(AI_TEXT.offUsage, 5000);
+        return false;
+      }
+      if (on === undefined) {
+        const { why } = await ctx.backend.aiDoc(t.docId);
+        ctx.say(why ? aiErrorText(why, why) : AI_TEXT.isOn, why ? 8000 : 5000);
+        return true;
+      }
+      try {
+        await ctx.backend.aiDoc(t.docId, !on);
+      } catch (e) {
+        if (!(e instanceof BackendError) || e.code !== 'WRITE_FAILED') throw e;
+        ctx.say(AI_TEXT.offFailed(!on), 6000);
+        return false;
+      }
+      if (!on) ctx.ai?.cancel(t.docId);
+      ctx.say(on ? AI_TEXT.onDone : AI_TEXT.offDone, on ? 5000 : 8000);
+      return true;
     }
     case 'recordings':
       // 지난 녹음: 문서가 없어도, 녹음 중에도 볼 수 있다.
