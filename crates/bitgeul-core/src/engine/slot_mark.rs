@@ -89,15 +89,18 @@ fn read(tree: &PageLayerTree) -> Seen<'_> {
 }
 
 /// 글과 겹쳐 지우는 안내문들과, 저마다 몇째 줄부터 지우는가. 첫 줄은 틀의 글 자리로 옮겨 놓고 견주고, 같은 줄의 앞 안내문을 지웠으면 함께 지운다:
-/// 앞 안내문의 폭만큼 떨어진 곳에 저 혼자 남는다.
+/// 앞 안내문의 폭만큼 떨어진 곳에 저 혼자 남는다. 접힌 뒷줄은 다른 틀의 첫 줄과 겹쳐도 지운다.
 fn cuts<'t>(core: &DocumentCore, seen: Seen<'t>) -> Vec<(Shown<'t>, usize)> {
     let Seen { guides, runs, text } = seen;
+    let slots = slots_of(core, guides, &runs);
+    let heads: Vec<_> = slots.iter().map(|s| s.pieces[0].ink.clone()).collect();
     let mut out: Vec<(Shown, usize)> = Vec::new();
-    for s in slots_of(core, guides, &runs) {
+    for (n, s) in slots.into_iter().enumerate() {
         let b = s.pieces[0].bounds();
-        let covers = |(i, p): (usize, &Piece)| {
-            let by = if i == 0 { s.x - b.x } else { 0.0 };
-            p.ink.iter().any(|a| text.iter().any(|t| meets(&BoundingBox { x: a.x + by, ..*a }, t)))
+        let others: Vec<_> = heads.iter().enumerate().filter(|(i, _)| *i != n).flat_map(|(_, ink)| ink).collect();
+        let covers = |(i, p): (usize, &Piece)| match i {
+            0 => p.ink.iter().any(|a| text.iter().any(|t| meets(&BoundingBox { x: a.x + s.x - b.x, ..*a }, t))),
+            _ => p.ink.iter().any(|a| text.iter().chain(others.iter().copied()).any(|t| meets(a, t))),
         };
         let follows = out.iter().any(|(o, first)| {
             let a = o.pieces[0].bounds();

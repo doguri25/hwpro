@@ -301,3 +301,26 @@ fn the_text_under_the_spaces_of_a_guide_takes_the_press() {
     let (x, y, w) = letter(&mut e, 4, 2);
     assert_eq!(e.hit(0, x + w + 15.0, y).expect("누르기").expect("자리").pos, body(4, 4));
 }
+
+/// 접힌 뒷줄이 다음 줄의 안내문하고만 겹치면 뒷줄을 지운다. 아래의 안내문은 남는다.
+#[test]
+fn a_folded_line_gives_way_to_the_next_guide() {
+    let long = "사업의 이름과 목적과 기간을 모두 적고 ".repeat(5).trim().to_string();
+    let mut doc = line("사업명: ", &[(5, &long)]);
+    let end = doc.document().sections[0].paragraphs[4].text.chars().count();
+    doc.split_paragraph_native(0, 4, end, None).expect("문단");
+    doc.insert_text_native(0, 5, 0, "담당자: ").expect("글");
+    put_slot(&mut doc, &body(5, 5), "맡은 사람을 적으세요", "맡은 사람을 적으세요");
+    let [mut e, _] = both(doc);
+    let svg = e.render_svg(0).expect("화면");
+    let own: Vec<_> = marks(&svg).into_iter().filter(|m| !m.0.starts_with("0/3/")).collect();
+    assert_eq!(own, [("0/4/5".into(), long, false)]);
+    assert!(guide(&svg).contains("맡은사람을적으세요") && guide(&svg).contains("사업의이름과"));
+    // 남은 아래 안내문을 누르면 그 틀로 간다.
+    let shown = svg.split("<text ").find(|t| t.contains(">맡<")).expect("안내문");
+    let num = |key: &str| shown.split_once(key).and_then(|x| x.1.split('"').next()).and_then(|x| x.parse::<f32>().ok()).expect("자리");
+    for x in [3.0, 40.0, 90.0] {
+        let at = e.hit(0, num("x=\"") + x, num(" y=\"") - 4.0).expect("누르기").expect("자리").pos;
+        assert_eq!(at, body(5, 5));
+    }
+}
