@@ -369,10 +369,13 @@ fn run_doc(bytes: Vec<u8>, spots: usize) -> Doc {
                 let base = e.base_for_test().expect("기준");
                 base.unit_open(at.section, at.para)
             };
+            // 형광펜 표지가 든 문단은 rhwp가 넣기는 하지만 저장본에서 자리를 잘못 읽는다. 그래서 막은 것이 맞다.
+            let pens = why == Some(NoMemo::Locked) && !para(e.core_for_test(), at).markpen_marks.is_empty();
+            add(&mut d.sum, "물음: 형광펜 표지가 있어 막은 문단", usize::from(open && put.is_ok() && pens));
             // 겹친 글은 rhwp가 겹침을 먼저 본다. 잠긴 문단은 rhwp의 답과 상관없다.
             let wrong = match why {
                 None | Some(NoMemo::Taken) => put.is_ok() != why.is_none(),
-                _ => open && put.is_ok(),
+                _ => open && put.is_ok() && !pens,
             };
             add(&mut d.sum, "물음: rhwp와 견줌", 1);
             add(&mut d.sum, "!! 먼저 묻는 답이 rhwp와 어긋남", usize::from(wrong));

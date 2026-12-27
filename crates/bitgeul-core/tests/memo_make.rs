@@ -12,7 +12,7 @@ use bitgeul_core::preserve::open_core;
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, ErrorCode, NoMemo, NoNote, PicRef, TextPos};
 use bitgeul_core::testkit::{edit_fixture, hwp_fixture, locked_hwpx_fixture, memo_link_fixture, object_fixture, EditFixture, ObjectKind};
 use rhwp::model::control::{Control, Field, Ruby};
-use rhwp::model::paragraph::{LineSeg, Paragraph};
+use rhwp::model::paragraph::{LineSeg, MarkpenMark, Paragraph};
 use rhwp::model::style::Style;
 use rhwp::DocumentCore;
 
@@ -570,6 +570,42 @@ fn a_memo_that_would_move_letters_is_taken_back() {
     assert!(save(&mut e) == o);
     // 같은 문서의 다른 문단에는 단다.
     e.apply(&[add(body(LONG, 1), 3, "글", "")], NOW).expect("달기");
+    save(&mut e);
+}
+
+/// 형광펜 표지 뒤의 필드는 rhwp가 저장본을 다시 열 때 자리를 잘못 읽는다(표지의 색 이름까지 글자로 센다). 파일은 맞아도 저장 검사가 막으므로
+/// 그런 자리에는 달지 않는다. 메모가 형광펜보다 앞이면 단다.
+#[test]
+fn a_memo_goes_only_before_the_highlight_marks() {
+    let marks = |core: &DocumentCore| {
+        core.document().sections[0].paragraphs[LONG as usize].markpen_marks.iter().map(|m| (m.char_idx, m.color.clone())).collect::<Vec<_>>()
+    };
+    let o = received_with(Height::Skewed, |core| {
+        let mark = |char_idx, color: Option<&str>| MarkpenMark { char_idx, color: color.map(String::from), utf16_pos: None };
+        core.document_mut().sections[0].paragraphs[LONG as usize].markpen_marks = vec![mark(10, Some("#FFFF00")), mark(14, None)];
+    });
+    let was = marks(&open_core(&o).expect("열기"));
+    assert_eq!(was, [(10, Some("#FFFF00".into())), (14, None)]);
+    for (a, b) in [(11, 13), (8, 12), (8, 16), (10, 14), (20, 24)] {
+        refused(&mut open(&o), &add(body(LONG, a), b, "글", ""), ErrorCode::PartLocked, Some(NoMemo::Locked));
+    }
+    for (a, b) in [(0, 3), (4, 10)] {
+        let mut e = open(&o);
+        assert_eq!(e.format_state(&body(LONG, a), &body(LONG, b)).unwrap().no_memo, None);
+        e.apply(&[add(body(LONG, a), b, "글", "")], NOW).expect("달기");
+        assert_eq!(marks(&open_core(&save(&mut e)).expect("다시 열기")), was, "{a}~{b}");
+        // 메모와 형광펜 사이의 글을 지워 맞닿아도 저장된다.
+        if b < 10 {
+            let expect = para(e.core_for_test(), &body(LONG, 0)).text.chars().skip(b as usize).take(10 - b as usize).collect();
+            e.apply(&[EditCmd::ReplaceRange { start: body(LONG, b), end: body(LONG, 10), text: String::new(), expect }], NOW).expect("지우기");
+            save(&mut e);
+        }
+        while e.undo(NOW).expect("되돌리기").is_some() {}
+        assert!(save(&mut e) == o, "{a}~{b}");
+    }
+    // 다른 문단에는 그대로 단다.
+    let mut e = open(&o);
+    e.apply(&[add(body(LONG + 1, 0), 2, "글", "")], NOW).expect("달기");
     save(&mut e);
 }
 
