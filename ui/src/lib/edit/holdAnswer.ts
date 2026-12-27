@@ -5,7 +5,7 @@ import type { FakeBackend } from '../backend.fake';
  * 지금부터 `name`을 `nth`번째로 부른 답을 붙든다. 일은 핵심부처럼 바로 하고 답만 늦는다. `asked`는 그것을 부르면 풀리고 `free`를 부르면
  * 답한다. `fault`가 있으면 일을 하지 않고 그것으로 거절한다.
  */
-export function holdAnswer(fake: FakeBackend, name: 'docEdit' | 'docText' | 'tables', nth = 1, fault?: Error): { asked: Promise<void>; free: () => void } {
+export function holdAnswer(fake: FakeBackend, name: 'docEdit' | 'docCompose' | 'docText' | 'tables', nth = 1, fault?: Error): { asked: Promise<void>; free: () => void } {
   const [asked, freed] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const real = (fake[name] as (...a: unknown[]) => Promise<unknown>).bind(fake);
   let n = 0;

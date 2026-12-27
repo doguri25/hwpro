@@ -1,7 +1,7 @@
 // 머리말·꼬리말에 놓인 표의 칸(M5 14절): 칸을 두 번 눌러 들어가 글과 모양을 고치고, Tab으로 옆 칸에 간다. 표의 줄과 칸은 고치지 않는다.
 // 문서는 `testkit::margin_table_fixture`: 머리말 글 아래 2×3 표(칸 글 "머{줄}{칸}"), 꼬리말에 같은 꼴("꼬…"), 본문에 같은 꼴("본…").
 import type { Page } from '@playwright/test';
-import { editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperCells, paperText, pillState, savedFormat, test, workCopy } from './fixtures';
+import { editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperCells, paperText, pillState, savedFormat, test, workCopy, SAVED_PILL } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
 const band = (page: Page) => page.getByTestId('zone-band');
@@ -53,7 +53,7 @@ for (const ext of ['hwp', 'hwpx']) {
     const tool = page.getByRole('toolbar', { name: '글자 도구' });
     await tool.getByRole('button', { name: '굵게', exact: true }).click();
     await expect(tool.getByRole('button', { name: '굵게', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const text = (await inspectFile(request, path)).paragraphs.join('|');
     expect(text).toContain('본00');
 
@@ -77,7 +77,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(band(page)).toContainText('꼬리말');
     await page.keyboard.type('발');
     await expect.poll(() => flat(page)).toContain('발꼬11');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await page.keyboard.press('Control+z');
     await expect.poll(async () => (await inspectFile(request, path)).sha256).toBe(saved);
   });
@@ -94,7 +94,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => flat(page)).toContain('다라머01');
     await bar(page).fill('/가운데');
     await bar(page).press('Enter');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const look = async () => {
       const at = { para: 0, offset: 0, cell: [{ control: 2, cell: 0, para: 1 }, { control: 0, cell: 1, para: 1 }] };
       return (await savedFormat(request, path, at, at)).paras.align;
@@ -124,7 +124,7 @@ test('표의 줄과 칸은 고치지 않고 까닭을 말하고, 띠의 지우�
   await expect(band(page)).toHaveCount(0);
   await expect.poll(() => flat(page)).not.toContain('머00');
   expect(await flat(page)).toContain('꼬00');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   await page.keyboard.press('Control+z');
   await expect.poll(() => flat(page)).toContain('머00');
   await expect.poll(async () => (await inspectFile(request, path)).sha256).toBe(before);

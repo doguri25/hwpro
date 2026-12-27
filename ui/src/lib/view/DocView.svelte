@@ -292,10 +292,10 @@
     let introTimer: ReturnType<typeof setTimeout> | undefined;
     const q = new RenderQueue(
       (page) => be.pageSvg(docId, page),
-      (page, node, rev) => {
+      (page, node) => {
         version++;
+        if (errors[page]) errors = Object.fromEntries(Object.entries(errors).filter(([p]) => Number(p) !== page));
         onpagesvg?.(node);
-        editor?.setPaperRevision(page, rev);
         if (!introShown) {
           introShown = true;
           introPage = page;
@@ -303,9 +303,11 @@
         }
       },
       (page, e) => {
-        errors = { ...errors, [page]: true };
+        // 고침으로 없어진 쪽이다: 쪽 목록이 오면 자리도 없어진다.
+        if (e.code !== 'PAGE_OUT_OF_RANGE') errors = { ...errors, [page]: true };
         onpageerror?.(e.code);
       },
+      (page, rev) => editor?.setPaperRevision(page, rev),
     );
     queue = q;
     return () => {
@@ -1072,38 +1074,66 @@
 
   // 커서가 화면 밖이면 따라 넘긴다. 처음 놓인 커서는 보던 자리를 지키려고 넘기지 않는다.
   let revealArmed = false;
+  /** 마지막으로 본 미리 보이는 글. */
+  let seen = '';
+  /** 마지막으로 커서를 따라갔을 때의 스크롤 자리. 지금과 다르면 그 뒤에 사람이 화면을 넘겼다. */
+  let followTop = 0;
+  /** 커서의 쪽이 아직 놓이지 않아 따라가지 못했다(새로 생긴 쪽). 그때의 스크롤 자리. 없으면 null. */
+  let owed: number | null = null;
   $effect(() => {
     const c = editor?.overlayCaret ?? null;
+    const text = editor?.preview ?? '';
+    void editor?.moves; // 커서가 이미 그 자리여도 옮기는 글쇠에는 따라간다
+    // 앞의 글이 종이에 그려져 짧아진 것은 친 것이 아니다.
+    const typed = text !== '' && !seen.endsWith(text);
+    seen = text;
     if (!c) return;
     if (!revealArmed) {
       revealArmed = true;
       return;
     }
-    if (!staying && !untrack(holdsView)) untrack(revealCaret);
+    if (!staying && !untrack(() => holdsView(typed))) untrack(revealCaret);
+  });
+  // 쪽이 놓이면 못 따라간 커서를 따라간다. 그사이 화면을 넘겼으면 그만둔다.
+  $effect(() => {
+    void places;
+    untrack(() => {
+      if (owed === null || !caretNow()) return;
+      const stayed = !!scroller && Math.abs(scroller.scrollTop - owed) < 1;
+      owed = null;
+      if (stayed && !staying) revealCaret();
+    });
   });
   /** 종이를 누른 순간의 스크롤 자리. */
   let pressTop = 0;
   /**
    * 커서를 따라 넘기지 않을 때: 머리말에서 막 나왔거나(보던 곳을 지킨다), 감춘 쪽에 막 들어갔거나(커서는 다른 쪽에 있다),
-   * 눌러 놓은 커서의 자리가 늦게 왔는데 그사이 화면을 넘겼다(큰 문서에서 넘긴 화면이 되돌아가지 않게).
+   * 눌러 놓은 커서의 자리가 늦게 왔는데 그사이 화면을 넘겼거나(큰 문서에서 넘긴 화면이 되돌아가지 않게), 화면을 넘긴 뒤 조합하던
+   * 글이 끝맺기만 했다(종이를 누르면 입력기가 먼저 끝맺는다. 따라가면 누른 곳이 달라진다). `typed`: 글을 막 쳤다.
    */
-  function holdsView(): boolean {
+  function holdsView(typed: boolean): boolean {
     const c = editor?.caret;
     // 아직 없는 머리말의 커서는 `caret`이 아니라 그 여백에 있다.
     if (!c || zone?.exists === false) return false;
-    const moved = c === editor?.placed && !!scroller && Math.abs(scroller.scrollTop - pressTop) >= 1;
-    return moved || c === editor?.returned || (!!zone?.hidden && c === zone.caret);
+    const since = (top: number) => !!scroller && Math.abs(scroller.scrollTop - top) >= 1;
+    if (editor?.settled && since(followTop)) return true;
+    // 치기 시작했으면 그 자리를 보인다(글은 옛 화면이 아니라 커서에 들어간다).
+    if (typed) return false;
+    return (c === editor?.placed && since(pressTop)) || c === editor?.returned || (!!zone?.hidden && c === zone.caret);
   }
   function revealCaret(): void {
     const box = caretNow();
-    if (!scroller || !box) return;
+    owed = null;
+    if (!scroller) return;
     // 각주는 쪽 맨 아래, 미주는 문서의 끝이라 그냥 두면 치는 글이 입력 막대에 가린다.
     const low = inZone() === 'footnote' || inZone() === 'endnote';
-    const next = scrollToReveal(scroller.scrollTop, vh, box.top, box.height, low ? BOTTOM_PAD : undefined);
+    const next = box && scrollToReveal(scroller.scrollTop, vh, box.top, box.height, low ? BOTTOM_PAD : undefined);
     if (next !== null) {
       scroller.scrollTop = next;
       scrollTop = scroller.scrollTop;
     }
+    followTop = scroller.scrollTop;
+    if (!box && editor?.overlayCaret) owed = followTop;
   }
 
   $effect(() => {
@@ -1585,6 +1615,7 @@
         caret={editor.overlayCaret}
         selection={editor.selection?.rects ?? []}
         preview={editor.preview}
+        left={editor.leftRuns}
         showCaret={!editor.hasSelection && editFocused}
         guide={guideAt(editor.caret?.rect ? nodeFor(editor.caret.rect.page) : undefined, editor.caret)}
       />
@@ -1663,6 +1694,7 @@
         docId={tab.docId}
         {places}
         {scroller}
+        view={viewRect}
         {isMac}
         bind:focused={editFocused}
         {pictures}

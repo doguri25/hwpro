@@ -78,6 +78,13 @@ pub(crate) struct SaveInner {
     pub expect: Option<DiskStamp>,
     pub archive: Option<ArchiveInfo>,
     pub original_kept: bool,
+    /// 받은 원본의 견주는 글 줄(저장 알약의 "글 바뀐 곳" 수). 0번 모습은 바뀌지 않아 한 번만 뽑는다.
+    /// 열쇠는 문서 번호.
+    pub original_rows: Option<(crate::archive::ArchiveId, super::preview::TextsSlot)>,
+    /// 이번에 연 뒤로 저장이 끝난 적이 있다(없으면 수를 세려고 원본을 다시 열지 않는다).
+    pub saved_since_open: bool,
+    /// 연 바이트가 받은 원본과 같다: 첫 화면 뒤 고치기 전의 엔진에서 원본의 글 줄을 뽑는다(작업 스레드가 가져간다).
+    pub rows_from_engine: Option<crate::archive::ArchiveId>,
     pub state: SaveState,
     pub editable: bool,
     /// 엔진의 지금 수정 번호(작업 스레드가 적는다).
@@ -170,6 +177,9 @@ impl SaveDoc {
                 expect: None,
                 archive: None,
                 original_kept: false,
+                original_rows: None,
+                saved_since_open: false,
+                rows_from_engine: None,
                 state: SaveState::Saved,
                 editable: false,
                 revision: 0,
@@ -831,6 +841,7 @@ fn apply_outcome(
                 None => {}
             }
             g.saved_revision = g.saved_revision.max(revision);
+            g.saved_since_open = true;
             g.blocked_at = None;
             if let (Dest::SaveAs { .. }, true) = (dest, g.untitled.is_some()) {
                 // 이름 없는 자리를 떠난다(성공이 확정된 여기서만). 지울 계획은 옛 자리의 지문으로 만들고

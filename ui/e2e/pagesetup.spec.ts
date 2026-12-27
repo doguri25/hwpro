@@ -18,6 +18,7 @@ import {
   screenState,
   test,
   workCopy,
+  SAVED_PILL,
 } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
@@ -93,7 +94,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await clickGlyph(page, '험', { nth: 2 });
     await page.keyboard.insertText(LONG);
     await expect.poll(async () => (await paperText(page)).replace(/\s/g, '')).toContain('본문글입니다.');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await page.waitForTimeout(400);
     const [before, text, original] = [await placed(page), await paperText(page), await sha(request, path)];
     const edits = countEdits(page);
@@ -116,7 +117,7 @@ for (const ext of ['hwp', 'hwpx']) {
     expect(edits()).toBe(1);
     expect((await paperText(page)).length).toBeGreaterThan(0);
     await expect.poll(() => sha(request, path)).not.toBe(original);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const saved = await savedSetup(request, path);
     expect([mm(saved.margins.left), mm(saved.margins.right), mm(saved.margins.top)]).toEqual([50, 30, 20]);
     // 금은 새 본문 자리에 있다.
@@ -126,7 +127,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Control+z');
     await expect.poll(() => placed(page)).toBe(before);
     expect(await paperText(page)).toBe(text);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect(mm((await savedSetup(request, path)).margins.left)).toBe(30);
   });
 
@@ -204,7 +205,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.type('12.5');
     await margin(page, '왼쪽').press('Enter');
     await expect(margin(page, '왼쪽')).toHaveValue('12.5');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await expect.poll(async () => mm((await savedSetup(request, path)).margins.left)).toBe(12.5);
     const saved = await savedSetup(request, path);
     expect([saved.landscape, saved.width, saved.height, mm(saved.margins.top)]).toEqual([true, first.width, first.height, 19]);
@@ -261,7 +262,7 @@ for (const ext of ['hwp', 'hwpx']) {
     for (const name of ['A5', '가로', 'B4']) {
       await cell(page, name).click();
       await expect(cell(page, name)).toHaveAttribute('aria-pressed', 'true');
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
       await page.waitForTimeout(300); // 커서를 따라가는 스크롤이 있었다면 그사이에 일어난다
       expect(Math.abs((await seen()) - was), name).toBeLessThanOrEqual(1);
       await expect(pageGlyph(page)).toHaveText(/^2\//);
@@ -270,7 +271,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(editBox(page)).toBeFocused();
     for (const keys of ['Control+z', 'Control+z', 'Control+z', 'Control+Shift+z']) {
       await page.keyboard.press(keys);
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
       await page.waitForTimeout(300);
       expect(Math.abs((await seen()) - was), keys).toBeLessThanOrEqual(1);
     }
@@ -397,7 +398,7 @@ for (const look of ['aurora', 'holo'] as const) {
       await shot(page, `panel-${look}`);
       await cell(page, '가로').click();
       await expect.poll(async () => { const b = (await slot(page).boundingBox())!; return b.width > b.height; }).toBe(true);
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
       await page.waitForTimeout(700);
       await shot(page, `landscape-${look}`);
     });

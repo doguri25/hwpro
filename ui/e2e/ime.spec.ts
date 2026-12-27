@@ -16,6 +16,7 @@ import {
   slowEdits,
   test,
   workCopy,
+  SAVED_PILL,
 } from './fixtures';
 
 async function ime(page: Page): Promise<CDPSession> {
@@ -138,7 +139,7 @@ test('ctrl+s while composing commits the composition and saves', async ({ page, 
   await compose(s, 'ㅎ');
   await compose(s, '하');
   await page.keyboard.press('Control+s');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   await expectPara(request, path, 0, '빛글 시험하 1-1');
   expect((await paras(request, path))[0]).toBe('빛글 시험하 1-1');
   await s.detach();

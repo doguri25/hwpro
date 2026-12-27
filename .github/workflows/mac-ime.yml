@@ -104,3 +104,36 @@ jobs:
 
       - name: 진짜 앱 몰기
         run: scripts/mac-ime/drive.sh "$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" "$RUNNER_TEMP/drive"
+
+  # 맥의 CUPS는 SOFTWARE가 없으면 LANG을 보지 않고 시스템 언어로 답한다. 앱이 인쇄 명령에 주는 환경으로 영어가 오는지 본다.
+  print-lang:
+    name: 한국어 맥의 lpstat ${{ matrix.os }}
+    if: ${{ inputs.app_ref == '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel, macos-26]
+    steps:
+      - name: 시스템 언어를 한국어로, 시험 프린터 등록, 두 환경의 답 비교
+        run: |
+          set -uo pipefail
+          sudo defaults write /Library/Preferences/.GlobalPreferences AppleLanguages -array ko-KR
+          defaults write -g AppleLanguages -array ko-KR
+          # 받는 곳은 아무도 듣지 않는 주소(버림 포트). 일감은 보내지 않는다.
+          if ! sudo lpadmin -p bitgeul_test -E -v socket://127.0.0.1:9 2>"$RUNNER_TEMP/lpadmin.err"; then
+            echo "프린터를 등록하지 못해 확인을 건너뜁니다: $(cat "$RUNNER_TEMP/lpadmin.err")" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "--- LANG=C lpstat -p -d"
+          env -i PATH="$PATH" HOME="$HOME" LANG=C lpstat -p -d || true
+          echo "--- SOFTWARE= LANG=C lpstat -p -d"
+          out=$(env -i PATH="$PATH" HOME="$HOME" SOFTWARE= LANG=C lpstat -p -d)
+          status=$?
+          printf '%s\n' "$out"
+          sudo lpadmin -x bitgeul_test || true
+          if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^printer '; then
+            echo "::error::SOFTWARE를 비워 두어도 lpstat 답이 'printer '로 시작하지 않습니다"
+            exit 1
+          fi

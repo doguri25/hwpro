@@ -1,6 +1,6 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
 import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type SecretTest, type WipeDone, type WipePlan } from './backend';
-import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
+import type { PdfExported, PrintOptions, PrintSent, PrinterDuplex, Printers } from './export/types';
 import { cellCmdAt, cellSlice, editCell } from './table/cellFake';
 import { behindNote, nextPara } from './edit/textCmds';
 import { encodeWav } from './rec/wavPcm';
@@ -49,6 +49,7 @@ import type {
   RecEdited,
   DiffKind,
   DiffMark,
+  HistoryCount,
   HistoryDiff,
   HistoryEntry,
   HistoryList,
@@ -602,6 +603,8 @@ const MESSAGES = {
   PAGE_RANGE: '쪽 범위를 확인해 주세요. 예: 1-3, 5',
   NO_PRINTER: '프린터가 없습니다. PDF로 저장해 보세요.',
   PRINT_FAILED: '인쇄하지 못했습니다. 프린터 상태를 확인해 주세요.',
+  PRINTER_SILENT: '프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.',
+  PRINT_UNSURE: '프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.',
   WRITE_FAILED: '파일을 쓰지 못했습니다.',
   NAME_TAKEN: '그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요.',
   CELLS_NOT_RECT: '네모 모양으로 고른 칸만 합칠 수 있습니다.',
@@ -3686,6 +3689,18 @@ export class FakeBackend implements AppBackend {
     return { docId, version, page, pageCount, svg: this.histSvg(v.paras, page) };
   }
 
+  private countAnswer: { same: boolean; count: number | null } = { same: false, count: null };
+  /** `historyCount`의 답을 정한다(시험 손잡이). 기본은 셀 것이 없음. */
+  setHistoryCount(answer: { same: boolean; count: number | null }): void {
+    this.countAnswer = answer;
+  }
+
+  async historyCount(docId: DocId): Promise<HistoryCount> {
+    this.record('history_count', { docId });
+    const e = this.find(docId);
+    return { docId, revision: e.model?.revision ?? 0, ...this.countAnswer };
+  }
+
   async historyDiff(docId: DocId, version: number): Promise<HistoryDiff> {
     this.record('history_diff', { docId, version });
     if (this.latencyMs > 0) await this.sleep();
@@ -4319,6 +4334,17 @@ export class FakeBackend implements AppBackend {
     this.printerList = list;
   }
 
+  private duplexOf = new Map<string, PrinterDuplex>();
+  /** 그 프린터의 `print_duplex` 답을 정한다. 기본은 모름. */
+  setDuplex(printer: string, answer: PrinterDuplex): void {
+    this.duplexOf.set(printer, answer);
+  }
+
+  async printDuplex(printer: string): Promise<PrinterDuplex> {
+    this.record('print_duplex', { printer });
+    return { ...(this.duplexOf.get(printer) ?? { duplex: null, duplexNone: false }) };
+  }
+
   /** 다음 `docPrint` 하나를 이 code로 실패시킨다. */
   failNextPrint(code: ErrorCode): void {
     this.printRejects.push(code);
@@ -4353,7 +4379,7 @@ export class FakeBackend implements AppBackend {
   }
 
   async docPrint(docId: DocId, printer: string, opts: PrintOptions): Promise<PrintSent> {
-    this.record('doc_print', { docId, printer, ...(opts.range === undefined ? {} : { range: opts.range }), copies: opts.copies, duplex: opts.duplex });
+    this.record('doc_print', { docId, printer, ...(opts.range === undefined ? {} : { range: opts.range }), copies: opts.copies, duplex: opts.duplex, ...(opts.duplexNone ? { duplexNone: true } : {}) });
     const code = this.printRejects.shift();
     if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
     return { job: `${printer}-12` };

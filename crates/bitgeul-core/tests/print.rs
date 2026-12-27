@@ -12,7 +12,7 @@ use bitgeul_core::clock::ManualClock;
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::pdf::check_pdf;
-use bitgeul_core::print::parse_lpstat;
+use bitgeul_core::print::{parse_duplex, parse_lpstat};
 use bitgeul_core::protocol::{DocFormat, DocStatus, EditCmd, ErrorCode, TextPos};
 use bitgeul_core::runner::{CmdRunner, FakeRunner, RunOut};
 use bitgeul_core::testkit::hwpx_fixture;
@@ -145,15 +145,16 @@ fn lpstat_parses_default_and_list() {
     assert!(!none[0].is_default);
 
     // 명령으로: lpstat을 `-p -d`로 한 번 부르고 화면 모양 JSON으로 답한다.
+    // 양면 지원은 여기서 묻지 않는다(null). 고른 프린터만 `print_duplex`로 묻는다.
     let fake = Arc::new(FakeRunner::new(vec![("lpstat", out(0, LPSTAT, ""))]));
     let t = env(fake.clone());
     let v = dispatch(&t.core, "print_list", json!({})).unwrap();
     assert_eq!(
         v,
         json!({ "printers": [
-            { "name": "Office_Laser", "isDefault": true },
-            { "name": "Home-Ink", "isDefault": false },
-            { "name": "PDF", "isDefault": false },
+            { "name": "Office_Laser", "isDefault": true, "duplex": null },
+            { "name": "Home-Ink", "isDefault": false, "duplex": null },
+            { "name": "PDF", "isDefault": false, "duplex": null },
         ] })
     );
     let calls = fake.calls();
@@ -205,7 +206,19 @@ fn print_builds_lp_args() {
         "제목은 제어 문자를 지운 파일 이름(경로 아님)"
     );
     let f1 = seen[1].file.to_string_lossy().into_owned();
-    assert_eq!(seen[1].args, ["-d", "Home-Ink", "-n", "1", "-t", "분기 보고서.hwpx", "--", f1.as_str()]);
+    // 양면을 끄면 프린터 기본값이 양면이어도 한 면으로.
+    assert_eq!(
+        seen[1].args,
+        ["-d", "Home-Ink", "-n", "1", "-o", "sides=one-sided", "-t", "분기 보고서.hwpx", "--", f1.as_str()]
+    );
+    // PPD에 Duplex 줄이 있다고 알려진 프린터에는 Duplex=None도 함께(저장된 작업 옵션이 sides를 무시하게 하지 못하게).
+    print(&t, json!({ "docId": id, "printer": "Home-Ink", "duplexNone": true })).unwrap();
+    let off = probe.seen().pop().unwrap().args;
+    assert_eq!(off[4..8], ["-o", "sides=one-sided", "-o", "Duplex=None"]);
+    // 양면을 켰으면 그 값은 듣지 않는다.
+    print(&t, json!({ "docId": id, "printer": "Home-Ink", "duplex": true, "duplexNone": true })).unwrap();
+    let on = probe.seen().pop().unwrap().args;
+    assert_eq!(on[4..7], ["-o", "sides=two-sided-long-edge", "-t"]);
     // 넘긴 파일은 임시 폴더의 PDF이고, 고른 쪽만 들어 있다.
     assert_eq!(seen[0].file.parent().unwrap(), t.print_dir());
     assert!(check_pdf(&seen[0].bytes, 2), "2-3쪽만");
@@ -361,4 +374,120 @@ fn response_has_no_path() {
         }
         assert!(!text.contains("cache") && !text.contains(".pdf"), "{text}");
     }
+}
+
+// ---- 양면 지원과 답하지 않는 프린터 서비스 ----
+
+const HAS_DUPLEX: &str = "PageSize/Media Size: *A4 Letter\n\
+Duplex/2-Sided Printing: *None DuplexNoTumble DuplexTumble\n";
+const NO_DUPLEX: &str = "PageSize/Media Size: *A4 Letter\nDuplex/2-Sided Printing: *None\n";
+const NO_LINE: &str = "PageSize/Media Size: *A4 Letter\nResolution/Output Resolution: *600dpi\n";
+
+#[test]
+fn lpoptions_duplex_lines() {
+    assert_eq!(parse_duplex(HAS_DUPLEX), Some(true));
+    assert_eq!(parse_duplex(NO_DUPLEX), Some(false));
+    assert_eq!(parse_duplex(NO_LINE), None);
+    assert_eq!(parse_duplex(""), None);
+    // 드라이버 없는 프린터(IPP)의 이름.
+    assert_eq!(parse_duplex("sides/Sides: *one-sided two-sided-long-edge two-sided-short-edge\n"), Some(true));
+    assert_eq!(parse_duplex("sides/Sides: *one-sided\n"), Some(false));
+    // 값이 없는 줄은 모름.
+    assert_eq!(parse_duplex("Duplex/2-Sided Printing:\n"), None);
+    // 양면 장치를 따로 적는 "OptionDuplexer" 따위는 양면 줄이 아니다.
+    assert_eq!(parse_duplex("OptionDuplexer/Duplexer: *False True\n"), None);
+}
+
+/// 부른 것과 한도를 적고, `silent`에 든 프로그램은 답하지 않는(한도를 넘는) 실행기.
+struct Slow {
+    silent: &'static str,
+    calls: Mutex<Vec<(String, Vec<String>, Duration)>>,
+    lp_file: Mutex<Option<PathBuf>>,
+}
+
+impl Slow {
+    fn new(silent: &'static str) -> Arc<Slow> {
+        Arc::new(Slow { silent, calls: Mutex::new(Vec::new()), lp_file: Mutex::new(None) })
+    }
+    fn calls(&self) -> Vec<(String, Vec<String>, Duration)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl CmdRunner for Slow {
+    fn run(&self, prog: &str, _: &[&str], _: &[&str]) -> Result<RunOut, ErrorCode> {
+        panic!("인쇄는 시간 제한 없이 부르지 않는다: {prog}")
+    }
+    fn run_within(&self, prog: &str, args: &[&str], _: &[&str], limit: Duration) -> Result<Option<RunOut>, ErrorCode> {
+        self.calls.lock().unwrap().push((prog.to_owned(), args.iter().map(|s| (*s).to_owned()).collect(), limit));
+        if prog == "lp" {
+            *self.lp_file.lock().unwrap() = args.last().map(PathBuf::from);
+        }
+        if prog == self.silent {
+            return Ok(None);
+        }
+        Ok(Some(match prog {
+            "lpstat" => out(0, LPSTAT, ""),
+            "lpoptions" => out(0, if args[1] == "Home-Ink" { NO_DUPLEX } else { HAS_DUPLEX }, ""),
+            _ => out(0, "request id is PDF-9 (1 file(s))\n", ""),
+        }))
+    }
+}
+
+#[test]
+fn print_list_asks_nothing_about_duplex() {
+    let slow = Slow::new("");
+    let t = env(slow.clone());
+    let v = dispatch(&t.core, "print_list", json!({})).unwrap();
+    assert!(v["printers"].as_array().unwrap().iter().all(|p| p["duplex"].is_null()), "{v}");
+    let calls = slow.calls();
+    assert_eq!(calls.len(), 1, "프린터마다 묻지 않는다: {calls:?}");
+    assert_eq!(calls[0].2, Duration::from_secs(5), "lpstat은 5초");
+}
+
+#[test]
+fn print_duplex_asks_one_listed_printer() {
+    let slow = Slow::new("");
+    let t = env(slow.clone());
+    let ask = |name: &str| dispatch(&t.core, "print_duplex", json!({ "printer": name })).map_err(|e| e.code);
+    assert_eq!(ask("Office_Laser"), Ok(json!({ "duplex": true, "duplexNone": true })));
+    assert_eq!(ask("Home-Ink"), Ok(json!({ "duplex": false, "duplexNone": true })));
+    let asked: Vec<Vec<String>> = slow.calls().into_iter().filter(|c| c.0 == "lpoptions").map(|c| c.1).collect();
+    assert_eq!(asked, ["Office_Laser", "Home-Ink"].map(|n| vec!["-p".to_owned(), n.to_owned(), "-l".to_owned()]));
+    for bad in ["Nope", "-o", ""] {
+        assert_eq!(ask(bad), Err(ErrorCode::BadArgs), "{bad:?}");
+    }
+    assert_eq!(slow.calls().iter().filter(|c| c.0 == "lpoptions").count(), 2, "목록에 없는 이름은 묻지 않는다");
+
+    let slow = Slow::new("lpoptions");
+    let t = env(slow.clone());
+    let v = dispatch(&t.core, "print_duplex", json!({ "printer": "PDF" })).unwrap();
+    assert_eq!(v, json!({ "duplex": null, "duplexNone": false }));
+}
+
+#[test]
+fn silent_lpstat_is_printer_silent() {
+    let slow = Slow::new("lpstat");
+    let t = env(slow.clone());
+    let e = dispatch(&t.core, "print_list", json!({})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::PrinterSilent);
+    assert_eq!(e.message, "프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.");
+    let (id, _) = open(&t, "보고서.hwpx");
+    assert_eq!(print(&t, json!({ "docId": id, "printer": "PDF" })), Err(ErrorCode::PrinterSilent));
+    assert!(slow.calls().iter().all(|c| c.0 == "lpstat"), "lp는 부르지 않는다");
+}
+
+#[test]
+fn silent_lp_is_unsure_and_temp_pdf_is_removed() {
+    let slow = Slow::new("lp");
+    let t = env(slow.clone());
+    let (id, _) = open(&t, "보고서.hwpx");
+    let e = dispatch(&t.core, "doc_print", json!({ "docId": id, "printer": "PDF" })).unwrap_err();
+    assert_eq!(e.code, ErrorCode::PrintUnsure);
+    assert_eq!(e.message, "프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.");
+    let calls = slow.calls();
+    assert_eq!(calls.last().unwrap().2, Duration::from_secs(60), "lp는 60초");
+    assert!(calls.iter().all(|c| c.0 != "lpoptions"), "인쇄할 때는 양면을 묻지 않는다");
+    assert!(!slow.lp_file.lock().unwrap().clone().unwrap().exists());
+    assert!(names(&t.print_dir()).is_empty());
 }

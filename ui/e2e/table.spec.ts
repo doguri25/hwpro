@@ -22,6 +22,7 @@ import {
   workCopy,
   type TableCellEntry,
   type TableEntry,
+  SAVED_PILL,
 } from './fixtures';
 
 const LOCKED_LINE = '이 표는 원본 서식을 지키려고 잠겨 있습니다.';
@@ -147,7 +148,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(notice(page)).toHaveText('칸 지움');
     // 저장되고 다시 열어도 같은 표다.
     const now = shape(await main());
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect(shape(bodyTable(await reopenTables(request, s.path), 2))).toEqual(now);
   });
 
@@ -191,7 +192,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(async () => (await main()).rows).toBe(5);
     await expect(notice(page)).toHaveText('칸 나눔');
     const now = shape(await main());
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect(shape(bodyTable(await reopenTables(request, s.path), 2))).toEqual(now);
   });
 
@@ -322,7 +323,7 @@ for (const ext of ['hwp', 'hwpx']) {
     expect(Math.max(...[0, 1, 2, 3].map((k) => cellOf(wide, 3, k).w)) - Math.min(...[0, 1, 2, 3].map((k) => cellOf(wide, 3, k).w))).toBeLessThan(0.1);
     expect(wide.w).toBeCloseTo(before.w, 0);
     const looks = (t: TableEntry) => ({ ...shape(t), heights: t.cells.map((x) => Math.round(x.h)) });
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect(looks(bodyTable(await reopenTables(request, s.path), 2))).toEqual(looks(wide));
   });
 
@@ -354,7 +355,7 @@ for (const ext of ['hwp', 'hwpx']) {
     // 표 모양(줄·칸·너비)은 그대로이고, 저장해 다시 열어도 같다.
     const now = shape(await main());
     expect([now.rows, now.cols]).toEqual([4, 4]);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect(shape(bodyTable(await reopenTables(request, s.path), 2))).toEqual(now);
   });
 
@@ -413,7 +414,7 @@ for (const ext of ['hwp', 'hwpx']) {
     for (let i = 0; i < 5; i++) await changes(request, s, () => page.keyboard.press('Control+y'));
     await expect.poll(() => paintsColor(page, '#ff0000')).toBe(true);
     expect(looks(await main())).toEqual(now);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect(looks(bodyTable(await reopenTables(request, s.path), 2))).toEqual(now);
   });
 
@@ -447,7 +448,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.waitForTimeout(300);
     expect(await revision(request, s)).toBe(rev);
     const shapes = (await all(request, s)).map(shape);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect((await reopenTables(request, s.path)).map(shape)).toEqual(shapes);
   });
 
@@ -462,13 +463,13 @@ for (const ext of ['hwp', 'hwpx']) {
     // 쪽 그림은 표 목록과 따로 온다(핵심부 목록이 먼저 바뀌어도 화면은 그 수정 번호의 그림이 올 때 바뀐다).
     await expect.poll(() => paperText(page)).not.toContain('끝00');
     // 지운 문서도 저장된다.
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await editBox(page).focus();
     await page.keyboard.press('Control+z');
     await expect.poll(async () => (await all(request, s)).length).toBe(before.length);
     expect(shape(bodyTable(await all(request, s), 4))).toEqual(shape(bodyTable(before, 4)));
     await expect.poll(() => paperText(page)).toContain('끝00');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect((await reopenTables(request, s.path)).map(shape)).toEqual(before.map(shape));
   });
 
@@ -515,7 +516,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(listBox.getByRole('option')).toHaveCount(4);
     await expect(listBox.getByRole('option').first()).toContainText('줄위');
     await page.keyboard.press('Escape');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect(shape(bodyTable(await reopenTables(request, s.path), 4))).toMatchObject({ rows: 4, cols: 2 });
   });
 
@@ -552,7 +553,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await editBox(page).focus();
     for (let i = 0; i < 4; i++) await page.keyboard.press('Control+z');
     await expect.poll(async () => (await all(request, s)).map(shape)).toEqual(before.map(shape));
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect((await reopenTables(request, s.path)).map(shape)).toEqual(before.map(shape));
   });
 
@@ -583,7 +584,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await clickCell(page, await open(), 0, 0);
     await toolBtn(page, '줄 넣기').click();
     await expect.poll(async () => (await open()).rows).toBe(3);
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect(bodyTable(await reopenTables(request, s.path), 5).rows).toBe(3);
   });
 
@@ -615,7 +616,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => paperText(page)).toContain('QR');
     await expect.poll(() => paintsColor(page, '#fff2cc')).toBe(true);
     // 다시 한 모양을 저장해 다시 열면 같은 표.
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect((await reopenTables(request, s.path)).map(shape)).toEqual(done.map(shape));
   });
 }
@@ -634,6 +635,6 @@ test('hwpx: table keys pressed right after a row insert without waiting all land
   await expect.poll(async () => (await last()).rows).toBe(t0.rows + 2);
   await expect.poll(() => paperText(page)).toContain('Q');
   expect(await paperText(page)).not.toContain('\t');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   expect(shape(bodyTable(await reopenTables(request, s.path), 4))).toMatchObject({ rows: t0.rows + 2, cols: t0.cols });
 });

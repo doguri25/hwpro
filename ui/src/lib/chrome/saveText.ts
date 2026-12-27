@@ -1,5 +1,5 @@
 // 알약의 저장 상태 글과 작은 카드의 줄을 만드는 순수 함수들.
-import { NOT_EDITABLE_TEXT, SAVE_REASON_TEXT, SAVE_STATE_LABEL, type DocStatus, type NewDocInfo, type SaveState } from '../protocol';
+import { NOT_EDITABLE_TEXT, SAVE_REASON_TEXT, SAVE_STATE_LABEL, type DocStatus, type HistoryCount, type NewDocInfo, type SaveState } from '../protocol';
 import { NEW_DOC_TEXT } from './newDocText';
 
 export interface CardLines {
@@ -11,14 +11,23 @@ export interface CardLines {
   saveLabel?: string;
 }
 
+/** 저장된 파일이 받은 원본과 얼마나 다른가(`history_count`의 답에서 화면이 쓰는 것). */
+export type SavedChanges = Pick<HistoryCount, 'same' | 'count'>;
+
 /**
  * 준비된 문서의 알약 글: 저장 상태, 고칠 수 없으면 "보기만". 아직 열리지 않았거나 열지 못한 문서는 undefined.
  * 이름 없는 새 문서(`newDoc.untitled`)가 저장된 상태면 `새 문서 · 자동 저장됨`(다른 상태 글은 그대로).
+ * `changes`(핵심부 `history_count`의 답)는 저장된 상태에서만 쓴다: 파일이 받은 원본과 같으면 `원본 그대로`,
+ * 글이 바뀌었으면 `저장됨 · 글 바뀐 곳 N`, 그 밖(모양만 바뀜·셀 수 없음)은 `저장됨`.
  */
-export function pillStatus(s: DocStatus, newDoc?: NewDocInfo | null): string | undefined {
+export function pillStatus(s: DocStatus, newDoc?: NewDocInfo | null, changes?: SavedChanges | null): string | undefined {
   if (s.state !== 'ready') return undefined;
   if (!s.editable.editable) return '보기만';
   if (newDoc?.untitled && s.save.state === 'saved') return NEW_DOC_TEXT.pillSaved;
+  if (s.save.state === 'saved' && changes) {
+    if (changes.same) return '원본 그대로';
+    if (changes.count) return `${SAVE_STATE_LABEL.saved} · 글 바뀐 곳 ${changes.count}`;
+  }
   return SAVE_STATE_LABEL[s.save.state];
 }
 

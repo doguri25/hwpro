@@ -1,7 +1,7 @@
 // 머리말·꼬리말에 들어가 고치기(N5): 위 여백을 두 번 눌러 들어가고, 한글을 치면 다른 쪽의 머리말도 함께 바뀌고, Esc로 나온 뒤
 // 저장된 파일을 다시 열어 본다. 핵심부가 머리말의 글을 고칠 수 있어야(N5 ②) 통과한다.
 import type { Page } from '@playwright/test';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperSel, paperText, pillState, savedFormat, settled, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperSel, paperText, pillState, savedFormat, settled, test, workCopy, SAVED_PILL } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
 const band = (page: Page) => page.getByTestId('zone-band');
@@ -28,7 +28,7 @@ test('두 번 눌러 들어가 한글을 치면 둘째 쪽에도 보이고, Esc�
   await page.keyboard.press('Control+Enter');
   await page.keyboard.type('둘째');
   await expect.poll(async () => (await inspectFile(request, path)).pageCount).toBe(2);
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   await page.locator('.scroller').evaluate((el) => (el.scrollTop = 0));
   const before = (await inspectFile(request, path)).sha256;
 
@@ -54,7 +54,7 @@ test('두 번 눌러 들어가 한글을 치면 둘째 쪽에도 보이고, Esc�
   await expect(band(page)).toHaveCount(0);
   await page.keyboard.type('끝');
   await expect.poll(async () => (await inspectFile(request, path)).paragraphs.join('|')).toBe('본문 첫 문단|둘째끝');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
 
   // 저장된 파일을 다시 연다.
   await openForEdit(page, theme, path);

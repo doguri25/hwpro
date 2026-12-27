@@ -40,6 +40,25 @@ async function setup(paras: string[], isMac = false) {
   return { fake, id, editor, scroller, ta, surface: comp as unknown as { stepAside(): void; commitComposition(force?: boolean): void } };
 }
 
+test('커서가 보이는 칸 밖이면 입력칸은 보이는 칸의 가까운 가장자리에 있다', async () => {
+  const { editor, fake, id } = await setup(['가나']);
+  const at = editor.caretRect!;
+  const put = (view: { top: number; height: number } | undefined, on = places) => {
+    const comp = mount(EditSurface, { target: document.body, props: { editor, backend: fake, docId: id, places: on, scroller: undefined, isMac: false, view } });
+    flushSync();
+    const { top } = document.body.querySelector<HTMLElement>(':scope > textarea')!.style;
+    void unmount(comp);
+    return parseFloat(top);
+  };
+  expect(put({ top: 0, height: 600 })).toBe(at.y);
+  expect(put(undefined)).toBe(at.y);
+  expect(put({ top: 2000, height: 600 })).toBe(2000);
+  expect(put({ top: 0, height: at.y })).toBe(at.y - at.height);
+  // 커서의 쪽이 놓이지 않았거나 창의 크기를 아직 모를 때
+  expect(put({ top: 2000, height: 600 }, [])).toBe(2000);
+  expect(put({ top: 0, height: 0 })).toBe(at.y);
+});
+
 function key(ta: HTMLElement, k: string, init: KeyboardEventInit = {}) {
   const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
   ta.dispatchEvent(e);

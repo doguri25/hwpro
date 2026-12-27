@@ -1,13 +1,16 @@
 //! 바깥 프로그램 실행 자리(인쇄의 `lpstat`·`lp` 따위). 첫 바퀴 P0이 틀만 판다.
 //!
 //! - 셸을 거치지 않는다(`sh -c` 금지). 프로그램 이름과 인자를 따로 넘겨 인자 안의 글자가 명령으로 읽히지 않는다.
-//! - 자식 환경은 비우고 `PATH`(부모 값)와 `LANG=C`만 둔다. 더 넘길 이름은 `env_keep`으로 하나씩 받는다.
-//! - 표준 입력은 비운다(`null`). 시간 제한은 아직 없다(두 번째 바퀴). 비밀 하나를 표준 입력으로 주는 것만 따로 있고
-//!   ([`CmdRunner::hand`]) 이것에는 시간 제한이 있다.
+//! - 자식 환경은 비우고 `PATH`(부모 값)와 `LANG=C`만 둔다(인쇄 명령에는 빈 `SOFTWARE`도). 더 넘길 이름은 `env_keep`으로
+//!   하나씩 받는다.
+//! - 표준 입력은 비운다(`null`). `run`에는 시간 제한이 없다. 답하지 않을 수 있는 것은 [`CmdRunner::run_within`]으로 부른다.
+//!   비밀 하나를 표준 입력으로 주는 것만 따로 있고([`CmdRunner::hand`]) 이것에도 시간 제한이 있다.
 //! - 시험은 `FakeRunner`(정해 둔 답을 차례로 주고 부른 것을 적는다)를 쓴다.
 
 use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::protocol::ErrorCode;
@@ -33,6 +36,12 @@ pub trait CmdRunner: Send + Sync {
     /// 프로그램이 없으면 `NOT_FOUND`, 띄우지 못했으면 `READ_FAILED`(부르는 기능이 자기 코드로 바꾼다).
     /// 0이 아닌 종료 코드는 오류가 아니라 `RunOut.code`로 돌려준다.
     fn run(&self, prog: &str, args: &[&str], env_keep: &[&str]) -> Result<RunOut, ErrorCode>;
+
+    /// `run`과 같되 `limit` 안에 끝나지 않으면 그 자식만 끄고 거둔 뒤 `None`. 기본은 한도 없이 `run`(시험용 실행기).
+    fn run_within(&self, prog: &str, args: &[&str], env_keep: &[&str], limit: Duration) -> Result<Option<RunOut>, ErrorCode> {
+        let _ = limit;
+        self.run(prog, args, env_keep).map(Some)
+    }
 
     /// 창을 띄우는 프로그램(파일 관리자 따위)을 부른다. 환경은 `run`과 같은 규칙. 출력은 받지 않는다(띄운 창이 쥐고 있어도 막히지
     /// 않게). `limit` 안에 끝났으면 0인지가 답이고, 아직 돌고 있으면 띄운 것으로 보고 참(끄지 않는다).
@@ -73,6 +82,10 @@ impl SystemRunner {
             cmd.env("PATH", path);
         }
         cmd.env("LANG", "C");
+        // 맥의 CUPS는 `SOFTWARE`가 없으면 `LANG`을 보지 않고 시스템 언어로 답한다(cups/language.c). 빈 값이면 된다.
+        if matches!(prog, "lpstat" | "lpoptions" | "lp") {
+            cmd.env("SOFTWARE", "");
+        }
         for name in env_keep {
             // `LANG`은 달라고 하면 부모 값을 넘긴다(창을 띄우는 프로그램이 한국어로 뜨게).
             if *name == "PATH" {
@@ -92,6 +105,28 @@ fn not_started(e: io::Error) -> ErrorCode {
         io::ErrorKind::NotFound => ErrorCode::NotFound,
         _ => ErrorCode::ReadFailed,
     }
+}
+
+/// `from`을 따로 읽어 모은다(받는 쪽이 쓰다가 막히지 않게). 다 읽으면 알린다. 손자가 파이프를 쥐고 있으면 끝나지 않으므로
+/// 읽는 스레드는 기다려 거두지 않는다.
+fn collect(from: Option<impl Read + Send + 'static>) -> (Arc<Mutex<Vec<u8>>>, Receiver<()>) {
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let into = got.clone();
+    std::thread::spawn(move || {
+        let Some(mut from) = from else { return };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match from.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => into.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(());
+    });
+    (got, rx)
 }
 
 /// `out`의 첫 줄이 `ready`인지 `limit` 안에 본다. 그 뒤의 출력은 버린다(받는 쪽이 쓰다가 막히지 않게 끝까지 읽는다).
@@ -127,6 +162,27 @@ impl CmdRunner for SystemRunner {
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
+    }
+
+    fn run_within(&self, prog: &str, args: &[&str], env_keep: &[&str], limit: Duration) -> Result<Option<RunOut>, ErrorCode> {
+        let deadline = Instant::now() + limit;
+        let mut cmd = Self::command(prog, args, env_keep);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(not_started)?;
+        let (stdout, stdout_done) = collect(child.stdout.take());
+        let (stderr, stderr_done) = collect(child.stderr.take());
+        let Some(status) = wait_within(&mut child, limit) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        };
+        // 끝난 자식의 남은 출력을 마저 받는다(남은 한도, 적어도 0.2초).
+        let grace = Instant::now() + Duration::from_millis(200);
+        for done in [stdout_done, stderr_done] {
+            let _ = done.recv_timeout(deadline.max(grace).saturating_duration_since(Instant::now()));
+        }
+        let text = |b: Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+        Ok(Some(RunOut { code: status.code(), stdout: text(stdout), stderr: text(stderr) }))
     }
 
     fn launch(&self, prog: &str, args: &[&str], env_keep: &[&str], limit: Duration) -> Result<bool, ErrorCode> {
@@ -165,6 +221,28 @@ impl CmdRunner for SystemRunner {
         let _ = child.kill();
         let _ = child.wait();
         Ok(status.is_some_and(|s| s.success()))
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    fn env_of(prog: &str) -> Vec<(String, Option<String>)> {
+        let cmd = SystemRunner::command(prog, &[], &[]);
+        cmd.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect()
+    }
+
+    /// 맥의 CUPS는 `SOFTWARE`가 없으면 `LANG`을 보지 않고 시스템 언어로 답한다. 인쇄 명령에만 빈 값을 둔다.
+    #[test]
+    fn print_commands_get_an_empty_software_beside_lang_c() {
+        let software = ("SOFTWARE".to_string(), Some(String::new()));
+        let lang = ("LANG".to_string(), Some("C".to_string()));
+        for prog in ["lpstat", "lpoptions", "lp"] {
+            let env = env_of(prog);
+            assert!(env.contains(&software) && env.contains(&lang), "{prog}: {env:?}");
+        }
+        assert!(env_of("xdg-open").iter().all(|(k, _)| k != "SOFTWARE"));
     }
 }
 
@@ -289,6 +367,35 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(20), "띄운 것을 껐다");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// 한도 안에 끝나면 `run`과 같은 답, 넘으면 `None`이고 자식은 꺼져 거둬졌다.
+    #[cfg(unix)]
+    #[test]
+    fn run_within_stops_what_hangs_and_leaves_no_child() {
+        let limit = Duration::from_millis(300);
+        let ok = SystemRunner.run_within("/bin/sh", &["-c", "echo out; echo err >&2; exit 3"], &[], Duration::from_secs(10));
+        let ok = ok.unwrap().expect("한도 안");
+        assert_eq!((ok.code, ok.stdout.as_str(), ok.stderr.as_str()), (Some(3), "out\n", "err\n"));
+        assert_eq!(SystemRunner.run_within("/no/such", &[], &[], limit), Err(ErrorCode::NotFound));
+        // 파이프에 담기는 양보다 많이 써도 막히지 않는다.
+        let big = SystemRunner.run_within("/bin/sh", &["-c", "head -c 1000000 /dev/zero"], &[], Duration::from_secs(20));
+        assert_eq!(big.unwrap().expect("한도 안").stdout.len(), 1_000_000);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("pid");
+        let started = Instant::now();
+        let script = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+        assert_eq!(SystemRunner.run_within("/bin/sh", &["-c", &script], &[], limit), Ok(None));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_owned();
+        // 좀비도 남지 않는다(거두지 않으면 `kill -0`이 성공한다).
+        assert!(!SystemRunner.run("/bin/sh", &["-c", &format!("kill -0 {pid}")], &[]).unwrap().ok(), "자식이 남음: {pid}");
+
+        // 손자가 출력을 쥐고 있어도 돌아온다(손자는 끄지 않는다).
+        let started = Instant::now();
+        assert_eq!(SystemRunner.run_within("/bin/sh", &["-c", "sleep 3; :"], &[], limit), Ok(None));
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     // ---- 비밀 넘기기 ----

@@ -96,6 +96,7 @@ export class SlotSession {
         if (to.moved) this.go(docId, ed, to);
         else this.host.say(back ? SLOT_TEXT.first : SLOT_TEXT.last(to.left, to.ready, to.filled), 4000);
       },
+      { moves: true },
     );
   }
 
@@ -130,6 +131,7 @@ export class SlotSession {
         if (to && to.ready > 0) return this.go(docId, ed, to);
         this.host.say(to ? SLOT_TEXT.held(to.left) : SLOT_TEXT.none, 4000);
       },
+      { moves: true },
     );
     return to !== undefined;
   }

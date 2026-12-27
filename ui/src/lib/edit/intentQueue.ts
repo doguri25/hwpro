@@ -16,7 +16,7 @@ export type Keep = boolean | TextPos | 'everywhere';
 export type Intent =
   /** `pending`: 선택 없이 켠 글자 모양(다음 글 모양, T15). 있으면 넣은 글만 덮는 `FormatChars`를 함께 보낸다. */
   /** `later`: 아직 끝나지 않은 조합의 글. 제 차례에 그 끝을 기다린다(`text`는 그동안 보일 글). */
-  | { kind: 'type'; text: string; pending?: CharProps; later?: Promise<string> } | { kind: 'compose'; text: string }
+  | { kind: 'type'; text: string; pending?: CharProps; later?: Promise<string> } | { kind: 'compose'; text: string; erased?: true }
   /** `by`: 한 글자가 아니라 거기까지 지운다(낱말, 줄 처음). 고른 글이 있으면 `by`와 관계없이 그것을 지운다. */
   /** `soft`: 문단은 그대로 두고 그 안에서 줄만 나눈다(Shift+Enter). */
   | { kind: 'enter'; soft?: true } | { kind: 'backspace'; by?: 'wordLeft' | 'lineStart' } | { kind: 'delete'; by?: 'wordRight' }
@@ -52,9 +52,9 @@ export type Intent =
   /**
    * 제 차례의 일(`inTurn`. 표 글쇠 따위): 줄 차례가 오면 그때의 커서로 `ready`를 기다리고(줄은 그동안 멈춘다), 이어 `act`를
    * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. `through`면 세션이 내려가도 한다. `lands`면 누른 곳을 묻는
-   * 것이라 커서를 놓는 의도로 친다. 끝나면(버려져도) `done`.
+   * 것이라 커서를 놓는 의도로 친다. `moves`면 커서를 옮기는 일이다(표 Tab). 끝나면(버려져도) `done`.
    */
-  | { kind: 'turn'; ready: (here: TextPos | null) => Promise<unknown>; act: (here: TextPos | null) => void; through?: boolean; lands?: boolean; done: () => void }
+  | { kind: 'turn'; ready: (here: TextPos | null) => Promise<unknown>; act: (here: TextPos | null) => void; through?: boolean; lands?: boolean; moves?: boolean; done: () => void }
   | { kind: 'extendTo'; page: number; x: number; y: number }
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
   | { kind: 'probe'; done: (text: string | null) => void }
@@ -104,20 +104,44 @@ function answer(i: Intent): void {
 /** 커서가 놓일 곳을 새로 정하는 의도. 이 뒤의 입력은 그곳에 하는 것이다. */
 const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'enterZone', 'leaveZone']);
 export const places = (i: Intent): boolean => PLACES.has(i.kind) || lands(i);
+/** 끝나야 커서 자리를 아는 의도: 놓는 것과 옮기는 것. 이 뒤에 친 글이 어디에 보일지는 그때 안다. */
+const moves = (i: Intent): boolean => places(i) || i.kind === 'move' || (i.kind === 'turn' && i.moves === true);
 /** 누른 곳에 무엇이 있는지 묻는 제 차례의 일(`pressTurn`)인가. */
 export const lands = (i: Intent): boolean => i.kind === 'turn' && i.lands === true;
 /** 글을 고를 수 있는 의도(`turn`은 무엇을 할지 모른다). */
 export const picks = (i: Intent): boolean => ['extendTo', 'selectAll', 'turn'].includes(i.kind) || (i.kind === 'goto' && i.upTo !== undefined) || ((i.kind === 'move' || i.kind === 'place') && i.extend);
 /** 지금 자리에 하는 입력이 아닌 의도. */
 const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'remember', 'batch', 'tidy', 'turn']);
+/** 커서 자리에 하는 일이 아닌 의도(누르기, 물음, 커서를 두는 사진 넣기). `turn`은 그 안에서 넣는 의도를 본다. */
+const aside = (i: Intent): boolean => ['place', 'extendTo', 'turn', 'probe', 'remember', 'tidy'].includes(i.kind) || (i.kind === 'batch' && !!i.stay);
 
 export class IntentQueue {
   private items: Intent[] = [];
   private flying: Intent | null = null;
   /** 앞에 세우는 중이면 다음 의도가 설 자리(`front`), 아니면 -1. */
   private frontAt = -1;
+  /**
+   * 커서 자리에 마지막으로 한 일이 조합하던 글을 그대로 끝맺은 것이다(확정이나 취소). 새로 친 것이 아니다: 누르기나 창 떠나기에
+   * 입력기가 스스로 한 것일 수 있어, 사람이 넘겨 둔 화면이 따라가지 않는다(`DocView`). 그 뒤 커서를 놓거나 옮기면 세션이 끈다.
+   * 리눅스의 빈 끝은 자모를 지운 것인지 확정의 앞인지 그때 알 수 없어(docs/dev/M2-조사.md 7.6) 둘 다 이것으로 친다.
+   */
+  settled = false;
+  /** 마지막으로 조합하던 글. 그 뒤에 다른 일을 했으면 ''. */
+  private composed = '';
+
+  private note(i: Intent): void {
+    if (aside(i)) return;
+    if (i.kind === 'compose') {
+      if (i.text !== '') this.composed = i.text;
+      this.settled = i.text === '' && this.composed !== '' && !i.erased;
+      return;
+    }
+    this.settled = i.kind === 'type' && (!!i.later || (this.composed !== '' && i.text === this.composed));
+    this.composed = '';
+  }
 
   push(i: Intent): void {
+    this.note(i);
     if (this.frontAt >= 0) {
       this.items.splice(this.frontAt++, 0, i);
       return;
@@ -195,11 +219,19 @@ export class IntentQueue {
     return this.flying !== null;
   }
 
-  /** 줄에 있는 type과 날고 있는 type의 글(미리 보이기용). */
+  /** 줄에 있는 type과 날고 있는 type의 글(미리 보이기용). 커서가 놓이기를 기다리는 글은 뺀다: 아직 보일 자리가 없다. */
   pendingText(): string {
-    let s = this.flying?.kind === 'type' ? this.flying.text : '';
-    for (const i of this.items) if (i.kind === 'type') s += i.text;
+    let s = '';
+    for (const i of this.flying ? [this.flying, ...this.items] : this.items) {
+      if (moves(i)) break;
+      if (i.kind === 'type') s += i.text;
+    }
     return s;
+  }
+
+  /** 커서가 놓이기를 기다린다: 지금 조합 중인 글이 보일 자리를 아직 모른다. */
+  get adrift(): boolean {
+    return this.some(moves);
   }
 
   get size(): number {

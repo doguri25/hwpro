@@ -13,6 +13,8 @@ on:
       - "docs/**"
       - "spikes/**"
       - "**.md"
+  # main에 올리기 전에 가지에서 미리 돌려 본다
+  workflow_dispatch:
 
 permissions:
   contents: read

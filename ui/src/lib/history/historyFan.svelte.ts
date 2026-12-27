@@ -272,17 +272,23 @@ export class HistoryFan {
     try {
       const known = this.pageCounts.get(v);
       let page = known !== undefined ? Math.min(want, known - 1) : want;
+      // 핵심부가 아직 여는 중(`NOT_READY`)이면 그 자리에서 한 번만 더 묻는다.
+      const ask = (n: number) =>
+        this.backend.historyPageSvg(this.docId, v, n).catch((e: unknown) => {
+          if (e instanceof BackendError && e.code === 'NOT_READY' && gen === this.gen) return this.backend.historyPageSvg(this.docId, v, n);
+          throw e;
+        });
       let res;
       try {
-        res = await this.backend.historyPageSvg(this.docId, v, page);
+        res = await ask(page);
       } catch (e) {
         if (!(e instanceof BackendError && e.code === 'PAGE_OUT_OF_RANGE') || page === 0 || gen !== this.gen) throw e;
         // 쪽 수를 몰라 넘쳤다: 첫 쪽으로 쪽 수를 알고, 마지막 쪽이 첫 쪽이 아니면 그것을 다시 묻는다.
-        res = await this.backend.historyPageSvg(this.docId, v, 0);
+        res = await ask(0);
         if (gen !== this.gen) return;
         this.pageCounts.set(v, res.pageCount);
         page = res.pageCount - 1;
-        if (page > 0) res = await this.backend.historyPageSvg(this.docId, v, page);
+        if (page > 0) res = await ask(page);
       }
       if (gen !== this.gen) return;
       this.pageCounts.set(v, res.pageCount);

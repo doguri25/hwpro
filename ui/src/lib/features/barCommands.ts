@@ -106,6 +106,8 @@ export interface FeatureCtx {
   say: (msg: string, ms?: number) => void;
   /** 그 문서의 못 한 일을 알린다. 보고 있지 않은 문서면 이름을 붙이고, 바로 뒤에 다른 알림이 와도 읽을 수 있게 남긴다. */
   missed: (docId: DocId, msg: string, ms?: number) => void;
+  /** 부른 때의 탭 그대로이고 그 뒤에 글쇠·누름이 없었는가. 늦게 뜨는 카드가 남의 일 위에 뜨지 않게 본다. */
+  unmoved: () => boolean;
   /** 초점을 종이로 돌린다. */
   focusDoc: () => void;
 }
@@ -163,10 +165,15 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         printers = (await ctx.backend.printList()).printers;
       } catch (e) {
         if (!(e instanceof BackendError) || e.code !== 'NO_PRINTER') throw e;
-        // 프린터가 없으면 카드 대신 알림, 그리고 PDF 카드.
+        // 프린터가 없으면 카드 대신 알림, 그리고 PDF 카드. 없다는 말은 카드를 열지 않을 때에도 한다.
         ctx.say(EXPORT_TEXT.noPrinter, 5000);
+        if (!ctx.unmoved()) return false;
         ctx.layer.openPdf(deps);
         return true;
+      }
+      if (!ctx.unmoved()) {
+        ctx.missed(deps.docId, EXPORT_TEXT.printSkipped, 5000);
+        return false;
       }
       ctx.layer.openPrint(deps, printers);
       return true;

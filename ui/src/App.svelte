@@ -67,7 +67,7 @@
   import { HISTORY_TEXT } from './lib/history/historyText';
   import type { FanNotice } from './lib/history/historyFan.svelte';
   import { pillStatus as openPillStatus } from './lib/chrome/openText';
-  import { attentionNotice, cardLines, CLOSE_TEXT, closeLines, needsAttention, pillStatus as savePillStatus } from './lib/chrome/saveText';
+  import { attentionNotice, cardLines, CLOSE_TEXT, closeLines, needsAttention, pillStatus as savePillStatus, type SavedChanges } from './lib/chrome/saveText';
   import { NEW_DOC_TEXT } from './lib/chrome/newDocText';
   import { Notes, type Hint, type NoteKind } from './lib/chrome/notes.svelte';
   import { ODT_TEXT, editRejectText, isOdtName, openErrorText } from './lib/odt/odtText';
@@ -95,6 +95,8 @@
   // 기록 부채의 돌아간 알림은 `되돌리기` 단추가 달린 알림으로(onFanNotice).
   const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000), onFanNotice: (docId, n) => fanNotice(docId, n), onLeaving: (docId) => guard.leaving(docId, store.tabs.length > 1 ? restSpot : undefined), onReopened: (docId) => onReopened(docId) });
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+  /** 저장된 뒤 이만큼 조용하면 글 바뀐 곳을 센다(ms). */
+  const COUNT_QUIET_MS = 500;
   const guard = new CloseGuard(isMac);
   /** 기다린 뒤 닫힌 문서의 초점을 두는 빈 자리(CloseGuard). */
   let restSpot = $state<HTMLElement>();
@@ -315,11 +317,44 @@
     // 여는 중·실패: 쪽 글자는 아직 뜻이 없으니 이름만.
     return stageGlyphs(tab.name, 1, 1).filter((g) => g.vertical);
   });
+  // 저장 알약의 "글 바뀐 곳": 지금 보는 문서가 저장되고 0.5초 조용하면 한 번 묻는다. 답의 수정 번호가 그 사이에
+  // 달라졌으면 버린다. 열쇠(문서·수정 번호·원본 보관)가 같을 때만 보이므로 다시 치면 바로 사라진다.
+  const countKey = $derived.by(() => {
+    const t = tab;
+    if (!t || t.newDoc || t.status.state !== 'ready' || !t.status.editable.editable || t.status.save.state !== 'saved') return null;
+    // 밖에서 바뀐 것을 아는 동안에는 견준 말을 하지 않는다(지금 파일의 것이 아니다).
+    if (!docCaps(t.format).history || reloadable[t.docId]) return null;
+    return `${t.docId}\n${Math.max(t.status.revision, store.revisionOf(t.docId))}\n${t.status.originalKept}`;
+  });
+  let counted = $state.raw<(SavedChanges & { key: string }) | null>(null);
+  $effect(() => {
+    const key = countKey;
+    if (key === null) {
+      // 되돌리기로 다시 여는 것처럼 수정 번호가 처음으로 돌아가도 옛 답을 보이지 않는다.
+      counted = null;
+      return;
+    }
+    const [docId] = key.split('\n');
+    const timer = setTimeout(() => {
+      backend.historyCount(docId).then(
+        (r) => {
+          // 늦게 온 답은 지금 보는 문서·수정 번호의 것일 때만 쓴다(앞 탭의 답이 지금 수를 지우지 않게).
+          const at = countKey;
+          const [atDoc, atRevision] = at?.split('\n') ?? [];
+          if (at !== null && r.docId === atDoc && r.revision === Number(atRevision)) counted = { key: at, same: r.same, count: r.count };
+        },
+        // 세지 못하면 `저장됨` 그대로 둔다.
+        () => {},
+      );
+    }, COUNT_QUIET_MS);
+    return () => clearTimeout(timer);
+  });
+
   // 지금 문서의 알약에만 저장 상태가 보인다. 다른 알약은 이름만(여는 중·열지 못함·주의가 필요한 상태만 글이 붙는다).
   const pills = $derived(
     store.tabs.map((t) => {
       const current = t.docId === store.activeId;
-      const saveText = savePillStatus(t.status, t.newDoc);
+      const saveText = savePillStatus(t.status, t.newDoc, current && counted?.key === countKey ? counted : null);
       const status = store.isClosing(t.docId)
         ? '저장하는 중…'
         : !current && closeAsks[t.docId]
@@ -1482,7 +1517,7 @@
     const t = store.tabs.find((x) => x.docId === docId);
     if (!t || t.status.state !== 'ready') return null;
     const s = t.status;
-    return { docId, format: t.format, newDoc: !!t.newDoc, editable: s.editable.editable, originalKept: s.originalKept, revision: s.revision, save: s.save };
+    return { docId, format: t.format, newDoc: !!t.newDoc, editable: s.editable.editable, originalKept: s.originalKept, revision: s.revision, save: s.save, outside: !!reloadable[docId] };
   }
 
   /** 저장 카드가 열려 있다. */
@@ -1651,6 +1686,7 @@
 
   // ---- 첫 바퀴 기능(P0) ----
   function featureCtx(): FeatureCtx {
+    const at = { inputs, tab: store.activeId };
     return {
       tab: tab ? { docId: tab.docId, name: tab.name, status: tab.status, format: tab.format } : null,
       backend,
@@ -1666,6 +1702,7 @@
       isMac,
       say,
       missed: (docId, msg, ms) => say(ofDoc(docId, msg), ms, true),
+      unmoved: () => inputs === at.inputs && store.activeId === at.tab,
       focusDoc: focusViewSoon,
     };
   }
