@@ -312,9 +312,20 @@ const visible = (page: Page) =>
     const seen = (r: DOMRect) =>
       r.top >= Math.max(b.top, 0) - 1 && r.bottom <= bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1 &&
       [0.02, 0.25, 0.5, 0.75, 0.98].every((x) => box.contains(document.elementFromPoint(r.left + r.width * x, (r.top + r.bottom) / 2)));
-    // 네모가 하나도 없는 것은 그려지지 않은 것이다.
+    // 낱말마다 본다: 줄이 바뀌는 자리의 띄어쓰기는 그릇 밖으로 몇 px 걸칠 수 있다. 네모가 하나도 없는 것은 그려지지 않은 것이다.
     const shown = (el: Element) => {
-      const rects = [...el.getClientRects()];
+      const rects: DOMRect[] = [];
+      const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = texts.nextNode() as Text | null; n; n = texts.nextNode() as Text | null) {
+        for (const word of n.data.matchAll(/\S+/g)) {
+          const at = document.createRange();
+          at.setStart(n, word.index);
+          at.setEnd(n, word.index + word[0].length);
+          const own = [...at.getClientRects()];
+          if (own.length === 0) return false;
+          rects.push(...own);
+        }
+      }
       return rects.length > 0 && rects.every(seen);
     };
     return [...box.querySelectorAll('[data-testid="send-part"], [data-testid="send-chosen"]')].filter(shown).map((el) => el.textContent ?? '');
