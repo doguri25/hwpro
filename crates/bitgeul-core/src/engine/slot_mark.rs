@@ -64,24 +64,33 @@ pub(super) fn settle(core: &DocumentCore, page: u32, svg: String) -> String {
     }
     // 방금 그린 나무가 남아 있어 새로 짓지 않는다.
     let Ok(tree) = core.build_page_layer_tree_shared_with_profile(page, RenderProfile::Screen) else { return svg };
-    cuts(core, &tree).iter().fold(svg, |svg, (s, first)| replaced(&svg, &tree, s, *first).unwrap_or(svg))
+    cuts(core, read(&tree)).iter().fold(svg, |svg, (s, first)| replaced(&svg, &tree, s, *first).unwrap_or(svg))
 }
 
-/// 쪽 `page`의 그 점이 지운 안내문의 자리인가. rhwp의 누르기는 보이지 않는 안내문도 글보다 먼저 골라 그 틀로 보낸다.
+/// 쪽 `page`의 그 점에 안내문이 보이지 않는가: 지운 줄이거나 빈칸뿐인 줄이거나, 안내문의 빈칸 밑에 놓인 글이다. rhwp의 누르기는 보이지 않는
+/// 안내문도 글보다 먼저 골라 그 틀로 보낸다.
 pub(super) fn hides(core: &DocumentCore, page: u32, x: f64, y: f64) -> bool {
     let Ok(tree) = core.build_page_layer_tree_shared_with_profile(page, RenderProfile::Screen) else { return false };
-    let on = |p: &Piece| {
-        let b = p.bounds();
-        (b.x..=b.x + b.width).contains(&x) && (b.y..=b.y + b.height).contains(&y)
-    };
-    cuts(core, &tree).iter().any(|(s, first)| s.pieces[*first..].iter().any(on))
+    let on = |b: &BoundingBox| (b.x..=b.x + b.width).contains(&x) && (b.y..=b.y + b.height).contains(&y);
+    let seen = read(&tree);
+    let mut under = seen.guides.iter().filter(|p| on(&p.bounds())).peekable();
+    if under.peek().is_none() {
+        return false;
+    }
+    let on_text = seen.text.iter().any(on);
+    let clear = under.all(|p| p.run.text.trim().is_empty() || (on_text && !p.ink.iter().any(on)));
+    clear || cuts(core, seen).iter().any(|(s, first)| s.pieces[*first..].iter().any(|p| on(&p.bounds())))
+}
+
+fn read(tree: &PageLayerTree) -> Seen<'_> {
+    let mut seen = Seen::default();
+    walk(&tree.root, &mut seen);
+    seen
 }
 
 /// 글과 겹쳐 지우는 안내문들과, 저마다 몇째 줄부터 지우는가. 첫 줄은 틀의 글 자리로 옮겨 놓고 견주고, 같은 줄의 앞 안내문을 지웠으면 함께 지운다:
 /// 앞 안내문의 폭만큼 떨어진 곳에 저 혼자 남는다.
-fn cuts<'t>(core: &DocumentCore, tree: &'t PageLayerTree) -> Vec<(Shown<'t>, usize)> {
-    let mut seen = Seen::default();
-    walk(&tree.root, &mut seen);
+fn cuts<'t>(core: &DocumentCore, seen: Seen<'t>) -> Vec<(Shown<'t>, usize)> {
     let Seen { guides, runs, text } = seen;
     let mut out: Vec<(Shown, usize)> = Vec::new();
     for s in slots_of(core, guides, &runs) {

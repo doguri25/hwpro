@@ -285,3 +285,19 @@ fn the_lines_of_a_dropped_guide_go_with_it() {
         }
     }
 }
+
+/// 안내문의 빈칸 밑에 놓인 글은 가려지지 않아 안내문을 지우지 않는다. 그 글을 눌러도 틀로 가지 않고, 안내문의 글자를 누르면 틀로 간다.
+#[test]
+fn the_text_under_the_spaces_of_a_guide_takes_the_press() {
+    let slot = format!("기간{}끝", " ".repeat(180));
+    let mut doc = line("성명은 ", &[(4, &slot)]);
+    let end = doc.document().sections[0].paragraphs[4].text.chars().count();
+    doc.split_paragraph_native(0, 4, end, None).expect("문단");
+    doc.insert_text_native(0, 5, 0, "다음 문단의 글이다").expect("글");
+    let [mut e, _] = both(doc);
+    let svg = e.render_svg(0).expect("화면");
+    assert!(guide(&svg).contains("끝기간") && marks(&svg).iter().all(|m| !m.0.starts_with("0/4/")));
+    assert_eq!(press(&mut e, 5), 8);
+    let (x, y, w) = letter(&mut e, 4, 2);
+    assert_eq!(e.hit(0, x + w + 15.0, y).expect("누르기").expect("자리").pos, body(4, 4));
+}
