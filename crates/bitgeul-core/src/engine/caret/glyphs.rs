@@ -203,6 +203,11 @@ fn para_of(run: &TextRunNode) -> Option<TextPos> {
 /// `para_of`와 같고 글상자 글이면 글상자의 길을 준다. 묶음 안 글상자면 걸음의 `cell`이 글상자의 순번이다.
 pub(super) fn place_of(run: &TextRunNode) -> Option<TextPos> {
     run.char_start?;
+    host_of(run)
+}
+
+/// 런을 그린 문단(offset 0). 글이 아닌 것(번호, 누름틀 안내문)도 답한다.
+pub(in crate::engine) fn host_of(run: &TextRunNode) -> Option<TextPos> {
     place(run.section_index, run.para_index, run.cell_context.as_ref())
 }
 
@@ -324,7 +329,7 @@ fn same_kind(node: &RenderNode, c: &Control) -> bool {
 }
 
 /// 런 안 글자 경계의 x(런 왼쪽부터). 글자 수 + 1개가 아니면 None.
-fn edges(run: &TextRunNode, width: f64) -> Option<Vec<f64>> {
+pub(in crate::engine) fn edges(run: &TextRunNode, width: f64) -> Option<Vec<f64>> {
     let n = run.text.chars().count();
     if run.char_overlap.is_some() && n == 1 {
         return Some(vec![0.0, width]);

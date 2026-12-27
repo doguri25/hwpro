@@ -1,0 +1,176 @@
+//! 화면의 쪽 그림에서 글과 겹친 누름틀 안내문을 작은 표지로 바꾼다. 조판과 인쇄, PDF, 저장은 이것을 지나지 않는다.
+//!
+//! rhwp는 빈 틀의 안내문을 덧그리고 그 자리보다 오른쪽에서 시작하는 런만 안내문만큼 민다(`paragraph_layout.rs`의
+//! `layout_click_here_and_bookmark_markers`). 한컴이 만든 양식은 안내문의 모양이 따로라 틀 자리에서 런이 갈리고, 안내문이 글처럼 자리를
+//! 차지한다. 앞뒤 글과 안내문의 모양이 같은 문서는 런이 하나라 안내문이 뒤 글 위에 얹힌다. 폭에 맞춰 접힌 안내문의 뒷줄은 늘 아래에 얹힌다.
+//!
+//! 글을 밀면 커서와 고른 자리가 어긋나므로 밀지 않는다. 겹친 줄부터 안내문을 지우고 그 자리에 안내문과 글 자리를 적은 묶음을 둔다. 첫 줄부터
+//! 지웠으면 틀 자리에 표지를 그린다. 커서가 그 자리에 있으면 화면이 안내문을 떠 있는 글로 보인다(`ui/src/lib/slot/slotGuide.ts`).
+
+use rhwp::paint::{GroupKind, LayerNode, LayerNodeKind, PageLayerTree, PaintOp, RenderProfile};
+use rhwp::renderer::layer_renderer::LayerRenderer;
+use rhwp::renderer::render_tree::{BoundingBox, TextRunNode};
+use rhwp::renderer::svg_layer::SvgLayerRenderer;
+use rhwp::DocumentCore;
+
+use super::caret::{edges, host_of};
+use super::{para_at, slot};
+use crate::protocol::TextPos;
+
+/// rhwp가 안내문을 그리는 색(BGR)과 SVG에서의 꼴.
+const RED: u32 = 0x00_00ff;
+const FILL: &str = "#ff0000";
+/// 글자의 위와 아래가 기준선에서 떨어진 만큼(글자 크기의 몇 배).
+const RISE: f64 = 0.82;
+const DROP: f64 = 0.14;
+
+struct Piece<'t> {
+    op: &'t PaintOp,
+    run: &'t TextRunNode,
+    ink: Vec<BoundingBox>,
+}
+
+/// 안내문이 그려진 빈 틀과 그 줄들.
+struct Shown<'t> {
+    at: TextPos,
+    control: usize,
+    guide: String,
+    pieces: Vec<Piece<'t>>,
+}
+
+#[derive(Default)]
+struct Seen<'t> {
+    guides: Vec<Piece<'t>>,
+    /// 글자들이 놓인 네모.
+    text: Vec<BoundingBox>,
+}
+
+/// 쪽 `page`의 그림에서 글과 겹친 안내문을 바꾼다. 지울 것을 그림에서 찾지 못하면 그대로 둔다.
+pub(super) fn settle(core: &DocumentCore, page: u32, svg: String) -> String {
+    if !svg.contains(FILL) {
+        return svg;
+    }
+    // 방금 그린 나무가 남아 있어 새로 짓지 않는다.
+    let Ok(tree) = core.build_page_layer_tree_shared_with_profile(page, RenderProfile::Screen) else { return svg };
+    let mut seen = Seen::default();
+    walk(&tree.root, &mut seen);
+    let Seen { guides, text } = seen;
+    let covers = |p: &Piece| p.ink.iter().any(|a| text.iter().any(|b| meets(a, b)));
+    slots_of(core, guides).iter().fold(svg, |svg, s| {
+        let first = s.pieces.iter().position(covers);
+        first.and_then(|i| replaced(&svg, &tree, s, i)).unwrap_or(svg)
+    })
+}
+
+fn walk<'t>(node: &'t LayerNode, out: &mut Seen<'t>) {
+    match &node.kind {
+        // 돌리거나 늘여 그리는 묶음 안은 자리를 견줄 수 없다.
+        LayerNodeKind::Group { group_kind: GroupKind::Group(g), .. } if g.paint_transform.is_some() => {}
+        LayerNodeKind::Group { children, .. } => children.iter().for_each(|c| walk(c, out)),
+        LayerNodeKind::ClipRect { child, .. } | LayerNodeKind::ClipPath { child, .. } => walk(child, out),
+        LayerNodeKind::Leaf { ops } => {
+            for op in ops {
+                let PaintOp::TextRun { bbox, run, paint_transform: None, .. } = op else { continue };
+                if run.rotation != 0.0 || run.is_vertical {
+                    continue;
+                }
+                let ink = ink(run, bbox);
+                let guide = run.char_start.is_none() && run.char_shape_id.is_none() && run.style.color == RED && run.style.italic;
+                if guide {
+                    out.guides.push(Piece { op, run, ink });
+                } else {
+                    out.text.extend(ink);
+                }
+            }
+        }
+    }
+}
+
+/// 보이는 글자마다의 네모.
+fn ink(run: &TextRunNode, bbox: &BoundingBox) -> Vec<BoundingBox> {
+    let size = run.style.font_size;
+    let Some(x) = edges(run, bbox.width) else { return Vec::new() };
+    let (top, height) = (bbox.y + run.baseline - size * RISE, size * (RISE + DROP));
+    // 배분 정렬로 벌어진 자리는 글자가 아니다.
+    let one = |(i, _): (usize, char)| BoundingBox::new(bbox.x + x[i], top, (x[i + 1] - x[i]).min(size * 1.1), height);
+    run.text.chars().enumerate().filter(|(_, c)| !c.is_whitespace() && !c.is_control()).map(one).collect()
+}
+
+fn meets(a: &BoundingBox, b: &BoundingBox) -> bool {
+    let over = |a: f64, w: f64, b: f64, v: f64| (a + w).min(b + v) - a.max(b);
+    over(a.x, a.width, b.x, b.width) > 1.0 && over(a.y, a.height, b.y, b.height) > 0.25 * a.height.min(b.height)
+}
+
+/// 안내문의 줄들을 틀마다 위에서부터 모은다. 문단에 그런 안내문의 빈 틀이 없으면(빨간 기울임 번호 따위) 뺀다. 접힌 뒷줄은 첫 줄보다 먼저 온다.
+fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>) -> Vec<Shown<'t>> {
+    let mut out: Vec<Shown> = Vec::new();
+    let mut folded = Vec::new();
+    let here = |s: &Shown, host: &TextPos| TextPos { offset: 0, ..s.at.clone() } == *host;
+    for piece in guides.into_iter().filter(|p| !p.ink.is_empty()) {
+        let Some(host) = host_of(piece.run) else { continue };
+        let Ok(p) = para_at(core, &host) else { continue };
+        let blanks = (0..p.controls.len()).filter_map(|k| Some((k, slot::blank(p, k).filter(|b| b.start == b.end)?)));
+        let starts = |guide: &str| guide.starts_with(piece.run.text.trim());
+        match blanks.into_iter().find(|(k, b)| starts(b.guide) && !out.iter().any(|s| here(s, &host) && s.control == *k)) {
+            Some((control, b)) => {
+                let at = TextPos { offset: b.start as u32, ..host };
+                out.push(Shown { at, control, guide: b.guide.to_string(), pieces: vec![piece] });
+            }
+            None => folded.push((host, piece)),
+        }
+    }
+    for (host, piece) in folded {
+        if let Some(s) = out.iter_mut().find(|s| here(s, &host) && s.guide.contains(piece.run.text.trim())) {
+            s.pieces.push(piece);
+        }
+    }
+    out.iter_mut().for_each(|s| s.pieces.sort_by(|a, b| a.op.bounds().y.total_cmp(&b.op.bounds().y)));
+    out
+}
+
+/// `slot`의 안내문을 `first`번째 줄부터 지우고 묶음을 둔 그림.
+fn replaced(svg: &str, tree: &PageLayerTree, slot: &Shown, first: usize) -> Option<String> {
+    let mut out = svg.to_string();
+    for (i, piece) in slot.pieces.iter().enumerate().skip(first) {
+        let drawn = drawn(piece.op, tree)?;
+        let at = out.find(&drawn)?;
+        let mark = if i == first { mark(slot, first == 0) } else { String::new() };
+        out.replace_range(at..at + drawn.len(), &mark);
+    }
+    Some(out)
+}
+
+/// 그 글 하나를 그린 SVG 조각.
+fn drawn(op: &PaintOp, tree: &PageLayerTree) -> Option<String> {
+    let page = |ops: Vec<PaintOp>| {
+        let root = LayerNode::leaf(tree.root.bounds, None, ops);
+        let mut out = SvgLayerRenderer::new();
+        out.render_page(&PageLayerTree::new(tree.page_width, tree.page_height, root).with_output_options(tree.output_options)).ok()?;
+        Some(out.output().to_string())
+    };
+    let (blank, full) = (page(Vec::new())?, page(vec![op.clone()])?);
+    let (head, tail) = blank.split_at(blank.rfind("</svg>")?);
+    Some(full.strip_prefix(head)?.strip_suffix(tail)?.to_string()).filter(|s| !s.is_empty())
+}
+
+/// 안내문과 글 자리를 적은 묶음. `drawn`이면 틀 자리에 점선과 세모를 그린다.
+fn mark(slot: &Shown, drawn: bool) -> String {
+    let steps = slot.at.cell.iter().map(|c| format!("/{}.{}.{}", c.control, c.cell, c.para)).collect::<String>();
+    let at = format!("{}/{}/{}{steps}", slot.at.section, slot.at.para, slot.at.offset);
+    let title = slot.guide.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let piece = &slot.pieces[0];
+    let shape = drawn.then_some(piece.op.bounds()).map(|b| {
+        let size = piece.run.style.font_size;
+        // 뒤 글자의 첫 획을 가리지 않게 조금 앞에 둔다.
+        let (x, top, bottom) = (b.x - size * 0.08, b.y + piece.run.baseline - size * RISE, b.y + piece.run.baseline + size * DROP);
+        let w = (size * 0.16).max(1.5);
+        format!(
+            "<path d=\"M{x:.2} {top:.2}V{bottom:.2}\" fill=\"none\" stroke=\"{FILL}\" stroke-width=\"1\" stroke-dasharray=\"2 1.5\"/>\
+             <path d=\"M{:.2} {:.2}h{:.2}L{x:.2} {top:.2}z\" fill=\"{FILL}\"/>",
+            x - w,
+            top - w * 1.4,
+            w * 2.0
+        )
+    });
+    format!("<g data-rhwp-slot=\"{at}\"><title>{title}</title>{}</g>\n", shape.unwrap_or_default())
+}

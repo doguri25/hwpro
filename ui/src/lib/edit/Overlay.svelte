@@ -10,16 +10,21 @@
     selection,
     preview,
     showCaret,
+    guide = '',
   }: {
     places: PagePlace[];
     caret: CaretRect | null;
     selection: SelRect[];
     preview: string;
     showCaret: boolean;
+    /** 커서가 선 채울 곳의, 종이에 그리지 못한 안내문. */
+    guide?: string;
   } = $props();
 
   const boxes = $derived(selBoxes(places, selection));
   const cbox = $derived(caret ? caretBox(places, caret) : null);
+  /** 커서가 쪽의 오른쪽 절반에 있으면 안내문을 왼쪽으로 편다. */
+  const leftward = $derived(places.some((p) => p.page === caret?.page && !!cbox && cbox.left > p.left + (p.width ?? Infinity) / 2));
   const fontSize = $derived(cbox ? cbox.height * 0.75 : 0);
   let textEl = $state<HTMLSpanElement>();
   let textWidth = $state(0);
@@ -55,6 +60,9 @@
         style:top="{cbox.top}px"
         style:height="{cbox.height}px"
       ></div>
+      {#if guide && !preview}
+        <div class="slot-guide glass" class:leftward style:left="{cbox.left}px" style:top="{cbox.top}px">{guide}</div>
+      {/if}
     {/if}
   {/if}
 </div>
@@ -83,6 +91,20 @@
     color: #111;
     font-family: 'Noto Sans KR', sans-serif;
   }
+  /* 줄 위에 뜬다. 첫 글자가 커서와 나란하다. */
+  .slot-guide {
+    position: absolute;
+    z-index: 7;
+    width: max-content;
+    max-width: 320px;
+    padding: 4px 10px;
+    border-radius: 12px;
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.4;
+    transform: translate(-10px, calc(-100% - 5px));
+  }
+  .slot-guide.leftward { transform: translate(calc(-100% + 10px), calc(-100% - 5px)); }
   @keyframes caret-blink {
     0% { opacity: 1; }
     50% { opacity: 0; }

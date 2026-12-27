@@ -19,7 +19,7 @@ mod word;
 mod zone;
 
 pub(super) use endnote::drawn_in;
-pub(super) use glyphs::{picture_of, table_of};
+pub(super) use glyphs::{edges, host_of, picture_of, table_of};
 
 use std::cmp::Ordering;
 use std::collections::HashMap;

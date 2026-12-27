@@ -25,8 +25,16 @@ for (const ext of ['hwp', 'hwpx'])
     await page.keyboard.type('홍길동');
     await page.keyboard.press('Tab');
     await page.keyboard.type('교무부');
+    // 글 사이의 틀은 안내문이 글과 겹쳐 종이에는 표지만 있고, 커서가 가면 안내문이 줄 위에 뜬다.
+    const guide = page.locator('.slot-guide');
+    await expect(page.locator('[data-rhwp-slot="0/3/4"] > path[fill="#ff0000"]')).toBeVisible();
+    await expect(guide).toHaveCount(0);
     await page.keyboard.press('Tab');
+    await expect(guide).toHaveText('기간을 적으세요');
+    await shot(page, `slot-guide-${ext}-${theme}`);
     await page.keyboard.type('3월');
+    await expect(guide).toHaveCount(0);
+    await expect(page.locator('[data-rhwp-slot]')).toHaveCount(0);
     await page.keyboard.press('Tab');
     await expect(notice(page)).toContainText('채울 곳을 모두 채웠습니다.');
     // 표에 줄이 늘지 않았고, 저마다 제자리에 들어갔다.

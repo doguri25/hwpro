@@ -60,6 +60,7 @@
   import type { CellSpan } from '../format/cellFormat';
   import { PictureSession } from '../picture/pictureSession.svelte';
   import PictureLayer from '../picture/PictureLayer.svelte';
+  import { guideAt } from '../slot/slotGuide';
   import type { SlotSession } from '../slot/slotSession.svelte';
   import CaretReader from '../a11y/CaretReader.svelte';
   import { pictureGate, type HeldCaret, type PictureSource } from '../picture/pictureRoutes';
@@ -1585,6 +1586,7 @@
         selection={editor.selection?.rects ?? []}
         preview={editor.preview}
         showCaret={!editor.hasSelection && editFocused}
+        guide={guideAt(editor.caret?.rect ? nodeFor(editor.caret.rect.page) : undefined, editor.caret)}
       />
       {#if !fan?.open}
         <ZoneBand places={visiblePlaces} {pages} {zone} page={editor.zonePage} slow={editor.zoneSlow} ontool={(id) => void zoneTool(id)} />

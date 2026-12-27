@@ -56,6 +56,7 @@ pub(crate) mod table_query;
 pub mod save;
 mod seam;
 pub(crate) mod slot;
+mod slot_mark;
 mod slot_tour;
 pub mod style;
 mod swap;
@@ -306,7 +307,7 @@ impl DocEngine {
             return Ok(svg);
         }
 
-        let rendered = self.look(Some(page), |e| e.core.render_page_svg_native(page));
+        let rendered = self.look(Some(page), |e| e.core.render_page_svg_native(page).map(|svg| slot_mark::settle(&e.core, page, svg)));
         self.kept.mark(page);
         let rendered = rendered.map_err(|e| {
             let code = match e {
