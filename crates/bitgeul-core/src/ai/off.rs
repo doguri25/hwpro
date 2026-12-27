@@ -248,12 +248,13 @@ impl AiOff {
 
     /// 문서의 글이나 녹음이 다른 번호로도 놓인다(저장, 사본, 지난 모습으로 돌아가기, 다시 불러오기). 꺼진 문서면 그 번호들도 끈다. 켜진
     /// 문서면 적지 않는다: 그 번호를 끈 것은 다른 파일을 두고 한 말일 수 있다(모두 막은 때만, 따로 끄지 않은 번호를 켠 것으로 적는다).
-    /// 이어서 `then`을 부른다: 같은 잠금 안이라 그사이 끄고 켤 수 없다. 적지 못하면 앱을 끌 때까지 지니고 있는다.
+    /// 이어서 `then`을 부른다: 같은 잠금 안이라 그사이 끄고 켤 수 없다. 적지 못하면 앱을 끌 때까지 지니고 있고, `then`에 꺼진 문서인데 다
+    /// 적지 못했다고(`true`) 알린다. 하던 일은 막지 않는다: 읽지 못하는 기록은 모든 문서를 막으므로, 막으면 아무 문서도 저장할 수 없다.
     pub(crate) fn follow<T>(
         &self,
         off: impl FnOnce() -> bool,
         ids: impl FnOnce() -> Vec<(Side, ArchiveId)>,
-        then: impl FnOnce() -> T,
+        then: impl FnOnce(bool) -> T,
     ) -> T {
         let mut inner = self.lock();
         let off = off();
@@ -280,7 +281,12 @@ impl AiOff {
                 }
             }
         }
-        then()
+        then(off && !inner.left.is_empty())
+    }
+
+    /// 파일을 지웠다(모두 제거): 아는 것도 잊는다. 다음에 물으면 파일부터 다시 본다.
+    pub(crate) fn forget(&self) {
+        *self.lock() = Inner::default();
     }
 
     /// 기록을 비운다: 모든 문서가 켜진다. `done`은 잠금 안에서 부른다.
@@ -328,8 +334,9 @@ mod tests {
     fn put(book: &AiOff, id: &str, off: bool) -> Result<(), ErrorCode> {
         book.set(off, || Ok(vec![(Side::File, id.to_owned())]), || true)
     }
-    fn follow(book: &AiOff, off: bool, id: &str) {
-        book.follow(|| off, || vec![(Side::File, id.to_owned())], || {});
+    /// 꺼진 문서인데 다 적지 못했는가.
+    fn follow(book: &AiOff, off: bool, id: &str) -> bool {
+        book.follow(|| off, || vec![(Side::File, id.to_owned())], |lost| lost)
     }
     fn file(book: &AiOff, id: &str) -> Option<ErrorCode> {
         book.stop(Side::File, Some(id))
@@ -409,12 +416,11 @@ mod tests {
         assert_eq!(file(&book, "a"), UNREAD);
         assert_eq!((put(&book, "a", false), book.clear(|| {})), (Err(ErrorCode::WriteFailed), Err(ErrorCode::WriteFailed)));
         // 그사이 끈 문서가 저장한 파일은 지니고 있다가, 적을 수 있게 되면 적는다.
-        follow(&book, true, "b");
-        follow(&book, false, "c");
+        assert_eq!([(true, "b"), (true, "b"), (false, "c")].map(|(off, id)| follow(&book, off, id)), [true, true, false]);
         std::fs::remove_dir(d.file()).unwrap();
         assert_eq!(["a", "b", "c"].map(|k| file(&book, k)), [None, OFF, None]);
         assert_eq!(file(&d.book(), "b"), None);
-        follow(&book, true, "d");
+        assert!(!follow(&book, true, "d"));
         assert_eq!(["b", "d"].map(|k| file(&d.book(), k)), [OFF, OFF]);
     }
 

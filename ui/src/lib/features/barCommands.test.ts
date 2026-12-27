@@ -104,7 +104,7 @@ describe('기능 명령 읽기', () => {
 
 describe('/쪽나누기(N1)', () => {
   const ready = (editable: Editability): DocStatus => ({
-    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false, aiOffLost: false,
   });
   const EDITABLE: Editability = { editable: true, reason: null };
   const run = async (tab: FeatureCtx['tab'], broke = true) => {
@@ -151,7 +151,7 @@ describe('/쪽나누기(N1)', () => {
 describe('/용지(N4)', () => {
   const EDITABLE: Editability = { editable: true, reason: null };
   const ready = (editable: Editability): DocStatus => ({
-    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false, aiOffLost: false,
   });
   const run = async (tab: FeatureCtx['tab'], opened = true) => {
     const pageSetup = vi.fn(async () => opened);
@@ -189,7 +189,7 @@ describe('/용지(N4)', () => {
 describe('/머리말·/꼬리말(N5)', () => {
   const EDITABLE: Editability = { editable: true, reason: null };
   const ready = (editable: Editability): DocStatus => ({
-    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false, aiOffLost: false,
   });
   const run = async (kind: 'header' | 'footer', tab: FeatureCtx['tab'], entered = true) => {
     const enterMargin = vi.fn(async () => entered);
@@ -233,7 +233,7 @@ describe('/머리말·/꼬리말(N5)', () => {
 
 describe('머리말·꼬리말 띠의 단추와 같은 명령(N5)', () => {
   const ready: DocStatus = {
-    state: 'ready', pageCount: 1, revision: 0, editable: { editable: true, reason: null }, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+    state: 'ready', pageCount: 1, revision: 0, editable: { editable: true, reason: null }, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false, aiOffLost: false,
   };
   const zone: ZoneInfo = {
     docId: 'd1', revision: 0, page: 0, which: 'header', exists: true, caret: null, rect: { x: 0, y: 0, width: 1, height: 1 }, apply: 'odd', section: 0, inherited: false,
@@ -276,7 +276,7 @@ describe('머리말·꼬리말 띠의 단추와 같은 명령(N5)', () => {
 
 describe('/각주·/각주지우기(N6)', () => {
   const ready = (editable: Editability): DocStatus => ({
-    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false, aiOffLost: false,
   });
   const EDITABLE: Editability = { editable: true, reason: null };
   const run = async (name: string, tab: FeatureCtx['tab'], ok = true) => {
@@ -317,7 +317,7 @@ describe('/각주·/각주지우기(N6)', () => {
 
 describe('/쪽번호(N2)', () => {
   const ready = (editable: Editability): DocStatus => ({
-    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false,
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false, aiOffLost: false,
   });
   const run = async (tab: FeatureCtx['tab'], opened = true) => {
     const pageNumber = vi.fn(() => opened);
@@ -677,9 +677,9 @@ describe('/ai 끄기·/ai 켜기', () => {
     vi.restoreAllMocks();
   });
 
-  test('명령 목록의 두 줄은 명령으로 읽힌다', () => {
-    expect(aiItems().map((i) => parseCommand(i.name))).toEqual([{ kind: 'ai', arg: '끄기' }, { kind: 'ai', arg: '켜기' }]);
-    expect(filterItems(aiItems(), '/ai').map((i) => i.id)).toEqual(['aiOff', 'aiOn']);
+  test('명령 목록의 세 줄은 명령으로 읽히고, /ai까지만 치면 끄기가 아니라 보기가 먼저다', () => {
+    expect(aiItems().map((i) => parseCommand(i.name))).toEqual(['', '끄기', '켜기'].map((arg) => ({ kind: 'ai', arg })));
+    expect(filterItems(aiItems(), '/ai').map((i) => i.id)).toEqual(['ai', 'aiOff', 'aiOn']);
   });
 });
 

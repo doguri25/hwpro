@@ -463,6 +463,8 @@ pub enum DocStatus {
         history_count: u32,
         /// 마지막 저장에서 지난 모습을 남기지 못했다(다음 성공에 false).
         history_failed: bool,
+        /// 이 문서의 AI를 껐다고 적지 못한 것이 있다: 앱을 다시 켜면 풀릴 수 있다(다음에 적으면 false).
+        ai_off_lost: bool,
     },
     Failed { error: CmdError },
 }
@@ -2530,6 +2532,7 @@ mod tests {
             original_kept: true,
             history_count: 2,
             history_failed: false,
+            ai_off_lost: false,
         })
         .unwrap();
         assert_eq!(
@@ -2543,6 +2546,7 @@ mod tests {
                 "originalKept": true,
                 "historyCount": 2,
                 "historyFailed": false,
+                "aiOffLost": false,
             })
         );
         let f = serde_json::to_value(DocStatus::Failed { error: CmdError::new(ErrorCode::Encrypted) })

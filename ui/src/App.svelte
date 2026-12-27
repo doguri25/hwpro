@@ -94,7 +94,7 @@
 
   // 저장소의 알림(새 문서 만들기 실패, 되살린 이름 없는 문서 수, 지난 모습 남기기 실패)은 화면 알림 줄로 보인다.
   // 기록 부채의 돌아간 알림은 `되돌리기` 단추가 달린 알림으로(onFanNotice).
-  const store = new DocsStore(backend, { onNotice: (text) => say(text, 5000), onFanNotice: (docId, n) => fanNotice(docId, n), onLeaving: (docId) => guard.leaving(docId, store.tabs.length > 1 ? restSpot : undefined), onReopened: (docId) => onReopened(docId) });
+  const store = new DocsStore(backend, { onNotice: (text, ms = 5000) => say(text, ms), onFanNotice: (docId, n) => fanNotice(docId, n), onLeaving: (docId) => guard.leaving(docId, store.tabs.length > 1 ? restSpot : undefined), onReopened: (docId) => onReopened(docId) });
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
   const guard = new CloseGuard(isMac);
   /** 기다린 뒤 닫힌 문서의 초점을 두는 빈 자리(CloseGuard). */

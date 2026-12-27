@@ -1,4 +1,5 @@
 // 열린 문서(탭) 상태. 여는 중인 문서는 pollMs마다 doc_status로 묻는다.
+import { AI_TEXT } from '../ai/aiText';
 import { BackendError, type AppBackend } from '../backend';
 import { NEW_DOC_TEXT } from '../chrome/newDocText';
 import { SESSION_TEXT } from './outsideText';
@@ -113,11 +114,11 @@ export class DocsStore {
 
   /** 탭마다 기록 부채 상태(M3g). 탭을 만들 때 생기고 탭을 치울 때 접고 버린다. */
   private fans = new Map<DocId, HistoryFan>();
-  /** 탭마다 마지막으로 본 `historyFailed`(준비된 상태에서만 바꾼다: 다시 여는 동안 내려간 것으로 치지 않는다). */
-  private histFailed = new Map<DocId, boolean>();
+  /** 탭마다 마지막으로 본 `historyFailed`와 `aiOffLost`(준비된 상태에서만 바꾼다: 다시 여는 동안 내려간 것으로 치지 않는다). */
+  private failed = new Map<DocId, { history: boolean; aiOff: boolean }>();
 
-  /** 사용자에게 보일 알림 글(새 문서 만들기 실패, 되살린 수, 지난 모습 남기기 실패). 위쪽이 알림 줄에 보인다. */
-  private onNotice: (text: string) => void;
+  /** 사용자에게 보일 알림 글(새 문서 만들기 실패, 되살린 수, 지난 모습 남기기나 AI 끔 적기 실패). 위쪽이 알림 줄에 보인다. */
+  private onNotice: (text: string, ms?: number) => void;
   /** 기록 부채의 알림(돌아간 뒤의 `되돌리기` 단추 등). 없으면 글만 `onNotice`로 보낸다. */
   private onFanNotice: (docId: DocId, n: FanNotice) => void;
   /** 보고 있는 탭을 막 빼려 한다(그 보기가 초점을 잃기 앞이다). */
@@ -128,7 +129,7 @@ export class DocsStore {
     backend: AppBackend,
     opts: {
       pollMs?: number;
-      onNotice?: (text: string) => void;
+      onNotice?: (text: string, ms?: number) => void;
       onFanNotice?: (docId: DocId, n: FanNotice) => void;
       onLeaving?: (docId: DocId) => void;
       /** 같은 번호의 문서를 다시 열었다(불러오기·돌아가기·되돌리기): 그 문서에 딸린 것을 비운다. */
@@ -688,7 +689,7 @@ export class DocsStore {
     this.editedRev.delete(docId);
     this.seenRev.delete(docId);
     this.findAsked.delete(docId);
-    this.histFailed.delete(docId);
+    this.failed.delete(docId);
     // 펼친 채 닫히면 부채 상태를 버리고 미리 보기를 내린다(history_close).
     const fan = this.fans.get(docId);
     this.fans.delete(docId);
@@ -769,7 +770,7 @@ export class DocsStore {
 
   /**
    * 받은 요약의 상태와 새 문서 표시(`blank`는 고칠 때마다 바뀐다)를 탭에 옮긴다.
-   * 지난 모습 남기기 실패(`historyFailed`)가 false에서 true로 오르는 때 한 번 알린다(내려갔다 다시 오르면 또).
+   * 지난 모습 남기기 실패(`historyFailed`)와 AI 끔 적기 실패(`aiOffLost`)가 false에서 true로 오르는 때 한 번 알린다(내려갔다 다시 오르면 또).
    */
   private take(t: DocTab, s: DocSummary) {
     t.status = s.status;
@@ -777,10 +778,13 @@ export class DocsStore {
     if (s.format !== null) t.format = s.format;
     if (s.status.state !== 'ready') return;
     t.proven = true;
-    const was = this.histFailed.get(t.docId) ?? false;
-    const now = s.status.historyFailed;
-    this.histFailed.set(t.docId, now);
-    if (now && !was && !this.disposed) this.onNotice(HISTORY_TEXT.saveFailed);
+    const was = this.failed.get(t.docId);
+    const now = { history: s.status.historyFailed, aiOff: s.status.aiOffLost };
+    this.failed.set(t.docId, now);
+    if (this.disposed) return;
+    if (now.history && !was?.history) this.onNotice(HISTORY_TEXT.saveFailed);
+    // 알림은 한 자리라 나중 것이 남는다. 글이 나갈 수 있게 되는 일이 먼저다.
+    if (now.aiOff && !was?.aiOff) this.onNotice(AI_TEXT.offLost, 8000);
   }
 
   private makeFan(docId: DocId): HistoryFan {

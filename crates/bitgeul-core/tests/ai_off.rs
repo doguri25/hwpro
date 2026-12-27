@@ -18,6 +18,7 @@ use bitgeul_core::rec::{store, RecLine, Recorder, SineSource, Transcript};
 use bitgeul_core::secret::MemoryStore;
 use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, make_odt_with_content, odt_content_xml, EditFixture};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const SETTLE: Duration = Duration::from_secs(30);
 
@@ -360,7 +361,8 @@ fn recordings_come_back_when_the_document_is_turned_on() {
     assert_eq!(e.summarize(&e.record(&old), false), Err(ErrorCode::AiOff));
 }
 
-/// 끄지 않은 문서는 저장하다가 끈 문서의 옛 모습과 똑같은 파일이 되어도 켜진 채다. 켠 문서를 되돌려도 그렇다.
+/// 끄지 않은 문서는 저장하다가 끈 문서의 옛 모습과 똑같은 파일이 되어도 켜진 채다. 켠 문서를 되돌려도 그렇다. 다만 켜기는 그때의 파일만
+/// 켜므로, 끈 동안 저장한 것과 같은 파일은 닫았다 다시 열면 꺼져 있다.
 #[test]
 fn a_document_that_is_on_stays_on_whatever_it_is_saved_as() {
     for ext in ["md", "odt", "hwpx"] {
@@ -369,7 +371,9 @@ fn a_document_that_is_on_stays_on_whatever_it_is_saved_as() {
         let id = new();
         e.set(&id, true);
         e.write(&id, "상담 기록");
-        e.core.docs.save_as(&id, &e.dir.path().join(format!("가.{ext}"))).unwrap();
+        let path = e.dir.path().join(format!("가.{ext}"));
+        e.core.docs.save_as(&id, &path).unwrap();
+        let first = std::fs::read(&path).unwrap();
         e.write(&id, "이어서 ");
         e.core.docs.save_now(&id).unwrap();
         let other = new();
@@ -384,7 +388,103 @@ fn a_document_that_is_on_stays_on_whatever_it_is_saved_as() {
         e.call("doc_undo", json!({ "docId": id })).unwrap();
         e.core.docs.save_now(&id).unwrap();
         e.open_for_ai(&id);
+        let same = std::fs::read(&path).unwrap() == first;
+        assert!(same || ext != "md");
+        e.close(&id);
+        let id = e.open(&path);
+        assert_eq!(e.off(&id), same, "{ext}");
+        e.set(&id, false);
+        e.close(&id);
+        e.open_for_ai(&e.open(&path));
     }
+}
+
+/// 끈 기록을 적지 못하면 저장은 하되 그렇다고 알린다. 적을 수 있게 되면 그사이의 것까지 적는다.
+#[test]
+fn a_mark_that_cannot_be_written_is_told() {
+    for name in ["가.hwpx", "가.md", "가.odt"] {
+        let mut e = env();
+        let (path, other) = (e.file(name), e.file("켠.md"));
+        let (id, on) = (e.open(&path), e.open(&other));
+        e.set(&id, true);
+        let lost = |id: &str| e.call("doc_status", json!({ "docId": id })).unwrap()["status"]["aiOffLost"].clone();
+        let save = |id: &str, text: &str| {
+            e.write(id, text);
+            e.core.docs.save_now(id).unwrap();
+        };
+        save(&id, "하나");
+        assert_eq!(lost(&id), json!(false), "{name}");
+        // 그 자리에 폴더가 있으면 적을 수 없다.
+        let (book, aside) = (e.dir.path().join("data/ai_off.bin"), e.dir.path().join("aside"));
+        std::fs::rename(&book, &aside).unwrap();
+        std::fs::create_dir(&book).unwrap();
+        save(&id, "둘");
+        save(&on, "둘");
+        assert_eq!((lost(&id), lost(&on)), (json!(true), json!(false)), "{name}");
+        e.blocked(&id);
+        let kept = e.dir.path().join(format!("그때-{name}"));
+        std::fs::copy(&path, &kept).unwrap();
+        std::fs::remove_dir(&book).unwrap();
+        std::fs::rename(&aside, &book).unwrap();
+        save(&id, "셋");
+        assert_eq!(lost(&id), json!(false), "{name}");
+        e.restart();
+        e.blocked(&e.open(&path));
+        e.blocked(&e.open(&kept));
+        e.open_for_ai(&e.open(&other));
+    }
+}
+
+/// 파일을 쓰기 앞에 번호부터 적는다: 쓴 바로 뒤에 꺼져도 그 파일은 꺼진 채다.
+#[test]
+fn the_number_is_written_before_the_file() {
+    for name in ["가.md", "가.odt", "가.hwpx"] {
+        let e = env();
+        let path = e.file(name);
+        let id = e.open(&path);
+        e.set(&id, true);
+        let first = std::fs::read(&path).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let seen = std::thread::scope(|s| {
+            let looking = s.spawn(|| {
+                let (mut last, mut seen) = (first, 0);
+                while !stop.load(Ordering::SeqCst) {
+                    let now = std::fs::read(&path).unwrap();
+                    if now != last {
+                        let book = std::fs::read(e.dir.path().join("data/ai_off.bin")).unwrap();
+                        let sha = Sha256::digest(&now);
+                        assert!(book.chunks_exact(17).any(|row| row[0] == b'F' && row[1..] == sha[..16]), "{name}: 파일이 번호보다 먼저 바뀌었다");
+                        (last, seen) = (now, seen + 1);
+                    }
+                }
+                seen
+            });
+            for i in 0..12 {
+                e.write(&id, &format!("{i}"));
+                e.core.docs.save_now(&id).unwrap();
+            }
+            stop.store(true, Ordering::SeqCst);
+            looking.join().unwrap()
+        });
+        assert!(seen > 3, "{name}: {seen}번 봄");
+    }
+}
+
+/// 모두 제거한 뒤에도 앱이 남아 있으면 끈 기록은 처음부터 다시 쓴다: 그때 끈 문서만 꺼져 있다.
+#[test]
+fn a_record_begun_again_after_removing_everything() {
+    let mut e = env();
+    let (path, other) = (e.file("가.md"), e.file("나.hwpx"));
+    let id = e.open(&path);
+    e.set(&id, true);
+    e.call("wipe_run", json!({})).unwrap();
+    assert!(!e.dir.path().join("data/ai_off.bin").exists());
+    let id = e.open(&path);
+    e.open_for_ai(&id);
+    e.set(&id, true);
+    e.restart();
+    e.blocked(&e.open(&path));
+    e.open_for_ai(&e.open(&other));
 }
 
 /// 지난 모습으로 돌아가 새로 쓴 파일도 꺼진 채다. 그때 베껴 둔 것도 그렇다.

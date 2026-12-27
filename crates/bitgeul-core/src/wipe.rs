@@ -580,6 +580,7 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
         leftover += left_here;
     }
     hold.forget_last();
+    docs.forget_ai_off();
     Ok(WipeDone { removed_bytes: removed, keys_removed, leftover })
 }
 

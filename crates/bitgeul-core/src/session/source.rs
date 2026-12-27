@@ -701,6 +701,8 @@ fn commit_bytes(
             return Err(Problem(SaveReason::ArchiveFailed));
         }
     }
+    // AI를 끈 문서면 쓸 파일의 번호부터 적는다(`save::save_one`과 같다).
+    ctx.follow_file(doc, || Sha256::digest(bytes).into(), || {});
     // 기대 지문이 없으면 비어 있어야 하는 이름이다.
     let committed = match expect {
         Some(e) => staged.commit(Some(e)),

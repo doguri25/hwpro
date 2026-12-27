@@ -6,6 +6,7 @@ import { FAKE_MODEL } from '../backend.fake';
 import { clip, compose, key, tabApps, type, type TestApp } from '../view/tabFixture';
 import { aiClock } from './aiClock';
 import { FIRST_KEY } from './aiPreview.svelte';
+import { READ_MS } from './aiSession.svelte';
 import { AI_ERROR_TEXT, AI_TEXT } from './aiText';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -689,6 +690,41 @@ describe('문서마다 AI 끄기', () => {
     await s.calm();
     expect(s.sent()).toHaveLength(1);
     expect(s.fake.aiOff).toEqual(new Set([s.docId]));
+  });
+
+  test('/ai만 치고 Enter를 누르면 켜져 있는지 보여 줄 뿐 끄지 않는다', async () => {
+    const s = await open();
+    const asked = () => s.fake.calls.filter((c) => c.name === 'ai_doc').map((c) => c.args);
+    await command(s, '/ai');
+    expect(asked()).toEqual([{ docId: s.docId }]);
+    expect([s.notice(), [...s.fake.aiOff]]).toEqual([AI_TEXT.isOn, []]);
+    s.fake.aiOff.add(s.docId);
+    await command(s, '/ai');
+    expect(asked()).toEqual([{ docId: s.docId }, { docId: s.docId }]);
+    expect([s.notice(), [...s.fake.aiOff]]).toEqual([AI_ERROR_TEXT.AI_OFF, [s.docId]]);
+  });
+
+  test('누르고 있는 Enter로는 끈 기록을 비우지 않는다. 물음을 본 뒤 새로 누른 Enter로만 비운다', async () => {
+    const s = await open();
+    s.fake.aiOff.add(s.docId);
+    const cleared = () => s.fake.calls.filter((c) => c.name === 'ai_off_clear').length;
+    const real = performance.now.bind(performance);
+    let ahead = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + ahead);
+    put('/ai 끈 기록 비우기');
+    enter();
+    await s.calm();
+    expect([s.notice(), bar().value]).toEqual([AI_TEXT.offClearAsk, '/ai 끈 기록 비우기']);
+    for (let i = 0; i < 3; i++) {
+      ahead += READ_MS;
+      enter({ repeat: true });
+      await s.calm();
+    }
+    expect([cleared(), [...s.fake.aiOff]]).toEqual([0, [s.docId]]);
+    enter();
+    await s.calm();
+    expect([cleared(), [...s.fake.aiOff], s.notice()]).toEqual([1, [], AI_TEXT.offCleared]);
+    clock.mockRestore();
   });
 
   test('답을 기다리는 동안 끄면 그 부탁을 그만두고, 늦게 온 답은 버린다', async () => {

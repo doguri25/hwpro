@@ -124,6 +124,7 @@ const READY = {
   originalKept: false,
   historyCount: 0,
   historyFailed: false,
+  aiOffLost: false,
 } as const;
 
 describe('계약 JSON', () => {
@@ -949,6 +950,8 @@ describe('M3g 지난 모습 규약', () => {
     expect(isDocSummary(withReady({ historyCount: '2', historyFailed: false }))).toBe(false);
     expect(isDocSummary(withReady({ historyCount: -1, historyFailed: false }))).toBe(false);
     expect(isDocSummary(withReady({ historyCount: 1, historyFailed: 'no' }))).toBe(false);
+    // AI 끔을 적지 못했다는 칸도 그렇다.
+    expect([true, undefined, 'no'].map((aiOffLost) => isDocSummary(withReady({ aiOffLost })))).toEqual([true, false, false]);
   });
 
   test('오류 코드 끝에 기록 코드 둘이 이 차례로 있다', () => {

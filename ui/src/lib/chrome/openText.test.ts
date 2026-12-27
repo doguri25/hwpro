@@ -62,6 +62,7 @@ describe('pillStatus', () => {
         originalKept: false,
         historyCount: 0,
         historyFailed: false,
+        aiOffLost: false,
       }),
     ).toBe('4쪽');
   });

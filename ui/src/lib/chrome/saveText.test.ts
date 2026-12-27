@@ -13,6 +13,7 @@ function ready(save: SaveState, over: Partial<{ editable: boolean; reason: 'DIST
     originalKept: over.originalKept ?? false,
     historyCount: 0,
     historyFailed: false,
+    aiOffLost: false,
   };
 }
 

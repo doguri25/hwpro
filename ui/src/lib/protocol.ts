@@ -70,6 +70,8 @@ export type DocStatus =
       historyCount: number;
       /** 마지막 저장에서 지난 모습을 남기지 못했다(다음 성공에 false). */
       historyFailed: boolean;
+      /** 이 문서의 AI를 껐다고 적지 못한 것이 있다: 앱을 다시 켜면 풀릴 수 있다(다음에 적으면 false). */
+      aiOffLost: boolean;
     }
   | { state: 'failed'; error: CmdError };
 /** 이 앱에서 만든 새 문서의 표시(M3f). */
@@ -781,14 +783,15 @@ function isDocStatus(v: unknown): v is DocStatus {
       );
     case 'ready':
       return (
-        hasExactKeys(v, ['state', 'pageCount', 'revision', 'editable', 'save', 'originalKept', 'historyCount', 'historyFailed']) &&
+        hasExactKeys(v, ['state', 'pageCount', 'revision', 'editable', 'save', 'originalKept', 'historyCount', 'historyFailed', 'aiOffLost']) &&
         isUint(v.pageCount) &&
         isUint(v.revision) &&
         isEditability(v.editable) &&
         isSaveState(v.save) &&
         typeof v.originalKept === 'boolean' &&
         isUint(v.historyCount) &&
-        typeof v.historyFailed === 'boolean'
+        typeof v.historyFailed === 'boolean' &&
+        typeof v.aiOffLost === 'boolean'
       );
     case 'failed':
       return hasExactKeys(v, ['state', 'error']) && isCmdErrorStrict(v.error);

@@ -309,12 +309,14 @@ const visible = (page: Page) =>
     if (!box || !body) return [];
     const b = body.getBoundingClientRect();
     const bottom = Math.min(b.bottom - (body.classList.contains('more') ? 20 : 0), innerHeight);
-    const shown = (el: Element) =>
-      [...el.getClientRects()].every(
-        (r) =>
-          r.top >= Math.max(b.top, 0) - 1 && r.bottom <= bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1 &&
-          [0.02, 0.25, 0.5, 0.75, 0.98].every((x) => box.contains(document.elementFromPoint(r.left + r.width * x, (r.top + r.bottom) / 2))),
-      );
+    const seen = (r: DOMRect) =>
+      r.top >= Math.max(b.top, 0) - 1 && r.bottom <= bottom + 1 && r.left >= b.left - 1 && r.right <= b.right + 1 &&
+      [0.02, 0.25, 0.5, 0.75, 0.98].every((x) => box.contains(document.elementFromPoint(r.left + r.width * x, (r.top + r.bottom) / 2)));
+    // 네모가 하나도 없는 것은 그려지지 않은 것이다.
+    const shown = (el: Element) => {
+      const rects = [...el.getClientRects()];
+      return rects.length > 0 && rects.every(seen);
+    };
     return [...box.querySelectorAll('[data-testid="send-part"], [data-testid="send-chosen"]')].filter(shown).map((el) => el.textContent ?? '');
   });
 

@@ -16,7 +16,8 @@
       },
       "originalKept": false,
       "historyCount": 0,
-      "historyFailed": false
+      "historyFailed": false,
+      "aiOffLost": false
     },
     "existing": false,
     "newDoc": null

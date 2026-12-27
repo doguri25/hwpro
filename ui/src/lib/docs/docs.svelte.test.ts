@@ -1093,6 +1093,29 @@ describe('기록 부채 (M3g)', () => {
     expect(notices).toHaveLength(2);
   });
 
+  test('AI 끔을 적지 못했으면 처음 오를 때만 알린다. 지난 모습까지 남기지 못했으면 이 알림이 남는다', async () => {
+    const a = await opened('a.hwp', 1);
+    await store.start();
+    const edit = async (t: string, lost: boolean) => {
+      if (lost) fake.aiOffLost.add(a);
+      else fake.aiOffLost.delete(a);
+      await fake.docEdit(a, [ins(0, 0, t)]);
+      store.markEdited(a);
+      await store.saveNow(a);
+    };
+    const said = '이 문서의 AI 끔을 적지 못했습니다. 앱을 다시 켜면 풀릴 수 있습니다. 디스크 공간과 권한을 확인해 주세요.';
+    await edit('ㄱ', false);
+    expect(notices).toEqual([]);
+    await edit('ㄴ', true);
+    await edit('ㄷ', true);
+    await vi.advanceTimersByTimeAsync(SAVE_POLL_MS * 3);
+    expect(notices).toEqual([said]);
+    await edit('ㄹ', false);
+    fake.failNextHistory();
+    await edit('ㅁ', true);
+    expect(notices.slice(1)).toEqual(['지난 모습을 남기지 못했습니다. 문서는 저장됐습니다.', said]);
+  });
+
   test('restoreTo는 settle을 기다리고 돌아간 요약으로 탭을 갱신한다', async () => {
     const a = await opened('a.hwp', 2);
     await store.start();

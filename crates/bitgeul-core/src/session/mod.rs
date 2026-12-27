@@ -208,6 +208,7 @@ impl Entry {
             Phase::Ready { format, pages, revision, editable } => {
                 let (save, original_kept) = self.save.state();
                 let (history_count, history_failed) = self.save.history_state();
+                let ai_off_lost = self.save.ai_off_lost();
                 (
                     Some(format),
                     DocStatus::Ready {
@@ -218,6 +219,7 @@ impl Entry {
                         original_kept,
                         history_count,
                         history_failed,
+                        ai_off_lost,
                     },
                 )
             }
@@ -953,7 +955,7 @@ impl DocManager {
         if let Some(was) = was.filter(|was| *was != now) {
             let docs: Vec<_> = self.lock().docs.iter().map(|e| (e.id.clone(), e.save.clone())).collect();
             let shared = docs.iter().any(|(other, save)| other != id && self.ctx.rec_key(other, save).as_ref() == Some(&was));
-            self.ctx.ai_off.follow(|| new_save.lock().ai_off == Some(true), || vec![(Side::Rec, now.clone())], || {
+            self.ctx.follow(&new_save, || vec![(Side::Rec, now.clone())], || {
                 if !shared {
                     crate::rec::store::relink(&self.ctx.cfg.data_dir, &was, &now);
                 }
@@ -1349,7 +1351,7 @@ impl DocManager {
             let doc = doc.borrow();
             let same = inner.docs.iter().find(|e| e.id == id).is_none_or(|e| Arc::ptr_eq(&e.save, &doc));
             if same {
-                doc.update(|g| g.ai_off = Some(off));
+                doc.update(|g| (g.ai_off, g.ai_off_lost) = (Some(off), false));
             }
             same
         };
@@ -1360,7 +1362,7 @@ impl DocManager {
     pub fn clear_ai_off(&self) -> Result<(), ErrorCode> {
         self.ctx.ai_off.clear(|| {
             let inner = self.lock();
-            inner.docs.iter().map(|e| &e.save).chain(inner.closing.iter()).for_each(|d| d.update(|g| g.ai_off = Some(false)));
+            inner.docs.iter().map(|e| &e.save).chain(inner.closing.iter()).for_each(|d| d.update(|g| (g.ai_off, g.ai_off_lost) = (Some(false), false)));
         })
     }
 
@@ -1369,7 +1371,7 @@ impl DocManager {
         let h = self.handle(id, None)?;
         let key = self.ctx.rec_key(id, &h.save);
         let ids = || key.iter().map(|k| (Side::Rec, k.clone())).collect();
-        self.ctx.ai_off.follow(|| h.save.lock().ai_off == Some(true), ids, || {});
+        self.ctx.follow(&h.save, ids, || {});
         Ok(key)
     }
 
@@ -2417,6 +2419,11 @@ impl DocManager {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         held.clear();
         self.forgotten.store(true, Ordering::SeqCst);
+    }
+
+    /// 모두 제거: 끈 기록의 파일을 지운 뒤에 부른다. 지우기 전에 알던 것을 이어 쓰면, 새로 끈 문서까지 다음에 읽지 못한다.
+    pub(crate) fn forget_ai_off(&self) {
+        self.ctx.ai_off.forget();
     }
 
     pub(crate) fn forgets_tabs(&self) -> bool {

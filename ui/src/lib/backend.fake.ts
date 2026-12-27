@@ -1623,6 +1623,7 @@ export class FakeBackend implements AppBackend {
       originalKept: m?.originalKept ?? false,
       historyCount: m ? this.historyCountOf(e) : 0,
       historyFailed: m?.hist?.failed ?? false,
+      aiOffLost: this.aiOffLost.has(e.docId),
     };
   }
 
@@ -4357,6 +4358,8 @@ export class FakeBackend implements AppBackend {
   /** 다음 `ai_prepare`나 `ai_suggest`를 이 코드로 거절한다(시험 손잡이). 문구는 핵심부 표가 아니라 코드 이름만 싣는다. */
   /** AI를 끈 문서. */
   aiOff = new Set<DocId>();
+  /** 껐다고 적지 못한 문서(시험 손잡이). */
+  aiOffLost = new Set<DocId>();
   /** 모든 문서를 막은 까닭과, 그 뒤에 켠 문서. */
   aiOffAll: 'AI_OFF_FULL' | 'AI_OFF_UNREAD' | null = null;
   private aiOn = new Set<DocId>();

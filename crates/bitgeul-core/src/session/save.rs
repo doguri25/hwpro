@@ -112,6 +112,8 @@ pub(crate) struct SaveInner {
     pub remove_untitled: bool,
     /// AI를 껐는가(`ai::off`). 파일을 읽을 때 한 번 가리고, 그 뒤로는 `/ai 끄기`와 켜기만 바꾼다. 아직 여는 중이면 `None`.
     pub ai_off: Option<bool>,
+    /// 껐다고 적지 못한 것이 있다: 앱을 다시 켜면 풀릴 수 있다([`SaveCtx::follow`]). 다음에 다 적으면 false.
+    pub ai_off_lost: bool,
     /// 이 문서의 녹음이 적어 둔 문서 번호(새 문서만). 저장할 때마다 새 파일의 번호로 옮겨 적는다(`rec::store::relink`).
     pub rec_key: Option<ArchiveId>,
     /// 아직 지난 모습에 적지 않은 편집의 출처(M3g). 작업 스레드가 편집 뒤에 더하고, 내보낼 때 `SaveTask`로 옮기고,
@@ -190,6 +192,7 @@ impl SaveDoc {
                 touched: false,
                 remove_untitled: false,
                 ai_off: None,
+                ai_off_lost: false,
                 rec_key: None,
                 sources: BTreeSet::new(),
                 history_count: 0,
@@ -222,6 +225,11 @@ impl SaveDoc {
     pub(crate) fn history_state(&self) -> (u32, bool) {
         let g = self.lock();
         (g.history_count, g.history_failed)
+    }
+
+    /// 요약에 보일 칸: AI를 껐다고 적지 못했다.
+    pub(crate) fn ai_off_lost(&self) -> bool {
+        self.lock().ai_off_lost
     }
 
     /// 작업 스레드: 편집 하나가 문서를 바꿨으면 그 출처를 더한다(메모리만).
@@ -657,7 +665,15 @@ impl SaveCtx {
 
     /// 이 문서의 글이 `bytes`로도 놓인다. 끈 문서면 그 파일도 끈다([`AiOff::follow`]).
     pub(crate) fn follow_file<T>(&self, doc: &SaveDoc, sha: impl FnOnce() -> [u8; 32], then: impl FnOnce() -> T) -> T {
-        self.ai_off.follow(|| doc.lock().ai_off == Some(true), || vec![(Side::File, archive_id(&sha()))], then)
+        self.follow(doc, || vec![(Side::File, archive_id(&sha()))], then)
+    }
+
+    /// 이 문서의 글이나 녹음이 다른 번호로도 놓인다([`AiOff::follow`]). 적지 못했으면 문서에 남겨 화면이 알리게 한다.
+    pub(crate) fn follow<T>(&self, doc: &SaveDoc, ids: impl FnOnce() -> Vec<(Side, ArchiveId)>, then: impl FnOnce() -> T) -> T {
+        self.ai_off.follow(|| doc.lock().ai_off == Some(true), ids, |lost| {
+            doc.update(|g| g.ai_off_lost = lost);
+            then()
+        })
     }
 
     /// 열 때(작업 스레드): 이 바이트의 보관함 번호와 받은 원본이 보관돼 있는지.
@@ -1067,7 +1083,7 @@ pub(crate) fn relink_new_doc(ctx: &SaveCtx, doc: &SaveDoc, stamp: &DiskStamp) {
     };
     let dir = &ctx.cfg.data_dir;
     // 끈 문서면 녹음의 새 번호도 끈다. 옮기는 동안에는 둘 다 적혀 있어 빈틈이 없다.
-    ctx.ai_off.follow(|| doc.lock().ai_off == Some(true), || vec![(Side::Rec, now.clone())], || {
+    ctx.follow(doc, || vec![(Side::Rec, now.clone())], || {
         crate::rec::store::relink(dir, &old, &now);
         doc.update(|g| g.rec_key = Some(now.clone()));
     });

@@ -193,8 +193,8 @@
     if (listOpen && list?.handleKey(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      // 고치기의 Enter는 글을 밖으로 보낸다: 누르고 있는 글쇠의 되풀이는 듣지 않는다.
-      if (mode === 'edit' && repeats(e)) return;
+      // 고치기의 Enter는 글을 밖으로 보내고, 명령에는 한 번 더 묻는 것이 있다: 누르고 있는 글쇠의 되풀이는 듣지 않는다.
+      if ((mode === 'edit' || mode === 'command') && repeats(e)) return;
       enter(e.shiftKey ? -1 : 1, e.timeStamp);
     } else if (e.key === 'Escape') {
       e.preventDefault();

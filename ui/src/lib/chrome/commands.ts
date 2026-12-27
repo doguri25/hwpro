@@ -268,9 +268,13 @@ export function symbolItem(opts: { disabled?: boolean } = {}): CommandItem {
   return opts.disabled ? { ...row, disabled: true } : row;
 }
 
-/** 명령 목록의 AI 줄(`/ai 끄기`·`/ai 켜기`). 문서를 고치지 않으므로 보기만 되는 문서에서도 켜져 있다(녹음 요약도 막는다). */
+/**
+ * 명령 목록의 AI 줄(`/ai`·`/ai 끄기`·`/ai 켜기`). 문서를 고치지 않으므로 보기만 되는 문서에서도 켜져 있다(녹음 요약도 막는다).
+ * 보기가 맨 앞이다: `/ai`까지만 치고 누른 Enter가 끄거나 켜지 않게.
+ */
 export function aiItems(): CommandItem[] {
   return [
+    { id: 'ai', name: 'ai', hint: AI_TEXT.lookHint },
     { id: 'aiOff', name: 'ai 끄기', hint: AI_TEXT.offHint },
     { id: 'aiOn', name: 'ai 켜기', hint: AI_TEXT.onHint },
   ];

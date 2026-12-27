@@ -63,6 +63,7 @@ fn ready_status() -> DocStatus {
         original_kept: false,
         history_count: 0,
         history_failed: false,
+        ai_off_lost: false,
     }
 }
 fn ready() -> DocSummary {
@@ -1049,7 +1050,7 @@ fn ready_summary_has_edit_fields() {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        ["editable", "historyCount", "historyFailed", "originalKept", "pageCount", "revision", "save", "state"]
+        ["aiOffLost", "editable", "historyCount", "historyFailed", "originalKept", "pageCount", "revision", "save", "state"]
     );
     let back: DocSummary = serde_json::from_value(v).unwrap();
     assert_eq!(back, ready());
