@@ -302,6 +302,27 @@ fn the_text_under_the_spaces_of_a_guide_takes_the_press() {
     assert_eq!(e.hit(0, x + w + 15.0, y).expect("누르기").expect("자리").pos, body(4, 4));
 }
 
+/// 맞붙은 두 빈 틀에서 앞의 것을 채우면 커서 자리가 뒤 틀의 시작과 같아지는데, 이어 친 글은 앞 틀에 든다. 뒤 틀의 표지에는 자리를 적지 않아
+/// 그 안내문이 커서 위에 뜨지 않는다. 다시 열어 뒤 틀에 칠 수 있게 되면 적는다.
+#[test]
+fn a_slot_that_would_not_take_the_text_names_no_place() {
+    let own = |svg: &str| marks(svg).into_iter().filter(|m| m.0.starts_with("0/4/")).collect::<Vec<_>>();
+    // 두 틀 사이의 글자를 지워 맞붙인다.
+    let mut doc = line("받는 이: ·귀하", &[(6, "이름"), (7, "직위")]);
+    doc.delete_text_native(0, 4, 8, 1).expect("지우기");
+    for mut e in both(doc) {
+        assert_eq!(own(&e.render_svg(0).expect("화면")), [("0/4/6".into(), "이름".into(), true)]);
+        e.apply(&[EditCmd::InsertText { at: body(4, 6), text: "홍길동".into() }], 0).expect("채우기");
+        let svg = e.render_svg(0).expect("화면");
+        assert_eq!(own(&svg), []);
+        // 표지와 안내문은 그림에 남는다.
+        assert!(svg.contains("<g><title>직위</title><path"));
+        let o = e.export_for_save().expect("내보내기").merged().expect("병합");
+        let mut e = DocEngine::open(&o).expect("다시 열기");
+        assert_eq!(own(&e.render_svg(0).expect("화면")), [("0/4/9".into(), "직위".into(), true)]);
+    }
+}
+
 /// 접힌 뒷줄이 다음 줄의 안내문하고만 겹치면 뒷줄을 지운다. 아래의 안내문은 남는다.
 #[test]
 fn a_folded_line_gives_way_to_the_next_guide() {
@@ -322,5 +343,19 @@ fn a_folded_line_gives_way_to_the_next_guide() {
     for x in [3.0, 40.0, 90.0] {
         let at = e.hit(0, num("x=\"") + x, num(" y=\"") - 4.0).expect("누르기").expect("자리").pos;
         assert_eq!(at, body(5, 5));
+    }
+}
+
+/// 안내문에 XML이 받지 않는 글자가 들어도 쪽이 그려진다.
+#[test]
+fn a_title_holds_only_what_xml_allows() {
+    // 값이 없는 틀로 만든다. 글로 넣으면 다시 열 때 안내문과 달라진다. hwpx로 내보내면 그런 글자가 빠진다.
+    let mut doc = line("기간은 까지 제출한다", &[]);
+    put_slot(&mut doc, &body(4, 4), "기간\u{1}을 \u{fffe}적\u{1f}으\"세요", "");
+    for mut e in both(doc) {
+        let svg = e.render_svg(0).expect("화면");
+        let own: Vec<_> = marks(&svg).into_iter().filter(|m| m.0.starts_with("0/4/")).collect();
+        assert_eq!(own, [("0/4/4".into(), "기간을 적으\"세요".into(), true)]);
+        assert!(svg.chars().all(|c| matches!(c, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..)));
     }
 }

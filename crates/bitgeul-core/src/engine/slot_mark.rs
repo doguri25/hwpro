@@ -46,6 +46,8 @@ struct Shown<'t> {
     pieces: Vec<Piece<'t>>,
     /// 틀의 글 자리. 첫 줄은 여기서 앞 안내문들의 폭만큼 밀려 있을 수 있다.
     x: f64,
+    /// 거기에 친 글이 이 틀에 드는가. 맞붙은 앞 틀이 비었거나 이번에 채운 것이면 글이 앞 틀에 든다.
+    ready: bool,
 }
 
 #[derive(Default)]
@@ -180,7 +182,8 @@ fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>, runs: &[(&TextRunNo
         match blanks.into_iter().find(|(k, b)| starts(b.guide) && !out.iter().any(|s| here(s, &host) && s.control == *k)) {
             Some((control, b)) => {
                 let at = TextPos { offset: b.start as u32, ..host };
-                out.push(Shown { at, control, guide: b.guide.to_string(), x: place_of(&piece, p, b.start, runs), pieces: vec![piece] });
+                let (x, ready) = (place_of(&piece, p, b.start, runs), slot::slot_at(p, at.offset) == Some(control));
+                out.push(Shown { at, control, guide: b.guide.to_string(), pieces: vec![piece], x, ready });
             }
             None => folded.push((host, piece)),
         }
@@ -219,11 +222,13 @@ fn drawn(ops: &[PaintOp], tree: &PageLayerTree) -> Option<String> {
     Some(full.strip_prefix(head)?.strip_suffix(tail)?.to_string()).filter(|s| !s.is_empty())
 }
 
-/// 안내문과 글 자리를 적은 묶음. `drawn`이면 틀 자리에 점선과 세모를 그린다.
+/// 안내문을 적은 묶음. 친 글이 그 틀에 들면 글 자리도 적는다: 커서가 거기에 있으면 화면이 안내문을 띄운다. `drawn`이면 틀 자리에 점선과 세모를
+/// 그린다.
 fn mark(slot: &Shown, drawn: bool) -> String {
     let steps = slot.at.cell.iter().map(|c| format!("/{}.{}.{}", c.control, c.cell, c.para)).collect::<String>();
-    let at = format!("{}/{}/{}{steps}", slot.at.section, slot.at.para, slot.at.offset);
-    let title = slot.guide.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let at = format!(" data-rhwp-slot=\"{}/{}/{}{steps}\"", slot.at.section, slot.at.para, slot.at.offset);
+    let at = if slot.ready { at } else { String::new() };
+    let title = plain(&slot.guide);
     let piece = &slot.pieces[0];
     let shape = drawn.then_some(piece.bounds()).map(|b| {
         let size = piece.run.style.font_size;
@@ -238,5 +243,11 @@ fn mark(slot: &Shown, drawn: bool) -> String {
             w * 2.0
         )
     });
-    format!("<g data-rhwp-slot=\"{at}\"><title>{title}</title>{}</g>\n", shape.unwrap_or_default())
+    format!("<g{at}><title>{title}</title>{}</g>\n", shape.unwrap_or_default())
+}
+
+/// SVG에 적을 글. XML이 받지 않는 글자(제어 글자, U+FFFE)는 뺀다. 하나라도 들면 쪽 전체가 그려지지 않는다.
+fn plain(s: &str) -> String {
+    let allowed = |c: &char| matches!(c, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..);
+    s.chars().filter(allowed).collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
