@@ -806,7 +806,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
         format!("{resp:?}"),
         format!("{para:?}"),
         format!("{sent:?}"),
-        format!("{:?}", Context { sent: vec![sent.clone()], picked: false }),
+        format!("{:?}", Context { sent: vec![sent.clone()], picked: false, locked: 0 }),
         format!("{ready:?} {:?}", ready.parts()),
         format!("{prepared:?}"),
         format!("{:?}", AiPrepared::Miss { why: MissWhy::Many, word: Some(text()), count: Some(2) }),

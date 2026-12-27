@@ -70,12 +70,17 @@ export const AI_TEXT = {
   /** 저장은 됐는데 새 파일의 번호를 끈 기록에 적지 못했다. */
   offLost: '이 문서의 AI 끔을 적지 못했습니다. 앱을 다시 켜면 풀릴 수 있습니다. 디스크 공간과 권한을 확인해 주세요.',
   // ---- 보낼 글 보기 ----
-  /** 막대의 딱지. 커서가 있는 문단 하나면 그렇게 적는다. */
-  chip: (r: AiReady) => (r.kind === 'caret' && r.parts.length === 1 ? '커서 문단 보냄' : `${paras(r)} 보냄`) + (r.masked ? ` · 가림 ${count(r.masked)}곳` : ''),
+  /**
+   * 막대의 딱지. 커서가 있는 문단 하나면 그렇게 적는다. `bare`(아래 둘도 같다): 앞뒤 글을 빼고 보낸다. 가린 수와 글자 수는 앞뒤 글까지 센
+   * 것이라 적지 않는다.
+   */
+  chip: (r: AiReady, bare = false) =>
+    (r.kind === 'caret' && r.parts.length === 1 ? '커서 문단 보냄' : `${paras(r, bare)} 보냄`) + (r.masked && !bare ? ` · 가림 ${count(r.masked)}곳` : ''),
   chipLabel: (chip: string) => `${chip}. 누르면 보내는 내용을 보입니다(Shift+Enter)`,
   /** 막대 위에 저절로 뜨는 띠. `heard`는 화면 읽기로 한 번 알린다. */
   stripTitle: '보낼 글',
-  heard: (r: AiReady) => `보낼 글 ${paras(r)}` + (r.locked ? `. ${AI_TEXT.sendLocked(r.locked)}` : ''),
+  heard: (r: AiReady, bare = false) =>
+    [`보낼 글 ${paras(r, bare)}`, bare ? '앞뒤 글은 빼고 보냅니다' : '', r.locked ? AI_TEXT.sendLocked(r.locked) : ''].filter(Boolean).join('. '),
   /** 띠의 Enter가 보내지 않고 카드로 펴는 때. */
   sendOpen: '모두 보기',
   /** 띠에 다 들지 않은 고른 글: 앱이 덧붙인 앞뒤 문단은 보이지 않았으니 빼고 보낸다. */
@@ -84,7 +89,8 @@ export const AI_TEXT = {
   hidden: (n: number) => `숨은 글자 ${count(n)}개`,
   /** 보내는 내용 카드. */
   sendTitle: 'Claude로 보내는 내용',
-  sendSize: (r: AiReady) => [paras(r), `${count(r.chars)}자`, r.masked ? `가림 ${count(r.masked)}곳` : ''].filter(Boolean).join(' · '),
+  sendSize: (r: AiReady, bare = false) =>
+    bare ? paras(r, bare) : [paras(r), `${count(r.chars)}자`, r.masked ? `가림 ${count(r.masked)}곳` : ''].filter(Boolean).join(' · '),
   sendFirst: '고르지 않고 보내는 것은 처음이라 먼저 보여 드립니다. 다음부터는 막대 위에 뜨는 글을 보고 Enter 한 번으로 보냅니다.',
   sendMany: '양이 많아 보내기 전에 보여 드립니다.',
   sendLocked: (n: number) => `잠긴 ${count(n)}문단은 빠졌습니다.`,
@@ -107,7 +113,8 @@ export const AI_TEXT = {
 
 /** 글이 든 문단. 빈 문단은 적지도 세지도 않는다. */
 export const filled = (p: AiPart): boolean => p.text.trim() !== '';
-const paras = (r: AiReady): string => `${count(r.parts.filter(filled).length)}문단`;
+const paras = (r: AiReady, bare = false): string =>
+  `${bare ? '고른 ' : ''}${count(r.parts.filter((p) => filled(p) && (!bare || p.role === 'target')).length)}문단`;
 
 function count(n: number): string {
   return n.toLocaleString('ko-KR');

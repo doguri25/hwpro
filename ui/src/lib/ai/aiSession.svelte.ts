@@ -11,7 +11,7 @@ import { BackendError, type AiAt, type AiSuggestion } from '../backend';
 import { forgotText } from '../find/findText';
 import { AI_PROMPT_MAX_CHARS, FIND_RECTS_MAX, type AiPrepared, type AiReady, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
 import { marksOf, type Mark } from './aiParts';
-import { AI_TEXT, aiErrorText, missText } from './aiText';
+import { AI_TEXT, aiErrorText, filled, missText } from './aiText';
 
 /** 이 세션이 쓰는 백엔드 몫. */
 export interface AiBackend {
@@ -37,11 +37,12 @@ export type Verdict = 'go' | 'bare' | 'hold';
 
 /**
  * 짠 것이 아직 다 보이지 않았을 때: 사용자가 종이에서 고른 문단만 보낸다. 앱이 덧붙인 문단은 뺀다. 종이에서 잘 보이지 않는 글(흰 종이의 흰
- * 글)이 고른 문단에 들었으면 고른 줄 모르는 글이니 보인다. 고른 칸들도 그렇다: 합친 칸은 고른 범위를 다음 쪽까지 넓힌다.
+ * 글)이 고른 문단에 들었으면 고른 줄 모르는 글이니 보인다. 고른 칸들도 그렇다: 합친 칸은 고른 범위를 다음 쪽까지 넓힌다. 앞뒤 문단이 빈
+ * 줄뿐이면 뺄 글이 없다.
  */
 export function pickedOnly({ kind, parts }: AiReady): Verdict {
   if (kind !== 'selection' || parts.some((p) => p.role === 'target' && p.faint)) return 'hold';
-  return parts.every((p) => p.role === 'target') ? 'go' : 'bare';
+  return parts.every((p) => p.role === 'target' || !filled(p)) ? 'go' : 'bare';
 }
 
 /** 보낼 때 부르는 쪽이 주는 것. */
@@ -135,6 +136,8 @@ export class AiSession {
   private sentAt = $state<number | null>(null);
   /** 답을 기다리는 문서. 보낼 것을 짜는 동안은 아니다. */
   readonly sentDoc = $derived(this.sentAt === null ? null : this.askingDoc);
+  /** 답을 기다리는 동안의 알림. */
+  private waiting: string = AI_TEXT.asking;
   /** 되돌릴 수 없게 된 고침이 있다고 알린 문서. 한도에 닿은 뒤에는 고칠 때마다 생기므로 한 번만 알린다. */
   private forgotSaid = new Set<DocId>();
 
@@ -176,6 +179,7 @@ export class AiSession {
     const my = ++this.seq;
     this.askingDoc = docId;
     this.sentAt = null;
+    this.waiting = AI_TEXT.asking;
     try {
       let ready: AiPrepared;
       let verdict: Verdict = 'hold';
@@ -215,7 +219,9 @@ export class AiSession {
         t.hold?.(ready);
         return 'held';
       }
-      this.say(AI_TEXT.asking, WAIT_MS, docId);
+      // 고른 글은 띠를 보지 않고도 보낸다. 거기서 잠긴 문단이 빠진 것은 여기서 말한다.
+      if (ready.kind === 'selection' && ready.locked) this.waiting += ` ${AI_TEXT.sendLocked(ready.locked)}`;
+      this.say(this.waiting, WAIT_MS, docId);
       const revision = (this.sentAt = ready.revision);
       t.leaving?.();
       const resp = await this.backend.aiSuggest(docId, ready.prepId);
@@ -283,7 +289,7 @@ export class AiSession {
 
   /** 기다리는 채 다른 문서로 갔다: 어느 문서의 일인지 다시 알린다. */
   remind(): void {
-    if (this.askingDoc !== null) this.say(AI_TEXT.asking, WAIT_MS, this.askingDoc);
+    if (this.askingDoc !== null) this.say(this.waiting, WAIT_MS, this.askingDoc);
   }
 
   /** 카드가 지금 곳을 화면에 그렸다. 카드를 막 불렀을 때도 불러 읽는 시간을 다시 잰다. */

@@ -258,21 +258,21 @@ fn a_bare_selection_takes_only_the_picked_paragraphs() {
     }
 }
 
-/// 고른 글에 섞인 잠긴 문단은 앞뒤 글로만 나가므로, `bare`면 싣지 않는다.
+/// 고른 글에 섞인 잠긴 문단은 싣지 않고 몇인지 말한다. 고르지 않은 앞뒤 문단은 잠겼어도 앞뒤 글이다.
 #[test]
-fn a_bare_selection_leaves_out_locked_paragraphs() {
+fn a_selection_leaves_out_locked_paragraphs_and_says_so() {
     for (name, bytes) in [("글.hwp", locked_hwp_fixture()), ("글.hwpx", locked_hwpx_fixture())] {
         let e = env();
         let id = e.open(name, &bytes);
-        let last = e.ask(&id, "문서 전체를 다듬어 줘")["parts"].as_array().unwrap().iter().map(|p| p["at"]["para"].as_u64().unwrap()).max().unwrap() as u32;
-        let ask = |bare: bool| {
-            let args = json!({ "docId": id, "from": body(0, 0), "to": body(last, 1), "prompt": "고쳐 줘", "bare": bare });
-            texts(&e.call("ai_prepare", args).unwrap())
+        let ask = |to: TextPos, bare: bool| {
+            let prep = e.call("ai_prepare", json!({ "docId": id, "from": body(0, 0), "to": to, "prompt": "고쳐 줘", "bare": bare })).unwrap();
+            let said = texts(&prep).into_iter().map(|(role, t)| format!("{role} {t}")).collect::<Vec<_>>();
+            (said, prep["locked"].as_u64().unwrap())
         };
-        let full = ask(false);
-        assert!(full.iter().any(|(role, t)| role == "around" && !t.is_empty()), "{name}: 잠긴 문단이 섞여 있다: {full:?}");
-        let want: Vec<_> = full.into_iter().filter(|(role, _)| role == "target").collect();
-        assert_eq!(ask(true), want, "{name}");
+        let [one, two, three, four] = [1, 2, 3, 4].map(|n| move |role: &str| format!("{role} 빛글 시험 1-{n}"));
+        assert_eq!(ask(body(2, 9), false), (vec![one("target"), three("target"), four("around")], 1), "{name}");
+        assert_eq!(ask(body(2, 9), true), (vec![one("target"), three("target")], 1), "{name}");
+        assert_eq!(ask(body(0, 9), false), (vec![one("target"), two("around")], 0), "{name}");
     }
 }
 

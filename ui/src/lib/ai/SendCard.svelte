@@ -50,8 +50,7 @@
   const down = new ReadDown();
   let content = $state<HTMLElement>();
   let items = $state<HTMLElement>();
-  /** 다 보였으면 null. 아니면 아래로 넘겨 볼 문단 수, 건너뛴 곳이 위에 있으면 -1. */
-  let rest = $state<number | null>(null);
+  const rest = $derived(session.rest);
   /** 띠에서 Enter가 하는 일. 다 보이지 않았으면 고른 문단만 보내거나 카드로 편다. */
   const does = $derived(session.asks(ready) ? AI_TEXT.sendOpen : { go: AI_TEXT.sendOk, bare: AI_TEXT.sendBare, hold: AI_TEXT.sendOpen }[rest === null ? 'go' : pickedOnly(ready)]);
   let big = $state(false);
@@ -69,7 +68,7 @@
     const fresh = down.see(list.scrollTop, list.clientHeight, list.scrollHeight);
     const all = lines();
     whole = all.filter((li) => bottom(li) <= down.low).length;
-    rest = down.done ? null : list.scrollTop > down.low + 1 ? -1 : Math.max(1, all.length - whole);
+    session.rest = down.done ? null : list.scrollTop > down.low + 1 ? -1 : Math.max(1, all.length - whole);
     session.tall = box.offsetHeight;
     session.measured = of;
     if (fresh) drawn(framed);
@@ -205,7 +204,7 @@
 >
   <header>
     <h2>{card ? AI_TEXT.sendTitle : AI_TEXT.stripTitle}</h2>
-    <span class="size" data-testid="send-size">{AI_TEXT.sendSize(ready)}</span>
+    <span class="size" data-testid="send-size">{AI_TEXT.sendSize(ready, session.bare)}</span>
     {#if !card}<span class="go" data-testid="send-go"><span class="keycap">Enter</span>{does}</span>{/if}
   </header>
   {#if why}<p class="why">{why}</p>{/if}

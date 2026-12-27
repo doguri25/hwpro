@@ -85,9 +85,8 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
             if paras.is_empty() {
                 Err(NotFound { why: MissWhy::Blank, word: None, count: None })
             } else {
-                let locked = paras.iter().filter(|p| p.locked).count() as u32;
                 let ready = Ready::cells(paras, &ask.request).map_err(failed)?;
-                Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Cells, confirm: false, locked })
+                Ok(chosen(engine.document(), ready, AskKind::Cells))
             }
         }
         (None, Some(from), Some(to)) if from != to => {
@@ -99,7 +98,7 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
                     if ready.picks_only_a_masked_part() {
                         miss(MissWhy::Masked)
                     } else {
-                        Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Selection, confirm: false, locked: 0 })
+                        Ok(chosen(engine.document(), ready, AskKind::Selection))
                     }
                 }
             }
@@ -107,6 +106,11 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
         (None, from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
     };
     Ok((engine.revision(), made))
+}
+
+/// 종이에서 고른 것.
+fn chosen(doc: &Document, ready: Ready, kind: AskKind) -> Prep {
+    Prep { parts: parts(doc, &ready), locked: ready.context().locked, ready, kind, confirm: false }
 }
 
 /// 화면에 보일 문단들.

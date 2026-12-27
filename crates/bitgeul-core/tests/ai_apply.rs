@@ -395,9 +395,9 @@ impl AiProvider for Typing {
     }
 }
 
-/// 잠긴 문단은 고칠 문단으로 보내지 않고 앞뒤 흐름으로만 보낸다(보내는 문단은 그대로다).
+/// 고른 글에 섞인 잠긴 문단은 보내지 않는다.
 #[test]
-fn locked_paragraph_is_sent_as_context_only() {
+fn a_locked_paragraph_in_the_selection_is_not_sent() {
     let env = env();
     for (name, bytes) in [("잠김.hwp", locked_hwp_fixture()), ("잠김.hwpx", locked_hwpx_fixture())] {
         let id = env.open(&env.put(name, &bytes));
@@ -406,13 +406,13 @@ fn locked_paragraph_is_sent_as_context_only() {
         let sent = ai.last_user().unwrap();
         for line in [
             "<p id=\"p0.0\" role=\"target\">빛글 시험 1-1</p>",
-            "<p id=\"p0.1\" role=\"context\">빛글 시험 1-2</p>",
             "<p id=\"p0.2\" role=\"target\">빛글 시험 1-3</p>",
             "<p id=\"p0.3\" role=\"context\">빛글 시험 1-4</p>",
             "<selection>빛글 시험 1-1\n빛글 시험 1-3</selection>",
         ] {
             assert!(sent.contains(line), "{name}: {line}\n{sent}");
         }
+        assert!(!sent.contains("빛글 시험 1-2"), "{name}: {sent}");
     }
 }
 

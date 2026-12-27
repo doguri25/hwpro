@@ -71,6 +71,10 @@ export class AiPreview {
   /** 띠나 카드가 막대 위로 덮은 높이(px)와, 그렇게 잰 것. */
   tall = $state(0);
   measured = $state.raw<Painted | SendCardState | null>(null);
+  /** 그렇게 재니 다 보였으면 null. 아니면 아래로 넘겨 볼 문단 수, 건너뛴 곳이 위에 있으면 -1. */
+  rest = $state<number | null>(null);
+  /** 띠에 다 들지 않아, Enter가 앞뒤 글을 빼고 고른 문단만 보낸다(위의 라). */
+  readonly bare = $derived(this.latest !== null && this.measured === this.painted && this.rest !== null && pickedOnly(this.latest) === 'bare');
   /** 물어보니 AI를 끈 문서였다. */
   off = $state<string | null>(null);
 

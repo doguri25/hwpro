@@ -123,6 +123,8 @@ pub struct Context {
     pub sent: Vec<Sent>,
     /// 사용자가 고른 글이 아니라 요청 말로 추린 것인가.
     pub picked: bool,
+    /// 고른 글이지만 잠겨서 싣지 않은 문단의 수. 추린 것은 추리기가 센다.
+    pub locked: u32,
 }
 
 impl Context {
@@ -156,7 +158,7 @@ pub fn check_size(paras: &[ParaText]) -> Result<(), ErrorCode> {
 
 /// 고른 문단과 앞뒤 한 문단을 고른다. `from`·`to`가 가리키는 문단이 `paras`에 없거나, 차례가 거꾸로거나,
 /// 글자 순번이 문단 길이를 넘으면 `BAD_ARGS`, 한도를 넘으면 `AI_TOO_LONG`([`check_size`]), 고른 글자가 하나도 없으면
-/// `AI_NOT_FOUND`. 잠긴 문단은 골랐어도 앞뒤 흐름(context)으로만 넣고, 고른 글이 모두 잠겼으면 `PART_LOCKED`.
+/// `AI_NOT_FOUND`. 고른 글이 있는 잠긴 문단은 넣지 않고 세며, 고른 글이 모두 잠겼으면 `PART_LOCKED`.
 ///
 /// `bare`면 흐름으로 넣는 것 없이 고칠 문단만 넣는다.
 pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos, bare: bool) -> Result<Context, ErrorCode> {
@@ -182,13 +184,16 @@ pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos, bare: bool) -> Re
     let (lo, hi) = if bare { (first, last) } else { (first.saturating_sub(1), (last + 1).min(paras.len() - 1)) };
     check_size(&paras[lo..=hi])?;
     let mut sent = Vec::with_capacity(hi - lo + 1);
-    // 고른 글이 있는 문단 가운데 열린 것과 잠긴 것이 있는가.
-    let (mut open, mut shut) = (false, false);
+    // 고른 글이 있는 문단 가운데 열린 것이 있는가, 잠긴 것은 몇인가.
+    let (mut open, mut locked) = (false, 0);
     for (k, p) in paras.iter().enumerate().take(hi + 1).skip(lo) {
         let picked = (first..=last).contains(&k).then(|| range(k));
         if picked.is_some_and(|(a, b)| a < b) {
-            open |= !p.locked;
-            shut |= p.locked;
+            if p.locked {
+                locked += 1;
+                continue;
+            }
+            open = true;
         }
         let sel = picked.filter(|_| !p.locked);
         let target = sel.is_some();
@@ -197,10 +202,10 @@ pub fn build(paras: &[ParaText], from: &TextPos, to: &TextPos, bare: bool) -> Re
         }
         sent.push(Sent { label: p.at.label(), at: p.at.clone(), text: p.text.clone(), target, sel });
     }
-    if shut && !open {
+    if locked > 0 && !open {
         return Err(ErrorCode::PartLocked);
     }
-    labelled(sent, false)
+    Ok(Context { locked, ..labelled(sent, false)? })
 }
 
 /// 추린 문단들. 참은 고칠 문단(문단 전체를 고쳐도 된다), 거짓은 이름표 칸. 고칠 문단이 없으면 `BAD_ARGS`, 고칠 문단이 잠겼으면
@@ -223,13 +228,13 @@ pub fn build_picked(paras: Vec<(ParaText, bool)>) -> Result<Context, ErrorCode> 
     labelled(sent.collect(), true)
 }
 
-/// 고른 칸들의 문단. 저마다 글 전체가 고른 글이다. 앞뒤 문단은 없고 잠긴 문단은 싣지 않는다. 모두 잠겼으면 `PART_LOCKED`, 한도를
+/// 고른 칸들의 문단. 저마다 글 전체가 고른 글이다. 앞뒤 문단은 없고 잠긴 문단은 싣지 않고 센다. 모두 잠겼으면 `PART_LOCKED`, 한도를
 /// 넘으면 `AI_TOO_LONG`.
 pub fn build_cells(paras: Vec<ParaText>) -> Result<Context, ErrorCode> {
     if paras.is_empty() {
         return Err(ErrorCode::BadArgs);
     }
-    let open: Vec<ParaText> = paras.into_iter().filter(|p| !p.locked).collect();
+    let (shut, open): (Vec<ParaText>, Vec<ParaText>) = paras.into_iter().partition(|p| p.locked);
     if open.is_empty() {
         return Err(ErrorCode::PartLocked);
     }
@@ -238,7 +243,7 @@ pub fn build_cells(paras: Vec<ParaText>) -> Result<Context, ErrorCode> {
         let sel = Some((0, p.text.chars().count() as u32));
         Sent { label: p.at.label(), at: p.at, text: p.text, target: true, sel }
     });
-    labelled(sent.collect(), false)
+    Ok(Context { locked: shut.len() as u32, ..labelled(sent.collect(), false)? })
 }
 
 /// 번호표가 겹치면(같은 문단이 두 번) 검증이 모호해진다.
@@ -249,7 +254,7 @@ fn labelled(sent: Vec<Sent>, picked: bool) -> Result<Context, ErrorCode> {
     if labels.len() != sent.len() {
         return Err(ErrorCode::BadArgs);
     }
-    Ok(Context { sent, picked })
+    Ok(Context { sent, picked, locked: 0 })
 }
 
 /// 사용자 메시지를 짠다. `masked`는 `ctx.sent`와 같은 차례의 가린 문단 글.
@@ -289,14 +294,22 @@ mod tests {
         ParaText { at: ParaRef { section: 0, para, cell: vec![] }, text: text.into(), locked: false }
     }
 
+    /// 고른 글에 섞인 잠긴 문단은 싣지 않고 센다. 고르지 않은 앞뒤 문단은 잠겼어도 흐름으로 싣는다.
     #[test]
     fn locked_paragraph_is_never_a_target() {
         let mut paras: Vec<_> = (0..4).map(|k| p(k, &format!("문단{k}"))).collect();
         paras[1].locked = true;
-        let ctx = build(&paras, &paras[1].at.pos(0), &paras[2].at.pos(3), false).unwrap();
-        let roles: Vec<_> = ctx.sent.iter().map(|s| (s.target, s.sel)).collect();
-        assert_eq!(roles, vec![(false, None), (false, None), (true, Some((0, 3))), (false, None)]);
-        assert_eq!(ctx.selected_text(), "문단2");
+        let got = |i: usize, j: usize, b: u32, bare| {
+            let ctx = build(&paras, &paras[i].at.pos(0), &paras[j].at.pos(b), bare).unwrap();
+            let sent: Vec<_> = ctx.sent.iter().map(|s| (s.at.para, s.sel)).collect();
+            (sent, ctx.selected_text(), ctx.locked)
+        };
+        let two = (2, Some((0, 3)));
+        assert_eq!(got(1, 2, 3, false), (vec![(0, None), two, (3, None)], "문단2".into(), 1));
+        assert_eq!(got(1, 2, 3, true), (vec![two], "문단2".into(), 1));
+        assert_eq!(got(2, 2, 3, false), (vec![(1, None), two, (3, None)], "문단2".into(), 0));
+        // 끝이 닿았을 뿐인 잠긴 문단은 고른 것이 아니다.
+        assert_eq!(got(0, 1, 0, false), (vec![(0, Some((0, 3))), (1, None)], "문단0".into(), 0));
         // 열린 문단에는 고른 글이 없다: 고칠 것은 모두 잠겼다.
         assert_eq!(build(&paras, &paras[1].at.pos(0), &paras[2].at.pos(0), false), Err(ErrorCode::PartLocked));
         assert_eq!(build(&paras, &paras[0].at.pos(3), &paras[1].at.pos(1), true), Err(ErrorCode::PartLocked));
@@ -362,7 +375,7 @@ mod tests {
         let ctx = build_cells(vec![p(0, "가나"), shut(1), p(2, "다")]).unwrap();
         let got: Vec<_> = ctx.sent.iter().map(|s| (s.label.as_str(), s.target, s.sel)).collect();
         assert_eq!(got, [("p0.0", true, Some((0, 2))), ("p0.2", true, Some((0, 1)))]);
-        assert_eq!((ctx.picked, ctx.selected_text().as_str()), (false, "가나\n다"));
+        assert_eq!((ctx.picked, ctx.selected_text().as_str(), ctx.locked), (false, "가나\n다", 1));
         assert_eq!(build_cells(vec![shut(1)]), Err(ErrorCode::PartLocked));
         assert_eq!(build_cells(vec![]), Err(ErrorCode::BadArgs));
         let many = |n: usize| build_cells((0..n as u32).map(|k| p(k, "글")).collect()).map(|c| c.sent.len());

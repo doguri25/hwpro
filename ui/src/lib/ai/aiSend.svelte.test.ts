@@ -23,6 +23,8 @@ const strip = () => document.querySelector<HTMLElement>('[data-testid="send-stri
 const rows = () => all('send-row').map((t) => t!.trim());
 const all = (id: string) => [...document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].map((e) => e.textContent);
 const answer = () => document.querySelector<HTMLElement>('[data-testid="ai-card"]');
+/** 막대가 화면 읽기로 알리는 글. */
+const live = () => document.querySelector<HTMLElement>('[data-testid="find-live"]')!;
 
 /** 막대에 글을 적는다. */
 function put(text: string): void {
@@ -505,6 +507,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
       put('더 짧게');
       await s.settle();
       expect([rest(), all('send-go')[0]]).toEqual(['아래로 67문단 더', `Enter${AI_TEXT.sendOk}`]);
+      expect([chip(), all('send-size')[0]]).toEqual(['70문단 보냄', '70문단 · 340자']);
       enter();
       await s.calm();
       expect([s.sent().length, !!sendCard()]).toEqual([1, false]);
@@ -514,9 +517,21 @@ describe('보지 않은 것은 나가지 않는다', () => {
       s.pressBody(3);
       for (let i = 0; i < 9; i++) key(s.ta(), 'ArrowDown', { shiftKey: true });
       await s.calm();
+      const heard: string[] = [];
+      new MutationObserver(() => heard.push(live().textContent!)).observe(live(), { subtree: true, childList: true, characterData: true });
       put('더 쉽게');
       await s.settle();
       expect([rest(), all('send-go')[0]]).toEqual(['아래로 8문단 더', `Enter${AI_TEXT.sendBare}`]);
+      // 수도 나가는 것만 센다. 재기 전의 수를 먼저 읽어 주지도 않는다.
+      expect([chip(), all('send-size')[0]]).toEqual(['고른 9문단 보냄', '고른 9문단']);
+      expect(heard.filter((t) => t !== '')).toEqual(['보낼 글 고른 9문단. 앞뒤 글은 빼고 보냅니다']);
+      // 카드는 앞뒤 글까지 보내므로 모두 센다. 돌아오면 띠는 다시 고른 것만 센다.
+      enter({ shiftKey: true });
+      await s.settle();
+      expect([!!sendCard(), all('send-size')[0]?.split(' · ')[0]]).toEqual([true, '11문단']);
+      key(bar(), 'Escape');
+      await s.settle();
+      expect([!!strip(), chip(), all('send-size')[0]]).toEqual([true, '고른 9문단 보냄', '고른 9문단']);
       expect([rows()[0], strip()!.textContent]).toEqual(['앞뒤 글기한 2', expect.not.stringContaining('기한 13')]);
       pass();
       pass();
@@ -752,6 +767,24 @@ describe('문서마다 AI 끄기', () => {
   });
 });
 
+test('고른 글에서 잠긴 문단이 빠졌으면 띠를 보지 않고 보냈어도 말한다. 다른 문서로 가도 그 말이 남는다', async () => {
+  const s = await open();
+  s.fake.onPrepared = (p) => (p.state === 'ready' ? { ...p, locked: 1 } : p);
+  const suggest = s.fake.aiSuggest.bind(s.fake);
+  s.fake.aiSuggest = async (...a) => suggest(...a).then(() => new Promise(() => {}));
+  s.pressBody(0);
+  key(s.ta(), 'ArrowDown', { shiftKey: true });
+  await s.calm();
+  put('더 공손하게');
+  enter();
+  await s.calm();
+  const said = `${AI_TEXT.asking} 잠긴 1문단은 빠졌습니다.`;
+  expect([s.sent().length, s.notice()]).toEqual([1, said]);
+  s.go('나.hwp');
+  await s.calm();
+  expect(s.notice()).toBe(`다.hwp: ${said}`);
+});
+
 describe('고른 칸에 부탁하기', () => {
   /** 표 문서에서 (1,1)부터 (2,2)까지 네 칸(E, F, H, I)을 끌어 고른다. */
   async function picked() {
@@ -839,8 +872,9 @@ describe('고른 칸에 부탁하기', () => {
     put('더 공손하게');
     await s.flush(230);
     await s.calm();
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
     expect(strip()?.textContent).toContain('잠긴 2문단은 빠졌습니다');
-    expect(document.querySelector('[data-testid="find-live"]')?.textContent).toBe('보낼 글 4문단. 잠긴 2문단은 빠졌습니다.');
+    expect(live().textContent).toBe('보낼 글 4문단. 잠긴 2문단은 빠졌습니다.');
     enter({ shiftKey: true });
     await s.calm();
     expect(sendCard()?.querySelector('.why')?.textContent).toBe('잠긴 2문단은 빠졌습니다.');

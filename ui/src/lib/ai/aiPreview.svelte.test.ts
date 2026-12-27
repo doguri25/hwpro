@@ -300,6 +300,9 @@ describe('보여 준 것만 나간다', () => {
     expect([may(ready), may(ready, true)]).toEqual(['go', 'hold']);
     // 본 뒤에 앞 문단이 바뀌었으면 그것은 보지 않은 글이다.
     expect(may({ ...ready, parts: ready.parts.map((x, i) => (i === 0 ? { ...x, text: '바뀐 글' } : x)) })).toBe('bare');
+    // 뺄 글이 없으면 뺀다고 하지 않는다: 문단 사이에 둔 빈 줄도 앞뒤 문단으로 온다.
+    const blank = (...which: number[]) => ({ ...ready, parts: ready.parts.map((x, i) => (which.includes(i) ? { ...x, text: ' ', chars: 1 } : x)) });
+    expect([may(blank(0, 2)), may(blank(0)), may(blank(2))]).toEqual(['go', 'bare', 'bare']);
     // 뺀 묶음은 고른 문단뿐이라 곧장 나간다.
     expect(may({ ...ready, parts: ready.parts.filter((x) => x.role === 'target') })).toBe('go');
   });

@@ -971,7 +971,7 @@
   $effect(() => {
     void store.activeId;
     untrack(() => {
-      if (notice.endsWith(AI_TEXT.asking)) ai.remind();
+      if (notice.includes(AI_TEXT.asking)) ai.remind();
     });
   });
 
@@ -1025,8 +1025,9 @@
   const sendChip = $derived.by(() => {
     const ready = strip && aiPreview.latest;
     if (!ready) return null;
-    const text = AI_TEXT.chip(ready);
-    return { text, label: AI_TEXT.chipLabel(text), heard: AI_TEXT.heard(ready) };
+    const text = AI_TEXT.chip(ready, aiPreview.bare);
+    // 띠에 다 드는지 재기 전에는 몇 문단이 나갈지 모른다.
+    return { text, label: AI_TEXT.chipLabel(text), heard: aiPreview.measured === strip ? AI_TEXT.heard(ready, aiPreview.bare) : '' };
   });
   const sendCard = $derived(aiPreview.card && aiPreview.card.docId === tab?.docId ? aiPreview.card : null);
   let sendView = $state<ReturnType<typeof SendCard>>();

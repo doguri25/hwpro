@@ -16,7 +16,7 @@ use crate::protocol::ErrorCode;
 pub enum PartRole {
     /// 고칠 수 있는 문단.
     Target,
-    /// 앱이 고른 글에 덧붙인 앞뒤 문단(골랐지만 잠긴 문단도).
+    /// 앱이 고른 글에 덧붙인 앞뒤 문단.
     Around,
     /// 표의 이름표 칸.
     Label,
@@ -103,7 +103,7 @@ pub enum AiPrepared {
         chars: u32,
         /// 자리표로 가린 곳의 수.
         masked: u32,
-        /// 고칠 곳이지만 잠겨서 싣지 않은 문단의 수. 고른 글에서는 잠긴 문단도 앞뒤 글로 실으므로 0이다.
+        /// 고칠 곳이지만 잠겨서 싣지 않은 문단의 수.
         locked: u32,
         /// 양이 많다. 내용을 보이고 다시 물은 뒤에만 보낸다.
         confirm: bool,

@@ -359,10 +359,11 @@ const pickFrom3 = (key: string, times: number, lines: number) => async (page: Pa
 /**
  * 종이에서 가려졌거나 잘렸거나 화면 밖이거나 색이 옅은 글, 고른 글에 앱이 덧붙인 글이 나가는 장면들. 띠나 카드에는 모두 보인 뒤에 나간다.
  * `picked`: 종이에서 고른 문단들. 그것만은 종이에 보인 것으로 친다. `hasty`: 치자마자 Enter를 누른다. `only`: 나간 문단은 이것뿐이다.
+ * `says`: 띠의 Enter가 하는 일, 막대의 딱지, 띠 머리의 수.
  */
 const SCENES: {
   name: string; file: string; at: string; size?: [number, number]; set?: (page: Page) => Promise<void>; ask: (tag: string) => string; has: string[]; presses: number;
-  picked?: string[]; hasty?: true; only?: string[]; go?: string;
+  picked?: string[]; hasty?: true; only?: string[]; says?: [string, string, RegExp];
 }[] = [
   { name: '글상자가 덮은 글', file: 'unseen.hwpx', at: '둠', ask: (t) => `가린 말을 ${t} 말로 고쳐 줘`, has: ['가린 말: 도형 뒤에 숨은 메모'], presses: 1 },
   { name: '흰 글', file: 'faint.hwpx', at: '모', ask: (t) => `장소를 ${t} 말로 고쳐 줘`, has: ['장소: 도서관 흰 메모'], presses: 1 },
@@ -406,12 +407,14 @@ const SCENES: {
   },
   {
     name: '고른 글, 앞뒤 글까지 띠에 다 보인 뒤', file: 'many.hwpx', at: '봉', set: pickFrom3('Shift+ArrowRight', 2, 1),
-    ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 1, picked: [act(3)], only: [act(2), act(3), act(4)], go: '보내기',
+    ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 1, picked: [act(3)], only: [act(2), act(3), act(4)],
+    says: ['보내기', '3문단 보냄', /^3문단 · \d+자$/],
   },
   {
     // 문단마다 두 줄이라 다섯 문단을 고르고 여섯째의 첫머리에서 끝난다. 그 문단은 고른 것이 아니다.
     name: '고른 글이 띠에 넘칠 때', file: 'many.hwpx', at: '봉', size: [1000, 600], set: pickFrom3('Shift+ArrowDown', 10, 10),
-    ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 1, picked: [3, 4, 5, 6, 7].map(act), only: [3, 4, 5, 6, 7].map(act), go: '앞뒤 글 빼고 보내기',
+    ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 1, picked: [3, 4, 5, 6, 7].map(act), only: [3, 4, 5, 6, 7].map(act),
+    says: ['앞뒤 글 빼고 보내기', '고른 5문단 보냄', /^고른 5문단$/],
   },
 ];
 for (const scene of SCENES) {
@@ -431,7 +434,12 @@ for (const scene of SCENES) {
       await say(page, scene.ask(tag));
       await expect(strip(page)).toBeVisible();
       await expect(bar(page)).toBeFocused();
-      if (scene.go) await expect(page.getByTestId('send-go')).toHaveText(`Enter${scene.go}`);
+      if (scene.says) {
+        const [go, tag, size] = scene.says;
+        await expect(page.getByTestId('send-go')).toHaveText(`Enter${go}`);
+        await expect(chip(page)).toHaveText(tag);
+        await expect(page.getByTestId('send-size')).toHaveText(size);
+      }
       await shot(page, `seen-${SCENES.indexOf(scene)}-${theme}`);
       const read = await readAndSend(page);
       seen = read.seen;
