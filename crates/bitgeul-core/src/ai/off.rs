@@ -221,7 +221,8 @@ impl AiOff {
     }
 
     /// 켜고 끈다. `ids`(지금 파일과 녹음의 번호)와 `done`(문서에 적기)은 잠금 안에서 부른다. `done`이 거짓이면 그사이 문서가 바뀐 것이라
-    /// 처음부터 다시 한다. 번호를 모르면 `NotReady`, 적지 못하면 `WriteFailed`이고 앞의 것이 그대로다.
+    /// 처음부터 다시 한다. 번호를 모르면 `NotReady`, 적지 못하면 `WriteFailed`이고 앞의 것이 그대로다. 끄는 것이면 밀린 일도 적는다: 이미 꺼진
+    /// 문서의 번호가 거기 있을 수 있다.
     pub(crate) fn set(
         &self,
         off: bool,
@@ -237,7 +238,7 @@ impl AiOff {
                 .filter_map(|(side, id)| Some((*side, key(id)?, off)))
                 .filter(|(side, key, _)| book.stop(*side, Some(*key)).is_some() != off)
                 .collect();
-            if !ops.is_empty() {
+            if !ops.is_empty() || (off && !inner.left.is_empty()) {
                 self.write(&mut inner, &ops)?;
             }
             if done() {

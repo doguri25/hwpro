@@ -505,12 +505,13 @@ fn open(
                 (bytes, sha)
             }
         };
-        // AI를 끈 파일인가. 다시 여는 문서(다시 불러오기, 지난 모습으로 돌아가기)는 하던 대로이고, 새로 읽은 파일도 그 문서의 것이 된다.
-        // 새 문서는 모두 막은 때만 막는다.
+        // AI를 끈 파일인가. 다시 여는 문서(다시 불러오기, 지난 모습으로 돌아가기)는 하던 대로이고, 새로 읽은 파일도 그 문서의 것이 된다. 처음
+        // 여는 문서는 방금 그 번호로 가렸으니 적을 것이 없다. 새 문서는 모두 막은 때만 막는다.
         let file = if blank { "0".into() } else { crate::archive::archive_id(&sha) };
         let stopped = side.ctx.ai_off.stop(Side::File, Some(&file)).is_some();
+        let again = side.doc.lock().ai_off.is_some();
         side.doc.update(|g| g.ai_off = g.ai_off.or(Some(stopped)));
-        if !blank {
+        if !blank && again {
             side.ctx.follow_file(side.doc, || sha, || {});
         }
         shared.set(Phase::Opening(OpenStage::Layout));

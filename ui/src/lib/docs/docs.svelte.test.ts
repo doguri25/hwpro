@@ -990,14 +990,20 @@ describe('기록 부채 (M3g)', () => {
   const at = (para: number, offset: number) => ({ section: 0, para, offset, cell: [] as never[] });
   const ins = (para: number, offset: number, text: string) => ({ kind: 'InsertText' as const, at: at(para, offset), text });
   let notices: string[];
+  /** 그 알림들이 어느 문서의 일인가, 밀려나도 이어 보일 것인가. */
+  let about: [string | undefined, boolean | undefined][];
   let fanNotices: { docId: string; text: string }[];
 
   beforeEach(() => {
     store.dispose();
     notices = [];
     fanNotices = [];
+    about = [];
     store = new DocsStore(fake, {
-      onNotice: (t) => notices.push(t),
+      onNotice: (t, _ms, docId, tail) => {
+        notices.push(t);
+        about.push([docId, tail]);
+      },
       onFanNotice: (docId, n) => fanNotices.push({ docId, text: n.text }),
     });
   });
@@ -1103,7 +1109,7 @@ describe('기록 부채 (M3g)', () => {
       store.markEdited(a);
       await store.saveNow(a);
     };
-    const said = '이 문서의 AI 끔을 적지 못했습니다. 앱을 다시 켜면 풀릴 수 있습니다. 디스크 공간과 권한을 확인해 주세요.';
+    const said = 'AI 끔을 적지 못했습니다. 앱을 다시 켜면 풀릴 수 있습니다. 디스크 공간과 권한을 확인해 주세요.';
     await edit('ㄱ', false);
     expect(notices).toEqual([]);
     await edit('ㄴ', true);
@@ -1114,6 +1120,7 @@ describe('기록 부채 (M3g)', () => {
     fake.failNextHistory();
     await edit('ㅁ', true);
     expect(notices.slice(1)).toEqual(['지난 모습을 남기지 못했습니다. 문서는 저장됐습니다.', said]);
+    expect(about).toEqual([[a, true], [a, undefined], [a, true]]);
   });
 
   test('restoreTo는 settle을 기다리고 돌아간 요약으로 탭을 갱신한다', async () => {

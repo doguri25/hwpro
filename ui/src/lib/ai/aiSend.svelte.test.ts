@@ -707,6 +707,18 @@ describe('문서마다 AI 끄기', () => {
     expect(s.fake.aiOff).toEqual(new Set([s.docId]));
   });
 
+  test('다른 문서를 보는 동안 끔을 적지 못했으면 어느 문서인지 말하고, 다른 답에 밀려도 이어 보인다', async () => {
+    const s = await open();
+    s.fake.aiOffLost.add(s.docId);
+    type(s.ta(), '새 ');
+    s.go('나.hwp');
+    await s.flush(600);
+    await s.calm();
+    expect(s.notice()).toBe(`다.hwp: ${AI_TEXT.offLost}`);
+    await command(s, '/ai');
+    expect(s.notice()).toBe(`${AI_TEXT.isOn}. 다.hwp: ${AI_TEXT.offLost}`);
+  });
+
   test('/ai만 치고 Enter를 누르면 켜져 있는지 보여 줄 뿐 끄지 않는다', async () => {
     const s = await open();
     const asked = () => s.fake.calls.filter((c) => c.name === 'ai_doc').map((c) => c.args);

@@ -118,7 +118,7 @@ export class DocsStore {
   private failed = new Map<DocId, { history: boolean; aiOff: boolean }>();
 
   /** 사용자에게 보일 알림 글(새 문서 만들기 실패, 되살린 수, 지난 모습 남기기나 AI 끔 적기 실패). 위쪽이 알림 줄에 보인다. */
-  private onNotice: (text: string, ms?: number) => void;
+  private onNotice: (text: string, ms?: number, docId?: DocId, tail?: boolean) => void;
   /** 기록 부채의 알림(돌아간 뒤의 `되돌리기` 단추 등). 없으면 글만 `onNotice`로 보낸다. */
   private onFanNotice: (docId: DocId, n: FanNotice) => void;
   /** 보고 있는 탭을 막 빼려 한다(그 보기가 초점을 잃기 앞이다). */
@@ -129,7 +129,8 @@ export class DocsStore {
     backend: AppBackend,
     opts: {
       pollMs?: number;
-      onNotice?: (text: string, ms?: number) => void;
+      /** `docId`: 그 문서의 일이다. `tail`: 읽기 전에 다른 답에 밀려나면 그 뒤에 이어 보인다. */
+      onNotice?: (text: string, ms?: number, docId?: DocId, tail?: boolean) => void;
       onFanNotice?: (docId: DocId, n: FanNotice) => void;
       onLeaving?: (docId: DocId) => void;
       /** 같은 번호의 문서를 다시 열었다(불러오기·돌아가기·되돌리기): 그 문서에 딸린 것을 비운다. */
@@ -782,9 +783,9 @@ export class DocsStore {
     const now = { history: s.status.historyFailed, aiOff: s.status.aiOffLost };
     this.failed.set(t.docId, now);
     if (this.disposed) return;
-    if (now.history && !was?.history) this.onNotice(HISTORY_TEXT.saveFailed);
+    if (now.history && !was?.history) this.onNotice(HISTORY_TEXT.saveFailed, undefined, t.docId);
     // 알림은 한 자리라 나중 것이 남는다. 글이 나갈 수 있게 되는 일이 먼저다.
-    if (now.aiOff && !was?.aiOff) this.onNotice(AI_TEXT.offLost, 8000);
+    if (now.aiOff && !was?.aiOff) this.onNotice(AI_TEXT.offLost, 8000, t.docId, true);
   }
 
   private makeFan(docId: DocId): HistoryFan {

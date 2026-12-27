@@ -96,6 +96,28 @@ impl Env {
         self.call("doc_edit", json!({ "docId": id, "cmds": cmds })).unwrap();
     }
 
+    fn save(&self, id: &str, text: &str) {
+        self.write(id, text);
+        self.core.docs.save_now(id).unwrap();
+    }
+
+    /// 끔을 적지 못했다고 화면에 알렸는가.
+    fn lost(&self, id: &str) -> bool {
+        self.call("doc_status", json!({ "docId": id })).unwrap()["status"]["aiOffLost"].as_bool().unwrap()
+    }
+
+    /// 끈 기록을 읽지도 쓰지도 못하게 하거나(그 자리에 폴더를 둔다) 되돌린다.
+    fn shut(&self, shut: bool) {
+        let (book, aside) = (self.dir.path().join("data/ai_off.bin"), self.dir.path().join("aside"));
+        if shut {
+            std::fs::rename(&book, &aside).unwrap();
+            std::fs::create_dir(&book).unwrap();
+        } else {
+            std::fs::remove_dir(&book).unwrap();
+            std::fs::rename(&aside, &book).unwrap();
+        }
+    }
+
     fn prepare(&self, id: &str, typing: bool) -> Result<Value, ErrorCode> {
         self.call("ai_prepare", json!({ "docId": id, "from": { "section": 0, "para": 0, "offset": 0, "cell": [] }, "prompt": "문서 전체를 높임말로", "typing": typing }))
     }
@@ -407,31 +429,72 @@ fn a_mark_that_cannot_be_written_is_told() {
         let (path, other) = (e.file(name), e.file("켠.md"));
         let (id, on) = (e.open(&path), e.open(&other));
         e.set(&id, true);
-        let lost = |id: &str| e.call("doc_status", json!({ "docId": id })).unwrap()["status"]["aiOffLost"].clone();
-        let save = |id: &str, text: &str| {
-            e.write(id, text);
-            e.core.docs.save_now(id).unwrap();
-        };
-        save(&id, "하나");
-        assert_eq!(lost(&id), json!(false), "{name}");
-        // 그 자리에 폴더가 있으면 적을 수 없다.
-        let (book, aside) = (e.dir.path().join("data/ai_off.bin"), e.dir.path().join("aside"));
-        std::fs::rename(&book, &aside).unwrap();
-        std::fs::create_dir(&book).unwrap();
-        save(&id, "둘");
-        save(&on, "둘");
-        assert_eq!((lost(&id), lost(&on)), (json!(true), json!(false)), "{name}");
+        e.save(&id, "하나");
+        assert!(!e.lost(&id), "{name}");
+        e.shut(true);
+        e.save(&id, "둘");
+        e.save(&on, "둘");
+        assert_eq!((e.lost(&id), e.lost(&on)), (true, false), "{name}");
         e.blocked(&id);
         let kept = e.dir.path().join(format!("그때-{name}"));
         std::fs::copy(&path, &kept).unwrap();
-        std::fs::remove_dir(&book).unwrap();
-        std::fs::rename(&aside, &book).unwrap();
-        save(&id, "셋");
-        assert_eq!(lost(&id), json!(false), "{name}");
+        e.shut(false);
+        e.save(&id, "셋");
+        assert!(!e.lost(&id), "{name}");
         e.restart();
         e.blocked(&e.open(&path));
         e.blocked(&e.open(&kept));
         e.open_for_ai(&e.open(&other));
+    }
+}
+
+/// 알림을 보고 자리를 만든 뒤 다시 끄면 그때 못 적은 번호를 적는다. 아직 적을 수 없으면 껐다고 하지 않는다.
+#[test]
+fn turning_off_again_writes_what_was_left() {
+    for name in ["가.hwpx", "가.md", "가.odt"] {
+        let mut e = env();
+        let (path, other) = (e.file(name), e.file("켠.md"));
+        // 받은 글이 같으면 녹음 번호도 같다.
+        std::fs::write(&other, "켠 문서\n").unwrap();
+        let (id, on) = (e.open(&path), e.open(&other));
+        e.set(&id, true);
+        e.shut(true);
+        e.save(&id, "하나");
+        assert!(e.lost(&id), "{name}");
+        assert_eq!(e.call("ai_doc", json!({ "docId": id, "off": true })), Err(ErrorCode::WriteFailed), "{name}");
+        assert!(e.lost(&id), "{name}");
+        // 이미 켜져 있는 다른 문서는 상관없다.
+        e.set(&on, false);
+        e.shut(false);
+        e.set(&id, true);
+        assert!(!e.lost(&id), "{name}");
+        e.restart();
+        e.blocked(&e.open(&path));
+        e.open_for_ai(&e.open(&other));
+    }
+}
+
+/// 여는 것만으로는 적을 것이 없다: 다른 문서의 것을 못 적었거나 기록을 읽지 못해도, 이 문서의 끔을 못 적었다고 하지 않는다.
+#[test]
+fn opening_a_document_loses_nothing() {
+    let mut e = env();
+    let (path, other, plain) = (e.file("가.md"), e.file("라.hwpx"), e.file("켠.md"));
+    let (id, two) = (e.open(&path), e.open(&other));
+    e.set(&id, true);
+    e.set(&two, true);
+    e.close(&two);
+    e.shut(true);
+    e.save(&id, "하나");
+    let two = e.open(&other);
+    assert_eq!((e.lost(&id), e.lost(&two)), (true, false));
+    e.blocked(&two);
+    // 읽지도 못하면 모두 막는다. 고쳐 저장한 파일의 번호는 그때 못 적은 것이다.
+    e.restart();
+    for path in [&other, &plain] {
+        let id = e.open(path);
+        assert_eq!((e.off(&id), e.lost(&id)), (true, false), "{path:?}");
+        e.save(&id, "둘");
+        assert!(e.lost(&id), "{path:?}");
     }
 }
 
