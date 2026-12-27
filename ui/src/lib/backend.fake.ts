@@ -72,6 +72,7 @@ import type {
   DocId,
   ErrorCode,
   DocStatus,
+  NoEndnote,
   NoNote,
   NotEditableReason,
   ParaProps,
@@ -229,6 +230,10 @@ export interface FakeZoneRules {
   firstFixed?: boolean;
   /** 각주의 번호를 다르게 매긴 문서: 각주를 넣거나 지울 수 없다. */
   oddNumbers?: boolean;
+  /** 미주를 넣거나 지울 수 없는 문서: 배치('layout')나 번호 매기기('numbers') 탓. */
+  endnotes?: 'layout' | 'numbers';
+  /** 미주를 지우면 안의 그림이 잠긴 그림의 번호를 당긴다: 넣을 수는 있고 지울 수는 없다. */
+  endnoteKept?: boolean;
 }
 
 /** 홀짝을 나누면 짝수 쪽용은 `…Even`에 놓인다. */
@@ -1437,6 +1442,23 @@ export class FakeBackend implements AppBackend {
     return m.zoneRules?.oddNumbers ? { noNote: 'numbers' } : {};
   }
 
+  /** 미주를 넣거나 지울 수 없는 까닭(핵심부 `no_endnote`). `p`는 본문이나 칸의 자리다. */
+  private noEndnote(e: Entry, m: EditModel, p: TextPos): NoEndnote | undefined {
+    const { noNote } = this.noNote(e, m, p);
+    const odd = m.zoneRules?.endnotes;
+    if (noNote === 'place' || p.cell.length > 0) return 'place';
+    return odd === 'layout' ? odd : noNote === 'locked' ? noNote : odd;
+  }
+
+  /** `p`에서의 두 까닭. 각주나 미주 안이면 그것이 달린 문단이 정하고, 종류가 다르면 자리가 아니다. */
+  private noNotes(e: Entry, m: EditModel, p: TextPos): { noNote?: NoNote; noEndnote?: NoEndnote } {
+    const slot = this.marginOf(m, p);
+    const z = isNote(slot) ? m.margins![slot]! : null;
+    const host = z ? markPos(z.mark!) : p;
+    const noEndnote = z && !z.end ? 'place' : this.noEndnote(e, m, host) ?? (z && m.zoneRules?.endnoteKept ? 'locked' : undefined);
+    return { ...(z?.end ? { noNote: 'place' } : this.noNote(e, m, host)), ...(noEndnote ? { noEndnote } : {}) };
+  }
+
   /** `start`부터 `end`까지에 스타일을 입힐 수 있는 문단이 하나도 없으면 참이 실린다(핵심부 `no_style`): 표는 든 문단이 통째로 열려야 한다. */
   private noStyle(e: Entry, m: EditModel, start: TextPos, end: TextPos): { noStyle?: true } {
     const locks = this.locked.get(e.docId);
@@ -1445,18 +1467,20 @@ export class FakeBackend implements AppBackend {
     return open ? {} : { noStyle: true };
   }
 
-  /** 각주 넣기와 지우기(N6 ②). 규칙과 오류 코드는 핵심부 `note_make`를 따른다. */
-  private changeNote(e: Entry, m: EditModel, c: Extract<EditCmd, { kind: 'MakeNote' | 'DropNote' }>): EditResult {
+  /** 각주와 미주 넣기와 지우기(N6 ②, M5 19절). 규칙과 오류 코드는 핵심부 `note_make`를 따른다. */
+  private changeNote(e: Entry, m: EditModel, c: Extract<EditCmd, { kind: 'MakeNote' | 'DropNote' | 'MakeEndnote' | 'DropEndnote' }>): EditResult {
     const notes = notesIn(m.margins);
     const slot = this.marginOf(m, c.at);
-    if (slot && !(c.kind === 'DropNote' && isNote(slot))) throw fail('ZONE_UNSUPPORTED');
+    const making = c.kind === 'MakeNote' || c.kind === 'MakeEndnote';
+    const end = c.kind === 'MakeEndnote' || c.kind === 'DropEndnote';
+    if (slot && (making || !isNote(slot) || !!m.margins![slot]!.end !== end)) throw fail('ZONE_UNSUPPORTED');
     const host = slot ? markPos({ ...m.margins![slot]!.mark!, offset: 0 }) : c.at;
-    const { noNote } = this.noNote(e, m, host);
-    if (noNote) throw fail(({ place: 'ZONE_UNSUPPORTED', locked: 'PART_LOCKED', numbers: 'NOT_EDITABLE' } as const)[noNote]);
+    const why = end ? this.noEndnote(e, m, host) ?? (!making && m.zoneRules?.endnoteKept ? 'locked' : undefined) : this.noNote(e, m, host).noNote;
+    if (why) throw fail(({ place: 'ZONE_UNSUPPORTED', layout: 'ZONE_UNSUPPORTED', locked: 'PART_LOCKED', numbers: 'NOT_EDITABLE' } as const)[why]);
     let caret: TextPos;
     let sides: Snapshot['sides'];
     let after: NonNullable<EditModel['margins']>;
-    if (c.kind === 'MakeNote') {
+    if (c.kind === 'MakeNote' || c.kind === 'MakeEndnote') {
       if (c.at.cell.length === 0) this.checkPos(c.at, m.paragraphs);
       else if (!this.cellCaretRect(m, c.at)) throw fail('BAD_POSITION');
       const { para, offset, cell } = c.at;
@@ -1465,12 +1489,12 @@ export class FakeBackend implements AppBackend {
       const at = (k: FakeMark) => [k.para, k.cell?.[0].cell ?? -1, k.cell?.[0].para ?? 0, k.offset];
       const order = (a: FakeMark, b: FakeMark) => at(a).map((v, i) => v - at(b)[i]).find((d) => d !== 0) ?? 0;
       const front = notes.filter((n, i) => order(n.mark, mark) < 0 || (order(n.mark, mark) === 0 && NOTE_CONTROL + i <= (c.after ?? -1))).length;
-      after = withNotes(m.margins, notes.toSpliced(front, 0, { mark, paras: ['  '] }));
+      after = withNotes(m.margins, notes.toSpliced(front, 0, { mark, paras: ['  '], ...(end ? { end } : {}) }));
       caret = outerPos(`note${front}`, at0(0, FAKE_NOTE_START), mark);
       sides = { before: c.after };
     } else {
       const control = slot ? c.at.cell.at(-1)!.control : c.control;
-      if (control === undefined || (!slot && !this.notesAt(m, c.at).includes(control))) throw fail('BAD_POSITION');
+      if (control === undefined || (!slot && !this.notesAt(m, c.at).includes(control)) || !!notes[control - NOTE_CONTROL]?.end !== end) throw fail('BAD_POSITION');
       const { mark } = notes[control - NOTE_CONTROL];
       caret = markPos(mark);
       const left = this.notesAt(m, caret).filter((k) => k < control).at(-1);
@@ -2726,6 +2750,8 @@ export class FakeBackend implements AppBackend {
       case 'InsertZoneField':
       case 'MakeNote':
       case 'DropNote':
+      case 'MakeEndnote':
+      case 'DropEndnote':
       case 'PasteRich':
         // 머리말·꼬리말 자리의 것은 `docEdit`이 먼저 가른다. 여기까지 온 것은 본문 자리다. 서식까지 붙이기도 먼저 푼다.
         throw fail('BAD_POSITION');
@@ -2907,6 +2933,8 @@ export class FakeBackend implements AppBackend {
       case 'InsertTextAfter':
       case 'MakeNote':
       case 'DropNote':
+      case 'MakeEndnote':
+      case 'DropEndnote':
       case 'SplitParagraph':
       case 'JoinWithPrevious':
       case 'PageBreak':
@@ -3073,7 +3101,7 @@ export class FakeBackend implements AppBackend {
       if (cmds.length > 1) throw fail('BAD_ARGS');
       return this.arrangeMargin(e, m, arrange);
     }
-    const note = cmds.find((c) => c.kind === 'MakeNote' || c.kind === 'DropNote');
+    const note = cmds.find((c) => c.kind === 'MakeNote' || c.kind === 'DropNote' || c.kind === 'MakeEndnote' || c.kind === 'DropEndnote');
     if (note) {
       if (cmds.length > 1) throw fail('BAD_ARGS');
       return this.changeNote(e, m, note);
@@ -3297,7 +3325,9 @@ export class FakeBackend implements AppBackend {
         return r;
       }
       this.checkPos(pos, this.effective(m));
-      return this.rectOf(pos, m);
+      const at = this.rectOf(pos, m);
+      const end = after !== undefined && this.notesAt(m, pos).includes(after) && notesIn(m.margins)[after - NOTE_CONTROL].end;
+      return at && end ? { ...at, endnote: true } : at;
     });
   }
 
@@ -3884,18 +3914,18 @@ export class FakeBackend implements AppBackend {
       const locked = !!this.locked.get(docId)?.has(start.para) && !this.openCells.has(start.cell[start.cell.length - 1].cell);
       const at = start;
       const look = this.cellAt(m.tables, at.para, at.cell)?.look;
-      return this.docFormat(docId, at0(at.para, 0), at0(at.para, 0)).then(({ noNote: _, ...f }) => ({
-        ...f, chars: { ...f.chars, ...look }, charsFirst: { ...f.charsFirst, ...look }, locked, ...this.noNote(e, m, at), ...shut,
+      return this.docFormat(docId, at0(at.para, 0), at0(at.para, 0)).then(({ noNote: _, noEndnote: _end, ...f }) => ({
+        ...f, chars: { ...f.chars, ...look }, charsFirst: { ...f.charsFirst, ...look }, locked, ...this.noNotes(e, m, at), ...shut,
       }));
     }
     const z = which && m.margins![which]!;
     // 각주를 넣거나 지울 수 있는지는 번호가 달린 문단이 정한다. 머리말·꼬리말에는 넣을 수 없다.
-    const host = isNote(which) ? markPos(z!.mark!) : start;
+    const noNotes = this.noNotes(e, m, start);
     if (!which && start.cell.length > 0 && this.cellCaretRect(m, start)) {
       // 표 칸(각주 시험): 글과 모양은 들고 있지 않아 처음 값으로 답한다.
       return {
         docId, revision: m.revision, chars: { ...DEFAULT_CHAR }, charsFirst: { ...DEFAULT_CHAR }, paras: { ...DEFAULT_PARA },
-        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: false, pageBreak: false, ...this.noNote(e, m, host), ...shut,
+        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: false, pageBreak: false, ...noNotes, ...shut,
       };
     }
     if (z) [start, end] = [innerPos(start), innerPos(end)];
@@ -3950,7 +3980,7 @@ export class FakeBackend implements AppBackend {
       ...block,
       ...marks,
       ...run,
-      ...this.noNote(e, m, host),
+      ...noNotes,
       ...shut,
     };
   }

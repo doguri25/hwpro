@@ -107,6 +107,26 @@ test('Esc로 본문의 그 번호 자리에 돌아가고 화면도 따라간다'
   expect(h.fake.textOf(h.id)).toEqual(['가나다', '라마끝바']);
 });
 
+test('/미주는 커서 자리에 넣고 그 안에 선다. Esc 뒤의 첫 글자는 번호 뒤고, 그 번호 뒤에서 Backspace로 지운다', async () => {
+  const h = await setup();
+  await h.press(FAKE_MODEL.originX + 11, FAKE_MODEL.originY + 5);
+  expect(await h.view.endnote('make')).toBe(true);
+  await h.settle(20);
+  expect([h.editor.zoneKind, h.band().map((b) => b.textContent?.trim()), h.said()]).toEqual(['endnote', ['미주'], ENDNOTE_TEXT.entered]);
+  await h.typed('새 글');
+  expect(h.text()).toEqual(['  새 글']);
+  await h.key('Escape');
+  await h.typed('이');
+  expect([h.fake.textOf(h.id)[0], h.fake.notesOf(h.id).map((n) => [n.para, n.offset])]).toEqual(['가이나다', [[0, 1], [1, 2]]]);
+  await h.key('Backspace');
+  await h.key('Backspace');
+  expect([h.fake.textOf(h.id)[0], h.fake.notesOf(h.id).map((n) => n.text), h.notes]).toEqual(['가나다', ['둘째\n이어서'], [ENDNOTE_TEXT.dropped]]);
+  // 안에서는 명령으로 지운다.
+  await h.press(...NOTE);
+  expect(await h.view.endnote('drop')).toBe(true);
+  expect([h.editor.caret?.pos, h.band(), h.fake.notesOf(h.id)]).toEqual([body(1, 2), [], []]);
+});
+
 test('안 되는 명령은 미주의 말로 까닭을 말한다', async () => {
   const h = await setup();
   await h.press(...NOTE);
@@ -116,8 +136,9 @@ test('안 되는 명령은 미주의 말로 까닭을 말한다', async () => {
   expect(await h.view.pageBreak()).toBe(false);
   expect(await h.view.pageNumber()).toBe(false);
   expect(await h.view.footnote('make')).toBe(false);
+  expect(await h.view.endnote('make')).toBe(false);
   await h.view.insertAtCaret([new File(['x'], 'a.png', { type: 'image/png' })]);
-  expect(h.notes).toEqual([ENDNOTE_TEXT.table, ENDNOTE_TEXT.pageSetup, ENDNOTE_TEXT.pageBreak, ENDNOTE_TEXT.pageNumber, ENDNOTE_TEXT.note, ENDNOTE_TEXT.picture]);
+  expect(h.notes).toEqual([ENDNOTE_TEXT.table, ENDNOTE_TEXT.pageSetup, ENDNOTE_TEXT.pageBreak, ENDNOTE_TEXT.pageNumber, ENDNOTE_TEXT.note, ENDNOTE_TEXT.inside.endnote, ENDNOTE_TEXT.picture]);
   expect(h.fake.calls.some((c) => c.name === 'doc_edit')).toBe(false);
 });
 

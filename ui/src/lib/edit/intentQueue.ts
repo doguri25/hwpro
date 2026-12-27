@@ -4,7 +4,7 @@ import type { BackendError } from '../backend';
 import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Motion, RichCopy, TextPos } from '../protocol';
 import { pendingCmd, samePending } from '../format/pending';
 import type { Copied, Later } from './clipboard';
-import type { ZoneToolId } from './zoneText';
+import type { NoteKind, ZoneToolId } from './zoneText';
 
 /**
  * 묶음 뒤의 커서: 거짓이면 고친 곳으로 간다. 참이면 커서와 보던 자리가 그대로다(고른 칸에 하는 일: 선 자리의 글이 지워졌으면 지운 곳에 선다).
@@ -42,7 +42,7 @@ export type Intent =
   /** 띠의 단추. 했으면 true, 꺼져 있거나 거절되거나 버려지면 false. */
   | { kind: 'zoneTool'; tool: ZoneToolId; done: (ok: boolean) => void }
   /** 커서 자리에 각주 넣기, 들어가 있는 각주 지우기. 했으면 true, 할 수 없거나 거절되거나 버려지면 false. */
-  | { kind: 'note'; act: 'make' | 'drop'; done: (ok: boolean) => void }
+  | { kind: 'note'; act: 'make' | 'drop'; note: NoteKind; done: (ok: boolean) => void }
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
    * 커서로 자리를 정한다(null이면 옮기지 않는다). `zone`은 그 자리의 종류를 미리 알 때만: 커서 네모가 없으면 핵심부가 종류도 답하지
