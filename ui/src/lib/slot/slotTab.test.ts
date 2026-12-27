@@ -43,7 +43,8 @@ const paste = (s: TestApp, text: string) => clip(s.ta(), 'paste', { 'text/plain'
 /** [이름, 소속, 기간 문단]. */
 const filled = (s: TestApp) => [s.texts()[1][1], s.texts()[2][1], s.fake.textOf(s.a)[6]];
 const read = () => document.querySelector('[data-testid="save-live"]')!.textContent;
-const asks = (s: TestApp) => s.fake.calls.filter((c) => c.name === 'doc_slot').length;
+/** 커서 자리로 물은 수. 남은 수를 세는 물음(`from`이 null)은 앞 시험의 늦은 타이머가 이 가짜에 묻기도 한다. */
+const asks = (s: TestApp) => s.fake.calls.filter((c) => c.name === 'doc_slot' && (c.args as { from: TextPos | null }).from !== null).length;
 const rows = (s: TestApp) => s.texts().length;
 
 describe('Tab으로 채울 곳을 옮긴다', () => {
