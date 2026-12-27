@@ -437,9 +437,11 @@ fn set_aside(request: &str, kept: &mut Vec<Phrase>, spare: &mut Vec<Ask>) -> (St
 fn keeps_a_side(p: &Phrase) -> bool {
     const SIDES: [&str; 9] = ["뜻", "의미", "내용", "길이", "번호", "금액", "서식", "형식", "양식"];
     let [.., of, side] = p.words.as_slice() else { return false };
+    // `제목과 내용은`은 둘 다 지키라는 말이다. `교과의 내용`은 아니다.
+    let and = of.ends_with('과');
     let of = josa_of(of).unwrap_or(of);
     let form = side.ends_with('식') && PAPERS.contains(&of);
-    SIDES.contains(&side.as_str()) && !(form || is_modifier(of) || of.ends_with('과') || NEAR.contains(&of))
+    SIDES.contains(&side.as_str()) && !(and || form || is_modifier(of) || NEAR.contains(&of))
 }
 
 /// `end` 바로 앞의 말(`제목 빼고`, `제목은 그대로 둬`의 제목)을 `out`에 모으고, 그 첫 어절의 차례를 돌려준다.
