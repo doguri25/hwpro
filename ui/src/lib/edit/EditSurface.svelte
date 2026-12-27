@@ -387,7 +387,7 @@
       if (o.o !== 'paste' && tables?.coming) tables.clear();
     }
     switch (o.o) {
-      case 'compose': editor.dispatch({ kind: 'compose', text: o.text }); break;
+      case 'compose': editor.dispatch({ kind: 'compose', text: o.text, ...(o.erased && { erased: true }) }); break;
       case 'commit':
       case 'type': commits++; editor.dispatch({ kind: 'type', text: o.text }); break;
       case 'paste': if (!cells?.paste({ text: o.text, html: pastedHtml })) editor.dispatch({ kind: 'paste', text: o.text }); break;

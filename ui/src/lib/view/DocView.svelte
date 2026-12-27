@@ -1078,6 +1078,7 @@
   $effect(() => {
     const c = editor?.overlayCaret ?? null;
     const text = editor?.preview ?? '';
+    void editor?.moves; // 커서가 이미 그 자리여도 옮기는 글쇠에는 따라간다
     // 앞의 글이 종이에 그려져 짧아진 것은 친 것이 아니다.
     const typed = text !== '' && !seen.endsWith(text);
     seen = text;

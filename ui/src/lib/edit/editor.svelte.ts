@@ -223,6 +223,10 @@ export class EditorSession {
   get settled(): boolean {
     return this.queue.settled;
   }
+  /** 미리 보이는 글이 남은 채 커서를 옮기거나 그 자리를 고친 횟수. 덧그림의 커서가 그대로여도 화면이 커서를 찾아가게 한다. */
+  moves = $state(0);
+  /** 지금 도는 의도가 커서를 놓거나 옮겼거나, 친 글이 아닌 것으로 그 자리를 고쳤다. */
+  private wentTo = false;
 
   /**
    * 들어갔지만 아직 없는 머리말·꼬리말(핵심부의 답). 첫 글쇠에서 만든다. 그때까지 문서도 `caret`도 그대로이고, 핵심부에는 이
@@ -561,6 +565,12 @@ export class EditorSession {
     this.refreshPreview();
     if (i.kind === 'type') this.markIntent();
     this.pump();
+  }
+
+  /** 커서를 놓거나 옮긴다: 앞서 조합이 끝난 것은 지난 일이라 화면이 커서를 따라간다. 커서를 바꾸는 바로 그때 부른다. */
+  private moved(): void {
+    this.queue.settled = false;
+    this.wentTo = true;
   }
 
   /** 조합 중 글을 끝맺는다(편집 의도 공통). 칸에 이미 그려진 임시 글은 뒤따르는 편집이 같은 자리에 덮어 보인다. */
@@ -911,6 +921,9 @@ export class EditorSession {
         this.running = false;
         if (i.kind !== 'compose') this.rebase(); // 조합 중인 글은 시작한 자리에서 보인다
         this.refreshPreview();
+        // 미리 보이는 글이 없으면 덧그림이 `caret`을 바로 읽어 이미 따라갔다.
+        if (this.wentTo && this.preview !== '') this.moves++;
+        this.wentTo = false;
         this.pump();
       });
   }
@@ -1107,6 +1120,7 @@ export class EditorSession {
     if (z.caret) {
       this.draft = null;
       this.zoneInfo = z;
+      this.moved();
       this.caret = z.caret;
       return 'in';
     }
@@ -1121,6 +1135,7 @@ export class EditorSession {
     if (this.disposed || hit?.zone !== 'textBox') return false;
     this.draft = null;
     this.preferredX = null;
+    this.moved();
     this.caret = this.placed = hit;
     this.setSelection(null);
     return true;
@@ -1376,6 +1391,7 @@ export class EditorSession {
     this.preferredX = null;
     if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? to.caret.pos, to.caret);
     this.zoneInfo = to;
+    this.moved();
     this.caret = to.caret;
     this.setSelection(null);
   }
@@ -1562,6 +1578,7 @@ export class EditorSession {
         if (this.disposed) return;
         this.preferredX = null;
         this.draft = null;
+        this.moved();
         this.caret = this.caretFrom(to, at, at ? at.zone : i.zone);
         if (i.still) this.returned = this.caret;
         this.setSelection(null);
@@ -1690,6 +1707,7 @@ export class EditorSession {
           const now = samePos(pos, here) ? this.caret : this.caretFrom(pos, await this.backend.docCaret(this.docId, pos, side), undefined, side);
           if (this.disposed) return;
           this.preferredX = null;
+          this.moved();
           this.caret = now;
           this.setSelection(null);
           return;
@@ -1705,6 +1723,7 @@ export class EditorSession {
         this.preferredX = vertical ? m.preferredX : null;
         const to = this.caretFrom(m.pos, m.rect, m.zone, m.after);
         if (i.extend) return this.selectTo(this.selection?.anchor ?? from, to);
+        this.moved();
         this.caret = to;
         this.setSelection(null);
         return;
@@ -1740,6 +1759,7 @@ export class EditorSession {
         this.draft = null;
         this.preferredX = null;
         if (extend) return this.selectTo(this.selection?.anchor ?? this.caret?.pos ?? hit.pos, hit);
+        this.moved();
         this.caret = this.placed = hit;
         this.setSelection(null);
         return;
@@ -1934,6 +1954,7 @@ export class EditorSession {
     const upto = this.markSeq;
     const r = await this.send(cmds);
     if (this.disposed) return;
+    if (typed === undefined) this.wentTo = true; // Delete는 커서가 그 자리다
     if (typed !== undefined && upto > this.markPainted) this.markRevs.push({ upto, rev: r.revision, page: r.caret.rect?.page ?? null });
     // 넣은 글은 그 수정 번호의 종이가 그려질 때까지 미리 보인다.
     if (typed !== undefined && piece) this.pieces.push({ rev: r.revision, text: typed, after: r.caret.rect });
@@ -1979,6 +2000,7 @@ export class EditorSession {
     const before = this.caret;
     const to = late?.follows ? kept : before;
     if (late && !this.disposed && to && (await this.keepCaret(r, to, late.stay))) return r;
+    if (late && !this.disposed) this.moved(); // 커서를 두지 않았다: 넣은 것으로 간다
     // 탭을 떠났으면 이어 칠 자리만 그대로 둔다. 모두 바꾸기가 비운 되돌리기 기록은 제 알림에 함께 적는다.
     const answer = { ...r, ...(this.disposed && kept && { caret: kept }), ...(hold && { forgot: undefined }) };
     this.applyResult(answer, true, cmds[0].kind.startsWith('Table'));
@@ -2165,6 +2187,7 @@ export class EditorSession {
     // focus가 컨테이너 안으로 잘렸으면 커서 자리를 다시 묻는다.
     const now = samePos(s.focus, to.pos) ? to : this.caretFrom(s.focus, await this.backend.docCaret(this.docId, s.focus), s.zone);
     if (this.disposed) return;
+    this.moved();
     this.caret = now;
     this.setSelection(s);
     if (!this.hasSelection) return;

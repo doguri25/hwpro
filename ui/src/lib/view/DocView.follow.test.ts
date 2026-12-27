@@ -187,3 +187,77 @@ test.each([['화면이 따라간다', false], ['그사이 넘긴 화면은 그�
   if (to !== null) expect(h.scroller.scrollTop).toBe(to);
   else expect(h.scroller.scrollTop + VIEW.height).toBeGreaterThan(h.topOf(4) + FAKE_MODEL.originY);
 });
+
+/** 첫 쪽에서 `글`을 조합하던 채 셋째 쪽까지 넘긴다. */
+async function scrolledWhileComposing(text = '글') {
+  const h = await setup();
+  await h.press(h.topOf(0) + LINE);
+  await h.compose(text);
+  const top = h.topOf(2);
+  await h.scrollTo(top);
+  return { ...h, top };
+}
+
+test('넘긴 채 조합을 끝맺은 뒤 커서가 이미 그 끝에 있는 글쇠도 커서로 돌아간다', async () => {
+  const h = await setup();
+  h.editor.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+  await h.settle();
+  await h.compose('ㄱ', '글');
+  await h.scrollTo(0);
+  h.ime('compositionend', '글');
+  await h.settle();
+  expect(h.scroller.scrollTop).toBe(0);
+  h.editor.dispatch({ kind: 'move', motion: 'docEnd', extend: false });
+  await h.settle();
+  expect(h.scroller.scrollTop).toBeGreaterThan(h.topOf(2));
+});
+
+test('넘긴 채 조합이 끝난 뒤에도 끌어 고르면 화면이 끄는 쪽으로 넘어간다', async () => {
+  const h = await scrolledWhileComposing();
+  h.ime('compositionend', '글');
+  await h.settle();
+  const x = parseFloat(document.querySelector<HTMLElement>('.slot')!.style.left) + FAKE_MODEL.originX + 11;
+  h.scroller.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: LINE, button: 0, bubbles: true, cancelable: true }));
+  await h.settle();
+  expect(h.scroller.scrollTop).toBe(h.top);
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: h.topOf(1) - h.topOf(0) + LINE, buttons: 1, bubbles: true }));
+  await h.settle();
+  window.dispatchEvent(new PointerEvent('pointerup', { clientX: x, clientY: LINE, button: 0, bubbles: true }));
+  expect(h.editor.hasSelection).toBe(true);
+  expect(h.scroller.scrollTop).toBeGreaterThan(h.top + 100);
+});
+
+test('넘긴 채 조합이 끝난 뒤 넣은 사진으로 화면이 간다', async () => {
+  const h = await scrolledWhileComposing();
+  h.ime('compositionend', '글');
+  await h.settle();
+  await h.editor.insertLate(() => [{ kind: 'InsertText', at: h.editor.caret!.pos, text: '사진' }], () => false);
+  await h.settle();
+  expect(h.scroller.scrollTop).toBeLessThan(200);
+});
+
+test('넘긴 채 조합이 끝난 뒤의 Delete는 커서가 그 자리여도 커서로 돌아간다', async () => {
+  const h = await scrolledWhileComposing();
+  h.ime('compositionend', '글');
+  await h.settle();
+  h.editor.dispatch({ kind: 'delete' });
+  await h.settle();
+  expect(h.text()[0]).toBe('글글');
+  expect(h.scroller.scrollTop).toBeLessThan(200);
+});
+
+test('빈 끝만 오면 화면을 두고, 다음 글쇠에 커서로 돌아간다', async () => {
+  const h = await scrolledWhileComposing('ㄱ');
+  h.ime('compositionend', '');
+  await h.settle();
+  expect([h.scroller.scrollTop, h.text()[0]]).toEqual([h.top, '글0']);
+  await h.typed('Z');
+  expect(h.scroller.scrollTop).toBeLessThan(200);
+});
+
+test('맥에서 들고 있던 글자를 Backspace로 지우면 바로 커서로 돌아간다', async () => {
+  const h = await scrolledWhileComposing('ㄱ');
+  h.editor.dispatch({ kind: 'compose', text: '', erased: true });
+  await h.settle();
+  expect(h.scroller.scrollTop).toBeLessThan(200);
+});

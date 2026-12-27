@@ -16,7 +16,7 @@ export type Keep = boolean | TextPos | 'everywhere';
 export type Intent =
   /** `pending`: 선택 없이 켠 글자 모양(다음 글 모양, T15). 있으면 넣은 글만 덮는 `FormatChars`를 함께 보낸다. */
   /** `later`: 아직 끝나지 않은 조합의 글. 제 차례에 그 끝을 기다린다(`text`는 그동안 보일 글). */
-  | { kind: 'type'; text: string; pending?: CharProps; later?: Promise<string> } | { kind: 'compose'; text: string }
+  | { kind: 'type'; text: string; pending?: CharProps; later?: Promise<string> } | { kind: 'compose'; text: string; erased?: true }
   /** `by`: 한 글자가 아니라 거기까지 지운다(낱말, 줄 처음). 고른 글이 있으면 `by`와 관계없이 그것을 지운다. */
   /** `soft`: 문단은 그대로 두고 그 안에서 줄만 나눈다(Shift+Enter). */
   | { kind: 'enter'; soft?: true } | { kind: 'backspace'; by?: 'wordLeft' | 'lineStart' } | { kind: 'delete'; by?: 'wordRight' }
@@ -122,7 +122,8 @@ export class IntentQueue {
   private frontAt = -1;
   /**
    * 커서 자리에 마지막으로 한 일이 조합하던 글을 그대로 끝맺은 것이다(확정이나 취소). 새로 친 것이 아니다: 누르기나 창 떠나기에
-   * 입력기가 스스로 한 것일 수 있어, 사람이 넘겨 둔 화면이 따라가지 않는다(`DocView`).
+   * 입력기가 스스로 한 것일 수 있어, 사람이 넘겨 둔 화면이 따라가지 않는다(`DocView`). 그 뒤 커서를 놓거나 옮기면 세션이 끈다.
+   * 리눅스의 빈 끝은 자모를 지운 것인지 확정의 앞인지 그때 알 수 없어(docs/dev/M2-조사.md 7.6) 둘 다 이것으로 친다.
    */
   settled = false;
   /** 마지막으로 조합하던 글. 그 뒤에 다른 일을 했으면 ''. */
@@ -132,7 +133,7 @@ export class IntentQueue {
     if (aside(i)) return;
     if (i.kind === 'compose') {
       if (i.text !== '') this.composed = i.text;
-      this.settled = i.text === '' && this.composed !== '';
+      this.settled = i.text === '' && this.composed !== '' && !i.erased;
       return;
     }
     this.settled = i.kind === 'type' && (!!i.later || (this.composed !== '' && i.text === this.composed));

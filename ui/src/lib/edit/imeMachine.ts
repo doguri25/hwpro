@@ -15,7 +15,7 @@ export type InputEv =
   | { t: 'settle'; erase: boolean }; // 들고 있는 글자를 끝맺는 글쇠(`settles`). erase: 그 글자를 지운다
 
 export type ImeOut =
-  | { o: 'compose'; text: string }   // 미리보기 갱신("" = 취소)
+  | { o: 'compose'; text: string; erased?: true } // 미리보기 갱신("" = 취소, erased: 글쇠로 지웠다)
   | { o: 'commit'; text: string }    // 확정 글자
   | { o: 'type'; text: string }      // 입력기를 거치지 않은 글자
   | { o: 'paste'; text: string }
@@ -59,7 +59,7 @@ export function stepIme(s: ImeState, ev: InputEv, inPlace = false): Step {
   }
   if (s.held === '' || !ends(ev)) return step(s, ev);
   const free = { ...s, held: '' };
-  if (ev.t === 'settle' && ev.erase) return { s: free, out: [{ o: 'compose', text: '' }, { o: 'clear' }], preventDefault: true };
+  if (ev.t === 'settle' && ev.erase) return { s: free, out: [{ o: 'compose', text: '', erased: true }, { o: 'clear' }], preventDefault: true };
   const r = step(free, ev);
   const done: ImeOut[] = [{ o: 'commit', text: s.held }];
   // 조합이 시작되는 칸은 비우지 않는다(조합이 끝날 때 비운다).
