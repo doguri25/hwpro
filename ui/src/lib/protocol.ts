@@ -54,6 +54,10 @@ export const ERROR_CODES = [
   'AI_TOO_LONG',
   // 인쇄의 시간 제한: 프린터 서비스가 답하지 않음(목록), `lp`가 답하지 않음(보냈는지 알 수 없음).
   'PRINTER_SILENT', 'PRINT_UNSURE',
+  // 이 문서에서는 AI를 껐음. 아무것도 보내지 않았다.
+  'AI_OFF',
+  // AI를 끈 기록이 가득 찼거나 깨져서 모든 문서를 막았음.
+  'AI_OFF_FULL', 'AI_OFF_UNREAD',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -68,6 +72,8 @@ export type DocStatus =
       historyCount: number;
       /** 마지막 저장에서 지난 모습을 남기지 못했다(다음 성공에 false). */
       historyFailed: boolean;
+      /** 이 문서의 AI를 껐다고 적지 못한 것이 있다: 앱을 다시 켜면 풀릴 수 있다(다음에 적으면 false). */
+      aiOffLost: boolean;
     }
   | { state: 'failed'; error: CmdError };
 /** 이 앱에서 만든 새 문서의 표시(M3f). */
@@ -416,6 +422,37 @@ export const FIND_QUERY_MAX_CHARS = 256;
 export const AI_PROMPT_MAX_CHARS = 2000;
 /** AI 제안을 한 번에 살피고 보이는 수(핵심부 `validate::MAX_CHANGES`). */
 export const AI_CHANGES_MAX = 50;
+/** 문단이 있는 자리(핵심부 `ai::ParaRef`). */
+export interface ParaRef { section: number; para: number; cell: CellStep[] }
+/** AI에 보내는 문단 하나. `text`는 가린 뒤의, 곧 실제로 나가는 글이다. `chars`는 가리기 전 글의 글자 수(종이에 칠할 범위의 끝). */
+export interface AiPart { at: ParaRef;
+  /** 고칠 문단, 고른 글의 앞뒤 문단, 표의 이름표 칸. */
+  role: 'target' | 'around' | 'label';
+  chars: number;
+  /** 표의 값이면 그 이름표들(`parts`의 차례). `이름표: 값`으로 적는다. */
+  labels: number[];
+  /** 종이에서 잘 보이지 않는 글(바탕과 거의 같은 색, 읽을 수 없이 작은 글)이 들었다. */
+  faint: boolean;
+  text: string }
+/** 짜 두고 아직 보내지 않은 것. `ai_suggest`에 `prepId`를 주면 여기 적힌 글만 그대로 나간다. */
+export interface AiReady { state: 'ready'; prepId: string; revision: number;
+  /** 고른 글, 고른 칸들, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. */
+  kind: 'selection' | 'cells' | 'whole' | 'sort' | 'word' | 'caret';
+  parts: AiPart[];
+  /** 고른 글(가린 뒤). `parts`에 든 글을 다시 적은 것이다. 고르지 않았으면 빈 글. */
+  selection: string;
+  /** 부탁하는 글(가린 뒤). */
+  request: string;
+  /** `parts`의 글자 수와 가린 곳의 수. */
+  chars: number; masked: number;
+  /** 고칠 곳이지만 잠겨서 싣지 않은 문단의 수. */
+  locked: number;
+  /** 양이 많다: 내용을 보이고 다시 물은 뒤에만 보낸다. */
+  confirm: boolean }
+/** 고칠 곳을 추리지 못했다. `word`는 부탁하는 글에서 읽은 찾을 말. */
+export interface AiMiss { state: 'miss'; why: 'none' | 'zoneOnly' | 'many' | 'tooMany' | 'noTarget' | 'locked' | 'masked' | 'blank'; word?: string; count?: number }
+/** `ai_prepare`의 답. */
+export type AiPrepared = AiReady | AiMiss;
 /** 찾는 법. 묶음 빈칸·고정폭 빈칸은 늘 보통 빈칸과 같게 본다. 없는 것은 끈 것이다. */
 export interface FindOptions {
   /** 빈칸을 빼고 견준다. */
@@ -763,14 +800,15 @@ function isDocStatus(v: unknown): v is DocStatus {
       );
     case 'ready':
       return (
-        hasExactKeys(v, ['state', 'pageCount', 'revision', 'editable', 'save', 'originalKept', 'historyCount', 'historyFailed']) &&
+        hasExactKeys(v, ['state', 'pageCount', 'revision', 'editable', 'save', 'originalKept', 'historyCount', 'historyFailed', 'aiOffLost']) &&
         isUint(v.pageCount) &&
         isUint(v.revision) &&
         isEditability(v.editable) &&
         isSaveState(v.save) &&
         typeof v.originalKept === 'boolean' &&
         isUint(v.historyCount) &&
-        typeof v.historyFailed === 'boolean'
+        typeof v.historyFailed === 'boolean' &&
+        typeof v.aiOffLost === 'boolean'
       );
     case 'failed':
       return hasExactKeys(v, ['state', 'error']) && isCmdErrorStrict(v.error);
@@ -1397,6 +1435,50 @@ export function isSlotAt(v: unknown): v is SlotAt {
     isStr(v.guide) &&
     [v.filled, v.skips].every(isBool) &&
     [v.index, v.total, v.left, v.ready].every(isUint)
+  );
+}
+
+const isAiPart = (v: unknown): v is AiPart =>
+  isRec(v) &&
+  hasExactKeys(v, ['at', 'role', 'chars', 'labels', 'faint', 'text']) &&
+  isRec(v.at) &&
+  hasExactKeys(v.at, ['section', 'para', 'cell']) &&
+  isUint(v.at.section) &&
+  isUint(v.at.para) &&
+  Array.isArray(v.at.cell) &&
+  v.at.cell.every(isCellStep) &&
+  ['target', 'around', 'label'].includes(v.role as string) &&
+  isUint(v.chars) &&
+  Array.isArray(v.labels) &&
+  v.labels.every(isUint) &&
+  isBool(v.faint) &&
+  isStr(v.text);
+
+export function isAiPrepared(v: unknown): v is AiPrepared {
+  if (!isRec(v)) return false;
+  if (v.state === 'miss') {
+    return (
+      hasExactKeys(v, ['state', 'why', ...given(v, ['word', 'count'])]) &&
+      ['none', 'zoneOnly', 'many', 'tooMany', 'noTarget', 'locked', 'masked', 'blank'].includes(v.why as string) &&
+      (v.word === undefined || isStr(v.word)) &&
+      (v.count === undefined || isUint(v.count))
+    );
+  }
+  return (
+    v.state === 'ready' &&
+    hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'locked', 'confirm']) &&
+    isStr(v.prepId) &&
+    isUint(v.revision) &&
+    ['selection', 'cells', 'whole', 'sort', 'word', 'caret'].includes(v.kind as string) &&
+    Array.isArray(v.parts) &&
+    v.parts.length > 0 &&
+    v.parts.every((p, _, all) => isAiPart(p) && p.labels.every((k) => k < all.length)) &&
+    isStr(v.selection) &&
+    isStr(v.request) &&
+    isUint(v.chars) &&
+    isUint(v.masked) &&
+    isUint(v.locked) &&
+    isBool(v.confirm)
   );
 }
 

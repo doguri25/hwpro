@@ -226,6 +226,7 @@ fn open_then_pages_then_svg() {
             "originalKept": false,
             "historyCount": 0,
             "historyFailed": false,
+            "aiOffLost": false,
         }));
     assert_eq!(done["format"], "hwpx");
     // 경로는 화면부로 가지 않는다.
@@ -425,6 +426,7 @@ fn slow_open_becomes_ready_after_release() {
             "originalKept": false,
             "historyCount": 0,
             "historyFailed": false,
+            "aiOffLost": false,
         }));
 }
 

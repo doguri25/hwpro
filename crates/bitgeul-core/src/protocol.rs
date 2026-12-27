@@ -210,11 +210,17 @@ pub enum ErrorCode {
     PrinterSilent,
     /// `lp`가 한도 안에 답하지 않음: 보냈는지 알 수 없다.
     PrintUnsure,
+    /// 이 문서에서는 AI를 껐음. 아무것도 보내지 않았다.
+    AiOff,
+    /// AI를 끈 기록이 가득 차서 모든 문서를 막았음.
+    AiOffFull,
+    /// AI를 끈 기록이 깨졌거나 읽을 수 없어 모든 문서를 막았음.
+    AiOffUnread,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 83] = [
+    pub const ALL: [ErrorCode; 86] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -298,6 +304,9 @@ impl ErrorCode {
         ErrorCode::AiTooLong,
         ErrorCode::PrinterSilent,
         ErrorCode::PrintUnsure,
+        ErrorCode::AiOff,
+        ErrorCode::AiOffFull,
+        ErrorCode::AiOffUnread,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -386,6 +395,9 @@ impl ErrorCode {
             ErrorCode::AiTooLong => 80,
             ErrorCode::PrinterSilent => 81,
             ErrorCode::PrintUnsure => 82,
+            ErrorCode::AiOff => 83,
+            ErrorCode::AiOffFull => 84,
+            ErrorCode::AiOffUnread => 85,
         }
     }
 }
@@ -460,6 +472,8 @@ pub enum DocStatus {
         history_count: u32,
         /// 마지막 저장에서 지난 모습을 남기지 못했다(다음 성공에 false).
         history_failed: bool,
+        /// 이 문서의 AI를 껐다고 적지 못한 것이 있다: 앱을 다시 켜면 풀릴 수 있다(다음에 적으면 false).
+        ai_off_lost: bool,
     },
     Failed { error: CmdError },
 }
@@ -595,6 +609,13 @@ impl CmdError {
             ErrorCode::AiTooLong => "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요.",
             ErrorCode::PrinterSilent => "프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.",
             ErrorCode::PrintUnsure => "프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.",
+            ErrorCode::AiOff => "이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기",
+            ErrorCode::AiOffFull => {
+                "AI를 끈 기록이 가득 차서 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
+            }
+            ErrorCode::AiOffUnread => {
+                "AI를 끈 기록을 읽을 수 없어 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
+            }
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -2576,6 +2597,7 @@ mod tests {
             original_kept: true,
             history_count: 2,
             history_failed: false,
+            ai_off_lost: false,
         })
         .unwrap();
         assert_eq!(
@@ -2589,6 +2611,7 @@ mod tests {
                 "originalKept": true,
                 "historyCount": 2,
                 "historyFailed": false,
+                "aiOffLost": false,
             })
         );
         let f = serde_json::to_value(DocStatus::Failed { error: CmdError::new(ErrorCode::Encrypted) })

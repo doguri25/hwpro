@@ -42,6 +42,8 @@ export const SUMMARY_TEXT = {
   failed: '요약하지 못했습니다. 다시 해 주세요.',
 } as const;
 
+const ALL_OFF = '녹음한 문서에서 /ai 켜기를 치거나 /ai 끈 기록 비우기로 모두 풀 수 있습니다. 녹음은 그대로입니다.';
+
 /** 요약 오류의 한 줄. 키 안내는 말로 고치기와 같은 글을 쓴다. 여기 없는 코드는 핵심부 문구 그대로. */
 const SUMMARY_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   AI_NO_KEY: AI_ERROR_TEXT.AI_NO_KEY,
@@ -55,6 +57,11 @@ const SUMMARY_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   NO_TRANSCRIPT: SUMMARY_TEXT.noTranscript,
   REC_BUSY: SUMMARY_TEXT.stopFirst,
   AI_TOO_LONG: '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.',
+  // 녹음은 다른 문서를 보면서도 열 수 있다. 닫은 사이 바깥에서 바뀐 문서의 녹음과 문서 번호가 없는 녹음은 어느 문서의 것인지 모른다.
+  AI_OFF:
+    'AI를 끈 문서의 녹음이거나 어느 문서의 것인지 알 수 없어 요약하지 않습니다. 그 문서가 있으면 /ai 켜기를 치고 다시 요약해 주세요. 녹음은 그대로입니다.',
+  AI_OFF_FULL: `AI를 끈 기록이 가득 차서 모든 요약을 막았습니다. ${ALL_OFF}`,
+  AI_OFF_UNREAD: `AI를 끈 기록을 읽을 수 없어 모든 요약을 막았습니다. ${ALL_OFF}`,
 };
 
 export function summaryErrorText(code: ErrorCode, message: string): string {

@@ -4,6 +4,8 @@
 
 use std::path::PathBuf;
 
+use bitgeul_core::ai::ready::{AiPart, AiPrepared, AskKind, MissWhy, PartRole};
+use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
     Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
@@ -61,6 +63,7 @@ fn ready_status() -> DocStatus {
         original_kept: false,
         history_count: 0,
         history_failed: false,
+        ai_off_lost: false,
     }
 }
 fn ready() -> DocSummary {
@@ -404,6 +407,31 @@ fn find_result() -> FindResult {
             hidden: false,
         }],
     }
+}
+/// 보낼 것 짜기의 답: 표의 이름표와 값, 추리지 못한 까닭 둘.
+fn ai_prepared() -> Vec<AiPrepared> {
+    let at = |cell| ParaRef { section: 0, para: 1, cell: vec![CellStep { control: 0, cell, para: 0 }] };
+    vec![
+        AiPrepared::Ready {
+            prep_id: "prep-7".into(),
+            revision: 3,
+            kind: AskKind::Word,
+            parts: vec![
+                AiPart { at: at(0), role: PartRole::Label, chars: 2, text: "문의".into(), labels: vec![], faint: false },
+                AiPart { at: at(1), role: PartRole::Target, chars: 13, text: "〔전화1〕".into(), labels: vec![0], faint: true },
+            ],
+            selection: String::new(),
+            request: "문의를 〔전화2〕로 바꿔 줘".into(),
+            chars: 7,
+            masked: 2,
+            locked: 1,
+            confirm: false,
+        },
+        AiPrepared::Miss { why: MissWhy::Many, word: Some("기한".into()), count: Some(37) },
+        AiPrepared::Miss { why: MissWhy::NoTarget, word: None, count: None },
+        AiPrepared::Miss { why: MissWhy::Masked, word: None, count: None },
+        AiPrepared::Miss { why: MissWhy::Blank, word: Some("제출 기한".into()), count: None },
+    ]
 }
 fn doc_memos() -> DocMemos {
     DocMemos {
@@ -822,6 +850,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("find_zones.json", j(&find_zones())),
         ("find_rects.json", j(&find_rects())),
         ("check_result.json", j(&check_result())),
+        ("ai_prepared.json", j(&ai_prepared())),
         ("doc_memos.json", j(&doc_memos())),
         ("doc_slot.json", j(&slot_stops())),
         ("links.json", j(&links())),
@@ -1036,7 +1065,7 @@ fn ready_summary_has_edit_fields() {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        ["editable", "historyCount", "historyFailed", "originalKept", "pageCount", "revision", "save", "state"]
+        ["aiOffLost", "editable", "historyCount", "historyFailed", "originalKept", "pageCount", "revision", "save", "state"]
     );
     let back: DocSummary = serde_json::from_value(v).unwrap();
     assert_eq!(back, ready());
@@ -1163,6 +1192,9 @@ fn error_codes_all_have_korean_message() {
             "AI_TOO_LONG",
             // 인쇄의 시간 제한
             "PRINTER_SILENT", "PRINT_UNSURE",
+            "AI_OFF",
+            "AI_OFF_FULL",
+            "AI_OFF_UNREAD",
         ]
     );
     for (code, text) in [
@@ -1191,6 +1223,15 @@ fn error_codes_all_have_korean_message() {
             "AI 사용 한도에 닿았습니다. 잠시 뒤 다시 해 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요.",
         ),
         (ErrorCode::AiTooLong, "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요."),
+        (ErrorCode::AiOff, "이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기"),
+        (
+            ErrorCode::AiOffFull,
+            "AI를 끈 기록이 가득 차서 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기",
+        ),
+        (
+            ErrorCode::AiOffUnread,
+            "AI를 끈 기록을 읽을 수 없어 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기",
+        ),
     ] {
         assert_eq!(CmdError::new(code).message, text);
     }
@@ -1556,7 +1597,7 @@ fn edit_result_leaves_out_the_keys_of_empty_lists() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 83);
+    assert_eq!(ErrorCode::ALL.len(), 86);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1637,7 +1678,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 83);
+    assert_eq!(ErrorCode::ALL.len(), 86);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -1752,7 +1793,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 83);
+    assert_eq!(ErrorCode::ALL.len(), 86);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);
