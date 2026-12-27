@@ -1,8 +1,9 @@
 //! 추리기: 고르지 않고 적은 요청("제출 기한을 12월 23일로 바꿔 줘")이 가리키는 문단을 문서에서 찾는다. 통신도 문서 고치기도 없는 순수
 //! 함수다. 여기서 나온 문단만 밖으로 나갈 수 있고, 나가기 전에 화면에 보인다(기술문서 "AI 계층").
 //!
-//! 할 일이 여럿이면(`일시를 …로 바꾸고 장소는 …`) 갈라서([`ask::clauses`]) 저마다 찾아 모은다. 하나라도 찾지 못하면 그 말을 알리고 아무것도
-//! 고르지 않는다. `제목 빼고`, `제목은 그대로 둬`의 제목은 찾아서 모두에서 뺀다. 저마다 차례로 보고 처음 맞는 것을 쓴다. 확신이 없으면 넓게 고르지 않고 묻는다.
+//! 할 일이 여럿이면(`일시를 …로 바꾸고 장소는 …`) 갈라서([`ask::read`]) 저마다 찾아 모은다. 하나라도 찾지 못하면 그 말을 알리고 아무것도
+//! 고르지 않는다. `제목 빼고`의 제목은 찾아서 모두에서 뺀다. `서식은 그대로 둬`는 고치는 법이라 고르는 데 쓰지 않는다([`Picker::keep`]). 저마다
+//! 차례로 보고 처음 맞는 것을 쓴다. 확신이 없으면 넓게 고르지 않고 묻는다.
 //! 0. "이 문단", "여기": 커서가 있는 문단. "위 문단", "두 번째 항목", "맨 끝에"처럼 커서가 아닌 자리는 모른다고 한다. "3번 항목"은
 //!    글머리 번호로, "붙임 2"는 붙임 줄부터 이어지는 번호로 찾는다.
 //! 1. 따옴표 안의 말. 그 말이 없으면 없다고 하고 다른 말로 넘어가지 않는다. 새로 넣을 글("'돗자리'를 추가해")은 찾지 않는다.
@@ -30,7 +31,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ask::{josa_of, Ask, Key, Link, Number, Phrase};
-use map::{cols_meet, is_label, rows_meet, Map, Read};
+use map::{cols_meet, heads, is_label, rows_meet, Map, Read};
 pub use sort::Sort;
 
 /// 묻지 않고 보낼 수 있는 양.
@@ -128,7 +129,7 @@ impl std::fmt::Debug for Miss {
 /// 추린다. `caret`은 커서가 있는 문단, `locked`는 그 문단이 잠겼는지(고칠 곳으로 고른 것만 묻는다).
 /// 고치는 법만 이어 적은 것(`… 줄이고 공손하게`)은 앞에서 찾은 곳의 일이다.
 pub fn pick(request: &str, spots: &[Spot], caret: Option<usize>, locked: &mut dyn FnMut(usize) -> bool) -> Result<Found, Miss> {
-    let asks: Vec<Ask> = ask::clauses(request).iter().map(|c| Ask::read(c)).collect();
+    let (asks, kept) = ask::read(request);
     let mut p = Picker {
         map: Map::new(spots),
         all: asks.iter().any(|a| a.all || a.whole),
@@ -136,8 +137,9 @@ pub fn pick(request: &str, spots: &[Spot], caret: Option<usize>, locked: &mut dy
         got: Vec::new(),
         kind: Kind::Word,
         out: BTreeSet::new(),
-        rows: Vec::new(),
+        kept: BTreeSet::new(),
     };
+    p.keep(&kept);
     let tables = asks.iter().any(|a| a.tables) && spots.iter().any(|s| s.cell.is_some());
     let (mut word, mut here, mut kinds) = (None, false, Vec::new());
     // 할 일마다 찾은 것의 끝과, 모두에서 빼라고 했는지.
@@ -159,7 +161,7 @@ pub fn pick(request: &str, spots: &[Spot], caret: Option<usize>, locked: &mut dy
             }
             Err(Stop::Caret) => here |= ask.here,
             // 뒷말은 아직 적는 중이다.
-            Err(Stop::Miss(Miss::NoTarget)) if !ask.complete && !p.got.is_empty() => {}
+            Err(Stop::Miss(Miss::NoTarget)) if !ask.complete && !ends.is_empty() => {}
             Err(Stop::Miss(m)) => return Err(m),
         }
         ends.push((p.got.len(), !ask.except.is_empty() && (ask.all || ask.whole)));
@@ -172,7 +174,7 @@ pub fn pick(request: &str, spots: &[Spot], caret: Option<usize>, locked: &mut dy
         _ => Kind::Word,
     };
     if here || p.kind == Kind::Caret {
-        p.got.push(Place::one(caret.filter(|&i| spots.get(i).is_some_and(|s| !blank(s.text)) && !p.is_out(i)).ok_or(Miss::NoTarget)?));
+        p.got.push(Place::one(caret.filter(|&i| spots.get(i).is_some_and(|s| !blank(s.text)) && !p.out.contains(&i)).ok_or(Miss::NoTarget)?));
     }
     p.finish(word, locked)
 }
@@ -228,9 +230,9 @@ struct Picker<'a> {
     wants: &'a [Sort],
     got: Vec<Place>,
     kind: Kind,
-    /// 고치지 말라고 한 문단과, 표에서 통째로 뺀 줄(`김하나 빼고 연락처를 모두`).
+    /// 빼라고 한 문단(`제목 빼고`)과 그대로 두라고 한 문단(`제목은 그대로 둬`).
     out: BTreeSet<usize>,
-    rows: Vec<CellAt>,
+    kept: BTreeSet<usize>,
 }
 
 const NOWHERE: Stop = Stop::Miss(Miss::NoTarget);
@@ -250,56 +252,79 @@ impl<'a> Picker<'a> {
         self.said(ask)
     }
 
-    /// 고치지 말라고 한 곳(`제목 빼고`)을 찾아 둔다. 모두에서 빼는 것이면 어디인지 꼭 알아야 하고, 나머지를 지우라는 말이면 어디까지인지 묻는다.
+    /// 빼라고 한 곳(`제목 빼고`)을 찾아 둔다. 모두에서 빼는 것이면 어디인지 꼭 알아야 하고, 나머지를 지우라는 말이면 어디까지인지 묻는다.
     fn except(&mut self, ask: &Ask) -> Result<(), Stop> {
         let all = ask.all || ask.whole;
         if all && ask.deletes {
             return Err(NOWHERE);
         }
-        // 새 값의 갈래는 고칠 곳의 것이다(`장소는 그대로 두고 일시를 4월 17일로`).
+        // 새 값의 갈래는 고칠 곳의 것이다(`장소 말고 일시를 4월 17일로`).
         let wants = std::mem::take(&mut self.wants);
         for p in &ask.except {
-            let places = match (p.words.as_slice(), self.phrase(p)) {
-                ([w], _) if ask::number_mark(w).is_some() => {
-                    self.map.numbered(&ask::number_mark(w).unwrap_or_default()).into_iter().map(Place::one).collect()
-                }
-                (_, Answer::Got(_, places) | Answer::Which(_, _, places)) => places,
-                _ => Vec::new(),
-            };
+            let places = self.all_of(p);
             if places.is_empty() && all {
                 return Err(missing(p));
             }
-            for p in places {
-                // 이름표가 아닌 칸을 말했으면 그 줄이다.
-                self.rows.extend(p.target.iter().filter(|_| p.label.is_empty()).filter_map(|&i| self.map.spots[i].cell));
-                self.out.extend([p.target, p.label].concat());
-            }
+            self.out.extend(self.whole(&places));
         }
         self.wants = wants;
         Ok(())
     }
 
-    fn is_out(&self, i: usize) -> bool {
-        self.out.contains(&i) || self.map.spots[i].cell.is_some_and(|a| self.rows.iter().any(|b| a.table == b.table && rows_meet(&a, b)))
+    /// 그대로 두라고 한 말은 고치는 법이라 AI가 읽고 지킨다. 줄을 통째로 이르는 이름과 번호, 표의 이름표와 줄 이름만 빼 두고, 문단 안의
+    /// 값(`시간`)이나 문서에 없는 말(`서식`)은 못 들은 것으로 한다.
+    fn keep(&mut self, said: &[Phrase]) {
+        const LINES: [&str; 6] = ["제목", "수신", "경유", "관련", "붙임", "발신"];
+        for p in said {
+            let word = key(p.words.last().map_or("", String::as_str));
+            let line = |i: &usize| LINES.iter().any(|n| word.starts_with(n)) && heads(&self.map.keys()[*i], &word).next().is_some();
+            let named = |q: &Place| !q.label.is_empty() || q.target.iter().any(|&i| is_label(&self.map.keys()[i], &word));
+            let cells = |q: &Place| named(q) && q.target.iter().all(|&i| self.map.spots[i].cell.is_some());
+            let numbered = ask::number_mark(&p.words.concat()).is_some();
+            let mut places: Vec<Place> = self.all_of(p).into_iter().filter(|q| numbered || cells(q)).collect();
+            places.extend((0..self.map.spots.len()).filter(line).map(Place::one));
+            self.kept.extend(self.whole(&places));
+        }
     }
 
-    /// 찾은 곳 모두에서 뺀 곳을 뺀다. 할 일 하나라도 남는 곳이 없거나, 모두에서 빼라고 했는데 빠진 것이 없으면 어디인지 모른다.
+    /// 말이 가리키는 곳 모두.
+    fn all_of(&self, p: &Phrase) -> Vec<Place> {
+        if let Some(mark) = ask::number_mark(&p.words.concat()) {
+            return self.map.numbered(&mark).into_iter().map(Place::one).collect();
+        }
+        match self.phrase(p) {
+            Answer::Got(_, places) | Answer::Which(_, _, places) => places,
+            _ => Vec::new(),
+        }
+    }
+
+    /// 뺄 곳의 문단들. 표에서 이름표가 아닌 칸을 말했으면 그 줄이다(`김하나 빼고 연락처를 모두`).
+    fn whole(&self, places: &[Place]) -> Vec<usize> {
+        let rows: Vec<CellAt> = places.iter().filter(|p| p.label.is_empty()).flat_map(|p| &p.target).filter_map(|&i| self.map.spots[i].cell).collect();
+        let row = |i: &usize| self.map.spots[*i].cell.is_some_and(|a| rows.iter().any(|b| a.table == b.table && rows_meet(&a, b)));
+        places.iter().flat_map(|p| p.target.iter().chain(&p.label)).copied().chain((0..self.map.spots.len()).filter(row)).collect()
+    }
+
+    /// 찾은 곳 모두에서 뺀 곳을 뺀다. 할 일 하나라도 남는 곳이 없거나, 모두에서 빼라고 했는데 빠진 것이 없으면 어디인지 모른다. 그대로 두라고 한
+    /// 곳은 그 할 일에 남는 곳이 있을 때만 뺀다.
     fn leave(&mut self, ends: &[(usize, bool)]) -> Result<(), Miss> {
-        let mut from = 0;
+        let without = |got: &[Place], out: &BTreeSet<usize>| -> Vec<Place> {
+            let open = |p: &Place| p.target.iter().copied().filter(|i| !out.contains(i)).collect();
+            got.iter().map(|p| Place { target: open(p), ..p.clone() }).filter(|p| !p.target.is_empty()).collect()
+        };
+        let count = |got: &[Place]| got.iter().map(|p| p.target.len()).sum::<usize>();
+        let (mut from, mut left) = (0, Vec::new());
         for &(to, all) in ends {
-            let (mut before, mut after) = (0, 0);
-            for k in from..to {
-                before += self.got[k].target.len();
-                let kept: Vec<usize> = self.got[k].target.iter().copied().filter(|&i| !self.is_out(i)).collect();
-                after += kept.len();
-                self.got[k].target = kept;
-            }
-            if (before > 0 && after == 0) || (all && before == after) {
+            let got = &self.got[from..to];
+            let open = without(got, &self.out);
+            if (!got.is_empty() && open.is_empty()) || (all && count(&open) == count(got)) {
                 return Err(Miss::NoTarget);
             }
+            let kept = without(&open, &self.kept);
+            left.extend(if kept.is_empty() { open } else { kept });
             from = to;
         }
-        self.got.retain(|p| !p.target.is_empty());
+        self.got = left;
         Ok(())
     }
 

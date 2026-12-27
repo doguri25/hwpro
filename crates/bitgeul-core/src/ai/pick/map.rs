@@ -564,10 +564,13 @@ impl<'a> Map<'a> {
 
 /// `text`(견줄 글)가 `word`의 이름표인가: 그 말뿐이거나(`3. 날짜`), 그 말 뒤에 쌍점이 온다(`날짜: …`).
 pub(super) fn is_label(text: &str, word: &str) -> bool {
-    let body = text.trim_start_matches(|c: char| !c.is_alphanumeric());
-    let numbered = body.find(['.', ')']).filter(|&i| body[..i].chars().count() <= 2).map_or("", |i| &body[i + 1..]);
-    [body, numbered].iter().any(|b| {
-        let b = b.trim_start_matches(|c: char| !c.is_alphanumeric());
-        b.strip_prefix(word).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '：']))
-    })
+    heads(text, word).any(|rest| rest.is_empty() || rest.starts_with([':', '：']))
+}
+
+/// `text`가 `word`로 시작하면(글머리 번호는 건너뛴다) 그 뒤의 글.
+pub(super) fn heads<'t>(text: &'t str, word: &'t str) -> impl Iterator<Item = &'t str> {
+    let trim = |b: &'t str| b.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let body = trim(text);
+    let numbered = body.find(['.', ')']).filter(|&i| body[..i].chars().count() <= 2).map_or("", |i| trim(&body[i + 1..]));
+    [body, numbered].into_iter().filter_map(move |b| b.strip_prefix(word))
 }

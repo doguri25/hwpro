@@ -224,9 +224,9 @@ const QUOTES: [(char, char); 9] =
 /// 찾을 말의 어절 수 한도.
 const WORDS_MAX: usize = 4;
 /// 찾을 말이 되지 않는 어절.
-const STOP: [&str; 24] = [
+const STOP: [&str; 27] = [
     "모두", "전부", "다", "모든", "전체", "일괄", "몽땅", "싹", "좀", "제발", "그냥", "이제", "더", "덜", "조금", "아주", "매우", "꼭", "빨리",
-    "다시", "이", "그", "저", "각",
+    "다시", "이", "그", "저", "각", "절대", "절대로", "너무",
 ];
 const JOIN: [&str; 4] = ["및", "또는", "그리고", "하고"];
 /// 글 자체를 가리키는 말. 문서에서 찾을 말이 아니다.
@@ -267,13 +267,13 @@ const NOT_VALUE: [&str; 14] = [
     "마지막으로", "추가로", "별도로", "새로", "따로", "바로", "그대로", "제대로", "서로", "주로", "실제로", "앞으로", "이대로", "스스로",
 ];
 /// 앞말을 빼라는 말. `는`이 더 붙기도 한다. 새 값만 이어 적었으면(`도서관 말고 강당으로`) 앞말이 고칠 곳이다.
-const LEAVE_OUT: [&str; 18] = [
-    "빼고", "뺀", "제외", "제외하고", "제외한", "말고", "두고", "놔두고", "남기고", "대신", "둬", "두세요", "두십시오", "놔둬", "냅둬", "냅두고", "유지하고",
-    "유지해",
-];
-/// [`LEFT_AS_IS`]의 `…지` 뒤에서만 빼라는 말이다(`바꾸지 마`). `마 항목`은 자리다.
-const DO_NOT: [&str; 5] = ["마", "마세요", "말아", "말아줘", "말아주세요"];
-const LEFT_AS_IS: [&str; 7] = ["그대로", "그냥", "남겨", "건드리지", "손대지", "고치지", "바꾸지"];
+const LEAVE_OUT: [&str; 8] = ["빼고", "뺀", "제외", "제외하고", "제외한", "말고", "남기고", "대신"];
+/// 앞말을 그대로 두라는 말의 앞쪽. [`LET`]은 [`AS_IS`]나 고칠 곳 바로 뒤에서만 그렇고(`제목은 둬`), 아니면 [`GIVE`]와 같다(`바꿔 둬`).
+const KEEP: [&str; 7] = ["유지하", "유지해", "유지한", "놔두", "놔둬", "냅두", "냅둬"];
+const LET: [&str; 6] = ["둬", "두고", "두세요", "두십시오", "두시고", "두되"];
+const AS_IS: [&str; 4] = ["그대로", "그냥", "남겨", "내버려"];
+/// 동사에 붙는 말(`바꿔 주고`).
+const GIVE: [&str; 10] = ["줘", "줘요", "주세요", "주고", "주시고", "주시기", "주십시오", "줄래", "주라", "바랍니다"];
 pub(super) const ATTACHED: &str = "붙임";
 /// 옮기는 만큼(`일시 하루 미뤄 줘`). 숫자로 적은 것(`3일`)은 새 값처럼 읽는다.
 const SPANS: [&str; 9] = ["하루", "이틀", "사흘", "나흘", "일주일", "한달", "한시간", "두시간", "반나절"];
@@ -346,11 +346,83 @@ pub(super) fn josa_of(word: &str) -> Option<&str> {
     josa(word).filter(|j| j.1 == Josa::Of).map(|j| j.0)
 }
 
-/// `i`가 앞말을 빼라는 말인가.
+fn starts(word: &str, list: &[&str]) -> bool {
+    list.iter().any(|w| word.starts_with(w))
+}
+
+/// `i`가 앞말을 빼라는 말인가. `쓰지 말고`는 아니다.
 fn leaves_out(toks: &[Tok], i: usize) -> bool {
     let word = toks[i].text.strip_suffix('는').unwrap_or(&toks[i].text);
-    let not = || DO_NOT.contains(&word) && i > 0 && toks[i - 1].text.ends_with('지') && LEFT_AS_IS.contains(&toks[i - 1].text.as_str());
-    toks[i].quoted.is_none() && (LEAVE_OUT.contains(&word) || not())
+    toks[i].quoted.is_none() && LEAVE_OUT.contains(&word) && !(word == "말고" && i > 0 && toks[i - 1].text.ends_with('지'))
+}
+
+/// `i`가 그대로 두라는 말의 끝이면(`그대로 둬`, `유지하고`, `바꾸지 마`) 그 말의 첫 어절.
+fn keeps(toks: &[Tok], i: usize) -> Option<usize> {
+    // `바꾸지`, `건드리지`. `표지`와 `활동지`는 이름씨다.
+    let not = |w: &str| w.strip_suffix('지').is_some_and(|stem| is_verb(w) || stem.ends_with(['하', '리', '대', '지', '기', '치', '우']));
+    let word = toks[i].text.as_str();
+    let before = |ok: &dyn Fn(&Tok) -> bool| toks[..i].last().is_some_and(ok);
+    let as_is = before(&|b| AS_IS.contains(&b.text.as_str()));
+    // `제목은 둬`, `제목 두고`. `정해 둬`처럼 동사가 오는 자리에는 받침이 없다.
+    let place = before(&|b| b.quoted.is_some() || is_place(b) || b.text.chars().last().and_then(batchim) == Some(true));
+    // 띄어 쓰지 않은 `그대로둬`, `바꾸지마`.
+    let glued = AS_IS.iter().filter_map(|a| word.strip_prefix(a)).any(|rest| starts(rest, &LET))
+        || ["지마", "지말"].iter().filter_map(|e| word.find(e)).any(|k| not(&word[..k + '지'.len_utf8()]));
+    let keeps = match word {
+        "하고" | "둔" => as_is,
+        "그대로" => place && (i + 1 == toks.len() || toks[i].raw.ends_with([',', '.', '!'])),
+        _ => starts(word, &KEEP) || glued || (starts(word, &LET) && (as_is || place)),
+    };
+    if toks[i].quoted.is_some() {
+        None
+    } else if before(&|b| not(&b.text) && (word.starts_with(['마', '말']) || (word.starts_with('않') && is_verb(&b.text) && !is_modifier(word)))) {
+        Some(i - 1)
+    } else {
+        keeps.then_some(i)
+    }
+}
+
+/// 그대로 두라는 말은 고치는 법이고 AI가 부탁에서 그대로 읽는다. 앞말째 떼어 `kept`에 모으고, 나머지는 그 말이 없는 부탁으로 읽는다. 남은 부탁과, 뗀
+/// 것이 있는지를 돌려준다.
+fn set_aside(request: &str, kept: &mut Vec<Phrase>) -> (String, bool) {
+    let mut all = tokens(request);
+    join_attached(&mut all);
+    let c: Vec<char> = request.chars().collect();
+    let at = |i: usize| all.get(i).map_or(c.len(), |t| t.at);
+    let stop = |t: &Tok| STOP.contains(&t.text.as_str()) || AS_IS.contains(&t.text.as_str());
+    let (mut rest, mut done) = (String::new(), 0);
+    for i in 0..all.len() {
+        let toks = &all[done.min(i)..];
+        let Some(verb) = keeps(toks, i.saturating_sub(done)).filter(|_| i >= done) else { continue };
+        let back = |from: usize, ok: &dyn Fn(&Tok) -> bool| toks[..from].iter().rposition(|t| t.quoted.is_some() || !ok(t)).map_or(0, |k| k + 1);
+        let from = back(verb, &stop);
+        let how = back(from, &|t| stop(t) || is_style(&t.text) || matches!(josa(&t.text), Some((_, Josa::To))));
+        let alone = how == 0 || is_verb(&toks[how - 1].text);
+        // `제목을 길게 쓰지 말고 줄여 줘`: 다른 곳을 적지 않았으면 제목이 고칠 곳이다.
+        let other = || all[i + 1..].iter().take_while(|t| !is_verb(&t.text)).any(is_place);
+        if how < from && (alone || (all[i].text.contains("말고") && !other())) {
+            continue;
+        }
+        let from = if alone { how } else { said_before(toks, how, kept) };
+        rest.extend(&c[at(done)..at(done + from)]);
+        done = (i + 1..all.len()).find(|&k| !GIVE.contains(&all[k].text.as_str())).unwrap_or(all.len());
+    }
+    rest.extend(&c[at(done)..]);
+    (rest, done > 0)
+}
+
+/// `end` 바로 앞의 말(`제목 빼고`, `제목은 그대로 둬`의 제목)을 `out`에 모으고, 그 첫 어절의 차례를 돌려준다.
+fn said_before(toks: &[Tok], end: usize, out: &mut Vec<Phrase>) -> usize {
+    let last = end - 1;
+    if let Some(q) = &toks[last].quoted {
+        out.push(Phrase { quoted: true, ..Phrase::of(vec![q.clone()]) });
+        return last;
+    }
+    let word = toks[last].text.as_str();
+    let stem = word.strip_suffix(['을', '를', '은', '는', '만', '도']).filter(|s| !s.is_empty()).unwrap_or(word);
+    // `제목만은`.
+    let stem = stem.strip_suffix('만').filter(|s| s.chars().count() > 1).unwrap_or(stem);
+    phrase(toks, last, stem, Link::Main, out)
 }
 
 /// 고칠 곳을 적은 어절(`일시를`, `장소는`).
@@ -362,7 +434,7 @@ fn is_verb(word: &str) -> bool {
     // `쓰레기`, `해설`은 동사가 아니다.
     let short = |rest: &str| rest.is_empty() || rest.starts_with(['줘', '주', '줄', '서', '라', '봐', '보', '도', '야', '요', '고', '는', '지', '면']);
     let is = |v: &&str| word.strip_prefix(*v).is_some_and(|rest| v.chars().count() > 1 || short(rest));
-    VERBS.iter().any(is) || matches!(word, "줘" | "주세요" | "줄래" | "주라")
+    VERBS.iter().any(is) || GIVE.contains(&word) || starts(word, &LET)
 }
 
 /// `공손하게`, `공문처럼`, `자세히`.
@@ -520,11 +592,11 @@ fn value_to(t: &Tok) -> bool {
 }
 
 /// 할 일마다 가른 요청: `…고`나 `…면서`로 이은 동사 뒤, 마침표나 쉼표를 찍은 동사 뒤, 새 값 뒤에 다른 고칠 곳이 이어질 때. 새 값의 갈래나 지우라는
-/// 말이 제 말에만 붙는다. 빼라고만 한 것(`… 바꾸고 장소는 그대로 둬`)은 할 일이 아니므로 앞의 것에 붙인다(맨 앞이면 뒤의 것에).
-pub(super) fn clauses(request: &str) -> Vec<String> {
+/// 말이 제 말에만 붙는다. 빼라고만 한 것(`… 바꿔 줘. 제목은 빼고`)은 할 일이 아니므로 앞의 것에 붙인다(맨 앞이면 뒤의 것에).
+fn clauses(request: &str) -> Vec<String> {
     let toks = tokens(request);
     let c: Vec<char> = request.chars().collect();
-    let leaves = |from: usize, to: usize| (from..to).rev().find(|&i| !matches!(toks[i].text.as_str(), "줘" | "주세요")).is_some_and(|i| leaves_out(&toks, i));
+    let leaves = |from: usize, to: usize| (from..to).next_back().is_some_and(|i| leaves_out(&toks, i));
     let (mut out, mut from, mut placed): (Vec<String>, usize, bool) = (Vec::new(), 0, false);
     let mut add = |from: usize, to: usize, last: bool| {
         let text: String = c[toks[from].at..toks.get(to).map_or(c.len(), |t| t.at)].iter().collect();
@@ -539,10 +611,9 @@ pub(super) fn clauses(request: &str) -> Vec<String> {
         let (t, next) = (&pair[0], &pair[1]);
         placed |= is_place(t);
         let verb = t.quoted.is_none() && !LEAVE_OUT.contains(&t.text.as_str()) && is_verb(&t.text);
-        // `바꿔 주고`, `강당으로 하고`.
-        let before = |ok: fn(&Tok) -> bool| i > 0 && ok(&toks[i - 1]);
-        let gives = ["주고", "주시고"].contains(&t.text.as_str()) && before(|b| is_verb(&b.text)) || t.text == "하고" && before(value_to);
-        let and = (gives || (verb && ["고", "며", "면서"].iter().any(|e| t.text.ends_with(e)))) && !next.text.starts_with(['싶', '있']);
+        // `강당으로 하고`.
+        let does = t.text == "하고" && i > 0 && value_to(&toks[i - 1]);
+        let and = (does || (verb && ["고", "며", "면서"].iter().any(|e| t.text.ends_with(e)))) && !next.text.starts_with(['싶', '있']);
         let ends = verb && t.raw.ends_with(['.', ',', '!', ';']);
         if (and || ends || (placed && value_to(t) && (t.comma || is_place(next)))) && add(from, i + 1, false) {
             (from, placed) = (i + 1, false);
@@ -555,8 +626,22 @@ pub(super) fn clauses(request: &str) -> Vec<String> {
     out
 }
 
+/// 부탁을 읽는다: 할 일마다 하나씩과, 그대로 두라고 한 말들(`제목은 그대로 둬`).
+pub(super) fn read(request: &str) -> (Vec<Ask>, Vec<Phrase>) {
+    let mut kept = Vec::new();
+    let (rest, cut) = set_aside(request, &mut kept);
+    settle(&mut kept);
+    kept.retain(|p| p.quoted || !p.words.iter().any(|w| starts(w, &["나머지", "다른"])));
+    // 그대로 두라고만 했으면 무엇을 고칠지 모른다.
+    if cut && tokens(&rest).iter().all(|t| t.quoted.is_none() && (STOP.contains(&t.text.as_str()) || GIVE.contains(&t.text.as_str()))) {
+        return (vec![Ask { elsewhere: true, ..Ask::default() }], kept);
+    }
+    (clauses(&rest).iter().map(|c| Ask::read(c, cut)).collect(), kept)
+}
+
 impl Ask {
-    pub fn read(request: &str) -> Ask {
+    /// 할 일 하나를 읽는다. `cut`이면 부탁에서 그대로 두라는 말을 떼어 냈다.
+    fn read(request: &str, cut: bool) -> Ask {
         let mut toks = tokens(request);
         let mut ask = Ask::default();
         join_attached(&mut toks);
@@ -566,7 +651,7 @@ impl Ask {
         ask.all = ["모두", "전부", "모든", "전체", "일괄"].iter().any(|w| plain.contains(w)) || word("다") || word("싹") || word("몽땅");
         let whole = |w: &str| joined.match_indices(w).any(|(i, _)| !joined[i + w.len()..].starts_with('자'));
         ask.whole = WHOLE.iter().any(|w| whole(w)) || PAPERS.iter().any(|p| ["전체", "전부", "모두"].iter().any(|all| whole(&format!("{p}{all}"))));
-        ask.leave_out(&mut toks);
+        ask.leave_out(&mut toks, cut);
         let deletes = toks.iter().any(|t| DELETES.iter().any(|w| t.text.starts_with(w)));
         ask.deletes = deletes;
         ask.adds = !deletes && toks.iter().any(|t| ADDS.iter().any(|w| t.text.starts_with(w)));
@@ -623,54 +708,37 @@ impl Ask {
         ask
     }
 
-    /// `제목 빼고`, `제목은 그대로 두고`의 앞말을 `except`로 떼어 낸다. `나머지`는 모두라는 말이다.
-    fn leave_out(&mut self, toks: &mut Vec<Tok>) {
-        let kept = |t: &Tok| t.quoted.is_none() && LEFT_AS_IS.contains(&t.text.strip_suffix('는').unwrap_or(&t.text));
-        // `한자어를 쓰지 말고`는 고치는 법이다.
-        let manner = |t: &Tok| t.text.ends_with('지') && !kept(t);
-        let every = self.all || toks.iter().any(|t| t.quoted.is_none() && t.text.starts_with("나머지"));
+    /// `제목 빼고`의 앞말을 `except`로 떼어 낸다. 빼거나 그대로 두라고 한 것이 있으면(`cut`) `나머지`는 모두라는 말이다.
+    fn leave_out(&mut self, toks: &mut Vec<Tok>, mut cut: bool) {
+        let others = |t: &Tok| t.quoted.is_none() && t.text.starts_with("나머지");
+        let every = self.all || toks.iter().any(others);
         let mut i = 1;
         while i < toks.len() {
-            if !leaves_out(toks, i) || manner(&toks[i - 1]) {
+            let mut said = Vec::new();
+            let mut from = if leaves_out(toks, i) { said_before(toks, i, &mut said) } else { toks.len() };
+            // `제목에서 안내를 빼고`: 안내를 지우라는 말이다.
+            if from > i || (!every && from > 0 && toks[from - 1].text.ends_with("에서")) {
                 i += 1;
                 continue;
             }
-            let end = i - usize::from(kept(&toks[i - 1]));
-            let mut from = end;
-            if let Some(last) = end.checked_sub(1) {
-                let word = toks[last].text.as_str();
-                let stem = word.strip_suffix(['을', '를', '은', '는', '만', '도']).filter(|s| !s.is_empty()).unwrap_or(word);
-                let mut said = Vec::new();
-                from = match &toks[last].quoted {
-                    Some(q) => {
-                        said.push(Phrase { quoted: true, ..Phrase::of(vec![q.clone()]) });
-                        last
-                    }
-                    None => phrase(toks, last, stem, Link::Main, &mut said),
-                };
-                // `제목에서 안내를 빼고`: 안내를 지우라는 말이다.
-                if !every && from > 0 && toks[from - 1].text.ends_with("에서") {
-                    i += 1;
-                    continue;
-                }
-                self.except.extend(said);
-                // `이 문단 빼고`: 자리로만 말하면 무엇을 빼야 하는지 모른다.
-                from -= usize::from(from > 0 && [&NEAR[..], &FAR].concat().contains(&toks[from - 1].text.as_str()));
-                let mut left = Ask::default();
-                left.point(&toks[from..end]);
-                self.elsewhere |= left.here || left.elsewhere || left.edge || stem == "표";
-            }
+            // `이 문단 빼고`: 자리로만 말하면 무엇을 빼야 하는지 모른다.
+            from -= usize::from(from > 0 && [&NEAR[..], &FAR].concat().contains(&toks[from - 1].text.as_str()));
+            let mut left = Ask::default();
+            left.point(&toks[from..i]);
+            let table = said.last().is_some_and(|p| p.words.last().is_some_and(|w| w == "표"));
+            self.elsewhere |= left.here || left.elsewhere || left.edge || table;
+            self.except.extend(said);
             toks.drain(from..=i);
-            i = from.max(1);
-            if let Some(k) = toks.iter().position(|t| t.quoted.is_none() && t.text.starts_with("나머지")) {
-                let part = |n: &Tok| match josa(&n.text) {
-                    Some((_, Josa::To)) => false,
-                    j => [&PART[..], &GENERIC].concat().contains(&j.map_or(n.text.as_str(), |j| j.0)),
-                };
-                let part = toks.get(k + 1).is_some_and(part);
-                toks.drain(k..=k + usize::from(part));
-                self.all = true;
-            }
+            (i, cut) = (from.max(1), true);
+        }
+        if let Some(k) = toks.iter().position(others).filter(|_| cut) {
+            let part = |n: &Tok| match josa(&n.text) {
+                Some((_, Josa::To)) => false,
+                j => [&PART[..], &GENERIC].concat().contains(&j.map_or(n.text.as_str(), |j| j.0)),
+            };
+            let part = toks.get(k + 1).is_some_and(part);
+            toks.drain(k..=k + usize::from(part));
+            self.all = true;
         }
     }
 
@@ -814,6 +882,9 @@ fn phrase(toks: &[Tok], i: usize, stem: &str, link: Link, out: &mut Vec<Phrase>)
         if words.len() == WORDS_MAX || t.quoted.is_some() || STOP.contains(&t.text.as_str()) || (is_verb(&t.text) && !NOUN_VERBS.contains(&t.text.as_str())) || is_style(&t.text) {
             break;
         }
+        if t.raw.ends_with(['.', '!', '?', ';']) && !has_digit(&t.text) {
+            break;
+        }
         // `이 문서의 제출 기한을`: 문서는 찾을 말이 아니다.
         if of_paper(t) && (["문서", "공문", "본문", "글"].iter().any(|w| t.text.starts_with(w)) || toks[..k].last().is_some_and(|b| b.text == "이" || b.text == "본")) {
             break;
@@ -832,7 +903,7 @@ fn phrase(toks: &[Tok], i: usize, stem: &str, link: Link, out: &mut Vec<Phrase>)
             Some((_, Josa::Obj | Josa::At | Josa::To)) => break,
             Some((_, Josa::Top)) if t.text.ends_with(['은', '는']) => break,
             Some((before, Josa::And)) => {
-                linked = Some((k, before.to_owned(), if t.text.ends_with('과') && !has_digit(before) { Link::Maybe } else { Link::Extra }));
+                linked = Some((k, before.to_owned(), if t.text.ends_with('과') && !has_digit(before) && number_mark(before).is_none() { Link::Maybe } else { Link::Extra }));
                 break;
             }
             _ if t.comma => {
