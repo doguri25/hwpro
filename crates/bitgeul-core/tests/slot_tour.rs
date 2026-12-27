@@ -230,6 +230,29 @@ fn a_slot_beside_an_overwritten_label_is_the_next_stop() {
     }
 }
 
+/// 이름표를 치자마자 Tab으로 옆 틀에 들어가 값을 쳐도 되돌리기 한 번에 값만 사라진다. 옮기지 않은 물음은 이어 친 글을 나누지 않는다.
+#[test]
+fn a_value_typed_right_after_its_label_is_undone_alone() {
+    for mut e in forms() {
+        let text = |e: &DocEngine| e.core_for_test().document().sections[0].paragraphs[3].text.clone();
+        let put = |o, text: &str| EditCmd::InsertText { at: body(3, o), text: text.into() };
+        e.apply(&[EditCmd::DeleteRange { from: body(3, 0), to: body(3, 4) }, put(0, "")], 0).expect("지우기");
+        e.apply(&[put(0, "이름은")], 100).expect("이름표");
+        assert!(e.slot_to(Some(&body(3, 3)), false, false).expect("채울 곳").is_some_and(|x| x.moved && x.start == body(3, 3)));
+        e.apply(&[put(3, "홍")], 600).expect("값");
+        // 마지막 채울 곳이라 더 갈 곳이 없다.
+        assert!(e.slot_to(Some(&body(3, 4)), false, false).expect("채울 곳").is_some_and(|x| !x.moved));
+        e.apply(&[put(4, "길동")], 1_100).expect("값");
+        assert_eq!(text(&e), "이름은홍길동까지");
+        e.undo(2_000).expect("되돌리기");
+        assert_eq!(text(&e), "이름은까지");
+        e.undo(2_100).expect("되돌리기");
+        assert_eq!(text(&e), "까지");
+        (0..2).for_each(|_| drop(e.redo(2_200).expect("다시 하기")));
+        assert_eq!(text(&e), "이름은홍길동까지");
+    }
+}
+
 /// 글상자와 겹친 표까지 문서 차례로 돌고, 커서가 갈 수 없는 곳과 화면에 보이지 않는 틀은 지난다.
 #[test]
 fn boxes_and_tables_inside_are_walked_and_hidden_slots_are_not() {

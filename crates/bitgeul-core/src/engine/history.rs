@@ -68,8 +68,8 @@ pub fn snapshot_cap(copy: usize) -> usize {
 pub(crate) struct UndoStack {
     undo: Vec<Group>,
     redo: Vec<Group>,
-    /// 마지막 동작이 되돌리기·다시 하기였는가. 그 뒤 첫 기록은 앞 묶음에 붙이지 않는다.
-    after_history: bool,
+    /// 다음 기록을 앞 묶음에 붙이지 않는가: 마지막 동작이 되돌리기·다시 하기였거나 다른 채울 곳으로 옮겨 갔다.
+    parted: bool,
     /// 되돌릴 묶음이 들 수 있는 문서 사본 수(`snapshot_cap`).
     snapshot_cap: usize,
     /// 조각이나 사본이 한도를 넘어 버린 되돌릴 묶음 수. 화면에 말할 때까지 모은다(`take_forgot`).
@@ -207,7 +207,7 @@ impl UndoStack {
         UndoStack {
             undo: Vec::new(),
             redo: Vec::new(),
-            after_history: false,
+            parted: false,
             snapshot_cap: cap,
             forgot: 0,
             #[cfg(test)]
@@ -259,7 +259,7 @@ impl UndoStack {
         let redo = std::mem::take(&mut self.redo);
         discard_groups(core, redo);
 
-        let coalesce = !self.after_history
+        let coalesce = !self.parted
             && new.next.is_none()
             && self.undo.last().is_some_and(|top| {
                 let soon = new.last_ms.saturating_sub(top.last_ms) <= COALESCE_MS;
@@ -270,7 +270,7 @@ impl UndoStack {
                 };
                 top.next.is_none() && ((soon && !top.held && erases_on(&top.items, &new.items)) || typed_on())
             });
-        self.after_history = false;
+        self.parted = false;
         match self.undo.last_mut() {
             Some(top) if coalesce => {
                 if matches!(top.items[0], Applied { forward: EditCmd::DeleteRange { .. }, undo: Undo::Fragment { .. }, .. }) {
@@ -288,6 +288,11 @@ impl UndoStack {
             }
         }
         self.enforce_limits(core);
+    }
+
+    /// 다음에 친 글을 앞 묶음에 붙이지 않는다. 글 자리는 같아도 다른 곳에 친 것이다(이름표를 치고 바로 옆 틀로 옮겨 간 값).
+    pub(crate) fn part(&mut self) {
+        self.parted = true;
     }
 
     /// 방금 되돌린(`redo`면 다시 한) 묶음이 커서를 지키는 것이면, 그 전에 `spot`에 있던 커서가 이제 있을 자리. `shifts`는 그 일이 민
@@ -415,7 +420,7 @@ impl UndoStack {
         let Some(group) = self.undo.pop() else {
             return Ok(None);
         };
-        self.after_history = true;
+        self.parted = true;
         journal.redraw_once(group.items.iter().all(|a| matches!(a.undo, Undo::Restyle { .. })));
         // 여기부터 뒤가 되돌린 명령이다. 앞의 것이 되살리거나(`Undo::Held`) 덮어쓸 것(`edit::overwritten`)은 건너뛰고 그것과 함께
         // 되돌린다.
@@ -468,7 +473,7 @@ impl UndoStack {
         let Some(group) = self.redo.pop() else {
             return Ok(None);
         };
-        self.after_history = true;
+        self.parted = true;
         journal.watch = group.before.watch(core, group.items.iter().map(|a| &a.forward));
         journal.set_plan(hold::plan(core, group.items.iter().map(|a| &a.forward)));
         journal.redraw_once(group.items.iter().all(|a| deco::only(&a.forward)));

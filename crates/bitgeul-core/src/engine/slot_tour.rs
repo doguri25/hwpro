@@ -122,11 +122,13 @@ fn skips(core: &DocumentCore, from: &TextPos, to: &TextPos) -> bool {
 }
 
 impl DocEngine {
-    /// [`DocEngine::slot_from`]의 답으로 커서를 옮기겠다는 물음. 옮겨 가면 앞서 덮어쓰던 글의 자리를 잊는다: 거기에 친 글은 채울 곳에 든다.
+    /// [`DocEngine::slot_from`]의 답으로 커서를 옮기겠다는 물음. 옮겨 가면 앞서 덮어쓰던 글의 자리를 잊는다: 거기에 친 글은 채울 곳에 들고, 앞서 친
+    /// 글과 따로 되돌아간다.
     pub fn slot_to(&mut self, from: Option<&TextPos>, back: bool, empty: bool) -> Result<Option<SlotAt>, EngineError> {
         let to = self.slot_from(from, back, empty)?;
         if to.as_ref().is_some_and(|x| x.moved) {
             self.journal.forget_seam();
+            self.history.part();
         }
         Ok(to)
     }
