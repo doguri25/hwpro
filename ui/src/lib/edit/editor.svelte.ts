@@ -785,13 +785,14 @@ export class EditorSession {
    * `act`를 부른다. `act`가 넣은 의도(`caretAt`·`tryBatch` 따위)는 뒤에 온 의도보다 먼저, 넣은 차례대로 돈다(`act` 안에서
    * 그것들을 기다리면 안 된다: 이 일이 끝나야 돈다). `ready`가 실패하거나 세션이 내려가면 `act`는 부르지 않는다. `through`면
    * 내려가도 끝까지 간다: `drained`도 그것까지 기다리므로 `ready`는 핵심부의 답만 기다려야 한다. `moves`면 커서를 옮기는 일이라,
-   * 뒤에 친 글은 끝난 뒤 옮긴 자리에서 보인다.
+   * 뒤에 친 글은 끝난 뒤 옮긴 자리에서 보인다. `keeps`면 다음 글 모양을 풀지 않는다: 옮길지 탭 글자를 넣을지 물어봐야 아는 글쇠다. 옮기면
+   * `act`가 넣는 의도가 푼다.
    * 이 일이 끝나면(버려져도) 풀린다.
    */
-  inTurn(ready: (here: TextPos | null) => Promise<unknown>, act: (here: TextPos | null) => void, { through = false, moves = false } = {}): Promise<void> {
+  inTurn(ready: (here: TextPos | null) => Promise<unknown>, act: (here: TextPos | null) => void, { through = false, moves = false, keeps = false } = {}): Promise<void> {
     if (this.shut) return Promise.resolve();
     return new Promise((done) => {
-      this.queue.push({ kind: 'turn', ready, act, through, moves, done });
+      this.queue.push({ kind: 'turn', ready, act, through, moves, keeps, done });
       this.pump();
     });
   }
@@ -1509,8 +1510,8 @@ export class EditorSession {
     // "굵게 → 가 → 누르기 → 나"에서 "가"는 굵고 "나"는 모양이 없으며, 굵게의 지금 값 묻기가 끝나기 전에 친 글도 굵다.
     // Enter 뒤에도 남는다: 새 문단은 앞 글의 모양을 이으므로, 굵은 제목 뒤의 "굵게 끔"이 풀리면 본문이 다시 굵어진다.
     const late = i.kind === 'batch' && i.stay ? i : null;
-    // 줄에서 기다리는 붙이기(`through`)와 누른 곳을 묻는 일(`lands`)은 그 안에서 넣는 붙이기·묶음·누르기가 제 차례에 싣고 푼다.
-    const holding = i.kind === 'turn' && (i.through || i.lands);
+    // 줄에서 기다리는 붙이기(`through`)와 누른 곳을 묻는 일(`lands`), Tab(`keeps`)은 그 안에서 넣는 의도가 제 차례에 싣고 푼다.
+    const holding = i.kind === 'turn' && (i.through || i.lands || i.keeps);
     if (!keepsPending(i.kind) && !late && !holding) {
       // 붙이는 글도 친 글처럼 그 모양을 싣고 간다. 그 뒤에는 푼다.
       if (i.kind === 'paste') i = { ...i, pending: this.pending };

@@ -96,7 +96,7 @@ export class SlotSession {
         if (to.moved) this.go(docId, ed, to);
         else this.host.say(back ? SLOT_TEXT.first : SLOT_TEXT.last(to.left, to.ready, to.filled), 4000);
       },
-      { moves: true },
+      { moves: true, keeps: true },
     );
   }
 

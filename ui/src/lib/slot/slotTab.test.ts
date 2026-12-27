@@ -1,7 +1,7 @@
 // 받은 양식의 채울 곳(누름틀)을 Tab으로 옮겨 다닌다. 앱 전체를 가짜 뒤끝으로 띄워 글쇠와 조합 사건을 넣는다.
 import { describe, expect, test, vi } from 'vitest';
 import type { FakeBackend } from '../backend.fake';
-import type { DocId, SlotAt, TextPos } from '../protocol';
+import type { DocId, EditCmd, SlotAt, TextPos } from '../protocol';
 import { SLOT_TEXT } from '../edit/slotText';
 import { clip, commit, compose, key, tabApps, type, type TestApp } from '../view/tabFixture';
 
@@ -393,6 +393,62 @@ describe('Tab으로 채울 곳을 옮긴다', () => {
     await go(tab, 1);
     await run(s, '/채울곳');
     expect(read()).toBe(all[2]);
+  });
+
+  test('본문에서 굵게를 누르고 친 Tab과 글은 굵고, 채울 곳으로 옮겨 가면 풀린다', async () => {
+    const bold = (s: TestApp) => {
+      s.fake.calls.splice(0);
+      key(s.ta(), 'b', { ctrlKey: true, code: 'KeyB' });
+    };
+    /** 굵게 만든 범위의 [처음, 끝]. */
+    const ranges = (s: TestApp) =>
+      s.fake.calls
+        .filter((c) => c.name === 'doc_edit')
+        .flatMap((c) => (c.args as { cmds: EditCmd[] }).cmds)
+        .flatMap((c) => (c.kind === 'FormatChars' && c.props.bold ? [[c.start.para, c.start.offset, c.end.offset]] : []));
+    for (const delay of [FAST, SLOW]) {
+      const s = await open({}, delay);
+      tab(s);
+      type(s.ta(), '홍길동');
+      await s.calm(12);
+      s.pressBody(0);
+      await s.calm(12);
+      bold(s);
+      await s.calm(12);
+      tab(s);
+      await s.calm(12);
+      type(s.ta(), '가');
+      await s.calm(12);
+      expect(s.fake.textOf(s.a)[0]).toBe('\t가표 앞 문단입니다.');
+      expect(ranges(s)).toEqual([[0, 0, 1], [0, 1, 2]]);
+      // 기간의 틀에서 굵게를 누르고 앞의 채울 곳으로 간다.
+      s.pressBody(6);
+      for (let i = 0; i < 4; i++) key(s.ta(), 'ArrowRight');
+      await s.calm(12);
+      bold(s);
+      await s.calm(12);
+      back(s);
+      await s.calm(12);
+      type(s.ta(), '교무부');
+      await s.calm(12);
+      expect(filled(s)).toEqual(['홍길동', '교무부', '기간은 까지']);
+      expect(ranges(s)).toEqual([]);
+      // 다음 칸으로 가거나 줄을 넣어도 풀린다.
+      const n = rows(s);
+      for (const [r, c] of [[2, 0], [2, 2]]) {
+        s.pressCell(r, c);
+        await s.calm(12);
+        bold(s);
+        await s.calm(12);
+        tab(s);
+        type(s.ta(), '끝');
+        await s.calm(12);
+        expect(ranges(s)).toEqual([]);
+      }
+      expect([filled(s)[1], rows(s), s.texts()[n][0]]).toEqual(['끝교무부', n + 1, '끝']);
+      await s.close();
+      document.body.innerHTML = '';
+    }
   });
 
   test('머리말 안에서는 채울 곳으로 가지 않는다', async () => {
