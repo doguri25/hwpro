@@ -1643,6 +1643,14 @@ fn refielded(o: &[u8], p: &TextPos, f: impl Fn(&mut Field)) -> Vec<Vec<u8>> {
     kinds.iter().map(with).collect()
 }
 
+/// 문단의 누름틀들.
+fn fields(p: &Paragraph) -> impl Iterator<Item = &Field> {
+    p.controls.iter().filter_map(|c| match c {
+        Control::Field(f) if f.field_type == FieldType::ClickHere => Some(f),
+        _ => None,
+    })
+}
+
 /// 첫 틀의 (안내문, "고쳤음" 비트).
 fn first_slot(o: &[u8], p: &TextPos) -> (String, bool) {
     let e = open(o);
@@ -1677,8 +1685,9 @@ fn an_emptied_value_leaves_the_guide_in_the_file() {
     each(|o, p, form| {
         let (s, want) = first(form);
         let given = filled(o, p, form);
-        let edited = refielded(&given, p, |f| f.properties |= 1 << 15);
-        for (o, bit) in std::iter::once((given, false)).chain(edited.into_iter().map(|o| (o, true))) {
+        let low = refielded(&given, p, |f| f.properties &= !(1 << 15));
+        let high = refielded(&given, p, |f| f.properties |= 1 << 15);
+        for (o, bit) in low.into_iter().map(|o| (o, false)).chain(high.into_iter().map(|o| (o, true))) {
             assert_eq!(first_slot(&o, p), (String::new(), bit), "받은 파일");
             let mut e = open(&o);
             e.apply(&[delete(p, s, s + 6)], 0).expect("비우기");
@@ -2096,20 +2105,64 @@ fn a_slot_that_only_holds_an_object_is_shut_when_it_cannot_be_saved() {
 
 // ---- 저장 검증 ----
 
-/// 친 값이 안내문과 글자까지 같으면 rhwp가 다시 열 때 안내문으로 읽어 글이 사라진다. 저장하지 않고 거절한다(채웠다는 표시를 세우면
-/// 풀린다).
+/// 채운 틀은 "고쳤음" 비트가 선 채로 저장된다. 그래서 안내문과 글자까지 같은 값도 다시 열면 값이다. 저장은 모형을 바꾸지 않고, 채우지 않은
+/// 틀의 비트는 그대로다.
 #[test]
-fn a_value_spelled_like_the_guide_is_refused() {
+fn a_filled_slot_is_marked_even_when_it_is_spelled_like_the_guide() {
+    each(|o, p, form| {
+        let (s, want) = first(form);
+        let guide = form.1[0];
+        assert_eq!(first_slot(o, p), (guide.to_string(), false), "받은 파일");
+        for value in [guide, "홍길동", "홍\t길동"] {
+            let mut e = open(o);
+            e.apply(&[insert(p, s, value)], 0).expect("채우기");
+            let model = format!("{:?}", para(e.core_for_test(), p).controls);
+            let saved = save(&mut e);
+            assert_eq!(format!("{:?}", para(e.core_for_test(), p).controls), model, "저장은 모형을 바꾸지 않는다");
+            assert_eq!(first_slot(&saved, p), (String::new(), true), "{value:?}: 저장본");
+            let again = open(&saved);
+            let others = fields(para(again.core_for_test(), p)).skip(1).any(Field::is_dirty);
+            assert!(!others, "{value:?}: 채우지 않은 틀");
+            there_and_back(&mut e, o, p, &want(value));
+        }
+    });
+}
+
+/// 받을 때 글이 들었는데 비트가 0인 틀이 있던 문서에는 비트를 세우지 않는다: 손대지 않은 틀까지 바뀐다. 그런 문서에서 안내문과 똑같은 값은
+/// 저장을 거절한다(다시 열면 안내문으로 읽혀 글이 사라진다).
+#[test]
+fn a_document_with_an_unmarked_value_is_left_unmarked() {
+    let two = FORMS.into_iter().find(|f| f.1.len() > 1).expect("틀이 둘인 꼴");
     for kind in KINDS {
-        let (o, at) = doc(At::Cell, kind, FORMS[1]);
-        let (s, _) = first(FORMS[1]);
-        let mut e = open(&o);
-        e.apply(&[insert(&at, s, "이름")], 0).expect("치기");
-        let snap = e.export_for_save().expect("내보내기");
-        let refused = snap.merged().and_then(|out| snap.check(&out).map(drop));
-        assert!(refused.is_err(), "{kind:?}");
-        undo_all(&mut e);
-        assert!(save(&mut e) == o, "{kind:?}: 되돌린 저장본 = 받은 파일");
+        for at in [At::Body, At::Cell] {
+            let (o, p) = doc(at, kind, two);
+            let (_, want) = first(two);
+            for o in refielded(&filled(&o, &p, two), &p, |f| f.properties &= !(1 << 15)) {
+                // 둘째 틀은 첫 틀의 값과 사이의 글 뒤에 있다.
+                let place = |e: &DocEngine| {
+                    let q = para(e.core_for_test(), &p);
+                    q.field_ranges.iter().filter(|r| matches!(q.controls[r.control_idx], Control::Field(_))).nth(1).expect("둘째 틀").start_char_idx
+                };
+                let mut e = open(&o);
+                let second = place(&e);
+                e.apply(&[insert(&p, second, "부장")], 0).expect("둘째 틀 채우기");
+                let saved = save(&mut e);
+                let again = open(&saved);
+                assert!(!fields(para(again.core_for_test(), &p)).any(Field::is_dirty), "{kind:?} {at:?}: 비트");
+                assert_eq!(seen(again.core_for_test(), &p).1[..2], [VALUE.to_string(), "부장".into()], "{kind:?} {at:?}: 값");
+                undo_all(&mut e);
+                assert!(save(&mut e) == o, "{kind:?} {at:?}: 되돌린 저장본 = 받은 파일");
+
+                let mut e = open(&o);
+                e.apply(&[insert(&p, second, two.1[1])], 0).expect("안내문과 같은 값");
+                let snap = e.export_for_save().expect("내보내기");
+                let refused = snap.merged().and_then(|out| snap.check(&out).map(drop));
+                assert!(refused.is_err(), "{kind:?} {at:?}: 안내문과 같은 값");
+                undo_all(&mut e);
+                assert!(save(&mut e) == o, "{kind:?} {at:?}: 되돌린 저장본 = 받은 파일");
+                assert_eq!(seen(e.core_for_test(), &p), want(VALUE));
+            }
+        }
     }
 }
 

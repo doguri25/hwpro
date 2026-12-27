@@ -11,6 +11,8 @@
 //!
 //! 문서마다 먼저 고치지 않은 채 저장해 본다(받은 파일과 같아야 한다). 시나리오마다 새 엔진이고 잠금 검사는 켠 채다. 틀마다:
 //! - 이어 치기: "가"와 "나"를 따로 넣으면 둘 다 틀 안에 있는가, 저장되는가, 저장본에서도 그런가, 모두 되돌린 저장본이 받은 파일과 같은가.
+//!   비어 있던 틀이면 그 틀의 "고쳤음" 비트만 서고 문서의 다른 누름틀 컨트롤은 바이트가 그대로인가.
+//! - 안내문과 같은 값: 빈 틀을 안내문과 똑같은 글로 채우면 저장되고, 다시 열어도 값인가.
 //! - 조합 취소: 조합하다 비운 저장본이 받은 파일과 같은가.
 //! - 지우기: 틀의 글을 모두 지울 수 있는가(빈 틀이면 한 글자 넣고), 저장되는가(빈 틀이었으면 받은 모습인가), 되돌리면 받은 파일과 같은가.
 //! - 앞글만: 틀 밖의 앞글만 고친 저장본에서 안내문의 글자 모양이 그대로인가.
@@ -35,9 +37,13 @@ use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
 const DONE: &str = "됨";
-const SCENARIOS: [&str; 7] = ["이어 치기", "조합 취소", "지우기", "앞글만", "비우기", "모두 비우기", "탭이 든 값 모두 비우기"];
+const SCENARIOS: [&str; 8] = ["이어 치기", "조합 취소", "지우기", "앞글만", "비우기", "모두 비우기", "탭이 든 값 모두 비우기", "안내문과 같은 값"];
 /// 틀 하나를 골라 해 보는 시나리오의 수(나머지는 문서마다 한 번).
 const PER_SLOT: usize = 5;
+const LIKE_GUIDE: usize = 7;
+/// 채운 틀의 저장본.
+const RAISED: &str = "비트 0→1";
+const WAS_HIGH: &str = "비트는 받을 때부터 1";
 /// 비운 틀의 저장본. 이 넷은 바른 꼴이다.
 const LOWERED: &str = "미기입 꼴, 비트 1→0";
 const WAS_LOW: &str = "미기입 꼴, 비트는 받을 때부터 0";
@@ -422,6 +428,21 @@ fn only_lowered(was: &[u8], now: &[u8]) -> bool {
     was != now && text(was).replacen("dirty=\"1\"", "dirty=\"0\"", 1) == text(now)
 }
 
+/// 틀 `s` 하나를 채운 저장본에서 누름틀 컨트롤의 바이트가 어떻게 달라졌는가.
+fn marked(o: &[u8], out: &[u8], s: &Slot) -> &'static str {
+    let (Some(was), Some(now)) = (raw_slots(o), raw_slots(out)) else { return "바이트를 읽지 못함" };
+    let dirty = |b: &[u8]| DocEngine::open(b).ok().and_then(|e| Some(click_here(para_at(e.core_for_test(), &s.pos)?.controls.get(s.control)?)?.is_dirty()));
+    let changed: Vec<_> = was.controls.iter().zip(&now.controls).filter(|(a, b)| a != b).collect();
+    match changed[..] {
+        _ if was.controls.len() != now.controls.len() => "틀의 수가 다름",
+        [] if s.state == State::Filled => DONE,
+        [] if dirty(o) == Some(true) => WAS_HIGH,
+        [] => "비트를 세우지 않음",
+        [(a, b)] if s.state != State::Filled && only_lowered(b, a) && dirty(out) == Some(true) => RAISED,
+        _ => "다른 컨트롤이 바뀜",
+    }
+}
+
 /// 해 본 것 하나: (무엇, 답).
 type Row = (&'static str, String);
 
@@ -531,7 +552,7 @@ fn empty_them(o: &[u8], full: &[Slot], bytes: &mut Others) -> Vec<Row> {
 }
 
 fn is_good(answer: &str) -> bool {
-    [DONE, LOWERED, WAS_LOW, NO_GUIDE, HOLDS, AS_WAS, MEASURED].contains(&answer)
+    [DONE, LOWERED, WAS_LOW, NO_GUIDE, HOLDS, AS_WAS, MEASURED, RAISED, WAS_HIGH].contains(&answer)
 }
 
 /// 시나리오 하나. 첫 답은 고친 저장본까지, 둘째 답은 되돌린(비운) 저장본.
@@ -554,7 +575,9 @@ fn attempt(o: &[u8], s: &Slot, scenario: usize) -> Vec<Row> {
             }
             let want = format!("{old}가나");
             let inside = value(e.core_for_test(), s) == Some(want.clone());
+            let mut mark = None;
             let saved = save(&mut e).and_then(|out| {
+                mark = Some(("표지", marked(o, &out, s).to_string()));
                 let again = DocEngine::open(&out).map_err(|_| "못 엶".to_string())?;
                 match value(again.core_for_test(), s) == Some(want) {
                     true => Ok(()),
@@ -566,6 +589,9 @@ fn attempt(o: &[u8], s: &Slot, scenario: usize) -> Vec<Row> {
                 ("저장", word(saved)),
                 ("되돌림", word(undone(&mut e, o))),
             ]
+            .into_iter()
+            .chain(mark)
+            .collect()
         }
         1 => {
             for t in ["ㄱ", "가", ""] {
@@ -593,6 +619,21 @@ fn attempt(o: &[u8], s: &Slot, scenario: usize) -> Vec<Row> {
             });
             out.push(("되돌림", word(undone(&mut e, o))));
             out
+        }
+        LIKE_GUIDE => {
+            let guide = click_here(&para_at(e.core_for_test(), &s.pos).expect("문단").controls[s.control]).and_then(|f| Some(f.guide_residue.as_ref()?.text.clone()));
+            let guide = guide.expect("안내문");
+            if let Err(why) = run(&mut e, 0, put(s.span.0, &guide)) {
+                return vec![("치기", why)];
+            }
+            let saved = save(&mut e).and_then(|out| {
+                let again = DocEngine::open(&out).map_err(|_| "못 엶".to_string())?;
+                match value(again.core_for_test(), s) == Some(guide) {
+                    true => Ok(()),
+                    false => Err("저장본에 값이 없음".into()),
+                }
+            });
+            vec![("저장", word(saved)), ("되돌림", word(undone(&mut e, o)))]
         }
         _ => {
             if s.span.0 == 0 || s.state != State::Guide {
@@ -696,8 +737,12 @@ fn run_doc(o: Vec<u8>, count_only: bool, until: Instant) -> DocResult {
         r.tries.extend(got.into_iter().map(|(what, answer)| (State::Filled, k, what, answer)));
     }
     for s in pick(open, if only_empty { State::Filled } else { State::Guide }) {
-        let own = |k: &usize| if *k == 4 { s.state == State::Filled } else { !only_empty };
-        for k in (0..PER_SLOT).filter(own) {
+        let own = |k: &usize| match *k {
+            4 => s.state == State::Filled,
+            LIKE_GUIDE => !only_empty && s.state == State::Guide,
+            _ => !only_empty,
+        };
+        for k in (0..PER_SLOT).chain([LIKE_GUIDE]).filter(own) {
             if Instant::now() > until {
                 r.cut = true;
                 return r;

@@ -314,6 +314,8 @@ pub(crate) fn keeping(
 pub(crate) struct ReceivedLooks {
     runs: Vec<(TextPos, Content, Vec<CharShapeRef>)>,
     bare: Bare,
+    /// 글이 들었는데 "고쳤음" 비트가 0인 틀이 받을 때 있었는가. 그런 문서에는 비트를 세우지 않는다: 손대지 않은 틀까지 바뀐다.
+    unmarked: bool,
 }
 
 /// 받을 때부터 안내문 글 없이 비어 있던 틀들의 (번호, 명령). 이런 틀은 저장할 때도 받은 꼴 그대로 둔다.
@@ -331,6 +333,7 @@ impl ReceivedLooks {
                 }
                 let bare = slots(p).filter(|(r, f)| is_empty(r) && guide(f).is_none());
                 bares.extend(bare.map(|(_, f)| (f.field_id, f.command.clone())));
+                all.unmarked |= unmarked_in(p).next().is_some() && reaches(core, at);
             });
         }
         all.bare = Bare(Arc::new(bares));
@@ -392,7 +395,8 @@ fn guided(p: &Paragraph) -> bool {
 /// 내보내는 동안 누름틀 문단에 받은 글자 모양 구간을 되돌려 두는 보호자. 놓을 때 모형을 되돌린다(실패·패닉에도).
 ///
 /// 받을 때 값이 들어 있었는데 지금은 빈 틀은 한/글의 미기입 꼴로 내보낸다: 안내문을 글로 담고 "고쳤음" 비트(15)를 내린다. 화면은 그런
-/// 틀에도 안내문을 그리므로 그러지 않으면 저장본이 화면과 다르다. 비트를 내린 필드는 병합이 따로 살핀다(`preserve/slot_bit.rs`).
+/// 틀에도 안내문을 그리므로 그러지 않으면 저장본이 화면과 다르다. 거꾸로 채운 틀은 그 비트를 세워 내보낸다: 그러지 않으면 안내문과 똑같은
+/// 값을 다시 열 때 안내문으로 읽는다. 비트가 바뀐 필드는 병합이 따로 살핀다(`preserve/slot_bit.rs`).
 ///
 /// 되돌리거나 비워서 받은 내용이 된 문단은 받은 구간 그대로, 아직 고친 채인 문단은 채우지 않은 안내문의 모양만 되살린다. 편집마다
 /// 고치지 않고 모든 저장이 지나는 여기서 한 번 고친다. 고칠 것이 없으면 `document_mut`을 부르지 않는다(`save::TagsHidden`과 같은 까닭).
@@ -403,11 +407,19 @@ pub(crate) struct GuideLooks<'a> {
     saved: Vec<(TextPos, Vec<CharShapeRef>)>,
     /// 안내문을 담은 빈 틀(컨트롤 순번)과 그 전의 속성과 안내문.
     emptied: Vec<(TextPos, usize, u32, Option<GuideResidue>)>,
+    /// 비트를 세운 채운 틀(컨트롤 순번).
+    marked: Vec<(TextPos, usize)>,
 }
 
 impl<'a> GuideLooks<'a> {
     pub(crate) fn new(core: &'a mut DocumentCore, received: &ReceivedLooks) -> GuideLooks<'a> {
-        let mut guard = GuideLooks { core, saved: Vec::new(), emptied: Vec::new() };
+        let mut guard = GuideLooks { core, saved: Vec::new(), emptied: Vec::new(), marked: Vec::new() };
+        for (at, slot) in if received.unmarked { Vec::new() } else { unmarked(guard.core) } {
+            if let Ok(Some(Control::Field(f))) = look::paragraph_mut(guard.core, &at).map(|p| p.controls.get_mut(slot)) {
+                f.properties |= DIRTY;
+                guard.marked.push((at, slot));
+            }
+        }
         for (at, slot, guide) in emptied(guard.core, received) {
             if let Ok(Some(Control::Field(f))) = look::paragraph_mut(guard.core, &at).map(|p| p.controls.get_mut(slot)) {
                 let was = (f.properties, f.guide_residue.replace(guide));
@@ -591,6 +603,20 @@ fn emptied(core: &DocumentCore, received: &ReceivedLooks) -> Vec<(TextPos, usize
     out
 }
 
+/// 글이 들었는데 "고쳤음" 비트가 0인 틀(컨트롤 순번)들. 개체나 다른 틀을 품은 것은 빼고, 친 글이 드는 자리([`reaches`])만 본다.
+fn unmarked(core: &DocumentCore) -> Vec<(TextPos, usize)> {
+    let mut out = Vec::new();
+    for (s, section) in core.document().sections.iter().enumerate().filter(|(_, s)| s.raw_stream.is_none()) {
+        each_para(&section.paragraphs, s, &mut |at, p| out.extend(unmarked_in(p).map(|slot| (at.clone(), slot))));
+    }
+    out.retain(|(at, _)| reaches(core, at));
+    out
+}
+
+fn unmarked_in(p: &Paragraph) -> impl Iterator<Item = usize> + '_ {
+    slots(p).filter(|(r, f)| !is_empty(r) && r.inner_slot_count == 0 && !f.is_dirty()).map(|(r, _)| r.control_idx)
+}
+
 /// 저장이 이 문단의 줄 배치를 빼고 내보내는가([`LinesOut`]).
 pub(super) fn leaves_lines_out(p: &Paragraph, bare: &Bare) -> bool {
     emptied_in(p, bare).next().is_some()
@@ -655,6 +681,11 @@ impl Drop for GuideLooks<'_> {
         for (at, old) in self.saved.drain(..) {
             if let Ok(p) = look::paragraph_mut(self.core, &at) {
                 p.char_shapes = old;
+            }
+        }
+        for (at, slot) in self.marked.drain(..) {
+            if let Ok(Some(Control::Field(f))) = look::paragraph_mut(self.core, &at).map(|p| p.controls.get_mut(slot)) {
+                f.properties &= !DIRTY;
             }
         }
         for (at, slot, properties, guide) in self.emptied.drain(..) {
