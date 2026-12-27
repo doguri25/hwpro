@@ -105,6 +105,19 @@ jobs:
           fi
           pnpm tauri build --bundles deb ${args[@]+"${args[@]}"}
 
+      # 설치 파일 크기(PRD: 30MB 이하). 게시하는 deb는 여기서도 본다(22.04·24.04 둘 다).
+      - name: deb 크기 확인(30,000,000바이트 이하)
+        run: |
+          set -euo pipefail
+          for deb in target/release/bundle/deb/*.deb; do
+            size=$(stat -c %s -- "$deb")
+            echo "- deb 크기(우분투 ${{ matrix.ubuntu }}): $size 바이트(한도 30000000)" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$size" -gt 30000000 ]; then
+              echo "::error::deb가 30MB를 넘습니다: $size 바이트"
+              exit 1
+            fi
+          done
+
       # 비밀 값은 환경 변수로만 넘긴다(명령 인자·출력 없음). 키가 없으면 SHA256SUMS만 만든다.
       - name: SHA256SUMS 만들기, GPG 키가 있으면 서명
         env:
@@ -284,7 +297,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # 설치 파일 크기(PRD: 30MB 이하). deb는 scripts/check-deb.sh가 CI에서 본다.
+      # 설치 파일 크기(PRD: 30MB 이하). deb는 위 linux 작업과 CI의 scripts/check-deb.sh가 본다.
       - name: dmg 크기 확인(30,000,000바이트 이하)
         run: |
           set -euo pipefail
