@@ -321,15 +321,15 @@ impl UndoStack {
         let (was, first, last) = (&top.items.last()?.caret, &new.items.first()?.forward, &new.items.last()?.caret);
         let start = edit::start_pos(first);
         // 다른 데서 쓰다가 돌아와 앞 글자의 모양으로 이은 것이면 그 뒤도 그 모양을 잇는다.
-        let erases = matches!(first, EditCmd::DeleteRange { .. } | EditCmd::DropNote { .. });
+        let erases = matches!(first, EditCmd::DeleteRange { .. } | EditCmd::DropNote { .. } | EditCmd::DropEndnote { .. });
         let kept = start != look.at || erases || top.stays();
         if !kept || !new.items.iter().enumerate().all(|(k, a)| look.survives(k, &a.forward)) {
             return None;
         }
         // 번호 뒤에서 나누는 것(화면의 `behindNote`)은 빈칸을 지우며 끝나지만 커서는 새 문단에 있다.
         let splits = new.items.iter().any(|a| matches!(a.forward, EditCmd::SplitParagraph { .. }));
-        // 그 자리에 단 각주를 이어 쓰는 것은 떠난 것이 아니다. 머리말이나 표 칸, 다른 각주로 간 것은 떠난 것이다.
-        let makes = matches!(first, EditCmd::MakeNote { .. }) && start == look.at;
+        // 그 자리에 단 각주나 미주를 이어 쓰는 것은 떠난 것이 아니다. 머리말이나 표 칸, 다른 각주로 간 것은 떠난 것이다.
+        let makes = matches!(first, EditCmd::MakeNote { .. } | EditCmd::MakeEndnote { .. }) && start == look.at;
         let writes = look.hung(was).is_some_and(|c| [&start, last].iter().all(|p| look.hung(p) == Some(c)));
         let stays = (*last == look.at && !splits) || (top.stays() && (makes || writes));
         Some(Carry { look: look.clone(), stays })

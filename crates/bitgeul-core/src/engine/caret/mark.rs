@@ -1,8 +1,8 @@
-//! 본문과 표 칸(한 겹)의 각주 번호의 앞뒤(두 번째 바퀴 N6 ②, docs/dev/M5-글자리-넓히기.md 12절).
+//! 본문과 표 칸(한 겹)의 각주 번호, 본문의 미주 번호의 앞뒤(두 번째 바퀴 N6 ②, docs/dev/M5-글자리-넓히기.md 12절).
 //!
-//! 번호는 글자로 세지 않아 번호 바로 앞과 바로 뒤의 `TextPos`가 같다. 뒤에 섰는지는 그 각주의 컨트롤 순번(`Caret.after`)으로 따로
+//! 번호는 글자로 세지 않아 번호 바로 앞과 바로 뒤의 `TextPos`가 같다. 뒤에 섰는지는 그것의 컨트롤 순번(`Caret.after`)으로 따로
 //! 적는다. 여기서 번호 뒤 커서의 네모를 재고, 이동과 누르기의 답에 앞뒤를 붙인다. `move_caret`은 예전처럼 `pos`만 본다.
-//! 미주의 번호와 더 깊은 칸의 각주에는 앞뒤를 두지 않는다.
+//! 칸에 달린 미주와 더 깊은 칸의 각주에는 앞뒤를 두지 않는다. rhwp는 미주의 번호도 `FootnoteMarker`로 그린다.
 
 use rhwp::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
 
@@ -36,7 +36,7 @@ fn same_row(a: &CaretRect, b: &CaretRect) -> bool {
 }
 
 impl DocEngine {
-    /// `pos`에 달린 각주 번호들(차례대로). 그려지지 않은 것은 뺀다.
+    /// `pos`에 달린 각주와 미주의 번호들(차례대로). 그려지지 않은 것은 뺀다.
     fn marks(&mut self, pos: &TextPos) -> Vec<Mark> {
         let notes = notes_at(&self.core, pos);
         if notes.is_empty() {

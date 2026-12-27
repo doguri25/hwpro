@@ -1,4 +1,4 @@
-//! 각주 번호 심기(두 번째 바퀴 N6 ②, docs/dev/M5-글자리-넓히기.md 12절).
+//! 각주·미주 번호 심기(두 번째 바퀴 N6 ②, docs/dev/M5-글자리-넓히기.md 12절과 19절).
 //!
 //! 각주를 넣거나 지우면 뒤 각주의 번호가 하나씩 밀린다. 번호는 파일에 값으로 적혀 있어(한/글은 다시 세지만 다른 읽개는 그 값을
 //! 보인다) 손대지 않은 문단의 번호도 새로 적어야 한다. 규칙은 하나다: **손대지 않은 원본 단위에서 각주의 번호 칸만 R1의 값으로
@@ -6,7 +6,10 @@
 //!
 //! **번호 칸.** 각주 하나에 머리 칸 하나와, 각주 글 안의 각주 번호 필드마다 칸 하나다. hwp는 CTRL_HEADER `fn  ` 몸 4..8(u32)과
 //! 그 안 CTRL_HEADER `atno`(속성 아래 네 비트 = 1) 몸 8..10(u16), hwpx는 `footNote@number`와 그 안
-//! `autoNum[numType="FOOTNOTE"]@num`이다. 미주의 번호는 칸이 아니다.
+//! `autoNum[numType="FOOTNOTE"]@num`이다. 미주의 번호는 각주의 칸이 아니다.
+//!
+//! **미주.** 각주와 따로 세므로 칸도 판정도 따로다(`NoteGates`). 칸은 CTRL_HEADER `en  `와 `atno`(속성 아래 네 비트 = 2),
+//! `endNote@number`와 `autoNum[numType="ENDNOTE"]@num`이다. 다시 매긴 종류의 칸만 되돌리고 심는다.
 //!
 //! **받는 조건.** 편집 지도가 번호를 다시 매겼다고 적은 구역(`EditJournal::renoted`)에서만, 그 단위의 R1 칸 수 = R0' 칸 수일 때 한다.
 //! 병합은 R1의 칸을 R0' 값으로 되돌린 것(`back`)을 예전 규칙에 넣어 조각을 고르고(그러므로 "번호를 비우면 R0' = R1"이 아닌
@@ -19,12 +22,14 @@
 //!
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(색인 대신 `get`).
 
+use std::borrow::Borrow;
 use std::ops::Range;
 
 use super::hwpx::{attr_spans, local, scan_tags, TagKind};
 use super::records::{parse_recs, TAG_CTRL_HEADER};
+use crate::engine::journal::{EditJournal, NoteKind};
 
-/// 번호 칸 하나: 각주의 머리 칸인가, 값의 자리, 값.
+/// 번호 칸 하나: 각주(미주)의 머리 칸인가, 값의 자리, 값.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Slot {
     head: bool,
@@ -32,7 +37,7 @@ pub(super) struct Slot {
     value: u32,
 }
 
-/// 구역 하나의 각주 번호 판정(기준을 만들 때 정한다).
+/// 구역 하나의 각주(미주) 번호 판정(기준을 만들 때 정한다).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NoteGate {
     /// 번호를 다시 매겨도 저장이 받는다.
@@ -41,7 +46,30 @@ pub struct NoteGate {
     pub(super) was: Vec<Vec<u32>>,
 }
 
-/// 형식마다 번호 칸을 찾고 적는 법.
+/// 구역 하나의 각주 판정과 미주 판정.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NoteGates {
+    foot: NoteGate,
+    end: NoteGate,
+}
+
+impl NoteGates {
+    pub fn of(&self, kind: NoteKind) -> &NoteGate {
+        match kind {
+            NoteKind::Foot => &self.foot,
+            NoteKind::End => &self.end,
+        }
+    }
+
+    pub(crate) fn of_mut(&mut self, kind: NoteKind) -> &mut NoteGate {
+        match kind {
+            NoteKind::Foot => &mut self.foot,
+            NoteKind::End => &mut self.end,
+        }
+    }
+}
+
+/// 형식과 종류마다 번호 칸을 찾고 적는 법.
 pub(super) trait Numbers {
     type Buf: ?Sized;
     type Own;
@@ -84,22 +112,108 @@ pub(super) fn back<N: Numbers>(r: &N::Buf, was: Option<&Vec<u32>>) -> Option<(N:
     Some((own, N::slots(r)?.into_iter().map(|s| s.value).collect()))
 }
 
+/// 형식 하나의 각주와 미주.
+pub(super) trait Format {
+    type Foot: Numbers;
+    type End: Numbers<Buf = Buf<Self>, Own = Own<Self>>;
+}
+
+type Buf<F> = <<F as Format>::Foot as Numbers>::Buf;
+type Own<F> = <<F as Format>::Foot as Numbers>::Own;
+
+/// 단위 하나에서 종류마다 심을 R1의 번호들.
+pub(super) type Planted = Vec<(NoteKind, Vec<u32>)>;
+
+/// 구역 하나의 두 판정(`gate`).
+pub(super) fn gates<'a, F: Format>(units: impl Iterator<Item = (&'a Buf<F>, &'a Buf<F>)> + Clone) -> NoteGates
+where
+    Buf<F>: 'a,
+{
+    NoteGates { foot: gate::<F::Foot>(units.clone()), end: gate::<F::End>(units) }
+}
+
+/// 구역에서 번호를 다시 매긴 종류들. 그 가운데 저장이 받지 않는 것이 있으면 그 이름이 `Err`다.
+pub(super) fn renoted(journal: &EditJournal, section: u32, gates: Option<&NoteGates>) -> Result<Vec<NoteKind>, &'static str> {
+    let kinds: Vec<_> = [NoteKind::Foot, NoteKind::End].into_iter().filter(|k| journal.renoted(section, *k)).collect();
+    match kinds.iter().find(|k| !gates.is_some_and(|g| g.of(**k).ok)) {
+        Some(k) => Err(misfit(*k)),
+        None => Ok(kinds),
+    }
+}
+
+/// 번호를 심을 수 없을 때의 까닭(`InnerConflict::why`).
+fn misfit(kind: NoteKind) -> &'static str {
+    match kind {
+        NoteKind::Foot => "각주 번호",
+        NoteKind::End => "미주 번호",
+    }
+}
+
+/// 원본 단위 `oi`와 짝인 R1 단위에서 `kinds`의 번호를 R0' 것으로 되돌린 것(`back`)과 심을 번호들. 되돌릴 것이 없으면 `None`이다.
+pub(super) fn all_back<F: Format>(r: &Buf<F>, gates: Option<&NoteGates>, kinds: &[NoteKind], oi: u32) -> Option<(Own<F>, Planted)>
+where
+    Own<F>: Borrow<Buf<F>>,
+{
+    let mut done: Option<(Own<F>, Planted)> = None;
+    for &kind in kinds {
+        let was = gates.and_then(|g| g.of(kind).was.get(oi as usize));
+        let now = done.as_ref().map_or(r, |(u, _)| u.borrow());
+        let next = match kind {
+            NoteKind::Foot => back::<F::Foot>(now, was),
+            NoteKind::End => back::<F::End>(now, was),
+        };
+        if let Some((u, v)) = next {
+            let mut planted = done.map_or(Vec::new(), |(_, v)| v);
+            planted.push((kind, v));
+            done = Some((u, planted));
+        }
+    }
+    done
+}
+
+/// 고른 조각에 `all_back`이 빼 둔 번호를 심는다. 칸이 맞지 않으면 그 종류의 이름이 `Err`다.
+pub(super) fn plant<F: Format>(mut u: Own<F>, numbers: &Planted) -> Result<Own<F>, &'static str>
+where
+    Own<F>: Borrow<Buf<F>>,
+{
+    for (kind, v) in numbers {
+        let set = match kind {
+            NoteKind::Foot => F::Foot::set(u.borrow(), v),
+            NoteKind::End => F::End::set(u.borrow(), v),
+        };
+        u = set.ok_or(misfit(*kind))?;
+    }
+    Ok(u)
+}
+
 // ---- hwp ----
 
-const NOTE_ID: &[u8] = b"  nf";
 const FIELD_ID: &[u8] = b"onta";
-/// 번호 필드의 종류(속성의 아래 네 비트) 가운데 각주.
-const FIELD_NOTE: u8 = 1;
 
-pub(super) struct Hwp;
+/// hwp의 각주(`END`면 미주) 번호.
+pub(super) struct HwpNums<const END: bool>;
+pub(super) type Hwp = HwpNums<false>;
 
-impl Numbers for Hwp {
+pub(super) struct HwpNotes;
+
+impl Format for HwpNotes {
+    type Foot = Hwp;
+    type End = HwpNums<true>;
+}
+
+impl<const END: bool> HwpNums<END> {
+    const NOTE_ID: &[u8] = if END { b"  ne" } else { b"  nf" };
+    /// 번호 필드의 종류(속성의 아래 네 비트).
+    const FIELD_NOTE: u8 = if END { 2 } else { 1 };
+}
+
+impl<const END: bool> Numbers for HwpNums<END> {
     type Buf = [u8];
     type Own = Vec<u8>;
 
     fn slots(u: &[u8]) -> Option<Vec<Slot>> {
         let mut out = Vec::new();
-        // 지금 들어 있는 각주의 수준.
+        // 지금 들어 있는 각주(미주)의 수준.
         let mut note: Option<u16> = None;
         for r in parse_recs(u).ok()? {
             if note.is_some_and(|n| r.level <= n) {
@@ -109,11 +223,11 @@ impl Numbers for Hwp {
                 continue;
             }
             let body = u.get(r.body..r.end)?;
-            if body.starts_with(NOTE_ID) {
+            if body.starts_with(Self::NOTE_ID) {
                 let v = body.get(4..8)?;
                 note = Some(r.level);
                 out.push(Slot { head: true, at: r.body + 4..r.body + 8, value: u32::from_le_bytes([v[0], v[1], v[2], v[3]]) });
-            } else if note.is_some() && body.starts_with(FIELD_ID) && body.get(4)? & 0xF == FIELD_NOTE {
+            } else if note.is_some() && body.starts_with(FIELD_ID) && body.get(4)? & 0xF == Self::FIELD_NOTE {
                 let v = body.get(8..10)?;
                 out.push(Slot { head: false, at: r.body + 8..r.body + 10, value: u32::from(u16::from_le_bytes([v[0], v[1]])) });
             }
@@ -133,9 +247,23 @@ impl Numbers for Hwp {
 
 // ---- hwpx ----
 
-pub(super) struct Hwpx;
+/// hwpx의 각주(`END`면 미주) 번호.
+pub(super) struct HwpxNums<const END: bool>;
+pub(super) type Hwpx = HwpxNums<false>;
 
-impl Numbers for Hwpx {
+pub(super) struct HwpxNotes;
+
+impl Format for HwpxNotes {
+    type Foot = Hwpx;
+    type End = HwpxNums<true>;
+}
+
+impl<const END: bool> HwpxNums<END> {
+    const NOTE: &str = if END { "endNote" } else { "footNote" };
+    const FIELD_NOTE: &str = if END { "ENDNOTE" } else { "FOOTNOTE" };
+}
+
+impl<const END: bool> Numbers for HwpxNums<END> {
     type Buf = str;
     type Own = String;
 
@@ -145,7 +273,7 @@ impl Numbers for Hwpx {
         for t in scan_tags(u).ok()? {
             let name = local(t.name(u));
             let (head, attr) = match name {
-                "footNote" => {
+                _ if name == Self::NOTE => {
                     inside = t.kind == TagKind::Open;
                     (true, "number")
                 }
@@ -157,7 +285,7 @@ impl Numbers for Hwpx {
             }
             let attrs = attr_spans(u, &t);
             let find = |k: &str| attrs.iter().find(|(n, _)| u.get(n.clone()) == Some(k)).map(|(_, v)| v.clone());
-            if !head && find("numType").and_then(|v| u.get(v)) != Some("FOOTNOTE") {
+            if !head && find("numType").and_then(|v| u.get(v)) != Some(Self::FIELD_NOTE) {
                 continue;
             }
             let at = find(attr)?;
@@ -231,6 +359,35 @@ mod tests {
         assert_eq!(Hwpx::set(&u, &[10, 10]).unwrap(), x(10, 10));
         assert_eq!(Hwpx::set(&u, &[10, 10, 1]), None);
         assert_eq!(Hwpx::slots(&u.replace(r#"number="9""#, r#"number="09""#)), None);
+    }
+
+    /// 두 종류의 번호를 함께 바꾼 단위는 저마다 자기 칸만 되돌리고 심는다.
+    #[test]
+    fn each_kind_moves_its_own_numbers() {
+        type End = HwpNums<true>;
+        let u = hwp(3, 3, 8);
+        assert_eq!(End::slots(&u).unwrap().iter().map(|s| (s.head, s.value)).collect::<Vec<_>>(), [(true, 8), (false, 8)]);
+        assert_eq!(End::set(&u, &[9, 9]).unwrap(), hwp(3, 3, 9));
+        let gates = gates::<HwpNotes>([(&u[..], &u[..])].into_iter());
+        assert!(gates.of(NoteKind::Foot).ok && gates.of(NoteKind::End).ok);
+        // 미주만 어긋난 원본: 각주의 판정은 그대로다.
+        let odd = hwp(3, 3, 9);
+        let apart = super::gates::<HwpNotes>([(&u[..], &odd[..])].into_iter());
+        assert!(apart.of(NoteKind::Foot).ok && !apart.of(NoteKind::End).ok);
+
+        let (both, r) = ([NoteKind::Foot, NoteKind::End], hwp(4, 4, 9));
+        let (back, v) = all_back::<HwpNotes>(&r, Some(&gates), &both, 0).unwrap();
+        assert_eq!(back, u);
+        assert_eq!(plant::<HwpNotes>(back, &v).unwrap(), r);
+        let (back, v) = all_back::<HwpNotes>(&r, Some(&gates), &[NoteKind::End], 0).unwrap();
+        assert_eq!(back, hwp(4, 4, 8), "다시 매기지 않은 각주의 번호는 되돌리지 않는다");
+        assert_eq!(v, [(NoteKind::End, vec![9, 9])]);
+        assert_eq!(all_back::<HwpNotes>(&r, Some(&gates), &both, 1), None);
+        assert_eq!(plant::<HwpNotes>(rec(66, 0, &[0; 24]), &v), Err("미주 번호"));
+
+        let x = r#"<hp:p><hp:endNote number="8"><hp:autoNum num="8" numType="ENDNOTE"/><hp:autoNum num="3" numType="FOOTNOTE"/></hp:endNote><hp:footNote number="3"/></hp:p>"#;
+        assert_eq!(HwpxNums::<true>::set(x, &[10, 10]).unwrap(), x.replace("\"8\"", "\"10\""));
+        assert_eq!(Hwpx::set(x, &[4]).unwrap(), x.replace("footNote number=\"3\"", "footNote number=\"4\""));
     }
 
     #[test]

@@ -52,9 +52,10 @@ fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         | EditCmd::SplitParagraph { at }
         | EditCmd::PageBreak { at, .. }
         | EditCmd::PasteRich { at, .. }
-        | EditCmd::MakeNote { at, .. } => body(at, at),
-        // 커서가 각주 안이면 `at`은 그 각주를 단 문단이다. 표 칸에 달린 각주는 길이 더 깊다.
-        EditCmd::DropNote { at, control } => {
+        | EditCmd::MakeNote { at, .. }
+        | EditCmd::MakeEndnote { at, .. } => body(at, at),
+        // 커서가 각주나 미주 안이면 `at`은 그것을 단 문단이다. 표 칸에 달린 각주는 길이 더 깊다.
+        EditCmd::DropNote { at, control } | EditCmd::DropEndnote { at, control } => {
             let on_body = at.cell.is_empty() || control.is_none() && at.cell.len() == 1;
             on_body.then_some((at.section, at.para, at.para))
         }

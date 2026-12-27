@@ -258,12 +258,16 @@ export type EditCmd =
   | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
   | { kind: 'TableDelete'; table: TableRef }
   | ZoneCmd
-  // ---- N6 각주 (`MakeNote`·`DropNote`는 `docEdit`의 cmds에 혼자 온다) ----
+  // ---- N6 각주와 미주 (넣기·지우기는 `docEdit`의 cmds에 혼자 온다) ----
   /** 본문이나 표 칸의 커서 자리에 각주를 하나 넣는다. 답의 커서가 그 번호 바로 뒤다(`zone` 붙음). `after`는 `Caret.after`. */
   | { kind: 'MakeNote'; at: TextPos; after?: number }
+  /** 본문의 커서 자리에 미주를 하나 넣는다. `MakeNote`와 같다. 표 칸에는 넣지 못한다. */
+  | { kind: 'MakeEndnote'; at: TextPos; after?: number }
   /** 각주 하나를 통째로 지운다. `at`이 각주 안이면 그 각주, 본문이나 표 칸이면 거기 달린 각주 `control`. */
   | { kind: 'DropNote'; at: TextPos; control?: number }
-  /** `at`에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다(`InsertText`는 늘 번호 앞에 넣는다). */
+  /** 미주 하나를 통째로 지운다. `DropNote`와 같고, 각주를 가리키면 BAD_POSITION이다(`DropNote`가 미주를 가리켜도 같다). */
+  | { kind: 'DropEndnote'; at: TextPos; control?: number }
+  /** `at`에 달린 각주나 미주 `control`의 번호 바로 뒤에 글을 넣는다(`InsertText`는 늘 번호 앞에 넣는다). */
   | { kind: 'InsertTextAfter'; at: TextPos; control: number; text: string };
 /** 머리말·꼬리말 만들기와 정리(N5 ④). 저마다 `docEdit`의 cmds에 혼자 온다(`InsertZoneField`는 글 명령과 섞어도 된다). */
 export type ZoneCmd =
@@ -286,14 +290,16 @@ export type EndnoteShut = 'place' | 'layout' | 'object' | 'locked';
 export interface Caret { pos: TextPos; rect: CaretRect | null;
   /** 커서가 머리말·꼬리말·각주·미주·글상자(그 안의 표 칸도) 안이면 그 종류. 본문과 표 칸이면 없다. */
   zone?: CaretZone;
-  /** 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(컨트롤 순번). 번호는 글자로 세지 않아 `pos`는 앞뒤가 같다. 앞이면 없다. */
+  /** 커서가 이 자리에 달린 각주나 미주 번호의 뒤에 섰으면 그것(컨트롤 순번). 번호는 글자로 세지 않아 `pos`는 앞뒤가 같다. 앞이면 없다. */
   after?: number;
   /** `docHit`의 답에만: 누른 미주의 글을 고칠 수 없는 까닭. `zone`이 없으면 들어가지 못해 `pos`는 본문의 그 번호 자리다. */
   shut?: EndnoteShut }
 /** `docCaret`의 답: 네모에 자리의 종류를 붙인 것. 본문과 표 칸이면 `zone`이 없다. */
 export interface CaretAt extends CaretRect { zone?: CaretZone;
   /** 여기에 치면 누름틀 안에 든다. */
-  slot?: true }
+  slot?: true;
+  /** 물은 `after`의 번호가 미주의 것이다. */
+  endnote?: true }
 export type MarginKind = 'header' | 'footer';
 /** `docZone`의 답(N5): 그 쪽의 머리말(꼬리말)과 들어갈 자리. 있으면 핵심부가 이 쪽을 기억해, 같은 머리말 자리를 다시 물으면 이 쪽의
  * 네모를 준다. 본문·표 칸의 자리를 물으면(누르기·커서·선택·이동) 잊는다. */
@@ -455,6 +461,8 @@ export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: numbe
   zone?: CaretZone; after?: number }
 /** 각주를 넣거나 지울 수 없는 까닭: 자리(칸 안의 표·글상자·머리말 따위, 각주를 적지 않는 형식), 잠긴 문단, 번호를 다르게 매긴 문서. */
 export type NoNote = 'place' | 'locked' | 'numbers';
+/** 미주를 넣거나 지울 수 없는 까닭. `layout`은 미주의 글도 고칠 수 없는 문서다(구역이 여럿이거나 단 너비가 서로 다르다). */
+export type NoEndnote = NoNote | 'layout';
 export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | 'NOT_PRESERVABLE';
 export interface Editability { editable: boolean; reason: NotEditableReason | null }
 export type SaveReason = 'READ_ONLY' | 'CHANGED_ON_DISK' | 'TEMP_FOLDER' | 'MISSING' | 'NO_LOCATION'
@@ -526,6 +534,8 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   strike?: boolean; code?: boolean;
   /** 범위의 첫 자리에 각주를 넣을 수 없는 까닭. 넣을 수 있으면 없다. */
   noNote?: NoNote;
+  /** 범위의 첫 자리에 미주를 넣을 수 없는 까닭. 넣을 수 있으면 없다. */
+  noEndnote?: NoEndnote;
   /** 커서가 형광펜을 칠한 글의 안(가장자리는 아니다)에 있으면 그 문단에서 같은 색으로 이어진 글자 `[처음, 끝)`. */
   shadeRun?: [number, number];
   /** 범위(커서면 그 앞뒤 글자)에 한컴에서 칠한 형광펜이 있다. 지키기만 하고 지우지 못한다. */
@@ -691,6 +701,7 @@ const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
 const NO_NOTES: readonly string[] = ['place', 'locked', 'numbers'] satisfies NoNote[];
+const NO_ENDNOTES: readonly string[] = [...NO_NOTES, 'layout'];
 const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote', 'endnote', 'textBox'] satisfies CaretZone[];
 const ENDNOTE_SHUTS: readonly string[] = ['place', 'layout', 'object', 'locked'] satisfies EndnoteShut[];
 const MARGIN_KINDS: readonly unknown[] = ['header', 'footer'] satisfies MarginKind[];
@@ -961,11 +972,12 @@ function isBlockKind(v: unknown): v is BlockKind {
 export function isFormatState(v: unknown): v is FormatState {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code', 'noNote', 'shadeRun', 'penMark', 'noStyle'].filter((k) => k in v)]) &&
+    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code', 'noNote', 'noEndnote', 'shadeRun', 'penMark', 'noStyle'].filter((k) => k in v)]) &&
     (!('block' in v) || isBlockKind(v.block)) &&
     (!('strike' in v) || isBool(v.strike)) &&
     (!('code' in v) || isBool(v.code)) &&
     (v.noNote === undefined || NO_NOTES.includes(v.noNote as string)) &&
+    (v.noEndnote === undefined || NO_ENDNOTES.includes(v.noEndnote as string)) &&
     (!('shadeRun' in v) || (Array.isArray(v.shadeRun) && v.shadeRun.length === 2 && v.shadeRun.every(isUint))) &&
     (!('penMark' in v) || v.penMark === true) &&
     (!('noStyle' in v) || v.noStyle === true) &&
@@ -1069,8 +1081,10 @@ export function isEditCmd(v: unknown): v is EditCmd {
     case 'InsertZoneField':
       return hasExactKeys(v, ['kind', 'at', 'field']) && isTextPos(v.at) && (v.field === 'page' || v.field === 'pages');
     case 'MakeNote':
+    case 'MakeEndnote':
       return hasExactKeys(v, ['kind', 'at', ...given(v, ['after'])]) && isTextPos(v.at) && isAfterKey(v);
     case 'DropNote':
+    case 'DropEndnote':
       return hasExactKeys(v, ['kind', 'at', ...given(v, ['control'])]) && isTextPos(v.at) && (v.control === undefined || isUint(v.control));
     case 'InsertTextAfter':
       return hasExactKeys(v, ['kind', 'at', 'control', 'text']) && isTextPos(v.at) && isUint(v.control) && isStr(v.text);
@@ -1188,7 +1202,7 @@ const isAfterKey = (v: Rec): boolean => v.after === undefined || isUint(v.after)
 const isZoneKey = (v: Rec): boolean => v.zone === undefined || CARET_ZONES.includes(v.zone as string);
 
 export function isCaretAt(v: unknown): v is CaretAt {
-  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height', ...given(v, ['zone', 'slot'])]) && isRectVals(v) && isZoneKey(v) && (v.slot === undefined || v.slot === true);
+  return isRec(v) && hasExactKeys(v, ['page', 'x', 'y', 'height', ...given(v, ['zone', 'slot', 'endnote'])]) && isRectVals(v) && isZoneKey(v) && [v.slot, v.endnote].every((k) => k === undefined || k === true);
 }
 
 export function isCaret(v: unknown): v is Caret {

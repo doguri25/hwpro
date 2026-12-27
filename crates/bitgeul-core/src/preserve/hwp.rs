@@ -24,7 +24,7 @@ use super::records::{
     LINE_COUNT_AT, TAG_CTRL_HEADER, TAG_DOCUMENT_PROPERTIES, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::locks::{open_heads, open_notes, root_lock};
-use super::note_num::{self, NoteGate, Numbers};
+use super::note_num::{self, HwpNotes, NoteGates};
 use super::page_def::{self, PageVals};
 use super::tree::{hwp_tree, Node};
 use super::{
@@ -142,7 +142,7 @@ pub(crate) fn capture(
             .collect();
         let tagged = tags.contains(&Sha256::digest(&ob).into());
         out.pages.push(page_def::hwp_gate(&pairs, !tagged));
-        out.notes.push(note_num::gate::<note_num::Hwp>(uo.iter().zip(&ur).map(|(u, v)| (&ob[u.start..u.end], &b[v.start..v.end]))));
+        out.notes.push(note_num::gates::<HwpNotes>(uo.iter().zip(&ur).map(|(u, v)| (&ob[u.start..u.end], &b[v.start..v.end]))));
         out.sections.push(hashes);
         out.locks.push(locks);
         out.paras.push(paras);
@@ -395,8 +395,8 @@ struct Base<'a> {
     strip_synth: bool,
     /// R0'의 용지 값(`page_def`). 읽지 못했으면 `None`: 용지가 바뀐 것을 알 수 없으므로 예전 규칙만 쓴다.
     page: Option<PageVals>,
-    /// R0'의 각주 번호(`note_num`).
-    notes: Option<&'a NoteGate>,
+    /// R0'의 각주·미주 번호(`note_num`).
+    notes: Option<&'a NoteGates>,
 }
 
 /// 구역 스트림 하나 병합. 편집 지도가 `None`(손대지 않은 구역)이면 항등 지도로 본다.
@@ -447,12 +447,9 @@ fn merge_section(
     let r_page = ur.first().and_then(|u| page_def::hwp_vals(&r[u.start..u.end]));
     let wide = journal.refolded(section)
         || matches!((base.page, r_page), (Some(b), Some(v)) if b.body_width() != v.body_width());
-    // 각주를 넣거나 지워 번호를 다시 매긴 구역인가(`note_num`).
-    let renoted = journal.renoted(section);
-    let misfit = PreserveError::InnerConflict { section, why: "각주 번호" };
-    if renoted && !base.notes.is_some_and(|g| g.ok) {
-        return Err(misfit);
-    }
+    // 각주나 미주를 넣거나 지워 다시 매긴 번호의 종류들(`note_num`).
+    let misfit = |why| PreserveError::InnerConflict { section, why };
+    let renoted = note_num::renoted(journal, section, base.notes).map_err(misfit)?;
     let mut used = vec![false; uo.len()];
     // 받은 본문의 최상위 문단에 줄 배치가 하나도 없는가("없던 줄").
     let bare = base.strip_synth && !parse_recs(o)?.iter().any(|r| r.tag == TAG_PARA_LINE_SEG && r.level == 1);
@@ -462,9 +459,9 @@ fn merge_section(
     let pairs = map.iter().copied().enumerate().chain(tail);
     for (i, o_idx) in pairs {
         let mut r_unit = slice(r, &ur[i]);
-        // R1의 각주 번호를 R0' 것으로 되돌려 놓고 고른 뒤, 고른 조각에 R1의 번호를 심는다.
+        // R1의 번호를 R0' 것으로 되돌려 놓고 고른 뒤, 고른 조각에 R1의 번호를 심는다.
         let mut numbers = None;
-        if let Some((back, v)) = o_idx.filter(|_| renoted).and_then(|oi| note_num::back::<note_num::Hwp>(&r_unit, base.notes?.was.get(oi as usize))) {
+        if let Some((back, v)) = o_idx.and_then(|oi| note_num::all_back::<HwpNotes>(&r_unit, base.notes, &renoted, oi)) {
             (r_unit, numbers) = (back, Some(v));
         }
         // 원본에서 온 조각이면 `from_o`.
@@ -556,7 +553,7 @@ fn merge_section(
             }
         }
         if let Some(v) = numbers {
-            let p = note_num::Hwp::set(&picked, &v).ok_or(misfit.clone())?;
+            let p = note_num::plant::<HwpNotes>(picked.clone(), &v).map_err(misfit)?;
             report.renumbered += u32::from(from_o && p != picked);
             picked = p;
         }

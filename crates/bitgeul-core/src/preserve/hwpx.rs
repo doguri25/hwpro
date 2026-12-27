@@ -35,7 +35,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use super::hwpx_header::augment_header;
 use super::locks::{open_ends, open_heads, open_notes, root_lock};
-use super::note_num::{self, NoteGate, Numbers};
+use super::note_num::{self, HwpxNotes, NoteGates};
 use super::page_def::{self, PageVals};
 use super::tree::{hwpx_tree, Item, Node};
 use super::{
@@ -843,7 +843,7 @@ pub(crate) fn capture(
             .map(|((a, b), l)| (&ox[a.clone()], &rx[b.clone()], matches!(l, UnitLock::Open)))
             .collect();
         out.pages.push(page_def::hwpx_gate(&pairs));
-        out.notes.push(note_num::gate::<note_num::Hwpx>(uo.iter().zip(&ur).map(|(a, b)| (&ox[a.clone()], &rx[b.clone()]))));
+        out.notes.push(note_num::gates::<HwpxNotes>(uo.iter().zip(&ur).map(|(a, b)| (&ox[a.clone()], &rx[b.clone()]))));
         out.sections.push(hashes);
         out.paras.push(uo.len());
         out.locks.push(locks);
@@ -1352,13 +1352,13 @@ struct Side<'a> {
     pfx: &'a str,
 }
 
-/// 구역 하나의 기준: R0' 단위 해시, O 단위 잠금, R0'의 용지 값(`page_def`. 읽지 못했으면 `None`이고 예전 규칙만 쓴다), R0'의 각주
-/// 번호(`note_num`).
+/// 구역 하나의 기준: R0' 단위 해시, O 단위 잠금, R0'의 용지 값(`page_def`. 읽지 못했으면 `None`이고 예전 규칙만 쓴다), R0'의
+/// 각주·미주 번호(`note_num`).
 struct Base<'a> {
     hashes: &'a [UnitHash],
     locks: &'a [UnitLock],
     page: Option<PageVals>,
-    notes: Option<&'a NoteGate>,
+    notes: Option<&'a NoteGates>,
 }
 
 /// 구역 XML 하나 병합. `map`이 `None`이면 항등 지도.
@@ -1420,19 +1420,16 @@ fn merge_section(
     let r_page = page_def::hwpx_vals(&r.x[ur[0].clone()]);
     let wide = journal.refolded(section)
         || matches!((base.page, r_page), (Some(b), Some(v)) if b.body_width() != v.body_width());
-    // 각주를 넣거나 지워 번호를 다시 매긴 구역인가(`note_num`).
-    let renoted = journal.renoted(section);
-    let misfit = PreserveError::InnerConflict { section, why: "각주 번호" };
-    if renoted && !base.notes.is_some_and(|g| g.ok) {
-        return Err(misfit);
-    }
+    // 각주나 미주를 넣거나 지워 다시 매긴 번호의 종류들(`note_num`).
+    let misfit = |why| PreserveError::InnerConflict { section, why };
+    let renoted = note_num::renoted(journal, section, base.notes).map_err(misfit)?;
     let mut used = vec![false; uo.len()];
     let mut out = String::with_capacity(o.x.len().max(r.x.len()));
     out.push_str(&o.x[..uo[0].start]);
     for (i, m) in map.iter().enumerate() {
         let r_unit = &r.x[ur[i].clone()];
-        // R1의 각주 번호를 R0' 것으로 되돌려 놓고 고른 뒤, 고른 조각에 R1의 번호를 심는다.
-        let back = m.filter(|_| renoted).and_then(|oi| note_num::back::<note_num::Hwpx>(r_unit, base.notes?.was.get(oi as usize)));
+        // R1의 번호를 R0' 것으로 되돌려 놓고 고른 뒤, 고른 조각에 R1의 번호를 심는다.
+        let back = m.and_then(|oi| note_num::all_back::<HwpxNotes>(r_unit, base.notes, &renoted, oi));
         let r_unit = back.as_ref().map_or(r_unit, |(u, _)| u.as_str());
         let mut from_o = false;
         let mut piece: String = match m {
@@ -1518,7 +1515,7 @@ fn merge_section(
             }
         }
         if let Some((_, v)) = &back {
-            let p = note_num::Hwpx::set(&piece, v).ok_or(misfit.clone())?;
+            let p = note_num::plant::<HwpxNotes>(piece.clone(), v).map_err(misfit)?;
             report.renumbered += u32::from(from_o && p != piece);
             piece = p;
         }

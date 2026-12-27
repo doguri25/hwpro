@@ -111,6 +111,8 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::InsertZoneField { at, .. }
         | EditCmd::MakeNote { at, .. }
         | EditCmd::DropNote { at, .. }
+        | EditCmd::MakeEndnote { at, .. }
+        | EditCmd::DropEndnote { at, .. }
         | EditCmd::InsertTextAfter { at, .. }
         | EditCmd::PasteRich { at, .. }
         | EditCmd::InsertPicture { at, .. } => vec![at.clone()],
@@ -170,6 +172,8 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::InsertZoneField { at, .. }
         | EditCmd::MakeNote { at, .. }
         | EditCmd::DropNote { at, .. }
+        | EditCmd::MakeEndnote { at, .. }
+        | EditCmd::DropEndnote { at, .. }
         | EditCmd::InsertTextAfter { at, .. }
         | EditCmd::PasteRich { at, .. }
         | EditCmd::InsertPicture { at, .. } => at.clone(),
@@ -235,7 +239,9 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::HideOnFirst { .. }
         | EditCmd::InsertZoneField { .. }
         | EditCmd::MakeNote { .. }
-        | EditCmd::DropNote { .. } => false,
+        | EditCmd::DropNote { .. }
+        | EditCmd::MakeEndnote { .. }
+        | EditCmd::DropEndnote { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
         EditCmd::PasteFormat { .. }
         | EditCmd::FormatChars { .. }
@@ -301,8 +307,13 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         EditCmd::PageBreak { at, .. } => super::page_break::precheck(at)?,
         EditCmd::SetPageNumber { pos, style, .. } => super::page_number::precheck(*pos, *style)?,
         EditCmd::SetPage { .. } => super::page_setup::precheck(cmd)?,
-        // 각주는 본문과 본문 표의 칸에만 넣는다. 지우기가 가리키는 각주는 `note_make::validate`가 본다.
-        EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } | EditCmd::MakeNote { .. } | EditCmd::DropNote { .. } => {}
+        // 각주는 본문과 본문 표의 칸에만, 미주는 본문에만 넣는다. 지우기가 가리키는 것은 `note_make::validate`가 본다.
+        EditCmd::MakeZone { .. }
+        | EditCmd::HideOnFirst { .. }
+        | EditCmd::MakeNote { .. }
+        | EditCmd::DropNote { .. }
+        | EditCmd::MakeEndnote { .. }
+        | EditCmd::DropEndnote { .. } => {}
         // 머리말·꼬리말을 가리켜야 한다. 정말 그것인지는 `zone::check`와 실행 직전 검사가 본다.
         EditCmd::DropZone { at } | EditCmd::SplitOddEven { at, .. } | EditCmd::InsertZoneField { at, .. } => {
             if at.cell.is_empty() {
@@ -636,7 +647,9 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         | EditCmd::HideOnFirst { .. }
         | EditCmd::InsertZoneField { .. }
         | EditCmd::MakeNote { .. }
-        | EditCmd::DropNote { .. } => Err(EngineError::bad_position()),
+        | EditCmd::DropNote { .. }
+        | EditCmd::MakeEndnote { .. }
+        | EditCmd::DropEndnote { .. } => Err(EngineError::bad_position()),
         // 그림 명령은 `picture::exec_cmd`가 실행한다(그림 표가 있어야 한다). 여기로 오지 않는다.
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())

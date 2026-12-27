@@ -10,7 +10,7 @@
 //! 항등으로 본다. 칸 지도는 구역 지도와 같은 길로(`snapshot`·`restore`) 되살아난다.
 //!
 //! 본문을 새 폭으로 다시 접은 구역(`mark_refolded`, 두 번째 바퀴 N3)도 적는다. 폭을 바꿨다가 처음 폭으로 되돌려 놓으면 용지
-//! 값만 봐서는 줄 배치가 바뀐 것을 알 수 없기 때문이다. 각주를 넣거나 지워 번호를 다시 매긴 구역(`mark_renoted`, N6 ②)도 적는다.
+//! 값만 봐서는 줄 배치가 바뀐 것을 알 수 없기 때문이다. 각주나 미주를 넣거나 지워 번호를 다시 매긴 구역(`mark_renoted`, N6 ②)도 적는다.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,8 +84,8 @@ pub struct EditJournal {
     refolded: BTreeSet<u32>,
     /// 글자 모양에 마크다운 표시(`engine/marks.rs`)를 적는 문서인가. 지을 때 한 번 정하고 되돌리지 않는다.
     marked: bool,
-    /// 각주를 넣거나 지워 각주 번호를 다시 매긴 구역.
-    renoted: BTreeSet<u32>,
+    /// 각주나 미주를 넣거나 지워 그 번호를 다시 매긴 구역.
+    renoted: BTreeSet<(u32, NoteKind)>,
     /// 지금 요청에서 되돌리려고 잡아 둔 것과, 처음부터 무엇을 잡을 것인가(`engine/hold.rs`). 지도가 아니라 배치 하나 동안만 쓰는
     /// 값이다.
     held: Hold,
@@ -106,6 +106,13 @@ pub struct EditJournal {
     pub(super) grown: BTreeMap<GrownKey, Grown>,
 }
 
+/// 번호가 달린 글의 종류. 각주와 미주는 번호를 따로 센다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NoteKind {
+    Foot,
+    End,
+}
+
 /// 원본의 구역, 최상위 문단, 칸 길과 줄 수.
 type Unlined = (u32, u32, Vec<CellStep>, usize);
 
@@ -117,8 +124,8 @@ pub struct JournalSnapshot {
     lists: Vec<(ListKey, ListMap)>,
     /// 그 구역들 가운데 다시 접은 구역.
     refolded: Vec<u32>,
-    /// 그 구역들 가운데 각주 번호를 다시 매긴 구역.
-    renoted: Vec<u32>,
+    /// 그 구역들 가운데 번호를 다시 매긴 구역과 그 종류.
+    renoted: Vec<(u32, NoteKind)>,
     seam: Option<Box<Seam>>,
     /// 그 구역들의 늘인 표.
     grown: Vec<(GrownKey, Grown)>,
@@ -211,15 +218,15 @@ impl EditJournal {
         self.refolded.iter().copied().collect()
     }
 
-    /// 각주를 넣거나 지워 이 구역의 각주 번호를 다시 매겼다. `touch`한 구역에만 부른다.
-    pub fn mark_renoted(&mut self, section: u32) {
-        self.renoted.insert(section);
+    /// 각주(미주)를 넣거나 지워 이 구역의 각주(미주) 번호를 다시 매겼다. `touch`한 구역에만 부른다.
+    pub fn mark_renoted(&mut self, section: u32, kind: NoteKind) {
+        self.renoted.insert((section, kind));
     }
 
-    /// 각주를 넣거나 지워 구역의 각주 번호를 다시 매긴 적이 있는가(되돌리면 아니다). 저장은 이런 구역에서만 원본의 번호 칸을 새로
-    /// 심는다(`preserve::note_num`).
-    pub fn renoted(&self, section: u32) -> bool {
-        self.renoted.contains(&section)
+    /// 각주(미주)를 넣거나 지워 구역의 그 번호를 다시 매긴 적이 있는가(되돌리면 아니다). 저장은 이런 구역에서만, 그 종류의 번호 칸만 원본에
+    /// 새로 심는다(`preserve::note_num`).
+    pub fn renoted(&self, section: u32, kind: NoteKind) -> bool {
+        self.renoted.contains(&(section, kind))
     }
 
     /// 문단 `para`를 나눴다: `para + 1` 자리에 새 문단(None)을 끼운다.
@@ -286,7 +293,7 @@ impl EditJournal {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let refolded = entries.iter().map(|(e, _)| *e).filter(|e| self.refolded.contains(e)).collect();
-        let renoted = entries.iter().map(|(e, _)| *e).filter(|e| self.renoted.contains(e)).collect();
+        let renoted = self.renoted.iter().filter(|(s, _)| entries.iter().any(|(e, _)| e == s)).copied().collect();
         let grown = self.grown.iter().filter(|(k, _)| entries.iter().any(|(e, _)| *e == k.0)).map(|(k, v)| (*k, *v)).collect();
         JournalSnapshot { entries, lists, refolded, renoted, grown, seam: self.seam.clone() }
     }
@@ -297,7 +304,7 @@ impl EditJournal {
             *self.slot(*section) = map.clone();
             self.lists.retain(|k, _| k.section != *section);
             self.refolded.remove(section);
-            self.renoted.remove(section);
+            self.renoted.retain(|(s, _)| s != section);
             self.grown.retain(|k, _| k.0 != *section);
         }
         self.refolded.extend(&s.refolded);

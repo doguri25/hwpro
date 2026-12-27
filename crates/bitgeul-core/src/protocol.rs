@@ -940,9 +940,24 @@ pub enum EditCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         control: Option<u32>,
     },
-    /// `at`(본문이나 칸)에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다. 번호는 `offset`에 들지 않아 `InsertText`는 늘 번호 앞에 넣는다.
+    /// `at`(본문이나 칸)에 달린 각주(본문이면 미주도) `control`의 번호 바로 뒤에 글을 넣는다. 번호는 `offset`에 들지 않아 `InsertText`는 늘 번호 앞에 넣는다.
     #[serde(rename_all = "camelCase")]
     InsertTextAfter { at: TextPos, control: u32, text: String },
+    // ---- 미주(본문 문단에 바로) ----
+    /// `at`(본문)의 커서 자리에 미주를 하나 넣는다. 나머지는 `MakeNote`와 같다. 넣을 수 없는 까닭은 `FormatState.no_endnote`가 먼저 말한다.
+    #[serde(rename_all = "camelCase")]
+    MakeEndnote {
+        at: TextPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<u32>,
+    },
+    /// 미주 하나를 통째로 지운다. 나머지는 `DropNote`와 같다.
+    #[serde(rename_all = "camelCase")]
+    DropEndnote {
+        at: TextPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control: Option<u32>,
+    },
 }
 
 /// 각주를 넣거나(본문이나 칸) 지울(각주 안) 수 없는 까닭(`FormatState.no_note`).
@@ -951,6 +966,20 @@ pub enum EditCmd {
 pub enum NoNote {
     /// 칸 안의 표, 다단이 있는 구역의 칸, 머리말·꼬리말 안이다.
     Place,
+    /// 그 문단이 통째로 열려 있지 않다(보기만 하는 문서도).
+    Locked,
+    /// 지금 번호가 우리가 세는 번호와 달라, 넣으면 다른 번호까지 달라진다.
+    Numbers,
+}
+
+/// 미주를 넣거나(본문) 지울(미주 안) 수 없는 까닭(`FormatState.no_endnote`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoEndnote {
+    /// 본문 문단이 아니다(표 칸, 글상자, 머리말·꼬리말, 각주 안).
+    Place,
+    /// 구역이 여럿이거나 미주가 놓이는 단들의 너비가 서로 다른 문서다(`EndnoteShut::Layout`과 같다).
+    Layout,
     /// 그 문단이 통째로 열려 있지 않다(보기만 하는 문서도).
     Locked,
     /// 지금 번호가 우리가 세는 번호와 달라, 넣으면 다른 번호까지 달라진다.
@@ -1252,6 +1281,9 @@ pub struct FormatState {
     /// 범위의 첫 자리에 각주를 넣을(각주 안이면 그 각주를 지울) 수 없는 까닭(N6 ②). 할 수 있으면 json에 키가 없다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_note: Option<NoNote>,
+    /// `no_note`와 같은 물음을 미주에.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_endnote: Option<NoEndnote>,
     /// 커서가 형광펜(글자의 음영)을 칠한 글의 안(가장자리는 아니다)에 있으면 그 문단에서 같은 색으로 이어진 글자 `[처음, 끝)`. 없으면
     /// json에 키가 없다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1872,7 +1904,7 @@ pub struct Caret {
     /// 커서가 머리말·꼬리말·각주·미주·글상자 안이면 그 종류(N5). 본문과 표 칸이면 없고 json에도 적지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<CaretZone>,
-    /// 커서가 이 자리에 달린 각주 번호의 뒤에 섰으면 그 각주(문단의 컨트롤 순번, N6 ②). 번호는 글자로 세지 않아 `pos`만으로는 번호의
+    /// 커서가 이 자리에 달린 각주나 미주 번호의 뒤에 섰으면 그것(문단의 컨트롤 순번, N6 ②). 번호는 글자로 세지 않아 `pos`만으로는 번호의
     /// 앞뒤를 가릴 수 없다. 번호 앞이거나 번호가 없으면 json에 적지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u32>,
@@ -1919,6 +1951,9 @@ pub struct CaretAt {
     /// 여기에 치면 누름틀 안에 드는가. 거짓이면 JSON에 키가 없다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub slot: bool,
+    /// 물은 `after`의 번호가 미주의 것인가(각주면 거짓). 그 번호를 지우는 명령이 둘로 나뉘어 있어 화면이 가린다. 거짓이면 JSON에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub endnote: bool,
 }
 
 /// 쪽의 위 여백(머리말)인가 아래 여백(꼬리말)인가.

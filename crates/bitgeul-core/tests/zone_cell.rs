@@ -790,6 +790,7 @@ fn table_commands_stay_shut() {
             EditCmd::TableCreate { at: p.clone(), rows: 1, cols: 1 },
             EditCmd::ApplyStyle { start: p.clone(), end: p.clone(), style: 0 },
             EditCmd::MakeNote { at: p.clone(), after: None },
+            EditCmd::MakeEndnote { at: p.clone(), after: None },
             EditCmd::DropZone { at: p.clone() },
             EditCmd::SplitOddEven { at: p.clone(), on: true },
         ] {

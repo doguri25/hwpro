@@ -96,7 +96,7 @@ pub use error::{classify_open_error, precheck_format, EngineError};
 #[doc(hidden)]
 pub use format::set_font_addable_for_test;
 use host_row::{Before, Watch};
-pub use journal::{EditJournal, JournalSnapshot};
+pub use journal::{EditJournal, JournalSnapshot, NoteKind};
 #[cfg(feature = "testkit")]
 pub(crate) use zone_make::{into_field, open_slot};
 pub use pages::parse_page_info;
@@ -506,7 +506,7 @@ impl DocEngine {
             return Err(EngineError::new(ErrorCode::BadArgs, "머리말·꼬리말 만들기·지우기·홀짝·감추기는 혼자 와야 함"));
         }
         if cmds.len() > 1 && cmds.iter().any(note_make::is_note_cmd) {
-            return Err(EngineError::new(ErrorCode::BadArgs, "각주 넣기·지우기는 혼자 와야 함"));
+            return Err(EngineError::new(ErrorCode::BadArgs, "각주·미주 넣기·지우기는 혼자 와야 함"));
         }
         for cmd in cmds {
             edit::precheck(cmd)?;
@@ -1235,7 +1235,7 @@ impl DocEngine {
             DocFormat::Hwpx => BaseFormat::Hwpx,
             DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown | DocFormat::Odt => return Err(EngineError::not_editable()),
         };
-        let counts = note_make::counts(&self.core);
+        let counts = [NoteKind::Foot, NoteKind::End].map(|kind| (kind, note_make::counts(&self.core, kind)));
         let r0 = base::capture_r0(&mut self.core, self.format)?;
         // 순번 짝을 지을 모형은 단위 안 병합이 켜졌을 때만 센다(꺼졌으면 `Inner`가 생기지 않으니 헛일이다).
         let model = self.capture_opts.inner.then(|| ModelShape::of(&self.core));
@@ -1245,7 +1245,9 @@ impl DocEngine {
         let mut built = PreserveBase::capture_with(base_format, self.original.clone(), &r0, model.as_ref(), self.capture_opts)
             .map_err(|e| EngineError::edit_failed(format!("저장 기준 만들기: {e}")));
         if let Ok(b) = &mut built {
-            b.notes.iter_mut().zip(counts).for_each(|(g, ok)| g.ok &= ok);
+            for (kind, counts) in counts {
+                b.notes.iter_mut().zip(counts).for_each(|(g, ok)| g.of_mut(kind).ok &= ok);
+            }
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]
@@ -1672,7 +1674,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
     }
     match cmd {
         EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } => one(at, Need::Text),
-        // 각주를 품은 문단이 통째로 열려야 한다: 컨트롤 순번이 밀린다(N6 ②).
+        // 각주나 미주를 품은 문단이 통째로 열려야 한다: 컨트롤 순번이 밀린다(N6 ②).
         _ if note_make::is_note_cmd(cmd) => one(&top_para(&start), Need::Whole),
         EditCmd::SplitParagraph { at } => one(at, Need::Whole),
         EditCmd::ReplaceRange { start, end, .. } => {

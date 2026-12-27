@@ -28,9 +28,9 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::engine::journal::EditJournal;
+use crate::engine::journal::{EditJournal, NoteKind};
 use crate::protocol::CellStep;
-use note_num::NoteGate;
+use note_num::NoteGates;
 use page_def::PageGate;
 use shape_use::OCounts;
 
@@ -87,8 +87,8 @@ pub struct PreserveBase {
     pub o_counts: Option<OCounts>,
     /// 구역마다 R0'의 용지 값과, 용지를 바꿔도 저장이 받는지(두 번째 바퀴 N3, `page_def`).
     pub pages: Vec<PageGate>,
-    /// 구역마다 R0'의 각주 번호와, 번호를 다시 매겨도 저장이 받는지(두 번째 바퀴 N6 ②, `note_num`).
-    pub notes: Vec<NoteGate>,
+    /// 구역마다 R0'의 각주·미주 번호와, 번호를 다시 매겨도 저장이 받는지(두 번째 바퀴 N6 ②, `note_num`).
+    pub notes: Vec<NoteGates>,
 }
 
 impl fmt::Debug for PreserveBase {
@@ -166,9 +166,9 @@ impl PreserveBase {
             .is_some_and(|g| g.vals.is_some() && (g.plant || self.unit_open(section, 0)) && (!width || g.relayout))
     }
 
-    /// 구역 `section`의 각주 번호를 다시 매겨도 저장이 받는가(`note_num`). 모르는 구역은 거짓.
-    pub fn notes_open(&self, section: u32) -> bool {
-        self.notes.get(section as usize).is_some_and(|g| g.ok)
+    /// 구역 `section`의 각주(미주) 번호를 다시 매겨도 저장이 받는가(`note_num`). 모르는 구역은 거짓.
+    pub fn notes_open(&self, section: u32, kind: NoteKind) -> bool {
+        self.notes.get(section as usize).is_some_and(|g| g.of(kind).ok)
     }
 
     /// 구역 `section`의 저장본에 rhwp가 스스로 잰 줄 배치가 남는가(`page_def` "hwp의 표지"). hwpx와 한/글이 쓴 구역은 거짓이다.
@@ -221,7 +221,7 @@ pub(crate) struct Captured {
     pub locks: Vec<Vec<UnitLock>>,
     pub paras: Vec<usize>,
     pub pages: Vec<PageGate>,
-    pub notes: Vec<NoteGate>,
+    pub notes: Vec<NoteGates>,
 }
 
 /// 손대지 않은 문단인데 줄 배치만 달라졌을 때.
@@ -311,7 +311,7 @@ pub struct MergeReport {
     pub planted: u32,
     /// 본문 폭이 바뀐 구역에서 줄 배치를 R1에 맞춘(뺀 것 포함) 원본 단위 수(`page_def`).
     pub relaid: u32,
-    /// 각주 번호만 원본에 심은 단위 수(`note_num`). 위의 셈과 겹쳐 센다.
+    /// 각주·미주 번호만 원본에 심은 단위 수(`note_num`). 위의 셈과 겹쳐 센다.
     pub renumbered: u32,
     /// hwp: 받은 파일에 줄 배치가 없던 문단에 rhwp가 스스로 잰 줄이 생긴 수(`PreserveOptions::drop_new_lines`면 뺀 수).
     pub new_lines: u32,

@@ -14,7 +14,7 @@
 //! 본문 최상위 표의 칸(한 겹)에 달린 각주(15절)도 걸음이 둘이다: `[표 걸음, 각주 걸음]`. 본문 각주와 같은 명령을 받는다. 다단이 있는
 //! 구역의 것은 받지 않는다: rhwp가 그 각주의 줄을 단이 아니라 쪽의 폭으로 잰다.
 //!
-//! 본문 문단에 바로 달린 미주(18절)는 글 명령만 받는다(`zone_edit.rs`, `endnote_lines.rs`, `caret/endnote.rs`). 표 칸과 글상자의
+//! 본문 문단에 바로 달린 미주(18절)는 글 명령(`zone_edit.rs`, `endnote_lines.rs`, `caret/endnote.rs`)과 통째로 지우기(19절)만 받는다. 표 칸과 글상자의
 //! 미주, 구역이 여럿이거나 미주가 놓이는 단들의 너비가 서로 다른 문서의 미주는 받지 않는다(`opens_endnotes`).
 //!
 //! 본문 문단에 바로 붙은 도형의 글상자는 `cell`이 그 도형 안 글상자의 순번(rhwp `textbox_shape_at`: 묶음이면 자식을 깊이 우선으로
@@ -217,8 +217,9 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         EditCmd::DropZone { .. } | EditCmd::SplitOddEven { .. } => matches!(zone, Zone::Header | Zone::Footer),
         // 각주 안에서 그 각주를 통째로 지운다(N6 ②).
         EditCmd::DropNote { .. } => zone.is_footnote(),
-        // 본문과 표 칸에만 넣는다(칸은 `holds_notes`가 가른다).
-        EditCmd::MakeNote { .. } | EditCmd::InsertTextAfter { .. } => false,
+        EditCmd::DropEndnote { .. } => zone == Zone::Endnote,
+        // 본문과 표 칸에만 넣는다(칸은 `holds_notes`가 가르고, 미주는 본문에만 넣는다).
+        EditCmd::MakeNote { .. } | EditCmd::MakeEndnote { .. } | EditCmd::InsertTextAfter { .. } => false,
         // 글 자리가 아니라 쪽과 구역을 가리킨다.
         EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => false,
         // 첫 판에서는 열지 않는다.
@@ -257,11 +258,12 @@ pub(crate) fn check(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineErro
     let host = |r: &PicRef| TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() };
     let target = picture::target_of(cmd).or_else(|| table::table_of(cmd)).map(host);
     let any = matches!(cmd, EditCmd::DropZone { .. });
+    let drops = matches!(cmd, EditCmd::DropNote { .. } | EditCmd::DropEndnote { .. });
     for pos in edit::positions(cmd).iter().chain(target.as_ref()) {
         let (zone, paras) = locate(core, pos)?;
         if !allows(zone, cmd)
             || (!any && zone_edit::is_margin(core, pos) && !zone_edit::is_first(core, pos))
-            || ((zone.is_footnote() || zone == Zone::Endnote) && !matches!(cmd, EditCmd::DropNote { .. }) && touches_object(paras, cmd))
+            || ((zone.is_footnote() || zone == Zone::Endnote) && !drops && touches_object(paras, cmd))
         {
             return Err(EngineError::zone_unsupported());
         }
