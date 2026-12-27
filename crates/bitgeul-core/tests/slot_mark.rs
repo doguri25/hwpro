@@ -34,21 +34,44 @@ fn both(mut doc: DocumentCore) -> [DocEngine; 2] {
     [doc.export_hwp_native(), doc.export_hwpx_native()].map(|o| DocEngine::open(&o.expect("내보내기")).expect("열기"))
 }
 
-/// 문단 `para`의 글자 `from`부터 끝까지, 왼쪽과 오른쪽 4분의 1을 눌러 그 글자의 앞과 뒤로 가는지 본다. 누른 수를 준다.
-fn press(e: &mut DocEngine, para: u32, from: u32) -> usize {
-    let text: Vec<char> = e.core_for_test().document().sections[0].paragraphs[para as usize].text.chars().collect();
-    let mut n = 0;
-    for i in (from..text.len() as u32).filter(|&i| !text[i as usize].is_whitespace()) {
-        let r = e.select(&body(para, i), &body(para, i + 1)).expect("고르기").rects[0];
+/// 화면 그림에서 읽은, 문단 `para`의 글자마다의 (글 자리, 왼쪽, 가운데 높이, 너비). 빈칸은 뺀다.
+fn letters(e: &mut DocEngine, para: u32) -> Vec<(u32, f32, f32, f32)> {
+    let svg = e.render_svg(0).expect("화면");
+    let text = &e.core_for_test().document().sections[0].paragraphs[para as usize].text;
+    let want: Vec<(u32, char)> = (0..).zip(text.chars()).filter(|(_, c)| !c.is_whitespace()).collect();
+    let one = |t: &str| {
+        let (head, rest) = t.split_once('>')?;
+        let num = |key: &str| head.split_once(key)?.1.split('"').next()?.parse::<f32>().ok();
+        (!head.contains("fill=\"#ff0000\"")).then_some((rest.chars().next()?, num("x=\"")?, num(" y=\"")?, num("font-size=\"")?))
+    };
+    let drawn: Vec<_> = svg.split("<text ").skip(1).filter_map(one).collect();
+    let from = drawn.windows(want.len()).position(|w| w.iter().zip(&want).all(|(d, w)| d.0 == w.1)).expect("문단의 그림");
+    let line = &drawn[from..from + want.len()];
+    let width = |i: usize| match (want.get(i + 1), line.get(i + 1)) {
+        (Some(next), Some(b)) if next.0 == want[i].0 + 1 && b.2 == line[i].2 => b.1 - line[i].1,
+        _ => line[i].3 * if want[i].1.is_ascii() { 0.3 } else { 0.9 },
+    };
+    want.iter().zip(line).enumerate().map(|(i, (w, d))| (w.0, d.1, d.2 - d.3 * 0.34, width(i))).collect()
+}
+
+/// 문단 `para`의 글자마다 왼쪽과 오른쪽 4분의 1을 눌러 그 글자의 앞과 뒤로 가는지, 커서가 거기에 서는지 본다. 글자 수를 준다.
+fn press(e: &mut DocEngine, para: u32) -> usize {
+    let all = letters(e, para);
+    for &(i, x, y, w) in &all {
         for (part, to) in [(0.25, i), (0.75, i + 1)] {
-            let c = e.hit(r.page, r.x + r.width * part, r.y + r.height / 2.0).expect("누르기").expect("자리");
+            let c = e.hit(0, x + w * part, y).expect("누르기").expect("자리");
             let rect = c.rect.expect("커서");
             assert_eq!(c.pos, body(para, to), "{i}째 글자");
-            assert!((rect.y - r.y).abs() < 2.0 && (rect.x - (r.x + r.width * (part * 2.0 - 0.5))).abs() < 2.0, "{i}째 글자: {rect:?} {r:?}");
-            n += 1;
+            assert!((rect.y..rect.y + rect.height).contains(&y), "{i}째 글자: {rect:?} {y}");
+            assert!((rect.x - (x + w * (part * 2.0 - 0.5))).abs() < 2.0, "{i}째 글자: {rect:?} {x} {w}");
         }
     }
-    n
+    all.len()
+}
+
+/// 문단 `para`의 글 자리 `at`의 글자.
+fn letter(e: &mut DocEngine, para: u32, at: u32) -> (f32, f32, f32) {
+    letters(e, para).into_iter().find(|l| l.0 == at).map(|l| (l.1, l.2, l.3)).expect("글자")
 }
 
 fn form() -> DocumentCore {
@@ -118,16 +141,16 @@ fn the_text_behind_a_mark_takes_the_press() {
     for mut e in both(doc) {
         assert_eq!(marks(&e.render_svg(0).expect("화면")).len(), 1);
         // 그린 뒤에도, 고쳐서 나무를 새로 지은 뒤에도 같다.
-        assert_eq!(press(&mut e, 3, 0), 18);
+        assert_eq!(press(&mut e, 3), 9);
         e.apply(&[EditCmd::InsertText { at: body(3, 11), text: ".".into() }], 0).expect("넣기");
-        assert_eq!(press(&mut e, 3, 0), 20);
-        let r = e.select(&body(3, 7), &body(3, 8)).expect("고르기").rects[0];
-        let at = e.hit(0, r.x + 1.0, r.y + 2.0).expect("누르기").expect("자리").pos;
+        assert_eq!(press(&mut e, 3), 10);
+        let (x, y, _) = letter(&mut e, 3, 7);
+        let at = e.hit(0, x + 1.0, y).expect("누르기").expect("자리").pos;
         e.apply(&[EditCmd::InsertText { at, text: "꼭 ".into() }], 0).expect("넣기");
         assert_eq!(marks(&e.render_svg(0).expect("화면")).len(), 1, "글이 틀에 들었다");
         // 표지를 누르고 치면 틀에 든다.
-        let r = e.select(&body(3, 4), &body(3, 5)).expect("고르기").rects[0];
-        let at = e.hit(0, r.x - 1.0, r.y + 2.0).expect("누르기").expect("자리").pos;
+        let (x, y, _) = letter(&mut e, 3, 4);
+        let at = e.hit(0, x - 1.0, y).expect("누르기").expect("자리").pos;
         e.apply(&[EditCmd::InsertText { at, text: "오월".into() }], 0).expect("넣기");
         assert_eq!(marks(&e.render_svg(0).expect("화면")), []);
     }
@@ -143,11 +166,84 @@ fn the_paragraph_under_a_dropped_line_takes_the_press() {
     let [mut e, _] = both(doc);
     e.apply(&[EditCmd::InsertText { at: body(3, 4), text: "오월".into() }], 0).expect("채우기");
     assert_eq!(marks(&e.render_svg(0).expect("화면")).len(), 1);
-    assert!(press(&mut e, 4, 0) > 50);
-    let r = e.select(&body(4, 20), &body(4, 21)).expect("고르기").rects[0];
-    let gap = e.hit(0, r.x + 2.0, r.y - 4.0).expect("누르기").expect("자리");
+    assert!(press(&mut e, 4) > 25);
+    let (x, y, _) = letter(&mut e, 4, 20);
+    let gap = e.hit(0, x + 2.0, y - 9.0).expect("누르기").expect("자리");
     assert_eq!(gap.pos, body(4, 20));
-    assert!((gap.rect.expect("커서").y - r.y).abs() < 2.0);
-    let r = e.select(&body(3, 7), &body(3, 8)).expect("고르기").rects[0];
-    assert_eq!(e.hit(0, r.x + r.width + 40.0, r.y + 3.0).expect("누르기").expect("자리").pos, body(3, 8));
+    let rect = gap.rect.expect("커서");
+    assert!((rect.y..rect.y + rect.height).contains(&y));
+    let (x, y, w) = letter(&mut e, 3, 7);
+    assert_eq!(e.hit(0, x + w + 40.0, y).expect("누르기").expect("자리").pos, body(3, 8));
+}
+
+/// 표지마다 그린 자리의 x.
+fn places(svg: &str) -> Vec<f32> {
+    svg.split("data-rhwp-slot=\"").skip(1).filter_map(|s| s.split_once("<path d=\"M")?.1.split_once(' ')?.0.parse().ok()).collect()
+}
+
+/// 마지막 문단 앞에 `text`를 넣고 틀 `slots`(글 자리, 안내문)를 만든 문서.
+fn line(text: &str, slots: &[(u32, &str)]) -> DocumentCore {
+    let mut doc = form();
+    doc.insert_text_native(0, 4, 0, text).expect("글");
+    let len = doc.document().sections[0].paragraphs[4].text.chars().count();
+    doc.delete_text_native(0, 4, text.chars().count(), len - text.chars().count()).expect("지우기");
+    slots.iter().rev().for_each(|(at, guide)| put_slot(&mut doc, &body(4, *at), guide, guide));
+    doc
+}
+
+/// rhwp는 한 줄의 둘째 안내문부터 앞 안내문의 폭만큼 밀어 놓는데 글은 밀지 않는다. 표지는 저마다 제 글 자리에 서고, 거기에 친 글은 그 틀에 든다.
+#[test]
+fn every_mark_on_a_line_stands_at_its_own_slot() {
+    let (a, b, c) = ("시작 날짜를 적으세요", "끝 날짜를 적으세요", "맡은 사람을 적으세요");
+    for (text, slots) in [
+        ("기간: 부터 까지 운영하고 결과를 알린다", vec![(4, a), (7, b)]),
+        // 뒤 글이 짧아, 밀려 놓인 둘째 안내문은 글과 겹치지 않는다.
+        ("기간: 부터 까지", vec![(4, a), (7, b)]),
+        ("기간: 부터 ", vec![(4, a), (7, b)]),
+        ("기간: 부터 까지 이고 담당은 이다", vec![(4, a), (7, b), (17, c)]),
+    ] {
+        for (hwpx, mut e) in both(line(text, &slots)).into_iter().enumerate() {
+            let svg = e.render_svg(0).expect("화면");
+            let own = |svg: &str| marks(svg).into_iter().filter(|m| m.0.starts_with("0/4/")).collect::<Vec<_>>();
+            let want: Vec<_> = slots.iter().map(|(at, guide)| (format!("0/4/{at}"), guide.to_string(), true)).collect();
+            assert_eq!(own(&svg), want, "{text} {hwpx}");
+            assert!(guide(&raw(&e)).contains("끝날짜를적으세요") && !guide(&svg).contains("날짜를"), "{text} {hwpx}");
+            press(&mut e, 4);
+            // 표지를 뒤에서부터 눌러 채운다.
+            let xs = places(&svg);
+            for (i, (at, _)) in slots.iter().enumerate().rev() {
+                let x = xs[xs.len() - slots.len() + i];
+                // 바로 뒤가 글자면 그 글자의 왼쪽, 아니면 앞 글자(빈칸 하나 건너)의 오른쪽 뒤다.
+                let all = letters(&mut e, 4);
+                let near = all.iter().find(|l| l.0 == *at).map(|l| l.1).or_else(|| all.last().map(|l| l.1 + l.3 + 5.0)).expect("글자");
+                assert!((x - near).abs() < 3.0, "{text} {hwpx} {at}: {x} {near}");
+                // Tab으로 가서 선 커서도 거기다.
+                let caret = e.caret_rect(&body(4, *at)).expect("커서").expect("자리");
+                assert!((caret.x - x).abs() < 3.0, "{text} {hwpx} {at}: {x} {caret:?}");
+                let to = e.hit(0, x, all[0].2).expect("누르기").expect("자리").pos;
+                assert_eq!(to, body(4, *at), "{text} {hwpx}");
+                e.apply(&[EditCmd::InsertText { at: to, text: "값".into() }], 0).expect("채우기");
+                assert_eq!(own(&e.render_svg(0).expect("화면")), want[..i], "{text} {hwpx}");
+            }
+        }
+    }
+}
+
+/// 앞의 틀은 제 자리가 있고 뒤의 틀만 겹친다: 앞 안내문이 민 글의 자리에 표지가 선다.
+#[test]
+fn a_mark_follows_the_text_that_was_pushed() {
+    let mut doc = line("기간: 부터 까지 운영한다", &[(4, "시작 날짜"), (7, "끝 날짜")]);
+    let end = doc.document().sections[0].paragraphs[4].text.chars().count();
+    doc.apply_char_format_native(0, 4, 4, end, r#"{"bold":true}"#).expect("굵게");
+    for mut e in both(doc) {
+        let svg = e.render_svg(0).expect("화면");
+        let own: Vec<_> = marks(&svg).into_iter().filter(|m| m.0.starts_with("0/4/")).collect();
+        assert_eq!(own, [("0/4/7".into(), "끝 날짜".into(), true)]);
+        assert!(guide(&svg).contains("시작날짜"));
+        press(&mut e, 4);
+        let (x, y, _) = letter(&mut e, 4, 7);
+        let mark = *places(&svg).last().expect("표지");
+        assert!((mark - x).abs() < 3.0, "{mark} {x}");
+        assert_eq!(e.hit(0, mark, y).expect("누르기").expect("자리").pos, body(4, 7));
+    }
 }

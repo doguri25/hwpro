@@ -697,11 +697,16 @@ impl ParaGlyphs {
         self.ends().and_then(|(_, b)| u32::try_from(b + 1).ok())
     }
 
+    /// 글 자리 `offset` 바로 앞 글자의 오른쪽.
+    pub(super) fn behind(&self, offset: u32) -> Option<Spot> {
+        (offset as usize).checked_sub(1).and_then(|i| self.glyph(i)).map(|g| self.spot(g.x1, g))
+    }
+
     /// 글 자리 `offset`의 커서와, 다른 쪽을 더 볼 필요가 없는지. 줄이 넘어가는 자리는 각주 없는 문단과 같이 앞줄 끝이다.
     pub(super) fn caret(&self, offset: u32) -> Option<(Spot, bool)> {
         let k = offset as usize;
-        if let Some(g) = k.checked_sub(1).and_then(|i| self.glyph(i)) {
-            return Some((self.spot(g.x1, g), true));
+        if let Some(spot) = self.behind(offset) {
+            return Some((spot, true));
         }
         // 앞 글자가 그려지지 않았다(줄 바꿈 글자이거나 앞 쪽에 있다).
         let first = self.ends().map(|(a, _)| a);

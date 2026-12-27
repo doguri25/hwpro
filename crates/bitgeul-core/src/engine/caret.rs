@@ -396,6 +396,12 @@ impl RawHit {
     }
 }
 
+/// 글 자리 `offset`에 빈 틀이 있는가.
+fn on_empty_slot(para: &Paragraph, offset: u32) -> bool {
+    let at = offset as usize;
+    para.field_ranges.iter().any(|r| (r.start_char_idx, r.end_char_idx) == (at, at))
+}
+
 /// 물러선 위아래 이동이 한 쪽 안에서 히트 시험해 보는 최대 횟수.
 const VERTICAL_PROBES: u32 = 6;
 
@@ -510,9 +516,7 @@ impl DocEngine {
     /// rhwp가 고른 `pos`가 빈 누름틀이고 누른 점이 글과 겹쳐 지운 안내문의 자리면(`slot_mark`), 거기에 보이는 글의 자리.
     fn behind_mark(&self, page: u32, (x, y): (f64, f64), pos: &TextPos) -> Option<Caret> {
         let para = container(&self.core, pos).ok()?.get(leaf(pos) as usize)?;
-        let at = pos.offset as usize;
-        let on_slot = para.field_ranges.iter().any(|r| (r.start_char_idx, r.end_char_idx) == (at, at));
-        if !on_slot || !slot_mark::hides(&self.core, page, x, y) {
+        if !on_empty_slot(para, pos.offset) || !slot_mark::hides(&self.core, page, x, y) {
             return None;
         }
         let tree = self.core.build_page_render_tree(page).ok()?;
@@ -641,10 +645,24 @@ impl DocEngine {
     fn geo(&self, pos: &TextPos) -> Result<Option<Geo>, EngineError> {
         para_text(&self.core, pos)?;
         match self.core.native_caret_rect(&to_native(pos)) {
-            Ok(r) => Ok(Some(geo_from_native(&r))),
+            Ok(r) => Ok(Some(self.beside_slot(pos, geo_from_native(&r)))),
             Err(e) if is_bad_input(&e) => Err(EngineError::bad_position()),
             Err(_) => Ok(self.glyph_geo(pos).or_else(|| self.legacy_geo(pos))),
         }
+    }
+
+    /// 빈 틀의 커서는 앞 글자의 오른쪽에 세운다. rhwp는 런의 너비를 글자 수로 나눠 어림해, 빈칸이나 문장부호가 섞인 줄에서는 글자 가운데에 선다.
+    fn beside_slot(&self, pos: &TextPos, mut geo: Geo) -> Geo {
+        let page = geo.rect.page;
+        let spot = || {
+            let para = container(&self.core, pos).ok()?.get(leaf(pos) as usize).filter(|p| on_empty_slot(p, pos.offset))?;
+            let tree = self.core.build_page_render_tree(page).ok()?;
+            ParaGlyphs::read(&tree, page, pos, para)?.behind(pos.offset)
+        };
+        if let Some(x) = spot().filter(|s| (s.rect.y - geo.rect.y).abs() < 2.0).map(|s| s.rect.x) {
+            geo.rect.x = x;
+        }
+        geo
     }
 
     /// `pos`가 놓였을 쪽: 옛 커서 함수가 말하는 쪽(안쪽 표의 칸이면 바깥 칸의 쪽)과 그 앞뒤.

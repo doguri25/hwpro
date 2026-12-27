@@ -7,6 +7,7 @@
 //! 글을 밀면 커서와 고른 자리가 어긋나므로 밀지 않는다. 겹친 줄부터 안내문을 지우고 그 자리에 안내문과 글 자리를 적은 묶음을 둔다. 첫 줄부터
 //! 지웠으면 틀 자리에 표지를 그린다. 커서가 그 자리에 있으면 화면이 안내문을 떠 있는 글로 보인다(`ui/src/lib/slot/slotGuide.ts`).
 
+use rhwp::model::paragraph::Paragraph;
 use rhwp::paint::{GroupKind, LayerNode, LayerNodeKind, PageLayerTree, PaintOp, RenderProfile};
 use rhwp::renderer::layer_renderer::LayerRenderer;
 use rhwp::renderer::render_tree::{BoundingBox, TextRunNode};
@@ -36,11 +37,15 @@ struct Shown<'t> {
     control: usize,
     guide: String,
     pieces: Vec<Piece<'t>>,
+    /// 틀의 글 자리. 첫 줄은 여기서 앞 안내문들의 폭만큼 밀려 있을 수 있다.
+    x: f64,
 }
 
 #[derive(Default)]
 struct Seen<'t> {
     guides: Vec<Piece<'t>>,
+    /// 문단의 글.
+    runs: Vec<(&'t TextRunNode, &'t BoundingBox)>,
     /// 글자들이 놓인 네모.
     text: Vec<BoundingBox>,
 }
@@ -65,14 +70,41 @@ pub(super) fn hides(core: &DocumentCore, page: u32, x: f64, y: f64) -> bool {
     cuts(core, &tree).iter().any(|(s, first)| s.pieces[*first..].iter().any(on))
 }
 
-/// 글과 겹쳐 지우는 안내문들과, 저마다 몇째 줄부터 지우는가.
+/// 글과 겹쳐 지우는 안내문들과, 저마다 몇째 줄부터 지우는가. 첫 줄은 틀의 글 자리로 옮겨 놓고 견주고, 같은 줄의 앞 안내문을 지웠으면 함께 지운다:
+/// 앞 안내문의 폭만큼 떨어진 곳에 저 혼자 남는다.
 fn cuts<'t>(core: &DocumentCore, tree: &'t PageLayerTree) -> Vec<(Shown<'t>, usize)> {
     let mut seen = Seen::default();
     walk(&tree.root, &mut seen);
-    let Seen { guides, text } = seen;
-    let covers = |p: &Piece| p.ink.iter().any(|a| text.iter().any(|b| meets(a, b)));
-    let cut = |s: Shown<'t>| s.pieces.iter().position(covers).map(|first| (s, first));
-    slots_of(core, guides).into_iter().filter_map(cut).collect()
+    let Seen { guides, runs, text } = seen;
+    let mut out: Vec<(Shown, usize)> = Vec::new();
+    for s in slots_of(core, guides, &runs) {
+        let b = s.pieces[0].op.bounds();
+        let covers = |(i, p): (usize, &Piece)| {
+            let by = if i == 0 { s.x - b.x } else { 0.0 };
+            p.ink.iter().any(|a| text.iter().any(|t| meets(&BoundingBox { x: a.x + by, ..*a }, t)))
+        };
+        let follows = out.iter().any(|(o, first)| {
+            let a = o.pieces[0].op.bounds();
+            *first == 0 && host_of(o.pieces[0].run) == host_of(s.pieces[0].run) && (a.y - b.y).abs() < 1.0 && a.x < b.x
+        });
+        let first = if follows { Some(0) } else { s.pieces.iter().enumerate().position(covers) };
+        out.extend(first.map(|first| (s, first)));
+    }
+    out
+}
+
+/// 문단 `p`에서 그 안내문의 줄에 놓인 글 자리 `at`의 x: 앞 글자의 오른쪽. 그 줄에 앞 글자가 없으면 안내문이 놓인 곳이다.
+fn place_of(piece: &Piece, p: &Paragraph, at: usize, runs: &[(&TextRunNode, &BoundingBox)]) -> f64 {
+    let (b, host) = (piece.op.bounds(), host_of(piece.run));
+    let x = |(run, r): &(&TextRunNode, &BoundingBox)| {
+        let (start, n) = (run.char_start?, run.text.chars().count());
+        let i = at.checked_sub(start).filter(|i| (1..=n).contains(i))?;
+        // 앞에 개체가 있으면 시작 자리가 그만큼 밀려 적히기도 한다.
+        p.text.chars().skip(start).take(n).eq(run.text.chars()).then_some(())?;
+        let on_line = (r.y..=r.y + r.height).contains(&(b.y + b.height / 2.0)) && host_of(run) == host;
+        on_line.then(|| edges(run, r.width)).flatten().map(|e| r.x + e[i])
+    };
+    runs.iter().find_map(x).unwrap_or(b.x)
 }
 
 fn walk<'t>(node: &'t LayerNode, out: &mut Seen<'t>) {
@@ -93,6 +125,7 @@ fn walk<'t>(node: &'t LayerNode, out: &mut Seen<'t>) {
                     out.guides.push(Piece { op, run, ink });
                 } else {
                     out.text.extend(ink);
+                    out.runs.push((run, bbox));
                 }
             }
         }
@@ -115,7 +148,7 @@ fn meets(a: &BoundingBox, b: &BoundingBox) -> bool {
 }
 
 /// 안내문의 줄들을 틀마다 위에서부터 모은다. 문단에 그런 안내문의 빈 틀이 없으면(빨간 기울임 번호 따위) 뺀다. 접힌 뒷줄은 첫 줄보다 먼저 온다.
-fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>) -> Vec<Shown<'t>> {
+fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>, runs: &[(&TextRunNode, &BoundingBox)]) -> Vec<Shown<'t>> {
     let mut out: Vec<Shown> = Vec::new();
     let mut folded = Vec::new();
     let here = |s: &Shown, host: &TextPos| TextPos { offset: 0, ..s.at.clone() } == *host;
@@ -127,7 +160,7 @@ fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>) -> Vec<Shown<'t>> {
         match blanks.into_iter().find(|(k, b)| starts(b.guide) && !out.iter().any(|s| here(s, &host) && s.control == *k)) {
             Some((control, b)) => {
                 let at = TextPos { offset: b.start as u32, ..host };
-                out.push(Shown { at, control, guide: b.guide.to_string(), pieces: vec![piece] });
+                out.push(Shown { at, control, guide: b.guide.to_string(), x: place_of(&piece, p, b.start, runs), pieces: vec![piece] });
             }
             None => folded.push((host, piece)),
         }
@@ -175,7 +208,7 @@ fn mark(slot: &Shown, drawn: bool) -> String {
     let shape = drawn.then_some(piece.op.bounds()).map(|b| {
         let size = piece.run.style.font_size;
         // 뒤 글자의 첫 획을 가리지 않게 조금 앞에 둔다.
-        let (x, top, bottom) = (b.x - size * 0.08, b.y + piece.run.baseline - size * RISE, b.y + piece.run.baseline + size * DROP);
+        let (x, top, bottom) = (slot.x - size * 0.08, b.y + piece.run.baseline - size * RISE, b.y + piece.run.baseline + size * DROP);
         let w = (size * 0.16).max(1.5);
         format!(
             "<path d=\"M{x:.2} {top:.2}V{bottom:.2}\" fill=\"none\" stroke=\"{FILL}\" stroke-width=\"1\" stroke-dasharray=\"2 1.5\"/>\
