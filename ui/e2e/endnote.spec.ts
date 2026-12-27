@@ -4,7 +4,7 @@
 // 둘째 쪽까지 이어진다. 긴 미주는 한 글자를 칠 때마다 다시 놓는 데 오래 걸리므로, 치고 저장하고 되돌리는 장면은 짧은 endnote로 본다.
 import type { Page } from '@playwright/test';
 import { WEB_URL } from './env';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, pageGlyph, paperText, pillState, settled, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, pageGlyph, paperText, pillState, settled, test, workCopy, SAVED_PILL } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
 const band = (page: Page) => page.getByTestId('note-band');
@@ -34,7 +34,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(band(page)).toHaveCount(0);
     await page.keyboard.type('Q');
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs[1]).toBe('둘Q째 문단');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     const seen = await flat(page);
     for (let i = 0; i < 6 && (await flat(page)) !== received; i++) {
       await page.keyboard.press('Control+z');
@@ -46,7 +46,7 @@ for (const ext of ['hwp', 'hwpx']) {
       await settled(page);
     }
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs[1]).toBe('둘Q째 문단');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
 
     await openForEdit(page, theme, path);
     await expect.poll(() => flat(page)).toBe(seen);

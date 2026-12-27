@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import type { EditCmd, TextPos } from '../protocol';
 import { HistoryFan, type FanNotice } from './historyFan.svelte';
@@ -304,5 +305,23 @@ describe('HistoryFan', () => {
     expect(fan.open).toBe(false);
     expect(notices).toHaveLength(1);
     expect(notices[0].kind).toBe('text');
+  });
+
+  it.each([1, 2])('축소 그림이 NOT_READY면 그 자리에서 한 번만 더 묻는다(%i번 실패)', async (fails) => {
+    const { fake, fan } = await setup(0 + 1);
+    const real = fake.historyPageSvg.bind(fake);
+    const asked: number[] = [];
+    let left = fails;
+    fake.historyPageSvg = async (id, v, page) => {
+      asked.push(v);
+      if (v === 1 && left-- > 0) throw new BackendError({ code: 'NOT_READY', message: '아직' });
+      return real(id, v, page);
+    };
+    await fan.openFan();
+    await idle(fan);
+    expect(asked.filter((v) => v === 1)).toHaveLength(2);
+    expect(asked[1]).toBe(1);
+    expect(fan.thumbs.has(1)).toBe(fails === 1);
+    expect(fan.thumbs.has(0)).toBe(true);
   });
 });

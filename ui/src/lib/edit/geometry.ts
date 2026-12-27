@@ -59,6 +59,12 @@ export function caretBox(places: PagePlace[], r: CaretRect): { left: number; top
   return { left: s.x, top: s.y, height: r.height * p.scale };
 }
 
+/** 높이 `height`인 것을 보이는 칸(top~top+height) 안에 두는 자리. 이미 안이면 그대로이고, 칸의 크기를 모르면(0) 건드리지 않는다. */
+export function withinView(top: number, height: number, view: { top: number; height: number } | null | undefined): number {
+  if (!view || view.height <= 0) return top;
+  return Math.max(view.top, Math.min(top, view.top + view.height - height));
+}
+
 export function selBoxes(
   places: PagePlace[],
   rects: SelRect[],

@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { APIRequestContext } from '@playwright/test';
 import { FIXTURE_DIR } from './env';
-import { clickGlyph, cmd, editBox, expect, notice, openForEdit, paperText, pillState, settled, test, workCopy } from './fixtures';
+import { clickGlyph, cmd, editBox, expect, notice, openForEdit, paperText, pillState, settled, test, untilPending, workCopy } from './fixtures';
 
 interface Summary {
   docId: string;
@@ -28,8 +28,7 @@ test('md_open_type_save_bytes_local', async ({ page, request, theme }) => {
   // 한 문단("…준비물은 읽은 책 한 권입니다.")의 '권' 뒤에 글을 넣는다.
   await clickGlyph(page, '권');
   await expect(editBox(page)).toBeFocused();
-  await page.keyboard.type('추가');
-  await expect(pillState(page)).toHaveText('고치는 중'); // 고침이 핵심부에 닿은 뒤에 저장을 재촉한다
+  await untilPending(page, () => page.keyboard.type('추가')); // 고침이 핵심부에 닿은 뒤에 저장을 재촉한다
   await cmd(request, 'doc_flush', { docId: await onlyDocId(request) });
   await expect(pillState(page)).toHaveText('저장됨');
 
@@ -72,6 +71,7 @@ test('inline marks show as looks, keys and typed marks write them, and one undo 
   await settled(page); // 같은 문단의 뒤 글자가 밀린 그림에서 누른다
   await clickGlyph(page, '안');
   await page.keyboard.type('전');
+  await expect.poll(() => paperText(page)).toContain('안전내'); // 커서가 놓이기 전에는 미리 보이는 글도 없어 `settled`가 먼저 지나간다
   let want = src.replace('__굵은__', '__굵직은__').replace('[안내]', '[안전내]');
   expect(await saved()).toBe(want);
 

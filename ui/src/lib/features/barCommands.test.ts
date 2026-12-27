@@ -37,6 +37,7 @@ function ctx(over: Partial<FeatureCtx> = {}) {
     isMac: false,
     say: (m) => void said.push(m),
     missed: vi.fn(),
+    unmoved: () => true,
     focusDoc: vi.fn(),
     ...over,
   };

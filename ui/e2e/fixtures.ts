@@ -380,6 +380,33 @@ export const inspectFile = (request: APIRequestContext, path: string) => cmd<Fil
 
 /** 지금 문서 알약의 저장 상태 글. */
 export const pillState = (page: Page) => page.locator('.pill.current .state');
+/** 저장이 끝난 알약 글. 조용해진 뒤에는 글 바뀐 곳 수가 붙거나, 받은 원본과 같으면 `원본 그대로`가 된다. */
+export const SAVED_PILL = /^(저장됨( · 글 바뀐 곳 \d+)?|원본 그대로)$/;
+/**
+ * `act`(글쇠·명령)의 고침이 핵심부에 닿아 알약이 `고치는 중`이 되는 것까지 본다. 그 글은 시험의 조용한 시간이 짧아 잠깐만 떠서,
+ * 몇백 ms마다 묻는 `toHaveText`는 붐비는 기계에서 두 물음 사이에 지나친다. 그래서 `act` 앞에서부터 페이지 안에서 지켜본다.
+ */
+export async function untilPending(page: Page, act: () => Promise<void>): Promise<void> {
+  const seen = page.evaluate(
+    (ms) =>
+      new Promise<boolean>((done) => {
+        const look = () => document.querySelector('.pill.current .state')?.textContent?.trim() === '고치는 중';
+        const watch = new MutationObserver(() => look() && end(true));
+        const late = setTimeout(() => end(false), ms);
+        function end(ok: boolean) {
+          watch.disconnect();
+          clearTimeout(late);
+          done(ok);
+        }
+        watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+        if (look()) end(true);
+      }),
+    15_000,
+  );
+  seen.catch(() => {}); // `act`가 먼저 실패하면 그 까닭을 보인다
+  await act();
+  expect(await seen, '알약이 `고치는 중`이 되는 것을 보지 못했다').toBe(true);
+}
 /** 숨은 입력칸(글쇠·입력기가 들어가는 곳). */
 export const editBox = (page: Page) => page.getByRole('textbox', { name: '문서 편집' });
 /** 알림 줄(고침 거절·보기만 이유 등). */

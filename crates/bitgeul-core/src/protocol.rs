@@ -205,6 +205,11 @@ pub enum ErrorCode {
     AiLimit,
     /// 한 번에 AI에 맡길 수 있는 양을 넘어 보내지 않았음.
     AiTooLong,
+    // 인쇄의 시간 제한
+    /// 프린터 서비스(`lpstat`)가 한도 안에 답하지 않아 목록을 읽지 못함.
+    PrinterSilent,
+    /// `lp`가 한도 안에 답하지 않음: 보냈는지 알 수 없다.
+    PrintUnsure,
     /// 이 문서에서는 AI를 껐음. 아무것도 보내지 않았다.
     AiOff,
     /// AI를 끈 기록이 가득 차서 모든 문서를 막았음.
@@ -215,7 +220,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 84] = [
+    pub const ALL: [ErrorCode; 86] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -297,6 +302,8 @@ impl ErrorCode {
         ErrorCode::SaveRefused,
         ErrorCode::AiLimit,
         ErrorCode::AiTooLong,
+        ErrorCode::PrinterSilent,
+        ErrorCode::PrintUnsure,
         ErrorCode::AiOff,
         ErrorCode::AiOffFull,
         ErrorCode::AiOffUnread,
@@ -386,9 +393,11 @@ impl ErrorCode {
             ErrorCode::SaveRefused => 78,
             ErrorCode::AiLimit => 79,
             ErrorCode::AiTooLong => 80,
-            ErrorCode::AiOff => 81,
-            ErrorCode::AiOffFull => 82,
-            ErrorCode::AiOffUnread => 83,
+            ErrorCode::PrinterSilent => 81,
+            ErrorCode::PrintUnsure => 82,
+            ErrorCode::AiOff => 83,
+            ErrorCode::AiOffFull => 84,
+            ErrorCode::AiOffUnread => 85,
         }
     }
 }
@@ -598,6 +607,8 @@ impl CmdError {
                 "AI 사용 한도에 닿았습니다. 잠시 뒤 다시 해 주세요. 계속되면 Claude 콘솔에서 한도와 잔액을 확인해 주세요."
             }
             ErrorCode::AiTooLong => "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요.",
+            ErrorCode::PrinterSilent => "프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.",
+            ErrorCode::PrintUnsure => "프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.",
             ErrorCode::AiOff => "이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기",
             ErrorCode::AiOffFull => {
                 "AI를 끈 기록이 가득 차서 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
@@ -2464,6 +2475,19 @@ pub struct HistoryDiff {
     pub removed: u32,
     /// 문서 차례, 최대 `DIFF_MAX_MARKS`.
     pub marks: Vec<DiffMark>,
+}
+
+/// 저장 알약의 "글 바뀐 곳" 수(`history_count`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryCount {
+    pub doc_id: DocId,
+    /// 센 때 지금 문서의 수정 번호.
+    pub revision: u64,
+    /// 파일이 받은 원본과 바이트까지 같다.
+    pub same: bool,
+    /// `/바뀐 곳`의 더함·바뀜·지움의 합. 셀 수 없으면(원본 보관 없음·열 수 없음·한도 초과) `null`.
+    pub count: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -5,7 +5,7 @@
   import { samePos, type EditorSession } from './editor.svelte';
   import { clipboardPictures, clipboardText, writeSelection, type Copied } from './clipboard';
   import { editIntent } from './editKeys';
-  import { caretBox, toPage, type PagePlace } from './geometry';
+  import { caretBox, withinView, toPage, type PagePlace } from './geometry';
   import type { PictureSession } from '../picture/pictureSession.svelte';
   import { initialIme, settles, stepIme, type ImeOut, type InputEv } from './imeMachine';
   import type { Intent } from './intentQueue';
@@ -25,6 +25,7 @@
     docId,
     places,
     scroller,
+    view = null,
     isMac,
     focused = $bindable(false),
     pictures = null,
@@ -52,6 +53,8 @@
     places: PagePlace[];
     /** 종이를 누르는 사건을 듣는 스크롤 상자. */
     scroller: HTMLElement | undefined;
+    /** 보이는 칸(스크롤 내용 px). 입력칸은 이 안에 둔다. */
+    view?: { top: number; height: number } | null;
     isMac: boolean;
     /** 입력칸에 초점이 있는가(커서를 보일지 정하는 데 쓴다). */
     focused?: boolean;
@@ -103,6 +106,9 @@
   let footerPress: Extract<ReturnType<PointerTracker['down']>, { kind: 'place' }> | null = null;
 
   const box = $derived(editor.caretRect ? caretBox(places, editor.caretRect) : null);
+  // 조합이 들어오면 웹뷰가 입력칸을 제 손으로 화면에 끌어온다. 커서 자리의 답을 기다리는 동안(`/쪽 3` 바로 뒤) 옛 커서에 두면
+  // 보던 화면이 옛 쪽으로 튄다. 커서를 따라 넘기는 것은 문서 보기가 한다.
+  const boxTop = $derived(withinView(box?.top ?? 0, box?.height ?? 16, view));
   $effect(() => {
     const b = editor.hasSelection ? box : null;
     selectionEnd = b ? { left: b.left, top: b.top, width: 1, height: b.height } : null;
@@ -246,7 +252,8 @@
       const sel = ts.seen(n);
       return sel ? ts.whenTable(sel.table, editor.revision) : Promise.resolve();
     };
-    void ts.comes(editor.inTurn(table, () => ts.asOf(n, () => listen(e, ts.lostAt(n)))));
+    const moves = plain === 'nextCell' || plain === 'prevCell' || plain === 'insertRowBelow' || farKey(e)?.kind === 'move';
+    void ts.comes(editor.inTurn(table, () => ts.asOf(n, () => listen(e, ts.lostAt(n))), { moves }));
     return true;
   }
 
@@ -380,7 +387,7 @@
       if (o.o !== 'paste' && tables?.coming) tables.clear();
     }
     switch (o.o) {
-      case 'compose': editor.dispatch({ kind: 'compose', text: o.text }); break;
+      case 'compose': editor.dispatch({ kind: 'compose', text: o.text, ...(o.erased && { erased: true }) }); break;
       case 'commit':
       case 'type': commits++; editor.dispatch({ kind: 'type', text: o.text }); break;
       case 'paste': if (!cells?.paste({ text: o.text, html: pastedHtml })) editor.dispatch({ kind: 'paste', text: o.text }); break;
@@ -907,7 +914,7 @@
   });
 </script>
 
-<!-- 입력칸 하나가 글쇠·입력기·클립보드를 모두 받는다. 후보 창이 커서 곁에 뜨도록 커서 자리로 옮긴다. -->
+<!-- 입력칸 하나가 글쇠·입력기·클립보드를 모두 받는다. 후보 창이 커서 곁에 뜨도록 커서 자리로 옮긴다(화면 밖이면 가까운 가장자리). -->
 <textarea
   bind:this={ta}
   class="surface"
@@ -918,7 +925,7 @@
   wrap="off"
   rows="1"
   style:left="{box?.left ?? 0}px"
-  style:top="{box?.top ?? 0}px"
+  style:top="{boxTop}px"
   style:height="{box?.height ?? 16}px"
   style:font-size="{(box?.height ?? 16) * 0.75}px"
   onfocus={() => (focused = true)}

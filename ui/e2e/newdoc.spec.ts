@@ -21,9 +21,11 @@ import {
   restart,
   tabs,
   test,
+  untilPending,
   untitledFiles,
   workCopy,
   type Theme,
+  SAVED_PILL,
 } from './fixtures';
 
 const SAVED = '새 문서 · 자동 저장됨';
@@ -78,8 +80,7 @@ async function focusPaper(page: Page): Promise<void> {
  * (그러지 않으면 마지막 글자가 핵심부에 닿기 전에 지나간다).
  */
 async function typeSaved(page: Page, text: string): Promise<void> {
-  await page.keyboard.type(text);
-  await expect(pillState(page)).toHaveText('고치는 중');
+  await untilPending(page, () => page.keyboard.type(text));
   await expect(pillState(page)).toHaveText(SAVED);
 }
 
@@ -289,7 +290,7 @@ test.describe('new document', () => {
     await editBox(page).focus();
     await page.keyboard.press('Control+s');
     await expect(currentTab(page)).toContainText('nd-name-pill-doc.hwpx');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await pillState(page).click();
     await expect(saveCard(page)).toBeVisible();
     await expect(saveCard(page).getByRole('button', { name: '받은 원본으로 되돌리기' })).toHaveCount(0);

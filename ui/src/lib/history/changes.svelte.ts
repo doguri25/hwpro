@@ -12,6 +12,8 @@ export const CHANGES_TEXT = {
   viewOnly: '보기만 되는 문서라 이 앱에서는 고치지 않습니다.',
   notYet: '아직 저장하지 않아 견줄 보관본이 없습니다. 저장하면 견줄 수 있습니다.',
   savedSince: '저장이 끝났습니다. 저장 상태를 다시 누르면 견줍니다.',
+  outside: '이 파일이 밖에서 바뀌었습니다. 불러오면 견줄 수 있습니다',
+  changedOutside: '파일은 밖에서 바뀌었습니다',
   untouched: '연 뒤로 고치지 않았습니다. 견줄 보관본은 아직 없습니다.',
   noOriginal: '받은 원본 보관본이 없어 견줄 수 없습니다.',
   tooMany: '바뀐 곳이 너무 많아 하나씩 짚지 못합니다.',
@@ -31,6 +33,8 @@ export interface ChangesDoc {
   originalKept: boolean;
   revision: number;
   save: SaveState;
+  /** 파일이 밖에서 바뀐 것을 안다: "원본 그대로"라고 하지 않는다. */
+  outside?: boolean;
 }
 
 export class ChangesSession {
@@ -121,12 +125,12 @@ export interface ChangesLines {
 const only = (title: string): ChangesLines => ({ title, note: null, count: 0 });
 
 /** 카드에 적을 글. "원본 그대로"는 저장이 성공한(`saved`) 상태에서만 말한다. */
-export function changesLines(s: ChangesSession, doc: Pick<ChangesDoc, 'revision' | 'save'>): ChangesLines {
+export function changesLines(s: ChangesSession, doc: Pick<ChangesDoc, 'revision' | 'save' | 'outside'>): ChangesLines {
   if (s.busy) return only(CHANGES_TEXT.busy);
   if (s.why !== null) return only(s.why === CHANGES_TEXT.notYet && doc.save.state === 'saved' ? CHANGES_TEXT.savedSince : s.why);
   if (s.untouched !== null) return only(doc.revision > s.untouched || doc.save.state !== 'saved' ? CHANGES_TEXT.stale : CHANGES_TEXT.untouched);
   if (s.identical !== null) {
-    return only(doc.revision > s.identical || doc.save.state !== 'saved' ? CHANGES_TEXT.stale : '원본 그대로');
+    return only(doc.revision > s.identical || doc.save.state !== 'saved' ? CHANGES_TEXT.stale : doc.outside ? CHANGES_TEXT.outside : '원본 그대로');
   }
   const d = s.diff;
   if (!d) return only('');
@@ -141,7 +145,7 @@ export function changesLines(s: ChangesSession, doc: Pick<ChangesDoc, 'revision'
   const title = d.tooMany
     ? CHANGES_TEXT.tooMany
     : n === 0
-      ? saved ? '글은 원본 그대로' : `바뀐 글 없음 · ${tail}`
-      : `글이 바뀐 곳 ${n} · ${saved ? '나머지 글은 원본 그대로' : tail}`;
+      ? saved ? (doc.outside ? CHANGES_TEXT.changedOutside : '글은 원본 그대로') : `바뀐 글 없음 · ${tail}`
+      : `글이 바뀐 곳 ${n} · ${saved ? (doc.outside ? CHANGES_TEXT.changedOutside : '나머지 글은 원본 그대로') : tail}`;
   return { title, note: notInFile + short + CHANGES_TEXT.unseen, count: d.marks.length };
 }

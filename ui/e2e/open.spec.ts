@@ -29,7 +29,7 @@ test('opens four-pages.hwpx and shows page 1', async ({ page, theme, guard }) =>
   await expect(tabs(page).first()).toHaveAttribute('aria-selected', 'true');
   await expect(tabs(page).first()).toContainText('four-pages.hwpx');
   // 지금 문서의 알약에는 저장 상태 글이 따로 달린다(고칠 수 없는 형식이면 "보기만").
-  await expect(page.getByRole('tablist').locator('button.state')).toHaveText(/저장됨|보기만/);
+  await expect(page.getByRole('tablist').locator('button.state')).toHaveText(/저장됨|원본 그대로|보기만/);
   await expect(page.getByTestId('version')).toContainText('빛글');
   // 요청은 화면 서버와 개발 서버로만 나갔다.
   expect(foreignRequests(guard.requests())).toEqual([]);

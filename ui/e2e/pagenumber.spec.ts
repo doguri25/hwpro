@@ -14,6 +14,7 @@ import {
   screenState,
   test,
   workCopy,
+  SAVED_PILL,
 } from './fixtures';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
@@ -74,7 +75,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => tail(page, 0)).toMatch(/[^-]①$/);
     await cell(page, '오른쪽 아래').click();
     await expect(cell(page, '오른쪽 아래')).toHaveAttribute('aria-pressed', 'true');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect((await paperText(page, 0)).match(/①/g)).toHaveLength(1);
 
     // Esc로 닫으면 커서가 있던 자리에 이어 쓴다.
@@ -87,7 +88,7 @@ for (const ext of ['hwp', 'hwpx']) {
 
     // 저장된 파일을 다시 열어도 쪽마다 번호가 있다.
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs[2]).toBe('빛글 시험 1-3');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await openForEdit(page, theme, path);
     await expect.poll(() => tail(page, 0)).toMatch(/①$/);
     await clickFooter(page, 2);
@@ -142,7 +143,7 @@ for (const ext of ['hwp', 'hwpx']) {
     await clickFooter(page, 3);
     await cell(page, '가운데 아래').click();
     await expect.poll(() => tail(page, 3)).toBe('-4-');
-    await expect(pillState(page)).toHaveText('저장됨');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
     await page.keyboard.press('Escape');
     await expect(editBox(page)).toBeFocused();
     const top = () => page.locator('.scroller').evaluate((el) => el.scrollTop);
@@ -208,7 +209,7 @@ for (const look of ['aurora', 'holo'] as const) {
       await shot(page, `tool-${look}`);
       await cell(page, '가운데 아래').click();
       await expect.poll(() => tail(page, 0)).toBe('-1-');
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
       await page.waitForTimeout(700); // 종이가 떠오르는 움직임이 끝난 뒤
       await shot(page, `picked-${look}`);
       await page.keyboard.press('Escape');

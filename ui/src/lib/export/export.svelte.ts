@@ -5,7 +5,7 @@
 import { BackendError } from '../backend';
 import { readStored, writeStored } from '../storage';
 import { COPIES_MAX, COPIES_MIN, EXPORT_TEXT, clampCopies, exportedText, pathsWarning, pdfNameOf, printedText } from './exportText';
-import type { ExportDeps, PdfExported, Printer } from './types';
+import type { ExportDeps, PdfExported, Printer, PrinterDuplex } from './types';
 
 /** 실패를 알림으로 알릴 때 두는 시간(ms). 카드에 이만큼 떠 있었으면 읽은 글이다. */
 const FAILED_MS = 6000;
@@ -135,11 +135,29 @@ function lastPrint(): { printer?: string; duplex?: boolean } {
   }
 }
 
+/** 인쇄를 누른 뒤 양면 지원 답을 기다리는 한도. */
+const DUPLEX_WAIT_MS = 1500;
+
+/** `p`를 `ms`까지만 기다린다. 넘으면 모름. */
+function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((done) => {
+    const timer = setTimeout(() => done(undefined), ms);
+    void p.then((v) => {
+      clearTimeout(timer);
+      done(v);
+    });
+  });
+}
+
 export class PrintCard extends ExportCard {
   printer = $state('');
   /** 부수 칸의 글(숫자만). 보낼 때는 1~99로 맞춘다. */
   copiesText = $state('1');
   duplex = $state(false);
+  /** 물어본 프린터의 양면 지원. 답이 왔을 때 아직 그 프린터를 고르고 있던 것만 담는다. */
+  private answers = $state<Record<string, PrinterDuplex>>({});
+  /** 아직 답을 기다리는 물음. */
+  private readonly asking = new Map<string, Promise<PrinterDuplex | undefined>>();
 
   constructor(
     d: ExportDeps,
@@ -151,6 +169,32 @@ export class PrintCard extends ExportCard {
     const last = lastPrint();
     this.printer = (printers.find((p) => p.name === last.printer) ?? printers.find((p) => p.isDefault) ?? printers[0])?.name ?? '';
     this.duplex = last.duplex === true;
+  }
+
+  /** 고른 프린터 하나의 양면 지원을 묻는다(목록을 읽을 때는 묻지 않는다). 묻지 못하면 모름 그대로. */
+  ask(): void {
+    const printer = this.printer;
+    if (printer === '' || Object.hasOwn(this.answers, printer) || this.asking.has(printer)) return;
+    this.asking.set(
+      printer,
+      this.d.backend.printDuplex(printer).then(
+        (a) => {
+          this.asking.delete(printer);
+          // 떠난 프린터의 답은 담지 않는다(다시 고르면 다시 묻는다).
+          if (this.printer === printer) this.answers = { ...this.answers, [printer]: a };
+          return a;
+        },
+        () => {
+          this.asking.delete(printer);
+          return undefined;
+        },
+      ),
+    );
+  }
+
+  /** 고른 프린터가 양면을 지원하지 않는다고 답했다. 모르면 거짓. */
+  get noDuplex(): boolean {
+    return this.answers[this.printer]?.duplex === false;
   }
 
   get copies(): number {
@@ -178,15 +222,31 @@ export class PrintCard extends ExportCard {
     this.busy = true;
     this.rangeNote = '';
     this.note = '';
+    // 기다리는 사이에 칸을 바꿔도 누른 때의 값으로 보내고, 알리고, 기억한다.
+    const printer = this.printer;
+    const wanted = this.duplex;
     try {
       const copies = this.copies;
       this.copiesText = String(copies);
-      await this.d.backend.docPrint(this.d.docId, this.printer, { range: rangeOf(this.range), copies, duplex: this.duplex });
-      const printer = this.printer;
-      writeStored(PRINT_KEY, JSON.stringify({ printer, duplex: this.duplex }));
+      const range = rangeOf(this.range);
+      let known: PrinterDuplex | undefined = this.answers[printer];
+      // 양면을 끈 채 답보다 먼저 눌렀다: 잠깐만 기다린다(Duplex=None을 말할지 정해야 한다).
+      const asked = this.asking.get(printer);
+      if (!wanted && !known && asked) known = await within(asked, DUPLEX_WAIT_MS);
+      const duplex = wanted && known?.duplex !== false;
+      const duplexNone = !duplex && known?.duplexNone === true;
+      await this.d.backend.docPrint(this.d.docId, printer, { range, copies, duplex, duplexNone });
+      writeStored(PRINT_KEY, JSON.stringify({ printer, duplex: wanted }));
       this.close();
       this.d.say(printedText(printer));
     } catch (e) {
+      // 보냈는지 모른다: 카드를 남기면 Enter로 두 번 찍을 수 있어 닫고 알린다.
+      if (e instanceof BackendError && e.code === 'PRINT_UNSURE') {
+        this.close();
+        // 못 한 일의 길: 다른 문서를 보고 있으면 이름이 붙고, 다음 알림 뒤에도 남는다.
+        this.d.missed(e.message, FAILED_MS);
+        return;
+      }
       this.fail(e, EXPORT_TEXT.printFailed);
     } finally {
       this.busy = false;

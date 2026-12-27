@@ -20,6 +20,8 @@ use crate::protocol::{DiffKind, DiffMark, HistoryDiff, TextPos};
 
 /// 견주기 시간 한도(ms).
 pub(crate) const DIFF_TIME_MS: u64 = 300;
+/// 저장 알약의 수를 문서 작업 스레드에서 세는 시간 한도(ms). 넘으면 수를 말하지 않는다.
+pub(crate) const COUNT_TIME_MS: u64 = 50;
 /// 다른 줄 수(편집 거리) 한도.
 pub(crate) const DIFF_MAX_D: usize = 2_000;
 /// 자리를 재는 띠 수 한도(수는 끝까지 센다).
@@ -243,6 +245,29 @@ fn backtrack(trace: &[Vec<i32>], n: i64, m: i64) -> Vec<Op> {
     ops
 }
 
+/// (더함, 바뀜, 지움)의 문단 수.
+fn tally(changes: &[ParaChange]) -> (u32, u32, u32) {
+    let (mut added, mut changed, mut removed) = (0u32, 0u32, 0u32);
+    for c in changes {
+        let n = match c {
+            ParaChange::Added(_) => &mut added,
+            ParaChange::Changed(_) => &mut changed,
+            ParaChange::Removed { .. } => &mut removed,
+        };
+        *n = n.saturating_add(1);
+    }
+    (added, changed, removed)
+}
+
+/// `diff_engine`의 수(더함·바뀜·지움의 합)만 센다. 자리는 재지 않는다. 글 줄 뽑기까지 `budget` 안에 끝나지 않으면 `None`.
+pub(crate) fn count_engine(engine: &DocEngine, past: &[String], budget: Duration) -> Option<u32> {
+    let started = Instant::now();
+    let now = past_rows(engine);
+    let changes = diff_paras(past, &now, budget.checked_sub(started.elapsed())?)?;
+    let (added, changed, removed) = tally(&changes);
+    Some(added.saturating_add(changed).saturating_add(removed))
+}
+
 /// 지금 문서(작업 스레드의 엔진)와 지난 모습 줄 `past`를 견준다. `doc_id`·`version`은 부른 쪽이 채운다.
 /// 문서를 바꾸지 않는다(수정 번호·되돌리기 기록 그대로).
 pub(crate) fn diff_engine(engine: &mut DocEngine, past: &[String]) -> HistoryDiff {
@@ -264,13 +289,7 @@ pub(crate) fn diff_engine(engine: &mut DocEngine, past: &[String]) -> HistoryDif
         return out;
     };
     drop(now);
-    for c in &changes {
-        match c {
-            ParaChange::Added(_) => out.added = out.added.saturating_add(1),
-            ParaChange::Changed(_) => out.changed = out.changed.saturating_add(1),
-            ParaChange::Removed { .. } => out.removed = out.removed.saturating_add(1),
-        }
-    }
+    (out.added, out.changed, out.removed) = tally(&changes);
     for band in bands(&changes) {
         if out.marks.len() >= DIFF_MAX_MARKS {
             break;

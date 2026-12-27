@@ -120,4 +120,15 @@ describe('바뀐 곳 견주기', () => {
     await s.open(doc());
     expect(lines(s).title).toBe(CHANGES_TEXT.tooMany);
   });
+
+  it('파일이 밖에서 바뀐 것을 알면 "원본 그대로"라고 하지 않는다', async () => {
+    const same = make([entry({ current: true })]).s;
+    await same.open(doc());
+    expect(lines(same, doc({ outside: true })).title).toBe('이 파일이 밖에서 바뀌었습니다. 불러오면 견줄 수 있습니다');
+    for (const [changed, want] of [[0, '파일은 밖에서 바뀌었습니다'], [2, '글이 바뀐 곳 2 · 파일은 밖에서 바뀌었습니다']] as const) {
+      const { s } = make([entry({})], diff({ changed }));
+      await s.open(doc());
+      expect(lines(s, doc({ outside: true })).title).toBe(want);
+    }
+  });
 });

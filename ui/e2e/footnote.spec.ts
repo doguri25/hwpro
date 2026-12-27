@@ -2,7 +2,7 @@
 // 각주의 글자와 문단 모양(N6 ③): 글쇠·글자 도구·입력 막대로 바꾸고 저장된 파일을 새로 열어 값을 읽는다.
 // 각주 넣기와 지우기(N6 ②): `/각주`로 넣어 쓰고 번호 뒤에 이어 쓰고, 번호 뒤 Backspace와 띠의 단추로 지운다.
 import type { Page } from '@playwright/test';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, lineOf, notice, openForEdit, paperText, pillState, savedFormat, test, workCopy } from './fixtures';
+import { clickGlyph, editBox, expect, glyphBox, inspectFile, lineOf, notice, openForEdit, paperText, pillState, savedFormat, test, workCopy, SAVED_PILL } from './fixtures';
 import type { FormatState } from '../src/lib/protocol';
 
 const bar = (page: Page) => page.getByLabel('입력 막대');
@@ -54,7 +54,7 @@ test('각주를 한 번 누르고 치면 각주에 들어가고, Esc로 돌아�
   await expect(band(page)).toHaveCount(0);
   await page.keyboard.type('Q');
   await expect.poll(async () => (await inspectFile(request, path)).paragraphs).toEqual(['각주 앞', '각주가Q 있는 문단', '각주 뒤']);
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   const seen = await flat(page);
 
   await openForEdit(page, theme, path);
@@ -169,12 +169,12 @@ test('각주의 글을 골라 글쇠·글자 도구·막대로 모양을 바꾸�
   await shot(page, `note-format-${theme}`);
 
   await page.keyboard.press('Escape');
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   for (let i = 0; i < 5; i++) await page.keyboard.press('Control+z');
   await expect.poll(async () => (await inspectFile(request, path)).sha256).toBe(before);
   for (let i = 0; i < 5; i++) await page.keyboard.press('Control+Shift+z');
   await expectSaved(request, path, text, (s) => [s.chars.bold, s.chars.italic, s.chars.size, s.paras.align], [true, true, 1400, 'center']);
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
 
   await openForEdit(page, theme, path);
   await expect.poll(() => flat(page)).toBe(first);
@@ -202,7 +202,7 @@ test('hwpx: 새로 넣은 각주에서 굵게를 켜고 치면 그 글만 굵고
   // 굵게를 켠 채 각주를 나오면 본문에는 이어지지 않는다.
   await page.keyboard.press('Escape');
   await expect(band(page)).toHaveCount(0);
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   const seen = await flat(page);
   await openForEdit(page, theme, path);
   await expect.poll(() => flat(page)).toBe(seen);
@@ -238,7 +238,7 @@ test('/각주로 넣고 쓴 뒤 Esc로 나와 이어 치면 번호 뒤에 들어
   await expect.poll(() => lineOf(page, '문')).toMatch(/각주가\D*2\D*있는문단/);
   await shot(page, `make-on-${theme}`);
   await expect.poll(async () => (await inspectFile(request, path)).paragraphs).toEqual(['각주 앞한W', '각주가 있는 문단', '각주 뒤']);
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   const seen = await flat(page);
 
   await openForEdit(page, theme, path);

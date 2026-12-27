@@ -35,6 +35,30 @@ describe('pillStatus', () => {
   });
 });
 
+describe('pillStatus: 저장 뒤 글 바뀐 곳', () => {
+  const saved = ready({ state: 'saved' });
+  test('파일이 받은 원본과 같으면 원본 그대로', () => {
+    expect(pillStatus(saved, null, { same: true, count: 0 })).toBe('원본 그대로');
+  });
+  test('글이 바뀌었으면 수를 붙인다', () => {
+    expect(pillStatus(saved, null, { same: false, count: 3 })).toBe('저장됨 · 글 바뀐 곳 3');
+  });
+  test('글은 같거나(모양 따위) 셀 수 없으면 저장됨', () => {
+    expect(pillStatus(saved, null, { same: false, count: 0 })).toBe('저장됨');
+    expect(pillStatus(saved, null, { same: false, count: null })).toBe('저장됨');
+    expect(pillStatus(saved, null, null)).toBe('저장됨');
+  });
+  test('고치는 중·저장 중·문제·보기만·이름 없는 새 문서에는 붙이지 않는다', () => {
+    const c = { same: true, count: 3 };
+    expect(pillStatus(ready({ state: 'pending' }), null, c)).toBe('고치는 중');
+    expect(pillStatus(ready({ state: 'saving' }), null, c)).toBe('저장 중');
+    expect(pillStatus(ready({ state: 'problem', reason: 'WRITE_FAILED' }), null, c)).toBe('문제');
+    expect(pillStatus(ready({ state: 'needsLocation', reason: 'MISSING' }), null, c)).toBe('저장할 곳 필요');
+    expect(pillStatus(ready({ state: 'saved' }, { editable: false, reason: 'DISTRIBUTION' }), null, c)).toBe('보기만');
+    expect(pillStatus(saved, { untitled: true, blank: false }, c)).toBe('새 문서 · 자동 저장됨');
+  });
+});
+
 describe('cardLines', () => {
   test('saved: 제목만, 이유 없음, 되돌리기·다른 곳 저장 없음', () => {
     expect(cardLines(ready({ state: 'saved' }))).toEqual({ title: '저장됨', detail: null, canRevert: false, canSaveAs: false });

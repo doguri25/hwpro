@@ -219,7 +219,7 @@ describe('imeMachine: 맥의 고쳐 쓰기', () => {
   it('Backspace: 자모는 입력기가 고쳐 쓰고, 마지막 자모는 들고 있던 글자를 버린다', () => {
     const r = mac([put('ㄱ'), ime, fix('가'), ime, fix('ㄱ'), kd('Backspace', 229, false), fix('ㄱ'), kd('Backspace', 8, false), kd('Backspace', 8, false), put('ㄴ')]);
     expect(r.out.slice(3)).toEqual([
-      { o: 'compose', text: 'ㄱ' }, { o: 'compose', text: '' }, { o: 'clear' },
+      { o: 'compose', text: 'ㄱ' }, { o: 'compose', text: '', erased: true }, { o: 'clear' },
       { o: 'key', e: { key: 'Backspace', keyCode: 8 } }, { o: 'compose', text: 'ㄴ' },
     ]);
     expect(r.prevent[7]).toBe(true);
