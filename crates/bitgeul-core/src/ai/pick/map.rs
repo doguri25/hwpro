@@ -182,9 +182,7 @@ impl<'a> Map<'a> {
             Axis::Unknown
         } else if shaded && dark_top && !(dark_left && down > across) {
             Axis::Top
-        } else if shaded && dark_left {
-            Axis::Side
-        } else if paired {
+        } else if (shaded && dark_left) || paired {
             Axis::Side
         } else if !valued(&first) && across > 1 && across > down && across * 2 > first.len() {
             Axis::Top

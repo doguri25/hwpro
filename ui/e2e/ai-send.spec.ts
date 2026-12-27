@@ -7,6 +7,9 @@ import { cdpKey, clickGlyph, cmd, expect, glyphBox, glyphCount, inspectFile, not
 // 남기는 그림은 두 배로 찍는다.
 if (process.env.BITGEUL_SHOT_DIR) test.use({ deviceScaleFactor: 2 });
 
+// 끈 것은 파일의 내용으로 알아보므로, 끈 채로 멈춘 장면이 있으면 같은 표본을 쓰는 뒤 장면까지 막힌다.
+test.beforeEach(async ({ request }) => void (await cmd(request, 'ai_off_clear', {})));
+
 const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
 const chip = (page: Page) => page.getByTestId('send-chip');
 const paint = (page: Page) => page.getByTestId('ai-paint');
@@ -263,7 +266,7 @@ test('/ai 끄기를 친 문서는 딱지도 칠도 없이 껐다고 알리고, �
   const off = page.getByTestId('find-where');
   await say(page, '/ai 끄기');
   await page.keyboard.press('Enter');
-  await expect(page.getByText('이 문서에서 AI를 껐습니다. 글과 녹음을 AI로 보내지 않습니다. 켜려면 /ai 켜기')).toBeVisible();
+  await expect(page.getByText('이 문서에서 AI를 껐습니다. 글도, 이 문서의 녹음 목록에 있는 녹음도 AI로 보내지 않습니다. 켜려면 /ai 켜기')).toBeVisible();
   const quiet = async () => {
     await say(page, '대상을 6학년으로 바꿔 줘');
     await expect(off).toHaveText('이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기');

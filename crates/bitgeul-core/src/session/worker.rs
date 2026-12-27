@@ -511,7 +511,7 @@ fn open(
         let stopped = side.ctx.ai_off.stop(Side::File, Some(&file)).is_some();
         side.doc.update(|g| g.ai_off = g.ai_off.or(Some(stopped)));
         if !blank {
-            side.ctx.follow_file(&side.doc, || sha, || {});
+            side.ctx.follow_file(side.doc, || sha, || {});
         }
         shared.set(Phase::Opening(OpenStage::Layout));
         if let Some(hook) = hook {
