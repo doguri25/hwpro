@@ -1,7 +1,7 @@
 //! 채울 곳 옮겨 다니기(`doc_slot`): 문서 차례로 다음이나 앞의 누름틀을 찾는다. 문서를 바꾸지 않고 병합 기준도 만들지 않는다.
 //!
 //! 본문과 표 칸(깊이 상관없이), 본문에 바로 붙은 글상자와 그 안의 표를 본다. 여러 문단에 걸친 틀은 범위가 없어 세지 않는다. 커서는 글 자리만
-//! 알고 맞붙은 두 틀의 어느 쪽인지는 모르므로, 지금 자리에서 시작하는 빈 틀로는 옮기지 않는다(옮겨도 커서가 그대로다).
+//! 알고 맞붙은 두 틀의 어느 쪽인지는 모르므로, 거기에 친 글이 앞 틀에 드는 빈 틀로는 옮기지 않는다([`Stop::ready`]).
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -27,9 +27,16 @@ struct Stop {
     end: u32,
     slot: usize,
     guide: String,
+    /// 비었고, 거기에 친 글이 이 틀에 드는가. 맞붙은 앞 틀이 비었거나 이번에 채운 것이면 글이 앞 틀에 든다(`slot::slot_at`). 값이 든 틀은 통째로
+    /// 골라 갈아 끼우므로 앞 틀과 맞붙어도 갈 수 있다([`Stop::opens`]).
+    ready: bool,
 }
 
 impl Stop {
+    fn opens(&self) -> bool {
+        self.ready || !self.is_empty()
+    }
+
     fn is_empty(&self) -> bool {
         self.at.offset == self.end
     }
@@ -56,7 +63,8 @@ fn walk(paras: &[Paragraph], at: &TextPos, before: &[u32], out: &mut Vec<Stop>) 
                     if let Some(b) = slot::blank(p, k) {
                         let guide = b.guide.chars().take(GUIDE_MAX).collect();
                         let at = TextPos { offset: b.start as u32, ..here.clone() };
-                        out.push(Stop { order: order(&[b.start as u32]), at, end: b.end as u32, slot: k, guide });
+                        let ready = b.start == b.end && slot::slot_at(p, at.offset) == Some(k);
+                        out.push(Stop { order: order(&[b.start as u32]), at, end: b.end as u32, slot: k, guide, ready });
                     }
                 }
                 Control::Table(t) if here.cell.len() < DEPTH_MAX => t.cells.iter().enumerate().for_each(|(c, cell)| inside(c, &cell.paragraphs)),
@@ -103,7 +111,8 @@ fn order_of(core: &DocumentCore, at: &TextPos) -> Result<Order, EngineError> {
 impl DocEngine {
     /// `from`에서 `back`이면 앞, 아니면 뒤의 채울 곳. `from`이 없으면 문서의 처음(`back`이면 끝)이다.
     ///
-    /// - `empty`면 빈 곳만 보고, 끝까지 없으면 처음부터 다시 찾는다. 빈 곳이 없으면 `None`.
+    /// - `empty`면 빈 곳만 보고, 끝까지 없으면 처음부터 다시 찾는다. 남은 것이 지금은 칠 수 없는 빈 곳뿐이면(`SlotAt::ready`가 0) 그것을 주되
+    ///   옮기지 않는다. 빈 곳이 없으면 `None`.
     /// - 아니면 `from`이 채울 곳의 안(양 끝도)일 때만 답한다. 더 갈 곳이 없으면 지금 있는 곳을 준다. 밖이면 `None`.
     pub fn slot_from(&self, from: Option<&TextPos>, back: bool, empty: bool) -> Result<Option<SlotAt>, EngineError> {
         let core = &self.core;
@@ -115,25 +124,28 @@ impl DocEngine {
         }
         let all = stops(core);
         let ends = |keep: &dyn Fn(&Stop) -> bool| if back { all.iter().rposition(keep) } else { all.iter().position(keep) };
+        let held = || ends(&Stop::is_empty).map(|i| (i, false));
         let found = match from {
-            None => ends(&|x| !empty || x.is_empty()).map(|i| (i, true)),
+            None if empty => ends(&|x| x.ready).map(|i| (i, true)).or_else(held),
+            None => ends(&Stop::opens).map(|i| (i, true)),
             Some(at) if empty => {
                 let here = order_of(core, at)?;
-                let past = |x: &Stop| x.is_empty() && if back { x.order < here } else { x.order > here };
-                ends(&past).or_else(|| ends(&Stop::is_empty)).map(|i| (i, all[i].at != *at))
+                let past = |x: &Stop| x.ready && if back { x.order < here } else { x.order > here };
+                ends(&past).or_else(|| ends(&|x| x.ready)).map(|i| (i, all[i].at != *at)).or_else(held)
             }
             Some(at) => {
                 let home = slot::reaches(core, at).then(|| slot::slot_at(para_at(core, at).ok()?, at.offset)).flatten();
                 let start = TextPos { offset: 0, ..at.clone() };
                 let now = home.and_then(|slot| all.iter().position(|x| x.slot == slot && TextPos { offset: 0, ..x.at.clone() } == start));
                 now.map(|now| {
-                    let moves = |i: &usize| !(all[*i].is_empty() && all[*i].at == *at);
-                    let next = if back { (0..now).rev().find(moves) } else { (now + 1..all.len()).find(moves) };
+                    let opens = |i: &usize| all[*i].opens();
+                    let next = if back { (0..now).rev().find(opens) } else { (now + 1..all.len()).find(opens) };
                     next.map_or((now, false), |i| (i, true))
                 })
             }
         };
         let left = all.iter().filter(|x| x.is_empty()).count() as u32;
+        let ready = all.iter().filter(|x| x.ready).count() as u32;
         Ok(found.map(|(i, moved)| {
             let x = &all[i];
             SlotAt {
@@ -145,6 +157,7 @@ impl DocEngine {
                 index: i as u32 + 1,
                 total: all.len() as u32,
                 left,
+                ready,
             }
         }))
     }

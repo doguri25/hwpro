@@ -65,6 +65,7 @@ fn a_form_is_walked_in_the_order_of_the_text() {
             index: 1,
             total: 3,
             left: 3,
+            ready: 3,
         };
         assert_eq!(first, want);
         let there: Vec<_> = tour(&e, false).into_iter().map(|x| (x.start, x.guide, x.index)).collect();
@@ -223,7 +224,7 @@ fn the_command_answers_and_refuses() {
     core.docs.wait_settled(&id, Duration::from_secs(60)).expect("다 열림");
     let ask = |args: Value| dispatch(&core, "doc_slot", args);
     let v = ask(json!({ "docId": id, "from": null, "dir": 1, "empty": true })).expect("답");
-    let want = json!({ "start": cell(1, 1, 0), "end": cell(1, 1, 0), "moved": true, "guide": "이름을 적으세요", "filled": false, "index": 1, "total": 3, "left": 3 });
+    let want = json!({ "start": cell(1, 1, 0), "end": cell(1, 1, 0), "moved": true, "guide": "이름을 적으세요", "filled": false, "index": 1, "total": 3, "left": 3, "ready": 3 });
     assert_eq!(v, want);
     assert_eq!(ask(json!({ "docId": id, "from": body(0, 0), "dir": -1, "empty": false })).expect("답"), Value::Null);
     for (args, code) in [
@@ -233,5 +234,53 @@ fn the_command_answers_and_refuses() {
         (json!({ "docId": id, "from": body(0, 99), "dir": 1, "empty": false }), ErrorCode::BadPosition),
     ] {
         assert_eq!(ask(args.clone()).unwrap_err().code, code, "{args}");
+    }
+}
+
+/// 이번에 채운 틀에 맞붙은 빈 틀로는 데려가지 않는다: 거기에 친 글은 앞 틀에 든다. 뒤에 다른 채울 곳이 있어도 그렇다.
+#[test]
+fn an_empty_slot_behind_the_one_just_filled_is_passed_by() {
+    let mut doc = DocumentCore::from_bytes(&form_fixture(false)).expect("열기");
+    let a = cell(1, 5, 0);
+    put_slot(&mut doc, &a, "성", "성");
+    put_slot(&mut doc, &at(&a, 1), "이름", "이름");
+    let line = body(3, 4);
+    for mut e in both(doc) {
+        let go = |e: &DocEngine, from: &TextPos, back, empty| ask(e, Some(from), back, empty).map(|x| (x.start, x.guide, x.moved, x.left, x.ready));
+        // 둘 다 비었으면 앞의 것이 채울 곳이다.
+        assert_eq!(go(&e, &line, true, false), Some((a.clone(), "성".into(), true, 5, 4)));
+        fill(&mut e, &a, "홍");
+        // 채운 앞 틀의 끝이 빈 뒤 틀의 자리다.
+        assert_eq!(go(&e, &line, true, false), Some((a.clone(), "성".into(), true, 4, 3)), "뒤에서 앞으로");
+        for o in 0..=1 {
+            assert_eq!(go(&e, &at(&a, o), false, false), Some((line.clone(), "기간을 적으세요".into(), true, 4, 3)), "{o}: 앞에서 뒤로");
+            assert_eq!(go(&e, &at(&a, o), false, true), Some((line.clone(), "기간을 적으세요".into(), true, 4, 3)), "{o}: 빈 곳만");
+        }
+        for (p, text) in [(cell(1, 1, 0), "홍길동"), (cell(1, 3, 0), "총무과"), (line.clone(), "오월")] {
+            fill(&mut e, &p, text);
+        }
+        // 남은 것이 그런 틀뿐이면 그것을 주되 옮기지 않는다.
+        for from in [None, Some(&line), Some(&a)] {
+            let last = ask(&e, from, false, true).expect("남은 빈 곳");
+            assert_eq!((last.guide.as_str(), last.moved, last.filled, last.left, last.ready), ("이름", false, false, 1, 0), "{from:?}");
+        }
+        // 다시 열면 채울 수 있다.
+        let out = e.export_for_save().expect("내보내기").merged().expect("저장");
+        let again = DocEngine::open(&out).expect("다시 열기");
+        assert_eq!(ask(&again, None, false, true).map(|x| (x.start, x.guide, x.moved, x.ready)), Some((at(&a, 1), "이름".into(), true, 1)));
+    }
+}
+
+/// 값이 든 채 받은 틀 둘이 맞붙어 있으면 둘 다 선다.
+#[test]
+fn filled_slots_side_by_side_are_two_stops() {
+    let mut doc = DocumentCore::from_bytes(&form_fixture(false)).expect("열기");
+    let a = cell(1, 5, 0);
+    put_slot(&mut doc, &a, "성", "홍");
+    put_slot(&mut doc, &at(&a, 1), "이름", "길동");
+    for e in both(doc) {
+        let spans: Vec<_> = tour(&e, false).into_iter().map(|x| (x.start, x.end)).collect();
+        assert_eq!(spans[2..4], [(a.clone(), at(&a, 1)), (at(&a, 1), at(&a, 3))]);
+        assert_eq!(ask(&e, Some(&body(3, 4)), true, false).map(|x| x.start), Some(at(&a, 1)));
     }
 }

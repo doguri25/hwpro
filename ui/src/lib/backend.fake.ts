@@ -3606,25 +3606,32 @@ export class FakeBackend implements AppBackend {
         return i >= 0 && (x[i] === undefined || x[i] < y[i]);
       };
       const same = (a: TextPos, b: TextPos) => !less(a, b) && !less(b, a);
-      const all = (this.slotsOf.get(docId) ?? []).map((s) => {
+      const read = (this.slotsOf.get(docId) ?? []).map((s) => {
         const text = this.cellAt(m.tables, s.at.para, s.at.cell)?.text ?? this.effective(m)[s.at.para];
         const end = { ...s.at, offset: cpLen(text) - s.after };
         return { start: s.at, end, guide: s.guide, filled: end.offset > s.at.offset };
       });
+      // 앞 틀의 끝에 맞붙은 빈 틀에는 칠 수 없다(글이 앞 틀에 든다). 그리로는 옮기지 않는다.
+      const all = read.map((s, i) => ({ ...s, ready: !s.filled && !(i > 0 && same(read[i - 1].end, s.start)) }));
       const list = dir === 1 ? all : [...all].reverse();
-      const fits = list.filter((s) => !empty || !s.filled);
+      const fits = list.filter((s) => s.ready || (!empty && s.filled));
       let to = fits[0];
       let moved = true;
-      if (from && empty) {
+      if (empty && !to) {
+        to = list.filter((s) => !s.filled)[0];
+        moved = false;
+      } else if (from && empty) {
         to = fits.find((s) => (dir === 1 ? less(from, s.start) : less(s.start, from))) ?? fits[0];
-        moved = !!to && !same(to.start, from);
+        moved = !same(to.start, from);
       } else if (from) {
         const now = list.findIndex((s) => same({ ...s.start, offset: 0 }, { ...from, offset: 0 }) && s.start.offset <= from.offset && from.offset <= s.end.offset);
         if (now < 0) return null;
-        moved = now + 1 < list.length;
-        to = list[moved ? now + 1 : now];
+        const next = list.slice(now + 1).find((s) => s.ready || s.filled);
+        moved = !!next;
+        to = next ?? list[now];
       }
-      return to ? { ...to, moved, index: all.indexOf(to) + 1, total: all.length, left: all.filter((s) => !s.filled).length } : null;
+      const count = (keep: (s: (typeof all)[number]) => boolean) => all.filter(keep).length;
+      return to ? { ...to, moved, index: all.indexOf(to) + 1, total: all.length, left: count((s) => !s.filled), ready: count((s) => s.ready) } : null;
     });
   }
 

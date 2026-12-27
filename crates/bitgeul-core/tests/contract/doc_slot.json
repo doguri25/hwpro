@@ -17,7 +17,8 @@
     "filled": false,
     "index": 1,
     "total": 2,
-    "left": 1
+    "left": 1,
+    "ready": 1
   },
   {
     "start": {
@@ -49,6 +50,7 @@
     "filled": true,
     "index": 2,
     "total": 2,
-    "left": 1
+    "left": 1,
+    "ready": 0
   }
 ]
