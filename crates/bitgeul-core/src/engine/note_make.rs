@@ -137,7 +137,7 @@ fn host<'a>(core: &'a DocumentCore, pos: &TextPos) -> Option<&'a Paragraph> {
     zone::paragraphs(core, pos).ok().filter(|_| zone::holds_notes(core, pos))?.get(at as usize)
 }
 
-fn host_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Paragraph, EngineError> {
+pub(super) fn host_mut<'a>(core: &'a mut DocumentCore, pos: &TextPos) -> Result<&'a mut Paragraph, EngineError> {
     let bad = EngineError::bad_position;
     let section = core.document_mut().sections.get_mut(pos.section as usize).ok_or_else(bad)?;
     let (paras, at) = zone_edit::walk_mut(&mut section.paragraphs, pos.para, &pos.cell).ok_or_else(bad)?;

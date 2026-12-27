@@ -2732,6 +2732,9 @@ export class FakeBackend implements AppBackend {
       case 'PasteRich':
         // 머리말·꼬리말 자리의 것은 `docEdit`이 먼저 가른다. 여기까지 온 것은 본문 자리다. 서식까지 붙이기도 먼저 푼다.
         throw fail('BAD_POSITION');
+      case 'AddMemo':
+        // 메모 달기는 아직 화면에 없다. 이 문서들은 달지 못하는 형식으로 둔다.
+        throw fail('NOT_EDITABLE');
       default:
         // 표 명령(M3e): 혼자 오고 값 검사는 `checkTableCmds`가 마쳤다.
         return this.applyTable(w, c, locks);
@@ -2919,6 +2922,7 @@ export class FakeBackend implements AppBackend {
       case 'DeleteRange':
         return { ...c.to, cell: [] };
       case 'ReplaceRange':
+      case 'AddMemo':
         return { ...c.start, cell: [] };
       case 'InsertPicture':
         return { ...c.at, cell: [] };

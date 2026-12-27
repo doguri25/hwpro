@@ -519,18 +519,26 @@ pub fn look_walk(core: &mut DocumentCore, sections: &[u32]) -> Vec<PageLook> {
     if sections.is_empty() {
         return Vec::new();
     }
-    let json = |s: String| serde_json::from_str::<serde_json::Value>(&s).ok();
+    let of = |p: &u32| {
+        let info = core.get_page_info_native(*p).ok().and_then(json);
+        let section = info.as_ref().and_then(|v| v.get("sectionIndex")?.as_u64());
+        section.is_none_or(|s| sections.iter().any(|x| u64::from(*x) == s))
+    };
+    let pages: Vec<u32> = (0..core.page_count()).filter(of).collect();
+    look_pages(core, &pages)
+}
+
+fn json(s: String) -> Option<serde_json::Value> {
+    serde_json::from_str(&s).ok()
+}
+
+/// 쪽 `pages`마다 글자의 차례와 자리(`look_walk`와 같다).
+pub fn look_pages(core: &mut DocumentCore, pages: &[u32]) -> Vec<PageLook> {
     // 읽는 동안 문서가 바뀌지 않으므로 한 번만 훑는다.
     let copies = crate::redraw::copies_tables(core.document());
-    (0..core.page_count())
-        .filter(|&p| {
-            let info = core.get_page_info_native(p).ok().and_then(json);
-            let section = info.as_ref().and_then(|v| v.get("sectionIndex")?.as_u64());
-            section.is_none_or(|s| sections.iter().any(|x| u64::from(*x) == s))
-        })
-        .collect::<Vec<u32>>()
-        .into_iter()
-        .map(|page| {
+    pages
+        .iter()
+        .map(|&page| {
             if copies {
                 crate::redraw::forget(core);
             }
@@ -555,6 +563,11 @@ fn run_glyphs(run: &serde_json::Value) -> Vec<(char, i32, i32)> {
             (c, tenth(num("x") + dx), tenth(num("y")))
         })
         .collect()
+}
+
+/// 저장본을 다시 연 모습 `got`이 `want`와 저장 검사의 여유(`LOOK_X`·`LOOK_Y`) 안에서 같은가.
+pub(crate) fn looks_alike(got: &[PageLook], want: &[PageLook]) -> bool {
+    first_look_diff(got, want).is_none()
 }
 
 /// 두 쪽 모습이 처음 다른 쪽.

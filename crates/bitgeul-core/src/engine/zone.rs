@@ -219,6 +219,8 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         EditCmd::DropNote { .. } => zone.is_footnote(),
         // 본문과 표 칸에만 넣는다(칸은 `holds_notes`가 가른다).
         EditCmd::MakeNote { .. } | EditCmd::InsertTextAfter { .. } => false,
+        // 본문과 본문 최상위 표의 칸에만 단다(`memo_make::holds`).
+        EditCmd::AddMemo { .. } => false,
         // 글 자리가 아니라 쪽과 구역을 가리킨다.
         EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => false,
         // 첫 판에서는 열지 않는다.

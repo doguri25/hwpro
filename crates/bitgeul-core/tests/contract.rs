@@ -17,7 +17,7 @@ use bitgeul_core::protocol::{
     BorderKind, BorderLine, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryCount, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
-    ApplyPages, CaretAt, FirstHidden, MarginKind, NoNote, ZoneField, ZoneInfo,
+    ApplyPages, CaretAt, FirstHidden, MarginKind, NoMemo, NoNote, ZoneField, ZoneInfo,
 };
 use bitgeul_core::rec::audio::AudioChunk;
 use bitgeul_core::rec::{LineEdit, RecEdited, RecLine, WordFix};
@@ -196,6 +196,7 @@ fn edit_cmds() -> Vec<EditCmd> {
             end: body(2, 5),
             props: CharProps { strike: Some(true), shade: Some("none".into()), ..CharProps::default() },
         },
+        EditCmd::AddMemo { start: body(1, 2), end: body(1, 5), text: "근거 확인\n둘째 줄".into(), author: "검토".into(), time: None },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -334,6 +335,7 @@ fn format_state() -> FormatState {
         strike: None,
         code: None,
         no_note: None,
+        no_memo: None,
         shade_run: None,
         pen_mark: false,
         no_style: false,
@@ -604,6 +606,13 @@ fn note_sides() -> NoteSides {
             .collect(),
     }
 }
+/// 고른 글에 메모를 달 수 없는 까닭. 달 수 있으면 `noMemo`가 아예 없다(`format_state.json`).
+fn memo_states() -> Vec<FormatState> {
+    [NoMemo::Place, NoMemo::Locked, NoMemo::Many, NoMemo::Taken, NoMemo::Format]
+        .into_iter()
+        .map(|n| FormatState { no_memo: Some(n), ..format_state() })
+        .collect()
+}
 /// 꼬리말 안의 선택(N5 ③). 본문의 선택(`selection.json`)에는 `zone`이 없다.
 fn selection_zone() -> Selection {
     Selection {
@@ -822,6 +831,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("edit_result_joined.json", j(&edit_result_joined())),
         ("caret_zones.json", j(&caret_zones())),
         ("note_sides.json", j(&note_sides())),
+        ("memo_states.json", j(&memo_states())),
         ("format_state.json", j(&format_state())),
         ("format_state_pen.json", j(&format_state_pen())),
         ("page_number_state.json", j(&page_number_state())),
@@ -963,7 +973,8 @@ fn edit_cmds_roundtrip() {
             "PasteFormat",
             "PasteRich",
             "PasteRich",
-            "FormatChars"
+            "FormatChars",
+            "AddMemo"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -979,6 +990,11 @@ fn edit_cmds_roundtrip() {
     let sent = serde_json::json!({"kind": "HideOnFirst", "section": 0, "which": "footer", "on": true, "para": 3});
     let got = serde_json::from_value::<EditCmd>(sent).unwrap();
     assert_eq!(got, EditCmd::HideOnFirst { section: 0, which: MarginKind::Footer, on: true, para: None });
+    // 단 시각도 엔진만 적는다. 쓴 이는 빼고 보내도 된다.
+    assert!(file[50].as_object().unwrap().get("time").is_none());
+    let sent = serde_json::json!({"kind": "AddMemo", "start": body(1, 2), "end": body(1, 5), "text": "글", "time": 3});
+    let got = serde_json::from_value::<EditCmd>(sent).unwrap();
+    assert_eq!(got, EditCmd::AddMemo { start: body(1, 2), end: body(1, 5), text: "글".into(), author: String::new(), time: None });
 
     let cell_file = stored("text_pos_cell.json");
     assert_eq!(serde_json::to_value(cell_pos()).unwrap(), cell_file);

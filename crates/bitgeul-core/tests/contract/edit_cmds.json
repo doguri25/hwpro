@@ -705,5 +705,22 @@
       "strike": true,
       "shade": "none"
     }
+  },
+  {
+    "kind": "AddMemo",
+    "start": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 1,
+      "offset": 5,
+      "cell": []
+    },
+    "text": "근거 확인\n둘째 줄",
+    "author": "검토"
   }
 ]

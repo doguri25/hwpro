@@ -57,13 +57,20 @@ fn same_look(live: &mut DocumentCore, saved: &mut DocumentCore, section: u32) ->
 impl DocEngine {
     /// 지금 문서를 저장할 수 있고, 저장본을 다시 연 화면이 지금 화면과 같은가. 해 보지 못하면 거짓.
     pub(super) fn saves_the_same_look(&mut self, section: u32) -> bool {
-        let run = |e: &mut DocEngine| -> Result<bool, EngineError> {
+        self.saved_and_opened(|live, saved| same_look(live, saved, section)) == Some(true)
+    }
+
+    /// 파일 없이 저장해 보고(저장 스레드와 같은 병합과 검사) 그 검사가 다시 연 저장본을 `see`(지금 문서, 저장본)로 본다. 저장할 수 없으면
+    /// `None`.
+    pub(super) fn saved_and_opened<T>(&mut self, see: impl FnOnce(&mut DocumentCore, &mut DocumentCore) -> T) -> Option<T> {
+        let run = |e: &mut DocEngine| -> Result<Option<T>, EngineError> {
             let snap = e.export_for_save()?;
-            let Ok(bytes) = snap.merged() else { return Ok(false) };
-            let mut same = false;
-            Ok(snap.check_with(&bytes, |saved| same = same_look(&mut e.core, saved, section)).is_ok() && same)
+            let Ok(bytes) = snap.merged() else { return Ok(None) };
+            let mut seen = None;
+            let sound = snap.check_with(&bytes, |saved| seen = Some(see(&mut e.core, saved))).is_ok();
+            Ok(seen.filter(|_| sound))
         };
-        matches!(catch_unwind(AssertUnwindSafe(|| run(self))), Ok(Ok(true)))
+        catch_unwind(AssertUnwindSafe(|| run(self))).ok()?.ok()?
     }
 }
 

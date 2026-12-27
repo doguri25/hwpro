@@ -266,7 +266,9 @@ export type EditCmd =
   /** 각주 하나를 통째로 지운다. `at`이 각주 안이면 그 각주, 본문이나 표 칸이면 거기 달린 각주 `control`. */
   | { kind: 'DropNote'; at: TextPos; control?: number }
   /** `at`에 달린 각주 `control`의 번호 바로 뒤에 글을 넣는다(`InsertText`는 늘 번호 앞에 넣는다). */
-  | { kind: 'InsertTextAfter'; at: TextPos; control: number; text: string };
+  | { kind: 'InsertTextAfter'; at: TextPos; control: number; text: string }
+  /** 한 문단 안 `[start, end)`의 글에 메모를 단다(hwpx만). 혼자 온다. `text`는 앞뒤 빈 줄을 떼고 1~4,000자, 줄은 `\n`. `author`는 비어도 된다. */
+  | { kind: 'AddMemo'; start: TextPos; end: TextPos; text: string; author?: string };
 /** 머리말·꼬리말 만들기와 정리(N5 ④). 저마다 `docEdit`의 cmds에 혼자 온다(`InsertZoneField`는 글 명령과 섞어도 된다). */
 export type ZoneCmd =
   /** `page`쪽(0부터)이 든 구역에 빈 머리말(꼬리말)을 만든다. 답의 커서가 그 처음이고, 바로 이어 친 글은 되돌리기 한 번에 함께 사라진다.
@@ -457,6 +459,8 @@ export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: numbe
   zone?: CaretZone; after?: number }
 /** 각주를 넣거나 지울 수 없는 까닭: 자리(칸 안의 표·글상자·머리말 따위, 각주를 적지 않는 형식), 잠긴 문단, 번호를 다르게 매긴 문서. */
 export type NoNote = 'place' | 'locked' | 'numbers';
+/** 고른 글에 메모를 달 수 없는 까닭: 자리(칸 안의 표·글상자·각주·머리말 따위), 잠긴 문단, 여러 문단, 이미 메모가 있는 글, 달지 못하는 형식. */
+export type NoMemo = 'place' | 'locked' | 'many' | 'taken' | 'format';
 export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | 'NOT_PRESERVABLE';
 export interface Editability { editable: boolean; reason: NotEditableReason | null }
 export type SaveReason = 'READ_ONLY' | 'CHANGED_ON_DISK' | 'TEMP_FOLDER' | 'MISSING' | 'NO_LOCATION'
@@ -528,6 +532,8 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   strike?: boolean; code?: boolean;
   /** 범위의 첫 자리에 각주를 넣을 수 없는 까닭. 넣을 수 있으면 없다. */
   noNote?: NoNote;
+  /** 고른 글에 메모를 달 수 없는 까닭. 달 수 있으면 없다. 커서뿐이면 그 자리만 보고 답한다. */
+  noMemo?: NoMemo;
   /** 커서가 형광펜을 칠한 글의 안(가장자리는 아니다)에 있으면 그 문단에서 같은 색으로 이어진 글자 `[처음, 끝)`. */
   shadeRun?: [number, number];
   /** 범위(커서면 그 앞뒤 글자)에 한컴에서 칠한 형광펜이 있다. 지키기만 하고 지우지 못한다. */
@@ -696,6 +702,7 @@ const PIC_FORMATS: readonly string[] = ['png', 'jpeg', 'gif', 'bmp'];
 const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
 const NO_NOTES: readonly string[] = ['place', 'locked', 'numbers'] satisfies NoNote[];
+const NO_MEMOS: readonly string[] = ['place', 'locked', 'many', 'taken', 'format'] satisfies NoMemo[];
 const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote', 'endnote', 'textBox'] satisfies CaretZone[];
 const ENDNOTE_SHUTS: readonly string[] = ['place', 'layout', 'object', 'locked'] satisfies EndnoteShut[];
 const MARGIN_KINDS: readonly unknown[] = ['header', 'footer'] satisfies MarginKind[];
@@ -966,11 +973,12 @@ function isBlockKind(v: unknown): v is BlockKind {
 export function isFormatState(v: unknown): v is FormatState {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code', 'noNote', 'shadeRun', 'penMark', 'noStyle'].filter((k) => k in v)]) &&
+    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code', 'noNote', 'noMemo', 'shadeRun', 'penMark', 'noStyle'].filter((k) => k in v)]) &&
     (!('block' in v) || isBlockKind(v.block)) &&
     (!('strike' in v) || isBool(v.strike)) &&
     (!('code' in v) || isBool(v.code)) &&
     (v.noNote === undefined || NO_NOTES.includes(v.noNote as string)) &&
+    (v.noMemo === undefined || NO_MEMOS.includes(v.noMemo as string)) &&
     (!('shadeRun' in v) || (Array.isArray(v.shadeRun) && v.shadeRun.length === 2 && v.shadeRun.every(isUint))) &&
     (!('penMark' in v) || v.penMark === true) &&
     (!('noStyle' in v) || v.noStyle === true) &&
@@ -1079,6 +1087,14 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'at', ...given(v, ['control'])]) && isTextPos(v.at) && (v.control === undefined || isUint(v.control));
     case 'InsertTextAfter':
       return hasExactKeys(v, ['kind', 'at', 'control', 'text']) && isTextPos(v.at) && isUint(v.control) && isStr(v.text);
+    case 'AddMemo':
+      return (
+        hasExactKeys(v, ['kind', 'start', 'end', 'text', ...given(v, ['author'])]) &&
+        isTextPos(v.start) &&
+        isTextPos(v.end) &&
+        isStr(v.text) &&
+        (v.author === undefined || isStr(v.author))
+      );
     case 'SetPageNumber':
       return (
         hasExactKeys(v, ['kind', 'section', 'pos', 'style', 'dash']) &&

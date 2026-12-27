@@ -37,6 +37,7 @@ mod link;
 mod look;
 pub(crate) mod marks;
 mod memo;
+mod memo_make;
 pub(crate) mod note_make;
 pub(crate) mod page_break;
 mod page_fit;
@@ -487,6 +488,8 @@ impl DocEngine {
     /// 글 자리이고(`EditResult.held_caret`), 이 묶음의 되돌리기와 다시 하기도 그렇게 답한다.
     pub fn apply_held(&mut self, cmds: &[EditCmd], spot: Option<&CaretSpot>, now_ms: u64) -> Result<EditResult, EngineError> {
         self.ensure_editable()?;
+        let stamped = memo_make::stamp(cmds, now_ms);
+        let cmds = stamped.as_ref().map_or(cmds, std::slice::from_ref);
         let Some(first) = cmds.first() else {
             return Err(EngineError::bad_position());
         };
@@ -507,6 +510,9 @@ impl DocEngine {
         }
         if cmds.len() > 1 && cmds.iter().any(note_make::is_note_cmd) {
             return Err(EngineError::new(ErrorCode::BadArgs, "각주 넣기·지우기는 혼자 와야 함"));
+        }
+        if cmds.len() > 1 && cmds.iter().any(|c| matches!(c, EditCmd::AddMemo { .. })) {
+            return Err(EngineError::new(ErrorCode::BadArgs, "메모 달기는 혼자 와야 함"));
         }
         for cmd in cmds {
             edit::precheck(cmd)?;
@@ -537,6 +543,10 @@ impl DocEngine {
         if note_make::is_note_cmd(first) {
             return self.change_note(first, &base, now_ms);
         }
+        let memo = match first {
+            EditCmd::AddMemo { start, end, .. } => Some((start, self.before_memo(&base, start, end)?)),
+            _ => None,
+        };
 
         let keep_caret = cmds.iter().all(edit::keeps_caret);
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
@@ -687,6 +697,12 @@ impl DocEngine {
                 }
                 return Err(EngineError::part_locked(at.section, at.para));
             }
+        }
+        // 메모는 너비가 없다. 그런데도 글자가 움직였으면 달지 않는다(`memo_make.rs`).
+        if let Some((at, _)) = memo.filter(|(_, was)| self.memo_moves(was)) {
+            let locked = self.memo_locked(at);
+            self.take_back(&done, &before);
+            return Err(locked);
         }
 
         #[cfg(feature = "testkit")]
@@ -1099,6 +1115,19 @@ impl DocEngine {
         before.restore(&mut self.core, &mut self.journal);
         self.kept.clear();
         undone.is_ok()
+    }
+
+    /// 배치를 끝낸 뒤에 `roll_back`한다. 되살린 구역의 봉인까지 돌아오게 배치 안에서 한다. 되돌리지 못했으면 화면이 다시 그리게 한다.
+    fn take_back(&mut self, done: &[Applied], before: &Before) {
+        let began = self.begin_batch();
+        let undone = self.roll_back(done, before);
+        let ended = self.end_batch();
+        if let Err(e) = began.as_ref().and(ended.as_ref()) {
+            eprintln!("빛글: 되돌리기 배치 실패: {}", e.detail);
+        }
+        if !undone || began.is_err() {
+            self.after_change();
+        }
     }
 
     /// 되돌리기(`history.rs`로 넘김). 할 것이 없으면 `None`.
@@ -1674,6 +1703,8 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } => one(at, Need::Text),
         // 각주를 품은 문단이 통째로 열려야 한다: 컨트롤 순번이 밀린다(N6 ②).
         _ if note_make::is_note_cmd(cmd) => one(&top_para(&start), Need::Whole),
+        // 메모를 단 문단도 그렇다.
+        EditCmd::AddMemo { .. } => one(&top_para(&start), Need::Whole),
         EditCmd::SplitParagraph { at } => one(at, Need::Whole),
         EditCmd::ReplaceRange { start, end, .. } => {
             // 안쪽 컨트롤은 이미 `BAD_POSITION`이다. rhwp 지우기는 `[a, b)` 첫 자리의 컨트롤이 차지한

@@ -284,7 +284,7 @@ fn blank(core: &DocumentCore, s: usize, which: MarginKind, apply: ApplyPages) ->
 }
 
 /// 이 문단의 줄이 저장본에도 그대로 남는가. rhwp의 내보내기는 스스로 잰 줄과, 글과 맞지 않는다고 표시한 줄을 쓰지 않는다.
-fn keeps_lines(p: &Paragraph) -> bool {
+pub(super) fn keeps_lines(p: &Paragraph) -> bool {
     let made = p.line_segs.iter().any(|l| l.tag & page_fit::MADE != 0);
     !p.line_segs.is_empty() && !made && !p.stored_text_partition_dirty && p.layout_space_metrics.is_empty()
 }

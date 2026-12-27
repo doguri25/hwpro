@@ -1,5 +1,5 @@
 //! 받은 문서의 메모(읽기만). 메모는 글의 한 범위에 걸린 필드이고, 그 내용은 필드에 딸린 문단들이다(hwp는 구역 끝의 메모 목록,
-//! hwpx는 `<hp:fieldBegin type="MEMO">` 안. 둘 다 rhwp가 필드에 달아 준다). 새로 달거나 지우지 않는다.
+//! hwpx는 `<hp:fieldBegin type="MEMO">` 안. 둘 다 rhwp가 필드에 달아 준다). 새로 다는 것은 `memo_make.rs`가 한다.
 
 use rhwp::model::control::{Control, Field, FieldType};
 use rhwp::model::paragraph::Paragraph;

@@ -97,7 +97,8 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich) -> Vec<EditCmd>
         EditCmd::TableRowHeight { table: t(), top: 0, bottom: 0, height: 3000 },
         EditCmd::TableEqualize { table: t(), range: CellRange { bottom: 1, ..range }, axis: EqualAxis::Height },
         EditCmd::PasteFormat { start: at.clone(), end: TextPos { offset: at.offset + 1, ..at.clone() }, brush: Some(brush.clone()) },
-        EditCmd::PasteRich { at, after: None, clip: 1, rich: Some(rich.clone()) },
+        EditCmd::PasteRich { at: at.clone(), after: None, clip: 1, rich: Some(rich.clone()) },
+        EditCmd::AddMemo { end: TextPos { offset: at.offset + 1, ..at.clone() }, start: at, text: "글".into(), author: String::new(), time: None },
     ]
 }
 
@@ -141,6 +142,7 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::TableEqualize { .. } => 34,
         EditCmd::PasteFormat { .. } => 35,
         EditCmd::PasteRich { .. } => 36,
+        EditCmd::AddMemo { .. } => 37,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -168,7 +170,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic, &brush, &rich);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=36).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=37).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;

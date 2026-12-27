@@ -96,6 +96,8 @@ fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         | EditCmd::SplitOddEven { .. }
         | EditCmd::HideOnFirst { .. }
         | EditCmd::InsertZoneField { .. } => None,
+        // 메모는 너비가 없고 줄을 그대로 둔다(`memo_make.rs`).
+        EditCmd::AddMemo { .. } => None,
     }
 }
 
