@@ -1,6 +1,6 @@
 // 받은 양식의 채울 곳(누름틀)을 Tab으로 옮겨 다니며 채운다. 문서는 `testkit::form_fixture`.
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { cmd, editBox, expect, inspectFile, notice, openForEdit, pillState, test, workCopy } from './fixtures';
+import { clickGlyph, cmd, editBox, expect, inspectFile, notice, openForEdit, pillState, test, workCopy } from './fixtures';
 import type { APIRequestContext, Page } from '@playwright/test';
 
 const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
@@ -58,6 +58,21 @@ test('쉬지 않고 Tab을 세 번 누르고 친 글은 셋째 채울 곳에 들
   await page.keyboard.press('Enter');
   await expect(editBox(page)).toBeFocused();
   await page.keyboard.type('홍길동');
+  await expect.poll(async () => sorted(await saved(request, path)), { timeout: 20_000 }).toEqual(sorted([...LABELS, '홍길동', '기간은 3월까지']));
+});
+
+test('알림을 보고 제목을 누른 뒤의 Tab도 첫 빈 곳으로 가고, 마지막에서는 남은 곳으로 가는 길을 알린다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'form.hwpx', `slot-press-${theme}`);
+  await openForEdit(page, theme, path);
+  await expect(notice(page)).toContainText('3군데');
+  await clickGlyph(page, '신', { side: 'before' });
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('홍길동');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('3월');
+  await page.keyboard.press('Tab');
+  await expect(notice(page)).toContainText('마지막 채울 곳입니다. 빈 곳이 1군데 남았습니다. /채울곳으로 갑니다.');
   await expect.poll(async () => sorted(await saved(request, path)), { timeout: 20_000 }).toEqual(sorted([...LABELS, '홍길동', '기간은 3월까지']));
 });
 

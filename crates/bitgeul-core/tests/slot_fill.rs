@@ -1389,7 +1389,9 @@ fn typing_behind_a_code_that_ends_a_value_does_not_take_its_look() {
         ] {
             let name = format!("{place:?} {kind:?} {code:?} {form:?} {late}");
             let made = std::panic::catch_unwind(|| ending_in_a_code(place, kind, code, form, late));
-            all.check(format!("{name} 만들기"), || drop(made.as_ref().map_err(|e| e.downcast_ref::<String>().cloned().unwrap_or_default()).unwrap()));
+            all.check(format!("{name} 만들기"), || {
+                let _ = made.as_ref().map_err(|e| e.downcast_ref::<String>().cloned().unwrap_or_default()).unwrap();
+            });
             let Ok((o, p, (blue, plain))) = made else { continue };
             let (before, value, after) = form;
             let end = before.chars().count() + value.chars().count();
