@@ -80,7 +80,7 @@
 
 <svelte:window {onkeydown} {onpointerdown} />
 
-<section data-floats {id} bind:this={root} class="savecard glass card" class:attention aria-label="저장 상태">
+<section {id} bind:this={root} class="savecard glass card" class:attention aria-label="저장 상태">
   <h3>{title}</h3>
   {#if detail}<p class="detail">{detail}</p>{/if}
   {@render extra?.()}

@@ -51,7 +51,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-<section data-floats class="recent glass card" bind:this={box} tabindex="-1" {onkeydown} aria-label={RECENT_TEXT.title} data-testid="recent-card">
+<section class="recent glass card" bind:this={box} tabindex="-1" {onkeydown} aria-label={RECENT_TEXT.title} data-testid="recent-card">
   <header><h2>{RECENT_TEXT.title}</h2><button class="act" onclick={onclose}>{RECENT_TEXT.close}<span class="keycap">Esc</span></button></header>
   <div class="body">
     {#if !recent.list.enabled}

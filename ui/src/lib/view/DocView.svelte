@@ -57,7 +57,7 @@
   import type { CheckSession } from '../check/checkSession.svelte';
   import type { FindSession } from '../find/findSession.svelte';
   import { onEveryPage } from '../find/findText';
-  import { caretBox, matchBoxes, nearestRects, placesFrom, scrollToReveal, selBoxes, toPage, type Box, type PagePlace } from '../edit/geometry';
+  import { caretBox, matchBoxes, nearestRects, placesFrom, scrollToReveal, toPage, type PagePlace } from '../edit/geometry';
   import type { TextPos } from '../protocol';
   import type { CellSpan } from '../format/cellFormat';
   import { PictureSession } from '../picture/pictureSession.svelte';
@@ -1135,18 +1135,6 @@
     return queue?.get(index);
   }
 
-  /** 그 쪽의 그림이 이 수정 번호까지 그려져 있는가. */
-  function paperAt(page: number, revision: number): boolean {
-    void version;
-    return (queue?.drawnRev(page) ?? -1) >= revision;
-  }
-
-  /** 그 쪽에서 글 앞에 놓인 그림들의 화면 네모. 그림 목록이 아직 오지 않았으면 null. */
-  function picturesOver(page: number): Box[] | null {
-    const list = pictures?.items.get(page);
-    return list ? selBoxes(places, list.filter((it) => it.placement === 'front')) : null;
-  }
-
   /** 이 높이가 알약 줄과 입력 막대에 가리지 않고 보이게 스크롤한다. */
   function revealArea(top: number, height: number): void {
     if (!scroller) return;
@@ -1572,7 +1560,7 @@
       <FindOverlay {places} session={find} />
     {/if}
     {#if aiPreview?.painted?.docId === tab.docId && mode !== 'grid' && !fan?.open}
-      <AiPaint {places} view={viewRect} session={aiPreview!} paper={paperAt} over={picturesOver} onreveal={revealArea} />
+      <AiPaint {places} view={viewRect} session={aiPreview!} onreveal={revealArea} />
     {/if}
     {#if aiMarks.length > 0}
       <AiMarks {places} rects={aiMarks} />

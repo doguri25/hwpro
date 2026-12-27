@@ -399,17 +399,27 @@ export class AiSession {
     this.at = i;
   }
 
-  /** 표시마다 네모를 채운다. 한 번에 `FIND_RECTS_MAX`곳까지 묻고, 못 받은 것은 비워 둔다(카드만으로도 고칠 수 있다). */
+  /** 표시마다 네모를 채운다. 못 받은 것은 비워 둔다(카드만으로도 고칠 수 있다). */
   private async withRects(docId: DocId, revision: number, marks: Mark[]): Promise<Mark[]> {
-    const out: Mark[] = [];
-    for (let k = 0; k < marks.length; k += FIND_RECTS_MAX) {
-      const part = marks.slice(k, k + FIND_RECTS_MAX);
-      const got = await this.backend.docFindRects(docId, part.map((m) => m.range)).catch(() => null);
-      const ok = got?.revision === revision && got.rects.length === part.length;
-      out.push(...(ok ? part.map((m, j) => ({ ...m, rects: got.rects[j] })) : part));
-    }
-    return out;
+    const rects = await findRects(this.backend, docId, revision, marks.map((m) => m.range));
+    return marks.map((m, k) => ({ ...m, rects: rects[k] }));
   }
+}
+
+/** 범위마다의 네모. 한 번에 `FIND_RECTS_MAX`곳까지 나눠 묻고, 못 받은 곳은 빈 열이다. */
+export async function findRects(
+  backend: { docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects> },
+  docId: DocId,
+  revision: number,
+  ranges: FindRange[],
+): Promise<SelRect[][]> {
+  const out: SelRect[][] = [];
+  for (let k = 0; k < ranges.length; k += FIND_RECTS_MAX) {
+    const part = ranges.slice(k, k + FIND_RECTS_MAX);
+    const got = await backend.docFindRects(docId, part).catch(() => null);
+    out.push(...(got?.revision === revision && got.rects.length === part.length ? got.rects : part.map(() => [])));
+  }
+  return out;
 }
 
 /** 같은 컨테이너 안 문서 차례(구역 → 문단(칸이면 칸 문단) → 글자). */

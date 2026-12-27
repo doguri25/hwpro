@@ -17,6 +17,9 @@ const bar = () => document.querySelector<HTMLInputElement>('input[aria-label="�
 const chip = () => document.querySelector<HTMLButtonElement>('[data-testid="send-chip"]')?.textContent ?? null;
 const paints = () => [...document.querySelectorAll<HTMLElement>('[data-testid="ai-paint"]')];
 const sendCard = () => document.querySelector<HTMLElement>('[data-testid="send-card"]');
+const strip = () => document.querySelector<HTMLElement>('[data-testid="send-strip"]');
+/** 띠나 카드의 줄마다 적힌 글(딱지까지). */
+const rows = () => all('send-row').map((t) => t!.trim());
 const all = (id: string) => [...document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].map((e) => e.textContent);
 const answer = () => document.querySelector<HTMLElement>('[data-testid="ai-card"]');
 
@@ -40,7 +43,7 @@ async function open(paras = PARAS, { known = true, edit = 2 } = {}) {
   s.pressBody(paras.length - 1);
   await s.calm();
   const sent = () => s.fake.aiSent;
-  /** 치다 멈춰 칠이 그려졌다. 볼 시간은 아직 지나지 않았다. */
+  /** 치다 멈춰 띠가 그려졌다. 볼 시간은 아직 지나지 않았다. */
   const settle = async () => {
     await s.flush(230);
     await s.calm();
@@ -51,7 +54,7 @@ async function open(paras = PARAS, { known = true, edit = 2 } = {}) {
   const text = () => s.fake.textOf(docId).join('/');
   return { ...s, docId, sent, settle, text, was: text() };
 }
-/** 카드에 적힌 문단 글과 부탁하는 말. */
+/** 띠나 카드에 적힌 문단 글과, 카드에 적힌 부탁하는 말. */
 const written = () => ({ parts: all('send-part'), request: all('send-request')[0] });
 const partsOf = (r: AiReady) => ({ parts: r.parts.map((p) => p.text), request: r.request });
 
@@ -64,9 +67,12 @@ describe('보고 보내기', () => {
     expect([chip(), paints().length]).toEqual([null, 0]);
     await s.settle();
     expect([chip(), paints().length]).toEqual(['1문단 보냄 · 가림 1곳', 1]);
+    expect([all('send-part'), all('send-go')[0]]).toEqual([['문의 〔전화1〕'], `Enter${AI_TEXT.sendOpen}`]);
+    expect(document.activeElement).toBe(bar());
     pass();
     enter();
     await s.calm();
+    expect([!!strip(), !!sendCard()]).toEqual([false, true]);
     expect(written()).toEqual({ parts: ['문의 〔전화1〕'], request: '문의를 고쳐 줘' });
     expect(sendCard()!.textContent).toContain(AI_TEXT.sendFirst);
     expect(sendCard()!.textContent).toContain(AI_TEXT.sendNote);
@@ -97,10 +103,11 @@ describe('보고 보내기', () => {
     // 다음부터는 Enter 한 번이다.
     put('장소를 고쳐 줘');
     await s.settle();
+    expect([all('send-part'), all('send-go')[0]]).toEqual([['장소는 강당이다'], `Enter${AI_TEXT.sendOk}`]);
     pass();
     enter();
     await s.calm();
-    expect([s.sent().length, !!answer(), !!sendCard()]).toEqual([2, true, false]);
+    expect([s.sent().length, !!answer(), !!sendCard(), !!strip()]).toEqual([2, true, false, false]);
   });
 
   test('Esc는 막대 글을 그대로 두고 카드만 닫는다. 막대 글을 고치거나 종이로 가도 닫힌다', async () => {
@@ -134,6 +141,7 @@ describe('보고 보내기', () => {
     put('더 공손하게');
     await s.settle();
     expect([chip(), paints().map((p) => p.dataset.role)]).toEqual(['3문단 보냄 · 가림 1곳', ['around', 'target', 'around']]);
+    expect([rows(), all('send-chosen')]).toEqual([['앞뒤 글제출 기한은 3일이다', '장소는 강당이다', '앞뒤 글문의 〔전화1〕'], ['장소']]);
     enter({ shiftKey: true });
     await s.calm();
     expect(written()).toEqual({ parts: ['제출 기한은 3일이다', '장소는 강당이다', '문의 〔전화1〕'], request: '더 공손하게' });
@@ -190,7 +198,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
     await held(s, [PARAS[0]]);
   });
 
-  test('칠이 막 그려진 때와 묶음이 바뀐 직후의 Enter. 다른 곳을 가리키게 고쳐 쓰고 곧장 친 Enter', async () => {
+  test('띠가 막 그려진 때와 묶음이 바뀐 직후의 Enter. 다른 곳을 가리키게 고쳐 쓰고 곧장 친 Enter', async () => {
     const s = await open();
     put('기한을 고쳐 줘');
     await s.settle();
@@ -207,7 +215,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
     key(bar(), 'Escape');
     await s.settle();
     pass();
-    // 옛 칠(장소)이 볼 만큼 떠 있다.
+    // 옛 띠(장소)가 읽을 만큼 떠 있다.
     expect(paints()).toHaveLength(1);
     put('기한을 고쳐 줘');
     enter();
@@ -266,7 +274,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
     expect([s.sent(), !!sendCard()]).toEqual([[], false]);
   });
 
-  test('종이에 옛 칠이 남아 있을 수 없다: 문서를 고치면 그 자리에서 걷히고, 고친 글은 다시 봐야 나간다', async () => {
+  test('옛 띠와 칠이 남아 있을 수 없다: 문서를 고치면 그 자리에서 걷히고, 고친 글은 다시 봐야 나간다', async () => {
     const s = await open(PARAS, { edit: 40 });
     put('기한을 고쳐 줘');
     await s.settle();
@@ -360,168 +368,63 @@ describe('보지 않은 것은 나가지 않는다', () => {
     await held(s, [PARAS[0]]);
   });
 
-  test('화면 밖 문단이 끼어 있으면 카드로 보인다', async () => {
+  test('화면 밖 문단도 띠에 글자 그대로 보였으면 Enter 한 번이다', async () => {
     const paras = Array.from({ length: 60 }, (_, i) => (i === 0 || i === 55 ? `기한 ${i}` : `글 ${i}`));
     const s = await open(paras);
     put('기한을 고쳐 줘');
     await s.settle();
     pass();
-    expect(chip()).toBe('2문단 보냄');
-    enter();
-    await held(s, ['기한 0', '기한 55']);
-  });
-
-  /** 종이 위 이 네모에 떠 있는 것. */
-  function float([left, top, width, height]: [number, number, number, number]): HTMLElement {
-    const el = document.body.appendChild(document.createElement('div'));
-    el.dataset.floats = '';
-    el.getBoundingClientRect = () => new DOMRect(left, top, width, height);
-    return el;
-  }
-  const area = (p: HTMLElement) => ['left', 'top', 'width', 'height'].map((k) => parseFloat(p.style.getPropertyValue(k)));
-  const recheck = (s: { flush(ms?: number): Promise<void> }) => s.flush(230);
-
-  test('떠 있는 것이 칠한 문단을 가리면 카드로 보인다. 걷히면 그때부터 다시 본 것이고 Enter 한 번이다', async () => {
-    const s = await open();
-    put('기한을 고쳐 줘');
-    await s.settle();
-    const [left, top, width, height] = area(paints()[0]);
-    // 칠의 오른쪽 끝만 살짝 가렸다.
-    const over = float([left + width - 8, top - 200, 300, 200 + height / 2]);
-    await recheck(s);
-    pass();
-    enter();
-    await held(s, [PARAS[0]]);
-    key(bar(), 'Escape');
-    await s.settle();
-    pass();
-    enter();
-    await held(s, [PARAS[0]]);
-    key(bar(), 'Escape');
-    // 보이지 않거나 닿지 않는 것은 가리지 않는다. 걷힌 바로 뒤에는 아직 보지 않은 것이다.
-    over.style.opacity = '0';
-    const aside = float([left + width + 6, top, 300, 200]);
-    await s.settle();
-    await recheck(s);
-    enter();
-    await held(s, [PARAS[0]]);
-    key(bar(), 'Escape');
-    await s.settle();
-    await recheck(s);
-    pass();
+    expect([chip(), all('send-part')]).toEqual(['2문단 보냄', ['기한 0', '기한 55']]);
     enter();
     await s.calm();
-    expect([s.sent().length, !!sendCard()]).toEqual([1, false]);
-    over.remove();
-    aside.remove();
+    expect([s.sent().map((r) => r.parts.map((p) => p.text)), !!sendCard()]).toEqual([[['기한 0', '기한 55']], false]);
   });
 
-  test('본 뒤에 떠올라 가린 것이 있어도 카드로 보인다', async () => {
-    const s = await open();
-    put('기한을 고쳐 줘');
-    await s.settle();
-    pass();
-    const [left, top] = area(paints()[0]);
-    const over = float([left, top, 40, 10]);
-    await recheck(s);
-    enter();
-    await held(s, [PARAS[0]]);
-    over.remove();
-  });
-
-  test('종이에서 잘 보이지 않는 글이 든 문단은 늘 카드로 보이고 까닭을 적는다. 고른 글도 그렇다', async () => {
+  test('종이에서 잘 보이지 않는 글은 띠에 적고 표시만 붙인다. 고른 글에 들었으면 띠에 보인 뒤에만 곧장 나간다', async () => {
     const s = await open();
     s.fake.onPrepared = (r) => (r.state === 'ready' ? { ...r, parts: r.parts.map((p) => ({ ...p, faint: p.text === PARAS[0] })) } : r);
     put('기한을 고쳐 줘');
     await s.settle();
+    expect(rows()).toEqual([`${AI_TEXT.faint}${PARAS[0]}`]);
     pass();
     enter();
-    await held(s, [PARAS[0]]);
-    expect(sendCard()!.textContent).toContain('종이에서 잘 보이지 않는 글이 들어 있습니다.');
-    expect(sendCard()!.querySelectorAll('li .dim')).toHaveLength(1);
+    await s.calm();
+    expect([s.sent().length, !!sendCard()]).toEqual([1, false]);
     key(bar(), 'Escape');
     // 고른 글은 멀쩡해도 함께 나가는 앞 문단에 들었다.
     s.pressBody(1);
     for (let i = 0; i < 2; i++) key(s.ta(), 'ArrowRight', { shiftKey: true });
     await s.calm();
     put('더 공손하게');
-    await s.settle();
-    pass();
     enter();
-    await held(s, ['제출 기한은 3일이다', '장소는 강당이다', '문의 〔전화1〕']);
-    pass();
-    enter();
-    await s.calm();
-    expect(s.sent()).toHaveLength(1);
-  });
-
-  test('칠한 네모가 글의 줄보다 적거나 너무 낮으면 다 보인 것이 아니다', async () => {
-    const s = await open();
-    let lines = 2;
-    s.fake.onPrepared = (r) => (r.state === 'ready' ? { ...r, parts: r.parts.map((p) => ({ ...p, lines })) } : r);
-    put('기한을 고쳐 줘');
-    await s.settle();
-    expect(paints()).toHaveLength(1);
-    pass();
-    enter();
-    await held(s, [PARAS[0]]);
+    await held(s, ['제출 기한은 3일이다', '장소는 강당이다', '문의 〔전화1〕'], 1);
     key(bar(), 'Escape');
-    lines = 1;
-    const rects = s.fake.docFindRects.bind(s.fake);
-    s.fake.docFindRects = async (...a) => {
-      const r = await rects(...a);
-      return { ...r, rects: r.rects.map((l) => l.map((b) => ({ ...b, height: 2 }))) };
-    };
-    put('장소를 고쳐 줘');
     await s.settle();
     pass();
     enter();
-    await held(s, [PARAS[1]]);
+    await s.calm();
+    expect([s.sent().length, !!sendCard()]).toEqual([2, false]);
   });
 
-  test('글을 덮은 그림이 있으면 카드로 보인다', async () => {
-    const s = await open();
-    await s.fake.docEdit(s.docId, []).catch(() => {});
-    const pictures = s.fake.docPictures.bind(s.fake);
-    let on = true;
-    s.fake.docPictures = async (...a) => {
-      const r = await pictures(...a);
-      const item = {
-        at: { section: 0, para: 3, cell: [], control: 0 }, anchor: { section: 0, para: 3, offset: 0, cell: [] }, page: 0,
-        x: 0, y: 0, width: 794, height: 1123, placement: on ? ('front' as const) : ('wrap' as const), z: 2,
-        natural: null, locked: false, over: [],
-      };
-      return { ...r, pages: r.pages.map((p) => (p.page === 0 ? { ...p, pictures: [item] } : p)) };
-    };
-    // 글을 고쳐 그림 자리를 다시 묻게 한다.
-    s.pressBody(3);
-    type(s.ta(), '가');
+  test('표의 값은 이름표를 앞에 붙여 한 줄로 적고, 어느 값에도 붙지 않은 이름표와 보이지 않는 글자도 빠뜨리지 않는다', async () => {
+    const s = await open(['이름', '김하나', '연락처', '남은 이름표', '', '흰\u200b\u{e0041}\u{e0042}글']);
+    const labels: Record<string, number[]> = { 김하나: [0, 2] };
+    s.fake.onPrepared = (r) =>
+      r.state === 'ready'
+        ? { ...r, parts: r.parts.map((p) => ({ ...p, role: ['이름', '연락처', '남은 이름표'].includes(p.text) ? ('label' as const) : p.role, labels: labels[p.text] ?? [] })) }
+        : r;
+    s.pressBody(0);
+    key(s.ta(), 'a', { ctrlKey: true, code: 'KeyA' });
     await s.calm();
-    put('기한을 고쳐 줘');
+    put('더 공손하게');
     await s.settle();
-    pass();
-    enter();
-    await held(s, [PARAS[0]]);
-    key(bar(), 'Escape');
-    on = false;
-    s.pressBody(3);
-    type(s.ta(), '나');
-    await s.calm();
-    put('기한을 고쳐 줘');
-    await s.settle();
-    // 가린 것이 걷혔는지는 0.1초마다 다시 잰다.
-    await s.flush(150);
-    await s.calm();
-    pass();
-    enter();
-    await s.calm();
-    expect(s.sent()).toHaveLength(1);
+    expect(rows()).toEqual(['이름 · 연락처: 김하나', '이름표남은 이름표', `흰${AI_TEXT.hidden(3)}글`]);
   });
 
-  test('카드가 한 화면을 넘으면 끝까지 내려 본 뒤의 Enter만 보낸다. Enter는 아래로 넘긴다', async () => {
-    // 한 화면은 100px, 글은 문단마다 20px다.
+  /** 한 화면은 `room`px, 글은 문단마다 20px인 것처럼 잰다. 돌려주는 함수를 부르면 되돌린다. */
+  function sized(room: number): () => void {
     const list = (el: Element) => el.classList.contains('body') && !!el.closest('.send');
-    const rows = () => document.querySelectorAll('.send li').length;
+    const count = () => document.querySelectorAll('.send li').length;
     const size = (name: 'clientHeight' | 'scrollHeight' | 'offsetTop' | 'offsetHeight', px: (el: HTMLElement) => number | null) => {
       const mine = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
       const was = mine ?? Object.getOwnPropertyDescriptor(Element.prototype, name)!;
@@ -535,12 +438,57 @@ describe('보지 않은 것은 나가지 않는다', () => {
       };
     };
     const row = (el: Element) => (el.matches('.send li') ? [...el.parentElement!.children].indexOf(el) : null);
-    const sizes = [
-      size('clientHeight', (el) => (list(el) ? 100 : null)),
-      size('scrollHeight', (el) => (list(el) ? rows() * 20 : null)),
+    const undo = [
+      size('clientHeight', (el) => (list(el) ? room : null)),
+      size('scrollHeight', (el) => (list(el) ? count() * 20 : null)),
       size('offsetTop', (el) => (row(el) === null ? null : row(el)! * 20)),
       size('offsetHeight', (el) => (row(el) === null ? null : 20)),
     ];
+    return () => undo.forEach((f) => f());
+  }
+  const rest = () => all('send-rest')[0] ?? null;
+
+  test('띠에 다 들지 않으면 얼마나 남았는지 적고, Enter는 보내지 않고 카드로 편다. 띠를 눌러도 편다', async () => {
+    const undo = sized(100);
+    try {
+      const s = await open(Array.from({ length: 70 }, (_, i) => `기한 ${i}`));
+      s.fake.onPrepared = (r) => (r.state === 'ready' ? { ...r, confirm: false } : r);
+      put('기한을 고쳐 줘');
+      await s.settle();
+      expect([!!strip(), rest(), all('send-go')[0], paints().length]).toEqual([true, '아래로 67문단 더', `Enter${AI_TEXT.sendOpen}`, 70]);
+      pass();
+      pass();
+      enter();
+      await s.calm();
+      expect([s.sent(), !!sendCard(), !!strip()]).toEqual([[], true, false]);
+      key(bar(), 'Escape');
+      await s.settle();
+      strip()!.click();
+      await s.calm();
+      expect([s.sent(), !!sendCard(), document.activeElement === bar()]).toEqual([[], true, true]);
+      // 카드가 떠 있을 때 막대의 Enter 단추는 카드의 Enter다: 끝까지 보기 전에는 보내지 않는다.
+      pass();
+      document.querySelector<HTMLButtonElement>('button.enter')!.click();
+      await s.calm();
+      expect([s.sent(), !!sendCard(), rest() !== '아래로 67문단 더']).toEqual([[], true, true]);
+      key(bar(), 'Escape');
+      // 종이에서 고른 글은 띠에 다 들지 않아도 Enter 한 번이고, 띠도 그렇게 말한다.
+      s.pressBody(0);
+      key(s.ta(), 'a', { ctrlKey: true, code: 'KeyA' });
+      await s.calm();
+      put('더 짧게');
+      await s.settle();
+      expect([rest(), all('send-go')[0]]).toEqual(['아래로 67문단 더', `Enter${AI_TEXT.sendOk}`]);
+      enter();
+      await s.calm();
+      expect([s.sent().length, !!sendCard()]).toEqual([1, false]);
+    } finally {
+      undo();
+    }
+  });
+
+  test('카드가 한 화면을 넘으면 끝까지 내려 본 뒤의 Enter만 보낸다. Enter는 아래로 넘긴다', async () => {
+    const undo = sized(100);
     try {
       const paras = Array.from({ length: 10 }, (_, i) => `기한 ${i}`);
       const s = await open(paras);
@@ -550,7 +498,6 @@ describe('보지 않은 것은 나가지 않는다', () => {
       enter({ shiftKey: true });
       await s.calm();
       const ok = () => sendCard()!.querySelector('button.ok')!.textContent;
-      const rest = () => sendCard()!.querySelector('[data-testid="send-rest"]')?.textContent ?? null;
       expect(ok()).toContain(AI_TEXT.sendDown);
       expect(rest()).toMatch(/^아래로 [67]문단 더$/);
       const body = sendCard()!.querySelector<HTMLElement>('.body')!;
@@ -577,7 +524,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
       await s.calm();
       expect(s.sent()).toHaveLength(1);
     } finally {
-      for (const undo of sizes) undo();
+      undo();
     }
   });
 
@@ -585,16 +532,11 @@ describe('보지 않은 것은 나가지 않는다', () => {
     const s = await open(PARAS, { edit: 5 });
     let seed = 20261227;
     const dice = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
-    const mask = (t: string) => t.replace(/01[016-9]-\d{3,4}-\d{4}/g, '〔전화1〕');
-    /** 지금 화면이 보이는 보낼 글: 카드가 있으면 카드에 적힌 것, 없으면 칠한 줄의 종이 글. */
-    const onScreen = (): string[] => {
-      if (sendCard()) return written().parts as string[];
-      return paints().map((p) => mask(s.fake.textOf(s.docId)[paraOf(s, p)]));
-    };
     let sends = 0;
     for (let i = 0; i < 200; i++) {
       const n = s.sent().length;
-      const before = onScreen();
+      // 띠나 카드에 적혀 있던 글. 칠은 보지 않는다.
+      const before = all('send-part');
       switch (dice(12)) {
         case 0:
         case 1:
@@ -631,7 +573,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
       if (s.sent().length > n) {
         sends++;
         expect(s.sent().length).toBe(n + 1);
-        expect(before).toEqual(s.sent()[n].parts.map((p) => p.text));
+        expect(before).toEqual(s.sent()[n].parts.map((p) => p.text).filter(Boolean));
       }
       if (answer()) {
         key(bar(), 'Escape');
@@ -736,11 +678,17 @@ describe('고른 칸에 부탁하기', () => {
   }
   const range = { top: 1, left: 1, bottom: 2, right: 2 };
 
-  test('고른 칸들의 글만 나가고, 고른 글처럼 Enter 한 번이다', async () => {
+  test('고른 칸들의 글만 나간다. 띠에 다 보인 뒤에는 Enter 한 번이고, 그 전에는 카드다', async () => {
     const s = await picked();
     put('더 공손하게 고쳐 줘');
+    enter();
+    await s.calm();
+    expect([s.sent(), !!sendCard()]).toEqual([[], true]);
+    key(bar(), 'Escape');
     await s.flush(230);
     await s.calm();
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+    expect(all('send-part')).toEqual(['E', 'F', 'H', 'I']);
     expect(s.asked().at(-1)).toMatchObject({ cells: { range } });
     expect([chip(), paints().length]).toEqual(['4문단 보냄', 4]);
     pass();
@@ -771,6 +719,10 @@ describe('고른 칸에 부탁하기', () => {
     put('고쳐 줘');
     enter();
     await s.calm(12);
+    expect([s.fake.aiSent, all('send-part')]).toEqual([[], ['ㄷ', 'ㄹ', 'ㅁ', 'ㅂ']]);
+    pass();
+    enter();
+    await s.calm();
     expect(s.fake.aiSent.map((r) => r.parts.map((p) => p.text))).toEqual([['ㄷ', 'ㄹ', 'ㅁ', 'ㅂ']]);
   });
 

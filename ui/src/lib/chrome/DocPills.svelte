@@ -130,7 +130,7 @@
     {#each docs as d (d.id)}
       {@const current = d.id === currentId}
       <div class="slot" class:now={current}>
-      <div data-floats
+      <div
         class="pill glass"
         class:current
         class:attention={current && d.save?.attention}
@@ -201,7 +201,7 @@
           onclose={closeCard}
         />
       {:else if shownId === d.id && docs.length > 1}
-        <div data-floats class="preview glass card" role="img" aria-label="{d.name} 첫 쪽 미리 보기">
+        <div class="preview glass card" role="img" aria-label="{d.name} 첫 쪽 미리 보기">
           {#if thumb}<PageThumb load={() => thumb(d.id)} />{/if}
           <b>{d.name}</b>
           <span>{d.detail ?? ''}</span>
@@ -209,7 +209,7 @@
       {/if}
       </div>
     {/each}
-    {#if docs.length > 1 || alwaysNew}<button data-floats class="pill glass plus" aria-label={NEW_DOC_TEXT.pillAria} onclick={() => onnew?.()}>
+    {#if docs.length > 1 || alwaysNew}<button class="pill glass plus" aria-label={NEW_DOC_TEXT.pillAria} onclick={() => onnew?.()}>
       <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
     </button>{/if}
   </div>

@@ -56,8 +56,11 @@ impl Doc {
     }
 
     pub(super) fn pick_at(&self, request: &str, caret: Option<usize>, locked: &[usize]) -> Result<Found, Miss> {
-        let spots: Vec<Spot> = self.paras.iter().map(|(t, list, cell)| Spot { text: t, list: *list, cell: *cell }).collect();
-        pick(request, &spots, caret, &mut |i| locked.contains(&i))
+        pick(request, &self.spots(), caret, &mut |i| locked.contains(&i))
+    }
+
+    fn spots(&self) -> Vec<Spot<'_>> {
+        self.paras.iter().map(|(t, list, cell)| Spot { text: t, list: *list, cell: *cell }).collect()
     }
 
     /// 고칠 문단의 글. 이름표 칸은 앞에 `^`를 붙인다. 문서 차례.
@@ -167,6 +170,23 @@ fn table_labels_pair_with_right_and_below() {
     assert_eq!(head.sent("이름을 박두리로 바꿔 줘"), ["^이름", "김하나"]);
     let side = Doc::body(&[]).table(&[(0, 0, 1, 1, 7, "이름"), (0, 1, 1, 1, 0, "김하나"), (1, 0, 1, 1, 7, "소속"), (1, 1, 1, 1, 0, "총무과")]);
     assert_eq!(side.sent("이름을 박두리로 바꿔 줘"), ["^이름", "김하나"]);
+}
+
+/// 값마다 제 이름표를 준다: 같은 줄의 이름, 그다음 열의 이름표. 다른 사람의 이름은 붙지 않는다.
+#[test]
+fn every_value_knows_its_own_labels() {
+    let named = |doc: &Doc, request: &str| -> Vec<String> {
+        let f = doc.pick(request).unwrap();
+        let text = |i: usize| doc.paras[i].0.clone();
+        let spots = doc.spots();
+        f.target.iter().map(|&i| [f.names(&spots, i).into_iter().map(text).collect::<Vec<_>>().join("·"), text(i)].join(": ")).collect()
+    };
+    let form = Doc::body(&["담당자는 추후 알림"]).grid(&["제출 기한 | 2026. 12. 20.", "담당자 | 김하나"]);
+    assert_eq!(named(&form, "담당자를 박두리로 바꿔 줘").last().unwrap(), "담당자: 김하나");
+    let list = Doc::body(&[]).grid(&["이름 | 소속 | 연락처", "김하나 | 총무과 | 02-111-1111", "이두리 | 기획과 | 02-222-2222"]);
+    assert_eq!(named(&list, "이두리 연락처를 02-333-3333으로 바꿔 줘"), ["이두리·연락처: 02-222-2222"]);
+    let both = named(&list, "김하나와 이두리 연락처를 모두 지워 줘");
+    assert_eq!(both, ["김하나·연락처: 02-111-1111", "이두리·연락처: 02-222-2222"]);
 }
 
 /// 병합 칸: 이름표가 두 줄을 차지하면 오른쪽 두 칸, 두 열을 차지하면 아래 두 칸 가운데 그 꼴이 든 것.

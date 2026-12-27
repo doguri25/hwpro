@@ -101,7 +101,7 @@
 </script>
 
 {#if rows.length > 0}
-  <div data-floats
+  <div
     {id}
     class="list glass card"
     class:below={place.side === 'below'}

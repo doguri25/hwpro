@@ -127,7 +127,7 @@
 
 <!-- 카드 안 단추가 키보드 길이다. 바깥 상자는 Esc만 받는다. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<section data-floats class="sum glass card" class:with-panel={withPanel} bind:this={box} {onkeydown} tabindex="-1" aria-label={SUMMARY_TEXT.cardLabel} data-testid="summary-card" data-phase={session.phase}>
+<section class="sum glass card" class:with-panel={withPanel} bind:this={box} {onkeydown} tabindex="-1" aria-label={SUMMARY_TEXT.cardLabel} data-testid="summary-card" data-phase={session.phase}>
   <h2>{SUMMARY_TEXT.cardLabel}</h2>
   {#if session.phase === 'ask'}
     <p class="note" data-testid="summary-notice">{SUMMARY_TEXT.notice}</p>

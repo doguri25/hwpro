@@ -64,7 +64,7 @@
 
 <svelte:window {onkeydown} />
 
-<div data-floats
+<div
   {id}
   tabindex="-1"
   bind:this={root}

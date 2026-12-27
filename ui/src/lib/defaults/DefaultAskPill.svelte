@@ -75,7 +75,7 @@
 
 <span class="sr-only" role="status">{visible ? T.question : ''}</span>
 {#if visible}
-  <div data-floats class="ask glass" data-testid="default-pill">
+  <div class="ask glass" data-testid="default-pill">
     <span class="dot" aria-hidden="true"></span>
     <span class="text">{T.question}</span>
     <button type="button" class="yes" data-testid="default-yes" aria-disabled={session.busy} onmousedown={keepFocus} onclick={() => void yes()}>{T.yes}</button>

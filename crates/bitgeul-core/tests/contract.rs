@@ -416,8 +416,8 @@ fn ai_prepared() -> Vec<AiPrepared> {
             revision: 3,
             kind: AskKind::Word,
             parts: vec![
-                AiPart { at: at(0), role: PartRole::Label, chars: 2, text: "문의".into(), lines: 1, faint: false },
-                AiPart { at: at(1), role: PartRole::Target, chars: 13, text: "〔전화1〕".into(), lines: 1, faint: true },
+                AiPart { at: at(0), role: PartRole::Label, chars: 2, text: "문의".into(), labels: vec![], faint: false },
+                AiPart { at: at(1), role: PartRole::Target, chars: 13, text: "〔전화1〕".into(), labels: vec![0], faint: true },
             ],
             selection: String::new(),
             request: "문의를 〔전화2〕로 바꿔 줘".into(),

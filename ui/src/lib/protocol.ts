@@ -423,15 +423,15 @@ export interface AiPart { at: ParaRef;
   /** 고칠 문단, 고른 글의 앞뒤 문단, 표의 이름표 칸. */
   role: 'target' | 'around' | 'label';
   chars: number;
-  /** 종이에서 글이 든 줄의 수. 칠한 네모가 이보다 적으면 다 보인 것이 아니다. */
-  lines: number;
+  /** 표의 값이면 그 이름표들(`parts`의 차례). `이름표: 값`으로 적는다. */
+  labels: number[];
   /** 종이에서 잘 보이지 않는 글(바탕과 거의 같은 색, 읽을 수 없이 작은 글)이 들었다. */
   faint: boolean;
   text: string }
 /** 짜 두고 아직 보내지 않은 것. `ai_suggest`에 `prepId`를 주면 여기 적힌 글만 그대로 나간다. */
 export interface AiReady { state: 'ready'; prepId: string; revision: number;
-  /** 고른 글, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. */
-  kind: 'selection' | 'whole' | 'sort' | 'word' | 'caret';
+  /** 고른 글, 고른 칸들, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. */
+  kind: 'selection' | 'cells' | 'whole' | 'sort' | 'word' | 'caret';
   parts: AiPart[];
   /** 고른 글(가린 뒤). `parts`에 든 글을 다시 적은 것이다. 고르지 않았으면 빈 글. */
   selection: string;
@@ -1403,7 +1403,7 @@ export function isDocMemos(v: unknown): v is DocMemos {
 
 const isAiPart = (v: unknown): v is AiPart =>
   isRec(v) &&
-  hasExactKeys(v, ['at', 'role', 'chars', 'lines', 'faint', 'text']) &&
+  hasExactKeys(v, ['at', 'role', 'chars', 'labels', 'faint', 'text']) &&
   isRec(v.at) &&
   hasExactKeys(v.at, ['section', 'para', 'cell']) &&
   isUint(v.at.section) &&
@@ -1412,7 +1412,8 @@ const isAiPart = (v: unknown): v is AiPart =>
   v.at.cell.every(isCellStep) &&
   ['target', 'around', 'label'].includes(v.role as string) &&
   isUint(v.chars) &&
-  isUint(v.lines) &&
+  Array.isArray(v.labels) &&
+  v.labels.every(isUint) &&
   isBool(v.faint) &&
   isStr(v.text);
 
@@ -1431,10 +1432,10 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
     hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'confirm']) &&
     isStr(v.prepId) &&
     isUint(v.revision) &&
-    ['selection', 'whole', 'sort', 'word', 'caret'].includes(v.kind as string) &&
+    ['selection', 'cells', 'whole', 'sort', 'word', 'caret'].includes(v.kind as string) &&
     Array.isArray(v.parts) &&
     v.parts.length > 0 &&
-    v.parts.every(isAiPart) &&
+    v.parts.every((p, _, all) => isAiPart(p) && p.labels.every((k) => k < all.length)) &&
     isStr(v.selection) &&
     isStr(v.request) &&
     isUint(v.chars) &&

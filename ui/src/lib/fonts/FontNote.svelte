@@ -22,9 +22,9 @@
 
 {#if fonts.length > 0}
   <div class="wrap" bind:this={root}>
-    <button data-floats class="tag glass" bind:this={button} aria-expanded={open} aria-haspopup="true" onclick={() => (open = !open)}>대체 글꼴 {fonts.length}</button>
+    <button class="tag glass" bind:this={button} aria-expanded={open} aria-haspopup="true" onclick={() => (open = !open)}>대체 글꼴 {fonts.length}</button>
     {#if open}
-      <section data-floats class="list glass card" aria-label="대체 글꼴">
+      <section class="list glass card" aria-label="대체 글꼴">
         <ul>
           {#each fonts as f (f.name)}<li><b>{f.name}</b> → {f.shown}{ro(f.shown)} 보임</li>{/each}
         </ul>

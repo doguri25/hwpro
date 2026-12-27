@@ -191,7 +191,7 @@ fn a_part_of_a_masked_value_never_goes_out() {
     assert_eq!(prep["selection"], "〔주민1〕입니다.\n전화는 〔전화1〕");
 }
 
-/// 바탕과 거의 같은 색이거나 읽을 수 없이 작은 글이 든 문단은 표시를 단다. 고른 글도, 함께 나가는 앞뒤 문단과 이름표도 그렇다.
+/// 바탕과 거의 같은 색이거나 읽을 수 없이 작은 글(상대 크기로 줄인 것도)이 든 문단은 표시를 단다. 고른 글도, 함께 나가는 앞뒤 문단과 이름표도 그렇다.
 #[test]
 fn text_that_cannot_be_read_on_paper_is_flagged() {
     for hwpx in [false, true] {
@@ -210,6 +210,8 @@ fn text_that_cannot_be_read_on_paper_is_flagged() {
             ("회비: 없음", false),
             ("제목 띠", false),
             ("노란 띠 메모", true),
+            ("자리: 2층 작은 쪽지", true),
+            ("순서: 노래와 놀이", false),
             ("담당", false),
             ("홍길동", true),
             ("기간", false),
@@ -221,32 +223,6 @@ fn text_that_cannot_be_read_on_paper_is_flagged() {
         let sel = json!({ "docId": id, "from": body(1, 0), "to": body(1, 2), "prompt": "고쳐 줘" });
         assert_eq!(faint(&e.call("ai_prepare", sel).unwrap()), want[..3], "{hwpx}: 앞뒤 문단도 본다");
     }
-}
-
-/// 문단마다 글이 든 줄의 수를 준다. 화면은 칠한 네모가 그보다 적으면 다 보인 것으로 치지 않는다. 많게 세면 멀쩡한 문서가 늘 카드로 가고,
-/// 적게 세면(마크다운은 문서에 줄 정보가 없어 한 줄로 센다) 덜 따질 뿐이다.
-#[test]
-fn every_part_says_how_many_lines_it_takes() {
-    let counts = |e: &Env, id: &str| -> Vec<(usize, usize)> {
-        let prep = e.ask(id, "문서 전체를 다듬어 줘");
-        let parts = prep["parts"].as_array().unwrap();
-        let pos = |p: &Value, offset: &Value| json!({ "section": p["at"]["section"], "para": p["at"]["para"], "cell": p["at"]["cell"], "offset": offset });
-        let ranges: Vec<Value> = parts.iter().map(|p| json!({ "start": pos(p, &json!(0)), "end": pos(p, &p["chars"]) })).collect();
-        let rects = e.call("doc_find_rects", json!({ "docId": id, "ranges": ranges })).unwrap();
-        parts.iter().zip(rects["rects"].as_array().unwrap()).map(|(p, r)| (p["lines"].as_u64().unwrap() as usize, r.as_array().unwrap().len())).collect()
-    };
-    for hwpx in [false, true] {
-        let e = env();
-        let id = e.open(if hwpx { "글.hwpx" } else { "글.hwp" }, &many_fixture(hwpx));
-        let all = counts(&e, &id);
-        assert_eq!(all.len(), 33, "문단 21, 칸 12");
-        assert!(all.iter().all(|(lines, rects)| lines == rects), "{hwpx}: {all:?}");
-        assert_eq!(all[0].0, 1);
-        assert!(all[1..21].iter().all(|(lines, _)| *lines >= 2), "{hwpx}: {all:?}");
-    }
-    let e = env();
-    let id = e.md(&format!("첫 줄\n\n{}\n", "가나다라 마바사 아자차카 타파하 ".repeat(20)));
-    assert!(counts(&e, &id).iter().all(|(lines, rects)| (1..=*rects).contains(lines)));
 }
 
 /// 고르지 않은 요청은 가리킨 문단만 나간다. 앞뒤 문단은 딸려 가지 않고, 표의 이름표는 고칠 수 없는 글로만 간다.
@@ -270,6 +246,8 @@ fn only_the_pointed_paragraphs_go_out() {
     let id = e.open("표.hwp", &edit_fixture(EditFixture::Table));
     let prep = e.ask(&id, "칸1을 '학교'로 바꿔 줘");
     assert_eq!(texts(&prep).into_iter().map(|t| t.0).collect::<Vec<_>>(), ["label", "target", "target"]);
+    let labels: Vec<&Value> = prep["parts"].as_array().unwrap().iter().map(|p| &p["labels"]).collect();
+    assert_eq!(labels, [&json!([]), &json!([0]), &json!([0])]);
     let v = e.send(&id, &prep).unwrap();
     assert!(v["changes"].as_array().unwrap().iter().all(|c| c["start"] != json!(cell(0))), "이름표는 고치지 않는다");
 }
@@ -368,7 +346,7 @@ fn picked_cells_send_only_those_cells() {
             let prep = ask(&table, [1, 1, 2, 2], prompt).unwrap();
             let want: Vec<_> = ["3학년", "안내", "4학년", "정리"].iter().map(|t| ("target".to_owned(), (*t).to_owned())).collect();
             assert_eq!(texts(&prep), want, "{hwpx} {prompt}");
-            assert_eq!((prep["kind"].as_str(), prep["confirm"].as_bool()), (Some("selection"), Some(false)));
+            assert_eq!((prep["kind"].as_str(), prep["confirm"].as_bool()), (Some("cells"), Some(false)));
             assert_eq!(prep["selection"], "3학년\n안내\n4학년\n정리");
             let answer = e.send(&id, &prep).unwrap();
             assert_eq!(answer["changes"].as_array().unwrap().len(), 4);

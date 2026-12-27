@@ -85,7 +85,7 @@
 </div>
 {#each bars.filter((b) => b.i === 0 && words === NOTE_TEXT) as b (b.i)}
   {@const why = editor.noteShut && NOTE_TEXT.cannotDrop[editor.noteShut]}
-  <button data-floats
+  <button
     type="button"
     class="glass"
     tabindex="-1"

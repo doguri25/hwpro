@@ -142,7 +142,7 @@
   }
 </script>
 
-<div data-floats
+<div
   class="tool glass"
   class:below={pos.below}
   role="toolbar"

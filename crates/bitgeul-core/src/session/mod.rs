@@ -34,7 +34,7 @@ pub use ai_prep::AiAsk;
 pub use gate::{OpenGate, OpenPermit, OPEN_SLOTS};
 pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
-use crate::ai::ready::{AiPart, AiPrepared};
+use crate::ai::ready::AiPrepared;
 use crate::config::CoreConfig;
 use crate::engine::{Brush, Rich};
 use crate::fsio;
@@ -2259,20 +2259,17 @@ impl DocManager {
         let (revision, made) = self.call(id, None, |reply| Job::AiPrepare { ask, reply })?;
         Ok(match made {
             Err(ai_prep::NotFound { why, word, count }) => AiPrepared::Miss { why, word, count },
-            Ok(ai_prep::Prep { ready, kind, confirm, looks }) => {
-                let parts: Vec<_> = ready.parts().into_iter().zip(looks).map(|(p, l)| AiPart { lines: l.lines, faint: l.faint, ..p }).collect();
-                AiPrepared::Ready {
-                    revision,
-                    kind,
-                    chars: parts.iter().map(|p| p.text.chars().count() as u32).sum(),
-                    parts,
-                    selection: ready.selection().to_owned(),
-                    request: ready.request().to_owned(),
-                    masked: ready.masked() as u32,
-                    confirm,
-                    prep_id: self.ai.keep(id, revision, ready),
-                }
-            }
+            Ok(ai_prep::Prep { ready, kind, confirm, parts }) => AiPrepared::Ready {
+                revision,
+                kind,
+                chars: parts.iter().map(|p| p.text.chars().count() as u32).sum(),
+                parts,
+                selection: ready.selection().to_owned(),
+                request: ready.request().to_owned(),
+                masked: ready.masked() as u32,
+                confirm,
+                prep_id: self.ai.keep(id, revision, ready),
+            },
         })
     }
 

@@ -4393,7 +4393,7 @@ export class FakeBackend implements AppBackend {
       const mask = (t: string) => t.replace(/01[016-9]-\d{3,4}-\d{4}/g, '〔전화1〕');
       const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
       const made = (kind: AiReady['kind'], list: { para: number; role: AiPart['role']; cell?: CellStep[]; text?: string }[], targets: { at: TextPos; find: string }[], selection = '') => {
-        const parts = list.map(({ para, role, cell = [], text = paras[para] }) => ({ at: { section: 0, para, cell }, role, chars: cpLen(text), lines: 1, faint: false, text: mask(text) }));
+        const parts = list.map(({ para, role, cell = [], text = paras[para] }) => ({ at: { section: 0, para, cell }, role, chars: cpLen(text), labels: [], faint: false, text: mask(text) }));
         const prepId = `prep-${++this.aiSeq}`;
         this.preps.set(prepId, { docId, revision: m.revision, targets });
         const all = [...parts.map((p) => p.text), mask(prompt.trim())].join('\n');
@@ -4412,7 +4412,7 @@ export class FakeBackend implements AppBackend {
           return c.text.split('\n').flatMap((text, k) => (text.trim() ? [{ at: { ...at, cell: [...at.cell.slice(0, -1), { ...at.cell[at.cell.length - 1], para: k }] }, find: text }] : []));
         });
         if (full.length === 0) return this.onPrepared({ state: 'miss', why: 'blank' });
-        return this.onPrepared(made('selection', full.map(({ at, find }) => ({ para: at.para, role: 'target', cell: at.cell, text: find })), full, full.map((x) => x.find).join('\n')));
+        return this.onPrepared(made('cells', full.map(({ at, find }) => ({ para: at.para, role: 'target', cell: at.cell, text: find })), full, full.map((x) => x.find).join('\n')));
       }
       if (from && to && JSON.stringify(from) !== JSON.stringify(to)) {
         const [a, b] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];

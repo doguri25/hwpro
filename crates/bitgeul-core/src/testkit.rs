@@ -1282,6 +1282,7 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("faint.hwpx", faint_fixture(true)),
         ("many.hwp", many_fixture(false)),
         ("many.hwpx", many_fixture(true)),
+        ("unseen.hwpx", unseen_fixture()),
         ("margin-table.hwp", margin_table_fixture(false)),
         ("margin-table.hwpx", margin_table_fixture(true)),
         ("cell-note.hwp", cell_note_fixture(false, false)),
@@ -1555,7 +1556,9 @@ pub fn letter_fixture(hwpx: bool) -> Vec<u8> {
 /// | 4 | `회비: 없음   ` | 보인다(끝의 빈칸만 흰 글자다) |
 /// | 5 | `제목 띠` | 보인다(짙은 음영에 흰 글자) |
 /// | 6 | `노란 띠 메모` | `메모`가 음영과 같은 노란색이다 |
-/// | 7 | 2×2 표(컨트롤 0): `담당`·`홍길동`·`기간`·`이틀` | 짙은 칸의 흰 `담당`은 보이고, 같은 짙은 색의 `홍길동`은 안 보인다 |
+/// | 7 | `자리: 2층 작은 쪽지` | `작은 쪽지`의 상대 크기가 20%라 2pt로 그려진다 |
+/// | 8 | `순서: 노래와 놀이` | 보인다(뒤의 상대 크기가 80%다) |
+/// | 9 | 2×2 표(컨트롤 0): `담당`·`홍길동`·`기간`·`이틀` | 짙은 칸의 흰 `담당`은 보이고, 같은 짙은 색의 `홍길동`은 안 보인다 |
 pub fn faint_fixture(hwpx: bool) -> Vec<u8> {
     let mut doc = blank();
     let texts = [
@@ -1566,8 +1569,11 @@ pub fn faint_fixture(hwpx: bool) -> Vec<u8> {
         "회비: 없음   ",
         "제목 띠",
         "노란 띠 메모",
+        "자리: 2층 작은 쪽지",
+        "순서: 노래와 놀이",
         "",
     ];
+    let table = texts.len() - 1;
     push_paragraphs(&mut doc, &texts);
     for (para, from, look) in [
         (2, 8, r##"{"textColor":"#ffffff"}"##),
@@ -1575,17 +1581,19 @@ pub fn faint_fixture(hwpx: bool) -> Vec<u8> {
         (4, 6, r##"{"textColor":"#ffffff"}"##),
         (5, 0, r##"{"textColor":"#ffffff","shadeColor":"#1f3864"}"##),
         (6, 5, r##"{"textColor":"#ffff00","shadeColor":"#ffff00"}"##),
+        (7, 7, r#"{"relativeSizes":[20,20,20,20,20,20,20]}"#),
+        (8, 4, r#"{"relativeSizes":[80,80,80,80,80,80,80]}"#),
     ] {
         let to = texts[para].chars().count();
         doc.apply_char_format_native(0, para, from, to, look).expect("글자 모양");
     }
-    doc.create_table_native(0, 7, 0, 2, 2).expect("표 만들기");
+    doc.create_table_native(0, table, 0, 2, 2).expect("표 만들기");
     for (cell, text) in ["담당", "홍길동", "기간", "이틀"].iter().enumerate() {
-        doc.insert_text_in_cell_by_path(0, 7, &[(0, cell, 0)], 0, text).expect("칸 글");
+        doc.insert_text_in_cell_by_path(0, table, &[(0, cell, 0)], 0, text).expect("칸 글");
     }
     for (cell, color) in [(0, "#ffffff"), (1, "#1f3864")] {
-        doc.set_cell_properties_native(0, 7, 0, cell, r##"{"fillType":"solid","fillColor":"#1f3864"}"##).expect("칸 배경");
-        doc.apply_char_format_in_cell_by_path(0, 7, &[(0, cell, 0)], 0, 3, &format!(r#"{{"textColor":"{color}"}}"#)).expect("칸 글자 모양");
+        doc.set_cell_properties_native(0, table, 0, cell, r##"{"fillType":"solid","fillColor":"#1f3864"}"##).expect("칸 배경");
+        doc.apply_char_format_in_cell_by_path(0, table, &[(0, cell, 0)], 0, 3, &format!(r#"{{"textColor":"{color}"}}"#)).expect("칸 글자 모양");
     }
     if hwpx {
         doc.export_hwpx_native().expect("hwpx 내보내기")
@@ -1614,6 +1622,29 @@ pub fn many_fixture(hwpx: bool) -> Vec<u8> {
     } else {
         doc.export_hwp_native().expect("hwp 내보내기")
     }
+}
+
+/// 종이만 보아서는 나가는 줄 모를 글이 있는 hwpx. 문단 0 `나들이 안내`, 1 `가린 말: …`(글 앞에 놓인 칠한 글상자가 덮었다), 2 40×3 표(컨트롤 0):
+/// 첫 줄 `모둠·아이·할 일`, 첫 열은 모두 합쳐 `가 모둠`, 줄마다 `아이 N`과 `할 일 N`이라 다음 쪽까지 이어진다. 그 뒤 `챙길 것 N`이 70문단.
+pub fn unseen_fixture() -> Vec<u8> {
+    let mut doc = blank();
+    let mut texts = vec!["나들이 안내".to_owned(), "가린 말: 도형 뒤에 숨은 메모".to_owned(), String::new()];
+    texts.extend((1..=70).map(|n| format!("챙길 것 {n}")));
+    push_paragraphs(&mut doc, &texts.iter().map(String::as_str).collect::<Vec<_>>());
+    put_box(&mut doc, 1, (8000, 9500), (40_000, 3000), &["덮은 글상자"]);
+    let shape = doc.document().sections[0].paragraphs[1].controls.len() - 1;
+    doc.set_shape_properties_native(0, 1, shape, r#"{"fillType":"solid","fillBgColor":14540253}"#).expect("글상자 칠하기");
+    doc.create_table_native(0, 2, 0, 41, 3).expect("표 만들기");
+    doc.merge_table_cells_native(0, 2, 0, 1, 0, 40, 0).expect("세로 합치기");
+    for (cell, text) in ["모둠", "아이", "할 일", "가 모둠"].iter().enumerate() {
+        doc.insert_text_in_cell_by_path(0, 2, &[(0, cell, 0)], 0, text).expect("칸 글");
+    }
+    for n in 1..=40 {
+        for (k, text) in [format!("아이 {n}"), format!("할 일 {n}")].iter().enumerate() {
+            doc.insert_text_in_cell_by_path(0, 2, &[(0, 2 + 2 * n + k, 0)], 0, text).expect("칸 글");
+        }
+    }
+    doc.export_hwpx_native().expect("hwpx 내보내기")
 }
 
 /// `letter_fixture(true)`에서 문단 3(확실한 날짜 하나)이 잠긴 hwpx.

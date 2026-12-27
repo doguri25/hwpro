@@ -333,7 +333,7 @@
 <div class="layer" class:spread bind:this={root} style:--sw="{geo.sw}px" style:--sh="{geo.sh}px">
   <!-- 부채 받침: 유리판 한 장(지금 종이의 오른쪽 일부를 덮는다. 종이 그림은 건드리지 않는다). 그 위 옅은 빛. -->
   {#if !fan.empty}
-  <div data-floats
+  <div
     class="panel glass card"
     aria-hidden="true"
     style:left="{geo.left - 16}px"
@@ -415,14 +415,14 @@
   </div>
 
   {#if fan.empty}
-    <div data-floats class="empty glass card" style:left="{geo.left + geo.span / 2}px" style:top="{geo.top + (geo.bottom - geo.top) / 2}px">
+    <div class="empty glass card" style:left="{geo.left + geo.span / 2}px" style:top="{geo.top + (geo.bottom - geo.top) / 2}px">
       <p>{HISTORY_TEXT.empty}</p>
       <div class="btns">
         <button class="no" bind:this={closeBtn} onclick={() => onclose()} onkeydown={onkeydown}>{HISTORY_TEXT.close}</button>
       </div>
     </div>
   {:else if selectedEntry}
-    <div data-floats class="actions glass card" style:left="{actionsX}px" style:top="{actionsY}px">
+    <div class="actions glass card" style:left="{actionsX}px" style:top="{actionsY}px">
       <p class="status" role="status">{status}</p>
       <div class="btns">
         <button

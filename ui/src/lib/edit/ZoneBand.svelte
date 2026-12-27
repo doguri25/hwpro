@@ -75,7 +75,7 @@
   {/each}
 </div>
 {#if zone && band}
-  <div data-floats class="band glass" class:up={band.up} style:left="{band.left}px" style:top="{band.top}px" style:max-width="{band.width}px">
+  <div class="band glass" class:up={band.up} style:left="{band.left}px" style:top="{band.top}px" style:max-width="{band.width}px">
     <!-- 이 글은 아래 상태 줄이 읽는다. -->
     <span class="zone-band" aria-hidden="true" data-testid="zone-band">{text} <kbd class="keycap">Esc</kbd></span>
     <div class="tools" role="group" aria-label={ZONE_TEXT.toolsName(zone.which)}>

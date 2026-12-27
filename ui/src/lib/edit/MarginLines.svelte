@@ -210,7 +210,7 @@
     ></div>
   {/each}
   {#if tag}
-    <div data-floats class="tag glass" data-testid="margin-tag" style:left="{tag.left}px" style:top="{tag.top}px" style:transform="translate({tag.dx}%, {tag.dy}%)">{tag.text}</div>
+    <div class="tag glass" data-testid="margin-tag" style:left="{tag.left}px" style:top="{tag.top}px" style:transform="translate({tag.dx}%, {tag.dy}%)">{tag.text}</div>
   {/if}
 </div>
 

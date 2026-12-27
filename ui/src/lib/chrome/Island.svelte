@@ -3,7 +3,7 @@
   let { changes = 0, onopen }: { changes?: number; onopen?: () => void } = $props();
 </script>
 
-<button data-floats class="island glass" aria-label="바뀐 곳 {changes}곳, 설정 열기" onclick={() => onopen?.()}>
+<button class="island glass" aria-label="바뀐 곳 {changes}곳, 설정 열기" onclick={() => onopen?.()}>
   <span class="t">바뀐 곳</span>
   <span class="badge">{changes}</span>
 </button>

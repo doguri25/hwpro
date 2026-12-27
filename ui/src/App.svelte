@@ -1000,7 +1000,7 @@
     return !r ? {} : ed.hasSelection ? { from: r.start, to: r.end } : { from: r.start };
   }
 
-  // 보낼 글 보기: 막대에 고칠 말을 치는 동안 AI로 나갈 문단을 종이에 칠하고 막대에 딱지로 보인다. 규칙은 aiPreview.svelte.ts에 있다.
+  // 보낼 글 보기: 막대에 고칠 말을 치는 동안 AI로 나갈 글을 막대 위의 띠에 적고 종이에 칠한다. 규칙은 aiPreview.svelte.ts에 있다.
   const aiPreview = new AiPreview(backend);
   let barComposing = $state(false);
   const previewAsk = $derived.by((): PreviewAsk | null => {
@@ -1021,11 +1021,12 @@
     const [docId, text] = [store.activeId, tab?.view.bar ?? ''];
     untrack(() => aiPreview.typed(docId, text));
   });
+  const strip = $derived(aiPreview.painted && aiPreview.painted.docId === tab?.docId ? aiPreview.painted : null);
   const sendChip = $derived.by(() => {
-    const [p, ready] = [aiPreview.painted, aiPreview.latest];
-    if (!p || !ready || p.docId !== tab?.docId) return null;
+    const ready = strip && aiPreview.latest;
+    if (!ready) return null;
     const text = AI_TEXT.chip(ready);
-    return { text, label: AI_TEXT.chipLabel(text) };
+    return { text, label: AI_TEXT.chipLabel(text), heard: AI_TEXT.heard(ready) };
   });
   const sendCard = $derived(aiPreview.card && aiPreview.card.docId === tab?.docId ? aiPreview.card : null);
   let sendView = $state<ReturnType<typeof SendCard>>();
@@ -1035,6 +1036,8 @@
    * 길(onbar)을 탄다. 제안이 뜨면 막대를 비운다(기다리는 동안 새로 적은 글은 둔다). 이 문서의 제안이 떠 있으면 보내지 않고 카드로 간다.
    */
   async function aiEnter(text: string, at?: number) {
+    // 카드가 떠 있으면 카드의 Enter다(막대의 Enter 단추를 눌렀다).
+    if (sendCard && at !== undefined) return sendView?.press(at);
     // 누른 때에 보고 있던 것을 먼저 적어 둔다: 짜는 동안 화면이 바뀔 수 있다.
     const seen = at === undefined ? null : aiPreview.seen(at);
     const t = tab;
@@ -1948,7 +1951,8 @@
   askPower={() => backend.appPower().then((r) => r.power)}
 />
 
-<div class="screen" data-state={!tab ? 'empty' : tab.status.state}>
+<!-- --strip: 보낼 글이 막대 위를 덮은 만큼 알림을 위로 올린다. -->
+<div class="screen" data-state={!tab ? 'empty' : tab.status.state} style:--strip="{aiPreview.tall && aiPreview.tall + 8}px">
   <span class="sr-only" tabindex="-1" bind:this={restSpot}></span>
   <header class="top">
     {#if tab}
@@ -1981,7 +1985,7 @@
       {#key tab.docId}<FontNote fonts={tab.format === 'md' ? [] : fontSubs.list(tab.docId)} />{/key}
       </div>
     {:else}
-      <div data-floats class="pill glass" role="status"><span class="dot"></span><b>빛글</b><span>열린 문서가 없습니다</span></div>
+      <div class="pill glass" role="status"><span class="dot"></span><b>빛글</b><span>열린 문서가 없습니다</span></div>
     {/if}
     <!-- 새 버전 알약: 준비됐을 때만 오른쪽 위에. 누르면 앱 끝내기와 같은 마무리(조합 확정·편집 줄 비우기) 뒤에 깔고 다시 켠다. -->
     <UpdatePill
@@ -2015,8 +2019,9 @@
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
       <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === AI_ERROR_TEXT.AI_OFF ? '' : AI_ERROR_TEXT.AI_OFF) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} onblank={toAiCard} aside={barAside} />
-      {#if sendCard}
-        <SendCard bind:this={sendView} session={aiPreview} card={sendCard} onsend={() => void sendFromCard()} inbar={(el) => el.closest('.bar') !== null} />
+      {@const shown = sendCard ?? strip}
+      {#if shown}
+        <SendCard bind:this={sendView} session={aiPreview} of={shown} onsend={() => void sendFromCard()} onlook={() => void aiEnter(stripPrefix(tab?.view.bar ?? '', 'edit'))} inbar={(el) => el.closest('.bar') !== null} />
       {/if}
     {/if}
   {/if}
@@ -2057,7 +2062,7 @@
   {#each actionNote ? [actionNote] : [] as n (n.id)}
     <ActionNote bind:this={actionNoteView} text={n.docId === undefined ? n.text : ofDoc(n.docId, n.text)} action={n.action} ms={n.ms} since={n.since} above={barShown} onaction={() => notes.press(n.id)} ondone={() => notes.done(n.id)} onfocusreturn={focusViewSoon} />
   {/each}
-  <p data-floats class="note glass card" class:on={notice !== '' || working !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice || working}</p>
+  <p class="note glass card" class:on={notice !== '' || working !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice || working}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>
 
   <footer class="ver" aria-label="백엔드 연결">
@@ -2086,7 +2091,7 @@
     z-index: 5; pointer-events: none; opacity: 0; transition: opacity 0.16s;
   }
   .note.on { opacity: 1; }
-  .note.above { bottom: 112px; }
+  .note.above { bottom: calc(112px + var(--strip, 0px)); }
   /* 부채가 펼쳐진 동안은 받침판이 막대 바로 위까지 내려와 아래에서는 겹친다: 받침판 위 가장자리 위(탭 줄 높이)에 둔다. */
   .note.onfan { bottom: auto; top: 18px; }
   @media (prefers-reduced-motion: reduce) { .note { transition: none; } }

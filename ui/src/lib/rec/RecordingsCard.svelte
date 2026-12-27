@@ -157,7 +157,7 @@
 
 <!-- 안의 단추가 키보드 길이다. 바깥 상자는 ↑↓·Delete·Esc만 받는다. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
-<section data-floats class="list glass card" class:with-panel={withPanel} bind:this={box} tabindex="-1" {onkeydown} aria-label={REC_TEXT.list} data-testid="rec-list">
+<section class="list glass card" class:with-panel={withPanel} bind:this={box} tabindex="-1" {onkeydown} aria-label={REC_TEXT.list} data-testid="rec-list">
   <header><h2>{REC_TEXT.list}</h2><button class="close" onclick={() => onclose?.()}>{REC_TEXT.close}<span class="keycap">{REC_TEXT.closeKey}</span></button></header>
   {#if busy}<p class="note">{REC_TEXT.listRecording}</p>{/if}
   <div class="body">

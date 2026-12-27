@@ -30,9 +30,9 @@ pub struct AiPart {
     pub role: PartRole,
     /// 가리기 전 문단 글의 글자 수(종이에 칠할 범위의 끝).
     pub chars: u32,
-    /// 종이에서 글이 든 줄의 수. 화면은 칠한 네모가 이보다 적으면 다 보인 것으로 치지 않는다.
-    pub lines: u32,
-    /// 종이에서 잘 보이지 않는 글(바탕과 거의 같은 색, 읽을 수 없이 작은 글)이 들었다. 내용을 글로 보인 뒤에만 보낸다.
+    /// 표의 값이면 그 이름표들(`parts`의 차례). 화면이 `이름표: 값`으로 적는다.
+    pub labels: Vec<u32>,
+    /// 종이에서 잘 보이지 않는 글(바탕과 거의 같은 색, 읽을 수 없이 작은 글)이 들었다.
     pub faint: bool,
     pub text: String,
 }
@@ -48,8 +48,10 @@ impl std::fmt::Debug for AiPart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AskKind {
-    /// 고른 글과 앞뒤 문단, 또는 고른 칸들의 글.
+    /// 고른 글과 앞뒤 문단.
     Selection,
+    /// 고른 칸들의 글. 합친 칸 때문에 앱이 범위를 넓히기도 하므로, 고른 글과 달리 보인 뒤에만 보낸다.
+    Cells,
     /// 문서 전체.
     Whole,
     /// 날짜나 전화번호 같은 갈래의 꼴이 든 문단.
@@ -199,7 +201,7 @@ impl Ready {
         self.ctx.selected_text().chars().count()
     }
 
-    /// 보내는 문단들(가린 뒤). 종이에 어떻게 보이는지(`lines`, `faint`)는 문서를 아는 쪽이 채운다.
+    /// 보내는 문단들(가린 뒤). `labels`와 `faint`는 문서를 아는 쪽이 채운다.
     pub fn parts(&self) -> Vec<AiPart> {
         let aside = if self.ctx.picked { PartRole::Label } else { PartRole::Around };
         self.ctx
@@ -210,7 +212,7 @@ impl Ready {
                 at: s.at.clone(),
                 role: if s.target { PartRole::Target } else { aside },
                 chars: s.text.chars().count() as u32,
-                lines: 0,
+                labels: Vec::new(),
                 faint: false,
                 text: text.clone(),
             })

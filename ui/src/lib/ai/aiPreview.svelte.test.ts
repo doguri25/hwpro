@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import { FakeBackend } from '../backend.fake';
 import type { AiReady, TextPos } from '../protocol';
-import { AiPreview, FIRST_KEY, MOST_MS, PAUSE_MS, SEEN_MS, type PreviewAsk } from './aiPreview.svelte';
+import { AiPreview, FIRST_KEY, MOST_MS, PAUSE_MS, type PreviewAsk } from './aiPreview.svelte';
 import { READ_MS } from './aiSession.svelte';
 
 const at = (para: number, offset = 0): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -45,12 +45,12 @@ async function setup(paras = ['제출 기한은 3일이다', '장소는 강당�
   const p = new AiPreview(backend, { now: c.now, timers: c.timers });
   const ask = (prompt: string, more: Partial<PreviewAsk> = {}): PreviewAsk => ({ docId, prompt, revision: 0, from: at(0), ...more });
   const asked = () => backend.calls.filter((x) => x.name === 'ai_prepare');
-  /** 적고 멈춰 칠이 그려지고, 볼 만큼 지났다. */
+  /** 적고 멈춰 띠에 다 보이고, 읽을 만큼 지났다. */
   const look = async (prompt: string, more: Partial<PreviewAsk> = {}) => {
     p.want(ask(prompt, more), false);
     await c.pass(PAUSE_MS);
     if (p.painted) p.drawn(p.painted);
-    await c.pass(SEEN_MS);
+    await c.pass(READ_MS);
   };
   /** 누른 때 다시 짠 것. */
   const fresh = async (prompt: string) => (await backend.aiPrepare(docId, prompt, { from: at(0) })) as AiReady;
@@ -130,14 +130,24 @@ describe('치는 동안 추리기', () => {
     const s = await setup();
     await s.look('기한을 바꿔 줘');
     expect(s.p.painted?.ready.parts.map((x) => x.at.para)).toEqual([0]);
-    expect(s.p.painted?.rects).toHaveLength(1);
-    expect(s.p.painted?.rects[0].length).toBeGreaterThan(0);
+    expect(s.p.rects).toHaveLength(1);
+    expect(s.p.rects[0].length).toBeGreaterThan(0);
     await s.look('없는말을 바꿔 줘');
-    expect(s.p.painted).toBeNull();
+    expect([s.p.painted, s.p.rects]).toEqual([null, []]);
     await s.look('기한을 바꿔 줘');
     s.backend.prepareRejects.push('AI_NO_KEY');
     await s.look('장소를 바꿔 줘');
     expect(s.p.painted).toBeNull();
+  });
+
+  test('예순네 문단을 넘어도 나눠 물어 모두 칠한다. 네모를 못 받아도 띠는 뜬다', async () => {
+    const s = await setup(Array.from({ length: 70 }, (_, i) => `기한 ${i}`));
+    await s.look('기한을 바꿔 줘');
+    expect([s.p.painted?.ready.parts.length, s.p.rects.length, s.p.rects.every((r) => r.length > 0)]).toEqual([70, 70, true]);
+    s.backend.docFindRects = () => Promise.reject(new Error('못 받음'));
+    await s.look("'기한 6'을 바꿔 줘");
+    expect([s.p.painted?.ready.parts.length, s.p.rects.length, s.p.rects.flat()]).toEqual([11, 11, []]);
+    expect(s.p.seen(s.c.now())).not.toBeNull();
   });
 
   test('문서가 바뀌거나 다른 문서로 가면 옛 칠을 그 자리에서 거두고, 늦게 온 답은 버린다', async () => {
@@ -189,7 +199,7 @@ describe('보여 준 것만 나간다', () => {
   /** 한 번은 카드를 거쳐 보냈다. */
   const known = () => localStorage.setItem(FIRST_KEY, '1');
 
-  test('칠이 그려지고 볼 만큼 지난 뒤에 누른 것만 본 것으로 친다', async () => {
+  test('띠에 다 보이고 읽을 만큼 지난 뒤에 누른 것만 본 것으로 친다', async () => {
     const s = await setup();
     known();
     s.p.want(s.ask('기한을 바꿔 줘'), false);
@@ -198,7 +208,7 @@ describe('보여 준 것만 나간다', () => {
     await s.c.pass(5000);
     expect(s.p.seen(s.c.now())).toBeNull();
     s.p.drawn(s.p.painted!);
-    await s.c.pass(SEEN_MS - 1);
+    await s.c.pass(READ_MS - 1);
     expect(s.p.seen(s.c.now())).toBeNull();
     await s.c.pass(1);
     const seen = s.p.seen(s.c.now());
@@ -229,10 +239,11 @@ describe('보여 준 것만 나간다', () => {
     s.p.drawn(painted!);
     await s.c.pass(1000);
     expect(s.p.seen(s.c.now())).toBeNull();
-    // 화면에서 벗어났으면 다시 재야 한다.
+    // 다 보이지 않게 됐으면(창을 줄였다) 다시 재야 한다.
     s.p.drawn(s.p.painted!);
     await s.c.pass(1000);
-    s.p.undrawn();
+    expect(s.p.seen(s.c.now())).not.toBeNull();
+    s.p.moved();
     expect(s.p.seen(s.c.now())).toBeNull();
   });
 
@@ -247,6 +258,37 @@ describe('보여 준 것만 나간다', () => {
     expect(s.p.may(s.docId, { ...ready, parts: [{ ...ready.parts[0], text: '연락처 〔전화1〕 끝' }] }, seen, false)).toBe(false);
     expect(s.p.may(s.docId, { ...ready, parts: [{ ...ready.parts[0], role: 'label' }] }, seen, false)).toBe(false);
     expect(s.p.may('d2', ready, seen, false)).toBe(false);
+  });
+
+  test('고른 칸과 잘 보이지 않는 글이 든 고른 글은 띠에 다 보인 뒤에만 곧장 보낸다', async () => {
+    const s = await setup();
+    await s.look('기한을 바꿔 줘');
+    const seen = s.p.seen(s.c.now());
+    const ready = await s.fresh('기한을 바꿔 줘');
+    const white: AiReady = { ...ready, kind: 'selection', parts: ready.parts.map((x) => ({ ...x, faint: true })) };
+    for (const r of [{ ...ready, kind: 'cells' as const }, white]) {
+      expect([s.p.may(s.docId, r, null, false), s.p.may(s.docId, r, seen, false), s.p.may(s.docId, r, seen, true)]).toEqual([false, true, false]);
+      expect(s.p.asks(r)).toBeNull();
+    }
+    // 추린 것은 잘 보이지 않는 글이 들었어도 띠에 보였으면 여느 때와 같다.
+    known();
+    expect(s.p.may(s.docId, { ...white, kind: 'word' }, seen, false)).toBe(true);
+  });
+
+  test('카드가 떠 있는 동안에는 띠에서 본 것이 없다', async () => {
+    const s = await setup();
+    known();
+    await s.look('기한을 바꿔 줘');
+    s.p.open(s.docId, '기한을 바꿔 줘', await s.fresh('기한을 바꿔 줘'));
+    s.p.drawn(s.p.card!);
+    await s.c.pass(READ_MS);
+    expect([s.p.read(s.c.now()), s.p.seen(s.c.now())]).toEqual([true, null]);
+    // 닫으면 띠를 다시 읽어야 한다.
+    s.p.close();
+    expect(s.p.seen(s.c.now())).toBeNull();
+    s.p.drawn(s.p.painted!);
+    await s.c.pass(READ_MS);
+    expect(s.p.seen(s.c.now())).not.toBeNull();
   });
 
   test('처음 한 번, 많은 양, 보자고 한 것은 늘 카드다. 고른 글은 지금처럼 곧장 보낸다', async () => {
@@ -283,7 +325,7 @@ describe('보내는 내용 카드', () => {
     s.p.open(s.docId, '기한을 바꿔 줘', await s.fresh('기한을 바꿔 줘'));
     await s.c.pass(5000);
     expect(s.p.read(s.c.now())).toBe(false);
-    s.p.cardDrawn();
+    s.p.drawn(s.p.card!);
     await s.c.pass(READ_MS - 1);
     expect(s.p.read(s.c.now())).toBe(false);
     await s.c.pass(1);
@@ -296,7 +338,7 @@ describe('보내는 내용 카드', () => {
   test('화면이 멈춘 동안 누른 Enter는 버리고, 다시 누르면 듣는다', async () => {
     const s = await setup();
     s.p.open(s.docId, '기한을 바꿔 줘', await s.fresh('기한을 바꿔 줘'));
-    s.p.cardDrawn();
+    s.p.drawn(s.p.card!);
     await s.c.pass(2000);
     expect(s.p.read(s.c.now() - 1900)).toBe(false);
     // 늘 묵은 때를 싣는 입력기에서도 다시 읽을 만큼 지나면 듣는다.
@@ -321,7 +363,7 @@ describe('보내는 내용 카드', () => {
     const s = await setup();
     const ready = await s.fresh('기한을 바꿔 줘');
     s.p.open(s.docId, '기한을 바꿔 줘', ready);
-    s.p.cardDrawn();
+    s.p.drawn(s.p.card!);
     await s.c.pass(READ_MS);
     const same = await s.fresh('기한을 바꿔 줘');
     expect(same.prepId).not.toBe(ready.prepId);

@@ -12,12 +12,12 @@ use rhwp::model::document::Document;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::{BorderFill, FillType};
 
-use super::ai_look::Look;
+use super::ai_look::faint;
 use super::source::{source_lock, SourceKind};
 use crate::ai::context::{ParaRef, MAX_PARAS};
 use crate::ai::pick::{self, CellAt, Kind, Miss, Spot};
-use crate::ai::ready::{AskKind, MissWhy};
-use crate::ai::{ParaText, Ready, SuggestReq};
+use crate::ai::ready::{AskKind, MissWhy, PartRole};
+use crate::ai::{AiPart, ParaText, Ready, SuggestReq};
 use crate::engine::{DocEngine, EngineError};
 use crate::preserve::Need;
 use crate::protocol::{CellSel, CellStep, ErrorCode, FindOptions, TextPos};
@@ -49,8 +49,8 @@ pub(crate) struct Prep {
     pub ready: Ready,
     pub kind: AskKind,
     pub confirm: bool,
-    /// 보내는 문단마다 종이에 어떻게 보이는가(`ready.context().sent`와 같은 차례).
-    pub looks: Vec<Look>,
+    /// 화면에 보일 문단들.
+    pub parts: Vec<AiPart>,
 }
 
 /// 추리지 못한 까닭.
@@ -82,8 +82,7 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
                 Err(NotFound { why: MissWhy::Blank, word: None, count: None })
             } else {
                 let ready = Ready::cells(paras, &ask.request).map_err(failed)?;
-                let looks = looks(engine.document(), &ready);
-                Ok(Prep { ready, kind: AskKind::Selection, confirm: false, looks })
+                Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Cells, confirm: false })
             }
         }
         (None, Some(from), Some(to)) if from != to => {
@@ -91,8 +90,7 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
             if ready.picks_only_a_masked_part() {
                 Err(NotFound { why: MissWhy::Masked, word: None, count: None })
             } else {
-                let looks = looks(engine.document(), &ready);
-                Ok(Prep { ready, kind: AskKind::Selection, confirm: false, looks })
+                Ok(Prep { parts: parts(engine.document(), &ready), ready, kind: AskKind::Selection, confirm: false })
             }
         }
         (None, from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
@@ -100,9 +98,9 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
     Ok((engine.revision(), made))
 }
 
-/// 보내는 문단이 종이에 어떻게 보이는가.
-fn looks(doc: &Document, ready: &Ready) -> Vec<Look> {
-    ready.context().sent.iter().map(|s| Look::of(doc, &s.at)).collect()
+/// 화면에 보일 문단들.
+fn parts(doc: &Document, ready: &Ready) -> Vec<AiPart> {
+    ready.parts().into_iter().map(|p| AiPart { faint: faint(doc, &p.at), ..p }).collect()
 }
 
 /// 고른 범위와 앞뒤 문단.
@@ -155,15 +153,20 @@ fn picked(
                 let mut list: Vec<(usize, (ParaText, bool))> = found.target.iter().map(|i| (*i, one(i, true))).collect();
                 list.extend(found.label.iter().map(|i| (*i, one(i, false))));
                 list.sort_by_key(|(i, _)| *i);
-                let ready = Ready::picked(list.into_iter().map(|(_, p)| p).collect(), found.kind == Kind::Caret, request).map_err(failed)?;
+                let (order, list): (Vec<usize>, Vec<_>) = list.into_iter().unzip();
+                let ready = Ready::picked(list, found.kind == Kind::Caret, request).map_err(failed)?;
+                let mut parts = parts(engine.document(), &ready);
+                for (part, i) in parts.iter_mut().zip(&order).filter(|(p, _)| p.role == PartRole::Target) {
+                    let names = found.names(&w.spots, *i);
+                    part.labels = names.iter().filter_map(|n| order.binary_search(n).ok()).map(|k| k as u32).collect();
+                }
                 let kind = match found.kind {
                     Kind::Whole => AskKind::Whole,
                     Kind::Sort(_) => AskKind::Sort,
                     Kind::Word => AskKind::Word,
                     Kind::Caret => AskKind::Caret,
                 };
-                let looks = looks(engine.document(), &ready);
-                return Ok(Ok(Prep { ready, kind, confirm: found.confirm, looks }));
+                return Ok(Ok(Prep { ready, kind, confirm: found.confirm, parts }));
             }
             Err(miss) => miss,
         }

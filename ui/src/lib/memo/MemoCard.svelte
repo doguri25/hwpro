@@ -46,7 +46,7 @@
 
 <!-- 제목이나 빈 곳을 눌러도 초점이 카드에 남아 적힌 글쇠가 듣는다(Tab으로는 멈추지 않는다). -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-<section data-floats class="card glass" aria-label={MEMO_TEXT.title(total)} tabindex="-1" {onkeydown} data-testid="memo-card">
+<section class="card glass" aria-label={MEMO_TEXT.title(total)} tabindex="-1" {onkeydown} data-testid="memo-card">
   <h2>{MEMO_TEXT.title(total)}</h2>
   <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
   <ul

@@ -28,7 +28,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ask::{Ask, Key, Link, Number, Phrase};
-use map::{is_label, Map, Read};
+use map::{cols_meet, is_label, rows_meet, Map, Read};
 pub use sort::Sort;
 
 /// 묻지 않고 보낼 수 있는 양.
@@ -76,6 +76,18 @@ pub struct Found {
     pub label: Vec<usize>,
     /// 양이 많아 늘 내용을 보이고 보내야 한다.
     pub confirm: bool,
+}
+
+impl Found {
+    /// 표의 값 `i`를 말해 주는 이름표들: 함께 보내는 이름표 가운데 같은 표에서 줄이 겹치는 것, 그다음 열이 겹치는 것.
+    pub fn names(&self, spots: &[Spot], i: usize) -> Vec<usize> {
+        let meet = |f: fn(&CellAt, &CellAt) -> bool, k: usize| match (spots[i].cell, spots[k].cell) {
+            (Some(a), Some(b)) => a.table == b.table && f(&a, &b),
+            _ => false,
+        };
+        let row = self.label.iter().copied().filter(|&k| meet(rows_meet, k));
+        row.chain(self.label.iter().copied().filter(|&k| !meet(rows_meet, k) && meet(cols_meet, k))).collect()
+    }
 }
 
 /// 추리지 못했다. 모두 보내지 않는다.

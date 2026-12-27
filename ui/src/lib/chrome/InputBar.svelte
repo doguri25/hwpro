@@ -1,7 +1,7 @@
 <script module lang="ts">
   export interface BarAction { label: string; key: string; primary?: boolean; onclick: () => void }
-  /** 고치기 방식의 오른쪽 딱지: 무엇을 보내는가. `label`은 화면 읽기용이다. */
-  export interface SendChip { text: string; label: string }
+  /** 고치기 방식의 오른쪽 딱지: 무엇을 보내는가. `label`은 화면 읽기용이고 `heard`는 막대가 화면 읽기로 알리는 글이다. */
+  export interface SendChip { text: string; label: string; heard: string }
 </script>
 
 <script lang="ts">
@@ -220,7 +220,7 @@
   />
 {/if}
 
-<div data-floats class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode} data-busy={busy ? '' : undefined} data-recording={recording ? '' : undefined} aria-busy={busy} bind:this={barEl}>
+<div class="bar" class:ask={variant === 'ask'} data-mode={variant === 'ask' ? 'ask' : mode} data-busy={busy ? '' : undefined} data-recording={recording ? '' : undefined} aria-busy={busy} bind:this={barEl}>
   <div class="ring"></div>
   {#if recording && voice}<VoiceRing {voice} />{/if}
   <div class="inner">
@@ -262,7 +262,7 @@
         spellcheck="false"
       />
       <span id={hintId} class="sr-only">{guide}</span>
-      <span class="sr-only" aria-live="polite" data-testid="find-live">{live || (mode !== 'edit' ? '' : (sending?.text ?? note))}</span>
+      <span class="sr-only" aria-live="polite" data-testid="find-live">{live || (mode !== 'edit' ? '' : (sending?.heard ?? note))}</span>
       {#if replacing}<span class="chip">{replaceInfo.label}</span>{/if}
       {#if mode === 'find' && count !== ''}<span class="chip count" data-testid="find-count">{count}</span>
       {:else if mode === 'edit' && sending}<button class="chip send" data-testid="send-chip" aria-label={sending.label} title={sending.label} onclick={look} {@attach keep}>{sending.text}</button>

@@ -1,28 +1,25 @@
-// 보낼 글 보기: 막대에 고칠 말을 치는 동안 핵심부에 보낼 문단을 물어(`ai_prepare`, 통신 없음) 종이의 옅은 칠과 막대의 딱지로 보이고,
-// 보내는 내용 카드를 띄운다. 보내는 것은 AiSession이 한다. 여기서는 그대로 보내도 되는지만 가린다(`may`).
+// 보낼 글 보기: 막대에 고칠 말을 치는 동안 핵심부에 보낼 문단을 물어(`ai_prepare`, 통신 없음) 막대 바로 위의 '보낼 글' 띠에 글자 그대로 적고,
+// 종이에는 그 자리를 옅게 칠한다. 보내는 것은 AiSession이 한다. 여기서는 그대로 보내도 되는지만 가린다(`may`).
 //
-// 지키는 것: 화면에 보여 준 것만 나간다.
-//   가. Enter 한 번으로 보내는 것은, 누른 때에 그려져 있던 묶음(`seen`)이 그때 다시 짠 묶음과 글자까지 같을 때뿐이다. 그려졌다는 것은
-//       칠한 문단이 모두 화면 안에 가려지지 않은 채 `SEEN_MS` 넘게 떠 있었다는 뜻이다(`AiPaint`). 적은 말이 바뀐 것은 상관없다(그 글은
-//       막대에 보인다).
-//   나. 아니면 카드로 보이고, 카드에서 누른 Enter가 보낸다. 카드에 끝까지 보인 것(`SendCard`)과 글자까지 같은 것만 보낸다(`shows`).
-//   다. 이 컴퓨터에서 처음 보낼 때, 양이 많을 때, 종이에서 잘 보이지 않는 글(흰 종이의 흰 글처럼)이 들었을 때, 보자고 했을 때
-//       (Shift+Enter)는 늘 카드다.
-//   라. 고른 글은 사용자가 종이에서 고른 것이니, 다의 경우가 아니면 칠을 다 보지 않았어도 Enter 한 번으로 보낸다. **이때는 고른 글만 나가는
-//       것이 아니다: 바로 앞 문단과 바로 뒤 문단도 함께 나간다**(흐름을 보라고 주는 글이고 고치지는 않는다). 그 문단은 화면 밖일 수 있다. 딱지의
-//       문단 수와 종이의 점줄 칠, Shift+Enter로 여는 카드가 그것을 보이고, 사용안내에도 적어 둔다. 칸들을 골랐으면 그 칸들의 글만 나간다.
+// 지키는 것: 화면에 보여 준 글만 나간다. 종이에서 보이는지는 어림하지 않는다(무엇이든 글을 가릴 수 있다). 우리가 띠와 카드에 적은 글만 본
+// 것으로 친다.
+//   가. Enter 한 번으로 보내는 것은, 누른 때에 띠에 모두 보인 채 `READ_MS` 넘게 떠 있던 묶음(`seen`)이 그때 다시 짠 묶음과 글자까지 같을
+//       때뿐이다. 적은 말이 바뀐 것은 상관없다(그 글은 막대에 보인다).
+//   나. 아니면 카드로 펴고, 카드에서 누른 Enter가 보낸다. 카드에 끝까지 보인 것(`SendCard`)과 글자까지 같은 것만 보낸다(`shows`).
+//   다. 고르지 않고 처음 보낼 때와 양이 많을 때(`asks`), 보자고 했을 때(Shift+Enter)는 띠에 다 보였어도 카드로 묻는다.
+//   라. 고른 글은 사용자가 종이에서 고른 것이니 띠를 다 보지 않았어도 Enter 한 번으로 보낸다. **이때는 고른 글만 나가는 것이 아니다: 바로 앞
+//       문단과 바로 뒤 문단도 함께 나간다**(흐름을 보라고 주는 글이고 고치지는 않는다). 띠와 사용안내에 적어 둔다. 종이에서 잘 보이지 않는
+//       글(흰 종이의 흰 글)이 들었으면 고른 줄 모르는 글이니 가를 따른다. 칸들을 골랐을 때도 그렇다: 합친 칸은 고른 범위를 다음 쪽까지 넓힌다.
 // 문서 글과 적은 말을 콘솔에 찍지 않는다.
 import { BackendError, type AiAt } from '../backend';
 import type { AiPart, AiPrepared, AiReady, CellSel, DocId, FindRange, FindRects, SelRect, TextPos } from '../protocol';
 import type { Timers } from '../find/findSession.svelte';
 import { readStored, writeStored } from '../storage';
-import { READ_MS, STALL_MAX_MS } from './aiSession.svelte';
+import { findRects, READ_MS, STALL_MAX_MS } from './aiSession.svelte';
 
 /** 치다가 이만큼 멈추면 묻는다. 쉬지 않고 쳐도 `MOST_MS`마다는 묻는다. */
 export const PAUSE_MS = 200;
 export const MOST_MS = 500;
-/** 칠과 딱지가 이만큼 떠 있어야 본 것으로 친다. */
-export const SEEN_MS = 300;
 /** 고르지 않은 요청을 카드로 보고 보낸 적이 있다. */
 export const FIRST_KEY = 'bitgeul.ai.sendSeen';
 
@@ -42,13 +39,11 @@ export interface PreviewAsk {
   cells?: CellSel;
 }
 
-/** 종이에 칠한 묶음. */
+/** 띠에 적은 묶음. */
 export interface Painted {
   docId: DocId;
   key: string;
   ready: AiReady;
-  /** `ready.parts`와 같은 차례의 네모. 못 받았으면 빈 열. */
-  rects: SelRect[][];
 }
 
 export interface SendCardState {
@@ -66,9 +61,14 @@ const keyOf = (docId: DocId, parts: AiPart[]): string => JSON.stringify([docId, 
 
 export class AiPreview {
   painted = $state.raw<Painted | null>(null);
-  /** 칠한 문단을 담은 가장 새 답. 문단이 같으면 칠은 두고 이것만 바뀐다: 요청 말에서 가린 수는 치는 대로 달라진다. */
+  /** 띠에 적은 문단을 담은 가장 새 답. 문단이 같으면 띠는 두고 이것만 바뀐다: 요청 말에서 가린 수는 치는 대로 달라진다. */
   latest = $state.raw<AiReady | null>(null);
+  /** 종이에 칠할 네모(`painted.ready.parts`와 같은 차례). 자리만 알리므로 늦게 오거나 못 받아도 된다. */
+  rects = $state.raw<SelRect[][]>([]);
   card = $state.raw<SendCardState | null>(null);
+  /** 띠나 카드가 막대 위로 덮은 높이(px)와, 그렇게 잰 것. */
+  tall = $state(0);
+  measured = $state.raw<Painted | SendCardState | null>(null);
   /** 물어보니 AI를 끈 문서였다. */
   off = $state(false);
 
@@ -84,10 +84,8 @@ export class AiPreview {
   private composing = false;
   /** 조합하는 동안 물을 때가 지났다. */
   private due = false;
-  /** 칠이 그려진 때. 아직이면 Infinity. */
-  private drawnAt = Infinity;
-  /** 카드가 그려진 때. */
-  private cardAt = Infinity;
+  /** 띠에 모두, 또는 카드에 지금 보이는 글이 그려진 때. 아직이면 Infinity. */
+  private shownAt = Infinity;
   /** 멈춘 화면 탓에 늦게 온 글쇠를 한 번 버렸다. */
   private doubted = false;
   private known = false;
@@ -168,52 +166,53 @@ export class AiPreview {
     if (gen !== this.gen) return;
     this.off = off;
     if (ready?.state !== 'ready' || ready.revision !== revision) return this.paint(null);
-    await this.show(docId, ready, gen);
+    await this.show(docId, ready);
   }
 
-  /** 묶음을 칠한다. 이미 칠한 것과 같으면 그대로 둔다(본 시간을 잃지 않는다). */
-  private async show(docId: DocId, ready: AiReady, gen: number): Promise<void> {
+  /** 묶음을 띠에 적고 종이에 칠한다. 이미 적은 것과 같으면 그대로 둔다(본 시간을 잃지 않는다). */
+  private async show(docId: DocId, ready: AiReady): Promise<void> {
     const key = keyOf(docId, ready.parts);
     if (this.painted?.key === key && this.painted.ready.revision === ready.revision) {
       this.latest = ready;
       return;
     }
+    const p = { docId, key, ready };
+    this.paint(p);
     const ranges = ready.parts.map(({ at, chars }) => ({ start: { ...at, offset: 0 }, end: { ...at, offset: chars } }));
-    const got = await this.backend.docFindRects(docId, ranges).catch(() => null);
-    if (gen !== this.gen) return;
-    const ok = got?.revision === ready.revision && got.rects.length === ranges.length;
-    this.paint({ docId, key, ready, rects: ok ? got.rects : ranges.map(() => []) });
+    const rects = await findRects(this.backend, docId, ready.revision, ranges);
+    if (this.painted === p) this.rects = rects;
   }
 
   private paint(p: Painted | null): void {
     if (p === null && this.painted === null) return;
     this.painted = p;
     this.latest = p?.ready ?? null;
-    this.drawnAt = Infinity;
+    this.rects = [];
+    if (!this.card) this.shownAt = Infinity;
   }
 
-  /** 칠한 문단이 모두 화면에 그려졌다(`AiPaint`가 그린 뒤에 부른다). */
-  drawn(p: Painted): void {
-    if (p === this.painted) this.drawnAt = this.now();
-  }
-
-  /** 칠한 문단 가운데 화면에 없는 것이 있다. */
-  undrawn(): void {
-    this.drawnAt = Infinity;
-  }
-
-  /** `pressed`(글쇠나 단추를 누른 때)에 보고 있던 묶음의 열쇠. 볼 만큼 떠 있지 않았거나 그때를 믿을 수 없으면 null. */
+  /** `pressed`(글쇠나 단추를 누른 때)에 띠에서 보고 있던 묶음의 열쇠. 볼 만큼 떠 있지 않았거나 그때를 믿을 수 없으면 null. */
   seen(pressed: number): string | null {
     const now = this.now();
-    const old = now - pressed > STALL_MAX_MS;
-    return this.painted && !old && Math.min(pressed, now) - this.drawnAt >= SEEN_MS ? this.painted.key : null;
+    if (!this.painted || this.card || now - pressed > STALL_MAX_MS) return null;
+    return Math.min(pressed, now) - this.shownAt >= READ_MS ? this.painted.key : null;
+  }
+
+  /** 띠에 다 보였어도 카드로 한 번 더 물을 까닭. */
+  asks(ready: AiReady): SendCardState['why'] {
+    if (ready.kind === 'selection' || ready.kind === 'cells') return null;
+    return ready.confirm ? 'many' : this.isFirst() ? 'first' : null;
   }
 
   /** 카드를 띄우지 않고 곧장 보내도 되는가. `seen`은 누른 때에 보고 있던 묶음, `look`은 보자고 한 것(Shift+Enter, 딱지). */
   may(docId: DocId, ready: AiReady, seen: string | null, look: boolean): boolean {
-    if (look || ready.parts.some((p) => p.faint)) return false;
-    if (ready.kind === 'selection') return true;
-    return !this.isFirst() && !ready.confirm && seen === keyOf(docId, ready.parts);
+    if (look || this.asks(ready)) return false;
+    return seen === keyOf(docId, ready.parts) || this.chosen(ready);
+  }
+
+  /** 종이에서 고른, 잘 보이는 글인가. 띠에 다 보이지 않았어도 Enter가 곧장 보낸다. */
+  chosen(ready: AiReady): boolean {
+    return ready.kind === 'selection' && !ready.parts.some((p) => p.faint);
   }
 
   private isFirst(): boolean {
@@ -225,15 +224,16 @@ export class AiPreview {
   /** 카드를 띄우거나 새것으로 바꾼다. 다시 그려지고 읽을 만큼 지나야 보낸다. */
   open(docId: DocId, prompt: string, ready: AiReady): void {
     this.halt();
-    const why = ready.kind === 'selection' ? null : ready.confirm ? 'many' : this.isFirst() ? 'first' : null;
-    this.card = { docId, prompt, ready, why };
-    this.cardAt = Infinity;
+    this.card = { docId, prompt, ready, why: this.asks(ready) };
+    this.shownAt = Infinity;
     this.doubted = false;
-    void this.show(docId, ready, this.gen);
+    void this.show(docId, ready);
   }
 
   close(): void {
+    if (!this.card) return;
     this.card = null;
+    this.shownAt = Infinity;
   }
 
   /** 그 문서의 막대 글. 카드에 적힌 것과 다르면 카드는 옛것이다. */
@@ -241,18 +241,19 @@ export class AiPreview {
     if (this.card && (this.card.docId !== docId || this.card.prompt !== prompt)) this.close();
   }
 
-  /** 카드에 처음 보이는 글이 생겼다(아래로 굴렸다). 그려지고(`cardDrawn`) 읽을 만큼 지나야 다음 Enter를 듣는다. */
-  cardMoved(): void {
-    this.cardAt = Infinity;
+  /** 처음 보이는 글이 생겼다(새로 적었다, 카드를 아래로 굴렸다). 그려지고(`drawn`) 읽을 만큼 지나야 다음 Enter를 듣는다. */
+  moved(): void {
+    this.shownAt = Infinity;
   }
 
-  cardDrawn(): void {
-    this.cardAt = this.now();
+  /** `SendCard`가 그린 뒤에 부른다. 띠는 모두 보일 때만 부른다. */
+  drawn(of: Painted | SendCardState): void {
+    if (of === (this.card ?? this.painted)) this.shownAt = this.now();
   }
 
   /** 창이 앞에 왔다: 그때부터 읽은 것이다. */
   front(): void {
-    if (this.cardAt !== Infinity) this.cardAt = this.now();
+    if (this.shownAt !== Infinity) this.shownAt = this.now();
   }
 
   /**
@@ -261,10 +262,10 @@ export class AiPreview {
    */
   read(pressed: number): boolean {
     const now = this.now();
-    if (now - this.cardAt < READ_MS) return false;
-    if (this.doubted || now - pressed > STALL_MAX_MS || pressed - this.cardAt >= READ_MS) return true;
+    if (now - this.shownAt < READ_MS) return false;
+    if (this.doubted || now - pressed > STALL_MAX_MS || pressed - this.shownAt >= READ_MS) return true;
     this.doubted = true;
-    this.cardAt = now;
+    this.shownAt = now;
     return false;
   }
 
@@ -277,7 +278,7 @@ export class AiPreview {
 
   /** 카드에 보인 것이 떠난다. */
   sent(): void {
-    if (this.card && this.card.ready.kind !== 'selection') {
+    if (this.card && !['selection', 'cells'].includes(this.card.ready.kind)) {
       this.known = true;
       writeStored(FIRST_KEY, '1');
     }

@@ -152,7 +152,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-<div data-floats
+<div
   class="tool glass"
   role="toolbar"
   aria-label={PAGE_NUMBER_TEXT.tool}

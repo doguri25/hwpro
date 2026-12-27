@@ -44,11 +44,11 @@ struct Grid {
     shaded: bool,
 }
 
-fn rows_meet(a: &CellAt, b: &CellAt) -> bool {
+pub(super) fn rows_meet(a: &CellAt, b: &CellAt) -> bool {
     a.row < b.row + b.rows && b.row < a.row + a.rows
 }
 
-fn cols_meet(a: &CellAt, b: &CellAt) -> bool {
+pub(super) fn cols_meet(a: &CellAt, b: &CellAt) -> bool {
     a.col < b.col + b.cols && b.col < a.col + a.cols
 }
 
