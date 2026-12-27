@@ -329,6 +329,47 @@ fn typing_never_touches_a_letter_being_composed() {
     assert_eq!(e.call("ai_prepare", args).unwrap()["state"], "ready");
 }
 
+/// 표에서는 말한 줄의 칸만 나간다. 누구의 것인지 모르면 묻고, 값이 들 칸이 비었으면 그렇게 말한다.
+#[test]
+fn another_persons_row_never_goes_out() {
+    for hwpx in [false, true] {
+        let e = env();
+        let id = e.open(if hwpx { "글.hwpx" } else { "글.hwp" }, &many_fixture(hwpx));
+        let prep = e.ask(&id, "바다 맡은 일을 청소로 바꿔 줘");
+        let part = |role: &str, text: &str| (role.to_owned(), text.to_owned());
+        assert_eq!(texts(&prep), [part("label", "맡은 일"), part("label", "바다"), part("target", "정리")], "{hwpx}");
+        e.send(&id, &prep).unwrap();
+        let sent = e.ai.last_user().unwrap();
+        assert!(["하늘", "안내", "나무", "기록", "3학년"].iter().all(|w| !sent.contains(w)), "{sent}");
+        for request in ["맡은 일을 청소로 바꿔 줘", "구름 맡은 일을 청소로 바꿔 줘"] {
+            assert_eq!(e.ask(&id, request), json!({ "state": "miss", "why": "many", "word": "맡은 일", "count": 3 }), "{request}");
+        }
+        let at = |offset| TextPos { section: 0, para: 21, offset, cell: vec![CellStep { control: 0, cell: 8, para: 0 }] };
+        let cmds = json!([{ "kind": "DeleteRange", "from": at(0), "to": at(2) }]);
+        e.call("doc_edit", json!({ "docId": id, "cmds": cmds })).unwrap();
+        let blank = json!({ "state": "miss", "why": "blank", "word": "바다 맡은 일" });
+        assert_eq!(e.ask(&id, "바다 맡은 일을 청소로 바꿔 줘"), blank);
+        assert_eq!(e.ai.calls(), 1);
+    }
+}
+
+/// 가리키는 말이 없어 커서 문단을 보낼 때는, 다른 곳을 말한 것이면 고치지 말라고 따로 이른다.
+#[test]
+fn the_caret_paragraph_has_its_own_rules() {
+    use bitgeul_core::ai::context::{SYSTEM, SYSTEM_CARET, SYSTEM_PICKED};
+    let e = env();
+    let id = e.md(LETTER);
+    let system = |args: Value| {
+        let prep = e.call("ai_prepare", args).unwrap();
+        e.send(&id, &prep).unwrap();
+        e.ai.last_system()
+    };
+    let ask = |prompt: &str| system(json!({ "docId": id, "from": body(1, 0), "prompt": prompt }));
+    assert_eq!(ask("더 공손하게 고쳐 줘"), SYSTEM_CARET);
+    assert_eq!(ask("제출 기한을 12월 23일로 바꿔 줘"), SYSTEM_PICKED);
+    assert_eq!(system(json!({ "docId": id, "from": body(1, 0), "to": body(1, 3), "prompt": "고쳐 줘" })), SYSTEM);
+}
+
 /// 추리지 못하면 번호가 없고 까닭만 온다. 아무것도 나가지 않는다.
 #[test]
 fn misses_say_why_and_send_nothing() {
@@ -337,7 +378,9 @@ fn misses_say_why_and_send_nothing() {
     let cases = [
         (e.md(LETTER), "수업 장소를 도서관으로 바꿔 줘", json!({ "why": "none", "word": "수업 장소" })),
         (e.md(LETTER), "위 문단을 고쳐 줘", json!({ "why": "noTarget" })),
-        (e.md(&many), "기한을 바꿔 줘", json!({ "why": "many", "word": "기한", "count": 70 })),
+        (e.md(&many[..many.find("기한 40").unwrap()]), "기한을 바꿔 줘", json!({ "why": "many", "word": "기한", "count": 40 })),
+        // 모두라고 해도 보낼 수 없는 양이면 '모두'를 넣으라고 하지 않는다.
+        (e.md(&many), "기한을 바꿔 줘", json!({ "why": "tooMany", "count": 70 })),
         (e.md(&many), "기한을 모두 바꿔 줘", json!({ "why": "tooMany", "count": 70 })),
         (e.open("구역.hwp", &zone_fixture(false)), "머리말 글을 바꿔 줘", json!({ "why": "zoneOnly", "word": "머리말" })),
         (e.open("구역.hwpx", &zone_fixture(true)), "'각주 글'을 '주'로 바꿔 줘", json!({ "why": "zoneOnly", "word": "각주 글" })),

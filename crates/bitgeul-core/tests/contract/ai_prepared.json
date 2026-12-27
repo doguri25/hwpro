@@ -61,5 +61,10 @@
   {
     "state": "miss",
     "why": "masked"
+  },
+  {
+    "state": "miss",
+    "why": "blank",
+    "word": "제출 기한"
   }
 ]

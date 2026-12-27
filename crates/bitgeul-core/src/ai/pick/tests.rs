@@ -4,26 +4,26 @@ use super::*;
 
 /// 시험용 문서. 문단마다 이름표(`#0`, `#1`…)는 넣은 차례다.
 #[derive(Default)]
-struct Doc {
+pub(super) struct Doc {
     paras: Vec<(String, u32, Option<CellAt>)>,
     lists: u32,
     tables: u32,
 }
 
 /// 칸 하나: (행, 열, 행 병합, 열 병합, 바탕색, 글). 글의 `\n`은 칸 안 문단 나눔.
-type C<'a> = (u32, u32, u32, u32, u32, &'a str);
+pub(super) type C<'a> = (u32, u32, u32, u32, u32, &'a str);
 
 impl Doc {
-    fn body(lines: &[&str]) -> Doc {
+    pub(super) fn body(lines: &[&str]) -> Doc {
         Doc { lists: 1, ..Doc::default() }.lines(lines)
     }
 
-    fn lines(mut self, lines: &[&str]) -> Doc {
+    pub(super) fn lines(mut self, lines: &[&str]) -> Doc {
         self.paras.extend(lines.iter().map(|l| (l.to_string(), 0, None)));
         self
     }
 
-    fn table(mut self, cells: &[C]) -> Doc {
+    pub(super) fn table(mut self, cells: &[C]) -> Doc {
         let table = self.tables;
         self.tables += 1;
         for &(row, col, rows, cols, shade, text) in cells {
@@ -36,11 +36,17 @@ impl Doc {
     }
 
     /// 한 칸이 1×1인 표. 줄마다 `|`로 칸을 가른다.
-    fn grid(self, rows: &[&str]) -> Doc {
+    pub(super) fn grid(self, rows: &[&str]) -> Doc {
+        self.headed(0, rows)
+    }
+
+    /// [`Doc::grid`]와 같고 첫 줄만 바탕색이 `shade`다.
+    pub(super) fn headed(self, shade: u32, rows: &[&str]) -> Doc {
+        let shade = |r: usize| if r == 0 { shade } else { 0 };
         let cells: Vec<C> = rows
             .iter()
             .enumerate()
-            .flat_map(|(r, row)| row.split('|').enumerate().map(move |(c, t)| (r as u32, c as u32, 1, 1, 0, t.trim())))
+            .flat_map(|(r, row)| row.split('|').enumerate().map(move |(c, t)| (r as u32, c as u32, 1, 1, shade(r), t.trim())))
             .collect();
         self.table(&cells)
     }
@@ -49,7 +55,7 @@ impl Doc {
         self.pick_at(request, None, &[])
     }
 
-    fn pick_at(&self, request: &str, caret: Option<usize>, locked: &[usize]) -> Result<Found, Miss> {
+    pub(super) fn pick_at(&self, request: &str, caret: Option<usize>, locked: &[usize]) -> Result<Found, Miss> {
         let spots: Vec<Spot> = self.paras.iter().map(|(t, list, cell)| Spot { text: t, list: *list, cell: *cell }).collect();
         pick(request, &spots, caret, &mut |i| locked.contains(&i))
     }
@@ -62,7 +68,7 @@ impl Doc {
         }
     }
 
-    fn texts(&self, f: &Found) -> Vec<String> {
+    pub(super) fn texts(&self, f: &Found) -> Vec<String> {
         let mut all: Vec<(usize, String)> = f.target.iter().map(|&i| (i, self.paras[i].0.clone())).collect();
         all.extend(f.label.iter().map(|&i| (i, format!("^{}", self.paras[i].0))));
         all.sort();

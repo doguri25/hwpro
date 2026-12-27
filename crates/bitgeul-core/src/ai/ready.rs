@@ -78,6 +78,8 @@ pub enum MissWhy {
     Locked,
     /// 고른 글이 가린 개인정보의 일부뿐이다.
     Masked,
+    /// 표에서 그 값이 들 칸이 비었다. 빈 칸은 AI가 채울 수 없다.
+    Blank,
 }
 
 /// `ai_prepare`의 답.
@@ -151,9 +153,10 @@ impl Ready {
         Ok(Ready::seal(context::build(&req.paras, &req.from, &req.to)?, context::SYSTEM, &req.prompt))
     }
 
-    /// 요청 말로 추린 문단들. `paras`는 문서 차례이고 거짓은 이름표 칸이다.
-    pub fn picked(paras: Vec<(ParaText, bool)>, request: &str) -> Result<Ready, ErrorCode> {
-        Ok(Ready::seal(context::build_picked(paras)?, context::SYSTEM_PICKED, request))
+    /// 요청 말로 추린 문단들. `paras`는 문서 차례이고 거짓은 이름표 칸이다. `caret`: 가리키는 말이 없어 커서가 있는 문단을 쓴다.
+    pub fn picked(paras: Vec<(ParaText, bool)>, caret: bool, request: &str) -> Result<Ready, ErrorCode> {
+        let system = if caret { context::SYSTEM_CARET } else { context::SYSTEM_PICKED };
+        Ok(Ready::seal(context::build_picked(paras)?, system, request))
     }
 
     fn seal(ctx: Context, system: &'static str, request: &str) -> Ready {

@@ -38,6 +38,7 @@ pub struct FakeProvider {
     summary: Mutex<FakeSummary>,
     summary_calls: AtomicUsize,
     sent: Mutex<Vec<String>>,
+    system: Mutex<&'static str>,
 }
 
 /// 받은 지시문(문서·전사 글)은 `Debug`에 싣지 않는다.
@@ -55,6 +56,7 @@ impl FakeProvider {
             summary: Mutex::new(FakeSummary::Sample),
             summary_calls: AtomicUsize::new(0),
             sent: Mutex::new(Vec::new()),
+            system: Mutex::new(""),
         }
     }
 
@@ -86,6 +88,11 @@ impl FakeProvider {
     /// 마지막으로 "보냈을" 사용자 메시지(가린 뒤, 고치기·요약 모두).
     pub fn last_user(&self) -> Option<String> {
         self.sent.lock().unwrap_or_else(|e| e.into_inner()).last().cloned()
+    }
+
+    /// 마지막 고치기 요청의 시스템 지시문.
+    pub fn last_system(&self) -> &'static str {
+        *self.system.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 여태 "보냈을" 사용자 메시지 가운데 `has`가 든 것.
@@ -121,6 +128,7 @@ impl AiProvider for FakeProvider {
         };
         pipeline(ready, |p, _| {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.system.lock().unwrap_or_else(|e| e.into_inner()) = p.system;
             self.sent.lock().unwrap_or_else(|e| e.into_inner()).push(p.user.clone());
             json
         })

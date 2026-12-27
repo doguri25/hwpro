@@ -86,7 +86,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['find_rects', isFindRects],
   ['check_result', isCheckResult],
   ['doc_memos', isDocMemos],
-  ['ai_prepared', (v) => Array.isArray(v) && v.length === 4 && v.every(isAiPrepared)],
+  ['ai_prepared', (v) => Array.isArray(v) && v.length === 5 && v.every(isAiPrepared)],
   ['links', (v) => Array.isArray(v) && v.length === 4 && v.every(isLinkAt)],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],

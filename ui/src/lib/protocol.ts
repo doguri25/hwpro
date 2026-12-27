@@ -442,7 +442,7 @@ export interface AiReady { state: 'ready'; prepId: string; revision: number;
   /** 양이 많다: 내용을 보이고 다시 물은 뒤에만 보낸다. */
   confirm: boolean }
 /** 고칠 곳을 추리지 못했다. `word`는 부탁하는 글에서 읽은 찾을 말. */
-export interface AiMiss { state: 'miss'; why: 'none' | 'zoneOnly' | 'many' | 'tooMany' | 'noTarget' | 'locked' | 'masked'; word?: string; count?: number }
+export interface AiMiss { state: 'miss'; why: 'none' | 'zoneOnly' | 'many' | 'tooMany' | 'noTarget' | 'locked' | 'masked' | 'blank'; word?: string; count?: number }
 /** `ai_prepare`의 답. */
 export type AiPrepared = AiReady | AiMiss;
 /** 찾는 법. 묶음 빈칸·고정폭 빈칸은 늘 보통 빈칸과 같게 본다. 없는 것은 끈 것이다. */
@@ -1421,7 +1421,7 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
   if (v.state === 'miss') {
     return (
       hasExactKeys(v, ['state', 'why', ...given(v, ['word', 'count'])]) &&
-      ['none', 'zoneOnly', 'many', 'tooMany', 'noTarget', 'locked', 'masked'].includes(v.why as string) &&
+      ['none', 'zoneOnly', 'many', 'tooMany', 'noTarget', 'locked', 'masked', 'blank'].includes(v.why as string) &&
       (v.word === undefined || isStr(v.word)) &&
       (v.count === undefined || isUint(v.count))
     );

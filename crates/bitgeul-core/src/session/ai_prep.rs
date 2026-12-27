@@ -131,7 +131,7 @@ fn picked(
                 let mut list: Vec<(usize, (ParaText, bool))> = found.target.iter().map(|i| (*i, one(i, true))).collect();
                 list.extend(found.label.iter().map(|i| (*i, one(i, false))));
                 list.sort_by_key(|(i, _)| *i);
-                let ready = Ready::picked(list.into_iter().map(|(_, p)| p).collect(), request).map_err(failed)?;
+                let ready = Ready::picked(list.into_iter().map(|(_, p)| p).collect(), found.kind == Kind::Caret, request).map_err(failed)?;
                 let kind = match found.kind {
                     Kind::Whole => AskKind::Whole,
                     Kind::Sort(_) => AskKind::Sort,
@@ -153,6 +153,7 @@ fn picked(
         }
         Miss::Many { word, count } => told(MissWhy::Many, Some(word), Some(count)),
         Miss::TooMany { count } => told(MissWhy::TooMany, None, Some(count)),
+        Miss::Blank { word } => told(MissWhy::Blank, Some(word), None),
         Miss::NoTarget => told(MissWhy::NoTarget, None, None),
         Miss::Locked { word } => told(MissWhy::Locked, word, None),
     }))

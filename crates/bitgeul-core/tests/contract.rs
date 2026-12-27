@@ -428,6 +428,7 @@ fn ai_prepared() -> Vec<AiPrepared> {
         AiPrepared::Miss { why: MissWhy::Many, word: Some("기한".into()), count: Some(37) },
         AiPrepared::Miss { why: MissWhy::NoTarget, word: None, count: None },
         AiPrepared::Miss { why: MissWhy::Masked, word: None, count: None },
+        AiPrepared::Miss { why: MissWhy::Blank, word: Some("제출 기한".into()), count: None },
     ]
 }
 fn doc_memos() -> DocMemos {

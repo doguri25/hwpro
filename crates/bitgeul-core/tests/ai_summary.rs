@@ -780,7 +780,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
     let sent = Sent { label: "p0.0".into(), at, text: text(), target: true, sel: None };
     let edit = SuggestEdit { start: pos.clone(), end: pos.clone(), text: text(), expect: text() };
     let change = SuggestChange { start: pos.clone(), end: pos.clone(), find: text(), replace: text(), reason: text(), edits: vec![edit.clone()] };
-    let ready = Ready::picked(vec![(para.clone(), true)], S).unwrap();
+    let ready = Ready::picked(vec![(para.clone(), true)], false, S).unwrap();
     let prepared = AiPrepared::Ready {
         prep_id: "prep-1".into(),
         revision: 0,
