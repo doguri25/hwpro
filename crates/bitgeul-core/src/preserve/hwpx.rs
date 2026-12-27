@@ -20,7 +20,8 @@
 //!   경로 참조(`chartIDRef`)는 O와 R1 바이트가 같아야 한다.
 //! - 머리 정보 참조(`charPrIDRef` 등)의 표는 O와 R1에서 `id` 열이 같거나, rhwp가 O 요소를 `id` 자리에 놓은 것이
 //!   확실하고(O에 빈 번호가 있어 R1이 그 자리를 메운 경우) 쓰는 번호가 O에 있어야 한다.
-//! - 문서 안 교차 참조(누름틀 `fieldBegin id`·`beginIDRef`, 글상자 연결 등)는 바뀐 O 단위에 있던 값만 쓴다.
+//! - 문서 안 교차 참조(누름틀 `fieldBegin id`·`beginIDRef`, 글상자 연결 등)는 바뀐 O 단위에 있던 값만 쓴다. 새로 단 메모의 번호만
+//!   따로 확인해 받는다(`new_memo`).
 //! - 바뀐 O 단위에 변경 추적 표지가 없다.
 //!
 //! 문단 사이 O 원문은 빈칸과 주석만 허용하고, 원본에서 이웃한 두 단위 사이면 그대로 둔다.
@@ -35,6 +36,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use super::hwpx_header::augment_header;
 use super::locks::{open_heads, open_notes, root_lock};
+use super::new_memo::new_memos;
 use super::note_num::{self, NoteGate, Numbers};
 use super::page_def::{self, PageVals};
 use super::tree::{hwpx_tree, Item, Node};
@@ -1334,7 +1336,13 @@ pub(crate) fn merge(
         };
         let r_header = String::from_utf8(r_header).map_err(|_| perr("R1 header.xml이 UTF-8이 아님"))?;
         check_header_refs(&taken.rewritten, &taken.replaced, &o_header, &r_header, header_differs)?;
-        check_cross_refs(&taken.rewritten, &taken.replaced)?;
+        if check_cross_refs(&taken.rewritten, &taken.replaced).is_err() {
+            // 늘어난 참조가 새 메모의 것뿐이면 받는다(`new_memo`).
+            let paths = fx.o_pkg.sections.clone();
+            let was = paths.iter().map(|p| read_text(&mut fx.oz, p)).collect::<Result<Vec<_>, _>>()?;
+            let now: Vec<String> = paths.iter().zip(&was).map(|(p, x)| replace.get(p).unwrap_or(x).clone()).collect();
+            check_refs_but(&new_memos(&was, &now)?, &taken.rewritten, &taken.replaced)?;
+        }
         for u in &taken.replaced {
             let tags = scan_tags(u)?;
             if tags.iter().any(|t| TRACK_MARKS.contains(&local(t.name(u)))) {
@@ -1710,8 +1718,14 @@ fn cross_refs(units: &[String]) -> Result<BTreeMap<(String, String), usize>, Pre
 /// 고친 단위들의 교차 참조 값은 바뀐 O 단위들에 있던 것이어야 한다(같은 값이 같은 수 이하로).
 /// 지우기로 참조가 줄어드는 것은 R1과 같은 결과다. 새 값이나 늘어난 값은 rhwp가 번호를 다시 매긴 것일 수 있어 거절.
 fn check_cross_refs(rewritten: &[String], replaced: &[String]) -> Result<(), PreserveError> {
+    check_refs_but(&BTreeSet::new(), rewritten, replaced)
+}
+
+/// `check_cross_refs`와 같되, 새 메모로 확인된 필드 번호(`memos`)의 시작과 끝만 세지 않는다.
+fn check_refs_but(memos: &BTreeSet<String>, rewritten: &[String], replaced: &[String]) -> Result<(), PreserveError> {
     let (a, b) = (cross_refs(rewritten)?, cross_refs(replaced)?);
-    if a.iter().all(|(k, n)| b.get(k).is_some_and(|m| m >= n)) {
+    let fresh = |(at, v): &(String, String)| matches!(at.as_str(), "fieldBegin@id" | "fieldEnd@beginIDRef") && memos.contains(v);
+    if a.iter().filter(|(k, _)| !fresh(k)).all(|(k, n)| b.get(k).is_some_and(|m| m >= n)) {
         Ok(())
     } else {
         Err(PreserveError::Unsupported)

@@ -12,6 +12,7 @@ pub mod hwpx_header;
 mod inner_hwp;
 mod inner_hwpx;
 pub mod locks;
+mod new_memo;
 pub mod note_num;
 pub mod page_def;
 pub mod records;
