@@ -253,10 +253,14 @@
     return true;
   }
 
-  /** 미뤄 둔 글쇠를 제 차례에 듣는다. `lost`면 갈음할 칸이 누른 뒤에 사라졌다(`TableSession.lostAt`). */
-  function listen(e: KeyboardEvent, lost: boolean): void {
+  /**
+   * 미뤄 둔 글쇠를 제 차례에 듣는다. `lost`면 갈음할 칸이 누른 뒤에 사라졌다(`TableSession.lostAt`). `asked`면 채울 곳으로 갈 Tab이 아님을 이미
+   * 물었다(`slotKey`).
+   */
+  function listen(e: KeyboardEvent, lost: boolean, asked = false): void {
     turning = true;
     try {
+      if (!lost && !asked && slotKey(e)) return;
       const far = farKey(e);
       const erases = e.key === 'Delete' || e.key === 'Backspace' || (far !== null && far.kind !== 'move');
       const kind = lost && tableIntent(e, { inCell: true, cellSel: true, composing: false })?.kind;
@@ -310,9 +314,10 @@
     if (tables?.selection || tables?.coming || (editor.quiet && editor.zoneKind && editor.zoneKind !== 'textBox')) return false;
     e.preventDefault();
     e.stopPropagation();
-    commitComposition(true);
+    // 다시 듣는 중이면 지금의 조합은 이 Tab 뒤에 시작한 것이라 두어야 한다.
+    if (!turning) commitComposition(true);
     typing = false;
-    onslotkey(e.shiftKey, () => listen(e, false));
+    onslotkey(e.shiftKey, () => listen(e, false, true));
     return true;
   }
 

@@ -1,5 +1,6 @@
 // 누름틀(받은 양식의 채울 곳)의 화면 글귀.
 const num = (n: number) => n.toLocaleString('en-US');
+const held = (n: number) => `맞붙은 빈 누름틀이 ${num(n)}군데 남았습니다. 저장하고 다시 열면 채울 수 있습니다.`;
 
 export const SLOT_TEXT = {
   commandName: '채울곳',
@@ -9,8 +10,15 @@ export const SLOT_TEXT = {
   left: (n: number) => `${num(n)}군데 남음`,
   /** 빈 곳이 있는 양식을 열었을 때 한 번. */
   opened: (n: number) => `채울 곳이 ${num(n)}군데 남았습니다. Tab을 누르면 차례로 갑니다.`,
-  /** 마지막 채울 곳에서 Tab. */
-  last: (n: number) => (n > 0 ? `마지막 채울 곳입니다. 빈 곳이 ${num(n)}군데 남았습니다.` : '채울 곳을 모두 채웠습니다.'),
+  /** 마지막 채울 곳에서 Tab: 남은 빈 곳, 그 가운데 지금 칠 수 있는 것(`SlotAt.ready`), 선 곳에 값이 있는가. */
+  last: (left: number, ready: number, filled: boolean) => {
+    if (left === 0) return '채울 곳을 모두 채웠습니다.';
+    if (ready === 0) return held(left);
+    const more = ready > (filled ? 0 : 1);
+    return `마지막 채울 곳입니다. 빈 곳이 ${num(left)}군데 남았습니다.${more ? ' /채울곳으로 갑니다.' : ''}`;
+  },
+  /** 남은 빈 곳이 이번에 채운 틀에 맞붙은 것뿐이다: 거기에 친 글은 앞 틀에 든다. */
+  held,
   /** 처음 채울 곳에서 Shift+Tab. */
   first: '첫 채울 곳입니다.',
   /** 옮긴 곳(화면 낭독기에만). */

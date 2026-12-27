@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from 'vitest';
 import type { FakeBackend } from '../backend.fake';
 import type { DocId, SlotAt, TextPos } from '../protocol';
 import { SLOT_TEXT } from '../edit/slotText';
-import { commit, compose, key, tabApps, type, type TestApp } from '../view/tabFixture';
+import { clip, commit, compose, key, tabApps, type, type TestApp } from '../view/tabFixture';
 
 vi.setConfig({ testTimeout: 60_000 });
 vi.mock('../backend', async (original) => (await import('../view/tabFixture')).fakeModule(original));
@@ -39,6 +39,7 @@ const open = async (values = {}, delay = FAST) => {
 };
 const tab = (s: TestApp, init: KeyboardEventInit = {}) => key(s.ta(), 'Tab', { keyCode: 9, ...init });
 const back = (s: TestApp) => tab(s, { shiftKey: true });
+const paste = (s: TestApp, text: string) => clip(s.ta(), 'paste', { 'text/plain': text });
 /** [이름, 소속, 기간 문단]. */
 const filled = (s: TestApp) => [s.texts()[1][1], s.texts()[2][1], s.fake.textOf(s.a)[6]];
 const read = () => document.querySelector('[data-testid="save-live"]')!.textContent;
@@ -99,6 +100,33 @@ describe('Tab으로 채울 곳을 옮긴다', () => {
     expect(filled(s)).toEqual(['홍길동', '교무부', '기간은 3월까지']);
   });
 
+  test('쉬지 않고 붙이며 옮겨도 값이 저마다 제 채울 곳에 든다', async () => {
+    const s = await open({}, SLOW);
+    const n = rows(s);
+    tab(s);
+    type(s.ta(), '홍길동');
+    tab(s);
+    paste(s, '교무부');
+    tab(s);
+    paste(s, '3월');
+    await s.calm(12);
+    expect(filled(s)).toEqual(['홍길동', '교무부', '기간은 3월까지']);
+    expect([s.texts()[1], s.texts()[2], rows(s)]).toEqual([['이름', '홍길동', ''], ['소속', '교무부', ''], n]);
+  });
+
+  test('칸 묶음을 붙이자마자 누른 Tab은 고른 칸에서 다음 칸으로 간다', async () => {
+    const s = await open({}, SLOW);
+    s.pressCell(1, 0);
+    await s.calm(12);
+    const n = asks(s);
+    paste(s, '가\t나\n다\t라');
+    tab(s);
+    type(s.ta(), '글');
+    await s.calm(12);
+    expect(asks(s)).toBe(n);
+    expect([s.texts()[1], s.texts()[2]]).toEqual([['가', '글나', ''], ['다', '라', '']]);
+  });
+
   test('마지막에서는 그대로 두고 남은 수를 알리며, 표에 줄을 넣지 않는다', async () => {
     const s = await open();
     s.pressBody(6);
@@ -108,11 +136,12 @@ describe('Tab으로 채울 곳을 옮긴다', () => {
     await s.calm();
     tab(s);
     await s.calm();
-    expect(s.notice()).toBe(SLOT_TEXT.last(3));
+    expect(s.notice()).toBe(SLOT_TEXT.last(3, 3, false));
     type(s.ta(), '3월');
     tab(s);
     await s.calm();
-    expect(s.notice()).toBe(SLOT_TEXT.last(2));
+    expect(s.notice()).toBe(SLOT_TEXT.last(2, 2, true));
+    expect(s.notice()).toContain('/채울곳으로 갑니다.');
     expect(filled(s)).toEqual(['', '', '기간은 3월까지']);
     expect(rows(s)).toBe(n);
   });
@@ -129,12 +158,106 @@ describe('Tab으로 채울 곳을 옮긴다', () => {
     tab(s);
     tab(s);
     await s.calm();
-    expect(s.notice()).toBe(SLOT_TEXT.last(0));
+    expect(s.notice()).toBe(SLOT_TEXT.last(0, 0, true));
     expect(filled(s)).toEqual(['홍길동', '교무부', '기간은 3월까지']);
   });
 
-  test('채울 곳 밖의 칸에서는 다음 칸으로 가고, 본문에서는 탭 글자를 넣는다', async () => {
+  test('마지막에서 갈 빈 곳이 있을 때만 가는 길을 알린다', () => {
+    const go = '/채울곳으로 갑니다.';
+    expect(SLOT_TEXT.last(2, 2, true)).toBe(`마지막 채울 곳입니다. 빈 곳이 2군데 남았습니다. ${go}`);
+    expect(SLOT_TEXT.last(1, 1, true)).toContain(go);
+    // 남은 하나가 지금 선 곳이다.
+    expect(SLOT_TEXT.last(1, 1, false)).toBe('마지막 채울 곳입니다. 빈 곳이 1군데 남았습니다.');
+    // 남은 것이 이번에 채운 틀에 맞붙은 틀뿐이다.
+    expect(SLOT_TEXT.last(1, 0, true)).toBe(SLOT_TEXT.held(1));
+    expect(SLOT_TEXT.last(0, 0, true)).toBe('채울 곳을 모두 채웠습니다.');
+  });
+
+  test('다 채운 양식에 다녀와 누른 Tab은 첫 채울 곳의 값을 고르고, 글을 바꾸지 않는다', async () => {
+    const s = await open({ name: '홍길동', team: '교무부' });
+    tab(s);
+    await s.calm();
+    type(s.ta(), '3월');
+    await s.calm();
+    s.go('나.hwp');
+    await s.calm();
+    s.go('가.hwp');
+    await s.calm();
+    const before = s.fake.textOf(s.a);
+    tab(s);
+    await s.calm();
+    expect(s.fake.textOf(s.a)).toEqual(before);
+    expect(read()).toBe(SLOT_TEXT.at(1, 3, NAME));
+    type(s.ta(), '성춘향');
+    await s.calm();
+    expect(filled(s)).toEqual(['성춘향', '교무부', '기간은 3월까지']);
+  });
+
+  test('묻지 못하면 글도 커서도 그대로다', async () => {
     const s = await open();
+    const { docSlot } = s.fake;
+    s.fake.docSlot = () => Promise.reject(new Error('묻지 못함'));
+    const before = s.fake.textOf(s.a);
+    const n = rows(s);
+    for (const press of [() => {}, () => s.pressBody(0), () => s.pressCell(2, 2)]) {
+      press();
+      await s.calm();
+      expect(tab(s).defaultPrevented).toBe(true);
+      await s.calm();
+    }
+    expect([s.fake.textOf(s.a), rows(s)]).toEqual([before, n]);
+    s.fake.docSlot = docSlot;
+  });
+
+  test('알림을 보고 다른 곳을 누른 뒤의 Tab도 커서 뒤의 첫 빈 곳으로 간다', async () => {
+    for (const [press, want] of [
+      [(s: TestApp) => s.pressBody(0), SLOT_TEXT.at(1, 3, NAME)],
+      [(s: TestApp) => s.pressCell(2, 0), SLOT_TEXT.at(2, 3, TEAM)],
+      // 표의 마지막 칸: 줄이 늘지 않는다.
+      [(s: TestApp) => s.pressCell(2, 2), SLOT_TEXT.at(3, 3, WHEN)],
+    ] as const) {
+      const s = await open();
+      const n = rows(s);
+      const before = s.fake.textOf(s.a);
+      press(s);
+      await s.calm();
+      tab(s);
+      await s.calm();
+      expect([read(), rows(s)]).toEqual([want, n]);
+      expect(s.fake.textOf(s.a)).toEqual(before);
+      // 한 번 옮긴 뒤에는 전과 같다.
+      s.pressBody(0);
+      await s.calm();
+      tab(s);
+      type(s.ta(), '글');
+      await s.calm();
+      expect(s.fake.textOf(s.a)[0]).toBe('\t글표 앞 문단입니다.');
+      await s.close();
+      document.body.innerHTML = '';
+    }
+  });
+
+  test('옮긴 적이 없어도 한 번 고친 뒤의 Tab과 Shift+Tab은 전과 같다', async () => {
+    const s = await open({}, SLOW);
+    s.pressCell(2, 0);
+    await s.calm(12);
+    back(s);
+    await s.calm(12);
+    expect(read()).not.toContain('채울 곳');
+    s.pressBody(0);
+    // 고침의 답을 기다리지 않고 누른다.
+    type(s.ta(), '글');
+    tab(s);
+    type(s.ta(), '끝');
+    await s.calm(12);
+    expect(s.fake.textOf(s.a)[0]).toBe('글\t끝표 앞 문단입니다.');
+    expect(filled(s)).toEqual(['', '', '기간은 까지']);
+  });
+
+  test('한 번 옮긴 뒤에는 채울 곳 밖의 칸에서 다음 칸으로 가고, 본문에서는 탭 글자를 넣는다', async () => {
+    const s = await open();
+    tab(s);
+    await s.calm();
     s.pressCell(2, 0);
     await s.calm();
     tab(s);
@@ -216,6 +339,22 @@ describe('한글을 조합하다가 Tab을 누른다', () => {
     expect(filled(s)).toEqual(['한', '글', '기간은 까지']);
   });
 
+  test('붙이는 동안 누른 Tab은 그 뒤에 시작한 조합을 끊지 않는다', async () => {
+    const s = await open({}, SLOW);
+    tab(s);
+    type(s.ta(), '홍길동');
+    tab(s);
+    paste(s, '교무부');
+    tab(s);
+    compose(s.ta(), '하');
+    await s.calm(12);
+    compose(s.ta(), '한', false);
+    await s.calm();
+    commit(s.ta(), '한');
+    await s.calm(12);
+    expect(filled(s)).toEqual(['홍길동', '교무부', '기간은 한까지']);
+  });
+
   test('값을 고른 채 옮기자마자 조합하면 그 값을 갈아 끼운다', async () => {
     const s = await open({ when: '3월' }, SLOW);
     tab(s);
@@ -256,6 +395,39 @@ describe('/채울곳', () => {
     expect(filled(s)).toEqual(['홍길동', '교무부', '기간은 3월까지']);
     await run(s, '/채울곳');
     expect(s.notice()).toBe(SLOT_TEXT.none);
+  });
+
+  test('커서를 놓기 전이면 문서 맨 앞의 빈 곳부터 간다', async () => {
+    const s = await setup(FAST, undefined, (fake) => {
+      const doc = form({ name: '홍길동', team: '교무부' })(fake);
+      fake.setSlots(doc.docId, [{ at: at(0, 0), after: 10, guide: '제목' }, { at: at(6, 4), after: 2, guide: WHEN }]);
+      return doc;
+    });
+    await s.calm();
+    await run(s, '/채울곳');
+    expect(read()).toBe(SLOT_TEXT.at(1, 2, '제목'));
+    await run(s, '/채울곳');
+    expect(read()).toBe(SLOT_TEXT.at(2, 2, WHEN));
+  });
+
+  test('남은 것이 이번에 채운 틀에 맞붙은 빈 틀뿐이면 옮기지 않고 다시 열라고 알린다', async () => {
+    const s = await setup(FAST, undefined, (fake) => {
+      const doc = form({ name: '홍길동' })(fake);
+      fake.setSlots(doc.docId, [{ at: at(1, 0, NAME_CELL), guide: NAME }, { at: at(1, 3, NAME_CELL), guide: TEAM }]);
+      return doc;
+    });
+    await s.calm();
+    await run(s, '/채울곳');
+    expect(s.notice()).toBe(SLOT_TEXT.held(1));
+    expect(read()).not.toContain(TEAM);
+    // Tab은 칠 수 있는 첫 곳의 값을 고른다.
+    s.ta().focus();
+    tab(s);
+    await s.calm();
+    expect(read()).toBe(SLOT_TEXT.at(1, 2, NAME));
+    tab(s);
+    await s.calm();
+    expect(s.notice()).toBe(SLOT_TEXT.held(1));
   });
 
   test('남은 수는 고치기가 그치면 다시 세고, 되돌리면 다시 는다', async () => {

@@ -25,11 +25,16 @@ export type SlotEditor = Pick<EditorSession, 'inTurn' | 'turnSpot' | 'unplaced' 
 /** 고치기가 이만큼 그치면 남은 수를 다시 센다. */
 const RECOUNT_MS = 600;
 
+/** 제 차례의 커서가 머리말·꼬리말·각주 안인가(채울 곳을 세지 않는 곳). */
+const inMargin = (ed: SlotEditor): boolean => ![null, 'textBox'].includes(ed.turnSpot.zone);
+
 export class SlotSession {
   /** 받을 때 빈 곳이 있던 문서와 지금 남은 수. */
   left = $state.raw<Readonly<Record<DocId, number>>>({});
 
   private told = new Set<DocId>();
+  /** 채울 곳으로 옮긴 적이 있거나 고친 문서. */
+  private begun = new Set<DocId>();
   private timers = new Map<DocId, ReturnType<typeof setTimeout>>();
 
   constructor(
@@ -55,6 +60,7 @@ export class SlotSession {
   /** 문서를 파일에서 다시 열었다: 다시 준비되면 새로 센다. */
   forget(docId: DocId): void {
     this.told.delete(docId);
+    this.begun.delete(docId);
     clearTimeout(this.timers.get(docId));
     this.timers.delete(docId);
     const { [docId]: _, ...rest } = this.left;
@@ -63,6 +69,7 @@ export class SlotSession {
 
   /** 문서가 바뀌었다: 조용해지면 남은 수를 다시 센다. */
   docChanged(docId: DocId): void {
+    this.begun.add(docId);
     if (!this.isForm(docId)) return;
     clearTimeout(this.timers.get(docId));
     this.timers.set(docId, setTimeout(() => {
@@ -72,58 +79,68 @@ export class SlotSession {
   }
 
   /**
-   * Tab(`back`이면 Shift+Tab). 제 차례의 커서로 정한다: 커서를 아직 놓지 않았으면 첫 빈 곳, 채울 곳 안이면 다음(앞) 채울 곳이다. 더 갈
-   * 곳이 없으면 그대로 두고 알린다. 채울 곳 밖이면 `miss`를 부른다(그 글쇠는 지금 길로 간다).
+   * Tab(`back`이면 Shift+Tab). 제 차례의 커서로 정한다(`find`). 더 갈 곳이 없으면 그대로 두고 알린다. 갈 채울 곳이 없으면 `miss`를 부른다(그
+   * 글쇠는 지금 길로 간다). 묻지 못했으면(닫히는 중 따위) 아무것도 하지 않는다: 채울 곳 안이었을 수 있는데 탭 글자나 줄이 들어간다.
    */
   step(docId: DocId, ed: SlotEditor, back: boolean, miss: () => void): Promise<void> {
-    let to: SlotAt | null = null;
+    let to: SlotAt | null | undefined;
     return ed.inTurn(
       async (here) => {
-        const { zone } = ed.turnSpot;
-        if (zone && zone !== 'textBox') return;
-        const from = ed.unplaced ? null : here;
-        to = await this.ask(docId, from, from && back ? -1 : 1, from === null);
+        to = inMargin(ed) ? null : await this.find(docId, ed.unplaced ? null : here, back).catch(() => undefined);
       },
       () => {
+        if (to === undefined) return;
         if (!to) return miss();
         this.host.unhint(docId);
         if (to.moved) this.go(docId, ed, to);
-        else this.host.say(back ? SLOT_TEXT.first : SLOT_TEXT.last(to.left), 4000);
+        else this.host.say(back ? SLOT_TEXT.first : SLOT_TEXT.last(to.left, to.ready, to.filled), 4000);
       },
     );
   }
 
-  /** `/채울곳`: 커서 뒤의 첫 빈 곳으로 간다(끝까지 없으면 처음부터). 갔거나 빈 곳이 없으면 true, 묻지 못했으면 false. */
+  /**
+   * Tab이 갈 곳. 커서를 아직 놓지 않았으면(`here`가 null) 첫 빈 곳, 다 찼으면 첫 채울 곳이다. 채울 곳 안이면 다음(앞) 채울 곳이다. 밖이면
+   * 없는데(null), 아직 옮기지도 고치지도 않은 문서의 Tab은 커서 뒤의 첫 빈 곳으로 간다: 열 때의 알림을 보고 다른 곳을 누른 뒤에 누른 것이다.
+   */
+  private async find(docId: DocId, here: TextPos | null, back: boolean): Promise<SlotAt | null> {
+    const blank = async () => {
+      const to = await this.backend.docSlot(docId, here, 1, true);
+      return to && to.ready > 0 ? to : null;
+    };
+    if (!here) return (await blank()) ?? this.backend.docSlot(docId, null, 1, false);
+    const to = await this.backend.docSlot(docId, here, back ? -1 : 1, false);
+    return to || back || this.begun.has(docId) ? to : blank();
+  }
+
+  /**
+   * `/채울곳`: 커서 뒤의 첫 빈 곳으로 간다(끝까지 없으면 처음부터). 커서를 아직 놓지 않았으면 맨 앞의 빈 곳이다. 갔거나 갈 곳이 없으면 true,
+   * 묻지 못했으면 false.
+   */
   async next(docId: DocId, ed: SlotEditor): Promise<boolean> {
     let to: SlotAt | null | undefined;
     await ed.inTurn(
       async (here) => {
-        const { zone } = ed.turnSpot;
-        to = await this.backend.docSlot(docId, zone && zone !== 'textBox' ? null : here, 1, true);
+        to = await this.backend.docSlot(docId, ed.unplaced || inMargin(ed) ? null : here, 1, true);
       },
       () => {
         this.host.unhint(docId);
-        if (to) this.go(docId, ed, to);
-        else this.host.say(SLOT_TEXT.none, 4000);
+        if (to && to.ready > 0) return this.go(docId, ed, to);
+        this.host.say(to ? SLOT_TEXT.held(to.left) : SLOT_TEXT.none, 4000);
       },
     );
     return to !== undefined;
   }
 
   private go(docId: DocId, ed: SlotEditor, to: SlotAt): void {
+    this.begun.add(docId);
     this.note(docId, to.left);
     // 값이 있으면 통째로 고른다: 바로 치면 갈아 끼운다.
     void (to.filled ? ed.pick(to.start, to.end) : ed.caretAt(to.start));
     this.host.read(SLOT_TEXT.at(to.index, to.total, to.guide));
   }
 
-  /** 묻지 못했으면(닫히는 중 따위) null. */
-  private ask(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean): Promise<SlotAt | null> {
-    return this.backend.docSlot(docId, from, dir, empty).catch(() => null);
-  }
-
   private async count(docId: DocId): Promise<number> {
-    return (await this.ask(docId, null, 1, true))?.left ?? 0;
+    return (await this.backend.docSlot(docId, null, 1, true).catch(() => null))?.left ?? 0;
   }
 
   private note(docId: DocId, n: number): void {
