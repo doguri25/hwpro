@@ -15,9 +15,11 @@
 //! 머리말·꼬리말·각주·미주 안의 글자·문단 모양은 본문과 따로 맨 끝에 견준다(`note_format_walk`, 두 번째 바퀴 N5 ⑤). 본문의
 //! 문단 번호가 밀리지 않아 거절 까닭이 본문인지 안쪽인지 갈리고, 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
 //! 본문에 붙은 글상자의 글과 모양, 컨트롤 수는 그 뒤에 견준다(`box_walk`, 글자리 넓히기).
-//! 누름틀의 자리와 든 글은 맨 끝에 견준다(`slot_walk`). 문단 글이 같아도 값이 틀 밖으로 나간 저장본을 거른다.
+//! 누름틀의 자리와 든 글은 그 뒤에 견준다(`slot_walk`). 문단 글이 같아도 값이 틀 밖으로 나간 저장본을 거른다.
+//! 메모는 맨 끝에 견준다(`memo_walk`). 메모는 글이 아니라 필드라서, 통째로 빠져도 앞의 견주기로는 보이지 않는다.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -25,7 +27,8 @@ use sha2::{Digest, Sha256};
 
 use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::BinDataContent;
-use rhwp::model::control::{AutoNumber, AutoNumberType, Control, FieldType};
+use rhwp::model::control::{AutoNumber, AutoNumberType, Control, Field, FieldType, Parameter};
+use rhwp::model::shape::Caption;
 use rhwp::model::paragraph::{ColumnBreakType, FieldRange, Paragraph};
 use rhwp::error::HwpError;
 use rhwp::model::table::{Cell, Table};
@@ -89,6 +92,8 @@ pub enum VerifyFailure {
     Boxes { index: usize },
     /// `index`번째 누름틀(`slot_walk` 순서)의 시작·끝 자리나 든 글이 화면과 다름. 틀의 수가 다르면 짧은 쪽 길이.
     Slots { index: usize },
+    /// `index`번째 메모(`memo_walk` 순서)가 화면과 다름: 걸린 자리, 쓴 이, 명령, 글과 그 모양. 메모 수가 다르면 짧은 쪽 길이.
+    Memos { index: usize },
 }
 
 pub use super::unit_check::{verify_bare_units, verify_units};
@@ -466,6 +471,8 @@ pub struct LayoutExpect {
     pub boxes: Vec<String>,
     /// 누름틀의 자리와 든 글(`slot_walk`).
     pub slots: Vec<String>,
+    /// 메모의 자리와 쓴 이와 글(`memo_walk`).
+    pub memos: Vec<String>,
     /// 본문을 새 폭으로 다시 접은 구역들. 비었으면 쪽마다의 글자 자리는 견주지 않는다.
     pub refolded: Vec<u32>,
     /// 그 구역들의 `look_walk`.
@@ -482,6 +489,7 @@ pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
         note_bad_refs: note_bad_refs(core),
         boxes: box_walk(core),
         slots: slot_walk(core),
+        memos: memo_walk(core),
         ..LayoutExpect::default()
     }
 }
@@ -837,6 +845,91 @@ fn first_slot_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFai
     first_mismatch(&slot_walk(core), &want.slots).map(|index| VerifyFailure::Slots { index })
 }
 
+/// 메모(본문, 칸, 글상자, 캡션, 머리말·꼬리말, 각주·미주, 숨은 설명. 재귀)마다 문서 차례로 한 줄: 걸린 문단(`구역:문단`, 안쪽이면
+/// `/개체.그릇.문단`을 잇는다. 글을 품은 개체만 세므로 저장이 겹친 쪽 번호 컨트롤을 접어도 밀리지 않는다)과 시작·끝 글자, 쓴 이,
+/// 명령(메모 모양, 번호, 단 때), 메모의 문단마다 컨트롤 수와 `format_walk`의 줄과 글(메모 안 표의 칸까지). 다른 문단에서 끝나는 메모는
+/// 시작 자리만 적고, 끝나는 문단이 `끝` 줄을 따로 낸다.
+///
+/// 메모가 함께 감싼 각주·그림의 수(`inner_slot_count`)는 보지 않는다. 글 끝에 붙은 개체는 rhwp가 hwp로 쓸 때 메모 밖으로 내고, 개체만
+/// 걸린 메모의 바로 앞에 글을 치면 두 형식 모두 그렇다. 걸린 글과 메모의 글은 그대로이므로 저장을 막지 않는다.
+pub fn memo_walk(core: &DocumentCore) -> Vec<String> {
+    fn note(values: &mut ShapeValues<'_>, paras: &[Paragraph], line: &mut String) {
+        for p in paras {
+            let _ = write!(line, "\n{} {} {:?}", p.controls.len(), values.line(p), p.text);
+            for c in &p.controls {
+                if let Control::Table(t) = c {
+                    t.cells.iter().for_each(|c| note(values, &c.paragraphs, line));
+                }
+            }
+        }
+    }
+    /// 컨트롤이 품은 그릇마다 (순번, 문단들). 캡션은 순번이 -1이다.
+    fn inside(c: &Control) -> Vec<(i32, &[Paragraph])> {
+        fn caption(c: &Option<Caption>) -> Option<(i32, &[Paragraph])> {
+            c.as_ref().map(|c| (-1, c.paragraphs.as_slice()))
+        }
+        match c {
+            Control::Table(t) => (0..).zip(t.cells.iter().map(|c| c.paragraphs.as_slice())).chain(caption(&t.caption)).collect(),
+            Control::Shape(s) => {
+                let text = |k| Some((k as i32, s.textbox_shape_at(k)?.drawing()?.text_box.as_ref()?.paragraphs.as_slice()));
+                (0..s.textbox_shape_count()).filter_map(text).chain(s.drawing().and_then(|d| caption(&d.caption))).collect()
+            }
+            Control::Picture(p) => caption(&p.caption).into_iter().collect(),
+            Control::Header(h) => vec![(0, &h.paragraphs)],
+            Control::Footer(h) => vec![(0, &h.paragraphs)],
+            Control::Footnote(n) => vec![(0, &n.paragraphs)],
+            Control::Endnote(n) => vec![(0, &n.paragraphs)],
+            Control::HiddenComment(h) => vec![(0, &h.paragraphs)],
+            _ => vec![],
+        }
+    }
+    fn rec(values: &mut ShapeValues<'_>, at: &str, paras: &[Paragraph], out: &mut Vec<String>) {
+        for (i, p) in paras.iter().enumerate() {
+            let (at, mut nth) = (format!("{at}{i}"), 0);
+            for (c, control) in p.controls.iter().enumerate() {
+                match control {
+                    Control::Field(f) if f.field_type == FieldType::Memo || f.command.starts_with("MEMO/") => {
+                        let place = match p.field_ranges.iter().find(|r| r.control_idx == c) {
+                            Some(r) => format!("{}-{}", r.start_char_idx, r.end_char_idx),
+                            None => format!("{}-", p.control_text_positions().get(c).copied().unwrap_or(0)),
+                        };
+                        let mut line = format!("{at} {place} {:?} {:?}", memo_author(f), f.command);
+                        note(values, &f.memo_paragraphs, &mut line);
+                        out.push(line);
+                    }
+                    _ => {
+                        let lists = inside(control);
+                        nth += usize::from(!lists.is_empty());
+                        lists.into_iter().for_each(|(k, paras)| rec(values, &format!("{at}/{nth}.{k}."), paras, out));
+                    }
+                }
+            }
+            let ends = p.orphan_field_ends.iter().filter(|e| e.memo_index > 0);
+            out.extend(ends.map(|e| format!("{at} 끝 {} {}", e.char_idx, e.memo_index)));
+        }
+    }
+    let mut values = ShapeValues { core, chars: HashMap::new(), paras: HashMap::new() };
+    let mut out = Vec::new();
+    for (si, section) in core.document().sections.iter().enumerate() {
+        rec(&mut values, &format!("{si}:"), &section.paragraphs, &mut out);
+    }
+    out
+}
+
+/// 메모를 쓴 이. hwpx는 이름을 인자(`Author`)로 따로 적고, 그 인자가 없으면 명령의 여섯째 칸이다.
+fn memo_author(f: &Field) -> String {
+    let named = f.parameters.items.iter().find_map(|p| match p {
+        Parameter::String { name: Some(name), value, .. } if name == "Author" => Some(value.as_str()),
+        _ => None,
+    });
+    named.or_else(|| f.command.split('/').nth(5)).unwrap_or_default().to_string()
+}
+
+/// 보존본의 메모가 화면과 처음 다른 곳.
+fn first_memo_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
+    first_mismatch(&memo_walk(core), &want.memos).map(|index| VerifyFailure::Memos { index })
+}
+
 /// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.
 pub type PictureHash = Option<[u8; 32]>;
 
@@ -1153,7 +1246,8 @@ pub(crate) fn verify_with(
         let diff = first_layout_diff(&mut core, layout)
             .or_else(|| first_note_shape_diff(&core, layout))
             .or_else(|| first_box_diff(&core, layout))
-            .or_else(|| first_slot_diff(&core, layout));
+            .or_else(|| first_slot_diff(&core, layout))
+            .or_else(|| first_memo_diff(&core, layout));
         (core.page_count(), section_pages(&core), table_walk(&core), diff)
     };
     let r1_core = open(r1).ok_or(VerifyFailure::DoesNotOpen)?;
