@@ -30,6 +30,8 @@ struct Piece<'t> {
     ops: &'t [PaintOp],
     run: &'t TextRunNode,
     ink: Vec<BoundingBox>,
+    /// 놓인 줄(`walk`가 센 순번).
+    line: usize,
 }
 
 impl Piece<'_> {
@@ -44,15 +46,23 @@ struct Shown<'t> {
     control: usize,
     guide: String,
     pieces: Vec<Piece<'t>>,
+    line: usize,
+    /// 앞 안내문들에 밀리지 않았다면 첫 줄이 놓일 x. 접힌 뒷줄은 밀리지 않고 여기에 놓인다.
+    from: f64,
     /// 틀의 글 자리. 첫 줄은 여기서 앞 안내문들의 폭만큼 밀려 있을 수 있다.
     x: f64,
     /// 거기에 친 글이 이 틀에 드는가. 맞붙은 앞 틀이 비었거나 이번에 채운 것이면 글이 앞 틀에 든다.
     ready: bool,
 }
 
+/// 빈 틀의 자리를 적은 폭 없는 런과 그 줄.
+type Anchor<'t> = (usize, &'t TextRunNode, &'t BoundingBox);
+
 #[derive(Default)]
 struct Seen<'t> {
+    lines: usize,
     guides: Vec<Piece<'t>>,
+    anchors: Vec<Anchor<'t>>,
     /// 문단의 글.
     runs: Vec<(&'t TextRunNode, &'t BoundingBox)>,
     /// 글자들이 놓인 네모.
@@ -66,50 +76,62 @@ pub(super) fn settle(core: &DocumentCore, page: u32, svg: String) -> String {
     }
     // 방금 그린 나무가 남아 있어 새로 짓지 않는다.
     let Ok(tree) = core.build_page_layer_tree_shared_with_profile(page, RenderProfile::Screen) else { return svg };
-    cuts(core, read(&tree)).iter().fold(svg, |svg, (s, first)| replaced(&svg, &tree, s, *first).unwrap_or(svg))
+    let Seen { guides, anchors, runs, text, .. } = read(&tree);
+    let slots = slots_of(core, guides, &anchors, &runs);
+    let cuts = cuts(&slots, &text);
+    slots.iter().zip(cuts).filter_map(|(s, first)| Some((s, first?))).fold(svg, |svg, (s, first)| replaced(&svg, &tree, s, first).unwrap_or(svg))
 }
 
-/// 쪽 `page`의 그 점에 안내문이 보이지 않는가: 지운 줄이거나 빈칸뿐인 줄이거나, 안내문의 빈칸 밑에 놓인 글이다. rhwp의 누르기는 보이지 않는
-/// 안내문도 글보다 먼저 골라 그 틀로 보낸다.
-pub(super) fn hides(core: &DocumentCore, page: u32, x: f64, y: f64) -> bool {
-    let Ok(tree) = core.build_page_layer_tree_shared_with_profile(page, RenderProfile::Screen) else { return false };
+/// 누른 점에 놓인 안내문.
+pub(super) enum Under {
+    /// 보이지 않는다: 지운 줄이거나 빈칸뿐인 줄이거나, 안내문의 빈칸 밑에 글이 있다. rhwp의 누르기는 이런 안내문도 글보다 먼저 골라 그 틀로
+    /// 보낸다.
+    Hidden,
+    /// 보인다. 그 안내문의 틀이 있는 글 자리다.
+    Slot(TextPos),
+}
+
+/// 쪽 `page`의 그 점에 놓인 안내문. 없거나 어느 틀의 것인지 가를 수 없으면 None.
+pub(super) fn under(core: &DocumentCore, page: u32, x: f64, y: f64) -> Option<Under> {
+    let tree = core.build_page_layer_tree_shared_with_profile(page, RenderProfile::Screen).ok()?;
     let on = |b: &BoundingBox| (b.x..=b.x + b.width).contains(&x) && (b.y..=b.y + b.height).contains(&y);
-    let seen = read(&tree);
-    let mut under = seen.guides.iter().filter(|p| on(&p.bounds())).peekable();
-    if under.peek().is_none() {
-        return false;
+    let Seen { guides, anchors, runs, text, .. } = read(&tree);
+    let mut here = guides.iter().filter(|p| on(&p.bounds())).peekable();
+    here.peek()?;
+    let on_text = text.iter().any(on);
+    if here.all(|p| p.run.text.trim().is_empty() || (on_text && !p.ink.iter().any(on))) {
+        return Some(Under::Hidden);
     }
-    let on_text = seen.text.iter().any(on);
-    let clear = under.all(|p| p.run.text.trim().is_empty() || (on_text && !p.ink.iter().any(on)));
-    clear || cuts(core, seen).iter().any(|(s, first)| s.pieces[*first..].iter().any(|p| on(&p.bounds())))
+    let slots = slots_of(core, guides, &anchors, &runs);
+    let cuts = cuts(&slots, &text);
+    let lines = slots.iter().zip(cuts).flat_map(|(s, first)| s.pieces.iter().enumerate().map(move |(i, p)| (s, p, first.is_some_and(|n| i >= n))));
+    let here: Vec<_> = lines.filter(|(_, p, _)| on(&p.bounds())).collect();
+    if here.iter().any(|(.., cut)| *cut) {
+        return Some(Under::Hidden);
+    }
+    let (slot, ..) = here.iter().find(|(_, p, _)| p.ink.iter().any(on)).or(here.first())?;
+    Some(Under::Slot(slot.at.clone()))
 }
 
 fn read(tree: &PageLayerTree) -> Seen<'_> {
     let mut seen = Seen::default();
-    walk(&tree.root, &mut seen);
+    walk(&tree.root, 0, &mut seen);
     seen
 }
 
-/// 글과 겹쳐 지우는 안내문들과, 저마다 몇째 줄부터 지우는가. 첫 줄은 틀의 글 자리로 옮겨 놓고 견주고, 같은 줄의 앞 안내문을 지웠으면 함께 지운다:
+/// 안내문마다 몇째 줄부터 지우는가(글과 겹치지 않으면 None). 첫 줄은 틀의 글 자리로 옮겨 놓고 견주고, 같은 줄의 앞 안내문을 지웠으면 함께 지운다:
 /// 앞 안내문의 폭만큼 떨어진 곳에 저 혼자 남는다. 접힌 뒷줄은 다른 틀의 첫 줄과 겹쳐도 지운다.
-fn cuts<'t>(core: &DocumentCore, seen: Seen<'t>) -> Vec<(Shown<'t>, usize)> {
-    let Seen { guides, runs, text } = seen;
-    let slots = slots_of(core, guides, &runs);
-    let heads: Vec<_> = slots.iter().map(|s| s.pieces[0].ink.clone()).collect();
-    let mut out: Vec<(Shown, usize)> = Vec::new();
-    for (n, s) in slots.into_iter().enumerate() {
+fn cuts(slots: &[Shown], text: &[BoundingBox]) -> Vec<Option<usize>> {
+    let mut out: Vec<Option<usize>> = Vec::new();
+    for (n, s) in slots.iter().enumerate() {
         let b = s.pieces[0].bounds();
-        let others: Vec<_> = heads.iter().enumerate().filter(|(i, _)| *i != n).flat_map(|(_, ink)| ink).collect();
+        let others: Vec<_> = slots.iter().enumerate().filter(|(i, _)| *i != n).flat_map(|(_, o)| &o.pieces[0].ink).collect();
         let covers = |(i, p): (usize, &Piece)| match i {
             0 => p.ink.iter().any(|a| text.iter().any(|t| meets(&BoundingBox { x: a.x + s.x - b.x, ..*a }, t))),
             _ => p.ink.iter().any(|a| text.iter().chain(others.iter().copied()).any(|t| meets(a, t))),
         };
-        let follows = out.iter().any(|(o, first)| {
-            let a = o.pieces[0].bounds();
-            *first == 0 && host_of(o.pieces[0].run) == host_of(s.pieces[0].run) && (a.y - b.y).abs() < 1.0 && a.x < b.x
-        });
-        let first = if follows { Some(0) } else { s.pieces.iter().enumerate().position(covers) };
-        out.extend(first.map(|first| (s, first)));
+        let follows = slots.iter().zip(&out).any(|(o, first)| *first == Some(0) && o.line == s.line && o.pieces[0].bounds().x < b.x);
+        out.push(if follows { Some(0) } else { s.pieces.iter().enumerate().position(covers) });
     }
     out
 }
@@ -128,12 +150,17 @@ fn place_of(piece: &Piece, p: &Paragraph, at: usize, runs: &[(&TextRunNode, &Bou
     runs.iter().find_map(x).unwrap_or(b.x)
 }
 
-fn walk<'t>(node: &'t LayerNode, out: &mut Seen<'t>) {
+fn walk<'t>(node: &'t LayerNode, line: usize, out: &mut Seen<'t>) {
     match &node.kind {
         // 돌리거나 늘여 그리는 묶음 안은 자리를 견줄 수 없다.
         LayerNodeKind::Group { group_kind: GroupKind::Group(g), .. } if g.paint_transform.is_some() => {}
-        LayerNodeKind::Group { children, .. } => children.iter().for_each(|c| walk(c, out)),
-        LayerNodeKind::ClipRect { child, .. } | LayerNodeKind::ClipPath { child, .. } => walk(child, out),
+        LayerNodeKind::Group { children, group_kind, .. } => {
+            let own = matches!(group_kind, GroupKind::TextLine(_));
+            out.lines += usize::from(own);
+            let line = if own { out.lines } else { line };
+            children.iter().for_each(|c| walk(c, line, out));
+        }
+        LayerNodeKind::ClipRect { child, .. } | LayerNodeKind::ClipPath { child, .. } => walk(child, line, out),
         LayerNodeKind::Leaf { ops } => {
             for (i, op) in ops.iter().enumerate() {
                 let PaintOp::TextRun { bbox, run, paint_transform: None, .. } = op else { continue };
@@ -144,7 +171,9 @@ fn walk<'t>(node: &'t LayerNode, out: &mut Seen<'t>) {
                 let guide = run.char_start.is_none() && run.char_shape_id.is_none() && run.style.color == RED && run.style.italic;
                 if guide {
                     let more = ops[i + 1..].iter().take_while(|op| !matches!(op, PaintOp::TextRun { .. })).count();
-                    out.guides.push(Piece { ops: &ops[i..=i + more], run, ink });
+                    out.guides.push(Piece { ops: &ops[i..=i + more], run, ink, line });
+                } else if run.text.is_empty() {
+                    out.anchors.push((line, run, bbox));
                 } else {
                     out.text.extend(ink);
                     out.runs.push((run, bbox));
@@ -169,27 +198,44 @@ fn meets(a: &BoundingBox, b: &BoundingBox) -> bool {
     over(a.x, a.width, b.x, b.width) > 1.0 && over(a.y, a.height, b.y, b.height) > 0.25 * a.height.min(b.height)
 }
 
-/// 안내문의 줄들을 틀마다 위에서부터 모은다. 문단에 그런 안내문의 빈 틀이 없으면(빨간 기울임 번호 따위) 뺀다. 접힌 뒷줄은 첫 줄보다 먼저 온다.
-fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>, runs: &[(&TextRunNode, &BoundingBox)]) -> Vec<Shown<'t>> {
+/// 안내문의 줄들을 틀마다 위에서부터 모은다. rhwp는 글줄마다 접힌 뒷줄들을 먼저 두고, 첫 줄들을 왼쪽부터 앞의 것의 폭만큼 밀어 놓는다. 밀기 전의
+/// 자리가 빈 틀의 자리와 같으면 그 틀의 것이다. 글 없이 가운데나 오른쪽으로 맞춘 줄은 자리가 달라 안내문의 글과 차례로 고른다. 그런 틀이
+/// 없으면(빨간 기울임 번호 따위) 뺀다.
+fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>, anchors: &[Anchor], runs: &[(&TextRunNode, &BoundingBox)]) -> Vec<Shown<'t>> {
+    let near = |a: f64, b: f64| (a - b).abs() < 0.5;
     let mut out: Vec<Shown> = Vec::new();
     let mut folded = Vec::new();
-    let here = |s: &Shown, host: &TextPos| TextPos { offset: 0, ..s.at.clone() } == *host;
-    for piece in guides.into_iter().filter(|p| !p.ink.is_empty()) {
-        let Some(host) = host_of(piece.run) else { continue };
+    // 그 줄에 앞서 놓인 안내문들의 폭.
+    let (mut line, mut before) = (0, 0.0);
+    for piece in guides {
+        let b = piece.bounds();
+        let marks: Vec<_> = anchors.iter().filter(|a| a.0 == piece.line).collect();
+        if !marks.iter().any(|a| near(a.2.y, b.y)) {
+            folded.push(piece);
+            continue;
+        }
+        if line != piece.line {
+            (line, before) = (piece.line, 0.0);
+        }
+        let from = b.x - before;
+        before += b.width;
+        let Some(host) = host_of(piece.run).filter(|_| !piece.ink.is_empty()) else { continue };
         let Ok(p) = para_at(core, &host) else { continue };
         let blanks = (0..p.controls.len()).filter_map(|k| Some((k, slot::blank(p, k).filter(|b| b.start == b.end)?)));
-        let starts = |guide: &str| guide.starts_with(piece.run.text.trim());
-        match blanks.into_iter().find(|(k, b)| starts(b.guide) && !out.iter().any(|s| here(s, &host) && s.control == *k)) {
-            Some((control, b)) => {
-                let at = TextPos { offset: b.start as u32, ..host };
-                let (x, ready) = (place_of(&piece, p, b.start, runs), slot::slot_at(p, at.offset) == Some(control));
-                out.push(Shown { at, control, guide: b.guide.to_string(), pieces: vec![piece], x, ready });
-            }
-            None => folded.push((host, piece)),
-        }
+        let text = piece.run.text.trim();
+        let free: Vec<_> = blanks.filter(|(k, b)| b.guide.starts_with(text) && !out.iter().any(|s| s.line == line && s.control == *k)).collect();
+        let stands = |at: usize| marks.iter().any(|a| a.1.char_start == Some(at) && near(a.2.x, from));
+        let own = free.iter().find(|(_, b)| stands(b.start)).or_else(|| free.iter().find(|(_, b)| b.guide == text));
+        let Some((control, blank)) = own.or(free.first()) else { continue };
+        let at = TextPos { offset: blank.start as u32, ..host };
+        let (x, ready) = (place_of(&piece, p, blank.start, runs), slot::slot_at(p, at.offset) == Some(*control));
+        out.push(Shown { at, control: *control, guide: blank.guide.to_string(), pieces: vec![piece], line, from, x, ready });
     }
-    for (host, piece) in folded {
-        if let Some(s) = out.iter_mut().find(|s| here(s, &host) && s.guide.contains(piece.run.text.trim())) {
+    for piece in folded.into_iter().filter(|p| !p.ink.is_empty()) {
+        let b = piece.bounds();
+        let fits = |s: &Shown| s.line == piece.line && near(s.from, b.x) && s.guide.contains(piece.run.text.trim());
+        // 맞붙은 틀 둘의 뒷줄은 같은 자리에 놓인다. 앞 틀의 것이 먼저 온다.
+        if let Some(s) = out.iter_mut().find(|s| fits(s) && !s.pieces.iter().any(|q| near(q.bounds().y, b.y))) {
             s.pieces.push(piece);
         }
     }

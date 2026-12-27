@@ -43,7 +43,8 @@ use super::error::EngineError;
 use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
-use super::{slot, slot_mark};
+use super::slot;
+use super::slot_mark::{self, Under};
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
 use crate::protocol::{
@@ -457,7 +458,7 @@ impl DocEngine {
             Ok(h) => {
                 let geo = h.caret.as_ref().map(geo_from_native);
                 let pos = from_native(h.position);
-                if let Some(c) = self.behind_mark(page, (px, py), &pos) {
+                if let Some(c) = self.guide_hit(page, (px, py), &pos, geo) {
                     return Ok(Some(c));
                 }
                 // 칸 안의 글자처럼 놓인 그림을 누르면 rhwp는 표를 품은 바깥 문단을 준다. 그런 답일 때만 다시 본다.
@@ -482,7 +483,7 @@ impl DocEngine {
                 let Some(mut pos) = raw.position() else {
                     return Ok(None);
                 };
-                if let Some(c) = self.behind_mark(page, (px, py), &pos) {
+                if let Some(c) = self.guide_hit(page, (px, py), &pos, geo) {
                     return Ok(Some(c));
                 }
                 // 옛 히트 시험은 개체도 센 자리를 준다. 그래서 글 끝을 눌러도 rhwp는 문단 밖이라며 물린다.
@@ -513,15 +514,24 @@ impl DocEngine {
         Ok(Some(Caret { pos, rect, zone: None, after: None, shut: None }))
     }
 
-    /// rhwp가 고른 `pos`가 빈 누름틀이고 누른 점이 글과 겹쳐 지운 안내문의 자리면(`slot_mark`), 거기에 보이는 글의 자리.
-    fn behind_mark(&self, page: u32, (x, y): (f64, f64), pos: &TextPos) -> Option<Caret> {
+    /// rhwp가 고른 `pos`가 빈 누름틀일 때 그 점의 자리(`slot_mark`). 보이는 안내문이면 그 안내문의 틀이다: rhwp는 어느 안내문을 눌러도 문단의
+    /// 첫 빈 틀을 준다. 글과 겹쳐 지운 안내문이면 거기에 보이는 글의 자리다. `geo`는 rhwp가 준 커서다.
+    fn guide_hit(&self, page: u32, (x, y): (f64, f64), pos: &TextPos, geo: Option<Geo>) -> Option<Caret> {
         let para = container(&self.core, pos).ok()?.get(leaf(pos) as usize)?;
-        if !on_empty_slot(para, pos.offset) || !slot_mark::hides(&self.core, page, x, y) {
+        if !on_empty_slot(para, pos.offset) {
             return None;
         }
-        let tree = self.core.build_page_render_tree(page).ok()?;
-        let at = glyphs::para_at(&tree, x, y).0.or_else(|| glyphs::para_near(&tree, x, y)).filter(|p| self.accepts(p))?;
-        self.para_hit(&tree, page, (x, y), &at)
+        match slot_mark::under(&self.core, page, x, y)? {
+            Under::Slot(pos) => {
+                let rect = geo.or_else(|| self.geo(&pos).ok().flatten())?.rect;
+                self.accepts(&pos).then_some(Caret { pos, rect: Some(rect), zone: None, after: None, shut: None })
+            }
+            Under::Hidden => {
+                let tree = self.core.build_page_render_tree(page).ok()?;
+                let at = glyphs::para_at(&tree, x, y).0.or_else(|| glyphs::para_near(&tree, x, y)).filter(|p| self.accepts(p))?;
+                self.para_hit(&tree, page, (x, y), &at)
+            }
+        }
     }
 
     /// 표가 붙은 문단의 자리인가.

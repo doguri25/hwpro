@@ -3,8 +3,9 @@
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{EditCmd, TextPos};
-use bitgeul_core::testkit::{form_fixture, put_slot};
+use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
+use bitgeul_core::testkit::{box_fixture, form_fixture, put_slot, BoxSpot};
+use rhwp::model::control::Control;
 use rhwp::paint::RenderProfile;
 use rhwp::DocumentCore;
 
@@ -357,5 +358,160 @@ fn a_title_holds_only_what_xml_allows() {
         let own: Vec<_> = marks(&svg).into_iter().filter(|m| m.0.starts_with("0/4/")).collect();
         assert_eq!(own, [("0/4/4".into(), "기간을 적으\"세요".into(), true)]);
         assert!(svg.chars().all(|c| matches!(c, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..)));
+    }
+}
+
+/// 화면 그림의 안내문 글자(빨강·기울임)마다 (글자, 왼쪽, 기준선).
+fn red(svg: &str) -> Vec<(char, f32, f32)> {
+    let one = |t: &str| {
+        let (head, rest) = t.split_once('>')?;
+        let num = |key: &str| head.split_once(key)?.1.split('"').next()?.parse().ok();
+        Some((rest.chars().next()?, num("x=\"")?, num(" y=\"")?))
+    };
+    svg.split("<text ").skip(1).filter(|t| t.contains("fill=\"#ff0000\"") && t.contains("oblique")).filter_map(one).collect()
+}
+
+/// 틀 자리마다 굵기를 갈라 안내문이 모두 글처럼 자리를 차지하게 한 문단. `text`의 `|`가 틀 자리다. `at`은 빈 문단이나 칸.
+fn roomy(doc: &mut DocumentCore, at: &TextPos, text: &str, guides: &[&str]) -> Vec<TextPos> {
+    let path: Vec<_> = at.cell.iter().map(|c| (c.control as usize, c.cell as usize, c.para as usize)).collect();
+    let (plain, para) = (text.replace('|', ""), at.para as usize);
+    let spots: Vec<usize> = text.chars().enumerate().filter(|(_, c)| *c == '|').enumerate().map(|(n, (i, _))| i - n).collect();
+    let end = plain.chars().count();
+    if path.is_empty() {
+        doc.insert_text_native(0, para, 0, &plain).expect("글");
+    } else {
+        doc.insert_text_in_cell_by_path(0, para, &path, 0, &plain).expect("글");
+    }
+    for (i, from) in spots.iter().enumerate().filter(|(i, _)| i % 2 == 0) {
+        let to = spots.get(i + 1).copied().unwrap_or(end);
+        if *from == to {
+            continue;
+        }
+        let bold = r#"{"bold":true}"#;
+        if path.is_empty() {
+            doc.apply_char_format_native(0, para, *from, to, bold).expect("굵게");
+        } else {
+            doc.apply_char_format_in_cell_by_path(0, para, &path, *from, to, bold).expect("굵게");
+        }
+    }
+    let spots: Vec<_> = spots.iter().map(|&o| TextPos { offset: o as u32, ..at.clone() }).collect();
+    spots.iter().zip(guides).rev().for_each(|(at, guide)| put_slot(doc, at, guide, guide));
+    spots
+}
+
+/// 문단 `at`(본문, 칸, 글상자)의 틀마다 든 값.
+fn values(e: &DocEngine, at: &TextPos) -> Vec<String> {
+    let mut p = &e.core_for_test().document().sections[0].paragraphs[at.para as usize];
+    for c in &at.cell {
+        p = match &p.controls[c.control as usize] {
+            Control::Table(t) => &t.cells[c.cell as usize].paragraphs[c.para as usize],
+            Control::Shape(s) => &s.drawing().and_then(|d| d.text_box.as_ref()).expect("글상자").paragraphs[c.para as usize],
+            _ => panic!("글이 든 자리"),
+        };
+    }
+    p.field_ranges.iter().map(|r| p.text.chars().skip(r.start_char_idx).take(r.end_char_idx - r.start_char_idx).collect()).collect()
+}
+
+/// `doc`의 안내문마다 글자 하나하나를 높이 셋으로 눌러 제 틀의 자리가 나오는지, 거기에서 조합하고 친 글이 그 틀에 드는지 본다. `drawn`은 안내문이
+/// 그림에 놓인 차례다.
+fn press_guides(doc: DocumentCore, at: &TextPos, spots: &[TextPos], guides: &[&str], drawn: &[usize]) {
+    for (hwpx, mut e) in both(doc).into_iter().enumerate() {
+        let all = red(&e.render_svg(0).expect("화면"));
+        let mut from = 0;
+        let mut letters = vec![Vec::new(); guides.len()];
+        for &n in drawn {
+            let g: Vec<char> = guides[n].chars().filter(|c| !c.is_whitespace()).collect();
+            let i = (from..=all.len() - g.len()).find(|&i| all[i..].iter().zip(&g).all(|(a, c)| a.0 == *c)).expect("보이는 안내문");
+            from = i + g.len();
+            letters[n] = all[i..from].to_vec();
+        }
+        for (n, (spot, letters)) in spots.iter().zip(&letters).enumerate().rev() {
+            for (c, x, y) in letters {
+                for up in [1.0, 4.5, 9.0] {
+                    let hit = e.hit(0, x + 4.0, y - up).expect("누르기").expect("자리");
+                    assert_eq!(hit.pos, *spot, "{guides:?} {hwpx} {n} {c}");
+                    let rect = hit.rect.expect("커서");
+                    assert!((rect.y..rect.y + rect.height).contains(&(y - up)), "{guides:?} {hwpx} {n} {c}");
+                }
+            }
+            let (_, x, y) = letters[letters.len() / 2];
+            let to = e.hit(0, x + 4.0, y - 4.5).expect("누르기").expect("자리").pos;
+            e.compose(&to, "ㄱ").expect("조합");
+            e.apply(&[EditCmd::InsertText { at: to, text: "값".into() }], 0).expect("채우기");
+            let mut want = vec![""; guides.len()];
+            want[n] = "값";
+            assert_eq!(values(&e, at), want, "{guides:?} {hwpx}");
+            e.undo(9_000_000).expect("되돌리기");
+            assert_eq!(values(&e, at), vec![""; guides.len()], "{guides:?} {hwpx}");
+        }
+    }
+}
+
+/// 한 줄에 보이는 안내문이 여럿이면 저마다 누른 안내문의 틀로 간다. rhwp는 둘째부터도 문단의 첫 빈 틀을 준다.
+#[test]
+fn every_shown_guide_takes_the_press_to_its_own_slot() {
+    let cell = TextPos { section: 0, para: 1, offset: 0, cell: vec![CellStep { control: 0, cell: 5, para: 0 }] };
+    for (at, text, guides) in [
+        (body(4, 0), "성명: |  연락처: |  담당: | 귀하", vec!["성명을 적으세요", "번호를 적으세요", "맡은 이를 적으세요"]),
+        // 같은 안내문이 둘이고, 뒤에 글이 없다.
+        (body(4, 0), "부터: |  까지: |", vec!["날짜를 적으세요", "날짜를 적으세요"]),
+        // 뒤 안내문이 앞 안내문의 처음과 같다.
+        (body(4, 0), "부터: |  까지: |", vec!["날짜를 적으세요", "날짜"]),
+        (cell.clone(), "성: |  이름: | 님", vec!["성", "이름"]),
+        (cell, "앞: |  뒤: |", vec!["글", "글"]),
+    ] {
+        let mut doc = line("", &[]);
+        let spots = roomy(&mut doc, &at, text, &guides);
+        press_guides(doc, &at, &spots, &guides, &(0..guides.len()).collect::<Vec<_>>());
+    }
+}
+
+/// 글상자 안의 안내문도 그렇다.
+#[test]
+fn a_guide_in_a_box_takes_the_press_to_its_own_slot() {
+    let mut doc = DocumentCore::from_bytes(&box_fixture(false, false)).expect("열기");
+    let at = BoxSpot::Plain.find(&doc);
+    let spots = roomy(&mut doc, &at, "성: |  이름: | ", &["성", "이름"]);
+    press_guides(doc, &at, &spots, &["성", "이름"], &[0, 1]);
+}
+
+/// 빈칸뿐인 줄을 가운데나 오른쪽으로 맞추면 안내문이 틀 자리가 아니라 저마다의 폭으로 자리를 잡아, 긴 뒤 안내문이 앞에 놓이기도 한다.
+#[test]
+fn guides_on_an_aligned_blank_line_take_the_press_to_their_own_slots() {
+    for align in ["center", "right"] {
+        for (guides, drawn) in [(["이름", "소속을 적으세요"], [1, 0]), (["이름을 적으세요", "이름"], [0, 1]), (["이름", "이름"], [0, 1])] {
+            let mut doc = line("    ", &[]);
+            doc.apply_para_format_native(0, 4, &format!(r#"{{"alignment":"{align}"}}"#)).expect("맞춤");
+            let spots = [body(4, 1), body(4, 3)];
+            spots.iter().zip(guides).rev().for_each(|(at, guide)| put_slot(&mut doc, at, guide, guide));
+            press_guides(doc, &spots[0], &spots, &guides, &drawn);
+        }
+    }
+}
+
+/// 같은 안내문의 틀이 한 줄에 둘이면 접힌 뒷줄도 제 틀로 간다. 뒷줄의 글이 안내문의 처음과 같아도 그렇다.
+#[test]
+fn the_folded_lines_of_twin_guides_go_to_their_own_slots() {
+    let apart: String = (0..41u32).filter_map(|i| char::from_u32(0xac00 + i * 28)).collect();
+    for guide in [apart, "이름".repeat(21), "이름을".repeat(14)] {
+        let mut doc = line("", &[]);
+        let spots = roomy(&mut doc, &body(4, 0), "부터: | 그 사이에 벌어진 이름표 까지: |", &[&guide, &guide]);
+        // 긴 둘째 틀은 rhwp가 내보낸 hwpx에 남지 않아 hwp로만 본다.
+        let [mut e, _] = both(doc);
+        let svg = e.render_svg(0).expect("화면");
+        assert!(marks(&svg).iter().all(|m| !m.0.starts_with("0/4/")), "{guide}");
+        // 뒷줄은 앞 안내문에 밀리지 않고 틀 자리에서 시작한다. 글은 밀려 있어 제 폭으로 자리를 얻는다.
+        let first = letter(&mut e, 4, 0).1 + 6.0;
+        let back: Vec<_> = red(&svg).into_iter().filter(|l| l.2 > first).collect();
+        let row = |y: f32| back.iter().filter(|l| l.2 == y).map(|l| l.1).collect::<Vec<_>>();
+        let second = row(back.iter().map(|l| l.2).fold(f32::MAX, f32::min));
+        let start = second.windows(2).map(|w| w[1] - w[0]).position(|gap| gap > 20.0).expect("두 뒷줄") + 1;
+        let (mut own, mut twin) = (0, 0);
+        for (_, x, y) in &back {
+            let n = usize::from(*x > second[start] - 1.0);
+            *[&mut own, &mut twin][n] += 1;
+            assert_eq!(e.hit(0, x + 4.0, y - 4.5).expect("누르기").expect("자리").pos, spots[n], "{guide} {x} {y}");
+        }
+        assert!(own > 0 && twin > own, "{guide} {own} {twin}");
     }
 }
