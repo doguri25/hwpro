@@ -129,7 +129,7 @@ impl std::fmt::Debug for Miss {
 /// 추린다. `caret`은 커서가 있는 문단, `locked`는 그 문단이 잠겼는지(고칠 곳으로 고른 것만 묻는다).
 /// 고치는 법만 이어 적은 것(`… 줄이고 공손하게`)은 앞에서 찾은 곳의 일이다.
 pub fn pick(request: &str, spots: &[Spot], caret: Option<usize>, locked: &mut dyn FnMut(usize) -> bool) -> Result<Found, Miss> {
-    let (asks, kept) = ask::read(request);
+    let (asks, kept, spare) = ask::read(request);
     let mut p = Picker {
         map: Map::new(spots),
         all: asks.iter().any(|a| a.all || a.whole),
@@ -140,7 +140,7 @@ pub fn pick(request: &str, spots: &[Spot], caret: Option<usize>, locked: &mut dy
         kept: BTreeSet::new(),
     };
     p.keep(&kept);
-    let tables = asks.iter().any(|a| a.tables) && spots.iter().any(|s| s.cell.is_some());
+    let tables = asks.iter().chain(&spare).any(|a| a.tables) && spots.iter().any(|s| s.cell.is_some());
     let (mut word, mut here, mut kinds) = (None, false, Vec::new());
     // 할 일마다 찾은 것의 끝과, 모두에서 빼라고 했는지.
     let mut ends: Vec<(usize, bool)> = Vec::new();
@@ -153,6 +153,10 @@ pub fn pick(request: &str, spots: &[Spot], caret: Option<usize>, locked: &mut dy
         if tables && matches!(found, Err(Stop::Miss(Miss::None { .. }))) {
             p.map.tables_only = false;
             found = p.places(ask);
+        }
+        if matches!(found, Err(Stop::Caret)) && !ask.here {
+            found = p.spared(&spare);
+            here |= spare.iter().any(|a| a.here);
         }
         match found {
             Ok(w) => {
@@ -285,6 +289,24 @@ impl<'a> Picker<'a> {
             places.extend((0..self.map.spots.len()).filter(line).map(Place::one));
             self.kept.extend(self.whole(&places));
         }
+    }
+
+    /// 고칠 곳을 따로 적지 않은 할 일에, `회비를 지우지 말고`처럼 앞에 적은 말이 가리키는 곳을 준다. 문서에 없는 말(`한자어를 쓰지 말고`)은 고치는
+    /// 법이라 못 들은 것으로 하되, 새 값까지 적었으면(`회비를 만 원으로 올리지 말고`) 없다고 한다.
+    fn spared(&mut self, spare: &[Ask]) -> Result<Option<String>, Stop> {
+        let (from, mut word) = (self.got.len(), Err(Stop::Caret));
+        for ask in spare {
+            match self.places(ask) {
+                Err(Stop::Caret) => {}
+                Err(Stop::Miss(Miss::None { .. })) if !ask.bare_must => {}
+                Ok(w) => word = word.or(Ok(w)),
+                miss => return miss,
+            }
+        }
+        for i in self.got[from..].iter().flat_map(|p| &p.target) {
+            self.kept.remove(i);
+        }
+        word
     }
 
     /// 말이 가리키는 곳 모두.

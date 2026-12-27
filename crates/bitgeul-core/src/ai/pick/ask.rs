@@ -272,6 +272,8 @@ const LEAVE_OUT: [&str; 8] = ["빼고", "뺀", "제외", "제외하고", "제외
 const KEEP: [&str; 7] = ["유지하", "유지해", "유지한", "놔두", "놔둬", "냅두", "냅둬"];
 const LET: [&str; 6] = ["둬", "두고", "두세요", "두십시오", "두시고", "두되"];
 const AS_IS: [&str; 4] = ["그대로", "그냥", "남겨", "내버려"];
+/// 뒤에 `말고`가 오면 그대로 두라는 말인 동사. 다른 동사(`지우지 말고 줄여 줘`)의 앞말은 뒤 할 일의 고칠 곳일 수 있다.
+const LEFT_AS_IS: [&str; 7] = ["바꾸지", "고치지", "건드리지", "손대지", "대지", "변경하지", "수정하지"];
 /// 동사에 붙는 말(`바꿔 주고`).
 const GIVE: [&str; 10] = ["줘", "줘요", "주세요", "주고", "주시고", "주시기", "주십시오", "줄래", "주라", "바랍니다"];
 pub(super) const ATTACHED: &str = "붙임";
@@ -383,8 +385,8 @@ fn keeps(toks: &[Tok], i: usize) -> Option<usize> {
 }
 
 /// 그대로 두라는 말은 고치는 법이고 AI가 부탁에서 그대로 읽는다. 앞말째 떼어 `kept`에 모으고, 나머지는 그 말이 없는 부탁으로 읽는다. 남은 부탁과, 뗀
-/// 것이 있는지를 돌려준다.
-fn set_aside(request: &str, kept: &mut Vec<Phrase>) -> (String, bool) {
+/// 것이 있는지를 돌려준다. `회비를 지우지 말고 줄여 줘`의 회비는 `spare`에도 모은다([`read`]).
+fn set_aside(request: &str, kept: &mut Vec<Phrase>, spare: &mut Vec<Ask>) -> (String, bool) {
     let mut all = tokens(request);
     join_attached(&mut all);
     let c: Vec<char> = request.chars().collect();
@@ -398,14 +400,24 @@ fn set_aside(request: &str, kept: &mut Vec<Phrase>) -> (String, bool) {
         let from = back(verb, &stop);
         let how = back(from, &|t| stop(t) || is_style(&t.text) || matches!(josa(&t.text), Some((_, Josa::To))));
         let alone = how == 0 || is_verb(&toks[how - 1].text);
-        // `제목을 길게 쓰지 말고 줄여 줘`: 다른 곳을 적지 않았으면 제목이 고칠 곳이다.
-        let other = || all[i + 1..].iter().take_while(|t| !is_verb(&t.text)).any(is_place);
-        if how < from && (alone || (all[i].text.contains("말고") && !other())) {
+        if how < from && alone {
             continue;
         }
-        let from = if alone { how } else { said_before(toks, how, kept) };
-        rest.extend(&c[at(done)..at(done + from)]);
-        done = (i + 1..all.len()).find(|&k| !GIVE.contains(&all[k].text.as_str())).unwrap_or(all.len());
+        let start = if alone { how } else { said_before(toks, how, kept) };
+        // `이 문단을 지우지 말고`.
+        let start = start - usize::from(start > 0 && NEAR.contains(&toks[start - 1].text.as_str()));
+        let next = (i + 1..all.len()).find(|&k| !GIVE.contains(&all[k].text.as_str())).unwrap_or(all.len());
+        // `지우지 말고`, `지우지 말아 주시고`. `바꾸지 말고`는 지키라는 말이지만 `영어로 바꾸지 말고`는 아니다.
+        let not = (done + verb < i || all[i].text.contains("지말")) && all[next - 1].text.ends_with('고');
+        let keep = || how == from && (starts(&toks[verb].text, &LEFT_AS_IS) || matches!(josa(&toks[how - 1].text), Some((_, Josa::Top))));
+        // `제목을 번역하지 말고 본문만 번역해 줘`: 고칠 곳을 따로 적었다.
+        let other = || all[next..].iter().take_while(|t| !is_verb(&t.text)).any(|t| starts(&t.text, &["본문", "내용", "다른"]));
+        if not && !alone && !keep() && !other() {
+            let said: String = c[at(done + start)..at(done + from)].iter().collect();
+            spare.push(Ask::read(&format!("{said} 고쳐 줘"), false));
+        }
+        rest.extend(&c[at(done)..at(done + start)]);
+        done = next;
     }
     rest.extend(&c[at(done)..]);
     (rest, done > 0)
@@ -626,17 +638,20 @@ fn clauses(request: &str) -> Vec<String> {
     out
 }
 
-/// 부탁을 읽는다: 할 일마다 하나씩과, 그대로 두라고 한 말들(`제목은 그대로 둬`).
-pub(super) fn read(request: &str) -> (Vec<Ask>, Vec<Phrase>) {
-    let mut kept = Vec::new();
-    let (rest, cut) = set_aside(request, &mut kept);
+/// 부탁을 읽는다: 할 일마다 하나씩, 그대로 두라고 한 말들(`제목은 그대로 둬`), 할 일에 고칠 곳을 따로 적지 않았을 때의 고칠 곳들(`회비를 지우지 말고
+/// 줄여 줘`의 회비).
+pub(super) fn read(request: &str) -> (Vec<Ask>, Vec<Phrase>, Vec<Ask>) {
+    let (mut kept, mut spare) = (Vec::new(), Vec::new());
+    let (rest, cut) = set_aside(request, &mut kept, &mut spare);
     settle(&mut kept);
+    // `어려운 말을 쓰지 말고`: 꾸미는 말은 문서에서 찾을 말이 아니다.
+    spare.retain(|a| !a.objects.iter().chain(&a.topics).chain(&a.bare).any(|p| p.vague));
     kept.retain(|p| p.quoted || !p.words.iter().any(|w| starts(w, &["나머지", "다른"])));
     // 그대로 두라고만 했으면 무엇을 고칠지 모른다.
     if cut && tokens(&rest).iter().all(|t| t.quoted.is_none() && (STOP.contains(&t.text.as_str()) || GIVE.contains(&t.text.as_str()))) {
-        return (vec![Ask { elsewhere: true, ..Ask::default() }], kept);
+        return (vec![Ask { elsewhere: true, ..Ask::default() }], kept, spare);
     }
-    (clauses(&rest).iter().map(|c| Ask::read(c, cut)).collect(), kept)
+    (clauses(&rest).iter().map(|c| Ask::read(c, cut)).collect(), kept, spare)
 }
 
 impl Ask {
