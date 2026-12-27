@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::hwpx::{section_paths, section_prefix, top_units};
 use bitgeul_core::preserve::verify::{look_pages, look_walk, PageLook};
-use bitgeul_core::preserve::open_core;
+use bitgeul_core::preserve::{memo_walk, open_core};
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, ErrorCode, NoMemo, TextPos};
 use rhwp::model::control::{Control, Field};
 use rhwp::model::paragraph::{LineSeg, Paragraph};
@@ -379,6 +379,16 @@ fn run_doc(bytes: Vec<u8>, spots: usize) -> Doc {
             };
             add(&mut d.sum, "물음: rhwp와 견줌", 1);
             add(&mut d.sum, "!! 먼저 묻는 답이 rhwp와 어긋남", usize::from(wrong));
+            // 된다고 답한 문단은 저장본에서도 rhwp가 메모의 자리와 글을 그대로 읽어야 한다. 아니면 달고 나서 저장이 막힌다.
+            if why.is_none() && put.is_ok() {
+                let back = asked.export_hwpx_native().ok().and_then(|x| open_core(&x).ok()).map(|c| memo_walk(&c));
+                let far = back.as_ref() != Some(&memo_walk(&asked));
+                add(&mut d.sum, "물음: 한 문단 문서로 다시 열어 봄", 1);
+                add(&mut d.sum, "!! 다시 열면 메모가 달라지는 문단", usize::from(far));
+                if far {
+                    let _ = write!(d.note, " [{at:?}: 다시 열면 메모가 달라짐]");
+                }
+            }
         }
     }
     drop(asked);
