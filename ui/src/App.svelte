@@ -321,7 +321,8 @@
   const countKey = $derived.by(() => {
     const t = tab;
     if (!t || t.newDoc || t.status.state !== 'ready' || !t.status.editable.editable || t.status.save.state !== 'saved') return null;
-    if (!docCaps(t.format).history) return null;
+    // 밖에서 바뀐 것을 아는 동안에는 견준 말을 하지 않는다(지금 파일의 것이 아니다).
+    if (!docCaps(t.format).history || reloadable[t.docId]) return null;
     return `${t.docId}\n${Math.max(t.status.revision, store.revisionOf(t.docId))}\n${t.status.originalKept}`;
   });
   let counted = $state.raw<(SavedChanges & { key: string }) | null>(null);
@@ -332,11 +333,14 @@
       counted = null;
       return;
     }
-    const [docId, revision] = key.split('\n');
+    const [docId] = key.split('\n');
     const timer = setTimeout(() => {
       backend.historyCount(docId).then(
         (r) => {
-          if (r.revision === Number(revision)) counted = { key, same: r.same, count: r.count };
+          // 늦게 온 답은 지금 보는 문서·수정 번호의 것일 때만 쓴다(앞 탭의 답이 지금 수를 지우지 않게).
+          const at = countKey;
+          const [atDoc, atRevision] = at?.split('\n') ?? [];
+          if (at !== null && r.docId === atDoc && r.revision === Number(atRevision)) counted = { key: at, same: r.same, count: r.count };
         },
         // 세지 못하면 `저장됨` 그대로 둔다.
         () => {},
@@ -1667,6 +1671,7 @@
 
   // ---- 첫 바퀴 기능(P0) ----
   function featureCtx(): FeatureCtx {
+    const at = { inputs, tab: store.activeId };
     return {
       tab: tab ? { docId: tab.docId, name: tab.name, status: tab.status, format: tab.format } : null,
       backend,
@@ -1681,6 +1686,7 @@
       isMac,
       say,
       missed: (docId, msg, ms) => say(ofDoc(docId, msg), ms, true),
+      unmoved: () => inputs === at.inputs && store.activeId === at.tab,
       focusDoc: focusViewSoon,
     };
   }

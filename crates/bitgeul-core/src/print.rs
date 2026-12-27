@@ -1,7 +1,8 @@
 //! 인쇄(첫 바퀴 B2). CUPS 명령줄 길: `lpstat -p -d`로 프린터 목록, 임시 PDF를 만들어 `lp`로 보낸다. 맥·우분투가 같다.
 //!
 //! - 바깥 프로그램은 `CmdRunner`(`config().runner`)로만 부른다. 셸을 거치지 않고 인자를 하나씩 넘긴다.
-//!   자식 환경은 실행기가 비우고 `PATH`·`LANG=C`만 둔다(출력이 영어로 고정된다). 여기서는 `HOME`(사용자 `lpoptions`의
+//!   자식 환경은 실행기가 비우고 `PATH`·`LANG=C`와 빈 `SOFTWARE`를 둔다(출력이 영어로 고정된다. 맥의 CUPS는
+//!   `SOFTWARE`가 있어야 `LANG`을 본다). 여기서는 `HOME`(사용자 `lpoptions`의
 //!   기본 프린터)과 `CUPS_SERVER`만 더 넘긴다.
 //! - 프린터 이름은 방금 읽은 목록에 **정확히 있는 것만** 받는다(인자 주입 막기).
 //! - 임시 PDF: `cache_dir/print/`(0700) 아래 무작위 이름 `.pdf`(0600). 지금 화면의 문서(저장하지 않은 고침 포함)를
@@ -14,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +26,7 @@ use crate::session::DocManager;
 /// 자식에게 더 넘길 환경 변수(실행기가 `PATH`·`LANG=C`는 늘 둔다).
 const ENV_KEEP: &[&str] = &["HOME", "CUPS_SERVER"];
 
-/// 프린터 서비스에 묻는 것(`lpstat`, 그리고 `lpoptions` 전부를 합친 것)의 시간 한도.
+/// 프린터 서비스에 묻는 것(`lpstat`, `lpoptions` 한 번)의 시간 한도.
 const ASK_LIMIT: Duration = Duration::from_secs(5);
 
 /// `lp`로 보내는 시간 한도.
@@ -57,6 +58,7 @@ pub struct Printers {
 }
 
 /// `doc_print`의 인자. `range`는 쪽 범위 글(B1과 같다, 비면 모든 쪽). `copies`는 1..=99(없으면 1), `duplex`는 없으면 false.
+/// `duplex_none`은 `print_duplex`가 그 프린터에 `Duplex=None`을 쓸 수 있다고 답했을 때만 참.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocPrintArgs {
@@ -68,6 +70,8 @@ pub struct DocPrintArgs {
     pub copies: u32,
     #[serde(default)]
     pub duplex: bool,
+    #[serde(default)]
+    pub duplex_none: bool,
 }
 
 fn one() -> u32 {
@@ -129,23 +133,38 @@ pub fn parse_duplex(out: &str) -> Option<bool> {
     Some(values.any(|v| !["None", "Off", "False", "Simplex", "one-sided"].iter().any(|one| v.eq_ignore_ascii_case(one))))
 }
 
-/// 화면의 프린터 목록: `list`에 양면 지원을 더한다. 방금 읽은 목록의 이름으로만 묻는다. 모두 합쳐 [`ASK_LIMIT`]까지만
-/// 기다리고, 넘은 뒤의 프린터는 모름으로 둔다. 묻지 못해도 목록은 그대로 돌려준다.
-pub fn list_with_duplex(runner: &dyn CmdRunner) -> Result<Vec<Printer>, ErrorCode> {
-    let mut printers = list(runner)?;
-    let deadline = Instant::now() + ASK_LIMIT;
-    for p in &mut printers {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        match runner.run_within("lpoptions", &["-p", &p.name, "-l"], ENV_KEEP, left) {
-            Ok(Some(out)) if out.ok() => p.duplex = parse_duplex(&out.stdout),
-            Ok(None) => break,
-            _ => {}
-        }
+/// PPD의 `Duplex` 줄에 `None` 값이 있는가(`-o Duplex=None`을 쓸 수 있는가).
+pub fn has_duplex_none(out: &str) -> bool {
+    out.lines().any(|line| {
+        line.split_once(':').is_some_and(|(head, values)| {
+            head.split('/').next().is_some_and(|k| k.trim() == "Duplex")
+                && values.split_whitespace().any(|v| v.trim_start_matches('*') == "None")
+        })
+    })
+}
+
+/// `print_duplex`의 응답: `{ "duplex": true, "duplexNone": true }`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrinterDuplex {
+    /// 양면 지원. 모르면 `None`.
+    pub duplex: Option<bool>,
+    /// 한 면을 `Duplex=None`으로도 말할 수 있다.
+    pub duplex_none: bool,
+}
+
+/// 고른 프린터 하나의 양면 지원. 방금 읽은 목록에 정확히 있는 이름만 묻는다(아니면 `BAD_ARGS`). `lpoptions`가 답하지
+/// 않거나 실패하면 모름.
+pub fn duplex_of(runner: &dyn CmdRunner, printer: &str) -> Result<PrinterDuplex, ErrorCode> {
+    if !list(runner)?.iter().any(|p| p.name == printer) {
+        return Err(ErrorCode::BadArgs);
     }
-    Ok(printers)
+    Ok(match runner.run_within("lpoptions", &["-p", printer, "-l"], ENV_KEEP, ASK_LIMIT) {
+        Ok(Some(out)) if out.ok() => {
+            PrinterDuplex { duplex: parse_duplex(&out.stdout), duplex_none: has_duplex_none(&out.stdout) }
+        }
+        _ => PrinterDuplex::default(),
+    })
 }
 
 /// 인쇄 작업 제목: 문서 이름(파일 이름만)에서 제어 문자를 지우고 길이를 줄인다. 비면 `빛글`.
@@ -159,12 +178,14 @@ pub fn job_title(doc_name: &str) -> String {
     }
 }
 
-/// `lp` 인자: `-d <printer> -n <copies> [-o sides=two-sided-long-edge] -t <title> -- <file>`.
-pub fn lp_args(printer: &str, copies: u32, duplex: bool, title: &str, file: &str) -> Vec<String> {
+/// `lp` 인자: `-d <printer> -n <copies> -o sides=… [-o Duplex=None] -t <title> -- <file>`. 양면을 끄면 한 면을 분명히
+/// 말한다(프린터 기본값이 양면일 수 있다).
+pub fn lp_args(printer: &str, copies: u32, duplex: bool, duplex_none: bool, title: &str, file: &str) -> Vec<String> {
     let mut v = vec!["-d".to_owned(), printer.to_owned(), "-n".to_owned(), copies.to_string()];
-    if duplex {
-        v.push("-o".to_owned());
-        v.push("sides=two-sided-long-edge".to_owned());
+    let sides = if duplex { "sides=two-sided-long-edge" } else { "sides=one-sided" };
+    v.extend(["-o".to_owned(), sides.to_owned()]);
+    if !duplex && duplex_none {
+        v.extend(["-o".to_owned(), "Duplex=None".to_owned()]);
     }
     v.extend(["-t".to_owned(), title.to_owned(), "--".to_owned(), file.to_owned()]);
     v
@@ -209,7 +230,7 @@ pub fn print_doc(docs: &DocManager, a: &DocPrintArgs) -> Result<PrintSent, Error
     })?;
 
     let file = temp.path.to_string_lossy().into_owned();
-    let args = lp_args(&a.printer, a.copies, a.duplex, &title, &file);
+    let args = lp_args(&a.printer, a.copies, a.duplex, a.duplex_none, &title, &file);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     let res = runner.run_within("lp", &argv, ENV_KEEP, SEND_LIMIT);
     // lp가 돌아왔거나 껐다: 어느 쪽이든 지운다.

@@ -1,6 +1,6 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
 import { BackendError, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type SecretTest, type WipeDone, type WipePlan } from './backend';
-import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
+import type { PdfExported, PrintOptions, PrintSent, PrinterDuplex, Printers } from './export/types';
 import { cellCmdAt, cellSlice, editCell } from './table/cellFake';
 import { behindNote, nextPara } from './edit/textCmds';
 import { encodeWav } from './rec/wavPcm';
@@ -4278,6 +4278,17 @@ export class FakeBackend implements AppBackend {
     this.printerList = list;
   }
 
+  private duplexOf = new Map<string, PrinterDuplex>();
+  /** 그 프린터의 `print_duplex` 답을 정한다. 기본은 모름. */
+  setDuplex(printer: string, answer: PrinterDuplex): void {
+    this.duplexOf.set(printer, answer);
+  }
+
+  async printDuplex(printer: string): Promise<PrinterDuplex> {
+    this.record('print_duplex', { printer });
+    return { ...(this.duplexOf.get(printer) ?? { duplex: null, duplexNone: false }) };
+  }
+
   /** 다음 `docPrint` 하나를 이 code로 실패시킨다. */
   failNextPrint(code: ErrorCode): void {
     this.printRejects.push(code);
@@ -4312,7 +4323,7 @@ export class FakeBackend implements AppBackend {
   }
 
   async docPrint(docId: DocId, printer: string, opts: PrintOptions): Promise<PrintSent> {
-    this.record('doc_print', { docId, printer, ...(opts.range === undefined ? {} : { range: opts.range }), copies: opts.copies, duplex: opts.duplex });
+    this.record('doc_print', { docId, printer, ...(opts.range === undefined ? {} : { range: opts.range }), copies: opts.copies, duplex: opts.duplex, ...(opts.duplexNone ? { duplexNone: true } : {}) });
     const code = this.printRejects.shift();
     if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
     return { job: `${printer}-12` };

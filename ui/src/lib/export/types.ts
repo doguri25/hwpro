@@ -23,6 +23,12 @@ export interface Printers {
   printers: Printer[];
 }
 
+/** `print_duplex`의 응답: 고른 프린터 하나의 양면 지원. `duplexNone`이면 한 면을 `Duplex=None`으로도 말한다. */
+export interface PrinterDuplex {
+  duplex: boolean | null;
+  duplexNone: boolean;
+}
+
 /** `doc_print`의 응답. 일감 이름은 빈 글일 수 있다. */
 export interface PrintSent {
   job: string;
@@ -33,6 +39,8 @@ export interface PrintOptions {
   range?: string;
   copies: number;
   duplex: boolean;
+  /** 고른 프린터가 `Duplex=None`을 안다고 답했다(한 면일 때만 쓴다). */
+  duplexNone?: boolean;
 }
 
 /** 카드가 일하는 데 필요한 것. 카드를 여는 쪽(`runFeature`)이 채워 준다. */

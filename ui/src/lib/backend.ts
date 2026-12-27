@@ -1,7 +1,7 @@
 // 백엔드와 말하는 유일한 곳. Tauri 안에서는 invoke, 일반 브라우저에서는 개발 서버(HTTP).
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { onDocsAdded } from './native';
-import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
+import type { PdfExported, PrintOptions, PrintSent, PrinterDuplex, Printers } from './export/types';
 import {
   isCmdError,
   type AlterOp,
@@ -92,6 +92,8 @@ export interface AppBackend extends Backend {
   pdfSaveDialog(docId: DocId, range?: string): Promise<PdfExported | null>;
   /** 프린터 목록(`print_list`). 하나도 없으면 오류 `NO_PRINTER`. */
   printList(): Promise<Printers>;
+  /** 고른 프린터 하나의 양면 지원(`print_duplex`). 목록에 있던 이름만. */
+  printDuplex(printer: string): Promise<PrinterDuplex>;
   /** 고른 프린터로 보낸다(`doc_print`). */
   docPrint(docId: DocId, printer: string, opts: PrintOptions): Promise<PrintSent>;
   /** 키가 저장돼 있는지와 보안 저장소를 쓸 수 있는지(`secret_status`). 값·길이는 오지 않는다. `retry`면 읽지 못한 답을 다시 읽는다. */
@@ -586,6 +588,7 @@ export function createBackend(): AppBackend {
       return invokeTauri<PdfExported | null>('pdf_save_dialog', range === undefined ? { docId } : { docId, range });
     },
     printList: () => call<Printers>('print_list', {}),
+    printDuplex: (printer: string) => call<PrinterDuplex>('print_duplex', { printer }),
     docPrint: (docId: DocId, printer: string, opts: PrintOptions) =>
       call<PrintSent>('doc_print', {
         docId,
@@ -593,6 +596,7 @@ export function createBackend(): AppBackend {
         ...(opts.range === undefined ? {} : { range: opts.range }),
         copies: opts.copies,
         duplex: opts.duplex,
+        ...(opts.duplexNone ? { duplexNone: true } : {}),
       }),
     devCopyFixture: async (src: string, dst: string) => {
       await devCall<null>('dev_copy_fixture', { src, dst });

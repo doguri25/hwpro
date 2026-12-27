@@ -369,3 +369,45 @@ describe('다른 문서의 PDF·인쇄 카드를 연 뒤에 온 실패는 문서
     expect(s.notice()).toBe(`가.hwp: ${EXPORT_TEXT.pdfTitle}: ${EXPORT_TEXT.rangeError}`);
   });
 });
+
+describe('인쇄 카드와 알림은 부른 문서의 것이다', () => {
+  const printKey = (s: TestApp) => key(s.ta(), 'p', { ctrlKey: true, code: 'KeyP' });
+  const card = () => document.querySelector('[data-testid="print-card"]');
+
+  test.each([
+    ['가만히 기다리면 뜬다', () => {}, true],
+    ['탭을 옮기면 뜨지 않는다', (s: TestApp) => s.go('나.hwp'), false],
+    ['이어 치면 뜨지 않는다', (s: TestApp) => key(s.ta(), 'a'), false],
+  ] as const)('%s', async (_, meanwhile, opens) => {
+    const s = await setup();
+    let answer = () => {};
+    const gate = new Promise<void>((r) => (answer = r));
+    const { printList } = s.fake;
+    s.fake.printList = async () => (await gate, printList.apply(s.fake));
+    printKey(s);
+    await s.flush();
+    meanwhile(s);
+    await s.flush();
+    answer();
+    await s.calm();
+    expect(card() !== null).toBe(opens);
+  });
+
+  test('보냈는지 모른다는 알림은 카드를 둔 채 탭만 옮겨도 문서 이름과 함께', async () => {
+    const s = await setup();
+    let answer = () => {};
+    const gate = new Promise<void>((r) => (answer = r));
+    const { docPrint } = s.fake;
+    s.fake.failNextPrint('PRINT_UNSURE');
+    s.fake.docPrint = async (...a) => (await gate, docPrint.apply(s.fake, a));
+    printKey(s);
+    await s.calm();
+    key(card() as HTMLElement, 'Enter');
+    await s.flush();
+    s.go('나.hwp');
+    await s.calm();
+    answer();
+    await s.calm();
+    expect(s.notice()).toBe('가.hwp: 프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.');
+  });
+});

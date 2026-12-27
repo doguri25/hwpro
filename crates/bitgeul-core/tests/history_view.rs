@@ -793,6 +793,10 @@ fn count_matches_history_diff_and_survives_reopen() {
     // 닫았다 다시 열어 하나 더 고쳐도 받은 원본에서부터 센다.
     t.m.close(&id).unwrap();
     let id = t.open(&path);
+    // 이번에 연 뒤 저장한 적이 없으면 원본을 열지 않고 세지 않는다.
+    let closed_opens = t.m.preview_opens_for_test();
+    assert_eq!(count(&t.m, &id), (false, None));
+    assert_eq!(t.m.preview_opens_for_test(), closed_opens);
     t.insert(&id, 9, 0, "또");
     assert_eq!(t.quiet_save(&id), SaveState::Saved);
     assert_eq!(diff_total(&t.m, &id), 4);
@@ -875,6 +879,63 @@ fn slow_original_open_is_not_queued_again() {
     }
     assert_eq!(count(&t.m, &id), (false, Some(1)));
     assert_eq!(t.m.preview_opens_for_test(), opens + 1);
+}
+
+/// 첫 쪽을 그린 뒤 원본의 글 줄이 뽑히기를 기다린다.
+fn draw_and_wait_rows(t: &Env, id: &str) {
+    t.m.render_svg(id, 0).unwrap();
+    let started = Instant::now();
+    while t.m.original_rows_size_for_test(id).is_none() {
+        assert!(started.elapsed() < LONG, "원본의 글 줄을 뽑지 않음");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_unchanged_received_doc_is_counted_without_reopening_the_original() {
+    let t = env();
+    let id = t.open(&t.copy("a.hwp"));
+    draw_and_wait_rows(&t, &id);
+    let opens = t.m.preview_opens_for_test();
+    t.insert(&id, 1, 0, "고침");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    assert_eq!(count(&t.m, &id), (false, Some(1)));
+    assert_eq!(t.m.preview_opens_for_test(), opens);
+}
+
+#[test]
+fn rows_are_not_taken_from_an_engine_that_was_edited() {
+    let t = env();
+    let id = t.open(&t.copy("a.hwp"));
+    t.insert(&id, 1, 0, "고침");
+    t.m.render_svg(&id, 0).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(t.m.original_rows_size_for_test(&id), None);
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let opens = t.m.preview_opens_for_test();
+    assert_eq!(count(&t.m, &id), (false, Some(1)), "지금 길: 원본을 연다");
+    assert_eq!(t.m.preview_opens_for_test(), opens + 1);
+}
+
+#[test]
+fn count_and_diff_open_the_original_once_between_them() {
+    for diff_first in [false, true] {
+        let t = env();
+        let (id, _) = t.saved(&["하나"]);
+        let opens = t.m.preview_opens_for_test();
+        t.hold.set(true);
+        std::thread::scope(|s| {
+            let a = s.spawn(|| if diff_first { diff_total(&t.m, &id) } else { count(&t.m, &id).1.unwrap() });
+            std::thread::sleep(Duration::from_millis(200));
+            let b = s.spawn(|| if diff_first { count(&t.m, &id).1.unwrap_or(1) } else { diff_total(&t.m, &id) });
+            std::thread::sleep(Duration::from_millis(200));
+            t.hold.set(false);
+            assert_eq!((a.join().unwrap(), b.join().unwrap()), (1, 1), "diff_first={diff_first}");
+        });
+        assert_eq!(count(&t.m, &id), (false, Some(1)));
+        assert_eq!(diff_total(&t.m, &id), 1);
+        assert_eq!(t.m.preview_opens_for_test(), opens + 1, "diff_first={diff_first}");
+    }
 }
 
 #[test]

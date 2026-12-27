@@ -1418,7 +1418,28 @@ impl DocManager {
             let _g = crate::history::doc_guard(&aid);
             store.read(&aid, version)
         };
-        let past = self.preview.para_texts(key, bytes)?;
+        // 원본(0번)의 글 줄은 저장 알약의 수와 나눠 쓴다. 뽑는 중이면 기다리고 다시 열지 않는다.
+        let save = self.handle(id, None)?.save;
+        let kept_rows = (version == 0)
+            .then(|| save.lock().original_rows.as_ref().filter(|(a, _)| *a == key.archive).map(|(_, s)| s.clone()))
+            .flatten();
+        let past = match kept_rows.map(|slot| slot.wait(self.preview.wait()).ok_or(ErrorCode::NotReady)).transpose()? {
+            Some(Some(rows)) => rows,
+            // 없거나 뽑지 못했다: 직접 연다(오류도 여기서 난다).
+            _ => {
+                let archive = key.archive.clone();
+                let rows = self.preview.para_texts(key, bytes)?;
+                if version == 0 {
+                    let slot = TextsSlot::default();
+                    slot.set(Some(rows.clone()));
+                    let mut g = save.lock();
+                    if g.original_rows.as_ref().is_none_or(|(a, s)| *a != archive || s.get() == Some(None)) {
+                        g.original_rows = Some((archive, slot));
+                    }
+                }
+                rows
+            }
+        };
         let mut diff = self.call(id, None, |reply| Job::HistoryDiff { past, reply })?;
         diff.version = version;
         Ok(diff)
@@ -1450,6 +1471,8 @@ impl DocManager {
             let mut g = save.lock();
             match &g.original_rows {
                 Some((aid, slot)) if *aid == info.id => (slot.clone(), false),
+                // 이번에 연 뒤 저장한 적이 없으면 보기만 하는 중이다: 원본을 다시 열지 않는다.
+                _ if !g.saved_since_open => return Ok(out),
                 _ => {
                     let slot = TextsSlot::default();
                     g.original_rows = Some((info.id.clone(), slot.clone()));
@@ -1470,11 +1493,11 @@ impl DocManager {
                     }
                 }
                 Err(_) => {
-                    let _ = slot.set(None);
+                    slot.set(None);
                 }
             }
         }
-        if let Some(Some(past)) = slot.get().cloned() {
+        if let Some(Some(past)) = slot.get() {
             (out.revision, out.count) = self.call(id, None, |reply| Job::HistoryCount { past, reply })?;
         }
         Ok(out)
@@ -1483,6 +1506,16 @@ impl DocManager {
     /// 부채를 접었다: 그 문서의 미리 보기 엔진을 내린다. 없는 문서도 할 일이 없을 뿐이다.
     pub fn history_close(&self, id: &str) {
         self.preview.drop_doc(id);
+    }
+
+    /// 시험용: 뽑아 둔 원본의 글 줄 (줄 수, 차지하는 바이트). 아직이면 `None`.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn original_rows_size_for_test(&self, id: &str) -> Option<(usize, usize)> {
+        let save = self.handle(id, None).ok()?.save;
+        let slot = save.lock().original_rows.as_ref()?.1.clone();
+        let rows = slot.get()??;
+        let bytes = rows.iter().map(|r| r.capacity()).sum::<usize>() + rows.capacity() * std::mem::size_of::<String>();
+        Some((rows.len(), bytes))
     }
 
     /// 시험용: 미리 보기가 지난 모습을 연(열기를 시도한) 횟수.

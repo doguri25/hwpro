@@ -5,7 +5,7 @@
 import { BackendError } from '../backend';
 import { readStored, writeStored } from '../storage';
 import { COPIES_MAX, COPIES_MIN, EXPORT_TEXT, clampCopies, exportedText, pathsWarning, pdfNameOf, printedText } from './exportText';
-import type { ExportDeps, PdfExported, Printer } from './types';
+import type { ExportDeps, PdfExported, Printer, PrinterDuplex } from './types';
 
 /** 실패를 알림으로 알릴 때 두는 시간(ms). 카드에 이만큼 떠 있었으면 읽은 글이다. */
 const FAILED_MS = 6000;
@@ -140,6 +140,8 @@ export class PrintCard extends ExportCard {
   /** 부수 칸의 글(숫자만). 보낼 때는 1~99로 맞춘다. */
   copiesText = $state('1');
   duplex = $state(false);
+  /** 물어본 프린터의 양면 지원. 답이 왔을 때 아직 그 프린터를 고르고 있던 것만 담는다. */
+  private answers = $state<Record<string, PrinterDuplex>>({});
 
   constructor(
     d: ExportDeps,
@@ -153,9 +155,21 @@ export class PrintCard extends ExportCard {
     this.duplex = last.duplex === true;
   }
 
+  /** 고른 프린터 하나의 양면 지원을 묻는다(목록을 읽을 때는 묻지 않는다). 묻지 못하면 모름 그대로. */
+  ask(): void {
+    const printer = this.printer;
+    if (printer === '' || Object.hasOwn(this.answers, printer)) return;
+    this.d.backend.printDuplex(printer).then(
+      (a) => {
+        if (this.printer === printer) this.answers = { ...this.answers, [printer]: a };
+      },
+      () => {},
+    );
+  }
+
   /** 고른 프린터가 양면을 지원하지 않는다고 답했다. 모르면 거짓. */
   get noDuplex(): boolean {
-    return this.printers.find((p) => p.name === this.printer)?.duplex === false;
+    return this.answers[this.printer]?.duplex === false;
   }
 
   get copies(): number {
@@ -187,7 +201,8 @@ export class PrintCard extends ExportCard {
       const copies = this.copies;
       this.copiesText = String(copies);
       const duplex = this.duplex && !this.noDuplex;
-      await this.d.backend.docPrint(this.d.docId, this.printer, { range: rangeOf(this.range), copies, duplex });
+      const duplexNone = !duplex && this.answers[this.printer]?.duplexNone === true;
+      await this.d.backend.docPrint(this.d.docId, this.printer, { range: rangeOf(this.range), copies, duplex, duplexNone });
       const printer = this.printer;
       writeStored(PRINT_KEY, JSON.stringify({ printer, duplex: this.duplex }));
       this.close();
@@ -196,7 +211,8 @@ export class PrintCard extends ExportCard {
       // 보냈는지 모른다: 카드를 남기면 Enter로 두 번 찍을 수 있어 닫고 알린다.
       if (e instanceof BackendError && e.code === 'PRINT_UNSURE') {
         this.close();
-        this.d.say(e.message, FAILED_MS);
+        // 못 한 일의 길: 다른 문서를 보고 있으면 이름이 붙고, 다음 알림 뒤에도 남는다.
+        this.d.missed(e.message, FAILED_MS);
         return;
       }
       this.fail(e, EXPORT_TEXT.printFailed);

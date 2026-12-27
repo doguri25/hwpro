@@ -1,7 +1,8 @@
 //! 바깥 프로그램 실행 자리(인쇄의 `lpstat`·`lp` 따위). 첫 바퀴 P0이 틀만 판다.
 //!
 //! - 셸을 거치지 않는다(`sh -c` 금지). 프로그램 이름과 인자를 따로 넘겨 인자 안의 글자가 명령으로 읽히지 않는다.
-//! - 자식 환경은 비우고 `PATH`(부모 값)와 `LANG=C`만 둔다. 더 넘길 이름은 `env_keep`으로 하나씩 받는다.
+//! - 자식 환경은 비우고 `PATH`(부모 값)와 `LANG=C`만 둔다(인쇄 명령에는 빈 `SOFTWARE`도). 더 넘길 이름은 `env_keep`으로
+//!   하나씩 받는다.
 //! - 표준 입력은 비운다(`null`). `run`에는 시간 제한이 없다. 답하지 않을 수 있는 것은 [`CmdRunner::run_within`]으로 부른다.
 //!   비밀 하나를 표준 입력으로 주는 것만 따로 있고([`CmdRunner::hand`]) 이것에도 시간 제한이 있다.
 //! - 시험은 `FakeRunner`(정해 둔 답을 차례로 주고 부른 것을 적는다)를 쓴다.
@@ -81,6 +82,10 @@ impl SystemRunner {
             cmd.env("PATH", path);
         }
         cmd.env("LANG", "C");
+        // 맥의 CUPS는 `SOFTWARE`가 없으면 `LANG`을 보지 않고 시스템 언어로 답한다(cups/language.c). 빈 값이면 된다.
+        if matches!(prog, "lpstat" | "lpoptions" | "lp") {
+            cmd.env("SOFTWARE", "");
+        }
         for name in env_keep {
             // `LANG`은 달라고 하면 부모 값을 넘긴다(창을 띄우는 프로그램이 한국어로 뜨게).
             if *name == "PATH" {
@@ -216,6 +221,28 @@ impl CmdRunner for SystemRunner {
         let _ = child.kill();
         let _ = child.wait();
         Ok(status.is_some_and(|s| s.success()))
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    fn env_of(prog: &str) -> Vec<(String, Option<String>)> {
+        let cmd = SystemRunner::command(prog, &[], &[]);
+        cmd.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect()
+    }
+
+    /// 맥의 CUPS는 `SOFTWARE`가 없으면 `LANG`을 보지 않고 시스템 언어로 답한다. 인쇄 명령에만 빈 값을 둔다.
+    #[test]
+    fn print_commands_get_an_empty_software_beside_lang_c() {
+        let software = ("SOFTWARE".to_string(), Some(String::new()));
+        let lang = ("LANG".to_string(), Some("C".to_string()));
+        for prog in ["lpstat", "lpoptions", "lp"] {
+            let env = env_of(prog);
+            assert!(env.contains(&software) && env.contains(&lang), "{prog}: {env:?}");
+        }
+        assert!(env_of("xdg-open").iter().all(|(k, _)| k != "SOFTWARE"));
     }
 }
 

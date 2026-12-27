@@ -145,7 +145,7 @@ fn lpstat_parses_default_and_list() {
     assert!(!none[0].is_default);
 
     // 명령으로: lpstat을 `-p -d`로 한 번 부르고 화면 모양 JSON으로 답한다.
-    // 양면 지원은 목록의 이름마다 lpoptions로 묻는다. 여기서는 답이 없어 모름(null)이다.
+    // 양면 지원은 여기서 묻지 않는다(null). 고른 프린터만 `print_duplex`로 묻는다.
     let fake = Arc::new(FakeRunner::new(vec![("lpstat", out(0, LPSTAT, ""))]));
     let t = env(fake.clone());
     let v = dispatch(&t.core, "print_list", json!({})).unwrap();
@@ -158,7 +158,7 @@ fn lpstat_parses_default_and_list() {
         ] })
     );
     let calls = fake.calls();
-    assert_eq!(calls.len(), 4);
+    assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].prog, "lpstat");
     assert_eq!(calls[0].args, ["-p", "-d"]);
 }
@@ -206,7 +206,19 @@ fn print_builds_lp_args() {
         "제목은 제어 문자를 지운 파일 이름(경로 아님)"
     );
     let f1 = seen[1].file.to_string_lossy().into_owned();
-    assert_eq!(seen[1].args, ["-d", "Home-Ink", "-n", "1", "-t", "분기 보고서.hwpx", "--", f1.as_str()]);
+    // 양면을 끄면 프린터 기본값이 양면이어도 한 면으로.
+    assert_eq!(
+        seen[1].args,
+        ["-d", "Home-Ink", "-n", "1", "-o", "sides=one-sided", "-t", "분기 보고서.hwpx", "--", f1.as_str()]
+    );
+    // PPD에 Duplex 줄이 있다고 알려진 프린터에는 Duplex=None도 함께(저장된 작업 옵션이 sides를 무시하게 하지 못하게).
+    print(&t, json!({ "docId": id, "printer": "Home-Ink", "duplexNone": true })).unwrap();
+    let off = probe.seen().pop().unwrap().args;
+    assert_eq!(off[4..8], ["-o", "sides=one-sided", "-o", "Duplex=None"]);
+    // 양면을 켰으면 그 값은 듣지 않는다.
+    print(&t, json!({ "docId": id, "printer": "Home-Ink", "duplex": true, "duplexNone": true })).unwrap();
+    let on = probe.seen().pop().unwrap().args;
+    assert_eq!(on[4..7], ["-o", "sides=two-sided-long-edge", "-t"]);
     // 넘긴 파일은 임시 폴더의 PDF이고, 고른 쪽만 들어 있다.
     assert_eq!(seen[0].file.parent().unwrap(), t.print_dir());
     assert!(check_pdf(&seen[0].bytes, 2), "2-3쪽만");
@@ -423,24 +435,34 @@ impl CmdRunner for Slow {
 }
 
 #[test]
-fn print_list_asks_duplex_only_for_listed_printers() {
+fn print_list_asks_nothing_about_duplex() {
     let slow = Slow::new("");
     let t = env(slow.clone());
     let v = dispatch(&t.core, "print_list", json!({})).unwrap();
-    let duplex: Vec<&Value> = v["printers"].as_array().unwrap().iter().map(|p| &p["duplex"]).collect();
-    assert_eq!(duplex, [&json!(true), &json!(false), &json!(true)]);
+    assert!(v["printers"].as_array().unwrap().iter().all(|p| p["duplex"].is_null()), "{v}");
     let calls = slow.calls();
+    assert_eq!(calls.len(), 1, "프린터마다 묻지 않는다: {calls:?}");
     assert_eq!(calls[0].2, Duration::from_secs(5), "lpstat은 5초");
-    let asked: Vec<Vec<String>> = calls[1..].iter().map(|c| c.1.clone()).collect();
-    assert_eq!(asked, ["Office_Laser", "Home-Ink", "PDF"].map(|n| vec!["-p".to_owned(), n.to_owned(), "-l".to_owned()]));
-    assert!(calls[1..].iter().all(|c| c.0 == "lpoptions" && c.2 <= Duration::from_secs(5)));
+}
 
-    // lpoptions가 답하지 않으면 모름이고, 한 번 넘긴 뒤로는 더 묻지 않는다(프린터 수만큼 기다리지 않게).
+#[test]
+fn print_duplex_asks_one_listed_printer() {
+    let slow = Slow::new("");
+    let t = env(slow.clone());
+    let ask = |name: &str| dispatch(&t.core, "print_duplex", json!({ "printer": name })).map_err(|e| e.code);
+    assert_eq!(ask("Office_Laser"), Ok(json!({ "duplex": true, "duplexNone": true })));
+    assert_eq!(ask("Home-Ink"), Ok(json!({ "duplex": false, "duplexNone": true })));
+    let asked: Vec<Vec<String>> = slow.calls().into_iter().filter(|c| c.0 == "lpoptions").map(|c| c.1).collect();
+    assert_eq!(asked, ["Office_Laser", "Home-Ink"].map(|n| vec!["-p".to_owned(), n.to_owned(), "-l".to_owned()]));
+    for bad in ["Nope", "-o", ""] {
+        assert_eq!(ask(bad), Err(ErrorCode::BadArgs), "{bad:?}");
+    }
+    assert_eq!(slow.calls().iter().filter(|c| c.0 == "lpoptions").count(), 2, "목록에 없는 이름은 묻지 않는다");
+
     let slow = Slow::new("lpoptions");
     let t = env(slow.clone());
-    let v = dispatch(&t.core, "print_list", json!({})).unwrap();
-    assert!(v["printers"].as_array().unwrap().iter().all(|p| p["duplex"].is_null()), "{v}");
-    assert_eq!(slow.calls().len(), 2);
+    let v = dispatch(&t.core, "print_duplex", json!({ "printer": "PDF" })).unwrap();
+    assert_eq!(v, json!({ "duplex": null, "duplexNone": false }));
 }
 
 #[test]

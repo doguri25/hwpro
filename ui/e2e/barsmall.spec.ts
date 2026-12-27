@@ -104,6 +104,7 @@ test('the print card remembers printer and duplex, not copies', async ({ page, r
   const printers = [{ name: 'Office_Laser', isDefault: false }, { name: 'Color_Inkjet', isDefault: true }];
   const answer = (body: unknown) => ({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) });
   await page.route(`${DEV_URL}/cmd/print_list`, (r) => r.fulfill(answer({ printers })));
+  await page.route(`${DEV_URL}/cmd/print_duplex`, (r) => r.fulfill(answer({ duplex: null, duplexNone: false })));
   await page.route(`${DEV_URL}/cmd/doc_print`, (r) => r.fulfill(answer({ job: '1' })));
   await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `print-${theme}`));
   await command(page, '/인쇄');

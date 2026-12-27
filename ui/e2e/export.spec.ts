@@ -45,6 +45,10 @@ test('the print card grays duplex, and a silent printer service closes it with a
   let silent = false;
   await page.route(`${DEV_URL}/cmd/print_list`, (r) =>
     r.fulfill(silent ? failure('PRINTER_SILENT', '프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.') : answer({ printers })));
+  await page.route(`${DEV_URL}/cmd/print_duplex`, (r) => {
+    const name = (r.request().postDataJSON() as { printer: string }).printer;
+    return r.fulfill(answer({ duplex: printers.find((p) => p.name === name)?.duplex ?? null, duplexNone: false }));
+  });
   await page.route(`${DEV_URL}/cmd/doc_print`, (r) =>
     r.fulfill(failure('PRINT_UNSURE', '프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.')));
   await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `print-silent-${theme}`));
@@ -61,6 +65,8 @@ test('the print card grays duplex, and a silent printer service closes it with a
   silent = true;
   await bar(page).fill('/인쇄');
   await bar(page).press('Enter');
-  await expect(note(page)).toHaveText('프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.');
+  // 보냈는지 모른다는 글은 바로 다음 알림 뒤에도 이어 보인다.
+  await expect(note(page)).toContainText('프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.');
+  await expect(note(page)).toContainText('보냈는지 알 수 없습니다');
   await expect(card).toBeHidden();
 });

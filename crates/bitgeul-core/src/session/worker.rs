@@ -16,7 +16,7 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, SyncSender, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -547,6 +547,10 @@ fn open(
                 side.ctx.history.count(&info.id, *kept)
             });
             let (editable, revision) = (engine.editability().editable, engine.revision());
+            let rows_from_engine = archived
+                .as_ref()
+                .filter(|(info, _)| !text_source && info.orig_sha == sha)
+                .map(|(info, _)| info.id.clone());
             side.doc.update(|g| {
                 let (info, kept) = match archived {
                     Some((info, kept)) => (Some(info), kept),
@@ -560,6 +564,7 @@ fn open(
                 g.editable = editable;
                 g.revision = revision;
                 g.saved_revision = revision;
+                g.rows_from_engine = rows_from_engine;
             });
             shared.set(Phase::ready(&engine, side));
             Some(engine)
@@ -578,13 +583,51 @@ fn open(
     }
 }
 
+/// 첫 쪽 뒤 이만큼 일이 없으면 원본의 글 줄을 뽑는다.
+const ROWS_IDLE: Duration = Duration::from_millis(200);
+
+/// 연 뒤로 고치지 않은 엔진(`revision`이 그대로)의 글 줄을 원본(0번)의 것으로 둔다. 고쳤으면 두지 않는다.
+fn keep_original_rows(engine: &DocEngine, revision: u64, aid: crate::archive::ArchiveId, side: &SaveSide) {
+    if engine.revision() != revision || engine.is_composing() {
+        return;
+    }
+    let Ok(rows) = catch_unwind(AssertUnwindSafe(|| crate::history::diff::past_rows(engine))) else { return };
+    let mut g = side.doc.lock();
+    g.original_rows.get_or_insert_with(|| {
+        let slot = super::preview::TextsSlot::default();
+        slot.set(Some(Arc::new(rows)));
+        (aid, slot)
+    });
+}
+
 /// 수신 고리. `Finish`가 오거나 보내는 쪽이 모두 사라지면 끝난다.
 fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShared, side: &SaveSide) {
     // 돌아가기·되돌리기가 봉했다(`Job::Seal`): 물리는 `Finish`만 기다린다.
     let mut sealed = false;
     // 걸려 있는 잠깐 멈춤(`Job::Pause`)의 수.
     let mut paused = 0u32;
-    for job in jobs.iter() {
+    // 연 바이트가 받은 원본이면, 첫 쪽을 그려 준 뒤 일이 없을 때 고치기 전의 엔진에서 원본의 글 줄을 뽑는다.
+    let mut rows_from = side.doc.lock().rows_from_engine.take().map(|aid| (aid, engine.revision()));
+    let mut drawn = false;
+    loop {
+        let job = if rows_from.is_some() && drawn {
+            match jobs.recv_timeout(ROWS_IDLE) {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some((aid, revision)) = rows_from.take() {
+                        keep_original_rows(&engine, revision, aid, side);
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match jobs.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            }
+        };
+        drawn |= matches!(job, Job::Svg(..));
         shared.queued.fetch_sub(1, Ordering::SeqCst);
         let job = match job {
             Job::Finish { save } => {

@@ -14,6 +14,7 @@
 
   onMount(() => {
     root?.focus({ preventScroll: true });
+    card.ask();
   });
 
   /** 사용자가 이 카드를 닫았다. 아니면 다른 카드가 자리를 쓰느라 치운 것이다. */
@@ -61,12 +62,13 @@
 >
   <div class="head">
     <h2 id="print-card-title">{EXPORT_TEXT.printTitle}</h2>
+    <span class="doc" title={deps.name} data-testid="print-doc">{deps.name}</span>
     <button class="close" aria-label={EXPORT_TEXT.close} onclick={close}><span class="keycap">Esc</span></button>
   </div>
 
   <label class="field" for="print-printer">
     <span>{EXPORT_TEXT.printerLabel}</span>
-    <select id="print-printer" bind:value={card.printer}>
+    <select id="print-printer" bind:value={card.printer} onchange={() => card.ask()}>
       {#each card.printers as p (p.name)}
         <option value={p.name}>{p.name}{p.isDefault ? ` (${EXPORT_TEXT.defaultPrinter})` : ''}</option>
       {/each}
@@ -147,6 +149,7 @@
   .card-print:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   h2 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.2px; }
+  .doc { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--sub); }
   .field { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; font-size: 13px; color: var(--sub); }
   input[type='text'], select {
     all: unset;
