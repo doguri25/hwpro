@@ -143,6 +143,15 @@ interface Piece {
   after: CaretRect | null;
 }
 
+/** 커서가 떠난 자리에 남은, 아직 종이에 그려지지 않은 글. at = 그 글이 시작하는 자리. */
+interface LeftRun {
+  at: CaretRect;
+  pieces: Piece[];
+}
+
+const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.01;
+const sameSpot = (a: CaretRect | null, b: CaretRect | null): boolean => !!a && !!b && a.page === b.page && near(a.x, b.x) && near(a.y, b.y);
+
 /** 글 자리 하나를 고침에 맞춰 옮겨 둔 것(`EditorSession.follow`). */
 export interface Follower {
   /** 지금 자리. 셈할 수 없는 고침(되돌리기, 모두 바꾸기 따위)이 끼었으면 null. */
@@ -157,7 +166,7 @@ export class EditorSession {
   preferredX = $state<number | null>(null);
   /** 입력기가 조합 중인 글(확정 전). */
   composing = $state('');
-  /** 아직 종이에 없는 글(넣었지만 안 그려진 글 + 줄·날고 있는 type + 조합 중 글). */
+  /** 커서 앞의 아직 종이에 없는 글(넣었지만 안 그려진 글 + 줄·날고 있는 type + 조합 중 글). 커서가 떠난 자리의 것은 `leftRuns`. */
   preview = $state('');
   /** 비지 않은 선택의 글(복사용). 1MiB를 넘거나 선택이 없으면 null. */
   selectionText = $state<string | null>(null);
@@ -176,6 +185,12 @@ export class EditorSession {
   pending = $state.raw<CharProps | null>(null);
   /** 미리 보이는 글이 시작하는 자리(그려진 종이 기준). 없으면 커서 자리. */
   private base = $state.raw<CaretRect | null>(null);
+  private behind = $state.raw<LeftRun[]>([]);
+
+  /** 커서가 떠난 자리에서 그려지기를 기다리는 글. 종이가 그려지면 빠진다. */
+  get leftRuns(): { at: CaretRect; text: string }[] {
+    return this.behind.map((r) => ({ at: r.at, text: r.pieces.map((p) => p.text).join('') }));
+  }
 
   /** 덧그림이 쓸 커서: 미리 보이는 글이 있으면 그 글이 시작하는 자리, 아니면 지금 커서. */
   get overlayCaret(): CaretRect | null {
@@ -738,13 +753,14 @@ export class EditorSession {
    * 제 차례의 일(표 글쇠 따위). 줄 차례가 오면 그때의 커서로 `ready`를 기다린 뒤(그동안 뒤에 온 글쇠·글은 줄에서 기다린다)
    * `act`를 부른다. `act`가 넣은 의도(`caretAt`·`tryBatch` 따위)는 뒤에 온 의도보다 먼저, 넣은 차례대로 돈다(`act` 안에서
    * 그것들을 기다리면 안 된다: 이 일이 끝나야 돈다). `ready`가 실패하거나 세션이 내려가면 `act`는 부르지 않는다. `through`면
-   * 내려가도 끝까지 간다: `drained`도 그것까지 기다리므로 `ready`는 핵심부의 답만 기다려야 한다.
+   * 내려가도 끝까지 간다: `drained`도 그것까지 기다리므로 `ready`는 핵심부의 답만 기다려야 한다. `moves`면 커서를 옮기는 일이라,
+   * 뒤에 친 글은 끝난 뒤 옮긴 자리에서 보인다.
    * 이 일이 끝나면(버려져도) 풀린다.
    */
-  inTurn(ready: (here: TextPos | null) => Promise<unknown>, act: (here: TextPos | null) => void, through = false): Promise<void> {
+  inTurn(ready: (here: TextPos | null) => Promise<unknown>, act: (here: TextPos | null) => void, { through = false, moves = false } = {}): Promise<void> {
     if (this.shut) return Promise.resolve();
     return new Promise((done) => {
-      this.queue.push({ kind: 'turn', ready, act, through, done });
+      this.queue.push({ kind: 'turn', ready, act, through, moves, done });
       this.pump();
     });
   }
@@ -828,6 +844,7 @@ export class EditorSession {
 
   private refreshPreview(): void {
     if (this.disposed) return;
+    if (this.behind.length > 0) this.behind = this.behind.map((r) => this.unpainted(r)).filter((r) => r.pieces.length > 0);
     while (this.pieces.length > 0 && this.painted(this.pieces[0].after, this.pieces[0].rev)) {
       this.base = this.pieces.shift()!.after;
     }
@@ -837,17 +854,29 @@ export class EditorSession {
     const text = this.pieces.map((p) => p.text).join('') + this.queue.pendingText() + composeText;
     if (text === '') this.base = null;
     // 커서가 놓이기를 기다리던 글이다: 이제 놓인 자리에서 보인다.
-    else if (this.preview === '') this.base ??= this.caretRect;
+    else if (this.pieces.length === 0) this.base ??= this.slotFilled ? this.composeAnchorRect : this.caretRect;
     this.preview = text;
   }
 
+  /** 떠난 자리의 글에서 그려진 것을 뺀다. */
+  private unpainted(run: LeftRun): LeftRun {
+    let { at, pieces } = run;
+    while (pieces.length > 0 && this.painted(pieces[0].after ?? at, pieces[0].rev)) {
+      at = pieces[0].after ?? at;
+      pieces = pieces.slice(1);
+    }
+    return { at, pieces };
+  }
+
   /**
-   * 커서가 다른 쪽으로 옮겨 갔으면 미리 보이는 글을 새 자리에서 다시 시작한다. 떠난 쪽은 화면 밖이면 다시 그려지지 않아, 그 쪽이
-   * 그려지기를 기다리는 글이 남아 있으면 커서와 새로 친 글이 옛 자리에 붙들린다(화면도 그리로 간다).
+   * 끝난 의도가 커서를 미리 보이는 글의 끝이 아닌 곳에 두었으면, 이어 친 글은 그 커서에서 새로 시작한다. 앞의 글은 제자리에 두고
+   * 그려지기를 기다린다. 한데 이어 두면 새 글과 커서가 옛 자리에 붙들리고, 떠난 쪽이 화면 밖이면 그려지지 않아 끝내 풀리지 않는다.
    */
   private rebase(): void {
-    const at = this.caret?.rect;
-    if (this.slotFilled || !at || !this.base || this.base.page === at.page) return;
+    const at = this.caretRect;
+    if (this.slotFilled || !at || !this.base) return;
+    if (sameSpot(this.pieces.length > 0 ? this.pieces[this.pieces.length - 1].after : this.base, at)) return;
+    if (this.pieces.length > 0) this.behind = [...this.behind, { at: this.base, pieces: this.pieces }];
     this.pieces = [];
     this.base = at;
   }
@@ -876,8 +905,7 @@ export class EditorSession {
       .finally(() => {
         this.queue.done();
         this.running = false;
-        // 친 글은 이어지는 쪽으로 넘어가기도 한다: 그 글은 시작한 자리에서 보인다.
-        if (i.kind !== 'type' && i.kind !== 'compose' && i.kind !== 'enter') this.rebase();
+        if (i.kind !== 'compose') this.rebase(); // 조합 중인 글은 시작한 자리에서 보인다
         this.refreshPreview();
         this.pump();
       });
@@ -928,6 +956,7 @@ export class EditorSession {
     // 커서를 다시 맞추므로(선택도 거둔다) 다음 글 모양도 푼다.
     this.pending = null;
     this.pieces = [];
+    this.behind = [];
     // 거절된 고침 뒤에 시작해 아직 줄에 있는 조합은 그대로 이어진다.
     if (!this.queue.composes) this.composing = '';
     this.base = null;

@@ -52,9 +52,9 @@ export type Intent =
   /**
    * 제 차례의 일(`inTurn`. 표 글쇠 따위): 줄 차례가 오면 그때의 커서로 `ready`를 기다리고(줄은 그동안 멈춘다), 이어 `act`를
    * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. `through`면 세션이 내려가도 한다. `lands`면 누른 곳을 묻는
-   * 것이라 커서를 놓는 의도로 친다. 끝나면(버려져도) `done`.
+   * 것이라 커서를 놓는 의도로 친다. `moves`면 커서를 옮기는 일이다(표 Tab). 끝나면(버려져도) `done`.
    */
-  | { kind: 'turn'; ready: (here: TextPos | null) => Promise<unknown>; act: (here: TextPos | null) => void; through?: boolean; lands?: boolean; done: () => void }
+  | { kind: 'turn'; ready: (here: TextPos | null) => Promise<unknown>; act: (here: TextPos | null) => void; through?: boolean; lands?: boolean; moves?: boolean; done: () => void }
   | { kind: 'extendTo'; page: number; x: number; y: number }
   /** 문서를 고치지 않는 물음: 앞선 의도가 모두 끝난 때의 선택 글(복사용)을 `done`으로 돌려준다. */
   | { kind: 'probe'; done: (text: string | null) => void }
@@ -105,7 +105,7 @@ function answer(i: Intent): void {
 const PLACES: ReadonlySet<Intent['kind']> = new Set(['place', 'goto', 'enterZone', 'leaveZone']);
 export const places = (i: Intent): boolean => PLACES.has(i.kind) || lands(i);
 /** 끝나야 커서 자리를 아는 의도: 놓는 것과 옮기는 것. 이 뒤에 친 글이 어디에 보일지는 그때 안다. */
-const moves = (i: Intent): boolean => places(i) || i.kind === 'move';
+const moves = (i: Intent): boolean => places(i) || i.kind === 'move' || (i.kind === 'turn' && i.moves === true);
 /** 누른 곳에 무엇이 있는지 묻는 제 차례의 일(`pressTurn`)인가. */
 export const lands = (i: Intent): boolean => i.kind === 'turn' && i.lands === true;
 /** 글을 고를 수 있는 의도(`turn`은 무엇을 할지 모른다). */

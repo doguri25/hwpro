@@ -1086,7 +1086,8 @@
     const c = editor?.caret;
     // 아직 없는 머리말의 커서는 `caret`이 아니라 그 여백에 있다.
     if (!c || zone?.exists === false) return false;
-    const moved = c === editor?.placed && !!scroller && Math.abs(scroller.scrollTop - pressTop) >= 1;
+    // 치기 시작했으면 그 자리를 보인다(글은 옛 화면이 아니라 커서에 들어간다).
+    const moved = c === editor?.placed && editor?.preview === '' && !!scroller && Math.abs(scroller.scrollTop - pressTop) >= 1;
     return moved || c === editor?.returned || (!!zone?.hidden && c === zone.caret);
   }
   function revealCaret(): void {
@@ -1580,6 +1581,7 @@
         caret={editor.overlayCaret}
         selection={editor.selection?.rects ?? []}
         preview={editor.preview}
+        left={editor.leftRuns}
         showCaret={!editor.hasSelection && editFocused}
       />
       {#if !fan?.open}

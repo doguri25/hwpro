@@ -1,6 +1,6 @@
 // 작은 기능들: 쪽 수 알림, 쪽으로 가기, 기호 넣기, 한컴 표시 문구, 탭의 첫 쪽 그림, 인쇄 카드의 기억.
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { editBox, expect, openDocs, openForEdit, test, workCopy } from './fixtures';
+import { editBox, expect, openDocs, openForEdit, pagePoint, test, workCopy } from './fixtures';
 import type { Page } from '@playwright/test';
 import { DEV_URL } from './env';
 
@@ -47,19 +47,50 @@ test('/쪽 3 and Alt+G jump to a page and typing goes there', async ({ page, req
   await expect(page.getByRole('document', { name: '문서 쪽 보기' })).toHaveAttribute('data-view-mode', 'grid');
 });
 
-test('typing before the jump is answered shows on that page and the view stays there', async ({ page, request, theme }) => {
-  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `goto-slow-${theme}`));
-  // 큰 문서처럼 커서 자리의 답이 늦다.
-  await page.route(/\/cmd\/doc_hit$/, async (route) => {
-    await new Promise((r) => setTimeout(r, 1000));
-    await route.continue();
+for (const kind of ['typing', 'composing'] as const)
+  test(`${kind} before the jump is answered shows on that page and the view stays there`, async ({ page, request, theme }) => {
+    await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `goto-slow-${kind}-${theme}`));
+    // 큰 문서처럼 커서 자리의 답이 늦다.
+    await page.route(/\/cmd\/doc_hit$/, async (route) => {
+      await new Promise((r) => setTimeout(r, 1000));
+      await route.continue();
+    });
+    await command(page, '/쪽 3');
+    const current = page.locator('.stage .glyph:not(.vertical)');
+    await expect(current).toHaveText(/^3\/4$/);
+    await expect(editBox(page)).toBeFocused();
+    const seen = await page.evaluateHandle(() => {
+      const tops: number[] = [];
+      const box = document.querySelector('.scroller:not(.hidden)')!;
+      box.addEventListener('scroll', () => tops.push(box.scrollTop));
+      return tops;
+    });
+    if (kind === 'typing') await page.keyboard.type('Z');
+    else {
+      // 입력기가 조합하면 웹뷰가 입력칸을 스스로 끌어올 수 있다: 입력칸은 아직 옛 커서 자리(1쪽)에 있다.
+      const cdp = await page.context().newCDPSession(page);
+      for (const text of ['ㅎ', '하', '핳']) await cdp.send('Input.imeSetComposition', { text, selectionStart: 1, selectionEnd: 1 });
+      await cdp.send('Input.insertText', { text: '핳' });
+    }
+    const want = kind === 'typing' ? /^Z$/ : /^핳$/;
+    await expect(page.locator('.slot[data-page="2"] svg text').filter({ hasText: want })).toBeAttached();
+    await expect(current).toHaveText(/^3\/4$/);
+    expect(await seen.jsonValue()).toEqual([]);
   });
-  await command(page, '/쪽 3');
+
+test('the first key after scrolling away from the pressed place brings the caret back', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `press-scroll-${theme}`));
+  const p = await pagePoint(page, { x: 200, y: 200 });
+  const placed = page.waitForResponse(/\/cmd\/doc_hit$/);
+  await page.mouse.click(p.x, p.y);
+  await placed;
+  await expect(editBox(page)).toBeFocused();
   const current = page.locator('.stage .glyph:not(.vertical)');
+  await page.mouse.wheel(0, 2600);
   await expect(current).toHaveText(/^3\/4$/);
-  await editBox(page).pressSequentially('Z');
-  await expect(page.locator('.slot[data-page="2"] svg text').filter({ hasText: /^Z$/ })).toBeAttached();
-  await expect(current).toHaveText(/^3\/4$/);
+  await page.keyboard.type('Z');
+  await expect(current).toHaveText(/^1\/4$/);
+  await expect(page.locator('.slot[data-page="0"] svg text').filter({ hasText: /^Z$/ })).toBeAttached();
 });
 
 test('/기호 inserts a symbol at the caret, newest first, and one undo takes it back', async ({ page, request, theme }) => {

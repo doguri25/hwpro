@@ -373,6 +373,7 @@ export function tableKey(host: TableHost, it: TableIntent): Promise<void> | fals
               // 마지막 칸 Tab: 아래에 줄을 넣는다(결과 커서는 새 줄 첫 칸). 첫 칸 Shift+Tab은 그대로.
               else if (dir === 1) after = tables.asOf(n, () => runTable(host, { name: '줄아래' }));
             },
+            { moves: true },
           )
           .then(() => after),
       );

@@ -71,6 +71,7 @@ test('inline marks show as looks, keys and typed marks write them, and one undo 
   await settled(page); // 같은 문단의 뒤 글자가 밀린 그림에서 누른다
   await clickGlyph(page, '안');
   await page.keyboard.type('전');
+  await expect.poll(() => paperText(page)).toContain('안전내'); // 커서가 놓이기 전에는 미리 보이는 글도 없어 `settled`가 먼저 지나간다
   let want = src.replace('__굵은__', '__굵직은__').replace('[안내]', '[안전내]');
   expect(await saved()).toBe(want);
 

@@ -159,6 +159,19 @@ describe('첫 글쇠에서 만들기', () => {
     expect(text()).toEqual(['가나라']);
   });
 
+  test('본문에 막 친 글이 그려지기 전에 없는 머리말로 들어가면 커서는 그 여백에, 친 글은 본문에 보인다', async () => {
+    const { editor } = await setup();
+    editor.dispatch(type('가'));
+    await editor.idle();
+    const body = editor.overlayCaret;
+    expect(editor.preview).toBe('가');
+    await editor.enterZone(0, 'header');
+    await editor.idle();
+    expect([editor.preview, editor.overlayCaret]).toEqual(['', editor.caretRect]);
+    expect(editor.overlayCaret).not.toEqual(body);
+    expect(editor.leftRuns).toEqual([{ at: body, text: '가' }]);
+  });
+
   test('답이 늦는 동안의 한글 조합도 차례대로 들어간다', async () => {
     const { fake, editor, text } = await setup();
     await editor.enterZone(0, 'header');

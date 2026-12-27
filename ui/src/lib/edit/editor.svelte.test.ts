@@ -593,19 +593,92 @@ describe('EditorSession', () => {
           stop();
         });
 
-    test('아직 안 그려진 글을 두고 다른 쪽으로 가면 그 글을 놓아, 새 자리의 커서와 글이 바로 보인다', async () => {
+    const leftOf = (s: EditorSession) => s.leftRuns.map((r) => [r.text, r.at.page]);
+
+    test('아직 안 그려진 글을 두고 다른 쪽으로 가면 그 글은 제자리에 남고, 커서와 새 글은 새 자리에 보인다', async () => {
       const { s } = await atStart(0);
       s.dispatch({ kind: 'type', text: '가' });
       await s.idle();
       expect(s.preview).toBe('가');
       far(s);
       await s.idle();
-      // 첫 쪽은 화면 밖으로 나가 다시 그려지지 않을 수 있다.
-      expect(s.preview).toBe('');
-      expect(s.overlayCaret?.page).toBe(2);
+      // 첫 쪽은 화면 밖으로 나가 다시 그려지지 않을 수 있다: 그 글이 커서를 붙들지 않는다. 보이는 쪽이면 그려질 때까지 남는다.
+      expect([s.preview, s.overlayCaret?.page, leftOf(s)]).toEqual(['', 2, [['가', 0]]]);
       s.dispatch({ kind: 'type', text: '나' });
       expect([s.preview, s.overlayCaret?.page]).toEqual(['나', 2]);
       await s.idle();
+      s.setPaperRevision(2, s.revision);
+      expect([s.preview, leftOf(s)]).toEqual(['', [['가', 0]]]);
+      s.setPaperRevision(0, s.revision);
+      expect(leftOf(s)).toEqual([]);
+    });
+
+    test('같은 쪽에서 옮긴 뒤 친 글도 새 자리에 보이고, 앞서 친 글은 그려질 때까지 제자리에 남는다', async () => {
+      const { s, start } = await atStart(0);
+      s.dispatch({ kind: 'type', text: '()' });
+      await s.idle();
+      s.dispatch({ kind: 'move', motion: 'left', extend: false });
+      s.dispatch({ kind: 'type', text: 'a' });
+      const inside = { ...start, x: start.x + FAKE_MODEL.charWidth };
+      await s.idle();
+      expect([s.preview, s.overlayCaret]).toEqual(['a', inside]);
+      expect(s.leftRuns).toEqual([{ at: start, text: '()' }]);
+      s.setPaperRevision(0, s.revision);
+      expect([s.preview, s.leftRuns, s.overlayCaret]).toEqual(['', [], s.caret!.rect]);
+    });
+
+    test('커서를 옮기지 않는 일(복사)은 미리 보이는 글을 건드리지 않는다', async () => {
+      const { s, start } = await atStart(0);
+      s.dispatch({ kind: 'type', text: '가' });
+      s.dispatch({ kind: 'probe', done: () => {} });
+      s.dispatch({ kind: 'type', text: '나' });
+      await s.idle();
+      expect([s.preview, s.overlayCaret, s.leftRuns]).toEqual(['가나', start, []]);
+    });
+
+    test.each<[string, (s: EditorSession) => void]>([
+      ['글쇠', (s) => s.dispatch({ kind: 'type', text: 'x' })],
+      ['Enter', (s) => s.dispatch({ kind: 'enter' })],
+    ])('여러 쪽을 골라 %s로 갈아 치고 답이 오기 전에 친 글은 고른 끝이 아니라 커서에 보인다', async (_, first) => {
+      const { s, fake } = await atStart(0);
+      s.dispatch({ kind: 'extendTo', page: 2, x: FAKE_MODEL.originX + 1, y: FAKE_MODEL.originY + 5 });
+      await s.idle();
+      expect(s.caret!.rect!.page).toBe(2);
+      const answer = holdAnswer(fake, 'docEdit');
+      first(s);
+      await answer.asked;
+      s.dispatch({ kind: 'type', text: 'y' });
+      answer.free();
+      await s.idle();
+      expect([s.preview, s.overlayCaret?.page]).toEqual(['y', 0]);
+    });
+
+    test('느린 문서에서 고른 글 위에 조합한 글은 고른 글의 처음에 보인다', async () => {
+      const { s, fake } = setup(['hello'], 60);
+      place(s, 0, 0);
+      await s.idle();
+      const start = s.caret!.rect!;
+      s.dispatch({ kind: 'extendTo', page: 0, x: FAKE_MODEL.originX + 31, y: FAKE_MODEL.originY + 5 });
+      await s.idle();
+      expect(s.overlayCaret).not.toEqual(start);
+      s.dispatch({ kind: 'compose', text: 'ㅎ' });
+      await s.idle();
+      expect(fake.calls.some((c) => c.name === 'doc_compose')).toBe(false);
+      s.setPaperRevision(0, s.revision);
+      expect([s.preview, s.overlayCaret]).toEqual(['ㅎ', start]);
+    });
+
+    test('커서를 옮기는 제 차례의 일(표 Tab)을 기다리는 글도 옛 자리에 보이지 않는다', async () => {
+      const { s } = await atStart(0);
+      const gate = Promise.withResolvers<void>();
+      const turn = s.inTurn(() => gate.promise, () => void s.caretAt(pos(3, 0)), { moves: true });
+      s.dispatch({ kind: 'type', text: '가' });
+      expect(s.preview).toBe('');
+      gate.resolve();
+      await turn;
+      await s.idle();
+      expect([s.preview, s.caret!.pos]).toEqual(['가', pos(3, 1)]);
+      expect(s.overlayCaret?.y).toBeGreaterThan(FAKE_MODEL.originY);
     });
 
     test('되돌리기가 커서를 다른 쪽으로 옮긴 뒤에 친 글도 새 자리에 보인다', async () => {

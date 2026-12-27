@@ -40,7 +40,7 @@ export function holdTurn(ed: EditorSession, work: (send: Send) => Promise<(() =>
             const sent = ed.tryBatch(cmds);
             turn(() => void sent.then((s) => answer?.(s)), true);
           },
-          through,
+          { through },
         )
         .then(() => {
           if (more) return;
