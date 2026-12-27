@@ -267,11 +267,18 @@ const NOT_VALUE: [&str; 14] = [
     "마지막으로", "추가로", "별도로", "새로", "따로", "바로", "그대로", "제대로", "서로", "주로", "실제로", "앞으로", "이대로", "스스로",
 ];
 /// 앞말을 빼라는 말. `는`이 더 붙기도 한다. 새 값만 이어 적었으면(`도서관 말고 강당으로`) 앞말이 고칠 곳이다.
-const LEAVE_OUT: [&str; 10] = ["빼고", "뺀", "제외", "제외하고", "제외한", "말고", "두고", "놔두고", "남기고", "대신"];
+const LEAVE_OUT: [&str; 18] = [
+    "빼고", "뺀", "제외", "제외하고", "제외한", "말고", "두고", "놔두고", "남기고", "대신", "둬", "두세요", "두십시오", "놔둬", "냅둬", "냅두고", "유지하고",
+    "유지해",
+];
+/// [`LEFT_AS_IS`]의 `…지` 뒤에서만 빼라는 말이다(`바꾸지 마`). `마 항목`은 자리다.
+const DO_NOT: [&str; 5] = ["마", "마세요", "말아", "말아줘", "말아주세요"];
 const LEFT_AS_IS: [&str; 7] = ["그대로", "그냥", "남겨", "건드리지", "손대지", "고치지", "바꾸지"];
 pub(super) const ATTACHED: &str = "붙임";
 /// 옮기는 만큼(`일시 하루 미뤄 줘`). 숫자로 적은 것(`3일`)은 새 값처럼 읽는다.
 const SPANS: [&str; 9] = ["하루", "이틀", "사흘", "나흘", "일주일", "한달", "한시간", "두시간", "반나절"];
+/// 앞말을 잇는 말(`회비 관련 내용`, `주차에 관한 문장`). 찾을 말은 앞말이다.
+const ABOUT: [&str; 4] = ["관련", "관련된", "관한", "대한"];
 const DELETES: [&str; 5] = ["지워", "지우", "삭제", "없애", "빼"];
 /// 이것만 지우라고 하면 가리킨 것이 없는 셈이다.
 const ANYTHING: [&str; 10] = ["문서", "글", "문장", "문단", "내용", "전체", "본문", "줄", "것", "전부"];
@@ -337,6 +344,18 @@ fn josa(word: &str) -> Option<(&str, Josa)> {
 /// `…의`의 앞말.
 pub(super) fn josa_of(word: &str) -> Option<&str> {
     josa(word).filter(|j| j.1 == Josa::Of).map(|j| j.0)
+}
+
+/// `i`가 앞말을 빼라는 말인가.
+fn leaves_out(toks: &[Tok], i: usize) -> bool {
+    let word = toks[i].text.strip_suffix('는').unwrap_or(&toks[i].text);
+    let not = || DO_NOT.contains(&word) && i > 0 && toks[i - 1].text.ends_with('지') && LEFT_AS_IS.contains(&toks[i - 1].text.as_str());
+    toks[i].quoted.is_none() && (LEAVE_OUT.contains(&word) || not())
+}
+
+/// 고칠 곳을 적은 어절(`일시를`, `장소는`).
+fn is_place(t: &Tok) -> bool {
+    t.quoted.is_none() && matches!(josa(&t.text), Some((_, Josa::Obj | Josa::Top)))
 }
 
 fn is_verb(word: &str) -> bool {
@@ -501,27 +520,38 @@ fn value_to(t: &Tok) -> bool {
 }
 
 /// 할 일마다 가른 요청: `…고`나 `…면서`로 이은 동사 뒤, 마침표나 쉼표를 찍은 동사 뒤, 새 값 뒤에 다른 고칠 곳이 이어질 때. 새 값의 갈래나 지우라는
-/// 말이 제 말에만 붙는다.
+/// 말이 제 말에만 붙는다. 빼라고만 한 것(`… 바꾸고 장소는 그대로 둬`)은 할 일이 아니므로 앞의 것에 붙인다(맨 앞이면 뒤의 것에).
 pub(super) fn clauses(request: &str) -> Vec<String> {
     let toks = tokens(request);
     let c: Vec<char> = request.chars().collect();
-    let place = |t: &Tok| t.quoted.is_none() && matches!(josa(&t.text), Some((_, Josa::Obj | Josa::Top)));
-    let (mut out, mut from, mut placed) = (Vec::new(), 0, false);
+    let leaves = |from: usize, to: usize| (from..to).rev().find(|&i| !matches!(toks[i].text.as_str(), "줘" | "주세요")).is_some_and(|i| leaves_out(&toks, i));
+    let (mut out, mut from, mut placed): (Vec<String>, usize, bool) = (Vec::new(), 0, false);
+    let mut add = |from: usize, to: usize, last: bool| {
+        let text: String = c[toks[from].at..toks.get(to).map_or(c.len(), |t| t.at)].iter().collect();
+        match out.last_mut() {
+            Some(before) if leaves(from, to) => before.push_str(&text),
+            None if leaves(from, to) && !last => return false,
+            _ => out.push(text),
+        }
+        true
+    };
     for (i, pair) in toks.windows(2).enumerate() {
         let (t, next) = (&pair[0], &pair[1]);
-        placed |= place(t);
+        placed |= is_place(t);
         let verb = t.quoted.is_none() && !LEAVE_OUT.contains(&t.text.as_str()) && is_verb(&t.text);
         // `바꿔 주고`, `강당으로 하고`.
         let before = |ok: fn(&Tok) -> bool| i > 0 && ok(&toks[i - 1]);
         let gives = ["주고", "주시고"].contains(&t.text.as_str()) && before(|b| is_verb(&b.text)) || t.text == "하고" && before(value_to);
         let and = (gives || (verb && ["고", "며", "면서"].iter().any(|e| t.text.ends_with(e)))) && !next.text.starts_with(['싶', '있']);
         let ends = verb && t.raw.ends_with(['.', ',', '!', ';']);
-        if and || ends || (placed && value_to(t) && (t.comma || place(next))) {
-            out.push(c[from..next.at].iter().collect());
-            (from, placed) = (next.at, false);
+        if (and || ends || (placed && value_to(t) && (t.comma || is_place(next)))) && add(from, i + 1, false) {
+            (from, placed) = (i + 1, false);
         }
     }
-    out.push(c[from..].iter().collect());
+    if toks.is_empty() {
+        return vec![request.to_owned()];
+    }
+    add(from, toks.len(), true);
     out
 }
 
@@ -595,17 +625,17 @@ impl Ask {
 
     /// `제목 빼고`, `제목은 그대로 두고`의 앞말을 `except`로 떼어 낸다. `나머지`는 모두라는 말이다.
     fn leave_out(&mut self, toks: &mut Vec<Tok>) {
-        let is = |t: &Tok, list: &[&str]| t.quoted.is_none() && list.contains(&t.text.strip_suffix('는').unwrap_or(&t.text));
+        let kept = |t: &Tok| t.quoted.is_none() && LEFT_AS_IS.contains(&t.text.strip_suffix('는').unwrap_or(&t.text));
         // `한자어를 쓰지 말고`는 고치는 법이다.
-        let manner = |t: &Tok| t.text.ends_with('지') && !is(t, &LEFT_AS_IS);
+        let manner = |t: &Tok| t.text.ends_with('지') && !kept(t);
         let every = self.all || toks.iter().any(|t| t.quoted.is_none() && t.text.starts_with("나머지"));
         let mut i = 1;
         while i < toks.len() {
-            if !is(&toks[i], &LEAVE_OUT) || manner(&toks[i - 1]) {
+            if !leaves_out(toks, i) || manner(&toks[i - 1]) {
                 i += 1;
                 continue;
             }
-            let end = i - usize::from(is(&toks[i - 1], &LEFT_AS_IS));
+            let end = i - usize::from(kept(&toks[i - 1]));
             let mut from = end;
             if let Some(last) = end.checked_sub(1) {
                 let word = toks[last].text.as_str();
@@ -657,6 +687,14 @@ impl Ask {
             if let Some(mark) = mark.filter(|_| lead && t.quoted.is_none() && kind != Some(Josa::To) && !counts) {
                 let word = if joined { format!("{mark} 항목") } else { stem.to_owned() };
                 self.numbers.push(Number { mark, word });
+                continue;
+            }
+            // `3, 4번`의 3, `1, 2번 붙임`의 1.
+            let digits = |t: &Tok| t.quoted.is_none() && t.comma && (1..=3).contains(&t.text.len()) && t.text.bytes().all(|b| b.is_ascii_digit());
+            let then = toks[i..].iter().find(|t| !digits(t)).filter(|t| t.quoted.is_none());
+            if let Some(then) = then.and_then(|t| number_mark(josa(&t.text).map_or(&t.text, |j| j.0))).filter(|_| lead && digits(t)) {
+                let (head, gap) = if then.starts_with(ATTACHED) { (ATTACHED, " ") } else { ("", "") };
+                self.numbers.push(Number { mark: format!("{head}{}", t.text), word: format!("{head}{gap}{}번", t.text) });
                 continue;
             }
             let word = t.text.as_str();
@@ -785,6 +823,12 @@ fn phrase(toks: &[Tok], i: usize, stem: &str, link: Link, out: &mut Vec<Phrase>)
             break;
         }
         match josa(&t.text) {
+            // `주차에 관한 문장을`.
+            Some((before, Josa::At)) if t.text.ends_with('에') && ["관한", "대한"].contains(&words[0].as_str()) => {
+                words.insert(0, before.to_owned());
+                raws.insert(0, raw_stem(t, before));
+                continue;
+            }
             Some((_, Josa::Obj | Josa::At | Josa::To)) => break,
             Some((_, Josa::Top)) if t.text.ends_with(['은', '는']) => break,
             Some((before, Josa::And)) => {
@@ -809,8 +853,9 @@ fn phrase(toks: &[Tok], i: usize, stem: &str, link: Link, out: &mut Vec<Phrase>)
             words.insert(0, toks[j].text.clone());
             raws.insert(0, toks[j].raw.clone());
         }
-        // 새 값이 있으면 숫자는 그 값일 수 있다(`일시를 5월 3일, 장소를 …로`).
-        let noun = toks[j].quoted.is_none() && !is_verb(&before) && !(has_digit(&before) && toks.iter().any(value_to));
+        // 고칠 곳 뒤의 숫자는 새 값일 수 있다(`일시를 5월 3일, 장소를 …로`). 앞에 고칠 곳이 없으면 곳을 가리키는 말이다(`1반과 2반 학생 수를 …로`).
+        let value = has_digit(&before) && toks.iter().any(value_to) && toks[..j].iter().any(is_place);
+        let noun = toks[j].quoted.is_none() && !is_verb(&before) && !value;
         if noun && !matches!(josa(&before), Some((_, Josa::Obj | Josa::To | Josa::At))) {
             first = phrase(toks, j, &before, kind, out);
         }
@@ -871,28 +916,51 @@ fn bare(toks: &[Tok], deletes: bool) -> (Vec<Phrase>, bool) {
     (out, moved)
 }
 
-/// 글 자체를 가리키는 끝말을 떼고 갈래를 붙인다. 남는 말이 없으면 뺀다.
+/// 글 자체를 가리키는 끝말과 `관련`처럼 앞말을 잇는 말을 떼고 갈래를 붙인다. 남는 말이 없으면 뺀다. `결론의 맞춤법과 띄어쓰기를`처럼 끝의 것이
+/// 통째로 빠지면 이어 적은 앞의 것이 고칠 곳이다.
 fn settle(list: &mut Vec<Phrase>) {
-    list.retain_mut(|p| {
-        let full = p.words.clone();
-        while p.words.last().is_some_and(|w| GENERIC.contains(&w.as_str())) {
-            p.words.pop();
-            p.raws.pop();
-        }
-        let Some(last) = p.words.last() else { return false };
-        let cut = p.words.len() < full.len();
-        p.vague = cut && is_modifier(last);
-        p.full = cut.then_some(full);
-        p.shown = p.shown.min(p.words.len() - 1);
-        for sort in Sort::ALL {
-            if let Some(rest) = sort.names().iter().find_map(|n| last.strip_suffix(n)) {
-                let mut head = p.words[..p.words.len() - 1].to_vec();
-                if !rest.is_empty() {
-                    head.push(rest.to_owned());
-                }
-                p.sort = Some((sort, head));
+    let mut linked = false;
+    for mut p in std::mem::take(list) {
+        let main = p.link == Link::Main;
+        if trim(&mut p) {
+            linked = !main;
+            list.push(p);
+        } else if main && std::mem::take(&mut linked) {
+            if let Some(last) = list.last_mut() {
+                last.link = Link::Main;
             }
         }
-        true
-    });
+    }
+}
+
+fn trim(p: &mut Phrase) -> bool {
+    let full = p.words.clone();
+    // `맞춤법과 띄어쓰기를`의 `맞춤법과`도 글 자체를 가리킨다.
+    let generic = |w: &str| GENERIC.contains(&w) || w.strip_suffix('과').is_some_and(|w| GENERIC.contains(&w));
+    while p.words.last().is_some_and(|w| generic(w) || (p.words.len() > 1 && ABOUT.contains(&w.as_str()))) {
+        p.words.pop();
+        p.raws.pop();
+    }
+    let cut = p.words.len() < full.len();
+    // `결론의 맞춤법을`: 찾을 말은 `결론`이다.
+    if let (true, Some(owner), Some(last), Some(raw)) = (cut, &p.owner, p.words.last_mut(), p.raws.last_mut()) {
+        if josa_of(last) == Some(owner) {
+            *last = owner.clone();
+            *raw = owner.clone();
+        }
+    }
+    let Some(last) = p.words.last() else { return false };
+    p.vague = cut && is_modifier(last);
+    p.full = cut.then_some(full);
+    p.shown = p.shown.min(p.words.len() - 1);
+    for sort in Sort::ALL {
+        if let Some(rest) = sort.names().iter().find_map(|n| last.strip_suffix(n)) {
+            let mut head = p.words[..p.words.len() - 1].to_vec();
+            if !rest.is_empty() {
+                head.push(rest.to_owned());
+            }
+            p.sort = Some((sort, head));
+        }
+    }
+    true
 }
