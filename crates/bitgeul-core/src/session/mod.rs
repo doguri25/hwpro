@@ -34,6 +34,7 @@ pub use ai_prep::AiAsk;
 pub use gate::{OpenGate, OpenPermit, OPEN_SLOTS};
 pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
+use crate::ai::off::Side;
 use crate::ai::ready::AiPrepared;
 use crate::config::CoreConfig;
 use crate::engine::{Brush, Rich};
@@ -807,7 +808,7 @@ impl DocManager {
         if h.save.lock().force_verify_failure {
             return Err(ErrorCode::SaveRefused);
         }
-        self.carry_ai_off(id, &h.save, &bytes);
+        self.ctx.follow_file(&h.save, || sha256(&bytes), || {});
         save::write_copy(&target, expect.as_ref(), &bytes)?;
         let name = fsio::display_name(&target, &target);
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
@@ -934,7 +935,7 @@ impl DocManager {
         // 새 파일이 열리는지 먼저 본다. 열리지 않으면 지금 문서를 그대로 두고 그 까닭을 돌려준다.
         // 확인한 바이트를 그대로 연다(다시 읽으면 그 틈에 또 바뀔 수 있다).
         let read = self.check_new_file(&location.canonical)?;
-        let (was, now) = self.carry_ai_off(id, &h.save, &read.bytes);
+        let (was, now) = (self.ctx.rec_key(id, &h.save), self.ctx.archive_info(sha256(&read.bytes)).0.id);
         #[cfg(any(test, feature = "testkit"))]
         if let Some(hook) = self.reload_gap_hook.lock().unwrap_or_else(|e| e.into_inner()).take() {
             hook(self);
@@ -947,21 +948,18 @@ impl DocManager {
         old.wait_until(CLOSE_WAIT, |g| g.finished);
         let summary = self.start_reopened(id, &new_shared, &new_save, Source::Read(read))?;
         self.preview.drop_doc(id);
-        // 같은 문서를 이어서 보는 것이니 녹음도 따라온다. 끔은 위에서 먼저 옮겨 적었다.
+        // 같은 문서를 이어서 보는 것이니 녹음도 따라온다. 번호를 함께 쓰는 다른 문서(같은 파일을 베낀 것)가 열려 있으면 누구의 녹음인지
+        // 모르므로 옮기지 않는다.
         if let Some(was) = was.filter(|was| *was != now) {
-            crate::rec::store::relink(&self.ctx.cfg.data_dir, &was, &now);
+            let docs: Vec<_> = self.lock().docs.iter().map(|e| (e.id.clone(), e.save.clone())).collect();
+            let shared = docs.iter().any(|(other, save)| other != id && self.ctx.rec_key(other, save).as_ref() == Some(&was));
+            self.ctx.ai_off.follow(|| new_save.lock().ai_off == Some(true), || vec![(Side::Rec, now.clone())], || {
+                if !shared {
+                    crate::rec::store::relink(&self.ctx.cfg.data_dir, &was, &now);
+                }
+            });
         }
         Ok(summary)
-    }
-
-    /// AI를 끈 문서의 글이 `bytes`인 파일로도 놓인다: 그 파일도 끈다. 문서 번호와 그 파일을 열면 받을 번호를 돌려준다.
-    fn carry_ai_off(&self, id: &str, doc: &SaveDoc, bytes: &[u8]) -> (Option<crate::archive::ArchiveId>, crate::archive::ArchiveId) {
-        use sha2::{Digest, Sha256};
-        let sha: [u8; 32] = Sha256::digest(bytes).into();
-        let (old, new) = (self.ctx.rec_key(id, doc), self.ctx.archive_info(sha).0.id);
-        let both = || vec![new.clone(), crate::archive::archive_id(&sha)];
-        crate::ai::off::carry(&self.ctx.cfg.data_dir, old.as_deref(), both, || {});
-        (old, new)
     }
 
     /// 새 파일을 읽고 열어 본다. 다른 스레드에서 하고 한도만큼만 기다린다(답이 없는 드라이브가 문서를 붙들지 않게).
@@ -1012,6 +1010,8 @@ impl DocManager {
         }
         let new_shared = Arc::new(DocShared::new(Phase::Opening(OpenStage::Queued)));
         let new_save = SaveDoc::new(Some(location.clone()));
+        let ai_off = was.lock().ai_off;
+        new_save.update(|g| g.ai_off = ai_off);
         let entry = &mut inner.docs[pos];
         let old = Entry {
             id: entry.id.clone(),
@@ -1190,6 +1190,7 @@ impl DocManager {
         let (old, new_shared, new_save) = self.swap_for_reopen(id, &h.save, &location)?;
         // 잠금 없이 기다린다: 옛 스레드의 남은 저장(저장 스레드의 `keep_version`이 `doc_guard`를 잡는다)이 끝나야 한다.
         old.wait_until(CLOSE_WAIT, |g| g.finished);
+        self.ctx.follow_file(&new_save, || sha256(&bytes), || {});
         let written = self.write_version(&target, &bytes, &expect);
         if let Ok(stamp) = &written {
             {
@@ -1320,20 +1321,56 @@ impl DocManager {
         Ok(self.ctx.rec_key(id, &h.save))
     }
 
-    /// 이 문서에서 AI를 껐는가(`ai_doc`). 끈 문서의 글과 녹음은 AI로 나가지 않는다.
-    pub fn ai_off(&self, id: &str) -> Result<bool, ErrorCode> {
+    /// 이 문서의 글을 AI로 보내지 못하면 그 까닭(`ai_doc`).
+    pub fn ai_stop(&self, id: &str) -> Result<Option<ErrorCode>, ErrorCode> {
         let h = self.handle(id, None)?;
-        Ok(self.ctx.ai_off(id, &h.save))
+        Ok(self.ctx.ai_stop(&h.save))
     }
 
-    /// 이 문서의 AI를 끄거나 켠다. 문서는 바뀌지 않는다. 아직 여는 중이면 `NotReady`, 적지 못하면 `WriteFailed`.
+    /// 이 번호의 문서에서 한 녹음을 AI로 보내지 못하면 그 까닭.
+    pub(crate) fn ai_stop_rec(&self, key: Option<&str>) -> Option<ErrorCode> {
+        self.ctx.ai_off.stop(Side::Rec, key)
+    }
+
+    /// 이 문서의 AI를 끄거나 켠다: 지금 파일의 글과, 이 문서의 녹음 번호. 문서는 바뀌지 않는다. 아직 여는 중이면 `NotReady`, 적지 못하면
+    /// `WriteFailed`.
     pub fn set_ai_off(&self, id: &str, off: bool) -> Result<(), ErrorCode> {
-        let h = self.handle(id, None)?;
-        crate::ai::off::set(&self.ctx.cfg.data_dir, off, || {
-            let doc = self.ctx.rec_key(id, &h.save)?;
-            let file = h.save.lock().expect.as_ref().map(|e| crate::archive::archive_id(&e.sha256));
-            Some(file.into_iter().filter(|f| *f != doc).chain([doc.clone()]).collect())
+        let doc = std::cell::RefCell::new(self.handle(id, None)?.save);
+        let ids = || {
+            let save = self.handle(id, None)?.save;
+            let rec = self.ctx.rec_key(id, &save).ok_or(ErrorCode::NotReady)?;
+            let file = save.lock().expect.as_ref().map(|e| (Side::File, crate::archive::archive_id(&e.sha256)));
+            *doc.borrow_mut() = save;
+            Ok(file.into_iter().chain([(Side::Rec, rec)]).collect())
+        };
+        // 그사이 다른 것으로 바꿔 끼웠으면(다시 불러오기) 새것으로 다시 한다.
+        let done = || {
+            let inner = self.lock();
+            let doc = doc.borrow();
+            let same = inner.docs.iter().find(|e| e.id == id).is_none_or(|e| Arc::ptr_eq(&e.save, &doc));
+            if same {
+                doc.update(|g| g.ai_off = Some(off));
+            }
+            same
+        };
+        self.ctx.ai_off.set(off, ids, done)
+    }
+
+    /// 끈 기록을 비운다: 끈 문서도 모두 켜진다. 적지 못하면 `WriteFailed`.
+    pub fn clear_ai_off(&self) -> Result<(), ErrorCode> {
+        self.ctx.ai_off.clear(|| {
+            let inner = self.lock();
+            inner.docs.iter().map(|e| &e.save).chain(inner.closing.iter()).for_each(|d| d.update(|g| g.ai_off = Some(false)));
         })
+    }
+
+    /// 이 문서로 녹음을 시작한다: 꺼진 문서면 그 녹음의 번호도 끈다(베껴 둔 끈 파일은 열 때 새 번호를 받는다).
+    pub(crate) fn rec_key_to_record(&self, id: &str) -> Result<Option<crate::archive::ArchiveId>, ErrorCode> {
+        let h = self.handle(id, None)?;
+        let key = self.ctx.rec_key(id, &h.save);
+        let ids = || key.iter().map(|k| (Side::Rec, k.clone())).collect();
+        self.ctx.ai_off.follow(|| h.save.lock().ai_off == Some(true), ids, || {});
+        Ok(key)
     }
 
     /// 받은 원본 파일의 수정 시각(ms)과 크기. 없으면 `None`.
@@ -2276,7 +2313,7 @@ impl DocManager {
     /// 짜 둔 것을 그대로 보내고 제안을 받는다(`ai_suggest`). AI 스레드에 요청을 넘기고 답을 기다린다. 기다리는 동안 다른 명령
     /// (`doc_edit` 따위)은 막히지 않는다. 짠 뒤 문서가 바뀌었거나, 이미 보냈거나, 오래되어 버린 것이면 아무것도 보내지 않고 `AiStale`.
     /// 그만뒀으면(`ai_cancel`) 답을 버리고 `AiCancelled`, 기다리는 동안 문서가 바뀌었으면 버리고 `AiStale`.
-    /// 이 문서의 AI를 껐으면 `AiOff`(줄을 서 있는 동안 꺼도 보내지 않는다).
+    /// 이 문서의 AI를 껐거나 모두 막았으면 그 까닭(줄을 서 있는 동안 꺼도 보내지 않는다).
     /// 문서가 받지 못할 제안은 여기서 빼고 `dropped`에 센다(`ai_fit`). 남은 것이 없으면 `AiNotFound`.
     pub fn ai_send(
         &self,
@@ -2285,12 +2322,12 @@ impl DocManager {
         provider: Arc<dyn crate::ai::AiProvider>,
     ) -> Result<crate::ai::SuggestResp, ErrorCode> {
         let h = self.handle(id, None)?;
-        let off = {
-            let (ctx, id, save) = (self.ctx.clone(), id.to_owned(), h.save.clone());
-            move || ctx.ai_off(&id, &save)
+        let stop = {
+            let (ctx, save) = (self.ctx.clone(), h.save.clone());
+            move || ctx.ai_stop(&save)
         };
-        if off() {
-            return Err(ErrorCode::AiOff);
+        if let Some(code) = stop() {
+            return Err(code);
         }
         // 번호표는 문서에 묻기 **앞에서** 뗀다: 큰 문서의 작업 줄을 기다리는 동안 그만둬도 보내지 않는다.
         let ticket = self.ai.issued.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2305,9 +2342,9 @@ impl DocManager {
         self.ai.submit(Box::new(move || {
             let r = if cancelled.load(Ordering::SeqCst) >= ticket {
                 Err(ErrorCode::AiCancelled)
-            } else if off() {
+            } else if let Some(code) = stop() {
                 // 줄을 서 있는 동안 껐다.
-                Err(ErrorCode::AiOff)
+                Err(code)
             } else {
                 // 제공자의 패닉은 이 요청만 실패로 둔다(스레드는 다음 요청을 받는다).
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.send(&ready)))

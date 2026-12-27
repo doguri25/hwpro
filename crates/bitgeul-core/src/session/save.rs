@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use crate::ai::off::{AiOff, Side};
 use crate::archive::{archive_id, Archive, ArchiveId};
 use crate::config::CoreConfig;
 use crate::engine::{DocEngine, SaveSnapshot};
@@ -109,6 +110,8 @@ pub(crate) struct SaveInner {
     /// 지우기 표시(M3f): 작업 스레드가 끝나면(`finished`) 이름 없는 파일을 지운다(`take_marked_removal`).
     /// 버리기(관리자)와 손대지 않은 문서의 닫기(작업 스레드)가 단다.
     pub remove_untitled: bool,
+    /// AI를 껐는가(`ai::off`). 파일을 읽을 때 한 번 가리고, 그 뒤로는 `/ai 끄기`와 켜기만 바꾼다. 아직 여는 중이면 `None`.
+    pub ai_off: Option<bool>,
     /// 이 문서의 녹음이 적어 둔 문서 번호(새 문서만). 저장할 때마다 새 파일의 번호로 옮겨 적는다(`rec::store::relink`).
     pub rec_key: Option<ArchiveId>,
     /// 아직 지난 모습에 적지 않은 편집의 출처(M3g). 작업 스레드가 편집 뒤에 더하고, 내보낼 때 `SaveTask`로 옮기고,
@@ -186,6 +189,7 @@ impl SaveDoc {
                 born_blank: false,
                 touched: false,
                 remove_untitled: false,
+                ai_off: None,
                 rec_key: None,
                 sources: BTreeSet::new(),
                 history_count: 0,
@@ -450,6 +454,8 @@ pub(crate) struct SaveCtx {
     pub archive: Archive,
     /// 지난 모습 저장소(상태 없음). 부르는 쪽이 `history::doc_guard`를 쥔다.
     pub history: HistoryStore,
+    /// AI를 끈 기록.
+    pub ai_off: AiOff,
     sched: Mutex<Sched>,
     wake: Condvar,
     save_tx: Mutex<Option<Sender<SaveTask>>>,
@@ -467,6 +473,7 @@ impl SaveCtx {
         let ctx = Arc::new(SaveCtx {
             archive: Archive::new(cfg.data_dir.clone()),
             history: HistoryStore::new(&cfg.data_dir),
+            ai_off: AiOff::new(cfg.data_dir.clone()),
             cfg,
             sched: Mutex::new(Sched::default()),
             wake: Condvar::new(),
@@ -617,7 +624,7 @@ impl SaveCtx {
         true
     }
 
-    /// 녹음과 AI 끔이 이 문서를 가리키는 번호([`super::DocManager::rec_key`]).
+    /// 녹음이 이 문서를 가리키는 번호([`super::DocManager::rec_key`]).
     pub(crate) fn rec_key(&self, id: &str, doc: &SaveDoc) -> Option<ArchiveId> {
         let mut g = doc.lock();
         if !g.new_doc {
@@ -633,17 +640,24 @@ impl SaveCtx {
         g.rec_key.clone()
     }
 
-    /// 이 문서에서 AI를 껐는가(`ai::off`). 묻는 사이 저장되어 번호가 바뀌었으면 다시 본다.
-    pub(crate) fn ai_off(&self, id: &str, doc: &SaveDoc) -> bool {
-        let mut key = self.rec_key(id, doc);
-        loop {
-            let off = crate::ai::off::is_off(&self.cfg.data_dir, key.as_deref());
-            let now = self.rec_key(id, doc);
-            if off || now == key {
-                return off;
-            }
-            key = now;
+    /// 이 문서의 글을 AI로 보내지 못하면 그 까닭. 모두 막은 때는 따로 끈 문서와 까닭이 다르다.
+    pub(crate) fn ai_stop(&self, doc: &SaveDoc) -> Option<ErrorCode> {
+        let (off, file, rec) = {
+            let g = doc.lock();
+            (g.ai_off, g.expect.as_ref().map(|e| archive_id(&e.sha256)), g.rec_key.clone())
+        };
+        match (off, file) {
+            (Some(false), _) => None,
+            // 한 번도 저장하지 않은 새 문서는 녹음의 번호만 적혀 있다.
+            (Some(true), None) => self.ai_off.stop(Side::Rec, Some(rec.as_deref().unwrap_or("0"))).or(Some(ErrorCode::AiOff)),
+            (Some(true), file) => self.ai_off.stop(Side::File, file.as_deref()).or(Some(ErrorCode::AiOff)),
+            (None, file) => self.ai_off.stop(Side::File, file.as_deref()),
         }
+    }
+
+    /// 이 문서의 글이 `bytes`로도 놓인다. 끈 문서면 그 파일도 끈다([`AiOff::follow`]).
+    pub(crate) fn follow_file<T>(&self, doc: &SaveDoc, sha: impl FnOnce() -> [u8; 32], then: impl FnOnce() -> T) -> T {
+        self.ai_off.follow(|| doc.lock().ai_off == Some(true), || vec![(Side::File, archive_id(&sha()))], then)
     }
 
     /// 열 때(작업 스레드): 이 바이트의 보관함 번호와 받은 원본이 보관돼 있는지.
@@ -827,14 +841,11 @@ fn apply_outcome(
         _ => None,
     };
     let state = outcome.state();
-    // AI를 끈 문서면 방금 쓴 파일도 끈다. 지문(`expect`)을 적는 일과 한 잠금 안이라, 그사이 끄더라도 이 파일이 빠지지 않는다.
+    // AI를 끈 문서면 방금 쓴 파일도 끈다. 쓰기 앞에 한 번 적었지만, 그사이 껐을 수 있다. 지문(`expect`)을 적는 일과 한 잠금 안이라 빠지는
+    // 파일이 없다.
     let written = match &outcome {
-        SaveOutcome::Saved { stamp, .. } => Some(archive_id(&stamp.sha256)),
+        SaveOutcome::Saved { stamp, .. } => Some(stamp.sha256),
         _ => None,
-    };
-    let key = {
-        let g = doc.lock();
-        if g.new_doc { g.rec_key.clone() } else { g.archive.as_ref().map(|i| i.id.clone()) }
     };
     // 이름 정하기(이름 없는 문서의 다른 곳에 저장)가 성공했을 때 지울 옛 이름 없는 파일.
     let mut left_untitled: Option<Removal> = None;
@@ -896,9 +907,9 @@ fn apply_outcome(
             }
         }
     });
-    match (written, key) {
-        (Some(file), Some(key)) => crate::ai::off::carry(&ctx.cfg.data_dir, Some(&key), || vec![file], finish),
-        _ => finish(),
+    match written {
+        Some(sha) => ctx.follow_file(&doc, || sha, finish),
+        None => finish(),
     }
     // 잠금 밖에서, 우리 파일일 때만 지운다(누가 바꿔 놓았으면 남긴다). 저장 스레드는 하나라 앞선 저장은 모두 끝났다.
     if let Some(r) = left_untitled {
@@ -1011,6 +1022,8 @@ fn save_one(
             return Problem(SaveReason::ArchiveFailed);
         }
     }
+    // AI를 끈 문서면 쓸 파일의 번호부터 적는다: 쓴 바로 뒤에 꺼져도 그 파일은 꺼진 채다.
+    ctx.follow_file(doc, || Sha256::digest(&back).into(), || {});
     // 기대 지문이 없으면 비어 있어야 하는 이름이다.
     let committed = match &expect {
         Some(e) => staged.commit(Some(e)),
@@ -1053,7 +1066,8 @@ pub(crate) fn relink_new_doc(ctx: &SaveCtx, doc: &SaveDoc, stamp: &DiskStamp) {
         return doc.update(|g| g.rec_key = Some(now));
     };
     let dir = &ctx.cfg.data_dir;
-    crate::ai::off::relink(dir, &old, &now, || {
+    // 끈 문서면 녹음의 새 번호도 끈다. 옮기는 동안에는 둘 다 적혀 있어 빈틈이 없다.
+    ctx.ai_off.follow(|| doc.lock().ai_off == Some(true), || vec![(Side::Rec, now.clone())], || {
         crate::rec::store::relink(dir, &old, &now);
         doc.update(|g| g.rec_key = Some(now.clone()));
     });

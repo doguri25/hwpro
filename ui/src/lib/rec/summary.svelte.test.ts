@@ -156,6 +156,7 @@ describe('SummarySession', () => {
         'AI_OFF',
         'AI를 끈 문서의 녹음이거나 어느 문서의 것인지 알 수 없어 요약하지 않습니다. 그 문서가 있으면 /ai 켜기를 치고 다시 요약해 주세요. 녹음은 그대로입니다.',
       ],
+      ['AI_OFF_UNREAD', 'AI를 끈 기록을 읽을 수 없어 모든 요약을 막았습니다. 녹음한 문서에서 /ai 켜기를 치거나 /ai 끈 기록 비우기로 모두 풀 수 있습니다. 녹음은 그대로입니다.'],
     ];
     for (const [code, text] of want) {
       s.backend.summaryRejects.push(code as never);

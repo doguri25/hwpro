@@ -207,11 +207,15 @@ pub enum ErrorCode {
     AiTooLong,
     /// 이 문서에서는 AI를 껐음. 아무것도 보내지 않았다.
     AiOff,
+    /// AI를 끈 기록이 가득 차서 모든 문서를 막았음.
+    AiOffFull,
+    /// AI를 끈 기록이 깨졌거나 읽을 수 없어 모든 문서를 막았음.
+    AiOffUnread,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 82] = [
+    pub const ALL: [ErrorCode; 84] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -294,6 +298,8 @@ impl ErrorCode {
         ErrorCode::AiLimit,
         ErrorCode::AiTooLong,
         ErrorCode::AiOff,
+        ErrorCode::AiOffFull,
+        ErrorCode::AiOffUnread,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -381,6 +387,8 @@ impl ErrorCode {
             ErrorCode::AiLimit => 79,
             ErrorCode::AiTooLong => 80,
             ErrorCode::AiOff => 81,
+            ErrorCode::AiOffFull => 82,
+            ErrorCode::AiOffUnread => 83,
         }
     }
 }
@@ -589,6 +597,12 @@ impl CmdError {
             }
             ErrorCode::AiTooLong => "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요.",
             ErrorCode::AiOff => "이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기",
+            ErrorCode::AiOffFull => {
+                "AI를 끈 기록이 가득 차서 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
+            }
+            ErrorCode::AiOffUnread => {
+                "AI를 끈 기록을 읽을 수 없어 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
+            }
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

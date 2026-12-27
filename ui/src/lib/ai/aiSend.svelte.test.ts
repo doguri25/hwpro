@@ -625,7 +625,7 @@ describe('문서마다 AI 끄기', () => {
     put('기한을 고쳐 줘');
     await s.settle();
     expect([chip(), where()]).toEqual(['1문단 보냄', null]);
-    expect(await s.fake.aiDoc(s.docId)).toEqual({ off: true });
+    expect(await s.fake.aiDoc(s.docId)).toEqual({ off: true, why: 'AI_OFF' });
     s.fake.aiOff.add(other.docId);
     await command(s, '/ai 켜기');
     put('기한을 고쳐 줘');

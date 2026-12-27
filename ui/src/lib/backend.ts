@@ -108,8 +108,10 @@ export interface AppBackend extends Backend {
   aiPrepare(docId: DocId, prompt: string, at: AiAt): Promise<AiPrepared>;
   /** 짜 둔 것을 그대로 보내고 제안을 받는다(`ai_suggest`). 짠 뒤나 기다리는 동안 문서가 바뀌면 `AI_STALE`. */
   aiSuggest(docId: DocId, prepId: string): Promise<AiSuggestion>;
-  /** 이 문서의 AI를 끄거나(`off: true`) 켠다. `off`가 없으면 지금 값만 준다(`ai_doc`). 끈 문서의 글과 녹음은 `AI_OFF`로 막힌다. */
-  aiDoc(docId: DocId, off?: boolean): Promise<{ off: boolean }>;
+  /** 이 문서의 AI를 끄거나(`off: true`) 켠다. `off`가 없으면 지금 값만 준다(`ai_doc`). 막혔으면 `why`가 그 까닭이다. */
+  aiDoc(docId: DocId, off?: boolean): Promise<AiDoc>;
+  /** AI를 끈 기록을 비운다(`ai_off_clear`). 앞서 끈 문서도 모두 풀린다. */
+  aiOffClear(): Promise<void>;
   /** 진행 중인 AI 요청을 그만둔다(`ai_cancel`). 답이 와도 버린다. `target`이 없으면 고치기만, `'summary'`면 녹음 요약만. */
   aiCancel(target?: AiCancelTarget): Promise<void>;
   // ---- 첫 바퀴 E3 녹음 요약 (화면은 녹음 번호만 보낸다: 핵심부가 받아 적은 글을 읽어 가려서 보낸다. 소리는 보내지 않는다) ----
@@ -324,6 +326,8 @@ export interface AiAt {
 }
 
 /** `ai_suggest`의 답. */
+/** `ai_doc`의 답. */
+export interface AiDoc { off: boolean; why: ErrorCode | null }
 export interface AiSuggestion {
   id: string;
   changes: AiChange[];
@@ -554,7 +558,8 @@ export function createBackend(): AppBackend {
     // ---- 첫 바퀴 D3 말로 고치기 ----
     aiPrepare: (docId: DocId, prompt: string, at: AiAt) => call<AiPrepared>('ai_prepare', { docId, prompt, ...at }),
     aiSuggest: (docId: DocId, prepId: string) => call<AiSuggestion>('ai_suggest', { docId, prepId }),
-    aiDoc: (docId: DocId, off?: boolean) => call<{ off: boolean }>('ai_doc', off === undefined ? { docId } : { docId, off }),
+    aiDoc: (docId: DocId, off?: boolean) => call<AiDoc>('ai_doc', off === undefined ? { docId } : { docId, off }),
+    aiOffClear: () => call<void>('ai_off_clear'),
     aiCancel: async (target?: AiCancelTarget) => {
       await call<unknown>('ai_cancel', target === undefined ? {} : { target });
     },

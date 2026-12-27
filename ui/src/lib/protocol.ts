@@ -54,6 +54,8 @@ export const ERROR_CODES = [
   'AI_TOO_LONG',
   // 이 문서에서는 AI를 껐음. 아무것도 보내지 않았다.
   'AI_OFF',
+  // AI를 끈 기록이 가득 찼거나 깨져서 모든 문서를 막았음.
+  'AI_OFF_FULL', 'AI_OFF_UNREAD',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }

@@ -3,6 +3,7 @@ import { FakeBackend } from '../backend.fake';
 import type { AiReady, TextPos } from '../protocol';
 import { AiPreview, FIRST_KEY, MOST_MS, PAUSE_MS, type PreviewAsk } from './aiPreview.svelte';
 import { READ_MS } from './aiSession.svelte';
+import { AI_ERROR_TEXT } from './aiText';
 
 const at = (para: number, offset = 0): TextPos => ({ section: 0, para, offset, cell: [] });
 beforeEach(() => localStorage.clear());
@@ -115,15 +116,20 @@ describe('치는 동안 추리기', () => {
     const s = await setup();
     s.backend.aiOff.add(s.docId);
     await s.look('기한을 바꿔 줘');
-    expect([s.p.off, s.p.painted]).toEqual([true, null]);
+    expect([s.p.off, s.p.painted]).toEqual([AI_ERROR_TEXT.AI_OFF, null]);
     s.p.want(null, false);
-    expect(s.p.off).toBe(false);
+    expect(s.p.off).toBeNull();
     await s.look('기한을 바꿔 줘');
     s.p.want(s.ask('기한을 바꿔 줘', { docId: 'd9' }), false);
-    expect(s.p.off).toBe(false);
+    expect(s.p.off).toBeNull();
     s.backend.aiOff.clear();
+    // 기록이 깨져 모두 막았으면 그 까닭을 적는다.
+    s.backend.aiOffAll = 'AI_OFF_UNREAD';
+    await s.look('기한을 고쳐 줘');
+    expect([s.p.off, s.p.painted]).toEqual([AI_ERROR_TEXT.AI_OFF_UNREAD, null]);
+    await s.backend.aiDoc(s.docId, false);
     await s.look('기한을 바꿔 줘');
-    expect([s.p.off, s.p.painted === null]).toEqual([false, false]);
+    expect([s.p.off, s.p.painted === null]).toEqual([null, false]);
   });
 
   test('찾은 문단 묶음과 네모를 들고 있다. 못 찾았거나 거절되면 조용히 거둔다', async () => {

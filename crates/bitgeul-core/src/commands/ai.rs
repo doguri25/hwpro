@@ -31,9 +31,12 @@
 //!   `ai_cancel`로 그만두면 `AI_CANCELLED`.
 //!   받은 제안은 모두 문서에 넣을 수 있는 것이다. 문서와 맞지 않거나 잠긴 곳을 건드리는 제안은 빼고 `dropped`에 센다. 한 번에 50곳까지 살피고, 넘어서 살피지 않은 수는 `more`다. 모두 빠졌으면
 //!   `AI_NOT_FOUND`, AI가 고칠 것이 없다고 답했으면 `changes`가 비고 `note`에 까닭이 있다.
-//! - `ai_doc { docId, off? }` → `{ off }`. 이 문서의 AI를 끄거나(`true`) 켜고(`false`), 없으면 지금 값만 준다. 끈 문서에서는 `ai_prepare`와
-//!   `ai_suggest`, 그 문서에서 한 녹음의 `ai_summarize`가 보내지 않고 `AI_OFF`다(키가 있는지보다 먼저 본다). 문서 파일에는 적지 않는다
-//!   (`crate::ai::off`). 여는 중이면 `NOT_READY`, 적지 못하면 `WRITE_FAILED`.
+//! - `ai_doc { docId, off? }` → `{ off, why }`. 이 문서의 AI를 끄거나(`true`) 켜고(`false`), 없으면 지금 값만 준다. `why`는 막힌 까닭의
+//!   코드이고 막히지 않았으면 `null`이다. 끈 문서에서는 `ai_prepare`와
+//!   `ai_suggest`, 그 문서에서 한 녹음의 `ai_summarize`가 보내지 않고 `AI_OFF`다(키가 있는지보다 먼저 본다). 끈 기록이 가득 차거나 깨져서
+//!   모든 문서를 막은 때는 `AI_OFF_FULL`, `AI_OFF_UNREAD`다. 문서 파일에는 적지 않는다(`crate::ai::off`). 여는 중이면 `NOT_READY`, 적지
+//!   못하면 `WRITE_FAILED`.
+//! - `ai_off_clear` → `null`. 끈 기록을 비운다: 앞서 끈 문서도 모두 켜진다. 적지 못하면 `WRITE_FAILED`.
 //! - `ai_cancel { target? }` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
 //!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만. 다른 값은 `BAD_ARGS`.
 //! - 요청 말(`prompt`)은 앞뒤 공백을 지운 뒤 1~2000자. 없으면 `BAD_ARGS`, 넘으면 `AI_TOO_LONG`. 문서 글·요청 말·키는 로그에 찍지 않는다.
@@ -55,7 +58,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Core;
-use crate::ai::{off, summary, AiProvider, ClaudeProvider, KeyCheck, SummaryReq};
+use crate::ai::{summary, AiProvider, ClaudeProvider, KeyCheck, SummaryReq};
 use crate::protocol::{CellSel, CmdError, ErrorCode, TextPos};
 use crate::rec::{read_transcript, store};
 use crate::secret::{wipe, SecretKey};
@@ -73,6 +76,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "secret_delete" => secret_delete(core, args),
         "secret_test" => secret_test(core, args),
         "ai_doc" => ai_doc(core, args),
+        "ai_off_clear" => core.docs.clear_ai_off().map(|()| Value::Null).map_err(CmdError::new),
         "ai_prepare" => ai_prepare(core, args),
         "ai_suggest" => ai_suggest(core, args),
         "ai_summarize" => ai_summarize(core, args),
@@ -211,8 +215,8 @@ fn ai_doc(core: &Core, args: Value) -> Result<Value, CmdError> {
     if let Some(off) = a.off {
         core.docs.set_ai_off(&a.doc_id, off).map_err(CmdError::new)?;
     }
-    let off = core.docs.ai_off(&a.doc_id).map_err(CmdError::new)?;
-    Ok(serde_json::json!({ "off": off }))
+    let stop = core.docs.ai_stop(&a.doc_id).map_err(CmdError::new)?;
+    Ok(serde_json::json!({ "off": stop.is_some(), "why": stop }))
 }
 
 /// `ai_prepare`의 인자. 요청 말이 있으므로 `Debug`를 붙이지 않는다.
@@ -252,8 +256,8 @@ fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
         n if n > PROMPT_MAX_CHARS => return Err(CmdError::new(ErrorCode::AiTooLong)),
         _ => {}
     }
-    if core.docs.ai_off(&a.doc_id).map_err(CmdError::new)? {
-        return Err(CmdError::new(ErrorCode::AiOff));
+    if let Some(code) = core.docs.ai_stop(&a.doc_id).map_err(CmdError::new)? {
+        return Err(CmdError::new(code));
     }
     // 물어야만 알 수 있으면(`None`) 사람이 시킨 일은 이어 가고 보낼 때 읽는다. 치는 동안에는 없는 것으로 본다.
     match provider(core).has_key() {
@@ -321,8 +325,8 @@ fn summarize(core: &Core, a: SummarizeArgs) -> Result<summary::SummaryResp, Erro
     let doc = || store::read_meta(&dir).and_then(|m| m.archive_id);
     let mut key = doc();
     loop {
-        if off::is_off(&cfg.data_dir, key.as_deref()) {
-            return Err(ErrorCode::AiOff);
+        if let Some(code) = core.docs.ai_stop_rec(key.as_deref()) {
+            return Err(code);
         }
         // 묻는 사이 새 문서가 저장되어 번호가 바뀌었으면 다시 본다.
         let now = doc();

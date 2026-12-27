@@ -16,6 +16,7 @@ import type { AiPart, AiPrepared, AiReady, CellSel, DocId, FindRange, FindRects,
 import type { Timers } from '../find/findSession.svelte';
 import { readStored, writeStored } from '../storage';
 import { findRects, READ_MS, STALL_MAX_MS } from './aiSession.svelte';
+import { aiErrorText } from './aiText';
 
 /** 치다가 이만큼 멈추면 묻는다. 쉬지 않고 쳐도 `MOST_MS`마다는 묻는다. */
 export const PAUSE_MS = 200;
@@ -70,7 +71,7 @@ export class AiPreview {
   tall = $state(0);
   measured = $state.raw<Painted | SendCardState | null>(null);
   /** 물어보니 AI를 끈 문서였다. */
-  off = $state(false);
+  off = $state<string | null>(null);
 
   private readonly now: () => number;
   private readonly timers: Timers;
@@ -111,14 +112,14 @@ export class AiPreview {
     this.composing = composing;
     if (!ask) {
       this.last = null;
-      this.off = false;
+      this.off = null;
       this.halt();
       if (!this.card) this.paint(null);
       return;
     }
     if (this.last && (this.last.docId !== ask.docId || this.last.revision !== ask.revision)) {
       this.gen++;
-      this.off &&= this.last.docId === ask.docId;
+      if (this.last.docId !== ask.docId) this.off = null;
       this.paint(null);
     }
     if (!same(this.last, ask)) {
@@ -155,13 +156,13 @@ export class AiPreview {
 
   private async ask({ docId, prompt, revision, from, to, cells }: PreviewAsk, gen: number): Promise<void> {
     let ready: AiPrepared | null = null;
-    let off = false;
+    let off: string | null = null;
     try {
       ready = await this.backend.aiPrepare(docId, prompt, { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(cells ? { cells } : {}), typing: true });
     } catch (e) {
       // 키가 없거나 문서가 앞서 나갔다. 치는 동안에는 알리지 않는다.
       if (!(e instanceof BackendError)) throw e;
-      off = e.code === 'AI_OFF';
+      if (['AI_OFF', 'AI_OFF_FULL', 'AI_OFF_UNREAD'].includes(e.code)) off = aiErrorText(e.code, e.message);
     }
     if (gen !== this.gen) return;
     this.off = off;

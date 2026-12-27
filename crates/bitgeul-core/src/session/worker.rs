@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use crate::ai::off::Side;
 use crate::engine::{Brush, DocEngine, EngineError, Rich};
 use crate::fsio;
 use crate::history;
@@ -478,6 +479,7 @@ fn open(
         Source::Blank(_) => OpenAs::Hancom,
     };
     let result = catch_unwind(AssertUnwindSafe(|| {
+        let blank = matches!(source, Source::Blank(_));
         let (bytes, sha) = match source {
             Source::Path(path) => {
                 let read = fsio::read_document(&path)
@@ -503,6 +505,14 @@ fn open(
                 (bytes, sha)
             }
         };
+        // AI를 끈 파일인가. 다시 여는 문서(다시 불러오기, 지난 모습으로 돌아가기)는 하던 대로이고, 새로 읽은 파일도 그 문서의 것이 된다.
+        // 새 문서는 모두 막은 때만 막는다.
+        let file = if blank { "0".into() } else { crate::archive::archive_id(&sha) };
+        let stopped = side.ctx.ai_off.stop(Side::File, Some(&file)).is_some();
+        side.doc.update(|g| g.ai_off = g.ai_off.or(Some(stopped)));
+        if !blank {
+            side.ctx.follow_file(&side.doc, || sha, || {});
+        }
         shared.set(Phase::Opening(OpenStage::Layout));
         if let Some(hook) = hook {
             hook(name);

@@ -607,9 +607,9 @@ describe('/요약 (E3)', () => {
 
 describe('/ai 끄기·/ai 켜기', () => {
   const ready = { docId: 'd1', name: 'a.hwp', status: { state: 'ready', editable: { editable: false, reason: 'PROTECTED' } } as unknown as DocStatus };
-  async function run(arg: string, over: Partial<FeatureCtx> = {}, was = false) {
+  async function run(arg: string, over: Partial<FeatureCtx> = {}, was = false, why = 'AI_OFF') {
     let off = was;
-    const aiDoc = vi.fn(async (_: string, to?: boolean) => ({ off: (off = to ?? off) }));
+    const aiDoc = vi.fn(async (_: string, to?: boolean) => ({ off: (off = to ?? off), why: off ? why : null }));
     const ai = { cancel: vi.fn(() => true) };
     const { c, said } = ctx({ tab: ready, backend: { aiDoc } as unknown as FeatureCtx['backend'], ai, ...over });
     const done = await runFeature({ kind: 'ai', arg }, c);
@@ -632,6 +632,9 @@ describe('/ai 끄기·/ai 켜기', () => {
     expect([r.done, r.said, r.aiDoc.mock.calls]).toEqual([true, [AI_TEXT.isOn], [['d1']]]);
     r = await run('', {}, true);
     expect(r.said).toEqual([AI_ERROR_TEXT.AI_OFF]);
+    r = await run('', {}, true, 'AI_OFF_FULL');
+    expect(r.said).toEqual([AI_ERROR_TEXT.AI_OFF_FULL]);
+    expect(AI_ERROR_TEXT.AI_OFF_FULL).toContain('/ai 끈 기록 비우기');
     r = await run('살살');
     expect([r.done, r.said, r.aiDoc.mock.calls]).toEqual([false, [AI_TEXT.offUsage], []]);
   });
@@ -646,6 +649,32 @@ describe('/ai 끄기·/ai 켜기', () => {
       r = await run('끄기', { tab });
       expect([r.done, r.said, r.aiDoc.mock.calls]).toEqual([false, [AI_TEXT.offNoDoc], []]);
     }
+  });
+
+  test('끈 기록 비우기는 문서가 없어도 되고, 묻고 읽을 틈이 지난 뒤 한 번 더 눌러야 비운다', async () => {
+    let now = 100_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const aiOffClear = vi.fn(async () => {});
+    const over = { tab: null, backend: { aiOffClear } as unknown as FeatureCtx['backend'] };
+    const again = () => run('끈 기록 비우기', over);
+    let r = await again();
+    expect([r.done, r.said]).toEqual([false, [AI_TEXT.offClearAsk]]);
+    now += 100;
+    r = await again();
+    expect([r.done, r.said, aiOffClear.mock.calls.length]).toEqual([false, [AI_TEXT.offClearAsk], 0]);
+    now += 400;
+    r = await again();
+    expect([r.done, r.said, aiOffClear.mock.calls.length]).toEqual([true, [AI_TEXT.offCleared], 1]);
+    // 오래 지난 물음으로는 비우지 않는다.
+    await again();
+    now += 60_000;
+    r = await again();
+    expect([r.done, aiOffClear.mock.calls.length]).toEqual([false, 1]);
+    aiOffClear.mockRejectedValueOnce(new BackendError({ code: 'WRITE_FAILED', message: '' }));
+    now += 500;
+    r = await again();
+    expect([r.done, r.said]).toEqual([false, [AI_TEXT.offClearFailed]]);
+    vi.restoreAllMocks();
   });
 
   test('명령 목록의 두 줄은 명령으로 읽힌다', () => {

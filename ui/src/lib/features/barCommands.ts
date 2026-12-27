@@ -22,7 +22,8 @@ import { runLook } from '../theme/lookCommand';
 import { findSymbols } from '../symbols/symbols';
 import { REC_TEXT } from '../rec/recText';
 import { SUMMARY_TEXT } from '../rec/summaryText';
-import { AI_ERROR_TEXT, AI_TEXT } from '../ai/aiText';
+import { aiErrorText, AI_TEXT } from '../ai/aiText';
+import { READ_MS } from '../ai/aiSession.svelte';
 import { CHECK_TEXT } from '../check/checkText';
 import { MEMO_TEXT } from '../memo/memoText';
 import type DocView from '../view/DocView.svelte';
@@ -126,6 +127,29 @@ export function keyFeature(a: KeyAction): FeatureCommand | null {
   if (a === 'print') return { kind: 'print', arg: '' };
   if (a === 'record') return { kind: 'record', arg: '' };
   return null;
+}
+
+/** `/ai 끈 기록 비우기`를 묻고 한 번 더 기다리는 때. */
+let clearAsked = -Infinity;
+
+/** 끈 문서가 모두 풀리는 일이라 한 번 더 묻는다. 묻자마자 온 Enter는 글을 읽지 않은 것이라 다시 묻는다. */
+async function clearAiOff(ctx: FeatureCtx): Promise<boolean> {
+  const waited = performance.now() - clearAsked;
+  if (waited < READ_MS || waited > 15_000) {
+    if (waited > 15_000) clearAsked = performance.now();
+    ctx.say(AI_TEXT.offClearAsk, 15_000);
+    return false;
+  }
+  clearAsked = -Infinity;
+  try {
+    await ctx.backend.aiOffClear();
+  } catch (e) {
+    if (!(e instanceof BackendError) || e.code !== 'WRITE_FAILED') throw e;
+    ctx.say(AI_TEXT.offClearFailed, 6000);
+    return false;
+  }
+  ctx.say(AI_TEXT.offCleared, 8000);
+  return true;
 }
 
 /**
@@ -329,6 +353,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
     }
     case 'ai': {
       // 문서마다 AI 끄기. 적어 두는 것은 핵심부이고, 막는 것도 핵심부다. 화면은 끈 문서를 따로 들고 있지 않는다.
+      if (/^끈\s*기록\s*(비우기|지우기)$/.test(cmd.arg.trim())) return clearAiOff(ctx);
       const t = ctx.tab;
       if (!t || t.status.state !== 'ready') {
         ctx.say(AI_TEXT.offNoDoc);
@@ -340,8 +365,8 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         return false;
       }
       if (on === undefined) {
-        const { off } = await ctx.backend.aiDoc(t.docId);
-        ctx.say(off ? AI_ERROR_TEXT.AI_OFF! : AI_TEXT.isOn, 5000);
+        const { why } = await ctx.backend.aiDoc(t.docId);
+        ctx.say(why ? aiErrorText(why, why) : AI_TEXT.isOn, why ? 8000 : 5000);
         return true;
       }
       try {
@@ -352,7 +377,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         return false;
       }
       if (!on) ctx.ai?.cancel(t.docId);
-      ctx.say(on ? AI_TEXT.onDone : AI_TEXT.offDone, 5000);
+      ctx.say(on ? AI_TEXT.onDone : AI_TEXT.offDone, on ? 5000 : 8000);
       return true;
     }
     case 'recordings':

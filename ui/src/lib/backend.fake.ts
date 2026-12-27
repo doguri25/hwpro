@@ -1,5 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
-import { BackendError, type AiAt, type AiCancelTarget, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type SecretTest, type WipeDone, type WipePlan } from './backend';
+import { BackendError, type AiAt, type AiCancelTarget, type AiDoc, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type SecretTest, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, Printers } from './export/types';
 import { cellCmdAt, cellSlice, editCell } from './table/cellFake';
 import { behindNote, nextPara } from './edit/textCmds';
@@ -4357,15 +4357,30 @@ export class FakeBackend implements AppBackend {
   /** 다음 `ai_prepare`나 `ai_suggest`를 이 코드로 거절한다(시험 손잡이). 문구는 핵심부 표가 아니라 코드 이름만 싣는다. */
   /** AI를 끈 문서. */
   aiOff = new Set<DocId>();
-  private refuseOff(docId: DocId | undefined): void {
-    if (docId !== undefined && this.aiOff.has(docId)) throw new BackendError({ code: 'AI_OFF', message: '이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기' });
+  /** 모든 문서를 막은 까닭과, 그 뒤에 켠 문서. */
+  aiOffAll: 'AI_OFF_FULL' | 'AI_OFF_UNREAD' | null = null;
+  private aiOn = new Set<DocId>();
+  private whyOff(docId: DocId): ErrorCode | null {
+    return this.aiOff.has(docId) ? 'AI_OFF' : this.aiOn.has(docId) ? null : this.aiOffAll;
   }
-  async aiDoc(docId: DocId, off?: boolean): Promise<{ off: boolean }> {
+  private refuseOff(docId: DocId | undefined): void {
+    const code = docId === undefined ? null : this.whyOff(docId);
+    if (code) throw new BackendError({ code, message: code });
+  }
+  async aiDoc(docId: DocId, off?: boolean): Promise<AiDoc> {
     return this.request('ai_doc', { docId, ...(off === undefined ? {} : { off }) }, docId, () => {
-      if (off === true) this.aiOff.add(docId);
-      if (off === false) this.aiOff.delete(docId);
-      return { off: this.aiOff.has(docId) };
+      if (off !== undefined) {
+        (off ? this.aiOff : this.aiOn).add(docId);
+        (off ? this.aiOn : this.aiOff).delete(docId);
+      }
+      const why = this.whyOff(docId);
+      return { off: why !== null, why };
     });
+  }
+  async aiOffClear(): Promise<void> {
+    this.calls.push({ name: 'ai_off_clear', args: {} });
+    this.aiOff.clear();
+    this.aiOffAll = null;
   }
 
   prepareRejects: ErrorCode[] = [];

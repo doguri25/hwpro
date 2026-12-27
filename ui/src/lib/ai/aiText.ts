@@ -55,11 +55,14 @@ export const AI_TEXT = {
   // ---- 문서마다 AI 끄기 (`/ai 끄기`) ----
   offHint: '이 문서의 글과 녹음을 AI로 보내지 않기',
   onHint: '이 문서에서 다시 AI 쓰기',
-  offDone: '이 문서에서 AI를 껐습니다. 글과 녹음을 AI로 보내지 않습니다. 켜려면 /ai 켜기',
+  offDone: '이 문서에서 AI를 껐습니다. 글도, 이 문서의 녹음 목록에 있는 녹음도 AI로 보내지 않습니다. 켜려면 /ai 켜기',
   onDone: '이 문서에서 다시 AI를 쓸 수 있습니다.',
   isOn: '이 문서에서는 AI를 쓸 수 있습니다. 끄려면 /ai 끄기',
   offUsage: '/ai 끄기나 /ai 켜기로 적어 주세요.',
   offNoDoc: '먼저 문서를 여세요.',
+  offClearAsk: '끈 기록을 비우면 전에 AI를 끈 문서도 모두 풀립니다. 비우려면 Enter를 한 번 더 누르세요.',
+  offCleared: '끈 기록을 비웠습니다. 모든 문서에서 AI를 쓸 수 있으니, 보내면 안 되는 문서는 다시 꺼 주세요.',
+  offClearFailed: '끈 기록을 비우지 못했습니다. 디스크 공간과 권한을 확인하고 다시 해 주세요.',
   offFailed: (off: boolean) => `AI를 ${off ? '끄지' : '켜지'} 못했습니다. 디스크 공간과 권한을 확인하고 다시 해 주세요.`,
   // ---- 보낼 글 보기 ----
   /** 막대의 딱지. 커서가 있는 문단 하나면 그렇게 적는다. */
@@ -143,6 +146,8 @@ export const AI_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   // 보내기 전에 핵심부가 거른 것: 고른 글이 모두 잠겼다.
   PART_LOCKED: '고른 곳은 원본 서식을 지키려고 잠겨 있어 고칠 수 없습니다. 다른 곳을 선택해 주세요.',
   AI_OFF: '이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기',
+  AI_OFF_FULL: 'AI를 끈 기록이 가득 차서 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기',
+  AI_OFF_UNREAD: 'AI를 끈 기록을 읽을 수 없어 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기',
   AI_STALE: AI_TEXT.stale,
   AI_CANCELLED: AI_TEXT.cancelled,
 };
