@@ -16,7 +16,7 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::ErrorCode;
 use bitgeul_core::rec::{store, RecLine, Recorder, SineSource, Transcript};
 use bitgeul_core::secret::MemoryStore;
-use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, EditFixture};
+use bitgeul_core::testkit::{edit_fixture, edit_fixture_hwpx, make_odt_with_content, odt_content_xml, EditFixture};
 use serde_json::{json, Value};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -63,7 +63,12 @@ impl Env {
 
     fn file(&self, name: &str) -> PathBuf {
         let path = self.dir.path().join(name);
-        let bytes = if name.ends_with(".hwp") { edit_fixture(EditFixture::Table) } else { edit_fixture_hwpx(EditFixture::Table) };
+        let bytes = match path.extension().and_then(|e| e.to_str()) {
+            Some("hwp") => edit_fixture(EditFixture::Table),
+            Some("odt") => make_odt_with_content(&odt_content_xml("<text:p>첫 문단</text:p><text:p>둘째 문단</text:p>")),
+            Some("md") => "첫 문단\n\n둘째 문단\n".into(),
+            _ => edit_fixture_hwpx(EditFixture::Table),
+        };
         std::fs::write(&path, bytes).unwrap();
         path
     }
@@ -205,6 +210,89 @@ fn a_new_document_stays_off_through_every_save() {
     e.write(&id, "넷");
     e.core.docs.save_now(&id).unwrap();
     e.open_for_ai(&id);
+}
+
+/// 끈 문서를 저장한 파일은 어느 것이든 꺼진 채다: 다른 곳에 저장해 남은 앞 파일도, 파일 관리자에서 베껴 둔 것도, 그 뒤 원래 것을 더 고쳐도.
+#[test]
+fn every_saved_file_of_an_off_document_stays_off() {
+    for name in ["가.hwp", "가.hwpx", "가.odt", "가.md", "새 문서.hwpx"] {
+        let mut e = env();
+        let path = e.dir.path().join(name);
+        let at = |tag: &str| e.dir.path().join(format!("{tag}-{name}"));
+        let (early, kept, moved, twin) = (at("끈 때"), at("베낌"), at("옮김"), at("쌍둥이"));
+        let id = if name.starts_with('새') {
+            let id = e.new_doc();
+            e.write(&id, "처음");
+            e.core.docs.save_as(&id, &path).unwrap();
+            id
+        } else {
+            let id = e.open(&e.file(name));
+            e.write(&id, "처음");
+            e.core.docs.save_now(&id).unwrap();
+            id
+        };
+        // 끄기만 하고 더 고치지 않은 파일도 그렇다.
+        e.set(&id, true);
+        std::fs::copy(&path, &early).unwrap();
+        e.write(&id, "하나");
+        e.core.docs.save_now(&id).unwrap();
+        std::fs::copy(&path, &kept).unwrap();
+        std::fs::copy(&path, &twin).unwrap();
+        e.core.docs.save_as(&id, &moved).unwrap();
+        for text in ["둘", "셋"] {
+            e.write(&id, text);
+            e.core.docs.save_now(&id).unwrap();
+        }
+        e.close(&id);
+        e.restart();
+        for file in [&path, &early, &kept, &moved] {
+            assert!(e.off(&e.open(file)), "{}", file.display());
+        }
+        // 베낀 것을 고쳐 저장해도 그렇고, 그것이 원래 파일을 풀지도 않는다.
+        let id = e.open(&twin);
+        e.write(&id, "넷");
+        e.core.docs.save_now(&id).unwrap();
+        e.close(&id);
+        e.restart();
+        e.blocked(&e.open(&twin));
+        e.blocked(&e.open(&path));
+        // 켜면 그 문서와 지금 파일이 켜진다. 따로 남은 옛 파일은 꺼진 채다.
+        let id = e.open(&moved);
+        e.set(&id, false);
+        e.open_for_ai(&id);
+        e.write(&id, "다섯");
+        e.core.docs.save_now(&id).unwrap();
+        e.close(&id);
+        e.restart();
+        e.open_for_ai(&e.open(&moved));
+        assert!(e.off(&e.open(&kept)));
+    }
+}
+
+/// 바깥에서 바뀐 파일을 다시 불러오면 녹음도 그 문서를 따라간다: 다시 켜면 앞서 한 녹음도 요약할 수 있다.
+#[test]
+fn recordings_follow_a_reloaded_document() {
+    let e = env();
+    let path = e.file("가.hwpx");
+    let id = e.open(&path);
+    let rec = e.record(&id);
+    e.set(&id, true);
+    let far = env();
+    let theirs = far.file("바깥.hwpx");
+    let other = far.open(&theirs);
+    far.write(&other, "바깥에서");
+    far.core.docs.save_now(&other).unwrap();
+    std::fs::copy(&theirs, &path).unwrap();
+    e.call("doc_reload", json!({ "docId": id })).unwrap();
+    let id = e.settled(id);
+    assert_eq!(e.summarize(&rec, false), Err(ErrorCode::AiOff));
+    e.set(&id, false);
+    e.summarize(&rec, false).unwrap();
+    let of = |id: &str| -> Vec<String> {
+        let list = e.call("rec_list", json!({ "docId": id })).unwrap();
+        list.as_array().unwrap().iter().map(|r| r["recId"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(of(&id), [rec]);
 }
 
 /// 저장하는 동안에도 틈이 없다: 번호가 바뀌는 사이에 물어도 늘 꺼져 있다.

@@ -827,9 +827,18 @@ fn apply_outcome(
         _ => None,
     };
     let state = outcome.state();
+    // AI를 끈 문서면 방금 쓴 파일도 끈다. 지문(`expect`)을 적는 일과 한 잠금 안이라, 그사이 끄더라도 이 파일이 빠지지 않는다.
+    let written = match &outcome {
+        SaveOutcome::Saved { stamp, .. } => Some(archive_id(&stamp.sha256)),
+        _ => None,
+    };
+    let key = {
+        let g = doc.lock();
+        if g.new_doc { g.rec_key.clone() } else { g.archive.as_ref().map(|i| i.id.clone()) }
+    };
     // 이름 정하기(이름 없는 문서의 다른 곳에 저장)가 성공했을 때 지울 옛 이름 없는 파일.
     let mut left_untitled: Option<Removal> = None;
-    ticket.finish(|g| match outcome {
+    let finish = || ticket.finish(|g| match outcome {
         SaveOutcome::Saved { stamp, revision, history } => {
             g.expect = Some(stamp);
             // 덧붙이기가 성공했으면 기록 수는 저장 스레드가 잠금 안에서 줄을 다시 읽은 값이다(같은 번호를 두 탭이
@@ -887,6 +896,10 @@ fn apply_outcome(
             }
         }
     });
+    match (written, key) {
+        (Some(file), Some(key)) => crate::ai::off::carry(&ctx.cfg.data_dir, Some(&key), || vec![file], finish),
+        _ => finish(),
+    }
     // 잠금 밖에서, 우리 파일일 때만 지운다(누가 바꿔 놓았으면 남긴다). 저장 스레드는 하나라 앞선 저장은 모두 끝났다.
     if let Some(r) = left_untitled {
         untitled::remove_ours(&r);

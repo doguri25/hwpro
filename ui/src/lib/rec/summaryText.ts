@@ -55,8 +55,9 @@ const SUMMARY_ERROR_TEXT: Partial<Record<ErrorCode, string>> = {
   NO_TRANSCRIPT: SUMMARY_TEXT.noTranscript,
   REC_BUSY: SUMMARY_TEXT.stopFirst,
   AI_TOO_LONG: '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.',
-  // 녹음은 다른 문서를 보면서도 열 수 있다.
-  AI_OFF: '이 녹음을 한 문서에서 AI를 껐습니다. 요약하려면 그 문서에서 /ai 켜기',
+  // 녹음은 다른 문서를 보면서도 열 수 있다. 닫은 사이 바깥에서 바뀐 문서의 녹음과 문서 번호가 없는 녹음은 어느 문서의 것인지 모른다.
+  AI_OFF:
+    'AI를 끈 문서의 녹음이거나 어느 문서의 것인지 알 수 없어 요약하지 않습니다. 그 문서가 있으면 /ai 켜기를 치고 다시 요약해 주세요. 녹음은 그대로입니다.',
 };
 
 export function summaryErrorText(code: ErrorCode, message: string): string {

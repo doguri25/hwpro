@@ -152,7 +152,10 @@ describe('SummarySession', () => {
       ['NO_TRANSCRIPT', '받아 적은 글이 없어 요약할 수 없습니다. 음성 모델을 받은 뒤 다시 녹음해 주세요.'],
       ['REC_BUSY', '녹음을 멈춘 뒤에 요약할 수 있습니다.'],
       ['AI_TOO_LONG', '받아 적은 글이 너무 길어 한 번에 요약할 수 없습니다.'],
-      ['AI_OFF', '이 녹음을 한 문서에서 AI를 껐습니다. 요약하려면 그 문서에서 /ai 켜기'],
+      [
+        'AI_OFF',
+        'AI를 끈 문서의 녹음이거나 어느 문서의 것인지 알 수 없어 요약하지 않습니다. 그 문서가 있으면 /ai 켜기를 치고 다시 요약해 주세요. 녹음은 그대로입니다.',
+      ],
     ];
     for (const [code, text] of want) {
       s.backend.summaryRejects.push(code as never);

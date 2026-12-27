@@ -934,7 +934,7 @@ impl DocManager {
         // 새 파일이 열리는지 먼저 본다. 열리지 않으면 지금 문서를 그대로 두고 그 까닭을 돌려준다.
         // 확인한 바이트를 그대로 연다(다시 읽으면 그 틈에 또 바뀔 수 있다).
         let read = self.check_new_file(&location.canonical)?;
-        self.carry_ai_off(id, &h.save, &read.bytes);
+        let (was, now) = self.carry_ai_off(id, &h.save, &read.bytes);
         #[cfg(any(test, feature = "testkit"))]
         if let Some(hook) = self.reload_gap_hook.lock().unwrap_or_else(|e| e.into_inner()).take() {
             hook(self);
@@ -947,16 +947,21 @@ impl DocManager {
         old.wait_until(CLOSE_WAIT, |g| g.finished);
         let summary = self.start_reopened(id, &new_shared, &new_save, Source::Read(read))?;
         self.preview.drop_doc(id);
+        // 같은 문서를 이어서 보는 것이니 녹음도 따라온다. 끔은 위에서 먼저 옮겨 적었다.
+        if let Some(was) = was.filter(|was| *was != now) {
+            crate::rec::store::relink(&self.ctx.cfg.data_dir, &was, &now);
+        }
         Ok(summary)
     }
 
-    /// AI를 끈 문서의 글이 `bytes`인 파일로도 놓인다: 그 파일도 끈다.
-    fn carry_ai_off(&self, id: &str, doc: &SaveDoc, bytes: &[u8]) {
+    /// AI를 끈 문서의 글이 `bytes`인 파일로도 놓인다: 그 파일도 끈다. 문서 번호와 그 파일을 열면 받을 번호를 돌려준다.
+    fn carry_ai_off(&self, id: &str, doc: &SaveDoc, bytes: &[u8]) -> (Option<crate::archive::ArchiveId>, crate::archive::ArchiveId) {
         use sha2::{Digest, Sha256};
-        let old = self.ctx.rec_key(id, doc);
-        crate::ai::off::carry(&self.ctx.cfg.data_dir, old.as_deref(), || {
-            self.ctx.archive_info(Sha256::digest(bytes).into()).0.id
-        });
+        let sha: [u8; 32] = Sha256::digest(bytes).into();
+        let (old, new) = (self.ctx.rec_key(id, doc), self.ctx.archive_info(sha).0.id);
+        let both = || vec![new.clone(), crate::archive::archive_id(&sha)];
+        crate::ai::off::carry(&self.ctx.cfg.data_dir, old.as_deref(), both, || {});
+        (old, new)
     }
 
     /// 새 파일을 읽고 열어 본다. 다른 스레드에서 하고 한도만큼만 기다린다(답이 없는 드라이브가 문서를 붙들지 않게).
@@ -1324,7 +1329,11 @@ impl DocManager {
     /// 이 문서의 AI를 끄거나 켠다. 문서는 바뀌지 않는다. 아직 여는 중이면 `NotReady`, 적지 못하면 `WriteFailed`.
     pub fn set_ai_off(&self, id: &str, off: bool) -> Result<(), ErrorCode> {
         let h = self.handle(id, None)?;
-        crate::ai::off::set(&self.ctx.cfg.data_dir, off, || self.ctx.rec_key(id, &h.save))
+        crate::ai::off::set(&self.ctx.cfg.data_dir, off, || {
+            let doc = self.ctx.rec_key(id, &h.save)?;
+            let file = h.save.lock().expect.as_ref().map(|e| crate::archive::archive_id(&e.sha256));
+            Some(file.into_iter().filter(|f| *f != doc).chain([doc.clone()]).collect())
+        })
     }
 
     /// 받은 원본 파일의 수정 시각(ms)과 크기. 없으면 `None`.
