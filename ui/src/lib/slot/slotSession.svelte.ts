@@ -7,7 +7,7 @@ import type { DocId, SlotAt, TextPos } from '../protocol';
 
 /** 이 세션이 쓰는 백엔드 몫. */
 export interface SlotBackend {
-  docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean): Promise<SlotAt | null>;
+  docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean, enter: boolean): Promise<SlotAt | null>;
 }
 
 export interface SlotHost {
@@ -107,11 +107,11 @@ export class SlotSession {
   private async find(docId: DocId, ed: SlotEditor, here: TextPos | null, back: boolean): Promise<SlotAt | null> {
     const inCell = inTableCell(ed.turnSpot.caret);
     const blank = async () => {
-      const to = await this.backend.docSlot(docId, here, 1, true);
+      const to = await this.backend.docSlot(docId, here, 1, true, true);
       return to && to.ready > 0 && !(inCell && (to.wrapped || to.skips)) ? to : null;
     };
-    if (!here) return (await blank()) ?? this.backend.docSlot(docId, null, 1, false);
-    const to = await this.backend.docSlot(docId, here, back ? -1 : 1, false);
+    if (!here) return (await blank()) ?? this.backend.docSlot(docId, null, 1, false, true);
+    const to = await this.backend.docSlot(docId, here, back ? -1 : 1, false, true);
     return to || back || this.begun.has(docId) ? to : blank();
   }
 
@@ -123,7 +123,7 @@ export class SlotSession {
     let to: SlotAt | null | undefined;
     await ed.inTurn(
       async (here) => {
-        to = await this.backend.docSlot(docId, ed.unplaced || inMargin(ed) ? null : here, 1, true);
+        to = await this.backend.docSlot(docId, ed.unplaced || inMargin(ed) ? null : here, 1, true, true);
       },
       () => {
         this.host.unhint(docId);
@@ -143,7 +143,7 @@ export class SlotSession {
   }
 
   private async count(docId: DocId): Promise<number> {
-    return (await this.backend.docSlot(docId, null, 1, true).catch(() => null))?.left ?? 0;
+    return (await this.backend.docSlot(docId, null, 1, true, false).catch(() => null))?.left ?? 0;
   }
 
   private note(docId: DocId, n: number): void {

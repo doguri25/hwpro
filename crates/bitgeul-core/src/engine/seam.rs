@@ -136,6 +136,11 @@ impl Seam {
         Some(Seam { at: from.clone(), ahead, raw, shape: p.char_shape_id_at(a).filter(|_| a < p.char_offsets.len()), used })
     }
 
+    /// `control`의 틀이 넣을 글보다 앞에서 시작했는가.
+    pub(super) fn passed(&self, control: usize) -> bool {
+        self.ahead.get(control).0
+    }
+
     /// 여기에 넣는 글이 들 누름틀(컨트롤 순번).
     pub(crate) fn home(&self, p: &Paragraph) -> Option<usize> {
         let at = self.at.offset as usize;
@@ -254,11 +259,15 @@ impl EditJournal {
         self.seam.as_deref().filter(|s| s.at == *at)
     }
 
+    /// 커서가 `at`(`after`가 있으면 그 각주의 번호 뒤)에 있을 때, 적어 둔 자리가 커서와 같은 쪽이면 그것.
+    pub(super) fn seam_kept(&self, core: &DocumentCore, at: &TextPos, after: Option<u32>) -> Option<&Seam> {
+        self.seam_at(at).filter(|s| s.beside(core, after))
+    }
+
     /// 커서가 `at`(`after`가 있으면 그 각주의 번호 뒤)에 있을 때 넣을 글의 자리. 적어 둔 자리가 커서와 같은 쪽이면 그것이고, 아니면 번호와 틀이
     /// 모인 자리에서 고른 곳이다(`gap.rs`). 둘 다 아니면 `None`이고 rhwp의 넣기에 맡긴다.
     pub(crate) fn seam_for(&self, core: &DocumentCore, at: &TextPos, after: Option<u32>) -> Option<Seam> {
-        let kept = self.seam_at(at).filter(|s| s.beside(core, after));
-        kept.cloned().or_else(|| gap::landing(core, at, after))
+        self.seam_kept(core, at, after).cloned().or_else(|| gap::landing(core, at, after))
     }
 
     /// 다시 하는 요청이 처음 할 때 이어 넣던 자리에서 시작한다.

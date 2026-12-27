@@ -478,6 +478,22 @@ describe('/채울곳', () => {
     expect(s.notice()).toBe(SLOT_TEXT.held(1));
   });
 
+  test('커서를 옮기는 물음만 옮긴다고 알린다', async () => {
+    const s = await open();
+    const told = () => [...new Set(s.fake.calls.splice(0).filter((c) => c.name === 'doc_slot').map((c) => (c.args as { enter: boolean }).enter))];
+    expect(told()).toEqual([false]);
+    tab(s);
+    await s.calm();
+    expect(told()).toEqual([true]);
+    type(s.ta(), '홍길동');
+    await s.calm();
+    await s.flush(700);
+    await s.calm();
+    expect(told()).toEqual([false]);
+    await run(s, '/채울곳');
+    expect(told()).toEqual([true]);
+  });
+
   test('남은 수는 고치기가 그치면 다시 세고, 되돌리면 다시 는다', async () => {
     const s = await open({ team: '교무부' });
     const value = async () => {
@@ -507,7 +523,7 @@ describe('/채울곳', () => {
 
 test('가짜 뒤끝은 핵심부처럼 답한다', async () => {
   const s = await open({ team: '교무부' });
-  const ask = (from: TextPos | null, dir: 1 | -1, empty: boolean) => s.fake.docSlot(s.a, from, dir, empty);
+  const ask = (from: TextPos | null, dir: 1 | -1, empty: boolean) => s.fake.docSlot(s.a, from, dir, empty, false);
   const brief = (a: SlotAt | null) => a && [a.index, a.moved, a.filled, a.left, a.total, a.start.offset, a.end.offset];
   const way = (a: SlotAt | null) => a && [a.index, a.wrapped, a.skips];
   expect(brief(await ask(null, 1, true))).toEqual([1, true, false, 2, 3, 0, 0]);

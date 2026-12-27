@@ -122,6 +122,15 @@ fn skips(core: &DocumentCore, from: &TextPos, to: &TextPos) -> bool {
 }
 
 impl DocEngine {
+    /// [`DocEngine::slot_from`]의 답으로 커서를 옮기겠다는 물음. 옮겨 가면 앞서 덮어쓰던 글의 자리를 잊는다: 거기에 친 글은 채울 곳에 든다.
+    pub fn slot_to(&mut self, from: Option<&TextPos>, back: bool, empty: bool) -> Result<Option<SlotAt>, EngineError> {
+        let to = self.slot_from(from, back, empty)?;
+        if to.as_ref().is_some_and(|x| x.moved) {
+            self.journal.forget_seam();
+        }
+        Ok(to)
+    }
+
     /// `from`에서 `back`이면 앞, 아니면 뒤의 채울 곳. `from`이 없으면 문서의 처음(`back`이면 끝)이다.
     ///
     /// - `empty`면 빈 곳만 보고, 끝까지 없으면 처음부터 다시 찾는다. 남은 것이 지금은 칠 수 없는 빈 곳뿐이면(`SlotAt::ready`가 0) 그것을 주되
@@ -143,21 +152,34 @@ impl DocEngine {
         let found = match from {
             None if empty => ends(&|x| x.ready).map(go).or_else(held),
             None => ends(&Stop::opens).map(go),
-            Some(at) if empty => {
-                let here = order_of(core, at)?;
-                let past = |x: &Stop| x.ready && if back { x.order < here } else { x.order > here };
-                let around = || ends(&|x| x.ready).map(|i| (i, all[i].at != *at, true));
-                ends(&past).map(go).or_else(around).or_else(held)
-            }
             Some(at) => {
-                let home = slot::reaches(core, at).then(|| slot::slot_at(para_at(core, at).ok()?, at.offset)).flatten();
+                let here = order_of(core, at)?;
+                let p = para_at(core, at)?;
+                let seam = self.journal.seam_kept(core, at, None);
+                let home = seam.map_or_else(|| slot::slot_at(p, at.offset), |s| s.home(p)).filter(|_| slot::reaches(core, at));
+                // 틀에 맞붙은 글을 덮어쓰는 중이면 커서는 틀 밖이다. 그 자리에서 시작하는 틀도 앞이나 뒤에 있다.
+                let outside = seam.filter(|_| home.is_none());
+                let beyond = |x: &Stop| match outside {
+                    Some(seam) if x.order == here => seam.passed(x.slot) == back,
+                    _ if back => x.order < here,
+                    _ => x.order > here,
+                };
                 let start = TextPos { offset: 0, ..at.clone() };
-                let now = home.and_then(|slot| all.iter().position(|x| x.slot == slot && TextPos { offset: 0, ..x.at.clone() } == start));
-                now.map(|now| {
+                let mine = |x: &Stop| TextPos { offset: 0, ..x.at.clone() } == start;
+                let now = home.and_then(|slot| all.iter().position(|x| x.slot == slot && mine(x)));
+                if empty {
+                    let around = || ends(&|x| x.ready).map(|i| (i, now != Some(i), true));
+                    ends(&|x| x.ready && beyond(x)).map(go).or_else(around).or_else(held)
+                } else if let Some(now) = now {
                     let opens = |i: &usize| all[*i].opens();
                     let next = if back { (0..now).rev().find(opens) } else { (now + 1..all.len()).find(opens) };
-                    next.map_or((now, false, false), go)
-                })
+                    Some(next.map_or((now, false, false), go))
+                } else {
+                    // 그쪽으로 더 없으면 맞붙은 틀을 준다.
+                    let beside = |x: &Stop| mine(x) && x.at.offset <= at.offset && at.offset <= x.end;
+                    let beside = outside.and_then(|_| all.iter().position(beside));
+                    beside.map(|now| ends(&|x| x.opens() && beyond(x)).map_or((now, false, false), go))
+                }
             }
         };
         let left = all.iter().filter(|x| x.is_empty()).count() as u32;

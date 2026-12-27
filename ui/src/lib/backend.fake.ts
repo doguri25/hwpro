@@ -3597,8 +3597,8 @@ export class FakeBackend implements AppBackend {
   }
   private slotsOf = new Map<DocId, { at: TextPos; after: number; guide: string }[]>();
 
-  async docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean): Promise<SlotAt | null> {
-    return this.request('doc_slot', { docId, from, dir, empty }, docId, (_e, m) => {
+  async docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean, enter: boolean): Promise<SlotAt | null> {
+    return this.request('doc_slot', { docId, from, dir, empty, enter }, docId, (_e, m) => {
       const order = (p: TextPos) => [p.para, ...(p.cell.length > 0 ? [0, p.cell[0].control, p.cell[0].cell, p.offset] : [p.offset])];
       const less = (a: TextPos, b: TextPos) => {
         const [x, y] = [order(a), order(b)];

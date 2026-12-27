@@ -634,9 +634,10 @@ export interface Backend {
   docMemos(docId: DocId): Promise<DocMemos>;
   /**
    * `from`(없으면 문서의 처음)에서 다음(1)·앞(-1) 채울 곳. `empty`면 빈 곳만 찾고(끝까지 없으면 처음부터 다시), 아니면 `from`이 채울 곳의
-   * 안일 때만 답한다. 없으면 null. 문서를 바꾸지 않는다.
+   * 안일 때만 답한다. 없으면 null. 문서를 바꾸지 않는다. `enter`면 답한 곳(`moved`)으로 커서를 옮긴다는 뜻이다: 틀에 맞붙은 글을 덮어쓰던
+   * 자리를 잊어, 이어 친 글이 그 틀에 든다. 묻기만 하면(남은 수 세기) 거짓이다.
    */
-  docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean): Promise<SlotAt | null>;
+  docSlot(docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean, enter: boolean): Promise<SlotAt | null>;
   /** 쪽 `page`의 `x`,`y`(쪽 px)에 보이는 링크. 없으면 null. */
   docLinkAt(docId: DocId, page: number, x: number, y: number): Promise<LinkAt | null>;
   // ---- M3c 그림 넣기 ----

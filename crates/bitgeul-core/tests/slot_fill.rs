@@ -610,6 +610,47 @@ fn overwriting_beside_a_slot_stays_outside() {
     }
 }
 
+/// 덮어쓴 뒤 Tab이나 `/채울곳`으로 그 틀에 들면 이어 친 글은 틀에 든다. 가지 않고 이어 친 글은 틀 밖에 있다.
+#[test]
+fn a_slot_entered_after_overwriting_beside_it_takes_the_text() {
+    for how in 0..3 {
+        share(how, 3, |o, p, form| {
+            let (s, _) = first(form);
+            let ask = |e: &DocEngine, o: usize, back, empty| e.slot_from(Some(&at(p, o)), back, empty).expect("채울 곳").map(|x| (x.start.offset as usize, x.moved));
+            if s > 0 {
+                for empty in [false, true] {
+                    let mut e = open(o);
+                    overwrite(&mut e, p, 0, s, "이름은", how);
+                    assert_eq!(e.slot_to(Some(&at(p, 3)), false, empty).expect("채울 곳").map(|x| (x.start, x.moved)), Some((at(p, 3), true)), "가기");
+                    assert_eq!(ask(&e, 3, false, empty), Some((3, false)), "이제 틀 안이다");
+                    e.apply(&[insert(p, 3, "홍")], 9_000).expect("치기");
+                    there_and_back(&mut e, o, p, &(format!("이름은홍{}", form.2), vec!["홍".into()]));
+                }
+                // 묻기만 하면 이어 치던 자리가 그대로다.
+                let mut e = open(o);
+                overwrite(&mut e, p, 0, s, "이름은", how);
+                assert_eq!(ask(&e, 3, false, false), Some((3, true)), "묻기");
+                e.slot_from(None, false, true).expect("남은 수");
+                e.apply(&[insert(p, 3, "표")], 9_000).expect("이어 치기");
+                there_and_back(&mut e, o, p, &(format!("이름은표{}", form.2), vec![String::new()]));
+            }
+            // 틀 뒤의 글을 골라 지운 자리에서는 그 틀이 앞에 있다. 뒤에 더 없으면 지금처럼 그대로 둔다.
+            if !form.2.is_empty() {
+                let mut e = open(o);
+                e.apply(&[delete(p, s, s + 3), insert(p, s, "")], 0).expect("골라 지우기");
+                assert_eq!(e.slot_to(Some(&at(p, s)), false, false).expect("채울 곳").map(|x| x.moved), Some(false), "뒤");
+                e.apply(&[insert(p, s, "님")], 2_000).expect("이어 치기");
+                assert_eq!(seen(e.core_for_test(), p), (format!("{}님", form.0), vec![String::new()]), "그대로 틀 밖");
+                let mut e = open(o);
+                e.apply(&[delete(p, s, s + 3), insert(p, s, "")], 0).expect("골라 지우기");
+                assert_eq!(e.slot_to(Some(&at(p, s)), true, false).expect("채울 곳").map(|x| (x.start, x.moved)), Some((at(p, s), true)), "앞");
+                e.apply(&[insert(p, s, "홍")], 2_000).expect("치기");
+                there_and_back(&mut e, o, p, &(format!("{}홍", form.0), vec!["홍".into()]));
+            }
+        });
+    }
+}
+
 /// 각주 번호와 틀이 한 자리에 모여도 덮어쓴 글은 지운 글이 있던 자리에 든다: 번호와 틀 사이, 틀과 번호의 뒤, 번호 뒤의 틀 안. 고른 글을
 /// 지운 커서는 번호 뒤라고 답한다(그래서 이어 누른 Backspace는 번호를 지운다). 본문에서는 rhwp가 이런 자리의 글을 지우지 못해 막힌다.
 #[test]

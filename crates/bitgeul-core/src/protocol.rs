@@ -2348,6 +2348,8 @@ pub struct SlotArgs {
     pub dir: i8,
     /// 빈 곳만 찾는다(끝까지 없으면 처음부터 다시). 아니면 `from`이 채울 곳 안일 때만 답한다.
     pub empty: bool,
+    /// 답한 곳으로 커서를 옮긴다. 묻기만 하면(남은 수 세기) 앞서 덮어쓰던 글의 자리를 그대로 둔다.
+    pub enter: bool,
 }
 
 /// `doc_text`의 인자.

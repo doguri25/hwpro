@@ -162,7 +162,7 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             if !matches!(a.dir, 1 | -1) {
                 return Err(CmdError::new(ErrorCode::BadArgs));
             }
-            json(&core.docs.slot(&a.doc_id, a.from, a.dir < 0, a.empty).map_err(CmdError::new)?)
+            json(&core.docs.slot(&a.doc_id, a.from, a.dir < 0, a.empty, a.enter).map_err(CmdError::new)?)
         }
         "doc_text" => {
             let a: RangeArgs = parse(args)?;

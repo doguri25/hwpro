@@ -170,6 +170,66 @@ fn an_answer_tells_what_a_tab_would_leave_behind() {
     }
 }
 
+/// 빈 틀에 맞붙은 이름표를 덮어쓴 커서는 틀 밖에 있다. Tab은 그 틀부터 가고, 간 곳에 친 글은 틀 안에 든다.
+#[test]
+fn a_slot_beside_an_overwritten_label_is_the_next_stop() {
+    let labelled = |hwpx| {
+        let mut doc = DocumentCore::from_bytes(&form_fixture(hwpx)).expect("열기");
+        doc.insert_text_in_cell_by_path(0, 1, &[(0, 5, 0)], 0, "부서: ").expect("이름표");
+        put_slot(&mut doc, &cell(1, 5, 4), "부서를 적으세요", "부서를 적으세요");
+        both(doc)
+    };
+    let text = |e: &DocEngine, p: &TextPos| paragraph_of(e.core_for_test(), p).text.clone();
+    let save = |e: &mut DocEngine| {
+        let snap = e.export_for_save().expect("내보내기");
+        let out = snap.merged().expect("병합");
+        snap.check(&out).expect("검증");
+        out
+    };
+    // (이름표의 처음, 이름표의 길이, 앞의 채울 곳, 뒤의 채울 곳, 틀을 채운 글)
+    let spots = [
+        (cell(1, 5, 0), 4, cell(1, 3, 0), Some(body(3, 4)), "이름은홍길동"),
+        (body(3, 0), 4, cell(1, 5, 4), None, "이름은홍길동까지"),
+    ];
+    for (at0, len, before, after, want) in spots {
+        for how in 0..2 {
+            for mut e in labelled(false).into_iter().chain(labelled(true)) {
+                let was = save(&mut e);
+                let cut = EditCmd::DeleteRange { from: at0.clone(), to: at(&at0, len) };
+                let put = |o, text: &str| EditCmd::InsertText { at: at(&at0, o), text: text.into() };
+                if how == 0 {
+                    e.apply(&[cut, put(0, "이름은")], 0).expect("덮어쓰기");
+                } else {
+                    e.apply(&[cut, put(0, "")], 0).expect("지우기");
+                    e.compose(&at0, "이").expect("조합");
+                    e.apply(&[put(0, "이름은")], 10).expect("확정");
+                }
+                let here = at(&at0, 3);
+                // 남은 수를 세는 물음은 덮어쓰던 자리를 잊지 않는다.
+                ask(&e, None, false, true).expect("남은 빈 곳");
+                let go = |e: &mut DocEngine, from: &TextPos, back, empty| e.slot_to(Some(from), back, empty).expect("채울 곳").map(|x| (x.start, x.moved));
+                assert_eq!(ask(&e, Some(&here), true, false).map(|x| (x.start, x.moved)), Some((before.clone(), true)), "앞");
+                assert_eq!(go(&mut e, &here, false, false), Some((here.clone(), true)), "바로 옆의 틀");
+                // 거기서 다시 옮겼다가 돌아와도 틀 안이다.
+                let next = after.clone().map_or((here.clone(), false), |p| (p, true));
+                assert_eq!(go(&mut e, &here, false, false), Some(next), "그다음");
+                if let Some(p) = &after {
+                    assert_eq!(go(&mut e, p, true, false), Some((here.clone(), true)), "돌아오기");
+                }
+                e.apply(&[put(3, "홍길동")], 5_000).expect("채우기");
+                assert_eq!(text(&e, &at0), want);
+                let there = ask(&e, Some(&here), false, false).filter(|x| !x.moved).or_else(|| ask(&e, after.as_ref(), true, false)).expect("채운 곳");
+                assert_eq!((there.start, there.end.offset, there.filled), (here.clone(), 6, true));
+                let full = save(&mut e);
+                let n = (0..9).take_while(|_| e.undo(9_000_000).expect("되돌리기").is_some()).count();
+                assert!(save(&mut e) == was, "되돌린 저장본");
+                (0..n).for_each(|_| drop(e.redo(9_000_000).expect("다시 하기")));
+                assert_eq!(text(&DocEngine::open(&save(&mut e)).expect("열기"), &at0), text(&DocEngine::open(&full).expect("열기"), &at0));
+            }
+        }
+    }
+}
+
 /// 글상자와 겹친 표까지 문서 차례로 돌고, 커서가 갈 수 없는 곳과 화면에 보이지 않는 틀은 지난다.
 #[test]
 fn boxes_and_tables_inside_are_walked_and_hidden_slots_are_not() {
@@ -258,15 +318,15 @@ fn the_command_answers_and_refuses() {
     let id = dispatch(&core, "doc_open_path", json!({ "path": "form.hwpx" })).expect("열기")["docId"].as_str().expect("번호").to_string();
     core.docs.wait_settled(&id, Duration::from_secs(60)).expect("다 열림");
     let ask = |args: Value| dispatch(&core, "doc_slot", args);
-    let v = ask(json!({ "docId": id, "from": null, "dir": 1, "empty": true })).expect("답");
+    let v = ask(json!({ "docId": id, "from": null, "dir": 1, "empty": true, "enter": false })).expect("답");
     let want = json!({ "start": cell(1, 1, 0), "end": cell(1, 1, 0), "moved": true, "guide": "이름을 적으세요", "filled": false, "index": 1, "total": 3, "left": 3, "ready": 3, "wrapped": false, "skips": false });
     assert_eq!(v, want);
-    assert_eq!(ask(json!({ "docId": id, "from": body(0, 0), "dir": -1, "empty": false })).expect("답"), Value::Null);
+    assert_eq!(ask(json!({ "docId": id, "from": body(0, 0), "dir": -1, "empty": false, "enter": true })).expect("답"), Value::Null);
     for (args, code) in [
-        (json!({ "docId": id, "from": null, "dir": 0, "empty": true }), ErrorCode::BadArgs),
-        (json!({ "docId": id, "from": null, "dir": 2, "empty": true }), ErrorCode::BadArgs),
-        (json!({ "docId": id, "from": body(99, 0), "dir": 1, "empty": true }), ErrorCode::BadPosition),
-        (json!({ "docId": id, "from": body(0, 99), "dir": 1, "empty": false }), ErrorCode::BadPosition),
+        (json!({ "docId": id, "from": null, "dir": 0, "empty": true, "enter": false }), ErrorCode::BadArgs),
+        (json!({ "docId": id, "from": null, "dir": 2, "empty": true, "enter": false }), ErrorCode::BadArgs),
+        (json!({ "docId": id, "from": body(99, 0), "dir": 1, "empty": true, "enter": false }), ErrorCode::BadPosition),
+        (json!({ "docId": id, "from": body(0, 99), "dir": 1, "empty": false, "enter": true }), ErrorCode::BadPosition),
     ] {
         assert_eq!(ask(args.clone()).unwrap_err().code, code, "{args}");
     }
@@ -313,9 +373,13 @@ fn filled_slots_side_by_side_are_two_stops() {
     let a = cell(1, 5, 0);
     put_slot(&mut doc, &a, "성", "홍");
     put_slot(&mut doc, &at(&a, 1), "이름", "길동");
-    for e in both(doc) {
+    for mut e in both(doc) {
         let spans: Vec<_> = tour(&e, false).into_iter().map(|x| (x.start, x.end)).collect();
         assert_eq!(spans[2..4], [(a.clone(), at(&a, 1)), (at(&a, 1), at(&a, 3))]);
         assert_eq!(ask(&e, Some(&body(3, 4)), true, false).map(|x| x.start), Some(at(&a, 1)));
+        // 뒤 틀의 값을 골라 지우고 이어 치려는 커서는 뒤 틀에 있다.
+        let here = at(&a, 1);
+        e.apply(&[EditCmd::DeleteRange { from: here.clone(), to: at(&a, 3) }, EditCmd::InsertText { at: here.clone(), text: String::new() }], 0).expect("지우기");
+        assert_eq!([false, true].map(|back| ask(&e, Some(&here), back, false).map(|x| x.start)), [Some(body(3, 4)), Some(a.clone())]);
     }
 }
