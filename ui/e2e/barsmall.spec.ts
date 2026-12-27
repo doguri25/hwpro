@@ -93,12 +93,44 @@ test('the first key after scrolling away from the pressed place brings the caret
   await expect(page.locator('.slot[data-page="0"] svg text').filter({ hasText: /^Z$/ })).toBeAttached();
 });
 
+for (const how of ['the input method commits first', 'the press commits'] as const)
+  test(`pressing another page while composing puts the caret there and the view stays (${how})`, async ({ page, request, theme }) => {
+    // 답이 느린 문서에서는 조합하던 글이 종이에 그려지지 않아 다른 길로 간다: 붐비는 기계에서도 빠른 것으로 재게 한다.
+    await page.addInitScript(() => {
+      const now = performance.now.bind(performance);
+      performance.now = () => now() / 20;
+    });
+    await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `press-composing-${how.length}-${theme}`));
+    const current = page.locator('.stage .glyph:not(.vertical)');
+    const p = await pagePoint(page, { x: 200, y: 200 });
+    const placed = page.waitForResponse(/\/cmd\/doc_hit$/);
+    await page.mouse.click(p.x, p.y);
+    await placed;
+    const cdp = await page.context().newCDPSession(page);
+    for (const text of ['ㅎ', '하', '핳']) await cdp.send('Input.imeSetComposition', { text, selectionStart: 1, selectionEnd: 1 });
+    await expect(page.locator('.slot[data-page="0"] svg text').filter({ hasText: /^핳$/ })).toBeAttached();
+    await expect(page.locator('.overlay .preview')).toHaveCount(0);
+    await page.mouse.wheel(0, 2600);
+    await expect(current).toHaveText(/^3\/4$/);
+    const top = () => page.evaluate(() => document.querySelector('.scroller:not(.hidden)')!.scrollTop);
+    const was = await top();
+    if (how === 'the input method commits first') await cdp.send('Input.insertText', { text: '핳' });
+    const hit = page.waitForResponse(/\/cmd\/doc_hit$/);
+    await page.mouse.click(p.x, p.y);
+    await hit;
+    await page.keyboard.type('Z');
+    await expect(page.locator('.slot[data-page="2"] svg text').filter({ hasText: /^Z$/ })).toBeAttached();
+    expect(await top()).toBe(was);
+    await expect(current).toHaveText(/^3\/4$/);
+  });
+
 test('a page that went away and came back is painted', async ({ page, request, theme }) => {
   await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `page-again-${theme}`));
   const added = page.locator('.slot[data-page="4"]');
   await page.keyboard.press('Control+End');
   await page.keyboard.press('Control+Enter');
   await expect(added.locator('svg')).toBeAttached();
+  await expect(page.locator('.overlay .caret')).toBeInViewport();
   // 보고 있는 쪽을 가장 먼저 다시 묻는다: 되돌려 없어진 쪽을 물어 거절된다.
   await page.locator('.scroller:not(.hidden)').hover();
   await page.mouse.wheel(0, 5000);

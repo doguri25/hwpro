@@ -112,14 +112,35 @@ export const lands = (i: Intent): boolean => i.kind === 'turn' && i.lands === tr
 export const picks = (i: Intent): boolean => ['extendTo', 'selectAll', 'turn'].includes(i.kind) || ((i.kind === 'move' || i.kind === 'place') && i.extend);
 /** 지금 자리에 하는 입력이 아닌 의도. */
 const NOT_INPUT: ReadonlySet<Intent['kind']> = new Set(['probe', 'remember', 'batch', 'tidy', 'turn']);
+/** 커서 자리에 하는 일이 아닌 의도(누르기, 물음, 커서를 두는 사진 넣기). `turn`은 그 안에서 넣는 의도를 본다. */
+const aside = (i: Intent): boolean => ['place', 'extendTo', 'turn', 'probe', 'remember', 'tidy'].includes(i.kind) || (i.kind === 'batch' && !!i.stay);
 
 export class IntentQueue {
   private items: Intent[] = [];
   private flying: Intent | null = null;
   /** 앞에 세우는 중이면 다음 의도가 설 자리(`front`), 아니면 -1. */
   private frontAt = -1;
+  /**
+   * 커서 자리에 마지막으로 한 일이 조합하던 글을 그대로 끝맺은 것이다(확정이나 취소). 새로 친 것이 아니다: 누르기나 창 떠나기에
+   * 입력기가 스스로 한 것일 수 있어, 사람이 넘겨 둔 화면이 따라가지 않는다(`DocView`).
+   */
+  settled = false;
+  /** 마지막으로 조합하던 글. 그 뒤에 다른 일을 했으면 ''. */
+  private composed = '';
+
+  private note(i: Intent): void {
+    if (aside(i)) return;
+    if (i.kind === 'compose') {
+      if (i.text !== '') this.composed = i.text;
+      this.settled = i.text === '' && this.composed !== '';
+      return;
+    }
+    this.settled = i.kind === 'type' && (!!i.later || (this.composed !== '' && i.text === this.composed));
+    this.composed = '';
+  }
 
   push(i: Intent): void {
+    this.note(i);
     if (this.frontAt >= 0) {
       this.items.splice(this.frontAt++, 0, i);
       return;

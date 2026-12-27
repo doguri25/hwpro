@@ -504,6 +504,11 @@ test('고른 칸에서 여러 쪽 떨어진 곳을 보며 모양을 거듭 주�
   await s.calm(8);
   paste('줄\n'.repeat(120))(s);
   await s.calm(8);
+  // 붙인 글의 끝을 따라간 화면을 표로 되돌린다.
+  expect(s.view().scrollTop).toBeGreaterThan(1000);
+  s.view().scrollTop = 0;
+  s.view().dispatchEvent(new Event('scroll'));
+  await s.calm(8);
   s.pressCell(1, 0);
   await s.calm(8);
   for (const f of [press('F5'), press('ArrowRight', { shiftKey: true }), press('ArrowDown', { shiftKey: true })]) (f(s), await s.calm(8));

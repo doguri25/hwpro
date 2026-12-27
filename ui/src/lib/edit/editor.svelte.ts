@@ -219,6 +219,10 @@ export class EditorSession {
   returned: Caret | null = null;
   /** 마지막으로 눌러서 놓은 커서. 누른 뒤 화면을 넘겼으면 늦게 온 이 커서를 따라 되돌아가지 않는다(쪽 보기가 읽는다). */
   placed: Caret | null = null;
+  /** 커서 자리에 마지막으로 한 일이 조합하던 글을 그대로 끝맺은 것이다(`IntentQueue.settled`). */
+  get settled(): boolean {
+    return this.queue.settled;
+  }
 
   /**
    * 들어갔지만 아직 없는 머리말·꼬리말(핵심부의 답). 첫 글쇠에서 만든다. 그때까지 문서도 `caret`도 그대로이고, 핵심부에는 이
