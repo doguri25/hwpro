@@ -119,8 +119,8 @@ impl Book {
     /// 깨졌으면 모두 막은 기록.
     fn read(bytes: &[u8]) -> Book {
         let mut book = Book { stored: true, ..Book::default() };
-        let mut rows = bytes.chunks_exact(ROW);
-        let whole = rows.next() == Some(HEAD)
+        let mut rows = bytes.as_chunks::<ROW>().0.iter();
+        let whole = rows.next().is_some_and(|row| row == HEAD)
             && rows.all(|row| {
                 let key = Key::from_be_bytes(row[1..].try_into().unwrap_or_default());
                 match row[0] {
