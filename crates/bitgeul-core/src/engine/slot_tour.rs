@@ -108,9 +108,9 @@ fn order_of(core: &DocumentCore, at: &TextPos) -> Result<Order, EngineError> {
     Ok(order)
 }
 
-/// 표의 칸 `from`에서 `to`로 가면 그 표의 다음 칸을 건너뛰는가: `to`가 그 표 밖이고 `from`이 마지막 칸이 아니다. 화면은 칸을 줄, 자리의 차례로
-/// 옮긴다(`stepCell`).
-fn skips(core: &DocumentCore, from: &TextPos, to: &TextPos) -> bool {
+/// 표의 칸 `from`에서 `to`로 가면 칸의 차례를 어기는가: 되돌아가거나(`wrapped`), `from`이 마지막 칸이 아닌데 `to`가 그 표 밖이다. 화면은 칸을
+/// 줄, 자리의 차례로 옮긴다(`stepCell`). 칸이 하나뿐인 표는 글을 두른 상자라 차례가 없다.
+fn skips(core: &DocumentCore, from: &TextPos, to: &TextPos, wrapped: bool) -> bool {
     let Some((step, up)) = from.cell.split_last() else { return false };
     let host = TextPos { offset: 0, cell: up.to_vec(), ..from.clone() };
     let Some(Control::Table(t)) = para_at(core, &host).ok().and_then(|p| p.controls.get(step.control as usize)) else { return false };
@@ -118,7 +118,7 @@ fn skips(core: &DocumentCore, from: &TextPos, to: &TextPos) -> bool {
         && to.cell.starts_with(up)
         && to.cell.get(up.len()).is_some_and(|x| x.control == step.control);
     let last = (0..t.cells.len()).max_by_key(|&i| (t.cells[i].row, t.cells[i].col));
-    !inside && last != Some(step.cell as usize)
+    t.cells.len() > 1 && (wrapped || !inside && last != Some(step.cell as usize))
 }
 
 impl DocEngine {
@@ -198,8 +198,7 @@ impl DocEngine {
                 total: all.len() as u32,
                 left,
                 ready,
-                wrapped,
-                skips: from.is_some_and(|from| skips(core, from, &x.at)),
+                skips: from.is_some_and(|from| skips(core, from, &x.at, wrapped)),
             }
         }))
     }

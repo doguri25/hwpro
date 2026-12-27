@@ -3638,8 +3638,8 @@ export class FakeBackend implements AppBackend {
       const step = from?.cell[0];
       const table = step && this.tablesOn(m.tables, from.para)[step.control];
       const inside = to.start.para === from?.para && to.start.cell[0]?.control === step?.control;
-      const skips = !!table && !inside && step.cell !== table.cells.length - 1;
-      return { ...to, moved, index: all.indexOf(to) + 1, total: all.length, left: count((s) => !s.filled), ready: count((s) => s.ready), wrapped, skips };
+      const skips = !!table && table.cells.length > 1 && (wrapped || (!inside && step.cell !== table.cells.length - 1));
+      return { ...to, moved, index: all.indexOf(to) + 1, total: all.length, left: count((s) => !s.filled), ready: count((s) => s.ready), skips };
     });
   }
 

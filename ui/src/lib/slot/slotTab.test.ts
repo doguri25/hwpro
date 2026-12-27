@@ -277,6 +277,34 @@ describe('Tab으로 채울 곳을 옮긴다', () => {
     expect([read(), s.fake.textOf(s.a)]).toEqual([SLOT_TEXT.at(1, 1, '제목'), before]);
   });
 
+  test('칸이 하나뿐인 표(상자)에서 처음 누른 Tab은 본문처럼 채울 곳으로 가고 줄을 넣지 않는다', async () => {
+    for (const [slot, to] of [[{ at: at(0, 0), after: 10, guide: '제목' }, '제목'], [{ at: at(6, 4), after: 2, guide: WHEN }, WHEN]] as const) {
+      const s = await setup(FAST, undefined, (fake) => {
+        const doc = form()(fake);
+        const m = (fake as unknown as { model(id: DocId): { tables: { rows: number; cols: number; cells: { colSpan: number; text: string }[] }[] } }).model(doc.docId);
+        const [t] = m.tables;
+        [t.rows, t.cols, t.cells] = [1, 1, [{ ...t.cells[0], colSpan: 1, text: '상자의 글' }]];
+        fake.setSlots(doc.docId, [slot]);
+        return doc;
+      });
+      await s.calm();
+      const before = s.fake.textOf(s.a);
+      s.pressCell(0, 0);
+      await s.calm();
+      tab(s);
+      await s.calm();
+      expect([read(), s.texts(), s.fake.textOf(s.a)]).toEqual([SLOT_TEXT.at(1, 1, to), [['상자의 글']], before]);
+      // 옮긴 뒤에는 여느 표처럼 줄을 넣는다.
+      s.pressCell(0, 0);
+      await s.calm();
+      tab(s);
+      await s.calm();
+      expect(rows(s)).toBe(2);
+      await s.close();
+      document.body.innerHTML = '';
+    }
+  });
+
   test('옮긴 적이 없어도 한 번 고친 뒤의 Tab과 Shift+Tab은 전과 같다', async () => {
     const s = await open({}, SLOW);
     s.pressCell(2, 0);
@@ -525,7 +553,7 @@ test('가짜 뒤끝은 핵심부처럼 답한다', async () => {
   const s = await open({ team: '교무부' });
   const ask = (from: TextPos | null, dir: 1 | -1, empty: boolean) => s.fake.docSlot(s.a, from, dir, empty, false);
   const brief = (a: SlotAt | null) => a && [a.index, a.moved, a.filled, a.left, a.total, a.start.offset, a.end.offset];
-  const way = (a: SlotAt | null) => a && [a.index, a.wrapped, a.skips];
+  const way = (a: SlotAt | null) => a && [a.index, a.skips];
   expect(brief(await ask(null, 1, true))).toEqual([1, true, false, 2, 3, 0, 0]);
   expect(brief(await ask(at(1, 0, NAME_CELL), 1, false))).toEqual([2, true, true, 2, 3, 0, 3]);
   expect(brief(await ask(at(1, 2, TEAM_CELL), -1, false))).toEqual([1, true, false, 2, 3, 0, 0]);
@@ -533,8 +561,10 @@ test('가짜 뒤끝은 핵심부처럼 답한다', async () => {
   expect(await ask(at(0, 0), 1, false)).toBeNull();
   expect(brief(await ask(at(1, 0, NAME_CELL), 1, true))).toEqual([3, true, false, 2, 3, 4, 4]);
   expect(brief(await ask(at(6, 4), 1, true))).toEqual([1, true, false, 2, 3, 0, 0]);
-  expect(way(await ask(at(0, 0), 1, true))).toEqual([1, false, false]);
-  expect(way(await ask(at(1, 0, 5), 1, true))).toEqual([3, false, true]);
-  expect(way(await ask(at(1, 0, 7), 1, true))).toEqual([3, false, false]);
-  expect(way(await ask(at(6, 5), 1, true))).toEqual([1, true, false]);
+  expect(way(await ask(at(0, 0), 1, true))).toEqual([1, false]);
+  expect(way(await ask(at(1, 0, 5), 1, true))).toEqual([3, true]);
+  expect(way(await ask(at(1, 0, 7), 1, true))).toEqual([3, false]);
+  expect(way(await ask(at(6, 5), 1, true))).toEqual([1, false]);
+  await s.fake.docEdit(s.a, [{ kind: 'InsertText', at: at(6, 4), text: '3월' }]);
+  expect(way(await ask(at(1, 0, 7), 1, true))).toEqual([1, true]);
 });

@@ -102,13 +102,13 @@ export class SlotSession {
   /**
    * Tab이 갈 곳. 커서를 아직 놓지 않았으면(`here`가 null) 첫 빈 곳, 다 찼으면 첫 채울 곳이다. 채울 곳 안이면 다음(앞) 채울 곳이다. 밖이면
    * 없는데(null), 아직 옮기지도 고치지도 않은 문서의 Tab은 커서 뒤의 첫 빈 곳으로 간다: 열 때의 알림을 보고 다른 곳을 누른 뒤에 누른 것이다.
-   * 표의 칸에서는 다음 칸이 먼저다: 그 표의 남은 칸을 건너뛰거나 문서 앞쪽으로 되돌아가지 않는다.
+   * 표의 칸에서는 다음 칸이 먼저다: 그 표의 남은 칸을 건너뛰거나 문서 앞쪽으로 되돌아가지 않는다. 칸이 하나뿐인 표는 본문과 같다.
    */
   private async find(docId: DocId, ed: SlotEditor, here: TextPos | null, back: boolean): Promise<SlotAt | null> {
     const inCell = inTableCell(ed.turnSpot.caret);
     const blank = async () => {
       const to = await this.backend.docSlot(docId, here, 1, true, true);
-      return to && to.ready > 0 && !(inCell && (to.wrapped || to.skips)) ? to : null;
+      return to && to.ready > 0 && !(inCell && to.skips) ? to : null;
     };
     if (!here) return (await blank()) ?? this.backend.docSlot(docId, null, 1, false, true);
     const to = await this.backend.docSlot(docId, here, back ? -1 : 1, false, true);

@@ -19,7 +19,6 @@
     "total": 2,
     "left": 1,
     "ready": 1,
-    "wrapped": false,
     "skips": true
   },
   {
@@ -54,7 +53,6 @@
     "total": 2,
     "left": 1,
     "ready": 0,
-    "wrapped": true,
     "skips": false
   }
 ]
