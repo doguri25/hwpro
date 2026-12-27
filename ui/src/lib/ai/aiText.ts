@@ -112,7 +112,7 @@ export function missText({ why, word, count: n = 0 }: AiMiss): string {
     case 'masked':
       return '가린 개인정보의 일부만 AI로 고칠 수는 없습니다. 그 값을 모두 고르거나 직접 고쳐 주세요.';
     case 'blank':
-      return `${w} 칸이 비어 있습니다. 빈 칸에는 직접 적어 주세요.`;
+      return `${word === undefined ? '고른' : w} 칸이 비어 있습니다. 빈 칸에는 직접 적어 주세요.`;
     case 'noTarget':
       return `어디를 고칠지 알 수 없습니다. ${pick}`;
   }

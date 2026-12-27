@@ -20,7 +20,7 @@ use crate::ai::ready::{AskKind, MissWhy};
 use crate::ai::{ParaText, Ready, SuggestReq};
 use crate::engine::{DocEngine, EngineError};
 use crate::preserve::Need;
-use crate::protocol::{CellStep, ErrorCode, FindOptions, TextPos};
+use crate::protocol::{CellSel, CellStep, ErrorCode, FindOptions, TextPos};
 
 /// 화면이 묻는 것(`ai_prepare`).
 #[derive(Clone)]
@@ -30,6 +30,8 @@ pub struct AiAsk {
     pub from: Option<TextPos>,
     /// 고른 글의 다른 끝. 없거나 `from`과 같으면 고르지 않은 것이다.
     pub to: Option<TextPos>,
+    /// 고른 칸들. 있으면 `from`과 `to`는 보지 않는다.
+    pub cells: Option<CellSel>,
     /// 글을 치는 동안 화면이 저절로 묻는다. 문서도 운영체제도 건드리지 않는다.
     pub typing: bool,
 }
@@ -37,7 +39,7 @@ pub struct AiAsk {
 /// 요청 말은 `Debug`에 싣지 않는다.
 impl std::fmt::Debug for AiAsk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AiAsk").field("from", &self.from).field("to", &self.to).field("typing", &self.typing).finish()
+        f.debug_struct("AiAsk").field("from", &self.from).field("to", &self.to).field("cells", &self.cells).field("typing", &self.typing).finish()
     }
 }
 
@@ -73,8 +75,18 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
     }
     engine.clear_composition()?;
     engine.ensure_base()?;
-    let made = match (&ask.from, &ask.to) {
-        (Some(from), Some(to)) if from != to => {
+    let made = match (&ask.cells, &ask.from, &ask.to) {
+        (Some(cells), ..) => {
+            let paras = celled(kind, engine, cells)?;
+            if paras.is_empty() {
+                Err(NotFound { why: MissWhy::Blank, word: None, count: None })
+            } else {
+                let ready = Ready::cells(paras, &ask.request).map_err(failed)?;
+                let looks = looks(engine.document(), &ready);
+                Ok(Prep { ready, kind: AskKind::Selection, confirm: false, looks })
+            }
+        }
+        (None, Some(from), Some(to)) if from != to => {
             let ready = Ready::selected(&selected(kind, engine, from, to, &ask.request)?).map_err(failed)?;
             if ready.picks_only_a_masked_part() {
                 Err(NotFound { why: MissWhy::Masked, word: None, count: None })
@@ -83,7 +95,7 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
                 Ok(Prep { ready, kind: AskKind::Selection, confirm: false, looks })
             }
         }
-        (from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
+        (None, from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
     };
     Ok((engine.revision(), made))
 }
@@ -95,17 +107,29 @@ fn looks(doc: &Document, ready: &Ready) -> Vec<Look> {
 
 /// 고른 범위와 앞뒤 문단.
 fn selected(kind: &SourceKind, engine: &mut DocEngine, from: &TextPos, to: &TextPos, request: &str) -> Result<SuggestReq, EngineError> {
-    let base = engine.ensure_base()?;
     let (mut paras, from, to) = engine.ai_paras(from, to)?;
-    // 한도를 넘으면 어차피 보내지 않는다(`context::check_size`).
+    lock(kind, engine, &mut paras)?;
+    Ok(SuggestReq { paras, from, to, prompt: request.to_owned() })
+}
+
+/// 고른 칸들의 글이 있는 문단.
+fn celled(kind: &SourceKind, engine: &mut DocEngine, cells: &CellSel) -> Result<Vec<ParaText>, EngineError> {
+    let mut paras = engine.ai_cells(cells)?;
+    lock(kind, engine, &mut paras)?;
+    Ok(paras)
+}
+
+/// 잠긴 문단에 표시한다. 한도를 넘으면 어차피 보내지 않으므로(`context::check_size`) 보지 않는다.
+fn lock(kind: &SourceKind, engine: &mut DocEngine, paras: &mut [ParaText]) -> Result<(), EngineError> {
+    let base = engine.ensure_base()?;
     if paras.len() <= MAX_PARAS {
         let shut = source_lock(kind, engine);
-        for p in &mut paras {
+        for p in paras {
             let at = p.at.pos(0);
             p.locked = engine.pos_locked(&base, &at, Need::Text) || shut(&at);
         }
     }
-    Ok(SuggestReq { paras, from, to, prompt: request.to_owned() })
+    Ok(())
 }
 
 /// 요청이 가리키는 문단들.

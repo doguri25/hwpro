@@ -10,10 +10,10 @@
 //       (Shift+Enter)는 늘 카드다.
 //   라. 고른 글은 사용자가 종이에서 고른 것이니, 다의 경우가 아니면 칠을 다 보지 않았어도 Enter 한 번으로 보낸다. **이때는 고른 글만 나가는
 //       것이 아니다: 바로 앞 문단과 바로 뒤 문단도 함께 나간다**(흐름을 보라고 주는 글이고 고치지는 않는다). 그 문단은 화면 밖일 수 있다. 딱지의
-//       문단 수와 종이의 점줄 칠, Shift+Enter로 여는 카드가 그것을 보이고, 사용안내에도 적어 둔다.
+//       문단 수와 종이의 점줄 칠, Shift+Enter로 여는 카드가 그것을 보이고, 사용안내에도 적어 둔다. 칸들을 골랐으면 그 칸들의 글만 나간다.
 // 문서 글과 적은 말을 콘솔에 찍지 않는다.
 import { BackendError, type AiAt } from '../backend';
-import type { AiPart, AiPrepared, AiReady, DocId, FindRange, FindRects, SelRect, TextPos } from '../protocol';
+import type { AiPart, AiPrepared, AiReady, CellSel, DocId, FindRange, FindRects, SelRect, TextPos } from '../protocol';
 import type { Timers } from '../find/findSession.svelte';
 import { readStored, writeStored } from '../storage';
 import { READ_MS, STALL_MAX_MS } from './aiSession.svelte';
@@ -31,13 +31,15 @@ export interface PreviewBackend {
   docFindRects(docId: DocId, ranges: FindRange[]): Promise<FindRects>;
 }
 
-/** 물을 것. `from`은 커서나 고른 글의 한쪽 끝, `to`는 다른 끝이다. */
+/** 물을 것. `from`은 커서나 고른 글의 한쪽 끝, `to`는 다른 끝이다. 칸들을 골랐으면 `cells`뿐이다. */
 export interface PreviewAsk {
   docId: DocId;
   prompt: string;
   revision: number;
   from?: TextPos;
   to?: TextPos;
+  /** 고른 칸들. */
+  cells?: CellSel;
 }
 
 /** 종이에 칠한 묶음. */
@@ -153,11 +155,11 @@ export class AiPreview {
     void this.ask(this.last!, this.gen);
   }
 
-  private async ask({ docId, prompt, revision, from, to }: PreviewAsk, gen: number): Promise<void> {
+  private async ask({ docId, prompt, revision, from, to, cells }: PreviewAsk, gen: number): Promise<void> {
     let ready: AiPrepared | null = null;
     let off = false;
     try {
-      ready = await this.backend.aiPrepare(docId, prompt, { ...(from ? { from } : {}), ...(to ? { to } : {}), typing: true });
+      ready = await this.backend.aiPrepare(docId, prompt, { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(cells ? { cells } : {}), typing: true });
     } catch (e) {
       // 키가 없거나 문서가 앞서 나갔다. 치는 동안에는 알리지 않는다.
       if (!(e instanceof BackendError)) throw e;

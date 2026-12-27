@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
 import type { AiReady } from '../protocol';
 import { FAKE_MODEL } from '../backend.fake';
-import { compose, key, tabApps, type, type TestApp } from '../view/tabFixture';
+import { clip, compose, key, tabApps, type, type TestApp } from '../view/tabFixture';
 import { aiClock } from './aiClock';
 import { FIRST_KEY } from './aiPreview.svelte';
 import { AI_ERROR_TEXT, AI_TEXT } from './aiText';
@@ -509,6 +509,9 @@ describe('보지 않은 것은 나가지 않는다', () => {
     await s.calm();
     put('기한을 고쳐 줘');
     await s.settle();
+    // 가린 것이 걷혔는지는 0.1초마다 다시 잰다.
+    await s.flush(150);
+    await s.calm();
     pass();
     enter();
     await s.calm();
@@ -714,5 +717,81 @@ describe('문서마다 AI 끄기', () => {
     come();
     await s.calm();
     expect([!!answer(), s.text()]).toEqual([false, s.was]);
+  });
+});
+
+describe('고른 칸에 부탁하기', () => {
+  /** 표 문서에서 (1,1)부터 (2,2)까지 네 칸(E, F, H, I)을 끌어 고른다. */
+  async function picked() {
+    const s = await setup({ edit: 2, ask: 1 });
+    const init = (r: number, c: number) => ({ ...s.pointOf(r, c), button: 0, buttons: 1, bubbles: true, cancelable: true });
+    s.view().dispatchEvent(new PointerEvent('pointerdown', init(1, 1)));
+    window.dispatchEvent(new PointerEvent('pointermove', init(1, 1)));
+    window.dispatchEvent(new PointerEvent('pointermove', init(2, 2)));
+    window.dispatchEvent(new PointerEvent('pointerup', { ...init(2, 2), buttons: 0 }));
+    await s.calm();
+    const asked = () => s.fake.calls.filter((c) => c.name === 'ai_prepare').map((c) => c.args as Record<string, unknown>);
+    const sent = () => s.fake.aiSent.map((r) => r.parts.map((p) => p.text));
+    return { ...s, asked, sent };
+  }
+  const range = { top: 1, left: 1, bottom: 2, right: 2 };
+
+  test('고른 칸들의 글만 나가고, 고른 글처럼 Enter 한 번이다', async () => {
+    const s = await picked();
+    put('더 공손하게 고쳐 줘');
+    await s.flush(230);
+    await s.calm();
+    expect(s.asked().at(-1)).toMatchObject({ cells: { range } });
+    expect([chip(), paints().length]).toEqual(['4문단 보냄', 4]);
+    pass();
+    enter();
+    await s.calm();
+    expect(s.asked().at(-1)).toMatchObject({ cells: { range } });
+    expect([s.sent(), !!sendCard()]).toEqual([[['E', 'F', 'H', 'I']], false]);
+    expect(answer()?.textContent).toContain('AI 제안 1 / 4');
+  });
+
+  test('Shift+Enter로 나갈 글을 보고 보낸다', async () => {
+    const s = await picked();
+    put('표를 고쳐 줘');
+    enter({ shiftKey: true });
+    await s.calm();
+    expect([all('send-part'), s.sent()]).toEqual([['E', 'F', 'H', 'I'], []]);
+    pass();
+    enter();
+    await s.calm();
+    expect(s.sent()).toEqual([['E', 'F', 'H', 'I']]);
+  });
+
+  test('붙여 넣기가 고를 칸이 아직 오지 않았으면 기다렸다가 그 칸들을 보낸다', async () => {
+    const s = await setup({ edit: 40, ask: 2 });
+    s.pressCell(1, 1);
+    await s.calm();
+    clip(s.ta(), 'paste', { 'text/plain': 'ㄷ\tㄹ\nㅁ\tㅂ' });
+    put('고쳐 줘');
+    enter();
+    await s.calm(12);
+    expect(s.fake.aiSent.map((r) => r.parts.map((p) => p.text))).toEqual([['ㄷ', 'ㄹ', 'ㅁ', 'ㅂ']]);
+  });
+
+  test('다른 문서로 옮기면 앞 문서에서 고른 칸을 쓰지 않는다', async () => {
+    const s = await picked();
+    s.go('나.hwp');
+    await s.calm();
+    put('둘째를 고쳐 줘');
+    await s.flush(230);
+    await s.calm();
+    expect(s.asked().at(-1)).not.toHaveProperty('cells');
+    expect(paints()).toHaveLength(1);
+  });
+
+  test('빈 칸만 골랐으면 보내지 않고 직접 적으라고 한다', async () => {
+    const s = await picked();
+    key(s.ta(), 'Delete');
+    await s.calm();
+    put('고쳐 줘');
+    enter();
+    await s.calm();
+    expect([s.sent(), s.notice()]).toEqual([[], '고른 칸이 비어 있습니다. 빈 칸에는 직접 적어 주세요.']);
   });
 });

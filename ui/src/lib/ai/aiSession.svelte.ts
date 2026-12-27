@@ -35,7 +35,7 @@ export interface AiEditor {
 export interface AiTarget {
   docId: DocId;
   /** 고른 글의 두 끝, 고르지 않았으면 커서만. 밀린 글쇠가 선택을 넓힐 수 있어 `settle` 뒤에 읽는다. */
-  range: () => { from?: TextPos; to?: TextPos };
+  range: () => Omit<AiAt, 'typing'>;
   editor: AiEditor;
   /** 밀린 입력이 핵심부에 닿을 때까지 기다린다(수정 번호를 맞추려고). */
   settle?: () => Promise<void>;

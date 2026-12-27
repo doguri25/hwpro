@@ -3525,8 +3525,9 @@ export class FakeBackend implements AppBackend {
     if (!m) return { docId, revision: 0, rects: ranges.map(() => []) };
     const rects = ranges.map((r): SelRect[] => {
       const which = this.marginOf(m, r.start);
-      if (which ? this.marginOf(m, r.end) !== which : !this.checkRange(r, m.paragraphs)) return [];
-      const a = which ? this.anyRect(m, r.start) : this.rectOf(r.start);
+      const cell = !which && r.start.cell.length > 0;
+      if (!cell && (which ? this.marginOf(m, r.end) !== which : !this.checkRange(r, m.paragraphs))) return [];
+      const a = which ? this.anyRect(m, r.start) : cell ? this.cellCaretRect(m, r.start) : this.rectOf(r.start);
       if (!a) return [];
       const box = { page: a.page, x: a.x, y: a.y, width: (r.end.offset - r.start.offset) * FAKE_MODEL.charWidth, height: a.height };
       const on = which && pages && isMarginZone(zoneOf(which)) ? this.shownOn(m, m.margins![which]!).filter((p) => p >= pages[0] && p <= pages[1]) : [];
@@ -4377,9 +4378,9 @@ export class FakeBackend implements AppBackend {
   /** `ai_suggest`가 보낸 글(시험이 화면에 보인 것과 견준다). */
   aiSent: AiReady[] = [];
 
-  async aiPrepare(docId: DocId, prompt: string, { from, to, typing }: AiAt): Promise<AiPrepared> {
+  async aiPrepare(docId: DocId, prompt: string, { from, to, cells, typing }: AiAt): Promise<AiPrepared> {
     // 요청 말은 기록하지 않는다(문서 글·요청 말을 남기지 않는 규칙과 같게).
-    const at = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(typing ? { typing } : {}) };
+    const at = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(cells ? { cells } : {}), ...(typing ? { typing } : {}) };
     return this.request('ai_prepare', { docId, ...at }, docId, (_e, m) => {
       if (m.viewOnly) throw fail('NOT_EDITABLE');
       if (prompt.trim() === '') throw fail('BAD_ARGS');
@@ -4391,8 +4392,8 @@ export class FakeBackend implements AppBackend {
       for (const p of [from, to]) if (p) this.checkPos(p, paras);
       const mask = (t: string) => t.replace(/01[016-9]-\d{3,4}-\d{4}/g, '〔전화1〕');
       const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
-      const made = (kind: AiReady['kind'], list: { para: number; role: AiPart['role'] }[], targets: { at: TextPos; find: string }[], selection = '') => {
-        const parts = list.map(({ para, role }) => ({ at: { section: 0, para, cell: [] }, role, chars: cpLen(paras[para]), lines: 1, faint: false, text: mask(paras[para]) }));
+      const made = (kind: AiReady['kind'], list: { para: number; role: AiPart['role']; cell?: CellStep[]; text?: string }[], targets: { at: TextPos; find: string }[], selection = '') => {
+        const parts = list.map(({ para, role, cell = [], text = paras[para] }) => ({ at: { section: 0, para, cell }, role, chars: cpLen(text), lines: 1, faint: false, text: mask(text) }));
         const prepId = `prep-${++this.aiSeq}`;
         this.preps.set(prepId, { docId, revision: m.revision, targets });
         const all = [...parts.map((p) => p.text), mask(prompt.trim())].join('\n');
@@ -4403,6 +4404,16 @@ export class FakeBackend implements AppBackend {
         this.ready.set(prepId, ready);
         return ready;
       };
+      if (cells) {
+        const { t } = this.tableAt(m.tables, cells.table);
+        this.inTable(t, cells.range);
+        const full = cellsIn(t, cells.range).flatMap((c) => {
+          const at = this.cellStart(cells.table, t, c);
+          return c.text.split('\n').flatMap((text, k) => (text.trim() ? [{ at: { ...at, cell: [...at.cell.slice(0, -1), { ...at.cell[at.cell.length - 1], para: k }] }, find: text }] : []));
+        });
+        if (full.length === 0) return this.onPrepared({ state: 'miss', why: 'blank' });
+        return this.onPrepared(made('selection', full.map(({ at, find }) => ({ para: at.para, role: 'target', cell: at.cell, text: find })), full, full.map((x) => x.find).join('\n')));
+      }
       if (from && to && JSON.stringify(from) !== JSON.stringify(to)) {
         const [a, b] = from.para < to.para || (from.para === to.para && from.offset <= to.offset) ? [from, to] : [to, from];
         // 고른 글이 있는 문단마다 하나(핵심부 가짜 제공자와 같다).

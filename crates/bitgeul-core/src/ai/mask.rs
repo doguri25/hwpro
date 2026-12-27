@@ -213,13 +213,19 @@ pub fn unmask_known(m: &Mapping, s: &str) -> (String, bool) {
         match tail.find('〕') {
             Some(e) => {
                 let tok = &tail[..e + '〕'.len_utf8()];
-                if let Some(v) = m.get(tok) {
+                let done = if let Some(v) = m.get(tok) {
                     out.push_str(v);
-                } else {
-                    all_known &= !is_placeholder(tok) || m.reserved.iter().any(|r| r == tok);
+                    tok.len()
+                } else if is_placeholder(tok) {
+                    all_known &= m.reserved.iter().any(|r| r == tok);
                     out.push_str(tok);
-                }
-                rest = &tail[tok.len()..];
+                    tok.len()
+                } else {
+                    // 자리표가 아닌 괄호 안에 자리표가 들어 있을 수 있다(`〔문의 〔전화1〕〕`).
+                    out.push('〔');
+                    '〔'.len_utf8()
+                };
+                rest = &tail[done..];
             }
             None => {
                 out.push_str(tail);
@@ -586,6 +592,19 @@ mod tests {
         assert_eq!(unmask(&m, "〔전화3〕"), Err(UnknownPlaceholder));
         assert_eq!(unmask_known(&m, "〔전화3〕, 〔전화2〕"), ("〔전화3〕, 010-1234-5678".to_owned(), false));
         assert!(!format!("{m:?}").contains("5678"));
+    }
+
+    /// 같은 괄호를 쓴 글 안의 자리표도 되돌리고, 그 안에서도 지어낸 자리표를 거른다.
+    #[test]
+    fn a_placeholder_inside_the_same_brackets_comes_back() {
+        for t in ["〔문의 010-1234-5678〕", "〔문의 010-1234-5678", "〔〔010-1234-5678〕〕 a@b.kr〕", "〔주〕 010-1234-5678 〔끝"] {
+            let (s, m) = apply(t);
+            assert!(!s.contains("1234"), "{s}");
+            assert_eq!(unmask(&m, &s).as_deref(), Ok(t));
+        }
+        let (_, m) = apply("〔문의 010-1234-5678〕");
+        assert_eq!(unmask(&m, "〔문의 〔전화9〕〕"), Err(UnknownPlaceholder));
+        assert_eq!(unmask_known(&m, "〔〔전화9〕 〔전화1〕〕"), ("〔〔전화9〕 010-1234-5678〕".to_owned(), false));
     }
 
     #[test]

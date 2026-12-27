@@ -353,6 +353,41 @@ fn another_persons_row_never_goes_out() {
     }
 }
 
+/// 칸들을 골랐으면 그 칸들의 글만 나간다: 추리지 않고, 앞뒤 문단도 이름표도 다른 줄도 딸려 가지 않는다. 고른 글과 같이 다룬다.
+#[test]
+fn picked_cells_send_only_those_cells() {
+    for hwpx in [false, true] {
+        let e = env();
+        let id = e.open(if hwpx { "글.hwpx" } else { "글.hwp" }, &many_fixture(hwpx));
+        let table = json!({ "section": 0, "para": 21, "cell": [], "control": 0 });
+        let ask = |table: &Value, [top, left, bottom, right]: [u32; 4], prompt: &str| {
+            let range = json!({ "top": top, "left": left, "bottom": bottom, "right": right });
+            e.call("ai_prepare", json!({ "docId": id, "from": body(3, 0), "cells": { "table": table, "range": range }, "prompt": prompt }))
+        };
+        for prompt in ["더 공손하게 고쳐 줘", "활동을 모두 고쳐 줘", "이 문단을 고쳐 줘"] {
+            let prep = ask(&table, [1, 1, 2, 2], prompt).unwrap();
+            let want: Vec<_> = ["3학년", "안내", "4학년", "정리"].iter().map(|t| ("target".to_owned(), (*t).to_owned())).collect();
+            assert_eq!(texts(&prep), want, "{hwpx} {prompt}");
+            assert_eq!((prep["kind"].as_str(), prep["confirm"].as_bool()), (Some("selection"), Some(false)));
+            assert_eq!(prep["selection"], "3학년\n안내\n4학년\n정리");
+            let answer = e.send(&id, &prep).unwrap();
+            assert_eq!(answer["changes"].as_array().unwrap().len(), 4);
+            assert_eq!(e.ai.last_user().unwrap(), shown(&prep));
+        }
+        // 빈 칸은 싣지 않고, 모두 비었으면 그렇게 말한다.
+        let at = |offset| TextPos { section: 0, para: 21, offset, cell: vec![CellStep { control: 0, cell: 8, para: 0 }] };
+        e.call("doc_edit", json!({ "docId": id, "cmds": [{ "kind": "DeleteRange", "from": at(0), "to": at(2) }] })).unwrap();
+        assert_eq!(texts(&ask(&table, [2, 1, 2, 2], "고쳐 줘").unwrap()), [("target".into(), "4학년".into())]);
+        assert_eq!(ask(&table, [2, 2, 2, 2], "고쳐 줘").unwrap(), json!({ "state": "miss", "why": "blank" }));
+        // 없는 칸과 표, 뒤집힌 범위.
+        let nowhere = json!({ "section": 0, "para": 20, "cell": [], "control": 0 });
+        assert_eq!(ask(&table, [0, 0, 4, 0], "고쳐 줘"), Err(ErrorCode::BadPosition));
+        assert_eq!(ask(&nowhere, [0, 0, 0, 0], "고쳐 줘"), Err(ErrorCode::BadPosition));
+        assert_eq!(ask(&table, [1, 0, 0, 0], "고쳐 줘"), Err(ErrorCode::BadArgs));
+        assert_eq!(e.ai.calls(), 3);
+    }
+}
+
 /// 가리키는 말이 없어 커서 문단을 보낼 때는, 다른 곳을 말한 것이면 고치지 말라고 따로 이른다.
 #[test]
 fn the_caret_paragraph_has_its_own_rules() {

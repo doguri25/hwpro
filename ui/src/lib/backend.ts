@@ -12,6 +12,7 @@ import {
   type Caret,
   type CaretAt,
   type CaretSpot,
+  type CellSel,
   type CheckResult,
   type CmdError,
   type DocCatalog,
@@ -317,6 +318,8 @@ export interface AiEdit {
 export interface AiAt {
   from?: TextPos;
   to?: TextPos;
+  /** 고른 칸들. 있으면 핵심부는 `from`과 `to`를 보지 않는다. */
+  cells?: CellSel;
   typing?: boolean;
 }
 

@@ -3,7 +3,7 @@
   // 주소 뒤 ?theme=aurora|holo  ?effects=full|calm|plain  ?open=<파일>(브라우저 전용: 개발 서버의 픽스처 폴더 안 파일, 여러 개 가능)
   import { onMount, tick, untrack } from 'svelte';
   import { isTauri } from '@tauri-apps/api/core';
-  import { appInfo, backend, type AppInfo } from './lib/backend';
+  import { appInfo, backend, type AiAt, type AppInfo } from './lib/backend';
   import { DocsStore } from './lib/docs/docs.svelte';
   import { CloseGuard } from './lib/docs/closeGuard.svelte';
   import { PageWatch } from './lib/docs/pageWatch';
@@ -992,8 +992,10 @@
     };
   }
 
-  /** 고른 글의 두 끝, 고르지 않았으면 커서만. */
-  function aiRange(ed: EditorSession): { from?: TextPos; to?: TextPos } {
+  /** 고른 칸들이나 고른 글의 두 끝, 고르지 않았으면 커서만. 기다리는 동안 다른 문서로 갔을 수 있어 그 문서의 화면에 묻는다. */
+  function aiRange(docId: string, ed: EditorSession): Omit<AiAt, 'typing'> {
+    const cells = views.live[docId]?.pickedCells()?.cells;
+    if (cells) return { cells };
     const r = ed.formatRange();
     return !r ? {} : ed.hasSelection ? { from: r.start, to: r.end } : { from: r.start };
   }
@@ -1007,7 +1009,7 @@
     if (!t || !ed || !barFocused || t.status.state !== 'ready' || !t.status.editable.editable || ed.zoneKind) return null;
     if (ai.sentDoc !== null || ai.shown?.docId === t.docId) return null;
     if (detectMode(t.view.bar) !== 'edit' || !t.view.bar.trim()) return null;
-    return { docId: t.docId, prompt: t.view.bar, revision: ed.revision, ...aiRange(ed) };
+    return { docId: t.docId, prompt: t.view.bar, revision: ed.revision, ...aiRange(t.docId, ed) };
   });
   $effect(() => {
     const [ask, composing] = [previewAsk, barComposing];
@@ -1059,7 +1061,7 @@
     const arrived = () => {
       if (t.view.bar === sent) t.view.bar = '';
     };
-    return { docId: t.docId, range: () => aiRange(ed), editor: aiEditor(t.docId), settle: settleFor(t.docId, false), arrived };
+    return { docId: t.docId, range: () => aiRange(t.docId, ed), editor: aiEditor(t.docId), settle: settleFor(t.docId, false), arrived };
   }
 
   /** 보내는 내용 카드의 Enter. 카드에 보인 것과 글자까지 같은 것만 보내고, 그사이 문서가 바뀌어 달라졌으면 새것을 보인다. */

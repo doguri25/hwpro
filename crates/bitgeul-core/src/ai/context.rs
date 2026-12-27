@@ -215,6 +215,24 @@ pub fn build_picked(paras: Vec<(ParaText, bool)>) -> Result<Context, ErrorCode> 
     labelled(sent.collect(), true)
 }
 
+/// 고른 칸들의 문단. 저마다 글 전체가 고른 글이다. 앞뒤 문단은 없고 잠긴 문단은 싣지 않는다. 모두 잠겼으면 `PART_LOCKED`, 한도를
+/// 넘으면 `AI_TOO_LONG`.
+pub fn build_cells(paras: Vec<ParaText>) -> Result<Context, ErrorCode> {
+    if paras.is_empty() {
+        return Err(ErrorCode::BadArgs);
+    }
+    let open: Vec<ParaText> = paras.into_iter().filter(|p| !p.locked).collect();
+    if open.is_empty() {
+        return Err(ErrorCode::PartLocked);
+    }
+    check_size(&open)?;
+    let sent = open.into_iter().map(|p| {
+        let sel = Some((0, p.text.chars().count() as u32));
+        Sent { label: p.at.label(), at: p.at, text: p.text, target: true, sel }
+    });
+    labelled(sent.collect(), false)
+}
+
 /// 번호표가 겹치면(같은 문단이 두 번) 검증이 모호해진다.
 fn labelled(sent: Vec<Sent>, picked: bool) -> Result<Context, ErrorCode> {
     let mut labels: Vec<&str> = sent.iter().map(|s| s.label.as_str()).collect();
@@ -326,6 +344,20 @@ mod tests {
         let many = |n: u32| build_picked((0..n).map(|k| (p(k, "글"), true)).collect()).map(|c| c.sent.len());
         assert_eq!((many(60), many(61)), (Ok(60), Err(ErrorCode::AiTooLong)));
         assert_eq!(build_picked(vec![(p(0, &"가".repeat(20_001)), true)]), Err(ErrorCode::AiTooLong));
+    }
+
+    /// 고른 칸들의 문단은 저마다 전체가 고른 글이다. 잠긴 문단은 싣지 않는다.
+    #[test]
+    fn cells_are_a_selection_without_neighbors() {
+        let shut = |k| ParaText { locked: true, ..p(k, "잠김") };
+        let ctx = build_cells(vec![p(0, "가나"), shut(1), p(2, "다")]).unwrap();
+        let got: Vec<_> = ctx.sent.iter().map(|s| (s.label.as_str(), s.target, s.sel)).collect();
+        assert_eq!(got, [("p0.0", true, Some((0, 2))), ("p0.2", true, Some((0, 1)))]);
+        assert_eq!((ctx.picked, ctx.selected_text().as_str()), (false, "가나\n다"));
+        assert_eq!(build_cells(vec![shut(1)]), Err(ErrorCode::PartLocked));
+        assert_eq!(build_cells(vec![]), Err(ErrorCode::BadArgs));
+        let many = |n: usize| build_cells((0..n as u32).map(|k| p(k, "글")).collect()).map(|c| c.sent.len());
+        assert_eq!((many(MAX_PARAS), many(MAX_PARAS + 1)), (Ok(MAX_PARAS), Err(ErrorCode::AiTooLong)));
     }
 
     /// 한도는 앞뒤 문단까지 센다. 넘으면 고를 곳을 줄이라고 말할 수 있게 잘못된 인자와 다른 코드를 준다.

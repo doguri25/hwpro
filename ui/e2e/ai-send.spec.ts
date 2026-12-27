@@ -2,7 +2,7 @@
 // 다음부터는 칠한 것을 본 뒤의 Enter 한 번으로 보낸다. 화면에 보여 주지 않은 글은 나가지 않는다. 개발 서버의 가짜 AI로, 두 테마로 본다.
 // `BITGEUL_SHOT_DIR`가 있으면 칠과 카드를 남긴다.
 import type { APIRequestContext, Page } from '@playwright/test';
-import { cdpKey, clickGlyph, cmd, expect, inspectFile, notice, openForEdit, test, workCopy } from './fixtures';
+import { cdpKey, clickGlyph, cmd, expect, glyphBox, glyphCount, inspectFile, notice, openForEdit, test, workCopy } from './fixtures';
 
 // 남기는 그림은 두 배로 찍는다.
 if (process.env.BITGEUL_SHOT_DIR) test.use({ deviceScaleFactor: 2 });
@@ -443,4 +443,43 @@ test('카드에 다 들지 않는 글은 크게 펴고, 끝까지 내려 본 뒤
   await page.keyboard.press('Enter');
   await expect(answer(page)).toContainText('1 / 20');
   expect(await got(request, tag)).toHaveLength(1);
+});
+
+test('표의 칸들을 고르고 적으면 그 칸들의 글만 나가고 고쳐진다', async ({ page, request, theme }) => {
+  test.slow();
+  await known(page);
+  const path = await workCopy(request, 'many.hwpx', `send-cells-${theme}`);
+  const was = await lines(request, path);
+  await openForEdit(page, theme, path);
+  // 표는 글 끝에 있다. `바다` 줄의 학년부터 `나무` 줄의 맡은 일까지 끌어 고른다.
+  await clickGlyph(page, '봉');
+  await page.keyboard.press('Control+End');
+  const index = (await glyphCount(page, '록')) > 0 ? 0 : 1;
+  await expect.poll(async () => (await glyphBox(page, '록', { index })).y).toBeLessThan(700);
+  const last = async (ch: string) => glyphBox(page, ch, { index, nth: (await glyphCount(page, ch, index)) - 1 });
+  const [from, to] = [await last('4'), await last('록')];
+  await page.mouse.move(from.x + 4, from.y + 6);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 4, to.y + 6, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.getByTestId('table-cell-sel')).toHaveCount(4);
+  const tag = `네칸${theme}`;
+  await say(page, `활동을 모두 ${tag} 짧게 고쳐 줘`);
+  await expect(chip(page)).toHaveText('4문단 보냄');
+  await expect(paint(page)).toHaveCount(4);
+  await shot(page, `send-cells-${theme}`);
+  // 고른 글처럼 Enter 한 번이다. 이름도, 다른 줄도, 앞뒤 문단도 나가지 않는다.
+  await page.keyboard.press('Enter');
+  await expect(answer(page)).toContainText('1 / 4');
+  const sent = await got(request, tag);
+  expect(sent).toHaveLength(1);
+  expect([...sent[0].matchAll(/<p [^>]*>([^<]*)<\/p>/g)].map((m) => m[1])).toEqual(['4학년', '정리', '5학년', '기록']);
+  expect(['바다', '나무', '하늘', '학년 ', '도서관'].filter((w) => sent[0].includes(w))).toEqual([]);
+  for (let i = 0; i < 4; i++) {
+    await read(page);
+    await page.keyboard.press('Enter');
+  }
+  await expect(answer(page)).toBeHidden();
+  const cells = ['4학년', '정리', '5학년', '기록'];
+  await expect.poll(() => lines(request, path)).toEqual(was.map((t) => (cells.includes(t) ? `${t} (고침)` : t)));
 });

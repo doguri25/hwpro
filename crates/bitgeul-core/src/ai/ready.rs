@@ -48,7 +48,7 @@ impl std::fmt::Debug for AiPart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AskKind {
-    /// 고른 글과 앞뒤 문단.
+    /// 고른 글과 앞뒤 문단, 또는 고른 칸들의 글.
     Selection,
     /// 문서 전체.
     Whole,
@@ -78,7 +78,7 @@ pub enum MissWhy {
     Locked,
     /// 고른 글이 가린 개인정보의 일부뿐이다.
     Masked,
-    /// 표에서 그 값이 들 칸이 비었다. 빈 칸은 AI가 채울 수 없다.
+    /// 표에서 그 값이 들 칸이 비었다. 빈 칸은 AI가 채울 수 없다. `word`가 없으면 고른 칸이 모두 비었다.
     Blank,
 }
 
@@ -151,6 +151,11 @@ impl Ready {
     /// 고른 글과 앞뒤 한 문단.
     pub fn selected(req: &SuggestReq) -> Result<Ready, ErrorCode> {
         Ok(Ready::seal(context::build(&req.paras, &req.from, &req.to)?, context::SYSTEM, &req.prompt))
+    }
+
+    /// 고른 칸들의 문단. 고른 글과 같되 앞뒤 문단이 없다.
+    pub fn cells(paras: Vec<ParaText>, request: &str) -> Result<Ready, ErrorCode> {
+        Ok(Ready::seal(context::build_cells(paras)?, context::SYSTEM, request))
     }
 
     /// 요청 말로 추린 문단들. `paras`는 문서 차례이고 거짓은 이름표 칸이다. `caret`: 가리키는 말이 없어 커서가 있는 문단을 쓴다.
