@@ -412,7 +412,7 @@ pub fn written(b: &[u8], place: Place) -> Vec<String> {
                     "SUMMERY" => 'U',
                     _ => '?',
                 });
-                skip = Some("</hp:fieldBegin>").filter(|_| !tag.ends_with("/>"));
+                skip = (!tag.ends_with("/>")).then_some("</hp:fieldBegin>");
             }
             _ => {}
         }
