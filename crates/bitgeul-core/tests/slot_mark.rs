@@ -563,6 +563,43 @@ fn a_shown_guide_under_a_dropped_line_takes_the_press() {
     }
 }
 
+/// 글상자 안에서 빈칸 위에 놓인 안내문도 누르면 틀로 간다. 뒤의 글을 누르면 그 글자로 간다.
+#[test]
+fn a_guide_over_the_spaces_of_a_box_takes_the_press() {
+    for (spot, old) in [(BoxSpot::Plain, "상자 첫째"), (BoxSpot::TableCell(1), "오른칸")] {
+        let mut doc = DocumentCore::from_bytes(&box_fixture(false, false)).expect("열기");
+        let at = spot.find(&doc);
+        let path: Vec<_> = at.cell.iter().map(|c| (c.control as usize, c.cell as usize, c.para as usize)).collect();
+        doc.delete_text_in_cell_by_path(0, at.para as usize, &path, 0, old.chars().count()).expect("비우기");
+        doc.insert_text_in_cell_by_path(0, at.para as usize, &path, 0, &format!("성: {}(인)", " ".repeat(8))).expect("글");
+        let to = TextPos { offset: 3, ..at.clone() };
+        put_slot(&mut doc, &to, "이름", "이름");
+        for (hwpx, mut e) in both(doc).into_iter().enumerate() {
+            assert_eq!(values(&e, &at), [""], "빈 틀로 열린다");
+            let letters = guide_letters(&mut e, &["이름"], &[0]).remove(0);
+            for (c, x, y) in &letters {
+                for up in [1.0, 4.5, 9.0] {
+                    let hit = e.hit(0, x + 4.0, y - up).expect("누르기").expect("자리");
+                    assert_eq!(hit.pos, to, "{spot:?} {hwpx} {c} {up}");
+                    let rect = hit.rect.expect("커서");
+                    assert!((rect.y..rect.y + rect.height).contains(&(y - up)) && (rect.x - letters[0].1).abs() < 3.0, "{spot:?} {hwpx} {c}: {rect:?} {letters:?}");
+                    assert_eq!(Some(rect), e.caret_rect(&to).expect("커서"), "{spot:?} {hwpx} {c}: 화살표로 온 커서와 같다");
+                }
+            }
+            // 안내문 뒤의 "(인)".
+            let svg = e.render_svg(0).expect("화면");
+            let texts: Vec<_> = svg.split("<text ").skip(1).filter_map(glyph).collect();
+            let from = texts.windows(3).position(|w| w[0].0 == '(' && w[1].0 == '인' && w[2].0 == ')').expect("뒤의 글");
+            for (i, (c, x, y)) in texts[from..from + 3].iter().enumerate() {
+                let hit = e.hit(0, x + 1.0, y - 4.5).expect("누르기").expect("자리");
+                assert_eq!(hit.pos, TextPos { offset: 3 + 8 + i as u32, ..at.clone() }, "{spot:?} {hwpx} {c}");
+            }
+            e.apply(&[EditCmd::InsertText { at: to.clone(), text: "값".into() }], 0).expect("채우기");
+            assert_eq!(values(&e, &at), ["값"], "{spot:?} {hwpx}");
+        }
+    }
+}
+
 /// 글상자 안의 안내문도 그렇다.
 #[test]
 fn a_guide_in_a_box_takes_the_press_to_its_own_slot() {

@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{look_walk, PageLook};
 use bitgeul_core::protocol::{CellStep, EditCmd, FindRange, Motion, PageSetup, SelRect, TextPos};
-use bitgeul_core::testkit::{hwp_fixture, zone_fixture, ZoneSpot};
+use bitgeul_core::testkit::{hwp_fixture, put_slot, zone_fixture, ZoneSpot};
 use rhwp::model::control::Control;
 use rhwp::model::table::Cell;
 use rhwp::DocumentCore;
@@ -163,7 +163,7 @@ fn a_sound_page_change_is_always_saved_as_shown() {
 
 /// 미주가 있어 본문의 표를 모두 베끼는 세 쪽 문서. `bare`가 아닌 두 쪽에 안쪽 표가 든 칸이 하나씩 있고 그 높이가 다르다. `OneSize`는 나중에 풀린
 /// 자리부터 주므로 두 표는 늘 서로의 자리를 받는다. 0쪽의 마지막 문단은 1쪽까지 이어지고, 2쪽은 표로 시작한다(쪽마다의 첫 문단만 보면 그 표가
-/// 1쪽에서 이어졌을 수도 있다). 0쪽의 안쪽 표 뒤에는 글상자가 있다. 표를 품은 문단들도 함께 준다.
+/// 1쪽에서 이어졌을 수도 있다). 0쪽의 안쪽 표 뒤에는 빈칸 위에 안내문이 놓인 글상자가 있다. 표를 품은 문단들도 함께 준다.
 fn three_pages(bare: u32) -> (Vec<u8>, Vec<u32>) {
     let mut d = DocumentCore::from_bytes(&hwp_fixture(2)).expect("열기");
     let len = d.document().sections[0].paragraphs[9].text.chars().count();
@@ -186,10 +186,20 @@ fn three_pages(bare: u32) -> (Vec<u8>, Vec<u32>) {
         d.document_mut().sections[0].paragraphs.remove(at + 1);
     }
     d.insert_endnote_native(0, 1, 2).expect("미주");
-    d.create_shape_control_native(0, 0, 0, 15000, 7000, 9750, 14400, false, "BehindText", "textbox", false, false, &[]).expect("글상자");
+    d.create_shape_control_native(0, 0, 0, 15000, 7000, 22500, 14400, false, "BehindText", "textbox", false, false, &[]).expect("글상자");
+    let at = boxed_slot(&d);
+    let path = [(at.cell[0].control as usize, 0, 0)];
+    d.insert_text_in_cell_by_path(0, 0, &path, 0, "성:          인").expect("글상자 글");
+    put_slot(&mut d, &at, "이름", "이름");
     let paras = d.document().sections[0].paragraphs.iter().enumerate();
     let tables = paras.filter(|(_, p)| p.controls.iter().any(|c| matches!(c, Control::Table(_)))).map(|(k, _)| k as u32).collect();
     (d.export_hwp_native().expect("저장"), tables)
+}
+
+/// `three_pages`의 글상자에 있는 누름틀의 자리.
+fn boxed_slot(core: &DocumentCore) -> TextPos {
+    let control = core.document().sections[0].paragraphs[0].controls.iter().position(|c| matches!(c, Control::Shape(_))).expect("글상자") as u32;
+    TextPos { section: 0, para: 0, offset: 3, cell: vec![CellStep { control, cell: 0, para: 0 }] }
 }
 
 /// 물음 하나. 답은 글로 적어 견준다.
@@ -235,6 +245,12 @@ fn first_answers(e: &mut DocEngine, tables: &[u32]) -> Vec<(Ask, String)> {
         asks.extend([Motion::Down, Motion::LineEnd].map(|m| Ask::Move(inner(para, 1), m)));
         asks.extend([Ask::Move(at(para - 1, 0, &[]), Motion::Down), Ask::Move(at(para + 1, 0, &[]), Motion::Up)]);
     }
+    // 글상자의 안내문을 누르면 그림을 두 가지 나무로 읽는다.
+    let slot = boxed_slot(e.core_for_test());
+    let r = e.caret_rect(&slot).expect("커서").expect("네모");
+    let press = (r.page, r.x + 12.0, r.y + r.height / 2.0);
+    assert_eq!(e.hit(press.0, press.1, press.2).expect("누르기").expect("자리").pos, slot);
+    asks.extend([Ask::Hit(press.0, press.1, press.2), Ask::Caret(slot)]);
     let first = |a: Ask| {
         e.trim_caches();
         e.core_mut_for_test();
