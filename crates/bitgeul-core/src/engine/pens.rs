@@ -4,16 +4,17 @@
 //! 당겨지고, 글이 모두 없어진 메모를 함께 지우면 그 자리의 형광펜은 아예 당기지 않는다. 그러면 칠의 끝이 시작보다 먼저 적히거나 남은 글의 칠이
 //! 사라진 채 조용히 저장된다. 그래서 지우기 전에 형광펜마다 앞에 무엇이 남을지 세어 두고, 지운 뒤 그 자리에 놓는다.
 //!
-//! 누름틀이 있는 문단에 글을 넣을 때는 필드의 표지를 다시 놓으면서 형광펜의 칸을 여덟 칸쯤 모자라게 둔다([`beside`]).
+//! 누름틀이 있는 문단에 글을 넣을 때는 필드의 표지를 다시 놓으면서 형광펜의 칸을 여덟 칸쯤 모자라게 둔다([`typing`]).
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
-use super::look::container_mut;
+use super::error::EngineError;
+use super::look::{self, container_mut};
 use super::memo::is_memo;
 use super::swap::width;
-use super::{erase, gap, leaf, para_at};
+use super::{erase, far_ends, gap, leaf, para_at};
 use crate::protocol::TextPos;
 
 /// 글자 `[a, b)`를 지운 뒤의 문단.
@@ -42,9 +43,23 @@ pub(super) fn along<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos,
     Ok(done)
 }
 
+/// `at`에 `text`를 넣는 `put`을 하고, 걸친 필드의 끝([`far_ends::once`])과 형광펜을 제자리에 놓는다. 바로잡았으면 `true`다: 부르는 쪽이 줄을 다시
+/// 잰다.
+pub(super) fn typing(
+    core: &mut DocumentCore,
+    at: &TextPos,
+    text: &str,
+    put: impl FnOnce(&mut DocumentCore) -> Result<(), EngineError>,
+) -> Result<bool, EngineError> {
+    let was = Some(para_at(core, at)?).filter(|p| !text.is_empty() && !p.markpen_marks.is_empty()).cloned();
+    let moved = far_ends::once(core, at, text, put)?;
+    let Some(was) = was else { return Ok(moved) };
+    Ok(beside(&was, look::paragraph_mut(core, at)?, at.offset as usize, text) || moved)
+}
+
 /// 글자 `a`에 `text`를 넣은 문단 `p`의 형광펜을 넣기 전(`was`)의 제 쪽에 놓는다. 움직였으면 `true`다. 넣은 글의 첫 칸에 있던 것은 어느 쪽의 것인지
 /// 모르므로 rhwp가 둔 대로 둔다(`Seam::put`과 같다).
-pub(super) fn beside(was: &Paragraph, p: &mut Paragraph, a: usize, text: &str) -> bool {
+fn beside(was: &Paragraph, p: &mut Paragraph, a: usize, text: &str) -> bool {
     let (n, grown) = (text.chars().count(), text.chars().map(width).sum::<u32>());
     let same = p.markpen_marks.len() == was.markpen_marks.len() && p.char_offsets.len() == was.char_offsets.len() + n && p.char_count == was.char_count + grown;
     let Some(&raw) = p.char_offsets.get(a).filter(|_| same) else { return false };
