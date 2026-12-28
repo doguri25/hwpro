@@ -333,7 +333,7 @@ describe('기한 카드', () => {
     ));
     flushSync();
     expect(text(t.section()!.querySelector('h2'))).toBe('기한 2곳 / 할 일 4가지');
-    expect([text(t.section()!.querySelector('.about')), text(t.section()!.querySelector('.gist'))]).toEqual(['빛글교육지원청 · 자료 제출 안내', '자료를 내라는 문서입니다.']);
+    expect([text(t.section()!.querySelector('.about')), text(t.section()!.querySelector('.gist'))]).toEqual(['빛글교육지원청 · 자료 제출 안내', 'AI 요약 자료를 내라는 문서입니다.']);
     expect([...t.section()!.querySelectorAll('[role="option"]')].map(text)).toEqual([
       '12. 5. 12. 5.까지 제출 할 일 자료 내기 담당 교무부 홍길동 낼 곳 공문으로',
       `12. 7. ~ 12. 9. ${BRIEF_TEXT.other} 신청 기간`,
@@ -343,7 +343,7 @@ describe('기한 카드', () => {
       '12. 1. 12. 1.까지 전시',
       BRIEF_TEXT.again,
     ]);
-    expect(text(t.section()!.querySelector('#brief-ai'))).toBe(`${BRIEF_TEXT.written} ${BRIEF_TEXT.more(3)}`);
+    expect(text(t.section()!.querySelector('#brief-ai'))).toBe(`요약과 할 일은 AI가 적었습니다. 맞는지 문서에서 확인하세요. ${BRIEF_TEXT.more(3)}`);
     t.session.docChanged(t.docId, 1);
     flushSync();
     expect(text(t.section()!.querySelector('#brief-ai'))).toContain(BRIEF_TEXT.changed);
@@ -373,7 +373,19 @@ describe('기한 카드', () => {
     t.session.answered(t.docId, answer([ask('알리기', { quote: quote('가', 0) })]));
     flushSync();
     expect(t.section()!.querySelector('h2')!.textContent).toBe('할 일 1가지');
-    expect(t.section()!.querySelector('#brief-ai')!.textContent).toBe(`${BRIEF_TEXT.written} ${BRIEF_TEXT.none}`);
+    expect(t.section()!.querySelector('#brief-ai')!.textContent).toBe(`${BRIEF_TEXT.written(1, false)} ${BRIEF_TEXT.none}`);
+  });
+
+  test('요약에는 할 일이 없어도 AI가 적었다는 딱지와 말이 있다. 말은 목록의 설명이라 낭독기에도 들린다', async () => {
+    const t = await card([]);
+    t.session.answered(t.docId, answer([], { from: quote('빛글교육지원청', 0), gist: '총무과로 직접 내라는 문서입니다.' }));
+    flushSync();
+    expect(t.section()!.querySelector('.gist b')!.textContent).toBe('AI 요약');
+    expect(t.section()!.querySelector('.gist')!.textContent).toBe('AI 요약 총무과로 직접 내라는 문서입니다.');
+    // 문서에서 잘라 낸 글에는 딱지가 없다.
+    expect(t.section()!.querySelector('.about')!.textContent).toBe('빛글교육지원청');
+    expect(t.section()!.querySelector('#brief-ai')!.textContent).toBe(`${BRIEF_TEXT.nothing} 요약은 AI가 적었습니다. 맞는지 문서에서 확인하세요. ${BRIEF_TEXT.none}`);
+    expect(t.section()!.querySelector('ul')!.getAttribute('aria-describedby')).toContain('brief-ai');
   });
 
   test('AI 줄은 한 번 누르면 보낼 글을 보인다. 보이는 동안 카드는 물러났다가 돌아온다', async () => {

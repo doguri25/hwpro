@@ -3,6 +3,7 @@ import { AI_TEXT, aiErrorText } from '../ai/aiText';
 import type { ErrorCode } from '../protocol';
 
 const num = (n: number) => n.toLocaleString('en-US');
+const WROTE = 'AI가 적었습니다. 맞는지 문서에서 확인하세요.';
 const UNSEEN = '본문과 표 밖의 글(글상자, 머리말, 각주, 캡션 등)은 살피지 않았습니다.';
 
 export const BRIEF_TEXT = {
@@ -40,7 +41,10 @@ export const BRIEF_TEXT = {
   /** 문서를 고친 뒤 규칙의 기한에서 떨어진 할 일. 적힌 날짜와 글은 답을 받을 때의 것이다. */
   before: '문서가 바뀌기 전의 기한',
   ungrounded: '문서에서 근거를 찾지 못했습니다. 직접 확인하세요.',
-  written: '할 일은 AI가 적었습니다. 맞는지 문서에서 확인하세요.',
+  /** 요지의 딱지. 바로 위의 보낸 곳과 제목은 문서에서 잘라 낸 글이라 딱지가 없다. */
+  gist: 'AI 요약',
+  /** 무엇이 AI가 적은 글인가. 할 일이 없으면 `nothing` 뒤에 온다. */
+  written: (asks: number, gist: boolean) => (asks === 0 ? `${BRIEF_TEXT.nothing}${gist ? ` 요약은 ${WROTE}` : ''}` : `${gist ? '요약과 할 일은' : '할 일은'} ${WROTE}`),
   more: (n: number) => `할 일이 많아 앞의 것만 담았습니다. ${num(n)}가지가 더 있습니다.`,
   changed: '요약한 뒤 문서가 바뀌었습니다.',
   lost: '이 글은 고쳤거나 지워져 찾을 수 없습니다.',

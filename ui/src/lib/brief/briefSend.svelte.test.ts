@@ -323,7 +323,7 @@ describe('기다리기와 받은 답', () => {
     await answer();
     await s.flush(700);
     await s.calm();
-    expect([title(), card()!.querySelector('#brief-ai')!.textContent, s.sent().length]).toEqual(['기한 1곳 / 할 일 2가지', `${BRIEF_TEXT.written} ${BRIEF_TEXT.changed}`, 1]);
+    expect([title(), card()!.querySelector('#brief-ai')!.textContent, s.sent().length]).toEqual(['기한 1곳 / 할 일 2가지', `${BRIEF_TEXT.written(1, false)} ${BRIEF_TEXT.changed}`, 1]);
     expect(document.activeElement).toBe(s.ta());
   });
 
