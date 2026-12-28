@@ -178,7 +178,7 @@ fn is_object(c: &Control) -> bool {
     !matches!(c, Control::Field(_) | Control::SectionDef(_) | Control::ColumnDef(_))
 }
 
-/// 글 없이 번호나 표만 품은 필드인가(누름틀은 빼고). 여기에 글이 들면 rhwp는 저장할 때 끝 표지를 그 글 바로 뒤에 적어, 품은 것이 필드 밖으로 나간다.
+/// 글 없이 번호나 표만 품은 필드인가(누름틀은 빼고). 품은 것보다 앞에 글이 들면 rhwp는 저장할 때 끝 표지를 그 글 바로 뒤에 적어, 품은 것이 필드 밖으로 나간다.
 fn holds(p: &Paragraph, r: &FieldRange) -> bool {
     let slot = matches!(p.controls.get(r.control_idx), Some(Control::Field(f)) if f.field_type == FieldType::ClickHere);
     let mut inside = p.controls.iter().skip(r.control_idx + 1).take(r.inner_slot_count);
@@ -246,11 +246,12 @@ pub(super) fn steady(was: &Paragraph, now: &Paragraph, a: usize, n: usize) -> bo
         p.field_ranges.iter().all(|r| spots.get(r.control_idx).is_some_and(|&x| x.min(len) == r.start_char_idx))
     };
     let begun = !begun(was, &old) || begun(now, &new);
-    // 개체만 품은 필드에 글이 들면 저장할 때 끝 표지가 그 개체 앞에 온다.
+    // 개체만 품은 필드에 글이 들면 저장할 때 끝 표지가 그 글 바로 뒤에 온다. 품은 개체가 모두 그 글 앞에 남았으면 그것이 맞는 자리다.
+    let in_front = |x: &FieldRange| (x.control_idx + 1..=x.control_idx + x.inner_slot_count).all(|c| !was.controls.get(c).is_some_and(is_object) || new.get(c) == Some(&a));
     let ended = |(x, y): (&FieldRange, &FieldRange)| {
         let end = x.end_char_idx;
         let there = (y.end_char_idx == end && end <= a) || (y.end_char_idx == end + n && end >= a);
-        x.control_idx == y.control_idx && there && (!holds(was, x) || y.start_char_idx == y.end_char_idx)
+        x.control_idx == y.control_idx && there && (!holds(was, x) || y.start_char_idx == y.end_char_idx || in_front(x))
     };
     let ended = was.field_ranges.len() == now.field_ranges.len() && was.field_ranges.iter().zip(&now.field_ranges).all(ended);
     old.len() == new.len() && moved && begun && ended && (!known(was, a) || (known(now, a) && known(now, a + n)))
