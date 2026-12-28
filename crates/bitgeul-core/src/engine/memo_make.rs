@@ -24,7 +24,7 @@ use super::zone::{self, Zone};
 use super::zone_make::keeps_lines;
 use super::{zone_edit, DocEngine, EngineError};
 use crate::preserve::verify::{look_pages, looks_alike, PageLook};
-use crate::preserve::PreserveBase;
+use crate::preserve::{Highest, PreserveBase};
 use crate::protocol::{DocFormat, EditCmd, ErrorCode, NoMemo, TextPos};
 
 /// 메모 글의 길이(글자). 목록이 보여 주는 만큼이다(`memo.rs`의 `TEXT_MAX`).
@@ -224,15 +224,25 @@ fn memo_style(core: &DocumentCore) -> (u8, u16, u32) {
     })
 }
 
+/// 새 메모의 번호: rhwp가 준 것과 받은 파일의 가장 큰 번호(`received`) + 1 가운데 큰 것. 받은 파일이 쓴 번호는 그 필드가 지워졌어도 쓰지
+/// 않는다(저장 병합이 새 메모로 보지 않는다). rhwp의 번호는 지금 문서의 가장 큰 번호 + 1이라 남은 것과도 겹치지 않는다. `u32`의 끝은 rhwp가 더
+/// 더할 수 없어 되풀이하는 값이므로 쓰지 않는다.
+fn fresh(given: u32, received: u32) -> Option<u32> {
+    Some(given.max(received.checked_add(1)?)).filter(|n| *n < u32::MAX)
+}
+
 /// 방금 넣은 메모(필드 번호 `id`)의 칸들을 한컴 저장본에 맞춘다. rhwp는 `fieldid`를 비우고, 부른 때의 시각을 적고, 걸린 글의 모양을 메모
-/// 글에 준다(제목에 달면 메모 글이 제목 모양이 된다).
-fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32)) -> Option<()> {
+/// 글에 준다(제목에 달면 메모 글이 제목 모양이 된다). `received`는 받은 파일의 가장 큰 번호들이다.
+fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received: Highest) -> Option<()> {
     let at = p.controls.iter().position(|c| matches!(c, Control::Field(f) if f.field_id == id && is_memo(f)))?;
-    let Some(Control::Field(Field { command, instance_id, memo_paragraphs, .. })) = p.controls.get_mut(at) else { return None };
+    let Some(Control::Field(Field { command, instance_id, memo_paragraphs, field_id, memo_index, .. })) = p.controls.get_mut(at) else { return None };
     let time = time.saturating_add(EPOCH_MS).saturating_mul(10_000);
     // `MEMO/<모양>/<번호>/<시각 아래 32비트>/<위 32비트>/<글쓴이>/\;;`
     let mut parts = command.splitn(6, '/');
-    let (_, _, number, _, _, rest) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let (_, _, given, _, _, rest) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let number = fresh(given.parse().ok()?, received.memo)?;
+    *field_id = fresh(id, received.field)?;
+    *memo_index = number;
     *command = format!("MEMO/{NO_SHAPE}/{number}/{}/{}/{rest}", time as u32, time >> 32);
     *instance_id = Some(FIELD_ID);
     for q in memo_paragraphs {
@@ -253,7 +263,7 @@ pub(super) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
         journal.forget_cell_lists(start.section, start.para);
         let was = core.document().sections.get(s).and_then(|x| x.paragraphs.get(p..)).ok_or_else(EngineError::bad_position)?.to_vec();
         let old = host(core, start).ok_or_else(EngineError::bad_position)?.clone();
-        let style = memo_style(core);
+        let (style, received) = (memo_style(core), journal.highest);
         let (a, b) = (start.offset as usize, end.offset as usize);
         let put = if start.cell.is_empty() {
             core.insert_memo_at(s, p, a, b, author, text)
@@ -264,7 +274,7 @@ pub(super) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
         let put = put.map_err(|e| failed(e.code.as_str()))?;
         let id = serde_json::from_str::<serde_json::Value>(&put).ok().and_then(|v| u32::try_from(v.get("id")?.as_u64()?).ok());
         let live = host_mut(core, start)?;
-        id.and_then(|id| dress(live, id, time.unwrap_or(0), style)).ok_or_else(|| failed("넣은 메모를 찾지 못함"))?;
+        id.and_then(|id| dress(live, id, time.unwrap_or(0), style, received)).ok_or_else(|| failed("넣은 메모의 칸을 맞추지 못함"))?;
         restore(live, &old, start.offset, end.offset);
         let live = live.clone();
         // 칸이면 rhwp가 같은 칸의 뒤 문단까지 옮긴다. 품은 문단을 떠 둔 것으로 놓고 고친 칸 문단만 옮겨 심는다. 본문의 뒤 문단은 떠 둔 줄 그대로다.
@@ -373,6 +383,13 @@ mod tests {
         let was = Paragraph { text: "가나다라마바".into(), char_offsets: (0..6).collect(), ..Paragraph::default() };
         for (begin, end, want) in [(0, 1, [0, 18, 20]), (0, 2, [0, 18, 20]), (1, 3, [0, 10, 20]), (2, 4, [0, 10, 20]), (2, 5, [0, 10, 12]), (4, 6, [0, 2, 12]), (5, 6, [0, 2, 4])] {
             assert_eq!([0, 2, 4].map(|x| moved(&was, x, begin, end)), want, "{begin}~{end}");
+        }
+    }
+
+    #[test]
+    fn a_new_number_is_above_the_received_ones() {
+        for (given, received, want) in [(1, 0, Some(1)), (3, 5, Some(6)), (6, 5, Some(6)), (9, 5, Some(9)), (1, u32::MAX, None), (1, u32::MAX - 1, None), (u32::MAX, 5, None)] {
+            assert_eq!(fresh(given, received), want, "{given} {received}");
         }
     }
 

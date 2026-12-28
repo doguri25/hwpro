@@ -36,7 +36,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use super::hwpx_header::augment_header;
 use super::locks::{open_heads, open_notes, root_lock};
-use super::new_memo::new_memos;
+use super::new_memo::{new_memos, Highest};
 use super::note_num::{self, NoteGate, Numbers};
 use super::page_def::{self, PageVals};
 use super::tree::{hwpx_tree, Item, Node};
@@ -809,6 +809,7 @@ pub(crate) fn capture(
         paras: Vec::new(),
         pages: Vec::new(),
         notes: Vec::new(),
+        highest: Highest::default(),
     };
     for k in 0..n {
         let r_path = fx.r_pkg.sections[k].clone();
@@ -824,6 +825,7 @@ pub(crate) fn capture(
         if uo.len() != ur.len() {
             return Err(PreserveError::UnitCount { section: k as u32 });
         }
+        out.highest.see(&ox)?;
         fx.set_prefixes(&o_ns, &r_ns);
         let mut locks = Vec::with_capacity(uo.len());
         for (i, (a, b)) in uo.iter().zip(&ur).enumerate() {

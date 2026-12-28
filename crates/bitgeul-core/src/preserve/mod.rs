@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 use crate::engine::journal::EditJournal;
 use crate::protocol::CellStep;
 use note_num::NoteGate;
+pub(crate) use new_memo::Highest;
 use page_def::PageGate;
 use shape_use::OCounts;
 
@@ -90,6 +91,8 @@ pub struct PreserveBase {
     pub pages: Vec<PageGate>,
     /// 구역마다 R0'의 각주 번호와, 번호를 다시 매겨도 저장이 받는지(두 번째 바퀴 N6 ②, `note_num`).
     pub notes: Vec<NoteGate>,
+    /// 받은 파일의 가장 큰 필드 번호와 메모 번호. hwpx만 센다(hwp에는 메모를 달지 않는다).
+    pub(crate) highest: Highest,
 }
 
 impl fmt::Debug for PreserveBase {
@@ -137,7 +140,7 @@ impl PreserveBase {
             BaseFormat::Hwpx => hwpx::capture(&o, r0, model, opt).map(|c| (c, hwpx_header::font_addable(&o, r0))),
         }))
         .unwrap_or_else(|_| Err(PreserveError::Parse("기준 만들기 중 패닉".into())))?;
-        let (Captured { sections, docinfo_r0, locks, paras, pages, notes }, font_addable) = captured;
+        let (Captured { sections, docinfo_r0, locks, paras, pages, notes, highest }, font_addable) = captured;
         // hwpx는 떼지 않는다(`shape_use` 모듈 주석).
         let o_counts = match format {
             BaseFormat::Hwp => OCounts::from_hwp_docinfo(&docinfo_r0),
@@ -156,6 +159,7 @@ impl PreserveBase {
             o_counts,
             pages,
             notes,
+            highest,
         })
     }
 
@@ -223,6 +227,7 @@ pub(crate) struct Captured {
     pub paras: Vec<usize>,
     pub pages: Vec<PageGate>,
     pub notes: Vec<NoteGate>,
+    pub highest: Highest,
 }
 
 /// 손대지 않은 문단인데 줄 배치만 달라졌을 때.

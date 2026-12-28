@@ -1282,6 +1282,7 @@ impl DocEngine {
             .map_err(|e| EngineError::edit_failed(format!("저장 기준 만들기: {e}")));
         if let Ok(b) = &mut built {
             b.notes.iter_mut().zip(counts).for_each(|(g, ok)| g.ok &= ok);
+            self.journal.highest = b.highest;
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]

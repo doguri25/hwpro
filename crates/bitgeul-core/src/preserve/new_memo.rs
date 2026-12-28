@@ -7,6 +7,8 @@
 //! - 메모 번호(`Number`)가 명령(`MEMO/모양/번호/…`)의 것과 같고, 병합본의 다른 메모와 겹치지 않는다.
 //! - `subList`가 하나이고 문단이 하나 이상 있으며, 그 안에 글과 줄 배치 말고 다른 것(표, 그림, 필드)이 없다.
 //!
+//! 받은 파일이 쓴 번호를 피하는 일은 번호를 고르는 엔진이 한다([`Highest`]).
+//!
 //! 독립 검사(`unit_check.rs`)는 이 파일을 부르지 않고 같은 것을 제 토큰으로 다시 본다.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,6 +48,42 @@ pub(super) fn new_memos(was: &[String], now: &[String]) -> Result<BTreeSet<Strin
             && now.memos.iter().filter(|m| m.1 == number).count() == 1
     };
     Ok(now.memos.iter().filter(|(id, number)| fresh(id, number)).map(|m| m.0.clone()).collect())
+}
+
+/// 받은 구역들에서 가장 큰 번호. 새 메모는 이보다 큰 번호를 받아야 위의 규칙을 지킨다. rhwp는 지금 문서에 남은 것만 세고(지운 필드의 번호를
+/// 다시 준다) 캡션 같은 자리의 메모를 세지 않는다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Highest {
+    /// 필드 번호: `fieldBegin`의 `id`·`fieldid`와 `fieldEnd`의 `beginIDRef`·`fieldid`.
+    pub field: u32,
+    /// 메모 번호: 인자 `Number`와 명령의 셋째 칸.
+    pub memo: u32,
+}
+
+impl Highest {
+    /// 구역 하나를 더 본다. `u32`로 읽히지 않는 번호는 새 번호와 같을 수 없으므로 지나간다.
+    pub(super) fn see(&mut self, x: &str) -> Result<(), PreserveError> {
+        if !x.contains("fieldBegin") && !x.contains("fieldEnd") {
+            return Ok(());
+        }
+        let tags = scan_tags(x)?;
+        for (i, t) in tags.iter().enumerate().filter(|(_, t)| t.kind != TagKind::Close) {
+            let first = match local(t.name(x)) {
+                "fieldBegin" => "id",
+                "fieldEnd" => "beginIDRef",
+                _ => continue,
+            };
+            let high = [first, "fieldid"].iter().filter_map(|name| attr(x, t, name).trim().parse().ok()).max();
+            self.field = self.field.max(high.unwrap_or(0));
+            if t.kind == TagKind::Open && attr(x, t, "type") == "MEMO" {
+                let within = &tags[i + 1..close_of(&tags, i)];
+                let (number, command) = (param(x, within, "Number"), param(x, within, "Command"));
+                let high = [number.as_str(), command.split('/').nth(2).unwrap_or("")].iter().filter_map(|n| n.parse().ok()).max();
+                self.memo = self.memo.max(high.unwrap_or(0));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn attr(x: &str, t: &Tag, name: &str) -> String {
@@ -155,5 +193,29 @@ mod tests {
         assert_eq!([memo(7, 1), apart].map(|m| new_memos(&[String::new()], &cells(&m)).expect("훑기").len()), [1, 0]);
         // 메모 번호는 다른 구역의 메모와도 겹치지 않아야 한다.
         assert!(new_memos(&[String::new()], &[memo(5, 1), memo(7, 1)]).expect("훑기").is_empty());
+    }
+
+    /// 가장 큰 번호는 구역을 넘어 세고, 끝 표지만 쓰는 번호와 `fieldid`도 본다. 수가 아닌 번호는 지나간다.
+    #[test]
+    fn the_highest_numbers_are_counted_over_the_sections() {
+        let high = |list: &[String]| {
+            let mut h = Highest::default();
+            list.iter().for_each(|x| h.see(x).expect("훑기"));
+            (h.field, h.memo)
+        };
+        let link = |a: &str, b: &str| format!(r#"<hp:p><hp:ctrl><hp:fieldBegin {a} type="HYPERLINK"/></hp:ctrl><hp:ctrl><hp:fieldEnd {b}/></hp:ctrl></hp:p>"#);
+        assert_eq!(high(&[]), (0, 0));
+        assert_eq!(high(&[memo(9, 4), memo(5, 7)]), (9, 7));
+        assert_eq!(high(&[memo(9, 4).replace(r#"<hp:integerParam name="Number">4<"#, r#"<hp:integerParam name="Number">2<"#)]), (9, 4));
+        for (a, b, want) in [
+            (r#"id="3""#, r#"beginIDRef="3""#, 3),
+            (r#"id="3" fieldid="8""#, r#"beginIDRef="3""#, 8),
+            (r#"id="3""#, r#"beginIDRef="12" fieldid="4""#, 12),
+            (r#"id="3""#, r#"beginIDRef="3" fieldid="20""#, 20),
+            (r#"id="4294967295""#, r#"beginIDRef="4294967296""#, u32::MAX),
+            (r#"id="-1""#, r#"beginIDRef="글""#, 0),
+        ] {
+            assert_eq!(high(&[link(a, b)]), (want, 0), "{a} {b}");
+        }
     }
 }

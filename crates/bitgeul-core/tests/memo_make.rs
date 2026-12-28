@@ -11,12 +11,16 @@ use bitgeul_core::preserve::hwpx::top_units;
 use bitgeul_core::preserve::open_core;
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, ErrorCode, NoMemo, NoNote, PicRef, TextPos};
 use bitgeul_core::testkit::{edit_fixture, hwp_fixture, locked_hwpx_fixture, memo_link_fixture, object_fixture, EditFixture, ObjectKind};
+use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::model::control::{Control, Field, Ruby};
 use rhwp::model::paragraph::{LineSeg, MarkpenMark, Paragraph};
+use rhwp::model::shape::{Caption, CaptionDirection};
 use rhwp::model::style::Style;
 use rhwp::DocumentCore;
 
 const NOW: u64 = 1_800_000_000_123;
+/// 한컴이 모든 메모에 적는 `fieldid`.
+const FIELD_ID: u32 = 623_209_829;
 /// 여러 줄 문단.
 const LONG: u32 = 5;
 /// 글 끝에 표가 놓인 문단("가나다라").
@@ -417,6 +421,87 @@ fn several_memos_in_one_document() {
     assert_eq!(texts, [("홍길동".into(), "첫 메모\n둘째 줄".into()), ("".into(), "칸 메모".into()), ("".to_string(), "새 메모".to_string())]);
     e.undo(NOW).expect("되돌리기");
     assert!(save(&mut e) == linked);
+}
+
+/// 받은 파일이 쓴 필드 번호는 그 필드가 지워졌어도 새 메모에 주지 않는다. rhwp는 지금 남은 것의 가장 큰 번호 + 1을 주므로, 번호가 이어진 두
+/// 링크 가운데 큰 쪽을 지우면 그 번호를 다시 준다. 저장 병합은 그런 메모를 새 메모로 보지 않는다. 다시 해도 같은 번호다.
+#[test]
+fn a_new_memo_does_not_take_the_number_of_a_deleted_link() {
+    const FIRST: u32 = 900_000_001;
+    let o = received_with(Height::Skewed, |core| {
+        let end = core.document().sections[0].paragraphs.len() - 1;
+        let len = core.document().sections[0].paragraphs[end].text.chars().count();
+        core.split_paragraph_native(0, end, len, None).expect("나누기");
+        core.insert_text_native(0, end + 1, 0, "맨 끝").expect("글");
+        for (id, para) in (FIRST..).zip([end - 1, end]) {
+            core.insert_hyperlink_native(&HyperlinkTarget::body(0, para), 0, 2, "https://example.com").expect("링크");
+            let p = &mut core.document_mut().sections[0].paragraphs[para];
+            let Some(Control::Field(f)) = p.controls.first_mut() else { panic!("링크") };
+            (f.field_id, f.instance_id) = (id, Some(FIELD_ID));
+            p.field_ranges[0].end_field_id = FIELD_ID;
+        }
+    });
+    let mut e = open(&o);
+    let last = e.core_for_test().document().sections[0].paragraphs.len() as u32 - 1;
+    let before = para(e.core_for_test(), &body(last - 2, 0)).text.chars().count() as u32;
+    e.apply(&[EditCmd::DeleteRange { from: body(last - 2, before), to: body(last, 0) }], NOW).expect("링크 문단 지우기");
+    save(&mut e);
+    e.apply(&[add(body(LONG, 3), 8, "하나", "")], NOW).expect("달기");
+    let first = save(&mut e);
+    e.apply(&[add(body(LONG, 10), 12, "둘", "")], NOW).expect("또 달기");
+    let both = save(&mut e);
+    let ids = |b: &[u8]| memo_fields(para(&open_core(b).expect("열기"), &body(LONG, 0))).iter().map(|f| (f.field_id, f.memo_index)).collect::<Vec<_>>();
+    assert_eq!(ids(&both), [(FIRST + 2, 1), (FIRST + 3, 2)]);
+    e.undo(NOW).expect("되돌리기");
+    e.undo(NOW).expect("되돌리기");
+    e.redo(NOW + 1).expect("다시 하기");
+    assert!(save(&mut e) == first, "처음 단 것과 다름");
+    e.redo(NOW + 1).expect("다시 하기");
+    assert!(save(&mut e) == both, "둘째와 다름");
+    while e.undo(NOW).expect("되돌리기").is_some() {}
+    assert!(save(&mut e) == o);
+}
+
+/// rhwp가 메모 번호를 셀 때 보지 않는 자리(표의 캡션)에만 메모가 있는 문서: 새 메모의 번호가 그것과 겹치지 않는다.
+#[test]
+fn a_new_memo_does_not_take_the_number_of_a_memo_in_a_caption() {
+    let o = received_with(Height::Skewed, |core| {
+        let at = LONG as usize + 1;
+        let plain = core.document().sections[0].paragraphs[at].clone();
+        core.insert_memo_at(0, at, 0, 2, "", "받은 메모").expect("메모");
+        let noted = std::mem::replace(&mut core.document_mut().sections[0].paragraphs[at], plain);
+        let host = &mut core.document_mut().sections[0].paragraphs[HOST as usize];
+        let table = control_of(host, |c| matches!(c, Control::Table(_)));
+        let Control::Table(t) = &mut host.controls[table] else { panic!("표") };
+        t.caption = Some(Caption { direction: CaptionDirection::Bottom, spacing: 1000, max_width: t.common.width, paragraphs: vec![noted], ..Caption::default() });
+        t.common.attr |= 1 << 29;
+    });
+    let numbered = |b: &[u8], n: u32| section_xml(b).matches(&format!("name=\"Number\">{n}<")).count();
+    assert_eq!([1, 2].map(|n| numbered(&o, n)), [1, 0]);
+    let mut e = open(&o);
+    e.apply(&[add(body(LONG, 3), 8, "하나", "")], NOW).expect("달기");
+    e.apply(&[add(body(LONG + 1, 0), 2, "둘", "")], NOW).expect("또 달기");
+    let out = save(&mut e);
+    let core = open_core(&out).expect("다시 열기");
+    let numbers: Vec<_> = [LONG, LONG + 1].iter().flat_map(|p| memo_fields(para(&core, &body(*p, 0)))).map(|f| f.memo_index).collect();
+    assert_eq!(numbers, [2, 3]);
+    assert_eq!([1, 2, 3, 4].map(|n| numbered(&out, n)), [1, 1, 1, 0]);
+    while e.undo(NOW).expect("되돌리기").is_some() {}
+    assert!(save(&mut e) == o);
+}
+
+/// 받은 필드 번호가 `u32`의 끝이면 더 큰 번호가 없다. 메모를 달지 않고 문서는 그대로 둔다.
+#[test]
+fn without_a_free_number_the_memo_is_not_put() {
+    let o = received_with(Height::Skewed, |core| {
+        core.insert_hyperlink_native(&HyperlinkTarget::body(0, LONG as usize + 1), 0, 2, "https://example.com").expect("링크");
+        let Some(Control::Field(f)) = core.document_mut().sections[0].paragraphs[LONG as usize + 1].controls.first_mut() else { panic!("링크") };
+        f.field_id = u32::MAX;
+    });
+    let mut e = open(&o);
+    assert_eq!(e.apply(&[add(body(LONG, 3), 8, "글", "")], NOW).unwrap_err().code, ErrorCode::EditFailed);
+    assert_eq!(e.memos().expect("메모").total, 0);
+    assert!(save(&mut e) == o);
 }
 
 /// ⑦ 제목 모양의 문단에 달아도 메모 글은 '메모' 스타일이다. 그 스타일이 없으면 첫 스타일이다.
