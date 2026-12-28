@@ -199,8 +199,8 @@ fn meets(a: &BoundingBox, b: &BoundingBox) -> bool {
 }
 
 /// 안내문의 줄들을 틀마다 위에서부터 모은다. rhwp는 글줄마다 접힌 뒷줄들을 먼저 두고, 첫 줄들을 왼쪽부터 앞의 것의 폭만큼 밀어 놓는다. 밀기 전의
-/// 자리가 빈 틀의 자리와 같으면 그 틀의 것이다. 글 없이 가운데나 오른쪽으로 맞춘 줄은 자리가 달라 안내문의 글과 차례로 고른다. 그런 틀이
-/// 없으면(빨간 기울임 번호 따위) 뺀다.
+/// 자리가 빈 틀의 자리와 같으면 그 틀의 것이다. 글 없이 가운데나 오른쪽으로 맞춘 줄은 자리가 달라 그 줄의 틀 가운데 안내문의 글과 차례로
+/// 고른다. 그런 틀이 없으면(빨간 기울임 번호 따위) 뺀다.
 fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>, anchors: &[Anchor], runs: &[(&TextRunNode, &BoundingBox)]) -> Vec<Shown<'t>> {
     let near = |a: f64, b: f64| (a - b).abs() < 0.5;
     let mut out: Vec<Shown> = Vec::new();
@@ -223,7 +223,9 @@ fn slots_of<'t>(core: &DocumentCore, guides: Vec<Piece<'t>>, anchors: &[Anchor],
         let Ok(p) = para_at(core, &host) else { continue };
         let blanks = (0..p.controls.len()).filter_map(|k| Some((k, slot::blank(p, k).filter(|b| b.start == b.end)?)));
         let text = piece.run.text.trim();
-        let free: Vec<_> = blanks.filter(|(k, b)| b.guide.starts_with(text) && !out.iter().any(|s| s.line == line && s.control == *k)).collect();
+        let on_line = |at: usize| marks.iter().any(|a| a.1.char_start == Some(at));
+        let used = |k: usize| out.iter().any(|s| s.line == line && s.control == k);
+        let free: Vec<_> = blanks.filter(|(k, b)| b.guide.starts_with(text) && on_line(b.start) && !used(*k)).collect();
         let stands = |at: usize| marks.iter().any(|a| a.1.char_start == Some(at) && near(a.2.x, from));
         let own = free.iter().find(|(_, b)| stands(b.start)).or_else(|| free.iter().find(|(_, b)| b.guide == text));
         let Some((control, blank)) = own.or(free.first()) else { continue };

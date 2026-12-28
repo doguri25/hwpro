@@ -512,6 +512,26 @@ fn the_space_above_and_below_a_guide_belongs_to_it() {
     }
 }
 
+/// 줄 나눔으로 가른 줄마다 같은 안내문의 틀이 하나씩 있고 줄에 글이 없으면, 가운데나 오른쪽으로 맞춘 안내문은 틀 자리에 놓이지 않는다. 그래도 누른
+/// 줄의 틀로 간다.
+#[test]
+fn twin_guides_on_aligned_lines_take_the_press_to_their_own_lines() {
+    for align in ["center", "right"] {
+        for at in [body(4, 0), cell(5)] {
+            let mut doc = line("", &[]);
+            let guides = ["날짜", "날짜"];
+            let spots = roomy(&mut doc, &at, "|\n|", &guides);
+            let look = format!(r#"{{"alignment":"{align}"}}"#);
+            match at.cell.first() {
+                None => doc.apply_para_format_native(0, 4, &look),
+                Some(c) => doc.apply_para_format_in_cell_native(0, 1, c.control as usize, c.cell as usize, 0, &look),
+            }
+            .expect("맞춤");
+            press_guides(doc, &at, &spots, &guides, &[0, 1]);
+        }
+    }
+}
+
 /// 글상자 안의 안내문도 그렇다.
 #[test]
 fn a_guide_in_a_box_takes_the_press_to_its_own_slot() {
