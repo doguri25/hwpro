@@ -6,7 +6,7 @@
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::open_core;
 use bitgeul_core::protocol::EditCmd;
-use bitgeul_core::testkit::marked::{build, shown, written, Place, GUIDE};
+use bitgeul_core::testkit::marked::{build, section_xml, shown, with_section, written, Place, GUIDE};
 
 const NOW: u64 = 1_800_000_000_123;
 const PLACES: [Place; 2] = [Place::Body, Place::Cell];
@@ -133,6 +133,27 @@ fn text_after_a_blank_slot_beside_a_pen_is_edited() {
     ]);
 }
 
+/// 형광펜보다 앞에 채우지 않은 누름틀이 있는 문단. rhwp는 열 때 안내문을 글에서 걷으면서 뒤의 형광펜은 두고 가므로, 저장본을 다시 열면 형광펜이
+/// 안내문만큼 뒤로 밀리고 그 뒤의 필드도 제자리를 잃는다. 이은 문단, 걸쳐 지운 문단, 값을 비운 틀이 모두 그런 문단이 된다.
+#[test]
+fn a_blank_slot_may_stand_before_a_pen() {
+    let case = |paras, cmds, want| Case { paras, cmds, want };
+    check(&[
+        case("가{B안내말}나|①마②바{L사아}자", vec![Join], "가{S안내말}나①마②바{L사아}자"),
+        case("가{B안내말}나|①마②바{L사아}", vec![Join], "가{S안내말}나①마②바{L사아}"),
+        case("가{B안내말}나|①마②바", vec![Join], "가{S안내말}나①마②바"),
+        case("가{B안내말}|①마②{L사아}자", vec![Join], "가{S안내말}①마②{L사아}자"),
+        case("가{B안내말}나라|①마다②바{L사아}자", vec![CutAcross(2, 1)], "가{S안내말}나①다②바{L사아}자"),
+        case("가{S값임}나①다②{L라마}바", vec![Cut(1, 3)], "가{S}나①다②{L라마}바"),
+        case("가{S값임}①나②{L라마}바", vec![Cut(1, 3)], "가{S}①나②{L라마}바"),
+        case("가{S①값②임}나{L라마}바", vec![Cut(1, 3)], "가{S}①②나{L라마}바"),
+        case("①가②{S값임}나{L라마}바", vec![Cut(1, 3)], "①가②{S}나{L라마}바"),
+        case("가①{S값임}②나{L라마}바", vec![Cut(1, 3)], "가①{S}②나{L라마}바"),
+        case("가{S값임}나①다②{S라마}바{M사}아", vec![Cut(1, 3)], "가{S}나①다②{S라마}바{M사}아"),
+        case("가{B안내말}나①다②라¹마", vec![Type(2, "더")], "가{S안내말}나더①다②라¹마"),
+    ]);
+}
+
 /// 받은 문단도 같은 까닭으로 잠겼다. 칠한 안내문은 글로 두고, 그 뒤에 필드가 있으면 그대로 잠근다.
 #[test]
 fn a_paragraph_with_a_blank_slot_beside_a_pen_opens() {
@@ -141,5 +162,54 @@ fn a_paragraph_with_a_blank_slot_beside_a_pen_opens() {
             assert!(!locked(para, place), "{para} {place:?}");
         }
         assert!(locked("가{B①안내말②}나{L다라}마", place), "{place:?}");
+    }
+}
+
+/// 안내문이 걷힌 뒤의 형광펜은 안내문만큼 당기면 제자리다.
+#[test]
+fn a_paragraph_with_a_blank_slot_before_a_pen_opens() {
+    for place in PLACES {
+        for para in [
+            "가{B안내말}나①다②{L라마}바", "가{B안내말}①나②{L라마}바", "{B안내말}①나②{L라마}바", "가{B안내말}나①다②라", "가{B안내말}나{B둘째안내}다①라②{S값}마", "가{B안내하는글을적으세요}나①다②{L라마}바",
+            "가{B안내말}①나{L다②라}마", "①가②{B안내말}나①다②{L라마}바", "①가②{B안내말}나①다②{B둘째안내}라{L마}바", "가{B안내말}나①다②라{M마바}사¹아", "가{B안내 말}나①다②③라②{L마}바",
+        ] {
+            assert!(!locked(para, place), "{para} {place:?}");
+        }
+    }
+}
+
+/// 당긴 자리를 믿을 수 없으면 전처럼 잠근다. rhwp는 읽은 글의 뒤 빈칸을 떼고 안내문과 견주므로, 칠한 안내문(형광펜의 속 조각 열한 글자만큼 범위가
+/// 밀려 읽힌다) 뒤에 빈칸이 이어지면 안내문과 빈칸을 함께 걷는다. 그때 당긴 형광펜은 걷힌 틀보다 앞에 놓인다. 짝 없는 필드 끝은 rhwp가 두고 간다.
+#[test]
+fn a_paragraph_that_does_not_add_up_stays_locked() {
+    for place in PLACES {
+        for head in ["가", "앞에 글이 넉넉히 있는 줄에서 이어지는 "] {
+            let spaces = format!("{head}{{B①안내말②}}{}(서명){{L라}}마", " ".repeat(11));
+            assert!(locked(&spaces, place), "{head} {place:?}");
+        }
+        let o = build(place, true, &["앞{K가나", "{B안내말}마}바①다②{L라}사", "딴 문단"]);
+        assert!(DocEngine::open(&o).expect("열기").pos_locked_for_test(&place.at(1, 0)).expect("잠금"), "{place:?}");
+    }
+    // 안내문의 한 글자에 메모가 걸린 틀: 걷힌 폭이 글자의 폭과 다르다.
+    let part = |x: &str, open: &str, close: &str| {
+        let i = x.find(open).expect("시작");
+        let a = x[..i].rfind("<hp:ctrl>").expect("여는 표시");
+        let z = i + x[i..].find(close).expect("끝");
+        x[a..z + x[z..].find("</hp:ctrl>").expect("닫는 표시") + "</hp:ctrl>".len()].to_string()
+    };
+    let memo = section_xml(&build(Place::Body, true, &["가{M내}나"]));
+    let id = "1000000007";
+    let [begin, end] = [part(&memo, "<hp:fieldBegin", "</hp:fieldBegin>"), part(&memo, "<hp:fieldEnd", "/>")].map(|x| {
+        assert!(x.contains(id), "{x}");
+        x.replace(id, "1000099999")
+    });
+    for place in PLACES {
+        let o = build(place, true, &["가{B안내말}나①다②{L라마}바", "딴 문단"]);
+        let o = with_section(&o, |x| {
+            assert!(x.contains("<hp:t>안내말<"), "{x}");
+            x.replacen("<hp:t>안내말<", &format!("<hp:t>안</hp:t>{begin}<hp:t>내</hp:t>{end}<hp:t>말<"), 1)
+        });
+        assert_eq!(written(&o, place)[0], "가{S안{M내}말}나①다②{L라마}바");
+        assert!(DocEngine::open(&o).expect("열기").pos_locked_for_test(&place.at(0, 0)).expect("잠금"), "{place:?}");
     }
 }

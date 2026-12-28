@@ -10,7 +10,7 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::hwpx::top_units;
 use bitgeul_core::preserve::open_core;
 use bitgeul_core::protocol::{EditCmd, TextPos};
-use bitgeul_core::testkit::{form_fixture, memo_link_fixture, put_slot, slot_fixture, zone_link_fixture, SlotKind};
+use bitgeul_core::testkit::{form_fixture, marked, memo_link_fixture, put_slot, slot_fixture, zone_link_fixture, SlotKind};
 use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -298,10 +298,10 @@ fn a_highlighted_guide_stays_as_text() {
     assert!(x.contains("을</hp:t><hp:t><hp:markpenEnd/></hp:t><hp:t> 잇는") || x.contains("을<hp:markpenEnd/> 잇는"), "{x}");
 }
 
-/// 형광펜보다 앞의 빈 누름틀은 rhwp가 안내문을 걷으며 형광펜의 자리를 두고 간다. 그 문단의 자리는 셈하지 않는다. 다시 적은 형광펜이 받은
-/// 것과 다른 자리에 놓이므로 문단은 전처럼 잠겨 있고, 다른 문단을 고쳐도 받은 바이트로 남는다.
+/// 형광펜보다 앞의 빈 누름틀은 rhwp가 안내문을 걷으며 형광펜의 자리를 두고 간다. 걷힌 만큼 당기므로 문단이 열려 있고, 다른 문단을 고쳐도 받은
+/// 바이트로 남는다.
 #[test]
-fn a_paragraph_whose_guide_was_taken_before_the_pen_stays_locked() {
+fn a_paragraph_whose_guide_was_taken_before_the_pen_opens() {
     let mut doc = DocumentCore::new_empty();
     doc.create_blank_document_native().expect("빈 문서");
     doc.insert_text_native(0, 0, 0, "이름 과 칠한 낱말 뒤의 링크").expect("글");
@@ -312,17 +312,19 @@ fn a_paragraph_whose_guide_was_taken_before_the_pen_stays_locked() {
     let o = penned(&doc.export_hwpx_native().expect("내보내기"), PEN);
     let mut e = open(&o);
     for x in [0, 3, 8, 16] {
-        assert!(e.pos_locked_for_test(&at(0, x)).expect("잠금"), "{x}");
+        assert!(!e.pos_locked_for_test(&at(0, x)).expect("잠금"), "{x}");
     }
     e.apply(&[EditCmd::InsertText { at: at(1, 0), text: "고친 ".into() }], NOW).expect("고치기");
     assert_eq!(units(&save(&mut e).expect("저장"))[0], units(&o)[0]);
+    e.apply(&[EditCmd::InsertText { at: at(0, 0), text: "내 ".into() }], NOW).expect("고치기");
+    assert_eq!(marked::written(&save(&mut e).expect("저장"), marked::Place::Body)[0], format!("내 이름 {{S{GUIDE}}}과 칠한 ①낱말② 뒤의 {{L링크}}"));
 }
 
-/// 알려진 한계: 형광펜보다 앞의 채운 누름틀을 비우면 저장본에는 안내문이 적히고, 다시 열 때 rhwp가 그것을 걷으며 형광펜의 자리를 두고 간다.
-/// 그 문단에 다른 필드가 뒤에 있으면 자리를 바로잡을 수 없어 저장이 거절된다(조용히 저장되지 않는다). 값을 다시 채우거나 되돌리면 저장된다.
+/// 형광펜보다 앞의 채운 누름틀을 비우면 저장본에는 안내문이 적히고, 다시 열 때 rhwp가 그것을 걷으며 형광펜의 자리를 두고 간다. 뒤에 다른 필드가
+/// 있어도 저장되고, 값을 다시 채우거나 되돌려도 저장된다.
 #[test]
-fn emptying_a_slot_before_a_pen_is_refused_when_a_field_follows() {
-    for (link, want) in [(true, Some("Fields")), (false, None)] {
+fn a_slot_before_a_pen_can_be_emptied() {
+    for link in [true, false] {
         let mut doc = DocumentCore::new_empty();
         doc.create_blank_document_native().expect("빈 문서");
         doc.insert_text_native(0, 0, 0, "이름 과 칠한 낱말 뒤의 링크").expect("글");
@@ -333,9 +335,7 @@ fn emptying_a_slot_before_a_pen_is_refused_when_a_field_follows() {
         let o = penned(&doc.export_hwpx_native().expect("내보내기"), PEN);
         let mut e = open(&o);
         e.apply(&[EditCmd::DeleteRange { from: at(0, 3), to: at(0, 6) }], NOW).expect("비우기");
-        let got = save(&mut e).err();
-        assert_eq!(got.is_some(), want.is_some(), "{got:?}");
-        assert!(got.is_none_or(|x| x.contains(want.expect("까닭"))));
+        save(&mut e).expect("비운 저장");
         e.apply(&[EditCmd::InsertText { at: at(0, 3), text: "성춘향".into() }], NOW).expect("채우기");
         save(&mut e).expect("저장");
         while e.undo(NOW).expect("되돌리기").is_some() {}
@@ -416,9 +416,8 @@ fn places_do_not_depend_on_the_pens_in_any_list() {
         let want = places(&open_core(o).expect("열기"));
         assert!(want.iter().any(|x| x.contains("char_idx")), "{name}");
         for (before, inside, after) in [(1, 0, 0), (0, 1, 0), (1, 1, 1), (3, 2, 0), (0, 0, 2), (2, 0, 1)] {
-            // 안내문에 칠한 형광펜은 `a_highlighted_guide_stays_as_text`가, 형광펜보다 앞의 안내문은
-            // `a_paragraph_whose_guide_was_taken_before_the_pen_stays_locked`가 본다.
-            if name.starts_with("빈 ") && (inside > 0 || before == 0) {
+            // 안내문에 칠한 형광펜은 `a_highlighted_guide_stays_as_text`가 본다.
+            if name.starts_with("빈 ") && inside > 0 {
                 continue;
             }
             let o = with_section(o, |x| {
