@@ -6,11 +6,13 @@
 //!   글은 [`context::escape`]로 적어 문서 글이 틀을 흉내 내지 못한다.
 //! - **지어낸 것이 기한 자리에 오지 않는다.** 기한, 담당, 낼 곳, 근거, 보낸 곳, 제목은 AI가 적은 글을 보이지 않는다. 그 글을 보낸 문단에서 찾아
 //!   ([`Plain::places`]) 문서에서 잘라 낸 글과 자리만 준다. 찾지 못하면 그 칸을 버린다.
-//! - 규칙(`crate::brief`)이 찾은 날짜와 겹치는 기한은 규칙의 것으로 바꾼다(`ruled`). 겹치지 않으면 때를 말하고([`moments`]) 반만 잘리지 않은 것만
-//!   받는다.
+//! - 규칙(`crate::brief`)이 찾은 날짜와 겹치는 기한은 규칙의 것으로 바꾼다(`ruled`). 둘 이상과 겹치면 근거와도 겹치는 하나만 고르고, 그런 것이
+//!   없으면 버린다. 겹치지 않으면 때를 말하고([`moments`]) 반만 잘리지 않은 것만 받는다. 표에서 근거와 행도 열도 다른 칸의 날짜는 다른 일의
+//!   기한일 수 있어 규칙의 것이라 하지 않는다.
 //! - AI가 적은 글은 둘뿐이다. 할 일(`what`)의 때는 단위까지 붙여 근거와 기한이 있는 문단에서만 찾고, 때가 아닌 숫자는 문서 전체에서 찾는다.
 //!   요지(`gist`)는 모두 문서 전체에서 찾는다. 지시문이 둘 다에 때를 적지 말라고 했으므로 엄하게 본다.
-//! - 근거(`quote`)를 찾지 못했거나, 할 일 글에 문서에 없는 숫자나 때가 있거나, 모르는 자리표가 있으면 `grounded: false`이고 기한, 담당, 낼 곳을 붙이지 않는다: 지어낸 할 일이 진짜 기한에 붙지 않는다.
+//! - 근거(`quote`)를 찾지 못했거나, 옮긴 것이 어느 문서에나 있을 한 글자뿐이거나, 할 일 글에 문서에 없는 숫자나 때가 있거나, 모르는 자리표가
+//!   있으면 `grounded: false`이고 기한, 담당, 낼 곳을 붙이지 않는다: 지어낸 할 일이 진짜 기한에 붙지 않는다.
 //! - 규칙이 찾은 기한 가운데 AI가 할 일을 붙이지 않은 것은 `others`로 준다. AI가 빠뜨린 기한을 숨기지 않는다.
 //! - 틀에 안 맞으면 답 전체가 `AI_REFUSED`. 할 일은 [`MAX_ASKS`]개까지만 살피고 나머지는 수(`more`)로 준다.
 
@@ -104,9 +106,10 @@ pub struct Ask {
     /// 낼 곳이나 방법.
     #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
     pub place: Option<Quote>,
-    /// `due`가 규칙이 찾은 날짜(기한이나 살펴볼 날짜) 그대로인가. 거짓이면 AI가 문서에서 고른 글이다.
+    /// `due`가 규칙이 찾은 날짜(기한이나 살펴볼 날짜) 그대로이고 이 일의 것으로 보아도 되는가. 거짓이면 AI가 문서에서 고른 것이다: 규칙이 찾지
+    /// 못한 글이거나, 규칙이 찾았어도 표에서 근거와 행도 열도 다른 칸의 날짜다(그 날짜는 `others`에도 남는다).
     pub ruled: bool,
-    /// 근거를 문서에서 찾았고 `what`의 때가 근거나 기한의 문단에, 그 밖의 숫자가 문서에 있다.
+    /// 근거를 문서에서 찾았고(한 글자뿐인 것은 빼고) `what`의 때가 근거나 기한의 문단에, 그 밖의 숫자가 문서에 있다.
     pub grounded: bool,
 }
 
@@ -330,7 +333,7 @@ struct Doc<'a> {
 
 impl Doc<'_> {
     fn ask(&self, raw: RawAsk) -> Option<Ask> {
-        let ground = self.find(&raw.quote).into_iter().next();
+        let ground = self.find(&raw.quote).into_iter().find(|g| self.stands(g));
         let due = raw.due.and_then(|q| self.due(&q, ground.as_ref()));
         let own: Vec<usize> = ground.iter().map(|g| g.0).chain(due.iter().map(|d| d.para)).collect();
         let (what, honest) = self.words(&raw.what, Some(&own));
@@ -342,10 +345,17 @@ impl Doc<'_> {
         if ground.is_none() || !honest {
             return Some(Ask { what, quote, who: None, due: None, place: None, ruled: false, grounded: false });
         }
-        let near = |q: Option<Copied>| q.and_then(|q| self.quote(&q, ground.as_ref()));
+        // 한 글자(`김`, `과`)는 담당이나 낼 곳을 말하지 못한다.
+        let near = |q: Option<Copied>| q.and_then(|q| self.quote(&q, ground.as_ref())).filter(|q| q.text.chars().count() > 1);
         let (who, place) = (near(raw.who), near(raw.place));
         let ruled = due.as_ref().is_some_and(|d| d.ruled);
         Some(Ask { what, quote, who, due: due.map(|d| d.due), place, ruled, grounded: true })
+    }
+
+    /// 근거로 칠 만한가. 온점, 조사 하나, 줄 번호는 어느 문서에나 있다. 문단을 통째로 옮긴 것이면 짧아도 된다(표의 칸).
+    fn stands(&self, (k, r): &Place) -> bool {
+        let chars = &self.plain[*k].chars;
+        *r == (0..chars.len()) || chars[r.clone()].iter().filter(|c| c.is_alphabetic()).count() > 1
     }
 
     /// 옮겨 적었다는 글을 그 문단에서 찾은 자리들. 보낸 적 없는 번호, 모르는 자리표, 너무 긴 글이면 없다.
@@ -369,8 +379,17 @@ impl Doc<'_> {
     fn due(&self, q: &Copied, ground: Option<&Place>) -> Option<Picked> {
         let place = self.find(q).into_iter().min_by_key(|p| (self.dates(p).is_empty(), apart(p, ground)))?;
         let para = place.0;
-        if let Some(due) = self.dates(&place).first() {
-            return Some(Picked { due: (*due).clone(), ruled: true, para });
+        let mut dates = self.dates(&place);
+        if dates.len() > 1 {
+            // 기한이 둘인 글을 옮겼다. 앞의 것을 고르지 않고, 근거와도 겹치는 것이 하나일 때만 그것이다.
+            let own = ground.map(|g| self.dates(g)).unwrap_or_default();
+            dates.retain(|d| own.contains(d));
+            if dates.len() != 1 {
+                return None;
+            }
+        }
+        if let Some(due) = dates.first() {
+            return Some(Picked { due: (*due).clone(), ruled: !ground.is_some_and(|g| self.unrelated(g.0, para)), para });
         }
         let plain = &self.plain[para];
         if !plain.tells_time(&place.1) || plain.halves(&place.1) {
@@ -385,6 +404,15 @@ impl Doc<'_> {
         let at = &self.digest.paras[p.0].at;
         let (a, b) = self.offsets(p);
         self.digest.dues.iter().filter(|d| ParaRef::of(&d.start) == *at && (d.start.offset as usize) < b && a < d.end.offset as usize).collect()
+    }
+
+    /// 같은 표에서 행도 열도 겹치지 않는 두 칸의 문단인가. 표에서 한 일의 이름과 기한은 같은 행이나 같은 열에 있다.
+    fn unrelated(&self, a: usize, b: usize) -> bool {
+        let meet = |a: u32, n: u32, b: u32, m: u32| a < b + m && b < a + n;
+        match (self.digest.paras[a].cell, self.digest.paras[b].cell) {
+            (Some(a), Some(b)) => a.table == b.table && !meet(a.row, a.rows, b.row, b.rows) && !meet(a.col, a.cols, b.col, b.cols),
+            _ => false,
+        }
     }
 
     /// 자리의 처음과 끝(문단 글의 글자 수).

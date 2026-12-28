@@ -248,6 +248,67 @@ fn only_words_that_tell_time_become_a_deadline() {
     }
 }
 
+/// 옮겨 적은 글에 규칙의 날짜가 둘 이상 들면 앞의 것을 고르지 않는다: 근거와 겹치는 것이 하나일 때만 그것이고, 아니면 기한 없음이다.
+#[test]
+fn two_ruled_dates_in_one_quote_are_not_guessed() {
+    let d = digest(&NOTICE);
+    let both = ["가정통신문은 12. 10.까지 보내고 설문 결과는 12. 20.까지", NOTICE[5]];
+    for due in both {
+        let pick = |quote: &str| run(&d, vec![ask("설문 결과 내기", q("p6", quote), Value::Null, q("p6", due), Value::Null)]);
+        let got = pick("설문 결과는 12. 20.까지");
+        assert_eq!((due_of(&got.asks[0]), texts(&got.others)), (Some(("12. 20.", true)), vec!["12. 5.(토) 18:00", "12. 10."]));
+        assert_eq!(due_of(&pick("가정통신문은 12. 10.까지").asks[0]), Some(("12. 10.", true)));
+        for vague in ["설문 결과는", NOTICE[5]] {
+            let got = pick(vague);
+            assert_eq!((due_of(&got.asks[0]), got.asks[0].grounded, texts(&got.others)), (None, true, vec!["12. 5.(토) 18:00", "12. 10.", "12. 20."]), "{vague}");
+        }
+    }
+    // 근거가 다른 문단이면 고를 까닭이 없다.
+    let a = one(&d, ask("내기", q("p2", "신청서를"), Value::Null, q("p6", NOTICE[5]), Value::Null));
+    assert_eq!((due_of(&a), a.grounded), (None, true));
+}
+
+/// 표: `texts[r][c]`가 `r`행 `c`열의 칸.
+fn table(rows: &[&[&str]]) -> Digest {
+    let mut paras = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
+        for (c, text) in row.iter().enumerate() {
+            let at = ParaRef { section: 0, para: 0, cell: vec![CellStep { control: 0, cell: paras.len() as u32, para: 0 }] };
+            paras.push(Source { at, text: (*text).into(), cell: Some(Cell { table: 1, row: r as u32, col: c as u32, rows: 1, cols: 1 }) });
+        }
+    }
+    let dues = ruled(&paras);
+    Digest::new(paras, dues).unwrap()
+}
+
+/// 표에서 근거와 행도 열도 다른 칸의 날짜는 다른 일의 기한일 수 있다. 규칙이 찾은 날짜여도 규칙의 것이라 하지 않고, 남은 기한에도 둔다.
+#[test]
+fn a_date_from_an_unrelated_cell_is_not_vouched_for() {
+    let d = table(&[&["구분", "신청서", "보고서"], &["제출 기한", "12. 5.(토)", "12. 20.(일)"]]);
+    assert_eq!(texts(&d.dues), ["12. 5.(토)", "12. 20.(일)"]);
+    let got = |quote: Value, due: Value| run(&d, vec![ask("보고서 내기", quote, Value::Null, due, Value::Null)]);
+    let right = got(q("p3", "보고서"), q("p6", "12. 20.(일)"));
+    assert_eq!((due_of(&right.asks[0]), texts(&right.others)), (Some(("12. 20.(일)", true)), vec!["12. 5.(토)"]));
+    let wrong = got(q("p3", "보고서"), q("p5", "12. 5.(토)"));
+    assert_eq!((due_of(&wrong.asks[0]), wrong.asks[0].grounded, texts(&wrong.others)), (Some(("12. 5.(토)", false)), true, vec!["12. 5.(토)", "12. 20.(일)"]));
+    // 같은 행이면 된다.
+    assert_eq!(due_of(&got(q("p4", "제출 기한"), q("p6", "12. 20.")).asks[0]), Some(("12. 20.(일)", true)));
+
+    // 이름과 값이 번갈아 오는 양식의 같은 행, 합친 칸, 다른 표, 표 밖.
+    let d = table(&[&["과제", "결과 보고서", "제출 기한", "12. 5.(토)"]]);
+    let form = |d: &Digest| due_of(&one(d, ask("보고서 내기", q("p2", "보고서"), Value::Null, q("p4", "12. 5."), Value::Null))).map(|d| d.1);
+    assert_eq!(form(&d), Some(true));
+    let moved = |to: Option<Cell>| {
+        let mut paras = d.paras.clone();
+        paras[1].cell = to;
+        form(&Digest::new(paras, d.dues.clone()).unwrap())
+    };
+    let cell = |table, row, col, rows, cols| Some(Cell { table, row, col, rows, cols });
+    assert_eq!(moved(cell(1, 1, 1, 1, 1)), Some(false));
+    assert_eq!(moved(cell(1, 1, 1, 1, 3)), Some(true), "아래 행에서 열을 셋 합친 칸");
+    assert_eq!((moved(cell(2, 1, 1, 1, 1)), moved(None)), (Some(true), Some(true)));
+}
+
 /// 살펴볼 날짜에 할 일이 붙어도 그 날짜는 살펴볼 날짜이고, 할 일이 붙지 않은 살펴볼 날짜는 빠뜨린 기한이 아니다.
 #[test]
 fn dates_to_look_at_stay_so() {
@@ -272,6 +333,23 @@ fn a_task_without_ground_is_marked_and_not_tied_to_a_real_deadline() {
         assert_eq!(a.what, "과태료 내기");
         assert_eq!(texts(&got.others), ["12. 5.(토) 18:00", "12월 21일"]);
     }
+}
+
+/// 어느 문서에나 있는 글(온점, 조사 하나, 줄 번호)은 근거가 아니다. 지어낸 할 일이 그것만으로 진짜 기한에 붙는다.
+#[test]
+fn a_scrap_of_a_letter_is_no_ground() {
+    let d = digest(&["2. 신청서를 12. 5.까지 총무과로 냅니다. 담당 김빛글", "네", "김"]);
+    let a = |p: &str, quote: &str| one(&d, ask("과태료 내기", q(p, quote), Value::Null, q("p1", "12. 5."), Value::Null));
+    for thin in [".", "로", "2.", "12. 5.", "를 12."] {
+        let a = a("p1", thin);
+        assert_eq!((a.grounded, &a.quote, &a.due), (false, &None, &None), "{thin}");
+    }
+    assert!(a("p1", "신청").grounded);
+    // 한 자뿐인 칸은 통째로 옮긴 것이다.
+    assert!(a("p2", "네").grounded);
+    // 담당과 낼 곳도 한 자면 버린다.
+    let who = |text: &str| one(&d, ask("내기", q("p1", "신청서를"), q("p1", text), Value::Null, q("p1", text))).who.map(|w| w.text);
+    assert_eq!((who("김"), who("과"), who("김빛글").as_deref()), (None, None, Some("김빛글")));
 }
 
 /// 담당과 낼 곳은 못 찾으면 그 칸만 버린다.
