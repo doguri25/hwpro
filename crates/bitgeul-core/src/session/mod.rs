@@ -41,7 +41,7 @@ use crate::engine::{Brush, Rich};
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    DocCatalog, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryCount, HistoryDiff, HistoryEntry, HistoryList,
+    DocCatalog, DocDues, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryCount, HistoryDiff, HistoryEntry, HistoryList,
     HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, SlotAt, TextPos, ZoneInfo,
 };
 use preview::{Preview, PreviewKey, TextsSlot};
@@ -572,6 +572,11 @@ impl DocManager {
     /// 공문 표기 검사(K1). 찾기처럼 조합 칸을 비우고 병합 기준을 먼저 만든다.
     pub fn check(&self, id: &str) -> Result<CheckResult, ErrorCode> {
         self.call(id, None, Job::Check)
+    }
+
+    /// 받은 문서의 기한(`/공문`, 읽기만).
+    pub fn dues(&self, id: &str) -> Result<DocDues, ErrorCode> {
+        self.call(id, None, Job::Dues)
     }
 
     /// 받은 문서의 메모(읽기만).

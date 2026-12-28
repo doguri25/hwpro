@@ -16,6 +16,7 @@ import {
   type CheckResult,
   type CmdError,
   type DocCatalog,
+  type DocDues,
   type DocMemos,
   type PageNumberState,
   type DocId,
@@ -501,6 +502,7 @@ export function createBackend(): AppBackend {
       call<FindRects>('doc_find_rects', { docId, ranges, pages }),
     docCheck: (docId: DocId) => call<CheckResult>('doc_check', { docId }),
     docMemos: (docId: DocId) => call<DocMemos>('doc_memos', { docId }),
+    docDues: (docId: DocId) => call<DocDues>('doc_dues', { docId }),
     docSlot: (docId: DocId, from: TextPos | null, dir: 1 | -1, empty: boolean, enter: boolean, start?: TextPos) =>
       call<SlotAt | null>('doc_slot', { docId, from, start, dir, empty, enter }),
     docLinkAt: (docId: DocId, page: number, x: number, y: number) => call<LinkAt | null>('doc_link_at', { docId, page, x, y }),

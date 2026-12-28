@@ -485,6 +485,10 @@ export interface CheckResult { docId: DocId; revision: number; total: number; fi
 export interface Memo { author: string; text: string; quote: string; start: TextPos | null; end: TextPos | null; page: number | null }
 /** 문서 차례의 메모. 너무 많으면 앞의 것만 담고 `total`이 더 크다. */
 export interface DocMemos { docId: DocId; revision: number; total: number; memos: Memo[] }
+/** 받은 문서에서 규칙으로 찾은 기한(`doc_dues`) 하나. `text`는 적힌 날짜 글 그대로, `label`은 둘레의 글(칸이면 이름표 칸의 글), `span`이면 기간. */
+export interface DocDue { start: TextPos; end: TextPos; text: string; label: string; span: boolean }
+/** 문서 차례. `total`은 실제 수, `outside`는 글상자·머리말·꼬리말·각주처럼 살피지 않은 글 문단 수. */
+export interface DocDues { docId: DocId; revision: number; total: number; dues: DocDue[]; outside: number }
 /** 채울 곳(누름틀) 하나. `start`와 `end`가 같으면 비었고, 다르면 그 사이가 값이다. `moved`가 거짓이면 그쪽으로 더 갈 곳이 없어 물은 자리의
  *  채울 곳을 준 것이다. `index`는 문서 차례(1부터), `left`는 빈 곳의 수, `ready`는 그 가운데 지금 칠 수 있는 것의 수(이번에 채운 틀에 맞붙은 빈
  *  틀은 저장하고 다시 열어야 칠 수 있다). `skips`면 여러 칸짜리 표에서 물었는데 이곳이 칸의 차례를 어긴다: 그 표에 다음 칸이
@@ -674,6 +678,7 @@ export interface Backend {
   docCheck(docId: DocId): Promise<CheckResult>;
   /** 문서의 메모(읽기만). */
   docMemos(docId: DocId): Promise<DocMemos>;
+  docDues(docId: DocId): Promise<DocDues>;
   /**
    * `from`(없으면 문서의 처음)에서 다음(1)·앞(-1) 채울 곳. `empty`면 빈 곳만 찾고(끝까지 없으면 처음부터 다시), 아니면 `from`이 채울 곳의
    * 안일 때만 답한다. 없으면 null. 문서를 바꾸지 않는다. `enter`면 답한 곳(`moved`)으로 커서를 옮긴다는 뜻이다: 틀에 맞붙은 글을 덮어쓰던
@@ -1422,6 +1427,25 @@ export function isDocMemos(v: unknown): v is DocMemos {
     isUint(v.total) &&
     Array.isArray(v.memos) &&
     v.memos.every(isMemo)
+  );
+}
+
+function isDocDue(v: unknown): v is DocDue {
+  return (
+    isRec(v) && hasExactKeys(v, ['start', 'end', 'text', 'label', 'span']) && isTextPos(v.start) && isTextPos(v.end) && isStr(v.text) && isStr(v.label) && isBool(v.span)
+  );
+}
+
+export function isDocDues(v: unknown): v is DocDues {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'total', 'dues', 'outside']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isUint(v.total) &&
+    isUint(v.outside) &&
+    Array.isArray(v.dues) &&
+    v.dues.every(isDocDue)
   );
 }
 

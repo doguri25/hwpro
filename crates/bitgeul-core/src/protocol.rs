@@ -1872,6 +1872,29 @@ pub struct DocMemos {
     pub memos: Vec<Memo>,
 }
 
+/// `doc_dues`(`/공문`)의 기한 하나. `text`는 적힌 날짜 글 그대로, `label`은 둘레의 글(칸이면 이름표 칸의 글), `span`이면 기간.
+/// 문서 글이므로 로그에 남기지 않는다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocDue {
+    pub start: TextPos,
+    pub end: TextPos,
+    pub text: String,
+    pub label: String,
+    pub span: bool,
+}
+
+/// `doc_dues`의 결과. 문서 차례. 너무 많으면 앞의 것만 주고 `total`은 실제 수. `outside`는 살피지 않은 글(글상자·머리말·각주 따위)의 문단 수.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocDues {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub total: u32,
+    pub dues: Vec<DocDue>,
+    pub outside: u32,
+}
+
 /// `doc_slot`의 결과: 채울 곳(누름틀) 하나. `start`와 `end`가 같으면 비었고, 다르면 그 사이가 값이다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

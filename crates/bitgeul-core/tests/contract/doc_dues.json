@@ -1,0 +1,42 @@
+{
+  "docId": "d1",
+  "revision": 3,
+  "total": 2,
+  "dues": [
+    {
+      "start": {
+        "section": 0,
+        "para": 2,
+        "offset": 3,
+        "cell": []
+      },
+      "end": {
+        "section": 0,
+        "para": 2,
+        "offset": 15,
+        "cell": []
+      },
+      "text": "12. 5.(금)",
+      "label": "12. 5.(금)까지 제출",
+      "span": false
+    },
+    {
+      "start": {
+        "section": 0,
+        "para": 4,
+        "offset": 0,
+        "cell": []
+      },
+      "end": {
+        "section": 0,
+        "para": 4,
+        "offset": 14,
+        "cell": []
+      },
+      "text": "12. 1. ~ 12. 5.",
+      "label": "접수 기간",
+      "span": true
+    }
+  ],
+  "outside": 1
+}

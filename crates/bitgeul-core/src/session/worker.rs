@@ -29,7 +29,7 @@ use crate::fsio;
 use crate::history;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, DocFormat, Dropped, EditCmd, EditResult, Editability, ErrorCode, FindOptions, FindRange, FindRects,
-    DocCatalog, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
+    DocCatalog, DocDues, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
     Selection, SlotAt, TextPos, ZoneInfo,
 };
 
@@ -79,6 +79,7 @@ pub(crate) enum Job {
     /// 공문 표기 검사(K1). 찾기와 같은 까닭으로 상태를 새로 적는다.
     Check(Reply<CheckResult>),
     Memos(Reply<DocMemos>),
+    Dues(Reply<DocDues>),
     Slot { from: Option<TextPos>, start: Option<TextPos>, back: bool, empty: bool, enter: bool, reply: Reply<Option<SlotAt>> },
     LinkAt { page: u32, x: f32, y: f32, reply: Reply<Option<LinkAt>> },
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
@@ -158,6 +159,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::Memos(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Dues(reply) => {
                 let _ = reply.send(Err(err()));
             }
             Job::Slot { reply, .. } => {
@@ -737,6 +741,12 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 });
                 publish(shared, e, revision, side);
                 r
+            }),
+            Job::Dues(reply) => run_job(id, &mut engine, shared, reply, |e| {
+                e.dues().map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                })
             }),
             Job::Memos(reply) => run_job(id, &mut engine, shared, reply, |e| {
                 e.memos().map(|mut r| {

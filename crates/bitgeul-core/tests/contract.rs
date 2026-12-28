@@ -8,7 +8,7 @@ use bitgeul_core::ai::ready::{AiPart, AiPrepared, AskKind, MissWhy, PartRole};
 use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
+    Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocDue, DocDues, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditArgs, EditResult, Editability, EndnoteShut, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
     FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -433,6 +433,19 @@ fn ai_prepared() -> Vec<AiPrepared> {
         AiPrepared::Miss { why: MissWhy::Blank, word: Some("제출 기한".into()), count: None },
     ]
 }
+fn doc_dues() -> DocDues {
+    DocDues {
+        doc_id: "d1".into(),
+        revision: 3,
+        total: 2,
+        dues: vec![
+            DocDue { start: body(2, 3), end: body(2, 15), text: "12. 5.(금)".into(), label: "12. 5.(금)까지 제출".into(), span: false },
+            DocDue { start: body(4, 0), end: body(4, 14), text: "12. 1. ~ 12. 5.".into(), label: "접수 기간".into(), span: true },
+        ],
+        outside: 1,
+    }
+}
+
 fn doc_memos() -> DocMemos {
     DocMemos {
         doc_id: "d1".into(),
@@ -852,6 +865,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("check_result.json", j(&check_result())),
         ("ai_prepared.json", j(&ai_prepared())),
         ("doc_memos.json", j(&doc_memos())),
+        ("doc_dues.json", j(&doc_dues())),
         ("doc_slot.json", j(&slot_stops())),
         ("links.json", j(&links())),
         ("rich_copy.json", j(&RichCopy { clip: 3, text: "하나\n둘".into(), dropped: Dropped { tables: 1, pictures: 2, ..Dropped::default() } })),
@@ -1310,6 +1324,14 @@ fn slots_match_json() {
     assert_eq!(a.start.unwrap().offset, 4);
     assert!(serde_json::from_str::<SlotArgs>(r#"{"docId":"d1","from":null,"empty":true,"enter":true}"#).is_err());
     assert!(serde_json::from_str::<SlotArgs>(r#"{"docId":"d1","from":null,"dir":1,"empty":true}"#).is_err());
+}
+
+#[test]
+fn dues_match_json() {
+    let file = stored("doc_dues.json");
+    let v: DocDues = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, doc_dues());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
 }
 
 #[test]

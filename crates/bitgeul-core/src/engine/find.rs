@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use rhwp::model::document::Document;
 use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::shape::{Caption, ShapeObject};
@@ -162,12 +163,17 @@ struct Walk<'q> {
     section: u32,
     top: u32,
     path: Vec<CellStep>,
+    /// 본문과 표 칸 밖(글상자, 머리말·꼬리말, 각주·미주, 캡션)에서 글이 있는 문단 수.
+    aside: u32,
 }
 
 impl Walk<'_> {
     /// 문단 글 → 그 문단의 컨트롤마다 그 안의 문단(재귀). 표 칸만 보면 `text_walk`(preserve/verify.rs)와 같은 순서다. `from`은 글이
     /// 시작하는 글자다.
     fn para(&mut self, zone: Option<FindZone>, from: u32, p: &Paragraph) {
+        if zone.is_some() && p.text.chars().any(|c| !c.is_whitespace() && !c.is_control()) {
+            self.aside += 1;
+        }
         for (a, b) in self.needle.ranges(&p.text, from) {
             self.total += 1;
             if self.total > self.skip && self.found.len() < FIND_MAX_MATCHES {
@@ -215,6 +221,15 @@ impl Walk<'_> {
         }
     }
 
+    fn document(&mut self, doc: &Document) {
+        for (si, section) in (0u32..).zip(&doc.sections) {
+            for (pi, p) in (0u32..).zip(&section.paragraphs) {
+                (self.section, self.top) = (si, pi);
+                self.para(None, 0, p);
+            }
+        }
+    }
+
     /// 컨트롤 안 그릇 하나의 문단들. `from`은 첫 문단에서 글이 시작하는 글자다(각주 번호 뒤).
     fn list<'p>(&mut self, (control, cell): (u32, u32), zone: Option<FindZone>, from: u32, paras: impl IntoIterator<Item = &'p Paragraph>) {
         for (para, p) in (0u32..).zip(paras) {
@@ -223,6 +238,15 @@ impl Walk<'_> {
             self.path.pop();
         }
     }
+}
+
+/// 표기 검사·기한 찾기의 걷기(`walk.rs`)가 보지 않는 곳에 글이 있는 문단 수.
+pub(super) fn unwalked_paras(doc: &Document) -> u32 {
+    // 어떤 글에도 맞지 않는 말.
+    let Some(needle) = Needle::new("\u{1}", FindOptions::default()) else { return 0 };
+    let mut w = Walk { needle: &needle, skip: 0, found: Vec::new(), total: 0, section: 0, top: 0, path: Vec::new(), aside: 0 };
+    w.document(doc);
+    w.aside
 }
 
 fn texts(c: &Option<Caption>) -> &[Paragraph] {
@@ -305,13 +329,8 @@ impl DocEngine {
         };
         self.ensure_page_index();
 
-        let mut w = Walk { needle: &needle, skip: skip.into(), found: Vec::new(), total: 0, section: 0, top: 0, path: Vec::new() };
-        for (si, section) in (0u32..).zip(&self.core.document().sections) {
-            for (pi, p) in (0u32..).zip(&section.paragraphs) {
-                (w.section, w.top) = (si, pi);
-                w.para(None, 0, p);
-            }
-        }
+        let mut w = Walk { needle: &needle, skip: skip.into(), found: Vec::new(), total: 0, section: 0, top: 0, path: Vec::new(), aside: 0 };
+        w.document(self.core.document());
         let Walk { found, total, .. } = w;
 
         let mut trees = Trees::default();

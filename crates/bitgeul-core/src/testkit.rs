@@ -576,6 +576,42 @@ pub fn all_locked_hwpx_fixture() -> Vec<u8> {
     lock_hwpx_paras(&hwpx_fixture(1), |_| true)
 }
 
+/// `/공문`의 본보기: 지어낸 공문. 본문의 기한 하나와 기간 하나, 기한이 아닌 기간 하나, 이름표 칸 옆의 날짜, 머리말과 각주의 글.
+pub fn brief_fixture(hwpx: bool) -> Vec<u8> {
+    let mut doc = blank();
+    push_paragraphs(
+        &mut doc,
+        &[
+            "수신: 빛글초등학교장",
+            "제목  자료 제출 안내",
+            "1. 아래 자료를 2026. 12. 5.(토) 18:00까지 제출해 주시기 바랍니다.",
+            "2. 신청 기간: 12. 1.(화) ~ 12. 9.(수)",
+            "3. 근무 기간: 2026. 3. 1.부터 2027. 2. 28.까지",
+            "",
+        ],
+    );
+    doc.create_table_native(0, 5, 0, 2, 2).expect("표 만들기");
+    for (cell, text) in ["제출 기한", "12월 11일", "담당", "홍길동"].iter().enumerate() {
+        doc.insert_text_in_cell_by_path(0, 5, &[(0, cell, 0)], 0, text).expect("칸 글");
+    }
+    doc.insert_footnote_native(0, 1, 3).expect("각주 넣기");
+    doc.insert_text_in_footnote_native(0, 1, 0, 0, 1, "각주의 12. 20.까지").expect("각주 글");
+    doc.create_header_footer_native(0, true, 0).expect("머리말 만들기");
+    doc.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리말의 12. 31.까지").expect("머리말 글");
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// 기한이 든 문단 하나뿐이고 그 문단이 잠겨 병합 기준을 만들면 보기만 되는 hwpx.
+pub fn view_only_brief_fixture() -> Vec<u8> {
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["12월 5일까지 냅니다."]);
+    lock_hwpx_paras(&doc.export_hwpx_native().expect("hwpx 내보내기"), |_| true)
+}
+
 /// 구역 0에서 `which(문단 번호)`인 최상위 문단의 첫 `<hp:t>`에 `charStyleIDRef="0"`을 붙인다.
 fn lock_hwpx_paras(o: &[u8], which: impl Fn(usize) -> bool) -> Vec<u8> {
     use crate::preserve::hwpx::top_units;
@@ -1301,6 +1337,9 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("endnote.hwpx", endnote_fixture(true, false)),
         ("endnote-long.hwp", endnote_fixture(false, true)),
         ("endnote-long.hwpx", endnote_fixture(true, true)),
+        ("brief.hwp", brief_fixture(false)),
+        ("brief.hwpx", brief_fixture(true)),
+        ("brief.md", "# 안내\n\n12월 5일까지 냅니다.\n".as_bytes().to_vec()),
         ("memo-link.hwp", memo_link_fixture(false)),
         ("memo-link.hwpx", memo_link_fixture(true)),
         ("zone-link.hwp", zone_link_fixture(false).0),

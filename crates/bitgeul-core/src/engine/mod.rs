@@ -21,6 +21,7 @@ mod compose;
 mod control_shift;
 mod deco;
 pub(crate) mod edit;
+mod dues;
 mod endnote_lines;
 mod erase;
 pub mod error;
@@ -91,6 +92,9 @@ pub use cache::{RhwpCacheBudget, SvgCache};
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
 pub use check::check_document_for_test;
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub use dues::dues_for_test;
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
 pub use edit::{AppliedView, PieceView, UndoView};
