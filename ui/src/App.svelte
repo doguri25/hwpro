@@ -14,7 +14,7 @@
   import { COPY_TEXT } from './lib/chrome/copyText';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, memoItem, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, briefItem, memoItem, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropNoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiPreview, type PreviewAsk } from './lib/ai/aiPreview.svelte';
@@ -31,6 +31,7 @@
   import { CheckSession } from './lib/check/checkSession.svelte';
   import { LinkSession } from './lib/link/linkSession.svelte';
   import { MemoSession } from './lib/memo/memoSession.svelte';
+  import { BriefSession } from './lib/brief/briefSession.svelte';
   import { SlotSession } from './lib/slot/slotSession.svelte';
   import { SummarySession } from './lib/rec/summarySession.svelte';
   import { RecPlayer } from './lib/rec/player.svelte';
@@ -302,7 +303,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), briefItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -727,6 +728,7 @@
   function onReopened(docId: string) {
     if (check.docId === docId) check.close();
     memo.forget(docId);
+    if (brief.docId === docId) brief.close();
     slots.forget(docId);
     notes.reopened(docId);
     pageWatch.forget(docId);
@@ -911,6 +913,13 @@
     say: (text, ms) => say(text, ms),
     hint: (text, ms, docId) => hint(docId, 'memo', text, ms),
     unhint: (docId) => notes.drop(docId, 'memo'),
+    settle: (docId) => settleFor(docId, false)(),
+    reveal: (rects) => docView?.revealRects(rects),
+    caretAt: (pos) => void editorNow()?.caretAt(pos),
+  });
+  // 받은 공문의 기한(`/공문`, 읽기만). 카드는 FeatureLayer가 그린다.
+  const brief = new BriefSession(backend, {
+    say: (text, ms) => say(text, ms),
     settle: (docId) => settleFor(docId, false)(),
     reveal: (rects) => docView?.revealRects(rects),
     caretAt: (pos) => void editorNow()?.caretAt(pos),
@@ -1775,6 +1784,7 @@
       summary,
       check,
       memo,
+      brief,
       slot: toSlot,
       ai,
       newReadyDoc,
@@ -2069,7 +2079,7 @@
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
   {#each views.shown as t (t.docId)}
     {@const on = t.docId === store.activeId}
-    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => { store.noteRevision(t.docId, rev); ai.docChanged(t.docId, rev); }} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); slots.docChanged(t.docId); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && aiCardUp ? ai : null} aiPreview={on ? aiPreview : null} aiMarks={on && !aiCardUp && memo.docId === t.docId && memo.rects.length > 0 ? [memo.rects] : []} {slots} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.askingDoc === t.docId || ai.shown?.docId === t.docId} onpaperkey={paperAside} />
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => { store.noteRevision(t.docId, rev); ai.docChanged(t.docId, rev); }} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); brief.docChanged(t.docId, rev); slots.docChanged(t.docId); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && aiCardUp ? ai : null} aiPreview={on ? aiPreview : null} aiMarks={on && !aiCardUp ? [memo, brief].filter((s) => s.docId === t.docId && s.rects.length > 0).slice(0, 1).map((s) => s.rects) : []} {slots} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.askingDoc === t.docId || ai.shown?.docId === t.docId} onpaperkey={paperAside} />
   {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {recent} onrecent={(id) => void openRecent(id)} onmorerecent={() => void feature({ kind: 'recent', arg: '' })} {dragging} />{/if}
@@ -2111,7 +2121,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} onpaper={() => docView?.focus()} attext={atText} {say} {ai} {rec} {recordings} {summary} {player} {check} {memo} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} ahead={exitAsk !== null || closeCard !== null || saveCard || !!fan?.open} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} onpaper={() => docView?.focus()} attext={atText} {say} {ai} {rec} {recordings} {summary} {player} {check} {memo} {brief} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} ahead={exitAsk !== null || closeCard !== null || saveCard || !!fan?.open} />
 
   <input
     bind:this={pictureInput}

@@ -1,4 +1,4 @@
-// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/낱말`·`/검사`·`/메모`·`/업데이트`·`/ai`)과
+// 첫 바퀴 기능의 입구 하나(P0). 입력 막대의 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/낱말`·`/검사`·`/메모`·`/공문`·`/업데이트`·`/ai`)과
 // 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R)가 모두 `runFeature`로 온다. App은 이 함수만 부른다.
 // 기능 과제는 아래 `switch`의 자기 갈래 하나만 채운다(인자 풀기도 거기서). 카드는 `FeatureLayer.svelte`에 얹고,
 // 여는 함수를 `FeatureLayerApi`에 더한다.
@@ -26,6 +26,7 @@ import { aiErrorText, AI_TEXT } from '../ai/aiText';
 import { READ_MS } from '../ai/aiSession.svelte';
 import { CHECK_TEXT } from '../check/checkText';
 import { MEMO_TEXT } from '../memo/memoText';
+import { BRIEF_TEXT } from '../brief/briefText';
 import { SLOT_TEXT } from '../edit/slotText';
 import type DocView from '../view/DocView.svelte';
 
@@ -53,6 +54,13 @@ export interface CheckControl {
   open(docId: DocId): Promise<boolean>;
 }
 
+/** `/공문`이 쓰는 기한 목록 세션의 몫(`BriefSession`). */
+export interface BriefControl {
+  readonly shown: unknown;
+  /** 지금 문서의 기한을 찾아 목록을 띄운다. 없으면 알린다. */
+  open(docId: DocId): Promise<boolean>;
+}
+
 /** `/메모`가 쓰는 메모 목록 세션의 몫(`MemoSession`). */
 export interface MemoControl {
   readonly shown: unknown;
@@ -74,7 +82,7 @@ export interface FeatureLayerApi {
   /** 오른쪽 위에 카드가 뜰 자리가 있는가. 이 문서의 AI 제안이 쓰고 있으면 알리고 false. */
   hasRoom(): boolean;
   /** 그 카드가 보이게 앞에 떠 있는 것을 거둔다. */
-  makeRoom(card: 'memo' | 'check' | 'summary'): void;
+  makeRoom(card: 'memo' | 'brief' | 'check' | 'summary'): void;
   /** 최근 문서 카드(`/최근`). */
   openRecent(): void;
 }
@@ -102,6 +110,8 @@ export interface FeatureCtx {
   ai?: { cancel(docId: DocId): boolean };
   /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
   memo?: MemoControl;
+  /** 기한 목록 세션. 없으면 `/공문`은 마치지 못한다. */
+  brief?: BriefControl;
   /** 채울 곳으로 가기(`/채울곳`). 지금 문서를 고칠 수 없으면 null. 갔거나 빈 곳이 없으면 true. */
   slot?: (() => Promise<boolean>) | null;
   /** 새 문서를 만들고 열린 뒤 그 번호를 준다. 못 만들었거나 이미 만드는 중이면 null(까닭은 저장소가 알린다). 없으면 문서 없이 녹음을 시작하지 못한다. */
@@ -342,6 +352,19 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       if (!hasRoom(ctx)) return false;
       const done = await ctx.memo.open(ctx.tab.docId);
       if (done && ctx.memo.shown) ctx.layer?.makeRoom('memo');
+      else if (done) ctx.focusDoc();
+      return done;
+    }
+    case 'brief': {
+      // 규칙으로만 찾고 읽기만 한다(키·인터넷 없이, `/ai 끄기`인 문서와 보기만 되는 문서에서도).
+      if (!ctx.brief) return false;
+      if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+        ctx.say(BRIEF_TEXT.noDoc);
+        return false;
+      }
+      if (!hasRoom(ctx)) return false;
+      const done = await ctx.brief.open(ctx.tab.docId);
+      if (done && ctx.brief.shown) ctx.layer?.makeRoom('brief');
       else if (done) ctx.focusDoc();
       return done;
     }

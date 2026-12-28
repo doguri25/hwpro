@@ -17,6 +17,8 @@
   import type { CheckSession } from '../check/checkSession.svelte';
   import LinkCard from '../link/LinkCard.svelte';
   import type { LinkSession } from '../link/linkSession.svelte';
+  import BriefCard from '../brief/BriefCard.svelte';
+  import type { BriefSession } from '../brief/briefSession.svelte';
   import MemoCard from '../memo/MemoCard.svelte';
   import type { MemoSession } from '../memo/memoSession.svelte';
   import RecordPanel from '../rec/RecordPanel.svelte';
@@ -50,6 +52,7 @@
     player = null,
     check = null,
     memo = null,
+    brief = null,
     link = null,
     recent = null,
     onrecent,
@@ -78,6 +81,7 @@
     check?: CheckSession | null;
     /** 받은 문서의 메모 목록(`/메모`). */
     memo?: MemoSession | null;
+    brief?: BriefSession | null;
     /** 누른 링크를 열지 묻기. */
     link?: LinkSession | null;
     /** 최근 문서(`/최근`)와 그 줄을 눌렀을 때 열기. */
@@ -151,11 +155,12 @@
   const aiHere = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
   const linkHere = $derived(!!link?.shown && link.shown.docId === activeDocId);
   const memoHere = $derived(!!memo?.shown && memo.docId === activeDocId);
+  const briefHere = $derived(!!brief?.shown && brief.docId === activeDocId);
   const checkHere = $derived(!!check?.shown && check.docId === activeDocId);
   const listHere = $derived(listOpen && !!rec && !!recordings);
   /** 제안 카드가 뜨면 물러날 카드(`.yields`)에 초점이 있었다. 초점이 다른 곳으로 가면 풀린다. */
   let inOther = $state(false);
-  const working = $derived(inOther && (linkHere || memoHere || checkHere || listHere || !!summary?.open));
+  const working = $derived(inOther && (linkHere || memoHere || briefHere || checkHere || listHere || !!summary?.open));
   const held = $derived(opened || ahead || working);
   const turn = $derived(stage(aiHere, opened || ahead, working));
   const aiCard = $derived(turn.up);
@@ -219,7 +224,7 @@
 
   // ---- 오른쪽 위 자리 ----
   // 링크 물음, 지난 녹음 목록, 메모, 표기 검사, 요약은 이 차례로 앞서고, 앞의 것이 떠 있는 동안 물러났다가 다시 보인다.
-  type Place = 'link' | 'list' | 'memo' | 'check' | 'summary';
+  type Place = 'link' | 'list' | 'memo' | 'brief' | 'check' | 'summary';
   /** 한 번 떴던 카드. 자리를 내주었다 돌아온 것이라 초점을 가져가지 않는다: 그사이 사용자는 다른 곳에서 글을 치고 있을 수 있다. */
   const been = new Set<Place>();
   /** 새로 부른 횟수: 이미 떠 있는 카드를 다시 불러도 `been`을 새로 적게 한다. */
@@ -230,6 +235,7 @@
       ['link', linkHere, linkShown],
       ['list', listHere, listShown],
       ['memo', memoHere, memoShown],
+      ['brief', briefHere, briefShown],
       ['check', checkHere, checkShown],
       ['summary', !!summary?.open, summaryShown],
     ] as const) {
@@ -252,8 +258,8 @@
     print = null;
     been.delete(card);
     called++;
-    const close = { link: () => link?.close(), list: () => (listOpen = false), memo: () => memo?.close(), check: () => check?.close(), summary: () => {} };
-    for (const p of ['link', 'list', 'memo', 'check', 'summary'] as const) {
+    const close = { link: () => link?.close(), list: () => (listOpen = false), memo: () => memo?.close(), brief: () => brief?.close(), check: () => check?.close(), summary: () => {} };
+    for (const p of ['link', 'list', 'memo', 'brief', 'check', 'summary'] as const) {
       if (p === card) return;
       close[p]();
     }
@@ -274,9 +280,10 @@
   // 지난 녹음 목록도 같은 자리다. 검사 카드와 요약 카드는 그동안 물러나고, 닫으면 다시 보인다.
   const listShown = $derived(listHere && !others);
   const memoShown = $derived(memoHere && !others && !listShown);
-  const checkShown = $derived(checkHere && !others && !listShown && !memoShown);
+  const briefShown = $derived(briefHere && !others && !listShown && !memoShown);
+  const checkShown = $derived(checkHere && !others && !listShown && !memoShown && !briefShown);
   /** 오른쪽 위에 다른 카드가 떠 있다. 겹치지 않게 그동안 요약 카드는 그리지 않는다(세션은 그대로라 닫히면 다시 보인다). */
-  const covered = $derived(others || checkShown || listShown || memoShown);
+  const covered = $derived(others || checkShown || listShown || memoShown || briefShown);
   const summaryShown = $derived(!!summary?.open && !covered);
 
   let listView = $state<ReturnType<typeof RecordingsCard>>();
@@ -323,6 +330,7 @@
     untrack(() => {
       if (check && check.docId !== null && check.docId !== id) check.close();
       if (memo && memo.docId !== null && memo.docId !== id) memo.close();
+      if (brief && brief.docId !== null && brief.docId !== id) brief.close();
       if (link?.shown && link.shown.docId !== id) link.close();
     });
   });
@@ -385,6 +393,9 @@
 {/if}
 {#if memo && memoShown}
   <MemoCard session={memo} back={been.has('memo')} onclose={() => { memo.close(); onfocusreturn?.(); }} />
+{/if}
+{#if brief && briefShown}
+  <BriefCard session={brief} back={been.has('brief')} onclose={() => { brief.close(); onfocusreturn?.(); }} />
 {/if}
 {#if check && checkShown}
   <CheckCard session={check} back={been.has('check')} onclose={() => { check.close(); onfocusreturn?.(); }} />

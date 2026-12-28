@@ -11,6 +11,7 @@ import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
 import { REC_TEXT } from '../rec/recText';
 import { MEMO_TEXT } from '../memo/memoText';
+import { BRIEF_TEXT } from '../brief/briefText';
 import { SLOT_TEXT } from '../edit/slotText';
 import { LOOK_TEXT } from '../theme/lookText';
 import { WORDS_TEXT } from '../settings/wordsText';
@@ -40,7 +41,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'slot' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent' | 'ai';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent' | 'ai';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -71,6 +72,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   각주지우기: 'dropNote',
   검사: 'check',
   메모: 'memo',
+  공문: 'brief',
   채울곳: 'slot',
   누름틀: 'slot',
   업데이트: 'update',
@@ -226,6 +228,11 @@ export function reloadCommandItem(): CommandItem {
  */
 export function changesCommandItem(): CommandItem {
   return { id: 'changes', name: '바뀐 곳', alias: '바뀐곳', hint: '받은 원본과 견주어 바뀐 곳 보기' };
+}
+
+/** 기한 줄(`/공문`). 읽기만 하므로 열린 문서면 늘 켜져 있다. */
+export function briefItem(): CommandItem {
+  return { id: 'brief', name: BRIEF_TEXT.commandName, hint: BRIEF_TEXT.commandHint };
 }
 
 /** 메모 줄(`/메모`). 메모가 있는 문서에서만 부르는 쪽이 넣는다. 읽기만 하므로 보기만 되는 문서에서도 켜져 있다. */

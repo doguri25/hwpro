@@ -1,0 +1,164 @@
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { flushSync, mount, tick, unmount } from 'svelte';
+import { FakeBackend } from '../backend.fake';
+import { briefItem, parseCommand } from '../chrome/commands';
+import FeatureLayer from '../features/FeatureLayer.svelte';
+import type { DocDue, SelRect, TextPos } from '../protocol';
+import { BriefSession } from './briefSession.svelte';
+import { BRIEF_TEXT } from './briefText';
+
+const at = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+const due = (text: string, para: number, label: string, span = false): DocDue => ({
+  start: at(para, 0), end: at(para, 2), text, label, span,
+});
+const DUES = [due('12. 5.', 0, '12. 5.까지 제출'), due('12. 7. ~ 12. 9.', 2, '신청 기간', true)];
+
+let dead: (() => void)[] = [];
+afterEach(() => {
+  dead.forEach((f) => f());
+  dead = [];
+  vi.useRealTimers();
+});
+
+function setup(dues: DocDue[] = DUES, outside = 0) {
+  const backend = new FakeBackend();
+  const { docId } = backend.addEditable('a.hwp', ['가나다라', '마바사', '아자차']);
+  backend.setDues(docId, dues, outside);
+  const said: string[] = [];
+  const revealed: SelRect[][] = [];
+  const carets: TextPos[] = [];
+  const session = new BriefSession(backend, {
+    say: (m) => said.push(m),
+    settle: async () => {},
+    reveal: (r) => revealed.push(r),
+    caretAt: (p) => carets.push(p),
+  });
+  return { backend, docId, session, said, revealed, carets };
+}
+
+const asked = (b: FakeBackend) => b.calls.filter((c) => c.name === 'doc_dues').length;
+
+describe('기한 세션', () => {
+  test('열면 첫 기한의 자리를 보이고, 옮기면 따라간다. 묻기만 한다', async () => {
+    const { backend, docId, session, said, revealed } = setup();
+    expect(await session.open(docId)).toBe(true);
+    await vi.waitFor(() => expect(revealed).toHaveLength(1));
+    expect(session.rects[0]).toMatchObject({ page: 0, width: expect.any(Number) });
+    session.select(9);
+    await vi.waitFor(() => expect(revealed).toHaveLength(2));
+    expect(session.at).toBe(1);
+    expect(said).toEqual([]);
+    expect(backend.calls.map((c) => c.name).filter((n) => !['doc_dues', 'doc_find_rects', 'doc_caret'].includes(n))).toEqual([]);
+  });
+
+  test('Enter는 그 자리에 커서를 두고 닫는다', async () => {
+    const { docId, session, carets } = setup();
+    await session.open(docId);
+    session.select(1);
+    expect(session.go()).toBe(true);
+    expect([carets, session.shown, session.docId]).toEqual([[at(2, 0)], null, null]);
+  });
+
+  test('기한이 없으면 카드 없이 알리고, 살피지 않은 글이 있으면 덧붙인다', async () => {
+    const none = setup([]);
+    expect(await none.session.open(none.docId)).toBe(true);
+    expect([none.said, none.session.shown, none.session.docId]).toEqual([[BRIEF_TEXT.none], null, null]);
+    const hidden = setup([], 3);
+    await hidden.session.open(hidden.docId);
+    expect(hidden.said).toEqual([`${BRIEF_TEXT.none} ${BRIEF_TEXT.unseen}`]);
+  });
+
+  test('읽지 못하면 알리고 false', async () => {
+    const { backend, docId, session, said } = setup();
+    backend.docDues = async () => { throw new Error('x'); };
+    expect(await session.open(docId)).toBe(false);
+    expect([said, session.docId]).toEqual([[BRIEF_TEXT.failed], null]);
+  });
+
+  test('문서를 고치면 조용해진 뒤 자리를 다시 읽고, 다 없어지면 닫는다', async () => {
+    const { backend, docId, session, revealed } = setup();
+    await session.open(docId);
+    await vi.waitFor(() => expect(revealed).toHaveLength(1));
+    vi.useFakeTimers();
+    backend.setDues(docId, [due('12. 5.', 1, '옮긴 줄')]);
+    session.docChanged(docId, 1);
+    session.docChanged(docId, 2);
+    expect(session.rects).toEqual([]);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(asked(backend)).toBe(2);
+    expect(session.current?.label).toBe('옮긴 줄');
+    expect(revealed).toHaveLength(1);
+    backend.setDues(docId, []);
+    session.docChanged(docId, 3);
+    await vi.advanceTimersByTimeAsync(700);
+    expect([session.shown, session.docId]).toEqual([null, null]);
+  });
+});
+
+describe('기한 카드', () => {
+  async function card(dues = DUES, outside = 0) {
+    const t = setup(dues, outside);
+    await t.session.open(t.docId);
+    const back = vi.fn();
+    const target = document.body.appendChild(document.createElement('div'));
+    const layer = mount(FeatureLayer, { target, props: { brief: t.session, activeDocId: t.docId, onfocusreturn: back } });
+    dead.push(() => {
+      void unmount(layer);
+      target.remove();
+    });
+    flushSync();
+    const section = () => target.querySelector<HTMLElement>('[data-testid="brief-card"]');
+    const key = (k: string, more: KeyboardEventInit = {}) => {
+      section()!.querySelector('ul')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...more }));
+      flushSync();
+    };
+    return { ...t, target, section, key, back, layer };
+  }
+
+  test('두 층으로 보이고 초점을 받는다. ↑↓로 옮기고 Enter로 간다', async () => {
+    const { section, key, carets, back, session } = await card(DUES, 2);
+    const rows = () => [...section()!.querySelectorAll('[role="option"]')];
+    expect(section()!.querySelector('h2')!.textContent).toBe('기한 2곳');
+    expect(rows().map((r) => [r.querySelector('strong')!.textContent, r.querySelector('.text')!.textContent])).toEqual([
+      ['12. 5.', '12. 5.까지 제출'],
+      ['12. 7. ~ 12. 9.', '신청 기간'],
+    ]);
+    expect(section()!.textContent).toContain(BRIEF_TEXT.unseen);
+    expect(document.activeElement).toBe(section()!.querySelector('ul'));
+    key('ArrowDown');
+    expect(session.at).toBe(1);
+    expect(rows()[1].getAttribute('aria-selected')).toBe('true');
+    key('ArrowUp');
+    expect(session.at).toBe(0);
+    key('Enter');
+    expect([carets, section()]).toEqual([[at(0, 0)], null]);
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  test('한글을 짓는 중의 Enter와 이어 눌린 Enter는 듣지 않는다. Esc는 닫는다', async () => {
+    const { section, key, carets, session, back } = await card();
+    key('Enter', { isComposing: true });
+    key('Enter', { repeat: true });
+    expect([carets, session.shown !== null]).toEqual([[], true]);
+    key('Escape');
+    expect([section(), carets]).toEqual([null, []]);
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  test('다른 탭의 문서를 보면 닫는다', async () => {
+    const t = setup();
+    await t.session.open(t.docId);
+    const target = document.body.appendChild(document.createElement('div'));
+    const layer = mount(FeatureLayer, { target, props: { brief: t.session, activeDocId: 'other' } });
+    await tick();
+    flushSync();
+    expect(t.session.shown).toBeNull();
+    void unmount(layer);
+    target.remove();
+  });
+});
+
+test('`/공문`은 막대의 기능 명령이고 목록 줄은 늘 켜져 있다', () => {
+  expect(parseCommand('/공문')).toEqual({ kind: 'brief', arg: '' });
+  expect(briefItem()).toEqual({ id: 'brief', name: '공문', hint: BRIEF_TEXT.commandHint });
+});
