@@ -164,6 +164,10 @@ fn first_said(line: &[char], from: usize, stop: usize, ranged: bool) -> Said {
             }
             continue;
         }
+        // "(… 12월 31일까지를 말한다)마다 받아야": 날짜가 든 괄호 밖의 말은 이 날짜의 것이 아니다.
+        if matches!(line[k], ')' | '）') && !words.is_empty() {
+            break;
+        }
         if gap(line[k]) || line[k] == '\n' || BREAKS.contains(line[k]) {
             k += 1;
             continue;
