@@ -158,6 +158,8 @@ describe('보고 보내기', () => {
     for (const [name, away] of ways) {
       await s.look();
       expect([name, !!sendCard()]).toEqual([name, true]);
+      // 막 뜬 카드는 종이를 눌러도 닫히지 않는다: 그만큼은 지나게 한다.
+      pass();
       pass();
       away();
       flushSync();
@@ -167,6 +169,41 @@ describe('보고 보내기', () => {
       expect([name, s.sent()]).toEqual([name, []]);
       s.go('다.hwp');
       await s.calm();
+    }
+  });
+
+  test('막 뜬 카드는 종이를 눌러도 남고 초점이 막대로 돌아온다(두 번 누르기의 둘째 누름). 읽을 만큼 지나야 보내는 것은 그대로다', async () => {
+    const s = await open();
+    await s.command('/공문');
+    card()!.querySelector<HTMLElement>('li.ai')!.click();
+    await s.calm();
+    await s.drawn();
+    s.pressBody(4);
+    await s.calm();
+    expect([!!sendCard(), card(), document.activeElement === bar()]).toEqual([true, null, true]);
+    // 그 누름이 읽을 시간을 줄이지 않는다.
+    await s.press();
+    expect([s.sent(), !!sendCard(), s.text()]).toEqual([[], true, PARAS]);
+    pass();
+    await s.press();
+    expect([s.sent(), s.text()]).toEqual([[SHOWN], PARAS]);
+  });
+
+  test('처음 뜬 지 한참이면 아래로 넘긴 바로 뒤에도 종이로 가는 것은 그만두기다', async () => {
+    const undo = sized(100);
+    try {
+      const s = await open({ paras: Array.from({ length: 12 }, (_, i) => `글 ${i}`) });
+      await s.look();
+      pass();
+      pass();
+      await s.press();
+      await s.drawn();
+      expect(!!sendCard()).toBe(true);
+      s.pressBody(2);
+      await s.calm();
+      expect([sendCard(), !!card(), s.sent()]).toEqual([null, true, []]);
+    } finally {
+      undo();
     }
   });
 

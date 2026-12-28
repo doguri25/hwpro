@@ -145,6 +145,53 @@ for (const width of [1440, 960]) {
   });
 }
 
+test('AI 줄을 두 번 눌러도 보내는 내용 카드가 남고, 초점은 막대에 있다(폭 1440)', async ({ page, request, theme }) => {
+  test.slow();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const path = await workCopy(request, 'brief-asks.hwpx', `brief-ai-twice-${theme}`);
+  const before = await inspectFile(request, path);
+  await openForEdit(page, theme, path);
+  const sent: string[] = [];
+  page.on('request', (r) => void (r.url().endsWith('/cmd/ai_brief') && sent.push(r.url())));
+  const stays = async () => {
+    await page.waitForTimeout(700);
+    await expect(sendCard(page)).toBeVisible();
+    await expect(card(page)).toHaveCount(0);
+    await expect(bar(page)).toBeFocused();
+    expect(sent).toEqual([]);
+  };
+  // 카드가 뜬 뒤에 온 둘째 누름은 공문 카드가 있던 자리, 이제는 종이에 떨어진다.
+  await command(page, '/공문');
+  const b = (await aiRow(page).boundingBox())!;
+  const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.up();
+  const under = await page.waitForFunction(([px, py]) => {
+    const up = document.querySelector('[data-testid="send-card"]');
+    return up && { paper: !!document.elementFromPoint(px, py)?.closest('.scroller') };
+  }, [x, y]);
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
+  expect(await under.jsonValue()).toEqual({ paper: true });
+  await stays();
+  await page.keyboard.press('Escape');
+  await expect(sendCard(page)).toHaveCount(0);
+  // 카드가 뜨기 전에 둘 다 누른 것도 같다.
+  await aiRow(page).dblclick();
+  await expect(sendCard(page)).toBeVisible();
+  await stays();
+  // 한참 뒤에 종이를 누르는 것은 그만두기다.
+  await page.mouse.click(x, y);
+  await expect(sendCard(page)).toHaveCount(0);
+  await expect(card(page)).toBeVisible();
+  await aiRow(page).click();
+  await readAndSend(page);
+  await expect(card(page).getByRole('heading')).toContainText('할 일 5가지');
+  expect(sent).toHaveLength(1);
+  expect((await inspectFile(request, path)).sha256).toBe(before.sha256);
+});
+
 test('녹음이 없는 문서의 /요약: 곧바로 보낼 글이 뜨고, 돌아가기를 고르면 나가지 않는다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'brief-asks.hwpx', `brief-ai-sum-${theme}`);
   await openForEdit(page, theme, path);

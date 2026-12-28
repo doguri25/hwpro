@@ -131,6 +131,12 @@ describe('보고 보내기', () => {
     put('기한을 고쳐 줘요');
     expect(sendCard()).toBeNull();
     await up();
+    // 막 떴으면(두 번 누르기의 둘째 누름일 수 있다) 초점만 막대로 돌린다.
+    s.ta().focus();
+    flushSync();
+    expect([!!sendCard(), document.activeElement === bar()]).toEqual([true, true]);
+    pass();
+    pass();
     s.ta().focus();
     flushSync();
     expect(sendCard()).toBeNull();
