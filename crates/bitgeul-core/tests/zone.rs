@@ -41,8 +41,8 @@ fn opened(spot: ZoneSpot, n: usize) -> bool {
         ZoneSpot::Footnote | ZoneSpot::NoteInCell => n <= 4 || (8..=9).contains(&n) || n == 28 || (35..=36).contains(&n),
         // 머리말 안 표의 칸은 글과 모양, 쪽 번호 필드(14절). 표 구조와 머리말을 통째로 가리키는 명령은 닫혀 있다.
         ZoneSpot::TableInHeader => n <= 4 || (8..=9).contains(&n) || n == 23 || (35..=36).contains(&n),
-        // 미주는 아직 글만(18절).
-        ZoneSpot::Endnote => n <= 4,
+        // 미주는 글(18절)과 통째로 지우기(19절).
+        ZoneSpot::Endnote => n <= 4 || n == 38,
         _ => false,
     }
 }
@@ -90,6 +90,8 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich) -> Vec<EditCmd>
         EditCmd::SetBlockKind { start: at.clone(), end: at.clone(), block: BlockKind::Bullet },
         EditCmd::MakeNote { at: at.clone(), after: None },
         EditCmd::DropNote { at: at.clone(), control: None },
+        EditCmd::MakeEndnote { at: at.clone(), after: None },
+        EditCmd::DropEndnote { at: at.clone(), control: None },
         EditCmd::InsertTextAfter { at: at.clone(), control: 0, text: "가".into() },
         EditCmd::TableAlign { table: t(), range, align: CellAlign::Top },
         EditCmd::TablePad { table: t(), range, pad: CellPad { left: Some(1), ..CellPad::default() } },
@@ -141,6 +143,8 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::TableEqualize { .. } => 34,
         EditCmd::PasteFormat { .. } => 35,
         EditCmd::PasteRich { .. } => 36,
+        EditCmd::MakeEndnote { .. } => 37,
+        EditCmd::DropEndnote { .. } => 38,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -168,7 +172,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic, &brush, &rich);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=36).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=38).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;
@@ -291,7 +295,9 @@ fn md_and_odt_answer_locked() {
             EditCmd::SplitOddEven { at: at.clone(), on: true },
             EditCmd::InsertZoneField { at: at.clone(), kind: ZoneField::Page },
             EditCmd::MakeNote { at: TextPos { cell: vec![], ..at.clone() }, after: None },
-            EditCmd::DropNote { at, control: None },
+            EditCmd::DropNote { at: at.clone(), control: None },
+            EditCmd::MakeEndnote { at: TextPos { cell: vec![], ..at.clone() }, after: None },
+            EditCmd::DropEndnote { at, control: None },
         ] {
             assert_eq!(m.edit(&s.doc_id, vec![cmd.clone()]).map(drop), Err(refused), "{name} {cmd:?}");
         }

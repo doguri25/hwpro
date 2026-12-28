@@ -401,7 +401,7 @@ pub fn pair(para: &Node, model: &ParaShape) -> PairPara {
         match c {
             CtrlShape::Table { cells } => tables.push((k, cells)),
             CtrlShape::Drawing { boxes } => drawings.push((k, boxes)),
-            CtrlShape::HeadFoot { .. } | CtrlShape::Footnote | CtrlShape::Other => {}
+            CtrlShape::HeadFoot { .. } | CtrlShape::Footnote | CtrlShape::Endnote | CtrlShape::Other => {}
         }
     }
     for (is, shapes) in [(Node::is_table as fn(&Node) -> bool, tables), (Node::is_drawing, drawings)] {

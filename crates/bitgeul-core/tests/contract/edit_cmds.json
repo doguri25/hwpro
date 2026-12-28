@@ -705,5 +705,49 @@
       "strike": true,
       "shade": "none"
     }
+  },
+  {
+    "kind": "MakeEndnote",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 4,
+      "cell": []
+    }
+  },
+  {
+    "kind": "MakeEndnote",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 4,
+      "cell": []
+    },
+    "after": 2
+  },
+  {
+    "kind": "DropEndnote",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 0,
+      "cell": [
+        {
+          "control": 2,
+          "cell": 0,
+          "para": 0
+        }
+      ]
+    }
+  },
+  {
+    "kind": "DropEndnote",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 4,
+      "cell": []
+    },
+    "control": 2
   }
 ]

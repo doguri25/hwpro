@@ -2,7 +2,7 @@
   // 각주나 미주에 커서가 있는 동안의 덧그림: 왼쪽에 얇은 금과 이름표("각주"·"미주"), 각주면 지우기 단추 하나. 본문은 흐리지 않고, 단추
   // 말고는 누르기도 막지 않는다. 단추는 글쇠로 닿지 않는다: 글쇠로는 입력 막대의 `/각주지우기`를 쓴다. 글상자는 테두리가 이미 있어
   // 읽기 도구에 알리기만 한다.
-  import type { Backend, DocId, TextPos } from '../protocol';
+  import type { Backend, DocId, NoNote, TextPos } from '../protocol';
   import type { EditorSession } from './editor.svelte';
   import type { PagePlace } from './geometry';
   import { noteMarks, type NoteMark } from './noteBand';
@@ -84,7 +84,7 @@
   {/each}
 </div>
 {#each bars.filter((b) => b.i === 0 && words === NOTE_TEXT) as b (b.i)}
-  {@const why = editor.noteShut && NOTE_TEXT.cannotDrop[editor.noteShut]}
+  {@const why = editor.noteShut && NOTE_TEXT.cannotDrop[editor.noteShut as NoNote]}
   <button
     type="button"
     class="glass"

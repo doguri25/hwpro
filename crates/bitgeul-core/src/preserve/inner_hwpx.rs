@@ -26,6 +26,11 @@
 //!    R0'의 같은 차례 것과 같을 때(규칙 1의 견줌)만이다. 머리말 안의 개체를 고치거나 지우거나 차례를 바꾸는 명령이 없어 늘 그렇다.
 //! 9. 짝지은 그리기 개체(글상자): 목록과 문단은 4를 따르되, 개체와 글상자 목록 머리의 자기 부분은 R = R0'(정규화 토큰열)여야 하고
 //!    O 원문을 둔다. O = R0'라도 R 것을 받지 않으므로 글을 고쳐도 도형은 원본 글 그대로다. 높이 규칙은 도형 밖으로 넘기지 않는다.
+//! 10. 미주의 글만(`keep_endnote`): 미주 하나만 든 `ctrl`이고, 그 안의 컨트롤(번호 필드, 수식, 그림, 표)을 모두 빈 표지로 바꾸면 O = R0'인
+//!     것. 컨트롤의 수가 셋 다 같고 R의 것이 저마다 R0'의 같은 차례 것과 같아야 하며 자리마다 O 원문을 도로 넣는다. 미주와 그 글
+//!     목록의 자기 부분(번호, 꾸미는 글자, 맞춤)도 R = R0'여야 하고 O 원문을 둔다. 문단은 앞과 뒤에서 글이 같은 것끼리 짝지어 O 원문을
+//!     두고(자리만 밀린 줄 배치는 이식), 나머지만 R 것이다. 그 문단의 모양 번호는 그 미주에 이미 있던 것이어야 한다. rhwp는 한/글이 쓴
+//!     수식을 늘 다르게 다시 써서, 수식이 든 문단은 이 규칙으로만 미주를 받는다.
 //!
 //! 높이 규칙: 표 안(모든 깊이)의 칸 목록 가운데 하나라도 문단 수가 바뀌었거나 짝지은 문단의 줄 수(`lineseg` 요소 수)가
 //! 바뀌었을 때만 O + (R1 − R0'). 줄 배치 요소가 없는 문단(rhwp가 만든 문서 등)은 줄 수를 알 수 없으므로 자기 부분이
@@ -33,7 +38,7 @@
 //!
 //! 바깥 바이트를 읽으므로 패닉하지 않는다(못 풀면 `InnerConflict{why: "나무"}`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use super::hwpx::{attr_spans, local, norm_tokens, scan_tags, tok_eq, TagKind, Tok};
@@ -168,6 +173,9 @@ impl Merger<'_> {
         if self.plain_ctrl(o, b, r) {
             return self.keep(o, b, r);
         }
+        if is_endnote(o, self.o) && is_endnote(b, self.b) && is_endnote(r, self.r) {
+            return self.keep_endnote(o, b, r);
+        }
         self.keep_objects(o, b, r)
     }
 
@@ -177,27 +185,72 @@ impl Merger<'_> {
         if [(o, self.o), (b, self.b), (r, self.r)].iter().any(|(n, x)| head_kinds(n, x).is_empty()) {
             return Err(no());
         }
-        let (Some(ho), Some(hb), Some(hr)) = (Holed::of(o, self.o), Holed::of(b, self.b), Holed::of(r, self.r)) else {
-            return Err(no());
-        };
-        let kept = hb.objects.len() == hr.objects.len() && hb.objects.iter().zip(&hr.objects).all(|(x, y)| full_eq(x, self.b, y, self.r));
+        let [ho, hb, hr] = self.holed(o, b, r, false).ok_or_else(no)?;
         let (Some(to), Some(nb), Some(nr)) = (ho.node(), hb.node(), hr.node()) else { return Err(no()) };
-        if !kept || ho.objects.len() != hb.objects.len() {
-            return Err(no());
-        }
         let m = Merger { o: &ho.text, b: &hb.text, r: &hr.text, at: self.at, opt: self.opt, wide: self.wide };
         if !m.plain_ctrl(&to, &nb, &nr) {
             return Err(no());
         }
-        let merged = m.keep(&to, &nb, &nr)?;
+        self.refill(&m.keep(&to, &nb, &nr)?, &ho).ok_or_else(no)
+    }
+
+    /// 셋에서 개체(`every`면 모든 컨트롤)를 도려낸 것. 수가 셋 다 같고 R의 것이 저마다 R0'의 같은 차례 것과 같을 때만.
+    fn holed<'n>(&self, o: &'n Node, b: &'n Node, r: &'n Node, every: bool) -> Option<[Holed<'n>; 3]> {
+        let all = [Holed::of(o, self.o, every)?, Holed::of(b, self.b, every)?, Holed::of(r, self.r, every)?];
+        let [ho, hb, hr] = &all;
+        let kept = hb.objects.len() == hr.objects.len() && hb.objects.iter().zip(&hr.objects).all(|(x, y)| full_eq(x, self.b, y, self.r));
+        (kept && ho.objects.len() == hb.objects.len()).then_some(all)
+    }
+
+    /// 표지마다 O의 개체 원문을 차례대로 도로 넣는다.
+    fn refill(&self, merged: &str, ho: &Holed<'_>) -> Option<String> {
         let mut parts = merged.split(Holed::MARK);
         let mut out = parts.next().unwrap_or_default().to_string();
         let mut left = ho.objects.iter();
         for p in parts {
-            out.push_str(self.span(left.next().ok_or_else(no)?, self.o)?);
+            out.push_str(self.o.get(left.next()?.span())?);
             out.push_str(p);
         }
-        left.next().is_none().then_some(out).ok_or_else(no)
+        left.next().is_none().then_some(out)
+    }
+
+    /// 규칙 10. 미주의 글 문단만 받는다.
+    fn keep_endnote(&self, o: &Node, b: &Node, r: &Node) -> Result<String, PreserveError> {
+        let no = || self.no("미주");
+        let [ho, hb, hr] = self.holed(o, b, r, true).ok_or_else(no)?;
+        let (Some(to), Some(nb), Some(nr)) = (ho.node(), hb.node(), hr.node()) else { return Err(no()) };
+        let m = Merger { o: &ho.text, b: &hb.text, r: &hr.text, at: self.at, opt: self.opt, wide: self.wide };
+        let (Some(ol), Some(bl), Some(rl)) = (note_list(&to), note_list(&nb), note_list(&nr)) else { return Err(no()) };
+        // 틀(번호와 모양)은 R = R0'. 문단과 틀 모두 O = R0'.
+        let framed = |x: &Node, y: &Node| matches!((own_toks(x, m.b), own_toks(y, m.r)), (Some(p), Some(q)) if toks_eq(&p, &q));
+        let known = matches!((shapes(bl, m.b), shapes(rl, m.r)), (Some(p), Some(q)) if q.is_subset(&p));
+        if !masked_eq(m.o, m.b) || !framed(&nb, &nr) || !framed(bl, rl) || !known {
+            return Err(no());
+        }
+        let (op, bp, rp): (Vec<&Node>, Vec<&Node>, Vec<&Node>) = (ol.children().collect(), bl.children().collect(), rl.children().collect());
+        if op.len() != bp.len() {
+            return Err(no());
+        }
+        let same = |i: usize, j: usize| matches!((m.span(bp[i], m.b), m.span(rp[j], m.r)), (Ok(x), Ok(y)) if masked_eq(x, y));
+        let segs = |n: &Node, x: &str| own_segs(n, x).ok_or_else(|| self.no("나무"));
+        let mut paras = Vec::with_capacity(rp.len());
+        for (j, i) in pair_paras(bp.len(), rp.len(), same).into_iter().enumerate() {
+            paras.push(match i.filter(|&i| same(i, j)) {
+                Some(i) => {
+                    let side = m.own_side(op[i], bp[i], rp[j])?;
+                    let (os, bs, rs) = (segs(op[i], m.o)?, segs(bp[i], m.b)?, segs(rp[j], m.r)?);
+                    if matches!(side, Side::O) && rs != bs && !os.is_empty() && self.opt.layout == LayoutPolicy::Graft {
+                        // 줄이 밀렸는데 이식할 수 없다: O의 줄은 맞지 않으므로 문단을 통째로 받는다.
+                        m.span(rp[j], m.r)?.to_string()
+                    } else {
+                        m.assemble(op[i], rp[j], side, vec![Holed::MARK.into(); op[i].children().count()])?
+                    }
+                }
+                None => m.span(rp[j], m.r)?.to_string(),
+            });
+        }
+        let list = m.assemble(ol, rl, Side::O, paras)?;
+        self.refill(&m.assemble(&to, &nr, Side::O, vec![list])?, &ho).ok_or_else(no)
     }
 
     /// 규칙 7.
@@ -459,15 +512,47 @@ fn is_plain(n: &Node, x: &str) -> bool {
 /// 머리말·꼬리말을 고칠 수 있는가: 하위 나무째 같거나(규칙 6), 개체를 빈 표지로 바꾸면 그렇다(규칙 8).
 pub(super) fn opens_head(o: &Node, os: &str, b: &Node, bs: &str) -> bool {
     let holed = || -> Option<bool> {
-        let (x, y) = (Holed::of(o, os)?, Holed::of(b, bs)?);
+        let (x, y) = (Holed::of(o, os, false)?, Holed::of(b, bs, false)?);
         let same = x.objects.len() == y.objects.len() && x.objects.iter().zip(&y.objects).all(|(p, q)| p.label == q.label);
         Some(same && takes_whole(&x.node()?, &x.text, &y.node()?, &y.text))
     };
     takes_whole(o, os, b, bs) || holed() == Some(true)
 }
 
-/// 컨트롤 마디 하나에서 고치는 명령이 없는 개체(그림, 도형, 수식 따위: 표와 `ctrl`이 아닌 컨트롤 마디)를 도려낸 것. 나무를 세울 수
-/// 있게 `p`로 감싼다.
+/// 미주의 글을 고칠 수 있는가: 그 안의 컨트롤을 모두 빈 표지로 바꾸면 하위 나무째 같다(규칙 10).
+pub(super) fn opens_endnote(o: &Node, os: &str, b: &Node, bs: &str) -> bool {
+    let same = || -> Option<bool> {
+        let (x, y) = (Holed::of(o, os, true)?, Holed::of(b, bs, true)?);
+        let labels = x.objects.len() == y.objects.len() && x.objects.iter().zip(&y.objects).all(|(p, q)| p.label == q.label);
+        Some(labels && masked_eq(&x.text, &y.text) && note_list(&x.node()?).is_some() && note_list(&y.node()?).is_some())
+    };
+    is_endnote(o, os) && is_endnote(b, bs) && same() == Some(true)
+}
+
+/// 미주 하나만 든 `ctrl` 마디인가.
+pub(super) fn is_endnote(n: &Node, x: &str) -> bool {
+    kinds(n, x).is_some_and(|k| k == ["endNote"])
+}
+
+/// 컨트롤을 도려낸 미주의 글 목록: 하나뿐이고 문단만 들었다.
+fn note_list(n: &Node) -> Option<&Node> {
+    let mut lists = n.children();
+    let list = lists.next().filter(|l| l.kind == Kind::List && l.children().all(|p| p.kind == Kind::Para))?;
+    lists.next().is_none().then_some(list)
+}
+
+/// 목록 안에서 쓰는 모양 번호들: (요소, 속성, 값). 속성은 `…IDRef`다.
+fn shapes(n: &Node, x: &str) -> Option<BTreeSet<(String, String, String)>> {
+    let toks = norm_tokens(x.get(n.span())?).ok()?;
+    let refs = |t: Tok| match t {
+        Tok::Open(el, attrs) => attrs.into_iter().filter(|(k, _)| k.ends_with("IDRef")).map(|(k, v)| (el.clone(), k, v)).collect(),
+        _ => Vec::new(),
+    };
+    Some(toks.into_iter().flat_map(refs).collect())
+}
+
+/// 컨트롤 마디 하나에서 고치는 명령이 없는 개체(그림, 도형, 수식 따위: 표와 `ctrl`이 아닌 컨트롤 마디)나 모든 컨트롤을 도려낸 것.
+/// 나무를 세울 수 있게 `p`로 감싼다.
 struct Holed<'n> {
     text: String,
     objects: Vec<&'n Node>,
@@ -476,22 +561,22 @@ struct Holed<'n> {
 impl<'n> Holed<'n> {
     const MARK: &'static str = "<_obj/>";
 
-    fn of(n: &'n Node, x: &str) -> Option<Holed<'n>> {
-        fn walk<'n>(n: &'n Node, x: &str, out: &mut Holed<'n>) -> Option<()> {
+    fn of(n: &'n Node, x: &str, every: bool) -> Option<Holed<'n>> {
+        fn walk<'n>(n: &'n Node, x: &str, every: bool, out: &mut Holed<'n>) -> Option<()> {
             for it in &n.items {
                 match it {
                     Item::Own(r) => out.text.push_str(x.get(r.clone())?),
-                    Item::Child(c) if c.kind == Kind::Ctrl && !c.is_table() && c.label != "ctrl" => {
+                    Item::Child(c) if c.kind == Kind::Ctrl && (every || (!c.is_table() && c.label != "ctrl")) => {
                         out.text.push_str(Holed::MARK);
                         out.objects.push(c);
                     }
-                    Item::Child(c) => walk(c, x, out)?,
+                    Item::Child(c) => walk(c, x, every, out)?,
                 }
             }
             Some(())
         }
         let mut out = Holed { text: "<p>".into(), objects: Vec::new() };
-        walk(n, x, &mut out)?;
+        walk(n, x, every, &mut out)?;
         out.text.push_str("</p>");
         // 원문에 같은 글이 있으면 어느 것이 표지인지 모른다.
         (out.text.matches(Holed::MARK).count() == out.objects.len()).then_some(out)

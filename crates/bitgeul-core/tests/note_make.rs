@@ -577,7 +577,8 @@ fn a_new_document_takes_notes() {
         round_trip(&mut e, &format!("{what} 다시 연 문서"));
     }
 }
-/// 여러 문단을 지우면 그 안의 각주도 사라진다(번호는 그대로 남는다). 그 뒤에 넣으면 번호를 모두 다시 센다.
+
+/// 여러 문단을 지우면 그 안의 각주도 사라지고 뒤 번호가 당겨진다(M5 20절, 모든 길은 `note_gone.rs`). 그 뒤에도 넣을 수 있다.
 #[test]
 fn a_gap_left_by_deleted_paragraphs_is_closed() {
     for hwpx in FORMATS {
@@ -585,7 +586,7 @@ fn a_gap_left_by_deleted_paragraphs_is_closed() {
         let o = three(hwpx);
         let mut e = open(&o);
         run(&mut e, EditCmd::DeleteRange { from: body(3, 1), to: body(5, 1) });
-        assert_eq!(list(&e), named(&[(1, "앞 각주"), (3, "뒤 각주")]), "{what}");
+        assert_eq!(list(&e), named(&[(1, "앞 각주"), (2, "뒤 각주")]), "{what}");
         round_trip(&mut e, &format!("{what} 문단 지우기"));
         let r = run(&mut e, make(body(0, 1)));
         run(&mut e, insert(r.caret.pos, "새"));
@@ -653,6 +654,75 @@ fn other_edits_right_behind_a_number() {
                 undo(&mut e);
             }
             assert_eq!(save(&mut e), o, "{what}");
+        }
+    }
+}
+
+/// 번호로 끝나는 문단에 Backspace로 다음 문단을 이으면 커서는 번호 뒤다. 거기서 친 글도 번호 뒤에 놓인다.
+#[test]
+fn joining_to_a_paragraph_that_ends_with_a_number_stays_behind_it() {
+    for hwpx in FORMATS {
+        let what = format!("hwpx={hwpx}");
+        let o = three(hwpx);
+        let mut e = open(&o);
+        let (at, next, c) = (body(4, 2), body(5, 0), first(e.core_for_test(), 0, 4));
+        let was: Vec<char> = para(e.core_for_test(), 0, 4).text.chars().collect();
+        // 번호 뒤 Enter(화면이 보내는 묶음) → Backspace → 이어 치기.
+        let gap = EditCmd::DeleteRange { from: at.clone(), to: body(4, 3) };
+        e.apply(&[after(at.clone(), c, " "), EditCmd::SplitParagraph { at: body(4, 3) }, gap, insert(next.clone(), "")], 0).expect("나누기");
+        let r = run(&mut e, EditCmd::JoinWithPrevious { at: next.clone() });
+        assert_eq!((&r.caret.pos, r.caret.after), (&at, Some(c)), "{what}: 번호 뒤");
+        run(&mut e, after(at.clone(), c, "마"));
+        let want: String = was[..2].iter().chain(&['마']).chain(&was[2..]).collect();
+        assert_eq!((para(e.core_for_test(), 0, 4).text.clone(), notes(e.core_for_test())[1].2), (want, 2), "{what}: 이어 친 글");
+        round_trip(&mut e, &what);
+        for _ in 0..3 {
+            undo(&mut e);
+        }
+        assert_eq!(save(&mut e), o, "{what}");
+
+        // 이은 문단이 번호로 시작하고 앞 문단은 글로 끝나면 전처럼 그 앞이다.
+        run(&mut e, EditCmd::SplitParagraph { at: at.clone() });
+        let r = run(&mut e, EditCmd::JoinWithPrevious { at: next });
+        assert_eq!((r.caret.pos, r.caret.after), (at, None), "{what}: 번호 앞");
+    }
+}
+
+/// 되돌리거나 다시 한 뒤에도 커서는 번호의 어느 쪽에 있었는지 지킨다. 번호 앞에서부터 고른 글을 바꾼 것이면 번호 앞이다.
+#[test]
+fn history_keeps_the_side_of_the_number() {
+    for hwpx in FORMATS {
+        let o = three(hwpx);
+        let c = first(open(&o).core_for_test(), 0, 4);
+        let (at, next) = (body(4, 2), body(5, 0));
+        let cut = |from, to| EditCmd::DeleteRange { from: body(4, from), to: body(4, to) };
+        let split = [after(at.clone(), c, " "), EditCmd::SplitParagraph { at: body(4, 3) }, cut(2, 3), insert(next.clone(), "")];
+        let join = EditCmd::JoinWithPrevious { at: next.clone() };
+        let behind = (at.clone(), Some(c));
+        // (이름, 앞서 하는 요청, 요청들(한 묶음이 된다), 되돌린 뒤 커서, 다시 한 뒤 커서)
+        type Case<'a> = (&'a str, &'a [EditCmd], Vec<Vec<EditCmd>>, (TextPos, Option<u32>), (TextPos, Option<u32>));
+        let cases: [Case; 7] = [
+            ("잇기", &split, vec![vec![join]], (next.clone(), None), behind.clone()),
+            ("번호 뒤 Delete", &[], vec![vec![cut(2, 3)]], behind.clone(), behind.clone()),
+            ("이어 지우기", &[], vec![vec![cut(3, 4)], vec![cut(2, 3)]], (body(4, 3), None), behind.clone()),
+            ("고른 글만 지우기", &[], vec![vec![cut(2, 3), insert(at.clone(), "")]], behind.clone(), behind.clone()),
+            ("번호 뒤부터 바꿔 치기", &[], vec![vec![cut(2, 3), after(at.clone(), c, "새")]], behind.clone(), (body(4, 3), None)),
+            ("번호 앞부터 바꿔 치기", &[], vec![vec![cut(2, 3), insert(at.clone(), "새")]], (at.clone(), None), (body(4, 3), None)),
+            ("번호 앞부터 바꿔 나누기", &[], vec![vec![cut(2, 3), EditCmd::SplitParagraph { at: at.clone() }]], (at.clone(), None), (next.clone(), None)),
+        ];
+        for (name, first, requests, undone, redone) in cases {
+            let what = format!("hwpx={hwpx} {name}");
+            let mut e = open(&o);
+            if !first.is_empty() {
+                e.apply(first, 0).expect("앞서");
+            }
+            requests.iter().for_each(|r| drop(e.apply(r, 9000).expect("편집")));
+            for _ in 0..2 {
+                let r = undo(&mut e);
+                assert_eq!((r.caret.pos, r.caret.after), undone, "{what}: 되돌리기");
+                let r = e.redo(0).expect("다시 하기").expect("다시 할 것");
+                assert_eq!((r.caret.pos, r.caret.after), redone, "{what}: 다시 하기");
+            }
         }
     }
 }

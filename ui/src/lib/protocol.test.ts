@@ -78,7 +78,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 50 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 54 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -96,11 +96,12 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['edit_result_joined', isEditResult],
   ['rich_copy', isRichCopy],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 9 && v.every(isCaret)],
-  ['caret_at', (v) => Array.isArray(v) && v.length === 3 && v.every(isCaretAt)],
+  ['caret_at', (v) => Array.isArray(v) && v.length === 4 && v.every(isCaretAt)],
   ['note_sides', (v) => {
     const s = v as { caret: unknown; moved: unknown; states: unknown[] };
     return Object.keys(s).join() === 'caret,moved,states' && isCaret(s.caret) && isMoved(s.moved) && s.states.length === 3 && s.states.every(isFormatState);
   }],
+  ['endnote_states', (v) => Array.isArray(v) && v.length === 4 && v.every(isFormatState)],
   ['zone_info', (v) => Array.isArray(v) && v.length === 5 && v.every(isZoneInfo)],
   ['format_state', isFormatState],
   ['page_number_state', isPageNumberState],
@@ -706,6 +707,18 @@ describe('모양 계약', () => {
       vi.unstubAllGlobals();
     }
     expect(sent.map((s) => s.after)).toEqual([undefined, undefined, undefined, 2, 2, 2]);
+  });
+
+  test('미주 넣기·지우기(M5 19절)', () => {
+    const cmds = (find('edit_cmds.json') as { kind: string }[]).slice(-4) as any[];
+    expect(cmds.map((c) => [c.kind, c.after ?? c.control])).toEqual([['MakeEndnote', undefined], ['MakeEndnote', 2], ['DropEndnote', undefined], ['DropEndnote', 2]]);
+    const [make, , drop] = cmds;
+    for (const bad of [{ ...make, after: null }, { ...make, control: 1 }, { ...drop, control: '1' }, { ...drop, after: 1 }]) expect(isEditCmd(bad), JSON.stringify(bad)).toBe(false);
+    const states = find('endnote_states.json') as any[];
+    expect(states.map((s) => s.noEndnote)).toEqual(['place', 'layout', 'locked', 'numbers']);
+    expect([isFormatState({ ...states[0], noEndnote: 'cell' }), isFormatState({ ...states[0], noNote: 'layout' })]).toEqual([false, false]);
+    const at = find('caret_at.json').at(-1);
+    expect([at.endnote, isCaretAt({ ...at, endnote: false })]).toEqual([true, false]);
   });
 
   test('머리말·꼬리말에 들어가기(N5)', async () => {

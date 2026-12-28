@@ -24,7 +24,7 @@ use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::format::{self, Frame};
 use super::hold;
-use super::journal::EditJournal;
+use super::journal::{EditJournal, NoteKind};
 use super::picture_store::PictureStore;
 use super::place::{self, page_range};
 use super::{note_make, DocEngine};
@@ -796,11 +796,11 @@ pub(crate) enum Held<'a> {
     Bin(u16),
     /// 번호 필드.
     Number(&'a AutoNumber),
-    /// 각주.
-    Note,
+    /// 각주나 미주.
+    Note(NoteKind),
 }
 
-/// 컨트롤들 안(표 칸·글상자·캡션·머리말·각주까지)의 묶음 번호 참조와 번호 필드와 각주를 모두 만난다(rhwp `bin_data_prune.rs`
+/// 컨트롤들 안(표 칸·글상자·캡션·머리말·각주까지)의 묶음 번호 참조와 번호 필드와 각주·미주를 모두 만난다(rhwp `bin_data_prune.rs`
 /// `visit_bin_data_refs`와 같은 그릇 목록, 읽기만).
 pub(crate) fn visit_held(cs: &[Control], f: &mut dyn FnMut(Held<'_>)) {
     use rhwp::model::shape::{DrawingObjAttr, OleShape};
@@ -880,10 +880,13 @@ pub(crate) fn visit_held(cs: &[Control], f: &mut dyn FnMut(Held<'_>)) {
                 Control::Header(h) => paragraphs(&h.paragraphs, f),
                 Control::Footer(h) => paragraphs(&h.paragraphs, f),
                 Control::Footnote(n) => {
-                    f(Held::Note);
+                    f(Held::Note(NoteKind::Foot));
                     paragraphs(&n.paragraphs, f);
                 }
-                Control::Endnote(n) => paragraphs(&n.paragraphs, f),
+                Control::Endnote(n) => {
+                    f(Held::Note(NoteKind::End));
+                    paragraphs(&n.paragraphs, f);
+                }
                 Control::HiddenComment(c) => paragraphs(&c.paragraphs, f),
                 Control::Field(field) => paragraphs(&field.memo_paragraphs, f),
                 Control::SectionDef(sd) => {
@@ -945,6 +948,9 @@ pub(crate) fn renumbered_refs(core: &DocumentCore, target: &PicRef) -> Vec<RefAt
 /// 참조 `gone`(같은 번호를 두 번 쓰면 두 번 든다)이 사라지면 내보낼 때 번호가 당겨지는 참조들의 자리. 다른 곳에서도 쓰는 묶음은
 /// 정리되지 않으므로 아무것도 당기지 않는다.
 fn renumbered_without(core: &DocumentCore, gone: &[u16]) -> Vec<RefAt> {
+    if gone.is_empty() {
+        return Vec::new();
+    }
     let refs = bin_refs(core);
     let count = |v: &mut dyn Iterator<Item = u16>, id: u16| v.filter(|x| *x == id).count();
     let pruned = |id: &u16| count(&mut refs.iter().map(|r| r.0), *id) <= count(&mut gone.iter().copied(), *id);

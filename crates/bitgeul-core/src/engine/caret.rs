@@ -43,7 +43,7 @@ use super::error::EngineError;
 use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
-use super::slot;
+use super::{note_make, slot};
 use super::slot_mark::{self, Under};
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
@@ -633,7 +633,8 @@ impl DocEngine {
     pub fn caret_at(&mut self, pos: &TextPos, after: Option<u32>) -> Result<Option<CaretAt>, EngineError> {
         let zone = caret_zone(&self.core, pos);
         let slot = slot::takes(&self.core, &self.journal, pos, after);
-        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone, slot }))
+        let endnote = after.is_some_and(|k| note_make::is_endnote_at(&self.core, pos, k));
+        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone, slot, endnote }))
     }
 
     /// 커서 사각형. 화면이 물은 것이 아니어서(찾기, 지난 모습) 들어온 쪽을 잊지 않는다.

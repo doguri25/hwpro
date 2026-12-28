@@ -2278,7 +2278,17 @@ pub fn zone_link_fixture(hwpx: bool) -> (Vec<u8>, Vec<ZoneSpot>) {
 /// 각주의 줄 높이가 rhwp의 계산과 다르고 rhwp의 줄 배치 표지가 없다(한/글이 쓴 문서처럼). `inner`면 표의 칸 머리를 rhwp가 다르게
 /// 쓰게 해(`inner_hwp_fixture`의 손잡이) 표 문단이 안쪽만 열린다.
 pub fn cell_note_fixture(hwpx: bool, inner: bool) -> Vec<u8> {
-    use rhwp::model::control::Control;
+    cell_notes(hwpx, inner, false)
+}
+
+/// `cell_note_fixture`의 각주가 모두 미주인 문서. 앱은 칸에 미주를 달지 않지만 받은 문서에는 있을 수 있다.
+pub fn cell_endnote_fixture(hwpx: bool, inner: bool) -> Vec<u8> {
+    cell_notes(hwpx, inner, true)
+}
+
+fn cell_notes(hwpx: bool, inner: bool, end: bool) -> Vec<u8> {
+    use rhwp::model::control::{AutoNumberType, Control};
+    use rhwp::model::footnote::Endnote;
     use rhwp::model::paragraph::Paragraph;
 
     let mut doc = build_edit(EditFixture::Table);
@@ -2307,8 +2317,15 @@ pub fn cell_note_fixture(hwpx: bool, inner: bool) -> Vec<u8> {
             for c in &mut p.controls {
                 if let Control::AutoNumber(a) = c {
                     (a.number, a.assigned_number) = (n, n);
+                    if end {
+                        a.number_type = AutoNumberType::Endnote;
+                    }
                 }
             }
+        }
+        if end {
+            let f = std::mem::take(&mut **f);
+            *c = Control::Endnote(Box::new(Endnote { number: f.number, paragraphs: f.paragraphs, after_decoration_letter: f.after_decoration_letter, ..Default::default() }));
         }
     }
     fn cell(p: &mut Paragraph, cell: usize, para: usize) -> &mut Paragraph {
@@ -2396,6 +2413,75 @@ pub fn odd_cell_note_fixture(hwpx: bool, host: bool) -> Vec<u8> {
         let note = heads.next().expect("각주 문단 머리");
         let odd = if host { heads.find(|r| r.level < note.level).expect("칸 문단 머리") } else { note };
         shrink_para_header(&sec, odd.start)
+    })
+}
+
+/// 한 쪽짜리 본문에 미주 다섯(hwpx). 수식의 크기를 한/글이 적는 꼴(`sz@protect`)로 바꿔, 수식이 든 최상위 문단은 안쪽만 열린다.
+///
+/// | 번호 | 달린 본문 문단 | 미주의 문단 |
+/// |---|---|---|
+/// | 1 | 2 | "앞 미주", 수식 문단 |
+/// | 2 | 4(본문에도 수식이 있다) | "주 첫째", "주 둘째", 수식 문단, "주 셋째" |
+/// | 3 | 4 | "곁 미주" |
+/// | 4 | 6(본문에도 수식이 있다) | "다른 미주". 글 조각도 rhwp가 다르게 써서 이 미주는 잠긴다 |
+/// | 5 | 8(통째로 열린다) | "뒤 미주" |
+///
+/// 미주의 줄 높이는 rhwp의 계산과 다르고 rhwp의 줄 배치 표지가 없다(한/글이 쓴 문서처럼).
+pub fn inner_endnote_fixture(columns: u16) -> Vec<u8> {
+    use rhwp::model::control::Control;
+
+    let mut doc = build_edit(EditFixture::Plain { pages: 1 });
+    if columns > 1 {
+        doc.set_column_def_native(0, columns, 0, true, 1134).expect("단 나누기");
+    }
+    for at in [1, 4, 6] {
+        doc.insert_equation_native(0, at, 3, "a over b", 1000, 0).expect("수식");
+    }
+    let equation = doc.document().sections[0].paragraphs[1].clone();
+    let texts: [(usize, usize, &[&str]); 5] =
+        [(2, 1, &["앞 미주", ""]), (4, 1, &["주 첫째", "주 둘째", "", "주 셋째"]), (4, 6, &["곁 미주"]), (6, 1, &["다른 미주"]), (8, 1, &["뒤 미주"])];
+    for (para, at, texts) in texts {
+        doc.insert_endnote_native(0, para, at).expect("미주 넣기");
+        let notes = |doc: &DocumentCore| -> Vec<usize> {
+            let controls = doc.document().sections[0].paragraphs[para].controls.iter().enumerate();
+            controls.filter(|(_, c)| matches!(c, Control::Endnote(_))).map(|(i, _)| i).collect()
+        };
+        let c = *notes(&doc).last().expect("미주");
+        let mut end = 2;
+        for (i, t) in texts.iter().enumerate() {
+            if i > 0 {
+                doc.split_paragraph_in_footnote_native(0, para, c, i - 1, end, None).expect("나누기");
+                end = 0;
+            }
+            doc.insert_text_in_footnote_native(0, para, c, i, end, t).expect("미주 글");
+            end += t.chars().count();
+        }
+    }
+    let notes = doc.document_mut().sections[0].paragraphs.iter_mut().flat_map(|p| &mut p.controls);
+    for n in notes.filter_map(|c| if let Control::Endnote(n) = c { Some(n) } else { None }) {
+        n.paragraphs.iter_mut().filter(|p| p.text.is_empty()).for_each(|p| *p = equation.clone());
+        let mut at = 0;
+        for l in n.paragraphs.iter_mut().flat_map(|p| &mut p.line_segs) {
+            l.line_height += 100;
+            l.text_height += 100;
+            l.vertical_pos = at;
+            l.tag &= !(1u32 << 31);
+            at += l.line_height + l.line_spacing;
+        }
+    }
+    doc.document_mut().sections[0].raw_stream = None;
+    doc.document_mut().extra_streams.retain(|(n, _)| n != "/RhwpLineSegTags");
+    let o = doc.export_hwpx_native().expect("hwpx 내보내기");
+    rewrite_hwpx_section0(&o, |x, pfx| {
+        let (open, size) = (format!("<{pfx}:equation "), format!("<{pfx}:sz "));
+        let mut parts = x.split(&open);
+        let mut out = parts.next().expect("앞").to_string();
+        for p in parts {
+            out += &(open.clone() + &p.replacen(&size, &format!("{size}protect=\"0\" "), 1));
+        }
+        let word = out.find("다른 미주").expect("잠글 미주");
+        out.insert_str(out[..word].rfind(&format!("<{pfx}:t>")).expect("글 조각") + pfx.len() + 3, " charStyleIDRef=\"0\"");
+        *x = out;
     })
 }
 
