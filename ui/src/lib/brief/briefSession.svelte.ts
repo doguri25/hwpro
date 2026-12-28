@@ -18,12 +18,21 @@ export interface BriefHost {
   pending(docId: DocId): boolean;
   /** 그 네모가 보이게 스크롤한다. */
   reveal(rects: SelRect[]): void;
-  /** 커서를 그 자리에 둔다. 보기만 되는 문서면 아무 일도 없다. */
-  caretAt(pos: TextPos): void;
+  /** 커서를 그 자리에 둔다. 보기만 되는 문서라 둘 수 없으면 false. */
+  caretAt(pos: TextPos): boolean;
 }
 
 /** 목록을 띄운 채 문서를 고치면 이만큼 조용한 뒤에 다시 읽는다. */
 const REREAD_MS = 600;
+
+/** 같은 기한(날짜 글과 둘째 줄)의 차례. 여럿이면 `was`에 가장 가까운 것, 없으면 -1. */
+function sameDue(dues: DocDue[], due: DocDue, was: number): number {
+  let found = -1;
+  dues.forEach((d, i) => {
+    if (d.text === due.text && d.label === due.label && (found < 0 || Math.abs(i - was) < Math.abs(found - was))) found = i;
+  });
+  return found;
+}
 
 export class BriefSession {
   /** 띄운 목록(기한이 하나 이상). 없으면 카드가 없다. */
@@ -87,14 +96,21 @@ export class BriefSession {
 
   /**
    * 지금 기한의 자리에 커서를 두고 닫는다. 목록이 옛것이면 먼저 다시 읽느라 뒤에 답한다.
-   * 참이면 닫았다(카드는 초점을 돌려준다).
+   * 참이면 닫았다(카드는 초점을 돌려준다). 커서를 둘 수 없으면 그 자리를 다시 보이고 남는다.
    */
   go(): boolean | Promise<boolean> {
     const due = this.current;
     if (!due || this.going || this.docId === null) return false;
     if (this.stale || this.host.pending(this.docId)) return this.goFresh(this.docId, due);
+    return this.leave(due.start);
+  }
+
+  private leave(pos: TextPos): boolean {
+    if (!this.host.caretAt(pos)) {
+      void this.look(true);
+      return false;
+    }
     this.close();
-    this.host.caretAt(due.start);
     return true;
   }
 
@@ -111,14 +127,10 @@ export class BriefSession {
     if (my !== this.gen) return false;
     this.going = false;
     if (!read) return false;
-    const near = read.dues
-      .map((d, i) => ({ d, i }))
-      .filter(({ d }) => d.text === due.text && d.label === due.label)
-      .sort((a, b) => Math.abs(a.i - was) - Math.abs(b.i - was))[0];
-    if (near) {
-      this.close();
-      this.host.caretAt(near.d.start);
-      return true;
+    const near = sameDue(read.dues, due, was);
+    if (near >= 0) {
+      this.at = near;
+      return this.leave(read.dues[near].start);
     }
     // 그 기한이 없어졌다: 다른 자리로 데려가지 않고 새 목록을 보인다.
     if (this.shown) {
@@ -160,8 +172,11 @@ export class BriefSession {
       // 기한을 먼저, 살펴볼 날짜를 뒤에. 각 단 안은 문서 차례 그대로다.
       const dues = [...d.dues.filter((x) => x.sure), ...d.dues.filter((x) => !x.sure)];
       const next = { ...d, dues };
+      // 고른 날짜를 따라간다. 없어졌으면 그 차례에 남는다.
+      const chosen = this.current;
+      const near = chosen ? sameDue(dues, chosen, this.at) : -1;
       this.shown = dues.length > 0 ? next : null;
-      this.at = Math.min(this.at, Math.max(0, dues.length - 1));
+      this.at = near >= 0 ? near : Math.min(this.at, Math.max(0, dues.length - 1));
       return next;
     } catch {
       return null;

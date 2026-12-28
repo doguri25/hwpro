@@ -239,6 +239,7 @@ fn due_date(text: &str) -> String {
 
 /// 기한 찾기 재기. `BITGEUL_DUE_SET`(정답이 붙은 글의 json, 저장소 밖)의 글마다 문서를 지어 `/공문`과 같은 길로 찾는다.
 /// `BITGEUL_DUE_DETAILS`가 있으면 어긋난 글을 적는다. `sure`가 거짓인 것은 살펴볼 날짜다.
+/// 같은 날짜가 여러 줄에 있으면 정답(`dues`)은 줄마다 한 번씩 적는다(찾은 것은 줄마다 하나씩 나온다).
 #[test]
 #[ignore]
 fn due_set() {

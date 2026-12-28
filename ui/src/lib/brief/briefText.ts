@@ -10,7 +10,7 @@ export const BRIEF_TEXT = {
   unseen: UNSEEN,
   title: (n: number) => (n > 0 ? `기한 ${num(n)}곳` : '기한은 찾지 못했습니다'),
   look: '기한인지 살펴볼 날짜',
-  capped: (n: number) => `앞의 ${num(n)}곳만 보입니다.`,
+  capped: (n: number) => `기한을 먼저 담아 모두 ${num(n)}곳까지만 보입니다. 빠진 날짜가 있습니다.`,
   help: '↑↓ 옮기기 · Enter 그 자리로 · Esc 닫기',
   failed: '기한을 찾지 못했습니다. 다시 한번 해 보세요.',
 } as const;

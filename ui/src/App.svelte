@@ -924,7 +924,11 @@
     settle: (docId) => settleFor(docId, false)(),
     pending: (docId) => views.holds(docId),
     reveal: (rects) => docView?.revealRects(rects),
-    caretAt: (pos) => void editorNow()?.caretAt(pos),
+    caretAt: (pos) => {
+      const editor = editorNow();
+      void editor?.caretAt(pos);
+      return editor !== null;
+    },
   });
   // 받은 양식의 채울 곳(Tab, `/채울곳`). 고칠 수 있는 문서에서만 센다.
   const slots = new SlotSession(backend, {

@@ -29,13 +29,14 @@ function setup(dues: DocDue[] = DUES, outside = 0) {
   const said: string[] = [];
   const revealed: SelRect[][] = [];
   const carets: TextPos[] = [];
-  const work = { pending: false, settled: 0 };
+  // `viewOnly`면 커서를 둘 수 없다(보기만 되는 문서).
+  const work = { pending: false, settled: 0, viewOnly: false };
   const session = new BriefSession(backend, {
     say: (m) => said.push(m),
     settle: async () => { work.settled++; work.pending = false; },
     pending: () => work.pending,
     reveal: (r) => revealed.push(r),
-    caretAt: (p) => carets.push(p),
+    caretAt: (p) => !work.viewOnly && carets.push(p) > 0,
   });
   return { backend, docId, session, said, revealed, carets, work };
 }
@@ -97,6 +98,35 @@ describe('기한 세션', () => {
     await vi.advanceTimersByTimeAsync(700);
     expect([session.shown, session.docId]).toEqual([null, null]);
   });
+});
+
+describe('커서를 둘 수 없는 문서', () => {
+  test('Enter는 그 자리를 다시 보이고 카드를 닫지 않는다', async () => {
+    const { docId, session, revealed, carets, work } = setup();
+    work.viewOnly = true;
+    await session.open(docId);
+    session.select(1);
+    await vi.waitFor(() => expect(revealed.length).toBeGreaterThan(0));
+    const before = revealed.length;
+    expect(session.go()).toBe(false);
+    await vi.waitFor(() => expect(revealed.length).toBe(before + 1));
+    expect([carets, session.at, session.shown !== null]).toEqual([[], 1, true]);
+  });
+});
+
+test('다시 읽어도 고른 날짜가 남는다', async () => {
+  const { backend, docId, session } = setup([due('12. 5.', 0, '제출'), look('12. 20.', 2)]);
+  await session.open(docId);
+  session.select(1);
+  vi.useFakeTimers();
+  backend.setDues(docId, [due('12. 5.', 0, '제출'), due('12. 8.', 1, '신청'), look('12. 20.', 2)]);
+  session.docChanged(docId, 1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect([session.at, session.current?.text]).toEqual([2, '12. 20.']);
+});
+
+test('잘린 목록은 빠진 날짜가 있다고 말한다', () => {
+  expect(BRIEF_TEXT.capped(200)).toBe('기한을 먼저 담아 모두 200곳까지만 보입니다. 빠진 날짜가 있습니다.');
 });
 
 describe('고친 직후에 가기', () => {
@@ -220,6 +250,20 @@ describe('기한 카드', () => {
   test('살펴볼 날짜가 없으면 둘째 단도 없다', async () => {
     const { section } = await card();
     expect([section()!.querySelector('[role="group"]'), section()!.textContent!.includes(BRIEF_TEXT.look)]).toEqual([null, false]);
+  });
+
+  test('잘렸으면 빠진 날짜가 있다는 말이 목록의 설명이다', async () => {
+    const t = setup();
+    t.backend.setDues(t.docId, DUES, 0, 250);
+    await t.session.open(t.docId);
+    const target = document.body.appendChild(document.createElement('div'));
+    const layer = mount(FeatureLayer, { target, props: { brief: t.session, activeDocId: t.docId } });
+    await tick();
+    flushSync();
+    expect(target.querySelector('ul')!.getAttribute('aria-describedby')).toBe('brief-capped');
+    expect(target.querySelector('#brief-capped')!.textContent).toBe(BRIEF_TEXT.capped(2));
+    void unmount(layer);
+    target.remove();
   });
 
   test('덧붙일 말이 없으면 목록에 설명이 없다', async () => {

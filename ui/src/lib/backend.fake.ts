@@ -3602,11 +3602,11 @@ export class FakeBackend implements AppBackend {
     return { docId, revision: e.model?.revision ?? 0, total: memos.length, memos };
   }
 
-  private duesOf = new Map<DocId, { dues: DocDue[]; outside: number }>();
+  private duesOf = new Map<DocId, { dues: DocDue[]; outside: number; total: number }>();
 
   /** 문서의 기한을 둔다(핵심부는 규칙으로 찾는다). */
-  setDues(docId: DocId, dues: DocDue[], outside = 0): void {
-    this.duesOf.set(docId, { dues, outside });
+  setDues(docId: DocId, dues: DocDue[], outside = 0, total = dues.length): void {
+    this.duesOf.set(docId, { dues, outside, total });
   }
 
   async docDues(docId: DocId): Promise<DocDues> {
@@ -3614,8 +3614,8 @@ export class FakeBackend implements AppBackend {
     if (this.latencyMs > 0) await this.sleep();
     const e = this.find(docId);
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
-    const { dues, outside } = this.duesOf.get(docId) ?? { dues: [], outside: 0 };
-    return { docId, revision: e.model?.revision ?? 0, total: dues.length, sureTotal: dues.filter((d) => d.sure).length, dues, outside };
+    const { dues, outside, total } = this.duesOf.get(docId) ?? { dues: [], outside: 0, total: 0 };
+    return { docId, revision: e.model?.revision ?? 0, total, sureTotal: dues.filter((d) => d.sure).length, dues, outside };
   }
 
   /**
