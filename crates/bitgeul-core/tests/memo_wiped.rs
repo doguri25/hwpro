@@ -97,7 +97,7 @@ fn a_field_lets_go_of_the_memo_wiped_with_its_text() {
         for place in [Place::Body, Place::Cell] {
             for hwpx in [true, false] {
                 let bytes = if hwpx { made(place, c) } else { build(place, false, &joined(c.with)) };
-                let mut e = DocEngine::open(&bytes).expect("다시 열기");
+                let e = DocEngine::open(&bytes).expect("다시 열기");
                 assert_eq!(shown(e.core_for_test(), place, c.with.len()), as_shown(c.with), "{place:?} hwpx={hwpx}");
                 for (name, way) in ways(place, c.cuts) {
                     // 메모까지 지우면 덮어쓰던 자리를 잊으므로(`seam.rs`) 덮어쓴 글도 지우고 나서 친 글과 같은 쪽에 놓인다.
