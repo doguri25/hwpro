@@ -1926,6 +1926,9 @@ pub struct SlotAt {
     /// 여러 칸짜리 표의 칸에서 물었는데 이곳이 칸의 차례를 어기는가: 그 표에 다음 칸이 있는데 표 밖이거나, 물은 쪽에 없어 처음부터 다시 찾은
     /// 빈 곳이다.
     pub skips: bool,
+    /// 채울 곳이 각주나 미주 번호의 바로 뒤에서 시작하면 그 번호(`Caret.after`). 거기에 커서를 둘 때 함께 말해야 친 글이 틀 안에 든다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
 }
 
 /// `doc_link_at`의 결과: 누른 자리의 링크.

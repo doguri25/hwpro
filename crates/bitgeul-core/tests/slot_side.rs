@@ -10,7 +10,7 @@ use std::io::Read;
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_PARA_HEADER, TAG_PARA_TEXT};
-use bitgeul_core::protocol::{Caret, CellStep, CharProps, EditCmd, EditResult, Motion, TextPos};
+use bitgeul_core::protocol::{Caret, CellStep, CharProps, EditCmd, EditResult, Motion, SlotAt, TextPos};
 use bitgeul_core::testkit::{check_once, edit_fixture, EditFixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
@@ -516,12 +516,6 @@ fn text_len(t: &[char]) -> usize {
     t.iter().filter(|c| is_text(**c)).count()
 }
 
-/// 본문에서 번호 바로 뒤의 글자와 번호 바로 앞의 마지막 글자는 rhwp가 지우지 못해 막힌다.
-fn cut_is_shut(place: Place, t: &Line, name: &str) -> bool {
-    let i: usize = name.split(' ').next().and_then(|i| i.parse().ok()).expect("글자");
-    place != Place::Cell && (!notes(t, i).is_empty() || (i + 1 == text_len(t) && !notes(t, i + 1).is_empty()))
-}
-
 /// 고른 글자를 덮어쓰면 새 글이 그 글자가 있던 자리에 놓인다: 한 요청으로, 지우고 나서 이어 치기로, 조합으로. 번호 앞에서 고르기 시작했으면 번호
 /// 앞에 놓인다.
 #[test]
@@ -554,7 +548,7 @@ fn overwriting_lands_where_the_old_text_was() {
             }
             out
         },
-        cut_is_shut,
+        |_, _, _| false,
     );
 }
 
@@ -590,7 +584,7 @@ fn crossing_a_number_after_a_cut_lands_on_the_other_side() {
             }
             out
         },
-        cut_is_shut,
+        |_, _, _| false,
     );
 }
 
@@ -635,7 +629,6 @@ fn put_lines(h: &Hand, offset: usize, after: Option<u32>, lines: &[&str]) -> Vec
 }
 
 /// 번호 뒤에서 Enter를 치거나 여러 줄을 붙이면 번호가 없는 줄에서 한 것과 같다. 고른 글 위에서 한 것도, 번호가 값 가운데에 있는 것도 그렇다.
-/// 본문에서 그 번호 자리에 틀도 있으면 rhwp가 빈칸을 도로 지우지 못해 모두 거절된다.
 #[test]
 fn new_lines_behind_a_number_are_the_same_as_without_it() {
     let line = |t: &str| t.chars().collect::<Line>();
@@ -696,7 +689,7 @@ fn new_lines_behind_a_number_are_the_same_as_without_it() {
                     let want: Result<_, String> = run(&plain, bare, None);
                     match (&mine, &want) {
                         (Ok(Ok(a)), Ok(Ok(b))) if a == b => {}
-                        (Ok(Err(why)), Ok(b)) if b.is_err() || (place != Place::Cell && why.contains("경계 삭제")) => shut += 1,
+                        (Ok(Err(_)), Ok(Err(_))) => shut += 1,
                         _ => bad.push(format!("{what}: {mine:?} (번호가 없으면 {want:?})")),
                     }
                 }
@@ -853,6 +846,48 @@ fn endnotes_beside_and_around_slots() {
     }
 }
 
+/// Tab으로 간 채울 곳이 번호 바로 뒤에서 시작하면 그 번호를 함께 준다. 화면이 그 뒤에 커서를 두고 친 글은 틀 안에 들고, 값도 틀 안에서 갈린다.
+#[test]
+fn a_slot_behind_a_number_is_reached_from_behind_it() {
+    let texts = ["가¹[]나", "가¹[이박]나", "¹[]", "가¹¹[]", "[김]¹[]나", "[]¹나", "가[]¹나", "가[이]¹", "가¹나[]"];
+    let lines = texts.map(|t| t.chars().collect::<Line>());
+    for (hwpx, place) in kinds() {
+        let o = doc(&lines, place, hwpx);
+        let first = place_of(&lines, &o);
+        let (mut e, mut stops) = (open(&o), Vec::<SlotAt>::new());
+        // 글이 든 곳도 하나씩 모두 간다. 화면처럼 값은 통째로 고른 채 다음을 묻는다.
+        while let Some(to) = {
+            let now = stops.last();
+            e.slot_to(now.map(|x| &x.end), now.filter(|x| x.filled).map(|x| &x.start), false, false).expect("묻기").filter(|x| x.moved)
+        } {
+            assert!(stops.len() < 20, "hwpx={hwpx} {place:?}: 제자리를 돈다 {:?}", stops.iter().map(|x| (x.index, x.start.para, x.start.offset, x.filled)).collect::<Vec<_>>());
+            stops.push(to);
+        }
+        let all: Vec<(usize, usize)> = texts.iter().enumerate().flat_map(|(i, t)| (0..t.matches('[').count()).map(move |k| (i, k))).collect();
+        assert_eq!(stops.len(), all.len(), "hwpx={hwpx} {place:?}");
+        for (to, (i, k)) in stops.iter().zip(all) {
+            let what = format!("hwpx={hwpx} {place:?} {} {k}", texts[i]);
+            let open_at = texts[i].match_indices('[').nth(k).expect("틀").0;
+            let behind = texts[i][..open_at].ends_with(NOTE);
+            let control = texts[i][..open_at].matches(['[', NOTE]).count().checked_sub(1).map(|c| c as u32);
+            assert_eq!(to.after, control.filter(|_| behind), "{what}: 번호");
+            let text = "X".to_string();
+            let put = match to.after {
+                Some(control) => EditCmd::InsertTextAfter { at: to.start.clone(), control, text },
+                None => EditCmd::InsertText { at: to.start.clone(), text },
+            };
+            let cut = to.filled.then(|| EditCmd::DeleteRange { from: to.start.clone(), to: to.end.clone() });
+            let mut e = open(&o);
+            e.apply(&cut.into_iter().chain([put]).collect::<Vec<_>>(), 0).unwrap_or_else(|e| panic!("{what}: {:?} {}", e.code, e.detail));
+            let saved = save(&mut e).unwrap_or_else(|why| panic!("{what}: {why}"));
+            let close = open_at + texts[i][open_at..].find(']').expect("틀의 끝");
+            assert_eq!(show(&read(&saved)[first + i]), format!("{}[X{}", &texts[i][..open_at], &texts[i][close..]), "{what}");
+            while e.undo(9_000_000).expect("되돌리기").is_some() {}
+            assert!(save(&mut e).as_deref() == Ok(&o), "{what}: 되돌린 저장본");
+        }
+    }
+}
+
 /// 번호 뒤에 서식까지 붙인 글은 글만 붙인 것과 같은 자리에 놓이고, 이어 친 글은 그 뒤에 붙이는 자리의 모양으로 놓인다.
 #[test]
 fn rich_text_behind_a_number_lands_like_plain_text() {
@@ -910,7 +945,7 @@ fn rich_text_behind_a_number_lands_like_plain_text() {
                 let what = format!("{} {place:?} {front}{NOTE}|{rest} {text:?}", if hwpx { "hwpx" } else { "hwp" });
                 match (run(true), run(false)) {
                     (Ok((a, bold)), Ok((b, _))) if a == b && bold == text.concat() => {}
-                    (Err(a), Err(b)) if a == b && (a.starts_with("PartLocked") || a.contains("경계 삭제")) => shut += 1,
+                    (Err(a), Err(b)) if a == b && a.starts_with("PartLocked") => shut += 1,
                     (a, b) => bad.push(format!("{what}: {a:?} (글만 붙이면 {b:?})")),
                 }
             }

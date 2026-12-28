@@ -823,7 +823,7 @@ pub(crate) fn plan_protected_delete(
         p.controls.iter().zip(positions_of(p)).any(|(c, pos)| is_object(c) && pos == at)
     };
     let threatened = object_at(first, a) || (b >= para_text_len(last) && object_at(last, b));
-    if !threatened {
+    if !threatened && !(p1 == p2 && !in_cell && refused_at_edges(first, a, b)) {
         return Ok(None);
     }
     let mut interior = Vec::new();
@@ -864,6 +864,14 @@ pub(crate) fn plan_protected_delete(
         }
     }
     Ok(Some(Protected { interior, end: end as u32 }))
+}
+
+/// 한 문단의 `[a, b)`를 rhwp 범위 지우기가 경계에 붙은 개체 때문에 거절하는가. rhwp는 경계의 각주 번호까지 지울 것으로 세고, 문단에 필드가
+/// 있거나 그 자리에 개체가 둘이면 거절한다. 번호는 지울 글 밖에 있으니 글만 지우면 된다(`가¹[이박]나`의 이박, `가¹¹`의 가).
+fn refused_at_edges(p: &Paragraph, a: usize, b: usize) -> bool {
+    let at_edges = p.controls.iter().zip(positions_of(p)).filter(|(c, at)| is_split_movable(c) && (*at == a || (*at == b && b >= para_text_len(p))));
+    let spots: Vec<usize> = at_edges.map(|x| x.1).collect();
+    !spots.is_empty() && has_fields(p) || spots.windows(2).any(|w| w[0] == w[1])
 }
 
 /// rhwp가 같은 선택을 받아들이는가(본문 `boundary_controls_to_delete`, 칸 `cell_boundary_has_objects`).

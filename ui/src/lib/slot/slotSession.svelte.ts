@@ -141,8 +141,8 @@ export class SlotSession {
   private go(docId: DocId, ed: SlotEditor, to: SlotAt): void {
     this.begun.add(docId);
     this.note(docId, to.left);
-    // 값이 있으면 통째로 고른다: 바로 치면 갈아 끼운다.
-    void (to.filled ? ed.pick(to.start, to.end) : ed.caretAt(to.start));
+    // 값이 있으면 통째로 고른다: 바로 치면 갈아 끼운다. 번호 바로 뒤에서 시작하는 틀이면 커서도 번호 뒤에 둔다.
+    void (to.filled ? ed.pick(to.start, to.end, to.after) : ed.caretAt(to.start, undefined, false, to.after));
     this.host.read(SLOT_TEXT.at(to.index, to.total, to.guide));
   }
 

@@ -460,8 +460,8 @@ fn doc_memos() -> DocMemos {
 fn slot_stops() -> Vec<SlotAt> {
     let cell = |offset| TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 3, para: 0 }] };
     vec![
-        SlotAt { start: body(4, 3), end: body(4, 3), moved: true, guide: "이름을 적으세요".into(), filled: false, index: 1, total: 2, left: 1, ready: 1, skips: true },
-        SlotAt { start: cell(0), end: cell(3), moved: false, guide: String::new(), filled: true, index: 2, total: 2, left: 1, ready: 0, skips: false },
+        SlotAt { start: body(4, 3), end: body(4, 3), moved: true, guide: "이름을 적으세요".into(), filled: false, index: 1, total: 2, left: 1, ready: 1, skips: true, after: Some(1) },
+        SlotAt { start: cell(0), end: cell(3), moved: false, guide: String::new(), filled: true, index: 2, total: 2, left: 1, ready: 0, skips: false, after: None },
     ]
 }
 fn links() -> Vec<LinkAt> {

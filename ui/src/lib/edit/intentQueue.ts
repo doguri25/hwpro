@@ -46,9 +46,10 @@ export type Intent =
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
    * 커서로 자리를 정한다(null이면 옮기지 않는다). `zone`은 그 자리의 종류를 미리 알 때만: 커서 네모가 없으면 핵심부가 종류도 답하지
-   * 않는다. `upTo`가 있으면 거기까지 고르고 커서를 그 끝에 둔다(`pick`). 끝나면(버려져도) `done`.
+   * 않는다. `upTo`가 있으면 거기까지 고르고 커서를 그 끝에 둔다(`pick`). `after`는 `pos`가 번호의 뒤일 때 그 번호다(`Caret.after`). 끝나면
+   * (버려져도) `done`.
    */
-  | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); zone?: CaretZone; still?: boolean; upTo?: TextPos; done: () => void }
+  | { kind: 'goto'; pos: TextPos | ((here: TextPos | null) => TextPos | null); zone?: CaretZone; still?: boolean; upTo?: TextPos; after?: number; done: () => void }
   /**
    * 제 차례의 일(`inTurn`. 표 글쇠 따위): 줄 차례가 오면 그때의 커서로 `ready`를 기다리고(줄은 그동안 멈춘다), 이어 `act`를
    * 부른다. `act` 안에서 넣은 의도는 줄 맨 앞(뒤에 온 의도보다 먼저)에 선다. `through`면 세션이 내려가도 한다. `lands`면 누른 곳을 묻는

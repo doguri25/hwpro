@@ -759,23 +759,24 @@ export class EditorSession {
   /**
    * 커서를 글 자리 `pos`에 놓고 선택을 거둔다(그림 고르기를 Esc로 풀 때: 그림의 글 자리로, 표 칸 Tab 따위). 줄 차례에
    * 돈다: 먼저 온 의도가 끝난 뒤에 옮기고, 뒤에 온 의도는 옮긴 자리에서 돈다. `pos`가 함수면 그 차례의 커서로 자리를
-   * 정한다(null이면 그대로). 묻기가 실패하면 그대로 둔다. `still`이면 커서가 화면 밖이어도 화면을 넘기지 않는다.
+   * 정한다(null이면 그대로). 묻기가 실패하면 그대로 둔다. `still`이면 커서가 화면 밖이어도 화면을 넘기지 않는다. `after`는
+   * `Caret.after`다.
    */
-  caretAt(pos: TextPos | ((here: TextPos | null) => TextPos | null), zone?: CaretZone, still = false): Promise<void> {
+  caretAt(pos: TextPos | ((here: TextPos | null) => TextPos | null), zone?: CaretZone, still = false, after?: number): Promise<void> {
     if (this.disposed) return Promise.resolve();
     // 줄 차례에 옮긴다: 앞서 온 의도(친 글)가 끝난 뒤에 옮기고, 옮기는 동안 뒤에 친 글은 옮긴 자리에 들어간다
     // (표 칸 Tab 바로 뒤에 친 글이 앞 칸에 들어가던 것을 막는다).
     return new Promise((done) => {
-      this.queue.push({ kind: 'goto', pos, zone, still, done });
+      this.queue.push({ kind: 'goto', pos, zone, still, after, done });
       this.pump();
     });
   }
 
-  /** `start`부터 `end`까지 고르고 커서를 끝에 둔다. `caretAt`처럼 줄 차례에 돈다. */
-  pick(start: TextPos, end: TextPos): Promise<void> {
+  /** `start`부터 `end`까지 고르고 커서를 끝에 둔다. `caretAt`처럼 줄 차례에 돈다. `after`는 `start`의 것이다(`Caret.after`). */
+  pick(start: TextPos, end: TextPos, after?: number): Promise<void> {
     if (this.disposed) return Promise.resolve();
     return new Promise((done) => {
-      this.queue.push({ kind: 'goto', pos: start, upTo: end, done });
+      this.queue.push({ kind: 'goto', pos: start, upTo: end, after, done });
       this.pump();
     });
   }
@@ -1602,12 +1603,12 @@ export class EditorSession {
         if (this.disposed) return;
         const to = typeof i.pos === 'function' ? i.pos(this.caret?.pos ?? null) : i.pos;
         if (!to) return;
-        const at = await this.backend.docCaret(this.docId, to);
+        const at = await this.backend.docCaret(this.docId, to, i.after);
         if (this.disposed) return;
         this.preferredX = null;
         this.draft = null;
         this.moved();
-        this.caret = this.caretFrom(to, at, at ? at.zone : i.zone);
+        this.caret = this.caretFrom(to, at, at ? at.zone : i.zone, i.after);
         if (i.still) this.returned = this.caret;
         this.setSelection(null);
         if (!i.upTo) return;

@@ -494,8 +494,9 @@ export interface DocMemos { docId: DocId; revision: number; total: number; memos
 /** 채울 곳(누름틀) 하나. `start`와 `end`가 같으면 비었고, 다르면 그 사이가 값이다. `moved`가 거짓이면 그쪽으로 더 갈 곳이 없어 물은 자리의
  *  채울 곳을 준 것이다. `index`는 문서 차례(1부터), `left`는 빈 곳의 수, `ready`는 그 가운데 지금 칠 수 있는 것의 수(이번에 채운 틀에 맞붙은 빈
  *  틀은 저장하고 다시 열어야 칠 수 있다). `skips`면 여러 칸짜리 표에서 물었는데 이곳이 칸의 차례를 어긴다: 그 표에 다음 칸이
- *  있는데 표 밖이거나, 물은 쪽에 없어 처음부터 다시 찾은 빈 곳이다. */
-export interface SlotAt { start: TextPos; end: TextPos; moved: boolean; guide: string; filled: boolean; index: number; total: number; left: number; ready: number; skips: boolean }
+ *  있는데 표 밖이거나, 물은 쪽에 없어 처음부터 다시 찾은 빈 곳이다. 채울 곳이 각주나 미주 번호의 바로 뒤에서 시작하면 `after`가 그 번호다
+ *  (`Caret.after`). 거기에 커서를 둘 때 함께 말해야 친 글이 틀 안에 든다. */
+export interface SlotAt { start: TextPos; end: TextPos; moved: boolean; guide: string; filled: boolean; index: number; total: number; left: number; ready: number; skips: boolean; after?: number }
 /** 누른 자리의 링크. `url`은 브라우저(메일 프로그램)에 넘길 주소이고, 열지 않을 주소(파일·책갈피·다른 프로그램)면 null이다.
  *  `host`는 웹 주소를 열 때 실제로 가는 곳(호스트와 포트), `odd`는 웹·메일 주소이지만 가는 곳을 헷갈리게 적혀 열지 않는 것. */
 export interface LinkAt { address: string; url: string | null; host: string | null; odd: boolean }
@@ -1442,7 +1443,8 @@ export function isDocMemos(v: unknown): v is DocMemos {
 export function isSlotAt(v: unknown): v is SlotAt {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['start', 'end', 'moved', 'guide', 'filled', 'index', 'total', 'left', 'ready', 'skips']) &&
+    hasExactKeys(v, ['start', 'end', 'moved', 'guide', 'filled', 'index', 'total', 'left', 'ready', 'skips', ...given(v, ['after'])]) &&
+    isAfterKey(v) &&
     isTextPos(v.start) &&
     isTextPos(v.end) &&
     isBool(v.moved) &&

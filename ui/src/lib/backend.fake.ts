@@ -3724,7 +3724,9 @@ export class FakeBackend implements AppBackend {
       const inside = to.start.para === from?.para && to.start.cell[0]?.control === step?.control;
       const skips = !!table && table.cells.length > 1 && (wrapped || (!inside && step.cell !== table.cells.length - 1));
       const { given: _, ...found } = to;
-      return { ...found, moved, index: all.indexOf(to) + 1, total: all.length, left: count((s) => !s.filled), ready: count((s) => s.ready), skips };
+      // 번호와 틀이 맞붙어 있으면 번호가 앞이다.
+      const after = this.notesAt(m, to.start).at(-1);
+      return { ...found, ...(after === undefined ? {} : { after }), moved, index: all.indexOf(to) + 1, total: all.length, left: count((s) => !s.filled), ready: count((s) => s.ready), skips };
     });
   }
 
