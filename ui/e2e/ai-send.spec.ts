@@ -346,8 +346,8 @@ async function readAndSend(page: Page): Promise<{ seen: Set<string>; presses: nu
 
 /** 나간 글(가짜 AI가 받은 것)의 문서 글이 모두 눈에 보인 글인가. 나간 문단들을 돌려준다. */
 async function sentIsSeen(request: APIRequestContext, tag: string, seen: Set<string>): Promise<string[]> {
+  await expect.poll(async () => (await got(request, tag)).length).toBe(1);
   const got1 = await got(request, tag);
-  expect(got1).toHaveLength(1);
   const plain = (t: string) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
   const paras = [...got1[0].matchAll(/<p [^>]*>([^<]*)<\/p>/g)].map((m) => plain(m[1])).filter((t) => t.trim());
   const chosen = plain(/<selection>([^<]*)<\/selection>/.exec(got1[0])?.[1] ?? '').trim();

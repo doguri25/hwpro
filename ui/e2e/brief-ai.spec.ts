@@ -101,13 +101,14 @@ for (const width of [1440, 960]) {
     await shot(page, `waiting-${width}-${theme}`);
     expect(sent.map((s) => Object.keys(s).sort())).toEqual([['docId', 'prepId']]);
     // 나간 글에는 보인 글이 모두 들었고, 가린 번호는 없다.
+    await expect.poll(async () => (await got(request, '빛글교육지원청')).length).toBe(was + 1);
     const now = await got(request, '빛글교육지원청');
-    expect(now.length).toBe(was + 1);
     for (const line of shown) expect(now.at(-1)).toContain(line);
     expect(now.at(-1)).not.toContain(PHONE);
     free();
 
     await expect(card(page).getByRole('heading')).toHaveText(/^기한 \d곳 \/ 할 일 5가지$/);
+    expect((await got(request, '빛글교육지원청')).length).toBe(was + 1);
     await expect(row(page, '12. 5.(토) 18:00')).toContainText('할 일 붙임 자료 제출하기');
     await expect(row(page, '12. 5.(토) 18:00')).toContainText('담당 교무부 홍길동');
     await expect(row(page, '12. 5.(토) 18:00')).toContainText('낼 곳 공문으로');
