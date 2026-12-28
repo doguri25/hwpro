@@ -41,6 +41,8 @@ pub struct Due {
     pub text: String,
     pub label: String,
     pub span: bool,
+    /// 거짓이면 기한인지 살펴볼 날짜: 이름표 없이 "까지"뿐이고 해 달라는 말이 없다.
+    pub sure: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +183,29 @@ pub(super) fn until(line: &[char], end: usize) -> bool {
         && !ending(line, i + 2)
 }
 
+/// "까지"(`until`이 참인 자리) 뒤에서 같은 문장 안에 해 달라는 말이 있거나 글이 거기서 끝나는가.
+/// "까지입니다"는 문장 앞에서 낼 것·할 것을 말했을 때만이다.
+pub(super) fn asked(line: &[char], start: usize, end: usize) -> bool {
+    let after = skip_spaces(line, end) + 2;
+    let mut next = skip_spaces(line, after);
+    // "까지(필착)"
+    while matches!(line.get(next), Some('(' | '（')) {
+        let Some(close) = (next..line.len()).find(|&k| matches!(line[k], ')' | '）')) else { break };
+        next = skip_spaces(line, close + 1);
+    }
+    if line.get(next).is_none_or(|c| matches!(c, '.' | ')' | '）' | '|' | '\n' | '※' | '」')) {
+        return true;
+    }
+    let stop = sentence_stop(line, next);
+    // "1차는 …까지, 2차는 …까지"
+    let listed = ends(line, back_gaps(line, stop), "까지");
+    if listed || (next..stop).any(|k| ASK_WORDS.iter().any(|w| starts(line, k, w))) {
+        return true;
+    }
+    let from = (0..start).rev().find(|&k| sentence_end(line, k)).map_or(0, |k| k + 1);
+    starts_any(line, after, &COPULAS) && (from..start).any(|k| DEADLINE_DEEDS.iter().any(|w| starts(line, k, w)))
+}
+
 /// 날짜 뒤가 고친 날·시행한 날을 말한다.
 pub(super) fn dated_only(line: &[char], end: usize) -> bool {
     starts_any(line, skip_spaces(line, end), &["개정", "시행", "제정", "공포", "발행", "작성", "현재"])
@@ -290,7 +315,9 @@ pub(super) fn span_end(line: &[char], all: &[Date], k: usize) -> Option<usize> {
 /// `j` 앞의 빈칸, 쌍점(마크다운 표의 `|`), 괄호 말, 이름표 꼬리를 벗긴 자리.
 fn name_end(line: &[char], j: usize) -> usize {
     let mut j = back_gaps(line, j);
-    if j > 0 && matches!(line[j - 1], ':' | '：' | '|') {
+    // "추가 신청 기한 - 10. 8."
+    let dashed = j > 1 && matches!(line[j - 1], '-' | '–' | '—' | '－') && gap(line[j - 2]);
+    if j > 0 && (dashed || matches!(line[j - 1], ':' | '：' | '|')) {
         j = back_gaps(line, j - 1);
     }
     if j > 0 && matches!(line[j - 1], ')' | '）') {
@@ -406,7 +433,7 @@ pub(super) fn excerpt(line: &[char], a: usize) -> String {
 
 pub(super) fn due(para: usize, line: &[char], start: usize, end: usize, label: String, span: bool) -> Due {
     let range = u32::try_from(start).unwrap_or(u32::MAX)..u32::try_from(end).unwrap_or(u32::MAX);
-    Due { para, range, text: flat(&line[start..end]), label, span }
+    Due { para, range, text: flat(&line[start..end]), label, span, sure: true }
 }
 
 /// 윗줄이 "부터"나 `~`로 끝나 범위가 이어지는가. 빈 줄은 건너뛰고, 다른 칸의 글은 잇지 않는다.
@@ -447,7 +474,9 @@ fn in_paragraph(para: usize, line: &[char], all: &[Date], opened: bool, out: &mu
         let open = range_after(line, d.end).is_none() && !dated_only(line, d.end) && !former(line, d.end);
         let named = open && label.is_some_and(|(kind, led)| kind == Label::Due || led);
         if named || (until(line, d.end) && !range_end(line, d.start, &all[..k]) && !term_end(line, d.start)) {
-            out.push(due(para, line, d.start, d.end, excerpt(line, d.start), false));
+            let mut found = due(para, line, d.start, d.end, excerpt(line, d.start), false);
+            found.sure = label.is_some() || asked(line, d.start, d.end);
+            out.push(found);
         }
         if named && all.get(k + 1).is_some_and(|n| next_round(line, d, n)) {
             carried = label.map(|l| (k + 1, (l.0, true)));

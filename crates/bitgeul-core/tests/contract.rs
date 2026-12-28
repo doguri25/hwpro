@@ -437,10 +437,12 @@ fn doc_dues() -> DocDues {
     DocDues {
         doc_id: "d1".into(),
         revision: 3,
-        total: 2,
+        total: 3,
+        sure_total: 2,
         dues: vec![
-            DocDue { start: body(2, 3), end: body(2, 15), text: "12. 5.(금)".into(), label: "12. 5.(금)까지 제출".into(), span: false },
-            DocDue { start: body(4, 0), end: body(4, 14), text: "12. 1. ~ 12. 5.".into(), label: "접수 기간".into(), span: true },
+            DocDue { start: body(2, 3), end: body(2, 15), text: "12. 5.(금)".into(), label: "12. 5.(금)까지 제출".into(), span: false, sure: true },
+            DocDue { start: body(4, 0), end: body(4, 14), text: "12. 1. ~ 12. 5.".into(), label: "접수 기간".into(), span: true, sure: true },
+            DocDue { start: body(6, 0), end: body(6, 6), text: "12. 9.".into(), label: "12. 9.까지 전시".into(), span: false, sure: false },
         ],
         outside: 1,
     }

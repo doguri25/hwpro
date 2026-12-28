@@ -64,3 +64,20 @@ test('/공문: 마크다운에서도 된다', async ({ page, request, theme }) =
   await page.keyboard.press('Escape');
   await expect(card).toHaveCount(0);
 });
+
+test('/공문: 기한 아래에 살펴볼 날짜가 따로 놓이고 이어서 간다', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'brief-two.hwpx', `brief-two-${theme}`));
+  await bar(page).fill('/공문');
+  await page.keyboard.press('Enter');
+  const card = page.getByRole('region', { name: '기한 2곳' });
+  await expect(card.locator('strong')).toHaveText(['12. 5.(토)', '12. 7.(월) ~ 12. 11.(금)', '12. 9.(수)', '12. 15.(화)']);
+  const look = card.getByRole('group', { name: '기한인지 살펴볼 날짜' });
+  await expect(look.getByRole('option')).toContainText(['12. 9.(수)', '12. 15.(화)']);
+  await page.keyboard.press('End');
+  await expect(look.getByRole('option', { selected: true })).toContainText('승강기');
+  await expect(page.locator('.canvas .ai-mark').first()).toBeAttached();
+  await shot(page, `brief-two-${theme}`);
+  await page.keyboard.press('Enter');
+  await expect(card).toHaveCount(0);
+  await expect(editBox(page)).toBeFocused();
+});

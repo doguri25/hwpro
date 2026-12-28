@@ -9,9 +9,10 @@ import { BriefSession } from './briefSession.svelte';
 import { BRIEF_TEXT } from './briefText';
 
 const at = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
-const due = (text: string, para: number, label: string, span = false): DocDue => ({
-  start: at(para, 0), end: at(para, 2), text, label, span,
+const due = (text: string, para: number, label: string, span = false, sure = true): DocDue => ({
+  start: at(para, 0), end: at(para, 2), text, label, span, sure,
 });
+const look = (text: string, para: number): DocDue => due(text, para, `${text}까지 전시`, false, false);
 const DUES = [due('12. 5.', 0, '12. 5.까지 제출'), due('12. 7. ~ 12. 9.', 2, '신청 기간', true)];
 
 let dead: (() => void)[] = [];
@@ -186,6 +187,39 @@ describe('기한 카드', () => {
     key('Enter');
     expect([carets, section()]).toEqual([[at(0, 0)], null]);
     expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  test('살펴볼 날짜는 기한 아래에 따로 놓이고, ↑↓와 Enter는 이어진다. 제목은 기한만 센다', async () => {
+    const { section, key, session, carets } = await card([look('12. 1.', 0), DUES[0], look('12. 3.', 1), DUES[1]]);
+    const rows = () => [...section()!.querySelectorAll('[role="option"]')];
+    const dates = () => rows().map((r) => r.querySelector('strong')!.textContent);
+    expect(section()!.querySelector('h2')!.textContent).toBe('기한 2곳');
+    expect(dates()).toEqual(['12. 5.', '12. 7. ~ 12. 9.', '12. 1.', '12. 3.']);
+    // 낭독기: 둘째 단은 이름 있는 묶음이다.
+    const group = section()!.querySelector('[role="group"]')!;
+    expect(section()!.querySelector(`#${group.getAttribute('aria-labelledby')}`)!.textContent).toBe(BRIEF_TEXT.look);
+    expect([...group.querySelectorAll('[role="option"]')].map((r) => r.id)).toEqual(['due-2', 'due-3']);
+    expect(session.current?.text).toBe('12. 5.');
+    key('ArrowDown');
+    key('ArrowDown');
+    expect([session.current?.text, rows()[2].getAttribute('aria-selected')]).toEqual(['12. 1.', 'true']);
+    expect(section()!.querySelector('ul')!.getAttribute('aria-activedescendant')).toBe('due-2');
+    key('End');
+    key('Enter');
+    expect(carets).toEqual([at(1, 0)]);
+  });
+
+  test('기한이 없고 살펴볼 날짜만 있어도 카드를 띄운다', async () => {
+    const { section, said } = await card([look('12. 1.', 0)]);
+    expect(section()!.querySelector('h2')!.textContent).toBe('기한은 찾지 못했습니다');
+    expect(section()!.getAttribute('aria-label')).toBe('기한은 찾지 못했습니다');
+    expect(section()!.querySelectorAll('[role="group"] [role="option"]')).toHaveLength(1);
+    expect(said).toEqual([]);
+  });
+
+  test('살펴볼 날짜가 없으면 둘째 단도 없다', async () => {
+    const { section } = await card();
+    expect([section()!.querySelector('[role="group"]'), section()!.textContent!.includes(BRIEF_TEXT.look)]).toEqual([null, false]);
   });
 
   test('덧붙일 말이 없으면 목록에 설명이 없다', async () => {

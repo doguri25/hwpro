@@ -505,3 +505,106 @@ fn fixed_after_the_first_run() {
     none(&["본 협약의 유효기간은 협약 체결일부터 2028. 2. 28.까지로 한다.", "지난 5. 14.까지 제출받은 자료를 검토한 결과입니다."]);
     check(&[("마감은 12월 5일입니다.", &["12월 5일"])]);
 }
+
+/// (기한인 것, 살펴볼 날짜).
+fn tiers(paras: &[Para<'_>]) -> (Vec<String>, Vec<String>) {
+    let (sure, look): (Vec<_>, Vec<_>) = find(paras).into_iter().partition(|d| d.sure);
+    (sure.into_iter().map(|d| d.text).collect(), look.into_iter().map(|d| d.text).collect())
+}
+
+fn line_tiers(text: &str) -> (Vec<String>, Vec<String>) {
+    tiers(&[Para { text, cell: None }])
+}
+
+/// 이름표 없이 "까지"뿐이면, 뒤에 해 달라는 말이 있거나 글이 거기서 끝나야 기한이다.
+#[test]
+fn a_bare_until_needs_something_asked_after_it() {
+    let sure = [
+        "12. 5.까지 제출해 주시기 바랍니다.",
+        "12. 5.까지 담임 선생님께 보내 주세요.",
+        "12. 5.까지 참석 여부를 알려 주십시오.",
+        "12. 5.까지 계약을 체결하여야 하며",
+        "12. 5.까지 전액을 갚아야 합니다.",
+        "12. 5.까지 신청 바람",
+        "12. 5.까지 명단을 냅니다.",
+        "12. 5.까지 서류를 내 주기 바람",
+        "12. 5.까지 희망서를 받습니다.",
+        "12. 5.까지 시군 센터에서 받는다.",
+        "12. 5.까지 자진 철거할 것",
+        "12. 5.까지",
+        "12. 5.까지.",
+        "(12. 5.까지)",
+        "12. 5.까지(필착)",
+        "12. 5.까지 (토·일 제외).",
+        "12. 5.까지 | 전 시설",
+        "접수는 12. 5.까지입니다.",
+        "제출은 12. 5.까지임",
+        "회신 기한을 12. 5.까지로 연장합니다.",
+    ];
+    for line in sure {
+        assert_eq!(line_tiers(line), (vec!["12. 5.".to_string()], vec![]), "{line}");
+    }
+    let look = [
+        "12. 5.까지 ○○동 일원의 통행이 제한됩니다.",
+        "12. 5.까지 전시가 이어집니다.",
+        "행사장은 12. 5.까지 붐빌 것으로 보입니다.",
+        "12. 5.까지 할인 혜택을 드립니다.",
+        "방학은 12. 5.까지입니다.",
+        "12. 5.까지 내내 비가 내립니다.",
+    ];
+    for line in look {
+        assert_eq!(line_tiers(line), (vec![], vec!["12. 5.".to_string()]), "{line}");
+    }
+}
+
+/// "1차는 …까지, 2차는 …까지"처럼 늘어놓다 "까지"로 끝나면 앞의 날도 기한이다.
+#[test]
+fn a_list_that_ends_at_until_is_sure_throughout() {
+    let both = vec!["12. 5.".to_string(), "12. 9.".to_string()];
+    assert_eq!(line_tiers("1차는 12. 5.까지, 2차는 12. 9.까지"), (both.clone(), vec![]));
+    assert_eq!(line_tiers("1차는 12. 5.까지, 2차는 12. 9.까지."), (both, vec![]));
+    assert_eq!(line_tiers("12. 5.까지 총 2명을 추천"), (vec!["12. 5.".to_string()], vec![]));
+}
+
+/// 해 달라는 말은 같은 문장에서만 센다.
+#[test]
+fn what_is_asked_in_the_next_sentence_does_not_count() {
+    assert_eq!(
+        line_tiers("12. 5.까지 통행이 제한됩니다. 협조 바랍니다."),
+        (vec![], vec!["12. 5.".to_string()])
+    );
+}
+
+#[test]
+fn a_date_with_its_label_is_sure_without_anything_asked() {
+    for line in ["제출기한: 12. 5.", "신청 기간: 12. 5.까지 운영합니다.", "마감 12. 5.까지 전시"] {
+        assert_eq!(line_tiers(line), (vec!["12. 5.".to_string()], vec![]), "{line}");
+    }
+}
+
+#[test]
+fn a_label_joined_by_a_dash_is_a_label() {
+    for line in ["추가 신청 기한 - 10. 8.", "제출기한 – 10. 8.", "마감일 — 10. 8."] {
+        assert_eq!(line_tiers(line), (vec!["10. 8.".to_string()], vec![]), "{line}");
+    }
+    assert_eq!(run("신청 기간 - 10. 1. ~ 10. 8."), [("10. 1. ~ 10. 8.".to_string(), true)]);
+}
+
+/// 이름표의 값 칸에서 둘째 문단부터는, 날짜 뒤에 다른 말이 있으면 살펴볼 날짜다.
+#[test]
+fn a_later_paragraph_of_a_value_cell_with_more_words_is_only_looked_at() {
+    let cell = |col| Some(Cell { table: 0, row: 0, col, rows: 1, cols: 1 });
+    let got = |second: &str| {
+        tiers(&[
+            Para { text: "제출 기한", cell: cell(0) },
+            Para { text: "12. 5.", cell: cell(1) },
+            Para { text: second, cell: cell(1) },
+        ])
+    };
+    let one = vec!["12. 5.".to_string()];
+    assert_eq!(got("12. 12. 결과 발표"), (one.clone(), vec!["12. 12.".to_string()]));
+    let both = vec!["12. 5.".to_string(), "12. 12.".to_string()];
+    for second in ["12. 12.", "12. 12.까지", "12. 12.까지 보완 서류 제출", "12. 12. 마감"] {
+        assert_eq!(got(second), (both.clone(), vec![]), "{second}");
+    }
+}

@@ -160,7 +160,15 @@ fn value(b: &Slot, kind: Label, name: &str, lines: &[Vec<char>]) -> Option<Vec<D
             };
         let short = until(line, end) || line[end..].iter().filter(|c| !c.is_whitespace()).count() <= AFTER_VALUE_MAX;
         if (span.is_some() || single) && short && !dated_only(line, end) && !former(line, end) {
-            out.push(due(para, line, d.start, end, name.to_string(), span.is_some()));
+            let mut got = due(para, line, d.start, end, name.to_string(), span.is_some());
+            // 둘째 문단부터는 "12. 12. 결과 발표"처럼 다른 일정일 수 있다.
+            let tail = flat(&line[end..]);
+            got.sure = n == 0
+                || closes
+                || tail.trim_start_matches(['.', ')', '）', ' ']).is_empty()
+                || tail.starts_with("마감")
+                || (until(line, end) && asked(line, d.start, end));
+            out.push(got);
         }
     }
     found.then_some(out)

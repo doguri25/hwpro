@@ -157,9 +157,12 @@ export class BriefSession {
       if (my !== this.gen) return null;
       // 묻는 동안 또 바뀌었으면 여전히 옛것이다.
       if (changes === this.changes) this.stale = false;
-      this.shown = d.dues.length > 0 ? d : null;
-      this.at = Math.min(this.at, Math.max(0, d.dues.length - 1));
-      return d;
+      // 기한을 먼저, 살펴볼 날짜를 뒤에. 각 단 안은 문서 차례 그대로다.
+      const dues = [...d.dues.filter((x) => x.sure), ...d.dues.filter((x) => !x.sure)];
+      const next = { ...d, dues };
+      this.shown = dues.length > 0 ? next : null;
+      this.at = Math.min(this.at, Math.max(0, dues.length - 1));
+      return next;
     } catch {
       return null;
     }

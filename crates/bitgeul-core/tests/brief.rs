@@ -8,7 +8,7 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::engine::{check_document_for_test, dues_for_test, DocEngine};
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
 use bitgeul_core::protocol::{CellStep, DocDues, EditCmd, ErrorCode, TextPos};
-use bitgeul_core::testkit::{brief_fixture, make_odt, make_odt_with_styles, view_only_brief_fixture};
+use bitgeul_core::testkit::{brief_fixture, due_case_fixture, make_odt, make_odt_with_styles, view_only_brief_fixture};
 use serde_json::json;
 
 fn body(para: u32, offset: u32) -> TextPos {
@@ -149,7 +149,7 @@ fn samples() {
     files.sort();
     let mut dump = String::new();
     for ext in ["hwp", "hwpx"] {
-        let (mut read, mut failed, mut panics, mut docs, mut found, mut spans) = (0, 0, 0, 0, 0, 0);
+        let (mut read, mut failed, mut panics, mut docs, mut found, mut spans, mut looks) = (0, 0, 0, 0, 0, 0, 0);
         let mut seen = std::collections::HashSet::new();
         let mut times = Vec::new();
         for path in files.iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext))) {
@@ -180,14 +180,16 @@ fn samples() {
             docs += u32::from(!dues.is_empty());
             found += dues.len();
             spans += dues.iter().filter(|(_, d)| d.span).count();
+            looks += dues.iter().filter(|(_, d)| !d.sure).count();
             for (text, d) in dues {
-                dump.push_str(&format!("{ext}\t{}\t{}\t{}\t{}\n", u8::from(d.span), d.text, d.label, text.replace(['\t', '\n'], " ")));
+                let (span, sure, line) = (u8::from(d.span), u8::from(d.sure), text.replace(['\t', '\n'], " "));
+                dump.push_str(&format!("{ext}\t{span}\t{}\t{}\t{line}\t{sure}\n", d.text, d.label));
             }
         }
         times.sort();
         let at = |i: usize| times.get(i).copied().unwrap_or_default();
         println!(
-            "{ext}: 읽은 문서 {read}(못 읽음 {failed}, 패닉 {panics}), 기한이 있는 문서 {docs}, 기한 {found}(기간 {spans}), 걸린 시간 가운데 {:?} 최대 {:?}",
+            "{ext}: 읽은 문서 {read}(못 읽음 {failed}, 패닉 {panics}), 기한이 있는 문서 {docs}, 기한 {found}(기간 {spans}, 살펴볼 {looks}), 걸린 시간 가운데 {:?} 최대 {:?}",
             at(times.len() / 2),
             at(times.len().saturating_sub(1)),
         );
@@ -219,4 +221,75 @@ fn odt_counts_text_it_does_not_show_only_when_there_is_some() {
     assert_eq!(outside("d.odt", picture, &numbers), 0);
     assert_eq!(outside("e.odt", plain, &header), 1);
     assert_eq!(outside("f.odt", &format!("{note}{boxed}"), &header), 3);
+}
+
+/// 시각을 뗀 날짜 글. 기간이면 끝 날짜만 본다.
+fn due_date(text: &str) -> String {
+    let end = text.rsplit(['~', '∼', '～', '〜']).next().unwrap_or(text);
+    let end = end.rsplit("부터").next().unwrap_or(end).trim();
+    let timed = end.rsplit_once(' ').filter(|(_, last)| last.contains(':'));
+    timed.map_or(end, |(date, _)| date).trim().to_string()
+}
+
+/// 기한 찾기 재기. `BITGEUL_DUE_SET`(정답이 붙은 글의 json, 저장소 밖)의 글마다 문서를 지어 `/공문`과 같은 길로 찾는다.
+/// `BITGEUL_DUE_DETAILS`가 있으면 어긋난 글을 적는다. `sure`가 거짓인 것은 살펴볼 날짜다.
+#[test]
+#[ignore]
+fn due_set() {
+    let Some(path) = std::env::var_os("BITGEUL_DUE_SET") else { return };
+    let cases: serde_json::Value = serde_json::from_slice(&std::fs::read(path).expect("읽기")).expect("json");
+    let root = tempfile::tempdir().unwrap();
+    let core = Core::with_fixture_root(root.path().into());
+    let (mut texts, mut wanted, mut found, mut missed, mut wrong) = (0, 0, 0, 0, 0);
+    // 살펴볼 날짜: 정답인 것과 아닌 것.
+    let (mut look_right, mut look_other) = (0, 0);
+    for (n, case) in cases.as_array().expect("목록").iter().enumerate() {
+        if case["unsure"].as_bool() == Some(true) {
+            continue;
+        }
+        texts += 1;
+        let text = case["text"].as_str().expect("text");
+        let name = format!("{n}.hwpx");
+        std::fs::write(root.path().join(&name), due_case_fixture(text, case["table"] == true)).unwrap();
+        let id = open_in(&core, &name);
+        let answer = serde_json::to_value(ask(&core, &id)).unwrap();
+        let mut sure = Vec::new();
+        let mut look = Vec::new();
+        for d in answer["dues"].as_array().unwrap() {
+            let date = due_date(d["text"].as_str().unwrap());
+            if d["sure"].as_bool().unwrap_or(true) { sure.push(date) } else { look.push(date) }
+        }
+        let mut want: Vec<String> =
+            case["dues"].as_array().unwrap().iter().map(|d| due_date(d.as_str().unwrap())).collect();
+        wanted += want.len();
+        let mut bad = Vec::new();
+        for date in &sure {
+            match want.iter().position(|w| w == date) {
+                Some(i) => {
+                    want.remove(i);
+                    found += 1;
+                }
+                None => bad.push(date.clone()),
+            }
+        }
+        missed += want.len();
+        wrong += bad.len();
+        let mut rest = want.clone();
+        for date in &look {
+            match rest.iter().position(|w| w == date) {
+                Some(i) => {
+                    rest.remove(i);
+                    look_right += 1;
+                }
+                None => look_other += 1,
+            }
+        }
+        if std::env::var_os("BITGEUL_DUE_DETAILS").is_some() && (!want.is_empty() || !bad.is_empty() || !look.is_empty()) {
+            println!("[{n}] 놓침 {want:?} 틀림 {bad:?} 살펴볼 {look:?} | {text:?}");
+        }
+    }
+    println!(
+        "글 {texts} · 정답 {wanted} · 찾음 {found} · 놓침 {missed}(그중 살펴볼 날짜에 {look_right}) · 틀림 {wrong} · 살펴볼 날짜 {}(정답 {look_right}, 아닌 것 {look_other})",
+        look_right + look_other
+    );
 }

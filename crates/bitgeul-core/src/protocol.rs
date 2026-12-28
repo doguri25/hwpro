@@ -1882,15 +1882,18 @@ pub struct DocDue {
     pub text: String,
     pub label: String,
     pub span: bool,
+    /// 거짓이면 기한인지 살펴볼 날짜.
+    pub sure: bool,
 }
 
-/// `doc_dues`의 결과. 문서 차례. 너무 많으면 앞의 것만 주고 `total`은 실제 수. `outside`는 살피지 않은 글(글상자·머리말·각주 따위)의 문단 수.
+/// `doc_dues`의 결과. 문서 차례. 너무 많으면 살펴볼 날짜부터 덜고 `total`은 실제 수, `sure_total`은 그 가운데 기한의 수. `outside`는 살피지 않은 글(글상자·머리말·각주 따위)의 문단 수.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocDues {
     pub doc_id: DocId,
     pub revision: u64,
     pub total: u32,
+    pub sure_total: u32,
     pub dues: Vec<DocDue>,
     pub outside: u32,
 }

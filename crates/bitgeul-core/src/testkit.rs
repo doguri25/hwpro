@@ -605,6 +605,53 @@ pub fn brief_fixture(hwpx: bool) -> Vec<u8> {
     }
 }
 
+/// 기한 하나, 기간 하나, 살펴볼 날짜 둘이 든 지어낸 공문.
+const BRIEF_TWO: &str = "수신: 빛글초등학교장\n제목  청사 이용과 자료 제출 안내\n\
+    1. 12. 9.(수)까지 청사 주차장 이용이 제한됩니다.\n\
+    2. 붙임 자료를 12. 5.(토)까지 제출해 주시기 바랍니다.\n\
+    3. 12. 15.(화)까지 별관 승강기를 운행하지 않습니다.\n\
+    4. 신청 기간: 12. 7.(월) ~ 12. 11.(금)";
+
+/// `/공문` 재기의 글 하나를 진짜 문서(hwpx)로 짓는다. 줄은 `\n`, `table`이면 `|`가 든 잇닿은 줄들이 표 하나가 되고
+/// 칸은 `|`로 가른다. 그 밖의 줄은 문단이다.
+pub fn due_case_fixture(text: &str, table: bool) -> Vec<u8> {
+    enum Block<'a> {
+        Para(&'a str),
+        Table(Vec<Vec<&'a str>>),
+    }
+    let mut blocks: Vec<Block> = Vec::new();
+    for line in text.split('\n') {
+        if table && line.contains('|') {
+            let row = line.split('|').map(str::trim).collect();
+            match blocks.last_mut() {
+                Some(Block::Table(rows)) => rows.push(row),
+                _ => blocks.push(Block::Table(vec![row])),
+            }
+        } else {
+            blocks.push(Block::Para(line));
+        }
+    }
+    let mut paras: Vec<&str> = blocks.iter().map(|b| if let Block::Para(t) = b { t } else { "" }).collect();
+    paras.push("");
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &paras);
+    // 뒤의 표부터 놓아야 앞의 문단 번호가 밀리지 않는다.
+    for (para, block) in blocks.iter().enumerate().rev() {
+        let Block::Table(rows) = block else { continue };
+        let cols = rows.iter().map(Vec::len).max().unwrap_or(1);
+        let made = doc.create_table_native(0, para, 0, rows.len() as u16, cols as u16).expect("표 만들기");
+        // 첫 문단은 구역 정의 뒤에 표가 놓여 컨트롤 번호가 0이 아니다.
+        let made: serde_json::Value = serde_json::from_str(&made).expect("표 만든 답");
+        let (at, control) = (made["paraIdx"].as_u64().unwrap() as usize, made["controlIdx"].as_u64().unwrap() as usize);
+        for (r, row) in rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
+                doc.insert_text_in_cell_by_path(0, at, &[(control, r * cols + c, 0)], 0, cell).expect("칸 글");
+            }
+        }
+    }
+    doc.export_hwpx_native().expect("hwpx 내보내기")
+}
+
 /// 기한이 든 문단 하나뿐이고 그 문단이 잠겨 병합 기준을 만들면 보기만 되는 hwpx.
 pub fn view_only_brief_fixture() -> Vec<u8> {
     let mut doc = blank();
@@ -1339,6 +1386,7 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("endnote-long.hwpx", endnote_fixture(true, true)),
         ("brief.hwp", brief_fixture(false)),
         ("brief.hwpx", brief_fixture(true)),
+        ("brief-two.hwpx", due_case_fixture(BRIEF_TWO, false)),
         ("brief.md", "# 안내\n\n12월 5일까지 냅니다.\n".as_bytes().to_vec()),
         ("memo-link.hwp", memo_link_fixture(false)),
         ("memo-link.hwpx", memo_link_fixture(true)),

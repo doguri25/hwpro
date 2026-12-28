@@ -3615,7 +3615,7 @@ export class FakeBackend implements AppBackend {
     const e = this.find(docId);
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
     const { dues, outside } = this.duesOf.get(docId) ?? { dues: [], outside: 0 };
-    return { docId, revision: e.model?.revision ?? 0, total: dues.length, dues, outside };
+    return { docId, revision: e.model?.revision ?? 0, total: dues.length, sureTotal: dues.filter((d) => d.sure).length, dues, outside };
   }
 
   /**
