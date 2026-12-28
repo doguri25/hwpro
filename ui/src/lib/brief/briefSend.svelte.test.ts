@@ -131,6 +131,46 @@ describe('보고 보내기', () => {
     expect(s.sent()).toEqual([SHOWN]);
   });
 
+  test('막대의 보내기 단추도 카드의 Enter다: 읽을 만큼 지나야 보내고, 아래가 남았으면 아래로 넘긴다', async () => {
+    const button = () => document.querySelector<HTMLButtonElement>('.bar button.enter')!;
+    const click = async () => {
+      button().click();
+      await s.calm();
+      await s.drawn();
+    };
+    let s = await open();
+    await s.look();
+    await click();
+    expect([s.sent(), !!sendCard()]).toEqual([[], true]);
+    pass();
+    await click();
+    expect([s.sent(), sendCard(), !!card()]).toEqual([[SHOWN], null, true]);
+    // 카드가 없을 때 빈 막대의 단추는 아무것도 보내지 않는다.
+    await click();
+    expect(s.sent()).toHaveLength(1);
+    await s.close();
+    const undo = sized(100);
+    try {
+      const paras = Array.from({ length: 12 }, (_, i) => `글 ${i}`);
+      s = await open({ paras });
+      await s.look();
+      const body = sendCard()!.querySelector<HTMLElement>('.body')!;
+      pass();
+      await click();
+      expect([s.sent(), body.scrollTop > 0]).toEqual([[], true]);
+      for (let i = 0; all('send-rest').length > 0 && i < 9; i++) {
+        pass();
+        await click();
+      }
+      expect(s.sent()).toEqual([]);
+      pass();
+      await click();
+      expect(s.sent()).toEqual([paras]);
+    } finally {
+      undo();
+    }
+  });
+
   test('보기만 되는 문서에서도 된다', async () => {
     const s = await open({ viewOnly: true });
     await s.look();
