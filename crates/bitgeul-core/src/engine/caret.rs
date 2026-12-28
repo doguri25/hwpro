@@ -534,7 +534,10 @@ impl DocEngine {
             }
             Under::Hidden => {
                 let tree = self.core.build_page_render_tree(page).ok()?;
-                let at = glyphs::para_at(&tree, x, y).0.or_else(|| glyphs::para_near(&tree, x, y)).filter(|p| self.accepts(p))?;
+                // 칸의 여백을 덮는 줄은 그 표를 품은 바깥 줄뿐이다. 누른 칸 안에서 고른다.
+                let (line, tables) = glyphs::para_at(&tree, x, y);
+                let line = line.filter(|p| p.cell.len() >= tables);
+                let at = line.or_else(|| glyphs::para_near(&tree, x, y)).filter(|p| self.accepts(p))?;
                 self.para_hit(&tree, page, (x, y), &at)
             }
         }

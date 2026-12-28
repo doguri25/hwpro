@@ -8,6 +8,7 @@ use bitgeul_core::testkit::{box_fixture, form_fixture, put_slot, BoxSpot};
 use rhwp::model::control::Control;
 use rhwp::model::table::VerticalAlign;
 use rhwp::paint::RenderProfile;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
 fn body(para: u32, offset: u32) -> TextPos {
@@ -603,6 +604,101 @@ fn a_guide_over_the_spaces_of_a_box_takes_the_press() {
             assert_eq!(values(&e, &at), ["값"], "{spot:?} {hwpx}");
         }
     }
+}
+
+/// 1열 2행 표를 둔 곳.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stack {
+    Body,
+    /// 본문에 글자처럼. 표를 품은 줄이 표를 다 덮는다.
+    Inline,
+    Box,
+}
+
+/// 그 표가 든 문서, 윗칸의 틀 자리와 아랫칸의 첫 자리. 윗칸은 `before` 뒤의 안내문이 접혀 뒷줄이 칸 밖으로 나가고, 아랫칸에는 `below`가 들었다.
+fn stacked(place: Stack, before: &str, below: &str) -> (DocumentCore, [TextPos; 2]) {
+    let boxed = place == Stack::Box;
+    let mut doc = if boxed { DocumentCore::from_bytes(&box_fixture(false, false)).expect("열기") } else { line("", &[]) };
+    let para = if boxed { 6 } else { 2 };
+    doc.create_table_ex_native(0, para, 0, 2, 1, place == Stack::Inline, None, None).expect("표");
+    for (cell, text) in [(0, before), (1, below)].into_iter().filter(|(_, text)| !text.is_empty()) {
+        doc.insert_text_in_cell_by_path(0, para, &[(0, cell, 0)], 0, text).expect("칸의 글");
+    }
+    let offset = before.chars().count() as u32;
+    let at = |cell, offset| TextPos { section: 0, para: para as u32, offset, cell: vec![CellStep { control: 0, cell, para: 0 }] };
+    let guide = "성명과 소속과 연락처를 모두 적으세요 ".repeat(5).trim().to_string();
+    put_slot(&mut doc, &at(0, offset), &guide, &guide);
+    if !boxed {
+        return (doc, [at(0, offset), at(1, 0)]);
+    }
+    let table = doc.document().sections[0].paragraphs[para].clone();
+    let host = BoxSpot::WithTable.find(&doc);
+    let Control::Shape(s) = &mut doc.document_mut().sections[0].paragraphs[2].controls[host.cell[0].control as usize] else { panic!("글상자") };
+    s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자").paragraphs[1] = table;
+    let step = |cell| vec![CellStep { para: 1, ..host.cell[0] }, CellStep { control: 0, cell, para: 0 }];
+    (doc, [(0, offset), (1, 0)].map(|(cell, offset)| TextPos { cell: step(cell), offset, ..host.clone() }))
+}
+
+/// 쪽 0에서 그 점을 덮는 가장 작은 칸의 (왼쪽, 위, 너비, 높이).
+fn cell_box(e: &DocEngine, x: f32, y: f32) -> (f32, f32, f32, f32) {
+    fn walk(n: &RenderNode, at: (f64, f64), out: &mut Vec<(f64, f64, f64, f64)>) {
+        let b = &n.bbox;
+        if matches!(n.node_type, RenderNodeType::TableCell(_)) && (b.x..b.x + b.width).contains(&at.0) && (b.y..b.y + b.height).contains(&at.1) {
+            out.push((b.x, b.y, b.width, b.height));
+        }
+        n.children.iter().for_each(|c| walk(c, at, out));
+    }
+    let mut all = Vec::new();
+    walk(&e.core_for_test().build_page_render_tree(0).expect("쪽").root, (x.into(), y.into()), &mut all);
+    let (x, y, w, h) = all.into_iter().min_by(|a, b| (a.2 * a.3).total_cmp(&(b.2 * b.3))).expect("칸");
+    (x as f32, y as f32, w as f32, h as f32)
+}
+
+/// 접힌 안내문의 뒷줄이 아랫칸에 걸쳐도 아랫칸을 누르면 아랫칸으로 가고 커서도 거기에 선다.
+fn press_below(place: Stack) {
+    for (before, below) in [("", ""), ("", "전화:"), ("성명: ", ""), ("성명: ", "전화:")] {
+        let (doc, [upper, lower]) = stacked(place, before, below);
+        for (hwpx, mut e) in both(doc).into_iter().enumerate() {
+            // rhwp가 내보낸 hwpx는 빈 문단의 줄 배치를 적지 않아 안내문이 그려지지 않는다.
+            if hwpx == 1 && before.is_empty() {
+                continue;
+            }
+            let case = format!("{place:?} {before:?} {below:?} {hwpx}");
+            let caret = e.caret_rect(&lower).expect("커서").expect("네모");
+            let (x, y, w, h) = cell_box(&e, caret.x, caret.y + caret.height / 2.0);
+            let folded: Vec<_> = red(&raw(&e)).into_iter().filter(|g| g.2 > y + 4.0 && g.2 < y + 60.0).collect();
+            assert!(folded.iter().any(|g| g.2 < y + h), "{case}: 뒷줄이 아랫칸에 걸친다");
+            for up in 1..h as u32 {
+                for part in [0.05, 0.3, 0.5] {
+                    let hit = e.hit(0, x + w * part, y + up as f32).expect("누르기").expect("자리");
+                    assert_eq!(hit.pos.cell, lower.cell, "{case} {up}/{h} {part}");
+                    let rect = hit.rect.expect("커서");
+                    assert!(rect.y > y - 1.0 && rect.y + rect.height < y + h + 1.0, "{case} {up}/{h} {part}: {rect:?} {y}");
+                }
+            }
+            // 윗칸에 보이는 줄은 그 틀로 간다. 표 밑으로 나간 줄은 글상자에서만 보인다(본문의 표는 칸에서 잘린다).
+            assert_eq!(e.hit(0, x + w * 0.3, y - 6.0).expect("누르기").expect("자리").pos, upper, "{case}");
+            if below.is_empty() {
+                let (_, left, base) = folded.iter().copied().find(|g| g.2 > y + h + 12.0).expect("표 밑의 줄");
+                let to = e.hit(0, left + 2.0, base - 4.5).expect("누르기").map(|h| h.pos);
+                assert_eq!(to == Some(upper.clone()), place == Stack::Box, "{case}: {to:?}");
+            }
+            let at = e.hit(0, x + w * 0.05, y + 3.0).expect("누르기").expect("자리").pos;
+            e.apply(&[EditCmd::InsertText { at, text: "값".into() }], 0).expect("치기");
+            assert_eq!(values(&e, &upper), [""], "{case}: 윗칸의 틀에 들지 않는다");
+        }
+    }
+}
+
+#[test]
+fn a_folded_line_out_of_a_cell_leaves_the_cell_below_alone() {
+    press_below(Stack::Body);
+    press_below(Stack::Inline);
+}
+
+#[test]
+fn a_folded_line_out_of_a_cell_in_a_box_leaves_the_cell_below_alone() {
+    press_below(Stack::Box);
 }
 
 /// 글상자 안의 안내문도 그렇다.
