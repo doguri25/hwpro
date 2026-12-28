@@ -142,7 +142,7 @@ fn heading(text: &str) -> Option<(Label, bool)> {
 }
 
 /// 날짜 앞의 짧은 이름 하나("상반기", "온라인:", "(연장)").
-fn short_name(part: &[char]) -> Option<String> {
+pub(super) fn short_name(part: &[char]) -> Option<String> {
     let s = flat(part);
     let s = s.trim_start_matches(|c: char| "○●◯□■◦•·※▶▷*-".contains(c)).trim();
     let s = s.trim_end_matches([':', '：']).trim();
@@ -183,7 +183,7 @@ fn round(b: &Slot, lines: &[Vec<char>]) -> bool {
 }
 
 /// `end` 뒤의 다음 날짜도 같은 이름표의 것인가: 사이가 ", 짧은 이름"이나 줄 나눔일 때다. 그 차례와 이름.
-fn next_named(line: &[char], all: &[Date], end: usize) -> Option<(usize, Option<String>)> {
+pub(super) fn next_named(line: &[char], all: &[Date], end: usize) -> Option<(usize, Option<String>)> {
     let m = all.iter().position(|d| d.start >= end)?;
     let between: String = line[end..all[m].start].iter().collect();
     let mut rest = between.trim_start_matches([' ', '\t', '.', ')', '）']);

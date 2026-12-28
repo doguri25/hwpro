@@ -444,6 +444,16 @@ fn modifier(c: char) -> bool {
     matches!(tail_sound(c), Some(4 | 8))
 }
 
+/// `at`의 줄 나눔 뒤에서 글이 이어지면 그 자리. 글머리표나 번호("가.")로 시작하는 줄은 다른 글이다.
+fn runs_on(line: &[char], at: usize) -> Option<usize> {
+    if line.get(at) != Some(&'\n') {
+        return None;
+    }
+    let below = skip_lines(line, at);
+    let runs = line.get(below).is_some_and(|c| ('가'..='힣').contains(c)) && line.get(below + 1) != Some(&'.');
+    runs.then_some(below)
+}
+
 /// "까지" 뒤에서 괄호 말("(필착)")을 넘은 자리.
 fn skip_notes(line: &[char], mut next: usize) -> usize {
     while matches!(line.get(next), Some('(' | '（')) {
@@ -486,11 +496,7 @@ pub(super) fn judge_until(line: &[char], all: &[Date], start: usize, end: usize)
     };
     // "까지\n제출하여": 줄만 바뀐 글은 이어 읽는다. 글머리표나 번호로 시작하는 줄은 다른 글이다.
     if line.get(next) == Some(&'\n') {
-        let below = skip_lines(line, next);
-        let runs = line.get(below).is_some_and(|c| ('가'..='힣').contains(c)) && line.get(below + 1) != Some(&'.');
-        if !runs || name.kind == Name::Hand {
-            return by_name(Verdict::Due);
-        }
+        let Some(below) = runs_on(line, next) else { return by_name(Verdict::Due) };
         next = below;
     }
     if line.get(next).is_none_or(|c| ".)）|※」".contains(*c)) {
@@ -563,6 +569,10 @@ fn judge_range(line: &[char], all: &[Date], start: usize, end: usize) -> Verdict
     if name.inside && matches!(line.get(after), Some(')' | '）')) {
         after += 1;
     }
+    // "…까지\n중단합니다"
+    if until_at(line, end).is_some() {
+        after = runs_on(line, skip_spaces(line, after)).unwrap_or(after);
+    }
     let said = first_said(line, after, own_stop(line, all, after, sentence_stop(line, after)), true);
     let later = if hands_in_later(line, end) { Verdict::Look } else { Verdict::No };
     match name.kind {
@@ -589,6 +599,32 @@ fn old_idle(line: &[char], start: usize) -> bool {
         j = back_gaps(line, j - w.chars().count());
     }
     NOT_HAND_INS.iter().chain(&TERMS).any(|w| ends(line, j, w))
+}
+
+/// 앞 날짜 없이 `~`만 앞에 있는 날(`(~10/18)`)은 기간의 끝 날처럼 앞의 이름으로 정한다.
+fn judge_lone(line: &[char], start: usize) -> Verdict {
+    match name_before(line, start).kind {
+        Name::Hand | Name::Open => Verdict::Due,
+        Name::Idle => Verdict::No,
+        _ if old_idle(line, start) => Verdict::No,
+        _ => Verdict::Look,
+    }
+}
+
+/// 같은 줄의 날짜 앞에 글자가 있는가. 줄머리의 물결표는 윗줄이나 옆 칸에서 시작한 기간의 끝이다.
+fn named_on_line(line: &[char], start: usize) -> bool {
+    line[..start].iter().rev().take_while(|&&c| c != '\n').any(|c| c.is_alphabetic())
+}
+
+/// "재지정 기한(…)이 도래함에 따라": 괄호 속 날 뒤에서 끝나 간다고만 말한다.
+fn lapsing(line: &[char], end: usize) -> bool {
+    let at = skip_spaces(line, end);
+    if !matches!(line.get(at), Some(')' | '）')) {
+        return false;
+    }
+    let mut at = skip_spaces(line, at + 1);
+    at = skip_spaces(line, at + usize::from(line.get(at).is_some_and(|c| "이가의".contains(*c))));
+    starts_any(line, at, &LAPSING)
 }
 
 /// "18:00에 마감됩니다": "까지"가 없어도 마감이 풀이말이면 그 날이 기한이다.
@@ -652,7 +688,11 @@ pub(super) fn judge(line: &[char], all: &[Date], k: usize, label: Option<(Label,
     }
     let open = range_after(line, d.end).is_none() && !dated_only(line, d.end) && !former(line, d.end);
     if open && (closes(line, d.end) || label.is_some_and(|(kind, led)| kind == Label::Due || led)) {
-        return told(Verdict::Due, d.end, false);
+        return told(if lapsing(line, d.end) { Verdict::Look } else { Verdict::Due }, d.end, false);
+    }
+    if open && until_at(line, d.end).is_none() && lone_wave(line, d.start, &all[..k]) && named_on_line(line, d.start) {
+        let verdict = if term_end(line, d.start) || narrated(line, d.end) { Verdict::No } else { judge_lone(line, d.start) };
+        return told(verdict, d.end, false);
     }
     let end = all[shared(line, all, k)].end;
     let verdict = if !until(line, end) || range_end(line, d.start, &all[..k]) || term_end(line, d.start) {

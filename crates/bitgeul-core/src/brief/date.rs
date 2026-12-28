@@ -1,6 +1,7 @@
 //! 글에서 날짜를 읽는다(요일 괄호와 시각까지).
 
-use super::words::{DAY_PARTS, WEEK};
+use super::due::{name_end, range_end};
+use super::words::{DAY_PARTS, DUE_WORDS, HAND_INS, NOTICE_DAYS, PERIOD_TAILS, PERIOD_WORDS, WEEK};
 use crate::check::{date_boundary, full_date, scan};
 use scan::{ends, number, skip_spaces, starts, starts_any};
 
@@ -108,6 +109,10 @@ pub(super) fn month_day(line: &[char], i: usize) -> Option<Date> {
         Some('.') if !words => (e + 1, false),
         Some('일') => day_word(line, i, dot, e)?,
         _ if !words && weekday_paren(line, e) => (e, false),
+        // "12. 5 까지": 끝 온점이 없다. 붙여 쓴 `3.5`는 소수라 빈칸이 둘 다 있어야 한다.
+        _ if !words && [dot + 1, e].iter().all(|&k| line.get(k).copied().is_some_and(gap)) && starts(line, skip_gaps(line, e), "까지") => {
+            (e, false)
+        }
         _ => return None,
     };
     // `12.5.18:00`의 시각은 붙어도 된다. 주소의 포트(`10.1.2:3456`)는 숫자가 이어진다.
@@ -162,6 +167,8 @@ fn year_at(line: &[char], i: usize) -> Option<(u32, usize)> {
         (2, Some('.')) if quote || n >= 20 => 2000 + n,
         _ => return None,
     };
+    // "2026년도 12월 5일"
+    let e = e + usize::from(starts(line, e, "년도"));
     Some((year, skip_spaces(line, e + 1)))
 }
 
@@ -192,8 +199,9 @@ fn date_at(line: &[char], i: usize) -> Option<Date> {
         }
         found
     };
-    // "12월 5일입니다", "12.5.18:00"
-    let ends = date_boundary(line, found.end) || starts(line, found.end, "입니") || time_at(line, found.end).is_some();
+    // "12월 5일입니다", "12.5.18:00", "12월 5일※", "12. 3.→12. 5."
+    let marked = line.get(found.end).is_some_and(|c| "※*＊|｜→⇒➔➜".contains(*c)) || starts_any(line, found.end, &["->", "=>"]);
+    let ends = marked || date_boundary(line, found.end) || starts(line, found.end, "입니") || time_at(line, found.end).is_some();
     ends.then_some(Date { start: i, ..found })
 }
 
@@ -208,7 +216,8 @@ fn head_ok(line: &[char], i: usize, prev: Option<usize>) -> bool {
     }
     // "9시~12. 4.": 앞 날짜의 시각에 바로 붙은 물결표는 두 날짜를 잇는다.
     let joined = prev == Some(i - 1);
-    if tilde(c) && !joined && i >= 2 && line[i - 2].is_alphabetic() && line[i - 2] != '일' {
+    let called = wave(c) && named_wave(line, i - 1);
+    if tilde(c) && !joined && !called && i >= 2 && line[i - 2].is_alphabetic() && line[i - 2] != '일' {
         return false;
     }
     let j = back_gaps(line, i);
@@ -217,6 +226,73 @@ fn head_ok(line: &[char], i: usize, prev: Option<usize>) -> bool {
         return false;
     }
     !["버전", "판본", "version", "Version", "ver", "Ver"].iter().any(|w| ends(line, j, w))
+}
+
+/// `k`의 물결표 앞에 붙은 말이 날짜를 부르는가("공고 시~", "접수~"). "개막~"은 아니다.
+fn named_wave(line: &[char], k: usize) -> bool {
+    NOTICE_DAYS.iter().chain(&HAND_INS).chain(&DUE_WORDS).chain(&PERIOD_TAILS).any(|w| ends(line, k, w))
+}
+
+/// `i` 앞이 앞 날짜 없는 물결표인가("(~10/18)", "신청 기간: ~12. 18."). "3~4", "9시~"는 아니다.
+pub(super) fn lone_wave(line: &[char], i: usize, before: &[Date]) -> bool {
+    let j = back_gaps(line, i);
+    if j == 0 || !wave(line[j - 1]) {
+        return false;
+    }
+    let p = back_gaps(line, j - 1);
+    // "제출(필수) ~ 3/24": 낱말이 든 괄호는 날짜의 끝이 아니다.
+    if p > 0 && matches!(line[p - 1], ')' | '）') {
+        let open = (0..p - 1).rev().find(|&k| matches!(line[k], '(' | '（'));
+        return open.is_some_and(|o| p - o > 3 && line[o + 1..p - 1].iter().all(|c| c.is_alphabetic()));
+    }
+    !range_end(line, i, before)
+}
+
+/// 앞 날짜 없는 물결표 뒤의 `4. 9`: 끝 온점이 없다. 붙여 쓴 `1.5`는 소수라 빈칸이 있어야 한다.
+fn dotless(line: &[char], i: usize) -> Option<Date> {
+    let (m, dot) = number(line, i, 2)?;
+    if line.get(dot) != Some(&'.') || !line.get(dot + 1).copied().is_some_and(gap) {
+        return None;
+    }
+    let (d, end) = number(line, skip_gaps(line, dot + 1), 2)?;
+    let more = line.get(end) == Some(&'.') || line.get(end).is_some_and(char::is_ascii_alphanumeric);
+    (valid_md(m, d) && !more && date_boundary(line, end)).then_some(Date { start: i, end, md: (m, d), words: false, weak: false, year: false })
+}
+
+/// 날짜를 부르는 말(이름표, 기간, 내는 일) 바로 뒤인가.
+fn after_call(line: &[char], i: usize) -> bool {
+    let mut j = name_end(line, i);
+    if j > 0 && matches!(line[j - 1], '(' | '（') {
+        j = name_end(line, j - 1);
+    }
+    j -= usize::from(j > 0 && matches!(line[j - 1], '은' | '는'));
+    DUE_WORDS.iter().chain(&PERIOD_WORDS).chain(&HAND_INS).chain(&["기간"]).any(|w| ends(line, j, w))
+}
+
+/// 요일도 끝 온점도 없는 이은 두 날짜(`11.1~11.5`, `11-01 ~ 11-05`, `3/2~3/6`). 날짜를 부르는 말 뒤에서만 읽는다.
+fn bare_pair(line: &[char], i: usize) -> Option<(Date, Date)> {
+    let (_, e) = number(line, i, 2)?;
+    let mark = *line.get(e).filter(|c| matches!(c, '.' | '-' | '/'))?;
+    let one = |at: usize| {
+        let (m, e) = number(line, at, 2)?;
+        let (d, end) = number(line, e + 1, 2)?;
+        // `01-05` 꼴만. `3-5`는 번호일 수 있다.
+        let short = mark == '-' && (e - at != 2 || end - e != 3);
+        let fits = line.get(e) == Some(&mark) && !short && valid_md(m, d);
+        fits.then_some(Date { start: at, end, md: (m, d), words: false, weak: false, year: false })
+    };
+    let a = one(i)?;
+    let w = skip_gaps(line, a.end);
+    if !line.get(w).copied().is_some_and(wave) {
+        return None;
+    }
+    let b = one(skip_gaps(line, w + 1))?;
+    // `1.5~2.5배`, `3.5~4.5%`는 소수다. 끝 온점 뒤에 숫자가 이어지면 번호다.
+    let stands = match line.get(b.end) {
+        Some('.') => !line.get(b.end + 1).is_some_and(char::is_ascii_digit),
+        _ => date_boundary(line, b.end),
+    };
+    (stands && after_call(line, i) && head_ok(line, i, None)).then_some((a, b))
 }
 
 /// `i`의 시각(`18:00`, `오후 6시`, `18시 30분`, `자정`). 끝을 준다.
@@ -236,12 +312,25 @@ pub(super) fn time_at(line: &[char], i: usize) -> Option<usize> {
         return None;
     }
     match line.get(e) {
-        Some(':' | '：') => number(line, e + 1, 2).filter(|&(m, end)| m < 60 && end == e + 3).map(|x| x.1),
+        Some(':' | '：') => {
+            let pair = |at: usize| number(line, at, 2).filter(|&(m, end)| m < 60 && end == at + 2).map(|x| x.1);
+            let mut end = pair(e + 1)?;
+            if matches!(line.get(end), Some(':' | '：')) {
+                end = pair(end + 1).unwrap_or(end);
+            }
+            // "18:00시까지", "17:30분까지"
+            let unit = matches!(line.get(end), Some('시' | '분'))
+                && (!line.get(end + 1).is_some_and(|c| ('가'..='힣').contains(c)) || starts_any(line, end + 1, &["까지", "부터"]));
+            Some(end + usize::from(unit))
+        }
         // "10시간", "10시부"(시행). "10시부터"는 시각이다.
         Some('시') if !starts_any(line, e + 1, &["간", "경"]) && (!starts(line, e + 1, "부") || starts(line, e + 1, "부터")) => {
             let at = skip_spaces(line, e + 1);
             match number(line, at, 2) {
-                Some((m, k)) if m < 60 && line.get(k) == Some(&'분') => Some(k + 1),
+                Some((m, k)) if m < 60 && line.get(k) == Some(&'분') => {
+                    let seconds = number(line, skip_spaces(line, k + 1), 2).filter(|&(s, x)| s < 60 && line.get(x) == Some(&'초'));
+                    Some(seconds.map_or(k + 1, |x| x.1 + 1))
+                }
                 _ if line.get(at) == Some(&'반') => Some(at + 1),
                 _ => Some(e + 1),
             }
@@ -309,8 +398,17 @@ pub(super) fn dates(line: &[char]) -> Vec<Date> {
             i = end;
             continue;
         }
+        if let Some((a, b)) = bare_pair(line, i) {
+            out.push(Date { end: extend(line, a.end), ..a });
+            i = extend(line, b.end);
+            out.push(Date { end: i, ..b });
+            continue;
+        }
         let prev = out.last().map(|d: &Date| d.end);
-        if let Some(found) = date_at(line, i).filter(|_| head_ok(line, i, prev)) {
+        // 앞 날짜 없는 물결표 뒤에서는 `10/18`과 `4. 9`도 날짜다.
+        let lone = lone_wave(line, i, &out);
+        let read = date_at(line, i).map(|d| Date { weak: d.weak && !lone, ..d }).or_else(|| dotless(line, i).filter(|_| lone));
+        if let Some(found) = read.filter(|_| head_ok(line, i, prev)) {
             let end = extend(line, found.end);
             out.push(Date { end, ..found });
             i = end;

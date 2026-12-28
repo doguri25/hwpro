@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use super::date::*;
 use super::judge::{judge, judge_until, Verdict};
-use super::table::{bare, boxes, by_table, label_cells, left_of, name_of, row_cells};
+use super::table::{bare, boxes, by_table, label_cells, left_of, name_of, next_named, row_cells, short_name};
 use super::words::*;
 use crate::check::{date_boundary, scan};
 use scan::{ends, in_file_name, number, quoted, skip_spaces, starts, starts_any};
@@ -100,7 +100,7 @@ pub(super) fn unused(line: &[char], d: &Date) -> bool {
     let before = back_gaps(line, d.start);
     // "까지 " 뒤에 말이 이어지면 날짜는 파일 이름의 한 조각이 아니다.
     let apart = until_at(line, d.end).is_some_and(|i| line.get(i + 2).copied().is_none_or(|c| gap(c) || c == '\n'));
-    in_quotes(line, d.start)
+    (in_quotes(line, d.start) && !labelled_quote(line, d))
         || (!apart && in_file_name(line, d.end))
         || RELATIVE.iter().any(|w| ends(line, before, w))
         // "매 3년째의 12월 31일"
@@ -308,6 +308,12 @@ pub(super) fn span_end(line: &[char], all: &[Date], k: usize) -> Option<usize> {
     }
     let (m, first) = d.md;
     let (n, e) = number(line, at, 2)?;
+    // `2026-11-01~11-05`
+    if d.year && line[d.start..d.end].contains(&'-') && e == at + 2 && line.get(e) == Some(&'-') {
+        let (day, end) = number(line, e + 1, 2)?;
+        let whole = end == e + 3 && line.get(end) != Some(&'-') && date_boundary(line, end);
+        return (valid_md(n, day) && whole).then(|| extend(line, end));
+    }
     if line.get(e) == Some(&'.') {
         // `2026.12.1~12.9`: 끝 온점 없는 월.일.
         if let Some((day, end)) = number(line, skip_spaces(line, e + 1), 2) {
@@ -400,22 +406,63 @@ pub(super) fn lead_in(line: &[char], start: usize) -> (usize, bool) {
     }
 }
 
-/// 날짜 바로 앞의 이름표("제출기한:", "접수 기간은 "). 참이면 사이에 "공고일 ~"·"1차"가 있다.
-fn label_before(line: &[char], start: usize) -> Option<(Label, bool)> {
-    let (at, led) = lead_in(line, start);
-    let j = name_end(line, at);
-    if j == start {
-        return None;
-    }
+/// `j`까지의 글이 이름표로 끝나는가.
+fn label_at(line: &[char], j: usize) -> Option<Label> {
     let topic = if j > 0 && matches!(line[j - 1], '은' | '는') { j - 1 } else { j };
     if PERIOD_WORDS.iter().any(|w| ends(line, topic, w)) {
-        return Some((Label::Period, led));
+        return Some(Label::Period);
     }
     let word = DUE_WORDS.iter().find(|w| ends(line, topic, w))?;
     let s = topic - word.chars().count();
     let thing = NOT_DUE.iter().any(|w| ends(line, back_gaps(line, s), w));
     let cut = *word == "기일" && s > 0 && NOT_GIIL.contains(line[s - 1]);
-    (!thing && !cut).then_some((Label::Due, led))
+    (!thing && !cut).then_some(Label::Due)
+}
+
+/// 날짜(`at`~`end`)를 감싼 여는 괄호·따옴표의 자리. 날짜("까지") 바로 뒤에서 닫혀야 한다.
+fn wrapped(line: &[char], at: usize, end: usize) -> Option<(usize, bool)> {
+    let open = back_gaps(line, at).checked_sub(1)?;
+    let quote = QUOTES.iter().find(|q| q.0 == line[open]).map(|q| q.1);
+    if quote.is_none() && !matches!(line[open], '(' | '（') {
+        return None;
+    }
+    let mut after = skip_spaces(line, end);
+    if starts(line, after, "까지") {
+        after = skip_spaces(line, after + 2);
+    }
+    let closed = line.get(after).is_some_and(|&c| quote.map_or(matches!(c, ')' | '）'), |q| c == q));
+    closed.then_some((open, quote.is_some()))
+}
+
+/// 이름표 바로 뒤에서 따옴표로 감싼 날짜인가("제출기한 “12월 5일(토)”").
+fn labelled_quote(line: &[char], d: &Date) -> bool {
+    let at = lead_in(line, d.start).0;
+    wrapped(line, at, d.end).is_some_and(|(open, quote)| quote && label_at(line, name_end(line, open)).is_some())
+}
+
+/// 날짜 앞의 짧은 이름 하나("상반기", "온라인:", "오는")를 넘은 자리. 벗기지 않는 이름은 표와 같다.
+fn before_short(line: &[char], at: usize) -> Option<usize> {
+    let j = back_gaps(line, at);
+    if let Some(w) = COMING.iter().find(|w| ends(line, j, w)) {
+        return Some(name_end(line, j - w.chars().count()));
+    }
+    let colon = (j.saturating_sub(16)..j).rev().find(|&k| matches!(line[k], ':' | '：'))?;
+    short_name(&line[colon + 1..j]).map(|_| name_end(line, colon + 1))
+}
+
+/// 날짜 바로 앞의 이름표. 첫 참은 사이에 "공고일 ~"·"1차"가 있는 것, 둘째 참은 짧은 이름을 넘은 것이다.
+fn label_before(line: &[char], d: &Date) -> Option<((Label, bool), bool)> {
+    let (at, led) = lead_in(line, d.start);
+    let at = wrapped(line, at, d.end).map_or(at, |w| w.0);
+    let j = name_end(line, at);
+    if j == d.start {
+        return None;
+    }
+    if let Some(label) = label_at(line, j) {
+        return Some(((label, led), false));
+    }
+    let label = label_at(line, before_short(line, at)?)?;
+    Some(((label, led), true))
 }
 
 /// 분수·소수일 수 있는 날짜가 이름표에 쌍점으로 이어졌거나 뒤가 "까지"·글의 끝인가. "제출기한 1/2 경과"는 분수다.
@@ -473,7 +520,9 @@ fn in_paragraph(para: usize, line: &[char], all: &[Date], opened: bool, out: &mu
         if d.start < taken || unused(line, d) || (opened && k == 0) {
             continue;
         }
-        let label = label_before(line, d.start).or_else(|| carried.filter(|c| c.0 == k).map(|c| c.1));
+        let own = label_before(line, d);
+        let short = own.is_some_and(|o| o.1);
+        let label = own.map(|o| o.0).or_else(|| carried.filter(|c| c.0 == k).map(|c| c.1));
         if d.weak && !(label.is_some() && weak_stands(line, d)) {
             continue;
         }
@@ -495,7 +544,9 @@ fn in_paragraph(para: usize, line: &[char], all: &[Date], opened: bool, out: &mu
             continue;
         }
         let named = label.is_some_and(|(kind, led)| kind == Label::Due || led);
-        if named && all.get(k + 1).is_some_and(|n| next_round(line, d, n)) {
+        // "상반기 …, 하반기 …": 이름을 붙여 늘어놓으면 다음 날짜도 같은 이름표의 것이다.
+        let listed = short && next_named(line, all, d.end).is_some_and(|(m, who)| m == k + 1 && who.is_some());
+        if named && (listed || all.get(k + 1).is_some_and(|n| next_round(line, d, n))) {
             carried = label.map(|l| (k + 1, (l.0, true)));
         }
     }
