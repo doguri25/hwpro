@@ -11,7 +11,7 @@ use std::io::Read;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_PARA_HEADER, TAG_PARA_TEXT};
 use bitgeul_core::protocol::{Caret, CellStep, CharProps, EditCmd, EditResult, Motion, TextPos};
-use bitgeul_core::testkit::{edit_fixture, EditFixture};
+use bitgeul_core::testkit::{check_once, edit_fixture, EditFixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
 use rhwp::DocumentCore;
@@ -229,7 +229,7 @@ fn open(o: &[u8]) -> DocEngine {
 fn save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
     let snap = e.export_for_save().map_err(|e| format!("내보내기 {}", e.detail))?;
     let out = snap.merged().map_err(|r| format!("병합 {r}"))?;
-    snap.check(&out).map_err(|r| format!("검증 {r}")).map(|()| out)
+    check_once(&snap, &out).map_err(|r| format!("검증 {r}")).map(|()| out)
 }
 
 // ---- 파일에서 읽은 줄 ----
@@ -448,7 +448,12 @@ fn run(cases: impl Fn(&Line) -> Vec<Case>, may: impl Fn(Place, &Line, &str) -> b
                     }
                     bad.push(format!("{}: 다시 한 저장본이 처음 한 것과 다르다", what(0)));
                 }
-                while e.undo(9_000_000).expect("되돌리기").is_some() {}
+                // 다시 되돌린 문서에서 이어 하는 것은 묶음마다 한 번 본다. 줄마다 두세 번 되돌리는 것보다 새로 여는 것이 훨씬 싸다.
+                if round > 0 {
+                    e = open(&o);
+                } else {
+                    while e.undo(9_000_000).expect("되돌리기").is_some() {}
+                }
             }
             bad[told..].iter().for_each(|b| println!("{b}"));
         }

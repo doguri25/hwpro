@@ -1,14 +1,44 @@
 //! rhwp만으로 시험 문서를 만든다. 남의 표본 파일을 저장소에 넣지 않기 위해서다.
 //! 통합 시험·개발 서버는 feature `testkit`으로 켠다.
 
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use rhwp::DocumentCore;
+
+use crate::engine::SaveSnapshot;
 
 /// 한 쪽에 넣는 문단 수.
 pub const LINES_PER_PAGE: u32 = 10;
 /// `encrypted_hwpx_fixture`의 암호.
 pub const ENCRYPTED_FIXTURE_PASSWORD: &[u8] = b"1234";
+
+/// 저장 검증(`SaveSnapshot::check`). 앞서 통과한 것과 모두 같으면 저장본을 다시 열지 않는다: 되돌린 저장본은 같은 문서를 쓰는 시험마다 몇 번씩 같다.
+/// 검증은 받은 파일과 그 기준, 내보낸 것, 화면의 글·그림·모양, 저장본만 보므로 이것들이 같으면 답도 같다.
+pub fn check_once(snap: &SaveSnapshot, out: &[u8]) -> Result<(), String> {
+    /// `Debug` 글을 모으지 않고 섞는다.
+    struct Mix(DefaultHasher);
+    impl std::fmt::Write for Mix {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    static PASSED: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
+    let passed = || PASSED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut mix = Mix(DefaultHasher::new());
+    (snap.base.orig_sha256, &snap.base.docinfo_r0, &snap.r1, &snap.text, out).hash(&mut mix.0);
+    write!(mix, "{:?} {:?} {:?} {:?}", snap.base.options, snap.base.sections, snap.pictures, snap.shapes).expect("섞기");
+    let key = mix.0.finish();
+    if !passed().contains(&key) {
+        snap.check(out).map_err(|r| r.to_string())?;
+        passed().insert(key);
+    }
+    Ok(())
+}
 
 /// `pages`쪽 문서. 쪽마다 10문단, 문단마다 "빛글 시험 {쪽}-{줄}"(1부터), 쪽 사이는 강제 쪽 나눔.
 fn build(pages: u32) -> DocumentCore {

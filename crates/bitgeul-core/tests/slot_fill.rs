@@ -5,13 +5,14 @@
 //! 값이 rhwp가 쓰는 것과 달라 문단이 글만 열리는 것이다(한/글이 쓴 양식이 거의 그렇다). 표본 측정은 `tests/slot_gate.rs`.
 #![cfg(feature = "testkit")]
 
+use std::collections::HashMap;
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 use bitgeul_core::engine::{DocEngine, Rich};
 use bitgeul_core::preserve::records::{cfb_streams, compressed, parse_recs, plain, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT};
 use bitgeul_core::protocol::{Align, CellStep, CharProps, EditCmd, ErrorCode, ParaProps, TextPos};
-use bitgeul_core::testkit::{box_fixture, edit_fixture, inline_table, inner_table, mark_field_ends, short_tables, BoxSpot, EditFixture};
+use bitgeul_core::testkit::{box_fixture, check_once, edit_fixture, inline_table, inner_table, mark_field_ends, short_tables, BoxSpot, EditFixture};
 use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::model::control::{Control, Field, FieldType};
 use rhwp::model::paragraph::{CharShapeRef, Paragraph};
@@ -170,8 +171,9 @@ fn put(core: &mut DocumentCore, at: &TextPos, text: &str) {
 /// 안내문의 구간과 그 뒤 구간이 한 자리에 겹친다.
 fn doc(at: At, kind: Kind, form: Form) -> (Vec<u8>, TextPos) {
     let (before, slots, after) = form;
-    let base = if in_box(at) { box_fixture(false, false) } else { edit_fixture(EditFixture::Table) };
-    let mut e = DocEngine::open(&base).expect("열기");
+    static BASE: [OnceLock<Vec<u8>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let base = if in_box(at) { BASE[0].get_or_init(|| box_fixture(false, false)) } else { BASE[1].get_or_init(|| edit_fixture(EditFixture::Table)) };
+    let mut e = DocEngine::open(base).expect("열기");
     let core = e.core_mut_for_test();
     let start = pos(core, at, 0);
     let (p, old) = (start.para as usize, para(core, &start).text.chars().count());
@@ -235,7 +237,7 @@ fn open(o: &[u8]) -> DocEngine {
 fn save(e: &mut DocEngine) -> Vec<u8> {
     let snap = e.export_for_save().expect("내보내기");
     let out = snap.merged().unwrap_or_else(|r| panic!("병합: {r}"));
-    snap.check(&out).unwrap_or_else(|r| panic!("검증: {r}"));
+    check_once(&snap, &out).unwrap_or_else(|r| panic!("검증: {r}"));
     out
 }
 
@@ -259,8 +261,8 @@ type Doc = (String, Vec<u8>, TextPos, Form);
 fn docs() -> &'static [Doc] {
     static DOCS: OnceLock<Vec<Doc>> = OnceLock::new();
     DOCS.get_or_init(|| {
-        let mut all = Vec::new();
-        for at in PLACES {
+        let make = |at: At| {
+            let mut all = Vec::new();
             for kind in KINDS {
                 for form in FORMS {
                     // 겹친 칸과 글상자는 칸과 같은 길이다. 끝 표지에 예비 값이 든 문서와, 꼴 몇 가지는 본문과 칸에서만 본다.
@@ -272,8 +274,10 @@ fn docs() -> &'static [Doc] {
                     all.push((format!("{at:?} {kind:?} {form:?}"), o, start, form));
                 }
             }
-        }
-        all
+            all
+        };
+        // 다 될 때까지 다른 시험은 기다린다: 나누어 만든다.
+        std::thread::scope(|s| PLACES.map(|at| s.spawn(move || make(at))).into_iter().flat_map(|t| t.join().expect("문서 만들기")).collect())
     })
 }
 
@@ -319,10 +323,12 @@ fn look(o: &[u8], at: &TextPos) -> Look {
 }
 
 /// 고친 저장본을 다시 열어도 `want`이고, 모두 되돌린 저장본은 받은 파일이며, 다시 한 저장본은 처음 고친 저장본과 같은 모습이다.
-fn there_and_back(e: &mut DocEngine, o: &[u8], at: &TextPos, want: &(String, Vec<String>)) {
+/// 되돌린 횟수를 준다.
+fn there_and_back(e: &mut DocEngine, o: &[u8], at: &TextPos, want: &(String, Vec<String>)) -> usize {
     assert_eq!(&seen(e.core_for_test(), at), want, "화면");
     let saved = save(e);
-    assert_eq!(&seen(open(&saved).core_for_test(), at), want, "저장본");
+    let there = look(&saved, at);
+    assert_eq!(&there.0, want, "저장본");
     let n = undo_all(e);
     assert!(n > 0, "되돌릴 것");
     assert!(save(e) == o, "되돌린 저장본 = 받은 파일");
@@ -330,9 +336,13 @@ fn there_and_back(e: &mut DocEngine, o: &[u8], at: &TextPos, want: &(String, Vec
         e.redo(9_000_000).expect("다시 하기").expect("다시 할 것");
     }
     assert_eq!(&seen(e.core_for_test(), at), want, "다시 한 화면");
-    assert_eq!(look(&save(e), at), look(&saved, at), "다시 한 저장본의 모습");
+    let again = save(e);
+    if again != saved {
+        assert_eq!(look(&again, at), there, "다시 한 저장본의 모습");
+    }
     undo_all(e);
     assert!(save(e) == o, "다시 되돌린 저장본 = 받은 파일");
+    n
 }
 
 // ---- 치기 ----
@@ -345,13 +355,7 @@ fn typing_on_stays_inside() {
         for (i, t) in ["홍", "길", "동"].into_iter().enumerate() {
             e.apply(&[insert(at, s + i, t)], i as u64 * 10).expect("치기");
         }
-        there_and_back(&mut e, o, at, &want("홍길동"));
-        // 이어 친 글은 한 묶음이다.
-        let mut e = open(o);
-        for (i, t) in ["홍", "길", "동"].into_iter().enumerate() {
-            e.apply(&[insert(at, s + i, t)], i as u64 * 10).expect("치기");
-        }
-        assert_eq!(undo_all(&mut e), 1, "이어 친 글은 한 번에 되돌아간다");
+        assert_eq!(there_and_back(&mut e, o, at, &want("홍길동")), 1, "이어 친 글은 한 번에 되돌아간다");
     });
 }
 
@@ -492,11 +496,20 @@ fn split(p: &TextPos, offset: usize) -> EditCmd {
     EditCmd::SplitParagraph { at: at(p, offset) }
 }
 
-/// 첫 틀에 "교장 홍길동"이 들어 저장된 문서. 이것을 받은 파일로 삼는다.
+/// 첫 틀에 "교장 홍길동"이 들어 저장된 문서. 이것을 받은 파일로 삼는다. 여러 시험이 같은 문서를 채우므로 한 번 만든 것을 둔다.
 fn filled(o: &[u8], p: &TextPos, form: Form) -> Vec<u8> {
+    type Made = HashMap<(Vec<u8>, String), Vec<u8>>;
+    static MADE: LazyLock<Mutex<Made>> = LazyLock::new(Mutex::default);
+    let made = || MADE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (o.to_vec(), format!("{p:?}"));
+    if let Some(saved) = made().get(&key) {
+        return saved.clone();
+    }
     let mut e = open(o);
     e.apply(&[insert(p, first(form).0, VALUE)], 0).expect("채우기");
-    save(&mut e)
+    let saved = save(&mut e);
+    made().insert(key, saved.clone());
+    saved
 }
 
 const VALUE: &str = "교장 홍길동";
