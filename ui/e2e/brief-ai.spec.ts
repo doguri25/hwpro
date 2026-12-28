@@ -119,6 +119,9 @@ for (const width of [1440, 960]) {
     await expect(card(page)).not.toContainText('12. 30.');
     await expect(row(page, '결과 보고서 내기')).toContainText('문서에서 근거를 찾지 못했습니다. 직접 확인하세요.');
     await expect(row(page, '12. 18.(금)')).toContainText('문서에 있는 다른 기한');
+    // 요약은 바로 위의 보낸 곳·제목(문서에서 자른 글)과 달리 AI가 적은 글이라고 적는다.
+    await expect(card(page).locator('.gist')).toHaveText(/^AI 요약 ./);
+    await expect(card(page)).toContainText('요약과 할 일은 AI가 적었습니다. 맞는지 문서에서 확인하세요.');
     await expect(aiRow(page)).toHaveText('AI로 다시 정리하기');
     await apart(page, '[data-testid="brief-card"]', '.bar');
     await shot(page, `result-${width}-${theme}`);
