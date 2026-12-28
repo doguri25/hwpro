@@ -21,6 +21,7 @@ const card = () => document.querySelector<HTMLElement>('[data-testid="brief-card
 const list = () => card()!.querySelector<HTMLElement>('ul')!;
 const last = () => card()!.querySelector('li.ai')!.textContent!.trim();
 const enter = (init: KeyboardEventInit = {}) => key(bar(), 'Enter', init);
+const busy = () => bar().closest('.bar')!.getAttribute('aria-busy') === 'true';
 
 function put(text: string): void {
   bar().focus();
@@ -377,6 +378,35 @@ describe('기다리기와 받은 답', () => {
       s.fake.aiBrief = Object.getPrototypeOf(s.fake).aiBrief;
     }
     expect(s.fake.calls.filter((c) => c.name === 'ai_cancel').map((c) => c.args)).toEqual(Array(3).fill({ target: 'brief' }));
+  });
+
+  test('카드를 떠나 있어도 막대가 기다리는 중임을 보이고, 막대와 종이의 Esc는 답을 거두지 않고 제 일을 한다', async () => {
+    const s = await open();
+    const ways: [string, () => void][] = [
+      ['다른 문서', () => (s.go('나.hwp'), flushSync(), expect(busy()).toBe(false), s.go('다.hwp'))],
+      ['기한 자리', () => (key(list(), 'Home'), key(list(), 'Enter'))],
+    ];
+    for (const [name, leave] of ways) {
+      const answer = await sentOff(s);
+      expect([name, busy()]).toEqual([name, true]);
+      leave();
+      await s.calm();
+      expect([name, card(), busy()]).toEqual([name, null, true]);
+      put('?자료');
+      key(bar(), 'Escape');
+      await s.calm();
+      expect([name, bar().value, busy()]).toEqual([name, '', true]);
+      s.ta().focus();
+      key(s.ta(), 'Escape');
+      await s.calm();
+      expect([name, busy(), s.notice()]).not.toContain(BRIEF_TEXT.cancelled);
+      await answer();
+      expect([name, busy()]).toEqual([name, false]);
+      await s.command('/공문');
+      expect([name, title()]).toEqual([name, '기한 1곳 / 할 일 2가지']);
+      s.fake.aiBrief = Object.getPrototypeOf(s.fake).aiBrief;
+    }
+    expect(s.fake.calls.filter((c) => c.name === 'ai_cancel')).toEqual([]);
   });
 
   test('다른 문서에 다녀와도 답이 있고 요청은 한 번이다. 문서를 닫으면 지운다', async () => {

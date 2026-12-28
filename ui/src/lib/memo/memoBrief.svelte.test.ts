@@ -92,6 +92,13 @@ test('메모를 적느라 공문 카드가 가려진 동안 온 답은 알린다
   await s.pick();
   await s.run('/메모');
   expect([!!field(), !!briefCard()]).toEqual([true, false]);
+  // 가려진 동안의 Esc는 종이에서도 막대에서도 답을 거두지 않는다.
+  s.ta().focus();
+  await s.hit('Escape');
+  bar().focus();
+  await s.hit('Escape');
+  expect(s.fake.calls.filter((c) => c.name === 'ai_cancel')).toEqual([]);
+  expect(bar().closest('.bar')!.getAttribute('aria-busy')).toBe('true');
   answer();
   await s.calm();
   expect(s.notice()).toContain(BRIEF_TEXT.arrived);
