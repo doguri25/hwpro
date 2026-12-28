@@ -362,13 +362,13 @@ pub(super) fn span_end(line: &[char], all: &[Date], k: usize) -> Option<usize> {
             let glued = line.get(end).is_some_and(|c| *c == '.' || c.is_ascii_alphanumeric());
             return (valid_md(n, day) && !glued && date_boundary(line, end)).then(|| extend(line, end));
         }
-        // `~ 5.(금)`: 달을 이어받는다.
-        let day = !d.words && n > first && valid_md(m, n) && weekday_paren(line, e + 1);
+        // `~ 5.(금)`, `~8.`: 달을 이어받는다.
+        let day = !d.words && n > first && valid_md(m, n) && (weekday_paren(line, e + 1) || date_boundary(line, e + 1));
         return day.then(|| extend(line, e + 1));
     }
-    // `12월 1일~5일`: 달을 이어받는다. `5일 이내`는 길이다.
+    // `12월 1일~5일`, `5. 4.(월) ~ 8일(금)`: 달을 이어받는다. `5일 이내`는 길이다.
     let next = skip_spaces(line, e + 1);
-    let day = d.words && line.get(e) == Some(&'일') && n > first && valid_md(m, n) && date_boundary(line, e + 1);
+    let day = line.get(e) == Some(&'일') && n > first && valid_md(m, n) && date_boundary(line, e + 1);
     (day && !starts_any(line, next, &LENGTH_TAILS)).then(|| extend(line, e + 1))
 }
 
