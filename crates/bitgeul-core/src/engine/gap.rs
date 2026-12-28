@@ -144,14 +144,14 @@ pub(super) fn landing(core: &DocumentCore, at: &TextPos, after: Option<u32>) -> 
 /// 글이 비워진 필드의 안. 커서가 `at`(`after`가 있으면 그 번호 뒤)에 있을 때 닿는 것만 보고, 거기에 누름틀이 있으면 그것이 먼저다. rhwp는
 /// 비워진 필드의 범위만 친 글까지 늘리고 글자의 칸은 시작 표지 앞에 둔다. 그대로 저장하면 끝 표지가 시작 표지보다 앞에 온다.
 ///
-/// 필드 안의 첫 개체 앞, 없으면 끝 표지 앞이다. 여럿이면 앞의 것이고 겹쳤으면 안쪽이다. 비워진 링크는 친 글을 품지 않고(안쪽의 링크는 지나친다), 메모는
-/// 글과 함께 없어진다.
+/// 끝 표지 앞이다. 여럿이면 앞의 것이고 겹쳤으면 안쪽이다. 비워진 링크는 친 글을 품지 않고(안쪽의 링크는 지나친다), 메모는 글과 함께 없어진다. 번호나
+/// 표가 남은 필드는 뺀다([`holds`]).
 pub(super) fn emptied(core: &DocumentCore, at: &TextPos, after: Option<u32>) -> Option<Seam> {
     let a = at.offset as usize;
     let p = para_at(core, at).ok()?;
     let is_blank = |r: &&FieldRange| {
         let fills = |f: &Field| !matches!(f.field_type, FieldType::Hyperlink | FieldType::ClickHere | FieldType::Formula);
-        r.start_char_idx == a && r.end_char_idx == a && matches!(p.controls.get(r.control_idx), Some(Control::Field(f)) if fills(f))
+        r.start_char_idx == a && r.end_char_idx == a && !holds(p, r) && matches!(p.controls.get(r.control_idx), Some(Control::Field(f)) if fills(f))
     };
     let mut blanks: Vec<&FieldRange> = p.field_ranges.iter().filter(is_blank).collect();
     if blanks.is_empty() || (slot::reaches(core, at) && slot::slot_at(p, at.offset).is_some()) {
@@ -163,9 +163,7 @@ pub(super) fn emptied(core: &DocumentCore, at: &TextPos, after: Option<u32>) -> 
     blanks.retain(|r| spot(Mark::Control(r.control_idx)).is_some_and(|i| reach.contains(&(i + 1))));
     let deeper = |r: &FieldRange| blanks.iter().any(|x| r.control_idx < x.control_idx && x.control_idx <= r.control_idx + r.inner_slot_count);
     let c = blanks.iter().filter(|r| !deeper(r)).map(|r| r.control_idx).min()?;
-    let (start, end) = (spot(Mark::Control(c))? + 1, spot(Mark::End(c))?);
-    let n = gap.marks.get(start..end)?.iter().position(|m| gap.is(m, is_object)).map_or(end, |k| start + k);
-    Some(gap.seam(n).looking(rhwp_look(p, a)))
+    Some(gap.seam(spot(Mark::End(c))?).looking(rhwp_look(p, a)))
 }
 
 /// 글자 `a`에 rhwp가 넣은 글의 모양.
@@ -180,44 +178,58 @@ fn is_object(c: &Control) -> bool {
     !matches!(c, Control::Field(_) | Control::SectionDef(_) | Control::ColumnDef(_))
 }
 
-/// 누름틀도 계산식도 없는 문단의 `at`에 친 글이 놓일 자리. rhwp의 넣기가 필드의 범위와 글자의 칸을 어긋나게 두는 곳에서만 답하고, 나머지는 rhwp가 맞게
-/// 놓는다(누름틀이나 계산식이 있는 문단은 rhwp가 표지를 하나씩 놓는다).
+/// 글 없이 번호나 표만 품은 필드인가(누름틀은 빼고). 여기에 글이 들면 rhwp는 저장할 때 끝 표지를 그 글 바로 뒤에 적어, 품은 것이 필드 밖으로 나간다.
+fn holds(p: &Paragraph, r: &FieldRange) -> bool {
+    let slot = matches!(p.controls.get(r.control_idx), Some(Control::Field(f)) if f.field_type == FieldType::ClickHere);
+    let mut inside = p.controls.iter().skip(r.control_idx + 1).take(r.inner_slot_count);
+    r.start_char_idx == r.end_char_idx && !slot && inside.any(is_object)
+}
+
+/// 누름틀에 들지 않는 글을 `at`에 칠 때 놓일 자리. rhwp의 넣기가 필드의 범위와 글자의 칸을 어긋나게 두는 곳에서만 답하고, 나머지는 rhwp가 맞게 놓는다.
+/// 누름틀이나 계산식이 있는 문단은 rhwp가 표지를 하나씩 놓으므로 개체만 품은 필드([`holds`])의 앞에서만 답한다.
 ///
 /// - 글이 든 필드가 여기서 끝나고 그 가운데 하나라도 친 글을 품으면(메모, 상호 참조, 문서 요약, 차례): 끝 표지들의 앞. 다만 경계에 친 글을 밖에 두는
 ///   필드(`shuts`)가 함께 끝나면 그 가운데 가장 바깥 것의 끝 표지 바로 뒤다.
-/// - 여기서 끝나는 필드는 없고 번호나 개체 뒤에서 필드가 시작하면: 첫 개체의 앞.
+/// - 밖에 두는 필드만 끝나고 다른 필드가 여기서 시작해도 그 끝 표지 바로 뒤다.
+/// - 여기서 끝나는 필드가 없으면 다음 가운데 맨 앞의 것 앞이다: 개체만 품은 필드, 그리고 친 글을 품는 필드보다 앞에 있는 개체와 밖에 두는 필드.
 pub(super) fn plain(p: &Paragraph, at: &TextPos) -> Option<Seam> {
     let a = at.offset as usize;
     let kind = |c: usize| match p.controls.get(c) {
         Some(Control::Field(f)) => Some(f.field_type),
         _ => None,
     };
-    if p.field_ranges.iter().any(|r| matches!(kind(r.control_idx), Some(FieldType::ClickHere | FieldType::Formula))) {
-        return None;
-    }
+    let slot = |r: &FieldRange| matches!(kind(r.control_idx), Some(FieldType::ClickHere | FieldType::Formula));
     let shuts = |c: usize| matches!(kind(c), Some(FieldType::Hyperlink | FieldType::Date | FieldType::Path | FieldType::Bookmark));
     let ends = |r: &&FieldRange| r.start_char_idx < a && r.end_char_idx == a;
+    let starts = |r: &&FieldRange| r.start_char_idx == a;
     // 비워진 것은 종류를 가리지 않고 어긋난다.
-    let begins = |r: &&FieldRange| r.start_char_idx == a && (a == r.end_char_idx || !shuts(r.control_idx));
-    let grows = p.field_ranges.iter().filter(ends).any(|r| !shuts(r.control_idx));
-    if !grows && !p.field_ranges.iter().any(|r| begins(&r)) {
+    let takes = |r: &&FieldRange| starts(r) && (a == r.end_char_idx || !shuts(r.control_idx));
+    let any = |what: &dyn Fn(&&FieldRange) -> bool| p.field_ranges.iter().any(|r| what(&r));
+    if any(&|r| slot(r)) && (any(&|r| slot(r) && ends(r)) || !any(&|r| starts(r) && holds(p, r))) {
+        return None;
+    }
+    let grows = any(&|r| ends(r) && !shuts(r.control_idx));
+    let closes = any(&|r| ends(r)) && any(&|r| starts(r));
+    if !grows && !closes && !any(&takes) {
         return None;
     }
     let gap = Gap::of(p, at)?;
-    let n = if grows {
-        gap.marks.iter().rposition(|m| matches!(m, Mark::End(c) if shuts(*c) && p.field_ranges.iter().any(|r| r.control_idx == *c && ends(&r)))).map_or(0, |i| i + 1)
-    } else if p.field_ranges.iter().any(|r| ends(&r)) {
-        return None;
+    let n = if grows || closes {
+        let shut = |m: &Mark| matches!(m, Mark::End(c) if shuts(*c) && any(&|r| r.control_idx == *c && ends(r)));
+        gap.marks.iter().rposition(shut).map_or(0, |i| i + 1)
     } else {
-        let object = gap.marks.iter().position(|m| gap.is(m, is_object))?;
-        let start = p.field_ranges.iter().filter(begins).filter_map(|r| gap.marks.iter().position(|m| *m == Mark::Control(r.control_idx))).max()?;
-        Some(object).filter(|&n| n < start)?
+        let spot = |r: &FieldRange| gap.marks.iter().position(|m| *m == Mark::Control(r.control_idx));
+        let last = p.field_ranges.iter().filter(takes).filter_map(spot).max()?;
+        let object = gap.marks.iter().position(|m| gap.is(m, is_object));
+        let shut = p.field_ranges.iter().filter(|r| starts(r) && !takes(r)).filter_map(spot).min();
+        let held = p.field_ranges.iter().filter(|r| starts(r) && holds(p, r)).filter_map(spot).min();
+        [object, shut].into_iter().flatten().filter(|&n| n < last).chain(held).min()?
     };
     // 글자 모양은 rhwp가 줄 것을 따른다(링크 끝에 친 글은 링크의 모양을 잇지 않는다).
     Some(gap.seam(n).looking(rhwp_look(p, a)))
 }
 
-/// 글자 `a`에 `n`글자를 넣은 뒤에도 컨트롤이 제 글자 옆에 있고, 필드가 제 시작 표지에서 시작하고, 넣은 글의 앞뒤에서 표지의 수와 칸이 맞는가.
+/// 글자 `a`에 `n`글자를 넣은 뒤에도 컨트롤이 제 글자 옆에 있고, 필드가 제 표지에서 시작하고 끝나고, 넣은 글의 앞뒤에서 표지의 수와 칸이 맞는가.
 pub(super) fn steady(was: &Paragraph, now: &Paragraph, a: usize, n: usize) -> bool {
     let len = was.text.chars().count();
     let (old, new) = (positions_of(was), positions_of(now));
@@ -234,7 +246,14 @@ pub(super) fn steady(was: &Paragraph, now: &Paragraph, a: usize, n: usize) -> bo
         p.field_ranges.iter().all(|r| spots.get(r.control_idx).is_some_and(|&x| x.min(len) == r.start_char_idx))
     };
     let begun = !begun(was, &old) || begun(now, &new);
-    old.len() == new.len() && moved && begun && (!known(was, a) || (known(now, a) && known(now, a + n)))
+    // 개체만 품은 필드에 글이 들면 저장할 때 끝 표지가 그 개체 앞에 온다.
+    let ended = |(x, y): (&FieldRange, &FieldRange)| {
+        let end = x.end_char_idx;
+        let there = (y.end_char_idx == end && end <= a) || (y.end_char_idx == end + n && end >= a);
+        x.control_idx == y.control_idx && there && (!holds(was, x) || y.start_char_idx == y.end_char_idx)
+    };
+    let ended = was.field_ranges.len() == now.field_ranges.len() && was.field_ranges.iter().zip(&now.field_ranges).all(ended);
+    old.len() == new.len() && moved && begun && ended && (!known(was, a) || (known(now, a) && known(now, a + n)))
 }
 
 /// 필드의 시작 표지와 끝 표지가 놓인 칸.

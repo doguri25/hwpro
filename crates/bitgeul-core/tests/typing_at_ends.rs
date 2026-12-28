@@ -94,6 +94,87 @@ fn typing_before_a_number_leaves_the_field_after_it() {
     ]);
 }
 
+/// 글 없이 번호나 표만 품은 필드(링크가 걸린 그림 따위)의 앞에 친 글은 그 필드의 밖에 선다. 그 필드가 친 글을 차지하면 저장할 때 품은 것을 잃는다.
+#[test]
+fn typing_before_a_field_that_holds_only_an_object() {
+    check(&PLACES, &[
+        ("가{L▦}{M나다}라", 1, "가새글{L▦}{M나다}라"),
+        ("가{L¹}{M나다}라¹마", 1, "가새글{L¹}{M나다}라¹마"),
+        ("{L▦}{M나다}라", 0, "새글{L▦}{M나다}라"),
+        ("가{K▦}{R나다}라", 1, "가새글{K▦}{R나다}라"),
+        ("가{D¹}{R나다}라", 1, "가새글{D¹}{R나다}라"),
+        ("가{L{K▦}}{M나다}라", 1, "가새글{L{K▦}}{M나다}라"),
+        ("가{L¹{M나다}}라", 1, "가새글{L¹{M나다}}라"),
+        ("가¹{L▦}{M나다}라", 1, "가새글¹{L▦}{M나다}라"),
+        ("가{L▦}나라", 1, "가새글{L▦}나라"),
+        ("가{L¹}{L나}라", 1, "가새글{L¹}{L나}라"),
+        ("가{L▦}", 1, "가새글{L▦}"),
+        ("가{M▦}나라", 1, "가새글{M▦}나라"),
+        ("가{L▦}나{S다}라", 1, "가새글{L▦}나{S다}라"),
+    ]);
+    check(&[Place::Header], &[("가{L▦}{R나다}라", 1, "가새글{L▦}{R나다}라"), ("가{L▦}나라", 1, "가새글{L▦}나라")]);
+}
+
+/// 링크가 걸린 글에 단 메모의 바로 앞. 링크가 친 글을 밖에 두므로 안의 메모도 그렇다. 메모가 링크를 감쌌으면 메모의 글이 된다.
+#[test]
+fn typing_before_a_memo_inside_a_link() {
+    check(&PLACES, &[
+        ("가{L{M나다}}라", 1, "가새글{L{M나다}}라"),
+        ("가{L{M나다}라}마¹", 1, "가새글{L{M나다}라}마¹"),
+        ("{L{M나다}}라", 0, "새글{L{M나다}}라"),
+        ("가{D{R나다}}라¹", 1, "가새글{D{R나다}}라¹"),
+        ("가{P{M나다}}라", 1, "가새글{P{M나다}}라"),
+        ("가{K{U나다}}라", 1, "가새글{K{U나다}}라"),
+        ("가{L{K{M나다}}}라¹", 1, "가새글{L{K{M나다}}}라¹"),
+        ("가{L나다}{L{M라마}}바", 3, "가{L나다}새글{L{M라마}}바"),
+        ("가{M{L나다}}라¹", 1, "가{M새글{L나다}}라¹"),
+    ]);
+    check(&[Place::Note, Place::Header], &[("가{L{R나다}}라", 1, "가새글{L{R나다}}라")]);
+}
+
+/// 링크의 끝, 번호나 표, 다음 필드가 맞붙은 자리에서는 링크 바로 뒤다.
+#[test]
+fn typing_between_a_link_and_the_number_before_the_next_field() {
+    check(&PLACES, &[
+        ("가{L나다}¹{M라마}바", 3, "가{L나다}새글¹{M라마}바"),
+        ("가{L나다}▦{M라마}바¹", 3, "가{L나다}새글▦{M라마}바¹"),
+        ("가{D나다}¹{R라마}바", 3, "가{D나다}새글¹{R라마}바"),
+        ("가{P나다}▦{R라마}바", 3, "가{P나다}새글▦{R라마}바"),
+        ("가{L나다}¹{L라마}바", 3, "가{L나다}새글¹{L라마}바"),
+        ("가{K나다}▦{L라마}바", 3, "가{K나다}새글▦{L라마}바"),
+        ("가{L나다}¹{D라마}바¹", 3, "가{L나다}새글¹{D라마}바¹"),
+        ("{L가}¹{L나}", 1, "{L가}새글¹{L나}"),
+        ("가{L나다}{L▦}{M라}마", 3, "가{L나다}새글{L▦}{M라}마"),
+        ("가{K{L나다}}¹{M라}마", 3, "가{K{L나다}}새글¹{M라}마"),
+    ]);
+    check(&[Place::Header], &[("가{L나다}▦{L라마}바", 3, "가{L나다}새글▦{L라마}바")]);
+}
+
+/// 빛글에서 메모를 단 뒤에도 같다: 링크가 걸린 글, 링크가 걸린 표 뒤의 글, 링크와 번호 뒤의 글.
+#[test]
+fn typing_before_a_memo_made_here() {
+    let mut bad = Vec::new();
+    for (para, (a, b), at, want) in [
+        ("가{L나다}라", (1, 3), 1, "가새글{L{M나다}}라"),
+        ("가{L▦}나다라", (1, 3), 1, "가새글{L▦}{M나다}라"),
+        ("{L▦}나다라", (0, 2), 0, "새글{L▦}{M나다}라"),
+        ("가{L¹}나다라¹마", (1, 3), 1, "가새글{L¹}{M나다}라¹마"),
+        ("가{L나다}¹라마바", (3, 5), 3, "가{L나다}새글¹{M라마}바"),
+        ("가{L나다}▦라마바", (3, 5), 3, "가{L나다}새글▦{M라마}바"),
+    ] {
+        for place in PLACES {
+            let bytes = build(place, true, &[para, "딴 문단"]);
+            let memo = EditCmd::AddMemo { start: place.at(0, a), end: place.at(0, b), text: "확인".into(), author: String::new(), time: None };
+            for (name, way) in typings(place, 0, at) {
+                let memo = steps(vec![memo.clone()]);
+                let trial = Trial { name: &format!("{para} {name}"), bytes: &bytes, place, hwpx: true, want: &[want, "딴 문단"] };
+                bad.extend(trial.run(move |e| memo(e).and_then(|_| way(e))));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
 /// 각주와 머리말의 글에도 같은 필드가 있다.
 #[test]
 fn notes_and_headers_are_the_same() {
@@ -179,6 +260,13 @@ fn retypings(place: Place, a: usize, b: usize) -> Vec<(&'static str, Way)> {
         ("고른 채로", Box::new(move |e| e.apply(&[cut(a, b), put()], NOW).map(drop).map_err(|x| format!("{x:?}")))),
         ("글자마다 지우고", steps((a..b).rev().map(|k| cut(k, k + 1)).chain([put()]).collect())),
     ];
+    // 고른 글 위에 조합하면 화면은 지우기와 빈 넣기를 한 요청으로 먼저 보낸다.
+    let open = move |e: &mut DocEngine| {
+        let empty = EditCmd::InsertText { at: place.at(0, a), text: String::new() };
+        e.apply(&[cut(a, b), empty], NOW).map(drop).map_err(|x| format!("{x:?}"))
+    };
+    let opened = |way: Way| -> Way { Box::new(move |e| open(e).and_then(|_| way(e))) };
+    ways.extend(typings(place, 0, a).into_iter().zip(["알리고 한 번에", "알리고 글자마다", "알리고 조합", "알리고 조합하다 그만두고"]).map(|((_, way), name)| (name, opened(way))));
     ways.extend(typings(place, 0, a).into_iter().map(|(name, way)| (name, after(way))));
     ways
 }
@@ -214,11 +302,14 @@ fn typing_again_into_an_emptied_field() {
         (&["가{U값임}"], 1, 3, &["가{U새글}"]),
         (&["{D값임}"], 0, 2, &["{D새글}"]),
         (&["{K값임}"], 0, 2, &["{K새글}"]),
+        (&["제1조{R 제3쪽}을 본다"], 3, 7, &["제1조{R새글}을 본다"]),
+        (&["가{D값임}나다"], 1, 3, &["가{D새글}나다"]),
+        (&["가{P값임}나다¹"], 1, 3, &["가{P새글}나다¹"]),
         (&["가{L값임}"], 1, 3, &["가{L}새글"]),
         (&["가{L값임}나¹"], 1, 3, &["가{L}새글나¹"]),
         (&["가{M값임}나¹"], 1, 3, &["가새글나¹"]),
     ]);
-    check_again(&[Place::Note, Place::Header], &[(&["가{D값임}"], 1, 3, &["가{D새글}"]), (&["{U값임}나"], 0, 2, &["{U새글}나"])]);
+    check_again(&[Place::Note, Place::Header], &[(&["가{D값임}"], 1, 3, &["가{D새글}"]), (&["{U값임}나"], 0, 2, &["{U새글}나"]), (&["가{R값임}나다"], 1, 3, &["가{R새글}나다"])]);
 }
 
 /// 비운 필드의 앞뒤에 다른 것이 있어도 같다.
