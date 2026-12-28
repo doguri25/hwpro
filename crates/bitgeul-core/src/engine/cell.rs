@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{far_ends, left_marks, look, note_make, pens, slot, swap};
+use super::{erase, far_ends, left_marks, look, note_make, pens, slot, swap};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -521,16 +521,11 @@ pub(crate) fn exec_undo(
                 return Err(EngineError::edit_failed("되돌리기: 넣은 글 범위가 한 칸 문단이 아님"));
             }
             touch(core, journal, from)?;
-            look::past_line_breaks(core, from, to, |core| {
-                core.delete_text_in_cell_by_path(
-                    from.section as usize,
-                    from.para as usize,
-                    &path_of(from),
-                    from.offset as usize,
-                    (to.offset - from.offset) as usize,
-                )
-            })
-            .map_err(rhwp_err("되돌리기: 칸 지우기"))?;
+            let n = to.offset - from.offset;
+            let cut = |core: &mut DocumentCore| {
+                core.delete_text_in_cell_by_path(from.section as usize, from.para as usize, &path_of(from), from.offset as usize, n as usize)
+            };
+            erase::taking_back(core, from, n, |core| look::past_line_breaks(core, from, to, cut)).map_err(rhwp_err("되돌리기: 칸 지우기"))?;
             Ok(from.clone())
         }
         Undo::Reinsert { at: start, pieces, looks } => {

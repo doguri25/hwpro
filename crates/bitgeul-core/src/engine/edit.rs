@@ -1064,7 +1064,8 @@ pub(crate) fn exec_undo(
                 return Err(EngineError::edit_failed("되돌리기: 넣은 글 범위가 한 문단이 아님"));
             }
             touch(core, journal, from.section)?;
-            erase::delete(core, from, to.offset - from.offset, Spread::Allow).map_err(rhwp_err("되돌리기: 지우기"))?;
+            let n = to.offset - from.offset;
+            erase::taking_back(core, from, n, |core| erase::delete(core, from, n, Spread::Allow)).map_err(rhwp_err("되돌리기: 지우기"))?;
             Ok(from.clone())
         }
         Undo::Reinsert { at: start, pieces, looks } => {

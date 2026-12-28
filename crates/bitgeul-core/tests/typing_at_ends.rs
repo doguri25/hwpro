@@ -371,3 +371,35 @@ fn redoing_fills_the_same_field() {
         }
     }
 }
+
+/// 채우지 않은 누름틀이나 번호, 표만 감싼 메모에는 처음부터 걸린 글이 없다. 거기에 조합하고, 비우고, 친 것을 되돌려도 메모가 남는다.
+#[test]
+fn a_memo_around_an_empty_slot_outlives_what_is_typed() {
+    check(&PLACES, &[
+        ("가나{M{B안내말}}라", 2, "가나{M{S새글}}라"),
+        ("{M{B안내말}}", 0, "{M{S새글}}"),
+        ("가{M¹}나{S다}라", 1, "가새글{M¹}나{S다}라"),
+        ("가{M▦}나라", 1, "가새글{M▦}나라"),
+    ]);
+    for (para, at) in [("가나{M{B안내말}}라", 2), ("{M{B안내말}}", 0), ("가{M¹}나{S다}라", 1)] {
+        // 각주 안에는 각주가 없다.
+        for place in [Place::Body, Place::Cell, Place::Note, Place::Header].into_iter().filter(|p| PLACES.contains(p) || !para.contains('¹')) {
+            for hwpx in [true, false] {
+                let bytes = build(place, hwpx, &[para, "딴 문단"]);
+                let mut e = DocEngine::open(&bytes).expect("열기");
+                let was = shown(e.core_for_test(), place, 1);
+                let same = |e: &mut DocEngine| {
+                    assert_eq!(shown(e.core_for_test(), place, 1), was, "{para} {place:?} hwpx={hwpx}");
+                    assert!(save(e).is_ok_and(|x| x == bytes), "{para} {place:?} hwpx={hwpx}");
+                };
+                for text in ["ㅎ", "호", "홍", ""] {
+                    e.compose(&place.at(0, at), text).unwrap_or_else(|x| panic!("{para} {place:?} hwpx={hwpx}: {x:?}"));
+                }
+                same(&mut e);
+                steps(vec![EditCmd::InsertText { at: place.at(0, at), text: "새글".into() }])(&mut e).expect("치기");
+                while e.undo(NOW).expect("되돌리기").is_some() {}
+                same(&mut e);
+            }
+        }
+    }
+}
