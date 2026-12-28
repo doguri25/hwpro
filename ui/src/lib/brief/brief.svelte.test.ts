@@ -59,6 +59,7 @@ function setup(dues: DocDue[] = DUES, outside = 0, paras = ['가나다라', '마
       revision: () => work.revision,
       reveal: (r) => revealed.push(r),
       caretAt: (p) => !work.viewOnly && carets.push(p) > 0,
+      seen: () => true,
     },
     ai,
   );
@@ -202,6 +203,9 @@ test('종이에 칠하는 것은 앞에 뜬 카드의 것뿐이다', () => {
   expect(cardMarks([card(false, []), card(true, [rect])], 'd')).toEqual([[rect]]);
   expect(cardMarks([card(true, [rect], 'other'), card(true, [rect])], 'd')).toEqual([[rect]]);
   expect(cardMarks([card(false, []), card(false, [])], 'd')).toEqual([]);
+  // 메모를 적는 카드는 목록 없이 뜬다.
+  expect(cardMarks([{ ...card(false, [rect]), draft: {} }, card(true, [])], 'd')).toEqual([[rect]]);
+  expect(cardMarks([{ ...card(false, []), draft: {} }, card(true, [rect])], 'd')).toEqual([]);
 });
 
 describe('기한 카드', () => {

@@ -41,6 +41,8 @@ export interface BriefHost {
   reveal(rects: SelRect[]): void;
   /** 커서를 그 자리에 둔다. 보기만 되는 문서라 둘 수 없으면 false. */
   caretAt(pos: TextPos): boolean;
+  /** 공문 카드가 화면에 보이는가. 열려 있어도 메모 카드나 설정에 가려져 있으면 거짓이다. */
+  seen(): boolean;
 }
 
 /** 목록을 띄운 채 문서를 고치면 이만큼 조용한 뒤에 다시 읽는다. */
@@ -146,7 +148,9 @@ export class BriefSession {
   answered(docId: DocId, brief: DocBrief): void {
     const [row, was] = [this.row, this.at];
     this.kept = { ...this.kept, [docId]: brief };
-    if (!this.shown || this.docId !== docId) return this.host.say(BRIEF_TEXT.arrived, 8000, docId);
+    const open = !!this.shown && this.docId === docId;
+    if (!open || !this.host.seen()) this.host.say(BRIEF_TEXT.arrived, 8000, docId);
+    if (!open) return;
     this.at = row && row.kind !== 'ai' ? Math.max(0, sameRow(this.rows, row, was)) : 0;
     // 기다리는 동안 문서를 고치고 있었을 수 있다: 칠만 하고 종이를 옮기지 않는다.
     void this.look(false);

@@ -250,6 +250,11 @@
     return !aiHere;
   }
 
+  /** 공문 카드가 지금 보이는가(열려 있어도 앞 카드에 가려져 있으면 거짓). */
+  export function isBriefShown(): boolean {
+    return briefShown;
+  }
+
   /** 보내는 내용 카드에서 돌아왔다: 공문 카드가 다시 글쇠를 듣는다. */
   export function focusBrief(): void {
     void tick().then(() => briefView?.focus());

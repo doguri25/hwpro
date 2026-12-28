@@ -957,6 +957,7 @@
         void editor?.caretAt(pos);
         return editor !== null;
       },
+      seen: () => featureLayer?.isBriefShown() ?? false,
     },
     briefAi,
   );
