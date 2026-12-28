@@ -4,6 +4,7 @@
 //   E2: { id: 'model', title: '음성 모델', component: ModelSection } (넣음)
 //   R3b: { id: 'words', title: '녹음 낱말', component: WordsSection } (넣음)
 //   U3: { id: 'update', title: '업데이트', component: UpdateSection } (넣음)
+//   { id: 'memo', title: '메모', component: MemoSection } (넣음)
 //   { id: 'defaults', title: '기본 앱', component: DefaultsSection } (넣음)
 //   { id: 'storage', title: '이 컴퓨터에 두는 것', component: StorageSection } (넣음)
 //   L1: { id: 'licenses', title: '쓴 꾸러미와 허가서', component: LicensesSection } (넣음)
@@ -25,6 +26,8 @@ import StorageSection from './StorageSection.svelte';
 import { STORAGE_TEXT } from './storageText';
 import WipeSection from './WipeSection.svelte';
 import LicensesSection from './LicensesSection.svelte';
+import MemoSection from './MemoSection.svelte';
+import { MEMO_TEXT } from '../memo/memoText';
 import { LICENSES_TEXT } from './licensesText';
 import { WIPE_TEXT } from './wipeText';
 
@@ -41,6 +44,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: 'key', title: KEY_TEXT.title, component: KeySection },
   { id: 'model', title: MODEL_TEXT.title, component: ModelSection },
   { id: 'words', title: WORDS_TEXT.title, component: WordsSection },
+  { id: 'memo', title: MEMO_TEXT.commandName, component: MemoSection },
   { id: 'update', title: UPDATE_TEXT.title, component: UpdateSection },
   { id: 'defaults', title: DEFAULTS_TEXT.title, component: DefaultsSection },
   { id: 'storage', title: STORAGE_TEXT.title, component: StorageSection },

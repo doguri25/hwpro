@@ -80,7 +80,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 54 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 55 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -108,6 +108,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['endnote_states', (v) => Array.isArray(v) && v.length === 4 && v.every(isFormatState)],
   ['zone_info', (v) => Array.isArray(v) && v.length === 5 && v.every(isZoneInfo)],
   ['format_state', isFormatState],
+  ['memo_states', (v) => Array.isArray(v) && v.length === 5 && v.every(isFormatState)],
   ['page_number_state', isPageNumberState],
   ['page_setup', isPageSetup],
   ['doc_catalog', isDocCatalog],
@@ -678,6 +679,18 @@ describe('모양 계약', () => {
     }
   });
 
+  test('메모 달기와 달 수 없는 까닭', () => {
+    const memo = (find('edit_cmds.json') as any[]).find((c) => c.kind === 'AddMemo');
+    const { author: _, ...plain } = memo;
+    expect([isEditCmd(memo), isEditCmd(plain), 'time' in memo]).toEqual([true, true, false]);
+    for (const bad of [{ ...memo, time: 1 }, { ...memo, author: null }, { ...plain, text: 1 }, { ...memo, end: undefined }, { kind: 'AddMemo', at: memo.start, text: '글' }]) {
+      expect(isEditCmd(bad), JSON.stringify(bad)).toBe(false);
+    }
+    const states = find('memo_states.json') as any[];
+    expect(states.map((s) => s.noMemo)).toEqual(['place', 'locked', 'many', 'taken', 'format']);
+    for (const noMemo of [null, 'cell']) expect(isFormatState({ ...states[0], noMemo })).toBe(false);
+  });
+
   test('각주 넣기·지우기와 번호 뒤에 쓰기(N6)', async () => {
     const cmds = (find('edit_cmds.json') as { kind: string }[]).slice(35, 40) as any[];
     expect(cmds.map((c) => c.kind)).toEqual(['MakeNote', 'MakeNote', 'DropNote', 'DropNote', 'InsertTextAfter']);
@@ -714,7 +727,7 @@ describe('모양 계약', () => {
   });
 
   test('미주 넣기·지우기(M5 19절)', () => {
-    const cmds = (find('edit_cmds.json') as { kind: string }[]).slice(-4) as any[];
+    const cmds = (find('edit_cmds.json') as { kind: string }[]).filter((c) => c.kind.endsWith('Endnote')) as any[];
     expect(cmds.map((c) => [c.kind, c.after ?? c.control])).toEqual([['MakeEndnote', undefined], ['MakeEndnote', 2], ['DropEndnote', undefined], ['DropEndnote', 2]]);
     const [make, , drop] = cmds;
     for (const bad of [{ ...make, after: null }, { ...make, control: 1 }, { ...drop, control: '1' }, { ...drop, after: 1 }]) expect(isEditCmd(bad), JSON.stringify(bad)).toBe(false);

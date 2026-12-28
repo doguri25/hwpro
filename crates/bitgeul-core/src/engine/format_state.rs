@@ -368,6 +368,7 @@ impl DocEngine {
         let base = if self.editability.editable { self.ensure_base().ok() } else { None };
         let no_note = self.no_note(base.as_deref(), start);
         let no_endnote = self.no_endnote(base.as_deref(), start);
+        let no_memo = self.no_memo(base.as_deref(), start, end);
         let no_style = match &base {
             Some(b) => zone::caret_zone(&self.core, start).is_some() || within.iter().all(|p| self.style_locked(b, &p.pos)),
             None => true,
@@ -387,6 +388,7 @@ impl DocEngine {
             code,
             no_note,
             no_endnote,
+            no_memo,
             shade_run,
             pen_mark,
             no_style,

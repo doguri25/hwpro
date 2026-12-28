@@ -104,6 +104,7 @@ import type {
   DocMemos,
   LinkAt,
   Memo,
+  NoMemo,
   FormatState,
   PageSetup,
   MarginKind,
@@ -485,6 +486,8 @@ interface Unfolded {
 const withLeft = (r: EditResult, w: Work): EditResult => (w.leftOut.length > 0 ? { ...r, leftOut: w.leftOut } : r);
 
 interface Snapshot {
+  /** 메모 달기가 바꾼 목록. */
+  memos?: { before: Memo[]; after: Memo[] };
   before: string[];
   after: string[];
   picsBefore: FakePic[];
@@ -1545,6 +1548,43 @@ export class FakeBackend implements AppBackend {
     this.markPending(m);
     this.noteSource(m, 'typed');
     return beside(this.bump(e, m, caret), sides.after);
+  }
+
+  /** 고른 글에 메모를 달 수 없는 까닭(핵심부 `no_memo`). */
+  private noMemo(e: Entry, m: EditModel, start: TextPos, end: TextPos): { noMemo?: NoMemo } {
+    if (this.summary(e, true).format !== 'hwpx') return { noMemo: 'format' };
+    if (this.marginOf(m, start) || start.cell.length > 1) return { noMemo: 'place' };
+    if (start.para !== end.para || !samePath(start.cell, end.cell)) return { noMemo: 'many' };
+    if (m.viewOnly || this.locked.get(e.docId)?.has(start.para)) return { noMemo: 'locked' };
+    const over = (this.memosOf.get(e.docId) ?? []).some(
+      (x) => x.start && x.end && x.start.para === start.para && samePath(x.start.cell, start.cell) && start.offset < x.end.offset && x.start.offset < end.offset,
+    );
+    return over ? { noMemo: 'taken' } : {};
+  }
+
+  /** 메모 달기. 오류 코드는 핵심부 `before_memo`를 따른다. 글은 그대로라 되돌리기 기록에는 메모 목록만 다르다. */
+  private addMemo(e: Entry, m: EditModel, c: Extract<EditCmd, { kind: 'AddMemo' }>): EditResult {
+    const { start, end } = c;
+    if (start.para !== end.para || !samePath(start.cell, end.cell) || start.offset >= end.offset || c.text.trim() === '') throw fail('BAD_ARGS');
+    // 핵심부 `memo_make::precheck`: 줄 바꿈·탭이 아닌 제어 글자와 U+FFFC·FFFE·FFFF, 4,000자 초과는 받지 않는다.
+    if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\uFFFC\uFFFE\uFFFF]/.test(c.text) || [...c.text.trim()].length > 4000) throw fail('BAD_ARGS');
+    const { noMemo } = this.noMemo(e, m, start, end);
+    if (noMemo) throw fail(({ place: 'ZONE_UNSUPPORTED', many: 'BAD_ARGS', locked: 'PART_LOCKED', taken: 'NOT_EDITABLE', format: 'NOT_EDITABLE' } as const)[noMemo]);
+    const quote = start.cell.length === 0 ? this.textIn(m, start, end) : '';
+    const before = this.memosOf.get(e.docId) ?? [];
+    const after = [...before, { author: c.author ?? '', text: c.text, quote, start, end, page: 0 }];
+    this.clearCompose(m);
+    m.undo.push({
+      before: m.paragraphs, after: m.paragraphs, picsBefore: m.pics, picsAfter: m.pics, tablesBefore: m.tables, tablesAfter: m.tables,
+      shapesBefore: m.shapes, shapesAfter: m.shapes, pageBefore: m.page, pageAfter: m.page,
+      caretBefore: start, caretAfter: end, stay: false, memos: { before, after },
+    });
+    m.redo = [];
+    this.memosOf.set(e.docId, after);
+    this.markPending(m);
+    this.noteSource(m, 'typed');
+    // 핵심부처럼 커서를 두라고 한다(글은 옮기지 않았다).
+    return this.bump(e, m, end, null, 0, null, true);
   }
 
   /** 그 쪽에 걸린 것(감춘 것도). */
@@ -2789,6 +2829,9 @@ export class FakeBackend implements AppBackend {
       case 'PasteRich':
         // 머리말·꼬리말 자리의 것은 `docEdit`이 먼저 가른다. 여기까지 온 것은 본문 자리다. 서식까지 붙이기도 먼저 푼다.
         throw fail('BAD_POSITION');
+      case 'AddMemo':
+        // `editNow`가 먼저 가른다.
+        throw fail('BAD_ARGS');
       default:
         // 표 명령(M3e): 혼자 오고 값 검사는 `checkTableCmds`가 마쳤다.
         return this.applyTable(w, c, locks);
@@ -2978,6 +3021,7 @@ export class FakeBackend implements AppBackend {
       case 'DeleteRange':
         return { ...c.from, cell: [] };
       case 'ReplaceRange':
+      case 'AddMemo':
         return { ...c.start, cell: [] };
       case 'InsertPicture':
         return { ...c.at, cell: [] };
@@ -3140,6 +3184,11 @@ export class FakeBackend implements AppBackend {
       if (cmds.length > 1) throw fail('BAD_ARGS');
       return this.changeNote(e, m, note);
     }
+    const memo = cmds.find((c) => c.kind === 'AddMemo');
+    if (memo) {
+      if (cmds.length > 1) throw fail('BAD_ARGS');
+      return this.addMemo(e, m, memo);
+    }
     const rich = this.unfoldRich(cmds);
     if (rich) {
       const format: string | null = this.summary(e, true).format;
@@ -3253,6 +3302,7 @@ export class FakeBackend implements AppBackend {
       m.shapes = snap.shapesBefore;
       m.page = snap.pageBefore;
       if (snap.margins) m.margins = snap.margins.before;
+      if (snap.memos) this.memosOf.set(docId, snap.memos.before);
       const slid = snap.front ? this.restack(m, snap.front.before) : {};
       this.markPending(m);
       this.noteSource(m, 'typed');
@@ -3279,6 +3329,7 @@ export class FakeBackend implements AppBackend {
       m.shapes = snap.shapesAfter;
       m.page = snap.pageAfter;
       if (snap.margins) m.margins = snap.margins.after;
+      if (snap.memos) this.memosOf.set(docId, snap.memos.after);
       const slid = snap.front ? this.restack(m, snap.front.after) : {};
       this.markPending(m);
       this.noteSource(m, 'typed');
@@ -4053,14 +4104,15 @@ export class FakeBackend implements AppBackend {
       };
     }
     const shut = this.noStyle(e, m, start, end);
+    const memo = this.noMemo(e, m, start, end);
     const which = this.marginOf(m, start);
     if (which !== this.marginOf(m, end)) throw fail('BAD_POSITION');
     if (!which && this.cellAt(m.tables, start.para, start.cell)) {
       const locked = !!this.locked.get(docId)?.has(start.para) && !this.openCells.has(start.cell[start.cell.length - 1].cell);
       const at = start;
       const look = this.cellAt(m.tables, at.para, at.cell)?.look;
-      return this.docFormat(docId, at0(at.para, 0), at0(at.para, 0)).then(({ noNote: _, noEndnote: _end, ...f }) => ({
-        ...f, chars: { ...f.chars, ...look }, charsFirst: { ...f.charsFirst, ...look }, locked, ...this.noNotes(e, m, at), ...shut,
+      return this.docFormat(docId, at0(at.para, 0), at0(at.para, 0)).then(({ noNote: _, noEndnote: _end, noMemo: _memo, ...f }) => ({
+        ...f, chars: { ...f.chars, ...look }, charsFirst: { ...f.charsFirst, ...look }, locked, ...this.noNotes(e, m, at), ...shut, ...memo,
       }));
     }
     const z = which && m.margins![which]!;
@@ -4070,7 +4122,7 @@ export class FakeBackend implements AppBackend {
       // 표 칸(각주 시험): 글과 모양은 들고 있지 않아 처음 값으로 답한다.
       return {
         docId, revision: m.revision, chars: { ...DEFAULT_CHAR }, charsFirst: { ...DEFAULT_CHAR }, paras: { ...DEFAULT_PARA },
-        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: false, pageBreak: false, ...noNotes, ...shut,
+        parasFirst: { ...DEFAULT_PARA }, style: 0, locked: false, pageBreak: false, ...noNotes, ...shut, ...memo,
       };
     }
     if (z) [start, end] = [innerPos(start), innerPos(end)];
@@ -4127,6 +4179,7 @@ export class FakeBackend implements AppBackend {
       ...run,
       ...noNotes,
       ...shut,
+      ...memo,
     };
   }
 

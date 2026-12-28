@@ -18,6 +18,7 @@
 <script lang="ts">
   // 쪽 보기: 스크롤 상자 하나, 안에 전체 높이만큼의 자리. 보이는 쪽과 위아래 한 화면 여유분만 DOM에 두고,
   // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
+  import type { MemoAdd, MemoAsk, MemoTarget } from '../memo/memoSession.svelte';
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
   import type { Backend, Caret, CaretZone, CellSel, ErrorCode, MarginKind, PageBox, SelRect } from '../protocol';
@@ -861,6 +862,36 @@
     surface?.focusInput();
     dropPicks();
     return (await (act === 'make' ? editor?.makeNote(kind) : editor?.dropNote(kind))) ?? false;
+  }
+
+  /** 조합을 끝맺되 초점은 있던 곳(막대·카드의 글 칸)에 둔다. */
+  function commitHere(): void {
+    const at = document.activeElement;
+    surface?.commitComposition(true);
+    if (at instanceof HTMLElement && at !== document.body && document.activeElement !== at) at.focus({ preventScroll: true });
+  }
+
+  /**
+   * 메모를 단다(막대 `/메모 내용`, 메모 카드). 초점은 옮기지 않고(달았는지는 부른 쪽이 안다) 고른 것은 그대로다. 막대의 달기는
+   * 고른 칸이나 그림에는 하지 않는다.
+   */
+  export async function memo(text: string, author: string, target: MemoTarget): Promise<MemoAdd> {
+    if (mode === 'grid') return 'grid';
+    commitHere();
+    if (target === 'word' && (pickedCells() || pictures?.selected)) return 'pick';
+    return (await editor?.addMemo(text, author, target)) ?? 'failed';
+  }
+
+  /** 고른 글에 메모를 달 수 있나(`/메모`, 카드의 글이 바뀌었을 때). 고른 글이 없거나 편집할 수 없으면 null. */
+  export async function memoTarget(): Promise<MemoAsk | null> {
+    if (mode === 'grid' || pickedCells() || pictures?.selected) return null;
+    commitHere();
+    return (await editor?.memoTarget()) ?? null;
+  }
+
+  /** 막대의 Enter로 종이에 왔다: 곧바로 온 Enter 하나가 고른 글을 지우지 않게 한다. */
+  export function guardEnter(): void {
+    surface?.guardEnter();
   }
 
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */

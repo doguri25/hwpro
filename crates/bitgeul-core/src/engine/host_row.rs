@@ -20,6 +20,7 @@ use rhwp::DocumentCore;
 
 use super::band::{body_rows, common, slide, stand_in, Beside, Kept, Watched};
 use super::cell::{cell_paragraph, cell_paragraphs};
+use super::cell_frames::CellFrames;
 use super::deco;
 use super::edit::{rhwp_err, start_pos};
 use super::error::EngineError;
@@ -41,6 +42,8 @@ pub(crate) struct Before {
     stood: Vec<(u32, Vec<Stood>)>,
     /// 둘러싸기 그림이나 도형 옆 문단들의 줄(`band.rs`).
     bands: Vec<Beside>,
+    /// 글을 고칠 칸들의 줄(`cell_frames.rs`).
+    cells: CellFrames,
 }
 
 /// 문단의 첫 줄 자리와, 표를 따라 옮긴 적이 있는가(`stored_flow_shifted`: 그런 문단이 쪽 맨 앞에 오면 rhwp가 저장할 때 쪽 경계를 적는다).
@@ -54,6 +57,7 @@ fn stood(core: &DocumentCore, section: u32) -> Vec<Stood> {
 impl Before {
     pub(crate) fn of<'a>(core: &DocumentCore, map: JournalSnapshot, cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
         let bands = Beside::of(core, cmds.clone());
+        let cells = CellFrames::of(core, &map, cmds.clone());
         let mut rows: Vec<HostRow> = Vec::new();
         for pos in cmds.into_iter().map(host_pos) {
             if !rows.iter().rev().any(|r| r.holds(&pos)) {
@@ -64,7 +68,7 @@ impl Before {
         sections.sort_unstable();
         sections.dedup();
         let stood = sections.into_iter().map(|s| (s, stood(core, s))).collect();
-        Before { map, rows, stood, bands }
+        Before { map, rows, stood, bands, cells }
     }
 
     /// 이 요청이 시작할 때 이어 넣던 자리.
@@ -91,6 +95,9 @@ impl Before {
         // 번호는 되돌린 문서의 것이다.
         journal.recount.clear();
         journal.restore(&self.map);
+        if let Err(e) = self.cells.put(core) {
+            eprintln!("빛글: 칸의 줄 되돌리기 실패: {}", e.detail);
+        }
         let ready: Vec<Vec<Stood>> = self.stood.iter().map(|(s, _)| stood(core, *s)).collect();
         for row in &self.rows {
             if let Err(e) = row.put(core) {
@@ -120,7 +127,7 @@ impl Before {
 
 impl From<JournalSnapshot> for Before {
     fn from(map: JournalSnapshot) -> Before {
-        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new() }
+        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), cells: CellFrames::default() }
     }
 }
 
@@ -206,7 +213,8 @@ pub(super) struct Grown {
     last: u32,
 }
 
-/// 늘인 표의 열쇠: (구역, 원본 문단, 문단의 개체 수, 개체 번호). 문단에 개체가 끼면 번호가 밀리므로 수까지 본다.
+/// 늘인 표의 열쇠: (구역, 원본 문단, 그 문단에 글자처럼 놓인 표의 수, 그 가운데 몇째). 개체 번호로 적으면 같은 문단에 메모나 각주를 달 때 밀려,
+/// 늘인 표의 처음 높이를 잊는다. 표가 늘거나 줄면 차례를 믿을 수 없으므로 수까지 본다.
 pub(super) type GrownKey = (u32, u32, usize, usize);
 
 /// 편집 지도에서 표의 높이에 관한 것. 명령 하나를 하는 가운데에는 보지 않는다.
@@ -215,7 +223,7 @@ struct Ledger<'a>(Option<&'a mut EditJournal>);
 impl Ledger<'_> {
     fn key(&self, row: &HostRow, control: usize) -> Option<GrownKey> {
         match self.0.as_ref()?.origin(row.section, row.para, &[]) {
-            Origin::Orig { para, .. } => Some((row.section, para, row.controls, control)),
+            Origin::Orig { para, .. } => Some((row.section, para, row.tables.len(), row.tables.iter().position(|t| t.control == control)?)),
             _ => None,
         }
     }

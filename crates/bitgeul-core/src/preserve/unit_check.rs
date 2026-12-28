@@ -59,6 +59,15 @@
 //! 미주 번호(19절): 각주와 똑같이 보되 따로 센다. 번호를 되돌려 놓는 것은 다시 매겼다고 적은 종류의 칸뿐이므로, 미주만 넣은 구역에서 각주
 //! 번호가 달라지거나 그 거꾸로면 거절한다.
 //!
+//! 메모(hwpx만): 병합본의 필드를 받은 파일·R1의 것과 문서째 견준다(`check_fields`). 받은 파일에 없던 필드는 메모뿐이고, 새 메모는 ① 그
+//! 번호를 받은 파일의 어느 필드도 쓰지 않으며 병합본에 하나뿐이고 ② 끝 표지가 같은 문단에서 시작 뒤에 하나뿐이며 ③ 메모 번호가 명령의 것과
+//! 같고 다른 메모와 겹치지 않고 ④ 메모 글이 글 문단뿐이며 ⑤ R1의 같은 메모와 토큰이 같아야 한다. R1의 새 메모는 모두 병합본에 있어야 하고,
+//! 받은 메모는 R1에서도 없어졌을 때만 없어질 수 있다(번호가 u32가 아닌 메모를 받은 문서에서는 이것을 다시 연 뒤의 견줌이 본다). 읽는
+//! 코드는 이 파일에 따로 있다(병합의 `new_memo`를 부르지 않는다).
+//!
+//! 필드의 차례(hwpx만, `check_order`): 받은 파일에서 번호가 하나뿐이고 한 문단에서 시작이 끝보다 앞이던 필드(링크, 누름틀, 메모)는
+//! 병합본에서도 시작과 끝이 하나씩이고 시작이 앞이다. 통째로 없어지는 것은 된다. 받은 파일부터 겹치거나 뒤집힌 필드는 보지 않는다.
+//!
 //! 줄 배치(두 번째 바퀴 N3): O와 병합본의 본문 폭(용지 값에서 따로 셈)이 다르거나 편집 지도가 다시 접었다고 적은 구역에서는,
 //! 최상위 문단과 그 문단에 바로 달린 각주 문단마다 병합본의 줄 배치 = R1의 줄 배치여야 한다(없는 것까지. O에 없던 줄 배치는
 //! 병합본에도 없어도 되고, hwp의 R1에서 온 단위는 병합이 줄 배치를 뺄 수 있다). 다만 hwp에서 rhwp가 스스로 잰 줄(비트 31)은
@@ -1514,6 +1523,193 @@ fn hwpx_numbers(kind: NoteKind, x: &str) -> Option<(Counted, Vec<Range<usize>>)>
     Some((out, at))
 }
 
+// ---- hwpx 필드와 메모 ----
+
+/// 메모 글의 토큰으로 있어도 되는 요소(줄 배치는 토큰에 없다).
+const MEMO_TEXT: &[&str] = &["p", "run", "t", "tab", "lineBreak", "nbSpace", "fwSpace", "hyphen"];
+
+/// 필드 하나. `at`은 (구역, 단위), `para`는 품은 `p`를 연 토큰의 순번.
+struct Begin {
+    at: (u32, u32),
+    para: Option<usize>,
+    from: usize,
+    id: String,
+    /// 메모면 (메모 번호, 글이 글 문단뿐인가, 시작부터 닫기까지의 토큰).
+    memo: Option<(String, bool, Vec<Tok>)>,
+}
+
+/// 끝 표지 하나. `id`는 가리키는 필드의 번호, 나머지는 `Begin`과 같다.
+struct End {
+    at: (u32, u32),
+    para: Option<usize>,
+    from: usize,
+    id: String,
+}
+
+#[derive(Default)]
+struct Fields {
+    begins: Vec<Begin>,
+    ends: Vec<End>,
+    /// 번호마다의 필드 수(메모가 아닌 것, 메모).
+    counts: BTreeMap<String, [usize; 2]>,
+}
+
+impl Fields {
+    fn count(&self, id: &str, memo: bool) -> usize {
+        self.counts.get(id).map_or(0, |n| n[usize::from(memo)])
+    }
+
+    /// 어느 필드의 시작이나 끝이라도 이 번호를 쓰는가.
+    fn knows(&self, id: &str) -> bool {
+        self.counts.contains_key(id) || self.ends.iter().any(|e| e.id == id)
+    }
+
+    /// 구역 하나의 필드를 더한다. 단위로 나누지 못하거나 토큰을 읽지 못하면 `BROKEN`.
+    fn read(&mut self, section: usize, x: &str) -> Result<(), VerifyFailure> {
+        self.gather(section, x).ok_or(BROKEN)
+    }
+
+    fn gather(&mut self, section: usize, x: &str) -> Option<()> {
+        let marks = |x: &str| x.contains("fieldBegin") || x.contains("fieldEnd");
+        if !marks(x) {
+            return Some(());
+        }
+        let units = top_units(x, &para_prefix(&root_namespaces(x).ok()?).ok()?).ok()?;
+        for (u, unit) in units.into_iter().enumerate() {
+            let unit = x.get(unit)?;
+            if !marks(unit) {
+                continue;
+            }
+            let at = (u32::try_from(section).ok()?, u32::try_from(u).ok()?);
+            let t = hwpx_toks(unit, true)?;
+            let mut paras: Vec<usize> = Vec::new();
+            for (i, tok) in t.iter().enumerate() {
+                match tok {
+                    Tok::Open(n, _) if n == "p" => paras.push(i),
+                    Tok::Close(n) if n == "p" => drop(paras.pop()),
+                    Tok::Open(n, a) if n == "fieldEnd" => {
+                        self.ends.push(End { at, para: paras.last().copied(), from: i, id: tok_attr(a, "beginIDRef").to_string() });
+                    }
+                    Tok::Open(n, a) if n == "fieldBegin" => {
+                        let id = tok_attr(a, "id").to_string();
+                        let memo = if tok_attr(a, "type") == "MEMO" {
+                            let own = t.get(i..=tok_close(&t, i)?)?;
+                            let (number, plain) = read_memo(own)?;
+                            Some((number, plain, own.to_vec()))
+                        } else {
+                            None
+                        };
+                        self.counts.entry(id.clone()).or_default()[usize::from(memo.is_some())] += 1;
+                        self.begins.push(Begin { at, para: paras.last().copied(), from: i, id, memo });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+fn tok_attr<'t>(attrs: &'t [(String, String)], name: &str) -> &'t str {
+    attrs.iter().find(|(n, _)| n == name).map_or("", |(_, v)| v.as_str())
+}
+
+/// 연 토큰 `i`를 닫는 토큰의 순번.
+fn tok_close(t: &[Tok], i: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (k, tok) in t.iter().enumerate().skip(i) {
+        match tok {
+            Tok::Open(..) => depth += 1,
+            Tok::Close(_) => depth = depth.checked_sub(1)?,
+            Tok::Text(_) => {}
+        }
+        if depth == 0 {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// 메모 필드의 토큰들에서 (메모 번호, 글이 글 문단뿐인가). 명령의 번호가 다르거나 메모 명령이 아니면 거짓이다.
+fn read_memo(t: &[Tok]) -> Option<(String, bool)> {
+    let value = |name: &str| {
+        let mut found = t.windows(2).filter(|w| {
+            matches!(&w[0], Tok::Open(n, a) if matches!(n.as_str(), "integerParam" | "stringParam") && tok_attr(a, "name") == name)
+        });
+        match (found.next(), found.next()) {
+            (Some([_, Tok::Text(v)]), None) => v.trim().to_string(),
+            _ => String::new(),
+        }
+    };
+    let (number, command) = (value("Number"), value("Command"));
+    let parts: Vec<&str> = command.splitn(4, '/').collect();
+    let named = !number.is_empty() && parts.len() == 4 && parts[0] == "MEMO" && parts[2] == number;
+    let lists: Vec<usize> = (0..t.len()).filter(|&i| matches!(&t[i], Tok::Open(n, _) if n == "subList")).collect();
+    let [list] = lists[..] else { return Some((number, false)) };
+    let inner = t.get(list + 1..tok_close(t, list)?)?;
+    let paras = inner.iter().any(|k| matches!(k, Tok::Open(n, _) if n == "p"));
+    let plain = inner.iter().all(|k| !matches!(k, Tok::Open(n, _) if !MEMO_TEXT.contains(&n.as_str())));
+    Some((number, named && paras && plain))
+}
+
+/// 병합본(`x`)의 필드가 모듈 주석 "메모"를 지키는가. 어기면 그 자리의 `Outside`.
+fn check_fields(o: &Fields, x: &Fields, r: &Fields) -> Result<(), VerifyFailure> {
+    let out = |at: (u32, u32)| Err(VerifyFailure::Outside { section: at.0, unit: at.1 });
+    for b in &x.begins {
+        if x.count(&b.id, b.memo.is_some()) <= o.count(&b.id, b.memo.is_some()) {
+            continue;
+        }
+        let Some((number, plain, own)) = &b.memo else { return out(b.at) };
+        let ends: Vec<_> = x.ends.iter().filter(|e| e.id == b.id).collect();
+        let paired = matches!(ends[..], [e] if e.at == b.at && b.para.is_some() && e.para == b.para && e.from > b.from);
+        let alone = x.count(&b.id, false) + x.count(&b.id, true) == 1
+            && x.begins.iter().filter(|c| c.memo.as_ref().is_some_and(|m| m.0 == *number)).count() == 1;
+        let mut twins = r.begins.iter().filter(|c| c.id == b.id);
+        let same = matches!((twins.next(), twins.next()), (Some(Begin { memo: Some(m), .. }), None) if toks_eq(&m.2, own));
+        if o.knows(&b.id) || !paired || !alone || !plain || !same {
+            return out(b.at);
+        }
+    }
+    // R1의 새 메모가 빠졌거나, R1에 남은 받은 메모가 없어졌다. 받은 메모의 번호가 u32가 아니면 rhwp가 R1에 다른 번호로 적으므로, 그런
+    // 문서에서는 R1에만 있는 번호를 새 메모라고 하지 않는다(빠진 메모는 다시 연 뒤 `memo_walk`가 찾는다).
+    let odd = |b: &Begin| b.memo.is_some() && !b.id.parse::<u32>().is_ok_and(|n| n > 0 && n.to_string() == b.id);
+    let renamed = o.begins.iter().any(odd);
+    let need = |id: &str| match o.count(id, true) {
+        0 if renamed => 0,
+        n => r.count(id, true).min(n.max(1)),
+    };
+    let lost = |b: &&Begin| b.memo.is_some() && x.count(&b.id, true) < need(&b.id);
+    r.begins.iter().find(lost).map_or(Ok(()), |b| out(b.at))
+}
+
+/// 표지 하나의 자리: (구역·단위, 품은 `p`, 토큰의 순번).
+type Spot = ((u32, u32), Option<usize>, usize);
+
+/// 받은 필드의 시작과 끝이 병합본에서도 짝을 이루고 차례가 맞는가. 받은 파일에서 번호가 하나뿐이고 한 문단에서 시작이 끝보다 앞이던 필드만
+/// 본다: 병합본에 시작이나 끝이 남았으면 둘 다 하나씩이고 시작이 앞이어야 한다(문단이 나뉘어 다른 문단에서 끝나는 것은 된다). 번호가 겹치거나
+/// 처음부터 뒤집혀 온 필드는 보지 않는다. 어기면 그 자리의 `Outside`.
+fn check_order(o: &Fields, x: &Fields) -> Result<(), VerifyFailure> {
+    fn marks(f: &Fields) -> BTreeMap<&str, [Vec<Spot>; 2]> {
+        let mut out: BTreeMap<&str, [Vec<Spot>; 2]> = BTreeMap::new();
+        f.begins.iter().for_each(|b| out.entry(&b.id).or_default()[0].push((b.at, b.para, b.from)));
+        f.ends.iter().for_each(|e| out.entry(&e.id).or_default()[1].push((e.at, e.para, e.from)));
+        out
+    }
+    let now = marks(x);
+    for (id, [begins, ends]) in marks(o) {
+        let ([b], [e]) = (&begins[..], &ends[..]) else { continue };
+        if b.1.is_none() || (b.0, b.1) != (e.0, e.1) || b.2 > e.2 {
+            continue;
+        }
+        let Some([begins, ends]) = now.get(id) else { continue };
+        let fits = matches!((&begins[..], &ends[..]), ([b], [e]) if (b.0, b.2) < (e.0, e.2));
+        if let (false, Some(at)) = (fits, begins.iter().chain(ends).map(|s| s.0).min()) {
+            return Err(VerifyFailure::Outside { section: at.0, unit: at.1 });
+        }
+    }
+    Ok(())
+}
+
 struct HwpxUnits<'a> {
     /// R1 구역의 문단 접두어(기준 해시를 다시 잴 때).
     r_pfx: &'a str,
@@ -2030,16 +2226,25 @@ fn hwpx_sections(
         let first = value.map_or(Some(1), |(_, v)| x_head.get(v)?.parse().ok());
         check_numbers(kind, &all, first.ok_or(BROKEN)?, journal)?;
     }
+    let (mut of, mut xf, mut rf) = (Fields::default(), Fields::default(), Fields::default());
+    // 머리가 센 것보다 많은 구역은 병합이 손대지 않는다. 그 필드도 센다.
+    for (k, p) in o_paths.iter().enumerate().skip(base.sections.len()) {
+        of.read(k, &read_text(&mut oz, p).map_err(|_| BROKEN)?)?;
+        xf.read(k, &read_text(&mut xz, p).map_err(|_| BROKEN)?)?;
+    }
     for k in 0..base.sections.len() {
         let section = u32::try_from(k).map_err(|_| BROKEN)?;
         let st = VerifyFailure::Structure { section, unit: 0 };
         let (Some(op), Some(rp)) = (o_paths.get(k), r_paths.get(k)) else { return Err(st) };
         let ox = read_text(&mut oz, op).map_err(|_| st)?;
         let xx = read_text(&mut xz, op).map_err(|_| st)?;
+        let rx = read_text(&mut rz, rp).map_err(|_| st)?;
+        of.read(k, &ox)?;
+        xf.read(k, &xx)?;
+        rf.read(k, &rx)?;
         if ox == xx {
             continue;
         }
-        let rx = read_text(&mut rz, rp).map_err(|_| st)?;
         let pfx = |x: &str| root_namespaces(x).and_then(|n| para_prefix(&n)).map_err(|_| st);
         let (o_pfx, r_pfx) = (pfx(&ox)?, pfx(&rx)?);
         let uo = top_units(&ox, &o_pfx).map_err(|_| st)?;
@@ -2063,7 +2268,8 @@ fn hwpx_sections(
         let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
         check_section(&HwpxUnits { r_pfx: &r_pfx }, section, &sec, (hashes, locks), journal)?;
     }
-    Ok(())
+    check_fields(&of, &xf, &rf)?;
+    check_order(&of, &xf)
 }
 
 #[cfg(test)]
@@ -2185,6 +2391,73 @@ mod tests {
                 assert!(!judged([value, value, guide, x], form).1, "hwpx {form}: 병합본만 {what}");
             }
         }
+    }
+
+    /// 받은 필드가 이번에 지워졌어도, 그 번호(끝 표지만 쓰는 번호도)를 물려받은 메모는 새 메모가 아니다.
+    #[test]
+    fn a_new_memo_never_takes_a_received_number() {
+        let list = |paras: &str| {
+            let x = format!(r#"<hs:sec xmlns:hs="s" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">{paras}</hs:sec>"#);
+            let mut f = Fields::default();
+            f.read(0, &x).expect("읽기");
+            f
+        };
+        let memo = r#"<hp:p><hp:run><hp:ctrl><hp:fieldBegin id="7" type="MEMO"><hp:parameters cnt="2"><hp:stringParam name="Command">MEMO/65535/1/1/2//\;;</hp:stringParam><hp:integerParam name="Number">1</hp:integerParam></hp:parameters><hp:subList><hp:p><hp:run><hp:t>글</hp:t></hp:run></hp:p></hp:subList></hp:fieldBegin></hp:ctrl><hp:t>가</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7"/></hp:ctrl></hp:run></hp:p>"#;
+        let (now, r1) = (list(memo), list(memo));
+        let at = Err(VerifyFailure::Outside { section: 0, unit: 0 });
+        for (was, want) in [
+            ("<hp:p/>", Ok(())),
+            (r#"<hp:p><hp:ctrl><hp:fieldBegin id="7" type="HYPERLINK"/></hp:ctrl></hp:p>"#, at),
+            (r#"<hp:p><hp:ctrl><hp:fieldEnd beginIDRef="7"/></hp:ctrl></hp:p>"#, at),
+        ] {
+            assert_eq!(check_fields(&list(was), &now, &r1), want, "{was}");
+        }
+        // 끝 표지가 같은 단위의 다른 칸 문단에 있거나, 글이 R1의 것과 다르다.
+        let cells = |inner: &str| list(&format!("<hp:p><hp:run><hp:tbl><hp:subList>{inner}</hp:subList></hp:tbl></hp:run></hp:p>"));
+        let apart = memo.replace("<hp:t>가</hp:t>", "<hp:t>가</hp:t></hp:run></hp:p><hp:p><hp:run>");
+        assert_eq!(check_fields(&list("<hp:p/>"), &cells(memo), &cells(memo)), Ok(()));
+        assert_eq!(check_fields(&list("<hp:p/>"), &cells(&apart), &cells(&apart)), at);
+        assert_eq!(check_fields(&list("<hp:p/>"), &now, &list(&memo.replace("글", "말"))), at);
+    }
+
+    /// 받은 필드의 끝이 시작보다 먼저 적히거나, 한쪽만 남거나, 끝이 둘이면 거절한다. 통째로 지웠거나 문단이 나뉜 것은 된다. 받은 파일에서 번호가
+    /// 겹치거나 처음부터 뒤집혀 있던 필드는 보지 않는다.
+    #[test]
+    fn a_received_field_keeps_its_start_before_its_end() {
+        let list = |paras: &str| {
+            let x = format!(r#"<hs:sec xmlns:hs="s" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">{paras}</hs:sec>"#);
+            let mut f = Fields::default();
+            f.read(0, &x).expect("읽기");
+            f
+        };
+        let b = r#"<hp:ctrl><hp:fieldBegin id="7" type="HYPERLINK"/></hp:ctrl>"#;
+        let e = r#"<hp:ctrl><hp:fieldEnd beginIDRef="7"/></hp:ctrl>"#;
+        let p = |inner: &str| format!("<hp:p><hp:run>{inner}</hp:run></hp:p>");
+        let t = "<hp:t>글</hp:t>";
+        let sound = p(&format!("{b}{t}{e}"));
+        let (turned, twice) = (p(&format!("{t}{e}{b}")), p(&format!("{b}{t}{e}{t}{e}")));
+        let (begun, ended) = (p(&format!("{b}{t}")), p(&format!("{t}{e}")));
+        let bad = |unit| Err(VerifyFailure::Outside { section: 0, unit });
+        let front = p(t);
+        for (what, now, want) in [
+            ("그대로", sound.clone(), Ok(())),
+            ("뒤 문단에", format!("{front}{sound}"), Ok(())),
+            ("글을 모두 지움", p(&format!("{b}{e}")), Ok(())),
+            ("필드째 지움", front.clone(), Ok(())),
+            ("문단이 나뉨", format!("{begun}{ended}"), Ok(())),
+            ("뒤집힘", format!("{front}{turned}"), bad(1)),
+            ("문단이 뒤집힘", format!("{ended}{begun}"), bad(0)),
+            ("시작만", begun.clone(), bad(0)),
+            ("끝만", format!("{front}{ended}"), bad(1)),
+            ("끝이 둘", twice.clone(), bad(0)),
+        ] {
+            assert_eq!(check_order(&list(&sound), &list(&now)), want, "{what}");
+        }
+        // 받을 때부터 성하지 않던 필드.
+        for was in [turned.clone(), begun.clone(), ended, twice, format!("{sound}{sound}"), format!("{begun}{}", p(e))] {
+            assert_eq!(check_order(&list(&was), &list(&turned)), Ok(()), "{was}");
+        }
+        assert_eq!(check_order(&list(&front), &list(&turned)), Ok(()), "받은 파일에 없던 번호는 `check_fields`가 본다");
     }
 
     /// 거꾸로, 글이 든 누름틀의 비트 15가 0에서 1이 된 것도 받는다. 글이 안내문과 같아도 된다.

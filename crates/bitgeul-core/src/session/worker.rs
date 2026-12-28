@@ -29,7 +29,7 @@ use crate::fsio;
 use crate::history;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, DocFormat, Dropped, EditCmd, EditResult, Editability, ErrorCode, FindOptions, FindRange, FindRects,
-    DocCatalog, DocDues, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoEndnote, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
+    DocCatalog, DocDues, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoEndnote, NoMemo, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
     Selection, SlotAt, TextPos, ZoneInfo,
 };
 
@@ -808,10 +808,11 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 let r = e.format_state(&start, &end).map(|mut r| {
                     r.doc_id = id.to_string();
                     r.block = super::source::block_state(side.kind(), e, &start, &end);
-                    // 마크다운·odt는 원문에 각주와 미주를 적지 않는다.
+                    // 마크다운·odt는 원문에 각주와 미주, 메모를 적지 않는다.
                     if side.kind().format().is_some() {
                         r.no_note = Some(NoNote::Place);
                         r.no_endnote = Some(NoEndnote::Place);
+                        r.no_memo = Some(NoMemo::Format);
                     }
                     r
                 });

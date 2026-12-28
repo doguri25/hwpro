@@ -1203,6 +1203,63 @@ fn a_pressed_table_returns_to_its_height() {
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// 받을 때부터 눌려 있던 표를 늘린 뒤 같은 문단의 글에 메모나 각주를 달면 그 문단의 개체가 하나 늘고, 표 앞이면 표의 번호도 밀린다. 그래도
+/// 늘린 표의 처음 높이를 기억해, 도로 줄이면 받은 높이로 돌아온다.
+#[test]
+fn a_pressed_table_returns_to_its_height_after_a_note_beside_it() {
+    const TEXT: &str = "가나다라마바";
+    let find = |e: &DocEngine| e.core_for_test().document().sections[0].paragraphs[1].controls.iter().position(|c| matches!(c, Control::Table(_))).expect("표");
+    let looks = |e: &DocEngine| {
+        let paras = &e.core_for_test().document().sections[0].paragraphs;
+        let Control::Table(t) = &paras[1].controls[find(e)] else { panic!("표") };
+        let line = &paras[1].line_segs[0];
+        (t.common.height, line.vertical_pos, line.line_height, paras[2].line_segs[0].vertical_pos)
+    };
+    let mut wrong = Vec::new();
+    for x in [false, true] {
+        for (place, before) in [("표 앞", true), ("표 뒤", false)] {
+            let o = table_doc(x, |core| {
+                // 글과 한 줄에 놓이게 좁힌다.
+                let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+                t.cells.iter_mut().for_each(|c| c.width = c.width * 3 / 4);
+                t.common.width = t.common.width * 3 / 4;
+                t.raw_ctrl_data[12..16].copy_from_slice(&t.common.width.to_le_bytes());
+                core.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0)], 0, &"긴 글 ".repeat(22)).expect("칸 글");
+                core.insert_text_native(0, 1, 0, TEXT).expect("표 옆 글");
+                let p = &mut core.document_mut().sections[0].paragraphs[1];
+                let first = if before { 0 } else { 8 };
+                p.char_offsets = (first..).take(TEXT.chars().count()).collect();
+                let Control::Table(t) = &mut p.controls[0] else { panic!("표") };
+                t.cells.iter_mut().for_each(|c| c.height = 6206);
+                t.common.height = 12_412;
+                t.raw_ctrl_data[16..20].copy_from_slice(&12_412u32.to_le_bytes());
+            });
+            let memo = EditCmd::AddMemo { start: body(1, 1), end: body(1, 3), text: "메모".into(), author: String::new(), time: None };
+            let note = EditCmd::MakeNote { at: body(1, 2), after: None };
+            for (name, put) in [("메모", memo), ("각주", note)].into_iter().filter(|(name, _)| x || *name == "각주") {
+                let what = format!("hwpx={x} {place} {name}");
+                let mut e = open(&o);
+                let was = looks(&e);
+                e.apply(&[EditCmd::SplitParagraph { at: at(2, 0, 0) }], 0).expect("늘리기");
+                let grown = looks(&e);
+                assert!(grown.0 > was.0 + 1000, "{what}: 늘린 높이 {grown:?} (받은 {was:?})");
+                e.apply(&[put], 10_000).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                // 각주를 넣으면 rhwp가 그 문단의 줄을 다시 나누며 표를 세지 않는다. 여기서는 표의 높이만 본다.
+                let seen = |l: (u32, i32, i32, i32)| if name == "각주" { (l.0, 0, 0, 0) } else { l };
+                assert_eq!((find(&e), seen(looks(&e))), (usize::from(before), seen(grown)), "{what}: 단 뒤");
+                e.apply(&[EditCmd::JoinWithPrevious { at: cell_of(find(&e) as u32, 2, 1, 0) }], 20_000).expect("줄이기");
+                let (now, saved) = (looks(&e), looks(&open(&save(&mut e))));
+                if seen(now) != seen(was) || seen(saved) != seen(was) {
+                    wrong.push(format!("{what}: 받은 {was:?} 늘린 {grown:?} 줄인 {now:?} 저장본 {saved:?}"));
+                }
+                (0..3).for_each(|_| drop(e.undo(1_000_000).expect("되돌리기").expect("기록")));
+                assert!(looks(&e) == was && save(&mut e) == o, "{what}: 되돌린 저장본");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// 줄 높이가 글에 꼭 맞아 빈 자리가 없는 `rows`줄 표의 문서. 쪽 끝이 `free`만큼 비어 있다.
 fn tight_doc(hwpx: bool, rows: usize, caption: bool, free: i32) -> Vec<u8> {
     const CAPTION: i32 = 2000;

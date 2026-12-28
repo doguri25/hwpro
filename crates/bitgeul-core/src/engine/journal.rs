@@ -19,6 +19,7 @@ use super::format::Run;
 use super::host_row::{Grown, GrownKey, Watch};
 use super::page_fit::KeptHeights;
 use super::seam::Seam;
+use crate::preserve::Highest;
 use crate::protocol::{CellStep, TextPos};
 
 /// 칸 목록 하나(모두 원본 번호). `outer`는 이 목록을 품은 문단까지의 바깥 칸 길(단계의 `para`도 원본 번호),
@@ -109,6 +110,8 @@ pub struct EditJournal {
     pub(super) watch: Watch,
     /// 저장이 적힌 높이를 지키는 표를 가리는 것. 저장 기준을 만들 때 정하고 되돌리지 않는다.
     pub(super) kept_heights: KeptHeights,
+    /// 받은 파일의 가장 큰 필드 번호와 메모 번호(`memo_make.rs`의 `dress`). 이것도 저장 기준을 만들 때 정하고 되돌리지 않는다.
+    pub(super) highest: Highest,
     /// 자란 글에 맞추어 높이를 늘인 표들.
     pub(super) grown: BTreeMap<GrownKey, Grown>,
 }
@@ -487,6 +490,14 @@ impl JournalSnapshot {
 
     pub(super) fn seam(&self) -> Option<&Seam> {
         self.seam.as_deref()
+    }
+
+    /// 지금 최상위 문단 `para`의 칸들을 손댄 것으로 적어 둔 것이 없는가. 표의 짜임을 고치면 칸 목록 지도를 버리므로(`forget_cell_lists`)
+    /// 손댄 적이 없다는 뜻은 아니다.
+    pub(super) fn cells_unmapped(&self, section: u32, para: u32) -> bool {
+        let map = self.entries.iter().find(|(s, _)| *s == section).and_then(|(_, m)| m.as_ref());
+        let from = map.map_or(Some(para), |m| m.get(para as usize).copied().flatten());
+        !self.lists.iter().any(|(k, _)| k.section == section && Some(k.para) == from)
     }
 }
 

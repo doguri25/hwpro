@@ -271,6 +271,8 @@ fn verify_why(f: &VerifyFailure) -> String {
         VerifyFailure::NoteFormat { .. } => "NoteFormat",
         VerifyFailure::Boxes { .. } => "Boxes",
         VerifyFailure::Slots { .. } => "Slots",
+        VerifyFailure::Memos { .. } => "Memos",
+        VerifyFailure::Fields { .. } => "Fields",
     }
     .into()
 }

@@ -449,7 +449,7 @@ describe('runFeature', () => {
   test('/메모는 보기만 되는 문서에서도 목록을 열고, 메모가 없으면 종이로 돌아간다', async () => {
     const ready = { state: 'ready', pageCount: 1, editable: { editable: false, reason: 'DISTRIBUTION' }, save: { state: 'saved' }, originalKept: false, historyCount: 0 };
     const tab = { docId: 'd1', name: 'a.hwp', status: ready } as unknown as NonNullable<FeatureCtx['tab']>;
-    const memo = { shown: null as unknown, open: vi.fn(async () => true) };
+    const memo = { shown: null as unknown, open: vi.fn(async () => true), compose: vi.fn(), counts: {}, added: vi.fn(), hasKept: () => false };
     const { c } = ctx({ tab, memo });
     expect(await runFeature({ kind: 'memo', arg: '' }, c)).toBe(true);
     expect(memo.open).toHaveBeenCalledWith('d1');

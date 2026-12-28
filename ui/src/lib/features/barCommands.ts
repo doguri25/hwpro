@@ -27,6 +27,8 @@ import { READ_MS } from '../ai/aiSession.svelte';
 import { CHECK_TEXT } from '../check/checkText';
 import { MEMO_TEXT } from '../memo/memoText';
 import { BRIEF_TEXT } from '../brief/briefText';
+import { readMemoAuthor } from '../memo/memoAuthor';
+import type { MemoDraftAt } from '../memo/memoSession.svelte';
 import { SLOT_TEXT } from '../edit/slotText';
 import type DocView from '../view/DocView.svelte';
 
@@ -69,6 +71,14 @@ export interface MemoControl {
   readonly shown: unknown;
   /** 지금 문서의 메모를 읽어 목록을 띄운다. 메모가 없으면 알린다. */
   open(docId: DocId): Promise<boolean>;
+  /** 빈 글 칸의 카드를 연다. */
+  compose(docId: DocId, target: MemoDraftAt): void;
+  /** 문서를 열 때 센 메모 수. */
+  readonly counts: Readonly<Record<DocId, number>>;
+  /** `/메모 내용`으로 하나를 달았다. */
+  added(docId: DocId): void;
+  /** 그 문서에 적던 메모가 있나. */
+  hasKept(docId: DocId): boolean;
 }
 
 /** `FeatureLayer.svelte`가 내보내는 함수들. 기능 과제가 자기 카드를 여는 함수를 여기와 그 파일에 함께 더한다. */
@@ -127,6 +137,8 @@ export interface FeatureCtx {
   unmoved: () => boolean;
   /** 초점을 종이로 돌린다. */
   focusDoc: () => void;
+  /** 그 문서를 보고 있나(없으면 늘 보고 있다). */
+  viewing?: (docId: DocId) => boolean;
 }
 
 /** PDF·인쇄 카드가 쓸 것. 준비된 문서가 없으면 알림 한 줄을 내고 null. */
@@ -350,16 +362,59 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       return done;
     }
     case 'memo': {
-      // 읽기만 하므로 보기만 되는 문서에서도 된다. 목록이 뜨면 카드가 초점을 받는다.
       if (!ctx.memo) return false;
       if (!ctx.tab || ctx.tab.status.state !== 'ready') {
         ctx.say(MEMO_TEXT.noDoc);
         return false;
       }
+      const { editable = false, reason = null } = ctx.tab.status.editable ?? {};
+      const docId = ctx.tab.docId;
+      // `/메모 내용`: 카드 없이 바로 단다. 오른쪽 위 자리를 쓰지 않으므로 제안 카드가 떠 있어도 된다.
+      if (cmd.arg !== '') {
+        if (!docCaps(ctx.tab.format).addMemo) {
+          ctx.say(MEMO_TEXT.added.format, 5000);
+          return false;
+        }
+        if (!editable) {
+          ctx.say(reason ? NOT_EDITABLE_TEXT[reason] : '이 문서는 보기만 됩니다.', 5000);
+          return false;
+        }
+        const at = document.activeElement;
+        const sent = at instanceof HTMLInputElement ? at.value : '';
+        const done = (await ctx.view?.memo(cmd.arg, readMemoAuthor(), 'word')) ?? 'failed';
+        if (done === 'added') ctx.memo.added(docId);
+        const text = done === 'failed' ? '' : MEMO_TEXT.added[done];
+        // 그사이 다른 문서로 갔으면 못 한 일만 이름과 함께 말한다.
+        if (ctx.viewing && !ctx.viewing(docId)) {
+          if (done !== 'added' && text) ctx.missed?.(docId, text, 5000);
+        } else {
+          if (text) ctx.say(text, 5000);
+          // 초점과 막대의 글이 보낸 때 그대로일 때만 종이로 간다(Enter를 한 번 더 눌러도).
+          const still = document.activeElement === at && (!(at instanceof HTMLInputElement) || at.value === sent);
+          if (done === 'added' && still) ctx.focusDoc();
+        }
+        return done === 'added';
+      }
+      // 목록은 읽기만 하므로 보기만 되는 문서에서도 된다. 카드가 뜨면 초점을 받는다.
       if (!hasRoom(ctx)) return false;
-      const done = await ctx.memo.open(ctx.tab.docId);
+      const target = editable ? ((await ctx.view?.memoTarget()) ?? null) : null;
+      if (target && !('why' in target)) {
+        ctx.memo.compose(ctx.tab.docId, target);
+        ctx.layer?.makeRoom('memo');
+        return true;
+      }
+      // 고른 글에 달 수 없다. 이미 달렸거나 달지 못하는 형식이거나 볼 메모가 있으면 목록이고, 아니면 까닭을 말한다.
+      if (target && target.why !== 'taken' && target.why !== 'format' && !ctx.memo.counts[ctx.tab.docId]) {
+        ctx.say(MEMO_TEXT.added[target.why], 5000);
+        return false;
+      }
+      const done = await ctx.memo.open(docId);
       if (done && ctx.memo.shown) ctx.layer?.makeRoom('memo');
-      else if (done) ctx.focusDoc();
+      else if (done && target && 'why' in target) {
+        // 보일 목록도 없다: '메모가 없습니다' 대신 달 수 없는 까닭을 말한다.
+        ctx.say([MEMO_TEXT.added[target.why], ctx.memo.hasKept(docId) ? MEMO_TEXT.kept : ''].filter(Boolean).join(' '), 6000);
+        return false;
+      } else if (done) ctx.focusDoc();
       return done;
     }
     case 'brief':
@@ -369,7 +424,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         ctx.say(SLOT_TEXT.noDoc);
         return false;
       }
-      const { editable, reason } = ctx.tab.status.editable;
+      const { editable = false, reason = null } = ctx.tab.status.editable ?? {};
       if (!editable) {
         ctx.say(reason ? NOT_EDITABLE_TEXT[reason] : SLOT_TEXT.viewOnly, 5000);
         return false;

@@ -1,4 +1,4 @@
-//! 쪽 컨트롤(쪽 번호 위치, 머리말·꼬리말, 감추기, 새 번호)이 문단에 끼거나 빠지며, 또는 메모가 걸린 글을 빈 글로 바꿔 메모가 빠지며
+//! 쪽 컨트롤(쪽 번호 위치, 머리말·꼬리말, 감추기, 새 번호)이 문단에 끼거나 빠지며, 또는 메모를 달거나 메모가 걸린 글을 빈 글로 바꿔
 //! 같은 문단의 컨트롤 순번을 민 것(`EditResult.shifts`).
 //!
 //! 화면은 표·그림·각주와 그 안의 글 자리를 순번으로 가리킨다. 쪽 컨트롤은 구역 첫 문단의 맨 앞에 놓이므로, 그 문단에 달린 표의 순번이
@@ -30,7 +30,7 @@ pub(crate) struct Controls {
 /// 컨트롤을 넣거나 뺄 수 있는데 화면이 명령만으로는 그 자리를 모르는 것인가. 저마다 구역 하나만 건드린다.
 fn may_shift(cmd: &EditCmd) -> bool {
     match cmd {
-        EditCmd::SetPageNumber { .. } => true,
+        EditCmd::SetPageNumber { .. } | EditCmd::AddMemo { .. } => true,
         EditCmd::ReplaceRange { text, .. } => text.is_empty(),
         _ => zone_make::is_arrange(cmd),
     }

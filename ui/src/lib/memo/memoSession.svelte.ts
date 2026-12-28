@@ -1,6 +1,20 @@
-// 받은 문서의 메모 보기(`/메모`). 메모를 달거나 지우지 않는다. 문서 글을 콘솔에 찍지 않는다.
-import type { DocId, DocMemos, FindRange, FindRects, CaretAt, Memo, SelRect, TextPos } from '../protocol';
+// 메모 목록(`/메모`)과 달기 카드. 고치거나 지우지 않는다. 문서 글을 콘솔에 찍지 않는다.
+import type { DocId, DocMemos, FindRange, FindRects, CaretAt, Memo, NoMemo, SelRect, TextPos } from '../protocol';
+import type { TextRange } from './wordAt';
 import { MEMO_TEXT } from './memoText';
+
+/** 달기의 답: 달았거나, 고른 글이 없거나, 달 수 없는 까닭이거나, 너무 길거나, 모두 보기이거나, 실패(까닭은 편집 세션이 알린다). */
+export type MemoAdd = 'added' | 'pick' | NoMemo | 'long' | 'grid' | 'changed' | 'failed';
+/** 카드를 열 때 고른 자리. 뒤의 고침을 따라가며, 셈할 수 없게 됐으면(되돌리기 뒤 등) `at()`이 null이다. */
+export interface MemoPlace {
+  at(): TextRange | null;
+  release(): void;
+}
+/** 달기 카드의 자리와 그때 고른 글. `revision`은 그 자리를 읽은 때의 것이다. */
+export type MemoDraftAt = { place: MemoPlace; quote: string; revision: number };
+/** 달 자리: 고른 글(없으면 커서가 닿은 낱말), 또는 카드가 지키는 자리. */
+export type MemoTarget = 'word' | MemoDraftAt;
+export type MemoAsk = MemoDraftAt | { why: NoMemo };
 
 /** 이 세션이 쓰는 백엔드 몫. */
 export interface MemoBackend {
@@ -21,6 +35,14 @@ export interface MemoHost {
   reveal(rects: SelRect[]): void;
   /** 커서를 그 자리에 둔다. 보기만 되는 문서면 아무 일도 없다. */
   caretAt(pos: TextPos): void;
+  /** 그 문서에 메모를 단다. */
+  add(docId: DocId, text: string, target: MemoTarget): Promise<MemoAdd>;
+  /** 지금 고른 글을 달 자리로 묻는다. 고른 글이 없으면 null. */
+  target(docId: DocId): Promise<MemoAsk | null>;
+  /** 그 문서를 보고 있나. */
+  viewing(docId: DocId): boolean;
+  /** 보고 있지 않은 문서에서 못 한 일을 이름과 함께 알린다. */
+  missed(docId: DocId, text: string, ms?: number): void;
 }
 
 /** 목록을 띄운 채 문서를 고치면 이만큼 조용한 뒤에 다시 읽는다. */
@@ -30,6 +52,16 @@ export class MemoSession {
   /** 띄운 목록(메모가 하나 이상). 없으면 카드가 없다. */
   shown = $state.raw<DocMemos | null>(null);
   docId = $state<DocId | null>(null);
+  /** 띄운 달기 카드. */
+  draft = $state.raw<MemoDraftAt | null>(null);
+  /** 달기 카드에 적는 글. */
+  text = $state('');
+  /** 내린 카드에 적던 글(문서마다). Esc, 달기 성공, 문서 닫기로만 버린다. */
+  private kept = new Map<DocId, string>();
+  /** 달리는 중인 문서. 같은 문서의 겹친 달기만 막는다. */
+  private adding = new Set<DocId>();
+  /** 이때 전에 온 카드의 Enter 하나는 삼킨다: 되살린 글이나 바뀐 자리를 아직 보지 못했다. 0이면 없다. */
+  private holdUntil = 0;
   at = $state(0);
   /** 지금 메모가 걸린 글의 네모. */
   rects = $state.raw<SelRect[]>([]);
@@ -78,21 +110,130 @@ export class MemoSession {
     const ok = await this.read();
     if (my !== this.gen) return false;
     if (!ok) this.host.say(MEMO_TEXT.failed, 5000);
+    else if (this.kept.has(docId)) this.host.say(MEMO_TEXT.kept, 6000);
     else if (!this.shown) this.host.say(MEMO_TEXT.none, 4000);
     if (!this.shown) this.docId = null;
     else void this.look(true);
     return ok;
   }
 
+  /** 카드를 내린다. 적던 글은 문서에 남긴다. */
   close(): void {
+    if (this.draft && this.docId !== null) {
+      if (this.text.trim() === '') this.kept.delete(this.docId);
+      else this.kept.set(this.docId, this.text);
+      this.draft.place.release();
+    }
     this.gen++;
     this.looked++;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.shown = null;
     this.docId = null;
+    this.draft = null;
+    this.text = '';
     this.at = 0;
     this.rects = [];
+  }
+
+  /** 다른 카드에 자리를 내준다. 적던 글이 있으면 남았다고 알린다. */
+  yield(): void {
+    const docId = this.draft && this.text.trim() !== '' ? this.docId : null;
+    this.close();
+    if (docId !== null) this.host.say(MEMO_TEXT.kept, 6000);
+  }
+
+  /** Esc: 적던 글을 버리고 닫는다. */
+  discard(): void {
+    if (this.draft) this.text = '';
+    this.close();
+  }
+
+  /** 문서를 닫았다. */
+  drop(docId: DocId): void {
+    if (this.docId === docId) this.close();
+    this.kept.delete(docId);
+  }
+
+  /** 그 문서에 적던 메모가 있나. */
+  hasKept(docId: DocId): boolean {
+    return this.kept.has(docId) || (this.draft !== null && this.docId === docId && this.text.trim() !== '');
+  }
+
+  /** 메모를 하나 달았다. 센 수는 `/메모`가 달 수 없을 때 목록을 보일지 가른다. */
+  added(docId: DocId): void {
+    this.counts = { ...this.counts, [docId]: (this.counts[docId] ?? 0) + 1 };
+  }
+
+  /** 달기 카드를 연다. 달 글은 종이에 보인다. 같은 문서에 적던 글은 이어 적는다. */
+  compose(docId: DocId, at: MemoDraftAt): void {
+    this.close();
+    this.text = this.kept.get(docId) ?? '';
+    this.docId = docId;
+    this.draft = at;
+    if (this.text !== '') this.hold();
+    this.mark();
+  }
+
+  private hold(): void {
+    this.holdUntil = performance.now() + 500;
+  }
+
+  /** 카드에서 다른 글쇠를 치거나 글을 고치거나 눌렀다: 보고 있다. */
+  release(): void {
+    this.holdUntil = 0;
+  }
+
+  /** 카드가 가리키는 글을 종이에 보인다. */
+  private mark(): void {
+    const my = ++this.looked;
+    this.rects = [];
+    const [range, docId] = [this.draft?.place.at(), this.docId];
+    if (!range || docId === null) return;
+    void this.backend.docFindRects(docId, [range]).then(
+      (r) => {
+        if (my === this.looked) this.rects = r.rects[0] ?? [];
+      },
+      () => {},
+    );
+  }
+
+  /** 카드의 글을 단다. 달았고 그 카드가 그대로면 true(부른 쪽이 닫는다). 못 달았으면 까닭을 말하고 적은 글을 둔다. */
+  async submit(): Promise<boolean> {
+    const [draft, docId, text] = [this.draft, this.docId, this.text];
+    if (!draft || docId === null || this.adding.has(docId) || text.trim() === '') return false;
+    const held = performance.now() < this.holdUntil;
+    this.holdUntil = 0;
+    if (held) return false;
+    this.adding.add(docId);
+    const my = this.gen;
+    try {
+      let done = await this.host.add(docId, text, draft);
+      if (done === 'changed') {
+        // 카드의 글이 바뀌었다: 지금 고른 글을 보이고, 다음 Enter에 단다.
+        const next = await this.host.target(docId);
+        if (next && !('why' in next)) {
+          if (my !== this.gen) return next.place.release(), false;
+          this.draft?.place.release();
+          this.draft = next;
+          this.hold();
+          this.mark();
+        } else done = next ? next.why : 'pick';
+      }
+      if (done !== 'failed') {
+        if (this.host.viewing(docId)) this.host.say(MEMO_TEXT.added[done], 5000);
+        else if (done !== 'added') this.host.missed(docId, MEMO_TEXT.added[done], 5000);
+      }
+      if (done !== 'added') return false;
+      this.added(docId);
+      // 달리는 사이에 이어 친 글은 버리지 않는다(카드를 두거나, 내렸으면 남긴 글로 둔다).
+      if (my === this.gen || this.kept.get(docId) === text) this.kept.delete(docId);
+      if (my !== this.gen || this.text !== text) return false;
+      this.text = '';
+      return true;
+    } finally {
+      this.adding.delete(docId);
+    }
   }
 
   /** `i`번 메모로 옮기고 그 자리를 보인다. */
@@ -115,6 +256,10 @@ export class MemoSession {
 
   /** 문서가 바뀌었다: 조용해지면 자리를 다시 읽는다. */
   docChanged(docId: DocId, revision: number): void {
+    if (this.draft && docId === this.docId && revision !== this.draft.revision) {
+      this.draft = { ...this.draft, revision };
+      this.mark();
+    }
     if (!this.shown || docId !== this.docId || revision === this.shown.revision) return;
     this.rects = [];
     this.looked++;

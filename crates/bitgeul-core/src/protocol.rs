@@ -990,6 +990,35 @@ pub enum EditCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         control: Option<u32>,
     },
+    /// 한 문단 안 `[start, end)`의 글에 메모를 단다(hwpx만, 본문이나 본문 최상위 표의 칸). 혼자 온다. `text`는 앞뒤의 빈 줄을 떼고 1~4,000자,
+    /// 줄은 `\n`으로 나눈다. `author`는 비어도 된다. 달 수 없는 까닭은 `FormatState.no_memo`가 먼저 말한다.
+    #[serde(rename_all = "camelCase")]
+    AddMemo {
+        start: TextPos,
+        end: TextPos,
+        text: String,
+        #[serde(default)]
+        author: String,
+        /// 단 시각(유닉스 ms). 처음 실행할 때 엔진이 적어 다시 하기가 같은 메모를 만든다.
+        #[serde(skip)]
+        time: Option<u64>,
+    },
+}
+
+/// 고른 글에 메모를 달 수 없는 까닭(`FormatState.no_memo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoMemo {
+    /// 칸 안의 표, 글상자, 각주·미주, 머리말·꼬리말 안이다.
+    Place,
+    /// 그 문단이 통째로 열려 있지 않거나(보기만 하는 문서도) 메모를 끼울 자리를 알 수 없다.
+    Locked,
+    /// 문단 둘 이상을 골랐다.
+    Many,
+    /// 고른 글에 이미 메모가 있다.
+    Taken,
+    /// 아직 메모를 달지 못하는 형식이다.
+    Format,
 }
 
 /// 각주를 넣거나(본문이나 칸) 지울(각주 안) 수 없는 까닭(`FormatState.no_note`).
@@ -1316,6 +1345,9 @@ pub struct FormatState {
     /// `no_note`와 같은 물음을 미주에.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_endnote: Option<NoEndnote>,
+    /// 범위의 글에 메모를 달 수 없는 까닭. 달 수 있으면 json에 키가 없다. 커서뿐이면 그 자리만 보고 답한다(메모는 고른 글에 단다).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_memo: Option<NoMemo>,
     /// 커서가 형광펜(글자의 음영)을 칠한 글의 안(가장자리는 아니다)에 있으면 그 문단에서 같은 색으로 이어진 글자 `[처음, 끝)`. 없으면
     /// json에 키가 없다.
     #[serde(default, skip_serializing_if = "Option::is_none")]

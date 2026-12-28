@@ -166,6 +166,13 @@
     }
   }
 
+  /** 이때까지 온 첫 Enter는 고른 글이 있으면 삼킨다(`guardEnter`). 0이면 없다. */
+  let guardUntil = 0;
+  /** 막대의 Enter를 두 번 누른 둘째가 고른 글을 지우지 않게, 잠깐 동안 첫 Enter 하나를 지킨다. 다른 글쇠나 누르기가 오면 푼다. */
+  export function guardEnter(): void {
+    guardUntil = performance.now() + 500;
+  }
+
   /** 숨은 입력칸에 초점을 준다(맥락 도구에서 나올 때). */
   export function focusInput(): void {
     if (!hidden) ta?.focus({ preventScroll: true });
@@ -511,6 +518,18 @@
     if (heldOutside(e)) mine = null;
     else if (!repeats(e) && (byIme || HOLDS.has(e.key))) mine = blocked ? null : byIme ? 'ime' : e.key;
     if (blocked) return;
+    if (guardUntil !== 0) {
+      const until = guardUntil;
+      guardUntil = 0;
+      const bare = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+      if (e.key === 'Enter' && bare && !byIme && performance.now() < until && editor.hasSelection) {
+        // 삼킨 누름은 종이의 것이 아니다: 누르고 있는 되풀이도 버린다.
+        mine = null;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+    }
     const taken = !byIme && ime.held === '' && !!aside?.(e);
     if (taken) mine = null;
     // 입력기가 쥔 글쇠는 버리지 않는다(조합이 깨진다).
@@ -746,6 +765,7 @@
       // 오른쪽·가운데 단추는 글을 이어 칠 수 있게 초점만 둔다(커서와 고른 글은 그대로, 조합도 끊지 않는다). 맥의 Ctrl+누르기도 오른쪽 단추다.
       if (e.button !== 0 || (isMac && e.ctrlKey)) return void focusInput();
       // 조합 중이면 누르기 앞에 확정한다. 초점은 입력칸에 둔다.
+      guardUntil = 0;
       commitComposition(true, true);
       focusInput();
       const p = content(e, el);

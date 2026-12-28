@@ -57,7 +57,7 @@
     recent = null,
     onrecent,
   }: {
-    onfocusreturn?: () => void;
+    onfocusreturn?: (entered?: boolean) => void;
     /** 지금 종이에 곧바로 초점을 준다(글쇠를 듣는 도중이라 기다릴 수 없다). */
     onpaper?: () => void;
     /** 초점이 글을 치는 칸(막대나 종이)에 있다. */
@@ -154,7 +154,7 @@
   // ---- 제안 카드: 앞에 열린 것이 있으면 기다렸다가 뜬다(가려지거나 하던 일에서 초점을 가져가지 않게). 규칙은 cardFocus.ts에 있다. ----
   const aiHere = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
   const linkHere = $derived(!!link?.shown && link.shown.docId === activeDocId);
-  const memoHere = $derived(!!memo?.shown && memo.docId === activeDocId);
+  const memoHere = $derived(!!(memo?.shown || memo?.draft) && memo.docId === activeDocId);
   const briefHere = $derived(!!brief?.shown && brief.docId === activeDocId);
   const checkHere = $derived(!!check?.shown && check.docId === activeDocId);
   const listHere = $derived(listOpen && !!rec && !!recordings);
@@ -263,7 +263,9 @@
     print = null;
     been.delete(card);
     called++;
-    const close = { link: () => link?.close(), list: () => (listOpen = false), memo: () => memo?.close(), brief: () => brief?.close(), check: () => check?.close(), summary: () => {} };
+    // 떠 있는 메모 카드를 다시 불렀다: 카드가 새로 서지 않으므로 여기서 초점을 준다.
+    if (card === 'memo') memoView?.focus();
+    const close = { link: () => link?.close(), list: () => (listOpen = false), memo: () => memo?.yield(), brief: () => brief?.close(), check: () => check?.close(), summary: () => {} };
     for (const p of ['link', 'list', 'memo', 'brief', 'check', 'summary'] as const) {
       if (p === card) return;
       close[p]();
@@ -295,6 +297,7 @@
   const summaryShown = $derived(!!summary?.open && !covered);
 
   let listView = $state<ReturnType<typeof RecordingsCard>>();
+  let memoView = $state<ReturnType<typeof MemoCard>>();
   /** 목록이 떠 있으면 멈춘 녹음의 패널은 그리지 않는다(목록에서 고르면 다시 뜬다). 녹음 중이면 아래에 줄여 둔다. */
   const panelShown = $derived(!!rec?.open && !(listShown && rec.state === 'done' && !rec.denied));
 
@@ -400,7 +403,10 @@
   {/key}
 {/if}
 {#if memo && memoShown}
-  <MemoCard session={memo} back={been.has('memo')} onclose={() => { memo.close(); onfocusreturn?.(); }} />
+  <!-- 목록과 달기 카드는 서로 갈아 끼울 때 초점을 새로 받는다. -->
+  {#key !memo.draft}
+    <MemoCard bind:this={memoView} session={memo} back={been.has('memo')} onclose={(entered) => { memo.close(); onfocusreturn?.(entered); }} />
+  {/key}
 {/if}
 {#if brief && briefShown}
   <BriefCard bind:this={briefView} session={brief} back={been.has('brief')} onclose={() => { brief.close(); onfocusreturn?.(); }} />

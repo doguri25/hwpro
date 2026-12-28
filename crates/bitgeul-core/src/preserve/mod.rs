@@ -12,6 +12,7 @@ pub mod hwpx_header;
 mod inner_hwp;
 mod inner_hwpx;
 pub mod locks;
+mod new_memo;
 pub mod note_num;
 pub mod page_def;
 pub mod records;
@@ -21,6 +22,7 @@ pub(crate) mod slot_bit;
 pub mod tree;
 mod unit_check;
 mod unit_header;
+mod unpen;
 pub mod verify;
 
 use std::fmt;
@@ -31,6 +33,7 @@ use sha2::{Digest, Sha256};
 use crate::engine::journal::{EditJournal, NoteKind};
 use crate::protocol::CellStep;
 use note_num::NoteGates;
+pub(crate) use new_memo::Highest;
 use page_def::PageGate;
 use shape_use::OCounts;
 
@@ -41,7 +44,7 @@ pub(crate) use locks::UnitAt;
 pub use verify::{format_bad_refs, format_expect, format_walk, FormatExpect, picture_walk, project_rows, table_walk, text_walk, verify, CellMap, Side, TableMap, PictureHash, verify_bare_units, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
 pub(crate) use unit_check::received_sections;
 pub(crate) use verify::verify_with;
-pub use verify::{box_walk, break_walk, layout_expect, look_walk, note_bad_refs, note_format_walk, note_walk, open_core, page_walk, para_breaks, slot_walk, table_look_walk, CellLook, TableLook, LayoutExpect, PageLook, BREAK_COLUMN, BREAK_PAGE};
+pub use verify::{box_walk, break_walk, field_walk, layout_expect, look_pages, look_walk, memo_walk, note_bad_refs, note_format_walk, note_walk, open_core, page_walk, para_breaks, slot_walk, table_look_walk, CellLook, TableLook, LayoutExpect, PageLook, BREAK_COLUMN, BREAK_PAGE};
 
 /// 보존 병합의 원본 형식.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +92,8 @@ pub struct PreserveBase {
     pub pages: Vec<PageGate>,
     /// 구역마다 R0'의 각주·미주 번호와, 번호를 다시 매겨도 저장이 받는지(두 번째 바퀴 N6 ②, `note_num`).
     pub notes: Vec<NoteGates>,
+    /// 받은 파일의 가장 큰 필드 번호와 메모 번호. hwpx만 센다(hwp에는 메모를 달지 않는다).
+    pub(crate) highest: Highest,
 }
 
 impl fmt::Debug for PreserveBase {
@@ -136,7 +141,7 @@ impl PreserveBase {
             BaseFormat::Hwpx => hwpx::capture(&o, r0, model, opt).map(|c| (c, hwpx_header::font_addable(&o, r0))),
         }))
         .unwrap_or_else(|_| Err(PreserveError::Parse("기준 만들기 중 패닉".into())))?;
-        let (Captured { sections, docinfo_r0, locks, paras, pages, notes }, font_addable) = captured;
+        let (Captured { sections, docinfo_r0, locks, paras, pages, notes, highest }, font_addable) = captured;
         // hwpx는 떼지 않는다(`shape_use` 모듈 주석).
         let o_counts = match format {
             BaseFormat::Hwp => OCounts::from_hwp_docinfo(&docinfo_r0),
@@ -155,6 +160,7 @@ impl PreserveBase {
             o_counts,
             pages,
             notes,
+            highest,
         })
     }
 
@@ -222,6 +228,7 @@ pub(crate) struct Captured {
     pub paras: Vec<usize>,
     pub pages: Vec<PageGate>,
     pub notes: Vec<NoteGates>,
+    pub highest: Highest,
 }
 
 /// 손대지 않은 문단인데 줄 배치만 달라졌을 때.

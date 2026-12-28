@@ -27,6 +27,7 @@ use super::locks::{open_heads, open_notes, root_lock};
 use super::note_num::{self, HwpNotes, NoteGates};
 use super::page_def::{self, PageVals};
 use super::tree::{hwp_tree, Node};
+use super::new_memo::Highest;
 use super::{
     inner_hwp, CaptureOptions, Captured, InnerUnit, ModelShape, ParaShape, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions,
     UnitAt, UnitHash, UnitLock,
@@ -106,8 +107,15 @@ pub(crate) fn capture(
         return Err(perr(format!("구역 수: O {}, R0' {}", o_names.len(), names.len())));
     }
     let tags = line_seg_tags(&o);
-    let mut out =
-        Captured { sections: Vec::new(), docinfo_r0: docinfo, locks: Vec::new(), paras: Vec::new(), pages: Vec::new(), notes: Vec::new() };
+    let mut out = Captured {
+        sections: Vec::new(),
+        docinfo_r0: docinfo,
+        locks: Vec::new(),
+        paras: Vec::new(),
+        pages: Vec::new(),
+        notes: Vec::new(),
+        highest: Highest::default(),
+    };
     for (k, (name, o_name)) in names.iter().zip(&o_names).enumerate() {
         let b = plain(&s, name, comp)?;
         let ur = units(&parse_recs(&b)?);
