@@ -57,6 +57,9 @@
 //! 받은 메모는 R1에서도 없어졌을 때만 없어질 수 있다(번호가 u32가 아닌 메모를 받은 문서에서는 이것을 다시 연 뒤의 견줌이 본다). 읽는
 //! 코드는 이 파일에 따로 있다(병합의 `new_memo`를 부르지 않는다).
 //!
+//! 필드의 차례(hwpx만, `check_order`): 받은 파일에서 번호가 하나뿐이고 한 문단에서 시작이 끝보다 앞이던 필드(링크, 누름틀, 메모)는
+//! 병합본에서도 시작과 끝이 하나씩이고 시작이 앞이다. 통째로 없어지는 것은 된다. 받은 파일부터 겹치거나 뒤집힌 필드는 보지 않는다.
+//!
 //! 줄 배치(두 번째 바퀴 N3): O와 병합본의 본문 폭(용지 값에서 따로 셈)이 다르거나 편집 지도가 다시 접었다고 적은 구역에서는,
 //! 최상위 문단과 그 문단에 바로 달린 각주 문단마다 병합본의 줄 배치 = R1의 줄 배치여야 한다(없는 것까지. O에 없던 줄 배치는
 //! 병합본에도 없어도 되고, hwp의 R1에서 온 단위는 병합이 줄 배치를 뺄 수 있다). 다만 hwp에서 rhwp가 스스로 잰 줄(비트 31)은
@@ -1648,6 +1651,34 @@ fn check_fields(o: &Fields, x: &Fields, r: &Fields) -> Result<(), VerifyFailure>
     r.begins.iter().find(lost).map_or(Ok(()), |b| out(b.at))
 }
 
+/// 표지 하나의 자리: (구역·단위, 품은 `p`, 토큰의 순번).
+type Spot = ((u32, u32), Option<usize>, usize);
+
+/// 받은 필드의 시작과 끝이 병합본에서도 짝을 이루고 차례가 맞는가. 받은 파일에서 번호가 하나뿐이고 한 문단에서 시작이 끝보다 앞이던 필드만
+/// 본다: 병합본에 시작이나 끝이 남았으면 둘 다 하나씩이고 시작이 앞이어야 한다(문단이 나뉘어 다른 문단에서 끝나는 것은 된다). 번호가 겹치거나
+/// 처음부터 뒤집혀 온 필드는 보지 않는다. 어기면 그 자리의 `Outside`.
+fn check_order(o: &Fields, x: &Fields) -> Result<(), VerifyFailure> {
+    fn marks(f: &Fields) -> BTreeMap<&str, [Vec<Spot>; 2]> {
+        let mut out: BTreeMap<&str, [Vec<Spot>; 2]> = BTreeMap::new();
+        f.begins.iter().for_each(|b| out.entry(&b.id).or_default()[0].push((b.at, b.para, b.from)));
+        f.ends.iter().for_each(|e| out.entry(&e.id).or_default()[1].push((e.at, e.para, e.from)));
+        out
+    }
+    let now = marks(x);
+    for (id, [begins, ends]) in marks(o) {
+        let ([b], [e]) = (&begins[..], &ends[..]) else { continue };
+        if b.1.is_none() || (b.0, b.1) != (e.0, e.1) || b.2 > e.2 {
+            continue;
+        }
+        let Some([begins, ends]) = now.get(id) else { continue };
+        let fits = matches!((&begins[..], &ends[..]), ([b], [e]) if (b.0, b.2) < (e.0, e.2));
+        if let (false, Some(at)) = (fits, begins.iter().chain(ends).map(|s| s.0).min()) {
+            return Err(VerifyFailure::Outside { section: at.0, unit: at.1 });
+        }
+    }
+    Ok(())
+}
+
 struct HwpxUnits<'a> {
     /// R1 구역의 문단 접두어(기준 해시를 다시 잴 때).
     r_pfx: &'a str,
@@ -2063,7 +2094,8 @@ fn hwpx_sections(
         let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
         check_section(&HwpxUnits { r_pfx: &r_pfx }, section, &sec, (hashes, locks), journal)?;
     }
-    check_fields(&of, &xf, &rf)
+    check_fields(&of, &xf, &rf)?;
+    check_order(&of, &xf)
 }
 
 #[cfg(test)]
@@ -2212,6 +2244,46 @@ mod tests {
         assert_eq!(check_fields(&list("<hp:p/>"), &cells(memo), &cells(memo)), Ok(()));
         assert_eq!(check_fields(&list("<hp:p/>"), &cells(&apart), &cells(&apart)), at);
         assert_eq!(check_fields(&list("<hp:p/>"), &now, &list(&memo.replace("글", "말"))), at);
+    }
+
+    /// 받은 필드의 끝이 시작보다 먼저 적히거나, 한쪽만 남거나, 끝이 둘이면 거절한다. 통째로 지웠거나 문단이 나뉜 것은 된다. 받은 파일에서 번호가
+    /// 겹치거나 처음부터 뒤집혀 있던 필드는 보지 않는다.
+    #[test]
+    fn a_received_field_keeps_its_start_before_its_end() {
+        let list = |paras: &str| {
+            let x = format!(r#"<hs:sec xmlns:hs="s" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">{paras}</hs:sec>"#);
+            let mut f = Fields::default();
+            f.read(0, &x).expect("읽기");
+            f
+        };
+        let b = r#"<hp:ctrl><hp:fieldBegin id="7" type="HYPERLINK"/></hp:ctrl>"#;
+        let e = r#"<hp:ctrl><hp:fieldEnd beginIDRef="7"/></hp:ctrl>"#;
+        let p = |inner: &str| format!("<hp:p><hp:run>{inner}</hp:run></hp:p>");
+        let t = "<hp:t>글</hp:t>";
+        let sound = p(&format!("{b}{t}{e}"));
+        let (turned, twice) = (p(&format!("{t}{e}{b}")), p(&format!("{b}{t}{e}{t}{e}")));
+        let (begun, ended) = (p(&format!("{b}{t}")), p(&format!("{t}{e}")));
+        let bad = |unit| Err(VerifyFailure::Outside { section: 0, unit });
+        let front = p(t);
+        for (what, now, want) in [
+            ("그대로", sound.clone(), Ok(())),
+            ("뒤 문단에", format!("{front}{sound}"), Ok(())),
+            ("글을 모두 지움", p(&format!("{b}{e}")), Ok(())),
+            ("필드째 지움", front.clone(), Ok(())),
+            ("문단이 나뉨", format!("{begun}{ended}"), Ok(())),
+            ("뒤집힘", format!("{front}{turned}"), bad(1)),
+            ("문단이 뒤집힘", format!("{ended}{begun}"), bad(0)),
+            ("시작만", begun.clone(), bad(0)),
+            ("끝만", format!("{front}{ended}"), bad(1)),
+            ("끝이 둘", twice.clone(), bad(0)),
+        ] {
+            assert_eq!(check_order(&list(&sound), &list(&now)), want, "{what}");
+        }
+        // 받을 때부터 성하지 않던 필드.
+        for was in [turned.clone(), begun.clone(), ended, twice, format!("{sound}{sound}"), format!("{begun}{}", p(e))] {
+            assert_eq!(check_order(&list(&was), &list(&turned)), Ok(()), "{was}");
+        }
+        assert_eq!(check_order(&list(&front), &list(&turned)), Ok(()), "받은 파일에 없던 번호는 `check_fields`가 본다");
     }
 
     /// 거꾸로, 글이 든 누름틀의 비트 15가 0에서 1이 된 것도 받는다. 글이 안내문과 같아도 된다.

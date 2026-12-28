@@ -315,6 +315,31 @@ fn a_paragraph_whose_guide_was_taken_before_the_pen_stays_locked() {
     assert_eq!(units(&save(&mut e).expect("저장"))[0], units(&o)[0]);
 }
 
+/// 알려진 한계: 형광펜보다 앞의 채운 누름틀을 비우면 저장본에는 안내문이 적히고, 다시 열 때 rhwp가 그것을 걷으며 형광펜의 자리를 두고 간다.
+/// 그 문단에 다른 필드가 뒤에 있으면 자리를 바로잡을 수 없어 저장이 거절된다(조용히 저장되지 않는다). 값을 다시 채우거나 되돌리면 저장된다.
+#[test]
+fn emptying_a_slot_before_a_pen_is_refused_when_a_field_follows() {
+    for (link, want) in [(true, Some("Fields")), (false, None)] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().expect("빈 문서");
+        doc.insert_text_native(0, 0, 0, "이름 과 칠한 낱말 뒤의 링크").expect("글");
+        if link {
+            doc.insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 14, 16, "https://example.com").expect("링크");
+        }
+        put_slot(&mut doc, &at(0, 3), GUIDE, "홍길동");
+        let o = penned(&doc.export_hwpx_native().expect("내보내기"), PEN);
+        let mut e = open(&o);
+        e.apply(&[EditCmd::DeleteRange { from: at(0, 3), to: at(0, 6) }], NOW).expect("비우기");
+        let got = save(&mut e).err();
+        assert_eq!(got.is_some(), want.is_some(), "{got:?}");
+        assert!(got.is_none_or(|x| x.contains(want.expect("까닭"))));
+        e.apply(&[EditCmd::InsertText { at: at(0, 3), text: "성춘향".into() }], NOW).expect("채우기");
+        save(&mut e).expect("저장");
+        while e.undo(NOW).expect("되돌리기").is_some() {}
+        assert!(save(&mut e).expect("저장") == o);
+    }
+}
+
 /// 필드 뒤에 글이 이어져도 문단이 열리고, 링크를 누르는 자리가 링크 글이다.
 #[test]
 fn a_paragraph_with_text_after_the_field_is_open() {
