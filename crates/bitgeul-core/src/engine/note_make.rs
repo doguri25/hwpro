@@ -305,15 +305,31 @@ pub(super) fn reach(core: &DocumentCore, kind: NoteKind, s: u32) -> Vec<u32> {
     std::iter::once(s).chain(rest.take_while(|n| numbering(core, kind, *n as usize) == Some(FootnoteNumbering::Continue))).collect()
 }
 
-/// 구역 `s`의 번호들(문서 차례).
-pub(super) fn numbers(core: &DocumentCore, kind: NoteKind, s: u32) -> Vec<u16> {
+/// 세는 것 하나: 각주(미주)의 번호나, 새 번호로 시작하라는 값.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Mark {
+    Note(Option<u16>),
+    Restart(u16),
+}
+
+/// 구역 `s`에서 세는 것들(문서 차례).
+pub(super) fn marks(core: &DocumentCore, kind: NoteKind, s: u32) -> Vec<Mark> {
     let mut out = Vec::new();
     each(core, kind, s as usize, &mut |x| {
-        if let Seen::Note(_, c) = x {
-            out.extend(number_of(c));
-        }
+        out.push(match x {
+            Seen::Note(_, c) => Mark::Note(number_of(c)),
+            Seen::Restart(n) => Mark::Restart(n),
+        });
     });
     out
+}
+
+/// 컨트롤이 각주나 미주의 새 번호이거나, 우리가 세는 곳(표 칸, 글상자)에 그것을 품었는가.
+pub(super) fn restarts(c: &Control) -> bool {
+    match c {
+        Control::NewNumber(n) => matches!(n.number_type, AutoNumberType::Footnote | AutoNumberType::Endnote),
+        _ => inside(c).into_iter().flatten().flat_map(|p| &p.controls).any(restarts),
+    }
 }
 
 /// 구역 `s`의 마지막 번호.

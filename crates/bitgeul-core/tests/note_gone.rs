@@ -11,7 +11,7 @@ use bitgeul_core::engine::{DocEngine, NoteKind, UndoView};
 use bitgeul_core::preserve::text_walk;
 use bitgeul_core::protocol::{CellAt, CellRange, CellStep, EditCmd, EditResult, ErrorCode, TableRef, TextPos};
 use bitgeul_core::testkit::{cell_note_fixture, edit_fixture, inline_table, lock_paras, EditFixture};
-use rhwp::model::control::Control;
+use rhwp::model::control::{AutoNumberType, Control, NewNumber};
 use rhwp::model::footnote::{FootnoteNumbering, FootnoteShape};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
@@ -80,6 +80,39 @@ fn numbered(core: &mut DocumentCore, kind: NoteKind, s: usize, how: FootnoteNumb
             }
         }
     }
+}
+
+/// 첫 구역의 주(표 칸과 글상자 속까지, 문서 차례)마다 번호를 적는다.
+fn written(core: &mut DocumentCore, kind: NoteKind, numbers: &[u16]) {
+    fn walk(paras: &mut [Paragraph], kind: NoteKind, next: &mut dyn FnMut() -> u16) {
+        for c in paras.iter_mut().flat_map(|p| &mut p.controls) {
+            if let Some((number, paras)) = note_of(c, kind) {
+                *number = next();
+                for c in paras.iter_mut().flat_map(|p| &mut p.controls) {
+                    if let Control::AutoNumber(a) = c {
+                        (a.number, a.assigned_number) = (*number, *number);
+                    }
+                }
+                continue;
+            }
+            match c {
+                Control::Table(t) => t.cells.iter_mut().for_each(|c| walk(&mut c.paragraphs, kind, next)),
+                Control::Shape(s) => walk(&mut s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자").paragraphs, kind, next),
+                _ => {}
+            }
+        }
+    }
+    let mut left = numbers.iter().copied();
+    walk(&mut core.document_mut().sections[0].paragraphs, kind, &mut || left.next().expect("번호"));
+    assert_eq!(left.next(), None, "번호의 수");
+}
+
+/// 문단의 첫 주를 그 종류의 새 번호 7로 바꾼다.
+fn start_again(p: &mut Paragraph, kind: NoteKind) {
+    let number_type = if kind == NoteKind::Foot { AutoNumberType::Footnote } else { AutoNumberType::Endnote };
+    let c = p.controls.iter().position(|c| matches!(c, Control::Footnote(_) | Control::Endnote(_))).expect("주");
+    p.controls[c] = Control::NewNumber(NewNumber { number_type, number: 7 });
+    p.control_mask = (p.control_mask & !(1 << 0x11)) | 1 << 0x15;
 }
 
 fn three_with(hwpx: bool, kind: NoteKind, f: impl FnOnce(&mut DocumentCore)) -> Vec<u8> {
@@ -304,6 +337,57 @@ fn a_document_saved_after_a_cut_still_takes_notes() {
     }
 }
 
+/// 새 번호로 시작하는 컨트롤만 든 문단을 지우면 뒤 번호가 앞에서 이어진다. 주를 먼저 하나 지웠든 아니든 저장된다.
+#[test]
+fn numbers_run_on_behind_a_deleted_new_number() {
+    for (hwpx, kind) in EVERY {
+        for first in [false, true] {
+            let what = format!("hwpx={hwpx} {kind:?} 지우고={first}");
+            let o = three_with(hwpx, kind, |core| {
+                note(core, kind, 0, 5, "");
+                start_again(&mut core.document_mut().sections[0].paragraphs[5], kind);
+                written(core, kind, &[1, 2, 7]);
+            });
+            let mut e = open(&o);
+            let (at, want): (_, &[(u16, &str)]) = if first {
+                cuts(&mut e, &[cut(body(1, 1), body(3, 1))], &[(1, "가운데"), (7, "뒤")], &what);
+                (2, &[(1, "가운데"), (2, "뒤")])
+            } else {
+                (4, &[(1, "앞"), (2, "가운데"), (3, "뒤")])
+            };
+            cuts(&mut e, &[cut(body(at, 1), body(at + 2, 1))], want, &format!("{what} 새 번호"));
+            let saved = save(&mut e, &what);
+            let mut back = open(&saved);
+            let state = back.format_state(&body(0, 1), &body(0, 1)).expect("묻기");
+            assert_eq!((state.no_note, state.no_endnote), (None, None), "{what}: 다시 연 문서");
+            all_back(&mut e, &o, &what);
+        }
+    }
+}
+
+/// 새 번호가 표 칸에 있어도, 그 표가 통째로 사라져도 같다.
+#[test]
+fn numbers_run_on_behind_a_new_number_in_a_cell() {
+    for hwpx in [false, true] {
+        let mut core = DocumentCore::from_bytes(&cell_note_fixture(hwpx, false)).expect("열기");
+        let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+        start_again(&mut t.cells[1].paragraphs[0], NoteKind::Foot);
+        written(&mut core, NoteKind::Foot, &[1, 2, 7, 8]);
+        let o = export(core, hwpx);
+        let long = "주 첫째/주 둘째/주 셋째";
+        let cases: [Case; 2] = [
+            ("칸의 문단", around(1), vec![(1, "앞 각주"), (2, "안 각주"), (3, long), (4, "뒤 각주")]),
+            ("표", vec![EditCmd::TableDelete { table: table() }], vec![(1, "앞 각주"), (2, "뒤 각주")]),
+        ];
+        for (name, cmds, want) in cases {
+            let what = format!("hwpx={hwpx} {name}");
+            let mut e = open(&o);
+            cuts(&mut e, &cmds, &want, &what);
+            all_back(&mut e, &o, &what);
+        }
+    }
+}
+
 /// 손댈 수 없는 뒤 문단의 번호도 당겨진다.
 #[test]
 fn a_locked_paragraph_behind_is_pulled() {
@@ -384,19 +468,20 @@ fn table() -> TableRef {
     TableRef { section: 0, para: 1, cell: vec![], control: 0 }
 }
 
+/// 칸 `c`의 문단을 앞뒤로 나누어 각주가 든 문단을 가운데에 두고 걸쳐 지운다.
+fn around(c: u32) -> Vec<EditCmd> {
+    vec![EditCmd::SplitParagraph { at: cell(c, 0, 0) }, EditCmd::SplitParagraph { at: cell(c, 1, 2) }, cut(cell(c, 0, 0), cell(c, 2, 0))]
+}
+
 /// 칸의 문단, 줄, 칸, 표를 지우거나 칸을 합쳐도 번호가 이어진다. 각주는 앞 1, 안쪽 표 2, 둘째 칸 3, 넷째 칸 4, 뒤 5다.
 #[test]
 fn numbers_close_up_around_a_table() {
     let long = "주 첫째/주 둘째/주 셋째";
     let row = |top, bottom| EditCmd::TableDeleteRows { table: table(), top, bottom };
     let left = CellRange { top: 0, left: 0, bottom: 1, right: 0 };
-    // 칸의 각주가 든 문단을 가운데에 두고 걸쳐 지운다.
-    let inside = |c| {
-        vec![EditCmd::SplitParagraph { at: cell(c, 0, 0) }, EditCmd::SplitParagraph { at: cell(c, 1, 2) }, cut(cell(c, 0, 0), cell(c, 2, 0))]
-    };
     let cases: [Case; 7] = [
-        ("앞 칸의 문단", inside(1), vec![(1, "앞 각주"), (2, "안 각주"), (3, long), (4, "뒤 각주")]),
-        ("뒤 칸의 문단", inside(3), vec![(1, "앞 각주"), (2, "안 각주"), (3, "둘째 칸 각주"), (4, "뒤 각주")]),
+        ("앞 칸의 문단", around(1), vec![(1, "앞 각주"), (2, "안 각주"), (3, long), (4, "뒤 각주")]),
+        ("뒤 칸의 문단", around(3), vec![(1, "앞 각주"), (2, "안 각주"), (3, "둘째 칸 각주"), (4, "뒤 각주")]),
         ("첫 줄", vec![row(0, 0)], vec![(1, "앞 각주"), (2, long), (3, "뒤 각주")]),
         ("둘째 칸", vec![EditCmd::TableDeleteCols { table: table(), left: 1, right: 1 }], vec![(1, "앞 각주"), (2, "안 각주"), (3, "뒤 각주")]),
         ("표", vec![EditCmd::TableDelete { table: table() }], vec![(1, "앞 각주"), (2, "뒤 각주")]),
@@ -476,25 +561,7 @@ fn numbers_close_up_behind_a_deleted_text_box() {
             text.char_count += 8;
             text.control_mask |= 1 << 0x11;
             text.char_offsets = vec![0, 9];
-            // 글상자의 것까지 문서 차례로 다시 센다.
-            let mut n = 0;
-            fn count(paras: &mut [Paragraph], n: &mut u16) {
-                for c in paras.iter_mut().flat_map(|p| &mut p.controls) {
-                    if let Control::Shape(s) = c {
-                        count(&mut s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자").paragraphs, n);
-                    } else if let Some((number, paras)) = note_of(c, NoteKind::Foot) {
-                        *n += 1;
-                        *number = *n;
-                        for c in paras.iter_mut().flat_map(|p| &mut p.controls) {
-                            if let Control::AutoNumber(a) = c {
-                                (a.number, a.assigned_number) = (*n, *n);
-                            }
-                        }
-                    }
-                }
-            }
-            count(&mut core.document_mut().sections[0].paragraphs, &mut n);
-            assert_eq!(n, 4);
+            written(core, NoteKind::Foot, &[1, 2, 3, 4]);
         });
         let mut e = open(&o);
         assert_eq!(numbers(&e), [1, 2, 3, 4], "{what}");

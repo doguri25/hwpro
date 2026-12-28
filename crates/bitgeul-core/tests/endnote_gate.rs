@@ -13,6 +13,7 @@
 //!   번호, 다른 문단의 바이트(미주 번호 말고), 다시 연 화면, 되돌린 바이트를 본다. `endnote_makes_new`는 미주가 없던 문서에 하나를 넣는다.
 //! - `note_cuts`: 각주나 미주가 든 본문 문단을 앞뒤 문단에 걸쳐 지우고, 그것이 든 표와 그 표의 줄을 지운다. 그대로 한 것과 먼저 하나를 넣고 한 것마다
 //!   명령의 답과 저장, 저장본을 다시 열었을 때 번호가 우리 셈과 같은가, 되돌린 바이트를 본다(M5 20절). 한 줄에 하나씩(`CASE`) 찍어 두 판을 견준다.
+//!   `note_restart_cuts`는 각주나 미주의 새 번호만 든 본문 문단으로 같은 일을 한다.
 //! - `endnote_times`(release로): 글자 하나에 걸리는 시간. 본문에 글자를 넣는 시간과 견준다.
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 통과), `BITGEUL_CORPUS_PICK`(`hwp:3,hwpx:*`), `BITGEUL_CORPUS_SHARD`(`k/n`),
@@ -1857,16 +1858,26 @@ fn endnote_makes_new() {
 
 // ---- 걸쳐 지우기 ----
 
-/// 컨트롤이 각주(`end`면 미주)이거나 표 칸·글상자에 품었는가.
-fn holds(c: &Control, end: bool) -> bool {
-    let any = |v: &[Paragraph]| v.iter().flat_map(|p| &p.controls).any(|c| holds(c, end));
+/// 컨트롤이나 그것이 품은 것(표 칸, 글상자)에 `f`인 것이 있는가.
+fn within(c: &Control, f: &dyn Fn(&Control) -> bool) -> bool {
+    let any = |v: &[Paragraph]| v.iter().flat_map(|p| &p.controls).any(|c| within(c, f));
     match c {
-        Control::Footnote(_) => !end,
-        Control::Endnote(_) => end,
+        c if f(c) => true,
         Control::Table(t) => t.cells.iter().any(|c| any(&c.paragraphs)),
         Control::Shape(s) => s.drawing().and_then(|d| d.text_box.as_ref()).is_some_and(|t| any(&t.paragraphs)),
         _ => false,
     }
+}
+
+/// 컨트롤이 각주(`end`면 미주)이거나 표 칸·글상자에 품었는가.
+fn holds(c: &Control, end: bool) -> bool {
+    within(c, &|c| matches!((c, end), (Control::Footnote(_), false) | (Control::Endnote(_), true)))
+}
+
+/// 컨트롤이 각주(`end`면 미주)의 새 번호이거나 표 칸·글상자에 품었는가.
+fn restarts(c: &Control, end: bool) -> bool {
+    let kind = if end { AutoNumberType::Endnote } else { AutoNumberType::Footnote };
+    within(c, &|c| matches!(c, Control::NewNumber(n) if n.number_type == kind))
 }
 
 /// 본문에 각주나 미주가 있는가.
@@ -1877,6 +1888,16 @@ fn has_notes(body: &[u8]) -> bool {
     parse_recs(body).is_ok_and(|v| v.iter().any(|r| r.tag == TAG_CTRL_HEADER && [b"  nf", b"  ne"].iter().any(|k| body[r.body..r.end].starts_with(*k))))
 }
 
+/// 본문에 각주나 미주의 새 번호가 있는가.
+fn has_restarts(body: &[u8]) -> bool {
+    if let Ok(x) = std::str::from_utf8(body) {
+        return x.split("newNum ").skip(1).any(|t| t.split('>').next().is_some_and(|t| t.contains("\"FOOTNOTE\"") || t.contains("\"ENDNOTE\"")));
+    }
+    // 종류는 속성의 아래 네 비트(1 각주, 2 미주).
+    let is = |b: &[u8]| b.starts_with(b"onwn") && b.get(4).is_some_and(|k| matches!(k & 15, 1 | 2));
+    parse_recs(body).is_ok_and(|v| v.iter().any(|r| r.tag == TAG_CTRL_HEADER && is(&body[r.body..r.end])))
+}
+
 /// 이 문단에 각주(미주)를 넣을 수 없는 까닭: 없으면 `None`, 번호가 우리 셈과 다르면 `Some(true)`.
 fn shut_for(e: &mut DocEngine, at: &TextPos, end: bool) -> Option<bool> {
     let f = e.format_state(at, at).ok();
@@ -1885,6 +1906,17 @@ fn shut_for(e: &mut DocEngine, at: &TextPos, end: bool) -> Option<bool> {
 }
 
 fn cut_doc(o: &[u8], name: &str) -> Counts {
+    cuts_of(o, name, "", |p, end| p.controls.iter().any(|c| holds(c, end)), holds)
+}
+
+/// 새 번호가 주 없는 문단에 있는 것.
+fn restart_doc(o: &[u8], name: &str) -> Counts {
+    let alone = |p: &Paragraph, end| p.controls.iter().any(|c| restarts(c, end)) && !p.controls.iter().any(|c| holds(c, end));
+    cuts_of(o, name, "의 새 번호", alone, restarts)
+}
+
+/// `host`인 본문 문단과 거기 든, `inner`를 품은 표를 지워 본다.
+fn cuts_of(o: &[u8], name: &str, of: &str, host: fn(&Paragraph, bool) -> bool, inner: fn(&Control, bool) -> bool) -> Counts {
     let mut n = Counts::new();
     let Some(mut e) = openable(o) else {
         add(&mut n, "보기만(문서)", 1);
@@ -1898,18 +1930,18 @@ fn cut_doc(o: &[u8], name: &str) -> Counts {
         // (구역, 문단, 컨트롤, 그것이 든 첫 칸의 줄, 줄 수)
         let mut tables: Vec<(usize, usize, usize, u16, u16)> = Vec::new();
         for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
-            for (p, para) in sec.paragraphs.iter().enumerate().filter(|(_, p)| p.controls.iter().any(|c| holds(c, end))) {
+            for (p, para) in sec.paragraphs.iter().enumerate().filter(|(_, p)| host(p, end)) {
                 if p > 0 && p + 1 < sec.paragraphs.len() {
                     hosts.push((s, p, chars(&sec.paragraphs[p - 1]), chars(&sec.paragraphs[p + 1])));
                 }
                 for (i, c) in para.controls.iter().enumerate() {
                     let Control::Table(t) = c else { continue };
-                    let row = t.cells.iter().find(|c| c.paragraphs.iter().flat_map(|p| &p.controls).any(|c| holds(c, end))).map(|c| c.row);
+                    let row = t.cells.iter().find(|c| c.paragraphs.iter().flat_map(|p| &p.controls).any(|c| inner(c, end))).map(|c| c.row);
                     tables.extend(row.map(|r| (s, p, i, r, t.row_count)));
                 }
             }
         }
-        add(&mut n, format!("{kind}가 든 본문 문단이 있음(문서)"), usize::from(!hosts.is_empty()));
+        add(&mut n, format!("{kind}{of}가 든 본문 문단이 있음(문서)"), usize::from(!hosts.is_empty()));
         let some = |len: usize| {
             let mut v = if one { vec![len / 2] } else { vec![0, len / 2, len.saturating_sub(1)] };
             v.dedup();
@@ -1932,7 +1964,7 @@ fn cut_doc(o: &[u8], name: &str) -> Counts {
             let open = (0..last).find(|q| q.abs_diff(p) > 1 && shut_for(&mut e, &at(s, *q, 0), end).is_none());
             let ours = shut_for(&mut e, &at(s, p, 0), end) != Some(true);
             for first in [false, true] {
-                let what = format!("{kind} {op}{}", if first { "(먼저 하나 넣고)" } else { "" });
+                let what = format!("{kind}{of} {op}{}", if first { "(먼저 하나 넣고)" } else { "" });
                 let mut steps = 0;
                 if first {
                     let Some(q) = open else {
@@ -1982,4 +2014,10 @@ fn cut_doc(o: &[u8], name: &str) -> Counts {
 #[ignore = "각주·미주 재기: BITGEUL_CORPUS_DIR가 있을 때 release로 --ignored"]
 fn note_cuts() {
     each_with(has_notes, cut_doc);
+}
+
+#[test]
+#[ignore = "각주·미주 재기: BITGEUL_CORPUS_DIR가 있을 때 release로 --ignored"]
+fn note_restart_cuts() {
+    each_with(has_restarts, restart_doc);
 }

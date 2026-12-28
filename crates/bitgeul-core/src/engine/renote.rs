@@ -1,7 +1,8 @@
-//! 각주나 미주가 없어지거나 자리를 옮긴 뒤 남은 번호를 다시 세는 일(docs/dev/M5-글자리-넓히기.md 20절).
+//! 각주나 미주, 또는 그 새 번호가 없어지거나 자리를 옮긴 뒤 남은 번호를 다시 세는 일(docs/dev/M5-글자리-넓히기.md 20절).
 //!
 //! 문단을 걸쳐 지우거나 표, 줄, 칸을 지우면 거기 달린 각주와 미주도 함께 사라진다. 그대로 두면 번호에 빈 곳이 나고, 번호를 다시 매긴 적이
-//! 있는 구역이면 저장도 막힌다(`preserve::unit_check`). 넣기와 지우기(`note_make.rs`)는 스스로 세므로 여기 오지 않는다.
+//! 있는 구역이면 저장도 막힌다(`preserve::unit_check`). 새 번호로 시작하는 컨트롤이 사라져도 뒤의 번호가 앞에서 이어져야 한다. 넣기와
+//! 지우기(`note_make.rs`)는 스스로 세므로 여기 오지 않는다.
 //!
 //! - 어느 명령이 그러는지 하나씩 적지 않는다. 처음 하는 명령(`DocEngine::exec_one`)과 다시 하는 명령(`history::again`)이 모두
 //!   [`keeping`]을 지나고, 거기서 하기 앞뒤의 번호를 견준다. 그럴 수 없는 명령만 적어 두었다(`never`).
@@ -17,13 +18,14 @@ use rhwp::DocumentCore;
 use super::edit::{self, positions_of, Applied};
 use super::error::EngineError;
 use super::journal::{EditJournal, Hold, NoteKind};
+use super::note_make::Mark;
 use super::picture::{visit_held, Held};
 use super::{format, hold, note_make, zone, zone_make};
 use crate::protocol::{EditCmd, TextPos};
 
 const KINDS: [NoteKind; 2] = [NoteKind::Foot, NoteKind::End];
 
-/// 각주나 미주를 없애지도 옮기지도 않는 명령: 넣기, 나누기, 잇기, 모양과 쪽. 여기 없는 명령은 그럴 수 있다고 본다.
+/// 각주나 미주, 그 새 번호를 없애지도 옮기지도 않는 명령: 넣기, 나누기, 잇기, 모양과 쪽. 여기 없는 명령은 그럴 수 있다고 본다.
 fn never(cmd: &EditCmd) -> bool {
     let keeps = matches!(
         cmd,
@@ -49,15 +51,15 @@ fn never(cmd: &EditCmd) -> bool {
     keeps || format::is_look(cmd) || note_make::is_note_cmd(cmd) || zone_make::is_arrange(cmd)
 }
 
-/// 컨트롤이 각주나 미주이거나 어디엔가(표 칸, 글상자, 캡션) 품었는가.
+/// 컨트롤이 각주나 미주, 그 새 번호이거나 어디엔가(표 칸, 글상자, 캡션) 품었는가.
 fn holds(c: &Control) -> bool {
-    let mut any = false;
+    let mut any = note_make::restarts(c);
     visit_held(std::slice::from_ref(c), &mut |h| any |= matches!(h, Held::Note(_)));
     any
 }
 
-/// 명령이 각주나 미주를 없애거나 옮길 수 있는가. 지우는 범위의 첫 문단과 끝 문단에 바로 달린 번호는 글을 지워도 남는다. 그 문단들에서는
-/// 범위에 든 표 따위가 품은 것만 본다.
+/// 명령이 각주나 미주, 그 새 번호를 없애거나 옮길 수 있는가. 지우는 범위의 첫 문단과 끝 문단에 바로 달린 번호는 글을 지워도 남는다. 그
+/// 문단들에서는 범위에 든 표 따위가 품은 것과 새 번호만 본다.
 fn may_drop(core: &DocumentCore, cmd: &EditCmd) -> bool {
     let ends = edit::positions(cmd);
     let (false, Some(from), Some(to)) = (never(cmd), ends.first(), ends.last()) else { return false };
@@ -76,10 +78,10 @@ fn may_drop(core: &DocumentCore, cmd: &EditCmd) -> bool {
     paras.iter().enumerate().any(hit)
 }
 
-/// 명령을 하기 전, 구역 `section`의 번호들.
+/// 명령을 하기 전, 구역 `section`의 번호와 새 번호들.
 struct Was {
     section: u32,
-    numbers: Vec<(NoteKind, Vec<u16>)>,
+    marks: Vec<(NoteKind, Vec<Mark>)>,
 }
 
 impl Was {
@@ -90,13 +92,13 @@ impl Was {
         }
         let section = edit::start_pos(cmd).section;
         let ours = |kind: &NoteKind| note_make::reach(core, *kind, section).into_iter().all(|s| journal.counted(s, *kind));
-        let numbers: Vec<_> = KINDS.into_iter().filter(ours).map(|kind| (kind, note_make::numbers(core, kind, section))).collect();
-        (!numbers.is_empty()).then_some(Was { section, numbers })
+        let marks: Vec<_> = KINDS.into_iter().filter(ours).map(|kind| (kind, note_make::marks(core, kind, section))).collect();
+        (!marks.is_empty()).then_some(Was { section, marks })
     }
 
-    /// 번호가 달라진 종류들.
+    /// 번호나 새 번호가 달라진 종류들.
     fn changed(&self, core: &DocumentCore) -> Vec<NoteKind> {
-        self.numbers.iter().filter(|(kind, was)| note_make::numbers(core, *kind, self.section) != *was).map(|(kind, _)| *kind).collect()
+        self.marks.iter().filter(|(kind, was)| note_make::marks(core, *kind, self.section) != *was).map(|(kind, _)| *kind).collect()
     }
 }
 
