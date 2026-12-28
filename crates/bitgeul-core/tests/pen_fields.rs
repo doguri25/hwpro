@@ -6,10 +6,10 @@
 
 use std::io::{Cursor, Read, Write};
 
-use bitgeul_core::engine::DocEngine;
+use bitgeul_core::engine::{DocEngine, EngineError};
 use bitgeul_core::preserve::hwpx::top_units;
 use bitgeul_core::preserve::open_core;
-use bitgeul_core::protocol::{EditCmd, TextPos};
+use bitgeul_core::protocol::{EditCmd, ErrorCode, TextPos};
 use bitgeul_core::testkit::{form_fixture, marked, memo_link_fixture, put_slot, slot_fixture, zone_link_fixture, SlotKind};
 use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::model::control::Control;
@@ -497,4 +497,51 @@ fn control_kinds_of_the_fixture() {
         assert_eq!((p.text.as_str(), ranges(p)), (HEAD, vec![(FROM as usize, TO as usize)]), "{kind:?}");
         assert_eq!(p.controls.iter().filter(|c| matches!(c, Control::Field(_))).count(), 1);
     }
+}
+
+/// 형광펜이 안내문의 어느 경계에 걸려도, 표 칸이나 머리말에 그런 문단이 있다고 문서의 저장이 막히지 않는다. rhwp는 다시 내보낼 때 틀 안의 끝에 걸린 표지를 틀 뒤에
+/// 적으므로, 받은 문단과 내보낸 문단에서 안내문을 달리 걷으면 표의 글이 갈린다.
+#[test]
+fn a_pen_on_the_edge_of_a_guide_does_not_stop_saving() {
+    use marked::Place;
+    const ALONE: &str = "가{B안내말}나";
+    let mut bad = Vec::new();
+    let mut seen = 0;
+    let cells = [ALONE, "{B안내말}가{B성명}나", "가{B안내말}{L링}나", "{B안내말}"].map(|para| (Place::Cell, para));
+    for (place, para) in cells.into_iter().chain([Place::Body, Place::Note, Place::Header].map(|place| (place, ALONE))) {
+        // 표지를 놓을 수 있는 틈: 필드의 시작과 그 종류 사이는 뺀다.
+        let c: Vec<char> = para.chars().collect();
+        let gaps: Vec<usize> = (0..=c.len()).filter(|&i| i == 0 || c[i - 1] != '{').collect();
+        for (n, &i) in gaps.iter().enumerate() {
+            for &j in &gaps[n..] {
+                let one = |r: std::ops::Range<usize>| c[r].iter().collect::<String>();
+                let para = format!("{}①{}②{}", one(0..i), one(i..j), one(j..c.len()));
+                let bytes = marked::build(place, true, &[&para, "딴 문단"]);
+                let mut e = DocEngine::open(&bytes).expect("열기");
+                let last = e.core_for_test().document().sections[0].paragraphs.len() as u32 - 1;
+                seen += 1;
+                for (name, cmd) in [
+                    ("손대지 않고", None),
+                    ("본문의 끝 문단을 고치고", Some(EditCmd::InsertText { at: at(last, 0), text: "딴 ".into() })),
+                    ("같은 곳의 다른 문단을 고치고", Some(EditCmd::InsertText { at: place.at(1, 1), text: "딴 ".into() })),
+                ] {
+                    if let Some(cmd) = &cmd {
+                        // 각주와 머리말은 한 문단이 잠기면 통째로 잠긴다.
+                        let locked = |x: &EngineError| name.starts_with("같은 곳") && x.code == ErrorCode::PartLocked;
+                        if let Some(x) = e.apply(std::slice::from_ref(cmd), NOW).err().filter(|x| !locked(x)) {
+                            bad.push(format!("{place:?} {para} {name}: {x:?}"));
+                        }
+                    }
+                    if let Err(x) = marked::save(&mut e) {
+                        bad.push(format!("{place:?} {para} {name}: {x}"));
+                    }
+                }
+                while e.undo(NOW).expect("되돌리기").is_some() {}
+                if !marked::save(&mut e).is_ok_and(|x| x == bytes) {
+                    bad.push(format!("{place:?} {para} 되돌리고"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty() && seen > 100, "{seen}개 가운데 {}: {bad:#?}", bad.len());
 }

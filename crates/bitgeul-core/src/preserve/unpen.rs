@@ -111,6 +111,9 @@ fn part_len(m: &MarkpenMark) -> usize {
 /// rhwp와 다른 것은 둘이다. 뒤에 있는 형광펜 표지와 그 밖의 표지도 함께 당긴다(rhwp는 필드의 자리만 당겨, 표지는 뒤로 밀린다). 안내문에
 /// 다른 것이 섞였으면(칠한 형광펜, 탭, 개체, 다른 필드의 시작이나 끝) 걷지 않는다: 걷은 뒤에는 그것을 적을 자리가 없어 문단이 받은 것과
 /// 달라진다. 그런 안내문은 글로 보이지만 자리가 바르고 저장된다.
+///
+/// 안내문의 끝과 틀의 끝 사이에 걸린 형광펜 표지는 섞인 것으로 보지 않고 틀 뒤로 보낸다. rhwp가 다시 내보낼 때 거기에 적으므로, 받은 것만 글로
+/// 두면 두 글이 갈려 그런 표가 있는 문서는 손대지 않아도 저장되지 않는다. 문단은 받은 것과 적는 차례가 달라 잠긴 채이고 받은 바이트로 남는다.
 fn blank_guides(p: &mut Paragraph) {
     let chars: Vec<char> = p.text.chars().collect();
     if p.char_offsets.len() != chars.len() || p.markpen_marks.iter().any(|m| m.utf16_pos.is_none()) {
@@ -135,7 +138,7 @@ fn blank_guides(p: &mut Paragraph) {
         let from = p.char_offsets[start];
         let to = p.char_offsets[end - 1] + chars[end - 1].len_utf16() as u32;
         let (count, width) = (end - start, to - from);
-        let painted = p.markpen_marks.iter().any(|m| m.utf16_pos.is_some_and(|at| (from..=to).contains(&at)));
+        let painted = p.markpen_marks.iter().any(|m| m.utf16_pos.is_some_and(|at| (from..to).contains(&at)));
         let marks = p.field_ranges.iter().flat_map(|r| [r.start_char_idx, r.end_char_idx]);
         let mut marks = marks.chain(p.orphan_field_ends.iter().map(|e| e.char_idx)).chain(p.title_marks.iter().map(|t| t.char_idx));
         // 글자가 빈 데 없이 이어지지 않으면(탭은 8칸이다) 다른 것이 섞였다.
@@ -162,9 +165,9 @@ fn blank_guides(p: &mut Paragraph) {
         }
         p.orphan_field_ends.iter_mut().for_each(|e| back(&mut e.char_idx));
         p.title_marks.iter_mut().for_each(|t| back(&mut t.char_idx));
-        for m in p.markpen_marks.iter_mut().filter(|m| m.utf16_pos > Some(to)) {
+        for m in p.markpen_marks.iter_mut().filter(|m| m.utf16_pos >= Some(to)) {
             back(&mut m.char_idx);
-            m.utf16_pos = m.utf16_pos.map(|x| x - width);
+            m.utf16_pos = m.utf16_pos.map(|x| if x == to { x + 8 } else { x } - width);
         }
         for spaces in [Some(&mut p.literal_figure_spaces), p.nb_space_control_indices.as_mut()].into_iter().flatten() {
             spaces.retain(|x| !(start..end).contains(x));
@@ -379,11 +382,22 @@ mod tests {
         assert_eq!(residue(&p), Some(GuideResidue { text: "안내".into(), char_shape_id: 2 }));
     }
 
+    /// 틀 안의 끝(칸 11)에 걸린 표지는 틀 뒤로 간다.
+    #[test]
+    fn a_pen_between_the_guide_and_the_end_moves_out() {
+        let mut p = guided();
+        (p.markpen_marks[1].char_idx, p.markpen_marks[1].utf16_pos) = (3, Some(11));
+        blank_guides(&mut p);
+        assert_eq!((p.text.as_str(), p.char_offsets.as_slice()), ("가나", [0, 17].as_slice()));
+        assert_eq!(p.markpen_marks.iter().map(|m| (m.char_idx, m.utf16_pos)).collect::<Vec<_>>(), [(0, Some(0)), (1, Some(17))]);
+        assert!(residue(&p).is_some());
+    }
+
     #[test]
     fn a_guide_mixed_with_other_things_stays() {
         for change in [
             (|p| p.markpen_marks[0].utf16_pos = Some(9)) as fn(&mut Paragraph),
-            |p| p.markpen_marks[1].utf16_pos = Some(11),
+            |p| p.markpen_marks[1].utf16_pos = Some(10),
             |p| p.markpen_marks[1].utf16_pos = None,
             |p| p.title_marks = vec![TitleMark { char_idx: 2, ignore: false }],
             |p| p.orphan_field_ends = vec![OrphanFieldEnd { char_idx: 2, ..Default::default() }],
