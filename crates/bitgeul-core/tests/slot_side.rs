@@ -26,7 +26,7 @@ fn is_text(c: char) -> bool {
     !matches!(c, '[' | ']' | NOTE)
 }
 
-/// 원소 넷을 길이 셋까지 늘어놓은 줄들. 글자는 자리마다 다르다.
+/// 원소 넷을 길이 셋까지 늘어놓은 줄들과, 번호 둘 뒤의 빈 틀 바로 뒤에 글자가 있는 줄. 글자는 자리마다 다르다.
 fn all_lines() -> Vec<Line> {
     let one = |e: usize, i: usize| match e {
         0 => vec![NOTE],
@@ -40,6 +40,7 @@ fn all_lines() -> Vec<Line> {
             out.push((0..len as usize).flat_map(|i| one(n / 4usize.pow(i as u32) % 4, i)).collect());
         }
     }
+    out.push([one(0, 0), one(0, 1), one(1, 2), one(3, 2)].concat());
     out
 }
 
@@ -534,17 +535,20 @@ fn overwriting_lands_where_the_old_text_was() {
                     };
                     out.push((format!("{i} {after:?} 한 번에"), want, Box::new(act)));
                 }
-                let clear = move |h: &mut Hand| h.apply(&[h.cut(i), h.put(i, None, "")]);
-                let act = move |h: &mut Hand| {
-                    let r = clear(h)?;
-                    h.typed(r.caret.pos.offset as usize, r.caret.after)
-                };
-                out.push((format!("{i} 지우고 치기"), with(&rest, m, "XY"), Box::new(act)));
-                let act = move |h: &mut Hand| {
-                    let r = clear(h)?;
-                    h.composed(r.caret.pos.offset as usize, r.caret.after)
-                };
-                out.push((format!("{i} 지우고 조합"), with(&rest, m, "하Y"), Box::new(act)));
+                // 화면은 고르기 시작한 쪽을 빈 넣기로 말한다. 커서와 새 글의 자리는 어느 쪽이든 같다.
+                for side in std::iter::once(None).chain(notes(t, i).into_iter().map(|n| Some(n.0))) {
+                    let clear = move |h: &mut Hand| h.apply(&[h.cut(i), h.put(i, side, "")]);
+                    let act = move |h: &mut Hand| {
+                        let r = clear(h)?;
+                        h.typed(r.caret.pos.offset as usize, r.caret.after)
+                    };
+                    out.push((format!("{i} {side:?} 지우고 치기"), with(&rest, m, "XY"), Box::new(act)));
+                    let act = move |h: &mut Hand| {
+                        let r = clear(h)?;
+                        h.composed(r.caret.pos.offset as usize, r.caret.after)
+                    };
+                    out.push((format!("{i} {side:?} 지우고 조합"), with(&rest, m, "하Y"), Box::new(act)));
+                }
             }
             out
         },

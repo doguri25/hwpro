@@ -46,6 +46,13 @@ pub struct NoteGate {
     pub(super) was: Vec<Vec<u32>>,
 }
 
+impl NoteGate {
+    /// 원본 단위 `para`의 번호 칸 수.
+    pub(crate) fn slots(&self, para: u32) -> usize {
+        self.was.get(para as usize).map_or(0, Vec::len)
+    }
+}
+
 /// 구역 하나의 각주 판정과 미주 판정.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NoteGates {

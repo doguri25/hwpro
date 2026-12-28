@@ -561,9 +561,11 @@ fn history_in_a_cell_keeps_the_side_of_the_number() {
         let behind = (at.clone(), Some(0));
         // (이름, 앞서 하는 요청, 요청, 되돌린 뒤 커서, 다시 한 뒤 커서)
         type Case<'a> = (&'a str, &'a [EditCmd], Vec<EditCmd>, (TextPos, Option<u32>), (TextPos, Option<u32>));
-        let cases: [Case; 5] = [
+        let cases: [Case; 7] = [
             ("잇기", &split, vec![EditCmd::JoinWithPrevious { at: next.clone() }], (next.clone(), None), behind.clone()),
             ("번호 뒤 Delete", &[], vec![cut()], behind.clone(), behind.clone()),
+            ("번호 뒤부터 골라 지우기", &[], vec![cut(), after(at.clone(), 0, "")], behind.clone(), behind.clone()),
+            ("번호 앞부터 골라 지우기", &[], vec![cut(), insert(at.clone(), "")], (at.clone(), None), behind.clone()),
             ("번호 뒤부터 바꿔 치기", &[], vec![cut(), after(at.clone(), 0, "새")], behind.clone(), (cell(1, 2), None)),
             ("번호 앞부터 바꿔 치기", &[], vec![cut(), insert(at.clone(), "새")], (at.clone(), None), (cell(1, 2), None)),
             ("번호 앞부터 바꿔 나누기", &[], vec![cut(), EditCmd::SplitParagraph { at: at.clone() }], (at.clone(), None), (next.clone(), None)),
@@ -580,6 +582,31 @@ fn history_in_a_cell_keeps_the_side_of_the_number() {
                 assert_eq!((r.caret.pos, r.caret.after), undone, "{what}: 되돌리기");
                 let r = redo(&mut e);
                 assert_eq!((r.caret.pos, r.caret.after), redone, "{what}: 다시 하기");
+            }
+        }
+    }
+}
+
+/// 번호 둘이 붙은 자리에서도 고르기 시작한 쪽(둘의 앞, 사이, 뒤)으로 돌아온다. 본문에서는 그런 자리에서 시작하는 지우기를 rhwp가 하지 못한다.
+#[test]
+fn history_in_a_cell_keeps_the_side_of_two_numbers() {
+    for (hwpx, inner) in DOCS.into_iter().filter(|d| !d.1) {
+        let mut e = open(&cell_note_fixture(hwpx, inner));
+        let at = cell(1, 1);
+        run(&mut e, EditCmd::MakeNote { at: at.clone(), after: Some(0) });
+        let o = save(&mut e);
+        let cut = EditCmd::DeleteRange { from: at.clone(), to: cell(1, 2) };
+        for side in [None, Some(0), Some(1)] {
+            for text in ["", "새"] {
+                let what = format!("hwpx={hwpx} {side:?} {text:?}");
+                let put = side.map_or_else(|| insert(at.clone(), text), |k| after(at.clone(), k, text));
+                let mut e = open(&o);
+                e.apply(&[cut.clone(), put], 0).expect("편집");
+                for _ in 0..2 {
+                    let r = undo(&mut e);
+                    assert_eq!((&r.caret.pos, r.caret.after), (&at, side), "{what}: 되돌리기");
+                    redo(&mut e);
+                }
             }
         }
     }

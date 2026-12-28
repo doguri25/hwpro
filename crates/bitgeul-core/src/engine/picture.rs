@@ -796,8 +796,8 @@ pub(crate) enum Held<'a> {
     Bin(u16),
     /// 번호 필드.
     Number(&'a AutoNumber),
-    /// 각주나 미주.
-    Note(NoteKind),
+    /// 각주나 미주와 그 번호.
+    Note(NoteKind, u16),
 }
 
 /// 컨트롤들 안(표 칸·글상자·캡션·머리말·각주까지)의 묶음 번호 참조와 번호 필드와 각주·미주를 모두 만난다(rhwp `bin_data_prune.rs`
@@ -869,22 +869,23 @@ pub(crate) fn visit_held(cs: &[Control], f: &mut dyn FnMut(Held<'_>)) {
                 }
                 Control::Shape(s) => shape(s, f),
                 Control::AutoNumber(n) => f(Held::Number(n)),
+                // 파일에서는 캡션이 칸보다 앞에 온다.
                 Control::Table(t) => {
-                    for cell in &t.cells {
-                        paragraphs(&cell.paragraphs, f);
-                    }
                     if let Some(cap) = &t.caption {
                         paragraphs(&cap.paragraphs, f);
+                    }
+                    for cell in &t.cells {
+                        paragraphs(&cell.paragraphs, f);
                     }
                 }
                 Control::Header(h) => paragraphs(&h.paragraphs, f),
                 Control::Footer(h) => paragraphs(&h.paragraphs, f),
                 Control::Footnote(n) => {
-                    f(Held::Note(NoteKind::Foot));
+                    f(Held::Note(NoteKind::Foot, n.number));
                     paragraphs(&n.paragraphs, f);
                 }
                 Control::Endnote(n) => {
-                    f(Held::Note(NoteKind::End));
+                    f(Held::Note(NoteKind::End, n.number));
                     paragraphs(&n.paragraphs, f);
                 }
                 Control::HiddenComment(c) => paragraphs(&c.paragraphs, f),

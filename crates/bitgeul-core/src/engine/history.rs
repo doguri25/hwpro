@@ -91,6 +91,8 @@ pub(crate) struct Group {
     pub held: bool,
     /// 서식까지 붙인 묶음이면 이어 칠 글의 자리와 모양. 이런 묶음은 앞뒤 어느 것과도 합치지 않는다.
     pub next: Option<NextLook>,
+    /// 고른 글을 지우며 시작한 묶음이면 번호의 어느 쪽에서부터 골랐는가(`note_make::chosen_side`). 기록에는 빈 넣기가 남지 않아 따로 적는다.
+    pub chosen: Option<Option<u32>>,
     /// 앞 묶음에서 물려받은 `next`: 붙인 뒤 친 글을 지우고 그 자리로 돌아와도 이어 칠 모양을 안다. `record`가 정한다.
     pub carry: Option<Carry>,
     /// 요청이 시작하는 명령의 차례와 그때 이어 넣던 자리(`seam.rs`). 요청 사이에 잊은 것(누르기)을 다시 하기도 잊는다.
@@ -407,6 +409,11 @@ impl UndoStack {
     pub fn next_edge(&self, redo: bool) -> Option<&EditCmd> {
         let edge = if redo { self.redo.last()?.items.last() } else { self.undo.last()?.items.first() };
         edge.map(|a| &a.forward)
+    }
+
+    /// 다음에 되돌릴 묶음이 고른 글을 지우며 시작했으면 어느 쪽에서부터 골랐는가(`Group::chosen`).
+    pub fn next_chosen(&self) -> Option<Option<u32>> {
+        self.undo.last()?.chosen
     }
 
     /// 다음에 다시 할 묶음이 용지를 바꾸는가.

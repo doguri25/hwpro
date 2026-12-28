@@ -608,7 +608,7 @@ impl DocEngine {
                 let looks = format::run_of_looks(&self.core, std::iter::once(&cmd).chain(&todo).map(Cow::as_ref));
                 // 화면은 고른 글만 지울 때 그 자리에 빈 넣기를 붙인다. 번호 뒤에 남은 커서는 그대로 번호 뒤다. 다른 자리의 빈 넣기(번호 뒤 Enter)는
                 // 새 자리다.
-                let goes_on = matches!(&*cmd, EditCmd::InsertText { at, text } if text.is_empty() && *at == caret);
+                let goes_on = matches!(&*cmd, EditCmd::InsertText { at, text } | EditCmd::InsertTextAfter { at, text, .. } if text.is_empty() && *at == caret);
                 if !goes_on {
                     beside = note_make::before_cut(&self.core, &cmd);
                 }
@@ -666,21 +666,22 @@ impl DocEngine {
             if let Some((copy, _)) = side_snap {
                 edit::discard_undo(&mut self.core, &copy);
             }
-            if !self.roll_back(&done, &before) {
-                self.after_change();
-            }
-            return Err(EngineError::not_editable());
+            let ours = self.journal.recount.iter().all(|(s, kind)| renote::ours(&self.core, &self.journal, *kind, *s));
+            self.take_back(&done, &before);
+            return Err(if ours {
+                EngineError::not_editable()
+            } else {
+                EngineError::new(ErrorCode::SideEffectLocked, "뒤 구역의 번호가 셀 수 없는 구역의 마지막 번호에서 이어짐")
+            });
         }
-        // 안쪽만 열린 표에서 주가 줄면 그 표의 번호 칸 수가 원본과 달라 병합이 번호만 심지 못한다. 뒤 칸에 rhwp가 다르게 쓰는 각주나 미주가
-        // 있으면 저장이 막히므로, 병합을 해 보고 막히면 되돌리고 그렇게 말한다.
-        if inner_recount {
+        // 안쪽만 열린 표에서 주가 줄면 그 표의 번호 칸 수가 원본과 달라 병합이 번호만 심지 못한다. 남은 칸에 rhwp가 다르게 쓰는 각주나 미주가
+        // 있고 그 번호가 받은 것과 다르면 저장이 막히므로, 주가 줄었거나 그런 표의 번호가 바뀌면 병합을 해 보고 막히면 되돌리고 그렇게 말한다.
+        if self.renumbered_short_table(&base) || inner_recount {
             if let Err(e) = self.side_effect_check(&base) {
                 if let Some((copy, _)) = side_snap {
                     edit::discard_undo(&mut self.core, &copy);
                 }
-                if !self.roll_back(&done, &before) {
-                    self.after_change();
-                }
+                self.take_back(&done, &before);
                 return Err(e);
             }
         }
@@ -768,7 +769,7 @@ impl DocEngine {
         });
         let shifts = was.shifts(&self.core);
         let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), &shifts, false));
-        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: paste.map(|p| p.next), carry: None, starts: Vec::new() };
+        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: paste.map(|p| p.next), chosen: note_make::chosen_side(cmds), carry: None, starts: Vec::new() };
         self.history.record(&mut self.core, group);
         self.after_change();
         self.part_endnotes(cmds);
@@ -807,6 +808,17 @@ impl DocEngine {
             Origin::Orig { para, .. } if !at.cell.is_empty() => matches!(base.unit_lock(at.section, para), UnitLock::Inner(_)),
             _ => false,
         }
+    }
+
+    /// 이번 배치에 번호가 바뀐 주가, 칸에서 주를 지워 번호 칸 수가 받은 것과 다른 안쪽만 열린 표에 있는가. 적어 둔 것은 비운다.
+    fn renumbered_short_table(&mut self, base: &PreserveBase) -> bool {
+        std::mem::take(&mut self.journal.renumbered).into_iter().any(|(s, p)| {
+            let Origin::Orig { para, .. } = self.journal.origin(s, p, &[]) else { return false };
+            let now = self.core.document().sections.get(s as usize).and_then(|x| x.paragraphs.get(p as usize));
+            let (Some(now), Some(was)) = (now, base.notes.get(s as usize)) else { return false };
+            let short = |kind| note_make::slots_of(now, kind) != was.of(kind).slots(para);
+            matches!(base.unit_lock(s, para), UnitLock::Inner(_)) && [NoteKind::Foot, NoteKind::End].into_iter().any(short)
+        })
     }
 
     /// 요청 안의 명령 하나: 위치 검사(둘째부터) → 잠김 검사 → (시험 고리) → 실행.
@@ -1138,6 +1150,19 @@ impl DocEngine {
         undone.is_ok()
     }
 
+    /// 배치를 끝낸 뒤에 거절하면서 한 일을 되돌린다. 배치 끝이 화면에 옮겨 둔 표 높이(`settle_pages`)는 지금 문서의 것이므로 되돌리기 전에 도로
+    /// 놓고, 되돌린 문서에서 다시 옮긴다.
+    fn take_back(&mut self, done: &[Applied], before: &Before) {
+        self.release_heights();
+        if !self.roll_back(done, before) {
+            // 문서가 어떤 상태인지 모른다. 화면이 다시 그리도록 수정 번호를 올린다.
+            self.after_change();
+        }
+        if let Err(e) = self.settle_pages() {
+            eprintln!("빛글: 거절한 뒤 표 높이 맞추기 실패: {}", e.detail);
+        }
+    }
+
     /// 되돌리기(`history.rs`로 넘김). 할 것이 없으면 `None`.
     pub fn undo(&mut self, now_ms: u64) -> Result<Option<EditResult>, EngineError> {
         self.undo_held(None, now_ms)
@@ -1171,7 +1196,7 @@ impl DocEngine {
         let keep_caret = self.history.next_keeps_caret(redo);
         let sets_page = redo && self.history.redo_sets_page();
         let edge = self.history.next_edge(redo).cloned();
-        let second = self.history.next_cmds(false).nth(1).cloned();
+        let chosen = self.history.next_chosen();
         // 다시 할 것이 지우기나 잇기뿐이면 커서는 처음 했을 때처럼 거기 이미 달린 번호의 뒤다.
         let beside = redo.then(|| note_make::before_cuts(&self.core, self.history.next_cmds(true))).flatten();
         let was = control_shift::before(&self.core, self.history.next_cmds(redo));
@@ -1185,6 +1210,7 @@ impl DocEngine {
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 되돌리기 배치 끝내기 실패: {}", e.detail);
         }
+        self.journal.renumbered.clear();
         if sets_page && matches!(result, Ok(Some(_))) {
             self.refit_after_redo();
         }
@@ -1206,7 +1232,7 @@ impl DocEngine {
                     if redo {
                         note_make::after_done(&self.core, &cmd, &pos).or(beside.filter(|k| note_make::notes_at(&self.core, &pos).contains(k)))
                     } else {
-                        note_make::after_before(&self.core, &cmd, second.as_ref(), &pos)
+                        note_make::after_before(&self.core, &cmd, chosen, &pos)
                     }
                 });
                 Ok(Some(EditResult { keep_caret, shifts, ..self.edit_result_at(pos, after) }))
@@ -1422,6 +1448,7 @@ impl DocEngine {
         self.journal.redraw_once(false);
         self.journal.put_run(None);
         self.journal.recount.clear();
+        self.journal.renumbered.clear();
         let sections = &mut self.core.document_mut().sections;
         self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
         sections.iter_mut().for_each(|s| s.raw_provenance = None);

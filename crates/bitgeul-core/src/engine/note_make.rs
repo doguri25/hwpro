@@ -350,9 +350,10 @@ fn last_of(core: &DocumentCore, kind: NoteKind, s: usize) -> Option<u16> {
     last
 }
 
-/// 구역 `s` 앞의 마지막 번호. 없으면 문서의 시작 번호 앞.
-fn last_before(core: &DocumentCore, kind: NoteKind, s: usize) -> u16 {
-    (0..s).rev().find_map(|s| last_of(core, kind, s)).unwrap_or(kind.start(core.document()) - 1)
+/// 구역 `s` 앞의 마지막 번호. 없으면 문서의 시작 번호 앞. 저장의 검사(`preserve::unit_check`)처럼 우리가 세지 않는 곳의 것까지 본다.
+pub(super) fn last_before(core: &DocumentCore, kind: NoteKind, s: usize) -> u16 {
+    let last = |s| numbers_anywhere(core, kind, s).pop();
+    (0..s).rev().find_map(last).unwrap_or(kind.start(core.document()) - 1)
 }
 
 /// 구역 `s`의 각주(미주)와 그 번호가 되어야 할 값(문서 차례). `last`는 앞의 번호. 셀 수 없으면 `None`.
@@ -444,13 +445,45 @@ fn settled(core: &DocumentCore, kind: NoteKind, reach: &[u32]) -> bool {
     reach.iter().all(|s| ok(*s as usize))
 }
 
+/// 문단의 번호 칸의 수: 각주(미주)마다 하나와 그 종류의 번호 필드마다 하나(`preserve::note_num`).
+pub(super) fn slots_of(p: &Paragraph, kind: NoteKind) -> usize {
+    let mut n = 0;
+    visit_held(&p.controls, &mut |h| {
+        n += usize::from(match h {
+            Held::Note(k, _) => k == kind,
+            Held::Number(a) => a.number_type == kind.number_type(),
+            Held::Bin(_) => false,
+        });
+    });
+    n
+}
+
 /// 구역 `s`의 어디엔가 든 각주(미주)의 수. 여기서 세지 않는 곳(그림 캡션, 묶은 도형, 바탕쪽)의 것이 있으면 `walk`가 만난 수보다 많다.
 fn anywhere(core: &DocumentCore, kind: NoteKind, s: usize) -> usize {
-    let mut n = 0;
+    numbers_anywhere(core, kind, s).len()
+}
+
+/// 구역 `s`의 어디엔가 든 각주(미주)의 번호들.
+fn numbers_anywhere(core: &DocumentCore, kind: NoteKind, s: usize) -> Vec<u16> {
+    let mut out = Vec::new();
     for p in core.document().sections.get(s).into_iter().flat_map(|s| &s.paragraphs) {
-        visit_held(&p.controls, &mut |h| n += usize::from(matches!(h, Held::Note(k) if k == kind)));
+        visit_held(&p.controls, &mut |h| out.extend(if let Held::Note(k, n) = h { (k == kind).then_some(n) } else { None }));
     }
-    n
+    out
+}
+
+/// 구역 `s`의 마지막 번호에 저장이 이어지기를 요구하는 뒤 구역이 있는가(`preserve::unit_check`의 `check_numbers`): 번호를 다시 매긴 적이 있고
+/// 이어 세며, `s` 다음으로 처음 나오는 주가 새 번호 없이 그 구역에 있다.
+pub(super) fn leads(core: &DocumentCore, journal: &EditJournal, kind: NoteKind, s: u32) -> bool {
+    let mut follows = false;
+    for n in s + 1..core.document().sections.len() as u32 {
+        let on = numbering(core, kind, n as usize) == Some(FootnoteNumbering::Continue);
+        follows = journal.renoted(n, kind) || (follows && on);
+        if anywhere(core, kind, n as usize) > 0 {
+            return follows && on && matches!(marks(core, kind, n).first(), Some(Mark::Note(_)));
+        }
+    }
+    false
 }
 
 /// `reach`의 구역들의 번호를 다시 센다. 첫 구역은 손댄 구역이라(`touch`) 번호가 그대로여도 다시 조판한다. 다른 구역은 번호가 바뀐
@@ -466,7 +499,7 @@ pub(super) fn renumber(core: &mut DocumentCore, journal: &mut EditJournal, kind:
             core.refresh_section_native(i).map_err(failed("번호: 다시 조판"))?;
             host_row::finish(core, journal)?;
         }
-        let done = settle(core, kind, i, last, s == first, if by_page { PAGE_ROUNDS } else { 1 });
+        let done = settle(core, journal, kind, i, last, s == first, if by_page { PAGE_ROUNDS } else { 1 });
         if by_page {
             core.begin_batch_native().map_err(failed("번호: 쪽 배정"))?;
         }
@@ -482,7 +515,15 @@ pub(super) fn renumber(core: &mut DocumentCore, journal: &mut EditJournal, kind:
 
 /// 구역 하나의 번호를 `rounds`번까지 다시 세어 적는다. `always`면 번호가 그대로여도 한 번은 적고 조판한다(글 안의 번호 필드가
 /// 파일과 다르게 읽혔을 수 있다). (이 구역까지의 마지막 번호, 적었는가).
-fn settle(core: &mut DocumentCore, kind: NoteKind, s: usize, last: u16, always: bool, rounds: usize) -> Result<(u16, bool), EngineError> {
+fn settle(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    kind: NoteKind,
+    s: usize,
+    last: u16,
+    always: bool,
+    rounds: usize,
+) -> Result<(u16, bool), EngineError> {
     let mut wrote = false;
     for _ in 0..rounds {
         let want = counted(core, kind, s, last).ok_or_else(|| EngineError::edit_failed("번호를 셀 수 없음"))?;
@@ -492,6 +533,9 @@ fn settle(core: &mut DocumentCore, kind: NoteKind, s: usize, last: u16, always: 
         let paras = &mut core.document_mut().sections[s].paragraphs;
         for (at, number) in want {
             let (own, inner) = at.of(paras).ok_or_else(EngineError::bad_position)?;
+            if *own != number {
+                journal.renumbered.insert((s as u32, at.para as u32));
+            }
             *own = number;
             set_autos(kind.number_type(), inner, number);
         }
@@ -683,15 +727,25 @@ fn control_at<'a>(core: &'a DocumentCore, on: &TextPos, i: u32) -> Option<&'a Co
 
 // ---- 명령 ----
 
-/// 되돌린 뒤 커서(`caret`)가 번호 뒤에 서야 하는가: 묶음의 첫 명령을 부를 때 커서가 섰던 자리의 `Caret.after`. `next`는 묶음의 둘째 명령.
-pub(crate) fn after_before(core: &DocumentCore, cmd: &EditCmd, next: Option<&EditCmd>, caret: &TextPos) -> Option<u32> {
-    // 지운 자리에 바로 넣었으면 번호 앞에서부터 고른 것이다. 번호 뒤에서부터 골랐으면 `InsertTextAfter`가 온다.
-    let from_front = |from: &TextPos| matches!(next, Some(EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at }) if at == from);
+/// 고른 글을 지우며 시작하는 요청(`cmds`)이 번호의 어느 쪽에서부터 골랐는가: 지운 자리에 바로 넣는 것이 말한다. 글만 지울 때도 화면은 빈
+/// 넣기를 붙인다. 번호 앞이면 `Some(None)`, 뒤면 그 번호, 말하지 않으면 `None`이다.
+pub(crate) fn chosen_side(cmds: &[EditCmd]) -> Option<Option<u32>> {
+    let [EditCmd::DeleteRange { from, .. }, next, ..] = cmds else { return None };
+    match next {
+        EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at } if at == from => Some(None),
+        EditCmd::InsertTextAfter { at, control, .. } if at == from => Some(Some(*control)),
+        EditCmd::PasteRich { at, after, .. } if at == from => Some(*after),
+        _ => None,
+    }
+}
+
+/// 되돌린 뒤 커서(`caret`)가 번호 뒤에 서야 하는가: 묶음의 첫 명령(`cmd`)을 부를 때 커서가 섰던 자리의 `Caret.after`. `chosen`은 `Group::chosen`.
+pub(crate) fn after_before(core: &DocumentCore, cmd: &EditCmd, chosen: Option<Option<u32>>, caret: &TextPos) -> Option<u32> {
     let after = match (order(cmd), cmd) {
         (Some((_, Order::Make { after, .. })), _) => after,
         (Some((_, Order::Drop { control, .. })), _) => control,
         (None, EditCmd::InsertTextAfter { control, .. }) => Some(*control),
-        (None, EditCmd::DeleteRange { from, .. }) if !from_front(from) => notes_at(core, from).pop(),
+        (None, EditCmd::DeleteRange { from, .. }) => chosen.unwrap_or_else(|| notes_at(core, from).pop()),
         _ => None,
     };
     after.filter(|k| notes_at(core, caret).contains(k))
@@ -871,11 +925,14 @@ impl DocEngine {
         }
         let done = done?;
         if !settled(&self.core, kind, &reach) {
-            if !self.roll_back(std::slice::from_ref(&done), &before) {
-                // 문서가 어떤 상태인지 모른다. 화면이 다시 그리도록 수정 번호를 올린다(`apply`와 같다).
-                self.after_change();
-            }
+            self.take_back(std::slice::from_ref(&done), &before);
             return Err(EngineError::not_editable());
+        }
+        if self.renumbered_short_table(base) {
+            if let Err(e) = self.side_effect_check(base) {
+                self.take_back(std::slice::from_ref(&done), &before);
+                return Err(e);
+            }
         }
         #[cfg(feature = "testkit")]
         {
@@ -884,7 +941,7 @@ impl DocEngine {
         let caret = done.caret.clone();
         let after = after_done(&self.core, cmd, &caret);
         let journal = self.journal.snapshot(&reach);
-        self.history.record(&mut self.core, Group { items: vec![done], before, after: journal, caret_before: start, last_ms: now_ms, held: false, next: None, carry: None, starts: Vec::new() });
+        self.history.record(&mut self.core, Group { items: vec![done], before, after: journal, caret_before: start, last_ms: now_ms, held: false, next: None, chosen: None, carry: None, starts: Vec::new() });
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         Ok(self.edit_result_at(caret, after))

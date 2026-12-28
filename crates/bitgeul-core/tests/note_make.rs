@@ -701,11 +701,15 @@ fn history_keeps_the_side_of_the_number() {
         let behind = (at.clone(), Some(c));
         // (이름, 앞서 하는 요청, 요청들(한 묶음이 된다), 되돌린 뒤 커서, 다시 한 뒤 커서)
         type Case<'a> = (&'a str, &'a [EditCmd], Vec<Vec<EditCmd>>, (TextPos, Option<u32>), (TextPos, Option<u32>));
-        let cases: [Case; 7] = [
+        let page = EditCmd::PageBreak { at: at.clone(), on: true };
+        let cases: [Case; 10] = [
             ("잇기", &split, vec![vec![join]], (next.clone(), None), behind.clone()),
             ("번호 뒤 Delete", &[], vec![vec![cut(2, 3)]], behind.clone(), behind.clone()),
             ("이어 지우기", &[], vec![vec![cut(3, 4)], vec![cut(2, 3)]], (body(4, 3), None), behind.clone()),
-            ("고른 글만 지우기", &[], vec![vec![cut(2, 3), insert(at.clone(), "")]], behind.clone(), behind.clone()),
+            ("번호 뒤부터 골라 지우기", &[], vec![vec![cut(2, 3), after(at.clone(), c, "")]], behind.clone(), behind.clone()),
+            ("번호 앞부터 골라 지우기", &[], vec![vec![cut(2, 3), insert(at.clone(), "")]], (at.clone(), None), behind.clone()),
+            ("번호 뒤부터 골라 쪽 나누기", &[], vec![vec![cut(2, 3), after(at.clone(), c, ""), page.clone()]], behind.clone(), (next.clone(), None)),
+            ("번호 앞부터 골라 쪽 나누기", &[], vec![vec![cut(2, 3), insert(at.clone(), ""), page]], (at.clone(), None), (next.clone(), None)),
             ("번호 뒤부터 바꿔 치기", &[], vec![vec![cut(2, 3), after(at.clone(), c, "새")]], behind.clone(), (body(4, 3), None)),
             ("번호 앞부터 바꿔 치기", &[], vec![vec![cut(2, 3), insert(at.clone(), "새")]], (at.clone(), None), (body(4, 3), None)),
             ("번호 앞부터 바꿔 나누기", &[], vec![vec![cut(2, 3), EditCmd::SplitParagraph { at: at.clone() }]], (at.clone(), None), (next.clone(), None)),
@@ -727,8 +731,25 @@ fn history_keeps_the_side_of_the_number() {
     }
 }
 
+/// 고른 글 위에 서식까지 붙인 것을 되돌려도 고르기 시작한 쪽이다.
+#[test]
+fn undoing_a_rich_paste_keeps_the_side_of_the_number() {
+    for hwpx in FORMATS {
+        let o = three(hwpx);
+        let mut e = open(&o);
+        let (at, c) = (body(4, 2), first(e.core_for_test(), 0, 4));
+        let clip = e.copy_rich(&body(5, 0), &body(5, 2)).expect("복사").expect("복사한 것").0.away();
+        for side in [None, Some(c)] {
+            let paste = EditCmd::PasteRich { at: at.clone(), after: side, clip: 0, rich: Some(clip.clone()) };
+            e.apply(&[EditCmd::DeleteRange { from: at.clone(), to: body(4, 3) }, paste], 0).expect("붙이기");
+            let r = undo(&mut e);
+            assert_eq!((&r.caret.pos, r.caret.after), (&at, side), "hwpx={hwpx}");
+        }
+    }
+}
+
 /// 고른 글만 지울 때 화면은 그 자리에 빈 넣기를 붙인다(`editor.svelte.ts`의 `clear`). 그래도 커서는 번호 뒤에 남고, 이어 조합한 글도
-/// 번호 뒤에 놓인다.
+/// 번호 뒤에 놓인다. 번호 뒤에서부터 골랐으면 붙는 것은 빈 `InsertTextAfter`다.
 #[test]
 fn an_empty_insert_behind_a_cut_keeps_the_side_of_the_number() {
     for hwpx in FORMATS {
@@ -741,21 +762,24 @@ fn an_empty_insert_behind_a_cut_keeps_the_side_of_the_number() {
         let mut e = open(&o);
         let c = first(e.core_for_test(), 0, 4);
         let was: Vec<char> = para(e.core_for_test(), 0, 4).text.chars().collect();
-        let r = e.apply(&clear(2, 3), 0).expect("지우기");
-        assert_eq!((&r.caret.pos, r.caret.after), (&at, Some(c)), "{what}: 번호 뒤");
-        for text in ["ㅎ", "하", "한"] {
-            e.compose_at(&at, r.caret.after, text).expect("조합");
+        for put in [insert(at.clone(), ""), after(at.clone(), c, "")] {
+            let what = format!("{what} {put:?}");
+            let r = e.apply(&[EditCmd::DeleteRange { from: at.clone(), to: body(4, 3) }, put], 0).expect("지우기");
+            assert_eq!((&r.caret.pos, r.caret.after), (&at, Some(c)), "{what}: 번호 뒤");
+            for text in ["ㅎ", "하", "한"] {
+                e.compose_at(&at, r.caret.after, text).expect("조합");
+            }
+            let r = e.compose_at(&at, r.caret.after, "").expect("조합 지움");
+            assert_eq!(r.caret.after, Some(c), "{what}: 조합을 지워도 번호 뒤");
+            run(&mut e, after(at.clone(), c, "한"));
+            let want: String = was[..2].iter().chain(&['한']).chain(&was[3..]).collect();
+            assert_eq!((para(e.core_for_test(), 0, 4).text.clone(), mark(&e).2), (want, 2), "{what}: 번호는 새 글 앞");
+            round_trip(&mut e, &what);
+            for _ in 0..2 {
+                undo(&mut e);
+            }
+            assert_eq!(save(&mut e), o, "{what}: 되돌린 저장본");
         }
-        let r = e.compose_at(&at, r.caret.after, "").expect("조합 지움");
-        assert_eq!(r.caret.after, Some(c), "{what}: 조합을 지워도 번호 뒤");
-        run(&mut e, after(at.clone(), c, "한"));
-        let want: String = was[..2].iter().chain(&['한']).chain(&was[3..]).collect();
-        assert_eq!((para(e.core_for_test(), 0, 4).text.clone(), mark(&e).2), (want, 2), "{what}: 번호는 새 글 앞");
-        round_trip(&mut e, &what);
-        for _ in 0..2 {
-            undo(&mut e);
-        }
-        assert_eq!(save(&mut e), o, "{what}: 되돌린 저장본");
 
         // 번호 앞의 글을 지우면 앞에 남는다.
         let r = e.apply(&clear(1, 2), 0).expect("앞 지우기");
