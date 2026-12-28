@@ -666,9 +666,7 @@ impl DocEngine {
             if let Some((copy, _)) = side_snap {
                 edit::discard_undo(&mut self.core, &copy);
             }
-            if !self.roll_back(&done, &before) {
-                self.after_change();
-            }
+            self.take_back(&done, &before);
             return Err(EngineError::not_editable());
         }
         // 안쪽만 열린 표에서 주가 줄면 그 표의 번호 칸 수가 원본과 달라 병합이 번호만 심지 못한다. 뒤 칸에 rhwp가 다르게 쓰는 각주나 미주가
@@ -678,9 +676,7 @@ impl DocEngine {
                 if let Some((copy, _)) = side_snap {
                     edit::discard_undo(&mut self.core, &copy);
                 }
-                if !self.roll_back(&done, &before) {
-                    self.after_change();
-                }
+                self.take_back(&done, &before);
                 return Err(e);
             }
         }
@@ -1136,6 +1132,19 @@ impl DocEngine {
         before.restore(&mut self.core, &mut self.journal);
         self.kept.clear();
         undone.is_ok()
+    }
+
+    /// 배치를 끝낸 뒤에 거절하면서 한 일을 되돌린다. 배치 끝이 화면에 옮겨 둔 표 높이(`settle_pages`)는 지금 문서의 것이므로 되돌리기 전에 도로
+    /// 놓고, 되돌린 문서에서 다시 옮긴다.
+    fn take_back(&mut self, done: &[Applied], before: &Before) {
+        self.release_heights();
+        if !self.roll_back(done, before) {
+            // 문서가 어떤 상태인지 모른다. 화면이 다시 그리도록 수정 번호를 올린다.
+            self.after_change();
+        }
+        if let Err(e) = self.settle_pages() {
+            eprintln!("빛글: 거절한 뒤 표 높이 맞추기 실패: {}", e.detail);
+        }
     }
 
     /// 되돌리기(`history.rs`로 넘김). 할 것이 없으면 `None`.

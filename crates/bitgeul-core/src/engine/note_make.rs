@@ -871,10 +871,7 @@ impl DocEngine {
         }
         let done = done?;
         if !settled(&self.core, kind, &reach) {
-            if !self.roll_back(std::slice::from_ref(&done), &before) {
-                // 문서가 어떤 상태인지 모른다. 화면이 다시 그리도록 수정 번호를 올린다(`apply`와 같다).
-                self.after_change();
-            }
+            self.take_back(std::slice::from_ref(&done), &before);
             return Err(EngineError::not_editable());
         }
         #[cfg(feature = "testkit")]

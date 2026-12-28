@@ -9,7 +9,7 @@ use std::io::Cursor;
 
 use bitgeul_core::engine::{DocEngine, NoteKind, UndoView};
 use bitgeul_core::preserve::text_walk;
-use bitgeul_core::protocol::{CellAt, CellRange, CellStep, EditCmd, EditResult, ErrorCode, TableRef, TextPos};
+use bitgeul_core::protocol::{CellAt, CellRange, CellStep, EditCmd, EditResult, ErrorCode, PageSetup, TableRef, TextPos};
 use bitgeul_core::testkit::{cell_endnote_fixture, cell_note_fixture, edit_fixture, inline_table, lock_paras, odd_cell_note_fixture, EditFixture};
 use rhwp::model::control::{AutoNumberType, Control, NewNumber};
 use rhwp::model::footnote::{FootnoteNumbering, FootnoteShape};
@@ -566,6 +566,53 @@ fn a_cut_whose_numbers_cannot_be_saved_is_refused() {
         cuts(&mut e, &around(1), &[(1, "앞 각주"), (2, "안 각주"), (3, long), (4, "뒤 각주")], &what);
         all_back(&mut e, &o, &what);
     }
+}
+
+/// 저장될 표 높이를 화면에 옮겨 둔 문서(용지 폭을 바꾸고 칸의 줄을 늘렸다, `page_fit.rs`)에서 거절해도 표 높이와 그림이 그대로이고 바로
+/// 저장된다.
+#[test]
+fn a_refused_cut_keeps_the_table_heights() {
+    for hwpx in [false, true] {
+        let what = format!("hwpx={hwpx}");
+        let o = odd_cell_note_fixture(hwpx, false);
+        let mut e = open(&o);
+        let PageSetup { section, width, height, landscape, mut margins, .. } = e.page_setup(0).expect("용지");
+        margins.left += 5668;
+        margins.right += 5668;
+        run(&mut e, &[EditCmd::SetPage { section, width, height, landscape, margins }]);
+        let short = heights(e.core_for_test());
+        run(&mut e, &[insert(cell(0, 0, 0), &"칸의 줄을 늘린다 ".repeat(24))]);
+        let (seen, high, saved) = (screen(&mut e), heights(e.core_for_test()), save(&mut e, &what));
+        assert_ne!(high, short, "{what}: 표가 커진다");
+        let refused = e.apply(&around_inner(), 0).expect_err(&what);
+        assert_eq!(refused.code, ErrorCode::SideEffectLocked, "{what}");
+        assert_eq!(heights(e.core_for_test()), high, "{what}: 표 높이");
+        assert!(screen(&mut e) == seen, "{what}: 그림");
+        assert!(save(&mut e, &what) == saved, "{what}: 저장본");
+        // 이어서 고치고 되돌려도 같다.
+        run(&mut e, &[insert(cell(2, 0, 0), "가")]);
+        e.undo(0).expect("되돌리기").expect("되돌릴 것");
+        assert_eq!(heights(e.core_for_test()), high, "{what}: 이어 고친 뒤 표 높이");
+        assert!(save(&mut e, &what) == saved, "{what}: 이어 고친 뒤 저장본");
+        all_back(&mut e, &o, &what);
+    }
+}
+
+/// 문단 1의 표와 그 칸들, 안쪽 표까지의 높이(문서 차례).
+fn heights(core: &DocumentCore) -> Vec<u32> {
+    fn walk(p: &Paragraph, out: &mut Vec<u32>) {
+        for c in &p.controls {
+            let Control::Table(t) = c else { continue };
+            out.push(t.common.height);
+            for c in &t.cells {
+                out.push(c.height);
+                c.paragraphs.iter().for_each(|p| walk(p, out));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&core.document().sections[0].paragraphs[1], &mut out);
+    out
 }
 
 /// 줄과 칸을 넣거나 칸을 나누거나 서식까지 붙여도 각주가 늘지 않는다. 번호도 그대로다.
