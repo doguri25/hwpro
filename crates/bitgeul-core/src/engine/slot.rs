@@ -224,7 +224,8 @@ pub(crate) fn resumed(core: &mut DocumentCore, at: &TextPos, text: &str, seam: O
     seam.map_or(Ok(false), |seam| fitted(core, at, text, seam, swap::reflow))
 }
 
-/// 글을 `seam`이 말하는 자리에 끼우고 `reflow`로 줄을 다시 잰다. 그 자리를 지킬 수 없으면 문단을 그대로 두고 `false`다.
+/// 글을 `seam`이 말하는 자리에 끼우고 `reflow`로 줄을 다시 잰다. 그 자리를 지킬 수 없으면 문단을 그대로 두고 `false`다. 끼운 뒤 표지가 어긋났으면
+/// 문단을 되살리고 거절한다.
 fn fitted(
     core: &mut DocumentCore,
     at: &TextPos,
@@ -238,6 +239,10 @@ fn fitted(
     if !seam.put(p, text) {
         *p = was;
         return Ok(false);
+    }
+    if !gap::steady(&was, p, at.offset as usize, text.chars().count()) {
+        *p = was;
+        return Err(EngineError::edit_failed("이어 넣기: 표지가 자리를 옮김"));
     }
     if let Some(slot) = home.filter(|&slot| slots(&was).any(|(r, _)| r.control_idx == slot && is_empty(r))) {
         filling(p, slot, at.offset as usize);
