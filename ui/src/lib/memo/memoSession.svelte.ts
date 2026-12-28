@@ -58,7 +58,10 @@ export class MemoSession {
   text = $state('');
   /** 내린 카드에 적던 글(문서마다). Esc, 달기 성공, 문서 닫기로만 버린다. */
   private kept = new Map<DocId, string>();
-  private adding = false;
+  /** 달리는 중인 문서. 같은 문서의 겹친 달기만 막는다. */
+  private adding = new Set<DocId>();
+  /** 이때 전에 온 카드의 Enter 하나는 삼킨다: 되살린 글이나 바뀐 자리를 아직 보지 못했다. 0이면 없다. */
+  private holdUntil = 0;
   at = $state(0);
   /** 지금 메모가 걸린 글의 네모. */
   rects = $state.raw<SelRect[]>([]);
@@ -168,7 +171,17 @@ export class MemoSession {
     this.text = this.kept.get(docId) ?? '';
     this.docId = docId;
     this.draft = at;
+    if (this.text !== '') this.hold();
     this.mark();
+  }
+
+  private hold(): void {
+    this.holdUntil = performance.now() + 500;
+  }
+
+  /** 카드에서 다른 글쇠를 치거나 글을 고치거나 눌렀다: 보고 있다. */
+  release(): void {
+    this.holdUntil = 0;
   }
 
   /** 카드가 가리키는 글을 종이에 보인다. */
@@ -188,8 +201,11 @@ export class MemoSession {
   /** 카드의 글을 단다. 달았고 그 카드가 그대로면 true(부른 쪽이 닫는다). 못 달았으면 까닭을 말하고 적은 글을 둔다. */
   async submit(): Promise<boolean> {
     const [draft, docId, text] = [this.draft, this.docId, this.text];
-    if (!draft || docId === null || this.adding || text.trim() === '') return false;
-    this.adding = true;
+    if (!draft || docId === null || this.adding.has(docId) || text.trim() === '') return false;
+    const held = performance.now() < this.holdUntil;
+    this.holdUntil = 0;
+    if (held) return false;
+    this.adding.add(docId);
     const my = this.gen;
     try {
       let done = await this.host.add(docId, text, draft);
@@ -200,6 +216,7 @@ export class MemoSession {
           if (my !== this.gen) return next.place.release(), false;
           this.draft?.place.release();
           this.draft = next;
+          this.hold();
           this.mark();
         } else done = next ? next.why : 'pick';
       }
@@ -209,12 +226,13 @@ export class MemoSession {
       }
       if (done !== 'added') return false;
       this.added(docId);
-      this.kept.delete(docId);
-      if (my !== this.gen) return false;
+      // 달리는 사이에 이어 친 글은 버리지 않는다(카드를 두거나, 내렸으면 남긴 글로 둔다).
+      if (my === this.gen || this.kept.get(docId) === text) this.kept.delete(docId);
+      if (my !== this.gen || this.text !== text) return false;
       this.text = '';
       return true;
     } finally {
-      this.adding = false;
+      this.adding.delete(docId);
     }
   }
 

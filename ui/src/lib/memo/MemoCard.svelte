@@ -36,6 +36,7 @@
 
   /** 달기 카드의 글쇠. 조합 중의 Enter·Esc는 글자를 끝맺는 것이다. */
   function onfield(e: KeyboardEvent) {
+    if (e.key !== 'Enter') session.release();
     if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.key === 'Enter') {
       // 카드를 연 Enter를 누르고 있는 것은 듣지 않는다.
@@ -73,6 +74,8 @@
       maxlength="8000"
       aria-label={MEMO_TEXT.field}
       onkeydown={onfield}
+      oninput={() => session.release()}
+      onpointerdown={() => session.release()}
     ></textarea>
     <p class="note">{MEMO_TEXT.addHelp}</p>
   </section>
