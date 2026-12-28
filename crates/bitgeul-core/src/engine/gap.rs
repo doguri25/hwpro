@@ -9,7 +9,7 @@
 //!
 //! 고른 자리는 [`Seam`]으로 내고, 넣기는 그것이 한다(`seam.rs`).
 
-use rhwp::model::control::Control;
+use rhwp::model::control::{Control, FieldType};
 use rhwp::model::paragraph::{FieldRange, Paragraph};
 use rhwp::DocumentCore;
 
@@ -131,6 +131,59 @@ pub(super) fn landing(core: &DocumentCore, at: &TextPos, after: Option<u32>) -> 
         return Some(gap.seam(at, closest(Some(slot))?).looking(look));
     }
     closest(None).map(|n| gap.seam(at, n))
+}
+
+/// 누름틀도 계산식도 없는 문단의 `at`에 친 글이 놓일 자리. rhwp의 넣기가 필드의 범위와 글자의 칸을 어긋나게 두는 곳에서만 답하고, 나머지는 rhwp가 맞게
+/// 놓는다(누름틀이나 계산식이 있는 문단은 rhwp가 표지를 하나씩 놓는다).
+///
+/// - 글이 든 필드가 여기서 끝나고 그 가운데 하나라도 친 글을 품으면(메모, 상호 참조, 문서 요약, 차례): 끝 표지들의 앞. 다만 경계에 친 글을 밖에 두는
+///   필드(`shuts`)가 함께 끝나면 그 가운데 가장 바깥 것의 끝 표지 바로 뒤다.
+/// - 여기서 끝나는 필드는 없고 번호나 개체 뒤에서 필드가 시작하면: 첫 개체의 앞.
+pub(super) fn plain(p: &Paragraph, at: &TextPos) -> Option<Seam> {
+    let a = at.offset as usize;
+    let kind = |c: usize| match p.controls.get(c) {
+        Some(Control::Field(f)) => Some(f.field_type),
+        _ => None,
+    };
+    if p.field_ranges.iter().any(|r| matches!(kind(r.control_idx), Some(FieldType::ClickHere | FieldType::Formula))) {
+        return None;
+    }
+    let shuts = |c: usize| matches!(kind(c), Some(FieldType::Hyperlink | FieldType::Date | FieldType::Path | FieldType::Bookmark));
+    let ends = |r: &&FieldRange| r.start_char_idx < a && r.end_char_idx == a;
+    let begins = |r: &&FieldRange| r.start_char_idx == a && a < r.end_char_idx && !shuts(r.control_idx);
+    let grows = p.field_ranges.iter().filter(ends).any(|r| !shuts(r.control_idx));
+    if !grows && !p.field_ranges.iter().any(|r| begins(&r)) {
+        return None;
+    }
+    let gap = Gap::of(p, a)?;
+    let n = if grows {
+        gap.marks.iter().rposition(|m| matches!(m, Mark::End(c) if shuts(*c) && p.field_ranges.iter().any(|r| r.control_idx == *c && ends(&r)))).map_or(0, |i| i + 1)
+    } else if p.field_ranges.iter().any(|r| ends(&r)) {
+        return None;
+    } else {
+        let object = gap.marks.iter().position(|m| gap.is(m, |c| !matches!(c, Control::Field(_) | Control::SectionDef(_) | Control::ColumnDef(_))))?;
+        let start = p.field_ranges.iter().filter(begins).filter_map(|r| gap.marks.iter().position(|m| *m == Mark::Control(r.control_idx))).max()?;
+        Some(object).filter(|&n| n < start)?
+    };
+    // 글자 모양은 rhwp가 줄 것을 따른다(링크 끝에 친 글은 링크의 모양을 잇지 않는다).
+    let mut copy = p.clone();
+    copy.insert_text_at(a, "가");
+    Some(gap.seam(at, n).looking(copy.char_shape_id_at(a)))
+}
+
+/// 글자 `a`에 `n`글자를 넣은 뒤에도 컨트롤이 제 글자 옆에 있고, 넣은 글의 앞뒤에서 표지의 수와 칸이 맞는가.
+pub(super) fn steady(was: &Paragraph, now: &Paragraph, a: usize, n: usize) -> bool {
+    let len = was.text.chars().count();
+    let (old, new) = (positions_of(was), positions_of(now));
+    let mut passed = false;
+    let moved = old.iter().zip(&new).all(|(&x, &y)| {
+        let x = x.min(len);
+        // 넣은 자리의 컨트롤은 앞에 남거나 뒤로 밀린다. 하나가 밀렸으면 그 뒤의 것도 밀린다.
+        passed |= x == a && y == a + n;
+        y == if x < a || (x == a && !passed) { x } else { x + n }
+    });
+    let known = Gap::of(was, a).is_some();
+    old.len() == new.len() && moved && (!known || (Gap::of(now, a).is_some() && Gap::of(now, a + n).is_some()))
 }
 
 /// 각주 `after`의 번호 바로 뒤, 누름틀의 밖. 필드가 없는 자리거나 밖이 없으면(값 가운데의 번호) `None`이다.

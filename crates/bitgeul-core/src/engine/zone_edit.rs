@@ -410,9 +410,10 @@ pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str, se
     };
     if matches!(place, Place::Box) {
         slot::typed(core, at, text, seam, |core| put(core, text))?;
-    } else if far_ends::once(core, at, text, |core| put(core, text))? {
+    } else {
         // 빈 글을 넣으면 줄만 다시 잰다.
-        put(core, "")?;
+        let once = |core: &mut DocumentCore| if far_ends::once(core, at, text, |core| put(core, text))? { put(core, "") } else { Ok(()) };
+        slot::beside(core, at, text, once, |core, _| put(core, ""))?;
     }
     as_saved(core, at)
 }

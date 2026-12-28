@@ -6,18 +6,9 @@
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::open_core;
 use bitgeul_core::protocol::EditCmd;
-use bitgeul_core::testkit::marked::{build, section_xml, shown, with_section, written, Place, GUIDE};
+use bitgeul_core::testkit::marked::{build, save, section_xml, shown, steps, with_section, written, Place, Trial, NOW};
 
-const NOW: u64 = 1_800_000_000_123;
 const PLACES: [Place; 2] = [Place::Body, Place::Cell];
-
-/// 제품의 저장 길: 병합, 단위 검사, 다시 열어 견주기.
-fn save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
-    let snap = e.export_for_save().map_err(|x| format!("{x:?}"))?;
-    let out = snap.merged().map_err(|x| format!("{x:?}"))?;
-    snap.check(&out).map_err(|x| format!("{x:?}"))?;
-    Ok(out)
-}
 
 /// 문단들(`|`로 가른다)에 명령을 한 뒤의 문단들.
 struct Case<'a> {
@@ -53,48 +44,15 @@ impl Step {
     }
 }
 
-/// 고친 뒤의 화면·저장본·파일이 `want`이고, 이어서 다른 문단을 고쳐도 저장되고, 되돌리면 받은 바이트인가. 비운 틀의 안내문은 저장본에만 적히므로
-/// 빼고 견준다.
+/// 본문과 칸에서 모두 본다.
 fn check(cases: &[Case]) {
     let mut bad = Vec::new();
     for c in cases {
         for place in PLACES {
-            let mut paras: Vec<&str> = c.paras.split('|').collect();
-            paras.push("딴 문단");
+            let paras: Vec<&str> = c.paras.split('|').chain(["딴 문단"]).collect();
             let want: Vec<&str> = c.want.split('|').chain(["딴 문단"]).collect();
-            let o = build(place, true, &paras);
-            let tag = format!("{} {:?} {place:?}", c.paras, c.cmds);
-            let mut e = DocEngine::open(&o).expect("열기");
-            let bare = |v: Vec<String>| v.into_iter().map(|p| p.replace(GUIDE, "")).collect::<Vec<_>>();
-            let failed = c.cmds.iter().find_map(|s| e.apply(&[s.cmd(place)], NOW).err());
-            if let Some(x) = failed {
-                bad.push(format!("{tag} 고치기: {x:?}"));
-                continue;
-            }
-            let now = bare(shown(e.core_for_test(), place, want.len()));
-            // 비운 틀에 접힌 형광펜은 저장본에서 틀 바로 뒤에 선다.
-            let folded = |p: &String| p.replace("{S①②}", "{S}①②");
-            if now.iter().map(folded).ne(want.iter().map(|p| p.to_string())) {
-                bad.push(format!("{tag} 화면: {now:?}"));
-            }
-            match save(&mut e) {
-                Err(x) => bad.push(format!("{tag} 저장: {x}")),
-                Ok(x) => {
-                    let again = bare(shown(&open_core(&x).expect("다시 열기"), place, want.len()));
-                    let file = bare(written(&x, place));
-                    if again != want || file[..want.len()] != want {
-                        bad.push(format!("{tag} 저장본: {again:?} 파일: {file:?}"));
-                    }
-                }
-            }
-            e.apply(&[EditCmd::InsertText { at: place.at(want.len() - 1, 0), text: "더 ".into() }], NOW).expect("다른 문단");
-            if let Err(x) = save(&mut e) {
-                bad.push(format!("{tag} 다른 문단을 고친 저장: {x}"));
-            }
-            while e.undo(NOW).expect("되돌리기").is_some() {}
-            if !save(&mut e).is_ok_and(|x| x == o) {
-                bad.push(format!("{tag} 되돌린 저장본이 받은 것과 다름"));
-            }
+            let name = format!("{} {:?}", c.paras, c.cmds);
+            bad.extend(Trial { name: &name, bytes: &build(place, true, &paras), place, hwpx: true, want: &want }.run(steps(c.cmds.iter().map(|s| s.cmd(place)).collect())));
         }
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());

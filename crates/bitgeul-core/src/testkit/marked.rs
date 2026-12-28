@@ -1,5 +1,6 @@
 //! 글 사이의 표지(필드, 형광펜, 각주, 표)를 글자로 적은 문단들. 문서로 만들고([`build`]), 화면의 모형([`shown`])과 hwpx 파일([`written`])을
-//! 다시 같은 말로 적는다. 고친 뒤에 표지가 어디에 놓였는지를 글 한 줄로 견준다.
+//! 다시 같은 말로 적는다. 고친 뒤에 표지가 어디에 놓였는지를 글 한 줄로 견준다([`Trial`]). 화면과 저장본이 똑같이 틀리면 저장 검증은 알아채지
+//! 못하므로 바랄 모습을 적어 둔다.
 //!
 //! | 적기 | 뜻 |
 //! |---|---|
@@ -17,7 +18,8 @@ use rhwp::DocumentCore;
 
 use super::{paragraph_of, put_margin};
 use crate::engine::DocEngine;
-use crate::protocol::{CellStep, TextPos};
+use crate::preserve::open_core;
+use crate::protocol::{CellStep, EditCmd, TextPos};
 
 /// 값이 든 누름틀의 안내문.
 pub const GUIDE: &str = "값을 적으세요";
@@ -419,4 +421,132 @@ pub fn written(b: &[u8], place: Place) -> Vec<String> {
 /// 필드의 글 `B`(안내문)를 되적은 꼴(`S`)로.
 pub fn plain(paras: &[&str]) -> Vec<String> {
     paras.iter().map(|p| p.replace("{B", "{S")).collect()
+}
+
+// ---- 고치고, 저장하고, 되돌리기 ----
+
+/// 시험이 쓰는 시각.
+pub const NOW: u64 = 1_800_000_000_123;
+
+/// 제품의 저장 길: 병합, 단위 검사, 다시 열어 견주기.
+pub fn save(e: &mut DocEngine) -> Result<Vec<u8>, String> {
+    let snap = e.export_for_save().map_err(|x| format!("{x:?}"))?;
+    let out = snap.merged().map_err(|x| format!("{x:?}"))?;
+    snap.check(&out).map_err(|x| format!("{x:?}"))?;
+    Ok(out)
+}
+
+/// 문서를 고치는 한 가지 길.
+pub type Way = Box<dyn Fn(&mut DocEngine) -> Result<(), String>>;
+
+/// 명령들을 한 요청씩 하는 길.
+pub fn steps(cmds: Vec<EditCmd>) -> Way {
+    Box::new(move |e| cmds.iter().try_for_each(|c| e.apply(std::slice::from_ref(c), NOW).map(drop)).map_err(|x| format!("{x:?}")))
+}
+
+/// `para`번 문단의 `at`에 "새글"을 치는 길들: 한 번에, 글자마다, 조합으로, 조합을 그만두고 나서.
+pub fn typings(place: Place, para: usize, at: usize) -> Vec<(&'static str, Way)> {
+    let put = move |at: usize, text: &str| EditCmd::InsertText { at: place.at(para, at), text: text.into() };
+    let compose = move |e: &mut DocEngine, at: usize, texts: &[&str]| {
+        texts.iter().try_for_each(|t| e.compose(&place.at(para, at), t).map(drop)).map_err(|x| format!("{x:?}"))
+    };
+    vec![
+        ("한 번에", steps(vec![put(at, "새글")])),
+        ("글자마다", steps(vec![put(at, "새"), put(at + 1, "글")])),
+        ("조합", Box::new(move |e| {
+            compose(e, at, &["ㅅ", "사", "새"])?;
+            steps(vec![put(at, "새")])(e)?;
+            compose(e, at + 1, &["ㄱ", "그", "글"])?;
+            steps(vec![put(at + 1, "글")])(e)
+        })),
+        ("조합하다 그만두고", Box::new(move |e| {
+            compose(e, at, &["ㅅ", "사", "새", ""])?;
+            steps(vec![put(at, "새글")])(e)
+        })),
+    ]
+}
+
+/// 문서 하나를 고쳐 보는 일.
+#[derive(Clone, Copy)]
+pub struct Trial<'a> {
+    pub name: &'a str,
+    pub bytes: &'a [u8],
+    pub place: Place,
+    pub hwpx: bool,
+    /// 고친 뒤의 문단들.
+    pub want: &'a [&'a str],
+}
+
+impl Trial<'_> {
+    /// `edit`를 한 뒤의 화면·저장본·파일이 `want`인가, 이어서 다른 문단을 고쳐도 저장되는가, 모두 되돌린 저장본이 받은 바이트인가, 그 뒤 다른 문단만
+    /// 고친 저장본이 받은 것과 같은가. 어긋난 것을 적어 준다. 비운 누름틀의 안내문은 저장본에만 적히므로 빼고 견준다.
+    pub fn run(self, edit: impl FnOnce(&mut DocEngine) -> Result<(), String>) -> Vec<String> {
+        let mut bad = Vec::new();
+        let tag = format!("{} {:?} {}", self.name, self.place, if self.hwpx { "hwpx" } else { "hwp" });
+        let mut e = DocEngine::open(self.bytes).expect("열기");
+        let was = shown(e.core_for_test(), self.place, count(e.core_for_test(), self.place));
+        if let Err(x) = edit(&mut e) {
+            return vec![format!("{tag} 고치기: {x}")];
+        }
+        let want: Vec<String> = self.want.iter().map(|p| p.to_string()).collect();
+        self.see(&mut bad, &format!("{tag} 고친 뒤"), &mut e, &want);
+        let other = |e: &mut DocEngine| {
+            let (at, text) = (self.away(e.core_for_test()), "딴 ".into());
+            e.apply(&[EditCmd::InsertText { at, text }], NOW).map(drop).expect("다른 문단");
+        };
+        other(&mut e);
+        if let Err(x) = save(&mut e) {
+            bad.push(format!("{tag} 다른 문단도 고친 저장: {x}"));
+        }
+        while e.undo(NOW).expect("되돌리기").is_some() {}
+        if !save(&mut e).is_ok_and(|x| x == self.bytes) {
+            bad.push(format!("{tag} 되돌린 저장본이 받은 것과 다름: {:?}", shown(e.core_for_test(), self.place, was.len())));
+        }
+        other(&mut e);
+        let mut rest = was;
+        if self.place == Place::Body {
+            rest.pop();
+        }
+        self.see(&mut bad, &format!("{tag} 되돌리고 다른 문단만 고친 뒤"), &mut e, &rest);
+        bad
+    }
+
+    /// 시험하는 문단이 아닌 곳: 본문의 마지막 문단.
+    fn away(&self, core: &DocumentCore) -> TextPos {
+        Place::Body.at(core.document().sections[0].paragraphs.len() - 1, 0)
+    }
+
+    fn see(&self, bad: &mut Vec<String>, tag: &str, e: &mut DocEngine, want: &[String]) {
+        let bare = |v: Vec<String>| v.into_iter().map(|p| p.replace(GUIDE, "")).collect::<Vec<_>>();
+        let want = bare(want.to_vec());
+        let now = bare(shown(e.core_for_test(), self.place, want.len()));
+        // 비운 틀에 접힌 형광펜은 저장본에서 틀 바로 뒤에 선다.
+        if now.iter().map(|p| p.replace("{S①②}", "{S}①②")).ne(want.iter().cloned()) {
+            bad.push(format!("{tag} 화면: {now:?}"));
+        }
+        match save(e) {
+            Err(x) => bad.push(format!("{tag} 저장: {x}")),
+            Ok(x) => {
+                let again = bare(shown(&open_core(&x).expect("다시 열기"), self.place, want.len()));
+                if again != want {
+                    bad.push(format!("{tag} 저장본: {again:?}"));
+                }
+                if self.hwpx && bare(written(&x, self.place))[..want.len()] != want {
+                    bad.push(format!("{tag} 파일: {:?}", written(&x, self.place)));
+                }
+            }
+        }
+    }
+}
+
+/// `place`의 문단 수.
+fn count(core: &DocumentCore, place: Place) -> usize {
+    let p = &core.document().sections[0].paragraphs;
+    match (place, p.get(1).and_then(|p| p.controls.first()), p[0].controls.get(2)) {
+        (Place::Body, ..) => p.len(),
+        (Place::Cell, Some(Control::Table(t)), _) => t.cells[0].paragraphs.len(),
+        (Place::Note, Some(Control::Footnote(n)), _) => n.paragraphs.len() - 1,
+        (Place::Header, _, Some(Control::Header(h))) => h.paragraphs.len(),
+        _ => panic!("그릇이 없음"),
+    }
 }

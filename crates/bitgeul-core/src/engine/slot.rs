@@ -146,7 +146,7 @@ pub(crate) fn typed(
         return Ok(());
     }
     let p = para_at(core, at)?;
-    let Some(slot) = slot_at(p, at.offset) else { return put(core) };
+    let Some(slot) = slot_at(p, at.offset) else { return beside(core, at, text, put, swap::reflow) };
     // 번호와 틀이 맞붙었으면 `gap.rs`가 자리를 정한다. 그것이 모르는 자리(형광펜의 경계 따위)만 여기로 온다. 번호 뒤에서 시작하는 틀에는 번호
     // 앞의 커서가 닿지 않는다.
     let note = note_make::notes_at(core, at).first().map(|&k| k as usize);
@@ -191,13 +191,45 @@ pub(crate) fn typed(
     Ok(())
 }
 
-/// 이어 넣는 자리면(`seam`) 거기에 끼운다. 끼웠으면 `true`다.
-pub(crate) fn resumed(core: &mut DocumentCore, at: &TextPos, text: &str, seam: Option<&Seam>) -> Result<bool, EngineError> {
-    seam.map_or(Ok(false), |seam| fitted(core, at, text, seam))
+/// 누름틀에 들지 않는 글을 넣는다(머리말·각주도 이것을 부른다). rhwp가 필드의 범위와 글자의 칸을 어긋나게 둘 자리면 그 자리를 정해 끼우고
+/// (`gap::plain`), 아니면 `put`에 맡긴 뒤 어긋났는지 본다. 어긋났으면 문단을 되살리고 거절한다: 그대로 두면 뒤의 번호나 표가 친 글 앞으로 옮겨 저장된다.
+pub(super) fn beside(
+    core: &mut DocumentCore,
+    at: &TextPos,
+    text: &str,
+    put: impl FnOnce(&mut DocumentCore) -> Result<(), EngineError>,
+    reflow: impl FnOnce(&mut DocumentCore, &TextPos) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let p = para_at(core, at)?;
+    if text.is_empty() || p.field_ranges.is_empty() {
+        return put(core);
+    }
+    let was = p.clone();
+    if gap::plain(&was, at).map_or(Ok(false), |seam| fitted(core, at, text, &seam, reflow))? {
+        return Ok(());
+    }
+    put(core)?;
+    if gap::steady(&was, para_at(core, at)?, at.offset as usize, text.chars().count()) {
+        return Ok(());
+    }
+    *look::paragraph_mut(core, at)? = was;
+    core.refresh_section_native(at.section as usize).map_err(rhwp_err("필드 옆에 넣기: 되살리기"))?;
+    Err(EngineError::edit_failed("필드 옆에 넣기: 뒤의 컨트롤이 자리를 옮김"))
 }
 
-/// 글을 `seam`이 말하는 자리에 끼운다. 그 자리를 지킬 수 없으면 문단을 그대로 두고 `false`다.
-fn fitted(core: &mut DocumentCore, at: &TextPos, text: &str, seam: &Seam) -> Result<bool, EngineError> {
+/// 이어 넣는 자리면(`seam`) 거기에 끼운다. 끼웠으면 `true`다.
+pub(crate) fn resumed(core: &mut DocumentCore, at: &TextPos, text: &str, seam: Option<&Seam>) -> Result<bool, EngineError> {
+    seam.map_or(Ok(false), |seam| fitted(core, at, text, seam, swap::reflow))
+}
+
+/// 글을 `seam`이 말하는 자리에 끼우고 `reflow`로 줄을 다시 잰다. 그 자리를 지킬 수 없으면 문단을 그대로 두고 `false`다.
+fn fitted(
+    core: &mut DocumentCore,
+    at: &TextPos,
+    text: &str,
+    seam: &Seam,
+    reflow: impl FnOnce(&mut DocumentCore, &TextPos) -> Result<(), EngineError>,
+) -> Result<bool, EngineError> {
     let p = look::paragraph_mut(core, at)?;
     let was = p.clone();
     let home = seam.home(&was);
@@ -208,7 +240,7 @@ fn fitted(core: &mut DocumentCore, at: &TextPos, text: &str, seam: &Seam) -> Res
     if let Some(slot) = home.filter(|&slot| slots(&was).any(|(r, _)| r.control_idx == slot && is_empty(r))) {
         filling(p, slot, at.offset as usize);
     }
-    if let Err(e) = swap::reflow(core, at) {
+    if let Err(e) = reflow(core, at) {
         *look::paragraph_mut(core, at)? = was;
         return Err(e);
     }
