@@ -55,6 +55,7 @@ pub const MAX_SPACE_RUN: usize = 1_000;
 pub const MAX_PLAIN_BYTES: usize = 256 * 1024 * 1024;
 
 pub const CONTENT_XML: &str = "content.xml";
+const STYLES_XML: &str = "styles.xml";
 pub const MANIFEST_XML: &str = "META-INF/manifest.xml";
 pub const MIMETYPE: &str = "mimetype";
 
@@ -169,6 +170,8 @@ pub struct OdtMap {
     /// `content.xml`만 바꾼 묶음을 다시 짓고 다른 항목이 그대로인지 열 때 해 보았는가. 거짓이면 고친 것을 저장할 수 없으므로
     /// `can_edit`·`can_write`가 늘 거절한다.
     pub(super) rewritable: bool,
+    /// 화면에 짓지 않는 글(각주·미주·글상자, `styles.xml`의 머리글·바닥글)이 든 문단 수.
+    unseen: usize,
 }
 
 /// 걸린 이름공간(접두어, URI).
@@ -207,7 +210,13 @@ impl OdtMap {
             no_body: false,
             breaking: doc.breaking.clone(),
             rewritable: false,
+            unseen: 0,
         }
+    }
+
+    /// 화면에 짓지 않는 글이 든 문단 수. `/공문`이 살피지 않은 글이 있다고 말할지 가린다.
+    pub fn unseen(&self) -> usize {
+        self.unseen
     }
 
     pub(super) fn set_rewritable(&mut self, yes: bool) {
@@ -278,7 +287,12 @@ impl OdtMap {
             tables.insert(i, t);
         }
         let Head { xml, content, mimetype_first_stored, breaking } = head;
-        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false };
+        // 알림 한 줄에 쓰는 수라, `styles.xml`을 읽지 못해도 문서는 연다.
+        let styles = z.index_for_name(STYLES_XML).and_then(|i| read_entry(&mut z, i, MAX_CONTENT_BYTES, ErrorCode::TooLarge).ok());
+        let styles = styles.and_then(|(v, _)| String::from_utf8(v).ok());
+        let unseen = unseen_paras(&xml, |n| n == "text:note" || n.starts_with("draw:"))
+            + styles.map_or(0, |s| unseen_paras(&s, |n| n.starts_with("style:header") || n.starts_with("style:footer")));
+        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false, unseen };
         if !map.covers_exactly() {
             return Err(ErrorCode::Corrupt);
         }
@@ -368,6 +382,38 @@ fn read_entry(
         return Err(over);
     }
     Ok((v, method))
+}
+
+/// `hidden`인 요소 안에서 보이는 글이 든 문단 수. 쪽 번호·날짜 칸, 메모, 지운 글은 글로 치지 않는다.
+fn unseen_paras(xml: &str, hidden: fn(&str) -> bool) -> usize {
+    let dropped = |n: &str| {
+        matches!(n, "office:annotation" | "text:tracked-changes" | "text:page-number" | "text:page-count" | "text:date" | "text:time")
+    };
+    let mut w = Walker::new(xml);
+    // 열린 요소마다: (숨은 요소, 버리는 요소, 문단, 이미 셈).
+    let mut open: Vec<(bool, bool, bool, bool)> = Vec::new();
+    let mut count = 0;
+    while let Ok(Some(ev)) = w.next_ev() {
+        match ev.kind {
+            EvKind::Open { name, empty: false, .. } => {
+                let para = matches!(name.as_str(), "text:p" | "text:h");
+                open.push((hidden(&name), dropped(&name), para, false));
+            }
+            EvKind::Close { .. } => {
+                open.pop();
+            }
+            EvKind::Text | EvKind::CData { .. } => {
+                if xml.get(ev.range.clone()).is_none_or(|t| t.trim().is_empty()) || open.iter().any(|e| e.1) {
+                    continue;
+                }
+                let Some(from) = open.iter().position(|e| e.0) else { continue };
+                let Some(para) = open[from..].iter_mut().rev().find(|e| e.2) else { continue };
+                count += usize::from(!std::mem::replace(&mut para.3, true));
+            }
+            _ => {}
+        }
+    }
+    count
 }
 
 /// `manifest.xml`에 `manifest:encryption-data`가 있는가. XML이 깨졌으면 `CORRUPT`.

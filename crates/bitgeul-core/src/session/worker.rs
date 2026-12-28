@@ -745,6 +745,10 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::Dues(reply) => run_job(id, &mut engine, shared, reply, |e| {
                 e.dues().map(|mut r| {
                     r.doc_id = id.to_string();
+                    // odt의 각주·글상자·머리글은 지은 문서에 없어 원문 지도가 센다.
+                    if let SourceKind::Odt(odt) = side.kind() {
+                        r.outside = r.outside.saturating_add(u32::try_from(odt.body.map.unseen()).unwrap_or(u32::MAX));
+                    }
                     r
                 })
             }),

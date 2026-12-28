@@ -2679,6 +2679,15 @@ pub fn odt_content_xml(body: &str) -> String {
 
 /// 시험용 ODT 묶음: `mimetype`(첫 항목·무압축), `META-INF/manifest.xml`, `content.xml`, `styles.xml`.
 pub fn make_odt_parts(mimetype: &str, manifest: &str, content: &str) -> Vec<u8> {
+    odt_zip(mimetype, manifest, content, "<office:styles/>")
+}
+
+/// 본문(`body`)과 `styles.xml`의 뿌리 안쪽(`styles`)을 함께 정하는 ODT 묶음.
+pub fn make_odt_with_styles(body: &str, styles: &str) -> Vec<u8> {
+    odt_zip(crate::odt::ODT_MIME, ODT_MANIFEST, &odt_content_xml(body), styles)
+}
+
+fn odt_zip(mimetype: &str, manifest: &str, content: &str, styles: &str) -> Vec<u8> {
     use std::io::{Cursor, Write};
 
     use zip::write::SimpleFileOptions;
@@ -2686,17 +2695,22 @@ pub fn make_odt_parts(mimetype: &str, manifest: &str, content: &str) -> Vec<u8> 
 
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let styles = concat!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
-        "<office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"",
-        " office:version=\"1.3\"><office:styles/></office:document-styles>"
+    let styles = format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<office:document-styles xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"",
+            " xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\"",
+            " xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\"",
+            " office:version=\"1.3\">{}</office:document-styles>"
+        ),
+        styles
     );
     let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let entries: [(&str, &str, SimpleFileOptions); 4] = [
         ("mimetype", mimetype, stored),
         ("META-INF/manifest.xml", manifest, deflated),
         ("content.xml", content, deflated),
-        ("styles.xml", styles, deflated),
+        ("styles.xml", &styles, deflated),
     ];
     for (name, body, opts) in entries {
         w.start_file(name, opts).expect("ODT 항목");

@@ -8,7 +8,7 @@ use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::engine::{check_document_for_test, dues_for_test, DocEngine};
 use bitgeul_core::preserve::{merge, verify, verify_units, PreserveOptions};
 use bitgeul_core::protocol::{CellStep, DocDues, EditCmd, ErrorCode, TextPos};
-use bitgeul_core::testkit::{brief_fixture, make_odt, view_only_brief_fixture};
+use bitgeul_core::testkit::{brief_fixture, make_odt, make_odt_with_styles, view_only_brief_fixture};
 use serde_json::json;
 
 fn body(para: u32, offset: u32) -> TextPos {
@@ -195,4 +195,28 @@ fn samples() {
     if let Some(path) = std::env::var_os("BITGEUL_DUMP") {
         std::fs::write(path, dump).expect("적기");
     }
+}
+
+#[test]
+fn odt_counts_text_it_does_not_show_only_when_there_is_some() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::with_fixture_root(dir.path().to_path_buf());
+    let outside = |name: &str, body: &str, styles: &str| {
+        std::fs::write(dir.path().join(name), make_odt_with_styles(body, styles)).unwrap();
+        let id = open_in(&core, name);
+        ask(&core, &id).outside
+    };
+    let plain = "<text:p>제출기한: 12. 5.</text:p>";
+    let note = "<text:p>본문<text:note><text:note-citation>1</text:note-citation><text:note-body><text:p>각주 글</text:p></text:note-body></text:note></text:p>";
+    let boxed = "<text:p><draw:frame><draw:text-box><text:p>상자 글</text:p></draw:text-box></draw:frame></text:p>";
+    let picture = "<text:p><draw:frame><draw:image/></draw:frame></text:p>";
+    let master = |inner: &str| format!("<office:master-styles><style:master-page style:name=\"Standard\">{inner}</style:master-page></office:master-styles>");
+    let header = master("<style:header><text:p>머리글</text:p></style:header>");
+    let numbers = master("<style:footer><text:p><text:page-number>1</text:page-number></text:p></style:footer><style:header><text:p/></style:header>");
+    assert_eq!(outside("a.odt", plain, ""), 0);
+    assert_eq!(outside("b.odt", note, ""), 1);
+    assert_eq!(outside("c.odt", boxed, ""), 1);
+    assert_eq!(outside("d.odt", picture, &numbers), 0);
+    assert_eq!(outside("e.odt", plain, &header), 1);
+    assert_eq!(outside("f.odt", &format!("{note}{boxed}"), &header), 3);
 }
