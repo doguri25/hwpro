@@ -550,6 +550,41 @@ fn joining_in_a_cell_stays_behind_the_number() {
     }
 }
 
+/// 칸에서도 되돌리거나 다시 한 뒤의 커서는 번호의 어느 쪽에 있었는지 지킨다.
+#[test]
+fn history_in_a_cell_keeps_the_side_of_the_number() {
+    for (hwpx, inner) in DOCS {
+        let o = cell_note_fixture(hwpx, inner);
+        let (at, next) = (cell(1, 1), TextPos { cell: vec![step(0, 1, 1)], ..body(1, 0) });
+        let cut = || EditCmd::DeleteRange { from: cell(1, 1), to: cell(1, 2) };
+        let split = [after(at.clone(), 0, " "), EditCmd::SplitParagraph { at: cell(1, 2) }, cut(), insert(next.clone(), "")];
+        let behind = (at.clone(), Some(0));
+        // (이름, 앞서 하는 요청, 요청, 되돌린 뒤 커서, 다시 한 뒤 커서)
+        type Case<'a> = (&'a str, &'a [EditCmd], Vec<EditCmd>, (TextPos, Option<u32>), (TextPos, Option<u32>));
+        let cases: [Case; 5] = [
+            ("잇기", &split, vec![EditCmd::JoinWithPrevious { at: next.clone() }], (next.clone(), None), behind.clone()),
+            ("번호 뒤 Delete", &[], vec![cut()], behind.clone(), behind.clone()),
+            ("번호 뒤부터 바꿔 치기", &[], vec![cut(), after(at.clone(), 0, "새")], behind.clone(), (cell(1, 2), None)),
+            ("번호 앞부터 바꿔 치기", &[], vec![cut(), insert(at.clone(), "새")], (at.clone(), None), (cell(1, 2), None)),
+            ("번호 앞부터 바꿔 나누기", &[], vec![cut(), EditCmd::SplitParagraph { at: at.clone() }], (at.clone(), None), (next.clone(), None)),
+        ];
+        for (name, first, cmds, undone, redone) in cases {
+            let what = format!("hwpx={hwpx} inner={inner} {name}");
+            let mut e = open(&o);
+            if !first.is_empty() {
+                e.apply(first, 0).expect("앞서");
+            }
+            e.apply(&cmds, 9000).expect("편집");
+            for _ in 0..2 {
+                let r = undo(&mut e);
+                assert_eq!((r.caret.pos, r.caret.after), undone, "{what}: 되돌리기");
+                let r = redo(&mut e);
+                assert_eq!((r.caret.pos, r.caret.after), redone, "{what}: 다시 하기");
+            }
+        }
+    }
+}
+
 /// 번호 뒤의 칸 글을 골라 지우면(빈 넣기가 따라온다) 이어 조합한 글도 번호 뒤에 선다.
 #[test]
 fn text_put_over_cell_text_stays_behind_the_number() {

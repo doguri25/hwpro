@@ -1169,6 +1169,9 @@ impl DocEngine {
         let keep_caret = self.history.next_keeps_caret(redo);
         let sets_page = redo && self.history.redo_sets_page();
         let edge = self.history.next_edge(redo).cloned();
+        let second = self.history.next_cmds(false).nth(1).cloned();
+        // 다시 할 것이 지우기나 잇기뿐이면 커서는 처음 했을 때처럼 거기 이미 달린 번호의 뒤다.
+        let beside = redo.then(|| note_make::before_cuts(&self.core, self.history.next_cmds(true))).flatten();
         let was = control_shift::before(&self.core, self.history.next_cmds(redo));
         let inside: Vec<EditCmd> = self.history.next_cmds(true).filter(|c| redo && !edit::start_pos(c).cell.is_empty()).cloned().collect();
         self.begin_batch()?;
@@ -1198,7 +1201,11 @@ impl DocEngine {
                 }
                 // 번호 앞뒤는 `offset`이 같아 되돌린 명령에서 커서가 선 쪽을 안다.
                 let after = edge.and_then(|cmd| {
-                    if redo { note_make::after_done(&self.core, &cmd, &pos) } else { note_make::after_before(&self.core, &cmd, &pos) }
+                    if redo {
+                        note_make::after_done(&self.core, &cmd, &pos).or(beside.filter(|k| note_make::notes_at(&self.core, &pos).contains(k)))
+                    } else {
+                        note_make::after_before(&self.core, &cmd, second.as_ref(), &pos)
+                    }
                 });
                 Ok(Some(EditResult { keep_caret, shifts, ..self.edit_result_at(pos, after) }))
             }

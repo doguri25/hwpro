@@ -293,6 +293,13 @@ pub(crate) fn before_cut(core: &DocumentCore, cmd: &EditCmd) -> Option<u32> {
     }
 }
 
+/// 다시 할 묶음이 잇기 하나이거나 모두 지우기일 때, 그 뒤 커서가 서는 자리에 이미 달려 있는 마지막 각주나 미주(`before_cut`).
+pub(crate) fn before_cuts<'a>(core: &DocumentCore, cmds: impl Iterator<Item = &'a EditCmd>) -> Option<u32> {
+    let cmds: Vec<_> = cmds.collect();
+    let cuts = matches!(cmds[..], [EditCmd::JoinWithPrevious { .. }]) || cmds.iter().all(|c| matches!(c, EditCmd::DeleteRange { .. }));
+    before_cut(core, cmds.last().filter(|_| cuts)?)
+}
+
 // ---- 번호 세기 ----
 
 fn numbering(core: &DocumentCore, kind: NoteKind, s: usize) -> Option<FootnoteNumbering> {
@@ -676,12 +683,15 @@ fn control_at<'a>(core: &'a DocumentCore, on: &TextPos, i: u32) -> Option<&'a Co
 
 // ---- 명령 ----
 
-/// 되돌린 뒤 커서(`caret`)가 번호 뒤에 서야 하는가: 명령을 부를 때 커서가 섰던 자리의 `Caret.after`.
-pub(crate) fn after_before(core: &DocumentCore, cmd: &EditCmd, caret: &TextPos) -> Option<u32> {
+/// 되돌린 뒤 커서(`caret`)가 번호 뒤에 서야 하는가: 묶음의 첫 명령을 부를 때 커서가 섰던 자리의 `Caret.after`. `next`는 묶음의 둘째 명령.
+pub(crate) fn after_before(core: &DocumentCore, cmd: &EditCmd, next: Option<&EditCmd>, caret: &TextPos) -> Option<u32> {
+    // 지운 자리에 바로 넣었으면 번호 앞에서부터 고른 것이다. 번호 뒤에서부터 골랐으면 `InsertTextAfter`가 온다.
+    let from_front = |from: &TextPos| matches!(next, Some(EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at }) if at == from);
     let after = match (order(cmd), cmd) {
         (Some((_, Order::Make { after, .. })), _) => after,
         (Some((_, Order::Drop { control, .. })), _) => control,
         (None, EditCmd::InsertTextAfter { control, .. }) => Some(*control),
+        (None, EditCmd::DeleteRange { from, .. }) if !from_front(from) => notes_at(core, from).pop(),
         _ => None,
     };
     after.filter(|k| notes_at(core, caret).contains(k))

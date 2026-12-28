@@ -251,6 +251,27 @@ describe('번호 뒤에서 하는 다른 일', () => {
     expect([next.seen(), next.s.caret?.pos, next.s.caret?.after]).toEqual([['가나다[1]라마바'], body(0, 3), undefined]);
   });
 
+  test('되돌리거나 다시 한 뒤에도 번호의 같은 쪽에서 이어 친다', async () => {
+    const all = (extend = true) => ({ kind: 'move', motion: 'right', extend }) as const;
+    // [이름, 앞서 하는 일, 되돌릴 일, 되돌린 뒤 이어 친 글, 다시 한 뒤 이어 친 글]
+    const cases = [
+      ['번호 뒤 Delete', [all(false)], [{ kind: 'delete' }], ['가나[1]마다'], ['가나[1]마']],
+      ['고른 글만 지우기', [all(false), all()], [{ kind: 'delete' }], ['가나[1]마다'], ['가나[1]마']],
+      ['번호 뒤부터 바꿔 치기', [all(false), all()], [{ kind: 'type', text: '새' }], ['가나[1]마다'], ['가나[1]새마']],
+      ['번호 앞부터 바꿔 치기', [all(), all()], [{ kind: 'type', text: '새' }], ['가나마[1]다'], ['가나새마[1]']],
+      ['번호로 끝나는 문단에 잇기', [all(false), { kind: 'enter' }], [{ kind: 'backspace' }], ['가나[1]', '마다'], ['가나[1]마다']],
+    ] as const;
+    for (const [name, first, act, undone, redone] of cases) {
+      for (const redo of [false, true]) {
+        const { send, seen } = await setup(ONE);
+        await send(...first);
+        await send(...act);
+        await send({ kind: 'undo' }, ...(redo ? [{ kind: 'redo' } as const] : []), { kind: 'type', text: '마' });
+        expect(seen().slice(0, -1), `${name} 다시=${redo}`).toEqual(redo ? redone : undone);
+      }
+    }
+  });
+
   test('각주가 든 문단을 걸쳐 지우면 각주도 사라지고 뒤 번호가 당겨진다', async () => {
     const all: FakeNote[] = [[0, 0, '하나'], [0, 2, '둘'], [1, 1, '셋']].map(([para, offset, t]) => ({ mark: { para: Number(para), offset: Number(offset) }, paras: [`  ${t}`] }));
     const { fake, id, send, seen, notes } = await setup(all, body(0, 1));

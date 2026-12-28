@@ -289,6 +289,17 @@ function movedMark(mark: FakeMark, i: number, c: EditCmd, paras: string[]): Fake
 /** 지우거나 이은 뒤 커서가 설 자리(고치기 전의 자리로). 거기 달린 번호가 있으면 커서는 그 뒤다(핵심부의 `before_cut`). */
 const cutSpot = (c: EditCmd, paras: string[]): FakeMark | null =>
   c.kind === 'DeleteRange' ? c.from : c.kind === 'JoinWithPrevious' && c.at.para > 0 ? { para: c.at.para - 1, offset: cpLen(paras[c.at.para - 1]) } : null;
+/** 묶음을 되돌린 뒤와 다시 한 뒤 커서가 그 뒤에 설 번호(핵심부의 `after_before`와 `before_cuts`). `cut`은 하기 전 첫 명령의 자리에 달린 마지막 번호, `side`는 처음 한 뒤의 것. */
+const historySides = (cmds: EditCmd[], cut?: number, side?: number): Snapshot['sides'] => {
+  // 빈 넣기는 기록에 남지 않는다.
+  const [first, next, ...rest] = cmds.filter((c) => c.kind !== 'InsertText' || c.text !== '');
+  if (first?.kind === 'InsertTextAfter') return { before: first.control };
+  if (first?.kind === 'JoinWithPrevious') return next ? {} : { after: side };
+  if (first?.kind !== 'DeleteRange') return {};
+  // 지운 자리에 바로 넣었으면 번호 앞에서부터 고른 것이다.
+  const front = (next?.kind === 'InsertText' || next?.kind === 'SplitParagraph') && next.at.para === first.from.para && next.at.offset === first.from.offset;
+  return { before: front ? undefined : cut, after: [next, ...rest].every((c) => !c || c.kind === 'DeleteRange') ? side : undefined };
+};
 /** 번호 앞의 자리면 번호 뒤. `p`는 그 문단 목록의 자리다. */
 const afterNumber = (s: Slot | null, p: TextPos): TextPos => (isNote(s) && p.para === 0 ? at0(0, Math.max(p.offset, FAKE_NOTE_START)) : p);
 const slotKind = (s: MarginSlot | CellSlot): MarginKind => (s.startsWith('header') ? 'header' : 'footer');
@@ -2960,7 +2971,7 @@ export class FakeBackend implements AppBackend {
       case 'SetPage':
         return at0(0, 0);
       case 'DeleteRange':
-        return { ...c.to, cell: [] };
+        return { ...c.from, cell: [] };
       case 'ReplaceRange':
         return { ...c.start, cell: [] };
       case 'InsertPicture':
@@ -3158,16 +3169,19 @@ export class FakeBackend implements AppBackend {
       if (md && Object.values(others).some((v) => v != null)) throw fail('MD_EDIT_UNSUPPORTED');
     }
     let notes = notesIn(m.margins);
+    /** 지우거나 이은 뒤 커서가 그 뒤에 설 번호. */
+    const cutAt = (c: EditCmd): number | undefined => {
+      const spot = cutSpot(c, work.paras);
+      const cut = spot ? notes.findLastIndex((n) => n.mark.para === spot.para && n.mark.offset === spot.offset) : -1;
+      return cut < 0 ? undefined : NOTE_CONTROL + cut;
+    };
+    const firstCut = cutAt(cmds[0]);
     let side: number | undefined;
     for (const c of cmds) {
       if (c.kind === 'InsertTextAfter' && !notes.some((n, i) => NOTE_CONTROL + i === c.control && n.mark.para === c.at.para && n.mark.offset === c.at.offset)) throw fail('BAD_POSITION');
       // 지운 자리에 붙은 빈 넣기는 번호의 같은 쪽에 남는다(핵심부와 같다).
       const goesOn = c.kind === 'InsertText' && c.text === '' && c.at.para === caret.para && c.at.offset === caret.offset && JSON.stringify(c.at.cell) === JSON.stringify(caret.cell);
-      if (!goesOn) {
-        const spot = cutSpot(c, work.paras);
-        const cut = spot ? notes.findLastIndex((n) => n.mark.para === spot.para && n.mark.offset === spot.offset) : -1;
-        side = cut < 0 ? undefined : NOTE_CONTROL + cut;
-      }
+      if (!goesOn) side = cutAt(c);
       // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
       const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;
       const paras = [...work.paras];
@@ -3202,7 +3216,7 @@ export class FakeBackend implements AppBackend {
       pageBefore: m.page, pageAfter: work.page,
       caretBefore: this.caretBeforeOf(cmds[0]), caretAfter: caret,
       stay: stays || cmds.every((c) => c.kind === 'SetPage' || c.kind === 'SetPageNumber'),
-      margins, sides: { before: cmds[0].kind === 'InsertTextAfter' ? cmds[0].control : undefined },
+      margins, sides: historySides(cmds, firstCut, side),
     });
     m.redo = [];
     if (margins) m.margins = margins.after;

@@ -688,6 +688,45 @@ fn joining_to_a_paragraph_that_ends_with_a_number_stays_behind_it() {
     }
 }
 
+/// 되돌리거나 다시 한 뒤에도 커서는 번호의 어느 쪽에 있었는지 지킨다. 번호 앞에서부터 고른 글을 바꾼 것이면 번호 앞이다.
+#[test]
+fn history_keeps_the_side_of_the_number() {
+    for hwpx in FORMATS {
+        let o = three(hwpx);
+        let c = first(open(&o).core_for_test(), 0, 4);
+        let (at, next) = (body(4, 2), body(5, 0));
+        let cut = |from, to| EditCmd::DeleteRange { from: body(4, from), to: body(4, to) };
+        let split = [after(at.clone(), c, " "), EditCmd::SplitParagraph { at: body(4, 3) }, cut(2, 3), insert(next.clone(), "")];
+        let join = EditCmd::JoinWithPrevious { at: next.clone() };
+        let behind = (at.clone(), Some(c));
+        // (이름, 앞서 하는 요청, 요청들(한 묶음이 된다), 되돌린 뒤 커서, 다시 한 뒤 커서)
+        type Case<'a> = (&'a str, &'a [EditCmd], Vec<Vec<EditCmd>>, (TextPos, Option<u32>), (TextPos, Option<u32>));
+        let cases: [Case; 7] = [
+            ("잇기", &split, vec![vec![join]], (next.clone(), None), behind.clone()),
+            ("번호 뒤 Delete", &[], vec![vec![cut(2, 3)]], behind.clone(), behind.clone()),
+            ("이어 지우기", &[], vec![vec![cut(3, 4)], vec![cut(2, 3)]], (body(4, 3), None), behind.clone()),
+            ("고른 글만 지우기", &[], vec![vec![cut(2, 3), insert(at.clone(), "")]], behind.clone(), behind.clone()),
+            ("번호 뒤부터 바꿔 치기", &[], vec![vec![cut(2, 3), after(at.clone(), c, "새")]], behind.clone(), (body(4, 3), None)),
+            ("번호 앞부터 바꿔 치기", &[], vec![vec![cut(2, 3), insert(at.clone(), "새")]], (at.clone(), None), (body(4, 3), None)),
+            ("번호 앞부터 바꿔 나누기", &[], vec![vec![cut(2, 3), EditCmd::SplitParagraph { at: at.clone() }]], (at.clone(), None), (next.clone(), None)),
+        ];
+        for (name, first, requests, undone, redone) in cases {
+            let what = format!("hwpx={hwpx} {name}");
+            let mut e = open(&o);
+            if !first.is_empty() {
+                e.apply(first, 0).expect("앞서");
+            }
+            requests.iter().for_each(|r| drop(e.apply(r, 9000).expect("편집")));
+            for _ in 0..2 {
+                let r = undo(&mut e);
+                assert_eq!((r.caret.pos, r.caret.after), undone, "{what}: 되돌리기");
+                let r = e.redo(0).expect("다시 하기").expect("다시 할 것");
+                assert_eq!((r.caret.pos, r.caret.after), redone, "{what}: 다시 하기");
+            }
+        }
+    }
+}
+
 /// 고른 글만 지울 때 화면은 그 자리에 빈 넣기를 붙인다(`editor.svelte.ts`의 `clear`). 그래도 커서는 번호 뒤에 남고, 이어 조합한 글도
 /// 번호 뒤에 놓인다.
 #[test]

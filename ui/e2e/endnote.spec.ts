@@ -181,6 +181,10 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Enter');
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs.slice(0, 2)).toEqual(['첫째 문단', '']);
     await page.keyboard.press('Backspace');
+    // 되돌렸다 다시 해도 커서는 번호 뒤다.
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await inspectFile(request, path)).paragraphs.slice(0, 2)).toEqual(['첫째 문단', '']);
+    await page.keyboard.press('Control+Shift+z');
     await page.keyboard.type('N');
     await expect.poll(() => lineOf(page, '첫')).toBe('첫째문단1)N');
 

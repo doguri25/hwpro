@@ -105,6 +105,14 @@ describe('번호 뒤', () => {
     await send({ kind: 'type', text: '마' });
     expect([fake.textOf(id), notes()]).toEqual([['가나마다', '라마바'], [[0, 2, '미주']]]);
   });
+
+  test('되돌리거나 다시 한 뒤에도 커서는 번호 뒤다', async () => {
+    const { s, send } = await setup([END]);
+    await send(right, { kind: 'delete' }, { kind: 'undo' });
+    expect([s.caret?.pos, s.caret?.after]).toEqual([body(0, 2), 100]);
+    await send({ kind: 'enter' }, { kind: 'backspace' }, { kind: 'undo' }, { kind: 'redo' });
+    expect([s.caret?.pos, s.caret?.after]).toEqual([body(0, 2), 100]);
+  });
 });
 
 describe('지우기', () => {
