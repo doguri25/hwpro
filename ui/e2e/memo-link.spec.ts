@@ -1,17 +1,20 @@
 // 받은 문서의 메모(`/메모`)와 링크 열기(Ctrl을 누른 채 누르기).
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { clickGlyph, editBox, expect, glyphBox, glyphCount, inspectFile, notice, openForEdit, resizeThenGlyphBox, settled, test, workCopy } from './fixtures';
+import { clickGlyph, cmd, editBox, expect, glyphBox, glyphCount, inspectFile, notice, openForEdit, resizeThenGlyphBox, settled, test, workCopy } from './fixtures';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURE_DIR } from './env';
 
-const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
+const bar = (page: Page) => page.getByLabel('입력 막대');
 const caret = (page: Page) => page.locator('.overlay .caret');
 const shot = async (page: Page, name: string) => {
   const dir = process.env.BITGEUL_SHOT_DIR;
   if (dir) await page.screenshot({ path: `${dir}/${name}.png` });
 };
+
+// 사진을 남길 때는 2배로 찍는다.
+if (process.env.BITGEUL_SHOT_DIR) test.use({ deviceScaleFactor: 2 });
 
 const linkCard = (page: Page) => page.getByTestId('link-card').getByRole('region');
 const sha = async (request: APIRequestContext, path: string) => (await inspectFile(request, path)).sha256;
@@ -51,6 +54,135 @@ test('메모: 열 때 알리고 /메모로 보며 그 자리로 간다', async (
   await page.keyboard.type('새');
   const after = before.map((t) => (t === '칸2' ? '새칸2' : t));
   await expect.poll(async () => (await inspectFile(request, path)).paragraphs, { timeout: 15_000 }).toEqual(after);
+});
+
+/** 열어 둔 문서를 닫고 저장된 파일을 다시 연다. */
+async function reopen(page: Page, request: APIRequestContext, theme: 'aurora' | 'holo', path: string): Promise<void> {
+  for (const d of await cmd<{ docId: string }[]>(request, 'doc_list')) await cmd(request, 'doc_close', { docId: d.docId });
+  await openForEdit(page, theme, path);
+}
+
+/** 저장본이 `was`와 달라질 때까지 기다려 새 해시를 돌려준다. */
+async function savedOver(request: APIRequestContext, path: string, was: string): Promise<string> {
+  await expect.poll(() => sha(request, path), { timeout: 15_000 }).not.toBe(was);
+  return sha(request, path);
+}
+
+/** 막대에 치고 Enter. 고른 글은 그대로 남는다. */
+async function typeBar(page: Page, text: string): Promise<void> {
+  await bar(page).fill(text);
+  await page.keyboard.press('Enter');
+}
+
+/** `/메모`로 목록을 띄우고 마지막 줄을 고른다(초점이 온 뒤에). */
+async function lastMemo(page: Page): Promise<ReturnType<Page['getByRole']>> {
+  await typeBar(page, '/메모');
+  await expect(page.getByRole('listbox')).toBeFocused();
+  await page.keyboard.press('End');
+  return page.getByRole('option', { selected: true });
+}
+
+/** "마지막 문단"의 첫 낱말 "마지막"을 고른다. */
+async function pickLast(page: Page): Promise<void> {
+  await clickGlyph(page, '막', { side: 'after' });
+  await page.keyboard.press('Home');
+  for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowRight');
+  await expect(page.locator('.overlay .sel').first()).toBeAttached();
+}
+
+test('메모 달기: 골라 /메모 내용 → 저장 → 다시 열어 글과 자리 → 되돌리기', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'memo-link.hwpx', `add-${theme}`);
+  const original = await sha(request, path);
+  const texts = (await inspectFile(request, path)).paragraphs;
+  await openForEdit(page, theme, path);
+
+  // 달고 곧바로 되돌리면 받은 파일이다.
+  await pickLast(page);
+  await typeBar(page, '/메모 근거 확인 부탁');
+  await expect(notice(page)).toHaveText('메모를 달았습니다. Ctrl+Z로 되돌립니다.');
+  await expect(bar(page)).toHaveValue('');
+  await expect(editBox(page)).toBeFocused();
+  await expect(page.locator('.overlay .sel').first()).toBeAttached();
+  const added = await savedOver(request, path, original);
+  await page.keyboard.press('Control+z');
+  await expect.poll(() => sha(request, path), { timeout: 15_000 }).toBe(original);
+
+  // 다시 하면 같은 저장본이고, 다시 연 문서에 글과 자리가 있다.
+  await page.keyboard.press('Control+y');
+  await expect.poll(() => sha(request, path), { timeout: 15_000 }).toBe(added);
+  expect((await inspectFile(request, path)).paragraphs).toEqual(texts);
+  await reopen(page, request, theme, path);
+  await expect(notice(page)).toContainText('메모 3개가 있습니다');
+  const last = await lastMemo(page);
+  await expect(last).toContainText('근거 확인 부탁');
+  await expect(last).toContainText('마지막');
+  await page.keyboard.press('Escape');
+
+  // 고르지 않으면 커서가 닿은 낱말에 단다. 되돌리면 앞의 저장본이다.
+  await clickGlyph(page, '단', { side: 'after' });
+  await typeBar(page, '/메모 낱말 메모');
+  await expect(notice(page)).toContainText('메모를 달았습니다');
+  await savedOver(request, path, added);
+  await page.keyboard.press('Control+z');
+  await expect.poll(() => sha(request, path), { timeout: 15_000 }).toBe(added);
+
+  // 이미 메모가 있는 글은 까닭을 말하고 막대의 글을 둔다.
+  await pickLast(page);
+  await typeBar(page, '/메모 또');
+  await expect(notice(page)).toHaveText('이미 메모가 달린 글입니다. /메모로 확인하세요.');
+  await expect(bar(page)).toHaveValue('/메모 또');
+  expect(await sha(request, path)).toBe(added);
+});
+
+test('메모 달기: 고른 채 /메모면 빈 글 칸의 카드가 열린다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'memo-link.hwpx', `card-${theme}`);
+  const original = await sha(request, path);
+  await openForEdit(page, theme, path);
+  await pickLast(page);
+  await typeBar(page, '/메모');
+  const card = page.getByRole('region', { name: '메모 달기' });
+  const field = card.getByRole('textbox', { name: '메모 글' });
+  await expect(field).toBeFocused();
+  await expect(card).toContainText('마지막');
+  await expect(page.locator('.canvas .ai-mark').first()).toBeAttached();
+  await page.keyboard.insertText('출처를 확인해 주세요.');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.insertText('둘째 줄');
+  await shot(page, `memo-add-${theme}`);
+  await page.keyboard.press('Enter');
+  await expect(card).toHaveCount(0);
+  await expect(notice(page)).toContainText('메모를 달았습니다');
+  await expect(editBox(page)).toBeFocused();
+  await savedOver(request, path, original);
+  await reopen(page, request, theme, path);
+  const last = await lastMemo(page);
+  await expect(last).toContainText('출처를 확인해 주세요.');
+  await expect(last).toContainText('둘째 줄');
+  await shot(page, `memo-list-${theme}`);
+});
+
+test('메모 달기: 각주 번호 앞에서 시작하는 글을 뒤에서부터 골라도 단다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'memo-link.hwpx', `note-${theme}`);
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '막', { side: 'after' });
+  await typeBar(page, '/각주');
+  const band = page.getByTestId('note-band');
+  await expect(band).toHaveCount(1);
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.type('출처');
+  await page.keyboard.press('Escape');
+  await expect(band).toHaveCount(0);
+  const noted = await savedOver(request, path, await sha(request, path));
+  // 번호 뒤에 선 커서에서 끝으로 간 뒤 번호 앞까지 뒤에서부터 고른다.
+  await page.keyboard.press('End');
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowLeft');
+  await typeBar(page, '/메모 번호 앞');
+  await expect(notice(page)).toContainText('메모를 달았습니다');
+  await savedOver(request, path, noted);
+  await reopen(page, request, theme, path);
+  const last = await lastMemo(page);
+  await expect(last).toContainText('번호 앞');
+  await expect(last).toContainText('문단');
 });
 
 test('링크: Ctrl을 누른 채 누르면 주소를 보이고 묻는다. 파일 주소는 열지 않는다', async ({ page, request, theme }) => {
