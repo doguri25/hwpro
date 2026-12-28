@@ -74,7 +74,7 @@ export class BriefSession {
   readonly brief = $derived<DocBrief | null>(this.docId === null ? null : (this.kept[this.docId] ?? null));
   /** AI의 답을 받은 뒤 문서가 바뀌었다. */
   readonly changed = $derived(this.brief !== null && this.brief.revision !== this.revision);
-  readonly rows = $derived<BriefRow[]>(this.shown ? briefRows(this.shown.dues, this.brief) : []);
+  readonly rows = $derived<BriefRow[]>(this.shown ? briefRows(this.shown.dues, this.brief, this.changed) : []);
   readonly row = $derived<BriefRow | null>(this.rows[this.at] ?? null);
   /** 지금 줄이 규칙이 찾은 날짜면 그것. */
   readonly current = $derived<DocDue | null>(this.row?.kind === 'due' ? this.row.due : null);

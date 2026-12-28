@@ -24,48 +24,52 @@ function inOrder(a: DocDue, b: DocDue): number {
 }
 
 /**
- * 답을 받을 때의 기한 `due`가 지금 목록 `dues`의 몇째인가. 없으면 -1. `olds`는 그때의 기한 모두(`due`도 든다).
+ * 답을 받을 때의 기한 `olds`가 저마다 지금 목록 `dues`의 몇째인가. 없거나 가릴 수 없으면 -1: 할 일이 남의 기한에 붙어 보이느니 제 줄로
+ * 떨어지는 편이 낫다. 문서가 그대로면 자리가 답이다. 바뀌었으면 이렇게 본다.
  *
- * 날짜와 둘째 줄이 모두 같은 것이 먼저다. 없으면 같은 문단의 다른 글을 고친 것일 수 있어 날짜만 같은 것에서 찾되, 다른 기한의 짝인 줄과
- * 기한인지 살펴볼 날짜인지가 달라진 줄은 뺀다. 같은 것이 여럿이면 수가 그대로일 때 문서 차례대로 짝짓는다. 수가 달라졌으면 어느 것이
- * 없어졌는지 모르므로 제자리에 남은 것만 받는다. 할 일이 남의 기한에 붙어 보이느니 제 줄로 떨어지는 편이 낫다.
+ * - 기한의 수가 그대로이고, 날짜들이나 날짜를 뺀 둘째 줄들이 차례대로 모두 같으면 같은 차례의 것이 그 기한이다.
+ * - 아니면 날짜를 뺀 둘째 줄이 그때도 지금도 하나뿐인 것이 그 기한이다. `제출 기한`이 여럿인 표에서는 이것으로 모르므로, 지우기만 했거나
+ *   더하기만 했을 때(한쪽이 다른 쪽에 차례대로 들어 있다) 날짜까지 보아 하나뿐인 것을 고른다.
+ * - 어느 쪽이든 날짜가 달라졌으면 붙이지 않는다.
+ *
+ * `olds`에는 할 일이 붙지 않은 살펴볼 날짜가 없다(핵심부가 주지 않는다). 그래서 수와 차례는 기한끼리만 견준다.
  */
-export function matchDue(dues: readonly DocDue[], due: DocDue, olds: readonly DocDue[] = [due]): number {
-  const same = (a: DocDue, b: DocDue) => a.text === b.text && a.label === b.label;
-  const alike = (a: DocDue, b: DocDue) => a.text === b.text && a.sure === b.sure;
-  const here = (d: DocDue) => inOrder(d, due) === 0;
-  const far = (d: DocDue) => apart(d.start, due.start);
-  /** 그때의 기한들(`due`도 든다)과 지금의 기한들. 둘 다 같은 조건으로 골랐다. */
-  const pair = (was: DocDue[], now: DocDue[]): DocDue | undefined => {
-    if (was.length === now.length) return now.sort(inOrder)[was.sort(inOrder).findIndex(here)];
-    return was.length === 1 ? now.sort((a, b) => far(a) - far(b))[0] : undefined;
-  };
-  const exact = dues.filter((d) => same(d, due));
-  const found =
-    exact.length > 0
-      ? (pair(olds.filter((o) => same(o, due)), exact) ?? exact.find(here))
-      : pair(olds.filter((o) => alike(o, due) && !dues.some((d) => same(d, o))), dues.filter((d) => alike(d, due) && !olds.some((o) => same(o, d))));
-  return found ? dues.indexOf(found) : -1;
+export function matchDues(olds: readonly DocDue[], dues: readonly DocDue[], changed: boolean): number[] {
+  if (!changed) return olds.map((o) => dues.findIndex((d) => inOrder(d, o) === 0));
+  const rest = (d: DocDue) => d.label.split(d.text).join('');
+  const full = (d: DocDue) => `${d.text}\n${d.label}`;
+  const once = (key: (d: DocDue) => string, o: DocDue) => [olds, dues].every((list) => list.filter((x) => key(x) === key(o)).length === 1);
+  const within = (few: DocDue[], many: DocDue[]) => many.reduce((k, d) => (k < few.length && full(few[k]) === full(d) ? k + 1 : k), 0) === few.length;
+  const [was, now] = [olds, dues].map((list) => list.filter((d) => d.sure).sort(inOrder));
+  const kept = was.length === now.length && (was.every((o, i) => o.text === now[i].text) || was.every((o, i) => rest(o) === rest(now[i])));
+  const one = within(now, was) || within(was, now) ? [rest, full] : [rest];
+  return olds.map((o) => {
+    const key = one.find((k) => once(k, o));
+    const it = o.sure && kept ? now[was.indexOf(o)] : key && dues.find((d) => key(d) === key(o));
+    return it && it.text === o.text && it.sure === o.sure ? dues.indexOf(it) : -1;
+  });
 }
 
 /**
  * 카드의 줄. 기한(문서 차례) → 기한에 붙지 않은 할 일(근거를 찾은 것 먼저) → 살펴볼 날짜 → AI 줄. 규칙이 찾은 날짜는 하나도 빠지지 않고,
- * AI의 날짜는 규칙의 것을 바꾸지 않는다. `dues`는 기한이 앞에 온다.
+ * AI의 날짜는 규칙의 것을 바꾸지 않는다. `dues`는 기한이 앞에 온다. `changed`: 답을 받은 뒤 문서가 바뀌었는가.
  */
-export function briefRows(dues: readonly DocDue[], brief: DocBrief | null): BriefRow[] {
+export function briefRows(dues: readonly DocDue[], brief: DocBrief | null, changed: boolean): BriefRow[] {
   const rows = dues.map((due) => ({ kind: 'due' as const, due, asks: [] as BriefAsk[], other: false }));
   const loose: BriefRow[] = [];
   const own = (ask: BriefAsk) => (ask.grounded && ask.ruled && ask.due) || null;
   // 한 기한에 할 일이 여럿일 수 있다.
   const olds = [...(brief?.asks ?? []).flatMap((a) => own(a) ?? []), ...(brief?.others ?? [])].filter((d, i, all) => all.findIndex((x) => inOrder(x, d) === 0) === i);
+  const found = matchDues(olds, dues, changed);
+  const rowOf = (due: DocDue) => found[olds.findIndex((o) => inOrder(o, due) === 0)];
   for (const ask of brief?.asks ?? []) {
     const due = own(ask);
-    const i = due ? matchDue(dues, due, olds) : -1;
+    const i = due ? rowOf(due) : -1;
     if (i >= 0) rows[i].asks.push(ask);
     else loose.push({ kind: 'ask', ask });
   }
   for (const due of brief?.others ?? []) {
-    const i = matchDue(dues, due, olds);
+    const i = rowOf(due);
     if (i >= 0 && rows[i].asks.length === 0) rows[i].other = true;
   }
   const grounded = (r: BriefRow) => r.kind === 'ask' && r.ask.grounded;
