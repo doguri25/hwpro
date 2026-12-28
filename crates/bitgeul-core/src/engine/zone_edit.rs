@@ -32,7 +32,7 @@ use super::format::{Executed, Job};
 use super::journal::EditJournal;
 use super::seam::Seam;
 use super::zone::Zone;
-use super::{endnote_lines, far_ends, format, left_marks, page_fit, pens, picture, save, slot, swap, zone, zone_make};
+use super::{endnote_lines, format, left_marks, page_fit, pens, picture, save, slot, swap, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -412,7 +412,7 @@ pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str, se
         slot::typed(core, at, text, seam, |core| put(core, text))?;
     } else {
         // 빈 글을 넣으면 줄만 다시 잰다.
-        let once = |core: &mut DocumentCore| if far_ends::once(core, at, text, |core| put(core, text))? { put(core, "") } else { Ok(()) };
+        let once = |core: &mut DocumentCore| if pens::typing(core, at, text, |core| put(core, text))? { put(core, "") } else { Ok(()) };
         slot::beside(core, at, text, seam, once, |core, _| put(core, ""))?;
     }
     as_saved(core, at)

@@ -5,8 +5,9 @@
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::open_core;
-use bitgeul_core::protocol::EditCmd;
-use bitgeul_core::testkit::marked::{build, save, section_xml, shown, steps, typings, with_section, written, Place, Trial, Way, NOW};
+use bitgeul_core::protocol::{CellStep, EditCmd};
+use bitgeul_core::testkit::paragraph_of;
+use bitgeul_core::testkit::marked::{build, drawn, save, section_xml, shown, steps, typings, with_section, written, Place, Trial, Way, NOW};
 
 const PLACES: [Place; 2] = [Place::Body, Place::Cell];
 
@@ -280,6 +281,7 @@ fn typing_into_a_slot_leaves_the_pens_around_it() {
         ("①가{B안내말}②나", 1, "①가{S새글}②나"),
         ("①가{S값}②나", 2, "①가{S값새글}②나"),
         ("①가②{B안내말}{L링}나", 1, "①가②{S새글}{L링}나"),
+        ("①가나②{B안내말}", 2, "①가나②{S새글}"),
     ] {
         for place in PLACES {
             let bytes = build(place, true, &[para, "딴 문단"]);
@@ -295,6 +297,71 @@ fn typing_into_a_slot_leaves_the_pens_around_it() {
             ways.push(("다시 하기", again));
             for (name, way) in ways {
                 bad.extend(Trial { name: &format!("{para} {at} {name}"), bytes: &bytes, place, hwpx: true, want: &[want, "딴 문단"] }.run(way));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 각주와 머리말·꼬리말, 머리말 속 표의 칸. 여기서는 틀에 한 번에 넣은 글만 틀에 들고, 이어 친 글은 틀 밖에 선다(`slot::reaches`).
+const IN_ZONES: [(&str, usize, &str); 9] = [
+    ("①가나②{B안내말}", 2, "①가나②{S새글}"),
+    ("①가나{B안내말}②", 2, "①가나{S새글}②"),
+    ("①가{B안내말}②나", 1, "①가{S새글}②나"),
+    ("①가{B안내말}②{L링}나", 1, "①가{S새글}②{L링}나"),
+    ("①가{B안내말}②{K링}나", 1, "①가{S새글}②{K링}나"),
+    ("①가{B안내말}②{B둘째안내}나", 1, "①가{S새글}②{S둘째안내}나"),
+    ("{B안내말}①②{L링}가", 0, "{S새글}①②{L링}가"),
+    ("①가②{B안내말}{L링}나", 1, "①가②{S새글}{L링}나"),
+    ("①가{B안내말}②{L링}①나②다", 1, "①가{S새글}②{L링}①나②다"),
+];
+
+#[test]
+fn typing_into_a_slot_of_a_note_leaves_the_pens_around_it() {
+    let mut bad = Vec::new();
+    for (para, at, want) in IN_ZONES {
+        for place in [Place::Note, Place::Header] {
+            let bytes = build(place, true, &[para, "딴 문단"]);
+            for (name, way) in typings(place, 0, at).into_iter().filter(|w| ["한 번에", "조합하다 그만두고"].contains(&w.0)) {
+                bad.extend(Trial { name: &format!("{para} {at} {name}"), bytes: &bytes, place, hwpx: true, want: &[want, "딴 문단"] }.run(way));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+#[test]
+fn typing_into_a_slot_of_a_footer_or_a_cell_in_a_header() {
+    let table = |x: &str| {
+        let a = x.find("<hp:tbl ").expect("표");
+        (a, x.find("</hp:tbl>").expect("표 끝") + "</hp:tbl>".len())
+    };
+    let mut bad = Vec::new();
+    for (para, at, want) in IN_ZONES {
+        let footer = with_section(&build(Place::Header, true, &[para, "딴 문단"]), |x| x.replace("hp:header", "hp:footer"));
+        let cell = section_xml(&build(Place::Cell, true, &[para, "딴 문단"]));
+        let (a, b) = table(&cell);
+        let in_header = with_section(&build(Place::Header, true, &["▦", "딴 문단"]), |x| {
+            let (from, to) = table(&x);
+            x[..from].to_string() + &cell[a..b] + &x[to..]
+        });
+        for (name, bytes, deep) in [("꼬리말", footer, false), ("머리말 속 칸", in_header, true)] {
+            let mut spot = Place::Header.at(0, at);
+            if deep {
+                spot.cell.push(CellStep { control: 0, cell: 0, para: 0 });
+            }
+            let now = |e: &DocEngine| drawn(paragraph_of(e.core_for_test(), &spot));
+            for composing in [false, true] {
+                let mut e = DocEngine::open(&bytes).expect("열기");
+                for text in ["ㅅ", "새", "새글"].into_iter().filter(|_| composing) {
+                    e.compose(&spot, text).expect("조합");
+                }
+                e.apply(&[EditCmd::InsertText { at: spot.clone(), text: "새글".into() }], NOW).unwrap_or_else(|x| panic!("{para} {name}: {x:?}"));
+                let saved = save(&mut e).unwrap_or_else(|x| panic!("{para} {name}: {x}"));
+                let lines = [now(&e), now(&DocEngine::open(&saved).expect("다시 열기"))];
+                bad.extend(lines.into_iter().filter(|line| line != want).map(|line| format!("{para} {name} {composing}: {line}")));
+                while e.undo(NOW).expect("되돌리기").is_some() {}
+                assert!(save(&mut e).is_ok_and(|x| x == bytes), "{para} {name}: 되돌린 저장본이 다름");
             }
         }
     }
