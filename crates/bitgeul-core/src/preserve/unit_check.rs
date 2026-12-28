@@ -40,7 +40,8 @@
 //!
 //! 비운 누름틀: 누름틀 컨트롤에서 "고쳤음" 비트(15) 하나가 1에서 0으로 바뀐 것만 받는다. 병합본은 O에서, R1은 R0'에서 그 비트만
 //! 내린 것이고, 병합본에서 그 틀의 글이 명령에 적힌 안내문과 같아야 한다(값이 남은 틀은 받지 않는다). 읽는 코드는 이 파일에 따로
-//! 있다(병합의 `slot_bit`을 부르지 않는다).
+//! 있다(병합의 `slot_bit`을 부르지 않는다). 채운 누름틀은 거울이다: 그 비트 하나가 0에서 1로 바뀐 것만 받고, 병합본에서 그 틀에 글이 있어야
+//! 한다. O에 표지가 적혀 있지 않으면(hwpx) 병합본은 O 그대로여야 한다.
 //!
 //! 각주 번호(두 번째 바퀴 N6 ②): 편집 지도가 번호를 다시 매겼다고 적은 구역에서만, 단위의 번호 칸(각주의 번호, 그 각주 글 안 각주
 //! 번호 필드의 값) 수가 O·R0'·R1·병합본에서 같으면 병합본의 번호를 O 것으로, R1의 번호를 R0' 것으로 되돌려 놓고 위의 검사를
@@ -417,6 +418,9 @@ trait Trees {
     /// 비운 누름틀인가: 병합본 = O에서, R1 = R0'에서 "고쳤음" 비트(15)만 1에서 0으로 내린 것이고, 병합본에서 그 틀의 글이 명령에 적힌
     /// 안내문이다. `p`는 이 컨트롤을 든 문단.
     fn emptied_ok(&self, p: Four<'_>, n: Four<'_>) -> bool;
+    /// 채운 누름틀인가: 병합본 = O에서, R1 = R0'에서 "고쳤음" 비트(15)만 0에서 1로 세운 것이고, 병합본에서 그 틀에 글이 있다. O에 표지가
+    /// 적혀 있지 않으면(hwpx) 병합본은 O 그대로다.
+    fn filled_ok(&self, p: Four<'_>, n: Four<'_>) -> bool;
     /// ③ 문단 자기 부분: O ≠ R0'이고 덧붙은 값을 가리면 O = R0', 병합본 = R1(덧붙은 값 가림), 병합본 덧붙은 값 = O.
     fn ext_own_ok(&self, _n: Four<'_>) -> bool {
         false
@@ -497,6 +501,7 @@ impl<T: Trees> Walk<'_, T> {
                     self.same_o(c)
                         || self.t.page_ok(c)
                         || self.t.emptied_ok(n, c)
+                        || self.t.filled_ok(n, c)
                         || ((self.plain(c) || self.t.numbers_ok(c)) && self.kept(c))
                         || self.t.objects_ok(c, self.at, self.wide)
                 }
@@ -948,15 +953,44 @@ fn says_guide(command: &str, text: &str) -> bool {
 fn hwp_emptied(u: &[u8]) -> Option<(Vec<u8>, String)> {
     let r = parse_recs(u).ok()?.first().copied().filter(|r| r.tag == TAG_CTRL_HEADER)?;
     let b = u.get(r.body..r.end)?;
-    let flags = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?);
-    if !b.starts_with(b"klc%") || flags & (1 << 15) == 0 {
-        return None;
-    }
-    let mut v = u.to_vec();
-    v.get_mut(r.body + 4..r.body + 8)?.copy_from_slice(&(flags & !(1 << 15)).to_le_bytes());
+    let v = hwp_flagged(u, true)?;
     let words: Vec<u16> = b.get(11..)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     let command = words.get(..usize::try_from(le16(b, 9)?).ok()?)?;
     Some((v, String::from_utf16(command).ok()?))
+}
+
+/// 비트 15가 `was`인 누름틀 마디에서 그 비트를 뒤집은 바이트. 누름틀이 아니거나 비트가 `was`가 아니면 `None`.
+fn hwp_flagged(u: &[u8], was: bool) -> Option<Vec<u8>> {
+    let r = parse_recs(u).ok()?.first().copied().filter(|r| r.tag == TAG_CTRL_HEADER)?;
+    let b = u.get(r.body..r.end)?;
+    let flags = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?);
+    if !b.starts_with(b"klc%") || (flags >> 15 & 1 == 1) != was {
+        return None;
+    }
+    let mut v = u.to_vec();
+    v.get_mut(r.body + 4..r.body + 8)?.copy_from_slice(&(flags ^ (1 << 15)).to_le_bytes());
+    Some(v)
+}
+
+/// 문단 글의 `nth`째 누름틀에 글이 있는가: 시작 표지와 끝 표지 사이에 무엇이 있고, 그것이 모두 글자와 탭과 줄 바꿈이다.
+fn hwp_slot_filled(text: &[u8], nth: usize) -> bool {
+    let words: Vec<u16> = text.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let is_click = |i: usize| words.get(i + 1..i + 3).is_some_and(|w| w[0].to_le_bytes() == *b"kl" && w[1].to_le_bytes() == *b"c%");
+    let (mut i, mut seen, mut from) = (0, 0, None);
+    while let Some(&w) = words.get(i) {
+        match (from, w) {
+            (Some(a), 4) => return i > a,
+            (Some(_), 9) => i += 8,
+            (Some(_), 0..=8 | 11..=23) => return false,
+            (None, 3) if is_click(i) => {
+                from = (seen == nth).then_some(i + 8);
+                (i, seen) = (i + 8, seen + 1);
+            }
+            (None, 1..=9 | 11 | 12 | 14..=23) => i += 8,
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 /// 문단 글에서 `nth`째 누름틀의 시작 표지와 끝 표지 사이의 글. 표지마다 여덟 칸이고 둘째·셋째 칸이 컨트롤 id다.
@@ -1065,6 +1099,16 @@ impl Trees for HwpTrees<'_> {
         let mut texts = texts.iter().filter(|r| r.0 == TAG_PARA_TEXT);
         let (Some(text), None) = (texts.next(), texts.next()) else { return false };
         x == o && r == b && hwp_slot_text(&text.2, nth).is_some_and(|t| says_guide(&command, &t))
+    }
+
+    fn filled_ok(&self, p: Four<'_>, n: Four<'_>) -> bool {
+        let raised = |a: &Node, w: Who| self.buf(w).get(a.span()).and_then(|u| hwp_flagged(u, false));
+        let (Some(o), Some(b)) = (raised(n.o, Who::O), raised(n.b, Who::B)) else { return false };
+        let is = |a: &Node, w: Who, u: &[u8]| self.buf(w).get(a.span()) == Some(u);
+        let nth = p.x.children().take_while(|c| c.span() != n.x.span()).filter(|c| c.label == "%clk").count();
+        let texts: Vec<MaskedRec> = hwp_own(self.buf(Who::X), p.x, false).unwrap_or_default();
+        let texts: Vec<_> = texts.iter().filter(|r| r.0 == TAG_PARA_TEXT).collect();
+        is(n.x, Who::X, &o) && is(n.r, Who::R, &b) && texts.len() == 1 && hwp_slot_filled(&texts[0].2, nth)
     }
 
     fn numbers_ok(&self, n: Four<'_>) -> bool {
@@ -1716,6 +1760,44 @@ fn hwpx_until_end(rest: &str) -> Option<String> {
     None
 }
 
+/// 누름틀을 연 `ctrl` 글 → `dirty`를 0에서 1로 바꾼 글. `dirty`가 없으면 그대로. 필드가 하나가 아니거나 누름틀이 아니거나 `dirty`가 다른 값이면
+/// `None`.
+fn hwpx_marked(s: &str) -> Option<String> {
+    let tags = scan_tags(s).ok()?;
+    let begins: Vec<_> = tags.iter().filter(|t| t.kind != TagKind::Close && local(t.name(s)) == "fieldBegin").collect();
+    let [tag] = begins[..] else { return None };
+    let attrs: Vec<(&str, Range<usize>)> = attr_spans(s, tag).into_iter().map(|(n, v)| Some((s.get(n)?, v))).collect::<Option<_>>()?;
+    let find = |name: &str| attrs.iter().find(|a| a.0 == name).map(|a| a.1.clone());
+    if s.get(find("type")?) != Some("CLICK_HERE") {
+        return None;
+    }
+    match find("dirty") {
+        None => Some(s.to_string()),
+        Some(v) if s.get(v.clone()) == Some("0") => Some(format!("{}1{}", s.get(..v.start)?, s.get(v.end..)?)),
+        Some(_) => None,
+    }
+}
+
+/// `rest`(누름틀을 연 `ctrl`의 뒤)의 첫 `ctrl`이 필드의 끝이고 그 앞에 글이 있는가. 글 묶음 밖에 다른 요소가 있으면 거짓이다.
+fn hwpx_slot_filled(rest: &str) -> bool {
+    let Ok(tags) = scan_tags(rest) else { return false };
+    // `hp:t`의 안인가, 그 안에 글자나 요소(탭 따위)가 있었는가, 앞 태그의 끝.
+    let (mut inside, mut some, mut from) = (false, false, 0);
+    for (i, t) in tags.iter().enumerate() {
+        some |= inside && t.start > from;
+        from = t.end;
+        match (local(t.name(rest)), t.kind) {
+            ("t", kind) => inside = kind == TagKind::Open,
+            // 형광펜의 처음과 끝은 글이 아니다.
+            (name, _) if inside => some |= !name.starts_with("markpen"),
+            ("run", _) => {}
+            ("ctrl", TagKind::Open) => return some && tags.get(i + 1).is_some_and(|t| local(t.name(rest)) == "fieldEnd"),
+            _ => return false,
+        }
+    }
+    false
+}
+
 struct HwpxTrees<'a> {
     /// O, B, R, X 차례.
     bufs: [&'a str; 4],
@@ -1887,6 +1969,18 @@ impl Trees for HwpxTrees<'_> {
         let text = self.buf(Who::X).get(n.x.span().end..p.x.span().end).and_then(hwpx_until_end);
         x == o && hwpx_eq(&b, r, true) && text.is_some_and(|t| says_guide(&command, &t))
     }
+
+    fn filled_ok(&self, p: Four<'_>, n: Four<'_>) -> bool {
+        let get = |a: &Node, w: Who| self.buf(w).get(a.span());
+        let (Some(o), Some(b), Some(r), Some(x)) = (get(n.o, Who::O), get(n.b, Who::B), get(n.r, Who::R), get(n.x, Who::X))
+        else {
+            return false;
+        };
+        let rest = self.buf(Who::X).get(n.x.span().end..p.x.span().end);
+        // R1에는 표지가 서 있어야 한다: 아무것도 바뀌지 않은 것은 여기로 오지 않는다.
+        let stands = hwpx_marked(r).is_none() && hwpx_marked(b).is_some_and(|b| hwpx_eq(&b, r, true));
+        stands && hwpx_marked(o).is_some_and(|o| x == o) && rest.is_some_and(hwpx_slot_filled)
+    }
 }
 
 fn open_zip(b: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>, VerifyFailure> {
@@ -2003,7 +2097,10 @@ mod tests {
             [&id(name)[..], &flags.to_le_bytes(), &[9], &len.to_le_bytes(), &utf16(command), &7u32.to_le_bytes(), &[0; 4]].concat()
         };
         let ends = mark(4, b"klc%");
-        let line = [utf16("앞"), mark(3, b"klc%"), utf16("남"), ends.clone(), mark(3, &id(slot.0)), utf16(text), ends, utf16("뒤\r")].concat();
+        // 탭은 여덟 칸이고 너비는 어떤 값이든 된다(짝 없는 대리 문자와 같은 값도).
+        let tab: Vec<u8> = [9u16, 0xD800, 0, 0, 0, 0, 0, 9].iter().flat_map(|u| u.to_le_bytes()).collect();
+        let text = text.split('\t').map(utf16).collect::<Vec<_>>().join(&tab[..]);
+        let line = [utf16("앞"), mark(3, b"klc%"), utf16("남"), ends.clone(), mark(3, &id(slot.0)), text, ends, utf16("뒤\r")].concat();
         [
             rec(TAG_PARA_HEADER, 0, &[0; 24]),
             rec(TAG_PARA_TEXT, 1, &line),
@@ -2018,6 +2115,7 @@ mod tests {
         let one = |Slot(id, flags, name, command): Slot, n: u32, text: &str| {
             let kind = if id == "%clk" { "CLICK_HERE" } else { "DATE" };
             let (editable, dirty) = (flags & 1, flags >> 15 & 1);
+            let text = text.replace('\t', r#"<hp:tab width="0" leader="0" type="1"/>"#);
             format!(
                 r#"<hp:ctrl><hp:fieldBegin id="{n}" type="{kind}" name="{name}" editable="{editable}" dirty="{dirty}"><hp:parameters cnt="1" name=""><hp:stringParam name="Command">{command}</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl><hp:t>{text}</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="{n}"/></hp:ctrl>"#
             )
@@ -2030,15 +2128,7 @@ mod tests {
         // hwpx는 필드의 끝도 컨트롤 마디다.
         let t = if hwpx_form { 2 } else { 1 };
         if hwpx_form {
-            let u = four.map(|(s, text)| hwpx(s, text));
-            let n = u.each_ref().map(|x| hwpx_tree(x).expect("나무"));
-            let kid = |i: usize| n[i].children().nth(t).expect("틀");
-            let s = |i: usize| &u[i][kid(i).span()];
-            let took = slot_bit::hwpx(s(0), s(1), s(2), &u[2], &n[2], t);
-            let trees = HwpxTrees { bufs: [&u[0], &u[1], &u[2], &u[3]] };
-            let p = Four { o: &n[0], b: &n[1], r: &n[2], x: &n[3] };
-            let kid = p.kids().nth(t).expect("틀");
-            (took.as_deref() == Some(s(3)), trees.emptied_ok(p, kid))
+            judged_hwpx(four.map(|(s, text)| hwpx(s, text)), t)
         } else {
             let u = four.map(|(s, text)| hwp(s, text));
             let n = u.each_ref().map(|x| hwp_tree(x).expect("나무"));
@@ -2048,8 +2138,19 @@ mod tests {
             let trees = HwpTrees { bufs: [&u[0], &u[1], &u[2], &u[3]] };
             let p = Four { o: &n[0], b: &n[1], r: &n[2], x: &n[3] };
             let kid = p.kids().nth(t).expect("틀");
-            (took.as_deref() == Some(s(3)), trees.emptied_ok(p, kid))
+            (took.as_deref() == Some(s(3)), trees.emptied_ok(p, kid) || trees.filled_ok(p, kid))
         }
+    }
+
+    fn judged_hwpx(u: [String; 4], t: usize) -> (bool, bool) {
+        let n = u.each_ref().map(|x| hwpx_tree(x).expect("나무"));
+        let kid = |i: usize| n[i].children().nth(t).expect("틀");
+        let s = |i: usize| &u[i][kid(i).span()];
+        let took = slot_bit::hwpx(s(0), s(1), s(2), &u[2], &n[2], t);
+        let trees = HwpxTrees { bufs: [&u[0], &u[1], &u[2], &u[3]] };
+        let p = Four { o: &n[0], b: &n[1], r: &n[2], x: &n[3] };
+        let kid = p.kids().nth(t).expect("틀");
+        (took.as_deref() == Some(s(3)), trees.emptied_ok(p, kid) || trees.filled_ok(p, kid))
     }
 
     /// 병합도 독립 검사도, 필드 컨트롤에서 값이 없어진 누름틀의 비트 15가 1에서 0이 된 것만 받는다.
@@ -2074,7 +2175,6 @@ mod tests {
                 ("다른 비트만 바뀜", same(Slot("%clk", FLAG, "성명", "이름;"), "이름")),
                 ("이름이 바뀜", same(Slot("%clk", 1, "직책", "이름;"), "이름")),
                 ("안내문이 바뀜", same(Slot("%clk", 1, "성명", "직책;"), "직책")),
-                ("0에서 1로", [guide, guide, (FULL, "이름"), (FULL, "이름")]),
                 ("다른 필드", [(date(FULL), "홍길동"), (date(FULL), "홍길동"), (date(EMPTY), "이름"), (date(EMPTY), "이름")]),
             ];
             for (what, four) in bad {
@@ -2112,5 +2212,59 @@ mod tests {
         assert_eq!(check_fields(&list("<hp:p/>"), &cells(memo), &cells(memo)), Ok(()));
         assert_eq!(check_fields(&list("<hp:p/>"), &cells(&apart), &cells(&apart)), at);
         assert_eq!(check_fields(&list("<hp:p/>"), &now, &list(&memo.replace("글", "말"))), at);
+    }
+
+    /// 거꾸로, 글이 든 누름틀의 비트 15가 0에서 1이 된 것도 받는다. 글이 안내문과 같아도 된다.
+    #[test]
+    fn only_the_bit_of_a_filled_slot_is_taken() {
+        let (guide, bare) = ((EMPTY, "이름"), (EMPTY, ""));
+        let own = |s: Slot| Slot(s.0, s.1, "원본", s.3);
+        for form in [false, true] {
+            for was in [guide, bare] {
+                for text in ["홍길동", "이름", "홍\t길동", "\t"] {
+                    let value = (FULL, text);
+                    assert_eq!(judged([was, was, value, value], form), (true, true), "hwpx {form}: {text:?}을 채움");
+                    let kept = [(own(EMPTY), was.1), was, value, (own(FULL), text)];
+                    assert_eq!(judged(kept, form), (true, true), "hwpx {form}: 원본의 이름");
+                    assert_eq!(judged([kept[0], was, value, value], form), (false, false), "hwpx {form}: 원본의 이름을 잃음");
+                }
+            }
+            let same = |s: Slot, text: &'static str| [guide, guide, (s, text), (s, text)];
+            let date = |s: Slot| Slot("%dte", s.1, s.2, s.3);
+            let bad = [
+                ("빈 틀에 비트만", same(FULL, "")),
+                ("다른 비트도 바뀜", same(Slot("%clk", FLAG, "성명", "이름;"), "홍길동")),
+                ("다른 비트만 바뀜", same(Slot("%clk", 0, "성명", "이름;"), "홍길동")),
+                ("이름이 바뀜", same(Slot("%clk", 1 | FLAG, "직책", "이름;"), "홍길동")),
+                ("안내문이 바뀜", same(Slot("%clk", 1 | FLAG, "성명", "직책;"), "홍길동")),
+                ("1에서 0으로", [(FULL, "이름"), (FULL, "이름"), (EMPTY, "홍길동"), (EMPTY, "홍길동")]),
+                ("원본에는 서 있던 비트", [(FULL, "이름"), guide, (FULL, "홍길동"), (FULL, "홍길동")]),
+                ("다른 필드", [(date(EMPTY), "이름"), (date(EMPTY), "이름"), (date(FULL), "홍길동"), (date(FULL), "홍길동")]),
+            ];
+            for (what, four) in bad {
+                assert_eq!(judged(four, form), (false, false), "hwpx {form}: {what}");
+            }
+            // R1은 맞는데 병합본만 틀린 것도 독립 검사가 거절한다.
+            let value = (FULL, "홍길동");
+            for (what, x) in [("글이 없음", (FULL, "")), ("비트가 없음", (EMPTY, "홍길동")), ("다른 비트", (Slot("%clk", FLAG, "성명", "이름;"), "홍길동"))] {
+                assert!(!judged([guide, guide, value, x], form).1, "hwpx {form}: 병합본만 {what}");
+            }
+        }
+    }
+
+    /// hwpx 원본에 `dirty`가 적혀 있지 않으면 더하지 않는다. 필드의 끝만 바뀐 것은 누구도 받지 않는다.
+    #[test]
+    fn a_mark_that_was_not_written_is_not_added() {
+        let (was, now) = (hwpx(EMPTY, "이름"), hwpx(FULL, "홍길동"));
+        let silent = |s: &str| s.replacen(r#" dirty="0""#, "", 1);
+        assert_ne!(silent(&was), was);
+        assert_eq!(judged_hwpx([silent(&was), was.clone(), now.clone(), silent(&hwpx(EMPTY, "홍길동"))], 2), (true, true), "그대로 둔다");
+        assert_eq!(judged_hwpx([silent(&was), was.clone(), now.clone(), now.clone()], 2), (false, false), "더한 병합본");
+        let ended = |s: &str| s.replace(r#"beginIDRef="7""#, r#"beginIDRef="7" fieldid="1""#);
+        assert_eq!(judged_hwpx([was.clone(), was, ended(&now), ended(&now)], 3), (false, false), "끝 표지");
+        // 글 없이 형광펜의 표지만 있는 틀은 채운 것이 아니다.
+        let rest = |t: &str| format!(r#"<hp:t>{t}</hp:t><hp:ctrl><hp:fieldEnd beginIDRef="7"/></hp:ctrl>"#);
+        let pen = |t: &str| rest(&format!(r##"<hp:markpenBegin color="#FFFF00"/>{t}<hp:markpenEnd/>"##));
+        assert_eq!([pen(""), pen("홍"), rest("<hp:tab/>"), rest("")].map(|x| hwpx_slot_filled(&x)), [false, true, true, false], "형광펜");
     }
 }

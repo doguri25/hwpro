@@ -1,5 +1,7 @@
 <script module lang="ts">
   export interface BarAction { label: string; key: string; primary?: boolean; onclick: () => void }
+  /** 고치기 방식의 오른쪽 딱지: 무엇을 보내는가. `label`은 화면 읽기용이고 `heard`는 막대가 화면 읽기로 알리는 글이다. */
+  export interface SendChip { text: string; label: string; heard: string }
 </script>
 
 <script lang="ts">
@@ -13,6 +15,7 @@
   import CommandList from './CommandList.svelte';
   import { filterItems, type CommandItem } from './commandList';
   import { FORMAT_TEXT } from '../format/formatText';
+  import { repeats } from '../heldKey';
   import RecButton from './RecButton.svelte';
   import VoiceRing from '../rec/VoiceRing.svelte';
   import type { Voice } from '../rec/voice.svelte';
@@ -20,7 +23,10 @@
   let {
     value = $bindable(''),
     focused = $bindable(false),
+    composing = $bindable(false),
     onsubmit,
+    sending = null,
+    onlook,
     variant = 'input',
     question = '',
     actions = [],
@@ -45,7 +51,14 @@
     value?: string;
     /** 입력칸에 초점이 있다(명령 목록이 열려 있어도 초점은 입력칸에 남는다). */
     focused?: boolean;
-    onsubmit?: (e: { mode: InputMode; text: string; raw: string }) => void;
+    /** 막대에서 글자를 조합하고 있다. */
+    composing?: boolean;
+    /** `at`: 글쇠나 단추를 누른 때. */
+    onsubmit?: (e: { mode: InputMode; text: string; raw: string; at: number }) => void;
+    /** 고치기 방식에서 지금 보낼 것의 딱지. */
+    sending?: SendChip | null;
+    /** 보내는 내용을 보자고 했다(고치기 방식의 Shift+Enter, 딱지 누르기). */
+    onlook?: (text: string) => void;
     variant?: 'input' | 'ask';
     question?: string;
     actions?: BarAction[];
@@ -53,7 +66,7 @@
     placeholder?: string;
     /** 찾기 방식에서 이름표 대신(바꾸기면 이름표 옆에) 보이는 차례 글('3 / 12', '없음', '…'). */
     count?: string;
-    /** 찾기 방식에서 막대 위에 작게 보이는 글줄(어디서 몇 곳을 찾았는지). */
+    /** 막대 아래에 작게 보이는 글줄: 찾기 방식에서 어디서 몇 곳을 찾았는지, 고치기 방식에서 AI를 끈 문서라는 것. */
     note?: string;
     /** 화면 읽기용 찾기 알림(aria-live). */
     live?: string;
@@ -140,15 +153,34 @@
     focus();
   }
 
-  function submit() {
+  function submit(at: number) {
     const raw = value;
     if (!raw.trim()) return onblank?.();
-    onsubmit?.({ mode, text: stripPrefix(raw, mode), raw });
+    onsubmit?.({ mode, text: stripPrefix(raw, mode), raw, at });
+  }
+  function look() {
+    if (value.trim()) onlook?.(stripPrefix(value, 'edit'));
   }
   /** Enter 키와 Enter 단추가 같이 쓴다: 찾기 방식은 차례 옮기기(보내지 않는다), 바꾸기·고치기·명령 방식은 보낸다. */
-  function enter(dir: 1 | -1) {
+  function enter(dir: 1 | -1, at: number) {
     if (mode === 'find' && !replacing) onstep?.(dir);
-    else submit();
+    else if (mode === 'edit' && dir === -1) look();
+    else submit(at);
+  }
+  /** 막대의 단추를 눌러도 초점은 입력칸에 남는다: 입력칸을 떠나면 보낼 곳의 칠이 걷힌다. 단추에서 누르고 있는 Enter의 되풀이는 듣지 않는다. */
+  function keep(node: HTMLElement) {
+    const stay = (e: Event) => {
+      if (hasFocus()) e.preventDefault();
+    };
+    const once = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && repeats(e)) e.preventDefault();
+    };
+    node.addEventListener('mousedown', stay);
+    node.addEventListener('keydown', once);
+    return () => {
+      node.removeEventListener('mousedown', stay);
+      node.removeEventListener('keydown', once);
+    };
   }
   function onkeydown(e: KeyboardEvent) {
     // 한글 조합 중의 Enter·Esc는 글자를 끝맺거나 조합을 거두는 키다. 막대 동작으로 쓰지 않는다.
@@ -161,7 +193,9 @@
     if (listOpen && list?.handleKey(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      enter(e.shiftKey ? -1 : 1);
+      // 고치기의 Enter는 글을 밖으로 보내고, 명령에는 한 번 더 묻는 것이 있다: 누르고 있는 글쇠의 되풀이는 듣지 않는다.
+      if ((mode === 'edit' || mode === 'command') && repeats(e)) return;
+      enter(e.shiftKey ? -1 : 1, e.timeStamp);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       onescape?.();
@@ -212,8 +246,10 @@
         bind:this={input}
         bind:value
         {onkeydown}
+        oncompositionstart={() => (composing = true)}
+        oncompositionend={() => (composing = false)}
         onfocus={() => (focused = true)}
-        onblur={() => (focused = false)}
+        onblur={() => (focused = composing = false)}
         placeholder={placeholder && mode === 'edit' ? placeholder : info.placeholder}
         aria-label="입력 막대"
         aria-describedby={hintId}
@@ -226,15 +262,16 @@
         spellcheck="false"
       />
       <span id={hintId} class="sr-only">{guide}</span>
-      <span class="sr-only" aria-live="polite" data-testid="find-live">{live}</span>
+      <span class="sr-only" aria-live="polite" data-testid="find-live">{live || (mode !== 'edit' ? '' : (sending?.heard ?? note))}</span>
       {#if replacing}<span class="chip">{replaceInfo.label}</span>{/if}
       {#if mode === 'find' && count !== ''}<span class="chip count" data-testid="find-count">{count}</span>
+      {:else if mode === 'edit' && sending}<button class="chip send" data-testid="send-chip" aria-label={sending.label} title={sending.label} onclick={look} {@attach keep}>{sending.text}</button>
       {:else if mode !== 'edit' && !replacing}<span class="chip">{info.label}</span>{/if}
       {#if onrecord || recording}<RecButton time={recording} starting={recStarting} keys={recKeys} {voice} onclick={onrecord} />{/if}
-      <button class="enter" aria-label={mode === 'find' && !replacing ? '다음 찾기' : '보내기'} onclick={() => enter(1)}>Enter</button>
+      <button class="enter" aria-label={mode === 'find' && !replacing ? '다음 찾기' : '보내기'} onclick={(e) => enter(1, e.timeStamp)} {@attach keep}>Enter</button>
     {/if}
   </div>
-  {#if variant === 'input' && mode === 'find' && note}<p class="where" data-testid="find-where">{note}</p>{/if}
+  {#if variant === 'input' && mode !== 'command' && note}<p class="where" data-testid="find-where">{note}</p>{/if}
 </div>
 
 <style>
@@ -340,6 +377,23 @@
     color: var(--accent);
   }
   .bar[data-recording] { --halo: color-mix(in srgb, var(--accent) 38%, transparent); }
+  button.chip { all: unset; }
+  .chip.send {
+    box-sizing: border-box;
+    flex: none;
+    padding: 3px 11px;
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--accent) 16%, var(--inset));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 18px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+  .chip.send:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   .chip.count { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .enter {
     all: unset;

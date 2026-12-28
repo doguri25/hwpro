@@ -143,7 +143,7 @@ impl Merger<'_> {
                     Out { text: self.span(oc, self.o)?.to_string(), grew: false }
                 }
                 None => {
-                    // 비운 누름틀(`slot_bit`)이거나 규칙 6·8.
+                    // 비우거나 채운 누름틀(`slot_bit`)이거나 규칙 6·8.
                     let slot = slot_bit::hwpx(self.span(oc, self.o)?, self.span(bc, self.b)?, self.span(rc, self.r)?, self.r, r, t);
                     Out { text: slot.map_or_else(|| self.other_ctrl(oc, bc, rc), Ok)?, grew: false }
                 }

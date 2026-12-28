@@ -297,7 +297,7 @@ export class CellClipboard {
         if (!(e instanceof BackendError)) throw e;
         this.rejected(e);
       }
-    }, true);
+    }, { through: true });
     void tables.comes(work);
     return true;
   }

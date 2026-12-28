@@ -8,7 +8,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bitgeul_core::ai::{AiProvider, ClaudeProvider, KeyCheck, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use bitgeul_core::ai::{AiProvider, ClaudeProvider, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::protocol::{CmdError, ErrorCode};
@@ -282,7 +282,7 @@ struct Busy {
 }
 
 impl AiProvider for Busy {
-    fn suggest(&self, _: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
+    fn send(&self, _: &Ready) -> Result<SuggestResp, ErrorCode> {
         Err(ErrorCode::AiRefused)
     }
     fn summarize(&self, _: &SummaryReq) -> Result<SummaryResp, ErrorCode> {

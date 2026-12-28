@@ -19,7 +19,7 @@ mod word;
 mod zone;
 
 pub(super) use endnote::drawn_in;
-pub(super) use glyphs::{picture_of, table_of};
+pub(super) use glyphs::{edges, host_of, picture_of, table_of};
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -44,6 +44,7 @@ use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
 use super::slot;
+use super::slot_mark::{self, Under};
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
 use crate::protocol::{
@@ -396,6 +397,12 @@ impl RawHit {
     }
 }
 
+/// 글 자리 `offset`에 빈 틀이 있는가.
+fn on_empty_slot(para: &Paragraph, offset: u32) -> bool {
+    let at = offset as usize;
+    para.field_ranges.iter().any(|r| (r.start_char_idx, r.end_char_idx) == (at, at))
+}
+
 /// 물러선 위아래 이동이 한 쪽 안에서 히트 시험해 보는 최대 횟수.
 const VERTICAL_PROBES: u32 = 6;
 
@@ -451,6 +458,9 @@ impl DocEngine {
             Ok(h) => {
                 let geo = h.caret.as_ref().map(geo_from_native);
                 let pos = from_native(h.position);
+                if let Some(c) = self.guide_hit(page, (px, py), &pos, geo) {
+                    return Ok(Some(c));
+                }
                 // 칸 안의 글자처럼 놓인 그림을 누르면 rhwp는 표를 품은 바깥 문단을 준다. 그런 답일 때만 다시 본다.
                 if self.holds_table(&pos) {
                     if let Some(c) = self.inline_hit(page, (px, py), &pos, true) {
@@ -473,6 +483,9 @@ impl DocEngine {
                 let Some(mut pos) = raw.position() else {
                     return Ok(None);
                 };
+                if let Some(c) = self.guide_hit(page, (px, py), &pos, geo) {
+                    return Ok(Some(c));
+                }
                 // 옛 히트 시험은 개체도 센 자리를 준다. 그래서 글 끝을 눌러도 rhwp는 문단 밖이라며 물린다.
                 let bad = is_bad_input(&e);
                 if let Some(c) = self.inline_hit(page, (px, py), &pos, bad) {
@@ -499,6 +512,26 @@ impl DocEngine {
             None => self.geo(&pos)?.map(|g| g.rect),
         };
         Ok(Some(Caret { pos, rect, zone: None, after: None, shut: None }))
+    }
+
+    /// rhwp가 고른 `pos`가 빈 누름틀일 때 그 점의 자리(`slot_mark`). 보이는 안내문이면 그 안내문의 틀이다: rhwp는 어느 안내문을 눌러도 문단의
+    /// 첫 빈 틀을 준다. 글과 겹쳐 지운 안내문이면 거기에 보이는 글의 자리다. `geo`는 rhwp가 준 커서다.
+    fn guide_hit(&self, page: u32, (x, y): (f64, f64), pos: &TextPos, geo: Option<Geo>) -> Option<Caret> {
+        let para = container(&self.core, pos).ok()?.get(leaf(pos) as usize)?;
+        if !on_empty_slot(para, pos.offset) {
+            return None;
+        }
+        match slot_mark::under(&self.core, page, x, y)? {
+            Under::Slot(pos) => {
+                let rect = geo.or_else(|| self.geo(&pos).ok().flatten())?.rect;
+                self.accepts(&pos).then_some(Caret { pos, rect: Some(rect), zone: None, after: None, shut: None })
+            }
+            Under::Hidden => {
+                let tree = self.core.build_page_render_tree(page).ok()?;
+                let at = glyphs::para_at(&tree, x, y).0.or_else(|| glyphs::para_near(&tree, x, y)).filter(|p| self.accepts(p))?;
+                self.para_hit(&tree, page, (x, y), &at)
+            }
+        }
     }
 
     /// 표가 붙은 문단의 자리인가.
@@ -622,10 +655,24 @@ impl DocEngine {
     fn geo(&self, pos: &TextPos) -> Result<Option<Geo>, EngineError> {
         para_text(&self.core, pos)?;
         match self.core.native_caret_rect(&to_native(pos)) {
-            Ok(r) => Ok(Some(geo_from_native(&r))),
+            Ok(r) => Ok(Some(self.beside_slot(pos, geo_from_native(&r)))),
             Err(e) if is_bad_input(&e) => Err(EngineError::bad_position()),
             Err(_) => Ok(self.glyph_geo(pos).or_else(|| self.legacy_geo(pos))),
         }
+    }
+
+    /// 빈 틀의 커서는 앞 글자의 오른쪽에 세운다. rhwp는 런의 너비를 글자 수로 나눠 어림해, 빈칸이나 문장부호가 섞인 줄에서는 글자 가운데에 선다.
+    fn beside_slot(&self, pos: &TextPos, mut geo: Geo) -> Geo {
+        let page = geo.rect.page;
+        let spot = || {
+            let para = container(&self.core, pos).ok()?.get(leaf(pos) as usize).filter(|p| on_empty_slot(p, pos.offset))?;
+            let tree = self.core.build_page_render_tree(page).ok()?;
+            ParaGlyphs::read(&tree, page, pos, para)?.behind(pos.offset)
+        };
+        if let Some(x) = spot().filter(|s| (s.rect.y - geo.rect.y).abs() < 2.0).map(|s| s.rect.x) {
+            geo.rect.x = x;
+        }
+        geo
     }
 
     /// `pos`가 놓였을 쪽: 옛 커서 함수가 말하는 쪽(안쪽 표의 칸이면 바깥 칸의 쪽)과 그 앞뒤.
@@ -1123,7 +1170,7 @@ impl DocEngine {
 
     /// AI 문맥(첫 바퀴 D3): 고른 범위의 문단과 그 앞뒤 한 문단의 글(컨트롤을 뺀 문단 글, `TextPos::offset`과 같은 단위).
     /// `to`는 `text`처럼 `from`의 컨테이너(본문 구역 하나 또는 칸 하나) 안으로 자른다. 돌려주는 범위는 문서 차례(앞, 뒤).
-    /// 잠긴 문단인지는 채우지 않는다(`session::ai_fit::read`).
+    /// 잠긴 문단인지는 채우지 않는다(`session::ai_prep`).
     pub fn ai_paras(
         &self,
         from: &TextPos,

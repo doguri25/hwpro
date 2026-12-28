@@ -210,11 +210,17 @@ pub enum ErrorCode {
     PrinterSilent,
     /// `lp`가 한도 안에 답하지 않음: 보냈는지 알 수 없다.
     PrintUnsure,
+    /// 이 문서에서는 AI를 껐음. 아무것도 보내지 않았다.
+    AiOff,
+    /// AI를 끈 기록이 가득 차서 모든 문서를 막았음.
+    AiOffFull,
+    /// AI를 끈 기록이 깨졌거나 읽을 수 없어 모든 문서를 막았음.
+    AiOffUnread,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 83] = [
+    pub const ALL: [ErrorCode; 86] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -298,6 +304,9 @@ impl ErrorCode {
         ErrorCode::AiTooLong,
         ErrorCode::PrinterSilent,
         ErrorCode::PrintUnsure,
+        ErrorCode::AiOff,
+        ErrorCode::AiOffFull,
+        ErrorCode::AiOffUnread,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -386,6 +395,9 @@ impl ErrorCode {
             ErrorCode::AiTooLong => 80,
             ErrorCode::PrinterSilent => 81,
             ErrorCode::PrintUnsure => 82,
+            ErrorCode::AiOff => 83,
+            ErrorCode::AiOffFull => 84,
+            ErrorCode::AiOffUnread => 85,
         }
     }
 }
@@ -460,6 +472,8 @@ pub enum DocStatus {
         history_count: u32,
         /// 마지막 저장에서 지난 모습을 남기지 못했다(다음 성공에 false).
         history_failed: bool,
+        /// 이 문서의 AI를 껐다고 적지 못한 것이 있다: 앱을 다시 켜면 풀릴 수 있다(다음에 적으면 false).
+        ai_off_lost: bool,
     },
     Failed { error: CmdError },
 }
@@ -595,6 +609,13 @@ impl CmdError {
             ErrorCode::AiTooLong => "한 번에 AI에 맡길 수 있는 양을 넘었습니다. 나눠서 다시 해 주세요.",
             ErrorCode::PrinterSilent => "프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.",
             ErrorCode::PrintUnsure => "프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.",
+            ErrorCode::AiOff => "이 문서에서는 AI를 껐습니다. 켜려면 /ai 켜기",
+            ErrorCode::AiOffFull => {
+                "AI를 끈 기록이 가득 차서 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
+            }
+            ErrorCode::AiOffUnread => {
+                "AI를 끈 기록을 읽을 수 없어 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
+            }
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -1883,6 +1904,30 @@ pub struct DocMemos {
     pub memos: Vec<Memo>,
 }
 
+/// `doc_slot`의 결과: 채울 곳(누름틀) 하나. `start`와 `end`가 같으면 비었고, 다르면 그 사이가 값이다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotAt {
+    pub start: TextPos,
+    pub end: TextPos,
+    /// 물은 자리에서 옮겨 갈 곳인가. 그쪽으로 더 갈 곳이 없어 지금 있는 채울 곳을 답했으면 거짓이다.
+    pub moved: bool,
+    /// 안내문. 적히지 않았으면 빈 글.
+    pub guide: String,
+    pub filled: bool,
+    /// 문서 차례로 몇째인가(1부터)와 모두 몇 군데인가.
+    pub index: u32,
+    pub total: u32,
+    /// 빈 곳의 수.
+    pub left: u32,
+    /// 빈 곳 가운데 지금 칠 수 있는 것의 수. 이번에 채운 틀에 빈 틀이 맞붙어 있으면 그 자리의 글은 앞 틀에 든다. 그런 빈 곳은 저장하고 다시
+    /// 연 뒤에 칠 수 있어 여기서 빠진다.
+    pub ready: u32,
+    /// 여러 칸짜리 표의 칸에서 물었는데 이곳이 칸의 차례를 어기는가: 그 표에 다음 칸이 있는데 표 밖이거나, 물은 쪽에 없어 처음부터 다시 찾은
+    /// 빈 곳이다.
+    pub skips: bool,
+}
+
 /// `doc_link_at`의 결과: 누른 자리의 링크.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2355,6 +2400,23 @@ pub struct MoveArgs {
     pub after: Option<u32>,
 }
 
+/// `doc_slot`의 인자.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotArgs {
+    pub doc_id: DocId,
+    /// 여기에서부터. 없으면 문서의 처음(앞으로 가면 끝)에서부터.
+    pub from: Option<TextPos>,
+    /// 고른 글이 있으면 그 시작. `from`은 그 끝이다. 값을 통째로 골랐으면 그 채울 곳에서부터 찾는다.
+    pub start: Option<TextPos>,
+    /// 1이면 뒤, -1이면 앞.
+    pub dir: i8,
+    /// 빈 곳만 찾는다(끝까지 없으면 처음부터 다시). 아니면 `from`이 채울 곳 안일 때만 답한다.
+    pub empty: bool,
+    /// 답한 곳으로 커서를 옮긴다. 묻기만 하면(남은 수 세기) 앞서 덮어쓰던 글의 자리를 그대로 둔다.
+    pub enter: bool,
+}
+
 /// `doc_text`의 인자.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2567,6 +2629,7 @@ mod tests {
             original_kept: true,
             history_count: 2,
             history_failed: false,
+            ai_off_lost: false,
         })
         .unwrap();
         assert_eq!(
@@ -2580,6 +2643,7 @@ mod tests {
                 "originalKept": true,
                 "historyCount": 2,
                 "historyFailed": false,
+                "aiOffLost": false,
             })
         );
         let f = serde_json::to_value(DocStatus::Failed { error: CmdError::new(ErrorCode::Encrypted) })

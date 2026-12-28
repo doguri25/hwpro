@@ -30,7 +30,7 @@ use anthropic::types::beta::messages::{
     BetaOutputConfig, BetaStopReason, BetaTextBlockParam, MessageCreateParams,
 };
 
-use super::{pipeline, summary, validate, AiProvider, KeyCheck, Prompt, SuggestReq, SuggestResp, SummaryReq, SummaryResp};
+use super::{pipeline, summary, validate, AiProvider, KeyCheck, Prompt, Ready, SuggestResp, SummaryReq, SummaryResp};
 use crate::net::{self, Limits, NetError, NetPolicy};
 use crate::protocol::ErrorCode;
 use crate::secret::{KeyPresence, SecretKey, SecretStore};
@@ -207,8 +207,15 @@ impl ClaudeProvider {
 }
 
 impl AiProvider for ClaudeProvider {
-    fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
-        pipeline(req, |p, picked| {
+    fn has_key(&self) -> Option<bool> {
+        match &self.presence {
+            Some(presence) => presence.peek(self.secret.as_ref(), SecretKey::Anthropic),
+            None => None,
+        }
+    }
+
+    fn send(&self, ready: &Ready) -> Result<SuggestResp, ErrorCode> {
+        pipeline(ready, |p, picked| {
             let timeout = suggest_timeout(self.timeout, picked);
             self.ask(p, Shape { schema: validate::schema(), effort: BetaEffortLevel::Low, timeout })
         })

@@ -670,7 +670,13 @@ fn an_ai_request_that_reads_the_key_corrects_the_memory() {
     write(&path, &hwpx_fixture(2));
     let id = core.docs.open_path(&path).doc_id;
     core.docs.wait_settled(&id, LONG).unwrap();
-    let asked = dispatch(&core, "ai_suggest", json!({ "docId": id, "from": pos(0, 0), "to": pos(0, 1), "prompt": "고쳐" }));
+    let mut args = json!({ "docId": id, "from": pos(0, 0), "to": pos(0, 1), "prompt": "고쳐", "typing": true });
+    // 치는 동안에는 저장소를 다시 읽지 않는다. 사람이 시킨 것이면 짜 두고 보낼 때 읽는다.
+    assert_eq!(dispatch(&core, "ai_prepare", args.clone()).unwrap_err().code, ErrorCode::AiNoKey);
+    assert_eq!(store.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    args["typing"] = false.into();
+    let prep = dispatch(&core, "ai_prepare", args).unwrap();
+    let asked = dispatch(&core, "ai_suggest", json!({ "docId": id, "prepId": prep["prepId"] }));
     assert_eq!(asked.map_err(|e| e.code), Err(ErrorCode::AiNoKey));
     assert_eq!(status(), json!({ "saved": false, "available": true }));
     assert_eq!(store.reads.load(std::sync::atomic::Ordering::SeqCst), 2);

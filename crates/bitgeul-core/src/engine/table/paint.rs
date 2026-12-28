@@ -129,7 +129,7 @@ pub(crate) fn common_line(doc: &DocInfo, table: &Table) -> Side {
 }
 
 /// 범위와 겹치는 칸(줄 우선 모형 차례).
-pub(super) fn overlapping<'a>(cells: &'a [GridCell], r: &'a CellRange) -> impl Iterator<Item = &'a GridCell> + 'a {
+pub(in crate::engine) fn overlapping<'a>(cells: &'a [GridCell], r: &'a CellRange) -> impl Iterator<Item = &'a GridCell> + 'a {
     cells.iter().filter(move |g| {
         let (r1, c1) = (g.row.saturating_add(g.row_span).saturating_sub(1), g.col.saturating_add(g.col_span).saturating_sub(1));
         g.row <= r.bottom && r.top <= r1 && g.col <= r.right && r.left <= c1

@@ -86,6 +86,7 @@ const KIND_ORDER: [WipeKind; 8] = [
 /// | `words.json` | 낱말 목록 `rec/vocab.rs`(R3b) |
 /// | `reopen.json` | 새 버전으로 다시 켠 뒤 열 문서 경로 `update/reopen.rs`(U2). 시작할 때 한 번 읽고 지운다 |
 /// | `recent.json` | 최근 문서 경로 `recent.rs` |
+/// | `ai_off.bin` | AI를 끈 파일과 녹음의 번호 `ai/off.rs` |
 /// | `settings.json` | 설정 파일 `update/settings.rs`(U2, 자동 업데이트 켬·끔) |
 /// | `WebKitCache` … `hsts-storage.sqlite` | 우분투의 웹뷰(Tauri가 웹뷰의 데이터·캐시 자리를 앱 데이터 폴더로 준다: tauri `manager/webview.rs`, wry `webkitgtk/web_context.rs`) |
 ///
@@ -112,6 +113,7 @@ const DATA_ENTRIES: &[(&str, WipeKind)] = &[
     ("words.json", WipeKind::Settings),
     ("reopen.json", WipeKind::Settings),
     ("recent.json", WipeKind::Settings),
+    ("ai_off.bin", WipeKind::Settings),
     ("settings.json", WipeKind::Settings),
 ];
 
@@ -578,6 +580,7 @@ pub fn run(docs: &DocManager) -> Result<WipeDone, ErrorCode> {
         leftover += left_here;
     }
     hold.forget_last();
+    docs.forget_ai_off();
     Ok(WipeDone { removed_bytes: removed, keys_removed, leftover })
 }
 

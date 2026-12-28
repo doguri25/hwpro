@@ -94,6 +94,21 @@ impl KeyPresence {
         *seen.entry(k).or_insert_with(|| store.get(k).map(|v| v.is_some()))
     }
 
+    /// 운영체제가 사람에게 묻지 않고 알 수 있는 만큼만 답한다. 모르면 `None`이고, 그 답은 적지 않는다(사람이 시킨 일이 다시 읽게).
+    /// 글을 치는 동안 저절로 하는 일이 암호 창을 띄우지 않게 한다.
+    pub fn peek(&self, store: &dyn SecretStore, k: SecretKey) -> Option<bool> {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = seen.get(&k) {
+            return known.ok();
+        }
+        let mut read = None;
+        store.quietly(&mut || read = store.get(k).ok().map(|v| v.is_some()));
+        if let Some(saved) = read {
+            seen.insert(k, Ok(saved));
+        }
+        read
+    }
+
     /// 읽지 못한 답만 버린다(읽은 답은 그대로라 암호를 다시 묻지 않는다).
     pub fn retry(&self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, seen| seen.is_ok());

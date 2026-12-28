@@ -16,6 +16,7 @@ import {
   slowEdits,
   tabs,
   test,
+  untilPending,
   workCopy,
   SAVED_PILL,
 } from './fixtures';
@@ -57,8 +58,7 @@ test('autosave turns the pill to 저장됨 and writes the file', async ({ page, 
   const path = await workCopy(request, 'four-pages.hwp', 'autosave');
   await openForEdit(page, theme, path);
   await expect(pillState(page)).toHaveText(SAVED_PILL);
-  await typeAtFirst(page, 'abc');
-  await expect(pillState(page)).toHaveText('고치는 중');
+  await untilPending(page, () => typeAtFirst(page, 'abc'));
   await expect(pillState(page)).toHaveText(SAVED_PILL);
   expect(await para0(request, path)).toBe('빛글 시험abc 1-1');
 });
@@ -66,8 +66,7 @@ test('autosave turns the pill to 저장됨 and writes the file', async ({ page, 
 test('ctrl+s saves right away', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'four-pages.hwp', 'savenow');
   await openForEdit(page, theme, path);
-  await typeAtFirst(page, 'abc');
-  await expect(pillState(page)).toHaveText('고치는 중');
+  await untilPending(page, () => typeAtFirst(page, 'abc'));
   await page.keyboard.press('Control+s');
   await expect(pillState(page)).toHaveText(SAVED_PILL);
   expect(await para0(request, path)).toBe('빛글 시험abc 1-1');
@@ -233,8 +232,7 @@ test('hwpx: typing autosaves and the saved file holds the text', async ({ page, 
   const path = await workCopy(request, 'four-pages.hwpx', 'hwpx');
   await openForEdit(page, theme, path);
   await expect(pillState(page)).toHaveText(SAVED_PILL);
-  await typeAtFirst(page, 'abc');
-  await expect(pillState(page)).toHaveText('고치는 중');
+  await untilPending(page, () => typeAtFirst(page, 'abc'));
   await expect(pillState(page)).toHaveText(SAVED_PILL);
   const after = await inspectFile(request, path);
   expect(after.paragraphs[0]).toBe('빛글 시험abc 1-1');
@@ -248,8 +246,7 @@ test('after saving the pill counts changed text; typing hides it; a failed save 
   await expect(pillState(page)).toHaveText(SAVED_PILL);
   await typeAtFirst(page, 'abc');
   await expect(pillState(page)).toHaveText('저장됨 · 글 바뀐 곳 1');
-  await page.keyboard.type('d');
-  await expect(pillState(page)).toHaveText('고치는 중');
+  await untilPending(page, () => page.keyboard.type('d'));
   await expect(pillState(page)).toHaveText('저장됨 · 글 바뀐 곳 1');
   // 알약을 누르면 지금처럼 저장 카드가 열린다.
   await pillState(page).click();

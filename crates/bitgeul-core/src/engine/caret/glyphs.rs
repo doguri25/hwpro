@@ -203,6 +203,11 @@ fn para_of(run: &TextRunNode) -> Option<TextPos> {
 /// `para_of`와 같고 글상자 글이면 글상자의 길을 준다. 묶음 안 글상자면 걸음의 `cell`이 글상자의 순번이다.
 pub(super) fn place_of(run: &TextRunNode) -> Option<TextPos> {
     run.char_start?;
+    host_of(run)
+}
+
+/// 런을 그린 문단(offset 0). 글이 아닌 것(번호, 누름틀 안내문)도 답한다.
+pub(in crate::engine) fn host_of(run: &TextRunNode) -> Option<TextPos> {
     place(run.section_index, run.para_index, run.cell_context.as_ref())
 }
 
@@ -273,6 +278,34 @@ pub(super) fn para_at(tree: &PageRenderTree, x: f64, y: f64) -> (Option<TextPos>
     out
 }
 
+/// 어느 줄도 `(x, y)`를 덮지 않을 때: 그 점이 든 가장 안쪽 칸(없으면 단)에서 위아래로 가장 가까운 줄의 문단.
+pub(super) fn para_near(tree: &PageRenderTree, x: f64, y: f64) -> Option<TextPos> {
+    type Near = Option<(usize, f64, TextPos)>;
+    fn walk(node: &RenderNode, line: Option<&BoundingBox>, depth: usize, at: (f64, f64), out: &mut Near) {
+        let is_area = matches!(node.node_type, RenderNodeType::Column(_) | RenderNodeType::TableCell(_));
+        if is_apart(node) || (is_area && !contains(&node.bbox, at.0, at.1)) {
+            return;
+        }
+        let (line, depth) = match &node.node_type {
+            RenderNodeType::TextLine(_) => (Some(&node.bbox), depth),
+            _ if is_area => (None, depth + 1),
+            _ => (line, depth),
+        };
+        if let RenderNodeType::TextRun(run) = &node.node_type {
+            let b = line.unwrap_or(&node.bbox);
+            let far = (b.y - at.1).max(at.1 - b.y - b.height).max(0.0);
+            let closer = out.as_ref().is_none_or(|(d, f, _)| depth > *d || (depth == *d && far < *f));
+            if let Some(p) = para_of(run).filter(|_| closer) {
+                *out = Some((depth, far, p));
+            }
+        }
+        node.children.iter().for_each(|c| walk(c, line, depth, at, out));
+    }
+    let mut out = None;
+    walk(&tree.root, None, 0, (x, y), &mut out);
+    out.map(|(_, _, p)| p)
+}
+
 fn collect<'t>(node: &'t RenderNode, area: usize, want: &Want, out: &mut Found<'t>) {
     if is_apart(node) {
         return;
@@ -324,7 +357,7 @@ fn same_kind(node: &RenderNode, c: &Control) -> bool {
 }
 
 /// 런 안 글자 경계의 x(런 왼쪽부터). 글자 수 + 1개가 아니면 None.
-fn edges(run: &TextRunNode, width: f64) -> Option<Vec<f64>> {
+pub(in crate::engine) fn edges(run: &TextRunNode, width: f64) -> Option<Vec<f64>> {
     let n = run.text.chars().count();
     if run.char_overlap.is_some() && n == 1 {
         return Some(vec![0.0, width]);
@@ -664,11 +697,16 @@ impl ParaGlyphs {
         self.ends().and_then(|(_, b)| u32::try_from(b + 1).ok())
     }
 
+    /// 글 자리 `offset` 바로 앞 글자의 오른쪽.
+    pub(super) fn behind(&self, offset: u32) -> Option<Spot> {
+        (offset as usize).checked_sub(1).and_then(|i| self.glyph(i)).map(|g| self.spot(g.x1, g))
+    }
+
     /// 글 자리 `offset`의 커서와, 다른 쪽을 더 볼 필요가 없는지. 줄이 넘어가는 자리는 각주 없는 문단과 같이 앞줄 끝이다.
     pub(super) fn caret(&self, offset: u32) -> Option<(Spot, bool)> {
         let k = offset as usize;
-        if let Some(g) = k.checked_sub(1).and_then(|i| self.glyph(i)) {
-            return Some((self.spot(g.x1, g), true));
+        if let Some(spot) = self.behind(offset) {
+            return Some((spot, true));
         }
         // 앞 글자가 그려지지 않았다(줄 바꿈 글자이거나 앞 쪽에 있다).
         let first = self.ends().map(|(a, _)| a);

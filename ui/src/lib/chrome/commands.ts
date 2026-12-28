@@ -1,5 +1,5 @@
 // 입력 막대의 명령("/그림", "/굵게", "/표" 따위). 그림은 M3c, 글자·문단 모양은 M3d(이름 표는 format/formatCmds), 표는 M3e(table/tableCmds),
-// 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/업데이트`)과 표기 검사(`/검사`, K1)는 P0이
+// 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/업데이트`·`/ai`)과 표기 검사(`/검사`, K1)는 P0이
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
@@ -11,11 +11,13 @@ import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
 import { REC_TEXT } from '../rec/recText';
 import { MEMO_TEXT } from '../memo/memoText';
+import { SLOT_TEXT } from '../edit/slotText';
 import { LOOK_TEXT } from '../theme/lookText';
 import { WORDS_TEXT } from '../settings/wordsText';
 import { UPDATE_TEXT } from '../update/updateText';
 import { isBlockCmdName } from '../markdown/blockKinds';
 import { TABLE_COMMANDS, isTableCmd, tableItemId, type TableGroup } from '../table/tableCmds';
+import { AI_TEXT } from '../ai/aiText';
 import type { CommandItem } from './commandList';
 import { OUTSIDE_TEXT } from '../docs/outsideText';
 import { RECENT_TEXT } from '../recent/recentText';
@@ -38,7 +40,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'check' | 'memo' | 'slot' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent' | 'ai';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -69,12 +71,15 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   각주지우기: 'dropNote',
   검사: 'check',
   메모: 'memo',
+  채울곳: 'slot',
+  누름틀: 'slot',
   업데이트: 'update',
   테마: 'theme',
   효과: 'effects',
   기호: 'symbol',
   특수문자: 'symbol',
   최근: 'recent',
+  ai: 'ai',
 };
 
 export function isFeatureCommand(c: BarCommand): c is FeatureCommand {
@@ -260,10 +265,27 @@ export function pagesItem(): CommandItem {
   return { id: 'pages', name: '쪽', hint: '모두 보기 · /쪽 12로 바로 가기', keys: 'Alt+G' };
 }
 
+/** 명령 목록의 채울 곳 줄(`/채울곳`·`/누름틀`). 빈 곳이 `left`군데 남은 양식에서만 부르는 쪽이 넣는다. */
+export function slotItem(left: number): CommandItem {
+  return { id: 'slot', name: SLOT_TEXT.commandName, alias: SLOT_TEXT.commandAlias, hint: SLOT_TEXT.commandHint, value: SLOT_TEXT.left(left) };
+}
+
 /** 명령 목록의 기호 줄(`/기호`·`/특수문자`). 고르면 기호 목록이 뜬다. 보기만 문서면 부르는 쪽이 끈다. */
 export function symbolItem(opts: { disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'symbol', name: '기호', alias: '특수문자', hint: '○ ※ → ① ㎡ 따위 넣기' };
   return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/**
+ * 명령 목록의 AI 줄(`/ai`·`/ai 끄기`·`/ai 켜기`). 문서를 고치지 않으므로 보기만 되는 문서에서도 켜져 있다(녹음 요약도 막는다).
+ * 보기가 맨 앞이다: `/ai`까지만 치고 누른 Enter가 끄거나 켜지 않게.
+ */
+export function aiItems(): CommandItem[] {
+  return [
+    { id: 'ai', name: 'ai', hint: AI_TEXT.lookHint },
+    { id: 'aiOff', name: 'ai 끄기', hint: AI_TEXT.offHint },
+    { id: 'aiOn', name: 'ai 켜기', hint: AI_TEXT.onHint },
+  ];
 }
 
 /** 명령 목록의 겉모습 줄(`/테마`·`/효과`). 문서를 고치지 않으므로 늘 켜져 있다. */

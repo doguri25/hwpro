@@ -143,6 +143,7 @@ describe('첫 글쇠에서 만들기', () => {
   test('답이 늦는 동안 친 글자가 빠지거나 뒤바뀌지 않고, 그동안 여백 자리에 미리 보인다', async () => {
     const { fake, editor, sent, text } = await setup();
     await editor.enterZone(0, 'header');
+    await editor.idle(); // 들어가기가 줄에서 내려온 뒤(그 전에 친 글은 놓일 자리를 기다린다)
     const where = editor.caretRect;
     fake.setLatency(15);
     editor.dispatch(type('가'));
@@ -156,6 +157,19 @@ describe('첫 글쇠에서 만들기', () => {
     expect(sent()[0]).toBe('MakeZone');
     expect(sent().filter((x) => x === 'MakeZone')).toHaveLength(1);
     expect(text()).toEqual(['가나라']);
+  });
+
+  test('본문에 막 친 글이 그려지기 전에 없는 머리말로 들어가면 커서는 그 여백에, 친 글은 본문에 보인다', async () => {
+    const { editor } = await setup();
+    editor.dispatch(type('가'));
+    await editor.idle();
+    const body = editor.overlayCaret;
+    expect(editor.preview).toBe('가');
+    await editor.enterZone(0, 'header');
+    await editor.idle();
+    expect([editor.preview, editor.overlayCaret]).toEqual(['', editor.caretRect]);
+    expect(editor.overlayCaret).not.toEqual(body);
+    expect(editor.leftRuns).toEqual([{ at: body, text: '가' }]);
   });
 
   test('답이 늦는 동안의 한글 조합도 차례대로 들어간다', async () => {

@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::config::CoreConfig;
 use crate::protocol::{
     CatalogArgs, CmdError, ComposeArgs, CopyRichArgs, DocArgs, DocDiscardArgs, DocFormat, DocNewArgs, EditArgs, ErrorCode, FindArgs, FindRectsArgs, FormatArgs, HitArgs, MoveArgs,
-    HistoryArgs, HistoryPageArgs, OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs,
+    HistoryArgs, HistoryPageArgs, OpenPathArgs, PageArgs, PageBox, PageSvg, PagesInfo, PicPutArgs, PicturesArgs, PosArgs, RangeArgs, SelectArgs, SlotArgs,
     FIND_QUERY_MAX_CHARS, FIND_RECTS_MAX, PICTURES_PAGES_MAX, TablesArgs, TABLES_PAGES_MAX, UndoArgs, ZoneArgs,
 };
 use crate::session::{default_config, DocManager};
@@ -156,6 +156,13 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
                 .move_from(&a.doc_id, a.pos, a.after, a.motion, a.preferred_x)
                 .map_err(CmdError::new)?;
             json_short(&moved)
+        }
+        "doc_slot" => {
+            let a: SlotArgs = parse(args)?;
+            if !matches!(a.dir, 1 | -1) {
+                return Err(CmdError::new(ErrorCode::BadArgs));
+            }
+            json(&core.docs.slot(&a.doc_id, a.from, a.start, a.dir < 0, a.empty, a.enter).map_err(CmdError::new)?)
         }
         "doc_text" => {
             let a: RangeArgs = parse(args)?;

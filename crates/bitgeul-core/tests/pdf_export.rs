@@ -16,7 +16,7 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::pdf::{check_pdf, fail_pdf_once};
 use bitgeul_core::pages_range::parse;
 use bitgeul_core::protocol::{DocFormat, DocStatus, EditCmd, ErrorCode, TextPos};
-use bitgeul_core::testkit::hwpx_fixture;
+use bitgeul_core::testkit::{hwpx_fixture, put_slot};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -220,6 +220,32 @@ fn pdf_has_no_user_or_host_or_tmp_path() {
     needles.push(path.to_string_lossy().into_owned());
     for n in &needles {
         assert!(!contains(&bytes, n.as_bytes()), "PDF에 {n:?}가 들어 있다");
+    }
+}
+
+/// 빈 누름틀의 안내문은 찍지 않고 채운 값은 찍는다. 글꼴이 없는 기계에서는 글자가 윤곽선이라 글을 찾을 수 없으므로, 안내문만 다른 두
+/// 문서의 PDF가 같고 값만 다른 두 문서의 PDF가 다른 것으로 본다. 한글 글꼴이 없으면 한글은 모두 같은 네모로 그려지므로 글은 로마자로 쓴다.
+#[test]
+fn pdf_has_the_values_of_slots_but_not_their_guides() {
+    let t = env();
+    let at = TextPos { section: 0, para: 1, offset: 0, cell: vec![] };
+    for hwpx in [false, true] {
+        let pdf = |guide: &str, value: &str| {
+            let mut doc = rhwp::document_core::DocumentCore::from_bytes(four_pages()).unwrap();
+            put_slot(&mut doc, &at, guide, if value.is_empty() { guide } else { value });
+            let (ext, bytes) = if hwpx { ("hwpx", doc.export_hwpx_native()) } else { ("hwp", doc.export_hwp_native()) };
+            let path = t.dir.path().join(format!("{guide}{value}.{ext}"));
+            std::fs::write(&path, bytes.unwrap()).unwrap();
+            let id = t.core.docs.open_path(&path).doc_id;
+            t.core.docs.wait_settled(&id, LONG).unwrap();
+            let v = export(&t, &id, Some("1")).unwrap();
+            std::fs::read(t.dir.path().join(v["name"].as_str().unwrap())).unwrap()
+        };
+        let empty = pdf("Type name", "");
+        assert!(empty == pdf("Type department", ""), "hwpx={hwpx}: 안내문이 PDF에 들어갔다");
+        let filled = pdf("Type name", "Hong");
+        assert!(filled != empty && filled != pdf("Type name", "Kim"), "hwpx={hwpx}: 값이 PDF에 없다");
+        assert!(filled == pdf("Type department", "Hong"), "hwpx={hwpx}: 채운 틀의 안내문이 PDF에 들어갔다");
     }
 }
 

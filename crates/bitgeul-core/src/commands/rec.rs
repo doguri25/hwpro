@@ -98,7 +98,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
 
 fn rec_start(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: DocArgs = super::parse(args)?;
-    let key = core.docs.rec_key(&a.doc_id).map_err(CmdError::new)?;
+    let key = core.docs.rec_key_to_record(&a.doc_id).map_err(CmdError::new)?;
     let cfg = core.config();
     let rec_id = cfg
         .recorder
