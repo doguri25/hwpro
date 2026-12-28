@@ -612,11 +612,33 @@ describe('/요약 (E3)', () => {
     expect(s.summary.request).toHaveBeenCalledWith('2');
   });
 
-  test('녹음이 없으면 /녹음을 알려 준다', async () => {
+  test('녹음이 없으면 공문 카드를 띄우고 보낼 글을 보인다. 그사이 다른 일을 시작했으면 카드만 둔다', async () => {
+    const calls: string[] = [];
+    const brief = {
+      open: async (id: string) => (calls.push(`열기 ${id}`), true),
+      ask: async (id: string) => (calls.push(`보이기 ${id}`), true),
+      giveUp: () => false,
+    };
     const s = setup('idle', null, []);
-    expect(await run(s.c)).toBe(false);
-    expect(s.said).toEqual(['이 문서에서 녹음한 것이 없습니다. /녹음으로 시작해 보세요.']);
+    expect(await run({ ...s.c, brief })).toBe(true);
+    expect([calls, s.said]).toEqual([['열기 d1', '보이기 d1'], []]);
+    expect(await run({ ...s.c, brief, unmoved: () => false })).toBe(true);
+    expect(calls).toEqual(['열기 d1', '보이기 d1', '열기 d1']);
+    // 자리가 없거나 읽지 못했으면 짜지도 않는다.
+    expect(await run({ ...s.c, brief, layer: { ...s.layer, hasRoom: () => false } })).toBe(false);
+    expect(await run({ ...s.c, brief: { ...brief, open: async () => false } })).toBe(false);
+    expect(calls).toHaveLength(3);
     expect(s.summary.request).not.toHaveBeenCalled();
+  });
+
+  test('녹음이 있으면 지금 그대로 녹음을 요약한다', async () => {
+    const brief = { open: vi.fn(async () => true), ask: vi.fn(async () => true), giveUp: () => false };
+    for (const list of [[info('1')], [info('1', false)]]) {
+      const s = setup('idle', null, list);
+      await run({ ...s.c, brief });
+      expect(s.summary.request).toHaveBeenCalledTimes(list[0].hasTranscript ? 1 : 0);
+    }
+    expect([brief.open, brief.ask].map((f) => f.mock.calls.length)).toEqual([0, 0]);
   });
 
   test('녹음은 있는데 받아 적은 글이 없으면 그 까닭을 말한다', async () => {
@@ -668,9 +690,10 @@ describe('/ai 끄기·/ai 켜기', () => {
     let off = was;
     const aiDoc = vi.fn(async (_: string, to?: boolean) => ({ off: (off = to ?? off), why: off ? why : null }));
     const ai = { cancel: vi.fn(() => true) };
-    const { c, said } = ctx({ tab: ready, backend: { aiDoc } as unknown as FeatureCtx['backend'], ai, ...over });
+    const brief = { open: async () => true, ask: async () => true, giveUp: vi.fn(() => true) };
+    const { c, said } = ctx({ tab: ready, backend: { aiDoc } as unknown as FeatureCtx['backend'], ai, brief, ...over });
     const done = await runFeature({ kind: 'ai', arg }, c);
-    return { done, said, aiDoc, ai };
+    return { done, said, aiDoc, ai, brief };
   }
 
   test('보기만 되는 문서도 끌 수 있고, 끄면 기다리던 부탁을 그만둔다', async () => {
@@ -678,6 +701,7 @@ describe('/ai 끄기·/ai 켜기', () => {
     expect([r.done, r.said]).toEqual([true, [AI_TEXT.offDone]]);
     expect(r.aiDoc).toHaveBeenCalledWith('d1', true);
     expect(r.ai.cancel).toHaveBeenCalledWith('d1');
+    expect(r.brief.giveUp).toHaveBeenCalledWith('d1');
     r = await run('켜기', {}, true);
     expect([r.done, r.said]).toEqual([true, [AI_TEXT.onDone]]);
     expect(r.aiDoc).toHaveBeenCalledWith('d1', false);

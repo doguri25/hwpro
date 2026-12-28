@@ -250,6 +250,11 @@
     return !aiHere;
   }
 
+  /** 보내는 내용 카드에서 돌아왔다: 공문 카드가 다시 글쇠를 듣는다. */
+  export function focusBrief(): void {
+    void tick().then(() => briefView?.focus());
+  }
+
   /** 새로 부른 카드가 보이게 그 앞의 것을 모두 거둔다. */
   export function makeRoom(card: Place): void {
     if (!isWiping()) settingsOpen = false;
@@ -280,10 +285,13 @@
   // 지난 녹음 목록도 같은 자리다. 검사 카드와 요약 카드는 그동안 물러나고, 닫으면 다시 보인다.
   const listShown = $derived(listHere && !others);
   const memoShown = $derived(memoHere && !others && !listShown);
-  const briefShown = $derived(briefHere && !others && !listShown && !memoShown);
-  const checkShown = $derived(checkHere && !others && !listShown && !memoShown && !briefShown);
+  const briefUp = $derived(briefHere && !others && !listShown && !memoShown);
+  // 보내는 내용 카드가 떠 있는 동안에는 자리만 지키고 그리지 않는다.
+  const briefShown = $derived(briefUp && !brief?.aside);
+  let briefView = $state<ReturnType<typeof BriefCard>>();
+  const checkShown = $derived(checkHere && !others && !listShown && !memoShown && !briefUp);
   /** 오른쪽 위에 다른 카드가 떠 있다. 겹치지 않게 그동안 요약 카드는 그리지 않는다(세션은 그대로라 닫히면 다시 보인다). */
-  const covered = $derived(others || checkShown || listShown || memoShown || briefShown);
+  const covered = $derived(others || checkShown || listShown || memoShown || briefUp);
   const summaryShown = $derived(!!summary?.open && !covered);
 
   let listView = $state<ReturnType<typeof RecordingsCard>>();
@@ -395,7 +403,7 @@
   <MemoCard session={memo} back={been.has('memo')} onclose={() => { memo.close(); onfocusreturn?.(); }} />
 {/if}
 {#if brief && briefShown}
-  <BriefCard session={brief} back={been.has('brief')} onclose={() => { brief.close(); onfocusreturn?.(); }} />
+  <BriefCard bind:this={briefView} session={brief} back={been.has('brief')} onclose={() => { brief.close(); onfocusreturn?.(); }} />
 {/if}
 {#if check && checkShown}
   <CheckCard session={check} back={been.has('check')} onclose={() => { check.close(); onfocusreturn?.(); }} />

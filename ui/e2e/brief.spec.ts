@@ -47,7 +47,9 @@ test('/공문: 칸의 기한으로도 간다', async ({ page, request, theme }) 
   await page.keyboard.press('Enter');
   const card = page.getByRole('region', { name: '기한 3곳' });
   await expect(card).toBeVisible();
+  // 맨 끝은 AI 줄이다.
   await page.keyboard.press('End');
+  await page.keyboard.press('ArrowUp');
   await expect(card.getByRole('option', { selected: true })).toContainText('12월 11일');
   await page.keyboard.press('Enter');
   await expect(card).toHaveCount(0);
@@ -74,6 +76,7 @@ test('/공문: 기한 아래에 살펴볼 날짜가 따로 놓이고 이어서 �
   const look = card.getByRole('group', { name: '기한인지 살펴볼 날짜' });
   await expect(look.getByRole('option')).toContainText(['12. 9.(수)', '12. 15.(화)']);
   await page.keyboard.press('End');
+  await page.keyboard.press('ArrowUp');
   await expect(look.getByRole('option', { selected: true })).toContainText('승강기');
   await expect(page.locator('.canvas .ai-mark').first()).toBeAttached();
   await shot(page, `brief-two-${theme}`);

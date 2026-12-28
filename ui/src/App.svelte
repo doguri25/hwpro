@@ -31,6 +31,7 @@
   import { CheckSession } from './lib/check/checkSession.svelte';
   import { LinkSession } from './lib/link/linkSession.svelte';
   import { MemoSession } from './lib/memo/memoSession.svelte';
+  import { BriefAi } from './lib/brief/briefAi.svelte';
   import { BriefSession } from './lib/brief/briefSession.svelte';
   import { cardMarks } from './lib/features/cardMarks';
   import { SlotSession } from './lib/slot/slotSession.svelte';
@@ -730,7 +731,7 @@
   function onReopened(docId: string) {
     if (check.docId === docId) check.close();
     memo.forget(docId);
-    if (brief.docId === docId) brief.close();
+    brief.forget(docId);
     slots.forget(docId);
     notes.reopened(docId);
     pageWatch.forget(docId);
@@ -871,7 +872,7 @@
 
   function onescape() {
     // AI가 이 문서의 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
-    if (ai.cancel(store.activeId)) return;
+    if (ai.cancel(store.activeId) || brief.giveUp(store.activeId)) return;
     // 카드가 떠 있으면 카드만 닫는다(기다리는 동안 막대에 새로 적은 글을 지우지 않게).
     if (aiCardUp) return ai.dismiss();
     if (tab) tab.view.bar = '';
@@ -919,18 +920,37 @@
     reveal: (rects) => docView?.revealRects(rects),
     caretAt: (pos) => void editorNow()?.caretAt(pos),
   });
-  // 받은 공문의 기한(`/공문`, 읽기만). 카드는 FeatureLayer가 그린다.
-  const brief = new BriefSession(backend, {
-    say: (text, ms) => say(text, ms),
+  // 보낼 글 보기: 막대에 고칠 말을 치는 동안 AI로 나갈 글을 막대 위의 띠에 적고 종이에 칠한다. 규칙은 aiPreview.svelte.ts에 있다.
+  const aiPreview = new AiPreview(backend);
+  // 받은 공문의 기한과 할 일(`/공문`, 읽기만). 카드는 FeatureLayer가 그리고, 보낼 글은 위의 카드로 보인다.
+  const briefAi = new BriefAi(backend, aiPreview, {
+    say: (text, ms, docId) => say(ofDoc(docId, text), ms),
     settle: (docId) => settleFor(docId, false)(),
-    pending: (docId) => views.holds(docId),
-    reveal: (rects) => docView?.revealRects(rects),
-    caretAt: (pos) => {
-      const editor = editorNow();
-      void editor?.caretAt(pos);
-      return editor !== null;
+    mark: () => {
+      const at = { inputs, tab: store.activeId };
+      return () => inputs === at.inputs && store.activeId === at.tab;
     },
+    barText: () => tab?.view.bar ?? '',
+    opened: () => bar?.focus(),
+    left: () => featureLayer?.focusBrief(),
+    answered: (docId, r) => brief.answered(docId, r),
   });
+  const brief = new BriefSession(
+    backend,
+    {
+      say: (text, ms, docId) => say(docId === undefined ? text : ofDoc(docId, text), ms),
+      settle: (docId) => settleFor(docId, false)(),
+      pending: (docId) => views.holds(docId),
+      revision: (docId) => aiEditor(docId).revision,
+      reveal: (rects) => docView?.revealRects(rects),
+      caretAt: (pos) => {
+        const editor = editorNow();
+        void editor?.caretAt(pos);
+        return editor !== null;
+      },
+    },
+    briefAi,
+  );
   // 받은 양식의 채울 곳(Tab, `/채울곳`). 고칠 수 있는 문서에서만 센다.
   const slots = new SlotSession(backend, {
     say: (text, ms) => say(text, ms),
@@ -1031,11 +1051,14 @@
     focusViewSoon();
     return true;
   }
-  // 부탁과 제안은 그 문서에 묶여 있다: 다른 문서로 가도 남고, 닫으면 거둔다.
+  // 부탁과 제안, 정리한 할 일은 그 문서에 묶여 있다: 다른 문서로 가도 남고, 닫으면 거둔다.
+  let briefed: string[] = [];
   $effect(() => {
     const open = store.tabs.map((t) => t.docId);
     untrack(() => {
       for (const id of [ai.askingDoc, ai.shown?.docId]) if (id && !open.includes(id)) ai.forget(id);
+      for (const id of briefed) if (!open.includes(id)) brief.forget(id);
+      briefed = open;
     });
   });
   // 답을 기다리는 채 탭을 옮기면 떠 있는 알림에 문서 이름을 붙인다(돌아오면 뗀다).
@@ -1071,8 +1094,6 @@
     return !r ? {} : ed.hasSelection ? { from: r.start, to: r.end } : { from: r.start };
   }
 
-  // 보낼 글 보기: 막대에 고칠 말을 치는 동안 AI로 나갈 글을 막대 위의 띠에 적고 종이에 칠한다. 규칙은 aiPreview.svelte.ts에 있다.
-  const aiPreview = new AiPreview(backend);
   let barComposing = $state(false);
   const previewAsk = $derived.by((): PreviewAsk | null => {
     const t = tab;
@@ -1143,6 +1164,11 @@
   async function sendFromCard() {
     const t = tab;
     const card = sendCard;
+    // 받은 공문 정리: 문서를 고치지 않으므로 보기만 되는 문서에서도 보낸다. 답은 공문 카드에서 기다린다.
+    if (card?.ready.kind === 'brief') {
+      await briefAi.send();
+      return;
+    }
     const ed = docView?.editSession() ?? null;
     if (!t || !card || !ed) return;
     const o = await ai.send(stripPrefix(card.prompt, 'edit'), {
@@ -1178,6 +1204,7 @@
    */
   function paperAside(e: KeyboardEvent): boolean {
     if (ai.applying && barAside(e)) return true;
+    if (e.key === 'Escape' && !e.isComposing && brief.shown && brief.giveUp(store.activeId)) return true;
     if (docView?.editSession()?.owes) return false;
     return barAside(e) || (callsCard(e) && (e.key !== 'Enter' || !!docView?.canFormat()) && toAiCard());
   }
@@ -1723,7 +1750,7 @@
 
   /** 기본 앱을 지금은 묻지 않는다: 녹음, 다른 알림·카드, 여는 중인 문서. */
   function askBlocked(): boolean {
-    if (notice !== '' || actionNote !== null || exitAsk !== null || ai.shown || ai.asking || rec.recording || recStarting) return true;
+    if (notice !== '' || actionNote !== null || exitAsk !== null || ai.shown || ai.asking || briefAi.waiting !== null || rec.recording || recStarting) return true;
     if (Object.keys(closeAsks).length > 0 || store.tabs.some((t) => t.status.state === 'opening')) return true;
     return document.querySelector('[data-testid="update-pill"], [role="dialog"]') !== null;
   }
@@ -2027,7 +2054,7 @@
   {glyphs}
   docId={store.activeId}
   saved={tab?.status.state !== 'ready' || tab.status.save.state === 'saved'}
-  busy={ai.asking || summary.busy}
+  busy={ai.asking || briefAi.waiting !== null || summary.busy}
   recording={rec.recording}
   askVoice={() => voice.read()}
   askPower={() => backend.appPower().then((r) => r.power)}
@@ -2103,7 +2130,7 @@
       <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === aiPreview.off ? '' : aiPreview.off) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} onblank={toAiCard} aside={barAside} />
       {@const shown = sendCard ?? strip}
       {#if shown}
-        <SendCard bind:this={sendView} session={aiPreview} of={shown} onsend={() => void sendFromCard()} onlook={() => void aiEnter(stripPrefix(tab?.view.bar ?? '', 'edit'))} inbar={(el) => el.closest('.bar') !== null} />
+        <SendCard bind:this={sendView} session={aiPreview} of={shown} onsend={() => void sendFromCard()} onlook={() => void aiEnter(stripPrefix(tab?.view.bar ?? '', 'edit'))} onback={() => brief.shown && featureLayer?.focusBrief()} inbar={(el) => el.closest('.bar') !== null} />
       {/if}
     {/if}
   {/if}

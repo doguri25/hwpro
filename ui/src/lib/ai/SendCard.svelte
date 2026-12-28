@@ -14,12 +14,14 @@
   import { AI_TEXT, filled } from './aiText';
   import { FADE, ReadDown } from './readDown';
 
-  let { session, of, onsend, onlook, inbar }: {
+  let { session, of, onsend, onlook, onback, inbar }: {
     session: AiPreview;
     of: Painted | SendCardState;
     onsend: () => void;
     /** 띠를 눌렀다: 카드로 보자고 한 것이다. */
     onlook: () => void;
+    /** 카드에서 돌아가기(Esc, 단추)를 골랐다. */
+    onback?: () => void;
     /** 막대의 입력칸인가. */
     inbar: (el: Element) => boolean;
   } = $props();
@@ -31,9 +33,6 @@
   const ready = $derived(card ? card.ready : (session.latest ?? of.ready));
   /** 고른 글이 문단의 일부면 따로 적는다(핵심부도 따로 한 번 더 보낸다). */
   const chosen = $derived(ready.selection !== ready.parts.filter((p) => p.role === 'target').map((p) => p.text).join('\n') ? ready.selection : '');
-  const why = $derived(
-    [card?.why === 'first' ? AI_TEXT.sendFirst : card?.why === 'many' ? AI_TEXT.sendMany : '', ready.locked ? AI_TEXT.sendLocked(ready.locked) : ''].filter(Boolean).join(' '),
-  );
   /** 줄마다 문단 하나. 표의 값은 이름표를 앞에 붙여 한 줄로 적는다. 어느 값에도 붙지 않은 이름표는 제 줄에 적는다. */
   const rows = $derived.by(() => {
     const named = new Set(ready.parts.flatMap((p) => p.labels));
@@ -45,6 +44,16 @@
   const SPLIT = new RegExp(`(〔[^〔〕]{1,12}〕|[${HIDDEN}]+)`, 'u');
   /** 가린 자리표, 보이지 않는 글자, 그대로인 글로 나눈다. */
   const pieces = (text: string) => text.split(SPLIT).map((t, i) => ({ t, kind: i % 2 === 0 ? 'plain' : t[0] === '〔' ? 'masked' : 'hidden' }));
+  const veiled = (text: string) => pieces(text).reduce((n, p) => n + (p.kind === 'hidden' ? [...p.t].length : 0), 0);
+
+  /** 묻는 까닭과, 보내지 않거나 종이만 보아서는 모르는 글의 수. */
+  const why = $derived(
+    [
+      card?.why === 'first' ? AI_TEXT.sendFirst : card?.why === 'many' ? AI_TEXT.sendMany : '',
+      ready.locked ? AI_TEXT.sendLocked(ready.locked) : '',
+      ready.kind === 'brief' ? AI_TEXT.sendLetter(ready.outside, ready.parts.filter((p) => p.faint).length, veiled(ready.parts.map((p) => p.text).join('\n'))) : '',
+    ].filter(Boolean).join(' '),
+  );
 
   // ---- 어디까지 보였는가 ----
   const down = new ReadDown();
@@ -150,6 +159,11 @@
     look();
   }
 
+  function back(): void {
+    session.close();
+    onback?.();
+  }
+
   /** 막대에서 친 글쇠를 먼저 듣는다. 카드의 것이면 하고 true. */
   export function hear(e: KeyboardEvent): boolean {
     if (!card || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey) return false;
@@ -157,7 +171,7 @@
     const scroll = ({ ArrowUp: -44, ArrowDown: 44, PageUp: -page, PageDown: page } as Record<string, number>)[e.key];
     if (e.key === 'Enter') {
       if (!e.shiftKey && !repeats(e)) press(e.timeStamp);
-    } else if (e.key === 'Escape') session.close();
+    } else if (e.key === 'Escape') back();
     else if (scroll !== undefined && !e.shiftKey) list?.scrollBy({ top: scroll });
     else return false;
     return true;
@@ -227,7 +241,7 @@
   {#if card}
     <footer>
       <p class="note">{AI_TEXT.sendNote}</p>
-      <button class="no" onclick={() => session.close()}><span>{AI_TEXT.sendBack}</span><span class="keycap">Esc</span></button>
+      <button class="no" onclick={back}><span>{AI_TEXT.sendBack}</span><span class="keycap">Esc</span></button>
       <button class="ok" onclick={(e) => press(e.timeStamp)}><span>{rest === null ? AI_TEXT.sendOk : rest < 0 ? AI_TEXT.sendUp : AI_TEXT.sendDown}</span><span class="keycap">Enter</span></button>
     </footer>
     <Announce text={[AI_TEXT.sendTitle, AI_TEXT.sendSize(ready), why, `${AI_TEXT.sendAsk} ${ready.request}`, ...ready.parts.map((p) => (p.faint ? `${AI_TEXT.faint} ` : '') + p.text), AI_TEXT.sendNote].filter(Boolean).join('. ')} />

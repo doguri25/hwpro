@@ -11,6 +11,7 @@
 //       보라고 주는 글이고 고치지는 않는다)은 가대로 다 보였을 때만 함께 나가고, 아니면 빼고 다시 짜서 보낸다(`pickedOnly`). 고른 문단에
 //       종이에서 잘 보이지 않는 글(흰 종이의 흰 글)이 들었으면 고른 줄 모르는 글이니 가를 따른다. 칸들을 골랐을 때도 그렇다: 합친 칸은
 //       고른 범위를 다음 쪽까지 넓힌다.
+//   마. 받은 공문 정리(`brief`)는 문서 글 전체가 나가므로 늘 나와 같다: 카드로만 보이고 카드의 Enter로만 보낸다(`brief/briefAi.svelte.ts`).
 // 문서 글과 적은 말을 콘솔에 찍지 않는다.
 import { BackendError, type AiAt } from '../backend';
 import type { AiPart, AiPrepared, AiReady, CellSel, DocId, FindRange, FindRects, SelRect, TextPos } from '../protocol';
@@ -58,6 +59,11 @@ export interface SendCardState {
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+/** 보일 글과 나갈 글이 글자까지 같은가. */
+export function sameShown(a: AiReady, b: AiReady): boolean {
+  const text = (r: AiReady) => [r.kind, r.parts.map((p) => [p.at, p.role, p.text]), r.selection, r.request];
+  return same(text(a), text(b));
+}
 /** 묶음의 열쇠: 어느 문서의 어느 문단이 어떤 몫으로 어떤 글(가린 뒤)로 나가는가. */
 const keyOf = (docId: DocId, parts: AiPart[]): string => JSON.stringify([docId, parts.map((p) => [p.at, p.role, p.text])]);
 
@@ -206,13 +212,13 @@ export class AiPreview {
 
   /** 띠에 다 보였어도 카드로 한 번 더 물을 까닭. */
   asks(ready: AiReady): SendCardState['why'] {
-    if (ready.kind === 'selection' || ready.kind === 'cells') return null;
+    if (['selection', 'cells', 'brief'].includes(ready.kind)) return null;
     return ready.confirm ? 'many' : this.isFirst() ? 'first' : null;
   }
 
   /** 카드를 띄우지 않고 곧장 보내도 되는가. `seen`은 누른 때에 보고 있던 묶음, `look`은 보자고 한 것(Shift+Enter, 딱지). */
   may(docId: DocId, ready: AiReady, seen: string | null, look: boolean): Verdict {
-    if (look || this.asks(ready)) return 'hold';
+    if (look || ready.kind === 'brief' || this.asks(ready)) return 'hold';
     return seen === keyOf(docId, ready.parts) ? 'go' : pickedOnly(ready);
   }
 
@@ -228,7 +234,9 @@ export class AiPreview {
     this.card = { docId, prompt, ready, why: this.asks(ready) };
     this.shownAt = Infinity;
     this.doubted = false;
-    void this.show(docId, ready);
+    // 문서 전체를 칠하면 어디를 보라는 것인지 알 수 없다. 그 글은 카드에 다 적힌다.
+    if (ready.kind === 'brief') this.paint(null);
+    else void this.show(docId, ready);
   }
 
   close(): void {
@@ -272,14 +280,12 @@ export class AiPreview {
 
   /** 카드에 보인 것과 글자까지 같은가. */
   shows(ready: AiReady): boolean {
-    const c = this.card;
-    const text = (r: AiReady) => [r.kind, r.parts.map((p) => [p.at, p.role, p.text]), r.selection, r.request];
-    return !!c && same(text(c.ready), text(ready));
+    return !!this.card && sameShown(this.card.ready, ready);
   }
 
   /** 카드에 보인 것이 떠난다. */
   sent(): void {
-    if (this.card && !['selection', 'cells'].includes(this.card.ready.kind)) {
+    if (this.card && !['selection', 'cells', 'brief'].includes(this.card.ready.kind)) {
       this.known = true;
       writeStored(FIRST_KEY, '1');
     }

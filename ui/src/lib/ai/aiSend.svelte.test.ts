@@ -8,6 +8,7 @@ import { aiClock } from './aiClock';
 import { FIRST_KEY } from './aiPreview.svelte';
 import { READ_MS } from './aiSession.svelte';
 import { AI_ERROR_TEXT, AI_TEXT } from './aiText';
+import { sized } from './sendSize';
 
 vi.setConfig({ testTimeout: 60_000 });
 vi.mock('../backend', async (original) => (await import('../view/tabFixture')).fakeModule(original));
@@ -449,31 +450,6 @@ describe('보지 않은 것은 나가지 않는다', () => {
     expect(rows()).toEqual(['이름 · 연락처: 김하나', '이름표남은 이름표', `흰${AI_TEXT.hidden(3)}글`]);
   });
 
-  /** 한 화면은 `room`px, 글은 문단마다 20px인 것처럼 잰다. 돌려주는 함수를 부르면 되돌린다. */
-  function sized(room: number): () => void {
-    const list = (el: Element) => el.classList.contains('body') && !!el.closest('.send');
-    const count = () => document.querySelectorAll('.send li').length;
-    const size = (name: 'clientHeight' | 'scrollHeight' | 'offsetTop' | 'offsetHeight', px: (el: HTMLElement) => number | null) => {
-      const mine = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
-      const was = mine ?? Object.getOwnPropertyDescriptor(Element.prototype, name)!;
-      const get = function (this: HTMLElement) {
-        return px(this) ?? (was.get ? was.get.call(this) : was.value);
-      };
-      Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get });
-      return () => {
-        if (mine) Object.defineProperty(HTMLElement.prototype, name, mine);
-        else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
-      };
-    };
-    const row = (el: Element) => (el.matches('.send li') ? [...el.parentElement!.children].indexOf(el) : null);
-    const undo = [
-      size('clientHeight', (el) => (list(el) ? room : null)),
-      size('scrollHeight', (el) => (list(el) ? count() * 20 : null)),
-      size('offsetTop', (el) => (row(el) === null ? null : row(el)! * 20)),
-      size('offsetHeight', (el) => (row(el) === null ? null : 20)),
-    ];
-    return () => undo.forEach((f) => f());
-  }
   const rest = () => all('send-rest')[0] ?? null;
 
   test('띠에 다 들지 않으면 얼마나 남았는지 적고, Enter는 보내지 않고 카드로 편다. 띠를 눌러도 편다', async () => {

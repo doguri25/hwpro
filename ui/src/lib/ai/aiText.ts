@@ -94,6 +94,13 @@ export const AI_TEXT = {
   sendFirst: '고르지 않고 보내는 것은 처음이라 먼저 보여 드립니다. 다음부터는 막대 위에 뜨는 글을 보고 Enter 한 번으로 보냅니다.',
   sendMany: '양이 많아 보내기 전에 보여 드립니다.',
   sendLocked: (n: number) => `잠긴 ${count(n)}문단은 빠졌습니다.`,
+  /** 문서 전체를 보낼 때: 살피지 않은 글과, 종이만 보아서는 있는 줄 모르는 글의 수. */
+  sendLetter: (outside: number, faint: number, veiled: number) =>
+    [
+      outside ? `본문과 표 밖의 글(글상자, 머리말, 각주, 캡션 등) ${count(outside)}문단은 살피지 않았고 보내지 않습니다.` : '',
+      faint ? `종이에서 잘 보이지 않는 글이 ${count(faint)}문단에 있습니다.` : '',
+      veiled ? `숨은 글자가 ${count(veiled)}개 있습니다.` : '',
+    ].filter(Boolean).join(' '),
   /** 흰 종이의 흰 글이나 깨알 같은 글이 든 문단에 붙이는 딱지. */
   faint: '종이에서 잘 보이지 않는 글',
   sendAsk: '부탁하는 말',

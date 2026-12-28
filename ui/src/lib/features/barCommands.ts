@@ -56,9 +56,12 @@ export interface CheckControl {
 
 /** `/공문`이 쓰는 기한 목록 세션의 몫(`BriefSession`). */
 export interface BriefControl {
-  readonly shown: unknown;
-  /** 지금 문서의 기한을 찾아 목록을 띄운다. 없으면 알린다. */
+  /** 지금 문서의 기한을 찾아 목록을 띄운다. */
   open(docId: DocId): Promise<boolean>;
+  /** 문서 글을 짜서 보내는 내용 카드로 보인다. 아직 보내지 않는다. */
+  ask(docId: DocId): Promise<boolean>;
+  /** 그 문서의 할 일을 AI로 정리하던 것을 그만둔다. */
+  giveUp(docId: DocId): boolean;
 }
 
 /** `/메모`가 쓰는 메모 목록 세션의 몫(`MemoSession`). */
@@ -359,19 +362,8 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       else if (done) ctx.focusDoc();
       return done;
     }
-    case 'brief': {
-      // 규칙으로만 찾고 읽기만 한다(키·인터넷 없이, `/ai 끄기`인 문서와 보기만 되는 문서에서도).
-      if (!ctx.brief) return false;
-      if (!ctx.tab || ctx.tab.status.state !== 'ready') {
-        ctx.say(BRIEF_TEXT.noDoc);
-        return false;
-      }
-      if (!hasRoom(ctx)) return false;
-      const done = await ctx.brief.open(ctx.tab.docId);
-      if (done && ctx.brief.shown) ctx.layer?.makeRoom('brief');
-      else if (done) ctx.focusDoc();
-      return done;
-    }
+    case 'brief':
+      return openBrief(ctx);
     case 'slot': {
       if (!ctx.tab || ctx.tab.status.state !== 'ready') {
         ctx.say(SLOT_TEXT.noDoc);
@@ -427,7 +419,10 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         ctx.say(AI_TEXT.offFailed(!on), 6000);
         return false;
       }
-      if (!on) ctx.ai?.cancel(t.docId);
+      if (!on) {
+        ctx.ai?.cancel(t.docId);
+        ctx.brief?.giveUp(t.docId);
+      }
       ctx.say(on ? AI_TEXT.onDone : AI_TEXT.offDone, on ? 5000 : 8000);
       return true;
     }
@@ -453,9 +448,12 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
           return false;
         }
         const list = newestFirst(await ctx.backend.recList(ctx.tab.docId));
+        // 녹음이 없으면 이 문서를 요약한다: 공문 카드를 띄우고 곧바로 보낼 글을 보인다. 보내는 것은 거기서 Enter를 누른 뒤다.
         if (list.length === 0) {
-          ctx.say(SUMMARY_TEXT.noRecording, 5000);
-          return false;
+          const { docId } = ctx.tab;
+          if (!(await openBrief(ctx))) return false;
+          if (ctx.unmoved()) void ctx.brief?.ask(docId);
+          return true;
         }
         // 방금 녹음을 아직 받아 적고 있으면(마무리 중에 패널을 닫았다) 앞 녹음을 대신 요약하지 않는다.
         const last = list[0];
@@ -478,6 +476,19 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       return true;
     }
   }
+}
+
+/** `/공문`. 규칙으로만 찾고 읽기만 한다(키·인터넷 없이, `/ai 끄기`인 문서와 보기만 되는 문서에서도). 카드가 초점을 받는다. */
+async function openBrief(ctx: FeatureCtx): Promise<boolean> {
+  if (!ctx.brief) return false;
+  if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+    ctx.say(BRIEF_TEXT.noDoc);
+    return false;
+  }
+  if (!hasRoom(ctx)) return false;
+  const done = await ctx.brief.open(ctx.tab.docId);
+  if (done) ctx.layer?.makeRoom('brief');
+  return done;
 }
 
 /** 새 카드가 뜰 자리가 있는가(없으면 층이 알렸다). 일을 시작하기 전에 묻는다: 보이지 않는 카드를 열거나 요청을 보내지 않게. */
