@@ -301,7 +301,13 @@ impl DocEngine {
             }
         };
         let home = first_place(node).filter(|p| is_in(&self.core, p))?;
-        Some(self.box_slot(node, &home, page, x, y).or_else(|| self.box_in(node, &home, page, x, y)))
+        let near = self.box_in(node, &home, page, x, y);
+        // 글자 네모도 그 틀을 골랐으면 그 커서를 둔다. rhwp는 글상자 안 표의 칸을 자르지 않아 접힌 안내문의 뒷줄이 아랫칸을 덮는데, 누른 칸이
+        // 먼저다.
+        let list = |p: &TextPos| with_leaf(p, 0, 0);
+        let free = cell_under(node, x, y).is_none();
+        let other = |c: &Caret| near.as_ref().is_none_or(|n| n.pos != c.pos && (free || list(&n.pos) == list(&c.pos)));
+        Some(self.box_slot(node, &home, page, x, y).filter(other).or(near))
     }
 
     /// 그 점에 보이는 안내문의 틀. 안내문 밑의 빈칸도 글자라 글자 네모로는 가리지 못한다.
