@@ -516,14 +516,21 @@ impl DocEngine {
 
     /// rhwp가 고른 `pos`가 빈 누름틀일 때 그 점의 자리(`slot_mark`). 보이는 안내문이면 그 안내문의 틀이다: rhwp는 어느 안내문을 눌러도 문단의
     /// 첫 빈 틀을 준다. 글과 겹쳐 지운 안내문이면 거기에 보이는 글의 자리다. `geo`는 rhwp가 준 커서다.
+    ///
+    /// 줄 사이나 칸의 여백을 누르면 rhwp는 그 줄의 폭 없는 런에서 고르는데, 둘째 틀의 것은 밀리지 않아 앞 안내문 밑에 있기도 하다. 그때는
+    /// 그 줄의 높이에서 다시 본다.
     fn guide_hit(&self, page: u32, (x, y): (f64, f64), pos: &TextPos, geo: Option<Geo>) -> Option<Caret> {
         let para = container(&self.core, pos).ok()?.get(leaf(pos) as usize)?;
         if !on_empty_slot(para, pos.offset) {
             return None;
         }
-        match slot_mark::under(&self.core, page, x, y)? {
-            Under::Slot(pos) => {
-                let rect = geo.or_else(|| self.geo(&pos).ok().flatten())?.rect;
+        let own = |u: &Under| matches!(u, Under::Slot(p, _) if TextPos { offset: pos.offset, ..p.clone() } == *pos);
+        let beside = |g: Geo| slot_mark::under(&self.core, page, x, f64::from(g.rect.y + g.rect.height / 2.0)).filter(own);
+        match slot_mark::under(&self.core, page, x, y).or_else(|| beside(geo?))? {
+            Under::Slot(pos, (left, top)) => {
+                // rhwp가 다른 것(지운 뒷줄, 폭 없는 런)을 골랐으면 커서도 거기에 있다.
+                let near = |g: &Geo| (f64::from(g.rect.x) - left).abs() < 0.5 && (f64::from(g.rect.y) - top).abs() < 0.5;
+                let rect = geo.filter(near).or_else(|| self.geo(&pos).ok().flatten())?.rect;
                 self.accepts(&pos).then_some(Caret { pos, rect: Some(rect), zone: None, after: None, shut: None })
             }
             Under::Hidden => {

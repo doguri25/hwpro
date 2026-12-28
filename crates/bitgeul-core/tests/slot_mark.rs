@@ -6,6 +6,7 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
 use bitgeul_core::testkit::{box_fixture, form_fixture, put_slot, BoxSpot};
 use rhwp::model::control::Control;
+use rhwp::model::table::VerticalAlign;
 use rhwp::paint::RenderProfile;
 use rhwp::DocumentCore;
 
@@ -363,12 +364,14 @@ fn a_title_holds_only_what_xml_allows() {
 
 /// 화면 그림의 안내문 글자(빨강·기울임)마다 (글자, 왼쪽, 기준선).
 fn red(svg: &str) -> Vec<(char, f32, f32)> {
-    let one = |t: &str| {
-        let (head, rest) = t.split_once('>')?;
-        let num = |key: &str| head.split_once(key)?.1.split('"').next()?.parse().ok();
-        Some((rest.chars().next()?, num("x=\"")?, num(" y=\"")?))
-    };
-    svg.split("<text ").skip(1).filter(|t| t.contains("fill=\"#ff0000\"") && t.contains("oblique")).filter_map(one).collect()
+    svg.split("<text ").skip(1).filter(|t| t.contains("fill=\"#ff0000\"") && t.contains("oblique")).filter_map(glyph).collect()
+}
+
+/// `<text ` 뒤의 글에서 읽은 (글자, 왼쪽, 기준선).
+fn glyph(t: &str) -> Option<(char, f32, f32)> {
+    let (head, rest) = t.split_once('>')?;
+    let num = |key: &str| head.split_once(key)?.1.split('"').next()?.parse().ok();
+    Some((rest.chars().next()?, num("x=\"")?, num(" y=\"")?))
 }
 
 /// 틀 자리마다 굵기를 갈라 안내문이 모두 글처럼 자리를 차지하게 한 문단. `text`의 `|`가 틀 자리다. `at`은 빈 문단이나 칸.
@@ -412,19 +415,25 @@ fn values(e: &DocEngine, at: &TextPos) -> Vec<String> {
     p.field_ranges.iter().map(|r| p.text.chars().skip(r.start_char_idx).take(r.end_char_idx - r.start_char_idx).collect()).collect()
 }
 
+/// 화면 그림에서 읽은 안내문마다의 글자들(`red`).
+fn guide_letters(e: &mut DocEngine, guides: &[&str], drawn: &[usize]) -> Vec<Vec<(char, f32, f32)>> {
+    let all = red(&e.render_svg(0).expect("화면"));
+    let mut from = 0;
+    let mut letters = vec![Vec::new(); guides.len()];
+    for &n in drawn {
+        let g: Vec<char> = guides[n].chars().filter(|c| !c.is_whitespace()).collect();
+        let i = (from..=all.len() - g.len()).find(|&i| all[i..].iter().zip(&g).all(|(a, c)| a.0 == *c)).expect("보이는 안내문");
+        from = i + g.len();
+        letters[n] = all[i..from].to_vec();
+    }
+    letters
+}
+
 /// `doc`의 안내문마다 글자 하나하나를 높이 셋으로 눌러 제 틀의 자리가 나오는지, 거기에서 조합하고 친 글이 그 틀에 드는지 본다. `drawn`은 안내문이
 /// 그림에 놓인 차례다.
 fn press_guides(doc: DocumentCore, at: &TextPos, spots: &[TextPos], guides: &[&str], drawn: &[usize]) {
     for (hwpx, mut e) in both(doc).into_iter().enumerate() {
-        let all = red(&e.render_svg(0).expect("화면"));
-        let mut from = 0;
-        let mut letters = vec![Vec::new(); guides.len()];
-        for &n in drawn {
-            let g: Vec<char> = guides[n].chars().filter(|c| !c.is_whitespace()).collect();
-            let i = (from..=all.len() - g.len()).find(|&i| all[i..].iter().zip(&g).all(|(a, c)| a.0 == *c)).expect("보이는 안내문");
-            from = i + g.len();
-            letters[n] = all[i..from].to_vec();
-        }
+        let letters = guide_letters(&mut e, guides, drawn);
         for (n, (spot, letters)) in spots.iter().zip(&letters).enumerate().rev() {
             for (c, x, y) in letters {
                 for up in [1.0, 4.5, 9.0] {
@@ -450,19 +459,56 @@ fn press_guides(doc: DocumentCore, at: &TextPos, spots: &[TextPos], guides: &[&s
 /// 한 줄에 보이는 안내문이 여럿이면 저마다 누른 안내문의 틀로 간다. rhwp는 둘째부터도 문단의 첫 빈 틀을 준다.
 #[test]
 fn every_shown_guide_takes_the_press_to_its_own_slot() {
-    let cell = TextPos { section: 0, para: 1, offset: 0, cell: vec![CellStep { control: 0, cell: 5, para: 0 }] };
     for (at, text, guides) in [
         (body(4, 0), "성명: |  연락처: |  담당: | 귀하", vec!["성명을 적으세요", "번호를 적으세요", "맡은 이를 적으세요"]),
         // 같은 안내문이 둘이고, 뒤에 글이 없다.
         (body(4, 0), "부터: |  까지: |", vec!["날짜를 적으세요", "날짜를 적으세요"]),
         // 뒤 안내문이 앞 안내문의 처음과 같다.
         (body(4, 0), "부터: |  까지: |", vec!["날짜를 적으세요", "날짜"]),
-        (cell.clone(), "성: |  이름: | 님", vec!["성", "이름"]),
-        (cell, "앞: |  뒤: |", vec!["글", "글"]),
+        (cell(5), "성: |  이름: | 님", vec!["성", "이름"]),
+        (cell(5), "앞: |  뒤: |", vec!["글", "글"]),
     ] {
         let mut doc = line("", &[]);
         let spots = roomy(&mut doc, &at, text, &guides);
         press_guides(doc, &at, &spots, &guides, &(0..guides.len()).collect::<Vec<_>>());
+    }
+}
+
+fn cell(i: u32) -> TextPos {
+    TextPos { section: 0, para: 1, offset: 0, cell: vec![CellStep { control: 0, cell: i, para: 0 }] }
+}
+
+/// 안내문의 바로 위와 아래(줄 사이, 칸의 여백)를 눌러도 그 안내문의 틀로 가고 커서는 그 앞에 선다. 두 틀 사이의 글이 앞 안내문보다 짧으면
+/// rhwp는 둘째 틀의 자리를 앞 안내문 한가운데로 친다.
+#[test]
+fn the_space_above_and_below_a_guide_belongs_to_it() {
+    for (at, text, guides) in [
+        (body(4, 0), "성명: |  연락처: |", ["성명을 적으세요", "연락처를 적으세요"]),
+        (cell(5), "성: |  명: |", ["성씨를", "이름"]),
+    ] {
+        let mut doc = line("", &[]);
+        // 칸의 글줄 위아래에 여백을 둔다.
+        let Control::Table(t) = &mut doc.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+        t.cells.iter_mut().filter(|c| c.row == 2).for_each(|c| (c.height, c.vertical_align) = (c.height + 1500, VerticalAlign::Center));
+        t.common.height += 1500;
+        let height = t.common.height.to_le_bytes();
+        t.raw_ctrl_data[16..20].copy_from_slice(&height);
+        let spots = roomy(&mut doc, &at, text, &guides);
+        for (hwpx, mut e) in both(doc).into_iter().enumerate() {
+            let letters = guide_letters(&mut e, &guides, &[0, 1]);
+            for (n, (spot, letters)) in spots.iter().zip(&letters).enumerate() {
+                let first = letters[0].1;
+                let on = e.hit(0, first + 4.0, letters[0].2 - 4.5).expect("누르기").expect("자리").rect.expect("커서");
+                for (c, x, _) in letters {
+                    for y in [on.y - 2.0, on.y + on.height + 2.0] {
+                        let hit = e.hit(0, x + 4.0, y).expect("누르기").expect("자리");
+                        assert_eq!(hit.pos, *spot, "{guides:?} {hwpx} {n} {c} {y}");
+                        let rect = hit.rect.expect("커서");
+                        assert!((rect.x - first).abs() < 2.0 && (rect.y - on.y).abs() < 2.0, "{guides:?} {hwpx} {n} {c} {y}: {rect:?} {first} {on:?}");
+                    }
+                }
+            }
+        }
     }
 }
 
