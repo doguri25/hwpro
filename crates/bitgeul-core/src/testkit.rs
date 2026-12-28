@@ -1999,7 +1999,7 @@ pub fn paged_memo_fixture(hwpx: bool) -> Vec<u8> {
 }
 
 /// 글 자리 `at`의 문단(본문, 표 칸, 머리말·꼬리말, 각주).
-fn paragraph_at<'a>(core: &'a mut DocumentCore, at: &crate::protocol::TextPos) -> &'a mut rhwp::model::paragraph::Paragraph {
+pub fn paragraph_at<'a>(core: &'a mut DocumentCore, at: &crate::protocol::TextPos) -> &'a mut rhwp::model::paragraph::Paragraph {
     use rhwp::model::control::Control;
     let mut p = &mut core.document_mut().sections[at.section as usize].paragraphs[at.para as usize];
     for step in &at.cell {

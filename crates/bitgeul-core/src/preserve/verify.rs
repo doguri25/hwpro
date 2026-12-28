@@ -16,7 +16,8 @@
 //! 문단 번호가 밀리지 않아 거절 까닭이 본문인지 안쪽인지 갈리고, 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
 //! 본문에 붙은 글상자의 글과 모양, 컨트롤 수는 그 뒤에 견준다(`box_walk`, 글자리 넓히기).
 //! 누름틀의 자리와 든 글은 그 뒤에 견준다(`slot_walk`). 문단 글이 같아도 값이 틀 밖으로 나간 저장본을 거른다.
-//! 메모는 맨 끝에 견준다(`memo_walk`). 메모는 글이 아니라 필드라서, 통째로 빠져도 앞의 견주기로는 보이지 않는다.
+//! 메모는 그 뒤에 견준다(`memo_walk`). 메모는 글이 아니라 필드라서, 통째로 빠져도 앞의 견주기로는 보이지 않는다.
+//! 링크 같은 나머지 필드의 자리는 맨 끝이다(`field_walk`). 엉뚱한 글을 품게 된 링크를 거른다.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -96,6 +97,8 @@ pub enum VerifyFailure {
     Slots { index: usize },
     /// `index`번째 메모(`memo_walk` 순서)가 화면과 다름: 걸린 자리, 쓴 이, 명령, 글과 그 모양. 메모 수가 다르면 짧은 쪽 길이.
     Memos { index: usize },
+    /// `index`번째 필드(누름틀과 메모 말고. `field_walk` 순서)의 종류나 시작·끝 자리가 화면과 다름. 필드 수가 다르면 짧은 쪽 길이.
+    Fields { index: usize },
 }
 
 pub use super::unit_check::{verify_bare_units, verify_units};
@@ -475,6 +478,8 @@ pub struct LayoutExpect {
     pub slots: Vec<String>,
     /// 메모의 자리와 쓴 이와 글(`memo_walk`).
     pub memos: Vec<String>,
+    /// 나머지 필드(링크 따위)의 자리(`field_walk`).
+    pub fields: Vec<String>,
     /// 본문을 새 폭으로 다시 접은 구역들. 비었으면 쪽마다의 글자 자리는 견주지 않는다.
     pub refolded: Vec<u32>,
     /// 그 구역들의 `look_walk`.
@@ -492,6 +497,7 @@ pub fn layout_expect(core: &DocumentCore) -> LayoutExpect {
         boxes: box_walk(core),
         slots: slot_walk(core),
         memos: memo_walk(core),
+        fields: field_walk(core),
         ..LayoutExpect::default()
     }
 }
@@ -878,37 +884,13 @@ pub fn memo_walk(core: &DocumentCore) -> Vec<String> {
             }
         }
     }
-    /// 컨트롤이 품은 그릇마다 (순번, 문단들). 캡션은 순번이 -1이다.
-    fn inside(c: &Control) -> Vec<(i32, &[Paragraph])> {
-        fn caption(c: &Option<Caption>) -> Option<(i32, &[Paragraph])> {
-            c.as_ref().map(|c| (-1, c.paragraphs.as_slice()))
-        }
-        match c {
-            Control::Table(t) => (0..).zip(t.cells.iter().map(|c| c.paragraphs.as_slice())).chain(caption(&t.caption)).collect(),
-            Control::Shape(s) => {
-                let text = |k| Some((k as i32, s.textbox_shape_at(k)?.drawing()?.text_box.as_ref()?.paragraphs.as_slice()));
-                (0..s.textbox_shape_count()).filter_map(text).chain(s.drawing().and_then(|d| caption(&d.caption))).collect()
-            }
-            Control::Picture(p) => caption(&p.caption).into_iter().collect(),
-            Control::Header(h) => vec![(0, &h.paragraphs)],
-            Control::Footer(h) => vec![(0, &h.paragraphs)],
-            Control::Footnote(n) => vec![(0, &n.paragraphs)],
-            Control::Endnote(n) => vec![(0, &n.paragraphs)],
-            Control::HiddenComment(h) => vec![(0, &h.paragraphs)],
-            _ => vec![],
-        }
-    }
     fn rec(values: &mut ShapeValues<'_>, at: &str, paras: &[Paragraph], out: &mut Vec<String>) {
         for (i, p) in paras.iter().enumerate() {
             let (at, mut nth) = (format!("{at}{i}"), 0);
             for (c, control) in p.controls.iter().enumerate() {
                 match control {
-                    Control::Field(f) if f.field_type == FieldType::Memo || f.command.starts_with("MEMO/") => {
-                        let place = match p.field_ranges.iter().find(|r| r.control_idx == c) {
-                            Some(r) => format!("{}-{}", r.start_char_idx, r.end_char_idx),
-                            None => format!("{}-", p.control_text_positions().get(c).copied().unwrap_or(0)),
-                        };
-                        let mut line = format!("{at} {place} {:?} {:?}", memo_author(f), f.command);
+                    Control::Field(f) if is_memo(f) => {
+                        let mut line = format!("{at} {} {:?} {:?}", field_place(p, c), memo_author(f), f.command);
                         note(values, &f.memo_paragraphs, &mut line);
                         out.push(line);
                     }
@@ -931,6 +913,39 @@ pub fn memo_walk(core: &DocumentCore) -> Vec<String> {
     out
 }
 
+/// 컨트롤이 품은 그릇마다 (순번, 문단들). 캡션은 순번이 -1이다.
+fn inside(c: &Control) -> Vec<(i32, &[Paragraph])> {
+    fn caption(c: &Option<Caption>) -> Option<(i32, &[Paragraph])> {
+        c.as_ref().map(|c| (-1, c.paragraphs.as_slice()))
+    }
+    match c {
+        Control::Table(t) => (0..).zip(t.cells.iter().map(|c| c.paragraphs.as_slice())).chain(caption(&t.caption)).collect(),
+        Control::Shape(s) => {
+            let text = |k| Some((k as i32, s.textbox_shape_at(k)?.drawing()?.text_box.as_ref()?.paragraphs.as_slice()));
+            (0..s.textbox_shape_count()).filter_map(text).chain(s.drawing().and_then(|d| caption(&d.caption))).collect()
+        }
+        Control::Picture(p) => caption(&p.caption).into_iter().collect(),
+        Control::Header(h) => vec![(0, &h.paragraphs)],
+        Control::Footer(h) => vec![(0, &h.paragraphs)],
+        Control::Footnote(n) => vec![(0, &n.paragraphs)],
+        Control::Endnote(n) => vec![(0, &n.paragraphs)],
+        Control::HiddenComment(h) => vec![(0, &h.paragraphs)],
+        _ => vec![],
+    }
+}
+
+/// 컨트롤 `c`인 필드의 시작·끝 글자(`7-9`). 다른 문단에서 끝나면 시작만이다(`7-`).
+fn field_place(p: &Paragraph, c: usize) -> String {
+    match p.field_ranges.iter().find(|r| r.control_idx == c) {
+        Some(r) => format!("{}-{}", r.start_char_idx, r.end_char_idx),
+        None => format!("{}-", p.control_text_positions().get(c).copied().unwrap_or(0)),
+    }
+}
+
+fn is_memo(f: &Field) -> bool {
+    f.field_type == FieldType::Memo || f.command.starts_with("MEMO/")
+}
+
 /// 메모를 쓴 이. hwpx는 이름을 인자(`Author`)로 따로 적고, 그 인자가 없으면 명령의 여섯째 칸이다.
 fn memo_author(f: &Field) -> String {
     let named = f.parameters.items.iter().find_map(|p| match p {
@@ -943,6 +958,37 @@ fn memo_author(f: &Field) -> String {
 /// 보존본의 메모가 화면과 처음 다른 곳.
 fn first_memo_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
     first_mismatch(&memo_walk(core), &want.memos).map(|index| VerifyFailure::Memos { index })
+}
+
+/// 누름틀과 메모가 아닌 필드(링크, 책갈피, 날짜, 경로, 상호 참조 따위)마다 문서 차례로 한 줄: 걸린 문단(`memo_walk`와 같다), 시작·끝 글자,
+/// 종류. 필드의 끝이 옮겨 가도 문단 글은 그대로라 앞의 견주기로는 보이지 않는다. 다른 문단에서 시작한 필드의 끝(메모의 끝 말고)은 `끝` 줄이다.
+pub fn field_walk(core: &DocumentCore) -> Vec<String> {
+    fn rec(at: &str, paras: &[Paragraph], out: &mut Vec<String>) {
+        for (i, p) in paras.iter().enumerate() {
+            let mut nth = 0;
+            for (c, control) in p.controls.iter().enumerate() {
+                match control {
+                    Control::Field(f) if is_memo(f) || f.field_type == FieldType::ClickHere => {}
+                    Control::Field(f) => out.push(format!("{at}{i} {} {:?}", field_place(p, c), f.field_type)),
+                    _ => {
+                        let lists = inside(control);
+                        nth += usize::from(!lists.is_empty());
+                        lists.into_iter().for_each(|(k, paras)| rec(&format!("{at}{i}/{nth}.{k}."), paras, out));
+                    }
+                }
+            }
+            let ends = p.orphan_field_ends.iter().filter(|e| e.memo_index == 0);
+            out.extend(ends.map(|e| format!("{at}{i} 끝 {}", e.char_idx)));
+        }
+    }
+    let mut out = Vec::new();
+    core.document().sections.iter().enumerate().for_each(|(si, s)| rec(&format!("{si}:"), &s.paragraphs, &mut out));
+    out
+}
+
+/// 보존본의 그 필드가 화면과 처음 다른 곳.
+fn first_field_diff(core: &DocumentCore, want: &LayoutExpect) -> Option<VerifyFailure> {
+    first_mismatch(&field_walk(core), &want.fields).map(|index| VerifyFailure::Fields { index })
 }
 
 /// 그림 하나의 지문: 참조한 묶음 바이트의 SHA-256. 묶음을 찾지 못하면 `None`.
@@ -1267,7 +1313,8 @@ pub(crate) fn verify_with(
             .or_else(|| first_note_shape_diff(&core, layout))
             .or_else(|| first_box_diff(&core, layout))
             .or_else(|| first_slot_diff(&core, layout))
-            .or_else(|| first_memo_diff(&core, layout));
+            .or_else(|| first_memo_diff(&core, layout))
+            .or_else(|| first_field_diff(&core, layout));
         (core.page_count(), section_pages(&core), table_walk(&core), diff)
     };
     let r1_core = open(r1).ok_or(VerifyFailure::DoesNotOpen)?;
