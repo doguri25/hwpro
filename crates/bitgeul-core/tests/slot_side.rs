@@ -448,12 +448,7 @@ fn run(cases: impl Fn(&Line) -> Vec<Case>, may: impl Fn(Place, &Line, &str) -> b
                     }
                     bad.push(format!("{}: 다시 한 저장본이 처음 한 것과 다르다", what(0)));
                 }
-                // 다시 되돌린 문서에서 이어 하는 것은 묶음마다 한 번 본다. 줄마다 두세 번 되돌리는 것보다 새로 여는 것이 훨씬 싸다.
-                if round > 0 {
-                    e = open(&o);
-                } else {
-                    while e.undo(9_000_000).expect("되돌리기").is_some() {}
-                }
+                while e.undo(9_000_000).expect("되돌리기").is_some() {}
             }
             bad[told..].iter().for_each(|b| println!("{b}"));
         }
