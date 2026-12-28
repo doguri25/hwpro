@@ -159,12 +159,6 @@ fn takes(p: &Paragraph) -> bool {
     })
 }
 
-/// `end`에서 끝나는 메모의 자리를 rhwp가 저장본에서 바로 읽는가. 형광펜 표지(`markpenBegin`·`markpenEnd`) 뒤에 있는 필드는 그 표지의 색
-/// 이름까지 글자로 세어 엉뚱한 자리로 읽는다(rhwp 0.9.2). 파일은 맞지만 저장 검사(`VerifyFailure::Memos`)가 막는다.
-fn read_back(p: &Paragraph, end: u32) -> bool {
-    p.markpen_marks.iter().all(|m| m.char_idx >= end as usize)
-}
-
 // ---- 줄 지키기 ----
 
 /// 줄 배치와 그에 딸린 칸들. rhwp의 `Paragraph::invalidate_layout_inputs`와 줄 접기가 바꾸는 것 모두다.
@@ -329,7 +323,7 @@ impl DocEngine {
         }
         let open = base.is_some_and(|b| self.whole_open(b, start.section, start.para));
         match host(&self.core, start) {
-            Some(p) if open && takes(p) && read_back(p, end.offset) => taken(p, start.offset, end.offset).then_some(NoMemo::Taken),
+            Some(p) if open && takes(p) => taken(p, start.offset, end.offset).then_some(NoMemo::Taken),
             _ => Some(NoMemo::Locked),
         }
     }

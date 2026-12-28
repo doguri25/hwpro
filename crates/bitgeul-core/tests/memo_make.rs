@@ -658,10 +658,10 @@ fn a_memo_that_would_move_letters_is_taken_back() {
     save(&mut e);
 }
 
-/// 형광펜 표지 뒤의 필드는 rhwp가 저장본을 다시 열 때 자리를 잘못 읽는다(표지의 색 이름까지 글자로 센다). 파일은 맞아도 저장 검사가 막으므로
-/// 그런 자리에는 달지 않는다. 메모가 형광펜보다 앞이면 단다.
+/// 형광펜이 든 문단에도 단다: 형광펜의 앞, 뒤, 걸친 자리, 안, 똑같은 자리, 감싼 자리. 표지는 제자리에 남고 메모는 고른 글에 달린 채 다시
+/// 열린다(rhwp는 형광펜 뒤의 필드를 밀어 읽는다. 여는 길이 바로잡는다: `preserve/unpen.rs`).
 #[test]
-fn a_memo_goes_only_before_the_highlight_marks() {
+fn a_memo_goes_anywhere_around_the_highlight_marks() {
     let marks = |core: &DocumentCore| {
         core.document().sections[0].paragraphs[LONG as usize].markpen_marks.iter().map(|m| (m.char_idx, m.color.clone())).collect::<Vec<_>>()
     };
@@ -671,14 +671,14 @@ fn a_memo_goes_only_before_the_highlight_marks() {
     });
     let was = marks(&open_core(&o).expect("열기"));
     assert_eq!(was, [(10, Some("#FFFF00".into())), (14, None)]);
-    for (a, b) in [(11, 13), (8, 12), (8, 16), (10, 14), (20, 24)] {
-        refused(&mut open(&o), &add(body(LONG, a), b, "글", ""), ErrorCode::PartLocked, Some(NoMemo::Locked));
-    }
-    for (a, b) in [(0, 3), (4, 10)] {
+    for (a, b) in [(0, 3), (4, 10), (8, 12), (10, 14), (11, 13), (8, 16), (12, 14), (12, 18), (14, 18), (20, 24)] {
         let mut e = open(&o);
         assert_eq!(e.format_state(&body(LONG, a), &body(LONG, b)).unwrap().no_memo, None);
         e.apply(&[add(body(LONG, a), b, "글", "")], NOW).expect("달기");
-        assert_eq!(marks(&open_core(&save(&mut e)).expect("다시 열기")), was, "{a}~{b}");
+        let back = open_core(&save(&mut e)).expect("다시 열기");
+        assert_eq!(marks(&back), was, "{a}~{b}");
+        let r = &back.document().sections[0].paragraphs[LONG as usize].field_ranges;
+        assert_eq!(r.iter().map(|r| (r.start_char_idx, r.end_char_idx)).collect::<Vec<_>>(), [(a as usize, b as usize)]);
         // 메모와 형광펜 사이의 글을 지워 맞닿아도 저장된다.
         if b < 10 {
             let expect = para(e.core_for_test(), &body(LONG, 0)).text.chars().skip(b as usize).take(10 - b as usize).collect();
