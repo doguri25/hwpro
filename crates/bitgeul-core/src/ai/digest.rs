@@ -6,11 +6,15 @@
 //!   글은 [`context::escape`]로 적어 문서 글이 틀을 흉내 내지 못한다.
 //! - **지어낸 것이 기한 자리에 오지 않는다.** 기한, 담당, 낼 곳, 근거, 보낸 곳, 제목은 AI가 적은 글을 보이지 않는다. 그 글을 보낸 문단에서 찾아
 //!   ([`Plain::places`]) 문서에서 잘라 낸 글과 자리만 준다. 찾지 못하면 그 칸을 버린다.
-//! - 규칙(`crate::brief`)이 찾은 날짜와 겹치는 기한은 규칙의 것으로 바꾼다(`ruled`). 겹치지 않으면 날짜답고 반만 잘리지 않은 것만 받는다.
-//! - 근거(`quote`)를 찾지 못했거나, 할 일 글에 문서에 없는 숫자나 때가 있거나, 모르는 자리표가 있으면 `grounded: false`이고 기한, 담당, 낼
-//!   곳을 붙이지 않는다: 지어낸 할 일이 진짜 기한에 붙지 않는다.
+//! - 규칙(`crate::brief`)이 찾은 날짜와 겹치는 기한은 규칙의 것으로 바꾼다(`ruled`). 겹치지 않으면 때를 말하고([`moments`]) 반만 잘리지 않은 것만
+//!   받는다.
+//! - AI가 적은 글은 둘뿐이다. 할 일(`what`)의 때는 단위까지 붙여 근거와 기한이 있는 문단에서만 찾고, 때가 아닌 숫자는 문서 전체에서 찾는다.
+//!   요지(`gist`)는 모두 문서 전체에서 찾는다. 지시문이 둘 다에 때를 적지 말라고 했으므로 엄하게 본다.
+//! - 근거(`quote`)를 찾지 못했거나, 할 일 글에 문서에 없는 숫자나 때가 있거나, 모르는 자리표가 있으면 `grounded: false`이고 기한, 담당, 낼 곳을 붙이지 않는다: 지어낸 할 일이 진짜 기한에 붙지 않는다.
 //! - 규칙이 찾은 기한 가운데 AI가 할 일을 붙이지 않은 것은 `others`로 준다. AI가 빠뜨린 기한을 숨기지 않는다.
 //! - 틀에 안 맞으면 답 전체가 `AI_REFUSED`. 할 일은 [`MAX_ASKS`]개까지만 살피고 나머지는 수(`more`)로 준다.
+
+mod moments;
 
 use std::ops::Range;
 
@@ -102,7 +106,7 @@ pub struct Ask {
     pub place: Option<Quote>,
     /// `due`가 규칙이 찾은 날짜(기한이나 살펴볼 날짜) 그대로인가. 거짓이면 AI가 문서에서 고른 글이다.
     pub ruled: bool,
-    /// 근거를 문서에서 찾았고 `what`에 문서에 없는 숫자나 때가 없다.
+    /// 근거를 문서에서 찾았고 `what`의 때가 근거나 기한의 문단에, 그 밖의 숫자가 문서에 있다.
     pub grounded: bool,
 }
 
@@ -304,7 +308,7 @@ fn check(answer: &str, d: &Digest) -> Result<Digested, ErrorCode> {
     let asks: Vec<Ask> = reply.asks.into_iter().take(MAX_ASKS).filter_map(|a| doc.ask(a)).collect();
     let taken = |due: &DocDue| asks.iter().any(|a| a.ruled && a.due.as_ref() == Some(due));
     let others = d.dues.iter().filter(|due| due.sure && !taken(due)).cloned().collect();
-    let (gist, honest) = doc.words(&reply.gist);
+    let (gist, honest) = doc.words(&reply.gist, None);
     Ok(Digested {
         from: reply.from.and_then(|q| doc.quote(&q, None)),
         title: reply.title.and_then(|q| doc.quote(&q, None)),
@@ -326,19 +330,22 @@ struct Doc<'a> {
 
 impl Doc<'_> {
     fn ask(&self, raw: RawAsk) -> Option<Ask> {
-        let (what, honest) = self.words(&raw.what);
+        let ground = self.find(&raw.quote).into_iter().next();
+        let due = raw.due.and_then(|q| self.due(&q, ground.as_ref()));
+        let own: Vec<usize> = ground.iter().map(|g| g.0).chain(due.iter().map(|d| d.para)).collect();
+        let (what, honest) = self.words(&raw.what, Some(&own));
         if what.is_empty() {
             return None;
         }
         let what = if what.chars().count() > MAX_WHAT { what.chars().take(MAX_WHAT - 1).chain(['…']).collect() } else { what };
-        let ground = self.find(&raw.quote).into_iter().next();
         let quote = ground.as_ref().map(|g| self.cut(g));
         if ground.is_none() || !honest {
             return Some(Ask { what, quote, who: None, due: None, place: None, ruled: false, grounded: false });
         }
         let near = |q: Option<Copied>| q.and_then(|q| self.quote(&q, ground.as_ref()));
-        let (due, ruled) = raw.due.and_then(|q| self.due(&q, ground.as_ref())).unzip();
-        Some(Ask { what, quote, who: near(raw.who), due, place: near(raw.place), ruled: ruled.unwrap_or(false), grounded: true })
+        let (who, place) = (near(raw.who), near(raw.place));
+        let ruled = due.as_ref().is_some_and(|d| d.ruled);
+        Some(Ask { what, quote, who, due: due.map(|d| d.due), place, ruled, grounded: true })
     }
 
     /// 옮겨 적었다는 글을 그 문단에서 찾은 자리들. 보낸 적 없는 번호, 모르는 자리표, 너무 긴 글이면 없다.
@@ -358,62 +365,65 @@ impl Doc<'_> {
         self.find(q).into_iter().min_by_key(|p| apart(p, ground)).map(|p| self.cut(&p))
     }
 
-    /// 기한. 규칙이 찾은 날짜와 겹치면 규칙의 것(둘째 값이 참)이고, 아니면 때를 말하고 날짜를 반만 자르지 않은 문서의 글이다.
-    fn due(&self, q: &Copied, ground: Option<&Place>) -> Option<(DocDue, bool)> {
-        let ruled = |p: &Place| {
-            let cut = self.cut(p);
-            let at = &self.digest.paras[p.0].at;
-            self.digest.dues.iter().find(|d| ParaRef::of(&d.start) == *at && d.start.offset < cut.end.offset && cut.start.offset < d.end.offset)
-        };
-        let place = self.find(q).into_iter().min_by_key(|p| (ruled(p).is_none(), apart(p, ground)))?;
-        if let Some(due) = ruled(&place) {
-            return Some((due.clone(), true));
+    /// 기한. 규칙이 찾은 날짜와 겹치면 규칙의 것이고, 아니면 때를 말하고 날짜를 반만 자르지 않은 문서의 글이다.
+    fn due(&self, q: &Copied, ground: Option<&Place>) -> Option<Picked> {
+        let place = self.find(q).into_iter().min_by_key(|p| (self.dates(p).is_empty(), apart(p, ground)))?;
+        let para = place.0;
+        if let Some(due) = self.dates(&place).first() {
+            return Some(Picked { due: (*due).clone(), ruled: true, para });
         }
-        let plain = &self.plain[place.0];
-        if !tells_time(&plain.chars[place.1.clone()]) || plain.halves(&place.1) {
+        let plain = &self.plain[para];
+        if !plain.tells_time(&place.1) || plain.halves(&place.1) {
             return None;
         }
         let Quote { start, end, text } = self.cut(&place);
-        Some((DocDue { start, end, text, label: String::new(), span: false, sure: false }, false))
+        Some(Picked { due: DocDue { start, end, text, label: String::new(), span: false, sure: false }, ruled: false, para })
+    }
+
+    /// 이 자리와 겹치는 규칙의 날짜들.
+    fn dates(&self, p: &Place) -> Vec<&DocDue> {
+        let at = &self.digest.paras[p.0].at;
+        let (a, b) = self.offsets(p);
+        self.digest.dues.iter().filter(|d| ParaRef::of(&d.start) == *at && (d.start.offset as usize) < b && a < d.end.offset as usize).collect()
+    }
+
+    /// 자리의 처음과 끝(문단 글의 글자 수).
+    fn offsets(&self, (k, r): &Place) -> (usize, usize) {
+        let at = &self.plain[*k].at;
+        (at[r.start], at[r.end - 1] + 1)
     }
 
     /// 자리의 글을 문서에서 잘라 낸다. 빈칸은 고르고 숨은 글자는 뺀다.
-    fn cut(&self, (k, r): &Place) -> Quote {
-        let (para, at) = (&self.digest.paras[*k], &self.plain[*k].at);
-        let (a, b) = (at[r.start], at[r.end - 1] + 1);
-        let text: String = para.text.chars().skip(a).take(b - a).collect();
-        Quote { start: para.at.pos(a as u32), end: para.at.pos(b as u32), text: tidy(&shown(&text)) }
+    fn cut(&self, p: &Place) -> Quote {
+        let para = &self.digest.paras[p.0];
+        let (a, b) = self.offsets(p);
+        let raw: String = para.text.chars().skip(a).take(b - a).collect();
+        let text = tidy(&shown(&raw));
+        Quote { start: para.at.pos(a as u32), end: para.at.pos(b as u32), text }
     }
 
-    /// AI가 적은 글을 한 줄로 다듬는다. 둘째 값은 믿을 수 있는가: 모르는 자리표가 없고, 숫자 묶음과 때를 가리키는 말이 모두 문서에 있다.
-    fn words(&self, s: &str) -> (String, bool) {
+    /// AI가 적은 글을 한 줄로 다듬는다. 둘째 값은 믿을 수 있는가: 모르는 자리표가 없고, 때가 `own`의 문단들에(없으면 문서 어디에든), 그 밖의
+    /// 숫자 묶음이 문서에 있다.
+    fn words(&self, s: &str, own: Option<&[usize]>) -> (String, bool) {
         let (text, known) = mask::unmask_known(&self.digest.mapping, s);
         let text = tidy(&shown(&text));
         let plain = Plain::new(&text);
-        let has = |needle: &[char]| self.plain.iter().any(|p| !p.places(needle).is_empty());
-        let says = |word: &str| has(&word.chars().filter(|c| *c != ' ').collect::<Vec<_>>());
-        let numbers = plain.clusters().iter().all(|c| has(&plain.chars[c.clone()]));
-        // 낱말의 처음에 온 것만 본다(`안내일정`은 `내일`이 아니다).
-        let starts = |word: &str| text.match_indices(word).any(|(i, _)| text[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric()));
-        let times = TIMES.iter().all(|w| !starts(w) || says(w));
-        let days = WEEK.chars().all(|d| {
-            let forms = [format!("{d}요일"), format!("({d})")];
-            !forms.iter().any(|f| text.contains(f)) || forms.iter().any(|f| says(f))
+        let moments = plain.moments(&(0..plain.chars.len()));
+        let told = moments.iter().all(|m| match own {
+            Some(own) => own.iter().any(|k| self.plain[*k].says(&plain, m)),
+            None => self.plain.iter().any(|p| p.says(&plain, m)),
         });
-        (text, known && numbers && times && days)
+        let mut rest = plain.clusters.iter().filter(|c| moments.iter().all(|m| m.at.start != c.start));
+        let numbers = rest.all(|c| self.plain.iter().any(|p| !p.places(&plain.chars[c.clone()]).is_empty()));
+        (text, known && told && numbers)
     }
 }
 
-const WEEK: &str = "월화수목금토일";
-/// 때를 가리키는 말. 할 일 글에 있으면 문서에도 있어야 한다.
-const TIMES: [&str; 10] = ["오늘", "내일", "모레", "이번 주", "이번주", "다음 주", "다음주", "이번 달", "다음 달", "다음달"];
-/// 숫자 없이도 기한이 되는 말.
-const LOOSE_TIMES: [&str; 12] = ["요일", "오늘", "내일", "모레", "당일", "즉시", "이번주", "다음주", "주말", "월말", "연말", "학기말"];
-
-/// 때를 말하는 글인가(빈칸을 뺀 글).
-fn tells_time(chars: &[char]) -> bool {
-    let text: String = chars.iter().collect();
-    chars.iter().any(char::is_ascii_digit) || LOOSE_TIMES.iter().any(|w| text.contains(w))
+/// 고른 기한과 그 문단의 순번. `ruled`는 [`Ask::ruled`].
+struct Picked {
+    due: DocDue,
+    ruled: bool,
+    para: usize,
 }
 
 /// 근거에서 떨어진 만큼. 다른 문단이면 모두 같다.
@@ -437,11 +447,13 @@ struct Plain {
     at: Vec<usize>,
     /// 바로 앞에 빈칸이 있었는가. 숨은 글자는 빈칸이 아니다: `1\u{200B}2`는 한 숫자로 보인다.
     spaced: Vec<bool>,
+    /// 숫자 묶음들([`Plain::cluster`]).
+    clusters: Vec<Range<usize>>,
 }
 
 impl Plain {
     fn new(text: &str) -> Plain {
-        let mut p = Plain { chars: Vec::new(), at: Vec::new(), spaced: Vec::new() };
+        let mut p = Plain { chars: Vec::new(), at: Vec::new(), spaced: Vec::new(), clusters: Vec::new() };
         let mut space = false;
         for (i, c) in text.chars().enumerate() {
             if c.is_whitespace() || c.is_control() {
@@ -455,6 +467,7 @@ impl Plain {
                 p.spaced.push(std::mem::take(&mut space));
             }
         }
+        p.clusters = p.cluster();
         p
     }
 
@@ -477,8 +490,8 @@ impl Plain {
     }
 
     /// 숫자 묶음들: 점, 빗금, 쌍점, `월`·`일` 따위로 이어진 숫자는 한 묶음이다(`12월 5일`의 `12월5`). 그래야 문서에 있는 숫자를 섞어 만든
-    /// 날짜가 드러난다.
-    fn clusters(&self) -> Vec<Range<usize>> {
+    /// 날짜가 드러난다. 문단 앞의 줄 번호는 날짜에 잇지 않는다(`2. 7일 이내`).
+    fn cluster(&self) -> Vec<Range<usize>> {
         let mut out: Vec<Range<usize>> = Vec::new();
         let mut k = 0;
         while k < self.chars.len() {
@@ -487,8 +500,10 @@ impl Plain {
                 continue;
             }
             let end = (k + 1..self.chars.len()).find(|&e| !self.digit(e) || self.spaced[e]).unwrap_or(self.chars.len());
+            let listed = |last: &Range<usize>| last.start == 0 && last.end <= 2 && self.chars[last.end] == '.' && self.unit(end).is_some();
             let joined = |last: &Range<usize>| {
                 k == last.end + 1
+                    && !listed(last)
                     && match self.chars[last.end] {
                         '.' | '/' | '-' | ':' | '년' | '월' | '일' | '시' | '분' => true,
                         ',' => !self.spaced[last.end] && !self.spaced[k],
@@ -506,7 +521,7 @@ impl Plain {
 
     /// 날짜의 앞이나 뒤를 떼고 옮겼는가(`2026. 12. 5.`의 `2026. 12.`, `12월 5일`의 `5일`). 달과 날이 다 들었으면 아니다.
     fn halves(&self, r: &Range<usize>) -> bool {
-        self.clusters().iter().any(|c| {
+        self.clusters.iter().any(|c| {
             let cut = [r.start, r.end].iter().any(|k| c.start < *k && *k < c.end);
             let mut numbers = 0;
             let mut k = c.start.max(r.start);
