@@ -270,8 +270,8 @@ fn look_change(a: &[PageLook], b: &[PageLook]) -> Option<(usize, u32, u32)> {
 fn unit_lines(unit: &[u8], hwpx: bool) -> Option<Vec<Vec<i64>>> {
     if !hwpx {
         let r = parse_recs(unit).ok()?.into_iter().find(|r| r.tag == TAG_PARA_LINE_SEG && r.level == 1)?;
-        let line = |c: &[u8]| c.chunks_exact(4).map(|x| i64::from(i32::from_le_bytes([x[0], x[1], x[2], x[3]]))).collect();
-        return Some(unit[r.body..r.end].chunks_exact(36).map(line).collect());
+        let line = |c: &[u8; 36]| c.as_chunks::<4>().0.iter().map(|x| i64::from(i32::from_le_bytes(*x))).collect();
+        return Some(unit[r.body..r.end].as_chunks::<36>().0.iter().map(line).collect());
     }
     let mut x = std::str::from_utf8(unit).ok()?.to_string();
     while let Some(a) = x.find("fieldBegin ").filter(|a| x[*a..].split('>').next().is_some_and(|t| t.contains("\"MEMO\""))) {
