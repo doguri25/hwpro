@@ -1534,7 +1534,8 @@ export class FakeBackend implements AppBackend {
     this.memosOf.set(e.docId, after);
     this.markPending(m);
     this.noteSource(m, 'typed');
-    return this.bump(e, m, end);
+    // 핵심부처럼 커서를 두라고 한다(글은 옮기지 않았다).
+    return this.bump(e, m, end, null, 0, null, true);
   }
 
   /** 그 쪽에 걸린 것(감춘 것도). */
