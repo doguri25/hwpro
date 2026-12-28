@@ -15,6 +15,8 @@ pub(super) struct Date {
     pub(super) words: bool,
     /// 요일 없는 `12/5`와 `1.5일`: 분수·소수와 가를 수 없어 이름표가 있을 때만 날짜로 본다.
     pub(super) weak: bool,
+    /// 연도를 적었는가.
+    pub(super) year: bool,
 }
 
 pub(super) fn gap(c: char) -> bool {
@@ -111,7 +113,7 @@ pub(super) fn month_day(line: &[char], i: usize) -> Option<Date> {
     // `12.5.18:00`의 시각은 붙어도 된다. 주소의 포트(`10.1.2:3456`)는 숫자가 이어진다.
     let timed = || time_at(line, end).is_some_and(|t| !line.get(t).is_some_and(|c| c.is_ascii_digit() || *c == ':'));
     let glued = !words && line.get(end).is_some_and(char::is_ascii_alphanumeric) && !timed();
-    (valid_md(m, d) && !glued).then_some(Date { start: i, end, md: (m, d), words, weak })
+    (valid_md(m, d) && !glued).then_some(Date { start: i, end, md: (m, d), words, weak, year: false })
 }
 
 /// `i`의 `12/5`.
@@ -127,7 +129,7 @@ fn slashed(line: &[char], i: usize) -> Option<Date> {
         Some('.') => line.get(end + 1).is_some_and(char::is_ascii_digit),
         c => c.is_some_and(char::is_ascii_alphanumeric),
     };
-    (valid_md(m, d) && !more).then_some(Date { start: i, end, md: (m, d), words: false, weak: !weekday_paren(line, end) })
+    (valid_md(m, d) && !more).then_some(Date { start: i, end, md: (m, d), words: false, weak: !weekday_paren(line, end), year: false })
 }
 
 /// `i`의 `2026-12-05`와 `2026/12/05`. 앞뒤가 숫자나 이음 글자면 문서 번호·전화·주소일 수 있다.
@@ -146,7 +148,7 @@ fn hyphened(line: &[char], i: usize) -> Option<Date> {
     }
     let (d, end) = number(line, e + 1, 2)?;
     let more = line.get(end).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '/'));
-    (valid_md(m, d) && !more).then_some(Date { start: i, end, md: (m, d), words: false, weak: false })
+    (valid_md(m, d) && !more).then_some(Date { start: i, end, md: (m, d), words: false, weak: false, year: true })
 }
 
 /// `i`의 연도(`2026년`, `2026.`, `'26.`, `26년`)와 그 뒤의 자리.
@@ -173,10 +175,10 @@ fn no_such_day(line: &[char], i: usize) -> Option<usize> {
 /// `i`에서 시작하는 날짜(요일·시각 앞까지). 연도는 네 자리, `'26.`·`26년` 꼴이거나 없다.
 fn date_at(line: &[char], i: usize) -> Option<Date> {
     if let Some((end, m, d, words)) = full_date(line, i) {
-        return Some(Date { start: i, end, md: (m, d), words, weak: false });
+        return Some(Date { start: i, end, md: (m, d), words, weak: false, year: true });
     }
     let found = if let Some((_, at)) = year_at(line, i) {
-        month_day(line, at)?
+        Date { year: true, ..month_day(line, at)? }
     } else if apostrophe(line[i]) {
         return None;
     } else if let Some(found) = hyphened(line, i).or_else(|| slashed(line, i)) {

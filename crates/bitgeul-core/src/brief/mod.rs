@@ -2,6 +2,7 @@
 
 mod date;
 mod due;
+mod judge;
 mod table;
 #[cfg(test)]
 mod tests;

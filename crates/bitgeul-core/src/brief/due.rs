@@ -1,16 +1,17 @@
-//! 규칙으로 찾는 기한. 틀린 기한을 보이지 않는 것이 많이 찾는 것보다 앞선다: 애매하면 뺀다. 연도를 채우지 않고 날짜를 셈하지 않는다.
+//! 규칙으로 찾는 기한. 틀린 기한을 보이지 않는 것이 많이 찾는 것보다 앞선다: 애매하면 살펴볼 날짜로 내린다. 연도를 채우지 않고 날짜를 셈하지 않는다.
 //!
 //! 기한으로 치는 것: ① 날짜(요일 괄호·시각이 뒤따라도 된다) 바로 뒤의 "까지"(기간의 끝은 아니다), ② "기한·마감·기일·제출일" 뒤의 날짜,
 //! ③ 그 낱말이 든 이름표 칸의 오른쪽(없으면 아래) 칸의 첫 날짜, ④ "신청·접수·제출 기간"에 딸린 두 날짜(기간).
 //! 치지 않는 것: 따옴표·낫표 안, 파일 이름 안, 해가 정해지지 않은 날("매년", "다음 해", "매월"), 윗줄에서 "부터"로 이어진 끝,
 //! 유효·계약·근무 따위의 기간이 끝나는 날, "까지의", 적용·감면이 끝나는 날, "신고한 경우" 같은 조건, 지난 일을 적은 문장.
 //!
-//! 막는 말과 이름표는 `words.rs`, 날짜를 읽는 일은 `date.rs`, 표의 칸은 `table.rs`에 있다.
+//! 기한인지 정하는 일은 `judge.rs`, 막는 말과 이름표는 `words.rs`, 날짜를 읽는 일은 `date.rs`, 표의 칸은 `table.rs`에 있다.
 
 use std::collections::HashSet;
 use std::ops::Range;
 
 use super::date::*;
+use super::judge::{judge, judge_until, Verdict};
 use super::table::{bare, boxes, by_table, label_cells, left_of, name_of, row_cells};
 use super::words::*;
 use crate::check::{date_boundary, scan};
@@ -41,7 +42,7 @@ pub struct Due {
     pub text: String,
     pub label: String,
     pub span: bool,
-    /// 거짓이면 기한인지 살펴볼 날짜: 이름표 없이 "까지"뿐이고 해 달라는 말이 없다.
+    /// 거짓이면 기한인지 살펴볼 날짜: 그 날짜에 붙은 근거가 없거나 멀다.
     pub sure: bool,
 }
 
@@ -52,7 +53,7 @@ pub(super) enum Label {
 }
 
 /// 문장의 끝: 줄 나눔, ※, 빈칸이 따르는 온점(숫자 뒤의 온점은 아니다).
-fn sentence_end(line: &[char], k: usize) -> bool {
+pub(super) fn sentence_end(line: &[char], k: usize) -> bool {
     match line[k] {
         '\n' | '※' => true,
         '.' => !(k > 0 && line[k - 1].is_ascii_digit()) && line.get(k + 1).copied().is_none_or(|c| gap(c) || c == '\n'),
@@ -61,8 +62,13 @@ fn sentence_end(line: &[char], k: usize) -> bool {
 }
 
 /// `from`부터 그 문장의 끝 자리.
-fn sentence_stop(line: &[char], from: usize) -> usize {
+pub(super) fn sentence_stop(line: &[char], from: usize) -> usize {
     (from..line.len()).find(|&k| sentence_end(line, k)).unwrap_or(line.len())
+}
+
+/// `at`이 든 문장의 첫 자리.
+pub(super) fn sentence_start(line: &[char], at: usize) -> usize {
+    (0..at).rev().find(|&k| sentence_end(line, k)).map_or(0, |k| k + 1)
 }
 
 /// 날짜가 달마다 돌아오는가: "매월"이 바로 앞이거나, 같은 문장의 "매월"과 날짜 사이에 "다음 달" 따위가 있다.
@@ -70,7 +76,7 @@ fn monthly(line: &[char], start: usize) -> bool {
     if ends(line, back_gaps(line, start), "매월") {
         return true;
     }
-    let from = (0..start).rev().find(|&k| sentence_end(line, k)).map_or(0, |k| k + 1);
+    let from = sentence_start(line, start);
     let Some(each) = (from..start).find(|&k| starts(line, k, "매월")) else { return false };
     (each..start).any(|k| EACH_MONTH.iter().any(|w| starts(line, k, w)))
 }
@@ -92,9 +98,8 @@ fn in_quotes(line: &[char], at: usize) -> bool {
 /// 아예 보지 않을 날짜: 따옴표·낫표 안, 파일 이름 안, 해가 정해지지 않은 것("매년", "다음 해").
 pub(super) fn unused(line: &[char], d: &Date) -> bool {
     let before = back_gaps(line, d.start);
-    let after = skip_spaces(line, d.end);
     // "까지 " 뒤에 말이 이어지면 날짜는 파일 이름의 한 조각이 아니다.
-    let apart = starts(line, after, "까지") && line.get(after + 2).copied().is_none_or(|c| gap(c) || c == '\n');
+    let apart = until_at(line, d.end).is_some_and(|i| line.get(i + 2).copied().is_none_or(|c| gap(c) || c == '\n'));
     in_quotes(line, d.start)
         || (!apart && in_file_name(line, d.end))
         || RELATIVE.iter().any(|w| ends(line, before, w))
@@ -144,7 +149,7 @@ fn lasting(line: &[char], next: usize) -> bool {
 }
 
 /// `from`부터 그 문장의 끝까지에 지난 일의 말끝("하였으나", "했다")이 있는가. "했으면"·"했던"은 아니다.
-fn narrated(line: &[char], from: usize) -> bool {
+pub(super) fn narrated(line: &[char], from: usize) -> bool {
     // 받침이 ㅆ인 글자. "있"·"겠"은 지난 일이 아니다.
     let past = |c: char| ('가'..='힣').contains(&c) && (c as u32 - '가' as u32) % 28 == 20 && c != '있' && c != '겠';
     (from..sentence_stop(line, from)).any(|k| past(line[k]) && starts_any(line, k + 1, &PAST_TAILS))
@@ -159,13 +164,17 @@ fn ending(line: &[char], from: usize) -> bool {
     ENDING_VERBS.iter().any(|w| ends(line, stop, w))
 }
 
-/// 바로 뒤의 "까지"가 기한을 말하는가.
-pub(super) fn until(line: &[char], end: usize) -> bool {
+/// 날짜 뒤의 "까지" 자리. "퇴근 전까지"의 "퇴근 전"은 넘는다.
+pub(super) fn until_at(line: &[char], end: usize) -> Option<usize> {
     let i = skip_spaces(line, end);
+    let past = BEFORE_TAILS.iter().find(|w| starts(line, i, w)).map(|w| skip_spaces(line, i + w.chars().count()));
+    [Some(i), past].into_iter().flatten().find(|&k| starts(line, k, "까지"))
+}
+
+/// 바로 뒤의 "까지"가 끝나는 날을 말하는가. 거짓이면 아예 내지 않는다.
+pub(super) fn until(line: &[char], end: usize) -> bool {
     // "까지의 실적"
-    if !starts(line, i, "까지") || line.get(i + 2) == Some(&'의') {
-        return false;
-    }
+    let Some(i) = until_at(line, end).filter(|i| line.get(i + 2) != Some(&'의')) else { return false };
     let mut next = skip_spaces(line, i + 2);
     // "까지를 말한다"
     if starts_any(line, next, &["를 말한다", "를 말함"]) {
@@ -183,81 +192,24 @@ pub(super) fn until(line: &[char], end: usize) -> bool {
         && !ending(line, i + 2)
 }
 
-/// "까지"(`until`이 참인 자리) 뒤에서 같은 문장 안에 해 달라는 말이 있거나 글이 거기서 끝나는가.
-/// "까지입니다"는 문장 앞에서 낼 것·할 것을 말했을 때만이다.
+/// "까지"(`until`이 참인 자리)가 분명한 기한인가.
 pub(super) fn asked(line: &[char], start: usize, end: usize) -> bool {
-    let after = skip_spaces(line, end) + 2;
-    let mut next = skip_spaces(line, after);
-    // "까지(필착)"
-    while matches!(line.get(next), Some('(' | '（')) {
-        let Some(close) = (next..line.len()).find(|&k| matches!(line[k], ')' | '）')) else { break };
-        next = skip_spaces(line, close + 1);
-    }
-    if line.get(next).is_none_or(|c| matches!(c, '.' | ')' | '）' | '|' | '\n' | '※' | '」')) {
-        return true;
-    }
-    let stop = sentence_stop(line, next);
-    // "까지 공사하니 협조 바랍니다": 앞마디가 내는 일이 아니면 뒤의 해 달라는 말은 이 날짜의 것이 아니다.
-    let cut = (next + 1..stop).find(|&k| (gap(line[k]) || line[k] == ',') && REASON_ENDS.iter().any(|w| ends(line, k, w)));
-    let handed = |k: usize| HAND_INS.iter().chain(&REASON_DEEDS).any(|w| starts(line, k, w));
-    if cut.is_some_and(|cut| !(next..cut).any(handed)) {
-        return false;
-    }
-    // "1차는 …까지, 2차는 …까지"
-    let listed = ends(line, back_gaps(line, stop), "까지");
-    if listed || (next..stop).any(|k| ASK_WORDS.iter().any(|w| starts(line, k, w))) {
-        return true;
-    }
-    let from = (0..start).rev().find(|&k| sentence_end(line, k)).map_or(0, |k| k + 1);
-    starts_any(line, after, &COPULAS) && (from..start).any(|k| DEADLINE_DEEDS.iter().any(|w| starts(line, k, w)))
+    judge_until(line, &dates(line), start, end) == Verdict::Due
 }
 
-/// 이은 두 날짜(`start`~`end`)가 내는 일의 기간인가. 앞의 이름이 말하지 않으면 뒤에서 먼저 나오는 것을 따른다.
-fn handed_in(line: &[char], start: usize, end: usize) -> bool {
-    let not = |w: &&str| NOT_HAND_INS.contains(w) || TERMS.contains(w);
-    let mut j = name_end(line, lead_in(line, start).0);
-    // "안전점검(3. 9. ~ 3. 11.)을 마친 뒤 … 제출": 괄호 안의 기간은 괄호 앞의 이름만 본다.
-    let inside = j > 0 && matches!(line[j - 1], '(' | '（');
-    if inside {
-        j = back_gaps(line, j - 1);
-    }
-    if j > 0 && matches!(line[j - 1], '은' | '는') {
-        j -= 1;
-    }
-    if let Some(w) = ["기간", "기한", "일시"].iter().find(|w| ends(line, j, w)) {
-        j = back_gaps(line, j - w.chars().count());
-    }
-    if HAND_INS.iter().any(|w| ends(line, j, w)) {
-        return true;
-    }
-    if inside || NOT_HAND_INS.iter().chain(&TERMS).any(|w| ends(line, j, w)) {
-        return false;
-    }
-    let stop = sentence_stop(line, end);
-    for k in end..stop {
-        if NOT_HAND_INS.iter().chain(&TERMS).any(|w| not(w) && starts(line, k, w)) {
-            return false;
-        }
-        let Some(w) = HAND_INS.iter().find(|w| starts(line, k, w)) else { continue };
-        let rest = k + w.chars().count();
-        let last = skip_spaces(line, rest);
-        // "신청받은 서류"는 이미 받은 것이다.
-        let done = starts_any(line, last, &["받은", "받았"]);
-        if last >= stop || line[last] == ')' || (!done && starts_any(line, rest, &HAND_IN_FORMS)) {
-            return true;
-        }
-    }
-    false
-}
-
-/// "상반기 7. 10., 하반기 12. 11.까지": `k`번 날짜와 끝의 "까지"를 함께 갖는 마지막 날짜의 차례.
-fn shared(line: &[char], all: &[Date], k: usize) -> usize {
+/// "상반기 7. 10., 하반기 12. 11.까지", "1차분을 …, 2차분을 …까지": `k`번 날짜와 끝의 "까지"를 함께 갖는 마지막 날짜의 차례.
+pub(super) fn shared(line: &[char], all: &[Date], k: usize) -> usize {
     let mut m = k;
     while let Some(next) = all.get(m + 1) {
         let between: String = line[all[m].end..next.start].iter().collect();
         let Some(name) = between.trim().strip_prefix(',').map(str::trim) else { break };
-        let before = back_gaps(line, all[m].start);
-        let alike = name.chars().last().is_some_and(|c| ROUND_ENDS.contains(c) && before > 0 && line[before - 1] == c);
+        let before: String = line[..back_gaps(line, all[m].start)].iter().rev().take(2).collect();
+        // 조사는 두 이름에 같이 붙어 있을 때만 뗀다.
+        let last = |s: &mut dyn Iterator<Item = char>| {
+            let c = s.next()?;
+            if "을를은는".contains(c) { s.next().map(|n| (n, true)) } else { Some((c, false)) }
+        };
+        let alike = last(&mut name.chars().rev()).is_some_and(|n| ROUND_ENDS.contains(n.0) && last(&mut before.chars()) == Some(n));
         if !(name.is_empty() || (alike && name.chars().count() <= 8 && !name.contains(' '))) {
             break;
         }
@@ -290,7 +242,7 @@ pub(super) fn arrow_after(line: &[char], end: usize) -> Option<usize> {
 }
 
 /// 빈칸과 줄 나눔을 넘은 자리.
-fn skip_lines(line: &[char], mut i: usize) -> usize {
+pub(super) fn skip_lines(line: &[char], mut i: usize) -> usize {
     while line.get(i).is_some_and(|&c| gap(c) || c == '\n') {
         i += 1;
     }
@@ -373,7 +325,7 @@ pub(super) fn span_end(line: &[char], all: &[Date], k: usize) -> Option<usize> {
 }
 
 /// `j` 앞의 빈칸, 쌍점(마크다운 표의 `|`), 괄호 말, 이름표 꼬리를 벗긴 자리.
-fn name_end(line: &[char], j: usize) -> usize {
+pub(super) fn name_end(line: &[char], j: usize) -> usize {
     let mut j = back_gaps(line, j);
     // "추가 신청 기한 - 10. 8."
     let dashed = j > 1 && matches!(line[j - 1], '-' | '–' | '—' | '－') && gap(line[j - 2]);
@@ -402,7 +354,7 @@ pub(super) fn term_name(line: &[char], j: usize) -> bool {
 }
 
 /// 날짜가 유효·계약·근무 따위의 기간이 끝나는 날인가.
-fn term_end(line: &[char], start: usize) -> bool {
+pub(super) fn term_end(line: &[char], start: usize) -> bool {
     let mut j = back_gaps(line, start);
     let ranged = if j > 0 && tilde(line[j - 1]) {
         j -= 1;
@@ -466,6 +418,13 @@ fn label_before(line: &[char], start: usize) -> Option<(Label, bool)> {
     (!thing && !cut).then_some((Label::Due, led))
 }
 
+/// 분수·소수일 수 있는 날짜가 이름표에 쌍점으로 이어졌거나 뒤가 "까지"·글의 끝인가. "제출기한 1/2 경과"는 분수다.
+fn weak_stands(line: &[char], d: &Date) -> bool {
+    let (before, after) = (back_gaps(line, d.start), skip_gaps(line, d.end));
+    let joined = before > 0 && !line[before - 1].is_alphanumeric() || ends(line, before, "은") || ends(line, before, "는");
+    joined || until_at(line, d.end).is_some() || line.get(after).is_none_or(|c| ".)）\n".contains(*c))
+}
+
 /// `a`와 `b` 날짜 사이가 ", 2차"뿐인가: 앞의 이름표를 물려받는다.
 fn next_round(line: &[char], a: &Date, b: &Date) -> bool {
     let between: String = line[a.end..b.start].iter().filter(|c| !c.is_whitespace()).collect();
@@ -515,16 +474,7 @@ fn in_paragraph(para: usize, line: &[char], all: &[Date], opened: bool, out: &mu
             continue;
         }
         let label = label_before(line, d.start).or_else(|| carried.filter(|c| c.0 == k).map(|c| c.1));
-        if d.weak && label.is_none() {
-            continue;
-        }
-        // 이름표가 없어도 내는 일의 기간이면 끝 날이 기한이다.
-        let span = span_end(line, all, k).filter(|&e| {
-            !dated_only(line, e) && (label.is_some() || (!former(line, e) && !narrated(line, e) && handed_in(line, d.start, e)))
-        });
-        if let Some(end) = span {
-            out.push(due(para, line, d.start, end, excerpt(line, d.start), true));
-            taken = end;
+        if d.weak && !(label.is_some() && weak_stands(line, d)) {
             continue;
         }
         // 화살표 앞의 날은 바뀌기 전의 날이다.
@@ -534,14 +484,17 @@ fn in_paragraph(para: usize, line: &[char], all: &[Date], opened: bool, out: &mu
                 continue;
             }
         }
-        let open = range_after(line, d.end).is_none() && !dated_only(line, d.end) && !former(line, d.end);
-        let named = open && label.is_some_and(|(kind, led)| kind == Label::Due || led);
-        let until_end = all[shared(line, all, k)].end;
-        if named || (until(line, until_end) && !range_end(line, d.start, &all[..k]) && !term_end(line, d.start)) {
-            let mut found = due(para, line, d.start, d.end, excerpt(line, d.start), false);
-            found.sure = label.is_some() || asked(line, d.start, until_end);
+        let judged = judge(line, all, k, label);
+        if judged.verdict != Verdict::No {
+            let mut found = due(para, line, d.start, judged.end, excerpt(line, d.start), judged.span);
+            found.sure = judged.verdict == Verdict::Due;
             out.push(found);
         }
+        if judged.span {
+            taken = judged.end;
+            continue;
+        }
+        let named = label.is_some_and(|(kind, led)| kind == Label::Due || led);
         if named && all.get(k + 1).is_some_and(|n| next_round(line, d, n)) {
             carried = label.map(|l| (k + 1, (l.0, true)));
         }
