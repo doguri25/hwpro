@@ -428,6 +428,7 @@ fn refilling_beside_an_endnote() {
         }
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
 
 /// 채우지 않은 누름틀이나 번호, 표만 감싼 메모에는 처음부터 걸린 글이 없다. 거기에 조합하고, 비우고, 친 것을 되돌려도 메모가 남는다.
 #[test]
