@@ -25,6 +25,7 @@ pub(crate) mod edit;
 mod endnote_lines;
 mod erase;
 pub mod error;
+mod far_ends;
 pub mod find;
 pub(crate) mod format;
 pub mod history;

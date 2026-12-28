@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use rhwp::DocumentCore;
 
+pub mod marked;
+
 /// 한 쪽에 넣는 문단 수.
 pub const LINES_PER_PAGE: u32 = 10;
 /// `encrypted_hwpx_fixture`의 암호.

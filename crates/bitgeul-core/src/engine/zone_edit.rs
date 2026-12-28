@@ -32,7 +32,7 @@ use super::format::{Executed, Job};
 use super::journal::EditJournal;
 use super::seam::Seam;
 use super::zone::Zone;
-use super::{endnote_lines, format, left_marks, page_fit, picture, save, slot, swap, zone, zone_make};
+use super::{endnote_lines, far_ends, format, left_marks, page_fit, picture, save, slot, swap, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -402,21 +402,18 @@ pub(crate) fn insert_along(core: &mut DocumentCore, at: &TextPos, text: &str, se
 /// [`insert`]에서 줄 없이 받은 문단을 챙기는 일을 뺀 것(부르는 쪽이 이미 [`with_lines`] 안에 있다).
 pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str, seam: Option<&Seam>) -> Result<(), EngineError> {
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
-    match place_at(core, at).ok_or_else(EngineError::bad_position)? {
-        Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text),
-        Place::MarginCell => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text),
-        Place::Box => {
-            slot::typed(core, at, text, seam, |core| {
-                core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text).map(drop).map_err(failed("글상자 넣기"))
-            })?;
-            return as_saved(core, at);
-        }
-        Place::Note => {
-            note_insert(core, at, text)?;
-            return as_saved(core, at);
-        }
+    let place = place_at(core, at).ok_or_else(EngineError::bad_position)?;
+    let put = |core: &mut DocumentCore, text: &str| match place {
+        Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text).map(drop).map_err(failed("머리말·꼬리말 넣기")),
+        Place::MarginCell | Place::Box => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text).map(drop).map_err(failed("글상자·칸 넣기")),
+        Place::Note => note_insert(core, at, text),
+    };
+    if matches!(place, Place::Box) {
+        slot::typed(core, at, text, seam, |core| put(core, text))?;
+    } else if far_ends::once(core, at, text, |core| put(core, text))? {
+        // 빈 글을 넣으면 줄만 다시 잰다.
+        put(core, "")?;
     }
-    .map_err(failed("머리말·꼬리말 넣기"))?;
     as_saved(core, at)
 }
 

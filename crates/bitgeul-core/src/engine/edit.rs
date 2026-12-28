@@ -19,6 +19,7 @@ use super::caret::{cmp_pos, same_container};
 use super::cell;
 use super::erase::{self, Spread};
 use super::error::EngineError;
+use super::far_ends;
 use super::format::{self, Saves};
 use super::journal::{EditJournal, JournalSnapshot};
 use super::left_marks;
@@ -1069,8 +1070,12 @@ pub(crate) fn exec_undo(
             for piece in pieces {
                 let n = piece.text.chars().count() as u32;
                 if n > 0 {
-                    core.insert_text_native(sec, cur.para as usize, cur.offset as usize, &piece.text)
-                        .map_err(rhwp_err("되돌리기: 넣기"))?;
+                    let put = |core: &mut DocumentCore| {
+                        core.insert_text_native(sec, cur.para as usize, cur.offset as usize, &piece.text).map(drop).map_err(rhwp_err("되돌리기: 넣기"))
+                    };
+                    if far_ends::once(core, &cur, &piece.text, put)? {
+                        swap::reflow(core, &cur)?;
+                    }
                     core.set_char_shape_runs_native(
                         sec,
                         cur.para as usize,

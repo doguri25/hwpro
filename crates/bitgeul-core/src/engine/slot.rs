@@ -16,7 +16,7 @@ use super::edit::{self, positions_of, rhwp_err, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
 use super::seam::{self, Seam};
-use super::{gap, look, note_make, para_at, swap, zone_edit};
+use super::{far_ends, gap, look, note_make, para_at, swap, zone_edit};
 use crate::preserve::slot_bit;
 use crate::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 
@@ -135,6 +135,10 @@ pub(crate) fn typed(
     seam: Option<&Seam>,
     put: impl FnOnce(&mut DocumentCore) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
+    let put = |core: &mut DocumentCore| {
+        // 누름틀이 있는 문단에서는 걸친 필드의 끝이 두 번 밀린다.
+        if far_ends::once(core, at, text, put)? { swap::reflow(core, at) } else { Ok(()) }
+    };
     if text.is_empty() || !reaches(core, at) {
         return put(core);
     }
