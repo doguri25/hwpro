@@ -131,3 +131,40 @@ fn going_on_after_typing() {
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
 }
+
+/// 미주의 번호는 본문에서도 칸에서도 각주와 같다.
+#[test]
+fn endnotes_are_like_footnotes() {
+    check(&PLACES, &[
+        ("가{M값임}나다라ⁱ마", 3, "가{M값임새글}나다라ⁱ마"),
+        ("가{M값임}ⁱ나", 3, "가{M값임새글}ⁱ나"),
+        ("가{L값임}ⁱ나", 3, "가{L값임}새글ⁱ나"),
+        ("가{M{L값임}}ⁱ나", 3, "가{M{L값임}새글}ⁱ나"),
+        ("가{M값임}¹ⁱ나", 3, "가{M값임새글}¹ⁱ나"),
+        ("가ⁱ{M나다}라", 1, "가새글ⁱ{M나다}라"),
+        ("가ⁱ{R나다}라{L마}바", 1, "가새글ⁱ{R나다}라{L마}바"),
+        ("가{M값임}나①다②ⁱ{L라마}바", 3, "가{M값임새글}나①다②ⁱ{L라마}바"),
+        ("가{S나다}ⁱ라", 3, "가{S나다새글}ⁱ라"),
+    ]);
+}
+
+/// 메모가 걸린 글 뒤에 이어 친 다음 미주를 달고, 미주 뒤에 메모를 단다.
+#[test]
+fn endnotes_after_typing() {
+    let place = Place::Body;
+    let put = |at, text: &str| EditCmd::InsertText { at: place.at(0, at), text: text.into() };
+    let endnote = |a| EditCmd::MakeEndnote { at: place.at(0, a), after: None };
+    let memo = |a, b| EditCmd::AddMemo { start: place.at(0, a), end: place.at(0, b), text: "확인".into(), author: String::new(), time: None };
+    let mut bad = Vec::new();
+    for (para, cmds, want) in [
+        ("가{M값임}나다라", vec![put(3, "새글"), endnote(7)], "가{M값임새글}나다ⁱ라"),
+        ("가{M값임}나다라", vec![put(3, "새글"), endnote(5)], "가{M값임새글}ⁱ나다라"),
+        ("가값임나다라마", vec![memo(1, 3), endnote(3), put(5, "더")], "가{M값임}ⁱ나다더라마"),
+        ("가값임ⁱ나다라마", vec![memo(3, 5), put(5, "더")], "가값임ⁱ{M나다더}라마"),
+        ("가값임ⁱ나다라마", vec![memo(1, 3), put(3, "더")], "가{M값임더}ⁱ나다라마"),
+    ] {
+        let bytes = build(place, true, &[para, "딴 문단"]);
+        bad.extend(Trial { name: &format!("{para} {cmds:?}"), bytes: &bytes, place, hwpx: true, want: &[want, "딴 문단"] }.run(steps(cmds)));
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}

@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `{L가}` | 링크. 종류는 `L` 링크, `M` 메모, `S` 값이 든 누름틀, `B` 채우지 않은 누름틀(글이 안내문), `D` 날짜, `R` 상호 참조, `C` 차례, `P` 경로, `K` 책갈피, `F` 계산식, `U` 문서 요약 |
 //! | `①`, `③`, `②` | 노란 형광펜의 시작, 초록 형광펜의 시작, 끝(hwpx만) |
-//! | `¹`, `▦` | 각주, 글자처럼 놓인 표 |
+//! | `¹`, `ⁱ`, `▦` | 각주, 미주, 글자처럼 놓인 표 |
 //!
 //! 필드는 여러 문단에 걸쳐도 된다. 되적을 때 누름틀은 모두 `S`이고, 채우지 않은 것은 안내문이 그 글이다.
 
@@ -57,6 +57,7 @@ const BEGIN: u32 = 0xE000;
 const END: u32 = 0xE100;
 const NOTE: u32 = 0xE200;
 const TABLE: u32 = 0xE300;
+const ENDNOTE: u32 = 0xE400;
 
 fn spot(base: u32, k: usize) -> char {
     char::from_u32(base + k as u32).expect("자리 글자")
@@ -81,8 +82,8 @@ fn parse(paras: &[&str]) -> (Vec<String>, Vec<(char, String)>) {
                     fields.push((it.next().expect("필드의 종류"), String::new()));
                 }
                 '}' => text.push(spot(END, open.pop().expect("열린 필드"))),
-                '¹' | '▦' => {
-                    text.push(spot(if c == '¹' { NOTE } else { TABLE }, objects));
+                '¹' | 'ⁱ' | '▦' => {
+                    text.push(spot(if c == '¹' { NOTE } else if c == 'ⁱ' { ENDNOTE } else { TABLE }, objects));
                     objects += 1;
                 }
                 _ => {
@@ -140,17 +141,19 @@ fn part(x: &str, open: &str, close: &str) -> String {
     x[a..a + x[a..].find(close).expect("끝") + close.len()].to_string()
 }
 
-/// 메모의 시작, 각주, 글자처럼 놓인 표의 XML.
-fn pieces() -> [String; 3] {
+/// 메모의 시작, 각주, 미주, 글자처럼 놓인 표의 XML.
+fn pieces() -> [String; 4] {
     let mut d = super::blank();
     d.insert_text_native(0, 0, 0, "가나다").expect("글");
     d.insert_memo_at(0, 0, 0, 1, "홍길동", "확인").expect("메모");
     d.insert_footnote_native(0, 0, 2).expect("각주");
+    d.insert_endnote_native(0, 0, 3).expect("미주");
     d.create_table_ex_native(0, 0, 3, 1, 1, true, None, None).expect("표");
     let x = section_xml(&d.export_hwpx_native().expect("내보내기"));
     let memo = format!("<hp:ctrl>{}</hp:ctrl>", part(&x, "<hp:fieldBegin", "</hp:fieldBegin>"));
     let note = format!("<hp:ctrl>{}</hp:ctrl>", part(&x, "<hp:footNote ", "</hp:footNote>"));
-    [memo, note, part(&x, "<hp:tbl ", "</hp:tbl>")]
+    let endnote = format!("<hp:ctrl>{}</hp:ctrl>", part(&x, "<hp:endNote ", "</hp:endNote>"));
+    [memo, note, endnote, part(&x, "<hp:tbl ", "</hp:tbl>")]
 }
 
 /// 구역 0의 XML.
@@ -235,7 +238,7 @@ pub fn build(place: Place, hwpx: bool, paras: &[&str]) -> Vec<u8> {
     let mut d = texts(place, &texts_);
     d.document_mut().sections[0].raw_stream = None;
     d.refresh_section_native(0).expect("조판");
-    let [memo, note, table] = pieces();
+    let [memo, note, endnote, table] = pieces();
     let o = with_section(&d.export_hwpx_native().expect("내보내기"), |mut x| {
         let mut put = |c: char, xml: &str| {
             assert_eq!(x.matches(c).count(), 1, "자리 글자");
@@ -247,11 +250,15 @@ pub fn build(place: Place, hwpx: bool, paras: &[&str]) -> Vec<u8> {
         }
         let all: String = texts_.concat();
         let mut notes = u32::from(place == Place::Note);
+        let mut endnotes = 0;
         for c in all.chars() {
             let k = c as u32;
             if (NOTE..NOTE + 0x100).contains(&k) {
                 notes += 1;
                 put(c, &note.replacen("number=\"1\"", &format!("number=\"{notes}\""), 1));
+            } else if (ENDNOTE..ENDNOTE + 0x100).contains(&k) {
+                endnotes += 1;
+                put(c, &endnote.replacen("number=\"1\"", &format!("number=\"{endnotes}\""), 1));
             } else if (TABLE..TABLE + 0x100).contains(&k) {
                 put(c, &table.replacen("id=\"2\"", &format!("id=\"{}\"", 2_000_000_000 + k), 1));
             }
@@ -315,6 +322,7 @@ pub fn drawn(p: &Paragraph) -> String {
                         format!("{{{}{guide}", letter(f.field_type))
                     }
                     Control::Footnote(_) => "¹".into(),
+                    Control::Endnote(_) => "ⁱ".into(),
                     Control::Table(_) => "▦".into(),
                     _ => String::new(),
                 });
@@ -386,6 +394,7 @@ pub fn written(b: &[u8], place: Place) -> Vec<String> {
             "hp:markpenBegin" => line.push(if tag.contains("#0F0") { '③' } else { '①' }),
             "hp:markpenEnd" => line.push('②'),
             "hp:footNote" => (line.push('¹'), skip = Some("</hp:footNote>")).0,
+            "hp:endNote" => (line.push('ⁱ'), skip = Some("</hp:endNote>")).0,
             "hp:tbl" => (line.push('▦'), skip = Some("</hp:tbl>")).0,
             "hp:fieldBegin" => {
                 let kind = tag.split("type=\"").nth(1).and_then(|t| t.split('"').next()).unwrap_or_default();
