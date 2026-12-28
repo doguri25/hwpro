@@ -3,8 +3,9 @@
 //! `cargo test -p bitgeul-core --all-features --test typing_at_ends`
 #![cfg(feature = "testkit")]
 
+use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::EditCmd;
-use bitgeul_core::testkit::marked::{build, steps, typings, Place, Trial};
+use bitgeul_core::testkit::marked::{build, save, shown, steps, typings, Place, Trial, Way, NOW};
 
 /// 첫 문단의 글 자리 `at`에 "새글"을 치면 `want`가 된다.
 type Case = (&'static str, usize, &'static str);
@@ -165,6 +166,175 @@ fn endnotes_after_typing() {
     ] {
         let bytes = build(place, true, &[para, "딴 문단"]);
         bad.extend(Trial { name: &format!("{para} {cmds:?}"), bytes: &bytes, place, hwpx: true, want: &[want, "딴 문단"] }.run(steps(cmds)));
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// `a..b`를 지우고 그 자리에 "새글"을 치는 길들: 고른 채로(한 요청), 글자마다 지우고, 지운 뒤에 [`typings`]의 네 가지로.
+fn retypings(place: Place, a: usize, b: usize) -> Vec<(&'static str, Way)> {
+    let cut = move |a, b| EditCmd::DeleteRange { from: place.at(0, a), to: place.at(0, b) };
+    let put = move || EditCmd::InsertText { at: place.at(0, a), text: "새글".into() };
+    let after = |way: Way| -> Way { Box::new(move |e| steps(vec![cut(a, b)])(e).and_then(|_| way(e))) };
+    let mut ways: Vec<(&'static str, Way)> = vec![
+        ("고른 채로", Box::new(move |e| e.apply(&[cut(a, b), put()], NOW).map(drop).map_err(|x| format!("{x:?}")))),
+        ("글자마다 지우고", steps((a..b).rev().map(|k| cut(k, k + 1)).chain([put()]).collect())),
+    ];
+    ways.extend(typings(place, 0, a).into_iter().map(|(name, way)| (name, after(way))));
+    ways
+}
+
+/// 첫 문단의 `a..b`를 지우고 "새글"을 치면 `want`가 된다.
+fn check_again(places: &[Place], cases: &[(&[&str], usize, usize, &[&str])]) {
+    let mut bad = Vec::new();
+    for &(paras, a, b, want) in cases {
+        for &place in places {
+            for hwpx in [true, false] {
+                if !hwpx && paras.concat().contains('①') {
+                    continue;
+                }
+                let bytes = build(place, hwpx, &[paras, &["딴 문단"]].concat());
+                for (name, way) in retypings(place, a, b) {
+                    bad.extend(Trial { name: &format!("{paras:?} {a}..{b} {name}"), bytes: &bytes, place, hwpx, want: &[want, &["딴 문단"]].concat() }.run(way));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 필드의 글을 모두 지우고 다시 치면 그 필드의 글이 된다. 링크는 비면 친 글을 품지 않고, 메모는 글과 함께 없어진다.
+#[test]
+fn typing_again_into_an_emptied_field() {
+    check_again(&PLACES, &[
+        (&["가{D값임}"], 1, 3, &["가{D새글}"]),
+        (&["가{R값임}"], 1, 3, &["가{R새글}"]),
+        (&["가{C값임}"], 1, 3, &["가{C새글}"]),
+        (&["가{P값임}"], 1, 3, &["가{P새글}"]),
+        (&["가{K값임}"], 1, 3, &["가{K새글}"]),
+        (&["가{U값임}"], 1, 3, &["가{U새글}"]),
+        (&["{D값임}"], 0, 2, &["{D새글}"]),
+        (&["{K값임}"], 0, 2, &["{K새글}"]),
+        (&["가{L값임}"], 1, 3, &["가{L}새글"]),
+        (&["가{L값임}나¹"], 1, 3, &["가{L}새글나¹"]),
+        (&["가{M값임}나¹"], 1, 3, &["가새글나¹"]),
+    ]);
+    check_again(&[Place::Note, Place::Header], &[(&["가{D값임}"], 1, 3, &["가{D새글}"]), (&["{U값임}나"], 0, 2, &["{U새글}나"])]);
+}
+
+/// 비운 필드의 앞뒤에 다른 것이 있어도 같다.
+#[test]
+fn typing_again_leaves_the_neighbours_alone() {
+    check_again(&PLACES, &[
+        (&["{C값임}나"], 0, 2, &["{C새글}나"]),
+        (&["가{R값임}나다¹라"], 1, 3, &["가{R새글}나다¹라"]),
+        (&["가{R값임}¹나{L다}라"], 1, 3, &["가{R새글}¹나{L다}라"]),
+        (&["가{R값임}▦"], 1, 3, &["가{R새글}▦"]),
+        (&["가{R값임}{D나다}라¹"], 1, 3, &["가{R새글}{D나다}라¹"]),
+        (&["가{R나다}{D값임}라¹"], 3, 5, &["가{R나다}{D새글}라¹"]),
+        (&["가{R값임}나{S다}라¹"], 1, 3, &["가{R새글}나{S다}라¹"]),
+        (&["가{R값임}①나②"], 1, 3, &["가{R새글}①나②"]),
+        (&["가{R{L값임}}"], 1, 3, &["가{R{L}새글}"]),
+        (&["가{L{R값임}}나"], 1, 3, &["가{L{R새글}}나"]),
+        (&["가{R{D값임}}나¹"], 1, 3, &["가{R{D새글}}나¹"]),
+    ]);
+}
+
+/// 번호 뒤의 비운 필드에는 번호 뒤의 커서만 닿는다. 본문에서는 rhwp가 번호에 맞붙은 필드의 글을 통째로 지우지 않으므로(까닭을 말하고 거절한다) 칸만 본다.
+#[test]
+fn an_emptied_field_after_a_number_is_filled_from_its_own_side() {
+    check_again(&[Place::Cell], &[
+        (&["가¹{R값임}나"], 1, 3, &["가새글¹{R}나"]),
+        (&["가¹{D값임}나"], 1, 3, &["가새글¹{D}나"]),
+        (&["가¹{L값임}나"], 1, 3, &["가새글¹{L}나"]),
+        // 누름틀이 있는 문단에서는 rhwp가 자리를 고른다.
+        (&["가¹{R값임}나{S다}라"], 1, 3, &["가¹{R새글}나{S다}라"]),
+        (&["가{D값임}¹나"], 1, 3, &["가{D새글}¹나"]),
+    ]);
+    let mut bad = Vec::new();
+    for hwpx in [true, false] {
+        for (para, want) in [("가¹{R값임}나", "가¹{R새글}나"), ("가¹{D값임}나", "가¹{D새글}나")] {
+            let place = Place::Cell;
+            let bytes = build(place, hwpx, &[para, "딴 문단"]);
+            let put = |at, text: &str| EditCmd::InsertTextAfter { at: place.at(0, at), control: 0, text: text.into() };
+            let cmds = vec![EditCmd::DeleteRange { from: place.at(0, 1), to: place.at(0, 3) }, put(1, "새"), EditCmd::InsertText { at: place.at(0, 2), text: "글".into() }];
+            bad.extend(Trial { name: para, bytes: &bytes, place, hwpx, want: &[want, "딴 문단"] }.run(steps(cmds)));
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 여러 문단에 걸친 필드의 글을 문단 경계까지 모두 지우고 다시 치면 한 문단의 필드가 된다.
+#[test]
+fn typing_again_into_an_emptied_spanning_field() {
+    let mut bad = Vec::new();
+    for (paras, end, want) in [
+        (["앞{C가나", "}"], 0, "앞{C새글}"),
+        (["앞{C가나", "}라¹"], 0, "앞{C새글}라¹"),
+        (["앞{C가나", "다라}"], 2, "앞{C새글}"),
+        (["{R가나", "다}라{L마}"], 1, "{R새글}라{L마}"),
+    ] {
+        for place in PLACES {
+            for hwpx in [true, false] {
+                let bytes = build(place, hwpx, &[paras[0], paras[1], "딴 문단"]);
+                let from = paras[0].chars().take_while(|c| *c != '{').count();
+                let cut = EditCmd::DeleteRange { from: place.at(0, from), to: place.at(1, end) };
+                for (name, way) in typings(place, 0, from) {
+                    let cut = steps(vec![cut.clone()]);
+                    let trial = Trial { name: &format!("{paras:?} {name}"), bytes: &bytes, place, hwpx, want: &[want, "딴 문단"] };
+                    bad.extend(trial.run(move |e| cut(e).and_then(|_| way(e))));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 되돌린 뒤 다시 해도 새 글은 비운 필드의 안에 있다. 다른 곳을 누르고 온 뒤에 친 글은 여느 끝처럼 날짜의 밖이다.
+#[test]
+fn redoing_fills_the_same_field() {
+    for place in PLACES {
+        for hwpx in [true, false] {
+            for apart in [0, 100_000] {
+                let o = build(place, hwpx, &["가{D값임}나¹", "딴 문단"]);
+                let mut e = DocEngine::open(&o).expect("열기");
+                let put = |at, text: &str| EditCmd::InsertText { at: place.at(0, at), text: text.into() };
+                let cmds = [EditCmd::DeleteRange { from: place.at(0, 1), to: place.at(0, 3) }, put(1, "새"), put(2, "글")];
+                for (k, c) in cmds.iter().enumerate() {
+                    e.apply(std::slice::from_ref(c), NOW + k as u64 * apart).expect("고치기");
+                }
+                let look = |e: &DocEngine| shown(e.core_for_test(), place, 1);
+                assert_eq!(look(&e), ["가{D새글}나¹"]);
+                while e.undo(NOW * 2).expect("되돌리기").is_some() {}
+                assert_eq!(look(&e), ["가{D값임}나¹"]);
+                while e.redo(NOW * 2).expect("다시 하기").is_some() {}
+                assert_eq!(look(&e), ["가{D새글}나¹"], "{place:?} hwpx={hwpx} {apart}");
+                save(&mut e).expect("저장");
+                e.hit(0, 100., 100.).expect("누르기");
+                e.apply(&[put(3, "밖")], NOW * 3).expect("고치기");
+                assert_eq!(look(&e), ["가{D새글}밖나¹"]);
+                save(&mut e).expect("저장");
+            }
+        }
+    }
+}
+
+/// 비운 필드 뒤의 미주도 각주와 같다. 필드 앞의 미주는, 본문에서는 번호 앞뒤의 커서를 가리므로 번호 앞에 친 글이 되고, 칸의 미주는 가리지 않으므로 필드에 든다.
+#[test]
+fn refilling_beside_an_endnote() {
+    let mut bad = Vec::new();
+    for (para, wants) in [
+        ("가{R나다}ⁱ라", ["가{R새글}ⁱ라"; 2]),
+        ("가{D나다}ⁱ", ["가{D새글}ⁱ"; 2]),
+        ("가ⁱ{C나다}라", ["가새글ⁱ{C}라", "가ⁱ{C새글}라"]),
+    ] {
+        for (place, want) in PLACES.into_iter().zip(wants) {
+            for hwpx in [true, false] {
+                let bytes = build(place, hwpx, &[para, "딴 문단"]);
+                for (name, way) in retypings(place, 1, 3) {
+                    bad.extend(Trial { name: &format!("{para} {name}"), bytes: &bytes, place, hwpx, want: &[want, "딴 문단"] }.run(way));
+                }
+            }
+        }
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
 }

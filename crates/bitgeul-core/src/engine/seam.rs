@@ -290,9 +290,10 @@ impl EditJournal {
     }
 
     /// 커서가 `at`(`after`가 있으면 그 각주의 번호 뒤)에 있을 때 넣을 글의 자리. 적어 둔 자리가 커서와 같은 쪽이면 그것이고, 아니면 번호와 틀이
-    /// 모인 자리에서 고른 곳이다(`gap.rs`). 둘 다 아니면 `None`이고 rhwp의 넣기에 맡긴다.
+    /// 모인 자리에서 고른 곳이거나 글이 비워진 필드의 안이다(`gap.rs`). 모두 아니면 `None`이고 rhwp의 넣기에 맡긴다.
     pub(crate) fn seam_for(&self, core: &DocumentCore, at: &TextPos, after: Option<u32>) -> Option<Seam> {
-        self.seam_kept(core, at, after).cloned().or_else(|| gap::landing(core, at, after))
+        let kept = self.seam_kept(core, at, after).cloned();
+        kept.or_else(|| gap::emptied(core, at, after)).or_else(|| gap::landing(core, at, after))
     }
 
     /// 다시 하는 요청이 처음 할 때 이어 넣던 자리에서 시작한다.
@@ -319,6 +320,15 @@ impl EditJournal {
             _ => false,
         };
         self.seam = self.seam.take().filter(|s| ours(s));
+        if self.seam.is_none() {
+            // 비워진 필드를 채우기 시작한다. 날짜나 링크 안의 필드는 끝에 친 글을 밖에 두므로, 적어 두지 않으면 첫 글자만 안에 든다.
+            self.seam = match cmd {
+                EditCmd::InsertText { at, text } if !text.is_empty() => gap::emptied(core, at, None),
+                EditCmd::InsertTextAfter { at, control, text, .. } if !text.is_empty() => gap::emptied(core, at, Some(*control)),
+                _ => None,
+            }
+            .map(Box::new);
+        }
     }
 
     /// 글 명령을 한 뒤: 넣은 글 뒤로 옮기고, 넣다가 나눈 줄이면 다음 줄의 처음으로 옮긴다.
