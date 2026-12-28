@@ -60,6 +60,7 @@ mod slot_mark;
 mod slot_tour;
 pub mod style;
 mod swap;
+mod walk;
 mod weigh;
 pub(crate) mod format_state;
 /// 머리말·꼬리말·각주의 글 자리(두 번째 바퀴 N5·N6).

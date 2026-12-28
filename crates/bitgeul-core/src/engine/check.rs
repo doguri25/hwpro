@@ -1,63 +1,16 @@
 //! 공문 표기 검사(두 번째 바퀴 K1)에 문서의 글을 건네고, 찾은 곳에 문서 자리·잠김·쪽을 붙인다.
 //! 규칙은 모두 `crate::check`에 있다. 본문과 표 칸만 걷는다(문단 글 → 그 문단의
-//! 표 칸 문단). 찾기(`find.rs`)와 달리 머리말·각주·글상자의 글은 보지 않는다.
+//! 표 칸 문단, `walk.rs`). 찾기(`find.rs`)와 달리 머리말·각주·글상자의 글은 보지 않는다.
 
-use rhwp::model::control::Control;
+#[cfg(feature = "testkit")]
 use rhwp::model::document::Document;
-use rhwp::model::paragraph::Paragraph;
-use rhwp::model::style::{HeadType, ParaShape};
 
 use super::edit::{control_inside, range_text};
+use super::walk::Walk;
 use super::{DocEngine, EngineError};
-use crate::check::{self, Para};
+use crate::check;
 use crate::preserve::Need;
-use crate::protocol::{CellStep, CheckFinding, CheckResult, TextPos, CHECK_MAX_FINDINGS};
-
-/// 걷기에서 모은 문단. `paras[i]`의 문서 자리가 `at[i]`, 문단이 `src[i]`.
-struct Walk<'d> {
-    shapes: &'d [ParaShape],
-    paras: Vec<Para<'d>>,
-    at: Vec<TextPos>,
-    src: Vec<&'d Paragraph>,
-    cells: u32,
-}
-
-impl<'d> Walk<'d> {
-    fn new(doc: &'d Document) -> Self {
-        let mut w =
-            Walk { shapes: &doc.doc_info.para_shapes, paras: Vec::new(), at: Vec::new(), src: Vec::new(), cells: 0 };
-        for (si, section) in doc.sections.iter().enumerate() {
-            for (pi, p) in section.paragraphs.iter().enumerate() {
-                w.para(si as u32, pi as u32, &mut Vec::new(), 0, p);
-            }
-        }
-        w
-    }
-
-    fn para(&mut self, section: u32, top: u32, path: &mut Vec<CellStep>, place: u32, p: &'d Paragraph) {
-        // 글머리표(`Bullet`)는 번호가 아니므로 자동 번호로 치지 않는다.
-        let auto = self
-            .shapes
-            .get(usize::from(p.para_shape_id))
-            .is_some_and(|s| matches!(s.head_type, HeadType::Number | HeadType::Outline));
-        let table = p.controls.iter().any(|c| matches!(c, Control::Table(_)));
-        self.paras.push(Para { text: &p.text, place, auto, table, shape: u32::from(p.para_shape_id) });
-        self.at.push(TextPos { section, para: top, offset: 0, cell: path.clone() });
-        self.src.push(p);
-        for (ci, control) in p.controls.iter().enumerate() {
-            let Control::Table(table) = control else { continue };
-            for (cell_i, cell) in table.cells.iter().enumerate() {
-                self.cells += 1;
-                let place = self.cells;
-                for (pi, cp) in cell.paragraphs.iter().enumerate() {
-                    path.push(CellStep { control: ci as u32, cell: cell_i as u32, para: pi as u32 });
-                    self.para(section, top, path, place, cp);
-                    path.pop();
-                }
-            }
-        }
-    }
-}
+use crate::protocol::{CheckFinding, CheckResult, TextPos, CHECK_MAX_FINDINGS};
 
 impl DocEngine {
     /// 지금 문서를 살핀다. 찾기와 같은 차례로 조합 칸을 비우고, 고칠 수 있으면 병합 기준을 만든다(잠김을 알려고).
