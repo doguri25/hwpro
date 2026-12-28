@@ -243,7 +243,11 @@ fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received:
         (q.style_id, q.para_shape_id) = (style.0, style.1);
         q.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: style.2 }];
     }
-    p.field_ranges.iter_mut().find(|r| r.control_idx == at)?.end_field_id = FIELD_ID;
+    let memo = p.field_ranges.iter_mut().find(|r| r.control_idx == at)?;
+    memo.end_field_id = FIELD_ID;
+    // 메모를 품은 필드의 품은 수를 저장하고 다시 연 것과 같게 한다. rhwp는 메모를 끼우면서 그 수를 두고 본다.
+    let from = memo.start_char_idx;
+    p.field_ranges.iter_mut().filter(|r| r.control_idx < at && from < r.end_char_idx).for_each(|r| r.inner_slot_count += 1);
     Some(())
 }
 

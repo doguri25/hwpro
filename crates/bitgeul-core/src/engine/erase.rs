@@ -51,6 +51,14 @@ pub(super) fn letting_go<T, E>(core: &mut DocumentCore, from: &TextPos, to: &Tex
     Ok(done)
 }
 
+/// 필드가 품은 컨트롤의 수. `inner_slot_count`는 열 때 센 것이라 그 뒤에 넣은 각주나 그림이 들어 있지 않다. 필드의 글 안에 놓인 것은 자리로 세고,
+/// 글 끝에 놓여 자리로는 안팎을 모르는 것만 그 수를 따른다. `positions`는 컨트롤마다의 글 자리.
+fn held(r: &FieldRange, positions: &[usize]) -> usize {
+    let after = positions.get(r.control_idx + 1..).unwrap_or_default();
+    let (sure, most) = (after.iter().take_while(|at| **at < r.end_char_idx).count(), after.iter().take_while(|at| **at <= r.end_char_idx).count());
+    r.inner_slot_count.clamp(sure, most)
+}
+
 /// 글을 지운 뒤 문단에 남을 컨트롤의 수와 필드들.
 #[derive(Default)]
 struct Left {
@@ -73,7 +81,8 @@ impl Left {
         let gone: Vec<usize> = (0..p.controls.len())
             .filter(|&c| match &p.controls[c] {
                 Control::Field(f) if is_memo(f) => p.field_ranges.iter().any(|r| r.control_idx == c && within(r)),
-                Control::AutoNumber(_) | Control::NewNumber(_) => positions.get(c).is_some_and(|at| (a..b).contains(at)),
+                // 자동 번호는 글자 하나를 차지해 그 글자와 함께 사라진다. 새 번호로 시작은 차지하지 않아 남는다.
+                Control::AutoNumber(_) => positions.get(c).is_some_and(|at| (a..b).contains(at)),
                 _ => false,
             })
             .collect();
@@ -81,7 +90,8 @@ impl Left {
         let kept = p.field_ranges.iter().filter(|r| !gone.contains(&r.control_idx));
         let fields = kept.map(|r| {
             let (c, was) = (r.control_idx, r.inner_slot_count);
-            Holder { control: c - among(0, c), was, now: was - among(c + 1, c + 1 + was) }
+            let held = if gone.is_empty() { was } else { held(r, &positions) };
+            Holder { control: c - among(0, c), was, now: held - among(c + 1, c + 1 + held) }
         });
         Left { controls: p.controls.len() - gone.len(), fields: fields.collect() }
     }

@@ -1,11 +1,11 @@
 //! 누름틀의 값이나 링크의 글에 단 메모가 그 글과 함께 지워진 문단. rhwp는 메모를 빼면서 그것을 품던 필드의 품은 수(`inner_slot_count`)를 줄이지
-//! 않는다. 그러면 필드의 끝이 뒤의 것을 하나 더 품어, 저장이 막히거나 뒤의 표와 번호가 필드 안으로 든 채 저장된다. 그 수는 열 때 세므로 메모를
-//! 달아 저장하고 다시 연 문서에서만 난다. `cargo test -p bitgeul-core --all-features --test memo_wiped`
+//! 않는다. 그러면 필드의 끝이 뒤의 것을 하나 더 품어, 저장이 막히거나 뒤의 표와 번호가 필드 안으로 든 채 저장된다. 그 수는 열 때 센 것이라, 연 뒤에
+//! 넣은 메모와 각주는 들어 있지 않다. 그것을 믿고 줄이면 거꾸로 안의 것이 필드 밖으로 나간다. `cargo test -p bitgeul-core --all-features --test memo_wiped`
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::EditCmd;
-use bitgeul_core::testkit::marked::{build, save, shown, steps, Place, Trial, Way, NOW};
+use bitgeul_core::testkit::marked::{build, save, shown, steps, with_section, Place, Trial, Way, NOW};
 
 /// (문단, 글 자리).
 type Spot = (usize, usize);
@@ -111,6 +111,72 @@ fn a_field_lets_go_of_the_memo_wiped_with_its_text() {
                     bad.extend(Trial { name: &format!("{:?} {name}", c.with), bytes: &bytes, place, hwpx, want: &want }.run(way));
                 }
             }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 연 뒤에 넣는 것.
+#[derive(Clone, Copy)]
+enum Put {
+    Memo(usize, usize),
+    Note(usize),
+}
+
+impl Put {
+    fn cmd(self, place: Place) -> EditCmd {
+        match self {
+            Put::Memo(a, b) => EditCmd::AddMemo { start: place.at(0, a), end: place.at(0, b), text: "확인".into(), author: String::new(), time: None },
+            Put::Note(at) => EditCmd::MakeNote { at: place.at(0, at), after: None },
+        }
+    }
+}
+
+/// 연 뒤에 메모나 각주를 넣고 저장하지 않은 채 필드의 글을 모두 지운다. 필드가 품던 것은 그 안에 남는다.
+#[test]
+fn what_a_field_holds_stays_when_the_memo_was_put_after_opening() {
+    let mut bad = Vec::new();
+    let two: &[(usize, usize)] = &[(1, 2), (1, 2)];
+    for (para, puts, cuts, want) in [
+        ("가{S나{L다}}라", &[Put::Memo(1, 2)][..], &[(1, 3)][..], "가{S{L}}라"),
+        ("가{S나{L다}}라", &[Put::Memo(1, 3)], &[(1, 3)], "가{S{L}}라"),
+        ("가{S나{L다{D라}}}마", &[Put::Memo(1, 2)], &[(1, 4)], "가{S{L{D}}}마"),
+        ("가{L나{D다}{R라}}마", &[Put::Memo(1, 2)], &[(1, 4)], "가{L{D}{R}}마"),
+        ("가{L나{D다}{R라}}마", &[Put::Memo(1, 2), Put::Memo(3, 4)], &[(1, 4)], "가{L{D}{R}}마"),
+        ("가{S나▦다}라", &[Put::Memo(1, 2)], two, "가{S▦}라"),
+        ("가{L나¹다}라", &[Put::Memo(1, 2)], two, "가{L¹}라"),
+        // 글 끝에 붙은 것은 열 때부터 필드 밖이다.
+        ("가{L나▦}라", &[Put::Memo(1, 2)], &[(1, 2)], "가{L}▦라"),
+        // 받은 메모가 있는 필드에 넣은 것.
+        ("가{S나{M다}{L라}마}바", &[Put::Note(2)], &[(1, 2), (1, 4)], "가{S¹{L}}바"),
+        ("가{L나{M다}▦마}바", &[Put::Note(2)], &[(1, 2), (1, 2), (1, 2)], "가{L¹▦}바"),
+        // 넣은 것이 필드 밖이면 밖에 남는다.
+        ("가{S나{M다}}라¹마", &[Put::Note(4)], &[(1, 3)], "가{S}라¹¹마"),
+    ] {
+        for place in [Place::Body, Place::Cell] {
+            let puts = puts.iter().map(|p| p.cmd(place));
+            let cuts = cuts.iter().map(|&(a, b)| EditCmd::DeleteRange { from: place.at(0, a), to: place.at(0, b) });
+            let bytes = build(place, true, &[para, "딴 문단"]);
+            bad.extend(Trial { name: para, bytes: &bytes, place, hwpx: true, want: &[want, "딴 문단"] }.run(steps(puts.chain(cuts).collect())));
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 지우는 곳에 "새 번호로 시작"(`%`)이 있어도 같다. rhwp는 그것을 글과 함께 빼지 않는다.
+#[test]
+fn a_new_number_in_the_cut_changes_nothing() {
+    const NEW: &str = "</hp:t><hp:ctrl><hp:newNum num=\"1\" numType=\"PAGE\"/></hp:ctrl><hp:t>";
+    let mut bad = Vec::new();
+    for (para, want) in [("%가{S{M나}}▦다", "{S}▦다"), ("%가{L{M나}}다{S라}마", "{L}다{S라}마"), ("%가{L{M나}}¹다", "{L}¹다")] {
+        for place in [Place::Body, Place::Cell] {
+            let bytes = with_section(&build(place, true, &[para, "딴 문단"]), |x| x.replace('%', NEW).replace("<hp:t></hp:t>", ""));
+            let mut e = DocEngine::open(&bytes).expect("열기");
+            e.keep_r0_for_test();
+            e.ensure_base_for_test().expect("받은 것을 다시 적기");
+            let bytes = e.r0_for_test().expect("다시 적은 것").to_vec();
+            let cut = EditCmd::DeleteRange { from: place.at(0, 0), to: place.at(0, 2) };
+            bad.extend(Trial { name: para, bytes: &bytes, place, hwpx: true, want: &[want, "딴 문단"] }.run(steps(vec![cut])));
         }
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
