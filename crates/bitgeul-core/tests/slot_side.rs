@@ -892,6 +892,33 @@ fn a_slot_behind_a_number_is_reached_from_behind_it() {
     }
 }
 
+/// 틀 바로 뒤의 글을 골라 쪽을 나눈 다음 앞 문단 끝으로 돌아와 치면 Enter로 나눈 것과 같이 틀 안에 든다. 되돌리고 다시 한 뒤에도 그렇다.
+#[test]
+fn a_page_break_over_picked_text_leaves_the_slot_open() {
+    for hwpx in [false, true] {
+        for (text, offset, want) in [("가[]나", 1, "가[X]"), ("가[이]나", 2, "가[이X]")] {
+            let o = doc(&[text.chars().collect()], Place::Body, hwpx);
+            let first = read(&o).iter().position(|t| show(t) == text).expect("받은 파일의 줄");
+            let (here, end) = (at(Place::Body, 0, offset), at(Place::Body, 0, offset + 1));
+            for again in [false, true] {
+                let what = format!("hwpx={hwpx} {text} 다시 {again}");
+                let mut e = open(&o);
+                let clear = [EditCmd::DeleteRange { from: here.clone(), to: end.clone() }, EditCmd::InsertText { at: here.clone(), text: String::new() }];
+                let r = e.apply(&[&clear[..], &[EditCmd::PageBreak { at: here.clone(), on: true }]].concat(), 0).unwrap_or_else(|e| panic!("{what}: {:?} {}", e.code, e.detail));
+                assert_eq!(r.caret.pos, at(Place::Body, 1, 0), "{what}: 새 쪽의 커서");
+                if again {
+                    e.undo(1).expect("되돌리기").expect("되돌릴 것");
+                    e.redo(2).expect("다시 하기").expect("다시 할 것");
+                }
+                e.apply(&[EditCmd::InsertText { at: here.clone(), text: "X".into() }], 9_000).unwrap_or_else(|e| panic!("{what}: {:?} {}", e.code, e.detail));
+                assert_eq!(show(&read(&save(&mut e).expect("저장"))[first]), want, "{what}");
+                while e.undo(9_000_000).expect("되돌리기").is_some() {}
+                assert!(save(&mut e).as_deref() == Ok(&o), "{what}: 되돌린 저장본");
+            }
+        }
+    }
+}
+
 /// 번호 뒤에 서식까지 붙인 글은 글만 붙인 것과 같은 자리에 놓이고, 이어 친 글은 그 뒤에 붙이는 자리의 모양으로 놓인다.
 #[test]
 fn rich_text_behind_a_number_lands_like_plain_text() {

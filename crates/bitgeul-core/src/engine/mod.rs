@@ -871,7 +871,12 @@ impl DocEngine {
             },
         };
         self.injected_failure(index)?;
-        Ok(match page_break::exec(&mut self.core, &mut self.journal, &run)? {
+        let done = page_break::exec(&mut self.core, &mut self.journal, &run)?;
+        // 문단을 나눴으면 커서가 다음 문단으로 갔다. 앞에서 지운 글의 자리를 잊어야 돌아와 친 글이 누름틀 안에 든다(Enter와 같다).
+        if done.as_ref().is_some_and(|a| a.caret.para != edit::start_pos(&run).para) {
+            self.journal.forget_seam();
+        }
+        Ok(match done {
             Some(a) => Step { caret: a.caret.clone(), applied: vec![a], skipped, shut: None, cells: None },
             None => Step { caret: edit::start_pos(cmd), applied: Vec::new(), skipped: 0, shut: None, cells: None },
         })
