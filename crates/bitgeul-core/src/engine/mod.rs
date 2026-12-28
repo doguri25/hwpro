@@ -666,8 +666,13 @@ impl DocEngine {
             if let Some((copy, _)) = side_snap {
                 edit::discard_undo(&mut self.core, &copy);
             }
+            let ours = self.journal.recount.iter().all(|(s, kind)| renote::ours(&self.core, &self.journal, *kind, *s));
             self.take_back(&done, &before);
-            return Err(EngineError::not_editable());
+            return Err(if ours {
+                EngineError::not_editable()
+            } else {
+                EngineError::new(ErrorCode::SideEffectLocked, "뒤 구역의 번호가 셀 수 없는 구역의 마지막 번호에서 이어짐")
+            });
         }
         // 안쪽만 열린 표에서 주가 줄면 그 표의 번호 칸 수가 원본과 달라 병합이 번호만 심지 못한다. 남은 칸에 rhwp가 다르게 쓰는 각주나 미주가
         // 있고 그 번호가 받은 것과 다르면 저장이 막히므로, 주가 줄었거나 그런 표의 번호가 바뀌면 병합을 해 보고 막히면 되돌리고 그렇게 말한다.

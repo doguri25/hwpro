@@ -14,6 +14,7 @@ use bitgeul_core::testkit::{cell_endnote_fixture, cell_note_fixture, edit_fixtur
 use rhwp::model::control::{AutoNumberType, Control, NewNumber};
 use rhwp::model::footnote::{FootnoteNumbering, FootnoteShape};
 use rhwp::model::paragraph::Paragraph;
+use rhwp::model::shape::Caption;
 use rhwp::DocumentCore;
 
 /// (hwpx, 종류).
@@ -443,6 +444,95 @@ fn numbers_of_the_next_section_are_pulled() {
             all_back(&mut e, &o, &what);
         }
     }
+}
+
+/// 앞 구역의 번호를 우리가 세지 못해도(캡션에 주가 있거나 받은 번호가 다르다) 뒤 구역의 주는 넣고 지울 수 있다. 그 뒤에는 저장이 뒤 구역의
+/// 번호가 앞 구역의 마지막 번호에 이어지기를 요구하므로, 마지막 번호를 바꾸는 지우기를 거절한다. 나머지는 전처럼 지우고 저장된다.
+#[test]
+fn a_cut_that_moves_the_last_number_before_a_recounted_section_is_refused() {
+    for (hwpx, kind) in EVERY {
+        for caption in [true, false] {
+            for how in [FootnoteNumbering::Continue, FootnoteNumbering::RestartSection] {
+                // 번호가 rhwp의 셈과 다른 hwp의 주는 잠긴다.
+                let restarts = how == FootnoteNumbering::RestartSection;
+                if !hwpx && !caption {
+                    continue;
+                }
+                let what = format!("hwpx={hwpx} {kind:?} 캡션={caption} {how:?}");
+                let (o, p) = uncounted_before(hwpx, kind, caption, how);
+                let last = [cut(body(p + 1, 1), body(p + 3, 1))];
+                let earlier = [cut(body(p - 1, 0), body(p + 1, 1))];
+                let mut e = open(&o);
+                run(&mut e, &last);
+                save(&mut e, &format!("{what}: 뒤 구역을 고치지 않음"));
+                all_back(&mut e, &o, &what);
+
+                let cuts = (hwpx || !restarts).then(|| cut(at(1, 0, 1), at(1, 2, 1)));
+                let makes = (kind == NoteKind::Foot).then(|| make(kind, at(1, 0, 0)));
+                for way in cuts.into_iter().chain(makes) {
+                    let mut e = open(&o);
+                    run(&mut e, &[way]);
+                    assert!(e.journal().renoted(1, kind), "{what}: 뒤 구역을 다시 셈");
+                    let (was, seen, saved) = (list(e.core_for_test()), screen(&mut e), save(&mut e, &what));
+                    if restarts {
+                        run(&mut e, &last);
+                        save(&mut e, &format!("{what}: 구역마다 새로 셈"));
+                    } else {
+                        let refused = e.apply(&last, 0).expect_err(&what);
+                        assert_eq!(refused.code, ErrorCode::SideEffectLocked, "{what}");
+                        assert_eq!(list(e.core_for_test()), was, "{what}: 번호");
+                        assert!(screen(&mut e) == seen, "{what}: 그림");
+                        assert!(save(&mut e, &what) == saved, "{what}: 저장본");
+                        run(&mut e, &earlier);
+                        save(&mut e, &format!("{what}: 마지막이 아닌 것"));
+                    }
+                    all_back(&mut e, &o, &what);
+                }
+
+                // 앞 구역의 본문에서 먼저 지우면 뒤 구역은 남은 마지막 번호에서 이어 센다. 캡션의 것만 남아도 그렇다.
+                if kind == NoteKind::Foot && !restarts {
+                    let mut e = open(&o);
+                    run(&mut e, &[cut(body(p - 1, 0), body(p + 3, 1))]);
+                    run(&mut e, &[make(kind, at(1, 0, 0))]);
+                    save(&mut e, &format!("{what}: 앞 구역을 먼저 지움"));
+                    all_back(&mut e, &o, &what);
+                }
+            }
+        }
+    }
+}
+
+/// 구역 둘. 첫 구역은 우리가 번호를 세지 못한다: `caption`이면 표 캡션에 주 1이 있고 본문에 2, 3이 있으며, 아니면 받은 번호가 1, 5다. 둘째
+/// 구역의 주 둘은 `how`대로 이어지거나 1부터다. 첫 구역의 본문 주는 돌려준 문단과 그 둘 뒤에, 둘째 구역의 주는 문단 1과 2에 있다.
+fn uncounted_before(hwpx: bool, kind: NoteKind, caption: bool, how: FootnoteNumbering) -> (Vec<u8>, u32) {
+    let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::TwoSections)).expect("열기");
+    let split = |core: &mut DocumentCore, s, p, at| drop(core.split_paragraph_native(s, p, at, None).expect("나누기"));
+    split(&mut core, 0, 0, 3);
+    split(&mut core, 1, 0, 3);
+    let mut p = 1;
+    if caption {
+        split(&mut core, 0, 1, 0);
+        core.create_table_native(0, 1, 0, 1, 1).expect("표 만들기");
+        p = 3;
+        // 주를 단 문단을 떼어 캡션으로 쓴다.
+        split(&mut core, 0, p, 3);
+        note(&mut core, kind, 0, p, "캡션");
+        let host = core.document_mut().sections[0].paragraphs.remove(p);
+        let table = core.document_mut().sections[0].paragraphs[1].controls.iter_mut().find_map(|c| match c {
+            Control::Table(t) => Some(t),
+            _ => None,
+        });
+        table.expect("표").caption = Some(Caption { paragraphs: vec![host], ..Default::default() });
+    }
+    split(&mut core, 0, p + 1, 3);
+    split(&mut core, 0, p + 2, 3);
+    for (s, p, text) in [(0, p, "하나"), (0, p + 2, "둘"), (1, 1, "셋"), (1, 2, "넷")] {
+        note(&mut core, kind, s, p, text);
+    }
+    let (first, last) = if caption { ([2, 3], 3) } else { ([1, 5], 5) };
+    numbered(&mut core, kind, 0, FootnoteNumbering::Continue, &first);
+    numbered(&mut core, kind, 1, how, &if how == FootnoteNumbering::Continue { [last + 1, last + 2] } else { [1, 2] });
+    (export(core, hwpx), p as u32)
 }
 
 /// 쪽마다 새로 세는 각주: 지운 쪽의 번호만 이어진다.

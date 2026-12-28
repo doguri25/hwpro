@@ -9,7 +9,8 @@
 //! - 세는 것은 요청의 끝에 한 번이다([`recount`], 배치 끝).
 //! - 번호를 다시 세면 그 문단 밖도 바뀐다. 그래서 그런 명령은 문서 사본으로 되돌린다. 없앨 만한 것이 닿는 문단에 있을 때만 미리 뜨고,
 //!   해 보니 번호가 그대로면 버린다. 뒤의 명령은 그 사본이 함께 되돌린다(`Undo::Held`).
-//! - 받은 때부터 번호가 우리 셈과 다른 구역(`EditJournal::counted`)에서는 아무것도 하지 않는다.
+//! - 받은 때부터 번호가 우리 셈과 다른 구역(`EditJournal::counted`)에서는 아무것도 하지 않는다. 다만 뒤 구역의 번호를 다시 매긴 적이 있으면
+//!   저장이 그 번호가 앞에서 이어지기를 요구하므로, 앞 구역의 마지막 번호를 바꾸는 요청은 되돌리고 거절한다.
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -54,7 +55,7 @@ fn never(cmd: &EditCmd) -> bool {
 /// 컨트롤이 각주나 미주, 그 새 번호이거나 어디엔가(표 칸, 글상자, 캡션) 품었는가.
 fn holds(c: &Control) -> bool {
     let mut any = note_make::restarts(c);
-    visit_held(std::slice::from_ref(c), &mut |h| any |= matches!(h, Held::Note(_)));
+    visit_held(std::slice::from_ref(c), &mut |h| any |= matches!(h, Held::Note(..)));
     any
 }
 
@@ -78,27 +79,41 @@ fn may_drop(core: &DocumentCore, cmd: &EditCmd) -> bool {
     paras.iter().enumerate().any(hit)
 }
 
+/// 구역 `section`과 거기서 이어 세는 뒤 구역의 번호를 우리가 모두 세는가.
+pub(super) fn ours(core: &DocumentCore, journal: &EditJournal, kind: NoteKind, section: u32) -> bool {
+    note_make::reach(core, kind, section).into_iter().all(|s| journal.counted(s, kind))
+}
+
 /// 명령을 하기 전, 구역 `section`의 번호와 새 번호들.
 struct Was {
     section: u32,
     marks: Vec<(NoteKind, Vec<Mark>)>,
+    /// 우리가 세지 못하지만 다시 매긴 뒤 구역이 이어받는 종류와 그 마지막 번호.
+    last: Vec<(NoteKind, u16)>,
 }
 
 impl Was {
-    /// 명령이 각주나 미주를 없앨 수 있고 그 번호를 우리가 세는 구역이면.
+    /// 명령이 각주나 미주를 없앨 수 있고 그 번호를 우리가 세거나 뒤 구역이 이어받으면.
     fn of(core: &DocumentCore, journal: &EditJournal, cmd: &EditCmd) -> Option<Was> {
         if !may_drop(core, cmd) {
             return None;
         }
         let section = edit::start_pos(cmd).section;
-        let ours = |kind: &NoteKind| note_make::reach(core, *kind, section).into_iter().all(|s| journal.counted(s, *kind));
-        let marks: Vec<_> = KINDS.into_iter().filter(ours).map(|kind| (kind, note_make::marks(core, kind, section))).collect();
-        (!marks.is_empty()).then_some(Was { section, marks })
+        let (ours, others): (Vec<_>, Vec<_>) = KINDS.into_iter().partition(|kind| ours(core, journal, *kind, section));
+        let marks: Vec<_> = ours.into_iter().map(|kind| (kind, note_make::marks(core, kind, section))).collect();
+        let led = others.into_iter().filter(|kind| note_make::leads(core, journal, *kind, section));
+        let last: Vec<_> = led.map(|kind| (kind, note_make::last_before(core, kind, section as usize + 1))).collect();
+        (!marks.is_empty() || !last.is_empty()).then_some(Was { section, marks, last })
     }
 
     /// 번호나 새 번호가 달라진 종류들.
     fn changed(&self, core: &DocumentCore) -> Vec<NoteKind> {
         self.marks.iter().filter(|(kind, was)| note_make::marks(core, *kind, self.section) != *was).map(|(kind, _)| *kind).collect()
+    }
+
+    /// 뒤 구역이 이어받는 마지막 번호가 달라진 종류들. 배치 끝에서 셀 수 없는 것으로 남아 요청을 되돌린다.
+    fn moved(&self, core: &DocumentCore) -> Vec<NoteKind> {
+        self.last.iter().filter(|(kind, was)| note_make::last_before(core, *kind, self.section as usize + 1) != *was).map(|(kind, _)| *kind).collect()
     }
 }
 
@@ -112,7 +127,7 @@ pub(crate) fn keeping<T>(
     let Some(was) = Was::of(core, journal, cmd) else { return run(core, journal) };
     // 앞의 명령이 이미 떴거나 이 명령이 스스로 뜬다(`hold`).
     let covered = journal.held() == Hold::All || journal.plan() == Hold::All;
-    let copy = (!covered).then(|| hold::copy(core, journal));
+    let copy = (!covered && !was.marks.is_empty()).then(|| hold::copy(core, journal));
     let mut done = run(core, journal);
     let changed = if done.is_ok() { was.changed(core) } else { Vec::new() };
     if let Some(copy) = copy {
@@ -125,7 +140,8 @@ pub(crate) fn keeping<T>(
             _ => edit::discard_undo(core, &copy),
         }
     }
-    journal.recount.extend(changed.into_iter().map(|kind| (was.section, kind)));
+    let moved = if done.is_ok() { was.moved(core) } else { Vec::new() };
+    journal.recount.extend(changed.into_iter().chain(moved).map(|kind| (was.section, kind)));
     done
 }
 
@@ -141,6 +157,10 @@ pub(super) fn recount(core: &mut DocumentCore, journal: &mut EditJournal) {
         let mut reached: Vec<u32> = Vec::new();
         for (s, _) in todo.iter().filter(|(_, k)| *k == kind) {
             if reached.contains(s) {
+                continue;
+            }
+            if !ours(core, journal, kind, *s) {
+                journal.recount.insert((*s, kind));
                 continue;
             }
             let reach = note_make::reach(core, kind, *s);

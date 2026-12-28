@@ -350,9 +350,10 @@ fn last_of(core: &DocumentCore, kind: NoteKind, s: usize) -> Option<u16> {
     last
 }
 
-/// 구역 `s` 앞의 마지막 번호. 없으면 문서의 시작 번호 앞.
-fn last_before(core: &DocumentCore, kind: NoteKind, s: usize) -> u16 {
-    (0..s).rev().find_map(|s| last_of(core, kind, s)).unwrap_or(kind.start(core.document()) - 1)
+/// 구역 `s` 앞의 마지막 번호. 없으면 문서의 시작 번호 앞. 저장의 검사(`preserve::unit_check`)처럼 우리가 세지 않는 곳의 것까지 본다.
+pub(super) fn last_before(core: &DocumentCore, kind: NoteKind, s: usize) -> u16 {
+    let last = |s| numbers_anywhere(core, kind, s).pop();
+    (0..s).rev().find_map(last).unwrap_or(kind.start(core.document()) - 1)
 }
 
 /// 구역 `s`의 각주(미주)와 그 번호가 되어야 할 값(문서 차례). `last`는 앞의 번호. 셀 수 없으면 `None`.
@@ -449,7 +450,7 @@ pub(super) fn slots_of(p: &Paragraph, kind: NoteKind) -> usize {
     let mut n = 0;
     visit_held(&p.controls, &mut |h| {
         n += usize::from(match h {
-            Held::Note(k) => k == kind,
+            Held::Note(k, _) => k == kind,
             Held::Number(a) => a.number_type == kind.number_type(),
             Held::Bin(_) => false,
         });
@@ -459,11 +460,30 @@ pub(super) fn slots_of(p: &Paragraph, kind: NoteKind) -> usize {
 
 /// 구역 `s`의 어디엔가 든 각주(미주)의 수. 여기서 세지 않는 곳(그림 캡션, 묶은 도형, 바탕쪽)의 것이 있으면 `walk`가 만난 수보다 많다.
 fn anywhere(core: &DocumentCore, kind: NoteKind, s: usize) -> usize {
-    let mut n = 0;
+    numbers_anywhere(core, kind, s).len()
+}
+
+/// 구역 `s`의 어디엔가 든 각주(미주)의 번호들.
+fn numbers_anywhere(core: &DocumentCore, kind: NoteKind, s: usize) -> Vec<u16> {
+    let mut out = Vec::new();
     for p in core.document().sections.get(s).into_iter().flat_map(|s| &s.paragraphs) {
-        visit_held(&p.controls, &mut |h| n += usize::from(matches!(h, Held::Note(k) if k == kind)));
+        visit_held(&p.controls, &mut |h| out.extend(if let Held::Note(k, n) = h { (k == kind).then_some(n) } else { None }));
     }
-    n
+    out
+}
+
+/// 구역 `s`의 마지막 번호에 저장이 이어지기를 요구하는 뒤 구역이 있는가(`preserve::unit_check`의 `check_numbers`): 번호를 다시 매긴 적이 있고
+/// 이어 세며, `s` 다음으로 처음 나오는 주가 새 번호 없이 그 구역에 있다.
+pub(super) fn leads(core: &DocumentCore, journal: &EditJournal, kind: NoteKind, s: u32) -> bool {
+    let mut follows = false;
+    for n in s + 1..core.document().sections.len() as u32 {
+        let on = numbering(core, kind, n as usize) == Some(FootnoteNumbering::Continue);
+        follows = journal.renoted(n, kind) || (follows && on);
+        if anywhere(core, kind, n as usize) > 0 {
+            return follows && on && matches!(marks(core, kind, n).first(), Some(Mark::Note(_)));
+        }
+    }
+    false
 }
 
 /// `reach`의 구역들의 번호를 다시 센다. 첫 구역은 손댄 구역이라(`touch`) 번호가 그대로여도 다시 조판한다. 다른 구역은 번호가 바뀐
