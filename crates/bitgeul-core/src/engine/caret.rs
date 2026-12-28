@@ -527,10 +527,9 @@ impl DocEngine {
         let own = |u: &Under| matches!(u, Under::Slot(p, _) if TextPos { offset: pos.offset, ..p.clone() } == *pos);
         let beside = |g: Geo| slot_mark::under(&self.core, page, x, f64::from(g.rect.y + g.rect.height / 2.0)).filter(own);
         match slot_mark::under(&self.core, page, x, y).or_else(|| beside(geo?))? {
-            Under::Slot(pos, (left, top)) => {
-                // rhwp가 다른 것(지운 뒷줄, 폭 없는 런)을 골랐으면 커서도 거기에 있다.
-                let near = |g: &Geo| (f64::from(g.rect.x) - left).abs() < 0.5 && (f64::from(g.rect.y) - top).abs() < 0.5;
-                let rect = geo.filter(near).or_else(|| self.geo(&pos).ok().flatten())?.rect;
+            Under::Slot(pos, b) => {
+                // rhwp가 다른 것(지운 뒷줄, 폭 없는 런)을 골랐으면 `geo`도 거기에 있고, 앞에 글이 없는 틀의 `self.geo`는 안내문의 끝이다.
+                let rect = CaretRect { page, x: b.x as f32, y: b.y as f32, height: b.height as f32 };
                 self.accepts(&pos).then_some(Caret { pos, rect: Some(rect), zone: None, after: None, shut: None })
             }
             Under::Hidden => {

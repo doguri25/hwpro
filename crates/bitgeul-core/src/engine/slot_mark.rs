@@ -87,8 +87,8 @@ pub(super) enum Under {
     /// 보이지 않는다: 지운 줄이거나 빈칸뿐인 줄이거나, 안내문의 빈칸 밑에 글이 있다. rhwp의 누르기는 이런 안내문도 글보다 먼저 골라 그 틀로
     /// 보낸다.
     Hidden,
-    /// 보인다. 그 안내문의 틀이 있는 글 자리와, 그 줄의 왼쪽 위다.
-    Slot(TextPos, (f64, f64)),
+    /// 보인다. 그 안내문의 틀이 있는 글 자리와, 누른 줄의 네모다.
+    Slot(TextPos, BoundingBox),
 }
 
 /// 쪽 `page`의 그 점에 놓인 안내문. 없거나 어느 틀의 것인지 가를 수 없으면 None.
@@ -111,7 +111,7 @@ pub(super) fn under(core: &DocumentCore, page: u32, x: f64, y: f64) -> Option<Un
     let dropped = left().count() < here.len();
     let found = left().find(|(_, p, _)| p.ink.iter().any(on)).or_else(|| left().next().filter(|_| !(dropped && on_text)));
     match found {
-        Some((slot, piece, _)) => Some(Under::Slot(slot.at.clone(), (piece.bounds().x, piece.bounds().y))),
+        Some((slot, piece, _)) => Some(Under::Slot(slot.at.clone(), piece.bounds())),
         None => dropped.then_some(Under::Hidden),
     }
 }

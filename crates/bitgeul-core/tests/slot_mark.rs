@@ -485,8 +485,13 @@ fn the_space_above_and_below_a_guide_belongs_to_it() {
     for (at, text, guides) in [
         (body(4, 0), "성명: |  연락처: |", ["성명을 적으세요", "연락처를 적으세요"]),
         (cell(5), "성: |  명: |", ["성씨를", "이름"]),
+        // 틀 앞에 글이 없다.
+        (cell(5), "| 귀하 |", ["성씨를", "이름"]),
+        (body(4, 0), "|", ["성명을 적으세요", ""]),
     ] {
         let mut doc = line("", &[]);
+        let guides: Vec<&str> = guides.into_iter().filter(|g| !g.is_empty()).collect();
+        let drawn: Vec<usize> = (0..guides.len()).collect();
         // 칸의 글줄 위아래에 여백을 둔다.
         let Control::Table(t) = &mut doc.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
         t.cells.iter_mut().filter(|c| c.row == 2).for_each(|c| (c.height, c.vertical_align) = (c.height + 1500, VerticalAlign::Center));
@@ -495,7 +500,7 @@ fn the_space_above_and_below_a_guide_belongs_to_it() {
         t.raw_ctrl_data[16..20].copy_from_slice(&height);
         let spots = roomy(&mut doc, &at, text, &guides);
         for (hwpx, mut e) in both(doc).into_iter().enumerate() {
-            let letters = guide_letters(&mut e, &guides, &[0, 1]);
+            let letters = guide_letters(&mut e, &guides, &drawn);
             for (n, (spot, letters)) in spots.iter().zip(&letters).enumerate() {
                 let first = letters[0].1;
                 let on = e.hit(0, first + 4.0, letters[0].2 - 4.5).expect("누르기").expect("자리").rect.expect("커서");
