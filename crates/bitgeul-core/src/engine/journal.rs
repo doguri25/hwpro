@@ -91,6 +91,8 @@ pub struct EditJournal {
     odd_notes: BTreeSet<(u32, NoteKind)>,
     /// 각주나 미주가 없어졌거나 옮겨져 배치 끝에 번호를 다시 셀 구역(`engine/renote.rs`). 배치 하나 동안만 쓴다.
     pub(super) recount: BTreeSet<(u32, NoteKind)>,
+    /// 이번 배치에서 번호가 바뀐 각주나 미주를 품은 최상위 문단(구역, 지금 순번). 이것도 배치 하나 동안만 쓴다.
+    pub(super) renumbered: BTreeSet<(u32, u32)>,
     /// 지금 요청에서 되돌리려고 잡아 둔 것과, 처음부터 무엇을 잡을 것인가(`engine/hold.rs`). 지도가 아니라 배치 하나 동안만 쓰는
     /// 값이다.
     held: Hold,

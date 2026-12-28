@@ -186,6 +186,11 @@ fn run(e: &mut DocEngine, cmds: &[EditCmd]) -> EditResult {
     e.apply(cmds, 0).expect("편집")
 }
 
+/// 요청 하나씩 한다. 되돌리기도 하나씩이다.
+fn run_all(e: &mut DocEngine, cmds: &[EditCmd]) {
+    cmds.iter().for_each(|c| drop(run(e, std::slice::from_ref(c))));
+}
+
 /// 문서의 모든 주(칸과 글상자 속까지, 문서 차례)의 번호와 글.
 fn list(core: &DocumentCore) -> Vec<(u16, String)> {
     listed(core, |_| false)
@@ -613,6 +618,52 @@ fn heights(core: &DocumentCore) -> Vec<u32> {
     let mut out = Vec::new();
     walk(&core.document().sections[0].paragraphs[1], &mut out);
     out
+}
+
+/// 안쪽만 열린 표에서 뒤 칸의 주를 지우면 그 표의 번호 칸 수가 받은 것과 달라, 표 앞에 주를 넣거나 지워 남은 번호가 바뀌면 저장이 받을 수 없다.
+/// 그 넣기와 지우기를 거절한다. 칸을 고치지 않았으면 전처럼 하고, 저장을 해 보지도 않는다.
+#[test]
+fn a_change_before_an_edited_table_is_refused_when_its_numbers_cannot_be_saved() {
+    // 앞의 주가 든 문단을 앞뒤로 나누어 둔다. 표는 문단 3이 된다.
+    let split = [EditCmd::SplitParagraph { at: body(0, 0) }, EditCmd::SplitParagraph { at: body(1, 2) }];
+    for hwpx in [false, true] {
+        for (name, kind, o) in [
+            ("다르게 쓰는 각주", NoteKind::Foot, odd_cell_note_fixture(hwpx, false)),
+            ("칸의 미주", NoteKind::End, cell_endnote_fixture(hwpx, true)),
+        ] {
+            let drop = drop_note(&open(&o), kind, 0);
+            for (how, first, cmd) in [("넣기", &[][..], make(kind, body(0, 0))), ("지우기", &[], drop), ("걸쳐 지우기", &split, cut(body(0, 0), body(2, 0)))] {
+                let what = format!("hwpx={hwpx} {name} {how}");
+                let mut e = open(&o);
+                run_all(&mut e, first);
+                let checks = e.side_effect_stats_for_test().0;
+                run(&mut e, std::slice::from_ref(&cmd));
+                assert_eq!(e.side_effect_stats_for_test().0, checks, "{what}: 저장해 보지 않음");
+                round_trip(&mut e, &what);
+                all_back(&mut e, &o, &what);
+
+                let mut e = open(&o);
+                run(&mut e, &around(3));
+                run_all(&mut e, first);
+                let (was, seen, saved) = (list(e.core_for_test()), screen(&mut e), save(&mut e, &what));
+                let refused = e.apply(&[cmd], 0).expect_err(&what);
+                assert_eq!(refused.code, ErrorCode::SideEffectLocked, "{what}");
+                assert_eq!(list(e.core_for_test()), was, "{what}: 번호");
+                assert!(screen(&mut e) == seen, "{what}: 그림");
+                assert!(save(&mut e, &what) == saved, "{what}: 저장본");
+                all_back(&mut e, &o, &what);
+            }
+        }
+        // 고친 칸의 번호를 저장이 받을 수 있으면 넣는다.
+        let what = format!("hwpx={hwpx} 받을 수 있는 각주");
+        let o = cell_note_fixture(hwpx, true);
+        let mut e = open(&o);
+        run(&mut e, &around(3));
+        run(&mut e, &[make(NoteKind::Foot, body(0, 0))]);
+        assert_eq!(numbers(&e), [1, 2, 3, 4, 5], "{what}");
+        round_trip(&mut e, &what);
+        all_back(&mut e, &o, &what);
+    }
 }
 
 /// 줄과 칸을 넣거나 칸을 나누거나 서식까지 붙여도 각주가 늘지 않는다. 번호도 그대로다.

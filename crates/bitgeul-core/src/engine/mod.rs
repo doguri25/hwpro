@@ -669,9 +669,9 @@ impl DocEngine {
             self.take_back(&done, &before);
             return Err(EngineError::not_editable());
         }
-        // 안쪽만 열린 표에서 주가 줄면 그 표의 번호 칸 수가 원본과 달라 병합이 번호만 심지 못한다. 뒤 칸에 rhwp가 다르게 쓰는 각주나 미주가
-        // 있으면 저장이 막히므로, 병합을 해 보고 막히면 되돌리고 그렇게 말한다.
-        if inner_recount {
+        // 안쪽만 열린 표에서 주가 줄면 그 표의 번호 칸 수가 원본과 달라 병합이 번호만 심지 못한다. 남은 칸에 rhwp가 다르게 쓰는 각주나 미주가
+        // 있고 그 번호가 받은 것과 다르면 저장이 막히므로, 주가 줄었거나 그런 표의 번호가 바뀌면 병합을 해 보고 막히면 되돌리고 그렇게 말한다.
+        if self.renumbered_short_table(&base) || inner_recount {
             if let Err(e) = self.side_effect_check(&base) {
                 if let Some((copy, _)) = side_snap {
                     edit::discard_undo(&mut self.core, &copy);
@@ -803,6 +803,17 @@ impl DocEngine {
             Origin::Orig { para, .. } if !at.cell.is_empty() => matches!(base.unit_lock(at.section, para), UnitLock::Inner(_)),
             _ => false,
         }
+    }
+
+    /// 이번 배치에 번호가 바뀐 주가, 칸에서 주를 지워 번호 칸 수가 받은 것과 다른 안쪽만 열린 표에 있는가. 적어 둔 것은 비운다.
+    fn renumbered_short_table(&mut self, base: &PreserveBase) -> bool {
+        std::mem::take(&mut self.journal.renumbered).into_iter().any(|(s, p)| {
+            let Origin::Orig { para, .. } = self.journal.origin(s, p, &[]) else { return false };
+            let now = self.core.document().sections.get(s as usize).and_then(|x| x.paragraphs.get(p as usize));
+            let (Some(now), Some(was)) = (now, base.notes.get(s as usize)) else { return false };
+            let short = |kind| note_make::slots_of(now, kind) != was.of(kind).slots(para);
+            matches!(base.unit_lock(s, para), UnitLock::Inner(_)) && [NoteKind::Foot, NoteKind::End].into_iter().any(short)
+        })
     }
 
     /// 요청 안의 명령 하나: 위치 검사(둘째부터) → 잠김 검사 → (시험 고리) → 실행.
@@ -1194,6 +1205,7 @@ impl DocEngine {
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 되돌리기 배치 끝내기 실패: {}", e.detail);
         }
+        self.journal.renumbered.clear();
         if sets_page && matches!(result, Ok(Some(_))) {
             self.refit_after_redo();
         }
@@ -1431,6 +1443,7 @@ impl DocEngine {
         self.journal.redraw_once(false);
         self.journal.put_run(None);
         self.journal.recount.clear();
+        self.journal.renumbered.clear();
         let sections = &mut self.core.document_mut().sections;
         self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
         sections.iter_mut().for_each(|s| s.raw_provenance = None);

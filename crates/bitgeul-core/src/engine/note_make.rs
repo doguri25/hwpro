@@ -444,6 +444,19 @@ fn settled(core: &DocumentCore, kind: NoteKind, reach: &[u32]) -> bool {
     reach.iter().all(|s| ok(*s as usize))
 }
 
+/// 문단의 번호 칸의 수: 각주(미주)마다 하나와 그 종류의 번호 필드마다 하나(`preserve::note_num`).
+pub(super) fn slots_of(p: &Paragraph, kind: NoteKind) -> usize {
+    let mut n = 0;
+    visit_held(&p.controls, &mut |h| {
+        n += usize::from(match h {
+            Held::Note(k) => k == kind,
+            Held::Number(a) => a.number_type == kind.number_type(),
+            Held::Bin(_) => false,
+        });
+    });
+    n
+}
+
 /// 구역 `s`의 어디엔가 든 각주(미주)의 수. 여기서 세지 않는 곳(그림 캡션, 묶은 도형, 바탕쪽)의 것이 있으면 `walk`가 만난 수보다 많다.
 fn anywhere(core: &DocumentCore, kind: NoteKind, s: usize) -> usize {
     let mut n = 0;
@@ -466,7 +479,7 @@ pub(super) fn renumber(core: &mut DocumentCore, journal: &mut EditJournal, kind:
             core.refresh_section_native(i).map_err(failed("번호: 다시 조판"))?;
             host_row::finish(core, journal)?;
         }
-        let done = settle(core, kind, i, last, s == first, if by_page { PAGE_ROUNDS } else { 1 });
+        let done = settle(core, journal, kind, i, last, s == first, if by_page { PAGE_ROUNDS } else { 1 });
         if by_page {
             core.begin_batch_native().map_err(failed("번호: 쪽 배정"))?;
         }
@@ -482,7 +495,15 @@ pub(super) fn renumber(core: &mut DocumentCore, journal: &mut EditJournal, kind:
 
 /// 구역 하나의 번호를 `rounds`번까지 다시 세어 적는다. `always`면 번호가 그대로여도 한 번은 적고 조판한다(글 안의 번호 필드가
 /// 파일과 다르게 읽혔을 수 있다). (이 구역까지의 마지막 번호, 적었는가).
-fn settle(core: &mut DocumentCore, kind: NoteKind, s: usize, last: u16, always: bool, rounds: usize) -> Result<(u16, bool), EngineError> {
+fn settle(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    kind: NoteKind,
+    s: usize,
+    last: u16,
+    always: bool,
+    rounds: usize,
+) -> Result<(u16, bool), EngineError> {
     let mut wrote = false;
     for _ in 0..rounds {
         let want = counted(core, kind, s, last).ok_or_else(|| EngineError::edit_failed("번호를 셀 수 없음"))?;
@@ -492,6 +513,9 @@ fn settle(core: &mut DocumentCore, kind: NoteKind, s: usize, last: u16, always: 
         let paras = &mut core.document_mut().sections[s].paragraphs;
         for (at, number) in want {
             let (own, inner) = at.of(paras).ok_or_else(EngineError::bad_position)?;
+            if *own != number {
+                journal.renumbered.insert((s as u32, at.para as u32));
+            }
             *own = number;
             set_autos(kind.number_type(), inner, number);
         }
@@ -873,6 +897,12 @@ impl DocEngine {
         if !settled(&self.core, kind, &reach) {
             self.take_back(std::slice::from_ref(&done), &before);
             return Err(EngineError::not_editable());
+        }
+        if self.renumbered_short_table(base) {
+            if let Err(e) = self.side_effect_check(base) {
+                self.take_back(std::slice::from_ref(&done), &before);
+                return Err(e);
+            }
         }
         #[cfg(feature = "testkit")]
         {
