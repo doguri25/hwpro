@@ -425,4 +425,19 @@ describe('답을 받은 뒤 문서를 고치면', () => {
     expect(rows()).toEqual([`12. 5. ${P[1]} 할 일 참가비 내기`, `12. 5. ${BRIEF_TEXT.before} ${P[0]} 할 일 실적 자료 내기 낼 곳 실적`]);
     expect(card()!.querySelector('#brief-ai')!.textContent).toContain(BRIEF_TEXT.changed);
   });
+
+  test('기한을 지운 할 일에서 Enter를 치면 시행일자의 같은 날짜로 가지 않고 찾을 수 없다고 알린다', async () => {
+    const P = ['1. 실적 자료를 12. 5.까지 제출', '붙임', '시행 총무과-12(2026. 12. 5.)'];
+    const due = dueIn(P, 0);
+    const s = await open({ paras: P, dues: [due], asks: [{ what: '실적 자료 내기', due, quote: quoteIn(P, 0), ruled: true, grounded: true }] });
+    await received(s);
+    await drop(s, 0, false);
+    expect(s.text()).toEqual(['', P[1], P[2]]);
+    s.fake.setDues(s.docId, []);
+    await s.command('/공문');
+    expect([rows().length, document.querySelectorAll('.canvas .ai-mark').length]).toEqual([1, 0]);
+    key(list(), 'Enter');
+    await s.calm();
+    expect([!!card(), s.notice()]).toEqual([true, BRIEF_TEXT.lost]);
+  });
 });

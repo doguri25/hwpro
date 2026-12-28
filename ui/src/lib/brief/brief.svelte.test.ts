@@ -709,6 +709,41 @@ describe('받은 답', () => {
     expect(t.session.rows[0]).toMatchObject({ kind: 'due', asks: [{ what: '자료 내기' }] });
   });
 
+  test('문서가 그대로면 적힌 기한으로, 바뀌었으면 근거 글의 처음으로 간다. 날짜만으로는 찾지 않는다', async () => {
+    const paras = ['1. 자료를 12. 5.까지 제출', '2. 신청 기간: 12. 7. ~ 12. 9.', '3. 학급에 안내', '문의 010-1234-5678'];
+    const picked = { ...due('12. 5.', 0, ''), start: at(0, 7), end: at(0, 13) };
+    const t = await answered({ asks: [ask('자료 내기', { due: picked, quote: quote(paras[0], 0) })] });
+    t.session.select(rowOf(t, '자료 내기'));
+    expect(t.session.go()).toBe(true);
+    expect(t.carets).toEqual([at(0, 7)]);
+    // 근거 앞에 같은 날짜가 더 가까이 생겨도 근거로 간다.
+    await t.put(0, '12. 5. 자로 ');
+    await t.session.open(t.docId);
+    t.session.select(rowOf(t, '자료 내기'));
+    expect(await t.session.go()).toBe(true);
+    expect(t.carets.at(-1)).toEqual(at(0, 10));
+    // 근거 글이 지워졌으면 같은 날짜가 남아 있어도 찾을 수 없다고 한다.
+    await t.edit({ kind: 'DeleteRange', from: at(0, 10), to: at(0, 14) });
+    await t.session.open(t.docId);
+    t.session.select(rowOf(t, '자료 내기'));
+    expect([await t.session.go(), t.said, t.carets.length]).toEqual([false, [BRIEF_TEXT.lost], 2]);
+    await vi.waitFor(() => expect(t.session.rects).toEqual([]));
+  });
+
+  test('줄 나눔과 탭이 든 근거 글도 고친 뒤에 찾아간다', async () => {
+    for (const text of ['가정통신문을\n학급에 안내', '\n가정통신문을\n학급에 안내', '가정통신문을\t학급에\t안내', '가정통신문을\r\n학급에 안내']) {
+      const t = setup([], 0, ['안내', `3. ${text}`]);
+      t.backend.setBrief(t.docId, { asks: [ask('안내하기', { due: { ...due('학급', 1, ''), start: at(1, 10), end: at(1, 12) }, quote: quote(text, 1, 3) })] });
+      await t.session.open(t.docId);
+      await t.session.ask(t.docId);
+      await t.ai.send();
+      t.session.docChanged(t.docId, (t.work.revision = (await t.backend.docEdit(t.docId, [{ kind: 'InsertText', at: at(1, 0), text: '새 ' }]))!.revision));
+      t.session.select(0);
+      expect([text, await t.session.go(), t.said]).toEqual([text, true, []]);
+      expect(t.carets).toEqual([at(1, text.startsWith('\n') ? 6 : 5)]);
+    }
+  });
+
   test('지운 글이면 알리고 남는다', async () => {
     const t = await answered();
     await t.edit({ kind: 'DeleteRange', from: at(2, 0), to: at(2, 9) });
