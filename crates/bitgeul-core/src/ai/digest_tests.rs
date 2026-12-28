@@ -140,8 +140,8 @@ fn a_right_answer_shows_the_words_of_the_document() {
     assert_eq!([text(&got.from), text(&got.title)], [Some("가온시청".into()), Some("독서 축제 참가 신청 안내".into())]);
     assert_eq!(got.gist, "독서 축제에 참가할 학교는 신청서를 내라는 문서입니다.");
     let first = &got.asks[0];
-    // 보이는 글은 문서의 것이다(빈칸만 고른다).
-    assert_eq!(text(&first.quote).unwrap(), "참가 신청서를 12. 5.(토) 18:00까지 도서관정책과로");
+    // 보이는 글은 문서의 것이다(빈칸만 고르고 탭은 그대로 둔다).
+    assert_eq!(text(&first.quote).unwrap(), "참가 신청서를 12. 5.(토) 18:00까지\t도서관정책과로");
     let quote = first.quote.as_ref().unwrap();
     assert_eq!((quote.start.para, quote.start.offset, quote.end.offset), (4, 11, 44));
     assert_eq!((text(&first.who), text(&first.place)), (Some("각 학교".into()), Some("도서관정책과".into())));
@@ -504,6 +504,14 @@ fn placeholders_are_undone_and_unknown_ones_are_not_trusted() {
     let a = one(&d, ask("〔전화3〕으로 묻기", q("p5", "문의: 〔전화1〕"), q("p5", "〔전화3〕"), Value::Null, Value::Null));
     assert_eq!((a.grounded, a.who), (false, None));
     assert_eq!(a.quote.unwrap().text, "문의: 010-1234-5678");
+}
+
+/// 잘라 낸 글은 문서의 탭과 줄 나눔을 지킨다: 화면이 그 글로 다시 찾는다. 겹친 빈칸은 하나로, 숨은 글자는 뺀다.
+#[test]
+fn a_cut_keeps_tabs_and_line_breaks() {
+    let d = digest(&["  가정\u{200b}통신문을\t학급에  안내해\n주시기\u{a0}바랍니다. "]);
+    let a = one(&d, ask("안내하기", q("p1", "가정통신문을 학급에 안내해 주시기 바랍니다."), Value::Null, Value::Null, q("p1", "학급에 안내해")));
+    assert_eq!((a.quote.unwrap().text.as_str(), a.place.unwrap().text.as_str()), ("가정통신문을\t학급에 안내해\n주시기 바랍니다.", "학급에 안내해"));
 }
 
 /// 같은 글이 여러 곳이면 근거에 가까운 것을 쓴다.

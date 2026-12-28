@@ -313,6 +313,33 @@ fn asks_carry_only_words_of_the_document() {
     assert_eq!(resp["revision"], 0);
 }
 
+/// 근거 글로 문서에서 다시 찾는다(화면은 문서가 바뀌었으면 그 글의 첫 줄로 찾는다). 탭과 줄 나눔이 든 글도 한 곳으로 찾아진다.
+#[test]
+fn a_ground_is_found_again_in_the_document() {
+    let (e, ai) = fake();
+    for (n, mid) in ["\t", "\n", "  ", "\u{a0}"].into_iter().enumerate() {
+        let id = e.open(&format!("{n}.hwpx"), &due_case_fixture("안내\n가정통신문을학급에 안내해 주시기 바랍니다.", false));
+        let edit = |para: u32, offset: u32, text: &str| {
+            e.call("doc_edit", json!({ "docId": id, "cmds": [{ "kind": "InsertText", "at": at(para, offset), "text": text }] })).unwrap()
+        };
+        edit(1, 6, mid);
+        let prep = e.prepare(&id).unwrap();
+        // 보낸 글 그대로, 또 빈칸 하나로 옮겨 적은 답.
+        for copied in [texts(&prep)[1].clone(), "가정통신문을 학급에 안내해 주시기 바랍니다.".to_owned()] {
+            let ask = json!({ "what": "학급에 안내하기", "quote": { "p": "p2", "text": copied }, "who": null, "due": null, "where": null });
+            ai.set_digest(FakeDigest::Json(json!({ "from": null, "title": null, "gist": "", "asks": [ask] }).to_string()));
+            let prep = e.prepare(&id).unwrap();
+            let resp = e.send(&id, &prep).unwrap();
+            let quote = resp["asks"][0]["quote"]["text"].as_str().unwrap().to_owned();
+            // 자리가 바뀌어도 글로 찾는다.
+            edit(0, 0, "가");
+            let line = quote.lines().next().unwrap();
+            let found = e.call("doc_find", json!({ "docId": id, "query": line, "options": { "ignoreSpace": true } })).unwrap();
+            assert_eq!(found["total"], 1, "{mid:?} {line:?}");
+        }
+    }
+}
+
 /// 요청마다 들어왔다고 알리고, 풀어 줄 때까지 붙잡는 제공자.
 struct Gate {
     inner: FakeProvider,

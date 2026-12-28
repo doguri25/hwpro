@@ -421,12 +421,21 @@ impl Doc<'_> {
         (at[r.start], at[r.end - 1] + 1)
     }
 
-    /// 자리의 글을 문서에서 잘라 낸다. 빈칸은 고르고 숨은 글자는 뺀다.
+    /// 자리의 글을 문서에서 잘라 낸다. 겹친 빈칸은 하나로 하고 숨은 글자는 뺀다. 탭과 줄 나눔은 그대로 둔다: 화면이 이 글로 문서에서 다시 찾는데,
+    /// 찾기는 빈칸만 넘긴다.
     fn cut(&self, p: &Place) -> Quote {
         let para = &self.digest.paras[p.0];
         let (a, b) = self.offsets(p);
         let raw: String = para.text.chars().skip(a).take(b - a).collect();
-        let text = tidy(&shown(&raw));
+        let mut text = String::with_capacity(raw.len());
+        for c in shown(&raw).chars() {
+            let blank = !matches!(c, '\t' | '\n') && (c.is_whitespace() || c.is_control());
+            if !blank {
+                text.push(c);
+            } else if !text.ends_with(' ') {
+                text.push(' ');
+            }
+        }
         Quote { start: para.at.pos(a as u32), end: para.at.pos(b as u32), text }
     }
 
