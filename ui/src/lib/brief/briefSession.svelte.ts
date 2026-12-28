@@ -14,6 +14,8 @@ export interface BriefHost {
   say(text: string, ms?: number): void;
   /** 밀린 입력이 핵심부에 닿을 때까지 기다린다. */
   settle(docId: DocId): Promise<void>;
+  /** 핵심부에 아직 닿지 않았거나 답이 오지 않은 편집이 있는가. */
+  pending(docId: DocId): boolean;
   /** 그 네모가 보이게 스크롤한다. */
   reveal(rects: SelRect[]): void;
   /** 커서를 그 자리에 둔다. 보기만 되는 문서면 아무 일도 없다. */
@@ -36,6 +38,10 @@ export class BriefSession {
   private gen = 0;
   private looked = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** 문서가 바뀌었는데 아직 다시 읽지 못했다: 목록의 자리가 옛것이다. */
+  private stale = false;
+  private changes = 0;
+  private going = false;
 
   constructor(
     private backend: BriefBackend,
@@ -63,6 +69,8 @@ export class BriefSession {
     this.looked++;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.stale = false;
+    this.going = false;
     this.shown = null;
     this.docId = null;
     this.at = 0;
@@ -77,12 +85,47 @@ export class BriefSession {
     void this.look(true);
   }
 
-  /** 지금 기한의 자리에 커서를 두고 닫는다. */
-  go(): boolean {
+  /**
+   * 지금 기한의 자리에 커서를 두고 닫는다. 목록이 옛것이면 먼저 다시 읽느라 뒤에 답한다.
+   * 참이면 닫았다(카드는 초점을 돌려준다).
+   */
+  go(): boolean | Promise<boolean> {
     const due = this.current;
-    if (!due) return false;
+    if (!due || this.going || this.docId === null) return false;
+    if (this.stale || this.host.pending(this.docId)) return this.goFresh(this.docId, due);
     this.close();
     this.host.caretAt(due.start);
+    return true;
+  }
+
+  /** 밀린 편집이 닿기를 기다려 다시 읽고, 같은 기한(날짜 글과 둘째 줄, 차례가 가장 가까운 것)의 새 자리로 간다. */
+  private async goFresh(docId: DocId, due: DocDue): Promise<boolean> {
+    const my = this.gen;
+    const was = this.at;
+    this.going = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    await this.host.settle(docId);
+    if (my !== this.gen) return false;
+    const read = await this.read();
+    if (my !== this.gen) return false;
+    this.going = false;
+    if (!read) return false;
+    const near = read.dues
+      .map((d, i) => ({ d, i }))
+      .filter(({ d }) => d.text === due.text && d.label === due.label)
+      .sort((a, b) => Math.abs(a.i - was) - Math.abs(b.i - was))[0];
+    if (near) {
+      this.close();
+      this.host.caretAt(near.d.start);
+      return true;
+    }
+    // 그 기한이 없어졌다: 다른 자리로 데려가지 않고 새 목록을 보인다.
+    if (this.shown) {
+      void this.look(true);
+      return false;
+    }
+    this.close();
     return true;
   }
 
@@ -91,6 +134,8 @@ export class BriefSession {
     if (!this.shown || docId !== this.docId || revision === this.shown.revision) return;
     this.rects = [];
     this.looked++;
+    this.stale = true;
+    this.changes++;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -106,9 +151,12 @@ export class BriefSession {
   private async read(): Promise<DocDues | null> {
     const my = this.gen;
     if (this.docId === null) return null;
+    const changes = this.changes;
     try {
       const d = await this.backend.docDues(this.docId);
       if (my !== this.gen) return null;
+      // 묻는 동안 또 바뀌었으면 여전히 옛것이다.
+      if (changes === this.changes) this.stale = false;
       this.shown = d.dues.length > 0 ? d : null;
       this.at = Math.min(this.at, Math.max(0, d.dues.length - 1));
       return d;

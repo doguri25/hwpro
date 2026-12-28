@@ -1,6 +1,6 @@
 // 받은 공문의 기한(`/공문`)의 화면 글.
 const num = (n: number) => n.toLocaleString('en-US');
-const UNSEEN = '글상자, 머리말, 각주의 글은 살피지 않았습니다.';
+const UNSEEN = '본문과 표 밖의 글(글상자, 머리말, 각주, 캡션 등)은 살피지 않았습니다.';
 
 export const BRIEF_TEXT = {
   commandName: '공문',

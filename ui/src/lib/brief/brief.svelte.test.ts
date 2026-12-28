@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import { briefItem, parseCommand } from '../chrome/commands';
+import { cardMarks } from '../features/cardMarks';
 import FeatureLayer from '../features/FeatureLayer.svelte';
 import type { DocDue, SelRect, TextPos } from '../protocol';
 import { BriefSession } from './briefSession.svelte';
@@ -27,13 +28,15 @@ function setup(dues: DocDue[] = DUES, outside = 0) {
   const said: string[] = [];
   const revealed: SelRect[][] = [];
   const carets: TextPos[] = [];
+  const work = { pending: false, settled: 0 };
   const session = new BriefSession(backend, {
     say: (m) => said.push(m),
-    settle: async () => {},
+    settle: async () => { work.settled++; work.pending = false; },
+    pending: () => work.pending,
     reveal: (r) => revealed.push(r),
     caretAt: (p) => carets.push(p),
   });
-  return { backend, docId, session, said, revealed, carets };
+  return { backend, docId, session, said, revealed, carets, work };
 }
 
 const asked = (b: FakeBackend) => b.calls.filter((c) => c.name === 'doc_dues').length;
@@ -95,6 +98,52 @@ describe('기한 세션', () => {
   });
 });
 
+describe('고친 직후에 가기', () => {
+  const moved = [due('12. 3.', 1, '새 줄'), due('12. 5.', 3, '12. 5.까지 제출'), due('12. 7. ~ 12. 9.', 5, '신청 기간', true)];
+
+  test('다시 읽기 전이면 먼저 읽고, 같은 기한의 새 자리로 간다. 둘째 누름은 듣지 않는다', async () => {
+    const { backend, docId, session, carets } = setup();
+    await session.open(docId);
+    backend.setDues(docId, moved);
+    session.docChanged(docId, 1);
+    const first = session.go();
+    expect(session.go()).toBe(false);
+    expect(carets).toEqual([]);
+    expect(await first).toBe(true);
+    expect([carets, session.shown]).toEqual([[at(3, 0)], null]);
+    expect(asked(backend)).toBe(2);
+  });
+
+  test('편집의 답이 아직이면 그것을 기다린다', async () => {
+    const { backend, docId, session, carets, work } = setup();
+    await session.open(docId);
+    backend.setDues(docId, moved);
+    work.pending = true;
+    expect(await session.go()).toBe(true);
+    expect([carets, work.settled]).toEqual([[at(3, 0)], 2]);
+  });
+
+  test('그 기한이 없어졌으면 닫지 않고 새 목록을 보인다', async () => {
+    const { backend, docId, session, carets, revealed } = setup();
+    await session.open(docId);
+    await vi.waitFor(() => expect(revealed).toHaveLength(1));
+    backend.setDues(docId, [due('12. 7. ~ 12. 9.', 2, '신청 기간', true)]);
+    session.docChanged(docId, 1);
+    expect(await session.go()).toBe(false);
+    expect([carets, session.current?.text]).toEqual([[], '12. 7. ~ 12. 9.']);
+    await vi.waitFor(() => expect(revealed).toHaveLength(2));
+  });
+});
+
+test('종이에 칠하는 것은 앞에 뜬 카드의 것뿐이다', () => {
+  const rect = { page: 0, x: 0, y: 0, width: 1, height: 1 };
+  const card = (shown: boolean, rects: SelRect[], docId = 'd') => ({ shown: shown ? {} : null, docId, rects });
+  expect(cardMarks([card(true, []), card(true, [rect])], 'd')).toEqual([]);
+  expect(cardMarks([card(false, []), card(true, [rect])], 'd')).toEqual([[rect]]);
+  expect(cardMarks([card(true, [rect], 'other'), card(true, [rect])], 'd')).toEqual([[rect]]);
+  expect(cardMarks([card(false, []), card(false, [])], 'd')).toEqual([]);
+});
+
 describe('기한 카드', () => {
   async function card(dues = DUES, outside = 0) {
     const t = setup(dues, outside);
@@ -124,6 +173,10 @@ describe('기한 카드', () => {
       ['12. 7. ~ 12. 9.', '신청 기간'],
     ]);
     expect(section()!.textContent).toContain(BRIEF_TEXT.unseen);
+    // 낭독기: 살피지 않았다는 말이 목록의 설명이다.
+    const list = section()!.querySelector('ul')!;
+    expect(list.getAttribute('aria-describedby')).toBe('brief-unseen');
+    expect(section()!.querySelector('#brief-unseen')!.textContent).toBe(BRIEF_TEXT.unseen);
     expect(document.activeElement).toBe(section()!.querySelector('ul'));
     key('ArrowDown');
     expect(session.at).toBe(1);
@@ -133,6 +186,11 @@ describe('기한 카드', () => {
     key('Enter');
     expect([carets, section()]).toEqual([[at(0, 0)], null]);
     expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  test('덧붙일 말이 없으면 목록에 설명이 없다', async () => {
+    const { section } = await card();
+    expect(section()!.querySelector('ul')!.hasAttribute('aria-describedby')).toBe(false);
   });
 
   test('한글을 짓는 중의 Enter와 이어 눌린 Enter는 듣지 않는다. Esc는 닫는다', async () => {
@@ -156,6 +214,10 @@ describe('기한 카드', () => {
     void unmount(layer);
     target.remove();
   });
+});
+
+test('살피지 않았다는 말은 본문과 표 밖의 글을 말한다', () => {
+  expect(BRIEF_TEXT.unseen).toBe('본문과 표 밖의 글(글상자, 머리말, 각주, 캡션 등)은 살피지 않았습니다.');
 });
 
 test('`/공문`은 막대의 기능 명령이고 목록 줄은 늘 켜져 있다', () => {

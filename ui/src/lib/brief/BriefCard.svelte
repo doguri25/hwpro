@@ -29,8 +29,14 @@
     list?.querySelector(`#due-${session.at}`)?.scrollIntoView?.({ block: 'nearest' });
   });
 
+  // 살피지 않은 글과 잘린 목록은 낭독기에도 들려야 한다.
+  const notes = $derived([total > dues.length && 'brief-capped', outside > 0 && 'brief-unseen'].filter(Boolean).join(' '));
+
   function go() {
-    if (session.go()) onclose();
+    const done = onclose;
+    const went = session.go();
+    if (went === true) done();
+    else if (went) void went.then((closed) => closed && done());
   }
 
   function onkeydown(e: KeyboardEvent) {
@@ -50,7 +56,7 @@
 <section class="card glass" aria-label={BRIEF_TEXT.title(total)} tabindex="-1" {onkeydown} data-testid="brief-card">
   <h2>{BRIEF_TEXT.title(total)}</h2>
   <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
-  <ul bind:this={list} role="listbox" tabindex="0" aria-label={BRIEF_TEXT.title(total)} aria-activedescendant="due-{session.at}">
+  <ul bind:this={list} role="listbox" tabindex="0" aria-label={BRIEF_TEXT.title(total)} aria-activedescendant="due-{session.at}" aria-describedby={notes || undefined}>
     {#each dues as d, i (i)}
       <!-- 글쇠는 목록이 받는다. -->
       <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -60,8 +66,8 @@
       </li>
     {/each}
   </ul>
-  {#if total > dues.length}<p class="note">{BRIEF_TEXT.capped(dues.length)}</p>{/if}
-  {#if outside > 0}<p class="note">{BRIEF_TEXT.unseen}</p>{/if}
+  {#if total > dues.length}<p class="note" id="brief-capped">{BRIEF_TEXT.capped(dues.length)}</p>{/if}
+  {#if outside > 0}<p class="note" id="brief-unseen">{BRIEF_TEXT.unseen}</p>{/if}
   <p class="note">{BRIEF_TEXT.help}</p>
 </section>
 

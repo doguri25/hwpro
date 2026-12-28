@@ -23,7 +23,7 @@ test('/공문: 기한을 목록으로 보고 Enter로 그 문단에 커서를 �
   await expect(card).toBeVisible();
   await expect(card.locator('strong')).toHaveText(['2026. 12. 5.(토) 18:00', '12. 1.(화) ~ 12. 9.(수)', '12월 11일']);
   await expect(card.getByRole('option').nth(2)).toContainText('제출 기한');
-  await expect(card).toContainText('글상자, 머리말, 각주의 글은 살피지 않았습니다.');
+  await expect(card).toContainText('본문과 표 밖의 글(글상자, 머리말, 각주, 캡션 등)은 살피지 않았습니다.');
   await expect(page.locator('.canvas .ai-mark').first()).toBeAttached();
   await shot(page, `brief-${theme}`);
   // 보기만 하고 닫으면 파일은 그대로다.
