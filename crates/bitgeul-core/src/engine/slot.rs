@@ -16,7 +16,7 @@ use super::edit::{self, positions_of, rhwp_err, Applied, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
 use super::seam::{self, Seam};
-use super::{far_ends, gap, look, note_make, para_at, swap, zone_edit};
+use super::{far_ends, gap, look, note_make, para_at, pens, swap, zone_edit};
 use crate::preserve::slot_bit;
 use crate::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 
@@ -136,8 +136,13 @@ pub(crate) fn typed(
     put: impl FnOnce(&mut DocumentCore) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     let put = |core: &mut DocumentCore| {
-        // 누름틀이 있는 문단에서는 걸친 필드의 끝이 두 번 밀린다.
-        if far_ends::once(core, at, text, put)? { swap::reflow(core, at) } else { Ok(()) }
+        let was = Some(para_at(core, at)?).filter(|p| !text.is_empty() && !p.markpen_marks.is_empty()).cloned();
+        // 누름틀이 있는 문단에서는 걸친 필드의 끝이 두 번 밀리고, 형광펜은 덜 밀린다.
+        let mut moved = far_ends::once(core, at, text, put)?;
+        if let Some(was) = was {
+            moved |= pens::beside(&was, look::paragraph_mut(core, at)?, at.offset as usize, text);
+        }
+        if moved { swap::reflow(core, at) } else { Ok(()) }
     };
     if text.is_empty() || !reaches(core, at) {
         return put(core);

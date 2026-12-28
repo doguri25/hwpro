@@ -88,13 +88,13 @@ fn take(core: &mut DocumentCore, old: &Composition) -> Result<(), EngineError> {
     }
     let (at, len) = (&old.at, old.len);
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
-    if at.cell.is_empty() {
-        erase::delete(core, at, len, Spread::Allow).map_err(rhwp_err("조합 지우기"))?;
-    } else {
-        core.delete_text_in_cell_by_path(s, p, &cell_path(at), o, len as usize)
-            .map(drop)
-            .map_err(rhwp_err("조합 칸 지우기"))?;
-    }
+    erase::taking_back(core, at, len, |core| {
+        if at.cell.is_empty() {
+            erase::delete(core, at, len, Spread::Allow).map_err(rhwp_err("조합 지우기"))
+        } else {
+            core.delete_text_in_cell_by_path(s, p, &cell_path(at), o, len as usize).map(drop).map_err(rhwp_err("조합 칸 지우기"))
+        }
+    })?;
     if let Some(runs) = &old.runs {
         brush::para_mut(core, at)?.char_shapes.clone_from(runs);
     }

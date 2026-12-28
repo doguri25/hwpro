@@ -7,12 +7,13 @@
 //! rhwp는 뒤 문단에 위아래 간격 따위가 있어 줄을 이어 짤 수 없을 때도 거절한다. 그때 다시 잰 줄은 본문 폭 전체라 남은 글이 개체와 겹친다.
 //! 그래서 글이 있는 이웃 문단의 줄은 건드리지 않고, 고친 문단의 글이 개체 밑으로 퍼지면 새 고침은 거절한다([`Spread`]).
 
-use rhwp::model::control::Control;
+use rhwp::model::control::{Control, FieldType};
 use rhwp::model::paragraph::{LineSeg, Paragraph};
 use rhwp::model::shape::TextWrap;
 use rhwp::{DocumentCore, HwpError};
 
 use super::memo::is_memo;
+use super::{look, para_at};
 use crate::protocol::TextPos;
 
 /// 고친 문단에 남은 글이 개체와 겹치게 퍼질 때.
@@ -30,6 +31,30 @@ pub(crate) fn delete(core: &mut DocumentCore, at: &TextPos, n: u32, spread: Spre
     core.delete_text_native(s, p, from, n).map(drop).or_else(|refused| {
         by_hand(core, at, n, spread, |q| q.delete_text_at_removing_owned_controls(from, n)).then_some(()).ok_or(refused)
     })
+}
+
+/// 넣은 글(`at`부터 `n`글자)을 도로 지우는 `run`. 그동안 바로 그 글만 걸린 메모는 메모가 아닌 필드로 둔다: rhwp의 지우기는 걸린 글이 없어진 메모를
+/// 함께 지우는데, 그 메모는 글을 넣기 전부터 걸린 글이 없었다(채우지 않은 누름틀이나 그림만 감싼 메모).
+pub(super) fn taking_back<T>(core: &mut DocumentCore, at: &TextPos, n: u32, run: impl FnOnce(&mut DocumentCore) -> T) -> T {
+    let typed = (at.offset as usize, (at.offset + n) as usize);
+    let bare = |p: &Paragraph| -> Vec<usize> {
+        let memo = |c: usize| matches!(p.controls.get(c), Some(Control::Field(f)) if is_memo(f));
+        p.field_ranges.iter().filter(|r| (r.start_char_idx, r.end_char_idx) == typed && memo(r.control_idx)).map(|r| r.control_idx).collect()
+    };
+    let bare = para_at(core, at).map(bare).unwrap_or_default();
+    let mut kept = Vec::new();
+    for c in bare {
+        if let Ok(Some(Control::Field(f))) = look::paragraph_mut(core, at).map(|p| p.controls.get_mut(c)) {
+            kept.push((c, std::mem::replace(&mut f.field_type, FieldType::Bookmark), std::mem::take(&mut f.command)));
+        }
+    }
+    let done = run(core);
+    for (c, kind, command) in kept {
+        if let Ok(Some(Control::Field(f))) = look::paragraph_mut(core, at).map(|p| p.controls.get_mut(c)) {
+            (f.field_type, f.command) = (kind, command);
+        }
+    }
+    done
 }
 
 /// 본문 `at`부터 `n`글자를 `text`로 바꾼다. 새 글은 옛 글의 글자 모양을 잇는다.
