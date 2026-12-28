@@ -4,10 +4,13 @@
 //! (표시 두 글자와 색 이름)까지 글자로 센다. 그래서 한 쌍 뒤의 필드는 11글자 뒤로 읽힌다. 그대로 고치면 필드의 끝이 시작보다 앞에
 //! 적히거나 엉뚱한 글이 링크에 든다. 표지 자신의 자리(`MarkpenMark`)는 맞게 읽으므로 그것으로 되돌릴 수 있다.
 //!
+//! 자리가 밀린 동안 rhwp가 하지 못한 일이 하나 있다: 채우지 않은 누름틀의 안내문을 글에서 걷고 `guide_residue`에 두는 것. 그것도 이어서
+//! 한다([`blank_guides`]).
+//!
 //! 문서를 여는 길 하나(`verify::open_core`)에서만 부른다. rhwp가 스스로 고치면 두 번 당기므로 그때는 걷는다
 //! (`tests/pen_fields.rs`의 `rhwp_alone_still_reads_them_too_far`가 알린다). hwp는 바르게 읽는다.
 
-use rhwp::model::control::Control;
+use rhwp::model::control::{Control, GuideResidue};
 use rhwp::model::document::Document;
 use rhwp::model::paragraph::{MarkpenMark, Paragraph};
 use rhwp::model::shape::{Caption, DrawingObjAttr, ShapeObject};
@@ -16,10 +19,15 @@ use rhwp::model::shape::{Caption, DrawingObjAttr, ShapeObject};
 /// 조판해야 한다).
 pub(super) fn unpen(doc: &mut Document) -> bool {
     let mut moved = false;
-    let mut visit = |p: &mut Paragraph| moved |= settle(p);
     for s in &mut doc.sections {
-        list(&mut s.paragraphs, &mut visit);
-        s.section_def.master_pages.iter_mut().for_each(|m| list(&mut m.paragraphs, &mut visit));
+        list(&mut s.paragraphs, &mut |p| {
+            if settle(p) {
+                moved = true;
+                blank_guides(p);
+            }
+        });
+        // rhwp는 구역이 따로 든 바탕쪽의 안내문은 걷지 않는다.
+        s.section_def.master_pages.iter_mut().for_each(|m| list(&mut m.paragraphs, &mut |p| moved |= settle(p)));
     }
     moved
 }
@@ -66,6 +74,79 @@ fn written_at(marks: &[MarkpenMark], at: usize) -> Option<usize> {
 /// rhwp의 읽기 속에서 표지 하나가 차지하는 글자 수(`MARKPEN_BEGIN_PART_PREFIX`와 색, `MARKPEN_END_PART`).
 fn part_len(m: &MarkpenMark) -> usize {
     2 + m.color.as_ref().map_or(0, |c| c.chars().count())
+}
+
+// ---- 안내문 ----
+
+/// 채우지 않은 누름틀의 안내문을 글에서 걷는다. rhwp가 열 때 하는 일(`initial_fields.rs`의 `process_para`)을 옮겨 적은 것이고, 자리를
+/// 바로잡은 문단에서만 부른다. 걷은 글과 그 글자 모양은 `guide_residue`에 남아 저장할 때 제자리에 다시 적힌다.
+///
+/// rhwp와 다른 것은 둘이다. 뒤에 있는 형광펜 표지와 그 밖의 표지도 함께 당긴다(rhwp는 필드의 자리만 당겨, 표지는 뒤로 밀린다). 안내문에
+/// 다른 것이 섞였으면(칠한 형광펜, 탭, 개체, 다른 필드의 시작이나 끝) 걷지 않는다: 걷은 뒤에는 그것을 적을 자리가 없어 문단이 받은 것과
+/// 달라진다. 그런 안내문은 글로 보이지만 자리가 바르고 저장된다.
+fn blank_guides(p: &mut Paragraph) {
+    let chars: Vec<char> = p.text.chars().collect();
+    if p.char_offsets.len() != chars.len() || p.markpen_marks.iter().any(|m| m.utf16_pos.is_none()) {
+        return;
+    }
+    let found: Vec<(usize, usize, usize)> = p
+        .field_ranges
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let Some(Control::Field(f)) = p.controls.get(r.control_idx) else { return None };
+            let guide = f.guide_text().filter(|_| !f.is_dirty())?;
+            let text: String = chars.get(r.start_char_idx..r.end_char_idx)?.iter().collect();
+            (!text.is_empty() && (text == guide || text.trim_end() == guide)).then_some((i, r.start_char_idx, r.end_char_idx))
+        })
+        .collect();
+    // 뒤에서부터 걷으면 앞의 자리는 그대로다.
+    for (i, start, end) in found.into_iter().rev() {
+        if end > p.text.chars().count() {
+            continue;
+        }
+        let from = p.char_offsets[start];
+        let to = p.char_offsets[end - 1] + chars[end - 1].len_utf16() as u32;
+        let (count, width) = (end - start, to - from);
+        let painted = p.markpen_marks.iter().any(|m| m.utf16_pos.is_some_and(|at| (from..=to).contains(&at)));
+        let marks = p.field_ranges.iter().flat_map(|r| [r.start_char_idx, r.end_char_idx]);
+        let mut marks = marks.chain(p.orphan_field_ends.iter().map(|e| e.char_idx)).chain(p.title_marks.iter().map(|t| t.char_idx));
+        // 글자가 빈 데 없이 이어지지 않으면(탭은 8칸이다) 다른 것이 섞였다.
+        let mixed = width as usize != chars[start..end].iter().map(|c| c.len_utf16()).sum::<usize>() || chars[start..end].contains(&'\t');
+        if painted || mixed || marks.any(|x| start < x && x < end) {
+            continue;
+        }
+        let shape = p.char_shapes.iter().rev().find(|c| c.start_pos <= from).map_or(0, |c| c.char_shape_id);
+        let Some(Control::Field(f)) = p.controls.get_mut(p.field_ranges[i].control_idx) else { continue };
+        f.guide_residue = Some(GuideResidue { text: chars[start..end].iter().collect(), char_shape_id: shape });
+        p.text = p.text.chars().take(start).chain(p.text.chars().skip(end)).collect();
+        p.char_offsets.drain(start..end);
+        p.char_offsets[start..].iter_mut().for_each(|x| *x -= width);
+        p.char_count = p.char_count.saturating_sub(width);
+        for c in &mut p.char_shapes {
+            // 안내문 안에서 시작하던 모양은 걷은 자리에 글 없이 남는다.
+            c.start_pos = if c.start_pos >= to { c.start_pos - width } else { c.start_pos.min(from) };
+        }
+        p.field_ranges[i].end_char_idx = start;
+        let back = |x: &mut usize| *x -= if *x >= end { count } else { 0 };
+        for r in p.field_ranges.iter_mut().enumerate().filter(|(k, _)| *k != i).map(|x| x.1) {
+            back(&mut r.start_char_idx);
+            back(&mut r.end_char_idx);
+        }
+        p.orphan_field_ends.iter_mut().for_each(|e| back(&mut e.char_idx));
+        p.title_marks.iter_mut().for_each(|t| back(&mut t.char_idx));
+        for m in p.markpen_marks.iter_mut().filter(|m| m.utf16_pos > Some(to)) {
+            back(&mut m.char_idx);
+            m.utf16_pos = m.utf16_pos.map(|x| x - width);
+        }
+        for spaces in [Some(&mut p.literal_figure_spaces), p.nb_space_control_indices.as_mut()].into_iter().flatten() {
+            spaces.retain(|x| !(start..end).contains(x));
+            spaces.iter_mut().for_each(back);
+        }
+        if p.nb_space_control_indices.as_ref().is_some_and(Vec::is_empty) {
+            p.control_mask &= !(1 << 0x1E);
+        }
+    }
 }
 
 // ---- 모든 문단 ----
@@ -136,12 +217,12 @@ fn caption(c: &mut Option<Caption>, visit: &mut impl FnMut(&mut Paragraph)) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rhwp::model::control::{Field, GuideResidue, HiddenComment};
+    use rhwp::model::control::{Field, FieldType, HiddenComment};
     use rhwp::model::document::Section;
     use rhwp::model::footnote::{Endnote, Footnote};
     use rhwp::model::header_footer::{Footer, Header, MasterPage};
     use rhwp::model::image::Picture;
-    use rhwp::model::paragraph::{FieldRange, OrphanFieldEnd};
+    use rhwp::model::paragraph::{CharShapeRef, FieldRange, OrphanFieldEnd, TitleMark};
     use rhwp::model::shape::{GroupShape, RectangleShape, TextBox};
     use rhwp::model::table::{Cell, Table};
 
@@ -229,6 +310,71 @@ mod tests {
         let all = format!("{:?}", doc.sections);
         let (total, moved) = (all.matches("start_char_idx: ").count(), all.matches("start_char_idx: 2, end_char_idx: 4").count());
         assert_eq!((total, moved), (17, 17));
+    }
+
+    /// "가안내나": 글자 1~3이 안내문("안내")인 누름틀. 표지는 앞에 형광펜 하나, 뒤에 형광펜의 끝.
+    fn guided() -> Paragraph {
+        let slot = Field { field_type: FieldType::ClickHere, command: Field::build_clickhere_command("안내", ""), ..Default::default() };
+        assert_eq!(slot.guide_text(), Some("안내"));
+        Paragraph {
+            text: "가안내나".into(),
+            char_offsets: vec![0, 9, 10, 19],
+            char_count: 21,
+            char_shapes: [(0, 1), (9, 2), (10, 3), (19, 4)].map(|(start_pos, char_shape_id)| CharShapeRef { start_pos, char_shape_id }).to_vec(),
+            markpen_marks: [(0, 0, Some("#FFFF00")), (4, 20, None)]
+                .map(|(char_idx, at, color)| MarkpenMark { utf16_pos: Some(at), ..mark(char_idx, color) })
+                .to_vec(),
+            field_ranges: vec![FieldRange { start_char_idx: 1, end_char_idx: 3, ..Default::default() }],
+            controls: vec![Control::Field(slot)],
+            ..Paragraph::default()
+        }
+    }
+
+    fn residue(p: &Paragraph) -> Option<GuideResidue> {
+        let Control::Field(f) = &p.controls[0] else { panic!("필드") };
+        f.guide_residue.clone()
+    }
+
+    #[test]
+    fn a_guide_is_taken_out_with_everything_after_it() {
+        let mut p = guided();
+        p.orphan_field_ends = vec![OrphanFieldEnd { char_idx: 4, ..Default::default() }];
+        p.title_marks = vec![TitleMark { char_idx: 3, ignore: false }];
+        p.literal_figure_spaces = vec![0, 2, 3];
+        p.nb_space_control_indices = Some(vec![1]);
+        p.control_mask = 1 << 0x1E | 1;
+        blank_guides(&mut p);
+        assert_eq!((p.text.as_str(), p.char_offsets.as_slice(), p.char_count), ("가나", [0, 17].as_slice(), 19));
+        assert_eq!(p.char_shapes.iter().map(|c| (c.start_pos, c.char_shape_id)).collect::<Vec<_>>(), [(0, 1), (9, 2), (9, 3), (17, 4)]);
+        assert_eq!(p.markpen_marks.iter().map(|m| (m.char_idx, m.utf16_pos)).collect::<Vec<_>>(), [(0, Some(0)), (2, Some(18))]);
+        assert_eq!((p.field_ranges[0].start_char_idx, p.field_ranges[0].end_char_idx), (1, 1));
+        assert_eq!((p.orphan_field_ends[0].char_idx, p.title_marks[0].char_idx), (2, 1));
+        assert_eq!((p.literal_figure_spaces.as_slice(), p.nb_space_control_indices.as_deref(), p.control_mask), ([0, 1].as_slice(), Some([].as_slice()), 1));
+        assert_eq!(residue(&p), Some(GuideResidue { text: "안내".into(), char_shape_id: 2 }));
+    }
+
+    #[test]
+    fn a_guide_mixed_with_other_things_stays() {
+        for change in [
+            (|p| p.markpen_marks[0].utf16_pos = Some(9)) as fn(&mut Paragraph),
+            |p| p.markpen_marks[1].utf16_pos = Some(11),
+            |p| p.markpen_marks[1].utf16_pos = None,
+            |p| p.title_marks = vec![TitleMark { char_idx: 2, ignore: false }],
+            |p| p.orphan_field_ends = vec![OrphanFieldEnd { char_idx: 2, ..Default::default() }],
+            |p| p.field_ranges.push(FieldRange { start_char_idx: 0, end_char_idx: 2, control_idx: 9, ..Default::default() }),
+            |p| p.char_offsets = vec![0, 9, 18, 27],
+            |p| p.text = "가안나나".into(),
+            |p| {
+                let Control::Field(f) = &mut p.controls[0] else { panic!("필드") };
+                f.properties = 1 << 15;
+            },
+        ] {
+            let mut p = guided();
+            change(&mut p);
+            let was = format!("{p:?}");
+            blank_guides(&mut p);
+            assert_eq!(format!("{p:?}"), was);
+        }
     }
 
     /// 셈이 맞지 않거나, 안내문을 이미 걷었거나, 형광펜이나 필드가 없으면 그대로 둔다. 다른 문단으로 이어진 필드의 끝도 옮긴다.

@@ -7,9 +7,10 @@
 use std::io::{Cursor, Read, Write};
 
 use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::hwpx::top_units;
 use bitgeul_core::preserve::open_core;
 use bitgeul_core::protocol::{EditCmd, TextPos};
-use bitgeul_core::testkit::{memo_link_fixture, put_slot, slot_fixture, zone_link_fixture, SlotKind};
+use bitgeul_core::testkit::{form_fixture, memo_link_fixture, put_slot, slot_fixture, zone_link_fixture, SlotKind};
 use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -23,12 +24,16 @@ const REST: &str = "을 잇는 글월이 이만큼 더 있다";
 const PEN: &str = "낱말";
 const FROM: u32 = 7;
 const TO: u32 = 9;
+const GUIDE: &str = "값을 적으세요";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Link,
     Memo,
+    /// 값이 든 누름틀.
     Slot,
+    /// 채우지 않은 누름틀. 파일에는 "끝말" 대신 안내문 `GUIDE`가 글로 들어 있고, 열면 빈 틀이 된다.
+    Blank,
 }
 
 const KINDS: [Kind; 3] = [Kind::Link, Kind::Memo, Kind::Slot];
@@ -43,15 +48,17 @@ fn plain(kind: Kind, rest: bool) -> Vec<u8> {
     let mut doc = DocumentCore::new_empty();
     doc.create_blank_document_native().expect("빈 문서");
     // 누름틀은 값을 나중에 넣는다.
-    let body: String = text.chars().enumerate().filter(|(i, _)| kind != Kind::Slot || !(7..9).contains(i)).map(|(_, c)| c).collect();
+    let body: String = text.chars().enumerate().filter(|(i, _)| !matches!(kind, Kind::Slot | Kind::Blank) || !(7..9).contains(i)).map(|(_, c)| c).collect();
     doc.insert_text_native(0, 0, 0, &body).expect("글");
     doc.split_paragraph_native(0, 0, body.chars().count(), None).expect("나누기");
     doc.insert_text_native(0, 1, 0, "다음 문단").expect("글");
     match kind {
         Kind::Link => doc.insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 7, 9, "https://example.com").map(drop).expect("링크"),
         Kind::Memo => doc.insert_memo_at(0, 0, 7, 9, "홍길동", "확인").map(drop).expect("메모"),
-        Kind::Slot => put_slot(&mut doc, &at(0, 7), "값을 적으세요", "끝말"),
+        Kind::Slot => put_slot(&mut doc, &at(0, 7), GUIDE, "끝말"),
+        Kind::Blank => put_slot(&mut doc, &at(0, 7), GUIDE, GUIDE),
     }
+    let text = if kind == Kind::Blank { text.replace("끝말", GUIDE) } else { text };
     assert_eq!(doc.document().sections[0].paragraphs[0].text, text);
     doc.document_mut().sections[0].raw_stream = None;
     doc.refresh_section_native(0).expect("조판");
@@ -130,6 +137,32 @@ fn rhwp_alone_still_reads_them_too_far() {
     }
 }
 
+/// `cmds`를 하나씩 하고 저장한 문서의 모습. 저장본도 화면과 같고, 시작 표지가 끝 표지보다 앞이고, 되돌리면 받은 바이트여야 한다.
+fn edited(o: &[u8], cmds: &[EditCmd]) -> Result<Vec<(String, Vec<(usize, usize)>, Vec<usize>)>, String> {
+    let mut e = open(o);
+    for c in cmds {
+        if let Err(x) = e.apply(std::slice::from_ref(c), NOW) {
+            return Err(format!("고치기 {:?}", x.code));
+        }
+    }
+    let shown = shape(e.core_for_test());
+    let out = save(&mut e).map_err(|x| format!("저장 {x}"))?;
+    let saved = shape(&open_core(&out).expect("다시 열기"));
+    if saved != shown {
+        return Err(format!("저장본 {saved:?} 화면 {shown:?}"));
+    }
+    let x = section_xml(&out);
+    let (begin, end) = (x.find("<hp:fieldBegin"), x.find("<hp:fieldEnd"));
+    if begin.is_some() != end.is_some() || begin > end {
+        return Err(format!("표지의 차례 {begin:?} {end:?}"));
+    }
+    while e.undo(NOW).expect("되돌리기").is_some() {}
+    if save(&mut e)? != o {
+        return Err("되돌린 저장본이 받은 바이트와 다름".into());
+    }
+    Ok(shown)
+}
+
 /// 형광펜 뒤 문단 끝(또는 가운데)의 필드를 고친다. 형광펜이 없는 같은 문서와 답이 같고(되는 것과 안 되는 것, 글, 필드 자리), 저장본에서도
 /// 같으며, 시작 표지가 끝 표지보다 앞이고, 되돌리면 받은 바이트다.
 #[test]
@@ -155,35 +188,8 @@ fn edits_after_a_pen_end_like_edits_without_one() {
             let bare = plain(kind, rest);
             let pen = penned(&bare, PEN);
             for (what, cmds) in &cases {
-                // 비운 누름틀은 안내문으로 저장된다. 형광펜 뒤의 안내문은 다시 열 때 글로 남아 저장이 막힌다.
-                if kind == Kind::Slot && *what == "필드의 글 모두 지우기" {
-                    continue;
-                }
                 let what = format!("{kind:?} {} {what}", if rest { "가운데" } else { "끝" });
-                let run = |o: &[u8]| {
-                    let mut e = open(o);
-                    for c in cmds {
-                        if let Err(x) = e.apply(std::slice::from_ref(c), NOW) {
-                            return Err(format!("고치기 {:?}", x.code));
-                        }
-                    }
-                    let shown = shape(e.core_for_test());
-                    let out = save(&mut e).map_err(|x| format!("저장 {x}"))?;
-                    let saved = shape(&open_core(&out).expect("다시 열기"));
-                    if saved != shown {
-                        return Err(format!("저장본 {saved:?} 화면 {shown:?}"));
-                    }
-                    let x = section_xml(&out);
-                    let (begin, end) = (x.find("<hp:fieldBegin"), x.find("<hp:fieldEnd"));
-                    if begin.is_some() != end.is_some() || begin > end {
-                        return Err(format!("표지의 차례 {begin:?} {end:?}"));
-                    }
-                    while e.undo(NOW).expect("되돌리기").is_some() {}
-                    if save(&mut e)? != o {
-                        return Err("되돌린 저장본이 받은 바이트와 다름".into());
-                    }
-                    Ok(shown)
-                };
+                let run = |o: &[u8]| edited(o, cmds);
                 let (want, got) = (run(&bare), run(&pen));
                 if want != got {
                     bad.push(format!("{what}\n  형광펜 없이 {want:?}\n  형광펜 뒤 {got:?}"));
@@ -192,6 +198,121 @@ fn edits_after_a_pen_end_like_edits_without_one() {
         }
     }
     assert!(bad.is_empty(), "{}가지\n{}", bad.len(), bad.join("\n"));
+}
+
+/// 최상위 문단마다의 XML.
+fn units(b: &[u8]) -> Vec<String> {
+    let x = section_xml(b);
+    top_units(&x, "hp").expect("단위").into_iter().map(|r| x[r].to_string()).collect()
+}
+
+/// 문단 0의 필드들에 남은 안내문과 그 글자 모양.
+fn guides(core: &DocumentCore) -> Vec<Option<(String, u32)>> {
+    let fields = core.document().sections[0].paragraphs[0].controls.iter().filter_map(|c| if let Control::Field(f) = c { Some(f) } else { None });
+    fields.map(|f| f.guide_residue.as_ref().map(|g| (g.text.clone(), g.char_shape_id))).collect()
+}
+
+/// 채우지 않은 누름틀은 형광펜 뒤에서도 빈 틀로 열린다. 안내문은 파일에 있는 글이므로, 고치지 않고 저장하면 받은 바이트이고 다른 문단만
+/// 고쳐도 이 문단은 받은 바이트다.
+#[test]
+fn an_unfilled_slot_after_a_pen_opens_blank_and_keeps_its_guide() {
+    for rest in [false, true] {
+        let bare = plain(Kind::Blank, rest);
+        let o = penned(&bare, PEN);
+        let want = open_core(&bare).expect("열기");
+        assert_eq!(guides(&want).iter().flatten().map(|g| g.0.as_str()).collect::<Vec<_>>(), [GUIDE]);
+        let mut e = open(&o);
+        let got = e.core_for_test();
+        assert_eq!((shape(got), guides(got)), (shape(&want), guides(&want)));
+        assert_eq!(ranges(&got.document().sections[0].paragraphs[0]), [(FROM as usize, FROM as usize)]);
+        let slot = e.slot_from(None, None, false, true).expect("채울 곳").expect("빈 틀");
+        assert_eq!((slot.start.clone(), slot.filled), (at(0, FROM), false));
+        assert!(!e.pos_locked_for_test(&at(0, FROM)).expect("잠금"));
+        assert!(save(&mut e).expect("저장") == o);
+
+        e.apply(&[EditCmd::InsertText { at: at(1, 0), text: "고친 ".into() }], NOW).expect("고치기");
+        let out = save(&mut e).expect("저장");
+        assert_eq!(units(&out)[0], units(&o)[0]);
+        assert_ne!(units(&out)[1], units(&o)[1]);
+    }
+}
+
+/// 형광펜 뒤의 빈 누름틀을 채우고, 비우고, 곁을 고친다. 답은 형광펜이 없는 같은 문서와 같다.
+#[test]
+fn a_blank_slot_after_a_pen_is_filled_like_one_without() {
+    let text = |at: TextPos, text: &str| EditCmd::InsertText { at, text: text.into() };
+    let cut = |a, b| EditCmd::DeleteRange { from: at(0, a), to: at(0, b) };
+    let fill = || text(at(0, FROM), "홍길동");
+    let cases: Vec<(&str, Vec<EditCmd>)> = vec![
+        ("채우기", vec![fill()]),
+        ("채우고 더 치기", vec![fill(), text(at(0, FROM + 3), " 드림")]),
+        ("채우고 한 글자 지우기", vec![fill(), cut(FROM + 2, FROM + 3)]),
+        ("채우고 비우기", vec![fill(), cut(FROM, FROM + 3)]),
+        ("채우고 뒤에서 나누기", vec![fill(), EditCmd::SplitParagraph { at: at(0, FROM + 3) }]),
+        ("앞에 넣기", vec![text(at(0, 0), "앞 ")]),
+        ("형광펜 글 지우기", vec![cut(3, 5)]),
+        ("형광펜과 틀 사이에서 나누기", vec![EditCmd::SplitParagraph { at: at(0, 6) }]),
+        ("다음 문단 합치기", vec![EditCmd::JoinWithPrevious { at: at(1, 0) }]),
+        ("뒤 문단 고치기", vec![text(at(1, 0), "앞 ")]),
+    ];
+    let mut bad = Vec::new();
+    for rest in [false, true] {
+        let bare = plain(Kind::Blank, rest);
+        for (what, cmds) in &cases {
+            let (want, got) = (edited(&bare, cmds), edited(&penned(&bare, PEN), cmds));
+            if want != got || want.is_err() {
+                bad.push(format!("{} {what}\n  형광펜 없이 {want:?}\n  형광펜 뒤 {got:?}", if rest { "가운데" } else { "끝" }));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}가지\n{}", bad.len(), bad.join("\n"));
+}
+
+/// 안내문을 걷지 않는 자리: 안내문에 칠한 형광펜은 걷은 뒤 어디에 적을지 알 수 없으므로 글로 둔다. 자리는 바르고 받은 바이트로 저장된다.
+/// 형광펜이 이름표와 누름틀을 함께 덮으면 표지가 틀의 밖이라 걷는다.
+#[test]
+fn a_highlighted_guide_stays_as_text() {
+    let bare = plain(Kind::Blank, true);
+    let o = with_section(&bare, |x| x.replace(&format!("<hp:t>{GUIDE}</hp:t>"), &format!("<hp:t><hp:markpenBegin color=\"{COLOR}\"/>{GUIDE}<hp:markpenEnd/></hp:t>")));
+    let mut e = open(&o);
+    let n = GUIDE.chars().count();
+    assert_eq!(ranges(&e.core_for_test().document().sections[0].paragraphs[0]), [(FROM as usize, FROM as usize + n)]);
+    assert_eq!(guides(e.core_for_test()), [None]);
+    assert!(save(&mut e).expect("저장") == o);
+
+    let o = with_section(&bare, |x| {
+        let x = x.replace("칠한 낱말과 ", &format!("칠한 <hp:markpenBegin color=\"{COLOR}\"/>낱말과 "));
+        x.replace("을 잇는", "을<hp:markpenEnd/> 잇는")
+    });
+    let mut e = open(&o);
+    let want = open_core(&bare).expect("열기");
+    assert_eq!((shape(e.core_for_test()), guides(e.core_for_test())), (shape(&want), guides(&want)));
+    let marks = e.core_for_test().document().sections[0].paragraphs[0].markpen_marks.iter().map(|m| m.char_idx).collect::<Vec<_>>();
+    assert_eq!(marks, [3, FROM as usize + 1]);
+    assert!(save(&mut e).expect("저장") == o);
+    e.apply(&[EditCmd::InsertText { at: at(0, FROM), text: "홍길동".into() }], NOW).expect("채우기");
+    let x = section_xml(&save(&mut e).expect("저장"));
+    assert!(x.contains("을</hp:t><hp:t><hp:markpenEnd/></hp:t><hp:t> 잇는") || x.contains("을<hp:markpenEnd/> 잇는"), "{x}");
+}
+
+/// 형광펜보다 앞의 빈 누름틀은 rhwp가 안내문을 걷으며 형광펜의 자리를 두고 간다. 그 문단의 자리는 셈하지 않는다. 다시 적은 형광펜이 받은
+/// 것과 다른 자리에 놓이므로 문단은 전처럼 잠겨 있고, 다른 문단을 고쳐도 받은 바이트로 남는다.
+#[test]
+fn a_paragraph_whose_guide_was_taken_before_the_pen_stays_locked() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().expect("빈 문서");
+    doc.insert_text_native(0, 0, 0, "이름 과 칠한 낱말 뒤의 링크").expect("글");
+    doc.split_paragraph_native(0, 0, 16, None).expect("나누기");
+    doc.insert_text_native(0, 1, 0, "다음 문단").expect("글");
+    doc.insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 14, 16, "https://example.com").expect("링크");
+    put_slot(&mut doc, &at(0, 3), GUIDE, GUIDE);
+    let o = penned(&doc.export_hwpx_native().expect("내보내기"), PEN);
+    let mut e = open(&o);
+    for x in [0, 3, 8, 16] {
+        assert!(e.pos_locked_for_test(&at(0, x)).expect("잠금"), "{x}");
+    }
+    e.apply(&[EditCmd::InsertText { at: at(1, 0), text: "고친 ".into() }], NOW).expect("고치기");
+    assert_eq!(units(&save(&mut e).expect("저장"))[0], units(&o)[0]);
 }
 
 /// 필드 뒤에 글이 이어져도 문단이 열리고, 링크를 누르는 자리가 링크 글이다.
@@ -238,8 +359,8 @@ fn places_do_not_depend_on_the_pens_in_any_list() {
     fn places(core: &DocumentCore) -> Vec<String> {
         let all = format!("{:?}", core.document().sections);
         let mut out = Vec::new();
-        for key in ["field_ranges: [", "orphan_field_ends: ["] {
-            out.extend(all.split(key).skip(1).map(|x| format!("{key}{}", x.split(']').next().expect("끝"))));
+        for key in ["field_ranges: [", "orphan_field_ends: [", "guide_residue: ", "char_offsets: [", " char_count: "] {
+            out.extend(all.split(key).skip(1).map(|x| format!("{key}{}", x.split([']', '}', '\n']).next().expect("끝"))));
         }
         out
     }
@@ -251,12 +372,27 @@ fn places_do_not_depend_on_the_pens_in_any_list() {
         let mark = x[a..b].to_string();
         x.replace(&mark, "").replace("<hp:t>다음 문단</hp:t>", &format!("<hp:t>다음 </hp:t>{mark}<hp:t>문단</hp:t>"))
     });
-    let mut all: Vec<(String, Vec<u8>)> = vec![("메모와 링크".into(), memo_link_fixture(true)), ("영역".into(), zone_link_fixture(true).0), ("두 문단".into(), two)];
+    // 한 문단에 빈 틀 둘과 채운 틀 하나, 묶음 빈칸.
+    let many = {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().expect("빈 문서");
+        doc.insert_text_native(0, 0, 0, "이름 , 소속\u{A0} , 날짜  끝").expect("글");
+        for (offset, guide, value) in [(16, "날짜", "오늘"), (10, "소속을 적으세요", "소속을 적으세요"), (3, "이름", "이름")] {
+            put_slot(&mut doc, &at(0, offset), guide, value);
+        }
+        doc.export_hwpx_native().expect("내보내기")
+    };
+    let mut all: Vec<(String, Vec<u8>)> = vec![("메모와 링크".into(), memo_link_fixture(true)), ("영역".into(), zone_link_fixture(true).0), ("두 문단".into(), two), ("빈 양식".into(), form_fixture(true)), ("빈 틀 여럿".into(), many)];
     all.extend([SlotKind::Memo, SlotKind::Link, SlotKind::ClickHere].map(|k| (format!("{k:?}"), slot_fixture(true, k))));
     for (name, o) in &all {
         let want = places(&open_core(o).expect("열기"));
         assert!(want.iter().any(|x| x.contains("char_idx")), "{name}");
-        for (before, inside, after) in [(1, 0, 0), (0, 1, 0), (1, 1, 1), (3, 2, 0), (0, 0, 2)] {
+        for (before, inside, after) in [(1, 0, 0), (0, 1, 0), (1, 1, 1), (3, 2, 0), (0, 0, 2), (2, 0, 1)] {
+            // 안내문에 칠한 형광펜은 `a_highlighted_guide_stays_as_text`가, 형광펜보다 앞의 안내문은
+            // `a_paragraph_whose_guide_was_taken_before_the_pen_stays_locked`가 본다.
+            if name.starts_with("빈 ") && (inside > 0 || before == 0) {
+                continue;
+            }
             let o = with_section(o, |x| {
                 let mut out = String::new();
                 for part in x.split_inclusive("</hp:ctrl>") {
