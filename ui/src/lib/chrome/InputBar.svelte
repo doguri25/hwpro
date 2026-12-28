@@ -74,8 +74,8 @@
     onstep?: (dir: 1 | -1) => void;
     /** Esc. */
     onescape?: () => void;
-    /** 빈 막대의 Enter. */
-    onblank?: () => void;
+    /** 빈 막대의 Enter. `at`: 글쇠나 단추를 누른 때. */
+    onblank?: (at: number) => void;
     /** 막대보다 먼저 글쇠를 듣는 것(제안 카드). 받았으면 true. */
     aside?: (e: KeyboardEvent) => boolean;
     /** 명령 방식에서 목록에 보일 항목(걸러 내기는 막대 글로 목록이 한다). */
@@ -155,7 +155,7 @@
 
   function submit(at: number) {
     const raw = value;
-    if (!raw.trim()) return onblank?.();
+    if (!raw.trim()) return onblank?.(at);
     onsubmit?.({ mode, text: stripPrefix(raw, mode), raw, at });
   }
   function look() {

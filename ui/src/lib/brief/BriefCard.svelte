@@ -49,7 +49,7 @@
   const said = $derived(
     brief
       ? [
-          brief.asks.length === 0 ? BRIEF_TEXT.nothing : BRIEF_TEXT.written,
+          BRIEF_TEXT.written(brief.asks.length, !!brief.gist),
           sure === 0 ? BRIEF_TEXT.none : '',
           brief.more > 0 ? BRIEF_TEXT.more(brief.more) : '',
           session.changed ? BRIEF_TEXT.changed : '',
@@ -123,7 +123,7 @@
       <strong>{r.ask.what}</strong>
       <p class="text">{BRIEF_TEXT.ungrounded}</p>
     {:else if r.ask.due}
-      {@render due(r.ask.due, r.ask.due.label || r.ask.quote?.text, [r.ask], r.ask.ruled ? '' : BRIEF_TEXT.picked)}
+      {@render due(r.ask.due, r.ask.due.label || r.ask.quote?.text, [r.ask], !r.ask.ruled ? BRIEF_TEXT.picked : session.changed ? BRIEF_TEXT.before : '')}
     {:else}
       <strong>{r.ask.what}</strong>
       <p class="text">{r.ask.quote?.text}</p>
@@ -137,7 +137,7 @@
 <section class="card glass" aria-label={title} tabindex="-1" {onkeydown} data-testid="brief-card">
   <h2>{title}</h2>
   {#if about}<p class="about">{about}</p>{/if}
-  {#if brief?.gist}<p class="gist">{brief.gist}</p>{/if}
+  {#if brief?.gist}<p class="gist"><b>{BRIEF_TEXT.gist}</b> {brief.gist}</p>{/if}
   <!-- svelte-ignore a11y_no_noninteractive_element_to_interactive_role -->
   <ul bind:this={list} role="listbox" tabindex="0" aria-label={title} aria-activedescendant="due-{session.at}" aria-describedby={notes || undefined}>
     {#each tops as r, i (i)}
@@ -189,7 +189,7 @@
   .do { margin-top: 4px; font-size: 13px; line-height: 19px; }
   .meta { margin-top: 1px; font-size: 12px; line-height: 18px; color: var(--sub); }
   .meta span { display: inline-block; margin-right: 10px; }
-  .do b, .meta b { margin-right: 3px; font-size: 11px; font-weight: 700; color: var(--sub); }
+  .gist b, .do b, .meta b { margin-right: 3px; font-size: 11px; font-weight: 700; color: var(--sub); }
   .tag { display: inline-block; margin: 3px 0 1px; padding: 0 7px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--keycap); font-size: 11px; line-height: 18px; font-weight: 700; color: var(--sub); }
   li.ai { margin-top: 8px; font-size: 13px; line-height: 19px; font-weight: 700; box-shadow: inset 0 0 0 1px var(--keycap); }
   .note { margin: 9px 7px 0; font-size: 11px; line-height: 16px; color: var(--sub); }

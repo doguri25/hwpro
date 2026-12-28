@@ -189,7 +189,7 @@ export class BriefSession {
     return this.leave(row.due.start);
   }
 
-  /** AI가 정리한 할 일의 자리로 간다: 문서에 적힌 기한, 없으면 그 일을 하라고 적은 곳. */
+  /** AI가 정리한 할 일의 자리(`seek`)로 간다. */
   private goAsk(docId: DocId, ask: BriefAsk): boolean | Promise<boolean> {
     const place = ask.due ?? ask.quote;
     const made = this.brief?.revision;
@@ -201,7 +201,7 @@ export class BriefSession {
     const my = this.gen;
     this.going = true;
     return this.host.settle(docId).then(async () => {
-      const found = my === this.gen ? await this.seek(docId, place, made) : null;
+      const found = my === this.gen ? await this.seek(docId, ask, made) : null;
       if (my !== this.gen) return false;
       this.going = false;
       if (found) return this.leave(found.start);
@@ -210,9 +210,14 @@ export class BriefSession {
     });
   }
 
-  /** 문서에서 잘라 낸 글의 지금 자리. 그때 그대로면 그 자리, 바뀌었으면 다시 찾아 처음 자리에 가장 가까운 곳. 없으면 null. */
-  private async seek(docId: DocId, place: FindRange & { text: string }, made: number): Promise<FindRange | null> {
-    if (this.host.revision(docId) === made) return place;
+  /**
+   * 할 일의 지금 자리. 문서가 그때 그대로면 거기 적힌 기한, 없으면 그 일을 하라고 적은 곳(근거)이다. 바뀌었으면 근거 글의 첫 줄을 다시 찾아
+   * 처음 자리에 가장 가까운 곳이다. 날짜는 짧아서 그 기한을 지운 뒤에도 시행일자 같은 다른 글과 맞으므로 날짜로는 찾지 않는다. 없으면 null.
+   */
+  private async seek(docId: DocId, ask: BriefAsk, made: number): Promise<FindRange | null> {
+    if (this.host.revision(docId) === made) return ask.due ?? ask.quote ?? null;
+    const place = ask.quote;
+    if (!place) return null;
     const words = [...(place.text.split(/[\r\n]/).find((l) => l.trim()) ?? '')].slice(0, FIND_QUERY_MAX_CHARS).join('');
     const found = await this.backend.docFind(docId, words, { ignoreSpace: true }).catch(() => null);
     const [first, ...rest] = (found?.matches ?? []).filter((m) => !m.zone);
@@ -303,8 +308,7 @@ export class BriefSession {
     let place: FindRange | null = null;
     if (row.kind === 'due') place = row.due;
     else if (row.ask.grounded && made !== undefined) {
-      const quote = row.ask.due ?? row.ask.quote;
-      place = quote ? await this.seek(docId, quote, made) : null;
+      place = await this.seek(docId, row.ask, made);
       if (my !== this.looked) return;
     }
     if (!place) return;

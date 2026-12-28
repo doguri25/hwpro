@@ -21,6 +21,7 @@ const card = () => document.querySelector<HTMLElement>('[data-testid="brief-card
 const list = () => card()!.querySelector<HTMLElement>('ul')!;
 const last = () => card()!.querySelector('li.ai')!.textContent!.trim();
 const enter = (init: KeyboardEventInit = {}) => key(bar(), 'Enter', init);
+const busy = () => bar().closest('.bar')!.getAttribute('aria-busy') === 'true';
 
 function put(text: string): void {
   bar().focus();
@@ -40,12 +41,12 @@ const ASKS: BriefAsk[] = [
 
 beforeEach(() => localStorage.clear());
 
-async function open({ paras = PARAS, outside = 0, viewOnly = false, delay = {} as { edit?: number } } = {}) {
+async function open({ paras = PARAS, dues = [DUE], asks = ASKS, outside = 0, viewOnly = false, delay = {} as { edit?: number } } = {}) {
   const s = await setup({ edit: 2, ask: 1, ...delay });
   const { docId } = s.fake.addEditable('다.hwp', paras);
   if (viewOnly) (s.fake as unknown as { model(id: string): { viewOnly?: string } }).model(docId).viewOnly = 'NOT_PRESERVABLE';
-  s.fake.setDues(docId, [DUE], outside);
-  s.fake.setBrief(docId, { asks: ASKS });
+  s.fake.setDues(docId, dues, outside);
+  s.fake.setBrief(docId, { asks });
   s.fake.emitDocsAdded([await s.fake.docStatus(docId)]);
   await s.calm();
   const sent = () => s.fake.briefSent.map((r) => r.parts.map((p) => p.text));
@@ -130,6 +131,46 @@ describe('보고 보내기', () => {
     expect(s.sent()).toEqual([SHOWN]);
   });
 
+  test('막대의 보내기 단추도 카드의 Enter다: 읽을 만큼 지나야 보내고, 아래가 남았으면 아래로 넘긴다', async () => {
+    const button = () => document.querySelector<HTMLButtonElement>('.bar button.enter')!;
+    const click = async () => {
+      button().click();
+      await s.calm();
+      await s.drawn();
+    };
+    let s = await open();
+    await s.look();
+    await click();
+    expect([s.sent(), !!sendCard()]).toEqual([[], true]);
+    pass();
+    await click();
+    expect([s.sent(), sendCard(), !!card()]).toEqual([[SHOWN], null, true]);
+    // 카드가 없을 때 빈 막대의 단추는 아무것도 보내지 않는다.
+    await click();
+    expect(s.sent()).toHaveLength(1);
+    await s.close();
+    const undo = sized(100);
+    try {
+      const paras = Array.from({ length: 12 }, (_, i) => `글 ${i}`);
+      s = await open({ paras });
+      await s.look();
+      const body = sendCard()!.querySelector<HTMLElement>('.body')!;
+      pass();
+      await click();
+      expect([s.sent(), body.scrollTop > 0]).toEqual([[], true]);
+      for (let i = 0; all('send-rest').length > 0 && i < 9; i++) {
+        pass();
+        await click();
+      }
+      expect(s.sent()).toEqual([]);
+      pass();
+      await click();
+      expect(s.sent()).toEqual([paras]);
+    } finally {
+      undo();
+    }
+  });
+
   test('보기만 되는 문서에서도 된다', async () => {
     const s = await open({ viewOnly: true });
     await s.look();
@@ -158,6 +199,8 @@ describe('보고 보내기', () => {
     for (const [name, away] of ways) {
       await s.look();
       expect([name, !!sendCard()]).toEqual([name, true]);
+      // 막 뜬 카드는 종이를 눌러도 닫히지 않는다: 그만큼은 지나게 한다.
+      pass();
       pass();
       away();
       flushSync();
@@ -167,6 +210,41 @@ describe('보고 보내기', () => {
       expect([name, s.sent()]).toEqual([name, []]);
       s.go('다.hwp');
       await s.calm();
+    }
+  });
+
+  test('막 뜬 카드는 종이를 눌러도 남고 초점이 막대로 돌아온다(두 번 누르기의 둘째 누름). 읽을 만큼 지나야 보내는 것은 그대로다', async () => {
+    const s = await open();
+    await s.command('/공문');
+    card()!.querySelector<HTMLElement>('li.ai')!.click();
+    await s.calm();
+    await s.drawn();
+    s.pressBody(4);
+    await s.calm();
+    expect([!!sendCard(), card(), document.activeElement === bar()]).toEqual([true, null, true]);
+    // 그 누름이 읽을 시간을 줄이지 않는다.
+    await s.press();
+    expect([s.sent(), !!sendCard(), s.text()]).toEqual([[], true, PARAS]);
+    pass();
+    await s.press();
+    expect([s.sent(), s.text()]).toEqual([[SHOWN], PARAS]);
+  });
+
+  test('처음 뜬 지 한참이면 아래로 넘긴 바로 뒤에도 종이로 가는 것은 그만두기다', async () => {
+    const undo = sized(100);
+    try {
+      const s = await open({ paras: Array.from({ length: 12 }, (_, i) => `글 ${i}`) });
+      await s.look();
+      pass();
+      pass();
+      await s.press();
+      await s.drawn();
+      expect(!!sendCard()).toBe(true);
+      s.pressBody(2);
+      await s.calm();
+      expect([sendCard(), !!card(), s.sent()]).toEqual([null, true, []]);
+    } finally {
+      undo();
     }
   });
 
@@ -323,7 +401,7 @@ describe('기다리기와 받은 답', () => {
     await answer();
     await s.flush(700);
     await s.calm();
-    expect([title(), card()!.querySelector('#brief-ai')!.textContent, s.sent().length]).toEqual(['기한 1곳 / 할 일 2가지', `${BRIEF_TEXT.written} ${BRIEF_TEXT.changed}`, 1]);
+    expect([title(), card()!.querySelector('#brief-ai')!.textContent, s.sent().length]).toEqual(['기한 1곳 / 할 일 2가지', `${BRIEF_TEXT.written(1, false)} ${BRIEF_TEXT.changed}`, 1]);
     expect(document.activeElement).toBe(s.ta());
   });
 
@@ -340,6 +418,35 @@ describe('기다리기와 받은 답', () => {
       s.fake.aiBrief = Object.getPrototypeOf(s.fake).aiBrief;
     }
     expect(s.fake.calls.filter((c) => c.name === 'ai_cancel').map((c) => c.args)).toEqual(Array(3).fill({ target: 'brief' }));
+  });
+
+  test('카드를 떠나 있어도 막대가 기다리는 중임을 보이고, 막대와 종이의 Esc는 답을 거두지 않고 제 일을 한다', async () => {
+    const s = await open();
+    const ways: [string, () => void][] = [
+      ['다른 문서', () => (s.go('나.hwp'), flushSync(), expect(busy()).toBe(false), s.go('다.hwp'))],
+      ['기한 자리', () => (key(list(), 'Home'), key(list(), 'Enter'))],
+    ];
+    for (const [name, leave] of ways) {
+      const answer = await sentOff(s);
+      expect([name, busy()]).toEqual([name, true]);
+      leave();
+      await s.calm();
+      expect([name, card(), busy()]).toEqual([name, null, true]);
+      put('?자료');
+      key(bar(), 'Escape');
+      await s.calm();
+      expect([name, bar().value, busy()]).toEqual([name, '', true]);
+      s.ta().focus();
+      key(s.ta(), 'Escape');
+      await s.calm();
+      expect([name, busy(), s.notice()]).not.toContain(BRIEF_TEXT.cancelled);
+      await answer();
+      expect([name, busy()]).toEqual([name, false]);
+      await s.command('/공문');
+      expect([name, title()]).toEqual([name, '기한 1곳 / 할 일 2가지']);
+      s.fake.aiBrief = Object.getPrototypeOf(s.fake).aiBrief;
+    }
+    expect(s.fake.calls.filter((c) => c.name === 'ai_cancel')).toEqual([]);
   });
 
   test('다른 문서에 다녀와도 답이 있고 요청은 한 번이다. 문서를 닫으면 지운다', async () => {
@@ -371,5 +478,73 @@ describe('기다리기와 받은 답', () => {
     s.fake.aiBrief = Object.getPrototypeOf(s.fake).aiBrief;
     await s.look();
     expect([sendCard(), s.notice(), s.sent().length]).toEqual([null, AI_ERROR_TEXT.AI_OFF, 1]);
+  });
+});
+
+describe('답을 받은 뒤 문서를 고치면', () => {
+  /** `para`째 문단에 적힌 날짜 `text`. 둘째 줄은 그 문단이다. */
+  const dueIn = (paras: string[], para: number, text = '12. 5.'): DocDue => {
+    const i = paras[para].indexOf(text);
+    return { start: at(para, i), end: at(para, i + text.length), text, label: paras[para], span: false, sure: true };
+  };
+  const quoteIn = (paras: string[], para: number, text = paras[para]) => {
+    const i = paras[para].indexOf(text);
+    return { start: at(para, i), end: at(para, i + text.length), text };
+  };
+  const rows = () => [...card()!.querySelectorAll('[role="option"]:not(.ai)')].map((e) => e.textContent!.replace(/\s+/g, ' ').trim());
+  type App = Awaited<ReturnType<typeof open>>;
+  /** 답을 받고 카드를 닫는다. */
+  async function received(s: App) {
+    await s.look();
+    pass();
+    await s.press();
+    key(list(), 'Escape');
+    await s.calm();
+  }
+  /** 문단 하나를 지운다(글만이면 빈 문단이 남는다). */
+  async function drop(s: App, para: number, whole = true) {
+    s.pressBody(para);
+    await s.calm();
+    key(s.ta(), 'Home');
+    key(s.ta(), whole ? 'ArrowDown' : 'End', { shiftKey: true });
+    if (whole) key(s.ta(), 'Home', { shiftKey: true });
+    await s.calm();
+    key(s.ta(), 'Delete');
+    await s.calm();
+  }
+
+  test('지운 기한의 할 일과 낼 곳은 같은 날짜의 다른 기한에 붙지 않고, 문서가 바뀌기 전의 기한이라고 적힌다', async () => {
+    const P = ['1. 실적 자료를 12. 5.까지 제출', '2. 참가비를 12. 5.까지 납부', '끝'];
+    const dues = [dueIn(P, 0), dueIn(P, 1)];
+    const s = await open({
+      paras: P,
+      dues,
+      asks: [
+        { what: '실적 자료 내기', due: dues[0], quote: quoteIn(P, 0), where: quoteIn(P, 0, '실적'), ruled: true, grounded: true },
+        { what: '참가비 내기', due: dues[1], quote: quoteIn(P, 1), ruled: true, grounded: true },
+      ],
+    });
+    await received(s);
+    await drop(s, 0);
+    expect(s.text()).toEqual(P.slice(1));
+    s.fake.setDues(s.docId, [dueIn(s.text(), 0)]);
+    await s.command('/공문');
+    expect(rows()).toEqual([`12. 5. ${P[1]} 할 일 참가비 내기`, `12. 5. ${BRIEF_TEXT.before} ${P[0]} 할 일 실적 자료 내기 낼 곳 실적`]);
+    expect(card()!.querySelector('#brief-ai')!.textContent).toContain(BRIEF_TEXT.changed);
+  });
+
+  test('기한을 지운 할 일에서 Enter를 치면 시행일자의 같은 날짜로 가지 않고 찾을 수 없다고 알린다', async () => {
+    const P = ['1. 실적 자료를 12. 5.까지 제출', '붙임', '시행 총무과-12(2026. 12. 5.)'];
+    const due = dueIn(P, 0);
+    const s = await open({ paras: P, dues: [due], asks: [{ what: '실적 자료 내기', due, quote: quoteIn(P, 0), ruled: true, grounded: true }] });
+    await received(s);
+    await drop(s, 0, false);
+    expect(s.text()).toEqual(['', P[1], P[2]]);
+    s.fake.setDues(s.docId, []);
+    await s.command('/공문');
+    expect([rows().length, document.querySelectorAll('.canvas .ai-mark').length]).toEqual([1, 0]);
+    key(list(), 'Enter');
+    await s.calm();
+    expect([!!card(), s.notice()]).toEqual([true, BRIEF_TEXT.lost]);
   });
 });

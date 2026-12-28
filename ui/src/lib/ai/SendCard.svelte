@@ -14,7 +14,7 @@
   import { AI_TEXT, filled } from './aiText';
   import { FADE, ReadDown } from './readDown';
 
-  let { session, of, onsend, onlook, onback, inbar }: {
+  let { session, of, onsend, onlook, onback, inbar, inpaper, tobar }: {
     session: AiPreview;
     of: Painted | SendCardState;
     onsend: () => void;
@@ -24,6 +24,10 @@
     onback?: () => void;
     /** 막대의 입력칸인가. */
     inbar: (el: Element) => boolean;
+    /** 종이(글을 치는 칸)인가. */
+    inpaper: (el: Element) => boolean;
+    /** 막대의 입력칸으로 초점을 돌린다. */
+    tobar: () => void;
   } = $props();
 
   let box = $state<HTMLElement>();
@@ -185,10 +189,23 @@
     e.stopPropagation();
   }
 
+  /**
+   * 카드가 뜬 지 이만큼은 종이로 간 초점을 막대로 돌린다. 공문 카드의 줄을 두 번 누르면 둘째 누름은 그 카드가 물러난 자리, 곧 종이에 떨어진다.
+   */
+  const SETTLE_MS = 600;
+  /** 카드를 처음 연 때. 아래로 넘기거나 새 글로 바꿔도 그대로다(읽을 만큼 지났는지 재는 때는 그때마다 새로 센다). */
+  let opened = -Infinity;
+  const asking = $derived(card !== null);
+  $effect(() => {
+    if (asking) opened = session.clock();
+  });
+
   /** 다른 곳으로 갔으면 다른 일을 시작한 것이다. */
   function onfocusin(e: FocusEvent) {
     const to = e.target as Element;
-    if (card && !box?.contains(to) && !inbar(to)) session.close();
+    if (!card || box?.contains(to) || inbar(to)) return;
+    if (inpaper(to) && session.clock() - opened < SETTLE_MS) tobar();
+    else session.close();
   }
 
   /** 눌러도 초점은 막대에 남는다. */
