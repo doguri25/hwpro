@@ -7,6 +7,7 @@ import {
   editBox,
   expect,
   inspectFile,
+  lineOf,
   openDocs,
   openForEdit,
   paperSvg,
@@ -167,6 +168,23 @@ test('switching tabs while composing commits the composition once into the first
   // 한 번만(늦게 온 확정이 또 들어가지 않는다): 잠시 뒤에도 그대로.
   await page.waitForTimeout(500);
   expect((await paras(request, a))[0]).toBe('빛글 시험하 1-1');
+  await s.detach();
+});
+
+test('첫 조합의 답이 느려 종이에 앞 글자가 남아도 눈에는 지금 조합하는 글자 하나만 보인다', async ({ page, request, theme }) => {
+  const path = await openFour(page, request, theme, 'ime-slow-first');
+  await slowEdits(page, 80);
+  const s = await ime(page);
+  await compose(s, 'ㅎ');
+  // 답이 늦은 것을 본 뒤로는 조합을 보내지 않는다: 종이에는 ㅎ이 남고 그 위에 미리 보이는 글이 덮인다.
+  await expect.poll(() => paperText(page)).toContain('ㅎ');
+  await compose(s, '하');
+  await compose(s, '한');
+  await expect.poll(() => lineOf(page, '빛')).toBe('빛글시험한1-1');
+  expect(await paperText(page)).toContain('ㅎ');
+  await commit(s, '한');
+  await expect.poll(() => lineOf(page, '빛')).toBe('빛글시험한1-1');
+  await expectPara(request, path, 0, '빛글 시험한 1-1');
   await s.detach();
 });
 
