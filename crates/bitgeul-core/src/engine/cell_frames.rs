@@ -125,7 +125,8 @@ impl CellFrames {
         let mut clean: Vec<(u32, u32)> = lists.iter().map(|l| (l.first.section, l.first.para)).collect();
         clean.sort_unstable();
         clean.dedup();
-        clean.retain(|(s, p)| map.cells_unmapped(*s, *p));
+        // 앞의 본문을 지우면 rhwp가 바로 뒤의, 쪽을 넘는 표도 목록에 올린다. 그때 빼면 지운 뒤의 모습과 달라진다.
+        clean.retain(|(s, p)| map.cells_unmapped(*s, *p) && !map.lost_before(*s, *p));
         CellFrames { lists, clean }
     }
 
