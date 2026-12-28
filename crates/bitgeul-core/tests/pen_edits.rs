@@ -6,7 +6,7 @@
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::open_core;
 use bitgeul_core::protocol::EditCmd;
-use bitgeul_core::testkit::marked::{build, save, section_xml, shown, steps, with_section, written, Place, Trial, NOW};
+use bitgeul_core::testkit::marked::{build, save, section_xml, shown, steps, typings, with_section, written, Place, Trial, Way, NOW};
 
 const PLACES: [Place; 2] = [Place::Body, Place::Cell];
 
@@ -260,4 +260,43 @@ fn typing_at_the_end_of_a_slot_beside_a_pen() {
         Case { paras: "가{S값}①②나{L라}바", cmds: vec![Type(2, "새"), Type(3, "글")], want: "가{S값새글}①②나{L라}바" },
         Case { paras: "가{B안내}①나②{L라}바", cmds: vec![Type(1, "새"), Type(2, "글")], want: "가{S새글}①나②{L라}바" },
     ]);
+}
+
+/// 틀의 바로 옆에 링크나 다른 필드, 칠한 표가 있어도 친 글의 칠이 그대로다. rhwp의 넣기는 그런 자리에서 형광펜을 여덟 칸쯤 모자라게 밀어, 이어 치거나
+/// 되돌렸다 다시 하면 칠의 끝이 친 글 앞에 온다. 화면도 저장본도 그렇게 되어 저장 검사는 모른다.
+#[test]
+fn typing_into_a_slot_leaves_the_pens_around_it() {
+    let mut bad = Vec::new();
+    for (para, at, want) in [
+        ("①가{B안내말}②{L링}나", 1, "①가{S새글}②{L링}나"),
+        ("①가{B안내말}②{K링}나", 1, "①가{S새글}②{K링}나"),
+        ("①가{B안내말}②{M링}나", 1, "①가{S새글}②{M링}나"),
+        ("①가{B안내말}②{B둘째안내}나", 1, "①가{S새글}②{S둘째안내}나"),
+        ("①가{S값}②{L링}나", 2, "①가{S값새글}②{L링}나"),
+        ("{B안내말}①②{L링}가", 0, "{S새글}①②{L링}가"),
+        ("가나①▦②{B안내말}다", 2, "가나①▦②{S새글}다"),
+        ("가나①▦②{S값}다", 3, "가나①▦②{S값새글}다"),
+        ("①가{B안내말}②{L링}①나②다", 1, "①가{S새글}②{L링}①나②다"),
+        ("①가{B안내말}②나", 1, "①가{S새글}②나"),
+        ("①가{S값}②나", 2, "①가{S값새글}②나"),
+        ("①가②{B안내말}{L링}나", 1, "①가②{S새글}{L링}나"),
+    ] {
+        for place in PLACES {
+            let bytes = build(place, true, &[para, "딴 문단"]);
+            let mut ways = typings(place, 0, at);
+            let again: Way = Box::new(move |e| {
+                for (i, text) in ["새", "글"].into_iter().enumerate() {
+                    steps(vec![EditCmd::InsertText { at: place.at(0, at + i), text: text.into() }])(e)?;
+                }
+                while e.undo(NOW).map_err(|x| format!("{x:?}"))?.is_some() {}
+                while e.redo(NOW).map_err(|x| format!("{x:?}"))?.is_some() {}
+                Ok(())
+            });
+            ways.push(("다시 하기", again));
+            for (name, way) in ways {
+                bad.extend(Trial { name: &format!("{para} {at} {name}"), bytes: &bytes, place, hwpx: true, want: &[want, "딴 문단"] }.run(way));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
 }

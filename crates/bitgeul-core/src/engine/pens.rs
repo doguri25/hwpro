@@ -1,8 +1,10 @@
-//! 글을 지운 뒤의 형광펜 자리.
+//! 글을 지우거나 누름틀 옆에 넣은 뒤의 형광펜 자리.
 //!
 //! rhwp의 지우기는 지운 폭을 글자의 폭으로만 세어 형광펜의 칸을 당긴다. 지운 글 사이에 필드의 표지(여덟 칸씩)가 남아 있으면 그 뒤의 형광펜이 덜
 //! 당겨지고, 글이 모두 없어진 메모를 함께 지우면 그 자리의 형광펜은 아예 당기지 않는다. 그러면 칠의 끝이 시작보다 먼저 적히거나 남은 글의 칠이
 //! 사라진 채 조용히 저장된다. 그래서 지우기 전에 형광펜마다 앞에 무엇이 남을지 세어 두고, 지운 뒤 그 자리에 놓는다.
+//!
+//! 누름틀이 있는 문단에 글을 넣을 때는 필드의 표지를 다시 놓으면서 형광펜의 칸을 여덟 칸쯤 모자라게 둔다([`beside`]).
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -37,6 +39,22 @@ pub(super) fn along<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos,
         }
     }
     Ok(done)
+}
+
+/// 글자 `a`에 `text`를 넣은 문단 `p`의 형광펜을 넣기 전(`was`)의 제 쪽에 놓는다. 움직였으면 `true`다. 넣은 글의 첫 칸에 있던 것은 어느 쪽의 것인지
+/// 모르므로 rhwp가 둔 대로 둔다(`Seam::put`과 같다).
+pub(super) fn beside(was: &Paragraph, p: &mut Paragraph, a: usize, text: &str) -> bool {
+    let (n, grown) = (text.chars().count(), text.chars().map(width).sum::<u32>());
+    let same = p.markpen_marks.len() == was.markpen_marks.len() && p.char_offsets.len() == was.char_offsets.len() + n && p.char_count == was.char_count + grown;
+    let Some(&raw) = p.char_offsets.get(a).filter(|_| same) else { return false };
+    let mut moved = false;
+    for (m, old) in p.markpen_marks.iter_mut().zip(&was.markpen_marks) {
+        let Some(at) = old.utf16_pos.filter(|&at| at != raw) else { continue };
+        let (n, grown) = if at > raw { (n, grown) } else { (0, 0) };
+        moved |= m.utf16_pos.replace(at + grown) != Some(at + grown);
+        moved |= std::mem::replace(&mut m.char_idx, old.char_idx + n) != old.char_idx + n;
+    }
+    moved
 }
 
 /// 지운 뒤의 문단 `p`에 형광펜을 놓는다. 남은 것이 센 것과 다르면 두고 본다.
