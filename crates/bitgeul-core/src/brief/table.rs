@@ -126,6 +126,8 @@ fn value(b: &Slot, kind: Label, name: &str, lines: &[Vec<char>]) -> Option<Vec<D
     let filled: Vec<usize> = b.paras.iter().copied().filter(|&p| !flat(&lines[p]).is_empty()).collect();
     let mut out = Vec::new();
     let mut found = false;
+    // 첫 줄이 날짜 뒤에 짧은 이름을 붙인 꼴인가("12. 5.(금) 초등").
+    let mut named_first = false;
     // 윗줄에서 이어진 범위의 끝: "까지"가 없어도 기한이다.
     let mut closing = false;
     for (n, &para) in filled.iter().enumerate() {
@@ -163,7 +165,14 @@ fn value(b: &Slot, kind: Label, name: &str, lines: &[Vec<char>]) -> Option<Vec<D
             let mut got = due(para, line, d.start, end, name.to_string(), span.is_some());
             // 둘째 문단부터는 "12. 12. 결과 발표"처럼 다른 일정일 수 있다.
             let tail = flat(&line[end..]);
+            let name = tail.trim_start_matches(['.', ')', '）', ' ']);
+            let short = !name.is_empty()
+                && name.chars().count() <= 8
+                && !name.starts_with("까지")
+                && !LATER_EVENTS.iter().any(|w| name.contains(w));
+            named_first |= n == 0 && short;
             got.sure = n == 0
+                || (named_first && short)
                 || closes
                 || tail.trim_start_matches(['.', ')', '）', ' ']).is_empty()
                 || tail.starts_with("마감")
@@ -231,6 +240,54 @@ pub(super) fn label_cells(boxes: &[Slot], tables: &Tables<'_>, lines: &[Vec<char
         } else {
             out.extend(right.into_iter().flatten());
         }
+    }
+    out
+}
+
+/// 일정표에서 줄의 일(맨 왼쪽의 글 칸)이 내는 일인가.
+fn hands_in(name: &str) -> bool {
+    let mut s: String = name.chars().filter(|c| !c.is_whitespace()).collect();
+    if s.ends_with([')', '）']) {
+        if let Some(i) = s.rfind(['(', '（']) {
+            s.truncate(i);
+        }
+    }
+    for tail in ["마감", "일시", "기간", "기한", "일"] {
+        if let Some(rest) = s.strip_suffix(tail) {
+            s.truncate(rest.len());
+        }
+    }
+    HAND_INS.iter().any(|w| s.ends_with(w))
+}
+
+fn is_date_head(text: &str) -> bool {
+    let head: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    DATE_HEADS.iter().any(|w| head.ends_with(w))
+}
+
+/// "일정" 따위의 머리 아래 날짜 가운데, 그 줄의 일이 내는 일인 것.
+pub(super) fn row_cells(boxes: &[Slot], tables: &Tables<'_>, lines: &[Vec<char>]) -> Vec<Due> {
+    let mut out = Vec::new();
+    for b in boxes {
+        let Some(head) = covering(tables, b.at.table, 0, b.at.col) else { continue };
+        if b.at.row < head.at.row + head.at.rows || !dated(Some(b), lines) {
+            continue;
+        }
+        if !is_date_head(&head.text(lines)) {
+            continue;
+        }
+        // 첫 열이 날짜 열이면 일의 이름은 오른쪽에, 아니면 왼쪽(없으면 오른쪽)에 있다. 순번·차수 칸은 이름이 아니다.
+        let named = |col: u32| {
+            let x = covering(tables, b.at.table, b.at.row, col)?;
+            (!round(x, lines) && !dated(Some(x), lines) && x.text(lines).chars().any(char::is_alphabetic)).then_some(x)
+        };
+        let date_first = covering(tables, b.at.table, 0, 0).is_some_and(|h| is_date_head(&h.text(lines)));
+        let cols = tables[&b.at.table].iter().map(|x| x.at.col + x.at.cols).max().unwrap_or(0);
+        let left = (0..b.at.col).filter(|_| !date_first).find_map(named);
+        let name = left.or_else(|| (b.at.col + b.at.cols..cols).find_map(named));
+        let Some(name) = name.map(|x| x.text(lines)).filter(|t| hands_in(t)) else { continue };
+        let name = excerpt(&name.chars().collect::<Vec<_>>(), 0);
+        out.extend(value(b, Label::Due, &name, lines).unwrap_or_default());
     }
     out
 }

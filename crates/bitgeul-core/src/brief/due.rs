@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use super::date::*;
-use super::table::{bare, boxes, by_table, label_cells, left_of, name_of};
+use super::table::{bare, boxes, by_table, label_cells, left_of, name_of, row_cells};
 use super::words::*;
 use crate::check::{date_boundary, scan};
 use scan::{ends, in_file_name, number, quoted, skip_spaces, starts, starts_any};
@@ -197,6 +197,12 @@ pub(super) fn asked(line: &[char], start: usize, end: usize) -> bool {
         return true;
     }
     let stop = sentence_stop(line, next);
+    // "까지 공사하니 협조 바랍니다": 앞마디가 내는 일이 아니면 뒤의 해 달라는 말은 이 날짜의 것이 아니다.
+    let cut = (next + 1..stop).find(|&k| (gap(line[k]) || line[k] == ',') && REASON_ENDS.iter().any(|w| ends(line, k, w)));
+    let handed = |k: usize| HAND_INS.iter().chain(&REASON_DEEDS).any(|w| starts(line, k, w));
+    if cut.is_some_and(|cut| !(next..cut).any(handed)) {
+        return false;
+    }
     // "1차는 …까지, 2차는 …까지"
     let listed = ends(line, back_gaps(line, stop), "까지");
     if listed || (next..stop).any(|k| ASK_WORDS.iter().any(|w| starts(line, k, w))) {
@@ -204,6 +210,60 @@ pub(super) fn asked(line: &[char], start: usize, end: usize) -> bool {
     }
     let from = (0..start).rev().find(|&k| sentence_end(line, k)).map_or(0, |k| k + 1);
     starts_any(line, after, &COPULAS) && (from..start).any(|k| DEADLINE_DEEDS.iter().any(|w| starts(line, k, w)))
+}
+
+/// 이은 두 날짜(`start`~`end`)가 내는 일의 기간인가. 앞의 이름이 말하지 않으면 뒤에서 먼저 나오는 것을 따른다.
+fn handed_in(line: &[char], start: usize, end: usize) -> bool {
+    let not = |w: &&str| NOT_HAND_INS.contains(w) || TERMS.contains(w);
+    let mut j = name_end(line, lead_in(line, start).0);
+    // "안전점검(3. 9. ~ 3. 11.)을 마친 뒤 … 제출": 괄호 안의 기간은 괄호 앞의 이름만 본다.
+    let inside = j > 0 && matches!(line[j - 1], '(' | '（');
+    if inside {
+        j = back_gaps(line, j - 1);
+    }
+    if j > 0 && matches!(line[j - 1], '은' | '는') {
+        j -= 1;
+    }
+    if let Some(w) = ["기간", "기한", "일시"].iter().find(|w| ends(line, j, w)) {
+        j = back_gaps(line, j - w.chars().count());
+    }
+    if HAND_INS.iter().any(|w| ends(line, j, w)) {
+        return true;
+    }
+    if inside || NOT_HAND_INS.iter().chain(&TERMS).any(|w| ends(line, j, w)) {
+        return false;
+    }
+    let stop = sentence_stop(line, end);
+    for k in end..stop {
+        if NOT_HAND_INS.iter().chain(&TERMS).any(|w| not(w) && starts(line, k, w)) {
+            return false;
+        }
+        let Some(w) = HAND_INS.iter().find(|w| starts(line, k, w)) else { continue };
+        let rest = k + w.chars().count();
+        let last = skip_spaces(line, rest);
+        // "신청받은 서류"는 이미 받은 것이다.
+        let done = starts_any(line, last, &["받은", "받았"]);
+        if last >= stop || line[last] == ')' || (!done && starts_any(line, rest, &HAND_IN_FORMS)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// "상반기 7. 10., 하반기 12. 11.까지": `k`번 날짜와 끝의 "까지"를 함께 갖는 마지막 날짜의 차례.
+fn shared(line: &[char], all: &[Date], k: usize) -> usize {
+    let mut m = k;
+    while let Some(next) = all.get(m + 1) {
+        let between: String = line[all[m].end..next.start].iter().collect();
+        let Some(name) = between.trim().strip_prefix(',').map(str::trim) else { break };
+        let before = back_gaps(line, all[m].start);
+        let alike = name.chars().last().is_some_and(|c| ROUND_ENDS.contains(c) && before > 0 && line[before - 1] == c);
+        if !(name.is_empty() || (alike && name.chars().count() <= 8 && !name.contains(' '))) {
+            break;
+        }
+        m += 1;
+    }
+    m
 }
 
 /// 날짜 뒤가 고친 날·시행한 날을 말한다.
@@ -458,7 +518,10 @@ fn in_paragraph(para: usize, line: &[char], all: &[Date], opened: bool, out: &mu
         if d.weak && label.is_none() {
             continue;
         }
-        let span = label.and_then(|_| span_end(line, all, k)).filter(|&e| !dated_only(line, e));
+        // 이름표가 없어도 내는 일의 기간이면 끝 날이 기한이다.
+        let span = span_end(line, all, k).filter(|&e| {
+            !dated_only(line, e) && (label.is_some() || (!former(line, e) && !narrated(line, e) && handed_in(line, d.start, e)))
+        });
         if let Some(end) = span {
             out.push(due(para, line, d.start, end, excerpt(line, d.start), true));
             taken = end;
@@ -473,9 +536,10 @@ fn in_paragraph(para: usize, line: &[char], all: &[Date], opened: bool, out: &mu
         }
         let open = range_after(line, d.end).is_none() && !dated_only(line, d.end) && !former(line, d.end);
         let named = open && label.is_some_and(|(kind, led)| kind == Label::Due || led);
-        if named || (until(line, d.end) && !range_end(line, d.start, &all[..k]) && !term_end(line, d.start)) {
+        let until_end = all[shared(line, all, k)].end;
+        if named || (until(line, until_end) && !range_end(line, d.start, &all[..k]) && !term_end(line, d.start)) {
             let mut found = due(para, line, d.start, d.end, excerpt(line, d.start), false);
-            found.sure = label.is_some() || asked(line, d.start, d.end);
+            found.sure = label.is_some() || asked(line, d.start, until_end);
             out.push(found);
         }
         if named && all.get(k + 1).is_some_and(|n| next_round(line, d, n)) {
@@ -490,6 +554,7 @@ pub fn find(paras: &[Para<'_>]) -> Vec<Due> {
     let boxes = boxes(paras);
     let tables = by_table(&boxes);
     let mut out = label_cells(&boxes, &tables, &lines);
+    out.extend(row_cells(&boxes, &tables, &lines));
     let taken: HashSet<(usize, u32)> = out.iter().map(|d| (d.para, d.range.start)).collect();
 
     let mut own = Vec::new();

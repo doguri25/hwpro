@@ -227,8 +227,14 @@ fn odt_counts_text_it_does_not_show_only_when_there_is_some() {
 fn due_date(text: &str) -> String {
     let end = text.rsplit(['~', '∼', '～', '〜']).next().unwrap_or(text);
     let end = end.rsplit("부터").next().unwrap_or(end).trim();
-    let timed = end.rsplit_once(' ').filter(|(_, last)| last.contains(':'));
-    timed.map_or(end, |(date, _)| date).trim().to_string()
+    let clock = |last: &str| {
+        last.contains(':') || (last.ends_with(['시', '분']) && last.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let mut date = end;
+    while let Some((rest, _)) = date.rsplit_once(' ').filter(|(_, last)| clock(last)) {
+        date = rest.trim();
+    }
+    date.to_string()
 }
 
 /// 기한 찾기 재기. `BITGEUL_DUE_SET`(정답이 붙은 글의 json, 저장소 밖)의 글마다 문서를 지어 `/공문`과 같은 길로 찾는다.
