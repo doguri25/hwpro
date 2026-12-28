@@ -413,7 +413,7 @@ pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str, se
     } else {
         // 빈 글을 넣으면 줄만 다시 잰다.
         let once = |core: &mut DocumentCore| if far_ends::once(core, at, text, |core| put(core, text))? { put(core, "") } else { Ok(()) };
-        slot::beside(core, at, text, once, |core, _| put(core, ""))?;
+        slot::beside(core, at, text, seam, once, |core, _| put(core, ""))?;
     }
     as_saved(core, at)
 }
