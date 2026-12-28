@@ -185,6 +185,26 @@ test('메모 달기: 각주 번호 앞에서 시작하는 글을 뒤에서부터
   await expect(last).toContainText('문단');
 });
 
+test('메모 달기: 각주 번호 바로 뒤에서 고르지 않고 달면 번호 뒤의 낱말이다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'memo-link.hwpx', `after-note-${theme}`);
+  await openForEdit(page, theme, path);
+  // "마지막 " 뒤("문" 앞)에 각주를 넣고 Esc로 나오면 커서는 번호 바로 뒤다.
+  await clickGlyph(page, '문', { side: 'before' });
+  await typeBar(page, '/각주');
+  const band = page.getByTestId('note-band');
+  await expect(band).toHaveCount(1);
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.type('출처');
+  await page.keyboard.press('Escape');
+  await expect(band).toHaveCount(0);
+  await typeBar(page, '/메모 번호 뒤');
+  await expect(notice(page)).toContainText('메모를 달았습니다');
+  const last = await lastMemo(page);
+  await expect(last).toContainText('번호 뒤');
+  await expect(last).toContainText('문단');
+  await expect(last).not.toContainText('마지막');
+});
+
 test('링크: Ctrl을 누른 채 누르면 주소를 보이고 묻는다. 파일 주소는 열지 않는다', async ({ page, request, theme }) => {
   await openForEdit(page, theme, await workCopy(request, 'memo-link.hwpx', `link-${theme}`));
   const opened = await recordOpens(page);
