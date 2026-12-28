@@ -875,6 +875,8 @@
     if (aiCardUp) return ai.dismiss();
     if (tab) tab.view.bar = '';
     find?.clear();
+    // Esc로 돌아간 뒤의 Enter는 일부러 누른 것이다.
+    barEntered = false;
     focusViewSoon();
   }
 

@@ -372,9 +372,9 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
           if (done !== 'added' && text) ctx.missed?.(docId, text, 5000);
         } else {
           if (text) ctx.say(text, 5000);
-          // 보낸 뒤 다른 글쇠를 치거나 누르지 않았고 막대의 글도 그대로일 때만 종이로 간다.
+          // 초점과 막대의 글이 보낸 때 그대로일 때만 종이로 간다(Enter를 한 번 더 눌러도).
           const still = document.activeElement === at && (!(at instanceof HTMLInputElement) || at.value === sent);
-          if (done === 'added' && still && ctx.unmoved?.() !== false) ctx.focusDoc();
+          if (done === 'added' && still) ctx.focusDoc();
         }
         return done === 'added';
       }

@@ -523,6 +523,8 @@
       guardUntil = 0;
       const bare = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
       if (e.key === 'Enter' && bare && !byIme && performance.now() < until && editor.hasSelection) {
+        // 삼킨 누름은 종이의 것이 아니다: 누르고 있는 되풀이도 버린다.
+        mine = null;
         e.preventDefault();
         e.stopPropagation();
         return;
