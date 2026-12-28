@@ -541,7 +541,10 @@ fn spelled(p: &Paragraph) -> Option<Paragraph> {
     while let Some((slot, at, guide)) = next(out.as_ref().unwrap_or(p)) {
         let now = out.get_or_insert_with(|| p.clone());
         let (runs, start) = (now.char_shapes.clone(), slots(now).find(|(r, _)| r.control_idx == slot).and_then(|(r, _)| guide_start(now, r))?);
-        if !gap::within(now, at, slot)?.put(now, &guide.text) {
+        let seam = gap::within(now, at, slot)?;
+        // 틀을 비우며 그 안에 접힌 형광펜은 안내문을 칠하지 않게 틀 바로 뒤로 물린다.
+        now.markpen_marks.iter_mut().filter_map(|m| m.utf16_pos.as_mut()).filter(|u| **u == seam.raw()).for_each(|u| *u += MARK);
+        if !seam.put(now, &guide.text) {
             return None;
         }
         if let Some(Control::Field(f)) = now.controls.get_mut(slot) {
