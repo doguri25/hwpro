@@ -19,8 +19,9 @@ const TIMES: [&str; 40] = [
 /// 붙어 있어도 그 말이다.
 const BURIED: [&str; 4] = ["내일", "명일", "금일", "익일"];
 const WEEK: &str = "월화수목금토일";
-const UNITS: [&str; 8] = ["개월", "교시", "년", "월", "일", "시", "분", "주"];
-/// 달과 해의 끝을 바꾸는 말. 단위에 이어 붙여 견준다: `12월 5일까지`에 `12월까지`나 `12월 말`은 없다.
+/// 앞의 것부터 본다(`4분기`는 `4분`이 아니다).
+const UNITS: [&str; 9] = ["개월", "교시", "분기", "년", "월", "일", "시", "분", "주"];
+/// 달, 분기, 해의 끝을 바꾸는 말. 단위에 이어 붙여 견준다: `12월 5일까지`에 `12월까지`나 `12월 말`은 없다.
 const EDGES: [&str; 9] = ["까지", "안에", "말", "초까지", "초에", "초순", "상순", "중순", "하순"];
 /// 동안을 말하는 말. `7일 이내`는 `7일까지`가 아니다.
 const SPANS: [&str; 6] = ["이내", "안에", "내에", "내로", "동안", "간"];
@@ -116,7 +117,7 @@ impl Plain {
         };
         let alone = joints.is_empty();
         let span = (alone && matches!(unit, "일" | "시" | "분" | "주" | "개월")).then(|| self.spans(end));
-        if matches!(unit, "년" | "월") {
+        if matches!(unit, "년" | "월" | "분기") {
             // `12월 말하기 대회`의 `말`은 아니다.
             let edge = EDGES.iter().find_map(|w| self.reads(end, w).filter(|e| *e <= last && (*w != "말" || self.next(*e) != Some('하'))));
             end = edge.unwrap_or(end);

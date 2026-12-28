@@ -448,6 +448,39 @@ fn a_time_in_the_task_needs_its_unit_and_its_own_paragraph() {
     }
 }
 
+/// 근거 문단 `p`의 글 `quote`를 대고 `due`를 기한으로 고른 할 일이 기한과 낼 곳까지 붙는가.
+fn attached(d: &Digest, what: &str, (p, quote): (&str, &str), due: Value, place: Value) -> bool {
+    let a = one(d, ask(what, q(p, quote), Value::Null, due, place));
+    assert_eq!((a.due.is_some(), a.place.is_some()), (a.grounded, a.grounded), "{what}");
+    a.grounded
+}
+
+/// 요지가 보이는가.
+fn gist_shows(d: &Digest, gist: &str) -> bool {
+    let answer = json!({ "from": null, "title": null, "gist": gist, "asks": [] }).to_string();
+    !pipeline(d, |_| Ok(answer)).unwrap().gist.is_empty()
+}
+
+/// `4분기`의 `분`은 시간이 아니다. 해에 이어 적힌 `2026년 4분기`에서도 `4분기`는 온전한 말이다.
+#[test]
+fn a_quarter_is_not_a_minute() {
+    let d = digest(&[
+        "제목  실적 제출 안내",
+        "1. 2026년 4분기 청렴 교육 실적을 12. 11.(금)까지 총무과로 제출하여 주시기 바랍니다.",
+        "2. 2026년도 3분기 집행 내역을 12. 18.(금)까지 총무과로 제출하여 주시기 바랍니다.",
+        "3. 이수증은 2분기까지 제출하여 주시기 바랍니다.",
+    ]);
+    let tied = |what: &str| attached(&d, what, ("p2", "청렴 교육 실적을"), q("p2", "12. 11.(금)까지"), q("p2", "총무과"));
+    for good in ["4분기 청렴 교육 실적 제출하기", "2026년 4분기 청렴 교육 실적 제출하기", "2026년도 4분기 청렴 교육 실적 제출하기"] {
+        assert!(tied(good) && gist_shows(&d, good), "{good}");
+    }
+    for bad in ["4분기까지 청렴 교육 실적 제출하기", "4분기 말까지 청렴 교육 실적 제출하기", "4분 안에 청렴 교육 실적 제출하기"] {
+        assert!(!tied(bad) && !gist_shows(&d, bad), "{bad}");
+    }
+    assert!(!tied("3분기 청렴 교육 실적 제출하기"));
+    assert_eq!(due_of(&one(&d, ask("이수증 내기", q("p4", "이수증은"), Value::Null, q("p4", "2분기까지"), Value::Null))), Some(("2분기까지", false)));
+}
+
 /// 기한이 다른 문단(표의 옆 칸)에 있으면 그 문단의 때도 이 일의 때다. 찾지 못해 버린 기한의 문단은 아니다.
 #[test]
 fn the_paragraph_of_the_deadline_counts_too() {
