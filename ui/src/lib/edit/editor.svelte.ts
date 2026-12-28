@@ -1647,10 +1647,11 @@ export class EditorSession {
     if (this.disposed && NAVIGATION.has(i.kind)) return this.leaveSlot();
     const sel = this.selRange();
     const erase: EditCmd[] = sel ? [{ kind: 'DeleteRange', from: sel.from, to: sel.to }] : [];
-    // 고른 글만 지울 때는 그 자리에 이어 칠 것이라고 빈 넣기로 알린다. 뒤따르는 글(조합 따위)이 지운 글이 있던 쪽(누름틀의 안이나 밖)에 든다.
-    const clear: EditCmd[] = sel ? [...erase, { kind: 'InsertText', at: sel.from, text: '' }] : [];
     const at = sel ? sel.from : this.here();
     const after = sel ? this.sideOf(sel.from) : this.hereAfter();
+    // 고른 글만 지울 때는 그 자리에 이어 칠 것이라고 빈 넣기로 알린다. 뒤따르는 글(조합 따위)이 지운 글이 있던 쪽(누름틀의 안이나 밖)에 들고,
+    // 되돌리면 커서가 고르기 시작한 쪽(번호의 앞이나 뒤)으로 돌아온다.
+    const clear: EditCmd[] = sel ? behindNote([...erase, { kind: 'InsertText', at: sel.from, text: '' }], after) : [];
     switch (i.kind) {
       case 'type':
         return this.typeText(erase, at, i.text, i.pending ?? null, i.text, after);
@@ -1668,7 +1669,7 @@ export class EditorSession {
           if (!this.disposed) this.onNote?.(this.caret?.zone ? refusedIn(this.caret.zone, 'pageBreak') : PAGE_BREAK_TEXT.inCell);
           return i.done?.(false);
         }
-        const r = await this.send([...erase, { kind: 'PageBreak', at, on: true }]);
+        const r = await this.send([...clear, { kind: 'PageBreak', at, on: true }]);
         // 커서 문단을 고칠 수 없어 앞 문단 끝에서 나눴다(핵심부가 `skipped`로 알린다): 빈 문단이 생긴 것을 알린다.
         if (r.skipped > 0 && !this.disposed) this.onNote?.(PAGE_BREAK_TEXT.movedUp);
         return i.done?.(true);

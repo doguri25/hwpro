@@ -205,7 +205,9 @@ describe('EditorSession', () => {
       place(s, 0, 3, true);
       s.dispatch({ kind: 'pageBreak' });
       await s.idle();
-      expect(cmdsOf(fake)).toEqual([[{ kind: 'DeleteRange', from: pos(0, 1), to: pos(0, 3) }, { kind: 'PageBreak', at: pos(0, 1), on: true }]]);
+      expect(cmdsOf(fake)).toEqual([[
+        { kind: 'DeleteRange', from: pos(0, 1), to: pos(0, 3) }, { kind: 'InsertText', at: pos(0, 1), text: '' }, { kind: 'PageBreak', at: pos(0, 1), on: true },
+      ]]);
       expect(fake.textOf(id)).toEqual(['a', 'd']);
       s.dispatch({ kind: 'undo' });
       await s.idle();

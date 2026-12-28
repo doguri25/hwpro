@@ -293,13 +293,14 @@ const cutSpot = (c: EditCmd, paras: string[]): FakeMark | null =>
 /** 묶음을 되돌린 뒤와 다시 한 뒤 커서가 그 뒤에 설 번호(핵심부의 `after_before`와 `before_cuts`). `cut`은 하기 전 첫 명령의 자리에 달린 마지막 번호, `side`는 처음 한 뒤의 것. */
 const historySides = (cmds: EditCmd[], cut?: number, side?: number): Snapshot['sides'] => {
   // 빈 넣기는 기록에 남지 않는다.
-  const [first, next, ...rest] = cmds.filter((c) => c.kind !== 'InsertText' || c.text !== '');
+  const [first, ...rest] = cmds.filter((c) => (c.kind !== 'InsertText' && c.kind !== 'InsertTextAfter') || c.text !== '');
   if (first?.kind === 'InsertTextAfter') return { before: first.control };
-  if (first?.kind === 'JoinWithPrevious') return next ? {} : { after: side };
+  if (first?.kind === 'JoinWithPrevious') return rest.length > 0 ? {} : { after: side };
   if (first?.kind !== 'DeleteRange') return {};
-  // 지운 자리에 바로 넣었으면 번호 앞에서부터 고른 것이다.
-  const front = (next?.kind === 'InsertText' || next?.kind === 'SplitParagraph') && next.at.para === first.from.para && next.at.offset === first.from.offset;
-  return { before: front ? undefined : cut, after: [next, ...rest].every((c) => !c || c.kind === 'DeleteRange') ? side : undefined };
+  // 지운 자리에 바로 넣은 것(빈 것도)이 번호의 어느 쪽에서부터 골랐는지 말한다(핵심부의 `chosen_side`).
+  const put = cmds[1];
+  const told = (put?.kind === 'InsertText' || put?.kind === 'InsertTextAfter' || put?.kind === 'SplitParagraph') && put.at.para === first.from.para && put.at.offset === first.from.offset;
+  return { before: !told ? cut : put.kind === 'InsertTextAfter' ? put.control : undefined, after: rest.every((c) => c.kind === 'DeleteRange') ? side : undefined };
 };
 /** 번호 앞의 자리면 번호 뒤. `p`는 그 문단 목록의 자리다. */
 const afterNumber = (s: Slot | null, p: TextPos): TextPos => (isNote(s) && p.para === 0 ? at0(0, Math.max(p.offset, FAKE_NOTE_START)) : p);
@@ -3181,7 +3182,7 @@ export class FakeBackend implements AppBackend {
     for (const c of cmds) {
       if (c.kind === 'InsertTextAfter' && !notes.some((n, i) => NOTE_CONTROL + i === c.control && n.mark.para === c.at.para && n.mark.offset === c.at.offset)) throw fail('BAD_POSITION');
       // 지운 자리에 붙은 빈 넣기는 번호의 같은 쪽에 남는다(핵심부와 같다).
-      const goesOn = c.kind === 'InsertText' && c.text === '' && c.at.para === caret.para && c.at.offset === caret.offset && JSON.stringify(c.at.cell) === JSON.stringify(caret.cell);
+      const goesOn = (c.kind === 'InsertText' || c.kind === 'InsertTextAfter') && c.text === '' && c.at.para === caret.para && c.at.offset === caret.offset && JSON.stringify(c.at.cell) === JSON.stringify(caret.cell);
       if (!goesOn) side = cutAt(c);
       // 흉내 낸 구역의 명령은 하나뿐인 구역의 것으로 푼다.
       const own = c.kind === 'SetPage' && c.section === (pageCfg?.section ?? 0) ? { ...c, section: 0 } : c;

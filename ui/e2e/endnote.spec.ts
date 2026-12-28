@@ -187,6 +187,15 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Control+Shift+z');
     await page.keyboard.type('N');
     await expect.poll(() => lineOf(page, '첫')).toBe('첫째문단1)N');
+    // 번호 앞에서부터 골라 지운 것을 되돌리면 번호 앞이다.
+    for (const key of ['ArrowLeft', 'ArrowLeft', 'Shift+ArrowRight', 'Shift+ArrowRight', 'Delete']) await page.keyboard.press(key);
+    await expect.poll(() => lineOf(page, '첫')).toBe('첫째문단1)');
+    await page.keyboard.press('Control+z');
+    await page.keyboard.type('M');
+    await expect.poll(() => lineOf(page, '첫')).toBe('첫째문단M1)N');
+    await page.keyboard.press('Control+z');
+    await expect.poll(() => lineOf(page, '첫')).toBe('첫째문단1)N');
+    await page.keyboard.press('End');
 
     // 첫째 문단 끝부터 셋째 문단까지 고르면 사이의 둘째 문단과 함께 봄 미주가 사라진다.
     await page.keyboard.press('Shift+ArrowDown');

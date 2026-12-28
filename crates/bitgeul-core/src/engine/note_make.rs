@@ -727,15 +727,25 @@ fn control_at<'a>(core: &'a DocumentCore, on: &TextPos, i: u32) -> Option<&'a Co
 
 // ---- 명령 ----
 
-/// 되돌린 뒤 커서(`caret`)가 번호 뒤에 서야 하는가: 묶음의 첫 명령을 부를 때 커서가 섰던 자리의 `Caret.after`. `next`는 묶음의 둘째 명령.
-pub(crate) fn after_before(core: &DocumentCore, cmd: &EditCmd, next: Option<&EditCmd>, caret: &TextPos) -> Option<u32> {
-    // 지운 자리에 바로 넣었으면 번호 앞에서부터 고른 것이다. 번호 뒤에서부터 골랐으면 `InsertTextAfter`가 온다.
-    let from_front = |from: &TextPos| matches!(next, Some(EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at }) if at == from);
+/// 고른 글을 지우며 시작하는 요청(`cmds`)이 번호의 어느 쪽에서부터 골랐는가: 지운 자리에 바로 넣는 것이 말한다. 글만 지울 때도 화면은 빈
+/// 넣기를 붙인다. 번호 앞이면 `Some(None)`, 뒤면 그 번호, 말하지 않으면 `None`이다.
+pub(crate) fn chosen_side(cmds: &[EditCmd]) -> Option<Option<u32>> {
+    let [EditCmd::DeleteRange { from, .. }, next, ..] = cmds else { return None };
+    match next {
+        EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at } if at == from => Some(None),
+        EditCmd::InsertTextAfter { at, control, .. } if at == from => Some(Some(*control)),
+        EditCmd::PasteRich { at, after, .. } if at == from => Some(*after),
+        _ => None,
+    }
+}
+
+/// 되돌린 뒤 커서(`caret`)가 번호 뒤에 서야 하는가: 묶음의 첫 명령(`cmd`)을 부를 때 커서가 섰던 자리의 `Caret.after`. `chosen`은 `Group::chosen`.
+pub(crate) fn after_before(core: &DocumentCore, cmd: &EditCmd, chosen: Option<Option<u32>>, caret: &TextPos) -> Option<u32> {
     let after = match (order(cmd), cmd) {
         (Some((_, Order::Make { after, .. })), _) => after,
         (Some((_, Order::Drop { control, .. })), _) => control,
         (None, EditCmd::InsertTextAfter { control, .. }) => Some(*control),
-        (None, EditCmd::DeleteRange { from, .. }) if !from_front(from) => notes_at(core, from).pop(),
+        (None, EditCmd::DeleteRange { from, .. }) => chosen.unwrap_or_else(|| notes_at(core, from).pop()),
         _ => None,
     };
     after.filter(|k| notes_at(core, caret).contains(k))
@@ -931,7 +941,7 @@ impl DocEngine {
         let caret = done.caret.clone();
         let after = after_done(&self.core, cmd, &caret);
         let journal = self.journal.snapshot(&reach);
-        self.history.record(&mut self.core, Group { items: vec![done], before, after: journal, caret_before: start, last_ms: now_ms, held: false, next: None, carry: None, starts: Vec::new() });
+        self.history.record(&mut self.core, Group { items: vec![done], before, after: journal, caret_before: start, last_ms: now_ms, held: false, next: None, chosen: None, carry: None, starts: Vec::new() });
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         Ok(self.edit_result_at(caret, after))

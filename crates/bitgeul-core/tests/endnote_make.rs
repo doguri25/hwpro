@@ -432,11 +432,15 @@ fn history_keeps_the_side_of_the_number() {
         let behind = (at.clone(), Some(c));
         // (이름, 앞서 하는 요청, 요청들(한 묶음이 된다), 되돌린 뒤 커서, 다시 한 뒤 커서)
         type Case<'a> = (&'a str, &'a [EditCmd], Vec<Vec<EditCmd>>, (TextPos, Option<u32>), (TextPos, Option<u32>));
-        let cases: [Case; 7] = [
+        let page = EditCmd::PageBreak { at: at.clone(), on: true };
+        let cases: [Case; 10] = [
             ("잇기", &split, vec![vec![join]], (next.clone(), None), behind.clone()),
             ("번호 뒤 Delete", &[], vec![vec![cut(2, 3)]], behind.clone(), behind.clone()),
             ("이어 지우기", &[], vec![vec![cut(3, 4)], vec![cut(2, 3)]], (body(4, 3), None), behind.clone()),
-            ("고른 글만 지우기", &[], vec![vec![cut(2, 3), insert(at.clone(), "")]], behind.clone(), behind.clone()),
+            ("번호 뒤부터 골라 지우기", &[], vec![vec![cut(2, 3), after(at.clone(), c, "")]], behind.clone(), behind.clone()),
+            ("번호 앞부터 골라 지우기", &[], vec![vec![cut(2, 3), insert(at.clone(), "")]], (at.clone(), None), behind.clone()),
+            ("번호 뒤부터 골라 쪽 나누기", &[], vec![vec![cut(2, 3), after(at.clone(), c, ""), page.clone()]], behind.clone(), (next.clone(), None)),
+            ("번호 앞부터 골라 쪽 나누기", &[], vec![vec![cut(2, 3), insert(at.clone(), ""), page]], (at.clone(), None), (next.clone(), None)),
             ("번호 뒤부터 바꿔 치기", &[], vec![vec![cut(2, 3), after(at.clone(), c, "새")]], behind.clone(), (body(4, 3), None)),
             ("번호 앞부터 바꿔 치기", &[], vec![vec![cut(2, 3), insert(at.clone(), "새")]], (at.clone(), None), (body(4, 3), None)),
             ("번호 앞부터 바꿔 나누기", &[], vec![vec![cut(2, 3), EditCmd::SplitParagraph { at: at.clone() }]], (at.clone(), None), (next.clone(), None)),

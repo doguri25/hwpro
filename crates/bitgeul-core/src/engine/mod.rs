@@ -608,7 +608,7 @@ impl DocEngine {
                 let looks = format::run_of_looks(&self.core, std::iter::once(&cmd).chain(&todo).map(Cow::as_ref));
                 // 화면은 고른 글만 지울 때 그 자리에 빈 넣기를 붙인다. 번호 뒤에 남은 커서는 그대로 번호 뒤다. 다른 자리의 빈 넣기(번호 뒤 Enter)는
                 // 새 자리다.
-                let goes_on = matches!(&*cmd, EditCmd::InsertText { at, text } if text.is_empty() && *at == caret);
+                let goes_on = matches!(&*cmd, EditCmd::InsertText { at, text } | EditCmd::InsertTextAfter { at, text, .. } if text.is_empty() && *at == caret);
                 if !goes_on {
                     beside = note_make::before_cut(&self.core, &cmd);
                 }
@@ -769,7 +769,7 @@ impl DocEngine {
         });
         let shifts = was.shifts(&self.core);
         let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), &shifts, false));
-        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: paste.map(|p| p.next), carry: None, starts: Vec::new() };
+        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: paste.map(|p| p.next), chosen: note_make::chosen_side(cmds), carry: None, starts: Vec::new() };
         self.history.record(&mut self.core, group);
         self.after_change();
         self.part_endnotes(cmds);
@@ -1196,7 +1196,7 @@ impl DocEngine {
         let keep_caret = self.history.next_keeps_caret(redo);
         let sets_page = redo && self.history.redo_sets_page();
         let edge = self.history.next_edge(redo).cloned();
-        let second = self.history.next_cmds(false).nth(1).cloned();
+        let chosen = self.history.next_chosen();
         // 다시 할 것이 지우기나 잇기뿐이면 커서는 처음 했을 때처럼 거기 이미 달린 번호의 뒤다.
         let beside = redo.then(|| note_make::before_cuts(&self.core, self.history.next_cmds(true))).flatten();
         let was = control_shift::before(&self.core, self.history.next_cmds(redo));
@@ -1232,7 +1232,7 @@ impl DocEngine {
                     if redo {
                         note_make::after_done(&self.core, &cmd, &pos).or(beside.filter(|k| note_make::notes_at(&self.core, &pos).contains(k)))
                     } else {
-                        note_make::after_before(&self.core, &cmd, second.as_ref(), &pos)
+                        note_make::after_before(&self.core, &cmd, chosen, &pos)
                     }
                 });
                 Ok(Some(EditResult { keep_caret, shifts, ..self.edit_result_at(pos, after) }))
