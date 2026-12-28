@@ -7,7 +7,7 @@
 use std::io::{Cursor, Read};
 
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::preserve::hwpx::top_units;
+use bitgeul_core::preserve::hwpx::{section_prefix, top_units};
 use bitgeul_core::preserve::open_core;
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, ErrorCode, NoMemo, NoNote, PicRef, TextPos};
 use bitgeul_core::testkit::{edit_fixture, hwp_fixture, locked_hwpx_fixture, memo_link_fixture, object_fixture, EditFixture, ObjectKind};
@@ -93,6 +93,34 @@ fn received_with(how: Height, more: impl FnOnce(&mut DocumentCore)) -> Vec<u8> {
     core.document_mut().sections[0].raw_stream = None;
     core.document_mut().sections[0].paragraphs.iter_mut().for_each(|p| skew(p, false, how));
     core.export_hwpx_native().expect("내보내기")
+}
+
+/// 파일의 `para`번 문단 끝에, 글의 끝을 넘는 줄 넷을 더 적는다. rhwp는 이런 줄을 쓰지 않으므로 파일을 고친다.
+fn with_spare_lines(o: &[u8], para: usize) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(Cursor::new(o)).expect("zip");
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let f = z.by_index_raw(i).expect("항목");
+        if f.name().expect("이름") != "Contents/section0.xml" {
+            w.raw_copy_file(f).expect("옮기기");
+            continue;
+        }
+        drop(f);
+        let mut x = section_xml(o);
+        let unit = top_units(&x, &section_prefix(&x).expect("머리")).expect("단위")[para].clone();
+        let end = unit.start + x[unit.clone()].rfind("</hp:linesegarray>").expect("줄");
+        let from = unit.start + x[unit.start..end].rfind("<hp:lineseg ").expect("마지막 줄");
+        let last = x[from..end].to_string();
+        let field = |k: &str| last.split(&format!("{k}=\"")).nth(1).and_then(|v| v.split('"').next()).and_then(|v| v.parse::<i64>().ok()).expect("값");
+        let (y, step) = (field("vertpos"), field("vertsize") + field("spacing"));
+        let more: String = (1..=4)
+            .map(|k| last.replace(&format!("textpos=\"{}\"", field("textpos")), &format!("textpos=\"{}\"", 5_000 + k)).replace(&format!("vertpos=\"{y}\""), &format!("vertpos=\"{}\"", y + k * step)))
+            .collect();
+        x.insert_str(end, &more);
+        w.start_file("Contents/section0.xml", zip::write::SimpleFileOptions::default()).expect("항목");
+        std::io::Write::write_all(&mut w, x.as_bytes()).expect("쓰기");
+    }
+    w.finish().expect("닫기").into_inner()
 }
 
 /// 다른 프로그램이 쓴 hwpx: rhwp가 hwp에서 바꾸었다는 표시를 뺀다. 이런 문서를 열 때 rhwp는 줄이 없는 문단의 줄을 나눈다.
@@ -745,6 +773,30 @@ fn lines_the_file_does_not_hold_stay_when_opened_again() {
         }
     }
     assert!(kept > 0 && refused > 0, "둘 다 있어야 한다: 받음 {kept}, 거절 {refused}");
+}
+
+/// 받은 파일이 글의 끝을 넘는 줄까지 적은 문단이다. rhwp는 그 줄들을 내보내지 않아, 다시 열면 뒤 문단이 그만큼 올라온다. 달지 않는다.
+#[test]
+fn lines_past_the_end_of_the_text_are_not_lost_to_a_memo() {
+    let base = received();
+    let o = with_spare_lines(&base, LONG as usize);
+    let mut e = open(&o);
+    let was = all_lines(e.core_for_test());
+    let spare = |core: &DocumentCore| core.document().sections[0].paragraphs[LONG as usize].line_segs.len();
+    assert_eq!(spare(e.core_for_test()), spare(open(&base).core_for_test()) + 4, "재료: 남는 줄 넷");
+    let done = e.apply(&[add(body(LONG, 3), 9, "글", "")], NOW).map(drop).map_err(|x| x.code);
+    assert_eq!((done, e.revision()), (Err(ErrorCode::PartLocked), 0));
+    assert_eq!(all_lines(e.core_for_test()), was);
+    assert!(save(&mut e) == o);
+    // 그 앞뒤 문단에는 단다. 다시 열어도 줄이 그대로다.
+    for at in [body(LONG + 1, 0), body(LONG - 1, 0)] {
+        let mut e = open(&o);
+        if e.apply(&[add(at.clone(), 1, "글", "")], NOW).is_ok() {
+            assert_eq!(all_lines(&open_core(&save(&mut e)).expect("다시 열기")), was, "{at:?}");
+        } else {
+            assert_ne!(at.para, LONG + 1, "뒤 문단에는 단다");
+        }
+    }
 }
 
 /// 방금 고친 문단(줄이 저장본에 적히지 않는다)과 그 문서의 다른 문단에도 단다. 다시 열어도 줄이 그대로다.

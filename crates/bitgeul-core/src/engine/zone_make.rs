@@ -283,10 +283,12 @@ fn blank(core: &DocumentCore, s: usize, which: MarginKind, apply: ApplyPages) ->
     c
 }
 
-/// 이 문단의 줄이 저장본에도 그대로 남는가. rhwp의 내보내기는 스스로 잰 줄과, 글과 맞지 않는다고 표시한 줄을 쓰지 않는다.
+/// 이 문단의 줄이 저장본에도 그대로 남는가. rhwp의 내보내기는 스스로 잰 줄, 글과 맞지 않는다고 표시한 줄, 글의 끝을 넘어서 시작하는 줄을
+/// 쓰지 않는다.
 pub(super) fn keeps_lines(p: &Paragraph) -> bool {
     let made = p.line_segs.iter().any(|l| l.tag & page_fit::MADE != 0);
-    !p.line_segs.is_empty() && !made && !p.stored_text_partition_dirty && p.layout_space_metrics.is_empty()
+    let past = p.line_segs.iter().any(|l| p.line_seg_text_start_of(l.text_start) > p.char_count);
+    !p.line_segs.is_empty() && !made && !past && !p.stored_text_partition_dirty && p.layout_space_metrics.is_empty()
 }
 
 /// 두 벌로 복사해도 되는가: 글과 쪽 번호 필드뿐이다. 표·그림·필드는 저마다의 번호가 겹친다.
