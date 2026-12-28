@@ -9,8 +9,8 @@
 //! - 규칙(`crate::brief`)이 찾은 날짜와 겹치는 기한은 규칙의 것으로 바꾼다(`ruled`). 둘 이상과 겹치면 근거와도 겹치는 하나만 고르고, 그런 것이
 //!   없으면 버린다. 겹치지 않으면 때를 말하고([`moments`]) 반만 잘리지 않은 것만 받는다. 표에서 근거와 행도 열도 다른 칸의 날짜는 다른 일의
 //!   기한일 수 있어 규칙의 것이라 하지 않는다.
-//! - AI가 적은 글은 둘뿐이다. 할 일(`what`)의 때는 단위까지 붙여 근거와 기한이 있는 문단에서만 찾고, 때가 아닌 숫자는 문서 전체에서 찾는다.
-//!   요지(`gist`)는 모두 문서 전체에서 찾는다. 지시문이 둘 다에 때를 적지 말라고 했으므로 엄하게 본다.
+//! - AI가 적은 글은 둘뿐이다. 할 일(`what`)의 때는 단위까지 붙여 근거와 기한이 있는 문단에서만 찾고, 이름에 든 때와 때가 아닌 숫자는 문서
+//!   전체에서 찾는다. 요지(`gist`)는 모두 문서 전체에서 찾는다. 지시문이 둘 다에 때를 적지 말라고 했으므로 엄하게 본다.
 //! - 근거(`quote`)를 찾지 못했거나, 옮긴 것이 어느 문서에나 있을 한 글자뿐이거나, 할 일 글에 문서에 없는 숫자나 때가 있거나, 모르는 자리표가
 //!   있으면 `grounded: false`이고 기한, 담당, 낼 곳을 붙이지 않는다: 지어낸 할 일이 진짜 기한에 붙지 않는다.
 //! - 규칙이 찾은 기한 가운데 AI가 할 일을 붙이지 않은 것은 `others`로 준다. AI가 빠뜨린 기한을 숨기지 않는다.
@@ -439,19 +439,20 @@ impl Doc<'_> {
         Quote { start: para.at.pos(a as u32), end: para.at.pos(b as u32), text }
     }
 
-    /// AI가 적은 글을 한 줄로 다듬는다. 둘째 값은 믿을 수 있는가: 모르는 자리표가 없고, 때가 `own`의 문단들에(없으면 문서 어디에든), 그 밖의
-    /// 숫자 묶음이 문서에 있다.
+    /// AI가 적은 글을 한 줄로 다듬는다. 둘째 값은 믿을 수 있는가: 모르는 자리표가 없고, 때가 `own`의 문단들에(없으면 문서 어디에든), 이름에
+    /// 든 때와 그 밖의 숫자 묶음이 문서에 있다.
     fn words(&self, s: &str, own: Option<&[usize]>) -> (String, bool) {
         let (text, known) = mask::unmask_known(&self.digest.mapping, s);
         let text = tidy(&shown(&text));
         let plain = Plain::new(&text);
+        let has = |needle: &[char]| self.plain.iter().any(|p| !p.places(needle).is_empty());
         let moments = plain.moments(&(0..plain.chars.len()));
         let told = moments.iter().all(|m| match own {
-            Some(own) => own.iter().any(|k| self.plain[*k].says(&plain, m)),
+            Some(own) => own.iter().any(|k| self.plain[*k].says(&plain, m)) || plain.named(m).is_some_and(has),
             None => self.plain.iter().any(|p| p.says(&plain, m)),
         });
         let mut rest = plain.clusters.iter().filter(|c| moments.iter().all(|m| m.at.start != c.start));
-        let numbers = rest.all(|c| self.plain.iter().any(|p| !p.places(&plain.chars[c.clone()]).is_empty()));
+        let numbers = rest.all(|c| has(&plain.chars[c.clone()]));
         (text, known && told && numbers)
     }
 }
