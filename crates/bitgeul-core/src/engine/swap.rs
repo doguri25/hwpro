@@ -108,6 +108,7 @@ fn swap_letters(p: &mut Paragraph, a: usize, b: usize, text: &str) -> Option<()>
         r => end + (r - last),
     };
 
+    let offsets = p.char_offsets[a..b].to_vec();
     let shapes = shapes_after(p, (a, b), (first, last), text, raw);
     let bound: Vec<usize> = (0..old.len()).filter(|&i| old[i] == '\u{A0}' && p.nb_space_is_control_at(i)).collect();
     hyperlink_format::text_edit(p, a, b, n);
@@ -137,8 +138,11 @@ fn swap_letters(p: &mut Paragraph, a: usize, b: usize, text: &str) -> Option<()>
     for t in &mut p.range_tags {
         (t.start, t.end) = (raw(t.start), raw(t.end));
     }
+    // 옛 글 가운데의 형광펜은 새 글 뒤로 가되, 거기 낀 표지들 사이의 제 차례를 지킨다.
+    let ahead = |at: u32| -> u32 { gone.iter().zip(&offsets).filter(|x| *x.1 < at).map(|x| width(*x.0)).sum() };
+    let pen = |r: u32| if first < r && r < last { first + grown + (r - first).saturating_sub(ahead(r)) } else { raw(r) };
     for m in &mut p.markpen_marks {
-        (m.char_idx, m.utf16_pos) = (spot(m.char_idx), m.utf16_pos.map(raw));
+        (m.char_idx, m.utf16_pos) = (spot(m.char_idx), m.utf16_pos.map(pen));
     }
     for f in &mut p.field_ranges {
         (f.start_char_idx, f.end_char_idx) = (spot(f.start_char_idx), spot(f.end_char_idx));

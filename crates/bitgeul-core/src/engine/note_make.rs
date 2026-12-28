@@ -30,7 +30,7 @@ use super::place::page_range;
 use super::seam::Seam;
 use super::zone::{self, Zone};
 use super::zone_make::{close_slot, open_slot, slot_of, text_end, SLOT};
-use super::{slot, zone_edit, DocEngine};
+use super::{far_ends, slot, zone_edit, DocEngine};
 use crate::preserve::PreserveBase;
 use crate::protocol::{CellStep, EditCmd, EditResult, NoEndnote, NoNote, TextPos};
 
@@ -816,12 +816,12 @@ pub(crate) fn put_after(core: &mut DocumentCore, at: &TextPos, control: u32, tex
     }
     // 글 끝에서는 뒤에 늘어선 컨트롤 수만큼 더한 자리가 그것들의 뒤다. 글이 없으면 rhwp가 스스로 그 뒤에 넣는다.
     let to = if o == len && len > 0 { len + here.len() } else { o };
-    let put = if at.cell.is_empty() {
-        core.insert_text_native(s, p, to, text)
-    } else {
-        core.insert_text_in_cell_by_path(s, p, &zone_edit::path_of(at), to, text)
-    };
-    let put = put.map(drop).map_err(failed("각주 번호 뒤 넣기"));
+    // 줄은 끝에 다시 잰다.
+    let put = far_ends::once(core, at, text, |core| {
+        if at.cell.is_empty() { core.insert_text_native(s, p, to, text) } else { core.insert_text_in_cell_by_path(s, p, &zone_edit::path_of(at), to, text) }
+            .map(drop)
+            .map_err(failed("각주 번호 뒤 넣기"))
+    });
     let para = host_mut(core, at)?;
     hidden.into_iter().for_each(|(i, c)| para.controls[i] = c);
     let n = text.chars().count();
@@ -835,7 +835,7 @@ pub(crate) fn put_after(core: &mut DocumentCore, at: &TextPos, control: u32, tex
     }
     *para = saved;
     core.refresh_section_native(s).map_err(failed("각주 번호 뒤 넣기: 되살리기"))?;
-    put.and_then(|()| Err(EngineError::edit_failed("각주 번호 뒤 넣기: 자리가 맞지 않음")))
+    put.and_then(|_| Err(EngineError::edit_failed("각주 번호 뒤 넣기: 자리가 맞지 않음")))
 }
 
 /// `InsertTextAfter`의 자리가 맞는가: 본문이나 표 칸이고 그 자리에 달린 각주나 미주여야 한다.

@@ -1,0 +1,127 @@
+//! 여러 문단에 걸친 필드가 끝나는 문단에 누름틀이나 계산식도 있을 때. rhwp 0.9.2는 그런 문단에 글을 넣으며 걸친 필드의 끝을 두 번 민다.
+//! 끝이 뒤의 글을 품은 채 조용히 저장되거나 문단 끝을 넘어 저장이 막힌다.
+//! `cargo test -p bitgeul-core --all-features --test spanning_fields`
+//!
+//! 화면의 모형과 저장본이 똑같이 틀리면 저장 검증은 알아채지 못한다. 그래서 바랄 모습을 글로 적어 견준다(`testkit::marked`).
+#![cfg(feature = "testkit")]
+
+use bitgeul_core::engine::DocEngine;
+use bitgeul_core::preserve::open_core;
+use bitgeul_core::protocol::{CharProps, EditCmd};
+use bitgeul_core::testkit::marked::{build, plain, save, shown, steps, typings, Place, Trial, NOW};
+use bitgeul_core::testkit::paragraph_of;
+use rhwp::DocumentCore;
+
+const PLACES: [Place; 4] = [Place::Body, Place::Cell, Place::Note, Place::Header];
+
+/// 글자마다의 모양.
+fn looks(core: &DocumentCore, place: Place, para: usize) -> Vec<Option<u32>> {
+    let p = paragraph_of(core, &place.at(para, 0));
+    (0..p.text.chars().count()).map(|i| p.char_shape_id_at(i)).collect()
+}
+
+fn insert(place: Place, para: usize, at: usize, text: &str) -> EditCmd {
+    EditCmd::InsertText { at: place.at(para, at), text: text.into() }
+}
+
+#[test]
+fn the_end_of_a_spanning_field_moves_once() {
+    let mut bad = Vec::new();
+    let cases: &[(&[&str], usize, usize, &str)] = &[
+        (&["앞{L가나", "마라}뒤에 남은 글{S바}", "사아"], 1, 0, "새글마라}뒤에 남은 글{S바}"),
+        (&["앞{L가나", "마라}뒤에 남은 글{S바}", "사아"], 1, 1, "마새글라}뒤에 남은 글{S바}"),
+        (&["앞{L가나", "마라}뒤에 남은 글{S바}", "사아"], 1, 5, "마라}뒤에 새글남은 글{S바}"),
+        (&["{S가나", "마{S바}라}", "사아"], 1, 0, "새글마{S바}라}"),
+        (&["{S가나", "마{S바}라}", "사아"], 1, 2, "마{S바새글}라}"),
+        (&["{S가나", "{S사}마라}바", "사아"], 1, 1, "{S사새글}마라}바"),
+        (&["앞{L가나", "마라}뒤에 남은 글{F12}바", "사아"], 1, 1, "마새글라}뒤에 남은 글{F12}바"),
+        (&["{K가{L나", "마라}바}뒤{S값}끝", "사아"], 1, 1, "마새글라}바}뒤{S값}끝"),
+    ];
+    for (paras, para, at, want) in cases {
+        for place in PLACES {
+            for hwpx in [true, false] {
+                let bytes = build(place, hwpx, paras);
+                let e = DocEngine::open(&bytes).expect("열기");
+                let read = shown(e.core_for_test(), place, paras.len());
+                assert_eq!(read, plain(paras), "{place:?} hwpx={hwpx}");
+                let mut all = read.clone();
+                // 각주와 머리말은 누름틀 끝에서 친 글을 틀 밖에 둔다(누름틀 채우기를 하지 않는 곳).
+                let filled = matches!(place, Place::Body | Place::Cell);
+                all[*para] = if filled { want.to_string() } else { want.replace("새글}", "}새글") };
+                let all: Vec<&str> = all.iter().map(String::as_str).collect();
+                for (name, way) in typings(place, *para, *at) {
+                    bad.extend(Trial { name: &format!("{} {name}", paras[*para]), bytes: &bytes, place, hwpx, want: &all }.run(way));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 걸친 필드의 끝 바로 뒤에서 굵은 글이 시작한다. 글자마다의 모양도 밀리지 않는다.
+#[test]
+fn letters_keep_their_looks_past_the_end() {
+    let mut bad = Vec::new();
+    let paras = ["앞{L가나", "마라}뒤에 남은 글{S바}", "사아"];
+    for place in PLACES {
+        for hwpx in [true, false] {
+            for (a, b) in [(2, 4), (3, 5), (1, 2)] {
+                let bytes = build(place, hwpx, &paras);
+                let mut e = DocEngine::open(&bytes).expect("열기");
+                let bold = CharProps { bold: Some(true), ..Default::default() };
+                e.apply(&[EditCmd::FormatChars { start: place.at(1, a), end: place.at(1, b), props: bold }], NOW).expect("굵게");
+                let bytes = save(&mut e).expect("굵은 글");
+                let was = looks(&open_core(&bytes).expect("열기"), place, 1);
+                let want = &["앞{L가나", "새글마라}뒤에 남은 글{S바}", "사아"];
+                bad.extend(Trial { name: &format!("굵게 {a}..{b}"), bytes: &bytes, place, hwpx, want }.run(steps(vec![insert(place, 1, 0, "새글")])));
+                let mut e = DocEngine::open(&bytes).expect("열기");
+                e.apply(&[insert(place, 1, 0, "새글")], NOW).expect("넣기");
+                let now = looks(e.core_for_test(), place, 1);
+                let saved = save(&mut e).map(|x| looks(&open_core(&x).expect("열기"), place, 1));
+                if now[2..] != was[..] || !saved.as_ref().is_ok_and(|x| x[2..] == was[..]) {
+                    bad.push(format!("{place:?} hwpx={hwpx} 굵게 {a}..{b}: {was:?} -> {now:?} {saved:?}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 끝에서 떨어진 글을 바꾸거나 지우고 되돌려도 끝은 제자리다. 칸의 바꾸기와 되돌리기의 넣기는 친 글이 지나는 길을 지나지 않는다.
+#[test]
+fn replacing_and_restoring_text_moves_the_end_once() {
+    let mut bad = Vec::new();
+    let paras = ["앞{L가나", "마라바}뒤에 남은 글{S사}", "사아"];
+    for place in PLACES {
+        for hwpx in [true, false] {
+            let bytes = build(place, hwpx, &paras);
+            let (a, b) = (place.at(1, 0), place.at(1, 1));
+            let swap = EditCmd::ReplaceRange { start: a.clone(), end: b.clone(), text: "바꾼말".into(), expect: "마".into() };
+            let want = &[paras[0], "바꾼말라바}뒤에 남은 글{S사}", paras[2]];
+            bad.extend(Trial { name: "바꾸기", bytes: &bytes, place, hwpx, want }.run(steps(vec![swap])));
+            let cut = EditCmd::DeleteRange { from: a, to: b };
+            let want = &[paras[0], "새글마라바}뒤에 남은 글{S사}", paras[2]];
+            bad.extend(Trial { name: "지우고 되돌린 뒤 치기", bytes: &bytes, place, hwpx, want }.run(|e| {
+                steps(vec![cut])(e)?;
+                e.undo(NOW).map_err(|x| format!("{x:?}"))?;
+                steps(vec![insert(place, 1, 0, "새글")])(e)
+            }));
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 누름틀이 든 다음 문단을 걸친 필드가 끝나는 문단에 이은 뒤 친다.
+#[test]
+fn typing_after_joining_a_slot_moves_the_end_once() {
+    let mut bad = Vec::new();
+    for place in PLACES {
+        for hwpx in [true, false] {
+            let bytes = build(place, hwpx, &["{L가나", "마}가", "{S바}", "사아"]);
+            let cmds = vec![EditCmd::JoinWithPrevious { at: place.at(2, 0) }, insert(place, 1, 0, "새글")];
+            let want = &["{L가나", "새글마}가{S바}", "사아"];
+            bad.extend(Trial { name: "이은 뒤 치기", bytes: &bytes, place, hwpx, want }.run(steps(cmds)));
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}

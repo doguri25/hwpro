@@ -32,7 +32,7 @@ use super::format::{Executed, Job};
 use super::journal::EditJournal;
 use super::seam::Seam;
 use super::zone::Zone;
-use super::{endnote_lines, format, left_marks, page_fit, picture, save, slot, swap, zone, zone_make};
+use super::{endnote_lines, far_ends, format, left_marks, page_fit, pens, picture, save, slot, swap, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -402,21 +402,19 @@ pub(crate) fn insert_along(core: &mut DocumentCore, at: &TextPos, text: &str, se
 /// [`insert`]에서 줄 없이 받은 문단을 챙기는 일을 뺀 것(부르는 쪽이 이미 [`with_lines`] 안에 있다).
 pub(super) fn insert_lined(core: &mut DocumentCore, at: &TextPos, text: &str, seam: Option<&Seam>) -> Result<(), EngineError> {
     let (s, p, a) = (at.section as usize, leaf(at), at.offset as usize);
-    match place_at(core, at).ok_or_else(EngineError::bad_position)? {
-        Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text),
-        Place::MarginCell => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text),
-        Place::Box => {
-            slot::typed(core, at, text, seam, |core| {
-                core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text).map(drop).map_err(failed("글상자 넣기"))
-            })?;
-            return as_saved(core, at);
-        }
-        Place::Note => {
-            note_insert(core, at, text)?;
-            return as_saved(core, at);
-        }
+    let place = place_at(core, at).ok_or_else(EngineError::bad_position)?;
+    let put = |core: &mut DocumentCore, text: &str| match place {
+        Place::Margin(header, apply) => core.insert_text_in_header_footer_native(s, header, apply, p, a, text).map(drop).map_err(failed("머리말·꼬리말 넣기")),
+        Place::MarginCell | Place::Box => core.insert_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, text).map(drop).map_err(failed("글상자·칸 넣기")),
+        Place::Note => note_insert(core, at, text),
+    };
+    if matches!(place, Place::Box) {
+        slot::typed(core, at, text, seam, |core| put(core, text))?;
+    } else {
+        // 빈 글을 넣으면 줄만 다시 잰다.
+        let once = |core: &mut DocumentCore| if far_ends::once(core, at, text, |core| put(core, text))? { put(core, "") } else { Ok(()) };
+        slot::beside(core, at, text, once, |core, _| put(core, ""))?;
     }
-    .map_err(failed("머리말·꼬리말 넣기"))?;
     as_saved(core, at)
 }
 
@@ -651,25 +649,28 @@ fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd, seam: Opti
         }
         EditCmd::DeleteRange { to, .. } if leaf(to) == p => {
             let n = to.offset as usize - a;
-            match place {
-                Place::Margin(header, apply) => core.delete_text_in_header_footer_native(s, header, apply, p, a, n),
-                Place::MarginCell | Place::Box => core.delete_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, n),
-                Place::Note => {
-                    on_note(core, at, |core, para, control| core.delete_text_in_footnote_native(s, para, control, p, a, n))?;
-                    return as_saved(core, at).map(|()| at.clone());
+            pens::along(core, at, to, |core| {
+                match place {
+                    Place::Margin(header, apply) => core.delete_text_in_header_footer_native(s, header, apply, p, a, n),
+                    Place::MarginCell | Place::Box => core.delete_text_in_cell_by_path(s, at.para as usize, &path_of(at), a, n),
+                    Place::Note => return on_note(core, at, |core, para, control| core.delete_text_in_footnote_native(s, para, control, p, a, n)).map(drop),
                 }
-            }
-            .map_err(failed("머리말·꼬리말·글상자 지우기"))?;
+                .map(drop)
+                .map_err(failed("머리말·꼬리말·글상자 지우기"))
+            })?;
             as_saved(core, at)?;
             Ok(at.clone())
         }
         EditCmd::DeleteRange { to, .. } => {
-            let paras = paras_mut(core, at)?;
-            let mut last = paras.drain(p + 1..=leaf(to)).next_back().ok_or_else(EngineError::bad_position)?;
-            last.delete_text_at_removing_owned_controls(0, to.offset as usize);
-            let first = &mut paras[p];
-            first.delete_text_at_removing_owned_controls(a, chars(first) - a);
-            first.merge_from(&last);
+            pens::along(core, at, to, |core| {
+                let paras = paras_mut(core, at)?;
+                let mut last = paras.drain(p + 1..=leaf(to)).next_back().ok_or_else(EngineError::bad_position)?;
+                last.delete_text_at_removing_owned_controls(0, to.offset as usize);
+                let first = &mut paras[p];
+                first.delete_text_at_removing_owned_controls(a, chars(first) - a);
+                first.merge_from(&last);
+                Ok(())
+            })?;
             insert(core, at, "")?;
             Ok(at.clone())
         }

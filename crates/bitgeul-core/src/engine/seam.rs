@@ -9,9 +9,10 @@
 //! 여러 줄 넣기도 여기서 본다([`Lines`]): 틀 안에 붙인 줄은 문단을 나누지 않고 빈칸으로 이어 틀 안에 둔다.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::VecDeque;
 
-use rhwp::model::paragraph::{CharShapeRef, Paragraph};
+use rhwp::model::paragraph::{CharShapeRef, MarkpenMark, Paragraph};
 use rhwp::DocumentCore;
 
 use super::caret::same_container;
@@ -150,20 +151,43 @@ impl Seam {
         })
     }
 
+    /// 넣을 글의 첫 칸.
+    pub(super) fn raw(&self) -> u32 {
+        self.raw
+    }
+
+    /// `n`글자(`grown`칸)를 끼운 뒤의 형광펜 표지. 형광펜은 컨트롤이 아니라 칸도 차례도 없으므로 저마다의 칸으로 앞뒤를 가른다. 넣을 글과 같은 칸에
+    /// 있거나 칸을 모르면 어느 쪽의 것인지 알 수 없다(`None`).
+    fn pens(&self, was: &[MarkpenMark], n: usize, grown: u32) -> Option<Vec<MarkpenMark>> {
+        let a = self.at.offset as usize;
+        let one = |m: &MarkpenMark| {
+            let after = match m.char_idx.cmp(&a) {
+                Ordering::Equal => m.utf16_pos.filter(|&u| u != self.raw)? > self.raw,
+                order => order.is_gt(),
+            };
+            let mut m = m.clone();
+            if after {
+                m.char_idx += n;
+                m.utf16_pos = m.utf16_pos.map(|u| u + grown);
+            }
+            Some(m)
+        };
+        was.iter().map(one).collect()
+    }
+
     /// 글을 이 자리에 끼운다. 표지와 개체가 뜻대로 놓이지 않으면 `false`다(문단은 부르는 쪽이 되살린다).
     pub(crate) fn put(&self, p: &mut Paragraph, text: &str) -> bool {
         let (a, n) = (self.at.offset as usize, text.chars().count());
         let grown: u32 = text.chars().map(width).sum();
         let was = p.clone();
         let next = was.char_offsets.get(a).copied().unwrap_or(was.char_count.saturating_sub(1));
-        // 형광펜 따위의 경계가 이 자리에 있으면 그것이 어느 쪽의 것인지 모른다.
+        // 자리를 글자로만 아는 표지가 여기 있으면 그것이 어느 쪽의 것인지 모른다.
         let marked = was.orphan_field_ends.iter().any(|e| e.char_idx == a)
             || was.title_marks.iter().any(|m| m.char_idx == a)
-            || was.markpen_marks.iter().any(|m| m.char_idx == a)
             || was.range_tags.iter().any(|t| (self.raw..=next).contains(&t.start) || (self.raw..=next).contains(&t.end));
-        if marked || a > was.char_offsets.len() || self.raw > next {
+        let Some(pens) = self.pens(&was.markpen_marks, n, grown).filter(|_| !marked && a <= was.char_offsets.len() && self.raw <= next) else {
             return false;
-        }
+        };
         // rhwp가 글과 탭, 빈칸 표기를 맞추고, 자리는 여기서 정한다.
         p.insert_text_at(a, text);
         let spot = |x: usize, ahead: bool| if x < a || (x == a && ahead) { x } else { x + n };
@@ -175,6 +199,7 @@ impl Seam {
         p.char_offsets = was.char_offsets[..a].iter().copied().chain(new).chain(was.char_offsets[a..].iter().map(|o| o + grown)).collect();
         p.char_count = was.char_count + grown;
         p.char_shapes = self.shapes(&was, a, grown);
+        p.markpen_marks = pens;
 
         let landed = positions_of(p);
         // 글이 없는 문단에서는 자리가 컨트롤의 차례다.

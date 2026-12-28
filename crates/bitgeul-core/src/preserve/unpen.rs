@@ -4,6 +4,9 @@
 //! (표시 두 글자와 색 이름)까지 글자로 센다. 그래서 한 쌍 뒤의 필드는 11글자 뒤로 읽힌다. 그대로 고치면 필드의 끝이 시작보다 앞에
 //! 적히거나 엉뚱한 글이 링크에 든다. 표지 자신의 자리(`MarkpenMark`)는 맞게 읽으므로 그것으로 되돌릴 수 있다.
 //!
+//! 채우지 않은 누름틀이 형광펜보다 앞에 있으면 거꾸로다. rhwp는 그 안내문을 글에서 걷으면서 뒤의 형광펜 표지는 두고 간다. 표지를 걷힌 글만큼
+//! 당기고([`pulled`]) 나서 필드의 자리를 센다.
+//!
 //! 자리가 밀린 동안 rhwp가 하지 못한 일이 하나 있다: 채우지 않은 누름틀의 안내문을 글에서 걷고 `guide_residue`에 두는 것. 그것도 이어서
 //! 한다([`blank_guides`]).
 //!
@@ -12,7 +15,7 @@
 
 use rhwp::model::control::{Control, GuideResidue};
 use rhwp::model::document::Document;
-use rhwp::model::paragraph::{MarkpenMark, Paragraph};
+use rhwp::model::paragraph::{FieldRange, MarkpenMark, Paragraph};
 use rhwp::model::shape::{Caption, DrawingObjAttr, ShapeObject};
 
 /// rhwp가 막 읽은 hwpx 문서의 필드 자리를 바로잡는다. 바꾼 문단이 있으면 참이다(글자 사이 개체의 자리가 필드 끝에 달려 있으므로 다시
@@ -37,16 +40,14 @@ fn settle(p: &mut Paragraph) -> bool {
     if p.markpen_marks.is_empty() || (p.field_ranges.is_empty() && p.orphan_field_ends.is_empty()) {
         return false;
     }
-    // 누름틀의 안내문을 rhwp가 이미 걷은 문단: 걷은 뒤의 표지 자리는 줄어든 글과 맞지 않아 셈할 수 없다.
-    if p.controls.iter().any(|c| matches!(c, Control::Field(f) if f.guide_residue.is_some())) {
-        return false;
-    }
+    let Some(marks) = pulled(p) else { return false };
     let len = p.text.chars().count();
-    let real = |at: usize| written_at(&p.markpen_marks, at).filter(|x| *x <= len);
+    let real = |at: usize| written_at(&marks, at).filter(|x| *x <= len);
     let ranges: Option<Vec<_>> = p.field_ranges.iter().map(|r| Some((real(r.start_char_idx)?, real(r.end_char_idx)?))).collect();
     let ends: Option<Vec<_>> = p.orphan_field_ends.iter().map(|e| real(e.char_idx)).collect();
     let (Some(ranges), Some(ends)) = (ranges, ends) else { return false };
-    let mut moved = false;
+    let mut moved = marks != p.markpen_marks;
+    p.markpen_marks = marks;
     let mut put = |to: &mut usize, x: usize| moved |= std::mem::replace(to, x) != x;
     for (r, (start, end)) in p.field_ranges.iter_mut().zip(ranges) {
         put(&mut r.start_char_idx, start);
@@ -54,6 +55,32 @@ fn settle(p: &mut Paragraph) -> bool {
     }
     p.orphan_field_ends.iter_mut().zip(ends).for_each(|(e, x)| put(&mut e.char_idx, x));
     moved
+}
+
+/// 형광펜 표지들의 바른 자리. 누름틀의 안내문을 rhwp가 이미 걷은 문단이면 걷힌 글자 수와 칸만큼 당긴 것이다. 형광펜 뒤의 누름틀은 자리가 밀려
+/// 읽혀 안내문과 맞지 않으므로, 걷힌 틀은 모두 형광펜보다 앞이다. 그렇지 않은 답이 나오면(칠한 안내문 뒤에 빈칸이 이어져 함께 걷혔거나, 안내문에
+/// 다른 표지가 섞였다) `None`이다. 짝 없는 필드 끝과 제목 표지도 rhwp가 두고 가는데 얼마나 밀렸는지 알 수 없으므로 셈하지 않는다.
+fn pulled(p: &Paragraph) -> Option<Vec<MarkpenMark>> {
+    let taken = |r: &FieldRange| match p.controls.get(r.control_idx) {
+        Some(Control::Field(f)) => f.guide_residue.as_ref().map(|g| (g.text.as_str(), r.start_char_idx)),
+        _ => None,
+    };
+    let taken: Vec<(&str, usize)> = p.field_ranges.iter().filter_map(taken).collect();
+    if taken.is_empty() {
+        return Some(p.markpen_marks.clone());
+    }
+    if !p.orphan_field_ends.is_empty() || !p.title_marks.is_empty() {
+        return None;
+    }
+    let count: usize = taken.iter().map(|(text, _)| text.chars().count()).sum();
+    let width: u32 = taken.iter().flat_map(|(text, _)| text.chars()).map(|c| if c == '\t' { 8 } else { c.len_utf16() as u32 }).sum();
+    let last = taken.iter().map(|x| x.1).max()?;
+    let len = p.text.chars().count();
+    let back = |m: &MarkpenMark| {
+        let char_idx = m.char_idx.checked_sub(count).filter(|x| (last..=len).contains(x))?;
+        Some(MarkpenMark { char_idx, utf16_pos: Some(m.utf16_pos?.checked_sub(width)?), ..m.clone() })
+    };
+    p.markpen_marks.iter().map(back).collect()
 }
 
 /// rhwp가 `at`으로 읽은 필드 표지의 바른 자리. 앞에 형광펜 표지가 `k`개 있으면 그 조각들의 길이만큼 밀려 있다. 뺀 자리가 `k`번째
@@ -222,7 +249,7 @@ mod tests {
     use rhwp::model::footnote::{Endnote, Footnote};
     use rhwp::model::header_footer::{Footer, Header, MasterPage};
     use rhwp::model::image::Picture;
-    use rhwp::model::paragraph::{CharShapeRef, FieldRange, OrphanFieldEnd, TitleMark};
+    use rhwp::model::paragraph::{CharShapeRef, OrphanFieldEnd, TitleMark};
     use rhwp::model::shape::{GroupShape, RectangleShape, TextBox};
     use rhwp::model::table::{Cell, Table};
 
@@ -376,7 +403,60 @@ mod tests {
         }
     }
 
-    /// 셈이 맞지 않거나, 안내문을 이미 걷었거나, 형광펜이나 필드가 없으면 그대로 둔다. 다른 문단으로 이어진 필드의 끝도 옮긴다.
+    /// "가나다라마바": 글자 3 앞의 누름틀에서 안내문 두 글자가 걷혔고, 형광펜(4~5)과 필드(5~6)는 걷기 전 자리에 남았다.
+    fn taken() -> Paragraph {
+        let slot = Field { guide_residue: Some(GuideResidue { text: "안내".into(), char_shape_id: 0 }), ..Default::default() };
+        let range = |start_char_idx, end_char_idx, control_idx| FieldRange { start_char_idx, end_char_idx, control_idx, ..Default::default() };
+        let pen = |char_idx, at, color| MarkpenMark { utf16_pos: Some(at), ..mark(char_idx, color) };
+        Paragraph {
+            text: "가나다라마바".into(),
+            markpen_marks: vec![pen(6, 22, Some("#FFFF00")), pen(7, 23, None)],
+            field_ranges: vec![range(3, 3, 0), range(5 + 11, 6 + 11, 1)],
+            controls: vec![Control::Field(slot), Control::Field(Field::default())],
+            ..Paragraph::default()
+        }
+    }
+
+    #[test]
+    fn pens_follow_the_guides_taken_before_them() {
+        let mut p = taken();
+        assert!(settle(&mut p));
+        assert_eq!(p.markpen_marks.iter().map(|m| (m.char_idx, m.utf16_pos)).collect::<Vec<_>>(), [(4, Some(20)), (5, Some(21))]);
+        assert_eq!(p.field_ranges.iter().map(|r| (r.start_char_idx, r.end_char_idx)).collect::<Vec<_>>(), [(3, 3), (5, 6)]);
+        for change in [
+            // 당기면 걷힌 틀보다 앞이거나 글보다 뒤다.
+            (|p| p.markpen_marks[0].char_idx = 4) as fn(&mut Paragraph),
+            |p| p.markpen_marks[1].char_idx = 9,
+            |p| p.markpen_marks[0].utf16_pos = None,
+            |p| p.markpen_marks[0].utf16_pos = Some(1),
+            |p| p.orphan_field_ends = vec![OrphanFieldEnd { char_idx: 5 + 11, ..Default::default() }],
+            |p| p.title_marks = vec![TitleMark { char_idx: 5, ignore: false }],
+        ] {
+            let mut p = taken();
+            change(&mut p);
+            let was = format!("{p:?}");
+            assert!(!settle(&mut p));
+            assert_eq!(format!("{p:?}"), was);
+        }
+    }
+
+    /// 칠한 안내문 뒤에 빈칸 열한 칸이 이어져 rhwp가 빈칸까지 걷은 문단. 당긴 형광펜은 걷힌 틀보다 앞에 놓이고, 그대로 세면 그 틀까지 앞으로 간다.
+    #[test]
+    fn a_painted_guide_taken_with_the_spaces_after_it_is_left() {
+        let mut p = taken();
+        p.text = format!("{}(서명)바", "가".repeat(20));
+        let Control::Field(f) = &mut p.controls[0] else { panic!("필드") };
+        f.guide_residue = Some(GuideResidue { text: format!("안내말{}", " ".repeat(11)), char_shape_id: 0 });
+        (p.markpen_marks[0].char_idx, p.markpen_marks[1].char_idx) = (20, 23);
+        (p.markpen_marks[0].utf16_pos, p.markpen_marks[1].utf16_pos) = (Some(28), Some(31));
+        (p.field_ranges[0].start_char_idx, p.field_ranges[0].end_char_idx) = (20, 20);
+        (p.field_ranges[1].start_char_idx, p.field_ranges[1].end_char_idx) = (24 + 11, 25 + 11);
+        let was = format!("{p:?}");
+        assert!(!settle(&mut p));
+        assert_eq!(format!("{p:?}"), was);
+    }
+
+    /// 셈이 맞지 않거나, 걷힌 안내문만큼 당길 수 없거나, 형광펜이나 필드가 없으면 그대로 둔다. 다른 문단으로 이어진 필드의 끝도 옮긴다.
     #[test]
     fn only_paragraphs_that_add_up_are_changed() {
         let mut p = far();

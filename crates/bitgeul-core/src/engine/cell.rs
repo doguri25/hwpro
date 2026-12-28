@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{left_marks, look, note_make, slot, swap};
+use super::{far_ends, left_marks, look, note_make, pens, slot, swap};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -178,15 +178,17 @@ pub(crate) fn exec(
             touch(core, journal, from)?;
             let deleted = match &plan {
                 None => look::past_line_breaks(core, from, to, |core| {
-                    core.delete_range_in_cell_by_path(
-                        from.section as usize,
-                        from.para as usize,
-                        &path_of(from),
-                        fp as usize,
-                        from.offset as usize,
-                        tp as usize,
-                        to.offset as usize,
-                    )
+                    pens::along(core, from, to, |core| {
+                        core.delete_range_in_cell_by_path(
+                            from.section as usize,
+                            from.para as usize,
+                            &path_of(from),
+                            fp as usize,
+                            from.offset as usize,
+                            tp as usize,
+                            to.offset as usize,
+                        )
+                    })
                 })
                 .map(drop)
                 .map_err(|e| (rhwp_err("칸 지우기")(e), false)),
@@ -341,6 +343,13 @@ pub(crate) fn exec_replace(
     Ok(Applied { forward, undo: Undo::Unreplace { start: start.clone(), end: caret.clone(), old, looks }, caret })
 }
 
+/// 칸 문단의 `at`에 글을 넣기만 한다(누름틀의 안팎은 rhwp가 고른다).
+fn insert(core: &mut DocumentCore, at: &TextPos, text: &str, what: &'static str) -> Result<(), EngineError> {
+    let (s, p, path, a) = (at.section as usize, at.para as usize, path_of(at), at.offset as usize);
+    let put = |core: &mut DocumentCore| core.insert_text_in_cell_by_path(s, p, &path, a, text).map(drop).map_err(rhwp_err(what));
+    if far_ends::once(core, at, text, put)? { swap::reflow(core, at) } else { Ok(()) }
+}
+
 /// 지운 자리(`start`)에 새 글을 넣고 이은 구간(`runs`, 있으면)을 입힌다.
 fn fill_replacement(
     core: &mut DocumentCore,
@@ -353,8 +362,7 @@ fn fill_replacement(
         return Ok(());
     }
     let (sec, parent, path, a) = (start.section as usize, start.para as usize, path_of(start), start.offset as usize);
-    core.insert_text_in_cell_by_path(sec, parent, &path, a, text)
-        .map_err(rhwp_err("칸 바꾸기: 넣기"))?;
+    insert(core, start, text, "칸 바꾸기: 넣기")?;
     if let Some(runs) = runs {
         core.set_char_shape_runs_in_cell_by_path_native(sec, parent, &path, a, a + n, runs)
             .map_err(rhwp_err("칸 바꾸기: 글자 모양"))?;
@@ -418,13 +426,10 @@ fn delete_protected(
         changed = true;
     }
     if plan.end > from.offset {
-        core.delete_text_in_cell_by_path(
-            s,
-            parent,
-            &path_of(from),
-            from.offset as usize,
-            (plan.end - from.offset) as usize,
-        )
+        let end = TextPos { offset: plan.end, ..from.clone() };
+        pens::along(core, from, &end, |core| {
+            core.delete_text_in_cell_by_path(s, parent, &path_of(from), from.offset as usize, (plan.end - from.offset) as usize)
+        })
         .map_err(|e| (rhwp_err("칸 지우기: 글")(e), changed))?;
     }
     Ok(())
@@ -537,14 +542,7 @@ pub(crate) fn exec_undo(
             for piece in pieces {
                 let n = piece.text.chars().count() as u32;
                 if n > 0 {
-                    core.insert_text_in_cell_by_path(
-                        sec,
-                        parent,
-                        &path_of(&cur),
-                        cur.offset as usize,
-                        &piece.text,
-                    )
-                    .map_err(rhwp_err("되돌리기: 칸 넣기"))?;
+                    insert(core, &cur, &piece.text, "되돌리기: 칸 넣기")?;
                     core.set_char_shape_runs_in_cell_by_path_native(
                         sec,
                         parent,
@@ -601,8 +599,7 @@ pub(crate) fn exec_undo(
                 .map_err(rhwp_err("되돌리기: 칸 바꾼 글 지우기"))?;
             }
             if n > 0 {
-                core.insert_text_in_cell_by_path(sec, parent, &path, start.offset as usize, &old.text)
-                    .map_err(rhwp_err("되돌리기: 칸 옛 글 넣기"))?;
+                insert(core, start, &old.text, "되돌리기: 칸 옛 글 넣기")?;
                 if !cell_paragraph(core, start)?.char_shapes.is_empty() {
                     core.set_char_shape_runs_in_cell_by_path_native(
                         sec,
