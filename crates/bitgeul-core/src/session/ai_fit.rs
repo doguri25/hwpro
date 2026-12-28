@@ -19,9 +19,7 @@ pub(crate) fn fit(
     revision: u64,
     changes: Vec<SuggestChange>,
 ) -> Result<(Vec<SuggestChange>, u32), EngineError> {
-    if engine.revision() != revision || engine.is_composing() {
-        return Err(EngineError::new(ErrorCode::AiStale, "제안을 기다리는 동안 문서가 바뀜"));
-    }
+    fresh(engine, revision)?;
     engine.ensure_editable()?;
     let base = engine.ensure_base()?;
     let total = changes.len();
@@ -46,6 +44,14 @@ pub(crate) fn fit(
     let kept: Vec<_> = kept.into_iter().enumerate().filter(|(i, _)| picks.next_if_eq(i).is_some()).map(|(_, (c, _))| c).collect();
     let left_out = (total - kept.len()) as u32;
     Ok((kept, left_out))
+}
+
+/// 글을 읽은 뒤 문서가 바뀌었거나 한글을 조합하는 중이면 `AI_STALE`. 엔진을 건드리지 않아 보기만 되는 문서에서도 묻는다.
+pub(crate) fn fresh(engine: &DocEngine, revision: u64) -> Result<(), EngineError> {
+    if engine.revision() != revision || engine.is_composing() {
+        return Err(EngineError::new(ErrorCode::AiStale, "글을 읽은 뒤 문서가 바뀜"));
+    }
+    Ok(())
 }
 
 /// 제안 하나를 문서에 넣는 명령들. 앞 자리가 밀리지 않게 뒤에서부터.

@@ -99,6 +99,7 @@ import type {
   CheckFinding,
   CheckResult,
   DocDue,
+  DocBrief,
   DocDues,
   DocMemos,
   LinkAt,
@@ -4596,7 +4597,7 @@ export class FakeBackend implements AppBackend {
         const all = [...parts.map((p) => p.text), mask(prompt.trim())].join('\n');
         const ready: AiReady = {
           state: 'ready', prepId, revision: m.revision, kind, parts, selection: mask(selection), request: mask(prompt.trim()),
-          chars: parts.reduce((n, p) => n + cpLen(p.text), 0), masked: all.split('〔').length - 1, locked: 0, confirm: parts.length > 12,
+          chars: parts.reduce((n, p) => n + cpLen(p.text), 0), masked: all.split('〔').length - 1, locked: 0, confirm: parts.length > 12, outside: 0,
         };
         this.ready.set(prepId, ready);
         return ready;
@@ -4659,6 +4660,48 @@ export class FakeBackend implements AppBackend {
       });
       if (changes.length === 0) throw new BackendError({ code: 'AI_NOT_FOUND', message: '고칠 곳을 찾지 못했습니다. 고칠 곳을 선택하고 다시 적어 주세요.' });
       return { id: `ai-${++this.aiSeq}`, changes, note: '가짜 제공자의 제안입니다.', dropped: 0, more: 0 };
+    });
+  }
+
+  /** 공문 정리로 나간 글. */
+  briefSent: AiReady[] = [];
+  private briefs = new Map<DocId, Partial<DocBrief>>();
+  /** 공문 정리의 답을 둔다. 자리는 부르는 쪽이 문서에 맞춘다. */
+  setBrief(docId: DocId, brief: Partial<DocBrief>): void {
+    this.briefs.set(docId, brief);
+  }
+
+  async aiPrepareBrief(docId: DocId): Promise<AiPrepared> {
+    return this.request('ai_prepare', { docId, purpose: 'brief' }, docId, (_e, m) => {
+      this.refuseOff(docId);
+      const reject = this.prepareRejects.shift();
+      if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
+      if (m.compose) throw staleAi();
+      const mask = (t: string) => t.replace(/01[016-9]-\d{3,4}-\d{4}/g, '〔전화1〕');
+      const parts = this.effective(m).flatMap((text, para): AiPart[] =>
+        text.trim() === '' ? [] : [{ at: { section: 0, para, cell: [] }, role: 'target', chars: cpLen(text), labels: [], faint: false, text: mask(text) }]);
+      if (parts.length === 0) return this.onPrepared({ state: 'miss', why: 'blank' });
+      const prepId = `prep-${++this.aiSeq}`;
+      const texts = parts.map((p) => p.text);
+      const ready: AiReady = {
+        state: 'ready', prepId, revision: m.revision, kind: 'brief', parts, selection: '', request: '위 문서에서 할 일과 기한을 정리해 주세요.',
+        chars: texts.reduce((n, t) => n + cpLen(t), 0), masked: texts.join('').split('〔').length - 1, locked: 0, confirm: true, outside: this.duesOf.get(docId)?.outside ?? 0,
+      };
+      this.ready.set(prepId, ready);
+      return this.onPrepared(ready);
+    });
+  }
+
+  async aiBrief(docId: DocId, prepId: string): Promise<DocBrief> {
+    return this.request('ai_brief', { docId, prepId }, docId, (_e, m) => {
+      this.refuseOff(docId);
+      const ready = this.ready.get(prepId);
+      this.ready.delete(prepId);
+      if (!ready || ready.kind !== 'brief' || ready.revision !== m.revision) throw staleAi();
+      const reject = this.aiRejects.shift();
+      if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
+      this.briefSent.push(ready);
+      return { gist: '', asks: [], others: [], more: 0, outside: ready.outside, ...this.briefs.get(docId), docId, revision: ready.revision };
     });
   }
 

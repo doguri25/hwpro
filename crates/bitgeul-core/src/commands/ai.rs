@@ -25,6 +25,7 @@
 //!   `AI_NO_KEY`다.
 //!   거절: 키가 없으면 `AI_NO_KEY`, 고칠 수 없는 문서면 `NOT_EDITABLE`, 고른 글이 모두 잠겼으면 `PART_LOCKED`(섞였으면 잠긴 문단은
 //!   앞뒤 흐름으로만), 고른 양이 넘으면 `AI_TOO_LONG`, 머리말이나 각주를 골랐으면 `BAD_POSITION`.
+//!   `purpose: "brief"`면 받은 공문 정리에 보낼 문서 글 전체다(아래). 없으면 고치기다.
 //! - `ai_suggest { docId, prepId }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped, more }`.
 //!   짜 둔 것을 그대로 보낸다. 한 번 보내면 버린다. 짠 뒤 문서가 바뀌었거나 없는 번호면 보내지 않고 `AI_STALE`(화면은 다시 짜서
 //!   보인다). 요청은 관리자의 AI 스레드 하나에서 돈다(문서 고치기를 막지 않는다). 제공자는 `CoreConfig::ai`(시험·개발 서버의 가짜),
@@ -39,8 +40,17 @@
 //!   못하면 `WRITE_FAILED`.
 //! - `ai_off_clear` → `null`. 끈 기록을 비운다: 앞서 끈 문서도 모두 켜진다. 적지 못하면 `WRITE_FAILED`.
 //! - `ai_cancel { target? }` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
-//!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만. 다른 값은 `BAD_ARGS`.
+//!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만, `"brief"`면 공문 정리만. 다른 값은 `BAD_ARGS`.
 //! - 요청 말(`prompt`)은 앞뒤 공백을 지운 뒤 1~2000자. 없으면 `BAD_ARGS`, 넘으면 `AI_TOO_LONG`. 문서 글·요청 말·키는 로그에 찍지 않는다.
+//!
+//! 받은 공문 정리(`/공문`의 할 일, 규칙은 `crate::ai::digest`). 고치기와 같은 두 걸음이고 문서를 바꾸지 않는다. 보기만 되는 문서에서도 된다.
+//! - `ai_prepare { docId, purpose: "brief" }` → 위와 같은 `AiPrepared`. `kind`는 `brief`이고 `parts`는 본문과 표 칸의 비지 않은 문단 모두(가린
+//!   뒤), `request`는 핵심부에 정해 둔 부탁, `outside`는 살피지 않은 글(글상자, 머리말, 각주 따위)의 문단 수다. 글이 없으면 `miss`의 `blank`.
+//!   60,000자를 넘으면 자르지 않고 `AI_TOO_LONG`(문단 수는 따지지 않는다). `prompt`나 자리를 함께 주면 `BAD_ARGS`. 문서에서 조합 중이면 `AI_STALE`.
+//! - `ai_brief { docId, prepId }` → `DocBrief { docId, revision, from?, title?, gist, asks: [{ what, quote?, who?, due?, where?, ruled, grounded }], others,
+//!   more, outside }`. 짜 둔 것을 그대로 보낸다(한 번 보내면 버린다). `what`과 `gist`만 AI가 적은 글이고 나머지는 문서에서 잘라 낸 글과 자리다.
+//!   짠 뒤 문서가 바뀌었거나 없는 번호, 고치기로 짠 번호면 보내지 않고 `AI_STALE`. 기다리는 동안 문서를 고쳐도 답을 준다: 자리는 `revision`의 것이다.
+//!   앞서 보낸 것이 아직 돌고 있으면 `AI_BUSY`. 끈 문서, 키, 그만두기는 고치기와 같다.
 //!
 //! 녹음 요약(E3, 규칙은 `crate::ai::summary`):
 //! - `ai_summarize { recId, again? }` → `SummaryResp { recId, summary, decisions: [{ text, sources: [{ line, startMs }], grounded }],
@@ -80,6 +90,7 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "ai_off_clear" => core.docs.clear_ai_off().map(|()| Value::Null).map_err(CmdError::new),
         "ai_prepare" => ai_prepare(core, args),
         "ai_suggest" => ai_suggest(core, args),
+        "ai_brief" => ai_brief(core, args),
         "ai_summarize" => ai_summarize(core, args),
         "ai_cancel" => ai_cancel(core, args),
         _ => return None,
@@ -220,11 +231,23 @@ fn ai_doc(core: &Core, args: Value) -> Result<Value, CmdError> {
     Ok(serde_json::json!({ "off": stop.is_some(), "why": stop }))
 }
 
+/// 무엇에 쓸 글을 짜는가.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Purpose {
+    #[default]
+    Edit,
+    Brief,
+}
+
 /// `ai_prepare`의 인자. 요청 말이 있으므로 `Debug`를 붙이지 않는다.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PrepareArgs {
     doc_id: String,
+    #[serde(default)]
+    purpose: Purpose,
+    #[serde(default)]
     prompt: String,
     #[serde(default)]
     from: Option<TextPos>,
@@ -253,8 +276,12 @@ fn provider(core: &Core) -> Arc<dyn AiProvider> {
 
 fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: PrepareArgs = super::parse(args)?;
+    let brief = a.purpose == Purpose::Brief;
     let request = a.prompt.trim();
     match request.chars().count() {
+        // 공문 정리의 부탁은 핵심부에 정해 둔 글이다. 적은 말이나 자리를 함께 주면 받지 않는다.
+        0 if brief && a.from.is_none() && a.to.is_none() && a.cells.is_none() && !a.bare && !a.typing => {}
+        _ if brief => return Err(CmdError::new(ErrorCode::BadArgs)),
         0 => return Err(CmdError::new(ErrorCode::BadArgs)),
         n if n > PROMPT_MAX_CHARS => return Err(CmdError::new(ErrorCode::AiTooLong)),
         _ => {}
@@ -268,6 +295,9 @@ fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
         None if !a.typing => {}
         _ => return Err(CmdError::new(ErrorCode::AiNoKey)),
     }
+    if brief {
+        return super::json(&core.docs.ai_letter(&a.doc_id).map_err(CmdError::new)?);
+    }
     let ask = AiAsk { request: request.to_owned(), from: a.from, to: a.to, cells: a.cells, bare: a.bare, typing: a.typing };
     super::json(&core.docs.ai_prepare(&a.doc_id, ask).map_err(CmdError::new)?)
 }
@@ -275,6 +305,11 @@ fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
 fn ai_suggest(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: SuggestArgs = super::parse(args)?;
     super::json(&core.docs.ai_send(&a.doc_id, &a.prep_id, provider(core)).map_err(CmdError::new)?)
+}
+
+fn ai_brief(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: SuggestArgs = super::parse(args)?;
+    super::json(&core.docs.ai_brief(&a.doc_id, &a.prep_id, provider(core)).map_err(CmdError::new)?)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -289,6 +324,7 @@ fn ai_cancel(core: &Core, args: Value) -> Result<Value, CmdError> {
     match a.target.as_deref() {
         None | Some("suggest") => core.docs.ai_cancel(),
         Some("summary") => core.docs.summary.cancel(),
+        Some("brief") => core.docs.brief.cancel(),
         Some(_) => return Err(CmdError::new(ErrorCode::BadArgs)),
     }
     Ok(Value::Null)
@@ -338,7 +374,8 @@ fn summarize(core: &Core, a: SummarizeArgs) -> Result<summary::SummaryResp, Erro
         }
         key = now;
     }
-    let mut resp = lane.run(ticket, req.clone(), provider(core))?;
+    let (sent, ai) = (req.clone(), provider(core));
+    let mut resp = lane.run(ticket, move || ai.summarize(&sent))?;
     let _one = store::text_lock();
     // 요약하는 사이 글을 고쳤을 수 있다.
     let now = read_transcript(&cfg.data_dir, &req.rec_id).map_or_else(|| req.lines.clone(), |t| t.lines);

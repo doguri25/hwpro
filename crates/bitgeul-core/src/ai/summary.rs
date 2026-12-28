@@ -11,19 +11,16 @@
 //!
 //! 보관: 녹음 폴더의 `summary.json`에 전사의 해시와 함께 둔다([`save`]·[`load`]). 다시 받아 적어 전사가 바뀌면 쓰지 않는다.
 //! 사용자가 글을 고친 것이면([`follow`]) 그대로 두고 `stale`로 알린다: 고칠 때마다 AI에 다시 보내지 않는다.
-//! 도는 자리: [`SummaryLane`] — 고치기와 따로 된 스레드 하나(동시에 하나), 따로 된 취소 번호표.
+//! 도는 자리: [`super::lane::Lane`] — 고치기와 따로 된 스레드 하나(동시에 하나), 따로 된 취소 번호표.
 //! 오류·로그 어디에도 경로·전사 글·키를 싣지 않는다.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
 use super::context::escape;
 use super::mask::{self, Mapping};
-use super::{AiProvider, Prompt};
+use super::Prompt;
 use crate::protocol::ErrorCode;
 use crate::rec::{store, RecLine};
 
@@ -402,103 +399,6 @@ fn moved(mut s: Saved, now: &[RecLine]) -> Saved {
         s.transcript_hash = hash;
     }
     s
-}
-
-// ---- 도는 자리 ----
-
-type Answer = SyncSender<Result<SummaryResp, ErrorCode>>;
-
-/// 요약이 도는 자리. 고치기(`AiLane`)와 따로라 긴 요약이 고치기를 막지 않고, 취소도 서로 건드리지 않는다.
-///
-/// - 동시에 하나: 앞 요청의 스레드가 끝나기 전이면 `AI_BUSY`. 그만둔 요청도 연결은 끊지 못하므로, 답이 오거나
-///   시간 제한에 걸려 스레드가 끝날 때까지는 새 요청을 받지 않는다.
-/// - 그만두면([`SummaryLane::cancel`]) 기다리던 쪽은 곧바로 `AI_CANCELLED`를 받는다. 답이 와도 버린다.
-#[derive(Default)]
-pub struct SummaryLane {
-    busy: Arc<AtomicBool>,
-    /// 맡은 요청 번호(1부터 늘어난다).
-    issued: AtomicU64,
-    /// 이 번호까지의 요청은 그만뒀다.
-    cancelled: AtomicU64,
-    /// 답을 기다리는 요청(번호, 답 길). 그만둘 때 바로 깨운다.
-    waiting: Mutex<Option<(u64, Answer)>>,
-}
-
-/// 요청 번호표. 요청을 받자마자 떼어 그 뒤의 모든 단계(녹음 읽기 포함)를 그만둘 수 있게 한다.
-#[derive(Debug, Clone, Copy)]
-pub struct Ticket(u64);
-
-/// 도는 중 표식. 버릴 때(스레드를 띄우지 못했을 때도) 푼다.
-struct Busy(Arc<AtomicBool>);
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-}
-
-impl SummaryLane {
-    pub fn ticket(&self) -> Ticket {
-        Ticket(self.issued.fetch_add(1, Ordering::SeqCst) + 1)
-    }
-
-    /// 지금까지 받은 요약 요청을 모두 그만둔다.
-    pub fn cancel(&self) {
-        self.cancelled.fetch_max(self.issued.load(Ordering::SeqCst), Ordering::SeqCst);
-        if let Some((_, tx)) = self.waiting().take() {
-            let _ = tx.try_send(Err(ErrorCode::AiCancelled));
-        }
-    }
-
-    pub fn is_cancelled(&self, t: Ticket) -> bool {
-        self.cancelled.load(Ordering::SeqCst) >= t.0
-    }
-
-    fn waiting(&self) -> MutexGuard<'_, Option<(u64, Answer)>> {
-        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// 요청을 자기 스레드에서 돌리고 답을 기다린다. 제공자의 패닉은 이 요청만 `AI_REFUSED`로 끝낸다.
-    pub fn run(&self, t: Ticket, req: SummaryReq, provider: Arc<dyn AiProvider>) -> Result<SummaryResp, ErrorCode> {
-        if self.is_cancelled(t) {
-            return Err(ErrorCode::AiCancelled);
-        }
-        if self.busy.swap(true, Ordering::SeqCst) {
-            return Err(ErrorCode::AiBusy);
-        }
-        let busy = Busy(self.busy.clone());
-        // 답 하나와 취소 하나가 겹쳐도 막히지 않게 두 자리.
-        let (tx, rx) = sync_channel(2);
-        {
-            let mut w = self.waiting();
-            // 자물쇠 안에서 다시 본다: `cancel`은 번호를 먼저 올리고 이 자물쇠를 잡으므로 놓치지 않는다.
-            if self.is_cancelled(t) {
-                return Err(ErrorCode::AiCancelled);
-            }
-            *w = Some((t.0, tx.clone()));
-        }
-        let spawned = std::thread::Builder::new().name("bitgeul-ai-summary".into()).spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| provider.summarize(&req)))
-                .unwrap_or(Err(ErrorCode::AiRefused));
-            // 표식을 먼저 푼다: 답을 받은 쪽이 곧바로 다시 요약해도 "도는 중"이 아니다.
-            drop(busy);
-            let _ = tx.try_send(r);
-        });
-        let r = match spawned {
-            Ok(_) => rx.recv().unwrap_or(Err(ErrorCode::EngineGone)),
-            Err(_) => Err(ErrorCode::EngineGone),
-        };
-        {
-            let mut w = self.waiting();
-            if w.as_ref().is_some_and(|(n, _)| *n == t.0) {
-                *w = None;
-            }
-        }
-        if self.is_cancelled(t) {
-            return Err(ErrorCode::AiCancelled);
-        }
-        r
-    }
 }
 
 #[cfg(test)]

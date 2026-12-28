@@ -2,12 +2,13 @@
 //! 문맥 고르기·가림은 앞에서 끝났고([`Ready`]) 검증은 진짜 제공자와 같은 [`pipeline`]을 거친다(D3의 화면 e2e와 명령 시험이 쓴다).
 //!
 //! 개발 서버에서 켜는 법(D3): `BITGEUL_AI_FAKE=1`이면 `FakeProvider::append_to_selection(" (고침)")`을 꽂는다 —
-//! 고칠 문단마다 고른 글(고르지 않았으면 문단) 뒤에 " (고침)"을 붙이는 제안을 하나씩 낸다. 녹음 요약(E3)은 따로 꽂지 않아도 [`FakeSummary::Sample`]로 답한다.
+//! 고칠 문단마다 고른 글(고르지 않았으면 문단) 뒤에 " (고침)"을 붙이는 제안을 하나씩 낸다. 녹음 요약(E3)은 따로 꽂지 않아도 [`FakeSummary::Sample`]로,
+//! 받은 공문 정리는 [`FakeDigest::Sample`]로 답한다.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::{pipeline, summary, AiProvider, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
+use super::{digest, pipeline, summary, AiPart, AiProvider, Digest, Digested, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
 use crate::protocol::ErrorCode;
 
 /// 가짜 제공자가 돌려줄 것.
@@ -32,11 +33,24 @@ pub enum FakeSummary {
     Sample,
 }
 
+/// 가짜 제공자가 공문 정리 요청에 돌려줄 것.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FakeDigest {
+    /// 모델이 낸 답 글(할 일 JSON) 그대로. 검증을 거친다.
+    Json(String),
+    /// 이 오류를 돌려준다.
+    Error(ErrorCode),
+    /// 기본 답([`sample_digest`]): 보낸 글에서 고른 할 일들과 지어낸 것 둘.
+    Sample,
+}
+
 pub struct FakeProvider {
     answer: Mutex<FakeAnswer>,
     calls: AtomicUsize,
     summary: Mutex<FakeSummary>,
     summary_calls: AtomicUsize,
+    digest: Mutex<FakeDigest>,
+    digest_calls: AtomicUsize,
     sent: Mutex<Vec<String>>,
     system: Mutex<&'static str>,
 }
@@ -55,6 +69,8 @@ impl FakeProvider {
             calls: AtomicUsize::new(0),
             summary: Mutex::new(FakeSummary::Sample),
             summary_calls: AtomicUsize::new(0),
+            digest: Mutex::new(FakeDigest::Sample),
+            digest_calls: AtomicUsize::new(0),
             sent: Mutex::new(Vec::new()),
             system: Mutex::new(""),
         }
@@ -75,6 +91,11 @@ impl FakeProvider {
         *self.summary.lock().unwrap_or_else(|e| e.into_inner()) = answer;
     }
 
+    /// 다음 공문 정리 답을 바꾼다.
+    pub fn set_digest(&self, answer: FakeDigest) {
+        *self.digest.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+    }
+
     /// "보냈을" 고치기 요청 수.
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
@@ -85,7 +106,12 @@ impl FakeProvider {
         self.summary_calls.load(Ordering::SeqCst)
     }
 
-    /// 마지막으로 "보냈을" 사용자 메시지(가린 뒤, 고치기·요약 모두).
+    /// "보냈을" 공문 정리 요청 수.
+    pub fn digest_calls(&self) -> usize {
+        self.digest_calls.load(Ordering::SeqCst)
+    }
+
+    /// 마지막으로 "보냈을" 사용자 메시지(가린 뒤, 고치기·요약·공문 정리 모두).
     pub fn last_user(&self) -> Option<String> {
         self.sent.lock().unwrap_or_else(|e| e.into_inner()).last().cloned()
     }
@@ -99,6 +125,42 @@ impl FakeProvider {
     pub fn sent_with(&self, has: &str) -> Vec<String> {
         self.sent.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|u| u.contains(has)).cloned().collect()
     }
+}
+
+/// 보낸 글에서 고른 답. 진짜 모델처럼 보낸 글만 보고 고르되, 문서에 없는 기한을 붙인 할 일 하나(`안내`)와 근거가 없는 할 일 하나를 섞는다:
+/// 검증이 그 둘을 걸러 내는 것을 화면 시험이 본다. 고를 것이 없으면 할 일도 없다.
+fn sample_digest(parts: &[AiPart]) -> String {
+    let copy = |k: usize, text: &str| serde_json::json!({ "p": format!("p{}", k + 1), "text": text });
+    let after = |name: &str| (parts.iter().enumerate()).find_map(|(k, p)| Some(copy(k, p.text.strip_prefix(name)?.trim())));
+    let who = parts.iter().position(|p| p.text == "담당").and_then(|k| Some(copy(k + 1, &parts.get(k + 1)?.text)));
+    let mut asks = Vec::new();
+    for (k, p) in parts.iter().enumerate() {
+        let (what, who, due) = if p.text.contains("제출해") {
+            ("붙임 자료 제출하기", who.clone(), time_in(&p.text))
+        } else if p.text.contains("신청 기간") {
+            ("기간 안에 신청하기", None, time_in(&p.text))
+        } else if p.text.contains("명단") {
+            ("참가 명단 내기", None, p.text.find("12월").and_then(|a| Some(p.text[a..].split("까지").next()?.to_owned())))
+        } else if p.text.contains("안내해") {
+            ("학급에 안내하기", None, Some("12. 30.(수)".to_owned()))
+        } else {
+            continue;
+        };
+        let place = p.text.contains("공문으로").then(|| copy(k, "공문으로"));
+        asks.push(serde_json::json!({ "what": what, "quote": copy(k, &p.text), "who": who, "due": due.map(|d| copy(k, &d)), "where": place }));
+    }
+    if !asks.is_empty() {
+        let due = asks[0]["due"].clone();
+        asks.push(serde_json::json!({ "what": "결과 보고서 내기", "quote": copy(0, "결과 보고서를 내 주시기 바랍니다."), "who": null, "due": due, "where": null }));
+    }
+    let gist = if asks.is_empty() { "할 일이 없는 문서입니다." } else { "자료를 내고 신청을 하라는 문서입니다." };
+    serde_json::json!({ "from": after("발신:"), "title": after("제목"), "gist": gist, "asks": asks }).to_string()
+}
+
+/// 숫자로 시작해 날짜에 쓰는 글자만 이어진 첫 글(다섯 자 이상).
+fn time_in(text: &str) -> Option<String> {
+    let runs = text.split(|c: char| !(c.is_ascii_digit() || " .:~()월화수목금토일년".contains(c)));
+    runs.map(|r| r.trim_start_matches(|c: char| !c.is_ascii_digit()).trim_end()).find(|r| r.chars().count() >= 5).map(str::to_owned)
 }
 
 impl AiProvider for FakeProvider {
@@ -155,6 +217,19 @@ impl AiProvider for FakeProvider {
         };
         summary::pipeline(req, |p| {
             self.summary_calls.fetch_add(1, Ordering::SeqCst);
+            self.sent.lock().unwrap_or_else(|e| e.into_inner()).push(p.user.clone());
+            answer
+        })
+    }
+
+    fn digest(&self, digest: &Digest) -> Result<Digested, ErrorCode> {
+        let answer = match self.digest.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            FakeDigest::Json(s) => Ok(s),
+            FakeDigest::Error(code) => Err(code),
+            FakeDigest::Sample => Ok(sample_digest(&digest.parts())),
+        };
+        digest::pipeline(digest, |p| {
+            self.digest_calls.fetch_add(1, Ordering::SeqCst);
             self.sent.lock().unwrap_or_else(|e| e.into_inner()).push(p.user.clone());
             answer
         })

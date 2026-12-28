@@ -440,10 +440,10 @@ export interface AiPart { at: ParaRef;
   /** 종이에서 잘 보이지 않는 글(바탕과 거의 같은 색, 읽을 수 없이 작은 글)이 들었다. */
   faint: boolean;
   text: string }
-/** 짜 두고 아직 보내지 않은 것. `ai_suggest`에 `prepId`를 주면 여기 적힌 글만 그대로 나간다. */
+/** 짜 두고 아직 보내지 않은 것. `ai_suggest`(`brief`면 `ai_brief`)에 `prepId`를 주면 여기 적힌 글만 그대로 나간다. */
 export interface AiReady { state: 'ready'; prepId: string; revision: number;
-  /** 고른 글, 고른 칸들, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. */
-  kind: 'selection' | 'cells' | 'whole' | 'sort' | 'word' | 'caret';
+  /** 고른 글, 고른 칸들, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. `brief`는 고치지 않고 읽기만 할 문서 전체(받은 공문 정리). */
+  kind: 'selection' | 'cells' | 'whole' | 'sort' | 'word' | 'caret' | 'brief';
   parts: AiPart[];
   /** 고른 글(가린 뒤). `parts`에 든 글을 다시 적은 것이다. 고르지 않았으면 빈 글. */
   selection: string;
@@ -454,7 +454,9 @@ export interface AiReady { state: 'ready'; prepId: string; revision: number;
   /** 고칠 곳이지만 잠겨서 싣지 않은 문단의 수. */
   locked: number;
   /** 양이 많다: 내용을 보이고 다시 물은 뒤에만 보낸다. */
-  confirm: boolean }
+  confirm: boolean;
+  /** 문서 전체를 보내지만 살피지 않은 글(글상자, 머리말, 각주 따위)의 문단 수. `brief`가 아니면 0. */
+  outside: number }
 /** 고칠 곳을 추리지 못했다. `word`는 부탁하는 글에서 읽은 찾을 말. */
 export interface AiMiss { state: 'miss'; why: 'none' | 'zoneOnly' | 'many' | 'tooMany' | 'noTarget' | 'locked' | 'masked' | 'blank'; word?: string; count?: number }
 /** `ai_prepare`의 답. */
@@ -495,6 +497,24 @@ export interface DocMemos { docId: DocId; revision: number; total: number; memos
 export interface DocDue { start: TextPos; end: TextPos; text: string; label: string; span: boolean; sure: boolean }
 /** 문서 차례. `total`은 실제 수, `sureTotal`은 그 가운데 기한(`sure`)의 수, `outside`는 글상자·머리말·꼬리말·각주처럼 살피지 않은 글 문단 수. */
 export interface DocDues { docId: DocId; revision: number; total: number; sureTotal: number; dues: DocDue[]; outside: number }
+/** 문서에서 잘라 낸 글과 그 자리(핵심부 `ai::digest::Quote`). */
+export interface BriefQuote { start: TextPos; end: TextPos; text: string }
+/** AI가 정리한 할 일 하나. `what`만 AI가 적은 글이고 나머지는 문서에서 잘라 낸 글이다. */
+export interface BriefAsk {
+  what: string;
+  /** 그 일을 하라고 적은 곳. */
+  quote?: BriefQuote;
+  who?: BriefQuote;
+  due?: DocDue;
+  /** 낼 곳이나 방법. */
+  where?: BriefQuote;
+  /** `due`가 규칙이 찾은 날짜 그대로인가. 거짓이면 AI가 문서에서 고른 글이다. */
+  ruled: boolean;
+  /** 근거를 문서에서 찾았다. 거짓이면 기한, 담당, 낼 곳이 없다. */
+  grounded: boolean }
+/** 공문 정리(`ai_brief`)의 답. 자리는 모두 `revision`의 것이다. `gist`(요지)는 AI가 적은 글이고 없으면 빈 글, `others`는 규칙이 찾은 기한 가운데
+ *  할 일이 붙지 않은 것, `more`는 한도를 넘어 살피지 않은 할 일의 수. */
+export interface DocBrief { docId: DocId; revision: number; from?: BriefQuote; title?: BriefQuote; gist: string; asks: BriefAsk[]; others: DocDue[]; more: number; outside: number }
 /** 채울 곳(누름틀) 하나. `start`와 `end`가 같으면 비었고, 다르면 그 사이가 값이다. `moved`가 거짓이면 그쪽으로 더 갈 곳이 없어 물은 자리의
  *  채울 곳을 준 것이다. `index`는 문서 차례(1부터), `left`는 빈 곳의 수, `ready`는 그 가운데 지금 칠 수 있는 것의 수(이번에 채운 틀에 맞붙은 빈
  *  틀은 저장하고 다시 열어야 칠 수 있다). `skips`면 여러 칸짜리 표에서 물었는데 이곳이 칸의 차례를 어긴다: 그 표에 다음 칸이
@@ -1465,6 +1485,29 @@ export function isDocDues(v: unknown): v is DocDues {
   );
 }
 
+const isBriefQuote = (v: unknown): v is BriefQuote => isRec(v) && hasExactKeys(v, ['start', 'end', 'text']) && isTextPos(v.start) && isTextPos(v.end) && isStr(v.text);
+
+function isBriefAsk(v: unknown): v is BriefAsk {
+  if (!isRec(v) || !hasExactKeys(v, ['what', 'ruled', 'grounded', ...given(v, ['quote', 'who', 'due', 'where'])])) return false;
+  const quotes = [v.quote, v.who, v.where].every((q) => q === undefined || isBriefQuote(q));
+  return quotes && (v.due === undefined || isDocDue(v.due)) && isStr(v.what) && isBool(v.ruled) && isBool(v.grounded);
+}
+
+export function isDocBrief(v: unknown): v is DocBrief {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'gist', 'asks', 'others', 'more', 'outside', ...given(v, ['from', 'title'])]) &&
+    isStr(v.docId) &&
+    isStr(v.gist) &&
+    [v.revision, v.more, v.outside].every(isUint) &&
+    [v.from, v.title].every((q) => q === undefined || isBriefQuote(q)) &&
+    Array.isArray(v.asks) &&
+    v.asks.every(isBriefAsk) &&
+    Array.isArray(v.others) &&
+    v.others.every(isDocDue)
+  );
+}
+
 export function isSlotAt(v: unknown): v is SlotAt {
   return (
     isRec(v) &&
@@ -1507,10 +1550,10 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
   }
   return (
     v.state === 'ready' &&
-    hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'locked', 'confirm']) &&
+    hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'locked', 'confirm', 'outside']) &&
     isStr(v.prepId) &&
     isUint(v.revision) &&
-    ['selection', 'cells', 'whole', 'sort', 'word', 'caret'].includes(v.kind as string) &&
+    ['selection', 'cells', 'whole', 'sort', 'word', 'caret', 'brief'].includes(v.kind as string) &&
     Array.isArray(v.parts) &&
     v.parts.length > 0 &&
     v.parts.every((p, _, all) => isAiPart(p) && p.labels.every((k) => k < all.length)) &&
@@ -1519,6 +1562,7 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
     isUint(v.chars) &&
     isUint(v.masked) &&
     isUint(v.locked) &&
+    isUint(v.outside) &&
     isBool(v.confirm)
   );
 }

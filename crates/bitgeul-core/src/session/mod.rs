@@ -34,8 +34,9 @@ pub use ai_prep::AiAsk;
 pub use gate::{OpenGate, OpenPermit, OPEN_SLOTS};
 pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
+use crate::ai::lane::Lane;
 use crate::ai::off::Side;
-use crate::ai::ready::AiPrepared;
+use crate::ai::ready::{AiPrepared, AskKind};
 use crate::config::CoreConfig;
 use crate::engine::{Brush, Rich};
 use crate::fsio;
@@ -110,7 +111,9 @@ pub struct DocManager {
     /// 모두 제거 뒤에는 탭 목록을 적지 않는다(`held` 잠금 아래에서 본다). 문서를 새로 열면 내린다.
     forgotten: std::sync::atomic::AtomicBool,
     /// 녹음 요약이 도는 자리(첫 바퀴 E3). 고치기와 스레드·취소가 따로다. 쓰는 곳은 `commands::ai`.
-    pub(crate) summary: crate::ai::summary::SummaryLane,
+    pub(crate) summary: Lane<crate::ai::SummaryResp>,
+    /// 받은 공문 정리가 도는 자리. 고치기, 녹음 요약과 따로다.
+    pub(crate) brief: Lane<crate::ai::Digested>,
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
     #[cfg(any(test, feature = "testkit"))]
     fail_next_write: std::sync::atomic::AtomicBool,
@@ -287,7 +290,8 @@ impl DocManager {
             restored: Default::default(),
             held: Default::default(),
             forgotten: Default::default(),
-            summary: Default::default(),
+            summary: Lane::default(),
+            brief: Lane::default(),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testkit"))]
@@ -2335,7 +2339,15 @@ struct KeptPrep {
     doc: DocId,
     /// 글을 읽을 때의 수정 번호. 그 뒤 문서가 바뀌었으면 보내지 않는다(`AI_STALE`).
     revision: u64,
-    ready: crate::ai::Ready,
+    ready: Kept,
+}
+
+/// 짠 까닭마다 보내는 명령이 다르다. 다른 명령으로는 꺼내지지 않는다.
+enum Kept {
+    /// 고치기(`ai_suggest`).
+    Edit(crate::ai::Ready),
+    /// 받은 공문 정리(`ai_brief`)와 살피지 않은 글의 문단 수.
+    Brief(crate::ai::Digest, u32),
 }
 
 impl AiLane {
@@ -2343,7 +2355,7 @@ impl AiLane {
         self.preps.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn keep(&self, doc: &str, revision: u64, ready: crate::ai::Ready) -> String {
+    fn keep(&self, doc: &str, revision: u64, ready: Kept) -> String {
         let mut g = self.preps();
         g.0 += 1;
         let id = format!("prep-{}", g.0);
@@ -2355,9 +2367,9 @@ impl AiLane {
     }
 
     /// 꺼낸다. 한 번 보낸 것은 다시 보낼 수 없다.
-    fn take(&self, doc: &str, id: &str) -> Option<KeptPrep> {
+    fn take(&self, doc: &str, id: &str, brief: bool) -> Option<KeptPrep> {
         let mut g = self.preps();
-        let at = g.1.iter().position(|p| p.id == id && p.doc == doc)?;
+        let at = g.1.iter().position(|p| p.id == id && p.doc == doc && matches!(p.ready, Kept::Brief(..)) == brief)?;
         g.1.remove(at)
     }
 
@@ -2414,7 +2426,8 @@ impl DocManager {
                 request: ready.request().to_owned(),
                 masked: ready.masked() as u32,
                 confirm,
-                prep_id: self.ai.keep(id, revision, ready),
+                outside: 0,
+                prep_id: self.ai.keep(id, revision, Kept::Edit(ready)),
             },
         })
     }
@@ -2441,7 +2454,9 @@ impl DocManager {
         // 번호표는 문서에 묻기 **앞에서** 뗀다: 큰 문서의 작업 줄을 기다리는 동안 그만둬도 보내지 않는다.
         let ticket = self.ai.issued.fetch_add(1, Ordering::SeqCst) + 1;
         let cancelled = self.ai.cancelled.clone();
-        let KeptPrep { revision, ready, .. } = self.ai.take(id, prep).ok_or(ErrorCode::AiStale)?;
+        let Some(KeptPrep { revision, ready: Kept::Edit(ready), .. }) = self.ai.take(id, prep, false) else {
+            return Err(ErrorCode::AiStale);
+        };
         let fresh = self.call(id, None, |reply| Job::AiFit { changes: Vec::new(), revision, reply });
         if cancelled.load(Ordering::SeqCst) >= ticket {
             return Err(ErrorCode::AiCancelled);
@@ -2480,6 +2495,54 @@ impl DocManager {
         resp.changes = kept;
         resp.dropped += left_out;
         Ok(resp)
+    }
+
+    /// 받은 공문 정리에 보낼 문서 글 전체를 짠다(`ai_prepare`의 `brief`). 통신은 없고 문서를 바꾸지 않으며 보기만 되는 문서에서도 된다. 돌려주는
+    /// 글이 곧 보낼 글이다. 글이 없는 문서면 `Blank`, 한 번에 보낼 양을 넘으면 `AiTooLong`, 문서에서 한글을 조합하고 있으면 `AiStale`.
+    pub fn ai_letter(&self, id: &str) -> Result<AiPrepared, ErrorCode> {
+        let (revision, made) = self.call(id, None, Job::AiLetter)?;
+        Ok(match made {
+            Err(ai_prep::NotFound { why, word, count }) => AiPrepared::Miss { why, word, count },
+            Ok(ai_prep::Letter { digest, parts, outside }) => AiPrepared::Ready {
+                revision,
+                kind: AskKind::Brief,
+                chars: parts.iter().map(|p| p.text.chars().count() as u32).sum(),
+                parts,
+                selection: String::new(),
+                request: crate::ai::digest::REQUEST.to_owned(),
+                masked: digest.masked() as u32,
+                locked: 0,
+                confirm: true,
+                outside,
+                prep_id: self.ai.keep(id, revision, Kept::Brief(digest, outside)),
+            },
+        })
+    }
+
+    /// 짜 둔 공문 한 벌을 그대로 보내고 할 일과 근거를 받는다(`ai_brief`). 기다리는 동안 문서를 고쳐도 되고, 답의 자리는 읽은 때(`revision`)의
+    /// 것이다. 짠 뒤 문서가 바뀌었거나, 이미 보냈거나, 버린 것이면 아무것도 보내지 않고 `AiStale`. 이 문서의 AI를 껐으면 그 까닭, 앞서 보낸
+    /// 것이 아직 돌고 있으면 `AiBusy`, 그만뒀으면 `AiCancelled`.
+    pub fn ai_brief(&self, id: &str, prep: &str, provider: Arc<dyn crate::ai::AiProvider>) -> Result<crate::ai::DocBrief, ErrorCode> {
+        let h = self.handle(id, None)?;
+        let stop = {
+            let (ctx, save) = (self.ctx.clone(), h.save.clone());
+            move || ctx.ai_stop(&save)
+        };
+        if let Some(code) = stop() {
+            return Err(code);
+        }
+        // 번호표는 문서에 묻기 앞에서 뗀다: 큰 문서의 작업 줄을 기다리는 동안 그만둬도 보내지 않는다.
+        let ticket = self.brief.ticket();
+        let Some(KeptPrep { revision, ready: Kept::Brief(digest, outside), .. }) = self.ai.take(id, prep, true) else {
+            return Err(ErrorCode::AiStale);
+        };
+        self.call(id, None, |reply| Job::AiFresh { revision, reply })?;
+        let found = self.brief.run(ticket, move || match stop() {
+            // 문서에 묻는 동안 껐다.
+            Some(code) => Err(code),
+            None => provider.digest(&digest),
+        })?;
+        Ok(crate::ai::DocBrief { doc_id: id.to_owned(), revision, found, outside })
     }
 
     /// 진행 중이거나 줄에 선 고치기 요청을 모두 그만둔다(`ai_cancel`). 연결은 끊지 못해도 답은 버린다. 녹음 요약은 그대로 둔다.

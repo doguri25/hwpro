@@ -6,6 +6,8 @@ use rhwp::model::document::Document;
 
 use super::walk::Walk;
 use super::{DocEngine, EngineError};
+use crate::ai::digest::Source;
+use crate::ai::ParaRef;
 use crate::brief;
 use crate::protocol::{DocDue, DocDues, TextPos};
 
@@ -34,8 +36,19 @@ fn capped(mut found: Vec<brief::Due>) -> Vec<brief::Due> {
 impl DocEngine {
     /// 지금 문서의 기한을 문서 차례로. 문서를 바꾸지 않는다. 결과의 `doc_id`는 비워 둔다.
     pub fn dues(&mut self) -> Result<DocDues, EngineError> {
+        self.dues_on(&Walk::new(self.core.document()))
+    }
+
+    /// 본문과 표 칸의 문단 모두(문서 차례)와 거기서 찾은 기한([`Self::dues`]와 같은 것). 문서를 바꾸지 않는다.
+    pub(crate) fn letter(&self) -> Result<(Vec<Source>, DocDues), EngineError> {
         let w = Walk::new(self.core.document());
-        let found = found(&w);
+        let source = |((p, at), &cell): ((&crate::check::Para<'_>, &TextPos), _)| Source { at: ParaRef::of(at), text: p.text.to_string(), cell };
+        let paras = w.paras.iter().zip(&w.at).zip(&w.spots).map(source).collect();
+        Ok((paras, self.dues_on(&w)?))
+    }
+
+    fn dues_on(&self, w: &Walk<'_>) -> Result<DocDues, EngineError> {
+        let found = found(w);
         let total = u32::try_from(found.len()).unwrap_or(u32::MAX);
         let sure_total = u32::try_from(found.iter().filter(|d| d.sure).count()).unwrap_or(u32::MAX);
         let dues = capped(found)

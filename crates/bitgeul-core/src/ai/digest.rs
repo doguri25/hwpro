@@ -145,6 +145,18 @@ impl std::fmt::Debug for Digested {
     }
 }
 
+/// `ai_brief`의 답. `revision`은 보낸 글을 읽은 때의 수정 번호이고 자리는 그때의 것이다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocBrief {
+    pub doc_id: String,
+    pub revision: u64,
+    #[serde(flatten)]
+    pub found: Digested,
+    /// 살피지 않은 글(글상자, 머리말, 각주 따위)의 문단 수.
+    pub outside: u32,
+}
+
 /// 답의 틀(구조화 출력 스키마). 요청의 `output_config.format.schema`로 보낸다.
 pub fn schema() -> serde_json::Value {
     let quote = serde_json::json!({

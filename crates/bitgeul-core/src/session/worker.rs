@@ -119,6 +119,10 @@ pub(crate) enum Job {
     ExportCopy(Reply<super::source::SaveBody>),
     /// AI에 보낼 것을 짠다(`ai_prep::prepare`). 통신은 없다.
     AiPrepare { ask: super::AiAsk, reply: Reply<super::ai_prep::Prepared> },
+    /// 받은 공문 정리에 보낼 문서 글을 짠다(`ai_prep::letter`). 통신은 없고 문서를 바꾸지 않는다.
+    AiLetter(Reply<(u64, Result<super::ai_prep::Letter, super::ai_prep::NotFound>)>),
+    /// 글을 읽은 뒤(`revision`) 문서가 그대로인가. 바뀌었거나 조합하는 중이면 `AI_STALE`. 문서를 바꾸지 않는다.
+    AiFresh { revision: u64, reply: Reply<()> },
     /// AI 제안 가운데 문서가 받을 수 있는 것과 뺀 수(`ai_fit::fit`). `revision`은 글을 읽을 때의 수정 번호다. 문서를 바꾸지 않는다.
     AiFit { changes: Vec<crate::ai::SuggestChange>, revision: u64, reply: Reply<(Vec<crate::ai::SuggestChange>, u32)> },
 }
@@ -238,6 +242,12 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::AiFit { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::AiLetter(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::AiFresh { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::ExportPdf { reply, .. } => {
@@ -745,10 +755,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::Dues(reply) => run_job(id, &mut engine, shared, reply, |e| {
                 e.dues().map(|mut r| {
                     r.doc_id = id.to_string();
-                    // odt의 각주·글상자·머리글은 지은 문서에 없어 원문 지도가 센다.
-                    if let SourceKind::Odt(odt) = side.kind() {
-                        r.outside = r.outside.saturating_add(u32::try_from(odt.body.map.unseen()).unwrap_or(u32::MAX));
-                    }
+                    r.outside = r.outside.saturating_add(side.kind().unseen());
                     r
                 })
             }),
@@ -926,6 +933,8 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 publish(shared, e, revision, side);
                 r
             }),
+            Job::AiLetter(reply) => run_job(id, &mut engine, shared, reply, |e| super::ai_prep::letter(side.kind(), e)),
+            Job::AiFresh { revision: read, reply } => run_job(id, &mut engine, shared, reply, |e| super::ai_fit::fresh(e, read)),
             Job::AiFit { changes, revision: read, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = super::ai_fit::fit(side.kind(), e, read, changes);
                 publish(shared, e, revision, side);

@@ -64,6 +64,14 @@ impl SourceKind {
         }
     }
 
+    /// 지은 문서에 없어 따로 세는 문단 수. odt의 각주·글상자·머리글이고 원문 지도가 센다.
+    pub(crate) fn unseen(&self) -> u32 {
+        match self {
+            SourceKind::Odt(odt) => u32::try_from(odt.body.map.unseen()).unwrap_or(u32::MAX),
+            _ => 0,
+        }
+    }
+
     /// 열린 형식을 한 번 적어 두는 칸(작업 스레드의 `SaveSide`).
     pub(crate) fn cell() -> OnceCell<SourceKind> {
         OnceCell::new()

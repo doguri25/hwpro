@@ -5,7 +5,7 @@
 //!   몸 `{ model: "claude-opus-5-5", max_tokens: 16000, system: [{ text, cache_control }], messages: [user],
 //!   output_config: { effort: "low", format: { type: "json_schema", schema } }, fallbacks: "default" }`.
 //!   `thinking`은 보내지 않는다(이 모델은 끌 수 없고, 깊이는 effort로만 정한다).
-//! - 녹음 요약은 같은 몸에서 틀(schema)·생각 깊이(`effort: "medium"`)·시간 제한([`SUMMARY_TIMEOUT`])만 다르다([`Shape`]).
+//! - 녹음 요약과 받은 공문 정리는 같은 몸에서 틀(schema)·생각 깊이(`effort: "medium"`)·시간 제한([`SUMMARY_TIMEOUT`])만 다르다([`Shape`]).
 //! - 키 확인(`check_key`)은 같은 길로 `GET /v1/models/{MODEL}`만 보낸다(글이 없고 토큰을 쓰지 않는다).
 //! - 전송은 [`NetTransport`]가 `crate::net::send`로만 한다(허용 목록·넘겨받기 없음·크기 한도·시간 제한).
 //!   SDK의 재시도·넘겨받기는 0으로 끄고, SDK 자체 시간 제한은 두지 않는다(`net`이 전체 시간을 잰다).
@@ -30,7 +30,7 @@ use anthropic::types::beta::messages::{
     BetaOutputConfig, BetaStopReason, BetaTextBlockParam, MessageCreateParams,
 };
 
-use super::{pipeline, summary, validate, AiProvider, KeyCheck, Prompt, Ready, SuggestResp, SummaryReq, SummaryResp};
+use super::{digest, pipeline, summary, validate, AiProvider, Digest, Digested, KeyCheck, Prompt, Ready, SuggestResp, SummaryReq, SummaryResp};
 use crate::net::{self, Limits, NetError, NetPolicy};
 use crate::protocol::ErrorCode;
 use crate::secret::{KeyPresence, SecretKey, SecretStore};
@@ -47,7 +47,7 @@ pub const SUGGEST_TIMEOUT: Duration = Duration::from_secs(90);
 /// 고른 글이 이만큼(글자)마다 1초씩 늘어난다. 답은 고친 문단마다 앞뒤 글과 까닭을 모두 적으므로 고른 글의 두 배를 넘는다. 빠르기는
 /// 요약이 답 길이 한도([`MAX_TOKENS`])를 [`SUMMARY_TIMEOUT`]에 받는다고 친 것(초당 53토큰)과 같게 어림했다. 재지 않았다.
 const CHARS_PER_SECOND: usize = 20;
-/// 녹음 요약 시간 제한(긴 글을 한 번에 받는다). 고치기도 이보다 길게 기다리지 않는다.
+/// 녹음 요약과 공문 정리의 시간 제한(긴 글을 한 번에 받는다). 고치기도 이보다 길게 기다리지 않는다.
 pub const SUMMARY_TIMEOUT: Duration = Duration::from_secs(300);
 /// 키 확인의 시간 제한. 답이 짧고 사용자가 설정에서 기다린다.
 pub const KEY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -224,6 +224,13 @@ impl AiProvider for ClaudeProvider {
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode> {
         summary::pipeline(req, |p| {
             self.ask(p, Shape { schema: summary::schema(), effort: BetaEffortLevel::Medium, timeout: self.summary_timeout })
+        })
+    }
+
+    /// 녹음 요약과 같은 꼴이고 틀만 다르다.
+    fn digest(&self, digest: &Digest) -> Result<Digested, ErrorCode> {
+        digest::pipeline(digest, |p| {
+            self.ask(p, Shape { schema: digest::schema(), effort: BetaEffortLevel::Medium, timeout: self.summary_timeout })
         })
     }
 

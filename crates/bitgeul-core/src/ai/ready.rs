@@ -60,6 +60,8 @@ pub enum AskKind {
     Word,
     /// 커서가 있는 문단.
     Caret,
+    /// 받은 공문 정리: 고치지 않고 읽기만 할 문서 글 전체(`crate::ai::digest`).
+    Brief,
 }
 
 /// 추리지 못한 까닭. 아무것도 보내지 않는다.
@@ -80,7 +82,7 @@ pub enum MissWhy {
     Locked,
     /// 고른 글이 가린 개인정보의 일부뿐이다.
     Masked,
-    /// 표에서 그 값이 들 칸이 비었다. 빈 칸은 AI가 채울 수 없다. `word`가 없으면 고른 칸이 모두 비었다.
+    /// 표에서 그 값이 들 칸이 비었다. 빈 칸은 AI가 채울 수 없다. `word`가 없으면 고른 칸이(`brief`면 문서가) 모두 비었다.
     Blank,
 }
 
@@ -88,7 +90,7 @@ pub enum MissWhy {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AiPrepared {
-    /// `ai_suggest { docId, prepId }`가 이 글을 그대로 보낸다.
+    /// `ai_suggest { docId, prepId }`가(`brief`면 `ai_brief`가) 이 글을 그대로 보낸다.
     Ready {
         prep_id: String,
         revision: u64,
@@ -107,6 +109,8 @@ pub enum AiPrepared {
         locked: u32,
         /// 양이 많다. 내용을 보이고 다시 물은 뒤에만 보낸다.
         confirm: bool,
+        /// 문서 전체를 보내지만 살피지 않은 글(글상자, 머리말, 각주 따위)의 문단 수. `brief`가 아니면 0.
+        outside: u32,
     },
     Miss {
         why: MissWhy,

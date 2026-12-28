@@ -10,12 +10,14 @@
 //! 두 제공자 모두 같은 [`pipeline`]을 거치므로 가림·검증·위치 계산은 가짜 제공자에서도 똑같이 돈다.
 //!
 //! 녹음 요약(첫 바퀴 E3)은 [`summary`]에 있다. 같은 차례(가림 → 묻기 → 검증 → 가림 풀기)를 [`summary::pipeline`]이 돈다.
+//! 받은 공문 정리(`/공문`)는 [`digest`]에 있다. 문서 전체를 한 벌로 묶어 화면에 보인 뒤 그대로 보내고, 답에서는 문서에서 찾은 글만 남긴다.
 
 pub mod context;
 pub mod digest;
 pub mod edits;
 #[cfg(any(test, feature = "testkit", debug_assertions))]
 pub mod fake;
+pub mod lane;
 pub mod mask;
 pub mod off;
 pub mod pick;
@@ -31,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::protocol::{ErrorCode, TextPos};
 
 pub use context::ParaRef;
+pub use digest::{Digest, Digested, DocBrief};
 pub use ready::{AiPart, AiPrepared, PartRole, Ready};
 pub use request::ClaudeProvider;
 pub use summary::{SummaryReq, SummaryResp};
@@ -173,6 +176,11 @@ pub trait AiProvider: Send + Sync {
 
     /// 받아 적은 글을 요약한다(소리는 보내지 않는다). 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
     fn summarize(&self, req: &SummaryReq) -> Result<SummaryResp, ErrorCode>;
+
+    /// 짜 둔 공문 한 벌을 그대로 보내고 할 일과 근거를 받는다. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 구현하지 않은 제공자는 거절한다.
+    fn digest(&self, _: &Digest) -> Result<Digested, ErrorCode> {
+        Err(ErrorCode::AiRefused)
+    }
 
     /// 저장된 키가 맞는지 묻는다. 글을 보내지 않고 토큰을 쓰지 않는다. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`.
     fn check_key(&self) -> Result<KeyCheck, ErrorCode>;

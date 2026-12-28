@@ -642,6 +642,21 @@ const BRIEF_TWO: &str = "수신: 빛글초등학교장\n제목  청사 이용과
     3. 12. 15.(화)까지 별관 승강기를 운행하지 않습니다.\n\
     4. 신청 기간: 12. 7.(월) ~ 12. 11.(금)";
 
+/// AI가 할 일을 정리할 지어낸 공문: 규칙이 찾는 기한 둘과 기간 하나, 규칙이 못 읽는 기한 하나, 기한이 없는 할 일 하나, 살펴볼 날짜 하나, 가릴
+/// 전화번호. 답은 `ai::fake::FakeDigest::Sample`이 이 글에서 고른다.
+const BRIEF_ASKS: &str = "발신: 빛글교육지원청\n수신: 빛글초등학교장\n제목  자료 제출과 연수 안내\n\
+    1. 붙임 자료를 12. 5.(토) 18:00까지 공문으로 제출해 주시기 바랍니다.\n\
+    2. 연수 신청 기간: 12. 7.(월) ~ 12. 11.(금)\n\
+    3. 참가 명단은 12월 넷째 주 수요일까지 보내 주시기 바랍니다.\n\
+    4. 이 내용을 학급에 안내해 주시기 바랍니다.\n\
+    5. 12. 15.(화)까지 별관 승강기를 운행하지 않습니다.\n\
+    제출 기한 | 12. 18.(금)\n담당 | 교무부 홍길동\n문의 | 010-1234-5678";
+
+/// [`BRIEF_ASKS`]로 지은 공문(hwpx).
+pub fn brief_asks_fixture() -> Vec<u8> {
+    due_case_fixture(BRIEF_ASKS, true)
+}
+
 /// `/공문` 재기의 글 하나를 진짜 문서(hwpx)로 짓는다. 줄은 `\n`, `table`이면 `|`가 든 잇닿은 줄들이 표 하나가 되고
 /// 칸은 `|`로 가른다. 그 밖의 줄은 문단이다.
 pub fn due_case_fixture(text: &str, table: bool) -> Vec<u8> {
@@ -1417,6 +1432,7 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("brief.hwp", brief_fixture(false)),
         ("brief.hwpx", brief_fixture(true)),
         ("brief-two.hwpx", due_case_fixture(BRIEF_TWO, false)),
+        ("brief-asks.hwpx", brief_asks_fixture()),
         ("brief.md", "# 안내\n\n12월 5일까지 냅니다.\n".as_bytes().to_vec()),
         ("memo-link.hwp", memo_link_fixture(false)),
         ("memo-link.hwpx", memo_link_fixture(true)),

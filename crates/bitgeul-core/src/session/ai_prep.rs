@@ -17,7 +17,7 @@ use super::source::{source_lock, SourceKind};
 use crate::ai::context::{ParaRef, MAX_PARAS};
 use crate::ai::pick::{self, CellAt, Kind, Miss, Spot};
 use crate::ai::ready::{AskKind, MissWhy, PartRole};
-use crate::ai::{AiPart, ParaText, Ready, SuggestReq};
+use crate::ai::{AiPart, Digest, ParaText, Ready, SuggestReq};
 use crate::engine::{DocEngine, EngineError};
 use crate::preserve::Need;
 use crate::protocol::{CellSel, CellStep, ErrorCode, FindOptions, TextPos};
@@ -104,6 +104,34 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
             }
         }
         (None, from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
+    };
+    Ok((engine.revision(), made))
+}
+
+/// 받은 공문 정리에 보낼 문서 글 전체.
+#[derive(Debug)]
+pub(crate) struct Letter {
+    pub digest: Digest,
+    pub parts: Vec<AiPart>,
+    /// 살피지 않은 글의 문단 수.
+    pub outside: u32,
+}
+
+/// 본문과 표 칸의 글을 모두 읽어 짠다. 읽기만 하므로 보기만 되는 문서에서도 되고, 잠긴 문단도 싣고, 원본을 지킬 기준도 만들지 않는다. 문서에서
+/// 한글을 조합하고 있으면(치다 만 글자가 든 글이다) 엔진을 건드리지 않고 `AI_STALE`.
+pub(crate) fn letter(kind: &SourceKind, engine: &DocEngine) -> Result<(u64, Result<Letter, NotFound>), EngineError> {
+    if engine.is_composing() {
+        return Err(failed(ErrorCode::AiStale));
+    }
+    let (paras, found) = engine.letter()?;
+    let made = match Digest::new(paras, found.dues) {
+        Err(ErrorCode::AiNotFound) => Err(NotFound { why: MissWhy::Blank, word: None, count: None }),
+        digest => {
+            let digest = digest.map_err(failed)?;
+            let doc = engine.document();
+            let parts = digest.parts().into_iter().map(|p| AiPart { faint: faint(doc, &p.at), ..p }).collect();
+            Ok(Letter { digest, parts, outside: found.outside.saturating_add(kind.unseen()) })
+        }
     };
     Ok((engine.revision(), made))
 }

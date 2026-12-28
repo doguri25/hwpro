@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use bitgeul_core::ai::ready::{AiPart, AiPrepared, AskKind, MissWhy, PartRole};
+use bitgeul_core::ai::digest::{Ask, Digested, DocBrief, Quote};
 use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
@@ -431,6 +432,20 @@ fn ai_prepared() -> Vec<AiPrepared> {
             masked: 2,
             locked: 1,
             confirm: false,
+            outside: 0,
+        },
+        AiPrepared::Ready {
+            prep_id: "prep-8".into(),
+            revision: 3,
+            kind: AskKind::Brief,
+            parts: vec![AiPart { at: at(0), role: PartRole::Target, chars: 5, text: "제출 기한".into(), labels: vec![], faint: false }],
+            selection: String::new(),
+            request: "위 문서에서 할 일과 기한을 정리해 주세요.".into(),
+            chars: 5,
+            masked: 0,
+            locked: 0,
+            confirm: true,
+            outside: 2,
         },
         AiPrepared::Miss { why: MissWhy::Many, word: Some("기한".into()), count: Some(37) },
         AiPrepared::Miss { why: MissWhy::NoTarget, word: None, count: None },
@@ -438,6 +453,35 @@ fn ai_prepared() -> Vec<AiPrepared> {
         AiPrepared::Miss { why: MissWhy::Blank, word: Some("제출 기한".into()), count: None },
     ]
 }
+/// 공문 정리의 답 둘: 모든 칸이 찬 것과 거의 빈 것.
+fn doc_briefs() -> Vec<DocBrief> {
+    let quote = |para, end: u32, text: &str| Quote { start: body(para, 0), end: body(para, end), text: text.into() };
+    let due = |sure| DocDue { start: body(2, 3), end: body(2, 11), text: "12. 5.(금)".into(), label: String::new(), span: false, sure };
+    let ask = |what: &str| Ask { what: what.into(), quote: None, who: None, due: None, place: None, ruled: false, grounded: false };
+    let full = Ask {
+        quote: Some(quote(2, 17, "12. 5.(금)까지 공문으로 제출")),
+        who: Some(quote(3, 3, "교무부")),
+        due: Some(due(true)),
+        place: Some(quote(2, 4, "공문으로")),
+        ruled: true,
+        grounded: true,
+        ..ask("자료 내기")
+    };
+    let found = Digested {
+        from: Some(quote(0, 7, "빛글교육지원청")),
+        title: Some(quote(1, 8, "자료 제출 안내")),
+        gist: "자료를 내라는 문서입니다.".into(),
+        asks: vec![full, ask("명단 내기")],
+        others: vec![due(true)],
+        more: 2,
+    };
+    let bare = Digested { from: None, title: None, gist: String::new(), asks: vec![], others: vec![], more: 0 };
+    vec![
+        DocBrief { doc_id: "d1".into(), revision: 3, found, outside: 1 },
+        DocBrief { doc_id: "d1".into(), revision: 4, found: bare, outside: 0 },
+    ]
+}
+
 fn doc_dues() -> DocDues {
     DocDues {
         doc_id: "d1".into(),
@@ -879,6 +923,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("ai_prepared.json", j(&ai_prepared())),
         ("doc_memos.json", j(&doc_memos())),
         ("doc_dues.json", j(&doc_dues())),
+        ("doc_brief.json", j(&doc_briefs())),
         ("doc_slot.json", j(&slot_stops())),
         ("links.json", j(&links())),
         ("rich_copy.json", j(&RichCopy { clip: 3, text: "하나\n둘".into(), dropped: Dropped { tables: 1, pictures: 2, ..Dropped::default() } })),
@@ -1349,6 +1394,14 @@ fn dues_match_json() {
     let file = stored("doc_dues.json");
     let v: DocDues = serde_json::from_value(file.clone()).unwrap();
     assert_eq!(v, doc_dues());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+}
+
+#[test]
+fn briefs_match_json() {
+    let file = stored("doc_brief.json");
+    let v: Vec<DocBrief> = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, doc_briefs());
     assert_eq!(serde_json::to_value(&v).unwrap(), file);
 }
 

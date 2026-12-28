@@ -49,7 +49,41 @@
     "chars": 7,
     "masked": 2,
     "locked": 1,
-    "confirm": false
+    "confirm": false,
+    "outside": 0
+  },
+  {
+    "state": "ready",
+    "prepId": "prep-8",
+    "revision": 3,
+    "kind": "brief",
+    "parts": [
+      {
+        "at": {
+          "section": 0,
+          "para": 1,
+          "cell": [
+            {
+              "control": 0,
+              "cell": 0,
+              "para": 0
+            }
+          ]
+        },
+        "role": "target",
+        "chars": 5,
+        "labels": [],
+        "faint": false,
+        "text": "제출 기한"
+      }
+    ],
+    "selection": "",
+    "request": "위 문서에서 할 일과 기한을 정리해 주세요.",
+    "chars": 5,
+    "masked": 0,
+    "locked": 0,
+    "confirm": true,
+    "outside": 2
   },
   {
     "state": "miss",

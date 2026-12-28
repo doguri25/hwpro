@@ -792,6 +792,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
         masked: 0,
         locked: 0,
         confirm: false,
+        outside: 0,
     };
     let fake = FakeProvider::new(FakeAnswer::Error(ErrorCode::AiOffline));
     fake.summarize(&SummaryReq { rec_id: "1-0".into(), lines: vec![line.clone()] }).unwrap();
