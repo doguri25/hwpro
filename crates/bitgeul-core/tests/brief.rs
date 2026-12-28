@@ -228,7 +228,7 @@ fn due_date(text: &str) -> String {
     let end = text.rsplit(['~', '∼', '～', '〜']).next().unwrap_or(text);
     let end = end.rsplit("부터").next().unwrap_or(end).trim();
     let clock = |last: &str| {
-        last.contains(':') || (last.ends_with(['시', '분']) && last.starts_with(|c: char| c.is_ascii_digit()))
+        last.contains(':') || (last.ends_with(['시', '분', '초']) && last.starts_with(|c: char| c.is_ascii_digit()))
     };
     let mut date = end;
     while let Some((rest, _)) = date.rsplit_once(' ').filter(|(_, last)| clock(last)) {
