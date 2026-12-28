@@ -1,19 +1,27 @@
 //! 글에서 때를 가리키는 곳을 찾는다. AI가 적은 글(할 일, 요지)의 때가 문서에도 있는지, AI가 고른 기한이 정말 때를 말하는지 본다.
 //!
 //! - 숫자: 단위(`월`, `일`, `시` 따위)가 붙었거나 점, 빗금, 쌍점으로 이은 것. 단위까지 붙여 견준다: `30명분`의 30은 `30일 이내`를 받쳐 주지 않는다.
-//! - 말: [`TIMES`]와 요일. 낱말의 처음에 온 것만 본다(`안내일정`은 `내일`이 아니다).
+//! - 말: [`TIMES`]와 요일. 낱말의 처음에 온 것만 본다(`안내일정`은 `내일`이 아니다). 이름에도 흔한 말([`TERMS`])은 끝을 말하는 말이 이어질 때만
+//!   때다(`하반기까지`. `하반기 소방 훈련`은 아니다).
 //! - 우리말로 적은 수: `세 시까지`, `십이월 오일`, `두 주 안에`, `삼 개월`. 다른 뜻으로도 쓰는 것(`이월`, `오일 파스텔`, `두 시를 견주어`)은 뒤에
 //!   오는 말까지 보고 고르며, 가를 수 없으면 보지 않는다.
+//! - 이름에 든 때(`11월 도서관 운영 현황`): 공문은 일의 이름을 제목에만 적기도 한다. 바로 다음 낱말까지 문서에 그대로 있으면 이름으로 본다
+//!   ([`Plain::named`]).
 
 use std::ops::Range;
 
 use super::Plain;
 
 /// 때를 가리키는 말. 빈칸이 든 것은 붙여 써도 같은 말이다.
-const TIMES: [&str; 40] = [
-    "오늘", "내일", "모레", "당일", "금일", "명일", "익일", "즉시", "이번 주", "다음 주", "금주", "매주", "주말", "이번 달", "다음 달", "이달", "내달", "금월", "매월", "월말",
-    "학기 말", "올해", "금년", "내년", "매년", "연말", "매일", "하루", "이틀", "사흘", "나흘", "닷새", "엿새", "여드레", "아흐레", "열흘", "보름", "일주일", "한 달",
+const TIMES: [&str; 42] = [
+    "오늘", "내일", "모레", "당일", "금일", "명일", "익일", "즉시", "이번 주", "다음 주", "금주", "매주", "주말", "이번 달", "다음 달", "이달", "내달", "금월", "익월", "매월", "월말",
+    "올해", "금년", "내년", "익년", "매년", "연내", "연말", "매일", "하루", "이틀", "사흘", "나흘", "닷새", "엿새", "여드레", "아흐레", "열흘", "보름", "일주일", "한 달",
     "두 달",
+];
+/// 이름에도 흔한 말. 끝을 말하는 말([`Plain::limit`])까지 붙여 견준다.
+const TERMS: [&str; 22] = [
+    "학기", "학년도", "분기", "상반기", "하반기", "방학", "여름방학", "겨울방학", "봄방학", "개학", "차주", "차월", "당월", "월초", "연초", "주초", "주중", "말일", "전날", "다음 날",
+    "정오", "자정",
 ];
 /// 다른 낱말 속에 흔히 묻히는 말(`안내일정`, `설명일시`, `입금일`, `수익일`). 문서에서도 낱말의 처음에 온 것만 친다. 나머지는 `행사당일`처럼
 /// 붙어 있어도 그 말이다.
@@ -23,6 +31,10 @@ const WEEK: &str = "월화수목금토일";
 const UNITS: [&str; 9] = ["개월", "교시", "분기", "년", "월", "일", "시", "분", "주"];
 /// 달, 분기, 해의 끝을 바꾸는 말. 단위에 이어 붙여 견준다: `12월 5일까지`에 `12월까지`나 `12월 말`은 없다.
 const EDGES: [&str; 9] = ["까지", "안에", "말", "초까지", "초에", "초순", "상순", "중순", "하순"];
+/// 언제까지인지를 말하는 말. 이 말이 든 글은 이름이 아니라 기한이다.
+const LIMITS: [&str; 5] = ["까지", "안에", "이내", "내에", "내로"];
+/// 시키는 말. `즉시 제출`이 다른 일에 적혀 있어도 이름이 아니다.
+const ORDERS: [&str; 15] = ["제출", "회신", "신청", "보고", "접수", "납부", "참석", "등록", "이수", "완료", "송부", "통보", "보내", "알리", "내기"];
 /// 동안을 말하는 말. `7일 이내`는 `7일까지`가 아니다.
 const SPANS: [&str; 6] = ["이내", "안에", "내에", "내로", "동안", "간"];
 const NATIVE: [&str; 12] = ["한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열", "열한", "열두"];
@@ -82,7 +94,7 @@ impl Plain {
     pub(super) fn unit(&self, k: usize) -> Option<(&'static str, usize)> {
         let (unit, end) = UNITS.into_iter().find_map(|u| Some((u, self.reads(k, u)?)))?;
         let other = matches!((unit, self.next(end)), ("주", Some('제')) | ("분", Some('과' | '임' | '단')));
-        let clear = !self.spaced[k] || self.reads_any(end, &["까지", "이내", "안에", "동안"]).is_some();
+        let clear = !self.spaced[k] || self.reads(end, "까지").is_some() || self.spans(end);
         (clear && !other).then_some((unit, end))
     }
 
@@ -95,6 +107,24 @@ impl Plain {
             // `7일 내 회신`. `5일 내기`는 아니다.
             None => self.chars.get(k) == Some(&'내') && self.next(k + 1).is_none(),
         }
+    }
+
+    /// `k`에서 낱말이 끝났는가. 조사 `에`와 `으로`는 이어져도 된다.
+    fn closed(&self, k: usize) -> bool {
+        self.next(k).is_none_or(|c| !c.is_alphabetic()) || self.reads_any(k, &["에", "으로"]).is_some()
+    }
+
+    /// `k`부터 끝을 말하는 말(`까지`, `안에`, `전까지`, `중`)이 오면 그 끝. 짧은 말은 거기서 낱말이 끝나야 한다: `2학기 중간고사`의 `중`은 아니다.
+    /// `전 교직원`의 `전`은 `모든`이다.
+    fn limit(&self, k: usize) -> Option<usize> {
+        let whole = ["전 교직원", "전 직원", "전 교원", "전 학년", "전 학급", "전 기관", "전 부서"];
+        if self.reads_any(k, &whole).is_some() {
+            return None;
+        }
+        self.reads_any(k, &LIMITS).or_else(|| {
+            let end = self.reads_any(k, &["시작 전", "종료 전", "이전", "전", "중", "초", "말", "내"])?;
+            self.reads(end, "까지").or_else(|| self.closed(end).then_some(end))
+        })
     }
 
     /// `r` 안에서 때를 가리키는 곳들. 낱말의 처음인지는 `r` 밖의 앞글자까지 본다.
@@ -139,11 +169,17 @@ impl Plain {
         }
         let word = |w: &'static str| {
             let end = self.reads(k, w)?;
-            // `학기 말하기 대회`와 `연말정산`은 때가 아니다.
-            let other = (w.ends_with('말') && self.next(end) == Some('하')) || self.reads(k, "연말정산").is_some();
-            (!other).then_some(Moment { at: k..end, kind: Kind::Word(w) })
+            // `연말정산`은 때가 아니다.
+            self.reads(k, "연말정산").is_none().then_some(Moment { at: k..end, kind: Kind::Word(w) })
         };
-        TIMES.into_iter().find_map(word).or_else(|| Some(Moment { at: k..self.spelled(k)?, kind: Kind::Spelled }))
+        let term = || {
+            let end = TERMS.iter().find_map(|w| self.limit(self.reads(k, w)?))?;
+            // 앞의 숫자까지다: `2학기 전까지`는 `1학기 전까지`가 아니다.
+            let start = (0..k).rev().take_while(|j| self.digit(*j) && (j + 1 == k || !self.spaced[j + 1])).last().unwrap_or(k);
+            Some(Moment { at: start..end, kind: Kind::Spelled })
+        };
+        let spelled = || Some(Moment { at: k..self.spelled(k)?, kind: Kind::Spelled });
+        TIMES.into_iter().find_map(word).or_else(term).or_else(spelled)
     }
 
     /// 우리말로 적은 수와 단위의 끝.
@@ -165,6 +201,8 @@ impl Plain {
         date.or_else(|| count("시", &["까지", "부터", "이전", "전까지", "반까지", "정각"]))
             .or_else(|| count("주", &["까지", "이내", "안에", "동안", "간"]))
             .or_else(|| count("개월", &[]))
+            .or_else(|| count("시간", &LIMITS))
+            .or_else(|| self.reads(k, "며칠").filter(|e| self.limit(*e).is_some()))
     }
 
     /// 한자말 수로 적은 날(`오일`, `이십오일`)이 끝날 수 있는 곳들.
@@ -187,8 +225,31 @@ impl Plain {
         }
     }
 
-    /// `r`이 때를 말하는가. 요일만 든 괄호(`(토)`)로는 모자라다.
+    /// 때 `m`이 이름의 일부일 수 있으면 바로 다음 낱말까지 이은 글(`11월도서관`). 문서에 그대로 있으면 이름이다. 끝을 말하는 말이나 시키는 말이
+    /// 이어지면 없다: `11월까지`, `즉시 제출`.
+    pub(super) fn named(&self, m: &Moment) -> Option<&[char]> {
+        let from = (m.at.end..self.chars.len()).find(|k| !matches!(self.chars[*k], '.' | ')'))?;
+        // `보고서`, `신청서`, `참석자`는 시키는 말이 아니다.
+        let order = self.reads_any(from, &ORDERS).is_some_and(|e| !self.next(e).is_some_and(|c| "서자증금회처물".contains(c)));
+        if order || self.next(from) == Some('에') || self.limit(from).is_some() || self.reads_any(from, &["동안", "부터"]).is_some() {
+            return None;
+        }
+        // 낱말이 끝나고 글자가 둘은 되는 곳까지(`올해의 책`, `30주년 기념`).
+        let letters = |e: usize| self.chars[from..e].iter().filter(|c| c.is_alphabetic()).count();
+        let end = (from + 1..=self.chars.len()).find(|e| self.next(*e).is_none() && letters(*e) > 1)?;
+        // 조사는 문서와 다를 수 있다(`12월 급식비를`).
+        let end = if letters(end) > 2 && "을를은는과와의".contains(self.chars[end - 1]) { end - 1 } else { end };
+        let name = &self.chars[m.at.start..end];
+        // `12월 4일 금요일까지 자료`처럼 다음 낱말의 끝에 오기도 한다.
+        let text: String = name.iter().collect();
+        let told = ["까지", "안에", "이내"].iter().any(|w| text.contains(w));
+        (!told).then_some(name)
+    }
+
+    /// `r`이 때를 말하는가. 요일만 든 괄호(`(토)`)로는 모자라다. 여기의 글은 문서에서 온 것이라 `채용 시까지`, `졸업식 전까지`처럼 일로 말한 때도
+    /// 받는다. `까지`만으로는 모자라다(`30명까지`).
     pub(super) fn tells_time(&self, r: &Range<usize>) -> bool {
-        self.moments(r).iter().any(|m| self.chars[m.at.start] != '(')
+        let text = &self.chars[r.clone()];
+        ['전', '시'].iter().any(|c| text.ends_with(&[*c, '까', '지'])) || self.moments(r).iter().any(|m| self.chars[m.at.start] != '(')
     }
 }
