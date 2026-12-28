@@ -81,15 +81,20 @@ pub(crate) enum Ready {
     Took(Box<Undo>),
 }
 
+/// 지금 문서의 사본. 되돌리면 모든 구역의 지도까지 돌아온다.
+pub(crate) fn copy(core: &mut DocumentCore, journal: &EditJournal) -> Undo {
+    let id = core.save_snapshot_native();
+    let sections: Vec<u32> = (0u32..).zip(&core.document().sections).map(|(i, _)| i).collect();
+    Undo::Snapshot { id, journal: journal.snapshot(&sections) }
+}
+
 pub(crate) fn before(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Ready, EngineError> {
     if journal.held() == Hold::All {
         return Ok(Ready::Covered);
     }
     let idle = edit::is_noop(cmd);
     if journal.plan() == Hold::All && !idle {
-        let id = core.save_snapshot_native();
-        let sections: Vec<u32> = (0u32..).zip(&core.document().sections).map(|(i, _)| i).collect();
-        let undo = Undo::Snapshot { id, journal: journal.snapshot(&sections) };
+        let undo = copy(core, journal);
         journal.hold(Hold::All);
         return Ok(Ready::Took(Box::new(undo)));
     }

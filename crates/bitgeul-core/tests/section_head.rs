@@ -321,7 +321,8 @@ fn a_control_that_was_not_rewritten_faithfully_is_refused() {
     }
 }
 
-/// 정해 두지 않은 종류(미주)는 원본과 같아도 받지 않는다. 통째로 잠긴 첫 문단은 머리말도 받지 않는다.
+/// 미주의 번호 모양은 원본과 같아도 받지 않는다: 안쪽만 열린 문단에서 hwp는 미주를 아예 받지 않고, hwpx는 미주의 글만 받는다(까닭도 다르다).
+/// 통째로 잠긴 첫 문단은 머리말도 받지 않는다.
 #[test]
 fn other_kinds_and_locked_paragraphs_are_refused() {
     for (x, d) in INNER {
@@ -348,7 +349,8 @@ fn other_kinds_and_locked_paragraphs_are_refused() {
         note.number_shape = 3;
         note.paragraphs[0].para_shape_id = 1;
         let (_, out) = snap_merge(&mut e);
-        assert_eq!(out.err(), Some(PreserveError::InnerConflict { section: 0, why: "목록 지도" }), "{d:?} hwpx {x}: 미주");
+        let why = if x { "미주" } else { "목록 지도" };
+        assert_eq!(out.err(), Some(PreserveError::InnerConflict { section: 0, why }), "{d:?} hwpx {x}: 미주");
     }
     for x in [false, true] {
         let mut e = open(&head_fixture(x, HeadDiff::Locked));

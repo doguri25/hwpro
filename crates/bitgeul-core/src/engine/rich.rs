@@ -117,7 +117,9 @@ impl NextLook {
             | EditCmd::PageBreak { .. }
             | EditCmd::DeleteRange { .. }
             | EditCmd::MakeNote { .. }
-            | EditCmd::DropNote { .. } => self.is_behind(&start),
+            | EditCmd::DropNote { .. }
+            | EditCmd::MakeEndnote { .. }
+            | EditCmd::DropEndnote { .. } => self.is_behind(&start),
             EditCmd::FormatChars { .. } => k > 0 && self.is_behind(&start),
             _ => false,
         }

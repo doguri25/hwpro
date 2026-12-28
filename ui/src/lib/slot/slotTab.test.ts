@@ -69,6 +69,23 @@ describe('Tab으로 채울 곳을 옮긴다', () => {
     expect(filled(s)).toEqual(['홍길동', '교무부', '기간은 까지']);
   });
 
+  test.each([
+    ['빈 곳', { name: '홍길동', team: '교무부' }, 1, []],
+    ['값을 갈아 끼울 때', { team: '교무부', when: '3월' }, 3, [{ kind: 'DeleteRange', from: at(6, 4), to: at(6, 6) }]],
+  ] as const)('각주 번호 바로 뒤에서 시작하는 채울 곳에 친 글은 번호 뒤에 든다: %s', async (_, values, tabs, first) => {
+    const s = await open(values);
+    s.fake.setNotes(s.a, [{ mark: { para: 6, offset: 4 }, paras: ['  하나'] }]);
+    for (let i = 0; i < tabs; i++) {
+      tab(s);
+      await s.calm();
+    }
+    type(s.ta(), '5');
+    await s.calm();
+    const cmds = s.fake.calls.filter((c) => c.name === 'doc_edit').map((c) => (c.args as { cmds: EditCmd[] }).cmds);
+    expect(cmds).toEqual([[...first, { kind: 'InsertTextAfter', at: at(6, 4), control: 100, text: '5' }]]);
+    expect([filled(s)[2], s.fake.notesOf(s.a)[0].offset]).toEqual(['기간은 5까지', 4]);
+  });
+
   test('차례로 채우고, 앞으로 돌아가면 값을 통째로 골라 바로 친 글로 갈아 끼운다', async () => {
     const s = await open();
     for (const text of ['홍길동', '교무부', '3월']) {

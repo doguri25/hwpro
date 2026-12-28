@@ -1,9 +1,9 @@
 import { describe, expect, test, vi } from 'vitest';
-import { aiItems, dropNoteItem, FEATURE_NAMES, isFeatureCommand, marginItems, noteItem, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, zoneToolItems, type FeatureCommand } from '../chrome/commands';
+import { aiItems, dropEndnoteItem, dropNoteItem, endnoteItem, FEATURE_NAMES, isFeatureCommand, marginItems, noteItem, pageBreakItem, pageNumberItem, pageSetupItem, parseCommand, zoneToolItems, type FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
-import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
+import { ENDNOTE_TEXT, NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import { filterItems } from '../chrome/commandList';
 import { MD_FORMAT_NOTE, ODT_FORMAT_NOTE } from '../format/docCaps';
 import { NOT_EDITABLE_TEXT, type DocStatus, type Editability, type ZoneInfo } from '../protocol';
@@ -315,6 +315,42 @@ describe('/각주·/각주지우기(N6)', () => {
     for (const i of [noteItem(), dropNoteItem()]) expect(parseCommand(i.name)).toEqual({ kind: i.id, arg: '' });
     // `/각주`를 치고 Enter를 누르면 지우기가 아니라 넣기다.
     expect(filterItems([dropNoteItem(), noteItem()], '/각주').map((i) => i.name)).toEqual(['각주', '각주지우기']);
+  });
+});
+
+describe('/미주·/미주지우기(M5 19절)', () => {
+  const EDITABLE: Editability = { editable: true, reason: null };
+  const status = (editable = EDITABLE): DocStatus => ({
+    state: 'ready', pageCount: 1, revision: 0, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0, historyFailed: false, aiOffLost: false,
+  });
+  const run = async (name: string, tab: FeatureCtx['tab'], ok = true) => {
+    const endnote = vi.fn(async () => ok);
+    const { c, said } = ctx({ tab, view: { endnote } as unknown as FeatureCtx['view'] });
+    return { done: await runFeature(parseCommand(name) as FeatureCommand, c), calls: endnote.mock.calls, said, focus: vi.mocked(c.focusDoc).mock.calls.length };
+  };
+
+  test('보기의 미주 일을 부르고, 했으면 종이로 돌아간다. 못 하는 문서에는 까닭을 알린다', async () => {
+    for (const [name, act] of [['/미주', 'make'], ['/미주지우기', 'drop']] as const) {
+      for (const ok of [true, false]) {
+        const r = await run(name, { docId: 'd1', name: 'a', status: status(), format: 'hwpx' }, ok);
+        expect(r).toEqual({ done: ok, calls: [[act]], said: [], focus: ok ? 1 : 0 });
+      }
+    }
+    for (const [tab, text] of [
+      [{ docId: 'd1', name: 'a', status: status(), format: 'md' }, MD_FORMAT_NOTE],
+      [{ docId: 'd1', name: 'a', status: status({ editable: false, reason: 'NOT_PRESERVABLE' }), format: 'hwp' }, NOT_EDITABLE_TEXT.NOT_PRESERVABLE],
+      [null, ENDNOTE_TEXT.noDoc],
+    ] as const) {
+      expect(await run('/미주', tab)).toEqual({ done: false, calls: [], said: [text], focus: 0 });
+    }
+  });
+
+  test('명령 목록의 줄', () => {
+    expect(endnoteItem()).toEqual({ id: 'endnote', name: '미주', hint: ENDNOTE_TEXT.commandHint });
+    expect(dropEndnoteItem()).toEqual({ id: 'dropEndnote', name: '미주지우기', hint: ENDNOTE_TEXT.dropCommandHint });
+    expect([endnoteItem({ disabled: true }).disabled, dropEndnoteItem({ disabled: true }).disabled]).toEqual([true, true]);
+    for (const i of [endnoteItem(), dropEndnoteItem()]) expect(parseCommand(i.name)).toEqual({ kind: i.id, arg: '' });
+    expect(filterItems([dropEndnoteItem(), endnoteItem()], '/미주').map((i) => i.name)).toEqual(['미주', '미주지우기']);
   });
 });
 

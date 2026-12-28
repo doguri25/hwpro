@@ -19,7 +19,8 @@
     "total": 2,
     "left": 1,
     "ready": 1,
-    "skips": true
+    "skips": true,
+    "after": 1
   },
   {
     "start": {

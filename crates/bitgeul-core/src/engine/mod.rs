@@ -49,6 +49,7 @@ pub mod pdf;
 pub(crate) mod para_text;
 pub(crate) mod picture;
 pub(crate) mod place;
+mod renote;
 mod rich;
 pub mod picture_store;
 pub(crate) mod pictures;
@@ -103,13 +104,13 @@ pub use error::{classify_open_error, precheck_format, EngineError};
 #[doc(hidden)]
 pub use format::set_font_addable_for_test;
 use host_row::{Before, Watch};
-pub use journal::{EditJournal, JournalSnapshot};
+pub use journal::{EditJournal, JournalSnapshot, NoteKind};
 #[cfg(feature = "testkit")]
 pub(crate) use zone_make::{into_field, open_slot};
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
 
-use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions};
+use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions, UnitLock};
 use crate::protocol::{
     Caret, CaretSpot, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
     PageNumberState, ParaProps, PicInfo, TextPos,
@@ -513,7 +514,7 @@ impl DocEngine {
             return Err(EngineError::new(ErrorCode::BadArgs, "머리말·꼬리말 만들기·지우기·홀짝·감추기는 혼자 와야 함"));
         }
         if cmds.len() > 1 && cmds.iter().any(note_make::is_note_cmd) {
-            return Err(EngineError::new(ErrorCode::BadArgs, "각주 넣기·지우기는 혼자 와야 함"));
+            return Err(EngineError::new(ErrorCode::BadArgs, "각주·미주 넣기·지우기는 혼자 와야 함"));
         }
         for cmd in cmds {
             edit::precheck(cmd)?;
@@ -558,11 +559,11 @@ impl DocEngine {
         let side_snap = (sets_page
             || (matches!(first, EditCmd::TableCreate { .. } | EditCmd::TableDelete { .. })
                 && table::create::needs_check(&base)))
-        .then(|| (self.core.save_snapshot_native(), self.adopted.clone()));
+        .then(|| (hold::copy(&mut self.core, &self.journal), self.adopted.clone()));
 
         if let Err(e) = self.begin_batch() {
-            if let Some((id, _)) = side_snap {
-                self.core.discard_snapshot_native(id);
+            if let Some((copy, _)) = side_snap {
+                edit::discard_undo(&mut self.core, &copy);
             }
             return Err(e);
         }
@@ -593,6 +594,8 @@ impl DocEngine {
         let mut paste: Option<rich::Paste> = None;
         let mut lines = seam::Lines::default();
         lines.expect(&todo);
+        // 안쪽만 열린 표의 칸을 고쳐 번호를 다시 세는가.
+        let mut inner_recount = false;
         while let Some(cmd) = todo.pop_front() {
             let step = if matches!(*cmd, EditCmd::PasteRich { .. }) {
                 match self.unfold_rich(&cmd, look.as_ref().filter(|_| ran <= cut)) {
@@ -610,7 +613,7 @@ impl DocEngine {
                 let looks = format::run_of_looks(&self.core, std::iter::once(&cmd).chain(&todo).map(Cow::as_ref));
                 // 화면은 고른 글만 지울 때 그 자리에 빈 넣기를 붙인다. 번호 뒤에 남은 커서는 그대로 번호 뒤다. 다른 자리의 빈 넣기(번호 뒤 Enter)는
                 // 새 자리다.
-                let goes_on = matches!(&*cmd, EditCmd::InsertText { at, text } if text.is_empty() && *at == caret);
+                let goes_on = matches!(&*cmd, EditCmd::InsertText { at, text } | EditCmd::InsertTextAfter { at, text, .. } if text.is_empty() && *at == caret);
                 if !goes_on {
                     beside = note_make::before_cut(&self.core, &cmd);
                 }
@@ -636,6 +639,7 @@ impl DocEngine {
                     skipped += step.skipped;
                     cells = step.cells;
                     shut.extend(step.shut);
+                    inner_recount |= !self.journal.recount.is_empty() && step.applied.iter().any(|a| self.edits_inner_cell(&a.forward, &base));
                     if paste.is_some() {
                         step.applied.into_iter().for_each(|a| format::gather(&mut done, a));
                     } else {
@@ -643,8 +647,8 @@ impl DocEngine {
                     }
                 }
                 Err(e) => {
-                    if let Some((id, _)) = side_snap {
-                        self.core.discard_snapshot_native(id);
+                    if let Some((copy, _)) = side_snap {
+                        edit::discard_undo(&mut self.core, &copy);
                     }
                     let rolled_back = self.roll_back(&done, &before);
                     if let Err(end) = self.end_batch() {
@@ -662,29 +666,53 @@ impl DocEngine {
             // 명령은 모두 들어갔다. 조판만 실패한 것이라 기록은 남기고 로그만 한다.
             eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);
         }
-        if let Some((id, adopted)) = side_snap {
+        if !self.journal.recount.is_empty() {
+            // 남은 번호를 셀 수 없다. 저장이 막힐 번호를 남기지 않는다.
+            if let Some((copy, _)) = side_snap {
+                edit::discard_undo(&mut self.core, &copy);
+            }
+            let ours = self.journal.recount.iter().all(|(s, kind)| renote::ours(&self.core, &self.journal, *kind, *s));
+            self.take_back(&done, &before);
+            return Err(if ours {
+                EngineError::not_editable()
+            } else {
+                EngineError::new(ErrorCode::SideEffectLocked, "뒤 구역의 번호가 셀 수 없는 구역의 마지막 번호에서 이어짐")
+            });
+        }
+        // 안쪽만 열린 표에서 주가 줄면 그 표의 번호 칸 수가 원본과 달라 병합이 번호만 심지 못한다. 남은 칸에 rhwp가 다르게 쓰는 각주나 미주가
+        // 있고 그 번호가 받은 것과 다르면 저장이 막히므로, 주가 줄었거나 그런 표의 번호가 바뀌면 병합을 해 보고 막히면 되돌리고 그렇게 말한다.
+        if self.renumbered_short_table(&base) || inner_recount {
+            if let Err(e) = self.side_effect_check(&base) {
+                if let Some((copy, _)) = side_snap {
+                    edit::discard_undo(&mut self.core, &copy);
+                }
+                self.take_back(&done, &before);
+                return Err(e);
+            }
+        }
+        if let Some((copy, adopted)) = side_snap {
             let checked = match (done.is_empty(), sets_page) {
                 (true, _) => Ok(()),
                 (_, true) => self.fit_to_saved(),
                 _ => self.side_effect_check(&base),
             };
             if let Err(e) = checked {
-                // 실행 전 사본으로 문서를 되돌리고 지도도 되돌린다. 기록·수정 번호·다시 하기 목록은 그대로다.
+                // 실행 전 사본으로 문서를 되돌리고 지도도 되돌린다(번호를 다시 센 뒤 구역까지). 기록·수정 번호·다시 하기 목록은 그대로다.
                 for a in &done {
                     edit::discard_undo(&mut self.core, &a.undo);
                 }
-                let restored = self.core.restore_snapshot_native(id);
-                self.core.discard_snapshot_native(id);
+                let restored = edit::exec_undo(&mut self.core, &mut self.journal, &copy);
+                edit::discard_undo(&mut self.core, &copy);
                 self.adopted = adopted;
                 before.restore(&mut self.core, &mut self.journal);
                 self.kept.clear();
                 if let Err(r) = restored {
-                    eprintln!("빛글: 부작용 막기 되살리기 실패: {r}");
+                    eprintln!("빛글: 부작용 막기 되살리기 실패: {}", r.detail);
                     self.after_change();
                 }
                 return Err(e);
             }
-            self.core.discard_snapshot_native(id);
+            edit::discard_undo(&mut self.core, &copy);
         }
         // 쪽 번호·쪽 수는 만들기와 같은 문을 지난다(`zone_trial`).
         if let Some(at) = cmds.iter().find(|c| matches!(c, EditCmd::InsertZoneField { .. })).map(edit::start_pos) {
@@ -746,7 +774,7 @@ impl DocEngine {
         });
         let shifts = was.shifts(&self.core);
         let held = spot.map(|s| held::follow(s, done.iter().map(|a| &a.forward), &shifts, false));
-        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: paste.map(|p| p.next), carry: None, starts: Vec::new() };
+        let group = history::Group { items: done, before, after, caret_before, last_ms: now_ms, held: held.is_some(), next: paste.map(|p| p.next), chosen: note_make::chosen_side(cmds), carry: None, starts: Vec::new() };
         self.history.record(&mut self.core, group);
         self.after_change();
         self.part_endnotes(cmds);
@@ -776,6 +804,26 @@ impl DocEngine {
         r.ran = lines.ran();
         r.shifts = shifts;
         Ok(r)
+    }
+
+    /// 명령이 안쪽만 열린 원본 문단의 칸을 고치는가.
+    fn edits_inner_cell(&self, cmd: &EditCmd, base: &PreserveBase) -> bool {
+        let at = edit::start_pos(cmd);
+        match self.journal.origin(at.section, at.para, &[]) {
+            Origin::Orig { para, .. } if !at.cell.is_empty() => matches!(base.unit_lock(at.section, para), UnitLock::Inner(_)),
+            _ => false,
+        }
+    }
+
+    /// 이번 배치에 번호가 바뀐 주가, 칸에서 주를 지워 번호 칸 수가 받은 것과 다른 안쪽만 열린 표에 있는가. 적어 둔 것은 비운다.
+    fn renumbered_short_table(&mut self, base: &PreserveBase) -> bool {
+        std::mem::take(&mut self.journal.renumbered).into_iter().any(|(s, p)| {
+            let Origin::Orig { para, .. } = self.journal.origin(s, p, &[]) else { return false };
+            let now = self.core.document().sections.get(s as usize).and_then(|x| x.paragraphs.get(p as usize));
+            let (Some(now), Some(was)) = (now, base.notes.get(s as usize)) else { return false };
+            let short = |kind| note_make::slots_of(now, kind) != was.of(kind).slots(para);
+            matches!(base.unit_lock(s, para), UnitLock::Inner(_)) && [NoteKind::Foot, NoteKind::End].into_iter().any(short)
+        })
     }
 
     /// 요청 안의 명령 하나: 위치 검사(둘째부터) → 잠김 검사 → (시험 고리) → 실행.
@@ -808,11 +856,10 @@ impl DocEngine {
         }
         self.check_locks(base, cmd)?;
         self.injected_failure(index)?;
-        let (a, cells) = if table::is_table_cmd(cmd) {
-            table::exec_table(&mut self.core, &mut self.journal, cmd)?
-        } else {
-            (picture::exec_cmd(&mut self.core, &mut self.journal, &self.pictures, cmd)?, None)
-        };
+        let pictures = &self.pictures;
+        let (a, cells) = renote::keeping(&mut self.core, &mut self.journal, cmd, |core, journal| {
+            if table::is_table_cmd(cmd) { table::exec_table(core, journal, cmd) } else { Ok((picture::exec_cmd(core, journal, pictures, cmd)?, None)) }
+        })?;
         let caret = a.caret.clone();
         let applied = if edit::is_noop(&a.forward) { Vec::new() } else { vec![a] };
         Ok(Step { applied, caret, skipped: 0, shut: None, cells })
@@ -829,7 +876,12 @@ impl DocEngine {
             },
         };
         self.injected_failure(index)?;
-        Ok(match page_break::exec(&mut self.core, &mut self.journal, &run)? {
+        let done = page_break::exec(&mut self.core, &mut self.journal, &run)?;
+        // 문단을 나눴으면 커서가 다음 문단으로 갔다. 앞에서 지운 글의 자리를 잊어야 돌아와 친 글이 누름틀 안에 든다(Enter와 같다).
+        if done.as_ref().is_some_and(|a| a.caret.para != edit::start_pos(&run).para) {
+            self.journal.forget_seam();
+        }
+        Ok(match done {
             Some(a) => Step { caret: a.caret.clone(), applied: vec![a], skipped, shut: None, cells: None },
             None => Step { caret: edit::start_pos(cmd), applied: Vec::new(), skipped: 0, shut: None, cells: None },
         })
@@ -1108,6 +1160,19 @@ impl DocEngine {
         undone.is_ok()
     }
 
+    /// 배치를 끝낸 뒤에 거절하면서 한 일을 되돌린다. 배치 끝이 화면에 옮겨 둔 표 높이(`settle_pages`)는 지금 문서의 것이므로 되돌리기 전에 도로
+    /// 놓고, 되돌린 문서에서 다시 옮긴다.
+    fn take_back(&mut self, done: &[Applied], before: &Before) {
+        self.release_heights();
+        if !self.roll_back(done, before) {
+            // 문서가 어떤 상태인지 모른다. 화면이 다시 그리도록 수정 번호를 올린다.
+            self.after_change();
+        }
+        if let Err(e) = self.settle_pages() {
+            eprintln!("빛글: 거절한 뒤 표 높이 맞추기 실패: {}", e.detail);
+        }
+    }
+
     /// 되돌리기(`history.rs`로 넘김). 할 것이 없으면 `None`.
     pub fn undo(&mut self, now_ms: u64) -> Result<Option<EditResult>, EngineError> {
         self.undo_held(None, now_ms)
@@ -1141,6 +1206,9 @@ impl DocEngine {
         let keep_caret = self.history.next_keeps_caret(redo);
         let sets_page = redo && self.history.redo_sets_page();
         let edge = self.history.next_edge(redo).cloned();
+        let chosen = self.history.next_chosen();
+        // 다시 할 것이 지우기나 잇기뿐이면 커서는 처음 했을 때처럼 거기 이미 달린 번호의 뒤다.
+        let beside = redo.then(|| note_make::before_cuts(&self.core, self.history.next_cmds(true))).flatten();
         let was = control_shift::before(&self.core, self.history.next_cmds(redo));
         let inside: Vec<EditCmd> = self.history.next_cmds(true).filter(|c| redo && !edit::start_pos(c).cell.is_empty()).cloned().collect();
         self.begin_batch()?;
@@ -1152,6 +1220,7 @@ impl DocEngine {
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 되돌리기 배치 끝내기 실패: {}", e.detail);
         }
+        self.journal.renumbered.clear();
         if sets_page && matches!(result, Ok(Some(_))) {
             self.refit_after_redo();
         }
@@ -1170,7 +1239,11 @@ impl DocEngine {
                 }
                 // 번호 앞뒤는 `offset`이 같아 되돌린 명령에서 커서가 선 쪽을 안다.
                 let after = edge.and_then(|cmd| {
-                    if redo { note_make::after_done(&self.core, &cmd, &pos) } else { note_make::after_before(&self.core, &cmd, &pos) }
+                    if redo {
+                        note_make::after_done(&self.core, &cmd, &pos).or(beside.filter(|k| note_make::notes_at(&self.core, &pos).contains(k)))
+                    } else {
+                        note_make::after_before(&self.core, &cmd, chosen, &pos)
+                    }
                 });
                 Ok(Some(EditResult { keep_caret, shifts, ..self.edit_result_at(pos, after) }))
             }
@@ -1247,7 +1320,7 @@ impl DocEngine {
             DocFormat::Hwpx => BaseFormat::Hwpx,
             DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown | DocFormat::Odt => return Err(EngineError::not_editable()),
         };
-        let counts = note_make::counts(&self.core);
+        let counts = [NoteKind::Foot, NoteKind::End].map(|kind| (kind, note_make::counts(&self.core, kind)));
         let r0 = base::capture_r0(&mut self.core, self.format)?;
         // 순번 짝을 지을 모형은 단위 안 병합이 켜졌을 때만 센다(꺼졌으면 `Inner`가 생기지 않으니 헛일이다).
         let model = self.capture_opts.inner.then(|| ModelShape::of(&self.core));
@@ -1257,7 +1330,11 @@ impl DocEngine {
         let mut built = PreserveBase::capture_with(base_format, self.original.clone(), &r0, model.as_ref(), self.capture_opts)
             .map_err(|e| EngineError::edit_failed(format!("저장 기준 만들기: {e}")));
         if let Ok(b) = &mut built {
-            b.notes.iter_mut().zip(counts).for_each(|(g, ok)| g.ok &= ok);
+            for (kind, counts) in counts {
+                b.notes.iter_mut().zip(counts).for_each(|(g, ok)| g.of_mut(kind).ok &= ok);
+            }
+            let every = (0..b.notes.len() as u32).flat_map(|s| [(s, NoteKind::Foot), (s, NoteKind::End)]);
+            self.journal.set_odd_notes(every.filter(|(s, kind)| !b.notes_open(*s, *kind)));
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]
@@ -1380,6 +1457,8 @@ impl DocEngine {
         self.journal.watch = Watch::default();
         self.journal.redraw_once(false);
         self.journal.put_run(None);
+        self.journal.recount.clear();
+        self.journal.renumbered.clear();
         let sections = &mut self.core.document_mut().sections;
         self.seals.get_or_insert_with(|| sections.iter().map(|s| s.raw_provenance.clone()).collect());
         sections.iter_mut().for_each(|s| s.raw_provenance = None);
@@ -1406,6 +1485,7 @@ impl DocEngine {
             self.core.refresh_section_native(s as usize).map_err(|e| EngineError::edit_failed(format!("배치 끝: 구역 다시 맞추기: {e}")))?;
         }
         self.renumber();
+        renote::recount(&mut self.core, &mut self.journal);
         let seals = self.seals.iter().flatten();
         let sections = self.core.document_mut().sections.iter_mut();
         sections.zip(seals).filter(|(s, _)| s.raw_stream.is_some()).for_each(|(s, seal)| s.raw_provenance.clone_from(seal));
@@ -1684,7 +1764,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
     }
     match cmd {
         EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } => one(at, Need::Text),
-        // 각주를 품은 문단이 통째로 열려야 한다: 컨트롤 순번이 밀린다(N6 ②).
+        // 각주나 미주를 품은 문단이 통째로 열려야 한다: 컨트롤 순번이 밀린다(N6 ②).
         _ if note_make::is_note_cmd(cmd) => one(&top_para(&start), Need::Whole),
         EditCmd::SplitParagraph { at } => one(at, Need::Whole),
         EditCmd::ReplaceRange { start, end, .. } => {

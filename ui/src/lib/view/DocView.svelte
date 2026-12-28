@@ -44,7 +44,7 @@
   import NoteBand from '../edit/NoteBand.svelte';
   import ZoneBand from '../edit/ZoneBand.svelte';
   import { keysFor } from '../keys';
-  import { BOX_TEXT, ENDNOTE_TEXT, isMargin, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from '../edit/zoneText';
+  import { BOX_TEXT, ENDNOTE_TEXT, isMargin, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type NoteKind, type ZoneToolId } from '../edit/zoneText';
   import { spotOf, topOf, type Spot } from './stayPut';
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
@@ -391,7 +391,7 @@
     s.onNote = (m) => {
       // 만들기가 거절돼 막 나왔다: Esc로 나온 것처럼 보던 곳도 되돌린다.
       if (zoneSpot && !s.zone) void backTo(zoneSpot, s);
-      say(keysFor(m, isMac), m === PAGE_BREAK_TEXT.movedUp || m === NOTE_TEXT.dropped);
+      say(keysFor(m, isMac), m === PAGE_BREAK_TEXT.movedUp || m === NOTE_TEXT.dropped || m === ENDNOTE_TEXT.dropped);
     };
     editor = s;
     const pg = new PageSetupSession(be, docId, s, say, (e) => {
@@ -849,15 +849,18 @@
    * 커서 자리에 각주를 넣거나(막대 `/각주`) 들어가 있는 각주를 지운다(띠의 단추, `/각주지우기`). 했으면 true. 못 한 까닭과 지웠다는
    * 말은 편집 세션이 알린다.
    */
-  export async function footnote(act: 'make' | 'drop'): Promise<boolean> {
+  export const footnote = (act: 'make' | 'drop'): Promise<boolean> => changeNote(act, 'footnote');
+  /** 미주도 같다(막대 `/미주`, `/미주지우기`). */
+  export const endnote = (act: 'make' | 'drop'): Promise<boolean> => changeNote(act, 'endnote');
+  async function changeNote(act: 'make' | 'drop', kind: NoteKind): Promise<boolean> {
     if (mode === 'grid') {
-      say(NOTE_TEXT.grid);
+      say((kind === 'endnote' ? ENDNOTE_TEXT : NOTE_TEXT).grid);
       return false;
     }
     surface?.commitComposition(true);
     surface?.focusInput();
     dropPicks();
-    return (await (act === 'make' ? editor?.makeNote() : editor?.dropNote())) ?? false;
+    return (await (act === 'make' ? editor?.makeNote(kind) : editor?.dropNote(kind))) ?? false;
   }
 
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */

@@ -19,7 +19,10 @@ trap 'shot last; echo "#### 앱 기록"; tail -20 "$out/app.log"' EXIT
 WEBKIT_DISABLE_COMPOSITING_MODE=1 dbus-run-session -- sh -c 'bitgeul; sleep 120' >"$out/app.log" 2>&1 &
 i=0; until find ~/.cache ~/.local/share -name "bitgeul_*.deb" 2>/dev/null | grep -q .; do i=$((i + 1)); [ $i -lt 120 ] || { echo "새 판을 받지 않음"; exit 1; }; sleep 1; done
 echo "${i}초에 새 판을 받아 둠"; sleep 4; shot 1; old="$(pgrep -x bitgeul)"
-xdotool mousemove 1290 45 click 1
-for i in $(seq 120); do p="$(pgrep -x bitgeul || true)"; [ -n "$p" ] && [ "$p" != "$old" ] && break; sleep 1; done
+# 알약의 자리는 판마다 다르다: 데모 6부터는 위 가운데, 그 앞은 위 오른쪽. 한 자리를 눌러 바뀌지 않으면 다음 자리를 누른다.
+for at in "625 46" "1290 45"; do
+  xdotool mousemove $at click 1; echo "누른 자리 $at"
+  for i in $(seq 60); do p="$(pgrep -x bitgeul || true)"; [ -n "$p" ] && [ "$p" != "$old" ] && break 2; sleep 1; done
+done
 sleep 8; shot 2; echo "앞 번호 $old, 지금 번호 $(pgrep -x bitgeul || true), 깔린 판 $(ver)"
 [ "$(ver)" = "$to" ] && [ -n "$(pgrep -x bitgeul || true)" ] && echo "됨: $to(으)로 바뀌고 다시 켜짐"

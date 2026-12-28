@@ -289,7 +289,7 @@ impl EditJournal {
     fn meet_seam(&mut self, core: &DocumentCore, cmd: &EditCmd) {
         let ours = |s: &Seam| match cmd {
             EditCmd::InsertText { at, text } => *at == s.at && (text.is_empty() || s.beside(core, None)),
-            EditCmd::InsertTextAfter { at, control, .. } => *at == s.at && s.beside(core, Some(*control)),
+            EditCmd::InsertTextAfter { at, control, text } => *at == s.at && (text.is_empty() || s.beside(core, Some(*control))),
             EditCmd::SplitParagraph { at } => *at == s.at,
             _ => false,
         };

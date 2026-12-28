@@ -1,5 +1,5 @@
 // 머리말·꼬리말을 만들고 고치는 화면(N5 ⑥)과 각주(N6 ①), 미주, 글상자의 글귀, 띠의 단추를 켜고 끄는 표, 그 자리를 표 칸과 가르는 함수.
-import type { Caret, CaretZone, EndnoteShut, MarginKind, NoNote, ZoneInfo } from '../protocol';
+import type { Caret, CaretZone, EndnoteShut, MarginKind, NoEndnote, NoNote, ZoneInfo } from '../protocol';
 
 /** 커서가 표 칸 안인가. 머리말·꼬리말·각주·미주·글상자 자리에도 `cell`에 걸음이 있어 `cell`만으로는 표 칸과 가를 수 없다. */
 export const inTableCell = (c: Caret | null | undefined): boolean => !!c && !c.zone && c.pos.cell.length > 0;
@@ -66,6 +66,9 @@ export const ZONE_TEXT = {
   viewOnly: '이 문서는 보기만 됩니다.',
 } as const;
 
+/** 넣고 지울 수 있는 것: 각주와 미주. */
+export type NoteKind = Extract<CaretZone, 'footnote' | 'endnote'>;
+
 export const NOTE_TEXT = {
   label: '각주',
   /** 읽기 도구에 한 번. */
@@ -114,6 +117,34 @@ export const ENDNOTE_TEXT = {
     object: '그림이나 표, 수식이 든 미주 문단은 아직 고칠 수 없습니다. 같은 미주의 다른 문단은 고칠 수 있습니다.',
     locked: '원본 서식을 지키려고 이 미주는 고칠 수 없습니다.',
   } satisfies Record<EndnoteShut, string>,
+  // ---- 넣기와 지우기 ----
+  commandHint: '커서 자리에 넣고 바로 쓰기',
+  dropCommandHint: '이 미주를 지우고 본문으로',
+  dropped: '미주를 지웠습니다. Ctrl+Z로 되돌립니다.',
+  outside: '미주에 들어간 뒤에 지울 수 있습니다. 밖에서는 번호 바로 뒤에서 지웁니다.',
+  /** 그 안에서는 미주를 넣을 수 없는 까닭. */
+  inside: {
+    header: '머리말·꼬리말에는 미주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+    footer: '머리말·꼬리말에는 미주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+    footnote: '각주 안에는 미주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+    endnote: '미주 안에는 미주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+    textBox: '글상자에는 아직 미주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  } satisfies Record<CaretZone, string>,
+  cannotMake: {
+    place: '여기에는 아직 미주를 넣을 수 없습니다. 표 밖의 본문에 커서를 두고 넣으세요.',
+    layout: '구역이 여럿이거나 단 너비가 서로 다른 문서에는 아직 미주를 넣을 수 없습니다.',
+    locked: '원본 서식을 지키려고 이 문단에는 미주를 넣을 수 없습니다.',
+    numbers: '미주 번호를 다르게 매긴 문서라 미주를 넣을 수 없습니다.',
+  } satisfies Record<NoEndnote, string>,
+  cannotDrop: {
+    place: '여기 달린 미주는 아직 지울 수 없습니다.',
+    layout: '구역이 여럿이거나 단 너비가 서로 다른 문서의 미주는 아직 지울 수 없습니다.',
+    locked: '원본 서식을 지키려고 이 미주는 지울 수 없습니다.',
+    numbers: '미주 번호를 다르게 매긴 문서라 미주를 지울 수 없습니다.',
+  } satisfies Record<NoEndnote, string>,
+  grid: '모두 보기에서는 미주를 넣거나 지울 수 없습니다. 쪽을 눌러 돌아간 뒤 하세요.',
+  noDoc: '미주를 넣을 문서를 먼저 여세요.',
+  viewOnly: '이 문서는 보기만 됩니다.',
   // ---- 그 안에서 아직 안 되는 일 ----
   shape: '미주는 아직 글만 고칠 수 있습니다. 글자와 문단 모양은 바꿀 수 없습니다.',
   note: '미주 안에는 각주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',

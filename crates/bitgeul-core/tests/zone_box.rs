@@ -548,6 +548,7 @@ fn closed_places_and_commands_are_refused_before_the_edit() {
         for (cmd, want) in [
             (EditCmd::PageBreak { at: p.clone(), on: true }, ErrorCode::NotEditable),
             (EditCmd::MakeNote { at: p.clone(), after: None }, ErrorCode::ZoneUnsupported),
+            (EditCmd::MakeEndnote { at: p.clone(), after: None }, ErrorCode::ZoneUnsupported),
             (EditCmd::TableCreate { at: p.clone(), rows: 2, cols: 2 }, ErrorCode::ZoneUnsupported),
         ] {
             assert_eq!(code(e.apply(std::slice::from_ref(&cmd), 0)), want, "{cmd:?}");

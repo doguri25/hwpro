@@ -6,7 +6,9 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
 use bitgeul_core::testkit::{box_fixture, form_fixture, put_slot, BoxSpot};
 use rhwp::model::control::Control;
+use rhwp::model::table::VerticalAlign;
 use rhwp::paint::RenderProfile;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
 fn body(para: u32, offset: u32) -> TextPos {
@@ -363,12 +365,14 @@ fn a_title_holds_only_what_xml_allows() {
 
 /// 화면 그림의 안내문 글자(빨강·기울임)마다 (글자, 왼쪽, 기준선).
 fn red(svg: &str) -> Vec<(char, f32, f32)> {
-    let one = |t: &str| {
-        let (head, rest) = t.split_once('>')?;
-        let num = |key: &str| head.split_once(key)?.1.split('"').next()?.parse().ok();
-        Some((rest.chars().next()?, num("x=\"")?, num(" y=\"")?))
-    };
-    svg.split("<text ").skip(1).filter(|t| t.contains("fill=\"#ff0000\"") && t.contains("oblique")).filter_map(one).collect()
+    svg.split("<text ").skip(1).filter(|t| t.contains("fill=\"#ff0000\"") && t.contains("oblique")).filter_map(glyph).collect()
+}
+
+/// `<text ` 뒤의 글에서 읽은 (글자, 왼쪽, 기준선).
+fn glyph(t: &str) -> Option<(char, f32, f32)> {
+    let (head, rest) = t.split_once('>')?;
+    let num = |key: &str| head.split_once(key)?.1.split('"').next()?.parse().ok();
+    Some((rest.chars().next()?, num("x=\"")?, num(" y=\"")?))
 }
 
 /// 틀 자리마다 굵기를 갈라 안내문이 모두 글처럼 자리를 차지하게 한 문단. `text`의 `|`가 틀 자리다. `at`은 빈 문단이나 칸.
@@ -412,19 +416,25 @@ fn values(e: &DocEngine, at: &TextPos) -> Vec<String> {
     p.field_ranges.iter().map(|r| p.text.chars().skip(r.start_char_idx).take(r.end_char_idx - r.start_char_idx).collect()).collect()
 }
 
+/// 화면 그림에서 읽은 안내문마다의 글자들(`red`).
+fn guide_letters(e: &mut DocEngine, guides: &[&str], drawn: &[usize]) -> Vec<Vec<(char, f32, f32)>> {
+    let all = red(&e.render_svg(0).expect("화면"));
+    let mut from = 0;
+    let mut letters = vec![Vec::new(); guides.len()];
+    for &n in drawn {
+        let g: Vec<char> = guides[n].chars().filter(|c| !c.is_whitespace()).collect();
+        let i = (from..=all.len() - g.len()).find(|&i| all[i..].iter().zip(&g).all(|(a, c)| a.0 == *c)).expect("보이는 안내문");
+        from = i + g.len();
+        letters[n] = all[i..from].to_vec();
+    }
+    letters
+}
+
 /// `doc`의 안내문마다 글자 하나하나를 높이 셋으로 눌러 제 틀의 자리가 나오는지, 거기에서 조합하고 친 글이 그 틀에 드는지 본다. `drawn`은 안내문이
 /// 그림에 놓인 차례다.
 fn press_guides(doc: DocumentCore, at: &TextPos, spots: &[TextPos], guides: &[&str], drawn: &[usize]) {
     for (hwpx, mut e) in both(doc).into_iter().enumerate() {
-        let all = red(&e.render_svg(0).expect("화면"));
-        let mut from = 0;
-        let mut letters = vec![Vec::new(); guides.len()];
-        for &n in drawn {
-            let g: Vec<char> = guides[n].chars().filter(|c| !c.is_whitespace()).collect();
-            let i = (from..=all.len() - g.len()).find(|&i| all[i..].iter().zip(&g).all(|(a, c)| a.0 == *c)).expect("보이는 안내문");
-            from = i + g.len();
-            letters[n] = all[i..from].to_vec();
-        }
+        let letters = guide_letters(&mut e, guides, drawn);
         for (n, (spot, letters)) in spots.iter().zip(&letters).enumerate().rev() {
             for (c, x, y) in letters {
                 for up in [1.0, 4.5, 9.0] {
@@ -450,20 +460,245 @@ fn press_guides(doc: DocumentCore, at: &TextPos, spots: &[TextPos], guides: &[&s
 /// 한 줄에 보이는 안내문이 여럿이면 저마다 누른 안내문의 틀로 간다. rhwp는 둘째부터도 문단의 첫 빈 틀을 준다.
 #[test]
 fn every_shown_guide_takes_the_press_to_its_own_slot() {
-    let cell = TextPos { section: 0, para: 1, offset: 0, cell: vec![CellStep { control: 0, cell: 5, para: 0 }] };
     for (at, text, guides) in [
         (body(4, 0), "성명: |  연락처: |  담당: | 귀하", vec!["성명을 적으세요", "번호를 적으세요", "맡은 이를 적으세요"]),
         // 같은 안내문이 둘이고, 뒤에 글이 없다.
         (body(4, 0), "부터: |  까지: |", vec!["날짜를 적으세요", "날짜를 적으세요"]),
         // 뒤 안내문이 앞 안내문의 처음과 같다.
         (body(4, 0), "부터: |  까지: |", vec!["날짜를 적으세요", "날짜"]),
-        (cell.clone(), "성: |  이름: | 님", vec!["성", "이름"]),
-        (cell, "앞: |  뒤: |", vec!["글", "글"]),
+        (cell(5), "성: |  이름: | 님", vec!["성", "이름"]),
+        (cell(5), "앞: |  뒤: |", vec!["글", "글"]),
     ] {
         let mut doc = line("", &[]);
         let spots = roomy(&mut doc, &at, text, &guides);
         press_guides(doc, &at, &spots, &guides, &(0..guides.len()).collect::<Vec<_>>());
     }
+}
+
+fn cell(i: u32) -> TextPos {
+    TextPos { section: 0, para: 1, offset: 0, cell: vec![CellStep { control: 0, cell: i, para: 0 }] }
+}
+
+/// 안내문의 바로 위와 아래(줄 사이, 칸의 여백)를 눌러도 그 안내문의 틀로 가고 커서는 그 앞에 선다. 두 틀 사이의 글이 앞 안내문보다 짧으면
+/// rhwp는 둘째 틀의 자리를 앞 안내문 한가운데로 친다.
+#[test]
+fn the_space_above_and_below_a_guide_belongs_to_it() {
+    for (at, text, guides) in [
+        (body(4, 0), "성명: |  연락처: |", ["성명을 적으세요", "연락처를 적으세요"]),
+        (cell(5), "성: |  명: |", ["성씨를", "이름"]),
+        // 틀 앞에 글이 없다.
+        (cell(5), "| 귀하 |", ["성씨를", "이름"]),
+        (body(4, 0), "|", ["성명을 적으세요", ""]),
+    ] {
+        let mut doc = line("", &[]);
+        let guides: Vec<&str> = guides.into_iter().filter(|g| !g.is_empty()).collect();
+        let drawn: Vec<usize> = (0..guides.len()).collect();
+        // 칸의 글줄 위아래에 여백을 둔다.
+        let Control::Table(t) = &mut doc.document_mut().sections[0].paragraphs[1].controls[0] else { panic!("표") };
+        t.cells.iter_mut().filter(|c| c.row == 2).for_each(|c| (c.height, c.vertical_align) = (c.height + 1500, VerticalAlign::Center));
+        t.common.height += 1500;
+        let height = t.common.height.to_le_bytes();
+        t.raw_ctrl_data[16..20].copy_from_slice(&height);
+        let spots = roomy(&mut doc, &at, text, &guides);
+        for (hwpx, mut e) in both(doc).into_iter().enumerate() {
+            let letters = guide_letters(&mut e, &guides, &drawn);
+            for (n, (spot, letters)) in spots.iter().zip(&letters).enumerate() {
+                let first = letters[0].1;
+                let on = e.hit(0, first + 4.0, letters[0].2 - 4.5).expect("누르기").expect("자리").rect.expect("커서");
+                for (c, x, _) in letters {
+                    for y in [on.y - 2.0, on.y + on.height + 2.0] {
+                        let hit = e.hit(0, x + 4.0, y).expect("누르기").expect("자리");
+                        assert_eq!(hit.pos, *spot, "{guides:?} {hwpx} {n} {c} {y}");
+                        let rect = hit.rect.expect("커서");
+                        assert!((rect.x - first).abs() < 2.0 && (rect.y - on.y).abs() < 2.0, "{guides:?} {hwpx} {n} {c} {y}: {rect:?} {first} {on:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 줄 나눔으로 가른 줄마다 같은 안내문의 틀이 하나씩 있고 줄에 글이 없으면, 가운데나 오른쪽으로 맞춘 안내문은 틀 자리에 놓이지 않는다. 그래도 누른
+/// 줄의 틀로 간다.
+#[test]
+fn twin_guides_on_aligned_lines_take_the_press_to_their_own_lines() {
+    for align in ["center", "right"] {
+        for at in [body(4, 0), cell(5)] {
+            let mut doc = line("", &[]);
+            let guides = ["날짜", "날짜"];
+            let spots = roomy(&mut doc, &at, "|\n|", &guides);
+            let look = format!(r#"{{"alignment":"{align}"}}"#);
+            match at.cell.first() {
+                None => doc.apply_para_format_native(0, 4, &look),
+                Some(c) => doc.apply_para_format_in_cell_native(0, 1, c.control as usize, c.cell as usize, 0, &look),
+            }
+            .expect("맞춤");
+            press_guides(doc, &at, &spots, &guides, &[0, 1]);
+        }
+    }
+}
+
+/// 지운 뒷줄은 아래 문단의 보이는 안내문 위를 지나기도 한다. 보이는 안내문을 누르면 그 틀로 가고 커서도 그 줄에 선다.
+#[test]
+fn a_shown_guide_under_a_dropped_line_takes_the_press() {
+    // 두 줄로 접히면 뒷줄이 아래 줄의 위쪽만, 세 줄이면 아래쪽까지 덮는다.
+    for times in [5, 7] {
+        let long = "사업의 이름과 목적과 기간을 모두 적고 ".repeat(times).trim().to_string();
+        let mut doc = line("사업명: ", &[(5, &long)]);
+        let end = doc.document().sections[0].paragraphs[4].text.chars().count();
+        doc.split_paragraph_native(0, 4, end, None).expect("문단");
+        let guide = "날짜를 적으세요";
+        // 좁은 글자만 두어야 rhwp가 어림한 틀 자리가 이름표에 닿지 않는다.
+        doc.insert_text_native(0, 5, 0, &format!("(1){}(2)", " ".repeat(40))).expect("글");
+        put_slot(&mut doc, &body(5, 3), guide, guide);
+        let [mut e, _] = both(doc);
+        let svg = e.render_svg(0).expect("화면");
+        assert!(marks(&svg).contains(&("0/4/5".into(), long.clone(), false)), "{times}: 뒷줄을 지웠다");
+        let line = letter(&mut e, 5, 0).1;
+        for (c, x, y) in &guide_letters(&mut e, &[guide], &[0])[0] {
+            for up in [1.0, 4.5, 9.0] {
+                let hit = e.hit(0, x + 4.0, y - up).expect("누르기").expect("자리");
+                assert_eq!(hit.pos, body(5, 3), "{times} {c} {up}");
+                let rect = hit.rect.expect("커서");
+                assert!((rect.y..rect.y + rect.height).contains(&line), "{times} {c} {up}: {rect:?} {line}");
+            }
+        }
+        // 뒤의 글은 지금처럼 그 글자로 간다.
+        let (x, y, _) = letter(&mut e, 5, 43);
+        assert_eq!(e.hit(0, x + 1.0, y).expect("누르기").expect("자리").pos, body(5, 43));
+    }
+}
+
+/// 글상자 안에서 빈칸 위에 놓인 안내문도 누르면 틀로 간다. 뒤의 글을 누르면 그 글자로 간다.
+#[test]
+fn a_guide_over_the_spaces_of_a_box_takes_the_press() {
+    for (spot, old) in [(BoxSpot::Plain, "상자 첫째"), (BoxSpot::TableCell(1), "오른칸")] {
+        let mut doc = DocumentCore::from_bytes(&box_fixture(false, false)).expect("열기");
+        let at = spot.find(&doc);
+        let path: Vec<_> = at.cell.iter().map(|c| (c.control as usize, c.cell as usize, c.para as usize)).collect();
+        doc.delete_text_in_cell_by_path(0, at.para as usize, &path, 0, old.chars().count()).expect("비우기");
+        doc.insert_text_in_cell_by_path(0, at.para as usize, &path, 0, &format!("성: {}(인)", " ".repeat(8))).expect("글");
+        let to = TextPos { offset: 3, ..at.clone() };
+        put_slot(&mut doc, &to, "이름", "이름");
+        for (hwpx, mut e) in both(doc).into_iter().enumerate() {
+            assert_eq!(values(&e, &at), [""], "빈 틀로 열린다");
+            let letters = guide_letters(&mut e, &["이름"], &[0]).remove(0);
+            for (c, x, y) in &letters {
+                for up in [1.0, 4.5, 9.0] {
+                    let hit = e.hit(0, x + 4.0, y - up).expect("누르기").expect("자리");
+                    assert_eq!(hit.pos, to, "{spot:?} {hwpx} {c} {up}");
+                    let rect = hit.rect.expect("커서");
+                    assert!((rect.y..rect.y + rect.height).contains(&(y - up)) && (rect.x - letters[0].1).abs() < 3.0, "{spot:?} {hwpx} {c}: {rect:?} {letters:?}");
+                    assert_eq!(Some(rect), e.caret_rect(&to).expect("커서"), "{spot:?} {hwpx} {c}: 화살표로 온 커서와 같다");
+                }
+            }
+            // 안내문 뒤의 "(인)".
+            let svg = e.render_svg(0).expect("화면");
+            let texts: Vec<_> = svg.split("<text ").skip(1).filter_map(glyph).collect();
+            let from = texts.windows(3).position(|w| w[0].0 == '(' && w[1].0 == '인' && w[2].0 == ')').expect("뒤의 글");
+            for (i, (c, x, y)) in texts[from..from + 3].iter().enumerate() {
+                let hit = e.hit(0, x + 1.0, y - 4.5).expect("누르기").expect("자리");
+                assert_eq!(hit.pos, TextPos { offset: 3 + 8 + i as u32, ..at.clone() }, "{spot:?} {hwpx} {c}");
+            }
+            e.apply(&[EditCmd::InsertText { at: to.clone(), text: "값".into() }], 0).expect("채우기");
+            assert_eq!(values(&e, &at), ["값"], "{spot:?} {hwpx}");
+        }
+    }
+}
+
+/// 1열 2행 표를 둔 곳.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stack {
+    Body,
+    /// 본문에 글자처럼. 표를 품은 줄이 표를 다 덮는다.
+    Inline,
+    Box,
+}
+
+/// 그 표가 든 문서, 윗칸의 틀 자리와 아랫칸의 첫 자리. 윗칸은 `before` 뒤의 안내문이 접혀 뒷줄이 칸 밖으로 나가고, 아랫칸에는 `below`가 들었다.
+fn stacked(place: Stack, before: &str, below: &str) -> (DocumentCore, [TextPos; 2]) {
+    let boxed = place == Stack::Box;
+    let mut doc = if boxed { DocumentCore::from_bytes(&box_fixture(false, false)).expect("열기") } else { line("", &[]) };
+    let para = if boxed { 6 } else { 2 };
+    doc.create_table_ex_native(0, para, 0, 2, 1, place == Stack::Inline, None, None).expect("표");
+    for (cell, text) in [(0, before), (1, below)].into_iter().filter(|(_, text)| !text.is_empty()) {
+        doc.insert_text_in_cell_by_path(0, para, &[(0, cell, 0)], 0, text).expect("칸의 글");
+    }
+    let offset = before.chars().count() as u32;
+    let at = |cell, offset| TextPos { section: 0, para: para as u32, offset, cell: vec![CellStep { control: 0, cell, para: 0 }] };
+    let guide = "성명과 소속과 연락처를 모두 적으세요 ".repeat(5).trim().to_string();
+    put_slot(&mut doc, &at(0, offset), &guide, &guide);
+    if !boxed {
+        return (doc, [at(0, offset), at(1, 0)]);
+    }
+    let table = doc.document().sections[0].paragraphs[para].clone();
+    let host = BoxSpot::WithTable.find(&doc);
+    let Control::Shape(s) = &mut doc.document_mut().sections[0].paragraphs[2].controls[host.cell[0].control as usize] else { panic!("글상자") };
+    s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자").paragraphs[1] = table;
+    let step = |cell| vec![CellStep { para: 1, ..host.cell[0] }, CellStep { control: 0, cell, para: 0 }];
+    (doc, [(0, offset), (1, 0)].map(|(cell, offset)| TextPos { cell: step(cell), offset, ..host.clone() }))
+}
+
+/// 쪽 0에서 그 점을 덮는 가장 작은 칸의 (왼쪽, 위, 너비, 높이).
+fn cell_box(e: &DocEngine, x: f32, y: f32) -> (f32, f32, f32, f32) {
+    fn walk(n: &RenderNode, at: (f64, f64), out: &mut Vec<(f64, f64, f64, f64)>) {
+        let b = &n.bbox;
+        if matches!(n.node_type, RenderNodeType::TableCell(_)) && (b.x..b.x + b.width).contains(&at.0) && (b.y..b.y + b.height).contains(&at.1) {
+            out.push((b.x, b.y, b.width, b.height));
+        }
+        n.children.iter().for_each(|c| walk(c, at, out));
+    }
+    let mut all = Vec::new();
+    walk(&e.core_for_test().build_page_render_tree(0).expect("쪽").root, (x.into(), y.into()), &mut all);
+    let (x, y, w, h) = all.into_iter().min_by(|a, b| (a.2 * a.3).total_cmp(&(b.2 * b.3))).expect("칸");
+    (x as f32, y as f32, w as f32, h as f32)
+}
+
+/// 접힌 안내문의 뒷줄이 아랫칸에 걸쳐도 아랫칸을 누르면 아랫칸으로 가고 커서도 거기에 선다.
+fn press_below(place: Stack) {
+    for (before, below) in [("", ""), ("", "전화:"), ("성명: ", ""), ("성명: ", "전화:")] {
+        let (doc, [upper, lower]) = stacked(place, before, below);
+        for (hwpx, mut e) in both(doc).into_iter().enumerate() {
+            // rhwp가 내보낸 hwpx는 빈 문단의 줄 배치를 적지 않아 안내문이 그려지지 않는다.
+            if hwpx == 1 && before.is_empty() {
+                continue;
+            }
+            let case = format!("{place:?} {before:?} {below:?} {hwpx}");
+            let caret = e.caret_rect(&lower).expect("커서").expect("네모");
+            let (x, y, w, h) = cell_box(&e, caret.x, caret.y + caret.height / 2.0);
+            let folded: Vec<_> = red(&raw(&e)).into_iter().filter(|g| g.2 > y + 4.0 && g.2 < y + 60.0).collect();
+            assert!(folded.iter().any(|g| g.2 < y + h), "{case}: 뒷줄이 아랫칸에 걸친다");
+            for up in 1..h as u32 {
+                for part in [0.05, 0.3, 0.5] {
+                    let hit = e.hit(0, x + w * part, y + up as f32).expect("누르기").expect("자리");
+                    assert_eq!(hit.pos.cell, lower.cell, "{case} {up}/{h} {part}");
+                    let rect = hit.rect.expect("커서");
+                    assert!(rect.y > y - 1.0 && rect.y + rect.height < y + h + 1.0, "{case} {up}/{h} {part}: {rect:?} {y}");
+                }
+            }
+            // 윗칸에 보이는 줄은 그 틀로 간다. 표 밑으로 나간 줄은 글상자에서만 보인다(본문의 표는 칸에서 잘린다).
+            assert_eq!(e.hit(0, x + w * 0.3, y - 6.0).expect("누르기").expect("자리").pos, upper, "{case}");
+            if below.is_empty() {
+                let (_, left, base) = folded.iter().copied().find(|g| g.2 > y + h + 12.0).expect("표 밑의 줄");
+                let to = e.hit(0, left + 2.0, base - 4.5).expect("누르기").map(|h| h.pos);
+                assert_eq!(to == Some(upper.clone()), place == Stack::Box, "{case}: {to:?}");
+            }
+            let at = e.hit(0, x + w * 0.05, y + 3.0).expect("누르기").expect("자리").pos;
+            e.apply(&[EditCmd::InsertText { at, text: "값".into() }], 0).expect("치기");
+            assert_eq!(values(&e, &upper), [""], "{case}: 윗칸의 틀에 들지 않는다");
+        }
+    }
+}
+
+#[test]
+fn a_folded_line_out_of_a_cell_leaves_the_cell_below_alone() {
+    press_below(Stack::Body);
+    press_below(Stack::Inline);
+}
+
+#[test]
+fn a_folded_line_out_of_a_cell_in_a_box_leaves_the_cell_below_alone() {
+    press_below(Stack::Box);
 }
 
 /// 글상자 안의 안내문도 그렇다.

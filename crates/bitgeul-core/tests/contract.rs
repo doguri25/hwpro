@@ -19,7 +19,7 @@ use bitgeul_core::protocol::{
     BorderKind, BorderLine, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryCount, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
-    ApplyPages, CaretAt, FirstHidden, MarginKind, NoNote, ZoneField, ZoneInfo,
+    ApplyPages, CaretAt, FirstHidden, MarginKind, NoEndnote, NoNote, ZoneField, ZoneInfo,
 };
 use bitgeul_core::rec::audio::AudioChunk;
 use bitgeul_core::rec::{LineEdit, RecEdited, RecLine, WordFix};
@@ -199,6 +199,10 @@ fn edit_cmds() -> Vec<EditCmd> {
             end: body(2, 5),
             props: CharProps { strike: Some(true), shade: Some("none".into()), ..CharProps::default() },
         },
+        EditCmd::MakeEndnote { at: body(1, 4), after: None },
+        EditCmd::MakeEndnote { at: body(1, 4), after: Some(2) },
+        EditCmd::DropEndnote { at: note_pos(0), control: None },
+        EditCmd::DropEndnote { at: body(1, 4), control: Some(2) },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -337,6 +341,7 @@ fn format_state() -> FormatState {
         strike: None,
         code: None,
         no_note: None,
+        no_endnote: None,
         shade_run: None,
         pen_mark: false,
         no_style: false,
@@ -470,8 +475,8 @@ fn doc_memos() -> DocMemos {
 fn slot_stops() -> Vec<SlotAt> {
     let cell = |offset| TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 3, para: 0 }] };
     vec![
-        SlotAt { start: body(4, 3), end: body(4, 3), moved: true, guide: "이름을 적으세요".into(), filled: false, index: 1, total: 2, left: 1, ready: 1, skips: true },
-        SlotAt { start: cell(0), end: cell(3), moved: false, guide: String::new(), filled: true, index: 2, total: 2, left: 1, ready: 0, skips: false },
+        SlotAt { start: body(4, 3), end: body(4, 3), moved: true, guide: "이름을 적으세요".into(), filled: false, index: 1, total: 2, left: 1, ready: 1, skips: true, after: Some(1) },
+        SlotAt { start: cell(0), end: cell(3), moved: false, guide: String::new(), filled: true, index: 2, total: 2, left: 1, ready: 0, skips: false, after: None },
     ]
 }
 fn links() -> Vec<LinkAt> {
@@ -655,6 +660,11 @@ fn note_sides() -> NoteSides {
             .collect(),
     }
 }
+/// 미주를 넣거나 지울 수 없는 까닭(M5 19절). 할 수 있으면 `noEndnote`가 아예 없다(`format_state.json`).
+fn endnote_states() -> Vec<FormatState> {
+    let whys = [NoEndnote::Place, NoEndnote::Layout, NoEndnote::Locked, NoEndnote::Numbers];
+    whys.map(|n| FormatState { no_endnote: Some(n), ..format_state() }).into()
+}
 /// 꼬리말 안의 선택(N5 ③). 본문의 선택(`selection.json`)에는 `zone`이 없다.
 fn selection_zone() -> Selection {
     Selection {
@@ -664,12 +674,13 @@ fn selection_zone() -> Selection {
         zone: Some(CaretZone::Footer),
     }
 }
-/// `doc_caret`의 답. 본문과 표 칸이면 네모뿐이고, 머리말·꼬리말이면 `zone`이, 누름틀의 자리면 `slot`이 붙는다.
+/// `doc_caret`의 답. 본문과 표 칸이면 네모뿐이고, 머리말·꼬리말이면 `zone`이, 누름틀의 자리면 `slot`이, 물은 번호가 미주의 것이면 `endnote`가 붙는다.
 fn caret_ats() -> Vec<CaretAt> {
     vec![
-        CaretAt { rect: caret_rect(), zone: None, slot: false },
-        CaretAt { rect: caret_rect(), zone: Some(CaretZone::Footer), slot: false },
-        CaretAt { rect: caret_rect(), zone: None, slot: true },
+        CaretAt { rect: caret_rect(), zone: None, slot: false, endnote: false },
+        CaretAt { rect: caret_rect(), zone: Some(CaretZone::Footer), slot: false, endnote: false },
+        CaretAt { rect: caret_rect(), zone: None, slot: true, endnote: false },
+        CaretAt { rect: caret_rect(), zone: None, slot: false, endnote: true },
     ]
 }
 /// `doc_zone`의 답: 들어간 꼬리말, 앞 구역에서 이어받았지만 이 쪽에서 감춘 머리말, 표 칸 안에 놓여 못 들어가는 머리말, 없음,
@@ -876,6 +887,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("edit_result_joined.json", j(&edit_result_joined())),
         ("caret_zones.json", j(&caret_zones())),
         ("note_sides.json", j(&note_sides())),
+        ("endnote_states.json", j(&endnote_states())),
         ("format_state.json", j(&format_state())),
         ("format_state_pen.json", j(&format_state_pen())),
         ("page_number_state.json", j(&page_number_state())),
@@ -1017,7 +1029,11 @@ fn edit_cmds_roundtrip() {
             "PasteFormat",
             "PasteRich",
             "PasteRich",
-            "FormatChars"
+            "FormatChars",
+            "MakeEndnote",
+            "MakeEndnote",
+            "DropEndnote",
+            "DropEndnote"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

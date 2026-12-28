@@ -72,6 +72,7 @@ fn a_form_is_walked_in_the_order_of_the_text() {
             left: 3,
             ready: 3,
             skips: false,
+            after: None,
         };
         assert_eq!(first, want);
         let there: Vec<_> = tour(&e, false).into_iter().map(|x| (x.start, x.guide, x.index)).collect();

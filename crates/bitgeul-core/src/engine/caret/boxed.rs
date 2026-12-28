@@ -17,6 +17,7 @@ use super::zone::{gaps, nearer, whole, Trees, View};
 use super::{container, with_leaf};
 use crate::engine::error::EngineError;
 use crate::engine::place::page_range;
+use crate::engine::slot_mark::{self, Under};
 use crate::engine::zone::{self, caret_zone, Zone};
 use crate::engine::DocEngine;
 use crate::protocol::{Caret, CaretRect, Motion, Moved, PicRef, SelRect, TextPos};
@@ -27,6 +28,12 @@ const LATER_PAGES: u32 = 2;
 /// 본문에 붙은 글상자의 글 자리인가(그 안 표의 칸도).
 pub(super) fn is_in(core: &DocumentCore, pos: &TextPos) -> bool {
     matches!(zone::zone_of(core, pos), Ok(Zone::Box | Zone::BoxCell))
+}
+
+/// 빈 틀이 있는가(표의 칸도 본다).
+fn has_empty_slot(paras: &[Paragraph]) -> bool {
+    let inner = |c: &Control| matches!(c, Control::Table(t) if t.cells.iter().any(|c| has_empty_slot(&c.paragraphs)));
+    paras.iter().any(|p| p.field_ranges.iter().any(|r| r.start_char_idx == r.end_char_idx) || p.controls.iter().any(inner))
 }
 
 /// 두 자리가 같은 글상자의 것인가.
@@ -294,7 +301,30 @@ impl DocEngine {
             }
         };
         let home = first_place(node).filter(|p| is_in(&self.core, p))?;
-        Some(self.box_in(node, &home, page, x, y))
+        let near = self.box_in(node, &home, page, x, y);
+        // 글자 네모도 그 틀을 골랐으면 그 커서를 둔다. rhwp는 글상자 안 표의 칸을 자르지 않아 접힌 안내문의 뒷줄이 아랫칸을 덮는데, 누른 칸이
+        // 먼저다.
+        let list = |p: &TextPos| with_leaf(p, 0, 0);
+        let free = cell_under(node, x, y).is_none();
+        let other = |c: &Caret| near.as_ref().is_none_or(|n| n.pos != c.pos && (free || list(&n.pos) == list(&c.pos)));
+        Some(self.box_slot(node, &home, page, x, y).filter(other).or(near))
+    }
+
+    /// 그 점에 보이는 안내문의 틀. 안내문 밑의 빈칸도 글자라 글자 네모로는 가리지 못한다.
+    fn box_slot(&mut self, node: &RenderNode, home: &TextPos, page: u32, x: f64, y: f64) -> Option<Caret> {
+        let paras = container(&self.core, &TextPos { cell: home.cell[..1].to_vec(), ..home.clone() }).ok()?;
+        if !has_empty_slot(paras) {
+            return None;
+        }
+        let under = self.look(Some(page), |e| slot_mark::under(&e.core, page, x, y));
+        self.kept.mark(page);
+        let Some(Under::Slot(pos, _)) = under else { return None };
+        if !(same_box(&pos, home) && is_in(&self.core, &pos)) {
+            return None;
+        }
+        let shown = Shown::read(&self.core, node, page, &pos)?;
+        let rect = View::spot(std::iter::once(&shown.view), &pos)?.1.rect;
+        Some(Caret { zone: caret_zone(&self.core, &pos), pos, rect: Some(rect), after: None, shut: None })
     }
 
     fn box_in(&self, node: &RenderNode, home: &TextPos, page: u32, x: f64, y: f64) -> Option<Caret> {

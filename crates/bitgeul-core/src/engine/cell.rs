@@ -257,9 +257,11 @@ pub(crate) fn exec(
         | EditCmd::SplitOddEven { .. }
         | EditCmd::HideOnFirst { .. }
         | EditCmd::InsertZoneField { .. }
-        // 각주 넣기·지우기는 `edit::exec`가 `note_make.rs`로 보낸다.
+        // 각주·미주 넣기·지우기는 `edit::exec`가 `note_make.rs`로 보낸다.
         | EditCmd::MakeNote { .. }
-        | EditCmd::DropNote { .. } => Err(EngineError::bad_position()),
+        | EditCmd::DropNote { .. }
+        | EditCmd::MakeEndnote { .. }
+        | EditCmd::DropEndnote { .. } => Err(EngineError::bad_position()),
         EditCmd::PasteFormat { .. } | EditCmd::PasteRich { .. } => Err(EngineError::bad_position()),
         // 모양 명령은 칸 길도 `engine/format.rs`가 실행한다(`edit::exec`가 먼저 보낸다).
         EditCmd::FormatChars { .. }

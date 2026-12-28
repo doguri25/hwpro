@@ -239,6 +239,54 @@ describe('번호 뒤에서 하는 다른 일', () => {
     expect(paste.seen()).toEqual(['가나[1]한 줄', '두 줄다', '라마바']);
   });
 
+  test('번호로 끝나는 문단에 Backspace로 다음 문단을 이으면 번호 뒤에서 이어 친다', async () => {
+    const { s, send, seen } = await setup(ONE);
+    await send(move('right'), { kind: 'enter' }, { kind: 'backspace' });
+    expect([seen(), s.caret?.pos, s.caret?.after]).toEqual([['가나[1]다', '라마바'], body(0, 2), 100]);
+    await send({ kind: 'type', text: '마' });
+    expect(seen()).toEqual(['가나[1]마다', '라마바']);
+    // 이은 문단이 번호로 시작하면 커서는 전처럼 그 앞이다.
+    const next = await setup([{ mark: { para: 1, offset: 0 }, paras: ['  하나'] }], body(1, 0));
+    await next.send({ kind: 'backspace' });
+    expect([next.seen(), next.s.caret?.pos, next.s.caret?.after]).toEqual([['가나다[1]라마바'], body(0, 3), undefined]);
+  });
+
+  test('되돌리거나 다시 한 뒤에도 번호의 같은 쪽에서 이어 친다', async () => {
+    const all = (extend = true) => ({ kind: 'move', motion: 'right', extend }) as const;
+    // [이름, 앞서 하는 일, 되돌릴 일, 되돌린 뒤 이어 친 글, 다시 한 뒤 이어 친 글]
+    const cases = [
+      ['번호 뒤 Delete', [all(false)], [{ kind: 'delete' }], ['가나[1]마다'], ['가나[1]마']],
+      ['번호 뒤부터 골라 지우기', [all(false), all()], [{ kind: 'delete' }], ['가나[1]마다'], ['가나[1]마']],
+      ['번호 앞부터 골라 지우기', [all(), all()], [{ kind: 'delete' }], ['가나마[1]다'], ['가나[1]마']],
+      ['번호 앞부터 골라 잘라내기', [all(), all()], [{ kind: 'cut' }], ['가나마[1]다'], ['가나[1]마']],
+      ['번호 뒤부터 골라 쪽 나누기', [all(false), all()], [{ kind: 'pageBreak' }], ['가나[1]마다'], null],
+      ['번호 앞부터 골라 쪽 나누기', [all(), all()], [{ kind: 'pageBreak' }], ['가나마[1]다'], null],
+      ['번호 뒤부터 바꿔 치기', [all(false), all()], [{ kind: 'type', text: '새' }], ['가나[1]마다'], ['가나[1]새마']],
+      ['번호 앞부터 바꿔 치기', [all(), all()], [{ kind: 'type', text: '새' }], ['가나마[1]다'], ['가나새마[1]']],
+      ['번호로 끝나는 문단에 잇기', [all(false), { kind: 'enter' }], [{ kind: 'backspace' }], ['가나[1]', '마다'], ['가나[1]마다']],
+    ] as const;
+    for (const [name, first, act, undone, redone] of cases) {
+      for (const redo of redone ? [false, true] : [false]) {
+        const { send, seen } = await setup(ONE);
+        await send(...first);
+        await send(...act);
+        await send({ kind: 'undo' }, ...(redo ? [{ kind: 'redo' } as const] : []), { kind: 'type', text: '마' });
+        expect(seen().slice(0, -1), `${name} 다시=${redo}`).toEqual(redo ? redone : undone);
+      }
+    }
+  });
+
+  test('각주가 든 문단을 걸쳐 지우면 각주도 사라지고 뒤 번호가 당겨진다', async () => {
+    const all: FakeNote[] = [[0, 0, '하나'], [0, 2, '둘'], [1, 1, '셋']].map(([para, offset, t]) => ({ mark: { para: Number(para), offset: Number(offset) }, paras: [`  ${t}`] }));
+    const { fake, id, send, seen, notes } = await setup(all, body(0, 1));
+    await send({ kind: 'enter' });
+    expect(seen()).toEqual(['[1]가', '나[2]다', '라[3]마바']);
+    await fake.docEdit(id, [{ kind: 'DeleteRange', from: body(0, 1), to: body(2, 1) }]);
+    expect([seen(), notes()]).toEqual([['[1]가[2]마바'], ['하나', '셋']]);
+    await fake.docUndo(id);
+    expect([seen(), notes()]).toEqual([['[1]가', '나[2]다', '라[3]마바'], ['하나', '둘', '셋']]);
+  });
+
   test('번호 뒤부터 고른 글을 바꿔 쳐도 번호 뒤다', async () => {
     const { send, seen } = await setup(ONE);
     await send(move('right'), { kind: 'move', motion: 'right', extend: true }, { kind: 'type', text: '새' });
@@ -262,6 +310,20 @@ describe('번호 뒤에서 하는 다른 일', () => {
       expect([kind, seen(), s.caret?.after]).toEqual([kind, ['가나[1]', '라마바'], 100]);
       await send({ kind: 'type', text: '새' }, { kind: 'paste', text: ' 글' });
       expect([kind, seen()]).toEqual([kind, ['가나[1]새 글', '라마바']]);
+    }
+  });
+
+  test('고른 글만 지울 때도 번호의 어느 쪽에서부터 골랐는지 빈 넣기로 말한다', async () => {
+    const cut = { kind: 'DeleteRange', from: body(0, 2), to: body(0, 3) };
+    const [front, behind] = [{ kind: 'InsertText', at: body(0, 2), text: '' }, { kind: 'InsertTextAfter', at: body(0, 2), control: 100, text: '' }];
+    const more = { kind: 'move', motion: 'right', extend: true } as const;
+    for (const [from, put] of [[more, front], [move('right'), behind]] as const) {
+      for (const kind of ['delete', 'backspace', 'cut', 'eraseSelection', 'pageBreak'] as const) {
+        const { send, edits } = await setup(ONE);
+        await send(from, more, { kind });
+        const page = kind === 'pageBreak' ? [{ kind: 'PageBreak', at: body(0, 2), on: true }] : [];
+        expect(edits(), kind).toEqual([[cut, put, ...page]]);
+      }
     }
   });
 

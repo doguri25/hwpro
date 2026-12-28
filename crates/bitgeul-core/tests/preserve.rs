@@ -841,7 +841,7 @@ fn lock_at_walks_inner_map() {
         ],
         ..ParaLock::default()
     };
-    b.locks[0][0] = UnitLock::Inner(Box::new(InnerUnit { r0: Box::from(&b"x"[..]), root, heads: Vec::new() }));
+    b.locks[0][0] = UnitLock::Inner(Box::new(InnerUnit { r0: Box::from(&b"x"[..]), root, heads: Vec::new(), ends: Vec::new() }));
     for u in 1..b.locks[0].len() {
         b.locks[0][u] = UnitLock::Locked;
     }

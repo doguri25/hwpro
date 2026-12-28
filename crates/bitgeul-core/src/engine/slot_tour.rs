@@ -1,7 +1,8 @@
 //! 채울 곳 옮겨 다니기(`doc_slot`): 문서 차례로 다음이나 앞의 누름틀을 찾는다. 문서를 바꾸지 않고 병합 기준도 만들지 않는다.
 //!
 //! 본문과 표 칸(깊이 상관없이), 본문에 바로 붙은 글상자와 그 안의 표를 본다. 여러 문단에 걸친 틀은 범위가 없어 세지 않는다. 커서는 글 자리만
-//! 알고 맞붙은 두 틀의 어느 쪽인지는 모르므로, 거기에 친 글이 앞 틀에 드는 빈 틀로는 옮기지 않는다([`Stop::ready`]).
+//! 알고 맞붙은 두 틀의 어느 쪽인지는 모르므로, 거기에 친 글이 앞 틀에 드는 빈 틀로는 옮기지 않는다([`Stop::ready`]). 각주나 미주 번호의 바로
+//! 뒤에서 시작하는 틀이면 그 번호를 함께 준다([`Stop::after`]).
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -10,7 +11,7 @@ use rhwp::DocumentCore;
 use super::caret::has_text_at;
 use super::edit::positions_of;
 use super::error::EngineError;
-use super::{para_at, slot, DocEngine};
+use super::{gap, note_make, para_at, slot, DocEngine};
 use crate::protocol::{CellStep, SlotAt, TextPos};
 
 /// 칸 안의 칸을 이보다 깊이 들어가지 않는다.
@@ -30,6 +31,8 @@ struct Stop {
     /// 비었고, 거기에 친 글이 이 틀에 드는가. 맞붙은 앞 틀이 비었거나 이번에 채운 것이면 글이 앞 틀에 든다(`slot::slot_at`). 값이 든 틀은 통째로
     /// 골라 갈아 끼우므로 앞 틀과 맞붙어도 갈 수 있다([`Stop::opens`]).
     ready: bool,
+    /// 이 틀의 앞에 맞붙은 각주나 미주. 커서가 그 뒤에 서야 친 글이 틀 안에 든다(`gap::landing`).
+    after: Option<u32>,
 }
 
 impl Stop {
@@ -64,7 +67,7 @@ fn walk(paras: &[Paragraph], at: &TextPos, before: &[u32], out: &mut Vec<Stop>) 
                         let guide = b.guide.chars().take(GUIDE_MAX).collect();
                         let at = TextPos { offset: b.start as u32, ..here.clone() };
                         let ready = b.start == b.end && slot::slot_at(p, at.offset) == Some(k);
-                        out.push(Stop { order: order(&[b.start as u32]), at, end: b.end as u32, slot: k, guide, ready });
+                        out.push(Stop { order: order(&[b.start as u32]), at, end: b.end as u32, slot: k, guide, ready, after: None });
                     }
                 }
                 Control::Table(t) if here.cell.len() < DEPTH_MAX => t.cells.iter().enumerate().for_each(|(c, cell)| inside(c, &cell.paragraphs)),
@@ -88,6 +91,12 @@ fn stops(core: &DocumentCore) -> Vec<Stop> {
     }
     // 커서가 갈 수 없는 자리(묶은 개체 따위)는 뺀다.
     all.retain(|x| has_text_at(core, &x.at));
+    for x in &mut all {
+        x.after = note_make::notes_at(core, &x.at).into_iter().rfind(|n| (*n as usize) < x.slot);
+        if let (true, Some(_), Ok(p)) = (x.ready, x.after, para_at(core, &x.at)) {
+            x.ready = gap::landing(core, &x.at, x.after).and_then(|s| s.home(p)) == Some(x.slot);
+        }
+    }
     all
 }
 
@@ -203,6 +212,7 @@ impl DocEngine {
                 left,
                 ready,
                 skips: from.is_some_and(|from| skips(core, from, &x.at, wrapped)),
+                after: x.after,
             }
         }))
     }

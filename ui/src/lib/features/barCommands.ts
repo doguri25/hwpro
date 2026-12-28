@@ -13,7 +13,7 @@ import type { FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
-import { NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
+import { ENDNOTE_TEXT, NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
 import { docCaps } from '../format/docCaps';
 import { FORMAT_TEXT } from '../format/formatText';
 import { parseSwitch } from '../format/units';
@@ -259,9 +259,11 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
     case 'dropFooter':
     case 'footnote': // N6: 커서 자리에 각주를 넣고 그 안에 선다. 지우기는 들어가 있는 각주만. 할 수 없는 까닭은 보기가 알린다.
     case 'dropNote':
+    case 'endnote': // 미주도 각주와 같다.
+    case 'dropEndnote':
     case 'pageBreak': {
       // N1: 커서 자리에서 쪽을 나눈다. 글쇠(Ctrl/Cmd+Enter)와 같은 길이고, 나누지 못한 까닭은 보기가 알린다.
-      const text = cmd.kind === 'pageSetup' ? PAGE_SETUP_TEXT : cmd.kind === 'pageNumber' ? PAGE_NUMBER_TEXT : cmd.kind === 'pageBreak' ? PAGE_BREAK_TEXT : cmd.kind === 'footnote' || cmd.kind === 'dropNote' ? NOTE_TEXT : ZONE_TEXT;
+      const text = cmd.kind === 'pageSetup' ? PAGE_SETUP_TEXT : cmd.kind === 'pageNumber' ? PAGE_NUMBER_TEXT : cmd.kind === 'pageBreak' ? PAGE_BREAK_TEXT : cmd.kind === 'footnote' || cmd.kind === 'dropNote' ? NOTE_TEXT : cmd.kind === 'endnote' || cmd.kind === 'dropEndnote' ? ENDNOTE_TEXT : ZONE_TEXT;
       const t = ctx.tab;
       if (!t || t.status.state !== 'ready') {
         ctx.say(text.noDoc);
@@ -292,6 +294,8 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         dropFooter: () => v?.zoneTool('drop', 'footer'),
         footnote: () => v?.footnote('make'),
         dropNote: () => v?.footnote('drop'),
+        endnote: () => v?.endnote('make'),
+        dropEndnote: () => v?.endnote('drop'),
       }[cmd.kind];
       if (!(await act())) return false;
       ctx.focusDoc();

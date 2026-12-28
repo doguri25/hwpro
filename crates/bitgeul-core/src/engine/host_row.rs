@@ -88,6 +88,8 @@ impl Before {
     /// 역연산을 모두 한 뒤에 부른다. 적어 둔 값을 그대로 놓으므로 배치 끝에서 맞출 것이 없다.
     pub(crate) fn restore(&self, core: &mut DocumentCore, journal: &mut EditJournal) {
         journal.watch = Watch::default();
+        // 번호는 되돌린 문서의 것이다.
+        journal.recount.clear();
         journal.restore(&self.map);
         let ready: Vec<Vec<Stood>> = self.stood.iter().map(|(s, _)| stood(core, *s)).collect();
         for row in &self.rows {

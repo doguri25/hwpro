@@ -537,7 +537,14 @@ export async function lineOf(page: Page, needle: string, nth = 0): Promise<strin
     (el, a) => {
       const svg = el.isConnected ? el : document.querySelector(a.sel);
       if (!svg?.isConnected) throw new Error('쪽 그림이 붙어 있지 않다');
-      const all = [...svg.querySelectorAll('text'), ...document.querySelectorAll('.overlay .preview')].map((t) => ({ t: t.textContent ?? '', r: t.getBoundingClientRect() }));
+      const read = (t: Element) => ({ t: t.textContent ?? '', r: t.getBoundingClientRect() });
+      const over = [...document.querySelectorAll('.overlay .preview')].map(read);
+      // 미리 보이는 글 밑에 깔린 글자는 눈에 보이지 않는다(응답이 느리면 조합의 앞 글자가 종이에 남은 채 덮인다).
+      const under = (r: DOMRect) => {
+        const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+        return over.some((o) => o.r.left < x && x < o.r.right && o.r.top < y && y < o.r.bottom);
+      };
+      const all = [...[...svg.querySelectorAll('text')].map(read).filter((o) => !under(o.r)), ...over];
       const at = all.filter((o) => o.t === a.needle)[a.nth]?.r;
       if (!at) return '';
       return all.filter((o) => o.r.top < at.bottom && o.r.bottom > at.top).sort((x, y) => x.r.left - y.r.left).map((o) => o.t).join('').replace(/\s/g, '');

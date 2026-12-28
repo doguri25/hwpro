@@ -44,6 +44,7 @@ use super::host_row::Before;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
+use super::renote;
 use super::rich::{Carry, NextLook};
 use super::seam::{self, Seam};
 use crate::protocol::{CaretSpot, ControlShift, EditCmd, ErrorCode, PicName, TextPos};
@@ -90,6 +91,8 @@ pub(crate) struct Group {
     pub held: bool,
     /// 서식까지 붙인 묶음이면 이어 칠 글의 자리와 모양. 이런 묶음은 앞뒤 어느 것과도 합치지 않는다.
     pub next: Option<NextLook>,
+    /// 고른 글을 지우며 시작한 묶음이면 번호의 어느 쪽에서부터 골랐는가(`note_make::chosen_side`). 기록에는 빈 넣기가 남지 않아 따로 적는다.
+    pub chosen: Option<Option<u32>>,
     /// 앞 묶음에서 물려받은 `next`: 붙인 뒤 친 글을 지우고 그 자리로 돌아와도 이어 칠 모양을 안다. `record`가 정한다.
     pub carry: Option<Carry>,
     /// 요청이 시작하는 명령의 차례와 그때 이어 넣던 자리(`seam.rs`). 요청 사이에 잊은 것(누르기)을 다시 하기도 잊는다.
@@ -177,7 +180,8 @@ fn again(core: &mut DocumentCore, journal: &mut EditJournal, pics: &PictureStore
         journal.start_seam(seam.clone());
     }
     seam::meet_front(core, journal, &group.items[i].forward, group.items[i + 1..].iter().map(|a| &a.forward));
-    exec_cmd(core, journal, pics, &group.items[i].forward)
+    let cmd = &group.items[i].forward;
+    renote::keeping(core, journal, cmd, |core, journal| Ok((exec_cmd(core, journal, pics, cmd)?, ()))).map(|(a, ())| a)
 }
 
 fn discard_items(core: &mut DocumentCore, items: &[Applied]) {
@@ -259,8 +263,10 @@ impl UndoStack {
         let redo = std::mem::take(&mut self.redo);
         discard_groups(core, redo);
 
+        // 문서 사본을 든 것(각주나 미주가 사라져 번호를 다시 센 것)은 앞 묶음의 조각이 되살리지 못한다.
         let coalesce = !self.parted
             && new.next.is_none()
+            && new.snapshots() == 0
             && self.undo.last().is_some_and(|top| {
                 let soon = new.last_ms.saturating_sub(top.last_ms) <= COALESCE_MS;
                 let typed_on = || {
@@ -326,15 +332,15 @@ impl UndoStack {
         let (was, first, last) = (&top.items.last()?.caret, &new.items.first()?.forward, &new.items.last()?.caret);
         let start = edit::start_pos(first);
         // 다른 데서 쓰다가 돌아와 앞 글자의 모양으로 이은 것이면 그 뒤도 그 모양을 잇는다.
-        let erases = matches!(first, EditCmd::DeleteRange { .. } | EditCmd::DropNote { .. });
+        let erases = matches!(first, EditCmd::DeleteRange { .. } | EditCmd::DropNote { .. } | EditCmd::DropEndnote { .. });
         let kept = start != look.at || erases || top.stays();
         if !kept || !new.items.iter().enumerate().all(|(k, a)| look.survives(k, &a.forward)) {
             return None;
         }
         // 번호 뒤에서 나누는 것(화면의 `behindNote`)은 빈칸을 지우며 끝나지만 커서는 새 문단에 있다.
         let splits = new.items.iter().any(|a| matches!(a.forward, EditCmd::SplitParagraph { .. }));
-        // 그 자리에 단 각주를 이어 쓰는 것은 떠난 것이 아니다. 머리말이나 표 칸, 다른 각주로 간 것은 떠난 것이다.
-        let makes = matches!(first, EditCmd::MakeNote { .. }) && start == look.at;
+        // 그 자리에 단 각주나 미주를 이어 쓰는 것은 떠난 것이 아니다. 머리말이나 표 칸, 다른 각주로 간 것은 떠난 것이다.
+        let makes = matches!(first, EditCmd::MakeNote { .. } | EditCmd::MakeEndnote { .. }) && start == look.at;
         let writes = look.hung(was).is_some_and(|c| [&start, last].iter().all(|p| look.hung(p) == Some(c)));
         let stays = (*last == look.at && !splits) || (top.stays() && (makes || writes));
         Some(Carry { look: look.clone(), stays })
@@ -403,6 +409,11 @@ impl UndoStack {
     pub fn next_edge(&self, redo: bool) -> Option<&EditCmd> {
         let edge = if redo { self.redo.last()?.items.last() } else { self.undo.last()?.items.first() };
         edge.map(|a| &a.forward)
+    }
+
+    /// 다음에 되돌릴 묶음이 고른 글을 지우며 시작했으면 어느 쪽에서부터 골랐는가(`Group::chosen`).
+    pub fn next_chosen(&self) -> Option<Option<u32>> {
+        self.undo.last()?.chosen
     }
 
     /// 다음에 다시 할 묶음이 용지를 바꾸는가.

@@ -7,7 +7,7 @@
 // 시작했으면 남은 걸음도 간다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
-import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, RichCopy, Selection, TextPos, ZoneInfo } from '../protocol';
+import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoEndnote, NoNote, RichCopy, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
 import { followAll, shiftAfter, shiftPos, shiftsOf } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
@@ -22,7 +22,7 @@ import { behindNote, textToCmds } from './textCmds';
 import { draftCaret, draftStep, madeSpots, type Made } from './zoneDraft';
 import { SLOT_TEXT } from './slotText';
 import { UNDO_TEXT } from './undoText';
-import { BOX_TEXT, ENDNOTE_TEXT, inMarginCell, inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type ZoneToolId } from './zoneText';
+import { BOX_TEXT, ENDNOTE_TEXT, inMarginCell, inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type NoteKind, type ZoneToolId } from './zoneText';
 
 /** 직전 편집 요청 왕복이 이보다 길면 조합 중 글은 핵심부에 보내지 않고 미리 보이기만 한다. */
 export const COMPOSE_LIVE_MAX_MS = 40;
@@ -206,12 +206,12 @@ export class EditorSession {
   private zoneInfo = $state.raw<ZoneInfo | null>(null);
   /** 마지막 본문 자리(머리말에 들어가 있는 동안은 들어오기 전 자리, 각주면 그 번호가 달린 자리, 글상자면 그 도형이 달린 자리). */
   private back: TextPos | null = null;
-  /** 돌아온 커서가 설 번호(`Caret.after`): 각주에서 나오면 그 번호의 뒤다. */
+  /** 돌아온 커서가 설 번호(`Caret.after`): 각주나 미주에서 나오면 그 번호의 뒤다. */
   private backAfter: number | undefined;
   /** `back`을 물어 둔 각주나 글상자. 그 밖이면 null. */
   private note: TextPos | null = null;
   /** 들어가 있는 각주를 지울 수 없는 까닭(`askNoteShut`이 채운다). 지울 수 있거나 아직 모르면 null. */
-  noteShut = $state<NoNote | null>(null);
+  noteShut = $state<NoEndnote | null>(null);
   /**
    * 머리말·각주·글상자에서 본문으로 돌아오며 놓은 커서, 보던 자리를 지키는 답 뒤에 네모만 다시 맞춘 커서, 모두 바꾸기가 그 자리에 둔 커서.
    * 이 커서로는 화면을 넘기지 않는다(보던 곳은 화면이 되돌린다).
@@ -519,18 +519,18 @@ export class EditorSession {
   }
 
   /**
-   * 커서 자리(골랐으면 고른 글의 끝)에 각주를 넣고 그 번호 뒤에 선다(막대 `/각주`). 넣었으면 true. 넣을 수 없으면 넣기 전에 까닭을
-   * `onNote`로 알리고 false.
+   * 커서 자리(골랐으면 고른 글의 끝)에 각주나 미주를 넣고 그 번호 뒤에 선다(막대 `/각주`, `/미주`). 넣었으면 true. 넣을 수 없으면
+   * 넣기 전에 까닭을 `onNote`로 알리고 false.
    */
-  makeNote(): Promise<boolean> {
+  makeNote(note: NoteKind = 'footnote'): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
-    return new Promise((done) => this.dispatch({ kind: 'note', act: 'make', done }));
+    return new Promise((done) => this.dispatch({ kind: 'note', act: 'make', note, done }));
   }
 
-  /** 들어가 있는 각주를 지우고 번호가 있던 자리에 선다(띠의 단추, 막대 `/각주지우기`). 각주 밖이면 까닭을 알리고 false. */
-  dropNote(): Promise<boolean> {
+  /** 들어가 있는 각주나 미주를 지우고 번호가 있던 자리에 선다(띠의 단추, 막대 `/각주지우기`, `/미주지우기`). 그 밖이면 까닭을 알리고 false. */
+  dropNote(note: NoteKind = 'footnote'): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
-    return new Promise((done) => this.dispatch({ kind: 'note', act: 'drop', done }));
+    return new Promise((done) => this.dispatch({ kind: 'note', act: 'drop', note, done }));
   }
 
   /** 새 의도를 받지 않는다: 내려갔다. 끝까지 가는 제 차례의 일(`inTurn`의 `through`)이 `act`에서 넣는 것은 받는다. */
@@ -759,23 +759,24 @@ export class EditorSession {
   /**
    * 커서를 글 자리 `pos`에 놓고 선택을 거둔다(그림 고르기를 Esc로 풀 때: 그림의 글 자리로, 표 칸 Tab 따위). 줄 차례에
    * 돈다: 먼저 온 의도가 끝난 뒤에 옮기고, 뒤에 온 의도는 옮긴 자리에서 돈다. `pos`가 함수면 그 차례의 커서로 자리를
-   * 정한다(null이면 그대로). 묻기가 실패하면 그대로 둔다. `still`이면 커서가 화면 밖이어도 화면을 넘기지 않는다.
+   * 정한다(null이면 그대로). 묻기가 실패하면 그대로 둔다. `still`이면 커서가 화면 밖이어도 화면을 넘기지 않는다. `after`는
+   * `Caret.after`다.
    */
-  caretAt(pos: TextPos | ((here: TextPos | null) => TextPos | null), zone?: CaretZone, still = false): Promise<void> {
+  caretAt(pos: TextPos | ((here: TextPos | null) => TextPos | null), zone?: CaretZone, still = false, after?: number): Promise<void> {
     if (this.disposed) return Promise.resolve();
     // 줄 차례에 옮긴다: 앞서 온 의도(친 글)가 끝난 뒤에 옮기고, 옮기는 동안 뒤에 친 글은 옮긴 자리에 들어간다
     // (표 칸 Tab 바로 뒤에 친 글이 앞 칸에 들어가던 것을 막는다).
     return new Promise((done) => {
-      this.queue.push({ kind: 'goto', pos, zone, still, done });
+      this.queue.push({ kind: 'goto', pos, zone, still, after, done });
       this.pump();
     });
   }
 
-  /** `start`부터 `end`까지 고르고 커서를 끝에 둔다. `caretAt`처럼 줄 차례에 돈다. */
-  pick(start: TextPos, end: TextPos): Promise<void> {
+  /** `start`부터 `end`까지 고르고 커서를 끝에 둔다. `caretAt`처럼 줄 차례에 돈다. `after`는 `start`의 것이다(`Caret.after`). */
+  pick(start: TextPos, end: TextPos, after?: number): Promise<void> {
     if (this.disposed) return Promise.resolve();
     return new Promise((done) => {
-      this.queue.push({ kind: 'goto', pos: start, upTo: end, done });
+      this.queue.push({ kind: 'goto', pos: start, upTo: end, after, done });
       this.pump();
     });
   }
@@ -1108,21 +1109,31 @@ export class EditorSession {
     if (this.disposed || this.caret !== c) return;
     this.note = c.pos;
     this.back = s?.focus ?? host;
-    this.backAfter = c.zone === 'footnote' ? c.pos.cell[c.pos.cell.length - 1].control : undefined;
+    this.backAfter = c.zone === 'footnote' || c.zone === 'endnote' ? c.pos.cell[c.pos.cell.length - 1].control : undefined;
     this.noteShut = null;
   }
 
-  /** 들어가 있는 각주를 지울 수 있는지 물어 `noteShut`에 둔다. 단추와 막대의 줄을 보일 때 부른다: 들어갈 때마다 묻지는 않는다. */
+  /** 들어가 있는 각주나 미주를 지울 수 있는지 물어 `noteShut`에 둔다. 단추와 막대의 줄을 보일 때 부른다: 들어갈 때마다 묻지는 않는다. */
   async askNoteShut(): Promise<void> {
     const { note, back } = this;
-    if (!note || !back || this.disposed || this.caret?.zone !== 'footnote') return;
-    const why = await this.whyNot(back);
+    const zone = this.caret?.zone;
+    if (!note || !back || this.disposed || (zone !== 'footnote' && zone !== 'endnote')) return;
+    const why = await this.whyKept(zone, back, note);
     if (this.note === note) this.noteShut = why;
   }
 
-  /** `at`의 문단(본문이나 칸)에 각주를 넣거나 지울 수 없는 까닭. 할 수 있거나 못 물으면 null(명령이 답한다). */
-  private whyNot(at: TextPos): Promise<NoNote | null> {
-    return this.backend.docFormat(this.docId, at, at).then((f) => f.noNote ?? null, () => null);
+  /** `at`의 문단(본문이나 칸)에 각주와 미주를 넣거나 지울 수 없는 까닭. 할 수 있거나 못 물으면 null(명령이 답한다). */
+  private whyNot(at: TextPos): Promise<{ footnote: NoNote | null; endnote: NoEndnote | null }> {
+    return this.backend.docFormat(this.docId, at, at).then(
+      (f) => ({ footnote: f.noNote ?? null, endnote: f.noEndnote ?? null }),
+      () => ({ footnote: null, endnote: null }),
+    );
+  }
+
+  /** 번호가 `host`의 문단에 달린 각주나 미주를 지울 수 없는 까닭. 미주는 그 안(`inside`)에서 한 번 더 묻는다: 지우면 안의 그림이 잠긴 그림의 번호를 당길 수 있다. */
+  private async whyKept(kind: NoteKind, host: TextPos, inside: TextPos): Promise<NoEndnote | null> {
+    const why = (await this.whyNot(host))[kind];
+    return why ?? (kind === 'endnote' ? (await this.whyNot(inside)).endnote : null);
   }
 
   /** 그 쪽의 머리말(꼬리말)에 들어간다. 없으면 만들기 전 모습으로 선다. 들어가지 못하면 있던 자리 그대로다. */
@@ -1527,7 +1538,7 @@ export class EditorSession {
         i = { ...i, text, later: undefined, ...(i.rich && { rich: { known: ownCopy(late, text, i.rich.known) } }) };
       }
       const step = draftStep(i);
-      if (step === 'say' && !this.disposed) this.onNote?.(i.kind === 'note' ? NOTE_TEXT.inMargin : ZONE_TEXT.pageBreak);
+      if (step === 'say' && !this.disposed) this.onNote?.(i.kind !== 'note' ? ZONE_TEXT.pageBreak : i.note === 'endnote' ? ENDNOTE_TEXT.inside[draft.which] : NOTE_TEXT.inMargin);
       if (step === 'skip' || step === 'say' || (step === 'make' && !(await this.make(draft)))) {
         if (i.kind === 'pageBreak') i.done?.(false);
         else if (i.kind === 'zoneTool' || i.kind === 'note') i.done(false);
@@ -1539,7 +1550,7 @@ export class EditorSession {
       return;
     }
     if (i.kind === 'note') {
-      i.done(await (i.act === 'make' ? this.insertNote() : this.eraseNote()));
+      i.done(await (i.act === 'make' ? this.insertNote(i.note) : this.eraseNote(i.note)));
       return;
     }
     if (i.kind === 'batch') {
@@ -1592,12 +1603,12 @@ export class EditorSession {
         if (this.disposed) return;
         const to = typeof i.pos === 'function' ? i.pos(this.caret?.pos ?? null) : i.pos;
         if (!to) return;
-        const at = await this.backend.docCaret(this.docId, to);
+        const at = await this.backend.docCaret(this.docId, to, i.after);
         if (this.disposed) return;
         this.preferredX = null;
         this.draft = null;
         this.moved();
-        this.caret = this.caretFrom(to, at, at ? at.zone : i.zone);
+        this.caret = this.caretFrom(to, at, at ? at.zone : i.zone, i.after);
         if (i.still) this.returned = this.caret;
         this.setSelection(null);
         if (!i.upTo) return;
@@ -1637,10 +1648,11 @@ export class EditorSession {
     if (this.disposed && NAVIGATION.has(i.kind)) return this.leaveSlot();
     const sel = this.selRange();
     const erase: EditCmd[] = sel ? [{ kind: 'DeleteRange', from: sel.from, to: sel.to }] : [];
-    // 고른 글만 지울 때는 그 자리에 이어 칠 것이라고 빈 넣기로 알린다. 뒤따르는 글(조합 따위)이 지운 글이 있던 쪽(누름틀의 안이나 밖)에 든다.
-    const clear: EditCmd[] = sel ? [...erase, { kind: 'InsertText', at: sel.from, text: '' }] : [];
     const at = sel ? sel.from : this.here();
     const after = sel ? this.sideOf(sel.from) : this.hereAfter();
+    // 고른 글만 지울 때는 그 자리에 이어 칠 것이라고 빈 넣기로 알린다. 뒤따르는 글(조합 따위)이 지운 글이 있던 쪽(누름틀의 안이나 밖)에 들고,
+    // 되돌리면 커서가 고르기 시작한 쪽(번호의 앞이나 뒤)으로 돌아온다.
+    const clear: EditCmd[] = sel ? behindNote([...erase, { kind: 'InsertText', at: sel.from, text: '' }], after) : [];
     switch (i.kind) {
       case 'type':
         return this.typeText(erase, at, i.text, i.pending ?? null, i.text, after);
@@ -1658,7 +1670,7 @@ export class EditorSession {
           if (!this.disposed) this.onNote?.(this.caret?.zone ? refusedIn(this.caret.zone, 'pageBreak') : PAGE_BREAK_TEXT.inCell);
           return i.done?.(false);
         }
-        const r = await this.send([...erase, { kind: 'PageBreak', at, on: true }]);
+        const r = await this.send([...clear, { kind: 'PageBreak', at, on: true }]);
         // 커서 문단을 고칠 수 없어 앞 문단 끝에서 나눴다(핵심부가 `skipped`로 알린다): 빈 문단이 생긴 것을 알린다.
         if (r.skipped > 0 && !this.disposed) this.onNote?.(PAGE_BREAK_TEXT.movedUp);
         return i.done?.(true);
@@ -1789,8 +1801,8 @@ export class EditorSession {
     }
   }
 
-  /** 커서 자리에 각주를 넣는다. 고른 글은 지우지 않고 그 끝에 넣는다. */
-  private async insertNote(): Promise<boolean> {
+  /** 커서 자리에 각주나 미주를 넣는다. 고른 글은 지우지 않고 그 끝에 넣는다. */
+  private async insertNote(kind: NoteKind): Promise<boolean> {
     // 내려간 뒤의 명령은 버린다(모양 명령과 같다).
     if (this.disposed) return false;
     await this.leaveSlot();
@@ -1800,40 +1812,46 @@ export class EditorSession {
     const after = sel ? this.sideOf(at) : this.hereAfter();
     const why = z ? null : await this.whyNot(at);
     if (this.disposed) return false;
-    if (z || why) {
-      this.onNote?.(z === 'footnote' ? NOTE_TEXT.inNote : z === 'endnote' ? ENDNOTE_TEXT.note : z === 'textBox' ? BOX_TEXT.note : z ? NOTE_TEXT.inMargin : NOTE_TEXT.cannotMake[why!]);
+    const said = kind === 'endnote'
+      ? z ? ENDNOTE_TEXT.inside[z] : why?.endnote && ENDNOTE_TEXT.cannotMake[why.endnote]
+      : z === 'footnote' ? NOTE_TEXT.inNote : z === 'endnote' ? ENDNOTE_TEXT.note : z === 'textBox' ? BOX_TEXT.note : z ? NOTE_TEXT.inMargin : why?.footnote && NOTE_TEXT.cannotMake[why.footnote];
+    if (said) {
+      this.onNote?.(said);
       return false;
     }
-    await this.edit([{ kind: 'MakeNote', at, ...(after === undefined ? {} : { after }) }]);
+    await this.edit([{ kind: kind === 'endnote' ? 'MakeEndnote' : 'MakeNote', at, ...(after === undefined ? {} : { after }) }]);
     return true;
   }
 
-  /** 들어가 있는 각주를 지운다. */
-  private async eraseNote(): Promise<boolean> {
+  /** 들어가 있는 각주나 미주를 지운다. */
+  private async eraseNote(kind: NoteKind): Promise<boolean> {
     if (this.disposed) return false;
     await this.leaveSlot();
     const c = this.caret;
-    if (c?.zone !== 'footnote') {
-      this.onNote?.(NOTE_TEXT.outside);
+    if (c?.zone !== kind) {
+      this.onNote?.((kind === 'endnote' ? ENDNOTE_TEXT : NOTE_TEXT).outside);
       return false;
     }
-    return this.dropAt({ kind: 'DropNote', at: c.pos }, noteHost(c.pos));
+    return this.dropAt(kind, { at: c.pos }, noteHost(c.pos));
   }
 
-  /** 번호 뒤에서 번호를 지웠다: 각주가 함께 사라진다. */
+  /** 번호 뒤에서 번호를 지웠다: 각주나 미주가 함께 사라진다. 어느 것의 번호인지는 핵심부가 안다. */
   private async cutNote(at: TextPos, control: number): Promise<void> {
-    await this.dropAt({ kind: 'DropNote', at, control }, at);
+    const kind = await this.backend.docCaret(this.docId, at, control).then((c) => (c?.endnote ? 'endnote' : 'footnote'), () => 'footnote' as const);
+    await this.dropAt(kind, { at, control }, at);
   }
 
-  /** 각주 하나를 지우고 알린다. 지울 수 없으면 지우기 전에 까닭을 알리고 false. `host`는 번호가 달린 문단의 자리. */
-  private async dropAt(cmd: EditCmd, host: TextPos): Promise<boolean> {
-    const why = await this.whyNot(host);
+  /** 각주나 미주 하나를 지우고 알린다. 지울 수 없으면 지우기 전에 까닭을 알리고 false. `host`는 번호가 달린 문단의 자리. */
+  private async dropAt(kind: NoteKind, what: { at: TextPos; control?: number }, host: TextPos): Promise<boolean> {
+    const { at, control } = what;
+    const inside = control === undefined ? at : { ...at, offset: 0, cell: [...at.cell, { control, cell: 0, para: 0 }] };
+    const why = await this.whyKept(kind, host, inside);
     if (why) {
-      if (!this.disposed) this.onNote?.(NOTE_TEXT.cannotDrop[why]);
+      if (!this.disposed) this.onNote?.(kind === 'endnote' ? ENDNOTE_TEXT.cannotDrop[why] : NOTE_TEXT.cannotDrop[why as NoNote]);
       return false;
     }
-    await this.edit([cmd]);
-    if (!this.disposed) this.onNote?.(NOTE_TEXT.dropped);
+    await this.edit([{ kind: kind === 'endnote' ? 'DropEndnote' : 'DropNote', ...what }]);
+    if (!this.disposed) this.onNote?.((kind === 'endnote' ? ENDNOTE_TEXT : NOTE_TEXT).dropped);
     return true;
   }
 

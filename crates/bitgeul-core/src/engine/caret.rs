@@ -43,7 +43,7 @@ use super::error::EngineError;
 use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
-use super::slot;
+use super::{note_make, slot};
 use super::slot_mark::{self, Under};
 use super::zone::{caret_zone, paragraphs};
 use super::DocEngine;
@@ -516,19 +516,28 @@ impl DocEngine {
 
     /// rhwp가 고른 `pos`가 빈 누름틀일 때 그 점의 자리(`slot_mark`). 보이는 안내문이면 그 안내문의 틀이다: rhwp는 어느 안내문을 눌러도 문단의
     /// 첫 빈 틀을 준다. 글과 겹쳐 지운 안내문이면 거기에 보이는 글의 자리다. `geo`는 rhwp가 준 커서다.
+    ///
+    /// 줄 사이나 칸의 여백을 누르면 rhwp는 그 줄의 폭 없는 런에서 고르는데, 둘째 틀의 것은 밀리지 않아 앞 안내문 밑에 있기도 하다. 그때는
+    /// 그 줄의 높이에서 다시 본다.
     fn guide_hit(&self, page: u32, (x, y): (f64, f64), pos: &TextPos, geo: Option<Geo>) -> Option<Caret> {
         let para = container(&self.core, pos).ok()?.get(leaf(pos) as usize)?;
         if !on_empty_slot(para, pos.offset) {
             return None;
         }
-        match slot_mark::under(&self.core, page, x, y)? {
-            Under::Slot(pos) => {
-                let rect = geo.or_else(|| self.geo(&pos).ok().flatten())?.rect;
+        let own = |u: &Under| matches!(u, Under::Slot(p, _) if TextPos { offset: pos.offset, ..p.clone() } == *pos);
+        let beside = |g: Geo| slot_mark::under(&self.core, page, x, f64::from(g.rect.y + g.rect.height / 2.0)).filter(own);
+        match slot_mark::under(&self.core, page, x, y).or_else(|| beside(geo?))? {
+            Under::Slot(pos, b) => {
+                // rhwp가 다른 것(지운 뒷줄, 폭 없는 런)을 골랐으면 `geo`도 거기에 있고, 앞에 글이 없는 틀의 `self.geo`는 안내문의 끝이다.
+                let rect = CaretRect { page, x: b.x as f32, y: b.y as f32, height: b.height as f32 };
                 self.accepts(&pos).then_some(Caret { pos, rect: Some(rect), zone: None, after: None, shut: None })
             }
             Under::Hidden => {
                 let tree = self.core.build_page_render_tree(page).ok()?;
-                let at = glyphs::para_at(&tree, x, y).0.or_else(|| glyphs::para_near(&tree, x, y)).filter(|p| self.accepts(p))?;
+                // 칸의 여백을 덮는 줄은 그 표를 품은 바깥 줄뿐이다. 누른 칸 안에서 고른다.
+                let (line, tables) = glyphs::para_at(&tree, x, y);
+                let line = line.filter(|p| p.cell.len() >= tables);
+                let at = line.or_else(|| glyphs::para_near(&tree, x, y)).filter(|p| self.accepts(p))?;
                 self.para_hit(&tree, page, (x, y), &at)
             }
         }
@@ -626,7 +635,8 @@ impl DocEngine {
     pub fn caret_at(&mut self, pos: &TextPos, after: Option<u32>) -> Result<Option<CaretAt>, EngineError> {
         let zone = caret_zone(&self.core, pos);
         let slot = slot::takes(&self.core, &self.journal, pos, after);
-        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone, slot }))
+        let endnote = after.is_some_and(|k| note_make::is_endnote_at(&self.core, pos, k));
+        Ok(self.caret_beside(pos, after)?.map(|rect| CaretAt { rect, zone, slot, endnote }))
     }
 
     /// 커서 사각형. 화면이 물은 것이 아니어서(찾기, 지난 모습) 들어온 쪽을 잊지 않는다.

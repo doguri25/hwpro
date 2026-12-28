@@ -42,6 +42,8 @@ pub struct InnerUnit {
     pub root: ParaLock,
     /// 글을 고칠 수 있는 머리말·꼬리말의 모형 컨트롤 순번(`open_heads`). 병합이 하위 나무째 받는 것들이다.
     pub heads: Vec<u32>,
+    /// 글을 고칠 수 있는 미주의 모형 컨트롤 순번(`open_ends`, hwpx만). 병합이 글 문단만 받는 것들이다(`inner_hwpx` 규칙 10).
+    pub ends: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -98,6 +100,7 @@ pub enum CtrlShape {
     /// 머리말(참)이나 꼬리말(거짓).
     HeadFoot { header: bool },
     Footnote,
+    Endnote,
     /// 최상위 문단에 바로 붙은 그리기 개체(그림도). `boxes[글상자][글상자 문단]`이고 글상자는 rhwp의 순번 차례다(묶음이면 자식의
     /// 깊이 우선). 글상자가 없으면 비어 있다(나무의 그리기 마디와 수를 맞추는 데 쓴다).
     Drawing { boxes: Vec<Vec<ParaShape>> },
@@ -135,6 +138,7 @@ fn para_shape(p: &Paragraph, top: bool) -> ParaShape {
                 Control::Header(_) => CtrlShape::HeadFoot { header: true },
                 Control::Footer(_) => CtrlShape::HeadFoot { header: false },
                 Control::Footnote(_) => CtrlShape::Footnote,
+                Control::Endnote(_) => CtrlShape::Endnote,
                 _ => CtrlShape::Other,
             })
             .collect(),
@@ -188,13 +192,15 @@ impl ParaLock {
 
 impl UnitLock {
     /// 이 단위 안 자리 하나가 잠겼는가(`cell`은 원본 칸 길). 머리말·꼬리말의 글(그 안의 표 칸도)은 컨트롤만 보고 안쪽 문단은
-    /// 보지 않는다: 병합이 그 컨트롤을 하위 나무째 받는다. 표 칸의 각주 글도 그렇다. 본문 각주는 단위가 통째로 열려야 한다.
+    /// 보지 않는다: 병합이 그 컨트롤을 하위 나무째 받는다. 표 칸의 각주 글도 그렇다. 본문 미주는 병합이 글 문단만 받는다(hwpx).
+    /// 본문 각주는 단위가 통째로 열려야 한다.
     pub(crate) fn locked_at(&self, cell: &[CellStep], need: Need) -> bool {
         match self {
             UnitLock::Open => false,
             UnitLock::Locked => true,
             UnitLock::Inner(u) => match cell {
                 [step, ..] if need == Need::Text && u.heads.contains(&step.control) => false,
+                [step] if need == Need::Text && u.ends.contains(&step.control) => false,
                 [host @ .., note]
                     if need == Need::Text
                         && !host.is_empty()
@@ -288,6 +294,18 @@ pub(crate) fn open_heads(
 ) -> Vec<u32> {
     let shape = |c: &CtrlShape| if let CtrlShape::HeadFoot { header } = c { Some(*header) } else { None };
     open_ctrls(o, b, model, &kinds, shape, &same)
+}
+
+/// 뿌리 문단의 미주 가운데 글을 고칠 수 있는 것(모형 컨트롤 순번). `count`는 컨트롤 마디에 든 미주의 수, `same`은 O와 R0' 마디가
+/// 병합이 글 문단을 받을 만큼 같은가를 답한다.
+pub(crate) fn open_ends(
+    o: &Node,
+    b: &Node,
+    model: &ParaShape,
+    count: impl Fn(&Node) -> usize,
+    same: impl Fn(&Node, &Node) -> bool,
+) -> Vec<u32> {
+    open_ctrls(o, b, model, &|n: &Node| vec![(); count(n)], |c| matches!(c, CtrlShape::Endnote).then_some(()), &same)
 }
 
 /// 뿌리에 바로 놓인 표의 칸 문단마다, 글을 고칠 수 있는 각주를 지도에 적는다. `count`는 컨트롤 마디에 든 각주의 수, `same`은
