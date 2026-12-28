@@ -20,6 +20,7 @@ use rhwp::DocumentCore;
 
 use super::band::{body_rows, common, slide, stand_in, Beside, Kept, Watched};
 use super::cell::{cell_paragraph, cell_paragraphs};
+use super::cell_frames::CellFrames;
 use super::deco;
 use super::edit::{rhwp_err, start_pos};
 use super::error::EngineError;
@@ -41,6 +42,8 @@ pub(crate) struct Before {
     stood: Vec<(u32, Vec<Stood>)>,
     /// 둘러싸기 그림이나 도형 옆 문단들의 줄(`band.rs`).
     bands: Vec<Beside>,
+    /// 글을 고칠 칸들의 줄(`cell_frames.rs`).
+    cells: CellFrames,
 }
 
 /// 문단의 첫 줄 자리와, 표를 따라 옮긴 적이 있는가(`stored_flow_shifted`: 그런 문단이 쪽 맨 앞에 오면 rhwp가 저장할 때 쪽 경계를 적는다).
@@ -54,6 +57,7 @@ fn stood(core: &DocumentCore, section: u32) -> Vec<Stood> {
 impl Before {
     pub(crate) fn of<'a>(core: &DocumentCore, map: JournalSnapshot, cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
         let bands = Beside::of(core, cmds.clone());
+        let cells = CellFrames::of(core, &map, cmds.clone());
         let mut rows: Vec<HostRow> = Vec::new();
         for pos in cmds.into_iter().map(host_pos) {
             if !rows.iter().rev().any(|r| r.holds(&pos)) {
@@ -64,7 +68,7 @@ impl Before {
         sections.sort_unstable();
         sections.dedup();
         let stood = sections.into_iter().map(|s| (s, stood(core, s))).collect();
-        Before { map, rows, stood, bands }
+        Before { map, rows, stood, bands, cells }
     }
 
     /// 이 요청이 시작할 때 이어 넣던 자리.
@@ -89,6 +93,9 @@ impl Before {
     pub(crate) fn restore(&self, core: &mut DocumentCore, journal: &mut EditJournal) {
         journal.watch = Watch::default();
         journal.restore(&self.map);
+        if let Err(e) = self.cells.put(core) {
+            eprintln!("빛글: 칸의 줄 되돌리기 실패: {}", e.detail);
+        }
         let ready: Vec<Vec<Stood>> = self.stood.iter().map(|(s, _)| stood(core, *s)).collect();
         for row in &self.rows {
             if let Err(e) = row.put(core) {
@@ -118,7 +125,7 @@ impl Before {
 
 impl From<JournalSnapshot> for Before {
     fn from(map: JournalSnapshot) -> Before {
-        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new() }
+        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), cells: CellFrames::default() }
     }
 }
 

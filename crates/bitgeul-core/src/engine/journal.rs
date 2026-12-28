@@ -468,6 +468,14 @@ impl JournalSnapshot {
     pub(super) fn seam(&self) -> Option<&Seam> {
         self.seam.as_deref()
     }
+
+    /// 지금 최상위 문단 `para`의 칸들을 손댄 것으로 적어 둔 것이 없는가. 표의 짜임을 고치면 칸 목록 지도를 버리므로(`forget_cell_lists`)
+    /// 손댄 적이 없다는 뜻은 아니다.
+    pub(super) fn cells_unmapped(&self, section: u32, para: u32) -> bool {
+        let map = self.entries.iter().find(|(s, _)| *s == section).and_then(|(_, m)| m.as_ref());
+        let from = map.map_or(Some(para), |m| m.get(para as usize).copied().flatten());
+        !self.lists.iter().any(|(k, _)| k.section == section && Some(k.para) == from)
+    }
 }
 
 #[cfg(test)]

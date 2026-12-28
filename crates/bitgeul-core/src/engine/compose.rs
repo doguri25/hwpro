@@ -10,6 +10,7 @@ use rhwp::model::paragraph::CharShapeRef;
 use rhwp::{DocumentCore, HwpError};
 
 use super::band::Beside;
+use super::cell_frames::CellFrames;
 use super::edit;
 use super::erase::{self, Spread};
 use super::error::EngineError;
@@ -27,6 +28,7 @@ use crate::protocol::{EditCmd, EditResult, TextPos};
 /// 문서에 들어가 있는 임시 글: `at`부터 `len`글자(스칼라). `text`는 실패했을 때 되돌려 넣으려고 들고 있다.
 /// `after`가 있으면 `at`에 달린 그 각주 번호의 뒤에 넣은 것이다. `saved`는 머리말·꼬리말·각주일 때 넣기 전의 문단 목록이다(지우지 않고 이것을 되살려 줄 배치까지 처음으로 돌린다).
 /// `row`는 표의 칸일 때 넣기 전의 표 높이와 줄이고, `beside`는 둘러싸기 그림 옆의 본문일 때 넣기 전의 줄들이다.
+/// `cells`는 표의 칸일 때 넣기 전의 칸의 줄이다.
 /// `runs`는 서식까지 붙인 바로 뒤라 붙이는 자리의 모양을 입혔을 때, 넣기 전 문단의 글자 모양 구간이다.
 #[derive(Debug, Clone)]
 pub(crate) struct Composition {
@@ -39,6 +41,7 @@ pub(crate) struct Composition {
     pub look: Option<Look>,
     pub row: Option<HostRow>,
     pub beside: Option<Beside>,
+    pub cells: CellFrames,
     pub runs: Option<Vec<CharShapeRef>>,
 }
 
@@ -167,6 +170,13 @@ impl DocEngine {
             take(&mut self.core, old).map_err(|e| (e, true))?;
             self.composition = None;
         }
+        let cells = match old.as_ref().map(|o| &o.cells) {
+            Some(held) if !text.is_empty() && held.holds(at) => held.clone(),
+            held => {
+                held.map_or(Ok(()), |held| held.put(&mut self.core)).map_err(|e| (e, true))?;
+                CellFrames::of(&self.core, &self.journal.snapshot(&[at.section]), [cmd])
+            }
+        };
         // 조합을 이어 가는 동안에는 처음 넣기 전의 표 높이를 들고만 있는다. 놓으면 구역을 다시 조판하게 되어 rhwp가 새 글에 맞춰 높이를
         // 고치지 못한다(`left_marks::carrying`).
         let row = match old.as_ref().and_then(|o| o.row.clone()) {
@@ -197,7 +207,7 @@ impl DocEngine {
             Ok((saved, runs)) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, runs });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, cells, runs });
                 }
                 Ok(true)
             }
@@ -246,6 +256,7 @@ impl DocEngine {
         let Some(old) = self.composition.clone() else { return Ok(false) };
         self.begin_batch()?;
         let result = take(&mut self.core, &old)
+            .and_then(|()| old.cells.put(&mut self.core))
             .and_then(|()| old.row.as_ref().map_or(Ok(()), |row| row.put(&mut self.core)))
             .and_then(|()| old.beside.as_ref().map_or(Ok(()), |b| b.put(&mut self.core)));
         if let Err(e) = self.end_batch() {

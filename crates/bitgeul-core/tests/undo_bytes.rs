@@ -15,8 +15,8 @@ use std::io::{Cursor, Read};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, plain};
 use bitgeul_core::preserve::{merge, text_walk, verify, verify_units, PreserveOptions};
-use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TextPos};
-use bitgeul_core::testkit::{edit_fixture, table_fixture2, EditFixture};
+use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TableRef, TextPos};
+use bitgeul_core::testkit::{edit_fixture, short_tables, table_fixture2, EditFixture};
 use rhwp::model::control::{Bookmark, Control};
 use rhwp::model::paragraph::{MarkpenMark, Paragraph, RangeTag};
 use rhwp::DocumentCore;
@@ -90,20 +90,22 @@ fn table_doc(hwpx: bool) -> Vec<u8> {
     skewed(&table_fixture2(false), hwpx)
 }
 
-/// 칸의 줄 높이까지 rhwp 계산과 다르다: 칸의 글을 고치면 rhwp가 표의 크기를 다시 잰다.
-fn tall_table_doc(hwpx: bool) -> Vec<u8> {
-    fn tall(p: &mut Paragraph) {
-        for ls in p.line_segs.iter_mut() {
-            ls.line_height += 400;
-            ls.text_height += 400;
-            ls.tag &= !(1u32 << 31);
-        }
-        for c in p.controls.iter_mut() {
-            if let Control::Table(t) = c {
-                t.cells.iter_mut().flat_map(|cell| cell.paragraphs.iter_mut()).for_each(tall);
-            }
+/// 문단과 칸의 줄 높이를 rhwp 계산과 다르게 바꾼다.
+fn tall(p: &mut Paragraph) {
+    for ls in p.line_segs.iter_mut() {
+        ls.line_height += 400;
+        ls.text_height += 400;
+        ls.tag &= !(1u32 << 31);
+    }
+    for c in p.controls.iter_mut() {
+        if let Control::Table(t) = c {
+            t.cells.iter_mut().flat_map(|cell| cell.paragraphs.iter_mut()).for_each(tall);
         }
     }
+}
+
+/// 칸의 줄 높이까지 rhwp 계산과 다르다: 칸의 글을 고치면 rhwp가 표의 크기를 다시 잰다.
+fn tall_table_doc(hwpx: bool) -> Vec<u8> {
     skewed_by(&table_fixture2(false), hwpx, tall)
 }
 
@@ -699,6 +701,209 @@ fn composing_beside_a_right_tab_brings_its_width_back() {
         let again = DocumentCore::from_bytes(&save(&mut e)).expect("다시 열기");
         assert_eq!(tabs(&again), had, "{why}: 조합하다 다른 문단을 고친 뒤");
     }
+}
+
+/// 표의 높이가 칸의 글보다 낮게 적힌 문서. 칸의 글을 고쳐 다시 짠 표라는 rhwp의 표시가 하나라도 남으면 저장할 때 높이를 새로 잰 값으로 적는다.
+/// 문단 2의 표에는 안쪽 표가 있다.
+fn low_table_doc(hwpx: bool) -> Vec<u8> {
+    short_tables(short_tables(tall_table_doc(hwpx), 4, 500, hwpx), 2, 500, hwpx)
+}
+
+/// `low_table_doc`과 같되 표의 머리까지 rhwp가 똑같이 다시 쓴다: 표의 짜임도 고칠 수 있다.
+fn low_open_table_doc(hwpx: bool) -> Vec<u8> {
+    fn low(p: &mut Paragraph) {
+        tall(p);
+        for c in &mut p.controls {
+            if let Control::Table(t) = c {
+                t.common.height = 500;
+                t.raw_ctrl_data[16..20].copy_from_slice(&500u32.to_le_bytes());
+            }
+        }
+    }
+    skewed_by(&table_fixture2(false), hwpx, low)
+}
+
+/// 낮게 적힌 표가 든 문서에서 고칠 칸 문단들: 끝 표의 칸, 안쪽 표를 품은 칸의 첫 문단, 안쪽 표의 칸.
+fn low_cells(e: &DocEngine) -> [(&'static str, TextPos); 3] {
+    let Control::Table(t) = &e.core_for_test().document().sections[0].paragraphs[2].controls[0] else { panic!("표") };
+    let host = t.cells.iter().position(|c| c.paragraphs.len() == 3).expect("안쪽 표를 품은 칸") as u32;
+    let step = |cell, para| CellStep { control: 0, cell, para };
+    let at = |cell| TextPos { section: 0, para: 2, offset: 0, cell };
+    [("칸", cell_pos()), ("안쪽 표를 품은 칸", at(vec![step(host, 0)])), ("안쪽 표의 칸", at(vec![step(host, 1), step(1, 0)]))]
+}
+
+/// 모든 칸 문단의 줄 배치와 다시 쟀다는 표시들.
+fn cell_lines(e: &DocEngine) -> Vec<String> {
+    fn frame(p: &Paragraph) -> String {
+        let marks = (p.layout_object_projection, p.layout_float_band, p.stored_text_partition_dirty, p.cell_format_vpos_dirty, p.cell_vpos_reset, p.stored_flow_shifted, p.cell_lines_edited);
+        format!("{:?} {:?} {:?} {marks:?}", p.line_segs, p.layout_space_metrics, p.source_line_seg_vertical_pos)
+    }
+    fn walk(paras: &[Paragraph], out: &mut Vec<String>) {
+        for p in paras {
+            for c in &p.controls {
+                let Control::Table(t) = c else { continue };
+                for cell in &t.cells {
+                    out.extend(cell.paragraphs.iter().map(|p| frame(p)));
+                    walk(&cell.paragraphs, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    e.core_for_test().document().sections.iter().for_each(|s| walk(&s.paragraphs, &mut out));
+    out
+}
+
+/// 칸의 글을 고쳤다가 되돌리거나 치던 글을 거두면, 표에 아무 자취도 남지 않아 저장본이 받은 바이트와 같다.
+#[test]
+fn undone_cell_text_leaves_no_trace_on_the_table() {
+    let long = "칸을 넘쳐 여러 줄이 되는 긴 글 ".repeat(8);
+    let mut wrong = Vec::new();
+    for hwpx in [false, true] {
+        let o = low_table_doc(hwpx);
+        for (place, at) in low_cells(&open(&o, hwpx)) {
+            let put = |text: &str| EditCmd::InsertText { at: at.clone(), text: text.into() };
+            let end = |k: u32| TextPos { offset: k, ..at.clone() };
+            let next = |k: u32| {
+                let mut next = at.clone();
+                next.cell.last_mut().unwrap().para += k;
+                next
+            };
+            let split = EditCmd::SplitParagraph { at: end(1) };
+            let cut = |from: u32, to: u32| EditCmd::DeleteRange { from: end(from), to: end(to) };
+            let ways: [(&str, Vec<Vec<EditCmd>>); 7] = [
+                ("한 글자", vec![vec![put("가")]]),
+                ("긴 글", vec![vec![put(&long)]]),
+                ("글자마다", vec![vec![put("가")], vec![put("나")], vec![put(&long)]]),
+                ("지우기", vec![vec![cut(0, 1)]]),
+                ("모두 지우기", vec![vec![cut(0, 3)]]),
+                ("나누기", vec![vec![split.clone()], vec![EditCmd::InsertText { at: next(1), text: long.clone() }]]),
+                ("나누고 합치기", vec![vec![split], vec![EditCmd::JoinWithPrevious { at: next(1) }]]),
+            ];
+            for (name, steps) in &ways {
+                let mut e = open(&o, hwpx);
+                let was = cell_lines(&e);
+                for (i, cmds) in steps.iter().enumerate() {
+                    e.apply(cmds, i as u64 * 10_000).unwrap_or_else(|err| panic!("{place} {name}: {err:?}"));
+                }
+                steps.iter().for_each(|_| undo(&mut e, 100_000));
+                let same = (cell_lines(&e) == was, save(&mut e) == o);
+                steps.iter().for_each(|_| drop(e.redo(200_000).expect("다시 하기").expect("다시 할 것")));
+                steps.iter().for_each(|_| undo(&mut e, 300_000));
+                let again = (cell_lines(&e) == was, save(&mut e) == o);
+                if (same, again) != ((true, true), (true, true)) {
+                    wrong.push(format!("hwpx={hwpx} {place} {name}: (줄, 저장본) 되돌린 뒤 {same:?}, 다시 하고 되돌린 뒤 {again:?}"));
+                }
+            }
+            for (name, texts, commit) in [("조합하다 말기", ["ㅎ", "하", ""], false), ("긴 조합을 말기", ["ㅎ", &long, ""], false), ("조합을 굳히고 되돌리기", ["ㅎ", "하", "한"], true)] {
+                let mut e = open(&o, hwpx);
+                let was = cell_lines(&e);
+                texts.iter().for_each(|t| drop(e.compose(&at, t).expect("조합")));
+                if commit {
+                    e.apply(&[put("한")], 0).expect("굳히기");
+                    undo(&mut e, 100_000);
+                }
+                let same = (cell_lines(&e) == was, save(&mut e) == o);
+                if same != (true, true) {
+                    wrong.push(format!("hwpx={hwpx} {place} {name}: (줄, 저장본) {same:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 문단이 아주 많은 칸도 같다: 고친 문단에서 먼 문단은 밀린 만큼 돌아온다.
+#[test]
+fn undone_cell_text_brings_far_lines_back() {
+    const ROWS: u32 = 200;
+    fn many(p: &mut Paragraph) {
+        tall(p);
+        for c in &mut p.controls {
+            let Control::Table(t) = c else { continue };
+            let row = t.cells[0].paragraphs[0].clone();
+            let high = row.line_segs.iter().map(|l| l.line_height + l.line_spacing).sum::<i32>();
+            t.cells[0].paragraphs = (0..ROWS as i32)
+                .map(|k| {
+                    let mut p = row.clone();
+                    p.line_segs.iter_mut().for_each(|l| l.vertical_pos += k * high);
+                    p
+                })
+                .collect();
+        }
+    }
+    let long = "칸을 넘쳐 여러 줄이 되는 긴 글 ".repeat(8);
+    let mut wrong = Vec::new();
+    for hwpx in [false, true] {
+        let o = skewed_by(&table_fixture2(false), hwpx, many);
+        let at = |para: u32| TextPos { cell: vec![CellStep { control: 0, cell: 0, para }], ..cell_pos() };
+        let put = |para| vec![EditCmd::InsertText { at: at(para), text: long.clone() }];
+        let join = |para| vec![EditCmd::JoinWithPrevious { at: at(para) }];
+        let ways = [("첫 문단", put(0)), ("가운데", put(100)), ("끝 문단", put(ROWS - 1)), ("앞에 합치기", join(120)), ("여러 문단 지우기", vec![EditCmd::DeleteRange { from: at(60), to: at(90) }])];
+        for (name, cmds) in ways {
+            let mut e = open(&o, hwpx);
+            let was = cell_lines(&e);
+            e.apply(&cmds, 0).unwrap_or_else(|err| panic!("{name}: {err:?}"));
+            undo(&mut e, 100_000);
+            let now = cell_lines(&e);
+            let far: Vec<usize> = (0..was.len()).filter(|k| was[*k] != now[*k]).collect();
+            let same = save(&mut e) == o;
+            if !far.is_empty() || !same {
+                wrong.push(format!("hwpx={hwpx} {name}: 줄이 다른 칸 문단 {}개 {:?}, 저장본 {same}", far.len(), &far[..far.len().min(8)]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 앞서 한 다른 고침은 그대로 두고 칸의 글만 되돌리면 저장본은 앞의 고침만 한 것과 같다. 앞의 고침이 같은 표의 글이면 그 글에 맞춰 잰 높이가
+/// 남는다.
+#[test]
+fn undone_cell_text_keeps_what_was_done_before_it() {
+    let long = "칸을 넘쳐 여러 줄이 되는 긴 글 ".repeat(8);
+    let mut wrong = Vec::new();
+    for hwpx in [false, true] {
+        let o = low_open_table_doc(hwpx);
+        for (place, at) in low_cells(&open(&o, hwpx)) {
+            let put = |at: &TextPos, text: &str| EditCmd::InsertText { at: at.clone(), text: text.into() };
+            let mut beside = at.clone();
+            beside.cell[0].cell = u32::from(beside.cell[0].cell == 0);
+            beside.cell[0].para = 0;
+            beside.cell.truncate(1);
+            let table = TableRef { section: 0, para: at.para, control: 0, cell: vec![] };
+            let row = if at.para == 2 { 3 } else { 1 };
+            // 문단을 나누고 합친 뒤에도 표는 앞에서부터 같은 차례에 있다.
+            let nth = usize::from(at.para == 4) + 1;
+            let firsts = [
+                ("본문", vec![put(&body(0, 1), "앞")]),
+                ("앞 문단 나누기", vec![EditCmd::SplitParagraph { at: TextPos { offset: 1, ..body(0, 1) } }]),
+                ("같은 표의 다른 칸", vec![put(&beside, &long)]),
+                ("같은 표의 다른 칸 뒤 표의 줄 늘리기", vec![put(&beside, &long), EditCmd::TableInsertRow { table, row, below: true }]),
+                ("같은 표의 다른 칸 뒤 표를 앞 문단에 합치기", vec![put(&beside, &long), EditCmd::JoinWithPrevious { at: body(0, at.para) }]),
+                ("같은 표의 다른 칸 뒤 표 앞에서 나누기", vec![put(&beside, &long), EditCmd::SplitParagraph { at: body(0, at.para) }]),
+            ];
+            for (name, cmds) in firsts {
+                let mut e = open(&o, hwpx);
+                for (i, c) in cmds.iter().enumerate() {
+                    e.apply(std::slice::from_ref(c), i as u64 * 10_000).unwrap_or_else(|err| panic!("{place} {name}: {err:?}"));
+                }
+                let mut at = at.clone();
+                let tables = e.core_for_test().document().sections[0].paragraphs.iter().enumerate();
+                let mut tables = tables.flat_map(|(k, p)| p.controls.iter().enumerate().filter(|(_, c)| matches!(c, Control::Table(_))).map(move |(c, _)| (k as u32, c as u32)));
+                (at.para, at.cell[0].control) = tables.nth(nth).expect("표");
+                let (was, first) = (cell_lines(&e), save(&mut e));
+                e.apply(&[put(&at, &long)], 100_000).expect("칸 글");
+                undo(&mut e, 200_000);
+                let same = (cell_lines(&e) == was, save(&mut e) == first);
+                (0..cmds.len()).for_each(|_| undo(&mut e, 300_000));
+                let all = save(&mut e) == o;
+                if (same, all) != ((true, true), true) {
+                    wrong.push(format!("hwpx={hwpx} {place} {name}: (줄, 저장본) 하나 되돌린 뒤 {same:?}, 모두 되돌린 저장본 {all}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// 표본 문서(`BITGEUL_CORPUS_DIR`)의 본문 빈 줄(문서마다 12곳까지)을 앞에 합치고, 뒤 문단과 함께 지우고, 되돌린다. 되돌린 뒤 글자 모양이

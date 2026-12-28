@@ -15,6 +15,7 @@ mod build_table;
 pub mod cache;
 pub mod caret;
 pub(crate) mod cell;
+mod cell_frames;
 /// 공문 표기 검사(두 번째 바퀴 K1).
 mod check;
 mod compose;
