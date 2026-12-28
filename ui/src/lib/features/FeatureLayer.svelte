@@ -150,7 +150,7 @@
   // ---- 제안 카드: 앞에 열린 것이 있으면 기다렸다가 뜬다(가려지거나 하던 일에서 초점을 가져가지 않게). 규칙은 cardFocus.ts에 있다. ----
   const aiHere = $derived(!!ai?.shown && ai.shown.docId === activeDocId);
   const linkHere = $derived(!!link?.shown && link.shown.docId === activeDocId);
-  const memoHere = $derived(!!memo?.shown && memo.docId === activeDocId);
+  const memoHere = $derived(!!(memo?.shown || memo?.draft) && memo.docId === activeDocId);
   const checkHere = $derived(!!check?.shown && check.docId === activeDocId);
   const listHere = $derived(listOpen && !!rec && !!recordings);
   /** 제안 카드가 뜨면 물러날 카드(`.yields`)에 초점이 있었다. 초점이 다른 곳으로 가면 풀린다. */
@@ -384,7 +384,10 @@
   {/key}
 {/if}
 {#if memo && memoShown}
-  <MemoCard session={memo} back={been.has('memo')} onclose={() => { memo.close(); onfocusreturn?.(); }} />
+  <!-- 목록과 달기 카드는 서로 갈아 끼울 때 초점을 새로 받는다. -->
+  {#key !memo.draft}
+    <MemoCard session={memo} back={been.has('memo')} onclose={() => { memo.close(); onfocusreturn?.(); }} />
+  {/key}
 {/if}
 {#if check && checkShown}
   <CheckCard session={check} back={been.has('check')} onclose={() => { check.close(); onfocusreturn?.(); }} />

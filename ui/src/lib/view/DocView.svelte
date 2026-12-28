@@ -18,6 +18,7 @@
 <script lang="ts">
   // 쪽 보기: 스크롤 상자 하나, 안에 전체 높이만큼의 자리. 보이는 쪽과 위아래 한 화면 여유분만 DOM에 두고,
   // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
+  import type { MemoAdd, MemoAsk, MemoTarget } from '../memo/memoSession.svelte';
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
   import type { Backend, Caret, CaretZone, CellSel, ErrorCode, MarginKind, PageBox, SelRect } from '../protocol';
@@ -858,6 +859,24 @@
     surface?.focusInput();
     dropPicks();
     return (await (act === 'make' ? editor?.makeNote() : editor?.dropNote())) ?? false;
+  }
+
+  /**
+   * 메모를 단다(막대 `/메모 내용`, 메모 카드). 종이에 초점을 두고 고른 것은 그대로다. 고른 칸이나 그림에는 달지 않는다.
+   */
+  export async function memo(text: string, author: string, target: MemoTarget): Promise<MemoAdd> {
+    if (mode === 'grid') return 'grid';
+    surface?.commitComposition(true);
+    surface?.focusInput();
+    if (pickedCells() || pictures?.selected) return 'pick';
+    return (await editor?.addMemo(text, author, target)) ?? 'failed';
+  }
+
+  /** `/메모`만 쳤을 때: 고른 글에 메모를 달 수 있나. 고른 글이 없거나 편집할 수 없으면 null. */
+  export async function memoTarget(): Promise<MemoAsk | null> {
+    if (mode === 'grid' || pickedCells() || pictures?.selected) return null;
+    surface?.commitComposition(true);
+    return (await editor?.memoTarget()) ?? null;
   }
 
   /** 이 보기의 편집 세션(편집할 수 없는 문서면 null). */

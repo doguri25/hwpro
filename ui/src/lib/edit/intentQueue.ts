@@ -4,6 +4,7 @@ import type { BackendError } from '../backend';
 import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Motion, RichCopy, TextPos } from '../protocol';
 import { pendingCmd, samePending } from '../format/pending';
 import type { Copied, Later } from './clipboard';
+import type { MemoAdd, MemoTarget } from '../memo/memoSession.svelte';
 import type { ZoneToolId } from './zoneText';
 
 /**
@@ -43,6 +44,8 @@ export type Intent =
   | { kind: 'zoneTool'; tool: ZoneToolId; done: (ok: boolean) => void }
   /** 커서 자리에 각주 넣기, 들어가 있는 각주 지우기. 했으면 true, 할 수 없거나 거절되거나 버려지면 false. */
   | { kind: 'note'; act: 'make' | 'drop'; done: (ok: boolean) => void }
+  /** 메모 달기(`/메모`). 고른 것과 커서는 그대로 둔다. 못 했으면 까닭을 답한다. */
+  | { kind: 'memo'; text: string; author: string; target: MemoTarget; done: (r: MemoAdd) => void }
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
    * 커서로 자리를 정한다(null이면 옮기지 않는다). `zone`은 그 자리의 종류를 미리 알 때만: 커서 네모가 없으면 핵심부가 종류도 답하지
@@ -98,6 +101,7 @@ function answer(i: Intent): void {
   else if (i.kind === 'format') i.done(null);
   else if (i.kind === 'pageBreak') i.done?.(false);
   else if (i.kind === 'zoneTool' || i.kind === 'note') i.done(false);
+  else if (i.kind === 'memo') i.done('failed');
   else if (i.kind === 'goto' || i.kind === 'turn' || i.kind === 'leaveZone' || i.kind === 'tidy') i.done();
   else if (i.kind === 'enterZone') i.done('failed');
 }

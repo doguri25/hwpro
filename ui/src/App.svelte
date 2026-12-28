@@ -31,6 +31,7 @@
   import { CheckSession } from './lib/check/checkSession.svelte';
   import { LinkSession } from './lib/link/linkSession.svelte';
   import { MemoSession } from './lib/memo/memoSession.svelte';
+  import { readMemoAuthor } from './lib/memo/memoAuthor';
   import { SlotSession } from './lib/slot/slotSession.svelte';
   import { SummarySession } from './lib/rec/summarySession.svelte';
   import { RecPlayer } from './lib/rec/player.svelte';
@@ -302,7 +303,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...(memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -906,7 +907,7 @@
     settle: (docId) => settleFor(docId, false)(),
     reveal: (rects) => docView?.revealRects(rects),
   });
-  // 받은 문서의 메모(`/메모`, 읽기만)와 링크 열기(Ctrl/⌘를 누른 채 누르기). 카드는 FeatureLayer가 그린다.
+  // 메모(`/메모`: 목록과 달기)와 링크 열기(Ctrl/⌘를 누른 채 누르기). 카드는 FeatureLayer가 그린다.
   const memo = new MemoSession(backend, {
     say: (text, ms) => say(text, ms),
     hint: (text, ms, docId) => hint(docId, 'memo', text, ms),
@@ -914,6 +915,7 @@
     settle: (docId) => settleFor(docId, false)(),
     reveal: (rects) => docView?.revealRects(rects),
     caretAt: (pos) => void editorNow()?.caretAt(pos),
+    add: async (docId, text, target) => (store.activeId === docId && docView ? docView.memo(text, readMemoAuthor(), target) : 'failed'),
   });
   // 받은 양식의 채울 곳(Tab, `/채울곳`). 고칠 수 있는 문서에서만 센다.
   const slots = new SlotSession(backend, {

@@ -16,6 +16,7 @@ describe('docCaps', () => {
       blocks: true,
       breaks: false,
       memos: false,
+      addMemo: false,
       slots: false,
       tables: false,
       history: false,

@@ -228,9 +228,9 @@ export function changesCommandItem(): CommandItem {
   return { id: 'changes', name: '바뀐 곳', alias: '바뀐곳', hint: '받은 원본과 견주어 바뀐 곳 보기' };
 }
 
-/** 메모 줄(`/메모`). 메모가 있는 문서에서만 부르는 쪽이 넣는다. 읽기만 하므로 보기만 되는 문서에서도 켜져 있다. */
-export function memoItem(): CommandItem {
-  return { id: 'memo', name: MEMO_TEXT.commandName, hint: MEMO_TEXT.commandHint };
+/** 메모 줄(`/메모`). 메모를 달 수 있거나(`add`) 메모가 있는 문서에서 부르는 쪽이 넣는다. 보기는 보기만 되는 문서에서도 되므로 켜져 있다. */
+export function memoItem(opts: { add?: boolean } = {}): CommandItem {
+  return { id: 'memo', name: MEMO_TEXT.commandName, hint: opts.add ? MEMO_TEXT.addHint : MEMO_TEXT.commandHint };
 }
 
 /**

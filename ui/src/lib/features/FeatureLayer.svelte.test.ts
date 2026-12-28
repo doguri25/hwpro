@@ -85,7 +85,7 @@ async function yielding() {
   const settle = async () => {};
   const ai = new AiSession(backend, say);
   const check = new CheckSession(backend, { say, editor: () => editor, settle, reveal() {} });
-  const memo = new MemoSession(backend, { say, hint() {}, settle, reveal() {}, caretAt() {} });
+  const memo = new MemoSession(backend, { say, hint() {}, settle, reveal() {}, caretAt() {}, add: async () => 'added' });
   const link = new LinkSession({ docLinkAt: async () => linkAt }, async () => {}, say, () => layer.hasRoom() && (layer.makeRoom('link'), true));
   const rec = new RecSession(backend, say, { pollMs: 1_000_000, consent });
   const summary = new SummarySession(backend, say, { consent });

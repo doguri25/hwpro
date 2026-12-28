@@ -32,6 +32,7 @@ function setup(memos: Memo[] = MEMOS) {
     settle: async () => {},
     reveal: (r) => revealed.push(r),
     caretAt: (p) => carets.push(p),
+    add: async () => 'added',
   });
   return { backend, docId, session, said, revealed, carets };
 }
@@ -60,7 +61,7 @@ describe('메모 세션', () => {
     await pending;
     expect(said).toEqual([MEMO_TEXT.opened(1)]);
     const gone: string[] = [];
-    const s = new MemoSession(backend, { say: () => {}, hint: () => {}, unhint: (d) => gone.push(d), settle: async () => {}, reveal: () => {}, caretAt: () => {} });
+    const s = new MemoSession(backend, { say: () => {}, hint: () => {}, unhint: (d) => gone.push(d), settle: async () => {}, reveal: () => {}, caretAt: () => {}, add: async () => 'added' });
     await s.open(docId);
     expect(gone).toEqual([docId]);
   });
