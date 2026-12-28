@@ -2195,7 +2195,17 @@ pub fn zone_link_fixture(hwpx: bool) -> (Vec<u8>, Vec<ZoneSpot>) {
 /// 각주의 줄 높이가 rhwp의 계산과 다르고 rhwp의 줄 배치 표지가 없다(한/글이 쓴 문서처럼). `inner`면 표의 칸 머리를 rhwp가 다르게
 /// 쓰게 해(`inner_hwp_fixture`의 손잡이) 표 문단이 안쪽만 열린다.
 pub fn cell_note_fixture(hwpx: bool, inner: bool) -> Vec<u8> {
-    use rhwp::model::control::Control;
+    cell_notes(hwpx, inner, false)
+}
+
+/// `cell_note_fixture`의 각주가 모두 미주인 문서. 앱은 칸에 미주를 달지 않지만 받은 문서에는 있을 수 있다.
+pub fn cell_endnote_fixture(hwpx: bool, inner: bool) -> Vec<u8> {
+    cell_notes(hwpx, inner, true)
+}
+
+fn cell_notes(hwpx: bool, inner: bool, end: bool) -> Vec<u8> {
+    use rhwp::model::control::{AutoNumberType, Control};
+    use rhwp::model::footnote::Endnote;
     use rhwp::model::paragraph::Paragraph;
 
     let mut doc = build_edit(EditFixture::Table);
@@ -2224,8 +2234,15 @@ pub fn cell_note_fixture(hwpx: bool, inner: bool) -> Vec<u8> {
             for c in &mut p.controls {
                 if let Control::AutoNumber(a) = c {
                     (a.number, a.assigned_number) = (n, n);
+                    if end {
+                        a.number_type = AutoNumberType::Endnote;
+                    }
                 }
             }
+        }
+        if end {
+            let f = std::mem::take(&mut **f);
+            *c = Control::Endnote(Box::new(Endnote { number: f.number, paragraphs: f.paragraphs, after_decoration_letter: f.after_decoration_letter, ..Default::default() }));
         }
     }
     fn cell(p: &mut Paragraph, cell: usize, para: usize) -> &mut Paragraph {

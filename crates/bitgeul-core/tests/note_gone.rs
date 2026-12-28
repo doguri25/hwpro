@@ -10,7 +10,7 @@ use std::io::Cursor;
 use bitgeul_core::engine::{DocEngine, NoteKind, UndoView};
 use bitgeul_core::preserve::text_walk;
 use bitgeul_core::protocol::{CellAt, CellRange, CellStep, EditCmd, EditResult, ErrorCode, TableRef, TextPos};
-use bitgeul_core::testkit::{cell_note_fixture, edit_fixture, inline_table, lock_paras, EditFixture};
+use bitgeul_core::testkit::{cell_endnote_fixture, cell_note_fixture, edit_fixture, inline_table, lock_paras, odd_cell_note_fixture, EditFixture};
 use rhwp::model::control::{AutoNumberType, Control, NewNumber};
 use rhwp::model::footnote::{FootnoteNumbering, FootnoteShape};
 use rhwp::model::paragraph::Paragraph;
@@ -239,23 +239,25 @@ fn save(e: &mut DocEngine, what: &str) -> Vec<u8> {
     bytes
 }
 
-fn screen(e: &DocEngine) -> Vec<String> {
-    let core = e.core_for_test();
+/// 쪽마다 그린 그림. 미주와 표가 함께 든 문서는 rhwp가 앞 쪽의 셈을 물려받아 칸 글을 밀 수 있어(`src/redraw.rs`) 버리고 그린다.
+fn screen(e: &mut DocEngine) -> Vec<String> {
+    let pages = e.core_for_test().page_count();
     let page = |p| {
-        let svg = core.render_page_svg_native(p).expect("그리기");
+        e.trim_caches();
+        let svg = e.core_for_test().render_page_svg_native(p).expect("그리기");
         svg.split('"').map(|t| t.parse::<f64>().map_or(t.to_string(), |n| format!("{n:.6}"))).collect::<Vec<_>>().join("\"")
     };
-    (0..core.page_count()).map(page).collect()
+    (0..pages).map(page).collect()
 }
 
 /// 저장하고 다시 연 문서가 고친 문서와 글·번호·그림이 같다. 저장본을 돌려준다.
 fn round_trip(e: &mut DocEngine, what: &str) -> Vec<u8> {
     let saved = save(e, what);
-    let back = open(&saved);
+    let mut back = open(&saved);
     assert_eq!(list(back.core_for_test()), list(e.core_for_test()), "{what}: 저장본의 번호");
     assert_eq!(text_walk(back.core_for_test()), text_walk(e.core_for_test()), "{what}: 저장본의 글");
     // 칸을 합치면 줄 높이가 저장본을 막 연 것과 다를 수 있다. 번호와 상관없이 전부터 그렇다.
-    assert!(what.contains("칸 합치기") || screen(&back) == screen(e), "{what}: 저장본의 그림");
+    assert!(what.contains("칸 합치기") || screen(&mut back) == screen(e), "{what}: 저장본의 그림");
     saved
 }
 
@@ -470,7 +472,20 @@ fn table() -> TableRef {
 
 /// 칸 `c`의 문단을 앞뒤로 나누어 각주가 든 문단을 가운데에 두고 걸쳐 지운다.
 fn around(c: u32) -> Vec<EditCmd> {
-    vec![EditCmd::SplitParagraph { at: cell(c, 0, 0) }, EditCmd::SplitParagraph { at: cell(c, 1, 2) }, cut(cell(c, 0, 0), cell(c, 2, 0))]
+    around_at(|para, offset| cell(c, para, offset))
+}
+
+/// 칸 0 안쪽 표의 첫 칸(각주 2)에서 `around`와 같이.
+fn around_inner() -> Vec<EditCmd> {
+    around_at(|para, offset| {
+        let mut at = cell(0, 1, offset);
+        at.cell.push(CellStep { control: 0, cell: 0, para });
+        at
+    })
+}
+
+fn around_at(at: impl Fn(u32, u32) -> TextPos) -> Vec<EditCmd> {
+    vec![EditCmd::SplitParagraph { at: at(0, 0) }, EditCmd::SplitParagraph { at: at(1, 2) }, cut(at(0, 0), at(2, 0))]
 }
 
 /// 칸의 문단, 줄, 칸, 표를 지우거나 칸을 합쳐도 번호가 이어진다. 각주는 앞 1, 안쪽 표 2, 둘째 칸 3, 넷째 칸 4, 뒤 5다.
@@ -511,6 +526,45 @@ fn numbers_close_up_around_a_table() {
                 }
             }
         }
+    }
+}
+
+/// 안쪽만 열린 표에서 앞 칸의 주를 지우면 같은 표의 뒤 번호가 당겨진다. 그 번호를 저장이 받을 수 없으면(rhwp가 다르게 쓰는 각주, 칸의
+/// 미주) 저장이 막히기 전에 그 지우기를 거절한다. 뒤에 그런 것이 없으면 지운다.
+#[test]
+fn a_cut_whose_numbers_cannot_be_saved_is_refused() {
+    let long = "주 첫째/주 둘째/주 셋째";
+    let last = [(1, "앞 각주"), (2, "안 각주"), (3, "둘째 칸 각주"), (4, "뒤 각주")];
+    for hwpx in [false, true] {
+        for (name, o, front) in [
+            ("다르게 쓰는 각주", odd_cell_note_fixture(hwpx, false), around_inner()),
+            ("칸의 미주", cell_endnote_fixture(hwpx, true), around(1)),
+        ] {
+            let what = format!("hwpx={hwpx} {name}");
+            let mut e = open(&o);
+            // 칸에 달린 미주의 문단은 한 번 고치고 나면 되돌려도 rhwp가 0.7px 다르게 놓는다(글자 하나도 그렇다). 그 뒤의 그림과 견준다.
+            run(&mut e, &[insert(cell(1, 0, 0), "가")]);
+            e.undo(0).expect("되돌리기").expect("되돌릴 것");
+            let seen = screen(&mut e);
+            let refused = e.apply(&front, 0).expect_err(&what);
+            assert_eq!(refused.code, ErrorCode::SideEffectLocked, "{what}");
+            assert_eq!(numbers(&e), [1, 2, 3, 4, 5], "{what}: 번호");
+            assert!(screen(&mut e) == seen, "{what}: 그림");
+            assert!(save(&mut e, &what) == o, "{what}: 받은 바이트");
+            assert!(e.snapshot_ids_for_test().is_empty(), "{what}: 사본");
+            assert!(e.undo(0).expect("되돌리기").is_none(), "{what}: 기록");
+            // 그 표의 마지막 주를 지우는 것은 표의 다른 번호를 바꾸지 않는다.
+            run(&mut e, &around(3));
+            assert_eq!(list(e.core_for_test()), named(&last), "{what}: 뒤 칸");
+            save(&mut e, &format!("{what} 뒤 칸"));
+            all_back(&mut e, &o, &what);
+        }
+        // 뒤의 각주가 달린 문단만 rhwp가 다르게 쓰는 것이면 번호를 심을 수 있다.
+        let what = format!("hwpx={hwpx} 다르게 쓰는 칸");
+        let o = odd_cell_note_fixture(hwpx, true);
+        let mut e = open(&o);
+        cuts(&mut e, &around(1), &[(1, "앞 각주"), (2, "안 각주"), (3, long), (4, "뒤 각주")], &what);
+        all_back(&mut e, &o, &what);
     }
 }
 

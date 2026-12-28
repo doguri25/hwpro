@@ -14,6 +14,7 @@
 //! - `note_cuts`: 각주나 미주가 든 본문 문단을 앞뒤 문단에 걸쳐 지우고, 그것이 든 표와 그 표의 줄을 지운다. 그대로 한 것과 먼저 하나를 넣고 한 것마다
 //!   명령의 답과 저장, 저장본을 다시 열었을 때 번호가 우리 셈과 같은가, 되돌린 바이트를 본다(M5 20절). 한 줄에 하나씩(`CASE`) 찍어 두 판을 견준다.
 //!   `note_restart_cuts`는 각주나 미주의 새 번호만 든 본문 문단으로 같은 일을 한다.
+//! - `note_cell_cuts`: 주가 둘 넘게 든 표에서 마지막이 아닌 주마다 그 칸 문단을 걸쳐 지운다. 표의 잠금(통째로, 안쪽만)과 답, 되돌린 바이트를 본다.
 //! - `endnote_times`(release로): 글자 하나에 걸리는 시간. 본문에 글자를 넣는 시간과 견준다.
 //!
 //! 환경 변수: `BITGEUL_CORPUS_DIR`(없으면 통과), `BITGEUL_CORPUS_PICK`(`hwp:3,hwpx:*`), `BITGEUL_CORPUS_SHARD`(`k/n`),
@@ -2020,4 +2021,73 @@ fn note_cuts() {
 #[ignore = "각주·미주 재기: BITGEUL_CORPUS_DIR가 있을 때 release로 --ignored"]
 fn note_restart_cuts() {
     each_with(has_restarts, restart_doc);
+}
+
+/// 본문 표의 칸에 바로 달린 각주(미주) 가운데 같은 표의 뒤에 또 있는 것마다, 그 문단을 앞뒤로 나누고 걸쳐 지운다.
+fn cell_cut_doc(o: &[u8], name: &str) -> Counts {
+    let mut n = Counts::new();
+    let Some(mut e) = openable(o) else {
+        add(&mut n, "보기만(문서)", 1);
+        return n;
+    };
+    for (kind, end) in [("각주", false), ("미주", true)] {
+        // (구역, 문단, 컨트롤, 칸, 칸 문단, 글자 수, 그 표의 주의 수)
+        let mut spots = Vec::new();
+        for (s, sec) in e.core_for_test().document().sections.iter().enumerate() {
+            for (p, para) in sec.paragraphs.iter().enumerate() {
+                for (c, x) in para.controls.iter().enumerate() {
+                    let Control::Table(t) = x else { continue };
+                    let of_cell = |(k, cell): (usize, &rhwp::model::table::Cell)| {
+                        let own = |p: &Paragraph| p.controls.iter().any(|c| matches!((c, end), (Control::Footnote(_), false) | (Control::Endnote(_), true)));
+                        cell.paragraphs.iter().enumerate().filter(|(_, p)| own(p)).map(|(q, p)| (k, q, chars(p))).collect::<Vec<_>>()
+                    };
+                    let all: Vec<_> = t.cells.iter().enumerate().flat_map(of_cell).collect();
+                    let several = all.len();
+                    spots.extend(all.into_iter().take(several.saturating_sub(1)).map(|(k, q, len)| (s, p, c, k, q, len, several)));
+                }
+            }
+        }
+        add(&mut n, format!("{kind}가 둘 이상 든 표가 있음(문서)"), usize::from(!spots.is_empty()));
+        for (s, p, c, k, q, len, several) in spots {
+            let at = |para: usize, offset: usize| TextPos {
+                section: s as u32,
+                para: p as u32,
+                offset: offset as u32,
+                cell: vec![CellStep { control: c as u32, cell: k as u32, para: para as u32 }],
+            };
+            let lock = match e.ensure_base_for_test().expect("기준").unit_lock(s as u32, p as u32) {
+                UnitLock::Open => "통째로 열림",
+                UnitLock::Inner(_) => "안쪽만 열림",
+                UnitLock::Locked => "잠김",
+            };
+            let cmds = [
+                EditCmd::SplitParagraph { at: at(q, 0) },
+                EditCmd::SplitParagraph { at: at(q + 1, len) },
+                EditCmd::DeleteRange { from: at(q, 0), to: at(q + 2, 0) },
+            ];
+            let mut steps = 0;
+            let told = match e.apply(&cmds, 0) {
+                Err(why) => format!("거절 {:?}", why.code),
+                Ok(_) => {
+                    steps = 1;
+                    save(&mut e).map_or_else(|why| format!("저장 막힘 {}", why.split(['{', '(']).next().unwrap_or("").trim()), |_| "저장됨".into())
+                }
+            };
+            for _ in 0..steps {
+                e.undo(0).expect("되돌리기").expect("되돌릴 것");
+            }
+            let same = save(&mut e).is_ok_and(|b| b == o);
+            eprintln!("CASE\t{name}\t{kind}\t{s}:{p}:{c}:{k}:{q}\t{lock}\t주 {several}\t{told}\t{}", if same { "되돌리면 같음" } else { "되돌리면 다름" });
+            add(&mut n, format!("{kind} {lock}: {told}"), 1);
+            add(&mut n, format!("{kind}: 되돌린 바이트가 다름"), usize::from(!same));
+        }
+    }
+    add(&mut n, "해 본 문서(문서)", 1);
+    n
+}
+
+#[test]
+#[ignore = "각주·미주 재기: BITGEUL_CORPUS_DIR가 있을 때 release로 --ignored"]
+fn note_cell_cuts() {
+    each_with(has_notes, cell_cut_doc);
 }

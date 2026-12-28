@@ -103,7 +103,7 @@ pub(crate) use zone_make::{into_field, open_slot};
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
 
-use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions};
+use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions, UnitLock};
 use crate::protocol::{
     Caret, CaretSpot, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
     PageNumberState, ParaProps, PicInfo, TextPos,
@@ -587,6 +587,8 @@ impl DocEngine {
         let mut paste: Option<rich::Paste> = None;
         let mut lines = seam::Lines::default();
         lines.expect(&todo);
+        // 안쪽만 열린 표의 칸을 고쳐 번호를 다시 세는가.
+        let mut inner_recount = false;
         while let Some(cmd) = todo.pop_front() {
             let step = if matches!(*cmd, EditCmd::PasteRich { .. }) {
                 match self.unfold_rich(&cmd, look.as_ref().filter(|_| ran <= cut)) {
@@ -630,6 +632,7 @@ impl DocEngine {
                     skipped += step.skipped;
                     cells = step.cells;
                     shut.extend(step.shut);
+                    inner_recount |= !self.journal.recount.is_empty() && step.applied.iter().any(|a| self.edits_inner_cell(&a.forward, &base));
                     if paste.is_some() {
                         step.applied.into_iter().for_each(|a| format::gather(&mut done, a));
                     } else {
@@ -665,6 +668,19 @@ impl DocEngine {
                 self.after_change();
             }
             return Err(EngineError::not_editable());
+        }
+        // 안쪽만 열린 표에서 주가 줄면 그 표의 번호 칸 수가 원본과 달라 병합이 번호만 심지 못한다. 뒤 칸에 rhwp가 다르게 쓰는 각주나 미주가
+        // 있으면 저장이 막히므로, 병합을 해 보고 막히면 되돌리고 그렇게 말한다.
+        if inner_recount {
+            if let Err(e) = self.side_effect_check(&base) {
+                if let Some((copy, _)) = side_snap {
+                    edit::discard_undo(&mut self.core, &copy);
+                }
+                if !self.roll_back(&done, &before) {
+                    self.after_change();
+                }
+                return Err(e);
+            }
         }
         if let Some((copy, adopted)) = side_snap {
             let checked = match (done.is_empty(), sets_page) {
@@ -780,6 +796,15 @@ impl DocEngine {
         r.ran = lines.ran();
         r.shifts = shifts;
         Ok(r)
+    }
+
+    /// 명령이 안쪽만 열린 원본 문단의 칸을 고치는가.
+    fn edits_inner_cell(&self, cmd: &EditCmd, base: &PreserveBase) -> bool {
+        let at = edit::start_pos(cmd);
+        match self.journal.origin(at.section, at.para, &[]) {
+            Origin::Orig { para, .. } if !at.cell.is_empty() => matches!(base.unit_lock(at.section, para), UnitLock::Inner(_)),
+            _ => false,
+        }
     }
 
     /// 요청 안의 명령 하나: 위치 검사(둘째부터) → 잠김 검사 → (시험 고리) → 실행.
