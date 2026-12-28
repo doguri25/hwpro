@@ -19,6 +19,8 @@ use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TableRef, TextPos};
 use bitgeul_core::testkit::{edit_fixture, short_tables, table_fixture2, EditFixture};
 use rhwp::model::control::{Bookmark, Control};
 use rhwp::model::paragraph::{MarkpenMark, Paragraph, RangeTag};
+use rhwp::model::shape::{TextWrap, VertRelTo};
+use rhwp::model::table::TablePageBreak;
 use rhwp::DocumentCore;
 
 const TAGS: &str = "/RhwpLineSegTags";
@@ -899,6 +901,91 @@ fn undone_cell_text_keeps_what_was_done_before_it() {
                 let all = save(&mut e) == o;
                 if (same, all) != ((true, true), true) {
                     wrong.push(format!("hwpx={hwpx} {place} {name}: (줄, 저장본) 하나 되돌린 뒤 {same:?}, 모두 되돌린 저장본 {all}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 본문 문단 열 개 뒤에 세 쪽에 걸치는 한 칸짜리 뜬 표(문단 10, 칸 문단 90개)가 오는 문서. 줄의 자리는 한/글처럼 쪽마다 처음부터 적는다.
+fn split_table_doc(hwpx: bool) -> Vec<u8> {
+    const HOST: usize = 10;
+    const PER_PAGE: usize = 30;
+    const AFTER: i32 = 32_248; // 표가 끝난 쪽에서 표 뒤 문단이 놓일 자리
+    let mut d = DocumentCore::new_empty();
+    d.create_blank_document_native().expect("빈 문서");
+    d.begin_batch_native().expect("묶음");
+    for k in 0..HOST {
+        d.insert_text_native(0, k, 0, &format!("앞 문단 {k}")).expect("글");
+        d.split_paragraph_native(0, k, 6, None).expect("나누기");
+    }
+    d.create_table_native(0, HOST, 0, 1, 1).expect("표");
+    for k in 0..90 {
+        let text = format!("줄 {k}");
+        d.insert_text_in_cell_by_path(0, HOST, &[(0, 0, k)], 0, &text).expect("칸 글");
+        if k < 89 {
+            d.split_paragraph_in_cell_by_path(0, HOST, &[(0, 0, k)], text.chars().count(), None).expect("칸 나누기");
+        }
+    }
+    d.insert_text_native(0, HOST + 1, 0, "뒤 문단").expect("글");
+    d.end_batch_native().expect("묶음 끝");
+    let Control::Table(t) = &mut d.document_mut().sections[0].paragraphs[HOST].controls[0] else { panic!("표") };
+    t.common.treat_as_char = false;
+    t.common.text_wrap = TextWrap::TopAndBottom;
+    t.common.vert_rel_to = VertRelTo::Para;
+    t.common.flow_with_text = true;
+    t.page_break = TablePageBreak::CellBreak;
+    t.attr = 0;
+    t.raw_ctrl_data.clear();
+    let mut d = DocumentCore::from_bytes(&d.export_hwp_native().expect("내보내기")).expect("다시 열기");
+    let sec = &mut d.document_mut().sections[0];
+    sec.raw_stream = None;
+    sec.paragraphs.iter_mut().flat_map(|p| p.line_segs.iter_mut()).for_each(|l| l.tag &= !(1u32 << 31));
+    sec.paragraphs[HOST + 1].line_segs[0].vertical_pos = AFTER;
+    let Control::Table(t) = &mut sec.paragraphs[HOST].controls[0] else { panic!("표") };
+    let cell = &mut t.cells[0].paragraphs;
+    cell.iter_mut().flat_map(|p| p.line_segs.iter_mut()).for_each(|l| l.tag &= !(1u32 << 31));
+    let from = cell[PER_PAGE].line_segs[0].vertical_pos;
+    cell[PER_PAGE..].iter_mut().flat_map(|p| p.line_segs.iter_mut()).for_each(|l| l.vertical_pos -= from);
+    d.document_mut().extra_streams.retain(|(n, _)| n != TAGS);
+    if hwpx {
+        d.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        drop_stream(d.export_hwp_native().expect("hwp 내보내기"), TAGS)
+    }
+}
+
+/// 쪽을 넘는 표 바로 앞의 본문을 지우면 rhwp가 그 표도 다시 짠다. 그 뒤에 칸의 글을 넣고 되돌리거나 치던 글을 거두면, 화면과 저장본은 지운
+/// 직후와 같다. 지운 것까지 되돌리면 받은 바이트다.
+#[test]
+fn undone_cell_text_keeps_the_table_as_the_deletion_above_left_it() {
+    let draw = |e: &mut DocEngine| (0..e.page_count()).map(|p| e.core_for_test().render_page_svg_native(p).expect("그리기")).collect::<Vec<_>>();
+    let mut wrong = Vec::new();
+    for hwpx in [false, true] {
+        let o = split_table_doc(hwpx);
+        let cut = EditCmd::DeleteRange { from: body(0, 7), to: TextPos { offset: 6, ..body(0, 9) } };
+        for (place, para) in [("칸의 앞", 3), ("칸의 끝", 89)] {
+            for way in ["넣고 되돌리기", "조합하다 말기", "조합을 굳히고 되돌리기"] {
+                let mut e = open(&o, hwpx);
+                e.apply(std::slice::from_ref(&cut), 0).expect("지우기");
+                let (seen, saved) = (draw(&mut e), save(&mut e));
+                assert!(seen.len() > 1, "표가 쪽을 넘는다");
+                let at = TextPos { section: 0, para: 8, offset: 0, cell: vec![CellStep { control: 0, cell: 0, para }] };
+                if way != "넣고 되돌리기" {
+                    ["ㅎ", "하"].iter().for_each(|t| drop(e.compose(&at, t).expect("조합")));
+                }
+                if way == "조합하다 말기" {
+                    e.compose(&at, "").expect("조합 버리기");
+                } else {
+                    insert(&mut e, at, "하", 100_000);
+                    undo(&mut e, 200_000);
+                }
+                let same = (draw(&mut e) == seen, save(&mut e) == saved);
+                undo(&mut e, 300_000);
+                let all = save(&mut e) == o;
+                if (same, all) != ((true, true), true) {
+                    wrong.push(format!("hwpx={hwpx} {place} {way}: (화면, 저장본) {same:?}, 모두 되돌린 저장본 {all}"));
                 }
             }
         }

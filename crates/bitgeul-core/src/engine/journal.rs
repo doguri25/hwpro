@@ -476,6 +476,13 @@ impl JournalSnapshot {
         let from = map.map_or(Some(para), |m| m.get(para as usize).copied().flatten());
         !self.lists.iter().any(|(k, _)| k.section == section && Some(k.para) == from)
     }
+
+    /// 지금 최상위 문단 `para`보다 앞에 있던 원본 문단이 지워지거나 합쳐져 빠졌는가. 새로 생긴 문단뿐이라 견줄 원본이 없으면 빠진 것으로 본다.
+    pub(super) fn lost_before(&self, section: u32, para: u32) -> bool {
+        let Some(map) = self.entries.iter().find(|(s, _)| *s == section).and_then(|(_, m)| m.as_ref()) else { return false };
+        let (before, rest) = map.split_at(map.len().min(para as usize));
+        rest.iter().flatten().next().is_none_or(|from| *from as usize != before.iter().flatten().count())
+    }
 }
 
 #[cfg(test)]
@@ -519,6 +526,24 @@ mod tests {
         // 손대지 않은 칸 목록·구역은 항등.
         assert_eq!(j.origin(0, 2, &[st(0, 1, 5)]), Origin::Orig { para: 1, cell: vec![st(0, 1, 5)] });
         assert_eq!(j.origin(3, 4, &[st(1, 2, 3)]), Origin::Orig { para: 4, cell: vec![st(1, 2, 3)] });
+    }
+
+    #[test]
+    fn a_paragraph_taken_from_before_is_noticed() {
+        let lost = |map: Option<Vec<Option<u32>>>, para| JournalSnapshot { entries: vec![(0, map)], ..Default::default() }.lost_before(0, para);
+        assert!(!lost(None, 5), "손대지 않은 구역");
+        assert!(!JournalSnapshot::default().lost_before(3, 5), "적힌 것이 없는 구역");
+        // 나누어 새로 생긴 것은 빠진 것이 아니다. 표보다 뒤에서 빠진 것도 세지 않는다.
+        assert!(!lost(Some(vec![Some(0), None, Some(1), Some(2)]), 2));
+        assert!(!lost(Some(vec![Some(0), Some(1), Some(5)]), 1));
+        // 앞의 것이 지워지거나 합쳐졌다. 지운 만큼 새로 생겼어도 같다.
+        assert!(lost(Some(vec![Some(0), Some(3), Some(4)]), 1));
+        assert!(lost(Some(vec![Some(1), Some(2)]), 0));
+        assert!(lost(Some(vec![Some(0), None, Some(2)]), 2));
+        // 새로 생긴 문단은 그 뒤의 원본으로 견주고, 그것도 없으면 알 수 없다.
+        assert!(!lost(Some(vec![Some(0), None, Some(1)]), 1));
+        assert!(lost(Some(vec![Some(0), None, Some(2)]), 1));
+        assert!(lost(Some(vec![Some(0), None]), 1));
     }
 
     #[test]
