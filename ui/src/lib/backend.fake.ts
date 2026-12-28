@@ -1517,6 +1517,8 @@ export class FakeBackend implements AppBackend {
   private addMemo(e: Entry, m: EditModel, c: Extract<EditCmd, { kind: 'AddMemo' }>): EditResult {
     const { start, end } = c;
     if (start.para !== end.para || !samePath(start.cell, end.cell) || start.offset >= end.offset || c.text.trim() === '') throw fail('BAD_ARGS');
+    // 핵심부 `memo_make::precheck`: 줄 바꿈·탭이 아닌 제어 글자와 U+FFFC·FFFE·FFFF, 4,000자 초과는 받지 않는다.
+    if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\uFFFC\uFFFE\uFFFF]/.test(c.text) || [...c.text.trim()].length > 4000) throw fail('BAD_ARGS');
     const { noMemo } = this.noMemo(e, m, start, end);
     if (noMemo) throw fail(({ place: 'ZONE_UNSUPPORTED', many: 'BAD_ARGS', locked: 'PART_LOCKED', taken: 'NOT_EDITABLE', format: 'NOT_EDITABLE' } as const)[noMemo]);
     const quote = start.cell.length === 0 ? this.textIn(m, start, end) : '';
