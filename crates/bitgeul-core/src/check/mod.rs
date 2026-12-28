@@ -21,7 +21,7 @@ mod date;
 mod items;
 pub(crate) mod scan;
 
-pub(crate) use date::{boundary as date_boundary, full_end as full_date_end};
+pub(crate) use date::{boundary as date_boundary, full_date};
 mod time;
 
 use std::ops::Range;

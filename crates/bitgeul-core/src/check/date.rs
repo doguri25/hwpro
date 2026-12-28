@@ -135,9 +135,9 @@ fn full(line: &[char], i: usize) -> Option<Seen> {
     (valid(y, m, d) && boundary(line, end)).then_some(Seen { day: Day { y, m, d }, end, words })
 }
 
-/// `i`에서 연도부터 다 적은 날짜의 끝. 기한 찾기(`brief`)가 함께 쓴다.
-pub(crate) fn full_end(line: &[char], i: usize) -> Option<usize> {
-    full(line, i).map(|s| s.end)
+/// `i`에서 연도부터 다 적은 날짜의 (끝, 월, 일, 글자로 적었는가). 기한 찾기(`brief`)가 함께 쓴다.
+pub(crate) fn full_date(line: &[char], i: usize) -> Option<(usize, u32, u32, bool)> {
+    full(line, i).map(|s| (s.end, s.day.m, s.day.d, s.words))
 }
 
 /// 날짜 뒤에 이어지는 범위의 끝(`~ 12. 5.`, `~ 12월 5일`, `~ 5일`). 연도(와 월)는 앞 날짜에서 물려받는다.

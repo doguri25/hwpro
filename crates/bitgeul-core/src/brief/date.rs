@@ -1,6 +1,7 @@
 //! 글에서 날짜를 읽는다(요일 괄호와 시각까지).
 
-use crate::check::{date_boundary, full_date_end, scan};
+use super::words::{DAY_PARTS, WEEK};
+use crate::check::{date_boundary, full_date, scan};
 use scan::{ends, number, skip_spaces, starts, starts_any};
 
 /// 글에서 읽은 날짜 하나. `end`는 요일 괄호와 시각까지 넘은 자리.
@@ -8,8 +9,12 @@ use scan::{ends, number, skip_spaces, starts, starts_any};
 pub(super) struct Date {
     pub(super) start: usize,
     pub(super) end: usize,
-    /// `월·일` 글자로 적었으면 (월, 일). 뒤의 `~5일`이 이어받는다.
-    pub(super) worded: Option<(u32, u32)>,
+    /// (월, 일). 뒤의 `~5일`이 달을 이어받는다.
+    pub(super) md: (u32, u32),
+    /// `월·일` 글자로 적었는가.
+    pub(super) words: bool,
+    /// 요일 없는 `12/5`: 분수와 가를 수 없어 이름표가 있을 때만 날짜로 본다.
+    pub(super) weak: bool,
 }
 
 pub(super) fn gap(c: char) -> bool {
@@ -34,8 +39,13 @@ pub(super) fn apostrophe(c: char) -> bool {
     matches!(c, '\'' | '’' | '‘' | 'ʼ' | '′')
 }
 
+/// 물결표. 줄표와 달리 줄머리에 와도 글머리표가 아니다.
+pub(super) fn wave(c: char) -> bool {
+    matches!(c, '~' | '∼' | '～' | '〜')
+}
+
 pub(super) fn tilde(c: char) -> bool {
-    matches!(c, '~' | '∼' | '～' | '〜' | '-' | '–' | '—')
+    wave(c) || matches!(c, '-' | '–' | '—')
 }
 
 pub(super) fn valid_md(m: u32, d: u32) -> bool {
@@ -48,8 +58,20 @@ pub(super) fn valid_md(m: u32, d: u32) -> bool {
     d >= 1 && d <= max
 }
 
-/// `i`의 `12. 5.`(끝 온점이 있어야 한다)나 `12월 5일`. (끝, 글자로 적었으면 (월, 일))
-pub(super) fn month_day(line: &[char], i: usize) -> Option<(usize, Option<(u32, u32)>)> {
+/// `i`의 `(토)`·`(토요일)`·`(토, …`. 이것이 붙은 `12.5`는 소수가 아니다.
+pub(super) fn weekday_paren(line: &[char], i: usize) -> bool {
+    if !matches!(line.get(i), Some('(' | '（')) || !line.get(i + 1).is_some_and(|c| WEEK.contains(*c)) {
+        return false;
+    }
+    let mut k = i + 2;
+    if starts(line, k, "요일") {
+        k += 2;
+    }
+    matches!(line.get(k), Some(')' | '）' | ',' | '，'))
+}
+
+/// `i`의 `12. 5.`(끝 온점이나 바로 뒤의 요일 괄호가 있어야 한다)나 `12월 5일`.
+pub(super) fn month_day(line: &[char], i: usize) -> Option<Date> {
     let (m, e) = number(line, i, 2)?;
     let words = match line.get(e) {
         Some('.') => false,
@@ -57,18 +79,53 @@ pub(super) fn month_day(line: &[char], i: usize) -> Option<(usize, Option<(u32, 
         _ => return None,
     };
     let (d, e) = number(line, skip_spaces(line, e + 1), 2)?;
-    if line.get(e) != Some(&if words { '일' } else { '.' }) || !valid_md(m, d) {
+    let end = if line.get(e) == Some(&if words { '일' } else { '.' }) {
+        e + 1
+    } else if !words && weekday_paren(line, e) {
+        e
+    } else {
         return None;
-    }
-    let end = e + 1;
-    if !words && line.get(end).is_some_and(char::is_ascii_alphanumeric) {
-        return None;
-    }
-    Some((end, words.then_some((m, d))))
+    };
+    let glued = !words && line.get(end).is_some_and(char::is_ascii_alphanumeric);
+    (valid_md(m, d) && !glued).then_some(Date { start: i, end, md: (m, d), words, weak: false })
 }
 
-/// `i`에서 시작하는 날짜. 연도는 네 자리, `'26.`·`26년` 꼴이거나 없다.
-pub(super) fn date_at(line: &[char], i: usize) -> Option<(usize, Option<(u32, u32)>)> {
+/// `i`의 `12/5`.
+fn slashed(line: &[char], i: usize) -> Option<Date> {
+    let (m, e) = number(line, i, 2)?;
+    if line.get(e) != Some(&'/') {
+        return None;
+    }
+    let (d, end) = number(line, e + 1, 2)?;
+    // `1/2/3`, `12/5.5`
+    let more = match line.get(end) {
+        Some('/') => true,
+        Some('.') => line.get(end + 1).is_some_and(char::is_ascii_digit),
+        c => c.is_some_and(char::is_ascii_alphanumeric),
+    };
+    (valid_md(m, d) && !more).then_some(Date { start: i, end, md: (m, d), words: false, weak: !weekday_paren(line, end) })
+}
+
+/// `i`의 `2026-12-05`. 앞뒤가 숫자나 붙임표면 문서 번호·전화일 수 있다.
+fn hyphened(line: &[char], i: usize) -> Option<Date> {
+    if i > 0 && (line[i - 1] == '-' || line[i - 1].is_ascii_digit()) {
+        return None;
+    }
+    let (y, e) = number(line, i, 4)?;
+    if e - i != 4 || !(1900..2100).contains(&y) || line.get(e) != Some(&'-') {
+        return None;
+    }
+    let (m, e) = number(line, e + 1, 2)?;
+    if line.get(e) != Some(&'-') {
+        return None;
+    }
+    let (d, end) = number(line, e + 1, 2)?;
+    let more = line.get(end).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '-');
+    (valid_md(m, d) && !more).then_some(Date { start: i, end, md: (m, d), words: false, weak: false })
+}
+
+/// `i`에서 시작하는 날짜(요일·시각 앞까지). 연도는 네 자리, `'26.`·`26년` 꼴이거나 없다.
+fn date_at(line: &[char], i: usize) -> Option<Date> {
     let quote = apostrophe(line[i]);
     let at = i + usize::from(quote);
     let (n, e) = number(line, at, 4)?;
@@ -84,17 +141,22 @@ pub(super) fn date_at(line: &[char], i: usize) -> Option<(usize, Option<(u32, u3
     } else if quote {
         return None;
     } else if digits == 4 {
-        return full_date_end(line, at).map(|end| (end, None));
+        let full = full_date(line, at).map(|(end, m, d, words)| Date { start: i, end, md: (m, d), words, weak: false });
+        return full.or_else(|| hyphened(line, at).filter(|d| date_boundary(line, d.end)));
+    } else if let Some(found) = slashed(line, at) {
+        found
     } else {
         let found = month_day(line, at)?;
         // `1. 12. 5.`의 `1. 12.`는 항목 번호일 수 있다.
-        let next = skip_spaces(line, found.0);
-        if found.1.is_none() && number(line, next, 2).is_some_and(|(_, e)| line.get(e) == Some(&'.')) {
+        let next = skip_spaces(line, found.end);
+        if !found.words && number(line, next, 2).is_some_and(|(_, e)| line.get(e) == Some(&'.')) {
             return None;
         }
         found
     };
-    date_boundary(line, found.0).then_some(found)
+    // "12월 5일입니다"
+    let ends = date_boundary(line, found.end) || starts(line, found.end, "입니");
+    ends.then_some(Date { start: i, ..found })
 }
 
 /// 날짜 앞에 올 수 있는 글인가. 문서 번호·버전·소수의 가운데면 아니다.
@@ -147,7 +209,7 @@ pub(super) fn time_at(line: &[char], i: usize) -> Option<usize> {
     }
 }
 
-/// 날짜 뒤의 괄호(요일, 시각)와 시각까지 넘은 자리.
+/// 날짜 뒤의 괄호(요일, 시각)와 괄호 없는 요일·시각·때까지 넘은 자리.
 pub(super) fn extend(line: &[char], mut end: usize) -> usize {
     let open = skip_spaces(line, end);
     if matches!(line.get(open), Some('(' | '（')) {
@@ -155,27 +217,40 @@ pub(super) fn extend(line: &[char], mut end: usize) -> usize {
         if let Some(close) = close {
             let inner = &line[..close];
             let mut k = skip_spaces(inner, open + 1);
-            if inner.get(k).is_some_and(|c| "월화수목금토일".contains(*c)) {
+            let mut noted = false;
+            if inner.get(k).is_some_and(|c| WEEK.contains(*c)) {
                 k += 1;
                 if starts(inner, k, "요일") {
                     k += 2;
                 }
                 k = skip_spaces(inner, k);
                 if matches!(inner.get(k), Some(',' | '·' | 'ㆍ' | '/')) {
+                    // `(금, 기한 엄수)`: 요일 뒤의 말. 수가 있으면 다른 날짜일 수 있다.
+                    noted = inner[k..].iter().all(|c| !c.is_ascii_digit());
                     k = skip_spaces(inner, k + 1);
                 }
             }
             let timed = time_at(inner, k).map_or(k, |t| skip_spaces(inner, t));
-            if timed == close && close > open + 1 {
+            if (timed == close || noted) && close > open + 1 {
                 end = close + 1;
             }
         }
     }
+    // 때를 적는 말은 뒤에 다른 낱말이 붙지 않을 때만 넘는다(`오전회의`는 아니다).
+    let stands = |at: usize| !line.get(at).is_some_and(|c| ('가'..='힣').contains(c)) || starts_any(line, at, &["까지", "부터"]);
     let mut at = skip_spaces(line, end);
+    if line.get(at).is_some_and(|c| WEEK.contains(*c)) && starts(line, at + 1, "요일") && stands(at + 3) {
+        end = at + 3;
+        at = skip_spaces(line, end);
+    }
     if line.get(at) == Some(&',') {
         at = skip_spaces(line, at + 1);
     }
-    time_at(line, at).unwrap_or(end)
+    if let Some(timed) = time_at(line, at) {
+        return timed;
+    }
+    let part = DAY_PARTS.iter().find(|w| starts(line, at, w) && stands(at + w.chars().count()));
+    part.map_or(end, |w| at + w.chars().count())
 }
 
 /// 문단의 날짜를 차례로.
@@ -189,9 +264,9 @@ pub(super) fn dates(line: &[char]) -> Vec<Date> {
             i += 1;
             continue;
         }
-        if let Some((end, worded)) = date_at(line, i).filter(|_| head_ok(line, i)) {
-            let end = extend(line, end);
-            out.push(Date { start: i, end, worded });
+        if let Some(found) = date_at(line, i).filter(|_| head_ok(line, i)) {
+            let end = extend(line, found.end);
+            out.push(Date { end, ..found });
             i = end;
             continue;
         }
