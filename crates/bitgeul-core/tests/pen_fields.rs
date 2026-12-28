@@ -118,8 +118,11 @@ fn ranges(p: &Paragraph) -> Vec<(usize, usize)> {
     p.field_ranges.iter().map(|r| (r.start_char_idx, r.end_char_idx)).collect()
 }
 
-/// 본문 문단마다의 글과 필드 자리, 다른 문단으로 이어진 필드의 끝.
-fn shape(core: &DocumentCore) -> Vec<(String, Vec<(usize, usize)>, Vec<usize>)> {
+/// 문단의 글과 필드 자리, 다른 문단으로 이어진 필드의 끝.
+type Shape = (String, Vec<(usize, usize)>, Vec<usize>);
+
+/// 본문 문단마다의 모습.
+fn shape(core: &DocumentCore) -> Vec<Shape> {
     core.document().sections[0].paragraphs.iter().map(|p| (p.text.clone(), ranges(p), p.orphan_field_ends.iter().map(|e| e.char_idx).collect())).collect()
 }
 
@@ -138,7 +141,7 @@ fn rhwp_alone_still_reads_them_too_far() {
 }
 
 /// `cmds`를 하나씩 하고 저장한 문서의 모습. 저장본도 화면과 같고, 시작 표지가 끝 표지보다 앞이고, 되돌리면 받은 바이트여야 한다.
-fn edited(o: &[u8], cmds: &[EditCmd]) -> Result<Vec<(String, Vec<(usize, usize)>, Vec<usize>)>, String> {
+fn edited(o: &[u8], cmds: &[EditCmd]) -> Result<Vec<Shape>, String> {
     let mut e = open(o);
     for c in cmds {
         if let Err(x) = e.apply(std::slice::from_ref(c), NOW) {
@@ -349,7 +352,7 @@ fn a_paragraph_with_text_after_the_field_is_open() {
         assert!(!e.pos_locked_for_test(&at(0, 1)).expect("잠금"), "{kind:?}");
         if kind == Kind::Link {
             for i in 0..(HEAD.chars().count() + REST.chars().count()) as u32 {
-                let r = e.select(&at(0, i), &at(0, i + 1)).expect("선택").rects[0].clone();
+                let r = e.select(&at(0, i), &at(0, i + 1)).expect("선택").rects[0];
                 let got = e.link_at(r.page, r.x + r.width / 2.0, r.y + r.height / 2.0).expect("링크");
                 assert_eq!(got.is_some(), (FROM..TO).contains(&i), "글자 {i}: {got:?}");
             }

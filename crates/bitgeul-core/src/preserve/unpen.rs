@@ -289,8 +289,7 @@ mod tests {
         let master = || vec![MasterPage { paragraphs: list(), ..Default::default() }];
         let mut section = Section::default();
         section.section_def.master_pages = master();
-        let mut own = rhwp::model::document::SectionDef::default();
-        own.master_pages = master();
+        let own = rhwp::model::document::SectionDef { master_pages: master(), ..Default::default() };
         section.paragraphs = vec![
             far(),
             host(Control::Table(Box::new(Table { caption: captioned(), cells: vec![Cell { paragraphs: list(), ..Default::default() }], ..Default::default() }))),

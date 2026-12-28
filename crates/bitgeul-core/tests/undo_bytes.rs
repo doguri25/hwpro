@@ -743,7 +743,7 @@ fn cell_lines(e: &DocEngine) -> Vec<String> {
             for c in &p.controls {
                 let Control::Table(t) = c else { continue };
                 for cell in &t.cells {
-                    out.extend(cell.paragraphs.iter().map(|p| frame(p)));
+                    out.extend(cell.paragraphs.iter().map(frame));
                     walk(&cell.paragraphs, out);
                 }
             }
