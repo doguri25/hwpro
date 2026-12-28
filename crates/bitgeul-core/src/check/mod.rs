@@ -19,7 +19,9 @@
 mod closing;
 mod date;
 mod items;
-mod scan;
+pub(crate) mod scan;
+
+pub(crate) use date::{boundary as date_boundary, full_end as full_date_end};
 mod time;
 
 use std::ops::Range;
