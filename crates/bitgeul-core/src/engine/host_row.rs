@@ -204,7 +204,8 @@ pub(super) struct Grown {
     last: u32,
 }
 
-/// 늘인 표의 열쇠: (구역, 원본 문단, 문단의 개체 수, 개체 번호). 문단에 개체가 끼면 번호가 밀리므로 수까지 본다.
+/// 늘인 표의 열쇠: (구역, 원본 문단, 그 문단에 글자처럼 놓인 표의 수, 그 가운데 몇째). 개체 번호로 적으면 같은 문단에 메모나 각주를 달 때 밀려,
+/// 늘인 표의 처음 높이를 잊는다. 표가 늘거나 줄면 차례를 믿을 수 없으므로 수까지 본다.
 pub(super) type GrownKey = (u32, u32, usize, usize);
 
 /// 편집 지도에서 표의 높이에 관한 것. 명령 하나를 하는 가운데에는 보지 않는다.
@@ -213,7 +214,7 @@ struct Ledger<'a>(Option<&'a mut EditJournal>);
 impl Ledger<'_> {
     fn key(&self, row: &HostRow, control: usize) -> Option<GrownKey> {
         match self.0.as_ref()?.origin(row.section, row.para, &[]) {
-            Origin::Orig { para, .. } => Some((row.section, para, row.controls, control)),
+            Origin::Orig { para, .. } => Some((row.section, para, row.tables.len(), row.tables.iter().position(|t| t.control == control)?)),
             _ => None,
         }
     }
