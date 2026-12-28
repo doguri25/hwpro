@@ -532,6 +532,37 @@ fn twin_guides_on_aligned_lines_take_the_press_to_their_own_lines() {
     }
 }
 
+/// 지운 뒷줄은 아래 문단의 보이는 안내문 위를 지나기도 한다. 보이는 안내문을 누르면 그 틀로 가고 커서도 그 줄에 선다.
+#[test]
+fn a_shown_guide_under_a_dropped_line_takes_the_press() {
+    // 두 줄로 접히면 뒷줄이 아래 줄의 위쪽만, 세 줄이면 아래쪽까지 덮는다.
+    for times in [5, 7] {
+        let long = "사업의 이름과 목적과 기간을 모두 적고 ".repeat(times).trim().to_string();
+        let mut doc = line("사업명: ", &[(5, &long)]);
+        let end = doc.document().sections[0].paragraphs[4].text.chars().count();
+        doc.split_paragraph_native(0, 4, end, None).expect("문단");
+        let guide = "날짜를 적으세요";
+        // 좁은 글자만 두어야 rhwp가 어림한 틀 자리가 이름표에 닿지 않는다.
+        doc.insert_text_native(0, 5, 0, &format!("(1){}(2)", " ".repeat(40))).expect("글");
+        put_slot(&mut doc, &body(5, 3), guide, guide);
+        let [mut e, _] = both(doc);
+        let svg = e.render_svg(0).expect("화면");
+        assert!(marks(&svg).contains(&("0/4/5".into(), long.clone(), false)), "{times}: 뒷줄을 지웠다");
+        let line = letter(&mut e, 5, 0).1;
+        for (c, x, y) in &guide_letters(&mut e, &[guide], &[0])[0] {
+            for up in [1.0, 4.5, 9.0] {
+                let hit = e.hit(0, x + 4.0, y - up).expect("누르기").expect("자리");
+                assert_eq!(hit.pos, body(5, 3), "{times} {c} {up}");
+                let rect = hit.rect.expect("커서");
+                assert!((rect.y..rect.y + rect.height).contains(&line), "{times} {c} {up}: {rect:?} {line}");
+            }
+        }
+        // 뒤의 글은 지금처럼 그 글자로 간다.
+        let (x, y, _) = letter(&mut e, 5, 43);
+        assert_eq!(e.hit(0, x + 1.0, y).expect("누르기").expect("자리").pos, body(5, 43));
+    }
+}
+
 /// 글상자 안의 안내문도 그렇다.
 #[test]
 fn a_guide_in_a_box_takes_the_press_to_its_own_slot() {

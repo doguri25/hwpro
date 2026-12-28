@@ -106,11 +106,14 @@ pub(super) fn under(core: &DocumentCore, page: u32, x: f64, y: f64) -> Option<Un
     let cuts = cuts(&slots, &text);
     let lines = slots.iter().zip(cuts).flat_map(|(s, first)| s.pieces.iter().enumerate().map(move |(i, p)| (s, p, first.is_some_and(|n| i >= n))));
     let here: Vec<_> = lines.filter(|(_, p, _)| on(&p.bounds())).collect();
-    if here.iter().any(|(.., cut)| *cut) {
-        return Some(Under::Hidden);
+    // 지운 뒷줄은 보이는 안내문 위를 지나기도 한다. 보이는 것을 먼저 본다.
+    let left = || here.iter().filter(|(.., cut)| !cut);
+    let dropped = left().count() < here.len();
+    let found = left().find(|(_, p, _)| p.ink.iter().any(on)).or_else(|| left().next().filter(|_| !(dropped && on_text)));
+    match found {
+        Some((slot, piece, _)) => Some(Under::Slot(slot.at.clone(), (piece.bounds().x, piece.bounds().y))),
+        None => dropped.then_some(Under::Hidden),
     }
-    let (slot, piece, _) = here.iter().find(|(_, p, _)| p.ink.iter().any(on)).or(here.first())?;
-    Some(Under::Slot(slot.at.clone(), (piece.bounds().x, piece.bounds().y)))
 }
 
 fn read(tree: &PageLayerTree) -> Seen<'_> {
