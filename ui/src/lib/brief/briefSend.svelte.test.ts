@@ -40,12 +40,12 @@ const ASKS: BriefAsk[] = [
 
 beforeEach(() => localStorage.clear());
 
-async function open({ paras = PARAS, outside = 0, viewOnly = false, delay = {} as { edit?: number } } = {}) {
+async function open({ paras = PARAS, dues = [DUE], asks = ASKS, outside = 0, viewOnly = false, delay = {} as { edit?: number } } = {}) {
   const s = await setup({ edit: 2, ask: 1, ...delay });
   const { docId } = s.fake.addEditable('다.hwp', paras);
   if (viewOnly) (s.fake as unknown as { model(id: string): { viewOnly?: string } }).model(docId).viewOnly = 'NOT_PRESERVABLE';
-  s.fake.setDues(docId, [DUE], outside);
-  s.fake.setBrief(docId, { asks: ASKS });
+  s.fake.setDues(docId, dues, outside);
+  s.fake.setBrief(docId, { asks });
   s.fake.emitDocsAdded([await s.fake.docStatus(docId)]);
   await s.calm();
   const sent = () => s.fake.briefSent.map((r) => r.parts.map((p) => p.text));
@@ -371,5 +371,58 @@ describe('기다리기와 받은 답', () => {
     s.fake.aiBrief = Object.getPrototypeOf(s.fake).aiBrief;
     await s.look();
     expect([sendCard(), s.notice(), s.sent().length]).toEqual([null, AI_ERROR_TEXT.AI_OFF, 1]);
+  });
+});
+
+describe('답을 받은 뒤 문서를 고치면', () => {
+  /** `para`째 문단에 적힌 날짜 `text`. 둘째 줄은 그 문단이다. */
+  const dueIn = (paras: string[], para: number, text = '12. 5.'): DocDue => {
+    const i = paras[para].indexOf(text);
+    return { start: at(para, i), end: at(para, i + text.length), text, label: paras[para], span: false, sure: true };
+  };
+  const quoteIn = (paras: string[], para: number, text = paras[para]) => {
+    const i = paras[para].indexOf(text);
+    return { start: at(para, i), end: at(para, i + text.length), text };
+  };
+  const rows = () => [...card()!.querySelectorAll('[role="option"]:not(.ai)')].map((e) => e.textContent!.replace(/\s+/g, ' ').trim());
+  type App = Awaited<ReturnType<typeof open>>;
+  /** 답을 받고 카드를 닫는다. */
+  async function received(s: App) {
+    await s.look();
+    pass();
+    await s.press();
+    key(list(), 'Escape');
+    await s.calm();
+  }
+  /** 문단 하나를 지운다(글만이면 빈 문단이 남는다). */
+  async function drop(s: App, para: number, whole = true) {
+    s.pressBody(para);
+    await s.calm();
+    key(s.ta(), 'Home');
+    key(s.ta(), whole ? 'ArrowDown' : 'End', { shiftKey: true });
+    if (whole) key(s.ta(), 'Home', { shiftKey: true });
+    await s.calm();
+    key(s.ta(), 'Delete');
+    await s.calm();
+  }
+
+  test('지운 기한의 할 일과 낼 곳은 같은 날짜의 다른 기한에 붙지 않고, 문서가 바뀌기 전의 기한이라고 적힌다', async () => {
+    const P = ['1. 실적 자료를 12. 5.까지 제출', '2. 참가비를 12. 5.까지 납부', '끝'];
+    const dues = [dueIn(P, 0), dueIn(P, 1)];
+    const s = await open({
+      paras: P,
+      dues,
+      asks: [
+        { what: '실적 자료 내기', due: dues[0], quote: quoteIn(P, 0), where: quoteIn(P, 0, '실적'), ruled: true, grounded: true },
+        { what: '참가비 내기', due: dues[1], quote: quoteIn(P, 1), ruled: true, grounded: true },
+      ],
+    });
+    await received(s);
+    await drop(s, 0);
+    expect(s.text()).toEqual(P.slice(1));
+    s.fake.setDues(s.docId, [dueIn(s.text(), 0)]);
+    await s.command('/공문');
+    expect(rows()).toEqual([`12. 5. ${P[1]} 할 일 참가비 내기`, `12. 5. ${BRIEF_TEXT.before} ${P[0]} 할 일 실적 자료 내기 낼 곳 실적`]);
+    expect(card()!.querySelector('#brief-ai')!.textContent).toContain(BRIEF_TEXT.changed);
   });
 });

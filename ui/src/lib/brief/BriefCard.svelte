@@ -123,7 +123,7 @@
       <strong>{r.ask.what}</strong>
       <p class="text">{BRIEF_TEXT.ungrounded}</p>
     {:else if r.ask.due}
-      {@render due(r.ask.due, r.ask.due.label || r.ask.quote?.text, [r.ask], r.ask.ruled ? '' : BRIEF_TEXT.picked)}
+      {@render due(r.ask.due, r.ask.due.label || r.ask.quote?.text, [r.ask], !r.ask.ruled ? BRIEF_TEXT.picked : session.changed ? BRIEF_TEXT.before : '')}
     {:else}
       <strong>{r.ask.what}</strong>
       <p class="text">{r.ask.quote?.text}</p>

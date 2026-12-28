@@ -349,6 +349,21 @@ describe('기한 카드', () => {
     expect(text(t.section()!.querySelector('#brief-ai'))).toContain(BRIEF_TEXT.changed);
   });
 
+  test('고친 뒤 제 기한을 잃은 할 일에는 문서가 바뀌기 전의 기한이라고 적는다', async () => {
+    const t = await card();
+    const line = (what: string) => [...t.section()!.querySelectorAll('[role="option"]')].map((e) => e.textContent!.replace(/\s+/g, ' ').trim()).find((l) => l.includes(what));
+    t.session.answered(t.docId, answer([ask('자료 내기', { due: DUES[0], ruled: true, where: quote('공문으로', 1) })], { others: [DUES[1]] }));
+    flushSync();
+    expect(line('자료 내기')).toBe('12. 5. 12. 5.까지 제출 할 일 자료 내기 낼 곳 공문으로');
+    t.backend.setDues(t.docId, [due('12. 8.', 0, '12. 8.까지 제출'), DUES[1]]);
+    vi.useFakeTimers();
+    t.session.docChanged(t.docId, (await t.backend.docEdit(t.docId, [{ kind: 'InsertText', at: at(0, 0), text: '새' }])).revision);
+    await vi.advanceTimersByTimeAsync(700);
+    flushSync();
+    expect(line('자료 내기')).toBe(`12. 5. ${BRIEF_TEXT.before} 12. 5.까지 제출 할 일 자료 내기 낼 곳 공문으로`);
+    expect(line('12. 8.')).toBe('12. 8. 12. 8.까지 제출');
+  });
+
   test('할 일도 기한도 없으면 그렇게 말한다', async () => {
     const t = await card([]);
     expect(t.section()!.querySelector('h2')!.textContent).toBe('기한은 찾지 못했습니다');
@@ -451,6 +466,47 @@ describe('줄 짓기', () => {
     expect(matchDue(twice, due('12. 6.', 1, '나'))).toBe(-1);
     // 칸이 다르면 멀다.
     expect(apart(at(3, 0), { ...at(3, 0), cell: [{ control: 0, cell: 1, para: 0 }] } as TextPos)).toBeGreaterThan(apart(at(3, 0), at(300, 0)));
+  });
+
+  describe('답을 받은 뒤 문서가 바뀌면', () => {
+    const A = due('12. 5.', 0, '1. 실적 자료를 12. 5.까지 제출');
+    const B = due('12. 5.', 1, '2. 참가비를 12. 5.까지 납부');
+    const at2 = (d: DocDue, para: number, label = d.label): DocDue => ({ ...due(d.text, para, label, d.span, d.sure) });
+    /** `was`의 기한들이 지금 목록 `now`의 몇째에 붙는가. */
+    const pairs = (now: DocDue[], was: DocDue[]) => was.map((d) => matchDue(now, d, was));
+
+    test('날짜를 고치거나 문단을 지운 기한의 할 일은 같은 날짜의 다른 기한에 붙지 않는다', () => {
+      expect(pairs([due('12. 8.', 0, '1. 실적 자료를 12. 8.까지 제출'), B], [A, B])).toEqual([-1, 1]);
+      expect(pairs([at2(B, 0)], [A, B])).toEqual([-1, 0]);
+      // 남은 문단의 글까지 고쳤으면 누구의 것인지 모른다.
+      expect(pairs([at2(B, 0, '2. 참가비를 꼭 12. 5.까지 납부')], [A, B])).toEqual([-1, -1]);
+      // 기한이던 날짜가 살펴볼 날짜가 되었으면 같은 줄이 아니다.
+      expect(pairs([look('12. 5.', 0)], [A])).toEqual([-1]);
+    });
+
+    test('같은 문단의 다른 글만 고쳤으면 제 기한에 남는다', () => {
+      expect(pairs([at2(A, 0, `○${A.label}`), B], [A, B])).toEqual([0, 1]);
+      expect(pairs([at2(A, 2, `○${A.label}`), at2(B, 3, `○${B.label}`)], [A, B])).toEqual([0, 1]);
+    });
+
+    test('둘째 줄까지 같은 기한이 여럿이면 문서 차례대로 짝짓고, 수가 달라졌으면 제자리에 남은 것만 붙는다', () => {
+      const form = (para: number) => due('12. 5.', para, '제출기한: 12. 5.');
+      expect(pairs([form(3), form(5)], [form(1), form(3)])).toEqual([0, 1]);
+      // AI가 준 차례는 문서 차례가 아니다.
+      expect(pairs([form(3), form(5)], [form(3), form(1)])).toEqual([1, 0]);
+      expect(pairs([form(1)], [form(1), form(3)])).toEqual([0, -1]);
+      expect(pairs([form(2)], [form(1), form(3)])).toEqual([-1, -1]);
+      const cell = (para: number): DocDue => ({ ...form(4), start: { ...at(4, 0), cell: [{ control: 0, cell: para, para: 0 }] } });
+      expect(pairs([cell(2), cell(5)], [cell(5), cell(2)])).toEqual([1, 0]);
+    });
+
+    test('붙을 줄이 없어진 할 일은 제 줄로 떨어지고, 할 일이 둘이던 기한도 그대로 짝짓는다', () => {
+      const brief = answer([ask('실적 자료 내기', { due: A, ruled: true }), ask('참가비 내기', { due: B, ruled: true }), ask('영수증 내기', { due: B, ruled: true })]);
+      expect(rows([at2(B, 0)], brief)).toEqual([['12. 5.', ['참가비 내기', '영수증 내기'], false], ['실적 자료 내기'], 'ai']);
+      expect(rows([A, B], brief)).toEqual([['12. 5.', ['실적 자료 내기'], false], ['12. 5.', ['참가비 내기', '영수증 내기'], false], 'ai']);
+      // AI가 할 일을 붙이지 않은 기한(`others`)의 줄도 남의 할 일을 받지 않는다.
+      expect(rows([at2(B, 0)], answer([ask('실적 자료 내기', { due: A, ruled: true })], { others: [B] }))).toEqual([['12. 5.', [], true], ['실적 자료 내기'], 'ai']);
+    });
   });
 });
 
