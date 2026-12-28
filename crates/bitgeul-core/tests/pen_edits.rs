@@ -26,6 +26,8 @@ enum Step {
     /// 문단 0의 자리부터 문단 1의 자리까지 지운다.
     CutAcross(usize, usize),
     Type(usize, &'static str),
+    /// 자리, 바꿀 말, 옛 글.
+    Swap(usize, usize, &'static str, &'static str),
     Join,
 }
 
@@ -39,6 +41,7 @@ impl Step {
             Cut(a, b) => EditCmd::DeleteRange { from: place.at(0, a), to: place.at(0, b) },
             CutAcross(a, b) => EditCmd::DeleteRange { from: place.at(0, a), to: place.at(1, b) },
             Type(a, text) => EditCmd::InsertText { at: place.at(0, a), text: text.into() },
+            Swap(a, b, text, was) => EditCmd::ReplaceRange { start: place.at(0, a), end: place.at(0, b), text: text.into(), expect: was.into() },
             Join => EditCmd::JoinWithPrevious { at: place.at(1, 0) },
         }
     }
@@ -52,7 +55,14 @@ fn check(cases: &[Case]) {
             let paras: Vec<&str> = c.paras.split('|').chain(["딴 문단"]).collect();
             let want: Vec<&str> = c.want.split('|').chain(["딴 문단"]).collect();
             let name = format!("{} {:?}", c.paras, c.cmds);
-            bad.extend(Trial { name: &name, bytes: &build(place, true, &paras), place, hwpx: true, want: &want }.run(steps(c.cmds.iter().map(|s| s.cmd(place)).collect())));
+            let (bytes, cmds) = (build(place, true, &paras), c.cmds.iter().map(|s| s.cmd(place)).collect::<Vec<_>>());
+            let one = Trial { name: &name, bytes: &bytes, place, hwpx: true, want: &want };
+            // 덮어쓰기는 한 요청으로 온다.
+            if matches!(c.cmds[..], [Cut(..) | CutAcross(..), Type(..)]) {
+                bad.extend(one.run(|e| e.apply(&cmds, NOW).map(drop).map_err(|x| format!("{x:?}"))));
+            } else {
+                bad.extend(one.run(steps(cmds)));
+            }
         }
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
@@ -170,4 +180,84 @@ fn a_paragraph_that_does_not_add_up_stays_locked() {
         assert_eq!(written(&o, place)[0], "가{S안{M내}말}나①다②{L라마}바");
         assert!(DocEngine::open(&o).expect("열기").pos_locked_for_test(&place.at(0, 0)).expect("잠금"), "{place:?}");
     }
+}
+
+/// `para`에서 글자 `[a, b)`를 뺀 모습. 표지는 모두 제자리에 남고, 글이 모두 없어진 메모만 함께 없어진다.
+fn without(para: &str, a: usize, b: usize) -> String {
+    let mut out: Vec<char> = Vec::new();
+    // 열린 필드마다 (시작한 곳, 메모인가, 글이 있었나, 글이 남았나)
+    let mut open: Vec<(usize, bool, bool)> = Vec::new();
+    let (mut at, mut chars) = (0, para.chars());
+    while let Some(c) = chars.next() {
+        match c {
+            '{' => {
+                let kind = chars.next().expect("종류");
+                open.push((out.len(), kind == 'M', false));
+                out.extend(['{', kind]);
+            }
+            '}' => {
+                let (from, memo, left) = open.pop().expect("짝");
+                if memo && !left {
+                    out.drain(from..from + 2);
+                } else {
+                    out.push('}');
+                }
+                if let Some(outer) = open.last_mut() {
+                    outer.2 |= left;
+                }
+            }
+            '①' | '②' | '③' | '¹' | '▦' => out.push(c),
+            _ => {
+                if !(a..b).contains(&at) {
+                    out.push(c);
+                    if let Some(inner) = open.last_mut() {
+                        inner.2 = true;
+                    }
+                }
+                at += 1;
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// 지운 글 사이에 필드의 표지가 있어도 형광펜은 그 표지들의 제 쪽에 남는다. 문단의 모든 범위를 지워 본다.
+#[test]
+fn deleting_across_marks_keeps_the_pens_in_place() {
+    for para in ["가{M값임}나①다②라¹마", "①가{M값임}②나¹다", "가{S값임}나①다②{L라}바", "나①다{M라}마②바{L사}아"] {
+        // 필드가 든 문단에서 각주에 닿는 지우기는 rhwp가 받지 않는다. 각주 앞까지만 지운다.
+        let front = para.split('¹').next().unwrap_or(para);
+        let n = front.chars().filter(|c| ('가'..='힣').contains(c)).count();
+        let cuts: Vec<(usize, usize, String)> = (0..n).flat_map(|a| (a + 1..=n).map(move |b| (a, b, without(para, a, b)))).collect();
+        check(&cuts.iter().map(|(a, b, want)| Case { paras: para, cmds: vec![Cut(*a, *b)], want }).collect::<Vec<_>>());
+    }
+}
+
+/// 여덟 글자가 넘는 글, 여러 문단에 걸친 지우기, 덮어쓰기.
+#[test]
+fn long_and_spanning_deletions_do_too() {
+    check(&[
+        Case { paras: "가{S값임}나①다②라마바사아자차카타{L파}하", cmds: vec![Cut(2, 13)], want: "가{S값}①②타{L파}하" },
+        Case { paras: "가{S값임}나①다라마바사아자차카타②파{L하}거", cmds: vec![Cut(2, 13)], want: "가{S값}①타②파{L하}거" },
+        Case { paras: "가나|{M값임}①다②라¹마", cmds: vec![CutAcross(1, 3)], want: "가①②라¹마" },
+        Case { paras: "가나|{L값임}①다라②마¹바", cmds: vec![CutAcross(1, 3)], want: "가{L}①라②마¹바" },
+        Case { paras: "가{S나다}라①마②바|사{L아}자", cmds: vec![CutAcross(2, 1)], want: "가{S나}①②{L아}자" },
+        Case { paras: "가{M값임}나①다②라¹마", cmds: vec![Cut(1, 5), Type(1, "새글")], want: "가새글①②라¹마" },
+        Case { paras: "가{S값임}나①다②{L라}바", cmds: vec![Cut(1, 5), Type(1, "새글")], want: "가{S새글}①②{L라}바" },
+        Case { paras: "가{S값임}나①다②{L라}바", cmds: vec![Cut(2, 5), Type(2, "새글")], want: "가{S값새글}①②{L라}바" },
+        Case { paras: "가{M값임}나①다②라¹마", cmds: vec![Swap(1, 5, "새글", "값임나다")], want: "가{M새글}①②라¹마" },
+        Case { paras: "가{S값임}나①다②{L라}바", cmds: vec![Swap(2, 5, "새글", "임나다")], want: "가{S값새글}①②{L라}바" },
+        Case { paras: "가{S값임}나①다라②마{L라}바", cmds: vec![Swap(2, 5, "새글", "임나다")], want: "가{S값새글}①라②마{L라}바" },
+    ]);
+}
+
+/// 형광펜이 맞붙은 틀에 이어 친다.
+#[test]
+fn typing_at_the_end_of_a_slot_beside_a_pen() {
+    check(&[
+        Case { paras: "가{S값}①나②{L라}바", cmds: vec![Type(2, "새"), Type(3, "글")], want: "가{S값새글}①나②{L라}바" },
+        Case { paras: "가①{S값}②나{L라}바", cmds: vec![Type(2, "새글")], want: "가①{S값새글}②나{L라}바" },
+        Case { paras: "가{S값}①②나{L라}바", cmds: vec![Type(2, "새"), Type(3, "글")], want: "가{S값새글}①②나{L라}바" },
+        Case { paras: "가{B안내}①나②{L라}바", cmds: vec![Type(1, "새"), Type(2, "글")], want: "가{S새글}①나②{L라}바" },
+    ]);
 }

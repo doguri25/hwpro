@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{far_ends, left_marks, look, note_make, slot, swap};
+use super::{far_ends, left_marks, look, note_make, pens, slot, swap};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -178,15 +178,17 @@ pub(crate) fn exec(
             touch(core, journal, from)?;
             let deleted = match &plan {
                 None => look::past_line_breaks(core, from, to, |core| {
-                    core.delete_range_in_cell_by_path(
-                        from.section as usize,
-                        from.para as usize,
-                        &path_of(from),
-                        fp as usize,
-                        from.offset as usize,
-                        tp as usize,
-                        to.offset as usize,
-                    )
+                    pens::along(core, from, to, |core| {
+                        core.delete_range_in_cell_by_path(
+                            from.section as usize,
+                            from.para as usize,
+                            &path_of(from),
+                            fp as usize,
+                            from.offset as usize,
+                            tp as usize,
+                            to.offset as usize,
+                        )
+                    })
                 })
                 .map(drop)
                 .map_err(|e| (rhwp_err("칸 지우기")(e), false)),
@@ -422,13 +424,10 @@ fn delete_protected(
         changed = true;
     }
     if plan.end > from.offset {
-        core.delete_text_in_cell_by_path(
-            s,
-            parent,
-            &path_of(from),
-            from.offset as usize,
-            (plan.end - from.offset) as usize,
-        )
+        let end = TextPos { offset: plan.end, ..from.clone() };
+        pens::along(core, from, &end, |core| {
+            core.delete_text_in_cell_by_path(s, parent, &path_of(from), from.offset as usize, (plan.end - from.offset) as usize)
+        })
         .map_err(|e| (rhwp_err("칸 지우기: 글")(e), changed))?;
     }
     Ok(())

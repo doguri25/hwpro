@@ -27,6 +27,7 @@ use super::look::{keeping_space_marks, look_to_split, look_to_type, looks_of, ne
 use super::marks;
 use super::memo_make;
 use super::note_make;
+use super::pens;
 use super::picture;
 use super::seam;
 use super::swap;
@@ -561,8 +562,8 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
             let undo = if journal.holds(from) { Undo::Held } else { capture_delete(core, from, to)? };
             touch(core, journal, from.section)?;
             let deleted = match &plan {
-                None => core
-                    .delete_range_native(
+                None => pens::along(core, from, to, |core| {
+                    core.delete_range_native(
                         s(from),
                         from.para as usize,
                         from.offset as usize,
@@ -570,6 +571,7 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
                         to.offset as usize,
                         None,
                     )
+                })
                     .map(drop)
                     .map_err(|e| (rhwp_err("지우기")(e), false)),
                 Some(plan) => delete_protected(core, from, to, plan),
@@ -941,7 +943,9 @@ fn delete_protected(
         changed = true;
     }
     if plan.end > from.offset {
-        erase::delete(core, from, plan.end - from.offset, Spread::Refuse).map_err(|e| (rhwp_err("지우기: 글")(e), changed))?;
+        let end = TextPos { offset: plan.end, ..from.clone() };
+        pens::along(core, from, &end, |core| erase::delete(core, from, plan.end - from.offset, Spread::Refuse))
+            .map_err(|e| (rhwp_err("지우기: 글")(e), changed))?;
     }
     Ok(())
 }

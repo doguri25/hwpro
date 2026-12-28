@@ -186,6 +186,15 @@ pub(super) fn steady(was: &Paragraph, now: &Paragraph, a: usize, n: usize) -> bo
     old.len() == new.len() && moved && (!known || (Gap::of(now, a).is_some() && Gap::of(now, a + n).is_some()))
 }
 
+/// 필드의 시작 표지와 끝 표지가 놓인 칸.
+pub(super) fn raw_of(p: &Paragraph, r: &FieldRange) -> Option<[u32; 2]> {
+    let one = |at: usize, mark: Mark| {
+        let gap = Gap::of(p, at)?;
+        Some(gap.raw + MARK * gap.marks.iter().position(|m| *m == mark)? as u32)
+    };
+    Some([one(r.start_char_idx, Mark::Control(r.control_idx))?, one(r.end_char_idx, Mark::End(r.control_idx))?])
+}
+
 /// 각주 `after`의 번호 바로 뒤, 누름틀의 밖. 필드가 없는 자리거나 밖이 없으면(값 가운데의 번호) `None`이다.
 pub(super) fn outside(core: &DocumentCore, at: &TextPos, after: u32) -> Option<Seam> {
     let gap = Gap::of(para(core, at)?, at.offset as usize)?;
