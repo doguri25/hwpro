@@ -2521,7 +2521,7 @@ impl DocManager {
 
     /// 짜 둔 공문 한 벌을 그대로 보내고 할 일과 근거를 받는다(`ai_brief`). 기다리는 동안 문서를 고쳐도 되고, 답의 자리는 읽은 때(`revision`)의
     /// 것이다. 짠 뒤 문서가 바뀌었거나, 이미 보냈거나, 버린 것이면 아무것도 보내지 않고 `AiStale`. 이 문서의 AI를 껐으면 그 까닭, 앞서 보낸
-    /// 것이 아직 돌고 있으면 `AiBusy`, 그만뒀으면 `AiCancelled`.
+    /// 것이 아직 돌고 있으면 `AiBusy`(짜 둔 것은 그대로 남아 다시 보낼 수 있다), 그만뒀으면 `AiCancelled`.
     pub fn ai_brief(&self, id: &str, prep: &str, provider: Arc<dyn crate::ai::AiProvider>) -> Result<crate::ai::DocBrief, ErrorCode> {
         let h = self.handle(id, None)?;
         let stop = {
@@ -2533,11 +2533,13 @@ impl DocManager {
         }
         // 번호표는 문서에 묻기 앞에서 뗀다: 큰 문서의 작업 줄을 기다리는 동안 그만둬도 보내지 않는다.
         let ticket = self.brief.ticket();
+        // 자리를 먼저 잡는다. 도는 것이 있어 보내지 못한 것을 보낸 것으로 치지 않는다.
+        let busy = self.brief.claim()?;
         let Some(KeptPrep { revision, ready: Kept::Brief(digest, outside), .. }) = self.ai.take(id, prep, true) else {
             return Err(ErrorCode::AiStale);
         };
         self.call(id, None, |reply| Job::AiFresh { revision, reply })?;
-        let found = self.brief.run(ticket, move || match stop() {
+        let found = self.brief.run_in(busy, ticket, move || match stop() {
             // 문서에 묻는 동안 껐다.
             Some(code) => Err(code),
             None => provider.digest(&digest),

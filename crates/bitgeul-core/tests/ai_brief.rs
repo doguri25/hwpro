@@ -410,6 +410,7 @@ fn waiting_blocks_nothing_and_cancel_returns_at_once() {
         // 그만둔 요청의 스레드가 아직 돌면 새 정리는 받지 않는다. 끝나면 다시 받는다.
         let prep = e.prepare(id).unwrap();
         assert_eq!(e.send(id, &prep), Err(ErrorCode::AiBusy));
+        assert_eq!(e.send(id, &prep), Err(ErrorCode::AiBusy), "보내지 못한 것은 버리지 않는다");
         go.send(()).unwrap();
         let end = Instant::now() + SETTLE;
         while gate.inner.digest_calls() < 2 {
@@ -418,14 +419,17 @@ fn waiting_blocks_nothing_and_cancel_returns_at_once() {
         }
         std::thread::sleep(Duration::from_millis(50));
 
-        // 고치기를 그만둬도 정리는 남는다.
-        let prep = e.prepare(id).unwrap();
+        // 도는 것이 있어 보내지 못한 것은 다시 짜지 않고 보낸다. 고치기를 그만둬도 정리는 남는다.
+        let again = prep.clone();
         let waiting = s.spawn(move || e.send(id, &prep));
         enters("brief");
         e.call("ai_cancel", json!({})).unwrap();
         e.call("ai_cancel", json!({ "target": "summary" })).unwrap();
         go.send(()).unwrap();
         waiting.join().unwrap().unwrap();
+        // 그래도 한 번만 나간다.
+        assert_eq!(e.send(id, &again), Err(ErrorCode::AiStale));
+        assert_eq!(gate.inner.digest_calls(), 3);
     });
 }
 

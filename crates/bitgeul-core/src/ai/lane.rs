@@ -33,8 +33,8 @@ impl<T> Default for Lane<T> {
 #[derive(Debug, Clone, Copy)]
 pub struct Ticket(u64);
 
-/// 도는 중 표식. 버릴 때(스레드를 띄우지 못했을 때도) 푼다.
-struct Busy(Arc<AtomicBool>);
+/// 도는 중 표식([`Lane::claim`]). 버릴 때(스레드를 띄우지 못했을 때도) 푼다.
+pub struct Busy(Arc<AtomicBool>);
 
 impl Drop for Busy {
     fn drop(&mut self) {
@@ -63,15 +63,24 @@ impl<T: Send + 'static> Lane<T> {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 자리를 잡는다. 앞 요청의 스레드가 아직 돌면 `AI_BUSY`. 한 번만 쓰는 것을 꺼내기 앞에서 잡아 두면, 보내지 못할 때 그것을 버리지 않는다.
+    pub fn claim(&self) -> Result<Busy, ErrorCode> {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(ErrorCode::AiBusy);
+        }
+        Ok(Busy(self.busy.clone()))
+    }
+
     /// 요청(`work`)을 자기 스레드에서 돌리고 답을 기다린다. 패닉은 이 요청만 `AI_REFUSED`로 끝낸다.
     pub fn run(&self, t: Ticket, work: impl FnOnce() -> Result<T, ErrorCode> + Send + 'static) -> Result<T, ErrorCode> {
         if self.is_cancelled(t) {
             return Err(ErrorCode::AiCancelled);
         }
-        if self.busy.swap(true, Ordering::SeqCst) {
-            return Err(ErrorCode::AiBusy);
-        }
-        let busy = Busy(self.busy.clone());
+        self.run_in(self.claim()?, t, work)
+    }
+
+    /// [`Lane::run`]과 같되 먼저 잡아 둔 자리에서 돌린다.
+    pub fn run_in(&self, busy: Busy, t: Ticket, work: impl FnOnce() -> Result<T, ErrorCode> + Send + 'static) -> Result<T, ErrorCode> {
         // 답 하나와 취소 하나가 겹쳐도 막히지 않게 두 자리.
         let (tx, rx) = sync_channel(2);
         {
