@@ -14,11 +14,13 @@ import MemoSection from '../settings/MemoSection.svelte';
 import { SETTINGS_SECTIONS } from '../settings/sections';
 import MemoCard from './MemoCard.svelte';
 import { readMemoAuthor, writeMemoAuthor } from './memoAuthor';
-import { MemoSession, type MemoAdd } from './memoSession.svelte';
+import { MemoSession, type MemoAdd, type MemoDraftAt } from './memoSession.svelte';
 import { MEMO_TEXT } from './memoText';
 import { wordAt } from './wordAt';
 
 const body = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+/** 카드가 지키는 자리의 흉내. */
+const at = (range: { start: TextPos; end: TextPos } | null): MemoDraftAt => ({ place: { at: () => range, release: () => {} }, quote: '나다', revision: 0 });
 let live: EditorSession[] = [];
 let dead: (() => void)[] = [];
 afterEach(() => {
@@ -90,8 +92,9 @@ describe('편집 세션', () => {
     const { s, edits } = await setup();
     await s.caretAt(body(1, 0));
     expect(await s.addMemo('글', '', 'word')).toBe('pick');
+    // 카드의 자리를 잃었고 고른 글도 없다.
     await s.caretAt(body(0, 4));
-    expect(await s.addMemo('글', '', 'selection')).toBe('pick');
+    expect(await s.addMemo('글', '', { ...at(null), quote: '다라마' })).toBe('pick');
     expect(edits()).toEqual([]);
   });
 
@@ -152,7 +155,7 @@ describe('막대 명령', () => {
   function ctx(outcome: MemoAdd, o: { editable?: boolean; target?: unknown; counts?: number; format?: string } = {}) {
     const said: string[] = [];
     const add = vi.fn(async () => outcome);
-    const memo = { shown: null as unknown, counts: o.counts ? { d: o.counts } : {}, open: vi.fn(async () => true), compose: vi.fn(), added: vi.fn() };
+    const memo = { shown: null as unknown, counts: o.counts ? { d: o.counts } : {}, open: vi.fn(async () => ((memo.shown = {}), true)), compose: vi.fn(), added: vi.fn(), hasKept: () => false };
     const view = { memo: add, memoTarget: vi.fn(async () => o.target ?? null) };
     const status = { state: 'ready', editable: { editable: o.editable ?? true, reason: null } };
     const makeRoom = vi.fn();
@@ -197,7 +200,7 @@ describe('막대 명령', () => {
     expect(h.said).toHaveLength(1);
   });
 
-  const ok = { start: body(0, 0), end: body(0, 2), quote: '가나', revision: 0 };
+  const ok = at({ start: body(0, 0), end: body(0, 2) });
 
   test('고른 채 `/메모`만이면 빈 글 칸의 카드를 연다', async () => {
     const h = ctx('added', { target: ok });
@@ -231,8 +234,10 @@ describe('달기 카드', () => {
     const id = fake.addEditable('a.hwpx', ['가나다라']).docId;
     const said: string[] = [];
     const add = vi.fn(async () => outcomes.shift() ?? 'added');
-    const session = new MemoSession(fake, { say: (m) => said.push(m), hint: () => {}, settle: async () => {}, reveal: () => {}, caretAt: () => {}, add });
-    session.compose(id, { start: body(0, 1), end: body(0, 3), quote: '나다', revision: 0 });
+    const host = { say: (m: string) => said.push(m), hint: () => {}, settle: async () => {}, reveal: () => {}, caretAt: () => {}, add, target: async () => null, viewing: () => true, missed: () => {} };
+    const session = new MemoSession(fake, host);
+    const draft = at({ start: body(0, 1), end: body(0, 3) });
+    session.compose(id, draft);
     const closed = vi.fn();
     const target = document.body.appendChild(document.createElement('div'));
     const c = mount(MemoCard, { target, props: { session, onclose: closed } });
@@ -252,7 +257,7 @@ describe('달기 카드', () => {
       flushSync();
       return e.defaultPrevented;
     };
-    return { id, session, said, add, closed, target, field, type, press };
+    return { id, session, said, add, closed, target, field, type, press, draft };
   }
 
   test('글 칸에 초점이 오고, Enter면 달고 닫는다', async () => {
@@ -261,9 +266,10 @@ describe('달기 카드', () => {
     expect(h.target.textContent).toContain('나다');
     h.type('둘째\n줄');
     await h.press('Enter');
-    expect(h.add).toHaveBeenCalledWith(h.id, '둘째\n줄', { start: body(0, 1), end: body(0, 3) });
+    expect(h.add).toHaveBeenCalledWith(h.id, '둘째\n줄', h.draft);
     expect(h.said).toEqual([MEMO_TEXT.added.added]);
-    expect([h.closed.mock.calls.length, h.session.draft]).toEqual([1, null]);
+    // 닫는 것은 부른 쪽이다(Enter로 닫았다고 알린다). 적던 글은 버렸다.
+    expect([h.closed.mock.calls, h.session.text]).toEqual([[[true]], '']);
   });
 
   test('조합 중의 Enter, Shift+Enter, 빈 글의 Enter는 달지 않는다', async () => {
@@ -288,7 +294,7 @@ describe('달기 카드', () => {
   test('같은 문서에서 카드를 다시 불러도 적은 글은 남는다', async () => {
     const h = await card();
     h.type('적던 글');
-    h.session.compose(h.id, { start: body(0, 0), end: body(0, 1), quote: '가', revision: 0 });
+    h.session.compose(h.id, at({ start: body(0, 0), end: body(0, 1) }));
     expect(h.session.text).toBe('적던 글');
   });
 
@@ -304,16 +310,15 @@ describe('달기 카드', () => {
     h.type('글');
     await h.press('Escape');
     expect([h.closed.mock.calls.length, h.add.mock.calls.length]).toEqual([1, 0]);
-    h.session.close();
-    expect([h.session.draft, h.session.text]).toEqual([null, '']);
+    expect([h.session.draft, h.session.text, h.session.hasKept(h.id)]).toEqual([null, '', false]);
   });
 
-  test('띄운 채 문서를 고치면 옛 자리를 버리고 지금 고른 글에 단다', async () => {
+  test('띄운 채 문서를 고쳐도 같은 자리를 보낸다(자리를 지키는 것은 편집 세션이다)', async () => {
     const h = await card();
     h.session.docChanged(h.id, 1);
     h.type('글');
     await h.press('Enter');
-    expect(h.add).toHaveBeenCalledWith(h.id, '글', 'selection');
+    expect(h.add).toHaveBeenCalledWith(h.id, '글', expect.objectContaining({ place: h.draft.place, quote: '나다' }));
   });
 });
 

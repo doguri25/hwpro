@@ -800,6 +800,8 @@
       if (msg) announce(msg);
     }
     for (const id of gone) lastSeen.delete(id);
+    // 닫은 문서에 적던 메모는 버린다.
+    untrack(() => gone.forEach((id) => memo.drop(id)));
   });
   function announce(msg: string) {
     live = '';
@@ -916,6 +918,9 @@
     reveal: (rects) => docView?.revealRects(rects),
     caretAt: (pos) => void editorNow()?.caretAt(pos),
     add: async (docId, text, target) => (store.activeId === docId && docView ? docView.memo(text, readMemoAuthor(), target) : 'failed'),
+    target: async (docId) => (store.activeId === docId && docView ? docView.memoTarget() : null),
+    viewing: (docId) => store.activeId === docId,
+    missed: (docId, text, ms) => say(ofDoc(docId, text), ms, true),
   });
   // 받은 양식의 채울 곳(Tab, `/채울곳`). 고칠 수 있는 문서에서만 센다.
   const slots = new SlotSession(backend, {
@@ -1177,6 +1182,8 @@
   }
 
   /** 입력 막대의 명령(`/그림`, `/굵게` 따위). 실행한 명령이면 막대를 비우고 문서로 돌아간다. */
+  const running = new Set<string>();
+
   async function runCommand(text: string) {
     const t = tab;
     // `/기록`: 막대를 비우고 지금 탭의 기록 부채를 펼친다(초점은 부채가 가장 최근 종이로 가져간다).
@@ -1191,7 +1198,7 @@
     if (parseCommand(text).kind === 'changes') {
       if (!t || t.status.state !== 'ready') return;
       t.view.bar = '';
-      return pillsView?.openCard(t.docId, focusViewSoon);
+      return pillsView?.openCard(t.docId, () => focusViewSoon());
     }
     const parsed = parseCommand(text);
     if (parsed.kind === 'reload') {
@@ -1220,7 +1227,17 @@
     // 첫 바퀴 기능 명령(`/pdf`·`/설정` 따위): 기능 입구 하나로 넘긴다. 마쳤으면 막대만 비운다(초점은 기능이 정한다).
     const fc = parseCommand(text);
     if (isFeatureCommand(fc)) {
-      if (await feature(fc) && t) t.view.bar = '';
+      // 달리는 중인 메모를 Enter로 한 번 더 보내지 않는다.
+      const key = fc.kind === 'memo' ? `${t?.docId}\n${text}` : null;
+      if (key !== null && running.has(key)) return;
+      if (key !== null) running.add(key);
+      const was = t?.view.bar;
+      try {
+        // 명령을 낸 뒤 막대에 새로 친 글은 둔다(`leaveBar`와 같은 규칙).
+        if ((await feature(fc)) && t && t.view.bar === was) t.view.bar = '';
+      } finally {
+        if (key !== null) running.delete(key);
+      }
       return;
     }
     const was = t?.view.bar;
@@ -1731,12 +1748,22 @@
     }
   }
 
-  function focusViewSoon() {
-    void tick().then(() => docView?.focus());
+  /** 막대에서 Enter로 낸 명령이 아직 종이로 돌아가지 않았다. */
+  let barEntered = false;
+
+  /** `entered`: 카드의 Enter로 돌아간다. */
+  function focusViewSoon(entered = false) {
+    void tick().then(() => {
+      const guard = entered || (barEntered && !!bar?.hasFocus());
+      docView?.focus();
+      if (!guard) return;
+      barEntered = false;
+      docView?.guardEnter();
+    });
   }
 
   /** 머리 줄의 알약이나 카드가 사라진 뒤의 초점: 문서가 있으면 종이, 첫 화면이면 그 단추. */
-  const focusBack = () => (tab ? focusViewSoon() : welcome?.focus());
+  const focusBack = (entered = false) => (tab ? focusViewSoon(entered) : welcome?.focus());
 
   // "모두 제거"를 막는 까닭(이름 없는 문서, 녹음)이 달라지면 설정이 다시 센다.
   const blockKey = $derived(JSON.stringify([rec.state, rec.recording, ...store.tabs.map((t) => [t.docId, t.name, t.status.state, t.status.state === 'ready' && t.status.save.state === 'saved', store.revisionOf(t.docId) > 0])]));
@@ -1785,7 +1812,8 @@
       say,
       missed: (docId, msg, ms) => say(ofDoc(docId, msg), ms, true),
       unmoved: () => inputs === at.inputs && store.activeId === at.tab,
-      focusDoc: focusViewSoon,
+      viewing: (docId) => store.activeId === docId,
+      focusDoc: () => focusViewSoon(),
     };
   }
 
@@ -2085,7 +2113,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => void onpickItem(it)} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? void runCommand(e.text) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === aiPreview.off ? '' : aiPreview.off) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} onblank={toAiCard} aside={barAside} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => ((barEntered = true), void onpickItem(it))} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? ((barEntered = true), void runCommand(e.text)) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === aiPreview.off ? '' : aiPreview.off) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} onblank={toAiCard} aside={barAside} />
       {@const shown = sendCard ?? strip}
       {#if shown}
         <SendCard bind:this={sendView} session={aiPreview} of={shown} onsend={() => void sendFromCard()} onlook={() => void aiEnter(stripPrefix(tab?.view.bar ?? '', 'edit'))} inbar={(el) => el.closest('.bar') !== null} />
@@ -2127,7 +2155,7 @@
 
   <!-- 단추 알림은 하나뿐이고, 새 알림(id)이면 새로 그린다(8초를 다시 센다). -->
   {#each actionNote ? [actionNote] : [] as n (n.id)}
-    <ActionNote bind:this={actionNoteView} text={n.docId === undefined ? n.text : ofDoc(n.docId, n.text)} action={n.action} ms={n.ms} since={n.since} above={barShown} onaction={() => notes.press(n.id)} ondone={() => notes.done(n.id)} onfocusreturn={focusViewSoon} />
+    <ActionNote bind:this={actionNoteView} text={n.docId === undefined ? n.text : ofDoc(n.docId, n.text)} action={n.action} ms={n.ms} since={n.since} above={barShown} onaction={() => notes.press(n.id)} ondone={() => notes.done(n.id)} onfocusreturn={() => focusViewSoon()} />
   {/each}
   <p class="note glass card" class:on={notice !== '' || working !== ''} class:above={barShown} class:onfan={!!fan?.open} role="status" aria-live="polite">{notice || working}</p>
   <p class="sr-only" aria-live="polite" data-testid="save-live">{live}</p>

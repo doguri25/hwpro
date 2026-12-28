@@ -10,7 +10,11 @@ import { BackendError } from '../backend';
 import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoNote, RichCopy, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
 import { wordAt } from '../memo/wordAt';
-import type { MemoAdd, MemoAsk, MemoTarget } from '../memo/memoSession.svelte';
+import type { MemoAdd, MemoAsk, MemoPlace, MemoTarget } from '../memo/memoSession.svelte';
+import type { TextRange } from '../memo/wordAt';
+import type { NoMemo } from '../protocol';
+import { FindMark } from '../find/findMarks';
+import { clean } from '../table/cellClip';
 import { followAll, shiftAfter, shiftPos, shiftsOf } from './follow';
 import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
@@ -553,21 +557,53 @@ export class EditorSession {
     const sel = this.disposed ? null : this.selRange();
     if (!sel) return null;
     const [start, end] = [sel.from, sel.to];
-    if (this.draft || this.zoneKind) return { why: 'place' };
+    // 자리와 수정 번호는 같은 때에 읽고, 묻는 동안의 고침도 따라가게 곧바로 지킨다.
+    const revision = this.revision;
+    const place = this.memoPlace(start, end);
+    const no = (why: NoMemo): MemoAsk => (place.release(), { why });
+    if (this.draft || this.zoneKind) return no('place');
     const why = await this.backend.docFormat(this.docId, start, end).then((f) => f.noMemo, () => undefined);
-    if (why) return { why };
+    if (why) return no(why);
     const quote = await this.backend.docText(this.docId, start, end).catch(() => '');
-    return { start, end, quote, revision: this.revision };
+    return { place, quote, revision };
   }
 
-  private async insertMemo({ text, author, target }: Extract<Intent, { kind: 'memo' }>): Promise<MemoAdd> {
+  /** 고른 글을 뒤의 고침에 맞춰 지킨다. 시작 바로 앞에 친 글도 따라가게 `FindMark`로 지킨다. */
+  private memoPlace(start: TextPos, end: TextPos): MemoPlace {
+    const first = new FindMark(start, (p) => this.follow(p));
+    const last = this.follow(end);
+    return {
+      at: () => {
+        const [a, b] = [first.at(), last.at()];
+        return a && b && a.para === b.para && a.offset < b.offset ? { start: a, end: b } : null;
+      },
+      release: () => (first.release(), last.release()),
+    };
+  }
+
+  private async insertMemo({ text: raw, author, target }: Extract<Intent, { kind: 'memo' }>): Promise<MemoAdd> {
     if (this.disposed) return 'failed';
     await this.leaveSlot();
-    if (this.draft || this.zoneKind) return 'place';
+    // 카드는 자리가 정해져 있어 지금 커서가 어디든 된다.
+    if (target === 'word' && (this.draft || this.zoneKind)) return 'place';
+    // 핵심부가 받지 않는 글자(워드에서 붙인 줄 바꿈 U+000B 따위)는 여기서 거른다.
+    const text = clean(raw).replace(/[\uFFFC\uFFFE\uFFFF]/g, '');
     if ([...text].length > MEMO_TEXT_MAX) return 'long';
+    if (text.trim() === '') return 'failed';
     const sel = this.selRange();
-    const range =
-      typeof target === 'object' ? target : sel ? { start: sel.from, end: sel.to } : target === 'word' ? await wordAt(this.backend, this.docId, this.here()) : null;
+    const picked = sel && { start: sel.from, end: sel.to };
+    let range: TextRange | null;
+    if (target === 'word') {
+      // 커서를 놓은 적이 없으면(문서를 막 열었거나 탭을 다녀왔다) 맨 앞 낱말에 달지 않는다.
+      range = picked ?? (this.unplaced ? null : await wordAt(this.backend, this.docId, this.here(), this.hereAfter()));
+    } else {
+      // 카드에 적힌 글과 다른 글에는 달지 않는다.
+      const same = async (r: TextRange | null) => !!r && (await this.backend.docText(this.docId, r.start, r.end).catch(() => null)) === target.quote;
+      const at = target.place.at();
+      if (await same(at)) range = at;
+      else if (await same(picked)) range = picked;
+      else return picked ? 'changed' : 'pick';
+    }
     if (!range) return 'pick';
     const { noMemo } = await this.backend.docFormat(this.docId, range.start, range.end);
     if (this.disposed) return 'failed';

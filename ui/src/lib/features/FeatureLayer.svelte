@@ -54,7 +54,7 @@
     recent = null,
     onrecent,
   }: {
-    onfocusreturn?: () => void;
+    onfocusreturn?: (entered?: boolean) => void;
     /** 지금 종이에 곧바로 초점을 준다(글쇠를 듣는 도중이라 기다릴 수 없다). */
     onpaper?: () => void;
     /** 초점이 글을 치는 칸(막대나 종이)에 있다. */
@@ -252,7 +252,9 @@
     print = null;
     been.delete(card);
     called++;
-    const close = { link: () => link?.close(), list: () => (listOpen = false), memo: () => memo?.close(), check: () => check?.close(), summary: () => {} };
+    // 떠 있는 메모 카드를 다시 불렀다: 카드가 새로 서지 않으므로 여기서 초점을 준다.
+    if (card === 'memo') memoView?.focus();
+    const close = { link: () => link?.close(), list: () => (listOpen = false), memo: () => memo?.yield(), check: () => check?.close(), summary: () => {} };
     for (const p of ['link', 'list', 'memo', 'check', 'summary'] as const) {
       if (p === card) return;
       close[p]();
@@ -280,6 +282,7 @@
   const summaryShown = $derived(!!summary?.open && !covered);
 
   let listView = $state<ReturnType<typeof RecordingsCard>>();
+  let memoView = $state<ReturnType<typeof MemoCard>>();
   /** 목록이 떠 있으면 멈춘 녹음의 패널은 그리지 않는다(목록에서 고르면 다시 뜬다). 녹음 중이면 아래에 줄여 둔다. */
   const panelShown = $derived(!!rec?.open && !(listShown && rec.state === 'done' && !rec.denied));
 
@@ -386,7 +389,7 @@
 {#if memo && memoShown}
   <!-- 목록과 달기 카드는 서로 갈아 끼울 때 초점을 새로 받는다. -->
   {#key !memo.draft}
-    <MemoCard session={memo} back={been.has('memo')} onclose={() => { memo.close(); onfocusreturn?.(); }} />
+    <MemoCard bind:this={memoView} session={memo} back={been.has('memo')} onclose={(entered) => { memo.close(); onfocusreturn?.(entered); }} />
   {/key}
 {/if}
 {#if check && checkShown}

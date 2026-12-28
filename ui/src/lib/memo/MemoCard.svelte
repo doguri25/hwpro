@@ -10,7 +10,8 @@
     session: MemoSession;
     /** 다른 카드에 내주었던 자리로 돌아왔다: 초점을 가져가지 않는다. */
     back?: boolean;
-    onclose: () => void;
+    /** `entered`: 카드의 Enter로 달고 닫았다. */
+    onclose: (entered?: boolean) => void;
   } = $props();
 
   let list = $state<HTMLElement>();
@@ -38,8 +39,12 @@
     if (e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.key === 'Enter') {
       // 카드를 연 Enter를 누르고 있는 것은 듣지 않는다.
-      if (!repeats(e)) void session.submit().then((done) => done && onclose());
-    } else if (e.key === 'Escape') onclose();
+      // 달리는 사이 다른 곳으로 갔으면 초점을 가져오지 않는다.
+      if (!repeats(e)) void session.submit().then((done) => done && (document.activeElement === field ? onclose(true) : session.close()));
+    } else if (e.key === 'Escape') {
+      session.discard();
+      onclose();
+    }
     else return;
     e.preventDefault();
     e.stopPropagation();
