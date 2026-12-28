@@ -295,7 +295,7 @@ fn check(answer: &str, req: &SummaryReq, mapping: &Mapping) -> Result<SummaryRes
 }
 
 /// 줄바꿈·제어 문자·겹친 빈칸을 빈칸 하나로(문서에 한 문단으로 들어간다).
-fn tidy(s: &str) -> String {
+pub(super) fn tidy(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }

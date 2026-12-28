@@ -181,7 +181,7 @@ fn marked(s: &str) -> impl Iterator<Item = (char, bool)> + '_ {
 }
 
 /// 카드에 보일 까닭 글.
-fn shown(s: &str) -> String {
+pub(super) fn shown(s: &str) -> String {
     marked(s).filter(|(_, h)| !h).map(|(c, _)| c).take(MAX_NOTE).collect()
 }
 

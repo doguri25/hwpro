@@ -12,6 +12,7 @@
 //! 녹음 요약(첫 바퀴 E3)은 [`summary`]에 있다. 같은 차례(가림 → 묻기 → 검증 → 가림 풀기)를 [`summary::pipeline`]이 돈다.
 
 pub mod context;
+pub mod digest;
 pub mod edits;
 #[cfg(any(test, feature = "testkit", debug_assertions))]
 pub mod fake;
