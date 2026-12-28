@@ -13,7 +13,7 @@ use rhwp::DocumentCore;
 use super::look::container_mut;
 use super::memo::is_memo;
 use super::swap::width;
-use super::{gap, leaf, para_at};
+use super::{erase, gap, leaf, para_at};
 use crate::protocol::TextPos;
 
 /// 글자 `[a, b)`를 지운 뒤의 문단.
@@ -27,12 +27,13 @@ struct Cut {
     controls: usize,
 }
 
-/// `from`부터 `to`까지의 글을 `run`으로 지우고 형광펜을 제자리에 놓는다. 여러 문단이면 첫 문단의 앞과 끝 문단의 뒤가 한 문단이 된다.
+/// `from`부터 `to`까지의 글을 `run`으로 지우고 형광펜을 제자리에 놓는다. 여러 문단이면 첫 문단의 앞과 끝 문단의 뒤가 한 문단이 된다. 사람이 시킨
+/// 글 지우기는 모두 여기를 지나므로 필드의 품은 수도 여기서 맞춘다([`erase::letting_go`]).
 pub(super) fn along<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos, run: impl FnOnce(&mut DocumentCore) -> Result<T, E>) -> Result<T, E> {
     let (a, b) = (from.offset as usize, to.offset as usize);
     let cut = |at: &TextPos, a: usize, b: usize| para_at(core, at).ok().and_then(|p| Cut::of(p, a, b));
     let cuts = if leaf(from) == leaf(to) { cut(from, a, b).map(|x| vec![x]) } else { cut(from, a, usize::MAX).zip(cut(to, 0, b)).map(|x| vec![x.0, x.1]) };
-    let done = run(core)?;
+    let done = erase::letting_go(core, from, to, run)?;
     if let (Some(cuts), Ok(paras)) = (cuts, container_mut(core, from)) {
         if let Some(p) = paras.get_mut(leaf(from) as usize) {
             put(p, a, &cuts);

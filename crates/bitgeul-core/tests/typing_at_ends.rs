@@ -354,6 +354,45 @@ fn an_emptied_field_after_a_number_is_filled_from_its_own_side() {
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
 }
 
+/// 글 없이 번호나 표만 품은 필드라도 그것이 친 글 앞에 남으면 필드의 글이 된다. 저장본의 끝 표지도 글 뒤에 온다.
+#[test]
+fn typing_after_the_object_a_field_holds() {
+    let mut bad = Vec::new();
+    for (para, cut, want) in [
+        ("가{L¹나}라", true, "가{L¹새글}라"),
+        ("가{R¹나}라", true, "가{R¹새글}라"),
+        ("가{L¹}라", false, "가{L¹새글}라"),
+        ("가{R¹}라", false, "가{R¹새글}라"),
+        ("가{L¹{B안내말}}라", false, "가{L¹{S새글}}라"),
+    ] {
+        for place in PLACES {
+            for hwpx in [true, false] {
+                let bytes = build(place, hwpx, &[para, "딴 문단"]);
+                let first: Vec<EditCmd> = cut.then(|| EditCmd::DeleteRange { from: place.at(0, 1), to: place.at(0, 2) }).into_iter().collect();
+                // 본문의 첫 문단은 구역과 단 정의로 시작한다.
+                let note = if place == Place::Body { 3 } else { 1 };
+                let put = EditCmd::InsertTextAfter { at: place.at(0, 1), control: note, text: "새글".into() };
+                let (typed, composed) = ([first.clone(), vec![put.clone()]].concat(), put);
+                let ways: [(&str, Way); 2] = [
+                    ("한 번에", steps(typed)),
+                    ("조합", Box::new(move |e| {
+                        steps(first.clone())(e)?;
+                        for text in ["ㅅ", "새", "새글"] {
+                            e.compose_at(&place.at(0, 1), Some(note), text).map_err(|x| format!("{x:?}"))?;
+                        }
+                        steps(vec![composed.clone()])(e)
+                    })),
+                ];
+                for (name, way) in ways {
+                    bad.extend(Trial { name: &format!("{para} {name}"), bytes: &bytes, place, hwpx, want: &[want, "딴 문단"] }.run(way));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+    check(&PLACES, &[("가{L▦{B안내말}}¹라", 1, "가{L▦{S새글}}¹라")]);
+}
+
 /// 여러 문단에 걸친 필드의 글을 문단 경계까지 모두 지우고 다시 치면 한 문단의 필드가 된다.
 #[test]
 fn typing_again_into_an_emptied_spanning_field() {

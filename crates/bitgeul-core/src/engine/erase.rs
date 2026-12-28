@@ -8,12 +8,12 @@
 //! 그래서 글이 있는 이웃 문단의 줄은 건드리지 않고, 고친 문단의 글이 개체 밑으로 퍼지면 새 고침은 거절한다([`Spread`]).
 
 use rhwp::model::control::{Control, FieldType};
-use rhwp::model::paragraph::{LineSeg, Paragraph};
+use rhwp::model::paragraph::{FieldRange, LineSeg, Paragraph};
 use rhwp::model::shape::TextWrap;
 use rhwp::{DocumentCore, HwpError};
 
 use super::memo::is_memo;
-use super::{look, para_at};
+use super::{leaf, look, para_at};
 use crate::protocol::TextPos;
 
 /// 고친 문단에 남은 글이 개체와 겹치게 퍼질 때.
@@ -31,6 +31,67 @@ pub(crate) fn delete(core: &mut DocumentCore, at: &TextPos, n: u32, spread: Spre
     core.delete_text_native(s, p, from, n).map(drop).or_else(|refused| {
         by_hand(core, at, n, spread, |q| q.delete_text_at_removing_owned_controls(from, n)).then_some(()).ok_or(refused)
     })
+}
+
+/// `from`부터 `to`까지의 글을 지우는 `run`. 여러 문단이면 첫 문단의 앞과 끝 문단의 뒤가 한 문단이 된다. rhwp는 글과 함께 사라지는 컨트롤(걸린 글이
+/// 모두 없어진 메모, 자동 번호)을 빼면서 그것을 품던 필드의 품은 수를 줄이지 않아, 필드의 끝이 뒤의 것을 그만큼 더 품는다. 그래서 지우기 전에
+/// 남을 수를 세어 두고 지운 뒤에 놓는다. 남은 것이 센 것과 다르면 두고 본다.
+pub(super) fn letting_go<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos, run: impl FnOnce(&mut DocumentCore) -> Result<T, E>) -> Result<T, E> {
+    let (a, b) = (from.offset as usize, to.offset as usize);
+    let left = |at: &TextPos, a: usize, b: usize| para_at(core, at).map(|p| Left::of(p, a, b)).unwrap_or_default();
+    let left = if leaf(from) == leaf(to) { left(from, a, b) } else { left(from, a, usize::MAX).then(left(to, 0, b)) };
+    let done = run(core)?;
+    if left.fields.iter().any(|f| f.was != f.now) {
+        if let Some(p) = look::paragraph_mut(core, from).ok().filter(|p| p.controls.len() == left.controls) {
+            for f in &left.fields {
+                p.field_ranges.iter_mut().filter(|r| (r.control_idx, r.inner_slot_count) == (f.control, f.was)).for_each(|r| r.inner_slot_count = f.now);
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// 글을 지운 뒤 문단에 남을 컨트롤의 수와 필드들.
+#[derive(Default)]
+struct Left {
+    controls: usize,
+    fields: Vec<Holder>,
+}
+
+/// 지운 뒤의 필드: 순번, 지우기 전과 뒤의 품은 수.
+struct Holder {
+    control: usize,
+    was: usize,
+    now: usize,
+}
+
+impl Left {
+    /// 글자 `[a, b)`를 지울 때.
+    fn of(p: &Paragraph, a: usize, b: usize) -> Left {
+        let positions = p.control_text_positions();
+        let within = |r: &FieldRange| a <= r.start_char_idx && r.start_char_idx < r.end_char_idx && r.end_char_idx <= b;
+        let gone: Vec<usize> = (0..p.controls.len())
+            .filter(|&c| match &p.controls[c] {
+                Control::Field(f) if is_memo(f) => p.field_ranges.iter().any(|r| r.control_idx == c && within(r)),
+                Control::AutoNumber(_) | Control::NewNumber(_) => positions.get(c).is_some_and(|at| (a..b).contains(at)),
+                _ => false,
+            })
+            .collect();
+        let among = |from: usize, to: usize| gone.iter().filter(|c| (from..to).contains(*c)).count();
+        let kept = p.field_ranges.iter().filter(|r| !gone.contains(&r.control_idx));
+        let fields = kept.map(|r| {
+            let (c, was) = (r.control_idx, r.inner_slot_count);
+            Holder { control: c - among(0, c), was, now: was - among(c + 1, c + 1 + was) }
+        });
+        Left { controls: p.controls.len() - gone.len(), fields: fields.collect() }
+    }
+
+    /// 뒤에 `next`를 이어 붙인 것.
+    fn then(mut self, next: Left) -> Left {
+        self.fields.extend(next.fields.into_iter().map(|f| Holder { control: self.controls + f.control, ..f }));
+        self.controls += next.controls;
+        self
+    }
 }
 
 /// 넣은 글(`at`부터 `n`글자)을 도로 지우는 `run`. 그동안 바로 그 글만 걸린 메모는 메모가 아닌 필드로 둔다: rhwp의 지우기는 걸린 글이 없어진 메모를
