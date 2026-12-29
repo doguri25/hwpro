@@ -892,6 +892,16 @@ pub enum EditCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fill: Option<BoxFill>,
     },
+    /// 그림을 자르거나(`crop`) 돌린다(`angle`, 시계 방향 0~359도). 없는 것은 그대로 둔다. 자르면 보이던 배율 그대로 그림이 작아지고, 글자처럼
+    /// 놓이지 않았으면 남은 부분이 있던 자리에 남는다. 돌리면 가운데가 그 자리다. `cmds`에 혼자 온다.
+    #[serde(rename_all = "camelCase")]
+    ShapePicture {
+        target: PicRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crop: Option<PicCrop>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angle: Option<u32>,
+    },
     /// `start..end`(`DeleteRange`와 같은 범위 규칙)의 글에 글자 모양을 입힌다(M3d).
     #[serde(rename_all = "camelCase")]
     FormatChars { start: TextPos, end: TextPos, props: CharProps },
@@ -1659,6 +1669,8 @@ pub const PICTURES_PAGES_MAX: usize = 8;
 pub const HU_PER_PX: u32 = 75;
 /// 가장 작은 그림 한 변(8px).
 pub const PICTURE_MIN_HU: u32 = 600;
+/// 자르기의 몫 전체(만분율).
+pub const PICTURE_CROP_FULL: u32 = 10_000;
 
 /// 그림 표의 이름(바이트 SHA-256 16진 64글자).
 pub type PicName = String;
@@ -1743,8 +1755,31 @@ pub struct PicItem {
     /// 글상자의 선과 배경.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<BoxLook>,
+    /// 그림이 잘리고 돌아간 모양(글상자에는 없다).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<PicShape>,
     /// 이 그림 위에 그려진 글상자들의 네모 `[x, y, width, height]`. 그 안을 누르면 그림이 아니라 글상자의 글을 누른 것이다.
     pub over: Vec<[f32; 4]>,
+}
+
+/// 원래 그림의 네 변에서 잘라 낸 몫(`PICTURE_CROP_FULL`분율). 변은 그림을 바로 세웠을 때 보이는 대로다(뒤집힌 그림은 뒤집힌 대로).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicCrop {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+/// 그림이 잘리고 돌아간 모양.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicShape {
+    /// 어디까지가 원래 그림인지 알 수 없으면 None이고, 그런 그림은 자를 수 없다.
+    pub crop: Option<PicCrop>,
+    /// 시계 방향으로 돌아간 각도(0~359).
+    pub angle: u32,
 }
 
 /// 글상자에 줄 선. `line`이 없으면 선을 없앤다. 정하지 않은 값은 지금 선의 것이고, 선이 없던 글상자면 실선 0.12mm 검정이다.

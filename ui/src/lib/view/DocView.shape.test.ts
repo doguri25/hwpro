@@ -1,0 +1,196 @@
+// 그림 자르기와 돌리기의 화면: 도구, 테의 손잡이 끌기, 글쇠, 막대 명령.
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import { FakeBackend } from '../backend.fake';
+import type { DocTab } from '../docs/docs.svelte';
+import { EditorSession } from '../edit/editor.svelte';
+import { FormatSession } from '../format/formatSession.svelte';
+import { SHAPE_TEXT, TOOL_ITEM_TEXT } from '../picture/pictureText';
+import type { EditCmd, PicItem, PicShape } from '../protocol';
+import DocView from './DocView.svelte';
+
+vi.setConfig({ testTimeout: 20_000 });
+let cleanup: (() => void)[] = [];
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private cb: ResizeObserverCallback) {}
+    observe(el: Element) { this.cb([{ target: el } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(900);
+});
+afterEach(() => {
+  cleanup.forEach((f) => f());
+  cleanup = [];
+  document.body.innerHTML = '';
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function png(w: number, h: number): Uint8Array {
+  const b = new Uint8Array(33);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  const v = new DataView(b.buffer);
+  v.setUint32(16, w);
+  v.setUint32(20, h);
+  return b;
+}
+
+/** 글 가운데에 160×120px 그림 하나를 넣고 고른 문서. */
+async function setup(opts: { lock?: boolean } = {}) {
+  const fake = new FakeBackend({ clock: () => 0 });
+  const id = fake.addEditable('a.hwp', ['가나다', '라마바']).docId;
+  const info = await fake.picPut(id, png(160, 120));
+  await new EditorSession(fake, id, () => {}).applyBatch([{ kind: 'InsertPicture', at: { section: 0, para: 1, offset: 1, cell: [] }, name: info.name, width: null, height: null, placement: 'wrap' }]);
+  if (opts.lock) fake.lockParagraph(id, 1);
+  const sum = await fake.docStatus(id);
+  const tab: DocTab = {
+    docId: id, name: 'a.hwp', format: 'hwp', status: sum.status, newDoc: null, pages: (await fake.docPages(id)).pages,
+    livePageCount: null, view: { zoom: 1, scrollTop: 0, page: 0, bar: '' },
+  };
+  const bar: string[] = [];
+  const notes: string[] = [];
+  const view = mount(DocView, {
+    target: document.body,
+    props: { backend: fake, tab, onnotice: (m: string) => notes.push(m), fmt: new FormatSession(fake, id, { delayMs: 0 }), onformat: () => {}, onopenbar: (t: string) => bar.push(t) },
+  });
+  flushSync();
+  cleanup.push(() => void unmount(view));
+  const editor = view.editSession()!;
+  const settle = async () => {
+    for (let i = 0; i < 6; i++) {
+      await editor.idle();
+      await new Promise((r) => setTimeout(r, 0));
+      flushSync();
+    }
+  };
+  await settle();
+  const pic = async (): Promise<PicItem> => (await fake.docPictures(id, [0])).pages[0].pictures[0];
+  const scroller = document.querySelector<HTMLElement>('.scroller')!;
+  const point = (type: string, x: number, y: number) => {
+    const el = document.querySelector<HTMLElement>('.slot')!;
+    return new PointerEvent(type, { clientX: parseFloat(el.style.left) + x, clientY: parseFloat(el.style.top) - scroller.scrollTop + y, button: 0, bubbles: true, cancelable: true });
+  };
+  const it = await pic();
+  scroller.dispatchEvent(point('pointerdown', it.x + 20, it.y + 20));
+  window.dispatchEvent(point('pointerup', it.x + 20, it.y + 20));
+  await settle();
+  const $ = (sel: string) => document.querySelector<HTMLElement>(sel);
+  const pick = async (label: string) => {
+    [...document.querySelectorAll<HTMLButtonElement>('.tool button')].find((b) => b.textContent!.trim() === label)!.click();
+    await settle();
+  };
+  const drag = async (handle: string, dx: number, dy: number) => {
+    const p = await pic();
+    const x = p.x + (handle.includes('w') ? 0 : handle.includes('e') ? p.width : p.width / 2);
+    const y = p.y + (handle.includes('n') ? 0 : handle.includes('s') ? p.height : p.height / 2);
+    $(`[data-handle="${handle}"]`)!.dispatchEvent(point('pointerdown', x, y));
+    flushSync();
+    window.dispatchEvent(point('pointermove', x + dx, y + dy));
+    flushSync();
+    const during = { keep: !!$('.pic-keep'), preview: !!$('[data-testid="pic-preview"]') };
+    window.dispatchEvent(point('pointerup', x + dx, y + dy));
+    await settle();
+    return during;
+  };
+  const key = async (k: string) => {
+    document.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+    await settle();
+  };
+  const sent = () => fake.calls.filter((c) => c.name === 'doc_edit').map((c) => (c.args as { cmds: EditCmd[] }).cmds[0]).filter((c) => c.kind === 'ShapePicture');
+  return { fake, id, view, editor, settle, pic, $, pick, drag, key, sent, bar, said: () => notes.at(-1) };
+}
+const shape = (crop: Partial<NonNullable<PicShape['crop']>>, angle = 0): PicShape => ({ crop: { left: 0, top: 0, right: 0, bottom: 0, ...crop }, angle });
+
+test('도구에서 자르기를 켜고 손잡이를 끌어 자른다. Esc나 Enter로 끝내면 고른 그림은 그대로다', async () => {
+  const t = await setup();
+  const was = await t.pic();
+  expect(t.$('[data-testid="pic-frame"]')).not.toBeNull();
+  await t.pick(TOOL_ITEM_TEXT.crop);
+  expect(t.$('[data-testid="pic-frame"]')!.dataset.cropping).toBe('true');
+  expect(t.$('[data-handle="w"]')!.getAttribute('aria-label')).toBe('자르기: 왼쪽');
+  expect(t.$('[data-testid="picture-live"]')!.textContent).toBe(SHAPE_TEXT.cropping);
+  // 끄는 동안에는 크기 바꾸기의 미리 보기 대신 잘려 나갈 자리가 어둡다.
+  expect(await t.drag('w', 40, 0)).toEqual({ keep: true, preview: false });
+  expect(await t.pic()).toMatchObject({ width: was.width * 0.75, height: was.height, shape: shape({ left: 2_500 }) });
+  expect(t.$('[data-testid="pic-frame"]')!.dataset.cropping).toBe('true');
+  await t.drag('s', 0, -60);
+  expect((await t.pic()).shape).toEqual(shape({ left: 2_500, bottom: 5_000 }));
+  await t.key('Escape');
+  expect(t.$('[data-testid="pic-frame"]')!.dataset.cropping).toBeUndefined();
+  // 이제 손잡이는 크기를 바꾼다.
+  expect(await t.drag('e', 30, 0)).toEqual({ keep: false, preview: true });
+  expect((await t.pic()).shape).toEqual(shape({ left: 2_500, bottom: 5_000 }));
+  // 다시 켜서 자르기 전으로 돌린다.
+  await t.pick(TOOL_ITEM_TEXT.crop);
+  await t.pick(SHAPE_TEXT.cropNone);
+  expect((await t.pic()).shape).toEqual(shape({}));
+  await t.key('Enter');
+  expect(t.$('[data-testid="pic-frame"]')!.dataset.cropping).toBeUndefined();
+  await t.key('Escape');
+  expect(t.$('[data-testid="pic-frame"]')).toBeNull();
+});
+
+test('도구에서 돌린다. 돌린 그림은 보이는 변에서 잘리고, 기울인 그림은 자르기와 변의 손잡이가 없다', async () => {
+  const t = await setup();
+  const was = await t.pic();
+  await t.pick(TOOL_ITEM_TEXT.turn);
+  await t.pick(SHAPE_TEXT.right);
+  expect(await t.pic()).toMatchObject({ width: was.height, height: was.width, shape: shape({}, 90) });
+  await t.pick(TOOL_ITEM_TEXT.crop);
+  await t.drag('n', 0, 40);
+  expect((await t.pic()).shape).toEqual(shape({ left: 2_500 }, 90));
+  await t.key('Escape');
+  await t.pick(TOOL_ITEM_TEXT.turn);
+  await t.pick(SHAPE_TEXT.turnMore);
+  expect(t.bar).toEqual(['/그림 돌리기 ']);
+  expect(await t.view.pictureShape('turn', '30')).toBe(true);
+  await t.settle();
+  expect([...document.querySelectorAll<HTMLElement>('[data-handle]')].map((h) => h.dataset.handle)).toEqual(['nw', 'ne', 'se', 'sw']);
+  const cut = () => [...document.querySelectorAll<HTMLButtonElement>('.tool button')].find((b) => b.textContent!.trim() === TOOL_ITEM_TEXT.crop)!;
+  expect(cut().getAttribute('aria-disabled')).toBe('true');
+  expect(await t.view.pictureShape('crop', '')).toBe(false);
+  expect(t.said()).toBe(SHAPE_TEXT.tilted);
+  await t.pick(SHAPE_TEXT.upright);
+  expect((await t.pic()).shape?.angle).toBe(0);
+});
+
+test('막대 명령: 적은 만큼 자르고 돌린다. 할 수 없으면 까닭을 말하고 보내지 않는다', async () => {
+  const t = await setup();
+  expect(t.view.pickedPicture()).toBe(true);
+  expect(await t.view.pictureShape('crop', '위 10 왼쪽 5')).toBe(true);
+  expect((await t.pic()).shape).toEqual(shape({ top: 1_000, left: 500 }));
+  expect(await t.view.pictureShape('turn', '왼쪽')).toBe(true);
+  expect((await t.pic()).shape).toEqual(shape({ top: 1_000, left: 500 }, 270));
+  expect(await t.view.pictureShape('crop', '')).toBe(true);
+  await t.settle();
+  expect(t.$('[data-testid="pic-frame"]')!.dataset.cropping).toBe('true');
+  const n = t.sent().length;
+  for (const [what, arg, why] of [['crop', '많이', SHAPE_TEXT.cropArg], ['crop', '위 99', SHAPE_TEXT.small], ['turn', '조금', SHAPE_TEXT.turnArg]] as const) {
+    expect(await t.view.pictureShape(what, arg)).toBe(false);
+    await t.settle();
+    expect(t.said()).toBe(why);
+  }
+  expect(t.sent()).toHaveLength(n);
+  expect(await t.view.pictureShape('turn', '270')).toBe(true);
+  await t.settle();
+  expect(t.said()).toBe(SHAPE_TEXT.unchanged);
+  await t.key('Escape');
+  await t.key('Escape');
+  expect(t.view.pickedPicture()).toBe(false);
+  expect(await t.view.pictureShape('turn', '')).toBe(false);
+  await t.settle();
+  expect(t.said()).toBe(SHAPE_TEXT.pick);
+});
+
+test('잠긴 그림은 자르거나 돌리지 않는다', async () => {
+  const t = await setup({ lock: true });
+  expect(t.view.pickedPicture()).toBe(false);
+  expect(await t.view.pictureShape('turn', '')).toBe(false);
+  await t.settle();
+  expect(t.said()).toBe(SHAPE_TEXT.locked);
+  expect(t.sent()).toEqual([]);
+});

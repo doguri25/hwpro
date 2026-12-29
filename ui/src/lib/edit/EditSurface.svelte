@@ -220,6 +220,13 @@
       if (!it.locked) void pictures.remove(editor);
       return true;
     }
+    // 자르는 중이면 Esc와 Enter는 자르기만 끝낸다.
+    if (plain && !e.shiftKey && pictures.cropping && (e.key === 'Escape' || e.key === 'Enter')) {
+      e.preventDefault();
+      e.stopPropagation();
+      pictures.crop(false);
+      return true;
+    }
     if (plain && !e.shiftKey && e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();

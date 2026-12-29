@@ -8,8 +8,8 @@
   import type { PicRef } from '../protocol';
   import PictureOverlay from './PictureOverlay.svelte';
   import { samePicRef, type PictureSession } from './pictureSession.svelte';
-  import { BOX_MAKE_TEXT, HANDLE_IDS, LOCKED_ANNOUNCE, SELECTED_ANNOUNCE, TOOL_LABEL, handleLabel } from './pictureText';
-  import { pictureAction, pictureTools, type BoxRow } from './pictureTools';
+  import { BOX_MAKE_TEXT, HANDLE_IDS, LOCKED_ANNOUNCE, SELECTED_ANNOUNCE, SHAPE_TEXT, TOOL_LABEL, cropLabel, handleLabel } from './pictureText';
+  import { pictureAction, pictureTools, type ToolRow } from './pictureTools';
 
   let {
     places,
@@ -33,8 +33,10 @@
     onopenbar?: (text: string) => void;
   } = $props();
 
+  const named = (label: (h: (typeof HANDLE_IDS)[number]) => string) => Object.fromEntries(HANDLE_IDS.map((h) => [h, label(h)])) as Record<(typeof HANDLE_IDS)[number], string>;
   const labels = {
-    handles: Object.fromEntries(HANDLE_IDS.map((h) => [h, handleLabel(h)])) as Record<(typeof HANDLE_IDS)[number], string>,
+    handles: named(handleLabel),
+    crops: named(cropLabel),
     locked: LOCKED_ANNOUNCE,
     boxLocked: BOX_MAKE_TEXT.locked,
   };
@@ -45,9 +47,9 @@
   const item = $derived(session.selected);
   const anchor = $derived(item ? picBox(places, item) : null);
   const showTool = $derived(!!item && !item.locked && !session.drag && anchor !== null);
-  /** 도구의 둘째 줄(글상자의 선·배경). 다른 것을 고르면 첫 줄로. */
-  let open = $state<BoxRow>('main');
-  const tools = $derived(item ? pictureTools(item, open) : { items: [], sub: [] });
+  /** 도구의 둘째 줄(글상자의 선·배경, 그림 돌리기). 다른 것을 고르면 첫 줄로. 자르는 동안은 자르기 줄이다. */
+  let open = $state<ToolRow>('main');
+  const tools = $derived(item ? pictureTools(item, session.cropping ? 'crop' : open) : { items: [], sub: [] });
 
   // 새 그림을 골랐을 때 한 번 알린다(같은 그림의 목록이 다시 와도 다시 읽지 않는다).
   let announced: PicRef | null = null;
@@ -66,6 +68,10 @@
     } else live = it.box ? BOX_MAKE_TEXT.selected : SELECTED_ANNOUNCE;
   });
 
+  $effect(() => {
+    if (session.cropping) live = SHAPE_TEXT.cropping;
+  });
+
   /** Tab으로 도구에 들어온다. 도구가 떠 있지 않으면 false. */
   export function focusTool(): boolean {
     if (!showTool || !tool) return false;
@@ -73,12 +79,25 @@
     return true;
   }
 
+  /** 도구에서 Esc: 자르는 중이면 자르기만 끝낸다. */
+  function leave() {
+    if (session.cropping) session.crop(false);
+    else onexit();
+  }
+
   function onpick(id: string) {
     const a = pictureAction(id);
     if ('placement' in a) void session.setPlacement(editor, a.placement);
     else if ('natural' in a) void session.natural(editor);
     else if ('look' in a) void session.setLook(editor, a.look);
-    else if ('open' in a) open = open === a.open ? 'main' : a.open;
+    else if ('crop' in a) void session.setShape(editor, { crop: a.crop });
+    else if ('turn' in a) void session.setShape(editor, { angle: ((item?.shape?.angle ?? 0) + a.turn) % 360 });
+    else if ('upright' in a) void session.setShape(editor, { angle: 0 });
+    else if ('open' in a) {
+      const cut = a.open === 'crop' && !session.cropping;
+      session.crop(cut);
+      open = cut || a.open === 'crop' || open === a.open ? 'main' : a.open;
+    }
     else if ('bar' in a) onopenbar?.(a.bar);
     else {
       void session.remove(editor);
@@ -89,6 +108,6 @@
 
 <PictureOverlay {places} {session} {editor} {labels} />
 {#if showTool && anchor}
-  <ContextTool bind:this={tool} {anchor} {view} label={item?.box ? BOX_MAKE_TEXT.toolLabel : TOOL_LABEL} items={tools.items} sub={tools.sub} {onpick} {onexit} />
+  <ContextTool bind:this={tool} {anchor} {view} label={item?.box ? BOX_MAKE_TEXT.toolLabel : TOOL_LABEL} items={tools.items} sub={tools.sub} {onpick} onexit={leave} />
 {/if}
 <p class="sr-only" aria-live="polite" data-testid="picture-live">{live}</p>

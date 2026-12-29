@@ -24,6 +24,8 @@ export const TOOL_ITEM_TEXT = {
   wrap: '둘러싸기',
   front: '글 위에',
   natural: '원래 크기',
+  crop: '자르기',
+  turn: '돌리기',
   remove: '지우기',
 } as const;
 
@@ -62,6 +64,34 @@ export const BOX_LOOK_TEXT = {
   unchanged: '이미 그런 모양입니다.',
 } as const;
 
+/** 그림 자르기와 돌리기. */
+export const SHAPE_TEXT = {
+  cropName: '그림 자르기',
+  turnName: '그림 돌리기',
+  cropHint: '위 10 왼쪽 5·없음',
+  turnHint: '오른쪽·왼쪽·바로·15',
+  cropDone: '자르기 끝',
+  cropNone: '자르기 전으로',
+  right: '오른쪽으로 90도',
+  left: '왼쪽으로 90도',
+  upright: '바로 세우기',
+  turnMore: '각도 적기',
+  back: '돌아가기',
+  cropping: '자르는 중입니다. 테의 손잡이를 안으로 끌면 그만큼 잘리고, 밖으로 끌면 되살아납니다. Esc로 끝냅니다.',
+  cropArg: '얼마나 자를지 원래 그림의 백분율로 적어 주세요. 그림 자르기 위 10 왼쪽 5처럼 적고, 자르기 전으로 돌리려면 없음이라고 적습니다.',
+  cropAll: '남는 것이 없습니다. 마주 보는 두 변에서 자르는 몫은 더해서 100보다 작아야 합니다.',
+  turnArg: '어떻게 돌릴지 오른쪽, 왼쪽, 바로나 각도로 적어 주세요. 그림 돌리기 15처럼 적고, 왼쪽으로 기울이려면 -15라고 적습니다.',
+  pick: '자르거나 돌릴 그림을 먼저 누르세요.',
+  locked: '잠긴 그림입니다. 자르거나 돌릴 수 없습니다.',
+  unknown: '이 그림은 원래 크기가 적혀 있지 않아 자를 수 없습니다. 돌리기는 됩니다.',
+  tilted: '기울인 그림은 테를 끌어 자를 수 없습니다. 바로 세운 뒤 자르거나, 입력 막대에 그림 자르기 위 10처럼 적어 주세요.',
+  small: '남는 그림이 너무 작아 자르지 않았습니다.',
+  grid: '모두 보기에서는 그림을 자르거나 돌릴 수 없습니다. 쪽을 눌러 돌아간 뒤 하세요.',
+  noDoc: '그림이 있는 문서를 먼저 여세요.',
+  viewOnly: '이 문서는 보기만 됩니다.',
+  unchanged: '이미 그런 모양입니다.',
+} as const;
+
 export const SELECTED_ANNOUNCE = '그림을 골랐습니다. Tab으로 그림 도구, Delete로 지우기, Esc로 돌아가기.';
 export const LOCKED_ANNOUNCE = '잠긴 그림입니다. 고칠 수 없습니다.';
 
@@ -84,6 +114,7 @@ const HANDLE_NAME: Record<HandleId, string> = {
 export function handleLabel(id: HandleId): string {
   return `크기 조절: ${HANDLE_NAME[id]}`;
 }
+export const cropLabel = (id: HandleId): string => `자르기: ${HANDLE_NAME[id]}`;
 
 export function unknownCommandText(name: string): string {
   return `아직 없는 명령입니다: /${name}`;

@@ -30,6 +30,15 @@
             480
           ],
           "locked": false,
+          "shape": {
+            "crop": {
+              "left": 2500,
+              "top": 0,
+              "right": 0,
+              "bottom": 1000
+            },
+            "angle": 90
+          },
           "over": [
             [
               120.0,

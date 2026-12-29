@@ -3,7 +3,7 @@
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { HANJA_TEXT } from '../hanja/hanjaText';
-import { BOX_LOOK_TEXT, BOX_MAKE_TEXT } from '../picture/pictureText';
+import { BOX_LOOK_TEXT, BOX_MAKE_TEXT, SHAPE_TEXT } from '../picture/pictureText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { ENDNOTE_TEXT, MARGIN_NAMES, NOTE_TEXT, ZONE_TEXT, zoneTools } from '../edit/zoneText';
@@ -45,7 +45,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'form' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai' | 'convert';
+export type FeatureKind = 'form' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'pictureCrop' | 'pictureTurn' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai' | 'convert';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -62,6 +62,8 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   음성모델: 'voiceModel',
   낱말: 'words',
   글상자: 'textBox',
+  그림자르기: 'pictureCrop',
+  그림돌리기: 'pictureTurn',
   쪽나누기: 'pageBreak',
   쪽번호: 'pageNumber',
   용지: 'pageSetup',
@@ -106,8 +108,11 @@ export function parseCommand(text: string): BarCommand {
   const t = text.trim().replace(/^\//, '').trim();
   const m = /^(\S*)\s*([\s\S]*)$/.exec(t);
   const name = m?.[1] ?? '';
-  if (name === '그림') return { kind: 'picture' };
   const rest = (m?.[2] ?? '').trim();
+  if (name === '그림') {
+    const shape = /^(자르기|돌리기)(?:\s+([\s\S]*))?$/.exec(rest);
+    return shape ? { kind: shape[1] === '자르기' ? 'pictureCrop' : 'pictureTurn', arg: shape[2] ?? '' } : { kind: 'picture' };
+  }
   // 새문서는 인자 없음(hwpx) 또는 `hwp`·`hwpx`·`md`(`마크다운`)·`odt`만 받는다. 새마크다운·새odt는 `/새문서 md`·`/새문서 odt`와 같고 인자가 없다. 열기는 인자를 받지 않는다.
   if (name === '새문서') {
     const f = rest.toLowerCase();
@@ -207,6 +212,14 @@ export function boxLookItems(): CommandItem[] {
   return [
     { id: 'textBoxLine', name: `${commandName} ${BOX_LOOK_TEXT.line}`, hint: BOX_LOOK_TEXT.lineHint },
     { id: 'textBoxFill', name: `${commandName} ${BOX_LOOK_TEXT.fill}`, hint: BOX_LOOK_TEXT.fillHint },
+  ];
+}
+
+/** 그림을 고른 동안만 나오는 줄: 자르기와 돌리기. 고르면 입력 막대에 이름을 채운다. */
+export function pictureShapeItems(): CommandItem[] {
+  return [
+    { id: 'pictureCrop', name: SHAPE_TEXT.cropName, hint: SHAPE_TEXT.cropHint },
+    { id: 'pictureTurn', name: SHAPE_TEXT.turnName, hint: SHAPE_TEXT.turnHint },
   ];
 }
 

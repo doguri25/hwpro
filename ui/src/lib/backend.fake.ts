@@ -20,6 +20,7 @@ import {
   NO_SHADE,
   PAGE_MAX_HU,
   PICTURE_MAX_BYTES,
+  PICTURE_CROP_FULL,
   PICTURE_MIN_PX,
   PICTURES_PAGES_MAX,
   TABLES_PAGES_MAX,
@@ -139,6 +140,8 @@ import type {
   CellRange,
   CellSel,
   BoxLook,
+  PicCrop,
+  PicShape,
   CellStep,
   ControlShift,
   TableCellBox,
@@ -273,6 +276,7 @@ const NOTE_CONTROL = 100;
 /** 글상자는 그것이 달린 문단(본문이나 칸)의 컨트롤이다. */
 const BOX_CONTROL = 80;
 /** 새 글상자의 선과 배경. */
+const UNSHAPED: PicShape = { crop: { left: 0, top: 0, right: 0, bottom: 0 }, angle: 0 };
 const BOX_LOOK: BoxLook = { line: { style: 'solid', width: 1, color: '#000000' }, fill: '#ffffff', fancy: false };
 /** 글상자의 너비(글자 수). */
 const BOX_COLS = 20;
@@ -461,6 +465,8 @@ interface FakePic {
   /** 떠 있는 그림의 글 자리 기준 오프셋(HWPUNIT). 글자처럼이면 0. */
   dx: number;
   dy: number;
+  /** 잘리고 돌아간 모양. 없으면 그대로인 그림이다. */
+  shape?: PicShape;
 }
 
 /** 한 번의 doc_edit가 적용되는 작업 사본. */
@@ -2993,6 +2999,25 @@ export class FakeBackend implements AppBackend {
         w.picture = this.refOf(w.pics, i);
         return at0(p.para, p.offset);
       }
+      case 'ShapePicture': {
+        const i = this.picIndex(w, c.target);
+        guard(c.target.para);
+        const p = w.pics[i];
+        const now = p.shape ?? UNSHAPED;
+        const [was, crop, angle] = [now.crop, c.crop ?? now.crop, c.angle ?? now.angle];
+        const kept = (x: PicCrop) => [PICTURE_CROP_FULL - x.left - x.right, PICTURE_CROP_FULL - x.top - x.bottom];
+        if (angle >= 360 || (crop && kept(crop).some((k) => k <= 0)) || (c.crop && !was)) throw fail('BAD_ARGS');
+        // 바로 세운 크기로 자르고 다시 돌린다. 가짜는 90도씩만 셈하고, 비스듬한 것은 크기를 그대로 둔다.
+        const lying = (a: number) => a % 180 === 90;
+        let [width, height] = lying(now.angle) ? [p.height, p.width] : [p.width, p.height];
+        if (was && crop) [width, height] = [(width * kept(crop)[0]) / kept(was)[0], (height * kept(crop)[1]) / kept(was)[1]].map(Math.round);
+        if (width < PICTURE_MIN_PX * HU_PER_PX || height < PICTURE_MIN_PX * HU_PER_PX) throw fail('BAD_ARGS');
+        [p.width, p.height] = lying(angle) ? [height, width] : [width, height];
+        p.shape = { crop, angle };
+        this.clampPic(w.pics, i);
+        w.picture = this.refOf(w.pics, i);
+        return at0(p.para, p.offset);
+      }
       case 'DeletePicture': {
         const i = this.picIndex(w, c.target);
         guard(c.target.para);
@@ -3227,6 +3252,7 @@ export class FakeBackend implements AppBackend {
       case 'InsertBox':
         return { ...c.at, cell: [] };
       case 'SetPicture':
+      case 'ShapePicture':
       case 'SetBox':
       case 'DeletePicture':
         return at0(c.target.para, 0);
@@ -3378,12 +3404,20 @@ export class FakeBackend implements AppBackend {
     if (cmds.length === 0) throw fail('EDIT_FAILED');
     // 표 명령과 그림 명령이 섞이면 그림 검사가 먼저라 BAD_POSITION이다(핵심부 `apply`와 같은 차례).
     // 그림 명령끼리 여러 개 오는 것은 핵심부는 막지만 이 가짜는 지금까지 받아 왔고 시험이 기대고 있어 그대로 둔다.
-    const isPic = (c: EditCmd) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture';
+    const isPic = (c: EditCmd) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'ShapePicture' || c.kind === 'DeletePicture';
     if (cmds.length > 1 && cmds.some(isPic) && cmds.some((c) => c.kind.startsWith('Table'))) throw fail('BAD_POSITION');
     const boxed = cmds.find((c) => c.kind === 'InsertBox' || c.kind === 'SetBox' || ((c.kind === 'SetPicture' || c.kind === 'DeletePicture') && c.target.control === BOX_CONTROL));
     if (boxed) {
       if (cmds.length > 1) throw fail('BAD_POSITION');
       return this.changeBox(e, m, boxed as Extract<EditCmd, { kind: 'InsertBox' | 'SetPicture' | 'DeletePicture' | 'SetBox' }>);
+    }
+    const [turn] = cmds;
+    if (turn.kind === 'ShapePicture' && cmds.length === 1) {
+      const p = m.pics.find((_, i) => JSON.stringify(this.refOf(m.pics, i)) === JSON.stringify(turn.target));
+      const [now, to] = [p?.shape ?? UNSHAPED, { crop: turn.crop, angle: turn.angle }];
+      const same = (to.crop === undefined || JSON.stringify(to.crop) === JSON.stringify(now.crop)) && (to.angle === undefined || to.angle === now.angle);
+      // 이미 그런 모양이면 고친 것이 없다(수정 번호가 그대로다).
+      if (p && same) return this.result(e, m, at0(p.para, p.offset), turn.target, 0);
     }
     const arrange = cmds.find((c) => c.kind === 'MakeZone' || c.kind === 'DropZone' || c.kind === 'SplitOddEven' || c.kind === 'HideOnFirst');
     if (arrange) {
@@ -3411,7 +3445,7 @@ export class FakeBackend implements AppBackend {
     const margin = spots.map((p) => this.marginOf(m, p)).find((w) => w !== null);
     if (margin) return this.editMargin(e, m, margin, cmds, rich);
     this.checkTableCmds(cmds);
-    if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture')) {
+    if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'ShapePicture' || c.kind === 'DeletePicture')) {
       const code = this.pictureRejects.shift();
       if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
     }
@@ -4221,6 +4255,7 @@ export class FakeBackend implements AppBackend {
           natural: [p.info.widthPx, p.info.heightPx],
           locked: m.viewOnly !== undefined || (locks?.has(p.para) ?? false),
           over: boxesOver(m, r.page),
+          shape: p.shape ?? UNSHAPED,
         };
       });
       const box = m.margins?.box;

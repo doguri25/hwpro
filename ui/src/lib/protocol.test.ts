@@ -85,7 +85,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 65 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 67 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -561,6 +561,11 @@ describe('그림 계약', () => {
     expect([{ ...paint, edge: line }, { ...paint, edge: { line: { ...line, width: 99 } } }, { ...paint, fill: '#ffffff' }, { ...paint, fill: { color: 1 } }].map(isEditCmd)).toEqual([false, false, false, false]);
     const look = { line: null, fill: '#ffffff', fancy: false };
     expect([look, { ...look, line }, { ...look, fancy: 1 }, { ...look, fill: 0 }].map((look) => isPagePictures(withItem({ ...item, box: true, look })))).toEqual([true, true, false, false]);
+    // 그림 자르기와 돌리기.
+    const crop = { left: 0, top: 0, right: 0, bottom: 1_000 };
+    const shaped = { kind: 'ShapePicture', target: paint.target };
+    expect([shaped, { ...shaped, crop, angle: 359 }, { ...shaped, angle: 360 }, { ...shaped, crop: null }, { ...shaped, crop: { ...crop, left: -1 } }].map(isEditCmd)).toEqual([true, true, false, false, false]);
+    expect([{ crop, angle: 0 }, { crop: null, angle: 90 }, { crop }, { crop, angle: -1 }].map((shape) => isPagePictures(withItem({ ...item, shape })))).toEqual([true, true, false, false]);
     expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: -1 }] })).toBe(false);
     expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: 1, path: '/x/a.webp' }] })).toBe(false);
     expect(isPickedPictures({ pick: 0, files: [] })).toBe(true);

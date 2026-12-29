@@ -18,7 +18,7 @@ use bitgeul_core::protocol::{
     NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicRef, PickedFile, PickedPictures, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, SlotArgs, SlotAt, TextPos,
-    BorderKind, BorderLine, BoxEdge, BoxFill, BoxLook, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
+    BorderKind, BorderLine, BoxEdge, BoxFill, BoxLook, PicCrop, PicShape, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryCount, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
     ApplyPages, CaretAt, FirstHidden, MarginKind, NoEndnote, NoMemo, NoNote, ZoneField, ZoneInfo,
@@ -231,6 +231,8 @@ fn edit_cmds() -> Vec<EditCmd> {
         },
         EditCmd::SetBox { target: pic_ref(), edge: Some(BoxEdge { line: None }), fill: None },
         EditCmd::SetBox { target: pic_ref(), edge: None, fill: Some(BoxFill { color: None }) },
+        EditCmd::ShapePicture { target: pic_ref(), crop: Some(PicCrop { left: 2_500, top: 0, right: 0, bottom: 1_000 }), angle: None },
+        EditCmd::ShapePicture { target: pic_ref(), crop: None, angle: Some(90) },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -419,6 +421,7 @@ fn page_pictures() -> PagePictures {
                 locked: false,
                 boxed: false,
                 look: None,
+                shape: Some(PicShape { crop: Some(PicCrop { left: 2_500, top: 0, right: 0, bottom: 1_000 }), angle: 90 }),
                 over: vec![[120.0, 210.0, 90.0, 40.5]],
             }],
         }, PagePics {
@@ -441,6 +444,7 @@ fn page_pictures() -> PagePictures {
                     fill: Some("#ffffff".into()),
                     fancy: false,
                 }),
+                shape: None,
                 over: vec![],
             }],
         }],
@@ -1225,7 +1229,9 @@ fn edit_cmds_roundtrip() {
             "InsertBox",
             "SetBox",
             "SetBox",
-            "SetBox"
+            "SetBox",
+            "ShapePicture",
+            "ShapePicture"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

@@ -892,5 +892,30 @@
     "fill": {
       "color": null
     }
+  },
+  {
+    "kind": "ShapePicture",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "crop": {
+      "left": 2500,
+      "top": 0,
+      "right": 0,
+      "bottom": 1000
+    }
+  },
+  {
+    "kind": "ShapePicture",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "angle": 90
   }
 ]

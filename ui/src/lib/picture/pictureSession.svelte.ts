@@ -5,9 +5,10 @@ import { BackendError } from '../backend';
 import type { Rect } from '../chrome/contextTool';
 import type { EditorSession } from '../edit/editor.svelte';
 import { PICTURES_PAGES_MAX } from '../protocol';
-import type { Backend, ControlShift, DocId, EditCmd, EditResult, PagePictures, PicItem, PicRef, Placement } from '../protocol';
+import type { Backend, ControlShift, DocId, EditCmd, EditResult, PagePictures, PicCrop, PicItem, PicRef, Placement } from '../protocol';
 import type { BoxChange } from './boxLook';
 import { move, resize, toCommand, type Handle } from './handles';
+import { cropCommand, cropTo, noCrop, wholeRect } from './shape';
 
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
 function quiet(e: unknown): void {
@@ -44,6 +45,8 @@ interface DragStart {
   y: number;
   revision: number;
   page: { width: number; height: number };
+  /** 자르는 중이면 원래 그림이 차지할 네모. */
+  whole: Rect | null;
 }
 
 export class PictureSession {
@@ -57,6 +60,9 @@ export class PictureSession {
   readonly shown = $derived<PicItem | null>(this.selected ?? (this.inside ? this.findItem(this.inside) : null));
   /** 끄는 중이면 그 종류와 미리 보기 네모(쪽 px, 골라진 그림의 쪽). */
   drag = $state.raw<{ kind: 'move' | Handle; rect: Rect } | null>(null);
+  /** 골라진 그림을 자르는 중이다: 손잡이가 크기가 아니라 자를 변을 옮긴다. 다른 것을 고르거나 자를 수 없게 되면 끝난다. */
+  private cutting = $state(false);
+  readonly cropping = $derived(this.cutting && this.selected !== null && !this.selected.locked && noCrop(this.selected) === null);
   /** 목록이 온 문서 수정 번호(핵심부가 준 값). 아직 없으면 -1. */
   revision = $state(-1);
 
@@ -152,6 +158,7 @@ export class PictureSession {
   /** 그림을 고른다(null이면 푼다). 지금 목록에 없으면 목록이 다시 올 때 잡는다. 끄는 중이면 끌기를 버린다. */
   select(at: PicRef | null): void {
     this.cancelDrag();
+    if (!at || !this.ref || !samePicRef(at, this.ref)) this.cutting = false;
     this.ref = at;
     this.selected = at ? this.findItem(at) : null;
   }
@@ -194,7 +201,7 @@ export class PictureSession {
     if (!it || it.locked) return;
     if (kind === 'move' && it.placement === 'inline') return;
     const rect = rectOf(it);
-    this.start = { kind, item: it, rect, x, y, revision: editorRevision, page };
+    this.start = { kind, item: it, rect, x, y, revision: editorRevision, page, whole: this.cropping && kind !== 'move' ? wholeRect(it) : null };
     this.drag = { kind, rect };
   }
 
@@ -204,7 +211,7 @@ export class PictureSession {
     if (!s) return;
     const dx = x - s.x;
     const dy = y - s.y;
-    const rect = s.kind === 'move' ? move(s.rect, dx, dy, s.page) : resize(s.rect, s.kind, dx, dy, s.item.placement === 'inline', s.item.box);
+    const rect = s.kind === 'move' ? move(s.rect, dx, dy, s.page) : s.whole ? cropTo(s.rect, s.kind, dx, dy, s.whole) : resize(s.rect, s.kind, dx, dy, s.item.placement === 'inline', s.item.box);
     this.drag = { kind: s.kind, rect };
   }
 
@@ -227,10 +234,11 @@ export class PictureSession {
       this.reload();
       return;
     }
-    const cmd = toCommand(s.item.at, s.rect, end, s.item.placement === 'inline');
+    const cmd = s.whole ? cropCommand(s.item, end) : toCommand(s.item.at, s.rect, end, s.item.placement === 'inline');
     if (!cmd) return;
     // 목록이 다시 올 때까지 테가 옛 자리로 튀지 않게 놓은 네모를 먼저 보인다.
-    const put = { ...s.item, x: end.left, y: end.top, width: end.width, height: end.height };
+    const shape = cmd.kind === 'ShapePicture' && cmd.crop && s.item.shape ? { shape: { ...s.item.shape, crop: cmd.crop } } : {};
+    const put = { ...s.item, x: end.left, y: end.top, width: end.width, height: end.height, ...shape };
     if (this.selected === s.item) this.selected = put;
     this.items = new Map([...this.items].map(([page, list]) => [page, list.map((it) => (it === s.item ? put : it))]));
     await this.send(ed, cmd);
@@ -255,6 +263,21 @@ export class PictureSession {
     const it = this.selected;
     if (!it || it.locked) return;
     await this.send(ed, { kind: 'SetPicture', target: it.at, width: null, height: null, natural: true, dx: 0, dy: 0, placement: null });
+  }
+
+  /** 자르기를 켜고 끈다. 켤 수 없는 그림이면 그대로다. */
+  crop(on: boolean): void {
+    this.cancelDrag();
+    this.cutting = on;
+  }
+
+  /** 골라진 그림을 자르거나 돌린다. 'same'은 이미 그런 모양이다. */
+  async setShape(ed: EditorSession, change: { crop?: PicCrop; angle?: number }): Promise<'changed' | 'same' | 'failed'> {
+    const it = this.selected;
+    if (!it?.shape || it.locked) return 'failed';
+    const rev = ed.revision;
+    const r = await this.send(ed, { kind: 'ShapePicture', target: it.at, ...change });
+    return !r ? 'failed' : r.revision === rev ? 'same' : 'changed';
   }
 
   /** 골라졌거나 커서가 든 글상자의 선과 배경을 바꾼다. 'same'은 이미 그런 모양이다. */

@@ -21,7 +21,7 @@
   import type { MemoAdd, MemoAsk, MemoChange, MemoTarget } from '../memo/memoSession.svelte';
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
-  import type { Backend, Caret, CaretZone, CellSel, ErrorCode, MarginKind, Memo, PageBox, SelRect } from '../protocol';
+  import type { Backend, Caret, CaretZone, CellSel, ErrorCode, MarginKind, Memo, PageBox, PicCrop, SelRect } from '../protocol';
   import type { BackendError } from '../backend';
   import { BOTTOM_PAD, TOP_PAD, clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
@@ -71,7 +71,8 @@
   import { isPictureCandidate } from '../picture/bytes';
   import { HANJA_BAR, HANJA_TEXT } from '../hanja/hanjaText';
   import { parseBoxLook } from '../picture/boxLook';
-  import { BOX_LOOK_TEXT, BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT } from '../picture/pictureText';
+  import { noCrop, parseCrop, parseTurn, tooSmall } from '../picture/shape';
+  import { BOX_LOOK_TEXT, BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT, SHAPE_TEXT } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
   import type { CharProps } from '../protocol';
@@ -678,6 +679,44 @@
     if (pickedCells() || pictures?.selected) return HANJA_TEXT.pick;
     const r = (await editor?.wordSpot()) ?? null;
     return r === 'many' ? HANJA_TEXT.many : (r ?? HANJA_TEXT.noWord);
+  }
+
+  /** 고칠 수 있는 그림을 골라 둔 동안인가(명령 목록에 자르기와 돌리기를 보인다). */
+  export function pickedPicture(): boolean {
+    return !!pictures?.selected?.shape && !pictures.selected.locked;
+  }
+
+  /** 고른 그림을 자르거나 돌린다(막대 `/그림 자르기`, `/그림 돌리기`). 자르기에 `arg`가 없으면 테를 끌어 자르게 한다. 했으면 true. */
+  export async function pictureShape(what: 'crop' | 'turn', arg: string): Promise<boolean> {
+    const refuse = (why: string) => {
+      say(why);
+      return false;
+    };
+    if (mode === 'grid') return refuse(SHAPE_TEXT.grid);
+    const [ed, it] = [editor, pictures?.selected];
+    if (!ed || !it?.shape) return refuse(SHAPE_TEXT.pick);
+    if (it.locked) return refuse(SHAPE_TEXT.locked);
+    let change: { crop?: PicCrop; angle?: number };
+    if (what === 'turn') {
+      const angle = parseTurn(arg, it.shape.angle);
+      if (typeof angle !== 'number') return refuse(angle.error);
+      change = { angle };
+    } else {
+      if (!it.shape.crop) return refuse(SHAPE_TEXT.unknown);
+      if (arg.trim() === '') {
+        if (noCrop(it)) return refuse(SHAPE_TEXT.tilted);
+        pictures!.crop(true);
+        surface?.focusInput();
+        return true;
+      }
+      const crop = parseCrop(arg, it.shape.crop);
+      if ('error' in crop) return refuse(crop.error);
+      if (tooSmall(it, crop)) return refuse(SHAPE_TEXT.small);
+      change = { crop };
+    }
+    const done = await pictures!.setShape(ed, change);
+    if (done === 'same') say(SHAPE_TEXT.unchanged, true);
+    return done !== 'failed';
   }
 
   /** 새 글상자의 크기: 60mm × 25mm. */

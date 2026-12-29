@@ -278,6 +278,7 @@ export type EditCmd =
   | { kind: 'InsertBox'; at: TextPos; width: number; height: number; placement: Placement }
   /** 글상자의 선과 배경. 없는 것은 그대로 두고, 안의 값이 null이면 없앤다. 선의 null인 값은 지금 선의 것이다. */
   | { kind: 'SetBox'; target: PicRef; edge?: BoxEdge; fill?: BoxFill }
+  | { kind: 'ShapePicture'; target: PicRef; crop?: PicCrop; angle?: number }
   // ---- M3d 글자·문단 모양과 스타일 ----
   | { kind: 'FormatChars'; start: TextPos; end: TextPos; props: CharProps }
   | { kind: 'FormatParas'; start: TextPos; end: TextPos; props: ParaProps }
@@ -442,6 +443,7 @@ export const PICTURE_MAX_BYTES = 20 * 1024 * 1024;
 export const PICTURES_PAGES_MAX = 8;
 export const HU_PER_PX = 75;
 export const PICTURE_MIN_PX = 8;
+export const PICTURE_CROP_FULL = 10_000;
 export type PicFormat = 'png' | 'jpeg' | 'gif' | 'bmp';
 export type Placement = 'inline' | 'wrap' | 'front';
 export interface PicInfo { name: string; format: PicFormat; widthPx: number; heightPx: number; bytes: number }
@@ -455,7 +457,13 @@ export interface PicItem {
   box?: true;
   /** 글상자의 지금 선과 배경. 그림이면 없다. */
   look?: BoxLook;
+  /** 그림이 잘리고 돌아간 모양. 글상자면 없다. */
+  shape?: PicShape;
 }
+/** 원래 그림의 네 변에서 잘라 낸 몫(만분율). 변은 그림을 바로 세웠을 때 보이는 대로다. */
+export interface PicCrop { left: number; top: number; right: number; bottom: number }
+/** `crop`이 null이면 어디까지가 원래 그림인지 몰라 자를 수 없다. `angle`은 시계 방향으로 돌아간 각도(0~359). */
+export interface PicShape { crop: PicCrop | null; angle: number }
 export interface BoxEdge { line: BorderLine | null }
 export interface BoxFill { color: string | null }
 /** `fancy`는 한 가지 색이 아니라 그러데이션이나 그림, 무늬로 칠한 것이다(그때 `fill`은 null). */
@@ -1082,6 +1090,10 @@ const isBoxEdge = (v: unknown): v is BoxEdge => isRec(v) && hasExactKeys(v, ['li
 const isBoxFill = (v: unknown): v is BoxFill => isRec(v) && hasExactKeys(v, ['color']) && (v.color === null || isStr(v.color));
 const isBoxLook = (v: unknown): v is BoxLook =>
   isRec(v) && hasExactKeys(v, ['line', 'fill', 'fancy']) && (v.line === null || isBorderLine(v.line)) && (v.fill === null || isStr(v.fill)) && typeof v.fancy === 'boolean';
+const isPicCrop = (v: unknown): v is PicCrop =>
+  isRec(v) && hasExactKeys(v, ['left', 'top', 'right', 'bottom']) && [v.left, v.top, v.right, v.bottom].every(isUint);
+const isAngle = (v: unknown): v is number => isUint(v) && v < 360;
+const isPicShape = (v: unknown): v is PicShape => isRec(v) && hasExactKeys(v, ['crop', 'angle']) && (v.crop === null || isPicCrop(v.crop)) && isAngle(v.angle);
 const isCellPad = (v: unknown): v is CellPad =>
   isRec(v) && hasExactKeys(v, ['left', 'right', 'top', 'bottom']) && [v.left, v.right, v.top, v.bottom].every((n) => n === null || isUint(n));
 const isBorderKind = (v: unknown): v is BorderKind => v === 'all' || v === 'outside' || v === 'none';
@@ -1346,6 +1358,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'at', 'width', 'height', 'placement']) && isTextPos(v.at) && isUint(v.width) && isUint(v.height) && isPlacement(v.placement);
     case 'SetBox':
       return hasExactKeys(v, ['kind', 'target', ...given(v, ['edge', 'fill'])]) && isPicRef(v.target) && (v.edge === undefined || isBoxEdge(v.edge)) && (v.fill === undefined || isBoxFill(v.fill));
+    case 'ShapePicture':
+      return hasExactKeys(v, ['kind', 'target', ...given(v, ['crop', 'angle'])]) && isPicRef(v.target) && (v.crop === undefined || isPicCrop(v.crop)) && (v.angle === undefined || isAngle(v.angle));
     case 'FormatChars':
       return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isCharProps(v.props);
     case 'FormatParas':
@@ -1837,9 +1851,10 @@ const isBoxes = (v: unknown): v is [number, number, number, number][] => Array.i
 function isPicItem(v: unknown): v is PicItem {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked', 'over', ...given(v, ['box', 'look'])]) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked', 'over', ...given(v, ['box', 'look', 'shape'])]) &&
     (v.box === undefined || v.box === true) &&
     (v.look === undefined || isBoxLook(v.look)) &&
+    (v.shape === undefined || isPicShape(v.shape)) &&
     isPicRef(v.at) &&
     isTextPos(v.anchor) &&
     isUint(v.page) &&

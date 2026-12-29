@@ -20,6 +20,7 @@ use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
 
 use super::band;
+use super::crop::{self, Reshape};
 use super::cut_slot;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
@@ -29,7 +30,7 @@ use super::journal::{EditJournal, NoteKind};
 use super::picture_store::PictureStore;
 use super::place::{self, page_range};
 use super::{boxes, note_make, DocEngine};
-use crate::protocol::{BoxEdge, BoxFill, CellStep, EditCmd, ErrorCode, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
+use crate::protocol::{BoxEdge, BoxFill, CellStep, EditCmd, ErrorCode, PicCrop, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
 use crate::redraw;
 
 /// 그려 보기·자리 찾기에서 앵커 쪽부터 더 볼 쪽 수.
@@ -43,14 +44,14 @@ fn rhwp_err(what: &'static str) -> impl Fn(rhwp::HwpError) -> EngineError {
 pub(crate) fn is_picture_cmd(cmd: &EditCmd) -> bool {
     matches!(
         cmd,
-        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. }
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. }
     )
 }
 
 /// 명령이 가리키는 그림(바꾸기·지우기).
 pub(crate) fn target_of(cmd: &EditCmd) -> Option<&PicRef> {
     match cmd {
-        EditCmd::SetPicture { target, .. } | EditCmd::SetBox { target, .. } | EditCmd::DeletePicture { target } => Some(target),
+        EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::SetBox { target, .. } | EditCmd::DeletePicture { target } => Some(target),
         _ => None,
     }
 }
@@ -73,6 +74,9 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         EditCmd::SetPicture { width, height, natural, .. } => {
             size_ok(*width, *height) && !(*natural && width.is_some())
         }
+        EditCmd::ShapePicture { crop, angle, .. } if !crop::precheck(crop.as_ref(), *angle) => {
+            return Err(EngineError::new(ErrorCode::BadArgs, "그림을 자를 몫이나 각도"));
+        }
         EditCmd::SetBox { edge, fill, .. } if !boxes::precheck(edge.as_ref(), fill.as_ref()) => {
             return Err(EngineError::new(ErrorCode::BadArgs, "글상자의 선 굵기나 색"));
         }
@@ -89,7 +93,9 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
 pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
     matches!(
         cmd,
-        EditCmd::SetPicture { width: None, height: None, natural: false, dx: 0, dy: 0, placement: None, .. } | EditCmd::SetBox { edge: None, fill: None, .. }
+        EditCmd::SetPicture { width: None, height: None, natural: false, dx: 0, dy: 0, placement: None, .. }
+            | EditCmd::ShapePicture { crop: None, angle: None, .. }
+            | EditCmd::SetBox { edge: None, fill: None, .. }
     )
 }
 
@@ -372,8 +378,8 @@ impl Rows {
 }
 
 /// 표의 `cell`번 칸이 든 줄의 글이 차지하는 높이. 칸이 여러 줄에 걸치면 모른다. 줄 배치가 없는 문단(hwpx)은 한 줄로 보고, 그렇게 셈한
-/// 모든 줄의 합이 표의 높이와 맞을 때만 믿는다.
-fn text_height(info: &DocInfo, t: &Table, cell: usize) -> Option<i64> {
+/// 모든 줄의 합이 표의 높이(`table`에 그 높이를 주면 표의 높이)와 맞을 때만 믿는다.
+fn text_height(info: &DocInfo, t: &Table, cell: usize, table: impl Fn(i64) -> i64) -> Option<i64> {
     let letters = |p: &Paragraph| {
         let shape = info.char_shapes.get(p.char_shapes.first()?.char_shape_id as usize)?;
         Some(i64::from(shape.base_size))
@@ -397,7 +403,7 @@ fn text_height(info: &DocInfo, t: &Table, cell: usize) -> Option<i64> {
     let fits = || {
         let heights = t.get_row_heights();
         let real = (0u16..).zip(&heights).map(|(r, h)| Some(row(r)?.0.max(i64::from(*h)))).sum::<Option<i64>>();
-        real.is_some_and(|real| (real - i64::from(t.common.height)).abs() <= 10)
+        real.is_some_and(|real| (real - table(need)).abs() <= 10)
     };
     (sure || fits()).then_some(need)
 }
@@ -417,6 +423,13 @@ fn pads(c: &Cell) -> i64 {
     i64::from(c.padding.top.max(0)) + i64::from(c.padding.bottom.max(0))
 }
 
+/// 표의 높이를 받은 바이트에도 적는다.
+fn note_height(t: &mut Table) {
+    if let Some(raw) = t.raw_ctrl_data.get_mut(16..20) {
+        raw.copy_from_slice(&t.common.height.to_le_bytes());
+    }
+}
+
 impl CellSize {
     /// `cell`이 본문 표의 칸일 때만. `pic`은 고칠 그림(새로 넣으면 없음)이다.
     fn of(core: &DocumentCore, section: u32, para: u32, cell: &[CellStep], pic: Option<u32>) -> Option<CellSize> {
@@ -432,7 +445,7 @@ impl CellSize {
         };
         let (table, raw) = ((t.common.width, t.common.height), t.raw_ctrl_data.clone());
         let line = p.line_segs.first().cloned();
-        let rows = Rows { need: text_height(&core.document().doc_info, t, at.3), ..Rows::of(t, at.3)? };
+        let rows = Rows { need: text_height(&core.document().doc_info, t, at.3, |_| i64::from(t.common.height)), ..Rows::of(t, at.3)? };
         Some(CellSize { at, cell: c.height, fitted: pic.is_some_and(fitted), table, raw, rows, line })
     }
 
@@ -448,10 +461,10 @@ impl CellSize {
     }
 
     /// `inline`은 그 그림이 이제 글자처럼 놓였는가.
-    fn put(self, core: &mut DocumentCore, inline: bool) {
+    fn put(&self, core: &mut DocumentCore, inline: bool) {
         let (s, p, c, k) = self.at;
         let Some(p) = core.document_mut().sections.get_mut(s).and_then(|s| s.paragraphs.get_mut(p)) else { return };
-        p.line_segs.iter_mut().zip(self.line).for_each(|(l, was)| *l = was);
+        p.line_segs.iter_mut().zip(&self.line).for_each(|(l, was)| *l = was.clone());
         let Some(Control::Table(t)) = p.controls.get_mut(c) else { return };
         let by_line = inline && t.common.treat_as_char;
         if !self.fitted {
@@ -460,10 +473,30 @@ impl CellSize {
         let more = Rows::of(t, k).map_or(0, |now| self.rows.grown(&now, self.table.1, self.fitted));
         let height = u32::try_from(i64::from(self.table.1) + more).unwrap_or(self.table.1);
         (t.common.width, t.common.height) = (self.table.0, height);
-        t.raw_ctrl_data = self.raw;
-        if let Some(raw) = t.raw_ctrl_data.get_mut(16..20) {
-            raw.copy_from_slice(&t.common.height.to_le_bytes());
-        }
+        t.raw_ctrl_data = self.raw.clone();
+        note_height(t);
+    }
+
+    /// 칸 문단의 줄을 다시 잰 뒤: 글자처럼 놓인 그림은 제 줄이 글의 높이라, 줄기 전의 줄로 셈한 표는 그림이 작아져도 줄지 않는다. 그 줄의 글
+    /// 높이를 앞뒤로 다 알면 달라진 만큼만 고친다. 고쳤으면 참.
+    fn trim(&self, core: &mut DocumentCore) -> bool {
+        let (s, p, c, k) = self.at;
+        let Some(was) = self.rows.need.filter(|_| i64::from(self.table.1) > self.rows.sum) else { return false };
+        let table = |core: &DocumentCore| match core.document().sections.get(s)?.paragraphs.get(p)?.controls.get(c)? {
+            Control::Table(t) => {
+                let own = Rows::of(t, k)?.own;
+                let want = |need: i64| i64::from(self.table.1) + own.max(need) - self.rows.own.max(was);
+                let want = want(text_height(&core.document().doc_info, t, k, want)?);
+                u32::try_from(want).ok().filter(|w| *w < t.common.height)
+            }
+            _ => None,
+        };
+        let Some(want) = table(core) else { return false };
+        let paras = core.document_mut().sections.get_mut(s).map(|s| &mut s.paragraphs);
+        let Some(Control::Table(t)) = paras.and_then(|x| x.get_mut(p)).and_then(|p| p.controls.get_mut(c)) else { return false };
+        t.common.height = want;
+        note_height(t);
+        true
     }
 }
 
@@ -480,11 +513,17 @@ fn settle_cell(core: &mut DocumentCore, r: &PicRef, size: Option<CellSize>, was_
     if let (Some(s), Some(high)) = (&size, boxed) {
         s.hold(core, high);
     }
-    size.into_iter().for_each(|s| s.put(core, inline));
+    if let Some(s) = &size {
+        s.put(core, inline);
+    }
     if !inline && !was_inline {
         return Ok(());
     }
-    note_make::reflow(core, &TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() })
+    note_make::reflow(core, &TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() })?;
+    if size.is_some_and(|s| s.trim(core)) {
+        core.refresh_section_native(r.section as usize).map_err(rhwp_err("칸 그림: 구역 다시 맞추기"))?;
+    }
+    Ok(())
 }
 
 /// 그림 속성 JSON 입히기(본문·칸).
@@ -756,6 +795,7 @@ pub(crate) fn exec_cmd(
             Ok(Applied { forward: cmd.clone(), undo: Undo::PicRestore { section: target.section, frag, marks, inserted: None }, caret })
         }
         EditCmd::SetPicture { target, .. } => exec_set(core, journal, cmd, target),
+        EditCmd::ShapePicture { target, crop, angle } => exec_shape(core, journal, target, *crop, *angle),
         EditCmd::SetBox { target, edge, fill } => exec_look(core, journal, target, edge.as_ref(), fill.as_ref()),
         _ => Err(EngineError::bad_position()),
     }
@@ -798,10 +838,11 @@ fn exec_set(
     let (cur_w, cur_h) = (common.width, common.height);
     let (cur_x, cur_y) = (common.horizontal_offset as i32, common.vertical_offset as i32);
     let paper = (common.horz_rel_to == HorzRelTo::Paper, common.vert_rel_to == VertRelTo::Paper);
+    let align = (common.horz_align, common.vert_align);
 
     let size = if *natural {
         let Object::Picture(pic) = it else { return Err(EngineError::bad_position()) };
-        let (wpx, hpx) = natural_px(core, pic).ok_or_else(|| EngineError::edit_failed("그림 원래 크기를 모름"))?;
+        let (wpx, hpx) = crop::natural_shown(core, pic).ok_or_else(|| EngineError::edit_failed("그림 원래 크기를 모름"))?;
         Some(default_size(core, &caret, wpx, hpx))
     } else {
         width.zip(*height)
@@ -824,8 +865,14 @@ fn exec_set(
         return Ok(Applied { forward, undo: Undo::Delete { from: caret.clone(), to: caret.clone() }, caret });
     }
 
+    // 돌아간 그림은 바로 세운 크기와 각도로 바꿔 준다(`crop.rs`).
+    let turned = |core: &DocumentCore| match object(core, target) {
+        Ok(Object::Picture(pic)) => crop::angle_of(pic) != 0,
+        _ => false,
+    };
+    let turned = size.is_some() && turned(core);
     let mut props = Map::new();
-    if let Some((w, h)) = size {
+    if let Some((w, h)) = size.filter(|_| !turned) {
         props.insert("width".into(), json!(w));
         props.insert("height".into(), json!(h));
     }
@@ -833,42 +880,87 @@ fn exec_set(
         Some(to) => placement_props(core, target, current, to, &mut props),
         None => None,
     };
-    if (dx, dy) != (0, 0) {
-        let (bx, by) = placed.unwrap_or((i64::from(cur_x), i64::from(cur_y)));
-        let paper = if placed.is_some() { (true, true) } else { paper };
-        let shift = |base: i64, d: i32, on_paper: bool| {
-            let v = (base + i64::from(d)).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-            if on_paper {
-                v.max(0)
-            } else {
-                v
-            }
-        };
-        props.insert("horzOffset".into(), json!(shift(bx, dx, paper.0)));
-        props.insert("vertOffset".into(), json!(shift(by, dy, paper.1)));
+    let base = placed.unwrap_or((i64::from(cur_x), i64::from(cur_y)));
+    let grow = size.map_or((0, 0), |s| (i64::from(s.0) - i64::from(cur_w), i64::from(s.1) - i64::from(cur_h)));
+    let (paper, align) = if placed.is_some() { ((true, true), Default::default()) } else { (paper, align) };
+    let offset = if floating { crop::moved(align, base, (i64::from(dx), i64::from(dy)), grow) } else { base };
+    // 종이에서 센 자리는 종이 밖으로 나가지 않는다.
+    let bound = |v: i64, was: i64, paper: bool| if paper && v != was { v.max(0) } else { v }.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+    let offset = (bound(offset.0, base.0, paper.0), bound(offset.1, base.1, paper.1));
+    if offset != base {
+        props.insert("horzOffset".into(), json!(offset.0));
+        props.insert("vertOffset".into(), json!(offset.1));
     }
+    let reshape = match (size, object(core, target)?) {
+        (Some(to), Object::Picture(pic)) if turned => Some(Reshape::sized(pic, to, offset)),
+        _ => None,
+    };
 
-    // 배치·크기·자리 어느 것이든 조각으로 되돌린다. rhwp 변형 보관(swap)은 크기·오프셋만 되돌리고 둘레 문단의
-    // 줄 배치는 다시 재므로 화면이 바꾸기 전과 달라진다(T3b 시험 `other_picture_commands_undo_restores_every_page_svg`).
+    let undo = put(core, journal, target, reshape.as_ref(), props, current == Some(Placement::Inline))?;
+    Ok(Applied { forward, undo, caret })
+}
+
+/// 크기나 모양, 자리를 바꾼다. 역연산을 잡은 뒤 한 번에 입히고, 칸과 줄을 바로잡는다. 실패하면 하기 전으로 되살린다.
+///
+/// 배치·크기·자리 어느 것이든 조각으로 되돌린다. rhwp 변형 보관(swap)은 크기·오프셋만 되돌리고 둘레 문단의
+/// 줄 배치는 다시 재므로 화면이 바꾸기 전과 달라진다(T3b 시험 `other_picture_commands_undo_restores_every_page_svg`).
+fn put(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    target: &PicRef,
+    reshape: Option<&Reshape>,
+    mut props: Map<String, Value>,
+    was_inline: bool,
+) -> Result<Undo, EngineError> {
     let (frag, marks) = capture(core, target.section, target.para)?;
-    let undo = Undo::PicRestore { section: target.section, frag, marks, inserted: None };
     let cell = CellSize::of(core, target.section, target.para, &target.cell, Some(target.control));
-    if let Err(e) =
-        touch(core, journal, target.section, target.para).and_then(|()| set_props(core, target, &Value::Object(props)))
-    {
-        // 속성 입히기는 모형을 반쯤 바꾸지 않는다(JSON 해석 뒤 한 번에 입힌다). 잡은 것만 버린다.
-        edit::discard_undo(core, &undo);
-        return Err(e);
-    }
-    if let Err(e) = settle_cell(core, target, cell, current == Some(Placement::Inline)) {
-        if let Undo::PicRestore { frag, marks, .. } = &undo {
-            if let Err(r) = restore(core, target.section, *frag, marks) {
-                eprintln!("빛글: 실패한 그림 바꾸기 되살리기 실패: {}", r.detail);
-            }
+    let put = touch(core, journal, target.section, target.para).and_then(|()| {
+        let Some(reshape) = reshape else {
+            set_props(core, target, &Value::Object(props))?;
+            return settle_cell(core, target, cell, was_inline);
+        };
+        reshape.ready(picture_mut(core, target)?);
+        reshape.props(&mut props);
+        set_props(core, target, &Value::Object(props))?;
+        settle_cell(core, target, cell, was_inline)
+    });
+    if let Err(e) = put {
+        if let Err(r) = restore(core, target.section, frag, &marks) {
+            eprintln!("빛글: 실패한 그림 바꾸기 되살리기 실패: {}", r.detail);
         }
-        edit::discard_undo(core, &undo);
+        core.discard_delete_fragment_native(frag);
         return Err(e);
     }
+    Ok(Undo::PicRestore { section: target.section, frag, marks, inserted: None })
+}
+
+fn picture_mut<'a>(core: &'a mut DocumentCore, r: &PicRef) -> Result<&'a mut Picture, EngineError> {
+    let at = TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() };
+    match note_make::host_mut(core, &at)?.controls.get_mut(r.control as usize) {
+        Some(Control::Picture(pic)) => Ok(pic),
+        _ => Err(EngineError::bad_position()),
+    }
+}
+
+/// `ShapePicture`: 지금과 다른 것만 남겨 자르고 돌린다.
+fn exec_shape(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    target: &PicRef,
+    crop: Option<PicCrop>,
+    angle: Option<u32>,
+) -> Result<Applied, EngineError> {
+    let pic = resolve(core, target)?;
+    let now = crop::shape_of(core, pic);
+    let (crop, angle) = (crop.filter(|c| Some(*c) != now.crop), angle.filter(|a| *a != now.angle));
+    let caret = anchor_of(core, target);
+    let forward = EditCmd::ShapePicture { target: target.clone(), crop, angle };
+    if is_noop(&forward) {
+        return Ok(Applied { forward, undo: Undo::Delete { from: caret.clone(), to: caret.clone() }, caret });
+    }
+    let reshape = Reshape::shaped(core, pic, crop, angle).ok_or_else(|| EngineError::new(ErrorCode::BadArgs, "자를 수 없는 그림이거나 남는 것이 너무 작음"))?;
+    let was_inline = pic.common.treat_as_char;
+    let undo = put(core, journal, target, Some(&reshape), Map::new(), was_inline)?;
     Ok(Applied { forward, undo, caret })
 }
 

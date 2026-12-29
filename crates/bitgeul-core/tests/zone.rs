@@ -108,6 +108,7 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich, cells: &Cells) 
         EditCmd::TableSet { table: t(), width: Some(9000), height: None, dx: 0, dy: 0, placement: None },
         EditCmd::TableMove { table: t(), para: 0, after: false },
         EditCmd::SetBox { target: t(), edge: Some(BoxEdge { line: None }), fill: None },
+        EditCmd::ShapePicture { target: t(), crop: None, angle: Some(90) },
         EditCmd::DropMemo { at, number: 1 },
     ]
 }
@@ -163,6 +164,7 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::TableSet { .. } => 45,
         EditCmd::TableMove { .. } => 46,
         EditCmd::SetBox { .. } => 47,
+        EditCmd::ShapePicture { .. } => 48,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -193,7 +195,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic, &brush, &rich, &cells);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=47).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=48).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;

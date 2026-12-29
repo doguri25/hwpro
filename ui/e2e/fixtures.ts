@@ -734,6 +734,8 @@ export interface PicEntry {
   locked: boolean;
   /** 글상자면 참. */
   box?: true;
+  /** 잘리고 돌아간 모양(글상자에는 없다). */
+  shape?: { crop: { left: number; top: number; right: number; bottom: number } | null; angle: number };
 }
 
 /** 열린 문서 이름으로 문서 번호를 찾는다(여러 번 열렸으면 마지막 것). */

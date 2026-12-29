@@ -6,6 +6,7 @@
   import { picBox, type PagePlace } from '../edit/geometry';
   import { HANDLES, OVERLAY_TEXT, type Handle } from './handles';
   import { BOX_EDGE, samePicRef, type PictureSession } from './pictureSession.svelte';
+  import { wholeRect } from './shape';
 
   let {
     places,
@@ -17,7 +18,7 @@
     session: PictureSession;
     /** 끌기를 보낼 편집 세션. 없으면 끌지 않는다(보기만 문서의 그림은 목록에서 이미 잠김이다). */
     editor: EditorSession | null;
-    labels?: { handles: Record<Handle, string>; locked: string; boxLocked?: string };
+    labels?: { handles: Record<Handle, string>; crops?: Record<Handle, string>; locked: string; boxLocked?: string };
   } = $props();
 
   /** 손잡이 한 변(px). 종이 글이 아니라 화면 부품이라 확대와 상관없이 같은 크기다. */
@@ -36,7 +37,14 @@
     const d = session.drag;
     return d ? picBox(places, { page: item.page, x: d.rect.left, y: d.rect.top, width: d.rect.width, height: d.rect.height }) : picBox(places, item);
   });
-  const movable = $derived(!!item && !item.locked && editor !== null && item.placement !== 'inline');
+  const cropping = $derived(session.cropping);
+  const movable = $derived(!!item && !item.locked && editor !== null && item.placement !== 'inline' && !cropping);
+  /** 비스듬히 기울인 그림의 테는 바깥 네모라 변만 따로 늘일 수 없다. */
+  const handles = $derived(item?.shape && item.shape.angle % 90 !== 0 ? HANDLES.filter((h) => h.length === 2) : HANDLES);
+  const toBox = (r: { left: number; top: number; width: number; height: number } | null) => (item && r ? picBox(places, { page: item.page, x: r.left, y: r.top, width: r.width, height: r.height }) : null);
+  /** 자르는 동안 보일 원래 그림의 네모와, 끄는 동안 잘려 나갈 자리를 어둡게 할 지금 네모. */
+  const whole = $derived(cropping && item ? toBox(wholeRect(item)) : null);
+  const uncut = $derived(cropping && item && session.drag ? picBox(places, item) : null);
 
   /** 손잡이 가운데의 테 안 자리(0, 0.5, 1). */
   const AT: Record<Handle, [number, number]> = {
@@ -126,7 +134,14 @@
 
 <div class="pic-layer" bind:this={layer}>
   {#if item && box}
-    {#if session.drag}
+    {#if whole}
+      <div class="pic-whole" data-testid="pic-whole" style:left="{whole.left}px" style:top="{whole.top}px" style:width="{whole.width}px" style:height="{whole.height}px"></div>
+    {/if}
+    {#if uncut}
+      <div class="pic-uncut" style:left="{uncut.left}px" style:top="{uncut.top}px" style:width="{uncut.width}px" style:height="{uncut.height}px">
+        <div class="pic-keep" style:left="{box.left - uncut.left}px" style:top="{box.top - uncut.top}px" style:width="{box.width}px" style:height="{box.height}px"></div>
+      </div>
+    {:else if session.drag}
       <div
         class="pic-preview"
         data-testid="pic-preview"
@@ -141,9 +156,11 @@
       class:locked={item.locked}
       class:movable={movable && !item.box}
       class:writing={!chosen}
+      class:cropping
       data-testid="pic-frame"
       data-locked={item.locked ? 'true' : undefined}
       data-placement={item.placement}
+      data-cropping={cropping ? 'true' : undefined}
       data-box={item.box ? (chosen ? 'chosen' : 'writing') : undefined}
       style:left="{box.left}px"
       style:top="{box.top}px"
@@ -164,12 +181,13 @@
             <div class="pic-side {side}" class:movable data-side={side} style:--out="{BOX_EDGE.out * (place?.scale ?? 1)}px" style:--in="{BOX_EDGE.in * (place?.scale ?? 1)}px" {@attach guard('move')}></div>
           {/each}
         {/if}
-        {#each HANDLES as h (h)}
+        {#each handles as h (h)}
           <div
             class="pic-handle"
+            class:crop={cropping}
             role="button"
             tabindex="-1"
-            aria-label={labels.handles[h]}
+            aria-label={(cropping && labels.crops ? labels.crops : labels.handles)[h]}
             data-handle={h}
             style:left="{AT[h][0] * box.width - HANDLE / 2}px"
             style:top="{AT[h][1] * box.height - HANDLE / 2}px"
@@ -228,6 +246,28 @@
     border: 1.5px solid var(--pic-handle-edge);
     border-radius: 2px;
     touch-action: none;
+  }
+  /* 자르기: 손잡이는 테 안쪽에 붙은 굵은 꺾쇠 대신 진한 네모로, 테는 점선으로 바꿔 크기 바꾸기와 가른다. */
+  .pic-frame.cropping { border-style: dashed; }
+  .pic-handle.crop {
+    background: var(--pic-edge);
+    border-color: var(--pic-handle);
+    border-radius: 0;
+  }
+  .pic-whole {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px dotted var(--pic-locked);
+    pointer-events: none;
+  }
+  .pic-uncut {
+    position: absolute;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .pic-keep {
+    position: absolute;
+    box-shadow: 0 0 0 4000px rgb(0 0 0 / 0.5);
   }
   .pic-preview {
     position: absolute;

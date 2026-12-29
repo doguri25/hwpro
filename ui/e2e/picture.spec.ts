@@ -31,6 +31,12 @@ import {
   SAVED_PILL,
 } from './fixtures';
 
+/** 화면을 그림으로 남긴다(`BITGEUL_SHOT_DIR`가 있을 때만). */
+const shot = async (page: Page, name: string) => {
+  const dir = process.env.BITGEUL_SHOT_DIR;
+  if (dir) await page.screenshot({ path: `${dir}/${name}.png` });
+};
+
 const LOCKED_TEXT = '잠긴 그림입니다. 고칠 수 없습니다.';
 const LOCKED_EDIT = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
 const UNKNOWN_TEXT = '아직 없는 명령입니다: /없는명령';
@@ -194,6 +200,43 @@ for (const ext of ['hwp', 'hwpx']) {
       })
       .toEqual([120, 90]);
     expect((await savedState(page, request, s)).pictures).toHaveLength(4);
+  });
+
+  test(`${ext}: 자르고 돌린 그림은 저장한 뒤에도 그대로다`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, ext, 'pic-shape');
+    const was = bodyPic(await list(request, s), 1);
+    const now = async () => bodyPic(await list(request, s), 1);
+    await selectPic(page, was);
+    await toolBtn(page, '자르기').click();
+    await expect(frame(page)).toHaveAttribute('data-cropping', 'true');
+    const k = await scaleOf(page);
+    // 80×60px 그림의 왼쪽 20px과 아래 30px을 자른다. 남은 부분은 있던 자리에 있다.
+    await dragBy(page, await center(page.locator('.pic-handle[data-handle="w"]')), 20 * k, 0);
+    await expect.poll(async () => Math.round((await now()).width)).toBe(60);
+    await dragBy(page, await center(page.locator('.pic-handle[data-handle="s"]')), 0, -30 * k);
+    await expect.poll(async () => Math.round((await now()).height)).toBe(30);
+    const cut = await now();
+    expect([Math.round(cut.x - was.x), Math.round(cut.y - was.y)]).toEqual([20, 0]);
+    expect(Math.abs(cut.shape!.crop!.left - 2_500) + Math.abs(cut.shape!.crop!.bottom - 5_000)).toBeLessThan(300);
+    await shot(page, `picture-crop-${ext}-${theme}`);
+    await page.keyboard.press('Escape');
+    await expect(frame(page)).not.toHaveAttribute('data-cropping', 'true');
+    // 오른쪽으로 90도: 가운데는 그대로고 가로와 세로가 바뀐다.
+    await toolBtn(page, '돌리기').click();
+    await toolBtn(page, '오른쪽으로 90도').click();
+    await expect.poll(async () => (await now()).shape!.angle).toBe(90);
+    const turned = await now();
+    expect([Math.round(turned.width), Math.round(turned.height)]).toEqual([30, 60]);
+    expect(Math.abs(turned.x + turned.width / 2 - cut.x - cut.width / 2)).toBeLessThan(1);
+    await shot(page, `picture-turn-${ext}-${theme}`);
+    // 막대로 기울인다. 그림이 골라져 있어 명령 목록에도 나온다.
+    await bar(page).fill('/그림 돌리기 -15');
+    await bar(page).press('Enter');
+    await expect.poll(async () => (await now()).shape!.angle).toBe(345);
+    const last = await now();
+    const saved = bodyPic((await savedState(page, request, s)).pictures, 1);
+    expect(saved.shape).toEqual(last.shape);
+    expect([saved.width, saved.height].map(Math.round)).toEqual([last.width, last.height].map(Math.round));
   });
 
   test(`${ext}: drag moves a floating picture`, async ({ page, request, theme }) => {
