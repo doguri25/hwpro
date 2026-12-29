@@ -285,6 +285,37 @@ fn merged_cells() {
         round(&mut e, paste(main_t(), r(1, 0, 1, 0), &head), Some(&main_t()));
         assert_eq!(cell(e.core_for_test(), &main_t(), 1, 0).row_span, 2);
         assert_eq!(cell(e.core_for_test(), &main_t(), 1, 0).paragraphs[0].text, "칸02");
+        // 뜬 쪽에서 합친 칸에 가린 자리는 비운다: 옛 글이 붙인 값 아래 남지 않는다. 모양은 그 칸의 것이다.
+        let was = cell(e.core_for_test(), &first_t(), 1, 0);
+        assert!(!was.paragraphs[0].text.is_empty());
+        let shape = was.paragraphs[0].char_shapes.first().map(|c| c.char_shape_id);
+        round(&mut e, paste(first_t(), r(0, 0, 1, 1), &cells), Some(&first_t()));
+        let now = cell(e.core_for_test(), &first_t(), 1, 0);
+        assert_eq!((now.paragraphs.len(), now.paragraphs[0].text.as_str()), (1, ""));
+        assert_eq!(now.paragraphs[0].char_shapes.first().map(|c| c.char_shape_id), shape);
+    }
+}
+
+/// 뜬 자리에 도로 붙이면 되돌릴 것도 생기지 않는다.
+#[test]
+fn pasting_in_place_changes_nothing() {
+    for (_, bytes) in docs() {
+        let mut e = DocEngine::open(&bytes).unwrap();
+        dress(&mut e);
+        for range in [r(1, 1, 2, 2), r(3, 2, 3, 3), r(1, 0, 2, 1), r(0, 2, 0, 3)] {
+            let cells = copy(&e, &main_t(), range);
+            let was = save(&mut e).unwrap();
+            let rev = e.revision();
+            let done = go(&mut e, paste(main_t(), range, &cells));
+            assert_eq!((e.revision(), done.cells.map(|c| c.range)), (rev, Some(range)));
+            same(&save(&mut e).unwrap(), &was, "도로 붙인 저장본");
+        }
+        // 모양만 달라도 바뀐 것이다.
+        let cells = copy(&e, &main_t(), r(1, 1, 1, 1));
+        go(&mut e, EditCmd::TableFill { table: main_t(), range: r(1, 1, 1, 1), color: None });
+        let rev = e.revision();
+        go(&mut e, paste(main_t(), r(1, 1, 1, 1), &cells));
+        assert!(e.revision() > rev);
     }
 }
 

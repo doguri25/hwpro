@@ -3,7 +3,7 @@
 //! 복사는 고른 칸들의 모형을 통째로 뜬다: 글과 모양, 안쪽 표, 그림, 배경과 테두리, 안 여백, 글의 세로 자리. 옮길 수 없는 것(각주, 메모 따위)은 뜰 때
 //! 빼고 센다(`graft.rs`).
 //!
-//! 있는 표에 붙이면 그 칸이 뜬 칸과 같아진다. 칸의 자리와 너비, 합친 모양은 붙는 표의 것을 지킨다. 칸 하나를 떴으면 고른 칸마다 넣고, 고른 줄·칸이 뜬 것의
+//! 있는 표에 붙이면 그 칸이 뜬 칸과 같아진다. 뜬 자리에 도로 붙이면 아무것도 바뀌지 않는다. 칸의 자리와 너비, 합친 모양은 붙는 표의 것을 지킨다. 칸 하나를 떴으면 고른 칸마다 넣고, 고른 줄·칸이 뜬 것의
 //! 몇 배면 되풀이하고, 아니면 고른 왼쪽 위부터 한 번 넣는다(화면의 `planFill`과 같은 규칙). 붙인 묶음의 바깥 변에 선이 있으면 맞닿은 이웃 칸의 변도 그
 //! 선으로 맞춘다: 맞닿은 두 변은 굵은 쪽이 보이기 때문이다. 선이 없으면 이웃의 선을 지우지 않는다.
 //!
@@ -13,13 +13,13 @@ use std::sync::Arc;
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
-use rhwp::model::table::Cell;
+use rhwp::model::table::{Cell, Table};
 use rhwp::model::Padding;
 use rhwp::DocumentCore;
 
 use super::edges::Edges;
 use super::grid::{Grid, GridCell};
-use super::paint::{lines_of, overlapping, remeasure, settle_lines, Side};
+use super::paint::{lines_of, overlapping, remeasure, settle_lines, unchanged, Side};
 use super::{bad_args, create, model, model_mut, resolve, run, width, TableAt};
 use crate::engine::edit::Applied;
 use crate::engine::error::EngineError;
@@ -132,19 +132,33 @@ pub(super) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     }
 }
 
-/// 붙일 자리: (표의 칸 순번, 뜬 칸 순번)들과 붙는 범위.
-fn spots(g: &Grid, r: &CellRange, clip: &Clip) -> (Vec<(usize, usize)>, CellRange) {
+/// 붙일 자리.
+struct Spots {
+    /// (표의 칸 순번, 뜬 칸 순번)
+    put: Vec<(usize, usize)>,
+    /// 뜬 쪽에서는 합친 칸에 가린 자리인데 여기서는 따로인 칸. 옛 글이 남으면 붙인 값과 섞이므로 비운다.
+    clear: Vec<usize>,
+    /// 붙는 범위.
+    range: CellRange,
+}
+
+fn spots(g: &Grid, r: &CellRange, clip: &Clip) -> Spots {
     let (h, w) = (clip.rows, clip.cols);
     let (sh, sw) = (r.bottom - r.top + 1, r.right - r.left + 1);
     let (down, across) = if sh % h == 0 && sw % w == 0 { (sh / h, sw / w) } else { (1, 1) };
     let anchors: std::collections::HashMap<(u16, u16), usize> = g.cells.iter().map(|c| ((c.row, c.col), c.idx)).collect();
-    let mut out = Vec::new();
+    let (mut put, mut clear) = (Vec::new(), Vec::new());
     for i in 0..down {
         for j in 0..across {
             for (k, c) in clip.cells.iter().enumerate() {
-                let at = (r.top.checked_add(i * h + c.row), r.left.checked_add(j * w + c.col));
-                if let Some(idx) = at.0.zip(at.1).and_then(|at| anchors.get(&at)) {
-                    out.push((*idx, k));
+                for (y, x) in (0..c.row_span.max(1)).flat_map(|y| (0..c.col_span.max(1)).map(move |x| (y, x))) {
+                    let at = (r.top.checked_add(i * h + c.row + y), r.left.checked_add(j * w + c.col + x));
+                    let Some(idx) = at.0.zip(at.1).and_then(|at| anchors.get(&at)) else { continue };
+                    if (y, x) == (0, 0) {
+                        put.push((*idx, k));
+                    } else {
+                        clear.push(*idx);
+                    }
                 }
             }
         }
@@ -152,7 +166,21 @@ fn spots(g: &Grid, r: &CellRange, clip: &Clip) -> (Vec<(usize, usize)>, CellRang
     let end = |from: u16, n: u32, all: u16| (u32::from(from) + n - 1).min(u32::from(all) - 1) as u16;
     let bottom = end(r.top, u32::from(down) * u32::from(h), g.rows);
     let right = end(r.left, u32::from(across) * u32::from(w), g.cols);
-    (out, CellRange { bottom, right, ..*r })
+    Spots { put, clear, range: CellRange { bottom, right, ..*r } }
+}
+
+/// 글도 개체도 없는 칸인가.
+fn bare(c: &Cell) -> bool {
+    matches!(c.paragraphs.as_slice(), [p] if p.text.is_empty() && p.controls.is_empty())
+}
+
+/// 붙여도 달라질 것이 없는가(뜬 자리에 도로 붙였다). 모형을 통째로 견준다.
+fn as_it_is(t: &Table, clip: &Clip, at: &Spots) -> bool {
+    let shape = |c: &Cell| {
+        let (row, col) = (0, 0);
+        format!("{:?}", Cell { row, col, row_span: 1, col_span: 1, width: 0, height: 0, ..c.clone() })
+    };
+    at.clear.iter().all(|&i| bare(&t.cells[i])) && at.put.iter().all(|&(to, from)| shape(&t.cells[to]) == shape(&clip.cells[from]))
 }
 
 /// 뜬 칸 하나의 모양과 글(이 문서의 번호로 바꾼 것)을 칸 `to`에 입힌다. 자리와 크기는 그대로다.
@@ -195,10 +223,15 @@ pub(super) fn exec_paste(core: &mut DocumentCore, journal: &mut EditJournal, cmd
     let EditCmd::TablePaste { table, range, cells: Some(cells), .. } = cmd else { return Err(bad_args("뜬 칸이 없음")) };
     let clip = &*cells.clip;
     let at = resolve(core, table)?;
-    let (todo, range) = spots(&at.grid, range, clip);
-    if todo.is_empty() {
+    let spots = spots(&at.grid, range, clip);
+    if spots.put.is_empty() {
         return Err(bad_args("붙일 칸이 없음"));
     }
+    let own = model(core, table)?;
+    if cells.here && clip.pad == own.padding && as_it_is(own, clip, &spots) {
+        return Ok((unchanged(table, &at.grid, &spots.range), Some(CellSel { table: table.clone(), range: spots.range })));
+    }
+    let Spots { put: todo, clear, range } = spots;
     let mut lost = Lost::default();
     let above = journal.highest.field;
     let op = |core: &mut DocumentCore, at: &TableAt| {
@@ -212,10 +245,14 @@ pub(super) fn exec_paste(core: &mut DocumentCore, journal: &mut EditJournal, cmd
             let border = clip.soil.plant_border(core, cells.here, from.border_fill_id, &mut lost);
             put(&mut model_mut(core, table)?.cells[to], from, paras, border, &clip.pad, &own);
         }
+        for &i in &clear {
+            let c = &mut model_mut(core, table)?.cells[i];
+            c.paragraphs = vec![c.paragraphs.first().map_or_else(Paragraph::new_empty, |p| Paragraph { char_shapes: p.char_shapes.first().cloned().into_iter().collect(), ..Paragraph::new_empty_like(p) })];
+        }
         core.document_mut().sections[at.section as usize].raw_stream = None;
         core.refresh_section_native(at.section as usize).map_err(super::rhwp_refused("칸 붙이기"))?;
         meet(core, at, table, &todo)?;
-        relay(core, at, todo.iter().map(|t| t.0))?;
+        relay(core, at, todo.iter().map(|t| t.0).chain(clear.iter().copied()))?;
         remeasure(core, at)
     };
     let mut a = run(core, journal, cmd, table, op, |_| (range.top, range.left))?;

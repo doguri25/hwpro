@@ -2664,7 +2664,11 @@ export class FakeBackend implements AppBackend {
         for (const cell of t.cells) {
           if (cell.row < r.top || cell.row > bottom || cell.col < r.left || cell.col > right) continue;
           const from = kept.cells.find((x) => x.row === (cell.row - r.top) % kept.rows && x.col === (cell.col - r.left) % kept.cols);
-          if (!from) continue;
+          if (!from) {
+            // 뜬 쪽에서 합친 칸에 가린 자리는 비운다.
+            [cell.text, cell.inner] = ['', []];
+            continue;
+          }
           const { row: _r, col: _c, rowSpan: _rs, colSpan: _cs, width: _w, ...look } = JSON.parse(JSON.stringify(from)) as FakeCell;
           Object.assign(cell, look);
         }

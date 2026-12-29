@@ -399,6 +399,14 @@ describe('칸을 모양째 붙이기', () => {
     expect([s.texts(), fills(s)[6]]).toEqual([ORIGIN, null]);
   });
 
+  test('합친 칸을 나눠진 칸들에 붙이면 가려 있던 자리는 비운다', async () => {
+    const s = await setup();
+    const c = await copy(s, at(0, 0, 1, 1));
+    s.select(at(1, 1));
+    await s.paste(c.text, c.html);
+    expect(s.texts()).toEqual([['합침', 'C'], ['D', '합침', ''], ['G', 'D', 'E']]);
+  });
+
   test('잘라낸 칸도 모양째 붙는다. 지우기는 기억한 뒤에 한다', async () => {
     const s = await setup();
     await paint(s, at(1, 0));
