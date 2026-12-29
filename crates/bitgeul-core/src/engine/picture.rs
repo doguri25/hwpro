@@ -650,6 +650,9 @@ fn placement_props(
     if from != Some(Placement::Inline) {
         return None;
     }
+    // 글자처럼 놓인 동안에는 쓰이지 않던 맞춤이 남아 있으면(가운데 따위) 오프셋을 거기서 재므로 왼쪽 위로 되돌린다.
+    props.insert("horzAlign".into(), json!("Left"));
+    props.insert("vertAlign".into(), json!("Top"));
     if !r.cell.is_empty() {
         props.insert("horzOffset".into(), json!(0));
         props.insert("vertOffset".into(), json!(0));

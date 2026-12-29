@@ -8,7 +8,7 @@ use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, PicCrop, PicItem, Pic
 use bitgeul_core::testkit::{e2e_pictures_fixture, marked, picture_fixture, png_bytes, PICTURE_FIXTURE_TABLE_PARA};
 use rhwp::model::control::Control;
 use rhwp::model::image::Picture;
-use rhwp::model::shape::{HorzAlign, HorzRelTo};
+use rhwp::model::shape::{HorzAlign, HorzRelTo, VertAlign};
 use rhwp::DocumentCore;
 
 const NONE: PicCrop = PicCrop { left: 0, top: 0, right: 0, bottom: 0 };
@@ -232,6 +232,39 @@ fn aligned_pictures_move_as_seen() {
         go(&mut e, shift(-1_500, None), [was[0] - 20.0, was[1], was[2] - 20.0, was[3]], "왼쪽으로 옮기기");
         go(&mut e, shift(0, Some(7_500)), [was[0], was[1], was[0] + 100.0, was[3]], "오른쪽 손잡이로 키우기");
     }
+}
+
+/// 글자처럼 놓인 그림에 쓰이지 않는 맞춤이 적혀 있어도, 떼어 놓으면 보던 자리에 그대로 있다.
+#[test]
+fn a_picture_let_go_of_its_line_stays_where_it_was() {
+    let mut wrong = Vec::new();
+    for hwpx in [false, true] {
+        for spot in [body(7, 1), in_cell(0)] {
+            let (e, target) = with_new(&picture_fixture(hwpx), spot, Placement::Inline, (6_000, 3_000));
+            let mut core = DocumentCore::from_bytes(&marked::save(&mut { e }).unwrap()).unwrap();
+            let c = &mut model_mut(&mut core, &target).common;
+            (c.horz_align, c.vert_align) = (HorzAlign::Center, VertAlign::Center);
+            c.attr = c.attr & !(7 << 10 | 7 << 5) | 1 << 10 | 1 << 5;
+            core.document_mut().sections[0].raw_stream = None;
+            let bytes = if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.unwrap();
+            let mut e = DocEngine::open(&bytes).unwrap();
+            assert_eq!(model_mut(&mut DocumentCore::from_bytes(&bytes).unwrap(), &target).common.horz_align, HorzAlign::Center);
+            let was = edges(&item(&mut e, &target));
+            for to in [Placement::Wrap, Placement::Front] {
+                e.apply(&[set(&target, None, false, Some(to))], marked::NOW).unwrap();
+                let now = edges(&item(&mut e, &target));
+                if !near(now, was) && target.cell.is_empty() {
+                    wrong.push(format!("hwpx {hwpx} {to:?} 본문: {was:?} -> {now:?}"));
+                }
+                if let Err(x) = saved_as_seen(&mut e, &target) {
+                    wrong.push(format!("hwpx {hwpx} {to:?} {target:?}: {x}"));
+                }
+                e.undo(marked::NOW).unwrap();
+            }
+            assert_eq!(marked::save(&mut e).unwrap(), bytes, "되돌린 저장본");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// 바뀌는 것이 없으면 적지 않고, 틀린 값과 너무 작아지는 자르기는 거절한다.
