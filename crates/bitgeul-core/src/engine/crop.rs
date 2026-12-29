@@ -1,4 +1,4 @@
-//! 그림 자르기와 돌리기(`ShapePicture`), 돌아간 그림의 크기 바꾸기.
+//! 그림 자르기와 돌리기, 뒤집기(`ShapePicture`), 돌아간 그림의 크기 바꾸기.
 //!
 //! - 자르기는 원본의 바이트를 건드리지 않는다. 한글은 그림에 "원본에서 보일 네모"(`crop`)와 그 좌표계에서 원본 전체의 크기(`img_dim`)를 적는다. rhwp의
 //!   그림 속성 JSON은 자르기의 기준으로 개체의 처음 크기를 쓰는데, 그것은 원본 크기가 아니라서(rhwp 렌더러의 주석) 여기서 모형에 바로 적는다.
@@ -14,7 +14,7 @@ use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
 
 use super::picture::natural_px;
-use crate::protocol::{PicCrop, PicShape, HU_PER_PX, PICTURE_CROP_FULL, PICTURE_MIN_HU};
+use crate::protocol::{PicCrop, PicFlip, PicShape, HU_PER_PX, PICTURE_CROP_FULL, PICTURE_MIN_HU};
 
 /// 자르기 좌표계에서 원본 전체의 크기와 보이는 네모(왼쪽, 위, 오른쪽, 아래).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -118,7 +118,8 @@ pub(super) fn angle_of(pic: &Picture) -> u32 {
 /// 그림이 잘리고 돌아간 모양.
 pub(crate) fn shape_of(core: &DocumentCore, pic: &Picture) -> PicShape {
     let crop = Window::of(core, pic).filter(|_| can_note_full(pic)).map(|w| w.crop(flips(pic)));
-    PicShape { crop, angle: angle_of(pic) }
+    let (horz, vert) = flips(pic);
+    PicShape { crop, angle: angle_of(pic), flip: PicFlip { horz, vert } }
 }
 
 /// 문서를 보지 않는 검사.

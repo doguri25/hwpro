@@ -5,10 +5,10 @@ import { BackendError } from '../backend';
 import type { Rect } from '../chrome/contextTool';
 import type { EditorSession } from '../edit/editor.svelte';
 import { PICTURES_PAGES_MAX } from '../protocol';
-import type { Backend, ControlShift, DocId, EditCmd, EditResult, PagePictures, PicCrop, PicItem, PicRef, Placement } from '../protocol';
+import type { Backend, ControlShift, DocId, EditCmd, EditResult, PagePictures, PicCrop, PicFlip, PicItem, PicRef, Placement } from '../protocol';
 import type { BoxChange } from './boxLook';
 import { move, resize, toCommand, type Handle } from './handles';
-import { cropCommand, cropTo, noCrop, wholeRect } from './shape';
+import { cropCommand, cropTo, flipSeen, noCrop, wholeRect } from './shape';
 
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
 function quiet(e: unknown): void {
@@ -82,6 +82,9 @@ export class PictureSession {
   private turning: { more: number } | null = null;
   /** 돌린 뒤 목록이 다시 오기 전의 각도. 그동안 고른 항목의 각도는 옛것이다. */
   private turned: number | null = null;
+  /** 뒤집은 뒤 목록이 다시 오기 전의 모양(`turned`와 같다). */
+  private flipped: PicFlip | null = null;
+  private flipping: Promise<unknown> = Promise.resolve();
 
   /** `plain`: 그림을 고르고 지우기만 된다(크기와 자리를 적을 수 없는 마크다운). */
   constructor(backend: Backend, docId: DocId, readonly plain = false) {
@@ -130,7 +133,7 @@ export class PictureSession {
       this.revision = Math.max(this.revision, r.revision);
     }
     this.items = next;
-    if (replace) this.turned = null;
+    if (replace) this.turned = this.flipped = null;
     this.resolve(replace);
   }
 
@@ -166,7 +169,7 @@ export class PictureSession {
     this.cancelDrag();
     if (!at || !this.ref || !samePicRef(at, this.ref)) {
       this.cutting = false;
-      this.turned = null;
+      this.turned = this.flipped = null;
     }
     this.ref = at;
     this.selected = at ? this.findItem(at) : null;
@@ -285,8 +288,13 @@ export class PictureSession {
     return this.turned ?? this.selected?.shape?.angle ?? 0;
   }
 
-  /** 골라진 그림을 자르거나 돌린다. 'same'은 이미 그런 모양이고, 'small'은 자르면 너무 작아져 그대로 두었다. */
-  async setShape(ed: EditorSession, change: { crop?: PicCrop; angle?: number }): Promise<'changed' | 'same' | 'small' | 'failed'> {
+  /** 골라진 그림이 지금 뒤집힌 모양. */
+  get flips(): PicFlip {
+    return this.flipped ?? this.selected?.shape?.flip ?? { horz: false, vert: false };
+  }
+
+  /** 골라진 그림을 자르거나 돌리거나 뒤집는다. 'same'은 이미 그런 모양이고, 'small'은 자르면 너무 작아져 그대로 두었다. */
+  async setShape(ed: EditorSession, change: { crop?: PicCrop; angle?: number; flip?: PicFlip }): Promise<'changed' | 'same' | 'small' | 'failed'> {
     const it = this.selected;
     if (!it?.shape || it.locked || this.plain) return 'failed';
     const rev = ed.revision;
@@ -294,7 +302,10 @@ export class PictureSession {
     const r = await this.send(ed, { kind: 'ShapePicture', target: it.at, ...change }, false, (e) => (small = !!change.crop && e.code === 'BAD_ARGS'));
     if (!r) return small ? 'small' : 'failed';
     // 그사이 다른 그림을 골랐으면 그 그림의 각도가 아니다.
-    if (change.angle !== undefined && this.ref && samePicRef(this.ref, r.picture ?? it.at)) this.turned = change.angle;
+    if (this.ref && samePicRef(this.ref, r.picture ?? it.at)) {
+      this.turned = change.angle ?? this.turned;
+      this.flipped = change.flip ?? this.flipped;
+    }
     return r.revision === rev ? 'same' : 'changed';
   }
 
@@ -313,6 +324,14 @@ export class PictureSession {
     } finally {
       this.turning = null;
     }
+  }
+
+  /** 골라진 그림을 보이는 그대로 뒤집는다. 잇달아 누르면 앞의 것이 끝난 뒤의 모양에서 뒤집는다. */
+  flip(ed: EditorSession, way: keyof PicFlip): Promise<'changed' | 'same' | 'small' | 'failed'> {
+    const at = this.ref;
+    const done = this.flipping.then(() => (at && this.ref && samePicRef(at, this.ref) ? this.setShape(ed, flipSeen(way, this.flips, this.angle)) : 'failed' as const));
+    this.flipping = done.catch(() => undefined);
+    return done;
   }
 
   /** 골라졌거나 커서가 든 글상자의 선과 배경을 바꾼다. 'same'은 이미 그런 모양이다. */

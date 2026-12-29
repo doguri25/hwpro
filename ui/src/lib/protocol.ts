@@ -284,7 +284,7 @@ export type EditCmd =
   | { kind: 'InsertBox'; at: TextPos; width: number; height: number; placement: Placement }
   /** 글상자의 선과 배경. 없는 것은 그대로 두고, 안의 값이 null이면 없앤다. 선의 null인 값은 지금 선의 것이다. */
   | { kind: 'SetBox'; target: PicRef; edge?: BoxEdge; fill?: BoxFill }
-  | { kind: 'ShapePicture'; target: PicRef; crop?: PicCrop; angle?: number }
+  | { kind: 'ShapePicture'; target: PicRef; crop?: PicCrop; angle?: number; flip?: PicFlip }
   // ---- M3d 글자·문단 모양과 스타일 ----
   | { kind: 'FormatChars'; start: TextPos; end: TextPos; props: CharProps }
   | { kind: 'FormatParas'; start: TextPos; end: TextPos; props: ParaProps }
@@ -479,8 +479,10 @@ export interface PicItem {
 }
 /** 원래 그림의 네 변에서 잘라 낸 몫(만분율). 변은 그림을 바로 세웠을 때 보이는 대로다. */
 export interface PicCrop { left: number; top: number; right: number; bottom: number }
-/** `crop`이 null이면 어디까지가 원래 그림인지 몰라 자를 수 없다. `angle`은 시계 방향으로 돌아간 각도(0~359). */
-export interface PicShape { crop: PicCrop | null; angle: number }
+/** `crop`이 null이면 어디까지가 원래 그림인지 몰라 자를 수 없다. `angle`은 시계 방향으로 돌아간 각도(0~359). 먼저 뒤집고(`flip`) 그다음 돌린 모습이다. */
+export interface PicShape { crop: PicCrop | null; angle: number; flip: PicFlip }
+/** 왼쪽과 오른쪽(`horz`), 위와 아래(`vert`)를 바꾸었는가. */
+export interface PicFlip { horz: boolean; vert: boolean }
 export interface BoxEdge { line: BorderLine | null }
 export interface BoxFill { color: string | null }
 /** `fancy`는 한 가지 색이 아니라 그러데이션이나 그림, 무늬로 칠한 것이다(그때 `fill`은 null). */
@@ -1126,7 +1128,8 @@ const isBoxLook = (v: unknown): v is BoxLook =>
 const isPicCrop = (v: unknown): v is PicCrop =>
   isRec(v) && hasExactKeys(v, ['left', 'top', 'right', 'bottom']) && [v.left, v.top, v.right, v.bottom].every(isUint);
 const isAngle = (v: unknown): v is number => isUint(v) && v < 360;
-const isPicShape = (v: unknown): v is PicShape => isRec(v) && hasExactKeys(v, ['crop', 'angle']) && (v.crop === null || isPicCrop(v.crop)) && isAngle(v.angle);
+const isPicFlip = (v: unknown): v is PicFlip => isRec(v) && hasExactKeys(v, ['horz', 'vert']) && typeof v.horz === 'boolean' && typeof v.vert === 'boolean';
+const isPicShape = (v: unknown): v is PicShape => isRec(v) && hasExactKeys(v, ['crop', 'angle', 'flip']) && (v.crop === null || isPicCrop(v.crop)) && isAngle(v.angle) && isPicFlip(v.flip);
 const isCellPad = (v: unknown): v is CellPad =>
   isRec(v) && hasExactKeys(v, ['left', 'right', 'top', 'bottom']) && [v.left, v.right, v.top, v.bottom].every((n) => n === null || isUint(n));
 const isBorderKind = (v: unknown): v is BorderKind => v === 'all' || v === 'outside' || v === 'none';
@@ -1398,7 +1401,7 @@ export function isEditCmd(v: unknown): v is EditCmd {
     case 'SetBox':
       return hasExactKeys(v, ['kind', 'target', ...given(v, ['edge', 'fill'])]) && isPicRef(v.target) && (v.edge === undefined || isBoxEdge(v.edge)) && (v.fill === undefined || isBoxFill(v.fill));
     case 'ShapePicture':
-      return hasExactKeys(v, ['kind', 'target', ...given(v, ['crop', 'angle'])]) && isPicRef(v.target) && (v.crop === undefined || isPicCrop(v.crop)) && (v.angle === undefined || isAngle(v.angle));
+      return hasExactKeys(v, ['kind', 'target', ...given(v, ['crop', 'angle', 'flip'])]) && isPicRef(v.target) && (v.crop === undefined || isPicCrop(v.crop)) && (v.angle === undefined || isAngle(v.angle)) && (v.flip === undefined || isPicFlip(v.flip));
     case 'FormatChars':
       return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isCharProps(v.props);
     case 'FormatParas':

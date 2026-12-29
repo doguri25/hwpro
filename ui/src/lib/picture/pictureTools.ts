@@ -1,12 +1,12 @@
 // 그림과 글상자 도구의 내용: 항목과 그 항목이 뜻하는 일.
-import type { LineStyle, PicCrop, PicItem, Placement } from '../protocol';
+import type { LineStyle, PicCrop, PicFlip, PicItem, Placement } from '../protocol';
 import type { ToolItem } from '../chrome/contextTool';
 import { FILL_COLORS } from '../table/tableText';
 import type { BoxChange } from './boxLook';
 import { BOX_LOOK_TEXT, SHAPE_TEXT, TOOL_ITEM_TEXT } from './pictureText';
 import { isCropped, noCrop, WHOLE } from './shape';
 
-/** 둘째 줄을 연 쪽(`main`은 없음). 글상자에는 선과 배경, 그림에는 자르기와 돌리기가 있다. */
+/** 둘째 줄을 연 쪽(`main`은 없음). 글상자에는 선과 배경, 그림에는 자르기와 돌리기·뒤집기가 있다. */
 export type ToolRow = 'main' | 'line' | 'fill' | 'crop' | 'turn';
 
 const LINE_PREFIX = 'line:';
@@ -62,6 +62,8 @@ export function pictureTools(item: PicItem, open: ToolRow = 'main', plain = fals
       { id: 'turnLeft', label: SHAPE_TEXT.left },
       { id: 'turnRight', label: SHAPE_TEXT.right },
       { id: 'upright', label: SHAPE_TEXT.upright, disabled: !item.shape?.angle },
+      { id: 'flipHorz', label: SHAPE_TEXT.flipHorz },
+      { id: 'flipVert', label: SHAPE_TEXT.flipVert },
       { id: 'turnMore', label: SHAPE_TEXT.turnMore },
       { id: 'back', label: SHAPE_TEXT.back },
     ];
@@ -73,7 +75,7 @@ export function pictureTools(item: PicItem, open: ToolRow = 'main', plain = fals
 const PLACEMENTS: Placement[] = ['inline', 'wrap', 'front'];
 
 /** 항목을 눌렀을 때 할 일. `open`은 둘째 줄을 여닫고, `bar`는 값을 적도록 입력 막대에 채울 글이다. */
-export type PictureAct = { placement: Placement } | { natural: true } | { remove: true } | { open: ToolRow } | { bar: string } | { look: BoxChange } | { crop: PicCrop } | { turn: number } | { upright: true };
+export type PictureAct = { placement: Placement } | { natural: true } | { remove: true } | { open: ToolRow } | { bar: string } | { look: BoxChange } | { crop: PicCrop } | { turn: number } | { upright: true } | { flip: keyof PicFlip };
 
 export function pictureAction(id: string): PictureAct {
   const p = PLACEMENTS.find((x) => x === id);
@@ -86,6 +88,8 @@ export function pictureAction(id: string): PictureAct {
   if (id === 'turnLeft') return { turn: 270 };
   if (id === 'turnRight') return { turn: 90 };
   if (id === 'upright') return { upright: true };
+  if (id === 'flipHorz') return { flip: 'horz' };
+  if (id === 'flipVert') return { flip: 'vert' };
   if (id === 'turnMore') return { bar: `/${SHAPE_TEXT.turnName} ` };
   if (id === 'lineMore') return { bar: '/글상자 선 ' };
   if (id === 'fillMore') return { bar: '/글상자 배경 ' };

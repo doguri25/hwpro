@@ -17,6 +17,7 @@ test('parseCommand keeps picture and unknown', () => {
   expect(parseCommand('/그림 자르기')).toEqual({ kind: 'pictureCrop', arg: '' });
   expect(parseCommand('/그림 자르기 위 10 왼쪽 5')).toEqual({ kind: 'pictureCrop', arg: '위 10 왼쪽 5' });
   expect(parseCommand('/그림돌리기 -15')).toEqual({ kind: 'pictureTurn', arg: '-15' });
+  expect(parseCommand('/그림 뒤집기 위아래')).toEqual({ kind: 'pictureFlip', arg: '위아래' });
 });
 
 test('parseCommand finds format commands and keeps the argument', () => {

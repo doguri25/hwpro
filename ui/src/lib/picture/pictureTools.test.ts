@@ -12,7 +12,7 @@ const item = (o: Partial<PicItem> = {}): PicItem => ({
 describe('pictureTools', () => {
   test('marks current placement and disables natural without size', () => {
     const t = pictureTools(item()).items;
-    expect(t.map((x) => x.label)).toEqual(['글자처럼', '둘러싸기', '글 위에', '원래 크기', '자르기', '돌리기', '지우기']);
+    expect(t.map((x) => x.label)).toEqual(['글자처럼', '둘러싸기', '글 위에', '원래 크기', '자르기', '돌리기·뒤집기', '지우기']);
     expect(t.filter((x) => x.pressed).map((x) => x.id)).toEqual(['wrap']);
     expect(t[3].disabled).toBe(false);
     expect(t[6].danger).toBe(true);
@@ -30,18 +30,18 @@ describe('pictureTools', () => {
     expect(() => pictureAction('x')).toThrow();
   });
   test('그림의 자르기와 돌리기', () => {
-    const pic = item({ shape: { crop: { left: 0, top: 0, right: 0, bottom: 0 }, angle: 0 } });
-    const cut = item({ shape: { crop: { left: 100, top: 0, right: 0, bottom: 0 }, angle: 90 } });
+    const pic = item({ shape: { crop: { left: 0, top: 0, right: 0, bottom: 0 }, angle: 0, flip: { horz: false, vert: false } } });
+    const cut = item({ shape: { crop: { left: 100, top: 0, right: 0, bottom: 0 }, angle: 90, flip: { horz: false, vert: false } } });
     const off = (it: PicItem, open: 'main' | 'crop' | 'turn' = 'main') => {
       const { items, sub } = pictureTools(it, open);
       return (open === 'main' ? items : sub).filter((x) => x.disabled).map((x) => x.id);
     };
-    expect([off(pic), off(item({ shape: { crop: null, angle: 0 } })), off(item({ shape: { ...cut.shape!, angle: 15 } })), off(item())]).toEqual([[], ['crop'], ['crop'], ['crop', 'turn']]);
+    expect([off(pic), off(item({ shape: { crop: null, angle: 0, flip: { horz: false, vert: false } } })), off(item({ shape: { ...cut.shape!, angle: 15 } })), off(item())]).toEqual([[], ['crop'], ['crop'], ['crop', 'turn']]);
     expect([off(pic, 'crop'), off(cut, 'crop'), off(pic, 'turn'), off(cut, 'turn')]).toEqual([['cropNone'], [], ['upright'], []]);
     expect(pictureTools(pic, 'crop').items.filter((x) => x.pressed).map((x) => x.id)).toEqual(['wrap', 'crop']);
     const acts = (open: 'crop' | 'turn') => pictureTools(pic, open).sub.map((x) => pictureAction(x.id));
     expect(acts('crop')).toEqual([{ open: 'main' }, { crop: { left: 0, top: 0, right: 0, bottom: 0 } }]);
-    expect(acts('turn')).toEqual([{ turn: 270 }, { turn: 90 }, { upright: true }, { bar: '/그림 돌리기 ' }, { open: 'main' }]);
+    expect(acts('turn')).toEqual([{ turn: 270 }, { turn: 90 }, { upright: true }, { flip: 'horz' }, { flip: 'vert' }, { bar: '/그림 돌리기 ' }, { open: 'main' }]);
   });
   test('글상자에는 원래 크기 대신 선과 배경이 있고, 지금 모양이 눌려 보인다', () => {
     const look = { line: { style: 'dot' as const, width: 1, color: '#000000' }, fill: '#fff2cc', fancy: false };

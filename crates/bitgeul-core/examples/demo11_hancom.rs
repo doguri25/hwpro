@@ -166,13 +166,13 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     m.picture(body(k, 0), (12_000, 8_000), Placement::Inline)?;
     let k = m.line(" 왼쪽 절반을 잘라 초록과 노랑만 남은 그림")?;
     let r = m.picture(body(k, 0), (12_000, 8_000), Placement::Inline)?;
-    m.run(EditCmd::ShapePicture { target: r, crop: Some(PicCrop { left: 5_000, top: 0, right: 0, bottom: 0 }), angle: None })?;
+    m.run(EditCmd::ShapePicture { target: r, crop: Some(PicCrop { left: 5_000, top: 0, right: 0, bottom: 0 }), angle: None, flip: None })?;
     let k = m.line(" 오른쪽으로 90도 돌려 왼쪽 위가 파랑, 오른쪽 위가 빨강인 그림")?;
     let r = m.picture(body(k, 0), (12_000, 8_000), Placement::Inline)?;
-    m.run(EditCmd::ShapePicture { target: r, crop: None, angle: Some(90) })?;
+    m.run(EditCmd::ShapePicture { target: r, crop: None, angle: Some(90), flip: None })?;
     let k = m.line(" 오른쪽으로 15도 기울인 그림")?;
     let r = m.picture(body(k, 0), (12_000, 8_000), Placement::Inline)?;
-    m.run(EditCmd::ShapePicture { target: r, crop: None, angle: Some(15) })?;
+    m.run(EditCmd::ShapePicture { target: r, crop: None, angle: Some(15), flip: None })?;
 
     m.head("5. 링크와 책갈피")?;
     let k = m.line("여기를 누르면 예시 누리집이 열립니다.")?;

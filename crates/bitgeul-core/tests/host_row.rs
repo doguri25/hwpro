@@ -242,7 +242,7 @@ fn a_picture_in_a_cell_moves_the_row() {
                 let gone = [vec![picture(at(2, 0, 1), (9000, 9000), place)], vec![EditCmd::DeletePicture { target: pic_in(2) }]];
                 let high = there_and_back(&o, &image(), &gone, &what);
                 assert_eq!(high[2], high[0], "{what}: 그림을 지우면 돌아온다 {high:?}");
-                let shape = |crop, angle| vec![EditCmd::ShapePicture { target: pic_in(2), crop, angle }];
+                let shape = |crop, angle| vec![EditCmd::ShapePicture { target: pic_in(2), crop, angle, flip: None }];
                 let half = PicCrop { left: 0, top: 0, right: 0, bottom: 5000 };
                 let turned = [vec![picture(at(2, 0, 1), (12000, 4000), place)], shape(None, Some(90)), shape(None, Some(0)), shape(Some(half), None)];
                 let high = there_and_back(&o, &image(), &turned, &what);

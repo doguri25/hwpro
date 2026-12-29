@@ -72,7 +72,7 @@
   import { isPictureCandidate } from '../picture/bytes';
   import { HANJA_BAR, HANJA_TEXT } from '../hanja/hanjaText';
   import { parseBoxLook } from '../picture/boxLook';
-  import { noCrop, parseCrop, parseTurn, tooSmall } from '../picture/shape';
+  import { noCrop, parseCrop, parseFlip, parseTurn, tooSmall } from '../picture/shape';
   import { BOX_LOOK_TEXT, BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT, SHAPE_TEXT } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
@@ -682,13 +682,13 @@
     return r === 'many' ? HANJA_TEXT.many : (r ?? HANJA_TEXT.noWord);
   }
 
-  /** 고칠 수 있는 그림을 골라 둔 동안인가(명령 목록에 자르기와 돌리기를 보인다). */
+  /** 고칠 수 있는 그림을 골라 둔 동안인가(명령 목록에 자르기와 돌리기, 뒤집기를 보인다). */
   export function pickedPicture(): boolean {
     return !pictures?.plain && !!pictures?.selected?.shape && !pictures.selected.locked;
   }
 
-  /** 고른 그림을 자르거나 돌린다(막대 `/그림 자르기`, `/그림 돌리기`). 자르기에 `arg`가 없으면 테를 끌어 자르게 한다. 했으면 true. */
-  export async function pictureShape(what: 'crop' | 'turn', arg: string): Promise<boolean> {
+  /** 고른 그림을 자르거나 돌리거나 뒤집는다(막대 `/그림 자르기`, `/그림 돌리기`, `/그림 뒤집기`). 자르기에 `arg`가 없으면 테를 끌어 자르게 한다. 했으면 true. */
+  export async function pictureShape(what: 'crop' | 'turn' | 'flip', arg: string): Promise<boolean> {
     const refuse = (why: string) => {
       say(why);
       return false;
@@ -697,6 +697,13 @@
     const [ed, it] = [editor, pictures?.selected];
     if (!ed || !it?.shape) return refuse(SHAPE_TEXT.pick);
     if (it.locked) return refuse(SHAPE_TEXT.locked);
+    if (what === 'flip') {
+      const way = parseFlip(arg);
+      if (typeof way !== 'string') return refuse(way.error);
+      const done = way === 'none' ? await pictures!.setShape(ed, { flip: { horz: false, vert: false } }) : await pictures!.flip(ed, way);
+      if (done === 'same') say(SHAPE_TEXT.unchanged, true);
+      return done !== 'failed';
+    }
     let change: { crop?: PicCrop; angle?: number };
     if (what === 'turn') {
       const angle = parseTurn(arg, pictures!.angle);

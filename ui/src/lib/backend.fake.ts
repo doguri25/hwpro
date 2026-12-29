@@ -280,7 +280,7 @@ const NOTE_CONTROL = 100;
 /** 글상자는 그것이 달린 문단(본문이나 칸)의 컨트롤이다. */
 const BOX_CONTROL = 80;
 /** 새 글상자의 선과 배경. */
-const UNSHAPED: PicShape = { crop: { left: 0, top: 0, right: 0, bottom: 0 }, angle: 0 };
+const UNSHAPED: PicShape = { crop: { left: 0, top: 0, right: 0, bottom: 0 }, angle: 0, flip: { horz: false, vert: false } };
 const BOX_LOOK: BoxLook = { line: { style: 'solid', width: 1, color: '#000000' }, fill: '#ffffff', fancy: false };
 /** 글상자의 너비(글자 수). */
 const BOX_COLS = 20;
@@ -3078,7 +3078,10 @@ export class FakeBackend implements AppBackend {
         if (was && crop) [width, height] = [(width * kept(crop)[0]) / kept(was)[0], (height * kept(crop)[1]) / kept(was)[1]].map(Math.round);
         if (width < PICTURE_MIN_PX * HU_PER_PX || height < PICTURE_MIN_PX * HU_PER_PX) throw fail('BAD_ARGS');
         [p.width, p.height] = lying(angle) ? [height, width] : [width, height];
-        p.shape = { crop, angle };
+        // 자른 변은 보이는 대로 말하므로 뒤집으면 서로 바뀐다.
+        const flip = c.flip ?? now.flip;
+        const swap = (x: PicCrop) => ({ left: flip.horz !== now.flip.horz ? x.right : x.left, right: flip.horz !== now.flip.horz ? x.left : x.right, top: flip.vert !== now.flip.vert ? x.bottom : x.top, bottom: flip.vert !== now.flip.vert ? x.top : x.bottom });
+        p.shape = { crop: crop && !c.crop ? swap(crop) : crop, angle, flip };
         this.clampPic(w.pics, i);
         w.picture = this.refOf(w.pics, i);
         return at0(p.para, p.offset);
@@ -3485,8 +3488,8 @@ export class FakeBackend implements AppBackend {
     const [turn] = cmds;
     if (turn.kind === 'ShapePicture' && cmds.length === 1) {
       const p = m.pics.find((_, i) => JSON.stringify(this.refOf(m.pics, i)) === JSON.stringify(turn.target));
-      const [now, to] = [p?.shape ?? UNSHAPED, { crop: turn.crop, angle: turn.angle }];
-      const same = (to.crop === undefined || JSON.stringify(to.crop) === JSON.stringify(now.crop)) && (to.angle === undefined || to.angle === now.angle);
+      const [now, to] = [p?.shape ?? UNSHAPED, { crop: turn.crop, angle: turn.angle, flip: turn.flip }];
+      const same = (to.crop === undefined || JSON.stringify(to.crop) === JSON.stringify(now.crop)) && (to.angle === undefined || to.angle === now.angle) && (to.flip === undefined || JSON.stringify(to.flip) === JSON.stringify(now.flip));
       // 이미 그런 모양이면 고친 것이 없다(수정 번호가 그대로다).
       if (p && same) return this.result(e, m, at0(p.para, p.offset), turn.target, 0);
     }

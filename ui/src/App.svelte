@@ -1569,8 +1569,8 @@
     if (item.id === 'painterCopy') return void runCommand('서식 복사');
     if (item.id === 'painterPaste') return void runCommand('서식 붙이기');
     if (item.id === 'pasteRich') return void runCommand(item.name);
-    if (['textBoxLine', 'textBoxFill', 'pictureCrop', 'pictureTurn'].includes(item.id)) {
-      // 이미 채운 이름이면 적은 그대로 한다: 자르기는 테를 끌게 하고, 돌리기는 오른쪽으로 90도다.
+    if (['textBoxLine', 'textBoxFill', 'pictureCrop', 'pictureTurn', 'pictureFlip'].includes(item.id)) {
+      // 이미 채운 이름이면 적은 그대로 한다: 자르기는 테를 끌게 하고, 돌리기는 오른쪽으로 90도, 뒤집기는 좌우다.
       if (t.view.bar.trim().replace(/\s+/g, ' ') === `/${item.name}`) return void runCommand(item.name);
       t.view.bar = `/${item.name} `;
       await tick();

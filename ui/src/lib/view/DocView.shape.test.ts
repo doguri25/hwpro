@@ -103,7 +103,7 @@ async function setup(opts: { lock?: boolean } = {}) {
   const sent = () => fake.calls.filter((c) => c.name === 'doc_edit').map((c) => (c.args as { cmds: EditCmd[] }).cmds[0]).filter((c) => c.kind === 'ShapePicture');
   return { fake, id, view, editor, settle, pic, $, pick, drag, key, sent, bar, said: () => notes.at(-1) };
 }
-const shape = (crop: Partial<NonNullable<PicShape['crop']>>, angle = 0): PicShape => ({ crop: { left: 0, top: 0, right: 0, bottom: 0, ...crop }, angle });
+const shape = (crop: Partial<NonNullable<PicShape['crop']>>, angle = 0, flip: Partial<PicShape['flip']> = {}): PicShape => ({ crop: { left: 0, top: 0, right: 0, bottom: 0, ...crop }, angle, flip: { horz: false, vert: false, ...flip } });
 
 test('도구에서 자르기를 켜고 손잡이를 끌어 자른다. Esc나 Enter로 끝내면 고른 그림은 그대로다', async () => {
   const t = await setup();
@@ -240,4 +240,31 @@ test('잠긴 그림은 자르거나 돌리지 않는다', async () => {
   await t.settle();
   expect(t.said()).toBe(SHAPE_TEXT.locked);
   expect(t.sent()).toEqual([]);
+});
+
+test('도구와 막대에서 뒤집는다. 잘린 변은 따라 옮겨 가고, 눕힌 그림도 보이는 그대로 뒤집힌다', async () => {
+  const t = await setup();
+  expect(await t.view.pictureShape('crop', '왼쪽 25')).toBe(true);
+  await t.settle();
+  await t.pick(TOOL_ITEM_TEXT.turn);
+  await t.pick(SHAPE_TEXT.flipHorz);
+  expect((await t.pic()).shape).toEqual(shape({ right: 2_500 }, 0, { horz: true }));
+  await t.pick(SHAPE_TEXT.right);
+  expect(await t.view.pictureShape('flip', '')).toBe(true);
+  await t.settle();
+  expect((await t.pic()).shape).toEqual(shape({ right: 2_500 }, 90, { horz: true, vert: true }));
+  expect(await t.view.pictureShape('flip', '바로')).toBe(true);
+  await t.settle();
+  expect((await t.pic()).shape).toEqual(shape({ left: 2_500 }, 90));
+  expect(await t.view.pictureShape('flip', '바로')).toBe(true);
+  expect(t.said()).toBe(SHAPE_TEXT.unchanged);
+  expect(await t.view.pictureShape('flip', '30')).toBe(false);
+  expect(t.said()).toBe(SHAPE_TEXT.flipArg);
+});
+
+test('뒤집기를 잇달아 누르면 앞의 모양에서 이어 뒤집는다', async () => {
+  const t = await setup();
+  await Promise.all([t.view.pictureShape('flip', '좌우'), t.view.pictureShape('flip', '위아래'), t.view.pictureShape('flip', '좌우')]);
+  await t.settle();
+  expect((await t.pic()).shape).toEqual(shape({}, 0, { vert: true }));
 });

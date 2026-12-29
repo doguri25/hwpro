@@ -392,11 +392,12 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
     case 'endnote': // 미주도 각주와 같다.
     case 'dropEndnote':
     case 'textBox': // 커서 자리에 글상자를 넣고 그 안에 선다. 이미 글상자 안이면 그 상자를 고른다. 인자가 있으면 그 글상자의 선이나 배경을 바꾼다.
-    case 'pictureCrop': // 고른 그림을 자르고 돌린다. 할 수 없는 까닭은 보기가 알린다.
+    case 'pictureCrop': // 고른 그림을 자르고 돌리고 뒤집는다. 할 수 없는 까닭은 보기가 알린다.
     case 'pictureTurn':
+    case 'pictureFlip':
     case 'pageBreak': {
       // N1: 커서 자리에서 쪽을 나눈다. 글쇠(Ctrl/Cmd+Enter)와 같은 길이고, 나누지 못한 까닭은 보기가 알린다.
-      const text = cmd.kind === 'pageSetup' ? PAGE_SETUP_TEXT : cmd.kind === 'pageNumber' ? PAGE_NUMBER_TEXT : cmd.kind === 'pageBreak' ? PAGE_BREAK_TEXT : cmd.kind === 'textBox' ? BOX_MAKE_TEXT : cmd.kind === 'pictureCrop' || cmd.kind === 'pictureTurn' ? SHAPE_TEXT : cmd.kind === 'footnote' || cmd.kind === 'dropNote' ? NOTE_TEXT : cmd.kind === 'endnote' || cmd.kind === 'dropEndnote' ? ENDNOTE_TEXT : ZONE_TEXT;
+      const text = cmd.kind === 'pageSetup' ? PAGE_SETUP_TEXT : cmd.kind === 'pageNumber' ? PAGE_NUMBER_TEXT : cmd.kind === 'pageBreak' ? PAGE_BREAK_TEXT : cmd.kind === 'textBox' ? BOX_MAKE_TEXT : cmd.kind === 'pictureCrop' || cmd.kind === 'pictureTurn' || cmd.kind === 'pictureFlip' ? SHAPE_TEXT : cmd.kind === 'footnote' || cmd.kind === 'dropNote' ? NOTE_TEXT : cmd.kind === 'endnote' || cmd.kind === 'dropEndnote' ? ENDNOTE_TEXT : ZONE_TEXT;
       const t = ctx.tab;
       if (!t || t.status.state !== 'ready') {
         ctx.say(text.noDoc);
@@ -420,6 +421,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         textBox: () => v?.textBox(cmd.arg),
         pictureCrop: () => v?.pictureShape('crop', cmd.arg),
         pictureTurn: () => v?.pictureShape('turn', cmd.arg),
+        pictureFlip: () => v?.pictureShape('flip', cmd.arg),
         pageBreak: () => v?.pageBreak(),
         header: () => v?.enterMargin('header'),
         footer: () => v?.enterMargin('footer'),

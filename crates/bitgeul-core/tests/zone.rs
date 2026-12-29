@@ -108,7 +108,7 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich, cells: &Cells) 
         EditCmd::TableSet { table: t(), width: Some(9000), height: None, dx: 0, dy: 0, placement: None },
         EditCmd::TableMove { table: t(), para: 0, after: false },
         EditCmd::SetBox { target: t(), edge: Some(BoxEdge { line: None }), fill: None },
-        EditCmd::ShapePicture { target: t(), crop: None, angle: Some(90) },
+        EditCmd::ShapePicture { target: t(), crop: None, angle: Some(90), flip: None },
         EditCmd::SetLink { start: at.clone(), end, address: Some("https://example.com".into()) },
         EditCmd::AddBookmark { at: at.clone(), name: "자리".into() },
         EditCmd::DropBookmark { at: at.clone(), name: "자리".into() },

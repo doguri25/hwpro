@@ -919,6 +919,19 @@
     "angle": 90
   },
   {
+    "kind": "ShapePicture",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "flip": {
+      "horz": true,
+      "vert": false
+    }
+  },
+  {
     "kind": "SetLink",
     "start": {
       "section": 0,

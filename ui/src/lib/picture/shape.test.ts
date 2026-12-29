@@ -2,11 +2,12 @@
 import { describe, expect, test } from 'vitest';
 import type { PicCrop, PicItem, PicShape } from '../protocol';
 import { SHAPE_TEXT } from './pictureText';
-import { cropCommand, cropTo, isCropped, noCrop, parseCrop, parseTurn, tooSmall, wholeRect, WHOLE } from './shape';
+import { cropCommand, cropTo, flipSeen, isCropped, noCrop, parseCrop, parseFlip, parseTurn, tooSmall, wholeRect, WHOLE } from './shape';
 
-const item = (shape?: PicShape, o: Partial<PicItem> = {}): PicItem => ({
+type Shape = Omit<PicShape, 'flip'> & Partial<PicShape>;
+const item = (shape?: Shape, o: Partial<PicItem> = {}): PicItem => ({
   at: { section: 0, para: 0, cell: [], control: 0 }, anchor: { section: 0, para: 0, offset: 0, cell: [] },
-  page: 0, x: 100, y: 200, width: 80, height: 60, placement: 'wrap', z: 1, natural: [80, 60], locked: false, over: [], shape, ...o,
+  page: 0, x: 100, y: 200, width: 80, height: 60, placement: 'wrap', z: 1, natural: [80, 60], locked: false, over: [], ...(shape ? { shape: { flip: { horz: false, vert: false }, ...shape } } : {}), ...o,
 });
 const crop = (left = 0, top = 0, right = 0, bottom = 0) => ({ left, top, right, bottom });
 
@@ -68,4 +69,19 @@ describe('자르기', () => {
 test('돌리기: 이름은 지금 각도에서, 수는 그 각도로', () => {
   expect(['', '오른쪽', '왼쪽', '바로', '15', '-15', '30도', '360', '+5'].map((t) => parseTurn(t, 270))).toEqual([0, 0, 180, 0, 15, 345, 30, 0, 5]);
   for (const bad of ['조금', '1.5', '361', '--1', '십오']) expect(parseTurn(bad, 0), bad).toEqual({ error: SHAPE_TEXT.turnArg });
+});
+
+describe('뒤집기', () => {
+  const none = { horz: false, vert: false };
+  test('보이는 그대로 뒤집는다: 눕힌 그림은 다른 쪽을, 기울인 그림은 반대로 기울이며', () => {
+    expect([0, 90, 180, 270].map((a) => flipSeen('horz', none, a))).toEqual([
+      { flip: { horz: true, vert: false } }, { flip: { horz: false, vert: true } }, { flip: { horz: true, vert: false } }, { flip: { horz: false, vert: true } },
+    ]);
+    expect(flipSeen('vert', { horz: true, vert: true }, 0)).toEqual({ flip: { horz: true, vert: false } });
+    expect(flipSeen('horz', none, 30)).toEqual({ flip: { horz: true, vert: false }, angle: 330 });
+  });
+  test('명령 뒤의 글', () => {
+    expect(['', '좌우', ' 위 아래', '상하', '바로'].map(parseFlip)).toEqual(['horz', 'horz', 'vert', 'vert', 'none']);
+    expect(parseFlip('30')).toEqual({ error: SHAPE_TEXT.flipArg });
+  });
 });

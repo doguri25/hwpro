@@ -4,7 +4,7 @@
 #![cfg(feature = "testkit")]
 
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, PicCrop, PicItem, PicRef, PicShape, Placement, TextPos};
+use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, PicCrop, PicItem, PicRef, PicFlip, PicShape, Placement, TextPos};
 use bitgeul_core::testkit::{e2e_pictures_fixture, marked, picture_fixture, png_bytes, PICTURE_FIXTURE_TABLE_PARA};
 use rhwp::model::control::Control;
 use rhwp::model::image::Picture;
@@ -19,7 +19,7 @@ fn cut(left: u32, top: u32, right: u32, bottom: u32) -> PicCrop {
 }
 
 fn shape(target: &PicRef, crop: Option<PicCrop>, angle: Option<u32>) -> EditCmd {
-    EditCmd::ShapePicture { target: target.clone(), crop, angle }
+    EditCmd::ShapePicture { target: target.clone(), crop, angle, flip: None }
 }
 
 fn set(target: &PicRef, size: Option<(u32, u32)>, natural: bool, placement: Option<Placement>) -> EditCmd {
@@ -104,13 +104,13 @@ fn cropped_and_turned_pictures_are_saved_as_seen_and_undone() {
                     (None, Some(30)),
                     (Some(NONE), Some(0)),
                 ];
-                let mut want = PicShape { crop: Some(NONE), angle: 0 };
+                let mut want = PicShape { crop: Some(NONE), angle: 0, flip: PicFlip::default() };
                 assert_eq!(item(&mut e, &target).shape, Some(want), "{what}");
                 let first = edges(&item(&mut e, &target));
                 let mut seen = vec![svgs(&mut e)];
                 for (i, (crop, angle)) in steps.into_iter().enumerate() {
                     e.apply(&[shape(&target, crop, angle)], marked::NOW + 1_000 * i as u64).unwrap_or_else(|x| panic!("{what} {i}: {x:?}"));
-                    want = PicShape { crop: crop.or(want.crop), angle: angle.unwrap_or(want.angle) };
+                    want = PicShape { crop: crop.or(want.crop), angle: angle.unwrap_or(want.angle), flip: PicFlip::default() };
                     assert_eq!(item(&mut e, &target).shape, Some(want), "{what} {i}");
                     if let Err(why) = saved_as_seen(&mut e, &target) {
                         failed.push(format!("{what} {i}: {why}"));
@@ -318,7 +318,7 @@ fn pictures_without_a_noted_size_are_cropped() {
         saved_as_seen(&mut e, &target).unwrap();
     }
     let mut e = old([0, 0, 6_000, 6_000], &[0, 0, 0, 0, 0, 0x40, 0, 0, 0]);
-    assert_eq!(item(&mut e, &target).shape, Some(PicShape { crop: None, angle: 0 }));
+    assert_eq!(item(&mut e, &target).shape, Some(PicShape { crop: None, angle: 0, flip: PicFlip::default() }));
     assert_eq!(e.apply(&[shape(&target, Some(cut(1_000, 0, 0, 0)), None)], marked::NOW).unwrap_err().code, ErrorCode::BadArgs);
     e.apply(&[shape(&target, None, Some(180))], marked::NOW).unwrap();
     saved_as_seen(&mut e, &target).unwrap();
@@ -358,6 +358,41 @@ fn the_table_shrinks_back_with_its_picture() {
             assert_eq!(height(&e), (was.0 + 4_500, was.1 + 4_500), "hwpx {hwpx}");
             e.apply(&[back], marked::NOW).unwrap();
             assert_eq!(height(&e), was, "hwpx {hwpx}");
+        }
+    }
+}
+
+/// 뒤집으면 자리와 크기는 그대로고, 저장해 다시 열어도 그 모습이며, 되돌리면 처음으로 돌아온다. 돌아가고 잘린 그림도 된다.
+#[test]
+fn flipped_pictures_stay_in_place_and_are_saved() {
+    let flip = |target: &PicRef, horz, vert| EditCmd::ShapePicture { target: target.clone(), crop: None, angle: None, flip: Some(PicFlip { horz, vert }) };
+    for hwpx in [false, true] {
+        for angle in [0, 90, 30] {
+            let mut e = DocEngine::open(&e2e_pictures_fixture(hwpx)).unwrap();
+            let target = PicRef { section: 0, para: 1, cell: vec![], control: 0 };
+            e.apply(&[shape(&target, Some(cut(1_000, 0, 0, 500)), None)], marked::NOW).unwrap();
+            e.apply(&[shape(&target, None, Some(angle))], marked::NOW).unwrap();
+            let before = item(&mut e, &target);
+            let drawn = svgs(&mut e);
+            e.apply(&[flip(&target, true, false)], marked::NOW).unwrap();
+            let now = item(&mut e, &target);
+            assert!(near(edges(&now), edges(&before)), "hwpx {hwpx} {angle}: 자리");
+            let shape_now = now.shape.unwrap();
+            assert_eq!((shape_now.angle, shape_now.flip), (angle, PicFlip { horz: true, vert: false }));
+            // 잘라 낸 변은 보이는 대로 말한다.
+            let (was, crop) = (before.shape.unwrap().crop.unwrap(), shape_now.crop.unwrap());
+            assert_eq!((crop.left, crop.right, crop.top, crop.bottom), (was.right, was.left, was.top, was.bottom));
+            assert_ne!(svgs(&mut e), drawn, "그림이 달라졌다");
+            saved_as_seen(&mut e, &target).unwrap();
+            e.apply(&[flip(&target, true, true)], marked::NOW).unwrap();
+            saved_as_seen(&mut e, &target).unwrap();
+            // 같은 것을 다시 시키면 아무 일도 없다.
+            let rev = e.revision();
+            e.apply(&[flip(&target, true, true)], marked::NOW).unwrap();
+            assert_eq!(e.revision(), rev);
+            e.undo(marked::NOW).unwrap();
+            e.undo(marked::NOW).unwrap();
+            assert_eq!(svgs(&mut e), drawn, "되돌린 모습");
         }
     }
 }

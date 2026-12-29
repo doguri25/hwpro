@@ -110,7 +110,7 @@ fn relative_pictures_are_drawn_and_kept() {
     // 그림 문단에 글을 칠 수 없다. 그림의 크기와 모양은 마크다운에 적을 수 없다.
     assert_eq!(e.edit(&id, vec![text(pos(1, 0), "가")]), Err(ErrorCode::PartLocked));
     let target = PicRef { section: 0, para: 1, cell: vec![], control: 0 };
-    let turn = EditCmd::ShapePicture { target, crop: None, angle: Some(90) };
+    let turn = EditCmd::ShapePicture { target, crop: None, angle: Some(90), flip: None };
     assert_eq!(e.edit(&id, vec![turn]), Err(ErrorCode::MdEditUnsupported));
 }
 

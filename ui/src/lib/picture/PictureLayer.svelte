@@ -100,6 +100,7 @@
     else if ('look' in a) void session.setLook(editor, a.look);
     else if ('crop' in a) void session.setShape(editor, { crop: a.crop });
     else if ('turn' in a) void session.turn(editor, a.turn);
+    else if ('flip' in a) void session.flip(editor, a.flip);
     else if ('upright' in a) void session.setShape(editor, { angle: 0 });
     else if ('open' in a) {
       const was = session.cropping ? 'crop' : open;

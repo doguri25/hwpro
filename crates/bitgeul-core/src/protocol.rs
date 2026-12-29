@@ -911,7 +911,7 @@ pub enum EditCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fill: Option<BoxFill>,
     },
-    /// 그림을 자르거나(`crop`) 돌린다(`angle`, 시계 방향 0~359도). 없는 것은 그대로 둔다. 자르면 보이던 배율 그대로 그림이 작아지고, 글자처럼
+    /// 그림을 자르거나(`crop`) 돌리거나(`angle`, 시계 방향 0~359도) 뒤집는다(`flip`, 돌리기 전의 그림에서). 없는 것은 그대로 둔다. 자르면 보이던 배율 그대로 그림이 작아지고, 글자처럼
     /// 놓이지 않았으면 남은 부분이 있던 자리에 남는다. 돌리면 가운데가 그 자리다. `cmds`에 혼자 온다.
     #[serde(rename_all = "camelCase")]
     ShapePicture {
@@ -920,6 +920,8 @@ pub enum EditCmd {
         crop: Option<PicCrop>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         angle: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flip: Option<PicFlip>,
     },
     /// `start..end`(`DeleteRange`와 같은 범위 규칙)의 글에 글자 모양을 입힌다(M3d).
     #[serde(rename_all = "camelCase")]
@@ -1813,7 +1815,17 @@ pub struct PicCrop {
     pub bottom: u32,
 }
 
-/// 그림이 잘리고 돌아간 모양.
+/// 그림이 뒤집힌 모양. 먼저 뒤집고 그다음 돌린다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicFlip {
+    /// 왼쪽과 오른쪽.
+    pub horz: bool,
+    /// 위와 아래.
+    pub vert: bool,
+}
+
+/// 그림이 잘리고 돌아가고 뒤집힌 모양.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PicShape {
@@ -1821,6 +1833,7 @@ pub struct PicShape {
     pub crop: Option<PicCrop>,
     /// 시계 방향으로 돌아간 각도(0~359).
     pub angle: u32,
+    pub flip: PicFlip,
 }
 
 /// 글상자에 줄 선. `line`이 없으면 선을 없앤다. 정하지 않은 값은 지금 선의 것이고, 선이 없던 글상자면 실선 0.12mm 검정이다.

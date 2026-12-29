@@ -30,7 +30,7 @@ use super::journal::{EditJournal, NoteKind};
 use super::picture_store::PictureStore;
 use super::place::{self, page_range};
 use super::{boxes, note_make, DocEngine};
-use crate::protocol::{BoxEdge, BoxFill, CellStep, EditCmd, ErrorCode, PicCrop, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
+use crate::protocol::{BoxEdge, BoxFill, CellStep, EditCmd, ErrorCode, PicCrop, PicFlip, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
 use crate::redraw;
 
 /// 그려 보기·자리 찾기에서 앵커 쪽부터 더 볼 쪽 수.
@@ -94,7 +94,7 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
     matches!(
         cmd,
         EditCmd::SetPicture { width: None, height: None, natural: false, dx: 0, dy: 0, placement: None, .. }
-            | EditCmd::ShapePicture { crop: None, angle: None, .. }
+            | EditCmd::ShapePicture { crop: None, angle: None, flip: None, .. }
             | EditCmd::SetBox { edge: None, fill: None, .. }
     )
 }
@@ -806,7 +806,7 @@ pub(crate) fn exec_cmd(
             Ok(Applied { forward: cmd.clone(), undo: Undo::PicRestore { section: target.section, frag, marks, inserted: None }, caret })
         }
         EditCmd::SetPicture { target, .. } => exec_set(core, journal, cmd, target),
-        EditCmd::ShapePicture { target, crop, angle } => exec_shape(core, journal, target, *crop, *angle),
+        EditCmd::ShapePicture { target, crop, angle, flip } => exec_shape(core, journal, target, *crop, *angle, *flip),
         EditCmd::SetBox { target, edge, fill } => exec_look(core, journal, target, edge.as_ref(), fill.as_ref()),
         _ => Err(EngineError::bad_position()),
     }
@@ -953,25 +953,31 @@ fn picture_mut<'a>(core: &'a mut DocumentCore, r: &PicRef) -> Result<&'a mut Pic
     }
 }
 
-/// `ShapePicture`: 지금과 다른 것만 남겨 자르고 돌린다.
+/// `ShapePicture`: 지금과 다른 것만 남겨 자르고 돌리고 뒤집는다.
 fn exec_shape(
     core: &mut DocumentCore,
     journal: &mut EditJournal,
     target: &PicRef,
     crop: Option<PicCrop>,
     angle: Option<u32>,
+    flip: Option<PicFlip>,
 ) -> Result<Applied, EngineError> {
     let pic = resolve(core, target)?;
     let now = crop::shape_of(core, pic);
-    let (crop, angle) = (crop.filter(|c| Some(*c) != now.crop), angle.filter(|a| *a != now.angle));
+    let (crop, angle, flip) = (crop.filter(|c| Some(*c) != now.crop), angle.filter(|a| *a != now.angle), flip.filter(|f| *f != now.flip));
     let caret = anchor_of(core, target);
-    let forward = EditCmd::ShapePicture { target: target.clone(), crop, angle };
+    let forward = EditCmd::ShapePicture { target: target.clone(), crop, angle, flip };
     if is_noop(&forward) {
         return Ok(Applied { forward, undo: Undo::Delete { from: caret.clone(), to: caret.clone() }, caret });
     }
     let reshape = Reshape::shaped(core, pic, crop, angle).ok_or_else(|| EngineError::new(ErrorCode::BadArgs, "자를 수 없는 그림이거나 남는 것이 너무 작음"))?;
     let was_inline = pic.common.treat_as_char;
-    let undo = put(core, journal, target, Some(&reshape), Map::new(), was_inline)?;
+    let mut props = Map::new();
+    if let Some(f) = flip {
+        props.insert("horzFlip".into(), json!(f.horz));
+        props.insert("vertFlip".into(), json!(f.vert));
+    }
+    let undo = put(core, journal, target, Some(&reshape), props, was_inline)?;
     Ok(Applied { forward, undo, caret })
 }
 

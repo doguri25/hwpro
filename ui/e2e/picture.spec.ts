@@ -222,13 +222,17 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Escape');
     await expect(frame(page)).not.toHaveAttribute('data-cropping', 'true');
     // 오른쪽으로 90도: 가운데는 그대로고 가로와 세로가 바뀐다.
-    await toolBtn(page, '돌리기').click();
+    await toolBtn(page, '돌리기·뒤집기').click();
     await toolBtn(page, '오른쪽으로 90도').click();
     await expect.poll(async () => (await now()).shape!.angle).toBe(90);
     const turned = await now();
     expect([Math.round(turned.width), Math.round(turned.height)]).toEqual([30, 60]);
     expect(Math.abs(turned.x + turned.width / 2 - cut.x - cut.width / 2)).toBeLessThan(1);
     await shot(page, `picture-turn-${ext}-${theme}`);
+    // 눕힌 그림을 좌우로 뒤집으면 제 위아래가 바뀐다. 자리와 크기는 그대로다.
+    await toolBtn(page, '좌우로 뒤집기').click();
+    await expect.poll(async () => (await now()).shape!.flip).toEqual({ horz: false, vert: true });
+    expect(Math.abs((await now()).x - turned.x) + Math.abs((await now()).width - turned.width)).toBeLessThan(1);
     // 막대로 기울인다. 그림이 골라져 있어 명령 목록에도 나온다.
     await bar(page).fill('/그림 돌리기 -15');
     await bar(page).press('Enter');

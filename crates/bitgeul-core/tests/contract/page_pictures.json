@@ -37,7 +37,11 @@
               "right": 0,
               "bottom": 1000
             },
-            "angle": 90
+            "angle": 90,
+            "flip": {
+              "horz": true,
+              "vert": false
+            }
           },
           "over": [
             [

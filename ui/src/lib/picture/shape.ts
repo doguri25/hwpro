@@ -1,7 +1,7 @@
-// 그림 자르기와 돌리기의 셈(순수 함수). 네모는 모두 쪽 px다. 자른 몫은 만분율이고 그림을 바로 세웠을 때의 변으로 적혀 있어, 90도씩 돌린
+// 그림 자르기와 돌리기, 뒤집기의 셈(순수 함수). 네모는 모두 쪽 px다. 자른 몫은 만분율이고 그림을 바로 세웠을 때의 변으로 적혀 있어, 90도씩 돌린
 // 그림에서는 보이는 변과 짝을 맞춘다. 비스듬히 기울인 그림의 테는 바깥 네모라 테를 끌어 자르지 않는다.
 import type { Rect } from '../chrome/contextTool';
-import { PICTURE_CROP_FULL, PICTURE_MIN_PX, type EditCmd, type PicCrop, type PicItem } from '../protocol';
+import { PICTURE_CROP_FULL, PICTURE_MIN_PX, type EditCmd, type PicCrop, type PicFlip, type PicItem } from '../protocol';
 import type { Handle } from './handles';
 import { SHAPE_TEXT } from './pictureText';
 
@@ -70,6 +70,21 @@ export function tooSmall(item: PicItem, crop: PicCrop): boolean {
   const [w, h] = lying ? [item.height, item.width] : [item.width, item.height];
   const left = (a: number, b: number) => PICTURE_CROP_FULL - a - b;
   return (w * left(crop.left, crop.right)) / left(was.left, was.right) < PICTURE_MIN_PX || (h * left(crop.top, crop.bottom)) / left(was.top, was.bottom) < PICTURE_MIN_PX;
+}
+
+/** 보이는 그대로 왼쪽과 오른쪽(`horz`)이나 위와 아래(`vert`)를 바꾼 모양. 핵심부는 뒤집은 뒤 돌리므로, 눕힌 그림은 다른 쪽을 뒤집고 기울인 그림은 반대로 기울인다. */
+export function flipSeen(way: keyof PicFlip, now: PicFlip, angle: number): { flip: PicFlip; angle?: number } {
+  const lying = angle % 180 === 90;
+  const own = lying ? (way === 'horz' ? 'vert' : 'horz') : way;
+  return { flip: { ...now, [own]: !now[own] }, ...(angle % 90 === 0 ? {} : { angle: 360 - angle }) };
+}
+
+/** `/그림 뒤집기` 뒤의 글: 빈 글이나 `좌우`는 왼쪽과 오른쪽을, `위아래`는 위와 아래를 바꾸고, `바로`는 뒤집기 전으로. */
+export function parseFlip(arg: string): keyof PicFlip | 'none' | { error: string } {
+  const t = arg.replace(/\s+/g, '');
+  if (t === '' || t === '좌우') return 'horz';
+  if (t === '위아래' || t === '상하') return 'vert';
+  return t === '바로' ? 'none' : { error: SHAPE_TEXT.flipArg };
 }
 
 const NAMES: Record<string, (typeof SIDES)[number]> = { 왼쪽: 'left', 위: 'top', 오른쪽: 'right', 아래: 'bottom' };
