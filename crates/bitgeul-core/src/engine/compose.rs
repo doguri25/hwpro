@@ -20,6 +20,7 @@ use super::look::{self, Look};
 use super::marks;
 use super::note_make;
 use super::slot;
+use super::tall::Tall;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
 use super::{brush, format, DocEngine};
@@ -42,6 +43,8 @@ pub(crate) struct Composition {
     pub row: Option<HostRow>,
     pub beside: Option<Beside>,
     pub cells: CellFrames,
+    /// 글자처럼 놓인 표가 있는 본문 문단일 때 넣기 전의 줄이다.
+    pub tall: Option<Tall>,
     pub runs: Option<Vec<CharShapeRef>>,
 }
 
@@ -199,7 +202,14 @@ impl DocEngine {
             }
             None => Beside::at(&self.core, at),
         };
-        self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref());
+        let tall = match old.as_ref().and_then(|o| o.tall.clone()) {
+            Some(held) => {
+                held.put(&mut self.core).map_err(|e| (e, true))?;
+                Tall::at(&self.core, at)
+            }
+            None => Tall::at(&self.core, at),
+        };
+        self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref(), tall.as_ref());
         self.journal.watch.see(&self.core, cmd);
         let look = look::look_to_type(&self.core, at);
         let inserted = self.insert_new(cmd, at, after, text);
@@ -207,7 +217,7 @@ impl DocEngine {
             Ok((saved, runs)) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, cells, runs });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, cells, tall, runs });
                 }
                 Ok(true)
             }
@@ -258,6 +268,7 @@ impl DocEngine {
         let result = take(&mut self.core, &old)
             .and_then(|()| old.cells.put(&mut self.core))
             .and_then(|()| old.row.as_ref().map_or(Ok(()), |row| row.put(&mut self.core)))
+            .and_then(|()| old.tall.as_ref().map_or(Ok(()), |t| t.put(&mut self.core)))
             .and_then(|()| old.beside.as_ref().map_or(Ok(()), |b| b.put(&mut self.core)));
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 비우기 배치 끝내기 실패: {}", e.detail);

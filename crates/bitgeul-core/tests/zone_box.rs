@@ -758,7 +758,8 @@ fn a_picture_tells_the_boxes_drawn_over_it() {
             let mut e = open(&o);
             let svg = e.render_svg(0).expect("그리기");
             assert_eq!(svg.find("<image") < svg.find('꽃'), above, "{what}: 그린 차례");
-            let list = e.pictures(&[0]).expect("쪽 그림").pages.remove(0).pictures;
+            let mut list = e.pictures(&[0]).expect("쪽 그림").pages.remove(0).pictures;
+            list.retain(|i| !i.boxed); // 글상자도 이 목록에 실린다
             let [pic] = &list[..] else { panic!("{what}: 그림 {}개", list.len()) };
             let caret = e.caret_rect(&at(&e, BoxSpot::Plain, 0, 0)).expect("커서").expect("네모");
             if above {

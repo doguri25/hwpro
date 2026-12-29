@@ -31,6 +31,7 @@ use super::page_fit::MADE;
 use super::seam::Seam;
 use super::swap::width;
 use super::table::height::set_total;
+use super::tall::Tall;
 use crate::protocol::{CellStep, EditCmd, PicRef, TableRef, TextPos, HU_PER_PX};
 
 /// 요청 하나를 하기 전의 상태.
@@ -44,6 +45,8 @@ pub(crate) struct Before {
     bands: Vec<Beside>,
     /// 글을 고칠 칸들의 줄(`cell_frames.rs`).
     cells: CellFrames,
+    /// 글자처럼 놓인 표와 글이 함께 있는 문단들의 줄(`tall.rs`).
+    tall: Vec<Tall>,
 }
 
 /// 문단의 첫 줄 자리와, 표를 따라 옮긴 적이 있는가(`stored_flow_shifted`: 그런 문단이 쪽 맨 앞에 오면 rhwp가 저장할 때 쪽 경계를 적는다).
@@ -57,6 +60,7 @@ fn stood(core: &DocumentCore, section: u32) -> Vec<Stood> {
 impl Before {
     pub(crate) fn of<'a>(core: &DocumentCore, map: JournalSnapshot, cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
         let bands = Beside::of(core, cmds.clone());
+        let tall = Tall::of(core, cmds.clone());
         let cells = CellFrames::of(core, &map, cmds.clone());
         let mut rows: Vec<HostRow> = Vec::new();
         for pos in cmds.into_iter().map(host_pos) {
@@ -68,7 +72,7 @@ impl Before {
         sections.sort_unstable();
         sections.dedup();
         let stood = sections.into_iter().map(|s| (s, stood(core, s))).collect();
-        Before { map, rows, stood, bands, cells }
+        Before { map, rows, stood, bands, cells, tall }
     }
 
     /// 이 요청이 시작할 때 이어 넣던 자리.
@@ -80,13 +84,13 @@ impl Before {
     pub(crate) fn watch<'a>(&self, core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd>) -> Watch {
         let bands = self.bands.iter().filter_map(|b| b.watch(core)).collect();
         if self.rows.is_empty() {
-            return Watch { bands, ..Watch::default() };
+            return Watch { bands, tall: self.tall.clone(), ..Watch::default() };
         }
         let reaches = |c: &&EditCmd| !deco::only(c) && (note_make::is_note_cmd(c) || in_table(core, &host_pos(c)));
         let mut cells: Vec<TextPos> = cmds.into_iter().filter(reaches).map(host_pos).collect();
         cells.dedup_by_key(|at| (at.section, at.para));
         let rows = self.rows.iter().filter(|r| cells.iter().any(|at| r.holds(at)));
-        Watch { rows: rows.filter_map(|r| Seen::of(core, r.clone(), None)).collect(), lost: false, bands }
+        Watch { rows: rows.filter_map(|r| Seen::of(core, r.clone(), None)).collect(), lost: false, bands, tall: self.tall.clone() }
     }
 
     /// 역연산을 모두 한 뒤에 부른다. 적어 둔 값을 그대로 놓으므로 배치 끝에서 맞출 것이 없다.
@@ -117,6 +121,11 @@ impl Before {
                 }
             }
         }
+        for tall in &self.tall {
+            if let Err(e) = tall.put(core) {
+                eprintln!("빛글: 표가 놓인 줄 되돌리기 실패: {}", e.detail);
+            }
+        }
         for band in &self.bands {
             if let Err(e) = band.put(core) {
                 eprintln!("빛글: 그림 옆 줄 되돌리기 실패: {}", e.detail);
@@ -127,7 +136,7 @@ impl Before {
 
 impl From<JournalSnapshot> for Before {
     fn from(map: JournalSnapshot) -> Before {
-        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), cells: CellFrames::default() }
+        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), cells: CellFrames::default(), tall: Vec::new() }
     }
 }
 
@@ -140,14 +149,16 @@ pub(crate) struct Watch {
     lost: bool,
     /// 요청이 고칠, 둘러싸기 그림이나 도형 옆의 본문 문단들.
     bands: Vec<Watched>,
+    /// 요청이 고칠, 글자처럼 놓인 표가 있는 본문 문단들.
+    tall: Vec<Tall>,
 }
 
 impl Watch {
     /// `at`에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것. `held`는 조합을 시작하기 전의 표들이다.
-    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>) -> Watch {
+    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>) -> Watch {
         let row = HostRow::of(core, at).filter(|_| in_table(core, at));
         let bands = beside.and_then(|b| b.watch(core)).into_iter().collect();
-        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands }
+        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, tall: tall.cloned().into_iter().collect() }
     }
 
     /// 명령을 하기 전에 부른다.
@@ -547,6 +558,12 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
             Err(e) => eprintln!("빛글: 그림 옆 줄 맞추기 실패: {}", e.detail),
         }
     }
+    for tall in std::mem::take(&mut watch.tall).iter().filter(|t| !journal.refolded(t.section())) {
+        match tall.fit(core) {
+            Ok(changed) => watch.lost |= changed,
+            Err(e) => eprintln!("빛글: 표가 놓인 줄 맞추기 실패: {}", e.detail),
+        }
+    }
     let done = watch.close(core, &mut Ledger(Some(journal)));
     journal.watch = watch;
     done
@@ -571,7 +588,7 @@ struct Height {
     raw: Vec<u8>,
 }
 
-fn inline(c: &Control) -> Option<&Table> {
+pub(super) fn inline(c: &Control) -> Option<&Table> {
     match c {
         Control::Table(t) if t.common.treat_as_char => Some(t),
         _ => None,
@@ -614,7 +631,7 @@ fn line_growth(doc: &Document, p: &Paragraph, control: usize, from: i64, to: i64
 }
 
 /// 표의 위아래 바깥 여백.
-fn around(t: &Table) -> i64 {
+pub(super) fn around(t: &Table) -> i64 {
     i64::from(t.outer_margin_top) + i64::from(t.outer_margin_bottom)
 }
 

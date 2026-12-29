@@ -344,11 +344,11 @@ fn erasing_the_picture_with_its_paragraph() {
     }
 }
 
-/// 그림과 표를 넣고 바꾸고 지운 둘레의 줄은 아직 맞추지 않는다(`band.rs`의 `span`). 맞추면 다른 글이나 개체가 그림과 새로 겹치는 문서가 있어
-/// rhwp가 놓은 대로 둔다. 그래도 저장되고 쪽 수가 같으며, 넣은 표는 그림과 겹치지 않고, 되돌리면 받은 바이트다. 뒤에 글을 고치면 그
-/// 문단은 제자리를 찾는다.
+/// 그림을 바꾸고 지우고 옆에 표를 넣어도 둘레의 줄이 맞는다: 그림이 없어진 자리의 글은 전폭으로 펴지고, 커지거나 내려간 그림은 옆의 글이 비켜 간다.
+/// 저장본을 다시 열어도 같고, 되돌리면 받은 바이트다. 한 번 더 고쳐도 그대로다.
 #[test]
-fn placing_objects_and_tables_leaves_the_lines_to_rhwp() {
+fn placing_objects_and_tables_keeps_the_lines_around_the_picture() {
+    let mut wrong = Vec::new();
     for (hwpx, host) in DOCS {
         let (o, n) = (beside(hwpx, host), host + 1);
         let target = object(&open(&o), is_pic);
@@ -367,25 +367,24 @@ fn placing_objects_and_tables_leaves_the_lines_to_rhwp() {
             let was = segs(&e);
             e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
             let now = segs(&e);
-            // 그림의 크기와 자리만 바꾸면 rhwp가 스스로 맞추기도 한다.
             let settled = match name {
-                "그림 크게" | "그림을 아래로" => false,
-                "표 넣기" => goes_around(&e),
+                "그림 크게" | "그림을 아래로" => goes_around(&e),
+                // 표는 그림 아래로 밀리므로 표 앞의 글만 그림을 비켜 간다.
+                "표 넣기" => lines(&e)[n as usize].iter().all(|l| l.2 > 0),
                 _ => now.iter().flatten().all(|l| l.column_start == 0),
             };
-            assert!(!settled, "{what}: 줄이 맞는다. 이제 맞춘다면 이 시험을 바꾼다. {:?}", lines(&e));
+            if !settled {
+                wrong.push(format!("{what}: 줄이 맞지 않는다 {:?}", lines(&e)));
+            }
             let reopened = again(&mut e, &what);
             assert_eq!((on_picture(&e), on_picture(&reopened)), (vec![], vec![]), "{what}: 그림과 겹친 표");
             e.undo(0).expect("되돌리기").expect("기록");
             assert!(segs(&e) == was && save(&mut e) == o, "{what}: 되돌린 저장본");
             e.redo(0).expect("다시 하기").expect("기록");
             assert_eq!(segs(&e), now, "{what}: 다시 한 줄");
-            if name == "그림 지우기" {
-                touch(&mut e, n);
-                assert!(lines(&e)[n as usize].iter().all(|l| l.2 == 0), "{what}: 고친 문단 {:?}", lines(&e));
-            }
         }
     }
+    assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// 그림 옆에서 쪽을 나누면 앞 절반은 그대로 비켜 가고, 새 쪽으로 넘어간 문단은 전폭이다.

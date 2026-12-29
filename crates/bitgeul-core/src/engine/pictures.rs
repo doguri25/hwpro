@@ -87,7 +87,8 @@ impl DocEngine {
             seen.push(page);
             let layout = self.page_layout(page);
             let mut pictures = layout.map_or_else(Vec::new, |l| page_items(&self.core, page, &l, &mut natural));
-            for under in if pictures.is_empty() { Vec::new() } else { self.covered(page, picture_of) } {
+            // 글상자만 있으면 묻지 않는다: 쪽을 한 번 더 짓는다.
+            for under in if pictures.iter().all(|i| i.boxed) { Vec::new() } else { self.covered(page, picture_of) } {
                 if let Some(item) = pictures.iter_mut().find(|i| under.is(&i.at, i.x, i.y)) {
                     item.over = under.over;
                 }

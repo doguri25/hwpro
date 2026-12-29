@@ -19,6 +19,7 @@ pub(crate) mod cell;
 mod cell_frames;
 /// 공문 표기 검사(두 번째 바퀴 K1).
 mod check;
+mod clash;
 mod compose;
 mod control_shift;
 mod deco;
@@ -70,6 +71,7 @@ mod slot_mark;
 mod slot_tour;
 pub mod style;
 mod swap;
+mod tall;
 mod walk;
 mod weigh;
 pub(crate) mod format_state;

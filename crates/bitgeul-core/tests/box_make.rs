@@ -32,8 +32,25 @@ fn set(target: &PicRef) -> EditCmd {
     EditCmd::SetPicture { target: target.clone(), width: None, height: None, natural: false, dx: 0, dy: 0, placement: None }
 }
 
+/// 쪽마다 그려진 것. 자리의 셈 순서에 따라 갈리는 끝자리(1e-13px)는 보지 않는다.
 fn svgs(e: &mut DocEngine) -> Vec<String> {
-    (0..e.page_count()).map(|p| e.render_svg(p).unwrap().to_string()).collect()
+    let round = |svg: &str| {
+        let number = |c: char| c.is_ascii_digit() || c == '.';
+        let mut out = String::with_capacity(svg.len());
+        let mut rest = svg;
+        while let Some(i) = rest.find(number) {
+            let end = rest[i..].find(|c| !number(c)).map_or(rest.len(), |n| i + n);
+            let word = &rest[i..end];
+            out.push_str(&rest[..i]);
+            match word.parse::<f64>().ok().filter(|_| word.contains('.')) {
+                Some(v) => out.push_str(format!("{v:.3}").trim_end_matches('0').trim_end_matches('.')),
+                None => out.push_str(word),
+            }
+            rest = &rest[end..];
+        }
+        out + rest
+    };
+    (0..e.page_count()).map(|p| round(&e.render_svg(p).unwrap())).collect()
 }
 
 /// 문서의 글상자들(첫 쪽부터).
@@ -130,10 +147,7 @@ fn a_box_is_moved_resized_placed_and_deleted() {
                     _ => {}
                 }
                 if let Err(why) = saved_as_seen(&mut e) {
-                    // 둘러싸기로 놓았다 푼 자리 옆의 줄은 좁은 채 남아 저장본의 그림이 다르다. 그림도 같다(`band.rs`의 `span`).
-                    if !(placement == Placement::Wrap && matches!(name, "글 앞으로" | "옮기기" | "글자처럼")) {
-                        failed.push(format!("{what}: {why}"));
-                    }
+                    failed.push(format!("{what}: {why}"));
                 }
                 was = now;
             }

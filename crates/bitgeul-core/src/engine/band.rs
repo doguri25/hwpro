@@ -25,13 +25,14 @@ use rhwp::model::shape::{CommonObjAttr, TextWrap, VertAlign, VertRelTo};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
+use super::clash;
 use super::deco;
 use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::{seg_advance, seg_end, shift_following, Frame};
 use super::host_row::line_of;
 use super::place::page_range;
-use crate::protocol::{EditCmd, TextPos, HU_PER_PX};
+use crate::protocol::{EditCmd, Placement, TextPos, HU_PER_PX};
 
 /// 한 쪽에 든 문단보다 넉넉한 수.
 const FAR: usize = 200;
@@ -43,7 +44,7 @@ const MADE: u32 = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
 
 /// 글을 고치는 명령이 고치는 본문 문단들: (구역, 처음, 끝). 개체 옆의 줄을 맞추지 않는 명령은 `None`이다. 새 명령이 생기면 여기서 정하도록
 /// 갈래를 모두 적는다.
-fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
+pub(super) fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
     let body = |from: &TextPos, to: &TextPos| (from.cell.is_empty() && to.cell.is_empty()).then_some((from.section, from.para, to.para));
     match cmd {
         cmd if deco::only(cmd) => None,
@@ -67,14 +68,12 @@ fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         | EditCmd::ApplyStyle { start, end, .. }
         | EditCmd::PasteFormat { start, end, .. }
         | EditCmd::SetBlockKind { start, end, .. } => body(start, end),
-        // 개체와 표를 놓고 바꾸고 지운 둘레는 rhwp가 놓은 대로 둔다. 맞추면 글이나 다른 개체가 그림과 새로 겹치는 문서가 있다
-        // (`tests/beside_gate.rs`). 이 명령들은 한 요청에 혼자 오므로 글 고침과 섞이지 않는다.
-        EditCmd::InsertPicture { .. }
-        | EditCmd::InsertBox { .. }
-        | EditCmd::SetPicture { .. }
-        | EditCmd::DeletePicture { .. }
-        | EditCmd::TableCreate { .. }
-        | EditCmd::TableDelete { .. } => None,
+        // 글자처럼 넣은 그림은 곧 둘러싸기로 바꾸는 일이 많다. 여기서 맞추면 rhwp가 그 뒤에 새 그림의 옆을 비우지 못하는 문서가 있다.
+        EditCmd::InsertPicture { placement: Placement::Inline, .. } => None,
+        EditCmd::InsertPicture { at, .. } | EditCmd::InsertBox { at, .. } | EditCmd::TableCreate { at, .. } => body(at, at),
+        EditCmd::SetPicture { target: r, .. } | EditCmd::DeletePicture { target: r } | EditCmd::TableDelete { table: r } => {
+            r.cell.is_empty().then_some((r.section, r.para, r.para))
+        }
         // 표 안만 고친다. 표의 높이가 달라져 뒤 문단이 개체 옆에 들거나 나는 것은 맞추지 않는다.
         EditCmd::TableInsertRow { .. }
         | EditCmd::TableInsertCol { .. }
@@ -103,6 +102,27 @@ fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
     }
 }
 
+/// 개체나 표를 놓고 바꾸고 지우는 명령. 둘레를 맞추면 글이나 다른 개체가 그림과 새로 겹치는 문서가 있어(`tests/beside_gate.rs`), 맞춘 것과 rhwp가
+/// 놓은 것을 그려 보고 고른다([`Watched::weigh`]). 이 명령들은 한 요청에 혼자 온다.
+fn places(cmd: &EditCmd) -> Option<Weigh> {
+    match cmd {
+        // 개체가 새로 옆을 차지하는 일은 rhwp가 놓은 것이 저장본과 더 잘 맞는다. 비켜 주는 일은 맞추지 않으면 옆의 글이 좁은 채로 남는다.
+        EditCmd::SetPicture { placement: Some(Placement::Wrap), .. } => Some(Weigh::Better),
+        EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => Some(Weigh::NoWorse),
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::TableCreate { .. } | EditCmd::TableDelete { .. } => Some(Weigh::Better),
+        _ => None,
+    }
+}
+
+/// 맞춘 줄을 언제 쓰는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Weigh {
+    /// rhwp가 놓은 것보다 더 겹치지 않으면.
+    NoWorse,
+    /// 덜 겹칠 때만.
+    Better,
+}
+
 pub(super) fn common(c: &Control) -> Option<&CommonObjAttr> {
     match c {
         Control::Picture(p) => Some(&p.common),
@@ -119,7 +139,7 @@ fn wrap(c: &Control) -> Option<TextWrap> {
 }
 
 /// 줄을 비키게 하는 개체인가. rhwp는 그림과 도형만 비켜 간다.
-fn floats(c: &Control) -> bool {
+pub(super) fn floats(c: &Control) -> bool {
     matches!(c, Control::Picture(_) | Control::Shape(_)) && matches!(wrap(c), Some(TextWrap::Square | TextWrap::Tight | TextWrap::Through))
 }
 
@@ -222,20 +242,24 @@ pub(crate) struct Beside {
     lift: i32,
     /// 적힌 자리로는 알 수 없는 문단([`parted`])이 그려진 자리.
     drawn: BTreeMap<usize, i32>,
+    /// 개체나 표를 놓는 명령이면 맞춘 줄을 쓰는 규칙.
+    weigh: Option<Weigh>,
 }
 
 impl Beside {
     /// `cmds`가 고칠 본문 문단 가까이에 개체가 있으면 그 둘레를 잡는다. 쪽이 나뉘어 있을 때 부른다.
     pub(super) fn of<'a>(core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd>) -> Vec<Beside> {
         let mut found: Vec<(u32, usize, usize)> = Vec::new();
+        let mut weigh = None;
         for cmd in cmds {
             let Some((s, from, to)) = span(cmd) else { continue };
+            weigh = weigh.or(places(cmd));
             let (from, to) = (from as usize, to as usize);
             let inside = |(z, first, end): &(u32, usize, usize)| *z == s && *first <= from && to < *end;
             let Some(section) = core.document().sections.get(s as usize).filter(|_| !found.iter().any(inside)) else { continue };
             let Some(changed) = section.paragraphs.get(from..=to) else { continue };
             let near = host_near(&section.paragraphs, from);
-            if near.is_none() && !changed.iter().any(hosts) {
+            if near.is_none() && !changed.iter().any(hosts) && !hangs(cmd) {
                 continue;
             }
             let first = near.map_or(from, |h| h.min(from));
@@ -249,7 +273,7 @@ impl Beside {
             }
             joined
         });
-        found.into_iter().filter_map(|(s, first, end)| Beside::seen(core, s, first, end)).collect()
+        found.into_iter().filter_map(|(s, first, end)| Some(Beside { weigh, ..Beside::seen(core, s, first, end)? })).collect()
     }
 
     /// 본문의 `at`에 글을 넣기 전.
@@ -273,6 +297,7 @@ impl Beside {
             next: section.paragraphs.get(end + beyond.len()).and_then(top),
             beyond,
             lift: lift(core, section, s, first),
+            weigh: None,
         })
     }
 
@@ -286,7 +311,7 @@ impl Beside {
         let was = core.document().sections.get(self.section as usize)?.paragraphs.get(first..end)?.to_vec();
         let now = (self.first..end as u32).map(Some).collect();
         let section = &core.document().sections[self.section as usize];
-        Some(Watched { section: self.section, first: self.first, end: end as u32, lift: self.lift, drawn: self.drawn.clone(), now, was: Kept(was), beyond: Kept(beyond(section, end)) })
+        Some(Watched { section: self.section, first: self.first, end: end as u32, lift: self.lift, drawn: self.drawn.clone(), now, was: Kept(was), beyond: Kept(beyond(section, end)), weigh: self.weigh })
     }
 
     /// 되돌린 문단들에 잡아 둔 줄을 그대로 놓고, 뒤 문단을 그만큼 되민다. 다시 재지 않는다.
@@ -400,6 +425,7 @@ pub(super) struct Watched {
     was: Kept,
     /// `end`부터의 문단들([`beyond`]). 개체 옆이 아니므로 재지 않고, rhwp가 줄을 바꾸었으면 도로 놓는다.
     beyond: Kept,
+    weigh: Option<Weigh>,
 }
 
 impl Watched {
@@ -431,8 +457,43 @@ impl Watched {
         };
     }
 
-    /// 개체 옆의 줄을 맞춘다. 바꾼 것이 있거나 쪽을 나누어 보았으면 `true`를 돌려준다.
+    /// 개체 옆의 줄을 맞춘다. 바꾼 것이 있거나 쪽을 나누어 보았으면 `true`를 돌려준다. 개체나 표를 놓은 뒤면 rhwp가 놓은 줄과 견주어 고른다.
     pub(super) fn settle(&self, core: &mut DocumentCore) -> Result<bool, EngineError> {
+        let Some(weigh) = self.weigh else { return self.fit(core) };
+        let (s, first) = (self.section as usize, self.first as usize);
+        let frames = |core: &DocumentCore| core.document().sections[s].paragraphs[first..].iter().map(Frame::of).collect::<Vec<_>>();
+        let theirs = frames(core);
+        if !self.fit(core)? {
+            return Ok(false);
+        }
+        let ours = frames(core);
+        if theirs.iter().zip(&core.document().sections[s].paragraphs[first..]).all(|(f, p)| f.same(p)) {
+            return Ok(true);
+        }
+        let (mine, pages) = (self.clash(core)?, core.page_count());
+        put_frames(core, s, first, &theirs)?;
+        let rhwp = self.clash(core)?;
+        // 쪽 수가 달라지는 자리에서는 저장본을 다시 열었을 때 쪽이 달리 갈리는 문서가 있다.
+        let as_many = pages == core.page_count();
+        let no_worse = as_many && mine.iter().zip(&rhwp).all(|(a, b)| *a <= b + SLACK);
+        if no_worse && (weigh == Weigh::NoWorse || mine.iter().sum::<f64>() + SLACK < rhwp.iter().sum()) {
+            put_frames(core, s, first, &ours)?;
+        }
+        Ok(true)
+    }
+
+    /// 쪽을 나누어, 둘레가 놓인 쪽들에서 둘러싸기 개체에 겹쳐 그려진 [표, 글줄, 다른 개체]의 넓이(px²)를 잰다.
+    fn clash(&self, core: &mut DocumentCore) -> Result<[f64; 3], EngineError> {
+        core.end_batch_native().and_then(|_| core.begin_batch_native()).map_err(rhwp_err("그림 옆 줄 견주기: 쪽 나누기"))?;
+        let (from, to) = (page_range(core, self.section, self.first).0, page_range(core, self.section, self.end.saturating_sub(1).max(self.first)).1);
+        let mut sum = [0.0; 3];
+        for page in from..=to {
+            clash::on_page(core, self.section as usize, page, &mut sum);
+        }
+        Ok(sum)
+    }
+
+    fn fit(&self, core: &mut DocumentCore) -> Result<bool, EngineError> {
         let (s, first, end) = (self.section as usize, self.first as usize, self.end as usize);
         let section = core.document().sections.get(s).ok_or_else(EngineError::bad_position)?;
         let live = section.paragraphs.get(first..end).ok_or_else(EngineError::bad_position)?;
@@ -503,7 +564,7 @@ impl Watched {
             }
             after.measure(k, at);
             let p = &mut settled[k];
-            if let Some(row) = choose(p, k, old, &before, &mut after, made) {
+            if let Some(row) = choose(p, k, old, &before, &mut after, made, self.weigh.is_some()) {
                 row.put(p);
             }
             slide(p, to);
@@ -569,6 +630,20 @@ impl Watched {
     }
 }
 
+/// 겹친 넓이가 이만큼(px²) 다르면 같다고 본다.
+const SLACK: f64 = 50.0;
+
+/// 구역 `s`의 `first`번부터 줄을 놓는다.
+fn put_frames(core: &mut DocumentCore, s: usize, first: usize, frames: &[Frame]) -> Result<(), EngineError> {
+    frames.iter().zip(&mut core.document_mut().sections[s].paragraphs[first..]).for_each(|(f, p)| f.put(p));
+    core.refresh_section_native(s).map_err(rhwp_err("그림 옆 줄 견주기"))
+}
+
+/// 이 명령이 둘레에 개체가 없던 곳에 둘러싸기 개체를 놓을 수 있는가.
+fn hangs(cmd: &EditCmd) -> bool {
+    matches!(cmd, EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. })
+}
+
 /// 첫 줄이 `to`에 오게 문단의 줄들을 민다. 다음 쪽이나 단으로 넘어가 자리를 다시 세는 줄부터는 그대로 둔다.
 pub(super) fn slide(p: &mut Paragraph, to: i32) {
     let by = top(p).map_or(0, |t| to.saturating_sub(t));
@@ -578,7 +653,7 @@ pub(super) fn slide(p: &mut Paragraph, to: i32) {
 }
 
 /// `k`번 문단이 가질 줄 배치. 지금 것을 그대로 두려면 `None`이다. 세로 자리는 부르는 쪽이 맞춘다.
-fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Bench, after: &mut Bench, made: bool) -> Option<Frame> {
+fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Bench, after: &mut Bench, made: bool, mend: bool) -> Option<Frame> {
     // 가르는 개체가 든 문단에 rhwp가 달아 둔 표지는 남긴다. rhwp는 그 표지가 있어야 개체를 그림 아래로 민다.
     let made = made || parts(p) && marked(p);
     let fresh = |p: &Paragraph| Frame::of(p).stamped(made);
@@ -611,9 +686,16 @@ fn choose(p: &Paragraph, k: usize, was: Option<(usize, &Paragraph)>, before: &Be
             let wide = after.wide(k)?;
             Some(if carved(was, &wide) { fresh(&wide) } else { keep })
         }
-        // rhwp가 옆을 재지 못하는 곳이다. rhwp가 옆 문단을 바꾸었으면 물린다.
-        Side::Unknown => (p.layout_float_band && !keep.same(p)).then_some(keep),
+        // rhwp가 옆을 재지 못하는 곳이다. rhwp가 옆 문단을 바꾸었거나 한 높이의 두 조각을 어긋나게 밀었으면(`torn`) 물린다.
+        Side::Unknown => (mend && torn(was, p) || p.layout_float_band && !keep.same(p)).then_some(keep),
     }
+}
+
+/// 줄은 그대로인데 줄끼리의 세로 자리만 달라졌는가. rhwp는 뒤 문단을 밀 때 그림 양쪽으로 갈린 한 줄의 둘째 조각을 새 쪽의 줄로 잘못 보고 첫 조각만
+/// 민다(`recalculate_section_vpos`).
+fn torn(was: &Paragraph, now: &Paragraph) -> bool {
+    let flat = |p: &Paragraph, y: fn(&LineSeg, i32) -> i32| p.line_segs.iter().map(|l| LineSeg { vertical_pos: y(l, p.line_segs[0].vertical_pos), ..l.clone() }).collect::<Vec<_>>();
+    flat(was, |_, _| 0) == flat(now, |_, _| 0) && flat(was, |l, top| l.vertical_pos - top) != flat(now, |l, top| l.vertical_pos - top)
 }
 
 /// rhwp가 잰 줄이 있는가.
