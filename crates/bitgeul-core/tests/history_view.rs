@@ -850,7 +850,8 @@ fn count_is_null_without_a_kept_original() {
         let id = t.open(&path);
         t.insert(&id, 0, 0, "고침");
         assert_eq!(t.quiet_save(&id), SaveState::Saved, "{name}");
-        assert_eq!(count(&t.m, &id), (false, None), "{name}");
+        // 받은 원본을 보관하므로 한글 문서와 같이 센다.
+        assert!(count(&t.m, &id).1.is_some_and(|n| n > 0), "{name}: {:?}", count(&t.m, &id));
     }
     assert_eq!(err(t.m.history_count("d999")), ErrorCode::UnknownDoc);
 

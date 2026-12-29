@@ -143,6 +143,8 @@ fn read_back(src: &str) -> Vec<(ParaKind, String)> {
         let text = match &b.table {
             Some(t) => cells(t),
             None if b.kind == FragKind::Rule => "―――".to_owned(),
+            // 문서 폴더에 없는 그림은 글로 보인다.
+            None if b.pic.is_some() => format!("[그림] {} ({})", b.text, b.pic.as_ref().unwrap().path),
             None => b.text,
         };
         (kind, text)
