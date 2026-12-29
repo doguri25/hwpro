@@ -33,7 +33,9 @@ pub(super) fn once(
         return Ok(behind(look::paragraph_mut(core, at)?, a, text, first));
     }
     if text.is_empty() || !was.orphan_field_ends.iter().any(|e| e.char_idx > a) {
-        return put(core).map(|()| false);
+        let touches = !text.is_empty() && was.orphan_field_ends.iter().any(|e| e.char_idx == a);
+        put(core)?;
+        return Ok(touches && past_ends(look::paragraph_mut(core, at)?, a, text));
     }
     let was = was.clone();
     put(core)?;
@@ -59,6 +61,21 @@ fn behind(p: &mut Paragraph, a: usize, text: &str, first: u32) -> bool {
     p.char_offsets.truncate(a);
     p.char_offsets.extend(text.chars().scan(first, |at, c| Some(std::mem::replace(at, *at + width(c)))));
     p.char_count = first + text.chars().map(width).sum::<u32>() + 1;
+    true
+}
+
+/// 걸친 필드의 끝 바로 뒤, 뒤에 글이 있는 자리에 넣은 `text`의 칸을 그 끝 뒤로 옮긴다. 뒤에 번호와 다른 필드가 이어 있으면 rhwp는 넣은 글을 끝의 밖으로 치면서
+/// 칸은 그 앞에서 센다. 뒤 글자의 칸은 이미 맞다.
+fn past_ends(p: &mut Paragraph, a: usize, text: &str) -> bool {
+    let n = text.chars().count();
+    let ends = 8 * p.orphan_field_ends.iter().filter(|e| e.char_idx == a).count() as u32;
+    let before = a.checked_sub(1).map_or(Some(0), |i| Some(p.char_offsets.get(i)? + width(p.text.chars().nth(i)?)));
+    let grown: u32 = text.chars().map(width).sum();
+    let room = p.char_offsets.get(a + n).is_some_and(|next| before.is_some_and(|b| b + ends + grown <= *next));
+    if ends == 0 || !room || p.char_offsets.get(a).copied() != before {
+        return false;
+    }
+    p.char_offsets[a..a + n].iter_mut().for_each(|o| *o += ends);
     true
 }
 
