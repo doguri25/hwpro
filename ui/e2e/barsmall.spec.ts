@@ -1,6 +1,6 @@
-// 작은 기능들: 쪽 수 알림, 쪽으로 가기, 기호 넣기, 한컴 표시 문구, 탭의 첫 쪽 그림, 인쇄 카드의 기억.
+// 작은 기능들: 쪽 수 알림, 쪽으로 가기, 기호 넣기, 한자 바꾸기, 한컴 표시 문구, 탭의 첫 쪽 그림, 인쇄 카드의 기억.
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { editBox, expect, openDocs, openForEdit, pagePoint, test, workCopy } from './fixtures';
+import { editBox, expect, inspectFile, openDocs, openForEdit, pagePoint, test, workCopy } from './fixtures';
 import type { Page } from '@playwright/test';
 import { DEV_URL } from './env';
 
@@ -167,6 +167,36 @@ test('/기호 inserts a symbol at the caret, newest first, and one undo takes it
   await expect(typed('※')).toHaveCount(0);
   await command(page, '/기호 없는말');
   await expect(note(page)).toHaveText("'없는말'에 맞는 기호가 없습니다.");
+});
+
+test('F9 turns the word at the caret into hanja, /한자 turns it back, and the file keeps it', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'four-pages.hwpx', `hanja-${theme}`);
+  await openForEdit(page, theme, path);
+  const first = async () => (await inspectFile(request, path)).paragraphs.join('\n');
+  const list = page.getByTestId('command-list');
+  await page.keyboard.type('학교는 ');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('F9');
+  await expect(list.getByRole('option').first()).toContainText('學校');
+  await expect(bar(page)).toBeFocused();
+  await shot(page, `hanja-${theme}`);
+  await page.keyboard.press('Enter');
+  await expect(editBox(page)).toBeFocused();
+  await expect.poll(first).toContain('學校는 ');
+  // 뜻으로 걸러 괄호 꼴로도 넣고, 한자는 한글로 돌아온다.
+  await page.keyboard.press('Control+z');
+  await expect.poll(first).toContain('학교는 ');
+  await bar(page).fill('/한자 괄호 배울');
+  await expect(list.getByRole('option').first()).toContainText('학교(學校)');
+  await bar(page).press('Enter');
+  await expect.poll(first).toContain('학교(學校)는 ');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('F9');
+  await expect(list.getByRole('option')).toHaveCount(1);
+  await page.keyboard.press('Enter');
+  await expect.poll(first).toContain('학교(학교)는 ');
+  await command(page, '/한자 없는뜻');
+  await expect(note(page)).toHaveText(/맞는 뜻이 없습니다|한자가 없습니다/);
 });
 
 test('settings shows the Hancom document notice', async ({ page, request, theme }) => {

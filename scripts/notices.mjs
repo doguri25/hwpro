@@ -12,7 +12,7 @@
 //    (앱이 켜는 기능 그대로, 개발·빌드 전용 의존 제외. proc-macro는 코드를 만드는 데 쓰여 결과물에 스며들므로 넣는다).
 //    허가·저장소 주소는 `cargo metadata`에서, 허가서 글은 이미 내려받은 꾸러미 폴더(LICENSE*·COPYING*·NOTICE*·UNLICENSE*)에서 읽는다.
 //  - 화면: `vite build`가 만드는 묶음에 든 모듈이 속한 npm 꾸러미(빌드 결과는 쓰지 않는다).
-//  - 글꼴(ui/public/licenses/fonts), whisper.cpp·ggml(whisper-rs-sys 안), 음성 모델(scripts/notices-extra/).
+//  - 글꼴(ui/public/licenses/fonts), whisper.cpp·ggml(whisper-rs-sys 안), 음성 모델과 한자 낱말표(scripts/notices-extra/).
 // 네트워크를 쓰지 않는다(cargo는 --offline --locked, 꾸러미는 미리 내려받아 두어야 한다: `cargo fetch --locked`, `pnpm -C ui install`).
 //
 // 허가 고르기: `MIT OR Apache-2.0`처럼 고를 수 있으면 RANK 순서로 가장 앞선 것(MIT)을 고른다. 그 허가서 글이 꾸러미에 없고 다른
@@ -311,7 +311,7 @@ function licenseTable(results) {
 }
 
 /**
- * 알림 파일 전체 글. input = { fonts:{readme, files:[{name,text}]}, whisper:{text}, model:{text}, rust:{…resolveAll 결과}, npm:{…} }
+ * 알림 파일 전체 글. input = { fonts:{readme, files:[{name,text}]}, whisper:{text}, model:{text}, hanja:{text}, rust:{…resolveAll 결과}, npm:{…} }
  */
 export function renderNotices(input) {
   const out = [];
@@ -332,7 +332,8 @@ export function renderNotices(input) {
   out.push('  2. 음성 인식(whisper.cpp·ggml)과 음성 모델');
   out.push(`  3. Rust 꾸러미 ${input.rust.results.length}개`);
   out.push(`  4. 화면(npm) 꾸러미 ${input.npm.results.length}개`);
-  if (input.rust.gaps.length + input.npm.gaps.length > 0) out.push('  5. 허가서 원문이 꾸러미에 들어 있지 않은 꾸러미');
+  out.push('  5. 한자 낱말표');
+  if (input.rust.gaps.length + input.npm.gaps.length > 0) out.push('  6. 허가서 원문이 꾸러미에 들어 있지 않은 꾸러미');
   out.push('');
   out.push('고를 수 있는 허가(예: MIT 또는 Apache-2.0)는 MIT를 택했고, 그 글이 꾸러미에 없을 때만 다음 것을 택했습니다.');
   out.push('');
@@ -398,11 +399,20 @@ export function renderNotices(input) {
   out.push('');
   out.push('');
 
-  // 5. 원문 없음
+  // 5. 한자
+  out.push(RULE);
+  out.push('5. 한자 낱말표');
+  out.push(RULE);
+  out.push('');
+  out.push(normText(input.hanja.text).trimEnd());
+  out.push('');
+  out.push('');
+
+  // 6. 원문 없음
   const gaps = [...input.rust.gaps, ...input.npm.gaps];
   if (gaps.length > 0) {
     out.push(RULE);
-    out.push('5. 허가서 원문이 꾸러미에 들어 있지 않은 꾸러미');
+    out.push('6. 허가서 원문이 꾸러미에 들어 있지 않은 꾸러미');
     out.push(RULE);
     out.push('');
     out.push('아래 꾸러미는 허가 표기(SPDX)만 있고, 꾸러미와 원 저장소 어디에도 보유자 줄이 든 허가서 원문이 없습니다. 표기와 저장소 주소를 알립니다.');
@@ -552,7 +562,8 @@ function staticSections() {
     ].join('\n'),
   };
   const modelExtra = readFileSafe(path.join(ROOT, 'scripts/notices-extra/whisper-model.txt'));
-  return { fonts, whisper, model: { text: modelExtra } };
+  const hanja = readFileSafe(path.join(ROOT, 'scripts/notices-extra/hanja.txt'));
+  return { fonts, whisper, model: { text: modelExtra }, hanja: { text: hanja } };
 }
 
 function rustPackagesDirOf(name) {
@@ -653,7 +664,7 @@ function selfTest() {
       const unl = { name: 'unl', version: '2.0.0', license: 'Unlicense', repository: '', files: [{ name: 'UNLICENSE', text: UNLICENSE_TEXT }] };
       return resolveAll([mit('a'), mit('b'), unl]);
     };
-    const stat = { fonts: { readme: 'R\n', files: [{ name: 'X/OFL.txt', text: 'O\n' }] }, whisper: { text: 'W\n' }, model: { text: 'M\n' } };
+    const stat = { fonts: { readme: 'R\n', files: [{ name: 'X/OFL.txt', text: 'O\n' }] }, whisper: { text: 'W\n' }, model: { text: 'M\n' }, hanja: { text: 'H\n' } };
     const t1 = renderNotices({ ...stat, rust: mk(), npm: resolveAll([]) });
     const t2 = renderNotices({ ...stat, rust: mk(), npm: resolveAll([]) });
     assert.equal(t1, t2);

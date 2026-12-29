@@ -69,6 +69,7 @@
   import { pictureGate, type HeldCaret, type PictureSource } from '../picture/pictureRoutes';
   import { insertLate } from '../picture/lateInsert';
   import { isPictureCandidate } from '../picture/bytes';
+  import { HANJA_TEXT } from '../hanja/hanjaText';
   import { BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
@@ -658,6 +659,15 @@
     surface?.commitComposition(true);
     dropPicks();
     return (await editor?.pageBreak()) ?? false;
+  }
+
+  /** 한자로 바꿀 글(막대 `/한자`, F9). 바꿀 수 없으면 그 까닭. 초점은 있던 곳에 둔다. */
+  export async function hanjaSpot(): Promise<Exclude<Awaited<ReturnType<EditorSession['wordSpot']>>, 'many' | null> | string> {
+    if (mode === 'grid') return HANJA_TEXT.grid;
+    commitHere();
+    if (pickedCells() || pictures?.selected) return HANJA_TEXT.pick;
+    const r = (await editor?.wordSpot()) ?? null;
+    return r === 'many' ? HANJA_TEXT.many : (r ?? HANJA_TEXT.noWord);
   }
 
   /** 새 글상자의 크기: 60mm × 25mm. */
@@ -1809,6 +1819,7 @@
         }}
         ontablelate={() => say(TABLE_TEXT.late)}
         onslotkey={slots?.isForm(tab.docId) ? (back, miss) => editor && void jobs.track(slots.step(tab.docId, editor, back, miss)) : null}
+        onhanja={() => onopenbar?.('/한자 ')}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
         aside={onpaperkey}

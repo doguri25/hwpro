@@ -224,7 +224,8 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect.poll(() => flat(page)).toContain('Q안내');
     await shot(page, `box-make-${ext}-${theme}`);
     const made = (await boxesOf(request))[0];
-    expect([Math.round(made.width), Math.round(made.height), made.placement]).toEqual([227, 94, 'inline']);
+    // 60mm × 25mm(94.5px). 형식마다 반올림이 다르다.
+    expect([Math.abs(made.width - 227) < 1, Math.abs(made.height - 94.5) < 1, made.placement]).toEqual([true, true, 'inline']);
 
     // 손잡이로 키워도 커서는 상자 안이라 이어 친다.
     const grip = (await frame(page).locator('[data-handle="se"]').boundingBox())!;

@@ -574,6 +574,21 @@ export class EditorSession {
     return { place, quote, revision };
   }
 
+  /**
+   * 한자로 바꿀 글: 고른 글, 없으면 커서가 닿은 낱말. `caret`은 낱말 안의 커서(글자 순번)이고 고른 글이면 null이다. 여러 문단을 골랐으면 `many`,
+   * 낱말이 없으면 null.
+   */
+  async wordSpot(): Promise<{ start: TextPos; end: TextPos; text: string; caret: number | null; revision: number } | 'many' | null> {
+    await this.idle();
+    const sel = this.disposed ? null : this.selRange();
+    const [revision, here] = [this.revision, this.here()];
+    if (sel && (sel.from.para !== sel.to.para || JSON.stringify(sel.from.cell) !== JSON.stringify(sel.to.cell))) return 'many';
+    const range = sel ? { start: sel.from, end: sel.to } : this.disposed || this.unplaced ? null : await wordAt(this.backend, this.docId, here, this.hereAfter()).catch(() => null);
+    if (!range) return null;
+    const text = await this.backend.docText(this.docId, range.start, range.end).catch(() => '');
+    return text === '' || this.disposed ? null : { ...range, text, caret: sel ? null : here.offset - range.start.offset, revision };
+  }
+
   /** 고른 글을 뒤의 고침에 맞춰 지킨다. 시작 바로 앞에 친 글도 따라가게 `FindMark`로 지킨다. */
   private memoPlace(start: TextPos, end: TextPos): MemoPlace {
     const first = new FindMark(start, (p) => this.follow(p));

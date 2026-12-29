@@ -2,6 +2,7 @@
 // 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/업데이트`·`/ai`)과 표기 검사(`/검사`, K1)는 P0이
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+import { HANJA_TEXT } from '../hanja/hanjaText';
 import { BOX_MAKE_TEXT } from '../picture/pictureText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
@@ -43,7 +44,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'form' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'theme' | 'effects' | 'symbol' | 'recent' | 'ai';
+export type FeatureKind = 'form' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -89,6 +90,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   효과: 'effects',
   기호: 'symbol',
   특수문자: 'symbol',
+  한자: 'hanja',
   최근: 'recent',
   ai: 'ai',
 };
@@ -322,6 +324,12 @@ export function slotItem(left: number): CommandItem {
 /** 명령 목록의 기호 줄(`/기호`·`/특수문자`). 고르면 기호 목록이 뜬다. 보기만 문서면 부르는 쪽이 끈다. */
 export function symbolItem(opts: { disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'symbol', name: '기호', alias: '특수문자', hint: '○ ※ → ① ㎡ 따위 넣기' };
+  return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 명령 목록의 한자 줄(`/한자`). 고르면 한자 목록이 뜬다. */
+export function hanjaItem(opts: { disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'hanja', name: HANJA_TEXT.commandName, hint: HANJA_TEXT.commandHint, keys: HANJA_TEXT.keys };
   return opts.disabled ? { ...row, disabled: true } : row;
 }
 

@@ -29,6 +29,7 @@
     isMac,
     focused = $bindable(false),
     pictures = null,
+    onhanja,
     ontool,
     onpictures,
     dragging = $bindable(false),
@@ -61,6 +62,8 @@
     focused?: boolean;
     /** 그림 고르기(편집 가능한 문서). 있으면 누른 점이 그림이면 고르고, 골라졌을 때 Delete·Esc·Tab을 받는다. */
     pictures?: PictureSession | null;
+    /** F9나 한자 글쇠: 막대에 한자 목록을 연다. */
+    onhanja?: () => void;
     /** 그림이 골라졌을 때 Tab: 맥락 도구로 초점을 옮긴다. */
     ontool?: () => void;
     /** 글 없이 그림 파일만 붙여 넣었을 때. 커서 자리에 넣는 것은 부르는 쪽이 한다. */
@@ -554,6 +557,12 @@
       e.preventDefault();
       e.stopPropagation();
       return pasteRich();
+    }
+    // 한자 바꾸기: 한글의 F9와 자판의 한자 글쇠. 입력기가 제 한자 목록을 띄우는 조합 중에는 넘긴다.
+    if (!inIme(e) && onhanja && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === 'F9' || e.key === 'HanjaMode')) {
+      e.preventDefault();
+      e.stopPropagation();
+      return void onhanja();
     }
     if (pictureKey(e)) return;
     if (slotKey(e)) return;

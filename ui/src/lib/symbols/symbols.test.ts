@@ -9,7 +9,7 @@ const chars = (q: string) => findSymbols(q).map((s) => s.ch);
 describe('기호', () => {
   test('공문에 쓰는 기호가 모두 있고 겹치지 않는다', () => {
     const all = SYMBOLS.map((s) => s.ch);
-    for (const c of '○●□■◇◆△▲▷▶※☆★→←↑↓↔·…「」『』【】〈〉《》①⑳㉠㉭㎡㎥㎞㎝㎜㎏℃%‰×÷±≤≥≠≒∴§¶†₩€¥☎☞✓') expect(all, c).toContain(c);
+    for (const c of '○●□■◇◆△▲▷▶※☆★→←↑↓↔·…「」『』【】〈〉《》①⑳㉠㉭㎡㎥㎞㎝㎜㎏℃%‰×÷±≤≥≠≒∴§¶†₩€¥☎☞✓ㆍ〔〕ⅠⅩⅰ⑴⒂㉮㉻㈎㈜№½²³√∞㎖㎎ℓ㏊☑☐✔♡') expect(all, c).toContain(c);
     expect(new Set(all).size).toBe(all.length);
   });
 
@@ -18,6 +18,10 @@ describe('기호', () => {
     expect(chars('화살표')).toEqual(expect.arrayContaining(['→', '←', '↑', '↓', '↔']));
     expect(chars('검은 네모')).toEqual(['■']);
     expect(chars('※')).toEqual(['※']);
+    expect(chars('가운뎃점')).toEqual(['ㆍ', '·']);
+    expect(chars('로마 숫자 4')).toEqual(['Ⅳ', 'ⅳ']);
+    expect(chars('체크')).toEqual(expect.arrayContaining(['✓', '✔', '☑', '☐']));
+    expect(chars('주식회사')).toEqual(['㈜']);
     expect(chars('없는말')).toEqual([]);
     expect(chars('')).toHaveLength(SYMBOLS.length);
   });

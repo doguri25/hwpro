@@ -8,13 +8,15 @@
   import { CloseGuard } from './lib/docs/closeGuard.svelte';
   import { PageWatch } from './lib/docs/pageWatch';
   import { firstPage } from './lib/chrome/firstPage';
+  import { hanjaRows, loadHanja, pickWord, rememberForm, type HanjaPick } from './lib/hanja/hanja';
+  import { HANJA_TEXT } from './lib/hanja/hanjaText';
   import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { COPY_TEXT } from './lib/chrome/copyText';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, briefItem, formItem, memoItem, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, textBoxItem, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, briefItem, formItem, memoItem, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, textBoxItem, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, hanjaItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiPreview, type PreviewAsk } from './lib/ai/aiPreview.svelte';
@@ -285,6 +287,8 @@
     // `/기호`·`/특수문자`는 목록이 통째로 기호표다.
     const asked = parseCommand(raw);
     if (asked.kind === 'symbol') return symbolItems(asked.arg, { disabled: !canEdit });
+    // `/한자`는 목록이 통째로 바꿀 한자다.
+    if (asked.kind === 'hanja') return canEdit && hanja?.docId === t.docId && hanja.pick ? hanjaRows(hanja.pick, asked.arg).map((r) => r.item) : [];
     // 머리말·꼬리말·각주·미주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
     const editable = canEdit && !editorNow()?.zoneKind;
     const noFont = fmt?.catalog?.fontAddable === false;
@@ -307,7 +311,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -320,6 +324,59 @@
     const ed = editorNow();
     if ((ed?.zoneKind === 'footnote' || ed?.zoneKind === 'endnote') && detectMode(tab?.view.bar ?? '') === 'command') untrack(() => void ed!.askNoteShut());
   });
+
+  // ---- 한자 바꾸기 ----
+  /** 막대가 `/한자`인 동안: 바꿀 낱말과 한자들. `why`는 바꿀 것이 없는 까닭. */
+  let hanja = $state.raw<{ docId: string; pick: HanjaPick | null; why: string; at: { start: TextPos; end: TextPos; revision: number } | null } | null>(null);
+  $effect(() => {
+    const t = tab;
+    const on = !!t && detectMode(t.view.bar) === 'command' && parseCommand(t.view.bar).kind === 'hanja' && t.status.state === 'ready' && t.status.editable.editable;
+    untrack(() => {
+      if (!on) hanja = null;
+      else if (hanja?.docId !== t.docId) void findHanja(t.docId);
+    });
+  });
+  async function findHanja(docId: string): Promise<void> {
+    const asked = (hanja = { docId, pick: null, why: HANJA_TEXT.finding, at: null });
+    const tell = (why: string) => {
+      if (hanja === asked) hanja = { ...asked, why };
+    };
+    try {
+      const [spot, table] = await Promise.all([docView?.hanjaSpot() ?? HANJA_TEXT.noWord, loadHanja()]);
+      if (hanja !== asked) return;
+      if (typeof spot === 'string') return tell(spot);
+      const pick = pickWord(table, spot.text, spot.caret);
+      if (!pick) return tell(HANJA_TEXT.none(spot.text.length > 12 ? `${spot.text.slice(0, 12)}…` : spot.text));
+      const from = spot.start.offset;
+      const at = { start: { ...spot.start, offset: from + pick.from }, end: { ...spot.start, offset: from + pick.to }, revision: spot.revision };
+      hanja = { docId, pick, why: '', at };
+      // 무엇이 바뀔지 종이에서 보이게 고른다.
+      if (spot.caret !== null) void editorNow()?.pick(at.start, at.end);
+      await tick();
+      if (tab?.docId === docId && bar) bar.openList(tab.view.bar);
+    } catch {
+      tell(HANJA_TEXT.failed);
+    }
+  }
+  /** `/한자`에서 누른 Enter에 목록이 없는 까닭. */
+  function hanjaWhy(): string {
+    const arg = parseCommand(tab?.view.bar ?? '');
+    if (!hanja?.pick) return hanja?.why ?? HANJA_TEXT.noWord;
+    return arg.kind === 'hanja' && hanjaRows(hanja.pick, arg.arg).length === 0 ? HANJA_TEXT.noMatch(arg.arg) : HANJA_TEXT.choose;
+  }
+  async function putHanja(t: NonNullable<typeof tab>, id: string): Promise<void> {
+    const [h, ed, asked] = [hanja, editorNow(), parseCommand(t.view.bar)];
+    if (!h?.pick || !h.at || !ed || asked.kind !== 'hanja') return;
+    const row = hanjaRows(h.pick, asked.arg).find((r) => r.item.id === id);
+    if (!row) return;
+    if (ed.revision !== h.at.revision) {
+      say(HANJA_TEXT.changed, 5000);
+      return leaveBar(t);
+    }
+    if (row.form) rememberForm(row.form);
+    leaveBar(t);
+    await ed.applyBatch([{ kind: 'ReplaceRange', start: h.at.start, end: h.at.end, text: row.text, expect: h.pick.word }]);
+  }
 
   const glyphs = $derived.by<Glyph[]>(() => {
     if (!tab) return [{ text: '빛글', size: 430, left: -32, top: 575, vertical: true, lineHeight: 270 }];
@@ -1352,6 +1409,7 @@
     }
     // Esc로 닫은 기호 목록은 Enter로 다시 연다.
     if (parsed.kind === 'symbol' && t && editorNow() && findSymbols(parsed.arg).length > 0) return bar?.openList(t.view.bar);
+    if (parsed.kind === 'hanja' && hanja?.pick && hanjaRows(hanja.pick, parsed.arg).length > 0) return bar?.openList(t?.view.bar);
     if (parsed.kind === 'painter') {
       if (t && (await runPainter(parsed.act))) leaveBar(t);
       return;
@@ -1426,6 +1484,12 @@
       await tick();
       return bar?.focus();
     }
+    if (item.id === 'hanja') {
+      t.view.bar = '/한자 ';
+      await tick();
+      return bar?.focus();
+    }
+    if (item.id.startsWith('hanja:')) return void putHanja(t, item.id);
     const sym = symbolOfId(item.id);
     if (sym !== null) return insertSymbol(t, sym);
     if (item.id === 'aiOff' || item.id === 'aiOn' || (Object.values(FEATURE_NAMES) as string[]).includes(item.id)) return void runCommand(item.name);
@@ -1944,6 +2008,7 @@
       memo,
       brief,
       form,
+      hanjaWhy,
       slot: toSlot,
       review: startReview,
       ai,

@@ -2,6 +2,7 @@
 // 기능 글쇠(Mod+Shift+E·Mod+P·Mod+Alt+R)가 모두 `runFeature`로 온다. App은 이 함수만 부른다.
 // 기능 과제는 아래 `switch`의 자기 갈래 하나만 채운다(인자 풀기도 거기서). 카드는 `FeatureLayer.svelte`에 얹고,
 // 여는 함수를 `FeatureLayerApi`에 더한다.
+import { HANJA_TEXT } from '../hanja/hanjaText';
 import { tick } from 'svelte';
 import type { KeyAction } from '../keys';
 import type { AppBackend, RecInfo, RecItem } from '../backend';
@@ -133,6 +134,8 @@ export interface FeatureCtx {
   ai?: { cancel(docId: DocId): boolean };
   /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
   memo?: MemoControl;
+  /** `/한자`에서 누른 Enter에 목록이 없는 까닭. */
+  hanjaWhy?: () => string;
   /** 양식 채우기 세션. 없으면 `/채우기`는 마치지 못한다. */
   form?: FormControl;
   /** 기한 목록 세션. 없으면 `/공문`은 마치지 못한다. */
@@ -250,6 +253,14 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       if (!editable) ctx.say(reason ? NOT_EDITABLE_TEXT[reason] : '이 문서는 보기만 됩니다.', 5000);
       else if (findSymbols(cmd.arg).length === 0) ctx.say(`'${cmd.arg}'에 맞는 기호가 없습니다.`);
       else ctx.say('목록에서 ↑↓로 골라 Enter를 눌러 주세요.');
+      return false;
+    }
+    case 'hanja': {
+      // 기호와 같다: 고르기는 막대 목록이 하고, 여기 오는 것은 목록이 없을 때의 Enter다. 까닭은 App이 알린다.
+      const t = ctx.tab;
+      if (!t || t.status.state !== 'ready') return false;
+      const { editable, reason } = t.status.editable;
+      ctx.say(editable ? (ctx.hanjaWhy?.() ?? HANJA_TEXT.choose) : reason ? NOT_EDITABLE_TEXT[reason] : '이 문서는 보기만 됩니다.', 5000);
       return false;
     }
     case 'theme':

@@ -46,6 +46,8 @@ for (const ext of ['hwp', 'hwpx']) {
     await expect(card(page)).toContainText('이 곳은 넘겼습니다.');
     await read(page);
     await page.keyboard.press('Enter');
+    // 카드 안에도 같은 모양의 알림 줄이 있다.
+    await expect(card(page)).toHaveCount(0);
     await expect(notice(page)).toHaveText('2곳 가운데 1곳을 고쳤습니다. Ctrl+Z로 되돌릴 수 있습니다.');
     await expect.poll(async () => (await inspectFile(request, path)).paragraphs[0]).toBe('며칠 뒤에 오면 되요. 첫 문단 글');
   });
