@@ -16,29 +16,30 @@ export interface DocCaps {
   addMemo: boolean;
   /** 받은 양식에 채울 곳(누름틀)이 있을 수 있나(Tab, `/채울곳`). */
   slots: boolean;
-  /** 표의 짜임과 모양(줄·칸 더하기와 빼기, 너비, 배경, 테두리)을 고치나. 칸 안의 글은 이것과 상관없다. */
+  /** 표의 줄과 칸을 더하고 빼나. 칸 안의 글은 이것과 상관없다. */
   tables: boolean;
-  /** 지난 모습(`/기록`)과 받은 원본으로 되돌리기가 되나. */
-  history: boolean;
+  /** 새 표를 만들고 표를 지우나. */
+  tableMake: boolean;
+  /** 표의 모양(합치기, 너비, 배경, 테두리, 놓는 자리)도 고치나. */
+  tableLooks: boolean;
+  /** 표의 세로줄마다 가로 맞춤 하나를 정하나(마크다운의 정렬 줄). */
+  columnAlign: boolean;
   /** 모양이 안 될 때 알리는 한 줄. 되는 형식은 빈 글. */
   note: string;
-  /** 지난 모습이 안 될 때 알리는 한 줄. 되는 형식은 빈 글. */
-  historyNote: string;
 }
 
 export const MD_FORMAT_NOTE = '마크다운으로 적을 수 없는 서식입니다.';
 export const ODT_FORMAT_NOTE = 'ODT에서는 아직 서식을 바꿀 수 없습니다.';
-export const NO_HISTORY_NOTE = '이 형식은 지난 모습을 남기지 않습니다.';
 
-const ALL: DocCaps = { format: true, marks: false, blocks: false, breaks: true, memos: true, addMemo: true, slots: true, tables: true, history: true, note: '', historyNote: '' };
+const ALL: DocCaps = { format: true, marks: false, blocks: false, breaks: true, memos: true, addMemo: true, slots: true, tables: true, tableMake: true, tableLooks: true, columnAlign: false, note: '' };
 
 /** 형식(`DocSummary.format`)별로 되는 일. 모르는 형식·null은 한글 문서와 같다(모두 됨). */
 export function docCaps(format: string | null | undefined): DocCaps {
   switch (format) {
     case 'md':
-      return { format: false, marks: true, blocks: true, breaks: false, memos: false, addMemo: false, slots: false, tables: false, history: false, note: MD_FORMAT_NOTE, historyNote: NO_HISTORY_NOTE };
+      return { format: false, marks: true, blocks: true, breaks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: true, note: MD_FORMAT_NOTE };
     case 'odt':
-      return { format: false, marks: false, blocks: false, breaks: false, memos: false, addMemo: false, slots: false, tables: false, history: false, note: ODT_FORMAT_NOTE, historyNote: NO_HISTORY_NOTE };
+      return { format: false, marks: false, blocks: false, breaks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: false, tableLooks: false, columnAlign: false, note: ODT_FORMAT_NOTE };
     default:
       return ALL;
   }

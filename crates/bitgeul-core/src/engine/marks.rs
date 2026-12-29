@@ -17,6 +17,7 @@ use rhwp::DocumentCore;
 use serde_json::json;
 
 use super::build::{self, ParaKind};
+use super::cell;
 use super::error::EngineError;
 use super::DocEngine;
 use crate::markdown::inline::typed_between;
@@ -66,7 +67,7 @@ pub(super) fn mark_by_id(core: &DocumentCore, id: u32) -> Mark {
 }
 
 /// 표시 `m`을 단 글자 모양의 id. 문서의 모양 표에 없으면 바탕 모양에서 만들어 넣는다. 지은 문서가 아니면 None.
-fn shape_id(core: &mut DocumentCore, base: ParaKind, m: Mark) -> Option<u32> {
+pub(super) fn shape_id(core: &mut DocumentCore, base: ParaKind, m: Mark) -> Option<u32> {
     let base = if matches!(base, ParaKind::Heading(_)) { base } else { ParaKind::Body };
     let (_, plain) = build::ids_of(core, base)?;
     if m == Mark::default() {
@@ -110,7 +111,7 @@ fn ids(p: &Paragraph) -> impl Iterator<Item = u32> + '_ {
 }
 
 /// 문단의 글과 표시.
-fn rich_of(core: &DocumentCore, p: &Paragraph) -> Rich {
+pub(super) fn rich_of(core: &DocumentCore, p: &Paragraph) -> Rich {
     let mut last = None;
     let marks = ids(p).map(|id| match last {
         Some((i, m)) if i == id => m,
@@ -123,9 +124,17 @@ fn rich_of(core: &DocumentCore, p: &Paragraph) -> Rich {
     p.text.chars().zip(marks).collect()
 }
 
-/// 구역 0의 최상위 문단.
-fn para(core: &DocumentCore, at: usize) -> Option<&Paragraph> {
-    core.document().sections.first()?.paragraphs.get(at)
+/// 구역 0의 문단(최상위나 표 칸).
+fn para<'a>(core: &'a DocumentCore, at: &TextPos) -> Option<&'a Paragraph> {
+    if at.cell.is_empty() {
+        return core.document().sections.first()?.paragraphs.get(at.para as usize);
+    }
+    cell::cell_paragraph(core, at).ok()
+}
+
+/// 구역 0의 최상위 문단 자리.
+fn top(at: usize) -> TextPos {
+    TextPos { section: 0, para: at as u32, offset: 0, cell: Vec::new() }
 }
 
 /// 문단의 바탕 글자 모양(제목이거나 본문).
@@ -141,7 +150,7 @@ fn none() -> EngineError {
 }
 
 /// 글자 `from`부터의 글에 표시 구간을 입힌다.
-fn put_runs(core: &mut DocumentCore, at: usize, from: u32, base: ParaKind, runs: &[(u32, Mark)]) -> Result<(), EngineError> {
+fn put_runs(core: &mut DocumentCore, at: &TextPos, from: u32, base: ParaKind, runs: &[(u32, Mark)]) -> Result<(), EngineError> {
     let mut json = Vec::with_capacity(runs.len());
     let mut end = from;
     for (n, m) in runs {
@@ -150,18 +159,23 @@ fn put_runs(core: &mut DocumentCore, at: usize, from: u32, base: ParaKind, runs:
         end += n;
     }
     let json = serde_json::Value::Array(json).to_string();
-    let set = core.set_char_shape_runs_native(0, at, from as usize, end as usize, &json);
+    let (para, from, end) = (at.para as usize, from as usize, end as usize);
+    let set = if at.cell.is_empty() {
+        core.set_char_shape_runs_native(0, para, from, end, &json)
+    } else {
+        core.set_char_shape_runs_in_cell_by_path_native(0, para, &cell::path_of(at), from, end, &json)
+    };
     set.map(drop).map_err(|e| EngineError::edit_failed(format!("표시 입히기: {e}")))
 }
 
 /// 지을 때: 글을 넣은 문단에 표시 구간을 입힌다.
 pub(super) fn build_runs(core: &mut DocumentCore, at: usize, kind: ParaKind, runs: &[(u32, Mark)]) -> Result<(), EngineError> {
-    put_runs(core, at, 0, kind, runs)
+    put_runs(core, &top(at), 0, kind, runs)
 }
 
 /// 이 자리에 칠 글의 표시(`Rich::typed_mark`와 같은 규칙). 빈 문단은 그 문단의 모양을 잇는다(코드와 링크는 빼고).
 pub(super) fn typed_at(core: &DocumentCore, pos: &TextPos) -> Mark {
-    let Some(p) = para(core, pos.para as usize) else { return Mark::default() };
+    let Some(p) = para(core, pos) else { return Mark::default() };
     if p.char_offsets.is_empty() {
         return empty_mark(core, p);
     }
@@ -176,13 +190,12 @@ fn empty_mark(core: &DocumentCore, p: &Paragraph) -> Mark {
 
 /// 방금 넣은 글 `n`글자의 표시를 `m`으로 맞춘다. rhwp는 늘 앞 글자의 모양을 잇는다.
 pub(super) fn settle(core: &mut DocumentCore, pos: &TextPos, n: u32, m: Mark) -> Result<(), EngineError> {
-    let at = pos.para as usize;
-    let Some(p) = para(core, at) else { return Ok(()) };
+    let Some(p) = para(core, pos) else { return Ok(()) };
     if ids(p).skip(pos.offset as usize).take(n as usize).all(|id| mark_by_id(core, id) == m) {
         return Ok(());
     }
     let base = base_of(core, p);
-    put_runs(core, at, pos.offset, base, &[(n, m)])
+    put_runs(core, pos, pos.offset, base, &[(n, m)])
 }
 
 /// 마크다운이 받는 글자 값(굵게·기울임·취소선·코드)만 있는가.
@@ -203,7 +216,7 @@ pub(crate) fn apply_props(m: Mark, p: &CharProps, heading: bool) -> Mark {
 
 /// `FormatChars` 하나가 문단 하나에 할 일. 달라지는 것이 없으면 None.
 pub(super) fn plan(core: &DocumentCore, pos: &TextPos, span: (u32, u32), props: &CharProps) -> Option<Rich> {
-    let p = para(core, pos.para as usize)?;
+    let p = para(core, pos)?;
     let heading = matches!(base_of(core, p), ParaKind::Heading(_));
     let old = rich_of(core, p);
     let mut new = old.clone();
@@ -213,9 +226,8 @@ pub(super) fn plan(core: &DocumentCore, pos: &TextPos, span: (u32, u32), props: 
 
 /// `plan`이 정한 표시를 문단 전체에 입힌다.
 pub(super) fn put(core: &mut DocumentCore, pos: &TextPos, new: &Rich) -> Result<(), EngineError> {
-    let at = pos.para as usize;
-    let base = para(core, at).map(|p| base_of(core, p)).ok_or_else(EngineError::bad_position)?;
-    put_runs(core, at, 0, base, new.runs())
+    let base = para(core, pos).map(|p| base_of(core, p)).ok_or_else(EngineError::bad_position)?;
+    put_runs(core, pos, 0, base, new.runs())
 }
 
 /// 문단의 종류를 바꿀 때: 글자마다 표시는 두고 바탕만 바꾼다(모형만. 줄을 다시 재는 것은 부르는 쪽). 빈 문단에는 표시를
@@ -245,15 +257,20 @@ pub(super) fn rebase(core: &mut DocumentCore, section: usize, at: usize, kind: P
 }
 
 impl DocEngine {
-    /// 본문 글자 하나의 표시. 그 자리에 글자가 없으면 None.
+    /// 본문이나 표 칸의 글자 하나의 표시. 그 자리에 글자가 없으면 None.
     pub(crate) fn mark_of_char(&self, at: &TextPos) -> Option<Mark> {
-        let p = self.core.document().sections.get(at.section as usize)?.paragraphs.get(at.para as usize)?;
-        ids(p).nth(at.offset as usize).filter(|_| at.cell.is_empty()).map(|id| mark_by_id(&self.core, id))
+        let p = para(&self.core, at).filter(|_| at.section == 0 && at.cell.len() < 2)?;
+        ids(p).nth(at.offset as usize).map(|id| mark_by_id(&self.core, id))
     }
 
     /// 구역 0의 최상위 문단 하나의 글과 표시. 조합 중인 임시 글도 든다.
     pub fn para_rich(&self, at: u32) -> Option<Rich> {
-        para(&self.core, at as usize).map(|p| rich_of(&self.core, p))
+        self.rich_at(&top(at as usize))
+    }
+
+    /// 구역 0의 문단 하나(최상위나 표 칸)의 글과 표시.
+    pub(crate) fn rich_at(&self, at: &TextPos) -> Option<Rich> {
+        para(&self.core, at).map(|p| rich_of(&self.core, p))
     }
 
     /// 구역 0의 최상위 문단마다 글과 표시.
@@ -263,8 +280,8 @@ impl DocEngine {
     }
 
     /// 빈 문단에 칠 글의 표시.
-    pub(crate) fn empty_mark(&self, at: u32) -> Mark {
-        para(&self.core, at as usize).filter(|p| p.char_offsets.is_empty()).map_or_else(Mark::default, |p| empty_mark(&self.core, p))
+    pub(crate) fn empty_mark(&self, at: &TextPos) -> Mark {
+        para(&self.core, at).filter(|p| p.char_offsets.is_empty()).map_or_else(Mark::default, |p| empty_mark(&self.core, p))
     }
 }
 

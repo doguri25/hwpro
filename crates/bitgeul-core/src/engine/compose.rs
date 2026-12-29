@@ -73,15 +73,15 @@ fn put(core: &mut DocumentCore, journal: &EditJournal, at: &TextPos, after: Opti
         return zone_edit::insert_along(core, at, text, seam);
     }
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
+    let mark = journal.marked().then(|| marks::typed_at(core, at));
     if at.cell.is_empty() {
-        let mark = journal.marked().then(|| marks::typed_at(core, at));
         slot::typed(core, at, text, seam, |core| core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기")))?;
-        mark.map_or(Ok(()), |m| marks::settle(core, at, text.chars().count() as u32, m))
     } else {
         slot::typed(core, at, text, seam, |core| {
             core.insert_text_in_cell_by_path(s, p, &cell_path(at), o, text).map(drop).map_err(rhwp_err("조합 칸 넣기"))
-        })
+        })?;
     }
+    mark.map_or(Ok(()), |m| marks::settle(core, at, text.chars().count() as u32, m))
 }
 
 /// 임시 글을 지운다(같은 문단 안). 글만 지운다: 같은 자리의 표·그림·구역 정의는 남는다.

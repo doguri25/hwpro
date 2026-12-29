@@ -330,7 +330,7 @@ fn locked_cells_say_so() {
     d.refused(vec![delete(body_at(0, 0), at(1, 4, 1, 1))], ErrorCode::BadPosition);
     d.refused(vec![delete(body_at(0, 0), body_at(2, 0))], ErrorCode::PartLocked);
     // 표의 짜임과 모양은 그대로 거절한다.
-    d.refused(vec![EditCmd::TableInsertRow { table: TableRef { section: 0, para: 1, cell: vec![], control: 0 }, row: 0, below: true }], ErrorCode::OdtEditUnsupported);
+    d.refused(vec![EditCmd::TableDelete { table: TableRef { section: 0, para: 1, cell: vec![], control: 0 } }], ErrorCode::OdtEditUnsupported);
     let props = CharProps { bold: Some(true), ..Default::default() };
     d.refused(vec![EditCmd::FormatChars { start: at(1, 4, 1, 0), end: at(1, 4, 1, 1), props }], ErrorCode::OdtEditUnsupported);
     d.undone(1);
@@ -558,4 +558,183 @@ fn many_cells_open_and_save() {
     d.ok(vec![insert(at(1, 599, 0, 1), "끝")]);
     let k = body.rfind("다</text:p>").unwrap() + "다".len();
     assert_eq!(d.saved(), format!("{}끝{}", &body[..k], &body[k..]));
+}
+
+// ───────────────────────── 줄과 칸 ─────────────────────────
+
+fn grid_table(para: u32) -> TableRef {
+    TableRef { section: 0, para, cell: vec![], control: if para == 0 { 2 } else { 0 } }
+}
+
+fn row_at(para: u32, row: u16, below: bool) -> EditCmd {
+    EditCmd::TableInsertRow { table: grid_table(para), row, below }
+}
+
+fn col_at(para: u32, col: u16, right: bool) -> EditCmd {
+    EditCmd::TableInsertCol { table: grid_table(para), col, right }
+}
+
+fn drop_rows(para: u32, top: u16, bottom: u16) -> EditCmd {
+    EditCmd::TableDeleteRows { table: grid_table(para), top, bottom }
+}
+
+fn drop_cols(para: u32, left: u16, right: u16) -> EditCmd {
+    EditCmd::TableDeleteCols { table: grid_table(para), left, right }
+}
+
+/// 넣은 줄만 생기고 다른 줄은 바이트까지 그대로다. 새 칸은 위 칸의 모양을 잇고, 고친 칸은 제 줄을 따라간다.
+#[test]
+fn a_new_row_is_the_only_change() {
+    let e = env();
+    let d = e.open("줄.odt", &form());
+    d.ok(vec![row_at(1, 0, true)]);
+    let new = "<table:table-row><table:table-cell><text:p text:style-name=\"P1\"></text:p></table:table-cell><table:table-cell><text:p text:style-name=\"P1\"></text:p></table:table-cell></table:table-row>";
+    let first = format!("{}</table:table-row>", cell(" office:value-type=\"string\"", &p("홍길동")));
+    assert_eq!(d.saved(), d.body.replacen(&first, &format!("{first}{new}"), 1));
+    d.ok(vec![insert(at(1, 2, 0, 0), "새 이름")]);
+    d.ok(vec![insert(at(1, 4, 0, 2), " 끝")]);
+    d.ok(vec![enter(at(1, 2, 0, 1))]);
+    let saved = d.saved();
+    assert!(saved.contains(&format!("{}{}", p("새"), p(" 이름").replace("> 이름", "><text:s/>이름"))), "{saved}");
+    assert!(saved.contains(&p("날짜 끝")));
+    d.ok(vec![drop_rows(1, 0, 0)]);
+    let saved = d.saved();
+    assert!(!saved.contains("홍길동") && saved.contains("날짜 끝"), "{saved}");
+    d.undone(5);
+}
+
+#[test]
+fn columns_come_and_go() {
+    let e = env();
+    let body = p("앞") + "<table:table table:name=\"표\"><table:table-column table:style-name=\"A\" table:number-columns-repeated=\"2\"/><table:table-column table:style-name=\"C\"/><table:table-row>"
+        + &["가", "나", "다"].map(|t| cell(" table:style-name=\"X\"", &p(t))).concat()
+        + "</table:table-row><table:table-row>"
+        + &cell(" table:style-name=\"Y\" table:number-columns-spanned=\"2\"", &p("넓은 칸"))
+        + "<table:covered-table-cell/>"
+        + &cell("", &p("끝"))
+        + "</table:table-row></table:table>";
+    let d = e.open("칸.odt", &body);
+    d.ok(vec![col_at(1, 1, true)]);
+    let saved = d.saved();
+    assert!(saved.contains("<table:table-column table:style-name=\"A\" table:number-columns-repeated=\"3\"/><table:table-column table:style-name=\"C\"/>"), "{saved}");
+    assert!(saved.contains(&format!("{}{}", cell(" table:style-name=\"X\"", &p("나")), cell(" table:style-name=\"X\"", &p("")))), "{saved}");
+    d.undone(1);
+    d.ok(vec![drop_cols(1, 0, 0)]);
+    let saved = d.saved();
+    assert!(saved.contains("<table:table-column table:style-name=\"A\"/>") && !saved.contains("가") && saved.contains("넓은 칸"), "{saved}");
+    d.undone(1);
+    d.refused(vec![drop_cols(1, 0, 2)], ErrorCode::LastCol);
+}
+
+/// 제목 줄을 모두 지우면 그 묶음도 없어진다. 제목 줄 아래에 넣은 줄은 제목이 아니다. 되풀이되던 줄은 남은 만큼만 되풀이된다.
+#[test]
+fn groups_and_repeats() {
+    let e = env();
+    let row = |attrs: &str, t: &str| format!("<table:table-row{attrs}>{}</table:table-row>", cell("", &p(t)));
+    let body = p("앞")
+        + "<table:table table:name=\"표\"><table:table-column/><table:table-header-rows>"
+        + &row("", "제목")
+        + "</table:table-header-rows>"
+        + &row(" table:number-rows-repeated=\"3\"", "")
+        + &row("", "끝")
+        + "</table:table>";
+    let d = e.open("묶음.odt", &body);
+    d.ok(vec![row_at(1, 0, true)]);
+    let saved = d.saved();
+    assert!(saved.contains(&format!("</table:table-header-rows>{}", row("", ""))), "{saved}");
+    d.undone(1);
+    d.ok(vec![drop_rows(1, 0, 0)]);
+    assert_eq!(d.saved(), body.replace("<table:table-header-rows>", "").replace("</table:table-header-rows>", "").replace(&row("", "제목"), ""));
+    d.undone(1);
+    d.ok(vec![drop_rows(1, 2, 2)]);
+    assert_eq!(d.saved(), body.replace("repeated=\"3\"", "repeated=\"2\""));
+    // 되풀이되던 줄의 가운데에 넣는다.
+    d.undone(1);
+    d.ok(vec![row_at(1, 2, false)]);
+    d.ok(vec![insert(at(1, 2, 0, 0), "가운데")]);
+    let saved = d.saved();
+    assert!(saved.contains(&format!("{}{}{}", row("", ""), row("", "가운데"), row(" table:number-rows-repeated=\"2\"", ""))), "{saved}");
+}
+
+/// 셈식이 든 표의 짜임은 바꾸지 않는다. 표로 옮길 수 없는 표, 다른 표 명령도 받지 않는다.
+#[test]
+fn shapes_that_cannot_change() {
+    let e = env();
+    let sum = cell(" office:value-type=\"float\" office:value=\"3\" table:formula=\"ooow:sum &lt;A1:A2&gt;\"", &p("3"));
+    let d = e.open("셈.odt", &(p("앞") + &table(&[&cell("", &p("1")), &sum])));
+    d.refused(vec![row_at(1, 0, true)], ErrorCode::OdtEditUnsupported);
+    d.undone(0);
+    let d = e.open("양식.odt", &form());
+    d.refused(vec![EditCmd::TableDelete { table: grid_table(1) }], ErrorCode::OdtEditUnsupported);
+}
+
+/// 줄·칸 넣기와 빼기, 칸 글 고치기, 되돌리기를 섞어도 받은 고침은 저장되고 저장본의 글이 화면과 같다. 모두 되돌리면 받은 바이트다.
+#[test]
+fn random_shapes_always_save() {
+    let e = env();
+    let c = |attrs: &str, t: &str| cell(attrs, &p(t));
+    let covered = "<table:covered-table-cell/>";
+    let docs = [
+        form(),
+        p("앞") + &table(&[
+            &(c(" table:number-columns-spanned=\"2\" table:number-rows-spanned=\"2\"", "큰 칸") + covered + &c("", "가")),
+            &(covered.to_owned() + covered + &c(" table:number-rows-spanned=\"2\"", "긴 칸")),
+            &(c("", "나") + &c(" table:style-name=\"X\"", "") + covered),
+            &(c(" table:number-columns-repeated=\"2\"", "되풀이") + "<table:table-cell/>"),
+        ]) + &p("뒤"),
+        p("앞") + "<table:table table:name=\"표\"><table:table-columns><table:table-column table:number-columns-repeated=\"3\"/></table:table-columns><table:table-header-rows><table:table-row>"
+            + &["하나", "둘", "셋"].map(|t| c("", t)).concat()
+            + "</table:table-row></table:table-header-rows><table:table-rows><table:table-row table:number-rows-repeated=\"3\">"
+            + &c("", "") + &c(" table:number-columns-repeated=\"2\"", "")
+            + "</table:table-row></table:table-rows></table:table>",
+    ];
+    let (mut took, mut refused) = (0, 0);
+    let rounds: u64 = std::env::var("ODT_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+    for (n, body) in docs.iter().enumerate() {
+        for seed in 1..=rounds {
+            let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ (n as u64 * 977 + seed));
+            let d = e.open(&format!("{n}-{seed}.odt"), body);
+            let mut log = Vec::new();
+            let mut depth = 0usize;
+            for _ in 0..24 {
+                let cells = d.page()[1].1.clone();
+                let i = rng.below(cells.len());
+                let p = rng.below(cells[i].len());
+                let len = cells[i][p].chars().count();
+                let (a, b) = (rng.below(len + 1), rng.below(len + 1));
+                let spot = |o: usize| at(1, i as u32, p as u32, o as u32);
+                let (r, k) = (rng.below(5) as u16, rng.below(4) as u16);
+                let cmd = match rng.below(11) {
+                    0 | 1 => insert(spot(a), ["글", " 띄움", "<&>"][rng.below(3)]),
+                    2 => delete(spot(a.min(b)), spot(a.max(b))),
+                    3 => enter(spot(a)),
+                    4 | 5 => row_at(1, r, rng.below(2) > 0),
+                    6 => col_at(1, k, rng.below(2) > 0),
+                    7 => drop_rows(1, r, r + rng.below(2) as u16),
+                    8 => drop_cols(1, k, k),
+                    _ => {
+                        d.undo();
+                        depth = depth.saturating_sub(1);
+                        log.push("되돌리기".to_owned());
+                        d.saved();
+                        continue;
+                    }
+                };
+                log.push(format!("{cmd:?}"));
+                match d.edit(vec![cmd]) {
+                    Ok(_) => {
+                        took += 1;
+                        depth += 1;
+                    }
+                    Err(ErrorCode::PartLocked | ErrorCode::OdtEditUnsupported | ErrorCode::BadPosition | ErrorCode::LastRow | ErrorCode::LastCol) => refused += 1,
+                    Err(c) => panic!("{c:?}\n{}", log.join("\n")),
+                }
+                println!("문서 {n} 씨앗 {seed}: {}", log.last().unwrap());
+                d.saved();
+            }
+            while e.m.undo(&d.id).unwrap().is_some() {}
+            d.undone(0);
+        }
+    }
+    assert!(took > refused, "받은 {took}, 거절 {refused}");
 }

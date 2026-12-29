@@ -6,10 +6,10 @@ import { docCaps } from './docCaps';
 describe('docCaps', () => {
   test('hwp·hwpx(와 모르는 형식·null)는 모두 된다', () => {
     for (const f of ['hwp', 'hwpx', 'hwp3', 'hml', null, undefined, 'zzz']) {
-      expect(docCaps(f)).toMatchObject({ format: true, marks: false, breaks: true, tables: true, history: true, note: '' });
+      expect(docCaps(f)).toMatchObject({ format: true, marks: false, breaks: true, tables: true, tableMake: true, tableLooks: true, columnAlign: false, note: '' });
     }
   });
-  test('md는 모양 가운데 굵게·기울임·취소선만 되고 지난 모습이 안 되며 알림 글이 있다', () => {
+  test('md는 모양 가운데 굵게·기울임·취소선만, 표는 줄과 칸만 되며 알림 글이 있다', () => {
     expect(docCaps('md')).toEqual({
       format: false,
       marks: true,
@@ -18,10 +18,11 @@ describe('docCaps', () => {
       memos: false,
       addMemo: false,
       slots: false,
-      tables: false,
-      history: false,
+      tables: true,
+      tableMake: true,
+      tableLooks: false,
+      columnAlign: true,
       note: '마크다운으로 적을 수 없는 서식입니다.',
-      historyNote: '이 형식은 지난 모습을 남기지 않습니다.',
     });
   });
   test('odt도 안 되고 odt 알림 글이 있다', () => {
@@ -29,14 +30,13 @@ describe('docCaps', () => {
     expect(c.format).toBe(false);
     expect(c.marks).toBe(false);
     expect(c.breaks).toBe(false);
-    expect(c.tables).toBe(false);
-    expect(c.history).toBe(false);
+    expect(c).toMatchObject({ tables: true, tableMake: false, tableLooks: false, columnAlign: false });
     expect(c.note).toBe('ODT에서는 아직 서식을 바꿀 수 없습니다.');
   });
 });
 
 describe('md_hides_format_tools', () => {
-  test('md 탭은 형식을 요약에서 받고, 그 형식으로는 글자 도구·모양 명령·지난 모습을 보내지 않는다', async () => {
+  test('md 탭은 형식을 요약에서 받고, 그 형식으로는 글자 도구·모양 명령을 보내지 않는다', async () => {
     vi.useFakeTimers();
     const fake = new FakeBackend();
     fake.addEditable('메모.md', ['제목', '첫 문단']);
@@ -48,9 +48,8 @@ describe('md_hides_format_tools', () => {
       const hwpx = store.tabs.find((t) => t.name === '공문.hwpx')!;
       expect(md.format).toBe('md');
       expect(docCaps(md.format).format).toBe(false);
-      expect(docCaps(md.format).history).toBe(false);
       expect(docCaps(md.format).note).toBe('마크다운으로 적을 수 없는 서식입니다.');
-      expect(docCaps(hwpx.format)).toMatchObject({ format: true, history: true });
+      expect(docCaps(hwpx.format)).toMatchObject({ format: true });
     } finally {
       store.dispose();
       vi.useRealTimers();

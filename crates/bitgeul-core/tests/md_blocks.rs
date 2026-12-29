@@ -9,8 +9,10 @@ use std::time::Duration;
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::engine::ParaKind;
-use bitgeul_core::markdown::{FragKind, SourceMap};
-use bitgeul_core::protocol::{BlockKind, DocStatus, EditCmd, EditResult, ErrorCode, SaveState, TextPos};
+use bitgeul_core::markdown::{self, FragKind, SourceMap};
+use bitgeul_core::protocol::{
+    Align, BlockKind, CellStep, DocStatus, EditCmd, EditResult, ErrorCode, ParaProps, SaveState, TableRef, TextPos,
+};
 use bitgeul_core::session::DocManager;
 use tempfile::TempDir;
 
@@ -106,10 +108,22 @@ impl Doc<'_> {
         saved
     }
 
+    /// 문단의 표의 (컨트롤, 세로줄 수).
+    fn table(&self, para: u32) -> (u32, usize) {
+        let out = Arc::new(Mutex::new((0, 0)));
+        let o = out.clone();
+        self.e.m.engine_for_test(&self.id, move |e| *o.lock().unwrap() = e.table_shape(para).unwrap()).unwrap();
+        let v = *out.lock().unwrap();
+        v
+    }
+
     fn close(self) {
         self.e.m.close(&self.id).unwrap();
     }
 }
+
+/// 화면 글에서 칸을 가르는 글자.
+const CELL: char = '\u{1f}';
 
 /// 파일을 다시 읽은 조각마다 (종류, 글). 지운 조각의 자리에 남긴 빈칸 하나짜리 글은 뺀다.
 fn read_back(src: &str) -> Vec<(ParaKind, String)> {
@@ -124,7 +138,14 @@ fn read_back(src: &str) -> Vec<(ParaKind, String)> {
             FragKind::CodeBlock => ParaKind::Code,
             _ => BODY,
         };
-        (kind, if b.kind == FragKind::Rule { "―――".to_owned() } else { b.text })
+        // 표는 칸마다의 글로 견준다(화면 글도 그렇다).
+        let cells = |t: &markdown::Table| t.rows.iter().flat_map(|r| &r.cells).map(|c| format!("{CELL}{}", c.text)).collect();
+        let text = match &b.table {
+            Some(t) => cells(t),
+            None if b.kind == FragKind::Rule => "―――".to_owned(),
+            None => b.text,
+        };
+        (kind, text)
     });
     rows.filter(|r| r.1 != " ").collect()
 }
@@ -305,7 +326,7 @@ fn join_rules() {
 #[test]
 fn locked_and_nested_are_refused() {
     let e = env();
-    let src = "- 가\n  - 안\n- 나\n\n  딸린 글\n- 다\n\n밑줄 제목\n===\n\n| 표 |\n|---|\n\n![굵게](a.png)\n\n끝\n";
+    let src = "- 가\n  - 안\n- 나\n\n  딸린 글\n- 다\n\n밑줄 제목\n===\n\n<b>표</b>\n\n![굵게](a.png)\n\n끝\n";
     let d = e.open(src);
     let shown = d.screen();
     let at = |t: &str| shown.iter().position(|r| r.1 == t).unwrap() as u32;
@@ -315,7 +336,6 @@ fn locked_and_nested_are_refused() {
         ("나", ErrorCode::MdBlockKind),
         ("딸린 글", ErrorCode::MdBlockKind),
         ("밑줄 제목", ErrorCode::MdBlockKind),
-        ("표", ErrorCode::PartLocked),
         ("굵게", ErrorCode::PartLocked),
     ] {
         assert_eq!(d.edit(vec![set(at(t), at(t), BlockKind::Heading(2))]).map(|_| ()), Err(code), "{t}");
@@ -427,6 +447,33 @@ impl Rng {
     }
 }
 
+/// 표에 하는 고침 하나.
+fn in_table(d: &Doc, para: u32, shown: &str, words: &[&str], rng: &mut Rng) -> EditCmd {
+    let (control, cols) = d.table(para);
+    let cells: Vec<&str> = shown.split(CELL).skip(1).collect();
+    let rows = cells.len() / cols;
+    let table = TableRef { section: 0, para, cell: vec![], control };
+    let i = rng.below(cells.len());
+    let len = cells[i].chars().count();
+    let at = |o: usize| TextPos { section: 0, para, offset: o as u32, cell: vec![CellStep { control, cell: i as u32, para: 0 }] };
+    let (row, col) = (rng.below(rows) as u16, rng.below(cols) as u16);
+    let (a, b) = (rng.below(len + 1), rng.below(len + 1));
+    match rng.below(12) {
+        0..=2 => EditCmd::InsertText { at: at(a), text: words[rng.below(words.len())].into() },
+        3 => EditCmd::SplitParagraph { at: at(a) },
+        4 | 5 => EditCmd::DeleteRange { from: at(a.min(b)), to: at(a.max(b)) },
+        6 => EditCmd::TableInsertRow { table, row, below: rng.below(2) > 0 },
+        7 => EditCmd::TableInsertCol { table, col, right: rng.below(2) > 0 },
+        8 => EditCmd::TableDeleteRows { table, top: row, bottom: (row + rng.below(2) as u16).min(rows as u16 - 1) },
+        9 => EditCmd::TableDeleteCols { table, left: col, right: col },
+        10 => {
+            let align = [Align::Left, Align::Center, Align::Right, Align::Justify][rng.below(4)];
+            EditCmd::FormatParas { start: at(0), end: at(0), props: ParaProps { align: Some(align), ..ParaProps::default() } }
+        }
+        _ => EditCmd::TableDelete { table },
+    }
+}
+
 /// 넣기·나누기·합치기·여러 문단 지우기·종류 바꾸기·되돌리기를 섞어도 저장이 늘 되고, 다시 읽은 글·종류가 화면과 같다.
 /// 받지 않은 명령은 정해진 까닭(잠김, 바꿀 수 없는 종류)뿐이다. 모두 되돌리면 처음 바이트로 돌아온다.
 #[test]
@@ -440,6 +487,7 @@ fn random_edits_always_save_and_read_back() {
         "밑줄 제목\n===\n\n가\n* 나\n+ 다\n1) 라\n\n| 표 |\n|---|\n| 칸 |\n\n끝\n",
         "\u{feff}---\ntitle: 글\n---\n\n# 가 ##\n\n- # 목록 안 제목\n- 나\n\n```\n코드\n```\n- - 다\n  - 라\n",
         "가\r\n\r\n- 나\r\n- 다\r\n\r\n1. 라\r\n   1. 마\r\n\r\n바",
+        "글\n\n이름 | 값\n:-- | --:\n가 | `1\\|2`\n**나**\n\n| 줄  | 맞춤 |\n| --- | ---- |\n| 1   | 2<br>3 |\n",
         "> 인용\n\n- 가\n\n- 나\n\n<!-- 줄 -->\n\n- 다\n-\n- 라\n\n\n\n마\n***\n바\n",
     ];
     let words = ["가나", "- 빼기", "# 샵", "1. 번호", " 앞", "뒤 ", "*별*", "=", "+", "한 줄 글", "|", "    네 칸"];
@@ -465,7 +513,8 @@ fn random_edits_always_save_and_read_back() {
             let mut log: Vec<String> = Vec::new();
             for _ in 0..36 {
                 let shown = d.screen();
-                let len = |p: usize| shown[p].1.chars().count();
+                let table = |p: usize| shown[p].1.starts_with(CELL);
+                let len = |p: usize| if table(p) { 0 } else { shown[p].1.chars().count() };
                 let p = rng.below(shown.len());
                 let spot = |rng: &mut Rng, p: usize| match rng.below(3) {
                     0 => 0,
@@ -475,6 +524,17 @@ fn random_edits_always_save_and_read_back() {
                 let o = spot(&mut rng, p);
                 // 연달아 친 글이 한 묶음으로 합쳐지지 않게 한다.
                 env.clock.advance(5_000);
+                if table(p) && rng.below(4) > 0 {
+                    let cmd = in_table(&d, p as u32, &shown[p].1, &words, &mut rng);
+                    log.push(format!("{cmd:?}"));
+                    match d.edit(vec![cmd]) {
+                        Ok(_) => {}
+                        Err(ErrorCode::PartLocked | ErrorCode::LastRow | ErrorCode::LastCol) => refused += 1,
+                        Err(c) => panic!("문서 {n} 씨앗 {seed}: {c:?}\n{}", log.join("\n")),
+                    }
+                    check(&d, &log, n, seed);
+                    continue;
+                }
                 if seed >= 500 && rng.below(5) == 0 {
                     let (x, y) = (words[rng.below(words.len())], words[rng.below(words.len())]);
                     let (l, p32) = (x.chars().count() as u32, p as u32);
@@ -497,7 +557,8 @@ fn random_edits_always_save_and_read_back() {
                     check(&d, &log, n, seed);
                     continue;
                 }
-                let cmd = match rng.below(12) {
+                let cmd = match rng.below(13) {
+                    12 => EditCmd::TableCreate { at: pos(p as u32, o), rows: 1 + rng.below(3) as u16, cols: 1 + rng.below(3) as u16 },
                     0..=2 => put(p as u32, o, words[rng.below(words.len())]),
                     3..=5 => enter(p as u32, o),
                     6 if p > 0 => join(p as u32),
@@ -527,6 +588,8 @@ fn random_edits_always_save_and_read_back() {
                 match d.edit(vec![cmd]) {
                     Ok(_) => {}
                     Err(ErrorCode::PartLocked | ErrorCode::MdBlockKind) => refused += 1,
+                    // 목록 가운데처럼 표를 두면 뒤 항목이 자리를 잃는 곳이 있다.
+                    Err(ErrorCode::MdEditUnsupported) if log.last().is_some_and(|l| l.starts_with("TableCreate")) => refused += 1,
                     Err(c) => panic!("문서 {n} 씨앗 {seed}: {c:?}\n{}", log.join("\n")),
                 }
                 check(&d, &log, n, seed);

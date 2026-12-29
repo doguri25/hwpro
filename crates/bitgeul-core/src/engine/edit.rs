@@ -685,7 +685,9 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         EditCmd::SplitParagraph { at: p } => {
             let look = look_to_split(&core.document().sections[s(p)].paragraphs[p.para as usize], p.para, p.offset);
             touch(core, journal, p.section)?;
-            split_body(core, p, EndKeep::Inline, None, "나누기")?;
+            // 원문을 따로 지키는 문서의 표만 든 문단: 표는 제자리에 있어야 원문의 표로 남으므로 새 문단을 아래에 만든다.
+            let keep = if journal.sourced() && holds_table_only(core, p) { EndKeep::Host } else { EndKeep::Inline };
+            split_body(core, p, keep, None, "나누기")?;
             journal.split(p.section, p.para);
             let next = at(p, p.para + 1, 0);
             Ok(Applied { forward: cmd.clone(), undo: Undo::Join { at: next.clone(), look }, caret: next })
@@ -841,6 +843,14 @@ pub(crate) enum EndKeep {
     Inline,
     /// 모두 남긴다(쪽 나누기: 새 쪽으로 넘기지 않는다).
     All,
+    /// 글이 없는 문단이어도 모두 남긴다(그 아래에 빈 문단이 생긴다).
+    Host,
+}
+
+/// 글 없이 표만 든 본문 문단인가.
+fn holds_table_only(core: &DocumentCore, at: &TextPos) -> bool {
+    let para = core.document().sections.get(at.section as usize).and_then(|s| s.paragraphs.get(at.para as usize));
+    para.is_some_and(|p| p.text.is_empty() && p.controls.iter().any(|c| matches!(c, Control::Table(_))))
 }
 
 /// 글 자리(`TextPos.offset`)를 rhwp가 문단을 나눌 때 받는 칸 자리로 바꾼다. rhwp는 글자와 "칸을 차지하는" 컨트롤을
@@ -851,7 +861,7 @@ pub(crate) enum EndKeep {
 pub(crate) fn split_slot(p: &Paragraph, offset: u32, keep: EndKeep) -> usize {
     let (offset, len) = (offset as usize, para_text_len(p));
     let at_end = offset >= len && len > 0;
-    if at_end && keep == EndKeep::All {
+    if keep == EndKeep::Host || (at_end && keep == EndKeep::All) {
         return len + p.controls.len() + 1;
     }
     let stays = |at: usize| at < offset || (at_end && keep == EndKeep::Inline);

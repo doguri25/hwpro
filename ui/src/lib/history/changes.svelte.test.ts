@@ -79,12 +79,10 @@ describe('바뀐 곳 견주기', () => {
     expect(s.diff).toBeNull();
   });
 
-  it('새 문서·마크다운·보관본 없음은 까닭을 말한다', async () => {
+  it('새 문서·보관본 없음은 까닭을 말한다', async () => {
     const { s, calls } = make([]);
     await s.open(doc({ newDoc: true }));
     expect(lines(s).title).toBe(CHANGES_TEXT.newDoc);
-    await s.open(doc({ format: 'md' }));
-    expect(lines(s).title).toBe(CHANGES_TEXT.format);
     expect(calls).toEqual([]);
     await s.open(doc({ originalKept: false, revision: 0 }));
     expect(lines(s, doc({ revision: 0 })).title).toBe(CHANGES_TEXT.untouched);

@@ -34,8 +34,10 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive};
 
+use super::look::{Chain, Styles};
 use super::scan::{decode_text, local, Ev, EvKind, Walker};
 use super::table::{self, OdtTable, Widths};
+use crate::engine::looks::Looks;
 use crate::engine::BuildBlock;
 use crate::protocol::ErrorCode;
 
@@ -122,8 +124,12 @@ pub struct Frag {
     pub shown: bool,
     /// 문단 스타일 이름(`text:style-name`, 푼 값). 없으면 `None`.
     pub style: Option<String>,
+    /// 화면 글의 구간마다 (글자 수, 감싼 글자 스타일들). 문단·제목만 쓴다(화면의 모양, `look.rs`).
+    pub(super) runs: Vec<(u32, Chain)>,
 }
 
+// 구간은 거의 모두 조각이라 상자에 담아도 줄지 않는다.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Span {
     /// 그대로 둘 바이트(문서 머리·꼬리, 조각 사이 공백·주석).
@@ -172,6 +178,7 @@ pub struct OdtMap {
     pub(super) rewritable: bool,
     /// 화면에 짓지 않는 글(각주·미주·글상자, `styles.xml`의 머리글·바닥글)이 든 문단 수.
     unseen: usize,
+    styles: Arc<Styles>,
 }
 
 /// 걸린 이름공간(접두어, URI).
@@ -211,7 +218,31 @@ impl OdtMap {
             breaking: doc.breaking.clone(),
             rewritable: false,
             unseen: 0,
+            styles: Arc::default(),
         }
+    }
+
+    /// 표 하나만 든 지도: `src`는 조각 `frag`의 자리에 놓을 표 요소다. 표로 읽을 수 없으면 `None`.
+    pub(super) fn table_alone(&self, frag: usize, src: &str) -> Result<Option<OdtMap>, ErrorCode> {
+        debug_assert!(self.table(frag).is_some());
+        let mut w = Walker::with_ns(src, &self.ns);
+        let mut flow = Flow::new(0, 0);
+        while let Some(ev) = w.next_ev()? {
+            flow.take(src, &ev)?;
+        }
+        let head = Head {
+            xml: src.into(),
+            content: self.content.clone(),
+            mimetype_first_stored: self.mimetype_first_stored,
+            breaking: self.breaking.clone(),
+        };
+        let mut map = OdtMap::cell(&head, self.ns.clone(), flow, src.len());
+        let Some(i) = map.spans.iter().position(|s| matches!(s, Span::Frag(_))) else { return Ok(None) };
+        let table = table::read(&head, &self.ns, 0..src.len(), &Widths::default(), &mut usize::MAX.clone())?;
+        Ok(table.map(|t| {
+            map.tables.insert(i, t);
+            map
+        }))
     }
 
     /// 화면에 짓지 않는 글이 든 문단 수. `/공문`이 살피지 않은 글이 있다고 말할지 가린다.
@@ -290,13 +321,21 @@ impl OdtMap {
         // 알림 한 줄에 쓰는 수라, `styles.xml`을 읽지 못해도 문서는 연다.
         let styles = z.index_for_name(STYLES_XML).and_then(|i| read_entry(&mut z, i, MAX_CONTENT_BYTES, ErrorCode::TooLarge).ok());
         let styles = styles.and_then(|(v, _)| String::from_utf8(v).ok());
+        let mut looks = Styles::default();
+        styles.iter().for_each(|s| looks.read(s));
+        looks.read(&xml);
         let unseen = unseen_paras(&xml, |n| n == "text:note" || n.starts_with("draw:"))
             + styles.map_or(0, |s| unseen_paras(&s, |n| n.starts_with("style:header") || n.starts_with("style:footer")));
-        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false, unseen };
+        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false, unseen, styles: Arc::new(looks) };
         if !map.covers_exactly() {
             return Err(ErrorCode::Corrupt);
         }
         Ok(map)
+    }
+
+    /// 화면에 입힐 모양. 블록 차례는 `blocks`와 같다.
+    pub(crate) fn looks(&self) -> Looks {
+        super::look::looks(self, &self.styles)
     }
 
     /// `content.xml` 원래 바이트.
@@ -628,7 +667,7 @@ impl Flow {
         mut b: Building,
         outer_span: Option<OuterSpan>,
     ) -> Result<(), ErrorCode> {
-        let plain_text = b.text.finish();
+        let (plain_text, runs) = b.text.finish();
         self.plain_total = self.plain_total.saturating_add(plain_text.len());
         if self.plain_total > MAX_PLAIN_BYTES {
             return Err(ErrorCode::TooLarge);
@@ -665,6 +704,7 @@ impl Flow {
             outer_span,
             shown,
             style: b.style,
+            runs,
         }));
         Ok(())
     }
@@ -748,6 +788,11 @@ struct Collect {
     cell: usize,
     /// 열린 표 줄마다 칸이 이미 있었는가.
     rows: Vec<bool>,
+    /// 지금 감싼 글자 스타일들과, 낸 글의 구간. 문단·제목 조각의 것만 쓴다(목록·표 덩어리의 가름은 세지 않는다).
+    chain: Chain,
+    /// `pending`인 공백이 든 스타일들.
+    pending_chain: Chain,
+    runs: Vec<(u32, Chain)>,
 }
 
 impl Collect {
@@ -789,6 +834,11 @@ impl Collect {
                 if empty {
                     self.end_para();
                 }
+            }
+            // 스타일이 없는 것도 넣는다: 닫힐 때 하나를 뺀다.
+            "text:span" | "text:a" if !empty => {
+                let name = attrs.iter().find(|(k, _)| k == "text:style-name").map_or("", |(_, v)| v).to_owned();
+                self.chain = self.chain.iter().cloned().chain([name]).collect();
             }
             "text:s" if self.para > 0 => {
                 let n = attrs
@@ -835,6 +885,7 @@ impl Collect {
         }
         match name {
             "text:p" | "text:h" => self.end_para(),
+            "text:span" | "text:a" => self.chain = self.chain.iter().take(self.chain.len().saturating_sub(1)).cloned().collect(),
             "table:table-row" => {
                 self.rows.pop();
             }
@@ -857,6 +908,9 @@ impl Collect {
         for c in s.chars() {
             if matches!(c, ' ' | '\t' | '\r' | '\n') {
                 if self.started {
+                    if !self.pending {
+                        self.pending_chain = self.chain.clone();
+                    }
                     self.pending = true;
                 }
             } else {
@@ -874,13 +928,24 @@ impl Collect {
         }
         if self.pending {
             self.out.push(' ');
+            let chain = std::mem::take(&mut self.pending_chain);
+            self.note(chain);
             self.pending = false;
         }
         self.started = true;
         self.out.push(c);
+        self.note(self.chain.clone());
     }
 
-    fn finish(&mut self) -> String {
-        std::mem::take(&mut self.out)
+    fn finish(&mut self) -> (String, Vec<(u32, Chain)>) {
+        (std::mem::take(&mut self.out), std::mem::take(&mut self.runs))
+    }
+
+    /// 낸 글자 하나를 지금 감싼 스타일의 구간에 넣는다.
+    fn note(&mut self, chain: Chain) {
+        match self.runs.last_mut() {
+            Some((n, c)) if *c == chain => *n += 1,
+            _ => self.runs.push((1, chain)),
+        }
     }
 }

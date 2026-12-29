@@ -2248,6 +2248,27 @@ pub struct DocBookmarks {
     pub bookmarks: Vec<BookmarkItem>,
 }
 
+/// 마크다운 원문 보기(`doc_source`, `/원문`): 지금 저장하면 파일에 적힐 글. 읽기만 한다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocSource {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub lines: Vec<SourceLine>,
+    /// 너무 길어 싣지 않은 줄 수.
+    pub more: u32,
+}
+
+/// 원문 한 줄. `para`는 그 줄이 든 화면 문단(구역 0의 최상위 문단)이고, 빈 줄처럼 문단에 들지 않으면 없다. `changed`는 연 때의 파일과 달라진 문단의 줄인가(저장해도 남는다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceLine {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub para: Option<u32>,
+    pub changed: bool,
+}
+
 /// `doc_dues`(`/공문`)의 기한 하나. `text`는 적힌 날짜 글 그대로, `label`은 둘레의 글(칸이면 이름표 칸의 글), `span`이면 기간.
 /// 문서 글이므로 로그에 남기지 않는다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

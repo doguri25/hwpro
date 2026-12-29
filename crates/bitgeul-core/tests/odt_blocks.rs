@@ -228,10 +228,10 @@ fn split_keeps_spans_on_both_sides() {
         // 맨 앞·맨 끝.
         (vec!["", "앞 글 굵은 글 뒤 기울 끝"], first("") + &next(&whole)),
         (vec!["앞 글 굵은 글 뒤 기울 끝", ""], first(&whole) + &next("")),
-        // 셋으로 나누고 가운데에 새로 친 문단.
+        // 셋으로 나누고 가운데에 새로 친 문단: 앞 글자의 서식을 잇는다(화면도 그렇다).
         (
             vec!["앞 글 굵은 글", "새로 침", " 뒤 기울", " 끝"],
-            first(&format!("앞 글 {}", t1("굵은 글"))) + &next("새로 침") + &next(&format!("<text:s/>뒤 {t2}")) + &next("<text:s/>끝"),
+            first(&format!("앞 글 {}", t1("굵은 글"))) + &next(&t1_again("새로 침")) + &next(&format!("<text:s/>뒤 {t2}")) + &next("<text:s/>끝"),
         ),
         // 나눈 뒤 양쪽을 저마다 고침.
         (

@@ -478,7 +478,7 @@ fn misses_say_why_and_send_nothing() {
         (e.open("구역.hwpx", &zone_fixture(true)), "'각주 글'을 '주'로 바꿔 줘", json!({ "why": "zoneOnly", "word": "각주 글" })),
         (e.open("잠김.hwp", &locked_hwp_fixture()), "'시험 1-2'를 바꿔 줘", json!({ "why": "locked", "word": "시험 1-2" })),
         (e.open("잠김.hwpx", &locked_hwpx_fixture()), "'시험 1-2'를 바꿔 줘", json!({ "why": "locked", "word": "시험 1-2" })),
-        (e.md("첫 문단\n\n| 가격 | 이천 원 |\n| --- | --- |\n| 수량 | 둘 |\n"), "이천 원을 바꿔 줘", json!({ "why": "locked", "word": "이천 원" })),
+        (e.md("첫 문단\n\n<div>\n가격 이천 원\n</div>\n"), "이천 원을 바꿔 줘", json!({ "why": "locked", "word": "이천 원" })),
     ];
     for (id, request, mut want) in cases {
         want["state"] = "miss".into();

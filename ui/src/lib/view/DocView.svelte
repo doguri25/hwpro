@@ -540,13 +540,13 @@
   );
   const tableToolItems = $derived(
     tableTarget
-      ? tableTools({ table: tableTarget.table, selection: tableTarget.selection, caret: editor?.caret?.pos ?? null, open: tableOpen })
+      ? tableTools({ table: tableTarget.table, selection: tableTarget.selection, caret: editor?.caret?.pos ?? null, open: tableOpen, plain: docCaps(tab.format).tableLooks ? undefined : { lines: docCaps(tab.format).columnAlign, drop: docCaps(tab.format).tableMake } })
       : { items: [], sub: [] },
   );
 
   /** 손잡이를 보일 표의 쪽 조각들: 다룰 수 있는 표가 있고 글을 치거나 그림을 고르지 않은 때. */
   const tableGrips = $derived.by(() =>
-    docCaps(tab.format).tables && tableTarget && tables && !tableTarget.table.locked && !typing && !pictures?.selected && !editor?.hasSelection ? tables.byRef(tableTarget.table.at) : [],
+    docCaps(tab.format).tableLooks && tableTarget && tables && !tableTarget.table.locked && !typing && !pictures?.selected && !editor?.hasSelection ? tables.byRef(tableTarget.table.at) : [],
   );
   const gripTables = (): Listed => ({ revision: tables?.revision ?? -1, items: tables?.items ?? new Map() });
 
@@ -1814,7 +1814,7 @@
           {places}
           session={tables}
           labels={TABLE_LABELS}
-          onLineDrop={docCaps(tab.format).tables
+          onLineDrop={docCaps(tab.format).tableLooks
             ? (c, was) => {
                 if (tableHost) void jobs.track(lineDrop(tableHost, c, was));
               }

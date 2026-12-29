@@ -281,8 +281,6 @@ fn format_cmd_refused() {
     let center = ParaProps { align: Some(bitgeul_core::protocol::Align::Center), ..Default::default() };
     let r = e.edit(&id, vec![EditCmd::FormatParas { start: pos(0, 0), end: pos(0, 0), props: center }]);
     assert_eq!(r, Err(ErrorCode::MdEditUnsupported));
-    let r = e.edit(&id, vec![EditCmd::TableCreate { at: pos(0, 0), rows: 2, cols: 2 }]);
-    assert_eq!(r, Err(ErrorCode::MdEditUnsupported));
     // 글 넣기와 섞여 와도 묶음 전체를 거절한다.
     let r = e.edit(
         &id,
@@ -303,11 +301,10 @@ fn locked_table_row_refused() {
     let path = e.put("표.md", &orig);
     let id = e.open(&path);
     let map = SourceMap::parse(&orig).unwrap();
-    let row = map.blocks().iter().position(|b| b.kind == FragKind::TableRow).unwrap() as u32;
+    let row = map.blocks().iter().position(|b| b.kind == FragKind::Table).unwrap() as u32;
     let before = revision(&e.summary(&id));
     for cmds in [
         vec![EditCmd::InsertText { at: pos(row, 0), text: "가".into() }],
-        vec![EditCmd::SplitParagraph { at: pos(row, 1) }],
         // 앞 문단(고칠 수 있음)에서 표 행까지 걸친 지우기.
         vec![EditCmd::DeleteRange { from: pos(row - 1, 0), to: pos(row, 1) }],
         // 표 행 다음 문단을 표 행에 합치기.
@@ -322,11 +319,11 @@ fn locked_table_row_refused() {
     assert_eq!(std::fs::read(&path).unwrap(), orig);
 }
 
-/// 잠긴 조각의 글도 찾되 잠긴 곳이라고 답한다. 그것을 뺀 나머지는 한 번에 바뀐다.
+/// 읽지 못하는 칸(그림이 든 칸)의 글도 찾되 잠긴 곳이라고 답한다. 그것을 뺀 나머지는 한 번에 바뀐다.
 #[test]
 fn text_in_locked_rows_is_found_locked() {
     let e = env();
-    let table = "| 시험 | 둘 |\n|---|---|\n| 하나 | 시험 |\n";
+    let table = "| <b>시험</b> | 둘 |\n|---|---|\n| 하나 | 시험 ![](가.png) |\n";
     let path = e.put("표.md", format!("# 시험 제목\n\n시험 글이다.\n\n{table}").as_bytes());
     let id = e.open(&path);
     let found = e.m.find(&id, "시험".into()).unwrap().matches;
@@ -460,7 +457,7 @@ fn refused_edit_leaves_engine_untouched() {
     let path = e.put("표.md", &orig);
     let id = e.open(&path);
     let map = SourceMap::parse(&orig).unwrap();
-    let row = map.blocks().iter().position(|b| b.kind == FragKind::TableRow).unwrap() as u32;
+    let row = map.blocks().iter().position(|b| b.kind == FragKind::Table).unwrap() as u32;
     let (p, _) = block(&map, "아래 표를 보고 신청하시기 바랍니다.");
     let texts = e.texts(&id);
     let before = revision(&e.summary(&id));
@@ -514,21 +511,21 @@ fn bom_and_no_final_newline_kept() {
     assert!(again.bom && !again.final_newline);
 }
 
+/// 저장할 때마다 지난 모습이 쌓이고, 보고 견주고 돌아갈 수 있다. 모두 md 바이트 그대로다.
 #[test]
-fn md_keeps_original_but_no_history() {
+fn md_keeps_its_past() {
     let e = env();
-    let orig = sample("20-short.md");
+    let orig = "# 제목\n\n첫 문단\n\n| 가 | 나 |\n|---|---|\n| 1 | 2 |\n".as_bytes().to_vec();
     let path = e.put("짧은.md", &orig);
     let id = e.open(&path);
-    e.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "새 ".into() }]).unwrap();
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(1, 0), text: "새 ".into() }]).unwrap();
     assert_eq!(e.save(&id), SaveState::Saved);
-    e.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "또 ".into() }]).unwrap();
+    let first = std::fs::read(&path).unwrap();
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(1, 0), text: "또 ".into() }]).unwrap();
     assert_eq!(e.save(&id), SaveState::Saved);
     match e.summary(&id).status {
         DocStatus::Ready { original_kept, history_count, history_failed, .. } => {
-            assert!(original_kept, "받은 원본은 보관한다");
-            assert_eq!(history_count, 0, "지난 모습은 남기지 않는다");
-            assert!(!history_failed);
+            assert_eq!((original_kept, history_count, history_failed), (true, 3, false));
         }
         other => panic!("{other:?}"),
     }
@@ -536,22 +533,28 @@ fn md_keeps_original_but_no_history() {
     let sha: [u8; 32] = Sha256::digest(&orig).into();
     let kept = e.data.path().join("history").join(archive_id(&sha)).join("original");
     assert_eq!(std::fs::read(&kept).unwrap(), orig);
-    let dir = e.data.path().join("history").join(archive_id(&sha));
-    assert!(!dir.join("versions.jsonl").exists() && !dir.join("packs").exists(), "기록 줄·묶음이 없어야 한다");
-    assert!(e.m.history_list(&id).unwrap().entries.is_empty());
-    assert_eq!(e.m.history_restore(&id, 0).map(|_| ()), Err(ErrorCode::BadArgs));
-    assert_eq!(e.m.revert_original(&id).map(|_| ()), Err(ErrorCode::NoOriginal));
-    assert_eq!(e.m.history_diff(&id, 0).map(|_| ()), Err(ErrorCode::BadArgs));
-    // 저장한 파일을 다시 열면 받은 원본을 알아본다(보관함 색인은 원문 md 바이트 기준).
+    let list = e.m.history_list(&id).unwrap().entries;
+    assert_eq!(list.iter().map(|v| (v.version, v.readable, v.current)).collect::<Vec<_>>(), [(2, true, true), (1, true, false), (0, true, false)]);
+    // 지난 모습은 마크다운으로 읽어 그린다(기호가 글로 보이지 않는다).
+    let page = e.m.history_page_svg(&id, 1, 0).unwrap();
+    assert_eq!(page.page_count, 1);
+    assert!(!page.svg.contains(">#<") && !page.svg.contains(">|<"));
+    let diff = e.m.history_diff(&id, 0).unwrap();
+    assert_eq!((diff.added, diff.changed, diff.removed), (0, 1, 0));
+    // 앞 모습으로 돌아가면 그때의 바이트이고, 받은 원본으로도 돌아간다.
+    let r = e.m.history_restore(&id, 1).unwrap();
+    assert_eq!(r.before, 2);
+    e.m.wait_settled(&id, LONG).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), first);
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(0, 0), text: "큰 ".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    e.m.revert_original(&id).unwrap();
+    e.m.wait_settled(&id, LONG).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), orig);
+    // 닫았다 다시 열어도 이어진다.
     e.m.close(&id).unwrap();
     let id = e.open(&path);
-    match e.summary(&id).status {
-        DocStatus::Ready { original_kept, history_count, .. } => {
-            assert!(original_kept);
-            assert_eq!(history_count, 0);
-        }
-        other => panic!("{other:?}"),
-    }
+    assert_eq!(e.m.history_list(&id).unwrap().entries.len(), 6);
 }
 
 #[test]
@@ -661,4 +664,50 @@ fn non_utf8_md_fails_to_open() {
         DocStatus::Failed { error } => assert_eq!(error.code, ErrorCode::NotUtf8),
         other => panic!("{other:?}"),
     }
+}
+
+/// 원문 보기: 고치기 전에는 받은 글 그대로고, 고친 뒤에는 저장본과 글자까지 같다. 줄마다 제 문단이 달리고, 고친 문단의 줄만 `changed`다.
+#[test]
+fn source_is_what_a_save_would_write() {
+    let e = env();
+    for (name, bytes) in samples() {
+        for (tag, bytes) in [("", bytes.clone()), ("crlf-", crlf(&bytes)), ("bom-", bom(&bytes)), ("tail-", no_final_newline(&bytes))] {
+            let path = e.put(&format!("{tag}{name}"), &bytes);
+            let id = e.open(&path);
+            let s = e.m.source(&id).unwrap();
+            assert_eq!(s.more, 0);
+            assert!(s.lines.iter().all(|l| !l.changed), "{tag}{name}: 고치지 않았는데 달라진 줄");
+            let text = String::from_utf8(bytes.clone()).unwrap();
+            let want: Vec<&str> = text.trim_start_matches('\u{feff}').lines().collect();
+            assert_eq!(s.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), want, "{tag}{name}");
+            let paras: Vec<u32> = s.lines.iter().filter_map(|l| l.para).collect();
+            assert!(paras.windows(2).all(|w| w[0] <= w[1]), "{tag}{name}: 문단 차례 {paras:?}");
+            e.m.close(&id).unwrap();
+        }
+    }
+    let path = e.put("본문.md", "# 제목\n\n첫 문단\n이어진 줄\n\n- 하나\n- 둘\n\n끝 문단\n".as_bytes());
+    let id = e.open(&path);
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(3, 1), text: "째".into() }, EditCmd::SplitParagraph { at: pos(4, 2) }]).unwrap();
+    let s = e.m.source(&id).unwrap();
+    assert!(matches!(e.save(&id), SaveState::Saved { .. }));
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(s.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), saved.lines().collect::<Vec<_>>());
+    let seen: Vec<(&str, Option<u32>, bool)> = s.lines.iter().filter(|l| !l.text.is_empty()).map(|l| (l.text.as_str(), l.para, l.changed)).collect();
+    assert_eq!(
+        seen,
+        [
+            ("# 제목", Some(0), false),
+            ("첫 문단", Some(1), false),
+            ("이어진 줄", Some(1), false),
+            ("- 하나", Some(2), false),
+            ("- 둘째", Some(3), true),
+            ("끝&#32;", Some(4), true),
+            ("문단", Some(5), true)
+        ]
+    );
+    // 기준은 연 때의 파일이다: 저장해도 고친 자리가 남고, 다시 열면 없다.
+    assert_eq!(e.m.source(&id).unwrap(), s);
+    e.m.close(&id).unwrap();
+    let id = e.open(&path);
+    assert!(e.m.source(&id).unwrap().lines.iter().all(|l| !l.changed));
 }

@@ -168,13 +168,14 @@ fn locked_blanks_are_counted_not_offered() {
     assert_eq!((s.fills.len(), s.spare), (1, vec!["성명".to_owned()]));
 }
 
-/// 마크다운과 odt에서도 읽히고, 쌍점으로 끝난 글의 뒤를 채운다. 마크다운의 표는 글이라 칸이 없다.
+/// 마크다운과 odt에서도 읽히고, 쌍점으로 끝난 글의 뒤와 표의 빈칸을 채운다.
 #[test]
 fn other_formats_are_read_too() {
     let t = env();
     let id = t.open("글.md", "신청일:\n\n| 성명 |  |\n|---|---|\n".as_bytes());
-    let s = t.read(&id, "신청일: 3월 2일");
-    assert_eq!((names(&s), values(&s)), (vec!["신청일".to_owned()], pairs(&[("신청일", "3월 2일")])));
+    let s = t.read(&id, "신청일: 3월 2일\n성명: 홍길동");
+    let both = vec!["신청일".to_owned(), "성명".to_owned()];
+    assert_eq!((names(&s), values(&s)), (both, pairs(&[("신청일", "3월 2일"), ("성명", "홍길동")])));
     let id = t.open("글.odt", &odt_table_sample());
     assert_eq!(t.read(&id, "").locked, 0);
 }

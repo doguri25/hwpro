@@ -1,7 +1,7 @@
 // 표 도구의 내용: 항목과 그 항목이 뜻하는 일(틀은 chrome/ContextTool).
 import type { ToolItem } from '../chrome/contextTool';
 import type { CellAlign, CellSel, TableItem, TablePlacement, TextPos } from '../protocol';
-import { chosenCells, cursorCell, parseTableCmdParts, severalIn, wholeRange, type TableCmd } from './tableCmds';
+import { chosenCells, cursorCell, parseTableCmdParts, severalIn, wholeRange, type ColumnAlign, type TableCmd } from './tableCmds';
 import { FILL_COLORS, TABLE_TEXT } from './tableText';
 
 export const TABLE_TOOL_TEXT = {
@@ -12,6 +12,11 @@ export const TABLE_TOOL_TEXT = {
   fill: '배경',
   border: '테두리',
   look: '칸 모양',
+  lines: '맞춤',
+  left: '왼쪽',
+  center: '가운데',
+  right: '오른쪽',
+  drop: '표 지우기',
   merge: '합치기',
   split: '나누기',
   none: '없음',
@@ -35,7 +40,7 @@ export const TABLE_TOOL_TEXT = {
 } as const;
 
 /** 둘째 줄을 연 쪽(`main`은 없음). */
-export type ToolRow = 'main' | 'fill' | 'border' | 'look' | 'seat';
+export type ToolRow = 'main' | 'fill' | 'border' | 'look' | 'seat' | 'lines';
 
 export interface TableToolCtx {
   /** 도구가 다룰 표(커서를 품은 가장 안쪽 표나 칸 선택의 표). */
@@ -44,12 +49,16 @@ export interface TableToolCtx {
   selection: CellSel | null;
   caret: TextPos | null;
   open: ToolRow;
+  /** 모양을 적을 수 없는 문서(마크다운, ODT): 줄과 칸만 보이고, 되면 세로줄 맞춤과 표 지우기를 더한다. */
+  plain?: { lines: boolean; drop: boolean };
 }
 
 const FILL_PREFIX = 'fill:';
 const BORDER_PREFIX = 'border:';
 const ALIGN_PREFIX = 'align:';
 const SEAT_PREFIX = 'seat:';
+const LINES_PREFIX = 'lines:';
+const LINES: readonly ColumnAlign[] = ['left', 'center', 'right', 'none'];
 const SEATS: readonly TablePlacement[] = ['inline', 'block', 'wrap'];
 const ALIGNS: readonly CellAlign[] = ['top', 'middle', 'bottom'];
 
@@ -67,6 +76,7 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
   const look: ToolItem = { id: 'look', label: TABLE_TOOL_TEXT.look, pressed: open === 'look' };
   const delRows: ToolItem = { id: 'delRows', label: TABLE_TOOL_TEXT.delRows, danger: true };
   const delCols: ToolItem = { id: 'delCols', label: TABLE_TOOL_TEXT.delCols, danger: true };
+  if (ctx.plain) return plainTools(ctx, ctx.plain, [delRows, delCols]);
   let items: ToolItem[];
   if (selection) {
     const r = selection.range;
@@ -120,6 +130,15 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
   return { items, sub: [] };
 }
 
+/** 모양을 적을 수 없는 문서의 표 도구. */
+function plainTools({ selection, open }: TableToolCtx, can: { lines: boolean; drop: boolean }, dels: ToolItem[]): { items: ToolItem[]; sub: ToolItem[] } {
+  const lines: ToolItem[] = can.lines ? [{ id: 'lines', label: TABLE_TOOL_TEXT.lines, pressed: open === 'lines' }] : [];
+  const adds: ToolItem[] = selection ? [] : [{ id: 'rowBelow', label: TABLE_TOOL_TEXT.rowBelow }, { id: 'colRight', label: TABLE_TOOL_TEXT.colRight }];
+  const items = [...adds, ...dels, ...lines, ...(selection || !can.drop ? [] : [{ id: 'drop', label: TABLE_TOOL_TEXT.drop, danger: true }])];
+  const sub = LINES.map((a): ToolItem => ({ id: LINES_PREFIX + a, label: TABLE_TOOL_TEXT[a] }));
+  return { items, sub: open === 'lines' && can.lines ? [...sub, { id: 'back', label: TABLE_TOOL_TEXT.back }] : [] };
+}
+
 /**
  * 항목을 눌렀을 때 할 일. 표 명령이면 그 `TableCmd`(`toEdit`로 이어진다), 둘째 줄을 여닫는 일이면 `{open}`(이미 연 줄이면 닫는다),
  * 값을 적어야 하는 일이면 입력 막대에 채울 글 `{bar}`다.
@@ -140,7 +159,9 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar:
     case 'fill':
     case 'border':
     case 'look':
+    case 'lines':
     case 'seat': return { open: id };
+    case 'drop': return cmd('표지우기', '');
     case 'back': return { open: 'main' };
     case 'title:on': return cmd('제목', '줄');
     case 'title:off': return cmd('제목', '줄 없음');
@@ -158,6 +179,8 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar:
     const v = id.slice(BORDER_PREFIX.length);
     return cmd('테두리', v === 'all' ? '모두' : v === 'outside' ? '바깥' : v === 'none' ? '없음' : '');
   }
+  const lines = LINES.find((a) => id === LINES_PREFIX + a);
+  if (lines) return { name: '맞춤', align: lines };
   const seat = SEATS.find((p) => id === SEAT_PREFIX + p);
   if (seat) return cmd('표', TABLE_TOOL_TEXT[seat]);
   const align = ALIGNS.find((a) => id === ALIGN_PREFIX + a);

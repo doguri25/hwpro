@@ -361,14 +361,29 @@ impl Guard {
             .map_err(|e| EngineError::edit_failed(format!("조각 잡기: {e}")))?;
         let snap = core.save_snapshot_native();
         journal.touch(section, count);
+        if journal.sourced() {
+            tag_cells(core, section, top);
+        }
         Ok(Guard { section, top, frag, snap, count, mark, journal: snapshot, whole: false })
     }
 
     /// rhwp를 부른 뒤 지도를 맞춘다: 그 최상위 문단의 칸 목록 지도를 버리고(칸 순번이 바뀐다), 최상위 문단 수가
     /// 늘었으면 그만큼 나누기, 줄었으면 그 뒤 문단 지우기로 적는다(새 표·표 지우기만 해당).
-    pub(crate) fn map(&self, core: &DocumentCore, journal: &mut EditJournal) -> Result<(), EngineError> {
-        journal.forget_cell_lists(self.section, self.top);
+    ///
+    /// 원문을 따로 지키는 문서면 칸 목록 지도를 버리지 않고, 칸마다 바꾸기 전의 번호를 적는다(`EditJournal::regrid`).
+    pub(crate) fn map(&self, core: &mut DocumentCore, journal: &mut EditJournal) -> Result<(), EngineError> {
         let now = para_count(core, self.section)?;
+        if journal.sourced() {
+            for p in self.top..now.saturating_sub(self.count) + self.top + 1 {
+                for (control, from) in untag_cells(core, self.section, p) {
+                    if now == self.count {
+                        journal.regrid(self.section, p, control, &from);
+                    }
+                }
+            }
+        } else {
+            journal.forget_cell_lists(self.section, self.top);
+        }
         if now > self.count {
             for _ in 0..now - self.count {
                 journal.split(self.section, self.top);
@@ -400,6 +415,26 @@ impl Guard {
         core.discard_snapshot_native(self.snap);
         core.discard_delete_fragment_native(self.frag);
     }
+}
+
+fn tables_of(core: &mut DocumentCore, section: u32, para: u32) -> impl Iterator<Item = (u32, &mut Table)> {
+    let p = core.document_mut().sections.get_mut(section as usize).and_then(|s| s.paragraphs.get_mut(para as usize));
+    let controls = p.map_or(&mut [][..], |p| &mut p.controls);
+    controls.iter_mut().zip(0..).filter_map(|(c, i)| if let Control::Table(t) = c { Some((i, &mut **t)) } else { None })
+}
+
+/// 최상위 문단의 표마다 칸에 지금 번호를 적는다. rhwp의 줄·칸 명령은 있던 칸의 필드 이름을 지키고 새 칸은 비워 두므로, 명령 뒤에 읽으면 어느
+/// 칸이 어디로 갔는지 안다. 지은 문서의 칸에는 필드 이름이 없고 그 문서는 파일로 쓰지 않는다.
+fn tag_cells(core: &mut DocumentCore, section: u32, para: u32) {
+    for (_, t) in tables_of(core, section, para) {
+        t.cells.iter_mut().enumerate().for_each(|(i, c)| c.field_name = Some(i.to_string()));
+    }
+}
+
+/// `tag_cells`가 적은 것을 읽고 지운다: 표(컨트롤)마다 지금 칸의 옛 번호.
+fn untag_cells(core: &mut DocumentCore, section: u32, para: u32) -> Vec<(u32, Vec<Option<u32>>)> {
+    let old = |c: &mut rhwp::model::table::Cell| c.field_name.take().and_then(|n| n.parse().ok());
+    tables_of(core, section, para).map(|(i, t)| (i, t.cells.iter_mut().map(old).collect())).collect()
 }
 
 /// rhwp 거절을 `BAD_ARGS`로(rhwp 글은 로그에 남긴다).

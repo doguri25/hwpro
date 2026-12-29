@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::gate::OpenGate;
+use super::source::OpenAs;
 use super::worker::{OpenHook, WORKER_STACK_BYTES};
 use crate::archive::ArchiveId;
 use crate::engine::DocEngine;
@@ -33,6 +34,8 @@ pub(crate) struct PreviewKey {
     pub doc_id: DocId,
     pub archive: ArchiveId,
     pub version: u32,
+    /// 바이트를 여는 길(지난 모습은 문서와 형식이 같다).
+    pub open_as: OpenAs,
 }
 
 /// 스레드가 일에 건네는 엔진 상태.
@@ -425,8 +428,7 @@ impl Thread {
             if self.shared.panic_next.swap(false, Ordering::SeqCst) {
                 panic!("시험: 미리 보기 열기 패닉");
             }
-            let owned: Arc<[u8]> = Arc::from(bytes);
-            DocEngine::open_owned(owned)
+            super::source::open(key.open_as, bytes).map(|(e, _)| e)
         }));
         drop(permit);
         match result {

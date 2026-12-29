@@ -8,6 +8,7 @@ import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { ENDNOTE_TEXT, MARGIN_NAMES, NOTE_TEXT, ZONE_TEXT, zoneTools } from '../edit/zoneText';
 import type { NewDocFormat, ZoneInfo } from '../protocol';
+import { docCaps, type DocCaps } from '../format/docCaps';
 import { isFormatCmdName } from '../format/formatCmds';
 import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
@@ -21,7 +22,7 @@ import { LOOK_TEXT } from '../theme/lookText';
 import { WORDS_TEXT } from '../settings/wordsText';
 import { UPDATE_TEXT } from '../update/updateText';
 import { isBlockCmdName } from '../markdown/blockKinds';
-import { TABLE_COMMANDS, isTableCmd, tableItemId, type TableGroup } from '../table/tableCmds';
+import { TABLE_COMMANDS, isTableCmd, tableItemId, type TableCmdDef, type TableGroup } from '../table/tableCmds';
 import { AI_TEXT } from '../ai/aiText';
 import type { CommandItem } from './commandList';
 import { OUTSIDE_TEXT } from '../docs/outsideText';
@@ -153,8 +154,9 @@ export function parseCommand(text: string): BarCommand {
 }
 
 /** 명령 목록의 표 무리. `group`을 주면 그 무리(넣기: Alt+Insert, 지우기: Alt+Delete)만 보인다. */
-export function tableCommandItems(group?: TableGroup): CommandItem[] {
-  return TABLE_COMMANDS.filter((d) => group === undefined || d.group === group).map((d) => ({
+export function tableCommandItems(group?: TableGroup, caps: Pick<DocCaps, 'tableLooks' | 'tableMake'> = docCaps(null)): CommandItem[] {
+  const can = (d: TableCmdDef) => (d.name === '표' || d.name === '표지우기' ? caps.tableMake : d.plain || caps.tableLooks);
+  return TABLE_COMMANDS.filter((d) => (group === undefined || d.group === group) && can(d)).map((d) => ({
     id: tableItemId(d.name),
     name: d.name,
     hint: d.guide,

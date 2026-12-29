@@ -22,7 +22,7 @@
 //!   그대로인 조각은 다시 써도 바이트가 같다. 저장한 바이트의 새 지도는 `disk`에 두어 "바꿀 것이 없음"을 가린다.
 
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -32,15 +32,16 @@ use sha2::{Digest, Sha256};
 use crate::archive::archive_id;
 use crate::engine::journal::Origin;
 use crate::engine::marks::only_marks;
-use crate::engine::{BuildBlock, DocEngine, EngineError, ListPlace, ParaKind, SaveSnapshot};
+use crate::engine::md_table::MdTable;
+use crate::engine::{BuildBlock, BuildCell, BuildTable, DocEngine, EngineError, Judge, ListPlace, ParaKind, SaveSnapshot};
 use crate::fsio::{self, CommitError, DiskStamp, StageError};
-use crate::markdown::{self, Block, FragKind, MdEdits, NewFrag, Rich, SourceMap, Span, VerifyFail};
+use crate::markdown::{self, Block, FragKind, Grid, GridRow, MdEdits, NewFrag, Rich, SourceMap, Span, VerifyFail};
 use crate::odt::{self, OdtMap, SaveError as OdtSaveError};
-use crate::protocol::{BlockKind, DocFormat, EditCmd, ErrorCode, FindMatch, SaveReason, TextPos};
+use crate::protocol::{TABLE_MAX_COLS, BlockKind, DocFormat, DocSource, EditCmd, ErrorCode, FindMatch, HistorySource, SaveReason, SourceLine, TextPos};
 
 use super::odt_blocks::Part;
-use super::{md_blocks, odt_blocks};
-use super::save::{archive_guard, relink_new_doc, ArchiveInfo, Dest, SaveCtx, SaveDoc, SaveOutcome};
+use super::{md_blocks, md_cells, odt_blocks};
+use super::save::{archive_guard, keep_version, relink_new_doc, ArchiveInfo, Dest, HistoryKept, SaveCtx, SaveDoc, SaveOutcome};
 
 /// 문서의 원문 형식.
 #[derive(Debug, Clone)]
@@ -91,8 +92,32 @@ pub(crate) struct MdDoc {
     base: Vec<Rich>,
     /// 블록마다 잠김.
     pub(super) locked: Vec<bool>,
+    /// 표인 블록마다 지은 직후의 모습. 잠긴 표에는 없다.
+    pub(super) tables: BTreeMap<usize, MdBase>,
     /// 마지막으로 읽거나 쓴 바이트의 지도(바꿀 것이 없는지 가린다). 끝 잠금(다른 잠금을 쥔 채 잡지 않는다).
     disk: Mutex<Arc<SourceMap>>,
+}
+
+/// 고칠 수 있는 원문의 표 하나.
+#[derive(Debug)]
+pub(super) struct MdBase {
+    /// 지은 직후의 모습.
+    pub grid: Grid,
+    /// 칸(줄 차례)마다 잠김.
+    pub locked: Vec<bool>,
+}
+
+/// 화면의 표를 저장할 모습으로. `cols`는 원본 표의 세로줄 수다(새 표면 None). 줄이나 세로줄의 원본은 거기 남은 칸으로 안다.
+pub(super) fn grid_of(t: &MdTable, cols: Option<usize>) -> Grid {
+    let n = t.cols;
+    let from = |i: usize| cols.and_then(|c| t.cells[i].0.map(|o| (o as usize / c, o as usize % c)));
+    let rows = t.cells.len() / n;
+    let col = |c: usize| (0..rows).find_map(|r| from(r * n + c)).map(|f| f.1);
+    let row = |r: usize| GridRow {
+        from: (0..n).find_map(|c| from(r * n + c)).map(|f| f.0),
+        cells: t.cells[r * n..(r + 1) * n].iter().map(|c| c.1.clone()).collect(),
+    };
+    Grid { cols: (0..n).map(|c| (col(c), t.aligns[c])).collect(), rows: (0..rows).map(row).collect() }
 }
 
 impl MdDoc {
@@ -113,8 +138,59 @@ pub(crate) fn wants_markdown(name: &OsStr) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
 
-/// 지도의 블록 하나를 짓는 블록으로. 목록 안 문단은 목록 들여쓰기로, 표 행·HTML·머리말·원문 조각은 잠긴 글로 보인다.
-fn build_block(b: &Block) -> BuildBlock {
+/// 칸 안 여백과 테두리에 드는 너비(HU)와, 글자 반 칸의 너비(본문 11pt의 반).
+const CELL_PAD_HU: usize = 1_400;
+const HALF_HU: usize = 560;
+
+/// 원문의 표를 짓는 표로. 마크다운에는 너비가 없으므로 세로줄마다 가장 긴 글에 맞춘다(넘치면 짓는 쪽이 줄인다).
+fn build_table(t: &markdown::Table) -> BuildTable {
+    let cols = t.aligns.len();
+    let wide = |c: usize| t.rows.iter().flat_map(|r| r.cells[c].text.split('\n')).map(markdown::columns).max().unwrap_or(0).max(4);
+    let cells = t.rows.iter().enumerate().flat_map(|(r, row)| {
+        row.cells.iter().zip(&t.aligns).enumerate().map(move |(c, (cell, align))| BuildCell {
+            row: r as u16,
+            col: c as u16,
+            row_span: 1,
+            col_span: 1,
+            paras: vec![BuildBlock::Para { text: cell.text.clone() }],
+            runs: cell.runs.clone(),
+            align: *align,
+        })
+    });
+    BuildTable {
+        rows: t.rows.len() as u16,
+        cols: cols as u16,
+        widths: (0..cols).map(|c| (CELL_PAD_HU + HALF_HU * wide(c)) as u32).collect(),
+        cells: cells.collect(),
+        marked: true,
+    }
+}
+
+/// 표로 짓는 한도. 넘는 표는 글로만 보인다(칸이 많으면 화면을 짜는 데 오래 걸린다, ODT의 표와 같다).
+const MAX_COLS: usize = TABLE_MAX_COLS as usize;
+const MAX_CELLS: usize = 5_000;
+
+/// 표마다 진짜 표로 지을 수 있는가: 앞에서부터 세어 칸이 `MAX_CELLS`를 넘기는 표부터는 글로 보인다.
+fn tables_fit(blocks: &[Block]) -> Vec<bool> {
+    let mut room = MAX_CELLS;
+    let fits = blocks.iter().map(|b| {
+        let Some(t) = &b.table else { return false };
+        let n = t.aligns.len() * t.rows.len();
+        let ok = t.aligns.len() <= MAX_COLS && n <= room;
+        room -= if ok { n } else { 0 };
+        ok
+    });
+    fits.collect()
+}
+
+/// 표로 짓지 않는 표의 글: 줄마다 칸 사이에 ` | `.
+fn table_text(t: &markdown::Table) -> String {
+    let row = |r: &markdown::table::Row| r.cells.iter().map(|c| c.text.replace('\n', " ")).collect::<Vec<_>>().join(" | ");
+    t.rows.iter().map(row).collect::<Vec<_>>().join("\n")
+}
+
+/// 지도의 블록 하나를 짓는 블록으로. 목록 안 문단은 목록 들여쓰기로, 목록 안 표의 줄·HTML·머리말·원문 조각은 잠긴 글로 보인다. `table`: 표를 진짜 표로 짓는가.
+fn build_block(b: &Block, table: bool) -> BuildBlock {
     let text = b.text.clone();
     let depth = b.depth.saturating_sub(1);
     match &b.kind {
@@ -126,6 +202,11 @@ fn build_block(b: &Block) -> BuildBlock {
         }
         FragKind::CodeBlock => BuildBlock::Code { text },
         FragKind::Rule => BuildBlock::Locked { text: "―――".to_string() },
+        FragKind::Table => match &b.table {
+            Some(t) if table => BuildBlock::Table(build_table(t)),
+            Some(t) => BuildBlock::Locked { text: table_text(t) },
+            None => BuildBlock::Locked { text },
+        },
         FragKind::TableRow | FragKind::Html | FragKind::FrontMatter | FragKind::Raw => BuildBlock::Locked { text },
     }
 }
@@ -161,9 +242,13 @@ pub(crate) fn open_as(name: &OsStr) -> OpenAs {
     }
 }
 
-/// 지난 모습을 남기지 않는 형식(마크다운·ODT, G5): 되돌리기·지난 모습 복원·기록 목록이 없다.
-pub(crate) fn no_history(format: DocFormat) -> bool {
-    matches!(format, DocFormat::Markdown | DocFormat::Odt)
+/// 이미 연 문서의 형식으로 그 지난 모습을 여는 길.
+pub(crate) fn open_as_format(format: DocFormat) -> OpenAs {
+    match format {
+        DocFormat::Markdown => OpenAs::Markdown,
+        DocFormat::Odt => OpenAs::Odt,
+        _ => OpenAs::Hancom,
+    }
 }
 
 /// 받은 바이트로 엔진을 연다. 한컴 문서는 지금 길(`DocEngine::open_owned`) 그대로.
@@ -182,19 +267,37 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>) -> Result<(DocEngine, SourceKin
     let map = SourceMap::parse(&bytes).map_err(|code| EngineError::new(code, "마크다운 원문 지도"))?;
     drop(bytes);
     let blocks = map.blocks();
-    let build: Vec<BuildBlock> = blocks.iter().map(build_block).collect();
+    let fits = tables_fit(&blocks);
+    let build: Vec<BuildBlock> = blocks.iter().zip(&fits).map(|(b, t)| build_block(b, *t)).collect();
     let runs: Vec<_> = blocks.iter().map(|b| b.runs.clone()).collect();
     let (mut engine, links) =
         DocEngine::from_marked_blocks(&build, &runs).map_err(|code| EngineError::new(code, "마크다운 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));
     }
+    engine.set_markdown();
     engine.set_list_places(blocks.iter().map(list_place).collect());
     let mut texts = engine.para_riches().into_iter();
     let mut base = Vec::with_capacity(blocks.len());
     let mut locked = Vec::with_capacity(blocks.len());
-    for b in &blocks {
+    let mut tables = BTreeMap::new();
+    for (i, b) in blocks.iter().enumerate() {
         let text = texts.next().unwrap_or_default();
+        if let (Some(t), true) = (&b.table, fits[i]) {
+            let sound = matches!(map.spans.get(b.frag), Some(Span::Frag(f)) if f.editable);
+            let grid = engine.md_table(i as u32).filter(|_| sound).map(|g| grid_of(&g, Some(t.aligns.len())));
+            let cells = || t.rows.iter().flat_map(|r| &r.cells);
+            // 화면에서 되읽은 모습이 원문 것과 같아야 저장이 견줄 수 있다. 읽지 못한 칸은 그 칸만 잠근다.
+            let same = |g: &Grid| {
+                g.cols == t.grid().cols
+                    && g.rows.iter().flat_map(|r| &r.cells).zip(cells()).all(|(now, was)| !was.editable || *now == was.rich())
+            };
+            let table = grid.filter(same).map(|grid| MdBase { grid, locked: cells().map(|c| !c.editable).collect() });
+            locked.push(table.is_none());
+            table.map(|t| tables.insert(i, t));
+            base.push(text);
+            continue;
+        }
         let editable = match map.spans.get(b.frag) {
             Some(Span::Frag(f)) => {
                 f.editable
@@ -209,7 +312,7 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>) -> Result<(DocEngine, SourceKin
     let frags = blocks.iter().map(|b| b.frag).collect();
     let map = Arc::new(map);
     let kinds = build.iter().map(BuildBlock::kind).collect();
-    let doc = MdDoc { map: map.clone(), frags, kinds, base, locked, disk: Mutex::new(map) };
+    let doc = MdDoc { map: map.clone(), frags, kinds, base, locked, tables, disk: Mutex::new(map) };
     Ok((engine, SourceKind::Markdown(Arc::new(doc))))
 }
 
@@ -225,10 +328,13 @@ fn para_states(md: &MdDoc, engine: &DocEngine) -> Vec<bool> {
         }
         md.locked.get(b).is_some_and(|l| !l)
     };
-    match engine.journal().section(0) {
+    // 표가 든 문단에는 글을 칠 수 없다. 칸은 따로 본다(`md_cells.rs`).
+    let mut states: Vec<bool> = match engine.journal().section(0) {
         None => (0..md.frags.len().max(1) as u32).map(free).collect(),
         Some(map) => map.iter().map(|o| o.is_none_or(free)).collect(),
-    }
+    };
+    states.iter_mut().zip(0..).for_each(|(s, p)| *s = *s && !engine.has_table(p));
+    states
 }
 
 pub(super) fn unsupported() -> EngineError {
@@ -237,13 +343,18 @@ pub(super) fn unsupported() -> EngineError {
 
 /// 범위 `a..=b`의 문단이 모두 고칠 수 있는지. 자리가 맞지 않으면(구역·범위 밖·거꾸로) `None` — 엔진이 거절하게 둔다.
 fn need(states: &[bool], a: &TextPos, b: &TextPos) -> Option<Result<(), EngineError>> {
+    need_but(states, a, b, |_| false)
+}
+
+/// `need`와 같되 `skip`인 문단은 있어도 된다.
+fn need_but(states: &[bool], a: &TextPos, b: &TextPos, skip: impl Fn(u32) -> bool) -> Option<Result<(), EngineError>> {
     if a.section != 0 || b.section != 0 || b.para < a.para || b.para as usize >= states.len() {
         return None;
     }
     if !a.cell.is_empty() || !b.cell.is_empty() {
         return Some(Err(EngineError::part_locked(a.section, a.para)));
     }
-    match (a.para..=b.para).find(|p| !states[*p as usize]) {
+    match (a.para..=b.para).find(|p| !states[*p as usize] && !skip(*p)) {
         Some(p) => Some(Err(EngineError::part_locked(0, p))),
         None => Some(Ok(())),
     }
@@ -262,14 +373,20 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
             return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
         }
         SourceKind::Hancom => return Ok(cmds),
-        // 원문에 줄 나눔을 적는 길이 아직 없다(마크다운은 문단 끝의 줄 나눔을 적을 수 없다). 문단을 나누지 않고 거절한다.
-        _ if cmds.iter().any(is_line_break) => {
-            let odt = matches!(kind, SourceKind::Odt(_));
-            return Err(if odt { odt_blocks::unsupported() } else { unsupported() });
-        }
+        // 원문에 줄 나눔을 적는 길이 아직 없다. 문단을 나누지 않고 거절한다.
+        SourceKind::Odt(_) if cmds.iter().any(is_line_break) => return Err(odt_blocks::unsupported()),
         SourceKind::Odt(odt) => return odt_blocks::expand(odt, engine, cmds),
         SourceKind::Markdown(md) => md,
     };
+    if cmds.iter().any(crate::engine::table::is_table_cmd) {
+        return md_cells::check_table(md, engine, &cmds).map(|()| cmds);
+    }
+    // 표 칸에서는 Enter가 칸 안의 줄 나눔(`<br>`)이고 정렬은 세로줄 전체의 것이다.
+    let cmds = md_cells::spell(engine, cmds);
+    // 문단에는 줄 나눔이 없다(문단 끝의 줄 나눔은 마크다운에 적을 수 없다).
+    if cmds.iter().any(|c| is_line_break(c) && md_cells::cell_of(c).is_none()) {
+        return Err(unsupported());
+    }
     let text_cmd = |c: &EditCmd| {
         matches!(
             c,
@@ -280,11 +397,16 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
                 | EditCmd::ReplaceRange { .. }
                 | EditCmd::SetBlockKind { .. }
         ) || matches!(c, EditCmd::FormatChars { props, .. } if only_marks(props))
+            || md_cells::is_align(c)
     };
     if !cmds.iter().all(text_cmd) {
         return Err(unsupported());
     }
     if cmds.iter().any(md_blocks::is_structural) {
+        if cmds.iter().any(|c| md_cells::cell_of(c).is_some()) {
+            // 문단이 늘거나 줄면 표가 든 문단의 번호가 밀린다.
+            return Err(unsupported());
+        }
         return md_blocks::expand(md, engine, &cmds);
     }
     // 글자 치기: 문단이 늘거나 줄지 않으므로 건드리는 문단만 본다.
@@ -295,10 +417,21 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
             EditCmd::InsertText { at, .. } => (at, at),
             EditCmd::DeleteRange { from: a, to: b }
             | EditCmd::ReplaceRange { start: a, end: b, .. }
-            | EditCmd::FormatChars { start: a, end: b, .. } => (a, b),
+            | EditCmd::FormatChars { start: a, end: b, .. }
+            | EditCmd::FormatParas { start: a, end: b, .. } => (a, b),
             _ => return Err(unsupported()),
         };
-        match need(&states, a, b) {
+        if md_cells::cell_of(cmd).is_some() {
+            if a.cell != b.cell || a.para != b.para {
+                return Err(unsupported());
+            }
+            md_cells::need(md, engine, a)?;
+            trial.act(cmd, a, b);
+            continue;
+        }
+        // 여러 문단에 입히는 글자 모양은 그 사이의 표를 건너뛴다(칸의 글은 그대로다).
+        let over = |p: u32| a.para < b.para && matches!(cmd, EditCmd::FormatChars { .. }) && md_cells::open_table(md, engine, p);
+        match need_but(&states, a, b, over) {
             Some(r) => r?,
             // 자리가 틀렸다: 엔진이 묶음 전체를 거절한다(그 뒤 명령은 볼 필요가 없다).
             None => return Ok(cmds),
@@ -307,6 +440,15 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
     }
     trial.check()?;
     Ok(cmds)
+}
+
+/// 한 뒤에야 적을 수 있는지 알 수 있는 묶음(ODT 표의 줄·칸 넣기와 빼기: 합친 칸이 어떻게 늘고 주는지는 rhwp가 정한다)을 엔진이 다 한 뒤에
+/// 본다. 거절하면 엔진이 되돌린다. 볼 것이 없으면 None.
+pub(crate) fn judge<'a>(kind: &'a SourceKind, cmds: &[EditCmd]) -> Option<Box<Judge<'a>>> {
+    match kind {
+        SourceKind::Odt(odt) if cmds.iter().any(crate::engine::table::is_table_cmd) => Some(Box::new(move |e| odt_blocks::fits(odt, e))),
+        _ => None,
+    }
 }
 
 /// 찾은 곳 가운데 원문의 잠긴 조각에 든 것을 잠긴 곳으로 한다(마크다운·ODT). 엔진은 원문의 조각을 모르므로, 그대로 두면 모두 바꾸기가
@@ -354,6 +496,9 @@ pub(crate) fn check_compose(kind: &SourceKind, engine: &DocEngine, at: &TextPos,
     if text.is_empty() {
         return Ok(());
     }
+    if !at.cell.is_empty() {
+        return md_cells::need(md, engine, at);
+    }
     need(&para_states(md, engine), at, at).unwrap_or(Ok(()))
 }
 
@@ -365,7 +510,9 @@ pub(crate) fn source_lock<'a>(kind: &'a SourceKind, engine: &'a DocEngine) -> Bo
         SourceKind::Odt(odt) => Box::new(move |at| locked(odt_blocks::check_compose(odt, engine, at, "가"))),
         SourceKind::Markdown(md) => {
             let states = para_states(md, engine);
-            Box::new(move |at| locked(need(&states, at, at).unwrap_or(Ok(()))))
+            Box::new(move |at| {
+                locked(if at.cell.is_empty() { need(&states, at, at).unwrap_or(Ok(())) } else { md_cells::need(md, engine, at) })
+            })
         }
     }
 }
@@ -404,14 +551,52 @@ impl SaveBody {
     }
 }
 
-/// 마크다운 문서의 지금 최상위 문단 하나: 원본 번호, 글과 표시, 종류.
-pub(crate) type MdPara = (Origin, Rich, ParaKind);
+/// 마크다운 문서의 지금 최상위 문단 하나.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MdPara {
+    /// 원본 블록 번호.
+    pub origin: Origin,
+    /// 글과 표시. 표가 든 문단이면 비어 있다.
+    pub text: Rich,
+    pub kind: ParaKind,
+    /// 표가 든 문단이면 그 표.
+    pub grid: Option<Grid>,
+}
+
+impl MdPara {
+    /// 저장할 것이 없는 문단.
+    fn is_blank(&self) -> bool {
+        self.grid.is_none() && self.text.is_empty()
+    }
+}
+
+/// 문단 `p`의 표. 원본 표가 있던 문단이면 줄과 칸마다 어디서 왔는지도 적는다.
+pub(super) fn grid_at(md: &MdDoc, engine: &DocEngine, p: u32, origin: &Origin) -> Option<Grid> {
+    let was = match origin {
+        Origin::Orig { para, cell } if cell.is_empty() => md.tables.get(&(*para as usize)),
+        _ => None,
+    };
+    engine.md_table(p).map(|t| grid_of(&t, was.map(|b| b.grid.cols.len())))
+}
 
 /// 마크다운 문서의 저장 한 벌.
 pub(crate) struct MdSnap {
     pub doc: Arc<MdDoc>,
     pub revision: u64,
     pub paras: Vec<MdPara>,
+}
+
+/// 지금 화면의 문단들.
+fn md_paras(md: &MdDoc, engine: &DocEngine) -> Vec<MdPara> {
+    let journal = engine.journal();
+    let paras = engine.para_riches().into_iter().zip(0..);
+    paras
+        .map(|(text, p)| {
+            let origin = journal.origin(0, p, &[]);
+            let grid = grid_at(md, engine, p, &origin);
+            MdPara { origin, text, kind: engine.para_kind(p).unwrap_or(ParaKind::Body), grid }
+        })
+        .collect()
 }
 
 /// 저장할 한 벌을 뜬다(문서 작업 스레드). 한컴 문서는 지금 길(`export_for_save`) 그대로.
@@ -422,9 +607,7 @@ pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBo
             if engine.is_composing() {
                 return Err(EngineError::edit_failed("composing"));
             }
-            let journal = engine.journal();
-            let paras = engine.para_riches().into_iter().zip(0..);
-            let paras = paras.map(|(t, p)| (journal.origin(0, p, &[]), t, engine.para_kind(p).unwrap_or(ParaKind::Body))).collect();
+            let paras = md_paras(md, engine);
             Ok(SaveBody::Markdown(MdSnap { doc: md.clone(), revision: engine.revision(), paras }))
         }
         SourceKind::Odt(odt) => {
@@ -440,14 +623,13 @@ pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBo
 /// 지금 문단들을 원문 고침으로 옮긴다. 낱말 끝 빈칸에만 걸린 굵게·기울임·취소선은 떼고 적는다(`Rich::tidy`). 옮길 수 없으면(잠긴 조각이 바뀜·사라짐, 지도 밖 문단, 차례가 뒤집힘) 그 이유.
 pub(crate) fn plan(md: &MdDoc, paras: &[MdPara]) -> Result<MdEdits, &'static str> {
     let n = md.frags.len();
-    // (원본 블록, 그 무리의 글과 종류). 원본 블록이 `None`이면 문서 맨 앞에 놓인다.
-    type Run<'a> = (Option<usize>, Vec<(&'a Rich, ParaKind)>);
+    // (원본 블록, 그 무리의 문단들). 원본 블록이 `None`이면 문서 맨 앞에 놓인다.
+    type Run<'a> = (Option<usize>, Vec<&'a MdPara>);
     let mut runs: Vec<Run> = Vec::new();
     let mut seen = vec![false; n];
     let mut last = None;
-    for (origin, text, kind) in paras {
-        let para = (text, *kind);
-        match origin {
+    for para in paras {
+        match &para.origin {
             Origin::Orig { para: b, cell } if cell.is_empty() => {
                 let b = *b as usize;
                 if n == 0 {
@@ -478,12 +660,13 @@ pub(crate) fn plan(md: &MdDoc, paras: &[MdPara]) -> Result<MdEdits, &'static str
         }
         edits.removed.push(md.frags[b]);
     }
-    let mut add = |after: Option<usize>, paras: &[(&Rich, ParaKind)]| {
+    let mut add = |after: Option<usize>, paras: &[&MdPara]| {
         let after = after.map(|b| md.frags[b]);
-        edits.added.extend(paras.iter().filter(|p| !p.0.is_empty()).map(|(t, kind)| NewFrag {
+        edits.added.extend(paras.iter().filter(|p| !p.is_blank()).map(|p| NewFrag {
             after,
-            kind: *kind,
-            text: t.tidy(),
+            kind: if p.grid.is_some() { ParaKind::Body } else { p.kind },
+            text: p.text.tidy(),
+            grid: p.grid.as_ref().map(Grid::tidy),
         }));
     };
     for (anchor, paras) in runs {
@@ -493,24 +676,40 @@ pub(crate) fn plan(md: &MdDoc, paras: &[MdPara]) -> Result<MdEdits, &'static str
         };
         let (frag, base, kind) = (md.frags[b], &md.base[b], md.kinds[b]);
         if md.locked[b] {
-            if paras[0].0.text != base.text {
+            if paras[0].text.text != base.text {
                 return Err("잠긴 조각의 글이 바뀜");
             }
             add(Some(b), &paras[1..]);
             continue;
         }
+        if let Some(table) = md.tables.get(&b) {
+            // 원본의 줄이 하나라도 남은 표가 그 조각이다. 남지 않았으면 지운 표다.
+            let stays = |p: &&MdPara| p.grid.as_ref().is_some_and(|g| g.rows.iter().any(|r| r.from.is_some()));
+            let Some(k) = paras.iter().position(stays) else {
+                add(Some(b), &paras);
+                edits.removed.push(frag);
+                continue;
+            };
+            add(b.checked_sub(1), &paras[..k]);
+            add(Some(b), &paras[k + 1..]);
+            if let Some(g) = paras[k].grid.as_ref().filter(|g| !g.same_look(&table.grid)) {
+                edits.tables.push((frag, g.tidy()));
+            }
+            continue;
+        }
         // 원래 조각으로 볼 문단: 글과 종류가 그대로인 것, 없으면 종류가 같은 첫 글, 없으면 첫 글. 딸린 문단은 앞에 새 글을
         // 두면 매달릴 항목이 없을 수 있어(`- - 가`) 늘 첫 글이 그 자리를 잇는다.
-        let find = |f: &dyn Fn(&(&Rich, ParaKind)) -> bool| paras.iter().position(|p| !p.0.is_empty() && f(p));
-        let same = |p: &(&Rich, ParaKind)| p.1 == kind;
+        let find = |f: &dyn Fn(&MdPara) -> bool| paras.iter().position(|p| !p.text.is_empty() && p.grid.is_none() && f(p));
+        let same = |p: &MdPara| p.kind == kind;
         let alone = !matches!(kind, ParaKind::Follow { .. } | ParaKind::Item { depth: 1.., .. });
-        let Some(k) = find(&|p| alone && same(p) && p.0.same_look(base)).or_else(|| find(&same)).or_else(|| find(&|_| true)) else {
+        let Some(k) = find(&|p| alone && same(p) && p.text.same_look(base)).or_else(|| find(&same)).or_else(|| find(&|_| true)) else {
+            add(Some(b), &paras);
             edits.removed.push(frag);
             continue;
         };
         add(b.checked_sub(1), &paras[..k]);
         add(Some(b), &paras[k + 1..]);
-        let (text, now) = paras[k];
+        let (text, now) = (&paras[k].text, paras[k].kind);
         if now != kind {
             edits.rekind.push((frag, now, text.tidy()));
         } else if !text.same_look(base) {
@@ -527,9 +726,9 @@ pub(crate) fn fill_blanks(md: &MdDoc, paras: &[MdPara], with: &str) -> Vec<MdPar
     let locked = |o: &Origin| matches!(o, Origin::Orig { para, .. } if md.locked.get(*para as usize) == Some(&true));
     paras
         .iter()
-        .map(|(o, text, kind)| {
-            let fill = text.is_empty() && *kind != ParaKind::Body && !locked(o);
-            (o.clone(), if fill { with.into() } else { text.clone() }, *kind)
+        .map(|p| {
+            let fill = p.is_blank() && p.kind != ParaKind::Body && !locked(&p.origin);
+            MdPara { text: if fill { with.into() } else { p.text.clone() }, ..p.clone() }
         })
         .collect()
 }
@@ -539,13 +738,15 @@ fn bridge(paras: &[MdPara]) -> Vec<MdPara> {
     let mut out = Vec::with_capacity(paras.len() + 2);
     let mut open = 0;
     for p in paras {
-        let (need, now) = match p.2 {
-            _ if p.1.is_empty() => (0, open),
+        let (need, now) = match p.kind {
+            _ if p.is_blank() => (0, open),
+            _ if p.grid.is_some() => (0, 0),
             ParaKind::Item { depth, .. } => (depth, depth + 1),
             ParaKind::Follow { depth } => (depth + 1, depth + 1),
             _ => (0, 0),
         };
-        out.extend((open..need).map(|depth| (Origin::New, " ".into(), ParaKind::Item { depth, ordered: false })));
+        let layer = |depth| MdPara { origin: Origin::New, text: " ".into(), kind: ParaKind::Item { depth, ordered: false }, grid: None };
+        out.extend((open..need).map(layer));
         out.push(p.clone());
         open = now;
     }
@@ -590,10 +791,64 @@ fn write_paras(md: &MdDoc, paras: &[MdPara]) -> Result<(Vec<u8>, SourceMap), Sav
     Err(first)
 }
 
+/// 원문 보기에 한 번에 싣는 줄 수와 글의 바이트.
+const SOURCE_LINES: usize = 20_000;
+const SOURCE_BYTES: usize = 2 << 20;
+
+/// 마크다운 원문 보기: 지금 문단들을 저장과 같은 길로 써서 줄마다 어느 문단의 것인지 단다. 문서는 바꾸지 않는다. 조합 중인 임시 글도 든다.
+pub(crate) fn source_text(kind: &SourceKind, engine: &DocEngine) -> Result<DocSource, EngineError> {
+    let SourceKind::Markdown(md) = kind else { return Err(EngineError::new(ErrorCode::BadArgs, "마크다운이 아님")) };
+    let paras = md_paras(md, engine);
+    let (bytes, map) = write_paras(md, &paras).map_err(|e| EngineError::edit_failed(format!("원문 보기: {e:?}")))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| EngineError::edit_failed("원문 보기: UTF-8"))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let skipped = bytes.len() - text.len();
+    let mut starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    if starts.len() > 1 && starts.last() == Some(&text.len()) {
+        starts.pop();
+    }
+    let mut lines: Vec<SourceLine> = (0..starts.len())
+        .map(|i| {
+            let end = starts.get(i + 1).copied().unwrap_or(text.len());
+            SourceLine { text: text[starts[i]..end].trim_end_matches(['\n', '\r']).to_owned(), para: None, changed: false }
+        })
+        .collect();
+    // 빈 문단은 적히지 않으므로, 빈 것끼리만 맞추며 차례로 짝짓는다.
+    let old = md.map.blocks();
+    let mut p = 0;
+    for b in map.blocks() {
+        let empty = b.text.is_empty() && b.table.is_none();
+        while !empty && paras.get(p).is_some_and(|x| x.text.chars().all(|(c, _)| c.is_whitespace()) && x.grid.is_none()) {
+            p += 1;
+        }
+        let Some(para) = paras.get(p) else { break };
+        let slice = map.slice(&map.spans[b.frag]);
+        let same = match &para.origin {
+            Origin::Orig { para, cell } if cell.is_empty() => old.get(*para as usize).is_some_and(|o| md.map.slice(&md.map.spans[o.frag]) == slice),
+            _ => false,
+        };
+        let r = map.spans[b.frag].range();
+        let (from, to) = (r.start.saturating_sub(skipped), r.end.saturating_sub(skipped));
+        let first = starts.partition_point(|s| *s <= from).saturating_sub(1);
+        for (i, l) in lines.iter_mut().enumerate().skip(first).take_while(|(i, _)| starts[*i] < to.max(from + 1)) {
+            // 조각 끝의 줄바꿈 뒤는 다음 줄이다.
+            if starts[i] < to || i == first {
+                l.para.get_or_insert(p as u32);
+                l.changed |= !same;
+            }
+        }
+        p += 1;
+    }
+    let mut room = SOURCE_BYTES;
+    let keep = lines.iter().take(SOURCE_LINES).take_while(|l| room.checked_sub(l.text.len() + 1).map(|r| room = r).is_some()).count();
+    let more = (lines.len() - keep) as u32;
+    lines.truncate(keep);
+    Ok(DocSource { doc_id: String::new(), revision: engine.revision(), lines, more })
+}
+
 /// 마크다운 저장 한 번(저장 스레드): 고침 옮기기 → 쓰기 → 검증 → (바꿀 것이 없으면 여기서 끝) → 단계 쓰기 → 다시 읽기 →
-/// 디스크 지문 확인 → (처음이면) 받은 원본 보관 → 바꿔 넣기 → 색인. 어디서 멈춰도 대상 파일은 그대로다.
-/// 지난 모습은 남기지 않는다(`history: None`).
-pub(crate) fn save_markdown(ctx: &SaveCtx, doc: &SaveDoc, snap: &MdSnap, dest: &Dest) -> SaveOutcome {
+/// 디스크 지문 확인 → (처음이면) 받은 원본 보관 → 바꿔 넣기 → 색인 → 지난 모습 남기기. 어디서 멈춰도 대상 파일은 그대로다.
+pub(crate) fn save_markdown(ctx: &SaveCtx, doc: &SaveDoc, snap: &MdSnap, dest: &Dest, sources: &BTreeSet<HistorySource>) -> SaveOutcome {
     use SaveOutcome::Problem;
     let md = &snap.doc;
     let force_fail = force_verify_failure(doc);
@@ -616,12 +871,12 @@ pub(crate) fn save_markdown(ctx: &SaveCtx, doc: &SaveDoc, snap: &MdSnap, dest: &
         }
     }
     // 받은 원본은 연 md 바이트다.
-    let stamp = match commit_bytes(ctx, doc, &target, expect.as_ref(), &bytes, md.map.bytes(), "마크다운") {
+    let (stamp, history) = match commit_bytes(ctx, doc, &target, expect.as_ref(), (&bytes, md.map.bytes()), sources, "마크다운") {
         Ok(s) => s,
         Err(out) => return out,
     };
     md.set_disk(new_map);
-    SaveOutcome::Saved { stamp, revision: snap.revision, history: None }
+    SaveOutcome::Saved { stamp, revision: snap.revision, history }
 }
 
 /// 시험용 "검증 실패" 표시.
@@ -657,16 +912,16 @@ fn resolve_target(doc: &SaveDoc, dest: &Dest) -> Result<(PathBuf, Option<DiskSta
 }
 
 /// 검증을 지난 바이트를 쓴다: 단계 쓰기 → 다시 읽기 → 디스크 지문 확인 → (처음이면) 받은 원본(`orig`) 보관 →
-/// 바꿔 넣기 → 색인. 새 문서(M3f)는 받은 원본이 없어 보관·색인 대신 녹음만 옮겨 적는다(`save::save_one`과 같다). 어디서 멈춰도 대상 파일은 그대로다. `what`은 로그에 적을 형식 이름.
+/// 바꿔 넣기 → 색인 → 지난 모습 남기기. 새 문서(M3f)는 받은 원본이 없어 보관·색인·지난 모습 대신 녹음만 옮겨 적는다(`save::save_one`과 같다). 어디서 멈춰도 대상 파일은 그대로다. `what`은 로그에 적을 형식 이름.
 fn commit_bytes(
     ctx: &SaveCtx,
     doc: &SaveDoc,
     target: &Path,
     expect: Option<&DiskStamp>,
-    bytes: &[u8],
-    orig: &[u8],
+    (bytes, orig): (&[u8], &[u8]),
+    sources: &BTreeSet<HistorySource>,
     what: &str,
-) -> Result<DiskStamp, SaveOutcome> {
+) -> Result<(DiskStamp, Option<HistoryKept>), SaveOutcome> {
     use SaveOutcome::{NeedsLocation, Problem};
     let (archive, kept, new_doc) = {
         let g = doc.lock();
@@ -687,7 +942,7 @@ fn commit_bytes(
     }
     match expect {
         Some(e) => match fsio::stamp(target) {
-            Ok(now) if &now == e => {}
+            Ok(now) if now.same_content(e) => {}
             Ok(_) => return Err(NeedsLocation(SaveReason::ChangedOnDisk)),
             Err(ErrorCode::NotFound) => return Err(NeedsLocation(SaveReason::Missing)),
             Err(_) => return Err(Problem(SaveReason::WriteFailed)),
@@ -724,7 +979,7 @@ fn commit_bytes(
     };
     let Some(info) = info else {
         relink_new_doc(ctx, doc, &stamp);
-        return Ok(stamp);
+        return Ok((stamp, None));
     };
     {
         let _g = archive_guard();
@@ -732,8 +987,10 @@ fn commit_bytes(
             eprintln!("빛글: 보관함 색인 적기 실패: {code:?}");
         }
     }
+    // `ARCHIVE_LOCK`을 놓은 뒤에 남긴다. 실패해도 파일은 이미 바뀌었다(`history_failed`만 선다).
+    let history = keep_version(ctx, &info.id, bytes, &stamp.sha256, sources);
     doc.update(|g| g.archive = Some(info));
-    Ok(stamp)
+    Ok((stamp, Some(history)))
 }
 
 // ───────────────────────── ODT(첫 바퀴 F3) ─────────────────────────
@@ -760,6 +1017,10 @@ pub(crate) struct OdtDoc {
     pub(super) body: Part,
     /// 화면 표의 칸마다: (표가 든 원본 블록, 컨트롤, 칸) → 그 칸의 문단들.
     pub(super) cells: BTreeMap<(u32, u32, u32), Part>,
+    /// 줄과 칸을 넣고 뺄 수 있는 표: 표가 든 원본 블록 → (컨트롤, 표 조각).
+    pub(super) tables: BTreeMap<u32, (u32, usize)>,
+    /// 새로 생긴 칸의 문단들.
+    pub(super) fresh: Part,
     /// 마지막으로 읽거나 쓴 바이트(바꿀 것이 없는지 가린다). 끝 잠금.
     disk: Mutex<Arc<[u8]>>,
 }
@@ -783,18 +1044,21 @@ fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
     let map = OdtMap::parse(&bytes).map_err(|code| EngineError::new(code, "ODT 원문 지도"))?;
     let blocks = map.blocks();
     let build: Vec<BuildBlock> = blocks.iter().map(|(_, b)| b.clone()).collect();
-    let (mut engine, links) = DocEngine::from_blocks(&build).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
+    let (mut engine, links) = DocEngine::from_looked_blocks(&build, &map.looks()).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));
     }
     let map = Arc::new(map);
     let grids = engine.para_grids();
     let mut cells = BTreeMap::new();
+    let mut tables = BTreeMap::new();
     for (i, (frag, _)) in blocks.iter().enumerate() {
         let (Some(t), Some((control, built)), Some((_, texts))) = (map.table(*frag), engine.built_table(i), grids.get(i)) else { continue };
         let fits = built.len() == t.grid.len() && built.iter().zip(&t.grid).all(|(b, g)| *b == (g.row, g.col));
         if !fits {
             eprintln!("빛글: 지은 표의 칸 차례가 원문과 달라 표를 잠금");
+        } else {
+            tables.insert(i as u32, (control, *frag));
         }
         for (k, texts) in texts.iter().enumerate() {
             let source = t.grid.get(k).filter(|_| fits).and_then(|g| g.cell);
@@ -805,11 +1069,12 @@ fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
             cells.insert((i as u32, control, k as u32), part);
         }
     }
+    let fresh = Part::fresh(map.clone());
     let body = Part::body(map, grids.into_iter().map(|g| g.0).collect());
     // 나누기·합치기에서 종류를 맞추는 명령(`SetBlockKind`)을 엔진이 받게 한다. 번호 목록은 없다.
     engine.set_list_places(Vec::new());
     let orig: Arc<[u8]> = Arc::from(bytes);
-    let doc = OdtDoc { orig: orig.clone(), body, cells, disk: Mutex::new(orig) };
+    let doc = OdtDoc { orig: orig.clone(), body, cells, tables, fresh, disk: Mutex::new(orig) };
     Ok((engine, SourceKind::Odt(Arc::new(doc))))
 }
 
@@ -822,7 +1087,7 @@ pub(crate) struct OdtSnap {
 
 /// ODT 저장 한 번(저장 스레드): 고침 옮기기 → `odt::save`(쓰기 + 검증) → (바꿀 것이 없으면 여기서 끝) → 단계 쓰기.
 /// 거절·검증 실패면 대상 파일은 그대로이고 저장 상태는 문제(`VerifyFailed`). 지난 모습은 남기지 않는다.
-pub(crate) fn save_odt(ctx: &SaveCtx, doc: &SaveDoc, snap: &OdtSnap, dest: &Dest) -> SaveOutcome {
+pub(crate) fn save_odt(ctx: &SaveCtx, doc: &SaveDoc, snap: &OdtSnap, dest: &Dest, sources: &BTreeSet<HistorySource>) -> SaveOutcome {
     use SaveOutcome::Problem;
     let odt = &snap.doc;
     let force_fail = force_verify_failure(doc);
@@ -857,12 +1122,12 @@ pub(crate) fn save_odt(ctx: &SaveCtx, doc: &SaveDoc, snap: &OdtSnap, dest: &Dest
             return SaveOutcome::Saved { stamp: e.clone(), revision: snap.revision, history: None };
         }
     }
-    let stamp = match commit_bytes(ctx, doc, &target, expect.as_ref(), &bytes, &odt.orig, "ODT") {
+    let (stamp, history) = match commit_bytes(ctx, doc, &target, expect.as_ref(), (&bytes, &odt.orig), sources, "ODT") {
         Ok(s) => s,
         Err(out) => return out,
     };
     odt.set_disk(bytes);
-    SaveOutcome::Saved { stamp, revision: snap.revision, history: None }
+    SaveOutcome::Saved { stamp, revision: snap.revision, history }
 }
 
 #[cfg(test)]

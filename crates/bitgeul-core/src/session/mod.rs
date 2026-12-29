@@ -16,6 +16,7 @@ mod ai_prep;
 mod convert;
 pub mod gate;
 mod md_blocks;
+mod md_cells;
 mod odt_blocks;
 pub(crate) mod preview;
 pub(crate) mod save;
@@ -43,7 +44,7 @@ use crate::engine::{Brush, Cells, Rich};
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    DocBookmarks, DocCatalog, DocDues, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryCount, HistoryDiff, HistoryEntry, HistoryList,
+    DocBookmarks, DocCatalog, DocDues, DocMemos, DocSource, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryCount, HistoryDiff, HistoryEntry, HistoryList,
     HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, SlotAt, TextPos, ZoneInfo, CellRange, CellsCopy, TableRef,
 };
 use preview::{Preview, PreviewKey, TextsSlot};
@@ -199,6 +200,8 @@ struct HistoryTarget {
     kept: bool,
     /// 지금 파일 지문의 해시(마지막에 읽거나 쓴 것).
     now_sha: Option<[u8; 32]>,
+    /// 지난 모습을 여는 길.
+    open_as: source::OpenAs,
 }
 
 /// 준비된 문서 하나에 일을 보낼 손잡이.
@@ -637,6 +640,11 @@ impl DocManager {
     /// 받은 문서의 기한(`/공문`, 읽기만).
     pub fn dues(&self, id: &str) -> Result<DocDues, ErrorCode> {
         self.call(id, None, Job::Dues)
+    }
+
+    /// 마크다운 원문 보기(`/원문`): 지금 저장하면 적힐 글. 마크다운이 아니면 `BadArgs`.
+    pub fn source(&self, id: &str) -> Result<DocSource, ErrorCode> {
+        self.call(id, None, Job::Source)
     }
 
     /// 받은 문서의 메모(읽기만).
@@ -1138,10 +1146,6 @@ impl DocManager {
     /// 새 문서이거나 원본이 보관돼 있지 않으면 `NoOriginal`(아무것도 바꾸지 않는다). 그 밖의 거절(`NotEditable`·
     /// `RestoreBlocked`)과 쓰기 실패(`WriteFailed`, 지금 파일을 다시 연다)는 돌아가기와 같다.
     pub fn revert_original(&self, id: &str) -> Result<DocSummary, ErrorCode> {
-        // 마크다운·ODT는 지난 모습을 남기지 않는다(G5): 되돌리기도 하지 않는다.
-        if source::no_history(self.handle(id, None)?.format) {
-            return Err(ErrorCode::NoOriginal);
-        }
         self.restore_inner(id, 0, HistorySource::Revert).map(|r| r.summary)
     }
 
@@ -1154,10 +1158,6 @@ impl DocManager {
     /// `HistoryUnreadable`. 쓰기에 실패하면 파일은 그대로이고 지금 파일로 다시 열고 `WriteFailed`.
     /// 파일 쓰기가 성공했으면 기록 줄을 못 남겨도 성공이다(`history_failed`만 선다).
     pub fn history_restore(&self, id: &str, version: u32) -> Result<HistoryRestored, ErrorCode> {
-        // 마크다운·ODT는 지난 모습이 없다(G5, 기록 목록이 빈 것과 같이 없는 모습).
-        if source::no_history(self.handle(id, None)?.format) {
-            return Err(ErrorCode::BadArgs);
-        }
         self.restore_inner(id, version, HistorySource::Restore)
     }
 
@@ -1383,14 +1383,16 @@ impl DocManager {
     fn history_target(&self, id: &str) -> Result<HistoryTarget, ErrorCode> {
         let h = self.handle(id, None)?;
         let g = h.save.lock();
-        // 새 문서와 마크다운·ODT(G5)는 기록이 없다.
-        if g.new_doc || source::no_history(h.format) {
-            return Ok(HistoryTarget { info: None, kept: false, now_sha: None });
+        let open_as = source::open_as_format(h.format);
+        // 새 문서는 기록이 없다.
+        if g.new_doc {
+            return Ok(HistoryTarget { info: None, kept: false, now_sha: None, open_as });
         }
         Ok(HistoryTarget {
             info: g.archive.clone(),
             kept: g.original_kept,
             now_sha: g.expect.as_ref().map(|s| s.sha256),
+            open_as,
         })
     }
 
@@ -1477,7 +1479,7 @@ impl DocManager {
     /// `current`는 지금 파일 지문과 해시가 같은 가장 새 모습 하나(받은 원본 포함). `readable`은 묶음이 모두
     /// 있고 길이가 닿는가(해시 확인은 읽을 때). 없는 문서 `UNKNOWN_DOC`, 여는 중 `NOT_READY`.
     pub fn history_list(&self, id: &str) -> Result<HistoryList, ErrorCode> {
-        let HistoryTarget { info, kept, now_sha } = self.history_target(id)?;
+        let HistoryTarget { info, kept, now_sha, .. } = self.history_target(id)?;
         let mut entries = Vec::new();
         if let Some(info) = info {
             let original = if kept { self.original_meta(&info.id) } else { None };
@@ -1530,12 +1532,12 @@ impl DocManager {
     /// 없는 모습 `BAD_ARGS`, 읽거나 열 수 없음 `HISTORY_UNREADABLE`, 쪽이 넘침 `PAGE_OUT_OF_RANGE`,
     /// 기다림이 `PREVIEW_WAIT`를 넘음 `NOT_READY`.
     pub fn history_page_svg(&self, id: &str, version: u32, page: u32) -> Result<HistorySvg, ErrorCode> {
-        let HistoryTarget { info, kept, .. } = self.history_target(id)?;
+        let HistoryTarget { info, kept, open_as, .. } = self.history_target(id)?;
         let Some(info) = info else { return Err(ErrorCode::BadArgs) };
         if version == 0 && !kept {
             return Err(ErrorCode::BadArgs);
         }
-        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version };
+        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version, open_as };
         let aid = info.id;
         let store = &self.ctx.history;
         let bytes = move || {
@@ -1550,12 +1552,12 @@ impl DocManager {
     /// 문서 작업 스레드가 낸다. 문서의 수정 번호·저장 상태·되돌리기 기록은 그대로다. 한도(`DIFF_TIME_MS`·
     /// `DIFF_MAX_D`)를 넘으면 `too_many`(수 0, 빈 `marks`). 오류는 `history_page_svg`와 같다(쪽 넘침만 없다).
     pub fn history_diff(&self, id: &str, version: u32) -> Result<HistoryDiff, ErrorCode> {
-        let HistoryTarget { info, kept, .. } = self.history_target(id)?;
+        let HistoryTarget { info, kept, open_as, .. } = self.history_target(id)?;
         let Some(info) = info else { return Err(ErrorCode::BadArgs) };
         if version == 0 && !kept {
             return Err(ErrorCode::BadArgs);
         }
-        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version };
+        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version, open_as };
         let aid = info.id;
         let store = &self.ctx.history;
         let bytes = move || {
@@ -1590,7 +1592,7 @@ impl DocManager {
     }
 
     /// 저장 알약의 수: 파일이 받은 원본과 바이트까지 같은가(`same`)와, `/바뀐 곳`(0번 모습과 견줌)의 수의 합.
-    /// 자리는 재지 않는다. 받은 원본 보관이 없거나(새 문서·마크다운·ODT·처음 저장 전) 열 수 없거나 한도를 넘으면
+    /// 자리는 재지 않는다. 받은 원본 보관이 없거나(새 문서·처음 저장 전) 열 수 없거나 한도를 넘으면
     /// `count`는 `None`. 문서를 바꾸지 않고 저장 길에도 끼지 않는다.
     pub fn history_count(&self, id: &str) -> Result<HistoryCount, ErrorCode> {
         let revision = match self.status(id)?.status {
@@ -1598,7 +1600,7 @@ impl DocManager {
             _ => return Err(ErrorCode::NotReady),
         };
         let mut out = HistoryCount { doc_id: id.to_string(), revision, same: false, count: None };
-        let HistoryTarget { info, kept, now_sha } = self.history_target(id)?;
+        let HistoryTarget { info, kept, now_sha, open_as } = self.history_target(id)?;
         let Some(info) = info.filter(|_| kept) else { return Ok(out) };
         out.same = now_sha == Some(info.orig_sha);
         let save = self.handle(id, None)?.save;
@@ -1631,7 +1633,7 @@ impl DocManager {
             };
             match bytes {
                 Ok(bytes) => {
-                    let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version: 0 };
+                    let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version: 0, open_as };
                     if self.preview.texts_into(key, bytes, slot.clone()).is_err() {
                         save.lock().original_rows = None;
                     }

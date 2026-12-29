@@ -2,7 +2,7 @@
 //! `cargo test -p bitgeul-core --all-features --test odt_table`
 
 use bitgeul_core::engine::BuildBlock;
-use bitgeul_core::odt::{self, OdtEdits, OdtMap, OdtTable, Regroup, SaveError, Span};
+use bitgeul_core::odt::{self, OdtEdits, OdtMap, OdtTable, Regroup, SaveError, ShapeCell, Span, TableShape};
 use bitgeul_core::protocol::ErrorCode;
 use bitgeul_core::testkit::{make_odt_with_content, odt_content_xml};
 
@@ -314,6 +314,57 @@ fn wrong_cells_are_refused() {
         ..Default::default()
     });
     assert_eq!(saved(&orig, &map, &split), body.replace("가나</text:p>", "가</text:p><text:p>나</text:p>"));
+}
+
+/// 표의 짜임을 바꾼 저장본은 뜻한 곳만 달라야 한다: 남은 줄·칸·열 정의, 제목 줄, 새 칸을 저마다 견준다.
+#[test]
+fn verify_catches_changes_in_a_reshaped_table() {
+    let c = |style: &str, t: &str| cell(&format!(" table:style-name=\"{style}\""), &p(t));
+    let row = |style: &str, cells: String| format!("<table:table-row table:style-name=\"{style}\">{cells}</table:table-row>");
+    let defs = "<table:table-column table:style-name=\"가로\"/><table:table-column table:style-name=\"세로\"/>";
+    let head = |rows: String| format!("<table:table-header-rows>{rows}</table:table-header-rows>");
+    let body = |mid: &str| {
+        format!("<table:table table:name=\"t\">{defs}{}{mid}{}</table:table>", head(row("r1", c("a", "제목") + &c("b", "값"))), row("r2", c("c", "하나") + &c("d", "둘")))
+    };
+    let orig = odt_body(&body(""));
+    let map = OdtMap::parse(&orig).unwrap();
+    // 제목 줄 아래에 줄 하나.
+    let mut shape = TableShape::of(first(&map));
+    shape.rows = 3;
+    shape.cells[2].row = 2;
+    shape.cells[3].row = 2;
+    let new = |col: u16, t: &str| ShapeCell { row: 1, col, row_span: 1, col_span: 1, from: None, paras: vec![t.into()] };
+    shape.cells.splice(2..2, [new(0, "새"), new(1, "")]);
+    let edits = OdtEdits { shapes: [(table_at(&map), shape)].into(), ..Default::default() };
+    let want = saved(&orig, &map, &edits);
+    let tampered = |body: &str| odt::verify(&map, &orig, &odt_body(body), &edits);
+    assert!(tampered(&want).is_ok(), "{want}");
+    for (was, now) in [
+        ("\"가로\"/><table:table-column table:style-name=\"세로\"", "\"세로\"/><table:table-column table:style-name=\"가로\""),
+        ("<table:table-header-rows>", "<table:table-rows>"),
+        ("table:style-name=\"r2\"", "table:style-name=\"r1\""),
+        ("table:style-name=\"d\"", "table:style-name=\"c\""),
+        (">하나<", ">하나 <"),
+        (">새<", "><"),
+        ("table:name=\"t\"", "table:name=\"u\""),
+    ] {
+        // 새 줄도 이웃의 스타일을 따르므로 뒤의 것(남은 줄)을 바꾼다.
+        let at = want.rfind(was).unwrap();
+        let bad = format!("{}{now}{}", &want[..at], &want[at + was.len()..]).replacen("</table:table-header-rows>", if now.contains("rows>") { "</table:table-rows>" } else { "</table:table-header-rows>" }, 1);
+        assert_ne!(bad, want, "{was}");
+        assert!(tampered(&bad).is_err(), "{was} → {now}");
+    }
+    assert!(tampered(&body("")).is_err(), "새 줄이 없다");
+    // 없는 칸을 가리키거나 칸이 겹치는 짜임, 셈식이 든 표는 거절한다.
+    let mut wrong = edits.clone();
+    wrong.shapes.values_mut().for_each(|s| s.cells[0].from = Some(9));
+    refused(&orig, &map, &wrong, ErrorCode::OdtEditUnsupported);
+    let mut wrong = edits.clone();
+    wrong.shapes.values_mut().for_each(|s| s.cells[0].col_span = 2);
+    refused(&orig, &map, &wrong, ErrorCode::OdtEditUnsupported);
+    let mut wrong = edits.clone();
+    wrong.shapes.values_mut().for_each(|s| s.cells[2].paras = vec!["줄\n바꿈".into()]);
+    refused(&orig, &map, &wrong, ErrorCode::OdtEditUnsupported);
 }
 
 #[test]

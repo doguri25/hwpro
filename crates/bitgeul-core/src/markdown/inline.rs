@@ -1,4 +1,4 @@
-//! 조각의 줄 안 내용(W3): 글과 그 모양(굵게·기울임·취소선·코드·링크)의 구간 목록, 원문에서 읽기, 원문으로 쓰기.
+//! 조각의 줄 안 내용(W3, 표 칸도): 글과 그 모양(굵게·기울임·취소선·코드·링크)의 구간 목록, 원문에서 읽기, 원문으로 쓰기.
 //!
 //! 읽기(`Reader`)는 파서 이벤트를 따라가며 화면 글자마다 원문 바이트 범위를 적는다(역빗금·문자 참조·줄 안 줄바꿈까지).
 //! 이벤트 사이에 설명할 수 없는 바이트가 하나라도 있거나 모르는 문법(그림, HTML, 자동·참조 링크, 강제 줄바꿈, 할 일 상자,
@@ -342,9 +342,23 @@ pub(crate) struct Reader {
     soft: bool,
     dead: bool,
     ids: u32,
+    /// 표 칸의 글이다: `<br>`은 줄 나눔이고 코드 안의 `\|`는 `|`다.
+    cell: bool,
+}
+
+/// 표 칸 안의 줄 나눔.
+pub(crate) const BR: &str = "<br>";
+
+pub(crate) fn is_br(html: &str) -> bool {
+    let inner = html.trim_ascii().strip_prefix('<').and_then(|s| s.strip_suffix('>')).map(|s| s.trim_end_matches('/').trim_ascii());
+    inner.is_some_and(|s| s.eq_ignore_ascii_case("br"))
 }
 
 impl Reader {
+    pub(crate) fn in_cell() -> Reader {
+        Reader { cell: true, ..Reader::default() }
+    }
+
     pub(crate) fn feed(&mut self, src: &str, ev: &Event, r: &Range<usize>) {
         if !self.dead && self.step(src, ev, r).is_none() {
             self.dead = true;
@@ -410,6 +424,9 @@ impl Reader {
                 let seg = src.get(r.clone())?;
                 let n = seg.bytes().take_while(|b| *b == b'`').count();
                 let inner = seg.get(n..seg.len().checked_sub(n)?)?;
+                if self.cell && inner.contains("\\|") {
+                    return self.code_with_bars(s, inner, r, n);
+                }
                 let pad = usize::from(inner != &**s);
                 if n > MAX_TICKS || inner.contains(['\n', '\r']) || inner.get(pad..inner.len().checked_sub(pad)?)? != &**s {
                     return None;
@@ -423,6 +440,11 @@ impl Reader {
                     at += c.len_utf8();
                 }
                 self.delim(at..r.end, id, false, before);
+                self.pos = Some(r.end);
+            }
+            Event::InlineHtml(s) if self.cell && is_br(s) => {
+                self.enter(src, r.start, false)?;
+                self.push('\n', self.mark, r.clone());
                 self.pos = Some(r.end);
             }
             Event::SoftBreak => {
@@ -481,6 +503,30 @@ impl Reader {
         Some(())
     }
 
+    /// 표 칸의, `|`를 `\|`로 막은 코드.
+    fn code_with_bars(&mut self, s: &str, inner: &str, r: &Range<usize>, n: usize) -> Option<()> {
+        let plain = inner.replace("\\|", "|");
+        let pad = usize::from(plain != s);
+        if n > MAX_TICKS || plain.get(pad..plain.len().checked_sub(pad)?)? != s {
+            return None;
+        }
+        let (id, before) = (self.id(), self.mark);
+        let code = Mark { code: n as u8, ..before };
+        let mut at = r.start + n + pad;
+        self.delim(r.start..at, id, true, code);
+        let raw = inner.get(pad..)?;
+        let mut left = raw;
+        for c in s.chars() {
+            let len = if left.starts_with("\\|") { 2 } else { c.len_utf8() };
+            self.push(c, code, at..at + len);
+            at += len;
+            left = left.get(len..)?;
+        }
+        self.delim(at..r.end, id, false, before);
+        self.pos = Some(r.end);
+        Some(())
+    }
+
     /// 읽은 것이 원문 `r`을 남김없이 설명하면 준다.
     pub(crate) fn finish(self, src: &str, r: &Range<usize>) -> Option<Read> {
         let whole = !self.dead && self.stack.is_empty() && !self.soft && self.pos == Some(r.end) && !self.read.toks.is_empty();
@@ -532,11 +578,13 @@ pub(crate) struct Place<'a> {
 
 pub(crate) const ATX: &str = "# ";
 pub(crate) const ITEM: &str = "- ";
+/// 표의 칸.
+pub(crate) const CELL: &str = "| ";
 
 impl Place<'_> {
-    /// 줄 안 줄바꿈을 둘 수 있는 자리인가(한 줄 제목에는 없다).
+    /// 줄 안 줄바꿈을 둘 수 있는 자리인가(한 줄 제목과 표 칸에는 없다).
     fn breaks(&self) -> bool {
-        self.head != ATX
+        self.head != ATX && self.head != CELL
     }
 }
 
@@ -660,7 +708,8 @@ impl<'a> Gen<'a> {
                 out.push(Seg::Unlink(self.at.links.get(usize::from(m.link) - 1)?));
             } else if m.code > 0 {
                 let text: String = self.chars[i..end].iter().map(|x| x.0).collect();
-                out.push(Seg::Code(code_span(&text, usize::from(m.code))));
+                let code = code_span(&text, usize::from(m.code));
+                out.push(Seg::Code(if self.at.head == CELL { code.replace('|', "\\|") } else { code }));
             } else {
                 out.push(Seg::Ch(i, self.edge[i]));
             }
@@ -682,6 +731,8 @@ impl<'a> Gen<'a> {
             Word,
         }
         let of_char = |c: char| match c {
+            // 표 칸의 줄 나눔은 `<br>`로 적힌다.
+            '\n' => Near::Punct,
             c if c.is_whitespace() => Near::Space,
             c if c.is_alphanumeric() => Near::Word,
             _ => Near::Punct,
@@ -754,6 +805,10 @@ impl<'a> Gen<'a> {
                 Seg::Ch(i, coded) => (*i, *coded),
             };
             let c = self.chars[i].0;
+            if c == '\n' {
+                out.push_str(BR);
+                continue;
+            }
             if coded {
                 out.push_str(&format!("&#{};", c as u32));
                 continue;
@@ -806,7 +861,7 @@ fn reads_as(src: &str, want: &Rich, at: &Place) -> bool {
 
 /// 줄 안 내용 `new`를 적은 원문. `old`는 이 조각의 원래 내용과 원문 바이트(새 조각이면 없음). 적을 수 없으면 `None`.
 pub(crate) fn write(new: &Rich, old: Option<(&Rich, &str)>, at: &Place) -> Option<String> {
-    if new.is_plain() && old.is_none_or(|(o, src)| o.is_plain() && o.text == src && !src.contains(SPECIAL)) {
+    if at.head != CELL && new.is_plain() && old.is_none_or(|(o, src)| o.is_plain() && o.text == src && !src.contains(SPECIAL)) {
         return Some(escape_in(&new.text, at.head == ATX));
     }
     let chars: Vec<(char, Mark)> = new.chars().collect();
@@ -855,7 +910,8 @@ fn patch(gen: &Gen, new: &Rich, old: &Rich, src: &str) -> Option<String> {
         let fit = pairs.filter(|(a, b)| a.stack == b.stack && a.pos <= b.pos && mark.is_none_or(|m| m == look(a.mark)));
         if let Some((a, b)) = fit.min_by_key(|(a, _)| a.stack.len()).map(|(a, b)| (a, b.pos)) {
             let (code, a) = (a.mark.code > 0, a.pos);
-            let text = if code { mid.iter().map(|x| x.0).collect() } else { gen.text(head..now_end, true, 0, Guard::Space)? };
+            let bars = |s: String| if at.head == CELL { s.replace('|', "\\|") } else { s };
+            let text = if code { bars(mid.iter().map(|x| x.0).collect()) } else { gen.text(head..now_end, true, 0, Guard::Space)? };
             if let Some(out) = join(a, &text, b) {
                 return Some(out);
             }

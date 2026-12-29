@@ -27,6 +27,7 @@ use crate::engine::edit::{self, Applied, EndKeep};
 use crate::engine::error::EngineError;
 use crate::engine::format;
 use crate::engine::journal::EditJournal;
+use crate::engine::md_table;
 use crate::engine::place::place_width;
 use crate::engine::slot::{self, GuideLooks, LinesOut, Spelled};
 use crate::engine::{leaf, para_at, with_leaf, DocEngine};
@@ -94,7 +95,13 @@ pub(super) fn make(
     let guard = Guard::begin(core, journal, at.section, at.para)?;
     let made = past_slot(core, at)
         .and_then(|at| create(core, &at, rows, cols, widths))
-        .and_then(|r| fill(core, &r).map(|()| r));
+        .and_then(|r| fill(core, &r).map(|()| r))
+        .and_then(|r| {
+            if journal.marked() && r.cell.is_empty() {
+                md_table::settle_new(core, r.para as usize, r.control as usize, widths)?;
+            }
+            Ok(r)
+        });
     let new_ref = match made {
         Ok(r) => r,
         Err(e) => {
@@ -105,6 +112,11 @@ pub(super) fn make(
     if let Err(e) = guard.map(core, journal) {
         guard.abort(core, journal);
         return Err(e);
+    }
+    if journal.sourced() {
+        // 원본의 표가 있던 문단에 놓였을 수 있다. 새 표의 칸은 모두 새 칸이다.
+        let cells = resolve(core, &new_ref).map_or(0, |t| t.grid.cells.len());
+        journal.regrid(new_ref.section, new_ref.para, new_ref.control, &vec![None; cells]);
     }
     let undo = guard.finish(core);
     let caret = match resolve(core, &new_ref) {

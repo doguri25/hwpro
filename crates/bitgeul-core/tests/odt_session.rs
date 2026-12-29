@@ -263,20 +263,25 @@ fn odt_session_roundtrip() {
     let (of, sf) = (om.frag(frag_of(&om, FIRST)).unwrap(), sm.frag(frag_of(&sm, FIRST)).unwrap());
     assert_eq!(&om.content_xml()[of.open_tag.clone()], &sm.content_xml()[sf.open_tag.clone()]);
 
-    // 지난 모습은 남기지 않고(G5), 받은 원본(받은 .odt 바이트)은 보관한다.
+    // 받은 원본(받은 .odt 바이트)을 보관하고 지난 모습을 남긴다.
     match e.m.status(&id).unwrap().status {
         DocStatus::Ready { original_kept, history_count, .. } => {
-            assert!(original_kept);
-            assert_eq!(history_count, 0);
+            assert_eq!((original_kept, history_count), (true, 2));
         }
         other => panic!("{other:?}"),
     }
     let sha: [u8; 32] = Sha256::digest(&orig).into();
     let kept = e.data.path().join("history").join(archive_id(&sha)).join("original");
     assert_eq!(std::fs::read(&kept).unwrap(), orig);
-    assert!(e.m.history_list(&id).unwrap().entries.is_empty());
-    assert_eq!(e.m.history_restore(&id, 0).map(|_| ()), Err(ErrorCode::BadArgs));
-    assert_eq!(e.m.revert_original(&id).map(|_| ()), Err(ErrorCode::NoOriginal));
+    assert_eq!(e.m.history_page_svg(&id, 0, 0).unwrap().page_count, 1);
+    assert_eq!(e.m.history_diff(&id, 0).unwrap().changed, 1);
+    // 받은 원본으로 되돌렸다가 고친 모습으로 돌아온다.
+    e.m.revert_original(&id).unwrap();
+    e.m.wait_settled(&id, LONG).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), orig);
+    e.m.history_restore(&id, 1).unwrap();
+    e.m.wait_settled(&id, LONG).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
 
     // 다시 열면 고친 글이다.
     e.m.close(&id).unwrap();

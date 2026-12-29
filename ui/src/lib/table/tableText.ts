@@ -47,7 +47,8 @@ export const TABLE_TEXT = {
   createSideEffect: '여기에 표를 넣으면 고칠 수 없는 다른 곳이 바뀌어 넣지 않았습니다.',
   locked: '이 표는 원본 서식을 지키려고 잠겨 있습니다.',
   /** ODT 표의 줄·칸·모양을 바꾸려 할 때(마지막 칸의 Tab 따위). */
-  odtCellsOnly: 'ODT의 표는 칸 안의 글만 고칠 수 있습니다.',
+  odtShape: '이 표는 줄과 칸을 바꿀 수 없습니다. 셈식이 든 표는 원본 그대로 둡니다.',
+  odtTable: 'ODT에서는 표의 글과 줄, 칸만 고칠 수 있습니다.',
   toolLabel: '표 도구',
   /** 제 차례에 보니 고른 칸이 없어졌거나 표를 다시 읽지 못했다. */
   lost: '표가 바뀌어 하지 않았습니다. 칸을 다시 골라 주세요.',
@@ -96,6 +97,7 @@ export const announceText = {
   borderChanged: '테두리 바꿈',
   aligned: { top: '칸 위로 맞춤', middle: '칸 가운데로 맞춤', bottom: '칸 아래로 맞춤' },
   padChanged: '칸 여백 바꿈',
+  lined: { left: '세로줄 왼쪽 맞춤', center: '세로줄 가운데 맞춤', right: '세로줄 오른쪽 맞춤', none: '세로줄 맞춤 없앰' },
   titleSet: '제목 줄 정함. 표가 다음 쪽으로 이어지면 되풀이됩니다.',
   titleHidden: '제목 줄 정함. 이 표는 쪽에서 나뉘지 않아 되풀이되지는 않습니다.',
   titleCleared: '제목 줄 없앰',
@@ -143,7 +145,8 @@ export function tableErrorText(code: ErrorCode, ctx: { cmdKind?: string; rows?: 
       return TABLE_TEXT.sideEffect;
     case 'ODT_EDIT_UNSUPPORTED':
       // 표 넣기는 표가 아닌 다른 고침 거절과 같은 글로 알린다.
-      return ctx.cmdKind === 'TableCreate' ? null : TABLE_TEXT.odtCellsOnly;
+      if (ctx.cmdKind === 'TableCreate') return null;
+      return /^Table(Insert|Delete)(Row|Col)/.test(ctx.cmdKind ?? '') ? TABLE_TEXT.odtShape : TABLE_TEXT.odtTable;
     default:
       return null;
   }

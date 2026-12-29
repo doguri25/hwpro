@@ -7,8 +7,10 @@
 mod blank;
 mod blocks;
 mod divide;
+mod look;
 pub mod read;
 pub mod scan;
+mod reshape;
 mod table;
 pub mod write;
 
@@ -20,5 +22,7 @@ pub use read::{
     MAX_MANIFEST_BYTES, MAX_PLAIN_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES, MIMETYPE, ODT_MIME,
 };
 pub use scan::MAX_XML_DEPTH;
+pub use reshape::{ShapeCell, TableShape};
 pub use table::{GridCell, OdtCell, OdtTable};
+pub(crate) use blocks::plain_ok;
 pub use write::{can_edit, can_write, save, verify, write, SaveError, VerifyMismatch};

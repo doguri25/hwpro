@@ -29,7 +29,7 @@ use crate::fsio;
 use crate::history;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, DocFormat, Dropped, EditCmd, EditResult, Editability, ErrorCode, FindOptions, FindRange, FindRects,
-    DocBookmarks, DocCatalog, DocDues, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoEndnote, NoMemo, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
+    DocBookmarks, DocCatalog, DocDues, DocMemos, DocSource, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoEndnote, NoMemo, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
     Selection, SlotAt, TextPos, ZoneInfo, CellRange, TableRef,
 };
 
@@ -85,6 +85,8 @@ pub(crate) enum Job {
     Memos(Reply<DocMemos>),
     Bookmarks(Reply<DocBookmarks>),
     Dues(Reply<DocDues>),
+    /// 마크다운 원문 보기.
+    Source(Reply<DocSource>),
     Slot { from: Option<TextPos>, start: Option<TextPos>, back: bool, empty: bool, enter: bool, reply: Reply<Option<SlotAt>> },
     LinkAt { page: u32, x: f32, y: f32, reply: Reply<Option<LinkAt>> },
     /// 찾은 곳 네모(M3b). 문서를 바꾸지 않는다.
@@ -176,6 +178,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::Dues(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Source(reply) => {
                 let _ = reply.send(Err(err()));
             }
             Job::Slot { reply, .. } => {
@@ -585,16 +590,14 @@ fn open(
             let new_doc = side.doc.lock().new_doc;
             let archived = (!new_doc).then(|| side.ctx.archive_info(sha));
             // 기록 부채에 놓일 모습 수(M3g). 세션 잠금 밖에서 문서 번호 잠금 아래 읽는다. 새 문서는 0.
-            // 마크다운은 지난 모습을 남기지 않는다(받은 원본 보관만, G5).
-            let text_source = side.kind().format().is_some();
-            let history_count = archived.as_ref().filter(|_| !text_source).map_or(0, |(info, kept)| {
+            let history_count = archived.as_ref().map_or(0, |(info, kept)| {
                 let _g = history::doc_guard(&info.id);
                 side.ctx.history.count(&info.id, *kept)
             });
             let (editable, revision) = (engine.editability().editable, engine.revision());
             let rows_from_engine = archived
                 .as_ref()
-                .filter(|(info, _)| !text_source && info.orig_sha == sha)
+                .filter(|(info, _)| info.orig_sha == sha)
                 .map(|(info, _)| info.id.clone());
             side.doc.update(|g| {
                 let (info, kept) = match archived {
@@ -714,7 +717,10 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 };
                 // 원문 형식이 받지 못하는 고침은 엔진을 바꾸기 전에 거절한다(`session::source`).
                 let r = super::source::check_edit(side.kind(), e, cmds)
-                    .and_then(|cmds| e.apply_held(&cmds, caret.as_ref(), now()))
+                    .and_then(|cmds| {
+                        let judge = super::source::judge(side.kind(), &cmds);
+                        e.apply_judged(&cmds, caret.as_ref(), now(), judge.as_deref())
+                    })
                     .map(|r| with_id(r, id));
                 note_source(e, revision, side, source);
                 publish(shared, e, revision, side);
@@ -767,6 +773,12 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 });
                 publish(shared, e, revision, side);
                 r
+            }),
+            Job::Source(reply) => run_job(id, &mut engine, shared, reply, |e| {
+                super::source::source_text(side.kind(), e).map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                })
             }),
             Job::Dues(reply) => run_job(id, &mut engine, shared, reply, |e| {
                 e.dues().map(|mut r| {

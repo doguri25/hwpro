@@ -100,7 +100,7 @@ fn check_map(name: &str, bytes: &[u8], map: &SourceMap) {
                 assert!(
                     matches!(
                         f.kind,
-                        FragKind::Heading { .. } | FragKind::Para | FragKind::ListItemPara { .. }
+                        FragKind::Heading { .. } | FragKind::Para | FragKind::ListItemPara { .. } | FragKind::Table
                     ),
                     "{name}: 고칠 수 없는 종류가 열렸다 {:?}",
                     f.kind
@@ -125,7 +125,7 @@ fn check_map(name: &str, bytes: &[u8], map: &SourceMap) {
         };
         assert_eq!(f.kind, b.kind, "{name}");
         assert!(!b.text.contains('\r'), "{name}: 화면 글에 CR");
-        if f.editable {
+        if f.editable && b.table.is_none() {
             // 고칠 수 있는 조각의 글은 한 줄이고, 원문의 줄바꿈마다 그 자리를 아는 빈칸이 하나 있다(W3).
             assert!(!b.text.contains('\n'), "{name}: 고칠 수 있는 글에 줄바꿈");
             let slice = std::str::from_utf8(&bytes[f.range.clone()]).unwrap();
@@ -532,13 +532,12 @@ fn plain_para_text_equals_source_slice() {
     assert!(frag_of(&map, &b).editable);
 
     let map = parse_ok("04", &get("04-"));
-    let row = block_by_text(&map, "3월 2일 | 기초 | 1층 강의실");
-    assert_eq!(row.kind, FragKind::TableRow);
-    assert_eq!(frag_text(&map, &row), "| 3월 2일 | 기초 | 1층 강의실 |");
-    assert_eq!(
-        block_by_text(&map, "날짜 | 과정 | 장소").kind,
-        FragKind::TableRow
-    );
+    let table = map.blocks().into_iter().find(|b| b.kind == FragKind::Table).unwrap();
+    assert!(frag_of(&map, &table).editable);
+    let rows = &table.table.as_ref().unwrap().rows;
+    let texts = |r: usize| rows[r].cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>();
+    assert_eq!(texts(0), ["날짜", "과정", "장소"]);
+    assert_eq!(texts(1), ["3월 2일", "기초", "1층 강의실"]);
 
     let map = parse_ok("05", &get("05-"));
     let code = block_by_text(&map, "cargo build --release\n./target/release/app --help");

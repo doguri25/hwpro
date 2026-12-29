@@ -39,17 +39,19 @@ export interface TableCmdDef {
   guide?: string;
   /** Alt+Insert(넣기)·Alt+Delete(지우기) 목록에 보이는 무리. */
   group?: TableGroup;
+  /** 표의 모양을 적을 수 없는 문서(마크다운, ODT)에서도 된다. */
+  plain?: boolean;
 }
 
 /** 명령 표(계획서 "입력 막대 명령" 순서 그대로). */
 export const TABLE_COMMANDS: readonly TableCmdDef[] = [
-  { name: '표', guide: '3x4' },
-  { name: '줄위', group: 'insert' },
-  { name: '줄아래', group: 'insert' },
-  { name: '칸왼쪽', group: 'insert' },
-  { name: '칸오른쪽', group: 'insert' },
-  { name: '줄지우기', group: 'delete' },
-  { name: '칸지우기', group: 'delete' },
+  { name: '표', guide: '3x4', plain: true },
+  { name: '줄위', group: 'insert', plain: true },
+  { name: '줄아래', group: 'insert', plain: true },
+  { name: '칸왼쪽', group: 'insert', plain: true },
+  { name: '칸오른쪽', group: 'insert', plain: true },
+  { name: '줄지우기', group: 'delete', plain: true },
+  { name: '칸지우기', group: 'delete', plain: true },
   { name: '합치기' },
   { name: '나누기', guide: '2x1' },
   { name: '배경', guide: '노랑·#rrggbb·없음' },
@@ -70,7 +72,7 @@ export const TABLE_COMMANDS: readonly TableCmdDef[] = [
   { name: '표 높이', guide: '60' },
   { name: '표 위로' },
   { name: '표 아래로' },
-  { name: '표지우기', group: 'delete' },
+  { name: '표지우기', group: 'delete', plain: true },
 ];
 
 const NAMES = new Set(TABLE_COMMANDS.map((c) => c.name.split(' ')[0]));
@@ -79,6 +81,9 @@ export const isTableCmd = (name: string, arg: string): boolean => (name === '제
 
 /** 목록 줄 번호표 앞머리(`tbl:줄위`). 모양 명령은 `cmd:`·`arg:`다. */
 const ID_PREFIX = 'tbl:';
+
+/** 세로줄의 가로 맞춤(마크다운). `none`은 정하지 않음이다. */
+export type ColumnAlign = 'left' | 'center' | 'right' | 'none';
 
 export type TableCmd =
   | { name: '표'; rows: number; cols: number }
@@ -92,6 +97,7 @@ export type TableCmd =
   | { name: '배경'; color: string | null }
   | { name: '테두리'; border: BorderKind; line?: BorderLine }
   | { name: '칸'; align: CellAlign }
+  | { name: '맞춤'; align: ColumnAlign }
   | { name: '칸 여백'; pad: CellPad }
   /** 고른 칸이 없으면 표 전체를 같게 나눈다. */
   | { name: '같게'; axis: EqualAxis }
@@ -385,6 +391,14 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
       };
     case '칸':
       return { cmd: { kind: 'TableAlign', table: ref, range: here, align: cmd.align }, say: announceText.aligned[cmd.align] };
+    case '맞춤': {
+      // 핵심부가 그 세로줄의 모든 칸에 준다.
+      const at = (col: number) => table.cells.find((c) => c.row === here.top && c.col === col)?.start;
+      const [start, end] = [at(here.left), at(here.right)];
+      if (!start || !end) return { error: TABLE_TEXT.lost };
+      const align = cmd.align === 'none' ? 'justify' : cmd.align;
+      return { cmd: { kind: 'FormatParas', start, end, props: { align } }, say: announceText.lined[cmd.align] };
+    }
     case '줄 높이':
       return { cmd: { kind: 'TableRowHeight', table: ref, top: here.top, bottom: here.bottom, height: cmd.height }, say: rowSay(ctx.parts ?? [table], here.top, here.bottom, cmd.height) };
     case '칸 여백':

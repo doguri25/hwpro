@@ -45,6 +45,8 @@ pub struct OdtCell {
     pub inner_range: Range<usize>,
     pub empty_element: bool,
     pub qname: String,
+    /// `table:style-name`.
+    pub style: Option<String>,
     /// 칸 전체를 고칠 수 없다(머리 설명).
     pub locked: bool,
     /// 칸 안쪽만 덮는 지도(범위는 `content.xml` 안의 자리).
@@ -70,6 +72,43 @@ pub struct OdtTable {
     pub cells: Vec<OdtCell>,
     /// 열마다의 너비(HU). 하나라도 모르면 빈 목록.
     widths: Vec<u32>,
+    /// 줄과 열의 정의가 원문의 어디에 있는가(`reshape.rs`).
+    pub(super) frame: Frame,
+}
+
+/// 표의 짜임을 이루는 요소들의 자리(`content.xml` 안, 문서 차례).
+#[derive(Debug, Clone, Default)]
+pub(super) struct Frame {
+    pub columns: Vec<Part>,
+    pub rows: Vec<RowPart>,
+    /// 줄이나 열 정의를 묶는 요소(`table:table-header-rows` 따위). 안이 모두 없어지면 함께 없앤다.
+    pub groups: Vec<Group>,
+    /// 셈식이 든 칸이 있는가. 줄이나 칸이 밀리면 셈식이 다른 칸을 가리키므로 짜임을 바꾸지 않는다.
+    pub formula: bool,
+}
+
+/// 되풀이될 수 있는 요소 하나.
+#[derive(Debug, Clone)]
+pub(super) struct Part {
+    pub range: Range<usize>,
+    pub open_tag: Range<usize>,
+    pub repeat: usize,
+    /// 안쪽 묶음(`Frame::groups`).
+    pub group: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RowPart {
+    pub row: Part,
+    pub qname: String,
+    /// 칸 요소들(덮인 칸까지)과 그 칸(`OdtTable::cells`. 덮인 칸이면 `None`).
+    pub slots: Vec<(Part, Option<usize>)>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Group {
+    pub range: Range<usize>,
+    pub parent: Option<usize>,
 }
 
 impl OdtTable {
@@ -88,8 +127,10 @@ impl OdtTable {
             row_span: g.row_span,
             col_span: g.col_span,
             paras: g.cell.map(paras).unwrap_or_default(),
+            runs: Vec::new(),
+            align: Default::default(),
         });
-        BuildTable { rows: self.rows, cols: self.cols, widths: self.widths.clone(), cells: cells.collect() }
+        BuildTable { rows: self.rows, cols: self.cols, widths: self.widths.clone(), cells: cells.collect(), marked: false }
     }
 }
 
@@ -176,6 +217,7 @@ struct Open {
     start: usize,
     open_tag: Range<usize>,
     qname: String,
+    style: Option<String>,
     locked: bool,
     ns: Namespaces,
     flow: Flow,
@@ -198,13 +240,19 @@ pub(super) fn read(
     let mut cells: Vec<OdtCell> = Vec::new();
     let mut all_locked = false;
     let mut open: Option<Open> = None;
-    // 읽지 않고 지나가는 요소의 깊이.
-    let mut skip: Option<usize> = None;
+    // 읽지 않고 지나가는 요소의 깊이와, 그것이 열 정의나 덮인 칸인가.
+    let mut skip: Option<(usize, bool)> = None;
+    let mut frame = Frame::default();
+    // 열려 있는 줄과 묶음의 (깊이, 묶음 번호. 줄이면 None).
+    let mut inside: Vec<(usize, Option<usize>)> = Vec::new();
     while let Some(ev) = w.next_ev()? {
         let ev = shift(ev, base);
-        if let Some(d) = skip {
+        if let Some((d, part)) = skip {
             if matches!(ev.kind, EvKind::Close { .. }) && ev.depth == d {
                 skip = None;
+                if part {
+                    frame.end_part(ev.range.end);
+                }
             }
             continue;
         }
@@ -216,30 +264,60 @@ pub(super) fn read(
                 continue;
             }
             if let Some(o) = open.take() {
+                frame.end_part(ev.range.end);
                 cells.push(close(head, o, ev.range));
             }
             continue;
         }
+        if matches!(ev.kind, EvKind::Close { .. }) {
+            if let Some((_, group)) = inside.pop_if(|(d, _)| *d == ev.depth) {
+                match group {
+                    Some(g) => frame.groups[g].range.end = ev.range.end,
+                    None => frame.rows.iter_mut().next_back().into_iter().for_each(|r| r.row.range.end = ev.range.end),
+                }
+            }
+            continue;
+        }
         let EvKind::Open { qname, name, attrs, empty } = &ev.kind else { continue };
+        let group = inside.iter().rev().find_map(|(_, g)| *g);
+        let part = |repeat| Part { range: ev.range.clone(), open_tag: ev.range.clone(), repeat, group };
         match name.as_str() {
             _ if ev.depth == 0 => all_locked = protected(attrs),
-            "table:table-columns" | "table:table-header-columns" | "table:table-column-group" => {}
-            "table:table-rows" | "table:table-header-rows" | "table:table-row-group" => {}
+            "table:table-columns" | "table:table-header-columns" | "table:table-column-group" | "table:table-rows"
+            | "table:table-header-rows" | "table:table-row-group" => {
+                if !*empty {
+                    inside.push((ev.depth, Some(frame.groups.len())));
+                }
+                frame.groups.push(Group { range: ev.range.clone(), parent: group });
+            }
             "table:table-column" => {
                 let n = count(attrs, "table:number-columns-repeated").min(MAX_COLS + 1);
                 let width = attr(attrs, "table:style-name").and_then(|s| widths.by_style.get(s)).copied();
                 if columns.len() <= MAX_COLS {
                     columns.extend(std::iter::repeat_n(width, n));
                 }
-                skip = (!*empty).then_some(ev.depth);
+                skip = (!*empty).then_some((ev.depth, true));
+                frame.columns.push(part(count(attrs, "table:number-columns-repeated")));
             }
-            "table:table-row" => rows.push(Row { repeat: count(attrs, "table:number-rows-repeated"), slots: Vec::new() }),
+            "table:table-row" => {
+                let repeat = count(attrs, "table:number-rows-repeated");
+                rows.push(Row { repeat, slots: Vec::new() });
+                frame.rows.push(RowPart { row: part(repeat), qname: qname.clone(), slots: Vec::new() });
+                if !*empty {
+                    inside.push((ev.depth, None));
+                }
+            }
             "table:covered-table-cell" | "table:table-cell" => {
                 let Some(row) = rows.last_mut() else { return Ok(None) };
                 let repeat = count(attrs, "table:number-columns-repeated");
                 let mut slot = Slot { cell: None, repeat, span: (1, 1) };
-                if name == "table:covered-table-cell" {
-                    skip = (!*empty).then_some(ev.depth);
+                let covered = name == "table:covered-table-cell";
+                if let Some(r) = frame.rows.last_mut() {
+                    r.slots.push((part(repeat), (!covered).then_some(cells.len())));
+                }
+                frame.formula |= attr(attrs, "table:formula").is_some();
+                if covered {
+                    skip = (!*empty).then_some((ev.depth, true));
                     row.slots.push(slot);
                     continue;
                 }
@@ -251,6 +329,7 @@ pub(super) fn read(
                     start: ev.range.start,
                     open_tag: ev.range.clone(),
                     qname: qname.clone(),
+                    style: attr(attrs, "table:style-name").map(str::to_owned),
                     locked: all_locked || row.repeat > 1 || repeat > 1 || protected(attrs) || has_value(attrs),
                     // 이름공간은 쌓이기만 하므로 수가 같으면 같은 것이다.
                     ns: if here.len() == ns.len() { ns.clone() } else { here.into() },
@@ -264,7 +343,7 @@ pub(super) fn read(
                     open = Some(o);
                 }
             }
-            "text:soft-page-break" | "table:title" | "table:desc" | "office:forms" => skip = (!*empty).then_some(ev.depth),
+            "text:soft-page-break" | "table:title" | "table:desc" | "office:forms" => skip = (!*empty).then_some((ev.depth, false)),
             _ => return Ok(None),
         }
     }
@@ -274,7 +353,17 @@ pub(super) fn read(
     let Some(left) = room.checked_sub(paras) else { return Ok(None) };
     *room = left;
     let widths: Option<Vec<u32>> = (0..n_cols).map(|c| columns.get(c).copied().flatten()).collect();
-    Ok(Some(OdtTable { rows: n_rows as u16, cols: n_cols as u16, grid, cells, widths: widths.unwrap_or_default() }))
+    Ok(Some(OdtTable { rows: n_rows as u16, cols: n_cols as u16, grid, cells, widths: widths.unwrap_or_default(), frame }))
+}
+
+impl Frame {
+    /// 마지막에 연 열 정의나 칸이 `end`에서 닫혔다.
+    fn end_part(&mut self, end: usize) {
+        let slot = self.rows.last_mut().and_then(|r| r.slots.last_mut()).map(|s| &mut s.0);
+        if let Some(p) = slot.or(self.columns.last_mut()) {
+            p.range.end = end;
+        }
+    }
 }
 
 /// 표 조각 안의 자리를 `content.xml` 안의 자리로.
@@ -297,6 +386,7 @@ fn close(head: &Head, o: Open, tail: Range<usize>) -> OdtCell {
         empty_element: tail.is_empty(),
         open_tag: o.open_tag,
         qname: o.qname,
+        style: o.style,
         locked: o.locked || other,
         map: Arc::new(map),
     }

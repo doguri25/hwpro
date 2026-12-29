@@ -64,6 +64,9 @@ pub enum Origin {
 /// 칸 목록 하나의 지도: 지금 칸 문단마다 원본 칸 문단 번호(None = 새 문단).
 type ListMap = Vec<Option<u32>>;
 
+/// 표 하나(구역, 원본 최상위 문단, 컨트롤)의 지금 칸마다 원본 칸 번호(None = 새 칸).
+type GridMaps = BTreeMap<(u32, u32, u32), Vec<Option<u32>>>;
+
 /// 한 요청의 명령들을 함께 되돌리려고 잡아 둔 것.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum Hold {
@@ -81,6 +84,11 @@ pub struct EditJournal {
     sections: Vec<Option<Vec<Option<u32>>>>,
     /// 손댄 칸 목록의 지도.
     lists: BTreeMap<ListKey, ListMap>,
+    /// 줄·칸을 넣거나 지워 칸 번호가 원본과 달라진 최상위 표들. 원문을 따로 지키는 문서(`sourced`)에만 적는다: 한컴 문서의 병합은 짜임이
+    /// 바뀐 표를 품은 문단을 통째로 새로 쓰므로 칸의 원본을 묻지 않는다.
+    grids: GridMaps,
+    /// 원문을 따로 지키는 문서(마크다운·odt)인가. 지을 때 한 번 정하고 되돌리지 않는다.
+    sourced: bool,
     /// 본문을 새 폭으로 다시 접은 구역.
     refolded: BTreeSet<u32>,
     /// 글자 모양에 마크다운 표시(`engine/marks.rs`)를 적는 문서인가. 지을 때 한 번 정하고 되돌리지 않는다.
@@ -139,6 +147,7 @@ pub struct JournalSnapshot {
     entries: Vec<(u32, Option<Vec<Option<u32>>>)>,
     /// 그 구역들의 칸 목록 지도.
     lists: Vec<(ListKey, ListMap)>,
+    grids: GridMaps,
     /// 그 구역들 가운데 다시 접은 구역.
     refolded: Vec<u32>,
     /// 그 구역들 가운데 번호를 다시 매긴 구역과 그 종류.
@@ -164,6 +173,36 @@ impl EditJournal {
 
     pub(crate) fn marked(&self) -> bool {
         self.marked
+    }
+
+    pub(crate) fn set_sourced(&mut self) {
+        self.sourced = true;
+    }
+
+    /// 원문을 따로 지키는 문서(마크다운·odt)인가.
+    pub(crate) fn sourced(&self) -> bool {
+        self.sourced
+    }
+
+    /// 표의 지금 칸 `cell`의 원본 칸(새 칸이면 None).
+    pub(crate) fn cell_origin(&self, section: u32, para: u32, control: u32, cell: u32) -> Option<u32> {
+        self.grids.get(&(section, para, control)).map_or(Some(cell), |m| m.get(cell as usize).copied().flatten())
+    }
+
+    pub(crate) fn any_regridded(&self) -> bool {
+        !self.grids.is_empty()
+    }
+
+    /// 표의 칸 번호가 원본과 달라진 적이 있는가(되돌리면 아니다).
+    pub(crate) fn regridded(&self, section: u32, para: u32, control: u32) -> bool {
+        self.grids.contains_key(&(section, para, control))
+    }
+
+    /// 표의 칸들이 자리를 바꿨다: `from`은 지금 칸마다 바꾸기 전의 칸 번호(None = 새 칸). `para`는 지금 최상위 문단이다.
+    pub(crate) fn regrid(&mut self, section: u32, para: u32, control: u32, from: &[Option<u32>]) {
+        let Origin::Orig { para, .. } = self.origin(section, para, &[]) else { return };
+        let now = from.iter().map(|c| c.and_then(|c| self.cell_origin(section, para, control, c))).collect();
+        self.grids.insert((section, para, control), now);
     }
 
     pub(crate) fn hold(&mut self, what: Hold) {
@@ -350,7 +389,8 @@ impl EditJournal {
         let refolded = entries.iter().map(|(e, _)| *e).filter(|e| self.refolded.contains(e)).collect();
         let renoted = self.renoted.iter().filter(|(s, _)| entries.iter().any(|(e, _)| e == s)).copied().collect();
         let grown = self.grown.iter().filter(|(k, _)| entries.iter().any(|(e, _)| *e == k.0)).map(|(k, v)| (*k, *v)).collect();
-        JournalSnapshot { entries, lists, refolded, renoted, grown, seam: self.seam.clone() }
+        let grids = self.grids.iter().filter(|(k, _)| entries.iter().any(|(e, _)| *e == k.0)).map(|(k, v)| (*k, v.clone())).collect();
+        JournalSnapshot { entries, lists, grids, refolded, renoted, grown, seam: self.seam.clone() }
     }
 
     /// 사본에 든 구역들을 사본 때로 되돌린다(다른 구역은 그대로).
@@ -358,10 +398,12 @@ impl EditJournal {
         for (section, map) in &s.entries {
             *self.slot(*section) = map.clone();
             self.lists.retain(|k, _| k.section != *section);
+            self.grids.retain(|k, _| k.0 != *section);
             self.refolded.remove(section);
             self.renoted.retain(|(s, _)| s != section);
             self.grown.retain(|k, _| k.0 != *section);
         }
+        self.grids.extend(s.grids.iter().map(|(k, v)| (*k, v.clone())));
         self.refolded.extend(&s.refolded);
         self.renoted.extend(&s.renoted);
         self.grown.extend(s.grown.iter().copied());
@@ -384,12 +426,15 @@ impl EditJournal {
         };
         let mut orig: Vec<CellStep> = Vec::with_capacity(cell.len());
         for step in cell {
+            // 자리가 바뀐 칸은 최상위 표에만 적는다.
+            let at = if orig.is_empty() { self.cell_origin(section, top, step.control, step.cell) } else { Some(step.cell) };
+            let Some(at) = at else { return Origin::New };
             let key = ListKey {
                 section,
                 para: top,
                 outer: orig.clone(),
                 control: step.control,
-                cell: step.cell,
+                cell: at,
             };
             let p = match self.lists.get(&key) {
                 None => step.para,
@@ -399,7 +444,7 @@ impl EditJournal {
                     Some(Some(o)) => *o,
                 },
             };
-            orig.push(CellStep { control: step.control, cell: step.cell, para: p });
+            orig.push(CellStep { control: step.control, cell: at, para: p });
         }
         Origin::Orig { para: top, cell: orig }
     }
@@ -432,6 +477,7 @@ impl EditJournal {
             },
         };
         self.lists.retain(|k, _| !(k.section == section && k.para == o));
+        self.grids.retain(|k, _| !(k.0 == section && k.1 == o));
     }
 
     /// 칸 목록 지도(지금 칸 문단 → 원본 칸 문단). 손대지 않은 목록은 `None`.
@@ -465,9 +511,9 @@ impl EditJournal {
             Origin::Orig { para, cell } => Some(ListKey {
                 section: at.section,
                 para,
-                outer: cell,
                 control: last.control,
-                cell: last.cell,
+                cell: if cell.is_empty() { self.cell_origin(at.section, para, last.control, last.cell)? } else { last.cell },
+                outer: cell,
             }),
             _ => None,
         }

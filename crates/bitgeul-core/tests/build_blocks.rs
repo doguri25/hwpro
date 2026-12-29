@@ -225,9 +225,10 @@ fn two_hundred_blocks_under_budget() {
 /// 표 블록은 진짜 표가 된다: 합친 칸, 칸 문단, 이웃 문단, 표가 문서의 처음과 끝일 때.
 #[test]
 fn table_blocks_become_tables() {
-    let cell = |row, col, col_span, texts: &[&str]| BuildCell { row, col, row_span: 1, col_span, paras: texts.iter().map(|t| para(t)).collect() };
+    let cell = |row, col, col_span, texts: &[&str]| BuildCell { row, col, row_span: 1, col_span, runs: Vec::new(), align: Default::default(), paras: texts.iter().map(|t| para(t)).collect() };
     let table = |widths: Vec<u32>| {
         BuildBlock::Table(BuildTable {
+            marked: false,
             rows: 2,
             cols: 2,
             widths,

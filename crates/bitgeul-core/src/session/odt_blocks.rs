@@ -22,11 +22,12 @@
 //! 글자 치기는 문서 전체를 다시 셈하지 않는다: 건드린 문단이 든 무리만 읽고 그 무리의 고침만 물어본다. 무리끼리는 서로 영향을
 //! 주지 않는다(`OdtEdits::runs`).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::engine::journal::{ListKey, Origin};
 use crate::engine::{DocEngine, EngineError, ParaKind};
-use crate::odt::{self, FragKind, OdtEdits, OdtMap, Run};
+use crate::odt::{self, FragKind, OdtEdits, OdtMap, Run, ShapeCell, TableShape};
 use crate::protocol::{BlockKind, CellStep, EditCmd, ErrorCode, TextPos};
 
 use super::source::OdtDoc;
@@ -54,6 +55,8 @@ pub(crate) struct Part {
     front_fixed: bool,
     /// 통째로 잠긴 칸이다.
     shut: bool,
+    /// 새로 생긴 칸이다. 글은 표의 새 짜임(`TableShape`)에 적는다.
+    fresh: bool,
 }
 
 impl Part {
@@ -70,7 +73,7 @@ impl Part {
         let locked = blocks.iter().enumerate().map(|b| !open(b)).collect();
         let kinds = blocks.iter().map(|(_, b)| b.kind()).collect();
         let frags = blocks.iter().map(|(f, _)| *f).collect();
-        Part { map, key, frags, kinds, base, locked, front_fixed: false, shut }
+        Part { map, key, frags, kinds, base, locked, front_fixed: false, shut, fresh: false }
     }
 
     pub fn body(map: Arc<OdtMap>, base: Vec<String>) -> Part {
@@ -87,7 +90,12 @@ impl Part {
 
     /// 원문에 없는 칸(모자란 자리를 채운 빈 칸, 원문과 어긋난 표의 칸). `map`은 쓰지 않는다.
     pub fn pad(map: Arc<OdtMap>, base: Vec<String>) -> Part {
-        Part { map, key: None, frags: Vec::new(), kinds: Vec::new(), base, locked: Vec::new(), front_fixed: false, shut: true }
+        Part { map, key: None, frags: Vec::new(), kinds: Vec::new(), base, locked: Vec::new(), front_fixed: false, shut: true, fresh: false }
+    }
+
+    /// 새로 생긴 칸. `map`은 쓰지 않는다.
+    pub fn fresh(map: Arc<OdtMap>) -> Part {
+        Part { shut: false, fresh: true, ..Part::pad(map, vec![String::new()]) }
     }
 }
 
@@ -148,14 +156,17 @@ fn spot_of(at: &TextPos) -> Result<(Spot, usize), EngineError> {
     }
 }
 
-/// 지금 줄기 `spot`의 원본. 칸이면 원본 블록 번호로 적은 자리도 준다. ODT에 없는 자리(표 칸이 아닌 것. 머리말 자리의
+/// 지금 줄기 `spot`의 원본. 칸이면 원본 블록 번호와 원본 칸 번호로 적은 자리도 준다(새 칸이면 자리가 없고 `Part::fresh`다). ODT에 없는 자리(표 칸이 아닌 것. 머리말 자리의
 /// 꼴도 같다)는 `PART_LOCKED`.
 fn part_of<'a>(odt: &'a OdtDoc, engine: &DocEngine, spot: Spot) -> Result<(&'a Part, Spot), EngineError> {
     let Some((para, control, cell)) = spot else { return Ok((&odt.body, None)) };
-    let was = match engine.journal().origin(0, para, &[]) {
-        Origin::Orig { para, .. } => (para, control, cell),
-        _ => return Err(EngineError::part_locked(0, para)),
+    let Origin::Orig { para: block, .. } = engine.journal().origin(0, para, &[]) else {
+        return Err(EngineError::part_locked(0, para));
     };
+    let Some(cell) = engine.journal().cell_origin(0, block, control, cell) else {
+        return if odt.tables.get(&block).is_some_and(|t| t.0 == control) { Ok((&odt.fresh, None)) } else { Err(EngineError::part_locked(0, para)) };
+    };
+    let was = (block, control, cell);
     odt.cells.get(&was).map(|p| (p, Some(was))).ok_or_else(|| EngineError::part_locked(0, para))
 }
 
@@ -198,15 +209,29 @@ fn rows(part: &Part, engine: &DocEngine, spot: Spot) -> Result<Vec<Row>, EngineE
 pub(crate) struct Page {
     body: Vec<Row>,
     cells: Vec<(CellAt, Vec<Row>)>,
+    /// 줄이나 칸을 넣고 뺀 표(표 조각 → 짜임).
+    shapes: BTreeMap<usize, TableShape>,
 }
 
 /// 지금 문서를 읽는다. 잠긴 칸이 달라졌으면 `PART_LOCKED`(편집 전 검사가 막으므로 있을 수 없는 일이다).
 pub(super) fn page(odt: &OdtDoc, engine: &DocEngine) -> Result<Page, EngineError> {
     let body = rows(&odt.body, engine, None)?;
     let mut cells = Vec::new();
+    let mut shapes = BTreeMap::new();
     for (p, block) in body.iter().enumerate().filter_map(|(p, r)| Some((p as u32, r.block? as u32))) {
+        let mut now: BTreeMap<u32, u32> = BTreeMap::new();
+        let table = odt.tables.get(&block).filter(|t| engine.journal().regridded(0, block, t.0));
+        if let Some((_, frag)) = table {
+            let (shape, places) = shape_of(engine, p, block).ok_or_else(EngineError::bad_position)?;
+            if odt.body.map.table(*frag).is_none_or(|t| TableShape::of(t) != shape) {
+                shapes.insert(*frag, shape);
+            }
+            now = places;
+        }
         for (was, part) in odt.cells.range((block, 0, 0)..=(block, u32::MAX, u32::MAX)) {
-            let spot = Some((p, was.1, was.2));
+            // 없어진 칸은 볼 것이 없다.
+            let Some(cell) = (if table.is_some() { now.get(&was.2).copied() } else { Some(was.2) }) else { continue };
+            let spot = Some((p, was.1, cell));
             let n = engine.flow_len(spot).ok_or_else(EngineError::bad_position)?;
             let same = |i: usize| engine.flow_text(spot, i).as_ref() == part.base.get(i);
             if n == part.base.len() && (0..n).all(same) && !shuffled(engine, *was) {
@@ -218,7 +243,28 @@ pub(super) fn page(odt: &OdtDoc, engine: &DocEngine) -> Result<Page, EngineError
             cells.push((*was, rows(part, engine, spot)?));
         }
     }
-    Ok(Page { body, cells })
+    Ok(Page { body, cells, shapes })
+}
+
+/// 문단 `p`(원본 블록 `block`)의 표의 지금 짜임과, 남아 있는 원본 칸마다 지금 번호.
+fn shape_of(engine: &DocEngine, p: u32, block: u32) -> Option<(TableShape, BTreeMap<u32, u32>)> {
+    let (control, rows, cols, spots) = engine.grid_now(p, block)?;
+    let mut now = BTreeMap::new();
+    let mut cells = Vec::with_capacity(spots.len());
+    for (i, ([row, col, row_span, col_span], from)) in (0..).zip(spots) {
+        let paras = match from {
+            Some(o) => {
+                now.insert(o, i);
+                Vec::new()
+            }
+            None => {
+                let spot = Some((p, control, i));
+                (0..engine.flow_len(spot)?).map(|k| engine.flow_text(spot, k)).collect::<Option<_>>()?
+            }
+        };
+        cells.push(ShapeCell { row, col, row_span, col_span, from: from.map(|o| o as usize), paras });
+    }
+    Some((TableShape { rows, cols, cells }, now))
 }
 
 fn list_key((para, control, cell): CellAt) -> ListKey {
@@ -232,6 +278,11 @@ fn shuffled(engine: &DocEngine, was: CellAt) -> bool {
 
 /// 무리 하나(`rows`의 첫 문단이 머리)를 고침으로. `next`는 그 뒤에 남아 있는 첫 원본 블록이다. 문단마다 저장될 제목 수준을 준다.
 fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Result<Vec<Option<u8>>, ErrorCode> {
+    if part.fresh {
+        // 적을 수 있는 글인지만 본다. 글은 표의 짜임에 든다(`shape_of`).
+        let ok = rows.iter().all(|r| odt::plain_ok(&r.text));
+        return if ok { Ok(vec![None; rows.len()]) } else { Err(ErrorCode::OdtEditUnsupported) };
+    }
     let Some(head) = rows.first() else { return Ok(Vec::new()) };
     let paras: Vec<odt::Para> = rows.iter().map(|r| (r.text.as_str(), r.level)).collect();
     let Some(b) = head.block else {
@@ -265,6 +316,7 @@ fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Resu
 
 /// 줄기 하나의 지금 문단들을 고침으로 옮긴다. 문단마다 저장될 제목 수준도 준다.
 fn part_edits(part: &Part, rows: &[Row]) -> Result<(OdtEdits, Vec<Option<u8>>), ErrorCode> {
+
     let n = part.frags.len();
     let mut out = OdtEdits::default();
     let mut levels = Vec::with_capacity(rows.len());
@@ -288,6 +340,8 @@ fn collect(parts: Vec<(Option<(usize, usize)>, OdtEdits)>) -> OdtEdits {
         match key {
             Some(_) if edits.is_empty() => {}
             Some(key) => drop(out.cells.insert(key, edits)),
+            // 새 칸의 고침은 늘 비어 있다.
+            None if edits.is_empty() => {}
             None => out = OdtEdits { cells: out.cells, ..edits },
         }
     }
@@ -301,7 +355,13 @@ pub(super) fn edits_of(odt: &OdtDoc, page: &Page) -> Result<OdtEdits, ErrorCode>
         let part = odt.cells.get(was).ok_or(ErrorCode::OdtEditUnsupported)?;
         parts.push((part.key, part_edits(part, rows)?.0));
     }
-    Ok(collect(parts))
+    Ok(OdtEdits { shapes: page.shapes.clone(), ..collect(parts) })
+}
+
+/// 줄·칸 명령을 한 뒤의 문서를 저장할 수 있는가(`source::judge`).
+pub(super) fn fits(odt: &OdtDoc, engine: &DocEngine) -> Result<(), EngineError> {
+    let edits = edits_of(odt, &page(odt, engine)?).map_err(refuse)?;
+    odt::can_write(&odt.body.map, &edits).map_err(refuse)
 }
 
 /// 문단 안 글 바꾸기 하나(넣기·지우기·바꾸기)의 자리와 새 글. 그 밖의 명령은 `None`.
@@ -377,7 +437,8 @@ fn typing_fits(odt: &OdtDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result<boo
                     None => engine.journal().section(0),
                     Some(was) => engine.journal().cell_list(&list_key(was)),
                 };
-                let origin = |p: usize| origins.map_or(Some(p as u32), |m| m.get(p).copied().flatten());
+                // 새 칸의 문단은 모두 새 문단이다.
+                let origin = |p: usize| if part.fresh { None } else { origins.map_or(Some(p as u32), |m| m.get(p).copied().flatten()) };
                 let head = (0..=p).rev().find(|i| origin(*i).is_some()).unwrap_or(0);
                 let end = (p + 1..count).find(|i| origin(*i).is_some()).unwrap_or(count);
                 let next = (end < count).then(|| origin(end)).flatten().map_or(part.frags.len(), |b| b as usize);
@@ -413,7 +474,19 @@ fn typing_fits(odt: &OdtDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result<boo
 
 /// 묶음을 보고 풀어 돌려준다(머리 주석). 거절이면 엔진은 그대로다.
 pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Result<Vec<EditCmd>, EngineError> {
-    // 모양·종류·그림·표 명령은 아직 받지 않는다.
+    if let [EditCmd::TableInsertRow { table, .. }
+    | EditCmd::TableInsertCol { table, .. }
+    | EditCmd::TableDeleteRows { table, .. }
+    | EditCmd::TableDeleteCols { table, .. }] = &cmds[..]
+    {
+        // 적을 수 있는지는 한 뒤에 본다(`fits`).
+        let open = match engine.journal().origin(0, table.para, &[]) {
+            Origin::Orig { para, .. } => odt.tables.get(&para).is_some_and(|t| t.0 == table.control),
+            _ => false,
+        };
+        return if open && table.section == 0 && table.cell.is_empty() { Ok(cmds) } else { Err(EngineError::part_locked(table.section, table.para)) };
+    }
+    // 모양·종류·그림과 다른 표 명령은 아직 받지 않는다.
     if !cmds.iter().all(|c| ends(c).is_some()) {
         return Err(unsupported());
     }
@@ -436,6 +509,7 @@ pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Re
                     return Err(EngineError::part_locked(0, a.para));
                 }
                 let rows = match was {
+                    None if part.fresh => rows(part, engine, spot)?,
                     None => std::mem::take(&mut now.body),
                     Some(was) => match now.cells.iter().position(|c| c.0 == was) {
                         Some(k) => now.cells.swap_remove(k).1,
@@ -471,7 +545,8 @@ pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Re
         out.extend(cmds);
         parts.push((key, edits));
     }
-    odt::can_write(&odt.body.map, &collect(parts)).map_err(refuse)?;
+    let shapes = std::mem::take(&mut now.shapes);
+    odt::can_write(&odt.body.map, &OdtEdits { shapes, ..collect(parts) }).map_err(refuse)?;
     Ok(out)
 }
 

@@ -90,6 +90,15 @@ test('명령 목록에 새문서와 열기가 있고 켜져 있다', () => {
   expect(filterItems(win, '새').map((i) => i.id)).toEqual(['newDoc']);
 });
 
+test('표의 모양을 적을 수 없는 문서에는 짜임을 바꾸는 표 명령만 보인다', () => {
+  const md = { tableLooks: false, tableMake: true };
+  expect(tableCommandItems(undefined, md).map((i) => i.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '표지우기']);
+  expect(tableCommandItems('delete', md)).toEqual(tableCommandItems('delete'));
+  // ODT는 있는 표의 줄과 칸만 고친다.
+  const odt = { tableLooks: false, tableMake: false };
+  expect(tableCommandItems(undefined, odt).map((i) => i.name)).toEqual(['줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기']);
+});
+
 test('기록 명령', () => {
   expect(parseCommand('/기록')).toEqual({ kind: 'history' });
   expect(parseCommand(' 기록 ')).toEqual({ kind: 'history' });

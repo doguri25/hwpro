@@ -112,6 +112,12 @@ describe('toEdit', () => {
     expect(run('/칸왼쪽', s)).toMatchObject({ cmd: { kind: 'TableInsertCol', col: 0, right: false } });
     expect(run('/칸오른쪽', s)).toMatchObject({ cmd: { kind: 'TableInsertCol', col: 1, right: true } });
   });
+  test('세로줄 맞춤은 고른 칸들의 첫 칸에서 끝 칸까지로 보낸다', () => {
+    const one = toEdit({ name: '맞춤', align: 'center' }, ctx({ selection: sel(1, 0, 2, 1) }));
+    const at = (cell: number) => table().cells.find((c) => c.row === 1 && c.col === cell)!.start;
+    expect(one).toEqual({ cmd: { kind: 'FormatParas', start: at(0), end: at(1), props: { align: 'center' } }, say: '세로줄 가운데 맞춤' });
+    expect(toEdit({ name: '맞춤', align: 'none' }, ctx({ selection: sel(1, 1, 1, 1) }))).toMatchObject({ cmd: { start: at(1), end: at(1), props: { align: 'justify' } } });
+  });
   test('delete rows/cols use the cell or the selection', () => {
     expect(run('/줄지우기', ctx())).toEqual({ cmd: { kind: 'TableDeleteRows', table: AT, top: 1, bottom: 1 }, say: '줄 지움' });
     expect(run('/칸지우기', ctx({ caret: pos(0) }))).toEqual({ cmd: { kind: 'TableDeleteCols', table: AT, left: 0, right: 1 }, say: '칸 2개 지움' });

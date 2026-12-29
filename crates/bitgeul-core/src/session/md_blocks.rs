@@ -8,6 +8,8 @@
 //!   따른다. 제목이 끼면 글자 크기가 섞이지 않게 합치기 전에 종류를 맞춘다.
 //! - 글자 표시(W3, `FormatChars`의 굵게·기울임·취소선·코드): 문단 구조를 바꾸지 않는다. 표시가 든 문단을 고치는 묶음은 고친
 //!   뒤의 글을 미리 만들어(`act`, 엔진이 하는 것과 같은 규칙) 그 문단만 적어 본다(`check_text`). 문서 전체를 파싱하지 않는다.
+//! - 표가 든 문단: 글을 칠 수 없지만 지우는 범위 안에 통째로 들거나, 그 문단에서 Enter를 치거나(아래에 새 본문), 바로 아래 빈 문단을
+//!   지울 수는 있다. 칸 안의 편집은 `md_cells.rs`가 본다.
 //! - `SetBlockKind`: 범위의 문단이 모두 바꿀 수 있어야 한다(`Row::turnable`). 잠긴 조각이면 `PART_LOCKED`, 겹 목록·밑줄
 //!   제목·딸린 글이 있는 항목이면 `MD_BLOCK_KIND`. 받기 전에 저장까지 미리 해 보고(`markdown::write_checked`) 적을 수
 //!   없으면 거절한다. 그래서 받은 종류 바꾸기 때문에 저장이 막히지 않는다.
@@ -17,14 +19,14 @@ use std::collections::BTreeMap;
 use crate::engine::journal::Origin;
 use crate::engine::marks::apply_props;
 use crate::engine::{DocEngine, EngineError, ParaKind};
-use crate::markdown::{self, Mark, Rich};
+use crate::markdown::{self, Grid, Mark, Rich};
 use crate::protocol::{BlockKind, EditCmd, ErrorCode, TextPos};
 
-use super::source::{fill_blanks, plan, unsupported, MdDoc};
+use super::source::{self, fill_blanks, plan, unsupported, MdDoc, MdPara};
 
 /// 지금 문단 하나(명령을 따라 옮기며 본다).
 #[derive(Clone)]
-struct Row {
+pub(super) struct Row {
     origin: Origin,
     text: Rich,
     /// 문단이 비었을 때 칠 글의 표시.
@@ -38,12 +40,47 @@ struct Row {
     inner: bool,
     /// 종류를 바꿀 수 없는 조각(밑줄로 그은 제목, 목록 안 제목).
     fixed: bool,
+    /// 표가 든 문단이면 그 표. `free`는 늘 거짓이다.
+    pub(super) grid: Option<Grid>,
+    /// 고칠 수 있는 표인가.
+    open: bool,
 }
 
 impl Row {
+    /// 표를 넣거나 지운 뒤의 문단.
+    pub(super) fn with_grid(mut self, grid: Option<Grid>) -> Row {
+        (self.open, self.free) = (grid.is_some(), grid.is_none());
+        self.grid = grid;
+        self
+    }
+
+    /// 글도 표도 없는 문단인가.
+    pub(super) fn is_empty(&self) -> bool {
+        self.grid.is_none() && self.text.is_empty()
+    }
+
+    pub(super) fn body(self) -> Row {
+        Row { kind: ParaKind::Body, inner: false, fixed: false, ..self }
+    }
+
+    /// 뒤에 생기는 빈 본문 문단.
+    pub(super) fn blank_after(&self) -> Row {
+        Row { kind: ParaKind::Body, inner: false, ..self.new_after(Rich::default()) }
+    }
+
+    pub(super) fn split_after(&mut self, offset: u32) -> Row {
+        let tail = self.text.split_off(offset);
+        self.new_after(tail)
+    }
+
+    /// 고칠 수 있는 표가 들었거나 고칠 수 있는 문단인가.
+    pub(super) fn open(&self) -> bool {
+        self.free || self.open
+    }
+
     fn new_after(&self, text: Rich) -> Row {
         let inner = self.kind.list_depth().is_some_and(|d| d > 0 || matches!(self.kind, ParaKind::Follow { .. }));
-        Row { origin: Origin::New, text, blank: self.blank, touched: true, kind: self.kind, free: true, inner, fixed: false }
+        Row { origin: Origin::New, text, blank: self.blank, touched: true, kind: self.kind, free: true, inner, fixed: false, grid: None, open: false }
     }
 
     /// 화면에서 고르는 종류. 겹 항목·이어지는 문단·코드는 없다.
@@ -77,32 +114,39 @@ fn row_of(md: &MdDoc, block: usize) -> (ParaKind, bool, bool) {
     (kind, b.depth > 0 && !top_item, setext || (b.depth > 0 && matches!(kind, ParaKind::Heading(_))))
 }
 
-fn rows(md: &MdDoc, engine: &DocEngine) -> Vec<Row> {
+pub(super) fn rows(md: &MdDoc, engine: &DocEngine) -> Vec<Row> {
     let journal = engine.journal();
     (0..engine.top_count() as u32)
         .map(|p| {
-            let (text, blank) = now(engine, p);
+            let (text, blank) = now(engine, &at(p as usize));
             let origin = journal.origin(0, p, &[]);
+            let table = engine.has_table(p);
             let kind = engine.para_kind(p);
             let block = match &origin {
                 Origin::Orig { para, cell } if cell.is_empty() && !md.frags.is_empty() => Some(*para as usize),
                 _ => None,
             };
-            match block.filter(|b| *b < md.kinds.len()) {
+            let row = match block.filter(|b| *b < md.kinds.len()) {
                 Some(b) => {
                     let (was, inner, fixed) = row_of(md, b);
                     let kind = if md.locked[b] { was } else { kind.unwrap_or(was) };
                     // 종류를 바꾼 원래 문단은 이제 딸린 문단이 아니다.
                     let (inner, fixed) = (inner && kind == was, fixed && kind == was);
-                    Row { origin, text, blank, touched: false, kind, free: !md.locked[b], inner, fixed }
+                    Row { origin, text, blank, touched: false, kind, free: !md.locked[b], inner, fixed, grid: None, open: false }
                 }
                 None => {
                     let free = matches!(origin, Origin::New) || md.frags.is_empty();
                     let kind = kind.unwrap_or(ParaKind::Body);
-                    let row = Row { origin: Origin::New, text: Rich::default(), blank, touched: false, kind, free, inner: false, fixed: false };
+                    let row = Row { origin: Origin::New, text: Rich::default(), blank, touched: false, kind, free, inner: false, fixed: false, grid: None, open: false };
                     Row { origin, touched: false, ..row.new_after(text) }
                 }
+            };
+            if !table {
+                return row;
             }
+            let grid = source::grid_at(md, engine, p, &row.origin);
+            let open = row.free && grid.is_some();
+            Row { grid, open, free: false, ..row }
         })
         .collect()
 }
@@ -125,9 +169,9 @@ fn to_kind(block: BlockKind) -> Option<ParaKind> {
 }
 
 /// 문단의 지금 글과, 비었을 때 칠 글의 표시. 조합 중인 임시 글은 뺀다(명령의 자리는 그 글이 없는 문서 기준이다).
-fn now(engine: &DocEngine, p: u32) -> (Rich, Mark) {
-    let mut text = engine.para_rich(p).unwrap_or_default();
-    if let Some((at, len)) = engine.composition_span().filter(|(at, _)| at.section == 0 && at.para == p && at.cell.is_empty()) {
+fn now(engine: &DocEngine, p: &TextPos) -> (Rich, Mark) {
+    let mut text = engine.rich_at(p).unwrap_or_default();
+    if let Some((at, len)) = engine.composition_span().filter(|(at, _)| at.section == 0 && at.para == p.para && at.cell == p.cell) {
         text.splice(at.offset, at.offset + len, &Rich::default());
     }
     (text, engine.empty_mark(p))
@@ -165,6 +209,14 @@ fn act(text: &mut Rich, blank: &mut Mark, kind: ParaKind, cmd: &EditCmd, a: u32,
     }
 }
 
+/// 묶음이 건드린 글 하나.
+struct Tried {
+    text: Rich,
+    blank: Mark,
+    /// 표 칸이면 None.
+    kind: Option<ParaKind>,
+}
+
 /// 이 글을 그 종류의 문단으로 적을 수 있는가. 표시가 없는 글은 늘 적을 수 있다.
 fn check_text(md: &MdDoc, kind: ParaKind, text: &Rich) -> Result<(), EngineError> {
     if text.is_plain() || markdown::writable(kind, &text.tidy(), md.map.links()) {
@@ -178,7 +230,8 @@ fn check_text(md: &MdDoc, kind: ParaKind, text: &Rich) -> Result<(), EngineError
 pub(super) struct Trial<'a> {
     md: &'a MdDoc,
     engine: &'a DocEngine,
-    paras: BTreeMap<u32, (Rich, Mark, ParaKind)>,
+    /// 최상위 문단과 칸 번호마다.
+    paras: BTreeMap<(u32, Option<u32>), Tried>,
 }
 
 impl<'a> Trial<'a> {
@@ -190,18 +243,22 @@ impl<'a> Trial<'a> {
     pub(super) fn act(&mut self, cmd: &EditCmd, a: &TextPos, b: &TextPos) {
         for p in a.para..=b.para {
             let engine = self.engine;
-            let (text, blank, kind) = self.paras.entry(p).or_insert_with(|| {
-                let (text, blank) = now(engine, p);
-                (text, blank, engine.para_kind(p).unwrap_or(ParaKind::Body))
+            let t = self.paras.entry((p, a.cell.first().map(|c| c.cell))).or_insert_with(|| {
+                let (text, blank) = now(engine, &TextPos { para: p, ..a.clone() });
+                Tried { text, blank, kind: a.cell.is_empty().then(|| engine.para_kind(p).unwrap_or(ParaKind::Body)) }
             });
             let from = if p == a.para { a.offset } else { 0 };
             let to = if p == b.para { b.offset } else { u32::MAX };
-            act(text, blank, *kind, cmd, from, to);
+            act(&mut t.text, &mut t.blank, t.kind.unwrap_or(ParaKind::Body), cmd, from, to);
         }
     }
 
     pub(super) fn check(&self) -> Result<(), EngineError> {
-        self.paras.values().try_for_each(|(text, _, kind)| check_text(self.md, *kind, text))
+        self.paras.values().try_for_each(|t| match t.kind {
+            Some(kind) => check_text(self.md, kind, &t.text),
+            None if markdown::writable_cell(&t.text.tidy(), self.md.map.links()) => Ok(()),
+            None => Err(unsupported()),
+        })
     }
 }
 
@@ -215,8 +272,9 @@ pub(super) fn is_structural(cmd: &EditCmd) -> bool {
 }
 
 /// 지금 문단들을 저장까지 해 볼 수 있는가. 종류를 정했는데 비어 있는 문단은 글이 들어올 자리이므로 채워서 본다.
-fn can_save(md: &MdDoc, rows: &[Row]) -> bool {
-    let paras: Vec<_> = rows.iter().map(|r| (r.origin.clone(), r.text.clone(), r.kind)).collect();
+pub(super) fn can_save(md: &MdDoc, rows: &[Row]) -> bool {
+    let para = |r: &Row| MdPara { origin: r.origin.clone(), text: r.text.clone(), kind: r.kind, grid: r.grid.clone() };
+    let paras: Vec<_> = rows.iter().map(para).collect();
     plan(md, &fill_blanks(md, &paras, "가")).is_ok_and(|e| markdown::write_checked(&md.map, &e).is_ok())
 }
 
@@ -247,13 +305,28 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
         if !a.cell.is_empty() || !b.cell.is_empty() {
             return Err(EngineError::part_locked(0, a.para));
         }
-        if let Some(l) = (p..=q).find(|l| !rows[*l].free) {
+        // 표가 든 문단에 해도 되는 일(머리 주석).
+        let whole = |l: usize| match cmd {
+            EditCmd::DeleteRange { .. } => p < l && l < q,
+            EditCmd::SplitParagraph { .. } => true,
+            EditCmd::JoinWithPrevious { .. } => l == p && p < q && rows[q].grid.is_none() && rows[q].text.is_empty(),
+            _ => false,
+        };
+        if let Some(l) = (p..=q).find(|l| !(rows[*l].free || rows[*l].open && whole(*l))) {
             return Err(EngineError::part_locked(0, l as u32));
         }
         match cmd {
             EditCmd::DeleteRange { .. } if p != q => {
                 let tail = rows[q].text.split_off(b.offset);
                 merge(&mut rows, p, q, a.offset, tail, &mut out);
+                out.push(cmd.clone());
+            }
+            EditCmd::JoinWithPrevious { .. } if rows[p].grid.is_some() => {
+                rows.remove(q);
+                out.push(cmd.clone());
+            }
+            EditCmd::SplitParagraph { .. } if rows[p].grid.is_some() => {
+                rows.insert(p + 1, rows[p].blank_after());
                 out.push(cmd.clone());
             }
             EditCmd::JoinWithPrevious { .. } => {

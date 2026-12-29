@@ -10,8 +10,13 @@ use rhwp::model::table::{Table, VerticalAlign};
 use rhwp::DocumentCore;
 
 use super::build::{clean_text, fail, BuildBlock};
-use super::DocEngine;
+use super::looks::{CellLook, Dress};
+use super::{md_table, DocEngine};
+use crate::markdown::{Align, Mark};
 use crate::protocol::{ErrorCode, CELL_MIN_TEXT_HU, NEW_TABLE_SIDE_GAP_HU};
+
+/// 표의 칸 하나: [줄, 열, 줄 합침, 열 합침]과 원본 칸(새 칸이면 None).
+pub(crate) type GridSpot = ([u16; 4], Option<u32>);
 
 /// 지을 표. 칸은 줄 차례(줄 안에서는 열 차례)이고, 합친 칸이 덮은 자리는 없다.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +26,8 @@ pub struct BuildTable {
     /// 열 너비(HU). 비었으면 고르게 나눈다.
     pub widths: Vec<u32>,
     pub cells: Vec<BuildCell>,
+    /// 마크다운 표: 첫 줄이 머리이고(바탕을 칠한다, `md_table.rs`) 칸마다 글자 표시와 가로 자리가 있다.
+    pub marked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +38,9 @@ pub struct BuildCell {
     pub col_span: u16,
     /// 칸 문단들. 비었으면 빈 문단 하나가 된다. 표 블록은 올 수 없다.
     pub paras: Vec<BuildBlock>,
+    /// 마크다운 칸의 글자 표시 구간. 문단은 하나다.
+    pub runs: Vec<(u32, Mark)>,
+    pub align: Align,
 }
 
 /// 새 표 칸의 왼쪽·오른쪽 안 여백과 글자가 들어갈 폭.
@@ -62,7 +72,7 @@ fn table_of(core: &DocumentCore, para: usize) -> Option<(usize, &Table)> {
 }
 
 /// 빈 문단 `para`를 표로 바꾼다. 문단 수는 그대로다.
-pub(super) fn place(core: &mut DocumentCore, para: usize, t: &BuildTable) -> Result<(), ErrorCode> {
+pub(super) fn place(core: &mut DocumentCore, para: usize, t: &BuildTable, looks: Option<(&mut Dress, &[CellLook])>) -> Result<(), ErrorCode> {
     let page = &core.document().sections[0].section_def.page_def;
     let room = page.width.saturating_sub(page.margin_left + page.margin_right + NEW_TABLE_SIDE_GAP_HU);
     let widths = fit(&t.widths, t.cols, room);
@@ -102,6 +112,12 @@ pub(super) fn place(core: &mut DocumentCore, para: usize, t: &BuildTable) -> Res
             }
         }
     }
+    if t.marked {
+        md_table::dress_cells(core, para, control, t)?;
+    }
+    if let Some((dress, cells)) = looks {
+        dress.table(core, para, control, cells)?;
+    }
     core.set_table_column_widths_native(0, para, control, widths).map_err(fail)?;
     stack(core, para, control);
     Ok(())
@@ -113,19 +129,30 @@ fn stack(core: &mut DocumentCore, para: usize, control: usize) {
     let shapes = &doc.doc_info.para_shapes;
     let Some(Control::Table(table)) = doc.sections[0].paragraphs[para].controls.get_mut(control) else { return };
     for c in &mut table.cells {
-        let gap = shapes.get(usize::from(c.paragraphs[0].para_shape_id)).map_or(0, |s| s.spacing_before + s.spacing_after);
         let mut top = 0;
         for p in &mut c.paragraphs {
+            // 문단 간격은 HU의 두 배로 적혀 있다.
+            let (above, below) = shapes.get(usize::from(p.para_shape_id)).map_or((0, 0), |s| (s.spacing_before / 2, s.spacing_after / 2));
+            top += if top > 0 { above } else { 0 };
             let from = p.line_segs.first().map_or(0, |l| l.vertical_pos);
             for l in &mut p.line_segs {
                 l.vertical_pos += top - from;
             }
-            top = p.line_segs.last().map_or(top, |l| l.vertical_pos + l.line_height + l.line_spacing) + gap;
+            top = p.line_segs.last().map_or(top, |l| l.vertical_pos + l.line_height + l.line_spacing) + below;
         }
     }
 }
 
 impl DocEngine {
+    /// 원문을 따로 지키는 문서의 최상위 문단 `para`(원본 블록 `block`)의 표의 지금 짜임: (컨트롤, 줄 수, 열 수, 칸마다 (자리와 합친 수, 원본 칸)).
+    pub(crate) fn grid_now(&self, para: u32, block: u32) -> Option<(u32, u16, u16, Vec<GridSpot>)> {
+        let (control, t) = table_of(&self.core, para as usize)?;
+        let control = control as u32;
+        let from = |i: usize| self.journal.cell_origin(0, block, control, i as u32);
+        let spots = t.cells.iter().enumerate().map(|(i, c)| ([c.row, c.col, c.row_span, c.col_span], from(i)));
+        Some((control, t.row_count, t.col_count, spots.collect()))
+    }
+
     /// 지은 문서에서 최상위 문단 `para`의 표: 컨트롤 번호와 칸마다의 (줄, 열).
     pub(crate) fn built_table(&self, para: usize) -> Option<(u32, Vec<(u16, u16)>)> {
         let (control, t) = table_of(&self.core, para)?;

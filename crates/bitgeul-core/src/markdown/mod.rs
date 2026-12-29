@@ -4,10 +4,13 @@
 
 pub mod inline;
 pub mod map;
+pub mod table;
 pub mod write;
 
 pub(crate) use inline::link_address;
 pub use inline::{Mark, Rich};
 pub use map::{Block, Eol, Frag, FragKind, SourceMap, Span, MAX_MD_BYTES};
-pub(crate) use write::writable;
+pub(crate) use table::columns;
+pub(crate) use write::{writable, writable_cell};
+pub use table::{Align, Cell, Grid, GridRow, Table};
 pub use write::{escape, verify, write, write_checked, Keep, MdEdits, NewFrag, VerifyFail};

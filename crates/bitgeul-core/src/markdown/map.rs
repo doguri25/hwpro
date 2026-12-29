@@ -17,10 +17,11 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
 
-use super::inline::{Mark, Read, Reader, Rich, MAX_LINKS};
+use super::inline::{Mark, Read, Reader, Rich, CELL, MAX_LINKS};
+use super::table::{self, Table};
 use crate::protocol::ErrorCode;
 
 /// 지도를 만들 수 있는 가장 큰 파일. 파일 읽기 한도(`fsio::MAX_FILE_BYTES`, 256MiB)와 같게 둔다
@@ -51,7 +52,9 @@ pub enum FragKind {
         marker: String,
     },
     CodeBlock,
-    /// 표의 머리 행과 몸 행. 정렬 줄은 빈틈에 든다.
+    /// 표 하나(머리 줄부터 마지막 줄까지, 정렬 줄도 든다). 내용은 `Block::table`에 있다.
+    Table,
+    /// 목록·인용 안의 표의 머리 행과 몸 행. 정렬 줄은 빈틈에 든다. 글로만 보인다.
     TableRow,
     Html,
     Rule,
@@ -101,6 +104,8 @@ pub struct Block {
     pub depth: u8,
     /// 가장 바깥이 목록이면 그 목록이 문서에서 몇 번째인가(같은 목록의 조각은 같은 수). 목록 밖·인용 안이면 None.
     pub list: Option<u32>,
+    /// 표(`FragKind::Table`)면 그 줄과 칸.
+    pub table: Option<Box<Table>>,
 }
 
 impl Block {
@@ -231,6 +236,14 @@ struct Piece {
     text: String,
     depth: u8,
     list: Option<u32>,
+    table: Option<table::Parsed>,
+}
+
+/// 읽고 있는 표: 줄마다의 칸들.
+struct OpenTable {
+    range: Range<usize>,
+    aligns: Vec<Alignment>,
+    rows: Vec<Vec<table::RawCell>>,
 }
 
 enum Ctx {
@@ -255,6 +268,8 @@ struct Leaf {
     depth: u8,
     list: Option<u32>,
     cells: usize,
+    /// 표 칸의 글이다(`<br>`은 줄 나눔이다).
+    cell: bool,
 }
 
 enum Fed {
@@ -311,9 +326,38 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
     let mut pieces = Vec::new();
     let mut top = Vec::new();
     let mut lists = 0;
+    let mut open: Option<OpenTable> = None;
 
     for (ev, r) in Parser::new_ext(body, options()).into_offset_iter() {
         let r = (r.start + off)..(r.end + off);
+        if let Some(mut t) = open.take() {
+            match (&ev, cur.as_mut()) {
+                (Event::End(TagEnd::Table), _) => pieces.push(table_piece(src, t)),
+                (Event::Start(Tag::TableHead | Tag::TableRow), _) => {
+                    t.rows.push(Vec::new());
+                    open = Some(t);
+                }
+                (Event::Start(Tag::TableCell), _) => {
+                    let mut leaf = new_leaf(FragKind::Para, r, &ctx, false);
+                    leaf.reader = Some(Reader::in_cell());
+                    leaf.cell = true;
+                    cur = Some(leaf);
+                    open = Some(t);
+                }
+                (Event::End(TagEnd::TableCell), _) => {
+                    if let (Some(leaf), Some(row)) = (cur.take(), t.rows.last_mut()) {
+                        row.push(table::RawCell { text: leaf.text, reader: leaf.reader });
+                    }
+                    open = Some(t);
+                }
+                (ev, Some(leaf)) => {
+                    feed(src, leaf, ev, &r);
+                    open = Some(t);
+                }
+                _ => open = Some(t),
+            }
+            continue;
+        }
         if let Some(mut leaf) = cur.take() {
             match feed(src, &mut leaf, &ev, &r) {
                 Fed::Continue => {
@@ -372,6 +416,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                     had_leaf: false,
                 }),
                 Tag::BlockQuote(_) => ctx.push(Ctx::Quote),
+                Tag::Table(aligns) if ctx.is_empty() => open = Some(OpenTable { range: r, aligns, rows: Vec::new() }),
                 Tag::Table(_) => ctx.push(Ctx::Table),
                 t if is_inline_tag(&t) => {
                     let kind = para_kind(&mut ctx);
@@ -393,6 +438,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                     text: String::new(),
                     depth: list_depth(&ctx),
                     list: top_list(&ctx),
+                    table: None,
                 });
             }
             other => {
@@ -408,6 +454,17 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
         finish(src, leaf, &mut pieces);
     }
     (pieces, top)
+}
+
+/// 다 읽은 표 하나. 원문의 줄과 칸이 파서와 맞지 않으면 원문 글로 보이는 잠긴 조각이 된다.
+fn table_piece(src: &str, t: OpenTable) -> Piece {
+    let range = trim_eol(src, t.range);
+    let table = table::read(src, range.clone(), &t.aligns, t.rows);
+    let (kind, text) = match &table {
+        Some(_) => (FragKind::Table, String::new()),
+        None => (FragKind::Raw, normalize_eol(src.get(range.clone()).unwrap_or(""))),
+    };
+    Piece { range, kind, read: None, text, depth: 0, list: None, table }
 }
 
 fn list_depth(ctx: &[Ctx]) -> u8 {
@@ -443,6 +500,7 @@ fn new_leaf(kind: FragKind, block: Range<usize>, ctx: &[Ctx], implicit: bool) ->
         depth: list_depth(ctx),
         list: top_list(ctx),
         cells: 0,
+        cell: false,
     }
 }
 
@@ -549,6 +607,7 @@ fn feed_text(leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
             extend(&mut leaf.inline, r);
             leaf.text.push_str(s);
         }
+        Event::InlineHtml(s) if leaf.cell && super::inline::is_br(s) => leaf.text.push('\n'),
         Event::Code(s)
         | Event::InlineMath(s)
         | Event::DisplayMath(s)
@@ -616,6 +675,7 @@ fn finish(src: &str, leaf: Leaf, pieces: &mut Vec<Piece>) {
         text,
         depth: leaf.depth,
         list: leaf.list,
+        table: None,
     });
 }
 
@@ -656,6 +716,7 @@ fn raw_pieces(src: &str, off: usize, top: &[Range<usize>]) -> Vec<Piece> {
                             text: s.to_owned(),
                             depth: 0,
                             list: None,
+                            table: None,
                         });
                     }
                 }
@@ -710,6 +771,22 @@ impl Links {
     }
 }
 
+impl Links {
+    /// 표의 칸마다 읽은 글을 이 표의 링크 번호로 적는다. 링크가 넘치면 그 칸만 잠근다.
+    fn adopt(&mut self, t: table::Parsed) -> Table {
+        let mut table = t.table;
+        for (row, reads) in table.rows.iter_mut().zip(t.reads) {
+            for (cell, read) in row.cells.iter_mut().zip(reads) {
+                match read.and_then(|r| self.renumber(&r.rich, &r.links)) {
+                    Some(runs) => cell.runs = runs,
+                    None => cell.editable = false,
+                }
+            }
+        }
+        table
+    }
+}
+
 fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Block>, Vec<String>) {
     pieces.sort_by_key(|p| p.range.start);
     let mut merged: Vec<Piece> = Vec::with_capacity(pieces.len());
@@ -719,6 +796,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
                 last.range.end = last.range.end.max(p.range.end);
                 last.kind = FragKind::Raw;
                 last.read = None;
+                last.table = None;
                 last.text = normalize_eol(src.get(last.range.clone()).unwrap_or(""));
                 continue;
             }
@@ -741,7 +819,9 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
         cursor = p.range.end;
         // 조각 안 링크 번호를 문서의 번호로.
         let runs = p.read.and_then(|r| links.renumber(&r.rich, &r.links));
-        let editable = runs.is_some();
+        let sound = p.table.as_ref().is_some_and(|t| t.sound);
+        let table = p.table.map(|t| Box::new(links.adopt(t)));
+        let editable = runs.is_some() || sound;
         let runs = runs.unwrap_or_default();
         spans.push(Span::Frag(Frag {
             range: p.range,
@@ -757,6 +837,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
             runs,
             depth: p.depth,
             list: p.list,
+            table,
         });
     }
     if cursor < src.len() {
@@ -768,6 +849,15 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
 /// 줄머리 `head` 뒤에 놓인 줄 안 내용 `text`만 따로 파싱한다. 조각이 꼭 하나이고 그 내용이 `text`를 처음부터 끝까지
 /// 설명할 때만 준다(자리는 `text` 안의 것). 편집 전 검사와 쓰기가 문서 전체를 파싱하지 않고 확인하는 길이다.
 pub(super) fn read_alone(head: &str, text: &str) -> Option<Read> {
+    if head == CELL {
+        // 표의 칸: 한 칸짜리 표에 넣어 본다.
+        const TOP: &str = "|h|\n|---|\n| ";
+        let src = [TOP, text, " |"].concat();
+        let t = one_table(&src)?;
+        let cell = t.table.rows.get(1).filter(|_| t.sound && t.table.rows.len() == 2)?.cells.first()?;
+        let whole = cell.editable && cell.range == (TOP.len()..TOP.len() + text.len());
+        return t.reads.into_iter().nth(1)?.into_iter().next()?.filter(|_| whole).map(|r| r.moved(TOP.len()));
+    }
     let src = [head, text].concat();
     let (pieces, top) = walk(&src, 0);
     let mut it = pieces.into_iter();
@@ -778,4 +868,19 @@ pub(super) fn read_alone(head: &str, text: &str) -> Option<Read> {
         _ => matches!(p.kind, FragKind::ListItemPara { .. }),
     };
     p.read.filter(|_| kind).map(|r| r.moved(head.len()))
+}
+
+/// 표 하나로만 된 원문을 읽는다.
+fn one_table(src: &str) -> Option<table::Parsed> {
+    let (pieces, top) = walk(src, 0);
+    let mut it = pieces.into_iter();
+    it.next().filter(|p| it.next().is_none() && top.len() == 1 && p.range == (0..src.len()))?.table
+}
+
+/// 표 하나로만 된 원문의 표와 그 링크 표. 고칠 수 없게 읽히면 `None`.
+pub(super) fn table_alone(src: &str) -> Option<(Table, Vec<String>)> {
+    let t = one_table(src).filter(|t| t.sound)?;
+    let mut links = Links::default();
+    let table = links.adopt(t);
+    Some((table, links.all))
 }

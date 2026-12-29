@@ -38,6 +38,7 @@ pub mod find;
 pub(crate) mod format;
 pub mod history;
 mod gap;
+pub(crate) mod grid;
 mod graft;
 mod held;
 mod hold;
@@ -47,7 +48,9 @@ mod left_marks;
 mod lift;
 mod link;
 mod look;
+pub(crate) mod looks;
 pub(crate) mod marks;
+pub(crate) mod md_table;
 mod memo;
 mod memo_change;
 mod memo_make;
@@ -157,6 +160,9 @@ pub fn capture_options() -> CaptureOptions {
     CaptureOptions { inner: INNER_UNITS, top_text: INNER_TOP_TEXT, ext_payload: INNER_EXT_PAYLOAD }
 }
 
+/// 다 한 문서를 보고 받을지 정하는 것(`DocEngine::apply_judged`).
+pub(crate) type Judge<'a> = dyn Fn(&DocEngine) -> Result<(), EngineError> + 'a;
+
 pub struct DocEngine {
     core: DocumentCore,
     format: DocFormat,
@@ -216,8 +222,14 @@ pub struct DocEngine {
     copies: Option<(u64, bool)>,
     /// 쪽을 버리지 않고 다시 볼 수 있는 것(`redraw::Kept`). 베끼는 표가 있는 문서에서만 쓴다.
     kept: redraw::Kept,
-    /// 마크다운 문서의 원문 블록마다의 목록 자리(W2, `build.rs`). 다른 형식은 None이다.
+    /// 마크다운 문서의 원문 블록마다의 목록 자리(W2, `build.rs`). ODT는 비어 있고 한컴 문서는 None이다.
     lists: Option<Vec<ListPlace>>,
+    /// 마크다운 문서인가(표의 첫 줄을 머리로 칠한다).
+    markdown: bool,
+    /// 받은 모양을 입힌 표(ODT)의 원본 칸마다의 모양(`looks.rs`). 최상위 문단의 원본 번호로 찾는다.
+    seeds: looks::Seeds,
+    /// 받은 문서의 모양을 입혔다(ODT).
+    looked: bool,
     /// 취소선과 형광펜을 주기 전의 모양 구간(`deco.rs`).
     undecorated: deco::Seen,
 }
@@ -301,6 +313,9 @@ impl DocEngine {
             copies: None,
             kept: redraw::Kept::default(),
             lists: None,
+            markdown: false,
+            seeds: looks::Seeds::default(),
+            looked: false,
             undecorated: deco::Seen::default(),
         })
     }
@@ -521,6 +536,17 @@ impl DocEngine {
     /// `apply`와 같다. `spot`(화면의 커서)이 있으면 커서를 지키는 묶음이다(`held.rs`): 결과 커서가 고친 자리가 아니라 그 커서가 있던
     /// 글 자리이고(`EditResult.held_caret`), 이 묶음의 되돌리기와 다시 하기도 그렇게 답한다.
     pub fn apply_held(&mut self, cmds: &[EditCmd], spot: Option<&CaretSpot>, now_ms: u64) -> Result<EditResult, EngineError> {
+        self.apply_judged(cmds, spot, now_ms, None)
+    }
+
+    /// `apply_held`와 같다. `judge`가 있으면 다 한 문서를 보이고, 거절하면 되돌린 뒤 그 까닭을 낸다(원문을 따로 지키는 문서).
+    pub(crate) fn apply_judged(
+        &mut self,
+        cmds: &[EditCmd],
+        spot: Option<&CaretSpot>,
+        now_ms: u64,
+        judge: Option<&Judge>,
+    ) -> Result<EditResult, EngineError> {
         self.ensure_editable()?;
         let stamped = memo_make::stamp(cmds, now_ms);
         let cmds = stamped.as_ref().map_or(cmds, std::slice::from_ref);
@@ -755,6 +781,10 @@ impl DocEngine {
                 return Err(e);
             }
             edit::discard_undo(&mut self.core, &copy);
+        }
+        if let Some(Err(e)) = judge.filter(|_| !done.is_empty()).map(|judge| judge(self)) {
+            self.take_back_copy(&done, &before);
+            return Err(e);
         }
         // 쪽 번호·쪽 수는 만들기와 같은 문을 지난다(`zone_trial`).
         if let Some(at) = cmds.iter().find(|c| matches!(c, EditCmd::InsertZoneField { .. })).map(edit::start_pos) {
@@ -1561,6 +1591,7 @@ impl DocEngine {
             self.core.refresh_section_native(s as usize).map_err(|e| EngineError::edit_failed(format!("배치 끝: 구역 다시 맞추기: {e}")))?;
         }
         self.renumber();
+        self.redress();
         renote::recount(&mut self.core, &mut self.journal);
         let seals = self.seals.iter().flatten();
         let sections = self.core.document_mut().sections.iter_mut();

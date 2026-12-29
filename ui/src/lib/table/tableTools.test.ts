@@ -30,6 +30,19 @@ describe('tableTools', () => {
     const one = tableTools({ table: item(), selection: sel(1, 0, 1, 0), caret: null, open: 'main' });
     expect(one.items[0].disabled).toBe(true);
   });
+  test('모양을 적을 수 없는 문서(마크다운)에는 줄과 칸, 세로줄 맞춤만 보인다', () => {
+    const at = { table: item(), caret: pos(2), plain: { lines: true, drop: true } } as const;
+    expect(labels(tableTools({ ...at, selection: null, open: 'main' }).items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '맞춤', '표 지우기']);
+    const t = tableTools({ ...at, selection: sel(1, 0, 1, 1), open: 'lines' });
+    expect(labels(t.items)).toEqual(['줄 지우기', '칸 지우기', '맞춤']);
+    expect(labels(t.sub)).toEqual(['왼쪽', '가운데', '오른쪽', '없음', '돌아가기']);
+    const odt = { ...at, plain: { lines: false, drop: false }, selection: null };
+    expect(labels(tableTools({ ...odt, open: 'main' }).items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기']);
+    expect(tableTools({ ...odt, open: 'lines' }).sub).toEqual([]);
+    expect(pickTableTool('lines')).toEqual({ open: 'lines' });
+    expect(pickTableTool('lines:none')).toEqual({ name: '맞춤', align: 'none' });
+    expect(pickTableTool('drop')).toEqual({ name: '표지우기' });
+  });
   test('background sub row has five swatches + 없음 + 돌아가기', () => {
     const t = tableTools({ table: item(), selection: null, caret: pos(2), open: 'fill' });
     expect(t.items.find((i) => i.id === 'fill')?.pressed).toBe(true);

@@ -34,6 +34,7 @@ use std::sync::LazyLock;
 
 use super::inline::{self, escape_in, Rich, ATX, ITEM};
 use super::map::{Block, Frag, FragKind, SourceMap, Span};
+use super::table::{self, Grid};
 use crate::engine::ParaKind;
 use crate::protocol::ErrorCode;
 
@@ -44,6 +45,8 @@ pub struct MdEdits {
     pub edited: Vec<(usize, Rich)>,
     /// 종류를 바꿀 조각(고칠 수 있는 조각만)과 새 종류, 글(그대로여도 적는다).
     pub rekind: Vec<(usize, ParaKind, Rich)>,
+    /// 내용이나 짜임을 바꿀 표(고칠 수 있는 표 조각만)와 새 모습.
+    pub tables: Vec<(usize, Grid)>,
     /// 새 조각. 같은 자리는 적은 차례대로 놓인다.
     pub added: Vec<NewFrag>,
     /// 지울 조각(고칠 수 있는 조각만).
@@ -60,6 +63,8 @@ pub struct NewFrag {
     pub after: Option<usize>,
     pub kind: ParaKind,
     pub text: Rich,
+    /// 새 표면 그 모습(`text`는 비고 `kind`는 본문이다).
+    pub grid: Option<Grid>,
 }
 
 /// 지운 조각의 자리를 남기는 방법.
@@ -73,7 +78,7 @@ pub enum Keep {
 
 impl MdEdits {
     pub fn is_empty(&self) -> bool {
-        self.edited.is_empty() && self.rekind.is_empty() && self.added.is_empty() && self.removed.is_empty()
+        self.edited.is_empty() && self.rekind.is_empty() && self.tables.is_empty() && self.added.is_empty() && self.removed.is_empty()
     }
 }
 
@@ -132,6 +137,11 @@ fn eol_len(src: &[u8], pos: usize) -> usize {
     }
 }
 
+/// 첫 줄의 길이(줄바꿈 앞까지).
+fn line_len(src: &[u8]) -> usize {
+    line_end(src, 0)
+}
+
 fn is_blank(line: &[u8]) -> bool {
     line.iter().all(|b| *b == b' ' || *b == b'\t')
 }
@@ -168,6 +178,11 @@ pub fn escape(text: &str) -> String {
 /// 살린 꼴을 먼저 해 보고, 안 되면 여기서 만든 꼴을 쓴다).
 pub(crate) fn writable(kind: ParaKind, text: &Rich, links: &[String]) -> bool {
     inline::write(text, None, &inline::Place { head: head_kind(kind), eol: "\n", indent: "", links }).is_some()
+}
+
+/// 표 칸에 이 글을 적을 수 있는가. 빈 칸은 늘 적을 수 있다.
+pub(crate) fn writable_cell(text: &Rich, links: &[String]) -> bool {
+    text.is_empty() || inline::write(text, None, &inline::Place { head: inline::CELL, eol: "\n", indent: "", links }).is_some()
 }
 
 fn head_kind(kind: ParaKind) -> &'static str {
@@ -344,8 +359,19 @@ enum What<'a> {
     Rekind(ParaKind, &'a Rich),
     /// 새 조각.
     New(ParaKind, &'a Rich),
+    /// 고친 표.
+    Table(&'a Grid),
+    /// 새 표.
+    NewTable(&'a Grid),
     /// 지웠지만 줄머리는 남긴 원래 조각(다시 파싱하면 조각이 아니다).
     Marker,
+}
+
+impl What<'_> {
+    /// 줄머리와 자리가 원래 그대로인 조각인가.
+    fn stays(&self) -> bool {
+        matches!(self, What::Same | What::Edited(_) | What::Table(_))
+    }
 }
 
 struct Exp<'a> {
@@ -357,6 +383,11 @@ struct Exp<'a> {
 }
 
 impl<'a> Exp<'a> {
+    /// 줄머리까지 새로 쓰는 조각인가.
+    fn is_fresh(&self) -> bool {
+        self.fresh().is_some() || matches!(self.what, What::NewTable(_))
+    }
+
     /// 줄머리까지 새로 쓰는 조각의 종류와 글.
     fn fresh(&self) -> Option<(ParaKind, &'a Rich)> {
         match self.what {
@@ -371,7 +402,7 @@ impl<'a> Exp<'a> {
 
     /// 앞 줄과 원래부터 이웃이고 둘 다 줄머리가 그대로라 빈틈도 그대로여야 하는가.
     fn untouched_after(&self, prev: Option<&Exp>) -> bool {
-        let still = |e: &Exp| matches!(e.what, What::Same | What::Edited(_));
+        let still = |e: &Exp| e.what.stays();
         self.gaps.len() == 1 && still(self) && prev.is_none_or(still)
     }
 }
@@ -393,23 +424,31 @@ fn expect<'a>(doc: &Doc, edits: &'a MdEdits) -> Result<(Vec<Exp<'a>>, Range<usiz
     for (i, k, t) in edits.rekind.iter().filter(|(_, _, t)| good(t)) {
         put(*i, Some(What::Rekind(*k, t)))?;
     }
+    for (i, g) in &edits.tables {
+        if doc.lines[doc.index_of(*i)?].frag.kind != FragKind::Table {
+            return Err(ErrorCode::BadArgs);
+        }
+        put(*i, Some(What::Table(g)))?;
+    }
     for i in &edits.removed {
         let keep = edits.kept.iter().find(|(k, _)| k == i).map(|(_, k)| match k {
             Keep::Marker => What::Marker,
             Keep::Blank => What::Edited(&BLANK),
         });
+        // 표의 자리에는 빈칸 하나를 남길 수 없다(표 조각의 글을 바꾸는 꼴이 된다).
+        let keep = keep.filter(|_| doc.index_of(*i).is_ok_and(|k| doc.lines[k].frag.kind != FragKind::Table));
         put(*i, keep)?;
     }
     let mut added: BTreeMap<Option<usize>, Vec<What>> = BTreeMap::new();
-    for n in edits.added.iter().filter(|n| good(&n.text)) {
+    for n in edits.added.iter().filter(|n| n.grid.is_some() || good(&n.text)) {
         let at = n.after.map(|s| doc.index_of(s)).transpose()?;
-        added.entry(at).or_default().push(What::New(n.kind, &n.text));
+        added.entry(at).or_default().push(n.grid.as_ref().map_or(What::New(n.kind, &n.text), What::NewTable));
     }
     let fresh = edits.rekind.iter().map(|(_, k, _)| k).chain(edits.added.iter().map(|n| &n.kind));
     let texts = edits.edited.iter().map(|(_, t)| t).chain(edits.rekind.iter().map(|(_, _, t)| t));
     let bad_kind = |k: &ParaKind| matches!(k, ParaKind::Code | ParaKind::Heading(0 | 7..));
     if fresh.into_iter().any(bad_kind)
-        || !texts.chain(edits.added.iter().map(|n| &n.text)).all(good)
+        || !texts.chain(edits.added.iter().filter(|n| n.grid.is_none()).map(|n| &n.text)).all(good)
         || edits.kept.iter().any(|(k, _)| !edits.removed.contains(k))
     {
         return Err(ErrorCode::BadArgs);
@@ -682,7 +721,7 @@ impl<'d, 'a> Layout<'d, 'a> {
     fn need(&self, k: usize) -> Need {
         let Some(p) = k.checked_sub(1) else { return Need::Any };
         let (a, b) = (&self.places[p], &self.places[k]);
-        let touched = self.exps[p].fresh().is_some() || self.exps[k].fresh().is_some();
+        let touched = self.exps[p].is_fresh() || self.exps[k].is_fresh();
         match (&b.item, a.list.is_some() && a.list == b.list) {
             (Some((d, s)), true) if touched => {
                 let loose = match (&self.exps[k].fresh(), d) {
@@ -722,6 +761,10 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
         let line = e.orig.map(|i| &doc.lines[i]);
         let head = match (e.fresh(), e.orig) {
             (Some((kind, _)), _) => layout.put_fresh(k, kind),
+            _ if matches!(e.what, What::NewTable(_)) => {
+                layout.push(None, None);
+                String::new()
+            }
             (None, i) => {
                 layout.put_orig(i.ok_or(ErrorCode::BadArgs)?);
                 String::new()
@@ -762,6 +805,19 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
                 out.extend_from_slice(text.as_bytes());
                 out.extend_from_slice(&doc.src[l.frag.range.end..l.lines.end]);
             }
+            (What::Table(g), Some(l)) => {
+                let was = l.block.table.as_deref().ok_or(ErrorCode::BadArgs)?;
+                let src = std::str::from_utf8(doc.src).map_err(|_| ErrorCode::NotUtf8)?;
+                let first = l.frag.range.start + line_len(&doc.src[l.frag.range.clone()]);
+                let text = table::write(g, Some((was, src)), map.links(), eol_at(map, first)).ok_or(ErrorCode::MdEditUnsupported)?;
+                out.extend_from_slice(&doc.src[l.lines.start..l.frag.range.start]);
+                out.extend_from_slice(text.as_bytes());
+                out.extend_from_slice(&doc.src[l.frag.range.end..l.lines.end]);
+            }
+            (What::NewTable(g), _) => {
+                let text = table::write(g, None, map.links(), doc.eol_after(last)).ok_or(ErrorCode::MdEditUnsupported)?;
+                out.extend_from_slice(text.as_bytes());
+            }
             (What::Marker, Some(l)) => out.extend_from_slice(l.frag.prefix.trim_end().as_bytes()),
             (What::Rekind(kind, t) | What::New(kind, t), _) => {
                 let at = inline::Place { head: head_kind(kind), eol: doc.eol_after(last), indent: &blank_of(&head), links: map.links() };
@@ -776,7 +832,7 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
         last = e.orig.or(last).max(e.gaps.end.checked_sub(1));
     }
     let sep = doc.fold(tail.clone());
-    let kept = tail.len() == 1 && exps.last().is_none_or(|e| matches!(e.what, What::Same | What::Edited(_)));
+    let kept = tail.len() == 1 && exps.last().is_none_or(|e| e.what.stays());
     let mut end: Vec<&[u8]> = std::iter::once(sep.eol).chain(sep.mids).filter(|l| !l.is_empty()).collect();
     if !kept {
         if exps.is_empty() {
@@ -858,14 +914,23 @@ fn frag_fail(k: usize, e: &Exp, old: &Doc, new: &Doc, l: &Line) -> Option<Verify
     let reads = |t: &Rich| inline::same(&l.block.rich(), new.map.links(), t, old.map.links());
     match e.what {
         What::Same => {
+            let tables = |w: &Line| match (&w.block.table, &l.block.table) {
+                (Some(a), Some(b)) => table::same(&a.grid(), old.map.links(), &b.grid(), new.map.links()),
+                (a, b) => a.is_none() && b.is_none(),
+            };
             let same = was.is_some_and(|w| {
-                w.frag.hash == l.frag.hash && bytes(old, w) == bytes(new, l) && w.frag.editable == l.frag.editable && reads(&w.block.rich())
+                tables(w)
+                    && w.frag.hash == l.frag.hash && bytes(old, w) == bytes(new, l) && w.frag.editable == l.frag.editable && reads(&w.block.rich())
             });
             (!same || !same_kind).then(|| VerifyFail::Untouched(was.map_or(0, |w| w.span)))
         }
         What::Edited(t) => (!l.frag.editable || !reads(t) || !same_kind).then_some(VerifyFail::Text(k)),
         What::Rekind(kind, t) | What::New(kind, t) => {
             (!l.frag.editable || !reads(t) || !kind_ok(kind, l)).then_some(VerifyFail::Text(k))
+        }
+        What::Table(g) | What::NewTable(g) => {
+            let reads = l.block.table.as_ref().is_some_and(|t| table::same(&t.grid(), new.map.links(), g, old.map.links()));
+            (!l.frag.editable || !reads || l.frag.kind != FragKind::Table).then_some(VerifyFail::Text(k))
         }
         What::Marker => Some(VerifyFail::Text(k)),
     }
@@ -890,7 +955,7 @@ fn check(orig: &SourceMap, out: &[u8], edits: &MdEdits) -> Result<SourceMap, (Ve
     let (was, now) = (eol_kinds(orig.bytes()), eol_kinds(out));
     let first_eol = was == [false; 3] && now == [false, true, false];
     let many = |i: &usize| matches!(orig.spans.get(*i), Some(Span::Frag(f)) if orig.bytes()[f.range.clone()].iter().any(|b| is_eol(*b)));
-    let cut = !(edits.removed.is_empty() && edits.rekind.is_empty()) || edits.edited.iter().any(|(i, _)| many(i));
+    let cut = !(edits.removed.is_empty() && edits.rekind.is_empty() && edits.tables.is_empty()) || edits.edited.iter().any(|(i, _)| many(i));
     let fewer = cut && was.iter().zip(now).all(|(w, n)| *w || !n);
     if !(was == now || first_eol || fewer) || new.bom != orig.bom || new.final_newline != orig.final_newline {
         return Err(whole(VerifyFail::LineEnds));
@@ -921,7 +986,7 @@ fn check(orig: &SourceMap, out: &[u8], edits: &MdEdits) -> Result<SourceMap, (Ve
 /// 새 문서의 조각 `n - 1`과 `n` 사이. `from..to`는 그 사이에 줄머리만 남긴 것들의 차례, `to`가 조각 `n`의 차례다.
 fn gap_ok(old: &Doc, new: &Doc, exps: &[Exp], tail: &Range<usize>, from: usize, to: usize, n: usize) -> bool {
     let (prev, next) = (from.checked_sub(1).map(|k| &exps[k]), exps.get(to));
-    let still = |e: &Exp| matches!(e.what, What::Same | What::Edited(_));
+    let still = |e: &Exp| e.what.stays();
     let end = new.src.len();
     let (a, b) = (n.checked_sub(1).map(|p| &new.lines[p]), new.lines.get(n));
     // 조각 줄의 꼬리와 줄머리.
@@ -935,8 +1000,9 @@ fn gap_ok(old: &Doc, new: &Doc, exps: &[Exp], tail: &Range<usize>, from: usize, 
     let lead_ok = |e: &Exp, l: &Line| {
         let now = &new.src[l.lines.start..l.frag.range.start];
         match (e.what, e.orig.map(|i| &old.lines[i])) {
-            (What::Same | What::Edited(_), Some(w)) => now == &old.src[w.lines.start..w.frag.range.start],
+            (What::Same | What::Edited(_) | What::Table(_), Some(w)) => now == &old.src[w.lines.start..w.frag.range.start],
             (What::Rekind(k, _) | What::New(k, _), _) => head_ok(k, now),
+            (What::NewTable(_), _) => now.is_empty(),
             _ => false,
         }
     };
@@ -1044,7 +1110,9 @@ mod tests {
     use super::*;
 
     fn frag_of(map: &SourceMap, text: &str) -> usize {
-        map.blocks().into_iter().find(|b| b.text == text).map(|b| b.frag).expect(text)
+        // 표는 제 글이 없다. 원문이 그 글을 품은 표를 찾는다.
+        let is = |b: &Block| b.text == text || b.table.is_some() && String::from_utf8_lossy(map.slice(&map.spans[b.frag])).contains(text);
+        map.blocks().into_iter().find(is).map(|b| b.frag).expect(text)
     }
 
     #[test]
@@ -1115,7 +1183,7 @@ mod tests {
             added: f
                 .add
                 .iter()
-                .map(|(a, kind, t)| NewFrag { after: (!a.is_empty()).then(|| frag_of(map, a)), kind: *kind, text: Rich::from(*t) })
+                .map(|(a, kind, t)| NewFrag { after: (!a.is_empty()).then(|| frag_of(map, a)), kind: *kind, text: Rich::from(*t), grid: None })
                 .collect(),
             removed: f.cut.iter().map(|t| frag_of(map, t)).collect(),
             ..Default::default()

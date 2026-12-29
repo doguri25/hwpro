@@ -1,0 +1,279 @@
+//! ODT의 글자·문단 모양을 화면에 옮기기(`odt/look.rs`, `engine/looks.rs`). 저장 바이트와는 상관없다.
+//! `cargo test -p bitgeul-core --all-features --test odt_look`
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bitgeul_core::clock::ManualClock;
+use bitgeul_core::config::{CoreConfig, SaveTiming};
+use bitgeul_core::protocol::{CellStep, DocStatus, EditCmd, ErrorCode, SaveState, TableRef, TextPos};
+use bitgeul_core::session::DocManager;
+use bitgeul_core::testkit::{make_odt_with_styles, odt_content_xml};
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::style::{LineSpacingType, UnderlineType};
+use rhwp::DocumentCore;
+use tempfile::TempDir;
+
+const LONG: Duration = Duration::from_secs(60);
+
+fn env() -> (DocManager, TempDir, TempDir) {
+    let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut cfg = CoreConfig::new(data.path().to_path_buf());
+    cfg.clock = Arc::new(ManualClock::new(1_000_000));
+    cfg.save = SaveTiming { quiet_ms: 50, max_interval_ms: 200 };
+    cfg.temp_roots = Vec::new();
+    (DocManager::with_config(Arc::new(cfg)), dir, data)
+}
+
+fn open(m: &DocManager, path: &Path) -> String {
+    let s = m.open_path(path);
+    let s = m.wait_settled(&s.doc_id, LONG).unwrap();
+    assert!(matches!(s.status, DocStatus::Ready { .. }), "{s:?}");
+    s.doc_id
+}
+
+fn with<T: Send + 'static>(m: &DocManager, id: &str, f: impl FnOnce(&DocumentCore) -> T + Send + 'static) -> T {
+    let out = Arc::new(Mutex::new(None));
+    let o = out.clone();
+    m.engine_for_test(id, move |e| *o.lock().unwrap() = Some(f(e.core_for_test()))).unwrap();
+    let v = out.lock().unwrap().take();
+    v.unwrap()
+}
+
+/// 문단 하나의 모양: `왼쪽 여백,들여쓰기 정렬 줄간격|글{크기 표시 색 글꼴}…`.
+fn para(core: &DocumentCore, p: &Paragraph) -> String {
+    let info = &core.document().doc_info;
+    let ps = &info.para_shapes[usize::from(p.para_shape_id)];
+    let line = match ps.line_spacing_type {
+        LineSpacingType::Percent => format!("{}%", ps.line_spacing),
+        t => format!("{t:?}{}", ps.line_spacing / 2),
+    };
+    let mut out = format!("{},{} {:?} {line} {}/{}|", ps.margin_left / 2, ps.indent / 2, ps.alignment, ps.spacing_before / 2, ps.spacing_after / 2);
+    let mut last = None;
+    let name = |id: u32| {
+        let c = &info.char_shapes[id as usize];
+        let mut s = format!("{{{}", c.base_size);
+        for (on, mark) in [
+            (c.bold, "굵"),
+            (c.italic, "기"),
+            (c.underline_type == UnderlineType::Bottom, "밑"),
+            (c.strikethrough, "취"),
+            (c.superscript, "위"),
+            (c.subscript, "아래"),
+        ] {
+            s += if on { mark } else { "" };
+        }
+        if c.text_color != 0 {
+            s += &format!(" #{:06x}", c.text_color);
+        }
+        s + " " + &info.font_faces[0][usize::from(c.font_ids[0])].name + "}"
+    };
+    for (i, ch) in p.text.chars().enumerate() {
+        let id = p.char_shapes.iter().take_while(|r| r.start_pos <= p.char_offsets[i]).last().unwrap().char_shape_id;
+        if last.is_some_and(|l| name(l) != name(id)) {
+            out += &name(last.unwrap());
+        }
+        out.push(ch);
+        last = Some(id);
+    }
+    out + &last.map_or(String::new(), name)
+}
+
+/// 문단마다, 표면 칸 문단마다.
+fn view(core: &DocumentCore) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in &core.document().sections[0].paragraphs {
+        match p.controls.iter().find_map(|c| if let Control::Table(t) = c { Some(t) } else { None }) {
+            Some(t) => t.cells.iter().flat_map(|c| &c.paragraphs).for_each(|p| out.push(format!("칸 {}", para(core, p)))),
+            None => out.push(para(core, p)),
+        }
+    }
+    out
+}
+
+const NS: &str = "xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\"";
+
+fn style(family: &str, name: &str, parent: &str, text: &str, more: &str) -> String {
+    let parent = if parent.is_empty() { String::new() } else { format!(" style:parent-style-name=\"{parent}\"") };
+    format!("<style:style {NS} style:family=\"{family}\" style:name=\"{name}\"{parent}>{more}<style:text-properties {text}/></style:style>")
+}
+
+fn styles() -> String {
+    [
+        &format!("<office:font-face-decls><style:font-face {NS} style:name=\"F1\" svg:font-family=\"&apos;함초롬돋움&apos;, sans\"/></office:font-face-decls><office:styles>"),
+        &format!("<style:default-style {NS} style:family=\"paragraph\"><style:paragraph-properties fo:line-height=\"150%\"/><style:text-properties fo:font-size=\"12pt\" style:font-size-asian=\"10.5pt\" style:font-name-asian=\"함초롬바탕\"/></style:default-style>"),
+        &style("paragraph", "Standard", "", "", ""),
+        &style("paragraph", "Body", "Standard", "", "<style:paragraph-properties fo:margin-left=\"1in\" fo:text-indent=\"-0.5in\" fo:text-align=\"center\" fo:margin-bottom=\"10pt\"/>"),
+        &style("paragraph", "Heading", "Standard", "fo:font-size=\"140%\" style:font-size-asian=\"200%\" style:font-weight-asian=\"bold\" style:font-name-asian=\"F1\"", ""),
+        &style("text", "Strong", "", "fo:font-weight=\"bold\" style:font-weight-asian=\"bold\"", ""),
+        "</office:styles>",
+        &format!("<office:automatic-styles {NS}><style:page-layout style:name=\"pm\"><style:page-layout-properties fo:page-width=\"18cm\" fo:page-height=\"25cm\" fo:margin=\"2cm\" fo:margin-left=\"3cm\"/></style:page-layout></office:automatic-styles>"),
+        "<office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"pm\"/></office:master-styles>",
+    ]
+    .concat()
+}
+
+fn autos() -> String {
+    [
+        style("paragraph", "P1", "Body", "fo:color=\"#ff0000\"", ""),
+        style("text", "T1", "Strong", "style:text-underline-style=\"solid\"", ""),
+        style("text", "T2", "", "style:font-style-asian=\"italic\" style:text-line-through-style=\"solid\"", ""),
+        style("text", "T3", "", "style:text-position=\"super 58%\" style:use-window-font-color=\"true\"", ""),
+    ]
+    .concat()
+}
+
+/// `even`이면 한글과 영문의 기본 크기가 같다.
+fn doc_of(body: &str, even: bool) -> Vec<u8> {
+    let styles = if even { styles().replace("10.5pt", "12pt").replace("200%", "140%") } else { styles() };
+    let bytes = make_odt_with_styles("@", &styles);
+    // `content.xml`만 자동 스타일을 넣은 것으로 바꾼다.
+    let xml = odt_content_xml(body).replace("<office:automatic-styles/>", &format!("<office:automatic-styles>{}</office:automatic-styles>", autos()));
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let f = z.by_index_raw(i).unwrap();
+        if f.name().is_ok_and(|n| n == "content.xml") {
+            w.start_file("content.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut w, xml.as_bytes()).unwrap();
+        } else {
+            w.raw_copy_file(f).unwrap();
+        }
+    }
+    w.finish().unwrap().into_inner()
+}
+
+fn doc(body: &str) -> Vec<u8> {
+    doc_of(body, false)
+}
+
+fn p(style: &str, inner: &str) -> String {
+    format!("<text:p text:style-name=\"{style}\">{inner}</text:p>")
+}
+
+fn span(style: &str, inner: &str) -> String {
+    format!("<text:span text:style-name=\"{style}\">{inner}</text:span>")
+}
+
+fn sample() -> String {
+    let table = format!(
+        "<table:table table:name=\"t\"><table:table-column table:number-columns-repeated=\"2\"/><table:table-row><table:table-cell>{}{}</table:table-cell><table:table-cell>{}</table:table-cell></table:table-row></table:table>",
+        p("P1", &(span("T1", "이름") + " 칸")),
+        p("Standard", "둘째"),
+        p("Standard", ""),
+    );
+    "<text:h text:style-name=\"Heading\" text:outline-level=\"2\">큰 제목</text:h>".to_owned()
+        + &p("P1", &format!("앞 {} 사이 {}<text:s/>끝", span("T1", &format!("굵은 {}", span("T2", "안쪽"))), span("T3", "2")))
+        + &table
+        + &p("Standard", "English only")
+        + &p("모르는스타일", "보통 글")
+}
+
+#[test]
+fn styles_reach_the_screen() {
+    let (m, dir, _data) = env();
+    let path = dir.path().join("글.odt");
+    std::fs::write(&path, doc(&sample())).unwrap();
+    let id = open(&m, &path);
+    let body = "7200,-3600 Center 150% 0/1000|";
+    assert_eq!(
+        with(&m, &id, view),
+        [
+            "0,0 Justify 150% 1000/300|큰 제목{2100굵 함초롬돋움}".to_owned(),
+            format!("{body}앞 {{1050 #0000ff 함초롬바탕}}굵은 {{1050굵밑 #0000ff 함초롬바탕}}안쪽{{1050굵기밑취 #0000ff 함초롬바탕}} 사이 {{1050 #0000ff 함초롬바탕}}2{{1200위 함초롬바탕}} {{1200 #0000ff 함초롬바탕}}끝{{1050 #0000ff 함초롬바탕}}"),
+            format!("칸 {body}이름{{1050굵밑 #0000ff 함초롬바탕}} 칸{{1050 #0000ff 함초롬바탕}}"),
+            "칸 0,0 Justify 150% 0/0|둘째{1050 함초롬바탕}".to_owned(),
+            "칸 0,0 Justify 150% 0/0|".to_owned(),
+            "0,0 Justify 150% 0/0|English only{1200 함초롬바탕}".to_owned(),
+            "0,0 Justify 150% 0/0|보통 글{1050 함초롬바탕}".to_owned(),
+        ]
+    );
+    let page = with(&m, &id, |c| {
+        let p = &c.document().sections[0].section_def.page_def;
+        [p.width, p.height, p.margin_left, p.margin_right, p.margin_top, p.margin_bottom].map(|v| (f64::from(v) / 7200.0 * 25.4).round() as u32)
+    });
+    assert_eq!(page, [180, 250, 30, 20, 20, 20]);
+    // 화면의 모양은 파일에 가지 않는다.
+    let at = TextPos { section: 0, para: 1, offset: 0, cell: vec![] };
+    m.edit(&id, vec![EditCmd::InsertText { at, text: "맨 ".into() }]).unwrap();
+    assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);
+    m.undo(&id).unwrap();
+    assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);
+    assert_eq!(std::fs::read(&path).unwrap(), doc(&sample()));
+}
+
+/// 스타일이 잘못되거나 서로를 가리켜도 문서는 열린다.
+#[test]
+fn broken_styles_do_not_stop_the_document() {
+    let (m, dir, _data) = env();
+    let path = dir.path().join("글.odt");
+    let odd = [style("paragraph", "가", "나", "fo:font-size=\"-3pt\" fo:color=\"#zz\"", ""), style("paragraph", "나", "가", "style:font-size-asian=\"99999%\"", "")].concat();
+    std::fs::write(&path, make_odt_with_styles(&p("가", "글"), &format!("<office:styles>{odd}</office:styles><bad"))).unwrap();
+    let id = open(&m, &path);
+    assert_eq!(with(&m, &id, view).len(), 1);
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+/// 고친 뒤의 화면은 저장한 파일을 다시 연 화면과 모양까지 같다.
+#[test]
+fn the_screen_matches_the_saved_file() {
+    let (m, dir, _data) = env();
+    let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let mut took = 0;
+    for seed in 1..=rounds {
+        let path = dir.path().join(format!("{seed}.odt"));
+        std::fs::write(&path, doc_of(&sample(), true)).unwrap();
+        let id = open(&m, &path);
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ seed);
+        let mut log: Vec<String> = Vec::new();
+        for step in 0..15 {
+            let lens = with(&m, &id, |c| c.document().sections[0].paragraphs.iter().map(|p| (p.text.chars().count(), !p.controls.iter().all(|c| !matches!(c, Control::Table(_))))).collect::<Vec<_>>());
+            let k = rng.below(lens.len());
+            let spot = |o: usize| TextPos { section: 0, para: k as u32, offset: o as u32, cell: vec![] };
+            let cmd = if lens[k].1 {
+                let table = TableRef { section: 0, para: k as u32, cell: vec![], control: 0 };
+                match rng.below(3) {
+                    0 => EditCmd::TableInsertRow { table, row: 0, below: rng.below(2) > 0 },
+                    1 => EditCmd::TableInsertCol { table, col: rng.below(2) as u16, right: true },
+                    _ => {
+                        let at = TextPos { cell: vec![CellStep { control: 0, cell: 0, para: 0 }], ..spot(rng.below(3)) };
+                        EditCmd::InsertText { at, text: "새".into() }
+                    }
+                }
+            } else {
+                let (a, b) = (rng.below(lens[k].0 + 1), rng.below(lens[k].0 + 1));
+                match rng.below(7) {
+                    0..=2 => EditCmd::InsertText { at: spot(a), text: ["새", "글 ", "A"][rng.below(3)].into() },
+                    3 => EditCmd::DeleteRange { from: spot(a.min(b)), to: spot(a.max(b)) },
+                    4 | 5 => EditCmd::SplitParagraph { at: spot(a) },
+                    _ => EditCmd::JoinWithPrevious { at: spot(0) },
+                }
+            };
+            log.push(format!("{step}: {cmd:?}"));
+            match m.edit(&id, vec![cmd]) {
+                Ok(_) => took += 1,
+                Err(ErrorCode::PartLocked | ErrorCode::OdtEditUnsupported | ErrorCode::BadPosition) => continue,
+                Err(e) => panic!("{e:?}\n{}", log.join("\n")),
+            }
+            assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);
+            let copy = dir.path().join(format!("{seed}-{step}.odt"));
+            std::fs::copy(&path, &copy).unwrap();
+            let again = open(&m, &copy);
+            assert_eq!(with(&m, &id, view), with(&m, &again, view), "{}", log.join("\n"));
+            m.close(&again).unwrap();
+        }
+    }
+    assert!(took > rounds, "받은 {took}");
+}

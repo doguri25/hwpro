@@ -2,13 +2,11 @@
 // (핵심부 `history/diff.rs`·`engine/para_text.rs`). 모양·그림·머리말 따위는 보지 못하므로 글은 그만큼만 말한다.
 import { BackendError, type AppBackend } from '../backend';
 import type { DiffMark, DocId, HistoryDiff, SaveState } from '../protocol';
-import { docCaps } from '../format/docCaps';
 
 export const CHANGES_TEXT = {
   busy: '받은 원본과 견주는 중…',
   stale: '견준 뒤에 문서를 고쳤습니다. 저장 상태를 다시 누르면 새로 견줍니다.',
   newDoc: '새로 만든 문서라 견줄 받은 원본이 없습니다.',
-  format: '이 형식은 받은 원본과 견주기를 아직 할 수 없습니다.',
   viewOnly: '보기만 되는 문서라 이 앱에서는 고치지 않습니다.',
   notYet: '아직 저장하지 않아 견줄 보관본이 없습니다. 저장하면 견줄 수 있습니다.',
   savedSince: '저장이 끝났습니다. 저장 상태를 다시 누르면 견줍니다.',
@@ -76,7 +74,6 @@ export class ChangesSession {
     this.docId = first.docId;
     if (!first.editable) return void (this.why = CHANGES_TEXT.viewOnly);
     if (first.newDoc) return void (this.why = CHANGES_TEXT.newDoc);
-    if (!docCaps(first.format).history) return void (this.why = CHANGES_TEXT.format);
     this.busy = true;
     try {
       await settle?.();

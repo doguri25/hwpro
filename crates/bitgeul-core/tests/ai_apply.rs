@@ -294,11 +294,11 @@ fn nothing_left_is_not_found() {
     assert_eq!(ai.calls(), 1);
 }
 
-/// 마크다운의 표와 코드, ODT의 목록은 원본 서식을 지키려고 잠겨 있다(한컴 문서의 잠김과 다른 곳에서 안다).
+/// 마크다운의 HTML과 코드, ODT의 목록은 원본 서식을 지키려고 잠겨 있다(한컴 문서의 잠김과 다른 곳에서 안다).
 #[test]
 fn locked_pieces_of_md_and_odt_are_left_out() {
     let env = env();
-    let md = "첫 문단입니다.\n\n| 가 | 나 |\n| --- | --- |\n| 다 | 라 |\n\n```\nlet x = 1;\n```\n\n끝 문단입니다.\n";
+    let md = "첫 문단입니다.\n\n<div>\n다\n라\n</div>\n\n```\nlet x = 1;\n```\n\n끝 문단입니다.\n";
     let id = env.open(&env.put("글.md", md.as_bytes()));
     let texts = |id: &str| {
         let (tx, rx) = channel();
@@ -420,12 +420,12 @@ fn a_locked_paragraph_in_the_selection_is_not_sent() {
 #[test]
 fn nothing_is_sent_when_the_whole_selection_is_locked() {
     let env = env();
-    let md = "첫 문단입니다.\n\n| 가 | 나 |\n| --- | --- |\n| 다 | 라 |\n\n```\nlet x = 1;\n```\n";
+    let md = "첫 문단입니다.\n\n<div>\n가\n</div>\n\n```\nlet x = 1;\n```\n";
     let odt = "<text:p text:style-name=\"Standard\">첫 문단입니다.</text:p><text:list><text:list-item><text:p>목록 글</text:p></text:list-item></text:list>";
     for (name, bytes, from, to) in [
         ("잠김.hwp", locked_hwp_fixture(), 1, 1),
         ("잠김.hwpx", locked_hwpx_fixture(), 1, 1),
-        ("글.md", md.as_bytes().to_vec(), 1, 3),
+        ("글.md", md.as_bytes().to_vec(), 1, 2),
         ("글.odt", make_odt_with_content(&odt_content_xml(odt)), 1, 1),
     ] {
         let id = env.open(&env.put(name, &bytes));

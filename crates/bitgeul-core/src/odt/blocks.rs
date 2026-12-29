@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use super::read::{Frag, FragKind, OdtMap, Span, STANDARD};
+use super::reshape::{self, TableShape};
 use super::table::OdtCell;
 use super::scan::{attr_spans, decode_attr, decode_text, local, EvKind, Walker, TEXT_NS};
 use super::write::{collapse, encode, plan_frag, space_run, text_prefix, writable, Item};
@@ -51,6 +52,8 @@ pub struct OdtEdits {
     pub runs: BTreeSet<usize>,
     /// 표 칸 안의 고침: (표 조각, `OdtTable::cells` 안의 칸) → 그 칸 지도(`OdtCell::map`)의 고침. 칸 안에 또 칸은 없다.
     pub cells: BTreeMap<(usize, usize), OdtEdits>,
+    /// 줄이나 칸을 넣고 뺀 표: 표 조각 → 새 짜임. 남은 칸의 글은 `cells`에 그대로 적는다.
+    pub shapes: BTreeMap<usize, TableShape>,
 }
 
 impl OdtEdits {
@@ -60,11 +63,12 @@ impl OdtEdits {
             && self.removed.is_empty()
             && self.regrouped.is_empty()
             && self.cells.values().all(OdtEdits::is_empty)
+            && self.shapes.is_empty()
     }
 
     /// 새 문단이 생길 수 있는가(칸 안까지).
     pub(super) fn makes_paras(&self) -> bool {
-        !self.added.is_empty() || !self.regrouped.is_empty() || self.cells.values().any(OdtEdits::makes_paras)
+        !self.added.is_empty() || !self.regrouped.is_empty() || self.cells.values().any(OdtEdits::makes_paras) || !self.shapes.is_empty()
     }
 }
 
@@ -254,7 +258,7 @@ fn flat(runs: &[Run]) -> Vec<(Item, usize)> {
 }
 
 /// 여는 태그에서 하나뿐이어야 하는 속성(`xml:id`·`text:id`)을 뺀다.
-fn without_ids(tag: &str) -> String {
+pub(super) fn without_ids(tag: &str) -> String {
     let mut out = String::with_capacity(tag.len());
     let mut from = 0;
     for (name, whole) in attr_spans(tag) {
@@ -827,6 +831,11 @@ fn new_paras(shape: &Shape, texts: &[&str], moved: &mut Moved) -> Result<Vec<u8>
     Ok(out.into_bytes())
 }
 
+/// 새 칸의 문단에 적을 수 있는 글인가.
+pub(crate) fn plain_ok(t: &str) -> bool {
+    new_text(t).is_ok()
+}
+
 /// 새 문단에 넣을 수 있는 글인가(줄바꿈이 들면 다시 열 때 그 문단이 잠긴다).
 fn new_text(t: &str) -> Result<Vec<char>, ErrorCode> {
     if t.chars().all(|c| writable(c) && c != '\n') {
@@ -1005,10 +1014,25 @@ fn with_inner(xml: &[u8], f: &Frag, inner: &str) -> Vec<u8> {
 fn write_group(map: &OdtMap, i: usize, g: &Group, moved: &mut Moved) -> Result<(Option<Vec<u8>>, Vec<u8>), ErrorCode> {
     let f = open_frag(map, i)?;
     let prefix = text_prefix(&f.qname);
-    // 첫 조각 전체를 감싼 span: 새로 친 문단도 이것으로 감싼다.
+    // 첫 조각 전체를 감싼 span: 빈 새 문단도 이것으로 감싼다.
     let outer: Vec<usize> = match (&f.outer_span, g.runs.runs.first()) {
         (Some(_), Some(r)) => r.stack.iter().take(1).copied().collect(),
         _ => Vec::new(),
+    };
+    // 통째로 새로 친 문단은 나뉜 자리 앞 글자의 서식을 잇는다(화면도 그렇다).
+    let before = |to: usize| {
+        let mut at = 0;
+        let mut last = None;
+        for r in &g.runs.runs {
+            if at >= to && last.is_some() {
+                break;
+            }
+            at += r.vis.len();
+            if !r.vis.is_empty() {
+                last = Some(r);
+            }
+        }
+        last.map_or_else(Vec::new, |r| r.stack.clone())
     };
     let mut seen = HashSet::new();
     let (mut head, mut rest) = (None, Vec::new());
@@ -1025,10 +1049,11 @@ fn write_group(map: &OdtMap, i: usize, g: &Group, moved: &mut Moved) -> Result<(
         let runs = if !keeps {
             Vec::new()
         } else if part.is_empty() {
+            let stack = if t.is_empty() { outer.clone() } else { before(c.from) };
             if !t.is_empty() {
-                moved.typed(t, g.runs.mark(&outer));
+                moved.typed(t, g.runs.mark(&stack));
             }
-            vec![Run::of(outer.clone(), t.clone(), prefix)]
+            vec![Run::of(stack, t.clone(), prefix)]
         } else {
             change(&g.runs, part, c, t, prefix, moved)
         };
@@ -1063,10 +1088,52 @@ pub(super) fn open_cell(map: &OdtMap, (frag, cell): (usize, usize)) -> Result<&O
     }
 }
 
+/// 칸 요소의 원문에서 안쪽만 고친 것.
+pub(super) fn cell_bytes(map: &OdtMap, c: &OdtCell, e: &OdtEdits) -> Result<String, ErrorCode> {
+    if !e.cells.is_empty() || !e.shapes.is_empty() {
+        return Err(UNSUPPORTED);
+    }
+    let xml = map.xml();
+    let utf8 = |b: Vec<u8>| String::from_utf8(b).map_err(|_| ErrorCode::Corrupt);
+    let inner = plan_flow(&c.map, e)?;
+    if c.empty_element {
+        if inner.is_empty() {
+            return Ok(xml[c.range.clone()].to_owned());
+        }
+        // `<table:table-cell/>`: 여는·닫는 태그로 풀어 쓴다.
+        let mut bytes = opened(xml[c.open_tag.clone()].as_bytes());
+        bytes.extend(inner.into_iter().flat_map(|o| o.bytes));
+        bytes.extend_from_slice(format!("</{}>", c.qname).as_bytes());
+        return utf8(bytes);
+    }
+    let mut out = Vec::with_capacity(c.range.len() + 64);
+    let mut at = c.range.start;
+    for o in inner {
+        out.extend_from_slice(&xml.as_bytes()[at..o.at.start]);
+        out.extend_from_slice(&o.bytes);
+        at = o.at.end;
+    }
+    out.extend_from_slice(&xml.as_bytes()[at..c.range.end]);
+    utf8(out)
+}
+
+/// 새 칸에 놓을 문단들. `map`은 모양을 이어받을 칸의 지도다.
+pub(super) fn new_cell_paras(map: &OdtMap, texts: &[&str]) -> Result<String, ErrorCode> {
+    let near = map.spans.iter().position(|s| matches!(s, Span::Frag(f) if f.shown && f.kind == FragKind::P));
+    let shape = shape(map, near, false)?;
+    // 이웃 칸의 글을 감싼 글자 모양은 잇지 않는다: 새 칸은 그 칸의 문단 스타일대로 시작한다.
+    let bytes = new_paras(&Shape { wrap: None, ..shape }, texts, &mut Moved::default())?;
+    String::from_utf8(bytes).map_err(|_| ErrorCode::Corrupt)
+}
+
 /// 고침을 `content.xml`에서 바꿀 곳들로 옮긴다(앞에서부터, 겹치지 않음). 적을 수 없으면 까닭. 문서를 짓지 않는다.
 pub(super) fn plan(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
     let mut ops = plan_flow(map, edits)?;
-    for (at, e) in &edits.cells {
+    for (i, shape) in &edits.shapes {
+        let f = map.frag(*i).ok_or(UNSUPPORTED)?;
+        ops.push(Op { at: f.range.clone(), bytes: reshape::write(map, *i, edits, shape)?.into_bytes() });
+    }
+    for (at, e) in edits.cells.iter().filter(|(at, _)| !edits.shapes.contains_key(&at.0)) {
         let c = open_cell(map, *at)?;
         if !e.cells.is_empty() {
             return Err(UNSUPPORTED);
@@ -1076,13 +1143,9 @@ pub(super) fn plan(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode>
             ops.extend(inner);
             continue;
         }
-        // `<table:table-cell/>`: 여는·닫는 태그로 풀어 쓴다.
-        let mut bytes = opened(&map.content_xml()[c.open_tag.clone()]);
-        bytes.extend(inner.into_iter().flat_map(|o| o.bytes));
-        bytes.extend_from_slice(format!("</{}>", c.qname).as_bytes());
-        ops.push(Op { at: c.range.clone(), bytes });
+        ops.push(Op { at: c.range.clone(), bytes: cell_bytes(map, c, e)?.into_bytes() });
     }
-    if !edits.cells.is_empty() {
+    if !edits.cells.is_empty() || !edits.shapes.is_empty() {
         ops.sort_by_key(|o| (o.at.start, o.at.end));
     }
     debug_assert!(ops.windows(2).all(|w| w[0].at.end <= w[1].at.start), "바꿀 곳이 겹침");
@@ -1188,7 +1251,7 @@ pub(super) fn expected<'a>(map: &'a OdtMap, edits: &OdtEdits) -> Result<Expected
             continue;
         };
         match l.touched.get(&i) {
-            None if edits.cells.range((i, 0)..=(i, usize::MAX)).next().is_some() => {
+            None if edits.shapes.contains_key(&i) || edits.cells.range((i, 0)..=(i, usize::MAX)).next().is_some() => {
                 out.push((std::mem::take(&mut gap), Want::Table(i)));
             }
             None => out.push((std::mem::take(&mut gap), Want::Same(f))),
@@ -1240,7 +1303,7 @@ pub(super) fn marks_match(map: &OdtMap, f: &Frag, marks: &Marks) -> bool {
 
 /// `content.xml` 전체에서 하나뿐이어야 하는 속성 값(`xml:id`·`text:id`)을 차례 없이 모은다.
 pub(super) fn ids(map: &OdtMap) -> Result<Vec<String>, ErrorCode> {
-    let mut w = Walker::new(map.xml());
+    let mut w = Walker::with_ns(map.xml(), &map.ns);
     let mut out = Vec::new();
     while let Some(ev) = w.next_ev()? {
         if let EvKind::Open { attrs, .. } = ev.kind {

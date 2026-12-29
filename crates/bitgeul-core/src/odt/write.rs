@@ -148,7 +148,7 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
 }
 
 /// 본문(또는 칸 하나) 안쪽이 기대와 같은가.
-fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits) -> Result<(), VerifyMismatch> {
+pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits) -> Result<(), VerifyMismatch> {
     let bad = VerifyMismatch;
     let (want, want_tail) = expected(orig_map, edits).map_err(|_| bad("기대를 세울 수 없음"))?;
     if out_map.spans.iter().filter(|s| matches!(s, Span::Frag(_))).count() != want.len() {
@@ -213,6 +213,9 @@ fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits) -> Result<
 /// 칸 안만 고친 표: 고친 칸의 안쪽은 본문과 같은 검사로 보고, 그 밖의 바이트(다른 칸, 칸 태그, 덮인 칸, 열 정의)는 모두 같아야 한다.
 fn verify_table(orig_map: &OdtMap, i: usize, out_map: &OdtMap, j: usize, edits: &OdtEdits) -> Result<(), VerifyMismatch> {
     let bad = VerifyMismatch;
+    if let Some(shape) = edits.shapes.get(&i) {
+        return super::reshape::check_at(orig_map, i, edits, shape, out_map, j).map_err(bad);
+    }
     let (Some(f), Some(g), Some(a), Some(b)) = (orig_map.frag(i), out_map.frag(j), orig_map.table(i), out_map.table(j)) else {
         return Err(bad("표가 사라짐"));
     };
