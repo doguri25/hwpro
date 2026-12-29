@@ -11,6 +11,7 @@ use bitgeul_core::protocol::{ConvertNote, ConvertThing, DocFormat, EditCmd, Erro
 use bitgeul_core::testkit::{self as t, marked};
 use rhwp::document_core::queries::document_info::DocumentSummary;
 use rhwp::model::control::{Control, UnknownControl};
+use rhwp::model::header_footer::MasterPage;
 use rhwp::DocumentCore;
 
 /// 글, 표, 그림, 각주, 메모, 링크, 누름틀, 글상자, 머리말이 저마다 든 문서들.
@@ -196,6 +197,39 @@ fn a_link_after_a_pen_stays_on_its_words() {
     };
     assert_eq!(on(&c.bytes), [(7, 9)]);
     assert!(!c.notes.iter().any(|n| matches!(n, ConvertNote::Moved { .. })), "{:?}", c.notes);
+}
+
+/// 마지막 쪽의 바탕쪽은 여는 형식마다 다른 곳에 적힌다. 그 글을 두 번 세어 달라졌다고 하지 않는다.
+#[test]
+fn a_last_page_sheet_is_counted_once() {
+    for hwpx in [false, true] {
+        let mut d = core(&if hwpx { t::hwpx_fixture(2) } else { t::hwp_fixture(2) });
+        let mut words = d.document().sections[0].paragraphs[1].clone();
+        words.controls.clear();
+        let sheet = |ext: bool| MasterPage {
+            paragraphs: vec![words.clone()],
+            text_width: 42000,
+            text_height: 60000,
+            is_extension: ext,
+            overlap: ext,
+            ext_flags: if ext { 3 } else { 0 },
+            ..Default::default()
+        };
+        let sheets = vec![sheet(false), sheet(true)];
+        let sec = &mut d.document_mut().sections[0];
+        sec.section_def.master_pages = sheets.clone();
+        for c in sec.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            if let Control::SectionDef(s) = c {
+                s.master_pages = sheets.clone();
+            }
+        }
+        sec.raw_stream = None;
+        let bytes = if hwpx { d.export_hwpx_native() } else { d.export_hwp_native() }.unwrap();
+        assert_eq!(core(&bytes).document().sections[0].section_def.master_pages.len(), 2, "hwpx {hwpx}");
+        let c = made(&bytes);
+        let false_alarm = |n: &ConvertNote| matches!(n, ConvertNote::Text { .. } | ConvertNote::Lost { .. });
+        assert!(!c.notes.iter().any(false_alarm), "hwpx {hwpx}: {:?}", c.notes);
+    }
 }
 
 /// 다른 형식에 담기지 않는 개체는 몇 개가 빠지는지 센다.

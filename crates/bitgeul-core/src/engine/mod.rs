@@ -359,6 +359,11 @@ impl DocEngine {
         Ok(svg)
     }
 
+    /// 쪽 SVG의 크기를 가리지 않는다. 화면에 보내지 않고 견주기만 할 때 쓴다(`crate::convert`).
+    pub(crate) fn uncap_svg(&mut self) {
+        self.svg_cap = usize::MAX;
+    }
+
     /// 쪽을 새로 그리기 직전에 부른다(`redraw::settle`). 베끼는 표가 있는지는 고친 뒤 한 번만 훑어 찾는다.
     fn settle(&mut self) {
         if self.copies_tables() {

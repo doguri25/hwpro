@@ -8,7 +8,9 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::{Arc, Weak};
 
+use super::save::SaveDoc;
 use super::source::SaveBody;
 use super::{copy_refused, DocManager, Job, NewFile, WORKER_STACK_BYTES};
 use crate::convert::{self, Converted};
@@ -24,6 +26,9 @@ pub(super) struct Slot {
 struct Kept {
     ticket: u32,
     doc_id: String,
+    /// 바꾼 문서의 저장 자리. 파일을 다시 불러오거나 예전 모습으로 돌아가면 문서 번호는 그대로인데 수정 번호가 처음부터 다시 가므로, 번호만으로는
+    /// 다른 내용인 것을 모른다.
+    save: Weak<SaveDoc>,
     revision: u64,
     made: Converted,
 }
@@ -38,8 +43,10 @@ fn ext(to: DocFormat) -> &'static str {
 impl DocManager {
     /// 문서를 다른 형식으로 바꿔 두고 달라지는 것을 알린다. 이 길이 없는 형식과 고칠 수 없는 문서는 `NotEditable`.
     pub fn convert(&self, id: &str) -> Result<ConvertReport, ErrorCode> {
-        let format = self.handle(id, None)?.format;
-        let to = convert::other(format).ok_or(ErrorCode::NotEditable)?;
+        let h = self.handle(id, None)?;
+        let to = convert::other(h.format).ok_or(ErrorCode::NotEditable)?;
+        let save = Arc::downgrade(&h.save);
+        drop(h);
         // 앞에 바꿔 둔 것은 다시 쓰이지 않는다. 큰 문서 두 벌을 함께 들지 않게 먼저 버린다.
         self.converted.lock().unwrap_or_else(|e| e.into_inner()).kept = None;
         let body = self.call(id, None, Job::ExportCopy)?;
@@ -75,22 +82,27 @@ impl DocManager {
         let mut slot = self.converted.lock().unwrap_or_else(|e| e.into_inner());
         slot.last += 1;
         let report = ConvertReport { ticket: slot.last, to, name, notes: made.notes.clone() };
-        slot.kept = Some(Kept { ticket: slot.last, doc_id: id.to_string(), revision, made });
+        slot.kept = Some(Kept { ticket: slot.last, doc_id: id.to_string(), save, revision, made });
         Ok(report)
     }
 
-    /// 바꿔 둔 것(`ticket`)을 `path`에 쓴다. 그 뒤 문서를 고쳤거나 다른 것을 바꿨으면 `ConvertStale`. 확장자와 `NameTaken`은
+    /// 바꿔 둔 것(`ticket`)을 `path`에 쓴다. 그 뒤 문서를 고쳤거나 다시 열었거나 다른 것을 바꿨으면 `ConvertStale`. 확장자와 `NameTaken`은
     /// [`DocManager::save_copy`]와 같다.
     pub fn save_converted(&self, id: &str, ticket: u32, path: &Path) -> Result<SavedCopy, ErrorCode> {
         let h = self.handle(id, None)?;
         let DocStatus::Ready { revision, .. } = self.status(id)?.status else { return Err(ErrorCode::NotReady) };
-        let mut slot = self.converted.lock().unwrap_or_else(|e| e.into_inner());
-        let fits = |k: &&Kept| k.ticket == ticket && k.doc_id == id && k.revision == revision;
-        let made = &slot.kept.as_ref().filter(fits).ok_or(ErrorCode::ConvertStale)?.made;
-        let NewFile { target, expect, .. } = self.copy_place(made.to, path)?;
-        let saved = self.write_copy(&h.save, target, expect.as_ref(), &made.bytes)?;
-        slot.kept = None;
-        Ok(saved)
+        let slot = || self.converted.lock().unwrap_or_else(|e| e.into_inner());
+        let fits = |k: &mut Kept| k.ticket == ticket && k.doc_id == id && k.revision == revision && k.save.as_ptr() == Arc::as_ptr(&h.save);
+        // 쓰는 동안 쥐고 있지 않는다: 느린 드라이브에 쓰는 사이 다른 문서를 닫지 못하게 된다.
+        let kept = slot().kept.take_if(fits).ok_or(ErrorCode::ConvertStale)?;
+        let saved = self
+            .copy_place(kept.made.to, path)
+            .and_then(|NewFile { target, expect, .. }| self.write_copy(&h.save, target, expect.as_ref(), &kept.made.bytes));
+        if saved.is_err() && self.handle(id, None).is_ok() {
+            // 다른 곳을 골라 다시 저장할 수 있게 둔다. 그사이 새로 바꾼 것이 있으면 그것이 맞다.
+            slot().kept.get_or_insert(kept);
+        }
+        saved
     }
 
     /// 저장 대화 상자가 권할 이름과 폴더. 이름의 확장자만 바꾼다.

@@ -111,9 +111,17 @@ fn compare(was: &mut DocEngine, now: &mut DocEngine) -> Result<Vec<ConvertNote>,
     if from != to {
         notes.push(ConvertNote::Pages { from, to });
     } else {
+        // 큰 사진이 여럿인 쪽은 화면에 보낼 수 있는 크기를 넘는다. 견주기만 하므로 가리지 않는다.
+        was.uncap_svg();
+        now.uncap_svg();
         let mut pages = Vec::new();
         for p in 0..from {
-            if !near(&was.render_svg(p)?, &now.render_svg(p)?) {
+            let same = match (was.render_svg(p), now.render_svg(p)) {
+                (Ok(a), Ok(b)) => near(&a, &b),
+                // 어느 쪽도 그리지 못하면 달라진 것이 없다.
+                (a, b) => a.is_err() == b.is_err(),
+            };
+            if !same {
                 pages.push(p);
             }
         }
@@ -142,7 +150,7 @@ fn differing(x: &[String], y: &[String]) -> u32 {
 /// 문서의 모든 문단 글: 본문, 칸, 글상자, 머리말, 각주, 메모, 캡션, 바탕쪽.
 fn texts(core: &DocumentCore) -> Vec<String> {
     let mut out = Vec::new();
-    unpen::each(core.document(), &mut |p| out.push(p.text.clone()));
+    unpen::once(core.document(), &mut |p| out.push(p.text.clone()));
     out
 }
 
@@ -153,7 +161,7 @@ fn hashes(core: &DocumentCore) -> Vec<String> {
 /// 종류마다의 수.
 fn tally(doc: &Document) -> BTreeMap<ConvertThing, u32> {
     let mut out = BTreeMap::new();
-    unpen::each(doc, &mut |p| {
+    unpen::once(doc, &mut |p| {
         for c in &p.controls {
             if let Control::Shape(s) = c {
                 shapes(s, &mut out);
@@ -292,21 +300,25 @@ fn scripted(p: &Parts) -> bool {
     !code.is_empty()
 }
 
-/// 두 그림이 사람 눈에 같은가: 숫자가 아닌 글은 같고, 숫자는 [`NEAR_PX`] 안에서 같다. 그리는 차례로 붙는 이름의 번호(`cell-clip-16`)는
-/// 보지 않는다.
+/// 두 그림이 사람 눈에 같은가: 숫자가 아닌 글은 같고, 자리와 크기를 적는 숫자(태그 안의 것)는 [`NEAR_PX`] 안에서 같다. 쪽 번호나 목록 번호처럼 글로
+/// 그려진 숫자는 똑같아야 한다. 그리는 차례로 붙는 이름의 번호(`cell-clip-16`)는 보지 않는다.
 fn near(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    let mut tag = false;
     loop {
         let (x, y) = (word(&mut a), word(&mut b));
         if x != y {
             return false;
         }
+        if let Some(edge) = x.iter().rfind(|c| matches!(c, b'<' | b'>')) {
+            tag = *edge == b'<';
+        }
         match (number(&mut a), number(&mut b)) {
             (None, None) if a.is_empty() && b.is_empty() => return true,
-            (Some(m), Some(n)) if (m - n).abs() <= NEAR_PX || matches!(x, [.., b'a'..=b'z', b'-']) => {}
+            (Some(m), Some(n)) if m == n || tag && ((m - n).abs() <= NEAR_PX || matches!(x, [.., b'a'..=b'z', b'-'])) => {}
             _ => return false,
         }
     }
@@ -341,8 +353,23 @@ mod tests {
         assert!(!near(&at("1"), &at("1").replace('글', "말")));
         assert!(!near(&at("1"), &format!("{}<rect/>", at("1"))));
         assert!(!near("a1", "a"));
+        // 글로 그려진 숫자는 하나만 달라도 다르다.
+        assert!(!near(&at("1"), &at("1").replace("글 1", "글 2")));
+        assert!(!near("<text x=\"1\">1</text>", "<text x=\"1\">2</text>"));
+        assert!(near("<text x=\"1\">12</text><text x=\"3\"/>", "<text x=\"2\">12</text><text x=\"3.5\"/>"));
         assert!(near("<clipPath id=\"cell-clip-16\">", "<clipPath id=\"cell-clip-24\">"));
         assert!(!near("<path d=\"M0 0L-16 3\"/>", "<path d=\"M0 0L-24 3\"/>"));
+    }
+
+    /// 화면에 보낼 수 없을 만큼 큰 쪽도 견준다.
+    #[test]
+    fn a_page_too_big_to_show_is_compared() {
+        let bytes = crate::testkit::hwp_fixture(2);
+        let mut two = [&bytes, &bytes].map(|b| DocEngine::open(b).unwrap());
+        two.iter_mut().for_each(|e| e.set_svg_cap_for_test(16));
+        assert!(two[0].render_svg(0).is_err());
+        let [was, now] = &mut two;
+        assert_eq!(compare(was, now).unwrap(), []);
     }
 
     #[test]

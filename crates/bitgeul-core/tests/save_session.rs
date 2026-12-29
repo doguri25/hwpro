@@ -1025,6 +1025,36 @@ fn a_stale_conversion_is_not_written() {
     assert_eq!(save(&id, last, &target), Err(ErrorCode::UnknownDoc));
 }
 
+/// 바뀐 파일을 다시 불러오거나 예전 모습으로 돌아가면 문서 번호는 같고 수정 번호는 처음부터 다시 간다. 그 앞에 바꿔 둔 것은 옛 내용이니 쓰지 않는다.
+#[test]
+fn a_conversion_from_before_a_reopening_is_stale() {
+    let t = env();
+    let path = t.copy("문서.hwp");
+    let id = t.open(&path);
+    let target = t.dir.path().join("바꾼 것.hwpx");
+    let save = |ticket: u32| t.m.save_converted(&id, ticket, &target).map(|c| c.name);
+
+    let old = t.m.convert(&id).unwrap().ticket;
+    std::fs::write(&path, hwp_fixture(1)).unwrap();
+    t.m.reload(&id).unwrap();
+    ready(&t.m, &id);
+    assert_eq!(save(old), Err(ErrorCode::ConvertStale), "불러온 뒤");
+    assert!(!target.exists());
+
+    t.insert(&id, 0, 0, "하나 ");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let was = t.m.history_list(&id).unwrap().entries.iter().map(|e| e.version).min().unwrap();
+    t.insert(&id, 0, 0, "둘 ");
+    assert_eq!(t.quiet_save(&id), SaveState::Saved);
+    let old = t.m.convert(&id).unwrap().ticket;
+    t.m.history_restore(&id, was).unwrap();
+    ready(&t.m, &id);
+    assert_eq!(save(old), Err(ErrorCode::ConvertStale), "되살린 뒤");
+    assert!(!target.exists());
+    let now = t.m.convert(&id).unwrap().ticket;
+    assert_eq!(save(now).as_deref(), Ok("바꾼 것.hwpx"));
+}
+
 /// 새 문서도 된다. 마크다운과 odt, 고칠 수 없는 문서는 이 길이 없다.
 #[test]
 fn convert_is_for_hancom_documents() {

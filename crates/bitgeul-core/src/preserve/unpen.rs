@@ -261,7 +261,7 @@ macro_rules! walker {
             }
         }
 
-        fn control(c: &$($m)? Control, visit: &mut impl FnMut(&$($m)? Paragraph)) {
+        pub(super) fn control(c: &$($m)? Control, visit: &mut impl FnMut(&$($m)? Paragraph)) {
             match c {
                 Control::Table(t) => {
                     caption(&$($m)? t.caption, visit);
@@ -337,6 +337,18 @@ pub(super) fn list_mut(paras: &mut [Paragraph], visit: &mut impl FnMut(&mut Para
 pub(crate) fn each(doc: &Document, visit: &mut impl FnMut(&Paragraph)) {
     for s in &doc.sections {
         read::list(&s.paragraphs, visit);
+        s.section_def.master_pages.iter().for_each(|m| read::list(&m.paragraphs, visit));
+    }
+}
+
+/// 문서의 모든 문단을 한 번씩 읽는다. [`each`]는 바탕쪽을 구역 정의 컨트롤에서도 보고 구역에서도 보는데, 컨트롤이 든 것은 형식마다 다르다: hwp에서 연 것에는
+/// 마지막 쪽과 임의 쪽의 바탕쪽이 없다. 여기서는 구역이 든 것만 본다.
+pub(crate) fn once(doc: &Document, visit: &mut impl FnMut(&Paragraph)) {
+    for s in &doc.sections {
+        for p in &s.paragraphs {
+            visit(p);
+            p.controls.iter().filter(|c| !matches!(c, Control::SectionDef(_))).for_each(|c| read::control(c, visit));
+        }
         s.section_def.master_pages.iter().for_each(|m| read::list(&m.paragraphs, visit));
     }
 }
