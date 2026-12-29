@@ -239,6 +239,7 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         EditCmd::MakeNote { .. } | EditCmd::MakeEndnote { .. } | EditCmd::InsertTextAfter { .. } => false,
         // 본문과 본문 최상위 표의 칸에만 단다(`memo_make::holds`).
         EditCmd::AddMemo { .. } | EditCmd::SetMemo { .. } | EditCmd::DropMemo { .. } => false,
+        EditCmd::SetLink { .. } | EditCmd::AddBookmark { .. } | EditCmd::DropBookmark { .. } => false,
         // 글 자리가 아니라 쪽과 구역을 가리킨다.
         EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => false,
         // 첫 판에서는 열지 않는다.

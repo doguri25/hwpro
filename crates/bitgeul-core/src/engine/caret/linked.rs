@@ -2,7 +2,7 @@
 //! 좌표계다), 본문과 칸에서는 웹 주소의 꼴이 아닌 것(빈칸, `@` 앞머리, 역빗금)을 뺀다. 여기서는 누른 점의 문단을 찾아 링크가 걸린
 //! 글자의 네모를 잰다. 미주와 바탕쪽의 링크, 각주 안 표의 링크, 글상자에 있는 꼴이 다른 주소는 찾지 않는다.
 
-use rhwp::model::control::{Control, FieldType};
+use rhwp::model::control::{Control, Field, FieldType};
 use rhwp::model::hyperlink::{command_bookmark, command_uri};
 use rhwp::model::paragraph::Paragraph;
 
@@ -27,8 +27,12 @@ pub(super) fn link_on(p: &Paragraph, (x, y): (f64, f64), read: impl FnOnce() -> 
         drawn.boxes(from, to).iter().any(|r| inside(x, r.x, r.width) && inside(y, r.y, r.height))
     };
     let (_, _, field) = links.find(|(from, to, _)| on(*from, *to))?;
-    let address = command_bookmark(&field.command).map_or_else(|| command_uri(&field.command), |name| format!("#{name}"));
-    Some(address).filter(|a| !a.is_empty())
+    Some(address(field)).filter(|a| !a.is_empty())
+}
+
+/// 링크 필드에 적힌 주소. 책갈피면 `#이름`이다.
+pub(in crate::engine) fn address(field: &Field) -> String {
+    command_bookmark(&field.command).map_or_else(|| command_uri(&field.command), |name| format!("#{name}"))
 }
 
 impl DocEngine {

@@ -59,7 +59,7 @@ export function withPending(state: FormatState | null, p: CharProps | null): For
  * 입히고 푼다(`textToCmds`의 `look`). 문서(탭)를 바꾸면 편집 세션이 새로 서므로 따로 풀 것이 없다. 편집 세션은 이 규칙을 의도가 줄에서 제 차례에 실행될 때 적용한다(누른 차례).
  */
 export function keepsPending(kind: string): boolean {
-  return kind === 'type' || kind === 'compose' || kind === 'enter' || kind === 'pageBreak' || kind === 'probe' || kind === 'remember' || kind === 'format' || kind === 'tidy' || kind === 'memo' || kind === 'memoChange';
+  return kind === 'type' || kind === 'compose' || kind === 'enter' || kind === 'pageBreak' || kind === 'probe' || kind === 'remember' || kind === 'format' || kind === 'tidy' || kind === 'memo' || kind === 'memoChange' || kind === 'anchor';
 }
 
 /** `at`에 넣은 글 `text`만 덮는 글자 모양 명령. 핵심부의 길이는 글자(스칼라) 수다(서로게이트 쌍은 한 글자). */

@@ -25,7 +25,7 @@ use super::format::{self, paragraph};
 use super::marks;
 use super::page_break;
 use super::style;
-use super::{deco, zone, zone_edit};
+use super::{anchor, deco, zone, zone_edit};
 use super::DocEngine;
 use crate::markdown::Mark;
 use crate::preserve::shape_use::shape_use;
@@ -369,6 +369,7 @@ impl DocEngine {
         let no_note = self.no_note(base.as_deref(), start);
         let no_endnote = self.no_endnote(base.as_deref(), start);
         let no_memo = self.no_memo(base.as_deref(), start, end);
+        let link = if start.para == end.para && first == last { anchor::link_here(paragraph(&self.core, start)?, start.offset, end.offset) } else { None };
         let no_style = match &base {
             Some(b) => zone::caret_zone(&self.core, start).is_some() || within.iter().all(|p| self.style_locked(b, &p.pos)),
             None => true,
@@ -392,6 +393,7 @@ impl DocEngine {
             shade_run,
             pen_mark,
             no_style,
+            link,
         })
     }
 

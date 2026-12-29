@@ -78,6 +78,23 @@ describe('링크 열기', () => {
     expect(t.opened).not.toHaveBeenCalled();
   });
 
+  test('책갈피로 가는 링크는 묻지 않고 그 자리로 간다. 문서에 없는 책갈피면 까닭을 보인다', async () => {
+    const backend = new FakeBackend();
+    const { docId } = backend.addEditable('a.hwp', ['글']);
+    const to = { section: 0, para: 0, offset: 1, cell: [] };
+    backend.setLink(docId, 0, 10, 50, { address: '#둘째 장', url: null, host: null, odd: false, to });
+    const [room, go] = [vi.fn(() => true), vi.fn()];
+    const session = new LinkSession(backend, async () => {}, () => {}, room, go);
+    await session.ask(docId, 0, 20, 5);
+    expect([go.mock.calls, room.mock.calls.length, session.shown]).toEqual([[[docId, to]], 0, null]);
+    const t = setup();
+    t.session.shown = { docId, address: '#없는 곳', url: null, host: null, odd: false };
+    flushSync();
+    expect(t.card()?.textContent).toContain(LINK_TEXT.gone);
+    expect(t.card()?.textContent).toContain(LINK_TEXT.goneWhy);
+    expect(t.card()?.textContent).not.toContain(LINK_TEXT.why);
+  });
+
   test('링크가 없는 자리를 누르면 아무것도 뜨지 않고, 떠 있던 카드는 거둔다', async () => {
     const t = setup();
     await t.ask(5);

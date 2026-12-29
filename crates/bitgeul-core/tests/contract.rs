@@ -10,7 +10,7 @@ use bitgeul_core::ai::digest::{Ask, Digested, DocBrief, Quote};
 use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    CellsCopy, Dropped, RichCopy, SavedCopy, ConvertNote, ConvertReport, ConvertThing, TablePlacement, CheckFinding, CheckResult, DocDue, DocDues, DocFont, DocMemos, LeftOut, LinkAt, Memo, MemoFixed, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
+    CellsCopy, Dropped, RichCopy, SavedCopy, ConvertNote, ConvertReport, ConvertThing, TablePlacement, CheckFinding, CheckResult, DocDue, DocDues, DocFont, BookmarkItem, DocBookmarks, DocMemos, LeftOut, LinkAt, Memo, MemoFixed, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditArgs, EditResult, Editability, EndnoteShut, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
     FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -233,6 +233,10 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::SetBox { target: pic_ref(), edge: None, fill: Some(BoxFill { color: None }) },
         EditCmd::ShapePicture { target: pic_ref(), crop: Some(PicCrop { left: 2_500, top: 0, right: 0, bottom: 1_000 }), angle: None },
         EditCmd::ShapePicture { target: pic_ref(), crop: None, angle: Some(90) },
+        EditCmd::SetLink { start: body(1, 2), end: body(1, 5), address: Some("https://example.com/".into()) },
+        EditCmd::SetLink { start: body(1, 2), end: body(1, 2), address: None },
+        EditCmd::AddBookmark { at: body(1, 2), name: "둘째 장".into() },
+        EditCmd::DropBookmark { at: body(1, 2), name: "둘째 장".into() },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -377,6 +381,7 @@ fn format_state() -> FormatState {
         shade_run: None,
         pen_mark: false,
         no_style: false,
+        link: None,
     }
 }
 fn doc_catalog() -> DocCatalog {
@@ -642,6 +647,19 @@ fn doc_memos() -> DocMemos {
         ],
     }
 }
+/// 갈 수 있는 것, 머리말의 것(고칠 수 없다), 갈 수 없는 것.
+fn doc_bookmarks() -> DocBookmarks {
+    DocBookmarks {
+        doc_id: "d1".into(),
+        revision: 3,
+        total: 3,
+        bookmarks: vec![
+            BookmarkItem { name: "둘째 장".into(), at: Some(body(4, 3)), page: Some(1), fixed: false },
+            BookmarkItem { name: "머리".into(), at: Some(body(0, 0)), page: Some(0), fixed: true },
+            BookmarkItem { name: "먼 자리".into(), at: None, page: None, fixed: true },
+        ],
+    }
+}
 /// 다음 빈 곳, 더 갈 곳이 없어 지금 있는 곳(값이 들었다).
 fn slot_stops() -> Vec<SlotAt> {
     let cell = |offset| TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 0, cell: 3, para: 0 }] };
@@ -657,10 +675,13 @@ fn links() -> Vec<LinkAt> {
             url: Some("https://%EC%98%88%EC%8B%9C.%ED%95%9C%EA%B5%AD/%EA%B8%B8".into()),
             host: Some("예시.한국".into()),
             odd: false,
+            to: None,
         },
-        LinkAt { address: "mailto:a@example.com".into(), url: Some("mailto:a@example.com".into()), host: None, odd: false },
-        LinkAt { address: "file:///home/a.hwp".into(), url: None, host: None, odd: false },
-        LinkAt { address: "https://example.com⁄a.example.net/".into(), url: None, host: None, odd: true },
+        LinkAt { address: "mailto:a@example.com".into(), url: Some("mailto:a@example.com".into()), host: None, odd: false, to: None },
+        LinkAt { address: "file:///home/a.hwp".into(), url: None, host: None, odd: false, to: None },
+        LinkAt { address: "https://example.com⁄a.example.net/".into(), url: None, host: None, odd: true, to: None },
+        LinkAt { address: "#없는 자리".into(), url: None, host: None, odd: false, to: None },
+        LinkAt { address: "#둘째 장".into(), url: None, host: None, odd: false, to: Some(body(4, 3)) },
     ]
 }
 /// 본문 밖에서 찾은 곳: 종류마다 하나. 어느 쪽에도 안 보이는 머리말만 `hidden` 키가 있고, 캡션은 자리의 `cell`이 `CAPTION_STEP`이다.
@@ -806,9 +827,9 @@ fn footer_pos(offset: u32) -> TextPos {
 fn note_pos(offset: u32) -> TextPos {
     TextPos { section: 0, para: 1, offset, cell: vec![CellStep { control: 2, cell: 0, para: 0 }] }
 }
-/// 칠한 글 안에 선 커서, 한컴에서 칠한 형광펜, 스타일을 입힐 수 없는 자리. 셋 다 아니면 키가 아예 없다(`format_state.json`).
+/// 칠한 글 안에 선 커서, 한컴에서 칠한 형광펜, 스타일을 입힐 수 없는 자리, 링크에 닿은 범위. 아니면 키가 아예 없다(`format_state.json`).
 fn format_state_pen() -> FormatState {
-    FormatState { shade_run: Some((2, 5)), pen_mark: true, no_style: true, ..format_state() }
+    FormatState { shade_run: Some((2, 5)), pen_mark: true, no_style: true, link: Some("#둘째 장".into()), ..format_state() }
 }
 
 /// 각주 번호 뒤에 선 커서와 이동(N6 ②), 각주를 넣거나 지울 수 없는 까닭. 번호 앞이면 `after`가, 할 수 있으면 `noNote`가 아예 없다
@@ -1058,6 +1079,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("check_result.json", j(&check_result())),
         ("ai_prepared.json", j(&ai_prepared())),
         ("doc_memos.json", j(&doc_memos())),
+        ("doc_bookmarks.json", j(&doc_bookmarks())),
         ("doc_dues.json", j(&doc_dues())),
         ("doc_brief.json", j(&doc_briefs())),
         ("form_sheet.json", j(&form_sheet())),
@@ -1231,7 +1253,11 @@ fn edit_cmds_roundtrip() {
             "SetBox",
             "SetBox",
             "ShapePicture",
-            "ShapePicture"
+            "ShapePicture",
+            "SetLink",
+            "SetLink",
+            "AddBookmark",
+            "DropBookmark"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -1585,12 +1611,19 @@ fn memos_and_links_match_json() {
     assert_eq!(serde_json::to_value(&v).unwrap(), file);
     // 갈 수 없는 자리여도 키는 있다.
     assert!(file["memos"][1]["start"].is_null() && file["memos"][1].get("page").is_some());
+    let file = stored("doc_bookmarks.json");
+    let v: DocBookmarks = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, doc_bookmarks());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
+    // 고칠 수 있으면 `fixed`가 아예 없고, 갈 수 없어도 자리의 키는 있다.
+    assert!(file["bookmarks"][0].get("fixed").is_none() && file["bookmarks"][2]["at"].is_null());
     let file = stored("links.json");
     let v: Vec<LinkAt> = serde_json::from_value(file.clone()).unwrap();
     assert_eq!(v, links());
     assert_eq!(serde_json::to_value(&v).unwrap(), file);
     for l in links() {
-        assert_eq!(bitgeul_core::link::describe(l.address.clone()), l);
+        // 책갈피의 자리는 문서를 보고 붙인다.
+        assert_eq!(LinkAt { to: l.to.clone(), ..bitgeul_core::link::describe(l.address.clone()) }, l);
     }
 }
 

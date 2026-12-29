@@ -61,46 +61,33 @@ struct Found<'a> {
     end: TextPos,
 }
 
-fn walk<'a>(paras: &'a [Paragraph], at: &TextPos, out: &mut Vec<Found<'a>>) {
+/// 문단의 컨트롤마다 `see`(문단, 순번, 문단의 처음 자리)를 부르고, 그 안(칸, 머리말·꼬리말, 각주·미주, 글상자)도 훑는다. 메모의 글은 훑지 않는다.
+fn walk<'a>(paras: &'a [Paragraph], at: &TextPos, see: &mut impl FnMut(&'a Paragraph, usize, &TextPos)) {
     for (i, p) in paras.iter().enumerate() {
         let mut here = TextPos { offset: 0, ..at.clone() };
         match here.cell.last_mut() {
             Some(step) => step.para = i as u32,
             None => here.para = i as u32,
         }
-        let spots = positions_of(p);
         for (c, control) in p.controls.iter().enumerate() {
             let inside = |cell: usize| {
                 let mut cells = here.cell.clone();
                 cells.push(CellStep { control: c as u32, cell: cell as u32, para: 0 });
                 TextPos { cell: cells, ..here.clone() }
             };
+            see(p, c, &here);
             match control {
-                Control::Field(field) if is_memo(field) => {
-                    let (a, b) = match p.field_ranges.iter().find(|r| r.control_idx == c) {
-                        Some(r) => (r.start_char_idx, r.end_char_idx.max(r.start_char_idx)),
-                        // 다른 문단에서 끝나는 메모: 시작한 문단의 끝까지.
-                        None => (spots[c], p.text.chars().count()),
-                    };
-                    let (a, b) = (a as u32, b as u32);
-                    out.push(Found {
-                        field,
-                        quote: range_text(p, a, b),
-                        start: TextPos { offset: a, ..here.clone() },
-                        end: TextPos { offset: b, ..here.clone() },
-                    });
-                }
                 _ if here.cell.len() >= DEPTH_MAX => {}
-                Control::Table(t) => t.cells.iter().enumerate().for_each(|(k, cell)| walk(&cell.paragraphs, &inside(k), out)),
-                Control::Header(h) => walk(&h.paragraphs, &inside(0), out),
-                Control::Footer(h) => walk(&h.paragraphs, &inside(0), out),
-                Control::Footnote(n) => walk(&n.paragraphs, &inside(0), out),
-                Control::Endnote(n) => walk(&n.paragraphs, &inside(0), out),
+                Control::Table(t) => t.cells.iter().enumerate().for_each(|(k, cell)| walk(&cell.paragraphs, &inside(k), see)),
+                Control::Header(h) => walk(&h.paragraphs, &inside(0), see),
+                Control::Footer(h) => walk(&h.paragraphs, &inside(0), see),
+                Control::Footnote(n) => walk(&n.paragraphs, &inside(0), see),
+                Control::Endnote(n) => walk(&n.paragraphs, &inside(0), see),
                 Control::Shape(s) => {
                     for k in 0.. {
                         let Some(shape) = s.textbox_shape_at(k) else { break };
                         if let Some(text) = shape.drawing().and_then(|d| d.text_box.as_ref()) {
-                            walk(&text.paragraphs, &inside(k), out);
+                            walk(&text.paragraphs, &inside(k), see);
                         }
                     }
                 }
@@ -110,12 +97,34 @@ fn walk<'a>(paras: &'a [Paragraph], at: &TextPos, out: &mut Vec<Found<'a>>) {
     }
 }
 
+/// 문서의 컨트롤을 문서 차례로 본다([`walk`]).
+pub(super) fn each_control<'a>(core: &'a DocumentCore, see: &mut impl FnMut(&'a Paragraph, usize, &TextPos)) {
+    for (s, section) in core.document().sections.iter().enumerate() {
+        walk(&section.paragraphs, &TextPos { section: s as u32, para: 0, offset: 0, cell: vec![] }, see);
+    }
+}
+
 /// 문서의 메모를 문서 차례로.
 fn found_in(core: &DocumentCore) -> Vec<Found<'_>> {
     let mut found = Vec::new();
-    for (s, section) in core.document().sections.iter().enumerate() {
-        walk(&section.paragraphs, &TextPos { section: s as u32, para: 0, offset: 0, cell: vec![] }, &mut found);
-    }
+    each_control(core, &mut |p, c, here| {
+        let Control::Field(field) = &p.controls[c] else { return };
+        if !is_memo(field) {
+            return;
+        }
+        let (a, b) = match p.field_ranges.iter().find(|r| r.control_idx == c) {
+            Some(r) => (r.start_char_idx, r.end_char_idx.max(r.start_char_idx)),
+            // 다른 문단에서 끝나는 메모: 시작한 문단의 끝까지.
+            None => (positions_of(p)[c], p.text.chars().count()),
+        };
+        let (a, b) = (a as u32, b as u32);
+        found.push(Found {
+            field,
+            quote: range_text(p, a, b),
+            start: TextPos { offset: a, ..here.clone() },
+            end: TextPos { offset: b, ..here.clone() },
+        });
+    });
     found
 }
 
@@ -130,7 +139,7 @@ impl DocEngine {
 
     /// 메모가 걸린 글이 그려진 쪽. 문단이 한 쪽에만 있으면 길잡이로 알고, 쪽의 맨 위에 있거나 여러 쪽에 걸쳤으면 그 자리를 잰다.
     /// 재지 못하면 None. 들어온 머리말의 쪽은 그대로 둔다. 다른 문단을 재면 앞에서 지은 쪽의 셈을 버린다(`redraw`). `on`은 앞에 잰 문단이다.
-    fn memo_page(&mut self, at: &TextPos, on: &mut Option<(u32, u32)>) -> Option<u32> {
+    pub(super) fn memo_page(&mut self, at: &TextPos, on: &mut Option<(u32, u32)>) -> Option<u32> {
         let key = (at.section, at.para);
         match self.page_index.hint(key) {
             (Some(a), Some(b)) if a == b => Some(a),

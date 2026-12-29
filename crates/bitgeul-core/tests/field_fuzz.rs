@@ -4,7 +4,8 @@
 //! - 모두 되돌린 저장본은 받은 바이트이고, 모두 다시 한 저장본은 되돌리기 전에 저장한 것과 같다.
 //! - 거절한 고침은 문서를 바꾸지 않는다.
 //!
-//! 오래 걸리는 것은 손으로 돌린다: `FUZZ=<첫 씨앗>:<수> cargo test -p bitgeul-core --all-features --test field_fuzz -- --ignored --nocapture`
+//! 오래 걸리는 것은 손으로 돌린다: `FUZZ=<첫 씨앗>:<수> cargo test -p bitgeul-core --all-features --test field_fuzz -- --ignored --nocapture`.
+//! `ANCHOR=1`을 함께 주면 책갈피가 든 글에서 링크와 책갈피 명령도 섞는다(같은 씨앗의 고침이 달라진다).
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
@@ -16,8 +17,8 @@ use bitgeul_core::protocol::{CharProps, EditCmd};
 use bitgeul_core::testkit::marked::{build, save, shown, Place, GUIDE, NOW};
 use bitgeul_core::testkit::paragraph_of;
 
-/// splitmix64.
-struct Dice(u64);
+/// splitmix64. 둘째는 링크와 책갈피 명령도 섞는가.
+struct Dice(u64, bool);
 
 impl Dice {
     fn roll(&mut self, n: usize) -> usize {
@@ -46,7 +47,7 @@ fn stretch(d: &mut Dice, open: &mut Vec<char>, out: &mut String) {
     for _ in 0..1 + d.roll(3) {
         match d.roll(8) {
             0..=3 => letters(d, out, 2),
-            4 => out.push(['¹', '▦', '¹', '▦', '№'][d.roll(5)]),
+            4 => out.push(['¹', '▦', '¹', '▦', '№', '⚑', '⚑'][d.roll(if d.1 { 7 } else { 5 })]),
             _ => {
                 let kind = ['L', 'M', 'S', 'B', 'M', 'D', 'R', 'K', 'L', 'S'][d.roll(10)];
                 let slot = |c: &char| matches!(c, 'S' | 'B');
@@ -103,8 +104,8 @@ struct Round {
 #[derive(Clone, Copy, Debug)]
 struct Step(usize, [usize; 4]);
 
-fn round(seed: u64) -> Round {
-    let mut d = Dice(seed.wrapping_mul(0x1234_5678_9ABC_DEF1));
+fn round(seed: u64, anchors: bool) -> Round {
+    let mut d = Dice(seed.wrapping_mul(0x1234_5678_9ABC_DEF1), anchors);
     let hwpx = !d.one_in(3);
     let place = if d.one_in(3) { Place::Cell } else { Place::Body };
     let mut paras: Vec<String> = (0..1 + d.roll(3))
@@ -121,7 +122,7 @@ fn round(seed: u64) -> Round {
         paras[1] = format!("{b}}}{}", paras[1]);
     }
     paras.push("딴 문단".into());
-    let steps = (0..1 + d.roll(4)).map(|_| Step(d.roll(14), std::array::from_fn(|_| d.roll(1 << 20)))).collect();
+    let steps = (0..1 + d.roll(4)).map(|_| Step(d.roll(if anchors { 22 } else { 14 }), std::array::from_fn(|_| d.roll(1 << 20)))).collect();
     let bold = (0..d.roll(3)).map(|_| std::array::from_fn(|_| d.roll(1 << 20))).collect();
     Round { place, hwpx, paras, bold, steps }
 }
@@ -167,6 +168,18 @@ impl Step {
                 let m = all.get(a % all.len().max(1))?;
                 let (at, number) = (m.start.clone()?, m.number);
                 if kind == 12 { EditCmd::SetMemo { at, number, text: format!("고친 글\n{k}") } } else { EditCmd::DropMemo { at, number } }
+            }
+            14..=16 => EditCmd::SetLink {
+                start: place.at(p, x),
+                end: place.at(p, (x + c % 4).min(len[p])),
+                address: Some(["https://example.com/새", "mailto:a@example.com", "https://example.com/a?b=1;c#d"][k % 3].into()),
+            },
+            17..=18 => EditCmd::SetLink { start: place.at(p, x), end: place.at(p, (x + c % 4).min(len[p])), address: None },
+            19..=20 => EditCmd::AddBookmark { at: place.at(p, x), name: format!("새 자리 {k}") },
+            21 => {
+                let all = e.bookmarks().expect("목록").bookmarks;
+                let b = all.get(a % all.len().max(1))?;
+                EditCmd::DropBookmark { at: b.at.clone()?, name: b.name.clone() }
             }
             _ if k % 2 == 0 => EditCmd::MakeNote { at: place.at(p, x), after: None },
             _ => {
@@ -293,6 +306,9 @@ fn brief(c: &EditCmd) -> String {
         EditCmd::MakeNote { at: p, .. } => format!("각주({})", at(p)),
         EditCmd::SetMemo { at: p, .. } => format!("메모고치기({})", at(p)),
         EditCmd::DropMemo { at: p, .. } => format!("메모지우기({})", at(p)),
+        EditCmd::SetLink { start, end, address } => format!("링크{}({}~{})", if address.is_some() { "" } else { "떼기" }, at(start), at(end)),
+        EditCmd::AddBookmark { at: p, .. } => format!("책갈피({})", at(p)),
+        EditCmd::DropBookmark { at: p, .. } => format!("책갈피지우기({})", at(p)),
         _ => format!("{c:?}"),
     }
 }
@@ -349,10 +365,10 @@ fn shrink(r: &Round, kind: &str) -> Round {
     }
 }
 
-fn run(from: u64, count: u64, short: bool) -> BTreeMap<&'static str, Vec<String>> {
+fn run(from: u64, count: u64, short: bool, anchors: bool) -> BTreeMap<&'static str, Vec<String>> {
     let mut all: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     for seed in from..from + count {
-        let r = round(seed);
+        let r = round(seed, anchors);
         let faults = catch_unwind(AssertUnwindSafe(|| play(&r))).unwrap_or_else(|_| vec![("패닉", String::new())]);
         let mut seen = Vec::new();
         for (kind, why) in faults {
@@ -384,7 +400,7 @@ fn long_run() {
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
     let each = count.div_ceil(threads);
     let parts: Vec<_> = (0..threads)
-        .map(|t| std::thread::Builder::new().stack_size(64 << 20).spawn(move || run(from + t * each, each.min(count.saturating_sub(t * each)), std::env::var("SHRINK").is_ok())).expect("스레드"))
+        .map(|t| std::thread::Builder::new().stack_size(64 << 20).spawn(move || run(from + t * each, each.min(count.saturating_sub(t * each)), std::env::var("SHRINK").is_ok(), std::env::var("ANCHOR").is_ok())).expect("스레드"))
         .collect();
     let mut sum: BTreeMap<&'static str, usize> = BTreeMap::new();
     for p in parts {

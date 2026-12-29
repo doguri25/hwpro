@@ -71,7 +71,7 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich, cells: &Cells) 
         EditCmd::DeletePicture { target: t() },
         EditCmd::FormatChars { start: at.clone(), end: end.clone(), props: bold },
         EditCmd::FormatParas { start: at.clone(), end: end.clone(), props: para },
-        EditCmd::ApplyStyle { start: at.clone(), end, style: 0 },
+        EditCmd::ApplyStyle { start: at.clone(), end: end.clone(), style: 0 },
         EditCmd::TableInsertRow { table: t(), row: 0, below: true },
         EditCmd::TableInsertCol { table: t(), col: 0, right: true },
         EditCmd::TableDeleteRows { table: t(), top: 0, bottom: 0 },
@@ -109,6 +109,9 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich, cells: &Cells) 
         EditCmd::TableMove { table: t(), para: 0, after: false },
         EditCmd::SetBox { target: t(), edge: Some(BoxEdge { line: None }), fill: None },
         EditCmd::ShapePicture { target: t(), crop: None, angle: Some(90) },
+        EditCmd::SetLink { start: at.clone(), end, address: Some("https://example.com".into()) },
+        EditCmd::AddBookmark { at: at.clone(), name: "자리".into() },
+        EditCmd::DropBookmark { at: at.clone(), name: "자리".into() },
         EditCmd::DropMemo { at, number: 1 },
     ]
 }
@@ -165,6 +168,9 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::TableMove { .. } => 46,
         EditCmd::SetBox { .. } => 47,
         EditCmd::ShapePicture { .. } => 48,
+        EditCmd::SetLink { .. } => 49,
+        EditCmd::AddBookmark { .. } => 50,
+        EditCmd::DropBookmark { .. } => 51,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -195,7 +201,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic, &brush, &rich, &cells);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=48).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=51).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;

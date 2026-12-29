@@ -13,6 +13,8 @@ mod boxed;
 mod endnote;
 mod glyphs;
 mod linked;
+
+pub(super) use linked::address;
 mod mark;
 mod note;
 mod word;

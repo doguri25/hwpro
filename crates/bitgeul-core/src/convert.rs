@@ -50,7 +50,7 @@ pub fn convert(bytes: &[u8]) -> Result<Converted, EngineError> {
     was.ensure_editable()?;
     let to = other(was.format()).ok_or_else(|| EngineError::new(ErrorCode::NotEditable, "바꿔 저장할 수 없는 형식"))?;
 
-    let mut core = DocumentCore::from_bytes(bytes).map_err(|e| failed("다시 읽기", &e))?;
+    let mut core = preserve::open_core(bytes).map_err(|e| failed("다시 읽기", &e))?;
     // 적지 않으면 문서 정보가 만든 프로그램의 것으로 바뀐다. 없는 날짜는 빈 글로 지운다.
     let mut summary = core.document_summary();
     for date in [&mut summary.created_at, &mut summary.last_saved_at] {

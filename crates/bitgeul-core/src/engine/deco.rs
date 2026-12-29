@@ -141,23 +141,43 @@ pub(super) fn plan(core: &mut DocumentCore, cmd: &EditCmd, targets: &[Target], s
         }
         let p = brush::para_mut(core, &t.pos)?;
         let own: Refs = p.char_shapes.iter().map(|r| (r.start_pos, r.char_shape_id)).collect();
-        let (from, to) = reach(p, t.span);
-        let mut new: Refs = Vec::new();
-        for (start, id, end) in segments(&own) {
-            let a = from.clamp(start, end);
-            let b = to.clamp(a, end);
-            let mid = if a < b { dressed(core, &mut made, id, props)? } else { id };
-            for (at, until, id) in [(start, a, id), (a, b, mid), (b, end, id)] {
-                if at < until && new.last().is_none_or(|l| l.1 != id) {
-                    new.push((at, id));
-                }
-            }
-        }
+        let span = reach(p, t.span);
+        let new = mapped(&own, span, |id| dressed(core, &mut made, id, props))?;
         let words = words(format::paragraph(core, &t.pos)?);
         let new = seen.swap(&core.document().doc_info, &t.pos, words, own, new);
         jobs.push(Some(Job::Look(Stroke::Deco(new))));
     }
     Ok(Some(jobs))
+}
+
+/// 구간 `own`에서 글 흐름의 `[from, to)`에 든 모양을 `map`이 준 번호로 바꾼 구간들.
+fn mapped(own: &Refs, (from, to): (u32, u32), mut map: impl FnMut(u32) -> Result<u32, EngineError>) -> Result<Refs, EngineError> {
+    let mut new: Refs = Vec::new();
+    for (start, id, end) in segments(own) {
+        let a = from.clamp(start, end);
+        let b = to.clamp(a, end);
+        let mid = if a < b { map(id)? } else { id };
+        for (at, until, id) in [(start, a, id), (a, b, mid), (b, end, id)] {
+            if at < until && new.last().is_none_or(|l| l.1 != id) {
+                new.push((at, id));
+            }
+        }
+    }
+    Ok(new)
+}
+
+/// 글자 `[s, e)`의 모양마다 `mods`가 준 값으로 바꾼다(`None`이면 그대로). 글의 너비와 높이를 바꾸지 않는 값에만 쓴다: 줄은 그대로 둔다.
+pub(super) fn restyle(core: &mut DocumentCore, at: &TextPos, span: (u32, u32), mods: impl Fn(&CharShape) -> Option<CharShapeMods>) -> Result<(), EngineError> {
+    let p = brush::para_mut(core, at)?;
+    let own: Refs = p.char_shapes.iter().map(|r| (r.start_pos, r.char_shape_id)).collect();
+    let span = reach(p, span);
+    let new = mapped(&own, span, |id| {
+        let base = core.document().doc_info.char_shapes.get(id as usize).ok_or_else(|| EngineError::edit_failed("글자 꾸밈: 없는 글자 모양"))?;
+        let new = mods(base).map(|m| m.apply_to(base)).filter(|new| !same_look(new, base));
+        Ok(new.map_or(id, |new| known(core, new)))
+    })?;
+    Stroke::Deco(new).put(brush::para_mut(core, at)?);
+    Ok(())
 }
 
 /// `dress`를 모양마다 한 번만.
@@ -208,13 +228,18 @@ fn dress(core: &mut DocumentCore, old: u32, props: &CharProps) -> Result<u32, En
         ..CharShapeMods::default()
     }
     .apply_to(base);
-    if let Some(at) = info.char_shapes.iter().position(|s| same_look(s, &new)) {
-        return Ok(at as u32);
+    Ok(known(core, new))
+}
+
+/// `new`와 뜻이 같은 글자 모양의 번호. 없으면 문서의 표에 덧붙인다.
+fn known(core: &mut DocumentCore, new: CharShape) -> u32 {
+    if let Some(at) = core.document().doc_info.char_shapes.iter().position(|s| same_look(s, &new)) {
+        return at as u32;
     }
     let info = &mut core.document_mut().doc_info;
     info.char_shapes.push(new);
     info.raw_stream_dirty = true;
-    Ok(info.char_shapes.len() as u32 - 1)
+    info.char_shapes.len() as u32 - 1
 }
 
 /// 뜻이 같은 글자 모양인가. 취소선의 속성 비트와 꺼진 취소선의 모양, '없음'의 여러 꼴은 견주지 않는다.

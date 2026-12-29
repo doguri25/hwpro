@@ -18,11 +18,11 @@ pub fn openable(address: &str) -> Option<String> {
 /// 문서에 적힌 주소를 화면에 줄 꼴로: 넘길 주소와 여는 곳, 열지 않으면 그 까닭.
 pub fn describe(address: String) -> LinkAt {
     match cleared(&address) {
-        Some((url, host)) => LinkAt { address, url: Some(url), host, odd: false },
+        Some((url, host)) => LinkAt { address, url: Some(url), host, odd: false, to: None },
         None => {
             let scheme = address.trim_matches(' ').split_once(':').map(|(s, _)| s.to_ascii_lowercase());
             let odd = scheme.is_some_and(|s| ["http", "https", "mailto"].contains(&s.as_str()));
-            LinkAt { address, url: None, host: None, odd }
+            LinkAt { address, url: None, host: None, odd, to: None }
         }
     }
 }

@@ -11,6 +11,7 @@ import { FORMAT_COMMANDS } from '../format/formatCmds';
 import { TABLE_COMMANDS } from '../table/tableCmds';
 import { BackendError, type RecStatus } from '../backend';
 import { AI_ERROR_TEXT, AI_TEXT } from '../ai/aiText';
+import { ANCHOR_TEXT } from '../link/anchorText';
 import { HISTORY_TEXT } from '../history/historyText';
 import { keyFeature, runFeature, type FeatureCtx, type FeatureLayerApi } from './barCommands';
 
@@ -68,6 +69,8 @@ describe('기능 명령 읽기', () => {
       ['/맞춤법', 'review'],
       ['/문장검토', 'review'],
       ['/메모', 'memo'],
+      ['/링크', 'link'],
+      ['/책갈피', 'bookmark'],
       ['/채울곳', 'slot'],
       ['/누름틀', 'slot'],
       ['/ai', 'ai'],
@@ -477,6 +480,35 @@ describe('runFeature', () => {
     const none = ctx({ memo });
     expect(await runFeature({ kind: 'memo', arg: '' }, none.c)).toBe(false);
     expect(none.said).toHaveLength(1);
+  });
+
+  test('/책갈피는 보기만 되는 문서에서도 있는 자리로 가고, 새로 달거나 링크를 거는 것은 까닭을 말한다', async () => {
+    const ready = { state: 'ready', pageCount: 1, editable: { editable: false, reason: 'DISTRIBUTION' }, save: { state: 'saved' }, originalKept: false, historyCount: 0 };
+    const tab = { docId: 'd1', name: 'a.hwp', status: ready } as unknown as NonNullable<FeatureCtx['tab']>;
+    const at = { section: 0, para: 1, offset: 0, cell: [] };
+    const find = vi.fn(async (_: string, name: string) => (name === '깨진 곳' ? undefined : name === '둘째' ? { name, at, page: 0 } : null));
+    const go = vi.fn(async () => true);
+    const { c, said } = ctx({ tab, bookmarks: { find, go } });
+    expect(await runFeature({ kind: 'bookmark', arg: '둘째' }, c)).toBe(true);
+    expect([go.mock.calls.length, vi.mocked(c.focusDoc).mock.calls.length, said]).toEqual([1, 1, []]);
+    for (const [kind, arg, why] of [
+      ['bookmark', '셋째', NOT_EDITABLE_TEXT.DISTRIBUTION],
+      ['bookmark', '지우기 둘째', NOT_EDITABLE_TEXT.DISTRIBUTION],
+      ['bookmark', '깨진 곳', ANCHOR_TEXT.bookmark.failed],
+      ['bookmark', '', ANCHOR_TEXT.bookmark.ask],
+      ['bookmark', '지우기', ANCHOR_TEXT.bookmark.askDrop],
+      ['bookmark', '가'.repeat(101), ANCHOR_TEXT.bookmark.long],
+      ['link', 'example.com', NOT_EDITABLE_TEXT.DISTRIBUTION],
+      ['link', '', ANCHOR_TEXT.link.ask],
+      ['link', '결론', ANCHOR_TEXT.done.address],
+    ] as const) {
+      said.length = 0;
+      expect(await runFeature({ kind, arg }, c)).toBe(false);
+      expect(said).toEqual([why]);
+    }
+    const none = ctx();
+    expect(await runFeature({ kind: 'link', arg: 'example.com' }, none.c)).toBe(false);
+    expect(none.said).toEqual([ANCHOR_TEXT.link.noDoc]);
   });
 
   test('/채울곳은 고칠 수 있는 문서에서만 가고, 갔으면 종이로 돌아간다', async () => {

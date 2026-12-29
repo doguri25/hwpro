@@ -11,7 +11,10 @@ import { CONVERT_TEXT, convertTo } from '../convert/convertText';
 import type { ConvertDeps } from '../convert/convert.svelte';
 import { EXPORT_TEXT } from '../export/exportText';
 import type { ExportDeps, Printer } from '../export/types';
-import { NOT_EDITABLE_TEXT, type DocId, type DocStatus } from '../protocol';
+import { NOT_EDITABLE_TEXT, type BookmarkItem, type DocId, type DocStatus } from '../protocol';
+import type { AnchorAsk } from '../edit/intentQueue';
+import { readBookmark, readLink, tooLong } from '../link/anchors';
+import { ANCHOR_TEXT } from '../link/anchorText';
 import type { FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { BOX_MAKE_TEXT, SHAPE_TEXT } from '../picture/pictureText';
@@ -92,6 +95,14 @@ export interface MemoControl {
   hasKept(docId: DocId): boolean;
 }
 
+/** `/책갈피`가 쓰는 책갈피 읽기의 몫(`Bookmarks`). */
+export interface BookmarkControl {
+  /** 그 이름의 책갈피. 없으면 null, 읽지 못하면 undefined. */
+  find(docId: DocId, name: string): Promise<BookmarkItem | null | undefined>;
+  /** 그 자리를 보이고 커서를 둔다. 갔으면 true. */
+  go(docId: DocId, to: BookmarkItem): Promise<boolean>;
+}
+
 /** `FeatureLayer.svelte`가 내보내는 함수들. 기능 과제가 자기 카드를 여는 함수를 여기와 그 파일에 함께 더한다. */
 export interface FeatureLayerApi {
   openSettings(): void;
@@ -140,6 +151,8 @@ export interface FeatureCtx {
   convert?: (docId: DocId, from: 'hwp' | 'hwpx', to: 'hwp' | 'hwpx') => ConvertDeps;
   /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
   memo?: MemoControl;
+  /** 책갈피 찾기와 그 자리로 가기. 없으면 `/책갈피 이름`은 마치지 못한다. */
+  bookmarks?: BookmarkControl;
   /** `/한자`에서 누른 Enter에 목록이 없는 까닭. */
   hanjaWhy?: () => string;
   /** 양식 채우기 세션. 없으면 `/채우기`는 마치지 못한다. */
@@ -170,6 +183,59 @@ function exportDeps(ctx: FeatureCtx): ExportDeps | null {
   }
   const { docId, name } = ctx.tab;
   return { backend: ctx.backend, docId, name, inApp: ctx.inApp, say: ctx.say, missed: (msg, ms) => ctx.missed(docId, msg, ms) };
+}
+
+/**
+ * 카드 없이 막대에서 바로 하는 일의 끝. 부르기 앞에 만들어 두고 답이 오면 부른다: 그사이 다른 문서로 갔으면 못 한 일만 이름과 함께 말하고,
+ * 초점과 막대의 글이 보낸 때 그대로일 때만 종이로 간다(Enter를 한 번 더 눌러도). `ok`를 그대로 돌려준다.
+ */
+function ending(ctx: FeatureCtx, docId: DocId): (ok: boolean, text: string) => boolean {
+  const at = document.activeElement;
+  const sent = at instanceof HTMLInputElement ? at.value : '';
+  return (ok, text) => {
+    if (ctx.viewing && !ctx.viewing(docId)) {
+      if (!ok && text) ctx.missed(docId, text, 5000);
+      return ok;
+    }
+    if (text) ctx.say(text, 5000);
+    const still = document.activeElement === at && (!(at instanceof HTMLInputElement) || at.value === sent);
+    if (ok && still) ctx.focusDoc();
+    return ok;
+  };
+}
+
+/** 링크를 걸고 떼기(`/링크 주소`), 책갈피를 달고 지우고 찾아가기(`/책갈피 이름`). 책갈피로 가기는 보기만 되는 문서에서도 된다. */
+async function anchorCommand(ctx: FeatureCtx, kind: 'link' | 'bookmark', arg: string): Promise<boolean> {
+  const text = ANCHOR_TEXT[kind];
+  const t = ctx.tab;
+  const no = (why: string) => (ctx.say(why, 5000), false);
+  if (!t || t.status.state !== 'ready') return no(text.noDoc);
+  const caps = docCaps(t.format);
+  if (!caps.format) return no(caps.note);
+  const { editable, reason } = t.status.editable;
+  const end = ending(ctx, t.docId);
+  let ask: AnchorAsk;
+  if (kind === 'link') {
+    const to = readLink(arg);
+    if (to.kind === 'ask') return no(text.ask);
+    if (to.kind === 'bad') return no(ANCHOR_TEXT.done.address);
+    ask = { act: 'link', address: to.kind === 'off' ? null : to.address };
+  } else {
+    const { bookmark } = ANCHOR_TEXT;
+    const to = readBookmark(arg);
+    if (to.kind === 'ask') return no(bookmark.ask);
+    if (to.kind === 'drop' && to.name === '') return no(bookmark.askDrop);
+    if (to.kind === 'name') {
+      const known = await ctx.bookmarks?.find(t.docId, to.name);
+      if (known === undefined) return end(false, bookmark.failed);
+      if (known) return end(await ctx.bookmarks!.go(t.docId, known), known.at ? '' : bookmark.nowhere);
+      if (tooLong(to.name)) return end(false, bookmark.long);
+    }
+    ask = { act: to.kind === 'drop' ? 'unmark' : 'mark', name: to.name };
+  }
+  if (!editable) return no(reason ? NOT_EDITABLE_TEXT[reason] : ANCHOR_TEXT.viewOnly);
+  const done = (await ctx.view?.anchor(ask)) ?? 'failed';
+  return end(['linked', 'moved', 'unlinked', 'marked', 'unmarked'].includes(done), ANCHOR_TEXT.done[done]);
 }
 
 /** 기능 글쇠를 기능 명령으로. 기능 글쇠가 아니면 null. */
@@ -439,21 +505,10 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
           ctx.say(reason ? NOT_EDITABLE_TEXT[reason] : '이 문서는 보기만 됩니다.', 5000);
           return false;
         }
-        const at = document.activeElement;
-        const sent = at instanceof HTMLInputElement ? at.value : '';
+        const end = ending(ctx, docId);
         const done = (await ctx.view?.memo(cmd.arg, readMemoAuthor(), 'word')) ?? 'failed';
         if (done === 'added') ctx.memo.added(docId);
-        const text = done === 'failed' ? '' : MEMO_TEXT.added[done];
-        // 그사이 다른 문서로 갔으면 못 한 일만 이름과 함께 말한다.
-        if (ctx.viewing && !ctx.viewing(docId)) {
-          if (done !== 'added' && text) ctx.missed?.(docId, text, 5000);
-        } else {
-          if (text) ctx.say(text, 5000);
-          // 초점과 막대의 글이 보낸 때 그대로일 때만 종이로 간다(Enter를 한 번 더 눌러도).
-          const still = document.activeElement === at && (!(at instanceof HTMLInputElement) || at.value === sent);
-          if (done === 'added' && still) ctx.focusDoc();
-        }
-        return done === 'added';
+        return end(done === 'added', done === 'failed' ? '' : MEMO_TEXT.added[done]);
       }
       // 목록은 읽기만 하므로 보기만 되는 문서에서도 된다. 카드가 뜨면 초점을 받는다.
       if (!hasRoom(ctx)) return false;
@@ -477,6 +532,9 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       } else if (done) ctx.focusDoc();
       return done;
     }
+    case 'link':
+    case 'bookmark':
+      return anchorCommand(ctx, cmd.kind, cmd.arg);
     case 'brief':
       return openBrief(ctx);
     case 'form': {

@@ -113,6 +113,9 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
     case 'HideOnFirst':
     case 'AddMemo':
     case 'DropMemo':
+    case 'SetLink':
+    case 'AddBookmark':
+    case 'DropBookmark':
       // 어느 문단에 끼거나 빠졌는지는 답만 안다.
       return result ? shiftAll(pos, shiftsOf([cmd], result)) : pos.cell.length > 0 ? null : pos;
     case 'InsertText':

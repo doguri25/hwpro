@@ -29,7 +29,7 @@ use crate::fsio;
 use crate::history;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, DocFormat, Dropped, EditCmd, EditResult, Editability, ErrorCode, FindOptions, FindRange, FindRects,
-    DocCatalog, DocDues, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoEndnote, NoMemo, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
+    DocBookmarks, DocCatalog, DocDues, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoEndnote, NoMemo, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
     Selection, SlotAt, TextPos, ZoneInfo, CellRange, TableRef,
 };
 
@@ -83,6 +83,7 @@ pub(crate) enum Job {
     /// 공문 표기 검사(K1). 찾기와 같은 까닭으로 상태를 새로 적는다.
     Check(Reply<CheckResult>),
     Memos(Reply<DocMemos>),
+    Bookmarks(Reply<DocBookmarks>),
     Dues(Reply<DocDues>),
     Slot { from: Option<TextPos>, start: Option<TextPos>, back: bool, empty: bool, enter: bool, reply: Reply<Option<SlotAt>> },
     LinkAt { page: u32, x: f32, y: f32, reply: Reply<Option<LinkAt>> },
@@ -166,6 +167,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::Check(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::Bookmarks(reply) => {
                 let _ = reply.send(Err(err()));
             }
             Job::Memos(reply) => {
@@ -771,6 +775,14 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     r
                 })
             }),
+            Job::Bookmarks(reply) => run_job(id, &mut engine, shared, reply, |e| {
+                let r = e.bookmarks().map(|mut r| {
+                    r.doc_id = id.to_string();
+                    r
+                });
+                publish(shared, e, revision, side);
+                r
+            }),
             Job::Memos(reply) => run_job(id, &mut engine, shared, reply, |e| {
                 e.memos().map(|mut r| {
                     r.doc_id = id.to_string();
@@ -783,7 +795,9 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }),
             Job::LinkAt { page, x, y, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let address = super::source::link_at(side.kind(), e, page, x, y)?;
-                Ok(address.map(crate::link::describe))
+                // 책갈피로 가는 링크면 그 자리도 준다.
+                let to = address.as_deref().and_then(|a| a.strip_prefix('#')).and_then(|name| e.bookmark_named(name));
+                Ok(address.map(|a| LinkAt { to, ..crate::link::describe(a) }))
             }),
             Job::FindRects { ranges, pages, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 e.find_rects_on(&ranges, pages).map(|mut r| {

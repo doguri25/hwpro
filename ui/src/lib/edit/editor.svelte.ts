@@ -20,7 +20,7 @@ import { blockMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { due, inTime, textOf, type Copied } from './clipboard';
 import { ownCopy } from './copies';
-import { IntentQueue, lands, picks, places, typeCmds, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type Keep, type ZoneEntry } from './intentQueue';
+import { IntentQueue, lands, picks, places, typeCmds, type AnchorAsk, type AnchorDone, type FormatBuild, type FormatOutcome, type FormatStep, type Intent, type Keep, type ZoneEntry } from './intentQueue';
 import { LINE_BREAK_TEXT } from './lineBreakText';
 import { PAGE_BREAK_TEXT } from './pageBreakText';
 import { RICH_TEXT, richNotice } from './richText';
@@ -570,6 +570,12 @@ export class EditorSession {
     return new Promise((done) => this.dispatch({ kind: 'memoChange', memo, text, done }));
   }
 
+  /** 링크를 걸거나 떼고, 책갈피를 달거나 지운다. 고른 것과 커서는 그대로다. 못 하면 까닭을 답한다(알리는 것은 부른 쪽). */
+  anchor(ask: AnchorAsk): Promise<AnchorDone> {
+    if (this.disposed) return Promise.resolve('failed');
+    return new Promise((done) => this.dispatch({ kind: 'anchor', ask, done }));
+  }
+
   /** 고른 글에 메모를 달 카드를 열 수 있나. 고른 글이 없으면 null. 앞서 온 의도가 끝난 뒤에 본다. */
   async memoTarget(): Promise<MemoAsk | null> {
     await this.idle();
@@ -682,6 +688,67 @@ export class EditorSession {
       this.hold = null;
     }
     return 'changed';
+  }
+
+  private async changeLink(address: string | null): Promise<AnchorDone> {
+    if (this.disposed) return 'failed';
+    await this.leaveSlot();
+    if (this.draft || this.zoneKind) return 'place';
+    const sel = this.selRange();
+    if (sel && (sel.from.para !== sel.to.para || JSON.stringify(sel.from.cell) !== JSON.stringify(sel.to.cell))) return 'many';
+    // 커서를 놓은 적이 없으면(문서를 막 열었다) 맨 앞 낱말에 걸지 않는다.
+    if (!sel && this.unplaced) return 'pick';
+    const here = sel ? { start: sel.from, end: sel.to } : { start: this.here(), end: this.here() };
+    // 커서가 링크 안이면 그 링크의 일이다.
+    const now = (await this.backend.docFormat(this.docId, here.start, here.end)).link;
+    if (address === null && !sel && now === undefined) return 'noLink';
+    const range = sel || now !== undefined ? here : await wordAt(this.backend, this.docId, here.start, this.hereAfter());
+    if (this.disposed) return 'failed';
+    if (!range) return 'pick';
+    const before = this.revision;
+    const done = await this.sendAnchor({ kind: 'SetLink', ...range, ...(address === null ? {} : { address }) });
+    if (done === 'args') return address?.startsWith('#') ? 'noMark' : 'address';
+    if (done) return done;
+    // 고른 글에 뗄 링크가 없으면 문서가 그대로다.
+    if (address === null) return this.revision === before ? 'noLink' : 'unlinked';
+    return now === undefined ? 'linked' : 'moved';
+  }
+
+  private async changeMark(act: 'mark' | 'unmark', name: string): Promise<AnchorDone> {
+    if (this.disposed) return 'failed';
+    await this.leaveSlot();
+    if (act === 'mark') {
+      if (this.draft || this.zoneKind) return 'place';
+      if (this.unplaced) return 'spot';
+      return (await this.sendAnchor({ kind: 'AddBookmark', at: this.selRange()?.from ?? this.here(), name }, 'taken')) ?? 'marked';
+    }
+    // 목록을 읽은 뒤에 앞의 글을 고쳤을 수 있다: 제 차례에 다시 읽어 지금 자리를 안다.
+    const now = (await this.backend.docBookmarks(this.docId)).bookmarks.find((b) => b.name === name);
+    if (this.disposed) return 'failed';
+    if (!now) return 'noMark';
+    if (now.fixed || !now.at) return 'fixed';
+    return (await this.sendAnchor({ kind: 'DropBookmark', at: now.at, name })) ?? 'unmarked';
+  }
+
+  /** 링크나 책갈피의 명령 하나를 보낸다. 고른 것과 커서는 그대로다. 했으면 null, 받지 않으면 그 까닭(`args`는 `BAD_ARGS`)이다. */
+  private async sendAnchor<A extends string = 'args'>(cmd: EditCmd, args = 'args' as A): Promise<A | 'half' | 'place' | 'locked' | null> {
+    const cmds = [cmd];
+    const sel = this.selRange();
+    this.hold = { cmds, sel: sel ? this.selection : null, text: sel ? this.selectionText : null };
+    try {
+      await this.send(cmds);
+      return null;
+    } catch (e) {
+      // 문서도 고른 것도 그대로다. 까닭은 부른 쪽이 알린다.
+      if (!(e instanceof BackendError)) throw e;
+      if (e.code === 'BAD_ARGS') return args;
+      if (e.code === 'NOT_EDITABLE') return 'half';
+      if (e.code === 'ZONE_UNSUPPORTED') return 'place';
+      if (e.code === 'PART_LOCKED') return 'locked';
+      throw e;
+    } finally {
+      this.hold = null;
+    }
   }
 
   /** 새 의도를 받지 않는다: 내려갔다. 끝까지 가는 제 차례의 일(`inTurn`의 `through`)이 `act`에서 넣는 것은 받는다. */
@@ -1084,7 +1151,7 @@ export class EditorSession {
           else if (i.kind === 'format') i.done(null);
           else if (i.kind === 'pageBreak') i.done?.(false);
           else if (i.kind === 'zoneTool' || i.kind === 'note') i.done(false);
-          else if (i.kind === 'memo' || i.kind === 'memoChange') i.done('failed');
+          else if (i.kind === 'memo' || i.kind === 'memoChange' || i.kind === 'anchor') i.done('failed');
         }
       })
       .finally(() => {
@@ -1720,6 +1787,11 @@ export class EditorSession {
     if (i.kind === 'memoChange') {
       this.stale = true;
       i.done(await this.replaceMemo(i));
+      return;
+    }
+    if (i.kind === 'anchor') {
+      this.stale = true;
+      i.done(await (i.ask.act === 'link' ? this.changeLink(i.ask.address) : this.changeMark(i.ask.act, i.ask.name)));
       return;
     }
     if (i.kind === 'batch') {

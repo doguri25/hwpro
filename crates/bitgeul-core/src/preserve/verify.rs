@@ -598,13 +598,23 @@ pub(crate) fn looks_alike(got: &[PageLook], want: &[PageLook]) -> bool {
     first_look_diff(got, want).is_none()
 }
 
+/// 글자가 모두 그 줄 그 자리에 있는가. 가로만 반올림(`LOOK_X`)만큼 봐준다.
+pub(crate) fn on_the_same_lines(got: &[PageLook], want: &[PageLook]) -> bool {
+    look_diff(got, want, 0).is_none()
+}
+
 /// 두 쪽 모습이 처음 다른 쪽.
 fn first_look_diff(got: &[PageLook], want: &[PageLook]) -> Option<u32> {
+    look_diff(got, want, LOOK_Y)
+}
+
+/// `first_look_diff`와 같되 세로는 `look_y`만큼 봐준다.
+fn look_diff(got: &[PageLook], want: &[PageLook], look_y: u32) -> Option<u32> {
     let same = |a: &PageLook, b: &PageLook| {
         a.page == b.page
             && a.glyphs.len() == b.glyphs.len()
             && a.glyphs.iter().zip(&b.glyphs).all(|(p, q)| {
-                p.0 == q.0 && p.1.abs_diff(q.1) <= LOOK_X && p.2.abs_diff(q.2) <= LOOK_Y
+                p.0 == q.0 && p.1.abs_diff(q.1) <= LOOK_X && p.2.abs_diff(q.2) <= look_y
             })
     };
     let at = got.iter().zip(want).position(|(a, b)| !same(a, b));

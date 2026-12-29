@@ -43,7 +43,7 @@ use crate::engine::{Brush, Cells, Rich};
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
-    DocCatalog, DocDues, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryCount, HistoryDiff, HistoryEntry, HistoryList,
+    DocBookmarks, DocCatalog, DocDues, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryCount, HistoryDiff, HistoryEntry, HistoryList,
     HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, SlotAt, TextPos, ZoneInfo, CellRange, CellsCopy, TableRef,
 };
 use preview::{Preview, PreviewKey, TextsSlot};
@@ -642,6 +642,11 @@ impl DocManager {
     /// 받은 문서의 메모(읽기만).
     pub fn memos(&self, id: &str) -> Result<DocMemos, ErrorCode> {
         self.call(id, None, Job::Memos)
+    }
+
+    /// 문서의 책갈피(읽기만). 지울 수 있는지 보느라 병합 기준을 먼저 만든다.
+    pub fn bookmarks(&self, id: &str) -> Result<DocBookmarks, ErrorCode> {
+        self.call(id, None, Job::Bookmarks)
     }
 
     /// 쪽 `page`의 그 점에 그려진 링크. 없으면 None. 여는 일은 하지 않는다.

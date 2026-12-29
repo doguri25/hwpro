@@ -31,6 +31,7 @@ pub(crate) struct Controls {
 fn may_shift(cmd: &EditCmd) -> bool {
     match cmd {
         EditCmd::SetPageNumber { .. } | EditCmd::AddMemo { .. } | EditCmd::DropMemo { .. } => true,
+        EditCmd::SetLink { .. } | EditCmd::AddBookmark { .. } | EditCmd::DropBookmark { .. } => true,
         EditCmd::ReplaceRange { text, .. } => text.is_empty(),
         _ => zone_make::is_arrange(cmd),
     }

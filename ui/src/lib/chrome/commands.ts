@@ -13,6 +13,7 @@ import { HISTORY_TEXT } from '../history/historyText';
 import { keysFor } from '../keys';
 import { REC_TEXT } from '../rec/recText';
 import { MEMO_TEXT } from '../memo/memoText';
+import { ANCHOR_TEXT } from '../link/anchorText';
 import { FORM_TEXT } from '../form/formText';
 import { BRIEF_TEXT } from '../brief/briefText';
 import { SLOT_TEXT } from '../edit/slotText';
@@ -45,7 +46,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'form' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'pictureCrop' | 'pictureTurn' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai' | 'convert';
+export type FeatureKind = 'form' | 'link' | 'bookmark' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'pictureCrop' | 'pictureTurn' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai' | 'convert';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -83,6 +84,8 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   맞춤법: 'review',
   문장검토: 'review',
   메모: 'memo',
+  링크: 'link',
+  책갈피: 'bookmark',
   공문: 'brief',
   채우기: 'form',
   양식: 'form',
@@ -316,6 +319,15 @@ export function reviewItems(opts: { rest?: number; disabled?: boolean } = {}): C
 /** 메모 줄(`/메모`). 메모를 달 수 있거나(`add`) 메모가 있는 문서에서 부르는 쪽이 넣는다. 보기는 보기만 되는 문서에서도 되므로 켜져 있다. */
 export function memoItem(opts: { add?: boolean } = {}): CommandItem {
   return { id: 'memo', name: MEMO_TEXT.commandName, hint: opts.add ? MEMO_TEXT.addHint : MEMO_TEXT.commandHint };
+}
+
+/** 링크와 책갈피 줄(`/링크`, `/책갈피`). 적을 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. 책갈피로 가기는 보기만 되는 문서에서도 된다. */
+export function anchorItems(opts: { disabled?: boolean } = {}): CommandItem[] {
+  const { link, bookmark } = ANCHOR_TEXT;
+  return [
+    { id: 'link', name: link.commandName, hint: link.commandHint, ...(opts.disabled ? { disabled: true } : {}) },
+    { id: 'bookmark', name: bookmark.commandName, hint: bookmark.commandHint },
+  ];
 }
 
 /**

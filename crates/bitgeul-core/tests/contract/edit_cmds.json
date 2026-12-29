@@ -917,5 +917,56 @@
       "control": 0
     },
     "angle": 90
+  },
+  {
+    "kind": "SetLink",
+    "start": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 1,
+      "offset": 5,
+      "cell": []
+    },
+    "address": "https://example.com/"
+  },
+  {
+    "kind": "SetLink",
+    "start": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "end": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    }
+  },
+  {
+    "kind": "AddBookmark",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "name": "둘째 장"
+  },
+  {
+    "kind": "DropBookmark",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "name": "둘째 장"
   }
 ]

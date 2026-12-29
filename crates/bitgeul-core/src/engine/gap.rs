@@ -267,6 +267,50 @@ pub(super) fn raw_of(p: &Paragraph, r: &FieldRange) -> Option<[u32; 2]> {
     Some([one(r.start_char_idx, Mark::Control(r.control_idx))?, one(r.end_char_idx, Mark::End(r.control_idx))?])
 }
 
+/// 컨트롤 `c`의 표지가 놓인 칸.
+pub(super) fn raw_at(p: &Paragraph, c: usize) -> Option<u32> {
+    let pos = spot(*positions_of(p).get(c)?.min(&p.text.chars().count()));
+    let gap = Gap::of(p, &pos)?;
+    Some(gap.raw + MARK * gap.marks.iter().position(|m| *m == Mark::Control(c))? as u32)
+}
+
+/// 표지 하나뿐인 새 컨트롤이 들 곳.
+pub(super) struct Room {
+    /// 표지의 칸.
+    pub raw: u32,
+    /// 새 컨트롤의 순번.
+    pub control: usize,
+    /// 이것을 품을 필드들(컨트롤 순번, 새 것을 끼우기 전).
+    pub within: Vec<usize>,
+}
+
+/// 글 자리 `at`에 새 컨트롤을 놓을 곳: 앞에서 시작해 여기서 끝나는 필드와 구역·단 정의의 뒤, 여기서 시작하는 필드와 개체의 앞이다. 누름틀의 안이거나
+/// 표지의 차례를 모르면 `None`이다.
+pub(super) fn room(p: &Paragraph, at: usize) -> Option<Room> {
+    let pos = spot(at);
+    let gap = Gap::of(p, &pos)?;
+    let begins = |c: usize| gap.marks.iter().position(|m| *m == Mark::Control(c));
+    let first = |m: &Mark| match m {
+        Mark::End(c) => begins(*c).is_none(),
+        Mark::Control(c) => matches!(p.controls[*c], Control::SectionDef(_) | Control::ColumnDef(_)),
+    };
+    let n = gap.marks.iter().rposition(first).map_or(0, |i| i + 1);
+    let spots = positions_of(p);
+    let here = gap.marks[n..].iter().find_map(|m| if let Mark::Control(c) = m { Some(*c) } else { None });
+    let control = here.or_else(|| spots.iter().position(|&x| x > at)).unwrap_or(spots.len());
+    if gap.marks[..n].iter().any(|m| matches!(m, Mark::Control(c) if *c >= control)) {
+        return None;
+    }
+    let holds = |r: &&FieldRange| {
+        let begun = begins(r.control_idx).map_or(r.start_char_idx < at, |i| i < n);
+        let ended = gap.marks.iter().position(|m| *m == Mark::End(r.control_idx)).map_or(r.end_char_idx < at, |i| i < n);
+        begun && !ended
+    };
+    let within: Vec<usize> = p.field_ranges.iter().filter(holds).map(|r| r.control_idx).collect();
+    let blank = |&c: &usize| matches!(&p.controls[c], Control::Field(f) if f.field_type == FieldType::ClickHere);
+    (!within.iter().any(blank)).then_some(Room { raw: gap.raw + MARK * n as u32, control, within })
+}
+
 /// 각주나 미주 `after`의 번호 바로 뒤, 누름틀의 밖. 필드가 없는 자리거나 밖이 없으면(값 가운데의 번호) `None`이다.
 pub(super) fn outside(core: &DocumentCore, at: &TextPos, after: u32) -> Option<Seam> {
     let gap = Gap::of(para(core, at)?, at)?;

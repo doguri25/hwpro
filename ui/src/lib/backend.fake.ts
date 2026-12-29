@@ -109,6 +109,8 @@ import type {
   FormFilled,
   FormSheet,
   DocDues,
+  BookmarkItem,
+  DocBookmarks,
   DocMemos,
   LinkAt,
   Memo,
@@ -506,9 +508,14 @@ interface Unfolded {
 
 const withLeft = (r: EditResult, w: Work): EditResult => (w.leftOut.length > 0 ? { ...r, leftOut: w.leftOut } : r);
 
+/** 글에 걸린 링크와 책갈피. */
+interface FakeAnchors { links: { start: TextPos; end: TextPos; address: string }[]; marks: BookmarkItem[] }
+
 interface Snapshot {
   /** 메모 달기가 바꾼 목록. */
   memos?: { before: Memo[]; after: Memo[] };
+  /** 링크와 책갈피의 명령이 바꾼 목록. */
+  anchors?: { before: FakeAnchors; after: FakeAnchors };
   before: string[];
   after: string[];
   picsBefore: FakePic[];
@@ -1700,6 +1707,62 @@ export class FakeBackend implements AppBackend {
     this.markPending(m);
     this.noteSource(m, 'typed');
     return this.bump(e, m, c.at, null, 0, null, true);
+  }
+
+  /** 그 범위(커서도 된다)에 닿은 링크. 커서는 링크의 가장자리도 닿은 것이다. */
+  private linksAt(docId: DocId, start: TextPos, end: TextPos): FakeAnchors['links'] {
+    const caret = start.offset === end.offset;
+    return this.anchors(docId).links.filter(
+      (l) => l.start.para === start.para && samePath(l.start.cell, start.cell) &&
+        (caret ? l.start.offset <= start.offset && start.offset <= l.end.offset : l.start.offset < end.offset && start.offset < l.end.offset),
+    );
+  }
+
+  /** 링크 걸기와 떼기, 책갈피 달기와 지우기. 오류 코드는 핵심부 `engine/anchor`를 따른다. */
+  private changeAnchor(e: Entry, m: EditModel, c: Extract<EditCmd, { kind: 'SetLink' | 'AddBookmark' | 'DropBookmark' }>): EditResult {
+    const at = c.kind === 'SetLink' ? c.start : c.at;
+    const before = this.anchors(e.docId);
+    const has = (name: string) => before.marks.some((b) => b.name === name);
+    const format: string | null = this.summary(e, true).format;
+    let [caret, after] = [at, before];
+    if (c.kind === 'SetLink') {
+      const { start, end, address } = c;
+      if (start.para !== end.para || !samePath(start.cell, end.cell) || start.offset > end.offset) throw fail('BAD_ARGS');
+      if (address !== undefined && !(address.startsWith('#') ? has(address.slice(1)) : /^(https?:\/\/|mailto:)[^\s]+$/.test(address))) throw fail('BAD_ARGS');
+      const hit = this.linksAt(e.docId, start, end);
+      const rest = before.links.filter((l) => !hit.includes(l));
+      const inside = hit.length === 1 && hit[0].start.offset <= start.offset && end.offset <= hit[0].end.offset ? hit[0] : null;
+      if (address === undefined) after = { ...before, links: rest };
+      else if (inside) after = { ...before, links: [...rest, { ...inside, address }] };
+      else if (hit.some((l) => l.start.offset < start.offset || l.end.offset > end.offset)) throw fail('NOT_EDITABLE');
+      else if (start.offset === end.offset) throw fail('BAD_ARGS');
+      else after = { ...before, links: [...rest, { start, end, address }] };
+      caret = end;
+      // 이미 그 주소면 고친 것이 없다(수정 번호가 그대로다).
+      if (hit.length === 0 ? address === undefined : inside?.address === address) return this.result(e, m, caret, null, 0);
+    } else if (c.kind === 'AddBookmark') {
+      const name = c.name.trim();
+      if (name === '' || [...name].length > 100 || has(name)) throw fail('BAD_ARGS');
+      after = { ...before, marks: [...before.marks, { name, at, page: 0 }] };
+    } else {
+      const i = before.marks.findIndex((b) => b.name === c.name && !b.fixed && JSON.stringify(b.at) === JSON.stringify(at));
+      if (i < 0) throw fail('BAD_POSITION');
+      after = { ...before, marks: before.marks.toSpliced(i, 1) };
+    }
+    if (format === 'md' || format === 'odt') throw fail('NOT_EDITABLE');
+    if (this.marginOf(m, at) || at.cell.length > 1) throw fail('ZONE_UNSUPPORTED');
+    if (m.viewOnly || this.locked.get(e.docId)?.has(at.para)) throw fail('PART_LOCKED');
+    this.clearCompose(m);
+    m.undo.push({
+      before: m.paragraphs, after: m.paragraphs, picsBefore: m.pics, picsAfter: m.pics, tablesBefore: m.tables, tablesAfter: m.tables,
+      shapesBefore: m.shapes, shapesAfter: m.shapes, pageBefore: m.page, pageAfter: m.page,
+      caretBefore: at, caretAfter: caret, stay: false, anchors: { before, after },
+    });
+    m.redo = [];
+    this.anchorsOf.set(e.docId, after);
+    this.markPending(m);
+    this.noteSource(m, 'typed');
+    return this.bump(e, m, caret, null, 0, null, true);
   }
 
   /** 그 쪽에 걸린 것(감춘 것도). */
@@ -3053,6 +3116,9 @@ export class FakeBackend implements AppBackend {
       case 'AddMemo':
       case 'SetMemo':
       case 'DropMemo':
+      case 'SetLink':
+      case 'AddBookmark':
+      case 'DropBookmark':
       case 'InsertBox':
       case 'SetBox':
         // `editNow`가 먼저 가른다.
@@ -3247,6 +3313,7 @@ export class FakeBackend implements AppBackend {
         return { ...c.from, cell: [] };
       case 'ReplaceRange':
       case 'AddMemo':
+      case 'SetLink':
         return { ...c.start, cell: [] };
       case 'InsertPicture':
       case 'InsertBox':
@@ -3267,6 +3334,8 @@ export class FakeBackend implements AppBackend {
       case 'TablePasteNew':
       case 'SetMemo':
       case 'DropMemo':
+      case 'AddBookmark':
+      case 'DropBookmark':
         return { ...c.at, cell: [] };
       case 'SetPageNumber':
       case 'MakeZone':
@@ -3434,6 +3503,11 @@ export class FakeBackend implements AppBackend {
       if (cmds.length > 1) throw fail('BAD_ARGS');
       return memo.kind === 'AddMemo' ? this.addMemo(e, m, memo) : this.changeMemo(e, m, memo);
     }
+    const anchor = cmds.find((c) => c.kind === 'SetLink' || c.kind === 'AddBookmark' || c.kind === 'DropBookmark');
+    if (anchor) {
+      if (cmds.length > 1) throw fail('BAD_ARGS');
+      return this.changeAnchor(e, m, anchor);
+    }
     const rich = this.unfoldRich(cmds);
     if (rich) {
       const format: string | null = this.summary(e, true).format;
@@ -3548,6 +3622,7 @@ export class FakeBackend implements AppBackend {
       m.page = snap.pageBefore;
       if (snap.margins) m.margins = snap.margins.before;
       if (snap.memos) this.memosOf.set(docId, snap.memos.before);
+      if (snap.anchors) this.anchorsOf.set(docId, snap.anchors.before);
       const slid = snap.front ? this.restack(m, snap.front.before) : {};
       this.markPending(m);
       this.noteSource(m, 'typed');
@@ -3575,6 +3650,7 @@ export class FakeBackend implements AppBackend {
       m.page = snap.pageAfter;
       if (snap.margins) m.margins = snap.margins.after;
       if (snap.memos) this.memosOf.set(docId, snap.memos.after);
+      if (snap.anchors) this.anchorsOf.set(docId, snap.anchors.after);
       const slid = snap.front ? this.restack(m, snap.front.after) : {};
       this.markPending(m);
       this.noteSource(m, 'typed');
@@ -3943,6 +4019,25 @@ export class FakeBackend implements AppBackend {
   /** 문서에 메모를 달아 둔다(핵심부는 받은 파일에서 읽는다). */
   setMemos(docId: DocId, memos: Memo[]): void {
     this.memosOf.set(docId, memos);
+  }
+
+  private anchorsOf = new Map<DocId, FakeAnchors>();
+  private anchors(docId: DocId): FakeAnchors {
+    return this.anchorsOf.get(docId) ?? { links: [], marks: [] };
+  }
+
+  /** 문서에 책갈피와 글에 걸린 링크를 둔다(핵심부는 받은 파일에서 읽는다). */
+  setAnchors(docId: DocId, to: Partial<FakeAnchors>): void {
+    this.anchorsOf.set(docId, { ...this.anchors(docId), ...to });
+  }
+
+  async docBookmarks(docId: DocId): Promise<DocBookmarks> {
+    this.record('doc_bookmarks', { docId });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    const { marks } = this.anchors(docId);
+    return { docId, revision: e.model?.revision ?? 0, total: marks.length, bookmarks: marks };
   }
 
   /** 쪽 `page`의 가로 `from`~`to`(쪽 px)를 링크로 둔다. */
@@ -4360,14 +4455,15 @@ export class FakeBackend implements AppBackend {
       };
     }
     const shut = this.noStyle(e, m, start, end);
-    const memo = this.noMemo(e, m, start, end);
+    const near = start.para === end.para && samePath(start.cell, end.cell) ? this.linksAt(docId, start, end) : [];
+    const memo = { ...this.noMemo(e, m, start, end), ...(near.length === 1 ? { link: near[0].address } : {}) };
     const which = this.marginOf(m, start);
     if (which !== this.marginOf(m, end)) throw fail('BAD_POSITION');
     if (!which && this.cellAt(m.tables, start.para, start.cell)) {
       const locked = !!this.locked.get(docId)?.has(start.para) && !this.openCells.has(start.cell[start.cell.length - 1].cell);
       const at = start;
       const look = this.cellAt(m.tables, at.para, at.cell)?.look;
-      return this.docFormat(docId, at0(at.para, 0), at0(at.para, 0)).then(({ noNote: _, noEndnote: _end, noMemo: _memo, ...f }) => ({
+      return this.docFormat(docId, at0(at.para, 0), at0(at.para, 0)).then(({ noNote: _, noEndnote: _end, noMemo: _memo, link: _link, ...f }) => ({
         ...f, chars: { ...f.chars, ...look }, charsFirst: { ...f.charsFirst, ...look }, locked, ...this.noNotes(e, m, at), ...shut, ...memo,
       }));
     }

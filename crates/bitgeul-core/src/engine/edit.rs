@@ -26,7 +26,7 @@ use super::journal::{EditJournal, JournalSnapshot};
 use super::left_marks;
 use super::look::{keeping_space_marks, look_to_split, look_to_type, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
 use super::marks;
-use super::{memo_change, memo_make};
+use super::{anchor, memo_change, memo_make};
 use super::note_make;
 use super::pens;
 use super::picture;
@@ -121,6 +121,8 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::PasteRich { at, .. }
         | EditCmd::SetMemo { at, .. }
         | EditCmd::DropMemo { at, .. }
+        | EditCmd::AddBookmark { at, .. }
+        | EditCmd::DropBookmark { at, .. }
         | EditCmd::InsertPicture { at, .. }
         | EditCmd::InsertBox { at, .. } => vec![at.clone()],
         EditCmd::SetPageNumber { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => vec![start_pos(cmd)],
@@ -135,7 +137,8 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::FormatParas { start, end, .. }
         | EditCmd::ApplyStyle { start, end, .. }
         | EditCmd::SetBlockKind { start, end, .. }
-        | EditCmd::AddMemo { start, end, .. } => vec![start.clone(), end.clone()],
+        | EditCmd::AddMemo { start, end, .. }
+        | EditCmd::SetLink { start, end, .. } => vec![start.clone(), end.clone()],
         // 표 명령(M3e): 표를 품은 최상위 문단의 처음. 새 표는 넣을 자리.
         EditCmd::TableCreate { at, .. } | EditCmd::TablePasteNew { at, .. } => vec![at.clone()],
         EditCmd::TableInsertRow { table, .. }
@@ -172,6 +175,9 @@ pub(crate) fn keeps_caret(cmd: &EditCmd) -> bool {
             | EditCmd::AddMemo { .. }
             | EditCmd::SetMemo { .. }
             | EditCmd::DropMemo { .. }
+            | EditCmd::SetLink { .. }
+            | EditCmd::AddBookmark { .. }
+            | EditCmd::DropBookmark { .. }
     )
 }
 
@@ -207,8 +213,9 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::FormatParas { start, .. }
         | EditCmd::ApplyStyle { start, .. }
         | EditCmd::SetBlockKind { start, .. }
-        | EditCmd::AddMemo { start, .. } => start.clone(),
-        EditCmd::SetMemo { at, .. } | EditCmd::DropMemo { at, .. } => at.clone(),
+        | EditCmd::AddMemo { start, .. }
+        | EditCmd::SetLink { start, .. } => start.clone(),
+        EditCmd::SetMemo { at, .. } | EditCmd::DropMemo { at, .. } | EditCmd::AddBookmark { at, .. } | EditCmd::DropBookmark { at, .. } => at.clone(),
         EditCmd::TableCreate { at, .. } | EditCmd::TablePasteNew { at, .. } => at.clone(),
         EditCmd::TableInsertRow { table, .. }
         | EditCmd::TableInsertCol { table, .. }
@@ -265,7 +272,10 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::DropEndnote { .. }
         | EditCmd::AddMemo { .. }
         | EditCmd::SetMemo { .. }
-        | EditCmd::DropMemo { .. } => false,
+        | EditCmd::DropMemo { .. }
+        | EditCmd::SetLink { .. }
+        | EditCmd::AddBookmark { .. }
+        | EditCmd::DropBookmark { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
         EditCmd::PasteFormat { .. }
         | EditCmd::FormatChars { .. }
@@ -306,6 +316,9 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     }
     if memo_change::is_change(cmd) {
         return memo_change::precheck(cmd);
+    }
+    if anchor::is_anchor(cmd) {
+        return anchor::precheck(cmd);
     }
     picture::precheck(cmd)?;
     is_cell_cmd(cmd)?;
@@ -350,7 +363,10 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         | EditCmd::DropEndnote { .. }
         | EditCmd::AddMemo { .. }
         | EditCmd::SetMemo { .. }
-        | EditCmd::DropMemo { .. } => {}
+        | EditCmd::DropMemo { .. }
+        | EditCmd::SetLink { .. }
+        | EditCmd::AddBookmark { .. }
+        | EditCmd::DropBookmark { .. } => {}
         // 머리말·꼬리말을 가리켜야 한다. 정말 그것인지는 `zone::check`와 실행 직전 검사가 본다.
         EditCmd::DropZone { at } | EditCmd::SplitOddEven { at, .. } | EditCmd::InsertZoneField { at, .. } => {
             if at.cell.is_empty() {
@@ -417,6 +433,9 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
     }
     if memo_change::is_change(cmd) {
         return memo_change::validate(core, cmd);
+    }
+    if anchor::is_anchor(cmd) {
+        return anchor::validate(core, cmd);
     }
     if let EditCmd::InsertTextAfter { at, control, .. } | EditCmd::PasteRich { at, after: Some(control), .. } = cmd {
         return note_make::check_after(core, at, *control);
@@ -529,6 +548,9 @@ pub(crate) fn exec(
     }
     if memo_change::is_change(cmd) {
         return memo_change::exec(core, journal, cmd);
+    }
+    if anchor::is_anchor(cmd) {
+        return anchor::exec(core, journal, cmd);
     }
     seam::following(core, journal, cmd, |core, journal| {
         slot::keeping(core, journal, cmd, |core, journal| match joined_or_split(cmd) {
@@ -707,7 +729,10 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         | EditCmd::DropEndnote { .. }
         | EditCmd::AddMemo { .. }
         | EditCmd::SetMemo { .. }
-        | EditCmd::DropMemo { .. } => Err(EngineError::bad_position()),
+        | EditCmd::DropMemo { .. }
+        | EditCmd::SetLink { .. }
+        | EditCmd::AddBookmark { .. }
+        | EditCmd::DropBookmark { .. } => Err(EngineError::bad_position()),
         // 그림 명령은 `picture::exec_cmd`가 실행한다(그림 표가 있어야 한다). 여기로 오지 않는다.
         EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())

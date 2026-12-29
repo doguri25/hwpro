@@ -7,6 +7,7 @@
 //! `slot.rs` 누름틀, `seam.rs` 이어 넣을 자리와 여러 줄 넣기, `history.rs` 되돌리기(T5), `look.rs` 글이 아닌 문단 값 지키기, `left_marks.rs` 나눌 때 남는 표시 옮기기, `compose.rs` 조합 칸(T6), `save.rs` 저장 내보내기(T7),
 //! `journal.rs` 편집 지도, `base.rs` 원본 기준 R0'.
 
+mod anchor;
 mod band;
 mod base;
 mod blanks;
@@ -542,6 +543,9 @@ impl DocEngine {
         if cmds.len() > 1 && cmds.iter().any(|c| matches!(c, EditCmd::AddMemo { .. }) || memo_change::is_change(c)) {
             return Err(EngineError::new(ErrorCode::BadArgs, "메모 명령은 혼자 와야 함"));
         }
+        if cmds.len() > 1 && cmds.iter().any(anchor::is_anchor) {
+            return Err(EngineError::new(ErrorCode::BadArgs, "링크와 책갈피 명령은 혼자 와야 함"));
+        }
         for cmd in cmds {
             edit::precheck(cmd)?;
         }
@@ -576,6 +580,7 @@ impl DocEngine {
             _ => None,
         };
         let changed = if memo_change::is_change(first) { Some((edit::start_pos(first), self.before_change(&base, first)?)) } else { None };
+        let anchor = if anchor::is_anchor(first) { Some((edit::start_pos(first), self.before_anchor(&base, first)?)) } else { None };
 
         let keep_caret = cmds.iter().all(edit::keeps_caret);
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
@@ -761,6 +766,11 @@ impl DocEngine {
             self.take_back_copy(&done, &before);
             return Err(locked);
         }
+        if let Some((at, _)) = anchor.filter(|(_, care)| !done.is_empty() && self.regrets(care)) {
+            let locked = self.memo_locked(&at);
+            self.take_back_copy(&done, &before);
+            return Err(locked);
+        }
         if let Some((at, _)) = changed.filter(|(_, trial)| *trial && self.saved_and_opened(|_, _| ()).is_none()) {
             let locked = self.memo_locked(&at);
             self.take_back_copy(&done, &before);
@@ -899,6 +909,9 @@ impl DocEngine {
         }
         self.check_locks(base, cmd)?;
         self.injected_failure(index)?;
+        if anchor::idle(&self.core, cmd) {
+            return Ok(Step { applied: Vec::new(), caret: edit::start_pos(cmd), skipped: 0, shut: None, cells: None });
+        }
         let pictures = &self.pictures;
         let (a, cells) = renote::keeping(&mut self.core, &mut self.journal, cmd, |core, journal| {
             if table::is_table_cmd(cmd) { table::exec_table(core, journal, cmd) } else { Ok((picture::exec_cmd(core, journal, pictures, cmd)?, None)) }
@@ -1826,6 +1839,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         _ if note_make::is_note_cmd(cmd) => one(&top_para(&start), Need::Whole),
         // 메모를 단 문단도 그렇다.
         EditCmd::AddMemo { .. } | EditCmd::SetMemo { .. } | EditCmd::DropMemo { .. } => one(&top_para(&start), Need::Whole),
+        EditCmd::SetLink { .. } | EditCmd::AddBookmark { .. } | EditCmd::DropBookmark { .. } => one(&top_para(&start), Need::Whole),
         EditCmd::SplitParagraph { at } => one(at, Need::Whole),
         EditCmd::ReplaceRange { start, end, .. } => {
             // 안쪽 컨트롤은 이미 `BAD_POSITION`이다. rhwp 지우기는 `[a, b)` 첫 자리의 컨트롤이 차지한

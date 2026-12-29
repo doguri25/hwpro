@@ -181,6 +181,23 @@ fn what_only_the_file_holds_is_named() {
     assert_eq!(dropped(&made(&full)), []);
 }
 
+/// 형광펜 뒤에 있는 링크는 rhwp가 자리를 밀어 읽는다. 바로잡은 자리로 옮긴다.
+#[test]
+fn a_link_after_a_pen_stays_on_its_words() {
+    let bytes = marked::build(marked::Place::Body, true, &["칠한 낱말과 {L끝말}을 잇는 글"]);
+    let penned = marked::with_section(&bytes, |x| {
+        assert_eq!(x.matches("낱말").count(), 1);
+        x.replace("낱말", "<hp:markpenBegin color=\"#FFFF00\"/>낱말<hp:markpenEnd/>")
+    });
+    let c = made(&penned);
+    let on = |b: &[u8]| {
+        let doc = core(b);
+        doc.document().sections[0].paragraphs[0].field_ranges.iter().map(|r| (r.start_char_idx, r.end_char_idx)).collect::<Vec<_>>()
+    };
+    assert_eq!(on(&c.bytes), [(7, 9)]);
+    assert!(!c.notes.iter().any(|n| matches!(n, ConvertNote::Moved { .. })), "{:?}", c.notes);
+}
+
 /// 다른 형식에 담기지 않는 개체는 몇 개가 빠지는지 센다.
 #[test]
 fn what_is_left_out_is_counted() {

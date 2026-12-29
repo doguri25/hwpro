@@ -137,6 +137,10 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
             let a: DocArgs = parse(args)?;
             json_short(&core.docs.memos(&a.doc_id).map_err(CmdError::new)?)
         }
+        "doc_bookmarks" => {
+            let a: DocArgs = parse(args)?;
+            json_short(&core.docs.bookmarks(&a.doc_id).map_err(CmdError::new)?)
+        }
         "doc_dues" => {
             let a: DocArgs = parse(args)?;
             json_short(&core.docs.dues(&a.doc_id).map_err(CmdError::new)?)

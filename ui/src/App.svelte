@@ -10,6 +10,9 @@
   import { firstPage } from './lib/chrome/firstPage';
   import { hanjaRows, loadHanja, pickWord, rememberForm, type HanjaPick } from './lib/hanja/hanja';
   import { HANJA_BAR, HANJA_TEXT } from './lib/hanja/hanjaText';
+  import { bookmarkRows, isAnchorBar, linkRows } from './lib/link/anchors';
+  import { ANCHOR_TEXT, BOOKMARK_BAR, DROP_BOOKMARK_BAR, LINK_BAR } from './lib/link/anchorText';
+  import { Bookmarks } from './lib/link/bookmarks.svelte';
   import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
@@ -18,7 +21,7 @@
   import type { ConvertDeps } from './lib/convert/convert.svelte';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, convertItem, recentItem, painterItems, briefItem, formItem, memoItem, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, textBoxItem, boxLookItems, pictureShapeItems, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, hanjaItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, convertItem, recentItem, painterItems, briefItem, formItem, memoItem, anchorItems, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, textBoxItem, boxLookItems, pictureShapeItems, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, hanjaItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiPreview, type PreviewAsk } from './lib/ai/aiPreview.svelte';
@@ -291,6 +294,12 @@
     if (asked.kind === 'symbol') return symbolItems(asked.arg, { disabled: !canEdit });
     // `/한자`는 목록이 통째로 바꿀 한자다.
     if (asked.kind === 'hanja') return canEdit && hanja?.docId === t.docId && hanja.pick ? hanjaRows(hanja.pick, asked.arg).map((r) => r.item) : [];
+    // `/링크 `와 `/책갈피 ` 뒤는 목록이 통째로 그 명령의 것이다.
+    if ((asked.kind === 'link' || asked.kind === 'bookmark') && isAnchorBar(raw)) {
+      if (t.status.state !== 'ready' || !docCaps(t.format).format) return [];
+      const marks = bookmarks.of(t.docId);
+      return asked.kind === 'bookmark' ? bookmarkRows(asked.arg, marks, canEdit) : canEdit ? linkRows(asked.arg, marks, fmt?.state?.link) : [];
+    }
     // 머리말·꼬리말·각주·미주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
     const editable = canEdit && !editorNow()?.zoneKind;
     const noFont = fmt?.catalog?.fontAddable === false;
@@ -313,7 +322,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), ...(canEdit && ed?.zoneKind === 'textBox' ? boxLookItems() : []), ...(canEdit && docView?.pickedPicture() ? pictureShapeItems() : []), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...convertRows(t), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), ...(canEdit && ed?.zoneKind === 'textBox' ? boxLookItems() : []), ...(canEdit && docView?.pickedPicture() ? pictureShapeItems() : []), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote }), ...anchorItems({ disabled: !editable })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...convertRows(t), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -325,6 +334,14 @@
   $effect(() => {
     const ed = editorNow();
     if ((ed?.zoneKind === 'footnote' || ed?.zoneKind === 'endnote') && detectMode(tab?.view.bar ?? '') === 'command') untrack(() => void ed!.askNoteShut());
+  });
+
+  // 막대에 `/링크 `나 `/책갈피 `를 적는 동안 문서의 책갈피를 읽어 둔다.
+  $effect(() => {
+    const t = tab;
+    const on = !!t && t.status.state === 'ready' && isAnchorBar(t.view.bar) && docCaps(t.format).format;
+    const revision = on ? store.revisionOf(t.docId) : 0;
+    untrack(() => (on ? void bookmarks.look(t.docId, revision) : bookmarks.close()));
   });
 
   // ---- 한자 바꾸기 ----
@@ -1033,6 +1050,12 @@
     reveal: (rects) => docView?.revealRects(rects),
   });
   // 메모(`/메모`: 목록과 달기)와 링크 열기(Ctrl/⌘를 누른 채 누르기). 카드는 FeatureLayer가 그린다.
+  const bookmarks = new Bookmarks(backend, {
+    settle: (docId) => settleFor(docId, false)(),
+    viewing: (docId) => store.activeId === docId,
+    reveal: (rects) => docView?.revealRects(rects),
+    caretAt: (pos) => void editorNow()?.caretAt(pos),
+  });
   const memo = new MemoSession(backend, {
     say: (text, ms) => say(text, ms),
     hint: (text, ms, docId) => hint(docId, 'memo', text, ms),
@@ -1112,7 +1135,7 @@
     const room = featureLayer?.hasRoom() ?? true;
     if (room) featureLayer?.makeRoom('link');
     return room;
-  });
+  }, (docId, to) => void bookmarks.go(docId, { at: to }));
   const recent = new Recent(backend, (text, ms) => say(text, ms));
   $effect(() => {
     if (tab?.status.state === 'ready' && docCaps(tab.format).memos) {
@@ -1476,7 +1499,7 @@
     const fc = parseCommand(text);
     if (isFeatureCommand(fc)) {
       // 달리는 중인 메모를 Enter로 한 번 더 보내지 않는다.
-      const key = fc.kind === 'memo' ? `${t?.docId}\n${text}` : null;
+      const key = fc.kind === 'memo' || fc.kind === 'link' || fc.kind === 'bookmark' ? `${t?.docId}\n${text}` : null;
       if (key !== null && running.has(key)) return;
       if (key !== null) running.add(key);
       const was = t?.view.bar;
@@ -1547,6 +1570,21 @@
       return bar?.focus();
     }
     if (item.id.startsWith('hanja:')) return void putHanja(t, item.id);
+    const more = { link: LINK_BAR, bookmark: BOOKMARK_BAR, 'bookmark:drop': DROP_BOOKMARK_BAR }[item.id];
+    if (more !== undefined) {
+      t.view.bar = more;
+      await tick();
+      return bar?.focus();
+    }
+    // 안내 줄: 무엇을 이어 적는지 말한다.
+    if (item.id === 'link:guide' || item.id === 'bookmark:guide') return say(ANCHOR_TEXT[item.id === 'link:guide' ? 'link' : 'bookmark'].ask, 5000);
+    if (item.id.startsWith('bookmark:go:')) {
+      const to = bookmarks.of(t.docId)[Number(item.id.slice('bookmark:go:'.length))];
+      const was = t.view.bar;
+      if (to && (await bookmarks.go(t.docId, to))) leaveBar(t, was);
+      return;
+    }
+    if (item.id.startsWith('link:') || item.id.startsWith('bookmark:')) return void runCommand(item.name);
     const sym = symbolOfId(item.id);
     if (sym !== null) return insertSymbol(t, sym);
     if (item.id === 'aiOff' || item.id === 'aiOn' || item.id === 'reviewOn' || (Object.values(FEATURE_NAMES) as string[]).includes(item.id)) return void runCommand(item.name);
@@ -2063,6 +2101,7 @@
       summary,
       check,
       memo,
+      bookmarks,
       brief,
       form,
       hanjaWhy,

@@ -18,6 +18,7 @@
 <script lang="ts">
   // 쪽 보기: 스크롤 상자 하나, 안에 전체 높이만큼의 자리. 보이는 쪽과 위아래 한 화면 여유분만 DOM에 두고,
   // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
+  import type { AnchorAsk, AnchorDone } from '../edit/intentQueue';
   import type { MemoAdd, MemoAsk, MemoChange, MemoTarget } from '../memo/memoSession.svelte';
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
@@ -994,6 +995,14 @@
     commitHere();
     if (target === 'word' && (pickedCells() || pictures?.selected)) return 'pick';
     return (await editor?.addMemo(text, author, target)) ?? 'failed';
+  }
+
+  /** 링크를 걸고 떼거나 책갈피를 달고 지운다(막대 `/링크`, `/책갈피`). 초점과 고른 것은 그대로다. 고른 칸이나 그림에는 하지 않는다. */
+  export async function anchor(ask: AnchorAsk): Promise<AnchorDone> {
+    if (mode === 'grid') return 'grid';
+    commitHere();
+    if (ask.act !== 'unmark' && (pickedCells() || pictures?.selected)) return ask.act === 'link' ? 'pick' : 'spot';
+    return (await editor?.anchor(ask)) ?? 'failed';
   }
 
   /** 단 메모를 고치거나 지운다(메모 카드). 초점과 고른 것은 그대로다. */

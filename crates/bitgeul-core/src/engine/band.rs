@@ -101,6 +101,7 @@ pub(super) fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         | EditCmd::InsertZoneField { .. } => None,
         // 메모는 너비가 없고 줄을 그대로 둔다(`memo_make.rs`). 글상자의 선과 배경도 자리를 바꾸지 않는다.
         EditCmd::SetBox { .. } | EditCmd::AddMemo { .. } | EditCmd::SetMemo { .. } | EditCmd::DropMemo { .. } => None,
+        EditCmd::SetLink { .. } | EditCmd::AddBookmark { .. } | EditCmd::DropBookmark { .. } => None,
     }
 }
 

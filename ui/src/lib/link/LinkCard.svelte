@@ -17,7 +17,8 @@
   } = $props();
 
   let box = $state<HTMLElement>();
-  const title = $derived(link.url === null ? LINK_TEXT.closed : link.url.startsWith('mailto:') ? LINK_TEXT.mail : LINK_TEXT.web);
+  const gone = $derived(link.address.startsWith('#'));
+  const title = $derived(link.url === null ? (gone ? LINK_TEXT.gone : LINK_TEXT.closed) : link.url.startsWith('mailto:') ? LINK_TEXT.mail : LINK_TEXT.web);
   const rows = $derived([
     ...(link.host === null ? [] : [{ name: LINK_TEXT.host, text: link.host, after: true }]),
     { name: LINK_TEXT.address, text: link.address, long: true },
@@ -45,7 +46,7 @@
     label={LINK_TEXT.label}
     {title}
     {rows}
-    note={link.url !== null ? undefined : link.odd ? LINK_TEXT.odd : LINK_TEXT.why}
+    note={link.url !== null ? undefined : gone ? LINK_TEXT.goneWhy : link.odd ? LINK_TEXT.odd : LINK_TEXT.why}
     accept={link.url === null ? null : LINK_TEXT.open}
     cancel={LINK_TEXT.cancel}
     onaccept={onopen}

@@ -48,6 +48,8 @@ export type Intent =
   | { kind: 'memo'; text: string; author: string; target: MemoTarget; done: (r: MemoAdd) => void }
   /** 단 메모를 고치거나(`text`) 지운다(`text`가 null). 나머지는 메모 달기와 같다. */
   | { kind: 'memoChange'; memo: Memo; text: string | null; done: (r: MemoChange) => void }
+  /** 링크와 책갈피(`/링크`, `/책갈피`). 나머지는 메모 달기와 같다. */
+  | { kind: 'anchor'; ask: AnchorAsk; done: (r: AnchorDone) => void }
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
    * 커서로 자리를 정한다(null이면 옮기지 않는다). `zone`은 그 자리의 종류를 미리 알 때만: 커서 네모가 없으면 핵심부가 종류도 답하지
@@ -97,6 +99,16 @@ export interface FormatOutcome<S extends FormatStep = FormatStep> {
   result: EditResult | null;
 }
 
+/** 링크를 걸거나(`address`가 null이면 뗀다) 책갈피를 달고 지운다. 링크는 고른 글, 없으면 커서가 든 링크, 그것도 없으면 커서가 닿은 낱말에 건다. */
+export type AnchorAsk = { act: 'link'; address: string | null } | { act: 'mark' | 'unmark'; name: string };
+/**
+ * 그 답. `linked`·`moved`·`unlinked`는 걸었다·주소를 바꿨다·뗐다, `marked`·`unmarked`는 달았다·지웠다. 나머지는 하지 못한 까닭이고, `failed`는 편집
+ * 세션이 까닭을 알린다.
+ */
+export type AnchorDone =
+  | 'linked' | 'moved' | 'unlinked' | 'marked' | 'unmarked'
+  | 'pick' | 'many' | 'half' | 'noLink' | 'address' | 'noMark' | 'spot' | 'taken' | 'fixed' | 'place' | 'locked' | 'grid' | 'failed';
+
 /** 줄에서 버리는 의도에 답한다. 기다리던 물음·묶음·모양 명령은 null이다. */
 function answer(i: Intent): void {
   if (i.kind === 'probe' || i.kind === 'remember') i.done(null);
@@ -104,7 +116,7 @@ function answer(i: Intent): void {
   else if (i.kind === 'format') i.done(null);
   else if (i.kind === 'pageBreak') i.done?.(false);
   else if (i.kind === 'zoneTool' || i.kind === 'note') i.done(false);
-  else if (i.kind === 'memo' || i.kind === 'memoChange') i.done('failed');
+  else if (i.kind === 'memo' || i.kind === 'memoChange' || i.kind === 'anchor') i.done('failed');
   else if (i.kind === 'goto' || i.kind === 'turn' || i.kind === 'leaveZone' || i.kind === 'tidy') i.done();
   else if (i.kind === 'enterZone') i.done('failed');
 }

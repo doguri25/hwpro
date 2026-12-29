@@ -23,7 +23,7 @@ use super::place::{may_be_on, page_range};
 use super::zone::{self, Zone};
 use super::zone_make::keeps_lines;
 use super::{ends, gap, zone_edit, DocEngine, EngineError};
-use crate::preserve::verify::{look_pages, looks_alike, PageLook};
+use crate::preserve::verify::{look_pages, looks_alike, on_the_same_lines, PageLook};
 use crate::preserve::{Highest, PreserveBase};
 use crate::protocol::{DocFormat, EditCmd, ErrorCode, NoMemo, TextPos};
 
@@ -66,7 +66,7 @@ pub(super) fn stamp(cmds: &[EditCmd], now_ms: u64) -> Option<EditCmd> {
 }
 
 /// 저장본에 적을 수 없는 글자인가.
-fn lost(c: char) -> bool {
+pub(super) fn lost(c: char) -> bool {
     matches!(c, '\u{FFFC}' | '\u{FFFE}' | '\u{FFFF}')
 }
 
@@ -109,7 +109,7 @@ pub(super) fn validate(core: &DocumentCore, start: &TextPos, end: &TextPos) -> R
     if end.offset as usize > len { Err(EngineError::bad_position()) } else { Ok(()) }
 }
 
-fn same_para(a: &TextPos, b: &TextPos) -> bool {
+pub(super) fn same_para(a: &TextPos, b: &TextPos) -> bool {
     TextPos { offset: b.offset, ..a.clone() } == *b
 }
 
@@ -135,15 +135,23 @@ fn taken(p: &Paragraph, start: u32, end: u32) -> bool {
 }
 
 /// 문단의 `[start, end)`가 어느 필드와 엇갈리는가(한쪽만 물린다). hwp의 끝 표지는 어느 필드의 것인지 적지 않고 가장 가까운 시작을 닫으므로,
-/// 엇갈린 메모는 다시 열 때 다른 필드와 짝이 바뀐다.
+/// 엇갈린 메모는 다시 열 때 다른 필드와 짝이 바뀐다. 다른 문단에서 끝나는 필드가 그 안에서 시작해도 그렇다.
 fn crossed(p: &Paragraph, start: u32, end: u32) -> bool {
+    crossed_by(p, start, end, |_| true)
+}
+
+/// `crossed`와 같되 `of`가 고른 컨트롤의 필드만 본다.
+pub(super) fn crossed_by(p: &Paragraph, start: u32, end: u32, of: impl Fn(usize) -> bool) -> bool {
     let (a, b) = (start as usize, end as usize);
-    p.field_ranges.iter().map(|r| (r.start_char_idx, r.end_char_idx)).any(|(x, y)| (x < a && a < y && y < b) || (a < x && x < b && b < y))
+    let half = |x: usize, y: usize| (x < a && a < y && y < b) || (a < x && x < b && b < y);
+    let open = |c: usize| matches!(p.controls[c], Control::Field(_)) && !p.field_ranges.iter().any(|r| r.control_idx == c);
+    p.field_ranges.iter().filter(|r| of(r.control_idx)).any(|r| half(r.start_char_idx, r.end_char_idx))
+        || edit::positions_of(p).into_iter().enumerate().any(|(c, x)| open(c) && of(c) && half(x, usize::MAX))
 }
 
 /// rhwp가 메모를 넣는 문단인가. rhwp의 `raw_slot_gaps`가 밖에서 부를 수 없어 옮겨 적었다: 글자 사이의 빈 데가 개체와 필드 끝의 자리(8칸씩)로만
 /// 차 있고, 그 수가 필드의 범위와 맞아야 끼울 자리를 안다. 표본에서 rhwp의 답과 견준다(`tests/memo_gate.rs`).
-fn takes(p: &Paragraph) -> bool {
+pub(super) fn takes(p: &Paragraph) -> bool {
     let odd = |c: &Control| {
         matches!(
             c,
@@ -205,21 +213,16 @@ fn put_layout(p: &mut Paragraph, was: &Paragraph) {
     p.cell_lines_edited = was.cell_lines_edited;
 }
 
-/// 옛 글 흐름의 `begin`과 `end`(칸)에 8칸짜리 표지를 하나씩 끼웠을 때, `x`에서 시작하던 줄이 시작하는 칸. 표지는 그 자리에서 시작하는 줄의
+/// 옛 글 흐름의 칸 `marks`에 8칸짜리 표지를 하나씩 끼웠을 때, `x`에서 시작하던 줄이 시작하는 칸. 표지는 그 자리에서 시작하는 줄의
 /// 앞 줄에 남고, 첫 줄의 맨 앞에 끼우면 첫 줄에 든다(`zone_make.rs`의 `push`와 같다).
-fn moved(was: &Paragraph, x: u32, begin: u32, end: u32) -> u32 {
+fn moved(was: &Paragraph, x: u32, marks: &[u32]) -> u32 {
     let real = was.line_seg_text_start_of(x);
-    let after = |at: u32| real > at || (real == at && real > 0);
-    x + 8 * (u32::from(after(begin)) + u32::from(after(end)))
+    x + 8 * marks.iter().filter(|&&at| real > at || (real == at && real > 0)).count() as u32
 }
 
-/// 메모를 넣은 문단 `p`의 줄 배치를 넣기 전(`was`)의 것으로 되살리고, 줄 시작만 끼운 만큼 민다.
-fn restore(p: &mut Paragraph, was: &Paragraph, start: u32, end: u32) {
-    // 문단 끝: 새 표지 둘(16칸)과 문단 끝 표시를 뺀 자리.
-    let tail = p.char_count.saturating_sub(17);
-    let slot = |i: u32| was.char_offsets.get(i as usize).copied().unwrap_or(tail);
-    let (begin, end) = (slot(start), slot(end));
-    let push = |x: &mut u32| *x = moved(was, *x, begin, end);
+/// 칸 `marks`에 표지를 끼운 문단 `p`의 줄 배치를 끼우기 전(`was`)의 것으로 되살리고, 줄 시작만 끼운 만큼 민다.
+pub(super) fn restore(p: &mut Paragraph, was: &Paragraph, marks: &[u32]) {
+    let push = |x: &mut u32| *x = moved(was, *x, marks);
     put_layout(p, was);
     p.line_segs.iter_mut().for_each(|l| push(&mut l.text_start));
     p.layout_space_metrics.iter_mut().for_each(|m| push(&mut m.0));
@@ -244,13 +247,13 @@ fn memo_style(core: &DocumentCore) -> (u8, u16, u32) {
 /// 새 메모의 번호: rhwp가 준 것과 받은 파일의 가장 큰 번호(`received`) + 1 가운데 큰 것. 받은 파일이 쓴 번호는 그 필드가 지워졌어도 쓰지
 /// 않는다(저장 병합이 새 메모로 보지 않는다). rhwp의 번호는 지금 문서의 가장 큰 번호 + 1이라 남은 것과도 겹치지 않는다. `u32`의 끝은 rhwp가 더
 /// 더할 수 없어 되풀이하는 값이므로 쓰지 않는다.
-fn fresh(given: u32, received: u32) -> Option<u32> {
+pub(super) fn fresh(given: u32, received: u32) -> Option<u32> {
     Some(given.max(received.checked_add(1)?)).filter(|n| *n < u32::MAX)
 }
 
 /// 메모(컨트롤 `at`)와 같은 자리에서 시작해 먼저 끝나는 필드가 있으면 메모의 시작을 그 앞으로 옮기고 새 순번을 준다. rhwp는 그 자리의 표지들
 /// 뒤에 끼워, 링크로 시작하는 글에 단 메모가 링크 안에서 시작해 밖에서 끝난다. hwp는 끝 표지를 안쪽부터 짝지으므로 그러면 짝이 바뀐다.
-fn wrap_shorter(p: &mut Paragraph, at: usize) -> Option<usize> {
+pub(super) fn wrap_shorter(p: &mut Paragraph, at: usize) -> Option<usize> {
     let memo = p.field_ranges.iter().find(|r| r.control_idx == at)?.clone();
     let shorter = |r: &&FieldRange| r.start_char_idx == memo.start_char_idx && r.start_char_idx < r.end_char_idx && r.end_char_idx < memo.end_char_idx;
     let Some(to) = p.field_ranges.iter().filter(shorter).map(|r| r.control_idx).filter(|&c| c < at).min() else { return Some(at) };
@@ -305,14 +308,19 @@ fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received:
         (q.style_id, q.para_shape_id) = (style.0, style.1);
         q.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: style.2 }];
     }
-    let memo = p.field_ranges.iter_mut().find(|r| r.control_idx == at)?;
-    memo.end_field_id = if hwpx { FIELD_ID } else { 0 };
-    // 메모를 품은 필드의 품은 수를 저장하고 다시 연 것과 같게 한다. rhwp는 메모를 끼우면서 그 수를 두고 본다.
-    let from = memo.start_char_idx;
+    closed(p, at, if hwpx { FIELD_ID } else { 0 })
+}
+
+/// 끼운 필드(컨트롤 `at`)의 끝 표지에 `fieldid`를 적고, 품은 수와 끝 표지의 차례를 저장하고 다시 연 것과 같게 한다. rhwp는 메모를 끼우면서 그
+/// 수를 두고 본다.
+pub(super) fn closed(p: &mut Paragraph, at: usize, field_id: u32) -> Option<()> {
+    let field = p.field_ranges.iter_mut().find(|r| r.control_idx == at)?;
+    field.end_field_id = field_id;
+    let from = field.start_char_idx;
     p.field_ranges.iter_mut().filter(|r| r.control_idx < at && from < r.end_char_idx).for_each(|r| r.inner_slot_count += 1);
     let spots = edit::positions_of(p);
-    let memo = p.field_ranges.iter_mut().find(|r| r.control_idx == at)?;
-    memo.inner_slot_count = spots[at + 1..].iter().take_while(|x| **x < memo.end_char_idx).count();
+    let field = p.field_ranges.iter_mut().find(|r| r.control_idx == at)?;
+    field.inner_slot_count = spots[at + 1..].iter().take_while(|x| **x < field.end_char_idx).count();
     ends::order(p);
     Some(())
 }
@@ -320,37 +328,53 @@ fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received:
 /// 명령을 실행한다. 다시 하기도 이것을 부른다. 실패하면 사본으로 되돌리고 그 오류로 답한다.
 pub(super) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
     let EditCmd::AddMemo { start, end, text, author, time } = cmd else { return Err(EngineError::bad_position()) };
-    let (s, p) = (start.section as usize, start.para as usize);
     let ((), undo) = with_snapshot_of(core, journal, &[start.section], |core, journal| {
-        edit::touch(core, journal, start.section)?;
-        // 컨트롤 순번이 밀리므로 그 문단이 품은 칸 목록 지도를 버린다. 통째로 열린 문단이라 저장은 이 지도를 읽지 않는다.
-        journal.forget_cell_lists(start.section, start.para);
-        let was = core.document().sections.get(s).and_then(|x| x.paragraphs.get(p..)).ok_or_else(EngineError::bad_position)?.to_vec();
-        let old = host(core, start).ok_or_else(EngineError::bad_position)?.clone();
         let (style, received, hwpx) = (memo_style(core), journal.highest, journal.hwpx);
-        let (a, b) = (start.offset as usize, end.offset as usize);
-        let put = if start.cell.is_empty() {
-            core.insert_memo_at(s, p, a, b, author, text)
-        } else {
-            core.insert_memo_by_path(s, p, &zone_edit::path_of(start), a, b, author, text)
-        };
-        let failed = |why: &str| EngineError::edit_failed(format!("메모 넣기: {why}"));
-        let put = put.map_err(|e| failed(e.code.as_str()))?;
-        let id = serde_json::from_str::<serde_json::Value>(&put).ok().and_then(|v| u32::try_from(v.get("id")?.as_u64()?).ok());
-        let live = host_mut(core, start)?;
-        id.and_then(|id| dress(live, id, time.unwrap_or(0), style, received, hwpx)).ok_or_else(|| failed("넣은 메모의 칸을 맞추지 못함"))?;
-        restore(live, &old, start.offset, end.offset);
-        let live = live.clone();
-        // 칸이면 rhwp가 같은 칸의 뒤 문단까지 옮긴다. 품은 문단을 떠 둔 것으로 놓고 고친 칸 문단만 옮겨 심는다. 본문의 뒤 문단은 떠 둔 줄 그대로다.
-        let paras = core.document_mut().sections.get_mut(s).and_then(|x| x.paragraphs.get_mut(p..)).ok_or_else(EngineError::bad_position)?;
-        if let ([host, ..], [was, ..], false) = (&mut *paras, &was[..], start.cell.is_empty()) {
-            *host = was.clone();
-        }
-        paras.iter_mut().zip(&was).skip(1).for_each(|(p, was)| put_layout(p, was));
-        *host_mut(core, start)? = live;
-        core.refresh_section_native(s).map_err(rhwp_err("메모 넣기: 다시 맞추기"))
+        hang(core, journal, start, end, [author, text], |p, id| dress(p, id, time.unwrap_or(0), style, received, hwpx))
     })?;
     Ok(Applied { forward: cmd.clone(), undo, caret: end.clone() })
+}
+
+/// 글 `[start, end)`에 메모(쓴 이, 글)를 끼우고, 그 필드(번호)를 `finish`가 매만진 뒤 줄을 되살린다. 링크도 이것으로 건다(`anchor.rs`): 표지를 놓을
+/// 자리를 고르고 자리들을 미는 일이 같다.
+pub(super) fn hang(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    start: &TextPos,
+    end: &TextPos,
+    [author, text]: [&str; 2],
+    finish: impl FnOnce(&mut Paragraph, u32) -> Option<()>,
+) -> Result<(), EngineError> {
+    let (s, p) = (start.section as usize, start.para as usize);
+    edit::touch(core, journal, start.section)?;
+    // 컨트롤 순번이 밀리므로 그 문단이 품은 칸 목록 지도를 버린다. 통째로 열린 문단이라 저장은 이 지도를 읽지 않는다.
+    journal.forget_cell_lists(start.section, start.para);
+    let was = core.document().sections.get(s).and_then(|x| x.paragraphs.get(p..)).ok_or_else(EngineError::bad_position)?.to_vec();
+    let old = host(core, start).ok_or_else(EngineError::bad_position)?.clone();
+    let (a, b) = (start.offset as usize, end.offset as usize);
+    let put = if start.cell.is_empty() {
+        core.insert_memo_at(s, p, a, b, author, text)
+    } else {
+        core.insert_memo_by_path(s, p, &zone_edit::path_of(start), a, b, author, text)
+    };
+    let failed = |why: &str| EngineError::edit_failed(format!("표지 끼우기: {why}"));
+    let put = put.map_err(|e| failed(e.code.as_str()))?;
+    let id = serde_json::from_str::<serde_json::Value>(&put).ok().and_then(|v| u32::try_from(v.get("id")?.as_u64()?).ok());
+    let live = host_mut(core, start)?;
+    id.and_then(|id| finish(live, id)).ok_or_else(|| failed("끼운 필드의 칸을 맞추지 못함"))?;
+    // 문단 끝: 새 표지 둘(16칸)과 문단 끝 표시를 뺀 자리.
+    let tail = live.char_count.saturating_sub(17);
+    let slot = |i: usize| old.char_offsets.get(i).copied().unwrap_or(tail);
+    restore(live, &old, &[slot(a), slot(b)]);
+    let live = live.clone();
+    // 칸이면 rhwp가 같은 칸의 뒤 문단까지 옮긴다. 품은 문단을 떠 둔 것으로 놓고 고친 칸 문단만 옮겨 심는다. 본문의 뒤 문단은 떠 둔 줄 그대로다.
+    let paras = core.document_mut().sections.get_mut(s).and_then(|x| x.paragraphs.get_mut(p..)).ok_or_else(EngineError::bad_position)?;
+    if let ([host, ..], [was, ..], false) = (&mut *paras, &was[..], start.cell.is_empty()) {
+        *host = was.clone();
+    }
+    paras.iter_mut().zip(&was).skip(1).for_each(|(p, was)| put_layout(p, was));
+    *host_mut(core, start)? = live;
+    core.refresh_section_native(s).map_err(rhwp_err("표지 끼우기: 다시 맞추기"))
 }
 
 // ---- 글자가 움직였는가 ----
@@ -366,6 +390,8 @@ pub(super) struct Near {
     pages: Vec<PageLook>,
     /// 줄이 저장본에 남지 않는 문단이라 다시 연 저장본도 견준다.
     trial: bool,
+    /// 가로 자리는 반올림만큼 봐준다.
+    ease: bool,
 }
 
 /// 문단 `(section, para)`를 달 때 견줄 쪽들. 그 문단의 쪽을 찾지 못하면 모든 쪽.
@@ -402,16 +428,19 @@ impl DocEngine {
     /// 메모를 달 수 있는지 보고, 달기 전의 글자 자리를 뜬다(`memo_moves`가 견준다).
     pub(super) fn before_memo(&mut self, base: &PreserveBase, start: &TextPos, end: &TextPos) -> Result<Near, EngineError> {
         match self.no_memo(Some(base), start, end) {
-            None => {
-                let pages = near(&self.core, start.section, start.para);
-                let trial = !host(&self.core, start).is_some_and(keeps_lines);
-                Ok(Near { count: self.core.page_count(), pages: look_pages(&mut self.core, &pages), trial })
-            }
+            None => Ok(self.look_near(start, false)),
             Some(NoMemo::Place) => Err(EngineError::zone_unsupported()),
             Some(NoMemo::Many) => Err(bad("메모는 한 문단 안의 글에 단다")),
             Some(NoMemo::Locked) => Err(self.memo_locked(start)),
             Some(NoMemo::Taken | NoMemo::Crossed | NoMemo::Format) => Err(EngineError::not_editable()),
         }
+    }
+
+    /// `at`의 문단에 표지를 끼우기 전의 글자 자리(`memo_moves`가 견준다). `ease`면 가로 자리의 반올림을 봐준다.
+    pub(super) fn look_near(&mut self, at: &TextPos, ease: bool) -> Near {
+        let pages = near(&self.core, at.section, at.para);
+        let trial = !host(&self.core, at).is_some_and(keeps_lines);
+        Near { count: self.core.page_count(), pages: look_pages(&mut self.core, &pages), trial, ease }
     }
 
     /// 방금 단 메모가 글자를 움직였거나, 저장본을 다시 열면 움직이는가. `was`는 달기 전의 모습이다. 같은 쪽들을 다시 본다. 이미 고친
@@ -421,7 +450,7 @@ impl DocEngine {
         let edited = self.revision > 0;
         let same = |core: &mut DocumentCore, ease: bool| {
             let now = look_pages(core, &pages);
-            core.page_count() == was.count && (now == was.pages || ease && looks_alike(&now, &was.pages))
+            core.page_count() == was.count && (now == was.pages || was.ease && on_the_same_lines(&now, &was.pages) || ease && looks_alike(&now, &was.pages))
         };
         !same(&mut self.core, false) || was.trial && self.saved_and_opened(|_, saved| same(saved, edited)) != Some(true)
     }
@@ -447,7 +476,7 @@ mod tests {
     fn marks_at_the_start_of_a_line_stay_on_the_line_before() {
         let was = Paragraph { text: "가나다라마바".into(), char_offsets: (0..6).collect(), ..Paragraph::default() };
         for (begin, end, want) in [(0, 1, [0, 18, 20]), (0, 2, [0, 18, 20]), (1, 3, [0, 10, 20]), (2, 4, [0, 10, 20]), (2, 5, [0, 10, 12]), (4, 6, [0, 2, 12]), (5, 6, [0, 2, 4])] {
-            assert_eq!([0, 2, 4].map(|x| moved(&was, x, begin, end)), want, "{begin}~{end}");
+            assert_eq!([0, 2, 4].map(|x| moved(&was, x, &[begin, end])), want, "{begin}~{end}");
         }
     }
 

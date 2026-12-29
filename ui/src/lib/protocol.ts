@@ -344,7 +344,18 @@ export type EditCmd =
   | { kind: 'AddMemo'; start: TextPos; end: TextPos; text: string; author?: string }
   /** 단 메모의 글을 바꾸거나(걸린 글은 그대로) 메모를 지운다. `at`과 `number`는 `Memo`의 `start`와 `number`다. */
   | { kind: 'SetMemo'; at: TextPos; number: number; text: string }
-  | { kind: 'DropMemo'; at: TextPos; number: number };
+  | { kind: 'DropMemo'; at: TextPos; number: number }
+  /**
+   * 한 문단 안 `[start, end)`의 글에 링크를 걸고 파란 글자와 밑줄로 꾸민다. 혼자 온다. `address`는 웹이나 메일 주소, 또는 문서에 있는 책갈피를
+   * 가리키는 `#이름`이다. 범위(커서도 된다)가 링크 하나의 안이면 그 주소만 바꾸고, 통째로 품으면 새 링크로 바꾼다. 없으면 닿은 링크를 뗀다.
+   */
+  | { kind: 'SetLink'; start: TextPos; end: TextPos; address?: string }
+  /** 글 자리에 책갈피를 단다. 혼자 온다. 이름은 앞뒤 빈칸을 떼고 1~100자이고 문서에 하나뿐이어야 한다. */
+  | { kind: 'AddBookmark'; at: TextPos; name: string }
+  /** 책갈피 하나를 지운다. `at`과 `name`은 `BookmarkItem`의 것이다. 글과, 그리로 가는 링크는 남는다. */
+  | { kind: 'DropBookmark'; at: TextPos; name: string };
+/** 책갈피 이름의 길이(글자). 핵심부 `BOOKMARK_NAME_MAX`와 같다. */
+export const BOOKMARK_NAME_MAX = 100;
 /** 머리말·꼬리말 만들기와 정리(N5 ④). 저마다 `docEdit`의 cmds에 혼자 온다(`InsertZoneField`는 글 명령과 섞어도 된다). */
 export type ZoneCmd =
   /** `page`쪽(0부터)이 든 구역에 빈 머리말(꼬리말)을 만든다. 답의 커서가 그 처음이고, 바로 이어 친 글은 되돌리기 한 번에 함께 사라진다.
@@ -597,6 +608,10 @@ export interface Memo { author: string; text: string; quote: string; start: Text
 export type MemoFixed = 'place' | 'locked' | 'rich' | 'reply';
 /** 문서 차례의 메모. 너무 많으면 앞의 것만 담고 `total`이 더 크다. */
 export interface DocMemos { docId: DocId; revision: number; total: number; memos: Memo[] }
+/** 책갈피 하나. 커서를 둘 수 없는 자리면 `at`이, 재지 못하면 `page`(0부터)가 null이다. `fixed`면 지울 수 없다. */
+export interface BookmarkItem { name: string; at: TextPos | null; page: number | null; fixed?: true }
+/** 문서 차례의 책갈피. 너무 많으면 앞의 것만 담고 `total`이 더 크다. */
+export interface DocBookmarks { docId: DocId; revision: number; total: number; bookmarks: BookmarkItem[] }
 /** 받은 문서에서 규칙으로 찾은 기한(`doc_dues`) 하나. `text`는 적힌 날짜 글 그대로, `label`은 둘레의 글(칸이면 이름표 칸의 글), `span`이면 기간. */
 export interface DocDue { start: TextPos; end: TextPos; text: string; label: string; span: boolean; sure: boolean }
 /** 문서 차례. `total`은 실제 수, `sureTotal`은 그 가운데 기한(`sure`)의 수, `outside`는 글상자·머리말·꼬리말·각주처럼 살피지 않은 글 문단 수. */
@@ -627,7 +642,9 @@ export interface DocBrief { docId: DocId; revision: number; from?: BriefQuote; t
 export interface SlotAt { start: TextPos; end: TextPos; moved: boolean; guide: string; filled: boolean; index: number; total: number; left: number; ready: number; skips: boolean; after?: number }
 /** 누른 자리의 링크. `url`은 브라우저(메일 프로그램)에 넘길 주소이고, 열지 않을 주소(파일·책갈피·다른 프로그램)면 null이다.
  *  `host`는 웹 주소를 열 때 실제로 가는 곳(호스트와 포트), `odd`는 웹·메일 주소이지만 가는 곳을 헷갈리게 적혀 열지 않는 것. */
-export interface LinkAt { address: string; url: string | null; host: string | null; odd: boolean }
+export interface LinkAt { address: string; url: string | null; host: string | null; odd: boolean;
+  /** 책갈피로 가는 링크(`#이름`)의 책갈피 자리. 문서에 없으면 없다. */
+  to?: TextPos }
 export type Motion = 'left' | 'right' | 'up' | 'down' | 'lineStart' | 'lineEnd' | 'docStart' | 'docEnd' | 'wordLeft' | 'wordRight';
 export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: number | null;
   /** `Caret.zone`·`Caret.after`와 같다. */
@@ -719,7 +736,9 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   /** 범위(커서면 그 앞뒤 글자)에 한컴에서 칠한 형광펜이 있다. 지키기만 하고 지우지 못한다. */
   penMark?: true;
   /** 스타일을 입힐 수 있는 문단이 범위에 하나도 없다: 글만 고칠 수 있는 표의 칸, 표 안의 표, 머리말·꼬리말·각주·글상자, `locked`. */
-  noStyle?: true }
+  noStyle?: true;
+  /** 범위(커서면 그 자리)에 닿은 링크가 하나뿐이면 그 주소(책갈피면 `#이름`). `SetLink`가 바꾸거나 떼는 것이다. */
+  link?: string }
 /** 물은 쪽이 든 구역의 쪽 번호(N2). `pos` 0이면 없다. `locked`: 바꿀 수 없다. */
 export interface PageNumberState { docId: DocId; revision: number; section: number; pos: number; style: number; dash: boolean; locked: boolean }
 /** 용지 여백(HWPUNIT). `gutter`는 제본 여백. */
@@ -818,6 +837,8 @@ export interface Backend {
   docCheck(docId: DocId): Promise<CheckResult>;
   /** 문서의 메모(읽기만). */
   docMemos(docId: DocId): Promise<DocMemos>;
+  /** 문서의 책갈피. */
+  docBookmarks(docId: DocId): Promise<DocBookmarks>;
   docDues(docId: DocId): Promise<DocDues>;
   /**
    * `from`(없으면 문서의 처음)에서 다음(1)·앞(-1) 채울 곳. `empty`면 빈 곳만 찾고(끝까지 없으면 처음부터 다시), 아니면 `from`이 채울 곳의
@@ -1178,7 +1199,7 @@ function isBlockKind(v: unknown): v is BlockKind {
 export function isFormatState(v: unknown): v is FormatState {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code', 'noNote', 'noEndnote', 'noMemo', 'shadeRun', 'penMark', 'noStyle'].filter((k) => k in v)]) &&
+    hasExactKeys(v, ['docId', 'revision', 'chars', 'charsFirst', 'paras', 'parasFirst', 'style', 'locked', 'pageBreak', ...['block', 'strike', 'code', 'noNote', 'noEndnote', 'noMemo', 'shadeRun', 'penMark', 'noStyle', 'link'].filter((k) => k in v)]) &&
     (!('block' in v) || isBlockKind(v.block)) &&
     (!('strike' in v) || isBool(v.strike)) &&
     (!('code' in v) || isBool(v.code)) &&
@@ -1188,6 +1209,7 @@ export function isFormatState(v: unknown): v is FormatState {
     (!('shadeRun' in v) || (Array.isArray(v.shadeRun) && v.shadeRun.length === 2 && v.shadeRun.every(isUint))) &&
     (!('penMark' in v) || v.penMark === true) &&
     (!('noStyle' in v) || v.noStyle === true) &&
+    (!('link' in v) || isStr(v.link)) &&
     isStr(v.docId) &&
     isUint(v.revision) &&
     isMixOf(v.chars, CHAR_CHECKS, true) &&
@@ -1307,6 +1329,11 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'at', 'number', 'text']) && isTextPos(v.at) && isUint(v.number) && isStr(v.text);
     case 'DropMemo':
       return hasExactKeys(v, ['kind', 'at', 'number']) && isTextPos(v.at) && isUint(v.number);
+    case 'SetLink':
+      return hasExactKeys(v, ['kind', 'start', 'end', ...given(v, ['address'])]) && isTextPos(v.start) && isTextPos(v.end) && (v.address === undefined || isStr(v.address));
+    case 'AddBookmark':
+    case 'DropBookmark':
+      return hasExactKeys(v, ['kind', 'at', 'name']) && isTextPos(v.at) && isStr(v.name);
     case 'SetPageNumber':
       return (
         hasExactKeys(v, ['kind', 'section', 'pos', 'style', 'dash']) &&
@@ -1622,6 +1649,29 @@ export function isDocMemos(v: unknown): v is DocMemos {
   );
 }
 
+function isBookmarkItem(v: unknown): v is BookmarkItem {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['name', 'at', 'page', ...('fixed' in v ? ['fixed'] : [])]) &&
+    isStr(v.name) &&
+    (v.at === null || isTextPos(v.at)) &&
+    (v.page === null || isUint(v.page)) &&
+    (!('fixed' in v) || v.fixed === true)
+  );
+}
+
+export function isDocBookmarks(v: unknown): v is DocBookmarks {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'total', 'bookmarks']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isUint(v.total) &&
+    Array.isArray(v.bookmarks) &&
+    v.bookmarks.every(isBookmarkItem)
+  );
+}
+
 function isDocDue(v: unknown): v is DocDue {
   return (
     isRec(v) && hasExactKeys(v, ['start', 'end', 'text', 'label', 'span', 'sure']) && isTextPos(v.start) && isTextPos(v.end) && isStr(v.text) && isStr(v.label) && isBool(v.span) && isBool(v.sure)
@@ -1763,7 +1813,8 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
 export function isLinkAt(v: unknown): v is LinkAt {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['address', 'url', 'host', 'odd']) &&
+    hasExactKeys(v, ['address', 'url', 'host', 'odd', ...('to' in v ? ['to'] : [])]) &&
+    (!('to' in v) || isTextPos(v.to)) &&
     isStr(v.address) &&
     (v.url === null || isStr(v.url)) &&
     (v.host === null || (isStr(v.host) && v.url !== null)) &&

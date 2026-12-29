@@ -1150,7 +1150,26 @@ pub enum EditCmd {
     /// 메모 하나를 지운다. 걸린 글은 남는다. 가리키는 법은 `SetMemo`와 같고 혼자 온다. 지울 수 없는 메모는 `Memo.no_drop`이 먼저 말한다.
     #[serde(rename_all = "camelCase")]
     DropMemo { at: TextPos, number: u32 },
+    /// 한 문단 안 `[start, end)`의 글에 링크를 걸고 링크답게 꾸민다(파란 글자와 밑줄). 자리는 `AddMemo`와 같고 혼자 온다. `address`는 웹이나 메일
+    /// 주소(`link::openable`이 여는 것), 또는 문서에 있는 책갈피를 가리키는 `#이름`이다. 범위(커서도 된다)가 링크 하나의 안이면 그 링크의 주소를
+    /// 바꾸고, 링크를 통째로 품으면 새 링크로 바꾸며, 반만 걸치면 받지 않는다. `address`가 없으면 범위에 닿은 링크를 떼고 글은 남긴다.
+    #[serde(rename_all = "camelCase")]
+    SetLink {
+        start: TextPos,
+        end: TextPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<String>,
+    },
+    /// 글 자리에 책갈피를 단다. 자리는 `AddMemo`와 같고 혼자 온다. 이름은 앞뒤 빈칸을 떼고 1~`BOOKMARK_NAME_MAX`자이며 문서에 하나뿐이어야 한다.
+    #[serde(rename_all = "camelCase")]
+    AddBookmark { at: TextPos, name: String },
+    /// 책갈피 하나를 지운다. `at`과 `name`은 `doc_bookmarks`가 준 것이다. 혼자 온다. 글과, 그 책갈피로 가는 링크는 남는다.
+    #[serde(rename_all = "camelCase")]
+    DropBookmark { at: TextPos, name: String },
 }
+
+/// 책갈피 이름의 길이(글자).
+pub const BOOKMARK_NAME_MAX: usize = 100;
 
 /// 고른 글에 메모를 달 수 없는 까닭(`FormatState.no_memo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1515,6 +1534,9 @@ pub struct FormatState {
     /// 각주·글상자, 그리고 `locked`일 때. 거짓이면 json에 키가 없다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_style: bool,
+    /// 범위(커서면 그 자리)에 닿은 링크가 하나뿐이면 그 주소(책갈피면 `#이름`). `SetLink`가 바꾸거나 떼는 것이다. 없으면 json에 키가 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// `doc_page_number`의 결과: 물은 쪽이 든 구역의 쪽 번호(N2).
@@ -2204,6 +2226,28 @@ pub struct DocMemos {
     pub memos: Vec<Memo>,
 }
 
+/// 책갈피 하나. 커서를 둘 수 없는 자리(칸에 달린 미주 따위)면 `at`이 없고, 재지 못하면 `page`(0부터)가 없다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkItem {
+    pub name: String,
+    pub at: Option<TextPos>,
+    pub page: Option<u32>,
+    /// `DropBookmark`가 받지 않는가(잠긴 문단, 머리말이나 글상자의 것). 거짓이면 json에 키가 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
+}
+
+/// `doc_bookmarks`의 결과. 문서 차례. 너무 많으면 앞의 것만 주고 `total`은 실제 수.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocBookmarks {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub total: u32,
+    pub bookmarks: Vec<BookmarkItem>,
+}
+
 /// `doc_dues`(`/공문`)의 기한 하나. `text`는 적힌 날짜 글 그대로, `label`은 둘레의 글(칸이면 이름표 칸의 글), `span`이면 기간.
 /// 문서 글이므로 로그에 남기지 않는다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2269,6 +2313,9 @@ pub struct LinkAt {
     pub host: Option<String>,
     /// 웹·메일 주소이지만 잘못 적혔거나 가는 곳을 헷갈리게 하는 글자가 있어 열지 않는다.
     pub odd: bool,
+    /// 책갈피로 가는 링크(`#이름`)면 그 책갈피의 자리. 문서에 없으면 json에 키가 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<TextPos>,
 }
 
 /// 커서 사각형. 쪽 px@96dpi.

@@ -1,4 +1,4 @@
-//! 메모를 문단에서 표지째 뺀다. 걸린 글은 남는다.
+//! 메모와 링크, 책갈피를 문단에서 표지째 뺀다. 걸린 글은 남는다.
 //!
 //! rhwp도 글과 함께 메모를 지우지만 두 가지가 어긋난다(0.9.2). 한 자리에 표지가 여럿이면 어느 것이 빠졌는지 가리지 않아 글자 모양의 구간이
 //! 옆 표지로 밀리고, "새 번호로 시작"이나 자동 번호가 있는 문단에서는 표지의 자리를 모른다고 보고 글자의 칸을 새로 세다가 뒤의 각주와 표를 앞으로
@@ -19,16 +19,34 @@ const MARK: u32 = 8;
 /// 컨트롤 `c`인 메모를 뺀다. 표지의 자리를 모르면(여러 문단에 걸친 메모 따위) `None`이고 문단은 그대로다. 줄은 시작하는 칸만 당긴다: 메모는
 /// 너비가 없어 줄이 바뀔 까닭이 없다.
 pub(super) fn memo(p: &mut Paragraph, c: usize) -> Option<()> {
-    let at = p.field_ranges.iter().position(|r| r.control_idx == c)?;
-    let [begin, end] = gap::raw_of(p, &p.field_ranges[at])?;
-    if !matches!(&p.controls[c], Control::Field(f) if is_memo(f)) || begin + MARK > end {
+    if matches!(&p.controls[c], Control::Field(f) if is_memo(f)) { field(p, c) } else { None }
+}
+
+/// 컨트롤 `c`인 필드의 시작과 끝 표지를 뺀다. 나머지는 [`memo`]와 같다.
+pub(super) fn field(p: &mut Paragraph, c: usize) -> Option<()> {
+    let [begin, end] = p.field_ranges.iter().find(|r| r.control_idx == c).and_then(|r| gap::raw_of(p, r))?;
+    if begin + MARK > end {
         return None;
     }
-    let pull = |x: u32| match x {
-        x if x >= end + MARK => x - 2 * MARK,
-        x if x > end => end - MARK,
-        x if x >= begin + MARK => x - MARK,
-        x => x.min(begin),
+    pulled(p, c, &[begin, end]);
+    Some(())
+}
+
+/// 표지 하나뿐인 컨트롤 `c`(책갈피)를 뺀다. 나머지는 [`memo`]와 같다.
+pub(super) fn single(p: &mut Paragraph, c: usize) -> Option<()> {
+    let at = gap::raw_at(p, c)?;
+    pulled(p, c, &[at]);
+    // 끝 표시뿐인 문단의 글 레코드는 한컴이 깨진 파일로 본다(rhwp `forget_para_text_if_emptied`).
+    p.has_para_text &= !p.text.is_empty() || !p.controls.is_empty() || !p.title_marks.is_empty();
+    Some(())
+}
+
+/// 컨트롤 `c`와 칸 `marks`에 놓인 그 표지들을 뺀다.
+fn pulled(p: &mut Paragraph, c: usize, marks: &[u32]) {
+    let pull = |x: u32| {
+        // 표지 안의 칸은 표지의 처음으로 본다.
+        let x = marks.iter().copied().find(|&m| m < x && x < m + MARK).unwrap_or(x);
+        x - MARK * marks.iter().filter(|&&m| m + MARK <= x).count() as u32
     };
     // 줄의 칸은 구역 첫 문단에서 다른 자로 잰다.
     let starts: Vec<u32> = p.line_segs.iter().map(|l| p.line_seg_text_start_of(l.text_start)).map(|x| x - pull(x)).collect();
@@ -52,14 +70,13 @@ pub(super) fn memo(p: &mut Paragraph, c: usize) -> Option<()> {
     p.range_tags.iter_mut().for_each(|t| (t.start, t.end) = (pull(t.start), pull(t.end)));
     p.markpen_marks.iter_mut().for_each(|m| m.utf16_pos = m.utf16_pos.map(pull));
 
-    p.field_ranges.remove(at);
+    p.field_ranges.retain(|r| r.control_idx != c);
     p.controls.remove(c);
     if c < p.ctrl_data_records.len() {
         p.ctrl_data_records.remove(c);
     }
     p.field_ranges.iter_mut().filter(|r| r.control_idx > c).for_each(|r| r.control_idx -= 1);
-    p.char_count -= 2 * MARK;
-    Some(())
+    p.char_count -= MARK * marks.len() as u32;
 }
 
 /// 글자 `[a, b)`를 지우면 걸린 글이 모두 없어지는 메모들.
