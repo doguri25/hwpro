@@ -800,12 +800,21 @@ pub enum EditCmd {
         dy: i32,
         placement: Option<Placement>,
     },
-    /// `SetPicture`와 `DeletePicture`의 `target`은 본문에 붙은 글상자여도 된다(`natural`은 그림만).
+    /// `SetPicture`와 `DeletePicture`의 `target`은 글상자여도 된다(`natural`은 그림만).
     #[serde(rename_all = "camelCase")]
     DeletePicture { target: PicRef },
-    /// 본문의 `at` 글 자리에 빈 글상자를 넣는다. 크기는 HU. 커서는 그 안에 선다. `cmds`에 혼자 온다.
+    /// 본문이나 표 칸의 `at` 글 자리에 빈 글상자를 넣는다. 크기는 HU이고 칸보다 넓으면 칸에 맞춘다. 커서는 그 안에 선다. `cmds`에 혼자 온다.
     #[serde(rename_all = "camelCase")]
     InsertBox { at: TextPos, width: u32, height: u32, placement: Placement },
+    /// 글상자의 선과 배경을 바꾼다. 없는 것은 그대로 둔다. `cmds`에 혼자 온다.
+    #[serde(rename_all = "camelCase")]
+    SetBox {
+        target: PicRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge: Option<BoxEdge>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<BoxFill>,
+    },
     /// `start..end`(`DeleteRange`와 같은 범위 규칙)의 글에 글자 모양을 입힌다(M3d).
     #[serde(rename_all = "camelCase")]
     FormatChars { start: TextPos, end: TextPos, props: CharProps },
@@ -1654,8 +1663,37 @@ pub struct PicItem {
     /// 그림이 아니라 글상자다. 테두리를 눌러야 골라지고, 안을 누르면 글을 고친다.
     #[serde(rename = "box", default, skip_serializing_if = "std::ops::Not::not")]
     pub boxed: bool,
+    /// 글상자의 선과 배경.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<BoxLook>,
     /// 이 그림 위에 그려진 글상자들의 네모 `[x, y, width, height]`. 그 안을 누르면 그림이 아니라 글상자의 글을 누른 것이다.
     pub over: Vec<[f32; 4]>,
+}
+
+/// 글상자에 줄 선. `line`이 없으면 선을 없앤다. 정하지 않은 값은 지금 선의 것이고, 선이 없던 글상자면 실선 0.12mm 검정이다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxEdge {
+    pub line: Option<BorderLine>,
+}
+
+/// 글상자에 줄 배경. `color`(`#rrggbb`)가 없으면 배경을 없앤다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxFill {
+    pub color: Option<String>,
+}
+
+/// 글상자의 지금 선과 배경.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxLook {
+    /// 선이 없으면 None. 화면이 고를 수 없는 종류의 선이면 `style`이 없고, 굵기는 가장 가까운 것이다.
+    pub line: Option<BorderLine>,
+    /// 한 가지 색으로 칠한 배경(`#rrggbb`).
+    pub fill: Option<String>,
+    /// 그러데이션이나 그림, 무늬로 칠했다.
+    pub fancy: bool,
 }
 
 /// 한 쪽의 그림 목록.

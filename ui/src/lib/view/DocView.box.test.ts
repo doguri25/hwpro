@@ -6,7 +6,7 @@ import type { DocTab } from '../docs/docs.svelte';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { BOX_TEXT } from '../edit/zoneText';
 import { FormatSession } from '../format/formatSession.svelte';
-import { BOX_MAKE_TEXT } from '../picture/pictureText';
+import { BOX_LOOK_TEXT, BOX_MAKE_TEXT } from '../picture/pictureText';
 import type { CharProps, EditCmd, TableCellBox } from '../protocol';
 import { sendTable, type TableHost } from '../table/tableRoutes';
 import { TableSession } from '../table/tableSession.svelte';
@@ -609,7 +609,7 @@ test('/글상자는 커서 자리에 글상자를 넣고 그 안에 커서를 �
   await h.settle(150);
   expect([sent(h).length, document.querySelector<HTMLElement>(FRAME_EL)?.dataset.box]).toEqual([2, 'chosen']);
   const tools = [...document.querySelectorAll<HTMLButtonElement>(`[aria-label="${BOX_MAKE_TEXT.toolLabel}"] button`)].map((b) => b.dataset.id);
-  expect(tools).toEqual(['inline', 'wrap', 'front', 'remove']);
+  expect(tools).toEqual(['inline', 'wrap', 'front', 'line', 'fill', 'remove']);
   await h.key('Escape');
   await h.key('z', { ctrlKey: true });
   await h.key('z', { ctrlKey: true });
@@ -647,14 +647,59 @@ test('테두리를 누르면 골라지고, 끌면 옮겨지고, Delete는 상자
   expect(h.fake.textOf(h.id)).toEqual(['가나다', '라마바']);
 });
 
-test('표 칸과 머리말에는 넣지 않고 까닭을 말한다. 잠긴 상자는 글만 고친다', async () => {
+test('표 칸 안에도 넣고 쓴다. 테는 그 상자를 두르고, Esc는 그 칸으로 나온다', async () => {
   const h = await setup(async (f) => f.addTableSample('t.hwp').docId);
   await h.settle(150);
   const cell = (await h.fake.tables(h.id, [0])).pages[0].tables[0].cells[0];
   await h.editor.caretAt(cell.start);
-  expect(await h.view.textBox()).toBe(false);
-  expect([h.notes, sent(h)]).toEqual([[BOX_MAKE_TEXT.inCell], []]);
-  clean();
+  expect(await h.view.textBox()).toBe(true);
+  await h.settle(150);
+  expect(sent(h)).toEqual([expect.objectContaining({ kind: 'InsertBox', at: cell.start })]);
+  await h.typed('칸 안내');
+  await h.settle(150);
+  expect([h.text(), h.editor.zoneKind, h.editor.boxAt?.cell]).toEqual([['칸 안내'], 'textBox', cell.start.cell]);
+  expect(document.querySelector<HTMLElement>(FRAME_EL)?.dataset.box).toBe('writing');
+  await h.key('Escape');
+  await h.settle(150);
+  expect([h.editor.zoneKind, h.editor.caret?.pos.cell]).toEqual([null, cell.start.cell]);
+});
+
+test('선과 배경을 도구와 막대로 바꾼다. 글을 쓰는 중에도 되고, 고른 글상자가 없으면 까닭을 말한다', async () => {
+  const h = await setup();
+  await h.settle(150);
+  expect(await h.view.textBox('배경 노랑')).toBe(false);
+  expect(h.notes.splice(0)).toEqual([BOX_LOOK_TEXT.pick]);
+  // 글을 쓰는 중: 커서는 상자 안에 그대로다.
+  await h.press(...BOX);
+  await h.settle(150);
+  expect(await h.view.textBox('배경 노랑')).toBe(true);
+  await h.settle(150);
+  expect(sent(h).at(-1)).toMatchObject({ kind: 'SetBox', fill: { color: '#fff2cc' } });
+  expect([h.editor.zoneKind, document.querySelector<HTMLElement>(FRAME_EL)?.dataset.box]).toEqual(['textBox', 'writing']);
+  // 이미 그런 모양이면 그렇다고 말한다. 못 읽는 글은 보내지 않는다.
+  expect([await h.view.textBox('배경 노랑'), await h.view.textBox('선 물결')]).toEqual([true, false]);
+  expect(h.notes.splice(0)).toEqual([BOX_LOOK_TEXT.unchanged, BOX_LOOK_TEXT.lineArg]);
+  // 고른 뒤에는 도구의 둘째 줄에 지금 모양이 눌려 보인다.
+  await h.view.textBox();
+  await h.settle(150);
+  const button = (id: string) => document.querySelector<HTMLButtonElement>(`[aria-label="${BOX_MAKE_TEXT.toolLabel}"] button[data-id="${id}"]`);
+  button('fill')!.click();
+  flushSync();
+  expect(button('fill:#fff2cc')?.getAttribute('aria-pressed')).toBe('true');
+  button('line')!.click();
+  flushSync();
+  expect(button('line:solid')?.getAttribute('aria-pressed')).toBe('true');
+  button('line:none')!.click();
+  await h.settle(150);
+  expect(sent(h).at(-1)).toMatchObject({ kind: 'SetBox', edge: { line: null } });
+  expect([button('line:none')?.getAttribute('aria-pressed'), button('line:solid')?.getAttribute('aria-pressed')]).toEqual(['true', 'false']);
+  await h.key('z', { ctrlKey: true });
+  await h.key('z', { ctrlKey: true });
+  const [box] = (await h.fake.docPictures(h.id, [0])).pages[0].pictures;
+  expect(box.look).toEqual({ line: { style: 'solid', width: 1, color: '#000000' }, fill: '#ffffff', fancy: false });
+});
+
+test('잠긴 상자는 글만 고친다', async () => {
   const k = await setup(async (f) => {
     const id = f.addEditable('a.hwp', ['가나다', '라마바']).docId;
     f.setBox(id, { mark: { para: 1, offset: 2 }, paras: ['둘째'], frame: FRAME, locked: true });
@@ -662,5 +707,7 @@ test('표 칸과 머리말에는 넣지 않고 까닭을 말한다. 잠긴 상�
   });
   await k.settle(150);
   await k.press(FRAME.x + 60, FRAME.y - 2);
-  expect([document.querySelector<HTMLElement>(FRAME_EL)?.dataset.locked, k.notes]).toEqual(['true', [BOX_MAKE_TEXT.locked]]);
+  expect([document.querySelector<HTMLElement>(FRAME_EL)?.dataset.locked, k.notes.splice(0)]).toEqual(['true', [BOX_MAKE_TEXT.locked]]);
+  expect(await k.view.textBox('선 점선')).toBe(false);
+  expect([k.notes, sent(k)]).toEqual([[BOX_LOOK_TEXT.locked], []]);
 });

@@ -9,7 +9,7 @@
   import PictureOverlay from './PictureOverlay.svelte';
   import { samePicRef, type PictureSession } from './pictureSession.svelte';
   import { BOX_MAKE_TEXT, HANDLE_IDS, LOCKED_ANNOUNCE, SELECTED_ANNOUNCE, TOOL_LABEL, handleLabel } from './pictureText';
-  import { pictureAction, pictureTools } from './pictureTools';
+  import { pictureAction, pictureTools, type BoxRow } from './pictureTools';
 
   let {
     places,
@@ -18,6 +18,7 @@
     view,
     onexit,
     onlocked,
+    onopenbar,
   }: {
     places: PagePlace[];
     session: PictureSession;
@@ -28,6 +29,8 @@
     onexit: () => void;
     /** 잠긴 그림이나 글상자를 새로 골랐을 때 한 번. */
     onlocked?: (why: string) => void;
+    /** 값을 적어야 하는 일(선의 굵기 따위): 입력 막대에 이 글을 채운다. */
+    onopenbar?: (text: string) => void;
   } = $props();
 
   const labels = {
@@ -42,7 +45,9 @@
   const item = $derived(session.selected);
   const anchor = $derived(item ? picBox(places, item) : null);
   const showTool = $derived(!!item && !item.locked && !session.drag && anchor !== null);
-  const items = $derived(item ? pictureTools(item) : []);
+  /** 도구의 둘째 줄(글상자의 선·배경). 다른 것을 고르면 첫 줄로. */
+  let open = $state<BoxRow>('main');
+  const tools = $derived(item ? pictureTools(item, open) : { items: [], sub: [] });
 
   // 새 그림을 골랐을 때 한 번 알린다(같은 그림의 목록이 다시 와도 다시 읽지 않는다).
   let announced: PicRef | null = null;
@@ -54,6 +59,7 @@
     }
     if (announced && samePicRef(announced, it.at)) return;
     announced = it.at;
+    open = 'main';
     if (it.locked) {
       live = it.box ? BOX_MAKE_TEXT.locked : LOCKED_ANNOUNCE;
       onlocked?.(live);
@@ -71,6 +77,9 @@
     const a = pictureAction(id);
     if ('placement' in a) void session.setPlacement(editor, a.placement);
     else if ('natural' in a) void session.natural(editor);
+    else if ('look' in a) void session.setLook(editor, a.look);
+    else if ('open' in a) open = open === a.open ? 'main' : a.open;
+    else if ('bar' in a) onopenbar?.(a.bar);
     else {
       void session.remove(editor);
       onexit();
@@ -80,6 +89,6 @@
 
 <PictureOverlay {places} {session} {editor} {labels} />
 {#if showTool && anchor}
-  <ContextTool bind:this={tool} {anchor} {view} label={item?.box ? BOX_MAKE_TEXT.toolLabel : TOOL_LABEL} {items} {onpick} {onexit} />
+  <ContextTool bind:this={tool} {anchor} {view} label={item?.box ? BOX_MAKE_TEXT.toolLabel : TOOL_LABEL} items={tools.items} sub={tools.sub} {onpick} {onexit} />
 {/if}
 <p class="sr-only" aria-live="polite" data-testid="picture-live">{live}</p>

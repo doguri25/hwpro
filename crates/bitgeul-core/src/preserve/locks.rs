@@ -101,8 +101,8 @@ pub enum CtrlShape {
     HeadFoot { header: bool },
     Footnote,
     Endnote,
-    /// 최상위 문단에 바로 붙은 그리기 개체(그림도). `boxes[글상자][글상자 문단]`이고 글상자는 rhwp의 순번 차례다(묶음이면 자식의
-    /// 깊이 우선). 글상자가 없으면 비어 있다(나무의 그리기 마디와 수를 맞추는 데 쓴다).
+    /// 최상위 문단이나 표 칸의 문단에 붙은 그리기 개체(그림도). `boxes[글상자][글상자 문단]`이고 글상자는 rhwp의 순번 차례다(묶음이면
+    /// 자식의 깊이 우선). 글상자가 없으면 비어 있다(나무의 그리기 마디와 수를 맞추는 데 쓴다).
     Drawing { boxes: Vec<Vec<ParaShape>> },
     Other,
 }
@@ -121,20 +121,20 @@ impl ModelShape {
     }
 }
 
-/// 문단 하나의 모양. `top`(최상위 문단)이 아니면 그리기 개체는 `Other`다: 표 칸과 글상자 안의 글상자는 열지 않는다.
-fn para_shape(p: &Paragraph, top: bool) -> ParaShape {
-    let list = |paras: &[Paragraph]| paras.iter().map(|q| para_shape(q, false)).collect();
+/// 문단 하나의 모양. `open`이 아니면(글상자 안) 그리기 개체는 `Other`다: 글상자 안의 글상자는 열지 않는다.
+fn para_shape(p: &Paragraph, open: bool) -> ParaShape {
+    let list = |paras: &[Paragraph], open| paras.iter().map(|q| para_shape(q, open)).collect();
     ParaShape {
         controls: p
             .controls
             .iter()
             .map(|c| match c {
-                Control::Table(t) => CtrlShape::Table { cells: t.cells.iter().map(|cell| list(&cell.paragraphs)).collect() },
-                Control::Shape(s) if top => {
+                Control::Table(t) => CtrlShape::Table { cells: t.cells.iter().map(|cell| list(&cell.paragraphs, open)).collect() },
+                Control::Shape(s) if open => {
                     let boxes = (0..s.textbox_shape_count()).filter_map(|i| s.textbox_shape_at(i)?.drawing()?.text_box.as_ref());
-                    CtrlShape::Drawing { boxes: boxes.map(|b| list(&b.paragraphs)).collect() }
+                    CtrlShape::Drawing { boxes: boxes.map(|b| list(&b.paragraphs, false)).collect() }
                 }
-                Control::Picture(_) if top => CtrlShape::Drawing { boxes: Vec::new() },
+                Control::Picture(_) if open => CtrlShape::Drawing { boxes: Vec::new() },
                 Control::Header(_) => CtrlShape::HeadFoot { header: true },
                 Control::Footer(_) => CtrlShape::HeadFoot { header: false },
                 Control::Footnote(_) => CtrlShape::Footnote,

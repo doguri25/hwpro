@@ -28,8 +28,8 @@ use super::hold;
 use super::journal::{EditJournal, NoteKind};
 use super::picture_store::PictureStore;
 use super::place::{self, page_range};
-use super::{note_make, DocEngine};
-use crate::protocol::{CellStep, EditCmd, ErrorCode, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
+use super::{boxes, note_make, DocEngine};
+use crate::protocol::{BoxEdge, BoxFill, CellStep, EditCmd, ErrorCode, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
 use crate::redraw;
 
 /// 그려 보기·자리 찾기에서 앵커 쪽부터 더 볼 쪽 수.
@@ -41,13 +41,16 @@ fn rhwp_err(what: &'static str) -> impl Fn(rhwp::HwpError) -> EngineError {
 
 /// 그림 명령인가.
 pub(crate) fn is_picture_cmd(cmd: &EditCmd) -> bool {
-    matches!(cmd, EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. })
+    matches!(
+        cmd,
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. }
+    )
 }
 
 /// 명령이 가리키는 그림(바꾸기·지우기).
 pub(crate) fn target_of(cmd: &EditCmd) -> Option<&PicRef> {
     match cmd {
-        EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => Some(target),
+        EditCmd::SetPicture { target, .. } | EditCmd::SetBox { target, .. } | EditCmd::DeletePicture { target } => Some(target),
         _ => None,
     }
 }
@@ -70,6 +73,9 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         EditCmd::SetPicture { width, height, natural, .. } => {
             size_ok(*width, *height) && !(*natural && width.is_some())
         }
+        EditCmd::SetBox { edge, fill, .. } if !boxes::precheck(edge.as_ref(), fill.as_ref()) => {
+            return Err(EngineError::new(ErrorCode::BadArgs, "글상자의 선 굵기나 색"));
+        }
         _ => true,
     };
     if ok {
@@ -83,7 +89,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
 pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
     matches!(
         cmd,
-        EditCmd::SetPicture { width: None, height: None, natural: false, dx: 0, dy: 0, placement: None, .. }
+        EditCmd::SetPicture { width: None, height: None, natural: false, dx: 0, dy: 0, placement: None, .. } | EditCmd::SetBox { edge: None, fill: None, .. }
     )
 }
 
@@ -106,7 +112,7 @@ pub(crate) fn resolve<'a>(core: &'a DocumentCore, r: &PicRef) -> Result<&'a Pict
     }
 }
 
-/// 자리와 크기를 바꾸고 지울 수 있는 개체: 그림과, 본문에 붙은 글상자.
+/// 자리와 크기를 바꾸고 지울 수 있는 개체: 본문이나 표 칸의 그림과 글상자.
 pub(crate) enum Object<'a> {
     Picture(&'a Picture),
     Box(&'a ShapeObject),
@@ -126,12 +132,12 @@ fn is_box(s: &ShapeObject) -> bool {
     !matches!(s, ShapeObject::Group(_)) && s.drawing().is_some_and(|d| d.text_box.is_some())
 }
 
-/// `r`이 가리키는 그림이나 글상자. 없거나 다른 것이면 `BAD_POSITION`. 칸 안의 글상자는 다루지 않는다.
+/// `r`이 가리키는 그림이나 글상자. 없거나 다른 것이면 `BAD_POSITION`.
 pub(crate) fn object<'a>(core: &'a DocumentCore, r: &PicRef) -> Result<Object<'a>, EngineError> {
     let p = host_para(core, r.section, r.para, &r.cell).ok_or_else(EngineError::bad_position)?;
     match p.controls.get(r.control as usize) {
         Some(Control::Picture(pic)) => Ok(Object::Picture(pic)),
-        Some(Control::Shape(s)) if r.cell.is_empty() && is_box(s) => Ok(Object::Box(s)),
+        Some(Control::Shape(s)) if is_box(s) => Ok(Object::Box(s)),
         _ => Err(EngineError::bad_position()),
     }
 }
@@ -217,32 +223,10 @@ pub(crate) fn find_rect(core: &mut DocumentCore, r: &PicRef) -> Option<(u32, [f6
 /// 쪽 `page`의 개체 목록에서 `r` 그림의 네모.
 fn rect_on_page(core: &DocumentCore, page: u32, r: &PicRef) -> Option<[f64; 4]> {
     let v: Value = serde_json::from_str(&core.get_page_control_layout_native(page).ok()?).ok()?;
-    let num = |c: &Value, k: &str| c.get(k).and_then(Value::as_u64);
-    v.get("controls")?.as_array()?.iter().find_map(|c| {
-        if !matches!(c.get("type")?.as_str()?, "image" | "shape") || c.get("headerFooter").is_some() {
-            return None;
-        }
-        if num(c, "secIdx")? != u64::from(r.section) || num(c, "controlIdx")? != u64::from(r.control) {
-            return None;
-        }
-        let same = match c.get("cellPath").and_then(Value::as_array) {
-            None => r.cell.is_empty() && num(c, "paraIdx")? == u64::from(r.para),
-            Some(path) => {
-                num(c, "parentParaIdx")? == u64::from(r.para)
-                    && path.len() == r.cell.len()
-                    && path.iter().zip(&r.cell).all(|(e, s)| {
-                        num(e, "controlIndex") == Some(u64::from(s.control))
-                            && num(e, "cellIndex") == Some(u64::from(s.cell))
-                            && num(e, "cellParaIndex") == Some(u64::from(s.para))
-                    })
-            }
-        };
-        if !same {
-            return None;
-        }
-        let f = |k: &str| c.get(k).and_then(Value::as_f64);
-        Some([f("x")?, f("y")?, f("w")?, f("h")?])
-    })
+    let controls = v.get("controls")?.as_array()?;
+    let at = super::pictures::refs(core, controls).iter().position(|at| at.as_ref() == Some(r))?;
+    let f = |k: &str| controls[at].get(k).and_then(Value::as_f64);
+    Some([f("x")?, f("y")?, f("w")?, f("h")?])
 }
 
 /// 조각이 되살리지 않는 줄 배치: 앞 문단들의 줄과 뒤 문단들의 표지.
@@ -418,6 +402,16 @@ fn text_height(info: &DocInfo, t: &Table, cell: usize) -> Option<i64> {
     (sure || fits()).then_some(need)
 }
 
+/// 칸의 개체가 칸의 글 자리 위에서부터 차지하는 높이. rhwp는 칸을 그림에 맞출 때 바깥 여백을 세지 않는다.
+fn held(c: &CommonObjAttr) -> i64 {
+    i64::from((c.vertical_offset as i32).max(0)) + i64::from(c.height)
+}
+
+/// 글상자의 [`held`]. 바깥 여백까지다.
+fn held_box(c: &CommonObjAttr) -> i64 {
+    held(c) + i64::from(c.margin.top.max(0)) + i64::from(c.margin.bottom.max(0))
+}
+
 /// 칸의 위아래 안 여백.
 fn pads(c: &Cell) -> i64 {
     i64::from(c.padding.top.max(0)) + i64::from(c.padding.bottom.max(0))
@@ -432,16 +426,25 @@ impl CellSize {
         let Control::Table(t) = p.controls.get(at.2)? else { return None };
         let c = t.cells.get(at.3)?;
         let fitted = |i: u32| match c.paragraphs.get(step.para as usize).and_then(|p| p.controls.get(i as usize)) {
-            Some(Control::Picture(pic)) => {
-                let high = i64::from((pic.common.vertical_offset as i32).max(0)) + i64::from(pic.common.height) + pads(c);
-                i64::from(c.height) == high
-            }
+            Some(Control::Picture(pic)) => i64::from(c.height) == held(&pic.common) + pads(c),
+            Some(Control::Shape(s)) => i64::from(c.height) == held_box(s.common()) + pads(c),
             _ => false,
         };
         let (table, raw) = ((t.common.width, t.common.height), t.raw_ctrl_data.clone());
         let line = p.line_segs.first().cloned();
         let rows = Rows { need: text_height(&core.document().doc_info, t, at.3), ..Rows::of(t, at.3)? };
         Some(CellSize { at, cell: c.height, fitted: pic.is_some_and(fitted), table, raw, rows, line })
+    }
+
+    /// 칸의 높이를 높이가 `high`인 개체에 맞춰 적고 표의 크기를 다시 더한다.
+    fn hold(&self, core: &mut DocumentCore, high: i64) {
+        let (s, i, c, k) = self.at;
+        let paras = core.document_mut().sections.get_mut(s).map(|s| &mut s.paragraphs);
+        let Some(Control::Table(t)) = paras.and_then(|p| p.get_mut(i)).and_then(|p| p.controls.get_mut(c)) else { return };
+        if let Some(cell) = t.cells.get_mut(k) {
+            cell.height = u32::try_from(high + pads(cell)).unwrap_or(cell.height);
+        }
+        t.update_ctrl_dimensions();
     }
 
     /// `inline`은 그 그림이 이제 글자처럼 놓였는가.
@@ -470,7 +473,13 @@ fn settle_cell(core: &mut DocumentCore, r: &PicRef, size: Option<CellSize>, was_
     if r.cell.is_empty() {
         return Ok(());
     }
-    let inline = object(core, r)?.common().treat_as_char;
+    let it = object(core, r)?;
+    let inline = it.common().treat_as_char;
+    // rhwp는 칸의 그림만 그 높이에 맞춰 칸을 적는다. 글상자도 같게 한다.
+    let boxed = matches!(it, Object::Box(_)).then(|| held_box(it.common()));
+    if let (Some(s), Some(high)) = (&size, boxed) {
+        s.hold(core, high);
+    }
     size.into_iter().for_each(|s| s.put(core, inline));
     if !inline && !was_inline {
         return Ok(());
@@ -482,10 +491,14 @@ fn settle_cell(core: &mut DocumentCore, r: &PicRef, size: Option<CellSize>, was_
 fn set_props(core: &mut DocumentCore, r: &PicRef, props: &Value) -> Result<(), EngineError> {
     let json = props.to_string();
     if matches!(object(core, r)?, Object::Box(_)) {
-        return core
-            .set_shape_properties_native(r.section as usize, r.para as usize, r.control as usize, &json)
-            .map(drop)
-            .map_err(rhwp_err("글상자 속성"));
+        let (s, p, c) = (r.section as usize, r.para as usize, r.control as usize);
+        return if r.cell.is_empty() {
+            core.set_shape_properties_native(s, p, c, &json)
+        } else {
+            core.set_cell_shape_properties_by_path_native(s, p, &cell_path_json(r), c, &json)
+        }
+        .map(drop)
+        .map_err(rhwp_err("글상자 속성"));
     }
     if r.cell.is_empty() {
         core.set_picture_properties_native(r.section as usize, r.para as usize, r.control as usize, &json)
@@ -511,10 +524,14 @@ fn delete(core: &mut DocumentCore, r: &PicRef) -> Result<(), EngineError> {
 
 fn delete_native(core: &mut DocumentCore, r: &PicRef) -> Result<(), EngineError> {
     if matches!(object(core, r)?, Object::Box(_)) {
-        return core
-            .delete_shape_control_native(r.section as usize, r.para as usize, r.control as usize)
-            .map(drop)
-            .map_err(rhwp_err("글상자 지우기"));
+        let (s, p, c) = (r.section as usize, r.para as usize, r.control as usize);
+        return if r.cell.is_empty() {
+            core.delete_shape_control_native(s, p, c)
+        } else {
+            core.delete_cell_shape_control_by_path_native(s, p, &cell_path_json(r), c)
+        }
+        .map(drop)
+        .map_err(rhwp_err("글상자 지우기"));
     }
     if r.cell.is_empty() {
         core.delete_picture_control_native(r.section as usize, r.para as usize, r.control as usize)
@@ -680,8 +697,7 @@ pub(crate) fn exec_cmd(
                 }
             }
         }
-        // 칸 안의 글상자는 아직 만들지 않는다.
-        EditCmd::InsertBox { at, .. } if !at.cell.is_empty() => Err(EngineError::bad_position()),
+        EditCmd::InsertBox { at, .. } if !boxes::takes(core, at) => Err(EngineError::bad_position()),
         EditCmd::InsertBox { at, width, height, placement } => {
             let (frag, marks) = capture(core, at.section, at.para)?;
             if let Err(e) = touch(core, journal, at.section, at.para) {
@@ -689,25 +705,30 @@ pub(crate) fn exec_cmd(
                 return Err(e);
             }
             // 먼저 글자처럼 놓은 뒤 그 자리에서 배치를 바꾼다(그림과 같다).
-            let made = core
-                .create_shape_control_native(
+            let size = CellSize::of(core, at.section, at.para, &at.cell, None);
+            let put = if at.cell.is_empty() {
+                core.create_shape_control_native(
                     at.section as usize, at.para as usize, at.offset as usize, *width, *height, 0, 0, true, "Square", "textbox", false, false, &[],
                 )
                 .map_err(rhwp_err("글상자 넣기"))
                 .and_then(|json| control_idx(&json).ok_or_else(|| EngineError::edit_failed("글상자 넣기: 컨트롤 번호 없음")))
                 .map(|control| PicRef { section: at.section, para: at.para, cell: Vec::new(), control })
-                .and_then(|target| {
-                    if *placement != Placement::Inline {
-                        let mut props = Map::new();
-                        placement_props(core, &target, Some(Placement::Inline), *placement, &mut props);
-                        set_props(core, &target, &Value::Object(props))?;
-                    }
-                    Ok(target)
-                });
+            } else {
+                boxes::put_in_cell(core, at, *width, *height)
+            };
+            let made = put.and_then(|target| {
+                if *placement != Placement::Inline {
+                    let mut props = Map::new();
+                    placement_props(core, &target, Some(Placement::Inline), *placement, &mut props);
+                    set_props(core, &target, &Value::Object(props))?;
+                }
+                settle_cell(core, &target, size, true)?;
+                Ok(target)
+            });
             match made {
                 Ok(target) => {
-                    let inside = CellStep { control: target.control, cell: 0, para: 0 };
-                    let caret = TextPos { section: at.section, para: at.para, offset: 0, cell: vec![inside] };
+                    let mut caret = TextPos { offset: 0, ..at.clone() };
+                    caret.cell.push(CellStep { control: target.control, cell: 0, para: 0 });
                     let undo = Undo::PicRestore { section: at.section, frag, marks, inserted: Some(target) };
                     Ok(Applied { forward: cmd.clone(), undo, caret })
                 }
@@ -735,6 +756,7 @@ pub(crate) fn exec_cmd(
             Ok(Applied { forward: cmd.clone(), undo: Undo::PicRestore { section: target.section, frag, marks, inserted: None }, caret })
         }
         EditCmd::SetPicture { target, .. } => exec_set(core, journal, cmd, target),
+        EditCmd::SetBox { target, edge, fill } => exec_look(core, journal, target, edge.as_ref(), fill.as_ref()),
         _ => Err(EngineError::bad_position()),
     }
 }
@@ -848,6 +870,30 @@ fn exec_set(
         return Err(e);
     }
     Ok(Applied { forward, undo, caret })
+}
+
+/// `SetBox`: 지금과 다른 것만 속성 JSON 한 번으로 입힌다. 줄은 다시 재지 않는다.
+fn exec_look(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    target: &PicRef,
+    edge: Option<&BoxEdge>,
+    fill: Option<&BoxFill>,
+) -> Result<Applied, EngineError> {
+    let Object::Box(shape) = object(core, target)? else { return Err(EngineError::bad_position()) };
+    let props = boxes::props(shape, edge, fill);
+    let caret = anchor_of(core, target);
+    if props.is_empty() {
+        let forward = boxes::forward(target, None, None);
+        return Ok(Applied { forward, undo: Undo::Delete { from: caret.clone(), to: caret.clone() }, caret });
+    }
+    let (frag, marks) = capture(core, target.section, target.para)?;
+    let undo = Undo::PicRestore { section: target.section, frag, marks, inserted: None };
+    if let Err(e) = touch(core, journal, target.section, target.para).and_then(|()| set_props(core, target, &Value::Object(props))).and_then(|()| boxes::settle(core, target)) {
+        edit::discard_undo(core, &undo);
+        return Err(e);
+    }
+    Ok(Applied { forward: boxes::forward(target, edge, fill), undo, caret })
 }
 
 /// 그림 역연산 실행(`edit::exec_undo`가 넘긴다). 그 뒤 커서를 돌려준다.

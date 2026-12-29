@@ -164,7 +164,7 @@ fn the_note_number_is_not_text() {
     }
 }
 
-/// 캡션, 세로쓰기 글상자, 칸 안 글상자도 찾되 잠긴 곳이다. 네모는 모른다(물음은 실패하지 않는다). 나머지는 한 번에 바뀐다. 미주는 바꿀 수 있다.
+/// 캡션과 세로쓰기 글상자도 찾되 잠긴 곳이다. 네모는 모른다(물음은 실패하지 않는다). 나머지는 한 번에 바뀐다. 표 칸 안의 글상자와 미주는 바꿀 수 있다.
 #[test]
 fn places_we_cannot_edit_are_locked() {
     for hwpx in FORMATS {
@@ -177,7 +177,7 @@ fn places_we_cannot_edit_are_locked() {
             (Some(TextBox), false, 0),
             (Some(Caption), true, 0),
             (Some(TextBox), false, 3),
-            (Some(TextBox), true, 5),
+            (Some(TextBox), false, 5),
         ];
         assert_eq!(got, want, "hwpx={hwpx}");
         assert_eq!(r.matches[3].start.cell, [CellStep { cell: CAPTION_STEP, ..r.matches[0].start.cell[0] }], "hwpx={hwpx}");
@@ -185,9 +185,9 @@ fn places_we_cannot_edit_are_locked() {
         let v = find(&mut e, "세로");
         assert_eq!((v.matches[0].zone, v.matches[0].locked), (Some(TextBox), true), "hwpx={hwpx}");
         let rects = e.find_rects(&ranges(&r.matches)).expect("네모").rects;
-        assert_eq!(rects.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 1, 0, 1, 0], "hwpx={hwpx}");
+        assert_eq!(rects.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 1, 0, 1, 1], "hwpx={hwpx}");
         e.apply(&all(&r, "네모"), 0).expect("모두 바꾸기");
-        assert_eq!((find(&mut e, "네모").total, find(&mut e, "상자").total), (4, 2), "hwpx={hwpx}");
+        assert_eq!((find(&mut e, "네모").total, find(&mut e, "상자").total), (5, 1), "hwpx={hwpx}");
 
         let mut e = open(&caption_table_fixture(hwpx));
         let r = find(&mut e, "제목");

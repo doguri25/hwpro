@@ -849,5 +849,48 @@
     "width": 17008,
     "height": 7087,
     "placement": "inline"
+  },
+  {
+    "kind": "SetBox",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "edge": {
+      "line": {
+        "style": "dash",
+        "width": 6,
+        "color": null
+      }
+    },
+    "fill": {
+      "color": "#fff2cc"
+    }
+  },
+  {
+    "kind": "SetBox",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "edge": {
+      "line": null
+    }
+  },
+  {
+    "kind": "SetBox",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "fill": {
+      "color": null
+    }
   }
 ]

@@ -184,11 +184,14 @@ pub(crate) fn walk_mut<'a>(mut paras: &'a mut Vec<Paragraph>, mut at: u32, cell:
     Some((paras, at))
 }
 
-/// 컨트롤의 문단 목록 `paras`에서, 그 컨트롤의 걸음부터 적은 칸 길 `cell`을 따라간 칸의 문단들.
+/// 컨트롤의 문단 목록 `paras`에서, 그 컨트롤의 걸음부터 적은 칸 길 `cell`을 따라간 칸이나 글상자의 문단들.
 fn inside<'a>(mut paras: &'a [Paragraph], cell: &[CellStep]) -> Option<&'a [Paragraph]> {
     for (up, step) in cell.iter().zip(cell.iter().skip(1)) {
-        let Control::Table(t) = paras.get(up.para as usize)?.controls.get(step.control as usize)? else { return None };
-        paras = &t.cells.get(step.cell as usize)?.paragraphs;
+        paras = match paras.get(up.para as usize)?.controls.get(step.control as usize)? {
+            Control::Table(t) => &t.cells.get(step.cell as usize)?.paragraphs,
+            Control::Shape(s) => &s.textbox_shape_at(step.cell as usize)?.drawing()?.text_box.as_ref()?.paragraphs,
+            _ => return None,
+        };
     }
     Some(paras)
 }

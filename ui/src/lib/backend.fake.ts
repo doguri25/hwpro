@@ -136,6 +136,7 @@ import type {
   CellAlign,
   CellRange,
   CellSel,
+  BoxLook,
   CellStep,
   ControlShift,
   TableCellBox,
@@ -213,12 +214,14 @@ export interface FakeMargin {
   fixed?: boolean;
   /** 표나 그림이 들었다: 홀짝으로 나눌 수 없다. */
   objects?: boolean;
-  /** 각주(`setNotes`)와 글상자(`setBox`)만: 그것이 달린 자리(글상자는 늘 본문). */
+  /** 각주(`setNotes`)와 글상자(`setBox`)만: 그것이 달린 자리. */
   mark?: FakeMark;
   /** 글상자만: 쪽 안의 왼쪽 위(px)와 보이는 줄 수. 넘친 줄에는 커서 네모가 없다. */
   frame?: { x: number; y: number; lines: number; cols?: number };
   /** 글상자만: 놓은 법(없으면 글 위에). */
   placement?: Placement;
+  /** 글상자만: 선과 배경(없으면 가는 검은 실선과 흰 바탕). */
+  look?: BoxLook;
   /** 각주 대신 미주다(글만 고친다). `shut`은 누르면 답하는 까닭이고, 칸('place')과 문서 배치('layout')면 들어가지 못한다. */
   end?: boolean;
   shut?: EndnoteShut;
@@ -231,10 +234,11 @@ export interface FakeMark {
   cell?: CellStep[];
 }
 const markPos = ({ para, offset, cell }: FakeMark): TextPos => ({ section: 0, para, offset, cell: cell ?? [] });
+const boxRef = (at: FakeMark): PicRef => ({ section: 0, para: at.para, cell: at.cell ?? [], control: BOX_CONTROL });
 const samePath = (a: CellStep[], b: CellStep[]): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /** 가짜 문서의 글상자 하나(`setBox`). */
-export type FakeBox = Required<Pick<FakeMargin, 'paras' | 'mark' | 'frame'>> & Pick<FakeMargin, 'locked' | 'placement'>;
+export type FakeBox = Required<Pick<FakeMargin, 'paras' | 'mark' | 'frame'>> & Pick<FakeMargin, 'locked' | 'placement' | 'look'>;
 
 /** 가짜 문서의 각주 하나(`setNotes`). 첫 문단의 글은 핵심부처럼 번호 자리표와 빈칸 두 글자로 시작한다. */
 export type FakeNote = Required<Pick<FakeMargin, 'paras' | 'mark'>> & Pick<FakeMargin, 'locked' | 'end' | 'shut'>;
@@ -264,8 +268,10 @@ type Slot = MarginSlot | NoteSlot | CellSlot | 'box';
 const MARGIN_TABLE = { control: 0, x: 300, width: 100 } as const;
 const cellOf = (s: Slot): number | null => (/Cell\d+$/.test(s) ? Number(s.split('Cell')[1]) : null);
 const NOTE_CONTROL = 100;
-/** 글상자는 그것이 달린 본문 문단의 컨트롤이다. */
+/** 글상자는 그것이 달린 문단(본문이나 칸)의 컨트롤이다. */
 const BOX_CONTROL = 80;
+/** 새 글상자의 선과 배경. */
+const BOX_LOOK: BoxLook = { line: { style: 'solid', width: 1, color: '#000000' }, fill: '#ffffff', fancy: false };
 /** 글상자의 너비(글자 수). */
 const BOX_COLS = 20;
 /** 각주 첫 문단에서 커서가 설 수 있는 가장 앞 글자(번호 자리표와 빈칸 뒤). */
@@ -1328,8 +1334,11 @@ export class FakeBackend implements AppBackend {
     const note: NoteSlot = `note${last.control - NOTE_CONTROL}`;
     const mark = last.cell === 0 ? m.margins?.[note]?.mark : undefined;
     if (mark && mark.para === p.para && samePath(mark.cell ?? [], hosts)) return note;
+    if (last.cell === 0 && last.control === BOX_CONTROL) {
+      const at = m.margins?.box?.mark;
+      return at?.para === p.para && samePath(at.cell ?? [], hosts) ? 'box' : null;
+    }
     if (p.cell[0].cell !== 0) return null;
-    if (p.cell.length === 1 && p.cell[0].control === BOX_CONTROL) return m.margins?.box?.mark?.para === p.para ? 'box' : null;
     if (p.cell.length > 1) {
       const kind = (['header', 'footer'] as const).find((w) => MARGIN_CONTROL[w] === p.cell[0].control);
       const slot: CellSlot = `${kind ?? 'header'}Cell${p.cell[1].cell}`;
@@ -1569,7 +1578,7 @@ export class FakeBackend implements AppBackend {
   }
 
   /** 글상자를 넣고 바꾸고 지운다. 가짜 문서에는 하나만 있다. */
-  private changeBox(e: Entry, m: EditModel, c: Extract<EditCmd, { kind: 'InsertBox' | 'SetPicture' | 'DeletePicture' }>): EditResult {
+  private changeBox(e: Entry, m: EditModel, c: Extract<EditCmd, { kind: 'InsertBox' | 'SetPicture' | 'DeletePicture' | 'SetBox' }>): EditResult {
     const had = m.margins?.box;
     const cells = (w: number, h: number) => ({ cols: Math.max(1, Math.round(w / HU_PER_PX / FAKE_MODEL.charWidth)), lines: Math.max(1, Math.round(h / HU_PER_PX / FAKE_MODEL.lineHeight)) });
     const para = c.kind === 'InsertBox' ? c.at.para : c.target.para;
@@ -1578,17 +1587,25 @@ export class FakeBackend implements AppBackend {
     let caret: TextPos;
     if (c.kind === 'InsertBox') {
       this.checkSize(c.width, c.height);
-      if (c.at.cell.length > 0) throw fail('BAD_POSITION');
-      this.checkPos(c.at, m.paragraphs);
+      if (c.at.cell.length > 0 && !this.cellAt(m.tables, c.at.para, c.at.cell)) throw fail('BAD_POSITION');
+      if (c.at.cell.length === 0) this.checkPos(c.at, m.paragraphs);
       if (had) throw fail('EDIT_FAILED');
-      const at = this.rectOf(c.at, m)!;
-      const mark = { para: c.at.para, offset: c.at.offset };
+      const at = c.at.cell.length > 0 ? this.cellCaretRect(m, c.at)! : this.rectOf(c.at, m)!;
+      const mark: FakeMark = { para: c.at.para, offset: c.at.offset, ...(c.at.cell.length > 0 ? { cell: c.at.cell } : {}) };
       box = { mark, paras: [''], frame: { x: at.x, y: at.y, ...cells(c.width, c.height) }, placement: c.placement };
       caret = outerPos('box', at0(0, 0), mark);
     } else {
       if (!had) throw fail('BAD_POSITION');
       caret = markPos(had.mark!);
-      if (c.kind === 'SetPicture') {
+      if (c.kind === 'SetBox') {
+        const now = had.look ?? BOX_LOOK;
+        const was = now.line ?? { style: 'solid' as const, width: 1, color: '#000000' };
+        const line = c.edge === undefined ? now.line : c.edge.line && { style: c.edge.line.style ?? was.style, width: c.edge.line.width ?? was.width, color: c.edge.line.color ?? was.color };
+        const look = { line, ...(c.fill === undefined ? { fill: now.fill, fancy: now.fancy } : { fill: c.fill.color, fancy: false }) };
+        // 이미 그런 모양이면 고친 것이 없다(수정 번호가 그대로다).
+        if (JSON.stringify(look) === JSON.stringify(now)) return this.result(e, m, caret, boxRef(had.mark!), 0);
+        box = { ...had, look };
+      } else if (c.kind === 'SetPicture') {
         if (c.natural) throw fail('BAD_POSITION');
         this.checkSize(c.width, c.height);
         const f = had.frame!;
@@ -1610,7 +1627,7 @@ export class FakeBackend implements AppBackend {
     m.margins = after;
     this.markPending(m);
     this.noteSource(m, 'typed');
-    return this.bump(e, m, caret, box ? { section: 0, para, cell: [], control: BOX_CONTROL } : null);
+    return this.bump(e, m, caret, box ? boxRef(box.mark!) : null);
   }
 
   /** 고른 글에 메모를 달 수 없는 까닭(핵심부 `no_memo`). */
@@ -3004,6 +3021,7 @@ export class FakeBackend implements AppBackend {
       case 'SetMemo':
       case 'DropMemo':
       case 'InsertBox':
+      case 'SetBox':
         // `editNow`가 먼저 가른다.
         throw fail('BAD_ARGS');
       default:
@@ -3201,6 +3219,7 @@ export class FakeBackend implements AppBackend {
       case 'InsertBox':
         return { ...c.at, cell: [] };
       case 'SetPicture':
+      case 'SetBox':
       case 'DeletePicture':
         return at0(c.target.para, 0);
       case 'FormatChars':
@@ -3353,10 +3372,10 @@ export class FakeBackend implements AppBackend {
     // 그림 명령끼리 여러 개 오는 것은 핵심부는 막지만 이 가짜는 지금까지 받아 왔고 시험이 기대고 있어 그대로 둔다.
     const isPic = (c: EditCmd) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'DeletePicture';
     if (cmds.length > 1 && cmds.some(isPic) && cmds.some((c) => c.kind.startsWith('Table'))) throw fail('BAD_POSITION');
-    const boxed = cmds.find((c) => c.kind === 'InsertBox' || ((c.kind === 'SetPicture' || c.kind === 'DeletePicture') && c.target.control === BOX_CONTROL));
+    const boxed = cmds.find((c) => c.kind === 'InsertBox' || c.kind === 'SetBox' || ((c.kind === 'SetPicture' || c.kind === 'DeletePicture') && c.target.control === BOX_CONTROL));
     if (boxed) {
       if (cmds.length > 1) throw fail('BAD_POSITION');
-      return this.changeBox(e, m, boxed as Extract<EditCmd, { kind: 'InsertBox' | 'SetPicture' | 'DeletePicture' }>);
+      return this.changeBox(e, m, boxed as Extract<EditCmd, { kind: 'InsertBox' | 'SetPicture' | 'DeletePicture' | 'SetBox' }>);
     }
     const arrange = cmds.find((c) => c.kind === 'MakeZone' || c.kind === 'DropZone' || c.kind === 'SplitOddEven' || c.kind === 'HideOnFirst');
     if (arrange) {
@@ -3615,7 +3634,7 @@ export class FakeBackend implements AppBackend {
       // 본문에서 각주나 글상자까지 고르면 그것이 달린 자리에서 멈춘다.
       if (which === null && (isNote(to) || to === 'box')) focus = markPos(m.margins![to]!.mark!);
       else if (which !== to) throw fail('BAD_POSITION');
-      if (which === null && isNote(to) && focus.cell.length > 0) {
+      if (which === null && (isNote(to) || to === 'box') && focus.cell.length > 0) {
         if (!samePath(anchor.cell, focus.cell)) throw fail('BAD_POSITION');
         return { anchor, focus, rects: [] };
       }
@@ -4202,8 +4221,8 @@ export class FakeBackend implements AppBackend {
         const [x, y, width, height] = boxesOver(m, page)[0];
         const placement = box.placement ?? 'front';
         items.push({
-          at: { section: 0, para: box.mark!.para, cell: [], control: BOX_CONTROL }, anchor: markPos(box.mark!), page, x, y, width, height, placement,
-          z: 3, natural: null, locked: m.viewOnly !== undefined || (box.locked ?? false), over: [], box: true,
+          at: boxRef(box.mark!), anchor: markPos(box.mark!), page, x, y, width, height, placement,
+          z: 3, natural: null, locked: m.viewOnly !== undefined || (box.locked ?? false), over: [], box: true, look: box.look ?? BOX_LOOK,
         });
       }
       return {

@@ -2315,7 +2315,7 @@ pub fn slot_fixture(hwpx: bool, kind: SlotKind) -> Vec<u8> {
     }
 }
 
-/// 글 자리 `at`(본문, 칸, 본문에 붙은 글상자)에 안내문이 `guide`인 누름틀을 만들고 `value`를 넣는다. 값이 안내문과 같으면 파일에서 다시 열 때
+/// 글 자리 `at`(본문, 칸, 글상자)에 안내문이 `guide`인 누름틀을 만들고 `value`를 넣는다. 값이 안내문과 같으면 파일에서 다시 열 때
 /// 빈 틀이 된다.
 pub fn put_slot(doc: &mut DocumentCore, at: &crate::protocol::TextPos, guide: &str, value: &str) {
     let (p, o) = (at.para as usize, at.offset as usize);
@@ -2750,7 +2750,7 @@ fn margin_objects(boxed: bool) -> Vec<u8> {
     })
 }
 
-// ---- 본문에 붙은 글상자의 글 ----
+// ---- 본문과 표 칸에 붙은 글상자의 글 ----
 
 /// `box_fixture`에서 글이 든 자리.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2829,25 +2829,32 @@ fn put_box(doc: &mut DocumentCore, para: usize, (x, y): (u32, u32), (w, h): (u32
 /// 다시 쓰게 한다: hwp는 그 SHAPE_COMPONENT 끝에 rhwp가 버리는 네 바이트를, hwpx는 rhwp가 모르는 속성을 붙인다. 그 문단은
 /// 통째로 열리지 않고 글상자의 문단만 열린다.
 pub fn box_fixture(hwpx: bool, differ: bool) -> Vec<u8> {
+    boxes_with(hwpx, differ.then_some(true))
+}
+
+/// `box_fixture`와 같고, 표 칸 안 글상자(`BoxSpot::InCell`)의 도형을 rhwp가 다르게 다시 쓰게 한다. 그 표의 문단은 안쪽만 열린다.
+pub fn cell_box_fixture(hwpx: bool) -> Vec<u8> {
+    boxes_with(hwpx, Some(false))
+}
+
+/// `odd`가 참이면 첫 도형을, 거짓이면 마지막 도형(표 칸의 것)을 rhwp가 다르게 다시 쓰게 한다.
+fn boxes_with(hwpx: bool, odd: Option<bool>) -> Vec<u8> {
     let doc = build_boxes();
     if hwpx {
         let o = doc.export_hwpx_native().expect("hwpx 내보내기");
-        if !differ {
-            return o;
-        }
+        let Some(first) = odd else { return o };
         return rewrite_hwpx_section0(&o, |x, pfx| {
             let open = format!("<{pfx}:rect ");
-            let at = x.find(&open).expect("사각형 요소") + open.len();
+            let at = if first { x.find(&open) } else { x.rfind(&open) }.expect("사각형 요소") + open.len();
             x.insert_str(at, "keepMe=\"7\" ");
         });
     }
     let o = doc.export_hwp_native().expect("hwp 내보내기");
-    if !differ {
-        return o;
-    }
+    let Some(first) = odd else { return o };
     rewrite_hwp_section0(o, |sec| {
         use crate::preserve::records::{parse_recs, TAG_SHAPE_COMPONENT};
-        let r = parse_recs(&sec).expect("레코드").into_iter().find(|r| r.tag == TAG_SHAPE_COMPONENT).expect("도형 레코드");
+        let mut shapes: Vec<_> = parse_recs(&sec).expect("레코드").into_iter().filter(|r| r.tag == TAG_SHAPE_COMPONENT).collect();
+        let r = shapes.swap_remove(if first { 0 } else { shapes.len() - 1 });
         let size = (r.end - r.body + 4) as u32;
         assert!(size < 0xfff && r.body == r.start + 4, "짧은 레코드 머리");
         let head = u32::from(r.tag) | (u32::from(r.level) << 10) | (size << 20);

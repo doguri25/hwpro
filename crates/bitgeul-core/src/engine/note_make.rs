@@ -664,7 +664,7 @@ fn blank(core: &DocumentCore, kind: NoteKind, s: usize, host: &Paragraph, offset
 }
 
 /// 새 각주(미주)가 문단 `p`의 `pos`에 설 (컨트롤 순번, 글 흐름의 칸). `after`가 없으면 그 자리에 놓인 첫 개체 앞이다(친 글이 들어가는 곳과 같다).
-fn slot_for(p: &Paragraph, pos: &TextPos, after: Option<u32>) -> Result<(usize, u32), EngineError> {
+pub(super) fn slot_for(p: &Paragraph, pos: &TextPos, after: Option<u32>) -> Result<(usize, u32), EngineError> {
     let (at, offset) = (positions_of(p), pos.offset as usize);
     let len = p.text.chars().count();
     let here = |i: &usize| at[*i].min(len) == offset;

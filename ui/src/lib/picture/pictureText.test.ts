@@ -24,7 +24,7 @@ describe('pictureText', () => {
   });
 
   test('tool item texts equal pictureTools labels', () => {
-    const items = pictureTools({ placement: 'inline', natural: [1, 1] } as never);
+    const { items } = pictureTools({ placement: 'inline', natural: [1, 1] } as never);
     expect(items.map((i) => i.label)).toEqual(Object.values(TOOL_ITEM_TEXT));
   });
 });

@@ -17,8 +17,9 @@
 //! 본문 문단에 바로 달린 미주(18절)는 글 명령(`zone_edit.rs`, `endnote_lines.rs`, `caret/endnote.rs`)과 통째로 지우기(19절)만 받는다. 표 칸과 글상자의
 //! 미주, 구역이 여럿이거나 미주가 놓이는 단들의 너비가 서로 다른 문서의 미주는 받지 않는다(`opens_endnotes`).
 //!
-//! 본문 문단에 바로 붙은 도형의 글상자는 `cell`이 그 도형 안 글상자의 순번(rhwp `textbox_shape_at`: 묶음이면 자식을 깊이 우선으로
-//! 센다)이다. 글상자 안 표의 칸은 걸음이 하나 더 붙는다. 글과 모양 명령(`zone_edit.rs`), 커서·선택·이동(`caret/boxed.rs`)을 받는다.
+//! 본문 문단이나 표 칸(모든 깊이)에 붙은 도형의 글상자는 그 걸음의 `cell`이 그 도형 안 글상자의 순번(rhwp `textbox_shape_at`: 묶음이면
+//! 자식을 깊이 우선으로 센다)이다. 글상자 안 표의 칸은 걸음이 하나 더 붙는다. 글과 모양 명령(`zone_edit.rs`), 커서·선택·이동(`caret/boxed.rs`)을
+//! 받는다. 그 도형까지의 걸음 수는 `box_steps`가 답한다.
 
 use rhwp::model::control::{AutoNumberType, Control};
 use rhwp::model::document::{Document, Section};
@@ -46,7 +47,7 @@ pub(crate) enum Zone {
     FooterCell,
     /// 본문 최상위 표의 칸(한 겹)에 달린 각주. 길은 `[표 걸음, 각주 걸음]`.
     CellFootnote,
-    /// 본문에 붙은 도형의 글상자.
+    /// 본문이나 표 칸에 붙은 도형의 글상자.
     Box,
     /// 그 글상자 안 표의 칸.
     BoxCell,
@@ -66,7 +67,7 @@ pub(crate) fn box_of(shape: &ShapeObject, index: u32) -> Option<&TextBox> {
 
 /// 자리의 종류와 그 자리가 든 문단 목록. 마지막 걸음의 문단이 있는지와 `offset`은 보지 않는다(부르는 쪽이 본다).
 /// 없는 구역·문단·컨트롤·칸이거나 글 자리가 아닌 컨트롤(그림 따위)이면 `BAD_POSITION`, 받지 않는 자리(본문 문단에 바로 달리지 않은
-/// 미주와 `opens_endnotes`가 거른 문서의 미주, 각주·미주 안의 표, 머리말 안 표의 칸보다 깊은 곳, 머리말·각주·칸 안의 글상자, 세로쓰기 글상자, 두 겹보다 깊은 칸이나 다단 구역의 칸에 달린 각주)면
+/// 미주와 `opens_endnotes`가 거른 문서의 미주, 각주·미주 안의 표, 머리말 안 표의 칸보다 깊은 곳, 머리말·각주·글상자 안의 글상자, 세로쓰기 글상자, 두 겹보다 깊은 칸이나 다단 구역의 칸에 달린 각주)면
 /// `ZONE_UNSUPPORTED`.
 fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Paragraph]), EngineError> {
     let bad = EngineError::bad_position;
@@ -91,7 +92,8 @@ fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Parag
                 at = step.para;
                 continue;
             }
-            Control::Shape(s) if depth == 0 => {
+            // 본문과 표 칸(모든 깊이)의 글상자. 글상자 안의 글상자와 머리말·각주의 것은 열지 않는다.
+            Control::Shape(s) if matches!(zone, Zone::Body | Zone::Cell) => {
                 if s.textbox_shape_at(step.cell as usize).is_none() {
                     return Err(bad());
                 }
@@ -151,6 +153,21 @@ pub(crate) fn zone_of(core: &DocumentCore, pos: &TextPos) -> Result<Zone, Engine
 /// 그 자리가 든 문단 목록(본문이면 구역의 문단들). 마지막 걸음의 문단이 있는지는 부르는 쪽이 본다.
 pub(crate) fn paragraphs<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<&'a [Paragraph], EngineError> {
     locate(core, pos).map(|(_, paras)| paras)
+}
+
+/// 글상자 자리(그 안 표의 칸도)면 그 도형까지의 걸음 수: 본문의 글상자면 1, 본문 표의 칸에 든 것이면 2.
+pub(crate) fn box_steps(core: &DocumentCore, pos: &TextPos) -> Option<usize> {
+    if !matches!(zone_of(core, pos), Ok(Zone::Box | Zone::BoxCell)) {
+        return None;
+    }
+    let mut p = core.document().sections.get(pos.section as usize)?.paragraphs.get(pos.para as usize)?;
+    for (i, step) in pos.cell.iter().enumerate() {
+        match p.controls.get(step.control as usize)? {
+            Control::Table(t) => p = t.cells.get(step.cell as usize)?.paragraphs.get(step.para as usize)?,
+            _ => return Some(i + 1),
+        }
+    }
+    None
 }
 
 /// 화면에 알릴 자리 종류(`Caret.zone`). 본문과 표 칸, 없는 자리면 `None`.
@@ -230,6 +247,7 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::InsertPicture { .. }
         | EditCmd::InsertBox { .. }
         | EditCmd::SetPicture { .. }
+        | EditCmd::SetBox { .. }
         | EditCmd::DeletePicture { .. }
         | EditCmd::TableCreate { .. }
         | EditCmd::TableInsertRow { .. }

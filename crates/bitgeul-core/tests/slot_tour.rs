@@ -316,17 +316,14 @@ fn boxes_and_tables_inside_are_walked_and_hidden_slots_are_not() {
         (BoxSpot::GroupSecond.find(&doc), "묶음 둘"),
         (BoxSpot::TableCell(1).find(&doc), "글상자 안의 표"),
         (BoxSpot::Inline.find(&doc), "줄 안"),
+        (BoxSpot::InCell.find(&doc), "칸 안의 글상자"),
         (in_cell, "칸"),
         (body(6, 0), "본문"),
     ];
     for (at, guide) in &spots {
         put_slot(&mut doc, at, guide, guide);
     }
-    // 세지 않는 것: 칸 안의 글상자(커서가 가지 않는다), 머리말, 안내문이 없는 빈 틀.
-    let deep = BoxSpot::InCell.find(&doc);
-    let (p, path) = (deep.para as usize, deep.cell.iter().map(|c| (c.control as usize, c.cell as usize, c.para as usize)).collect::<Vec<_>>());
-    doc.insert_click_here_field_at_by_path(0, p, &path, 0, "칸 안의 글상자", "", "", true).expect("누름틀");
-    doc.insert_text_in_cell_by_path(0, p, &path, 0, "칸 안의 글상자").expect("글");
+    // 세지 않는 것: 머리말, 안내문이 없는 빈 틀.
     let end = paragraph_len(&doc, 4);
     doc.insert_click_here_field_at(0, 4, end, "", "", "", true).expect("누름틀");
     put_margin(&mut doc, 0, true, 0, "머리말");

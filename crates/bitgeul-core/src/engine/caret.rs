@@ -186,7 +186,9 @@ pub(crate) fn clamp_to_container(
         return Ok(focus.clone());
     }
     if let Some(zone) = caret_zone(core, anchor) {
-        let list = |p: &TextPos| (p.section, p.para, p.cell.first().map(|s| s.control));
+        // 표 칸의 글상자면 그 도형까지의 길이 같아야 한다.
+        let steps = crate::engine::zone::box_steps(core, anchor).unwrap_or(1);
+        let list = |p: &TextPos| p.cell.get(..steps).and_then(<[_]>::split_last).map(|(s, outer)| (p.section, p.para, outer.to_vec(), s.control));
         if matches!(zone, CaretZone::Footnote | CaretZone::Endnote) || list(anchor) != list(focus) {
             return Err(EngineError::bad_position());
         }

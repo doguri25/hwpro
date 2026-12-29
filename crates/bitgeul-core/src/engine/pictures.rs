@@ -1,6 +1,6 @@
 //! 쪽 그림 목록(M3c T4, 계획서 Task 4 "쪽 그림 목록"). 화면은 보이는 쪽이 바뀔 때마다·편집할 때마다 묻는다.
 //!
-//! - 목록은 rhwp 쪽 개체 목록(`get_page_control_layout_native`)의 `image`와, 본문에 붙은 글상자(`shape`)에서 만든다. 머리말·꼬리말·바탕쪽 표시가
+//! - 목록은 rhwp 쪽 개체 목록(`get_page_control_layout_native`)의 `image`와 글상자(`shape`)에서 만든다. 머리말·꼬리말·바탕쪽 표시가
 //!   있거나, 자리 번호가 없거나, 칸 길이 표 칸으로 풀리지 않거나(글상자·도형), 가리키는 컨트롤이 `Control::Picture`가
 //!   아니거나, 글 뒤(`BehindText`)면 뺀다.
 //! - `locked`: 보기 전용 문서는 모두 참. 아니면 실을 그림이 하나라도 있을 때 병합 기준을 만들고(못 만들면 보기 전용으로
@@ -15,37 +15,82 @@ use std::collections::HashMap;
 use rhwp::DocumentCore;
 use serde_json::Value;
 
+use super::boxes::look_of;
 use super::caret::picture_of;
 use super::picture::{anchor_of, natural_px, object, placement_of, Object};
 use super::{DocEngine, EngineError};
 use crate::preserve::PreserveBase;
-use crate::protocol::{CellStep, PagePics, PagePictures, PicItem, PicRef};
+use crate::protocol::{CellStep, PagePics, PagePictures, PicItem, PicRef, HU_PER_PX};
 
 /// 쪽 하나에 싣는 그림 수의 상한(계획 Task 4 Step 3).
 pub const PICTURES_PER_PAGE_MAX: usize = 200;
 
+fn num(v: &Value, k: &str) -> Option<u32> {
+    v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
+}
+
+/// 항목이 든 칸의 길. 본문이면 빈 길이고, 길이 비었거나 모르는 꼴이면 None.
+fn cell_path(c: &Value) -> Option<Vec<CellStep>> {
+    let Some(path) = c.get("cellPath").and_then(Value::as_array) else { return Some(Vec::new()) };
+    let step = |e| Some(CellStep { control: num(e, "controlIndex")?, cell: num(e, "cellIndex")?, para: num(e, "cellParaIndex")? });
+    path.iter().map(step).collect::<Option<Vec<_>>>().filter(|p| !p.is_empty())
+}
+
 /// 쪽 개체 목록 JSON 항목의 `PicRef`. 그림 항목이 아니거나 목록에 넣지 않는 자리면 None(칸 길이 표 칸으로 풀리는지는
-/// 모형으로 따로 본다).
+/// 모형으로 따로 본다). 칸 안 도형은 [`refs`]가 바깥 표까지의 길을 앞에 잇는다.
 fn pic_ref_of(c: &Value) -> Option<PicRef> {
     if !matches!(c.get("type")?.as_str()?, "image" | "shape") || c.get("headerFooter").is_some() {
         return None;
     }
-    let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
-    let section = num(c, "secIdx")?;
-    let control = num(c, "controlIdx")?;
-    match c.get("cellPath").and_then(Value::as_array) {
-        None => Some(PicRef { section, para: num(c, "paraIdx")?, cell: Vec::new(), control }),
-        Some(path) => {
-            let cell = path
-                .iter()
-                .map(|e| Some(CellStep { control: num(e, "controlIndex")?, cell: num(e, "cellIndex")?, para: num(e, "cellParaIndex")? }))
-                .collect::<Option<Vec<_>>>()?;
-            if cell.is_empty() {
-                return None;
-            }
-            Some(PicRef { section, para: num(c, "parentParaIdx")?, cell, control })
+    let cell = cell_path(c)?;
+    let para = num(c, if cell.is_empty() || in_flat_cell(c) { "paraIdx" } else { "parentParaIdx" })?;
+    Some(PicRef { section: num(c, "secIdx")?, para, cell, control: num(c, "controlIdx")? })
+}
+
+/// 칸 안 도형인가. rhwp는 그림과 표에는 본문 문단부터의 길(`parentParaIdx`와 `cellPath`)을 주지만, 도형에는 바로 바깥 표의 걸음 하나와
+/// 그 표가 든 문단(`paraIdx`)만 준다. 표 안의 표이면 그 문단은 본문이 아니라 바깥 칸의 문단이다.
+fn in_flat_cell(c: &Value) -> bool {
+    c.get("cellPath").is_some() && c.get("parentParaIdx").is_none()
+}
+
+/// 쪽 개체 목록 `controls`의 항목마다 가리키는 그림이나 글상자의 자리. 없으면 None.
+///
+/// 칸 안 도형의 온전한 길은 같은 목록의 표에서 찾는다: 문단과 컨트롤 번호가 같은 표의 길에 그 걸음을 잇고, 거기에 정말 글상자가 있는지 본다.
+/// 바깥 칸이 다르면 번호가 같은 표가 여럿일 수 있다. 그러면 크기가 맞는 것, 그 표 안에 그려진 것, 더 안쪽 표의 것을 차례로 고르고, 앞의 도형이
+/// 이미 가진 자리는 뺀다. 목록의 차례는 믿지 않는다: 글자처럼 놓이지 않은 도형은 안쪽 표보다 뒤에, 때로는 쪽의 맨 끝에 온다.
+pub(super) fn refs(core: &DocumentCore, controls: &[Value]) -> Vec<Option<PicRef>> {
+    let mut taken: Vec<PicRef> = Vec::new();
+    let full = |c: &Value| {
+        let flat = pic_ref_of(c)?;
+        if !in_flat_cell(c) {
+            return Some(flat);
         }
-    }
+        let step = *flat.cell.first()?;
+        let f = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(f64::NAN);
+        let middle = (f(c, "x") + f(c, "w") / 2.0, f(c, "y") + f(c, "h") / 2.0);
+        let mut found: Vec<((bool, bool, usize), PicRef)> = Vec::new();
+        for t in controls {
+            let here = t.get("type").and_then(Value::as_str) == Some("table")
+                && t.get("headerFooter").is_none()
+                && (num(t, "secIdx"), num(t, "paraIdx"), num(t, "controlIdx")) == (Some(flat.section), Some(flat.para), Some(step.control));
+            let Some(mut cell) = cell_path(t).filter(|_| here) else { continue };
+            let Some(para) = (if cell.is_empty() { Some(flat.para) } else { num(t, "parentParaIdx") }) else { continue };
+            cell.push(step);
+            let r = PicRef { para, cell, ..flat };
+            let Ok(it) = object(core, &r) else { continue };
+            let near = |k: &str, hu: u32| (f(c, k) - f64::from(hu) / f64::from(HU_PER_PX)).abs() < 1.0;
+            let fits = near("w", it.common().width) && near("h", it.common().height);
+            let within = |at: f64, from: &str, size: &str| at >= f(t, from) && at <= f(t, from) + f(t, size);
+            let inside = within(middle.0, "x", "w") && within(middle.1, "y", "h");
+            if !taken.contains(&r) {
+                found.push(((fits, inside, r.cell.len()), r));
+            }
+        }
+        let best = found.into_iter().max_by_key(|x| x.0)?.1;
+        taken.push(best.clone());
+        Some(best)
+    };
+    controls.iter().map(full).collect()
 }
 
 /// 쪽 `page`의 그림 목록. `layout`은 그 쪽의 개체 목록이다. `locked`는 모두 참으로 채운다(부른 쪽이 기준을 만든 뒤 고친다).
@@ -53,22 +98,22 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str, natural: &mut HashMa
     let mut out = Vec::new();
     let Ok(v) = serde_json::from_str::<Value>(layout) else { return out };
     let Some(controls) = v.get("controls").and_then(Value::as_array) else { return out };
-    for c in controls {
+    for (c, at) in controls.iter().zip(refs(core, controls)) {
         if out.len() >= PICTURES_PER_PAGE_MAX {
             break;
         }
-        let Some(at) = pic_ref_of(c) else { continue };
+        let Some(at) = at else { continue };
         let Ok(it) = object(core, &at) else { continue };
         let Some(placement) = placement_of(it.common()) else { continue };
         let f = |k: &str| c.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let (Some(x), Some(y), Some(w), Some(h)) = (f("x"), f("y"), f("w"), f("h")) else { continue };
         let z = c.get("zOrder").and_then(Value::as_i64).map_or(0, |z| z.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
-        let (natural, boxed) = match it {
-            Object::Picture(pic) => (*natural.entry(pic.image_attr.bin_data_id).or_insert_with(|| natural_px(core, pic).map(|(w, h)| [w, h])), false),
-            Object::Box(_) => (None, true),
+        let (natural, look) = match it {
+            Object::Picture(pic) => (*natural.entry(pic.image_attr.bin_data_id).or_insert_with(|| natural_px(core, pic).map(|(w, h)| [w, h])), None),
+            Object::Box(shape) => (None, look_of(shape)),
         };
         let anchor = anchor_of(core, &at);
-        out.push(PicItem { at, anchor, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true, boxed, over: Vec::new() });
+        out.push(PicItem { at, anchor, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true, boxed: look.is_some(), look, over: Vec::new() });
     }
     out
 }

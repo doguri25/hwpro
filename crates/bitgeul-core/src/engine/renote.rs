@@ -36,6 +36,7 @@ fn never(cmd: &EditCmd) -> bool {
             | EditCmd::JoinWithPrevious { .. }
             | EditCmd::InsertPicture { .. }
             | EditCmd::SetPicture { .. }
+            | EditCmd::SetBox { .. }
             | EditCmd::InsertZoneField { .. }
             | EditCmd::PageBreak { .. }
             | EditCmd::SetPageNumber { .. }

@@ -1,7 +1,7 @@
-//! 본문에 붙은 글상자의 커서·누르기·선택·이동(docs/dev/M5-글자리-넓히기.md).
+//! 본문과 표 칸에 붙은 글상자의 커서·누르기·선택·이동(docs/dev/M5-글자리-넓히기.md).
 //!
-//! 글상자는 그림 나무에 `TextBox` 마디 하나로 그려지고, 그 안의 런마다 (도형을 품은 본문 문단, 컨트롤, 글상자 순번, 안쪽 문단)이
-//! 적혀 있다. 그 마디에서 글자 네모를 읽는다(`ParaGlyphs::read_box`). 글상자 안 표의 칸도 같은 마디 안에 있고 길만 한 걸음 길다.
+//! 글상자는 그림 나무에 `TextBox` 마디 하나로 그려지고, 그 안의 런마다 (도형을 품은 본문 문단, 표 칸이면 그 길, 컨트롤, 글상자 순번, 안쪽
+//! 문단)이 적혀 있다. 그 마디에서 글자 네모를 읽는다(`ParaGlyphs::read_box`). 글상자 안 표의 칸도 같은 마디 안에 있고 길만 한 걸음 길다.
 //!
 //! 넘친 글은 rhwp가 그리는 대로 둔다. 글상자 아래로 넘어가 그려지지 않는 줄에는 커서 네모가 없다(`seen`). 화면은 고친 뒤 네모가 없는
 //! 것으로 글이 잘린 것을 안다.
@@ -20,12 +20,12 @@ use crate::engine::place::page_range;
 use crate::engine::slot_mark::{self, Under};
 use crate::engine::zone::{self, caret_zone, Zone};
 use crate::engine::DocEngine;
-use crate::protocol::{Caret, CaretRect, Motion, Moved, PicRef, SelRect, TextPos};
+use crate::protocol::{Caret, CaretRect, CellStep, Motion, Moved, PicRef, SelRect, TextPos};
 
 /// 도형이 달린 문단의 쪽에서 이만큼 뒤까지 찾는다(자리가 모자라면 도형이 다음 쪽에 놓인다).
 const LATER_PAGES: u32 = 2;
 
-/// 본문에 붙은 글상자의 글 자리인가(그 안 표의 칸도).
+/// 글상자의 글 자리인가(그 안 표의 칸도).
 pub(super) fn is_in(core: &DocumentCore, pos: &TextPos) -> bool {
     matches!(zone::zone_of(core, pos), Ok(Zone::Box | Zone::BoxCell))
 }
@@ -36,10 +36,11 @@ fn has_empty_slot(paras: &[Paragraph]) -> bool {
     paras.iter().any(|p| p.field_ranges.iter().any(|r| r.start_char_idx == r.end_char_idx) || p.controls.iter().any(inner))
 }
 
-/// 두 자리가 같은 글상자의 것인가.
-fn same_box(a: &TextPos, b: &TextPos) -> bool {
-    let shape = |p: &TextPos| p.cell.first().map(|s| (p.section, p.para, s.control, s.cell));
-    shape(a) == shape(b)
+/// 도형까지의 걸음이 `steps`인 글상자 자리 `a`와 같은 글상자의 자리인가.
+fn same_box(steps: usize, a: &TextPos, b: &TextPos) -> bool {
+    let Some((shape, outer)) = a.cell.get(..steps).and_then(<[_]>::split_last) else { return false };
+    let hits = |s: &CellStep| (s.control, s.cell) == (shape.control, shape.cell);
+    (a.section, a.para) == (b.section, b.para) && b.cell.get(..steps - 1) == Some(outer) && b.cell.get(steps - 1).is_some_and(hits)
 }
 
 /// 글상자 마디에 바로 그려진 첫 런의 자리(안에 든 다른 글상자의 것은 보지 않는다).
@@ -140,10 +141,16 @@ fn covered(core: &DocumentCore, tree: &PageRenderTree, which: fn(&RenderNode) ->
     out.into_iter().map(|(_, c)| c).collect()
 }
 
-/// 본문에 붙은 도형이 있는 문서인가(없으면 그림 나무를 짓지 않는다).
+/// 본문이나 표 칸에 붙은 도형이 있는 문서인가(없으면 그림 나무를 짓지 않는다).
 fn has_shapes(core: &DocumentCore) -> bool {
-    let shapes = |p: &Paragraph| p.controls.iter().any(|c| matches!(c, Control::Shape(_)));
-    core.document().sections.iter().any(|s| s.paragraphs.iter().any(shapes))
+    fn within(p: &Paragraph) -> bool {
+        p.controls.iter().any(|c| match c {
+            Control::Shape(_) => true,
+            Control::Table(t) => t.cells.iter().any(|c| c.paragraphs.iter().any(within)),
+            _ => false,
+        })
+    }
+    core.document().sections.iter().any(|s| s.paragraphs.iter().any(within))
 }
 
 fn holds(b: &BoundingBox, x: f64, y: f64) -> bool {
@@ -228,9 +235,9 @@ impl Shown {
     }
 }
 
-/// 본문에서 글상자가 붙은 글 자리. `pos`가 글상자 자리가 아니면 None.
+/// 글상자가 붙은 글 자리(본문이나 표 칸). `pos`가 글상자 자리가 아니면 None.
 pub(super) fn mark(core: &DocumentCore, pos: &TextPos) -> Option<TextPos> {
-    is_in(core, pos).then(|| super::attached_at(core, pos, 0))?
+    super::attached_at(core, pos, zone::box_steps(core, pos)? - 1)
 }
 
 impl DocEngine {
@@ -245,11 +252,12 @@ impl DocEngine {
 
     /// `pos`의 글상자가 그려진 쪽에서 읽은 것들. 글이 이어진 다른 글상자로 넘친 것이면 여럿이다.
     fn box_shown(&mut self, pos: &TextPos, trees: &mut Trees) -> Vec<Shown> {
+        let Some(steps) = zone::box_steps(&self.core, pos) else { return Vec::new() };
         let (first, last) = page_range(&self.core, pos.section, pos.para);
         let end = self.page_count().min(last.saturating_add(LATER_PAGES + 1));
         for page in first..end {
             let Some(tree) = trees.get(&mut self.core, page) else { continue };
-            let ours = |n: &&RenderNode| first_place(n).is_some_and(|p| same_box(&p, pos));
+            let ours = |n: &&RenderNode| first_place(n).is_some_and(|p| same_box(steps, pos, &p));
             let nodes = boxes(tree).into_iter().map(|(_, n)| n).filter(ours);
             let out: Vec<Shown> = nodes.filter_map(|n| Shown::read(&self.core, n, page, pos)).collect();
             if !out.is_empty() {
@@ -312,14 +320,15 @@ impl DocEngine {
 
     /// 그 점에 보이는 안내문의 틀. 안내문 밑의 빈칸도 글자라 글자 네모로는 가리지 못한다.
     fn box_slot(&mut self, node: &RenderNode, home: &TextPos, page: u32, x: f64, y: f64) -> Option<Caret> {
-        let paras = container(&self.core, &TextPos { cell: home.cell[..1].to_vec(), ..home.clone() }).ok()?;
+        let steps = zone::box_steps(&self.core, home)?;
+        let paras = container(&self.core, &TextPos { cell: home.cell[..steps].to_vec(), ..home.clone() }).ok()?;
         if !has_empty_slot(paras) {
             return None;
         }
         let under = self.look(Some(page), |e| slot_mark::under(&e.core, page, x, y));
         self.kept.mark(page);
         let Some(Under::Slot(pos, _)) = under else { return None };
-        if !(same_box(&pos, home) && is_in(&self.core, &pos)) {
+        if !(same_box(steps, home, &pos) && is_in(&self.core, &pos)) {
             return None;
         }
         let shown = Shown::read(&self.core, node, page, &pos)?;
@@ -328,8 +337,9 @@ impl DocEngine {
     }
 
     fn box_in(&self, node: &RenderNode, home: &TextPos, page: u32, x: f64, y: f64) -> Option<Caret> {
+        let steps = zone::box_steps(&self.core, home)?;
         let near = nearest(cell_under(node, x, y).unwrap_or(node), x, y).or_else(|| nearest(node, x, y));
-        let at = near.filter(|p| same_box(p, home) && is_in(&self.core, p))?;
+        let at = near.filter(|p| same_box(steps, home, p) && is_in(&self.core, p))?;
         let shown = Shown::read(&self.core, node, page, &at)?;
         let (p, offset, row) = shown.view.hit(x, y)?;
         let text = &container(&self.core, &at).ok()?.get(p as usize)?.text;

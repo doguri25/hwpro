@@ -392,6 +392,18 @@ impl Ids {
     }
 }
 
+/// 새로 놓는 개체의 앞뒤 차례와 제 번호: 문서의 어느 개체보다 앞에 오고, 어느 번호와도 겹치지 않는다.
+pub(super) fn next_object(doc: &Document) -> (i32, u32) {
+    let mut top = 0;
+    crate::preserve::unpen::each(doc, &mut |p: &Paragraph| {
+        top = p.controls.iter().filter_map(super::band::common).map(|c| c.z_order).fold(top, i32::max);
+    });
+    // 한글은 개체의 번호에 이 비트를 세운다.
+    let mut ids = Ids::of(doc);
+    ids.next = 0x4000_0001;
+    (top.saturating_add(1), ids.fresh())
+}
+
 struct Planting<'a> {
     soil: &'a Soil,
     here: bool,

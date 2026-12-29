@@ -243,15 +243,21 @@ fn the_unit_check_judges_new_memos_by_itself() {
     want("새 메모 하나가 병합본에 없음", verify_units(&two.base, &by_hand(&o, &two.r1), &two.r1, &two.journal), false);
     want("새 메모의 글이 R1과 다름", run(&with_section(&out, 1, |x| inside(x, id, "근거", "근기")), &snap.r1), false);
     want("새 메모의 이름이 R1과 다름", run(&with_section(&out, 1, |x| inside(x, id, "검토", "검수")), &snap.r1), false);
-    // 메모가 아닌 필드가 늘었다.
-    let link = |x: String| {
-        let begin = "<hp:ctrl><hp:fieldBegin id=\"88\" type=\"CLICK_HERE\" name=\"\" editable=\"1\" dirty=\"0\"/></hp:ctrl>";
-        let at = x.rfind("<hp:t>").expect("글");
-        let mut x = x;
-        x.insert_str(at, &format!("{begin}<hp:ctrl><hp:fieldEnd beginIDRef=\"88\"/></hp:ctrl>"));
-        x
+    // 메모가 아닌 새 필드(칸을 복사하면 생기는 누름틀 따위)는 온전하고 R1에도 똑같이 있을 때만 받는다. R1에만 있는 것은 다시 연 뒤의
+    // 견줌(`slot_walk`, `field_walk`)이 찾는다.
+    let field = |id: &'static str, end: bool| {
+        move |mut x: String| {
+            let begin = format!("<hp:ctrl><hp:fieldBegin id=\"{id}\" type=\"CLICK_HERE\" name=\"\" editable=\"1\" dirty=\"0\"/></hp:ctrl>");
+            let end = if end { format!("<hp:ctrl><hp:fieldEnd beginIDRef=\"{id}\"/></hp:ctrl>") } else { String::new() };
+            let at = x.rfind("<hp:t>").expect("글");
+            x.insert_str(at, &(begin + &end));
+            x
+        }
     };
-    want("메모가 아닌 필드가 늘어남", run(&with_section(&out, 1, link), &with_section(&snap.r1, 1, link)), false);
+    let both = |f: &dyn Fn(String) -> String| run(&with_section(&out, 1, f), &with_section(&snap.r1, 1, f));
+    want("온전한 새 누름틀", both(&field("88", true)), true);
+    want("끝이 없는 새 누름틀", both(&field("88", false)), false);
+    want("새 누름틀이 R1에 없음", run(&with_section(&out, 1, field("88", true)), &snap.r1), false);
     assert!(bad.is_empty(), "{bad:#?}");
 }
 

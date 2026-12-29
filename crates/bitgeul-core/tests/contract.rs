@@ -18,7 +18,7 @@ use bitgeul_core::protocol::{
     NotEditableReason, BodyBox, OpenStage, PageArgs, PageBox, PageMargins, PageNumberState, PagePics, PagePictures, PageSetup, PageSvg, PagesInfo, PicFormat,
     PicInfo, PicItem, PicPutArgs, PicRef, PickedFile, PickedPictures, PicturesArgs, Placement,
     SaveReason, SaveState, SelRect, Selection, SlotArgs, SlotAt, TextPos,
-    BorderKind, BorderLine, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
+    BorderKind, BorderLine, BoxEdge, BoxFill, BoxLook, CellAlign, CellAt, CellPad, CellRange, CellSel, DocTables, PageTables, LineStyle, TableCellBox, TableItem, TableRef, TablesArgs,
     DiffKind, DiffMark, HistoryArgs, HistoryCount, HistoryDiff, HistoryEntry, HistoryList, HistoryPageArgs, HistoryRestored,
     HistorySource, HistorySvg,
     ApplyPages, CaretAt, FirstHidden, MarginKind, NoEndnote, NoMemo, NoNote, ZoneField, ZoneInfo,
@@ -213,6 +213,13 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::SetMemo { at: body(1, 2), number: 3, text: "고친 글".into() },
         EditCmd::DropMemo { at: body(1, 2), number: 3 },
         EditCmd::InsertBox { at: body(1, 2), width: 17008, height: 7087, placement: Placement::Inline },
+        EditCmd::SetBox {
+            target: pic_ref(),
+            edge: Some(BoxEdge { line: Some(BorderLine { style: Some(LineStyle::Dash), width: Some(6), color: None }) }),
+            fill: Some(BoxFill { color: Some("#fff2cc".into()) }),
+        },
+        EditCmd::SetBox { target: pic_ref(), edge: Some(BoxEdge { line: None }), fill: None },
+        EditCmd::SetBox { target: pic_ref(), edge: None, fill: Some(BoxFill { color: None }) },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -400,6 +407,7 @@ fn page_pictures() -> PagePictures {
                 natural: Some([640, 480]),
                 locked: false,
                 boxed: false,
+                look: None,
                 over: vec![[120.0, 210.0, 90.0, 40.5]],
             }],
         }, PagePics {
@@ -417,6 +425,11 @@ fn page_pictures() -> PagePictures {
                 natural: None,
                 locked: false,
                 boxed: true,
+                look: Some(BoxLook {
+                    line: Some(BorderLine { style: Some(LineStyle::Solid), width: Some(1), color: Some("#000000".into()) }),
+                    fill: Some("#ffffff".into()),
+                    fancy: false,
+                }),
                 over: vec![],
             }],
         }],
@@ -1197,7 +1210,10 @@ fn edit_cmds_roundtrip() {
             "AddMemo",
             "SetMemo",
             "DropMemo",
-            "InsertBox"
+            "InsertBox",
+            "SetBox",
+            "SetBox",
+            "SetBox"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

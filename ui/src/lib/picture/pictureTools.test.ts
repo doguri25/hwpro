@@ -11,13 +11,13 @@ const item = (o: Partial<PicItem> = {}): PicItem => ({
 
 describe('pictureTools', () => {
   test('marks current placement and disables natural without size', () => {
-    const t = pictureTools(item());
+    const t = pictureTools(item()).items;
     expect(t.map((x) => x.label)).toEqual(['글자처럼', '둘러싸기', '글 위에', '원래 크기', '지우기']);
     expect(t.filter((x) => x.pressed).map((x) => x.id)).toEqual(['wrap']);
     expect(t[3].disabled).toBe(false);
     expect(t[4].danger).toBe(true);
-    expect(pictureTools(item({ natural: null }))[3].disabled).toBe(true);
-    expect(pictureTools(item({ placement: 'front' })).find((x) => x.pressed)?.id).toBe('front');
+    expect(pictureTools(item({ natural: null })).items[3].disabled).toBe(true);
+    expect(pictureTools(item({ placement: 'front' })).items.find((x) => x.pressed)?.id).toBe('front');
   });
   test('pictureAction maps ids', () => {
     expect(pictureAction('inline')).toEqual({ placement: 'inline' });
@@ -25,5 +25,34 @@ describe('pictureTools', () => {
     expect(pictureAction('natural')).toEqual({ natural: true });
     expect(pictureAction('remove')).toEqual({ remove: true });
     expect(() => pictureAction('x')).toThrow();
+  });
+  test('글상자에는 원래 크기 대신 선과 배경이 있고, 지금 모양이 눌려 보인다', () => {
+    const look = { line: { style: 'dot' as const, width: 1, color: '#000000' }, fill: '#fff2cc', fancy: false };
+    const box = item({ box: true, natural: null, look });
+    const on = (open: 'line' | 'fill', o = box) => pictureTools(o, open).sub.filter((x) => x.pressed).map((x) => x.label);
+    expect(pictureTools(box)).toEqual({ items: expect.any(Array), sub: [] });
+    expect(pictureTools(box, 'line').items.map((x) => [x.label, x.pressed ?? false])).toEqual([
+      ['글자처럼', false], ['둘러싸기', true], ['글 위에', false], ['선', true], ['배경', false], ['지우기', false],
+    ]);
+    expect([on('line'), on('fill')]).toEqual([['점선'], ['노랑']]);
+    const bare = item({ box: true, look: { line: null, fill: null, fancy: false } });
+    expect([on('line', bare), on('fill', bare)]).toEqual([['없음'], ['없음']]);
+    // 그러데이션이나 그림으로 칠한 것은 어느 색도, 없음도 아니다.
+    expect(on('fill', item({ box: true, look: { line: null, fill: null, fancy: true } }))).toEqual([]);
+    // 그림에는 둘째 줄이 없다.
+    expect(pictureTools(item(), 'line').sub).toEqual([]);
+  });
+  test('선과 배경의 항목마다 할 일이 있다', () => {
+    const box = item({ box: true, look: { line: null, fill: null, fancy: false } });
+    const acts = (open: 'main' | 'line' | 'fill') => {
+      const { items, sub } = pictureTools(box, open);
+      return (open === 'main' ? items.slice(3, 5) : sub).map((x) => pictureAction(x.id));
+    };
+    expect(acts('main')).toEqual([{ open: 'line' }, { open: 'fill' }]);
+    expect(acts('line')).toEqual([
+      ...(['solid', 'dash', 'dot', 'double'] as const).map((style) => ({ look: { edge: { line: { style, width: null, color: null } } } })),
+      { look: { edge: { line: null } } }, { bar: '/글상자 선 ' }, { open: 'main' },
+    ]);
+    expect(acts('fill').slice(4)).toEqual([{ look: { fill: { color: '#d9d9d9' } } }, { look: { fill: { color: null } } }, { bar: '/글상자 배경 ' }, { open: 'main' }]);
   });
 });

@@ -83,7 +83,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 62 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 65 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -550,6 +550,13 @@ describe('그림 계약', () => {
     expect([true, false].map((box) => isPagePictures(withItem({ ...item, box })))).toEqual([true, false]);
     const make = { kind: 'InsertBox', at: { section: 0, para: 1, offset: 0, cell: [] }, width: 17008, height: 7087, placement: 'inline' };
     expect([make, { ...make, width: null }, { ...make, placement: 'behind' }, { ...make, name: 'x' }].map(isEditCmd)).toEqual([true, false, false, false]);
+    // 글상자의 선과 배경: 없는 열쇠는 그대로 두라는 뜻이고, 안의 null은 없애라는 뜻이다.
+    const paint = { kind: 'SetBox', target: { section: 0, para: 1, cell: [], control: 0 } };
+    const line = { style: 'dash', width: 6, color: null };
+    expect([paint, { ...paint, edge: { line } }, { ...paint, edge: { line: null }, fill: { color: null } }].map(isEditCmd)).toEqual([true, true, true]);
+    expect([{ ...paint, edge: line }, { ...paint, edge: { line: { ...line, width: 99 } } }, { ...paint, fill: '#ffffff' }, { ...paint, fill: { color: 1 } }].map(isEditCmd)).toEqual([false, false, false, false]);
+    const look = { line: null, fill: '#ffffff', fancy: false };
+    expect([look, { ...look, line }, { ...look, fancy: 1 }, { ...look, fill: 0 }].map((look) => isPagePictures(withItem({ ...item, box: true, look })))).toEqual([true, true, false, false]);
     expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: -1 }] })).toBe(false);
     expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: 1, path: '/x/a.webp' }] })).toBe(false);
     expect(isPickedPictures({ pick: 0, files: [] })).toBe(true);

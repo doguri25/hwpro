@@ -71,7 +71,7 @@ fn walk(paras: &[Paragraph], at: &TextPos, before: &[u32], out: &mut Vec<Stop>) 
                     }
                 }
                 Control::Table(t) if here.cell.len() < DEPTH_MAX => t.cells.iter().enumerate().for_each(|(c, cell)| inside(c, &cell.paragraphs)),
-                Control::Shape(s) if here.cell.is_empty() => {
+                Control::Shape(s) if here.cell.len() < DEPTH_MAX => {
                     for b in 0..s.textbox_shape_count() {
                         if let Some(t) = s.textbox_shape_at(b).and_then(|s| s.drawing()?.text_box.as_ref()) {
                             inside(b, &t.paragraphs);

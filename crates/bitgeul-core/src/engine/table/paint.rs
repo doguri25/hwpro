@@ -49,14 +49,34 @@ impl Side {
 /// rhwp 테두리 변 키(왼, 오른, 위, 아래 — `BorderFill::borders` 차례).
 const SIDE_KEYS: [&str; 4] = ["borderLeft", "borderRight", "borderTop", "borderBottom"];
 
-fn css(c: u32) -> String {
+pub(in crate::engine) fn css(c: u32) -> String {
     format!("#{:02x}{:02x}{:02x}", c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff)
 }
 
 /// `#rrggbb` → 0xBBGGRR(`precheck`가 모양을 보았다).
-fn color_ref(hex: &str) -> Option<u32> {
+pub(in crate::engine) fn color_ref(hex: &str) -> Option<u32> {
     let v = u32::from_str_radix(hex.get(1..7)?, 16).ok()?;
     Some(((v >> 16) & 0xff) | (v & 0xff00) | ((v & 0xff) << 16))
+}
+
+/// 화면이 고르는 선의 종류와 그 번호(표의 테두리와 글상자의 선이 같다).
+const STYLES: [(LineStyle, u8); 8] = [
+    (LineStyle::Solid, 1),
+    (LineStyle::Dash, 2),
+    (LineStyle::Dot, 3),
+    (LineStyle::DashDot, 4),
+    (LineStyle::DashDotDot, 5),
+    (LineStyle::LongDash, 6),
+    (LineStyle::Double, 8),
+    (LineStyle::Triple, 11),
+];
+
+pub(in crate::engine) fn style_code(style: LineStyle) -> u8 {
+    STYLES.iter().find(|x| x.0 == style).map_or(1, |x| x.1)
+}
+
+pub(in crate::engine) fn style_of(code: u8) -> Option<LineStyle> {
+    STYLES.iter().find(|x| x.1 == code).map(|x| x.0)
 }
 
 fn border_fill(doc: &DocInfo, id: u16) -> Option<&BorderFill> {
@@ -228,16 +248,7 @@ pub(super) fn check_line(line: &BorderLine) -> Result<(), EngineError> {
 /// 그을 선: `line`이 정한 값, 정하지 않은 값은 `base`.
 fn line_of(line: Option<&BorderLine>, base: Side) -> Side {
     let Some(l) = line else { return base };
-    let kind = l.style.map_or(base.kind, |s| match s {
-        LineStyle::Solid => 1,
-        LineStyle::Dash => 2,
-        LineStyle::Dot => 3,
-        LineStyle::DashDot => 4,
-        LineStyle::DashDotDot => 5,
-        LineStyle::LongDash => 6,
-        LineStyle::Double => 8,
-        LineStyle::Triple => 11,
-    });
+    let kind = l.style.map_or(base.kind, style_code);
     Side {
         kind,
         width: l.width.unwrap_or(base.width),

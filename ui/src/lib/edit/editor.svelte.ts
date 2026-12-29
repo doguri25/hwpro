@@ -7,7 +7,7 @@
 // 시작했으면 남은 걸음도 간다.
 // 내려간 세션이 다 보낼 때까지는 `drained(docId)`로 기다린다(닫기·앱 끝내기가 쓴다).
 import { BackendError } from '../backend';
-import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoEndnote, NoNote, RichCopy, Selection, TextPos, ZoneInfo } from '../protocol';
+import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoEndnote, NoNote, PicRef, RichCopy, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
 import { wordAt } from '../memo/wordAt';
 import type { MemoAdd, MemoAsk, MemoChange, MemoPlace, MemoTarget } from '../memo/memoSession.svelte';
@@ -219,6 +219,8 @@ export class EditorSession {
   private backAfter: number | undefined;
   /** `back`을 물어 둔 각주나 글상자. 그 밖이면 null. */
   private note: TextPos | null = null;
+  /** 마지막으로 들어간 글상자(`syncAttached`가 안다). 표 칸에 달린 글상자인지는 길만 보고는 모른다. */
+  private box = $state.raw<PicRef | null>(null);
   /** 들어가 있는 각주를 지울 수 없는 까닭(`askNoteShut`이 채운다). 지울 수 있거나 아직 모르면 null. */
   noteShut = $state<NoEndnote | null>(null);
   /**
@@ -268,6 +270,17 @@ export class EditorSession {
   /** 들어가 있는 여백이나 각주, 글상자(핵심부에 상태를 묻기 전에도 안다). 본문이나 표 칸이면 null. 각주와 글상자에는 `zone`이 없다. */
   get zoneKind(): CaretZone | null {
     return this.draft?.which ?? this.caret?.zone ?? null;
+  }
+
+  /** 커서가 든 글상자. 표 칸에 달린 것이면 핵심부에 물어 본 뒤에 안다(그때까지 null). */
+  get boxAt(): PicRef | null {
+    const c = this.caret;
+    if (c?.zone !== 'textBox') return null;
+    const { section, para, cell } = c.pos;
+    if (cell.length === 1) return { section, para, cell: [], control: cell[0].control };
+    const { box } = this;
+    const step = box && cell[box.cell.length];
+    return box && step?.control === box.control && sameList({ section, para, offset: 0, cell: [...box.cell, step] }, { ...c.pos, cell: cell.slice(0, box.cell.length + 1) }) ? box : null;
   }
 
   /** 커서가 표 칸 안인가. */
@@ -1242,11 +1255,17 @@ export class EditorSession {
   private async syncAttached(c: Caret, stale: boolean): Promise<void> {
     this.zoneInfo = null;
     if (!stale && this.note && sameList(this.note, c.pos)) return;
-    // 글상자는 늘 본문에 달렸다. 그 안 표의 칸에서도 본문으로 나온다.
-    const host = c.zone === 'textBox' ? { ...c.pos, offset: 0, cell: [] } : noteHost(c.pos);
-    const s = await this.backend.docSelect(this.docId, host, c.pos).catch(() => null);
-    if (this.disposed || this.caret !== c) return;
+    // 글상자는 본문이나 표 칸에 달렸고 그 안에 표가 있기도 하다. 길만 보고는 가를 수 없어, 안쪽 그릇부터 물어 글상자의 밖인 첫 것이 달린 문단이다.
+    const hosts = c.zone === 'textBox' ? c.pos.cell.map((_, i) => ({ ...c.pos, offset: 0, cell: c.pos.cell.slice(0, i) })).reverse() : [noteHost(c.pos)];
+    let host = hosts[0];
+    let s: Selection | null = null;
+    for (host of hosts) {
+      s = await this.backend.docSelect(this.docId, host, c.pos).catch(() => null);
+      if (this.disposed || this.caret !== c) return;
+      if (s && s.zone !== 'textBox') break;
+    }
     this.note = c.pos;
+    if (c.zone === 'textBox') this.box = { section: host.section, para: host.para, cell: host.cell, control: c.pos.cell[host.cell.length].control };
     this.back = s?.focus ?? host;
     this.backAfter = c.zone === 'footnote' || c.zone === 'endnote' ? c.pos.cell[c.pos.cell.length - 1].control : undefined;
     this.noteShut = null;

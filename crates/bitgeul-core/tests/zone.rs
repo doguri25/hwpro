@@ -16,7 +16,7 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::{Brush, Cells, DocEngine, Rich};
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{
-    BlockKind, BorderKind, CellAlign, CellPad, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, EqualAxis, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement, TableRef,
+    BlockKind, BorderKind, BoxEdge, CellAlign, CellPad, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, EqualAxis, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement, TableRef,
     TextPos, ZoneField,
 };
 use bitgeul_core::session::DocManager;
@@ -107,6 +107,7 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich, cells: &Cells) 
         EditCmd::TablePasteNew { at: at.clone(), clip: 1, cells: Some(cells.clone()) },
         EditCmd::TableSet { table: t(), width: Some(9000), height: None, dx: 0, dy: 0, placement: None },
         EditCmd::TableMove { table: t(), para: 0, after: false },
+        EditCmd::SetBox { target: t(), edge: Some(BoxEdge { line: None }), fill: None },
         EditCmd::DropMemo { at, number: 1 },
     ]
 }
@@ -161,6 +162,7 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::TablePasteNew { .. } => 44,
         EditCmd::TableSet { .. } => 45,
         EditCmd::TableMove { .. } => 46,
+        EditCmd::SetBox { .. } => 47,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -191,7 +193,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic, &brush, &rich, &cells);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=46).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=47).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;

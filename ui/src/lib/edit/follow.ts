@@ -87,7 +87,7 @@ function split(pos: TextPos, at: TextPos): TextPos | null {
 
 /** 용지·모양은 글 자리를 옮기지 않는다. */
 const STAYS = new Set<EditCmd['kind']>([
-  'SetPage', 'SetPicture', 'FormatChars', 'FormatParas', 'ApplyStyle', 'PasteFormat', 'SetBlockKind', 'TableMoveLine', 'TableFill',
+  'SetPage', 'SetPicture', 'SetBox', 'FormatChars', 'FormatParas', 'ApplyStyle', 'PasteFormat', 'SetBlockKind', 'TableMoveLine', 'TableFill',
   'TableBorder', 'TableAlign', 'TablePad', 'TableTitle', 'TableRowHeight', 'TableEqualize', 'TableSet', 'SetMemo',
 ]);
 

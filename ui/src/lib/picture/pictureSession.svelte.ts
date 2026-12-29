@@ -5,7 +5,8 @@ import { BackendError } from '../backend';
 import type { Rect } from '../chrome/contextTool';
 import type { EditorSession } from '../edit/editor.svelte';
 import { PICTURES_PAGES_MAX } from '../protocol';
-import type { Backend, ControlShift, DocId, EditCmd, PagePictures, PicItem, PicRef, Placement } from '../protocol';
+import type { Backend, ControlShift, DocId, EditCmd, EditResult, PagePictures, PicItem, PicRef, Placement } from '../protocol';
+import type { BoxChange } from './boxLook';
 import { move, resize, toCommand, type Handle } from './handles';
 
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
@@ -256,21 +257,30 @@ export class PictureSession {
     await this.send(ed, { kind: 'SetPicture', target: it.at, width: null, height: null, natural: true, dx: 0, dy: 0, placement: null });
   }
 
+  /** 골라졌거나 커서가 든 글상자의 선과 배경을 바꾼다. 'same'은 이미 그런 모양이다. */
+  async setLook(ed: EditorSession, change: BoxChange): Promise<'changed' | 'same' | 'failed'> {
+    const it = this.shown;
+    if (!it?.box || it.locked) return 'failed';
+    const rev = ed.revision;
+    const r = await this.send(ed, { kind: 'SetBox', target: it.at, ...change });
+    return !r ? 'failed' : r.revision === rev ? 'same' : 'changed';
+  }
+
   /**
    * 그림 명령 하나를 혼자 보낸다. 줄에 앞선 고침이 있으면 끝나기를 기다리고, 그동안 수정 번호가 바뀌었으면
    * (그림 자리가 밀렸을 수 있다) 보내지 않는다. 결과가 오든 거절되든 목록을 다시 묻는다.
    */
-  private async send(ed: EditorSession, cmd: EditCmd, clear = false): Promise<void> {
+  private async send(ed: EditorSession, cmd: EditCmd, clear = false): Promise<EditResult | null> {
     if (!ed.quiet) {
       const rev = ed.revision;
       await ed.idle();
       if (ed.revision !== rev) {
         this.reload();
-        return;
+        return null;
       }
     }
-    // 커서가 그 글상자 안이면 크기나 자리를 바꿔도 거기 둔다.
-    const stay = cmd.kind === 'SetPicture' && this.inside !== null && samePicRef(cmd.target, this.inside);
+    // 커서가 그 글상자 안이면 크기나 자리, 모양을 바꿔도 거기 둔다.
+    const stay = (cmd.kind === 'SetPicture' || cmd.kind === 'SetBox') && this.inside !== null && samePicRef(cmd.target, this.inside);
     const r = await ed.applyBatch([cmd], stay);
     if (r) {
       this.askedRev = r.revision;
@@ -281,5 +291,6 @@ export class PictureSession {
       }
     }
     this.reload();
+    return r;
   }
 }

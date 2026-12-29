@@ -14,7 +14,7 @@
 //! 다르게 놓을 때가 있어서 모형만 견주면 놓친다.
 //! 머리말·꼬리말·각주·미주 안의 글자·문단 모양은 본문과 따로 맨 끝에 견준다(`note_format_walk`, 두 번째 바퀴 N5 ⑤). 본문의
 //! 문단 번호가 밀리지 않아 거절 까닭이 본문인지 안쪽인지 갈리고, 앞의 까닭으로 거절되던 저장본은 까닭까지 그대로다.
-//! 본문에 붙은 글상자의 글과 모양, 컨트롤 수는 그 뒤에 견준다(`box_walk`, 글자리 넓히기).
+//! 본문과 표 칸에 붙은 글상자의 글과 모양, 컨트롤 수, 도형의 선과 배경은 그 뒤에 견준다(`box_walk`, 글자리 넓히기).
 //! 누름틀의 자리와 든 글은 그 뒤에 견준다(`slot_walk`). 문단 글이 같아도 값이 틀 밖으로 나간 저장본을 거른다.
 //! 메모는 그 뒤에 견준다(`memo_walk`). 메모는 글이 아니라 필드라서, 통째로 빠져도 앞의 견주기로는 보이지 않는다.
 //! 링크 같은 나머지 필드의 자리는 맨 끝이다(`field_walk`). 엉뚱한 글을 품게 된 링크를 거른다.
@@ -29,11 +29,11 @@ use sha2::{Digest, Sha256};
 use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::BinDataContent;
 use rhwp::model::control::{AutoNumber, AutoNumberType, Control, Field, FieldType, Parameter};
-use rhwp::model::shape::Caption;
+use rhwp::model::shape::{Caption, DrawingObjAttr};
 use rhwp::model::paragraph::{ColumnBreakType, FieldRange, Paragraph};
 use rhwp::error::HwpError;
 use rhwp::model::table::{Cell, Table};
-use rhwp::model::style::{Alignment, CharShape, HeadType, LineSpacingType, ParaShape, UnderlineType};
+use rhwp::model::style::{Alignment, CharShape, FillType, HeadType, LineSpacingType, ParaShape, UnderlineType};
 use rhwp::parser::FileFormat;
 
 use super::unpen::unpen;
@@ -90,7 +90,7 @@ pub enum VerifyFailure {
     /// 머리말·꼬리말·각주·미주 안의 `index`번째 문단(`note_format_walk` 순서)의 글자·문단 모양 값이나 스타일 이름이 화면과 다름.
     /// 문단 수가 다르면 짧은 쪽 길이.
     NoteFormat { index: usize },
-    /// 본문에 붙은 글상자 안의 `index`번째 문단(`box_walk` 순서)의 글, 모양 값, 컨트롤 수가 화면과 다름. 문단 수가 다르면 짧은 쪽
+    /// 본문이나 표 칸에 붙은 글상자 안의 `index`번째 문단(`box_walk` 순서)의 글, 모양 값, 컨트롤 수나 그 도형의 선과 배경이 화면과 다름. 문단 수가 다르면 짧은 쪽
     /// 길이.
     Boxes { index: usize },
     /// `index`번째 누름틀(`slot_walk` 순서)의 시작·끝 자리나 든 글이 화면과 다름. 틀의 수가 다르면 짧은 쪽 길이.
@@ -377,8 +377,9 @@ pub fn note_format_walk(core: &DocumentCore) -> Vec<String> {
     out
 }
 
-/// 본문 문단에 바로 붙은 글상자(묶음 안의 것도)의 문단마다, 그 안 표 칸까지(재귀) 한 줄: `구역:문단:컨트롤:글상자 `, 컨트롤 수,
-/// `format_walk`의 줄, 글. 범위 밖 모양 번호는 `?`로 적히므로 새로 깨진 참조도 여기서 드러난다.
+/// 본문 문단과 표 칸에 붙은 글상자(묶음 안의 것도)의 문단마다, 그 안 표 칸까지(재귀) 한 줄: `구역:문단:컨트롤:글상자 `(표 칸의 것이면 칸의
+/// 길이 앞에 온다), 도형의 선과 배경, 컨트롤 수, `format_walk`의 줄, 글. 범위 밖 모양 번호는 `?`로 적히므로 새로 깨진 참조도 여기서
+/// 드러난다.
 pub fn box_walk(core: &DocumentCore) -> Vec<String> {
     fn rec(values: &mut ShapeValues<'_>, at: &str, paras: &[Paragraph], out: &mut Vec<String>) {
         for p in paras {
@@ -390,17 +391,36 @@ pub fn box_walk(core: &DocumentCore) -> Vec<String> {
             }
         }
     }
+    /// 선의 종류·굵기·색과 채우기의 종류·색.
+    fn look(d: &DrawingObjAttr) -> String {
+        let (l, solid) = (&d.border_line, d.fill.solid.filter(|_| d.fill.fill_type != FillType::None));
+        let line = (l.attr & 0x3f != 0).then_some((l.attr & 0x3f, l.width, l.color));
+        format!("{line:?} {:?} {:?}", d.fill.fill_type, solid.map(|s| (s.background_color, s.pattern_type.max(-1))))
+    }
+    fn hosts(values: &mut ShapeValues<'_>, at: &str, p: &Paragraph, out: &mut Vec<String>) {
+        for (ci, c) in p.controls.iter().enumerate() {
+            match c {
+                Control::Table(t) => {
+                    for (k, cell) in t.cells.iter().enumerate() {
+                        cell.paragraphs.iter().enumerate().for_each(|(q, p)| hosts(values, &format!("{at}:{ci}.{k}.{q}"), p, out));
+                    }
+                }
+                Control::Shape(shape) => {
+                    for b in 0..shape.textbox_shape_count() {
+                        let Some(d) = shape.textbox_shape_at(b).and_then(|s| s.drawing()) else { continue };
+                        let paras = d.text_box.as_ref().map_or(&[][..], |t| &t.paragraphs);
+                        rec(values, &format!("{at}:{ci}:{b} {}", look(d)), paras, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let mut values = ShapeValues { core, chars: HashMap::new(), paras: HashMap::new() };
     let mut out = Vec::new();
     for (si, section) in core.document().sections.iter().enumerate() {
         for (pi, p) in section.paragraphs.iter().enumerate() {
-            for (ci, c) in p.controls.iter().enumerate() {
-                let Control::Shape(shape) = c else { continue };
-                for b in 0..shape.textbox_shape_count() {
-                    let text_box = shape.textbox_shape_at(b).and_then(|s| s.drawing()?.text_box.as_ref());
-                    rec(&mut values, &format!("{si}:{pi}:{ci}:{b}"), text_box.map_or(&[], |t| &t.paragraphs), &mut out);
-                }
-            }
+            hosts(&mut values, &format!("{si}:{pi}"), p, &mut out);
         }
     }
     out
@@ -472,7 +492,7 @@ pub struct LayoutExpect {
     /// 머리말·꼬리말·각주·미주 안의 모양(`note_format_walk`)과 범위 밖 참조 수(`note_bad_refs`).
     pub note_shapes: Vec<String>,
     pub note_bad_refs: usize,
-    /// 본문에 붙은 글상자의 글과 모양(`box_walk`).
+    /// 본문과 표 칸에 붙은 글상자의 글과 모양, 선과 배경(`box_walk`).
     pub boxes: Vec<String>,
     /// 누름틀의 자리와 든 글(`slot_walk`).
     pub slots: Vec<String>,

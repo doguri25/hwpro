@@ -70,7 +70,8 @@
   import { insertLate } from '../picture/lateInsert';
   import { isPictureCandidate } from '../picture/bytes';
   import { HANJA_BAR, HANJA_TEXT } from '../hanja/hanjaText';
-  import { BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT } from '../picture/pictureText';
+  import { parseBoxLook } from '../picture/boxLook';
+  import { BOX_LOOK_TEXT, BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
   import type { CharProps } from '../protocol';
@@ -450,7 +451,7 @@
   // 커서가 글상자 안이면 그 상자의 테와 손잡이를 보인다.
   $effect(() => {
     const c = editor?.caret;
-    const at = c?.zone === 'textBox' ? { section: c.pos.section, para: c.pos.para, cell: [], control: c.pos.cell[0].control } : null;
+    const at = c?.zone === 'textBox' ? (editor?.boxAt ?? null) : null;
     const ps = pictures;
     untrack(() => {
       if (ps && !(at && ps.inside ? samePicRef(at, ps.inside) : at === ps.inside)) ps.inside = at;
@@ -684,9 +685,10 @@
 
   /**
    * 커서 자리에 글상자를 넣고 그 안에 커서를 둔다(막대 `/글상자`). 그림처럼 글자처럼 놓는다. 했으면 true. 이미 글상자 안이면 새로 넣지 않고
-   * 그 상자를 고른다(글쇠로 크기와 놓는 법에 닿는 길). 넣을 수 없는 자리면 까닭을 말한다.
+   * 그 상자를 고른다(글쇠로 크기와 놓는 법에 닿는 길). 넣을 수 없는 자리면 까닭을 말한다. `arg`가 있으면(`선 점선`·`배경 노랑`) 넣지 않고, 고르거나
+   * 글을 쓰고 있는 글상자의 선이나 배경을 바꾼다.
    */
-  export async function textBox(): Promise<boolean> {
+  export async function textBox(arg = ''): Promise<boolean> {
     if (mode === 'grid') {
       say(BOX_MAKE_TEXT.grid);
       return false;
@@ -694,7 +696,18 @@
     const ed = editor;
     if (!ed) return false;
     surface?.commitComposition(true);
+    const look = parseBoxLook(arg);
     const here = pictures?.shown;
+    if (look) {
+      const why = 'error' in look ? look.error : !here?.box ? BOX_LOOK_TEXT.pick : here.locked ? BOX_LOOK_TEXT.locked : null;
+      if (why || 'error' in look) {
+        say(why ?? '');
+        return false;
+      }
+      const done = await pictures!.setLook(ed, look);
+      if (done === 'same') say(BOX_LOOK_TEXT.unchanged, true);
+      return done !== 'failed';
+    }
     if (here?.box && ed.zoneKind === 'textBox') {
       pictures?.select(here.at);
       return true;
@@ -703,7 +716,7 @@
     let why: string | null = null;
     const r = await ed.insertLate(() => {
       const at = ed.caret?.pos ?? DOC_START;
-      why = ed.zoneKind ? refusedIn(ed.zoneKind, 'textBox') : at.cell.length > 0 ? BOX_MAKE_TEXT.inCell : null;
+      why = ed.zoneKind ? refusedIn(ed.zoneKind, 'textBox') : null;
       return why ? [] : [{ kind: 'InsertBox', at, ...NEW_BOX, placement: 'inline' }];
     }, () => false);
     if (why) say(why);
@@ -1794,6 +1807,7 @@
           view={viewRect}
           onexit={() => surface?.focusInput()}
           onlocked={say}
+          onopenbar={(text) => onopenbar?.(text)}
         />
       {/if}
       <!-- 미주는 글만 고친다: 하나도 듣지 않는 도구를 띄우지 않는다. -->

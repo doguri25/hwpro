@@ -110,26 +110,35 @@ const STYLE_BY_NAME: Record<string, LineStyle> = {
   실선: 'solid', 파선: 'dash', 점선: 'dot', 일점쇄선: 'dashDot', 이점쇄선: 'dashDotDot', 긴파선: 'longDash', 이중선: 'double', 삼중선: 'triple',
 };
 
-/** `바깥`, `점선 0.5 빨강`, `바깥 이중선`처럼 자리·종류·굵기(mm)·색을 차례 없이 읽는다. 자리가 없으면 모두다. */
-function parseBorder(arg: string): TableCmd | { error: string } {
-  const bad = { error: TABLE_TEXT.borderArg };
-  let border: BorderKind | null = null;
+/** `점선 0.5 빨강`처럼 종류·굵기(mm)·색을 차례 없이 읽는다. 하나도 없으면 null이다. 다른 낱말은 `other`가 받으면 넘어가고, 아니면 `texts.arg`로 답한다. */
+export function parseLine(arg: string, texts: { arg: string; width: string }, other: (word: string) => boolean = () => false): { line: BorderLine | null } | { error: string } {
   const line: BorderLine = { style: null, width: null, color: null };
   const words = arg.replace(/\s+(?=mm)/gi, '').replace(/(긴|일점|이점)\s+(?=파선|쇄선)/g, '$1').split(/\s+/);
   for (const word of words) {
     const mm = parseMm(word);
     const color = parseColor(word);
-    if (Object.hasOwn(BORDER_BY_NAME, word) && border === null) border = BORDER_BY_NAME[word];
-    else if (Object.hasOwn(STYLE_BY_NAME, word) && line.style === null) line.style = STYLE_BY_NAME[word];
+    if (other(word)) continue;
+    if (Object.hasOwn(STYLE_BY_NAME, word) && line.style === null) line.style = STYLE_BY_NAME[word];
     else if (color !== null && line.color === null) line.color = color;
     else if (mm !== null && line.width === null) {
       line.width = BORDER_WIDTHS_MM.indexOf(mm);
-      if (line.width < 0) return { error: TABLE_TEXT.borderWidth };
-    } else return bad;
+      if (line.width < 0) return { error: texts.width };
+    } else return { error: texts.arg };
   }
-  const chosen = line.style !== null || line.width !== null || line.color !== null;
-  if (!chosen) return { name: '테두리', border: border ?? 'all' };
-  return border === 'none' ? bad : { name: '테두리', border: border ?? 'all', line };
+  return { line: line.style !== null || line.width !== null || line.color !== null ? line : null };
+}
+
+/** `바깥`, `점선 0.5 빨강`, `바깥 이중선`처럼 자리와 선을 차례 없이 읽는다. 자리가 없으면 모두다. */
+function parseBorder(arg: string): TableCmd | { error: string } {
+  let border: BorderKind | null = null;
+  const read = parseLine(arg, { arg: TABLE_TEXT.borderArg, width: TABLE_TEXT.borderWidth }, (word) => {
+    if (border !== null || !Object.hasOwn(BORDER_BY_NAME, word)) return false;
+    border = BORDER_BY_NAME[word];
+    return true;
+  });
+  if ('error' in read) return read;
+  if (read.line === null) return { name: '테두리', border: border ?? 'all' };
+  return border === 'none' ? { error: TABLE_TEXT.borderArg } : { name: '테두리', border: border ?? 'all', line: read.line };
 }
 
 const ALIGN_BY_NAME: Record<string, CellAlign> = { 위: 'top', 가운데: 'middle', 아래: 'bottom' };

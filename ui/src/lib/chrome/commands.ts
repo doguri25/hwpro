@@ -3,7 +3,7 @@
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { HANJA_TEXT } from '../hanja/hanjaText';
-import { BOX_MAKE_TEXT } from '../picture/pictureText';
+import { BOX_LOOK_TEXT, BOX_MAKE_TEXT } from '../picture/pictureText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { ENDNOTE_TEXT, MARGIN_NAMES, NOTE_TEXT, ZONE_TEXT, zoneTools } from '../edit/zoneText';
@@ -187,6 +187,15 @@ export function pageBreakItem(opts: { mac?: boolean; disabled?: boolean } = {}):
 export function textBoxItem(opts: { disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'textBox', name: BOX_MAKE_TEXT.commandName, hint: BOX_MAKE_TEXT.commandHint };
   return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 글상자 안에서 글을 쓰는 동안만 나오는 줄: 그 글상자의 선과 배경. 고르면 입력 막대에 이름을 채운다. */
+export function boxLookItems(): CommandItem[] {
+  const { commandName } = BOX_MAKE_TEXT;
+  return [
+    { id: 'textBoxLine', name: `${commandName} ${BOX_LOOK_TEXT.line}`, hint: BOX_LOOK_TEXT.lineHint },
+    { id: 'textBoxFill', name: `${commandName} ${BOX_LOOK_TEXT.fill}`, hint: BOX_LOOK_TEXT.fillHint },
+  ];
 }
 
 /** 명령 목록의 쪽 번호 줄. 쪽 번호를 적을 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */

@@ -226,8 +226,10 @@ export type EditCmd =
   | { kind: 'InsertPicture'; at: TextPos; name: string; width: number | null; height: number | null; placement: Placement }
   | { kind: 'SetPicture'; target: PicRef; width: number | null; height: number | null; natural: boolean; dx: number; dy: number; placement: Placement | null }
   | { kind: 'DeletePicture'; target: PicRef }
-  /** 본문의 `at`에 빈 글상자를 넣고 커서를 그 안에 둔다. 크기는 HU. 옮기고 지우는 것은 `SetPicture`·`DeletePicture`. */
+  /** 본문이나 표 칸의 `at`에 빈 글상자를 넣고 커서를 그 안에 둔다. 크기는 HU(칸보다 넓으면 칸에 맞춘다). 옮기고 지우는 것은 `SetPicture`·`DeletePicture`. */
   | { kind: 'InsertBox'; at: TextPos; width: number; height: number; placement: Placement }
+  /** 글상자의 선과 배경. 없는 것은 그대로 두고, 안의 값이 null이면 없앤다. 선의 null인 값은 지금 선의 것이다. */
+  | { kind: 'SetBox'; target: PicRef; edge?: BoxEdge; fill?: BoxFill }
   // ---- M3d 글자·문단 모양과 스타일 ----
   | { kind: 'FormatChars'; start: TextPos; end: TextPos; props: CharProps }
   | { kind: 'FormatParas'; start: TextPos; end: TextPos; props: ParaProps }
@@ -403,7 +405,13 @@ export interface PicItem {
   over: [number, number, number, number][];
   /** 그림이 아니라 글상자다. 테두리를 눌러야 골라지고, 안을 누르면 글을 고친다. */
   box?: true;
+  /** 글상자의 지금 선과 배경. 그림이면 없다. */
+  look?: BoxLook;
 }
+export interface BoxEdge { line: BorderLine | null }
+export interface BoxFill { color: string | null }
+/** `fancy`는 한 가지 색이 아니라 그러데이션이나 그림, 무늬로 칠한 것이다(그때 `fill`은 null). */
+export interface BoxLook { line: BorderLine | null; fill: string | null; fancy: boolean }
 export interface PagePictures { docId: DocId; revision: number; pages: { page: number; pictures: PicItem[] }[] }
 // ---- M3e 표 고치기 ----
 export type TableRef = PicRef;
@@ -1018,6 +1026,10 @@ const isBorderLine = (v: unknown): v is BorderLine =>
   (v.style === null || (isStr(v.style) && LINE_STYLES.includes(v.style))) &&
   (v.width === null || (isUint(v.width) && v.width < BORDER_WIDTHS_MM.length)) &&
   (v.color === null || isStr(v.color));
+const isBoxEdge = (v: unknown): v is BoxEdge => isRec(v) && hasExactKeys(v, ['line']) && (v.line === null || isBorderLine(v.line));
+const isBoxFill = (v: unknown): v is BoxFill => isRec(v) && hasExactKeys(v, ['color']) && (v.color === null || isStr(v.color));
+const isBoxLook = (v: unknown): v is BoxLook =>
+  isRec(v) && hasExactKeys(v, ['line', 'fill', 'fancy']) && (v.line === null || isBorderLine(v.line)) && (v.fill === null || isStr(v.fill)) && typeof v.fancy === 'boolean';
 const isCellPad = (v: unknown): v is CellPad =>
   isRec(v) && hasExactKeys(v, ['left', 'right', 'top', 'bottom']) && [v.left, v.right, v.top, v.bottom].every((n) => n === null || isUint(n));
 const isBorderKind = (v: unknown): v is BorderKind => v === 'all' || v === 'outside' || v === 'none';
@@ -1280,6 +1292,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'target']) && isPicRef(v.target);
     case 'InsertBox':
       return hasExactKeys(v, ['kind', 'at', 'width', 'height', 'placement']) && isTextPos(v.at) && isUint(v.width) && isUint(v.height) && isPlacement(v.placement);
+    case 'SetBox':
+      return hasExactKeys(v, ['kind', 'target', ...given(v, ['edge', 'fill'])]) && isPicRef(v.target) && (v.edge === undefined || isBoxEdge(v.edge)) && (v.fill === undefined || isBoxFill(v.fill));
     case 'FormatChars':
       return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isCharProps(v.props);
     case 'FormatParas':
@@ -1771,8 +1785,9 @@ const isBoxes = (v: unknown): v is [number, number, number, number][] => Array.i
 function isPicItem(v: unknown): v is PicItem {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked', 'over', ...given(v, ['box'])]) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked', 'over', ...given(v, ['box', 'look'])]) &&
     (v.box === undefined || v.box === true) &&
+    (v.look === undefined || isBoxLook(v.look)) &&
     isPicRef(v.at) &&
     isTextPos(v.anchor) &&
     isUint(v.page) &&

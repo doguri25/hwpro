@@ -67,6 +67,15 @@
           "natural": null,
           "locked": false,
           "box": true,
+          "look": {
+            "line": {
+              "style": "solid",
+              "width": 1,
+              "color": "#000000"
+            },
+            "fill": "#ffffff",
+            "fancy": false
+          },
           "over": []
         }
       ]

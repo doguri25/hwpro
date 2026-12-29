@@ -1,5 +1,5 @@
 //! 견주기의 문단 글(M3g T6, 계획서 "견주는 글"). 구역마다 최상위 문단 하나가 한 줄이다: 그 문단 글 뒤에
-//! 그 문단 표 칸 문단 글들을 `preserve::text_walk`와 같은 차례(칸 안 표는 재귀)로 `\u{1F}`를 앞에 붙여 잇는다. 그 문단에 붙은
+//! 그 문단 표 칸 문단 글들을 `preserve::text_walk`와 같은 차례(칸 안 표는 재귀)로 `\u{1F}`를 앞에 붙여 잇는다. 그 문단과 그 칸들에 붙은
 //! 글상자의 글도 컨트롤 차례로 그렇게 잇는다(고칠 수 있는 글상자만. `zone::box_of`).
 //! 칸과 글상자의 문단은 따로 줄이 없다(표 칸을 고치면 표가 든 문단이 바뀐다).
 //!
@@ -97,20 +97,20 @@ fn row_text(para: &Paragraph) -> String {
     text
 }
 
-/// 문단의 표 칸 문단 글을 `text_walk` 차례로 잇는다(칸 안 표는 재귀). `top`이면 거기 붙은 글상자의 글도.
-fn fold(para: &Paragraph, top: bool, out: &mut String) {
-    let mut list = |paras: &[Paragraph]| {
+/// 문단의 표 칸 문단 글을 `text_walk` 차례로 잇는다(칸 안 표는 재귀). `open`이면(글상자 안이 아니면) 거기 붙은 글상자의 글도.
+fn fold(para: &Paragraph, open: bool, out: &mut String) {
+    let mut list = |paras: &[Paragraph], open| {
         for p in paras {
             out.push(CELL_SEP);
             push_clean(out, &p.text);
-            fold(p, false, out);
+            fold(p, open, out);
         }
     };
     for control in &para.controls {
         match control {
-            Control::Table(table) => table.cells.iter().for_each(|c| list(&c.paragraphs)),
-            Control::Shape(shape) if top => {
-                (0..shape.textbox_shape_count()).filter_map(|i| zone::box_of(shape, i as u32)).for_each(|b| list(&b.paragraphs));
+            Control::Table(table) => table.cells.iter().for_each(|c| list(&c.paragraphs, open)),
+            Control::Shape(shape) if open => {
+                (0..shape.textbox_shape_count()).filter_map(|i| zone::box_of(shape, i as u32)).for_each(|b| list(&b.paragraphs, false));
             }
             _ => {}
         }
@@ -144,7 +144,7 @@ mod tests {
         assert_eq!(rows2[0].own_len, 6, "표 앞 문단");
     }
 
-    /// 본문 문단에 붙은 글상자의 글은 그 문단의 줄에 이어진다(그 안의 표도). 고칠 수 없는 글상자(세로쓰기, 표 칸 안)는 뺀다.
+    /// 본문 문단과 표 칸에 붙은 글상자의 글은 그 문단의 줄에 이어진다(그 안의 표도). 고칠 수 없는 세로쓰기 글상자는 뺀다.
     #[test]
     fn boxes_fold_into_their_paragraph() {
         let e = DocEngine::open(&box_fixture(true, false)).unwrap();
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(rows[1], ["둘째 문단", "묶음 하나", "묶음 둘"]);
         assert_eq!(rows[2], ["셋째 문단", "표 앞", "", "왼칸", "오른칸"]);
         assert_eq!(rows[4], ["다섯째 문단"]);
-        assert!(rows[5].iter().all(|t| !t.contains("칸 안 상자")), "{:?}", rows[5]);
+        assert_eq!(rows[5].iter().filter(|t| t.contains("칸 안 상자")).count(), 1, "{:?}", rows[5]);
     }
 
     #[test]

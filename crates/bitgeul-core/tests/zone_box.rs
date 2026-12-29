@@ -1,4 +1,4 @@
-//! 본문에 붙은 글상자의 글 고치기(넣기·지우기·바꾸기·나누기·합치기·조합·모양)와 커서, 찾기, 되돌리기, 저장.
+//! 본문과 표 칸에 붙은 글상자의 글 고치기(넣기·지우기·바꾸기·나누기·합치기·조합·모양)와 커서, 찾기, 되돌리기, 저장.
 //! `cargo test -p bitgeul-core --all-features --test zone_box`
 //!
 //! 시험 문서는 `testkit::box_fixture`이고 자리는 `BoxSpot`이다. 저장은 제품과 같은 길이다(내보내기 → 병합 → 단위 검사 → 검증).
@@ -21,12 +21,12 @@ use bitgeul_core::preserve::{
 use bitgeul_core::protocol::{
     Align, CaretZone, CellStep, CharProps, EditCmd, EditResult, ErrorCode, FindRange, LineSpacing, Motion, ParaProps, Placement, TextPos,
 };
-use bitgeul_core::testkit::{box_fixture, png_bytes, BoxSpot};
+use bitgeul_core::testkit::{box_fixture, cell_box_fixture, png_bytes, BoxSpot};
 use rhwp::model::control::Control;
 use rhwp::model::shape::ShapeObject;
 
 const KINDS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
-const OPEN: [BoxSpot; 5] = [BoxSpot::Plain, BoxSpot::GroupFirst, BoxSpot::GroupSecond, BoxSpot::WithTable, BoxSpot::Inline];
+const OPEN: [BoxSpot; 6] = [BoxSpot::Plain, BoxSpot::GroupFirst, BoxSpot::GroupSecond, BoxSpot::WithTable, BoxSpot::Inline, BoxSpot::InCell];
 
 // ---- 도우미 ----
 
@@ -152,7 +152,11 @@ fn tree(u: &[u8], hwpx: bool) -> Node {
 fn shape_bytes(file: &[u8], hwpx: bool, para: usize) -> Vec<Vec<u8>> {
     let u = unit(file, hwpx, para);
     let t = tree(&u, hwpx);
-    let d = t.children().find(|c| c.is_drawing()).expect("도형 마디");
+    // 표 칸의 글상자면 표 안에 있다.
+    fn drawing(n: &Node) -> Option<&Node> {
+        n.children().find_map(|c| if c.is_drawing() { Some(c) } else { drawing(c) })
+    }
+    let d = drawing(&t).expect("도형 마디");
     let own = |n: &Node| -> Vec<Vec<u8>> { n.own().map(|r| u[r.clone()].to_vec()).collect() };
     let mut out = own(d);
     for l in d.children() {
@@ -473,7 +477,7 @@ fn the_screen_after_an_edit_is_the_saved_one() {
         props: ParaProps { margin_left: Some(20000), margin_right: Some(20000), ..Default::default() },
     };
     for (what, o) in docs {
-        for spot in [BoxSpot::Plain, BoxSpot::GroupSecond, BoxSpot::WithTable] {
+        for spot in [BoxSpot::Plain, BoxSpot::GroupSecond, BoxSpot::WithTable, BoxSpot::InCell] {
             let head = at(&open(&o), spot, 0, 0);
             let all = texts(&open(&o), spot)[0].chars().count() as u32;
             let tail = TextPos { offset: 2, ..head.clone() };
@@ -504,7 +508,7 @@ fn the_screen_after_an_edit_is_the_saved_one() {
 fn shapes_of_letters_and_paragraphs() {
     for (hwpx, differ) in KINDS {
         let o = box_fixture(hwpx, differ);
-        for spot in [BoxSpot::Plain, BoxSpot::GroupSecond, BoxSpot::TableCell(1)] {
+        for spot in [BoxSpot::Plain, BoxSpot::GroupSecond, BoxSpot::TableCell(1), BoxSpot::InCell] {
             let what = format!("{spot:?} hwpx={hwpx} differ={differ}");
             let mut e = open(&o);
             let inside = box_walk(e.core_for_test());
@@ -535,11 +539,9 @@ fn closed_places_and_commands_are_refused_before_the_edit() {
     for hwpx in [false, true] {
         let o = box_fixture(hwpx, false);
         let mut e = open(&o);
-        for spot in [BoxSpot::Vertical, BoxSpot::InCell] {
-            let p = spot.find(e.core_for_test());
-            assert_eq!(code(e.apply(&[insert(p.clone(), "가")], 0)), ErrorCode::ZoneUnsupported, "{spot:?}");
-            assert_eq!(e.caret_rect(&p).expect_err("커서").code, ErrorCode::BadPosition, "{spot:?}");
-        }
+        let p = BoxSpot::Vertical.find(e.core_for_test());
+        assert_eq!(code(e.apply(&[insert(p.clone(), "가")], 0)), ErrorCode::ZoneUnsupported);
+        assert_eq!(e.caret_rect(&p).expect_err("커서").code, ErrorCode::BadPosition);
         let p = at(&e, BoxSpot::Plain, 0, 1);
         let none = TextPos { cell: vec![CellStep { cell: 1, ..p.cell[0] }], ..p.clone() };
         assert_eq!(code(e.apply(&[insert(none, "가")], 0)), ErrorCode::BadPosition, "없는 글상자");
@@ -1132,10 +1134,10 @@ fn find_sees_the_boxes_and_replaces_all() {
     for (hwpx, differ) in KINDS {
         let o = box_fixture(hwpx, differ);
         let mut e = open(&o);
-        // "상자"는 떠 있는 글상자에 셋, 글줄 안에 하나다. 칸 안 글상자와 세로쓰기 글상자, 글상자의 캡션은 커서가 서지 않아 잠긴 곳이다.
+        // "상자"는 떠 있는 글상자에 셋, 글줄 안과 표 칸 안에 하나씩이다. 세로쓰기 글상자와 글상자의 캡션은 커서가 서지 않아 잠긴 곳이다.
         let r = e.find("상자").expect("찾기");
         let open_ones: Vec<_> = r.matches.iter().filter(|m| !m.locked).collect();
-        let want: Vec<TextPos> = (0..3).map(|p| at(&e, BoxSpot::Plain, p, 0)).chain([at(&e, BoxSpot::Inline, 0, 4)]).collect();
+        let want: Vec<TextPos> = (0..3).map(|p| at(&e, BoxSpot::Plain, p, 0)).chain([at(&e, BoxSpot::Inline, 0, 4), at(&e, BoxSpot::InCell, 0, 4)]).collect();
         assert_eq!(open_ones.iter().map(|m| m.start.clone()).collect::<Vec<_>>(), want, "hwpx={hwpx}");
         assert!(open_ones.iter().all(|m| m.page == Some(0)), "hwpx={hwpx} differ={differ}");
         assert_eq!(r.matches.len(), 6, "hwpx={hwpx} differ={differ}");
@@ -1156,7 +1158,7 @@ fn find_sees_the_boxes_and_replaces_all() {
         assert_eq!(texts(&e, BoxSpot::Plain), ["네모 첫째", "네모 둘째", "네모 셋째"]);
         assert_eq!(texts(&e, BoxSpot::Inline), ["줄 안 네모"]);
         let mut re = open(&save(&mut e));
-        assert_eq!(re.find("네모").expect("찾기").total, 4);
+        assert_eq!(re.find("네모").expect("찾기").total, 5);
         undo(&mut e);
         assert_eq!(save(&mut e), o);
     }
@@ -1242,5 +1244,90 @@ fn a_saved_box_that_lost_its_text_is_caught() {
         });
         let got = verify(&bad, &s.r1, &s.text, &s.pictures, &s.shapes).map(|_| ());
         assert!(matches!(got, Err(VerifyFailure::Boxes { .. })), "hwpx={hwpx}: {got:?}");
+    }
+}
+
+// ---- 표 칸 안의 글상자 ----
+
+/// 도형이 다르게 쓰여 안쪽만 열린 표에서도 칸 안 글상자의 글은 고쳐지고, 그 도형과 이웃 칸은 받은 바이트 그대로다.
+#[test]
+fn a_box_in_a_cell_is_edited_in_a_half_open_table() {
+    for hwpx in [false, true] {
+        let o = cell_box_fixture(hwpx);
+        let mut e = open(&o);
+        let base = e.ensure_base_for_test().expect("기준");
+        assert!(matches!(base.unit_lock(0, 5), UnitLock::Inner(_)), "hwpx={hwpx}");
+        let spot = BoxSpot::InCell;
+        let cmds = [insert(at(&e, spot, 0, 3), "의"), EditCmd::SplitParagraph { at: at(&e, spot, 0, 2) }];
+        let r = e.apply(&cmds, 0).expect("고치기");
+        assert_eq!(r.caret.zone, Some(CaretZone::TextBox));
+        assert_eq!(texts(&e, spot), ["칸 ", "안의 상자"]);
+        let (s, out) = snap(&mut e);
+        assert_eq!(verify_units(&s.base, &out, &s.r1, &s.journal), Ok(()), "hwpx={hwpx}");
+        verify(&out, &s.r1, &s.text, &s.pictures, &s.shapes).expect("검증");
+        assert_eq!(shape_bytes(&out, hwpx, 5), shape_bytes(&o, hwpx, 5), "hwpx={hwpx}: 도형의 나머지");
+        for p in (0..7).filter(|p| *p != 5) {
+            assert_eq!(unit(&out, hwpx, p), unit(&o, hwpx, p), "hwpx={hwpx}: 문단 {p}");
+        }
+        let mut re = open(&out);
+        assert_eq!(texts(&re, spot), ["칸 ", "안의 상자"]);
+        assert_eq!(laid(&mut re), screen(&mut e), "hwpx={hwpx}");
+
+        // 도형의 바이트가 하나라도 다르면 단위 검사가 막는다.
+        let bad = with_section(&out, hwpx, |mut sec| {
+            if hwpx {
+                let x = String::from_utf8(sec).expect("UTF-8");
+                return x.replace("keepMe=\"7\"", "keepMe=\"8\"").into_bytes();
+            }
+            let r = parse_recs(&sec).expect("레코드").into_iter().rfind(|r| r.tag == TAG_SHAPE_COMPONENT).expect("도형");
+            sec[r.body + 60] ^= 1;
+            sec
+        });
+        assert_ne!(bad, out);
+        assert_eq!(verify_units(&s.base, &bad, &s.r1, &s.journal), Err(VerifyFailure::Outside { section: 0, unit: 5 }), "hwpx={hwpx}");
+
+        // 도형의 모형이 바뀌었으면 병합이 받지 않는다.
+        let Control::Table(t) = e.core_mut_for_test().document_mut().sections[0].paragraphs[5].controls.first_mut().expect("표") else { panic!("표") };
+        let boxed = t.cells[0].paragraphs[0].controls.iter_mut().find_map(|c| if let Control::Shape(s) = c { s.drawing_mut() } else { None });
+        boxed.expect("칸 글상자").border_line.width += 11;
+        let s = e.export_for_save().expect("내보내기");
+        let got = merge(&s.base, &s.r1, &s.journal, &PreserveOptions::default()).map(|_| ());
+        assert_eq!(got, Err(PreserveError::InnerConflict { section: 0, why: "자기 부분" }), "hwpx={hwpx}");
+    }
+}
+
+/// 저장본의 칸 안 글상자 글이나 그 선이 화면과 다르면 검증이 막는다.
+#[test]
+fn a_saved_box_in_a_cell_that_changed_is_caught() {
+    for hwpx in [false, true] {
+        let mut e = open(&box_fixture(hwpx, false));
+        e.apply(&[insert(at(&e, BoxSpot::InCell, 0, 0), "가")], 0).expect("넣기");
+        let (s, out) = snap(&mut e);
+        verify(&out, &s.r1, &s.text, &s.pictures, &s.shapes).expect("시험 준비");
+        let utf16 = |t: &str| -> Vec<u8> { t.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let words = |t: &str| if hwpx { t.as_bytes().to_vec() } else { utf16(t) };
+        let lost = with_section(&out, hwpx, |sec| {
+            let (from, to) = (words("가칸 안"), words("나칸 안"));
+            let at = sec.windows(from.len()).position(|w| w == from).expect("글");
+            [&sec[..at], &to, &sec[at + from.len()..]].concat()
+        });
+        let line = with_section(&out, hwpx, |mut sec| {
+            if hwpx {
+                let mut x = String::from_utf8(sec).expect("UTF-8");
+                let at = x.rfind("<hp:lineShape color=\"#000000\"").expect("선") + "<hp:lineShape color=\"".len();
+                x.replace_range(at..at + 7, "#ff0000");
+                return x.into_bytes();
+            }
+            // SHAPE_COMPONENT에서 선의 색은 그리기 정보의 처음이다(변환 행렬 둘 뒤).
+            let r = parse_recs(&sec).expect("레코드").into_iter().rfind(|r| r.tag == TAG_SHAPE_COMPONENT).expect("도형");
+            let line = [0u32.to_le_bytes(), 33u32.to_le_bytes()].concat();
+            let at = r.body + sec[r.body..r.end].windows(8).rposition(|w| w == line).expect("선");
+            sec[at] = 0xff;
+            sec
+        });
+        for (what, bad) in [("글", lost), ("선", line)] {
+            let got = verify(&bad, &s.r1, &s.text, &s.pictures, &s.shapes).map(|_| ());
+            assert!(matches!(got, Err(VerifyFailure::Boxes { .. })), "hwpx={hwpx} {what}: {got:?}");
+        }
     }
 }

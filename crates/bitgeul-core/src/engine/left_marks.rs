@@ -98,8 +98,9 @@ pub(super) fn carrying<T>(
         left.clear();
     }
     let whole = (keep != EndKeep::Nothing && slot::ends_empty(p, at.offset)).then(|| p.clone());
-    // 되돌리며 나눌 때는 받은 자리로 가야 하므로 옮기지 않는다. 표지가 갈린 문단에서는 순번을 믿을 수 없어 두고 본다.
-    let stays = if keep == EndKeep::Nothing || !at.cell.is_empty() || !left.is_empty() || whole.is_some() { Vec::new() } else { pinned(p, at.offset) };
+    // Enter로 나눌 때만 남긴다. 되돌리며 나눌 때는 받은 자리로 가야 하고, 쪽을 나누면 앞 문단의 글이 개체와 다른 쪽에 있어 가리지 않는다.
+    // 표지가 갈린 문단에서는 순번을 믿을 수 없어 두고 본다.
+    let stays = if keep != EndKeep::Inline || !at.cell.is_empty() || !left.is_empty() || whole.is_some() { Vec::new() } else { pinned(p, at.offset) };
     let last = p.controls.len();
     let done = split(core)?;
     if let Some(back) = container_mut(core, at)?.get_mut(para + 1) {
