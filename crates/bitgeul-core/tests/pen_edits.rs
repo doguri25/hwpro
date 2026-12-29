@@ -148,8 +148,7 @@ fn a_paragraph_with_a_blank_slot_before_a_pen_opens() {
 }
 
 /// 다시 읽어도 받은 것과 같게 적을 수 없는 문단은 전처럼 잠근다. rhwp는 읽은 글의 뒤 빈칸을 떼고 안내문과 견주므로, 칠한 안내문(형광펜의 속 조각
-/// 열한 글자만큼 범위가 밀려 읽힌다) 뒤에 빈칸이 이어지면 안내문과 빈칸을 함께 걷는다. 다시 읽으면 칠한 안내문이라 글로 둔다. 짝 없는 필드 끝은 rhwp가
-/// 안내문을 걷으며 두고 간다.
+/// 열한 글자만큼 범위가 밀려 읽힌다) 뒤에 빈칸이 이어지면 안내문과 빈칸을 함께 걷는다. 다시 읽으면 칠한 안내문이라 글로 둔다.
 #[test]
 fn a_paragraph_that_does_not_add_up_stays_locked() {
     for place in PLACES {
@@ -157,10 +156,6 @@ fn a_paragraph_that_does_not_add_up_stays_locked() {
             let spaces = format!("{head}{{B①안내말②}}{}(서명){{L라}}마", " ".repeat(11));
             assert!(locked(&spaces, place), "{head} {place:?}");
         }
-    }
-    for place in PLACES {
-        let o = build(place, true, &["앞{K가나", "{B안내말}마}바①다②{L라}사", "딴 문단"]);
-        assert!(DocEngine::open(&o).expect("열기").pos_locked_for_test(&place.at(1, 0)).expect("잠금"), "{place:?}");
     }
 }
 

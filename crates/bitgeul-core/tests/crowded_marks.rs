@@ -142,6 +142,18 @@ fn dropping_a_bookmark_from_a_wordless_link() {
     check(&[true, false], &[(&["{L▦{K}}", "딴 문단"], drop, &["{L▦}", "딴 문단"]), (&["{L{K}▦}가", "딴 문단"], drop, &["{L▦}가", "딴 문단"])]);
 }
 
+/// 안내문 뒤에서 끝나는 걸친 필드와 형광펜이 함께 있는 문단. 끝을 안내문만큼 당겨 읽으므로 잠그지 않는다.
+#[test]
+fn a_blank_slot_before_a_far_end_and_a_pen_opens() {
+    check(
+        &[true],
+        &[
+            (&["앞{K가나", "{B안내말}마}바①다②{L라}사", "딴 문단"], |p| vec![insert(p, 1, 1)], &["앞{K가나", "{S안내말}마}새바①다②{L라}사", "딴 문단"]),
+            (&["앞{K가나", "{B안내말}마}바①다②{L라}사", "딴 문단"], |p| vec![insert(p, 1, 2), delete(p, (1, 0), (1, 1))], &["앞{K가나", "}{S안내말}바새①다②{L라}사", "딴 문단"]),
+        ],
+    );
+}
+
 /// 블록 책갈피를 나누면 그 끝이 뒤 문단의 것이 된다. 그 끝과 맞붙어 시작하는 링크가 더 뒤 문단에서 끝나도 저장된다.
 #[test]
 fn a_split_leaves_a_far_end_before_a_link_that_ends_later() {
