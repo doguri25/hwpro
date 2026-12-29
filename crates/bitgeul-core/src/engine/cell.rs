@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{erase, far_ends, left_marks, look, note_make, pens, slot, swap};
+use super::{ends, erase, far_ends, left_marks, look, note_make, pens, slot, swap};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -244,6 +244,7 @@ pub(crate) fn exec(
                 edit::discard_undo(core, &undo);
                 return Err(rhwp_err("칸 합치기")(e));
             }
+            ends::settle(core, &caret);
             journal.cell_join(p);
             Ok(Applied { forward: cmd.clone(), undo, caret })
         }
@@ -415,6 +416,7 @@ fn delete_protected(
             .map_err(|e| (rhwp_err("칸 지우기: 합치기")(e), changed))?;
         changed = true;
     }
+    ends::settle(core, from);
     let json = path_json(from);
     for &(i, is_table) in plan.interior.iter().rev() {
         let deleted = if is_table {
@@ -566,6 +568,7 @@ pub(crate) fn exec_undo(
                 .map_err(rhwp_err("되돌리기: 칸 합치기"))?;
             journal.cell_join(p);
             let joined = at(p, prev, prev_len);
+            ends::settle(core, &joined);
             look::put_joined(core, &joined, look)?;
             Ok(joined)
         }

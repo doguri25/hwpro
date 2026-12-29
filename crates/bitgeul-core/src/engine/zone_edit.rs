@@ -32,7 +32,7 @@ use super::format::{Executed, Job};
 use super::journal::EditJournal;
 use super::seam::Seam;
 use super::zone::Zone;
-use super::{endnote_lines, format, left_marks, page_fit, pens, picture, save, slot, swap, zone, zone_make};
+use super::{endnote_lines, ends, format, left_marks, page_fit, pens, picture, save, slot, swap, zone, zone_make};
 use crate::protocol::{CellStep, EditCmd, TextPos, ZoneField};
 
 /// rhwp 머리말 함수가 컨트롤을 부르는 이름: (머리말인가, 적용 쪽 번호). 머리말·꼬리말이 아니면 `None`.
@@ -702,10 +702,12 @@ fn change_lined(core: &mut DocumentCore, at: &TextPos, cmd: &EditCmd, seam: Opti
                 Place::MarginCell | Place::Box => core.merge_paragraph_in_cell_by_path(s, at.para as usize, &path_of(at)),
                 Place::Note => {
                     on_note(core, at, |core, para, control| core.merge_paragraph_in_footnote_native(s, para, control, p))?;
+                    ends::settle(core, &spot(at, p - 1, end));
                     return as_saved(core, at).map(|()| spot(at, p - 1, end));
                 }
             }
             .map_err(failed("머리말·꼬리말·글상자 합치기"))?;
+            ends::settle(core, &spot(at, p - 1, end));
             as_saved(core, at)?;
             Ok(spot(at, p - 1, end))
         }

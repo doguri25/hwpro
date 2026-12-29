@@ -14,7 +14,7 @@ use super::error::EngineError;
 use super::look::{self, container_mut};
 use super::memo::is_memo;
 use super::swap::width;
-use super::{erase, far_ends, gap, leaf, lift, para_at};
+use super::{ends, erase, far_ends, gap, leaf, lift, para_at};
 use crate::protocol::TextPos;
 
 /// 글자 `[a, b)`를 지운 뒤의 문단.
@@ -48,6 +48,9 @@ pub(super) fn along<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos,
             return Err(e);
         }
     };
+    if leaf(from) != leaf(to) {
+        ends::settle(core, from);
+    }
     if let (Some(cuts), Ok(paras)) = (cuts, container_mut(core, from)) {
         if let Some(p) = paras.get_mut(leaf(from) as usize) {
             put(p, a, &cuts);

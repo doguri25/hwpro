@@ -22,7 +22,7 @@ use super::page_break::with_snapshot_of;
 use super::place::{may_be_on, page_range};
 use super::zone::{self, Zone};
 use super::zone_make::keeps_lines;
-use super::{zone_edit, DocEngine, EngineError};
+use super::{ends, zone_edit, DocEngine, EngineError};
 use crate::preserve::verify::{look_pages, looks_alike, PageLook};
 use crate::preserve::{Highest, PreserveBase};
 use crate::protocol::{DocFormat, EditCmd, ErrorCode, NoMemo, TextPos};
@@ -248,6 +248,7 @@ fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received:
     // 메모를 품은 필드의 품은 수를 저장하고 다시 연 것과 같게 한다. rhwp는 메모를 끼우면서 그 수를 두고 본다.
     let from = memo.start_char_idx;
     p.field_ranges.iter_mut().filter(|r| r.control_idx < at && from < r.end_char_idx).for_each(|r| r.inner_slot_count += 1);
+    ends::order(p);
     Some(())
 }
 

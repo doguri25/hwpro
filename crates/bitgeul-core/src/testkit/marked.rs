@@ -373,7 +373,7 @@ pub fn shown(core: &DocumentCore, place: Place, n: usize) -> Vec<String> {
     (0..n).map(|i| drawn(paragraph_of(core, &place.at(i, 0)))).collect()
 }
 
-/// hwpx 파일에 적힌 문단들.
+/// hwpx 파일에 적힌 문단들. 안쪽보다 먼저 닫힌 필드의 끝은 `}×`로 적는다.
 pub fn written(b: &[u8], place: Place) -> Vec<String> {
     let x = section_xml(b);
     let list = "<hp:subList";
@@ -385,6 +385,11 @@ pub fn written(b: &[u8], place: Place) -> Vec<String> {
         Place::Header => &x[from("<hp:header ")..],
     };
     let (mut out, mut line, mut text) = (Vec::new(), String::new(), false);
+    let mut open: Vec<&str> = Vec::new();
+    let id = |tag: &str, name: &str| -> Option<(usize, usize)> {
+        let a = tag.find(name)? + name.len();
+        Some((a, a + tag[a..].find('"')?))
+    };
     while let Some(i) = rest.find('<') {
         if text {
             line += &rest[..i];
@@ -400,7 +405,18 @@ pub fn written(b: &[u8], place: Place) -> Vec<String> {
             "/hp:subList" => break,
             "hp:secPr" => skip = Some("</hp:secPr>"),
             "hp:header" => skip = Some("</hp:header>"),
-            "hp:fieldEnd" => line.push('}'),
+            "hp:fieldEnd" => {
+                line.push('}');
+                let (a, b) = id(tag, "beginIDRef=\"").expect("짝");
+                match open.iter().rposition(|x| *x == &tag[a..b]) {
+                    Some(k) if k + 1 == open.len() => drop(open.pop()),
+                    Some(k) => {
+                        open.remove(k);
+                        line.push('×');
+                    }
+                    None => line.push('×'),
+                }
+            }
             "hp:markpenBegin" => line.push(if tag.contains("#0F0") { '③' } else { '①' }),
             "hp:markpenEnd" => line.push('②'),
             "hp:footNote" => (line.push('¹'), skip = Some("</hp:footNote>")).0,
@@ -408,6 +424,8 @@ pub fn written(b: &[u8], place: Place) -> Vec<String> {
             "hp:tbl" => (line.push('▦'), skip = Some("</hp:tbl>")).0,
             "hp:newNum" => line.push('№'),
             "hp:fieldBegin" => {
+                let (a, b) = id(tag, " id=\"").expect("번호");
+                open.push(&tag[a..b]);
                 let kind = tag.split("type=\"").nth(1).and_then(|t| t.split('"').next()).unwrap_or_default();
                 line.push('{');
                 line.push(match kind {

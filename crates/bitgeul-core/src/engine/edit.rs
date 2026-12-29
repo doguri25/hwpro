@@ -17,6 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::caret::{cmp_pos, same_container};
 use super::cell;
+use super::ends;
 use super::erase::{self, Spread};
 use super::error::EngineError;
 use super::far_ends;
@@ -651,6 +652,7 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
                 discard_undo(core, &undo);
                 return Err(rhwp_err("합치기")(e));
             }
+            ends::settle(core, &caret);
             journal.join(p.section, p.para);
             Ok(Applied { forward: cmd.clone(), undo, caret })
         }
@@ -960,6 +962,7 @@ fn delete_protected(
         core.merge_paragraph_native(s, p + 1).map_err(|e| (rhwp_err("지우기: 합치기")(e), changed))?;
         changed = true;
     }
+    ends::settle(core, from);
     for &(i, _) in plan.interior.iter().rev() {
         core.delete_control_native(s, p, i).map_err(|e| (rhwp_err("지우기: 개체")(e), changed))?;
         changed = true;
@@ -1129,6 +1132,7 @@ pub(crate) fn exec_undo(
                 .map_err(rhwp_err("되돌리기: 합치기"))?;
             journal.join(p.section, p.para);
             let joined = at(p, p.para - 1, prev_len);
+            ends::settle(core, &joined);
             put_joined(core, &joined, look)?;
             Ok(joined)
         }

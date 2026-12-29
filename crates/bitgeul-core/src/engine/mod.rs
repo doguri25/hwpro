@@ -24,6 +24,7 @@ mod deco;
 pub(crate) mod edit;
 mod dues;
 mod endnote_lines;
+mod ends;
 mod erase;
 pub mod error;
 mod far_ends;
