@@ -23,7 +23,11 @@
   // 이미 목록에 있는 낱말이면 단추를 보이지 않는다. 목록을 읽기 전에는 모르므로 기다린다.
   let known = $state(true);
 
-  onMount(() => void words.load().then(() => (known = !!words.words?.includes(fix.to))));
+  onMount(() => {
+    // 목록이 늦게 읽히면 그사이 알림이 사라져 `fix`가 없을 수 있다.
+    const { to } = fix;
+    void words.load().then(() => (known = !!words.words?.includes(to)));
+  });
 
   $effect(() => {
     if (over || inside) return;
