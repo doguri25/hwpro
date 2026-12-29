@@ -8,7 +8,7 @@
 //!   따른다. 제목이 끼면 글자 크기가 섞이지 않게 합치기 전에 종류를 맞춘다.
 //! - 글자 표시(W3, `FormatChars`의 굵게·기울임·취소선·코드): 문단 구조를 바꾸지 않는다. 표시가 든 문단을 고치는 묶음은 고친
 //!   뒤의 글을 미리 만들어(`act`, 엔진이 하는 것과 같은 규칙) 그 문단만 적어 본다(`check_text`). 문서 전체를 파싱하지 않는다.
-//! - 표가 든 문단: 글을 칠 수 없지만 지우는 범위 안에 통째로 들거나, 그 문단에서 Enter를 치거나(아래에 새 본문), 바로 아래 빈 문단을
+//! - 표나 그림이 든 문단: 글을 칠 수 없지만 지우는 범위 안에 통째로 들거나, 그 문단에서 Enter를 치거나(아래에 새 본문), 바로 아래 빈 문단을
 //!   지울 수는 있다. 칸 안의 편집은 `md_cells.rs`가 본다.
 //! - `SetBlockKind`: 범위의 문단이 모두 바꿀 수 있어야 한다(`Row::turnable`). 잠긴 조각이면 `PART_LOCKED`, 겹 목록·밑줄
 //!   제목·딸린 글이 있는 항목이면 `MD_BLOCK_KIND`. 받기 전에 저장까지 미리 해 보고(`markdown::write_checked`) 적을 수
@@ -20,7 +20,7 @@ use crate::engine::journal::Origin;
 use crate::engine::marks::apply_props;
 use crate::engine::{DocEngine, EngineError, ParaKind};
 use crate::markdown::{self, Grid, Mark, Rich};
-use crate::protocol::{BlockKind, EditCmd, ErrorCode, TextPos};
+use crate::protocol::{BlockKind, CharProps, EditCmd, ErrorCode, TextPos};
 
 use super::source::{self, fill_blanks, plan, unsupported, MdDoc, MdPara};
 
@@ -42,7 +42,9 @@ pub(super) struct Row {
     fixed: bool,
     /// 표가 든 문단이면 그 표. `free`는 늘 거짓이다.
     pub(super) grid: Option<Grid>,
-    /// 고칠 수 있는 표인가.
+    /// 그림이 든 문단이면 그 그림의 번호. `free`는 늘 거짓이다.
+    pub(super) pic: Option<u16>,
+    /// 고칠 수 있는 표나 그림인가.
     open: bool,
 }
 
@@ -54,9 +56,21 @@ impl Row {
         self
     }
 
-    /// 글도 표도 없는 문단인가.
+    /// 그림을 넣거나 지운 뒤의 문단.
+    pub(super) fn with_pic(mut self, pic: Option<u16>) -> Row {
+        (self.open, self.free) = (pic.is_some(), pic.is_none());
+        self.pic = pic;
+        self
+    }
+
+    /// 표나 그림이 차지한 문단인가.
+    pub(super) fn holds(&self) -> bool {
+        self.grid.is_some() || self.pic.is_some()
+    }
+
+    /// 글도 표도 그림도 없는 문단인가.
     pub(super) fn is_empty(&self) -> bool {
-        self.grid.is_none() && self.text.is_empty()
+        !self.holds() && self.text.is_empty()
     }
 
     pub(super) fn body(self) -> Row {
@@ -80,7 +94,7 @@ impl Row {
 
     fn new_after(&self, text: Rich) -> Row {
         let inner = self.kind.list_depth().is_some_and(|d| d > 0 || matches!(self.kind, ParaKind::Follow { .. }));
-        Row { origin: Origin::New, text, blank: self.blank, touched: true, kind: self.kind, free: true, inner, fixed: false, grid: None, open: false }
+        Row { origin: Origin::New, text, blank: self.blank, touched: true, kind: self.kind, free: true, inner, fixed: false, grid: None, pic: None, open: false }
     }
 
     /// 화면에서 고르는 종류. 겹 항목·이어지는 문단·코드는 없다.
@@ -132,15 +146,19 @@ pub(super) fn rows(md: &MdDoc, engine: &DocEngine) -> Vec<Row> {
                     let kind = if md.locked[b] { was } else { kind.unwrap_or(was) };
                     // 종류를 바꾼 원래 문단은 이제 딸린 문단이 아니다.
                     let (inner, fixed) = (inner && kind == was, fixed && kind == was);
-                    Row { origin, text, blank, touched: false, kind, free: !md.locked[b], inner, fixed, grid: None, open: false }
+                    Row { origin, text, blank, touched: false, kind, free: !md.locked[b], inner, fixed, grid: None, pic: None, open: false }
                 }
                 None => {
                     let free = matches!(origin, Origin::New) || md.frags.is_empty();
                     let kind = kind.unwrap_or(ParaKind::Body);
-                    let row = Row { origin: Origin::New, text: Rich::default(), blank, touched: false, kind, free, inner: false, fixed: false, grid: None, open: false };
+                    let row = Row { origin: Origin::New, text: Rich::default(), blank, touched: false, kind, free, inner: false, fixed: false, grid: None, pic: None, open: false };
                     Row { origin, touched: false, ..row.new_after(text) }
                 }
             };
+            if let Some(pic) = engine.md_picture(p) {
+                let open = row.free;
+                return Row { pic: Some(pic), open, free: false, ..row };
+            }
             if !table {
                 return row;
             }
@@ -273,9 +291,9 @@ pub(super) fn is_structural(cmd: &EditCmd) -> bool {
 
 /// 지금 문단들을 저장까지 해 볼 수 있는가. 종류를 정했는데 비어 있는 문단은 글이 들어올 자리이므로 채워서 본다.
 pub(super) fn can_save(md: &MdDoc, rows: &[Row]) -> bool {
-    let para = |r: &Row| MdPara { origin: r.origin.clone(), text: r.text.clone(), kind: r.kind, grid: r.grid.clone() };
+    let para = |r: &Row| MdPara { origin: r.origin.clone(), text: r.text.clone(), kind: r.kind, grid: r.grid.clone(), pic: r.pic };
     let paras: Vec<_> = rows.iter().map(para).collect();
-    plan(md, &fill_blanks(md, &paras, "가")).is_ok_and(|e| markdown::write_checked(&md.map, &e).is_ok())
+    plan(md, &fill_blanks(md, &paras, "가"), None).is_ok_and(|e| markdown::write_checked(&md.map, &e).is_ok())
 }
 
 /// 묶음을 보고 풀어 돌려준다. 자리가 틀린 명령은 그대로 두어 엔진이 묶음 전체를 거절하게 한다.
@@ -305,11 +323,11 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
         if !a.cell.is_empty() || !b.cell.is_empty() {
             return Err(EngineError::part_locked(0, a.para));
         }
-        // 표가 든 문단에 해도 되는 일(머리 주석).
+        // 표나 그림이 든 문단에 해도 되는 일(머리 주석).
         let whole = |l: usize| match cmd {
             EditCmd::DeleteRange { .. } => p < l && l < q,
             EditCmd::SplitParagraph { .. } => true,
-            EditCmd::JoinWithPrevious { .. } => l == p && p < q && rows[q].grid.is_none() && rows[q].text.is_empty(),
+            EditCmd::JoinWithPrevious { .. } => l == p && p < q && rows[q].is_empty(),
             _ => false,
         };
         if let Some(l) = (p..=q).find(|l| !(rows[*l].free || rows[*l].open && whole(*l))) {
@@ -321,11 +339,11 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
                 merge(&mut rows, p, q, a.offset, tail, &mut out);
                 out.push(cmd.clone());
             }
-            EditCmd::JoinWithPrevious { .. } if rows[p].grid.is_some() => {
+            EditCmd::JoinWithPrevious { .. } if rows[p].holds() => {
                 rows.remove(q);
                 out.push(cmd.clone());
             }
-            EditCmd::SplitParagraph { .. } if rows[p].grid.is_some() => {
+            EditCmd::SplitParagraph { .. } if rows[p].holds() => {
                 rows.insert(p + 1, rows[p].blank_after());
                 out.push(cmd.clone());
             }
@@ -335,6 +353,30 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
                     merge(&mut rows, p, q, keep, tail, &mut out);
                 }
                 out.push(cmd.clone());
+            }
+            // 할 일에서 Enter: 새 항목도 할 일이다. 상자만 있는 항목이면 상자를 지우고 빈 항목의 Enter와 같이 목록을 끝낸다.
+            EditCmd::SplitParagraph { .. } if typed && a.offset >= 2 && has_check(&rows[p]) => {
+                if rows[p].text.len() == 2 {
+                    rows[p].text = Rich::default();
+                    rows[p].touched = true;
+                    out.push(EditCmd::DeleteRange { from: at(p), to: TextPos { offset: 2, ..at(p) } });
+                    split(md, &mut rows, p, 0, typed, &mut out)?;
+                } else {
+                    let bare = rows[p].text.is_plain();
+                    split(md, &mut rows, p, a.offset, typed, &mut out)?;
+                    let text = format!("{} ", markdown::CHECKS[0].0);
+                    let add = EditCmd::InsertText { at: at(p + 1), text };
+                    let row = &mut rows[p + 1];
+                    act(&mut row.text, &mut row.blank, row.kind, &add, 0, 0);
+                    out.push(add);
+                    // 앞 글의 굵게 따위가 상자에 옮으면 상자로 적을 수 없다.
+                    if !bare {
+                        let props = CharProps { bold: Some(false), italic: Some(false), strike: Some(false), ..CharProps::default() };
+                        let clear = EditCmd::FormatChars { start: at(p + 1), end: TextPos { offset: 2, ..at(p + 1) }, props };
+                        act(&mut row.text, &mut row.blank, row.kind, &clear, 0, 2);
+                        out.push(clear);
+                    }
+                }
             }
             EditCmd::SplitParagraph { .. } => split(md, &mut rows, p, a.offset, typed, &mut out)?,
             EditCmd::SetBlockKind { block, .. } => {
@@ -371,6 +413,12 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
         return Err(denied());
     }
     Ok(out)
+}
+
+/// 확인 상자로 시작하는 목록 항목인가.
+fn has_check(row: &Row) -> bool {
+    let mut chars = row.text.chars().map(|c| c.0);
+    matches!(row.kind, ParaKind::Item { .. }) && chars.next().is_some_and(|c| markdown::CHECKS.iter().any(|k| k.0 == c)) && chars.next() == Some(' ')
 }
 
 /// 문단 `p`의 앞 `keep`글자와 문단 `q`의 남은 글 `tail`이 한 문단이 된다. 필요하면 종류 명령을 먼저 붙인다.
@@ -451,4 +499,34 @@ pub(super) fn block_state(md: &MdDoc, engine: &DocEngine, a: &TextPos, b: &TextP
     let same = picked.iter().all(|r| r.turnable() && r.kind == picked[0].kind);
     let nested = (p..=q).any(|l| rows.get(l + 1).is_some_and(|n| n.inner));
     (same && !nested).then_some(first)
+}
+
+/// 문단 `p`의 `offset`자리에 표나 그림이 차지할 빈 본문 문단을 만드는 명령과 그 문단의 번호. 빈 문단이면 그 문단을 쓰고, 글 가운데면 나누고 그 사이에 둔다.
+pub(super) fn room_for_block(rows: &mut Vec<Row>, p: usize, offset: u32) -> (Vec<EditCmd>, usize) {
+    let cut = |para: usize, offset: u32| EditCmd::SplitParagraph { at: TextPos { offset, ..at(para) } };
+    let mut out = Vec::new();
+    let mut k = p;
+    if rows[p].holds() {
+        out.push(cut(p, offset));
+        rows.insert(p + 1, rows[p].blank_after());
+        k = p + 1;
+    } else if !rows[p].is_empty() {
+        let tail = rows[p].split_after(offset);
+        rows[p].touched = true;
+        out.push(cut(p, offset));
+        rows.insert(p + 1, tail);
+        // 맨 앞이면 앞에 생긴 빈 문단을 쓰고, 끝이면 뒤에 생긴 것을 쓴다. 가운데면 하나 더 나눈다.
+        if !rows[p].is_empty() {
+            k = p + 1;
+            if !rows[k].is_empty() {
+                let blank = rows[k].new_after(Rich::default());
+                out.push(cut(k, 0));
+                rows.insert(k, blank);
+            }
+        }
+    }
+    if rows[k].kind != ParaKind::Body {
+        out.push(set(k, BlockKind::Body));
+    }
+    (out, k)
 }

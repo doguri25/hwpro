@@ -685,8 +685,8 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         EditCmd::SplitParagraph { at: p } => {
             let look = look_to_split(&core.document().sections[s(p)].paragraphs[p.para as usize], p.para, p.offset);
             touch(core, journal, p.section)?;
-            // 원문을 따로 지키는 문서의 표만 든 문단: 표는 제자리에 있어야 원문의 표로 남으므로 새 문단을 아래에 만든다.
-            let keep = if journal.sourced() && holds_table_only(core, p) { EndKeep::Host } else { EndKeep::Inline };
+            // 원문을 따로 지키는 문서의 표나 그림만 든 문단: 제자리에 있어야 원문의 것으로 남으므로 새 문단을 아래에 만든다.
+            let keep = if journal.sourced() && holds_object_only(core, p) { EndKeep::Host } else { EndKeep::Inline };
             split_body(core, p, keep, None, "나누기")?;
             journal.split(p.section, p.para);
             let next = at(p, p.para + 1, 0);
@@ -847,10 +847,10 @@ pub(crate) enum EndKeep {
     Host,
 }
 
-/// 글 없이 표만 든 본문 문단인가.
-fn holds_table_only(core: &DocumentCore, at: &TextPos) -> bool {
+/// 글 없이 표나 그림만 든 본문 문단인가.
+fn holds_object_only(core: &DocumentCore, at: &TextPos) -> bool {
     let para = core.document().sections.get(at.section as usize).and_then(|s| s.paragraphs.get(at.para as usize));
-    para.is_some_and(|p| p.text.is_empty() && p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+    para.is_some_and(|p| p.text.is_empty() && p.controls.iter().any(|c| matches!(c, Control::Table(_) | Control::Picture(_))))
 }
 
 /// 글 자리(`TextPos.offset`)를 rhwp가 문단을 나눌 때 받는 칸 자리로 바꾼다. rhwp는 글자와 "칸을 차지하는" 컨트롤을

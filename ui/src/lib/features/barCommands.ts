@@ -21,7 +21,6 @@ import { BOX_MAKE_TEXT, SHAPE_TEXT } from '../picture/pictureText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { ENDNOTE_TEXT, NOTE_TEXT, ZONE_TEXT } from '../edit/zoneText';
-import { docCaps } from '../format/docCaps';
 import { FORMAT_TEXT } from '../format/formatText';
 import { parseSwitch } from '../format/units';
 import { newestFirst } from '../rec/recList';
@@ -34,6 +33,8 @@ import { READ_MS } from '../ai/aiSession.svelte';
 import { CHECK_TEXT } from '../check/checkText';
 import { MEMO_TEXT } from '../memo/memoText';
 import { BRIEF_TEXT } from '../brief/briefText';
+import { SOURCE_TEXT } from '../source/sourceText';
+import { docCaps } from '../format/docCaps';
 import { FORM_TEXT } from '../form/formText';
 import { readMemoAuthor } from '../memo/memoAuthor';
 import type { MemoDraftAt } from '../memo/memoSession.svelte';
@@ -119,7 +120,7 @@ export interface FeatureLayerApi {
   /** 오른쪽 위에 카드가 뜰 자리가 있는가. 이 문서의 AI 제안이 쓰고 있으면 알리고 false. */
   hasRoom(): boolean;
   /** 그 카드가 보이게 앞에 떠 있는 것을 거둔다. */
-  makeRoom(card: 'memo' | 'form' | 'brief' | 'check' | 'summary'): void;
+  makeRoom(card: 'memo' | 'form' | 'brief' | 'source' | 'check' | 'summary'): void;
   /** 최근 문서 카드(`/최근`). */
   openRecent(): void;
 }
@@ -159,6 +160,8 @@ export interface FeatureCtx {
   form?: FormControl;
   /** 기한 목록 세션. 없으면 `/공문`은 마치지 못한다. */
   brief?: BriefControl;
+  /** 마크다운 원문 보기(`/원문`). */
+  source?: { open(docId: DocId): Promise<boolean> };
   /** 채울 곳으로 가기(`/채울곳`). 지금 문서를 고칠 수 없으면 null. 갔거나 빈 곳이 없으면 true. */
   slot?: (() => Promise<boolean>) | null;
   /** 새 문서를 만들고 열린 뒤 그 번호를 준다. 못 만들었거나 이미 만드는 중이면 null(까닭은 저장소가 알린다). 없으면 문서 없이 녹음을 시작하지 못한다. */
@@ -537,6 +540,17 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       return anchorCommand(ctx, cmd.kind, cmd.arg);
     case 'brief':
       return openBrief(ctx);
+    case 'source': {
+      if (!ctx.source) return false;
+      if (!ctx.tab || ctx.tab.status.state !== 'ready' || !docCaps(ctx.tab.format).source) {
+        ctx.say(ctx.tab?.status.state === 'ready' ? SOURCE_TEXT.notMd : SOURCE_TEXT.noDoc, 4000);
+        return false;
+      }
+      if (!hasRoom(ctx)) return false;
+      const done = await ctx.source.open(ctx.tab.docId);
+      if (done) ctx.layer?.makeRoom('source');
+      return done;
+    }
     case 'form': {
       if (!ctx.form) return false;
       if (!ctx.tab || ctx.tab.status.state !== 'ready') {

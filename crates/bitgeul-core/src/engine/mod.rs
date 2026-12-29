@@ -51,6 +51,7 @@ mod look;
 pub(crate) mod looks;
 pub(crate) mod marks;
 pub(crate) mod md_table;
+pub(crate) mod md_pic;
 mod memo;
 mod memo_change;
 mod memo_make;
@@ -106,7 +107,7 @@ pub use table::clip::Cells;
 pub use cache::CacheStats;
 pub use build::{BuildBlock, ParaKind, ParaLink};
 pub use build_table::{BuildCell, BuildTable};
-pub(crate) use build::ListPlace;
+pub(crate) use build::{Extras, ListPlace};
 pub(crate) use format::block_target;
 pub use cache::{RhwpCacheBudget, SvgCache};
 #[cfg(feature = "testkit")]
@@ -553,8 +554,11 @@ impl DocEngine {
         let Some(first) = cmds.first() else {
             return Err(EngineError::bad_position());
         };
-        // 그림 명령은 혼자 온다(그림 명령 하나 = 되돌리기 한 번).
-        if cmds.len() > 1 && cmds.iter().any(picture::is_picture_cmd) {
+        // 그림 명령은 혼자 온다(그림 명령 하나 = 되돌리기 한 번). 마크다운에서만 그림을 둘 문단을 만드는 명령이 앞에 온다(`session/md_pics.rs`).
+        let made_room = |c: &EditCmd| matches!(c, EditCmd::SplitParagraph { .. } | EditCmd::SetBlockKind { .. });
+        let roomed = self.markdown
+            && cmds.split_last().is_some_and(|(l, rest)| matches!(l, EditCmd::InsertPicture { .. }) && rest.iter().all(made_room));
+        if cmds.len() > 1 && !roomed && cmds.iter().any(picture::is_picture_cmd) {
             return Err(EngineError::bad_position());
         }
         // 표 명령도 혼자 온다(M3e). 다른 명령과 섞이거나 둘이 오면 `BAD_ARGS`.
@@ -580,7 +584,7 @@ impl DocEngine {
         for cmd in cmds {
             edit::precheck(cmd)?;
         }
-        if let EditCmd::InsertPicture { name, .. } = first {
+        if let Some(EditCmd::InsertPicture { name, .. }) = cmds.last() {
             if self.pictures.get(name).is_none() {
                 return Err(EngineError::new(ErrorCode::BadArgs, "그림 표에 없는 이름"));
             }
@@ -855,7 +859,7 @@ impl DocEngine {
         }
         self.journal.settle_seam();
         let after = self.journal.snapshot(&sections);
-        let picture = done.first().and_then(|a| match (&a.forward, &a.undo) {
+        let picture = if roomed { done.last() } else { done.first() }.and_then(|a| match (&a.forward, &a.undo) {
             (EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. }, edit::Undo::PicRestore { inserted: Some(target), .. }) => Some(target.clone()),
             (EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::SetBox { target, .. }, _) => Some(target.clone()),
             _ => None,
@@ -870,7 +874,7 @@ impl DocEngine {
         if let Some(spot) = held {
             return Ok(EditResult { skipped, shifts, ..self.held_result(spot) });
         }
-        if let (EditCmd::InsertPicture { .. }, Some(r)) = (first, &picture) {
+        if let (Some(EditCmd::InsertPicture { .. }), Some(r)) = (cmds.last(), &picture) {
             if !self.picture_renders(r) {
                 // 그 쪽을 그릴 수 없다: 방금 묶음을 되돌리고 다시 하기 목록에서도 뺀다(계획 "그려 보기").
                 match self.history_step(false, None, now_ms) {

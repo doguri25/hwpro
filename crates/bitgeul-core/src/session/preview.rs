@@ -36,6 +36,7 @@ pub(crate) struct PreviewKey {
     pub version: u32,
     /// 바이트를 여는 길(지난 모습은 문서와 형식이 같다).
     pub open_as: OpenAs,
+    pub folder: Option<std::path::PathBuf>,
 }
 
 /// 스레드가 일에 건네는 엔진 상태.
@@ -428,7 +429,7 @@ impl Thread {
             if self.shared.panic_next.swap(false, Ordering::SeqCst) {
                 panic!("시험: 미리 보기 열기 패닉");
             }
-            super::source::open(key.open_as, bytes).map(|(e, _)| e)
+            super::source::open(key.open_as, bytes, key.folder.as_deref()).map(|(e, _)| e)
         }));
         drop(permit);
         match result {

@@ -121,9 +121,9 @@ fn error_codes_are_38() {
     // 여섯을 더해 74개, 녹음(Q1)이 하나(MIC_DENIED)를 더해 75개, 마크다운(W2)이
     // 하나(MD_BLOCK_KIND)를 더해 76개, 맥 앱 옮기기가 하나(UPDATE_MOVE_DENIED)를 더해 77개, 글상자가 하나(BOX_TOO_TIGHT)를 더해 78개, 사본 저장이 하나(SAVE_REFUSED)를 더해 79개,
     // AI 사용 한도가 하나(AI_LIMIT)를 더해 80개, AI에 보낼 양이 하나(AI_TOO_LONG)를 더해 81개, 인쇄 시간 제한이 둘(PRINTER_SILENT, PRINT_UNSURE)을 더해 83개, 문서마다 AI 끄기가 셋(AI_OFF, AI_OFF_FULL, AI_OFF_UNREAD)을 더해 86개,
-    // 다른 형식으로 저장이 둘(CONVERT_FAILED, CONVERT_STALE)을 더해 88개가 됐다.
+    // 다른 형식으로 저장이 둘(CONVERT_FAILED, CONVERT_STALE)을 더해 88개, 마크다운의 그림이 하나(MD_PICTURE_UNSAVED)를 더해 89개가 됐다.
     // 표 코드 여섯은 그대로 32..38 자리다.
-    assert_eq!(ErrorCode::ALL.len(), 88);
+    assert_eq!(ErrorCode::ALL.len(), 89);
     assert_eq!(
         &ErrorCode::ALL[32..38],
         [

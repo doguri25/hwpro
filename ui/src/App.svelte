@@ -21,7 +21,7 @@
   import type { ConvertDeps } from './lib/convert/convert.svelte';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, convertItem, recentItem, painterItems, briefItem, formItem, memoItem, anchorItems, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, textBoxItem, boxLookItems, pictureShapeItems, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, hanjaItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, convertItem, recentItem, painterItems, briefItem, sourceItem, formItem, memoItem, anchorItems, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, textBoxItem, boxLookItems, pictureShapeItems, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, hanjaItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiPreview, type PreviewAsk } from './lib/ai/aiPreview.svelte';
@@ -40,6 +40,7 @@
   import { MemoSession } from './lib/memo/memoSession.svelte';
   import { BriefAi } from './lib/brief/briefAi.svelte';
   import { BriefSession } from './lib/brief/briefSession.svelte';
+  import { SourceSession } from './lib/source/sourceSession.svelte';
   import { FormAi, FormSession } from './lib/form/formSession.svelte';
   import { cardMarks } from './lib/features/cardMarks';
   import { readMemoAuthor } from './lib/memo/memoAuthor';
@@ -95,7 +96,7 @@
   import { formatKey, type FormatAction } from './lib/format/shortcuts';
   import { docCaps } from './lib/format/docCaps';
   import { mdRejectText } from './lib/markdown/mdText';
-  import { blockCmd, blockItems, isBlockCmdName } from './lib/markdown/blockKinds';
+  import { TASK_NAME, blockCmd, blockItems, checkCmds, isBlockCmdName } from './lib/markdown/blockKinds';
   import { isMarkCmdName, onlyMarks } from './lib/markdown/inlineMarks';
   import { FormatSession } from './lib/format/formatSession.svelte';
   import { CANDIDATES, actionCmd, buildCmd, commandItems, isEmptySel, pickItem, type BuildResult, type FormatBuilder, type FormatSel } from './lib/format/formatCmds';
@@ -322,7 +323,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), ...(canEdit && ed?.zoneKind === 'textBox' ? boxLookItems() : []), ...(canEdit && docView?.pickedPicture() ? pictureShapeItems() : []), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote }), ...anchorItems({ disabled: !editable })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...convertRows(t), ...historyCommandItems(), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable && docCaps(t.format).pictures ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), ...(canEdit && ed?.zoneKind === 'textBox' ? boxLookItems() : []), ...(canEdit && docView?.pickedPicture() ? pictureShapeItems() : []), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote }), ...anchorItems({ disabled: !editable })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...convertRows(t), ...historyCommandItems(), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), ...(docCaps(t.format).source ? [sourceItem()] : []), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -835,6 +836,7 @@
     if (check.docId === docId) check.close();
     memo.forget(docId);
     brief.forget(docId);
+    source.forget(docId);
     form.forget(docId);
     slots.forget(docId);
     notes.reopened(docId);
@@ -1104,6 +1106,20 @@
     },
     briefAi,
   );
+  // 마크다운 원문 보기(`/원문`). 읽기만 하고, 펼친 채 종이에서 계속 고친다.
+  const source = new SourceSession(backend, {
+    say: (text, ms) => say(text, ms),
+    settle: (docId) => settleFor(docId, false)(),
+    caretPara: (docId) => {
+      const editor = store.activeId === docId ? editorNow() : null;
+      return editor?.zone ? null : (editor?.caret?.pos.para ?? null);
+    },
+    caretAt: (pos) => {
+      const editor = editorNow();
+      void editor?.caretAt(pos);
+      return editor !== null;
+    },
+  });
   // 양식 채우기(`/채우기`). 카드는 FeatureLayer가 그리고, 넣기는 편집 한 묶음이다.
   const formAi: FormAi = new FormAi(backend, aiPreview, {
     ...cardHost,
@@ -1230,6 +1246,7 @@
       for (const id of [ai.askingDoc, ai.shown?.docId]) if (id && !open.includes(id)) ai.forget(id);
       for (const id of known) if (!open.includes(id)) {
         brief.forget(id);
+        source.forget(id);
         form.forget(id);
       }
       known = open;
@@ -1804,11 +1821,29 @@
       onbar();
       return false;
     }
+    if (name === TASK_NAME) return runTask(docId);
     const out = await editorNow()?.formatWith(async (sel) => blockCmd(name, arg, sel));
     if (!out) return false;
     if ('error' in out.step) tell(docId, '', out.step.error);
     else tell(docId, out.step.say);
     return out.ok;
+  }
+
+  /** `/할일`: 커서의 문단을 할 일로 만들거나, 할 일이면 한 것과 하지 않은 것을 오간다. */
+  async function runTask(docId: string): Promise<boolean> {
+    const ed = editorNow();
+    const pos = ed?.caret?.pos;
+    if (!ed || !pos || pos.cell.length > 0) return false;
+    await settleFor(docId, false)();
+    const start = { ...pos, offset: 0 };
+    const [now, head] = await Promise.all([backend.docFormat(docId, start, start), backend.docText(docId, start, { ...pos, offset: 2 })]).catch(() => [null, ''] as const);
+    const step = checkCmds(pos, now?.block, head);
+    if (!step) return false;
+    const r = await ed.applyBatch(step.cmds);
+    if (!r) return false;
+    void ed.caretAt({ ...pos, offset: pos.offset + (step.cmds.some((c) => c.kind === 'InsertText') ? 2 : 0) });
+    tell(docId, step.say);
+    return true;
   }
 
   /** 막대·목록의 모양 명령(`/크기 12` → name `크기`, arg `12`). 실행했으면 true(막대를 비운다). */
@@ -2102,6 +2137,7 @@
       memo,
       bookmarks,
       brief,
+      source,
       form,
       hanjaWhy,
       convert: convertDeps,
@@ -2401,7 +2437,7 @@
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
   {#each views.shown as t (t.docId)}
     {@const on = t.docId === store.activeId}
-    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => { store.noteRevision(t.docId, rev); ai.docChanged(t.docId, rev); }} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); brief.docChanged(t.docId, rev); form.docChanged(t.docId, rev); slots.docChanged(t.docId); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => (text === HANJA_BAR ? askHanja(t) : void openTableBar(t, text, null))} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && aiCardUp ? ai : null} aiPreview={on ? aiPreview : null} aiMarks={on && !aiCardUp ? cardMarks([hanjaMark, memo, form, brief], t.docId) : []} {slots} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.askingDoc === t.docId || ai.shown?.docId === t.docId} onpaperkey={paperAside} />
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => { store.noteRevision(t.docId, rev); ai.docChanged(t.docId, rev); }} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); brief.docChanged(t.docId, rev); source.docChanged(t.docId, rev); form.docChanged(t.docId, rev); slots.docChanged(t.docId); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => (text === HANJA_BAR ? askHanja(t) : void openTableBar(t, text, null))} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && aiCardUp ? ai : null} aiPreview={on ? aiPreview : null} aiMarks={on && !aiCardUp ? cardMarks([hanjaMark, memo, form, brief], t.docId) : []} {slots} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.askingDoc === t.docId || ai.shown?.docId === t.docId} onpaperkey={paperAside} />
   {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {recent} onrecent={(id) => void openRecent(id)} onmorerecent={() => void feature({ kind: 'recent', arg: '' })} {dragging} />{/if}
@@ -2443,7 +2479,7 @@
   {/if}
 
   <!-- 첫 바퀴 기능의 카드·패널 층(설정 섬 등). -->
-  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} onpaper={() => docView?.focus()} attext={atText} {say} {ai} {rec} {recordings} {summary} {player} {check} {memo} {form} {brief} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} ahead={exitAsk !== null || closeCard !== null || saveCard || !!fan?.open} />
+  <FeatureLayer bind:this={featureLayer} onfocusreturn={focusBack} onpaper={() => docView?.focus()} attext={atText} {say} {ai} {rec} {recordings} {summary} {player} {check} {memo} {form} {brief} {source} {link} {recent} onrecent={(id) => void openRecent(id)} oninsertsummary={(text, lines) => insertText(text, SUMMARY_TEXT.inserted, lines)} oninserttranscript={(text) => insertText(text, REC_TEXT.inserted)} onmicsettings={isTauri() && isMac ? () => void backend.micSettings().catch(() => say(REC_TEXT.micSettingsFailed, 6000)) : undefined} activeDocId={tab?.docId ?? null} ahead={exitAsk !== null || closeCard !== null || saveCard || !!fan?.open} />
 
   <input
     bind:this={pictureInput}

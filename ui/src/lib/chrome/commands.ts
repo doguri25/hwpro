@@ -17,6 +17,7 @@ import { MEMO_TEXT } from '../memo/memoText';
 import { ANCHOR_TEXT } from '../link/anchorText';
 import { FORM_TEXT } from '../form/formText';
 import { BRIEF_TEXT } from '../brief/briefText';
+import { SOURCE_TEXT } from '../source/sourceText';
 import { SLOT_TEXT } from '../edit/slotText';
 import { LOOK_TEXT } from '../theme/lookText';
 import { WORDS_TEXT } from '../settings/wordsText';
@@ -47,7 +48,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'form' | 'link' | 'bookmark' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'pictureCrop' | 'pictureTurn' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai' | 'convert';
+export type FeatureKind = 'form' | 'link' | 'bookmark' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'source' | 'slot' | 'update' | 'words' | 'textBox' | 'pictureCrop' | 'pictureTurn' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai' | 'convert';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -88,6 +89,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   링크: 'link',
   책갈피: 'bookmark',
   공문: 'brief',
+  원문: 'source',
   채우기: 'form',
   양식: 'form',
   채울곳: 'slot',
@@ -302,6 +304,11 @@ export function changesCommandItem(): CommandItem {
 export function formItem(opts: { disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'form', name: FORM_TEXT.commandName, alias: FORM_TEXT.commandAlias, hint: FORM_TEXT.commandHint };
   return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 원문 줄(`/원문`). 마크다운 문서에서만 보인다. */
+export function sourceItem(): CommandItem {
+  return { id: 'source', name: SOURCE_TEXT.commandName, hint: SOURCE_TEXT.commandHint };
 }
 
 /** 기한 줄(`/공문`). 읽기만 하므로 열린 문서면 늘 켜져 있다. */

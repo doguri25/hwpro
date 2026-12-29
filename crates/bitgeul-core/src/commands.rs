@@ -576,7 +576,7 @@ mod dev {
         let bytes = crate::fsio::read_plain(path).map_err(CmdError::new)?;
         let size = bytes.len() as u64;
         let sha: [u8; 32] = Sha256::digest(&bytes).into();
-        let (engine, _) = open(open_as(path.as_os_str()), bytes).map_err(|e| CmdError::new(e.code))?;
+        let (engine, _) = open(open_as(path.as_os_str()), bytes, path.parent()).map_err(|e| CmdError::new(e.code))?;
         Ok(FileReport {
             size,
             sha256: sha.iter().map(|b| format!("{b:02x}")).collect(),

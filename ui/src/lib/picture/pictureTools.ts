@@ -14,7 +14,9 @@ const FILL_PREFIX = 'fill:';
 const LINES = ['solid', 'dash', 'dot', 'double'] as const satisfies readonly LineStyle[];
 
 /** `open`이 'main'이 아니면 둘째 줄이 `sub`에 담긴다. 글상자에는 원래 크기와 자르기, 돌리기가 없고, 선과 배경이 있다. */
-export function pictureTools(item: PicItem, open: ToolRow = 'main'): { items: ToolItem[]; sub: ToolItem[] } {
+/** `plain`이면 지우기만 있다(마크다운에는 그림의 크기와 자리를 적을 수 없다). */
+export function pictureTools(item: PicItem, open: ToolRow = 'main', plain = false): { items: ToolItem[]; sub: ToolItem[] } {
+  if (plain) return { items: [{ id: 'remove', label: TOOL_ITEM_TEXT.remove, danger: true }], sub: [] };
   const own: ToolItem[] = item.box
     ? [
         { id: 'line', label: BOX_LOOK_TEXT.line, pressed: open === 'line' },

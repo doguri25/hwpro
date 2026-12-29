@@ -350,5 +350,9 @@
   {
     "code": "CONVERT_STALE",
     "message": "그사이 문서를 고쳐서 달라지는 것을 다시 살펴봐야 합니다."
+  },
+  {
+    "code": "MD_PICTURE_UNSAVED",
+    "message": "마크다운에서는 그림을 문서 옆 폴더에 둡니다. 문서를 먼저 저장한 뒤 넣어 주세요."
   }
 ]

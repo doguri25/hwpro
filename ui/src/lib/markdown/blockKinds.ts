@@ -3,7 +3,14 @@ import type { CommandItem } from '../chrome/commandList';
 import type { BlockKind, EditCmd, TextPos } from '../protocol';
 import { parseSwitch } from '../format/units';
 
+/** 할 일 명령의 이름. */
+export const TASK_NAME = '할일';
+
 export const BLOCK_TEXT = {
+  task: '할 일',
+  done: '한 일로 표시했습니다.',
+  undone: '아직 하지 않은 일로 표시했습니다.',
+  taskHint: '확인 상자가 있는 항목 만들기, 한 일 표시하기',
   headingRange: '제목은 1에서 6까지입니다.',
   bodyHint: '보통 문단',
   listArg: '목록은 이름만 적으면 됩니다. 보통 문단으로 되돌리려면 /본문을 써 주세요.',
@@ -29,7 +36,29 @@ export function blockMark(before: string, typed: string): BlockMark | null {
   return { block, typed: m[0].length - before.length, length: m[0].length };
 }
 
-const NAMES = new Set(['제목', '글머리표', '번호', '본문']);
+/** 항목 맨 앞에서 `[ ] `나 `[x] `의 빈칸을 막 쳤으면 그 자리에 놓을 확인 상자. */
+export function checkMark(before: string, typed: string): { box: string; typed: number; length: number } | null {
+  const m = /^\[([ xX])\] /.exec(before + typed);
+  if (!m || m[0].length <= before.length) return null;
+  return { box: m[1] === ' ' ? CHECKS[0] : CHECKS[1], typed: m[0].length - before.length, length: m[0].length };
+}
+
+/** 확인 상자의 글자(하지 않은 것, 한 것). 항목 글의 맨 앞에 빈칸과 함께 온다(핵심부 `markdown::CHECKS`). */
+export const CHECKS = ['☐', '☑'] as const;
+
+/** `/할일`: 문단의 지금 종류와 앞 두 글자로 정한 고침. 항목이 아니면 할 일로 만들고, 상자가 있으면 한 것과 하지 않은 것을 오간다. */
+export function checkCmds(at: TextPos, block: BlockKind | null | undefined, head: string): { cmds: EditCmd[]; say: string } | null {
+  if (!block) return null;
+  const start = { ...at, offset: 0 };
+  const now = CHECKS.findIndex((c) => head === `${c} `);
+  const item = block.kind === 'bullet' || block.kind === 'number';
+  if (item && now >= 0) return { cmds: [{ kind: 'ReplaceRange', start, end: { ...at, offset: 1 }, text: CHECKS[1 - now], expect: CHECKS[now] }], say: now === 0 ? BLOCK_TEXT.done : BLOCK_TEXT.undone };
+  const cmds: EditCmd[] = [{ kind: 'InsertText', at: start, text: `${CHECKS[0]} ` }];
+  if (!item) cmds.unshift({ kind: 'SetBlockKind', start, end: start, block: { kind: 'bullet' } });
+  return { cmds, say: BLOCK_TEXT.task };
+}
+
+const NAMES = new Set(['제목', '글머리표', '번호', '본문', TASK_NAME]);
 export const isBlockCmdName = (name: string): boolean => NAMES.has(name);
 
 /** 막대 명령을 고침으로. 범위는 고른 문단 모두(없으면 커서 문단)이고, `say`는 읽어 주기 글이다. */
@@ -50,6 +79,7 @@ export function blockItems(opts: { disabled?: boolean } = {}): CommandItem[] {
     ...[1, 2, 3, 4, 5, 6].map((n) => row(`제목 ${n}`, BLOCK_TEXT.spaceHint('#'.repeat(n)))),
     row('글머리표', BLOCK_TEXT.spaceHint('-')),
     row('번호', BLOCK_TEXT.spaceHint('1.')),
+    row(TASK_NAME, BLOCK_TEXT.taskHint),
     row('본문', BLOCK_TEXT.bodyHint),
   ];
 }

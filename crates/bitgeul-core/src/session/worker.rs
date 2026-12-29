@@ -481,7 +481,7 @@ pub(crate) fn try_open(gate: &OpenGate, path: &std::path::Path, bytes: &[u8]) ->
     let tried = std::thread::Builder::new()
         .name("reload-check".into())
         .stack_size(WORKER_STACK_BYTES)
-        .spawn(move || match catch_unwind(AssertUnwindSafe(|| super::source::open(open_as, copy))) {
+        .spawn(move || match catch_unwind(AssertUnwindSafe(|| super::source::open(open_as, copy, None))) {
             Ok(Ok((engine, _))) => {
                 drop_quietly(engine);
                 Ok(())
@@ -494,6 +494,15 @@ pub(crate) fn try_open(gate: &OpenGate, path: &std::path::Path, bytes: &[u8]) ->
         .unwrap_or(Err(ErrorCode::EnginePanic));
     drop(permit);
     tried
+}
+
+/// 마크다운의 새 그림은 문서 옆에 둔다. 이름을 정하지 않은 문서에는 옆이 없다.
+fn need_place(side: &SaveSide, cmds: &[EditCmd]) -> Result<(), EngineError> {
+    let puts = cmds.iter().any(|c| matches!(c, EditCmd::InsertPicture { .. }));
+    if puts && matches!(side.kind(), super::source::SourceKind::Markdown(_)) && side.doc.location().is_none() {
+        return Err(EngineError::new(ErrorCode::MdPictureUnsaved, "그림을 둘 자리가 없음"));
+    }
+    Ok(())
 }
 
 fn open(
@@ -567,7 +576,8 @@ fn open(
             return Err(OpenFail::Cancelled);
         }
         // 원본 바이트는 엔진(한컴)이나 원문 지도(마크다운·ODT)가 들고 있는다. 읽은 Vec은 여기서 놓는다.
-        super::source::open(open_as, bytes).map(|(e, kind)| (e, kind, sha)).map_err(OpenFail::Error)
+        let folder = side.doc.location().and_then(|l| l.canonical.parent().map(std::path::Path::to_path_buf));
+        super::source::open(open_as, bytes, folder.as_deref()).map(|(e, kind)| (e, kind, sha)).map_err(OpenFail::Error)
     }));
     // 조판이 끝났으니 다음 문서가 열기를 시작해도 된다.
     drop(permit);
@@ -716,7 +726,8 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     HistorySource::Typed
                 };
                 // 원문 형식이 받지 못하는 고침은 엔진을 바꾸기 전에 거절한다(`session::source`).
-                let r = super::source::check_edit(side.kind(), e, cmds)
+                let r = need_place(side, &cmds)
+                    .and_then(|()| super::source::check_edit(side.kind(), e, cmds))
                     .and_then(|cmds| {
                         let judge = super::source::judge(side.kind(), &cmds);
                         e.apply_judged(&cmds, caret.as_ref(), now(), judge.as_deref())
@@ -775,7 +786,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 r
             }),
             Job::Source(reply) => run_job(id, &mut engine, shared, reply, |e| {
-                super::source::source_text(side.kind(), e).map(|mut r| {
+                super::source::source_text(side.kind(), e, side.doc.location().map(|l| l.canonical).as_deref()).map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 })
@@ -828,6 +839,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }),
             Job::Pictures { pages, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.pictures(&pages).map(|mut r| {
+                    super::source::lock_pictures(side.kind(), e, &mut r);
                     r.doc_id = id.to_string();
                     r
                 });

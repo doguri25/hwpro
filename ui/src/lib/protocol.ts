@@ -59,7 +59,7 @@ export const ERROR_CODES = [
   // AI를 끈 기록이 가득 찼거나 깨져서 모든 문서를 막았음.
   'AI_OFF_FULL', 'AI_OFF_UNREAD',
   // 다른 형식으로 저장: 바꾸지 못했음, 살펴본 뒤 문서를 고쳤음.
-  'CONVERT_FAILED', 'CONVERT_STALE',
+  'CONVERT_FAILED', 'CONVERT_STALE', 'MD_PICTURE_UNSAVED',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -612,6 +612,10 @@ export interface DocMemos { docId: DocId; revision: number; total: number; memos
 export interface BookmarkItem { name: string; at: TextPos | null; page: number | null; fixed?: true }
 /** 문서 차례의 책갈피. 너무 많으면 앞의 것만 담고 `total`이 더 크다. */
 export interface DocBookmarks { docId: DocId; revision: number; total: number; bookmarks: BookmarkItem[] }
+/** 마크다운 원문 한 줄. `para`는 그 줄이 든 본문 문단(빈 줄처럼 문단에 들지 않으면 없다), `changed`는 연 때의 파일과 달라진 문단의 줄인가. */
+export interface SourceLine { text: string; para?: number; changed: boolean }
+/** 마크다운 원문 보기(`doc_source`): 지금 저장하면 파일에 적힐 글. `more`는 너무 길어 싣지 않은 줄 수. */
+export interface DocSource { docId: DocId; revision: number; lines: SourceLine[]; more: number }
 /** 받은 문서에서 규칙으로 찾은 기한(`doc_dues`) 하나. `text`는 적힌 날짜 글 그대로, `label`은 둘레의 글(칸이면 이름표 칸의 글), `span`이면 기간. */
 export interface DocDue { start: TextPos; end: TextPos; text: string; label: string; span: boolean; sure: boolean }
 /** 문서 차례. `total`은 실제 수, `sureTotal`은 그 가운데 기한(`sure`)의 수, `outside`는 글상자·머리말·꼬리말·각주처럼 살피지 않은 글 문단 수. */
@@ -840,6 +844,8 @@ export interface Backend {
   /** 문서의 책갈피. */
   docBookmarks(docId: DocId): Promise<DocBookmarks>;
   docDues(docId: DocId): Promise<DocDues>;
+  /** 마크다운 문서의 원문(읽기만). 다른 형식이면 `BAD_ARGS`. */
+  docSource(docId: DocId): Promise<DocSource>;
   /**
    * `from`(없으면 문서의 처음)에서 다음(1)·앞(-1) 채울 곳. `empty`면 빈 곳만 찾고(끝까지 없으면 처음부터 다시), 아니면 `from`이 채울 곳의
    * 안일 때만 답한다. 없으면 null. 문서를 바꾸지 않는다. `enter`면 답한 곳(`moved`)으로 커서를 옮긴다는 뜻이다: 틀에 맞붙은 글을 덮어쓰던
@@ -1676,6 +1682,11 @@ function isDocDue(v: unknown): v is DocDue {
   return (
     isRec(v) && hasExactKeys(v, ['start', 'end', 'text', 'label', 'span', 'sure']) && isTextPos(v.start) && isTextPos(v.end) && isStr(v.text) && isStr(v.label) && isBool(v.span) && isBool(v.sure)
   );
+}
+
+export function isDocSource(v: unknown): v is DocSource {
+  const line = (l: unknown) => isRec(l) && hasExactKeys(l, 'para' in l ? ['text', 'para', 'changed'] : ['text', 'changed']) && isStr(l.text) && (!('para' in l) || isUint(l.para)) && isBool(l.changed);
+  return isRec(v) && hasExactKeys(v, ['docId', 'revision', 'lines', 'more']) && isStr(v.docId) && isUint(v.revision) && isUint(v.more) && Array.isArray(v.lines) && v.lines.every(line);
 }
 
 export function isDocDues(v: unknown): v is DocDues {

@@ -689,7 +689,7 @@ fn source_is_what_a_save_would_write() {
     let id = e.open(&path);
     e.edit(&id, vec![EditCmd::InsertText { at: pos(3, 1), text: "째".into() }, EditCmd::SplitParagraph { at: pos(4, 2) }]).unwrap();
     let s = e.m.source(&id).unwrap();
-    assert!(matches!(e.save(&id), SaveState::Saved { .. }));
+    assert!(matches!(e.save(&id), SaveState::Saved));
     let saved = std::fs::read_to_string(&path).unwrap();
     assert_eq!(s.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), saved.lines().collect::<Vec<_>>());
     let seen: Vec<(&str, Option<u32>, bool)> = s.lines.iter().filter(|l| !l.text.is_empty()).map(|l| (l.text.as_str(), l.para, l.changed)).collect();
@@ -710,4 +710,36 @@ fn source_is_what_a_save_would_write() {
     e.m.close(&id).unwrap();
     let id = e.open(&path);
     assert!(e.m.source(&id).unwrap().lines.iter().all(|l| !l.changed));
+}
+
+/// 할 일 목록: 상자는 글 앞의 `☐`와 `☑`로 보이고, 바꾸면 `[ ]`와 `[x]`만 바뀐다. Enter는 새 할 일을 잇고 빈 할 일에서는 목록을 끝낸다.
+#[test]
+fn task_lists_are_edited_in_place() {
+    let e = env();
+    let src = "# 준비\n\n- [ ] 책 **사기**\n- [X] 방 치우기\n1. [x] 셋째\n\n끝\n";
+    let path = e.put("할일.md", src.as_bytes());
+    let id = e.open(&path);
+    let swap = |p: u32, was: &str, to: &str| EditCmd::ReplaceRange { start: pos(p, 0), end: pos(p, 1), text: to.into(), expect: was.into() };
+    e.edit(&id, vec![swap(1, "☐", "☑")]).unwrap();
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(2, 7), text: "!".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let read = || std::fs::read_to_string(&path).unwrap();
+    assert_eq!(read(), src.replace("[ ] 책", "[x] 책").replace("치우기", "치우기!"));
+    // 첫 글 끝에서 Enter.
+    e.edit(&id, vec![EditCmd::SplitParagraph { at: pos(1, 6) }]).unwrap();
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(2, 2), text: "새 일".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    assert!(read().contains("- [x] 책 **사기**\n- [ ] 새 일\n- [X] 방"), "{}", read());
+    // 상자만 있는 항목에서 Enter는 상자를 지우고 본문이 된다.
+    e.edit(&id, vec![EditCmd::SplitParagraph { at: pos(2, 5) }]).unwrap();
+    e.edit(&id, vec![EditCmd::SplitParagraph { at: pos(3, 2) }]).unwrap();
+    e.edit(&id, vec![EditCmd::InsertText { at: pos(3, 0), text: "사이".into() }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    assert!(read().contains("- [ ] 새 일\n\n사이\n\n- [X] 방"), "{}", read());
+    for _ in 0..6 {
+        e.m.undo(&id).unwrap();
+    }
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let back = read();
+    assert!(back == src || e.m.undo(&id).unwrap().is_some(), "{back}");
 }

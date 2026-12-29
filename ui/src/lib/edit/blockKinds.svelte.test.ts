@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { FakeBackend } from '../backend.fake';
 import { BackendError } from '../backend';
 import type { BlockKind, EditCmd, TextPos } from '../protocol';
+import { checkCmds } from '../markdown/blockKinds';
 import { EditorSession } from './editor.svelte';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
@@ -170,5 +171,41 @@ describe('막대 명령(formatWith)', () => {
     for (const p of [0, 1, 2]) expect(await t.kindAt(p)).toEqual({ kind: 'number' });
     await t.press('undo');
     expect(await t.kindAt(1)).toEqual({ kind: 'body' });
+  });
+});
+
+describe('할 일의 확인 상자', () => {
+  test('항목 맨 앞에서 `[ ] `를 치면 상자가 된다. 되돌리기 한 번이면 친 글자가 돌아온다', async () => {
+    const t = setup(['']);
+    await t.type('- ', '[', ' ', ']', ' ');
+    expect(t.fake.textOf(t.id)).toEqual(['☐ ']);
+    expect(t.s.caret?.pos).toEqual(pos(0, 2));
+    await t.type('책 사기');
+    expect(t.fake.textOf(t.id)).toEqual(['☐ 책 사기']);
+    const u = setup(['']);
+    await u.type('- ', '[x] ');
+    expect(u.fake.textOf(u.id)).toEqual(['☑ ']);
+    await u.press('undo');
+    expect(u.fake.textOf(u.id)).toEqual(['[x] ']);
+  });
+
+  test('본문에서는 글자로 남는다', async () => {
+    const t = setup(['']);
+    await t.type('[ ] ', '가');
+    expect(t.fake.textOf(t.id)).toEqual(['[ ] 가']);
+  });
+});
+
+describe('checkCmds', () => {
+  test('항목이 아니면 할 일로 만들고, 할 일이면 상자만 바꾼다', () => {
+    const box = (text: string, expect: string) => [{ kind: 'ReplaceRange', start: pos(1, 0), end: pos(1, 1), text, expect }];
+    expect(checkCmds(pos(1, 5), { kind: 'bullet' }, '☐ ')?.cmds).toEqual(box('☑', '☐'));
+    expect(checkCmds(pos(1, 5), { kind: 'number' }, '☑ ')?.cmds).toEqual(box('☐', '☑'));
+    expect(checkCmds(pos(1, 5), { kind: 'bullet' }, '가나')?.cmds).toEqual([{ kind: 'InsertText', at: pos(1, 0), text: '☐ ' }]);
+    expect(checkCmds(pos(1, 5), { kind: 'body' }, '☐ ')?.cmds).toEqual([
+      { kind: 'SetBlockKind', start: pos(1, 0), end: pos(1, 0), block: { kind: 'bullet' } },
+      { kind: 'InsertText', at: pos(1, 0), text: '☐ ' },
+    ]);
+    expect(checkCmds(pos(1, 5), null, '')).toBeNull();
   });
 });

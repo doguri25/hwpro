@@ -52,7 +52,7 @@ impl DocManager {
         let body = self.call(id, None, Job::ExportCopy)?;
         let SaveBody::Hancom(snap) = &body else { return Err(ErrorCode::NotEditable) };
         let revision = snap.revision;
-        let bytes = body.bytes().map_err(|r| {
+        let bytes = body.bytes(std::path::Path::new("")).map_err(|r| {
             eprintln!("빛글: 문서 {id}: 바꿀 바이트 만들기 실패: {r:?}");
             copy_refused(r)
         })?;

@@ -108,7 +108,7 @@ import type {
   FormBlank,
   FormFilled,
   FormSheet,
-  DocDues,
+  DocDues, DocSource,
   BookmarkItem,
   DocBookmarks,
   DocMemos,
@@ -4052,6 +4052,24 @@ export class FakeBackend implements AppBackend {
     if (this.status(e).state !== 'ready') throw fail('NOT_READY');
     const memos = this.memosOf.get(docId) ?? [];
     return { docId, revision: e.model?.revision ?? 0, total: memos.length, memos };
+  }
+
+  /** 원문은 문단을 빈 줄로 이은 글이다(핵심부는 저장과 같은 길로 쓴다). `changed`는 `setSource`로 정한 문단이다. */
+  private changedOf = new Map<DocId, number[]>();
+  setSource(docId: DocId, changed: number[]): void {
+    this.changedOf.set(docId, changed);
+  }
+
+  async docSource(docId: DocId): Promise<DocSource> {
+    this.record('doc_source', { docId });
+    if (this.latencyMs > 0) await this.sleep();
+    const e = this.find(docId);
+    if (this.status(e).state !== 'ready') throw fail('NOT_READY');
+    if (this.summary(e, true).format !== 'md') throw fail('BAD_ARGS');
+    const m = this.model(docId);
+    const changed = this.changedOf.get(docId) ?? [];
+    const lines = this.effective(m).flatMap((text, para) => [...(para > 0 ? [{ text: '', changed: false }] : []), { text, para, changed: changed.includes(para) }]);
+    return { docId, revision: m.revision, lines, more: 0 };
   }
 
   private duesOf = new Map<DocId, { dues: DocDue[]; outside: number; total: number }>();

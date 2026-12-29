@@ -407,7 +407,7 @@
       if (e.code === 'NOT_EDITABLE') onEditRejected?.(e);
     });
     setups = pg;
-    const ps = new PictureSession(be, docId);
+    const ps = new PictureSession(be, docId, !docCaps(tab.format).pictureLooks);
     pictures = ps;
     const ts = new TableSession(be, docId);
     tables = ts;
@@ -684,7 +684,7 @@
 
   /** 고칠 수 있는 그림을 골라 둔 동안인가(명령 목록에 자르기와 돌리기를 보인다). */
   export function pickedPicture(): boolean {
-    return !!pictures?.selected?.shape && !pictures.selected.locked;
+    return !pictures?.plain && !!pictures?.selected?.shape && !pictures.selected.locked;
   }
 
   /** 고른 그림을 자르거나 돌린다(막대 `/그림 자르기`, `/그림 돌리기`). 자르기에 `arg`가 없으면 테를 끌어 자르게 한다. 했으면 true. */

@@ -24,6 +24,12 @@ export interface DocCaps {
   tableLooks: boolean;
   /** 표의 세로줄마다 가로 맞춤 하나를 정하나(마크다운의 정렬 줄). */
   columnAlign: boolean;
+  /** 그림을 넣고 지우나. */
+  pictures: boolean;
+  /** 그림의 크기와 자리, 자르기와 돌리기도 고치나. */
+  pictureLooks: boolean;
+  /** 기호가 그대로 보이는 원문을 펼칠 수 있나(`/원문`). */
+  source: boolean;
   /** 모양이 안 될 때 알리는 한 줄. 되는 형식은 빈 글. */
   note: string;
 }
@@ -31,15 +37,15 @@ export interface DocCaps {
 export const MD_FORMAT_NOTE = '마크다운으로 적을 수 없는 서식입니다.';
 export const ODT_FORMAT_NOTE = 'ODT에서는 아직 서식을 바꿀 수 없습니다.';
 
-const ALL: DocCaps = { format: true, marks: false, blocks: false, breaks: true, memos: true, addMemo: true, slots: true, tables: true, tableMake: true, tableLooks: true, columnAlign: false, note: '' };
+const ALL: DocCaps = { pictures: true, pictureLooks: true, format: true, marks: false, blocks: false, breaks: true, memos: true, addMemo: true, slots: true, tables: true, tableMake: true, tableLooks: true, columnAlign: false, source: false, note: '' };
 
 /** 형식(`DocSummary.format`)별로 되는 일. 모르는 형식·null은 한글 문서와 같다(모두 됨). */
 export function docCaps(format: string | null | undefined): DocCaps {
   switch (format) {
     case 'md':
-      return { format: false, marks: true, blocks: true, breaks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: true, note: MD_FORMAT_NOTE };
+      return { pictures: true, pictureLooks: false, format: false, marks: true, blocks: true, breaks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: true, source: true, note: MD_FORMAT_NOTE };
     case 'odt':
-      return { format: false, marks: false, blocks: false, breaks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: false, tableLooks: false, columnAlign: false, note: ODT_FORMAT_NOTE };
+      return { pictures: false, pictureLooks: false, format: false, marks: false, blocks: false, breaks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: false, tableLooks: false, columnAlign: false, source: false, note: ODT_FORMAT_NOTE };
     default:
       return ALL;
   }

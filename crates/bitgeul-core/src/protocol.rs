@@ -221,11 +221,13 @@ pub enum ErrorCode {
     ConvertFailed,
     /// 살펴본 뒤 문서를 고쳐서, 알린 것과 다를 수 있음. 다시 살펴봐야 한다.
     ConvertStale,
+    /// 이름을 정하지 않은 마크다운 문서에 그림을 넣으려 했다(그림 파일을 둘 문서 옆이 없다).
+    MdPictureUnsaved,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 88] = [
+    pub const ALL: [ErrorCode; 89] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -314,6 +316,7 @@ impl ErrorCode {
         ErrorCode::AiOffUnread,
         ErrorCode::ConvertFailed,
         ErrorCode::ConvertStale,
+        ErrorCode::MdPictureUnsaved,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -407,6 +410,7 @@ impl ErrorCode {
             ErrorCode::AiOffUnread => 85,
             ErrorCode::ConvertFailed => 86,
             ErrorCode::ConvertStale => 87,
+            ErrorCode::MdPictureUnsaved => 88,
         }
     }
 }
@@ -627,6 +631,7 @@ impl CmdError {
             }
             ErrorCode::ConvertFailed => "다른 형식으로 바꾸지 못해 파일을 만들지 않았습니다. 이 문서는 그대로입니다.",
             ErrorCode::ConvertStale => "그사이 문서를 고쳐서 달라지는 것을 다시 살펴봐야 합니다.",
+            ErrorCode::MdPictureUnsaved => "마크다운에서는 그림을 문서 옆 폴더에 둡니다. 문서를 먼저 저장한 뒤 넣어 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

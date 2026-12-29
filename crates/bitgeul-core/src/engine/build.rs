@@ -24,13 +24,15 @@
 //! 첫 항목에 "새 번호로 시작"(`Paragraph.numbering_restart`)을 준다. 어느 항목이 무리의 처음인지는 지금 문단들에서 다시
 //! 정한다(`DocEngine::renumber`, 고칠 때마다). 이 값은 화면만의 것이고 저장 바이트와 상관없다.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rhwp::model::paragraph::{CharShapeRef, NumberingRestart, Paragraph};
-use rhwp::model::style::{CharShape, HeadType, LineSpacingType, ParaShape, NUMBERING_LEVELS};
+use rhwp::model::style::{border_width_index, BorderFill, BorderLine, BorderLineType, CharShape, HeadType, LineSpacingType, ParaShape, NUMBERING_LEVELS};
 use rhwp::{DocumentCore, HwpError};
 
 use super::build_table::{self, BuildTable};
+use super::md_pic::BuildPic;
 use super::looks::{self, Dress, FlowLook, Looks};
 use super::{marks, DocEngine};
 use crate::markdown::Mark;
@@ -116,8 +118,20 @@ pub struct ParaLink {
     pub block: usize,
 }
 
+/// 블록의 글과 표시 말고 더 입힐 것.
+#[derive(Debug, Default)]
+pub(crate) struct Extras {
+    /// 글이 빈 블록에 놓을 그림(`md_pic.rs`).
+    pub pics: BTreeMap<usize, BuildPic>,
+    /// 인용 안의 블록과 인용의 겹 수.
+    pub quotes: BTreeMap<usize, u8>,
+}
+
 /// 블록 수 상한. 넘으면 `TOO_LARGE`(짓기가 문단 수에 비례해 오래 걸린다).
 pub const MAX_BLOCKS: usize = 100_000;
+
+/// 본문의 너비(A4에서 왼쪽·오른쪽 여백을 뺀 것).
+const BODY_WIDTH_MM: f64 = 160.0;
 
 /// 본문 글자 크기(1/100pt).
 pub const BODY_SIZE: i32 = 1100;
@@ -211,6 +225,45 @@ fn para_json(kind: ParaKind, heads: &Heads) -> String {
     )
 }
 
+/// 인용 한 겹의 들여쓰기(HU). 끝 두 자리가 겹 수의 두 배가 되게 목록의 들여쓰기(백의 배수)와 어긋난 수를 쓴다(`unquoted`).
+/// 홀수면 rhwp(0.9.2)가 다섯 배로 들여 그린다.
+const QUOTE_STEP_HU: i32 = 1702;
+/// 이보다 깊은 인용은 이 깊이로 보인다.
+const MAX_QUOTE_DEPTH: u8 = 8;
+/// 인용 왼쪽 선의 색(#c4c7c5, rhwp 색은 파랑이 위)과 글과의 사이.
+const QUOTE_LINE: u32 = 0x00C5_C7C4;
+const QUOTE_GAP_HU: i16 = 850;
+
+/// 인용의 들여쓰기를 뺀 왼쪽 여백.
+fn unquoted(ps: &ParaShape) -> i32 {
+    let n = ps.margin_left % 100 / 2;
+    let quoted = ps.border_fill_id > 0 && ps.margin_left % 2 == 0 && (1..=i32::from(MAX_QUOTE_DEPTH)).contains(&n);
+    ps.margin_left - if quoted { n * QUOTE_STEP_HU } else { 0 }
+}
+
+/// 문단 `para`를 인용으로 보인다: 지금 모양에서 들여쓰고 왼쪽에 선을 긋는다. 종류는 그대로 읽힌다.
+fn quote(core: &mut DocumentCore, para: usize, depth: u8) -> Result<(), ErrorCode> {
+    let info = &mut core.document_mut().doc_info;
+    let side = BorderLine { line_type: BorderLineType::Solid, width: border_width_index(0.7), color: QUOTE_LINE };
+    let none = BorderLine { line_type: BorderLineType::None, ..side };
+    let fill = BorderFill { borders: [side, none, none, none], ..BorderFill::default() };
+    let at = info.border_fills.iter().position(|f| f.borders == fill.borders).unwrap_or_else(|| {
+        info.border_fills.push(fill);
+        info.border_fills.len() - 1
+    });
+    let border = u16::try_from(at + 1).map_err(|_| ErrorCode::EditFailed)?;
+    let now = core.document().sections[0].paragraphs[para].para_shape_id;
+    let shapes = &mut core.document_mut().doc_info.para_shapes;
+    let mut new = shapes.get(usize::from(now)).ok_or(ErrorCode::EditFailed)?.clone();
+    new.margin_left += QUOTE_STEP_HU * i32::from(depth.clamp(1, MAX_QUOTE_DEPTH));
+    (new.border_fill_id, new.border_spacing, new.raw_data) = (border, [QUOTE_GAP_HU, 0, 0, 0], None);
+    let at = shapes.iter().position(|s| *s == new).unwrap_or_else(|| {
+        shapes.push(new);
+        shapes.len() - 1
+    });
+    core.set_para_shape_id_native(0, para, u16::try_from(at).map_err(|_| ErrorCode::EditFailed)?).map(drop).map_err(fail)
+}
+
 /// 문단 모양이 지은 종류 가운데 어느 것의 것인가. 코드는 글자 모양이 정하므로 본문, 제목은 수준을 글자 모양이 정하므로 `Heading(0)`으로 답한다.
 fn shape_kind(ps: &ParaShape) -> Option<ParaKind> {
     if looks::tagged(ps).is_some() {
@@ -219,8 +272,9 @@ fn shape_kind(ps: &ParaShape) -> Option<ParaKind> {
     if ps.line_spacing != LINE_SPACING_PCT || ps.line_spacing_type != LineSpacingType::Percent || ps.indent != 0 {
         return None;
     }
-    let extra = if ps.head_type == HeadType::None && ps.margin_left > 0 { FOLLOW_HU } else { 0 };
-    let depth = match ps.margin_left - extra {
+    let left = unquoted(ps);
+    let extra = if ps.head_type == HeadType::None && left > 0 { FOLLOW_HU } else { 0 };
+    let depth = match left - extra {
         0 if extra == 0 => None,
         m if m % LIST_STEP_HU == 0 && (1..=i32::from(MAX_LIST_DEPTH) + 1).contains(&(m / LIST_STEP_HU)) => {
             Some((m / LIST_STEP_HU - 1) as u8)
@@ -378,7 +432,7 @@ fn plain_heads(core: &mut DocumentCore, cid: u32) {
 }
 
 /// 블록을 rhwp 모형으로 짓고 hwpx 바이트로 내보낸다. `runs`가 있으면 글자 표시를 다는 문서(마크다운)다.
-fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: Option<(&Looks, &mut looks::Seeds)>) -> Result<Vec<u8>, ErrorCode> {
+fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: Option<(&Looks, &mut looks::Seeds)>, extras: &Extras) -> Result<Vec<u8>, ErrorCode> {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().map_err(fail)?;
     let page = format!(
@@ -404,7 +458,7 @@ fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: O
     }
 
     core.begin_batch_native().map_err(fail)?;
-    let built = fill(&mut core, &sheet, blocks, runs.unwrap_or_default(), &mut dress);
+    let built = fill(&mut core, &sheet, blocks, runs.unwrap_or_default(), &mut dress, extras);
     let ended = core.end_batch_native().map_err(fail);
     built?;
     ended?;
@@ -412,7 +466,7 @@ fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: O
 }
 
 /// 블록마다(`runs`는 블록마다의 표시 구간, 모자라면 없는 것): (첫 블록 밖이면) 앞 문단 끝에서 나눠 새 문단을 만들고, 모양 id를 주고, 글을 넣는다.
-fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[Vec<(u32, Mark)>], dress: &mut Option<Dress>) -> Result<(), ErrorCode> {
+fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[Vec<(u32, Mark)>], dress: &mut Option<Dress>, extras: &Extras) -> Result<(), ErrorCode> {
     for (i, b) in blocks.iter().enumerate() {
         if i > 0 {
             let len = core.get_paragraph_length_native(0, i - 1).map_err(fail)?;
@@ -448,6 +502,13 @@ fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[V
             (BuildBlock::Table(t), ..) => build_table::place(core, i, t, None)?,
             (_, Some(FlowLook::Para(l)), Some(d)) => d.body(core, i, b.kind(), l)?,
             _ => {}
+        }
+        if let Some(depth) = extras.quotes.get(&i) {
+            quote(core, i, *depth)?;
+        }
+        if let Some(pic) = extras.pics.get(&i) {
+            let indent = b.kind().list_depth().map_or(0, |d| (i32::from(d) + 1) * LIST_STEP_HU + FOLLOW_HU) as u32;
+            super::md_pic::place(core, i, pic, mm(BODY_WIDTH_MM).saturating_sub(indent))?;
         }
     }
     core.refresh_section_native(0).map_err(fail)
@@ -571,27 +632,27 @@ impl DocEngine {
     /// 빈 대응표. 지은 직후의 엔진은 고친 적 없는 상태다(수정 번호 0, 되돌릴 것 없음). 실패는 `EDIT_FAILED`,
     /// 블록이 `MAX_BLOCKS`를 넘으면 `TOO_LARGE`.
     pub fn from_blocks(blocks: &[BuildBlock]) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
-        DocEngine::build(blocks, None, None)
+        DocEngine::build(blocks, None, None, &Extras::default())
     }
 
     /// `from_blocks`와 같고 받은 문서의 글자·문단 모양(`looks.rs`)도 입힌다.
     pub(crate) fn from_looked_blocks(blocks: &[BuildBlock], looks: &Looks) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
         let mut seeds = looks::Seeds::default();
-        let (mut engine, links) = DocEngine::build(blocks, None, Some((looks, &mut seeds)))?;
+        let (mut engine, links) = DocEngine::build(blocks, None, Some((looks, &mut seeds)), &Extras::default())?;
         engine.set_seeds(seeds);
         Ok((engine, links))
     }
 
-    /// `from_blocks`와 같고 블록마다 글자 표시 구간(`marks.rs`)도 입힌다.
-    pub(crate) fn from_marked_blocks(blocks: &[BuildBlock], runs: &[Vec<(u32, Mark)>]) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
-        DocEngine::build(blocks, Some(runs), None)
+    /// `from_blocks`와 같고 블록마다 글자 표시 구간(`marks.rs`)도 입히고, 글이 빈 블록에 그림(`md_pic.rs`)을 놓는다.
+    pub(crate) fn from_marked_blocks(blocks: &[BuildBlock], runs: &[Vec<(u32, Mark)>], extras: &Extras) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
+        DocEngine::build(blocks, Some(runs), None, extras)
     }
 
-    fn build(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: Option<(&Looks, &mut looks::Seeds)>) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
+    fn build(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: Option<(&Looks, &mut looks::Seeds)>, extras: &Extras) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
         if blocks.len() > MAX_BLOCKS {
             return Err(ErrorCode::TooLarge);
         }
-        let bytes = build_hwpx(blocks, runs, looks)?;
+        let bytes = build_hwpx(blocks, runs, looks, extras)?;
         let engine = DocEngine::open_owned(Arc::from(bytes)).map_err(|e| {
             eprintln!("빛글: 지은 문서 다시 열기 실패: {}", e.detail);
             ErrorCode::EditFailed

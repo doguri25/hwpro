@@ -66,7 +66,7 @@ describe('막대 명령', () => {
 
   test('목록 줄은 고르면 그 이름이 그대로 명령이고, Alt+T에서도 보인다', () => {
     const items = blockItems();
-    expect(items.map((i) => i.name)).toEqual(['제목 1', '제목 2', '제목 3', '제목 4', '제목 5', '제목 6', '글머리표', '번호', '본문']);
+    expect(items.map((i) => i.name)).toEqual(['제목 1', '제목 2', '제목 3', '제목 4', '제목 5', '제목 6', '글머리표', '번호', '할일', '본문']);
     for (const it of items) expect(cmd(`/${it.name}`)).toHaveProperty('cmd');
     expect(scopeItems(items, 'para')).toEqual(items);
     expect(blockItems({ disabled: true }).every((i) => i.disabled)).toBe(true);

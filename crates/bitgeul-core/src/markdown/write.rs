@@ -34,6 +34,7 @@ use std::sync::LazyLock;
 
 use super::inline::{self, escape_in, Rich, ATX, ITEM};
 use super::map::{Block, Frag, FragKind, SourceMap, Span};
+use super::pic::{self, Pic};
 use super::table::{self, Grid};
 use crate::engine::ParaKind;
 use crate::protocol::ErrorCode;
@@ -65,6 +66,8 @@ pub struct NewFrag {
     pub text: Rich,
     /// 새 표면 그 모습(`text`는 비고 `kind`는 본문이다).
     pub grid: Option<Grid>,
+    /// 새 그림이면 그 주소와 대체 글(`text`는 비고 `kind`는 본문이다).
+    pub pic: Option<Pic>,
 }
 
 /// 지운 조각의 자리를 남기는 방법.
@@ -363,6 +366,8 @@ enum What<'a> {
     Table(&'a Grid),
     /// 새 표.
     NewTable(&'a Grid),
+    /// 새 그림.
+    NewPic(&'a Pic),
     /// 지웠지만 줄머리는 남긴 원래 조각(다시 파싱하면 조각이 아니다).
     Marker,
 }
@@ -385,7 +390,7 @@ struct Exp<'a> {
 impl<'a> Exp<'a> {
     /// 줄머리까지 새로 쓰는 조각인가.
     fn is_fresh(&self) -> bool {
-        self.fresh().is_some() || matches!(self.what, What::NewTable(_))
+        self.fresh().is_some() || matches!(self.what, What::NewTable(_) | What::NewPic(_))
     }
 
     /// 줄머리까지 새로 쓰는 조각의 종류와 글.
@@ -440,15 +445,19 @@ fn expect<'a>(doc: &Doc, edits: &'a MdEdits) -> Result<(Vec<Exp<'a>>, Range<usiz
         put(*i, keep)?;
     }
     let mut added: BTreeMap<Option<usize>, Vec<What>> = BTreeMap::new();
-    for n in edits.added.iter().filter(|n| n.grid.is_some() || good(&n.text)) {
+    for n in edits.added.iter().filter(|n| n.grid.is_some() || n.pic.is_some() || good(&n.text)) {
         let at = n.after.map(|s| doc.index_of(s)).transpose()?;
-        added.entry(at).or_default().push(n.grid.as_ref().map_or(What::New(n.kind, &n.text), What::NewTable));
+        added.entry(at).or_default().push(match (&n.grid, &n.pic) {
+            (Some(g), _) => What::NewTable(g),
+            (None, Some(p)) => What::NewPic(p),
+            (None, None) => What::New(n.kind, &n.text),
+        });
     }
     let fresh = edits.rekind.iter().map(|(_, k, _)| k).chain(edits.added.iter().map(|n| &n.kind));
     let texts = edits.edited.iter().map(|(_, t)| t).chain(edits.rekind.iter().map(|(_, _, t)| t));
     let bad_kind = |k: &ParaKind| matches!(k, ParaKind::Code | ParaKind::Heading(0 | 7..));
     if fresh.into_iter().any(bad_kind)
-        || !texts.chain(edits.added.iter().filter(|n| n.grid.is_none()).map(|n| &n.text)).all(good)
+        || !texts.chain(edits.added.iter().filter(|n| n.grid.is_none() && n.pic.is_none()).map(|n| &n.text)).all(good)
         || edits.kept.iter().any(|(k, _)| !edits.removed.contains(k))
     {
         return Err(ErrorCode::BadArgs);
@@ -761,7 +770,7 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
         let line = e.orig.map(|i| &doc.lines[i]);
         let head = match (e.fresh(), e.orig) {
             (Some((kind, _)), _) => layout.put_fresh(k, kind),
-            _ if matches!(e.what, What::NewTable(_)) => {
+            _ if matches!(e.what, What::NewTable(_) | What::NewPic(_)) => {
                 layout.push(None, None);
                 String::new()
             }
@@ -818,6 +827,7 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
                 let text = table::write(g, None, map.links(), doc.eol_after(last)).ok_or(ErrorCode::MdEditUnsupported)?;
                 out.extend_from_slice(text.as_bytes());
             }
+            (What::NewPic(p), _) => out.extend_from_slice(pic::write(p).as_bytes()),
             (What::Marker, Some(l)) => out.extend_from_slice(l.frag.prefix.trim_end().as_bytes()),
             (What::Rekind(kind, t) | What::New(kind, t), _) => {
                 let at = inline::Place { head: head_kind(kind), eol: doc.eol_after(last), indent: &blank_of(&head), links: map.links() };
@@ -920,6 +930,7 @@ fn frag_fail(k: usize, e: &Exp, old: &Doc, new: &Doc, l: &Line) -> Option<Verify
             };
             let same = was.is_some_and(|w| {
                 tables(w)
+                    && w.block.pic == l.block.pic
                     && w.frag.hash == l.frag.hash && bytes(old, w) == bytes(new, l) && w.frag.editable == l.frag.editable && reads(&w.block.rich())
             });
             (!same || !same_kind).then(|| VerifyFail::Untouched(was.map_or(0, |w| w.span)))
@@ -932,6 +943,7 @@ fn frag_fail(k: usize, e: &Exp, old: &Doc, new: &Doc, l: &Line) -> Option<Verify
             let reads = l.block.table.as_ref().is_some_and(|t| table::same(&t.grid(), new.map.links(), g, old.map.links()));
             (!l.frag.editable || !reads || l.frag.kind != FragKind::Table).then_some(VerifyFail::Text(k))
         }
+        What::NewPic(p) => (l.block.pic.as_ref() != Some(p) || !l.frag.editable || l.frag.kind != FragKind::Para || l.block.depth > 0).then_some(VerifyFail::Text(k)),
         What::Marker => Some(VerifyFail::Text(k)),
     }
 }
@@ -1002,7 +1014,7 @@ fn gap_ok(old: &Doc, new: &Doc, exps: &[Exp], tail: &Range<usize>, from: usize, 
         match (e.what, e.orig.map(|i| &old.lines[i])) {
             (What::Same | What::Edited(_) | What::Table(_), Some(w)) => now == &old.src[w.lines.start..w.frag.range.start],
             (What::Rekind(k, _) | What::New(k, _), _) => head_ok(k, now),
-            (What::NewTable(_), _) => now.is_empty(),
+            (What::NewTable(_) | What::NewPic(_), _) => now.is_empty(),
             _ => false,
         }
     };
@@ -1183,7 +1195,7 @@ mod tests {
             added: f
                 .add
                 .iter()
-                .map(|(a, kind, t)| NewFrag { after: (!a.is_empty()).then(|| frag_of(map, a)), kind: *kind, text: Rich::from(*t), grid: None })
+                .map(|(a, kind, t)| NewFrag { after: (!a.is_empty()).then(|| frag_of(map, a)), kind: *kind, text: Rich::from(*t), grid: None, pic: None })
                 .collect(),
             removed: f.cut.iter().map(|t| frag_of(map, t)).collect(),
             ..Default::default()

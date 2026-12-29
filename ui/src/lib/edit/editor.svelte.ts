@@ -16,7 +16,7 @@ import type { Memo, NoMemo } from '../protocol';
 import { FindMark } from '../find/findMarks';
 import { clean } from '../table/cellClip';
 import { followAll, shiftAfter, shiftPos, shiftsOf } from './follow';
-import { blockMark, type BlockMark } from '../markdown/blockKinds';
+import { blockMark, checkMark, type BlockMark } from '../markdown/blockKinds';
 import { hasMarkSign, inlineMark, type InlineMark } from '../markdown/inlineMarks';
 import { due, inTime, textOf, type Copied } from './clipboard';
 import { ownCopy } from './copies';
@@ -2128,6 +2128,8 @@ export class EditorSession {
     const before = this.headAt(at);
     const block = before === null ? null : blockMark(before, text);
     if (block) return this.typeMark(erase, at, text, block);
+    const check = this.blocks && before !== null && at.cell.length === 0 ? checkMark(before, text) : null;
+    if (check) return this.typeCheck(erase, at, text, check);
     // 기호를 친 때만 문단의 앞 글을 묻는다. 다른 때에는 기다리지 않고 바로 보낸다.
     const mark = this.blocks && at.cell.length === 0 && hasMarkSign(text) ? await this.markAt(before, at, text) : null;
     if (mark) return this.typeInline(erase, at, text, mark, pending);
@@ -2201,6 +2203,31 @@ export class EditorSession {
         await this.edit([
           { kind: 'SetBlockKind', start: end, end, block: mark.block },
           { kind: 'DeleteRange', from: start, to: end },
+        ]);
+        turned = true;
+      }
+    } catch (e) {
+      if (!(e instanceof BackendError) || FATAL.has(e.code)) throw e;
+    }
+    if (rest !== '') await this.typeText([], this.here(), rest, null, turned ? rest : text);
+  }
+
+  /** 목록 항목 맨 앞에서 `[ ] `가 완성됐다: 줄머리 기호(`typeMark`)와 같이 친 글을 넣은 뒤 확인 상자로 바꾼다(되돌리기 한 번이면 친 글자가 돌아온다). */
+  private async typeCheck(erase: EditCmd[], at: TextPos, text: string, mark: { box: string; typed: number; length: number }): Promise<void> {
+    const typed = text.slice(0, mark.typed);
+    const rest = text.slice(mark.typed);
+    await this.edit(typeCmds(erase, at, typed, null), typed, false);
+    const start: TextPos = { ...at, offset: 0 };
+    const end: TextPos = { ...at, offset: mark.length };
+    let turned = false;
+    try {
+      const now = (await this.backend.docFormat(this.docId, start, start)).block?.kind;
+      if (now === 'bullet' || now === 'number') {
+        await this.edit([
+          { kind: 'InsertText', at: end, text: `${mark.box} ` },
+          { kind: 'DeleteRange', from: start, to: end },
+          // 커서를 상자 뒤에 둔다.
+          { kind: 'InsertText', at: { ...at, offset: 2 }, text: '' },
         ]);
         turned = true;
       }

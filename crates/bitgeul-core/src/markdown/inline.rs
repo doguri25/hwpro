@@ -447,6 +447,16 @@ impl Reader {
                 self.push('\n', self.mark, r.clone());
                 self.pos = Some(r.end);
             }
+            // 할 일의 확인 상자는 글 맨 앞의 두 글자(`CHECKS`와 빈칸)로 읽는다. 쓸 때 되돌린다(`write`).
+            Event::TaskListMarker(done) if self.read.toks.is_empty() && self.read.delims.is_empty() => {
+                let end = r.end + 1;
+                if src.get(r.end..end)? != " " || src.get(r.clone())?.len() != 3 {
+                    return None;
+                }
+                self.push(CHECKS[usize::from(*done)].0, self.mark, r.clone());
+                self.push(' ', self.mark, r.end..end);
+                self.pos = Some(end);
+            }
             Event::SoftBreak => {
                 let from = self.pos.filter(|_| !self.soft)?;
                 if !src.get(from..r.start)?.chars().all(is_ws) {
@@ -859,8 +869,40 @@ fn reads_as(src: &str, want: &Rich, at: &Place) -> bool {
     map::read_alone(at.head, src).is_some_and(|r| same(&r.rich, &r.links, want, at.links))
 }
 
+/// 할 일의 확인 상자: 화면의 글자와 원문(하지 않은 것, 한 것).
+pub(crate) const CHECKS: [(char, &str); 2] = [('☐', "[ ]"), ('☑', "[x]")];
+
+/// 항목의 글이 확인 상자로 시작하면 그 원문과 상자 뒤의 글.
+fn split_check(text: &Rich) -> Option<(&'static str, Rich)> {
+    let mut chars = text.chars();
+    let (c, space) = (chars.next()?, chars.next()?);
+    let mark = CHECKS.iter().find(|k| k.0 == c.0)?.1;
+    let rest: Rich = chars.collect();
+    let plain = c.1 == Mark::default() && space == (' ', Mark::default());
+    (plain && !rest.is_empty()).then_some((mark, rest))
+}
+
+/// 목록 항목의 글 `new`가 확인 상자로 시작하면 상자를 `[ ]`로 적고 나머지는 여느 글처럼 적는다. 받은 글이 글자 그대로의 `☐`였으면 그 글자를 둔다.
+fn write_check(new: &Rich, old: Option<(&Rich, &str)>, at: &Place) -> Option<String> {
+    let (mark, rest) = split_check(new)?;
+    let was = old.and_then(|(o, src)| split_check(o).map(|(m, r)| (m, r, src)));
+    if was.as_ref().is_some_and(|(.., src)| !src.starts_with('[')) {
+        return None;
+    }
+    // 상태가 그대로면 받은 꼴(`[X]`)을 지킨다.
+    let kept = was.as_ref().filter(|(m, ..)| *m == mark).and_then(|(.., src)| src.get(..3)).unwrap_or(mark);
+    let tail = was.as_ref().and_then(|(_, r, src)| Some((r, src.get(4..)?)));
+    let out = format!("{kept} {}", write(&rest, tail, at)?);
+    reads_as(&out, new, at).then_some(out)
+}
+
 /// 줄 안 내용 `new`를 적은 원문. `old`는 이 조각의 원래 내용과 원문 바이트(새 조각이면 없음). 적을 수 없으면 `None`.
 pub(crate) fn write(new: &Rich, old: Option<(&Rich, &str)>, at: &Place) -> Option<String> {
+    if at.head == ITEM {
+        if let Some(out) = write_check(new, old, at) {
+            return Some(out);
+        }
+    }
     if at.head != CELL && new.is_plain() && old.is_none_or(|(o, src)| o.is_plain() && o.text == src && !src.contains(SPECIAL)) {
         return Some(escape_in(&new.text, at.head == ATX));
     }
@@ -1014,7 +1056,8 @@ mod tests {
         ] {
             assert!(map::read_alone("", src).is_none(), "{src:?}");
         }
-        assert!(map::read_alone(ITEM, "[ ] 할 일").is_none());
+        assert_eq!(map::read_alone(ITEM, "[ ] 할 **일**").unwrap().rich, rich(&[("☐ 할 ", NONE), ("일", B)]));
+        assert_eq!(map::read_alone(ITEM, "[X] 한 일").unwrap().rich, Rich::from("☑ 한 일"));
     }
 
     #[test]
@@ -1156,5 +1199,23 @@ mod tests {
                 assert!(reads_as(&src, &now, &p), "{src:?} {now:?}");
             }
         }
+    }
+
+    #[test]
+    fn check_boxes_are_written_back() {
+        let at = at(ITEM, &[]);
+        let to = |src: &str, new: &str| {
+            let old = map::read_alone(ITEM, src).unwrap().rich;
+            write(&Rich::from(new), Some((&old, src)), &at).unwrap()
+        };
+        assert_eq!(to("[ ] 할 일", "☑ 할 일"), "[x] 할 일");
+        assert_eq!(to("[X] 할 일", "☑ 할 일 둘"), "[X] 할 일 둘");
+        assert_eq!(to("[ ] 할 일", "할 일"), "할 일");
+        assert_eq!(to("할 일", "☐ 할 일"), "[ ] 할 일");
+        assert_eq!(to("☐ 할 일", "☐ 할 일!"), "☐ 할 일!");
+        assert_eq!(to("[ ] 할 *일*", "☐ 할 일!"), "[ ] 할 일!");
+        assert_eq!(write(&Rich::from("☑ 새 일"), None, &at).unwrap(), "[x] 새 일");
+        // 항목이 아니면 글자 그대로다.
+        assert_eq!(write(&Rich::from("☑ 새 일"), None, &super::Place { head: "", ..at }).unwrap(), "☑ 새 일");
     }
 }

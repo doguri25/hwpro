@@ -17,6 +17,7 @@ mod convert;
 pub mod gate;
 mod md_blocks;
 mod md_cells;
+mod md_pics;
 mod odt_blocks;
 pub(crate) mod preview;
 pub(crate) mod save;
@@ -202,6 +203,8 @@ struct HistoryTarget {
     now_sha: Option<[u8; 32]>,
     /// 지난 모습을 여는 길.
     open_as: source::OpenAs,
+    /// 문서가 있는 폴더(마크다운의 그림을 찾는다).
+    folder: Option<PathBuf>,
 }
 
 /// 준비된 문서 하나에 일을 보낼 손잡이.
@@ -870,7 +873,7 @@ impl DocManager {
         let NewFile { target, expect, .. } = self.copy_place(h.format, path)?;
         let body = self.call(id, None, Job::ExportCopy)?;
         // 병합·검증의 거절은 쓰기 실패가 아니다(디스크·권한 탓으로 말하지 않는다).
-        let bytes = body.bytes().map_err(|r| {
+        let bytes = body.bytes(&target).map_err(|r| {
             eprintln!("빛글: 문서 {id}: 사본 만들기 실패: {r:?}");
             copy_refused(r)
         })?;
@@ -1384,15 +1387,17 @@ impl DocManager {
         let h = self.handle(id, None)?;
         let g = h.save.lock();
         let open_as = source::open_as_format(h.format);
+        let folder = g.location.as_ref().and_then(|l| l.canonical.parent().map(Path::to_path_buf));
         // 새 문서는 기록이 없다.
         if g.new_doc {
-            return Ok(HistoryTarget { info: None, kept: false, now_sha: None, open_as });
+            return Ok(HistoryTarget { info: None, kept: false, now_sha: None, open_as, folder });
         }
         Ok(HistoryTarget {
             info: g.archive.clone(),
             kept: g.original_kept,
             now_sha: g.expect.as_ref().map(|s| s.sha256),
             open_as,
+            folder,
         })
     }
 
@@ -1532,12 +1537,12 @@ impl DocManager {
     /// 없는 모습 `BAD_ARGS`, 읽거나 열 수 없음 `HISTORY_UNREADABLE`, 쪽이 넘침 `PAGE_OUT_OF_RANGE`,
     /// 기다림이 `PREVIEW_WAIT`를 넘음 `NOT_READY`.
     pub fn history_page_svg(&self, id: &str, version: u32, page: u32) -> Result<HistorySvg, ErrorCode> {
-        let HistoryTarget { info, kept, open_as, .. } = self.history_target(id)?;
+        let HistoryTarget { info, kept, open_as, folder, .. } = self.history_target(id)?;
         let Some(info) = info else { return Err(ErrorCode::BadArgs) };
         if version == 0 && !kept {
             return Err(ErrorCode::BadArgs);
         }
-        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version, open_as };
+        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version, open_as, folder };
         let aid = info.id;
         let store = &self.ctx.history;
         let bytes = move || {
@@ -1552,12 +1557,12 @@ impl DocManager {
     /// 문서 작업 스레드가 낸다. 문서의 수정 번호·저장 상태·되돌리기 기록은 그대로다. 한도(`DIFF_TIME_MS`·
     /// `DIFF_MAX_D`)를 넘으면 `too_many`(수 0, 빈 `marks`). 오류는 `history_page_svg`와 같다(쪽 넘침만 없다).
     pub fn history_diff(&self, id: &str, version: u32) -> Result<HistoryDiff, ErrorCode> {
-        let HistoryTarget { info, kept, open_as, .. } = self.history_target(id)?;
+        let HistoryTarget { info, kept, open_as, folder, .. } = self.history_target(id)?;
         let Some(info) = info else { return Err(ErrorCode::BadArgs) };
         if version == 0 && !kept {
             return Err(ErrorCode::BadArgs);
         }
-        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version, open_as };
+        let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version, open_as, folder };
         let aid = info.id;
         let store = &self.ctx.history;
         let bytes = move || {
@@ -1600,7 +1605,7 @@ impl DocManager {
             _ => return Err(ErrorCode::NotReady),
         };
         let mut out = HistoryCount { doc_id: id.to_string(), revision, same: false, count: None };
-        let HistoryTarget { info, kept, now_sha, open_as } = self.history_target(id)?;
+        let HistoryTarget { info, kept, now_sha, open_as, folder } = self.history_target(id)?;
         let Some(info) = info.filter(|_| kept) else { return Ok(out) };
         out.same = now_sha == Some(info.orig_sha);
         let save = self.handle(id, None)?.save;
@@ -1633,7 +1638,7 @@ impl DocManager {
             };
             match bytes {
                 Ok(bytes) => {
-                    let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version: 0, open_as };
+                    let key = PreviewKey { doc_id: id.to_string(), archive: info.id.clone(), version: 0, open_as, folder: folder.clone() };
                     if self.preview.texts_into(key, bytes, slot.clone()).is_err() {
                         save.lock().original_rows = None;
                     }

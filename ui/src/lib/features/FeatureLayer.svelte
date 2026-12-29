@@ -21,6 +21,8 @@
   import type { LinkSession } from '../link/linkSession.svelte';
   import BriefCard from '../brief/BriefCard.svelte';
   import type { BriefSession } from '../brief/briefSession.svelte';
+  import SourceCard from '../source/SourceCard.svelte';
+  import type { SourceSession } from '../source/sourceSession.svelte';
   import FormCard from '../form/FormCard.svelte';
   import type { FormSession } from '../form/formSession.svelte';
   import MemoCard from '../memo/MemoCard.svelte';
@@ -58,6 +60,7 @@
     memo = null,
     form = null,
     brief = null,
+    source = null,
     link = null,
     recent = null,
     onrecent,
@@ -89,6 +92,7 @@
     /** 양식 채우기(`/채우기`). */
     form?: FormSession | null;
     brief?: BriefSession | null;
+    source?: SourceSession | null;
     /** 누른 링크를 열지 묻기. */
     link?: LinkSession | null;
     /** 최근 문서(`/최근`)와 그 줄을 눌렀을 때 열기. */
@@ -173,6 +177,7 @@
   const memoHere = $derived(!!(memo?.shown || memo?.draft) && memo.docId === activeDocId);
   const formHere = $derived(!!form?.shown && form.docId === activeDocId);
   const briefHere = $derived(!!brief?.shown && brief.docId === activeDocId);
+  const sourceHere = $derived(!!source?.shown && source.docId === activeDocId);
   const checkHere = $derived(!!check?.shown && check.docId === activeDocId);
   const listHere = $derived(listOpen && !!rec && !!recordings);
   /** 제안 카드가 뜨면 물러날 카드(`.yields`)에 초점이 있었다. 초점이 다른 곳으로 가면 풀린다. */
@@ -241,7 +246,7 @@
 
   // ---- 오른쪽 위 자리 ----
   // 링크 물음, 지난 녹음 목록, 메모, 표기 검사, 요약은 이 차례로 앞서고, 앞의 것이 떠 있는 동안 물러났다가 다시 보인다.
-  type Place = 'link' | 'list' | 'memo' | 'form' | 'brief' | 'check' | 'summary';
+  type Place = 'link' | 'list' | 'memo' | 'form' | 'brief' | 'check' | 'source' | 'summary';
   /** 한 번 떴던 카드. 자리를 내주었다 돌아온 것이라 초점을 가져가지 않는다: 그사이 사용자는 다른 곳에서 글을 치고 있을 수 있다. */
   const been = new Set<Place>();
   /** 새로 부른 횟수: 이미 떠 있는 카드를 다시 불러도 `been`을 새로 적게 한다. */
@@ -255,6 +260,7 @@
       ['form', formHere, formShown],
       ['brief', briefHere, briefShown],
       ['check', checkHere, checkShown],
+      ['source', sourceHere, sourceShown],
       ['summary', !!summary?.open, summaryShown],
     ] as const) {
       if (shown) been.add(p);
@@ -298,8 +304,9 @@
     // 떠 있는 메모 카드를 다시 불렀다: 카드가 새로 서지 않으므로 여기서 초점을 준다.
     if (card === 'memo') memoView?.focus();
     if (card === 'form') formView?.focus();
-    const close = { link: () => link?.close(), list: () => (listOpen = false), memo: () => memo?.yield(), form: () => form?.close(), brief: () => brief?.close(), check: () => check?.close(), summary: () => {} };
-    for (const p of ['link', 'list', 'memo', 'form', 'brief', 'check', 'summary'] as const) {
+    if (card === 'source') sourceView?.focus();
+    const close = { link: () => link?.close(), list: () => (listOpen = false), memo: () => memo?.yield(), form: () => form?.close(), brief: () => brief?.close(), check: () => check?.close(), source: () => source?.close(), summary: () => {} };
+    for (const p of ['link', 'list', 'memo', 'form', 'brief', 'check', 'source', 'summary'] as const) {
       if (p === card) return;
       close[p]();
     }
@@ -327,8 +334,10 @@
   const briefShown = $derived(briefUp && !brief?.aside);
   let briefView = $state<ReturnType<typeof BriefCard>>();
   const checkShown = $derived(checkHere && !others && !listShown && !memoShown && !formUp && !briefUp);
+  const sourceShown = $derived(sourceHere && !others && !listShown && !memoShown && !formUp && !briefUp && !checkShown);
+  let sourceView = $state<ReturnType<typeof SourceCard>>();
   /** 오른쪽 위에 다른 카드가 떠 있다. 겹치지 않게 그동안 요약 카드는 그리지 않는다(세션은 그대로라 닫히면 다시 보인다). */
-  const covered = $derived(others || checkShown || listShown || memoShown || formUp || briefUp);
+  const covered = $derived(others || checkShown || listShown || memoShown || formUp || briefUp || sourceShown);
   const summaryShown = $derived(!!summary?.open && !covered);
 
   let listView = $state<ReturnType<typeof RecordingsCard>>();
@@ -378,6 +387,7 @@
       if (memo && memo.docId !== null && memo.docId !== id) memo.close();
       if (form && form.docId !== null && form.docId !== id) form.close();
       if (brief && brief.docId !== null && brief.docId !== id) brief.close();
+      if (source && source.docId !== null && source.docId !== id) source.close();
       if (link?.shown && link.shown.docId !== id) link.close();
     });
   });
@@ -452,6 +462,9 @@
 {/if}
 {#if brief && briefShown}
   <BriefCard bind:this={briefView} session={brief} back={been.has('brief')} onclose={() => { brief.close(); onfocusreturn?.(); }} />
+{/if}
+{#if source && sourceShown}
+  <SourceCard bind:this={sourceView} session={source} back={been.has('source')} onpaper={() => onfocusreturn?.()} onclose={() => { source.close(); onfocusreturn?.(); }} />
 {/if}
 {#if check && checkShown}
   <CheckCard session={check} back={been.has('check')} onclose={() => { check.close(); onfocusreturn?.(); }} />

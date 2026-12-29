@@ -47,7 +47,7 @@ pub fn sniff(bytes: &[u8]) -> Result<(PicFormat, u32, u32), ErrorCode> {
     Ok((format, w, h))
 }
 
-fn ext_of(format: PicFormat) -> &'static str {
+pub(crate) fn ext_of(format: PicFormat) -> &'static str {
     match format {
         PicFormat::Png => "png",
         PicFormat::Jpeg => "jpg",

@@ -62,7 +62,7 @@ export class PictureSession {
   drag = $state.raw<{ kind: 'move' | Handle; rect: Rect } | null>(null);
   /** 골라진 그림을 자르는 중이다: 손잡이가 크기가 아니라 자를 변을 옮긴다. 다른 것을 고르거나 자를 수 없게 되면 끝난다. */
   private cutting = $state(false);
-  readonly cropping = $derived(this.cutting && this.selected !== null && !this.selected.locked && noCrop(this.selected) === null);
+  readonly cropping = $derived.by(() => this.cutting && this.selected !== null && !this.selected.locked && noCrop(this.selected) === null && !this.plain);
   /** 목록이 온 문서 수정 번호(핵심부가 준 값). 아직 없으면 -1. */
   revision = $state(-1);
 
@@ -83,7 +83,8 @@ export class PictureSession {
   /** 돌린 뒤 목록이 다시 오기 전의 각도. 그동안 고른 항목의 각도는 옛것이다. */
   private turned: number | null = null;
 
-  constructor(backend: Backend, docId: DocId) {
+  /** `plain`: 그림을 고르고 지우기만 된다(크기와 자리를 적을 수 없는 마크다운). */
+  constructor(backend: Backend, docId: DocId, readonly plain = false) {
     this.backend = backend;
     this.docId = docId;
   }
@@ -206,7 +207,7 @@ export class PictureSession {
     page: { width: number; height: number } = { width: Infinity, height: Infinity },
   ): void {
     const it = this.shown;
-    if (!it || it.locked) return;
+    if (!it || it.locked || this.plain) return;
     if (kind === 'move' && it.placement === 'inline') return;
     const rect = rectOf(it);
     this.start = { kind, item: it, rect, x, y, revision: editorRevision, page, whole: this.cropping && kind !== 'move' ? wholeRect(it) : null };
@@ -262,14 +263,14 @@ export class PictureSession {
   /** 골라진 그림의 배치를 바꾼다. */
   async setPlacement(ed: EditorSession, p: Placement): Promise<void> {
     const it = this.selected;
-    if (!it || it.locked) return;
+    if (!it || it.locked || this.plain) return;
     await this.send(ed, { kind: 'SetPicture', target: it.at, width: null, height: null, natural: false, dx: 0, dy: 0, placement: p });
   }
 
   /** 골라진 그림을 원래 크기로. */
   async natural(ed: EditorSession): Promise<void> {
     const it = this.selected;
-    if (!it || it.locked) return;
+    if (!it || it.locked || this.plain) return;
     await this.send(ed, { kind: 'SetPicture', target: it.at, width: null, height: null, natural: true, dx: 0, dy: 0, placement: null });
   }
 
@@ -287,7 +288,7 @@ export class PictureSession {
   /** 골라진 그림을 자르거나 돌린다. 'same'은 이미 그런 모양이고, 'small'은 자르면 너무 작아져 그대로 두었다. */
   async setShape(ed: EditorSession, change: { crop?: PicCrop; angle?: number }): Promise<'changed' | 'same' | 'small' | 'failed'> {
     const it = this.selected;
-    if (!it?.shape || it.locked) return 'failed';
+    if (!it?.shape || it.locked || this.plain) return 'failed';
     const rev = ed.revision;
     let small = false;
     const r = await this.send(ed, { kind: 'ShapePicture', target: it.at, ...change }, false, (e) => (small = !!change.crop && e.code === 'BAD_ARGS'));

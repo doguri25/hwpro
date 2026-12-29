@@ -21,6 +21,7 @@ use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
 
 use super::inline::{Mark, Read, Reader, Rich, CELL, MAX_LINKS};
+use super::pic::{self, Pic};
 use super::table::{self, Table};
 use crate::protocol::ErrorCode;
 
@@ -106,6 +107,8 @@ pub struct Block {
     pub list: Option<u32>,
     /// 표(`FragKind::Table`)면 그 줄과 칸.
     pub table: Option<Box<Table>>,
+    /// 그림 하나만 든 문단이면 그 그림(`text`는 대체 글이다).
+    pub pic: Option<Pic>,
 }
 
 impl Block {
@@ -237,6 +240,8 @@ struct Piece {
     depth: u8,
     list: Option<u32>,
     table: Option<table::Parsed>,
+    /// 그림 하나만 든 문단이면 그 그림과, 지울 수 있는 자리인가.
+    pic: Option<(Pic, bool)>,
 }
 
 /// 읽고 있는 표: 줄마다의 칸들.
@@ -270,6 +275,7 @@ struct Leaf {
     cells: usize,
     /// 표 칸의 글이다(`<br>`은 줄 나눔이다).
     cell: bool,
+    pic: pic::Scan,
 }
 
 enum Fed {
@@ -439,6 +445,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                     depth: list_depth(&ctx),
                     list: top_list(&ctx),
                     table: None,
+                    pic: None,
                 });
             }
             other => {
@@ -464,7 +471,7 @@ fn table_piece(src: &str, t: OpenTable) -> Piece {
         Some(_) => (FragKind::Table, String::new()),
         None => (FragKind::Raw, normalize_eol(src.get(range.clone()).unwrap_or(""))),
     };
-    Piece { range, kind, read: None, text, depth: 0, list: None, table }
+    Piece { range, kind, read: None, text, depth: 0, list: None, table, pic: None }
 }
 
 fn list_depth(ctx: &[Ctx]) -> u8 {
@@ -501,6 +508,7 @@ fn new_leaf(kind: FragKind, block: Range<usize>, ctx: &[Ctx], implicit: bool) ->
         list: top_list(ctx),
         cells: 0,
         cell: false,
+        pic: pic::Scan::default(),
     }
 }
 
@@ -567,6 +575,9 @@ fn is_text(kind: &FragKind) -> bool {
 
 fn feed(src: &str, leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
     let fed = feed_text(leaf, ev, r);
+    if matches!(fed, Fed::Continue) {
+        leaf.pic.feed(ev);
+    }
     if let (Fed::Continue, Some(reader)) = (&fed, leaf.reader.as_mut()) {
         reader.feed(src, ev, r);
     }
@@ -658,7 +669,9 @@ fn finish(src: &str, leaf: Leaf, pieces: &mut Vec<Piece>) {
     let Some(slice) = src.get(range.clone()) else {
         return; // 범위가 이상하면 조각을 만들지 않는다(바이트는 빈틈에 남는다).
     };
-    let read = leaf.reader.and_then(|r| r.finish(src, &range));
+    let pic = leaf.pic.done().filter(|_| matches!(leaf.kind, FragKind::Para | FragKind::ListItemPara { .. }) && !leaf.cell);
+    let pic = pic.map(|p| (p, leaf.reader.is_some()));
+    let read = leaf.reader.and_then(|r| r.finish(src, &range)).filter(|_| pic.is_none());
     let read = read.filter(|r| r.rich.text == leaf.text && !leaf.text.chars().any(|c| c.is_control() && c != '\t'));
     let text = match leaf.kind {
         FragKind::CodeBlock | FragKind::FrontMatter => {
@@ -676,6 +689,7 @@ fn finish(src: &str, leaf: Leaf, pieces: &mut Vec<Piece>) {
         depth: leaf.depth,
         list: leaf.list,
         table: None,
+pic,
     });
 }
 
@@ -717,6 +731,7 @@ fn raw_pieces(src: &str, off: usize, top: &[Range<usize>]) -> Vec<Piece> {
                             depth: 0,
                             list: None,
                             table: None,
+                    pic: None,
                         });
                     }
                 }
@@ -797,6 +812,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
                 last.kind = FragKind::Raw;
                 last.read = None;
                 last.table = None;
+                last.pic = None;
                 last.text = normalize_eol(src.get(last.range.clone()).unwrap_or(""));
                 continue;
             }
@@ -821,7 +837,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
         let runs = p.read.and_then(|r| links.renumber(&r.rich, &r.links));
         let sound = p.table.as_ref().is_some_and(|t| t.sound);
         let table = p.table.map(|t| Box::new(links.adopt(t)));
-        let editable = runs.is_some() || sound;
+        let editable = runs.is_some() || sound || matches!(p.pic, Some((_, true)));
         let runs = runs.unwrap_or_default();
         spans.push(Span::Frag(Frag {
             range: p.range,
@@ -838,6 +854,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
             depth: p.depth,
             list: p.list,
             table,
+            pic: p.pic.map(|p| p.0),
         });
     }
     if cursor < src.len() {

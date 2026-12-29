@@ -336,7 +336,7 @@ fn locked_and_nested_are_refused() {
         ("나", ErrorCode::MdBlockKind),
         ("딸린 글", ErrorCode::MdBlockKind),
         ("밑줄 제목", ErrorCode::MdBlockKind),
-        ("굵게", ErrorCode::PartLocked),
+        ("[그림] 굵게 (a.png)", ErrorCode::PartLocked),
     ] {
         assert_eq!(d.edit(vec![set(at(t), at(t), BlockKind::Heading(2))]).map(|_| ()), Err(code), "{t}");
         assert_eq!(e.m.format_state(&d.id, pos(at(t), 0), pos(at(t), 0)).unwrap().block, None, "{t}");

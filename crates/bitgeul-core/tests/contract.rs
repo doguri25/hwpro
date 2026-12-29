@@ -10,7 +10,7 @@ use bitgeul_core::ai::digest::{Ask, Digested, DocBrief, Quote};
 use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    CellsCopy, Dropped, RichCopy, SavedCopy, ConvertNote, ConvertReport, ConvertThing, TablePlacement, CheckFinding, CheckResult, DocDue, DocDues, DocFont, BookmarkItem, DocBookmarks, DocMemos, LeftOut, LinkAt, Memo, MemoFixed, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
+    CellsCopy, Dropped, RichCopy, SavedCopy, ConvertNote, ConvertReport, ConvertThing, TablePlacement, CheckFinding, CheckResult, DocDue, DocDues, DocFont, DocSource, SourceLine, BookmarkItem, DocBookmarks, DocMemos, LeftOut, LinkAt, Memo, MemoFixed, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditArgs, EditResult, Editability, EndnoteShut, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
     FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -616,6 +616,19 @@ fn doc_dues() -> DocDues {
     }
 }
 
+fn doc_source() -> DocSource {
+    DocSource {
+        doc_id: "d1".into(),
+        revision: 3,
+        lines: vec![
+            SourceLine { text: "# 제목".into(), para: Some(0), changed: false },
+            SourceLine { text: String::new(), para: None, changed: false },
+            SourceLine { text: "고친 **글**".into(), para: Some(1), changed: true },
+        ],
+        more: 0,
+    }
+}
+
 fn doc_memos() -> DocMemos {
     DocMemos {
         doc_id: "d1".into(),
@@ -1081,6 +1094,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("doc_memos.json", j(&doc_memos())),
         ("doc_bookmarks.json", j(&doc_bookmarks())),
         ("doc_dues.json", j(&doc_dues())),
+        ("doc_source.json", j(&doc_source())),
         ("doc_brief.json", j(&doc_briefs())),
         ("form_sheet.json", j(&form_sheet())),
         ("form_filled.json", j(&form_filled())),
@@ -1458,6 +1472,7 @@ fn error_codes_all_have_korean_message() {
             "AI_OFF_UNREAD",
             "CONVERT_FAILED",
             "CONVERT_STALE",
+            "MD_PICTURE_UNSAVED",
         ]
     );
     for (code, text) in [
@@ -1575,6 +1590,14 @@ fn slots_match_json() {
     assert_eq!(a.start.unwrap().offset, 4);
     assert!(serde_json::from_str::<SlotArgs>(r#"{"docId":"d1","from":null,"empty":true,"enter":true}"#).is_err());
     assert!(serde_json::from_str::<SlotArgs>(r#"{"docId":"d1","from":null,"dir":1,"empty":true}"#).is_err());
+}
+
+#[test]
+fn source_matches_json() {
+    let file = stored("doc_source.json");
+    let v: DocSource = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(v, doc_source());
+    assert_eq!(serde_json::to_value(&v).unwrap(), file);
 }
 
 #[test]
@@ -1895,7 +1918,7 @@ fn edit_result_leaves_out_the_keys_of_empty_lists() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 88);
+    assert_eq!(ErrorCode::ALL.len(), 89);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1976,7 +1999,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 88);
+    assert_eq!(ErrorCode::ALL.len(), 89);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -2091,7 +2114,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 88);
+    assert_eq!(ErrorCode::ALL.len(), 89);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

@@ -47,7 +47,11 @@ export async function insertPictures(ed: PictureEditor, at: TextPos, items: Read
         out.failed.push(...items.slice(i).map(({ name }) => ({ name, message: '' })));
         return out;
       }
-      if (r.picture) out.inserted.push(r.picture);
+      if (r.picture) {
+        out.inserted.push(r.picture);
+        // 마크다운의 그림은 제 문단을 새로 연다: 다음 그림은 그 뒤다.
+        if (at.cell.length === 0 && r.picture.para !== at.para) at = { ...at, para: r.picture.para, offset: 0 };
+      }
     } catch (e) {
       out.failed.push({ name: item.name, message: failText(e) });
     }

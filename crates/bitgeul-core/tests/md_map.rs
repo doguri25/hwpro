@@ -473,7 +473,7 @@ fn inline_markup_para_is_locked() {
 
     let map = parse_ok("03", &get("03-"));
     let task = block_by_text(&map, "☐ 자료 모으기");
-    assert!(!frag_of(&map, &task).editable, "할 일 상자는 두 번째 바퀴");
+    assert!(frag_of(&map, &task).editable, "할 일의 상자는 글 앞의 두 글자다");
 }
 
 #[test]
@@ -488,7 +488,9 @@ fn plain_para_text_equals_source_slice() {
             if frag_of(&map, &b).editable {
                 open += 1;
                 // 서식도 막은 글자도 여러 줄도 아닌 조각은 원문 글 그대로다.
-                if b.rich().is_plain() && !frag_text(&map, &b).contains(['\\', '&', '\n', '\r']) {
+                // 할 일의 상자와 그림은 화면에서 다른 모습이다.
+                let other = b.pic.is_some() || b.text.starts_with(['☐', '☑']);
+                if !other && b.rich().is_plain() && !frag_text(&map, &b).contains(['\\', '&', '\n', '\r']) {
                     plain += 1;
                     assert_eq!(frag_text(&map, &b), b.text, "{name}: 고칠 수 있는 조각은 원문 글 = 화면 글");
                 }

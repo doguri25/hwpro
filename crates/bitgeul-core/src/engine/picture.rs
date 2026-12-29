@@ -317,7 +317,7 @@ fn restore(core: &mut DocumentCore, section: u32, frag: u32, marks: &LayoutMarks
 }
 
 /// rhwp 결과 JSON의 `controlIdx`.
-fn control_idx(json: &str) -> Option<u32> {
+pub(super) fn control_idx(json: &str) -> Option<u32> {
     let v: Value = serde_json::from_str(json).ok()?;
     u32::try_from(v.get("controlIdx")?.as_u64()?).ok()
 }
@@ -814,7 +814,7 @@ pub(crate) fn exec_cmd(
 
 /// 새로 넣은 그림(본문: 쪽 기준 떠 있음, 칸: 단·문단 기준 떠 있음, 둘 다 `Square`)에 배치를 입힌다.
 /// 본문의 떠 있는 배치는 먼저 글자처럼 두어 글 자리에 놓은 뒤 그 쪽 위 자리를 오프셋으로 떠 있게 바꾼다.
-fn place_new(core: &mut DocumentCore, r: &PicRef, placement: Placement) -> Result<(), EngineError> {
+pub(super) fn place_new(core: &mut DocumentCore, r: &PicRef, placement: Placement) -> Result<(), EngineError> {
     let mut props = Map::new();
     match (placement, r.cell.is_empty()) {
         (Placement::Inline, _) => {
