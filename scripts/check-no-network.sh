@@ -94,8 +94,10 @@ DIR="${1:-}"
 CORPUS="$TARGET/release/examples/corpus"
 TOUR="$TARGET/release/examples/no_net_tour"
 # 늘 빌드한다. 실행 파일이 있다고 건너뛰면 옛 코드로 통과할 수 있다(최신이면 cargo가 금방 끝낸다).
+# 쓰는 셋만 짓는다. 배포판은 통째로 링크 최적화를 해서 예제 하나마다 몇 분이 걸린다(나머지가 지어지는지는 clippy --all-targets가 본다).
 step "릴리스 예제 빌드(최신이면 금방 끝난다)"
-cargo build --release -j "${CARGO_BUILD_JOBS:-2}" -p bitgeul-core --features testkit --examples || { fail "빌드 실패"; exit 2; }
+cargo build --release -j "${CARGO_BUILD_JOBS:-2}" -p bitgeul-core --features testkit \
+  --example corpus --example no_net_tour --example make_fixtures || { fail "빌드 실패"; exit 2; }
 [ -x "$CORPUS" ] || { fail "빌드했지만 실행 파일이 없다: $CORPUS"; exit 2; }
 [ -x "$TOUR" ] || { fail "빌드했지만 실행 파일이 없다: $TOUR"; exit 2; }
 if [ -z "$DIR" ]; then
