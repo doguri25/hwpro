@@ -7,6 +7,8 @@ import { tick } from 'svelte';
 import type { KeyAction } from '../keys';
 import type { AppBackend, RecInfo, RecItem } from '../backend';
 import { BackendError } from '../backend';
+import { CONVERT_TEXT, convertTo } from '../convert/convertText';
+import type { ConvertDeps } from '../convert/convert.svelte';
 import { EXPORT_TEXT } from '../export/exportText';
 import type { ExportDeps, Printer } from '../export/types';
 import { NOT_EDITABLE_TEXT, type DocId, type DocStatus } from '../protocol';
@@ -99,6 +101,8 @@ export interface FeatureLayerApi {
   openPdf(deps: ExportDeps): void;
   /** B4: 인쇄 카드(`/인쇄`). 프린터 목록은 미리 받아 온 것. */
   openPrint(deps: ExportDeps, printers: readonly Printer[]): void;
+  /** 다른 형식으로 저장 카드(`/다른형식`). */
+  openConvert(deps: ConvertDeps): void;
   /** 지난 녹음(`/녹음목록`). 제안 카드가 떠 있어 자리가 없으면 알리고 false. */
   openRecordings(): boolean;
   /** 오른쪽 위에 카드가 뜰 자리가 있는가. 이 문서의 AI 제안이 쓰고 있으면 알리고 false. */
@@ -132,6 +136,8 @@ export interface FeatureCtx {
   review?: (arg: string) => boolean;
   /** `/ai 끄기`가 쓰는 말로 고치기 세션의 몫(`AiSession`): 그 문서가 기다리는 부탁을 그만둔다. */
   ai?: { cancel(docId: DocId): boolean };
+  /** 다른 형식으로 저장 카드가 쓸 것. 없으면 `/다른형식`은 마치지 못한다. */
+  convert?: (docId: DocId, from: 'hwp' | 'hwpx', to: 'hwp' | 'hwpx') => ConvertDeps;
   /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
   memo?: MemoControl;
   /** `/한자`에서 누른 Enter에 목록이 없는 까닭. */
@@ -222,6 +228,19 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       const deps = exportDeps(ctx);
       if (!deps || !ctx.layer) return false;
       ctx.layer.openPdf(deps);
+      return true;
+    }
+    case 'convert': {
+      const t = ctx.tab;
+      if (!t || t.status.state !== 'ready') return ctx.say(CONVERT_TEXT.noDoc), false;
+      const { editable, reason } = t.status.editable;
+      const to = convertTo(t.format);
+      const say = (msg: string) => (ctx.say(msg, 5000), false);
+      if (!to || (cmd.arg !== '' && !['hwp', 'hwpx'].includes(cmd.arg.toLowerCase()))) return say(CONVERT_TEXT.hancomOnly);
+      if (cmd.arg.toLowerCase() === t.format) return say(CONVERT_TEXT.already(cmd.arg.toLowerCase()));
+      if (!editable) return say(reason ? NOT_EDITABLE_TEXT[reason] : '이 문서는 보기만 됩니다.');
+      if (!ctx.layer || !ctx.convert) return false;
+      ctx.layer.openConvert(ctx.convert(t.docId, to === 'hwpx' ? 'hwp' : 'hwpx', to));
       return true;
     }
     case 'print': {

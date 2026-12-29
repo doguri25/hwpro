@@ -30,6 +30,34 @@ test('사본은 원본과 바이트까지 같고 원본 탭은 그대로다', as
   await expect(page.getByText('사본은 앱에서만 저장할 수 있습니다.')).toBeVisible();
 });
 
+test('다른 형식으로 저장: 달라지는 것을 보이고, 바꾼 파일은 글이 같은 새 문서다', async ({ page, request, theme }) => {
+  test.slow(); // 문서를 여러 번 열고 다시 읽는다.
+  for (const [src, to] of [['four-pages.hwp', 'hwpx'], ['four-pages.hwpx', 'hwp']]) {
+    const file = await workCopy(request, src, `convert-${theme}-${to}`);
+    const name = file.slice(file.lastIndexOf('/') + 1);
+    await openForEdit(page, theme, file);
+    const id = await docIdByName(request, name);
+    const before = await inspectFile(request, file);
+    await bar(page).fill('/다른형식');
+    await bar(page).press('Enter');
+    const card = page.getByTestId('convert-card');
+    await expect(card.getByTestId('convert-found')).toContainText('글, 표, 그림, 쪽 나눔이 모두 그대로입니다.');
+    await expect(card.getByTestId('convert-name')).toHaveText(name.replace(/\.hwpx?$/, `.${to}`));
+    await shot(page, `convert-${to}-${theme}`);
+    await page.keyboard.press('Escape');
+    await expect(card).toBeHidden();
+    // 저장 대화 상자는 앱에만 있어 개발 명령으로 쓴다.
+    const made = `work/convert-made-${theme}.${to}`;
+    await cmd(request, 'dev_alter_file', { path: made, op: 'remove' }).catch(() => {});
+    const { ticket } = await cmd<{ ticket: number }>(request, 'doc_convert', { docId: id });
+    await cmd(request, 'dev_save_convert', { docId: id, ticket, path: made });
+    const after = await inspectFile(request, made);
+    expect([after.pageCount, after.paragraphs]).toEqual([before.pageCount, before.paragraphs]);
+    expect(await inspectFile(request, file)).toEqual(before);
+    await cmd(request, 'doc_close', { docId: id });
+  }
+});
+
 test('최근 문서: 첫 화면과 /최근에서 열고 뺀다', async ({ page, request, theme }) => {
   test.slow(); // 문서를 여러 번 열고 다시 읽는다.
   await cmd(request, 'recent_set_enabled', { enabled: true });

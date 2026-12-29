@@ -9,6 +9,8 @@
   import { SETTINGS_SECTIONS } from '../settings/sections';
   import PdfCard from '../export/PdfCard.svelte';
   import PrintCard from '../export/PrintCard.svelte';
+  import ConvertCard from '../convert/ConvertCard.svelte';
+  import type { ConvertDeps } from '../convert/convert.svelte';
   import type { ExportDeps, Printer } from '../export/types';
   import AiCard from '../ai/AiCard.svelte';
   import type { AiSession } from '../ai/aiSession.svelte';
@@ -115,15 +117,17 @@
     return settingsOpen;
   }
 
-  // ---- B4: PDF·인쇄 카드. 둘은 한 자리를 쓰므로 하나가 열리면 다른 하나는 닫힌다. ----
+  // ---- B4: PDF·인쇄·다른 형식 카드. 한 자리를 쓰므로 하나가 열리면 나머지는 닫힌다. ----
   let pdf = $state<{ deps: ExportDeps } | null>(null);
   let print = $state<{ deps: ExportDeps; printers: readonly Printer[] } | null>(null);
+  let convert = $state<{ deps: ConvertDeps } | null>(null);
+  let convertView = $state<ReturnType<typeof ConvertCard>>();
   let pdfView = $state<ReturnType<typeof PdfCard>>();
   let printView = $state<ReturnType<typeof PrintCard>>();
 
   /** `/pdf`: PDF 카드를 연다. 이미 열려 있으면 초점만 카드로 옮긴다. */
   export function openPdf(deps: ExportDeps): void {
-    print = null;
+    print = convert = null;
     recentOpen = false;
     if (pdf && pdf.deps.docId === deps.docId) pdfView?.focus();
     else pdf = { deps };
@@ -131,19 +135,26 @@
 
   /** `/인쇄`: 인쇄 카드를 연다(프린터 목록은 부른 쪽이 이미 받아 왔다). */
   export function openPrint(deps: ExportDeps, printers: readonly Printer[]): void {
-    pdf = null;
+    pdf = convert = null;
     recentOpen = false;
     if (print && print.deps.docId === deps.docId) printView?.focus();
     else print = { deps, printers };
   }
 
-  /** PDF·인쇄 카드를 닫는다. 초점이 카드 안에 있었거나 갈 곳이 없을 때만 종이로 돌린다(다른 칸의 것은 빼앗지 않는다). */
+  /** `/다른형식`: 다른 형식으로 저장 카드를 연다. 이미 열려 있으면 초점만 카드로 옮긴다. */
+  export function openConvert(deps: ConvertDeps): void {
+    pdf = print = null;
+    recentOpen = false;
+    if (convert && convert.deps.docId === deps.docId) convertView?.focus();
+    else convert = { deps };
+  }
+
+  /** PDF·인쇄·다른 형식 카드를 닫는다. 초점이 카드 안에 있었거나 갈 곳이 없을 때만 종이로 돌린다(다른 칸의 것은 빼앗지 않는다). */
   export function closeExport(): void {
-    if (!pdf && !print) return;
+    if (!pdf && !print && !convert) return;
     const at = document.activeElement;
-    const mine = !at || at === document.body || !!at.closest('.card-pdf, .card-print');
-    pdf = null;
-    print = null;
+    const mine = !at || at === document.body || !!at.closest('.card-pdf, .card-print, .card-convert');
+    pdf = print = convert = null;
     if (mine) onfocusreturn?.();
   }
 
@@ -152,7 +163,7 @@
   // 최근 문서 카드(`/최근`)도 오른쪽 위를 쓴다.
   let recentOpen = $state(false);
   let recentView = $state<ReturnType<typeof RecentCard>>();
-  const opened = $derived(settingsOpen || pdf !== null || print !== null || recentOpen);
+  const opened = $derived(settingsOpen || pdf !== null || print !== null || convert !== null || recentOpen);
   // 지난 녹음 목록(`/녹음목록`).
   let listOpen = $state(false);
 
@@ -281,8 +292,7 @@
   export function makeRoom(card: Place): void {
     if (!isWiping()) settingsOpen = false;
     recentOpen = false;
-    pdf = null;
-    print = null;
+    pdf = print = convert = null;
     been.delete(card);
     called++;
     // 떠 있는 메모 카드를 다시 불렀다: 카드가 새로 서지 않으므로 여기서 초점을 준다.
@@ -298,8 +308,7 @@
   /** `/최근`: 최근 문서 카드를 연다. 이미 떠 있으면 목록을 새로 읽고 초점을 옮긴다. */
   export function openRecent(): void {
     if (!isWiping()) settingsOpen = false;
-    pdf = null;
-    print = null;
+    pdf = print = convert = null;
     listOpen = false;
     if (recentOpen) void recentView?.show();
     recentOpen = true;
@@ -419,6 +428,9 @@
 {/if}
 {#if print}
   {#key print}<PrintCard bind:this={printView} deps={print.deps} printers={print.printers} onclose={closeExport} />{/key}
+{/if}
+{#if convert}
+  {#key convert}<ConvertCard bind:this={convertView} deps={convert.deps} onclose={closeExport} />{/key}
 {/if}
 {#if ai?.shown && aiCard}
   {#key ai.shown}<AiCard bind:this={aiView} session={ai} cause={cause()} {attext} onpaper={() => onpaper?.()} onaccept={acceptAi} />{/key}

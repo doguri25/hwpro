@@ -5,7 +5,7 @@ import { NEW_DOC_TEXT } from '../chrome/newDocText';
 import { SESSION_TEXT } from './outsideText';
 import { HistoryFan, type FanNotice } from '../history/historyFan.svelte';
 import { HISTORY_TEXT } from '../history/historyText';
-import type { DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocFormat, NewDocInfo, PageBox, SavedCopy, SessionRestore, TabRef } from '../protocol';
+import type { ConvertReport, DocFormat, DocId, DocStatus, DocSummary, ErrorCode, HistoryRestored, NewDocFormat, NewDocInfo, PageBox, SavedCopy, SessionRestore, TabRef } from '../protocol';
 
 export interface DocTab {
   docId: DocId;
@@ -580,6 +580,28 @@ export class DocsStore {
     try {
       await settle?.();
       return await this.backend.saveCopyDialog(docId);
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+  };
+
+  /** 다른 형식으로 바꿔 보고 달라지는 것을 준다. `settle`을 먼저 기다린다. 파일은 쓰지 않는다. 실패는 던진다. */
+  convert = async (docId: DocId, settle?: Settle): Promise<ConvertReport> => {
+    try {
+      await settle?.();
+      return await this.backend.docConvert(docId);
+    } catch (e) {
+      this.dropIfUnknown(docId, e);
+      throw e;
+    }
+  };
+
+  /** 바꿔 둔 것을 저장한다. `settle`이 고침을 넣었으면 핵심부가 `CONVERT_STALE`로 막는다. */
+  saveConvert = async (docId: DocId, ticket: number, settle?: Settle): Promise<SavedCopy | null> => {
+    try {
+      await settle?.();
+      return await this.backend.saveConvertDialog(docId, ticket);
     } catch (e) {
       this.dropIfUnknown(docId, e);
       throw e;

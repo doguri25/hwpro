@@ -123,6 +123,7 @@ pub use journal::{EditJournal, JournalSnapshot, NoteKind};
 pub(crate) use zone_make::{into_field, open_slot};
 pub use pages::parse_page_info;
 pub use save::SaveSnapshot;
+pub(crate) use slot::Spelled;
 
 use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions, UnitLock};
 use crate::protocol::{
@@ -456,6 +457,11 @@ impl DocEngine {
     /// 받은 원본 바이트.
     pub fn original(&self) -> &Arc<[u8]> {
         &self.original
+    }
+
+    /// 지금 문서의 모형(읽기만).
+    pub(crate) fn core_ref(&self) -> &DocumentCore {
+        &self.core
     }
 
     pub fn editability(&self) -> Editability {

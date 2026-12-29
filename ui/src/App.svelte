@@ -14,9 +14,11 @@
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { COPY_TEXT } from './lib/chrome/copyText';
+  import { CONVERT_TEXT, convertTo } from './lib/convert/convertText';
+  import type { ConvertDeps } from './lib/convert/convert.svelte';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, briefItem, formItem, memoItem, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, textBoxItem, boxLookItems, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, hanjaItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, convertItem, recentItem, painterItems, briefItem, formItem, memoItem, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, textBoxItem, boxLookItems, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, hanjaItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiPreview, type PreviewAsk } from './lib/ai/aiPreview.svelte';
@@ -311,7 +313,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), ...(canEdit && ed?.zoneKind === 'textBox' ? boxLookItems() : []), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), ...(canEdit && ed?.zoneKind === 'textBox' ? boxLookItems() : []), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...convertRows(t), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -854,6 +856,29 @@
       await tick();
       if (!document.activeElement || document.activeElement === document.body) focusBack();
     }
+  }
+
+  /** 명령 목록의 다른 형식으로 저장 줄: hwp와 hwpx 문서에만 있다. */
+  function convertRows(t: NonNullable<typeof tab>): CommandItem[] {
+    const to = convertTo(t.format);
+    return to ? [convertItem(to, { disabled: !(t.status.state === 'ready' && t.status.editable.editable) })] : [];
+  }
+
+  /** 다른 형식으로 저장 카드가 쓸 것. 원본 탭·저장 상태는 그대로다. */
+  function convertDeps(docId: string, from: 'hwp' | 'hwpx', to: 'hwp' | 'hwpx'): ConvertDeps {
+    return {
+      docId,
+      from,
+      to,
+      inApp: isTauri(),
+      look: () => store.convert(docId, settleFor(docId, false)),
+      pick: (ticket) => store.saveConvert(docId, ticket, settleFor(docId, false)),
+      saved: (made) => {
+        const text = ofDoc(docId, CONVERT_TEXT.saved(made.name, docId === store.activeId));
+        notes.answer({ kind: 'copy', stays: true, text, button: { text: CONVERT_TEXT.open, run: () => void openCopy(made.copy) } });
+      },
+      missed: (msg, ms) => say(ofDoc(docId, msg), ms, true),
+    };
   }
 
   async function openCopy(copy: number) {
@@ -2041,6 +2066,7 @@
       brief,
       form,
       hanjaWhy,
+      convert: convertDeps,
       slot: toSlot,
       review: startReview,
       ai,

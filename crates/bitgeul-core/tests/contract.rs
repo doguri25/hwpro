@@ -10,7 +10,7 @@ use bitgeul_core::ai::digest::{Ask, Digested, DocBrief, Quote};
 use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    CellsCopy, Dropped, RichCopy, SavedCopy, TablePlacement, CheckFinding, CheckResult, DocDue, DocDues, DocFont, DocMemos, LeftOut, LinkAt, Memo, MemoFixed, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
+    CellsCopy, Dropped, RichCopy, SavedCopy, ConvertNote, ConvertReport, ConvertThing, TablePlacement, CheckFinding, CheckResult, DocDue, DocDues, DocFont, DocMemos, LeftOut, LinkAt, Memo, MemoFixed, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditArgs, EditResult, Editability, EndnoteShut, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
     FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -90,6 +90,17 @@ fn new_untitled() -> DocSummary {
 }
 fn existing() -> DocSummary {
     summary("공문.hwpx", Some(DocFormat::Hwpx), ready_status(), true)
+}
+
+/// 달라지는 것의 종류마다 한 줄, `ConvertThing`은 모두 한 번씩.
+fn convert_report() -> ConvertReport {
+    use ConvertThing::*;
+    let mut notes = vec![ConvertNote::Text { count: 1 }];
+    notes.extend([Table, Picture, Box, Shape, Equation, Chart, Ole, Form, HeadFoot, MasterPage, Note, Bookmark, Field, Number, Ruby, Other].map(|what| ConvertNote::Lost { what, count: 2 }));
+    notes.extend([Tracked, Script, History, Signature].map(|what| ConvertNote::Dropped { what }));
+    notes.extend([Memo, Slot, Link].map(|what| ConvertNote::Moved { what, count: 1 }));
+    notes.extend([ConvertNote::Looks { count: 3 }, ConvertNote::Pages { from: 8, to: 9 }, ConvertNote::Drawn { pages: vec![0, 4] }]);
+    ConvertReport { ticket: 1, to: DocFormat::Hwpx, name: "보고.hwpx".into(), notes }
 }
 
 /// 본문 위치.
@@ -1035,6 +1046,7 @@ fn cases() -> Vec<(&'static str, String)> {
             j(&bitgeul_core::defaults::DefaultsStatus { supported: true, is_default: false, can_undo: true, ask: true, opens: vec!["hwpx"], manual: vec!["hwpx"] }),
         ),
         ("saved_copy.json", j(&SavedCopy { copy: 1, name: "보고 (사본).hwpx".into() })),
+        ("convert_report.json", j(&convert_report())),
         ("edit_cmds.json", j(&edit_cmds())),
         ("find_result.json", j(&find_result())),
         ("find_zones.json", j(&find_zones())),
@@ -1412,6 +1424,8 @@ fn error_codes_all_have_korean_message() {
             "AI_OFF",
             "AI_OFF_FULL",
             "AI_OFF_UNREAD",
+            "CONVERT_FAILED",
+            "CONVERT_STALE",
         ]
     );
     for (code, text) in [
@@ -1434,6 +1448,8 @@ fn error_codes_all_have_korean_message() {
         ),
         (ErrorCode::ZoneUnsupported, "머리말·꼬리말·각주·미주 안에서는 아직 할 수 없는 일입니다. 문서는 그대로입니다."),
         (ErrorCode::BoxTooTight, "줄 간격이 좁은 글상자라, 이렇게 바꾸면 그 아래 글이 보이지 않게 됩니다. 그대로 두었습니다."),
+        (ErrorCode::ConvertFailed, "다른 형식으로 바꾸지 못해 파일을 만들지 않았습니다. 이 문서는 그대로입니다."),
+        (ErrorCode::ConvertStale, "그사이 문서를 고쳐서 달라지는 것을 다시 살펴봐야 합니다."),
         (ErrorCode::SaveRefused, "원본을 지키며 저장할 수 없는 고침이 있어 파일을 만들지 않았습니다. 받은 파일은 그대로입니다."),
         (
             ErrorCode::AiLimit,
@@ -1840,7 +1856,7 @@ fn edit_result_leaves_out_the_keys_of_empty_lists() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 86);
+    assert_eq!(ErrorCode::ALL.len(), 88);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -1921,7 +1937,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 86);
+    assert_eq!(ErrorCode::ALL.len(), 88);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -2036,7 +2052,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 86);
+    assert_eq!(ErrorCode::ALL.len(), 88);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

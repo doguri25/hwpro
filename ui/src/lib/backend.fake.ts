@@ -85,6 +85,8 @@ import type {
   ParaVals,
   DocSummary,
   SavedCopy,
+  ConvertNote,
+  ConvertReport,
   SessionRestore,
   OutsideReport,
   TabRef,
@@ -655,6 +657,8 @@ const MESSAGES = {
   PRINTER_SILENT: '프린터 목록을 읽지 못했습니다. 잠시 뒤 다시 열어 주세요.',
   PRINT_UNSURE: '프린터가 답하지 않아 보냈는지 알 수 없습니다. 인쇄 대기열을 확인해 주세요.',
   WRITE_FAILED: '파일을 쓰지 못했습니다.',
+  CONVERT_FAILED: '다른 형식으로 바꾸지 못해 파일을 만들지 않았습니다. 이 문서는 그대로입니다.',
+  CONVERT_STALE: '그사이 문서를 고쳐서 달라지는 것을 다시 살펴봐야 합니다.',
   NAME_TAKEN: '그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요.',
   CELLS_NOT_RECT: '네모 모양으로 고른 칸만 합칠 수 있습니다.',
   LAST_ROW: '표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
@@ -4593,6 +4597,45 @@ export class FakeBackend implements AppBackend {
     if (this.copyDialogName === null) return null;
     this.copies.push(this.copyDialogName);
     return { copy: this.copies.length, name: this.copyDialogName };
+  }
+
+  /** `docConvert`가 말할 것(시험이 채운다). */
+  convertNotes: ConvertNote[] = [];
+  /** 다음 `docConvert` 하나를 이 코드로 실패시킨다. */
+  convertRejects: (keyof typeof MESSAGES)[] = [];
+  private convertTicket: { ticket: number; docId: DocId; revision: number; name: string } | null = null;
+  private convertLast = 0;
+
+  async docConvert(docId: DocId): Promise<ConvertReport> {
+    this.record('doc_convert', { docId });
+    const reject = this.convertRejects.shift();
+    if (reject) throw fail(reject);
+    const d = (await this.docList()).find((x) => x.docId === docId);
+    if (!d) throw fail('UNKNOWN_DOC');
+    if (d.status.state !== 'ready') throw fail('NOT_READY');
+    if (d.format !== 'hwp' && d.format !== 'hwpx') throw fail('NOT_EDITABLE');
+    const to = d.format === 'hwp' ? 'hwpx' : 'hwp';
+    const name = `${d.name.replace(/\.hwpx?$/i, '')}.${to}`;
+    this.convertTicket = { ticket: ++this.convertLast, docId, revision: d.status.revision, name };
+    return { ticket: this.convertLast, to, name, notes: JSON.parse(JSON.stringify(this.convertNotes)) as ConvertNote[] };
+  }
+
+  /** `saveConvertDialog`가 사람이 고른 것으로 칠 이름. null이면 취소다. */
+  convertDialogName: string | null = null;
+  /** 다음 `saveConvertDialog` 하나를 이 코드로 실패시킨다. */
+  saveConvertRejects: (keyof typeof MESSAGES)[] = [];
+
+  async saveConvertDialog(docId: DocId, ticket: number): Promise<SavedCopy | null> {
+    this.record('save_convert_dialog', { docId, ticket });
+    const reject = this.saveConvertRejects.shift();
+    if (reject) throw fail(reject);
+    const kept = this.convertTicket;
+    const now = (await this.docList()).find((x) => x.docId === docId)?.status;
+    if (!kept || kept.ticket !== ticket || kept.docId !== docId || now?.state !== 'ready' || now.revision !== kept.revision) throw fail('CONVERT_STALE');
+    if (this.convertDialogName === null) return null;
+    this.convertTicket = null;
+    this.copies.push(this.convertDialogName);
+    return { copy: this.copies.length, name: this.convertDialogName };
   }
 
   async docOpenCopy(copy: number): Promise<DocSummary> {

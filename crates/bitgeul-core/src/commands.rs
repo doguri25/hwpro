@@ -371,6 +371,15 @@ mod dev {
         AlterOp, DevAlterArgs, DevCopyArgs, DevPathArgs, DevSaveAsArgs, FileReport, UntitledFileReport,
     };
 
+    /// `dev_save_convert`의 인자.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct DevSaveConvertArgs {
+        doc_id: String,
+        ticket: u32,
+        path: String,
+    }
+
     /// `dev_history_shift`의 인자: 기록 줄 시각을 앞당길 밀리초.
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -438,6 +447,11 @@ mod dev {
                 let a: DevSaveAsArgs = parse(args)?;
                 let path = writable(root, &a.path, &["work"])?;
                 json(&core.docs.save_copy(&a.doc_id, &path).map_err(CmdError::new)?)
+            }
+            "dev_save_convert" => {
+                let a: DevSaveConvertArgs = parse(args)?;
+                let path = writable(root, &a.path, &["work"])?;
+                json(&core.docs.save_converted(&a.doc_id, a.ticket, &path).map_err(CmdError::new)?)
             }
             "dev_save_as" => {
                 let a: DevSaveAsArgs = parse(args)?;

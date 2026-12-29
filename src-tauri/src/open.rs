@@ -154,6 +154,34 @@ pub async fn save_copy_dialog(
     .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))
 }
 
+/// 다른 형식으로 저장하는 대화 상자(`save_convert_dialog { docId, ticket }`). `ticket`은 `doc_convert`가 준 번호다. 원본 문서의
+/// 자리·이름·저장 상태는 그대로다. 답은 사본 저장과 같다. 그사이 문서를 고쳤으면 쓰지 않고 `CONVERT_STALE`.
+#[tauri::command]
+pub async fn save_convert_dialog(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    doc_id: String,
+    ticket: u32,
+) -> Result<Option<SavedCopy>, CmdError> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, dir) = core.docs.convert_hint(&doc_id, ticket).map_err(CmdError::new)?;
+        // 다른 형식의 확장자를 함께 보이면 그 이름을 고를 수 있어, 바꾼 형식 하나만 보인다.
+        let ext = if name.ends_with(".hwp") { "hwp" } else { "hwpx" };
+        let mut dialog = app.dialog().file().add_filter("한글 문서", &[ext]).set_file_name(name);
+        if let Some(dir) = dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(picked) = dialog.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = picked.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
+        core.docs.save_converted(&doc_id, ticket, &path).map(Some).map_err(CmdError::new)
+    })
+    .await
+    .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

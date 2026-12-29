@@ -25,6 +25,7 @@ import {
   type DocId,
   type DocSummary,
   type SavedCopy,
+  type ConvertReport,
   type SessionRestore,
   type OutsideReport,
   type TabRef,
@@ -568,6 +569,11 @@ export function createBackend(): AppBackend {
     saveCopyDialog: async (docId: DocId) => {
       if (!isTauri()) return null;
       return invokeTauri<SavedCopy | null>('save_copy_dialog', { docId });
+    },
+    docConvert: (docId: DocId) => call<ConvertReport>('doc_convert', { docId }),
+    saveConvertDialog: async (docId: DocId, ticket: number) => {
+      if (!isTauri()) return null;
+      return invokeTauri<SavedCopy | null>('save_convert_dialog', { docId, ticket });
     },
     docOpenCopy: (copy: number) => call<DocSummary>('doc_open_copy', { copy }),
     sessionRemember: (tabs: TabRef[], active: DocId | null, settled: boolean) => call<void>('session_remember', { tabs, active, settled }),

@@ -1,0 +1,88 @@
+// 다른 형식으로 저장 카드의 화면 글. 달라지는 것 하나가 한 줄이다.
+import type { ConvertNote, ConvertThing, DocFormat } from '../protocol';
+
+export const CONVERT_TEXT = {
+  commandName: '다른형식',
+  commandHint: (to: string) => `${to}로 바꿔 저장`,
+  title: (to: string) => `${to}로 저장`,
+  close: '닫기',
+  nameLabel: '파일 이름',
+  originalLabel: '이 문서',
+  original: (format: string) => `${format} 그대로 둡니다`,
+  looking: '바꾸면 달라지는 것을 살펴보는 중입니다…',
+  same: '글, 표, 그림, 쪽 나눔이 모두 그대로입니다.',
+  changes: '바꾸면 달라지는 것',
+  how: '바꾼 파일을 빛글에서 다시 열어 견주었습니다. 한컴 한글에서는 조금 다르게 보일 수 있습니다.',
+  save: '저장할 곳 고르기',
+  saving: '잠시만 기다려 주세요…',
+  again: '그사이 고친 것이 있어 다시 살펴봤습니다. 보고 다시 눌러 주세요.',
+  retry: '다시 살펴보기',
+  failed: '다른 형식으로 바꾸지 못했습니다. 이 문서는 그대로입니다.',
+  inAppOnly: '파일로 저장하는 것은 앱에서만 됩니다.',
+  saved: (name: string, watching = true) => `저장했습니다: ${name}.` + (watching ? ' 지금은 원본을 고치고 있습니다.' : ''),
+  open: '바꾼 파일 열기',
+  noDoc: '문서를 연 뒤에 쓸 수 있습니다.',
+  hancomOnly: '다른 형식으로 저장은 hwp와 hwpx 문서에서만 됩니다.',
+  already: (format: string) => `이미 ${format} 문서입니다. 따로 저장하려면 /사본을 쓰세요.`,
+} as const;
+
+/** 바꿔 저장할 형식. 이 길이 없는 형식이면 null. 핵심부 `convert::other`와 같다. */
+export function convertTo(format: DocFormat | string | null | undefined): 'hwp' | 'hwpx' | null {
+  if (format === 'hwp') return 'hwpx';
+  return format === 'hwpx' ? 'hwp' : null;
+}
+
+/** 이름과 토씨(이/가). */
+const THINGS: Readonly<Record<ConvertThing, readonly [name: string, subject: '이' | '가']>> = {
+  table: ['표', '가'],
+  picture: ['그림', '이'],
+  box: ['글상자', '가'],
+  shape: ['도형', '이'],
+  equation: ['수식', '이'],
+  chart: ['차트', '가'],
+  ole: ['끼워 넣은 개체', '가'],
+  form: ['양식 단추', '가'],
+  headFoot: ['머리말과 꼬리말', '이'],
+  masterPage: ['바탕쪽', '이'],
+  note: ['각주와 미주', '가'],
+  memo: ['메모', '가'],
+  slot: ['누름틀', '이'],
+  link: ['링크', '가'],
+  bookmark: ['책갈피', '가'],
+  field: ['날짜나 상호 참조', '가'],
+  number: ['쪽 번호', '가'],
+  ruby: ['덧말이나 겹친 글자', '가'],
+  other: ['빛글이 모르는 개체', '가'],
+  tracked: ['변경 내용 추적 기록', '이'],
+  script: ['스크립트', '가'],
+  history: ['문서 이력', '이'],
+  signature: ['전자 서명', '이'],
+};
+
+/** 쪽을 이만큼까지만 적고 나머지는 수로 말한다. */
+const PAGES_MAX = 5;
+
+function pagesOf(pages: readonly number[]): string {
+  const shown = pages.slice(0, PAGES_MAX).map((p) => p + 1).join(', ');
+  return pages.length > PAGES_MAX ? `${shown}쪽을 비롯한 ${pages.length}쪽` : `${shown}쪽`;
+}
+
+/** 달라지는 것 한 줄. */
+export function convertLine(n: ConvertNote): string {
+  switch (n.kind) {
+    case 'text':
+      return `글이 달라지는 문단이 ${n.count}개 있습니다.`;
+    case 'lost':
+      return `${THINGS[n.what][0]} ${n.count}개가 빠집니다.`;
+    case 'dropped':
+      return `${THINGS[n.what].join('')} 빠집니다.`;
+    case 'moved':
+      return `${THINGS[n.what][0]} ${n.count}개의 자리나 내용이 달라집니다.`;
+    case 'looks':
+      return `글자나 문단 모양이 달라지는 문단이 ${n.count}개 있습니다.`;
+    case 'pages':
+      return `${n.from}쪽이던 문서가 ${n.to}쪽이 됩니다.`;
+    case 'drawn':
+      return `${pagesOf(n.pages)}에서 줄이나 그림의 자리가 달라집니다.`;
+  }
+}

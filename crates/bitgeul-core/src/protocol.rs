@@ -216,11 +216,16 @@ pub enum ErrorCode {
     AiOffFull,
     /// AI를 끈 기록이 깨졌거나 읽을 수 없어 모든 문서를 막았음.
     AiOffUnread,
+    // 다른 형식으로 저장
+    /// 다른 형식으로 바꾸지 못했거나 바꾼 파일이 다시 열리지 않음. 파일은 만들지 않았다.
+    ConvertFailed,
+    /// 살펴본 뒤 문서를 고쳐서, 알린 것과 다를 수 있음. 다시 살펴봐야 한다.
+    ConvertStale,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 86] = [
+    pub const ALL: [ErrorCode; 88] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -307,6 +312,8 @@ impl ErrorCode {
         ErrorCode::AiOff,
         ErrorCode::AiOffFull,
         ErrorCode::AiOffUnread,
+        ErrorCode::ConvertFailed,
+        ErrorCode::ConvertStale,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -398,6 +405,8 @@ impl ErrorCode {
             ErrorCode::AiOff => 83,
             ErrorCode::AiOffFull => 84,
             ErrorCode::AiOffUnread => 85,
+            ErrorCode::ConvertFailed => 86,
+            ErrorCode::ConvertStale => 87,
         }
     }
 }
@@ -616,6 +625,8 @@ impl CmdError {
             ErrorCode::AiOffUnread => {
                 "AI를 끈 기록을 읽을 수 없어 모든 문서에서 막았습니다. 이 문서만 켜려면 /ai 켜기, 모두 풀려면 /ai 끈 기록 비우기"
             }
+            ErrorCode::ConvertFailed => "다른 형식으로 바꾸지 못해 파일을 만들지 않았습니다. 이 문서는 그대로입니다.",
+            ErrorCode::ConvertStale => "그사이 문서를 고쳐서 달라지는 것을 다시 살펴봐야 합니다.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -653,6 +664,72 @@ pub struct PageSvg {
 pub struct SavedCopy {
     pub copy: u32,
     pub name: String,
+}
+
+/// `doc_convert`의 답: 다른 형식으로 바꿔 두었고, 저장하면 이렇게 달라진다. 파일은 아직 쓰지 않았다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConvertReport {
+    /// 저장할 때 줄 번호. 그 뒤 문서를 고쳤으면 `CONVERT_STALE`이다.
+    pub ticket: u32,
+    pub to: DocFormat,
+    /// 권하는 파일 이름(확장자까지).
+    pub name: String,
+    /// 비어 있으면 달라지는 것을 찾지 못했다.
+    pub notes: Vec<ConvertNote>,
+}
+
+/// 다른 형식으로 저장하면 달라지는 것 하나. 큰 것부터 온다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ConvertNote {
+    /// 글이 달라지는 문단 수.
+    Text { count: u32 },
+    /// 빠지는 것의 수.
+    Lost { what: ConvertThing, count: u32 },
+    /// 파일에 딸린 것이 통째로 빠진다(수를 세지 않는다).
+    Dropped { what: ConvertThing },
+    /// 수는 같은데 자리나 내용이 달라지는 것.
+    Moved { what: ConvertThing, count: u32 },
+    /// 글자나 문단의 모양이 달라지는 문단 수.
+    Looks { count: u32 },
+    /// 쪽 수가 달라진다.
+    Pages { from: u32, to: u32 },
+    /// 글이나 그림의 자리가 눈에 띄게 달라지는 쪽(0부터).
+    Drawn { pages: Vec<u32> },
+}
+
+/// `ConvertNote`가 말하는 것의 종류. 뒤의 넷은 `Dropped`에만 온다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConvertThing {
+    Table,
+    Picture,
+    Box,
+    Shape,
+    Equation,
+    Chart,
+    Ole,
+    Form,
+    HeadFoot,
+    MasterPage,
+    Note,
+    Memo,
+    Slot,
+    Link,
+    Bookmark,
+    Field,
+    Number,
+    Ruby,
+    Other,
+    /// 변경 내용 추적 기록.
+    Tracked,
+    /// 스크립트(매크로).
+    Script,
+    /// 문서 이력.
+    History,
+    /// 전자 서명.
+    Signature,
 }
 
 /// `doc_outside`의 답: 다른 프로그램이 열어 둔 파일을 바꿨는가. 보지 못한 것을 `Same`이라 하지 않는다.

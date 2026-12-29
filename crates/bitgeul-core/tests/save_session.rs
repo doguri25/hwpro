@@ -963,6 +963,96 @@ fn save_copy_never_writes_over_an_open_document_or_an_unasked_name() {
     assert!(tmp_files(t.dir.path()).is_empty());
 }
 
+// ---------- 다른 형식으로 저장 ----------
+
+/// 살펴보는 동안에는 파일을 쓰지 않고, 저장하면 저장하지 않은 고침까지 담긴 다른 형식의 새 파일이 생긴다. 원본 문서는 그대로다.
+#[test]
+fn convert_shows_first_and_then_writes_a_new_file() {
+    for (ext, to, bytes) in [("hwp", "hwpx", hwp_fixture(2)), ("hwpx", "hwp", hwpx_fixture(2))] {
+        let t = env();
+        let path = t.dir.path().join(format!("문서.{ext}"));
+        std::fs::write(&path, &bytes).unwrap();
+        let id = t.open(&path);
+        t.insert(&id, 0, 0, "고침 ");
+        let r = t.m.convert(&id).unwrap();
+        assert_eq!((r.name.as_str(), serde_json::to_value(r.to).unwrap()), (format!("문서.{to}").as_str(), to.into()));
+        assert_eq!(r.notes, []);
+        assert_eq!(t.m.convert_hint(&id, r.ticket).unwrap(), (format!("문서.{to}"), Some(std::fs::canonicalize(t.dir.path()).unwrap())));
+        assert_eq!(std::fs::read_dir(t.dir.path()).unwrap().count(), 1, "{ext}: 아직 쓰지 않았다");
+        let target = t.dir.path().join(format!("문서.{to}"));
+        let made = t.m.save_converted(&id, r.ticket, &target).unwrap();
+        assert_eq!(made.name, format!("문서.{to}"));
+        assert_eq!(file_text(&target)[0], format!("고침 {FIRST}"));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{ext}: 원본");
+        assert_eq!(save_state(&t.m, &id), SaveState::Pending);
+        assert_eq!(t.m.status(&id).unwrap().name, format!("문서.{ext}"));
+        // 한 번 쓴 번호는 다시 쓰지 못한다.
+        assert_eq!(t.m.save_converted(&id, r.ticket, &target).map(|_| ()), Err(ErrorCode::ConvertStale));
+        let opened = t.m.open_copy(made.copy).unwrap();
+        ready(&t.m, &opened.doc_id);
+        assert!(!opened.existing && opened.doc_id != id);
+    }
+}
+
+/// 살펴본 뒤 고쳤으면 쓰지 않는다. 다른 문서의 번호로도 쓰지 못한다. 있는 파일과 열어 둔 파일의 규칙은 사본 저장과 같다.
+#[test]
+fn a_stale_conversion_is_not_written() {
+    let t = env();
+    let id = t.open(&t.copy("문서.hwp"));
+    let other = t.open(&t.copy("다른.hwp"));
+    let target = t.dir.path().join("바꾼 것.hwpx");
+    let save = |id: &str, ticket: u32, p: &Path| t.m.save_converted(id, ticket, p).map(|c| c.name);
+    let old = t.m.convert(&id).unwrap().ticket;
+    assert_eq!(save(&other, old, &target), Err(ErrorCode::ConvertStale));
+    t.insert(&id, 0, 0, "고침 ");
+    assert_eq!(save(&id, old, &target), Err(ErrorCode::ConvertStale));
+    let now = t.m.convert(&id).unwrap().ticket;
+    assert_eq!(save(&id, old, &target), Err(ErrorCode::ConvertStale));
+    // 확장자를 붙인 이름은 물은 적이 없다.
+    std::fs::write(&target, "남의 파일").unwrap();
+    assert_eq!(save(&id, now, &t.dir.path().join("바꾼 것")), Err(ErrorCode::NameTaken));
+    assert_eq!(save(&id, now, &t.dir.path().join("없는 폴더/가.hwpx")), Err(ErrorCode::WriteFailed));
+    assert!(tmp_files(t.dir.path()).is_empty());
+    assert_eq!(std::fs::read(&target).unwrap(), "남의 파일".as_bytes());
+    // 거절된 뒤에도 바꿔 둔 것은 남아 있다. 대화 상자가 덮어쓰기를 물은 이름에는 쓴다.
+    assert_eq!(save(&id, now, &target).as_deref(), Ok("바꾼 것.hwpx"));
+    assert_eq!(file_text(&target)[0], format!("고침 {FIRST}"));
+    // 원본과 이름이 같아도 확장자는 바꾼 형식의 것이다.
+    let again = t.m.convert(&id).unwrap().ticket;
+    assert_eq!(save(&id, again, &t.dir.path().join("문서.hwp")).as_deref(), Ok("문서.hwp.hwpx"));
+    let last = t.m.convert(&id).unwrap().ticket;
+    t.m.close(&id).unwrap();
+    assert_eq!(save(&id, last, &target), Err(ErrorCode::UnknownDoc));
+}
+
+/// 새 문서도 된다. 마크다운과 odt, 고칠 수 없는 문서는 이 길이 없다.
+#[test]
+fn convert_is_for_hancom_documents() {
+    let t = env();
+    let new = t.m.new_doc(bitgeul_core::protocol::DocFormat::Hwpx).unwrap();
+    ready(&t.m, &new.doc_id);
+    let r = t.m.convert(&new.doc_id).unwrap();
+    assert!(r.name.ends_with(".hwp"), "{}", r.name);
+    let target = t.dir.path().join(&r.name);
+    t.m.save_converted(&new.doc_id, r.ticket, &target).unwrap();
+    assert_eq!(file_text(&target), [""]);
+    for (name, bytes) in [("가.md", md_sample()), ("나.odt", odt_sample())] {
+        let path = t.dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(t.m.convert(&t.open(&path)).map(|_| ()), Err(ErrorCode::NotEditable), "{name}");
+    }
+}
+
+/// 병합·검증이 거절한 문서는 바꾸지도 않는다.
+#[test]
+fn convert_says_refusal() {
+    let t = env();
+    let id = t.open(&t.copy("문서.hwp"));
+    t.insert(&id, 0, 0, "고침 ");
+    t.m.force_verify_failure_for_test(&id).unwrap();
+    assert_eq!(t.m.convert(&id).map(|_| ()), Err(ErrorCode::SaveRefused));
+}
+
 // ---------- 최근 문서 ----------
 
 /// 읽어 연 문서와 다른 곳에 저장한 파일만 적는다. 새 문서·열지 못한 파일·사본은 적지 않는다.

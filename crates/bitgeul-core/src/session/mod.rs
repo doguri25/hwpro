@@ -13,6 +13,7 @@
 mod ai_fit;
 mod ai_look;
 mod ai_prep;
+mod convert;
 pub mod gate;
 mod md_blocks;
 mod odt_blocks;
@@ -88,6 +89,14 @@ fn new_file(format: DocFormat, path: &Path) -> Result<NewFile, ErrorCode> {
     Ok(NewFile { target, expect, asked })
 }
 
+/// 사본에 담을 바이트를 만들지 못한 까닭을 화면의 말로.
+fn copy_refused(r: SaveReason) -> ErrorCode {
+    match r {
+        SaveReason::WriteFailed => ErrorCode::WriteFailed,
+        _ => ErrorCode::SaveRefused,
+    }
+}
+
 pub struct DocManager {
     inner: Mutex<Inner>,
     gate: OpenGate,
@@ -106,6 +115,8 @@ pub struct DocManager {
     cells: Mutex<KeptCells>,
     /// 이번 실행에서 만든 사본의 경로(번호 = 자리 + 1). 화면에는 번호만 간다.
     copies: Mutex<Vec<PathBuf>>,
+    /// 다른 형식으로 바꿔 두고 저장을 기다리는 것 하나.
+    converted: Mutex<convert::Slot>,
     /// 이번 실행에서 열어 둔 탭을 이미 되살렸는가(화면이 다시 읽혀도 닫은 탭을 다시 열지 않는다).
     restored: std::sync::atomic::AtomicBool,
     /// 지난 탭 가운데 지금 찾을 수 없어 목록에 남겨 둘 것.
@@ -300,6 +311,7 @@ impl DocManager {
             rich: Mutex::default(),
             cells: Mutex::default(),
             copies: Mutex::new(Vec::new()),
+            converted: Default::default(),
             restored: Default::default(),
             held: Default::default(),
             forgotten: Default::default(),
@@ -842,34 +854,42 @@ impl DocManager {
     /// 열어 둔 다른 문서의 파일로는 쓰지 않는다(`NameTaken`). 사본의 경로는 안에 두고 번호(`open_copy`)를 준다.
     pub fn save_copy(&self, id: &str, path: &Path) -> Result<SavedCopy, ErrorCode> {
         let h = self.handle(id, None)?;
-        let NewFile { target, expect, .. } = new_file(h.format, path)?;
-        let identity = fsio::current_identity(&target);
-        let in_use = |d: &Arc<SaveDoc>| {
-            let g = d.lock();
-            g.untitled.as_ref().is_some_and(|u| u.path == target)
-                || g.location.as_ref().is_some_and(|l| l.canonical == target || Some(l.identity) == identity)
-        };
-        {
-            let inner = self.lock();
-            if inner.docs.iter().map(|e| &e.save).chain(inner.closing.iter()).any(in_use) {
-                return Err(ErrorCode::NameTaken);
-            }
-        }
+        let NewFile { target, expect, .. } = self.copy_place(h.format, path)?;
         let body = self.call(id, None, Job::ExportCopy)?;
         // 병합·검증의 거절은 쓰기 실패가 아니다(디스크·권한 탓으로 말하지 않는다).
         let bytes = body.bytes().map_err(|r| {
             eprintln!("빛글: 문서 {id}: 사본 만들기 실패: {r:?}");
-            match r {
-                SaveReason::WriteFailed => ErrorCode::WriteFailed,
-                _ => ErrorCode::SaveRefused,
-            }
+            copy_refused(r)
         })?;
         #[cfg(any(test, feature = "testkit"))]
         if h.save.lock().force_verify_failure {
             return Err(ErrorCode::SaveRefused);
         }
-        self.ctx.follow_file(&h.save, || sha256(&bytes), || {});
-        save::write_copy(&target, expect.as_ref(), &bytes)?;
+        self.write_copy(&h.save, target, expect.as_ref(), &bytes)
+    }
+
+    /// 사본을 쓸 자리. 열어 둔 문서의 파일이면 `NameTaken`.
+    fn copy_place(&self, format: DocFormat, path: &Path) -> Result<NewFile, ErrorCode> {
+        let place = new_file(format, path)?;
+        let target = &place.target;
+        let identity = fsio::current_identity(target);
+        let in_use = |d: &Arc<SaveDoc>| {
+            let g = d.lock();
+            g.untitled.as_ref().is_some_and(|u| u.path == *target)
+                || g.location.as_ref().is_some_and(|l| l.canonical == *target || Some(l.identity) == identity)
+        };
+        let inner = self.lock();
+        if inner.docs.iter().map(|e| &e.save).chain(inner.closing.iter()).any(in_use) {
+            return Err(ErrorCode::NameTaken);
+        }
+        drop(inner);
+        Ok(place)
+    }
+
+    /// 문서 `doc`의 글을 담은 `bytes`를 새 파일로 쓰고 번호를 준다.
+    fn write_copy(&self, doc: &SaveDoc, target: PathBuf, expect: Option<&fsio::DiskStamp>, bytes: &[u8]) -> Result<SavedCopy, ErrorCode> {
+        self.ctx.follow_file(doc, || sha256(bytes), || {});
+        save::write_copy(&target, expect, bytes)?;
         let name = fsio::display_name(&target, &target);
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
         copies.push(target);
@@ -1860,6 +1880,7 @@ impl DocManager {
         inner.reap();
         drop(inner);
         self.preview.drop_doc(id);
+        self.drop_converted(id);
         Ok(())
     }
 

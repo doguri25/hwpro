@@ -1,0 +1,119 @@
+//! 다른 형식으로 저장(`doc_convert`와 앱의 저장 대화 상자).
+//!
+//! 두 걸음이다. 먼저 지금 문서(저장하지 않은 고침 포함)를 저장과 같은 병합·검증으로 파일 바이트로 만들고, 그것을 다른 형식으로 바꿔 달라지는
+//! 것을 찾는다(`crate::convert`). 여기까지는 파일을 쓰지 않는다. 사람이 달라지는 것을 보고 저장할 곳을 고르면 바꿔 둔 바로 그 바이트를 새
+//! 파일로 쓴다. 그사이 문서를 고쳤으면 알린 것과 다를 수 있으므로 쓰지 않고 `ConvertStale`로 답한다.
+//!
+//! 이 문서의 저장 자리와 이름, 저장 상태는 바뀌지 않는다. 파일을 쓰는 규칙은 사본 저장과 같다.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+
+use super::source::SaveBody;
+use super::{copy_refused, DocManager, Job, NewFile, WORKER_STACK_BYTES};
+use crate::convert::{self, Converted};
+use crate::protocol::{ConvertReport, DocFormat, DocStatus, ErrorCode, SavedCopy};
+
+/// 바꿔 두고 저장을 기다리는 것. 마지막에 바꾼 것 하나만 든다.
+#[derive(Default)]
+pub(super) struct Slot {
+    last: u32,
+    kept: Option<Kept>,
+}
+
+struct Kept {
+    ticket: u32,
+    doc_id: String,
+    revision: u64,
+    made: Converted,
+}
+
+fn ext(to: DocFormat) -> &'static str {
+    match to {
+        DocFormat::Hwp => "hwp",
+        _ => "hwpx",
+    }
+}
+
+impl DocManager {
+    /// 문서를 다른 형식으로 바꿔 두고 달라지는 것을 알린다. 이 길이 없는 형식과 고칠 수 없는 문서는 `NotEditable`.
+    pub fn convert(&self, id: &str) -> Result<ConvertReport, ErrorCode> {
+        let format = self.handle(id, None)?.format;
+        let to = convert::other(format).ok_or(ErrorCode::NotEditable)?;
+        // 앞에 바꿔 둔 것은 다시 쓰이지 않는다. 큰 문서 두 벌을 함께 들지 않게 먼저 버린다.
+        self.converted.lock().unwrap_or_else(|e| e.into_inner()).kept = None;
+        let body = self.call(id, None, Job::ExportCopy)?;
+        let SaveBody::Hancom(snap) = &body else { return Err(ErrorCode::NotEditable) };
+        let revision = snap.revision;
+        let bytes = body.bytes().map_err(|r| {
+            eprintln!("빛글: 문서 {id}: 바꿀 바이트 만들기 실패: {r:?}");
+            copy_refused(r)
+        })?;
+        #[cfg(any(test, feature = "testkit"))]
+        if self.handle(id, None)?.save.lock().force_verify_failure {
+            return Err(ErrorCode::SaveRefused);
+        }
+        drop(body);
+        // 열기와 같은 크기의 스택에서 차례를 받아 한다(문서를 두 번 연다).
+        let permit = self.gate.acquire();
+        let made = std::thread::Builder::new()
+            .name("convert".into())
+            .stack_size(WORKER_STACK_BYTES)
+            .spawn(move || catch_unwind(AssertUnwindSafe(|| convert::convert(&bytes))))
+            .map_err(|_| ErrorCode::EngineGone)?
+            .join();
+        drop(permit);
+        let made = match made {
+            Ok(Ok(Ok(made))) => made,
+            Ok(Ok(Err(e))) => {
+                eprintln!("빛글: 문서 {id}: 다른 형식으로 바꾸기 실패: {e}");
+                return Err(if e.code == ErrorCode::NotEditable { e.code } else { ErrorCode::ConvertFailed });
+            }
+            _ => return Err(ErrorCode::ConvertFailed),
+        };
+        let name = self.convert_name(id, ext(to))?;
+        let mut slot = self.converted.lock().unwrap_or_else(|e| e.into_inner());
+        slot.last += 1;
+        let report = ConvertReport { ticket: slot.last, to, name, notes: made.notes.clone() };
+        slot.kept = Some(Kept { ticket: slot.last, doc_id: id.to_string(), revision, made });
+        Ok(report)
+    }
+
+    /// 바꿔 둔 것(`ticket`)을 `path`에 쓴다. 그 뒤 문서를 고쳤거나 다른 것을 바꿨으면 `ConvertStale`. 확장자와 `NameTaken`은
+    /// [`DocManager::save_copy`]와 같다.
+    pub fn save_converted(&self, id: &str, ticket: u32, path: &Path) -> Result<SavedCopy, ErrorCode> {
+        let h = self.handle(id, None)?;
+        let DocStatus::Ready { revision, .. } = self.status(id)?.status else { return Err(ErrorCode::NotReady) };
+        let mut slot = self.converted.lock().unwrap_or_else(|e| e.into_inner());
+        let fits = |k: &&Kept| k.ticket == ticket && k.doc_id == id && k.revision == revision;
+        let made = &slot.kept.as_ref().filter(fits).ok_or(ErrorCode::ConvertStale)?.made;
+        let NewFile { target, expect, .. } = self.copy_place(made.to, path)?;
+        let saved = self.write_copy(&h.save, target, expect.as_ref(), &made.bytes)?;
+        slot.kept = None;
+        Ok(saved)
+    }
+
+    /// 저장 대화 상자가 권할 이름과 폴더. 이름의 확장자만 바꾼다.
+    pub fn convert_hint(&self, id: &str, ticket: u32) -> Result<(String, Option<std::path::PathBuf>), ErrorCode> {
+        let ext = {
+            let slot = self.converted.lock().unwrap_or_else(|e| e.into_inner());
+            ext(slot.kept.as_ref().filter(|k| k.ticket == ticket && k.doc_id == id).ok_or(ErrorCode::ConvertStale)?.made.to)
+        };
+        Ok((self.convert_name(id, ext)?, self.save_as_hint(id)?.1))
+    }
+
+    /// 닫은 문서의 것은 버린다.
+    pub(super) fn drop_converted(&self, id: &str) {
+        let mut slot = self.converted.lock().unwrap_or_else(|e| e.into_inner());
+        slot.kept.take_if(|k| k.doc_id == id);
+    }
+
+    fn convert_name(&self, id: &str, ext: &str) -> Result<String, ErrorCode> {
+        let (name, _) = self.save_as_hint(id)?;
+        let stem = match name.rsplit_once('.') {
+            Some((stem, was)) if !stem.is_empty() && matches!(was.to_ascii_lowercase().as_str(), "hwp" | "hwpx") => stem,
+            _ => &name,
+        };
+        Ok(format!("{stem}.{ext}"))
+    }
+}

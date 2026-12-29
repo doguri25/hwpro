@@ -58,6 +58,8 @@ export const ERROR_CODES = [
   'AI_OFF',
   // AI를 끈 기록이 가득 찼거나 깨져서 모든 문서를 막았음.
   'AI_OFF_FULL', 'AI_OFF_UNREAD',
+  // 다른 형식으로 저장: 바꾸지 못했음, 살펴본 뒤 문서를 고쳤음.
+  'CONVERT_FAILED', 'CONVERT_STALE',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -88,6 +90,52 @@ export function isSavedCopy(v: unknown): v is SavedCopy {
   if (typeof v !== 'object' || v === null) return false;
   const o = v as Record<string, unknown>;
   return Object.keys(o).sort().join() === 'copy,name' && Number.isInteger(o.copy) && typeof o.name === 'string';
+}
+
+/** `ConvertNote`가 말하는 것의 종류. 뒤의 넷은 `dropped`에만 온다. */
+export const CONVERT_THINGS = [
+  'table', 'picture', 'box', 'shape', 'equation', 'chart', 'ole', 'form', 'headFoot', 'masterPage', 'note', 'memo', 'slot', 'link',
+  'bookmark', 'field', 'number', 'ruby', 'other', 'tracked', 'script', 'history', 'signature',
+] as const;
+export type ConvertThing = (typeof CONVERT_THINGS)[number];
+
+/** 다른 형식으로 저장하면 달라지는 것 하나. 큰 것부터 온다. */
+export type ConvertNote =
+  | { kind: 'text'; count: number }
+  | { kind: 'lost'; what: ConvertThing; count: number }
+  | { kind: 'dropped'; what: ConvertThing }
+  | { kind: 'moved'; what: ConvertThing; count: number }
+  | { kind: 'looks'; count: number }
+  | { kind: 'pages'; from: number; to: number }
+  /** 쪽은 0부터다. */
+  | { kind: 'drawn'; pages: number[] };
+
+/** `doc_convert`의 답. 바꿔 두었을 뿐 파일은 아직 쓰지 않았다. `ticket`은 저장할 때 준다. */
+export interface ConvertReport {
+  ticket: number;
+  to: DocFormat;
+  name: string;
+  notes: ConvertNote[];
+}
+
+const CONVERT_KEYS: Readonly<Record<string, string>> = { text: 'count,kind', lost: 'count,kind,what', dropped: 'kind,what', moved: 'count,kind,what', looks: 'count,kind', pages: 'from,kind,to', drawn: 'kind,pages' };
+
+function isConvertNote(v: unknown): v is ConvertNote {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  const count = (x: unknown) => x === undefined || (Number.isInteger(x) && (x as number) >= 0);
+  return (
+    typeof o.kind === 'string' && CONVERT_KEYS[o.kind] === Object.keys(o).sort().join() &&
+    [o.count, o.from, o.to].every(count) &&
+    (o.what === undefined || (CONVERT_THINGS as readonly unknown[]).includes(o.what)) &&
+    (o.pages === undefined || (Array.isArray(o.pages) && o.pages.every((p) => count(p) && p !== undefined)))
+  );
+}
+
+export function isConvertReport(v: unknown): v is ConvertReport {
+  if (typeof v !== 'object' || v === null) return false;
+  const o = v as Record<string, unknown>;
+  return Object.keys(o).sort().join() === 'name,notes,ticket,to' && Number.isInteger(o.ticket) && (o.to === 'hwp' || o.to === 'hwpx') && typeof o.name === 'string' && Array.isArray(o.notes) && o.notes.every(isConvertNote);
 }
 
 /** 기본 앱을 다루는 파일 종류. */
@@ -796,6 +844,10 @@ export interface Backend {
   saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
   /** 사본으로 저장(원본 문서는 그대로). 취소했거나 브라우저면 null. */
   saveCopyDialog(docId: DocId): Promise<SavedCopy | null>;
+  /** 다른 형식(hwp와 hwpx 사이)으로 바꿔 두고 달라지는 것을 알린다. 파일은 쓰지 않는다. */
+  docConvert(docId: DocId): Promise<ConvertReport>;
+  /** 바꿔 둔 것을 저장할 곳을 묻고 쓴다. 취소했거나 브라우저면 null. 그사이 고쳤으면 `CONVERT_STALE`. */
+  saveConvertDialog(docId: DocId, ticket: number): Promise<SavedCopy | null>;
   /** 저장한 사본을 연다. 파일이 없어졌으면 NOT_FOUND. */
   docOpenCopy(copy: number): Promise<DocSummary>;
   /** 열어 둔 탭 목록을 핵심부가 적어 둔다(탭이 바뀔 때마다). */

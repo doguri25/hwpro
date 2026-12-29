@@ -9,7 +9,7 @@
 //! | `ai_*`, `secret_*` | `ai.rs` | D1·D2·D3·E3 |
 //! | `rec_*`, `model_*` | `rec.rs` | E1·E2 |
 //! | `wipe_*`, `settings_*`, `defaults_*`, 이름 그대로 `data_open` | `settings.rs` | A3 |
-//! | `doc_open_copy` | `copy.rs` | 사본 |
+//! | `doc_open_copy`, `doc_convert` | `copy.rs` | 사본, 다른 형식으로 저장 |
 //! | `recent_*` | `recent.rs` | 최근 문서 |
 //! | `session_*` | `session.rs` | 열어 둔 탭 |
 //! | `doc_outside`·`doc_reload` | `outside.rs` | 바깥에서 바뀐 파일 |
@@ -63,7 +63,7 @@ const ROUTES: &[(&str, Family)] = &[
 ];
 
 /// 머리 밖에서 이름 그대로 받는 명령.
-const EXACT: &[(&str, Family)] = &[("doc_print", Family::Export), ("doc_check", Family::Check), ("doc_open_copy", Family::Copy),
+const EXACT: &[(&str, Family)] = &[("doc_print", Family::Export), ("doc_check", Family::Check), ("doc_open_copy", Family::Copy), ("doc_convert", Family::Copy),
     ("doc_outside", Family::Outside), ("doc_reload", Family::Outside), ("data_open", Family::Settings)];
 
 fn route(name: &str) -> Option<Family> {

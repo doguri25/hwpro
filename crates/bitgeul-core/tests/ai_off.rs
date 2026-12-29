@@ -328,6 +328,20 @@ fn turning_on_frees_only_the_file_that_is_open() {
         e.restart();
         e.blocked(&e.open(&path));
 
+        // 다른 형식으로 바꾼 파일도 꺼진 채다.
+        let mut e = env();
+        let id = e.open(&e.file(name));
+        e.set(&id, true);
+        if let Ok(r) = e.core.docs.convert(&id) {
+            let made = e.core.docs.save_converted(&id, r.ticket, &e.dir.path().join(&r.name)).unwrap();
+            let copy = e.settled(e.core.docs.open_copy(made.copy).unwrap().doc_id);
+            e.blocked(&copy);
+            e.restart();
+            e.blocked(&e.open(&e.dir.path().join(&r.name)));
+        } else {
+            assert!(!name.contains(".hwp"), "{name}");
+        }
+
         // 파일 관리자에서 베낀 두 벌: 가에서 끄고 고쳐 저장했다. 나에서 켜도 가는 꺼진 채다.
         let mut e = env();
         let (one, two) = (e.file(name), e.file(&format!("나-{name}")));

@@ -22,6 +22,7 @@ function ctx(over: Partial<FeatureCtx> = {}) {
     closeSettings() {},
     isSettingsOpen() { return this.opened > 0; },
     openPdf() {},
+    openConvert() {},
     openRecordings() { return true; },
     hasRoom() { return true; },
     makeRoom() {},

@@ -1,0 +1,138 @@
+{
+  "ticket": 1,
+  "to": "hwpx",
+  "name": "보고.hwpx",
+  "notes": [
+    {
+      "kind": "text",
+      "count": 1
+    },
+    {
+      "kind": "lost",
+      "what": "table",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "picture",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "box",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "shape",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "equation",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "chart",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "ole",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "form",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "headFoot",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "masterPage",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "note",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "bookmark",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "field",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "number",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "ruby",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "other",
+      "count": 2
+    },
+    {
+      "kind": "dropped",
+      "what": "tracked"
+    },
+    {
+      "kind": "dropped",
+      "what": "script"
+    },
+    {
+      "kind": "dropped",
+      "what": "history"
+    },
+    {
+      "kind": "dropped",
+      "what": "signature"
+    },
+    {
+      "kind": "moved",
+      "what": "memo",
+      "count": 1
+    },
+    {
+      "kind": "moved",
+      "what": "slot",
+      "count": 1
+    },
+    {
+      "kind": "moved",
+      "what": "link",
+      "count": 1
+    },
+    {
+      "kind": "looks",
+      "count": 3
+    },
+    {
+      "kind": "pages",
+      "from": 8,
+      "to": 9
+    },
+    {
+      "kind": "drawn",
+      "pages": [
+        0,
+        4
+      ]
+    }
+  ]
+}

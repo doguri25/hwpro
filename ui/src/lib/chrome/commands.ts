@@ -26,6 +26,7 @@ import type { CommandItem } from './commandList';
 import { OUTSIDE_TEXT } from '../docs/outsideText';
 import { RECENT_TEXT } from '../recent/recentText';
 import { COPY_TEXT } from './copyText';
+import { CONVERT_TEXT } from '../convert/convertText';
 import { NEW_DOC_TEXT } from './newDocText';
 
 export type BarCommand =
@@ -44,7 +45,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'form' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai';
+export type FeatureKind = 'form' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai' | 'convert';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -92,6 +93,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   특수문자: 'symbol',
   한자: 'hanja',
   최근: 'recent',
+  다른형식: 'convert',
   ai: 'ai',
 };
 
@@ -129,6 +131,10 @@ export function parseCommand(text: string): BarCommand {
   if ((name === '서식까지' && rest === '붙이기') || (name === '서식까지붙이기' && rest === '')) return { kind: 'pasteRich' };
   // 바뀐 곳 보기(`/바뀐 곳`).
   if ((name === '바뀐' && rest === '곳') || (name === '바뀐곳' && rest === '')) return { kind: 'changes' };
+  // 다른 형식으로 저장(`/다른 형식`, `/hwpx로 저장`). 인자는 바꿀 형식이다.
+  const convert = /^(hwpx?)로(?:\s*(?:바꿔\s*)?저장)?$/i.exec(t);
+  if (convert) return { kind: 'convert', arg: convert[1].toLowerCase() };
+  if (name === '다른' && /^형식(?:으로)?(?:\s*저장)?$/.test(rest)) return { kind: 'convert', arg: '' };
   // 기능 명령. 영어 이름(`/pdf`)은 대소문자를 가리지 않는다.
   const feature = Object.hasOwn(FEATURE_NAMES, name.toLowerCase()) ? FEATURE_NAMES[name.toLowerCase()] : undefined;
   if (feature) return { kind: feature, arg: rest };
@@ -159,6 +165,12 @@ export function docCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
 /** 명령 목록의 사본 줄. 사본은 원본을 고치지 않아 잠긴 문서에서도 되지만, 고칠 수 없는 문서는 못 만든다. */
 export function copyItem(opts: { mac?: boolean; disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'copy', name: COPY_TEXT.commandName, hint: COPY_TEXT.commandHint, keys: opts.mac ? 'Cmd+Shift+S' : 'Ctrl+Shift+S' };
+  return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 명령 목록의 다른 형식으로 저장 줄. hwp와 hwpx 문서에서만 부른다. `hwpx`라고 쳐도 걸린다. */
+export function convertItem(to: 'hwp' | 'hwpx', opts: { disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'convert', name: CONVERT_TEXT.commandName, alias: to, hint: CONVERT_TEXT.commandHint(to) };
   return opts.disabled ? { ...row, disabled: true } : row;
 }
 
