@@ -3,9 +3,10 @@
 //! `cargo test -p bitgeul-core --all-features --test table_seat`
 #![cfg(feature = "testkit")]
 
+use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::cfb_streams;
-use bitgeul_core::protocol::{CellStep, EditCmd, EditResult, ErrorCode, PicRef, TablePlacement, TableRef, TextPos};
+use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, EditResult, ErrorCode, PicRef, TablePlacement, TableRef, TextPos};
 use bitgeul_core::testkit::marked::{save, NOW};
 use bitgeul_core::testkit::{paged_table_fixture, table_fixture2, TABLE2_FIRST_CONTROL, TABLE2_MAIN_PARA};
 use rhwp::model::control::Control;
@@ -51,8 +52,21 @@ fn outline(core: &DocumentCore) -> Vec<String> {
     core.document().sections[0].paragraphs.iter().map(one).collect()
 }
 
+/// 쪽마다 그려진 모습. 숫자는 0.01px까지만 보고(더하는 차례에 따라 끝자리가 달라진다), 그리는 차례로 붙는 이름의 번호(`cell-clip-6`)는 보지 않는다.
 fn pages(c: &DocumentCore) -> Vec<String> {
-    (0..c.page_count()).map(|p| c.render_page_svg_native(p).unwrap()).collect()
+    let plain = |x: String| {
+        let x: String = x.split("clip-").map(|s| s.trim_start_matches(|c: char| c.is_ascii_digit())).collect();
+        let mut out = String::with_capacity(x.len());
+        for part in x.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+            out.push(' ');
+            match part.parse::<f64>() {
+                Ok(n) => out += &format!("{n:.2}"),
+                _ => out += part,
+            }
+        }
+        out + &x.chars().filter(|c| !c.is_ascii_digit() && *c != '.').collect::<String>()
+    };
+    (0..c.page_count()).map(|p| plain(c.render_page_svg_native(p).unwrap())).collect()
 }
 
 /// 그려진 표마다 (쪽, 문단, x, y, w, h).
@@ -164,6 +178,67 @@ fn moves_that_do_nothing_or_are_refused() {
     assert_eq!(code(&mut e, EditCmd::TableMove { table: main_t(), para: 9, after: false }), ErrorCode::BadPosition);
     assert_eq!(code(&mut e, EditCmd::TableMove { table: inner_t(), para: 0, after: false }), ErrorCode::BadArgs);
     assert_eq!(code(&mut e, EditCmd::TableMove { table: t_at(1, 0), para: 0, after: false }), ErrorCode::BadPosition);
+}
+
+/// 글 네 줄 사이에 3×2 표를 앱에서 만든 문서. 만든 표에는 바깥 여백이 있다.
+fn made_here(format: DocFormat) -> (DocEngine, TableRef) {
+    let mut e = DocEngine::open(&blank_bytes(format).unwrap()).unwrap();
+    let body = |para, offset| TextPos { section: 0, para, offset, cell: vec![] };
+    for (i, text) in (0..).zip(["하나", "두울", "셋이", "넷이"]) {
+        if i > 0 {
+            e.apply(&[EditCmd::SplitParagraph { at: body(i - 1, 2) }], NOW).unwrap();
+        }
+        e.apply(&[EditCmd::InsertText { at: body(i, 0), text: text.into() }], NOW).unwrap();
+    }
+    let pos = e.apply(&[EditCmd::TableCreate { at: body(2, 0), rows: 3, cols: 2 }], NOW).unwrap().caret.pos;
+    (e, t_at(pos.para, pos.cell[0].control))
+}
+
+/// 표의 문단에 줄을 한/글처럼 적은 문서: 그 줄은 표와 바깥 여백 아래에 있고 뒤 문단이 그 아래로 이어진다.
+fn lined_below(format: DocFormat) -> (DocEngine, TableRef) {
+    let (mut e, t) = made_here(format);
+    let mut core = DocumentCore::from_bytes(&save(&mut e).unwrap()).unwrap();
+    let made = table(&core, &t);
+    let high = made.common.height as i32 + i32::from(made.outer_margin_top) + i32::from(made.outer_margin_bottom);
+    let sec = &mut core.document_mut().sections[0];
+    sec.raw_stream = None;
+    let line = sec.paragraphs[0].line_segs[0].clone();
+    for (i, p) in (0..).zip(&mut sec.paragraphs) {
+        let y = i * (line.line_height + line.line_spacing) + if i >= t.para as i32 { high } else { 0 };
+        p.line_segs = vec![rhwp::model::paragraph::LineSeg { vertical_pos: y, ..line.clone() }];
+    }
+    let bytes = if format == DocFormat::Hwp { core.export_hwp_native() } else { core.export_hwpx_native() }.unwrap();
+    let e = DocEngine::open(&bytes).unwrap();
+    assert_eq!(e.core_for_test().document().sections[0].paragraphs[t.para as usize].line_segs.len(), 1, "{format:?}: 줄이 적힌 표");
+    (e, t)
+}
+
+/// 바깥 여백이 있는 표를 옮긴다. 옮긴 표와 그 뒤의 글은 다시 열어도 같은 자리에 있다.
+#[test]
+fn a_table_with_margins_moves() {
+    for (make, what) in [(made_here as fn(DocFormat) -> (DocEngine, TableRef), "만든"), (lined_below, "받은")] {
+        for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+            let n = outline(make(format).0.core_for_test()).len() as u32;
+            for (para, after) in (0..n).flat_map(|p| [(p, false), (p, true)]) {
+                let (mut e, t) = make(format);
+                // 제자리면 할 일이 없다.
+                if [t.para, t.para + 1].contains(&(para + u32::from(after))) {
+                    continue;
+                }
+                let tag = format!("{what} {format:?} {}→{para} {after}", t.para);
+                let done = round(&mut e, EditCmd::TableMove { table: t, para, after }, &tag);
+                let t = done.cells.expect("고른 칸").table;
+                round(&mut e, EditCmd::TableSet { table: t.clone(), width: Some(21_000), height: Some(9_000), dx: 0, dy: 0, placement: None }, &format!("{tag} 크기"));
+                // 둘러싸기는 뺀다: 한 줄을 다 쓰는 표를 둘러싸기로 놓은 것은 rhwp가 다시 열 때 빈 줄 하나쯤 다르게 놓는다.
+                for to in [TablePlacement::Inline, TablePlacement::Block] {
+                    round(&mut e, EditCmd::TableSet { table: t.clone(), width: None, height: None, dx: 0, dy: 0, placement: Some(to) }, &format!("{tag} {to:?}"));
+                }
+                let end = outline(e.core_for_test()).len() as u32 - 1;
+                let to = if t.para == end { 0 } else { end };
+                round(&mut e, EditCmd::TableMove { table: t, para: to, after: true }, &format!("{tag} 다시 옮기기"));
+            }
+        }
+    }
 }
 
 /// 여러 쪽짜리 표도 통째로 간다.

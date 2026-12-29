@@ -188,6 +188,7 @@ fn carry(core: &mut DocumentCore, journal: &mut EditJournal, table: &TableRef, a
     let (s, from) = (table.section as usize, table.para as usize);
     let host = &core.document().sections[s].paragraphs[from];
     let lined = !host.line_segs.is_empty();
+    let below = hangs_below(&core.document().sections[s].paragraphs, from, at_table(host, table.control)?);
     let mut to = to;
     let new = if lone {
         let new = host.clone();
@@ -206,7 +207,7 @@ fn carry(core: &mut DocumentCore, journal: &mut EditJournal, table: &TableRef, a
     let first = paras.get_mut(to).filter(|p| holds_section(p));
     // 구역과 단의 정의는 구역의 첫 문단에 있어야 한다. 표를 든 문단이 첫 문단이 되면 그것들도 받는다. 저장에서도 이 문단이 받은 첫 문단이다.
     let control = first.map_or(0, |first| hand_over(first, &mut new));
-    put_in(paras, to, new);
+    put_in(paras, to, new, below);
     if control > 0 { journal.split(table.section, to as u32) } else { journal.insert(table.section, to as u32) }
     settle(core, s)?;
     // 줄이 저장되지 않은 문서에서는 그릴 때 줄을 짓는다. 이 문단만 줄을 지니면 저장해 다시 연 것과 자리가 달라진다.
@@ -264,20 +265,31 @@ fn take_out(paras: &mut Vec<Paragraph>, i: usize) -> Paragraph {
     gone
 }
 
-/// `i`번 자리에 문단을 놓고 뒤 문단들을 그만큼 민다. 그 자리의 문단이 새 쪽을 열었으면 새 문단이 연다.
-fn put_in(paras: &mut Vec<Paragraph>, i: usize, mut new: Paragraph) {
+fn at_table(host: &Paragraph, control: u32) -> Result<&Table, EngineError> {
+    match host.controls.get(control as usize) {
+        Some(Control::Table(t)) => Ok(t),
+        _ => Err(EngineError::bad_position()),
+    }
+}
+
+/// 자리를 차지하는 표가 바깥 여백까지 쓰는 높이. 다른 배치면 0이다.
+fn block_height(t: &Table) -> i32 {
+    if placement_of(t) == TablePlacement::Block { t.common.height as i32 + i32::from(t.outer_margin_top) + i32::from(t.outer_margin_bottom) } else { 0 }
+}
+
+/// 자리를 차지하는 표가 든 `i`번 문단의 줄이 표 아래에 적혀 있는가. 한/글이 저장한 줄은 그렇고, 앱에서 만든 표(rhwp)의 줄은 표의 위와 같은 자리에 있다.
+/// 다시 열 때 rhwp는 이것으로 그 줄이 자리를 차지하는지 가리므로, 옮겨도 적던 대로 적어야 화면과 다시 연 것이 같다.
+fn hangs_below(paras: &[Paragraph], i: usize, t: &Table) -> bool {
+    let high = block_height(t);
+    high > 0 && top(&paras[i]).is_some_and(|y| y - head(paras, i) >= high / 2)
+}
+
+/// `i`번 자리에 문단을 놓고 뒤 문단들을 그만큼 민다. 그 자리의 문단이 새 쪽을 열었으면 새 문단이 연다. `below`면 줄을 표 아래에 적는다.
+fn put_in(paras: &mut Vec<Paragraph>, i: usize, mut new: Paragraph, below: bool) {
     let start = head(paras, i);
-    // 새 문단이 본디 차지하던 높이: 줄이 하나면 줄의 높이, 자리를 차지하는 표면 표의 높이까지.
-    let high = {
-        let block = new.controls.iter().find_map(|c| match c {
-            Control::Table(t) if placement_of(t) == TablePlacement::Block => Some(t.common.height as i32),
-            _ => None,
-        });
-        let lines = seg_end(&new).zip(top(&new)).map_or(0, |(end, y)| end - y);
-        (block.unwrap_or(0), lines)
-    };
+    let block = new.controls.iter().map(|c| if let Control::Table(t) = c { block_height(t) } else { 0 }).max().filter(|_| below).unwrap_or(0);
     if let Some(y) = top(&new) {
-        let by = start + high.0 - y;
+        let by = start + block - y;
         let stored = new.source_line_seg_vertical_pos.iter_mut().flatten();
         new.line_segs.iter_mut().map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y += by);
     }
