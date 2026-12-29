@@ -148,11 +148,11 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     m.run(EditCmd::TableSet { table: t, width: Some(21_000), height: Some(6_000), dx: 0, dy: 0, placement: None })?;
 
     m.head("3. 글상자의 선과 배경, 칸 안의 글상자")?;
-    let k = m.line(" 앞의 상자는 굵은 파란 줄 테두리에 연노랑 바탕이고, 그 뒤의 상자는 선도 바탕도 없습니다.")?;
+    let k = m.line(" 왼쪽 상자는 굵고 파란 끊긴 선에 연노랑 바탕입니다.")?;
     let r = m.boxed(body(k, 0), "선은 파랑, 바탕은 노랑", (15_000, 3_500), Placement::Inline)?;
     let line = BorderLine { style: Some(LineStyle::Dash), width: Some(7), color: Some("#2f5bd0".into()) };
     m.run(EditCmd::SetBox { target: r, edge: Some(BoxEdge { line: Some(line) }), fill: Some(BoxFill { color: Some("#fff2cc".into()) }) })?;
-    let k = m.line("")?;
+    let k = m.line(" 왼쪽 상자는 선도 바탕도 없이 글만 있습니다.")?;
     let r = m.boxed(body(k, 0), "선도 바탕도 없음", (15_000, 3_500), Placement::Inline)?;
     m.run(EditCmd::SetBox { target: r, edge: Some(BoxEdge { line: None }), fill: Some(BoxFill { color: None }) })?;
     m.line("아래 표의 둘째 칸 안에는 글상자가 있고, 상자가 칸 밖으로 나가지 않아야 합니다.")?;
