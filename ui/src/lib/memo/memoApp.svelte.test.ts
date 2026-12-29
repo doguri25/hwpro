@@ -277,11 +277,13 @@ test('워드에서 붙인 줄 바꿈과 보이지 않는 글자는 걸러 단다
 });
 
 describe('달 수 없는 까닭', () => {
-  test('hwp에서 고르고 `/메모`를 치면 형식 때문이라고 한다', async () => {
+  test('링크에 반만 걸친 글이면 까닭을 말한다(hwp)', async () => {
     const s = await open(['가나 다라'], '다.hwp');
+    const state = s.fake.docFormat.bind(s.fake);
+    s.fake.docFormat = async (...args) => ({ ...(await state(...args)), noMemo: 'crossed' });
     await s.select(0, 0, 2);
     await s.run('/메모');
-    expect(s.notice()).toBe(MEMO_TEXT.added.format);
+    expect([s.notice(), field()]).toEqual([MEMO_TEXT.added.crossed, null]);
   });
 
   test('메모를 되돌린 뒤에도 여러 문단이라고 한다', async () => {

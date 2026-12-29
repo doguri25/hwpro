@@ -262,7 +262,7 @@ impl DocEngine {
             editability: editability_of(format, distribution, &bytes),
             original: bytes,
             revision: 0,
-            journal: EditJournal::new(section_count),
+            journal: EditJournal::new(section_count).of(format),
             capture_opts: capture_options(),
             #[cfg(feature = "testkit")]
             r0: None,
@@ -1378,7 +1378,6 @@ impl DocEngine {
             let every = (0..b.notes.len() as u32).flat_map(|s| [(s, NoteKind::Foot), (s, NoteKind::End)]);
             self.journal.set_odd_notes(every.filter(|(s, kind)| !b.notes_open(*s, *kind)));
             self.journal.highest = b.highest;
-            self.journal.hwpx = self.format == DocFormat::Hwpx;
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]

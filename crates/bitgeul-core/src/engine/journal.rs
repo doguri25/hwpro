@@ -20,7 +20,7 @@ use super::host_row::{Grown, GrownKey, Watch};
 use super::page_fit::KeptHeights;
 use super::seam::Seam;
 use crate::preserve::Highest;
-use crate::protocol::{CellStep, TextPos};
+use crate::protocol::{CellStep, DocFormat, TextPos};
 
 /// 칸 목록 하나(모두 원본 번호). `outer`는 이 목록을 품은 문단까지의 바깥 칸 길(단계의 `para`도 원본 번호),
 /// `control`·`cell`은 품은 문단의 몇째 컨트롤의 몇째 칸인가.
@@ -112,7 +112,7 @@ pub struct EditJournal {
     pub(super) kept_heights: KeptHeights,
     /// 받은 파일의 가장 큰 필드 번호와 메모 번호(`memo_make.rs`의 `dress`). 이것도 저장 기준을 만들 때 정하고 되돌리지 않는다.
     pub(super) highest: Highest,
-    /// hwpx 문서인가. 이것도 저장 기준을 만들 때 정한다.
+    /// hwpx 문서인가. 문서를 열 때 정한다.
     pub(super) hwpx: bool,
     /// 글을 고친 메모의 번호. hwp는 메모의 글을 걸린 문단과 따로 적어, 어느 것을 고쳤는지 문단의 지도로는 알 수 없다. 되돌려도 남는다: 병합은
     /// 글이 정말 다를 때만 고친 것으로 본다(`preserve/memo_tail.rs`).
@@ -149,6 +149,11 @@ pub struct JournalSnapshot {
 impl EditJournal {
     pub fn new(section_count: usize) -> Self {
         EditJournal { sections: vec![None; section_count], ..EditJournal::default() }
+    }
+
+    /// 그 형식의 문서를 고치는 지도.
+    pub(super) fn of(self, format: DocFormat) -> EditJournal {
+        EditJournal { hwpx: format == DocFormat::Hwpx, ..self }
     }
 
     pub(crate) fn set_marked(&mut self) {
