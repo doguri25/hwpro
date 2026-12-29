@@ -75,7 +75,7 @@ type Yielding = Awaited<ReturnType<typeof yielding>>;
 async function yielding() {
   const backend = new FakeBackend();
   const { docId } = backend.addEditable('a.hwp', ['2026.10.1 시행']);
-  const memo1 = { author: '갑', text: '메모', quote: '시행', start: at(0), end: at(2), page: 0 };
+  const memo1 = { author: '갑', text: '메모', quote: '시행', start: at(0), end: at(2), page: 0, number: 1 };
   backend.docMemos = async () => ({ docId, revision: 0, total: 1, memos: [memo1] });
   const linkAt = { address: 'https://a.example', url: 'https://a.example/', host: 'a.example', odd: false };
   const said: string[] = [];
@@ -85,7 +85,7 @@ async function yielding() {
   const settle = async () => {};
   const ai = new AiSession(backend, say);
   const check = new CheckSession(backend, { say, editor: () => editor, settle, reveal() {} });
-  const memo = new MemoSession(backend, { say, hint() {}, settle, reveal() {}, caretAt() {}, add: async () => 'added', target: async () => null, viewing: () => true, missed: () => {} });
+  const memo = new MemoSession(backend, { say, hint() {}, settle, reveal() {}, caretAt() {}, add: async () => 'added', change: async () => 'changed', undo() {}, target: async () => null, viewing: () => true, missed: () => {} });
   const link = new LinkSession({ docLinkAt: async () => linkAt }, async () => {}, say, () => layer.hasRoom() && (layer.makeRoom('link'), true));
   const rec = new RecSession(backend, say, { pollMs: 1_000_000, consent });
   const summary = new SummarySession(backend, say, { consent });

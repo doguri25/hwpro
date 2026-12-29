@@ -88,7 +88,7 @@ function split(pos: TextPos, at: TextPos): TextPos | null {
 /** 용지·모양은 글 자리를 옮기지 않는다. */
 const STAYS = new Set<EditCmd['kind']>([
   'SetPage', 'SetPicture', 'FormatChars', 'FormatParas', 'ApplyStyle', 'PasteFormat', 'SetBlockKind', 'TableMoveLine', 'TableFill',
-  'TableBorder', 'TableAlign', 'TablePad', 'TableTitle', 'TableRowHeight', 'TableEqualize',
+  'TableBorder', 'TableAlign', 'TablePad', 'TableTitle', 'TableRowHeight', 'TableEqualize', 'SetMemo',
 ]);
 
 /** 답의 커서가 `cmds[i]`의 것이면 그 답: 하나만 보냈거나, 고른 글을 지우고 붙인 묶음의 붙이기. */
@@ -111,6 +111,7 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
     case 'SplitOddEven':
     case 'HideOnFirst':
     case 'AddMemo':
+    case 'DropMemo':
       // 어느 문단에 끼거나 빠졌는지는 답만 안다.
       return result ? shiftAll(pos, shiftsOf([cmd], result)) : pos.cell.length > 0 ? null : pos;
     case 'InsertText':

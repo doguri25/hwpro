@@ -500,3 +500,26 @@ test('가짜 뒷단의 메모 달기 답은 핵심부처럼 커서를 두라고 
   const r = await s.fake.docEdit(s.docId, [{ kind: 'AddMemo', start: at(0), end: at(2), text: '글' }]);
   expect(r.keepCaret).toBe(true);
 });
+
+test('목록에서 고치고 지우고 되돌린다', async () => {
+  const s = await open(undefined, '라.hwp');
+  await s.select(1, 3, 2);
+  await s.run('/메모 근거');
+  expect(await s.memos()).toEqual([['삼억', '근거']]);
+  await s.run('/메모');
+  // 이미 메모가 달린 글이라 목록이 뜬다.
+  const list = () => document.querySelector('[data-testid="memo-card"] [role="listbox"]');
+  expect(document.activeElement).toBe(list());
+  await s.hit('F2');
+  expect([document.activeElement, field()!.value]).toEqual([field(), '근거']);
+  await s.write('근거 자료');
+  await s.hit('Enter');
+  expect([await s.memos(), s.notice()]).toEqual([[['삼억', '근거 자료']], MEMO_TEXT.edited]);
+  expect(document.activeElement).toBe(list());
+  await s.hit('Delete');
+  expect([await s.memos(), s.notice(), list()]).toEqual([[], MEMO_TEXT.dropped, null]);
+  // 카드가 닫히면 초점은 종이에 있어 Ctrl+Z가 듣는다.
+  await s.hit('z', { ctrlKey: true, code: 'KeyZ' });
+  expect(await s.memos()).toEqual([['삼억', '근거 자료']]);
+  expect(s.cmds()).toEqual(['AddMemo', 'SetMemo', 'DropMemo']);
+});

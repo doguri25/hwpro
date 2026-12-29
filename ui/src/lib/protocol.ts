@@ -277,8 +277,11 @@ export type EditCmd =
   | { kind: 'DropEndnote'; at: TextPos; control?: number }
   /** `at`에 달린 각주나 미주 `control`의 번호 바로 뒤에 글을 넣는다(`InsertText`는 늘 번호 앞에 넣는다). */
   | { kind: 'InsertTextAfter'; at: TextPos; control: number; text: string }
-  /** 한 문단 안 `[start, end)`의 글에 메모를 단다(hwpx만). 혼자 온다. `text`는 앞뒤 빈 줄을 떼고 1~4,000자, 줄은 `\n`. `author`는 비어도 된다. */
-  | { kind: 'AddMemo'; start: TextPos; end: TextPos; text: string; author?: string };
+  /** 한 문단 안 `[start, end)`의 글에 메모를 단다. 혼자 온다. `text`는 앞뒤 빈 줄을 떼고 1~4,000자, 줄은 `\n`. `author`는 비어도 된다. */
+  | { kind: 'AddMemo'; start: TextPos; end: TextPos; text: string; author?: string }
+  /** 단 메모의 글을 바꾸거나(걸린 글은 그대로) 메모를 지운다. `at`과 `number`는 `Memo`의 `start`와 `number`다. */
+  | { kind: 'SetMemo'; at: TextPos; number: number; text: string }
+  | { kind: 'DropMemo'; at: TextPos; number: number };
 /** 머리말·꼬리말 만들기와 정리(N5 ④). 저마다 `docEdit`의 cmds에 혼자 온다(`InsertZoneField`는 글 명령과 섞어도 된다). */
 export type ZoneCmd =
   /** `page`쪽(0부터)이 든 구역에 빈 머리말(꼬리말)을 만든다. 답의 커서가 그 처음이고, 바로 이어 친 글은 되돌리기 한 번에 함께 사라진다.
@@ -492,7 +495,9 @@ export interface CheckFinding {
 }
 export interface CheckResult { docId: DocId; revision: number; total: number; findings: CheckFinding[] }
 /** 받은 문서의 메모 하나. `quote`는 메모가 걸린 글(앞부분만). 커서가 갈 수 없는 자리면 `start`·`end`·`page`가 null이다. */
-export interface Memo { author: string; text: string; quote: string; start: TextPos | null; end: TextPos | null; page: number | null }
+export interface Memo { author: string; text: string; quote: string; start: TextPos | null; end: TextPos | null; page: number | null; number: number; noEdit?: MemoFixed; noDrop?: MemoFixed }
+/** 메모를 고치거나 지울 수 없는 까닭: 자리(본문과 본문 표의 칸이 아니거나 여러 문단에 걸침), 잠긴 문단, 글 말고 다른 것이 든 메모, 댓글로 이어진 메모. */
+export type MemoFixed = 'place' | 'locked' | 'rich' | 'reply';
 /** 문서 차례의 메모. 너무 많으면 앞의 것만 담고 `total`이 더 크다. */
 export interface DocMemos { docId: DocId; revision: number; total: number; memos: Memo[] }
 /** 받은 문서에서 규칙으로 찾은 기한(`doc_dues`) 하나. `text`는 적힌 날짜 글 그대로, `label`은 둘레의 글(칸이면 이름표 칸의 글), `span`이면 기간. */
@@ -534,8 +539,8 @@ export interface Moved { pos: TextPos; rect: CaretRect | null; preferredX: numbe
 export type NoNote = 'place' | 'locked' | 'numbers';
 /** 미주를 넣거나 지울 수 없는 까닭. `layout`은 미주의 글도 고칠 수 없는 문서다(구역이 여럿이거나 단 너비가 서로 다르다). */
 export type NoEndnote = NoNote | 'layout';
-/** 고른 글에 메모를 달 수 없는 까닭: 자리(칸 안의 표·글상자·각주·머리말 따위), 잠긴 문단, 여러 문단, 이미 메모가 있는 글, 달지 못하는 형식. */
-export type NoMemo = 'place' | 'locked' | 'many' | 'taken' | 'format';
+/** 고른 글에 메모를 달 수 없는 까닭: 자리(칸 안의 표·글상자·각주·머리말 따위), 잠긴 문단, 여러 문단, 이미 메모가 있는 글, 링크나 누름틀에 반만 걸친 글(hwp), 달지 못하는 형식. */
+export type NoMemo = 'place' | 'locked' | 'many' | 'taken' | 'crossed' | 'format';
 export type NotEditableReason = 'DISTRIBUTION' | 'OLD_FORMAT' | 'HWPX_NOT_READY' | 'NOT_PRESERVABLE';
 export interface Editability { editable: boolean; reason: NotEditableReason | null }
 export type SaveReason = 'READ_ONLY' | 'CHANGED_ON_DISK' | 'TEMP_FOLDER' | 'MISSING' | 'NO_LOCATION'
@@ -788,7 +793,8 @@ const PLACEMENTS: readonly string[] = ['inline', 'wrap', 'front'];
 const ALIGNS: readonly string[] = ['left', 'center', 'right', 'justify', 'distribute', 'split'];
 const NO_NOTES: readonly string[] = ['place', 'locked', 'numbers'] satisfies NoNote[];
 const NO_ENDNOTES: readonly string[] = [...NO_NOTES, 'layout'];
-const NO_MEMOS: readonly string[] = ['place', 'locked', 'many', 'taken', 'format'] satisfies NoMemo[];
+const NO_MEMOS: readonly string[] = ['place', 'locked', 'many', 'taken', 'crossed', 'format'] satisfies NoMemo[];
+const MEMO_FIXED: readonly string[] = ['place', 'locked', 'rich', 'reply'] satisfies MemoFixed[];
 const CARET_ZONES: readonly string[] = ['header', 'footer', 'footnote', 'endnote', 'textBox'] satisfies CaretZone[];
 const ENDNOTE_SHUTS: readonly string[] = ['place', 'layout', 'object', 'locked'] satisfies EndnoteShut[];
 const MARGIN_KINDS: readonly unknown[] = ['header', 'footer'] satisfies MarginKind[];
@@ -1185,6 +1191,10 @@ export function isEditCmd(v: unknown): v is EditCmd {
         isStr(v.text) &&
         (v.author === undefined || isStr(v.author))
       );
+    case 'SetMemo':
+      return hasExactKeys(v, ['kind', 'at', 'number', 'text']) && isTextPos(v.at) && isUint(v.number) && isStr(v.text);
+    case 'DropMemo':
+      return hasExactKeys(v, ['kind', 'at', 'number']) && isTextPos(v.at) && isUint(v.number);
     case 'SetPageNumber':
       return (
         hasExactKeys(v, ['kind', 'section', 'pos', 'style', 'dash']) &&
@@ -1461,7 +1471,9 @@ export function isCheckResult(v: unknown): v is CheckResult {
 function isMemo(v: unknown): v is Memo {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['author', 'text', 'quote', 'start', 'end', 'page']) &&
+    hasExactKeys(v, ['author', 'text', 'quote', 'start', 'end', 'page', 'number', ...given(v, ['noEdit', 'noDrop'])]) &&
+    isUint(v.number) &&
+    [v.noEdit, v.noDrop].every((why) => why === undefined || MEMO_FIXED.includes(why as string)) &&
     isStr(v.author) &&
     isStr(v.text) &&
     isStr(v.quote) &&

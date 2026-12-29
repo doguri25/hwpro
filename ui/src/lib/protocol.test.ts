@@ -492,6 +492,11 @@ describe('메모와 링크 계약', () => {
     expect(isDocMemos({ ...json, memos: [{ ...first, end: null }] })).toBe(false);
     expect(isDocMemos({ ...json, memos: [{ ...first, start: null }] })).toBe(false);
     expect(isDocMemos({ ...json, memos: [{ ...first, author: null }] })).toBe(false);
+    // 고치거나 지울 수 없는 까닭은 있을 때만 온다.
+    expect(json.memos.map((m: any) => [m.noEdit, m.noDrop])).toEqual([[undefined, 'reply'], ['place', 'place']]);
+    for (const bad of [{ number: undefined }, { number: -1 }, { noEdit: null }, { noEdit: 'taken' }, { noDrop: 'format' }]) {
+      expect(isDocMemos({ ...json, memos: [{ ...first, ...bad }] }), JSON.stringify(bad)).toBe(false);
+    }
     const web = { address: 'http://a.kr', url: 'http://a.kr', host: 'a.kr', odd: false };
     expect(isLinkAt(web)).toBe(true);
     for (const bad of [{ url: undefined }, { address: null }, { url: null }, { odd: true }, { host: undefined }, { odd: undefined }]) {
@@ -687,8 +692,16 @@ describe('모양 계약', () => {
       expect(isEditCmd(bad), JSON.stringify(bad)).toBe(false);
     }
     const states = find('memo_states.json') as any[];
-    expect(states.map((s) => s.noMemo)).toEqual(['place', 'locked', 'many', 'taken', 'format']);
+    expect(states.map((s) => s.noMemo)).toEqual(['place', 'locked', 'many', 'taken', 'crossed', 'format']);
     for (const noMemo of [null, 'cell']) expect(isFormatState({ ...states[0], noMemo })).toBe(false);
+  });
+
+  test('메모 고치기와 지우기', () => {
+    const [set, drop] = ['SetMemo', 'DropMemo'].map((kind) => (find('edit_cmds.json') as any[]).find((c) => c.kind === kind));
+    expect([isEditCmd(set), isEditCmd(drop)]).toEqual([true, true]);
+    for (const bad of [{ ...set, text: undefined }, { ...set, number: -1 }, { ...set, author: '갑' }, { ...drop, text: '글' }, { ...drop, number: undefined }, { ...drop, at: null }]) {
+      expect(isEditCmd(bad), JSON.stringify(bad)).toBe(false);
+    }
   });
 
   test('각주 넣기·지우기와 번호 뒤에 쓰기(N6)', async () => {

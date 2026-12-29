@@ -10,9 +10,9 @@ import { BackendError } from '../backend';
 import type { Backend, Caret, CaretAt, CaretRect, CaretSpot, CaretZone, CharProps, ControlShift, DocId, EditCmd, EditResult, FormatState, MarginKind, NoEndnote, NoNote, RichCopy, Selection, TextPos, ZoneInfo } from '../protocol';
 import { keepsPending, stackPending } from '../format/pending';
 import { wordAt } from '../memo/wordAt';
-import type { MemoAdd, MemoAsk, MemoPlace, MemoTarget } from '../memo/memoSession.svelte';
+import type { MemoAdd, MemoAsk, MemoChange, MemoPlace, MemoTarget } from '../memo/memoSession.svelte';
 import type { TextRange } from '../memo/wordAt';
-import type { NoMemo } from '../protocol';
+import type { Memo, NoMemo } from '../protocol';
 import { FindMark } from '../find/findMarks';
 import { clean } from '../table/cellClip';
 import { followAll, shiftAfter, shiftPos, shiftsOf } from './follow';
@@ -551,6 +551,12 @@ export class EditorSession {
     return new Promise((done) => this.dispatch({ kind: 'memo', text, author, target, done }));
   }
 
+  /** 단 메모의 글을 바꾸거나 지운다(`text`가 null). 고른 것과 커서는 그대로다. 못 하면 까닭을 답한다(알리는 것은 부른 쪽). */
+  changeMemo(memo: Memo, text: string | null): Promise<MemoChange> {
+    if (this.disposed) return Promise.resolve('failed');
+    return new Promise((done) => this.dispatch({ kind: 'memoChange', memo, text, done }));
+  }
+
   /** 고른 글에 메모를 달 카드를 열 수 있나. 고른 글이 없으면 null. 앞서 온 의도가 끝난 뒤에 본다. */
   async memoTarget(): Promise<MemoAsk | null> {
     await this.idle();
@@ -620,6 +626,34 @@ export class EditorSession {
       this.hold = null;
     }
     return 'added';
+  }
+
+  private async replaceMemo({ memo, text: raw }: Extract<Intent, { kind: 'memoChange' }>): Promise<MemoChange> {
+    if (this.disposed) return 'failed';
+    await this.leaveSlot();
+    const text = raw === null ? null : clean(raw).replace(/[\uFFFC\uFFFE\uFFFF]/g, '');
+    if (text !== null && [...text].length > MEMO_TEXT_MAX) return 'long';
+    if (text !== null && text.trim() === '') return 'failed';
+    // 목록을 읽은 뒤에 앞의 글을 고쳤을 수 있다: 제 차례에 다시 읽어 지금 자리를 안다. 번호가 겹치는 메모면 자리까지 같은 것만이다.
+    const same = (await this.backend.docMemos(this.docId)).memos.filter((m) => m.number === memo.number);
+    const now = same.length === 1 ? same[0] : same.find((m) => JSON.stringify(m.start) === JSON.stringify(memo.start));
+    if (this.disposed) return 'failed';
+    if (!now?.start) return now ? 'place' : 'gone';
+    const why = text === null ? now.noDrop : now.noEdit;
+    if (why) return why;
+    const at = { at: now.start, number: now.number };
+    const cmds: EditCmd[] = [text === null ? { kind: 'DropMemo', ...at } : { kind: 'SetMemo', ...at, text }];
+    const sel = this.selRange();
+    this.hold = { cmds, sel: sel ? this.selection : null, text: sel ? this.selectionText : null };
+    try {
+      await this.send(cmds);
+    } catch (e) {
+      if (e instanceof BackendError && e.code === 'PART_LOCKED') return 'locked';
+      throw e;
+    } finally {
+      this.hold = null;
+    }
+    return 'changed';
   }
 
   /** 새 의도를 받지 않는다: 내려갔다. 끝까지 가는 제 차례의 일(`inTurn`의 `through`)이 `act`에서 넣는 것은 받는다. */
@@ -1022,7 +1056,7 @@ export class EditorSession {
           else if (i.kind === 'format') i.done(null);
           else if (i.kind === 'pageBreak') i.done?.(false);
           else if (i.kind === 'zoneTool' || i.kind === 'note') i.done(false);
-          else if (i.kind === 'memo') i.done('failed');
+          else if (i.kind === 'memo' || i.kind === 'memoChange') i.done('failed');
         }
       })
       .finally(() => {
@@ -1647,6 +1681,11 @@ export class EditorSession {
       // 순번이 밀리므로(답의 `shifts`) 머리말·각주의 셈을 다시 묻게 한다.
       this.stale = true;
       i.done(await this.insertMemo(i));
+      return;
+    }
+    if (i.kind === 'memoChange') {
+      this.stale = true;
+      i.done(await this.replaceMemo(i));
       return;
     }
     if (i.kind === 'batch') {

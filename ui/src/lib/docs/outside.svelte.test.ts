@@ -208,7 +208,7 @@ test('묻지 않은 메모 알림은 단추 달린 알림을 지우지 않는다
   note()!.querySelector('button')!.click();
   await settle();
   const other = h.fake.addEditable('메모.hwpx', ['글']);
-  h.fake.setMemos(other.docId, [{ author: '', text: '메모', quote: '', start: null, end: null, page: null }]);
+  h.fake.setMemos(other.docId, [{ author: '', text: '메모', quote: '', start: null, end: null, page: null, number: 1 }]);
   h.fake.emitDocsAdded([other]);
   await settle();
   expect(named('doc_memos')).toBeGreaterThan(1);
@@ -278,7 +278,7 @@ const go = async (name: string) => {
 /** 새 탭으로 연다(그 탭으로 옮겨 간다). */
 async function open(name: string, paras = ['글'], memos = 0) {
   const doc = h.fake.addEditable(name, paras);
-  if (memos > 0) h.fake.setMemos(doc.docId, Array.from({ length: memos }, () => ({ author: '', text: '메모', quote: '', start: null, end: null, page: null })));
+  if (memos > 0) h.fake.setMemos(doc.docId, Array.from({ length: memos }, () => ({ author: '', text: '메모', quote: '', start: null, end: null, page: null, number: 1 })));
   h.fake.emitDocsAdded([doc]);
   await settle();
   return doc.docId;
@@ -758,7 +758,7 @@ test('메모가 있는 문서에서 지난 모습으로 돌아가도 되돌리�
   // 수가 달라졌으면 단추 알림이 사라진 뒤에 새 수를 말한다.
   await h.fake.docEdit(other, [{ kind: 'InsertText', at: { section: 0, para: 0, offset: 0, cell: [] }, text: '하' }]);
   await h.fake.docFlush(other);
-  h.fake.setMemos(other, [1, 2, 3].map(() => ({ author: '', text: '메모', quote: '', start: null, end: null, page: null })));
+  h.fake.setMemos(other, [1, 2, 3].map(() => ({ author: '', text: '메모', quote: '', start: null, end: null, page: null, number: 1 })));
   await back();
   expect(note()!.textContent).toContain(HISTORY_TEXT.undo);
   await esc();
@@ -768,7 +768,7 @@ test('메모가 있는 문서에서 지난 모습으로 돌아가도 되돌리�
 test('탭을 옮긴 때도 바깥 변경이 먼저다: ODT 안내도 앞 탭의 답도 기다리지 않는다', async () => {
   await start();
   const doc = h.fake.addEditable('글.odt', ['글']);
-  h.fake.setMemos(doc.docId, [{ author: '', text: '메모', quote: '', start: null, end: null, page: null }]);
+  h.fake.setMemos(doc.docId, [{ author: '', text: '메모', quote: '', start: null, end: null, page: null, number: 1 }]);
   h.fake.emitDocsAdded([doc]);
   await settle();
   await go('보고.hwpx');

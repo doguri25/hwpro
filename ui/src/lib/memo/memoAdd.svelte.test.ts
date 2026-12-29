@@ -110,10 +110,59 @@ describe('편집 세션', () => {
     expect(h.edits()).toHaveLength(before);
   });
 
-  test('hwp에는 달지 못한다', async () => {
-    const { s, edits } = await setup(['가나'], 'a.hwp');
-    expect(await s.addMemo('글', '', 'word')).toBe('format');
-    expect(edits()).toEqual([]);
+  test('hwp에도 단다', async () => {
+    const { s, quotes } = await setup(['가나'], 'a.hwp');
+    expect(await s.addMemo('글', '', 'word')).toBe('added');
+    expect(await quotes()).toEqual([['가나', '글', '']]);
+  });
+
+  test('단 메모를 고치고 지운다. 고른 것과 커서는 그대로이고, 되돌리면 메모도 돌아온다', async () => {
+    const { fake, id, s, edits, quotes } = await setup();
+    await s.pick(body(0, 3), body(0, 6));
+    await s.addMemo('첫 글', '검토', 'word');
+    const [sel, caret] = [s.selection, s.caret?.pos];
+    const memo = async () => (await fake.docMemos(id)).memos[0];
+    expect(await s.changeMemo(await memo(), '고친 글')).toBe('changed');
+    expect(edits().at(-1)).toEqual([{ kind: 'SetMemo', at: body(0, 3), number: 1, text: '고친 글' }]);
+    expect(await quotes()).toEqual([['다라마', '고친 글', '검토']]);
+    expect(await s.changeMemo(await memo(), null)).toBe('changed');
+    expect(edits().at(-1)).toEqual([{ kind: 'DropMemo', at: body(0, 3), number: 1 }]);
+    expect([await quotes(), s.selection, s.caret?.pos]).toEqual([[], sel, caret]);
+    for (const text of ['고친 글', '첫 글']) {
+      s.dispatch({ kind: 'undo' });
+      await s.idle();
+      expect(await quotes()).toEqual([['다라마', text, '검토']]);
+    }
+  });
+
+  test('목록을 읽은 뒤 자리가 바뀐 메모는 지금 자리로 보내고, 없어진 메모는 보내지 않는다', async () => {
+    const { fake, id, s, edits } = await setup();
+    await s.pick(body(0, 3), body(0, 6));
+    await s.addMemo('글', '', 'word');
+    const [memo] = (await fake.docMemos(id)).memos;
+    fake.setMemos(id, [{ ...memo, start: body(0, 4), end: body(0, 7) }]);
+    expect(await s.changeMemo(memo, '고친 글')).toBe('changed');
+    expect(edits().at(-1)?.[0]).toMatchObject({ kind: 'SetMemo', at: body(0, 4) });
+    fake.setMemos(id, []);
+    const n = edits().length;
+    expect([await s.changeMemo(memo, null), await s.changeMemo(memo, '가')]).toEqual(['gone', 'gone']);
+    expect(edits()).toHaveLength(n);
+  });
+
+  test('할 수 없는 까닭과 너무 긴 글은 보내기 전에 답하고, 실행의 PART_LOCKED는 locked다', async () => {
+    const { fake, id, s, edits, rejected } = await setup();
+    await s.pick(body(0, 3), body(0, 6));
+    await s.addMemo('글', '', 'word');
+    const [memo] = (await fake.docMemos(id)).memos;
+    const n = edits().length;
+    expect(await s.changeMemo(memo, '가'.repeat(4001))).toBe('long');
+    fake.setMemos(id, [{ ...memo, noEdit: 'rich', noDrop: 'reply' }]);
+    expect([await s.changeMemo(memo, '가'), await s.changeMemo(memo, null)]).toEqual(['rich', 'reply']);
+    expect(edits()).toHaveLength(n);
+    fake.setMemos(id, [memo]);
+    fake.rejectNextEdit('PART_LOCKED');
+    expect(await s.changeMemo(memo, null)).toBe('locked');
+    expect(rejected).toEqual([]);
   });
 
   test('4,000자가 넘으면 보내지 않는다', async () => {
@@ -149,6 +198,11 @@ test('메모를 단 답이 민 순번을 자리가 따라간다', () => {
   const result = { shifts: [{ at: { section: 0, para: 0, cell: [], control: 0 }, delta: 1 }] } as unknown as EditResult;
   expect(follow(cell, cmd, result)?.cell[0].control).toBe(1);
   expect(follow(body(0, 3), cmd, result)).toEqual(body(0, 3));
+  // 지우면 뒤 표의 순번이 당겨지고, 고치면 아무것도 움직이지 않는다.
+  const less = { shifts: [{ at: { section: 0, para: 0, cell: [], control: 0 }, delta: -1 }] } as unknown as EditResult;
+  const after: TextPos = { ...cell, cell: [{ control: 1, cell: 0, para: 0 }] };
+  expect(follow(after, { kind: 'DropMemo', at: body(0, 0), number: 1 }, less)?.cell[0].control).toBe(0);
+  expect(follow(after, { kind: 'SetMemo', at: body(0, 0), number: 1, text: '글' }, null)).toEqual(after);
 });
 
 describe('막대 명령', () => {
@@ -182,6 +236,7 @@ describe('막대 명령', () => {
     ['pick', '메모를 달 글을 먼저 고르세요.'],
     ['many', '메모는 한 문단 안에서만 달 수 있습니다. 한 문단만 고르세요.'],
     ['taken', '이미 메모가 달린 글입니다. /메모로 확인하세요.'],
+    ['crossed', '링크나 누름틀에 반만 걸친 글에는 메모를 달 수 없습니다. 통째로 고르거나 그 안에서만 고르세요.'],
     ['place', '여기에는 아직 메모를 달 수 없습니다. 본문이나 표 칸의 글을 고르세요.'],
     ['locked', '원본 서식을 지키려고 이 문단에는 메모를 달 수 없습니다.'],
     ['format', '이 형식에는 아직 메모를 달 수 없습니다. 달린 메모는 /메모로 봅니다.'],
@@ -210,7 +265,7 @@ describe('막대 명령', () => {
     expect(h.memo.open).not.toHaveBeenCalled();
   });
 
-  test.each([['고르지 않았다', null, 0], ['이미 메모', { why: 'taken' }, 0], ['hwp', { why: 'format' }, 0], ['잠겼지만 볼 메모가 있다', { why: 'locked' }, 2]])(
+  test.each([['고르지 않았다', null, 0], ['이미 메모', { why: 'taken' }, 0], ['달지 못하는 형식', { why: 'format' }, 0], ['잠겼지만 볼 메모가 있다', { why: 'locked' }, 2]])(
     '`/메모`만이고 %s이면 지금처럼 목록',
     async (_, target, counts) => {
       const h = ctx('added', { target, counts });
@@ -234,7 +289,7 @@ describe('달기 카드', () => {
     const id = fake.addEditable('a.hwpx', ['가나다라']).docId;
     const said: string[] = [];
     const add = vi.fn(async () => outcomes.shift() ?? 'added');
-    const host = { say: (m: string) => said.push(m), hint: () => {}, settle: async () => {}, reveal: () => {}, caretAt: () => {}, add, target: async () => null, viewing: () => true, missed: () => {} };
+    const host = { say: (m: string) => said.push(m), hint: () => {}, settle: async () => {}, reveal: () => {}, caretAt: () => {}, add, change: async () => 'changed' as const, undo: () => {}, target: async () => null, viewing: () => true, missed: () => {} };
     const session = new MemoSession(fake, host);
     const draft = at({ start: body(0, 1), end: body(0, 3) });
     session.compose(id, draft);
@@ -338,8 +393,8 @@ describe('그 밖', () => {
     expect(SETTINGS_SECTIONS.map((s) => s.id)).toContain('memo');
   });
 
-  test('달 수 있는 형식은 hwpx뿐이다', () => {
-    expect(['hwpx', 'hwp', 'md', 'odt', null].map((f) => docCaps(f).addMemo)).toEqual([true, false, false, false, false]);
+  test('달 수 있는 형식은 hwp와 hwpx다', () => {
+    expect(['hwpx', 'hwp', 'md', 'odt'].map((f) => docCaps(f).addMemo)).toEqual([true, true, false, false]);
   });
 
   test('명령 줄은 달 수 있으면 달기도 말한다', () => {

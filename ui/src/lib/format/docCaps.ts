@@ -12,7 +12,7 @@ export interface DocCaps {
   breaks: boolean;
   /** 받은 문서에 메모가 있을 수 있나(`/메모`). */
   memos: boolean;
-  /** 고른 글에 새 메모를 달 수 있나(hwpx만). */
+  /** 고른 글에 새 메모를 달고, 단 메모를 고치고 지울 수 있나. */
   addMemo: boolean;
   /** 받은 양식에 채울 곳(누름틀)이 있을 수 있나(Tab, `/채울곳`). */
   slots: boolean;
@@ -30,13 +30,11 @@ export const MD_FORMAT_NOTE = '마크다운으로 적을 수 없는 서식입니
 export const ODT_FORMAT_NOTE = 'ODT에서는 아직 서식을 바꿀 수 없습니다.';
 export const NO_HISTORY_NOTE = '이 형식은 지난 모습을 남기지 않습니다.';
 
-const ALL: DocCaps = { format: true, marks: false, blocks: false, breaks: true, memos: true, addMemo: false, slots: true, tables: true, history: true, note: '', historyNote: '' };
+const ALL: DocCaps = { format: true, marks: false, blocks: false, breaks: true, memos: true, addMemo: true, slots: true, tables: true, history: true, note: '', historyNote: '' };
 
 /** 형식(`DocSummary.format`)별로 되는 일. 모르는 형식·null은 한글 문서와 같다(모두 됨). */
 export function docCaps(format: string | null | undefined): DocCaps {
   switch (format) {
-    case 'hwpx':
-      return { ...ALL, addMemo: true };
     case 'md':
       return { format: false, marks: true, blocks: true, breaks: false, memos: false, addMemo: false, slots: false, tables: false, history: false, note: MD_FORMAT_NOTE, historyNote: NO_HISTORY_NOTE };
     case 'odt':

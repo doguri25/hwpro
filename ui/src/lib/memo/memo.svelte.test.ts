@@ -2,15 +2,15 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import FeatureLayer from '../features/FeatureLayer.svelte';
-import type { Memo, SelRect, TextPos } from '../protocol';
-import { MemoSession } from './memoSession.svelte';
+import type { EditCmd, Memo, SelRect, TextPos } from '../protocol';
+import { MemoSession, type MemoChange } from './memoSession.svelte';
 import { MEMO_TEXT } from './memoText';
 
 const at = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const memo = (text: string, start: TextPos | null, n = 2, more: Partial<Memo> = {}): Memo => ({
-  author: '', text, quote: start ? '글월' : '', start, end: start && { ...start, offset: start.offset + n }, page: start ? 0 : null, ...more,
+  author: '', text, quote: start ? '글월' : '', start, end: start && { ...start, offset: start.offset + n }, page: start ? 0 : null, number: 1, ...more,
 });
-const MEMOS = [memo('첫 메모', at(0, 1), 2, { author: '홍길동' }), memo('둘째\n줄', at(2, 0), 0, { quote: '' }), memo('갈 수 없음', null)];
+const MEMOS = [memo('첫 메모', at(0, 1), 2, { author: '홍길동' }), memo('둘째\n줄', at(2, 0), 0, { quote: '', number: 2 }), memo('갈 수 없음', null, 0, { number: 3, noEdit: 'place', noDrop: 'place' })];
 
 let dead: (() => void)[] = [];
 afterEach(() => {
@@ -26,15 +26,26 @@ function setup(memos: Memo[] = MEMOS) {
   const said: string[] = [];
   const revealed: SelRect[][] = [];
   const carets: TextPos[] = [];
+  /** 고치기의 답을 미리 정한다. 비었으면 가짜 뒷단이 고친다. */
+  const answers: MemoChange[] = [];
+  const change = async (id: string, m: Memo, text: string | null): Promise<MemoChange> => {
+    const answer = answers.shift();
+    if (answer) return answer;
+    const at = { at: m.start!, number: m.number };
+    await backend.docEdit(id, [text === null ? { kind: 'DropMemo', ...at } : { kind: 'SetMemo', ...at, text }]);
+    return 'changed';
+  };
+  const undo = vi.fn();
   const session = new MemoSession(backend, {
     say: (m) => said.push(m),
     hint: (m) => said.push(m),
     settle: async () => {},
     reveal: (r) => revealed.push(r),
     caretAt: (p) => carets.push(p),
-    add: async () => 'added', target: async () => null, viewing: () => true, missed: () => {},
+    add: async () => 'added', change, undo, target: async () => null, viewing: () => true, missed: () => {},
   });
-  return { backend, docId, session, said, revealed, carets };
+  const cmds = () => backend.calls.filter((c) => c.name === 'doc_edit').flatMap((c) => (c.args as { cmds: EditCmd[] }).cmds);
+  return { backend, docId, session, said, revealed, carets, answers, undo, cmds };
 }
 
 const asked = (b: FakeBackend) => b.calls.filter((c) => c.name === 'doc_memos').length;
@@ -61,7 +72,7 @@ describe('메모 세션', () => {
     await pending;
     expect(said).toEqual([MEMO_TEXT.opened(1)]);
     const gone: string[] = [];
-    const s = new MemoSession(backend, { say: () => {}, hint: () => {}, unhint: (d) => gone.push(d), settle: async () => {}, reveal: () => {}, caretAt: () => {}, add: async () => 'added', target: async () => null, viewing: () => true, missed: () => {} });
+    const s = new MemoSession(backend, { say: () => {}, hint: () => {}, unhint: (d) => gone.push(d), settle: async () => {}, reveal: () => {}, caretAt: () => {}, add: async () => 'added', change: async () => 'changed', undo: () => {}, target: async () => null, viewing: () => true, missed: () => {} });
     await s.open(docId);
     expect(gone).toEqual([docId]);
   });
@@ -120,6 +131,84 @@ describe('메모 세션', () => {
     await vi.advanceTimersByTimeAsync(700);
     expect([session.shown, session.docId]).toEqual([null, null]);
   });
+
+  test('고친 글을 적고 목록을 곧바로 새로 읽는다. 그대로면 보내지 않는다', async () => {
+    const { docId, session, said, cmds } = setup();
+    await session.open(docId);
+    session.select(1);
+    expect(session.edit()).toBe(true);
+    expect(session.words).toBe('둘째\n줄');
+    expect(await session.saveEdit()).toBe(true);
+    expect([session.editing, cmds()]).toEqual([null, []]);
+    session.edit();
+    session.words = '  ';
+    expect(await session.saveEdit()).toBe(false);
+    session.words = '고친 글';
+    expect(await session.saveEdit()).toBe(true);
+    expect(cmds()).toEqual([{ kind: 'SetMemo', at: at(2, 0), number: 2, text: '고친 글' }]);
+    expect([session.editing, session.at, session.current?.text, said]).toEqual([null, 1, '고친 글', [MEMO_TEXT.edited]]);
+  });
+
+  test('지우면 센 수도 줄고, 마지막 메모를 지우면 닫힌다', async () => {
+    const { docId, session, said, cmds } = setup(MEMOS.slice(0, 2));
+    await session.tell(docId);
+    await session.open(docId);
+    session.select(1);
+    expect(await session.remove()).toBe(true);
+    expect([session.shown?.memos.map((m) => m.number), session.at, session.counts[docId]]).toEqual([[1], 0, 1]);
+    expect(await session.remove()).toBe(true);
+    expect([session.shown, session.docId, session.counts[docId]]).toEqual([null, null, 0]);
+    expect(cmds().map((c) => c.kind)).toEqual(['DropMemo', 'DropMemo']);
+    expect(said.slice(-2)).toEqual([MEMO_TEXT.dropped, MEMO_TEXT.dropped]);
+  });
+
+  test('할 수 없는 메모는 보내지 않고 까닭을 말한다. 답이 못 했다면 적은 글을 둔다', async () => {
+    const { docId, session, said, cmds, answers } = setup([memo('표가 든 메모', at(0, 0), 1, { noEdit: 'rich', noDrop: 'reply' }), memo('글', at(1, 0), 1, { number: 2 })]);
+    await session.open(docId);
+    expect([session.edit(), await session.remove()]).toEqual([false, false]);
+    expect(said).toEqual([MEMO_TEXT.fixed.rich, MEMO_TEXT.fixed.reply]);
+    session.select(1);
+    session.edit();
+    session.words = '고친 글';
+    answers.push('locked');
+    expect(await session.saveEdit()).toBe(false);
+    expect([session.words, session.editing?.number, said.at(-1), cmds()]).toEqual(['고친 글', 2, MEMO_TEXT.fixed.locked, []]);
+  });
+
+  test('고치다 카드를 내주면 적던 글이 남고, 그 메모를 다시 고치면 이어 적는다. Esc면 버린다', async () => {
+    const { docId, session, said } = setup();
+    const start = async (i: number) => {
+      await session.open(docId);
+      session.select(i);
+      session.edit();
+      return session.words;
+    };
+    await start(0);
+    session.words = '적던 글';
+    session.yield();
+    expect(said).toEqual([MEMO_TEXT.keptEdit]);
+    expect([await start(1), await start(0)]).toEqual(['둘째\n줄', '적던 글']);
+    session.stopEdit();
+    expect(await start(0)).toBe('첫 메모');
+    session.yield();
+    expect(said).toHaveLength(1);
+  });
+
+  test('고치는 사이 문서가 바뀌면 같은 번호의 메모를 따라가고, 없어졌으면 그만둔다', async () => {
+    vi.useFakeTimers();
+    const { backend, docId, session } = setup();
+    await session.open(docId);
+    session.edit();
+    session.words = '적던 글';
+    backend.setMemos(docId, [memo('새 메모', at(0, 0), 1, { number: 9 }), { ...MEMOS[0], start: at(0, 2), end: at(0, 4) }]);
+    session.docChanged(docId, 1);
+    await vi.advanceTimersByTimeAsync(700);
+    expect([session.at, session.editing?.start, session.words]).toEqual([1, at(0, 2), '적던 글']);
+    backend.setMemos(docId, [memo('새 메모', at(0, 0), 1, { number: 9 })]);
+    session.docChanged(docId, 2);
+    await vi.advanceTimersByTimeAsync(700);
+    expect([session.editing, session.words, session.at]).toEqual([null, '', 0]);
+  });
 });
 
 describe('메모 카드', () => {
@@ -135,11 +224,24 @@ describe('메모 카드', () => {
     await t.session.open(t.docId);
     flushSync();
     await tick();
-    const press = (key: string) => {
-      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    const press = (key: string, more: KeyboardEventInit = {}) => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
       flushSync();
     };
-    return { ...t, target, back, press, picked: () => target.querySelector('[aria-selected="true"]')?.textContent?.replace(/\s+/g, ' ').trim() };
+    /** 카드가 띄운 일이 끝날 때까지. */
+    const calm = async () => {
+      for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+      flushSync();
+    };
+    const field = () => target.querySelector('textarea');
+    const write = (text: string) => {
+      field()!.value = text;
+      field()!.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    };
+    const button = (name: string) => [...target.querySelectorAll('button')].find((b) => b.textContent === name)!;
+    const list = () => target.querySelector('[role="listbox"]');
+    return { ...t, target, back, press, calm, field, write, button, list, picked: () => target.querySelector('[aria-selected="true"]')?.textContent?.replace(/\s+/g, ' ').trim() };
   }
 
   test('쪽·쓴 이·걸린 글·메모를 보이고 목록이 초점을 받는다', async () => {
@@ -176,5 +278,70 @@ describe('메모 카드', () => {
     const { target } = await card([memo('<img src=x onerror=alert(1)>', at(0, 0))]);
     expect(target.querySelector('img')).toBeNull();
     expect(target.textContent).toContain('<img src=x');
+  });
+
+  test('F2로 고치고 Enter로 적으면 목록이 초점을 받는다. Esc면 그대로다', async () => {
+    const h = await card();
+    h.press('F2');
+    await h.calm();
+    expect(document.activeElement).toBe(h.field());
+    expect([h.field()!.value, h.target.querySelector('h2')?.textContent, h.list()]).toEqual(['첫 메모', MEMO_TEXT.editTitle, null]);
+    h.write('고친 글');
+    // 조합 중의 Enter와 Shift+Enter는 글의 것이다.
+    h.press('Enter', { isComposing: true });
+    h.press('Enter', { shiftKey: true });
+    await h.calm();
+    expect(h.cmds()).toEqual([]);
+    h.press('Enter');
+    await h.calm();
+    expect(h.cmds()).toHaveLength(1);
+    expect(document.activeElement).toBe(h.list());
+    expect(h.picked()).toBe('1쪽 홍길동 글월 고친 글');
+    h.press('F2');
+    await h.calm();
+    h.write('버릴 글');
+    h.press('Escape');
+    await h.calm();
+    expect([document.activeElement === h.list(), h.cmds().length, h.picked()]).toEqual([true, 1, '1쪽 홍길동 글월 고친 글']);
+  });
+
+  test('단추로도 고치고 지운다. 고치다 다른 곳으로 가면 초점을 가져오지 않는다', async () => {
+    const h = await card();
+    h.button(MEMO_TEXT.edit).click();
+    await h.calm();
+    h.write('고친 글');
+    h.press('Enter');
+    const other = document.body.appendChild(document.createElement('input'));
+    dead.push(() => other.remove());
+    other.focus();
+    await h.calm();
+    expect([h.picked(), document.activeElement]).toEqual(['1쪽 홍길동 글월 고친 글', other]);
+    h.button(MEMO_TEXT.drop).focus();
+    h.button(MEMO_TEXT.drop).click();
+    await h.calm();
+    expect(h.cmds().map((c) => c.kind)).toEqual(['SetMemo', 'DropMemo']);
+    expect([h.picked(), document.activeElement]).toEqual(['1쪽 둘째 줄', h.list()]);
+  });
+
+  test('Delete로 지우고, 마지막을 지우면 닫히며 초점이 종이로 간다. Ctrl+Z는 문서의 고침을 되돌린다', async () => {
+    const h = await card(MEMOS.slice(0, 2));
+    h.press('Delete');
+    await h.calm();
+    expect(h.picked()).toBe('1쪽 둘째 줄');
+    h.press('z', { ctrlKey: true, code: 'KeyZ' });
+    expect(h.undo).toHaveBeenCalledWith(h.docId);
+    h.press('Backspace');
+    await h.calm();
+    expect([h.target.querySelector('[data-testid="memo-card"]'), h.back.mock.calls.length]).toEqual([null, 1]);
+  });
+
+  test('할 수 없는 단추는 흐리고, 누르면 까닭을 말한다. 갈 수 없는 자리에는 단추가 없다', async () => {
+    const h = await card([memo('표가 든 메모', at(0, 0), 1, { noEdit: 'rich' }), memo('갈 수 없음', null, 0, { number: 2, noEdit: 'place', noDrop: 'place' })]);
+    expect(['고치기', '지우기'].map((name) => h.button(name).getAttribute('aria-disabled'))).toEqual(['true', 'false']);
+    h.button(MEMO_TEXT.edit).click();
+    await h.calm();
+    expect([h.said, h.field()]).toEqual([[MEMO_TEXT.fixed.rich], null]);
+    h.press('ArrowDown');
+    expect([h.target.querySelectorAll('button').length, h.target.textContent?.includes(MEMO_TEXT.help)]).toEqual([0, true]);
   });
 });

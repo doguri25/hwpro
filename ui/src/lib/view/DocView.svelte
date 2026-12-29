@@ -18,10 +18,10 @@
 <script lang="ts">
   // 쪽 보기: 스크롤 상자 하나, 안에 전체 높이만큼의 자리. 보이는 쪽과 위아래 한 화면 여유분만 DOM에 두고,
   // 그릴 쪽은 RenderQueue가 순서·동시 수·보관 수를 지켜 가져온다. 확대(Ctrl+휠·키)와 쪽 번호를 알린다.
-  import type { MemoAdd, MemoAsk, MemoTarget } from '../memo/memoSession.svelte';
+  import type { MemoAdd, MemoAsk, MemoChange, MemoTarget } from '../memo/memoSession.svelte';
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
-  import type { Backend, Caret, CaretZone, CellSel, ErrorCode, MarginKind, PageBox, SelRect } from '../protocol';
+  import type { Backend, Caret, CaretZone, CellSel, ErrorCode, MarginKind, Memo, PageBox, SelRect } from '../protocol';
   import type { BackendError } from '../backend';
   import { BOTTOM_PAD, TOP_PAD, clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
@@ -880,6 +880,13 @@
     commitHere();
     if (target === 'word' && (pickedCells() || pictures?.selected)) return 'pick';
     return (await editor?.addMemo(text, author, target)) ?? 'failed';
+  }
+
+  /** 단 메모를 고치거나 지운다(메모 카드). 초점과 고른 것은 그대로다. */
+  export async function memoChange(memo: Memo, text: string | null): Promise<MemoChange> {
+    if (mode === 'grid') return 'grid';
+    commitHere();
+    return editor ? editor.changeMemo(memo, text) : 'readonly';
   }
 
   /** 고른 글에 메모를 달 수 있나(`/메모`, 카드의 글이 바뀌었을 때). 고른 글이 없거나 편집할 수 없으면 null. */

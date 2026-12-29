@@ -1,10 +1,12 @@
-// 메모 목록(`/메모`)과 달기 카드. 고치거나 지우지 않는다. 문서 글을 콘솔에 찍지 않는다.
-import type { DocId, DocMemos, FindRange, FindRects, CaretAt, Memo, NoMemo, SelRect, TextPos } from '../protocol';
+// 메모 목록(`/메모`: 보기, 고치기, 지우기)과 달기 카드. 문서 글을 콘솔에 찍지 않는다.
+import type { DocId, DocMemos, FindRange, FindRects, CaretAt, Memo, MemoFixed, NoMemo, SelRect, TextPos } from '../protocol';
 import type { TextRange } from './wordAt';
 import { MEMO_TEXT } from './memoText';
 
 /** 달기의 답: 달았거나, 고른 글이 없거나, 달 수 없는 까닭이거나, 너무 길거나, 모두 보기이거나, 실패(까닭은 편집 세션이 알린다). */
 export type MemoAdd = 'added' | 'pick' | NoMemo | 'long' | 'grid' | 'changed' | 'failed';
+/** 고치기와 지우기의 답: 했거나, 할 수 없는 까닭이거나, 그 메모가 없어졌거나, 너무 길거나, 모두 보기이거나, 고칠 수 없는 문서이거나, 실패. */
+export type MemoChange = 'changed' | MemoFixed | 'gone' | 'long' | 'grid' | 'readonly' | 'failed';
 /** 카드를 열 때 고른 자리. 뒤의 고침을 따라가며, 셈할 수 없게 됐으면(되돌리기 뒤 등) `at()`이 null이다. */
 export interface MemoPlace {
   at(): TextRange | null;
@@ -37,6 +39,10 @@ export interface MemoHost {
   caretAt(pos: TextPos): void;
   /** 그 문서에 메모를 단다. */
   add(docId: DocId, text: string, target: MemoTarget): Promise<MemoAdd>;
+  /** 그 문서의 메모를 고치거나(`text`) 지운다(null). */
+  change(docId: DocId, memo: Memo, text: string | null): Promise<MemoChange>;
+  /** 그 문서의 마지막 고침을 되돌린다. */
+  undo(docId: DocId): void;
   /** 지금 고른 글을 달 자리로 묻는다. 고른 글이 없으면 null. */
   target(docId: DocId): Promise<MemoAsk | null>;
   /** 그 문서를 보고 있나. */
@@ -56,8 +62,15 @@ export class MemoSession {
   draft = $state.raw<MemoDraftAt | null>(null);
   /** 달기 카드에 적는 글. */
   text = $state('');
+  /** 목록에서 고치는 중인 메모. 글은 `words`에 적는다. */
+  editing = $state.raw<Memo | null>(null);
+  words = $state('');
+  /** 고치거나 지우는 중이다. 겹친 것을 막는다. */
+  private changing = false;
   /** 내린 카드에 적던 글(문서마다). Esc, 달기 성공, 문서 닫기로만 버린다. */
   private kept = new Map<DocId, string>();
+  /** 고치다 내린 글(문서마다 하나). 그 메모를 다시 고치면 이어 적는다. Esc, 고치기 성공, 문서 닫기로만 버린다. */
+  private keptEdit = new Map<DocId, { number: number; words: string }>();
   /** 달리는 중인 문서. 같은 문서의 겹친 달기만 막는다. */
   private adding = new Set<DocId>();
   /** 이때 전에 온 카드의 Enter 하나는 삼킨다: 되살린 글이나 바뀐 자리를 아직 보지 못했다. 0이면 없다. */
@@ -124,6 +137,7 @@ export class MemoSession {
       else this.kept.set(this.docId, this.text);
       this.draft.place.release();
     }
+    if (this.unsaved) this.keptEdit.set(this.docId!, { number: this.editing!.number, words: this.words });
     this.gen++;
     this.looked++;
     if (this.timer) clearTimeout(this.timer);
@@ -131,16 +145,23 @@ export class MemoSession {
     this.shown = null;
     this.docId = null;
     this.draft = null;
+    this.editing = null;
     this.text = '';
+    this.words = '';
     this.at = 0;
     this.rects = [];
   }
 
   /** 다른 카드에 자리를 내준다. 적던 글이 있으면 남았다고 알린다. */
   yield(): void {
-    const docId = this.draft && this.text.trim() !== '' ? this.docId : null;
+    const left = this.draft && this.text.trim() !== '' ? MEMO_TEXT.kept : this.unsaved ? MEMO_TEXT.keptEdit : null;
     this.close();
-    if (docId !== null) this.host.say(MEMO_TEXT.kept, 6000);
+    if (left !== null) this.host.say(left, 6000);
+  }
+
+  /** 고치는 칸에 아직 적지 않은 글이 있나. */
+  private get unsaved(): boolean {
+    return this.docId !== null && this.editing !== null && this.words.trim() !== '' && this.words !== this.editing.text;
   }
 
   /** Esc: 적던 글을 버리고 닫는다. */
@@ -153,6 +174,7 @@ export class MemoSession {
   drop(docId: DocId): void {
     if (this.docId === docId) this.close();
     this.kept.delete(docId);
+    this.keptEdit.delete(docId);
   }
 
   /** 그 문서에 적던 메모가 있나. */
@@ -244,6 +266,70 @@ export class MemoSession {
     void this.look(true);
   }
 
+  /** 지금 메모를 고치기 시작한다. 고칠 수 없으면 까닭을 말하고 false. */
+  edit(): boolean {
+    const m = this.current;
+    if (!m || this.changing) return false;
+    if (m.noEdit) return this.host.say(MEMO_TEXT.fixed[m.noEdit], 5000), false;
+    const kept = this.keptEdit.get(this.docId ?? '');
+    this.editing = m;
+    this.words = kept?.number === m.number ? kept.words : m.text;
+    return true;
+  }
+
+  /** 고치던 글을 버리고 목록으로 돌아간다. */
+  stopEdit(): void {
+    if (this.docId !== null) this.keptEdit.delete(this.docId);
+    this.editing = null;
+    this.words = '';
+  }
+
+  /** 고친 글을 적는다. 적었으면(그대로여도) 목록으로 돌아가고 true. 못 적었으면 까닭을 말하고 적은 글을 둔다. */
+  async saveEdit(): Promise<boolean> {
+    const [m, words] = [this.editing, this.words];
+    if (!m || words.trim() === '') return false;
+    if (words !== m.text && !(await this.change(m, words))) return false;
+    if (this.editing?.number === m.number) this.stopEdit();
+    return true;
+  }
+
+  /** 지금 메모를 지운다. */
+  async remove(): Promise<boolean> {
+    const m = this.current;
+    if (!m) return false;
+    if (m.noDrop) return this.host.say(MEMO_TEXT.fixed[m.noDrop], 5000), false;
+    return this.change(m, null);
+  }
+
+  private async change(m: Memo, text: string | null): Promise<boolean> {
+    const docId = this.docId;
+    if (docId === null || this.changing) return false;
+    this.changing = true;
+    const my = this.gen;
+    try {
+      const done = await this.host.change(docId, m, text);
+      if (done !== 'changed') {
+        if (done !== 'failed') this.host.say(MEMO_TEXT.fixed[done], 5000);
+        return false;
+      }
+      if (text === null) this.counts = { ...this.counts, [docId]: Math.max(0, (this.counts[docId] ?? 1) - 1) };
+      this.host.say(text === null ? MEMO_TEXT.dropped : MEMO_TEXT.edited, 5000);
+      // 목록을 곧바로 새로 읽는다. 마지막 메모를 지웠으면 보일 것이 없다.
+      if (my === this.gen && (await this.read()) && my === this.gen) {
+        if (this.shown) void this.look(false);
+        else this.close();
+      }
+      return true;
+    } finally {
+      this.changing = false;
+    }
+  }
+
+  /** 카드에서 누른 되돌리기. 문서가 바뀌면 `docChanged`가 와서 목록을 다시 읽는다. */
+  undo(): void {
+    if (this.docId !== null && !this.changing) this.host.undo(this.docId);
+  }
+
   /** 지금 메모의 자리에 커서를 두고 닫는다. 갈 수 없는 자리면 false이고 닫지 않는다. */
   go(): boolean {
     const m = this.current;
@@ -283,6 +369,15 @@ export class MemoSession {
       if (my !== this.gen) return false;
       this.shown = m.memos.length > 0 ? m : null;
       this.at = Math.min(this.at, Math.max(0, m.memos.length - 1));
+      // 고치는 중이면 그 메모를 따라간다. 없어졌으면 고치던 것도 거둔다.
+      const mine = this.editing;
+      if (mine) {
+        const same = (x: Memo, y: Memo) => x.number === y.number && JSON.stringify(x.start) === JSON.stringify(y.start);
+        const near = m.memos.findIndex((x) => same(x, mine));
+        const i = near < 0 ? m.memos.findIndex((x) => x.number === mine.number) : near;
+        if (i < 0) this.stopEdit();
+        else [this.at, this.editing] = [i, m.memos[i]];
+      }
       return true;
     } catch {
       return false;

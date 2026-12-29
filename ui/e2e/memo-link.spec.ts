@@ -161,6 +161,71 @@ test('메모 달기: 고른 채 /메모면 빈 글 칸의 카드가 열린다', 
   await shot(page, `memo-list-${theme}`);
 });
 
+for (const ext of ['hwp', 'hwpx']) {
+  test(`메모(${ext}): 달고, 목록에서 고치고 지우고 되돌리면 저장본도 따라간다`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `memo-link.${ext}`, `edit-${ext}-${theme}`);
+    const original = await sha(request, path);
+    const texts = (await inspectFile(request, path)).paragraphs;
+    await openForEdit(page, theme, path);
+    await pickLast(page);
+    await typeBar(page, '/메모 근거 확인 부탁');
+    await expect(notice(page)).toHaveText('메모를 달았습니다. Ctrl+Z로 되돌립니다.');
+    const added = await savedOver(request, path, original);
+    await reopen(page, request, theme, path);
+    await expect(notice(page)).toContainText('메모 3개가 있습니다');
+
+    const last = await lastMemo(page);
+    await expect(last).toContainText('근거 확인 부탁');
+    await page.keyboard.press('F2');
+    const field = page.getByRole('region', { name: '메모 고치기' }).getByRole('textbox', { name: '메모 글' });
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('근거 확인 부탁');
+    await page.keyboard.press('Control+a');
+    await page.keyboard.insertText('출처를 확인했습니다.');
+    await shot(page, `memo-edit-${ext}-${theme}`);
+    await page.keyboard.press('Enter');
+    await expect(notice(page)).toHaveText('메모를 고쳤습니다. Ctrl+Z로 되돌립니다.');
+    await expect(page.getByRole('listbox')).toBeFocused();
+    await expect(last).toContainText('출처를 확인했습니다.');
+    const edited = await savedOver(request, path, added);
+    await shot(page, `memo-edited-${ext}-${theme}`);
+
+    await page.keyboard.press('Delete');
+    await expect(notice(page)).toHaveText('메모를 지웠습니다. Ctrl+Z로 되돌립니다.');
+    await expect(page.getByRole('region', { name: '메모 2개' })).toBeVisible();
+    await savedOver(request, path, edited);
+    // 카드에서 되돌리면 메모가 차례로 돌아온다.
+    for (const [was, text] of [[edited, '출처를 확인했습니다.'], [added, '근거 확인 부탁']]) {
+      await page.keyboard.press('Control+z');
+      await expect.poll(() => sha(request, path), { timeout: 15_000 }).toBe(was);
+      await expect(page.getByRole('region', { name: '메모 3개' })).toContainText(text);
+    }
+
+    // 받은 메모도 단추로 고치고 지운다. 글은 그대로다.
+    await page.keyboard.press('Home');
+    const card = page.getByTestId('memo-card');
+    await expect(card.getByRole('option', { selected: true })).toContainText('첫 메모');
+    await card.getByRole('button', { name: '고치기' }).click();
+    await field.fill('받은 메모를 고침');
+    await field.press('Enter');
+    await expect(card.getByRole('option', { selected: true })).toContainText('받은 메모를 고침');
+    const received = await savedOver(request, path, added);
+    await page.keyboard.press('ArrowDown');
+    await expect(card.getByRole('option', { selected: true })).toContainText('칸 메모');
+    await card.getByRole('button', { name: '지우기' }).click();
+    await expect(page.getByRole('region', { name: '메모 2개' })).toBeVisible();
+    await savedOver(request, path, received);
+    expect((await inspectFile(request, path)).paragraphs).toEqual(texts);
+    await reopen(page, request, theme, path);
+    await expect(notice(page)).toContainText('메모 2개가 있습니다');
+    await typeBar(page, '/메모');
+    await expect(page.getByRole('option')).toHaveCount(2);
+    await expect(page.getByRole('option').first()).toContainText('받은 메모를 고침');
+    await expect(page.getByRole('option').first()).toContainText('홍길동');
+    await expect(page.getByRole('option').last()).toContainText('근거 확인 부탁');
+  });
+}
+
 test('메모 달기: 각주 번호 앞에서 시작하는 글을 뒤에서부터 골라도 단다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'memo-link.hwpx', `note-${theme}`);
   await openForEdit(page, theme, path);

@@ -928,6 +928,8 @@
     reveal: (rects) => docView?.revealRects(rects),
     caretAt: (pos) => void editorNow()?.caretAt(pos),
     add: async (docId, text, target) => (store.activeId === docId && docView ? docView.memo(text, readMemoAuthor(), target) : 'failed'),
+    change: async (docId, m, text) => (store.activeId === docId && docView ? docView.memoChange(m, text) : 'failed'),
+    undo: (docId) => store.activeId === docId && editorNow()?.dispatch({ kind: 'undo' }),
     target: async (docId) => (store.activeId === docId && docView ? docView.memoTarget() : null),
     viewing: (docId) => store.activeId === docId,
     missed: (docId, text, ms) => say(ofDoc(docId, text), ms, true),

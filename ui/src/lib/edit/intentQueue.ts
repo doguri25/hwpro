@@ -1,10 +1,10 @@
 // 의도 줄: 문서마다 요청은 하나만 난다. 그동안 온 의도는 여기서 기다리며 합쳐진다.
 // 의도는 보낼 때(take 뒤) 최신 커서·선택으로 명령이 된다.
 import type { BackendError } from '../backend';
-import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Motion, RichCopy, TextPos } from '../protocol';
+import type { Caret, CaretZone, CharProps, EditCmd, EditResult, MarginKind, Memo, Motion, RichCopy, TextPos } from '../protocol';
 import { pendingCmd, samePending } from '../format/pending';
 import type { Copied, Later } from './clipboard';
-import type { MemoAdd, MemoTarget } from '../memo/memoSession.svelte';
+import type { MemoAdd, MemoChange, MemoTarget } from '../memo/memoSession.svelte';
 import type { NoteKind, ZoneToolId } from './zoneText';
 
 /**
@@ -46,6 +46,8 @@ export type Intent =
   | { kind: 'note'; act: 'make' | 'drop'; note: NoteKind; done: (ok: boolean) => void }
   /** 메모 달기(`/메모`). 고른 것과 커서는 그대로 둔다. 못 했으면 까닭을 답한다. */
   | { kind: 'memo'; text: string; author: string; target: MemoTarget; done: (r: MemoAdd) => void }
+  /** 단 메모를 고치거나(`text`) 지운다(`text`가 null). 나머지는 메모 달기와 같다. */
+  | { kind: 'memoChange'; memo: Memo; text: string | null; done: (r: MemoChange) => void }
   /**
    * 글 자리로 커서 옮기기(`caretAt`. 표 Tab 따위). 줄 차례에 돌아 뒤에 친 글이 옮긴 자리에 들어간다. `pos`가 함수면 그 차례의
    * 커서로 자리를 정한다(null이면 옮기지 않는다). `zone`은 그 자리의 종류를 미리 알 때만: 커서 네모가 없으면 핵심부가 종류도 답하지
@@ -102,7 +104,7 @@ function answer(i: Intent): void {
   else if (i.kind === 'format') i.done(null);
   else if (i.kind === 'pageBreak') i.done?.(false);
   else if (i.kind === 'zoneTool' || i.kind === 'note') i.done(false);
-  else if (i.kind === 'memo') i.done('failed');
+  else if (i.kind === 'memo' || i.kind === 'memoChange') i.done('failed');
   else if (i.kind === 'goto' || i.kind === 'turn' || i.kind === 'leaveZone' || i.kind === 'tidy') i.done();
   else if (i.kind === 'enterZone') i.done('failed');
 }

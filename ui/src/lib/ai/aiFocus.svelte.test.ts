@@ -746,7 +746,7 @@ describe('거두고 알린다', () => {
 
 test.each(['/검사', '/메모', '/요약', '/녹음목록'])('제안 카드가 떠 있을 때 막대에 친 %s: 까닭을 말하고 막대의 글을 남긴다', async (cmd) => {
   const s = await asked(['2026.10.1시행']);
-  s.fake.docMemos = async () => ({ docId: s.docId, revision: 0, total: 1, memos: [{ author: '', text: '메모', quote: '', start: null, end: null, page: null }] });
+  s.fake.docMemos = async () => ({ docId: s.docId, revision: 0, total: 1, memos: [{ author: '', text: '메모', quote: '', start: null, end: null, page: null, number: 1 }] });
   s.fake.recList = async () => [{ recId: 'r1', docId: s.docId, ms: 1000, hasTranscript: true }] as never;
   await s.came();
   await s.say(cmd);

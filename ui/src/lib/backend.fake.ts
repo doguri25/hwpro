@@ -1552,7 +1552,8 @@ export class FakeBackend implements AppBackend {
 
   /** 고른 글에 메모를 달 수 없는 까닭(핵심부 `no_memo`). */
   private noMemo(e: Entry, m: EditModel, start: TextPos, end: TextPos): { noMemo?: NoMemo } {
-    if (this.summary(e, true).format !== 'hwpx') return { noMemo: 'format' };
+    const format: string | null = this.summary(e, true).format;
+    if (format === 'md' || format === 'odt') return { noMemo: 'format' };
     if (this.marginOf(m, start) || start.cell.length > 1) return { noMemo: 'place' };
     if (start.para !== end.para || !samePath(start.cell, end.cell)) return { noMemo: 'many' };
     if (m.viewOnly || this.locked.get(e.docId)?.has(start.para)) return { noMemo: 'locked' };
@@ -1569,10 +1570,11 @@ export class FakeBackend implements AppBackend {
     // 핵심부 `memo_make::precheck`: 줄 바꿈·탭이 아닌 제어 글자와 U+FFFC·FFFE·FFFF, 4,000자 초과는 받지 않는다.
     if (/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\uFFFC\uFFFE\uFFFF]/.test(c.text) || [...c.text.trim()].length > 4000) throw fail('BAD_ARGS');
     const { noMemo } = this.noMemo(e, m, start, end);
-    if (noMemo) throw fail(({ place: 'ZONE_UNSUPPORTED', many: 'BAD_ARGS', locked: 'PART_LOCKED', taken: 'NOT_EDITABLE', format: 'NOT_EDITABLE' } as const)[noMemo]);
+    if (noMemo) throw fail(({ place: 'ZONE_UNSUPPORTED', many: 'BAD_ARGS', locked: 'PART_LOCKED', taken: 'NOT_EDITABLE', crossed: 'NOT_EDITABLE', format: 'NOT_EDITABLE' } as const)[noMemo]);
     const quote = start.cell.length === 0 ? this.textIn(m, start, end) : '';
     const before = this.memosOf.get(e.docId) ?? [];
-    const after = [...before, { author: c.author ?? '', text: c.text, quote, start, end, page: 0 }];
+    const number = Math.max(0, ...before.map((x) => x.number)) + 1;
+    const after = [...before, { author: c.author ?? '', text: c.text, quote, start, end, page: 0, number }];
     this.clearCompose(m);
     m.undo.push({
       before: m.paragraphs, after: m.paragraphs, picsBefore: m.pics, picsAfter: m.pics, tablesBefore: m.tables, tablesAfter: m.tables,
@@ -1585,6 +1587,29 @@ export class FakeBackend implements AppBackend {
     this.noteSource(m, 'typed');
     // 핵심부처럼 커서를 두라고 한다(글은 옮기지 않았다).
     return this.bump(e, m, end, null, 0, null, true);
+  }
+
+  /** 메모 고치기와 지우기. 오류 코드는 핵심부 `memo_change`를 따른다. */
+  private changeMemo(e: Entry, m: EditModel, c: Extract<EditCmd, { kind: 'SetMemo' | 'DropMemo' }>): EditResult {
+    const before = this.memosOf.get(e.docId) ?? [];
+    const i = before.findIndex((x) => x.number === c.number && x.start && x.start.offset === c.at.offset && x.start.para === c.at.para && samePath(x.start.cell, c.at.cell));
+    if (i < 0) throw fail('BAD_POSITION');
+    if (c.kind === 'SetMemo' && (c.text.trim() === '' || [...c.text.trim()].length > 4000)) throw fail('BAD_ARGS');
+    const why = c.kind === 'SetMemo' ? before[i].noEdit : before[i].noDrop;
+    if (why) throw fail(({ place: 'ZONE_UNSUPPORTED', locked: 'PART_LOCKED', rich: 'NOT_EDITABLE', reply: 'NOT_EDITABLE' } as const)[why]);
+    if (m.viewOnly || this.locked.get(e.docId)?.has(c.at.para)) throw fail('PART_LOCKED');
+    const after = c.kind === 'SetMemo' ? before.with(i, { ...before[i], text: c.text }) : before.toSpliced(i, 1);
+    this.clearCompose(m);
+    m.undo.push({
+      before: m.paragraphs, after: m.paragraphs, picsBefore: m.pics, picsAfter: m.pics, tablesBefore: m.tables, tablesAfter: m.tables,
+      shapesBefore: m.shapes, shapesAfter: m.shapes, pageBefore: m.page, pageAfter: m.page,
+      caretBefore: c.at, caretAfter: c.at, stay: false, memos: { before, after },
+    });
+    m.redo = [];
+    this.memosOf.set(e.docId, after);
+    this.markPending(m);
+    this.noteSource(m, 'typed');
+    return this.bump(e, m, c.at, null, 0, null, true);
   }
 
   /** 그 쪽에 걸린 것(감춘 것도). */
@@ -2830,6 +2855,8 @@ export class FakeBackend implements AppBackend {
         // 머리말·꼬리말 자리의 것은 `docEdit`이 먼저 가른다. 여기까지 온 것은 본문 자리다. 서식까지 붙이기도 먼저 푼다.
         throw fail('BAD_POSITION');
       case 'AddMemo':
+      case 'SetMemo':
+      case 'DropMemo':
         // `editNow`가 먼저 가른다.
         throw fail('BAD_ARGS');
       default:
@@ -3036,6 +3063,8 @@ export class FakeBackend implements AppBackend {
         return { ...c.start, cell: [] };
       case 'PasteRich':
       case 'TableCreate':
+      case 'SetMemo':
+      case 'DropMemo':
         return { ...c.at, cell: [] };
       case 'SetPageNumber':
       case 'MakeZone':
@@ -3184,10 +3213,10 @@ export class FakeBackend implements AppBackend {
       if (cmds.length > 1) throw fail('BAD_ARGS');
       return this.changeNote(e, m, note);
     }
-    const memo = cmds.find((c) => c.kind === 'AddMemo');
+    const memo = cmds.find((c) => c.kind === 'AddMemo' || c.kind === 'SetMemo' || c.kind === 'DropMemo');
     if (memo) {
       if (cmds.length > 1) throw fail('BAD_ARGS');
-      return this.addMemo(e, m, memo);
+      return memo.kind === 'AddMemo' ? this.addMemo(e, m, memo) : this.changeMemo(e, m, memo);
     }
     const rich = this.unfoldRich(cmds);
     if (rich) {
