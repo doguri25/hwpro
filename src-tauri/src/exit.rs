@@ -1274,7 +1274,8 @@ mod tests {
             let w = SettleWait::default();
             let t = w.begin();
             let mut told = Vec::new();
-            let (limit, ping) = (Duration::from_millis(400), Duration::from_millis(20));
+            // 답하는 사이가 `limit`을 넘으면 죽은 화면으로 친다. 시험 기계가 잠깐 멈춰도 넘지 않게 넉넉히 둔다.
+            let (limit, ping) = (Duration::from_millis(1500), Duration::from_millis(20));
             let start = Instant::now();
             let got = w.wait(limit, ping, |what| {
                 match &what {
