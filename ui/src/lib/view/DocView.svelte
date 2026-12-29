@@ -699,7 +699,7 @@
     if (it.locked) return refuse(SHAPE_TEXT.locked);
     let change: { crop?: PicCrop; angle?: number };
     if (what === 'turn') {
-      const angle = parseTurn(arg, it.shape.angle);
+      const angle = parseTurn(arg, pictures!.angle);
       if (typeof angle !== 'number') return refuse(angle.error);
       change = { angle };
     } else {
@@ -717,7 +717,7 @@
     }
     const done = await pictures!.setShape(ed, change);
     if (done === 'same') say(SHAPE_TEXT.unchanged, true);
-    return done !== 'failed';
+    return done === 'small' ? refuse(SHAPE_TEXT.small) : done !== 'failed';
   }
 
   /** 새 글상자의 크기: 60mm × 25mm. */

@@ -478,6 +478,33 @@ describe('칸을 모양째 붙이기', () => {
     expect(s.fake.tableState(docId, refs[1])).toMatchObject({ rows: 1, cols: 1, cells: [{ inner: 1 }] });
   });
 
+  test('글 없이 표나 그림만 든 칸은 모양째 붙일 수 없으면 있던 글을 지우지 않고 알린다', async () => {
+    const s = await setup();
+    const docId = s.fake.addNestedTableSample('n.hwp').docId;
+    let tables: TableSession;
+    const editor: EditorSession = new EditorSession(s.fake, docId, () => tables.want([0], editor.revision));
+    tables = new TableSession(s.fake, docId);
+    tables.want([0], editor.revision);
+    await wait();
+    const ref = tables.items.get(0)!.find((t) => t.at.cell.length === 0)!.at;
+    const clip = new CellClipboard({ ...s.host, editor, tables }, s.fake, docId);
+    const c = await copy({ tables, clip, ref, editor }, at(1, 1));
+    // 글이 있는 칸에 커서만 두었다: 글로 끼울 것이 없다.
+    await s.editor.caretAt(s.box(2, 1).end);
+    await s.paste(c.text, c.html);
+    expect([s.texts(), s.said]).toEqual([ORIGIN, [TABLE_TEXT.pasteOnlyObjects]]);
+    // 그 뒤 다른 칸을 기억했다.
+    await s.fake.docCopyCells(s.docId, s.editor.revision, s.ref, at(2, 0));
+    s.select(at(2, 2));
+    await s.paste(c.text, c.html);
+    await s.editor.caretAt(body(6, 0));
+    s.tables.clear();
+    await s.paste(c.text, c.html);
+    expect(s.texts()).toEqual(ORIGIN);
+    expect(s.fake.tableRefs(s.docId)).toHaveLength(1);
+    expect(s.said.slice(1)).toEqual([TABLE_TEXT.pasteLeftObjects, TABLE_TEXT.pasteLeftObjects]);
+  });
+
   test('그 뒤 다른 칸을 기억했거나 잠긴 칸이 있으면 글만 넣고 알린다', async () => {
     const s = await setup();
     await paint(s, at(1, 0));

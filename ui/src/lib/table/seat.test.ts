@@ -4,7 +4,7 @@ import { BackendError } from '../backend';
 import { FAKE_MODEL, FakeBackend } from '../backend.fake';
 import type { PagePlace } from '../edit/geometry';
 import { EditorSession } from '../edit/editor.svelte';
-import type { CaretAt, EditCmd, TableItem, TablePlacement, TextPos } from '../protocol';
+import { TABLE_SIDE_HU, type CaretAt, type EditCmd, type TableItem, type TablePlacement, type TextPos } from '../protocol';
 import { dropSpot } from './dropSpot';
 import { toCmd, type Listed } from './lineDrag';
 import { floats, moveCmd, shift, sizeCmd, sized, type SeatCmd } from './seatDrag';
@@ -27,7 +27,9 @@ describe('손잡이 계산', () => {
     const t = item();
     expect(sized(t, 50, 10, true)).toEqual({ w: 450, h: 100 });
     expect(sized(t, 900, 0, true).w).toBe(600);
-    expect(sized(t, -900, -900, true)).toEqual({ w: 40, h: 3 });
+    // 높이는 표의 변이 가질 수 있는 가장 작은 크기에서 멈춘다.
+    const least = sized(t, -900, -900, true);
+    expect(sizeCmd(t, least)).toEqual({ kind: 'TableSet', table: AT, width: 3_000, height: TABLE_SIDE_HU.min, dx: 0, dy: 0 });
     expect(sized(t, 0, 50, false).h).toBe(90);
     // 이미 놓일 자리보다 넓은 표는 더 넓히지 않지만 줄이지도 않는다.
     expect(sized(item({ placeW: 300 }), 10, 0, true).w).toBe(400);

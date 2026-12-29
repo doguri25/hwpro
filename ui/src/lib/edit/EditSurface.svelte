@@ -680,7 +680,7 @@
     dropPicture();
     tables?.clear();
     typing = true;
-    editor.dispatch({ kind: 'paste', text: '', later: fromBoard(notReady, noText), rich });
+    editor.dispatch({ kind: 'paste', text: '', later: fromBoard(notReady, noText, true), rich });
   }
 
   /**

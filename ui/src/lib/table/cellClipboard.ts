@@ -299,7 +299,10 @@ export class CellClipboard {
       const looks = (await mine?.looks) ?? null;
       if (got.text === '' && !looks) return;
       if (tables.lostAt(n)) return this.say(TABLE_TEXT.lost);
-      const asText = (text = got.text) => ed.dispatch({ kind: 'paste', text });
+      const asText = (text = got.text) => {
+        if (text === '' && looks?.objects) return this.say(TABLE_TEXT.pasteOnlyObjects);
+        ed.dispatch({ kind: 'paste', text });
+      };
       const { caret, held, zone } = ed.turnSpot;
       if (zone) return asText;
       try {
@@ -364,6 +367,9 @@ export class CellClipboard {
       const done = await this.lay({ kind: 'TablePaste', table, range: at!, clip: looks.clip }, looks, choose, send, missed);
       if (done) return done;
     }
+    // 글만 옮긴다. 뜬 칸에 표나 그림이 들었으면 글이 없는 칸이 빈칸인지 그림만 든 칸인지 모른다: 있던 글을 지우지 않는다.
+    if (looks?.objects) plan.fills = plan.fills.filter((f) => f.text !== '');
+    if (looks?.objects && plan.fills.length === 0) return this.say(TABLE_TEXT.pasteLeftObjects);
     if (plan.fills.length > FILL_MAX) return this.say(TABLE_TEXT.pasteTooMany(FILL_MAX));
     if (plan.fills.reduce((n, f) => n + f.text.length, 0) > FILL_TEXT_MAX) return this.say(TABLE_TEXT.pasteTooLong);
 
@@ -449,6 +455,7 @@ export class CellClipboard {
     const ed = this.host.editor;
     const done = looks && (await this.lay({ kind: 'TablePasteNew', at: here, clip: looks.clip }, looks, choose, send, null));
     if (done) return done;
+    if (looks?.objects && text.trim() === '') return this.say(TABLE_TEXT.pasteLeftObjects);
     if (block.length === 1 && block[0].length === 1) return () => (this.say(TABLE_TEXT.pasteBare), asText());
     const [rows, cols] = [block.length, block[0].length];
     const texts = block.flat().filter((t) => t !== '');

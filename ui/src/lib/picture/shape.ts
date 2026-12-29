@@ -34,13 +34,14 @@ export function wholeRect(item: PicItem): Rect | null {
   return { left: item.x - width * cut[0], top: item.y - height * cut[1], width, height };
 }
 
-/** 손잡이를 끌어 남길 네모. 원래 그림 밖으로 나가지 않고, 가장 작은 크기에서 멈춘다. */
+/** 손잡이를 끌어 남길 네모. 원래 그림 밖으로 나가지 않고, 가장 작은 크기보다 조금 앞에서 멈춘다(만분율로 바꾸며 조금 더 잘릴 수 있다). */
 export function cropTo(start: Rect, h: Handle, dx: number, dy: number, whole: Rect): Rect {
+  const [w, t] = [start.width, start.height].map((side) => Math.min(side, PICTURE_MIN_PX + 0.5));
   let [left, top, right, bottom] = [start.left, start.top, start.left + start.width, start.top + start.height];
-  if (h.includes('w')) left = Math.max(whole.left, Math.min(left + dx, right - PICTURE_MIN_PX));
-  if (h.includes('e')) right = Math.min(whole.left + whole.width, Math.max(right + dx, left + PICTURE_MIN_PX));
-  if (h.includes('n')) top = Math.max(whole.top, Math.min(top + dy, bottom - PICTURE_MIN_PX));
-  if (h.includes('s')) bottom = Math.min(whole.top + whole.height, Math.max(bottom + dy, top + PICTURE_MIN_PX));
+  if (h.includes('w')) left = Math.max(whole.left, Math.min(left + dx, right - w));
+  if (h.includes('e')) right = Math.min(whole.left + whole.width, Math.max(right + dx, left + w));
+  if (h.includes('n')) top = Math.max(whole.top, Math.min(top + dy, bottom - t));
+  if (h.includes('s')) bottom = Math.min(whole.top + whole.height, Math.max(bottom + dy, top + t));
   return { left, top, width: right - left, height: bottom - top };
 }
 
@@ -61,7 +62,7 @@ export function cropCommand(item: PicItem, end: Rect): EditCmd | null {
   return SIDES.every((s) => crop[s] === was[s]) ? null : { kind: 'ShapePicture', target: item.at, crop };
 }
 
-/** 그렇게 자르면 너무 작아지는가(핵심부가 거절한다). */
+/** 그렇게 자르면 너무 작아지는가(핵심부가 거절한다). 비스듬히 기울인 그림은 바깥 네모만 알아 여기서 모른다. */
 export function tooSmall(item: PicItem, crop: PicCrop): boolean {
   const was = item.shape?.crop;
   if (!was || item.shape!.angle % 90 !== 0) return false;

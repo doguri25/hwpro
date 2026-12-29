@@ -1,6 +1,7 @@
 <script lang="ts">
   // 그림 고르기의 덧그림 층 묶음: 테·손잡이(PictureOverlay), 그림 도구 띠(ContextTool), 고를 때 읽어 주는 글.
   // 문서 보기(DocView)가 편집면 위에 하나 둔다. 도구에서 나가면(Esc·지우기) `onexit`으로 편집면에 초점을 돌려준다.
+  import { flushSync } from 'svelte';
   import ContextTool from '../chrome/ContextTool.svelte';
   import type { Rect } from '../chrome/contextTool';
   import type { EditorSession } from '../edit/editor.svelte';
@@ -79,10 +80,17 @@
     return true;
   }
 
+  const toolLabel = $derived(item?.box ? BOX_MAKE_TEXT.toolLabel : TOOL_LABEL);
+  /** 초점이 이 도구 안에 있다(글쇠로 누른 것이다). 마우스로 누르면 초점은 편집면에 남는다. */
+  const focusInside = () => !!document.activeElement?.closest(`[role="toolbar"][aria-label="${toolLabel}"]`);
+
   /** 도구에서 Esc: 자르는 중이면 자르기만 끝낸다. */
   function leave() {
-    if (session.cropping) session.crop(false);
-    else onexit();
+    if (!session.cropping) return onexit();
+    const had = focusInside();
+    session.crop(false);
+    flushSync();
+    if (had) tool?.focusItem('crop');
   }
 
   function onpick(id: string) {
@@ -91,12 +99,19 @@
     else if ('natural' in a) void session.natural(editor);
     else if ('look' in a) void session.setLook(editor, a.look);
     else if ('crop' in a) void session.setShape(editor, { crop: a.crop });
-    else if ('turn' in a) void session.setShape(editor, { angle: ((item?.shape?.angle ?? 0) + a.turn) % 360 });
+    else if ('turn' in a) void session.turn(editor, a.turn);
     else if ('upright' in a) void session.setShape(editor, { angle: 0 });
     else if ('open' in a) {
+      const was = session.cropping ? 'crop' : open;
       const cut = a.open === 'crop' && !session.cropping;
+      const had = focusInside();
       session.crop(cut);
       open = cut || a.open === 'crop' || open === a.open ? 'main' : a.open;
+      flushSync();
+      if (!had) return;
+      // 글쇠로 눌렀으면 초점도 연 줄로, 닫았으면 그 줄을 열던 단추로 간다.
+      if (cut || open !== 'main') tool?.focusSub();
+      else if (was !== 'main') tool?.focusItem(was);
     }
     else if ('bar' in a) onopenbar?.(a.bar);
     else {
@@ -108,6 +123,6 @@
 
 <PictureOverlay {places} {session} {editor} {labels} />
 {#if showTool && anchor}
-  <ContextTool bind:this={tool} {anchor} {view} label={item?.box ? BOX_MAKE_TEXT.toolLabel : TOOL_LABEL} items={tools.items} sub={tools.sub} {onpick} onexit={leave} />
+  <ContextTool bind:this={tool} {anchor} {view} label={toolLabel} items={tools.items} sub={tools.sub} {onpick} onexit={leave} />
 {/if}
 <p class="sr-only" aria-live="polite" data-testid="picture-live">{live}</p>

@@ -158,6 +158,53 @@ test('도구에서 돌린다. 돌린 그림은 보이는 변에서 잘리고, �
   expect((await t.pic()).shape?.angle).toBe(0);
 });
 
+test('잇따라 누른 90도는 누른 만큼 돌아간다', async () => {
+  const t = await setup();
+  await t.pick(TOOL_ITEM_TEXT.turn);
+  const press = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.tool button')].find((b) => b.textContent!.trim() === label)!.click();
+  press(SHAPE_TEXT.right);
+  press(SHAPE_TEXT.right);
+  press(SHAPE_TEXT.right);
+  await t.settle();
+  expect((await t.pic()).shape?.angle).toBe(270);
+  press(SHAPE_TEXT.right);
+  press(SHAPE_TEXT.left);
+  press(SHAPE_TEXT.left);
+  await t.settle();
+  expect((await t.pic()).shape?.angle).toBe(180);
+});
+
+test('기울인 그림을 너무 많이 자르면 까닭을 말한다', async () => {
+  const t = await setup();
+  expect(await t.view.pictureShape('turn', '30')).toBe(true);
+  await t.settle();
+  expect(await t.view.pictureShape('crop', '위 98')).toBe(false);
+  await t.settle();
+  expect(t.said()).toBe(SHAPE_TEXT.small);
+  expect((await t.pic()).shape).toEqual(shape({}, 30));
+});
+
+test('글쇠로 누르면 초점이 연 줄로 가고, 닫으면 그 줄을 열던 단추로 돌아온다', async () => {
+  const t = await setup();
+  const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.tool button')].find((b) => b.textContent!.trim() === label)!;
+  const press = async (label: string, key = 'Enter') => {
+    button(label).focus();
+    button(label).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    await t.settle();
+    return document.activeElement?.textContent?.trim();
+  };
+  expect(await press(TOOL_ITEM_TEXT.turn)).toBe(SHAPE_TEXT.left);
+  expect(await press(SHAPE_TEXT.back)).toBe(TOOL_ITEM_TEXT.turn);
+  expect(await press(TOOL_ITEM_TEXT.crop)).toBe(SHAPE_TEXT.cropDone);
+  expect(await press(SHAPE_TEXT.cropDone)).toBe(TOOL_ITEM_TEXT.crop);
+  await press(TOOL_ITEM_TEXT.crop);
+  expect(await press(SHAPE_TEXT.cropDone, 'Escape')).toBe(TOOL_ITEM_TEXT.crop);
+  // 마우스로 누르면 초점은 있던 데 남는다.
+  document.querySelector('textarea')!.focus();
+  await t.pick(TOOL_ITEM_TEXT.turn);
+  expect(document.activeElement).toBe(document.querySelector('textarea'));
+});
+
 test('막대 명령: 적은 만큼 자르고 돌린다. 할 수 없으면 까닭을 말하고 보내지 않는다', async () => {
   const t = await setup();
   expect(t.view.pickedPicture()).toBe(true);

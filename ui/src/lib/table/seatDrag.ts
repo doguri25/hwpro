@@ -1,6 +1,6 @@
 // 표 옮기기와 크기 손잡이의 계산(순수 함수). 자리와 크기는 쪽 px이고, 보낼 때만 HU로 바꾼다.
 // 글 사이에 놓인 표(글자처럼, 자리 차지)는 끌면 문단 사이로 옮기고, 둘러싸기 표는 놓은 자리로 간다.
-import { HU_PER_PX, type EditCmd, type TableItem } from '../protocol';
+import { HU_PER_PX, TABLE_SIDE_HU, type EditCmd, type TableItem } from '../protocol';
 import { LINE_MIN_MOVE } from './lineDrag';
 
 /** 손잡이가 내는 명령. */
@@ -19,13 +19,15 @@ export interface DropSpot {
 const hu = (px: number): number => Math.round(px * HU_PER_PX) + 0;
 
 /**
- * 크기 손잡이를 `dx`·`dy` 끈 새 크기. 어느 칸도 가장 좁은 너비보다 좁아지지 않고, 놓일 자리보다 넓어지지 않는다. `tall`이 거짓이면(여러
+ * 크기 손잡이를 `dx`·`dy` 끈 새 크기. 표의 변이 가질 수 있는 크기를 벗어나지 않고, 어느 칸도 가장 좁은 너비보다 좁아지지 않고, 놓일 자리보다 넓어지지 않는다. `tall`이 거짓이면(여러
  * 쪽에 걸친 표) 높이는 그대로다.
  */
 export function sized(t: TableItem, dx: number, dy: number, tall: boolean): { w: number; h: number } {
   const least = t.w * Math.min(1, Math.max(0, ...t.cells.map((c) => (c.w > 0 ? c.minW / c.w : 0))));
   const most = Math.max(t.w, t.placeW);
-  return { w: Math.min(most, Math.max(least, t.w + dx)), h: tall ? Math.max(t.rows, t.h + dy) : t.h };
+  const [min, max] = [TABLE_SIDE_HU.min / HU_PER_PX, TABLE_SIDE_HU.max / HU_PER_PX];
+  const side = (px: number) => Math.min(max, Math.max(min, px));
+  return { w: side(Math.min(most, Math.max(least, t.w + dx))), h: tall ? side(Math.max(t.rows, t.h + dy)) : t.h };
 }
 
 /** 크기 손잡이를 놓을 때 보낼 명령. 바뀐 변만 싣고, 3px 안 움직임이면 null. */

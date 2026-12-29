@@ -243,8 +243,19 @@ export function copyInFlight(late: () => void, board: string | (() => void)): ((
   };
 }
 
-/** 메뉴와 글자만 붙이기가 붙일 글: 쓰는 중인 앞선 복사(`copyInFlight`)나 클립보드에서 읽은 글. 붙일 글이 없으면 `none`을 부른다. */
-export const fromBoard = (late: () => void, none: () => void): Later => copyInFlight(late, none) ?? look().then((t) => found(t, none));
+/**
+ * 메뉴와 글자만 붙이기가 붙일 글: 쓰는 중인 앞선 복사(`copyInFlight`)나 클립보드에서 읽은 글. 붙일 글이 없으면 `none`을 부른다. `words`면 글만
+ * 쓸 것이므로 그림만 든 칸도 없는 것이다.
+ */
+export function fromBoard(late: () => void, none: () => void, words = false): Later {
+  const got = copyInFlight(late, none) ?? look().then((t) => found(t, none));
+  if (!words) return got;
+  const check = (t: Late): Late => {
+    if (typeof t === 'string' ? t === '' && wordless() : t?.text === '') none();
+    return t;
+  };
+  return typeof got === 'function' ? () => got().then(check) : got.then(check);
+}
 
 /** 붙여넣기가 클립보드의 글을 보았다. */
 export function sawClipboard(text: string): void {

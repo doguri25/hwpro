@@ -86,6 +86,11 @@ describe('목록의 줄', () => {
   test('지울 수 없는 책갈피는 지우는 줄이 없고, 갈 수 없는 책갈피의 줄은 꺼진다', () => {
     const some = [mark('가', 0, { fixed: true }), mark('나', null, { at: null, fixed: true }), mark('다')];
     expect(names(bookmarkRows('지우기', some, true))).toEqual(['책갈피 지우기 다']);
+    // 이름을 끝까지 적었으면 그것이 먼저고, 그것을 지울 수 없으면 그 글자가 든 다른 것을 지우지 않는다.
+    const like = [mark('둘째 장'), mark('장'), mark('머리말 앞'), mark('머리말', 0, { fixed: true })];
+    expect(names(bookmarkRows('지우기 장', like, true))).toEqual(['책갈피 지우기 장', '책갈피 지우기 둘째 장']);
+    expect(names(bookmarkRows('지우기 머리', like, true))).toEqual(['책갈피 지우기 머리말 앞']);
+    expect(bookmarkRows('지우기 머리말', like, true)).toEqual([]);
     expect(bookmarkRows('', some, true).filter((r) => r.disabled).map((r) => r.name)).toEqual(['책갈피 나']);
     expect(names(bookmarkRows('', some.slice(0, 2), true))).not.toContain(ANCHOR_TEXT.bookmark.dropName);
   });

@@ -78,6 +78,10 @@ export class PictureSession {
   private gen = 0;
   private asking = new Set<number>();
   private start: DragStart | null = null;
+  /** 90도씩 돌리는 중: 그동안 더 누른 몫. */
+  private turning: { more: number } | null = null;
+  /** 돌린 뒤 목록이 다시 오기 전의 각도. 그동안 고른 항목의 각도는 옛것이다. */
+  private turned: number | null = null;
 
   constructor(backend: Backend, docId: DocId) {
     this.backend = backend;
@@ -125,6 +129,7 @@ export class PictureSession {
       this.revision = Math.max(this.revision, r.revision);
     }
     this.items = next;
+    if (replace) this.turned = null;
     this.resolve(replace);
   }
 
@@ -158,7 +163,10 @@ export class PictureSession {
   /** 그림을 고른다(null이면 푼다). 지금 목록에 없으면 목록이 다시 올 때 잡는다. 끄는 중이면 끌기를 버린다. */
   select(at: PicRef | null): void {
     this.cancelDrag();
-    if (!at || !this.ref || !samePicRef(at, this.ref)) this.cutting = false;
+    if (!at || !this.ref || !samePicRef(at, this.ref)) {
+      this.cutting = false;
+      this.turned = null;
+    }
     this.ref = at;
     this.selected = at ? this.findItem(at) : null;
   }
@@ -271,13 +279,39 @@ export class PictureSession {
     this.cutting = on;
   }
 
-  /** 골라진 그림을 자르거나 돌린다. 'same'은 이미 그런 모양이다. */
-  async setShape(ed: EditorSession, change: { crop?: PicCrop; angle?: number }): Promise<'changed' | 'same' | 'failed'> {
+  /** 골라진 그림의 지금 각도. */
+  get angle(): number {
+    return this.turned ?? this.selected?.shape?.angle ?? 0;
+  }
+
+  /** 골라진 그림을 자르거나 돌린다. 'same'은 이미 그런 모양이고, 'small'은 자르면 너무 작아져 그대로 두었다. */
+  async setShape(ed: EditorSession, change: { crop?: PicCrop; angle?: number }): Promise<'changed' | 'same' | 'small' | 'failed'> {
     const it = this.selected;
     if (!it?.shape || it.locked) return 'failed';
     const rev = ed.revision;
-    const r = await this.send(ed, { kind: 'ShapePicture', target: it.at, ...change });
-    return !r ? 'failed' : r.revision === rev ? 'same' : 'changed';
+    let small = false;
+    const r = await this.send(ed, { kind: 'ShapePicture', target: it.at, ...change }, false, (e) => (small = !!change.crop && e.code === 'BAD_ARGS'));
+    if (!r) return small ? 'small' : 'failed';
+    // 그사이 다른 그림을 골랐으면 그 그림의 각도가 아니다.
+    if (change.angle !== undefined && this.ref && samePicRef(this.ref, r.picture ?? it.at)) this.turned = change.angle;
+    return r.revision === rev ? 'same' : 'changed';
+  }
+
+  /** 골라진 그림을 지금 각도에서 `by`도 더 돌린다. 앞서 누른 것이 아직 도는 중이면 끝난 뒤에 그만큼 더 돌린다. */
+  async turn(ed: EditorSession, by: number): Promise<void> {
+    if (this.turning) return void (this.turning.more += by);
+    const job = (this.turning = { more: by });
+    const at = this.ref;
+    try {
+      while (job.more % 360 !== 0) {
+        const angle = (this.angle + job.more) % 360;
+        job.more = 0;
+        const done = await this.setShape(ed, { angle });
+        if (done !== 'changed' || !at || !this.ref || !samePicRef(at, this.ref)) return;
+      }
+    } finally {
+      this.turning = null;
+    }
   }
 
   /** 골라졌거나 커서가 든 글상자의 선과 배경을 바꾼다. 'same'은 이미 그런 모양이다. */
@@ -291,9 +325,9 @@ export class PictureSession {
 
   /**
    * 그림 명령 하나를 혼자 보낸다. 줄에 앞선 고침이 있으면 끝나기를 기다리고, 그동안 수정 번호가 바뀌었으면
-   * (그림 자리가 밀렸을 수 있다) 보내지 않는다. 결과가 오든 거절되든 목록을 다시 묻는다.
+   * (그림 자리가 밀렸을 수 있다) 보내지 않는다. 결과가 오든 거절되든 목록을 다시 묻는다. `known`이 참을 주는 거절은 부른 쪽이 말한다.
    */
-  private async send(ed: EditorSession, cmd: EditCmd, clear = false): Promise<EditResult | null> {
+  private async send(ed: EditorSession, cmd: EditCmd, clear = false, known?: (e: BackendError) => boolean): Promise<EditResult | null> {
     if (!ed.quiet) {
       const rev = ed.revision;
       await ed.idle();
@@ -304,7 +338,12 @@ export class PictureSession {
     }
     // 커서가 그 글상자 안이면 크기나 자리, 모양을 바꿔도 거기 둔다.
     const stay = (cmd.kind === 'SetPicture' || cmd.kind === 'SetBox') && this.inside !== null && samePicRef(cmd.target, this.inside);
-    const r = await ed.applyBatch([cmd], stay);
+    let r: EditResult | null;
+    if (known) {
+      const { result, error } = await ed.tryBatch([cmd]);
+      if (error && !known(error)) ed.tell(error);
+      r = result;
+    } else r = await ed.applyBatch([cmd], stay);
     if (r) {
       this.askedRev = r.revision;
       if (clear) this.select(null);

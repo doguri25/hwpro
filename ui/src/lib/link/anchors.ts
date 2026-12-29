@@ -62,8 +62,13 @@ export function bookmarkRows(arg: string, marks: readonly BookmarkItem[], edit: 
   const ask = readBookmark(arg);
   const drops = edit ? marks.filter((b) => !b.fixed && b.at) : [];
   if (ask.kind === 'drop') {
+    const named = (list: readonly BookmarkItem[]) => list.some((b) => b.name === ask.name);
+    // 지울 수 없는 책갈피의 이름을 끝까지 적었다: 그 글자가 든 다른 책갈피를 지우지 않고, 적은 글이 그대로 가서 까닭을 듣는다.
+    if (named(marks) && !named(drops)) return [];
+    // 이름을 끝까지 적었으면 그것이 먼저다.
     return drops
       .filter((b) => has(b.name, ask.name))
+      .sort((a, b) => Number(b.name === ask.name) - Number(a.name === ask.name))
       .map((b) => ({ id: `bookmark:drop:${marks.indexOf(b)}`, name: `${B.dropName} ${b.name}`, hint: B.dropHint, ...value(b), always }));
   }
   const go = (list: readonly BookmarkItem[]) =>

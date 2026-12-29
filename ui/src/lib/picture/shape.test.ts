@@ -1,6 +1,6 @@
 // 그림 자르기와 돌리기의 셈과 글.
 import { describe, expect, test } from 'vitest';
-import type { PicItem, PicShape } from '../protocol';
+import type { PicCrop, PicItem, PicShape } from '../protocol';
 import { SHAPE_TEXT } from './pictureText';
 import { cropCommand, cropTo, isCropped, noCrop, parseCrop, parseTurn, tooSmall, wholeRect, WHOLE } from './shape';
 
@@ -22,12 +22,22 @@ describe('자르기', () => {
     expect([WHOLE, crop(1)].map((c) => isCropped(item({ crop: c, angle: 0 })))).toEqual([false, true]);
   });
 
-  test('손잡이는 원래 그림 안에서만 움직이고 8px 아래로 줄지 않는다', () => {
+  test('손잡이는 원래 그림 안에서만 움직이고 가장 작은 크기보다 조금 앞에서 멈춘다', () => {
     const [start, whole] = [{ left: 100, top: 200, width: 80, height: 60 }, { left: 80, top: 200, width: 100, height: 80 }];
     expect(cropTo(start, 'w', 20, 99, whole)).toEqual({ left: 120, top: 200, width: 60, height: 60 });
     expect(cropTo(start, 'w', -50, 0, whole)).toEqual({ left: 80, top: 200, width: 100, height: 60 });
     expect(cropTo(start, 'se', 50, 50, whole)).toEqual({ left: 100, top: 200, width: 80, height: 80 });
-    expect(cropTo(start, 'nw', 500, 500, whole)).toEqual({ left: 172, top: 252, width: 8, height: 8 });
+    expect(cropTo(start, 'nw', 500, 500, whole)).toEqual({ left: 171.5, top: 251.5, width: 8.5, height: 8.5 });
+    // 이미 그보다 작으면 그대로다.
+    const small = { left: 100, top: 200, width: 8.25, height: 60 };
+    expect(cropTo(small, 'e', -50, 0, whole)).toEqual(small);
+    // 만분율로 바꾸며 조금 더 잘려도 핵심부가 받는 크기다.
+    for (const width of [80, 333.3, 777.7, 1234.5]) {
+      const it = item({ crop: WHOLE, angle: 0 }, { width });
+      const all = { left: it.x, top: it.y, width, height: it.height };
+      const cmd = cropCommand(it, cropTo(all, 'w', width, 0, all));
+      expect(tooSmall(it, (cmd as { crop: PicCrop }).crop), String(width)).toBe(false);
+    }
   });
 
   test('남긴 네모를 바로 세운 변의 몫으로 바꾸고, 끌지 않은 변은 그대로 둔다', () => {

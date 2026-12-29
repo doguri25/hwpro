@@ -69,6 +69,8 @@ export const TABLE_TEXT = {
   pasteNoTable: '표를 읽지 못해 넣지 않았습니다. 다시 해 주세요.',
   pasteAsText: '여기에는 표를 넣을 수 없어 글로 넣었습니다.',
   pasteBare: '여기에는 칸의 모양을 옮길 수 없어 글만 넣었습니다.',
+  pasteLeftObjects: '여기에는 표나 그림을 옮길 수 없어 넣지 않았습니다.',
+  pasteOnlyObjects: '복사한 칸에 글이 없습니다. 안에 든 표나 그림까지 넣으려면 본문이나 표의 빈칸에 커서를 두거나, 넣을 칸을 고르고 붙여 주세요.',
   pasteBigAsText: '표로 만들기에는 커서 글로 넣었습니다.',
 } as const;
 
