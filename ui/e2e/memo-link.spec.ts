@@ -177,6 +177,8 @@ for (const ext of ['hwp', 'hwpx']) {
     const last = await lastMemo(page);
     await expect(last).toContainText('근거 확인 부탁');
     await page.keyboard.press('F2');
+    // 카드에도 안내 줄(`p.note`)이 있어 알림만 가려 본다.
+    const said = page.locator('p.note[role="status"]');
     const field = page.getByRole('region', { name: '메모 고치기' }).getByRole('textbox', { name: '메모 글' });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue('근거 확인 부탁');
@@ -184,14 +186,14 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.insertText('출처를 확인했습니다.');
     await shot(page, `memo-edit-${ext}-${theme}`);
     await page.keyboard.press('Enter');
-    await expect(notice(page)).toHaveText('메모를 고쳤습니다. Ctrl+Z로 되돌립니다.');
+    await expect(said).toHaveText('메모를 고쳤습니다. Ctrl+Z로 되돌립니다.');
     await expect(page.getByRole('listbox')).toBeFocused();
     await expect(last).toContainText('출처를 확인했습니다.');
     const edited = await savedOver(request, path, added);
     await shot(page, `memo-edited-${ext}-${theme}`);
 
     await page.keyboard.press('Delete');
-    await expect(notice(page)).toHaveText('메모를 지웠습니다. Ctrl+Z로 되돌립니다.');
+    await expect(said).toHaveText('메모를 지웠습니다. Ctrl+Z로 되돌립니다.');
     await expect(page.getByRole('region', { name: '메모 2개' })).toBeVisible();
     await savedOver(request, path, edited);
     // 카드에서 되돌리면 메모가 차례로 돌아온다.
