@@ -62,7 +62,18 @@ fn make_core(app: &tauri::App) -> Result<Core, Box<dyn std::error::Error>> {
             Arc::new(defaults_mac::MacDefaults::new(&exe)) as Arc<dyn bitgeul_core::defaults::DefaultApps>
         });
     }
+    cfg.doc_fonts = Some(Arc::new(BundledFonts(app.handle().clone())));
     Ok(Core::with_config(cfg))
+}
+
+/// 실행 파일에 담긴 화면 묶음에서 문서 글꼴을 읽는다. 자리는 `ui/vite.config.ts`의 `assetFileNames`가 정한다.
+/// `pnpm dev`로 띄운 창에는 화면 묶음이 없어 읽지 못하고, PDF는 이 컴퓨터의 글꼴로 나온다.
+struct BundledFonts(tauri::AppHandle);
+
+impl bitgeul_core::docfonts::FontFiles for BundledFonts {
+    fn read(&self, file: &str) -> Option<Vec<u8>> {
+        self.0.asset_resolver().get(format!("assets/fonts/{file}")).map(|a| a.bytes)
+    }
 }
 
 /// 화면의 모든 명령은 이 하나로 들어와 핵심부의 `dispatch`로 간다(개발 서버와 같은 길).

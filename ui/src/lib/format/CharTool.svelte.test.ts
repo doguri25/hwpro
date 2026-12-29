@@ -88,6 +88,15 @@ describe('CharTool', () => {
     expect(bar()).not.toBeNull();
   });
 
+  test('글꼴 단추는 목록을 부른다: 모양은 바꾸지 않는다', () => {
+    let opened = 0;
+    const { bar, wait, formats } = setup({ onfont: () => opened++ });
+    wait(300);
+    btn(bar()!, 'font').click();
+    flushSync();
+    expect([opened, formats]).toEqual([1, []]);
+  });
+
   test('a moved selection hides it until idle again', () => {
     const { p, bar, wait } = setup();
     wait(300);

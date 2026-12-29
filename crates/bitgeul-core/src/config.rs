@@ -12,6 +12,7 @@ use std::sync::Arc;
 use crate::ai::AiProvider;
 use crate::clock::{Clock, SystemClock};
 use crate::defaults::DefaultApps;
+use crate::docfonts::FontFiles;
 use crate::rec::Recorder;
 use crate::runner::{CmdRunner, SystemRunner};
 use crate::secret::{KeyPresence, MemoryStore, SecretStore};
@@ -73,6 +74,9 @@ pub struct CoreConfig {
     pub default_apps: Option<Arc<dyn DefaultApps>>,
     /// 업데이트 확인·받기 상태. 설정을 복제하면 같은 상태를 나눠 쓴다(모두 제거가 받는 중인 것을 멈춘다).
     pub updater: Arc<Updater>,
+    /// 앱에 실린 문서 글꼴을 읽는 자리(`crate::docfonts`). PDF에 화면과 같은 글꼴을 넣는 데 쓴다. 기본 `None`이면 이 컴퓨터의
+    /// 글꼴만 쓴다.
+    pub doc_fonts: Option<Arc<dyn FontFiles>>,
 }
 
 impl CoreConfig {
@@ -98,6 +102,7 @@ impl CoreConfig {
             update: None,
             updater: Arc::new(Updater::default()),
             default_apps: None,
+            doc_fonts: None,
         }
     }
 }
@@ -117,6 +122,7 @@ impl std::fmt::Debug for CoreConfig {
             .field("recording", &self.recorder.is_recording())
             .field("stt", &self.stt)
             .field("update_enabled", &self.update.is_some())
+            .field("doc_fonts_set", &self.doc_fonts.is_some())
             .finish()
     }
 }

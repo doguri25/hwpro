@@ -275,7 +275,7 @@ fn used_fonts(core: &DocumentCore) -> HashSet<&str> {
 
 /// 문서 한글 글꼴 표의 이름(`names`, 겹침 없음)마다 쪽 그림에 적히는 첫 이름. 바꿔 적는 규칙은 rhwp의 것을 그대로 부른다: 글꼴마다
 /// 글자 모양 하나뿐인 모양 표를 만들어 풀게 한다.
-fn drawn_fonts(info: &DocInfo, names: &[String]) -> Vec<DocFont> {
+pub(super) fn drawn_fonts(info: &DocInfo, names: &[String]) -> Vec<DocFont> {
     let faces = info.font_faces.first().map_or(&[][..], Vec::as_slice);
     let at = |name: &String| faces.iter().position(|f| f.name == *name).unwrap_or(0) as u16;
     let probe = DocInfo {

@@ -351,6 +351,22 @@ describe('actionCmd maps every shortcut action', () => {
   });
 });
 
+describe('글꼴 목록', () => {
+  const rows = (fonts?: (n: string) => boolean) => commandItems(st({ chars: { font: '궁서' } }), CAT, '/글꼴 ', { fonts });
+  test('줄마다 이름만 보이고 제 글꼴로 그린다', () => {
+    const row = rows().find((i) => i.name === '글꼴 궁서')!;
+    expect(row).toMatchObject({ label: '궁서', value: '켬' });
+    expect(row.font).toMatch(/^'궁서'/);
+  });
+  test('없는 글꼴은 무엇으로 보이는지 적고 뒤로 보낸다', () => {
+    const got = rows((n) => ['궁서', '나눔고딕', 'Batang'].includes(n));
+    const at = (n: string) => got.findIndex((i) => i.label === n);
+    expect(got[at('궁서')].hint).toBeUndefined();
+    expect(got[at('휴먼명조')].hint).toMatch(/^이 컴퓨터에 없어 바탕.*으로 보임$/);
+    expect(at('나눔고딕')).toBeLessThan(at('휴먼명조'));
+  });
+});
+
 describe('items', () => {
   const names = (q: string, s = st(), c: DocCatalog | null = CAT) => commandItems(s, c, q).map((i) => i.name);
   test('command table order and names', () => {

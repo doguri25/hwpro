@@ -310,3 +310,64 @@ fn untitled_doc_needs_place() {
         ErrorCode::WriteFailed
     );
 }
+
+/// PDF에 든 글꼴 이름(`/BaseFont`)들. 압축해 묶은 개체도 풀어 본다.
+fn base_fonts(pdf: &[u8]) -> Vec<String> {
+    use std::io::Read as _;
+    let find = |hay: &[u8], needle: &[u8], from: usize| hay[from..].windows(needle.len()).position(|w| w == needle).map(|i| i + from);
+    let mut texts = vec![pdf.to_vec()];
+    let mut at = 0;
+    while let Some(i) = find(pdf, b"stream\n", at) {
+        at = i + 7;
+        let mut out = Vec::new();
+        if flate2::read::ZlibDecoder::new(&pdf[at..]).read_to_end(&mut out).is_ok() {
+            texts.push(out);
+        }
+    }
+    let mut names = Vec::new();
+    for t in &texts {
+        let mut at = 0;
+        while let Some(i) = find(t, b"/BaseFont", at) {
+            at = i + 9;
+            let rest = String::from_utf8_lossy(&t[at..(at + 80).min(t.len())]).into_owned();
+            names.extend(rest.split('/').nth(1).and_then(|n| n.split([' ', '\n', '\r', '>']).next()).map(str::to_string));
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// 화면에서 고른 글꼴이 PDF에도 그 모양으로 들어간다: 이 컴퓨터에 깔려 있지 않아도 앱에 실린 글꼴로 만든다.
+/// 만드는 동안 푼 글꼴 폴더는 남지 않는다.
+#[test]
+fn bundled_fonts_are_embedded_in_the_pdf() {
+    let mut t = env();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut cfg = t.core.config().clone();
+    cfg.doc_fonts = Some(Arc::new(bitgeul_core::docfonts::FontDirs::in_repo(&repo)));
+    let cache = cfg.cache_dir.clone();
+    t.core = Core::with_config(cfg);
+
+    // 내장된 글꼴의 이름은 `/BaseFont /ABCDEF+이름` 꼴이다. 묶인 개체는 풀어서 본다.
+    let embedded = |font: &str, file: &str| {
+        let (id, _) = open(&t, &format!("{font}.hwpx"));
+        let at = |offset| TextPos { section: 0, para: 1, offset, cell: vec![] };
+        let props = bitgeul_core::protocol::CharProps { font: Some(font.into()), ..Default::default() };
+        t.core.docs.edit(&id, vec![EditCmd::FormatChars { start: at(0), end: at(2), props }]).unwrap();
+        let v = export(&t, &id, Some("1")).unwrap();
+        assert_eq!(text_as_paths(&v), Vec::<u64>::new(), "{font}: 글자가 윤곽선으로 들어갔다");
+        let bytes = std::fs::read(t.dir.path().join(v["name"].as_str().unwrap())).unwrap();
+        let names = base_fonts(&bytes);
+        assert!(names.iter().any(|n| n.contains(file)), "{font}이 PDF에 없다: {names:?}");
+    };
+    embedded("나눔명조", "NanumMyeongjo");
+    embedded("궁서", "Gungsuh");
+    embedded("고운바탕", "GowunBatang");
+    embedded("돋움", "Dotum");
+    embedded("굴림", "Gulim");
+    let left: Vec<String> = std::fs::read_dir(&cache)
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("pdf-fonts-")).collect())
+        .unwrap_or_default();
+    assert_eq!(left, Vec::<String>::new());
+}

@@ -1146,8 +1146,9 @@ pub const MARGIN_MAX_HU: i32 = 20_000;
 pub const LEVEL_MAX: u8 = 7;
 /// `DocCatalog.colors`의 최대 개수.
 pub const USED_COLORS_MAX: usize = 4;
-/// 문서에 없어도 고를 수 있는 고정 글꼴 목록.
-pub const FIXED_FONTS: [&str; 10] = [
+/// 문서에 없어도 고를 수 있는 고정 글꼴 목록. 궁서부터 Pretendard까지와 바탕·돋움·굴림은 앱에 실려 있어(`docfonts`) 어느
+/// 컴퓨터에서나 제 모양으로 보인다. 나머지는 그 글꼴이 깔린 컴퓨터에서만 제 모양이다.
+pub const FIXED_FONTS: [&str; 15] = [
     "함초롬바탕",
     "함초롬돋움",
     "맑은 고딕",
@@ -1155,6 +1156,11 @@ pub const FIXED_FONTS: [&str; 10] = [
     "돋움",
     "굴림",
     "궁서",
+    "나눔고딕",
+    "나눔명조",
+    "고운바탕",
+    "고운돋움",
+    "Pretendard",
     "휴먼명조",
     "HY헤드라인M",
     "HY견고딕",

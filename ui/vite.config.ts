@@ -35,6 +35,15 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [svelte()],
     clearScreen: false,
+    build: {
+      rollupOptions: {
+        output: {
+          // 글꼴 파일은 이름을 그대로 둔다: 앱이 PDF를 만들 때 핵심부가 이 이름으로 읽는다(crates/bitgeul-core/src/docfonts.rs).
+          // 나머지는 vite의 기본값이다.
+          assetFileNames: (a) => (a.names.some((n) => /\.(?:woff2?|ttf)$/.test(n)) ? 'assets/fonts/[name][extname]' : 'assets/[name]-[hash][extname]'),
+        },
+      },
+    },
     // 테마 값(../docs/design/tokens.json)을 개발 서버에서도 읽을 수 있게 한다.
     server: {
       port: webPort,

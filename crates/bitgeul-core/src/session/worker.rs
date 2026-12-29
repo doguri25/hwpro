@@ -46,6 +46,9 @@ pub(crate) type Reply<T> = SyncSender<Result<T, EngineError>>;
 /// 열기 직전에 문서 이름으로 불리는 고리(시험용 지연·패닉). 배포 길에서는 늘 `None`이다.
 pub type OpenHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// 앱에 실린 글꼴을 읽는 자리와, PDF를 만드는 동안 풀어 둘 캐시 폴더.
+pub(super) type DocFontsAt = (Arc<dyn crate::docfonts::FontFiles>, PathBuf);
+
 pub(crate) enum Job {
     /// 쪽 SVG와 그릴 때의 수정 번호.
     Svg(u32, Reply<(Arc<str>, u64)>),
@@ -112,9 +115,9 @@ pub(crate) enum Job {
     /// 시험용: 작업 스레드 안에서 엔진을 직접 만진다(기준 바꿔 넣기 등).
     #[cfg(any(test, feature = "testkit"))]
     EngineForTest(Box<dyn FnOnce(&mut DocEngine) + Send>, Reply<()>),
-    /// PDF 만들기(첫 바퀴 B1). `range`는 쪽 범위 글(`None`·빈 글이면 모든 쪽, `pages_range::parse`).
+    /// PDF 만들기(첫 바퀴 B1). `fonts`는 앱에 실린 글꼴을 읽는 자리와 그것을 풀어 둘 캐시 폴더. `range`는 쪽 범위 글(`None`·빈 글이면 모든 쪽, `pages_range::parse`).
     /// 지금 엔진의 문서(저장하지 않은 고침 포함)를 그린다. 문서·수정 번호·저장 상태를 바꾸지 않는다.
-    ExportPdf { range: Option<String>, reply: Reply<crate::engine::pdf::PdfOut> },
+    ExportPdf { range: Option<String>, fonts: Option<DocFontsAt>, reply: Reply<crate::engine::pdf::PdfOut> },
     /// 사본 저장: 지금 문서의 저장 한 벌만 뜬다. 저장 상태·저장 자리·보관은 건드리지 않는다.
     ExportCopy(Reply<super::source::SaveBody>),
     /// AI에 보낼 것을 짠다(`ai_prep::prepare`). 통신은 없다.
@@ -924,10 +927,15 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 let _ = release.recv();
                 false
             }
-            Job::ExportPdf { range, reply } => run_job(id, &mut engine, shared, reply, |e| {
+            Job::ExportPdf { range, fonts, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let pages = crate::pages_range::parse(range.as_deref().unwrap_or(""), e.page_count())
                     .map_err(|code| EngineError::new(code, "쪽 범위가 맞지 않음"))?;
-                e.export_pdf(&pages).map_err(|code| EngineError::new(code, "PDF 만들기"))
+                // 화면과 같은 글꼴로 나오게 앱에 실린 글꼴을 이 일이 끝날 때까지만 풀어 둔다.
+                let unpacked = fonts.and_then(|(files, cache)| {
+                    let names = e.font_names();
+                    crate::docfonts::unpack(&*files, &names.iter().map(String::as_str).collect::<Vec<_>>(), &cache)
+                });
+                e.export_pdf_with(&pages, unpacked.as_ref().map(|u| u.path())).map_err(|code| EngineError::new(code, "PDF 만들기"))
             }),
             Job::AiPrepare { ask, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = super::ai_prep::prepare(side.kind(), e, &ask);

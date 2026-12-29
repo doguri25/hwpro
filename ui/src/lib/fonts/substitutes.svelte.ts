@@ -87,7 +87,12 @@ export class FontSubs {
   private tried = new Map<string, Set<string>>();
   private names = new SvelteMap<string, readonly DocFont[]>();
 
-  constructor(private available: (name: string) => boolean = browserFonts()) {}
+  /** 그 이름의 글꼴이 이 컴퓨터나 앱에 있는가. */
+  readonly has: (name: string) => boolean;
+
+  constructor(available: (name: string) => boolean = browserFonts()) {
+    this.has = available;
+  }
 
   /** 그린 쪽 하나의 글꼴을 더한다. */
   seen(docId: string, page: Element): void {
@@ -99,7 +104,7 @@ export class FontSubs {
       if (done.has(value)) continue;
       done.add(value);
       const families = familiesOf(value);
-      const shown = shownFont(families, this.available);
+      const shown = shownFont(families, this.has);
       if (shown !== null) found.push({ name: families[0]!, shown });
     }
     if (found.length === 0) return;

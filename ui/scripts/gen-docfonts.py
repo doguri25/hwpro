@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""문서 글꼴(Batang·Gulim·Dotum 한글 부분집합 woff2)을 만든다. 빌드 때마다 돌리지 않는다.
+"""문서 글꼴을 만든다. 빌드 때마다 돌리지 않는다. 바탕·굴림·돋움·궁서·고운바탕·고운돋움은 한글 부분집합 woff2로 바꾸고,
+나눔고딕·나눔명조는 예약 글꼴 이름이 있어 저자가 낸 TTF를 한 바이트도 바꾸지 않고 그대로 옮긴다.
 결과 파일은 저장소에 들어 있다(ui/src/assets/docfonts/). 원본이나 범위를 바꿀 때만 다시 돌린다.
 
 실행(ui 폴더 밖 어디서나. 믿을 수 없는 내려받은 파일이 있는 폴더에서 돌리지 않는다):
@@ -19,6 +20,7 @@ fonttools나 brotli 버전이 다르면 압축 결과나 표 순서가 달라져
 import argparse
 import hashlib
 import os
+import shutil
 import sys
 import tempfile
 import urllib.request
@@ -29,11 +31,38 @@ from fontTools.ttLib import TTFont
 
 RAW = 'https://raw.githubusercontent.com/google/fonts/main/ofl'
 
-# 원본(구글 폰트 저장소 ofl/<이름>/) — 파일 이름과 SHA-256. 2026-12-15에 받은 것.
+# 원본(구글 폰트 저장소 ofl/<폴더>/) — 내보낼 이름: (폴더, 파일, SHA-256). 바탕·굴림·돋움은 2026-12-15, 나머지는 2026-12-29에 받은 것.
 SOURCES = {
-    'Batang': ('batang', 'Batang-Regular.ttf', '0929031e799b2feadda22208c58f503515e6f8fa2eaba75acd2e6847d73fc54b'),
-    'Gulim': ('gulim', 'Gulim-Regular.ttf', 'a435857b8ffe2102f8faa7cf098d0d48b1d01d951c1c8326770848203bb7b5c2'),
-    'Dotum': ('dotum', 'Dotum-Regular.ttf', '12f749ac462e547e3f4073227bb3b2b4c116062fc7546fbdadaa04e5e9f88b12'),
+    'Batang-hangul-400': ('batang', 'Batang-Regular.ttf', '0929031e799b2feadda22208c58f503515e6f8fa2eaba75acd2e6847d73fc54b'),
+    'Gulim-hangul-400': ('gulim', 'Gulim-Regular.ttf', 'a435857b8ffe2102f8faa7cf098d0d48b1d01d951c1c8326770848203bb7b5c2'),
+    'Dotum-hangul-400': ('dotum', 'Dotum-Regular.ttf', '12f749ac462e547e3f4073227bb3b2b4c116062fc7546fbdadaa04e5e9f88b12'),
+    'Gungsuh-hangul-400': ('gungsuh', 'Gungsuh-Regular.ttf', 'e0887c3b3a92f0ebc604cbd5e94ad6d0dad4ed3ffa624f6bae9a95f2d4d06735'),
+    'GowunBatang-hangul-400': ('gowunbatang', 'GowunBatang-Regular.ttf', '466c593e7147412e748af4856d5ad14709b5a860bdf62b9c2546f2c5874e9849'),
+    'GowunBatang-hangul-700': ('gowunbatang', 'GowunBatang-Bold.ttf', 'dbfcaa646e5831e7478524924f02906f550285a5050699b4e38c9950b3ec4b94'),
+    'GowunDodum-hangul-400': ('gowundodum', 'GowunDodum-Regular.ttf', 'a6e457933227483a11758fd0947bc74422a106d46f0bf057fdaa5af94a30067d'),
+}
+
+# 이름 표에 덧붙이는 글꼴 이름. 원본에는 영어 이름뿐인데 문서에는 한글 이름이 적힌다. 화면은 @font-face가 이름을 정하지만 PDF는
+# 글꼴 파일 안의 이름으로 찾는다(crates/bitgeul-core/src/docfonts.rs). 모두 예약 글꼴 이름이 없는 글꼴이다.
+NAMES = {
+    'Batang-hangul-400': ['바탕'],
+    'Gulim-hangul-400': ['굴림', '굴림체', 'GulimChe'],
+    'Dotum-hangul-400': ['돋움'],
+    'Gungsuh-hangul-400': ['궁서'],
+    'GowunBatang-hangul-400': ['고운바탕'],
+    'GowunBatang-hangul-700': ['고운바탕'],
+    'GowunDodum-hangul-400': ['고운돋움'],
+}
+# 덧붙이는 차례대로 쓰는 자리: (플랫폼, 부호화, 언어). 첫 자리가 윈도우 한국어, 나머지는 언어가 없는 유니코드 자리다.
+NAME_SLOTS = [(3, 1, 0x412), (0, 3, 0), (0, 4, 0)]
+
+# 바꾸지 않고 그대로 옮기는 것. 저작권 줄에 예약 글꼴 이름(Nanum…)이 있어 부분집합이나 형식 바꾸기를 하지 않는다.
+# 앱 묶음이 실행 파일에 담을 때 무손실로 눌러 담으므로 크기는 woff2의 1.3배쯤이다.
+COPIES = {
+    'NanumGothic-Regular.ttf': ('nanumgothic', 'NanumGothic-Regular.ttf', '76f45ef4a6bcff344c837c95a7dcc26e017e38b5846d5ae0cdcb5b86be2e2d31'),
+    'NanumGothic-Bold.ttf': ('nanumgothic', 'NanumGothic-Bold.ttf', 'f96298f9fb18e364d2370f4c3ce948ac67a2b61af992d7234bc15c42b033c674'),
+    'NanumMyeongjo-Regular.ttf': ('nanummyeongjo', 'NanumMyeongjo-Regular.ttf', '7ed9e8653a8ed04285d51dc343ffea6eb3d9c73afc27383ea8929ee4ffd03205'),
+    'NanumMyeongjo-Bold.ttf': ('nanummyeongjo', 'NanumMyeongjo-Bold.ttf', 'bc9ed8e60d93fe6db054b8fb988481b625f2eef8cb2317ad0e9834681b8fe3f3'),
 }
 
 # 남기는 유니코드 범위(한자 제외). docs/dev/글꼴-조사.md 6절과 같다.
@@ -62,8 +91,8 @@ def sha256(path):
     return h.hexdigest()
 
 
-def fetch(src_dir, family, tmp):
-    folder, name, want = SOURCES[family]
+def fetch(src_dir, source, tmp):
+    folder, name, want = source
     if src_dir:
         path = os.path.join(src_dir, name)
     else:
@@ -77,7 +106,7 @@ def fetch(src_dir, family, tmp):
     return path
 
 
-def build(ttf, out):
+def build(ttf, names, out):
     opts = Options()
     opts.flavor = 'woff2'
     opts.name_IDs = list(range(0, 15))  # 저작권(0)·사용 조건(13, 14)까지 이름 표를 남긴다
@@ -87,6 +116,8 @@ def build(ttf, out):
     sub = Subsetter(opts)
     sub.populate(unicodes=UNICODES)
     sub.subset(font)
+    for name, slot in zip(names, NAME_SLOTS):
+        font['name'].setName(name, 1, *slot)
     font.flavor = 'woff2'
     font.save(out)
 
@@ -113,12 +144,19 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     print(f'fonttools {FT_VERSION}, Python {sys.version.split()[0]}')
     with tempfile.TemporaryDirectory() as tmp:
-        for family in SOURCES:
-            ttf = fetch(args.src, family, tmp)
-            out = os.path.join(args.out, f'{family}-hangul-400.woff2')
-            build(ttf, out)
-            print(f'{family}: {os.path.getsize(out)} 바이트, sha256 {sha256(out)}')
-            verify(out)
+        for name, source in SOURCES.items():
+            out = os.path.join(args.out, f'{name}.woff2')
+            build(fetch(args.src, source, tmp), NAMES[name], out)
+            report(name, out)
+        for name, source in COPIES.items():
+            out = os.path.join(args.out, name)
+            shutil.copyfile(fetch(args.src, source, tmp), out)
+            report(name, out)
+
+
+def report(name, path):
+    print(f'{name}: {os.path.getsize(path)} 바이트, sha256 {sha256(path)}')
+    verify(path)
 
 
 if __name__ == '__main__':

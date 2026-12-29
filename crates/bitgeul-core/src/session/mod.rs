@@ -2239,7 +2239,8 @@ impl DocManager {
     /// 작업 스레드에서 PDF 바이트를 만든다(문서를 바꾸지 않는다).
     fn render_pdf(&self, id: &str, range: Option<&str>) -> Result<crate::engine::pdf::PdfOut, ErrorCode> {
         let range = range.map(str::to_string);
-        self.call(id, None, |reply| Job::ExportPdf { range, reply })
+        let fonts = self.ctx.cfg.doc_fonts.clone().map(|f| (f, self.ctx.cfg.cache_dir.clone()));
+        self.call(id, None, |reply| Job::ExportPdf { range, fonts, reply })
     }
 
     /// 문서 옆 자리: (폴더, 확장자 뺀 이름). 이름 없는 문서·자리 없는 문서·임시 폴더의 문서는 `None`.

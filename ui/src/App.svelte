@@ -296,7 +296,7 @@
     const noShape = !canEdit || textOnly || ed?.zone?.exists === false;
     // 마크다운에는 굵게·기울임·취소선만 적을 수 있다. 다른 모양 줄은 끈다(쳐서 내면 까닭을 말한다).
     const { marks } = docCaps(t.format);
-    const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac }).map((it) =>
+    const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac, fonts: fontSubs.has }).map((it) =>
       marks && !isMarkCmdName(it.name) ? { ...it, value: undefined, disabled: true } :
       noShape || (noFont && about(it.id, '글꼴')) || (ed?.zoneKind && about(it.id, '스타일')) ? { ...it, disabled: true } : it,
     );

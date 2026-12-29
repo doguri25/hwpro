@@ -5,11 +5,23 @@ import readme from '../../../public/licenses/fonts/README.txt?raw';
 import oflBatang from '../../../public/licenses/fonts/Batang/OFL.txt?raw';
 import oflGulim from '../../../public/licenses/fonts/Gulim/OFL.txt?raw';
 import oflDotum from '../../../public/licenses/fonts/Dotum/OFL.txt?raw';
+import oflGungsuh from '../../../public/licenses/fonts/Gungsuh/OFL.txt?raw';
+import oflNanumGothic from '../../../public/licenses/fonts/NanumGothic/OFL.txt?raw';
+import oflNanumMyeongjo from '../../../public/licenses/fonts/NanumMyeongjo/OFL.txt?raw';
+import oflGowunBatang from '../../../public/licenses/fonts/GowunBatang/OFL.txt?raw';
+import oflGowunDodum from '../../../public/licenses/fonts/GowunDodum/OFL.txt?raw';
 import oflPretendard from '../../../public/licenses/fonts/Pretendard/OFL.txt?raw';
 // 글꼴 파일의 바이트: ?inline은 base64 data 주소로 준다(node 형식 선언 없이 읽는 길).
 import batang from '../../assets/docfonts/Batang-hangul-400.woff2?inline';
 import gulim from '../../assets/docfonts/Gulim-hangul-400.woff2?inline';
 import dotum from '../../assets/docfonts/Dotum-hangul-400.woff2?inline';
+import gungsuh from '../../assets/docfonts/Gungsuh-hangul-400.woff2?inline';
+import gowunBatang from '../../assets/docfonts/GowunBatang-hangul-400.woff2?inline';
+import gowunBatangBold from '../../assets/docfonts/GowunBatang-hangul-700.woff2?inline';
+import gowunDodum from '../../assets/docfonts/GowunDodum-hangul-400.woff2?inline';
+import bundled from '../../../../crates/bitgeul-core/src/docfonts.rs?raw';
+import genFonts from '../../../scripts/gen-docfonts.py?raw';
+import { FIXED_FONTS } from '../protocol';
 import pretReg from 'pretendard/dist/web/static/woff2/Pretendard-Regular.woff2?inline';
 import pretBold from 'pretendard/dist/web/static/woff2/Pretendard-Bold.woff2?inline';
 
@@ -123,24 +135,45 @@ const FACES = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => {
   };
 });
 
+/** 핵심부의 표(`docfonts::BUNDLED`): 파일마다 그것으로 그리는 이름들. */
+const BUNDLED = [...bundled.matchAll(/Bundled \{ file: "([^"]+)", names: &\[([^\]]*)\]/g)].map((m) => ({
+  file: m[1],
+  names: [...m[2].matchAll(/"([^"]+)"/g)].map((n) => n[1]),
+}));
+
 describe('문서 글꼴 선언(docfonts.css)', () => {
-  it('rhwp 대체 목록의 이름 그대로 다섯 family를 선언한다', () => {
-    expect([...new Set(FACES.map((f) => f.family))].sort()).toEqual(['Batang', 'Dotum', 'Gulim', 'GulimChe', 'Pretendard']);
-    expect(FACES.filter((f) => f.family === 'Pretendard').map((f) => f.weight).sort()).toEqual(['400', '700']);
-    for (const f of FACES.filter((f) => f.family !== 'Pretendard')) expect(f.weight).toBe('400');
+  it('선언한 이름과 파일의 짝이 핵심부의 표와 같다: PDF도 화면과 같은 글꼴로 나온다', () => {
+    expect(BUNDLED).toHaveLength(13);
+    const css = FACES.map((f) => `${f.file.split('/').pop()} ${f.family}`).sort();
+    // 바탕·굴림·돋움의 한글 이름은 선언하지 않는다: 이 컴퓨터에 진짜가 있으면 그것을 쓰고, 없으면 목록의 다음 이름(영문)이 받는다.
+    const korean = ['바탕', '굴림', '굴림체', '돋움'];
+    const core = BUNDLED.flatMap((b) => b.names.filter((n) => !korean.includes(n)).map((n) => `${b.file} ${n}`)).sort();
+    expect(css).toEqual(core);
+  });
+
+  it('굵은 파일이 있는 글꼴만 700을 선언하고, 이름마다 400이 있다', () => {
+    const weights = (family: string) => FACES.filter((f) => f.family === family).map((f) => f.weight).sort();
+    for (const family of new Set(FACES.map((f) => f.family))) {
+      const bold = ['Pretendard', '나눔고딕', 'NanumGothic', '나눔명조', 'NanumMyeongjo', '고운바탕', 'Gowun Batang'].includes(family);
+      expect(weights(family), family).toEqual(bold ? ['400', '700'] : ['400']);
+    }
   });
 
   it('모든 선언이 font-display: block이다', () => {
-    expect(FACES).toHaveLength(6);
     for (const f of FACES) expect(f.display).toBe('block');
   });
 
   it('글꼴 파일은 모두 앱 안의 상대 경로다(바깥 주소 없음)', () => {
     for (const f of FACES) {
       expect(f.file).not.toMatch(/^(?:https?:)?\/\//);
-      expect(f.file).toMatch(/\.woff2$/);
+      expect(f.file).toMatch(/\.(?:woff2|ttf)$/);
     }
     expect(css).not.toMatch(/https?:\/\/[^\s*]*\.(?:woff2?|ttf|otf)/);
+  });
+
+  it('고를 수 있는 글꼴 가운데 아홉이 앱에 실려 있다', () => {
+    const names = new Set(BUNDLED.flatMap((b) => b.names));
+    expect(FIXED_FONTS.filter((f) => names.has(f))).toEqual(['바탕', '돋움', '굴림', '궁서', '나눔고딕', '나눔명조', '고운바탕', '고운돋움', 'Pretendard']);
   });
 
   it('GulimChe는 Gulim과 같은 파일을 가리킨다(별칭)', () => {
@@ -161,6 +194,10 @@ describe('글꼴 파일 내용', () => {
     ['Batang', batang],
     ['Gulim', gulim],
     ['Dotum', dotum],
+    ['Gungsuh', gungsuh],
+    ['Gowun Batang 400', gowunBatang],
+    ['Gowun Batang 700', gowunBatangBold],
+    ['Gowun Dodum', gowunDodum],
     ['Pretendard 400', pretReg],
     ['Pretendard 700', pretBold],
   ];
@@ -172,29 +209,42 @@ describe('글꼴 파일 내용', () => {
     });
   }
 
-  it('부분집합 세 개에는 한자가 없다(크기를 위해 뺐다)', async () => {
-    for (const url of [batang, gulim, dotum]) {
+  it('부분집합에는 한자가 없다(크기를 위해 뺐다)', async () => {
+    for (const url of [batang, gulim, dotum, gungsuh, gowunBatang, gowunBatangBold, gowunDodum]) {
       const cov = await coveredCodePoints(bytes(url));
       expect([...cov].filter((c) => c >= 0x4e00 && c <= 0x9fff)).toHaveLength(0);
     }
   });
 
-  it('크기: 부분집합 세 개의 합이 1MB 안쪽이다', () => {
-    const total = [batang, gulim, dotum].reduce((n, u) => n + bytes(u).length, 0);
-    expect(total).toBeLessThan(1_000_000);
+  it('크기: 부분집합 일곱 개의 합이 2.7MB 안쪽이다', () => {
+    const total = [batang, gulim, dotum, gungsuh, gowunBatang, gowunBatangBold, gowunDodum].reduce((n, u) => n + bytes(u).length, 0);
+    expect(total).toBeLessThan(2_700_000);
+  });
+
+  it('나눔은 저자가 낸 파일 그대로다(예약 글꼴 이름이 있어 바꾸면 그 이름을 쓸 수 없다)', async () => {
+    const fs = (await import(/* @vite-ignore */ 'node:fs' as string)) as { readFileSync(p: string): Uint8Array };
+    const crypto = (await import(/* @vite-ignore */ 'node:crypto' as string)) as {
+      createHash(a: string): { update(b: Uint8Array): { digest(e: string): string } };
+    };
+    const copies = genFonts.slice(genFonts.indexOf('COPIES = {'));
+    const want = [...copies.matchAll(/'(Nanum[^']+\.ttf)': \('[^']+', '[^']+', '([0-9a-f]{64})'\)/g)];
+    expect(want).toHaveLength(4);
+    for (const [, file, sha] of want) {
+      expect(crypto.createHash('sha256').update(fs.readFileSync(`src/assets/docfonts/${file}`)).digest('hex'), file).toBe(sha);
+    }
   });
 });
 
 describe('사용 조건 글', () => {
   it('글꼴마다 OFL 원문과 저작권 줄이 있다', () => {
-    for (const t of [oflBatang, oflGulim, oflDotum, oflPretendard]) {
+    for (const t of [oflBatang, oflGulim, oflDotum, oflGungsuh, oflNanumGothic, oflNanumMyeongjo, oflGowunBatang, oflGowunDodum, oflPretendard]) {
       expect(t).toMatch(/^Copyright/);
-      expect(t).toContain('SIL OPEN FONT LICENSE Version 1.1');
+      expect(t).toMatch(/SIL OPEN FONT LICENSE\s+Version 1\.1/i);
     }
   });
 
-  it('목록에 네 글꼴과 바꾼 것이 적혀 있다', () => {
-    for (const n of ['Batang', 'Gulim', 'Dotum', 'Pretendard']) expect(readme).toContain(n);
+  it('목록에 모든 글꼴과 바꾼 것이 적혀 있다', () => {
+    for (const n of ['Batang', 'Gulim', 'Dotum', 'Gungsuh', '나눔고딕', '나눔명조', 'Gowun Batang', 'Gowun Dodum', 'Pretendard']) expect(readme).toContain(n);
     expect(readme).toContain('한글 부분집합 woff2로 변환');
     expect(readme).toContain('바꾼 것: 없음');
   });

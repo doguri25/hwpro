@@ -25,6 +25,7 @@
     suspended = false,
     marks = false,
     onformat,
+    onfont,
     onexit,
   }: {
     state: FormatState | null;
@@ -41,6 +42,8 @@
     /** 굵게·기울임·취소선만 보인다(마크다운). */
     marks?: boolean;
     onformat: (props: CharProps) => void;
+    /** 글꼴 목록을 연다(입력 막대의 `/글꼴 `). 막대에 초점이 가므로 이 도구는 숨는다. */
+    onfont?: () => void;
     onexit: () => void;
   } = $props();
 
@@ -123,6 +126,8 @@
       if (had) tool?.focusSub();
     } else if (r === 'closeColor') {
       closeColor(had);
+    } else if (r === 'openFont') {
+      onfont?.();
     } else {
       onformat(r);
       if (id.startsWith('swatch:')) closeColor(had);

@@ -10,6 +10,7 @@ pub mod commands;
 pub mod config;
 pub mod defaults;
 pub mod desktop;
+pub mod docfonts;
 pub mod engine;
 pub mod env;
 pub mod fsio;

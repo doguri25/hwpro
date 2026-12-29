@@ -1737,6 +1737,7 @@
           suspended={toolSuspended || menuOpen || !!ai}
           marks={docCaps(tab.format).marks}
           {onformat}
+          onfont={() => onopenbar?.('/글꼴 ')}
           onexit={() => surface?.focusInput()}
         />
       {/if}

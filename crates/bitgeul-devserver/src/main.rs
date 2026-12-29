@@ -290,6 +290,7 @@ fn make_config(dir: PathBuf) -> CoreConfig {
     if std::env::var_os("BITGEUL_AI_FAKE").is_some_and(|v| v == "1") {
         cfg.ai = Some(FAKE_AI.get_or_init(|| Arc::new(FakeProvider::append_to_selection(" (고침)"))).clone());
     }
+    cfg.doc_fonts = Some(Arc::new(bitgeul_core::docfonts::FontDirs::in_repo(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))));
     cfg.recorder = Arc::new(bitgeul_core::rec::Recorder::new(bitgeul_core::rec::SineSource::opener(48_000, 1)));
     // 화면 시험(e2e)용 가짜 전사기: 5초마다 정해 둔 글 한 줄(손잡이 없이는 모델 파일을 보지 않고 정밀 전사도 곧 끝난다).
     if std::env::var_os("BITGEUL_STT_FAKE").is_some_and(|v| v == "1") {

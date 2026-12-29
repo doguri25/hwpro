@@ -36,6 +36,8 @@ whisper-rs = { version = "0.16", optional = true }
 # U2 자동 업데이트: 목록의 Ed25519 서명 확인(BSD-3-Clause)과 버전 견주기(MIT OR Apache-2.0). 둘 다 이미 잠금 파일에 있는 판.
 ed25519-dalek = { version = "3", default-features = false }
 semver = "1"
+# 앱에 실린 문서 글꼴(woff2)을 PDF 만드는 길에 넘길 TTF로 푼다(MIT). rhwp가 이미 쓰는 판이라 잠금 파일에 있다.
+wuff = "0.2"
 
 # 맥에서는 whisper.cpp를 Metal(GPU)로 돌린다(같은 선택 의존에 기능만 더한다. 이 기계에서는 확인 못 함).
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -12,6 +12,8 @@ export interface CommandItem {
   disabled?: boolean;
   /** 이름(`/이름`) 대신 보일 글(기호 목록의 글자). */
   label?: string;
+  /** `label`을 이 글꼴로 그린다(글꼴 목록의 견본). CSS `font-family` 값. */
+  font?: string;
   /** 부르는 쪽이 이미 걸렀다: 막대 글로 다시 거르지 않고 준 차례대로 둔다. */
   always?: boolean;
 }

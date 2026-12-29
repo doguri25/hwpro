@@ -22,6 +22,7 @@ import {
 import type { CommandItem } from '../chrome/commandList';
 import { FORMAT_TEXT, announceText, marginRangeText } from './formatText';
 import type { FormatAction } from './shortcuts';
+import { fontRows, type FontShown } from '../fonts/sample';
 import {
   COLOR_NAMES,
   NO_SHADE_NAME,
@@ -381,7 +382,7 @@ export function commandItems(
   state: FormatState | null,
   catalog: DocCatalog | null,
   query: string,
-  opts: { mac?: boolean } = {},
+  opts: { mac?: boolean; fonts?: FontShown } = {},
 ): CommandItem[] {
   const mac = opts.mac ?? false;
   const shut = (name: string) => state?.locked === true || (name === '스타일' && state?.noStyle === true);
@@ -396,7 +397,7 @@ export function commandItems(
       return [...SHADES.map((c) => c.name), NO_SHADE_NAME].map((n) => row(n, pen != null && shadeName(pen) === n));
     }
     if (catalog === null) return [];
-    if (name === '글꼴') return catalog.fonts.map((f) => row(f, state?.chars.font === f));
+    if (name === '글꼴') return fontRows(catalog, opts.fonts).map(({ font, sample, hint }) => ({ ...row(font, state?.chars.font === font), label: font, font: sample, hint }));
     if (name === '스타일') return catalog.styles.map((s) => row(s.name, state?.style === s.id));
     const seen = new Set<string>();
     const out: CommandItem[] = [];

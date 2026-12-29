@@ -5,9 +5,12 @@
  * preloadDocFonts.ts), block이라 읽히는 동안 글이 다른 글꼴로 먼저 그려졌다가 바뀌는 일이 없다.
  *
  * - Pretendard 400·700: 저자가 낸 woff2 그대로(npm pretendard@1.3.9, 바꾸지 않음). 고딕 목록의 마지막 안전망.
- * - Batang·Gulim·Dotum 400: 구글 폰트판의 한글 부분집합(scripts/gen-docfonts.py가 만든 woff2). 굵은 파일이 없어
- *   굵게는 브라우저가 합성한다. 한자는 없다(시스템 글꼴로 넘어간다).
+ * - Batang·Gulim·Dotum·Gungsuh 400, Gowun Batang 400·700, Gowun Dodum 400: 구글 폰트판의 한글 부분집합(scripts/gen-docfonts.py가
+ *   만든 woff2). 굵은 파일이 없는 것은 굵게를 브라우저가 합성한다. 한자는 없다(시스템 글꼴로 넘어간다).
+ * - NanumGothic·NanumMyeongjo 400·700: 저자가 낸 TTF 그대로(예약 글꼴 이름이 있어 바꾸지 않는다).
  * - GulimChe: Gulim 파일의 별칭(굴림체 목록에 한글 글꼴이 없는 구멍을 메운다).
+ * - 한글 이름(궁서, 나눔고딕 …): 문서에 적히는 이름이다. rhwp의 목록은 이 이름으로 시작하고, 영문 이름이 뒤따르지 않는 것이 있다.
+ * 파일과 이름의 짝은 핵심부의 `docfonts::BUNDLED`와 같아야 한다(PDF가 같은 글꼴로 나오게. docfonts.test.ts가 견준다).
  */
 @font-face {
   font-family: 'Pretendard';
@@ -50,4 +53,116 @@
   font-weight: 400;
   font-display: block;
   src: url(../../assets/docfonts/Dotum-hangul-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: '궁서';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/Gungsuh-hangul-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Gungsuh';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/Gungsuh-hangul-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: '나눔고딕';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/NanumGothic-Regular.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'NanumGothic';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/NanumGothic-Regular.ttf) format('truetype');
+}
+@font-face {
+  font-family: '나눔고딕';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url(../../assets/docfonts/NanumGothic-Bold.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'NanumGothic';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url(../../assets/docfonts/NanumGothic-Bold.ttf) format('truetype');
+}
+@font-face {
+  font-family: '나눔명조';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/NanumMyeongjo-Regular.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'NanumMyeongjo';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/NanumMyeongjo-Regular.ttf) format('truetype');
+}
+@font-face {
+  font-family: '나눔명조';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url(../../assets/docfonts/NanumMyeongjo-Bold.ttf) format('truetype');
+}
+@font-face {
+  font-family: 'NanumMyeongjo';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url(../../assets/docfonts/NanumMyeongjo-Bold.ttf) format('truetype');
+}
+@font-face {
+  font-family: '고운바탕';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/GowunBatang-hangul-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Gowun Batang';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/GowunBatang-hangul-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: '고운바탕';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url(../../assets/docfonts/GowunBatang-hangul-700.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Gowun Batang';
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url(../../assets/docfonts/GowunBatang-hangul-700.woff2) format('woff2');
+}
+@font-face {
+  font-family: '고운돋움';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/GowunDodum-hangul-400.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Gowun Dodum';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url(../../assets/docfonts/GowunDodum-hangul-400.woff2) format('woff2');
 }

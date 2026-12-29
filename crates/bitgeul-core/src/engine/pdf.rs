@@ -2,7 +2,7 @@
 //!
 //! - 문서 작업 스레드에서 돈다(`DocumentCore`는 `Sync`가 아니다). 문서를 바꾸지 않는다(`&self`).
 //! - 인쇄용 모양(`RenderProfile::Print`)으로 그린다: 편집 표시(빈 누름틀 안내문 등)는 들어가지 않는다.
-//! - 글꼴은 이 컴퓨터에 깔린 것만 읽는다. 웹 글꼴 내려받기(`native_webfonts::prepare`)는 부르지 않는다
+//! - 글꼴은 이 컴퓨터에 깔린 것과 앱에 실린 것(`docfonts`)만 읽는다. 웹 글꼴 내려받기(`native_webfonts::prepare`)는 부르지 않는다
 //!   (`clippy.toml`이 막는다) — PDF 만들기는 소켓을 만들지 않는다.
 //! - 글꼴을 넣지 못한 쪽은 rhwp가 글자를 윤곽선으로 그린다(`PathsFallback`). 그 쪽 번호를 `text_as_paths`로
 //!   알려 화면이 "그 쪽의 글자는 선택·검색이 되지 않는다"고 말하게 한다. 그마저 못 해 쪽을 건너뛴 경우
@@ -43,14 +43,20 @@ impl DocEngine {
     /// 고른 쪽(**0부터**, `pages_range::parse`의 결과)만 PDF로 만든다. 빈 목록이나 없는 쪽이면 `PAGE_RANGE`.
     /// rhwp가 실패하거나 한 쪽이라도 건너뛰었으면(`SkippedSubsetError`) `PDF_FAILED`.
     pub fn export_pdf(&mut self, pages: &[u32]) -> Result<PdfOut, ErrorCode> {
+        self.export_pdf_with(pages, None)
+    }
+
+    /// `export_pdf`와 같되, 글꼴을 `fonts` 폴더에서 먼저 찾는다(앱에 실린 글꼴을 푼 폴더).
+    pub fn export_pdf_with(&mut self, pages: &[u32], fonts: Option<&Path>) -> Result<PdfOut, ErrorCode> {
         if pages.is_empty() || pages.iter().any(|&p| p >= self.page_count()) {
             return Err(ErrorCode::PageRange);
         }
         // 한 번에 여러 쪽을 이어 그리므로 쪽 사이에는 버리지 못한다.
         self.settle();
+        let options = PdfExportOptions { font_paths: fonts.map(Path::to_path_buf).into_iter().collect(), ..PdfExportOptions::default() };
         let export = self
             .core
-            .render_pages_pdf_native_with_report(pages, RenderProfile::Print, &PdfExportOptions::default())
+            .render_pages_pdf_native_with_report(pages, RenderProfile::Print, &options)
             .map_err(|e| {
                 // rhwp 원문은 로그에만(문서 내용·경로가 들어 있지 않은 렌더 오류 문구다).
                 eprintln!("빛글: PDF 만들기 실패: {e}");
@@ -80,6 +86,26 @@ impl DocEngine {
             }
         }
         Ok(PdfOut { bytes, pages: pages.len() as u32, text_as_paths })
+    }
+}
+
+impl DocEngine {
+    /// 문서가 쓰는 글꼴 이름: 글꼴 표에 적힌 것과, 그것을 그릴 때의 이름(신명 궁서 → 궁서).
+    pub fn font_names(&self) -> Vec<String> {
+        let info = &self.core.document().doc_info;
+        let mut names: Vec<String> = Vec::new();
+        for f in info.font_faces.iter().flatten() {
+            if !names.contains(&f.name) {
+                names.push(f.name.clone());
+            }
+        }
+        let hangul: Vec<String> = info.font_faces.first().into_iter().flatten().map(|f| f.name.clone()).collect();
+        for f in super::format_state::drawn_fonts(info, &hangul) {
+            if !names.contains(&f.drawn) {
+                names.push(f.drawn);
+            }
+        }
+        names
     }
 }
 

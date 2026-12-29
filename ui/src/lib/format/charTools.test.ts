@@ -22,8 +22,8 @@ const catalog = (colors: string[]): DocCatalog => ({
 describe('charItems main row', () => {
   test('labels, order and pressed', () => {
     const { items, sub } = charItems(state({ bold: true }), catalog([]), 'main');
-    expect(items.map((i) => i.label)).toEqual(['굵게', '기울임', '밑줄', '작게', '12pt', '크게', '색']);
-    expect(items.map((i) => i.id)).toEqual(['bold', 'italic', 'underline', 'smaller', 'size', 'larger', 'color']);
+    expect(items.map((i) => i.label)).toEqual(['굵게', '기울임', '밑줄', '작게', '12pt', '크게', '색', '글꼴']);
+    expect(items.map((i) => i.id)).toEqual(['bold', 'italic', 'underline', 'smaller', 'size', 'larger', 'color', 'font']);
     expect(items[0]).toMatchObject({ pressed: true });
     expect(items[0].mixed).toBeFalsy();
     expect(items[1]).toMatchObject({ pressed: false });

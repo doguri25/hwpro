@@ -1,6 +1,7 @@
 // 문서 글꼴: 쪽 SVG 글자가 쓰는 글꼴 목록에 실은 글꼴(Pretendard·Batang·Gulim·GulimChe·Dotum)이 있고,
 // 그 가운데 하나가 loaded 상태가 되며, 글꼴 요청은 화면과 같은 origin으로만 나간다.
-import { expect, foreignRequests, openDocs, screenState, test } from './fixtures';
+import type { Page } from '@playwright/test';
+import { clickGlyph, editBox, expect, foreignRequests, notice, openDocs, openForEdit, savedFormat, screenState, test, workCopy } from './fixtures';
 import { WEB_URL } from './env';
 
 const SHIPPED = ['Pretendard', 'Batang', 'Gulim', 'GulimChe', 'Dotum'];
@@ -70,4 +71,37 @@ test('page text uses a shipped font that loads from the same origin', async ({ p
   expect(fontUrls.some((u) => /docfonts|Pretendard/.test(u)), `실은 문서 글꼴 파일 요청이 없다: ${fontUrls.join(' ')}`).toBe(true);
   for (const u of fontUrls) expect(u.startsWith(WEB_URL + '/'), `글꼴 요청이 다른 origin으로: ${u}`).toBe(true);
   expect(foreignRequests(guard.requests())).toEqual([]);
+});
+
+const bar = (page: Page) => page.locator('input[aria-label="입력 막대"]');
+const rows = (page: Page) => page.getByTestId('command-list').getByRole('option');
+
+test('글꼴 목록은 이름마다 제 글꼴로 보이고, 고르면 종이의 글이 그 글꼴로 바뀐다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'format.hwp', `fonts-pick-${theme}`);
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '첫', { side: 'before' });
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await expect(page.locator('.overlay .sel').first()).toBeAttached();
+  // 글을 고르면 뜨는 글자 도구의 '글꼴'이 목록을 부른다.
+  await page.getByRole('toolbar', { name: '글자 도구' }).locator('[data-id="font"]').click();
+  await expect(bar(page)).toHaveValue('/글꼴 ');
+  const row = (name: string) => rows(page).filter({ has: page.getByText(name, { exact: true }) });
+  for (const name of ['궁서', '나눔고딕', '나눔명조', '고운바탕', '고운돋움']) {
+    await expect(row(name)).toHaveCount(1);
+    await expect(row(name)).not.toContainText('이 컴퓨터에 없어');
+    expect(await row(name).getByText(name, { exact: true }).evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(new RegExp(`^["']?${name}`));
+  }
+  if (process.env.BITGEUL_SHOT_DIR) await page.screenshot({ path: `${process.env.BITGEUL_SHOT_DIR}/fonts-list-${theme}.png` });
+  await row('나눔명조').click();
+  await expect(notice(page)).toHaveText('글꼴 나눔명조');
+  const P0 = { start: { para: 0, offset: 0 }, end: { para: 0, offset: 6 } };
+  await expect.poll(async () => (await savedFormat(request, path, P0.start, P0.end)).chars?.font).toBe('나눔명조');
+  await expect
+    .poll(() => page.evaluate(() => [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/^["']|["']$/g, ''))))
+    .toContain('나눔명조');
+  const drawn = await page.evaluate(() => [...document.querySelectorAll('.scroller .slot[data-page="0"] svg text')].map((t) => getComputedStyle(t).fontFamily));
+  expect(drawn.some((f) => /^["']?나눔명조/.test(f)), drawn.slice(0, 3).join(' | ')).toBe(true);
+  if (process.env.BITGEUL_SHOT_DIR) await page.screenshot({ path: `${process.env.BITGEUL_SHOT_DIR}/fonts-paper-${theme}.png` });
 });

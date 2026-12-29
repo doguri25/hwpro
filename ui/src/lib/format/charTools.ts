@@ -15,6 +15,7 @@ export const CHAR_TOOL_TEXT = {
   smaller: '작게',
   larger: '크게',
   color: '색',
+  font: '글꼴',
   back: '돌아가기',
   mixed: '여러 값',
 } as const;
@@ -107,6 +108,7 @@ export function charItems(
     { id: 'size', label: size === null ? CHAR_TOOL_TEXT.mixed : sizeText(size), disabled: true, readout: true },
     { id: 'larger', label: CHAR_TOOL_TEXT.larger },
     { id: 'color', label: CHAR_TOOL_TEXT.color, pressed: open === 'color' },
+    { id: 'font', label: CHAR_TOOL_TEXT.font },
   ];
   if (open !== 'color') return { items, sub: [] };
 
@@ -127,11 +129,11 @@ export function charItems(
 }
 
 /**
- * 항목을 눌렀을 때 할 일. 글자 모양이면 그 `CharProps`, 색 줄을 여닫는 일이면 문자열.
+ * 항목을 눌렀을 때 할 일. 글자 모양이면 그 `CharProps`, 색 줄을 여닫거나 글꼴 목록을 여는 일이면 문자열.
  * 켜고 끄기는 범위 전체가 켜져 있을 때만 끄고(`true`), 아니면(꺼짐·섞임) 켠다.
  * 크기는 첫 글자 값에서 1pt 옮기고 끝값에서 멈춘다.
  */
-export function pickTool(id: string, state: FormatState): CharProps | 'openColor' | 'closeColor' {
+export function pickTool(id: string, state: FormatState): CharProps | 'openColor' | 'closeColor' | 'openFont' {
   switch (id) {
     case 'bold':
     case 'italic':
@@ -146,6 +148,8 @@ export function pickTool(id: string, state: FormatState): CharProps | 'openColor
       return 'openColor';
     case 'back':
       return 'closeColor';
+    case 'font':
+      return 'openFont';
   }
   if (id.startsWith(SWATCH_PREFIX)) {
     const hex = id.slice(SWATCH_PREFIX.length);
