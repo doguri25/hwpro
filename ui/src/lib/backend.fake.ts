@@ -4658,12 +4658,13 @@ export class FakeBackend implements AppBackend {
   /** `ai_suggest`가 보낸 글(시험이 화면에 보인 것과 견준다). */
   aiSent: AiReady[] = [];
 
-  async aiPrepare(docId: DocId, prompt: string, { from, to, cells, bare, typing }: AiAt): Promise<AiPrepared> {
+  async aiPrepare(docId: DocId, prompt: string, { from, to, cells, bare, typing, purpose }: AiAt): Promise<AiPrepared> {
     // 요청 말은 기록하지 않는다(문서 글·요청 말을 남기지 않는 규칙과 같게).
-    const at = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(cells ? { cells } : {}), ...(bare ? { bare } : {}), ...(typing ? { typing } : {}) };
+    const at = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(cells ? { cells } : {}), ...(bare ? { bare } : {}), ...(typing ? { typing } : {}), ...(purpose ? { purpose } : {}) };
     return this.request('ai_prepare', { docId, ...at }, docId, (_e, m) => {
       if (m.viewOnly) throw fail('NOT_EDITABLE');
-      if (prompt.trim() === '') throw fail('BAD_ARGS');
+      if (prompt.trim() === '' && purpose !== 'review') throw fail('BAD_ARGS');
+      if (purpose === 'review' && (bare || typing)) throw fail('BAD_ARGS');
       this.refuseOff(docId);
       const reject = this.prepareRejects.shift();
       if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
@@ -4672,6 +4673,7 @@ export class FakeBackend implements AppBackend {
       for (const p of [from, to]) if (p) this.checkPos(p, paras);
       const mask = (t: string) => t.replace(/01[016-9]-\d{3,4}-\d{4}/g, '〔전화1〕');
       const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
+      if (purpose === 'review') prompt = ['맞춤법, 띄어쓰기, 어색한 문장을 찾아 고쳐 주세요.', prompt.trim()].filter(Boolean).join(' ');
       const made = (kind: AiReady['kind'], list: { para: number; role: AiPart['role']; cell?: CellStep[]; text?: string }[], targets: { at: TextPos; find: string }[], selection = '') => {
         const parts = list.map(({ para, role, cell = [], text = paras[para] }) => ({ at: { section: 0, para, cell }, role, chars: cpLen(text), labels: [], faint: false, text: mask(text) }));
         const prepId = `prep-${++this.aiSeq}`;
@@ -4684,6 +4686,22 @@ export class FakeBackend implements AppBackend {
         this.ready.set(prepId, ready);
         return ready;
       };
+      if (purpose === 'review' && !cells) {
+        // 고른 글이 있으면 그 글, 없으면 글이 있는 문단 모두(`from`만 있으면 그 문단부터). 한 번에 `reviewMost`문단까지.
+        const [a, b] = from && to ? (from.para <= to.para ? [from, to] : [to, from]) : [from ?? pos(0, 0), null];
+        const all = paras.flatMap((text, para) => {
+          if (!/\p{L}/u.test(text) || para < a.para || (b && para > b.para)) return [];
+          const ch = cp(text);
+          const [start, end] = b ? [para === a.para ? a.offset : 0, para === b.para ? b.offset : ch.length] : [0, ch.length];
+          return end > start ? [{ at: pos(para, start), find: ch.slice(start, end).join('') }] : [];
+        });
+        if (all.length === 0) return this.onPrepared({ state: 'miss', why: 'blank' });
+        const now = b ? all : all.slice(0, this.reviewMost);
+        const ready = made('review', now.map(({ at }) => ({ para: at.para, role: 'target' })), now, b ? now.map((x) => x.find).join('\n') : '');
+        if (now.length < all.length) ready.rest = { count: all.length - now.length, at: pos(all[now.length].at.para, 0) };
+        this.reviews.add(ready.prepId);
+        return this.onPrepared(ready);
+      }
       if (cells) {
         const { t } = this.tableAt(m.tables, cells.table);
         this.inTable(t, cells.range);
@@ -4721,6 +4739,9 @@ export class FakeBackend implements AppBackend {
     });
   }
 
+  /** 검토로 짠 번호들과, 한 번에 싣는 문단 수. */
+  private reviews = new Set<string>();
+  reviewMost = 400;
   /** 짜 둔 것이 화면에 준 글. */
   private ready = new Map<string, AiReady>();
 
@@ -4733,6 +4754,18 @@ export class FakeBackend implements AppBackend {
       const reject = this.aiRejects.shift();
       if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
       this.aiSent.push(this.ready.get(prepId)!);
+      if (this.reviews.has(prepId)) {
+        // 핵심부 가짜 제공자와 같이 흔한 잘못만 찾는다.
+        const wrong = [['몇일', '며칠', "맞춤법: '며칠'이 맞습니다."], ['되요', '돼요', "맞춤법: '되어요'가 줄어 '돼요'입니다."], ['바램니다', '바랍니다', "맞춤법: '바라다'에서 온 말입니다."]];
+        const found = prep.targets.flatMap(({ at, find }) => wrong.flatMap(([from, to, reason]) => {
+          const k = find.indexOf(from);
+          if (k < 0) return [];
+          const start = { ...at, offset: at.offset + cpLen(find.slice(0, k)) };
+          const end = { ...start, offset: start.offset + cpLen(from) };
+          return [{ start, end, find: from, replace: to, reason, edits: [{ start, end, text: to, expect: from }] }];
+        }));
+        return { id: `ai-${++this.aiSeq}`, changes: found, note: '', dropped: 0, more: 0 };
+      }
       // 핵심부는 바뀐 글자만 넣는다: 뒤에 붙이기는 끝 글자를 닻으로.
       const changes = prep.targets.map(({ at, find }) => {
         const ch = cp(find);

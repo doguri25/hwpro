@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::context::{self, Context};
 use super::mask::{self, Mapping};
 use super::{ParaRef, ParaText, Prompt, SuggestReq};
-use crate::protocol::ErrorCode;
+use crate::protocol::{ErrorCode, TextPos};
 
 /// 보내는 문단의 몫.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +60,20 @@ pub enum AskKind {
     Word,
     /// 커서가 있는 문단.
     Caret,
+    /// 맞춤법과 문장 검토: 고른 글(없으면 문서 전체)에서 틀린 곳을 찾는다.
+    Review,
     /// 받은 공문 정리: 고치지 않고 읽기만 할 문서 글 전체(`crate::ai::digest`).
     Brief,
+}
+
+/// 한 번에 다 보내지 못한 검토의 나머지.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRest {
+    /// 남은 문단의 수(글자가 있는 것만).
+    pub count: u32,
+    /// 이어서 볼 첫 문단. `ai_prepare`의 `from`으로 준다.
+    pub at: TextPos,
 }
 
 /// 추리지 못한 까닭. 아무것도 보내지 않는다.
@@ -111,6 +123,9 @@ pub enum AiPrepared {
         confirm: bool,
         /// 문서 전체를 보내지만 살피지 않은 글(글상자, 머리말, 각주 따위)의 문단 수. `brief`가 아니면 0.
         outside: u32,
+        /// 문서가 길어 이번에 싣지 않은 뒤쪽(검토만).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest: Option<AiRest>,
     },
     Miss {
         why: MissWhy,
@@ -134,9 +149,29 @@ impl std::fmt::Debug for AiPrepared {
     }
 }
 
+/// 무엇을 부탁하는가. 고정 지시문과 생각의 깊이가 다르다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aim {
+    /// 사용자가 적은 대로 고친다.
+    Edit,
+    /// 맞춤법과 문장을 검토한다.
+    Review,
+}
+
+impl Aim {
+    /// 고른 글을 보낼 때의 지시문.
+    fn chosen(self) -> &'static str {
+        match self {
+            Aim::Edit => context::SYSTEM,
+            Aim::Review => context::SYSTEM_REVIEW,
+        }
+    }
+}
+
 /// 보낼 것 한 벌.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Ready {
+    aim: Aim,
     ctx: Context,
     mapping: Mapping,
     /// 가린 문단 글(`ctx.sent`와 같은 차례), 고른 글, 요청 말.
@@ -157,22 +192,27 @@ impl std::fmt::Debug for Ready {
 
 impl Ready {
     /// 고른 글과 앞뒤 한 문단. `bare`면 앞뒤 문단을 뺀다.
-    pub fn selected(req: &SuggestReq, bare: bool) -> Result<Ready, ErrorCode> {
-        Ok(Ready::seal(context::build(&req.paras, &req.from, &req.to, bare)?, context::SYSTEM, &req.prompt))
+    pub fn selected(req: &SuggestReq, bare: bool, aim: Aim) -> Result<Ready, ErrorCode> {
+        Ok(Ready::seal(context::build(&req.paras, &req.from, &req.to, bare)?, aim, aim.chosen(), &req.prompt))
     }
 
     /// 고른 칸들의 문단. 고른 글과 같되 앞뒤 문단이 없다.
-    pub fn cells(paras: Vec<ParaText>, request: &str) -> Result<Ready, ErrorCode> {
-        Ok(Ready::seal(context::build_cells(paras)?, context::SYSTEM, request))
+    pub fn cells(paras: Vec<ParaText>, request: &str, aim: Aim) -> Result<Ready, ErrorCode> {
+        Ok(Ready::seal(context::build_cells(paras)?, aim, aim.chosen(), request))
+    }
+
+    /// 검토할 문서의 문단들. `locked`는 잠겨서 뺀 문단의 수다.
+    pub fn review(paras: Vec<ParaText>, locked: u32, request: &str) -> Result<Ready, ErrorCode> {
+        Ok(Ready::seal(context::build_review(paras, locked)?, Aim::Review, context::SYSTEM_REVIEW, request))
     }
 
     /// 요청 말로 추린 문단들. `paras`는 문서 차례이고 거짓은 이름표 칸이다. `caret`: 가리키는 말이 없어 커서가 있는 문단을 쓴다.
     pub fn picked(paras: Vec<(ParaText, bool)>, caret: bool, request: &str) -> Result<Ready, ErrorCode> {
         let system = if caret { context::SYSTEM_CARET } else { context::SYSTEM_PICKED };
-        Ok(Ready::seal(context::build_picked(paras)?, system, request))
+        Ok(Ready::seal(context::build_picked(paras)?, Aim::Edit, system, request))
     }
 
-    fn seal(ctx: Context, system: &'static str, request: &str) -> Ready {
+    fn seal(ctx: Context, aim: Aim, system: &'static str, request: &str) -> Ready {
         // 문단 글과 사용자의 말을 한 대응표로 가린다(같은 값은 같은 자리표). 고른 글은 따로 가리지 않고 가린 문단에서 오려 낸다: 따로 가리면
         // 가린 값의 일부만 골랐을 때 그 글자가 드러난다.
         let mut sources: Vec<&str> = ctx.sent.iter().map(|s| s.text.as_str()).collect();
@@ -187,7 +227,11 @@ impl Ready {
             filled.peek().is_some() && filled.all(|(c, a, b)| c.only_part(a, b))
         };
         let prompt = Prompt { system, user: context::render(&ctx, &masked, &selection, &request) };
-        Ready { ctx, mapping, masked, selection, only_part, request, prompt }
+        Ready { aim, ctx, mapping, masked, selection, only_part, request, prompt }
+    }
+
+    pub fn aim(&self) -> Aim {
+        self.aim
     }
 
     pub fn context(&self) -> &Context {

@@ -119,6 +119,8 @@ export interface FeatureCtx {
   summary?: SummaryControl;
   /** 표기 검사 세션(K1). 없으면 `/검사`는 마치지 못한다. */
   check?: CheckControl;
+  /** 맞춤법과 문장 검토(`/맞춤법`)를 시작한다. 시작했으면 true이고, 보낼 글은 막대가 빈 뒤에 카드로 뜬다. */
+  review?: (arg: string) => boolean;
   /** `/ai 끄기`가 쓰는 말로 고치기 세션의 몫(`AiSession`): 그 문서가 기다리는 부탁을 그만둔다. */
   ai?: { cancel(docId: DocId): boolean };
   /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
@@ -360,6 +362,18 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       if (done && ctx.check.shown) ctx.layer?.makeRoom('check');
       else if (done) ctx.focusDoc();
       return done;
+    }
+    case 'review': {
+      if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+        ctx.say(AI_TEXT.reviewNoDoc);
+        return false;
+      }
+      const { editable = false, reason = null } = ctx.tab.status.editable ?? {};
+      if (!editable) {
+        ctx.say(reason ? NOT_EDITABLE_TEXT[reason] : SLOT_TEXT.viewOnly, 5000);
+        return false;
+      }
+      return ctx.review?.(cmd.arg) ?? false;
     }
     case 'memo': {
       if (!ctx.memo) return false;

@@ -41,7 +41,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent' | 'ai';
+export type FeatureKind = 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent' | 'ai';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -73,6 +73,8 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   미주: 'endnote',
   미주지우기: 'dropEndnote',
   검사: 'check',
+  맞춤법: 'review',
+  문장검토: 'review',
   메모: 'memo',
   공문: 'brief',
   채울곳: 'slot',
@@ -247,6 +249,15 @@ export function changesCommandItem(): CommandItem {
 /** 기한 줄(`/공문`). 읽기만 하므로 열린 문서면 늘 켜져 있다. */
 export function briefItem(): CommandItem {
   return { id: 'brief', name: BRIEF_TEXT.commandName, hint: BRIEF_TEXT.commandHint };
+}
+
+/** 맞춤법과 문장 검토 줄(`/맞춤법`). 나눠 보다 남은 곳이 있으면(`rest`문단) 이어 보는 줄이 먼저다. 고칠 수 없는 문서면 꺼진다. */
+export function reviewItems(opts: { rest?: number; disabled?: boolean } = {}): CommandItem[] {
+  const off = opts.disabled ? { disabled: true } : {};
+  return [
+    ...(opts.rest ? [{ id: 'reviewOn', name: '맞춤법 이어서', hint: AI_TEXT.reviewOnHint(opts.rest), ...off }] : []),
+    { id: 'review', name: '맞춤법', alias: '문장검토', hint: AI_TEXT.reviewHint, ...off },
+  ];
 }
 
 /** 메모 줄(`/메모`). 메모를 달 수 있거나(`add`) 메모가 있는 문서에서 부르는 쪽이 넣는다. 보기는 보기만 되는 문서에서도 되므로 켜져 있다. */

@@ -605,3 +605,101 @@ fn the_fake_has_a_key() {
     let ai: Arc<dyn AiProvider> = Arc::new(FakeProvider::append_to_selection(""));
     assert_eq!(ai.has_key(), Some(true));
 }
+
+const ROUGH: &str = "안내문\n\n몇일 뒤에 다시 오면 되요.\n\n2026. 12. 1.\n\n문의는 010-1234-5678로 해 주시기 바램니다.\n\n감사합니다.\n";
+
+/// 검토는 고르지 않으면 글자가 있는 문단을 모두 싣고(가린 뒤), 화면에 보인 그대로 보낸다. 제안은 하나씩 넣을 수 있는 작은 고침이다.
+#[test]
+fn a_review_reads_the_whole_document_once() {
+    let e = env();
+    let id = e.md(ROUGH);
+    let prep = e.call("ai_prepare", json!({ "docId": id, "purpose": "review" })).unwrap();
+    assert_eq!((prep["state"].as_str(), prep["kind"].as_str()), (Some("ready"), Some("review")));
+    let said: Vec<_> = texts(&prep).into_iter().map(|(role, t)| format!("{role} {t}")).collect();
+    assert_eq!(
+        said,
+        ["target 안내문", "target 몇일 뒤에 다시 오면 되요.", "target 문의는 〔전화1〕로 해 주시기 바램니다.", "target 감사합니다."],
+        "글자가 없는 문단은 싣지 않는다"
+    );
+    assert_eq!(prep["selection"], "");
+    assert_eq!(prep["request"], "맞춤법, 띄어쓰기, 어색한 문장을 찾아 고쳐 주세요.");
+    assert_eq!(prep.get("rest"), None);
+    let got = e.send(&id, &prep).unwrap();
+    assert_eq!(e.ai.last_user().unwrap(), shown(&prep));
+    assert!(e.ai.last_system().contains("맞춤법 검토자"));
+    let pairs: Vec<_> = got["changes"].as_array().unwrap().iter().map(|c| (c["find"].as_str().unwrap(), c["replace"].as_str().unwrap())).collect();
+    assert_eq!(pairs, [("몇일", "며칠"), ("되요", "돼요"), ("바램니다", "바랍니다")]);
+    assert!(got["changes"][0]["reason"].as_str().unwrap().starts_with("맞춤법:"));
+
+    // 덧붙인 말은 부탁 뒤에 이어 보이고 이어 나간다. 고칠 곳이 없으면 제안이 없다.
+    let clean = e.md("안내문\n\n감사합니다.\n");
+    let prep = e.call("ai_prepare", json!({ "docId": clean, "purpose": "review", "prompt": " 존댓말은 두세요. " })).unwrap();
+    assert_eq!(prep["request"], "맞춤법, 띄어쓰기, 어색한 문장을 찾아 고쳐 주세요. 존댓말은 두세요.");
+    assert_eq!(e.send(&clean, &prep).unwrap()["changes"], json!([]));
+}
+
+/// 고른 글과 고른 칸이 있으면 그것만 본다. 앞뒤 문단은 붙이지 않는다.
+#[test]
+fn a_review_of_a_selection_takes_only_the_selection() {
+    let e = env();
+    let id = e.md(ROUGH);
+    let ask = json!({ "docId": id, "purpose": "review", "from": body(1, 0), "to": body(1, 5) });
+    let prep = e.call("ai_prepare", ask).unwrap();
+    assert_eq!(prep["kind"], "review");
+    assert_eq!(texts(&prep), [("target".into(), "몇일 뒤에 다시 오면 되요.".into())]);
+    assert_eq!(prep["selection"], "몇일 뒤에");
+    let got = e.send(&id, &prep).unwrap();
+    assert_eq!(got["changes"].as_array().unwrap().len(), 1, "고른 글 밖의 '되요'는 고치지 않는다");
+    assert_eq!(e.ai.last_user().unwrap(), shown(&prep));
+
+    let table = e.open("표.hwpx", &many_fixture(true));
+    let cells = json!({ "table": { "section": 0, "para": 21, "cell": [], "control": 0 }, "range": { "top": 1, "left": 1, "bottom": 1, "right": 2 } });
+    let prep = e.call("ai_prepare", json!({ "docId": table, "purpose": "review", "cells": cells })).unwrap();
+    assert_eq!((prep["kind"].as_str(), prep["parts"].as_array().unwrap().len()), (Some("review"), 2));
+}
+
+/// 긴 문서는 말없이 자르지 않는다: 남은 문단의 수와 이어서 볼 자리를 주고, 거기서부터 보면 빠지거나 겹치는 문단이 없다.
+#[test]
+fn a_long_review_goes_on_from_where_it_stopped() {
+    let e = env();
+    let line = "가".repeat(90);
+    let id = e.md(&(0..500).map(|k| format!("{k}째 {line}\n\n")).collect::<String>());
+    let (mut from, mut seen, mut turns) = (None, Vec::new(), 0);
+    loop {
+        let mut ask = json!({ "docId": id, "purpose": "review" });
+        if let Some(at) = from.take() {
+            ask["from"] = at;
+        }
+        let prep = e.call("ai_prepare", ask).unwrap();
+        assert!(prep["chars"].as_u64().unwrap() <= 20_000);
+        seen.extend(texts(&prep).into_iter().map(|(_, t)| t.split('째').next().unwrap().parse::<u32>().unwrap()));
+        turns += 1;
+        let Some(rest) = prep.get("rest") else { break };
+        assert_eq!(rest["count"].as_u64().unwrap() as usize, 500 - seen.len());
+        from = Some(rest["at"].clone());
+    }
+    assert_eq!(seen, (0..500).collect::<Vec<_>>());
+    assert!(turns > 1, "{turns}");
+}
+
+/// 잠긴 문단은 싣지 않고 센다. 볼 글이 없으면 까닭을 말하고, 치는 동안에는 저절로 묻지 않는다.
+#[test]
+fn a_review_skips_locked_paragraphs_and_says_why_there_is_nothing() {
+    for (name, bytes) in [("글.hwp", locked_hwp_fixture()), ("글.hwpx", locked_hwpx_fixture())] {
+        let e = env();
+        let id = e.open(name, &bytes);
+        let prep = e.call("ai_prepare", json!({ "docId": id, "purpose": "review" })).unwrap();
+        assert!(prep["locked"].as_u64().unwrap() >= 1, "{name}");
+        assert!(!shown(&prep).contains("빛글 시험 1-2"), "{name}");
+    }
+    let e = env();
+    let id = e.md("2026. 12. 1.\n");
+    assert_eq!(e.call("ai_prepare", json!({ "docId": id, "purpose": "review" })).unwrap(), json!({ "state": "miss", "why": "blank" }));
+    for bad in [json!({ "typing": true }), json!({ "bare": true })] {
+        let mut ask = bad;
+        ask["docId"] = json!(id);
+        ask["purpose"] = json!("review");
+        assert_eq!(e.call("ai_prepare", ask), Err(ErrorCode::BadArgs));
+    }
+    assert_eq!(e.ai.calls(), 0);
+}

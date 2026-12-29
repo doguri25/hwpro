@@ -14,7 +14,7 @@
   import { COPY_TEXT } from './lib/chrome/copyText';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
-  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, briefItem, memoItem, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
+  import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, recentItem, painterItems, briefItem, memoItem, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
   import FeatureLayer from './lib/features/FeatureLayer.svelte';
   import { AiPreview, type PreviewAsk } from './lib/ai/aiPreview.svelte';
@@ -306,7 +306,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), briefItem(), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: editable ? undefined : true }, ...(docCaps(t.format).format ? [pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...(docCaps(t.format).history ? historyCommandItems() : []), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), briefItem(), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -1167,6 +1167,52 @@
     if (o === 'pending') featureLayer?.callAi();
   }
 
+  /** 보내는 내용 카드가 뜬 검토. 카드의 Enter가 같은 것을 다시 짤 때 쓴다. */
+  let reviewing: { docId: string; more: string; range: () => Omit<AiAt, 'typing' | 'bare'> } | null = null;
+
+  /** `/맞춤법`. 고른 글이나 칸이 있으면 그것만, 없으면 문서 전체를 본다. `이어서`는 나눠 보던 문서의 남은 곳이다. */
+  function startReview(arg: string): boolean {
+    const t = tab;
+    const ed = docView?.editSession() ?? null;
+    if (!t || !ed) return false;
+    if (ed.zoneKind) {
+      say(refusedIn(ed.zoneKind, 'ai'), 5000);
+      return false;
+    }
+    const goOn = arg.trim() === '이어서';
+    const rest = ai.reviewRest[t.docId];
+    if (goOn && !rest) {
+      say(AI_TEXT.reviewNoRest, 5000);
+      return false;
+    }
+    if (toAiCard()) return true;
+    const range = (): Omit<AiAt, 'typing' | 'bare'> => {
+      if (goOn) return { purpose: 'review', from: rest.at };
+      const at = aiRange(t.docId, ed);
+      return { purpose: 'review', ...(at.cells || at.to ? at : {}) };
+    };
+    reviewing = { docId: t.docId, more: goOn ? rest.more : arg.trim(), range };
+    // 명령을 낸 막대가 빈 뒤에 카드를 띄운다: 카드는 막대의 글이 바뀌면 닫힌다.
+    void tick().then(() => askReview(t, ed));
+    return true;
+  }
+
+  async function askReview(t: NonNullable<typeof tab>, ed: EditorSession) {
+    const r = reviewing;
+    if (!r || r.docId !== t.docId) return;
+    await ai.send(r.more, {
+      ...aiTarget(t, ed),
+      review: true,
+      range: r.range,
+      may: () => 'hold',
+      hold: (ready) => {
+        if (store.activeId !== t.docId || t.view.bar !== '' || reviewing !== r) return;
+        aiPreview.open(t.docId, '', ready);
+        if (!bar?.hasFocus()) bar?.focus();
+      },
+    });
+  }
+
   function aiTarget(t: NonNullable<typeof tab>, ed: EditorSession) {
     const sent = t.view.bar;
     const arrived = () => {
@@ -1186,8 +1232,10 @@
     }
     const ed = docView?.editSession() ?? null;
     if (!t || !card || !ed) return;
-    const o = await ai.send(stripPrefix(card.prompt, 'edit'), {
+    const review = card.ready.kind === 'review' && reviewing?.docId === t.docId ? reviewing : null;
+    const o = await ai.send(review ? review.more : stripPrefix(card.prompt, 'edit'), {
       ...aiTarget(t, ed),
+      ...(review ? { review: true, range: review.range } : {}),
       made: card.ready,
       may: (ready) => (aiPreview.card === card && aiPreview.shows(ready) ? 'go' : 'hold'),
       hold: (ready) => {
@@ -1863,6 +1911,7 @@
       memo,
       brief,
       slot: toSlot,
+      review: startReview,
       ai,
       newReadyDoc,
       inApp: isTauri(),

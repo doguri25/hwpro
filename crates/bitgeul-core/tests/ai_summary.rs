@@ -793,6 +793,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
         locked: 0,
         confirm: false,
         outside: 0,
+        rest: None,
     };
     let fake = FakeProvider::new(FakeAnswer::Error(ErrorCode::AiOffline));
     fake.summarize(&SummaryReq { rec_id: "1-0".into(), lines: vec![line.clone()] }).unwrap();
@@ -811,7 +812,7 @@ fn debug_of_text_carrying_types_shows_no_content() {
         format!("{ready:?} {:?}", ready.parts()),
         format!("{prepared:?}"),
         format!("{:?}", AiPrepared::Miss { why: MissWhy::Many, word: Some(text()), count: Some(2) }),
-        format!("{:?}", AiAsk { request: text(), from: Some(pos.clone()), to: None, cells: None, bare: false, typing: true }),
+        format!("{:?}", AiAsk { request: text(), from: Some(pos.clone()), to: None, cells: None, bare: false, typing: true, review: false }),
         format!("{:?}", SuggestReq { paras: vec![para], from: pos.clone(), to: pos, prompt: text() }),
         format!("{edit:?}"),
         format!("{change:?}"),

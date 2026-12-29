@@ -54,6 +54,30 @@ export const AI_TEXT = {
   moreLeft: (n: number) => `아직 보지 않은 제안이 ${n}곳 있습니다. 남은 곳을 골라 다시 부탁해 주세요.`,
   /** 빈칸만 넣는 곳의 딱지. */
   space: '빈칸',
+  // ---- 맞춤법과 문장 검토 (`/맞춤법`) ----
+  reviewHint: 'AI로 맞춤법과 어색한 문장 찾기. 고른 글이 있으면 그 글만',
+  reviewOnHint: (n: number) => `앞서 보던 데서 이어 보기. ${count(n)}문단 남음`,
+  reviewNoDoc: '먼저 문서를 여세요.',
+  reviewNoRest: '이어서 볼 곳이 없습니다. 처음부터 보려면 /맞춤법',
+  reviewing: 'AI가 맞춤법과 문장을 살피고 있습니다…',
+  reviewNothing: 'AI가 고칠 곳을 찾지 못했습니다.',
+  /** 문서가 길어 나눠 본다. 보내는 내용 카드와, 카드를 다 본 뒤의 알림에 적는다. */
+  reviewPart: (n: number) => `문서가 길어 앞부분만 보냅니다. 남은 ${count(n)}문단은 이 검토를 마친 뒤 이어서 봅니다.`,
+  reviewLeft: (n: number) => `남은 ${count(n)}문단도 보려면 /맞춤법 이어서`,
+  /** 문서 전체를 볼 때 보지 않는 곳. */
+  reviewAside: '머리말, 각주, 글상자의 글과 숫자뿐인 칸은 보내지 않습니다.',
+  reviewLabel: (at: number, total: number) => (total === 1 ? '맞춤법·문장 검토' : `맞춤법·문장 검토 ${at + 1} / ${total}`),
+  reviewTake: '받아들이기',
+  /** 다 봤다: 받아들인 것을 넣는다. */
+  reviewDone: (n: number) => `${n}곳 반영`,
+  reviewSkip: '넘기기',
+  reviewBack: '다시 받기',
+  /** 아직 보지 않은 곳을 남기고 여태 받아들인 것만 넣는다. */
+  reviewHere: '여기까지 반영',
+  reviewSkipped: '이 곳은 넘겼습니다.',
+  reviewEmpty: '받아들인 곳이 없습니다. 닫으려면 Esc',
+  reviewKeys: '← → 다른 곳',
+  reviewed: (n: number, total: number) => `${total}곳 가운데 ${n}곳을 고쳤습니다. Ctrl+Z로 되돌릴 수 있습니다.`,
   // ---- 문서마다 AI 끄기 (`/ai 끄기`) ----
   lookHint: '이 문서에서 AI를 쓸 수 있는지 보기',
   offHint: '이 문서의 글과 녹음을 AI로 보내지 않기',
@@ -150,6 +174,18 @@ export function missText({ why, word, count: n = 0 }: AiMiss): string {
       return `${word === undefined ? '고른' : w} 칸이 비어 있습니다. 빈 칸에는 직접 적어 주세요.`;
     case 'noTarget':
       return `어디를 고칠지 알 수 없습니다. ${pick}`;
+  }
+}
+
+/** 검토할 글이 없다(아무것도 보내지 않았다). */
+export function reviewMissText({ why }: AiMiss): string {
+  switch (why) {
+    case 'locked':
+      return '원본 서식을 지키려고 잠긴 글뿐이라 고칠 수 있는 곳이 없습니다.';
+    case 'masked':
+      return '고른 글이 가린 개인정보의 일부뿐이라 볼 것이 없습니다.';
+    default:
+      return '맞춤법을 볼 글이 없습니다.';
   }
 }
 

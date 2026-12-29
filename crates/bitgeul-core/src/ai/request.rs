@@ -30,7 +30,7 @@ use anthropic::types::beta::messages::{
     BetaOutputConfig, BetaStopReason, BetaTextBlockParam, MessageCreateParams,
 };
 
-use super::{digest, pipeline, summary, validate, AiProvider, Digest, Digested, KeyCheck, Prompt, Ready, SuggestResp, SummaryReq, SummaryResp};
+use super::{digest, pipeline, summary, validate, Aim, AiProvider, Digest, Digested, KeyCheck, Prompt, Ready, SuggestResp, SummaryReq, SummaryResp};
 use crate::net::{self, Limits, NetError, NetPolicy};
 use crate::protocol::ErrorCode;
 use crate::secret::{KeyPresence, SecretKey, SecretStore};
@@ -216,8 +216,12 @@ impl AiProvider for ClaudeProvider {
 
     fn send(&self, ready: &Ready) -> Result<SuggestResp, ErrorCode> {
         pipeline(ready, |p, picked| {
-            let timeout = suggest_timeout(self.timeout, picked);
-            self.ask(p, Shape { schema: validate::schema(), effort: BetaEffortLevel::Low, timeout })
+            // 시킨 대로 고치는 것과 달리 검토는 틀린 곳을 스스로 찾아야 하므로 더 깊이 본다.
+            let (effort, timeout) = match ready.aim() {
+                Aim::Edit => (BetaEffortLevel::Low, suggest_timeout(self.timeout, picked)),
+                Aim::Review => (BetaEffortLevel::Medium, self.summary_timeout),
+            };
+            self.ask(p, Shape { schema: validate::schema(), effort, timeout })
         })
     }
 

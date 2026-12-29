@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::{digest, pipeline, summary, AiPart, AiProvider, Digest, Digested, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
+use super::{digest, pipeline, summary, Aim, AiPart, AiProvider, Digest, Digested, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
 use crate::protocol::ErrorCode;
 
 /// 가짜 제공자가 돌려줄 것.
@@ -127,6 +127,28 @@ impl FakeProvider {
     }
 }
 
+/// 검토의 답: 보낸 글에서 흔한 잘못 몇 가지만 찾는다. 없으면 고칠 곳이 없다고 답한다.
+fn sample_review(ready: &Ready) -> String {
+    const WRONG: [(&str, &str, &str); 5] = [
+        ("몇일", "며칠", "맞춤법: '며칠'이 맞습니다."),
+        ("되요", "돼요", "맞춤법: '되어요'가 줄어 '돼요'입니다."),
+        ("할수", "할 수", "띄어쓰기: '수'는 띄어 씁니다."),
+        ("않된다", "안 된다", "맞춤법: '안 된다'로 씁니다."),
+        ("바램니다", "바랍니다", "맞춤법: '바라다'에서 온 말입니다."),
+    ];
+    let mut changes = Vec::new();
+    for p in ready.context().sent.iter() {
+        let Some((a, b)) = p.sel else { continue };
+        let own: String = p.text.chars().skip(a as usize).take((b - a) as usize).collect();
+        for (find, replace, reason) in WRONG {
+            if own.contains(find) && p.text.matches(find).count() == 1 {
+                changes.push(serde_json::json!({ "paragraph": p.label, "find": find, "replace": replace, "reason": reason }));
+            }
+        }
+    }
+    serde_json::json!({ "changes": changes, "note": "" }).to_string()
+}
+
 /// 보낸 글에서 고른 답. 진짜 모델처럼 보낸 글만 보고 고르되, 문서에 없는 기한을 붙인 할 일 하나(`안내`)와 근거가 없는 할 일 하나를 섞는다:
 /// 검증이 그 둘을 걸러 내는 것을 화면 시험이 본다. 고를 것이 없으면 할 일도 없다.
 fn sample_digest(parts: &[AiPart]) -> String {
@@ -169,6 +191,7 @@ impl AiProvider for FakeProvider {
         let json = match answer {
             FakeAnswer::Json(s) => Ok(s),
             FakeAnswer::Error(code) => Err(code),
+            FakeAnswer::AppendToSelection(_) if ready.aim() == Aim::Review => Ok(sample_review(ready)),
             FakeAnswer::AppendToSelection(suffix) => {
                 let changes: Vec<_> = (ready.context().sent.iter())
                     .filter_map(|p| {

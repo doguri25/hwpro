@@ -34,7 +34,7 @@ use crate::protocol::{ErrorCode, TextPos};
 
 pub use context::ParaRef;
 pub use digest::{Digest, Digested, DocBrief};
-pub use ready::{AiPart, AiPrepared, PartRole, Ready};
+pub use ready::{Aim, AiPart, AiPrepared, AiRest, PartRole, Ready};
 pub use request::ClaudeProvider;
 pub use summary::{SummaryReq, SummaryResp};
 
@@ -166,7 +166,7 @@ pub trait AiProvider: Send + Sync {
 
     /// 고른 글로 한 벌을 짜서 보낸다.
     fn suggest(&self, req: &SuggestReq) -> Result<SuggestResp, ErrorCode> {
-        self.send(&Ready::selected(req, false)?)
+        self.send(&Ready::selected(req, false, Aim::Edit)?)
     }
 
     /// 보낼 키가 있는가. 운영체제가 사람에게 물어야만 알 수 있으면 `None`(묻지 않는다).

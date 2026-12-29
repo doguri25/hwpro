@@ -43,16 +43,25 @@
     };
     return [row(AI_TEXT.before, before), { ...row(AI_TEXT.after, after), after: true }];
   });
+  /** 맞춤법과 문장 검토: 하나씩 받아들이거나 넘긴다. 같은 카드이고 말과 Delete가 하는 일만 다르다. */
+  const review = $derived(session.shown?.review ?? false);
   const note = $derived(
     [
-      skipped ? AI_TEXT.skipped : change?.reason,
+      skipped ? (review ? AI_TEXT.reviewSkipped : AI_TEXT.skipped) : change?.reason,
       resp?.note,
       resp?.dropped ? AI_TEXT.dropped(resp.dropped) : '',
       resp?.more ? AI_TEXT.more(resp.more) : '',
     ].filter(Boolean).join(' '),
   );
-  const label = $derived(AI_TEXT.cardLabel(session.at, session.total));
-  const title = $derived(AI_TEXT.cardTitle(session.left, session.total));
+  const label = $derived((review ? AI_TEXT.reviewLabel : AI_TEXT.cardLabel)(session.at, session.total));
+  const title = $derived(review && session.left > 0 ? AI_TEXT.cardTitle(1, 1) : AI_TEXT.cardTitle(session.left, session.total));
+  const okText = $derived(review ? (more ? AI_TEXT.reviewTake : AI_TEXT.reviewDone(session.left)) : more ? AI_TEXT.next : AI_TEXT.accept);
+  const extra = $derived(
+    !review ? [] : [
+      { text: skipped ? AI_TEXT.reviewBack : AI_TEXT.reviewSkip, key: 'Del', onclick: () => session.skip() },
+      ...(more ? [{ text: AI_TEXT.reviewHere, onclick: () => void session.accept(true, true) }] : []),
+    ],
+  );
 
   /** 듣기 시작한다. 실제 초점은 글을 치는 칸에 둔다: 이어 친 글이 거기로 들어가야 한다. */
   function listen(): void {
@@ -87,7 +96,7 @@
     if (session.applying) return (on &&= callsCard(e));
     if (k === 'accept') onaccept();
     else if (k === 'close') session.dismiss();
-    else if (k === 'toggle') session.toggle();
+    else if (k === 'toggle') review ? session.skip() : session.toggle();
     else if (k !== 'drop' && many) session.next(k === 'next' ? 1 : -1);
     return true;
   }
@@ -163,10 +172,11 @@
     {title}
     {rows}
     {note}
-    hint={many ? AI_TEXT.keys(skipped) : undefined}
+    hint={!many ? undefined : review ? AI_TEXT.reviewKeys : AI_TEXT.keys(skipped)}
+    {extra}
     dim={skipped}
     keys={lit}
-    accept={more ? AI_TEXT.next : AI_TEXT.accept}
+    accept={okText}
     {onaccept}
     oncancel={() => session.dismiss()}
   />

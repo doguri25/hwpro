@@ -2417,7 +2417,8 @@ impl DocManager {
         let (revision, made) = self.call(id, None, |reply| Job::AiPrepare { ask, reply })?;
         Ok(match made {
             Err(ai_prep::NotFound { why, word, count }) => AiPrepared::Miss { why, word, count },
-            Ok(ai_prep::Prep { ready, kind, confirm, locked, parts }) => AiPrepared::Ready {
+            Ok(ai_prep::Prep { ready, kind, confirm, locked, parts, rest }) => AiPrepared::Ready {
+                rest,
                 locked,
                 revision,
                 kind,
@@ -2514,6 +2515,7 @@ impl DocManager {
                 masked: digest.masked() as u32,
                 locked: 0,
                 confirm: true,
+                rest: None,
                 outside,
                 prep_id: self.ai.keep(id, revision, Kept::Brief(digest, outside)),
             },

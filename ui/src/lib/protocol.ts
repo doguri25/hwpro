@@ -447,8 +447,8 @@ export interface AiPart { at: ParaRef;
   text: string }
 /** 짜 두고 아직 보내지 않은 것. `ai_suggest`(`brief`면 `ai_brief`)에 `prepId`를 주면 여기 적힌 글만 그대로 나간다. */
 export interface AiReady { state: 'ready'; prepId: string; revision: number;
-  /** 고른 글, 고른 칸들, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. `brief`는 고치지 않고 읽기만 할 문서 전체(받은 공문 정리). */
-  kind: 'selection' | 'cells' | 'whole' | 'sort' | 'word' | 'caret' | 'brief';
+  /** 고른 글, 고른 칸들, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. `review`는 맞춤법과 문장 검토, `brief`는 고치지 않고 읽기만 할 문서 전체(받은 공문 정리). */
+  kind: 'selection' | 'cells' | 'whole' | 'sort' | 'word' | 'caret' | 'review' | 'brief';
   parts: AiPart[];
   /** 고른 글(가린 뒤). `parts`에 든 글을 다시 적은 것이다. 고르지 않았으면 빈 글. */
   selection: string;
@@ -461,7 +461,10 @@ export interface AiReady { state: 'ready'; prepId: string; revision: number;
   /** 양이 많다: 내용을 보이고 다시 물은 뒤에만 보낸다. */
   confirm: boolean;
   /** 문서 전체를 보내지만 살피지 않은 글(글상자, 머리말, 각주 따위)의 문단 수. `brief`가 아니면 0. */
-  outside: number }
+  outside: number;
+  /** 문서가 길어 이번에 싣지 않은 뒤쪽: 남은 문단의 수와 이어서 볼 자리(검토만). */
+  rest?: AiRest }
+export interface AiRest { count: number; at: TextPos }
 /** 고칠 곳을 추리지 못했다. `word`는 부탁하는 글에서 읽은 찾을 말. */
 export interface AiMiss { state: 'miss'; why: 'none' | 'zoneOnly' | 'many' | 'tooMany' | 'noTarget' | 'locked' | 'masked' | 'blank'; word?: string; count?: number }
 /** `ai_prepare`의 답. */
@@ -1579,10 +1582,11 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
   }
   return (
     v.state === 'ready' &&
-    hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'locked', 'confirm', 'outside']) &&
+    hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'locked', 'confirm', 'outside', ...given(v, ['rest'])]) &&
     isStr(v.prepId) &&
     isUint(v.revision) &&
-    ['selection', 'cells', 'whole', 'sort', 'word', 'caret', 'brief'].includes(v.kind as string) &&
+    ['selection', 'cells', 'whole', 'sort', 'word', 'caret', 'review', 'brief'].includes(v.kind as string) &&
+    (v.rest === undefined || (isRec(v.rest) && hasExactKeys(v.rest, ['count', 'at']) && isUint(v.rest.count) && isTextPos(v.rest.at))) &&
     Array.isArray(v.parts) &&
     v.parts.length > 0 &&
     v.parts.every((p, _, all) => isAiPart(p) && p.labels.every((k) => k < all.length)) &&

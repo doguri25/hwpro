@@ -25,6 +25,9 @@
 //!   `AI_NO_KEY`다.
 //!   거절: 키가 없으면 `AI_NO_KEY`, 고칠 수 없는 문서면 `NOT_EDITABLE`, 고른 글이 모두 잠겼으면 `PART_LOCKED`(섞였으면 잠긴 문단은
 //!   앞뒤 흐름으로만), 고른 양이 넘으면 `AI_TOO_LONG`, 머리말이나 각주를 골랐으면 `BAD_POSITION`.
+//!   `purpose: "review"`면 맞춤법과 문장 검토다. `prompt`는 덧붙일 말이고 없어도 된다. 고른 글이나 고른 칸이 있으면 그것만(앞뒤 문단 없이),
+//!   없으면 본문과 표 칸의 글자가 있는 문단을 처음부터(`from`만 주면 그 문단부터) 20,000자, 400문단까지 싣는다. `kind`는 `review`이고, 더
+//!   남았으면 `rest { count, at }`에 남은 문단의 수와 이어서 볼 자리가 있다. `bare`나 `typing`을 함께 주면 `BAD_ARGS`.
 //!   `purpose: "brief"`면 받은 공문 정리에 보낼 문서 글 전체다(아래). 없으면 고치기다.
 //! - `ai_suggest { docId, prepId }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped, more }`.
 //!   짜 둔 것을 그대로 보낸다. 한 번 보내면 버린다. 짠 뒤 문서가 바뀌었거나 없는 번호면 보내지 않고 `AI_STALE`(화면은 다시 짜서
@@ -237,6 +240,7 @@ fn ai_doc(core: &Core, args: Value) -> Result<Value, CmdError> {
 enum Purpose {
     #[default]
     Edit,
+    Review,
     Brief,
 }
 
@@ -276,13 +280,15 @@ fn provider(core: &Core) -> Arc<dyn AiProvider> {
 
 fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: PrepareArgs = super::parse(args)?;
-    let brief = a.purpose == Purpose::Brief;
+    let (brief, review) = (a.purpose == Purpose::Brief, a.purpose == Purpose::Review);
     let request = a.prompt.trim();
     match request.chars().count() {
         // 공문 정리의 부탁은 핵심부에 정해 둔 글이다. 적은 말이나 자리를 함께 주면 받지 않는다.
         0 if brief && a.from.is_none() && a.to.is_none() && a.cells.is_none() && !a.bare && !a.typing => {}
         _ if brief => return Err(CmdError::new(ErrorCode::BadArgs)),
-        0 => return Err(CmdError::new(ErrorCode::BadArgs)),
+        // 검토는 덧붙인 말이 없어도 된다. 치는 동안 저절로 묻지 않고, 앞뒤 문단은 늘 뺀다.
+        _ if review && (a.bare || a.typing) => return Err(CmdError::new(ErrorCode::BadArgs)),
+        0 if !review => return Err(CmdError::new(ErrorCode::BadArgs)),
         n if n > PROMPT_MAX_CHARS => return Err(CmdError::new(ErrorCode::AiTooLong)),
         _ => {}
     }
@@ -298,7 +304,7 @@ fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
     if brief {
         return super::json(&core.docs.ai_letter(&a.doc_id).map_err(CmdError::new)?);
     }
-    let ask = AiAsk { request: request.to_owned(), from: a.from, to: a.to, cells: a.cells, bare: a.bare, typing: a.typing };
+    let ask = AiAsk { request: request.to_owned(), from: a.from, to: a.to, cells: a.cells, bare: a.bare, typing: a.typing, review };
     super::json(&core.docs.ai_prepare(&a.doc_id, ask).map_err(CmdError::new)?)
 }
 

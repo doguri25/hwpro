@@ -55,6 +55,8 @@
     [
       card?.why === 'first' ? AI_TEXT.sendFirst : card?.why === 'many' ? AI_TEXT.sendMany : '',
       ready.locked ? AI_TEXT.sendLocked(ready.locked) : '',
+      ready.rest ? AI_TEXT.reviewPart(ready.rest.count) : '',
+      ready.kind === 'review' && !ready.selection ? AI_TEXT.reviewAside : '',
       ready.kind === 'brief' ? AI_TEXT.sendLetter(ready.outside, ready.parts.filter((p) => p.faint).length, veiled(ready.parts.map((p) => p.text).join('\n'))) : '',
     ].filter(Boolean).join(' '),
   );

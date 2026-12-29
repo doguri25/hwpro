@@ -86,6 +86,48 @@
     "outside": 2
   },
   {
+    "state": "ready",
+    "prepId": "prep-9",
+    "revision": 3,
+    "kind": "review",
+    "parts": [
+      {
+        "at": {
+          "section": 0,
+          "para": 1,
+          "cell": [
+            {
+              "control": 0,
+              "cell": 1,
+              "para": 0
+            }
+          ]
+        },
+        "role": "target",
+        "chars": 9,
+        "labels": [],
+        "faint": false,
+        "text": "몇일 뒤에 오면"
+      }
+    ],
+    "selection": "",
+    "request": "맞춤법, 띄어쓰기, 어색한 문장을 찾아 고쳐 주세요.",
+    "chars": 9,
+    "masked": 0,
+    "locked": 0,
+    "confirm": false,
+    "outside": 0,
+    "rest": {
+      "count": 12,
+      "at": {
+        "section": 0,
+        "para": 80,
+        "offset": 0,
+        "cell": []
+      }
+    }
+  },
+  {
     "state": "miss",
     "why": "many",
     "word": "기한",

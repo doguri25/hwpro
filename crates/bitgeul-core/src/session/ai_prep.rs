@@ -14,9 +14,9 @@ use rhwp::model::style::{BorderFill, FillType};
 
 use super::ai_look::faint;
 use super::source::{source_lock, SourceKind};
-use crate::ai::context::{ParaRef, MAX_PARAS};
+use crate::ai::context::{review_request, reviewable, ParaRef, MAX_PARAS};
 use crate::ai::pick::{self, CellAt, Kind, Miss, Spot};
-use crate::ai::ready::{AskKind, MissWhy, PartRole};
+use crate::ai::ready::{Aim, AiRest, AskKind, MissWhy, PartRole};
 use crate::ai::{AiPart, Digest, ParaText, Ready, SuggestReq};
 use crate::engine::{DocEngine, EngineError};
 use crate::preserve::Need;
@@ -36,12 +36,14 @@ pub struct AiAsk {
     pub bare: bool,
     /// 글을 치는 동안 화면이 저절로 묻는다. 문서도 운영체제도 건드리지 않는다.
     pub typing: bool,
+    /// 맞춤법과 문장 검토. 고른 것이 없으면 문서 전체를 보고, `from`만 있으면 그 문단부터 본다. `request`는 덧붙인 말이고 비어도 된다.
+    pub review: bool,
 }
 
 /// 요청 말은 `Debug`에 싣지 않는다.
 impl std::fmt::Debug for AiAsk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AiAsk").field("from", &self.from).field("to", &self.to).field("cells", &self.cells).field("bare", &self.bare).field("typing", &self.typing).finish()
+        f.debug_struct("AiAsk").field("from", &self.from).field("to", &self.to).field("cells", &self.cells).field("bare", &self.bare).field("typing", &self.typing).field("review", &self.review).finish()
     }
 }
 
@@ -55,6 +57,8 @@ pub(crate) struct Prep {
     pub locked: u32,
     /// 화면에 보일 문단들.
     pub parts: Vec<AiPart>,
+    /// 문서가 길어 싣지 않은 뒤쪽(검토만).
+    pub rest: Option<AiRest>,
 }
 
 /// 추리지 못한 까닭.
@@ -79,30 +83,34 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
     }
     engine.clear_composition()?;
     engine.ensure_base()?;
+    let (aim, request) = if ask.review { (Aim::Review, review_request(&ask.request)) } else { (Aim::Edit, ask.request.clone()) };
+    let kind_of = |edit| if ask.review { AskKind::Review } else { edit };
     let made = match (&ask.cells, &ask.from, &ask.to) {
         (Some(cells), ..) => {
             let paras = celled(kind, engine, cells)?;
             if paras.is_empty() {
                 Err(NotFound { why: MissWhy::Blank, word: None, count: None })
             } else {
-                let ready = Ready::cells(paras, &ask.request).map_err(failed)?;
-                Ok(chosen(engine.document(), ready, AskKind::Cells))
+                let ready = Ready::cells(paras, &request, aim).map_err(failed)?;
+                Ok(chosen(engine.document(), ready, kind_of(AskKind::Cells)))
             }
         }
         (None, Some(from), Some(to)) if from != to => {
             let miss = |why| Err(NotFound { why, word: None, count: None });
-            match Ready::selected(&selected(kind, engine, from, to, &ask.request)?, ask.bare) {
+            // 검토는 앞뒤 문단 없이 고른 글만 본다.
+            match Ready::selected(&selected(kind, engine, from, to, &request)?, ask.bare || ask.review, aim) {
                 Err(ErrorCode::AiNotFound) => miss(MissWhy::NoTarget),
                 ready => {
                     let ready = ready.map_err(failed)?;
                     if ready.picks_only_a_masked_part() {
                         miss(MissWhy::Masked)
                     } else {
-                        Ok(chosen(engine.document(), ready, AskKind::Selection))
+                        Ok(chosen(engine.document(), ready, kind_of(AskKind::Selection)))
                     }
                 }
             }
         }
+        (None, from, _) if ask.review => reviewed(kind, engine, from.as_ref(), &request)?,
         (None, from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
     };
     Ok((engine.revision(), made))
@@ -138,7 +146,7 @@ pub(crate) fn letter(kind: &SourceKind, engine: &DocEngine) -> Result<(u64, Resu
 
 /// 종이에서 고른 것.
 fn chosen(doc: &Document, ready: Ready, kind: AskKind) -> Prep {
-    Prep { parts: parts(doc, &ready), locked: ready.context().locked, ready, kind, confirm: false }
+    Prep { parts: parts(doc, &ready), locked: ready.context().locked, ready, kind, confirm: false, rest: None }
 }
 
 /// 화면에 보일 문단들.
@@ -171,6 +179,52 @@ fn lock(kind: &SourceKind, engine: &mut DocEngine, paras: &mut [ParaText]) -> Re
         }
     }
     Ok(())
+}
+
+/// 검토를 한 번에 보내는 양(글자 수와 문단 수). 답이 한 번에 50곳까지라 길게 보내도 다 보이지 못한다. 넘으면 남은 곳을 알리고 이어서 본다.
+const REVIEW_CHARS: usize = 20_000;
+const REVIEW_PARAS: usize = 400;
+
+/// 검토할 문단들: 본문과 표 칸의 글을 문서 차례로, `from`의 문단부터.
+fn reviewed(kind: &SourceKind, engine: &mut DocEngine, from: Option<&TextPos>, request: &str) -> Result<Result<Prep, NotFound>, EngineError> {
+    let base = engine.ensure_base()?;
+    let miss = |why| Ok(Err(NotFound { why, word: None, count: None }));
+    let (paras, locked, rest) = {
+        let w = Walk::new(engine.document());
+        let start = match from {
+            None => 0,
+            Some(at) => {
+                let at = ParaRef::of(at);
+                w.at.iter().position(|a| *a == at).ok_or_else(EngineError::bad_position)?
+            }
+        };
+        let shut = source_lock(kind, engine);
+        let (mut paras, mut locked, mut chars, mut rest) = (Vec::new(), 0u32, 0usize, None::<AiRest>);
+        for (at, spot) in w.at.iter().zip(&w.spots).skip(start).filter(|(_, s)| reviewable(s.text)) {
+            if let Some(rest) = &mut rest {
+                rest.count += 1;
+                continue;
+            }
+            let pos = at.pos(0);
+            let size = spot.text.chars().count();
+            if !paras.is_empty() && (paras.len() == REVIEW_PARAS || chars + size > REVIEW_CHARS) {
+                rest = Some(AiRest { count: 1, at: pos });
+                continue;
+            }
+            if engine.pos_locked(&base, &pos, Need::Text) || shut(&pos) {
+                locked += 1;
+                continue;
+            }
+            chars += size;
+            paras.push(ParaText { at: at.clone(), text: spot.text.to_owned(), locked: false });
+        }
+        (paras, locked, rest)
+    };
+    if paras.is_empty() {
+        return miss(if locked > 0 { MissWhy::Locked } else { MissWhy::Blank });
+    }
+    let ready = Ready::review(paras, locked, request).map_err(failed)?;
+    Ok(Ok(Prep { rest, ..chosen(engine.document(), ready, AskKind::Review) }))
 }
 
 /// 요청이 가리키는 문단들.
@@ -209,7 +263,7 @@ fn picked(
                     Kind::Word => AskKind::Word,
                     Kind::Caret => AskKind::Caret,
                 };
-                return Ok(Ok(Prep { ready, kind, confirm: found.confirm, locked: found.locked as u32, parts }));
+                return Ok(Ok(Prep { ready, kind, confirm: found.confirm, locked: found.locked as u32, parts, rest: None }));
             }
             Err(miss) => miss,
         }

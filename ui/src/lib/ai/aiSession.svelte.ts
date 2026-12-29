@@ -7,11 +7,12 @@
 // 동안은 읽은 것으로 치지 않고, 다시 앞에 온 때부터 잰다(front). 화면이 멈춘 동안 누른 것은 늦게 오므로 누른 때로 가린다(pressedAt).
 // 부탁과 제안은 그 문서의 것이고 한 번에 하나다: 다른 문서로 가도 남고, 그 문서로 돌아오면 카드가 다시 뜬다.
 // 화면은 문서 글을 모아 보내지 않는다 — 문서 번호와 고른 범위나 커서, 요청 말만 핵심부에 준다. 요청 말·문서 글을 콘솔에 찍지 않는다.
+import { untrack } from 'svelte';
 import { BackendError, type AiAt, type AiSuggestion } from '../backend';
 import { forgotText } from '../find/findText';
-import { AI_PROMPT_MAX_CHARS, FIND_RECTS_MAX, type AiPrepared, type AiReady, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
+import { AI_PROMPT_MAX_CHARS, FIND_RECTS_MAX, type AiPrepared, type AiReady, type AiRest, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
 import { marksOf, type Mark } from './aiParts';
-import { AI_TEXT, aiErrorText, filled, missText } from './aiText';
+import { AI_TEXT, aiErrorText, filled, missText, reviewMissText } from './aiText';
 
 /** 이 세션이 쓰는 백엔드 몫. */
 export interface AiBackend {
@@ -63,6 +64,8 @@ export interface AiTarget {
   leaving?: () => void;
   /** 제안이 막 뜬다(막대를 비울 때). 카드가 초점을 정하기 전에 부른다. */
   arrived?: () => void;
+  /** 맞춤법과 문장 검토다(`range`가 `purpose: 'review'`를 준다). 알리는 말이 다르다. */
+  review?: boolean;
 }
 
 /** 띄운 제안. */
@@ -75,6 +78,13 @@ export interface Shown {
   marks: Mark[];
   editor: AiEditor;
   settle?: () => Promise<void>;
+  /** 맞춤법과 문장 검토의 답이다. */
+  review?: boolean;
+}
+
+/** 검토가 끝나지 않은 문서: 이어서 볼 자리와 처음에 덧붙인 말. */
+export interface ReviewRest extends AiRest {
+  more: string;
 }
 
 /** 부르는 쪽(App)이 주는 것. */
@@ -130,6 +140,9 @@ export class AiSession {
   get applying(): boolean {
     return this.busy;
   }
+  /** 길어서 나눠 보는 검토의 남은 곳(문서마다). */
+  reviewRest = $state<Readonly<Record<DocId, ReviewRest>>>({});
+
   private seq = 0;
   private cancelledSeq = 0;
   /** 부탁을 보낼 때의 수정 번호. 아직 보내지 않았으면 null: 그때까지 닿는 고침은 밀려 있던 입력이다. */
@@ -179,7 +192,7 @@ export class AiSession {
     const my = ++this.seq;
     this.askingDoc = docId;
     this.sentAt = null;
-    this.waiting = AI_TEXT.asking;
+    this.waiting = t.review ? AI_TEXT.reviewing : AI_TEXT.asking;
     try {
       let ready: AiPrepared;
       let verdict: Verdict = 'hold';
@@ -194,7 +207,7 @@ export class AiSession {
         ready = made ?? (await this.backend.aiPrepare(docId, prompt, bare ? { ...bare, bare: true } : range));
         if (my <= this.cancelledSeq) return 'cancelled';
         if (ready.state === 'miss') {
-          this.say(missText(ready), 7000, docId);
+          this.say(t.review ? reviewMissText(ready) : missText(ready), 7000, docId);
           return 'missed';
         }
         // 짜는 사이에 문서가 바뀌었으면 아직 아무것도 보내지 않았으니 조용히 처음부터 다시 짠다.
@@ -220,7 +233,7 @@ export class AiSession {
         return 'held';
       }
       // 고른 글은 띠를 보지 않고도 보낸다. 거기서 잠긴 문단이 빠진 것은 여기서 말한다.
-      if (ready.kind === 'selection' && ready.locked) this.waiting += ` ${AI_TEXT.sendLocked(ready.locked)}`;
+      if ((ready.kind === 'selection' || ready.kind === 'review') && ready.locked) this.waiting += ` ${AI_TEXT.sendLocked(ready.locked)}`;
       this.say(this.waiting, WAIT_MS, docId);
       const revision = (this.sentAt = ready.revision);
       t.leaving?.();
@@ -230,8 +243,10 @@ export class AiSession {
         this.say(AI_TEXT.stale, 5000, docId);
         return 'stale';
       }
+      if (t.review) this.setRest(docId, ready.rest ? { ...ready.rest, more: prompt } : null);
       if (resp.changes.length === 0) {
-        this.say(resp.note || AI_TEXT.nothing, 6000, docId);
+        const said = t.review ? [AI_TEXT.reviewNothing, this.restText(docId)].filter(Boolean).join(' ') : resp.note || AI_TEXT.nothing;
+        this.say(said, 6000, docId);
         return 'nothing';
       }
       const marks = await this.withRects(docId, revision, marksOf(resp.changes));
@@ -247,7 +262,7 @@ export class AiSession {
       this.out = new Set();
       this.seen = new Set();
       this.drawnAt = Infinity;
-      this.shown = { docId, revision, resp, marks, editor: t.editor, settle: t.settle };
+      this.shown = { docId, revision, resp, marks, editor: t.editor, settle: t.settle, review: t.review };
       return 'shown';
     } catch (e) {
       if (my <= this.cancelledSeq) return 'cancelled';
@@ -284,6 +299,7 @@ export class AiSession {
   forget(docId: DocId): void {
     this.cancel(docId);
     this.forgotSaid.delete(docId);
+    this.setRest(docId, null);
     if (this.shown?.docId === docId) this.shown = null;
   }
 
@@ -330,6 +346,18 @@ export class AiSession {
     this.frontAt = again(this.frontAt);
   }
 
+  private setRest(docId: DocId, rest: ReviewRest | null): void {
+    // 문서가 닫힐 때 부르는 쪽은 효과 안이다: 바뀔 것이 없으면 쓰지 않는다.
+    if (!rest && !(docId in untrack(() => this.reviewRest))) return;
+    const { [docId]: _, ...others } = untrack(() => this.reviewRest);
+    this.reviewRest = rest ? { ...others, [docId]: rest } : others;
+  }
+
+  private restText(docId: DocId): string {
+    const rest = this.reviewRest[docId];
+    return rest ? AI_TEXT.reviewLeft(rest.count) : '';
+  }
+
   /** 다음(1)·앞(-1) 곳으로. 끝이면 처음으로 돈다. */
   next(dir: 1 | -1 = 1): void {
     if (this.shown) this.show((this.at + dir + this.total) % this.total);
@@ -344,26 +372,38 @@ export class AiSession {
     this.show(i);
   }
 
+  /** 검토 카드의 Delete: 넘기고, 아직 보지 않은 곳이 있으면 그리로 간다. 넘긴 곳에서는 다시 받는다. */
+  skip(): void {
+    const again = this.out.has(this.at);
+    this.toggle();
+    if (!again && this.unseen !== -1) this.show(this.unseen);
+  }
+
   /**
    * 카드의 Enter. 아직 보지 않은 곳이 있으면 그곳을 보인다. 다 봤으면 빼지 않은 제안의 바뀔 글자만(`edits`) 묶음 하나로 보낸다:
    * 문서 뒤쪽부터 넣어 앞 자리가 밀리지 않게 한다. 거절되면 문서는 그대로이므로 카드를 그대로 둔다. `pressed`: 카드의 단추를 마우스로
-   * 눌렀다. 보고 누른 것이니 창이 뒤에 있는 동안 읽은 것도 친다.
+   * 눌렀다. 보고 누른 것이니 창이 뒤에 있는 동안 읽은 것도 친다. `here`: 아직 보지 않은 곳은 두고 여태 본 것만 넣는다(검토의 '여기까지
+   * 반영').
    */
-  async accept(pressed = false): Promise<AcceptOutcome> {
+  async accept(pressed = false, here = false): Promise<AcceptOutcome> {
     const s = this.shown;
     if (pressed) this.frontAt = -Infinity;
     if (!s || this.busy || !this.read()) return 'none';
-    if (this.left === 0) {
-      this.say(AI_TEXT.empty, 5000, s.docId);
-      return 'none';
-    }
-    if (this.unseen !== -1) {
+    this.look();
+    const empty = () => {
+      this.say(s.review ? AI_TEXT.reviewEmpty : AI_TEXT.empty, 5000, s.docId);
+      return 'none' as const;
+    };
+    if (this.left === 0) return empty();
+    if (!here && this.unseen !== -1) {
       this.show(this.unseen);
       return 'next';
     }
-    const { total, left } = this;
-    const cmds: EditCmd[] = s.resp.changes
-      .filter((_, i) => !this.out.has(i))
+    const { total } = this;
+    const picked = s.resp.changes.filter((_, i) => !this.out.has(i) && (!here || this.seen.has(i)));
+    const left = picked.length;
+    if (left === 0) return empty();
+    const cmds: EditCmd[] = picked
       .flatMap((c) => c.edits)
       .sort((a, b) => comparePos(b.start, a.start))
       .map((e) => ({ kind: 'ReplaceRange', start: e.start, end: e.end, text: e.text, expect: e.expect }));
@@ -387,7 +427,9 @@ export class AiSession {
       const forgot = result.forgot && !this.forgotSaid.has(s.docId) ? forgotText(result.forgot) : '';
       if (forgot) this.forgotSaid.add(s.docId);
       const more = s.resp.more ? AI_TEXT.moreLeft(s.resp.more) : '';
-      this.say([AI_TEXT.applied(left, total), more, forgot].filter(Boolean).join(' '), more || forgot ? 8000 : 5000, s.docId);
+      const said = s.review ? AI_TEXT.reviewed(left, total) : AI_TEXT.applied(left, total);
+      const rest = s.review ? this.restText(s.docId) : '';
+      this.say([said, more, rest, forgot].filter(Boolean).join(' '), more || rest || forgot ? 8000 : 5000, s.docId);
       return 'applied';
     } finally {
       this.busy = false;
@@ -396,7 +438,10 @@ export class AiSession {
 
   /** 카드의 Esc: 카드와 표시만 닫는다(문서·기록 그대로). */
   dismiss(): void {
+    const s = this.shown;
     this.shown = null;
+    const rest = s?.review ? this.restText(s.docId) : '';
+    if (s && rest) this.say(rest, 6000, s.docId);
   }
 
   /**

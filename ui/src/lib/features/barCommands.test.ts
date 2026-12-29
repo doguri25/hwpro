@@ -64,6 +64,8 @@ describe('기능 명령 읽기', () => {
       ['/머리말', 'header'],
       ['/꼬리말', 'footer'],
       ['/검사', 'check'],
+      ['/맞춤법', 'review'],
+      ['/문장검토', 'review'],
       ['/메모', 'memo'],
       ['/채울곳', 'slot'],
       ['/누름틀', 'slot'],
@@ -425,6 +427,20 @@ describe('runFeature', () => {
     expect(said).toEqual([]);
     // 층을 아직 그리지 않았으면 마치지 못한다.
     expect(await runFeature({ kind: 'settings', arg: '' }, ctx({ layer: undefined }).c)).toBe(false);
+  });
+
+  test('/맞춤법은 고칠 수 있는 문서에서만 시작하고 덧붙인 말을 넘긴다', async () => {
+    const tab = (editable: boolean) =>
+      ({ docId: 'd1', name: 'a.hwp', status: { state: 'ready', pageCount: 1, editable: { editable, reason: null }, save: { state: 'saved' }, originalKept: false, historyCount: 0 } }) as unknown as NonNullable<FeatureCtx['tab']>;
+    const review = vi.fn((_: string) => true);
+    const { c } = ctx({ tab: tab(true), review });
+    expect(await runFeature(parseCommand('/맞춤법 이름은 두세요') as never, c)).toBe(true);
+    expect(review).toHaveBeenCalledWith('이름은 두세요');
+    for (const shut of [ctx({ tab: tab(false), review }), ctx({ review })]) {
+      expect(await runFeature({ kind: 'review', arg: '' }, shut.c)).toBe(false);
+      expect(shut.said).toHaveLength(1);
+    }
+    expect(review).toHaveBeenCalledTimes(1);
   });
 
   test('/검사는 지금 문서로 검사를 열고, 찾은 곳이 없으면 종이로 돌아간다(K1)', async () => {

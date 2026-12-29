@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use bitgeul_core::ai::ready::{AiPart, AiPrepared, AskKind, MissWhy, PartRole};
+use bitgeul_core::ai::ready::{AiPart, AiPrepared, AiRest, AskKind, MissWhy, PartRole};
 use bitgeul_core::ai::digest::{Ask, Digested, DocBrief, Quote};
 use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
@@ -437,6 +437,7 @@ fn ai_prepared() -> Vec<AiPrepared> {
             locked: 1,
             confirm: false,
             outside: 0,
+            rest: None,
         },
         AiPrepared::Ready {
             prep_id: "prep-8".into(),
@@ -450,6 +451,21 @@ fn ai_prepared() -> Vec<AiPrepared> {
             locked: 0,
             confirm: true,
             outside: 2,
+            rest: None,
+        },
+        AiPrepared::Ready {
+            prep_id: "prep-9".into(),
+            revision: 3,
+            kind: AskKind::Review,
+            parts: vec![AiPart { at: at(1), role: PartRole::Target, chars: 9, text: "몇일 뒤에 오면".into(), labels: vec![], faint: false }],
+            selection: String::new(),
+            request: "맞춤법, 띄어쓰기, 어색한 문장을 찾아 고쳐 주세요.".into(),
+            chars: 9,
+            masked: 0,
+            locked: 0,
+            confirm: false,
+            outside: 0,
+            rest: Some(AiRest { count: 12, at: body(80, 0) }),
         },
         AiPrepared::Miss { why: MissWhy::Many, word: Some("기한".into()), count: Some(37) },
         AiPrepared::Miss { why: MissWhy::NoTarget, word: None, count: None },

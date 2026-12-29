@@ -93,7 +93,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['doc_brief', (v) => Array.isArray(v) && v.length === 2 && v.every(isDocBrief)],
   ['doc_memos', isDocMemos],
   ['doc_slot', (v) => Array.isArray(v) && v.length === 2 && v.every(isSlotAt)],
-  ['ai_prepared', (v) => Array.isArray(v) && v.length === 6 && v.every(isAiPrepared)],
+  ['ai_prepared', (v) => Array.isArray(v) && v.length === 7 && v.every(isAiPrepared)],
   ['links', (v) => Array.isArray(v) && v.length === 4 && v.every(isLinkAt)],
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
