@@ -59,9 +59,15 @@ fn held(r: &FieldRange, positions: &[usize]) -> usize {
     r.inner_slot_count.clamp(sure, most)
 }
 
+/// 컨트롤마다의 글 자리. 글이 없는 문단에서 rhwp는 자리 대신 컨트롤의 차례를 답하므로 글의 끝을 넘지 않게 한다.
+fn spots(p: &Paragraph) -> Vec<usize> {
+    let len = p.text.chars().count();
+    p.control_text_positions().into_iter().map(|at| at.min(len)).collect()
+}
+
 /// 문단을 나눈 뒤, 옆 문단으로 간 것을 아직 세고 있는 필드의 품은 수를 맞춘다.
 pub(super) fn recount(p: &mut Paragraph) {
-    let positions = p.control_text_positions();
+    let positions = spots(p);
     for r in &mut p.field_ranges {
         r.inner_slot_count = held(r, &positions);
     }
@@ -69,11 +75,24 @@ pub(super) fn recount(p: &mut Paragraph) {
 
 /// 컨트롤 `c`를 빼기 전에, 그것을 품은 필드들의 품은 수를 하나씩 줄인다.
 pub(super) fn let_go(p: &mut Paragraph, c: usize) {
-    let positions = p.control_text_positions();
+    let positions = spots(p);
     for r in p.field_ranges.iter_mut().filter(|r| r.control_idx < c) {
         let held = held(r, &positions);
         if c <= r.control_idx + held {
             r.inner_slot_count = held - 1;
+        }
+    }
+}
+
+/// 문단의 끝을 넘었거나 뒤의 구간보다 뒤에서 시작하는 글자 모양 구간을 뺀다. rhwp는 문단의 끝까지 지울 때 지운 글 앞에 표지가 남아 있으면 지운 글의
+/// 구간을 옛 자리에 둔다. 거기에 문단을 이으면 구간의 차례가 뒤바뀌고, 뒤바뀐 구간은 읽는 쪽마다 다르게 읽어 저장 검증이 거절한다.
+pub(super) fn drop_stray_runs(p: &mut Paragraph) {
+    let mut next = p.char_count.saturating_sub(1);
+    for i in (1..p.char_shapes.len()).rev() {
+        if p.char_shapes[i].start_pos > next {
+            p.char_shapes.remove(i);
+        } else {
+            next = p.char_shapes[i].start_pos;
         }
     }
 }
@@ -95,7 +114,7 @@ struct Holder {
 impl Left {
     /// 글자 `[a, b)`를 지울 때.
     fn of(p: &Paragraph, a: usize, b: usize) -> Left {
-        let positions = p.control_text_positions();
+        let positions = spots(p);
         let within = |r: &FieldRange| a <= r.start_char_idx && r.start_char_idx < r.end_char_idx && r.end_char_idx <= b;
         let gone: Vec<usize> = (0..p.controls.len())
             .filter(|&c| match &p.controls[c] {

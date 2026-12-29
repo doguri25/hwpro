@@ -165,3 +165,42 @@ fn rhwp_alone_still_crosses_them() {
     let again = core.export_hwpx_native().expect("내보내기");
     assert_eq!(bitgeul_core::testkit::marked::written(&again, Place::Body)[1], "마{L}×바사}끝");
 }
+
+/// rhwp는 채우지 않은 누름틀의 안내문을 걷으면서 앞 문단에서 온 필드의 끝은 두고 간다. 스스로 당기면 `preserve/unguide.rs`를 걷는다.
+#[test]
+fn rhwp_alone_leaves_the_end_behind() {
+    for hwpx in [true, false] {
+        let bytes = build(Place::Body, hwpx, &["앞{L가", "나{B안내문}다}라", "끝"]);
+        let end = |core: &DocumentCore| core.document().sections[0].paragraphs[1].orphan_field_ends[0].char_idx;
+        assert_eq!(end(&DocumentCore::from_bytes(&bytes).expect("열기")), 5, "hwpx={hwpx}");
+        assert_eq!(end(&open_core(&bytes).expect("열기")), 2, "hwpx={hwpx}");
+    }
+}
+
+/// 걸친 필드의 끝이 빈 누름틀 뒤에 있는 문단. 끝은 제 글자 뒤에 남고 저장된다.
+#[test]
+fn a_blank_slot_before_the_end_does_not_push_it() {
+    let mut bad = Vec::new();
+    let del = |place: Place, a: (usize, usize), b: (usize, usize)| EditCmd::DeleteRange { from: place.at(a.0, a.1), to: place.at(b.0, b.1) };
+    for place in PLACES {
+        for hwpx in [true, false] {
+            let paras = ["앞{L가", "나{B안내문}다}라", "끝"];
+            let bytes = build(place, hwpx, &paras);
+            let e = DocEngine::open(&bytes).expect("열기");
+            assert_eq!(shown(e.core_for_test(), place, 3), ["앞{L가", "나{S안내문}다}라", "끝"], "{place:?} hwpx={hwpx}");
+            let cases = [
+                (insert(place, 1, 3, "새"), ["앞{L가", "나{S안내문}다}라새", "끝"]),
+                (insert(place, 1, 0, "새"), ["앞{L가", "새나{S안내문}다}라", "끝"]),
+                (del(place, (1, 2), (1, 3)), ["앞{L가", "나{S안내문}다}", "끝"]),
+            ];
+            for (cmd, want) in cases {
+                bad.extend(Trial { name: &format!("{cmd:?}"), bytes: &bytes, place, hwpx, want: &want }.run(steps(vec![cmd.clone()])));
+            }
+            // 사이의 글을 지워 맞붙으면 끝이 틀의 앞인지 뒤인지 모형으로는 가릴 수 없다. 어느 쪽이든 저장된다.
+            let mut e = DocEngine::open(&bytes).expect("열기");
+            e.apply(&[del(place, (1, 1), (1, 2))], NOW).expect("지우기");
+            bad.extend(save(&mut e).err().map(|x| format!("{place:?} hwpx={hwpx} 맞붙은 것: {x}")));
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}

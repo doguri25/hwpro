@@ -48,11 +48,12 @@ pub(super) fn along<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos,
             return Err(e);
         }
     };
-    if leaf(from) != leaf(to) {
-        ends::settle(core, from);
-    }
-    if let (Some(cuts), Ok(paras)) = (cuts, container_mut(core, from)) {
-        if let Some(p) = paras.get_mut(leaf(from) as usize) {
+    if let Some(p) = container_mut(core, from).ok().and_then(|paras| paras.get_mut(leaf(from) as usize)) {
+        if leaf(from) != leaf(to) {
+            ends::order(p);
+        }
+        erase::drop_stray_runs(p);
+        if let Some(cuts) = cuts {
             put(p, a, &cuts);
         }
     }

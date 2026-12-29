@@ -17,7 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::edit::{self, Applied, EndKeep, Piece, Protected, Undo};
 use super::error::EngineError;
 use super::journal::EditJournal;
-use super::{ends, erase, far_ends, left_marks, look, note_make, pens, slot, swap};
+use super::{cut_slot, ends, erase, far_ends, left_marks, look, note_make, pens, slot, swap};
 use crate::protocol::{EditCmd, TextPos};
 
 fn rhwp_err(what: &'static str) -> impl Fn(HwpError) -> EngineError {
@@ -428,12 +428,15 @@ fn delete_protected(
     ends::settle(core, from);
     let json = path_json(from);
     for &(i, is_table) in plan.interior.iter().rev() {
-        let deleted = if is_table {
-            core.delete_cell_table_control_by_path_native(s, parent, &json, i)
-        } else {
-            core.delete_cell_picture_control_by_path_native(s, parent, &json, i)
+        let delete = |core: &mut DocumentCore| {
+            let deleted = if is_table {
+                core.delete_cell_table_control_by_path_native(s, parent, &json, i)
+            } else {
+                core.delete_cell_picture_control_by_path_native(s, parent, &json, i)
+            };
+            deleted.map_err(rhwp_err("칸 지우기: 개체"))
         };
-        deleted.map_err(|e| (rhwp_err("칸 지우기: 개체")(e), changed))?;
+        cut_slot::cut_at(core, from, i, delete).map_err(|e| (e, changed))?;
         changed = true;
     }
     if plan.end > from.offset {

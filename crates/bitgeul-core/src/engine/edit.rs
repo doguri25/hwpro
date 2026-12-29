@@ -17,6 +17,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::caret::{cmp_pos, same_container};
 use super::cell;
+use super::cut_slot;
 use super::ends;
 use super::erase::{self, Spread};
 use super::error::EngineError;
@@ -1030,7 +1031,7 @@ fn delete_protected(
     }
     ends::settle(core, from);
     for &(i, _) in plan.interior.iter().rev() {
-        core.delete_control_native(s, p, i).map_err(|e| (rhwp_err("지우기: 개체")(e), changed))?;
+        cut_slot::cut_at(core, from, i, |core| core.delete_control_native(s, p, i).map_err(rhwp_err("지우기: 개체"))).map_err(|e| (e, changed))?;
         changed = true;
     }
     if plan.end > from.offset {

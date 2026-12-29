@@ -13,6 +13,7 @@ use std::io::{Cursor, Read, Write};
 use std::ops::Range;
 
 use rhwp::error::HwpError;
+use rhwp::model::control::Control;
 use rhwp::model::document::Document;
 use rhwp::DocumentCore;
 use zip::write::SimpleFileOptions;
@@ -30,11 +31,17 @@ pub(crate) fn export_hwpx(core: &DocumentCore) -> Result<Vec<u8>, HwpError> {
     Ok(settled(&out).unwrap_or(out))
 }
 
-/// 앞 문단에서 온 필드의 끝과 같은 자리에서 글을 품은 필드가 시작하는 문단이 있는가. 채우지 않은 누름틀은 안내문이 글로 적히므로 함께 본다.
+/// 앞 문단에서 온 필드의 끝과 같은 자리에서 글을 품은 필드가 시작하는 문단이 있는가. 채우지 않은 누름틀은 안내문이 글로 적히므로 함께 보고, 뒤 문단에서
+/// 끝나는 필드(범위가 없다)는 컨트롤의 자리로 본다.
 fn touching(doc: &Document) -> bool {
     let mut found = false;
     unpen::each(doc, &mut |p| {
-        found |= p.orphan_field_ends.iter().any(|e| p.field_ranges.iter().any(|r| r.start_char_idx == e.char_idx));
+        if found || p.orphan_field_ends.is_empty() {
+            return;
+        }
+        let on = |at: usize| p.orphan_field_ends.iter().any(|e| e.char_idx == at);
+        let far = |c: usize| matches!(p.controls[c], Control::Field(_)) && !p.field_ranges.iter().any(|r| r.control_idx == c);
+        found = p.field_ranges.iter().any(|r| on(r.start_char_idx)) || p.control_text_positions().iter().enumerate().any(|(c, at)| c < p.controls.len() && far(c) && on(*at));
     });
     found
 }

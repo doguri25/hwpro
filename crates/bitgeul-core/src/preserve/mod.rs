@@ -24,6 +24,7 @@ pub mod tree;
 mod unit_check;
 mod uncross;
 mod unit_header;
+mod unguide;
 pub(crate) mod unpen;
 pub mod verify;
 

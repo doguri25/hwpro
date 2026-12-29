@@ -10,6 +10,7 @@ use rhwp::model::paragraph::{CharShapeRef, MarkpenMark, Paragraph, RangeTag};
 use super::brush::para_mut;
 use super::edit::rhwp_err;
 use super::error::EngineError;
+use super::para_at;
 use crate::protocol::{PicRef, TextPos};
 
 const SLOT: u32 = 8;
@@ -24,9 +25,25 @@ pub(super) fn cut(
     let was = host(core).and_then(|p| before(p, r.control as usize));
     delete(core)?;
     let at = TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() };
+    settled(core, &at, was)
+}
+
+/// 문단 `at`의 개체 `control`을 글과 함께 지울 때의 [`cut`].
+pub(super) fn cut_at<T>(
+    core: &mut DocumentCore,
+    at: &TextPos,
+    control: usize,
+    delete: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>,
+) -> Result<(), EngineError> {
+    let was = before(para_at(core, at)?, control);
+    delete(core)?;
+    settled(core, at, was)
+}
+
+fn settled(core: &mut DocumentCore, at: &TextPos, was: Option<CutSlot>) -> Result<(), EngineError> {
     if let Some(was) = was {
-        if was.settle(para_mut(core, &at)?) {
-            core.refresh_section_native(r.section as usize).map_err(rhwp_err("지운 자리 바로잡기"))?;
+        if was.settle(para_mut(core, at)?) {
+            core.refresh_section_native(at.section as usize).map_err(rhwp_err("지운 자리 바로잡기"))?;
         }
     }
     Ok(())

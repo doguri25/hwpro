@@ -60,6 +60,30 @@ fn pinned(p: &Paragraph, offset: u32) -> Vec<usize> {
     (0..at.len()).filter(|&i| at[i] >= offset as usize && on_page(&p.controls[i]) && !held(i)).collect()
 }
 
+/// 두 문단에 걸칠 수 있는 필드(블록 책갈피)인가.
+fn spans(c: &Control) -> bool {
+    matches!(c, Control::Field(f) if f.field_type == FieldType::Bookmark && f.field_id != 0)
+}
+
+/// 첫 글자 앞의 칸이 거기 놓인 표지들보다 모자라면 그만큼 늘린다.
+fn open_front(p: &mut Paragraph) {
+    let Some(&first) = p.char_offsets.first() else { return };
+    let begins = |c: usize| p.field_ranges.iter().find(|r| r.control_idx == c).map(|r| r.start_char_idx);
+    let marks = positions_of(p).into_iter().enumerate().filter(|&(c, at)| begins(c).unwrap_or(at) == 0).count()
+        + p.field_ranges.iter().filter(|r| r.end_char_idx == 0).count()
+        + p.orphan_field_ends.iter().filter(|e| e.char_idx == 0).count()
+        + p.title_marks.iter().filter(|m| m.char_idx == 0).count();
+    let short = (SLOT * marks as u32).saturating_sub(first);
+    let push = |x: &mut u32| *x += short * u32::from(*x > 0);
+    p.char_offsets.iter_mut().for_each(|x| *x += short);
+    p.char_shapes.iter_mut().for_each(|r| push(&mut r.start_pos));
+    p.range_tags.iter_mut().for_each(|t| {
+        push(&mut t.start);
+        push(&mut t.end);
+    });
+    p.markpen_marks.iter_mut().filter_map(|m| m.utf16_pos.as_mut()).for_each(push);
+}
+
 /// 문단이 놓인 쪽에 뜻이 매인 것인가.
 fn page_bound(c: &Control) -> bool {
     match c {
@@ -102,9 +126,14 @@ pub(super) fn carrying<T>(
     // 표지가 갈린 문단에서는 순번을 믿을 수 없어 두고 본다.
     let stays = if keep != EndKeep::Inline || !at.cell.is_empty() || !left.is_empty() || whole.is_some() { Vec::new() } else { pinned(p, at.offset) };
     let last = p.controls.len();
+    // 글이 비워진 블록 책갈피는 시작이 앞에, 끝이 뒤에 간다. 그 안에 있던 것까지 뒤로 가면 rhwp는 끝의 칸을 빼놓는다.
+    let hollow = p.field_ranges.iter().any(|r| [r.start_char_idx, r.end_char_idx] == [at.offset as usize; 2] && r.inner_slot_count > 0 && spans(&p.controls[r.control_idx]));
     let done = split(core)?;
     if let Some(back) = container_mut(core, at)?.get_mut(para + 1) {
         erase::recount(back);
+        if hollow {
+            open_front(back);
+        }
     }
     if left.is_empty() && whole.is_none() && stays.is_empty() {
         return Ok(done);

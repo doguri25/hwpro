@@ -151,11 +151,6 @@ impl Seam {
         })
     }
 
-    /// 넣을 글의 첫 칸.
-    pub(super) fn raw(&self) -> u32 {
-        self.raw
-    }
-
     /// `n`글자(`grown`칸)를 끼운 뒤의 형광펜 표지. 형광펜은 컨트롤이 아니라 칸도 차례도 없으므로 저마다의 칸으로 앞뒤를 가른다. 넣을 글과 같은 칸에
     /// 있거나 칸을 모르면 어느 쪽의 것인지 알 수 없다(`None`).
     fn pens(&self, was: &[MarkpenMark], n: usize, grown: u32) -> Option<Vec<MarkpenMark>> {

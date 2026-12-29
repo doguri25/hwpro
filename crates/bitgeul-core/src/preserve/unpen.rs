@@ -328,6 +328,11 @@ mod read {
 
 use change::list;
 
+/// 문단 목록의 모든 문단(안에 든 것까지)을 고친다.
+pub(super) fn list_mut(paras: &mut [Paragraph], visit: &mut impl FnMut(&mut Paragraph)) {
+    list(paras, visit);
+}
+
 /// 문서의 모든 문단을 읽는다. 구역이 따로 든 바탕쪽도 본다.
 pub(crate) fn each(doc: &Document, visit: &mut impl FnMut(&Paragraph)) {
     for s in &doc.sections {

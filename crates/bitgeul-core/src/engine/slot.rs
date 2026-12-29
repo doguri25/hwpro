@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::model::control::{Control, Field, FieldType, GuideResidue};
-use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
+use rhwp::model::paragraph::{CharShapeRef, FieldRange, OrphanFieldEnd, Paragraph, TitleMark};
 use rhwp::DocumentCore;
 
 use super::cell::path_of;
@@ -567,25 +567,79 @@ impl Drop for Spelled<'_> {
     }
 }
 
+/// 빈 틀 `slot`과 한 자리에 있는, 자리를 글자로만 아는 표지: 앞 문단에서 시작한 필드의 끝과 제목 표시. 안내문을 넣는 동안 빼 두었다가 rhwp의 hwpx
+/// 저장기가 적는 차례로 되돌린다. 저장기는 필드가 아닌 것이 틀 앞에 있으면 끝을 그 앞에, 아니면 여기의 필드들 뒤에 적는다. 제목 표시는 늘 맨 뒤다.
+struct Aside {
+    ends: Vec<OrphanFieldEnd>,
+    titles: Vec<TitleMark>,
+    /// 끝이 틀 앞에 적히는가.
+    front: bool,
+    at: usize,
+}
+
+impl Aside {
+    fn take(p: &mut Paragraph, at: usize, slot: usize) -> Aside {
+        let front = positions_of(p).iter().take(slot).zip(&p.controls).any(|(&x, c)| x == at && !matches!(c, Control::Field(_)));
+        let ends = p.orphan_field_ends.extract_if(.., |e| e.char_idx == at).collect();
+        let titles = p.title_marks.extract_if(.., |m| m.char_idx == at).collect();
+        let out = Aside { ends, titles, front, at };
+        let gone = MARK * (out.ends.len() + out.titles.len()) as u32;
+        p.char_offsets.iter_mut().skip(at).for_each(|o| *o = o.saturating_sub(gone));
+        p.char_count = p.char_count.saturating_sub(gone);
+        out
+    }
+
+    /// 틀 앞에 적히는 칸.
+    fn ahead(&self) -> u32 {
+        if self.front { MARK * self.ends.len() as u32 } else { 0 }
+    }
+
+    /// `end`는 넣은 안내문의 바로 뒤다.
+    fn put_back(mut self, p: &mut Paragraph, end: usize) {
+        let (from, ends, titles) = (if self.front { self.at } else { end }, MARK * self.ends.len() as u32, MARK * self.titles.len() as u32);
+        self.ends.iter_mut().for_each(|e| e.char_idx = from);
+        self.titles.iter_mut().for_each(|m| m.char_idx = end);
+        p.char_offsets.iter_mut().skip(from).for_each(|o| *o += ends);
+        p.char_offsets.iter_mut().skip(end).for_each(|o| *o += titles);
+        p.char_count += ends + titles;
+        p.orphan_field_ends.append(&mut self.ends);
+        p.orphan_field_ends.sort_by_key(|e| e.char_idx);
+        p.title_marks.append(&mut self.titles);
+        p.title_marks.sort_by_key(|m| m.char_idx);
+    }
+}
+
 /// 안내문을 글로 넣은 모습. 넣지 않아도 되는 문단이면 `None`이다.
 fn spelled(p: &Paragraph) -> Option<Paragraph> {
     slots(p).next()?;
-    let next = |p: &Paragraph| {
+    // 하나를 넣으면 나머지도 넣는다: 안내문이 글이면 그것을 품은 필드는 빈 것이 아니라서, 저장기가 그 글 바로 뒤에서 닫는다.
+    let next = |p: &Paragraph, begun: bool| {
         let len = p.text.chars().count();
         let last = positions_of(p).into_iter().rposition(|at| at < len)?;
-        let open = |(r, f): &(&FieldRange, &Field)| is_empty(r) && r.inner_slot_count == 0 && r.control_idx < last && !f.is_dirty();
+        let open = |(r, f): &(&FieldRange, &Field)| is_empty(r) && r.inner_slot_count == 0 && (begun || r.control_idx < last) && !f.is_dirty();
         slots(p).filter(open).find_map(|(r, f)| Some((r.control_idx, r.start_char_idx, guide(f)?.clone())))
     };
     let mut out: Option<Paragraph> = None;
-    while let Some((slot, at, guide)) = next(out.as_ref().unwrap_or(p)) {
+    while let Some((slot, at, guide)) = next(out.as_ref().unwrap_or(p), out.is_some()) {
         let now = out.get_or_insert_with(|| p.clone());
-        let (runs, start) = (now.char_shapes.clone(), slots(now).find(|(r, _)| r.control_idx == slot).and_then(|(r, _)| guide_start(now, r))?);
-        let seam = gap::within(now, at, slot)?;
-        // 틀을 비우며 그 안에 접힌 형광펜은 안내문을 칠하지 않게 틀 바로 뒤로 물린다.
-        now.markpen_marks.iter_mut().filter_map(|m| m.utf16_pos.as_mut()).filter(|u| **u == seam.raw()).for_each(|u| *u += MARK);
-        if !seam.put(now, &guide.text) {
+        let (runs, mut pens) = (now.char_shapes.clone(), std::mem::take(&mut now.markpen_marks));
+        let set_aside = Aside::take(now, at, slot);
+        let first = slots(now).find(|(r, _)| r.control_idx == slot).and_then(|(r, _)| guide_start(now, r))?;
+        let (start, n) = (first + set_aside.ahead(), guide.text.chars().count());
+        if !gap::within(now, at, slot)?.put(now, &guide.text) {
             return None;
         }
+        set_aside.put_back(now, at + n);
+        let grown: u32 = guide.text.chars().map(swap::width).sum();
+        // 틀을 비우며 그 안에 접힌 형광펜은 안내문을 칠하지 않게 틀 바로 뒤로 물린다.
+        for m in &mut pens {
+            let after = if m.char_idx == at { m.utf16_pos? >= start } else { m.char_idx > at };
+            if after {
+                m.char_idx += n;
+                m.utf16_pos = m.utf16_pos.map(|u| u + grown + if u == start { MARK } else { 0 });
+            }
+        }
+        now.markpen_marks = pens;
         if let Some(Control::Field(f)) = now.controls.get_mut(slot) {
             f.guide_residue = None;
         }
@@ -593,7 +647,6 @@ fn spelled(p: &Paragraph) -> Option<Paragraph> {
         let before = runs.partition_point(|c| c.start_pos + MARK <= start);
         let there = runs.partition_point(|c| c.start_pos <= start);
         let own = (before.max(1) - 1..there).find(|&i| runs[i].char_shape_id == guide.char_shape_id).unwrap_or(there.max(1) - 1);
-        let grown: u32 = guide.text.chars().map(swap::width).sum();
         let moved = |(i, c): (usize, &CharShapeRef)| CharShapeRef { start_pos: if i > own { c.start_pos.max(start) + grown } else { c.start_pos }, ..c.clone() };
         now.char_shapes = runs.iter().enumerate().map(moved).collect();
     }

@@ -299,19 +299,23 @@ fn put(p: &mut Paragraph, at: usize, name: &str) -> Option<()> {
     let room = gap::room(p, at)?;
     let was = p.clone();
     let push = |x: &mut u32| *x += 8 * u32::from(*x >= room.raw);
-    // 칠한 글의 끝은 새 표지 앞에 남는다.
-    let push_end = |x: &mut u32| *x += 8 * u32::from(*x > room.raw);
+    // 칠한 글의 끝은 새 표지 앞에 남는다. 글이 지워져 빈 것이면 시작과 함께 밀린다.
+    let push_end = |x: &mut u32, empty: bool| *x += 8 * u32::from(*x > room.raw || empty);
     // 문단 처음의 구간은 처음에 둔다.
     let push_shape = |x: &mut u32| *x += 8 * u32::from(*x >= room.raw && *x > 0);
     p.char_offsets.iter_mut().for_each(push);
     p.char_shapes.iter_mut().for_each(|r| push_shape(&mut r.start_pos));
     p.range_tags.iter_mut().for_each(|t| {
+        let empty = t.start == t.end && t.start == room.raw;
         push(&mut t.start);
-        push_end(&mut t.end);
+        push_end(&mut t.end, empty);
     });
+    let mut begun = None;
     for m in &mut p.markpen_marks {
-        let open = m.color.is_some();
-        m.utf16_pos.iter_mut().for_each(|x| if open { push(x) } else { push_end(x) });
+        let (open, was) = (m.color.is_some(), m.utf16_pos);
+        let empty = was == Some(room.raw) && begun == was;
+        m.utf16_pos.iter_mut().for_each(|x| if open { push(x) } else { push_end(x, empty) });
+        begun = was.filter(|_| open);
     }
     p.char_count += 8;
     for r in &mut p.field_ranges {

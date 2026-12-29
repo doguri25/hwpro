@@ -194,7 +194,18 @@ impl Step {
 }
 
 fn bare(v: Vec<String>) -> Vec<String> {
-    v.into_iter().map(|p| p.replace(GUIDE, "").replace("{S①②", "{S}①②")).collect()
+    v.into_iter().map(|p| ends_first(p.replace(GUIDE, "").replace("{S①②", "{S}①②"))).collect()
+}
+
+/// 형광펜 표지와 필드의 끝이 맞붙은 곳에서 끝을 앞에 적는다. rhwp의 hwpx 저장기는 그 차례로만 적고, 칠한 글은 어느 쪽이든 같다.
+fn ends_first(mut p: String) -> String {
+    loop {
+        let next = p.replace("①}", "}①").replace("②}", "}②");
+        if next == p {
+            return p;
+        }
+        p = next;
+    }
 }
 
 /// 문단의 표지와 글을 통째로 적은 것(거절한 고침이 문서를 바꾸지 않았는지 본다).

@@ -3,6 +3,7 @@
 //! 이 바이트는 "받은 원본"처럼 기존 여는 길(`Source::Bytes`)에 태운다(조사 D3-4 길 1).
 //! 일꾼 스레드에서 부른다(내보내기에 조판이 들어 시간이 걸린다).
 
+use rhwp::document_core::queries::document_info::DocumentSummary;
 use rhwp::DocumentCore;
 
 use crate::protocol::{CmdError, DocFormat, ErrorCode};
@@ -16,6 +17,16 @@ pub fn blank_bytes(format: DocFormat) -> Result<Vec<u8>, CmdError> {
     }
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().map_err(|_| CmdError::new(ErrorCode::EditFailed))?;
+    // rhwp의 바탕에는 그것을 만든 사람의 이름과 날짜가 적혀 있다. 사용자의 문서에 남기지 않는다.
+    let none = || Some(String::new());
+    core.update_document_summary(DocumentSummary {
+        author: none(),
+        last_saved_by: none(),
+        date: none(),
+        created_at: none(),
+        last_saved_at: none(),
+        ..DocumentSummary::default()
+    });
     let out = match format {
         DocFormat::Hwp => core.export_hwp_native(),
         _ => core.export_hwpx_native(),
@@ -47,6 +58,16 @@ mod tests {
     #[test]
     fn blank_hwp_reopens_with_one_empty_paragraph() {
         assert_one_empty_paragraph(&reopen(DocFormat::Hwp));
+    }
+
+    /// 새 문서의 정보에 다른 사람의 이름이나 날짜가 없다.
+    #[test]
+    fn blank_carries_nobody() {
+        for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+            let s = reopen(format).document_summary();
+            let all = [s.title, s.subject, s.author, s.date, s.keywords, s.comments, s.last_saved_by, s.created_at, s.last_saved_at];
+            assert!(all.iter().all(|x| x.as_deref().unwrap_or("").is_empty()), "{format:?}: {all:?}");
+        }
     }
 
     #[test]

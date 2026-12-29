@@ -285,7 +285,7 @@ pub fn build(place: Place, hwpx: bool, paras: &[&str]) -> Vec<u8> {
         x.replace("<hp:t></hp:t>", "")
     });
     if !hwpx {
-        let mut d = DocumentCore::from_bytes(&o).expect("열기");
+        let mut d = open_core(&o).expect("열기");
         d.document_mut().sections[0].raw_stream = None;
         d.refresh_section_native(0).expect("조판");
         return d.export_hwp_native().expect("hwp 내보내기");
