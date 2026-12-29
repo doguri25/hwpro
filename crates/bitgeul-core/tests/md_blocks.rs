@@ -329,7 +329,7 @@ fn locked_and_nested_are_refused() {
     let src = "- 가\n  - 안\n- 나\n\n  딸린 글\n- 다\n\n밑줄 제목\n===\n\n<b>표</b>\n\n![굵게](a.png)\n\n끝\n";
     let d = e.open(src);
     let shown = d.screen();
-    let at = |t: &str| shown.iter().position(|r| r.1 == t).unwrap() as u32;
+    let at = |t: &str| shown.iter().position(|r| r.1 == t).unwrap_or_else(|| panic!("{t}: {shown:?}")) as u32;
     for (t, code) in [
         ("가", ErrorCode::MdBlockKind),
         ("안", ErrorCode::MdBlockKind),
@@ -342,7 +342,7 @@ fn locked_and_nested_are_refused() {
         assert_eq!(e.m.format_state(&d.id, pos(at(t), 0), pos(at(t), 0)).unwrap().block, None, "{t}");
     }
     // 하나라도 안 되면 묶음 전체를 하지 않는다. 틀린 수준도 거절이다.
-    assert!(d.edit(vec![put(at("끝"), 0, "가"), set(at("굵게"), at("끝"), BlockKind::Body)]).is_err());
+    assert!(d.edit(vec![put(at("끝"), 0, "가"), set(at("[그림] 굵게 (a.png)"), at("끝"), BlockKind::Body)]).is_err());
     for n in [0, 7] {
         assert_eq!(d.edit(vec![set(at("끝"), at("끝"), BlockKind::Heading(n))]).map(|_| ()), Err(ErrorCode::BadArgs));
     }
