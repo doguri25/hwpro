@@ -19,6 +19,7 @@ use crate::ai::pick::{self, CellAt, Kind, Miss, Spot};
 use crate::ai::ready::{Aim, AiRest, AskKind, MissWhy, PartRole};
 use crate::ai::{AiPart, Digest, ParaText, Ready, SuggestReq};
 use crate::engine::{DocEngine, EngineError};
+use crate::form::{self, FormSheet};
 use crate::preserve::Need;
 use crate::protocol::{CellSel, CellStep, ErrorCode, FindOptions, TextPos};
 
@@ -114,6 +115,21 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
         (None, from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
     };
     Ok((engine.revision(), made))
+}
+
+/// 양식의 빈칸과, 자료에서 규칙이 찾은 값. 고칠 수 있는 문서여야 한다. 잠긴 빈칸은 빼고 센다.
+pub(crate) fn sheet(kind: &SourceKind, engine: &mut DocEngine, text: &str) -> Result<FormSheet, EngineError> {
+    engine.ensure_editable()?;
+    engine.clear_composition()?;
+    let base = engine.ensure_base()?;
+    let all = engine.blanks();
+    let total = all.len();
+    let blanks: Vec<_> = {
+        let shut = source_lock(kind, engine);
+        all.into_iter().filter(|b| !(engine.pos_locked(&base, &b.at, Need::Text) || shut(&b.at))).collect()
+    };
+    let form::Matched { fills, unclear, spare, over } = form::fill(&blanks, &form::read(text));
+    Ok(FormSheet { doc_id: String::new(), revision: engine.revision(), locked: (total - blanks.len()) as u32, blanks, fills, unclear, spare, over })
 }
 
 /// 받은 공문 정리에 보낼 문서 글 전체.

@@ -1,0 +1,208 @@
+// 양식 채우기(`/채우기`)를 앱 전체를 띄워 본다. 지키는 것 둘: 고른 값만 한 번에 들고, 카드에 보여 주지 않은 글은 나가지 않는다.
+import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { flushSync } from 'svelte';
+import type { FormBlank, TextPos } from '../protocol';
+import { key, tabApps, type } from '../view/tabFixture';
+import { aiClock } from '../ai/aiClock';
+import { FORM_TEXT } from './formText';
+import { keysOf, PAUSE_MS } from './formSession.svelte';
+
+vi.setConfig({ testTimeout: 60_000 });
+vi.mock('../backend', async (original) => (await import('../view/tabFixture')).fakeModule(original));
+
+const { setup } = tabApps();
+const pass = aiClock();
+const bar = () => document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
+const get = <T extends HTMLElement>(id: string) => document.querySelector<T>(`[data-testid="${id}"]`);
+const all = (id: string) => [...document.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)].map((e) => e.textContent!.trim());
+const card = () => get('form-card');
+const source = () => get<HTMLTextAreaElement>('form-source')!;
+const rows = () => [...document.querySelectorAll<HTMLElement>('[data-testid="form-row"]')];
+const field = (i: number) => rows()[i].querySelector('textarea')!;
+const box = (i: number) => rows()[i].querySelector<HTMLInputElement>('input')!;
+/** 빈칸마다의 값과, 넣을 곳으로 골랐는가. */
+const values = () => rows().map((_, i) => (field(i).value ? `${box(i).checked ? '' : '(뺌) '}${field(i).value}` : ''));
+
+function put(el: HTMLInputElement | HTMLTextAreaElement, text: string): void {
+  el.focus();
+  el.value = text;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+}
+
+const PARAS = ['연수 신청서', '성명:', '연락처:', '신청 사유:', '확인자 성명:', '끝'];
+const blank = (para: number, name: string): FormBlank => ({ at: { section: 0, para, offset: PARAS[para].length, cell: [] } as TextPos, kind: 'tail', names: [name], pad: true });
+const BLANKS = [blank(1, '성명'), blank(2, '연락처'), blank(3, '신청 사유'), blank(4, '확인자 성명')];
+
+beforeEach(() => localStorage.clear());
+
+async function open({ blanks = BLANKS, viewOnly = false } = {}) {
+  const s = await setup({ edit: 2, ask: 1 });
+  const { docId } = s.fake.addEditable('신청서.hwp', PARAS);
+  if (viewOnly) (s.fake as unknown as { model(id: string): { viewOnly?: string } }).model(docId).viewOnly = 'NOT_PRESERVABLE';
+  s.fake.setForm(docId, blanks);
+  s.fake.emitDocsAdded([await s.fake.docStatus(docId)]);
+  await s.calm();
+  const command = async (text: string) => {
+    put(bar(), text);
+    key(bar(), 'Enter');
+    await s.calm();
+  };
+  /** 자료를 적고 맞춰 볼 때까지 기다린다. */
+  const paste = async (text: string) => {
+    put(source(), text);
+    await new Promise((r) => setTimeout(r, PAUSE_MS + 20));
+    await s.calm();
+  };
+  const drawn = async () => {
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+    await s.calm();
+    pass();
+  };
+  const click = async (id: string) => {
+    get<HTMLButtonElement>(id)!.click();
+    await s.calm();
+  };
+  return { ...s, docId, command, paste, drawn, click, text: () => s.fake.textOf(docId), ai: () => s.fake.calls.filter((c) => c.name.startsWith('ai_')).map((c) => c.name) };
+}
+
+describe('자료로 채우기', () => {
+  test('/채우기 → 붙여 넣기 → 넣기. 이름이 맞는 곳만 들고, 한 번에 되돌린다', async () => {
+    const s = await open();
+    await s.command('/채우기');
+    expect([!!card(), document.activeElement === source(), bar().value]).toEqual([true, true, '']);
+    expect(rows().map((_, i) => field(i).getAttribute('aria-label'))).toEqual(['성명', '연락처', '신청 사유', '확인자 성명']);
+    expect(get<HTMLButtonElement>('form-put')!.disabled).toBe(true);
+    await s.paste('성명: 홍길동\n연락처: 010-1234-5678\n취미: 독서');
+    expect(values()).toEqual(['홍길동', '010-1234-5678', '', '']);
+    expect([all('form-count'), all('form-spare')]).toEqual([[FORM_TEXT.count(2, 4)], [FORM_TEXT.spare(['취미'])]]);
+    // 여기까지는 문서도 그대로고 아무것도 나가지 않았다.
+    expect([s.text(), s.ai()]).toEqual([PARAS, []]);
+    await s.click('form-put');
+    expect(s.text()).toEqual(['연수 신청서', '성명: 홍길동', '연락처: 010-1234-5678', '신청 사유:', '확인자 성명:', '끝']);
+    expect([card(), document.activeElement?.closest('.bar') ?? null]).toEqual([null, null]);
+    key(document.activeElement as HTMLElement, 'z', { ctrlKey: true, code: 'KeyZ' });
+    await s.calm();
+    expect(s.text()).toEqual(PARAS);
+  });
+
+  test('빈칸에 직접 적고, 뺄 곳은 뺀다. Enter는 다음 빈칸, Ctrl+Enter는 넣기', async () => {
+    const s = await open();
+    await s.command('/양식 성명: 홍길동');
+    expect([source().value, values()]).toEqual(['성명: 홍길동', ['홍길동', '', '', '']]);
+    put(field(2), '새로 배우고\n싶어서');
+    key(field(2), 'Enter');
+    expect(document.activeElement).toBe(field(3));
+    put(field(3), '김가온');
+    box(0).click();
+    flushSync();
+    expect(values()).toEqual(['(뺌) 홍길동', '', '새로 배우고 싶어서', '김가온']);
+    key(field(3), 'Enter');
+    expect(document.activeElement).toBe(get('form-put'));
+    key(field(3), 'Enter', { ctrlKey: true });
+    await s.calm();
+    expect(s.text()).toEqual(['연수 신청서', '성명:', '연락처:', '신청 사유: 새로 배우고 싶어서', '확인자 성명: 김가온', '끝']);
+  });
+
+  test('닫아도 적던 것이 남고, 넣은 뒤에는 비운다', async () => {
+    const s = await open();
+    await s.command('/채우기');
+    await s.paste('성명: 홍길동');
+    put(field(1), '없음');
+    key(field(1), 'Escape');
+    await s.calm();
+    expect([card(), s.text()]).toEqual([null, PARAS]);
+    await s.command('/채우기');
+    expect([source().value, values()]).toEqual(['성명: 홍길동', ['홍길동', '없음', '', '']]);
+    await s.click('form-put');
+    await s.command('/채우기');
+    expect([source().value, values()]).toEqual(['', ['', '', '', '']]);
+  });
+
+  test('카드를 띄운 채 문서를 고쳐 빈칸의 자리가 밀리면 새 자리에 넣는다', async () => {
+    const s = await open();
+    await s.command('/채우기 성명: 홍길동');
+    s.pressBody(1);
+    await s.calm();
+    type(s.ta(), '새 ');
+    s.fake.setForm(s.docId, [{ ...BLANKS[0], at: { ...BLANKS[0].at, offset: 5 } }, ...BLANKS.slice(1)]);
+    // 밀린 글이 닿기를 기다려 다시 읽고 넣는다. 같은 빈칸이면 묻지 않는다.
+    await s.click('form-put');
+    expect(s.text()[1]).toBe('새 성명: 홍길동');
+    // 그사이 값이 달라졌으면 넣지 않고 다시 보인다.
+    await s.command('/채우기 연락처: 없음');
+    type(s.ta(), '가');
+    s.fake.setForm(s.docId, BLANKS.slice(2));
+    await s.click('form-put');
+    expect([s.text()[2], !!card(), document.body.textContent!.includes(FORM_TEXT.stale)]).toEqual(['연락처:', true, true]);
+  });
+
+  test('채울 곳이 없거나 고칠 수 없으면 카드를 띄우지 않고 까닭을 말한다', async () => {
+    let s = await open({ blanks: [] });
+    await s.command('/채우기');
+    expect([card(), document.body.textContent!.includes(FORM_TEXT.none)]).toEqual([null, true]);
+    s = await open({ viewOnly: true });
+    await s.command('/채우기');
+    expect(card()).toBeNull();
+  });
+
+  test('같은 이름의 빈칸은 몇째인지로 가린다', () => {
+    const keys = keysOf([blank(1, '성명'), blank(2, '연락처'), blank(3, '성명')]);
+    expect(new Set(keys).size).toBe(3);
+    expect(keysOf([blank(3, '성명'), blank(1, '성명')])).toEqual([keys[0], keys[2]]);
+  });
+});
+
+describe('AI로 나머지 찾기', () => {
+  const MATERIAL = '성명: 홍길동\n연락은 010-1234-5678이고 새로 배우고 싶어 신청합니다. 확인은 가온이 합니다.';
+  const SENT = ['연락처', '신청 사유', '확인자 성명'];
+
+  async function asked() {
+    const s = await open();
+    s.fake.fillAnswer = { 연락처: { value: '010-1234-5678', sure: true }, '신청 사유': { value: '새로 배우고 싶어서', sure: false } };
+    s.fake.fillNote = '확인자의 성을 알 수 없습니다.';
+    await s.command('/채우기');
+    expect(get<HTMLButtonElement>('form-ask')!.disabled).toBe(true);
+    await s.paste(MATERIAL);
+    await s.click('form-ask');
+    await s.drawn();
+    return s;
+  }
+
+  test('남은 빈칸의 이름과 자료만 카드에 보이고, 카드의 Enter로만 나간다. 자료와 다른 값은 골라 두지 않는다', async () => {
+    const s = await asked();
+    expect([card(), document.activeElement === bar(), s.ai()]).toEqual([null, true, ['ai_prepare']]);
+    expect([all('send-part'), all('send-request')]).toEqual([SENT, [MATERIAL.replace('010-1234-5678', '〔전화1〕')]]);
+    expect(get('send-card')!.textContent).toContain(FORM_TEXT.sendWhy);
+    expect(s.fake.fillSent).toEqual([]);
+    key(bar(), 'Enter');
+    await s.calm();
+    expect(s.fake.fillSent.map((r) => r.parts.map((p) => p.text))).toEqual([SENT]);
+    expect([!!card(), get('send-card')]).toEqual([true, null]);
+    expect(values()).toEqual(['홍길동', '010-1234-5678', '(뺌) 새로 배우고 싶어서', '']);
+    expect(all('form-note')).toEqual([`${FORM_TEXT.found(2, 1)} 확인자의 성을 알 수 없습니다.`]);
+    // 답이 왔다고 문서가 바뀌지는 않는다.
+    expect(s.text()).toEqual(PARAS);
+    box(2).click();
+    flushSync();
+    await s.click('form-put');
+    expect(s.text()).toEqual(['연수 신청서', '성명: 홍길동', '연락처: 010-1234-5678', '신청 사유: 새로 배우고 싶어서', '확인자 성명:', '끝']);
+  });
+
+  test('카드에서 돌아가면 나가지 않고 적던 것이 그대로다', async () => {
+    const s = await asked();
+    key(bar(), 'Escape');
+    await s.calm();
+    expect([!!card(), source().value, s.fake.fillSent, s.ai()]).toEqual([true, MATERIAL, [], ['ai_prepare']]);
+  });
+
+  test('못 찾았으면 까닭을 말하고 문서와 적던 것은 그대로다', async () => {
+    const s = await asked();
+    s.fake.aiRejects = ['AI_OFFLINE'];
+    key(bar(), 'Enter');
+    await s.calm();
+    expect(document.body.textContent).toContain('AI에 연결하지 못했습니다.');
+    expect([values(), s.text()]).toEqual([['홍길동', '', '', ''], PARAS]);
+  });
+});
+

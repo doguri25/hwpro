@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use super::{digest, pipeline, summary, Aim, AiPart, AiProvider, Digest, Digested, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
+use super::{digest, fill, pipeline, summary, Aim, AiPart, AiProvider, Digest, Digested, Filled, Filling, KeyCheck, Ready, SuggestResp, SummaryReq, SummaryResp};
 use crate::protocol::ErrorCode;
 
 /// 가짜 제공자가 돌려줄 것.
@@ -51,6 +51,7 @@ pub struct FakeProvider {
     summary_calls: AtomicUsize,
     digest: Mutex<FakeDigest>,
     digest_calls: AtomicUsize,
+    fill_calls: AtomicUsize,
     sent: Mutex<Vec<String>>,
     system: Mutex<&'static str>,
 }
@@ -71,6 +72,7 @@ impl FakeProvider {
             summary_calls: AtomicUsize::new(0),
             digest: Mutex::new(FakeDigest::Sample),
             digest_calls: AtomicUsize::new(0),
+            fill_calls: AtomicUsize::new(0),
             sent: Mutex::new(Vec::new()),
             system: Mutex::new(""),
         }
@@ -109,6 +111,11 @@ impl FakeProvider {
     /// "보냈을" 공문 정리 요청 수.
     pub fn digest_calls(&self) -> usize {
         self.digest_calls.load(Ordering::SeqCst)
+    }
+
+    /// "보냈을" 양식 채우기 요청 수.
+    pub fn fill_calls(&self) -> usize {
+        self.fill_calls.load(Ordering::SeqCst)
     }
 
     /// 마지막으로 "보냈을" 사용자 메시지(가린 뒤, 고치기·요약·공문 정리 모두).
@@ -242,6 +249,26 @@ impl AiProvider for FakeProvider {
             self.summary_calls.fetch_add(1, Ordering::SeqCst);
             self.sent.lock().unwrap_or_else(|e| e.into_inner()).push(p.user.clone());
             answer
+        })
+    }
+
+    /// 자료에서 `이름은 값` 꼴만 찾는다(값은 쉼표, 마침표, 줄 끝까지). 빈칸 하나에는 자료에 없는 말을 붙여(`값 드림`) 화면이 그것을 가리는지 본다.
+    fn fill(&self, filling: &Filling) -> Result<Filled, ErrorCode> {
+        fill::pipeline(filling, |p| {
+            self.fill_calls.fetch_add(1, Ordering::SeqCst);
+            self.sent.lock().unwrap_or_else(|e| e.into_inner()).push(p.user.clone());
+            if let FakeAnswer::Error(code) = self.answer.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                return Err(code);
+            }
+            let mut fills = Vec::new();
+            for (part, line) in filling.parts().iter().zip(p.user.lines().skip(1)) {
+                let id = line.split('"').nth(1).unwrap_or_default();
+                let name = part.text.split(" / ").next().unwrap_or_default();
+                let hit = ["은 ", "는 "].iter().find_map(|j| filling.material().split_once(&format!("{name}{j}")));
+                let Some(value) = hit.and_then(|(_, rest)| rest.split(['.', ',', '\n']).next()) else { continue };
+                fills.push(serde_json::json!({ "blank": id, "value": if name == "보낸 사람" { format!("{value} 드림") } else { value.to_owned() } }));
+            }
+            Ok(serde_json::json!({ "fills": fills, "note": "" }).to_string())
         })
     }
 

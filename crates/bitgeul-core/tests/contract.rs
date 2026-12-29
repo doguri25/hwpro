@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use bitgeul_core::ai::ready::{AiPart, AiPrepared, AiRest, AskKind, MissWhy, PartRole};
+use bitgeul_core::form::{BlankKind, FormBlank, FormFill, FormFilled, FormSheet};
 use bitgeul_core::ai::digest::{Ask, Digested, DocBrief, Quote};
 use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
@@ -467,12 +468,53 @@ fn ai_prepared() -> Vec<AiPrepared> {
             outside: 0,
             rest: Some(AiRest { count: 12, at: body(80, 0) }),
         },
+        AiPrepared::Ready {
+            prep_id: "prep-10".into(),
+            revision: 3,
+            kind: AskKind::Fill,
+            parts: vec![AiPart { at: at(1), role: PartRole::Label, chars: 0, text: "1교시 / 월".into(), labels: vec![], faint: false }],
+            selection: String::new(),
+            request: "월요일 첫 시간은 국어, 연락은 〔전화1〕".into(),
+            chars: 30,
+            masked: 1,
+            locked: 0,
+            confirm: true,
+            outside: 0,
+            rest: None,
+        },
         AiPrepared::Miss { why: MissWhy::Many, word: Some("기한".into()), count: Some(37) },
         AiPrepared::Miss { why: MissWhy::NoTarget, word: None, count: None },
         AiPrepared::Miss { why: MissWhy::Masked, word: None, count: None },
         AiPrepared::Miss { why: MissWhy::Blank, word: Some("제출 기한".into()), count: None },
     ]
 }
+/// 양식의 빈칸 세 가지와 규칙이 찾은 값.
+fn form_sheet() -> FormSheet {
+    let blank = |at, kind, names: &[&str], pad| FormBlank { at, kind, names: names.iter().map(|s| (*s).into()).collect(), pad };
+    let cell = |k| TextPos { cell: vec![CellStep { control: 0, cell: k, para: 0 }], ..body(1, 0) };
+    FormSheet {
+        doc_id: "d1".into(),
+        revision: 3,
+        blanks: vec![
+            blank(cell(1), BlankKind::Cell, &["성명"], false),
+            blank(cell(5), BlankKind::Cell, &["1교시", "월"], false),
+            blank(body(2, 4), BlankKind::Slot, &["기간"], false),
+            blank(body(4, 4), BlankKind::Tail, &["신청일"], true),
+        ],
+        locked: 2,
+        fills: vec![FormFill { blank: 0, value: "홍길동".into(), sure: true }],
+        unclear: vec!["이름".into()],
+        spare: vec!["취미".into()],
+        over: 1,
+    }
+}
+
+/// AI가 찾은 값 둘: 자료에 적힌 그대로인 것과 고쳐 적은 것.
+fn form_filled() -> FormFilled {
+    let fills = vec![FormFill { blank: 1, value: "국어".into(), sure: true }, FormFill { blank: 2, value: "사흘 동안".into(), sure: false }];
+    FormFilled { doc_id: "d1".into(), revision: 3, fills, note: "신청일이 더 필요합니다.".into(), dropped: 1 }
+}
+
 /// 공문 정리의 답 둘: 모든 칸이 찬 것과 거의 빈 것.
 fn doc_briefs() -> Vec<DocBrief> {
     let quote = |para, end: u32, text: &str| Quote { start: body(para, 0), end: body(para, end), text: text.into() };
@@ -965,6 +1007,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("doc_memos.json", j(&doc_memos())),
         ("doc_dues.json", j(&doc_dues())),
         ("doc_brief.json", j(&doc_briefs())),
+        ("form_sheet.json", j(&form_sheet())),
+        ("form_filled.json", j(&form_filled())),
         ("doc_slot.json", j(&slot_stops())),
         ("links.json", j(&links())),
         ("rich_copy.json", j(&RichCopy { clip: 3, text: "하나\n둘".into(), dropped: Dropped { tables: 1, pictures: 2, ..Dropped::default() } })),
@@ -1445,6 +1489,16 @@ fn dues_match_json() {
     let v: DocDues = serde_json::from_value(file.clone()).unwrap();
     assert_eq!(v, doc_dues());
     assert_eq!(serde_json::to_value(&v).unwrap(), file);
+}
+
+#[test]
+fn forms_match_json() {
+    let file = stored("form_sheet.json");
+    let v: FormSheet = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!((&v, serde_json::to_value(&v).unwrap()), (&form_sheet(), file));
+    let file = stored("form_filled.json");
+    let v: FormFilled = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!((&v, serde_json::to_value(&v).unwrap()), (&form_filled(), file));
 }
 
 #[test]

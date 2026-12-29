@@ -114,6 +114,8 @@ pub struct DocManager {
     pub(crate) summary: Lane<crate::ai::SummaryResp>,
     /// 받은 공문 정리가 도는 자리. 고치기, 녹음 요약과 따로다.
     pub(crate) brief: Lane<crate::ai::Digested>,
+    /// 양식 채우기.
+    pub(crate) fill: Lane<crate::ai::Filled>,
     /// 시험용: 다음 돌아가기 쓰기를 실패시킨다.
     #[cfg(any(test, feature = "testkit"))]
     fail_next_write: std::sync::atomic::AtomicBool,
@@ -292,6 +294,7 @@ impl DocManager {
             forgotten: Default::default(),
             summary: Lane::default(),
             brief: Lane::default(),
+            fill: Lane::default(),
             #[cfg(any(test, feature = "testkit"))]
             fail_next_write: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testkit"))]
@@ -2349,6 +2352,26 @@ enum Kept {
     Edit(crate::ai::Ready),
     /// 받은 공문 정리(`ai_brief`)와 살피지 않은 글의 문단 수.
     Brief(crate::ai::Digest, u32),
+    /// 양식 채우기(`ai_fill`).
+    Fill(crate::ai::Filling),
+}
+
+/// 어느 명령이 꺼내는가.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Edit,
+    Brief,
+    Fill,
+}
+
+impl Kept {
+    fn of(&self) -> Use {
+        match self {
+            Kept::Edit(_) => Use::Edit,
+            Kept::Brief(..) => Use::Brief,
+            Kept::Fill(_) => Use::Fill,
+        }
+    }
 }
 
 impl AiLane {
@@ -2368,9 +2391,9 @@ impl AiLane {
     }
 
     /// 꺼낸다. 한 번 보낸 것은 다시 보낼 수 없다.
-    fn take(&self, doc: &str, id: &str, brief: bool) -> Option<KeptPrep> {
+    fn take(&self, doc: &str, id: &str, by: Use) -> Option<KeptPrep> {
         let mut g = self.preps();
-        let at = g.1.iter().position(|p| p.id == id && p.doc == doc && matches!(p.ready, Kept::Brief(..)) == brief)?;
+        let at = g.1.iter().position(|p| p.id == id && p.doc == doc && p.ready.of() == by)?;
         g.1.remove(at)
     }
 
@@ -2456,7 +2479,7 @@ impl DocManager {
         // 번호표는 문서에 묻기 **앞에서** 뗀다: 큰 문서의 작업 줄을 기다리는 동안 그만둬도 보내지 않는다.
         let ticket = self.ai.issued.fetch_add(1, Ordering::SeqCst) + 1;
         let cancelled = self.ai.cancelled.clone();
-        let Some(KeptPrep { revision, ready: Kept::Edit(ready), .. }) = self.ai.take(id, prep, false) else {
+        let Some(KeptPrep { revision, ready: Kept::Edit(ready), .. }) = self.ai.take(id, prep, Use::Edit) else {
             return Err(ErrorCode::AiStale);
         };
         let fresh = self.call(id, None, |reply| Job::AiFit { changes: Vec::new(), revision, reply });
@@ -2522,10 +2545,58 @@ impl DocManager {
         })
     }
 
-    /// 짜 둔 공문 한 벌을 그대로 보내고 할 일과 근거를 받는다(`ai_brief`). 기다리는 동안 문서를 고쳐도 되고, 답의 자리는 읽은 때(`revision`)의
-    /// 것이다. 짠 뒤 문서가 바뀌었거나, 이미 보냈거나, 버린 것이면 아무것도 보내지 않고 `AiStale`. 이 문서의 AI를 껐으면 그 까닭, 앞서 보낸
-    /// 것이 아직 돌고 있으면 `AiBusy`(짜 둔 것은 그대로 남아 다시 보낼 수 있다), 그만뒀으면 `AiCancelled`.
-    pub fn ai_brief(&self, id: &str, prep: &str, provider: Arc<dyn crate::ai::AiProvider>) -> Result<crate::ai::DocBrief, ErrorCode> {
+    /// 양식의 빈칸과, 붙여 넣은 자료(`text`, 비어도 된다)에서 규칙이 찾은 값(`form_read`). 통신은 없고 문서의 글을 바꾸지 않는다. 고칠 수 없는
+    /// 문서면 `NotEditable`. 자료는 들고 있지 않는다.
+    pub fn form_read(&self, id: &str, text: &str) -> Result<crate::form::FormSheet, ErrorCode> {
+        let text = text.to_owned();
+        let sheet = self.call(id, None, |reply| Job::FormSheet { text, reply })?;
+        Ok(crate::form::FormSheet { doc_id: id.to_owned(), ..sheet })
+    }
+
+    /// 규칙이 채우지 못한 빈칸의 이름과 자료를 짠다(`ai_prepare`의 `fill`). 통신은 없다. 남은 빈칸이 없으면 `Blank`.
+    pub fn ai_prepare_fill(&self, id: &str, text: &str) -> Result<AiPrepared, ErrorCode> {
+        let sheet = self.form_read(id, text)?;
+        let open: Vec<_> = (0u32..).zip(&sheet.blanks).filter(|(k, _)| sheet.fills.iter().all(|f| f.blank != *k)).collect();
+        let filling = match crate::ai::Filling::new(&open, text) {
+            Err(ErrorCode::AiNotFound) => return Ok(AiPrepared::Miss { why: crate::ai::ready::MissWhy::Blank, word: None, count: None }),
+            filling => filling?,
+        };
+        let parts = filling.parts();
+        Ok(AiPrepared::Ready {
+            revision: sheet.revision,
+            kind: AskKind::Fill,
+            chars: parts.iter().map(|p| p.text.chars().count()).chain([filling.material().chars().count()]).sum::<usize>() as u32,
+            parts,
+            selection: String::new(),
+            request: filling.material().to_owned(),
+            masked: filling.masked() as u32,
+            locked: 0,
+            confirm: true,
+            rest: None,
+            outside: 0,
+            prep_id: self.ai.keep(id, sheet.revision, Kept::Fill(filling)),
+        })
+    }
+
+    /// 짜 둔 것을 그대로 보내고 빈칸의 값을 받는다(`ai_fill`). 빈칸의 번호는 짤 때(`revision`)의 `form_read`와 같다. 짠 뒤에 문서가 바뀌었거나,
+    /// 이미 보냈거나, 버린 것이면 `AiStale`, 그만뒀으면(`ai_cancel`) `AiCancelled`. 이 문서의 AI를 껐으면 그 까닭. 기다리는 동안 문서를 고쳐도 된다.
+    pub fn ai_fill(&self, id: &str, prep: &str, provider: Arc<dyn crate::ai::AiProvider>) -> Result<(u64, crate::ai::Filled), ErrorCode> {
+        let (revision, (), filled) = self.send_kept(id, prep, Use::Fill, &self.fill, |kept| match kept {
+            Kept::Fill(f) => Some(((), move || provider.fill(&f))),
+            _ => None,
+        })?;
+        Ok((revision, filled))
+    }
+
+    /// 짜 둔 한 벌을 제 차선으로 그대로 보낸다. `run`은 꺼낸 것에서 곁들일 것과 보내는 일을 짓는다. 답을 받은 뒤 문서가 바뀌었는지는 보지 않는다.
+    fn send_kept<A, T: Send + 'static, F: FnOnce() -> Result<T, ErrorCode> + Send + 'static>(
+        &self,
+        id: &str,
+        prep: &str,
+        by: Use,
+        lane: &Lane<T>,
+        run: impl FnOnce(Kept) -> Option<(A, F)>,
+    ) -> Result<(u64, A, T), ErrorCode> {
         let h = self.handle(id, None)?;
         let stop = {
             let (ctx, save) = (self.ctx.clone(), h.save.clone());
@@ -2535,17 +2606,28 @@ impl DocManager {
             return Err(code);
         }
         // 번호표는 문서에 묻기 앞에서 뗀다: 큰 문서의 작업 줄을 기다리는 동안 그만둬도 보내지 않는다.
-        let ticket = self.brief.ticket();
+        let ticket = lane.ticket();
         // 자리를 먼저 잡는다. 도는 것이 있어 보내지 못한 것을 보낸 것으로 치지 않는다.
-        let busy = self.brief.claim()?;
-        let Some(KeptPrep { revision, ready: Kept::Brief(digest, outside), .. }) = self.ai.take(id, prep, true) else {
-            return Err(ErrorCode::AiStale);
-        };
+        let busy = lane.claim()?;
+        let kept = self.ai.take(id, prep, by).ok_or(ErrorCode::AiStale)?;
+        let revision = kept.revision;
+        let (aside, ask) = run(kept.ready).ok_or(ErrorCode::AiStale)?;
         self.call(id, None, |reply| Job::AiFresh { revision, reply })?;
-        let found = self.brief.run_in(busy, ticket, move || match stop() {
+        let got = lane.run_in(busy, ticket, move || match stop() {
             // 문서에 묻는 동안 껐다.
             Some(code) => Err(code),
-            None => provider.digest(&digest),
+            None => ask(),
+        })?;
+        Ok((revision, aside, got))
+    }
+
+    /// 짜 둔 공문 한 벌을 그대로 보내고 할 일과 근거를 받는다(`ai_brief`). 기다리는 동안 문서를 고쳐도 되고, 답의 자리는 읽은 때(`revision`)의
+    /// 것이다. 짠 뒤 문서가 바뀌었거나, 이미 보냈거나, 버린 것이면 아무것도 보내지 않고 `AiStale`. 이 문서의 AI를 껐으면 그 까닭, 앞서 보낸
+    /// 것이 아직 돌고 있으면 `AiBusy`(짜 둔 것은 그대로 남아 다시 보낼 수 있다), 그만뒀으면 `AiCancelled`.
+    pub fn ai_brief(&self, id: &str, prep: &str, provider: Arc<dyn crate::ai::AiProvider>) -> Result<crate::ai::DocBrief, ErrorCode> {
+        let (revision, outside, found) = self.send_kept(id, prep, Use::Brief, &self.brief, |kept| match kept {
+            Kept::Brief(digest, outside) => Some((outside, move || provider.digest(&digest))),
+            _ => None,
         })?;
         Ok(crate::ai::DocBrief { doc_id: id.to_owned(), revision, found, outside })
     }

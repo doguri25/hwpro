@@ -48,6 +48,7 @@ fn steps() -> Vec<Step> {
         ("ai_prepare(고른 글, 고르지 않은 요청)", ai_prepare),
         ("키 없이 ai_suggest", ai_no_key),
         ("키 없이 ai_brief(공문 정리)", brief_no_key),
+        ("form_read, 키 없이 ai_prepare(양식 채우기)", form_no_key),
         ("secret_status", secret_status),
         ("키 없이 secret_test", secret_test_no_key),
         ("model_status", model_status),
@@ -176,6 +177,19 @@ fn brief_no_key(t: &mut Tour) -> Result<(), String> {
         Err(e) if e.code == ErrorCode::AiNoKey => Ok(()),
         Err(e) => Err(format!("ai_brief가 AI_NO_KEY가 아닌 오류를 줌: {:?}", e.code)),
         Ok(_) => Err("ai_brief가 키 없이 성공함".into()),
+    }
+}
+
+/// 양식의 빈칸 읽기와 규칙으로 채우기는 네트워크도 키도 필요 없다. 키가 없으면 AI에 보낼 것은 짜지도 않는다.
+fn form_no_key(t: &mut Tour) -> Result<(), String> {
+    let r = call(&t.core, "form_read", json!({ "docId": t.first, "text": "성명: 홍길동" }))?;
+    if !r["blanks"].is_array() {
+        return Err(format!("form_read의 답에 blanks가 없음: {r}"));
+    }
+    match dispatch(&t.core, "ai_prepare", json!({ "docId": t.first, "purpose": "fill", "prompt": "성명은 홍길동" })) {
+        Err(e) if e.code == ErrorCode::AiNoKey => Ok(()),
+        Err(e) => Err(format!("ai_prepare(양식)가 AI_NO_KEY가 아닌 오류를 줌: {:?}", e.code)),
+        Ok(_) => Err("ai_prepare(양식)가 키 없이 성공함".into()),
     }
 }
 

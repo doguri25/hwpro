@@ -9,6 +9,7 @@
 
 mod band;
 mod base;
+mod blanks;
 mod brush;
 mod build;
 mod build_table;

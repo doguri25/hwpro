@@ -128,6 +128,39 @@
     }
   },
   {
+    "state": "ready",
+    "prepId": "prep-10",
+    "revision": 3,
+    "kind": "fill",
+    "parts": [
+      {
+        "at": {
+          "section": 0,
+          "para": 1,
+          "cell": [
+            {
+              "control": 0,
+              "cell": 1,
+              "para": 0
+            }
+          ]
+        },
+        "role": "label",
+        "chars": 0,
+        "labels": [],
+        "faint": false,
+        "text": "1교시 / 월"
+      }
+    ],
+    "selection": "",
+    "request": "월요일 첫 시간은 국어, 연락은 〔전화1〕",
+    "chars": 30,
+    "masked": 1,
+    "locked": 0,
+    "confirm": true,
+    "outside": 0
+  },
+  {
     "state": "miss",
     "why": "many",
     "word": "기한",

@@ -51,6 +51,7 @@ const ROUTES: &[(&str, Family)] = &[
     ("md_", Family::Md),
     ("ai_", Family::Ai),
     ("secret_", Family::Ai),
+    ("form_", Family::Ai),
     ("rec_", Family::Rec),
     ("model_", Family::Rec),
     ("wipe_", Family::Settings),
@@ -94,6 +95,13 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
 mod tests {
     use super::*;
     use crate::protocol::ErrorCode;
+
+    #[test]
+    fn form_commands_reach_the_ai_module() {
+        assert_eq!(route("form_read"), Some(Family::Ai));
+        assert_eq!(super::super::dispatch(&Core::new(), "form_read", Value::Null).unwrap_err().code, ErrorCode::BadArgs);
+        assert_eq!(super::super::dispatch(&Core::new(), "form_nope", Value::Null).unwrap_err().code, ErrorCode::UnknownCommand);
+    }
 
     #[test]
     fn ext_unknown_name_is_unknown_command() {

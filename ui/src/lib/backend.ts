@@ -17,6 +17,8 @@ import {
   type CmdError,
   type DocCatalog,
   type DocBrief,
+  type FormFilled,
+  type FormSheet,
   type DocDues,
   type DocMemos,
   type PageNumberState,
@@ -118,11 +120,17 @@ export interface AppBackend extends Backend {
   aiPrepareBrief(docId: DocId): Promise<AiPrepared>;
   /** 짜 둔 문서 글을 그대로 보내고 할 일을 받는다(`ai_brief`). 짠 뒤 문서가 바뀌었으면 보내지 않고 `AI_STALE`. 기다리는 동안은 고쳐도 된다. */
   aiBrief(docId: DocId, prepId: string): Promise<DocBrief>;
+  /** 양식의 빈칸 모두와, 붙여 넣은 자료(비어도 된다)에서 이름이 맞는 값(`form_read`, 통신 없음). 고칠 수 없는 문서면 `NOT_EDITABLE`. */
+  formRead(docId: DocId, text: string): Promise<FormSheet>;
+  /** 규칙이 채우지 못한 빈칸의 이름과 자료를 짜 두고 보여 준다(`ai_prepare`의 `fill`, 통신 없음). 남은 빈칸이 없으면 `miss`의 `blank`. */
+  aiPrepareFill(docId: DocId, text: string): Promise<AiPrepared>;
+  /** 짜 둔 것을 그대로 보내고 빈칸의 값을 받는다(`ai_fill`). 문서를 고치지 않는다. */
+  aiFill(docId: DocId, prepId: string): Promise<FormFilled>;
   /** 이 문서의 AI를 끄거나(`off: true`) 켠다. `off`가 없으면 지금 값만 준다(`ai_doc`). 막혔으면 `why`가 그 까닭이다. */
   aiDoc(docId: DocId, off?: boolean): Promise<AiDoc>;
   /** AI를 끈 기록을 비운다(`ai_off_clear`). 앞서 끈 문서도 모두 풀린다. */
   aiOffClear(): Promise<void>;
-  /** 진행 중인 AI 요청을 그만둔다(`ai_cancel`). 답이 와도 버린다. `target`이 없으면 고치기만, `'summary'`면 녹음 요약만, `'brief'`면 공문 정리만. */
+  /** 진행 중인 AI 요청을 그만둔다(`ai_cancel`). 답이 와도 버린다. `target`이 없으면 고치기만, `'summary'`면 녹음 요약만, `'brief'`면 공문 정리만, `'fill'`이면 양식 채우기만. */
   aiCancel(target?: AiCancelTarget): Promise<void>;
   // ---- 첫 바퀴 E3 녹음 요약 (화면은 녹음 번호만 보낸다: 핵심부가 받아 적은 글을 읽어 가려서 보낸다. 소리는 보내지 않는다) ----
   /** 녹음을 요약한다(`ai_summarize`). 만들어 둔 것이 있으면 보내지 않고 그것을 준다(`again`이면 새로). 받아 적은 글이 없으면 `NO_TRANSCRIPT`. */
@@ -188,7 +196,7 @@ export interface AppBackend extends Backend {
 }
 
 /** `ai_cancel`이 그만둘 것. */
-export type AiCancelTarget = 'suggest' | 'summary' | 'brief';
+export type AiCancelTarget = 'suggest' | 'summary' | 'brief' | 'fill';
 
 /** 요약 항목의 근거: 받아 적은 글의 줄 번호(0부터)와 그 줄의 시작 시각. */
 export interface SummarySource {
@@ -580,6 +588,9 @@ export function createBackend(): AppBackend {
     aiSuggest: (docId: DocId, prepId: string) => call<AiSuggestion>('ai_suggest', { docId, prepId }),
     aiPrepareBrief: (docId: DocId) => call<AiPrepared>('ai_prepare', { docId, purpose: 'brief' }),
     aiBrief: (docId: DocId, prepId: string) => call<DocBrief>('ai_brief', { docId, prepId }),
+    formRead: (docId: DocId, text: string) => call<FormSheet>('form_read', { docId, text }),
+    aiPrepareFill: (docId: DocId, text: string) => call<AiPrepared>('ai_prepare', { docId, purpose: 'fill', prompt: text }),
+    aiFill: (docId: DocId, prepId: string) => call<FormFilled>('ai_fill', { docId, prepId }),
     aiDoc: (docId: DocId, off?: boolean) => call<AiDoc>('ai_doc', off === undefined ? { docId } : { docId, off }),
     aiOffClear: () => call<void>('ai_off_clear'),
     aiCancel: async (target?: AiCancelTarget) => {

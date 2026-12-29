@@ -30,7 +30,7 @@ use anthropic::types::beta::messages::{
     BetaOutputConfig, BetaStopReason, BetaTextBlockParam, MessageCreateParams,
 };
 
-use super::{digest, pipeline, summary, validate, Aim, AiProvider, Digest, Digested, KeyCheck, Prompt, Ready, SuggestResp, SummaryReq, SummaryResp};
+use super::{digest, fill, pipeline, summary, validate, Aim, AiProvider, Digest, Digested, Filled, Filling, KeyCheck, Prompt, Ready, SuggestResp, SummaryReq, SummaryResp};
 use crate::net::{self, Limits, NetError, NetPolicy};
 use crate::protocol::ErrorCode;
 use crate::secret::{KeyPresence, SecretKey, SecretStore};
@@ -236,6 +236,10 @@ impl AiProvider for ClaudeProvider {
         digest::pipeline(digest, |p| {
             self.ask(p, Shape { schema: digest::schema(), effort: BetaEffortLevel::Medium, timeout: self.summary_timeout })
         })
+    }
+
+    fn fill(&self, filling: &Filling) -> Result<Filled, ErrorCode> {
+        fill::pipeline(filling, |p| self.ask(p, Shape { schema: fill::schema(), effort: BetaEffortLevel::Low, timeout: self.summary_timeout }))
     }
 
     /// 이 모델의 정보를 묻는다(`GET /v1/models/{id}`). 답의 상태만 본다.

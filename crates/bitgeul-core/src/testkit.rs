@@ -1381,6 +1381,7 @@ pub fn refuse_fixture() -> Vec<u8> {
 /// - `cell-note.hwp`·`.hwpx`: `cell_note_fixture(false/true, false)` — 표 칸 안의 각주 장면.
 /// - `wide.hwp`·`.hwpx`: `wide_fixture(false/true, 3, ..)` — 머리말·꼬리말·각주까지 찾는 장면.
 /// - `wide-long.hwp`: 머리말이 "시험 머리말 둘째 머리말"이고, 첫 쪽의 문단 6이 세 쪽에 걸쳐 처음과 끝에 "별말"이 있는 여덟 쪽 넘는 문서.
+/// - `apply-form.hwp`·`.hwpx`: `apply_form_fixture(false/true)` — `/채우기`로 빈칸을 채우는 장면.
 /// - `form.hwp`·`.hwpx`: `form_fixture(false/true)` — 빈 양식의 채울 곳을 Tab으로 옮겨 다니며 채우는 장면.
 /// - `endnote.hwp`·`.hwpx`, `endnote-long.hwp`·`.hwpx`: `endnote_fixture(false/true, false/true)` — 짧은 미주와 두 단에 걸친 미주 장면.
 pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -1442,6 +1443,8 @@ pub fn write_e2e_fixtures(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         ("zone-link.hwpx", zone_link_fixture(true).0),
         ("form.hwp", form_fixture(false)),
         ("form.hwpx", form_fixture(true)),
+        ("apply-form.hwp", apply_form_fixture(false)),
+        ("apply-form.hwpx", apply_form_fixture(true)),
     ];
     let mut written = Vec::with_capacity(files.len());
     for (name, bytes) in files {
@@ -2336,6 +2339,45 @@ pub fn form_fixture(hwpx: bool) -> Vec<u8> {
     } else {
         doc.export_hwp_native().expect("hwp 내보내기")
     }
+}
+
+/// `/채우기`의 본보기: 지어낸 연수 신청서.
+///
+/// | 문단 | 글 |
+/// |---|---|
+/// | 0 | "연수 신청서" |
+/// | 1 | 3×4 표: "성명", "", "연락처", "" / "소속", "새봄초", "직위", "" / "신청 사유", ""(세 칸을 합친 칸) |
+/// | 2 | "같이 가는 사람" |
+/// | 3 | 3×3 표: "번호", "이름", "학년" / "1", "", "" / "2", "", "" |
+/// | 4 | "신청일:" |
+/// | 5 | "보낸 사람: " |
+/// | 6 | "위와 같이 신청합니다." |
+pub fn apply_form_fixture(hwpx: bool) -> Vec<u8> {
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["연수 신청서", "", "같이 가는 사람", "", "신청일:", "보낸 사람: ", "위와 같이 신청합니다."]);
+    let put = |doc: &mut DocumentCore, para: usize, cells: &[(usize, &str)]| {
+        for (cell, text) in cells {
+            doc.insert_text_in_cell_by_path(0, para, &[(0, *cell, 0)], 0, text).expect("칸 글");
+        }
+    };
+    // 아래 표부터 만들면 위 문단의 번호가 그대로다.
+    doc.create_table_native(0, 3, 0, 3, 3).expect("목록 표");
+    put(&mut doc, 3, &[(0, "번호"), (1, "이름"), (2, "학년"), (3, "1"), (6, "2")]);
+    doc.create_table_native(0, 1, 0, 3, 4).expect("신청 표");
+    doc.merge_table_cells_native(0, 1, 0, 2, 1, 2, 3).expect("합치기");
+    put(&mut doc, 1, &[(0, "성명"), (2, "연락처"), (4, "소속"), (5, "새봄초"), (6, "직위"), (8, "신청 사유")]);
+    if hwpx {
+        doc.export_hwpx_native().expect("hwpx 내보내기")
+    } else {
+        doc.export_hwp_native().expect("hwp 내보내기")
+    }
+}
+
+/// 쌍점으로 끝난 글이 둘인 양식(hwpx): "신청서", "성명:"(잠겼다), "연락처:".
+pub fn locked_form_fixture() -> Vec<u8> {
+    let mut doc = blank();
+    push_paragraphs(&mut doc, &["신청서", "성명:", "연락처:"]);
+    lock_hwpx_paras(&doc.export_hwpx_native().expect("hwpx 내보내기"), |i| i == 1)
 }
 
 /// `zone_fixture`의 머리말·꼬리말·각주·머리말 안 표의 칸·표 칸의 각주에서, 글의 마지막 한 글자에 링크를 건 문서. 주소는

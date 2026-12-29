@@ -447,8 +447,9 @@ export interface AiPart { at: ParaRef;
   text: string }
 /** 짜 두고 아직 보내지 않은 것. `ai_suggest`(`brief`면 `ai_brief`)에 `prepId`를 주면 여기 적힌 글만 그대로 나간다. */
 export interface AiReady { state: 'ready'; prepId: string; revision: number;
-  /** 고른 글, 고른 칸들, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. `review`는 맞춤법과 문장 검토, `brief`는 고치지 않고 읽기만 할 문서 전체(받은 공문 정리). */
-  kind: 'selection' | 'cells' | 'whole' | 'sort' | 'word' | 'caret' | 'review' | 'brief';
+  /** 고른 글, 고른 칸들, 문서 전체, 날짜 같은 갈래, 적은 말, 커서 문단. `review`는 맞춤법과 문장 검토, `brief`는 고치지 않고 읽기만 할 문서 전체(받은 공문 정리),
+   *  `fill`은 양식 채우기(`parts`는 빈칸의 이름, `request`는 붙여 넣은 자료). */
+  kind: 'selection' | 'cells' | 'whole' | 'sort' | 'word' | 'caret' | 'review' | 'brief' | 'fill';
   parts: AiPart[];
   /** 고른 글(가린 뒤). `parts`에 든 글을 다시 적은 것이다. 고르지 않았으면 빈 글. */
   selection: string;
@@ -497,6 +498,15 @@ export interface CheckFinding {
   sure: boolean; page: number | null; lastPage: number | null; locked: boolean;
 }
 export interface CheckResult { docId: DocId; revision: number; total: number; findings: CheckFinding[] }
+/** 양식의 채울 곳 하나(핵심부 `form::FormBlank`): 이름이 있는 빈 칸, 빈 누름틀, 쌍점으로 끝난 글의 뒤. 값은 `at`에 넣는다(`pad`면 앞에 빈칸 하나를 붙여). */
+export interface FormBlank { at: TextPos; kind: 'cell' | 'slot' | 'tail'; names: string[]; pad: boolean }
+/** 찾은 값. `blank`는 `FormSheet.blanks`의 차례. `sure`가 거짓이면 자료에 적힌 그대로가 아니다. */
+export interface FormFill { blank: number; value: string; sure: boolean }
+/** 양식의 빈칸과 자료에서 규칙이 찾은 값(`form_read`). `unclear`는 같은 이름이 여러 곳이라 고르지 못한 이름, `spare`는 문서에 없는 이름,
+ *  `over`는 붙여 넣은 표의 값 가운데 목록의 줄이 모자라 넣지 못한 수. */
+export interface FormSheet { docId: DocId; revision: number; blanks: FormBlank[]; locked: number; fills: FormFill[]; unclear: string[]; spare: string[]; over: number }
+/** AI가 찾은 값(`ai_fill`). `blank`는 같은 `revision`의 `form_read`의 차례다. */
+export interface FormFilled { docId: DocId; revision: number; fills: FormFill[]; note: string; dropped: number }
 /** 받은 문서의 메모 하나. `quote`는 메모가 걸린 글(앞부분만). 커서가 갈 수 없는 자리면 `start`·`end`·`page`가 null이다. */
 export interface Memo { author: string; text: string; quote: string; start: TextPos | null; end: TextPos | null; page: number | null; number: number; noEdit?: MemoFixed; noDrop?: MemoFixed }
 /** 메모를 고치거나 지울 수 없는 까닭: 자리(본문과 본문 표의 칸이 아니거나 여러 문단에 걸침), 잠긴 문단, 글 말고 다른 것이 든 메모, 댓글로 이어진 메모. */
@@ -1540,6 +1550,41 @@ export function isDocBrief(v: unknown): v is DocBrief {
   );
 }
 
+const isFormFill = (v: unknown): v is FormFill => isRec(v) && hasExactKeys(v, ['blank', 'value', 'sure']) && isUint(v.blank) && isStr(v.value) && isBool(v.sure);
+const areStrs = (v: unknown): v is string[] => Array.isArray(v) && v.every(isStr);
+
+export function isFormSheet(v: unknown): v is FormSheet {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'blanks', 'locked', 'fills', 'unclear', 'spare', 'over']) &&
+    isUint(v.over) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    isUint(v.locked) &&
+    Array.isArray(v.blanks) &&
+    v.blanks.every(
+      (b) => isRec(b) && hasExactKeys(b, ['at', 'kind', 'names', 'pad']) && isTextPos(b.at) && ['cell', 'slot', 'tail'].includes(b.kind as string) && areStrs(b.names) && b.names.length > 0 && isBool(b.pad),
+    ) &&
+    Array.isArray(v.fills) &&
+    v.fills.every((f) => isFormFill(f) && f.blank < (v.blanks as unknown[]).length) &&
+    areStrs(v.unclear) &&
+    areStrs(v.spare)
+  );
+}
+
+export function isFormFilled(v: unknown): v is FormFilled {
+  return (
+    isRec(v) &&
+    hasExactKeys(v, ['docId', 'revision', 'fills', 'note', 'dropped']) &&
+    isStr(v.docId) &&
+    isUint(v.revision) &&
+    Array.isArray(v.fills) &&
+    v.fills.every(isFormFill) &&
+    isStr(v.note) &&
+    isUint(v.dropped)
+  );
+}
+
 export function isSlotAt(v: unknown): v is SlotAt {
   return (
     isRec(v) &&
@@ -1585,7 +1630,7 @@ export function isAiPrepared(v: unknown): v is AiPrepared {
     hasExactKeys(v, ['state', 'prepId', 'revision', 'kind', 'parts', 'selection', 'request', 'chars', 'masked', 'locked', 'confirm', 'outside', ...given(v, ['rest'])]) &&
     isStr(v.prepId) &&
     isUint(v.revision) &&
-    ['selection', 'cells', 'whole', 'sort', 'word', 'caret', 'review', 'brief'].includes(v.kind as string) &&
+    ['selection', 'cells', 'whole', 'sort', 'word', 'caret', 'review', 'brief', 'fill'].includes(v.kind as string) &&
     (v.rest === undefined || (isRec(v.rest) && hasExactKeys(v.rest, ['count', 'at']) && isUint(v.rest.count) && isTextPos(v.rest.at))) &&
     Array.isArray(v.parts) &&
     v.parts.length > 0 &&

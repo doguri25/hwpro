@@ -1,0 +1,18 @@
+{
+  "docId": "d1",
+  "revision": 3,
+  "fills": [
+    {
+      "blank": 1,
+      "value": "국어",
+      "sure": true
+    },
+    {
+      "blank": 2,
+      "value": "사흘 동안",
+      "sure": false
+    }
+  ],
+  "note": "신청일이 더 필요합니다.",
+  "dropped": 1
+}

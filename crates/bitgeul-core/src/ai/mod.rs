@@ -15,6 +15,7 @@
 pub mod context;
 pub mod digest;
 pub mod edits;
+pub mod fill;
 #[cfg(any(test, feature = "testkit", debug_assertions))]
 pub mod fake;
 pub mod lane;
@@ -34,6 +35,7 @@ use crate::protocol::{ErrorCode, TextPos};
 
 pub use context::ParaRef;
 pub use digest::{Digest, Digested, DocBrief};
+pub use fill::{Filled, Filling};
 pub use ready::{Aim, AiPart, AiPrepared, AiRest, PartRole, Ready};
 pub use request::ClaudeProvider;
 pub use summary::{SummaryReq, SummaryResp};
@@ -179,6 +181,11 @@ pub trait AiProvider: Send + Sync {
 
     /// 짜 둔 공문 한 벌을 그대로 보내고 할 일과 근거를 받는다. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 구현하지 않은 제공자는 거절한다.
     fn digest(&self, _: &Digest) -> Result<Digested, ErrorCode> {
+        Err(ErrorCode::AiRefused)
+    }
+
+    /// 짜 둔 양식 채우기 한 벌을 그대로 보내고 빈칸의 값을 받는다. 키가 없으면 소켓을 만들기 전에 `AI_NO_KEY`. 구현하지 않은 제공자는 거절한다.
+    fn fill(&self, _: &Filling) -> Result<Filled, ErrorCode> {
         Err(ErrorCode::AiRefused)
     }
 

@@ -1,0 +1,73 @@
+// 양식 채우기(`/채우기`): 자료를 붙여 넣으면 이름이 맞는 빈칸에 값이 들고 → 나머지는 보낼 글을 보고 Enter → 고른 것만 한 번에 저장된다.
+// 개발 서버의 가짜 AI는 `이름은 값` 꼴만 찾고, '보낸 사람'에는 자료에 없는 말을 붙인다. `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
+import type { Page } from '@playwright/test';
+import { cmd, expect, inspectFile, notice, openForEdit, test, workCopy } from './fixtures';
+
+test.beforeEach(async ({ request }) => void (await cmd(request, 'ai_off_clear', {})));
+
+const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
+const card = (page: Page) => page.getByTestId('form-card');
+const sendCard = (page: Page) => page.getByTestId('send-card');
+const field = (page: Page, name: string) => card(page).getByRole('textbox', { name, exact: true });
+const MATERIAL = '신청일: 3월 2일\n연락처는 010-1234-5678, 직위는 교사.\n보낸 사람은 홍길동\n\n이름\t학년\n가온\t3\n나린\t5';
+
+async function open(page: Page): Promise<void> {
+  await page.keyboard.press('Control+f');
+  await bar(page).fill('/채우기');
+  await page.keyboard.press('Enter');
+  await expect(card(page)).toBeVisible();
+}
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: 붙여 넣고, 나머지는 AI로 찾아, 고른 것만 한 번에 넣는다`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `apply-form.${ext}`, `form-${ext}-${theme}`);
+    const before = (await inspectFile(request, path)).paragraphs;
+    await openForEdit(page, theme, path);
+    await open(page);
+    await page.getByTestId('form-source').fill(MATERIAL);
+    await expect(field(page, '이름 / 1')).toHaveValue('가온');
+    await expect(field(page, '학년 / 2')).toHaveValue('5');
+    await expect(field(page, '신청일')).toHaveValue('3월 2일');
+    await expect(field(page, '성명')).toHaveValue('');
+    if (process.env.BITGEUL_SHOT_DIR) await page.screenshot({ path: `${process.env.BITGEUL_SHOT_DIR}/form-card-${theme}.png` });
+
+    await page.getByTestId('form-ask').click();
+    await expect(sendCard(page)).toContainText('연락처는 〔전화1〕');
+    await expect(sendCard(page)).toContainText('신청 사유');
+    await expect(sendCard(page)).not.toContainText('새봄초');
+    if (process.env.BITGEUL_SHOT_DIR) await page.screenshot({ path: `${process.env.BITGEUL_SHOT_DIR}/form-send-${theme}.png` });
+    for (let k = 0; k < 10 && (await sendCard(page).count()); k++) {
+      await page.waitForTimeout(700);
+      await page.keyboard.press('Enter');
+    }
+    await expect(field(page, '연락처')).toHaveValue('010-1234-5678');
+    await expect(field(page, '보낸 사람')).toHaveValue('홍길동 드림');
+    // 자료에 없는 글이 든 값은 골라 두지 않는다.
+    await expect(card(page).getByRole('checkbox', { name: '보낸 사람 넣기' })).not.toBeChecked();
+    await field(page, '성명').fill('홍길동');
+    await field(page, '성명').press('Control+Enter');
+    await expect(card(page)).toHaveCount(0);
+    await expect(notice(page)).toHaveText('8곳을 채웠습니다. Ctrl+Z로 되돌릴 수 있습니다.');
+    await expect.poll(async () => (await inspectFile(request, path)).paragraphs).toContain('신청일: 3월 2일');
+    const after = (await inspectFile(request, path)).paragraphs;
+    expect(after.filter((p) => p.startsWith('보낸 사람'))).toEqual(before.filter((p) => p.startsWith('보낸 사람')));
+
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await inspectFile(request, path)).paragraphs).toEqual(before);
+  });
+}
+
+test('돌아가기를 누르면 아무것도 보내지 않고 적던 것이 남는다', async ({ page, request, theme }) => {
+  const path = await workCopy(request, 'apply-form.hwp', `form-back-${theme}`);
+  await openForEdit(page, theme, path);
+  let sent = 0;
+  page.on('request', (r) => void (r.url().endsWith('/cmd/ai_fill') && sent++));
+  await open(page);
+  await page.getByTestId('form-source').fill('직위는 교사');
+  await page.getByTestId('form-ask').click();
+  await expect(sendCard(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(card(page)).toBeVisible();
+  await expect(page.getByTestId('form-source')).toHaveValue('직위는 교사');
+  expect(sent).toBe(0);
+});

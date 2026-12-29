@@ -100,6 +100,9 @@ import type {
   CheckResult,
   DocDue,
   DocBrief,
+  FormBlank,
+  FormFilled,
+  FormSheet,
   DocDues,
   DocMemos,
   LinkAt,
@@ -4817,6 +4820,78 @@ export class FakeBackend implements AppBackend {
       if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
       this.briefSent.push(ready);
       return { gist: '', asks: [], others: [], more: 0, outside: ready.outside, ...this.briefs.get(docId), docId, revision: ready.revision };
+    });
+  }
+
+  // ---- 양식 채우기: 빈칸은 시험이 두고, 규칙은 `이름: 값` 줄에서 첫 이름이 같은 것만 본다. ----
+  private forms = new Map<DocId, FormBlank[]>();
+  formLocked = 0;
+  /** 양식 채우기로 나간 글. */
+  fillSent: AiReady[] = [];
+  /** 다음 `ai_fill`이 줄 값: 이름 → 값과 자료에 그대로 있는지. */
+  fillAnswer: Record<string, { value: string; sure: boolean }> = {};
+  fillNote = '';
+  setForm(docId: DocId, blanks: FormBlank[]): void {
+    this.forms.set(docId, blanks);
+  }
+
+  private formSheet(docId: DocId, revision: number, text: string): FormSheet {
+    const blanks = this.forms.get(docId) ?? [];
+    const pairs = text.split('\n').flatMap((l) => { const m = /^\s*([^:]+?)\s*:\s*(.+)$/.exec(l); return m ? [[m[1], m[2]] as const] : []; });
+    const at = (name: string) => blanks.flatMap((b, i) => (b.names[0] === name ? [i] : []));
+    const once = (name: string) => at(name).length === 1;
+    return {
+      docId, revision, blanks, locked: this.formLocked,
+      fills: pairs.flatMap(([n, value]) => (once(n) ? [{ blank: at(n)[0], value, sure: true }] : [])).sort((a, b) => a.blank - b.blank),
+      unclear: pairs.flatMap(([n]) => (at(n).length > 1 ? [n] : [])),
+      spare: pairs.flatMap(([n]) => (at(n).length === 0 ? [n] : [])),
+      over: 0,
+    };
+  }
+
+  async formRead(docId: DocId, text: string): Promise<FormSheet> {
+    // 자료는 기록하지 않는다.
+    return this.request('form_read', { docId }, docId, (_e, m) => {
+      if (m.viewOnly) throw fail('NOT_EDITABLE');
+      if (cpLen(text) > 20_000) throw new BackendError({ code: 'AI_TOO_LONG', message: '내부 오류입니다(코드: AI_TOO_LONG).' });
+      return this.formSheet(docId, m.revision, text);
+    });
+  }
+
+  async aiPrepareFill(docId: DocId, text: string): Promise<AiPrepared> {
+    return this.request('ai_prepare', { docId, purpose: 'fill' }, docId, (_e, m) => {
+      this.refuseOff(docId);
+      const reject = this.prepareRejects.shift();
+      if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
+      const sheet = this.formSheet(docId, m.revision, text);
+      const open = sheet.blanks.filter((_, i) => !sheet.fills.some((f) => f.blank === i));
+      if (open.length === 0) return this.onPrepared({ state: 'miss', why: 'blank' });
+      const parts = open.map((b): AiPart => ({ at: { section: b.at.section, para: b.at.para, cell: b.at.cell }, role: 'label', chars: 0, labels: [], faint: false, text: b.names.join(' / ') }));
+      const request = text.trim().replace(/01[016-9]-\d{3,4}-\d{4}/g, '〔전화1〕');
+      const ready: AiReady = {
+        state: 'ready', prepId: `prep-${++this.aiSeq}`, revision: m.revision, kind: 'fill', parts, selection: '', request,
+        chars: parts.reduce((n, p) => n + cpLen(p.text), cpLen(request)), masked: request.split('〔').length - 1, locked: 0, confirm: true, outside: 0,
+      };
+      this.ready.set(ready.prepId, ready);
+      return this.onPrepared(ready);
+    });
+  }
+
+  async aiFill(docId: DocId, prepId: string): Promise<FormFilled> {
+    return this.request('ai_fill', { docId, prepId }, docId, (_e, m) => {
+      this.refuseOff(docId);
+      const ready = this.ready.get(prepId);
+      this.ready.delete(prepId);
+      if (!ready || ready.kind !== 'fill' || ready.revision !== m.revision) throw staleAi();
+      const reject = this.aiRejects.shift();
+      if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
+      this.fillSent.push(ready);
+      const sent = new Set(ready.parts.map((p) => p.text));
+      const fills = (this.forms.get(docId) ?? []).flatMap((b, blank) => {
+        const hit = this.fillAnswer[b.names.join(' / ')];
+        return hit && sent.has(b.names.join(' / ')) ? [{ blank, ...hit }] : [];
+      });
+      return { docId, revision: ready.revision, fills, note: this.fillNote, dropped: 0 };
     });
   }
 

@@ -123,6 +123,8 @@ pub(crate) enum Job {
     /// AI에 보낼 것을 짠다(`ai_prep::prepare`). 통신은 없다.
     AiPrepare { ask: super::AiAsk, reply: Reply<super::ai_prep::Prepared> },
     /// 받은 공문 정리에 보낼 문서 글을 짠다(`ai_prep::letter`). 통신은 없고 문서를 바꾸지 않는다.
+    /// 양식의 빈칸과, 붙여 넣은 자료에서 규칙이 찾은 값(`ai_prep::sheet`).
+    FormSheet { text: String, reply: Reply<crate::form::FormSheet> },
     AiLetter(Reply<(u64, Result<super::ai_prep::Letter, super::ai_prep::NotFound>)>),
     /// 글을 읽은 뒤(`revision`) 문서가 그대로인가. 바뀌었거나 조합하는 중이면 `AI_STALE`. 문서를 바꾸지 않는다.
     AiFresh { revision: u64, reply: Reply<()> },
@@ -245,6 +247,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::AiFit { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::FormSheet { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::AiLetter(reply) => {
@@ -939,6 +944,11 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }),
             Job::AiPrepare { ask, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = super::ai_prep::prepare(side.kind(), e, &ask);
+                publish(shared, e, revision, side);
+                r
+            }),
+            Job::FormSheet { text, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                let r = super::ai_prep::sheet(side.kind(), e, &text);
                 publish(shared, e, revision, side);
                 r
             }),

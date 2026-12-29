@@ -62,6 +62,8 @@ pub enum AskKind {
     Caret,
     /// 맞춤법과 문장 검토: 고른 글(없으면 문서 전체)에서 틀린 곳을 찾는다.
     Review,
+    /// 양식 채우기: `parts`는 빈칸의 이름이고 `request`는 붙여 넣은 자료다(`crate::ai::fill`).
+    Fill,
     /// 받은 공문 정리: 고치지 않고 읽기만 할 문서 글 전체(`crate::ai::digest`).
     Brief,
 }

@@ -27,6 +27,7 @@ import { READ_MS } from '../ai/aiSession.svelte';
 import { CHECK_TEXT } from '../check/checkText';
 import { MEMO_TEXT } from '../memo/memoText';
 import { BRIEF_TEXT } from '../brief/briefText';
+import { FORM_TEXT } from '../form/formText';
 import { readMemoAuthor } from '../memo/memoAuthor';
 import type { MemoDraftAt } from '../memo/memoSession.svelte';
 import { SLOT_TEXT } from '../edit/slotText';
@@ -66,6 +67,12 @@ export interface BriefControl {
   giveUp(docId: DocId): boolean;
 }
 
+/** `/채우기`가 쓰는 양식 채우기 세션의 몫(`FormSession`). */
+export interface FormControl {
+  /** 지금 문서의 빈칸을 찾아 카드를 띄운다. `text`는 자료로 적어 둘 글. */
+  show(docId: DocId, text?: string): Promise<boolean>;
+}
+
 /** `/메모`가 쓰는 메모 목록 세션의 몫(`MemoSession`). */
 export interface MemoControl {
   readonly shown: unknown;
@@ -95,7 +102,7 @@ export interface FeatureLayerApi {
   /** 오른쪽 위에 카드가 뜰 자리가 있는가. 이 문서의 AI 제안이 쓰고 있으면 알리고 false. */
   hasRoom(): boolean;
   /** 그 카드가 보이게 앞에 떠 있는 것을 거둔다. */
-  makeRoom(card: 'memo' | 'brief' | 'check' | 'summary'): void;
+  makeRoom(card: 'memo' | 'form' | 'brief' | 'check' | 'summary'): void;
   /** 최근 문서 카드(`/최근`). */
   openRecent(): void;
 }
@@ -125,6 +132,8 @@ export interface FeatureCtx {
   ai?: { cancel(docId: DocId): boolean };
   /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
   memo?: MemoControl;
+  /** 양식 채우기 세션. 없으면 `/채우기`는 마치지 못한다. */
+  form?: FormControl;
   /** 기한 목록 세션. 없으면 `/공문`은 마치지 못한다. */
   brief?: BriefControl;
   /** 채울 곳으로 가기(`/채울곳`). 지금 문서를 고칠 수 없으면 null. 갔거나 빈 곳이 없으면 true. */
@@ -433,6 +442,22 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
     }
     case 'brief':
       return openBrief(ctx);
+    case 'form': {
+      if (!ctx.form) return false;
+      if (!ctx.tab || ctx.tab.status.state !== 'ready') {
+        ctx.say(FORM_TEXT.noDoc);
+        return false;
+      }
+      const { editable, reason } = ctx.tab.status.editable;
+      if (!editable) {
+        ctx.say(reason ? NOT_EDITABLE_TEXT[reason] : FORM_TEXT.viewOnly, 5000);
+        return false;
+      }
+      if (!hasRoom(ctx)) return false;
+      const done = await ctx.form.show(ctx.tab.docId, cmd.arg);
+      if (done) ctx.layer?.makeRoom('form');
+      return done;
+    }
     case 'slot': {
       if (!ctx.tab || ctx.tab.status.state !== 'ready') {
         ctx.say(SLOT_TEXT.noDoc);

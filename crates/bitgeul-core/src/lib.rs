@@ -13,6 +13,7 @@ pub mod desktop;
 pub mod docfonts;
 pub mod engine;
 pub mod env;
+pub mod form;
 pub mod fsio;
 pub mod net;
 pub mod history;

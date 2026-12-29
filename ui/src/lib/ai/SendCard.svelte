@@ -11,6 +11,7 @@
   import { repeats } from '../heldKey';
   import type { AiPreview, Painted, SendCardState } from './aiPreview.svelte';
   import { pickedOnly } from './aiSession.svelte';
+  import { FORM_TEXT } from '../form/formText';
   import { AI_TEXT, filled } from './aiText';
   import { FADE, ReadDown } from './readDown';
 
@@ -50,6 +51,9 @@
   const pieces = (text: string) => text.split(SPLIT).map((t, i) => ({ t, kind: i % 2 === 0 ? 'plain' : t[0] === '〔' ? 'masked' : 'hidden' }));
   const veiled = (text: string) => pieces(text).reduce((n, p) => n + (p.kind === 'hidden' ? [...p.t].length : 0), 0);
 
+  /** 양식 채우기의 부탁하는 말은 붙여 넣은 자료고, 줄은 빈칸의 이름이다. */
+  const askTag = $derived(ready.kind === 'fill' ? FORM_TEXT.sendAsk : AI_TEXT.sendAsk);
+  const sizeOf = (r: typeof ready, bare = false) => (r.kind === 'fill' ? FORM_TEXT.sendSize(r.parts.length, r.chars, r.masked) : AI_TEXT.sendSize(r, bare));
   /** 묻는 까닭과, 보내지 않거나 종이만 보아서는 모르는 글의 수. */
   const why = $derived(
     [
@@ -57,6 +61,7 @@
       ready.locked ? AI_TEXT.sendLocked(ready.locked) : '',
       ready.rest ? AI_TEXT.reviewPart(ready.rest.count) : '',
       ready.kind === 'review' && !ready.selection ? AI_TEXT.reviewAside : '',
+      ready.kind === 'fill' ? FORM_TEXT.sendWhy : '',
       ready.kind === 'brief' ? AI_TEXT.sendLetter(ready.outside, ready.parts.filter((p) => p.faint).length, veiled(ready.parts.map((p) => p.text).join('\n'))) : '',
     ].filter(Boolean).join(' '),
   );
@@ -237,19 +242,20 @@
 >
   <header>
     <h2>{card ? AI_TEXT.sendTitle : AI_TEXT.stripTitle}</h2>
-    <span class="size" data-testid="send-size">{AI_TEXT.sendSize(ready, session.bare)}</span>
+    <span class="size" data-testid="send-size">{sizeOf(ready, session.bare)}</span>
     {#if !card}<span class="go" data-testid="send-go"><span class="keycap">Enter</span>{does}</span>{/if}
   </header>
   {#if why}<p class="why">{why}</p>{/if}
   <div class="pane">
     <div class="body" class:more={rest !== null} style:--fade="{FADE}px" bind:this={list} onscroll={() => look()}>
       <div bind:this={content}>
-        {#if card}<p class="ask"><span class="tag">{AI_TEXT.sendAsk}</span><span data-testid="send-request">{@render put(ready.request)}</span></p>{/if}
+        {#if card}<p class="ask"><span class="tag">{askTag}</span><span data-testid="send-request">{@render put(ready.request)}</span></p>{/if}
         {#if chosen}<p class="ask"><span class="tag">{AI_TEXT.sendChosen}</span><span data-testid="send-chosen">{@render put(chosen)}</span></p>{/if}
+        {#if ready.kind === 'fill'}<p class="tag">{FORM_TEXT.list}</p>{/if}
         <ol bind:this={items}>
           {#each rows as { p, names }, i (i)}
-            <li class:aside={p.role !== 'target'} class:cell={p.at.cell.length > 0} data-testid="send-row">
-              {#if AI_TEXT.sendRole[p.role]}<span class="tag">{AI_TEXT.sendRole[p.role]}</span>{/if}{#if [p, ...names].some((x) => x.faint)}<span class="tag dim" data-testid="send-faint">{AI_TEXT.faint}</span>{/if}{#if names.length > 0}<b class="name">{#each names as n, k (k)}{k > 0 ? ' · ' : ''}<span class="text" data-testid="send-part">{@render put(n.text)}</span>{/each}{': '}</b>{/if}<span class="text" data-testid="send-part">{@render put(p.text)}</span>
+            <li class:aside={p.role !== 'target'} class:cell={ready.kind === 'fill' || p.at.cell.length > 0} data-testid="send-row">
+              {#if ready.kind !== 'fill' && AI_TEXT.sendRole[p.role]}<span class="tag">{AI_TEXT.sendRole[p.role]}</span>{/if}{#if [p, ...names].some((x) => x.faint)}<span class="tag dim" data-testid="send-faint">{AI_TEXT.faint}</span>{/if}{#if names.length > 0}<b class="name">{#each names as n, k (k)}{k > 0 ? ' · ' : ''}<span class="text" data-testid="send-part">{@render put(n.text)}</span>{/each}{': '}</b>{/if}<span class="text" data-testid="send-part">{@render put(p.text)}</span>
             </li>
           {/each}
         </ol>
@@ -263,7 +269,7 @@
       <button class="no" onclick={back}><span>{AI_TEXT.sendBack}</span><span class="keycap">Esc</span></button>
       <button class="ok" onclick={(e) => press(e.timeStamp)}><span>{rest === null ? AI_TEXT.sendOk : rest < 0 ? AI_TEXT.sendUp : AI_TEXT.sendDown}</span><span class="keycap">Enter</span></button>
     </footer>
-    <Announce text={[AI_TEXT.sendTitle, AI_TEXT.sendSize(ready), why, `${AI_TEXT.sendAsk} ${ready.request}`, ...ready.parts.map((p) => (p.faint ? `${AI_TEXT.faint} ` : '') + p.text), AI_TEXT.sendNote].filter(Boolean).join('. ')} />
+    <Announce text={[AI_TEXT.sendTitle, sizeOf(ready), why, `${askTag} ${ready.request}`, ...ready.parts.map((p) => (p.faint ? `${AI_TEXT.faint} ` : '') + p.text), AI_TEXT.sendNote].filter(Boolean).join('. ')} />
   {/if}
 </section>
 

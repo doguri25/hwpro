@@ -29,6 +29,7 @@
 //!   없으면 본문과 표 칸의 글자가 있는 문단을 처음부터(`from`만 주면 그 문단부터) 20,000자, 400문단까지 싣는다. `kind`는 `review`이고, 더
 //!   남았으면 `rest { count, at }`에 남은 문단의 수와 이어서 볼 자리가 있다. `bare`나 `typing`을 함께 주면 `BAD_ARGS`.
 //!   `purpose: "brief"`면 받은 공문 정리에 보낼 문서 글 전체다(아래). 없으면 고치기다.
+//!   `purpose: "fill"`이면 양식 채우기(아래)이고 `prompt`는 붙여 넣은 자료다.
 //! - `ai_suggest { docId, prepId }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped, more }`.
 //!   짜 둔 것을 그대로 보낸다. 한 번 보내면 버린다. 짠 뒤 문서가 바뀌었거나 없는 번호면 보내지 않고 `AI_STALE`(화면은 다시 짜서
 //!   보인다). 요청은 관리자의 AI 스레드 하나에서 돈다(문서 고치기를 막지 않는다). 제공자는 `CoreConfig::ai`(시험·개발 서버의 가짜),
@@ -43,7 +44,7 @@
 //!   못하면 `WRITE_FAILED`.
 //! - `ai_off_clear` → `null`. 끈 기록을 비운다: 앞서 끈 문서도 모두 켜진다. 적지 못하면 `WRITE_FAILED`.
 //! - `ai_cancel { target? }` → `null`. 진행 중·줄에 선 요청의 답을 모두 버린다(연결은 끊지 못할 수 있다).
-//!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만, `"brief"`면 공문 정리만. 다른 값은 `BAD_ARGS`.
+//!   `target`이 없거나 `"suggest"`면 고치기만, `"summary"`면 녹음 요약만, `"brief"`면 공문 정리만, `"fill"`이면 양식 채우기만. 다른 값은 `BAD_ARGS`.
 //! - 요청 말(`prompt`)은 앞뒤 공백을 지운 뒤 1~2000자. 없으면 `BAD_ARGS`, 넘으면 `AI_TOO_LONG`. 문서 글·요청 말·키는 로그에 찍지 않는다.
 //!
 //! 받은 공문 정리(`/공문`의 할 일, 규칙은 `crate::ai::digest`). 고치기와 같은 두 걸음이고 문서를 바꾸지 않는다. 보기만 되는 문서에서도 된다.
@@ -54,6 +55,16 @@
 //!   more, outside }`. 짜 둔 것을 그대로 보낸다(한 번 보내면 버린다). `what`과 `gist`만 AI가 적은 글이고 나머지는 문서에서 잘라 낸 글과 자리다.
 //!   짠 뒤 문서가 바뀌었거나 없는 번호, 고치기로 짠 번호면 보내지 않고 `AI_STALE`. 기다리는 동안 문서를 고쳐도 답을 준다: 자리는 `revision`의 것이다.
 //!   앞서 보낸 것이 아직 돌고 있으면 `AI_BUSY`. 끈 문서, 키, 그만두기는 고치기와 같다.
+//!
+//! 양식 채우기(`/채우기`, 규칙은 `crate::form`과 `crate::ai::fill`):
+//! - `form_read { docId, text? }` → `FormSheet { docId, revision, blanks: [{ at, kind, names, pad }], locked, fills: [{ blank, value, sure }], unclear,
+//!   spare, over }`. 이름이 있는 빈칸 모두와, 자료에서 이름이 글자까지 맞는 값. 통신이 없고 키가 없어도 된다. AI를 끈 문서에서도 된다. 고칠 수 없는
+//!   문서면 `NOT_EDITABLE`, 자료가 20,000자를 넘으면 `AI_TOO_LONG`.
+//! - `ai_prepare { docId, purpose: "fill", prompt }` → `AiPrepared`. `kind`는 `fill`, `parts`는 규칙이 채우지 못한 빈칸의 이름(가린 뒤), `request`는
+//!   자료(가린 뒤)다. 문서의 다른 글은 싣지 않는다. 남은 빈칸이 없으면 `miss`의 `blank`.
+//! - `ai_fill { docId, prepId }` → `FormFilled { docId, revision, fills, note, dropped }`. 짜 둔 것을 그대로 보낸다(한 번 보내면 버린다). `blank`는 같은
+//!   `revision`의 `form_read`의 차례다. 자료에 적힌 그대로가 아닌 값은 `sure: false`다. 기다리는 동안 문서를 고쳐도 된다. 도는 것이 있으면
+//!   `AI_BUSY`. 그만두기는 `ai_cancel { target: "fill" }`.
 //!
 //! 녹음 요약(E3, 규칙은 `crate::ai::summary`):
 //! - `ai_summarize { recId, again? }` → `SummaryResp { recId, summary, decisions: [{ text, sources: [{ line, startMs }], grounded }],
@@ -73,6 +84,7 @@ use serde_json::Value;
 
 use super::Core;
 use crate::ai::{summary, AiProvider, ClaudeProvider, KeyCheck, SummaryReq};
+use crate::form::FormFilled;
 use crate::protocol::{CellSel, CmdError, ErrorCode, TextPos};
 use crate::rec::{read_transcript, store};
 use crate::secret::{wipe, SecretKey};
@@ -94,6 +106,8 @@ pub(super) fn dispatch(core: &Core, name: &str, args: Value) -> Option<Result<Va
         "ai_prepare" => ai_prepare(core, args),
         "ai_suggest" => ai_suggest(core, args),
         "ai_brief" => ai_brief(core, args),
+        "form_read" => form_read(core, args),
+        "ai_fill" => ai_fill(core, args),
         "ai_summarize" => ai_summarize(core, args),
         "ai_cancel" => ai_cancel(core, args),
         _ => return None,
@@ -241,6 +255,7 @@ enum Purpose {
     #[default]
     Edit,
     Review,
+    Fill,
     Brief,
 }
 
@@ -281,6 +296,9 @@ fn provider(core: &Core) -> Arc<dyn AiProvider> {
 fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: PrepareArgs = super::parse(args)?;
     let (brief, review) = (a.purpose == Purpose::Brief, a.purpose == Purpose::Review);
+    if a.purpose == Purpose::Fill {
+        return ai_prepare_fill(core, &a);
+    }
     let request = a.prompt.trim();
     match request.chars().count() {
         // 공문 정리의 부탁은 핵심부에 정해 둔 글이다. 적은 말이나 자리를 함께 주면 받지 않는다.
@@ -308,6 +326,46 @@ fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
     super::json(&core.docs.ai_prepare(&a.doc_id, ask).map_err(CmdError::new)?)
 }
 
+/// 양식 채우기: `prompt`가 붙여 넣은 자료다. 자리를 함께 주면 받지 않는다.
+fn ai_prepare_fill(core: &Core, a: &PrepareArgs) -> Result<Value, CmdError> {
+    if a.prompt.trim().is_empty() || a.from.is_some() || a.to.is_some() || a.cells.is_some() || a.bare || a.typing {
+        return Err(CmdError::new(ErrorCode::BadArgs));
+    }
+    if a.prompt.chars().count() > crate::form::MAX_TEXT {
+        return Err(CmdError::new(ErrorCode::AiTooLong));
+    }
+    if let Some(code) = core.docs.ai_stop(&a.doc_id).map_err(CmdError::new)? {
+        return Err(CmdError::new(code));
+    }
+    if provider(core).has_key() == Some(false) {
+        return Err(CmdError::new(ErrorCode::AiNoKey));
+    }
+    super::json(&core.docs.ai_prepare_fill(&a.doc_id, &a.prompt).map_err(CmdError::new)?)
+}
+
+/// `form_read`의 인자. 붙여 넣은 자료가 있으므로 `Debug`를 붙이지 않는다.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FormArgs {
+    doc_id: String,
+    #[serde(default)]
+    text: String,
+}
+
+fn form_read(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: FormArgs = super::parse(args)?;
+    if a.text.chars().count() > crate::form::MAX_TEXT {
+        return Err(CmdError::new(ErrorCode::AiTooLong));
+    }
+    super::json(&core.docs.form_read(&a.doc_id, &a.text).map_err(CmdError::new)?)
+}
+
+fn ai_fill(core: &Core, args: Value) -> Result<Value, CmdError> {
+    let a: SuggestArgs = super::parse(args)?;
+    let (revision, f) = core.docs.ai_fill(&a.doc_id, &a.prep_id, provider(core)).map_err(CmdError::new)?;
+    super::json(&FormFilled { doc_id: a.doc_id, revision, fills: f.fills, note: f.note, dropped: f.dropped })
+}
+
 fn ai_suggest(core: &Core, args: Value) -> Result<Value, CmdError> {
     let a: SuggestArgs = super::parse(args)?;
     super::json(&core.docs.ai_send(&a.doc_id, &a.prep_id, provider(core)).map_err(CmdError::new)?)
@@ -331,6 +389,7 @@ fn ai_cancel(core: &Core, args: Value) -> Result<Value, CmdError> {
         None | Some("suggest") => core.docs.ai_cancel(),
         Some("summary") => core.docs.summary.cancel(),
         Some("brief") => core.docs.brief.cancel(),
+        Some("fill") => core.docs.fill.cancel(),
         Some(_) => return Err(CmdError::new(ErrorCode::BadArgs)),
     }
     Ok(Value::Null)
