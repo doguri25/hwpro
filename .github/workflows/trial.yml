@@ -61,6 +61,10 @@ jobs:
       - name: 앱 묶음 만들기(deb)
         run: pnpm tauri build --bundles deb
 
+      # gzip deb를 xz로 다시 담는다(담긴 파일은 그대로, 크기만 8MB쯤 준다)
+      - name: deb 다시 담기(xz)
+        run: scripts/repack-deb.sh target/release/bundle/deb
+
       - name: 파일 해시 적기
         run: |
           cd target/release/bundle/deb

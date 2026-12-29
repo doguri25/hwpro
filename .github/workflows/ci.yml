@@ -117,6 +117,13 @@ jobs:
         if: runner.os == 'Linux'
         run: pnpm tauri build --bundles deb
 
+      # gzip deb를 xz로 다시 담는다(담긴 파일은 그대로, 크기만 8MB쯤 준다). 아래 설치 확인은 다시 담은 것으로 한다.
+      - name: deb 다시 담기(xz)
+        if: runner.os == 'Linux'
+        run: |
+          scripts/repack-deb.sh --self-test
+          scripts/repack-deb.sh target/release/bundle/deb
+
       - name: 시험 문서 만들기(리눅스)
         if: runner.os == 'Linux'
         run: cargo run -p bitgeul-core --features testkit --example make_fixtures target/fixtures

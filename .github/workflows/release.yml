@@ -105,6 +105,10 @@ jobs:
           fi
           pnpm tauri build --bundles deb ${args[@]+"${args[@]}"}
 
+      # gzip deb를 xz로 다시 담는다(담긴 파일은 그대로, 크기만 8MB쯤 준다)
+      - name: deb 다시 담기(xz)
+        run: scripts/repack-deb.sh target/release/bundle/deb
+
       # 설치 파일 크기(PRD: 30MB 이하). 게시하는 deb는 여기서도 본다(22.04·24.04 둘 다).
       - name: deb 크기 확인(30,000,000바이트 이하)
         run: |
