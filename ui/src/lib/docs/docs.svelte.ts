@@ -587,10 +587,10 @@ export class DocsStore {
   };
 
   /** 다른 형식으로 바꿔 보고 달라지는 것을 준다. `settle`을 먼저 기다린다. 파일은 쓰지 않는다. 실패는 던진다. */
-  convert = async (docId: DocId, settle?: Settle): Promise<ConvertReport> => {
+  convert = async (docId: DocId, to: DocFormat, settle?: Settle): Promise<ConvertReport> => {
     try {
       await settle?.();
-      return await this.backend.docConvert(docId);
+      return await this.backend.docConvert(docId, to);
     } catch (e) {
       this.dropIfUnknown(docId, e);
       throw e;

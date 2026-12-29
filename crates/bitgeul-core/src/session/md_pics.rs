@@ -94,9 +94,7 @@ pub(super) fn assign(md: &MdDoc, target: &Path, pics: &[NewPic]) -> (Names, Vec<
     if pics.is_empty() {
         return (names, assets);
     }
-    let stem = target.file_stem().map_or_else(|| "그림".to_owned(), |s| s.to_string_lossy().into_owned());
-    let folder = format!("{stem}.assets");
-    let dir = target.parent().unwrap_or(Path::new("")).join(&folder);
+    let (folder, dir) = folder_of(target);
     let mut placed = md.placed.lock().unwrap_or_else(|e| e.into_inner());
     if placed.dir != dir {
         *placed = Placed { dir: dir.clone(), names: BTreeMap::new() };
@@ -116,6 +114,31 @@ pub(super) fn assign(md: &MdDoc, target: &Path, pics: &[NewPic]) -> (Names, Vec<
         assets.push(Asset { path: dir.join(&name), bytes: pic.bytes.clone() });
     }
     (names, assets)
+}
+
+/// 문서 `target` 옆에 처음 두는 그림마다의 상대 경로와 쓸 파일. 이름은 비었거나 같은 바이트가 든 첫 번호다.
+pub(super) fn beside(target: &Path, pics: &[(&str, Arc<[u8]>)]) -> (Vec<String>, Vec<Asset>) {
+    let (folder, dir) = folder_of(target);
+    let mut names: Vec<String> = Vec::new();
+    let mut assets = Vec::new();
+    for (ext, bytes) in pics {
+        let free = |name: &String| {
+            let path = dir.join(name);
+            !names.iter().any(|n| n.ends_with(&format!("/{name}"))) && (std::fs::symlink_metadata(&path).is_err() || same_file(&path, bytes))
+        };
+        let name = (1u32..).map(|n| format!("그림{n}.{ext}")).find(free).unwrap_or_default();
+        names.push(format!("{folder}/{name}"));
+        assets.push(Asset { path: dir.join(&name), bytes: bytes.clone() });
+    }
+    (names, assets)
+}
+
+/// 문서 옆 그림 폴더의 이름과 자리.
+fn folder_of(target: &Path) -> (String, PathBuf) {
+    let stem = target.file_stem().map_or_else(|| "그림".to_owned(), |s| s.to_string_lossy().into_owned());
+    let folder = format!("{stem}.assets");
+    let dir = target.parent().unwrap_or(Path::new("")).join(&folder);
+    (folder, dir)
 }
 
 /// 그림 파일을 둔다. 같은 파일이 이미 있으면 쓰지 않는다.

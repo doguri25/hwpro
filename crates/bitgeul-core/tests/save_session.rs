@@ -15,7 +15,7 @@ use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{compressed, cfb_streams, plain, unit_hash, unit_slices};
 use bitgeul_core::preserve::{text_walk, CaptureOptions, PreserveBase, UnitLock, VERIFY_SLOT};
-use bitgeul_core::protocol::{CmdError, DocStatus, DocSummary, EditCmd, ErrorCode, SaveReason, SaveState, TextPos};
+use bitgeul_core::protocol::{CmdError, DocFormat, DocStatus, DocSummary, EditCmd, ErrorCode, SaveReason, SaveState, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{
     all_locked_hwpx_fixture, hwp_fixture, hwpx_fixture, inner_hwp_fixture, locked_hwpx_fixture, md_sample, odt_sample,
@@ -974,7 +974,7 @@ fn convert_shows_first_and_then_writes_a_new_file() {
         std::fs::write(&path, &bytes).unwrap();
         let id = t.open(&path);
         t.insert(&id, 0, 0, "고침 ");
-        let r = t.m.convert(&id).unwrap();
+        let r = t.m.convert(&id, None).unwrap();
         assert_eq!((r.name.as_str(), serde_json::to_value(r.to).unwrap()), (format!("문서.{to}").as_str(), to.into()));
         assert_eq!(r.notes, []);
         assert_eq!(t.m.convert_hint(&id, r.ticket).unwrap(), (format!("문서.{to}"), Some(std::fs::canonicalize(t.dir.path()).unwrap())));
@@ -1002,11 +1002,11 @@ fn a_stale_conversion_is_not_written() {
     let other = t.open(&t.copy("다른.hwp"));
     let target = t.dir.path().join("바꾼 것.hwpx");
     let save = |id: &str, ticket: u32, p: &Path| t.m.save_converted(id, ticket, p).map(|c| c.name);
-    let old = t.m.convert(&id).unwrap().ticket;
+    let old = t.m.convert(&id, None).unwrap().ticket;
     assert_eq!(save(&other, old, &target), Err(ErrorCode::ConvertStale));
     t.insert(&id, 0, 0, "고침 ");
     assert_eq!(save(&id, old, &target), Err(ErrorCode::ConvertStale));
-    let now = t.m.convert(&id).unwrap().ticket;
+    let now = t.m.convert(&id, None).unwrap().ticket;
     assert_eq!(save(&id, old, &target), Err(ErrorCode::ConvertStale));
     // 확장자를 붙인 이름은 물은 적이 없다.
     std::fs::write(&target, "남의 파일").unwrap();
@@ -1018,9 +1018,9 @@ fn a_stale_conversion_is_not_written() {
     assert_eq!(save(&id, now, &target).as_deref(), Ok("바꾼 것.hwpx"));
     assert_eq!(file_text(&target)[0], format!("고침 {FIRST}"));
     // 원본과 이름이 같아도 확장자는 바꾼 형식의 것이다.
-    let again = t.m.convert(&id).unwrap().ticket;
+    let again = t.m.convert(&id, None).unwrap().ticket;
     assert_eq!(save(&id, again, &t.dir.path().join("문서.hwp")).as_deref(), Ok("문서.hwp.hwpx"));
-    let last = t.m.convert(&id).unwrap().ticket;
+    let last = t.m.convert(&id, None).unwrap().ticket;
     t.m.close(&id).unwrap();
     assert_eq!(save(&id, last, &target), Err(ErrorCode::UnknownDoc));
 }
@@ -1034,7 +1034,7 @@ fn a_conversion_from_before_a_reopening_is_stale() {
     let target = t.dir.path().join("바꾼 것.hwpx");
     let save = |ticket: u32| t.m.save_converted(&id, ticket, &target).map(|c| c.name);
 
-    let old = t.m.convert(&id).unwrap().ticket;
+    let old = t.m.convert(&id, None).unwrap().ticket;
     std::fs::write(&path, hwp_fixture(1)).unwrap();
     t.m.reload(&id).unwrap();
     ready(&t.m, &id);
@@ -1046,22 +1046,22 @@ fn a_conversion_from_before_a_reopening_is_stale() {
     let was = t.m.history_list(&id).unwrap().entries.iter().map(|e| e.version).min().unwrap();
     t.insert(&id, 0, 0, "둘 ");
     assert_eq!(t.quiet_save(&id), SaveState::Saved);
-    let old = t.m.convert(&id).unwrap().ticket;
+    let old = t.m.convert(&id, None).unwrap().ticket;
     t.m.history_restore(&id, was).unwrap();
     ready(&t.m, &id);
     assert_eq!(save(old), Err(ErrorCode::ConvertStale), "되살린 뒤");
     assert!(!target.exists());
-    let now = t.m.convert(&id).unwrap().ticket;
+    let now = t.m.convert(&id, None).unwrap().ticket;
     assert_eq!(save(now).as_deref(), Ok("바꾼 것.hwpx"));
 }
 
-/// 새 문서도 된다. 마크다운과 odt, 고칠 수 없는 문서는 이 길이 없다.
+/// 새 문서도 된다. 마크다운과 odt는 hwpx로만 간다(`convert_out.rs`).
 #[test]
-fn convert_is_for_hancom_documents() {
+fn convert_takes_new_documents_and_the_ways_we_know() {
     let t = env();
-    let new = t.m.new_doc(bitgeul_core::protocol::DocFormat::Hwpx).unwrap();
+    let new = t.m.new_doc(DocFormat::Hwpx).unwrap();
     ready(&t.m, &new.doc_id);
-    let r = t.m.convert(&new.doc_id).unwrap();
+    let r = t.m.convert(&new.doc_id, None).unwrap();
     assert!(r.name.ends_with(".hwp"), "{}", r.name);
     let target = t.dir.path().join(&r.name);
     t.m.save_converted(&new.doc_id, r.ticket, &target).unwrap();
@@ -1069,7 +1069,9 @@ fn convert_is_for_hancom_documents() {
     for (name, bytes) in [("가.md", md_sample()), ("나.odt", odt_sample())] {
         let path = t.dir.path().join(name);
         std::fs::write(&path, bytes).unwrap();
-        assert_eq!(t.m.convert(&t.open(&path)).map(|_| ()), Err(ErrorCode::NotEditable), "{name}");
+        let id = t.open(&path);
+        assert_eq!(t.m.convert(&id, Some(DocFormat::Hwp)).map(|_| ()), Err(ErrorCode::NotEditable), "{name}");
+        assert_eq!(t.m.convert(&id, None).unwrap().to, DocFormat::Hwpx, "{name}");
     }
 }
 
@@ -1080,7 +1082,7 @@ fn convert_says_refusal() {
     let id = t.open(&t.copy("문서.hwp"));
     t.insert(&id, 0, 0, "고침 ");
     t.m.force_verify_failure_for_test(&id).unwrap();
-    assert_eq!(t.m.convert(&id).map(|_| ()), Err(ErrorCode::SaveRefused));
+    assert_eq!(t.m.convert(&id, None).map(|_| ()), Err(ErrorCode::SaveRefused));
 }
 
 // ---------- 최근 문서 ----------
@@ -1104,7 +1106,7 @@ fn recent_documents_follow_what_was_opened() {
     std::fs::write(&broken, b"not a document").unwrap();
     let s = t.m.open_path(&broken);
     assert!(matches!(t.m.wait_settled(&s.doc_id, LONG).unwrap().status, DocStatus::Failed { .. }));
-    let new = t.m.new_doc(bitgeul_core::protocol::DocFormat::Hwpx).unwrap();
+    let new = t.m.new_doc(DocFormat::Hwpx).unwrap();
     ready(&t.m, &new.doc_id);
     t.m.save_copy(&id, &t.dir.path().join("사본.hwp")).unwrap();
     assert_eq!(names(), ["가.hwp", "나.hwp"]);

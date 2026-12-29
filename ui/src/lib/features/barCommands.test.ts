@@ -123,7 +123,7 @@ describe('/쪽나누기(N1)', () => {
   };
 
   test('고칠 수 있는 한글 문서면 보기의 쪽 나누기를 부르고 종이로 돌아간다', async () => {
-    for (const format of ['hwp', 'hwpx', undefined]) {
+    for (const format of ['hwp', 'hwpx', undefined] as const) {
       const r = await run({ docId: 'd1', name: 'a', status: ready(EDITABLE), format });
       expect([r.done, r.said]).toEqual([true, []]);
       expect(r.pageBreak).toHaveBeenCalledTimes(1);

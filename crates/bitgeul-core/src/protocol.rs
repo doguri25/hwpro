@@ -702,9 +702,15 @@ pub enum ConvertNote {
     Pages { from: u32, to: u32 },
     /// 글이나 그림의 자리가 눈에 띄게 달라지는 쪽(0부터).
     Drawn { pages: Vec<u32> },
+    /// 하던 일은 하지 않고 글로만 남는 것의 수.
+    Flat { what: ConvertThing, count: u32 },
+    /// 나뉘는 합친 칸의 수.
+    Unmerged { count: u32 },
+    /// 문서 옆 폴더에 따로 두는 그림의 수.
+    Beside { count: u32 },
 }
 
-/// `ConvertNote`가 말하는 것의 종류. 뒤의 넷은 `Dropped`에만 온다.
+/// `ConvertNote`가 말하는 것의 종류. 뒤의 일곱(`Listing` 빼고)은 `Dropped`에만 온다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConvertThing {
@@ -735,6 +741,14 @@ pub enum ConvertThing {
     History,
     /// 전자 서명.
     Signature,
+    /// 글꼴과 글자 크기, 색, 정렬.
+    Font,
+    /// 쪽 크기와 여백, 쪽 나눔.
+    Page,
+    /// 다단.
+    Columns,
+    /// 문단 앞의 번호와 글머리표.
+    Listing,
 }
 
 /// `doc_outside`의 답: 다른 프로그램이 열어 둔 파일을 바꿨는가. 보지 못한 것을 `Same`이라 하지 않는다.
@@ -2667,7 +2681,7 @@ pub fn not_editable_message(r: NotEditableReason) -> &'static str {
     match r {
         NotEditableReason::Distribution => "배포용 문서라 고칠 수 없습니다.",
         NotEditableReason::OldFormat => {
-            "이 형식(hwp 3.0·hml)은 아직 고칠 수 없습니다. 보기만 됩니다."
+            "옛 형식(hwp 3.0·hml)은 보기만 됩니다. /hwpx로 저장하면 고칠 수 있는 파일이 생깁니다."
         }
         NotEditableReason::HwpxNotReady => {
             "hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다."

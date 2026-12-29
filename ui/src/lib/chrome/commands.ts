@@ -29,7 +29,7 @@ import type { CommandItem } from './commandList';
 import { OUTSIDE_TEXT } from '../docs/outsideText';
 import { RECENT_TEXT } from '../recent/recentText';
 import { COPY_TEXT } from './copyText';
-import { CONVERT_TEXT } from '../convert/convertText';
+import { CONVERT_TEXT, FORMAT_NAMES, type ConvertTarget } from '../convert/convertText';
 import { NEW_DOC_TEXT } from './newDocText';
 
 export type BarCommand =
@@ -143,7 +143,7 @@ export function parseCommand(text: string): BarCommand {
   // 바뀐 곳 보기(`/바뀐 곳`).
   if ((name === '바뀐' && rest === '곳') || (name === '바뀐곳' && rest === '')) return { kind: 'changes' };
   // 다른 형식으로 저장(`/다른 형식`, `/hwpx로 저장`). 인자는 바꿀 형식이다.
-  const convert = /^(hwpx?)로(?:\s*(?:바꿔\s*)?저장)?$/i.exec(t);
+  const convert = /^(hwpx?|md|odt|마크다운)(?:으?로)(?:\s*(?:바꿔\s*)?저장)?$/i.exec(t);
   if (convert) return { kind: 'convert', arg: convert[1].toLowerCase() };
   if (name === '다른' && /^형식(?:으로)?(?:\s*저장)?$/.test(rest)) return { kind: 'convert', arg: '' };
   // 기능 명령. 영어 이름(`/pdf`)은 대소문자를 가리지 않는다.
@@ -180,9 +180,10 @@ export function copyItem(opts: { mac?: boolean; disabled?: boolean } = {}): Comm
   return opts.disabled ? { ...row, disabled: true } : row;
 }
 
-/** 명령 목록의 다른 형식으로 저장 줄. hwp와 hwpx 문서에서만 부른다. `hwpx`라고 쳐도 걸린다. */
-export function convertItem(to: 'hwp' | 'hwpx', opts: { disabled?: boolean } = {}): CommandItem {
-  const row: CommandItem = { id: 'convert', name: CONVERT_TEXT.commandName, alias: to, hint: CONVERT_TEXT.commandHint(to) };
+/** 명령 목록의 다른 형식으로 저장 줄. 먼저 권하는 형식(`hwpx`)으로 쳐도 걸린다. `md`와 `odt`는 새 문서의 이름이라 두지 않는다. */
+export function convertItem(to: readonly ConvertTarget[], opts: { disabled?: boolean } = {}): CommandItem {
+  const names = to.map((f) => FORMAT_NAMES[f]);
+  const row: CommandItem = { id: 'convert', name: CONVERT_TEXT.commandName, alias: to[0], hint: CONVERT_TEXT.commandHint(names.join(', ')) };
   return opts.disabled ? { ...row, disabled: true } : row;
 }
 

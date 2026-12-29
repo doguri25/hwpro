@@ -69,7 +69,7 @@ import {
   type TextPos,
   type UpdateStatus,
   type ZoneInfo,
-  type NewDocFormat,
+  type DocFormat, type NewDocFormat,
   type DataOpened,
   type DefaultsStatus,
 } from './protocol';
@@ -574,7 +574,7 @@ export function createBackend(): AppBackend {
       if (!isTauri()) return null;
       return invokeTauri<SavedCopy | null>('save_copy_dialog', { docId });
     },
-    docConvert: (docId: DocId) => call<ConvertReport>('doc_convert', { docId }),
+    docConvert: (docId: DocId, to: DocFormat) => call<ConvertReport>('doc_convert', { docId, to }),
     saveConvertDialog: async (docId: DocId, ticket: number) => {
       if (!isTauri()) return null;
       return invokeTauri<SavedCopy | null>('save_convert_dialog', { docId, ticket });

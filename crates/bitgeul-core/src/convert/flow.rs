@@ -1,0 +1,461 @@
+//! 한글 문서를 글의 흐름으로 읽는다: 문단, 표, 그림, 각주. 마크다운과 odt로 적는 두 길(`to_md`, `to_odt`)이 함께 쓴다.
+//!
+//! 모양은 풀지 않고 문서의 모양 번호로 둔다. 자리를 옮기거나 버린 것은 부르는 쪽이 셀 수 있게 여기서 지우지 않는다: 글로 옮길 수 없는 개체는
+//! [`Flow::left`]에 종류마다 센다.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use rhwp::model::control::{AutoNumber, AutoNumberType, Control, FieldType};
+use rhwp::model::document::Document;
+use rhwp::model::header_footer::HeaderFooterApply;
+use rhwp::model::hyperlink::{classify_destination, command_bookmark, command_uri};
+use rhwp::model::image::Picture;
+use rhwp::model::page::PageDef;
+use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::shape::{Caption, CaptionDirection, CommonObjAttr, DrawingObjAttr, ShapeObject};
+use rhwp::model::style::{CharShape, HeadType};
+use rhwp::model::table::Table;
+use rhwp::renderer::{format_number, NumberFormat};
+use rhwp::DocumentCore;
+
+use crate::engine::crop::shape_of;
+use crate::engine::edit::positions_of;
+use crate::protocol::ConvertThing;
+
+/// 표와 글상자를 이보다 깊이 따라가지 않는다.
+const MAX_DEPTH: u8 = 24;
+
+pub(super) struct Flow<'a> {
+    pub doc: &'a Document,
+    pub sections: Vec<Section<'a>>,
+    /// 각주와 미주. 글에서는 차례(0부터)로 가리킨다.
+    pub notes: Vec<Note<'a>>,
+    /// 옮길 자리가 없는 것의 수.
+    pub left: BTreeMap<ConvertThing, u32>,
+    /// 글은 남지만 하던 일은 하지 않는 것의 수.
+    pub flat: BTreeMap<ConvertThing, u32>,
+    /// 자르거나 돌리거나 뒤집은 그림의 수. 원래 그림으로 나간다.
+    pub reshaped: u32,
+}
+
+pub(super) struct Section<'a> {
+    pub page: &'a PageDef,
+    pub blocks: Vec<Block<'a>>,
+    pub heads: Vec<(HeaderFooterApply, Vec<Block<'a>>)>,
+    pub feet: Vec<(HeaderFooterApply, Vec<Block<'a>>)>,
+    /// 쪽 번호 자리(`PageNumberPos.position`)와 앞뒤 줄표.
+    pub number: Option<(u8, String)>,
+    pub columns: u16,
+}
+
+pub(super) struct Note<'a> {
+    pub end: bool,
+    pub blocks: Vec<Block<'a>>,
+}
+
+pub(super) enum Block<'a> {
+    Para(Para<'a>),
+    Table(Grid<'a>),
+}
+
+pub(super) struct Para<'a> {
+    pub of: &'a Paragraph,
+    pub head: Head,
+    /// 앞에서 쪽을 나눈다.
+    pub breaks: bool,
+    pub runs: Vec<Run<'a>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Head {
+    None,
+    Bullet(char),
+    /// 그려지는 번호 글(`1.`, `가.`).
+    Number(String),
+}
+
+pub(super) struct Run<'a> {
+    pub what: What<'a>,
+    /// 글자 모양 번호.
+    pub look: u32,
+    pub link: Option<Rc<str>>,
+}
+
+pub(super) enum What<'a> {
+    /// 줄바꿈과 탭도 글자로 들어 있다.
+    Text(String),
+    Note(usize),
+    Picture(Pic<'a>),
+    Box(Boxed<'a>),
+    Equation(&'a str),
+    /// 쪽 번호와 모두 몇 쪽인지. 머리말과 꼬리말에서만 뜻이 있다.
+    PageNumber,
+    PageCount,
+}
+
+pub(super) struct Pic<'a> {
+    pub of: &'a Picture,
+    pub place: &'a CommonObjAttr,
+}
+
+pub(super) struct Boxed<'a> {
+    pub place: &'a CommonObjAttr,
+    pub draw: &'a DrawingObjAttr,
+    pub blocks: Vec<Block<'a>>,
+}
+
+pub(super) struct Grid<'a> {
+    pub of: &'a Table,
+    /// `Table.cells`와 같은 차례.
+    pub cells: Vec<Vec<Block<'a>>>,
+}
+
+/// 문단 하나를 읽으며 그 뒤에 이을 것을 모은다.
+struct Reader<'a> {
+    core: &'a DocumentCore,
+    doc: &'a Document,
+    reshaped: u32,
+    notes: Vec<Note<'a>>,
+    left: BTreeMap<ConvertThing, u32>,
+    flat: BTreeMap<ConvertThing, u32>,
+    page: PageParts<'a>,
+}
+
+#[derive(Default)]
+struct PageParts<'a> {
+    heads: Vec<(HeaderFooterApply, Vec<Block<'a>>)>,
+    feet: Vec<(HeaderFooterApply, Vec<Block<'a>>)>,
+    number: Option<(u8, String)>,
+    columns: u16,
+}
+
+pub(super) fn read(core: &DocumentCore) -> Flow<'_> {
+    let doc = core.document();
+    let mut r = Reader { core, doc, reshaped: 0, notes: Vec::new(), left: BTreeMap::new(), flat: BTreeMap::new(), page: PageParts::default() };
+    let mut sections = Vec::new();
+    for s in &doc.sections {
+        let blocks = r.blocks(&s.paragraphs, 0);
+        let sheets = s.section_def.master_pages.len() as u32;
+        if sheets > 0 {
+            *r.left.entry(ConvertThing::MasterPage).or_default() += sheets;
+        }
+        let PageParts { heads, feet, number, columns } = std::mem::take(&mut r.page);
+        sections.push(Section { page: &s.section_def.page_def, blocks, heads, feet, number, columns: columns.max(1) });
+    }
+    let Reader { notes, left, flat, reshaped, .. } = r;
+    Flow { doc, sections, notes, left, flat, reshaped }
+}
+
+impl<'a> Reader<'a> {
+    fn blocks(&mut self, paras: &'a [Paragraph], depth: u8) -> Vec<Block<'a>> {
+        let mut out = Vec::new();
+        for p in paras {
+            self.para(p, depth, &mut out);
+        }
+        out
+    }
+
+    fn lose(&mut self, what: ConvertThing) {
+        *self.left.entry(what).or_default() += 1;
+    }
+
+    fn flatten(&mut self, what: ConvertThing) {
+        *self.flat.entry(what).or_default() += 1;
+    }
+
+    fn para(&mut self, p: &'a Paragraph, depth: u8, out: &mut Vec<Block<'a>>) {
+        let at = positions_of(p);
+        // 표는 글 사이에 둘 수 없어 문단을 나눈다. 다른 것은 글 사이에 그대로 둔다.
+        let mut order: Vec<usize> = (0..p.controls.len()).collect();
+        order.sort_by_key(|i| at[*i]);
+        let mut now = self.open(p, true);
+        let mut last = 0;
+        let mut split = false;
+        for i in order {
+            self.text(p, last, at[i], &mut now.runs);
+            last = last.max(at[i]);
+            let look = p.char_shape_id_at(at[i]).unwrap_or(0);
+            let what = match &p.controls[i] {
+                Control::Table(t) if depth < MAX_DEPTH => {
+                    let cells = t.cells.iter().map(|c| self.blocks(&c.paragraphs, depth + 1)).collect();
+                    let caption = self.caption(t.caption.as_ref(), depth);
+                    let above = t.caption.as_ref().is_some_and(|c| c.direction == CaptionDirection::Top);
+                    let breaks = std::mem::take(&mut now.breaks);
+                    if !now.runs.is_empty() {
+                        now.breaks = breaks;
+                        out.push(Block::Para(std::mem::replace(&mut now, self.open(p, false))));
+                    } else {
+                        now.breaks = breaks;
+                    }
+                    let grid = Block::Table(Grid { of: t, cells });
+                    let (first, second) = if above { (caption, vec![grid]) } else { (vec![grid], caption) };
+                    if now.breaks {
+                        // 표에는 쪽 나눔을 달 자리가 마땅치 않아 빈 문단이 대신 나눈다.
+                        out.push(Block::Para(std::mem::replace(&mut now, self.open(p, false))));
+                    }
+                    out.extend(first);
+                    out.extend(second);
+                    split = true;
+                    None
+                }
+                Control::Picture(pic) => {
+                    let what = Some(self.pic(pic));
+                    self.with_caption(pic.caption.as_ref(), depth, what, look, &mut now, out);
+                    None
+                }
+                Control::Shape(s) => {
+                    self.shape(s, depth, look, &mut now, out);
+                    None
+                }
+                Control::Equation(e) => Some(What::Equation(&e.script)),
+                Control::Footnote(n) => {
+                    let blocks = self.blocks(&n.paragraphs, depth + 1);
+                    self.notes.push(Note { end: false, blocks });
+                    Some(What::Note(self.notes.len() - 1))
+                }
+                Control::Endnote(n) => {
+                    let blocks = self.blocks(&n.paragraphs, depth + 1);
+                    self.notes.push(Note { end: true, blocks });
+                    Some(What::Note(self.notes.len() - 1))
+                }
+                Control::Header(h) => {
+                    let blocks = self.blocks(&h.paragraphs, depth + 1);
+                    self.page.heads.push((h.apply_to, blocks));
+                    None
+                }
+                Control::Footer(h) => {
+                    let blocks = self.blocks(&h.paragraphs, depth + 1);
+                    self.page.feet.push((h.apply_to, blocks));
+                    None
+                }
+                Control::PageNumberPos(n) => {
+                    let dash = if n.dash_char == '\0' { String::new() } else { n.dash_char.to_string() };
+                    self.page.number = Some((n.position, dash));
+                    None
+                }
+                Control::ColumnDef(c) => {
+                    self.page.columns = self.page.columns.max(c.column_count);
+                    None
+                }
+                Control::AutoNumber(n) => auto_number(n),
+                Control::Ruby(r) => {
+                    self.flatten(ConvertThing::Ruby);
+                    Some(What::Text(format!("{}({})", r.main_text, r.ruby_text)))
+                }
+                Control::CharOverlap(c) => {
+                    self.flatten(ConvertThing::Ruby);
+                    Some(What::Text(c.chars.iter().collect()))
+                }
+                Control::Hyperlink(h) => Some(What::Text(h.text.clone())),
+                Control::Field(f) => {
+                    match f.field_type {
+                        FieldType::Hyperlink => {}
+                        FieldType::Memo => self.lose(ConvertThing::Memo),
+                        _ if f.command.starts_with("MEMO/") => self.lose(ConvertThing::Memo),
+                        FieldType::ClickHere => self.flatten(ConvertThing::Slot),
+                        FieldType::Bookmark => self.lose(ConvertThing::Bookmark),
+                        _ => self.flatten(ConvertThing::Field),
+                    }
+                    None
+                }
+                Control::Bookmark(_) => {
+                    self.lose(ConvertThing::Bookmark);
+                    None
+                }
+                Control::Form(f) => {
+                    self.flatten(ConvertThing::Form);
+                    let said = if f.text.is_empty() { &f.caption } else { &f.text };
+                    Some(What::Text(said.clone()))
+                }
+                Control::Table(_) => {
+                    self.lose(ConvertThing::Table);
+                    None
+                }
+                Control::HiddenComment(_) | Control::IndexMark(_) | Control::Unknown(_) => {
+                    self.lose(ConvertThing::Other);
+                    None
+                }
+                Control::SectionDef(_) | Control::NewNumber(_) | Control::PageNumCtrl(_) | Control::PageHide(_) => None,
+            };
+            if let Some(what) = what {
+                now.runs.push(Run { what, look, link: None });
+            }
+        }
+        self.text(p, last, p.text.chars().count(), &mut now.runs);
+        // 표만 든 문단은 표가 그 자리를 차지한다.
+        if !split || !now.runs.is_empty() {
+            out.push(Block::Para(now));
+        }
+    }
+
+    fn pic(&mut self, pic: &'a Picture) -> What<'a> {
+        let shape = shape_of(self.core, pic);
+        let cut = shape.crop.is_some_and(|c| c.left + c.top + c.right + c.bottom > 0);
+        let turned = shape.angle > 0 || pic.shape_attr.horz_flip || pic.shape_attr.vert_flip;
+        self.reshaped += u32::from(cut || turned);
+        What::Picture(Pic { of: pic, place: &pic.common })
+    }
+
+    fn open(&self, p: &'a Paragraph, first: bool) -> Para<'a> {
+        let shape = self.doc.doc_info.para_shapes.get(usize::from(p.para_shape_id));
+        let head = match shape {
+            Some(s) if first => match s.head_type {
+                HeadType::Bullet => {
+                    let c = s.numbering_id.checked_sub(1).and_then(|i| self.doc.doc_info.bullets.get(usize::from(i))).map_or('•', |b| b.bullet_char);
+                    Head::Bullet(c)
+                }
+                HeadType::Number | HeadType::Outline => p.numbering_marker.text().map_or(Head::None, |t| Head::Number(t.to_owned())),
+                HeadType::None => Head::None,
+            },
+            _ => Head::None,
+        };
+        let breaks = first && matches!(p.column_type, ColumnBreakType::Page | ColumnBreakType::Section);
+        Para { of: p, head, breaks, runs: Vec::new() }
+    }
+
+    /// 문단 글의 `from..to`를 모양과 링크마다 나눠 더한다.
+    fn text(&self, p: &Paragraph, from: usize, to: usize, runs: &mut Vec<Run<'a>>) {
+        if from >= to {
+            return;
+        }
+        let links = links_of(p);
+        for (i, c) in p.text.chars().enumerate().skip(from).take(to - from) {
+            let look = p.char_shape_id_at(i).unwrap_or(0);
+            let link = links.iter().find(|l| (l.0..l.1).contains(&i)).map(|l| l.2.clone());
+            match runs.last_mut() {
+                Some(Run { what: What::Text(t), look: l, link: k }) if *l == look && *k == link => t.push(c),
+                _ => runs.push(Run { what: What::Text(c.to_string()), look, link }),
+            }
+        }
+    }
+
+    fn caption(&mut self, c: Option<&'a Caption>, depth: u8) -> Vec<Block<'a>> {
+        c.map_or_else(Vec::new, |c| self.blocks(&c.paragraphs, depth + 1))
+    }
+
+    /// 개체를 글 사이에 두고 그 캡션은 위나 아래의 문단으로 옮긴다.
+    fn with_caption(&mut self, c: Option<&'a Caption>, depth: u8, what: Option<What<'a>>, look: u32, now: &mut Para<'a>, out: &mut Vec<Block<'a>>) {
+        let above = c.is_some_and(|c| c.direction == CaptionDirection::Top);
+        let caption = self.caption(c, depth);
+        let run = what.map(|what| Run { what, look, link: None });
+        if caption.is_empty() {
+            now.runs.extend(run);
+            return;
+        }
+        let p = now.of;
+        if above {
+            if !now.runs.is_empty() || now.breaks {
+                out.push(Block::Para(std::mem::replace(now, self.open(p, false))));
+            }
+            out.extend(caption);
+            now.runs.extend(run);
+        } else {
+            now.runs.extend(run);
+            out.push(Block::Para(std::mem::replace(now, self.open(p, false))));
+            out.extend(caption);
+        }
+    }
+
+    fn shape(&mut self, s: &'a ShapeObject, depth: u8, look: u32, now: &mut Para<'a>, out: &mut Vec<Block<'a>>) {
+        match s {
+            ShapeObject::Picture(pic) => {
+                let what = Some(self.pic(pic));
+                self.with_caption(pic.caption.as_ref(), depth, what, look, now, out);
+            }
+            ShapeObject::Group(g) if depth < MAX_DEPTH => {
+                self.lose(ConvertThing::Shape);
+                g.children.iter().for_each(|c| self.shape(c, depth + 1, look, now, out));
+                out.extend(self.caption(g.caption.as_ref(), depth));
+            }
+            ShapeObject::Chart(_) => self.lose(ConvertThing::Chart),
+            ShapeObject::Ole(_) => self.lose(ConvertThing::Ole),
+            s => {
+                let Some((draw, text)) = s.drawing().and_then(|d| Some((d, d.text_box.as_ref()?))).filter(|_| depth < MAX_DEPTH) else {
+                    self.lose(ConvertThing::Shape);
+                    return;
+                };
+                let blocks = self.blocks(&text.paragraphs, depth + 1);
+                let what = Some(What::Box(Boxed { place: s.common(), draw, blocks }));
+                self.with_caption(draw.caption.as_ref(), depth, what, look, now, out);
+            }
+        }
+    }
+}
+
+/// 문단의 링크: (처음, 끝, 주소). 문서 안 책갈피로 가는 링크와 열 수 없는 주소는 글만 남긴다.
+fn links_of(p: &Paragraph) -> Vec<(usize, usize, Rc<str>)> {
+    let of = |r: &rhwp::model::paragraph::FieldRange| {
+        let Control::Field(f) = p.controls.get(r.control_idx)? else { return None };
+        if f.field_type != FieldType::Hyperlink || command_bookmark(&f.command).is_some() {
+            return None;
+        }
+        let uri = command_uri(&f.command);
+        classify_destination(&uri)?;
+        Some((r.start_char_idx, r.end_char_idx, Rc::from(uri)))
+    };
+    p.field_ranges.iter().filter_map(of).collect()
+}
+
+fn auto_number(n: &AutoNumber) -> Option<What<'static>> {
+    match n.number_type {
+        AutoNumberType::Page => Some(What::PageNumber),
+        AutoNumberType::TotalPage => Some(What::PageCount),
+        // 각주 번호는 적는 쪽이 스스로 매긴다.
+        AutoNumberType::Footnote | AutoNumberType::Endnote => None,
+        AutoNumberType::Picture | AutoNumberType::Table | AutoNumberType::Equation => {
+            let k = if n.assigned_number > 0 { n.assigned_number } else { n.number };
+            Some(What::Text(format_number(k, NumberFormat::from_hwp_format(n.format))))
+        }
+    }
+}
+
+impl Flow<'_> {
+    pub fn char_shape(&self, id: u32) -> Option<&CharShape> {
+        self.doc.doc_info.char_shapes.get(id as usize)
+    }
+
+    /// 본문에서 가장 많이 쓴 글자 크기.
+    pub fn body_size(&self) -> i32 {
+        let mut sizes: BTreeMap<i32, usize> = BTreeMap::new();
+        for p in self.doc.sections.iter().flat_map(|s| &s.paragraphs) {
+            for i in 0..p.text.chars().count().min(200) {
+                let size = p.char_shape_id_at(i).and_then(|id| self.char_shape(id)).map_or(1000, |c| c.base_size);
+                *sizes.entry(size).or_default() += 1;
+            }
+        }
+        sizes.into_iter().max_by_key(|(_, n)| *n).map_or(1000, |(s, _)| s)
+    }
+}
+
+impl Para<'_> {
+    /// 사람이 읽는 글(머리와 개체 빼고).
+    pub fn plain(&self) -> String {
+        self.runs.iter().filter_map(|r| if let What::Text(t) = &r.what { Some(t.as_str()) } else { None }).collect()
+    }
+
+    /// 제목이면 그 수준(1~6). 개요 스타일이나 개요 번호가 붙은 짧은 문단 가운데 본문보다 크거나 굵은 것이다: 공문은 본문의 항목에도 개요 번호를
+    /// 쓴다.
+    pub fn heading(&self, flow: &Flow, body: i32) -> Option<u8> {
+        let info = &flow.doc.doc_info;
+        let style = info.styles.get(usize::from(self.of.style_id));
+        let shape = info.para_shapes.get(usize::from(self.of.para_shape_id))?;
+        let named = style.and_then(|s| level_of(&s.local_name).or_else(|| level_of(&s.english_name)));
+        let level = named.or_else(|| (shape.head_type == HeadType::Outline).then_some(shape.para_level + 1))?;
+        let text = self.plain();
+        let n = text.trim().chars().count();
+        let looks = |r: &Run| matches!(&r.what, What::Text(t) if !t.trim().is_empty());
+        let stands = self.runs.iter().filter(|r| looks(r)).all(|r| flow.char_shape(r.look).is_some_and(|c| c.bold || c.base_size > body));
+        (n > 0 && n <= 100 && !text.contains('\n') && stands).then_some(level.clamp(1, 6))
+    }
+}
+
+/// 스타일 이름이 말하는 제목 수준.
+fn level_of(name: &str) -> Option<u8> {
+    let name = name.trim();
+    if matches!(name, "제목" | "Title") {
+        return Some(1);
+    }
+    let tail = ["개요", "Outline", "제목", "Heading", "heading"].iter().find_map(|w| name.strip_prefix(w))?;
+    tail.trim().parse().ok().filter(|n| (1..=10).contains(n))
+}

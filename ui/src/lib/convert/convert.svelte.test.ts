@@ -80,6 +80,8 @@ test('명령 이름', () => {
   expect(parseCommand('/다른형식 hwpx')).toEqual({ kind: 'convert', arg: 'hwpx' });
   expect(parseCommand('/hwpx로 저장')).toEqual({ kind: 'convert', arg: 'hwpx' });
   expect(parseCommand('/HWP로')).toEqual({ kind: 'convert', arg: 'hwp' });
+  expect(parseCommand('/마크다운으로 저장')).toEqual({ kind: 'convert', arg: '마크다운' });
+  expect(parseCommand('/odt로 저장')).toEqual({ kind: 'convert', arg: 'odt' });
   expect(parseCommand('/다른 것').kind).toBe('unknown');
 });
 
@@ -147,9 +149,9 @@ test('Esc로 닫으면 종이로 돌아가고, 늦게 온 답은 버린다', asy
   let done!: () => void;
   const wait = new Promise<void>((r) => (done = r));
   const real = h.fake.docConvert.bind(h.fake);
-  h.fake.docConvert = async (id) => {
+  h.fake.docConvert = async (id, to) => {
     await wait;
-    return real(id);
+    return real(id, to);
   };
   try {
     await bar('/다른형식');
@@ -175,9 +177,14 @@ test('이 길이 없는 문서와 이미 그 형식인 문서는 까닭을 말�
   await settle();
   [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent?.includes('글.md'))!.click();
   await settle();
-  await bar('/다른형식');
-  expect(document.body.textContent).toContain(CONVERT_TEXT.hancomOnly);
+  await bar('/hwp로 저장');
+  expect(document.body.textContent).toContain(CONVERT_TEXT.noWay('마크다운', 'hwpx'));
   expect([card(), named('doc_convert')]).toEqual([null, 0]);
+  // 마크다운은 hwpx로만 가므로 형식을 고르는 단추가 없다.
+  await bar('/다른형식');
+  expect(card()!.querySelector('[data-testid="convert-name"]')!.textContent).toBe('글.hwpx');
+  expect(card()!.querySelector('.to')).toBeNull();
+  expect(card()!.textContent).toContain(CONVERT_TEXT.sameWords);
 });
 
 test('브라우저에서는 달라지는 것만 보인다', async () => {
@@ -186,4 +193,41 @@ test('브라우저에서는 달라지는 것만 보인다', async () => {
   await bar('/다른형식');
   expect(card()!.textContent).toContain(CONVERT_TEXT.inAppOnly);
   expect(button()).toBeNull();
+});
+
+test('바꿀 형식을 카드에서 고르면 다시 살펴보고 그 형식으로 저장한다', async () => {
+  await start();
+  await bar('/마크다운으로 저장');
+  const kinds = () => [...card()!.querySelectorAll<HTMLButtonElement>('.to button')];
+  expect(kinds().map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([['hwpx', 'false'], ['마크다운', 'true'], ['odt', 'false']]);
+  expect(card()!.querySelector('[data-testid="convert-name"]')!.textContent).toBe('보고.md');
+  expect(card()!.textContent).toContain(CONVERT_TEXT.howWords);
+  kinds()[2].click();
+  await settle();
+  expect(h.fake.calls.filter((c) => c.name === 'doc_convert').map((c) => (c.args as { to: string }).to)).toEqual(['md', 'odt']);
+  expect(card()!.querySelector('[data-testid="convert-name"]')!.textContent).toBe('보고.odt');
+  expect(card()!.textContent).toContain(CONVERT_TEXT.title('odt'));
+});
+
+test('살펴보는 사이 다른 형식을 고르면 앞의 답은 보이지 않는다', async () => {
+  await start();
+  const real = h.fake.docConvert.bind(h.fake);
+  const waits: (() => void)[] = [];
+  h.fake.docConvert = async (id, to) => {
+    await new Promise<void>((r) => waits.push(r));
+    return real(id, to);
+  };
+  try {
+    await bar('/다른형식');
+    card()!.querySelectorAll<HTMLButtonElement>('.to button')[1].click();
+    await settle();
+    waits[0]();
+    await settle();
+    expect(card()!.textContent).toContain(CONVERT_TEXT.looking);
+    waits[1]();
+    await settle();
+    expect(card()!.querySelector('[data-testid="convert-name"]')!.textContent).toBe('보고.md');
+  } finally {
+    h.fake.docConvert = real;
+  }
 });

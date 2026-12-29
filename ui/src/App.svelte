@@ -17,7 +17,7 @@
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { COPY_TEXT } from './lib/chrome/copyText';
-  import { CONVERT_TEXT, convertTo } from './lib/convert/convertText';
+  import { CONVERT_TEXT, convertTo, isOldFormat, type ConvertTarget } from './lib/convert/convertText';
   import type { ConvertDeps } from './lib/convert/convert.svelte';
   import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
@@ -86,7 +86,7 @@
   import { NEW_DOC_TEXT } from './lib/chrome/newDocText';
   import { Notes, type Hint, type NoteKind } from './lib/chrome/notes.svelte';
   import { ODT_TEXT, editRejectText, isOdtName, openErrorText } from './lib/odt/odtText';
-  import { NOT_EDITABLE_TEXT, type DocStatus, type NewDocFormat, type OutsideReport, type SelRect, type TextPos } from './lib/protocol';
+  import { NOT_EDITABLE_TEXT, type DocFormat, type DocStatus, type NewDocFormat, type OutsideReport, type SelRect, type TextPos } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
   import { BackendError } from './lib/backend';
   import type { FindSession } from './lib/find/findSession.svelte';
@@ -875,20 +875,21 @@
     }
   }
 
-  /** 명령 목록의 다른 형식으로 저장 줄: hwp와 hwpx 문서에만 있다. */
+  /** 명령 목록의 다른 형식으로 저장 줄. 옛 형식은 고칠 수 없어도 바꿔 저장할 수 있다. */
   function convertRows(t: NonNullable<typeof tab>): CommandItem[] {
     const to = convertTo(t.format);
-    return to ? [convertItem(to, { disabled: !(t.status.state === 'ready' && t.status.editable.editable) })] : [];
+    return to.length > 0 ? [convertItem(to, { disabled: !(t.status.state === 'ready' && (t.status.editable.editable || isOldFormat(t.format))) })] : [];
   }
 
   /** 다른 형식으로 저장 카드가 쓸 것. 원본 탭·저장 상태는 그대로다. */
-  function convertDeps(docId: string, from: 'hwp' | 'hwpx', to: 'hwp' | 'hwpx'): ConvertDeps {
+  function convertDeps(docId: string, from: DocFormat, to: ConvertTarget): ConvertDeps {
     return {
       docId,
       from,
+      targets: convertTo(from),
       to,
       inApp: isTauri(),
-      look: () => store.convert(docId, settleFor(docId, false)),
+      look: (kind) => store.convert(docId, kind, settleFor(docId, false)),
       pick: (ticket) => store.saveConvert(docId, ticket, settleFor(docId, false)),
       saved: (made) => {
         const text = ofDoc(docId, CONVERT_TEXT.saved(made.name, docId === store.activeId));

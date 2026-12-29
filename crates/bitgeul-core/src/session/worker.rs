@@ -124,6 +124,8 @@ pub(crate) enum Job {
     ExportPdf { range: Option<String>, fonts: Option<DocFontsAt>, reply: Reply<crate::engine::pdf::PdfOut> },
     /// 사본 저장: 지금 문서의 저장 한 벌만 뜬다. 저장 상태·저장 자리·보관은 건드리지 않는다.
     ExportCopy(Reply<super::source::SaveBody>),
+    /// 다른 형식으로 저장: 바꿀 것 한 벌과 수정 번호. 고칠 수 없는 문서는 옛 형식만 된다.
+    ExportConvert(Reply<(u64, super::convert::Body)>),
     /// AI에 보낼 것을 짠다(`ai_prep::prepare`). 통신은 없다.
     AiPrepare { ask: super::AiAsk, reply: Reply<super::ai_prep::Prepared> },
     /// 받은 공문 정리에 보낼 문서 글을 짠다(`ai_prep::letter`). 통신은 없고 문서를 바꾸지 않는다.
@@ -275,6 +277,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::ExportCopy(reply) => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::ExportConvert(reply) => {
                 let _ = reply.send(Err(err()));
             }
         }
@@ -937,6 +942,13 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                         }
                         super::source::export(side.kind(), e)
                     })
+                }
+            }
+            Job::ExportConvert(reply) => {
+                if !clear_composition(id, &mut engine, shared, side) {
+                    true
+                } else {
+                    run_job(id, &mut engine, shared, reply, |e| Ok((e.revision(), super::convert::body(side.kind(), e)?)))
                 }
             }
             Job::Finish { .. } => unreachable!("위에서 처리"),

@@ -104,6 +104,18 @@
       "what": "signature"
     },
     {
+      "kind": "dropped",
+      "what": "font"
+    },
+    {
+      "kind": "dropped",
+      "what": "page"
+    },
+    {
+      "kind": "dropped",
+      "what": "columns"
+    },
+    {
       "kind": "moved",
       "what": "memo",
       "count": 1
@@ -133,6 +145,19 @@
         0,
         4
       ]
+    },
+    {
+      "kind": "flat",
+      "what": "listing",
+      "count": 4
+    },
+    {
+      "kind": "unmerged",
+      "count": 2
+    },
+    {
+      "kind": "beside",
+      "count": 3
     }
   ]
 }

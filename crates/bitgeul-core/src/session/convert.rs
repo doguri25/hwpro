@@ -7,13 +7,14 @@
 //! 이 문서의 저장 자리와 이름, 저장 상태는 바뀌지 않는다. 파일을 쓰는 규칙은 사본 저장과 같다.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use super::save::SaveDoc;
-use super::source::SaveBody;
+use super::source::{self, SaveBody, SourceKind};
 use super::{copy_refused, DocManager, Job, NewFile, WORKER_STACK_BYTES};
-use crate::convert::{self, Converted};
+use crate::convert::{self, Converted, Shown};
+use crate::engine::{DocEngine, EngineError};
 use crate::protocol::{ConvertReport, DocFormat, DocStatus, ErrorCode, SavedCopy};
 
 /// 바꿔 두고 저장을 기다리는 것. 마지막에 바꾼 것 하나만 든다.
@@ -36,37 +37,59 @@ struct Kept {
 fn ext(to: DocFormat) -> &'static str {
     match to {
         DocFormat::Hwp => "hwp",
+        DocFormat::Markdown => "md",
+        DocFormat::Odt => "odt",
         _ => "hwpx",
     }
 }
 
+/// 문서 작업 스레드가 떠 주는 것. 한글 문서의 병합은 받은 쪽이 한다.
+pub(crate) enum Body {
+    Save(SaveBody),
+    Ready(convert::From),
+}
+
+pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, EngineError> {
+    if matches!(engine.format(), DocFormat::Hwp3 | DocFormat::Hml) {
+        return Ok(Body::Ready(convert::From::Old(engine.original().clone())));
+    }
+    engine.ensure_editable()?;
+    let (links, lost) = match kind {
+        SourceKind::Hancom => return source::export(kind, engine).map(Body::Save),
+        SourceKind::Markdown(md) => (md.map.links().to_vec(), source::unshown(md, engine)),
+        SourceKind::Odt(odt) => (Vec::new(), odt.unseen()),
+    };
+    Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, links, lost })))
+}
+
 impl DocManager {
-    /// 문서를 다른 형식으로 바꿔 두고 달라지는 것을 알린다. 이 길이 없는 형식과 고칠 수 없는 문서는 `NotEditable`.
-    pub fn convert(&self, id: &str) -> Result<ConvertReport, ErrorCode> {
+    /// 문서를 `to`(없으면 먼저 권하는 형식)로 바꿔 두고 달라지는 것을 알린다. 이 길이 없는 형식과 고칠 수 없는 문서(옛 형식 빼고)는 `NotEditable`.
+    pub fn convert(&self, id: &str, to: Option<DocFormat>) -> Result<ConvertReport, ErrorCode> {
         let h = self.handle(id, None)?;
-        let to = convert::other(h.format).ok_or(ErrorCode::NotEditable)?;
+        let all = convert::targets(h.format);
+        let to = to.or(all.first().copied()).filter(|t| all.contains(t)).ok_or(ErrorCode::NotEditable)?;
         let save = Arc::downgrade(&h.save);
         drop(h);
         // 앞에 바꿔 둔 것은 다시 쓰이지 않는다. 큰 문서 두 벌을 함께 들지 않게 먼저 버린다.
         self.converted.lock().unwrap_or_else(|e| e.into_inner()).kept = None;
-        let body = self.call(id, None, Job::ExportCopy)?;
-        let SaveBody::Hancom(snap) = &body else { return Err(ErrorCode::NotEditable) };
-        let revision = snap.revision;
-        let bytes = body.bytes(std::path::Path::new("")).map_err(|r| {
-            eprintln!("빛글: 문서 {id}: 바꿀 바이트 만들기 실패: {r:?}");
-            copy_refused(r)
-        })?;
+        let (revision, body) = self.call(id, None, Job::ExportConvert)?;
+        let from = match body {
+            Body::Ready(from) => from,
+            Body::Save(body) => convert::From::Hancom(body.bytes(Path::new("")).map_err(|r| {
+                eprintln!("빛글: 문서 {id}: 바꿀 바이트 만들기 실패: {r:?}");
+                copy_refused(r)
+            })?),
+        };
         #[cfg(any(test, feature = "testkit"))]
         if self.handle(id, None)?.save.lock().force_verify_failure {
             return Err(ErrorCode::SaveRefused);
         }
-        drop(body);
         // 열기와 같은 크기의 스택에서 차례를 받아 한다(문서를 두 번 연다).
         let permit = self.gate.acquire();
         let made = std::thread::Builder::new()
             .name("convert".into())
             .stack_size(WORKER_STACK_BYTES)
-            .spawn(move || catch_unwind(AssertUnwindSafe(|| convert::convert(&bytes))))
+            .spawn(move || catch_unwind(AssertUnwindSafe(|| from.convert(to))))
             .map_err(|_| ErrorCode::EngineGone)?
             .join();
         drop(permit);
@@ -97,7 +120,10 @@ impl DocManager {
         let kept = slot().kept.take_if(fits).ok_or(ErrorCode::ConvertStale)?;
         let saved = self
             .copy_place(kept.made.to, path)
-            .and_then(|NewFile { target, expect, .. }| self.write_copy(&h.save, target, expect.as_ref(), &kept.made.bytes));
+            .and_then(|NewFile { target, expect, .. }| {
+                let bytes = place(&kept.made, &target)?;
+                self.write_copy(&h.save, target, expect.as_ref(), &bytes)
+            });
         if saved.is_err() && self.handle(id, None).is_ok() {
             // 다른 곳을 골라 다시 저장할 수 있게 둔다. 그사이 새로 바꾼 것이 있으면 그것이 맞다.
             slot().kept.get_or_insert(kept);
@@ -106,7 +132,7 @@ impl DocManager {
     }
 
     /// 저장 대화 상자가 권할 이름과 폴더. 이름의 확장자만 바꾼다.
-    pub fn convert_hint(&self, id: &str, ticket: u32) -> Result<(String, Option<std::path::PathBuf>), ErrorCode> {
+    pub fn convert_hint(&self, id: &str, ticket: u32) -> Result<(String, Option<PathBuf>), ErrorCode> {
         let ext = {
             let slot = self.converted.lock().unwrap_or_else(|e| e.into_inner());
             ext(slot.kept.as_ref().filter(|k| k.ticket == ticket && k.doc_id == id).ok_or(ErrorCode::ConvertStale)?.made.to)
@@ -123,9 +149,21 @@ impl DocManager {
     fn convert_name(&self, id: &str, ext: &str) -> Result<String, ErrorCode> {
         let (name, _) = self.save_as_hint(id)?;
         let stem = match name.rsplit_once('.') {
-            Some((stem, was)) if !stem.is_empty() && matches!(was.to_ascii_lowercase().as_str(), "hwp" | "hwpx") => stem,
+            Some((stem, was)) if !stem.is_empty() && matches!(was.to_ascii_lowercase().as_str(), "hwp" | "hwpx" | "md" | "markdown" | "odt" | "hml") => stem,
             _ => &name,
         };
         Ok(format!("{stem}.{ext}"))
     }
+}
+
+/// 저장할 자리가 정해진 파일 바이트. 마크다운의 그림은 옆 폴더(`<이름>.assets`)에 두고 그 주소를 적는다. 있던 파일은 바이트가 같을 때만 다시 쓴다.
+fn place<'a>(made: &'a Converted, target: &Path) -> Result<std::borrow::Cow<'a, [u8]>, ErrorCode> {
+    if made.pictures.is_empty() {
+        return Ok(made.bytes.as_slice().into());
+    }
+    let pictures: Vec<(&str, Arc<[u8]>)> = made.pictures.iter().map(|p| (p.ext.as_str(), p.bytes.clone())).collect();
+    let (names, assets) = super::md_pics::beside(target, &pictures);
+    super::md_pics::put(&assets).map_err(copy_refused)?;
+    let text = std::str::from_utf8(&made.bytes).map_err(|_| ErrorCode::ConvertFailed)?;
+    Ok(convert::place_pictures(text, &names).into_bytes().into())
 }

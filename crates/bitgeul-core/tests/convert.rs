@@ -3,7 +3,7 @@
 
 use std::io::{Cursor, Read, Write};
 
-use bitgeul_core::convert::{convert, other, Converted};
+use bitgeul_core::convert::{exchange, targets, Converted};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, plain};
 use bitgeul_core::preserve::text_walk;
@@ -32,6 +32,12 @@ fn samples(hwpx: bool) -> Vec<(&'static str, Vec<u8>)> {
         ("글상자", t::box_fixture(hwpx, true)),
         ("칸 안 글상자", t::cell_box_fixture(hwpx)),
     ]
+}
+
+/// 한글 형식끼리 바꾼다.
+fn convert(bytes: &[u8]) -> Result<Converted, bitgeul_core::engine::EngineError> {
+    let from = DocEngine::open(bytes)?.format();
+    exchange(bytes, targets(from)[0])
 }
 
 fn made(bytes: &[u8]) -> Converted {
@@ -246,7 +252,8 @@ fn what_is_left_out_is_counted() {
 
 #[test]
 fn only_hancom_formats_that_we_can_edit() {
-    assert_eq!([DocFormat::Hwp, DocFormat::Hwpx, DocFormat::Markdown, DocFormat::Odt, DocFormat::Hwp3, DocFormat::Hml].map(other), [Some(DocFormat::Hwpx), Some(DocFormat::Hwp), None, None, None, None]);
+    assert_eq!([DocFormat::Hwp, DocFormat::Hwpx, DocFormat::Hwp3, DocFormat::Hml].map(|f| targets(f)[0]), [DocFormat::Hwpx, DocFormat::Hwp, DocFormat::Hwpx, DocFormat::Hwpx]);
+    assert_eq!(exchange(&t::hwp_fixture(1), DocFormat::Hwp).unwrap_err().code, ErrorCode::NotEditable);
     assert!(convert(b"not a document").is_err());
     // 배포용 문서는 형식을 바꿔도 풀리지 않는다.
     let hwp = t::hwp_fixture(1);
@@ -255,4 +262,23 @@ fn only_hancom_formats_that_we_can_edit() {
     let locked = with_streams(&hwp, &[("/FileHeader", head)]);
     let e = convert(&locked).unwrap_err();
     assert!(matches!(e.code, ErrorCode::NotEditable | ErrorCode::Distribution | ErrorCode::Corrupt), "{e:?}");
+}
+
+const HML: &str = r#"<?xml version="1.0" encoding="UTF-8"?><HWPML Version="2.91"><HEAD/><BODY><SECTION Id="0"><P ParaShape="0" Style="0"><TEXT CharShape="0"><CHAR>옛 형식의 첫 문단</CHAR></TEXT></P><P ParaShape="0" Style="0"><TEXT CharShape="0"><TABLE BorderFill="1" CellSpacing="0" ColCount="2" RowCount="1"><SHAPEOBJECT ZOrder="0"><SIZE Height="1000" Width="20000"/><POSITION TreatAsChar="true"/></SHAPEOBJECT><ROW><CELL BorderFill="1" ColAddr="0" ColSpan="1" Height="1000" RowAddr="0" RowSpan="1" Width="10000"><PARALIST><P ParaShape="0" Style="0"><TEXT CharShape="0"><CHAR>가</CHAR></TEXT></P></PARALIST></CELL><CELL BorderFill="1" ColAddr="1" ColSpan="1" Height="1000" RowAddr="0" RowSpan="1" Width="10000"><PARALIST><P ParaShape="0" Style="0"><TEXT CharShape="0"><CHAR>나</CHAR></TEXT></P></PARALIST></CELL></ROW></TABLE></TEXT></P></SECTION></BODY><TAIL/></HWPML>"#;
+
+/// 고칠 수 없는 옛 형식(hml)은 hwpx로 바꾸면 고칠 수 있다. hwp 3.x는 표본이 없어 여기서 보지 못한다.
+#[test]
+fn an_old_format_becomes_an_editable_hwpx() {
+    let was = DocEngine::open(HML.as_bytes()).unwrap();
+    assert_eq!((was.format(), was.editability().editable), (DocFormat::Hml, false));
+    let c = made(HML.as_bytes());
+    assert_eq!(c.to, DocFormat::Hwpx);
+    assert!(!c.notes.iter().any(|n| matches!(n, ConvertNote::Text { .. } | ConvertNote::Lost { .. })), "{:?}", c.notes);
+    let texts = text_walk(&core(&c.bytes));
+    assert_eq!(texts, text_walk(&core(HML.as_bytes())));
+    assert_eq!(texts.concat(), "옛 형식의 첫 문단가나");
+    let mut e = DocEngine::open(&c.bytes).unwrap();
+    let at = TextPos { section: 0, para: 0, offset: 0, cell: vec![] };
+    e.apply(&[EditCmd::InsertText { at, text: "고침 ".into() }], 0).unwrap();
+    marked::save(&mut e).unwrap();
 }

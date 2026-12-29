@@ -7,11 +7,11 @@ import { tick } from 'svelte';
 import type { KeyAction } from '../keys';
 import type { AppBackend, RecInfo, RecItem } from '../backend';
 import { BackendError } from '../backend';
-import { CONVERT_TEXT, convertTo } from '../convert/convertText';
+import { CONVERT_TEXT, convertTo, FORMAT_NAMES, isOldFormat, readTarget, type ConvertTarget } from '../convert/convertText';
 import type { ConvertDeps } from '../convert/convert.svelte';
 import { EXPORT_TEXT } from '../export/exportText';
 import type { ExportDeps, Printer } from '../export/types';
-import { NOT_EDITABLE_TEXT, type BookmarkItem, type DocId, type DocStatus } from '../protocol';
+import { NOT_EDITABLE_TEXT, type BookmarkItem, type DocFormat, type DocId, type DocStatus } from '../protocol';
 import type { AnchorAsk } from '../edit/intentQueue';
 import { readBookmark, readLink, tooLong } from '../link/anchors';
 import { ANCHOR_TEXT } from '../link/anchorText';
@@ -128,7 +128,7 @@ export interface FeatureLayerApi {
 /** `runFeature`가 받는 것. App이 부를 때마다 새로 만든다(지금 탭·보기가 바뀌므로). */
 export interface FeatureCtx {
   /** 지금 탭. 문서가 없으면 null. `status.state === 'ready'`인지는 기능이 본다. */
-  tab: { docId: DocId; name: string; status: DocStatus; format?: string | null } | null;
+  tab: { docId: DocId; name: string; status: DocStatus; format?: DocFormat | null } | null;
   /** 핵심부 명령(기능 과제가 메서드를 더한다). */
   backend: AppBackend;
   /** 지금 문서 보기(DocView). 쪽 보기가 없으면 undefined. `/쪽`(B4)이 여기서 모두 보기를 부른다. */
@@ -149,7 +149,7 @@ export interface FeatureCtx {
   /** `/ai 끄기`가 쓰는 말로 고치기 세션의 몫(`AiSession`): 그 문서가 기다리는 부탁을 그만둔다. */
   ai?: { cancel(docId: DocId): boolean };
   /** 다른 형식으로 저장 카드가 쓸 것. 없으면 `/다른형식`은 마치지 못한다. */
-  convert?: (docId: DocId, from: 'hwp' | 'hwpx', to: 'hwp' | 'hwpx') => ConvertDeps;
+  convert?: (docId: DocId, from: DocFormat, to: ConvertTarget) => ConvertDeps;
   /** 메모 목록 세션. 없으면 `/메모`는 마치지 못한다. */
   memo?: MemoControl;
   /** 책갈피 찾기와 그 자리로 가기. 없으면 `/책갈피 이름`은 마치지 못한다. */
@@ -303,13 +303,17 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       const t = ctx.tab;
       if (!t || t.status.state !== 'ready') return ctx.say(CONVERT_TEXT.noDoc), false;
       const { editable, reason } = t.status.editable;
-      const to = convertTo(t.format);
+      const targets = convertTo(t.format);
       const say = (msg: string) => (ctx.say(msg, 5000), false);
-      if (!to || (cmd.arg !== '' && !['hwp', 'hwpx'].includes(cmd.arg.toLowerCase()))) return say(CONVERT_TEXT.hancomOnly);
-      if (cmd.arg.toLowerCase() === t.format) return say(CONVERT_TEXT.already(cmd.arg.toLowerCase()));
-      if (!editable) return say(reason ? NOT_EDITABLE_TEXT[reason] : '이 문서는 보기만 됩니다.');
+      const from = t.format;
+      if (!from || targets.length === 0) return say(CONVERT_TEXT.noDoc);
+      const asked = cmd.arg === '' ? targets[0] : readTarget(cmd.arg);
+      if (asked === from) return say(CONVERT_TEXT.already(FORMAT_NAMES[from]));
+      const to = targets.find((f) => f === asked);
+      if (!to) return say(CONVERT_TEXT.noWay(FORMAT_NAMES[from], targets.map((f) => FORMAT_NAMES[f]).join(', ')));
+      if (!editable && !isOldFormat(from)) return say(reason ? NOT_EDITABLE_TEXT[reason] : '이 문서는 보기만 됩니다.');
       if (!ctx.layer || !ctx.convert) return false;
-      ctx.layer.openConvert(ctx.convert(t.docId, to === 'hwpx' ? 'hwp' : 'hwpx', to));
+      ctx.layer.openConvert(ctx.convert(t.docId, from, to));
       return true;
     }
     case 'print': {

@@ -1,4 +1,5 @@
 // 시험과 화면 개발용 가짜 백엔드. 메모리 안에서만 움직이고 시간은 시계 함수로 잰다.
+import { convertTo } from './convert/convertText';
 import { BackendError, type AiAt, type AiCancelTarget, type AiDoc, type AiSuggestion, type AppBackend, type ModelStatus, type RecInfo, type RecItem, type RecLine, type RecOpened, type RecStage, type RecStatus, type RecTail, type RecSummary, type SecretProvider, type SecretStatus, type SecretTest, type WipeDone, type WipePlan } from './backend';
 import type { PdfExported, PrintOptions, PrintSent, PrinterDuplex, Printers } from './export/types';
 import { cellCmdAt, cellSlice, editCell } from './table/cellFake';
@@ -38,6 +39,7 @@ import {
   SIZE_MIN_HU,
   SPACING_MAX,
   SPACING_MIN,
+  type DocFormat,
   type NewDocFormat,
   type DataOpened,
   type DefaultsStatus,
@@ -4755,16 +4757,15 @@ export class FakeBackend implements AppBackend {
   private convertTicket: { ticket: number; docId: DocId; revision: number; name: string } | null = null;
   private convertLast = 0;
 
-  async docConvert(docId: DocId): Promise<ConvertReport> {
-    this.record('doc_convert', { docId });
+  async docConvert(docId: DocId, to: DocFormat): Promise<ConvertReport> {
+    this.record('doc_convert', { docId, to });
     const reject = this.convertRejects.shift();
     if (reject) throw fail(reject);
     const d = (await this.docList()).find((x) => x.docId === docId);
     if (!d) throw fail('UNKNOWN_DOC');
     if (d.status.state !== 'ready') throw fail('NOT_READY');
-    if (d.format !== 'hwp' && d.format !== 'hwpx') throw fail('NOT_EDITABLE');
-    const to = d.format === 'hwp' ? 'hwpx' : 'hwp';
-    const name = `${d.name.replace(/\.hwpx?$/i, '')}.${to}`;
+    if (!(convertTo(d.format) as readonly DocFormat[]).includes(to)) throw fail('NOT_EDITABLE');
+    const name = `${d.name.replace(/\.(hwpx?|md|odt|hml)$/i, '')}.${to}`;
     this.convertTicket = { ticket: ++this.convertLast, docId, revision: d.status.revision, name };
     return { ticket: this.convertLast, to, name, notes: JSON.parse(JSON.stringify(this.convertNotes)) as ConvertNote[] };
   }

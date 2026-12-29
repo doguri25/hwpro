@@ -1,6 +1,9 @@
-//! hwp를 hwpx로, hwpx를 hwp로 바꾼 파일을 만들고 바꾸면 달라지는 것을 찾는다('다른 형식으로 저장').
+//! 문서를 다른 형식의 파일로 만들고 바꾸면 달라지는 것을 찾는다('다른 형식으로 저장').
 //!
-//! 바꾸는 것은 rhwp가 한다. 여기서는 바꾼 파일을 정말로 다시 열어 바꾸기 전과 견준다: 쪽 수, 모든 문단의 글과 모양, 표·그림·메모 같은 것의 수와
+//! 길은 넷이다. hwp와 hwpx를 서로 바꾸기와 옛 형식(hwp 3.x, hml)을 hwpx로 바꾸기([`exchange`]), 한글 문서를 마크다운([`to_markdown`])이나
+//! odt([`to_odt`])로 적기, 마크다운과 odt의 화면 문서를 hwpx로 다듬기([`shown`]). 뒤의 둘은 형식이 담지 못하는 것이 있어 잃는 것을 종류마다 말한다.
+//!
+//! 한글 형식끼리 바꾸는 것은 rhwp가 한다. 여기서는 바꾼 파일을 정말로 다시 열어 바꾸기 전과 견준다: 쪽 수, 모든 문단의 글과 모양, 표·그림·메모 같은 것의 수와
 //! 자리, 쪽마다 그려진 모습. 달라진 것은 막지 않고 말한다(`ConvertNote`). 원본은 그대로 있고 바꾼 것은 새 파일이기 때문이다. 다시 열리지 않는
 //! 파일만 내주지 않는다.
 //!
@@ -9,8 +12,15 @@
 //! 견줄 수 없는 것도 있다. 파일에는 있는데 rhwp가 읽지 않는 것(변경 내용 추적, 스크립트, 전자 서명 따위)은 받은 파일에서 따로 찾아
 //! 말한다(`left_behind`).
 
+mod flow;
+mod to_md;
+mod to_odt;
+
+pub(crate) use to_md::place_pictures;
+
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::Arc;
 
 use rhwp::model::control::{Control, Field, FieldType};
 use rhwp::model::document::Document;
@@ -18,37 +28,160 @@ use rhwp::model::shape::ShapeObject;
 use rhwp::parser::tags::HWPTAG_TRACK_CHANGE;
 use rhwp::DocumentCore;
 
+use crate::engine::bare::bare;
 use crate::engine::{DocEngine, EngineError, Spelled};
+use crate::odt::scan::{decode_text, EvKind, Walker};
 use crate::preserve::{self, field_walk, format_walk, memo_walk, picture_walk, records, slot_walk, unpen};
 use crate::protocol::{ConvertNote, ConvertThing, DocFormat, ErrorCode};
 
 /// 그린 모습을 견줄 때 봐주는 거리(px. 0.4mm쯤).
 const NEAR_PX: f64 = 1.5;
 
+/// 문서와 따로 둘 그림 하나.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// 확장자(점 없이 소문자).
+    pub ext: String,
+    pub bytes: Arc<[u8]>,
+}
+
+impl Picture {
+    /// 문서의 그림 표에서 찾는다. 바이트가 없으면(바깥 파일을 가리키는 그림) `None`.
+    fn of(doc: &Document, id: u16) -> Option<Picture> {
+        let all = &doc.bin_data_content;
+        let c = all.get(usize::from(id.checked_sub(1)?)).or_else(|| all.iter().find(|c| c.id == id))?;
+        let ext = c.extension.trim_start_matches('.').to_ascii_lowercase();
+        let ext = if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) { "png".to_owned() } else { ext };
+        Some(Picture { ext, bytes: c.data.load_shared() }).filter(|p| !p.bytes.is_empty())
+    }
+}
+
 /// 바꾼 파일.
 #[derive(Debug, Clone)]
 pub struct Converted {
     pub to: DocFormat,
+    /// 마크다운에 그림이 있으면 그림 주소는 아직 자리표다. 저장할 자리를 안 뒤에 바꾼다([`Converted::at`]).
     pub bytes: Vec<u8>,
+    /// 마크다운 옆에 둘 그림.
+    pub pictures: Vec<Picture>,
     /// 바꾸면 달라지는 것. 비어 있으면 모두 그대로다.
     pub notes: Vec<ConvertNote>,
 }
 
-/// 바꿔 저장할 형식. 이 길이 없는 형식이면 `None`.
-pub fn other(format: DocFormat) -> Option<DocFormat> {
+/// 바꿔 저장할 수 있는 형식들. 첫째가 먼저 권하는 것이다. 화면의 `convertTo`(`convertText.ts`)와 같다.
+pub fn targets(format: DocFormat) -> &'static [DocFormat] {
     match format {
-        DocFormat::Hwp => Some(DocFormat::Hwpx),
-        DocFormat::Hwpx => Some(DocFormat::Hwp),
-        _ => None,
+        DocFormat::Hwp => &[DocFormat::Hwpx, DocFormat::Markdown, DocFormat::Odt],
+        DocFormat::Hwpx => &[DocFormat::Hwp, DocFormat::Markdown, DocFormat::Odt],
+        DocFormat::Markdown | DocFormat::Odt | DocFormat::Hwp3 | DocFormat::Hml => &[DocFormat::Hwpx],
     }
 }
 
-/// `bytes`(hwp나 hwpx)를 다른 쪽 형식으로 바꾸고 견준다. 바꾸지 못하거나 다시 열리지 않으면 `CONVERT_FAILED`.
-pub fn convert(bytes: &[u8]) -> Result<Converted, EngineError> {
+/// 바꿀 것 한 벌.
+pub(crate) enum From {
+    /// 고친 것까지 담은 hwp나 hwpx.
+    Hancom(Vec<u8>),
+    /// 고칠 수 없는 옛 형식(hwp 3.x, hml)의 받은 파일.
+    Old(Arc<[u8]>),
+    /// 마크다운이나 odt의 화면 문서.
+    Shown(Shown),
+}
+
+pub(crate) struct Shown {
+    /// 화면 문서를 내보낸 hwpx.
+    pub bytes: Vec<u8>,
+    /// 원문의 링크 표.
+    pub links: Vec<String>,
+    /// 화면에 보이지 않아 함께 가지 못하는 것.
+    pub lost: Vec<ConvertNote>,
+}
+
+impl From {
+    pub(crate) fn convert(&self, to: DocFormat) -> Result<Converted, EngineError> {
+        match self {
+            From::Hancom(b) => convert_to(b, to),
+            From::Old(b) => exchange(b, to),
+            From::Shown(s) if to == DocFormat::Hwpx => shown(s),
+            From::Shown(_) => Err(EngineError::new(ErrorCode::NotEditable, "바꿔 저장할 수 없는 형식")),
+        }
+    }
+}
+
+/// hwp나 hwpx 파일 `bytes`를 `to`로.
+pub fn convert_to(bytes: &[u8], to: DocFormat) -> Result<Converted, EngineError> {
+    match to {
+        DocFormat::Markdown => to_markdown(bytes),
+        DocFormat::Odt => to_odt(bytes),
+        to => exchange(bytes, to),
+    }
+}
+
+/// 마크다운이나 odt의 화면 문서를 여느 hwpx로 다듬는다.
+fn shown(s: &Shown) -> Result<Converted, EngineError> {
+    let failed = |what: String| EngineError::new(ErrorCode::ConvertFailed, what);
+    let made = bare(&s.bytes, &s.links).map_err(|_| failed("화면 문서 다듬기".into()))?;
+    let now = DocEngine::open(&made.bytes).map_err(|e| failed(format!("바꾼 파일 열기: {e}")))?;
+    if now.format() != DocFormat::Hwpx || !now.editability().editable {
+        return Err(failed("바꾼 파일의 형식이나 편집 여부가 다름".into()));
+    }
+    let was = preserve::open_core(&s.bytes).map_err(|e| failed(format!("다시 읽기: {e}")))?;
+    let mut notes = Vec::new();
+    let wrong = differing(&texts(&was), &texts(now.core_ref()));
+    if wrong > 0 {
+        notes.push(ConvertNote::Text { count: wrong });
+    }
+    notes.extend(s.lost.iter().cloned());
+    if made.dead_links > 0 {
+        notes.push(ConvertNote::Flat { what: ConvertThing::Link, count: made.dead_links });
+    }
+    Ok(Converted { to: DocFormat::Hwpx, bytes: made.bytes, pictures: Vec::new(), notes })
+}
+
+/// odt에서 화면에 보이지 않아 hwpx로 가지 못하는 것.
+pub(crate) fn unseen_in_odt(xml: &str) -> Vec<ConvertNote> {
+    let mut found: BTreeMap<ConvertThing, u32> = BTreeMap::new();
+    // 칸 안의 표는 화면에 글로만 보인다.
+    let (mut tables, mut inner) = (0u32, 0u32);
+    let mut w = Walker::new(xml);
+    while let Ok(Some(ev)) = w.next_ev() {
+        let name = match ev.kind {
+            EvKind::Open { name, empty, .. } => {
+                if name == "table:table" && !empty {
+                    inner += u32::from(tables > 0);
+                    tables += 1;
+                }
+                name
+            }
+            EvKind::Close { name, .. } => {
+                tables -= u32::from(name == "table:table");
+                continue;
+            }
+            _ => continue,
+        };
+        let what = match name.as_str() {
+            "draw:image" => ConvertThing::Picture,
+            "draw:text-box" => ConvertThing::Box,
+            "text:note" => ConvertThing::Note,
+            "office:annotation" => ConvertThing::Memo,
+            "draw:object" | "draw:object-ole" => ConvertThing::Ole,
+            _ => continue,
+        };
+        *found.entry(what).or_default() += 1;
+    }
+    let flat = (inner > 0).then_some(ConvertNote::Flat { what: ConvertThing::Table, count: inner });
+    found.into_iter().map(|(what, count)| ConvertNote::Lost { what, count }).chain(flat).collect()
+}
+
+/// `bytes`(hwp, hwpx나 옛 형식)를 hwp나 hwpx로 바꾸고 견준다. 바꾸지 못하거나 다시 열리지 않으면 `CONVERT_FAILED`.
+pub fn exchange(bytes: &[u8], to: DocFormat) -> Result<Converted, EngineError> {
     let failed = |what: &str, e: &dyn std::fmt::Display| EngineError::new(ErrorCode::ConvertFailed, format!("{what}: {e}"));
     let mut was = DocEngine::open(bytes)?;
-    was.ensure_editable()?;
-    let to = other(was.format()).ok_or_else(|| EngineError::new(ErrorCode::NotEditable, "바꿔 저장할 수 없는 형식"))?;
+    if !matches!(was.format(), DocFormat::Hwp3 | DocFormat::Hml) {
+        was.ensure_editable()?;
+    }
+    if !targets(was.format()).contains(&to) || !matches!(to, DocFormat::Hwp | DocFormat::Hwpx) {
+        return Err(EngineError::new(ErrorCode::NotEditable, "바꿔 저장할 수 없는 형식"));
+    }
 
     let mut core = preserve::open_core(bytes).map_err(|e| failed("다시 읽기", &e))?;
     // 적지 않으면 문서 정보가 만든 프로그램의 것으로 바뀐다. 없는 날짜는 빈 글로 지운다.
@@ -71,7 +204,75 @@ pub fn convert(bytes: &[u8]) -> Result<Converted, EngineError> {
     let left = left_behind(bytes, &out);
     let at = notes.iter().position(|n| !matches!(n, ConvertNote::Text { .. } | ConvertNote::Lost { .. })).unwrap_or(notes.len());
     notes.splice(at..at, left.into_iter().map(|what| ConvertNote::Dropped { what }));
-    Ok(Converted { to, bytes: out, notes })
+    Ok(Converted { to, bytes: out, pictures: Vec::new(), notes })
+}
+
+/// 한글 문서를 마크다운으로 적는다.
+pub fn to_markdown(bytes: &[u8]) -> Result<Converted, EngineError> {
+    let core = preserve::open_core(bytes).map_err(|e| EngineError::new(ErrorCode::ConvertFailed, format!("다시 읽기: {e}")))?;
+    let made = to_md::write(&flow::read(&core));
+    Ok(Converted { to: DocFormat::Markdown, bytes: made.text.into_bytes(), pictures: made.pictures, notes: made.notes })
+}
+
+/// 한글 문서를 odt로 적는다. 다시 읽어 문단마다 글이 같은지 본다.
+pub fn to_odt(bytes: &[u8]) -> Result<Converted, EngineError> {
+    let failed = |what: &str| EngineError::new(ErrorCode::ConvertFailed, what.to_owned());
+    let core = preserve::open_core(bytes).map_err(|e| failed(&format!("다시 읽기: {e}")))?;
+    let mut made = to_odt::write(&flow::read(&core)).map_err(|_| failed("odt 짓기"))?;
+    let got = crate::odt::OdtMap::parse(&made.bytes).map_err(|_| failed("바꾼 odt 열기"))?;
+    let xml = std::str::from_utf8(got.content_xml()).map_err(|_| failed("바꾼 odt의 글자"))?;
+    let read = odt_texts(xml).map_err(|_| failed("바꾼 odt 읽기"))?;
+    let clean = |s: String| s.chars().filter(|c| !c.is_control() || matches!(c, '\t' | '\n')).collect::<String>().trim().to_owned();
+    let said = |v: Vec<String>| v.into_iter().map(clean).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+    let wrong = differing(&said(made.texts), &said(read));
+    if wrong > 0 {
+        made.notes.insert(0, ConvertNote::Text { count: wrong });
+    }
+    Ok(Converted { to: DocFormat::Odt, bytes: made.bytes, pictures: Vec::new(), notes: made.notes })
+}
+
+/// `content.xml`의 문단마다의 글(나오는 차례). 각주와 틀(그림, 글상자) 안의 것은 넣지 않는다.
+fn odt_texts(xml: &str) -> Result<Vec<String>, ErrorCode> {
+    let mut w = Walker::new(xml);
+    let mut out: Vec<String> = Vec::new();
+    // 열린 요소마다: (넘길 요소, 문단이면 `out`의 차례).
+    let mut open: Vec<(bool, Option<usize>)> = Vec::new();
+    while let Some(ev) = w.next_ev()? {
+        let hidden = open.iter().any(|o| o.0);
+        let para = open.iter().rev().find_map(|o| o.1).filter(|_| !hidden);
+        match ev.kind {
+            EvKind::Open { name, attrs, empty, .. } => {
+                let mut mine = None;
+                match name.as_str() {
+                    _ if hidden => {}
+                    "text:p" | "text:h" => {
+                        out.push(String::new());
+                        mine = Some(out.len() - 1);
+                    }
+                    "text:s" => {
+                        let n = attrs.iter().find(|a| a.0 == "text:c").and_then(|a| a.1.parse().ok()).unwrap_or(1);
+                        para.iter().for_each(|p| out[*p].push_str(&" ".repeat(n)));
+                    }
+                    "text:tab" => para.iter().for_each(|p| out[*p].push('\t')),
+                    "text:line-break" => para.iter().for_each(|p| out[*p].push('\n')),
+                    _ => {}
+                }
+                if !empty {
+                    open.push((matches!(name.as_str(), "text:note" | "draw:frame"), mine));
+                }
+            }
+            EvKind::Close { .. } => {
+                open.pop();
+            }
+            EvKind::Text => {
+                if let (Some(p), Some(raw)) = (para, xml.get(ev.range)) {
+                    decode_text(raw, &mut out[p])?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 /// 두 문서를 견준다. 큰 것부터 차례로 적는다.

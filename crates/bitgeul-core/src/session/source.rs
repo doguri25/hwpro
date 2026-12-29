@@ -37,7 +37,7 @@ use crate::engine::{BuildBlock, BuildCell, BuildTable, DocEngine, EngineError, E
 use crate::fsio::{self, CommitError, DiskStamp, StageError};
 use crate::markdown::{self, Block, FragKind, Grid, GridRow, MdEdits, NewFrag, Pic, Rich, SourceMap, Span, VerifyFail};
 use crate::odt::{self, OdtMap, SaveError as OdtSaveError};
-use crate::protocol::{TABLE_MAX_COLS, BlockKind, DocFormat, DocSource, EditCmd, ErrorCode, FindMatch, HistorySource, PagePictures, SaveReason, SourceLine, TextPos};
+use crate::protocol::{TABLE_MAX_COLS, BlockKind, ConvertNote, ConvertThing, DocFormat, DocSource, EditCmd, ErrorCode, FindMatch, HistorySource, PagePictures, SaveReason, SourceLine, TextPos};
 
 use super::odt_blocks::Part;
 use super::{md_blocks, md_cells, md_pics, odt_blocks};
@@ -667,6 +667,13 @@ fn md_paras(md: &MdDoc, engine: &DocEngine) -> Vec<MdPara> {
         .collect()
 }
 
+/// 화면에 그림으로 보이지 않아 다른 형식으로 가지 못하는 그림(인터넷 주소이거나 읽지 못한 것)의 수.
+pub(super) fn unshown(md: &MdDoc, engine: &DocEngine) -> Vec<ConvertNote> {
+    let blocks = md.map.block_list();
+    let count = md_paras(md, engine).iter().filter(|p| p.pic.is_none() && p.block().and_then(|b| blocks.get(b)).is_some_and(|b| b.pic.is_some())).count() as u32;
+    (count > 0).then_some(ConvertNote::Lost { what: ConvertThing::Picture, count }).into_iter().collect()
+}
+
 /// 저장할 한 벌을 뜬다(문서 작업 스레드). 한컴 문서는 지금 길(`export_for_save`) 그대로.
 pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBody, EngineError> {
     match kind {
@@ -1119,6 +1126,11 @@ pub(crate) struct OdtDoc {
 }
 
 impl OdtDoc {
+    /// 화면에 보이지 않아 다른 형식으로 가지 못하는 것.
+    pub(super) fn unseen(&self) -> Vec<ConvertNote> {
+        std::str::from_utf8(self.body.map.content_xml()).map_or_else(|_| Vec::new(), crate::convert::unseen_in_odt)
+    }
+
     fn disk(&self) -> Arc<[u8]> {
         self.disk.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }

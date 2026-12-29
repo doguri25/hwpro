@@ -97,9 +97,10 @@ fn convert_report() -> ConvertReport {
     use ConvertThing::*;
     let mut notes = vec![ConvertNote::Text { count: 1 }];
     notes.extend([Table, Picture, Box, Shape, Equation, Chart, Ole, Form, HeadFoot, MasterPage, Note, Bookmark, Field, Number, Ruby, Other].map(|what| ConvertNote::Lost { what, count: 2 }));
-    notes.extend([Tracked, Script, History, Signature].map(|what| ConvertNote::Dropped { what }));
+    notes.extend([Tracked, Script, History, Signature, Font, Page, Columns].map(|what| ConvertNote::Dropped { what }));
     notes.extend([Memo, Slot, Link].map(|what| ConvertNote::Moved { what, count: 1 }));
     notes.extend([ConvertNote::Looks { count: 3 }, ConvertNote::Pages { from: 8, to: 9 }, ConvertNote::Drawn { pages: vec![0, 4] }]);
+    notes.extend([ConvertNote::Flat { what: Listing, count: 4 }, ConvertNote::Unmerged { count: 2 }, ConvertNote::Beside { count: 3 }]);
     ConvertReport { ticket: 1, to: DocFormat::Hwpx, name: "보고.hwpx".into(), notes }
 }
 
@@ -1401,7 +1402,7 @@ fn save_states_match_json() {
     }
     let not_editable = [
         (NotEditableReason::Distribution, "DISTRIBUTION", "배포용 문서라 고칠 수 없습니다."),
-        (NotEditableReason::OldFormat, "OLD_FORMAT", "이 형식(hwp 3.0·hml)은 아직 고칠 수 없습니다. 보기만 됩니다."),
+        (NotEditableReason::OldFormat, "OLD_FORMAT", "옛 형식(hwp 3.0·hml)은 보기만 됩니다. /hwpx로 저장하면 고칠 수 있는 파일이 생깁니다."),
         (NotEditableReason::HwpxNotReady, "HWPX_NOT_READY", "hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다."),
         (NotEditableReason::NotPreservable, "NOT_PRESERVABLE", "이 문서는 구조상 원본을 지키며 저장할 수 없어 보기만 됩니다."),
     ];

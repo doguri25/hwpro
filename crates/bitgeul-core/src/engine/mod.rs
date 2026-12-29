@@ -8,12 +8,13 @@
 //! `journal.rs` 편집 지도, `base.rs` 원본 기준 R0'.
 
 mod anchor;
+pub(crate) mod bare;
 mod band;
 mod base;
 mod blanks;
 mod boxes;
 mod brush;
-mod build;
+pub(crate) mod build;
 mod build_table;
 pub mod cache;
 pub mod caret;
@@ -23,7 +24,7 @@ mod cell_frames;
 mod check;
 mod clash;
 mod compose;
-mod crop;
+pub(crate) mod crop;
 mod cut_slot;
 mod control_shift;
 mod deco;
@@ -476,6 +477,11 @@ impl DocEngine {
     }
 
     // ---- M2 편집 ----
+
+    /// 화면 문서를 hwpx로 내보낸다(마크다운과 odt를 다른 형식으로 저장할 때). 문서는 그대로다.
+    pub(crate) fn export_shown(&mut self) -> Result<Vec<u8>, EngineError> {
+        preserve::export_hwpx(&Spelled::new(&mut self.core, DocFormat::Hwpx)).map_err(|e| EngineError::new(ErrorCode::ConvertFailed, format!("내보내기: {e}")))
+    }
 
     /// 받은 원본 바이트.
     pub fn original(&self) -> &Arc<[u8]> {

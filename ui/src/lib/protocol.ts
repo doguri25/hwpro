@@ -92,10 +92,10 @@ export function isSavedCopy(v: unknown): v is SavedCopy {
   return Object.keys(o).sort().join() === 'copy,name' && Number.isInteger(o.copy) && typeof o.name === 'string';
 }
 
-/** `ConvertNote`가 말하는 것의 종류. 뒤의 넷은 `dropped`에만 온다. */
+/** `ConvertNote`가 말하는 것의 종류. `tracked`부터 `columns`까지는 `dropped`에만 온다. */
 export const CONVERT_THINGS = [
   'table', 'picture', 'box', 'shape', 'equation', 'chart', 'ole', 'form', 'headFoot', 'masterPage', 'note', 'memo', 'slot', 'link',
-  'bookmark', 'field', 'number', 'ruby', 'other', 'tracked', 'script', 'history', 'signature',
+  'bookmark', 'field', 'number', 'ruby', 'other', 'tracked', 'script', 'history', 'signature', 'font', 'page', 'columns', 'listing',
 ] as const;
 export type ConvertThing = (typeof CONVERT_THINGS)[number];
 
@@ -108,7 +108,13 @@ export type ConvertNote =
   | { kind: 'looks'; count: number }
   | { kind: 'pages'; from: number; to: number }
   /** 쪽은 0부터다. */
-  | { kind: 'drawn'; pages: number[] };
+  | { kind: 'drawn'; pages: number[] }
+  /** 하던 일은 하지 않고 글로만 남는 것. */
+  | { kind: 'flat'; what: ConvertThing; count: number }
+  /** 나뉘는 합친 칸. */
+  | { kind: 'unmerged'; count: number }
+  /** 문서 옆 폴더에 따로 두는 그림. */
+  | { kind: 'beside'; count: number };
 
 /** `doc_convert`의 답. 바꿔 두었을 뿐 파일은 아직 쓰지 않았다. `ticket`은 저장할 때 준다. */
 export interface ConvertReport {
@@ -118,7 +124,7 @@ export interface ConvertReport {
   notes: ConvertNote[];
 }
 
-const CONVERT_KEYS: Readonly<Record<string, string>> = { text: 'count,kind', lost: 'count,kind,what', dropped: 'kind,what', moved: 'count,kind,what', looks: 'count,kind', pages: 'from,kind,to', drawn: 'kind,pages' };
+const CONVERT_KEYS: Readonly<Record<string, string>> = { text: 'count,kind', lost: 'count,kind,what', dropped: 'kind,what', moved: 'count,kind,what', looks: 'count,kind', pages: 'from,kind,to', drawn: 'kind,pages', flat: 'count,kind,what', unmerged: 'count,kind', beside: 'count,kind' };
 
 function isConvertNote(v: unknown): v is ConvertNote {
   if (typeof v !== 'object' || v === null) return false;
@@ -672,7 +678,7 @@ export type AlterOp = 'makeReadOnly' | 'appendByte' | 'remove';
 /** 고칠 수 없는 이유의 문구. 핵심부 `protocol::not_editable_message`와 같은 표. */
 export const NOT_EDITABLE_TEXT: Record<NotEditableReason, string> = {
   DISTRIBUTION: '배포용 문서라 고칠 수 없습니다.',
-  OLD_FORMAT: '이 형식(hwp 3.0·hml)은 아직 고칠 수 없습니다. 보기만 됩니다.',
+  OLD_FORMAT: '옛 형식(hwp 3.0·hml)은 보기만 됩니다. /hwpx로 저장하면 고칠 수 있는 파일이 생깁니다.',
   HWPX_NOT_READY: 'hwpx 문서 고치기는 다음 판에 들어갑니다. 지금은 보기만 됩니다.',
   NOT_PRESERVABLE: '이 문서는 구조상 원본을 지키며 저장할 수 없어 보기만 됩니다.',
 };
@@ -880,7 +886,7 @@ export interface Backend {
   /** 사본으로 저장(원본 문서는 그대로). 취소했거나 브라우저면 null. */
   saveCopyDialog(docId: DocId): Promise<SavedCopy | null>;
   /** 다른 형식(hwp와 hwpx 사이)으로 바꿔 두고 달라지는 것을 알린다. 파일은 쓰지 않는다. */
-  docConvert(docId: DocId): Promise<ConvertReport>;
+  docConvert(docId: DocId, to: DocFormat): Promise<ConvertReport>;
   /** 바꿔 둔 것을 저장할 곳을 묻고 쓴다. 취소했거나 브라우저면 null. 그사이 고쳤으면 `CONVERT_STALE`. */
   saveConvertDialog(docId: DocId, ticket: number): Promise<SavedCopy | null>;
   /** 저장한 사본을 연다. 파일이 없어졌으면 NOT_FOUND. */

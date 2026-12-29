@@ -332,7 +332,7 @@ fn turning_on_frees_only_the_file_that_is_open() {
         let mut e = env();
         let id = e.open(&e.file(name));
         e.set(&id, true);
-        if let Ok(r) = e.core.docs.convert(&id) {
+        if let Ok(r) = e.core.docs.convert(&id, None) {
             let made = e.core.docs.save_converted(&id, r.ticket, &e.dir.path().join(&r.name)).unwrap();
             let copy = e.settled(e.core.docs.open_copy(made.copy).unwrap().doc_id);
             e.blocked(&copy);

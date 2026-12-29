@@ -3,7 +3,7 @@
   // 조합 중(한글 입력기)의 Enter·Esc는 가로채지 않는다. 화면에는 경로가 없다.
   import { onDestroy, onMount } from 'svelte';
   import { ConvertCard, type ConvertDeps } from './convert.svelte';
-  import { CONVERT_TEXT, convertLine } from './convertText';
+  import { comparesPages, CONVERT_TEXT, convertLine, FORMAT_NAMES } from './convertText';
 
   let { deps, onclose }: { deps: ConvertDeps; onclose?: () => void } = $props();
 
@@ -23,6 +23,7 @@
     root?.focus({ preventScroll: true });
   }
 
+  const pages = $derived(comparesPages(deps.from, card.to));
   const label = $derived(card.busy === 'save' ? CONVERT_TEXT.saving : card.report || card.busy ? CONVERT_TEXT.save : CONVERT_TEXT.retry);
 
   function onkeydown(e: KeyboardEvent) {
@@ -49,16 +50,24 @@
   {onkeydown}
 >
   <div class="head">
-    <h2 id="convert-card-title">{CONVERT_TEXT.title(deps.to)}</h2>
+    <h2 id="convert-card-title">{CONVERT_TEXT.title(FORMAT_NAMES[card.to])}</h2>
     <button class="close" aria-label={CONVERT_TEXT.close} onclick={() => onclose?.()}><span class="keycap">Esc</span></button>
   </div>
+
+  {#if deps.targets.length > 1}
+    <div class="to" role="group" aria-label={CONVERT_TEXT.choose}>
+      {#each deps.targets as t (t)}
+        <button aria-pressed={card.to === t} disabled={card.busy === 'save'} onclick={() => void card.choose(t)}>{FORMAT_NAMES[t]}</button>
+      {/each}
+    </div>
+  {/if}
 
   {#if card.report}
     <dl class="facts">
       <dt>{CONVERT_TEXT.nameLabel}</dt>
       <dd data-testid="convert-name">{card.report.name}</dd>
       <dt>{CONVERT_TEXT.originalLabel}</dt>
-      <dd>{CONVERT_TEXT.original(deps.from)}</dd>
+      <dd>{CONVERT_TEXT.original(FORMAT_NAMES[deps.from])}</dd>
     </dl>
   {/if}
 
@@ -67,14 +76,14 @@
       <p>{CONVERT_TEXT.looking}</p>
     {:else if card.report}
       {#if card.report.notes.length === 0}
-        <p>{CONVERT_TEXT.same}</p>
+        <p>{pages ? CONVERT_TEXT.same : CONVERT_TEXT.sameWords}</p>
       {:else}
         <h3>{CONVERT_TEXT.changes}</h3>
         <ul>
           {#each card.report.notes as n, i (i)}<li>{convertLine(n)}</li>{/each}
         </ul>
       {/if}
-      <p class="how">{CONVERT_TEXT.how}</p>
+      <p class="how">{pages ? CONVERT_TEXT.how : CONVERT_TEXT.howWords}</p>
     {/if}
   </div>
   {#if card.note}
@@ -108,6 +117,24 @@
   .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   h2 { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.2px; }
   h3 { margin: 0; font-size: 13px; font-weight: 700; }
+  .to { display: flex; gap: 6px; margin-top: 12px; }
+  .to button {
+    all: unset;
+    box-sizing: border-box;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 15px;
+    display: flex;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--sub);
+    box-shadow: inset 0 0 0 1px var(--line);
+    cursor: pointer;
+  }
+  .to button[aria-pressed='true'] { color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }
+  .to button:disabled { opacity: 0.55; cursor: default; }
+  .to button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 12px 0 0; font-size: 13px; line-height: 1.5; }
   dt { color: var(--sub); }
   dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }

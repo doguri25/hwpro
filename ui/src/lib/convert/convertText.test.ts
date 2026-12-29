@@ -1,9 +1,11 @@
 import { expect, test } from 'vitest';
 import { CONVERT_THINGS, type ConvertNote } from '../protocol';
-import { convertLine, convertTo } from './convertText';
+import { comparesPages, convertLine, convertTo, readTarget } from './convertText';
 
-test('형식의 짝은 hwp와 hwpx뿐이다', () => {
-  expect(['hwp', 'hwpx', 'md', 'odt', 'hwp3', null].map(convertTo)).toEqual(['hwpx', 'hwp', null, null, null, null]);
+test('바꿔 저장할 수 있는 형식', () => {
+  expect((['hwp', 'hwpx', 'md', 'odt', 'hwp3', 'hml', null] as const).map(convertTo)).toEqual([['hwpx', 'md', 'odt'], ['hwp', 'md', 'odt'], ['hwpx'], ['hwpx'], ['hwpx'], ['hwpx'], []]);
+  expect(['마크다운', 'MD', 'Hwpx', 'odt', 'pdf', ''].map(readTarget)).toEqual(['md', 'md', 'hwpx', 'odt', null, null]);
+  expect([comparesPages('hwp', 'hwpx'), comparesPages('hml', 'hwpx'), comparesPages('hwp', 'odt'), comparesPages('md', 'hwpx')]).toEqual([true, true, false, false]);
 });
 
 test('달라지는 것마다 한 문장', () => {
@@ -17,6 +19,11 @@ test('달라지는 것마다 한 문장', () => {
     [{ kind: 'pages', from: 8, to: 9 }, '8쪽이던 문서가 9쪽이 됩니다.'],
     [{ kind: 'drawn', pages: [0, 2] }, '1, 3쪽에서 줄이나 그림의 자리가 달라집니다.'],
     [{ kind: 'drawn', pages: [0, 1, 2, 3, 4, 5, 6] }, '1, 2, 3, 4, 5쪽을 비롯한 7쪽에서 줄이나 그림의 자리가 달라집니다.'],
+    [{ kind: 'flat', what: 'slot', count: 3 }, '누름틀 3개는 보이는 글로만 남습니다.'],
+    [{ kind: 'flat', what: 'box', count: 1 }, '글상자 1개는 틀 없이 글만 남습니다.'],
+    [{ kind: 'unmerged', count: 2 }, '합친 칸 2개가 나뉘고, 글은 첫 칸에 남습니다.'],
+    [{ kind: 'beside', count: 2 }, '그림 2개는 문서 옆 폴더에 따로 둡니다. 문서를 옮길 때 함께 옮겨 주세요.'],
+    [{ kind: 'dropped', what: 'font' }, '글꼴과 글자 크기, 색, 정렬이 빠집니다.'],
   ];
   for (const [note, line] of lines) expect(convertLine(note)).toBe(line);
   // 이름과 토씨가 맞는다: 받침이 있으면 '이', 없으면 '가'.

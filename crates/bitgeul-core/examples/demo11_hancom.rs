@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use bitgeul_core::blank::blank_bytes;
-use bitgeul_core::convert::convert;
+use bitgeul_core::convert::{exchange, targets};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{
     BorderLine, BoxEdge, BoxFill, CellRange, CellStep, CharProps, DocFormat, EditCmd, EditResult, LineStyle, PicCrop, PicRef, Placement, TableRef, TextPos,
@@ -226,7 +226,7 @@ fn main() -> ExitCode {
         for (format, ext, other) in [(DocFormat::Hwp, "hwp", "hwpx"), (DocFormat::Hwpx, "hwpx", "hwp")] {
             let bytes = make(format).map_err(|e| format!("{ext}: {e}"))?;
             put(format!("확인용.{ext}"), &bytes)?;
-            let to = convert(&bytes).map_err(|e| format!("{ext} 바꾸기: {e:?}"))?;
+            let to = exchange(&bytes, targets(format)[0]).map_err(|e| format!("{ext} 바꾸기: {e:?}"))?;
             println!("  {other}로 바꾸면 달라지는 것: {:?}", to.notes);
             put(format!("확인용 ({ext}를 바꾼 것).{other}"), &to.bytes)?;
         }

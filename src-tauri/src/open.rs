@@ -70,7 +70,7 @@ pub async fn open_dialog(
 ) -> Result<Vec<DocSummary>, CmdError> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let picked = filtered(app.dialog().file(), "문서", &["hwp", "hwpx", "md", "markdown", "odt"]).blocking_pick_files();
+        let picked = filtered(app.dialog().file(), "문서", &["hwp", "hwpx", "hml", "md", "markdown", "odt"]).blocking_pick_files();
         let paths: Vec<PathBuf> = picked
             .unwrap_or_default()
             .into_iter()
@@ -167,8 +167,13 @@ pub async fn save_convert_dialog(
     tauri::async_runtime::spawn_blocking(move || {
         let (name, dir) = core.docs.convert_hint(&doc_id, ticket).map_err(CmdError::new)?;
         // 다른 형식의 확장자를 함께 보이면 그 이름을 고를 수 있어, 바꾼 형식 하나만 보인다.
-        let ext = if name.ends_with(".hwp") { "hwp" } else { "hwpx" };
-        let mut dialog = app.dialog().file().add_filter("한글 문서", &[ext]).set_file_name(name);
+        let ext = name.rsplit_once('.').map_or("hwpx", |(_, e)| e).to_owned();
+        let kind = match ext.as_str() {
+            "md" => "마크다운",
+            "odt" => "ODT 문서",
+            _ => "한글 문서",
+        };
+        let mut dialog = app.dialog().file().add_filter(kind, &[ext.as_str()]).set_file_name(name);
         if let Some(dir) = dir {
             dialog = dialog.set_directory(dir);
         }
