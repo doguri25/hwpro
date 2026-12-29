@@ -17,3 +17,6 @@ export const HANJA_TEXT = {
   failed: '한자 목록을 읽지 못했습니다. 다시 한번 해 보세요.',
   choose: '목록에서 ↑↓로 골라 Enter를 눌러 주세요.',
 } as const;
+
+/** 한자를 찾는 막대의 글. 뒤에 뜻을 이어 적는다. */
+export const HANJA_BAR = '/한자 ';

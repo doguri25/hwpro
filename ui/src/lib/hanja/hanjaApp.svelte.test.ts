@@ -14,6 +14,9 @@ const { setup } = tabApps();
 const bar = () => document.querySelector<HTMLInputElement>('input[aria-label="입력 막대"]')!;
 const rows = () => [...document.querySelectorAll('[role="listbox"] [role="option"]')].map((o) => o.textContent!.replace(/\s+/g, ' ').trim());
 
+/** 종이에 칠한 낱말의 네모 수. */
+const marks = () => document.querySelectorAll('[data-testid="ai-mark"]').length;
+
 async function open(paras: string[], file = '다.hwpx') {
   let docId = '' as DocId;
   const s = await setup({ edit: 0, ask: 0 }, async (fake) => {
@@ -63,13 +66,62 @@ describe('F9', () => {
     expect((await s.paper())[0]).toBe('우리 학교는 안전');
   });
 
-  test('Esc로 닫으면 문서는 그대로이고, 한자 글쇠도 듣는다', async () => {
-    const s = await open(['학교']);
-    await s.caret(0, 2);
+  test.each([1, 2])('한자 글쇠로 띄우고 Esc를 %i번 눌러 그만둔 뒤 이어 치면 낱말은 그대로이고 커서 자리에 들어간다', async (times) => {
+    const s = await open(['우리 학교']);
+    await s.caret(0, 5);
     await s.hit('HanjaMode');
     await vi.waitFor(() => expect(rows().length).toBeGreaterThan(0));
-    await s.hit('Escape');
-    expect(await s.paper()).toEqual(['학교']);
+    await vi.waitFor(() => expect(marks()).toBe(1));
+    for (let i = 0; i < times; i++) await s.hit('Escape');
+    if (document.activeElement !== s.ta()) s.ta().focus();
+    type(s.ta(), '는');
+    await s.calm();
+    expect(await s.paper()).toEqual(['우리 학교는']);
+    await s.hit('Backspace');
+    expect(await s.paper()).toEqual(['우리 학교']);
+  });
+
+  test('막대에 /한자가 남아 있어도 다른 낱말에서 누르면 그 낱말을 새로 찾는다', async () => {
+    const s = await open(['학교', '안전', 'abc']);
+    await s.caret(0, 2);
+    await s.hit('F9');
+    await vi.waitFor(() => expect(rows()[0]).toMatch(/^學校/));
+    await s.caret(1, 2);
+    await s.hit('F9');
+    await vi.waitFor(() => expect(rows()[0]).toMatch(/^安全/));
+    await s.hit('Enter');
+    expect(await s.paper()).toEqual(['학교', '安全', 'abc']);
+    // 바꿀 것이 없는 자리에서 눌렀다가 까닭대로 낱말 뒤에서 다시 눌러도 된다.
+    await s.caret(2, 3);
+    await s.hit('F9');
+    await vi.waitFor(async () => {
+      await s.hit('Enter');
+      expect(s.notice()).toBe(HANJA_TEXT.none('abc'));
+    });
+    await s.caret(0, 2);
+    await s.hit('F9');
+    await vi.waitFor(() => expect(rows()[0]).toMatch(/^學校/));
+  });
+
+  test('목록을 둔 채 다른 낱말을 누르고 막대로 돌아오면 그 낱말의 한자가 뜬다', async () => {
+    const s = await open(['학교', '안전']);
+    await s.caret(0, 2);
+    await s.hit('F9');
+    await vi.waitFor(() => expect(rows()[0]).toMatch(/^學校/));
+    await s.caret(1, 2);
+    bar().focus();
+    await s.calm();
+    await vi.waitFor(() => expect(rows()[0]).toMatch(/^安全/));
+  });
+
+  test('찾는 중에 Enter를 눌러도 찾고 나서 까닭을 말한다', async () => {
+    const s = await open(['abc']);
+    await s.caret(0, 3);
+    key(s.ta(), 'F9');
+    flushSync();
+    key(bar(), 'Enter');
+    await s.calm();
+    await vi.waitFor(() => expect(s.notice()).toBe(HANJA_TEXT.none('abc')));
   });
 });
 

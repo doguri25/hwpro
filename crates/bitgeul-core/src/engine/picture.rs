@@ -20,6 +20,7 @@ use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
 
 use super::band;
+use super::cut_slot;
 use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::format::{self, Frame};
@@ -505,6 +506,10 @@ fn set_props(core: &mut DocumentCore, r: &PicRef, props: &Value) -> Result<(), E
 
 /// 그림 지우기(본문·칸).
 fn delete(core: &mut DocumentCore, r: &PicRef) -> Result<(), EngineError> {
+    cut_slot::cut(core, r, |c| host_para(c, r.section, r.para, &r.cell), |c| delete_native(c, r))
+}
+
+fn delete_native(core: &mut DocumentCore, r: &PicRef) -> Result<(), EngineError> {
     if matches!(object(core, r)?, Object::Box(_)) {
         return core
             .delete_shape_control_native(r.section as usize, r.para as usize, r.control as usize)

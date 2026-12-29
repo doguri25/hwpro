@@ -9,7 +9,7 @@
   import { PageWatch } from './lib/docs/pageWatch';
   import { firstPage } from './lib/chrome/firstPage';
   import { hanjaRows, loadHanja, pickWord, rememberForm, type HanjaPick } from './lib/hanja/hanja';
-  import { HANJA_TEXT } from './lib/hanja/hanjaText';
+  import { HANJA_BAR, HANJA_TEXT } from './lib/hanja/hanjaText';
   import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
@@ -80,7 +80,7 @@
   import { NEW_DOC_TEXT } from './lib/chrome/newDocText';
   import { Notes, type Hint, type NoteKind } from './lib/chrome/notes.svelte';
   import { ODT_TEXT, editRejectText, isOdtName, openErrorText } from './lib/odt/odtText';
-  import { NOT_EDITABLE_TEXT, type DocStatus, type NewDocFormat, type OutsideReport, type TextPos } from './lib/protocol';
+  import { NOT_EDITABLE_TEXT, type DocStatus, type NewDocFormat, type OutsideReport, type SelRect, type TextPos } from './lib/protocol';
   import type { Glyph } from './lib/stage/Stage.svelte';
   import { BackendError } from './lib/backend';
   import type { FindSession } from './lib/find/findSession.svelte';
@@ -326,44 +326,71 @@
   });
 
   // ---- 한자 바꾸기 ----
-  /** 막대가 `/한자`인 동안: 바꿀 낱말과 한자들. `why`는 바꿀 것이 없는 까닭. */
-  let hanja = $state.raw<{ docId: string; pick: HanjaPick | null; why: string; at: { start: TextPos; end: TextPos; revision: number } | null } | null>(null);
+  /**
+   * 막대가 `/한자`인 동안: 바꿀 낱말과 한자들. `why`는 바꿀 것이 없는 까닭, `rects`는 그 낱말의 종이 위 자리. 낱말은 칠해만 두고 고르지 않는다:
+   * 고르면 그만두고 이어 친 글이 낱말을 지운다.
+   */
+  interface HanjaAsk { docId: string; pick: HanjaPick | null; why: string; at: { start: TextPos; end: TextPos; revision: number } | null; rects: SelRect[] }
+  let hanja = $state.raw<HanjaAsk | null>(null);
+  /** 찾는 중에 눌린 Enter. 찾고 나서 고를 것이 없으면 까닭을 말한다. */
+  let hanjaEntered = false;
+  /** 낱말을 찾은 커서 자리. 다른 자리에서 막대로 돌아오면 다시 찾는다. */
+  let hanjaSpot = '';
+  const caretKey = () => JSON.stringify(editorNow()?.caret?.pos ?? null);
   $effect(() => {
-    const t = tab;
+    const [t, focused] = [tab, barFocused];
     const on = !!t && detectMode(t.view.bar) === 'command' && parseCommand(t.view.bar).kind === 'hanja' && t.status.state === 'ready' && t.status.editable.editable;
     untrack(() => {
       if (!on) hanja = null;
-      else if (hanja?.docId !== t.docId) void findHanja(t.docId);
+      else if (hanja?.docId !== t.docId || (focused && hanjaSpot !== caretKey())) void findHanja(t.docId);
     });
   });
   async function findHanja(docId: string): Promise<void> {
-    const asked = (hanja = { docId, pick: null, why: HANJA_TEXT.finding, at: null });
-    const tell = (why: string) => {
-      if (hanja === asked) hanja = { ...asked, why };
+    const asked = (hanja = { docId, pick: null, why: HANJA_TEXT.finding, at: null, rects: [] });
+    hanjaEntered = false;
+    hanjaSpot = caretKey();
+    const done = (next: HanjaAsk) => {
+      hanja = next;
+      if (hanjaEntered && hanjaWhy() !== HANJA_TEXT.choose) say(hanjaWhy(), 5000);
     };
     try {
       const [spot, table] = await Promise.all([docView?.hanjaSpot() ?? HANJA_TEXT.noWord, loadHanja()]);
       if (hanja !== asked) return;
-      if (typeof spot === 'string') return tell(spot);
+      hanjaSpot = caretKey();
+      if (typeof spot === 'string') return done({ ...asked, why: spot });
       const pick = pickWord(table, spot.text, spot.caret);
-      if (!pick) return tell(HANJA_TEXT.none(spot.text.length > 12 ? `${spot.text.slice(0, 12)}…` : spot.text));
+      if (!pick) return done({ ...asked, why: HANJA_TEXT.none(spot.text.length > 12 ? `${spot.text.slice(0, 12)}…` : spot.text) });
       const from = spot.start.offset;
       const at = { start: { ...spot.start, offset: from + pick.from }, end: { ...spot.start, offset: from + pick.to }, revision: spot.revision };
-      hanja = { docId, pick, why: '', at };
-      // 무엇이 바뀔지 종이에서 보이게 고른다.
-      if (spot.caret !== null) void editorNow()?.pick(at.start, at.end);
+      const found: HanjaAsk = { docId, pick, why: '', at, rects: [] };
+      done(found);
       await tick();
+      if (hanja !== found) return;
       if (tab?.docId === docId && bar) bar.openList(tab.view.bar);
+      // 글을 골라 두었으면 그 표시가 이미 있다.
+      if (spot.caret === null) return;
+      const page = editorNow()?.caretRect?.page;
+      const r = await backend.docFindRects(docId, [{ start: at.start, end: at.end }], page === undefined ? undefined : [page, page]).catch(() => null);
+      if (hanja === found && r?.revision === at.revision) hanja = { ...found, rects: r.rects[0] ?? [] };
     } catch {
-      tell(HANJA_TEXT.failed);
+      if (hanja === asked) done({ ...asked, why: HANJA_TEXT.failed });
     }
+  }
+  /** F9와 한자 글쇠. 막대에 `/한자`가 남아 있어도 지금 커서의 낱말을 새로 찾는다. */
+  function askHanja(t: NonNullable<typeof tab>): void {
+    if (t.docId === store.activeId) void findHanja(t.docId);
+    void openTableBar(t, HANJA_BAR, null);
   }
   /** `/한자`에서 누른 Enter에 목록이 없는 까닭. */
   function hanjaWhy(): string {
     const arg = parseCommand(tab?.view.bar ?? '');
-    if (!hanja?.pick) return hanja?.why ?? HANJA_TEXT.noWord;
+    if (!hanja?.pick) {
+      hanjaEntered = hanja?.why === HANJA_TEXT.finding;
+      return hanja?.why ?? HANJA_TEXT.noWord;
+    }
     return arg.kind === 'hanja' && hanjaRows(hanja.pick, arg.arg).length === 0 ? HANJA_TEXT.noMatch(arg.arg) : HANJA_TEXT.choose;
   }
+  const hanjaMark = $derived({ shown: hanja?.at ?? null, docId: hanja?.docId ?? null, rects: hanja?.rects ?? [] });
   async function putHanja(t: NonNullable<typeof tab>, id: string): Promise<void> {
     const [h, ed, asked] = [hanja, editorNow(), parseCommand(t.view.bar)];
     if (!h?.pick || !h.at || !ed || asked.kind !== 'hanja') return;
@@ -1273,7 +1300,7 @@
     }
     if (toAiCard()) return true;
     const range = (): Omit<AiAt, 'typing' | 'bare'> => {
-      if (goOn) return { purpose: 'review', from: rest.at };
+      if (goOn) return { purpose: 'review', from: rest.at, left: rest.count };
       const at = aiRange(t.docId, ed);
       return { purpose: 'review', ...(at.cells || at.to ? at : {}) };
     };
@@ -1485,14 +1512,14 @@
       return bar?.focus();
     }
     if (item.id === 'hanja') {
-      t.view.bar = '/한자 ';
+      t.view.bar = HANJA_BAR;
       await tick();
       return bar?.focus();
     }
     if (item.id.startsWith('hanja:')) return void putHanja(t, item.id);
     const sym = symbolOfId(item.id);
     if (sym !== null) return insertSymbol(t, sym);
-    if (item.id === 'aiOff' || item.id === 'aiOn' || (Object.values(FEATURE_NAMES) as string[]).includes(item.id)) return void runCommand(item.name);
+    if (item.id === 'aiOff' || item.id === 'aiOn' || item.id === 'reviewOn' || (Object.values(FEATURE_NAMES) as string[]).includes(item.id)) return void runCommand(item.name);
     const tp = pickTableItem(item);
     if (tp) {
       if ('fill' in tp) {
@@ -2305,7 +2332,7 @@
   <!-- 문서 보기. 탭을 바꿔도 하던 일이 남았으면 숨긴 채 두었다가 다 하면 내린다(DocViews). -->
   {#each views.shown as t (t.docId)}
     {@const on = t.docId === store.activeId}
-    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => { store.noteRevision(t.docId, rev); ai.docChanged(t.docId, rev); }} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); brief.docChanged(t.docId, rev); form.docChanged(t.docId, rev); slots.docChanged(t.docId); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => void openTableBar(t, text, null)} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && aiCardUp ? ai : null} aiPreview={on ? aiPreview : null} aiMarks={on && !aiCardUp ? cardMarks([memo, form, brief], t.docId) : []} {slots} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.askingDoc === t.docId || ai.shown?.docId === t.docId} onpaperkey={paperAside} />
+    <DocView bind:this={views.live[t.docId]} hidden={!on} backend={viewBackend} tab={t} revision={() => store.revisionOf(t.docId)} onview={(v) => onview(t.docId, v)} onpageerror={(code) => void store.pageError(t.docId, code)} find={on ? find : null} onPageCount={(n) => { store.setPageCount(t.docId, n); pageWatch.note(t, n); }} onpagesvg={(node) => fontSubs.seen(t.docId, node)} historyCount={t.status.state === 'ready' ? t.status.historyCount : 0} fan={on ? fan : null} changes={on ? changesSession : null} onfanopen={() => void openFan(t.docId)} onrevision={(rev) => { store.noteRevision(t.docId, rev); ai.docChanged(t.docId, rev); }} onEdited={(rev) => { store.markEdited(t.docId, rev); finds.get(t.docId)?.docChanged(rev); check.docChanged(t.docId, rev); memo.docChanged(t.docId, rev); brief.docChanged(t.docId, rev); form.docChanged(t.docId, rev); slots.docChanged(t.docId); }} onlink={(page, x, y) => void link.ask(t.docId, page, x, y)} onEditRejected={(e) => void onEditRejected(t.docId, e)} onnotice={(m) => say(ofDoc(t.docId, m), 5000)} fmt={on ? fmt : null} onformat={(p) => void onCharTool(p)} toolSuspended={barFocused} onopenbar={(text) => (text === HANJA_BAR ? askHanja(t) : void openTableBar(t, text, null))} ontablelist={(g) => void openTableBar(t, '/', g)} ai={on && aiCardUp ? ai : null} aiPreview={on ? aiPreview : null} aiMarks={on && !aiCardUp ? cardMarks([hanjaMark, memo, form, brief], t.docId) : []} {slots} check={on && check.docId === t.docId ? check : null} menuBlocked={ai.askingDoc === t.docId || ai.shown?.docId === t.docId} onpaperkey={paperAside} />
   {/each}
   {#if !tab}
     {#if started}<Welcome bind:this={welcome} onopen={() => void openDialog()} onnew={() => void newDoc()} onrecord={() => void feature({ kind: 'record', arg: '' })} recBusy={rec.recording || recStarting} pastCount={recordings.count} onpast={() => void feature({ kind: 'recordings', arg: '' })} {recent} onrecent={(id) => void openRecent(id)} onmorerecent={() => void feature({ kind: 'recent', arg: '' })} {dragging} />{/if}

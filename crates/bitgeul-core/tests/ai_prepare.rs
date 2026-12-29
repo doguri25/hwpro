@@ -682,6 +682,43 @@ fn a_long_review_goes_on_from_where_it_stopped() {
     assert!(turns > 1, "{turns}");
 }
 
+/// 이어 보기 전에 문서를 고쳤어도 보지 않은 문단을 건너뛰지 않는다: 남아 있던 수(`left`)와 견주어 더 앞에서 시작한다.
+#[test]
+fn going_on_after_an_edit_skips_nothing() {
+    let e = env();
+    let line = "가".repeat(90);
+    let id = e.md(&(0..300).map(|k| format!("{k}째 {line}\n\n")).collect::<String>());
+    let prep = e.call("ai_prepare", json!({ "docId": id, "purpose": "review" })).unwrap();
+    let rest = prep["rest"].clone();
+    let next = 300 - rest["count"].as_u64().unwrap() as u32;
+    let first = |ask: Value| {
+        let p = e.call("ai_prepare", ask).unwrap();
+        texts(&p)[0].1.split('째').next().unwrap().parse::<u32>().unwrap()
+    };
+    let on = |left: bool| {
+        let mut ask = json!({ "docId": id, "purpose": "review", "from": rest["at"] });
+        if left {
+            ask["left"] = rest["count"].clone();
+        }
+        ask
+    };
+    assert_eq!((first(on(true)), first(on(false))), (next, next));
+    // 앞의 두 문단을 지우면 적어 둔 자리는 두 문단 뒤를 가리킨다.
+    let cut = json!({ "kind": "DeleteRange", "from": body(0, 0), "to": body(2, 0) });
+    e.call("doc_edit", json!({ "docId": id, "cmds": [cut] })).unwrap();
+    assert_eq!((first(on(true)), first(on(false))), (next, next + 2));
+    // 뒤를 지웠으면 적어 둔 자리가 맞거나, 이미 본 것을 조금 다시 본다. 적어 둔 문단이 없어졌어도 거절하지 않는다.
+    let cut = json!({ "kind": "DeleteRange", "from": body(20, 0), "to": body(290, 0) });
+    e.call("doc_edit", json!({ "docId": id, "cmds": [cut] })).unwrap();
+    assert!(e.call("ai_prepare", on(false)).is_err());
+    assert_eq!(first(on(true)), 2);
+    for wrong in [json!({ "left": 3 }), json!({ "left": 3, "from": body(0, 0), "to": body(1, 1) }), json!({ "left": 3, "from": body(0, 0), "purpose": "edit", "prompt": "고쳐 줘" })] {
+        let mut ask = json!({ "docId": id, "purpose": "review" });
+        ask.as_object_mut().unwrap().extend(wrong.as_object().unwrap().clone());
+        assert_eq!(e.call("ai_prepare", ask).unwrap_err(), ErrorCode::BadArgs);
+    }
+}
+
 /// 잠긴 문단은 싣지 않고 센다. 볼 글이 없으면 까닭을 말하고, 치는 동안에는 저절로 묻지 않는다.
 #[test]
 fn a_review_skips_locked_paragraphs_and_says_why_there_is_nothing() {

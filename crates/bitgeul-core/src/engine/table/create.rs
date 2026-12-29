@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use super::{cell_start, resolve, rhwp_refused, run, Guard, TableAt};
 use crate::engine::cell;
+use crate::engine::cut_slot;
 use crate::engine::edit::{self, Applied, EndKeep};
 use crate::engine::error::EngineError;
 use crate::engine::format;
@@ -179,17 +180,20 @@ pub(crate) fn exec_delete(
 fn delete(core: &mut DocumentCore, at: &TableAt, r: &TableRef) -> Result<(), EngineError> {
     let (s, p) = (r.section as usize, r.para as usize);
     let end_before = top_end(core, r);
-    if at.in_body() {
-        core.delete_table_control_native(s, p, at.control()).map_err(rhwp_refused("표 지우기"))?;
-    } else {
+    let native = |core: &mut DocumentCore| {
+        if at.in_body() {
+            return core.delete_table_control_native(s, p, at.control()).map(drop).map_err(rhwp_refused("표 지우기"));
+        }
         let steps: Vec<Value> = r
             .cell
             .iter()
             .map(|c: &CellStep| json!({"controlIndex": c.control, "cellIndex": c.cell, "cellParaIndex": c.para}))
             .collect();
         core.delete_cell_table_control_by_path_native(s, p, &Value::Array(steps).to_string(), r.control as usize)
-            .map_err(rhwp_refused("칸 안 표 지우기"))?;
-    }
+            .map(drop)
+            .map_err(rhwp_refused("칸 안 표 지우기"))
+    };
+    cut_slot::cut(core, r, |c| host_para(c, r), native)?;
     shift_after(core, r, end_before)
 }
 

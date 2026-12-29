@@ -4725,9 +4725,9 @@ export class FakeBackend implements AppBackend {
   /** `ai_suggest`가 보낸 글(시험이 화면에 보인 것과 견준다). */
   aiSent: AiReady[] = [];
 
-  async aiPrepare(docId: DocId, prompt: string, { from, to, cells, bare, typing, purpose }: AiAt): Promise<AiPrepared> {
+  async aiPrepare(docId: DocId, prompt: string, { from, to, cells, bare, typing, purpose, left }: AiAt): Promise<AiPrepared> {
     // 요청 말은 기록하지 않는다(문서 글·요청 말을 남기지 않는 규칙과 같게).
-    const at = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(cells ? { cells } : {}), ...(bare ? { bare } : {}), ...(typing ? { typing } : {}), ...(purpose ? { purpose } : {}) };
+    const at = { ...(from ? { from } : {}), ...(to ? { to } : {}), ...(cells ? { cells } : {}), ...(bare ? { bare } : {}), ...(typing ? { typing } : {}), ...(purpose ? { purpose } : {}), ...(left === undefined ? {} : { left }) };
     return this.request('ai_prepare', { docId, ...at }, docId, (_e, m) => {
       if (m.viewOnly) throw fail('NOT_EDITABLE');
       if (prompt.trim() === '' && purpose !== 'review') throw fail('BAD_ARGS');
@@ -4737,7 +4737,7 @@ export class FakeBackend implements AppBackend {
       if (reject) throw new BackendError({ code: reject, message: `내부 오류입니다(코드: ${reject}).` });
       if (typing && m.compose) throw staleAi();
       const paras = this.effective(m);
-      for (const p of [from, to]) if (p) this.checkPos(p, paras);
+      for (const p of [left === undefined ? from : undefined, to]) if (p) this.checkPos(p, paras);
       const mask = (t: string) => t.replace(/01[016-9]-\d{3,4}-\d{4}/g, '〔전화1〕');
       const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
       if (purpose === 'review') prompt = ['맞춤법, 띄어쓰기, 어색한 문장을 찾아 고쳐 주세요.', prompt.trim()].filter(Boolean).join(' ');
@@ -4755,7 +4755,10 @@ export class FakeBackend implements AppBackend {
       };
       if (purpose === 'review' && !cells) {
         // 고른 글이 있으면 그 글, 없으면 글이 있는 문단 모두(`from`만 있으면 그 문단부터). 한 번에 `reviewMost`문단까지.
-        const [a, b] = from && to ? (from.para <= to.para ? [from, to] : [to, from]) : [from ?? pos(0, 0), null];
+        // `left`가 있으면 끝에서 그만큼 앞의 문단과 견주어 더 앞에서 시작한다.
+        const wordy = paras.flatMap((text, para) => (/\p{L}/u.test(text) ? [para] : []));
+        const first = Math.min(from?.para ?? 0, left === undefined ? Infinity : (wordy[Math.max(0, wordy.length - left)] ?? paras.length));
+        const [a, b] = from && to ? (from.para <= to.para ? [from, to] : [to, from]) : [pos(first, 0), null];
         const all = paras.flatMap((text, para) => {
           if (!/\p{L}/u.test(text) || para < a.para || (b && para > b.para)) return [];
           const ch = cp(text);

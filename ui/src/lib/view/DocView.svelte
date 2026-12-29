@@ -69,7 +69,7 @@
   import { pictureGate, type HeldCaret, type PictureSource } from '../picture/pictureRoutes';
   import { insertLate } from '../picture/lateInsert';
   import { isPictureCandidate } from '../picture/bytes';
-  import { HANJA_TEXT } from '../hanja/hanjaText';
+  import { HANJA_BAR, HANJA_TEXT } from '../hanja/hanjaText';
   import { BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
@@ -1819,7 +1819,7 @@
         }}
         ontablelate={() => say(TABLE_TEXT.late)}
         onslotkey={slots?.isForm(tab.docId) ? (back, miss) => editor && void jobs.track(slots.step(tab.docId, editor, back, miss)) : null}
-        onhanja={() => onopenbar?.('/한자 ')}
+        onhanja={() => onopenbar?.(HANJA_BAR)}
         ontool={() => pictureLayer?.focusTool()}
         onpictures={(files) => void insertAtCaret(files)}
         aside={onpaperkey}

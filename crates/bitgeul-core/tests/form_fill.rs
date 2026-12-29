@@ -13,7 +13,7 @@ use bitgeul_core::engine::DocEngine;
 use bitgeul_core::form::{fill, read, BlankKind, FormFill, FormSheet};
 use bitgeul_core::protocol::{EditCmd, ErrorCode, TextPos};
 use bitgeul_core::secret::MemoryStore;
-use bitgeul_core::testkit::{apply_form_fixture, form_fixture, locked_form_fixture, marked, odt_table_sample};
+use bitgeul_core::testkit::{apply_form_fixture, edit_fixture, form_fixture, locked_form_fixture, marked, odt_table_sample, EditFixture};
 use serde_json::{json, Value};
 
 struct Env {
@@ -124,6 +124,39 @@ fn a_received_form_is_filled_saved_and_undone() {
         assert_eq!(e.blanks(), blanks, "한 번에 되돌린다");
         assert_eq!(marked::save(&mut e).unwrap(), bytes, "되돌리면 받은 파일 그대로");
     }
+}
+
+/// "성명: 〔누름틀〕"은 빈칸 하나다. 쌍점 뒤와 누름틀을 따로 세면 이름이 둘이라 채우지 못하고, 둘 다 채우면 값이 두 번 들어간다.
+#[test]
+fn a_slot_after_a_colon_is_one_blank() {
+    for (hwpx, label) in [(false, "성명: "), (false, "성명:"), (true, "성명: "), (true, "성명:")] {
+        let mut e = DocEngine::open(&edit_fixture(EditFixture::Plain { pages: 1 })).unwrap();
+        let n = e.core_for_test().document().sections[0].paragraphs[0].text.chars().count() as u32;
+        let at = |offset| TextPos { section: 0, para: 0, offset, cell: vec![] };
+        e.apply(&[EditCmd::DeleteRange { from: at(0), to: at(n) }], marked::NOW).unwrap();
+        e.apply(&[EditCmd::InsertText { at: at(0), text: label.into() }], marked::NOW).unwrap();
+        e.core_mut_for_test().insert_click_here_field_at(0, 0, label.chars().count(), "이름을 적으세요", "", "이름", true).unwrap();
+        let core = e.core_for_test();
+        let bytes = if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.unwrap();
+        let mut e = DocEngine::open(&bytes).unwrap();
+        let blanks = e.blanks();
+        assert_eq!(blanks.iter().map(|b| (b.kind, b.names.join("/"))).collect::<Vec<_>>(), [(BlankKind::Slot, "성명".to_owned())], "hwpx {hwpx} {label:?}");
+        let m = fill(&blanks, &read("성명: 홍길동"));
+        put(&mut e, &blanks, &m.fills);
+        assert_eq!(e.core_for_test().document().sections[0].paragraphs[0].text, format!("{label}홍길동"));
+        assert_eq!(e.blanks(), []);
+    }
+}
+
+/// 워드에서 붙인 줄 바꿈(U+000B) 같은 것이 값에 섞여도 넣을 수 있다.
+#[test]
+fn control_characters_in_the_material_become_spaces() {
+    let mut e = DocEngine::open(&apply_form_fixture(false)).unwrap();
+    let blanks = e.blanks();
+    let m = fill(&blanks, &read("연락처: 서울\u{b}강남\u{fffc}\r\n신청 사유\t새로\u{1f}배움"));
+    assert_eq!(m.fills.iter().map(|f| f.value.as_str()).collect::<Vec<_>>(), ["서울 강남", "새로 배움"]);
+    put(&mut e, &blanks, &m.fills);
+    assert_eq!(e.blanks().len(), blanks.len() - 2);
 }
 
 #[test]

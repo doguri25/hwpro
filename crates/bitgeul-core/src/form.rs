@@ -292,6 +292,8 @@ fn pair(s: &str) -> Option<(&str, &str)> {
 }
 
 pub fn read(text: &str) -> Material {
+    // 워드의 줄 바꿈(U+000B) 같은 것은 문서에 넣을 수 없다. 넣을 값에 하나라도 남으면 모두 거절된다.
+    let text: String = text.chars().map(|c| if (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || c == '\u{FFFC}' { ' ' } else { c }).collect();
     let mut m = Material::default();
     let lines: Vec<&str> = text.lines().collect();
     let mut i = 0;

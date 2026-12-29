@@ -21,6 +21,7 @@ mod cell_frames;
 mod check;
 mod clash;
 mod compose;
+mod cut_slot;
 mod control_shift;
 mod deco;
 pub(crate) mod edit;

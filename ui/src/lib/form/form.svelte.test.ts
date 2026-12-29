@@ -5,7 +5,7 @@ import type { FormBlank, TextPos } from '../protocol';
 import { key, tabApps, type } from '../view/tabFixture';
 import { aiClock } from '../ai/aiClock';
 import { FORM_TEXT } from './formText';
-import { keysOf, PAUSE_MS } from './formSession.svelte';
+import { keysAfter, keysOf, PAUSE_MS } from './formSession.svelte';
 
 vi.setConfig({ testTimeout: 60_000 });
 vi.mock('../backend', async (original) => (await import('../view/tabFixture')).fakeModule(original));
@@ -137,6 +137,42 @@ describe('자료로 채우기', () => {
     expect([s.text()[2], !!card(), document.body.textContent!.includes(FORM_TEXT.stale)]).toEqual(['연락처:', true, true]);
   });
 
+  test('같은 이름의 빈칸 하나를 종이에서 채워도 카드에 적은 값이 다른 빈칸으로 가지 않는다', async () => {
+    const two = [blank(1, '성명'), blank(2, '연락처'), { ...blank(4, '성명') }];
+    const s = await open({ blanks: two });
+    await s.command('/채우기');
+    put(field(0), '홍길동');
+    put(field(2), '가온');
+    s.pressBody(1);
+    await s.calm();
+    key(s.ta(), 'End');
+    type(s.ta(), '나린');
+    s.fake.setForm(s.docId, two.slice(1));
+    await s.click('form-put');
+    // 첫 빈칸에 적은 것은 버리고, 둘째 것은 제 빈칸을 따라간다. 목록이 달라졌으니 바로 넣지 않고 보인다.
+    expect([values(), document.body.textContent!.includes(FORM_TEXT.stale)]).toEqual([['', '가온'], true]);
+    expect([s.text()[2], s.text()[4]]).toEqual(['연락처:', '확인자 성명:']);
+    await s.click('form-put');
+    expect([s.text()[2], s.text()[4]]).toEqual(['연락처:', '확인자 성명: 가온']);
+  });
+
+  test('열쇠 잇기: 수가 그대로면 차례로, 달라졌으면 같은 자리만, 자리까지 밀렸으면 버린다', () => {
+    const [a, b, c] = [blank(1, '성명'), blank(4, '성명'), blank(2, '연락처')];
+    const move = (x: FormBlank, by: number): FormBlank => ({ ...x, at: { ...x.at, para: x.at.para + by } });
+    const [first, second, third] = keysOf([a, b, c]);
+    expect([...keysAfter([a, b, c], [move(a, 1), move(b, 1), move(c, 1)])]).toEqual([[first, first], [second, second], [third, third]]);
+    expect([...keysAfter([a, b, c], [b, c])]).toEqual([[third, third], [second, first]]);
+    expect([...keysAfter([a, b, c], [move(b, 1), move(c, 1)])]).toEqual([[third, third]]);
+    expect([...keysAfter([a], [])]).toEqual([]);
+  });
+
+  test('붙여 넣은 줄 바꿈과 넣을 수 없는 글자는 빈칸이 된다', async () => {
+    const s = await open();
+    await s.command('/채우기');
+    put(field(1), '서울\u000B강남\u2028역');
+    expect(values()[1]).toBe('서울 강남 역');
+  });
+
   test('채울 곳이 없거나 고칠 수 없으면 카드를 띄우지 않고 까닭을 말한다', async () => {
     let s = await open({ blanks: [] });
     await s.command('/채우기');
@@ -187,6 +223,16 @@ describe('AI로 나머지 찾기', () => {
     flushSync();
     await s.click('form-put');
     expect(s.text()).toEqual(['연수 신청서', '성명: 홍길동', '연락처: 010-1234-5678', '신청 사유: 새로 배우고 싶어서', '확인자 성명:', '끝']);
+  });
+
+  test('자료를 바꾸면 AI가 앞의 자료에서 찾은 값은 거둔다. 덧붙이기만 했으면 그대로 둔다', async () => {
+    const s = await asked();
+    key(bar(), 'Enter');
+    await s.calm();
+    await s.paste(`${MATERIAL}\n고맙습니다.`);
+    expect(values()).toEqual(['홍길동', '010-1234-5678', '', '']);
+    await s.paste('성명: 김나린\n연락은 010-9999-8888');
+    expect([values(), all('form-note')]).toEqual([['김나린', '', '', ''], []]);
   });
 
   test('카드에서 돌아가면 나가지 않고 적던 것이 그대로다', async () => {

@@ -63,8 +63,10 @@ interface Draft {
   note: string;
   /** AI의 답을 받은 적이 있다. */
   asked: boolean;
+  /** 열쇠가 가리키는 빈칸들. */
+  of: readonly FormBlank[];
 }
-const EMPTY: Draft = { text: '', mine: {}, ai: {}, picked: {}, note: '', asked: false };
+const EMPTY: Draft = { text: '', mine: {}, ai: {}, picked: {}, note: '', asked: false, of: [] };
 
 /** 자료를 적다가 이만큼 멈추면 다시 맞춰 본다. */
 export const PAUSE_MS = 250;
@@ -84,6 +86,46 @@ export function keysOf(blanks: readonly FormBlank[]): string[] {
     return `${name}\u0000${n}`;
   });
 }
+
+/** 빈칸의 문단이나 칸. */
+const spotOf = ({ at }: FormBlank): string => JSON.stringify([at.section, at.para, at.cell]);
+
+/**
+ * 문서를 고친 뒤 옛 열쇠가 새 열쇠의 무엇인지. 같은 이름의 빈칸 수가 그대로면 차례가 같은 것이다. 달라졌으면(하나를 종이에서 채웠다 따위)
+ * 차례가 밀렸으니 같은 문단이나 칸에 있는 것만 잇고 나머지는 버린다. 문단이 밀려 자리로도 알 수 없으면 모두 버린다: 다른 빈칸에 들어가는 것보다 낫다.
+ */
+export function keysAfter(was: readonly FormBlank[], now: readonly FormBlank[]): Map<string, string> {
+  const byName = (blanks: readonly FormBlank[]) => {
+    const keys = keysOf(blanks);
+    const all = new Map<string, { key: string; spot: string }[]>();
+    blanks.forEach((b, i) => {
+      const name = b.names.join('\u0000');
+      all.set(name, [...(all.get(name) ?? []), { key: keys[i], spot: spotOf(b) }]);
+    });
+    return all;
+  };
+  const [old, fresh] = [byName(was), byName(now)];
+  const same = [...old].filter(([name, list]) => fresh.get(name)?.length === list.length);
+  const still = same.every(([name, list]) => list.every((b, i) => fresh.get(name)![i].spot === b.spot));
+  const out = new Map(same.flatMap(([, list]) => list.map((b): [string, string] => [b.key, b.key])));
+  if (!still) return out;
+  for (const [name, list] of old) {
+    if (fresh.get(name)?.length === list.length) continue;
+    for (const b of list) {
+      const next = fresh.get(name)?.find((n) => n.spot === b.spot);
+      if (next) out.set(b.key, next.key);
+    }
+  }
+  return out;
+}
+
+const carried = <T,>(all: Record<string, T>, to: Map<string, string>): Record<string, T> =>
+  Object.fromEntries(Object.entries(all).flatMap(([k, v]) => (to.has(k) ? [[to.get(k)!, v]] : [])));
+
+/** 문서에 넣을 수 있는 한 줄로: 줄 바꿈과, 핵심부가 받지 않는 글자(워드에서 붙인 줄 바꿈 U+000B 따위)는 빈칸이 된다. */
+const oneLine = (s: string): string => s.replace(/[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uFFFC\uFFFE\uFFFF]+/g, ' ');
+
+const bare = (s: string): string => s.replace(/\s+/g, '');
 
 const without = <T,>(all: Record<string, T>, key: string): Record<string, T> => {
   const { [key]: _, ...rest } = all;
@@ -170,8 +212,17 @@ export class FormSession {
       this.docId = null;
       return false;
     }
-    this.shown = sheet;
+    this.took(docId, sheet);
     return true;
+  }
+
+  /** 새로 읽은 빈칸들을 보인다. 적던 것은 그 빈칸을 따라간다. */
+  private took(docId: DocId, sheet: FormSheet): Map<string, string> {
+    const d = this.drafts[docId] ?? EMPTY;
+    const to = keysAfter(d.of, sheet.blanks);
+    this.write(docId, { of: sheet.blanks, mine: carried(d.mine, to), ai: carried(d.ai, to), picked: carried(d.picked, to) });
+    this.shown = sheet;
+    return to;
   }
 
   close(): void {
@@ -201,7 +252,11 @@ export class FormSession {
   /** 자료를 고쳤다. 잠깐 멈추면 다시 맞춰 본다. */
   type(text: string): void {
     if (this.docId === null || text === this.text) return;
-    this.write(this.docId, { text });
+    const { ai, picked, note, asked } = this.now;
+    // AI가 앞의 자료에서 찾은 값은 새 자료에도 그대로 있을 때만 둔다. 다른 사람의 자료로 바꾸면 두 사람의 것이 섞인다.
+    const gone = Object.keys(ai).filter((k) => !ai[k].sure || !bare(text).includes(bare(ai[k].value)));
+    const drop = <T,>(all: Record<string, T>) => gone.reduce((rest, k) => without(rest, k), all);
+    this.write(this.docId, { text, ai: drop(ai), picked: drop(picked), ...(gone.length > 0 ? { note: '', asked: false } : { note, asked }) });
     this.later(PAUSE_MS);
   }
 
@@ -230,10 +285,10 @@ export class FormSession {
     try {
       const sheet = await this.backend.formRead(docId, text);
       if (my !== this.gen || turn !== this.reads) return null;
-      const was = this.rows[this.at]?.key;
-      this.shown = sheet;
+      const was = this.rows[this.at]?.key ?? '';
+      const now = this.took(docId, sheet).get(was);
       this.trouble = '';
-      const near = this.rows.findIndex((r) => r.key === was);
+      const near = this.rows.findIndex((r) => r.key === now);
       this.at = near >= 0 ? near : Math.min(this.at, Math.max(0, sheet.blanks.length - 1));
       return sheet;
     } catch (e) {
@@ -245,7 +300,7 @@ export class FormSession {
   /** 빈칸에 직접 적는다. 비우면 비운 것이다(규칙이나 AI의 값으로 돌아가지 않는다). */
   fill(key: string, value: string): void {
     if (this.docId === null) return;
-    this.write(this.docId, { mine: { ...this.now.mine, [key]: value.replace(/[\r\n]+/g, ' ') }, picked: without(this.now.picked, key) });
+    this.write(this.docId, { mine: { ...this.now.mine, [key]: oneLine(value) }, picked: without(this.now.picked, key) });
   }
 
   /** 넣을 곳으로 고르거나 뺀다. */
@@ -323,9 +378,11 @@ export class FormSession {
   /** AI의 답이 왔다. `sheet`는 물을 때의 빈칸들이다. */
   answered(docId: DocId, answer: FormFilled, sheet: FormSheet): void {
     const keys = keysOf(sheet.blanks);
-    const ai: Draft['ai'] = {};
-    for (const f of answer.fills) if (keys[f.blank] !== undefined) ai[keys[f.blank]] = { value: f.value, sure: f.sure };
+    const found: Draft['ai'] = {};
+    for (const f of answer.fills) if (keys[f.blank] !== undefined) found[keys[f.blank]] = { value: f.value, sure: f.sure };
     const d = this.drafts[docId] ?? EMPTY;
+    // 답을 기다리는 사이 빈칸을 다시 읽었을 수 있다.
+    const ai = d.of.length > 0 ? carried(found, keysAfter(sheet.blanks, d.of)) : found;
     const picked = Object.fromEntries(Object.entries(d.picked).filter(([k]) => !(k in ai)));
     const unsure = answer.fills.filter((f) => !f.sure).length;
     this.write(docId, { ai, picked, asked: true, note: [FORM_TEXT.found(answer.fills.length, unsure), answer.note].filter(Boolean).join(' ') });

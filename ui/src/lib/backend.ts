@@ -347,6 +347,8 @@ export interface AiAt {
   typing?: boolean;
   /** 맞춤법과 문장 검토. 고른 글이나 칸이 없으면 문서 전체, `from`만 있으면 그 문단부터다. 부탁하는 말은 덧붙일 말이고 비어도 된다. */
   purpose?: 'review';
+  /** 나눠 보던 검토를 `from`부터 이어 볼 때, 그때 남아 있던 문단의 수. */
+  left?: number;
 }
 
 /** `ai_suggest`의 답. */

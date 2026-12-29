@@ -39,12 +39,14 @@ pub struct AiAsk {
     pub typing: bool,
     /// 맞춤법과 문장 검토. 고른 것이 없으면 문서 전체를 보고, `from`만 있으면 그 문단부터 본다. `request`는 덧붙인 말이고 비어도 된다.
     pub review: bool,
+    /// 나눠 보던 검토를 `from`부터 이어 볼 때, 그때 남아 있던 문단의 수. 그 뒤 문서를 고쳤어도 보지 않은 문단을 건너뛰지 않게 한다.
+    pub left: Option<u32>,
 }
 
 /// 요청 말은 `Debug`에 싣지 않는다.
 impl std::fmt::Debug for AiAsk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AiAsk").field("from", &self.from).field("to", &self.to).field("cells", &self.cells).field("bare", &self.bare).field("typing", &self.typing).field("review", &self.review).finish()
+        f.debug_struct("AiAsk").field("from", &self.from).field("to", &self.to).field("cells", &self.cells).field("bare", &self.bare).field("typing", &self.typing).field("review", &self.review).field("left", &self.left).finish()
     }
 }
 
@@ -111,7 +113,7 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
                 }
             }
         }
-        (None, from, _) if ask.review => reviewed(kind, engine, from.as_ref(), &request)?,
+        (None, from, _) if ask.review => reviewed(kind, engine, from.as_ref().map(|at| (at, ask.left)), &request)?,
         (None, from, _) => picked(kind, engine, from.as_ref(), &ask.request, ask.typing)?,
     };
     Ok((engine.revision(), made))
@@ -201,17 +203,23 @@ fn lock(kind: &SourceKind, engine: &mut DocEngine, paras: &mut [ParaText]) -> Re
 const REVIEW_CHARS: usize = 20_000;
 const REVIEW_PARAS: usize = 400;
 
-/// 검토할 문단들: 본문과 표 칸의 글을 문서 차례로, `from`의 문단부터.
-fn reviewed(kind: &SourceKind, engine: &mut DocEngine, from: Option<&TextPos>, request: &str) -> Result<Result<Prep, NotFound>, EngineError> {
+/// 검토할 문단들: 본문과 표 칸의 글을 문서 차례로, `from`의 문단부터. 함께 온 수(`AiAsk::left`)가 있으면 끝에서 그만큼 앞의 문단과 견주어 더
+/// 앞에서 시작한다. 앞의 문단을 지웠으면 `from`이 뒤로 밀려 있고, 뒤의 문단을 지웠으면 센 자리가 앞으로 밀려 있다.
+fn reviewed(kind: &SourceKind, engine: &mut DocEngine, from: Option<(&TextPos, Option<u32>)>, request: &str) -> Result<Result<Prep, NotFound>, EngineError> {
     let base = engine.ensure_base()?;
     let miss = |why| Ok(Err(NotFound { why, word: None, count: None }));
     let (paras, locked, rest) = {
         let w = Walk::new(engine.document());
         let start = match from {
             None => 0,
-            Some(at) => {
+            Some((at, left)) => {
                 let at = ParaRef::of(at);
-                w.at.iter().position(|a| *a == at).ok_or_else(EngineError::bad_position)?
+                let here = w.at.iter().position(|a| *a == at);
+                let counted = left.map(|n| {
+                    let all: Vec<usize> = (0..w.at.len()).filter(|&i| reviewable(w.spots[i].text)).collect();
+                    all.get(all.len().saturating_sub(n as usize)).copied().unwrap_or(w.at.len())
+                });
+                here.into_iter().chain(counted).min().ok_or_else(EngineError::bad_position)?
             }
         };
         let shut = source_lock(kind, engine);

@@ -27,7 +27,8 @@
 //!   앞뒤 흐름으로만), 고른 양이 넘으면 `AI_TOO_LONG`, 머리말이나 각주를 골랐으면 `BAD_POSITION`.
 //!   `purpose: "review"`면 맞춤법과 문장 검토다. `prompt`는 덧붙일 말이고 없어도 된다. 고른 글이나 고른 칸이 있으면 그것만(앞뒤 문단 없이),
 //!   없으면 본문과 표 칸의 글자가 있는 문단을 처음부터(`from`만 주면 그 문단부터) 20,000자, 400문단까지 싣는다. `kind`는 `review`이고, 더
-//!   남았으면 `rest { count, at }`에 남은 문단의 수와 이어서 볼 자리가 있다. `bare`나 `typing`을 함께 주면 `BAD_ARGS`.
+//!   남았으면 `rest { count, at }`에 남은 문단의 수와 이어서 볼 자리가 있다. 이어 볼 때 그 수를 `left`로 함께 주면, 그사이 앞의 문단이 지워졌어도 보지 않은 문단을
+//!   건너뛰지 않는다. `bare`나 `typing`을 함께 주면 `BAD_ARGS`.
 //!   `purpose: "brief"`면 받은 공문 정리에 보낼 문서 글 전체다(아래). 없으면 고치기다.
 //!   `purpose: "fill"`이면 양식 채우기(아래)이고 `prompt`는 붙여 넣은 자료다.
 //! - `ai_suggest { docId, prepId }` → `SuggestResp { id, changes: [{ start, end, find, replace, reason, edits: [{ start, end, text, expect }] }], note, dropped, more }`.
@@ -278,6 +279,8 @@ struct PrepareArgs {
     bare: bool,
     #[serde(default)]
     typing: bool,
+    #[serde(default)]
+    left: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -298,6 +301,9 @@ fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
     let (brief, review) = (a.purpose == Purpose::Brief, a.purpose == Purpose::Review);
     if a.purpose == Purpose::Fill {
         return ai_prepare_fill(core, &a);
+    }
+    if a.left.is_some() && !(review && a.from.is_some() && a.to.is_none()) {
+        return Err(CmdError::new(ErrorCode::BadArgs));
     }
     let request = a.prompt.trim();
     match request.chars().count() {
@@ -322,7 +328,7 @@ fn ai_prepare(core: &Core, args: Value) -> Result<Value, CmdError> {
     if brief {
         return super::json(&core.docs.ai_letter(&a.doc_id).map_err(CmdError::new)?);
     }
-    let ask = AiAsk { request: request.to_owned(), from: a.from, to: a.to, cells: a.cells, bare: a.bare, typing: a.typing, review };
+    let ask = AiAsk { request: request.to_owned(), from: a.from, to: a.to, cells: a.cells, bare: a.bare, typing: a.typing, review, left: a.left };
     super::json(&core.docs.ai_prepare(&a.doc_id, ask).map_err(CmdError::new)?)
 }
 

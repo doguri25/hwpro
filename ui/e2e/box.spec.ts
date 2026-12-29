@@ -242,7 +242,10 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.getByRole('toolbar', { name: '글상자 도구' }).getByRole('button', { name: '글 위에' }).click();
     await expect.poll(async () => (await boxesOf(request))[0].placement).toBe('front');
     const from = (await boxesOf(request))[0];
-    const side = (await frame(page).locator('[data-side="n"]').boundingBox())!;
+    // 글 위에 놓이면 몇 픽셀 옮겨진다. 화면의 테두리도 옮겨진 뒤에 잡는다.
+    const edge = frame(page).locator('[data-side="n"].movable');
+    await expect(edge).toBeVisible();
+    const side = (await edge.boundingBox())!;
     await pull(page, side.x + 40, side.y + side.height / 2, 50, 70);
     await expect.poll(async () => (await boxesOf(request))[0].y).toBeGreaterThan(from.y + 30);
     await shot(page, `box-moved-${ext}-${theme}`);

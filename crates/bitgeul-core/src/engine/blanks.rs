@@ -41,8 +41,11 @@ fn walk(doc: &Document, paras: &[Paragraph], at: &TextPos, named: &[String], out
             Some(step) => step.para = i,
             None => here.para = i,
         }
+        let before = out.len();
         slots(p, &here, named, out);
-        if let Some((name, offset, spaced)) = tail(&p.text) {
+        // "성명: 〔누름틀〕"의 빈칸은 누름틀 하나다.
+        let slotted = |offset: u32| out[before..].iter().any(|b| b.at.offset >= offset);
+        if let Some((name, offset, spaced)) = tail(&p.text).filter(|t| !slotted(t.1)) {
             // 칸의 이름이 있으면 함께 적는다("신청인 | 성명:").
             let more = named.first().filter(|n| **n != name).cloned();
             out.push(FormBlank { at: TextPos { offset, ..here.clone() }, kind: BlankKind::Tail, names: std::iter::once(name).chain(more).collect(), pad: !spaced });
