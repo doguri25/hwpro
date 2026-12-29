@@ -72,7 +72,7 @@ impl Window {
 
 /// 원본 전체의 크기가 안 적힌 그림에서 1픽셀이 자르기 좌표로 얼마인지. rhwp `compute_image_crop_src`와 같은 셈이다.
 fn guessed_scale([l, t, r, b]: [f64; 4], w: f64, h: f64) -> f64 {
-    let axis = |from: f64, to: f64, px: f64| (from == 0.0 && to > 0.0 && px > 0.0).then(|| to / px);
+    let axis = |from: f64, to: f64, px: f64| (from == 0.0 && to > 0.0 && px > 0.0).then_some(to / px);
     match (axis(l, r, w), axis(t, b, h)) {
         (Some(x), Some(y)) => x.max(y),
         (Some(x), None) | (None, Some(x)) => x,

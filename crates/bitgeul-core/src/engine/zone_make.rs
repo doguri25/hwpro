@@ -48,7 +48,7 @@ pub(crate) fn is_arrange(cmd: &EditCmd) -> bool {
 // ---- 문단 안의 자리 ----
 
 /// 글 흐름의 `at`부터 뒤를 `by`칸 민다. 문단 처음(0)에서 시작하는 줄과 글자 모양은 그대로 처음이다.
-fn push(p: &mut Paragraph, at: u32, by: u32) {
+pub(super) fn push(p: &mut Paragraph, at: u32, by: u32) {
     let after = |x: u32| x > at || (x == at && x > 0);
     // 줄 시작은 문단에 따라 다른 자로 적혀 있어 견줄 때만 맞춘다.
     let starts = |p: &Paragraph, v: Vec<u32>| v.into_iter().map(|x| after(p.line_seg_text_start_of(x))).collect::<Vec<_>>();

@@ -38,7 +38,7 @@ struct Cut {
 /// 글 지우기는 모두 여기를 지나므로 필드의 품은 수도 여기서 맞춘다([`erase::letting_go`]).
 pub(super) fn along<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos, run: impl FnOnce(&mut DocumentCore) -> Result<T, E>) -> Result<T, E> {
     let (a, b) = (from.offset as usize, to.offset as usize);
-    let lifted = lift::before_wiping(core, from, to);
+    let (lifted, gone) = lift::before_wiping(core, from, to);
     let cut = |at: &TextPos, a: usize, b: usize| para_at(core, at).ok().and_then(|p| Cut::of(p, a, b));
     let cuts = if leaf(from) == leaf(to) { cut(from, a, b).map(|x| vec![x]) } else { cut(from, a, usize::MAX).zip(cut(to, 0, b)).map(|x| vec![x.0, x.1]) };
     let done = match erase::letting_go(core, from, to, run) {
@@ -50,7 +50,10 @@ pub(super) fn along<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos,
     };
     if let Some(p) = container_mut(core, from).ok().and_then(|paras| paras.get_mut(leaf(from) as usize)) {
         if leaf(from) != leaf(to) {
-            ends::order(p);
+            ends::joined(p);
+        }
+        if !gone.is_empty() {
+            lift::drop_ends(p, a, &gone);
         }
         erase::drop_stray_runs(p);
         if let Some(cuts) = cuts {

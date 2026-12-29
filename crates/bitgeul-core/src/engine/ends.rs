@@ -9,6 +9,7 @@ use std::cmp::Reverse;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
+use super::edit::positions_of;
 use super::look::paragraph_mut;
 use crate::protocol::TextPos;
 
@@ -17,11 +18,21 @@ pub(super) fn order(p: &mut Paragraph) {
     p.field_ranges.sort_by_key(|r| (r.end_char_idx, r.control_idx + r.inner_slot_count, Reverse(r.control_idx)));
 }
 
-/// `at` 문단의 필드들을 끝나는 차례로 놓는다.
+/// 이은 문단 `at`의 필드들을 바로잡는다([`joined`]).
 pub(super) fn settle(core: &mut DocumentCore, at: &TextPos) {
     if let Ok(p) = paragraph_mut(core, at) {
-        order(p);
+        joined(p);
     }
+}
+
+/// 두 문단을 이은 `p`의 필드들을 끝나는 차례로 놓는다. 글이 없는 문단에서 시작해 이제 닫힌 필드는 시작한 자리도 바로잡는다: rhwp는 글 대신 앞에
+/// 놓인 각주나 그림의 수를 적는다(0.9.2).
+pub(super) fn joined(p: &mut Paragraph) {
+    let (spots, len) = (positions_of(p), p.text.chars().count());
+    for r in &mut p.field_ranges {
+        r.start_char_idx = spots.get(r.control_idx).map_or(r.start_char_idx, |&x| r.start_char_idx.min(x).min(len));
+    }
+    order(p);
 }
 
 #[cfg(test)]

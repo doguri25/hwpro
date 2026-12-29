@@ -11,7 +11,7 @@
 //! 앞의 줄을 깎지 못한다. 뒤 문단으로 보내면 앞 문단의 글이 개체 뒤로 들어가 읽을 수 없다.
 
 use rhwp::model::control::{AutoNumberType, Control, FieldType};
-use rhwp::model::paragraph::{CharShapeRef, Paragraph};
+use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
 use rhwp::model::shape::VertRelTo;
 use rhwp::DocumentCore;
 
@@ -63,6 +63,40 @@ fn pinned(p: &Paragraph, offset: u32) -> Vec<usize> {
 /// 두 문단에 걸칠 수 있는 필드(블록 책갈피)인가.
 fn spans(c: &Control) -> bool {
     matches!(c, Control::Field(f) if f.field_type == FieldType::Bookmark && f.field_id != 0)
+}
+
+/// `at`에서 나눌 때 뒤로 갈 필드가 품은 빈 블록 책갈피를 rhwp가 블록 책갈피로 보지 않게 한다. 그 번호들을 돌려준다.
+fn veil(core: &mut DocumentCore, at: &TextPos) -> Result<Vec<u32>, EngineError> {
+    let para = at.cell.last().map_or(at.para, |step| step.para) as usize;
+    let p = container_mut(core, at)?.get_mut(para).ok_or_else(EngineError::bad_position)?;
+    let cut = at.offset as usize;
+    let empty = |r: &FieldRange| [r.start_char_idx, r.end_char_idx] == [cut; 2];
+    let goes = |r: &FieldRange| r.start_char_idx == cut && !(empty(r) && spans(&p.controls[r.control_idx]));
+    let held = |c: usize| p.field_ranges.iter().any(|r| r.control_idx < c && c <= r.control_idx + r.inner_slot_count && goes(r));
+    let inner: Vec<usize> = p.field_ranges.iter().filter(|r| empty(r) && spans(&p.controls[r.control_idx]) && held(r.control_idx)).map(|r| r.control_idx).collect();
+    let hide = |c: usize| match &mut p.controls[c] {
+        Control::Field(f) => {
+            f.field_type = FieldType::Unknown;
+            Some(f.field_id)
+        }
+        _ => None,
+    };
+    Ok(inner.into_iter().filter_map(hide).collect())
+}
+
+/// [`veil`]로 가린 것을 되돌린다.
+fn unveil(core: &mut DocumentCore, at: &TextPos, ids: &[u32]) -> Result<(), EngineError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let para = at.cell.last().map_or(at.para, |step| step.para) as usize;
+    for c in container_mut(core, at)?.iter_mut().skip(para).take(2).flat_map(|p| &mut p.controls) {
+        match c {
+            Control::Field(f) if f.field_type == FieldType::Unknown && ids.contains(&f.field_id) => f.field_type = FieldType::Bookmark,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// 첫 글자 앞의 칸이 거기 놓인 표지들보다 모자라면 그만큼 늘린다.
@@ -128,7 +162,11 @@ pub(super) fn carrying<T>(
     let last = p.controls.len();
     // 글이 비워진 블록 책갈피는 시작이 앞에, 끝이 뒤에 간다. 그 안에 있던 것까지 뒤로 가면 rhwp는 끝의 칸을 빼놓는다.
     let hollow = p.field_ranges.iter().any(|r| [r.start_char_idx, r.end_char_idx] == [at.offset as usize; 2] && r.inner_slot_count > 0 && spans(&p.controls[r.control_idx]));
-    let done = split(core)?;
+    // 뒤로 갈 필드가 품은 빈 블록 책갈피는 그 필드와 함께 간다. rhwp는 그런 것도 시작만 앞에 남겨 바깥 필드의 시작이 앞 문단의 책갈피보다 뒤로 간다.
+    let veiled = veil(core, at)?;
+    let done = split(core);
+    unveil(core, at, &veiled)?;
+    let done = done?;
     // rhwp는 갈린 필드가 품은 수를 0으로 둔다. 링크와 그 안의 메모처럼 함께 끝나게 되면 바깥 것부터 닫혀 적힌다.
     if let Some(front) = container_mut(core, at)?.get_mut(para) {
         erase::recount(front);
