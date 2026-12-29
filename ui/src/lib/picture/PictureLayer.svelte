@@ -8,7 +8,7 @@
   import type { PicRef } from '../protocol';
   import PictureOverlay from './PictureOverlay.svelte';
   import { samePicRef, type PictureSession } from './pictureSession.svelte';
-  import { HANDLE_IDS, LOCKED_ANNOUNCE, SELECTED_ANNOUNCE, TOOL_LABEL, handleLabel } from './pictureText';
+  import { BOX_MAKE_TEXT, HANDLE_IDS, LOCKED_ANNOUNCE, SELECTED_ANNOUNCE, TOOL_LABEL, handleLabel } from './pictureText';
   import { pictureAction, pictureTools } from './pictureTools';
 
   let {
@@ -26,13 +26,14 @@
     view: Rect;
     /** 도구에서 나갈 때(Esc, 지우기 뒤). */
     onexit: () => void;
-    /** 잠긴 그림을 새로 골랐을 때 한 번. */
-    onlocked?: () => void;
+    /** 잠긴 그림이나 글상자를 새로 골랐을 때 한 번. */
+    onlocked?: (why: string) => void;
   } = $props();
 
   const labels = {
     handles: Object.fromEntries(HANDLE_IDS.map((h) => [h, handleLabel(h)])) as Record<(typeof HANDLE_IDS)[number], string>,
     locked: LOCKED_ANNOUNCE,
+    boxLocked: BOX_MAKE_TEXT.locked,
   };
 
   let tool = $state<ReturnType<typeof ContextTool>>();
@@ -54,9 +55,9 @@
     if (announced && samePicRef(announced, it.at)) return;
     announced = it.at;
     if (it.locked) {
-      live = LOCKED_ANNOUNCE;
-      onlocked?.();
-    } else live = SELECTED_ANNOUNCE;
+      live = it.box ? BOX_MAKE_TEXT.locked : LOCKED_ANNOUNCE;
+      onlocked?.(live);
+    } else live = it.box ? BOX_MAKE_TEXT.selected : SELECTED_ANNOUNCE;
   });
 
   /** Tab으로 도구에 들어온다. 도구가 떠 있지 않으면 false. */
@@ -79,6 +80,6 @@
 
 <PictureOverlay {places} {session} {editor} {labels} />
 {#if showTool && anchor}
-  <ContextTool bind:this={tool} {anchor} {view} label={TOOL_LABEL} {items} {onpick} {onexit} />
+  <ContextTool bind:this={tool} {anchor} {view} label={item?.box ? BOX_MAKE_TEXT.toolLabel : TOOL_LABEL} {items} {onpick} {onexit} />
 {/if}
 <p class="sr-only" aria-live="polite" data-testid="picture-live">{live}</p>

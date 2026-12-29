@@ -82,7 +82,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 57 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 58 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -543,6 +543,11 @@ describe('그림 계약', () => {
     expect(isPagePictures(withItem({ ...item, over: [[1, 2, 3]] }))).toBe(false);
     expect(isPagePictures(withItem({ ...item, over: undefined }))).toBe(false);
     expect(isPagePictures(withItem({ ...item, extra: 1 }))).toBe(false);
+    // 글상자는 `box`가 참이고, 그림에는 그 열쇠가 없다.
+    expect(pagePicturesJson.pages[1].pictures.map((x: { box?: unknown }) => x.box)).toEqual([true]);
+    expect([true, false].map((box) => isPagePictures(withItem({ ...item, box })))).toEqual([true, false]);
+    const make = { kind: 'InsertBox', at: { section: 0, para: 1, offset: 0, cell: [] }, width: 17008, height: 7087, placement: 'inline' };
+    expect([make, { ...make, width: null }, { ...make, placement: 'behind' }, { ...make, name: 'x' }].map(isEditCmd)).toEqual([true, false, false, false]);
     expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: -1 }] })).toBe(false);
     expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: 1, path: '/x/a.webp' }] })).toBe(false);
     expect(isPickedPictures({ pick: 0, files: [] })).toBe(true);

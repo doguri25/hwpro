@@ -70,6 +70,7 @@ fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         // 개체와 표를 놓고 바꾸고 지운 둘레는 rhwp가 놓은 대로 둔다. 맞추면 글이나 다른 개체가 그림과 새로 겹치는 문서가 있다
         // (`tests/beside_gate.rs`). 이 명령들은 한 요청에 혼자 오므로 글 고침과 섞이지 않는다.
         EditCmd::InsertPicture { .. }
+        | EditCmd::InsertBox { .. }
         | EditCmd::SetPicture { .. }
         | EditCmd::DeletePicture { .. }
         | EditCmd::TableCreate { .. }

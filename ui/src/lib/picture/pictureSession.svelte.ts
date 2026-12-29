@@ -1,4 +1,4 @@
-// 탭마다 하나씩 두는 그림 고르기 상태: 보이는 쪽의 그림 목록, 골라진 그림, 끌기.
+// 탭마다 하나씩 두는 그림과 글상자 고르기 상태: 보이는 쪽의 목록, 골라진 것, 끌기.
 // 화면 부품·앱에 기대지 않는다(백엔드·문서만 받고, 고침은 부르는 쪽이 넘겨 주는 편집 세션으로 보낸다).
 import { shiftRef } from '../edit/follow';
 import { BackendError } from '../backend';
@@ -23,6 +23,16 @@ export function samePicRef(a: PicRef, b: PicRef): boolean {
   );
 }
 
+/** 글상자의 테두리로 치는 폭(쪽 px). 안쪽은 좁게: 여백 없는 상자의 첫 글자를 누를 수 있어야 한다. */
+export const BOX_EDGE = { out: 4, in: 2 };
+
+/** 점이 글상자의 테두리에 있는가. 안쪽은 글을 고치는 자리다. */
+function onEdge(it: PicItem, x: number, y: number): boolean {
+  const [left, top, right, bottom] = [x - it.x, y - it.y, it.x + it.width - x, it.y + it.height - y];
+  const near = Math.min(left, top, right, bottom);
+  return near >= -BOX_EDGE.out && near <= BOX_EDGE.in;
+}
+
 const rectOf = (it: PicItem): Rect => ({ left: it.x, top: it.y, width: it.width, height: it.height });
 
 interface DragStart {
@@ -40,6 +50,10 @@ export class PictureSession {
   items = $state.raw<Map<number, PicItem[]>>(new Map());
   /** 골라진 그림(지금 목록의 항목). 목록에서 아직 못 찾았으면 null. */
   selected = $state.raw<PicItem | null>(null);
+  /** 커서가 든 글상자의 자리(`DocView`가 적는다). */
+  inside = $state.raw<PicRef | null>(null);
+  /** 테를 두를 것: 골라진 것, 없으면 커서가 든 글상자. */
+  readonly shown = $derived<PicItem | null>(this.selected ?? (this.inside ? this.findItem(this.inside) : null));
   /** 끄는 중이면 그 종류와 미리 보기 네모(쪽 px, 골라진 그림의 쪽). */
   drag = $state.raw<{ kind: 'move' | Handle; rect: Rect } | null>(null);
   /** 목록이 온 문서 수정 번호(핵심부가 준 값). 아직 없으면 -1. */
@@ -123,11 +137,11 @@ export class PictureSession {
     }
   }
 
-  /** 점(쪽 px)을 덮는 그림. z 큰 것, 같으면 목록 뒤 것. 그 위에 놓인 글상자가 점을 덮으면 그 그림은 아니다. 없으면 null. */
+  /** 점(쪽 px)을 덮는 그림이나, 테두리가 그 점에 있는 글상자. z 큰 것, 같으면 목록 뒤 것. 그 위에 놓인 글상자가 점을 덮으면 그 그림은 아니다. 없으면 null. */
   pick(page: number, x: number, y: number): PicItem | null {
     let best: PicItem | null = null;
     for (const it of this.items.get(page) ?? []) {
-      if (x < it.x || x > it.x + it.width || y < it.y || y > it.y + it.height) continue;
+      if (it.box ? !onEdge(it, x, y) : x < it.x || x > it.x + it.width || y < it.y || y > it.y + it.height) continue;
       if (it.over.some(([left, top, w, h]) => x >= left && x <= left + w && y >= top && y <= top + h)) continue;
       if (!best || it.z >= best.z) best = it;
     }
@@ -175,7 +189,7 @@ export class PictureSession {
     editorRevision: number,
     page: { width: number; height: number } = { width: Infinity, height: Infinity },
   ): void {
-    const it = this.selected;
+    const it = this.shown;
     if (!it || it.locked) return;
     if (kind === 'move' && it.placement === 'inline') return;
     const rect = rectOf(it);
@@ -189,7 +203,7 @@ export class PictureSession {
     if (!s) return;
     const dx = x - s.x;
     const dy = y - s.y;
-    const rect = s.kind === 'move' ? move(s.rect, dx, dy, s.page) : resize(s.rect, s.kind, dx, dy, s.item.placement === 'inline');
+    const rect = s.kind === 'move' ? move(s.rect, dx, dy, s.page) : resize(s.rect, s.kind, dx, dy, s.item.placement === 'inline', s.item.box);
     this.drag = { kind: s.kind, rect };
   }
 
@@ -215,7 +229,9 @@ export class PictureSession {
     const cmd = toCommand(s.item.at, s.rect, end, s.item.placement === 'inline');
     if (!cmd) return;
     // 목록이 다시 올 때까지 테가 옛 자리로 튀지 않게 놓은 네모를 먼저 보인다.
-    if (this.selected === s.item) this.selected = { ...s.item, x: end.left, y: end.top, width: end.width, height: end.height };
+    const put = { ...s.item, x: end.left, y: end.top, width: end.width, height: end.height };
+    if (this.selected === s.item) this.selected = put;
+    this.items = new Map([...this.items].map(([page, list]) => [page, list.map((it) => (it === s.item ? put : it))]));
     await this.send(ed, cmd);
   }
 
@@ -253,11 +269,13 @@ export class PictureSession {
         return;
       }
     }
-    const r = await ed.applyBatch([cmd]);
+    // 커서가 그 글상자 안이면 크기나 자리를 바꿔도 거기 둔다.
+    const stay = cmd.kind === 'SetPicture' && this.inside !== null && samePicRef(cmd.target, this.inside);
+    const r = await ed.applyBatch([cmd], stay);
     if (r) {
       this.askedRev = r.revision;
       if (clear) this.select(null);
-      else if (r.picture) {
+      else if (r.picture && this.ref) {
         // 고른 그림은 그대로 둔 채 자리만 새로 잡는다(목록이 오면 새 항목으로 바뀐다).
         this.ref = r.picture;
       }

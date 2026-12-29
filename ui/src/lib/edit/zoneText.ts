@@ -55,6 +55,7 @@ export const ZONE_TEXT = {
   table: '머리말·꼬리말에서는 아직 표를 넣거나 고칠 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
   tableShape: '머리말·꼬리말에 든 표는 아직 칸에 든 글과 그 글자·문단 모양만 고칠 수 있습니다. 줄과 칸, 배경과 테두리는 바꿀 수 없습니다.',
   picture: '머리말·꼬리말에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  textBox: '머리말·꼬리말에는 아직 글상자를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   style: '머리말·꼬리말에는 아직 스타일을 입힐 수 없습니다. 글자와 문단 모양은 바꿀 수 있습니다.',
   pageBreak: '머리말·꼬리말에서는 쪽을 나눌 수 없습니다. Esc로 본문에 나온 뒤 나누세요.',
   pageSetup: '머리말·꼬리말에서는 용지를 바꿀 수 없습니다. Esc로 본문에 나온 뒤 바꾸세요.',
@@ -98,6 +99,7 @@ export const NOTE_TEXT = {
   // ---- 그 안에서 아직 안 되는 일 ----
   table: '각주에는 아직 표를 넣을 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
   picture: '각주에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  textBox: '각주에는 아직 글상자를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   style: '각주에는 아직 스타일을 입힐 수 없습니다. 글자와 문단 모양은 바꿀 수 있습니다.',
   pageBreak: '각주에서는 쪽을 나눌 수 없습니다. Esc로 본문에 나온 뒤 나누세요.',
   pageSetup: '각주에서는 용지를 바꿀 수 없습니다. Esc로 본문에 나온 뒤 바꾸세요.',
@@ -150,6 +152,7 @@ export const ENDNOTE_TEXT = {
   note: '미주 안에는 각주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   table: '미주에는 아직 표를 넣을 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
   picture: '미주에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  textBox: '미주에는 아직 글상자를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   style: '미주에는 아직 스타일을 입힐 수 없습니다.',
   pageBreak: '미주에서는 쪽을 나눌 수 없습니다. Esc로 본문에 나온 뒤 나누세요.',
   pageSetup: '미주에서는 용지를 바꿀 수 없습니다. Esc로 본문에 나온 뒤 바꾸세요.',
@@ -162,11 +165,12 @@ export const BOX_TEXT = {
   /** 읽기 도구에 한 번. */
   entered: '글상자. Esc로 본문에 돌아갑니다.',
   /** 고친 글이 상자 밖으로 넘쳐 커서가 보이지 않는다. */
-  cut: '글상자보다 글이 길어 넘친 줄이 보이지 않습니다. 글은 그대로 저장됩니다.',
+  cut: '글상자보다 글이 길어 넘친 줄이 보이지 않습니다. 손잡이를 끌어 늘리면 보이고, 글은 그대로 저장됩니다.',
   // ---- 그 안에서 아직 안 되는 일 ----
   note: '글상자에는 아직 각주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   table: '글상자에서는 아직 표를 넣거나 고칠 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
   picture: '글상자에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  textBox: '글상자 안에는 글상자를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   style: '글상자에는 아직 스타일을 입힐 수 없습니다. 글자와 문단 모양은 바꿀 수 있습니다.',
   pageBreak: '글상자에서는 쪽을 나눌 수 없습니다. Esc로 본문에 나온 뒤 나누세요.',
   pageSetup: '글상자에서는 용지를 바꿀 수 없습니다. Esc로 본문에 나온 뒤 바꾸세요.',
@@ -176,7 +180,7 @@ export const BOX_TEXT = {
 } as const;
 
 /** 머리말·꼬리말이나 각주, 미주, 글상자 안에서 안 되는 일의 까닭. */
-export const refusedIn = (z: CaretZone, what: 'table' | 'picture' | 'style' | 'pageBreak' | 'pageSetup' | 'ai' | 'summary'): string =>
+export const refusedIn = (z: CaretZone, what: 'table' | 'picture' | 'textBox' | 'style' | 'pageBreak' | 'pageSetup' | 'ai' | 'summary'): string =>
   (z === 'footnote' ? NOTE_TEXT : z === 'endnote' ? ENDNOTE_TEXT : z === 'textBox' ? BOX_TEXT : ZONE_TEXT)[what];
 
 /**

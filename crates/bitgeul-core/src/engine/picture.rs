@@ -14,7 +14,7 @@ use rhwp::model::control::{AutoNumber, Control};
 use rhwp::model::document::DocInfo;
 use rhwp::model::image::Picture;
 use rhwp::model::paragraph::{LineSeg, Paragraph, SpaceMetric};
-use rhwp::model::shape::{HorzRelTo, ShapeObject, TextWrap, VertRelTo};
+use rhwp::model::shape::{CommonObjAttr, HorzRelTo, ShapeObject, TextWrap, VertRelTo};
 use rhwp::model::table::{Cell, Table};
 use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
@@ -40,7 +40,7 @@ fn rhwp_err(what: &'static str) -> impl Fn(rhwp::HwpError) -> EngineError {
 
 /// 그림 명령인가.
 pub(crate) fn is_picture_cmd(cmd: &EditCmd) -> bool {
-    matches!(cmd, EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. })
+    matches!(cmd, EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. })
 }
 
 /// 명령이 가리키는 그림(바꾸기·지우기).
@@ -65,6 +65,7 @@ fn size_ok(width: Option<u32>, height: Option<u32>) -> bool {
 pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     let ok = match cmd {
         EditCmd::InsertPicture { width, height, .. } => size_ok(*width, *height),
+        EditCmd::InsertBox { width, height, .. } => size_ok(Some(*width), Some(*height)),
         EditCmd::SetPicture { width, height, natural, .. } => {
             size_ok(*width, *height) && !(*natural && width.is_some())
         }
@@ -104,6 +105,36 @@ pub(crate) fn resolve<'a>(core: &'a DocumentCore, r: &PicRef) -> Result<&'a Pict
     }
 }
 
+/// 자리와 크기를 바꾸고 지울 수 있는 개체: 그림과, 본문에 붙은 글상자.
+pub(crate) enum Object<'a> {
+    Picture(&'a Picture),
+    Box(&'a ShapeObject),
+}
+
+impl Object<'_> {
+    pub(crate) fn common(&self) -> &CommonObjAttr {
+        match self {
+            Object::Picture(p) => &p.common,
+            Object::Box(s) => s.common(),
+        }
+    }
+}
+
+/// 글이 든 도형인가. 묶음은 아니다(안의 글상자마다 자리가 따로라 통째로 다루지 않는다).
+fn is_box(s: &ShapeObject) -> bool {
+    !matches!(s, ShapeObject::Group(_)) && s.drawing().is_some_and(|d| d.text_box.is_some())
+}
+
+/// `r`이 가리키는 그림이나 글상자. 없거나 다른 것이면 `BAD_POSITION`. 칸 안의 글상자는 다루지 않는다.
+pub(crate) fn object<'a>(core: &'a DocumentCore, r: &PicRef) -> Result<Object<'a>, EngineError> {
+    let p = host_para(core, r.section, r.para, &r.cell).ok_or_else(EngineError::bad_position)?;
+    match p.controls.get(r.control as usize) {
+        Some(Control::Picture(pic)) => Ok(Object::Picture(pic)),
+        Some(Control::Shape(s)) if r.cell.is_empty() && is_box(s) => Ok(Object::Box(s)),
+        _ => Err(EngineError::bad_position()),
+    }
+}
+
 /// 그림 컨트롤의 글 자리(앵커). 컨트롤 글 자리를 모르면 글 끝.
 pub(crate) fn anchor_of(core: &DocumentCore, r: &PicRef) -> TextPos {
     let offset = host_para(core, r.section, r.para, &r.cell)
@@ -112,12 +143,12 @@ pub(crate) fn anchor_of(core: &DocumentCore, r: &PicRef) -> TextPos {
     TextPos { section: r.section, para: r.para, offset, cell: r.cell.clone() }
 }
 
-/// 모형 그림의 배치. 글 뒤(`BehindText`)는 목록에 없는 배치라 `None`.
-pub(crate) fn placement_of(p: &Picture) -> Option<Placement> {
-    if p.common.treat_as_char {
+/// 개체의 배치. 글 뒤(`BehindText`)는 목록에 없는 배치라 `None`.
+pub(crate) fn placement_of(c: &CommonObjAttr) -> Option<Placement> {
+    if c.treat_as_char {
         return Some(Placement::Inline);
     }
-    match p.common.text_wrap {
+    match c.text_wrap {
         TextWrap::Square | TextWrap::Tight | TextWrap::Through | TextWrap::TopAndBottom => Some(Placement::Wrap),
         TextWrap::InFrontOfText => Some(Placement::Front),
         TextWrap::BehindText => None,
@@ -187,7 +218,7 @@ fn rect_on_page(core: &DocumentCore, page: u32, r: &PicRef) -> Option<[f64; 4]> 
     let v: Value = serde_json::from_str(&core.get_page_control_layout_native(page).ok()?).ok()?;
     let num = |c: &Value, k: &str| c.get(k).and_then(Value::as_u64);
     v.get("controls")?.as_array()?.iter().find_map(|c| {
-        if c.get("type")?.as_str()? != "image" || c.get("headerFooter").is_some() {
+        if !matches!(c.get("type")?.as_str()?, "image" | "shape") || c.get("headerFooter").is_some() {
             return None;
         }
         if num(c, "secIdx")? != u64::from(r.section) || num(c, "controlIdx")? != u64::from(r.control) {
@@ -438,7 +469,7 @@ fn settle_cell(core: &mut DocumentCore, r: &PicRef, size: Option<CellSize>, was_
     if r.cell.is_empty() {
         return Ok(());
     }
-    let inline = resolve(core, r)?.common.treat_as_char;
+    let inline = object(core, r)?.common().treat_as_char;
     size.into_iter().for_each(|s| s.put(core, inline));
     if !inline && !was_inline {
         return Ok(());
@@ -449,6 +480,12 @@ fn settle_cell(core: &mut DocumentCore, r: &PicRef, size: Option<CellSize>, was_
 /// 그림 속성 JSON 입히기(본문·칸).
 fn set_props(core: &mut DocumentCore, r: &PicRef, props: &Value) -> Result<(), EngineError> {
     let json = props.to_string();
+    if matches!(object(core, r)?, Object::Box(_)) {
+        return core
+            .set_shape_properties_native(r.section as usize, r.para as usize, r.control as usize, &json)
+            .map(drop)
+            .map_err(rhwp_err("글상자 속성"));
+    }
     if r.cell.is_empty() {
         core.set_picture_properties_native(r.section as usize, r.para as usize, r.control as usize, &json)
             .map(drop)
@@ -468,6 +505,12 @@ fn set_props(core: &mut DocumentCore, r: &PicRef, props: &Value) -> Result<(), E
 
 /// 그림 지우기(본문·칸).
 fn delete(core: &mut DocumentCore, r: &PicRef) -> Result<(), EngineError> {
+    if matches!(object(core, r)?, Object::Box(_)) {
+        return core
+            .delete_shape_control_native(r.section as usize, r.para as usize, r.control as usize)
+            .map(drop)
+            .map_err(rhwp_err("글상자 지우기"));
+    }
     if r.cell.is_empty() {
         core.delete_picture_control_native(r.section as usize, r.para as usize, r.control as usize)
             .map(drop)
@@ -632,8 +675,48 @@ pub(crate) fn exec_cmd(
                 }
             }
         }
+        // 칸 안의 글상자는 아직 만들지 않는다.
+        EditCmd::InsertBox { at, .. } if !at.cell.is_empty() => Err(EngineError::bad_position()),
+        EditCmd::InsertBox { at, width, height, placement } => {
+            let (frag, marks) = capture(core, at.section, at.para)?;
+            if let Err(e) = touch(core, journal, at.section, at.para) {
+                core.discard_delete_fragment_native(frag);
+                return Err(e);
+            }
+            // 먼저 글자처럼 놓은 뒤 그 자리에서 배치를 바꾼다(그림과 같다).
+            let made = core
+                .create_shape_control_native(
+                    at.section as usize, at.para as usize, at.offset as usize, *width, *height, 0, 0, true, "Square", "textbox", false, false, &[],
+                )
+                .map_err(rhwp_err("글상자 넣기"))
+                .and_then(|json| control_idx(&json).ok_or_else(|| EngineError::edit_failed("글상자 넣기: 컨트롤 번호 없음")))
+                .map(|control| PicRef { section: at.section, para: at.para, cell: Vec::new(), control })
+                .and_then(|target| {
+                    if *placement != Placement::Inline {
+                        let mut props = Map::new();
+                        placement_props(core, &target, Some(Placement::Inline), *placement, &mut props);
+                        set_props(core, &target, &Value::Object(props))?;
+                    }
+                    Ok(target)
+                });
+            match made {
+                Ok(target) => {
+                    let inside = CellStep { control: target.control, cell: 0, para: 0 };
+                    let caret = TextPos { section: at.section, para: at.para, offset: 0, cell: vec![inside] };
+                    let undo = Undo::PicRestore { section: at.section, frag, marks, inserted: Some(target) };
+                    Ok(Applied { forward: cmd.clone(), undo, caret })
+                }
+                Err(e) => {
+                    if let Err(r) = restore(core, at.section, frag, &marks) {
+                        eprintln!("빛글: 실패한 글상자 넣기 되살리기 실패: {}", r.detail);
+                    }
+                    core.discard_delete_fragment_native(frag);
+                    Err(e)
+                }
+            }
+        }
         EditCmd::DeletePicture { target } => {
-            resolve(core, target)?;
+            object(core, target)?;
             let caret = anchor_of(core, target);
             let (frag, marks) = capture(core, target.section, target.para)?;
             let end_before = body_end(core, target);
@@ -681,14 +764,16 @@ fn exec_set(
     let EditCmd::SetPicture { width, height, natural, dx, dy, placement, .. } = cmd else {
         return Err(EngineError::bad_position());
     };
-    let pic = resolve(core, target)?;
+    let it = object(core, target)?;
     let caret = anchor_of(core, target);
-    let current = placement_of(pic);
-    let (cur_w, cur_h) = (pic.common.width, pic.common.height);
-    let (cur_x, cur_y) = (pic.common.horizontal_offset as i32, pic.common.vertical_offset as i32);
-    let paper = (pic.common.horz_rel_to == HorzRelTo::Paper, pic.common.vert_rel_to == VertRelTo::Paper);
+    let common = it.common();
+    let current = placement_of(common);
+    let (cur_w, cur_h) = (common.width, common.height);
+    let (cur_x, cur_y) = (common.horizontal_offset as i32, common.vertical_offset as i32);
+    let paper = (common.horz_rel_to == HorzRelTo::Paper, common.vert_rel_to == VertRelTo::Paper);
 
     let size = if *natural {
+        let Object::Picture(pic) = it else { return Err(EngineError::bad_position()) };
         let (wpx, hpx) = natural_px(core, pic).ok_or_else(|| EngineError::edit_failed("그림 원래 크기를 모름"))?;
         Some(default_size(core, &caret, wpx, hpx))
     } else {
@@ -766,7 +851,7 @@ pub(crate) fn exec_undo(core: &mut DocumentCore, journal: &mut EditJournal, u: &
         Undo::PicRestore { section, frag, marks, inserted } => {
             let caret = match inserted {
                 Some(target) => {
-                    resolve(core, target)?;
+                    object(core, target)?;
                     anchor_of(core, target)
                 }
                 None => TextPos { section: *section, para: marks.para, offset: 0, cell: Vec::new() },
@@ -971,6 +1056,11 @@ impl DocEngine {
 
     /// hwp 그림 지우기의 번호 밀림 검사: 당겨질 참조가 열리지 않은 최상위 문단(또는 문단 밖)에 있으면 `PART_LOCKED`.
     pub(crate) fn check_renumber(&self, base: &crate::preserve::PreserveBase, target: &PicRef) -> Result<(), EngineError> {
+        if let Ok(Object::Box(_)) = object(&self.core, target) {
+            // 글상자를 지우면 안에 든 그림도 함께 사라진다.
+            let gone = host_para(&self.core, target.section, target.para, &target.cell).and_then(|p| p.controls.get(target.control as usize));
+            return gone.map_or(Ok(()), |c| self.check_dropped(base, c));
+        }
         self.open_when_renumbered(base, || renumbered_refs(&self.core, target))
     }
 

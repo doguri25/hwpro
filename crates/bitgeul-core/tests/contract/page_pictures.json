@@ -40,6 +40,36 @@
           ]
         }
       ]
+    },
+    {
+      "page": 1,
+      "pictures": [
+        {
+          "at": {
+            "section": 0,
+            "para": 9,
+            "cell": [],
+            "control": 0
+          },
+          "anchor": {
+            "section": 0,
+            "para": 9,
+            "offset": 0,
+            "cell": []
+          },
+          "page": 1,
+          "x": 100.0,
+          "y": 200.0,
+          "width": 226.75,
+          "height": 94.5,
+          "placement": "inline",
+          "z": 2,
+          "natural": null,
+          "locked": false,
+          "box": true,
+          "over": []
+        }
+      ]
     }
   ]
 }

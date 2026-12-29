@@ -208,6 +208,7 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::AddMemo { start: body(1, 2), end: body(1, 5), text: "근거 확인\n둘째 줄".into(), author: "검토".into(), time: None },
         EditCmd::SetMemo { at: body(1, 2), number: 3, text: "고친 글".into() },
         EditCmd::DropMemo { at: body(1, 2), number: 3 },
+        EditCmd::InsertBox { at: body(1, 2), width: 17008, height: 7087, placement: Placement::Inline },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -393,7 +394,25 @@ fn page_pictures() -> PagePictures {
                 z: 1,
                 natural: Some([640, 480]),
                 locked: false,
+                boxed: false,
                 over: vec![[120.0, 210.0, 90.0, 40.5]],
+            }],
+        }, PagePics {
+            page: 1,
+            pictures: vec![PicItem {
+                at: PicRef { section: 0, para: 9, cell: vec![], control: 0 },
+                anchor: body(9, 0),
+                page: 1,
+                x: 100.0,
+                y: 200.0,
+                width: 226.75,
+                height: 94.5,
+                placement: Placement::Inline,
+                z: 2,
+                natural: None,
+                locked: false,
+                boxed: true,
+                over: vec![],
             }],
         }],
     }
@@ -1167,7 +1186,8 @@ fn edit_cmds_roundtrip() {
             "DropEndnote",
             "AddMemo",
             "SetMemo",
-            "DropMemo"
+            "DropMemo",
+            "InsertBox"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

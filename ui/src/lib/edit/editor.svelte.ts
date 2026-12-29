@@ -1697,6 +1697,8 @@ export class EditorSession {
         await this.leaveSlot();
       }
       const cmds = i.build?.() ?? i.cmds;
+      // 제 차례가 되어 보니 할 것이 없다(까닭은 `build`가 알린다).
+      if (cmds.length === 0) return void i.done(null, null);
       const everywhere = i.keep === 'everywhere';
       const stay = i.stay ?? (i.keep && !everywhere ? () => true : null);
       this.late = stay && { cmds, stay, follows: !i.stay, ...(typeof i.keep === 'object' ? { at: i.keep } : {}) };

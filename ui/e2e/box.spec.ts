@@ -1,10 +1,10 @@
 // 본문에 붙은 글상자의 글 고치기: 상자의 글을 한 번 눌러 치고, Esc로 도형이 달린 본문 자리에 돌아와 이어 치고, 저장본을 다시 열어
 // 본다. 묶음 안의 상자, 상자 안 표의 칸, 찾기와 모두 바꾸기, 넘친 줄의 알림, 되돌리면 받은 파일과 같은지도 본다.
 // 시험 문서는 testkit::box_fixture다(boxes.hwp는 단위가 통째로, boxes.hwpx는 상자의 문단만 열린다).
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 import { WEB_URL } from './env';
-import { clickGlyph, editBox, expect, glyphBox, inspectFile, notice, openForEdit, paperCells, paperSel, paperText, pillState, savedFormat, settled, test, workCopy, SAVED_PILL } from './fixtures';
-import type { FmtPos } from './fixtures';
+import { clickGlyph, docPictures, editBox, expect, glyphBox, inspectFile, notice, openDocId, openForEdit, paperCells, paperSel, paperText, pillState, savedFormat, settled, test, workCopy, SAVED_PILL } from './fixtures';
+import type { FmtPos, PicEntry } from './fixtures';
 
 const bar = (page: Page) => page.getByRole('textbox', { name: '입력 막대' });
 const flat = (page: Page) => paperText(page).then((t) => t.replace(/\s/g, ''));
@@ -198,3 +198,85 @@ test('넘친 줄로 내려가면 한 줄로 알리고, 안 되는 일은 까닭�
   await expect(notice(page)).toContainText('글상자에서는 쪽을 나눌 수 없습니다');
   await expect(page.locator(paperSel(0)).first()).toBeVisible();
 });
+
+/** 열린 문서의 글상자들. */
+const boxesOf = async (request: APIRequestContext): Promise<PicEntry[]> => (await docPictures(request, await openDocId(request))).filter((p) => p.box);
+const frame = (page: Page) => page.getByTestId('pic-frame');
+const pull = async (page: Page, x: number, y: number, dx: number, dy: number) => {
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx / 2, y + dy / 2, { steps: 3 });
+  await page.mouse.move(x + dx, y + dy, { steps: 3 });
+  await page.mouse.up();
+};
+
+for (const ext of ['hwp', 'hwpx']) {
+  test(`${ext}: /글상자로 넣고 쓰고, 크기와 자리를 바꾸고, 저장본에도 그대로다. 모두 되돌리면 받은 파일과 같다`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `many.${ext}`, `box-make-${ext}`);
+    await openForEdit(page, theme, path);
+    const before = (await inspectFile(request, path)).sha256;
+    await page.keyboard.press('Control+f');
+    await bar(page).fill('/글상자');
+    await page.keyboard.press('Enter');
+    await expect(frame(page)).toHaveAttribute('data-box', 'writing');
+    await expect(editBox(page)).toBeFocused();
+    await page.keyboard.type('Q안내');
+    await expect.poll(() => flat(page)).toContain('Q안내');
+    await shot(page, `box-make-${ext}-${theme}`);
+    const made = (await boxesOf(request))[0];
+    expect([Math.round(made.width), Math.round(made.height), made.placement]).toEqual([227, 94, 'inline']);
+
+    // 손잡이로 키워도 커서는 상자 안이라 이어 친다.
+    const grip = (await frame(page).locator('[data-handle="se"]').boundingBox())!;
+    await pull(page, grip.x + 5, grip.y + 5, 60, 40);
+    await expect.poll(async () => (await boxesOf(request))[0].height).toBeGreaterThan(made.height + 20);
+    await page.keyboard.type('Z');
+    await expect.poll(() => flat(page)).toContain('Q안내Z');
+
+    // 글쇠로 고르고 글 위에 놓은 뒤, 테두리를 끌어 옮긴다.
+    await page.keyboard.press('Control+f');
+    await bar(page).fill('/글상자');
+    await page.keyboard.press('Enter');
+    await expect(frame(page)).toHaveAttribute('data-box', 'chosen');
+    await page.getByRole('toolbar', { name: '글상자 도구' }).getByRole('button', { name: '글 위에' }).click();
+    await expect.poll(async () => (await boxesOf(request))[0].placement).toBe('front');
+    const from = (await boxesOf(request))[0];
+    const side = (await frame(page).locator('[data-side="n"]').boundingBox())!;
+    await pull(page, side.x + 40, side.y + side.height / 2, 50, 70);
+    await expect.poll(async () => (await boxesOf(request))[0].y).toBeGreaterThan(from.y + 30);
+    await shot(page, `box-moved-${ext}-${theme}`);
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
+    const seen = (await boxesOf(request))[0];
+
+    await openForEdit(page, theme, path);
+    const again = (await boxesOf(request))[0];
+    expect([again.x, again.y, again.width, again.height, again.placement].map((v) => (typeof v === 'number' ? Math.round(v) : v))).toEqual(
+      [seen.x, seen.y, seen.width, seen.height, seen.placement].map((v) => (typeof v === 'number' ? Math.round(v) : v)),
+    );
+    expect(await flat(page)).toContain('Q안내Z');
+    expect((await inspectFile(request, path)).sha256).not.toBe(before);
+  });
+
+  test(`${ext}: 넣은 글상자를 되돌리면 받은 파일과 같고, 테두리를 눌러 지울 수 있다`, async ({ page, request, theme }) => {
+    const path = await workCopy(request, `many.${ext}`, `box-drop-${ext}`);
+    await openForEdit(page, theme, path);
+    const [before, first] = [(await inspectFile(request, path)).sha256, await flat(page)];
+    await page.keyboard.press('Control+f');
+    await bar(page).fill('/글상자');
+    await page.keyboard.press('Enter');
+    await expect(frame(page)).toHaveAttribute('data-box', 'writing');
+    await page.keyboard.type('Q');
+    await expect(pillState(page)).toHaveText(SAVED_PILL);
+    const side = (await frame(page).locator('[data-side="s"]').boundingBox())!;
+    await page.mouse.click(side.x + 40, side.y + side.height / 2);
+    await expect(frame(page)).toHaveAttribute('data-box', 'chosen');
+    await page.keyboard.press('Delete');
+    await expect(frame(page)).toHaveCount(0);
+    await expect.poll(() => flat(page)).toBe(first);
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press('Control+z');
+      await settled(page);
+    }
+    await expect.poll(async () => (await inspectFile(request, path)).sha256).toBe(before);
+  });
+}

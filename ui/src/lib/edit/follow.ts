@@ -9,7 +9,7 @@ import type { ControlShift, EditCmd, EditResult, PicRef, TableRef, TextPos } fro
 /** 묶음과 그 답이 민 것(차례대로 맞춘다). 그림은 명령과 답의 그림으로, 쪽 컨트롤과 빈 글로 바꿔 사라진 메모는 답에 실린 것으로 안다. */
 export function shiftsOf(cmds: readonly EditCmd[], result: EditResult): ControlShift[] {
   const [cmd] = cmds;
-  if (cmds.length === 1 && cmd.kind === 'InsertPicture') return result.picture ? [{ at: result.picture, delta: 1 }] : [];
+  if (cmds.length === 1 && (cmd.kind === 'InsertPicture' || cmd.kind === 'InsertBox')) return result.picture ? [{ at: result.picture, delta: 1 }] : [];
   if (cmds.length === 1 && cmd.kind === 'DeletePicture') return [{ at: cmd.target, delta: -1 }];
   return result.shifts ?? [];
 }
@@ -100,6 +100,7 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
   if (STAYS.has(cmd.kind)) return pos;
   switch (cmd.kind) {
     case 'InsertPicture':
+    case 'InsertBox':
       // 어디에 끼었는지는 답이 알려 준다. 모르면 그 문단에 달린 것 안의 자리는 모른다.
       if (result?.picture) return shiftAll(pos, shiftsOf([cmd], result));
       return pos.cell.length > 0 && pos.para === cmd.at.para ? null : pos;

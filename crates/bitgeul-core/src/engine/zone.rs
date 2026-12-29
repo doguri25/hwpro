@@ -228,6 +228,7 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         EditCmd::ApplyStyle { .. }
         | EditCmd::SetBlockKind { .. }
         | EditCmd::InsertPicture { .. }
+        | EditCmd::InsertBox { .. }
         | EditCmd::SetPicture { .. }
         | EditCmd::DeletePicture { .. }
         | EditCmd::TableCreate { .. }

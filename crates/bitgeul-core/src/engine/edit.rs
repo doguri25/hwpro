@@ -121,7 +121,8 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::PasteRich { at, .. }
         | EditCmd::SetMemo { at, .. }
         | EditCmd::DropMemo { at, .. }
-        | EditCmd::InsertPicture { at, .. } => vec![at.clone()],
+        | EditCmd::InsertPicture { at, .. }
+        | EditCmd::InsertBox { at, .. } => vec![at.clone()],
         EditCmd::SetPageNumber { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => vec![start_pos(cmd)],
         EditCmd::SetPage { section, .. } => vec![super::page_setup::section_start(*section)],
         EditCmd::DeleteRange { from, to } => vec![from.clone(), to.clone()],
@@ -186,7 +187,8 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::DropEndnote { at, .. }
         | EditCmd::InsertTextAfter { at, .. }
         | EditCmd::PasteRich { at, .. }
-        | EditCmd::InsertPicture { at, .. } => at.clone(),
+        | EditCmd::InsertPicture { at, .. }
+        | EditCmd::InsertBox { at, .. } => at.clone(),
         // 놓을 구역의 처음. 엔진이 고르기 전이면 첫 구역이다(문서에 늘 있다).
         EditCmd::MakeZone { spot, .. } => super::page_setup::section_start(spot.map_or(0, |s| s.section)),
         EditCmd::HideOnFirst { section, .. } => super::page_setup::section_start(*section),
@@ -241,7 +243,7 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::SplitParagraph { .. } => false,
         EditCmd::JoinWithPrevious { at } => at.cell.last().map_or(at.para, |s| s.para) == 0,
         EditCmd::SetPicture { .. } => picture::is_noop(cmd),
-        EditCmd::InsertPicture { .. } | EditCmd::DeletePicture { .. } => false,
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::DeletePicture { .. } => false,
         EditCmd::PasteRich { .. } => false,
         // 이미 그런 상태인지는 문서를 봐야 안다(`page_break`·`page_number`·`page_setup`의 `exec`가 `None`으로 답한다).
         EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => false,
@@ -350,7 +352,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             }
         }
         // 그림 명령의 문서를 보지 않는 검사는 위 `picture::precheck`가 했다.
-        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {}
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {}
         // 모양 명령: 범위 규칙은 `DeleteRange`와 같고 값 검사는 `BAD_ARGS`(`format::precheck`).
         EditCmd::PasteFormat { .. }
         | EditCmd::FormatChars { .. }
@@ -390,7 +392,7 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
     }
     if let Some(target) = picture::target_of(cmd) {
         // 바꾸기·지우기는 그 자리가 그림이어야 한다(칸 길도 여기서 본다).
-        picture::resolve(core, target)?;
+        picture::object(core, target)?;
     }
     if note_make::is_note_cmd(cmd) {
         return note_make::validate(core, cmd);
@@ -692,7 +694,7 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         | EditCmd::SetMemo { .. }
         | EditCmd::DropMemo { .. } => Err(EngineError::bad_position()),
         // 그림 명령은 `picture::exec_cmd`가 실행한다(그림 표가 있어야 한다). 여기로 오지 않는다.
-        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())
         }
         // 다른 명령으로 풀려 실행되고 기록된다(`DocEngine::exec_paste`, `DocEngine::unfold_rich`). 여기로 오지 않는다.

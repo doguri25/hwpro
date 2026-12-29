@@ -787,5 +787,17 @@
       "cell": []
     },
     "number": 3
+  },
+  {
+    "kind": "InsertBox",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "width": 17008,
+    "height": 7087,
+    "placement": "inline"
   }
 ]

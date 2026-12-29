@@ -797,7 +797,7 @@ impl DocEngine {
         self.journal.settle_seam();
         let after = self.journal.snapshot(&sections);
         let picture = done.first().and_then(|a| match (&a.forward, &a.undo) {
-            (EditCmd::InsertPicture { .. }, edit::Undo::PicRestore { inserted: Some(target), .. }) => Some(target.clone()),
+            (EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. }, edit::Undo::PicRestore { inserted: Some(target), .. }) => Some(target.clone()),
             (EditCmd::SetPicture { target, .. }, _) => Some(target.clone()),
             _ => None,
         });
@@ -1845,7 +1845,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         }
         // 그림 명령(M3c)은 그 그림이 사는 최상위 문단 하나를 통째로 묻는다(칸 안 그림도 품은 최상위 문단으로).
         // 단위가 통째로 열려 있을 때만 컨트롤이 늘거나 줄어 순번 짝이 어긋나지 않는다.
-        EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Ok(edit::positions(cmd).into_iter().map(|p| (top_para(&p), Need::Whole)).collect())
         }
         // 모양 명령(M3d)은 입힐 문단마다 그 문단 글 자리를 묻는다(Inner 병합이 문단 머리·글자 모양 구간을 통째로

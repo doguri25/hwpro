@@ -1,10 +1,11 @@
 <script lang="ts">
   // 골라진 그림을 종이 위에 덧그린다: 얇은 테, 손잡이 여덟, 끄는 동안 미리 보기 네모. 잠긴 그림은 점선 테와 자물쇠만.
+  // 글상자는 커서가 안에 있을 때도 테와 손잡이를 보이고, 몸통이 아니라 테두리가 눌림을 받는다(안을 누르면 글을 고친다).
   // 종이 SVG는 건드리지 않는다. 덧그림 층(스크롤 내용 좌표, inset 0) 안에 둔다. 손잡이·몸통 말고는 눌림을 받지 않는다.
   import type { EditorSession } from '../edit/editor.svelte';
   import { picBox, type PagePlace } from '../edit/geometry';
   import { HANDLES, OVERLAY_TEXT, type Handle } from './handles';
-  import type { PictureSession } from './pictureSession.svelte';
+  import { BOX_EDGE, samePicRef, type PictureSession } from './pictureSession.svelte';
 
   let {
     places,
@@ -16,15 +17,18 @@
     session: PictureSession;
     /** 끌기를 보낼 편집 세션. 없으면 끌지 않는다(보기만 문서의 그림은 목록에서 이미 잠김이다). */
     editor: EditorSession | null;
-    labels?: { handles: Record<Handle, string>; locked: string };
+    labels?: { handles: Record<Handle, string>; locked: string; boxLocked?: string };
   } = $props();
 
   /** 손잡이 한 변(px). 종이 글이 아니라 화면 부품이라 확대와 상관없이 같은 크기다. */
   const HANDLE = 10;
+  const SIDES = ['n', 'e', 's', 'w'] as const;
 
   let layer = $state<HTMLElement | null>(null);
 
-  const item = $derived(session.selected);
+  /** 잠긴 글상자는 골랐을 때만 테를 보인다. */
+  const item = $derived(session.selected ?? (session.shown?.locked ? null : session.shown));
+  const chosen = $derived(session.selected !== null);
   const place = $derived(item ? places.find((p) => p.page === item.page) : undefined);
   /** 테를 그릴 네모: 끄는 중이면 미리 보기 자리, 아니면 그림 자리. */
   const box = $derived.by(() => {
@@ -56,6 +60,8 @@
     const p = toPagePx(e);
     if (!p) return;
     e.preventDefault();
+    // 커서가 든 글상자의 테두리를 눌렀다: 고른다. 손잡이를 끄는 것은 고르기가 아니다(이어 친 글쇠가 상자를 지우지 않게).
+    if (kind === 'move' && item && !(session.selected && samePicRef(session.selected.at, item.at))) session.select(item.at);
     session.beginDrag(kind, p.x, p.y, editor.revision, {
       width: (place.width ?? Infinity) / place.scale,
       height: (place.height ?? Infinity) / place.scale,
@@ -133,24 +139,31 @@
     <div
       class="pic-frame"
       class:locked={item.locked}
-      class:movable
+      class:movable={movable && !item.box}
+      class:writing={!chosen}
       data-testid="pic-frame"
       data-locked={item.locked ? 'true' : undefined}
       data-placement={item.placement}
+      data-box={item.box ? (chosen ? 'chosen' : 'writing') : undefined}
       style:left="{box.left}px"
       style:top="{box.top}px"
       style:width="{box.width}px"
       style:height="{box.height}px"
-      style:pointer-events={item.locked ? 'none' : 'auto'}
-      {@attach guard('move')}
+      style:pointer-events={item.locked || item.box ? 'none' : 'auto'}
+      {@attach item.box ? undefined : guard('move')}
     >
       {#if item.locked}
-        <svg class="lock" viewBox="0 0 12 12" width="13" height="13" role="img" aria-label={labels.locked} focusable="false">
+        <svg class="lock" viewBox="0 0 12 12" width="13" height="13" role="img" aria-label={item.box ? (labels.boxLocked ?? labels.locked) : labels.locked} focusable="false">
           <circle cx="6" cy="6" r="6" fill="var(--pic-handle)" />
           <rect x="3.4" y="5.6" width="5.2" height="3.8" rx="0.8" fill="currentColor" />
           <path d="M4.5 5.6V4.6a1.5 1.5 0 0 1 3 0v1" fill="none" stroke="currentColor" stroke-width="1" />
         </svg>
       {:else}
+        {#if item.box}
+          {#each SIDES as side (side)}
+            <div class="pic-side {side}" class:movable data-side={side} style:--out="{BOX_EDGE.out * (place?.scale ?? 1)}px" style:--in="{BOX_EDGE.in * (place?.scale ?? 1)}px" {@attach guard('move')}></div>
+          {/each}
+        {/if}
         {#each HANDLES as h (h)}
           <div
             class="pic-handle"
@@ -163,6 +176,7 @@
             style:width="{HANDLE}px"
             style:height="{HANDLE}px"
             style:cursor={CURSOR[h]}
+            style:pointer-events="auto"
             {@attach guard(h)}
           ></div>
         {/each}
@@ -186,7 +200,23 @@
     box-shadow: 0 0 0 1px var(--pic-handle);
     touch-action: none;
   }
-  .pic-frame.movable { cursor: move; }
+  .pic-frame.movable, .pic-side.movable { cursor: move; }
+  /* 안에서 글을 쓰는 동안은 옅게: 글보다 테가 먼저 보이지 않는다. */
+  .pic-frame.writing {
+    border-width: 1px;
+    box-shadow: none;
+  }
+  .pic-side {
+    position: absolute;
+    pointer-events: auto;
+    touch-action: none;
+  }
+  .pic-side.n, .pic-side.s { left: calc(-1 * var(--out)); right: calc(-1 * var(--out)); height: calc(var(--out) + var(--in)); }
+  .pic-side.e, .pic-side.w { top: calc(-1 * var(--out)); bottom: calc(-1 * var(--out)); width: calc(var(--out) + var(--in)); }
+  .pic-side.n { top: calc(-1 * var(--out)); }
+  .pic-side.s { bottom: calc(-1 * var(--out)); }
+  .pic-side.e { right: calc(-1 * var(--out)); }
+  .pic-side.w { left: calc(-1 * var(--out)); }
   .pic-frame.locked {
     border: 1.5px dashed var(--pic-locked);
     box-shadow: none;

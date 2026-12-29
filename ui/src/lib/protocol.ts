@@ -226,6 +226,8 @@ export type EditCmd =
   | { kind: 'InsertPicture'; at: TextPos; name: string; width: number | null; height: number | null; placement: Placement }
   | { kind: 'SetPicture'; target: PicRef; width: number | null; height: number | null; natural: boolean; dx: number; dy: number; placement: Placement | null }
   | { kind: 'DeletePicture'; target: PicRef }
+  /** 본문의 `at`에 빈 글상자를 넣고 커서를 그 안에 둔다. 크기는 HU. 옮기고 지우는 것은 `SetPicture`·`DeletePicture`. */
+  | { kind: 'InsertBox'; at: TextPos; width: number; height: number; placement: Placement }
   // ---- M3d 글자·문단 모양과 스타일 ----
   | { kind: 'FormatChars'; start: TextPos; end: TextPos; props: CharProps }
   | { kind: 'FormatParas'; start: TextPos; end: TextPos; props: ParaProps }
@@ -387,6 +389,8 @@ export interface PicItem {
   placement: Placement; z: number; natural: [number, number] | null; locked: boolean;
   /** 이 그림 위에 그려진 글상자들의 네모 [x, y, width, height]. */
   over: [number, number, number, number][];
+  /** 그림이 아니라 글상자다. 테두리를 눌러야 골라지고, 안을 누르면 글을 고친다. */
+  box?: true;
 }
 export interface PagePictures { docId: DocId; revision: number; pages: { page: number; pictures: PicItem[] }[] }
 // ---- M3e 표 고치기 ----
@@ -1256,6 +1260,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
       );
     case 'DeletePicture':
       return hasExactKeys(v, ['kind', 'target']) && isPicRef(v.target);
+    case 'InsertBox':
+      return hasExactKeys(v, ['kind', 'at', 'width', 'height', 'placement']) && isTextPos(v.at) && isUint(v.width) && isUint(v.height) && isPlacement(v.placement);
     case 'FormatChars':
       return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isCharProps(v.props);
     case 'FormatParas':
@@ -1736,7 +1742,8 @@ const isBoxes = (v: unknown): v is [number, number, number, number][] => Array.i
 function isPicItem(v: unknown): v is PicItem {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked', 'over']) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked', 'over', ...given(v, ['box'])]) &&
+    (v.box === undefined || v.box === true) &&
     isPicRef(v.at) &&
     isTextPos(v.anchor) &&
     isUint(v.page) &&

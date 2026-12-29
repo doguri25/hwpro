@@ -800,8 +800,12 @@ pub enum EditCmd {
         dy: i32,
         placement: Option<Placement>,
     },
+    /// `SetPicture`와 `DeletePicture`의 `target`은 본문에 붙은 글상자여도 된다(`natural`은 그림만).
     #[serde(rename_all = "camelCase")]
     DeletePicture { target: PicRef },
+    /// 본문의 `at` 글 자리에 빈 글상자를 넣는다. 크기는 HU. 커서는 그 안에 선다. `cmds`에 혼자 온다.
+    #[serde(rename_all = "camelCase")]
+    InsertBox { at: TextPos, width: u32, height: u32, placement: Placement },
     /// `start..end`(`DeleteRange`와 같은 범위 규칙)의 글에 글자 모양을 입힌다(M3d).
     #[serde(rename_all = "camelCase")]
     FormatChars { start: TextPos, end: TextPos, props: CharProps },
@@ -1572,6 +1576,9 @@ pub struct PicItem {
     pub natural: Option<[u32; 2]>,
     /// 고칠 수 없음(보기 전용 문서, 또는 그림이 사는 단위가 잠김).
     pub locked: bool,
+    /// 그림이 아니라 글상자다. 테두리를 눌러야 골라지고, 안을 누르면 글을 고친다.
+    #[serde(rename = "box", default, skip_serializing_if = "std::ops::Not::not")]
+    pub boxed: bool,
     /// 이 그림 위에 그려진 글상자들의 네모 `[x, y, width, height]`. 그 안을 누르면 그림이 아니라 글상자의 글을 누른 것이다.
     pub over: Vec<[f32; 4]>,
 }

@@ -2,6 +2,7 @@
 // 기록 부채(`/기록`)는 M3g. 첫 바퀴 기능 명령(`/pdf`·`/인쇄`·`/쪽`·`/설정`·`/모두제거`·`/녹음`·`/녹음목록`·`/요약`·`/음성모델`·`/업데이트`·`/ai`)과 표기 검사(`/검사`, K1)는 P0이
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+import { BOX_MAKE_TEXT } from '../picture/pictureText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
 import { ENDNOTE_TEXT, MARGIN_NAMES, NOTE_TEXT, ZONE_TEXT, zoneTools } from '../edit/zoneText';
@@ -42,7 +43,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'form' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'theme' | 'effects' | 'symbol' | 'recent' | 'ai';
+export type FeatureKind = 'form' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'slot' | 'update' | 'words' | 'textBox' | 'theme' | 'effects' | 'symbol' | 'recent' | 'ai';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -58,6 +59,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   요약: 'summary',
   음성모델: 'voiceModel',
   낱말: 'words',
+  글상자: 'textBox',
   쪽나누기: 'pageBreak',
   쪽번호: 'pageNumber',
   용지: 'pageSetup',
@@ -176,6 +178,12 @@ export function newOdtItem(): CommandItem {
 /** 명령 목록의 쪽 나누기 줄. 쪽을 나눌 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */
 export function pageBreakItem(opts: { mac?: boolean; disabled?: boolean } = {}): CommandItem {
   const row: CommandItem = { id: 'pageBreak', name: '쪽나누기', hint: PAGE_BREAK_TEXT.commandHint, keys: opts.mac ? 'Cmd+Enter' : 'Ctrl+Enter' };
+  return opts.disabled ? { ...row, disabled: true } : row;
+}
+
+/** 명령 목록의 글상자 줄. 글상자를 적을 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. */
+export function textBoxItem(opts: { disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'textBox', name: BOX_MAKE_TEXT.commandName, hint: BOX_MAKE_TEXT.commandHint };
   return opts.disabled ? { ...row, disabled: true } : row;
 }
 

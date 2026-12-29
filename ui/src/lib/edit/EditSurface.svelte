@@ -854,9 +854,10 @@
       const p = content(e, el);
       const i = tracker.move(p.x, p.y, places);
       if (!i) {
-        // 아래 여백 위에서는 누를 수 있는 곳임을 커서로 보인다.
-        const at = footer && !blocked && e.buttons === 0 && e.target instanceof Node && el.contains(e.target) ? pageAt(p) : null;
-        el.style.cursor = at && footer?.has(at.page, at.y) && editor.zoneKind !== 'footer' ? 'pointer' : '';
+        // 아래 여백과 글상자의 테두리 위에서는 누를 수 있는 곳임을 커서로 보인다.
+        const at = !blocked && e.buttons === 0 && e.target instanceof Node && el.contains(e.target) ? pageAt(p) : null;
+        const edge = at && pictures?.pick(at.page, at.x, at.y)?.box;
+        el.style.cursor = edge ? 'move' : at && footer?.has(at.page, at.y) && editor.zoneKind !== 'footer' ? 'pointer' : '';
         return;
       }
       pressed = null;

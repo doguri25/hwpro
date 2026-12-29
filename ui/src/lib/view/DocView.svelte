@@ -61,7 +61,7 @@
   import { caretBox, matchBoxes, nearestRects, placesFrom, scrollToReveal, toPage, type PagePlace } from '../edit/geometry';
   import type { TextPos } from '../protocol';
   import type { CellSpan } from '../format/cellFormat';
-  import { PictureSession } from '../picture/pictureSession.svelte';
+  import { PictureSession, samePicRef } from '../picture/pictureSession.svelte';
   import PictureLayer from '../picture/PictureLayer.svelte';
   import { guideAt } from '../slot/slotGuide';
   import type { SlotSession } from '../slot/slotSession.svelte';
@@ -69,7 +69,7 @@
   import { pictureGate, type HeldCaret, type PictureSource } from '../picture/pictureRoutes';
   import { insertLate } from '../picture/lateInsert';
   import { isPictureCandidate } from '../picture/bytes';
-  import { LOCKED_ANNOUNCE, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT } from '../picture/pictureText';
+  import { BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
   import type { CharProps } from '../protocol';
@@ -443,6 +443,16 @@
     untrack(() => ps.want(visible, rev));
   });
 
+  // 커서가 글상자 안이면 그 상자의 테와 손잡이를 보인다.
+  $effect(() => {
+    const c = editor?.caret;
+    const at = c?.zone === 'textBox' ? { section: c.pos.section, para: c.pos.para, cell: [], control: c.pos.cell[0].control } : null;
+    const ps = pictures;
+    untrack(() => {
+      if (ps && !(at && ps.inside ? samePicRef(at, ps.inside) : at === ps.inside)) ps.inside = at;
+    });
+  });
+
   // ---- 표 ----
   // 그림과 같이: 보이는 쪽이 바뀌거나 문서가 고쳐지면 그 둘레 쪽의 표 목록을 묻는다.
   $effect(() => {
@@ -648,6 +658,39 @@
     surface?.commitComposition(true);
     dropPicks();
     return (await editor?.pageBreak()) ?? false;
+  }
+
+  /** 새 글상자의 크기: 60mm × 25mm. */
+  const NEW_BOX = { width: 17_008, height: 7_087 };
+
+  /**
+   * 커서 자리에 글상자를 넣고 그 안에 커서를 둔다(막대 `/글상자`). 그림처럼 글자처럼 놓는다. 했으면 true. 이미 글상자 안이면 새로 넣지 않고
+   * 그 상자를 고른다(글쇠로 크기와 놓는 법에 닿는 길). 넣을 수 없는 자리면 까닭을 말한다.
+   */
+  export async function textBox(): Promise<boolean> {
+    if (mode === 'grid') {
+      say(BOX_MAKE_TEXT.grid);
+      return false;
+    }
+    const ed = editor;
+    if (!ed) return false;
+    surface?.commitComposition(true);
+    const here = pictures?.shown;
+    if (here?.box && ed.zoneKind === 'textBox') {
+      pictures?.select(here.at);
+      return true;
+    }
+    dropPicks();
+    let why: string | null = null;
+    const r = await ed.insertLate(() => {
+      const at = ed.caret?.pos ?? DOC_START;
+      why = ed.zoneKind ? refusedIn(ed.zoneKind, 'textBox') : at.cell.length > 0 ? BOX_MAKE_TEXT.inCell : null;
+      return why ? [] : [{ kind: 'InsertBox', at, ...NEW_BOX, placement: 'inline' }];
+    }, () => false);
+    if (why) say(why);
+    if (!r) return false;
+    say(BOX_MAKE_TEXT.made, true);
+    return true;
   }
 
   /** 복사한 글을 서식까지 붙인다(막대 `/서식까지 붙이기`. 글쇠와 같은 길). 맡았으면 true. 모두 보기·편집할 수 없는 문서면 false. */
@@ -1720,7 +1763,7 @@
           {editor}
           view={viewRect}
           onexit={() => surface?.focusInput()}
-          onlocked={() => say(LOCKED_ANNOUNCE)}
+          onlocked={say}
         />
       {/if}
       <!-- 미주는 글만 고친다: 하나도 듣지 않는 도구를 띄우지 않는다. -->

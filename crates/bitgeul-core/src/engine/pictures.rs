@@ -1,6 +1,6 @@
 //! 쪽 그림 목록(M3c T4, 계획서 Task 4 "쪽 그림 목록"). 화면은 보이는 쪽이 바뀔 때마다·편집할 때마다 묻는다.
 //!
-//! - 목록은 rhwp 쪽 개체 목록(`get_page_control_layout_native`)의 `image` 항목에서 만든다. 머리말·꼬리말·바탕쪽 표시가
+//! - 목록은 rhwp 쪽 개체 목록(`get_page_control_layout_native`)의 `image`와, 본문에 붙은 글상자(`shape`)에서 만든다. 머리말·꼬리말·바탕쪽 표시가
 //!   있거나, 자리 번호가 없거나, 칸 길이 표 칸으로 풀리지 않거나(글상자·도형), 가리키는 컨트롤이 `Control::Picture`가
 //!   아니거나, 글 뒤(`BehindText`)면 뺀다.
 //! - `locked`: 보기 전용 문서는 모두 참. 아니면 실을 그림이 하나라도 있을 때 병합 기준을 만들고(못 만들면 보기 전용으로
@@ -16,7 +16,7 @@ use rhwp::DocumentCore;
 use serde_json::Value;
 
 use super::caret::picture_of;
-use super::picture::{anchor_of, natural_px, placement_of, resolve};
+use super::picture::{anchor_of, natural_px, object, placement_of, Object};
 use super::{DocEngine, EngineError};
 use crate::preserve::PreserveBase;
 use crate::protocol::{CellStep, PagePics, PagePictures, PicItem, PicRef};
@@ -27,7 +27,7 @@ pub const PICTURES_PER_PAGE_MAX: usize = 200;
 /// 쪽 개체 목록 JSON 항목의 `PicRef`. 그림 항목이 아니거나 목록에 넣지 않는 자리면 None(칸 길이 표 칸으로 풀리는지는
 /// 모형으로 따로 본다).
 fn pic_ref_of(c: &Value) -> Option<PicRef> {
-    if c.get("type")?.as_str()? != "image" || c.get("headerFooter").is_some() {
+    if !matches!(c.get("type")?.as_str()?, "image" | "shape") || c.get("headerFooter").is_some() {
         return None;
     }
     let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
@@ -58,16 +58,17 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str, natural: &mut HashMa
             break;
         }
         let Some(at) = pic_ref_of(c) else { continue };
-        let Ok(pic) = resolve(core, &at) else { continue };
-        let Some(placement) = placement_of(pic) else { continue };
+        let Ok(it) = object(core, &at) else { continue };
+        let Some(placement) = placement_of(it.common()) else { continue };
         let f = |k: &str| c.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let (Some(x), Some(y), Some(w), Some(h)) = (f("x"), f("y"), f("w"), f("h")) else { continue };
         let z = c.get("zOrder").and_then(Value::as_i64).map_or(0, |z| z.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
-        let natural = *natural
-            .entry(pic.image_attr.bin_data_id)
-            .or_insert_with(|| natural_px(core, pic).map(|(w, h)| [w, h]));
+        let (natural, boxed) = match it {
+            Object::Picture(pic) => (*natural.entry(pic.image_attr.bin_data_id).or_insert_with(|| natural_px(core, pic).map(|(w, h)| [w, h])), false),
+            Object::Box(_) => (None, true),
+        };
         let anchor = anchor_of(core, &at);
-        out.push(PicItem { at, anchor, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true, over: Vec::new() });
+        out.push(PicItem { at, anchor, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true, boxed, over: Vec::new() });
     }
     out
 }

@@ -3,12 +3,14 @@ import type { PicItem, Placement } from '../protocol';
 import type { ToolItem } from '../chrome/contextTool';
 import { TOOL_ITEM_TEXT } from './pictureText';
 
+/** 글상자에는 원래 크기가 없다. */
 export function pictureTools(item: PicItem): ToolItem[] {
+  const natural: ToolItem[] = item.box ? [] : [{ id: 'natural', label: TOOL_ITEM_TEXT.natural, disabled: item.natural === null }];
   return [
     { id: 'inline', label: TOOL_ITEM_TEXT.inline, pressed: item.placement === 'inline' },
     { id: 'wrap', label: TOOL_ITEM_TEXT.wrap, pressed: item.placement === 'wrap' },
     { id: 'front', label: TOOL_ITEM_TEXT.front, pressed: item.placement === 'front' },
-    { id: 'natural', label: TOOL_ITEM_TEXT.natural, disabled: item.natural === null },
+    ...natural,
     { id: 'remove', label: TOOL_ITEM_TEXT.remove, danger: true },
   ];
 }

@@ -27,9 +27,9 @@ export const OVERLAY_TEXT: { handles: Record<Handle, string>; locked: string } =
 
 /**
  * 끌기 결과 네모(쪽 px). 모서리는 시작 비율 유지, 변은 한 축, 가장 작게 PICTURE_MIN_PX.
- * 손잡이의 맞은편이 고정된다. inline(글자처럼)이면 어느 손잡이든 왼쪽 위가 고정되고 크기만 바뀐다.
+ * `free`(글상자)면 모서리도 두 변을 따로 바꾼다. 손잡이의 맞은편이 고정된다. inline(글자처럼)이면 어느 손잡이든 왼쪽 위가 고정되고 크기만 바뀐다.
  */
-export function resize(start: Rect, h: Handle, dx: number, dy: number, inline: boolean): Rect {
+export function resize(start: Rect, h: Handle, dx: number, dy: number, inline: boolean, free = false): Rect {
   const west = h === 'nw' || h === 'w' || h === 'sw';
   const east = h === 'ne' || h === 'e' || h === 'se';
   const north = h === 'nw' || h === 'n' || h === 'ne';
@@ -37,7 +37,7 @@ export function resize(start: Rect, h: Handle, dx: number, dy: number, inline: b
   // 손잡이를 바깥으로 끌면 커진다.
   let width = start.width + (east ? dx : west ? -dx : 0);
   let height = start.height + (south ? dy : north ? -dy : 0);
-  if ((east || west) && (north || south)) {
+  if (!free && (east || west) && (north || south)) {
     // 모서리: 많이 바뀐 축을 따르고 비율을 지킨다. 짧은 변이 가장 작은 크기에서 멈춘다.
     const sw = width / start.width;
     const sh = height / start.height;

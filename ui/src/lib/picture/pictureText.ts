@@ -27,6 +27,20 @@ export const TOOL_ITEM_TEXT = {
   remove: '지우기',
 } as const;
 
+/** 글상자를 만들고 옮기는 글귀. */
+export const BOX_MAKE_TEXT = {
+  commandName: '글상자',
+  commandHint: '커서 자리에 넣고 바로 쓰기',
+  toolLabel: '글상자 도구',
+  made: '글상자를 넣었습니다. 손잡이를 끌면 크기가 바뀌고, 테두리를 누르면 놓는 법을 고르거나 지울 수 있습니다.',
+  selected: '글상자를 골랐습니다. Tab으로 글상자 도구, Delete로 지우기, Esc로 돌아가기.',
+  locked: '원본 서식을 지키려고 이 글상자는 크기와 자리를 바꿀 수 없습니다. 안의 글은 고칠 수 있습니다.',
+  inCell: '표 칸 안에는 아직 글상자를 넣을 수 없습니다. 표 밖의 본문을 누르고 다시 넣으세요.',
+  grid: '모두 보기에서는 글상자를 넣을 수 없습니다. 쪽을 눌러 돌아간 뒤 넣으세요.',
+  noDoc: '글상자를 넣을 문서를 먼저 여세요.',
+  viewOnly: '이 문서는 보기만 됩니다.',
+} as const;
+
 export const SELECTED_ANNOUNCE = '그림을 골랐습니다. Tab으로 그림 도구, Delete로 지우기, Esc로 돌아가기.';
 export const LOCKED_ANNOUNCE = '잠긴 그림입니다. 고칠 수 없습니다.';
 

@@ -732,6 +732,8 @@ export interface PicEntry {
   z: number;
   natural: [number, number] | null;
   locked: boolean;
+  /** 글상자면 참. */
+  box?: true;
 }
 
 /** 열린 문서 이름으로 문서 번호를 찾는다(여러 번 열렸으면 마지막 것). */
