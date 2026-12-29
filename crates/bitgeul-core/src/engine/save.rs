@@ -150,7 +150,7 @@ impl DocEngine {
             let mut hidden = TagsHidden::new(&mut spelled, self.format == DocFormat::Hwp);
             let doc = TrimGuard::new(&mut hidden, base.o_counts.as_ref());
             match self.format {
-                DocFormat::Hwpx => doc.export_hwpx_native(),
+                DocFormat::Hwpx => preserve::export_hwpx(&doc),
                 _ => doc.export_hwp_native(),
             }
         }

@@ -1242,7 +1242,7 @@ fn first_table_diff(got: &[TableMap], want: &[TableMap]) -> Option<(usize, &'sta
 /// 않는다(`tests/pen_fields.rs`가 본다).
 pub fn open_core(bytes: &[u8]) -> Result<DocumentCore, HwpError> {
     let mut core = DocumentCore::from_bytes(bytes)?;
-    let moved = rhwp::parser::detect_format(bytes) == FileFormat::Hwpx && unpen(core.document_mut());
+    let moved = rhwp::parser::detect_format(bytes) == FileFormat::Hwpx && unpen(core.document_mut(), || rhwp::parser::parse_document(bytes).ok());
     if moved || resolved_twice(&core) {
         let doc = std::mem::take(core.document_mut());
         core.set_document(doc);

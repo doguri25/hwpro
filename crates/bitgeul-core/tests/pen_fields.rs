@@ -486,7 +486,8 @@ fn the_product_opens_documents_in_one_place() {
             }
         }
     }
-    assert_eq!(found, ["preserve/verify.rs"], "open_core를 쓴다");
+    // 여는 것 하나와, 거기서 걷기 전의 문서를 다시 읽는 것 하나.
+    assert_eq!(found, ["preserve/verify.rs"; 2], "open_core를 쓴다");
 }
 
 #[test]

@@ -125,3 +125,43 @@ fn typing_after_joining_a_slot_moves_the_end_once() {
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
 }
+
+/// 걸친 필드의 끝이 다른 필드의 시작과 맞붙은 자리. rhwp는 hwpx로 내보내며 시작을 먼저 적어 두 필드의 짝을 바꾼다(`preserve/uncross.rs`).
+#[test]
+fn an_end_right_before_another_field_stays_an_end() {
+    let mut bad = Vec::new();
+    let cut = |place: Place, para: usize, a: usize, b: usize| EditCmd::DeleteRange { from: place.at(para, a), to: place.at(para, b) };
+    for (paras, (a, b), want) in [
+        (["앞{L가나", "마}뒤{L바사}끝", "사아"], (1, 2), "마}{L바사}끝"),
+        (["앞{L가나", "마}뒤{S바}끝", "사아"], (1, 2), "마}{S바}끝"),
+        (["앞{L가나", "마}뒤{M바사}끝", "사아"], (1, 2), "마}{M바사}끝"),
+        (["앞{L가나", "마}뒤{L바{M사}}끝", "사아"], (1, 2), "마}{L바{M사}}끝"),
+        (["{K앞{L가나", "마}}뒤{L바사}끝", "사아"], (1, 2), "마}}{L바사}끝"),
+        (["앞{L가나", "마}{L바사}끝", "사아"], (0, 1), "}{L바사}끝"),
+        (["앞{L가나", "마}{L바사}끝", "사아"], (3, 4), "마}{L바사}"),
+    ] {
+        for place in PLACES {
+            for hwpx in [true, false] {
+                let bytes = build(place, hwpx, &paras);
+                let read = shown(&open_core(&bytes).expect("열기"), place, 3);
+                if read != plain(&paras) {
+                    bad.push(format!("{place:?} hwpx={hwpx} 연 모습 {read:?}"));
+                    continue;
+                }
+                let want = [paras[0], want, paras[2]];
+                bad.extend(Trial { name: paras[1], bytes: &bytes, place, hwpx, want: &want }.run(steps(vec![cut(place, 1, a, b)])));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// rhwp가 스스로 끝을 먼저 적기 시작하면 이 시험이 떨어진다. 그때는 `preserve/uncross.rs`를 걷는다.
+#[test]
+fn rhwp_alone_still_crosses_them() {
+    let bytes = build(Place::Body, true, &["앞{L가나", "마}{L바사}끝", "사아"]);
+    let core = open_core(&bytes).expect("열기");
+    assert_eq!(shown(&core, Place::Body, 2)[1], "마}{L바사}끝");
+    let again = core.export_hwpx_native().expect("내보내기");
+    assert_eq!(bitgeul_core::testkit::marked::written(&again, Place::Body)[1], "마{L}×바사}끝");
+}

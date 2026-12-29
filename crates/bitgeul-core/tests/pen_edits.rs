@@ -147,8 +147,9 @@ fn a_paragraph_with_a_blank_slot_before_a_pen_opens() {
     }
 }
 
-/// 당긴 자리를 믿을 수 없으면 전처럼 잠근다. rhwp는 읽은 글의 뒤 빈칸을 떼고 안내문과 견주므로, 칠한 안내문(형광펜의 속 조각 열한 글자만큼 범위가
-/// 밀려 읽힌다) 뒤에 빈칸이 이어지면 안내문과 빈칸을 함께 걷는다. 그때 당긴 형광펜은 걷힌 틀보다 앞에 놓인다. 짝 없는 필드 끝은 rhwp가 두고 간다.
+/// 다시 읽어도 받은 것과 같게 적을 수 없는 문단은 전처럼 잠근다. rhwp는 읽은 글의 뒤 빈칸을 떼고 안내문과 견주므로, 칠한 안내문(형광펜의 속 조각
+/// 열한 글자만큼 범위가 밀려 읽힌다) 뒤에 빈칸이 이어지면 안내문과 빈칸을 함께 걷는다. 다시 읽으면 칠한 안내문이라 글로 둔다. 짝 없는 필드 끝은 rhwp가
+/// 안내문을 걷으며 두고 간다.
 #[test]
 fn a_paragraph_that_does_not_add_up_stays_locked() {
     for place in PLACES {
@@ -156,10 +157,16 @@ fn a_paragraph_that_does_not_add_up_stays_locked() {
             let spaces = format!("{head}{{B①안내말②}}{}(서명){{L라}}마", " ".repeat(11));
             assert!(locked(&spaces, place), "{head} {place:?}");
         }
+    }
+    for place in PLACES {
         let o = build(place, true, &["앞{K가나", "{B안내말}마}바①다②{L라}사", "딴 문단"]);
         assert!(DocEngine::open(&o).expect("열기").pos_locked_for_test(&place.at(1, 0)).expect("잠금"), "{place:?}");
     }
-    // 안내문의 한 글자에 메모가 걸린 틀: 걷힌 폭이 글자의 폭과 다르다.
+}
+
+/// 안내문의 한 글자에 메모가 걸린 틀은 rhwp가 걷은 폭이 글자의 폭과 다르다. 다시 읽어 안내문을 글로 두면 열린다.
+#[test]
+fn a_guide_with_a_memo_in_it_is_read_again() {
     let part = |x: &str, open: &str, close: &str| {
         let i = x.find(open).expect("시작");
         let a = x[..i].rfind("<hp:ctrl>").expect("여는 표시");
@@ -179,7 +186,9 @@ fn a_paragraph_that_does_not_add_up_stays_locked() {
             x.replacen("<hp:t>안내말<", &format!("<hp:t>안</hp:t>{begin}<hp:t>내</hp:t>{end}<hp:t>말<"), 1)
         });
         assert_eq!(written(&o, place)[0], "가{S안{M내}말}나①다②{L라마}바");
-        assert!(DocEngine::open(&o).expect("열기").pos_locked_for_test(&place.at(0, 0)).expect("잠금"), "{place:?}");
+        let want = ["앞가{S안{M내}말}나①다②{L라마}바", "딴 문단"];
+        let bad = Trial { name: "앞에 치기", bytes: &o, place, hwpx: true, want: &want }.run(steps(vec![Type(0, "앞").cmd(place)]));
+        assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
     }
 }
 
@@ -363,6 +372,38 @@ fn typing_into_a_slot_of_a_footer_or_a_cell_in_a_header() {
                 while e.undo(NOW).expect("되돌리기").is_some() {}
                 assert!(save(&mut e).is_ok_and(|x| x == bytes), "{para} {name}: 되돌린 저장본이 다름");
             }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 형광펜 뒤의 빈 누름틀은 자리가 밀려 읽히므로, 밀린 자리에 안내문과 똑같은 말이 있으면 rhwp는 그 말을 안내문으로 알고 걷는다. 받은 문서에 처음부터
+/// 있든 새로 치든 그 말은 글로 남고 틀은 비어 있어야 한다. 노란 형광펜은 열한 글자, 초록은 여덟 글자 밀린다.
+#[test]
+fn words_like_the_guide_after_a_pen_are_not_taken() {
+    let mut bad = Vec::new();
+    for place in PLACES {
+        for (paras, typed, want) in [
+            // 받은 문서에 이미 있다.
+            ("①나②{B값}가나다라마바사아자차값끝", Type(0, "앞"), "앞①나②{B값}가나다라마바사아자차값끝"),
+            ("③나②{B값}가나다라마바사값끝", Type(0, "앞"), "앞③나②{B값}가나다라마바사값끝"),
+            ("①나②{B값}가나다라마바사아자차값끝", Type(1, "홍"), "①나②{S홍}가나다라마바사아자차값끝"),
+            ("①나②{B값}가나다라마바사아자차값끝", Cut(11, 12), "①나②{B값}가나다라마바사아자차끝"),
+            ("{B값}①나②{B값}가나다라마바사아자차값끝", Type(0, "홍"), "{S홍}①나②{B값}가나다라마바사아자차값끝"),
+            ("①나②{B값}{L가나다라마바사아자차값}끝", Type(13, "앞"), "①나②{B값}{L가나다라마바사아자차값}끝앞"),
+            // 새로 친다.
+            ("①나②{B값}가나다라마바사아자차끝", Type(11, "값"), "①나②{B값}가나다라마바사아자차값끝"),
+            ("①나②{B이름}끝", Type(1, "새"), "①나②{S새}끝"),
+        ] {
+            let (all, want) = ([paras, "딴 문단"], [want, "딴 문단"]);
+            let plain: Vec<String> = bitgeul_core::testkit::marked::plain(&want);
+            let want: Vec<&str> = plain.iter().map(String::as_str).collect();
+            let bytes = build(place, true, &all);
+            let read = shown(&open_core(&bytes).expect("열기"), place, 1);
+            if read != bitgeul_core::testkit::marked::plain(&all[..1]) {
+                bad.push(format!("{place:?} {paras} 연 모습: {read:?}"));
+            }
+            bad.extend(Trial { name: &format!("{paras} {typed:?}"), bytes: &bytes, place, hwpx: true, want: &want }.run(steps(vec![typed.cmd(place)])));
         }
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());

@@ -1026,3 +1026,44 @@ fn erasing_letter_by_letter_beside_the_picture_returns_at_once() {
         }
     }
 }
+
+/// 글 뒤쪽에 달린 그림(용지에서 자리를 센다)의 문단을 그림보다 앞에서 나누어도, 그림은 앞 문단에 남아 두 문단의 글이 모두 그림을 비켜 간다. 뒤 문단으로
+/// 따라가면 rhwp는 앞 문단의 줄을 깎지 못해 글이 그림에 가린다.
+#[test]
+fn a_split_leaves_the_picture_with_the_first_half() {
+    for (hwpx, host) in DOCS {
+        let what = format!("hwpx={hwpx} 문단 {host}");
+        let n = host + 1;
+        let mut e = open(&words(hwpx, host));
+        let flat = segs(&e);
+        let name = e.put_picture(png_bytes(30, 30)).expect("그림").name;
+        e.apply(&[EditCmd::InsertPicture { at: at(n, 70), name, width: Some(12_000), height: Some(9_000), placement: Placement::Wrap }], 0).expect("그림");
+        let r = object(&e, is_pic);
+        let core = e.core_mut_for_test();
+        core.set_picture_properties_native(0, r.para as usize, r.control as usize, r#"{"horzRelTo":"Column","horzOffset":0}"#).expect("왼쪽 끝");
+        for (p, flat) in core.document_mut().sections[0].paragraphs.iter_mut().zip(flat) {
+            (p.line_segs, p.layout_float_band) = (flat, false);
+        }
+        core.delete_text_native(0, n as usize, 0, 0).expect("그림 옆의 줄");
+        let o = export(&mut e, hwpx);
+        let mut e = open(&o);
+        let seat = |e: &DocEngine| {
+            let r = object(e, is_pic);
+            (r.para, paras(e)[r.para as usize].control_text_positions()[r.control as usize])
+        };
+        assert!(goes_around(&e), "{what}: 시험 문서 {:?}", lines(&e));
+        assert_eq!(seat(&e), (n, 70), "{what}");
+        for offset in [0, 20, 70, 71] {
+            let what = format!("{what} {offset}에서");
+            e.apply(&[EditCmd::SplitParagraph { at: at(n, offset) }], 0).expect("나누기");
+            assert_eq!(seat(&e), (n, offset.min(70) as usize), "{what}");
+            assert!(goes_around(&e), "{what}: {:?}", lines(&e));
+            there_and_back(&mut e, &o, &what);
+            e.apply(&[typed(n + 1, 2, "새로 친 글")], 5000).expect("치기");
+            assert!(goes_around(&e), "{what} 친 뒤: {:?}", lines(&e));
+            save(&mut e);
+            (0..2).for_each(|_| drop(e.undo(0).expect("되돌리기").expect("기록")));
+            assert!(save(&mut e) == o && seat(&e) == (n, 70), "{what}: 되돌린 저장본");
+        }
+    }
+}

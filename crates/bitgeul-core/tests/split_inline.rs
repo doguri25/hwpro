@@ -263,18 +263,23 @@ fn enter_after_an_inline_picture_splits_at_the_caret() {
     }
 }
 
-/// 글 끝에서 Enter: 각주와 글자처럼 놓인 개체는 앞 문단에 남는다. 떠 있는 개체는 예전처럼 새 문단으로 간다.
+/// 글 끝에서 Enter: 각주와 글자처럼 놓인 개체는 앞 문단에 남는다. 본문의 둘러싸기 그림(쪽에서 자리를 센다)도 남는다: 새 문단으로 가면 앞 문단의 글을
+/// 가린다. 칸에서는 새 문단으로 간다.
 #[test]
 fn enter_at_the_end_keeps_footnotes_and_inline_objects() {
     for (place, x) in PLACES {
+        let floating: [(Marks, Marks); 2] = match place {
+            At::Body => [(&[('뜬', 4)], &[]), (&[('각', 4), ('뜬', 4)], &[])],
+            At::Cell => [(&[], &[('뜬', 0)]), (&[('각', 4)], &[('뜬', 0)])],
+        };
         let cases: [(Objs, Marks, Marks); 7] = [
             (&[], &[], &[]),
             (&[(2, Obj::Note)], &[('각', 2)], &[]),
             (&[(4, Obj::Note)], &[('각', 4)], &[]),
             (&[(2, Obj::Note), (4, Obj::Note), (4, Obj::Note)], &[('각', 2), ('각', 4), ('각', 4)], &[]),
             (&[(4, Obj::Inline)], &[('글', 4)], &[]),
-            (&[(4, Obj::Float)], &[], &[('뜬', 0)]),
-            (&[(4, Obj::Note), (4, Obj::Float)], &[('각', 4)], &[('뜬', 0)]),
+            (&[(4, Obj::Float)], floating[0].0, floating[0].1),
+            (&[(4, Obj::Note), (4, Obj::Float)], floating[1].0, floating[1].1),
         ];
         for (objs, kept, moved) in cases {
             let o = doc(place, x, &[("가나다라", objs)]);

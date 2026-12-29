@@ -244,7 +244,7 @@ impl DocEngine {
             let mut spelled = Spelled::new(&mut lines, self.format);
             let doc = TrimGuard::new(&mut spelled, base.o_counts.as_ref());
             let r1 = match self.format {
-                DocFormat::Hwpx => doc.export_hwpx_native(),
+                DocFormat::Hwpx => preserve::export_hwpx(&doc),
                 _ => doc.export_hwp_native(),
             };
             (r1, journal)

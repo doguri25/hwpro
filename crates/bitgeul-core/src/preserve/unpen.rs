@@ -7,6 +7,9 @@
 //! 채우지 않은 누름틀이 형광펜보다 앞에 있으면 거꾸로다. rhwp는 그 안내문을 글에서 걷으면서 뒤의 형광펜 표지는 두고 간다. 표지를 걷힌 글만큼
 //! 당기고([`pulled`]) 나서 필드의 자리를 센다.
 //!
+//! 자리가 밀린 채로 안내문과 맞아떨어진 글이 있으면 rhwp는 틀이 아니라 그 글을 걷는다. 걷힌 것으로 셈할 수 없는 문단은 걷기 전의 파일을 다시 읽어
+//! 바로잡는다([`put_back`]).
+//!
 //! 자리가 밀린 동안 rhwp가 하지 못한 일이 하나 있다: 채우지 않은 누름틀의 안내문을 글에서 걷고 `guide_residue`에 두는 것. 그것도 이어서
 //! 한다([`blank_guides`]).
 //!
@@ -19,33 +22,97 @@ use rhwp::model::paragraph::{FieldRange, MarkpenMark, Paragraph};
 use rhwp::model::shape::{Caption, DrawingObjAttr, ShapeObject};
 
 /// rhwp가 막 읽은 hwpx 문서의 필드 자리를 바로잡는다. 바꾼 문단이 있으면 참이다(글자 사이 개체의 자리가 필드 끝에 달려 있으므로 다시
-/// 조판해야 한다).
-pub(super) fn unpen(doc: &mut Document) -> bool {
+/// 조판해야 한다). 걷힌 안내문 때문에 셈할 수 없는 문단이 있으면 `reread`로 걷기 전의 문서를 다시 읽어 그 문단만 옮겨 온다.
+pub(super) fn unpen(doc: &mut Document, reread: impl FnOnce() -> Option<Document>) -> bool {
     let mut moved = false;
+    let mut unsure = Vec::new();
     for s in &mut doc.sections {
+        let mut nth = 0;
+        let mut lost = Vec::new();
         list(&mut s.paragraphs, &mut |p| {
-            if settle(p) {
-                moved = true;
-                blank_guides(p);
+            match settle(p) {
+                Some(true) => {
+                    moved = true;
+                    blank_guides(p);
+                }
+                Some(false) => {}
+                None if took_a_guide(p) => lost.push(nth),
+                None => {}
             }
+            nth += 1;
         });
         // rhwp는 구역이 따로 든 바탕쪽의 안내문은 걷지 않는다.
-        s.section_def.master_pages.iter_mut().for_each(|m| list(&mut m.paragraphs, &mut |p| moved |= settle(p)));
+        s.section_def.master_pages.iter_mut().for_each(|m| list(&mut m.paragraphs, &mut |p| moved |= settle(p) == Some(true)));
+        unsure.push(lost);
+    }
+    if unsure.iter().all(Vec::is_empty) {
+        return moved;
+    }
+    let Some(raw) = reread().filter(|r| r.sections.len() == doc.sections.len()) else { return moved };
+    for ((s, r), lost) in doc.sections.iter_mut().zip(&raw.sections).zip(unsure) {
+        let mut wanted = lost.iter().peekable();
+        let (mut nth, mut before) = (0, Vec::new());
+        read::list(&r.paragraphs, &mut |p| {
+            if wanted.next_if_eq(&&nth).is_some() {
+                before.push(p.clone());
+            }
+            nth += 1;
+        });
+        let (mut nth, mut before) = (0, lost.iter().zip(before).peekable());
+        list(&mut s.paragraphs, &mut |p| {
+            if let Some((_, raw)) = before.next_if(|x| *x.0 == nth) {
+                moved |= put_back(p, raw);
+            }
+            nth += 1;
+        });
     }
     moved
 }
 
-/// 문단 하나. 모든 자리의 답이 나올 때만 바꾼다.
-fn settle(p: &mut Paragraph) -> bool {
-    if p.markpen_marks.is_empty() || (p.field_ranges.is_empty() && p.orphan_field_ends.is_empty()) {
+/// rhwp가 이 문단의 안내문을 걷었는가.
+fn took_a_guide(p: &Paragraph) -> bool {
+    p.controls.iter().any(|c| matches!(c, Control::Field(f) if f.guide_residue.is_some()))
+}
+
+/// 걷기 전의 문단 `raw`에서 글과 표지를 옮겨 와 처음부터 바로잡는다. 자리가 밀린 채 걷은 것은 엉뚱한 글일 수 있다(뒤에 안내문과 똑같은 말이 있으면
+/// 틀이 아니라 그 말이 없어진다). 두 문단이 같은 문단이 아니거나 그래도 셈할 수 없으면 바꾸지 않는다.
+///
+/// 줄 배치는 화면의 것을 둔다: rhwp도 걷기 전의 글로 줄을 재고 나서 걷는다.
+fn put_back(p: &mut Paragraph, mut raw: Paragraph) -> bool {
+    let taken: usize = p.controls.iter().map(|c| if let Control::Field(f) = c { f.guide_residue.as_ref().map_or(0, |g| g.text.chars().count()) } else { 0 }).sum();
+    if raw.controls.len() != p.controls.len() || raw.field_ranges.len() != p.field_ranges.len() || raw.text.chars().count() != p.text.chars().count() + taken {
         return false;
     }
-    let Some(marks) = pulled(p) else { return false };
+    if settle(&mut raw).is_none() {
+        return false;
+    }
+    for c in &mut p.controls {
+        if let Control::Field(f) = c {
+            f.guide_residue = None;
+        }
+    }
+    if !raw.char_shapes.is_empty() {
+        p.char_shapes = raw.char_shapes;
+    }
+    (p.text, p.char_offsets, p.char_count) = (raw.text, raw.char_offsets, raw.char_count);
+    (p.field_ranges, p.orphan_field_ends) = (raw.field_ranges, raw.orphan_field_ends);
+    (p.markpen_marks, p.title_marks) = (raw.markpen_marks, raw.title_marks);
+    (p.literal_figure_spaces, p.nb_space_control_indices) = (raw.literal_figure_spaces, raw.nb_space_control_indices);
+    p.control_mask |= raw.control_mask & (1 << 0x1E);
+    blank_guides(p);
+    true
+}
+
+/// 문단 하나. 모든 자리의 답이 나올 때만 바꾼다. 바꾸었는지를 답하고, 셈할 수 없으면 `None`이다.
+fn settle(p: &mut Paragraph) -> Option<bool> {
+    if p.markpen_marks.is_empty() || (p.field_ranges.is_empty() && p.orphan_field_ends.is_empty()) {
+        return Some(false);
+    }
+    let marks = pulled(p)?;
     let len = p.text.chars().count();
     let real = |at: usize| written_at(&marks, at).filter(|x| *x <= len);
-    let ranges: Option<Vec<_>> = p.field_ranges.iter().map(|r| Some((real(r.start_char_idx)?, real(r.end_char_idx)?))).collect();
-    let ends: Option<Vec<_>> = p.orphan_field_ends.iter().map(|e| real(e.char_idx)).collect();
-    let (Some(ranges), Some(ends)) = (ranges, ends) else { return false };
+    let ranges: Vec<_> = p.field_ranges.iter().map(|r| Some((real(r.start_char_idx)?, real(r.end_char_idx)?))).collect::<Option<_>>()?;
+    let ends: Vec<_> = p.orphan_field_ends.iter().map(|e| real(e.char_idx)).collect::<Option<_>>()?;
     let mut moved = marks != p.markpen_marks;
     p.markpen_marks = marks;
     let mut put = |to: &mut usize, x: usize| moved |= std::mem::replace(to, x) != x;
@@ -54,7 +121,7 @@ fn settle(p: &mut Paragraph) -> bool {
         put(&mut r.end_char_idx, end);
     }
     p.orphan_field_ends.iter_mut().zip(ends).for_each(|(e, x)| put(&mut e.char_idx, x));
-    moved
+    Some(moved)
 }
 
 /// 형광펜 표지들의 바른 자리. 누름틀의 안내문을 rhwp가 이미 걷은 문단이면 걷힌 글자 수와 칸만큼 당긴 것이다. 형광펜 뒤의 누름틀은 자리가 밀려
@@ -181,66 +248,91 @@ fn blank_guides(p: &mut Paragraph) {
 
 // ---- 모든 문단 ----
 
-/// rhwp의 `model::identity::walk`(밖에서 부를 수 없다)가 도는 목록: 칸, 캡션, 글상자, 머리말·꼬리말, 각주·미주, 숨은 설명, 메모 글, 바탕쪽.
-fn list(paras: &mut [Paragraph], visit: &mut impl FnMut(&mut Paragraph)) {
-    for p in paras {
-        visit(p);
-        p.controls.iter_mut().for_each(|c| control(c, visit));
-    }
-}
+/// 문단 목록마다 도는 함수들. rhwp의 `model::identity::walk`(밖에서 부를 수 없다)가 도는 목록과 같다: 칸, 캡션, 글상자, 머리말·꼬리말, 각주·미주,
+/// 숨은 설명, 메모 글, 바탕쪽. 읽기만 하는 것과 고치는 것을 같은 글로 짓는다.
+macro_rules! walker {
+    ($iter:ident, $drawing_of:ident $(, $m:tt)?) => {
+        use super::*;
 
-fn control(c: &mut Control, visit: &mut impl FnMut(&mut Paragraph)) {
-    match c {
-        Control::Table(t) => {
-            caption(&mut t.caption, visit);
-            t.cells.iter_mut().for_each(|c| list(&mut c.paragraphs, visit));
-        }
-        Control::Shape(s) => shape(s, visit),
-        Control::Picture(p) => caption(&mut p.caption, visit),
-        Control::Header(h) => list(&mut h.paragraphs, visit),
-        Control::Footer(f) => list(&mut f.paragraphs, visit),
-        Control::Footnote(n) => list(&mut n.paragraphs, visit),
-        Control::Endnote(n) => list(&mut n.paragraphs, visit),
-        Control::HiddenComment(c) => list(&mut c.paragraphs, visit),
-        Control::Field(f) => list(&mut f.memo_paragraphs, visit),
-        Control::SectionDef(s) => s.master_pages.iter_mut().for_each(|m| list(&mut m.paragraphs, visit)),
-        _ => {}
-    }
-}
-
-fn shape(s: &mut ShapeObject, visit: &mut impl FnMut(&mut Paragraph)) {
-    match s {
-        ShapeObject::Group(g) => {
-            caption(&mut g.caption, visit);
-            g.children.iter_mut().for_each(|s| shape(s, visit));
-        }
-        ShapeObject::Picture(p) => caption(&mut p.caption, visit),
-        ShapeObject::Chart(c) => {
-            caption(&mut c.caption, visit);
-            drawing(&mut c.drawing, visit);
-        }
-        ShapeObject::Ole(o) => {
-            caption(&mut o.caption, visit);
-            drawing(&mut o.drawing, visit);
-        }
-        _ => {
-            if let Some(d) = s.drawing_mut() {
-                drawing(d, visit);
+        pub(in crate::preserve) fn list(paras: &$($m)? [Paragraph], visit: &mut impl FnMut(&$($m)? Paragraph)) {
+            for p in paras {
+                visit(p);
+                p.controls.$iter().for_each(|c| control(c, visit));
             }
         }
-    }
+
+        fn control(c: &$($m)? Control, visit: &mut impl FnMut(&$($m)? Paragraph)) {
+            match c {
+                Control::Table(t) => {
+                    caption(&$($m)? t.caption, visit);
+                    t.cells.$iter().for_each(|c| list(&$($m)? c.paragraphs, visit));
+                }
+                Control::Shape(s) => shape(s, visit),
+                Control::Picture(p) => caption(&$($m)? p.caption, visit),
+                Control::Header(h) => list(&$($m)? h.paragraphs, visit),
+                Control::Footer(f) => list(&$($m)? f.paragraphs, visit),
+                Control::Footnote(n) => list(&$($m)? n.paragraphs, visit),
+                Control::Endnote(n) => list(&$($m)? n.paragraphs, visit),
+                Control::HiddenComment(c) => list(&$($m)? c.paragraphs, visit),
+                Control::Field(f) => list(&$($m)? f.memo_paragraphs, visit),
+                Control::SectionDef(s) => s.master_pages.$iter().for_each(|m| list(&$($m)? m.paragraphs, visit)),
+                _ => {}
+            }
+        }
+
+        fn shape(s: &$($m)? ShapeObject, visit: &mut impl FnMut(&$($m)? Paragraph)) {
+            match s {
+                ShapeObject::Group(g) => {
+                    caption(&$($m)? g.caption, visit);
+                    g.children.$iter().for_each(|s| shape(s, visit));
+                }
+                ShapeObject::Picture(p) => caption(&$($m)? p.caption, visit),
+                ShapeObject::Chart(c) => {
+                    caption(&$($m)? c.caption, visit);
+                    drawing(&$($m)? c.drawing, visit);
+                }
+                ShapeObject::Ole(o) => {
+                    caption(&$($m)? o.caption, visit);
+                    drawing(&$($m)? o.drawing, visit);
+                }
+                _ => {
+                    if let Some(d) = s.$drawing_of() {
+                        drawing(d, visit);
+                    }
+                }
+            }
+        }
+
+        fn drawing(d: &$($m)? DrawingObjAttr, visit: &mut impl FnMut(&$($m)? Paragraph)) {
+            caption(&$($m)? d.caption, visit);
+            if let Some(b) = &$($m)? d.text_box {
+                list(&$($m)? b.paragraphs, visit);
+            }
+        }
+
+        fn caption(c: &$($m)? Option<Caption>, visit: &mut impl FnMut(&$($m)? Paragraph)) {
+            if let Some(c) = c {
+                list(&$($m)? c.paragraphs, visit);
+            }
+        }
+    };
 }
 
-fn drawing(d: &mut DrawingObjAttr, visit: &mut impl FnMut(&mut Paragraph)) {
-    caption(&mut d.caption, visit);
-    if let Some(b) = &mut d.text_box {
-        list(&mut b.paragraphs, visit);
-    }
+mod change {
+    walker!(iter_mut, drawing_mut, mut);
 }
 
-fn caption(c: &mut Option<Caption>, visit: &mut impl FnMut(&mut Paragraph)) {
-    if let Some(c) = c {
-        list(&mut c.paragraphs, visit);
+mod read {
+    walker!(iter, drawing);
+}
+
+use change::list;
+
+/// 문서의 모든 문단을 읽는다. 구역이 따로 든 바탕쪽도 본다.
+pub(super) fn each(doc: &Document, visit: &mut impl FnMut(&Paragraph)) {
+    for s in &doc.sections {
+        read::list(&s.paragraphs, visit);
+        s.section_def.master_pages.iter().for_each(|m| read::list(&m.paragraphs, visit));
     }
 }
 
@@ -335,7 +427,7 @@ mod tests {
             host(Control::SectionDef(Box::new(own))),
         ];
         let mut doc = Document { sections: vec![section], ..Default::default() };
-        assert!(unpen(&mut doc));
+        assert!(unpen(&mut doc, || None));
         let all = format!("{:?}", doc.sections);
         let (total, moved) = (all.matches("start_char_idx: ").count(), all.matches("start_char_idx: 2, end_char_idx: 4").count());
         assert_eq!((total, moved), (17, 17));
@@ -434,7 +526,7 @@ mod tests {
     #[test]
     fn pens_follow_the_guides_taken_before_them() {
         let mut p = taken();
-        assert!(settle(&mut p));
+        assert_eq!(settle(&mut p), Some(true));
         assert_eq!(p.markpen_marks.iter().map(|m| (m.char_idx, m.utf16_pos)).collect::<Vec<_>>(), [(4, Some(20)), (5, Some(21))]);
         assert_eq!(p.field_ranges.iter().map(|r| (r.start_char_idx, r.end_char_idx)).collect::<Vec<_>>(), [(3, 3), (5, 6)]);
         for change in [
@@ -449,7 +541,7 @@ mod tests {
             let mut p = taken();
             change(&mut p);
             let was = format!("{p:?}");
-            assert!(!settle(&mut p));
+            assert_ne!(settle(&mut p), Some(true));
             assert_eq!(format!("{p:?}"), was);
         }
     }
@@ -466,7 +558,7 @@ mod tests {
         (p.field_ranges[0].start_char_idx, p.field_ranges[0].end_char_idx) = (20, 20);
         (p.field_ranges[1].start_char_idx, p.field_ranges[1].end_char_idx) = (24 + 11, 25 + 11);
         let was = format!("{p:?}");
-        assert!(!settle(&mut p));
+        assert_ne!(settle(&mut p), Some(true));
         assert_eq!(format!("{p:?}"), was);
     }
 
@@ -474,10 +566,10 @@ mod tests {
     #[test]
     fn only_paragraphs_that_add_up_are_changed() {
         let mut p = far();
-        assert!(settle(&mut p) && right(&p));
+        assert!(settle(&mut p) == Some(true) && right(&p));
         let mut p = far();
         p.orphan_field_ends = vec![OrphanFieldEnd { char_idx: 9, ..Default::default() }];
-        assert!(settle(&mut p) && right(&p));
+        assert!(settle(&mut p) == Some(true) && right(&p));
         assert_eq!(p.orphan_field_ends[0].char_idx, 0);
         for change in [
             (|p| p.field_ranges[0].end_char_idx = 16) as fn(&mut Paragraph),
@@ -492,7 +584,7 @@ mod tests {
             let mut p = far();
             change(&mut p);
             let was = format!("{p:?}");
-            assert!(!settle(&mut p));
+            assert_ne!(settle(&mut p), Some(true));
             assert_eq!(format!("{p:?}"), was);
         }
     }

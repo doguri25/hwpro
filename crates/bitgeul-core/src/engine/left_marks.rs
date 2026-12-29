@@ -6,11 +6,16 @@
 //!
 //! 한/글에서 이 표시들은 글자 사이에 놓인 글자와 같으므로 제 글을 따라 새 문단으로 간다. 다만 문단이 놓인 쪽에 뜻이 매인 것([`page_bound`])은
 //! 새 문단이 다음 쪽으로 넘어가면 그 쪽부터 듣게 되므로 앞 문단에 남기고 새 문단의 빈칸만 닫는다.
+//!
+//! 용지나 쪽에서 자리를 센 둘러싸기 개체도 앞 문단에 남긴다([`pinned`]). 개체는 어느 문단에 달렸든 같은 곳에 놓이는데, rhwp는 개체가 달린 문단보다
+//! 앞의 줄을 깎지 못한다. 뒤 문단으로 보내면 앞 문단의 글이 개체 뒤로 들어가 읽을 수 없다.
 
 use rhwp::model::control::{AutoNumberType, Control, FieldType};
 use rhwp::model::paragraph::{CharShapeRef, Paragraph};
+use rhwp::model::shape::VertRelTo;
 use rhwp::DocumentCore;
 
+use super::band::{common, floats};
 use super::edit::{is_split_movable, positions_of, rhwp_err, EndKeep};
 use super::error::EngineError;
 use super::look::{container, container_mut, sibling};
@@ -41,7 +46,18 @@ pub(super) fn strays(p: &Paragraph, offset: u32) -> bool {
     let at = positions_of(p);
     let here = |i: &usize| at[*i] == offset as usize;
     let crossed = (0..at.len()).filter(here).skip_while(|&i| left_by_split(p, i)).any(|i| left_by_split(p, i));
-    crossed || !behind(p, offset).is_empty()
+    crossed || !behind(p, offset).is_empty() || !pinned(p, offset).is_empty()
+}
+
+/// `offset`에서 나누면 뒤 문단으로 갈, 용지나 쪽에서 자리를 센 둘러싸기 개체의 순번. 필드(그림에 건 링크 따위)가 품은 것은 필드를 따라간다.
+fn pinned(p: &Paragraph, offset: u32) -> Vec<usize> {
+    let on_page = |c: &Control| floats(c) && common(c).is_some_and(|c| matches!(c.vert_rel_to, VertRelTo::Paper | VertRelTo::Page));
+    if !p.controls.iter().any(on_page) {
+        return Vec::new();
+    }
+    let at = positions_of(p);
+    let held = |i: usize| p.field_ranges.iter().any(|r| r.control_idx < i && (i <= r.control_idx + r.inner_slot_count || r.start_char_idx <= at[i] && at[i] < r.end_char_idx));
+    (0..at.len()).filter(|&i| at[i] >= offset as usize && on_page(&p.controls[i]) && !held(i)).collect()
 }
 
 /// 문단이 놓인 쪽에 뜻이 매인 것인가.
@@ -82,11 +98,14 @@ pub(super) fn carrying<T>(
         left.clear();
     }
     let whole = (keep != EndKeep::Nothing && slot::ends_empty(p, at.offset)).then(|| p.clone());
+    // 되돌리며 나눌 때는 받은 자리로 가야 하므로 옮기지 않는다. 표지가 갈린 문단에서는 순번을 믿을 수 없어 두고 본다.
+    let stays = if keep == EndKeep::Nothing || !at.cell.is_empty() || !left.is_empty() || whole.is_some() { Vec::new() } else { pinned(p, at.offset) };
+    let last = p.controls.len();
     let done = split(core)?;
     if let Some(back) = container_mut(core, at)?.get_mut(para + 1) {
         erase::recount(back);
     }
-    if left.is_empty() && whole.is_none() {
+    if left.is_empty() && whole.is_none() && stays.is_empty() {
         return Ok(done);
     }
     let Some([front, back]) = container_mut(core, at)?.get_mut(para..para + 2) else {
@@ -94,7 +113,13 @@ pub(super) fn carrying<T>(
     };
     match whole {
         Some(was) => stay(front, back, was),
-        None => hand_over(front, back, &left)?,
+        None if stays.is_empty() => hand_over(front, back, &left)?,
+        None => {
+            // 뒤 문단의 것은 나누기 전 목록의 끝에서부터 센 자리가 같다.
+            let gone = last.checked_sub(back.controls.len()).ok_or_else(|| EngineError::edit_failed("나누기: 개체의 차례"))?;
+            let here: Vec<usize> = stays.iter().filter_map(|i| i.checked_sub(gone)).filter(|i| back.controls.get(*i).is_some_and(floats)).collect();
+            bring_back(front, back, here);
+        }
     }
     // rhwp는 표시가 빠진 채 새 문단의 줄을 쟀다: 뒤에 있는 그림이나 수식이 표시의 자리에 있는 것으로 세었다.
     let next = sibling(at, para as u32 + 1);
@@ -153,7 +178,15 @@ fn hand_over(front: &mut Paragraph, back: &mut Paragraph, left: &[usize]) -> Res
         back.ctrl_data_records[to] = data;
         back.char_count += SLOT;
     }
-    for (n, i) in stay.into_iter().enumerate() {
+    bring_back(front, back, stay);
+    Ok(())
+}
+
+/// `back`의 컨트롤 `list`(오름차순)를 `front`의 끝으로 옮긴다.
+fn bring_back(front: &mut Paragraph, back: &mut Paragraph, list: Vec<usize>) {
+    front.align_ctrl_data_records();
+    back.align_ctrl_data_records();
+    for (n, i) in list.into_iter().enumerate() {
         let i = i - n;
         let data = back.ctrl_data_records[i].take();
         front.controls.push(close_slot(back, i));
@@ -162,5 +195,4 @@ fn hand_over(front: &mut Paragraph, back: &mut Paragraph, left: &[usize]) -> Res
     }
     // 빈 글 레코드를 남기면 한/글이 파일이 손상되었다고 한다.
     front.has_para_text = !front.text.is_empty() || !front.controls.is_empty();
-    Ok(())
 }

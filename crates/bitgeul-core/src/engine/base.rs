@@ -3,12 +3,13 @@
 //! - hwp: DocInfo와 구역들의 raw 스트림을 잠깐 떼고 `export_hwp_native` → 되돌린다. 편집한 구역은
 //!   rhwp가 통째 재직렬화하므로(raw_stream = None) 비교 기준도 재직렬화본이어야 한다. raw를 떼면 rhwp의 칸 줄 캐시
 //!   갱신(rhwp가 쓴 구역만)도 타지 않는다. R1도 그 갱신을 타지 않게 내보낸다(`save::TagsHidden`).
-//! - hwpx: `export_hwpx_native`. 저장과 같이 안내문을 글로 넣어 둔 채로 뜬다(`slot::Spelled`).
+//! - hwpx: `preserve::export_hwpx`. 저장과 같이 안내문을 글로 넣어 둔 채로 뜬다(`slot::Spelled`).
 
 use rhwp::DocumentCore;
 
 use super::error::EngineError;
 use super::slot::Spelled;
+use crate::preserve::export_hwpx;
 use crate::protocol::DocFormat;
 
 pub(crate) fn capture_r0(core: &mut DocumentCore, format: DocFormat) -> Result<Vec<u8>, EngineError> {
@@ -26,8 +27,7 @@ pub(crate) fn capture_r0(core: &mut DocumentCore, format: DocFormat) -> Result<V
             }
             result.map_err(|e| EngineError::edit_failed(format!("R0' 만들기(hwp): {e}")))
         }
-        DocFormat::Hwpx => Spelled::new(core, format)
-            .export_hwpx_native()
+        DocFormat::Hwpx => export_hwpx(&Spelled::new(core, format))
             .map_err(|e| EngineError::edit_failed(format!("R0' 만들기(hwpx): {e}"))),
         DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown | DocFormat::Odt => Err(EngineError::not_editable()),
     }
