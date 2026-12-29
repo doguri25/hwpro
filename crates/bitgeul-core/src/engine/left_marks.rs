@@ -20,7 +20,7 @@ use super::edit::{is_split_movable, positions_of, rhwp_err, EndKeep};
 use super::error::EngineError;
 use super::look::{container, container_mut, sibling};
 use super::zone_make::{close_slot, seat, SLOT};
-use super::{erase, note_make, slot, zone_edit};
+use super::{ends, erase, note_make, slot, zone_edit};
 use crate::protocol::TextPos;
 
 /// rhwp의 문단 나누기가 뒤 글과 함께 옮기지 않는 것인가.
@@ -129,6 +129,11 @@ pub(super) fn carrying<T>(
     // 글이 비워진 블록 책갈피는 시작이 앞에, 끝이 뒤에 간다. 그 안에 있던 것까지 뒤로 가면 rhwp는 끝의 칸을 빼놓는다.
     let hollow = p.field_ranges.iter().any(|r| [r.start_char_idx, r.end_char_idx] == [at.offset as usize; 2] && r.inner_slot_count > 0 && spans(&p.controls[r.control_idx]));
     let done = split(core)?;
+    // rhwp는 갈린 필드가 품은 수를 0으로 둔다. 링크와 그 안의 메모처럼 함께 끝나게 되면 바깥 것부터 닫혀 적힌다.
+    if let Some(front) = container_mut(core, at)?.get_mut(para) {
+        erase::recount(front);
+        ends::order(front);
+    }
     if let Some(back) = container_mut(core, at)?.get_mut(para + 1) {
         erase::recount(back);
         if hollow {

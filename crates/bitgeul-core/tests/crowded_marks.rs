@@ -165,3 +165,19 @@ fn a_split_leaves_a_far_end_before_a_link_that_ends_later() {
         ],
     );
 }
+
+/// 링크 안의 글에 메모를 달고 그 자리에서 나누면 링크와 메모가 함께 끝난다. 안쪽인 메모부터 닫아 적어야 메모로 읽힌다.
+#[test]
+fn a_link_cut_at_the_end_of_its_memo() {
+    fn memo(p: Place, a: usize, b: usize) -> EditCmd {
+        EditCmd::AddMemo { start: p.at(0, a), end: p.at(0, b), text: "확인".into(), author: String::new(), time: None }
+    }
+    check(
+        &[true, false],
+        &[
+            (&["마{L타아카}파", "딴 문단"], |p| vec![memo(p, 1, 2), split(p, 0, 2)], &["마{L{M타}}", "아카파", "딴 문단"]),
+            (&["마{L타아카}파", "딴 문단"], |p| vec![memo(p, 1, 3), split(p, 0, 2)], &["마{L{M타}}", "아카파", "딴 문단"]),
+            (&["마{R타{L아카}}파", "딴 문단"], |p| vec![memo(p, 2, 3), split(p, 0, 3)], &["마{R타{L{M아}}}", "카파", "딴 문단"]),
+        ],
+    );
+}
