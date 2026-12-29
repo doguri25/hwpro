@@ -1,20 +1,20 @@
-//! 글을 지우거나 누름틀 옆에 넣은 뒤의 형광펜 자리.
+//! 글을 지우거나 누름틀 옆에 넣은 뒤의 형광펜 자리. 지운 뒤의 글자 모양 구간과 영역 표지(hwp의 형광펜)도 여기서 놓는다.
 //!
-//! rhwp의 지우기는 지운 폭을 글자의 폭으로만 세어 형광펜의 칸을 당긴다. 지운 글 사이에 필드의 표지(여덟 칸씩)가 남아 있으면 그 뒤의 형광펜이 덜
-//! 당겨지고, 글이 모두 없어진 메모를 함께 지우면 그 자리의 형광펜은 아예 당기지 않는다. 그러면 칠의 끝이 시작보다 먼저 적히거나 남은 글의 칠이
-//! 사라진 채 조용히 저장된다. 그래서 지우기 전에 형광펜마다 앞에 무엇이 남을지 세어 두고, 지운 뒤 그 자리에 놓는다.
+//! rhwp의 지우기는 지운 폭을 글자의 폭으로만 세어 이것들의 칸을 당긴다. 지운 글 사이에 필드의 표지(여덟 칸씩)가 남아 있으면 그 뒤의 것이 덜
+//! 당겨진다. 그러면 칠의 끝이 시작보다 먼저 적히거나 남은 글의 칠이 사라진 채 조용히 저장되고, 글자 모양 구간의 차례가 뒤바뀌면 저장이 거절된다.
+//! 그래서 지우기 전에 저마다 앞에 무엇이 남을지 세어 두고, 지운 뒤 그 자리에 놓는다. 글이 모두 없어질 메모는 먼저 뺀다(`lift.rs`).
 //!
 //! 누름틀이 있는 문단에 글을 넣을 때는 필드의 표지를 다시 놓으면서 형광펜의 칸을 여덟 칸쯤 모자라게 둔다([`typing`]).
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{CharShapeRef, Paragraph};
 use rhwp::DocumentCore;
 
 use super::error::EngineError;
 use super::look::{self, container_mut};
 use super::memo::is_memo;
 use super::swap::width;
-use super::{erase, far_ends, gap, leaf, para_at};
+use super::{erase, far_ends, gap, leaf, lift, para_at};
 use crate::protocol::TextPos;
 
 /// 글자 `[a, b)`를 지운 뒤의 문단.
@@ -22,6 +22,12 @@ use crate::protocol::TextPos;
 struct Cut {
     /// 형광펜마다의 칸.
     pens: Vec<Option<u32>>,
+    /// 글자 모양 구간(시작 칸, 모양).
+    runs: Vec<(u32, u32)>,
+    /// 영역 표지마다의 시작과 끝.
+    tags: Vec<(u32, u32)>,
+    /// 지운 글자 사이에 남은 표지가 있는가. 없으면 rhwp가 구간과 영역을 맞게 당긴다.
+    torn: bool,
     /// 글자 `b`의 칸. 없으면 문단의 끝이다.
     next: u32,
     end: u32,
@@ -32,9 +38,16 @@ struct Cut {
 /// 글 지우기는 모두 여기를 지나므로 필드의 품은 수도 여기서 맞춘다([`erase::letting_go`]).
 pub(super) fn along<T, E>(core: &mut DocumentCore, from: &TextPos, to: &TextPos, run: impl FnOnce(&mut DocumentCore) -> Result<T, E>) -> Result<T, E> {
     let (a, b) = (from.offset as usize, to.offset as usize);
+    let lifted = lift::before_wiping(core, from, to);
     let cut = |at: &TextPos, a: usize, b: usize| para_at(core, at).ok().and_then(|p| Cut::of(p, a, b));
     let cuts = if leaf(from) == leaf(to) { cut(from, a, b).map(|x| vec![x]) } else { cut(from, a, usize::MAX).zip(cut(to, 0, b)).map(|x| vec![x.0, x.1]) };
-    let done = erase::letting_go(core, from, to, run)?;
+    let done = match erase::letting_go(core, from, to, run) {
+        Ok(done) => done,
+        Err(e) => {
+            lift::put_back(core, from, lifted);
+            return Err(e);
+        }
+    };
     if let (Some(cuts), Ok(paras)) = (cuts, container_mut(core, from)) {
         if let Some(p) = paras.get_mut(leaf(from) as usize) {
             put(p, a, &cuts);
@@ -84,21 +97,40 @@ fn put(p: &mut Paragraph, a: usize, cuts: &[Cut]) {
         _ => last.pens.clone(),
     };
     let same = (next, end) == (base + last.next, base + last.end) && p.controls.len() == cuts.iter().map(|c| c.controls).sum::<usize>();
-    if !same || p.markpen_marks.len() != pens.len() {
+    if !same {
         return;
     }
-    for (m, at) in p.markpen_marks.iter_mut().zip(pens) {
-        m.utf16_pos = at;
+    if p.markpen_marks.len() == pens.len() {
+        for (m, at) in p.markpen_marks.iter_mut().zip(pens) {
+            m.utf16_pos = at;
+        }
+    }
+    if !cuts.iter().any(|c| c.torn) {
+        return;
+    }
+    let bases = || cuts.iter().zip([0, base]).map(|(c, own)| (c, if cuts.len() > 1 { own } else { 0 }));
+    let mut runs: Vec<CharShapeRef> = Vec::new();
+    for (c, base) in bases() {
+        for &(at, char_shape_id) in &c.runs {
+            // 이은 자리의 구간은 뒤 문단의 것이다.
+            runs.pop_if(|last| last.start_pos == base + at);
+            runs.push(CharShapeRef { start_pos: base + at, char_shape_id });
+        }
+    }
+    p.char_shapes = runs;
+    let tags: Vec<(u32, u32)> = bases().flat_map(|(c, base)| c.tags.iter().map(move |t| (base + t.0, base + t.1))).collect();
+    if tags.len() == p.range_tags.len() {
+        p.range_tags.iter_mut().zip(tags).for_each(|(t, at)| (t.start, t.end) = at);
     }
 }
 
 impl Cut {
-    /// 형광펜이 없거나 글자와 표지의 칸을 모르면 `None`이다.
+    /// 글자와 표지의 칸을 모르면 `None`이다.
     fn of(p: &Paragraph, a: usize, b: usize) -> Option<Cut> {
         let len = p.text.chars().count();
         let b = b.min(len);
         // 자동 번호의 자리표는 글자이면서 여덟 칸이다. 그런 문단은 rhwp에 맡긴다.
-        let numbered = p.text.contains('\u{FFFC}') || p.controls.iter().any(|c| matches!(c, Control::AutoNumber(_) | Control::NewNumber(_)));
+        let numbered = p.text.contains('\u{FFFC}') || p.controls.iter().any(|c| matches!(c, Control::AutoNumber(_)));
         if a > b || numbered || p.char_offsets.len() != len || !p.char_offsets.is_sorted() {
             return None;
         }
@@ -113,7 +145,21 @@ impl Cut {
         };
         let pens = p.markpen_marks.iter().map(|m| m.utf16_pos.map(after)).map(|at| at.map_or(Some(None), |at| at.map(Some))).collect::<Option<_>>()?;
         let end = p.char_count.checked_sub(1)?;
-        Some(Cut { pens, next: after(p.char_offsets.get(b).copied().unwrap_or(end))?, end: after(end)?, controls: p.controls.len() - marks.len() })
+        let last = after(end)?;
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for r in &p.char_shapes {
+            let at = after(r.start_pos)?;
+            // 한자리에 모인 구간은 그 뒤에 남은 것의 모양이다. 문단의 끝이면 뒤에 남은 것이 없어 앞의 것을 둔다.
+            match runs.last_mut().filter(|last| last.0 == at) {
+                Some(run) if at < last => run.1 = r.char_shape_id,
+                Some(_) => {}
+                None => runs.push((at, r.char_shape_id)),
+            }
+        }
+        let tags = p.range_tags.iter().map(|t| Some((after(t.start)?, after(t.end)?))).collect::<Option<_>>()?;
+        let torn = letters.first().zip(letters.last()).is_some_and(|(x, y)| y.0 + y.1 - x.0 != letters.iter().map(|l| l.1).sum::<u32>());
+        let next = after(p.char_offsets.get(b).copied().unwrap_or(end))?;
+        Some(Cut { pens, runs, tags, torn, next, end: last, controls: p.controls.len() - marks.len() })
     }
 }
 

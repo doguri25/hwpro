@@ -5,7 +5,7 @@
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::EditCmd;
-use bitgeul_core::testkit::marked::{build, save, shown, steps, with_section, Place, Trial, Way, NOW};
+use bitgeul_core::testkit::marked::{build, save, shown, steps, Place, Trial, Way, NOW};
 
 /// (문단, 글 자리).
 type Spot = (usize, usize);
@@ -163,31 +163,63 @@ fn what_a_field_holds_stays_when_the_memo_was_put_after_opening() {
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
 }
 
-/// 지우는 곳에 "새 번호로 시작"(`%`)이 있어도 같다. rhwp는 그것을 글과 함께 빼지 않는다.
+/// 쪽 번호를 새로 매기는 자리(`№`)가 있어도 같다. rhwp는 그런 문단에서 메모를 빼면 글자의 칸을 새로 세다가 뒤의 각주와 표를 앞으로 옮긴다.
 #[test]
-fn a_new_number_in_the_cut_changes_nothing() {
-    const NEW: &str = "</hp:t><hp:ctrl><hp:newNum num=\"1\" numType=\"PAGE\"/></hp:ctrl><hp:t>";
+fn a_new_number_in_the_paragraph_changes_nothing() {
     let mut bad = Vec::new();
-    for (para, want) in [("%가{S{M나}}▦다", "{S}▦다"), ("%가{L{M나}}다{S라}마", "{L}다{S라}마"), ("%가{L{M나}}¹다", "{L}¹다")] {
+    for (para, cut, want) in [
+        ("№가{S{M나}}▦다", (0, 2), "№{S}▦다"),
+        ("№가{L{M나}}다{S라}마", (0, 2), "№{L}다{S라}마"),
+        ("№가{L{M나}}¹다", (0, 2), "№{L}¹다"),
+        ("№가{M나}다라¹마", (1, 2), "№가다라¹마"),
+        ("가{M나}다№라▦마", (1, 2), "가다№라▦마"),
+        ("가{M나다}라¹마▦바№사", (1, 4), "가¹마▦바№사"),
+        ("№가{M나}{M다}라{L마}바¹", (0, 3), "№라{L마}바¹"),
+    ] {
         for place in [Place::Body, Place::Cell] {
-            let bytes = with_section(&build(place, true, &[para, "딴 문단"]), |x| x.replace('%', NEW).replace("<hp:t></hp:t>", ""));
-            let mut e = DocEngine::open(&bytes).expect("열기");
-            e.keep_r0_for_test();
-            e.ensure_base_for_test().expect("받은 것을 다시 적기");
-            let bytes = e.r0_for_test().expect("다시 적은 것").to_vec();
-            let cut = EditCmd::DeleteRange { from: place.at(0, 0), to: place.at(0, 2) };
-            bad.extend(Trial { name: para, bytes: &bytes, place, hwpx: true, want: &[want, "딴 문단"] }.run(steps(vec![cut])));
+            for hwpx in [true, false] {
+                let bytes = build(place, hwpx, &[para, "딴 문단"]);
+                let cut = EditCmd::DeleteRange { from: place.at(0, cut.0), to: place.at(0, cut.1) };
+                bad.extend(Trial { name: para, bytes: &bytes, place, hwpx, want: &[want, "딴 문단"] }.run(steps(vec![cut])));
+            }
         }
     }
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
 }
 
-/// 각주와 머리말의 글을 지우는 rhwp 함수는 메모를 빼지 않는다. 그 메모는 빈 채 필드 안에 남고 뒤의 것은 밖에 남는다.
+/// 두 번에 나눠 지워도 글자 모양 구간의 차례가 그대로다. rhwp는 지운 글 사이에 남은 표지를 세지 않고 구간을 당겨, 이은 문단의 구간보다 뒤에
+/// 두고 저장이 거절됐다.
 #[test]
-fn a_memo_in_a_note_stays_in_its_field() {
+fn cutting_twice_across_paragraphs_still_saves() {
     let mut bad = Vec::new();
-    for (para, want) in [("가{S{M나다}}라{L마}바", "가{S{M}}라{L마}바"), ("가{L{M나다}}{L라}마", "가{L{M}}{L라}마"), ("성명{S{M홍길동}}전화{B안내말}끝", "성명{S{M}}전화{S안내말}끝")] {
-        let (a, b) = if para.starts_with('성') { (2, 5) } else { (1, 3) };
+    for (paras, cuts, want) in [
+        (&["{M러머버}서", "서어저처커터"][..], &[((0, 4), (1, 1)), ((0, 0), (1, 2))][..], &["문단"][..]),
+        (&["{M러머버}서", "서어저처커터"], &[((0, 4), (1, 1)), ((0, 0), (0, 6))], &["처커터", "딴 문단"]),
+        (&["가{L러머}서", "서어{D저}처"], &[((0, 4), (1, 1)), ((0, 1), (0, 6))], &["가{L}{D}처", "딴 문단"]),
+        (&["가{L러머}서", "어저처"], &[((0, 4), (1, 1)), ((0, 2), (1, 2))], &["가{L러}문단"]),
+    ] {
+        for place in [Place::Body, Place::Cell] {
+            for hwpx in [true, false] {
+                let bytes = build(place, hwpx, &joined(paras));
+                let cuts = cuts.iter().map(|&((p, a), (q, b)): &(Spot, Spot)| EditCmd::DeleteRange { from: place.at(p, a), to: place.at(q, b) });
+                // 본문에서 끝 문단까지 지우면 다른 문단이 없다.
+                bad.extend(Trial { name: paras[0], bytes: &bytes, place, hwpx, want }.run(steps(cuts.collect())));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+}
+
+/// 각주와 머리말의 글을 지우는 rhwp 함수는 메모를 빼지 않는다. 여기서도 메모는 글과 함께 없어지고 뒤의 것은 밖에 남는다.
+#[test]
+fn a_memo_in_a_note_goes_with_its_text() {
+    let mut bad = Vec::new();
+    for (para, (a, b), want) in [
+        ("가{S{M나다}}라{L마}바", (1, 3), "가{S}라{L마}바"),
+        ("가{L{M나다}}{L라}마", (1, 3), "가{L}{L라}마"),
+        ("성명{S{M홍길동}}전화{B안내말}끝", (2, 5), "성명{S}전화{S안내말}끝"),
+        ("가{M나다}라", (0, 3), "라"),
+    ] {
         for place in [Place::Note, Place::Header] {
             for hwpx in [true, false] {
                 let cut = EditCmd::DeleteRange { from: place.at(0, a), to: place.at(0, b) };

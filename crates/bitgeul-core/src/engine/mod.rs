@@ -36,6 +36,7 @@ mod hold;
 mod host_row;
 pub mod journal;
 mod left_marks;
+mod lift;
 mod link;
 mod look;
 pub(crate) mod marks;

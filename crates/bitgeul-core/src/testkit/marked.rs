@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `{L가}` | 링크. 종류는 `L` 링크, `M` 메모, `S` 값이 든 누름틀, `B` 채우지 않은 누름틀(글이 안내문), `D` 날짜, `R` 상호 참조, `C` 차례, `P` 경로, `K` 책갈피, `F` 계산식, `U` 문서 요약 |
 //! | `①`, `③`, `②` | 노란 형광펜의 시작, 초록 형광펜의 시작, 끝(hwpx만) |
-//! | `¹`, `ⁱ`, `▦` | 각주, 미주, 글자처럼 놓인 표 |
+//! | `¹`, `ⁱ`, `▦`, `№` | 각주, 미주, 글자처럼 놓인 표, 쪽 번호를 새로 매기는 자리 |
 //!
 //! 필드는 여러 문단에 걸쳐도 된다. 되적을 때 누름틀은 모두 `S`이고, 채우지 않은 것은 안내문이 그 글이다.
 
@@ -58,6 +58,7 @@ const END: u32 = 0xE100;
 const NOTE: u32 = 0xE200;
 const TABLE: u32 = 0xE300;
 const ENDNOTE: u32 = 0xE400;
+const RENUMBER: u32 = 0xE500;
 
 fn spot(base: u32, k: usize) -> char {
     char::from_u32(base + k as u32).expect("자리 글자")
@@ -82,8 +83,14 @@ fn parse(paras: &[&str]) -> (Vec<String>, Vec<(char, String)>) {
                     fields.push((it.next().expect("필드의 종류"), String::new()));
                 }
                 '}' => text.push(spot(END, open.pop().expect("열린 필드"))),
-                '¹' | 'ⁱ' | '▦' => {
-                    text.push(spot(if c == '¹' { NOTE } else if c == 'ⁱ' { ENDNOTE } else { TABLE }, objects));
+                '¹' | 'ⁱ' | '▦' | '№' => {
+                    let base = match c {
+                        '¹' => NOTE,
+                        'ⁱ' => ENDNOTE,
+                        '▦' => TABLE,
+                        _ => RENUMBER,
+                    };
+                    text.push(spot(base, objects));
                     objects += 1;
                 }
                 _ => {
@@ -261,6 +268,8 @@ pub fn build(place: Place, hwpx: bool, paras: &[&str]) -> Vec<u8> {
                 put(c, &endnote.replacen("number=\"1\"", &format!("number=\"{endnotes}\""), 1));
             } else if (TABLE..TABLE + 0x100).contains(&k) {
                 put(c, &table.replacen("id=\"2\"", &format!("id=\"{}\"", 2_000_000_000 + k), 1));
+            } else if (RENUMBER..RENUMBER + 0x100).contains(&k) {
+                put(c, "<hp:ctrl><hp:newNum num=\"1\" numType=\"PAGE\"/></hp:ctrl>");
             }
         }
         x.replace("<hp:t></hp:t>", "")
@@ -324,6 +333,7 @@ pub fn drawn(p: &Paragraph) -> String {
                     Control::Footnote(_) => "¹".into(),
                     Control::Endnote(_) => "ⁱ".into(),
                     Control::Table(_) => "▦".into(),
+                    Control::NewNumber(_) => "№".into(),
                     _ => String::new(),
                 });
             }
@@ -396,6 +406,7 @@ pub fn written(b: &[u8], place: Place) -> Vec<String> {
             "hp:footNote" => (line.push('¹'), skip = Some("</hp:footNote>")).0,
             "hp:endNote" => (line.push('ⁱ'), skip = Some("</hp:endNote>")).0,
             "hp:tbl" => (line.push('▦'), skip = Some("</hp:tbl>")).0,
+            "hp:newNum" => line.push('№'),
             "hp:fieldBegin" => {
                 let kind = tag.split("type=\"").nth(1).and_then(|t| t.split('"').next()).unwrap_or_default();
                 line.push('{');
