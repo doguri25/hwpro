@@ -53,10 +53,29 @@ pub(super) fn letting_go<T, E>(core: &mut DocumentCore, from: &TextPos, to: &Tex
 
 /// 필드가 품은 컨트롤의 수. `inner_slot_count`는 열 때 센 것이라 그 뒤에 넣은 각주나 그림이 들어 있지 않다. 필드의 글 안에 놓인 것은 자리로 세고,
 /// 글 끝에 놓여 자리로는 안팎을 모르는 것만 그 수를 따른다. `positions`는 컨트롤마다의 글 자리.
-pub(super) fn held(r: &FieldRange, positions: &[usize]) -> usize {
+fn held(r: &FieldRange, positions: &[usize]) -> usize {
     let after = positions.get(r.control_idx + 1..).unwrap_or_default();
     let (sure, most) = (after.iter().take_while(|at| **at < r.end_char_idx).count(), after.iter().take_while(|at| **at <= r.end_char_idx).count());
     r.inner_slot_count.clamp(sure, most)
+}
+
+/// 문단을 나눈 뒤, 옆 문단으로 간 것을 아직 세고 있는 필드의 품은 수를 맞춘다.
+pub(super) fn recount(p: &mut Paragraph) {
+    let positions = p.control_text_positions();
+    for r in &mut p.field_ranges {
+        r.inner_slot_count = held(r, &positions);
+    }
+}
+
+/// 컨트롤 `c`를 빼기 전에, 그것을 품은 필드들의 품은 수를 하나씩 줄인다.
+pub(super) fn let_go(p: &mut Paragraph, c: usize) {
+    let positions = p.control_text_positions();
+    for r in p.field_ranges.iter_mut().filter(|r| r.control_idx < c) {
+        let held = held(r, &positions);
+        if c <= r.control_idx + held {
+            r.inner_slot_count = held - 1;
+        }
+    }
 }
 
 /// 글을 지운 뒤 문단에 남을 컨트롤의 수와 필드들.

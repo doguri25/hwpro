@@ -3,13 +3,15 @@
 //! rhwp 0.9.2는 누름틀이나 계산식이 든 문단에 글을 넣을 때 두 단계로 한다: 글을 끼우고(이때 끝도 민다), 넣기 전의 자리에서 모든 표지를 다시
 //! 놓는다(이미 민 끝을 또 민다). 글자의 칸과 글자 모양 구간 따위도 그 틀린 끝에 맞춰 다시 센다. 그대로 두면 링크가 뒤의 글까지 품은 채
 //! 저장되거나, 끝이 문단의 글을 넘어 저장이 막힌다. 지우기는 한 번만 당기므로 되돌려도 남고, 조합은 걸음마다 쌓인다. 화면의 모형과 저장본이
-//! 똑같이 틀리면 저장 검증은 알지 못한다.
+//! 똑같이 틀리면 저장 검증은 알지 못한다. 걸친 필드가 문단의 끝에서 끝나면 거기에 친 글의 칸을 그 끝보다 앞에서 세는 것도 여기서 맞춘다.
 //!
 //! rhwp의 글 넣기를 부르는 곳은 모두 [`once`]로 감싼다. rhwp가 스스로 고치면 할 일이 없다.
 
+use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::DocumentCore;
 
+use super::edit::positions_of;
 use super::error::EngineError;
 use super::swap::width;
 use super::{look, para_at};
@@ -25,12 +27,39 @@ pub(super) fn once(
 ) -> Result<bool, EngineError> {
     let a = at.offset as usize;
     let was = para_at(core, at)?;
+    if !text.is_empty() && ends_here(was, a) {
+        let first = was.char_count - 1;
+        put(core)?;
+        return Ok(behind(look::paragraph_mut(core, at)?, a, text, first));
+    }
     if text.is_empty() || !was.orphan_field_ends.iter().any(|e| e.char_idx > a) {
         return put(core).map(|()| false);
     }
     let was = was.clone();
     put(core)?;
     Ok(mend(&was, look::paragraph_mut(core, at)?, a, text))
+}
+
+/// 문단의 끝 `a`에 걸친 필드의 끝만 있는가. 여기에 친 글을 rhwp는 필드의 밖으로 치면서 칸은 그 끝보다 앞에서 센다.
+fn ends_here(p: &Paragraph, a: usize) -> bool {
+    let defines = |c: &Control| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_));
+    a == p.char_offsets.len()
+        && p.char_count > 0
+        && p.orphan_field_ends.iter().any(|e| e.char_idx == a)
+        && !p.field_ranges.iter().any(|r| r.start_char_idx == a || r.end_char_idx == a)
+        && positions_of(p).into_iter().zip(&p.controls).all(|(at, c)| at < a || defines(c))
+}
+
+/// 문단의 끝 `a`에 넣은 `text`를 걸친 필드의 끝 뒤(`first`칸)에 놓는다. 이미 거기면 `false`다.
+fn behind(p: &mut Paragraph, a: usize, text: &str, first: u32) -> bool {
+    let outside = p.orphan_field_ends.iter().all(|e| e.char_idx <= a) && p.char_offsets.len() == a + text.chars().count();
+    if !outside || p.char_offsets.get(a).is_none_or(|x| *x >= first) {
+        return false;
+    }
+    p.char_offsets.truncate(a);
+    p.char_offsets.extend(text.chars().scan(first, |at, c| Some(std::mem::replace(at, *at + width(c)))));
+    p.char_count = first + text.chars().map(width).sum::<u32>() + 1;
+    true
 }
 
 /// 글자 `a`에 `text`를 넣은 문단 `p`를 바로잡는다. 넣은 자리의 표지들은 rhwp가 놓은 그대로 두고, 그 뒤의 것은 모두 넣기 전 값(`was`)에서 넣은

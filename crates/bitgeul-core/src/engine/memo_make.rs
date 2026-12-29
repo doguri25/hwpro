@@ -11,7 +11,7 @@
 //! - 되돌리기는 명령 전 문서 사본(`Undo::Snapshot`)이다. 시각은 처음 실행할 때 명령에 적어(`stamp`) 다시 하기가 같은 메모를 만든다.
 
 use rhwp::model::control::{Control, Field};
-use rhwp::model::paragraph::{CharShapeRef, Paragraph};
+use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
 use rhwp::DocumentCore;
 
 use super::edit::{self, rhwp_err, Applied};
@@ -22,7 +22,7 @@ use super::page_break::with_snapshot_of;
 use super::place::{may_be_on, page_range};
 use super::zone::{self, Zone};
 use super::zone_make::keeps_lines;
-use super::{ends, zone_edit, DocEngine, EngineError};
+use super::{ends, gap, zone_edit, DocEngine, EngineError};
 use crate::preserve::verify::{look_pages, looks_alike, PageLook};
 use crate::preserve::{Highest, PreserveBase};
 use crate::protocol::{DocFormat, EditCmd, ErrorCode, NoMemo, TextPos};
@@ -225,10 +225,49 @@ fn fresh(given: u32, received: u32) -> Option<u32> {
     Some(given.max(received.checked_add(1)?)).filter(|n| *n < u32::MAX)
 }
 
+/// 메모(컨트롤 `at`)와 같은 자리에서 시작해 먼저 끝나는 필드가 있으면 메모의 시작을 그 앞으로 옮기고 새 순번을 준다. rhwp는 그 자리의 표지들
+/// 뒤에 끼워, 링크로 시작하는 글에 단 메모가 링크 안에서 시작해 밖에서 끝난다. hwp는 끝 표지를 안쪽부터 짝지으므로 그러면 짝이 바뀐다.
+fn wrap_shorter(p: &mut Paragraph, at: usize) -> Option<usize> {
+    let memo = p.field_ranges.iter().find(|r| r.control_idx == at)?.clone();
+    let shorter = |r: &&FieldRange| r.start_char_idx == memo.start_char_idx && r.start_char_idx < r.end_char_idx && r.end_char_idx < memo.end_char_idx;
+    let Some(to) = p.field_ranges.iter().filter(shorter).map(|r| r.control_idx).filter(|&c| c < at).min() else { return Some(at) };
+    // 표지들은 글자 없이 맞붙어 있어 차례만 바뀐다.
+    let [begin, _] = gap::raw_of(p, &memo)?;
+    let first = begin.checked_sub(8 * (at - to) as u32)?;
+    let ends = |r: &FieldRange| r.start_char_idx == r.end_char_idx && r.start_char_idx == memo.start_char_idx && r.control_idx >= to;
+    if p.field_ranges.iter().any(ends) {
+        return None;
+    }
+    let push = |x: &mut u32| {
+        if (first..begin).contains(x) && *x > 0 {
+            *x += 8;
+        }
+    };
+    p.char_shapes.iter_mut().for_each(|r| push(&mut r.start_pos));
+    p.range_tags.iter_mut().for_each(|t| {
+        push(&mut t.start);
+        push(&mut t.end);
+    });
+    p.markpen_marks.iter_mut().filter_map(|m| m.utf16_pos.as_mut()).for_each(push);
+    p.controls[to..=at].rotate_right(1);
+    if let Some(records) = p.ctrl_data_records.get_mut(to..=at) {
+        records.rotate_right(1);
+    }
+    for r in &mut p.field_ranges {
+        r.control_idx = match r.control_idx {
+            c if c == at => to,
+            c if (to..at).contains(&c) => c + 1,
+            c => c,
+        };
+    }
+    Some(to)
+}
+
 /// 방금 넣은 메모(필드 번호 `id`)의 칸들을 한컴 저장본에 맞춘다. rhwp는 `fieldid`를 비우고, 부른 때의 시각을 적고, 걸린 글의 모양을 메모
 /// 글에 준다(제목에 달면 메모 글이 제목 모양이 된다). `received`는 받은 파일의 가장 큰 번호들이다.
 fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received: Highest) -> Option<()> {
     let at = p.controls.iter().position(|c| matches!(c, Control::Field(f) if f.field_id == id && is_memo(f)))?;
+    let at = wrap_shorter(p, at)?;
     let Some(Control::Field(Field { command, instance_id, memo_paragraphs, field_id, memo_index, .. })) = p.controls.get_mut(at) else { return None };
     let time = time.saturating_add(EPOCH_MS).saturating_mul(10_000);
     // `MEMO/<모양>/<번호>/<시각 아래 32비트>/<위 32비트>/<글쓴이>/\;;`
@@ -248,6 +287,9 @@ fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received:
     // 메모를 품은 필드의 품은 수를 저장하고 다시 연 것과 같게 한다. rhwp는 메모를 끼우면서 그 수를 두고 본다.
     let from = memo.start_char_idx;
     p.field_ranges.iter_mut().filter(|r| r.control_idx < at && from < r.end_char_idx).for_each(|r| r.inner_slot_count += 1);
+    let spots = edit::positions_of(p);
+    let memo = p.field_ranges.iter_mut().find(|r| r.control_idx == at)?;
+    memo.inner_slot_count = spots[at + 1..].iter().take_while(|x| **x < memo.end_char_idx).count();
     ends::order(p);
     Some(())
 }

@@ -38,13 +38,7 @@ pub(super) fn memo(p: &mut Paragraph, c: usize) -> Option<()> {
     p.layout_space_metrics.iter_mut().zip(spaces).for_each(|(m, by)| m.0 -= by);
     p.hwp3_saved_space_corrections.iter_mut().zip(saved).for_each(|(m, by)| m.0 -= by);
 
-    let positions = p.control_text_positions();
-    for r in p.field_ranges.iter_mut().filter(|r| r.control_idx < c) {
-        let held = erase::held(r, &positions);
-        if c <= r.control_idx + held {
-            r.inner_slot_count = held - 1;
-        }
-    }
+    erase::let_go(p, c);
     p.char_offsets.iter_mut().for_each(|x| *x = pull(*x));
     p.char_shapes.iter_mut().for_each(|r| r.start_pos = pull(r.start_pos));
     // 표지에서 시작하던 구간은 그 뒤의 것에 자리를 내준다.

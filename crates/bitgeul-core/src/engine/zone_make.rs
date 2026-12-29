@@ -10,7 +10,7 @@
 
 use rhwp::model::control::{Control, PageHide};
 use rhwp::model::header_footer::{Footer, Header, HeaderFooterApply};
-use rhwp::model::paragraph::{CharShapeRef, Paragraph};
+use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
 use rhwp::model::style::Style;
 use rhwp::DocumentCore;
 use serde::Deserialize;
@@ -24,7 +24,7 @@ use super::journal::EditJournal;
 use super::page_break::with_snapshot;
 use super::page_setup::section_start;
 use super::zone_edit::ParasSave;
-use super::{page_fit, page_number, pages, zone_edit, zone_trial, DocEngine};
+use super::{erase, gap, page_fit, page_number, pages, zone_edit, zone_trial, DocEngine};
 use crate::preserve::{Need, PreserveBase};
 use crate::protocol::{
     ApplyPages, CellStep, DocFormat, EditCmd, EditResult, ErrorCode, FirstHidden, MarginKind, TextPos, ZoneInfo, ZoneSlot,
@@ -74,8 +74,14 @@ pub(super) fn seat(p: &mut Paragraph, i: usize, c: Control) {
     p.has_para_text = true;
 }
 
-/// 글 흐름의 `raw`칸에 자리를 열고 컨트롤을 `i`째로 놓는다.
+/// 글 흐름의 `raw`칸에 자리를 열고 컨트롤을 `i`째로 놓는다. 그 자리를 품은 필드는 품은 수도 하나 는다: 글이 비면 그 수로 끝 표지를 놓는다.
 pub(crate) fn open_slot(p: &mut Paragraph, i: usize, raw: u32, c: Control) {
+    let inside = |r: &FieldRange| {
+        let empty = r.start_char_idx == r.end_char_idx;
+        r.control_idx < i && gap::raw_of(p, r).is_some_and(|[begin, end]| begin < raw && (raw < end || (empty && raw == end)))
+    };
+    let holders: Vec<bool> = p.field_ranges.iter().map(inside).collect();
+    p.field_ranges.iter_mut().zip(holders).filter(|x| x.1).for_each(|(r, _)| r.inner_slot_count += 1);
     push(p, raw, SLOT);
     seat(p, i, c);
 }
@@ -124,9 +130,10 @@ pub(super) fn text_end(p: &Paragraph, at: &[usize]) -> u32 {
     })
 }
 
-/// `controls[i]`를 빼고 그 자리를 닫는다.
+/// `controls[i]`를 빼고 그 자리를 닫는다. 품고 있던 필드의 품은 수도 하나 준다.
 pub(super) fn close_slot(p: &mut Paragraph, i: usize) -> Control {
     let from = slot_of(p, i);
+    erase::let_go(p, i);
     let to = from + SLOT;
     let back = |x: u32| if x >= to { x - SLOT } else { x.min(from) };
     let starts = |p: &Paragraph, v: Vec<u32>| {

@@ -15,7 +15,7 @@ use super::edit::{is_split_movable, positions_of, rhwp_err, EndKeep};
 use super::error::EngineError;
 use super::look::{container, container_mut, sibling};
 use super::zone_make::{close_slot, seat, SLOT};
-use super::{note_make, slot, zone_edit};
+use super::{erase, note_make, slot, zone_edit};
 use crate::protocol::TextPos;
 
 /// rhwp의 문단 나누기가 뒤 글과 함께 옮기지 않는 것인가.
@@ -83,6 +83,9 @@ pub(super) fn carrying<T>(
     }
     let whole = (keep != EndKeep::Nothing && slot::ends_empty(p, at.offset)).then(|| p.clone());
     let done = split(core)?;
+    if let Some(back) = container_mut(core, at)?.get_mut(para + 1) {
+        erase::recount(back);
+    }
     if left.is_empty() && whole.is_none() {
         return Ok(done);
     }
