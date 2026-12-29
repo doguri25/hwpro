@@ -10,7 +10,7 @@ use bitgeul_core::ai::digest::{Ask, Digested, DocBrief, Quote};
 use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocDue, DocDues, DocFont, DocMemos, LeftOut, LinkAt, Memo, MemoFixed, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
+    CellsCopy, Dropped, RichCopy, SavedCopy, TablePlacement, CheckFinding, CheckResult, DocDue, DocDues, DocFont, DocMemos, LeftOut, LinkAt, Memo, MemoFixed, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditArgs, EditResult, Editability, EndnoteShut, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
     FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -193,6 +193,10 @@ fn edit_cmds() -> Vec<EditCmd> {
         },
         EditCmd::TableRowHeight { table: tbl_ref(), top: 1, bottom: 1, height: 2835 },
         EditCmd::TableEqualize { table: tbl_ref(), range: tbl_range(), axis: EqualAxis::Width },
+        EditCmd::TablePaste { table: tbl_ref(), range: tbl_range(), clip: 3, cells: None },
+        EditCmd::TablePasteNew { at: body(2, 0), clip: 3, cells: None },
+        EditCmd::TableSet { table: tbl_ref(), width: Some(30_000), height: None, dx: -750, dy: 0, placement: Some(TablePlacement::Block) },
+        EditCmd::TableMove { table: tbl_ref(), para: 4, after: true },
         EditCmd::PasteFormat { start: body(1, 0), end: body(3, 2), brush: None },
         EditCmd::PasteRich { at: body(1, 0), after: None, clip: 3, rich: None },
         EditCmd::PasteRich { at: body(1, 2), after: Some(1), clip: 3, rich: None },
@@ -261,6 +265,7 @@ fn doc_tables() -> DocTables {
                     locked: false,
                     title_rows: 1,
                     splits: true,
+                    placement: TablePlacement::Block,
                     cells: vec![TableCellBox {
                         row: 0,
                         col: 0,
@@ -1030,6 +1035,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("form_filled.json", j(&form_filled())),
         ("doc_slot.json", j(&slot_stops())),
         ("links.json", j(&links())),
+        ("cells_copy.json", j(&CellsCopy { clip: 3, rows: 2, cols: 3, objects: true, dropped: Dropped { notes: 1, ..Dropped::default() } })),
         ("rich_copy.json", j(&RichCopy { clip: 3, text: "하나\n둘".into(), dropped: Dropped { tables: 1, pictures: 2, ..Dropped::default() } })),
         ("text_pos_cell.json", j(&cell_pos())),
         ("edit_result.json", j(&edit_result())),
@@ -1176,6 +1182,10 @@ fn edit_cmds_roundtrip() {
             "TableBorder",
             "TableRowHeight",
             "TableEqualize",
+            "TablePaste",
+            "TablePasteNew",
+            "TableSet",
+            "TableMove",
             "PasteFormat",
             "PasteRich",
             "PasteRich",

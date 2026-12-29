@@ -20,7 +20,7 @@ use super::host_row::{Grown, GrownKey, Watch};
 use super::page_fit::KeptHeights;
 use super::seam::Seam;
 use crate::preserve::Highest;
-use crate::protocol::{CellStep, DocFormat, TextPos};
+use crate::protocol::{CellStep, DocFormat, LeftOut, TextPos};
 
 /// 칸 목록 하나(모두 원본 번호). `outer`는 이 목록을 품은 문단까지의 바깥 칸 길(단계의 `para`도 원본 번호),
 /// `control`·`cell`은 품은 문단의 몇째 컨트롤의 몇째 칸인가.
@@ -119,6 +119,8 @@ pub struct EditJournal {
     memos: BTreeSet<u32>,
     /// 자란 글에 맞추어 높이를 늘인 표들.
     pub(super) grown: BTreeMap<GrownKey, Grown>,
+    /// 이번 배치에서 다른 문서의 칸을 붙이며 이 문서에 없어 뺀 것(`table/clip.rs`).
+    pub(super) left_out: Vec<LeftOut>,
 }
 
 /// 번호가 달린 글의 종류. 각주와 미주는 번호를 따로 센다.
@@ -275,6 +277,20 @@ impl EditJournal {
             let at = (para as usize + 1).min(map.len());
             map.insert(at, None);
         }
+    }
+
+    /// 문단 `para` 자리에 새 문단이 놓였다: 그 자리부터 하나씩 밀린다.
+    pub(crate) fn insert(&mut self, section: u32, para: u32) {
+        self.watch.shift(section, para, 0, 1);
+        if let Some(map) = self.slot(section) {
+            map.insert((para as usize).min(map.len()), None);
+        }
+    }
+
+    /// 문단 `para`를 통째로 뺐다. 칸 목록 지도도 버린다.
+    pub(crate) fn remove_at(&mut self, section: u32, para: u32) {
+        self.forget_cell_lists(section, para);
+        self.join(section, para);
     }
 
     /// 문단 `para`를 앞 문단에 합쳤다: `para` 자리를 지운다.

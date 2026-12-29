@@ -52,7 +52,7 @@ test('parseCommand finds table commands and keeps the argument', () => {
 
 test('command list: 표 무리, insert and delete filters', () => {
   const all = tableCommandItems();
-  expect(all.map((i) => i.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '칸 여백', '칸 너비 같게', '줄 높이', '줄 높이 같게', '제목 줄', '제목 줄 없음', '표지우기']);
+  expect(all.map((i) => i.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '칸 여백', '칸 너비 같게', '줄 높이', '줄 높이 같게', '제목 줄', '제목 줄 없음', '표 글자처럼', '표 자리 차지', '표 둘러싸기', '표 너비', '표 높이', '표 위로', '표 아래로', '표지우기']);
   expect(all.every((i) => i.id.startsWith('tbl:'))).toBe(true);
   expect(all.find((i) => i.name === '표')?.hint).toBe('3x4');
   expect(tableCommandItems('insert').map((i) => i.name)).toEqual(['줄위', '줄아래', '칸왼쪽', '칸오른쪽']);

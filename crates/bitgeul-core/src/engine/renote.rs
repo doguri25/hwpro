@@ -46,6 +46,8 @@ fn never(cmd: &EditCmd) -> bool {
             | EditCmd::TableAlign { .. }
             | EditCmd::TablePad { .. }
             | EditCmd::TableTitle { .. }
+            | EditCmd::TableSet { .. }
+            | EditCmd::TableMove { .. }
             | EditCmd::TableRowHeight { .. }
             | EditCmd::TableEqualize { .. }
     );

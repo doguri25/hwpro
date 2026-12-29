@@ -246,7 +246,7 @@ fn line_of(line: Option<&BorderLine>, base: Side) -> Side {
 }
 
 /// 칸 `g`의 변 `i`와 맞닿은 이웃 칸과 그 칸에서의 변 번호(rhwp가 함께 바꾸는 칸과 같다).
-fn touching<'a>(cells: &'a [GridCell], g: &'a GridCell, i: usize) -> impl Iterator<Item = (usize, usize)> + 'a {
+pub(super) fn touching<'a>(cells: &'a [GridCell], g: &'a GridCell, i: usize) -> impl Iterator<Item = (usize, usize)> + 'a {
     let end = |at: u16, span: u16| at.saturating_add(span);
     let meet = move |a: u16, an: u16, b: u16, bn: u16| a < end(b, bn) && b < end(a, an);
     let hit = move |o: &GridCell| match i {
@@ -277,7 +277,7 @@ fn border_json(doc: &DocInfo, tbl: &Table, cells: &[GridCell], g: &GridCell, wan
 }
 
 /// 표의 칸과 셀 영역이 지금 긋는 변.
-fn lines_of(doc: &DocInfo, tbl: &Table) -> Lines {
+pub(super) fn lines_of(doc: &DocInfo, tbl: &Table) -> Lines {
     Lines {
         cells: tbl.cells.iter().map(|c| sides_of(doc, c.border_fill_id)).collect(),
         zones: tbl.zones.iter().map(|z| sides_of(doc, z.border_fill_id)).collect(),
@@ -303,7 +303,7 @@ fn fill_with(doc: &mut DocInfo, base: u16, sides: &Sides) -> Result<u16, EngineE
 
 /// rhwp가 옮긴 뒤에도 풀이와 다른 변을 바로 적는다: 이웃한 합친 칸의 변, 고르지 않은 칸이 넘겨받는 선, 셀 영역의 변.
 /// `old`는 고치기 전의 테두리 번호(칸, 영역)다.
-fn settle_lines(core: &mut DocumentCore, at: &TableAt, table: &TableRef, plan: &Lines, was: &Lines, old: &(Vec<u16>, Vec<u16>)) -> Result<(), EngineError> {
+pub(super) fn settle_lines(core: &mut DocumentCore, at: &TableAt, table: &TableRef, plan: &Lines, was: &Lines, old: &(Vec<u16>, Vec<u16>)) -> Result<(), EngineError> {
     let now = lines_of(&core.document().doc_info, model(core, table)?);
     let differ = |now: &[Sides], plan: &[Sides]| -> Vec<usize> { (0..plan.len()).filter(|i| now[*i] != plan[*i]).collect() };
     let (cells, zones) = (differ(&now.cells, &plan.cells), differ(&now.zones, &plan.zones));

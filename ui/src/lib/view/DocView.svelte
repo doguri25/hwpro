@@ -89,7 +89,10 @@
   import type { HistoryFan } from '../history/historyFan.svelte';
   import { CellClipboard } from '../table/cellClipboard';
   import { repeats } from '../heldKey';
-  import { cellsIn, lineDrop, readCells, runBar, runTable, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
+  import { dropSpot } from '../table/dropSpot';
+  import type { Listed } from '../table/lineDrag';
+  import TableGrips from '../table/TableGrips.svelte';
+  import { cellsIn, lineDrop, readCells, runBar, runTable, seatDrop, tableKey, toolAnchorPart, toolTarget, toolVisible, type TableHost } from '../table/tableRoutes';
 
   let {
     backend,
@@ -537,6 +540,12 @@
       ? tableTools({ table: tableTarget.table, selection: tableTarget.selection, caret: editor?.caret?.pos ?? null, open: tableOpen })
       : { items: [], sub: [] },
   );
+
+  /** 손잡이를 보일 표의 쪽 조각들: 다룰 수 있는 표가 있고 글을 치거나 그림을 고르지 않은 때. */
+  const tableGrips = $derived.by(() =>
+    docCaps(tab.format).tables && tableTarget && tables && !tableTarget.table.locked && !typing && !pictures?.selected && !editor?.hasSelection ? tables.byRef(tableTarget.table.at) : [],
+  );
+  const gripTables = (): Listed => ({ revision: tables?.revision ?? -1, items: tables?.items ?? new Map() });
 
   function onTablePick(id: string) {
     const h = tableHost;
@@ -1751,6 +1760,17 @@
             : undefined}
           covered={(page, x, y) => !!pictures?.pick(page, x, y)}
         />
+        {#if tableGrips.length > 0 && tableHost}
+          <TableGrips
+            {places}
+            parts={tableGrips}
+            listed={gripTables}
+            spotAt={(page, x, y) => dropSpot({ backend, docId: tab.docId, on: (p) => gripTables().items.get(p) ?? [] }, tableGrips[0].at, page, x, y)}
+            ondrop={(c, was) => {
+              if (tableHost) void jobs.track(seatDrop(tableHost, c, was));
+            }}
+          />
+        {/if}
         {#if tableToolShown && tableAnchor}
           <ContextTool
             bind:this={tableTool}

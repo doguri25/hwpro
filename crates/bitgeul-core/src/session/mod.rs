@@ -38,12 +38,12 @@ use crate::ai::lane::Lane;
 use crate::ai::off::Side;
 use crate::ai::ready::{AiPrepared, AskKind};
 use crate::config::CoreConfig;
-use crate::engine::{Brush, Rich};
+use crate::engine::{Brush, Cells, Rich};
 use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocCatalog, DocDues, DocMemos, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryCount, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, SlotAt, TextPos, ZoneInfo,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, SlotAt, TextPos, ZoneInfo, CellRange, CellsCopy, TableRef,
 };
 use preview::{Preview, PreviewKey, TextsSlot};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -102,6 +102,8 @@ pub struct DocManager {
     brush: Mutex<Option<(String, Brush)>>,
     /// 마지막으로 서식까지 복사한 글(`doc_copy_rich`)과 그 번호를 센 것. 하나만 든다.
     rich: Mutex<KeptRich>,
+    /// 마지막으로 모양째 복사한 칸들(`doc_copy_cells`)과 그 번호를 센 것. 하나만 든다.
+    cells: Mutex<KeptCells>,
     /// 이번 실행에서 만든 사본의 경로(번호 = 자리 + 1). 화면에는 번호만 간다.
     copies: Mutex<Vec<PathBuf>>,
     /// 이번 실행에서 열어 둔 탭을 이미 되살렸는가(화면이 다시 읽혀도 닫은 탭을 다시 열지 않는다).
@@ -144,6 +146,14 @@ struct KeptRich {
     last: u32,
     /// 복사한 문서와 글. `last`번이 기억한 것이다.
     kept: Option<(String, Rich)>,
+}
+
+#[derive(Default)]
+struct KeptCells {
+    /// 지금까지 센 번호(`CellsCopy.clip`).
+    last: u32,
+    /// 복사한 문서와 칸들. `last`번이 기억한 것이다.
+    kept: Option<(String, Cells)>,
 }
 
 #[derive(Default)]
@@ -288,6 +298,7 @@ impl DocManager {
             ai: AiLane::default(),
             brush: Mutex::new(None),
             rich: Mutex::default(),
+            cells: Mutex::default(),
             copies: Mutex::new(Vec::new()),
             restored: Default::default(),
             held: Default::default(),
@@ -436,6 +447,7 @@ impl DocManager {
             match cmd {
                 EditCmd::PasteFormat { brush, .. } => *brush = self.brush_for(id),
                 EditCmd::PasteRich { clip, rich, .. } => *rich = self.rich_for(id, *clip),
+                EditCmd::TablePaste { clip, cells, .. } | EditCmd::TablePasteNew { clip, cells, .. } => *cells = self.cells_for(id, *clip),
                 _ => {}
             }
         }
@@ -483,6 +495,35 @@ impl DocManager {
         }
         r.kept = Some((id.to_string(), rich));
         Ok(Some(RichCopy { clip, text, dropped }))
+    }
+
+    /// 기억한 칸들 `clip`번을 문서 `id`에 붙일 꼴로. 그 뒤에 다른 칸을 복사했으면 `None`.
+    fn cells_for(&self, id: &str, clip: u32) -> Option<Cells> {
+        let c = self.cells.lock().unwrap_or_else(|e| e.into_inner());
+        let (from, cells) = c.kept.as_ref().filter(|_| c.last == clip)?;
+        Some(if from == id { cells.clone() } else { cells.away() })
+    }
+
+    /// 수정 번호 `revision`의 문서에서 고른 칸들을 모양째 기억한다(`doc_copy_cells`). 앞에 기억한 것은 버린다. 그 뒤 문서가 바뀌었거나
+    /// 기억할 수 없는 문서면 `None`.
+    pub fn copy_cells(&self, id: &str, revision: u64, table: TableRef, range: CellRange) -> Result<Option<CellsCopy>, ErrorCode> {
+        let kept = || self.cells.lock().unwrap_or_else(|e| e.into_inner());
+        let clip = {
+            let mut c = kept();
+            c.last = c.last.wrapping_add(1);
+            c.kept = None;
+            c.last
+        };
+        let Some((cells, dropped)) = self.call(id, None, |reply| Job::CopyCells { revision, table, range, reply })? else {
+            return Ok(None);
+        };
+        let mut c = kept();
+        if c.last != clip {
+            return Ok(None);
+        }
+        let ((rows, cols), objects) = (cells.size(), cells.objects());
+        c.kept = Some((id.to_string(), cells));
+        Ok(Some(CellsCopy { clip, rows, cols, objects, dropped }))
     }
 
     /// 되돌리기. 할 것이 없으면 `None`.

@@ -9,6 +9,7 @@ import {
   TITLE_ROWS_MAX,
   TABLE_MAX_COLS,
   TABLE_MAX_ROWS,
+  TABLE_SIDE_HU,
   type BorderKind,
   type BorderLine,
   type CellAlign,
@@ -20,6 +21,7 @@ import {
   type LineStyle,
   type TableCellBox,
   type TableItem,
+  type TablePlacement,
   type TextPos,
 } from '../protocol';
 import type { CommandItem } from '../chrome/commandList';
@@ -61,6 +63,13 @@ export const TABLE_COMMANDS: readonly TableCmdDef[] = [
   { name: '줄 높이 같게' },
   { name: '제목 줄' },
   { name: '제목 줄 없음' },
+  { name: '표 글자처럼' },
+  { name: '표 자리 차지' },
+  { name: '표 둘러싸기' },
+  { name: '표 너비', guide: '120' },
+  { name: '표 높이', guide: '60' },
+  { name: '표 위로' },
+  { name: '표 아래로' },
   { name: '표지우기', group: 'delete' },
 ];
 
@@ -73,6 +82,11 @@ const ID_PREFIX = 'tbl:';
 
 export type TableCmd =
   | { name: '표'; rows: number; cols: number }
+  | { name: '표 놓기'; placement: TablePlacement }
+  /** 표 전체의 너비나 높이(HU). */
+  | { name: '표 크기'; side: 'width' | 'height'; size: number }
+  /** 앞 문단의 앞으로(`down`이면 뒤 문단의 뒤로). */
+  | { name: '표 옮기기'; down: boolean }
   | { name: '줄위' | '줄아래' | '칸왼쪽' | '칸오른쪽' | '줄지우기' | '칸지우기' | '합치기' | '표지우기' }
   | { name: '나누기'; into: [number, number] | null }
   | { name: '배경'; color: string | null }
@@ -147,6 +161,21 @@ function parsePad(arg: string): TableCmd | { error: string } {
   return some && sides === null ? { name: '칸 여백', pad } : { error: TABLE_TEXT.padArg };
 }
 
+const PLACEMENTS: readonly [RegExp, TablePlacement][] = [[/^글자처럼$/, 'inline'], [/^자리\s*차지$/, 'block'], [/^(?:둘러싸기|어울림)$/, 'wrap']];
+
+/** `/표` 뒤의 놓는 법·크기·옮기기. 아니면 null(새 표의 크기로 읽는다). */
+function parseSeat(arg: string): TableCmd | { error: string } | null {
+  const place = PLACEMENTS.find(([re]) => re.test(arg));
+  if (place) return { name: '표 놓기', placement: place[1] };
+  if (arg === '위로' || arg === '아래로') return { name: '표 옮기기', down: arg === '아래로' };
+  const m = /^(너비|높이)(?!\S)\s*([\s\S]*)$/.exec(arg);
+  if (!m) return null;
+  const mm = parseMm(m[2]);
+  if (mm === null) return { error: TABLE_TEXT.sideArg };
+  const size = toHu(mm);
+  return size >= TABLE_SIDE_HU.min && size <= TABLE_SIDE_HU.max ? { name: '표 크기', side: m[1] === '너비' ? 'width' : 'height', size } : { error: TABLE_TEXT.sideRange };
+}
+
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
 /** 이름과 인자(앞뒤 공백 없음)로 표 명령을 읽는다. 표 명령이 아니면 null. */
@@ -154,6 +183,8 @@ export function parseTableCmdParts(name: string, arg: string): TableCmd | { erro
   if (!isTableCmd(name, arg)) return null;
   switch (name) {
     case '표': {
+      const seat = parseSeat(arg);
+      if (seat) return seat;
       const d = parseDims(arg);
       if (!d) return { error: TABLE_TEXT.sizeArg };
       const [rows, cols] = d;
@@ -276,6 +307,13 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
   // 칸 선택도 커서 칸도 없으면 어느 칸인지 모른다.
   const here: CellRange | null = sel ?? (cell ? cellRange(cell) : null);
   if (cmd.name === '표지우기') return { cmd: { kind: 'TableDelete', table: ref }, say: announceText.deleted };
+  if (cmd.name === '표 놓기') return { cmd: { kind: 'TableSet', table: ref, dx: 0, dy: 0, placement: cmd.placement }, say: announceText.seated[cmd.placement] };
+  if (cmd.name === '표 크기') return { cmd: { kind: 'TableSet', table: ref, dx: 0, dy: 0, [cmd.side]: cmd.size }, say: announceText.sized };
+  if (cmd.name === '표 옮기기') {
+    if (ref.cell.length > 0) return { error: TABLE_TEXT.moveNested };
+    if (!cmd.down && ref.para === 0) return { error: TABLE_TEXT.moveTop };
+    return { cmd: { kind: 'TableMove', table: ref, para: ref.para + (cmd.down ? 1 : -1), after: cmd.down }, say: announceText.moved };
+  }
   if (cmd.name === '제목 줄') {
     if (cmd.rows === null && sel && sel.top > 0) return { error: TABLE_TEXT.titleTop };
     const rows = cmd.rows ?? (sel ? sel.bottom + 1 : 1);

@@ -21,6 +21,7 @@ use crate::protocol::{
     TABLE_MAX_ROWS,
 };
 
+pub(crate) mod clip;
 pub(crate) mod create;
 mod edges;
 pub(crate) mod grid;
@@ -29,6 +30,7 @@ pub(crate) mod look;
 pub(crate) mod merge;
 pub(crate) mod paint;
 pub(crate) mod rows;
+pub(crate) mod seat;
 pub(crate) mod width;
 
 /// 표 명령인가.
@@ -51,6 +53,10 @@ pub(crate) fn is_table_cmd(cmd: &EditCmd) -> bool {
             | EditCmd::TableEqualize { .. }
             | EditCmd::TableCreate { .. }
             | EditCmd::TableDelete { .. }
+            | EditCmd::TablePaste { .. }
+            | EditCmd::TablePasteNew { .. }
+            | EditCmd::TableSet { .. }
+            | EditCmd::TableMove { .. }
     )
 }
 
@@ -71,6 +77,9 @@ pub(crate) fn table_of(cmd: &EditCmd) -> Option<&TableRef> {
         | EditCmd::TableTitle { table, .. }
         | EditCmd::TableRowHeight { table, .. }
         | EditCmd::TableEqualize { table, .. }
+        | EditCmd::TablePaste { table, .. }
+        | EditCmd::TableSet { table, .. }
+        | EditCmd::TableMove { table, .. }
         | EditCmd::TableDelete { table } => Some(table),
         _ => None,
     }
@@ -109,6 +118,9 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             }
             Ok(())
         }
+        EditCmd::TablePaste { range, .. } if !range_ordered(range) => Err(bad_args("칸 범위 순서")),
+        EditCmd::TablePaste { .. } | EditCmd::TablePasteNew { .. } => clip::precheck(cmd),
+        EditCmd::TableSet { .. } | EditCmd::TableMove { .. } => seat::precheck(cmd),
         EditCmd::TablePad { pad, .. } => look::check_pad(pad),
         EditCmd::TableBorder { line: Some(line), .. } => paint::check_line(line),
         EditCmd::TableRowHeight { top, bottom, height, .. } if top > bottom || !ROW_HEIGHT_HU.contains(height) => {
@@ -157,6 +169,10 @@ pub(crate) fn exec_table(
         EditCmd::TableAlign { .. } | EditCmd::TablePad { .. } | EditCmd::TableTitle { .. } => look::exec(core, journal, cmd),
         EditCmd::TableCreate { .. } => create::exec_create(core, journal, cmd),
         EditCmd::TableDelete { .. } => create::exec_delete(core, journal, cmd),
+        EditCmd::TablePaste { .. } => clip::exec_paste(core, journal, cmd),
+        EditCmd::TablePasteNew { .. } => clip::exec_new(core, journal, cmd),
+        EditCmd::TableSet { .. } => seat::exec_set(core, journal, cmd),
+        EditCmd::TableMove { .. } => seat::exec_move(core, journal, cmd),
         _ => Err(EngineError::bad_position()),
     }
 }
@@ -236,7 +252,7 @@ pub(crate) fn resolve(core: &DocumentCore, r: &TableRef) -> Result<TableAt, Engi
 /// 표 자리와 좌표가 지금 문서에 맞는가(`edit::validate`가 부른다, 잠금 검사 전). 아니면 `BAD_POSITION`.
 /// 새 표(`TableCreate`)는 그 글 자리가 문서 안인가(`create::validate_at`).
 pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
-    if let EditCmd::TableCreate { at, .. } = cmd {
+    if let EditCmd::TableCreate { at, .. } | EditCmd::TablePasteNew { at, .. } = cmd {
         return create::validate_at(core, at);
     }
     let Some(r) = table_of(cmd) else { return Ok(()) };
@@ -253,11 +269,13 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
         | EditCmd::TableBorder { range, .. }
         | EditCmd::TableAlign { range, .. }
         | EditCmd::TablePad { range, .. }
+        | EditCmd::TablePaste { range, .. }
         | EditCmd::TableEqualize { range, .. } => in_range(range),
         EditCmd::TableSplit { at: c, .. } => c.row < rows && c.col < cols,
         EditCmd::TableTitle { rows: n, .. } => *n <= rows,
         EditCmd::TableRowHeight { bottom, .. } => *bottom < rows,
         EditCmd::TableMoveLine { line, .. } => (1..=cols).contains(line),
+        EditCmd::TableMove { table, para, .. } => (*para as usize) < core.document().sections[table.section as usize].paragraphs.len(),
         _ => true,
     };
     if ok {
@@ -287,6 +305,7 @@ pub(crate) struct DocInfoMark {
     char_shapes: usize,
     para_shapes: usize,
     fonts: usize,
+    pictures: usize,
     raw_dirty: bool,
     raw_present: bool,
 }
@@ -299,6 +318,7 @@ impl DocInfoMark {
             char_shapes: d.char_shapes.len(),
             para_shapes: d.para_shapes.len(),
             fonts: d.font_faces.iter().map(Vec::len).sum(),
+            pictures: core.document().bin_data_content.len(),
             raw_dirty: d.raw_stream_dirty,
             raw_present: d.raw_stream.is_some(),
         }
@@ -316,6 +336,8 @@ pub(crate) struct Guard {
     count: u32,
     mark: DocInfoMark,
     journal: JournalSnapshot,
+    /// 다른 문단의 줄과 자리까지 바꾸는 명령: 늘 사본으로 되돌린다.
+    whole: bool,
 }
 
 fn para_count(core: &DocumentCore, section: u32) -> Result<u32, EngineError> {
@@ -339,7 +361,7 @@ impl Guard {
             .map_err(|e| EngineError::edit_failed(format!("조각 잡기: {e}")))?;
         let snap = core.save_snapshot_native();
         journal.touch(section, count);
-        Ok(Guard { section, top, frag, snap, count, mark, journal: snapshot })
+        Ok(Guard { section, top, frag, snap, count, mark, journal: snapshot, whole: false })
     }
 
     /// rhwp를 부른 뒤 지도를 맞춘다: 그 최상위 문단의 칸 목록 지도를 버리고(칸 순번이 바뀐다), 최상위 문단 수가
@@ -359,7 +381,7 @@ impl Guard {
 
     /// 실행 뒤: 최상위 문단 수와 DocInfo 지문이 그대로면 조각(`Undo::Fragment`), 아니면 사본(`Undo::Snapshot`).
     pub(crate) fn finish(self, core: &mut DocumentCore) -> Undo {
-        let same = para_count(core, self.section).ok() == Some(self.count) && DocInfoMark::of(core) == self.mark;
+        let same = !self.whole && para_count(core, self.section).ok() == Some(self.count) && DocInfoMark::of(core) == self.mark;
         if same {
             core.discard_snapshot_native(self.snap);
             Undo::Fragment { section: self.section, frag: self.frag }
@@ -398,8 +420,21 @@ pub(crate) fn run(
     op: impl FnOnce(&mut DocumentCore, &TableAt) -> Result<(), EngineError>,
     caret: impl FnOnce(&grid::Grid) -> (u16, u16),
 ) -> Result<Applied, EngineError> {
+    run_as(core, journal, cmd, table, false, op, caret)
+}
+
+/// `run`과 같다. `whole`이면 늘 문서 사본으로 되돌린다.
+fn run_as(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmd: &EditCmd,
+    table: &TableRef,
+    whole: bool,
+    op: impl FnOnce(&mut DocumentCore, &TableAt) -> Result<(), EngineError>,
+    caret: impl FnOnce(&grid::Grid) -> (u16, u16),
+) -> Result<Applied, EngineError> {
     let at = resolve(core, table)?;
-    let guard = Guard::begin(core, journal, table.section, table.para)?;
+    let guard = Guard { whole, ..Guard::begin(core, journal, table.section, table.para)? };
     let host = HostRow::of_table(core, table);
     if let Err(e) = op(core, &at) {
         guard.abort(core, journal);

@@ -329,7 +329,7 @@ mod read {
 use change::list;
 
 /// 문서의 모든 문단을 읽는다. 구역이 따로 든 바탕쪽도 본다.
-pub(super) fn each(doc: &Document, visit: &mut impl FnMut(&Paragraph)) {
+pub(crate) fn each(doc: &Document, visit: &mut impl FnMut(&Paragraph)) {
     for s in &doc.sections {
         read::list(&s.paragraphs, visit);
         s.section_def.master_pages.iter().for_each(|m| read::list(&m.paragraphs, visit));

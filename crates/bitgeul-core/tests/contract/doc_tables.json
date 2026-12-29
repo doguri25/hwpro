@@ -30,6 +30,7 @@
           "locked": false,
           "titleRows": 1,
           "splits": true,
+          "placement": "block",
           "cells": [
             {
               "row": 0,

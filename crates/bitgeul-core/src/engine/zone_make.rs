@@ -87,7 +87,7 @@ pub(crate) fn open_slot(p: &mut Paragraph, i: usize, raw: u32, c: Control) {
 }
 
 /// 문단 맨 앞에 늘어선, 글자를 차지하지 않는 쪽 컨트롤의 수. 그 뒤에 새 것을 놓으면 앞엣것들의 순번이 그대로다.
-fn leading(p: &Paragraph) -> usize {
+pub(super) fn leading(p: &Paragraph) -> usize {
     let plain = |c: &Control| {
         matches!(
             c,

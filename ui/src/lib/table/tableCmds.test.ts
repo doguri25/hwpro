@@ -12,7 +12,7 @@ function box(row: number, col: number, rowSpan = 1, colSpan = 1, idx = row * 3 +
 function table(rows = 3, locked = false): TableItem {
   const cells: TableCellBox[] = [box(0, 0, 1, 2, 0), box(0, 2, 1, 1, 1)];
   for (let r = 1; r < rows; r++) for (let c = 0; c < 3; c++) cells.push(box(r, c, 1, 1, r * 3 + c));
-  return { at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 30, h: 30, rows, cols: 3, depth: 0, placeW: 30, locked, titleRows: 0, splits: true, over: [], cells };
+  return { at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 30, h: 30, rows, cols: 3, depth: 0, placeW: 30, locked, titleRows: 0, splits: true, placement: 'block', over: [], cells };
 }
 const sel = (top: number, left: number, bottom: number, right: number): CellSel => ({ table: AT, range: { top, left, bottom, right } });
 const ctx = (over: Partial<TableCtx> = {}): TableCtx => ({ caret: pos(4), selection: null, table: table(), ...over });
@@ -88,7 +88,7 @@ describe('parseTableCmd', () => {
     }
   });
   test('table of commands has the names and groups', () => {
-    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '칸 여백', '칸 너비 같게', '줄 높이', '줄 높이 같게', '제목 줄', '제목 줄 없음', '표지우기']);
+    expect(TABLE_COMMANDS.map((d) => d.name)).toEqual(['표', '줄위', '줄아래', '칸왼쪽', '칸오른쪽', '줄지우기', '칸지우기', '합치기', '나누기', '배경', '테두리', '칸 위', '칸 가운데', '칸 아래', '칸 여백', '칸 너비 같게', '줄 높이', '줄 높이 같게', '제목 줄', '제목 줄 없음', '표 글자처럼', '표 자리 차지', '표 둘러싸기', '표 너비', '표 높이', '표 위로', '표 아래로', '표지우기']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'insert').map((d) => d.name)).toEqual(['줄위', '줄아래', '칸왼쪽', '칸오른쪽']);
     expect(TABLE_COMMANDS.filter((d) => d.group === 'delete').map((d) => d.name)).toEqual(['줄지우기', '칸지우기', '표지우기']);
   });
@@ -204,6 +204,27 @@ describe('toEdit', () => {
     expect(set('/칸 너비 같게', { selection: sel(1, 1, 1, 2) })).toEqual(equal({ top: 1, left: 1, bottom: 1, right: 2 }, 'width', '칸 너비를 같게 함'));
     expect(set('/줄 높이 같게', { selection: sel(1, 1, 1, 2) })).toEqual({ error: TABLE_TEXT.equalOne });
     expect(set('/칸 너비 같게', { table: null })).toEqual({ error: TABLE_TEXT.notInTable });
+  });
+
+  test('/표 뒤의 놓는 법, 크기, 위로와 아래로', () => {
+    const at = (t: string, more: Partial<TableCtx> = {}) => run(t, ctx({ caret: pos(4), ...more }));
+    const set = (more: object, say: string) => ({ cmd: { kind: 'TableSet', table: AT, dx: 0, dy: 0, ...more }, say });
+    expect(at('/표 글자처럼')).toEqual(set({ placement: 'inline' }, '표를 글자처럼 놓음'));
+    expect(at('/표 자리 차지')).toEqual(set({ placement: 'block' }, '표가 자리를 차지하게 놓음'));
+    expect(at('/표 자리차지')).toEqual(at('/표 자리 차지'));
+    expect(at('/표 둘러싸기')).toEqual(set({ placement: 'wrap' }, '글이 표를 둘러싸게 놓음'));
+    expect(at('/표 어울림')).toEqual(at('/표 둘러싸기'));
+    expect(at('/표 너비 100')).toEqual(set({ width: 28_346 }, '표 크기 바꿈'));
+    expect(at('/표 높이 25.4mm')).toEqual(set({ height: 7_200 }, '표 크기 바꿈'));
+    for (const t of ['/표 너비', '/표 높이 높게']) expect(parseTableCmd(t), t).toEqual({ error: TABLE_TEXT.sideArg });
+    for (const t of ['/표 너비 1', '/표 높이 3000']) expect(parseTableCmd(t), t).toEqual({ error: TABLE_TEXT.sideRange });
+    expect(at('/표 아래로')).toEqual({ cmd: { kind: 'TableMove', table: AT, para: AT.para + 1, after: true }, say: '표 옮김' });
+    expect(at('/표 위로', { table: { ...table(), at: { ...AT, para: 2 } } })).toEqual({ cmd: { kind: 'TableMove', table: { ...AT, para: 2 }, para: 1, after: false }, say: '표 옮김' });
+    expect(at('/표 위로', { table: { ...table(), at: { ...AT, para: 0 } } })).toEqual({ error: TABLE_TEXT.moveTop });
+    expect(at('/표 아래로', { table: { ...table(), at: { ...AT, cell: [{ control: 0, cell: 1, para: 0 }] } } })).toEqual({ error: TABLE_TEXT.moveNested });
+    expect(at('/표 위로', { table: null })).toEqual({ error: TABLE_TEXT.notInTable });
+    expect(pickTableItem({ id: 'tbl:표 자리 차지', name: '표 자리 차지' })).toEqual({ run: { name: '표', arg: '자리 차지' } });
+    expect(pickTableItem({ id: 'tbl:표 너비', name: '표 너비' })).toEqual({ fill: '/표 너비 ' });
   });
 
   test('/제목 줄: the top row, the selected top rows or a number', () => {

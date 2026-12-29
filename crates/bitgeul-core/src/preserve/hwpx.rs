@@ -36,7 +36,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use super::hwpx_header::augment_header;
 use super::locks::{open_ends, open_heads, open_notes, root_lock};
-use super::new_memo::{new_memos, Highest};
+use super::new_memo::{new_fields, Highest};
 use super::note_num::{self, HwpxNotes, NoteGates};
 use super::page_def::{self, PageVals};
 use super::tree::{hwpx_tree, Item, Node};
@@ -1341,11 +1341,11 @@ pub(crate) fn merge(
         let r_header = String::from_utf8(r_header).map_err(|_| perr("R1 header.xml이 UTF-8이 아님"))?;
         check_header_refs(&taken.rewritten, &taken.replaced, &o_header, &r_header, header_differs)?;
         if check_cross_refs(&taken.rewritten, &taken.replaced).is_err() {
-            // 늘어난 참조가 새 메모의 것뿐이면 받는다(`new_memo`).
+            // 늘어난 참조가 새 메모와 새 필드의 것뿐이면 받는다(`new_memo`).
             let paths = fx.o_pkg.sections.clone();
             let was = paths.iter().map(|p| read_text(&mut fx.oz, p)).collect::<Result<Vec<_>, _>>()?;
             let now: Vec<String> = paths.iter().zip(&was).map(|(p, x)| replace.get(p).unwrap_or(x).clone()).collect();
-            check_refs_but(&new_memos(&was, &now)?, &taken.rewritten, &taken.replaced)?;
+            check_refs_but(&new_fields(&was, &now)?, &taken.rewritten, &taken.replaced)?;
         }
         for u in &taken.replaced {
             let tags = scan_tags(u)?;
@@ -1722,10 +1722,10 @@ fn check_cross_refs(rewritten: &[String], replaced: &[String]) -> Result<(), Pre
     check_refs_but(&BTreeSet::new(), rewritten, replaced)
 }
 
-/// `check_cross_refs`와 같되, 새 메모로 확인된 필드 번호(`memos`)의 시작과 끝만 세지 않는다.
-fn check_refs_but(memos: &BTreeSet<String>, rewritten: &[String], replaced: &[String]) -> Result<(), PreserveError> {
+/// `check_cross_refs`와 같되, 새 메모나 새 필드로 확인된 번호(`fields`)의 시작과 끝만 세지 않는다.
+fn check_refs_but(fields: &BTreeSet<String>, rewritten: &[String], replaced: &[String]) -> Result<(), PreserveError> {
     let (a, b) = (cross_refs(rewritten)?, cross_refs(replaced)?);
-    let fresh = |(at, v): &(String, String)| matches!(at.as_str(), "fieldBegin@id" | "fieldEnd@beginIDRef") && memos.contains(v);
+    let fresh = |(at, v): &(String, String)| matches!(at.as_str(), "fieldBegin@id" | "fieldEnd@beginIDRef") && fields.contains(v);
     if a.iter().filter(|(k, _)| !fresh(k)).all(|(k, n)| b.get(k).is_some_and(|m| m >= n)) {
         Ok(())
     } else {

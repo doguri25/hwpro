@@ -70,8 +70,8 @@ pub(super) fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         | EditCmd::SetBlockKind { start, end, .. } => body(start, end),
         // 글자처럼 넣은 그림은 곧 둘러싸기로 바꾸는 일이 많다. 여기서 맞추면 rhwp가 그 뒤에 새 그림의 옆을 비우지 못하는 문서가 있다.
         EditCmd::InsertPicture { placement: Placement::Inline, .. } => None,
-        EditCmd::InsertPicture { at, .. } | EditCmd::InsertBox { at, .. } | EditCmd::TableCreate { at, .. } => body(at, at),
-        EditCmd::SetPicture { target: r, .. } | EditCmd::DeletePicture { target: r } | EditCmd::TableDelete { table: r } => {
+        EditCmd::InsertPicture { at, .. } | EditCmd::InsertBox { at, .. } | EditCmd::TableCreate { at, .. } | EditCmd::TablePasteNew { at, .. } => body(at, at),
+        EditCmd::SetPicture { target: r, .. } | EditCmd::DeletePicture { target: r } | EditCmd::TableDelete { table: r } | EditCmd::TableSet { table: r, .. } => {
             r.cell.is_empty().then_some((r.section, r.para, r.para))
         }
         // 표 안만 고친다. 표의 높이가 달라져 뒤 문단이 개체 옆에 들거나 나는 것은 맞추지 않는다.
@@ -87,6 +87,8 @@ pub(super) fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TablePaste { .. }
+        | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. } => None,
         // 용지를 바꾸면 `page_fit`이 구역을 통째로 다시 접는다. 나머지는 머리말·꼬리말과 쪽 번호다.
@@ -109,7 +111,7 @@ fn places(cmd: &EditCmd) -> Option<Weigh> {
         // 개체가 새로 옆을 차지하는 일은 rhwp가 놓은 것이 저장본과 더 잘 맞는다. 비켜 주는 일은 맞추지 않으면 옆의 글이 좁은 채로 남는다.
         EditCmd::SetPicture { placement: Some(Placement::Wrap), .. } => Some(Weigh::Better),
         EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => Some(Weigh::NoWorse),
-        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::TableCreate { .. } | EditCmd::TableDelete { .. } => Some(Weigh::Better),
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::TableCreate { .. } | EditCmd::TablePasteNew { .. } | EditCmd::TableDelete { .. } | EditCmd::TableSet { .. } => Some(Weigh::Better),
         _ => None,
     }
 }

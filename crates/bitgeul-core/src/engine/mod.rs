@@ -35,6 +35,7 @@ pub mod find;
 pub(crate) mod format;
 pub mod history;
 mod gap;
+mod graft;
 mod held;
 mod hold;
 mod host_row;
@@ -93,6 +94,7 @@ use rhwp::{DocumentCore, HwpError};
 
 pub use brush::Brush;
 pub use rich::Rich;
+pub use table::clip::Cells;
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub use cache::CacheStats;
@@ -578,7 +580,7 @@ impl DocEngine {
         // 용지를 바꾸면 저장과 같은 병합·검증을 해 보고(`page_fit`), 저장할 수 없으면 같은 길로 되돌린다.
         let sets_page = cmds.iter().any(|c| matches!(c, EditCmd::SetPage { .. }));
         let side_snap = (sets_page
-            || (matches!(first, EditCmd::TableCreate { .. } | EditCmd::TableDelete { .. })
+            || (matches!(first, EditCmd::TableCreate { .. } | EditCmd::TablePasteNew { .. } | EditCmd::TableDelete { .. } | EditCmd::TableMove { .. })
                 && table::create::needs_check(&base)))
         .then(|| (hold::copy(&mut self.core, &self.journal), self.adopted.clone()));
 
@@ -598,6 +600,7 @@ impl DocEngine {
         if let Some(cmd) = look.as_ref().zip(typed).and_then(|(n, c)| n.follow(&self.core, c)) {
             todo.insert(cut + 1, Cow::Owned(cmd));
         }
+        self.journal.left_out.clear();
         self.journal.watch = before.watch(&self.core, cmds);
         self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
         self.journal.redraw_once(cmds.iter().all(deco::only));
@@ -767,7 +770,7 @@ impl DocEngine {
             return Err(shut.swap_remove(0));
         }
         // 다른 문서에서 떠 온 서식 가운데 이 문서에 없는 것.
-        let mut left_out = Vec::new();
+        let mut left_out = std::mem::take(&mut self.journal.left_out);
         let mut leave = |b: &Brush, chars, paras| {
             for left in b.missing(&self.core, chars, paras) {
                 if !left_out.contains(&left) {
@@ -1421,7 +1424,7 @@ impl DocEngine {
                 }
             }
             // 누름틀의 값은 한 문단이다. 가운데에서 나누면(표를 만들 때도 나눈다) 뒤의 글이 틀 밖으로 나간다.
-            EditCmd::SplitParagraph { at } | EditCmd::PageBreak { at, on: true } | EditCmd::TableCreate { at, .. }
+            EditCmd::SplitParagraph { at } | EditCmd::PageBreak { at, on: true } | EditCmd::TableCreate { at, .. } | EditCmd::TablePasteNew { at, .. }
                 if slot::reaches(&self.core, at) && slot::splits(para_at(&self.core, at)?, at.offset) =>
             {
                 return Err(shut(at));
@@ -1872,6 +1875,12 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         // 쪽 나누기(N1): 표시만 바꾸면 그 문단 글 자리, 문단을 나누면 통째. 할 일이 없으면 묻지 않는다.
         EditCmd::PageBreak { at, on } => {
             Ok(page_break::lock_need(core, at, *on)?.map(|need| (at.clone(), need)).into_iter().collect())
+        }
+        // 표를 옮기면 넣을 자리의 문단도 바뀔 때가 있다(그 문단이 지닌 쪽 나눔과 구역 정의).
+        EditCmd::TableMove { table, para, after } => {
+            let here = TextPos { section: table.section, para: table.para, offset: 0, cell: Vec::new() };
+            let there = table::seat::touches(core, table.section, *para, *after).then(|| TextPos { para: *para, ..here.clone() });
+            Ok([Some(here), there].into_iter().flatten().map(|p| (p, Need::Whole)).collect())
         }
         // 표 명령(M3e)도 표를 품은(새 표는 넣을) 최상위 문단 하나를 통째로 묻는다(칸 안 표도 품은 최상위 문단으로).
         _ if table::is_table_cmd(cmd) => Ok(edit::positions(cmd).into_iter().map(|p| (top_para(&p), Need::Whole)).collect()),

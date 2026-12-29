@@ -6,6 +6,7 @@ import { FAKE_MODEL } from '../backend.fake';
 import type { DocTables, EditCmd, TextPos } from '../protocol';
 import { FORMAT_DEBOUNCE_MS } from '../format/formatSession.svelte';
 import { FORMAT_TEXT } from '../format/formatText';
+import { noteCopy } from '../edit/copies';
 import { TABLE_TEXT } from '../table/tableText';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { clip, commit, compose, key, sleep, tabApps, type, type TestApp } from './tabFixture';
@@ -108,6 +109,8 @@ describe('쉬지 않고 이어 해도 하나씩 기다린 것과 같다', () => 
     test(what, async () => {
       const run = async (edit: number, ask: number, wait: boolean) => {
         os().board = '';
+        // 앱을 새로 켠 셈이다: 앞서 복사한 것을 잊는다.
+        noteCopy('', false);
         const s = await setup({ edit, ask });
         s.pressCell(1, 0);
         await s.calm();

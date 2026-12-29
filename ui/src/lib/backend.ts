@@ -30,6 +30,9 @@ import {
   type TabRef,
   type RecentList,
   type RichCopy,
+  type TableRef,
+  type CellRange,
+  type CellsCopy,
   type EditCmd,
   type EditResult,
   type ErrorCode,
@@ -540,6 +543,7 @@ export function createBackend(): AppBackend {
       await call<null>('doc_copy_format', { docId, start, end });
     },
     docCopyRich: (docId: DocId, revision: number, from: TextPos, to: TextPos) => call<RichCopy | null>('doc_copy_rich', { docId, revision, from, to }),
+    docCopyCells: (docId: DocId, revision: number, table: TableRef, range: CellRange) => call<CellsCopy | null>('doc_copy_cells', { docId, revision, table, range }),
     docCatalog: (docId: DocId) => call<DocCatalog>('doc_catalog', { docId }),
     docPageNumber: (docId: DocId, page: number) => call<PageNumberState>('doc_page_number', { docId, page }),
     docPageSetup: (docId: DocId, page: number) => call<PageSetup>('doc_page_setup', { docId, page }),

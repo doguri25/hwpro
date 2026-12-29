@@ -47,7 +47,7 @@ use bitgeul_core::preserve::{
 };
 use bitgeul_core::protocol::{BorderKind, CellAlign, CellPad, CellAt, CellRange, DocFormat, EditCmd, EqualAxis, PicRef, TableRef, TextPos};
 use bitgeul_core::session::WORKER_STACK_BYTES;
-use bitgeul_core::testkit::{big_table_fixture, hwp_fixture, hwpx_fixture, locked_table_fixture, table_fixture2};
+use bitgeul_core::testkit::{big_table_fixture, paged_table_fixture, hwp_fixture, hwpx_fixture, locked_table_fixture, table_fixture2};
 use rhwp::model::control::Control;
 use rhwp::model::table::{Cell, Table};
 use rhwp::DocumentCore;
@@ -990,8 +990,9 @@ fn open_for_timing(o: &[u8]) -> Result<DocEngine, String> {
 
 /// testkit `BIG_ROWS`(릴리스 300)줄×10칸 표 문서에서 표 명령과 되돌리기 시간을 잰다(릴리스로 돌린다). 명령마다
 /// 하기 → 되돌리기를 `REPS`번 되풀이해 첫 값·중앙값·최댓값을 찍는다.
-fn timing(hwpx: bool) {
-    let o = big_table_fixture(hwpx, BIG_ROWS);
+fn timing(hwpx: bool, paged: bool) {
+    let o = if paged { paged_table_fixture(hwpx, BIG_ROWS) } else { big_table_fixture(hwpx, BIG_ROWS) };
+    eprintln!("TIME\t{}", if paged { "여러 쪽에 걸친 표(칸마다 저장된 줄)" } else { "한 쪽에 몰린 표" });
     let mid = BIG_ROWS / 2;
     let t = Instant::now();
     let mut e = DocEngine::open(&o).expect("열기");
@@ -1227,7 +1228,8 @@ fn big_table_timing() {
         .stack_size(WORKER_STACK_BYTES)
         .spawn(|| {
             for hwpx in [false, true] {
-                timing(hwpx);
+                timing(hwpx, true);
+                timing(hwpx, false);
             }
             for hwpx in [false, true] {
                 let label = format!("testkit {BIG_ROWS}줄 표 hwpx={hwpx}");

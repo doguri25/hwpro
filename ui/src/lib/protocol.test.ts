@@ -50,6 +50,7 @@ import {
   isSavedCopy,
   isDataOpened, isDefaultsStatus,
   isRecentList,
+  isCellsCopy,
   isRichCopy,
   isSessionRestore,
   isOutsideReport,
@@ -82,7 +83,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 58 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 62 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -102,6 +103,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['text_pos_cell', isTextPos],
   ['edit_result', isEditResult],
   ['edit_result_joined', isEditResult],
+  ['cells_copy', isCellsCopy],
   ['rich_copy', isRichCopy],
   ['caret_zones', (v) => Array.isArray(v) && v.length === 9 && v.every(isCaret)],
   ['caret_at', (v) => Array.isArray(v) && v.length === 4 && v.every(isCaretAt)],
@@ -919,10 +921,10 @@ describe('표 계약', () => {
     expect(codes.slice(32, 38)).toEqual(['CELLS_NOT_RECT', 'LAST_ROW', 'LAST_COL', 'TABLE_SIZE', 'TABLE_TOO_NARROW', 'SIDE_EFFECT_LOCKED']);
   });
 
-  test('표 명령 가드는 열여섯 변형을 받고 모양이 다르면 거절한다', () => {
+  test('표 명령 가드는 스무 변형을 받고 모양이 다르면 거절한다', () => {
     const cmds = find('edit_cmds.json') as { kind: string }[];
     const kinds = new Set(cmds.map((c) => c.kind).filter((k) => k.startsWith('Table')));
-    expect(kinds.size).toBe(16);
+    expect(kinds.size).toBe(20);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: null })).toBe(true);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2, 1] })).toBe(true);
     expect(isEditCmd({ kind: 'TableSplit', table: R, at: { row: 0, col: 1 }, into: [2] })).toBe(false);
@@ -943,6 +945,12 @@ describe('표 계약', () => {
     expect(isEditCmd({ kind: 'TableRowHeight', table: R, top: 1, bottom: 1, height: -1 })).toBe(false);
     expect(isEditCmd({ kind: 'TableEqualize', table: R, range, axis: 'height' })).toBe(true);
     expect(isEditCmd({ kind: 'TableEqualize', table: R, range, axis: 'both' })).toBe(false);
+    expect(isEditCmd({ kind: 'TablePaste', table: R, range, clip: 1 })).toBe(true);
+    expect(isEditCmd({ kind: 'TablePaste', table: R, range, clip: -1 })).toBe(false);
+    expect(isEditCmd({ kind: 'TableSet', table: R, dx: -1, dy: 0 })).toBe(true);
+    expect(isEditCmd({ kind: 'TableSet', table: R, dx: 0, dy: 0, width: 1.5 })).toBe(false);
+    expect(isEditCmd({ kind: 'TableSet', table: R, dx: 0, dy: 0, placement: 'front' })).toBe(false);
+    expect(isEditCmd({ kind: 'TableMove', table: R, para: 2, after: false })).toBe(true);
     const line = { style: 'dot', width: 15, color: null };
     const border = { kind: 'TableBorder', table: R, range, border: 'all' };
     expect(isEditCmd({ ...border, line })).toBe(true);

@@ -503,6 +503,16 @@ impl Brush {
         place(&mut info.para_shapes, &mut info.raw_stream_dirty, new) as u16
     }
 
+    /// 이 문서에서 쓸 글자 모양의 번호. 같은 모양이 없으면 `base` 위에 지어 덧붙인다.
+    pub(super) fn chars_in(&self, core: &mut DocumentCore, base: u32) -> u32 {
+        self.char_id(&core.document().doc_info).unwrap_or_else(|| self.build_chars(core, base))
+    }
+
+    /// 이 문서에서 쓸 문단 모양의 번호. 같은 모양이 없으면 `base` 위에 지어 덧붙인다.
+    pub(super) fn paras_in(&self, core: &mut DocumentCore, base: u16) -> u16 {
+        self.para_id(&core.document().doc_info).unwrap_or_else(|| self.build_paras(core, base))
+    }
+
     /// 글자 모양(`chars`)과 문단 모양(`paras`)을 입힐 때 이 문서에 없어 옮기지 못하는 것들(글꼴, 머리, 탭, 테두리 차례).
     pub(super) fn missing(&self, core: &DocumentCore, chars: bool, paras: bool) -> Vec<LeftOut> {
         let info = &core.document().doc_info;
@@ -689,21 +699,24 @@ impl DocEngine {
 
     /// 글자 모양 `char_id`와 문단 모양 `para_id`의 본보기.
     pub(super) fn brush_of(&self, char_id: u32, para_id: u16) -> Result<Brush, EngineError> {
-        let info = &self.core.document().doc_info;
-        let lost = || EngineError::edit_failed("없는 모양을 가리키는 문단");
-        let chars = info.char_shapes.get(char_id as usize).ok_or_else(lost)?.clone();
-        let paras = info.para_shapes.get(usize::from(para_id)).ok_or_else(lost)?.clone();
-        let look = Look {
-            char_id,
-            para_id,
-            fonts: font_names(info, &chars),
-            char_border: from_one(&info.border_fills, chars.border_fill_id).cloned(),
-            para_border: from_one(&info.border_fills, paras.border_fill_id).cloned(),
-            tabs: info.tab_defs.get(usize::from(paras.tab_def_id)).cloned(),
-            head: head_of(info, &paras),
-            chars,
-            paras,
-        };
-        Ok(Brush { look: Arc::new(look), here: true })
+        of(&self.core.document().doc_info, char_id, para_id).ok_or_else(|| EngineError::edit_failed("없는 모양을 가리키는 문단"))
     }
+}
+
+/// 모양 표 `info`에서 글자 모양 `char_id`와 문단 모양 `para_id`의 본보기.
+pub(super) fn of(info: &DocInfo, char_id: u32, para_id: u16) -> Option<Brush> {
+    let chars = info.char_shapes.get(char_id as usize)?.clone();
+    let paras = info.para_shapes.get(usize::from(para_id))?.clone();
+    let look = Look {
+        char_id,
+        para_id,
+        fonts: font_names(info, &chars),
+        char_border: from_one(&info.border_fills, chars.border_fill_id).cloned(),
+        para_border: from_one(&info.border_fills, paras.border_fill_id).cloned(),
+        tabs: info.tab_defs.get(usize::from(paras.tab_def_id)).cloned(),
+        head: head_of(info, &paras),
+        chars,
+        paras,
+    };
+    Some(Brush { look: Arc::new(look), here: true })
 }

@@ -265,6 +265,16 @@ export type EditCmd =
   | { kind: 'TableRowHeight'; table: TableRef; top: number; bottom: number; height: number }
   /** 범위의 칸 너비(그 세로줄 전체)나 줄 높이를 같게 나눈다. */
   | { kind: 'TableEqualize'; table: TableRef; range: CellRange; axis: EqualAxis }
+  /** `docCopyCells`가 뜬 칸들을 `range`에 모양째 붙인다. 뜬 것이 한 칸이면 고른 칸마다, 고른 줄·칸이 뜬 것의 몇 배면 되풀이해서, 아니면
+   * 왼쪽 위부터 한 번 넣는다(`planFill`과 같은 규칙). 그 칸에 있던 것은 없어진다. 마지막에 뜬 것이 아니면 BAD_ARGS. */
+  | { kind: 'TablePaste'; table: TableRef; range: CellRange; clip: number }
+  /** 뜬 칸들만 한 새 표를 만든다. 놓일 자리보다 넓으면 줄인다. */
+  | { kind: 'TablePasteNew'; at: TextPos; clip: number }
+  /** 표의 크기(HU, 칸을 같은 비율로)와 자리, 놓는 법. 준 것만 바뀐다. 글이 넘치는 줄은 글보다 낮아지지 않는다. 글자처럼 놓인 표에는
+   * `dx`·`dy`가 뜻이 없다. */
+  | { kind: 'TableSet'; table: TableRef; width?: number; height?: number; dx: number; dy: number; placement?: TablePlacement }
+  /** 본문의 표를 문단 `para`의 앞(`after`면 뒤)으로 옮긴다. 답의 `cells`가 옮긴 표다. */
+  | { kind: 'TableMove'; table: TableRef; para: number; after: boolean }
   | { kind: 'TableCreate'; at: TextPos; rows: number; cols: number }
   | { kind: 'TableDelete'; table: TableRef }
   | ZoneCmd
@@ -346,9 +356,11 @@ export interface ZoneInfo { docId: DocId; revision: number; page: number; which:
   /** 지우기·홀짝·첫 쪽 감추기를 할 만큼 열려 있다. 없거나 `caret`이 null이면 false. */
   canArrange?: boolean }
 /** 다른 문서로 서식을 옮길 때 그 문서에 같은 것이 없어 뺀 것. */
-export type LeftOut = { kind: 'font'; name: string } | { kind: 'head' | 'tabs' | 'border' };
+export type LeftOut = { kind: 'font'; name: string } | { kind: 'head' | 'tabs' | 'border' | 'object' };
 /** 서식까지 기억한 글. `text`는 `docText`와 같다. */
 export interface RichCopy { clip: number; text: string; dropped: RichDropped }
+/** 모양째 기억한 칸들(`docCopyCells`). `objects`면 안에 표나 그림, 도형이 들었다. */
+export interface CellsCopy { clip: number; rows: number; cols: number; objects: boolean; dropped: RichDropped }
 /** 고른 범위에 있지만 옮기지 않는 것의 수. `fields`(링크·누름틀 따위)는 보이는 글만 옮긴다. */
 export interface RichDropped { tables: number; pictures: number; notes: number; fields: number; others: number }
 export interface EditResult { docId: DocId; revision: number; caret: Caret; pageCount: number; picture: PicRef | null; skipped: number; cells: CellSel | null;
@@ -409,18 +421,22 @@ export interface CellPad { left: number | null; right: number | null; top: numbe
 export interface CellSel { table: TableRef; range: CellRange }
 export interface TableCellBox { row: number; col: number; rowSpan: number; colSpan: number;
   x: number; y: number; w: number; h: number; minW: number; align: CellAlign; start: TextPos; end: TextPos }
+/** 표를 글과 어울리는 방식: 글자처럼, 글 사이에(자리 차지), 글이 옆으로 흐르게(둘러싸기). */
+export type TablePlacement = 'inline' | 'block' | 'wrap';
 export interface TableItem { at: TableRef; anchor: TextPos; page: number; x: number; y: number; w: number; h: number;
   rows: number; cols: number; depth: number; placeW: number; locked: boolean;
   /** 쪽을 넘으면 되풀이할 맨 위 줄 수. */
   titleRows: number;
   /** 쪽을 넘으면 나뉘는가. 거짓이면 제목 줄이 있어도 되풀이될 일이 없다. */
-  splits: boolean; cells: TableCellBox[];
+  splits: boolean; placement: TablePlacement; cells: TableCellBox[];
   /** 이 표 위에 그려진 글상자의 네모(쪽 px). 이 안을 누르면 글상자다. */
   over: [number, number, number, number][] }
 export interface DocTables { docId: string; revision: number; pages: { page: number; tables: TableItem[] }[] }
 export const TABLE_MAX_ROWS = 200, TABLE_MAX_COLS = 20, SPLIT_MAX = 10;
 /** 칸 안 여백 한 변의 상한(20mm). */
 export const CELL_PAD_MAX_HU = 5669;
+/** 표 전체의 너비·높이로 받는 값(HU). */
+export const TABLE_SIDE_HU = { min: 400, max: 600_000 } as const;
 export const TITLE_ROWS_MAX = 10;
 export type EqualAxis = 'width' | 'height';
 /** 줄 높이로 정할 수 있는 값(HU). */
@@ -762,6 +778,8 @@ export interface Backend {
    * 너무 길거나, 모양을 옮길 수 없는 형식이면 null.
    */
   docCopyRich(docId: DocId, revision: number, from: TextPos, to: TextPos): Promise<RichCopy | null>;
+  /** 고른 칸들을 모양째 핵심부에 기억시킨다(`TablePaste`·`TablePasteNew`가 쓴다). 앱에 하나만 기억한다. 기억할 수 없으면 null(`docCopyRich`와 같다). */
+  docCopyCells(docId: DocId, revision: number, table: TableRef, range: CellRange): Promise<CellsCopy | null>;
   docCatalog(docId: DocId): Promise<DocCatalog>;
   docPageNumber(docId: DocId, page: number): Promise<PageNumberState>;
   docPageSetup(docId: DocId, page: number): Promise<PageSetup>;
@@ -1312,6 +1330,15 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'at', 'rows', 'cols']) && isTextPos(v.at) && isUint(v.rows) && isUint(v.cols);
     case 'TableDelete':
       return hasExactKeys(v, ['kind', 'table']) && isPicRef(v.table);
+    case 'TablePaste':
+      return hasExactKeys(v, ['kind', 'table', 'range', 'clip']) && isPicRef(v.table) && isCellRange(v.range) && isUint(v.clip);
+    case 'TablePasteNew':
+      return hasExactKeys(v, ['kind', 'at', 'clip']) && isTextPos(v.at) && isUint(v.clip);
+    case 'TableSet':
+      return hasExactKeys(v, ['kind', 'table', 'dx', 'dy', ...given(v, ['width', 'height', 'placement'])]) && isPicRef(v.table) && isInt(v.dx) && isInt(v.dy) &&
+        [v.width, v.height].every((x) => x === undefined || isUint(x)) && (v.placement === undefined || isTablePlacement(v.placement));
+    case 'TableMove':
+      return hasExactKeys(v, ['kind', 'table', 'para', 'after']) && isPicRef(v.table) && isUint(v.para) && isBool(v.after);
     default:
       return false;
   }
@@ -1368,12 +1395,14 @@ export function isZoneInfo(v: unknown): v is ZoneInfo {
 
 const isLeftOut = (v: unknown): v is LeftOut =>
   isRec(v) &&
-  (v.kind === 'font' ? hasExactKeys(v, ['kind', 'name']) && isStr(v.name) : hasExactKeys(v, ['kind']) && (v.kind === 'head' || v.kind === 'tabs' || v.kind === 'border'));
+  (v.kind === 'font' ? hasExactKeys(v, ['kind', 'name']) && isStr(v.name) : hasExactKeys(v, ['kind']) && ['head', 'tabs', 'border', 'object'].includes(v.kind as string));
 
 const DROPPED = ['tables', 'pictures', 'notes', 'fields', 'others'] as const;
+const isDropped = (v: unknown): v is RichDropped => isRec(v) && hasExactKeys(v, [...DROPPED]) && Object.values(v).every(isUint);
 export const isRichCopy = (v: unknown): v is RichCopy =>
-  isRec(v) && hasExactKeys(v, ['clip', 'text', 'dropped']) && isUint(v.clip) && isStr(v.text) &&
-  isRec(v.dropped) && hasExactKeys(v.dropped, [...DROPPED]) && Object.values(v.dropped).every(isUint);
+  isRec(v) && hasExactKeys(v, ['clip', 'text', 'dropped']) && isUint(v.clip) && isStr(v.text) && isDropped(v.dropped);
+export const isCellsCopy = (v: unknown): v is CellsCopy =>
+  isRec(v) && hasExactKeys(v, ['clip', 'rows', 'cols', 'objects', 'dropped']) && isUint(v.clip) && isUint(v.rows) && isUint(v.cols) && isBool(v.objects) && isDropped(v.dropped);
 
 const isControlShift = (v: unknown): v is ControlShift => isRec(v) && hasExactKeys(v, ['at', 'delta']) && isPicRef(v.at) && (v.delta === 1 || v.delta === -1);
 
@@ -1782,14 +1811,16 @@ function isTableCellBox(v: unknown): v is TableCellBox {
   );
 }
 
+const isTablePlacement = (v: unknown): v is TablePlacement => v === 'inline' || v === 'block' || v === 'wrap';
+
 function isTableItem(v: unknown): v is TableItem {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'w', 'h', 'rows', 'cols', 'depth', 'placeW', 'locked', 'titleRows', 'splits', 'cells', 'over']) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'w', 'h', 'rows', 'cols', 'depth', 'placeW', 'locked', 'titleRows', 'splits', 'placement', 'cells', 'over']) &&
     isPicRef(v.at) && isTextPos(v.anchor) && isUint(v.page) &&
     isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) &&
     isUint(v.rows) && isUint(v.cols) && isUint(v.depth) && isNum(v.placeW) && isBool(v.locked) && isUint(v.titleRows) && isBool(v.splits) &&
-    Array.isArray(v.cells) && v.cells.every(isTableCellBox) && isBoxes(v.over)
+    isTablePlacement(v.placement) && Array.isArray(v.cells) && v.cells.every(isTableCellBox) && isBoxes(v.over)
   );
 }
 

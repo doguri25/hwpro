@@ -644,6 +644,56 @@
     "axis": "width"
   },
   {
+    "kind": "TablePaste",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "range": {
+      "top": 0,
+      "left": 1,
+      "bottom": 1,
+      "right": 2
+    },
+    "clip": 3
+  },
+  {
+    "kind": "TablePasteNew",
+    "at": {
+      "section": 0,
+      "para": 2,
+      "offset": 0,
+      "cell": []
+    },
+    "clip": 3
+  },
+  {
+    "kind": "TableSet",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "width": 30000,
+    "dx": -750,
+    "dy": 0,
+    "placement": "block"
+  },
+  {
+    "kind": "TableMove",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "para": 4,
+    "after": true
+  },
+  {
     "kind": "PasteFormat",
     "start": {
       "section": 0,

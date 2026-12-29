@@ -7,6 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
+use rhwp::model::paragraph::LineSeg;
 use rhwp::DocumentCore;
 
 use crate::engine::SaveSnapshot;
@@ -1116,6 +1117,29 @@ pub fn big_table_fixture(hwpx: bool, rows: u16) -> Vec<u8> {
     } else {
         doc.export_hwp_native().expect("hwp 내보내기")
     }
+}
+
+/// `big_table_fixture`의 표를 한컴이 저장한 문서처럼 만든 것: 줄 경계에서 쪽을 넘고, 칸 문단마다 저장된 줄이 하나 있다. 줄이 없으면 rhwp가 쪽을
+/// 나눌 때마다 칸의 수의 제곱만큼 일해서, 큰 표의 시간을 재는 데 맞지 않는다.
+pub fn paged_table_fixture(hwpx: bool, rows: u16) -> Vec<u8> {
+    let mut doc = DocumentCore::from_bytes(&big_table_fixture(hwpx, rows)).expect("열기");
+    doc.set_table_properties_native(0, 1, 0, r#"{"pageBreak":2}"#).expect("쪽에서 나누기");
+    let section = &mut doc.document_mut().sections[0];
+    let rhwp::model::control::Control::Table(table) = &mut section.paragraphs[1].controls[0] else { panic!("표가 아님") };
+    for cell in &mut table.cells {
+        let line = LineSeg {
+            line_height: 1000,
+            text_height: 1000,
+            baseline_distance: 850,
+            line_spacing: 600,
+            segment_width: cell.width as i32 - 1020,
+            tag: LineSeg::TAG_SINGLE_SEGMENT_LINE,
+            ..Default::default()
+        };
+        cell.paragraphs.iter_mut().for_each(|p| p.line_segs = vec![line.clone()]);
+    }
+    section.raw_stream = None;
+    if hwpx { doc.export_hwpx_native().expect("hwpx 내보내기") } else { doc.export_hwp_native().expect("hwp 내보내기") }
 }
 
 /// 잠김 표 문서. 구역 0에 최상위 문단 7개.

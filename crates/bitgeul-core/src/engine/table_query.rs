@@ -177,6 +177,23 @@ pub(crate) fn drawn_cells(core: &mut DocumentCore, at: &TableRef) -> HashMap<(u1
     cells
 }
 
+/// 표가 한 덩이로 그려졌으면 그 네모 `[x, y, w, h]`(쪽 px). 쪽이나 단에서 나뉘었거나 못 찾으면 `None`.
+pub(crate) fn drawn_box(core: &mut DocumentCore, at: &TableRef) -> Option<[f32; 4]> {
+    let (first, last) = place::page_range(core, at.section, at.para);
+    let mut found = None;
+    for page in first..=(last + 1).min(core.page_count().saturating_sub(1)) {
+        redraw::settle(core);
+        let layout: Value = serde_json::from_str(&core.get_page_control_layout_native(page).ok()?).ok()?;
+        for part in layout.get("controls")?.as_array()?.iter().filter(|c| table_ref_of(c).as_ref() == Some(at)) {
+            let rect = [float(part, "x")?, float(part, "y")?, float(part, "w")?, float(part, "h")?];
+            if found.replace(rect).is_some() {
+                return None;
+            }
+        }
+    }
+    found
+}
+
 /// 칸 하나의 항목. 모형 칸을 못 찾으면 None.
 fn cell_box(c: &Value, at: &TableRef, table: &Table, by_pos: &HashMap<(u16, u16), usize>) -> Option<TableCellBox> {
     let (row, col) = (num16(c, "row")?, num16(c, "col")?);
@@ -229,6 +246,7 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str) -> Vec<TableItem> {
         let place_w = place_width(core, &at, page).unwrap_or(w);
         let depth = u8::try_from(at.cell.len()).unwrap_or(u8::MAX);
         let splits = splits(core, &at);
+        let placement = super::table::seat::placement_of(table);
         out.push(TableItem {
             at,
             anchor,
@@ -244,6 +262,7 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str) -> Vec<TableItem> {
             locked: true,
             title_rows: look::title_rows(table),
             splits,
+            placement,
             cells,
             over: Vec::new(),
         });

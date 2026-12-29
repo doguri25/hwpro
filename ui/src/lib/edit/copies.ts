@@ -47,9 +47,9 @@ export function ownCopy(late: Late, text: string, known: Copied | null): Copied 
 }
 
 /** 복사 사건 안에서 곧바로 썼다. */
-export function noteCopy(text: string, cells: boolean, rich?: Copied['rich']): void {
+export function noteCopy(text: string, cells: boolean, more: Pick<Copied, 'rich' | 'looks'> = {}): void {
   written = ++started;
-  last = { text, cells, rich };
+  last = { text, cells, ...more };
   const land: Promise<void> = new Promise<void>((r) => setTimeout(r, LANDS_MS)).then(() => void (landing === land && (landing = null)));
   landing = land;
 }
@@ -81,6 +81,8 @@ export class LateCopy {
   readonly turn = ++started;
   /** 이 글의 모양(`Copied.rich`). 쓰기 전에 넣는다. */
   rich: Copied['rich'];
+  /** 이 칸들의 모양(`Copied.looks`). 쓰기 전에 넣는다. */
+  looks: Copied['looks'];
   private readonly order = ++order;
   private readonly from: Promise<Mark>;
 
@@ -128,7 +130,7 @@ export class LateCopy {
     if (this.turn <= outdated) return;
     const was = { written, last };
     written = this.turn;
-    last = { text, cells, rich: this.rich };
+    last = { text, cells, rich: this.rich, looks: this.looks };
     const put = this.put(text);
     const done = inTime(put);
     const over: Promise<void> = done
@@ -190,8 +192,10 @@ const look = async (): Promise<string> => {
   sawClipboard(t);
   return t;
 };
+/** 이 앱이 마지막으로 복사한 것이 글 없는 칸(그림만 든 칸 따위)인가: 클립보드에는 글이 없지만 붙일 것은 있다. */
+export const wordless = (): boolean => last?.text === '' && last.cells && last.looks !== undefined;
 const found = (t: string, none: () => void): string => {
-  if (t === '') none();
+  if (t === '' && !wordless()) none();
   return t;
 };
 

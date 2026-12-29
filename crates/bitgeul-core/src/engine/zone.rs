@@ -244,6 +244,10 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TablePaste { .. }
+        | EditCmd::TablePasteNew { .. }
+        | EditCmd::TableSet { .. }
+        | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. }

@@ -7,6 +7,7 @@ import { refusedIn, ZONE_TEXT } from '../edit/zoneText';
 import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
 import { cellAt, joinGrid, rowHeights, type Grid } from './grid';
 import type { LineCmd, Listed } from './lineDrag';
+import type { SeatCmd } from './seatDrag';
 import { parseTableCmdParts, rowSay, toEdit, type TableCmd, type TableGroup } from './tableCmds';
 import { BY_LIST, type TableIntent } from './tableKeys';
 import { covered, sameCell, sameTableRef, type Known, type TableSession } from './tableSession.svelte';
@@ -194,18 +195,18 @@ export async function runBar(host: TableHost, name: string, arg: string): Promis
 }
 
 /**
- * 목록 `old`에서 끈 금이 같은 쪽들의 목록 `now`에도 그대로인가. 표의 칸 짜임과 끈 줄의 높이(세로 금이면 칸 너비)를 견준다. 앞에서 문단이나
+ * 목록 `old`에서 끈 금이나 표가 같은 쪽들의 목록 `now`에도 그대로인가. 표의 칸 짜임과 끈 줄 `row`의 높이(null이면 칸 너비)를 견준다. 앞에서 문단이나
  * 표가 늘거나 줄면 같은 번호가 다른 표를 가리킬 수 있으므로, 그 쪽들에 놓인 표의 자리도 모두 같아야 한다.
  */
-function sameLine(old: TableItem[], now: TableItem[], cmd: LineCmd): boolean {
+function sameLine(old: TableItem[], now: TableItem[], table: TableRef, row: number | null): boolean {
   if (old.length !== now.length || !old.every((t, i) => t.page === now[i].page && sameTableRef(t.at, now[i].at))) return false;
   const [a, b] = [old, now].map((list) => {
-    const parts = list.filter((t) => sameTableRef(t.at, cmd.table));
+    const parts = list.filter((t) => sameTableRef(t.at, table));
     const g = joinGrid(parts);
     if (!g) return null;
     return {
       shape: JSON.stringify([g.rows, g.cols, g.cells.map((c) => [c.row, c.col, c.rowSpan, c.colSpan])]),
-      sizes: cmd.kind === 'TableRowHeight' ? [rowHeights(parts, parts[0].titleRows).get(cmd.top) ?? 0] : g.cells.map((c) => c.w),
+      sizes: row !== null ? [rowHeights(parts, parts[0].titleRows).get(row) ?? 0] : g.cells.map((c) => c.w),
     };
   });
   return !!a && !!b && a.shape === b.shape && a.sizes.every((v, i) => Math.abs(v - b.sizes[i]) < 0.5);
@@ -217,18 +218,28 @@ function sameLine(old: TableItem[], now: TableItem[], cmd: LineCmd): boolean {
  * 그대로다. 표가 정말 달라졌거나(앞서 보낸 줄 넣기가 이제 끝났다) 다시 읽지 못하면 보내지 않고 까닭을 말한다.
  */
 export function lineDrop(host: TableHost, cmd: LineCmd, was: Listed): Promise<boolean> {
+  const row = cmd.kind === 'TableRowHeight' ? cmd : null;
+  return dropped(host, cmd, was, row?.top ?? null, TABLE_TEXT.lineStale, (now) => (row ? rowSay(now.filter((t) => sameTableRef(t.at, cmd.table)), row.top, row.bottom, row.height) : announceText.widthChanged));
+}
+
+/** 표의 손잡이를 놓았다: `TableSet`이나 `TableMove` 하나를 보낸다(`lineDrop`과 같은 규칙). */
+export function seatDrop(host: TableHost, cmd: SeatCmd, was: Listed): Promise<boolean> {
+  const sizes = cmd.kind === 'TableSet' && (cmd.width !== undefined || cmd.height !== undefined);
+  return dropped(host, cmd, was, null, TABLE_TEXT.seatStale, () => (sizes ? announceText.sized : announceText.moved));
+}
+
+function dropped(host: TableHost, cmd: LineCmd | SeatCmd, was: Listed, row: number | null, stale: string, say: (now: TableItem[]) => string): Promise<boolean> {
   const { tables, editor: ed } = host;
   return send(host, tables.moment(), async () => {
     const pages = [...was.items.keys()].sort((a, b) => a - b);
     const old = pages.flatMap((p) => was.items.get(p) ?? []);
     const now = ed.revision === was.revision ? old : await tables.itemsOn(pages).catch(refused);
-    if (!now || !sameLine(old, now, cmd)) {
+    if (!now || !sameLine(old, now, cmd.table, row)) {
       tables.reload();
-      host.say(TABLE_TEXT.lineStale);
+      host.say(stale);
       return null;
     }
-    const parts = now.filter((t) => sameTableRef(t.at, cmd.table));
-    return { cmd, say: cmd.kind === 'TableRowHeight' ? rowSay(parts, cmd.top, cmd.bottom, cmd.height) : announceText.widthChanged };
+    return { cmd, say: say(now) };
   });
 }
 

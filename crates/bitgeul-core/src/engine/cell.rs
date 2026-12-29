@@ -290,6 +290,10 @@ pub(crate) fn exec(
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TablePaste { .. }
+        | EditCmd::TablePasteNew { .. }
+        | EditCmd::TableSet { .. }
+        | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. } => Err(EngineError::bad_position()),

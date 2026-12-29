@@ -88,7 +88,7 @@ function split(pos: TextPos, at: TextPos): TextPos | null {
 /** 용지·모양은 글 자리를 옮기지 않는다. */
 const STAYS = new Set<EditCmd['kind']>([
   'SetPage', 'SetPicture', 'FormatChars', 'FormatParas', 'ApplyStyle', 'PasteFormat', 'SetBlockKind', 'TableMoveLine', 'TableFill',
-  'TableBorder', 'TableAlign', 'TablePad', 'TableTitle', 'TableRowHeight', 'TableEqualize', 'SetMemo',
+  'TableBorder', 'TableAlign', 'TablePad', 'TableTitle', 'TableRowHeight', 'TableEqualize', 'TableSet', 'SetMemo',
 ]);
 
 /** 답의 커서가 `cmds[i]`의 것이면 그 답: 하나만 보냈거나, 고른 글을 지우고 붙인 묶음의 붙이기. */
@@ -186,7 +186,8 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
       if (pos.cell.length > d || !result) return null;
       return { ...withPara(pos, d, para - 1), offset: result.caret.pos.offset + pos.offset };
     }
-    case 'TableCreate': {
+    case 'TableCreate':
+    case 'TablePasteNew': {
       // 새 문단이 몇 개 생기는지는 그 문단의 글에 달렸다: 앞쪽 자리만 그대로고 나머지는 모른다.
       if (!onPath(pos, cmd.at)) return pos;
       const d = cmd.at.cell.length;
@@ -203,6 +204,29 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
       // 그 표(가 달린 문단) 안의 자리는 칸 번호가 달라졌을 수 있다.
       const t = cmd.table;
       return pos.section === t.section && pos.para === t.para && pos.cell.length > t.cell.length ? null : pos;
+    }
+    case 'TablePaste': {
+      // 칸 번호는 그대로지만 붙은 칸의 글은 딴 글이다. 칸의 처음은 언제나 있다.
+      const t = cmd.table;
+      const d = t.cell.length;
+      if (pos.section !== t.section || pos.para !== t.para || pos.cell.length <= d) return pos;
+      return pos.cell.length === d + 1 && pos.cell[d].para === 0 && pos.offset === 0 ? pos : null;
+    }
+    case 'TableMove': {
+      const from = cmd.table.para;
+      const to = cmd.para + (cmd.after ? 1 : 0);
+      const now = result?.cells?.table;
+      if (pos.section !== cmd.table.section) return pos;
+      if (pos.para === from && pos.cell[0]?.control === cmd.table.control) return now ? { ...pos, para: now.para, cell: [{ ...pos.cell[0], control: now.control }, ...pos.cell.slice(1)] } : null;
+      if (pos.para < Math.min(from, to)) return pos;
+      if (!now) return null;
+      // 표가 구역의 첫 문단이 되면 첫 문단에 달린 것의 순번이 달라진다.
+      if (to === 0 && pos.para === 0 && pos.cell.length > 0) return null;
+      if (to <= from) return pos.para < from ? { ...pos, para: pos.para + 1 } : null;
+      // 뒤로 갔다: 표만 든 문단이면 문단째 갔고(사이가 하나씩 당겨진다), 아니면 새 문단이 생겼다.
+      const whole = now.para === to - 1;
+      if (pos.para === from) return null;
+      return pos.para < to ? { ...pos, para: pos.para - (whole ? 1 : 0) } : { ...pos, para: pos.para + (whole ? 0 : 1) };
     }
     default:
       // 각주 넣기·지우기 등: 같은 본문 문단에 달린 것의 번호가 밀린다.

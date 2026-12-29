@@ -7,7 +7,7 @@ export type PainterAct = 'toggle' | 'copy' | 'paste';
 
 /** 글꼴 이름은 둘까지만 말한다(언어가 일곱이다). */
 const NAMES_MAX = 2;
-const KIND: Record<Exclude<LeftOut['kind'], 'font'>, string> = { head: '글머리표·번호', tabs: '탭', border: '테두리' };
+const KIND: Record<Exclude<LeftOut['kind'], 'font'>, string> = { head: '글머리표·번호', tabs: '탭', border: '테두리', object: '차트나 OLE 개체' };
 
 function leftText(left: readonly LeftOut[]): string {
   const fonts = left.flatMap((x) => (x.kind === 'font' ? [x.name] : []));

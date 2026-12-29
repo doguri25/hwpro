@@ -47,6 +47,8 @@ import type {
   AiReady,
   LeftOut,
   RichCopy,
+  CellsCopy,
+  TablePlacement,
   LineEdit,
   RecAudio,
   RecEdited,
@@ -789,6 +791,17 @@ interface FakeTable {
   titleRows?: number;
   /** 줄마다 정한 높이(px). 없는 줄은 글 높이다. 줄을 넣거나 지우면 버린다. */
   heights?: Record<number, number>;
+  /** 놓는 법(없으면 자리 차지)과 제자리에서 옮긴 거리(px). */
+  placement?: TablePlacement;
+  dx?: number;
+  dy?: number;
+}
+/** `docCopyCells`가 기억한 칸들. 왼쪽 위가 (0, 0)이다. */
+interface FakeCells {
+  clip: number;
+  rows: number;
+  cols: number;
+  cells: FakeCell[];
 }
 
 const cloneTables = (t: FakeTable[]): FakeTable[] => JSON.parse(JSON.stringify(t)) as FakeTable[];
@@ -874,7 +887,7 @@ interface PlacedTable {
 }
 
 /** 표의 모양만 바꾸는 명령: 커서와 보던 자리를 지킨다(핵심부 `edit::keeps_caret`). */
-const SHAPES_TABLE: ReadonlySet<string> = new Set<EditCmd['kind']>(['TableMoveLine', 'TableRowHeight', 'TableEqualize', 'TableTitle']);
+const SHAPES_TABLE: ReadonlySet<string> = new Set<EditCmd['kind']>(['TableMoveLine', 'TableRowHeight', 'TableEqualize', 'TableTitle', 'TableSet']);
 
 export class FakeBackend implements AppBackend {
   /** 부른 순서(요청이 시작된 순서) 기록. 이름은 snake_case 명령 이름. */
@@ -2157,6 +2170,14 @@ export class FakeBackend implements AppBackend {
     return { section: 0, para: ref.para, offset: 0, cell: this.cellSteps(ref, t, cell) };
   }
 
+  /** 칸의 처음(`pos`)을 그 칸 글의 끝으로. */
+  private cellEnd(pos: TextPos, cell: FakeCell): TextPos {
+    const lines = cell.text.split('\n');
+    const steps = pos.cell.map((s) => ({ ...s }));
+    steps[steps.length - 1].para = lines.length - 1;
+    return { ...pos, offset: cpLen(lines[lines.length - 1]), cell: steps };
+  }
+
   /** 모든 표를 쪽 px로 놓는다. 본문 표는 앵커 문단 줄 바로 아래에서 시작한다. */
   private placeTables(tables: FakeTable[]): PlacedTable[] {
     const out: PlacedTable[] = [];
@@ -2165,7 +2186,7 @@ export class FakeBackend implements AppBackend {
     for (const t of tables) {
       const base = this.rectOf(at0(t.para, t.offset));
       const above = used.get(t.para) ?? 0;
-      this.placeOne(out, t, this.bodyRef(tables, t), base.page, FAKE_MODEL.originX, base.y + FAKE_MODEL.lineHeight + above, TEXT_WIDTH_PX, 0);
+      this.placeOne(out, t, this.bodyRef(tables, t), base.page, FAKE_MODEL.originX + (t.dx ?? 0), base.y + FAKE_MODEL.lineHeight + above + (t.dy ?? 0), TEXT_WIDTH_PX, 0);
       used.set(t.para, above + rowHeights(t).reduce((a, b) => a + b, 0));
     }
     return out;
@@ -2334,6 +2355,17 @@ export class FakeBackend implements AppBackend {
       w.tables.push(t);
       w.tables.sort((x, y) => x.para - y.para || x.offset - y.offset);
       return this.cellStart(this.bodyRef(w.tables, t), t, t.cells[0]);
+    }
+    if (c.kind === 'TablePasteNew') {
+      const kept = this.keptCells;
+      if (kept?.clip !== c.clip) throw fail('BAD_ARGS');
+      const pos = this.applyTable(w, { kind: 'TableCreate', at: c.at, rows: kept.rows, cols: kept.cols }, locks);
+      const step = pos.cell[pos.cell.length - 1];
+      const ref: TableRef = { section: 0, para: pos.para, cell: pos.cell.slice(0, -1), control: step.control };
+      const { t } = this.tableAt(w.tables, ref);
+      t.cells = (JSON.parse(JSON.stringify(kept.cells)) as FakeCell[]);
+      w.cells = this.selOf(ref, { top: 0, left: 0, bottom: t.rows - 1, right: t.cols - 1 });
+      return this.cellEnd(pos, t.cells[0]);
     }
     const ref = c.table;
     const { t, list, owner } = this.tableAt(w.tables, ref);
@@ -2603,6 +2635,70 @@ export class FakeBackend implements AppBackend {
         if (rows > TITLE_ROWS_MAX || (rows > 0 && rows >= t.rows)) throw fail('BAD_ARGS');
         t.titleRows = rows;
         return start(t.cells[0]);
+      }
+      case 'TablePaste': {
+        const kept = this.keptCells;
+        if (kept?.clip !== c.clip) throw fail('BAD_ARGS');
+        this.inTable(t, c.range);
+        const r = c.range;
+        const [h, k] = [r.bottom - r.top + 1, r.right - r.left + 1];
+        const whole = h % kept.rows === 0 && k % kept.cols === 0;
+        const [bottom, right] = whole ? [r.bottom, r.right] : [Math.min(t.rows, r.top + kept.rows) - 1, Math.min(t.cols, r.left + kept.cols) - 1];
+        for (const cell of t.cells) {
+          if (cell.row < r.top || cell.row > bottom || cell.col < r.left || cell.col > right) continue;
+          const from = kept.cells.find((x) => x.row === (cell.row - r.top) % kept.rows && x.col === (cell.col - r.left) % kept.cols);
+          if (!from) continue;
+          const { row: _r, col: _c, rowSpan: _rs, colSpan: _cs, width: _w, ...look } = JSON.parse(JSON.stringify(from)) as FakeCell;
+          Object.assign(cell, look);
+        }
+        w.cells = this.selOf(ref, { top: r.top, left: r.left, bottom, right });
+        return this.cellEnd(start(coverOf(t, r.top, r.left)), coverOf(t, r.top, r.left)!);
+      }
+      case 'TableSet': {
+        if (c.placement) [t.placement, t.dx, t.dy] = [c.placement, 0, 0];
+        if (t.placement !== 'inline') [t.dx, t.dy] = [(t.dx ?? 0) + c.dx / HU_PER_PX, (t.dy ?? 0) + c.dy / HU_PER_PX];
+        if (c.width !== undefined) {
+          const lines = colLines(t);
+          const scaled = lines.map((x) => Math.round((x * c.width!) / lines[t.cols]));
+          const widths = t.cells.map((cell) => scaled[cell.col + cell.colSpan] - scaled[cell.col]);
+          if (widths.some((x) => x < CELL_MIN_HU)) throw fail('TABLE_TOO_NARROW');
+          t.cells.forEach((cell, i) => (cell.width = widths[i]));
+        }
+        if (c.height !== undefined) {
+          const hs = rowHeights(t);
+          const sum = hs.reduce((a, b) => a + b, 0);
+          t.heights = Object.fromEntries(hs.map((x, i) => [i, (x * c.height!) / HU_PER_PX / sum]));
+        }
+        return start(t.cells[0]);
+      }
+      case 'TableMove': {
+        if (owner) throw fail('BAD_ARGS');
+        if (c.para >= w.paras.length) throw fail('BAD_POSITION');
+        const to = c.para + (c.after ? 1 : 0);
+        const from = t.para;
+        const alone = w.paras[from] === '' && w.tables.filter((x) => x.para === from).length === 1 && !w.pics.some((p) => p.para === from);
+        const whole = this.selOf(ref, { top: 0, left: 0, bottom: t.rows - 1, right: t.cols - 1 });
+        if (alone && (to === from || to === from + 1)) {
+          w.cells = whole;
+          return start(t.cells[0]);
+        }
+        const at = alone && to > from ? to - 1 : to;
+        w.tables.splice(w.tables.indexOf(t), 1);
+        const [text, shape] = alone ? [w.paras.splice(from, 1)[0], w.shapes.splice(from, 1)[0]] : ['', newShape(0)];
+        const move = (p: { para: number }) => {
+          if (alone && p.para > from) p.para--;
+          if (p.para >= at) p.para++;
+        };
+        w.tables.forEach(move);
+        w.pics.forEach(move);
+        w.paras.splice(at, 0, text);
+        w.shapes.splice(at, 0, shape);
+        [t.para, t.offset] = [at, 0];
+        w.tables.push(t);
+        w.tables.sort((x, y) => x.para - y.para || x.offset - y.offset);
+        const now = this.bodyRef(w.tables, t);
+        w.cells = { ...whole, table: now };
+        return this.cellStart(now, t, t.cells[0]);
       }
       case 'TableDelete': {
         const arr = owner ? list : w.tables;
@@ -3115,6 +3211,7 @@ export class FakeBackend implements AppBackend {
         return { ...c.start, cell: [] };
       case 'PasteRich':
       case 'TableCreate':
+      case 'TablePasteNew':
       case 'SetMemo':
       case 'DropMemo':
         return { ...c.at, cell: [] };
@@ -3149,6 +3246,7 @@ export class FakeBackend implements AppBackend {
         break;
       case 'TableMerge':
       case 'TableAlign':
+      case 'TablePaste':
         if (!ordered(c.range)) throw fail('BAD_ARGS');
         break;
       case 'TablePad': {
@@ -3193,7 +3291,7 @@ export class FakeBackend implements AppBackend {
               page: p.page, x: p.x, y: p.y, w: p.w, h: p.h,
               rows: p.t.rows, cols: p.t.cols, depth: p.depth, placeW: p.placeW,
               locked: m.viewOnly !== undefined || (locks?.has(p.ref.para) ?? false),
-              titleRows: p.t.titleRows ?? 0, splits: true,
+              titleRows: p.t.titleRows ?? 0, splits: true, placement: p.t.placement ?? 'block',
               cells: p.boxes,
               over: boxesOver(m, p.page),
             })),
@@ -4330,6 +4428,27 @@ export class FakeBackend implements AppBackend {
       const inside = (p: { para: number; offset: number }) => !which && !inTable && (p.para > a.para || (p.para === a.para && p.offset >= a.offset)) && (p.para < b.para || (p.para === b.para && p.offset < b.offset));
       const [tables, pictures, notes] = [m.tables.filter(inside), m.pics.filter(inside), notesIn(m.margins).filter((n) => !n.mark.cell && inside(n.mark))];
       return { clip, text, dropped: { tables: tables.length, pictures: pictures.length, notes: notes.length, fields: 0, others: 0 } };
+    });
+  }
+
+  /** 모양째 기억한 칸들(`docCopyCells`). */
+  private keptCells: FakeCells | null = null;
+
+  async docCopyCells(docId: DocId, revision: number, table: TableRef, range: CellRange): Promise<CellsCopy | null> {
+    return this.request('doc_copy_cells', { docId, revision, table, range }, docId, (e, m) => {
+      const clip = ++this.clips;
+      this.keptCells = null;
+      if (m.revision !== revision || this.summary(e, true).format === 'md') return null;
+      const { t } = this.tableAt(m.tables, table);
+      this.inTable(t, range);
+      const hit = JSON.parse(JSON.stringify(cellsIn(t, range))) as FakeCell[];
+      const [top, left] = [Math.min(...hit.map((c) => c.row)), Math.min(...hit.map((c) => c.col))];
+      const one = hit.length === 1;
+      const rows = one ? 1 : Math.max(...hit.map((c) => c.row + c.rowSpan)) - top;
+      const cols = one ? 1 : Math.max(...hit.map((c) => c.col + c.colSpan)) - left;
+      for (const c of hit) Object.assign(c, { row: c.row - top, col: c.col - left }, one && { rowSpan: 1, colSpan: 1 });
+      this.keptCells = { clip, rows, cols, cells: hit };
+      return { clip, rows, cols, objects: hit.some((c) => c.inner.length > 0), dropped: { tables: 0, pictures: 0, notes: 0, fields: 0, others: 0 } };
     });
   }
 

@@ -5,6 +5,13 @@ export const TABLE_TEXT = {
   notInTable: '표 안에 커서를 두고 다시 해 주세요.',
   needSelection: '합칠 칸을 먼저 고르세요.',
   sizeArg: '표 크기는 3x4처럼 적어 주세요.',
+  sideArg: '표 너비와 높이는 표 너비 120처럼 밀리미터로 적어 주세요.',
+  sideRange: '표 너비와 높이는 2에서 2000mm까지입니다.',
+  moveNested: '칸 안의 표는 문단 사이로 옮길 수 없습니다. 잘라내어 옮길 곳에 붙여 주세요.',
+  moveTop: '표 위에 문단이 없어 더 올릴 수 없습니다.',
+  moveBottom: '표 아래에 문단이 없어 더 내릴 수 없습니다.',
+  moveSideEffect: '표를 거기로 옮기면 고칠 수 없는 다른 곳이 바뀌어 그대로 두었습니다.',
+  seatStale: '그사이 문서가 바뀌어 표를 그대로 두었습니다. 다시 끌어 주세요.',
   colorArg: '색은 노랑·연두·하늘·분홍·회색이나 #rrggbb로 적어 주세요.',
   borderArg: '테두리는 모두·바깥·없음이나 점선 0.5 빨강처럼 적어 주세요. 선은 실선·파선·긴파선·점선·일점쇄선·이점쇄선·이중선·삼중선입니다.',
   borderWidth: `테두리 굵기는 ${BORDER_WIDTHS_MM.join('·')}mm 중 하나로 적어 주세요.`,
@@ -61,6 +68,7 @@ export const TABLE_TEXT = {
   pasteAllLocked: '잠긴 칸이 있어 넣지 않았습니다. 그 칸을 빼고 다시 붙여 주세요.',
   pasteNoTable: '표를 읽지 못해 넣지 않았습니다. 다시 해 주세요.',
   pasteAsText: '여기에는 표를 넣을 수 없어 글로 넣었습니다.',
+  pasteBare: '여기에는 칸의 모양을 옮길 수 없어 글만 넣었습니다.',
   pasteBigAsText: '표로 만들기에는 커서 글로 넣었습니다.',
 } as const;
 
@@ -94,6 +102,9 @@ export const announceText = {
   equal: { width: '칸 너비를 같게 함', height: '줄 높이를 같게 함' },
   /** 이미 그런 모양이라 핵심부가 아무것도 고치지 않았다(수정 번호가 그대로다). */
   unchanged: '바뀐 것이 없습니다.',
+  sized: '표 크기 바꿈',
+  moved: '표 옮김',
+  seated: { inline: '표를 글자처럼 놓음', block: '표가 자리를 차지하게 놓음', wrap: '글이 표를 둘러싸게 놓음' },
   rowKept: '바뀐 것이 없습니다. 줄은 글보다 낮아지지 않습니다.',
   created: '표 넣음',
   deleted: '표 지움',
@@ -115,6 +126,8 @@ export function tableErrorText(code: ErrorCode, ctx: { cmdKind?: string; rows?: 
       return ctx.cols === 1 ? TABLE_TEXT.oneCol : TABLE_TEXT.lastCol;
     case 'TABLE_SIZE':
       return TABLE_TEXT.tableSize;
+    case 'BAD_POSITION':
+      return ctx.cmdKind === 'TableMove' ? TABLE_TEXT.moveBottom : null;
     case 'BAD_ARGS':
       if (ctx.cmdKind === 'TableEqualize') return TABLE_TEXT.equalUneven;
       if (ctx.cmdKind === 'TableBorder') return TABLE_TEXT.borderCrossed;
@@ -124,6 +137,7 @@ export function tableErrorText(code: ErrorCode, ctx: { cmdKind?: string; rows?: 
     case 'SIDE_EFFECT_LOCKED':
       if (ctx.cmdKind === 'TableDelete') return TABLE_TEXT.deleteSideEffect;
       if (ctx.cmdKind === 'TableCreate') return TABLE_TEXT.createSideEffect;
+      if (ctx.cmdKind === 'TableMove') return TABLE_TEXT.moveSideEffect;
       return TABLE_TEXT.sideEffect;
     case 'ODT_EDIT_UNSUPPORTED':
       // 표 넣기는 표가 아닌 다른 고침 거절과 같은 글로 알린다.

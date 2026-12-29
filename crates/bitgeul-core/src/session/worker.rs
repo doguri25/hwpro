@@ -24,13 +24,13 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use crate::ai::off::Side;
-use crate::engine::{Brush, DocEngine, EngineError, Rich};
+use crate::engine::{Brush, Cells, DocEngine, EngineError, Rich};
 use crate::fsio;
 use crate::history;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, DocFormat, Dropped, EditCmd, EditResult, Editability, ErrorCode, FindOptions, FindRange, FindRects,
     DocCatalog, DocDues, DocMemos, DocTables, LinkAt, FindResult, FormatState, HistoryDiff, HistorySource, MarginKind, Motion, Moved, NoEndnote, NoMemo, NoNote, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo,
-    Selection, SlotAt, TextPos, ZoneInfo,
+    Selection, SlotAt, TextPos, ZoneInfo, CellRange, TableRef,
 };
 
 use super::gate::OpenGate;
@@ -74,6 +74,7 @@ pub(crate) enum Job {
     CopyFormat { start: TextPos, end: TextPos, reply: Reply<Brush> },
     /// 고른 글을 모양까지 뜨기. 수정 번호가 `revision`이 아니면 뜨지 않는다. 문서를 바꾸지 않는다.
     CopyRich { revision: u64, from: TextPos, to: TextPos, reply: Reply<Option<(Rich, String, Dropped)>> },
+    CopyCells { revision: u64, table: TableRef, range: CellRange, reply: Reply<Option<(Cells, Dropped)>> },
     PageNumber { page: u32, reply: Reply<PageNumberState> },
     Zone { page: u32, which: MarginKind, at: Option<(f32, f32)>, reply: Reply<ZoneInfo> },
     PageSetup { page: u32, reply: Reply<PageSetup> },
@@ -195,6 +196,9 @@ impl Job {
                 let _ = reply.send(Err(err()));
             }
             Job::CopyRich { reply, .. } => {
+                let _ = reply.send(Err(err()));
+            }
+            Job::CopyCells { reply, .. } => {
                 let _ = reply.send(Err(err()));
             }
             Job::PageNumber { reply, .. } => {
@@ -830,6 +834,9 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::CopyFormat { start, end, reply } => run_job(id, &mut engine, shared, reply, |e| e.copy_format(&start, &end)),
             Job::CopyRich { revision: seen, from, to, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 if e.revision() == seen { e.copy_rich(&from, &to) } else { Ok(None) }
+            }),
+            Job::CopyCells { revision: seen, table, range, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                if e.revision() == seen { e.copy_cells(&table, &range) } else { Ok(None) }
             }),
             Job::PageNumber { page, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.page_number_state(page).map(|mut r| {

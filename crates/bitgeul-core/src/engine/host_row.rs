@@ -501,7 +501,7 @@ fn host_pos(cmd: &EditCmd) -> TextPos {
     };
     match cmd {
         EditCmd::SetPicture { target, .. } | EditCmd::DeletePicture { target } => within(target),
-        EditCmd::TableDelete { table } => within(table),
+        EditCmd::TableDelete { table } | EditCmd::TableSet { table, .. } | EditCmd::TableMove { table, .. } => within(table),
         EditCmd::TableInsertRow { table, .. }
         | EditCmd::TableInsertCol { table, .. }
         | EditCmd::TableDeleteRows { table, .. }
@@ -511,7 +511,8 @@ fn host_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::TableMoveLine { table, .. }
         | EditCmd::TablePad { table, .. }
         | EditCmd::TableRowHeight { table, .. }
-        | EditCmd::TableEqualize { table, .. } => of_table(table),
+        | EditCmd::TableEqualize { table, .. }
+        | EditCmd::TablePaste { table, .. } => of_table(table),
         _ => start_pos(cmd),
     }
 }

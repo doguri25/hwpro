@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{Brush, Rich};
+use crate::engine::{Brush, Cells, Rich};
 
 /// 문서 형식. 열기 전이나 실패했을 때는 화면부에 `null`로 간다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -896,6 +896,46 @@ pub enum EditCmd {
     TableCreate { at: TextPos, rows: u16, cols: u16 },
     #[serde(rename_all = "camelCase")]
     TableDelete { table: TableRef },
+    /// `doc_copy_cells`가 뜬 칸들을 표의 `range`에 모양째 붙인다. 뜬 것이 한 칸이면 고른 칸마다, 고른 줄·칸이 뜬 것의 몇 배면 되풀이해서,
+    /// 아니면 고른 왼쪽 위부터 한 번 넣는다. 칸의 자리와 너비, 합친 모양은 붙는 표의 것이고, 그 칸에 있던 것은 없어진다. `clip`이 마지막에 뜬 것이
+    /// 아니면 `BAD_ARGS`. 결과의 `cells`는 붙은 범위이고, 다른 문서에서 떠 온 것 가운데 이 문서에 없어 뺀 것은 `EditResult.left_out`에 있다.
+    #[serde(rename_all = "camelCase")]
+    TablePaste {
+        table: TableRef,
+        range: CellRange,
+        clip: u32,
+        /// 뜬 칸. 문서 관리자가 채운다. 화면은 보내지도 받지도 않는다.
+        #[serde(skip)]
+        cells: Option<Cells>,
+    },
+    /// 뜬 칸들만 한 새 표를 `at`에 만든다. 합친 칸과 너비 비율은 뜬 그대로이고, 놓일 자리보다 넓으면 줄인다.
+    #[serde(rename_all = "camelCase")]
+    TablePasteNew {
+        at: TextPos,
+        clip: u32,
+        #[serde(skip)]
+        cells: Option<Cells>,
+    },
+    /// 표를 옮기거나 크기를 바꾼다. 준 것만 바뀐다. `width`와 `height`는 표 전체의 새 크기(HU)이고 칸을 같은 비율로 늘이거나 줄인다. 글이 다 들어가지
+    /// 않는 줄은 글에 맞춘 높이보다 낮아지지 않는다. `dx`·`dy`는 지금 자리에서 옮길 거리(HU)로, 글자처럼 놓인 표에는 뜻이 없다.
+    #[serde(rename_all = "camelCase")]
+    TableSet {
+        table: TableRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+        #[serde(default)]
+        dx: i32,
+        #[serde(default)]
+        dy: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<TablePlacement>,
+    },
+    /// 본문의 표를 문단 `para`의 앞(`after`면 뒤)으로 옮긴다. 글자처럼 놓였거나 자리를 차지하는 표를 끌어 옮길 때 쓴다. 표만 든 문단이면 문단째 가고,
+    /// 다른 글이 있으면 표만 새 문단으로 간다. `para`가 쪽 나눔으로 시작하면 앞에 넣은 표가 새 쪽의 처음이 된다.
+    #[serde(rename_all = "camelCase")]
+    TableMove { table: TableRef, para: u32, after: bool },
     /// 쪽 나누기(N1, 본문만. 표 칸 안이면 `NOT_EDITABLE`). `on`: 문단 맨 앞이면 그 문단에 쪽 나눔만 켜고, 가운데·끝이면
     /// 그 자리에서 문단을 나눠 뒤 문단을 새 쪽에서 시작한다. `on: false`: 그 문단의 쪽 나눔을 끈다(`offset`은 보지 않는다).
     /// 이미 그런 상태면 아무것도 하지 않는다.
@@ -1474,6 +1514,41 @@ pub struct Dropped {
     pub others: u32,
 }
 
+/// `doc_copy_cells`의 인자. `revision`은 화면이 칸을 고른 문서의 수정 번호다.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyCellsArgs {
+    pub doc_id: DocId,
+    pub revision: u64,
+    pub table: TableRef,
+    pub range: CellRange,
+}
+
+/// `doc_copy_cells`의 결과. 뜨지 않았으면(고친 뒤의 낡은 자리, 마크다운·odt) null이 온다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellsCopy {
+    /// `EditCmd::TablePaste.clip`. 앱 전체에서 마지막 하나만 기억한다.
+    pub clip: u32,
+    pub rows: u16,
+    pub cols: u16,
+    /// 칸 안에 표나 그림, 도형이 들었다.
+    pub objects: bool,
+    pub dropped: Dropped,
+}
+
+/// 표를 글과 어울리는 방식.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TablePlacement {
+    /// 글자처럼.
+    Inline,
+    /// 글 사이에(자리 차지).
+    Block,
+    /// 글이 옆으로 흐르게(둘러싸기).
+    Wrap,
+}
+
 /// `doc_catalog`의 인자.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1754,6 +1829,7 @@ pub struct TableItem {
     pub title_rows: u16,
     /// 쪽을 넘으면 나뉘는가. 거짓이면 제목 줄이 있어도 되풀이될 일이 없다.
     pub splits: bool,
+    pub placement: TablePlacement,
     pub cells: Vec<TableCellBox>,
     /// 이 표 위에 그려진 글상자의 네모 `[x, y, width, height]`(쪽 px). 이 안을 누르면 글상자다.
     pub over: Vec<[f32; 4]>,
@@ -2257,6 +2333,8 @@ pub enum LeftOut {
     Head,
     Tabs,
     Border,
+    /// 차트나 OLE 개체.
+    Object,
 }
 
 /// 선택 사각형 하나. 쪽 px@96dpi.

@@ -11,7 +11,7 @@
   import type { Intent } from './intentQueue';
   import { shortcutLetter } from '../keys';
   import { opensLink, PointerTracker, type PointerIntent } from './pointer';
-  import { copyInFlight, fromBoard, lastCopy, LateCopy, noteCopy, sawClipboard } from './copies';
+  import { copyInFlight, fromBoard, lastCopy, LateCopy, noteCopy, sawClipboard, wordless } from './copies';
   import type { CellClipboard } from '../table/cellClipboard';
   import { sameCell, type Point, type TableSession } from '../table/tableSession.svelte';
   import { BY_LIST, tableIntent, type TableIntent } from '../table/tableKeys';
@@ -622,7 +622,7 @@
     if (now !== null && e.clipboardData) {
       e.preventDefault();
       e.clipboardData.setData('text/plain', now);
-      noteCopy(now, false, editor.copyRich());
+      noteCopy(now, false, { rich: editor.copyRich() });
       if (cut) editor.dispatch({ kind: 'cut' });
       return;
     }
@@ -719,6 +719,15 @@
     const later = copyInFlight(notReady, text);
     sawClipboard(text);
     const html = cells ? (e.clipboardData?.getData('text/html') ?? '') : '';
+    if (!later && text === '' && cells && wordless()) {
+      // 그림만 든 칸처럼 글이 없는 칸을 복사했다.
+      commitComposition(true);
+      dropPicture();
+      typing = true;
+      e.preventDefault();
+      cells.paste({ text, html });
+      return;
+    }
     if (!later) {
       pastedHtml = html;
       feed({ t: 'paste', text }, e);

@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::CoreConfig;
-use bitgeul_core::engine::{Brush, DocEngine, Rich};
+use bitgeul_core::engine::{Brush, Cells, DocEngine, Rich};
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{
-    BlockKind, BorderKind, CellAlign, CellPad, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, EqualAxis, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement,
+    BlockKind, BorderKind, CellAlign, CellPad, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, EqualAxis, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement, TableRef,
     TextPos, ZoneField,
 };
 use bitgeul_core::session::DocManager;
@@ -52,7 +52,7 @@ fn open(hwpx: bool) -> DocEngine {
 }
 
 /// `at` 자리로 보내는 모든 명령. 자리를 받지 않는 명령(쪽 번호·용지·만들기·첫 쪽 감추기)만 없다. `pic`은 올려 둔 그림 이름.
-fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich) -> Vec<EditCmd> {
+fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich, cells: &Cells) -> Vec<EditCmd> {
     let (at, end) = (at.clone(), TextPos { offset: at.offset + 1, ..at.clone() });
     // 그 자리의 문단에 든 표·그림을 가리키는 꼴(칸 길이 새 자리를 지난다).
     let target = PicRef { section: at.section, para: at.para, cell: at.cell.clone(), control: 0 };
@@ -103,6 +103,10 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich) -> Vec<EditCmd>
         EditCmd::AddMemo { end: TextPos { offset: at.offset + 1, ..at.clone() }, start: at.clone(), text: "글".into(), author: String::new(), time: None },
         EditCmd::SetMemo { at: at.clone(), number: 1, text: "글".into() },
         EditCmd::InsertBox { at: at.clone(), width: 6000, height: 6000, placement: Placement::Inline },
+        EditCmd::TablePaste { table: t(), range, clip: 1, cells: Some(cells.clone()) },
+        EditCmd::TablePasteNew { at: at.clone(), clip: 1, cells: Some(cells.clone()) },
+        EditCmd::TableSet { table: t(), width: Some(9000), height: None, dx: 0, dy: 0, placement: None },
+        EditCmd::TableMove { table: t(), para: 0, after: false },
         EditCmd::DropMemo { at, number: 1 },
     ]
 }
@@ -153,6 +157,10 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::SetMemo { .. } => 40,
         EditCmd::DropMemo { .. } => 41,
         EditCmd::InsertBox { .. } => 42,
+        EditCmd::TablePaste { .. } => 43,
+        EditCmd::TablePasteNew { .. } => 44,
+        EditCmd::TableSet { .. } => 45,
+        EditCmd::TableMove { .. } => 46,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -176,11 +184,14 @@ fn every_command_is_refused_in_every_new_place() {
         let body = ZoneSpot::Body.find(e.core_for_test());
         let brush = e.copy_format(&body, &body).expect("서식 뜨기");
         let (rich, ..) = e.copy_rich(&body, &TextPos { offset: body.offset + 1, ..body.clone() }).expect("뜨기").expect("뜬 것");
+        let table = TableRef { section: 0, para: 1, cell: Vec::new(), control: 0 };
+        let one = CellRange { top: 0, left: 0, bottom: 0, right: 0 };
+        let (cells, _) = DocEngine::open(&edit_fixture(EditFixture::Table)).expect("열기").copy_cells(&table, &one).expect("뜨기").expect("뜬 칸");
         let (text, bytes) = (all_text(&e), e.export_for_save().expect("내보내기").r1);
         for spot in NEW {
             let at = spot.find(e.core_for_test());
-            let cmds = commands(&at, &pic, &brush, &rich);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=42).collect(), "빠진 명령");
+            let cmds = commands(&at, &pic, &brush, &rich, &cells);
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=46).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;
@@ -190,6 +201,8 @@ fn every_command_is_refused_in_every_new_place() {
                 let want = match cmd {
                     EditCmd::PageBreak { .. } => ErrorCode::NotEditable,
                     EditCmd::SetBlockKind { .. } => ErrorCode::BadPosition,
+                    // 칸 안의 표는 어디서나 문단 사이로 옮기지 않는다.
+                    EditCmd::TableMove { .. } => ErrorCode::BadArgs,
                     _ => ErrorCode::ZoneUnsupported,
                 };
                 assert_eq!(e.apply(std::slice::from_ref(&cmd), 0).expect_err(&what).code, want, "{what}");

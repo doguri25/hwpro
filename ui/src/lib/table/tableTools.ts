@@ -1,6 +1,6 @@
 // 표 도구의 내용: 항목과 그 항목이 뜻하는 일(틀은 chrome/ContextTool).
 import type { ToolItem } from '../chrome/contextTool';
-import type { CellAlign, CellSel, TableItem, TextPos } from '../protocol';
+import type { CellAlign, CellSel, TableItem, TablePlacement, TextPos } from '../protocol';
 import { chosenCells, cursorCell, parseTableCmdParts, severalIn, wholeRange, type TableCmd } from './tableCmds';
 import { FILL_COLORS, TABLE_TEXT } from './tableText';
 
@@ -27,10 +27,15 @@ export const TABLE_TOOL_TEXT = {
   title: '제목 줄',
   equalWidth: '너비 같게',
   equalHeight: '높이 같게',
+  seat: '배치',
+  inline: '글자처럼',
+  block: '자리 차지',
+  wrap: '둘러싸기',
+  size: '너비',
 } as const;
 
 /** 둘째 줄을 연 쪽(`main`은 없음). */
-export type ToolRow = 'main' | 'fill' | 'border' | 'look';
+export type ToolRow = 'main' | 'fill' | 'border' | 'look' | 'seat';
 
 export interface TableToolCtx {
   /** 도구가 다룰 표(커서를 품은 가장 안쪽 표나 칸 선택의 표). */
@@ -44,6 +49,8 @@ export interface TableToolCtx {
 const FILL_PREFIX = 'fill:';
 const BORDER_PREFIX = 'border:';
 const ALIGN_PREFIX = 'align:';
+const SEAT_PREFIX = 'seat:';
+const SEATS: readonly TablePlacement[] = ['inline', 'block', 'wrap'];
 const ALIGNS: readonly CellAlign[] = ['top', 'middle', 'bottom'];
 
 /**
@@ -66,7 +73,7 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
     const oneCell = r.top === r.bottom && r.left === r.right;
     items = [{ id: 'merge', label: TABLE_TOOL_TEXT.merge, disabled: oneCell }, fill, border, look, delRows, delCols];
   } else {
-    items = [{ id: 'rowBelow', label: TABLE_TOOL_TEXT.rowBelow }, { id: 'colRight', label: TABLE_TOOL_TEXT.colRight }, delRows, delCols, fill, look];
+    items = [{ id: 'rowBelow', label: TABLE_TOOL_TEXT.rowBelow }, { id: 'colRight', label: TABLE_TOOL_TEXT.colRight }, delRows, delCols, fill, look, { id: 'seat', label: TABLE_TOOL_TEXT.seat, pressed: open === 'seat' }];
     const cell = cursorCell(table, caret);
     if (cell && (cell.rowSpan > 1 || cell.colSpan > 1)) items.push({ id: 'split', label: TABLE_TOOL_TEXT.split });
   }
@@ -85,6 +92,14 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
       { id: BORDER_PREFIX + 'outside', label: TABLE_TOOL_TEXT.outsideLines },
       { id: BORDER_PREFIX + 'none', label: TABLE_TOOL_TEXT.noLines },
       { id: 'lineKind', label: TABLE_TOOL_TEXT.lineKind },
+      back,
+    ];
+    return { items, sub };
+  }
+  if (open === 'seat') {
+    const sub: ToolItem[] = [
+      ...SEATS.map((p): ToolItem => ({ id: SEAT_PREFIX + p, label: TABLE_TOOL_TEXT[p], pressed: table.placement === p })),
+      { id: 'side', label: TABLE_TOOL_TEXT.size },
       back,
     ];
     return { items, sub };
@@ -124,13 +139,15 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar:
     case 'split': return cmd('나누기', '');
     case 'fill':
     case 'border':
-    case 'look': return { open: id };
+    case 'look':
+    case 'seat': return { open: id };
     case 'back': return { open: 'main' };
     case 'title:on': return cmd('제목', '줄');
     case 'title:off': return cmd('제목', '줄 없음');
     case 'equal:width': return cmd('칸', '너비 같게');
     case 'equal:height': return cmd('줄', '높이 같게');
     case 'pad': return { bar: '/칸 여백 ' };
+    case 'side': return { bar: '/표 너비 ' };
     case 'lineKind': return { bar: '/테두리 ' };
   }
   if (id.startsWith(FILL_PREFIX)) {
@@ -141,6 +158,8 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar:
     const v = id.slice(BORDER_PREFIX.length);
     return cmd('테두리', v === 'all' ? '모두' : v === 'outside' ? '바깥' : v === 'none' ? '없음' : '');
   }
+  const seat = SEATS.find((p) => id === SEAT_PREFIX + p);
+  if (seat) return cmd('표', TABLE_TOOL_TEXT[seat]);
   const align = ALIGNS.find((a) => id === ALIGN_PREFIX + a);
   if (align) return cmd('칸', TABLE_TOOL_TEXT[align]);
   throw new Error(`알 수 없는 표 도구: ${id}`);

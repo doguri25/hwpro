@@ -99,7 +99,7 @@ fn resize(core: &mut DocumentCore, at: &TableAt, updates: &[(usize, i32)]) -> Re
 }
 
 /// 칸마다 (왼쪽 끝, 오른쪽 끝) HU 자리: 칸의 첫 줄에서 왼쪽에 있는 칸 너비의 합부터. 표 너비는 줄 합 가운데 가장 큰 것.
-fn spans(grid: &Grid) -> (Vec<(u64, u64)>, u64) {
+pub(super) fn spans(grid: &Grid) -> (Vec<(u64, u64)>, u64) {
     let row_cells = |r: u16| grid.cells.iter().filter(move |g| g.row <= r && r < g.row.saturating_add(g.row_span));
     let total = (0..grid.rows).map(|r| row_cells(r).map(|g| u64::from(g.width)).sum::<u64>()).max().unwrap_or(0);
     let edges = grid
@@ -125,9 +125,15 @@ pub(super) fn fit_to_place(core: &mut DocumentCore, table: &TableRef) -> Result<
             return Ok(());
         }
     };
+    let total = spans(&super::resolve(core, table)?.grid).1;
+    if total <= w { Ok(()) } else { scale_to(core, table, w) }
+}
+
+/// 표의 너비를 `w`로: 금의 자리를 모두 같은 비율로 옮긴다. 줄이다가 최소 너비보다 좁아지는 칸이 있으면 `TABLE_TOO_NARROW`이고 아무것도 바꾸지 않는다.
+pub(super) fn scale_to(core: &mut DocumentCore, table: &TableRef, w: u64) -> Result<(), EngineError> {
     let at = super::resolve(core, table)?;
     let (edges, total) = spans(&at.grid);
-    if total <= w || total == 0 {
+    if total == 0 {
         return Ok(());
     }
     let t = model(core, table)?;

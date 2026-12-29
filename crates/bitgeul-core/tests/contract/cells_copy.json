@@ -1,0 +1,13 @@
+{
+  "clip": 3,
+  "rows": 2,
+  "cols": 3,
+  "objects": true,
+  "dropped": {
+    "tables": 0,
+    "pictures": 0,
+    "notes": 1,
+    "fields": 0,
+    "others": 0
+  }
+}

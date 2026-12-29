@@ -9,19 +9,19 @@ const box = (row: number, col: number, rowSpan = 1, colSpan = 1, idx = row * 2 +
   row, col, rowSpan, colSpan, x: 0, y: 0, w: 1, h: 1, minW: 1, align: 'middle', start: pos(idx), end: pos(idx),
 });
 const item = (locked = false): TableItem => ({
-  at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 1, h: 1, rows: 2, cols: 2, depth: 0, placeW: 1, locked, titleRows: 0, splits: true, over: [],
+  at: AT, anchor: pos(0), page: 0, x: 0, y: 0, w: 1, h: 1, rows: 2, cols: 2, depth: 0, placeW: 1, locked, titleRows: 0, splits: true, placement: 'block', over: [],
   cells: [box(0, 0, 1, 2, 0), box(1, 0, 1, 1, 2), box(1, 1, 1, 1, 3)],
 });
 const sel = (top: number, left: number, bottom: number, right: number): CellSel => ({ table: AT, range: { top, left, bottom, right } });
 const labels = (xs: { label: string }[]) => xs.map((x) => x.label);
 
 describe('tableTools', () => {
-  test('caret: six items; merged cell adds 나누기', () => {
+  test('caret: seven items; merged cell adds 나누기', () => {
     const plain = tableTools({ table: item(), selection: null, caret: pos(2), open: 'main' });
-    expect(labels(plain.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경', '칸 모양']);
+    expect(labels(plain.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경', '칸 모양', '배치']);
     expect(plain.sub).toEqual([]);
     const merged = tableTools({ table: item(), selection: null, caret: pos(0), open: 'main' });
-    expect(labels(merged.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경', '칸 모양', '나누기']);
+    expect(labels(merged.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경', '칸 모양', '배치', '나누기']);
   });
   test('selection: 합치기 배경 테두리 칸 모양 줄 지우기 칸 지우기; 합치기 off for one cell', () => {
     const many = tableTools({ table: item(), selection: sel(1, 0, 1, 1), caret: null, open: 'main' });
@@ -36,6 +36,15 @@ describe('tableTools', () => {
     expect(labels(t.sub)).toEqual(['노랑', '연두', '하늘', '분홍', '회색', '없음', '돌아가기']);
     expect(t.sub.slice(0, 5).map((s) => s.swatch)).toEqual(['#fff2cc', '#e2efda', '#ddebf7', '#fce4d6', '#d9d9d9']);
     expect(t.sub[5].swatch).toBeUndefined();
+  });
+  test('seat sub row shows how the table sits', () => {
+    const t = tableTools({ table: { ...item(), placement: 'wrap' }, selection: null, caret: pos(2), open: 'seat' });
+    expect(t.items.find((i) => i.id === 'seat')?.pressed).toBe(true);
+    expect(labels(t.sub)).toEqual(['글자처럼', '자리 차지', '둘러싸기', '너비', '돌아가기']);
+    expect(labels(t.sub.filter((i) => i.pressed))).toEqual(['둘러싸기']);
+    expect(pickTableTool('seat')).toEqual({ open: 'seat' });
+    expect(pickTableTool('seat:block')).toEqual({ name: '표 놓기', placement: 'block' });
+    expect(pickTableTool('side')).toEqual({ bar: '/표 너비 ' });
   });
   test('border sub row', () => {
     const t = tableTools({ table: item(), selection: sel(0, 0, 1, 1), caret: null, open: 'border' });

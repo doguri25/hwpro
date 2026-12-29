@@ -24,7 +24,7 @@ pub mod tree;
 mod unit_check;
 mod uncross;
 mod unit_header;
-mod unpen;
+pub(crate) mod unpen;
 pub mod verify;
 
 use std::fmt;

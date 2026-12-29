@@ -185,11 +185,31 @@ fn write(core: &mut DocumentCore, at: &TableAt, table: &TableRef, cells: &[(usiz
 
 /// 묶음 안에서 부른다. 고른 줄을 `height`로 하고 나머지 줄은 그려지던 높이로 둔다. 답은 고른 덩이마다 그려진 높이(글이 더 높으면 글 높이).
 fn set_rows(core: &mut DocumentCore, watch: &mut Watch, at: &TableAt, table: &TableRef, top: u16, bottom: u16, height: i64) -> Result<Vec<i64>, EngineError> {
+    set_bands(core, watch, at, table, |rows| rows.chosen(top, bottom).iter().map(|n| (*n > 0).then_some(n * height)).collect())
+}
+
+/// 묶음 안에서 부른다. 표 전체의 높이를 `height`로: 줄마다 그려진 높이를 같은 비율로 바꾼다. 글이 더 높은 줄은 글 높이에 머문다.
+pub(super) fn scale_to(core: &mut DocumentCore, watch: &mut Watch, at: &TableAt, table: &TableRef, height: i64) -> Result<(), EngineError> {
+    let aim = |rows: &Bands| {
+        let sum = rows.heights.iter().sum::<i64>().max(1);
+        let room = (height - rows.gap * (rows.heights.len() as i64 + 1)).max(1);
+        let edges = rows.heights.iter().scan(0, |y, h| {
+            *y += h;
+            Some(*y * room / sum)
+        });
+        let mut last = 0;
+        edges.map(|y| Some((y - std::mem::replace(&mut last, y)).max(i64::from(*ROW_HEIGHT_HU.start())))).collect()
+    };
+    set_bands(core, watch, at, table, aim).map(drop)
+}
+
+/// 묶음 안에서 부른다. `aim`이 답한 덩이는 그 높이로 하고 나머지는 그려지던 높이로 둔다.
+fn set_bands(core: &mut DocumentCore, watch: &mut Watch, at: &TableAt, table: &TableRef, aim: impl FnOnce(&Bands) -> Vec<Option<i64>>) -> Result<Vec<i64>, EngineError> {
     let rows = measured(core, watch, at, table)?;
     let tbl = model(core, table)?;
     let before = Before { grid: &at.grid, rows, cells: cell_heights(tbl) };
     let was = &before.rows.heights;
-    let hit: Vec<Option<i64>> = before.rows.chosen(top, bottom).iter().map(|n| (*n > 0).then_some(n * height)).collect();
+    let hit = aim(&before.rows);
     let sum = |rows: &[i64]| rows.iter().sum::<i64>() + before.rows.gap * (rows.len() as i64 + 1);
     let chosen = |now: &Bands| -> Vec<i64> { (0..hit.len()).filter(|b| hit[*b].is_some()).map(|b| now.heights[b]).collect() };
     // 글 높이는 그려 봐야 안다. 본문에 글자처럼 놓인 표는 표 높이가 작으면 줄을 줄이고, 그 밖의 표(칸 안의 표도)는 크면 끝 줄을 늘이므로

@@ -77,8 +77,24 @@ pub(crate) fn exec_create(
         return Err(EngineError::bad_position());
     };
     let widths = even_widths(place_width(core, at)?, *cols)?;
+    let (applied, _) = make(core, journal, cmd, at, (*rows, *cols), &widths, |_, _| Ok(()))?;
+    Ok((applied, None))
+}
+
+/// `at`에 새 표를 만들고 `fill`로 채운다. 만들거나 채우지 못하면 문서는 그대로다. 결과 커서는 첫 칸이다.
+pub(super) fn make(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    cmd: &EditCmd,
+    at: &TextPos,
+    (rows, cols): (u16, u16),
+    widths: &[u32],
+    fill: impl FnOnce(&mut DocumentCore, &TableRef) -> Result<(), EngineError>,
+) -> Result<(Applied, TableRef), EngineError> {
     let guard = Guard::begin(core, journal, at.section, at.para)?;
-    let made = past_slot(core, at).and_then(|at| create(core, &at, *rows, *cols, &widths));
+    let made = past_slot(core, at)
+        .and_then(|at| create(core, &at, rows, cols, widths))
+        .and_then(|r| fill(core, &r).map(|()| r));
     let new_ref = match made {
         Ok(r) => r,
         Err(e) => {
@@ -95,7 +111,7 @@ pub(crate) fn exec_create(
         Ok(t) => cell_start(&new_ref, &t.grid, 0, 0),
         Err(_) => at.clone(),
     };
-    Ok((Applied { forward: cmd.clone(), undo, caret }, None))
+    Ok((Applied { forward: cmd.clone(), undo, caret }, new_ref))
 }
 
 /// 표를 만들 자리. 빈 누름틀로 끝나는 문단의 끝이면 Enter처럼 그 아래에 빈 문단을 만들고 거기로 간다: rhwp는 그 자리에서 문단을 나누며 틀을 표 아래
@@ -177,7 +193,7 @@ pub(crate) fn exec_delete(
     Ok((Applied { caret, ..applied }, None))
 }
 
-fn delete(core: &mut DocumentCore, at: &TableAt, r: &TableRef) -> Result<(), EngineError> {
+pub(super) fn delete(core: &mut DocumentCore, at: &TableAt, r: &TableRef) -> Result<(), EngineError> {
     let (s, p) = (r.section as usize, r.para as usize);
     let end_before = top_end(core, r);
     let native = |core: &mut DocumentCore| {

@@ -59,7 +59,11 @@
 //! 미주 번호(19절): 각주와 똑같이 보되 따로 센다. 번호를 되돌려 놓는 것은 다시 매겼다고 적은 종류의 칸뿐이므로, 미주만 넣은 구역에서 각주
 //! 번호가 달라지거나 그 거꾸로면 거절한다.
 //!
-//! 메모(hwpx만): 병합본의 필드를 받은 파일·R1의 것과 문서째 견준다(`check_fields`). 받은 파일에 없던 필드는 메모뿐이고, 새 메모는 ① 그
+//! 새 필드(hwpx만): 병합본의 필드를 받은 파일·R1의 것과 문서째 견준다(`check_fields`). 메모가 아닌 새 필드(링크, 누름틀)는 ① 번호를 받은 파일의
+//! 어느 필드도 쓰지 않으며 병합본에 하나뿐이고 ② 끝 표지가 같은 단위의 같은 글 목록에서 시작 뒤에 하나뿐이며 ③ 안에 인자뿐이고 ④ R1의 같은
+//! 필드와 토큰이 같아야 한다.
+//!
+//! 메모(hwpx만): 새 메모는 ① 그
 //! 번호를 받은 파일의 어느 필드도 쓰지 않으며 병합본에 하나뿐이고 ② 끝 표지가 같은 문단에서 시작 뒤에 하나뿐이며 ③ 메모 번호가 명령의 것과
 //! 같고 다른 메모와 겹치지 않고 ④ 메모 글이 글 문단뿐이며 ⑤ R1의 같은 메모와 토큰이 같아야 한다. R1의 새 메모는 모두 병합본에 있어야 하고,
 //! 받은 메모는 R1에서도 없어졌을 때만 없어질 수 있다(번호가 u32가 아닌 메모를 받은 문서에서는 이것을 다시 연 뒤의 견줌이 본다). 읽는
@@ -1713,16 +1717,21 @@ const MEMO_TEXT: &[&str] = &["p", "run", "t", "tab", "lineBreak", "nbSpace", "fw
 struct Begin {
     at: (u32, u32),
     para: Option<usize>,
+    /// 품은 글 목록(`subList`)을 연 토큰의 순번. 본문이면 없다.
+    list: Option<usize>,
     from: usize,
     id: String,
-    /// 메모면 (메모 번호, 글이 글 문단뿐인가, 시작부터 닫기까지의 토큰).
-    memo: Option<(String, bool, Vec<Tok>)>,
+    /// 메모면 (메모 번호, 글이 글 문단뿐인가).
+    memo: Option<(String, bool)>,
+    /// 시작부터 닫기까지의 토큰.
+    own: Vec<Tok>,
 }
 
 /// 끝 표지 하나. `id`는 가리키는 필드의 번호, 나머지는 `Begin`과 같다.
 struct End {
     at: (u32, u32),
     para: Option<usize>,
+    list: Option<usize>,
     from: usize,
     id: String,
 }
@@ -1763,25 +1772,23 @@ impl Fields {
             }
             let at = (u32::try_from(section).ok()?, u32::try_from(u).ok()?);
             let t = hwpx_toks(unit, true)?;
-            let mut paras: Vec<usize> = Vec::new();
+            let (mut paras, mut lists): (Vec<usize>, Vec<usize>) = Default::default();
             for (i, tok) in t.iter().enumerate() {
+                let (para, list) = (paras.last().copied(), lists.last().copied());
                 match tok {
                     Tok::Open(n, _) if n == "p" => paras.push(i),
                     Tok::Close(n) if n == "p" => drop(paras.pop()),
+                    Tok::Open(n, _) if n == "subList" => lists.push(i),
+                    Tok::Close(n) if n == "subList" => drop(lists.pop()),
                     Tok::Open(n, a) if n == "fieldEnd" => {
-                        self.ends.push(End { at, para: paras.last().copied(), from: i, id: tok_attr(a, "beginIDRef").to_string() });
+                        self.ends.push(End { at, para, list, from: i, id: tok_attr(a, "beginIDRef").to_string() });
                     }
                     Tok::Open(n, a) if n == "fieldBegin" => {
                         let id = tok_attr(a, "id").to_string();
-                        let memo = if tok_attr(a, "type") == "MEMO" {
-                            let own = t.get(i..=tok_close(&t, i)?)?;
-                            let (number, plain) = read_memo(own)?;
-                            Some((number, plain, own.to_vec()))
-                        } else {
-                            None
-                        };
+                        let own = t.get(i..=tok_close(&t, i)?)?.to_vec();
+                        let memo = if tok_attr(a, "type") == "MEMO" { Some(read_memo(&own)?) } else { None };
                         self.counts.entry(id.clone()).or_default()[usize::from(memo.is_some())] += 1;
-                        self.begins.push(Begin { at, para: paras.last().copied(), from: i, id, memo });
+                        self.begins.push(Begin { at, para, list, from: i, id, memo, own });
                     }
                     _ => {}
                 }
@@ -1833,21 +1840,32 @@ fn read_memo(t: &[Tok]) -> Option<(String, bool)> {
     Some((number, named && paras && plain))
 }
 
-/// 병합본(`x`)의 필드가 모듈 주석 "메모"를 지키는가. 어기면 그 자리의 `Outside`.
+/// 메모가 아닌 필드의 안에 있어도 되는 요소.
+fn is_argument(name: &str) -> bool {
+    name == "parameters" || name.strip_suffix("Param").is_some_and(|kind| kind.chars().all(|c| c.is_ascii_lowercase()))
+}
+
+/// 병합본(`x`)의 필드가 모듈 주석 "새 필드"와 "메모"를 지키는가. 어기면 그 자리의 `Outside`.
 fn check_fields(o: &Fields, x: &Fields, r: &Fields) -> Result<(), VerifyFailure> {
     let out = |at: (u32, u32)| Err(VerifyFailure::Outside { section: at.0, unit: at.1 });
     for b in &x.begins {
         if x.count(&b.id, b.memo.is_some()) <= o.count(&b.id, b.memo.is_some()) {
             continue;
         }
-        let Some((number, plain, own)) = &b.memo else { return out(b.at) };
         let ends: Vec<_> = x.ends.iter().filter(|e| e.id == b.id).collect();
-        let paired = matches!(ends[..], [e] if e.at == b.at && b.para.is_some() && e.para == b.para && e.from > b.from);
-        let alone = x.count(&b.id, false) + x.count(&b.id, true) == 1
-            && x.begins.iter().filter(|c| c.memo.as_ref().is_some_and(|m| m.0 == *number)).count() == 1;
+        let [end] = ends[..] else { return out(b.at) };
+        let after = end.at == b.at && b.para.is_some() && end.para.is_some() && end.from > b.from;
+        let good = match &b.memo {
+            Some((number, plain)) => {
+                let numbered = x.begins.iter().filter(|c| c.memo.as_ref().is_some_and(|m| m.0 == *number)).count();
+                *plain && end.para == b.para && numbered == 1
+            }
+            None => end.list == b.list && b.own[1..].iter().all(|t| !matches!(t, Tok::Open(n, _) if !is_argument(n))),
+        };
+        let alone = x.count(&b.id, false) + x.count(&b.id, true) == 1;
         let mut twins = r.begins.iter().filter(|c| c.id == b.id);
-        let same = matches!((twins.next(), twins.next()), (Some(Begin { memo: Some(m), .. }), None) if toks_eq(&m.2, own));
-        if o.knows(&b.id) || !paired || !alone || !plain || !same {
+        let same = matches!((twins.next(), twins.next()), (Some(twin), None) if twin.memo.is_some() == b.memo.is_some() && toks_eq(&twin.own, &b.own));
+        if o.knows(&b.id) || !after || !good || !alone || !same {
             return out(b.at);
         }
     }
@@ -2599,6 +2617,44 @@ mod tests {
         assert_eq!(check_fields(&list("<hp:p/>"), &cells(memo), &cells(memo)), Ok(()));
         assert_eq!(check_fields(&list("<hp:p/>"), &cells(&apart), &cells(&apart)), at);
         assert_eq!(check_fields(&list("<hp:p/>"), &now, &list(&memo.replace("글", "말"))), at);
+    }
+
+    /// 메모가 아닌 새 필드(붙인 칸의 링크와 누름틀). 병합과 같은 것을 따로 본다.
+    #[test]
+    fn a_new_plain_field_is_whole_and_stays_in_its_list() {
+        let list = |paras: &str| {
+            let x = format!(r#"<hs:sec xmlns:hs="s" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">{paras}</hs:sec>"#);
+            let mut f = Fields::default();
+            f.read(0, &x).expect("읽기");
+            f
+        };
+        let at = Err(VerifyFailure::Outside { section: 0, unit: 0 });
+        let begin = |inner: &str| format!(r#"<hp:ctrl><hp:fieldBegin id="7" type="CLICK_HERE">{inner}</hp:fieldBegin></hp:ctrl>"#);
+        let b = begin(r#"<hp:parameters cnt="1"><hp:stringParam name="Command">이름</hp:stringParam></hp:parameters>"#);
+        let e = r#"<hp:ctrl><hp:fieldEnd beginIDRef="7"/></hp:ctrl>"#.to_string();
+        let t = "<hp:t>글</hp:t>";
+        let p = |inner: &str| format!("<hp:p><hp:run>{inner}</hp:run></hp:p>");
+        let cells = |list: &[String]| p(&format!("<hp:tbl>{}</hp:tbl>", list.iter().map(|c| format!("<hp:subList>{c}</hp:subList>")).collect::<String>()));
+        let sound = p(&format!("{b}{t}{e}"));
+        for (now, want) in [
+            (sound.clone(), Ok(())),
+            (cells(&[format!("{}{}", p(&b), p(&e))]), Ok(())),
+            (cells(&[p(&b), p(&e)]), at),
+            (format!("{}{}", p(&b), p(&e)), at),
+            (p(&format!("{e}{t}{b}")), at),
+            (p(&b), at),
+            (p(&format!("{b}{t}{e}{e}")), at),
+            (p(&format!("{}{t}{e}", begin(&format!("<hp:subList>{}</hp:subList>", p(t))))), at),
+        ] {
+            let now = list(&now);
+            assert_eq!(check_fields(&list("<hp:p/>"), &now, &now), want);
+        }
+        let now = list(&sound);
+        for was in [p(&b), p(&e)] {
+            assert_eq!(check_fields(&list(&was), &now, &now), if was.contains("fieldBegin") { Ok(()) } else { at }, "{was}");
+        }
+        assert_eq!(check_fields(&list("<hp:p/>"), &now, &list(&sound.replace("이름", "성명"))), at, "R1과 다른 필드");
+        assert_eq!(check_fields(&list("<hp:p/>"), &now, &list("<hp:p/>")), at, "R1에 없는 필드");
     }
 
     /// 받은 필드의 끝이 시작보다 먼저 적히거나, 한쪽만 남거나, 끝이 둘이면 거절한다. 통째로 지웠거나 문단이 나뉜 것은 된다. 받은 파일에서 번호가

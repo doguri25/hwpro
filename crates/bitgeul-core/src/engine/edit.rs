@@ -137,7 +137,7 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::SetBlockKind { start, end, .. }
         | EditCmd::AddMemo { start, end, .. } => vec![start.clone(), end.clone()],
         // 표 명령(M3e): 표를 품은 최상위 문단의 처음. 새 표는 넣을 자리.
-        EditCmd::TableCreate { at, .. } => vec![at.clone()],
+        EditCmd::TableCreate { at, .. } | EditCmd::TablePasteNew { at, .. } => vec![at.clone()],
         EditCmd::TableInsertRow { table, .. }
         | EditCmd::TableInsertCol { table, .. }
         | EditCmd::TableDeleteRows { table, .. }
@@ -150,6 +150,9 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::TableAlign { table, .. }
         | EditCmd::TablePad { table, .. }
         | EditCmd::TableTitle { table, .. }
+        | EditCmd::TablePaste { table, .. }
+        | EditCmd::TableSet { table, .. }
+        | EditCmd::TableMove { table, .. }
         | EditCmd::TableRowHeight { table, .. }
         | EditCmd::TableEqualize { table, .. }
         | EditCmd::TableDelete { table } => vec![pic_para_pos(table)],
@@ -165,6 +168,7 @@ pub(crate) fn keeps_caret(cmd: &EditCmd) -> bool {
             | EditCmd::TableRowHeight { .. }
             | EditCmd::TableEqualize { .. }
             | EditCmd::TableTitle { .. }
+            | EditCmd::TableSet { .. }
             | EditCmd::AddMemo { .. }
             | EditCmd::SetMemo { .. }
             | EditCmd::DropMemo { .. }
@@ -205,7 +209,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::SetBlockKind { start, .. }
         | EditCmd::AddMemo { start, .. } => start.clone(),
         EditCmd::SetMemo { at, .. } | EditCmd::DropMemo { at, .. } => at.clone(),
-        EditCmd::TableCreate { at, .. } => at.clone(),
+        EditCmd::TableCreate { at, .. } | EditCmd::TablePasteNew { at, .. } => at.clone(),
         EditCmd::TableInsertRow { table, .. }
         | EditCmd::TableInsertCol { table, .. }
         | EditCmd::TableDeleteRows { table, .. }
@@ -218,6 +222,9 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::TableAlign { table, .. }
         | EditCmd::TablePad { table, .. }
         | EditCmd::TableTitle { table, .. }
+        | EditCmd::TablePaste { table, .. }
+        | EditCmd::TableSet { table, .. }
+        | EditCmd::TableMove { table, .. }
         | EditCmd::TableRowHeight { table, .. }
         | EditCmd::TableEqualize { table, .. }
         | EditCmd::TableDelete { table } => pic_para_pos(table),
@@ -279,6 +286,10 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TablePaste { .. }
+        | EditCmd::TablePasteNew { .. }
+        | EditCmd::TableSet { .. }
+        | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. } => false,
@@ -375,6 +386,10 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TablePaste { .. }
+        | EditCmd::TablePasteNew { .. }
+        | EditCmd::TableSet { .. }
+        | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. } => table::precheck(cmd)?,
@@ -720,6 +735,10 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
         | EditCmd::TableTitle { .. }
+        | EditCmd::TablePaste { .. }
+        | EditCmd::TablePasteNew { .. }
+        | EditCmd::TableSet { .. }
+        | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }
         | EditCmd::TableDelete { .. } => table::exec_table(core, journal, cmd).map(|(a, _)| a),
