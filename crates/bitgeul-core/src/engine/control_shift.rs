@@ -30,7 +30,7 @@ pub(crate) struct Controls {
 /// 컨트롤을 넣거나 뺄 수 있는데 화면이 명령만으로는 그 자리를 모르는 것인가. 저마다 구역 하나만 건드린다.
 fn may_shift(cmd: &EditCmd) -> bool {
     match cmd {
-        EditCmd::SetPageNumber { .. } | EditCmd::AddMemo { .. } => true,
+        EditCmd::SetPageNumber { .. } | EditCmd::AddMemo { .. } | EditCmd::DropMemo { .. } => true,
         EditCmd::ReplaceRange { text, .. } => text.is_empty(),
         _ => zone_make::is_arrange(cmd),
     }

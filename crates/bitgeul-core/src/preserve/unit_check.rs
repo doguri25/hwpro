@@ -65,6 +65,12 @@
 //! 받은 메모는 R1에서도 없어졌을 때만 없어질 수 있다(번호가 u32가 아닌 메모를 받은 문서에서는 이것을 다시 연 뒤의 견줌이 본다). 읽는
 //! 코드는 이 파일에 따로 있다(병합의 `new_memo`를 부르지 않는다).
 //!
+//! hwp의 메모(`hwp_memos_ok`): 메모의 글은 마지막 구역의 끝 목록에 모여 있어 문단 단위에 들지 않는다. ① 목록의 바탕쪽과, 마지막이 아닌 구역의 끝
+//! 목록은 원본과 바이트까지 같다. ② 메모의 글은 원본의 것이거나 R1의 것이고, R1의 것이면 글 문단뿐이며 병합본에 하나뿐이고, 새 메모거나
+//! 편집 지도가 고쳤다고 적은 메모다. ③ 새 메모의 번호와 필드 번호는 받은 파일이 쓰지 않은 것이고, 그 필드는 하나이며 같은 문단에서 메모의
+//! 끝 표지(그 번호를 적은 것)로 닫힌다. 받은 파일에서 번호가 겹치는 메모의 글은 원본의 것뿐이고, 없어진 필드의 수만큼만 빠진다. ④ 원본의 글이 없어지면 그 메모의 필드도 R1과 병합본에 없다. ⑤ 남은 메모의 필드에는 글이 있다.
+//! ⑥ R1의 새 메모는 모두 병합본에 있다. 읽는 코드는 이 파일에 따로 있다(병합의 `memo_tail`을 부르지 않는다).
+//!
 //! 필드의 차례(hwpx만, `check_order`): 받은 파일에서 번호가 하나뿐이고 한 문단에서 시작이 끝보다 앞이던 필드(링크, 누름틀, 메모)는
 //! 병합본에서도 시작과 끝이 하나씩이고 시작이 앞이다. 통째로 없어지는 것은 된다. 받은 파일부터 겹치거나 뒤집힌 필드는 보지 않는다.
 //!
@@ -111,7 +117,7 @@ use super::inner_hwpx::{drop_run_seams, own_toks};
 use super::locks::{CellLock, InnerUnit, ParaLock, TableLock, UnitAt};
 use super::note_num::NoteGates;
 use super::records::{
-    cfb_streams, compressed, glyphs, header_attr, parse_recs, plain, section_names, settled, unit_hash, units, Glyph, RIGHT_TAB,
+    cfb_streams, compressed, glyphs, header_attr, parse_recs, plain, section_names, settled, split_tail, unit_hash, units, Glyph, RIGHT_TAB,
     TAB, TAG_CTRL_HEADER, TAG_LIST_HEADER, TAG_PAGE_DEF, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::hwp::mask_ext_payloads;
@@ -168,6 +174,13 @@ fn check_units(
 pub(crate) fn received_sections(base: &PreserveBase, merged: &[u8], r1: &[u8], pages: &[u32]) -> Vec<bool> {
     let undone = |k: usize, body: &[u8]| {
         let was = &base.sections[k];
+        let (body, tail) = match base.format {
+            BaseFormat::Hwp => split_tail(body).unwrap_or((body, &[])),
+            BaseFormat::Hwpx => (body, &[][..]),
+        };
+        if base.tails.get(k).is_some_and(|t| t.r0 != <[u8; 32]>::from(Sha256::digest(tail))) {
+            return false;
+        }
         hashes(base.format, body).is_some_and(|now| now.len() == was.len() && now.iter().zip(was).all(|(n, w)| n.masked == w.masked))
     };
     let all = || {
@@ -1254,32 +1267,200 @@ fn hwp_sections(
         let first = props.and_then(|r| le16(info.get(r.body..r.end)?, at));
         check_numbers(kind, &all.ok_or(BROKEN)?, first.ok_or(BROKEN)?, journal)?;
     }
+    let mut memos = [HwpMemos::default(), HwpMemos::default(), HwpMemos::default()];
+    let mut ends = [0; 2];
     for (k, name) in names.iter().enumerate() {
         let section = u32::try_from(k).map_err(|_| BROKEN)?;
         let st = VerifyFailure::Structure { section, unit: 0 };
         let ob = plain(&o, name, comp_o).map_err(|_| st)?;
         let xb = plain(&x, name, comp_x).map_err(|_| st)?;
+        let rb = plain(&r, name, comp_r).map_err(|_| st)?;
+        for (m, b) in memos.iter_mut().zip([&ob, &xb, &rb]) {
+            m.read(section, b).ok_or(st)?;
+        }
         if ob == xb {
             continue;
         }
-        let rb = plain(&r, name, comp_r).map_err(|_| st)?;
         let (tagged, lost) = (hwp_tagged(&x, &xb), dropped && hwp_tagged(&r, &rb) && !hwp_tagged(&o, &ob));
+        // 구역 끝 목록은 마지막 문단의 것이 아니다. 따로 본다(`check_hwp_memos`).
+        let [ob, xb, rb] = [&ob, &xb, &rb].map(|b| split_tail(b).map(|s| s.0));
+        let (ob, xb, rb) = (ob.map_err(|_| st)?, xb.map_err(|_| st)?, rb.map_err(|_| st)?);
         let slices = |b: &[u8]| -> Option<(Vec<Range<usize>>, usize)> {
             let us = units(&parse_recs(b).ok()?);
             let paras = us.iter().take_while(|u| u.tag == TAG_PARA_HEADER).count();
             Some((us.iter().map(|u| u.start..u.end).collect(), paras))
         };
-        let (Some((uo, nop)), Some((ux, _)), Some((ur, nrp))) = (slices(&ob), slices(&xb), slices(&rb)) else {
+        let (Some((uo, nop)), Some((ux, _)), Some((ur, nrp))) = (slices(ob), slices(xb), slices(rb)) else {
             return Err(st);
         };
-        let (Some(o), Some(x), Some(r)) = (cut(&ob, &uo), cut(&xb, &ux), cut(&rb, &ur)) else { return Err(st) };
+        ends = [section, u32::try_from(nrp.saturating_sub(1)).unwrap_or(u32::MAX)];
+        let (Some(o), Some(x), Some(r)) = (cut(ob, &uo), cut(xb, &ux), cut(rb, &ur)) else { return Err(st) };
         let bare = o.iter().take(nop).all(|u| hwp_lines(u).is_some_and(|l| l.first().is_some_and(|p| !p.0)));
         let sec = Sec { was: base.notes.get(k), o, x, r, nop, nrp };
         let locks = base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]);
         let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
         check_section(&HwpUnits { tagged, lost, bare, ext: base.options.ext_payload }, section, &sec, (hashes, locks), journal)?;
     }
-    Ok(())
+    let [o, x, r] = &memos;
+    let last = u32::try_from(names.len()).unwrap_or(u32::MAX).saturating_sub(1);
+    let unit = if ends[0] == last { ends[1] } else { 0 };
+    if hwp_memos_ok(o, x, r, last, journal) { Ok(()) } else { Err(VerifyFailure::Outside { section: last, unit }) }
+}
+
+/// 구역 끝 목록의 묶음 하나(모듈 주석 "hwp의 메모").
+#[derive(PartialEq)]
+struct HwpList {
+    section: u32,
+    /// 메모의 글이면 그 번호.
+    memo: Option<u32>,
+    bytes: Vec<u8>,
+}
+
+/// hwp의 메모 필드 하나.
+struct HwpMemo {
+    number: u32,
+    id: u32,
+    /// 끝 표지가 같은 문단에서 이 필드를 닫고, 메모의 표지이며, 그 번호를 적었는가.
+    closed: bool,
+}
+
+/// 파일 하나의 메모 필드와 구역 끝 목록, 그리고 모든 필드의 번호.
+#[derive(Default)]
+struct HwpMemos {
+    memos: Vec<HwpMemo>,
+    ids: HashSet<u32>,
+    lists: Vec<HwpList>,
+}
+
+impl HwpMemos {
+    fn read(&mut self, section: u32, b: &[u8]) -> Option<()> {
+        let recs = parse_recs(b).ok()?;
+        let end = b.len() - split_tail(b).ok()?.1.len();
+        // 문단마다(수준으로 가린다) 아직 짝짓지 않은, 끝을 품은 컨트롤 글자들의 닫힘.
+        let mut open: Vec<(u16, std::vec::IntoIter<Option<u32>>)> = Vec::new();
+        for r in recs.iter().filter(|r| r.start < end) {
+            let body = b.get(r.body..r.end)?;
+            while open.last().is_some_and(|(level, _)| r.level <= *level) {
+                open.pop();
+            }
+            match r.tag {
+                TAG_PARA_TEXT => open.push((r.level.checked_sub(1)?, hwp_closings(body)?.into_iter())),
+                TAG_CTRL_HEADER => {
+                    let own = open.last_mut().filter(|(level, _)| r.level == level + 1);
+                    let closing = own.and_then(|(_, marks)| marks.next()).flatten();
+                    if body.get(3) != Some(&b'%') {
+                        continue;
+                    }
+                    let le32 = |at: usize| body.get(at..at + 4).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]));
+                    let units = le16(body, 9)? as usize;
+                    let command: String = char::decode_utf16(body.get(11..11 + 2 * units)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)))
+                        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                        .collect();
+                    let id = le32(11 + 2 * units).unwrap_or(0);
+                    self.ids.insert(id);
+                    if let Some(rest) = command.strip_prefix("MEMO/") {
+                        let said = rest.split('/').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+                        let number = le32(15 + 2 * units).filter(|n| *n > 0).unwrap_or(said);
+                        self.memos.push(HwpMemo { number, id, closed: number == said && closing.is_some_and(|n| n == number & 0xffff) });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut lists: Vec<HwpList> = Vec::new();
+        let mut before = 0;
+        for r in recs.iter().filter(|r| r.start >= end) {
+            let bytes = b.get(r.start..r.end)?;
+            let opens = r.level == 1 && (r.tag == 93 || (r.tag == TAG_LIST_HEADER && before != 93));
+            match lists.last_mut() {
+                Some(l) if !opens => l.bytes.extend_from_slice(bytes),
+                _ => {
+                    let memo = b.get(r.body..r.body + 4).filter(|_| r.tag == 93).map(|v| u32::from_le_bytes([v[0], v[1], v[2], v[3]]));
+                    lists.push(HwpList { section, memo, bytes: bytes.to_vec() });
+                }
+            }
+            before = r.tag;
+        }
+        self.lists.append(&mut lists);
+        Some(())
+    }
+
+    fn list(&self, n: u32) -> Option<&HwpList> {
+        self.lists.iter().find(|l| l.memo == Some(n))
+    }
+
+    fn fields(&self, n: u32) -> usize {
+        self.memos.iter().filter(|m| m.number == n).count()
+    }
+}
+
+/// PARA_TEXT에서 컨트롤 레코드가 있는 글자(확장 컨트롤)마다, 필드의 시작이면 그것을 같은 문단에서 닫는 메모 끝 표지의 번호. 한 문단의 끝 표지는
+/// 가장 가까운 시작을 닫는다.
+fn hwp_closings(text: &[u8]) -> Option<Vec<Option<u32>>> {
+    let mut out: Vec<Option<u32>> = Vec::new();
+    let mut open = Vec::new();
+    for (code, extra) in glyphs(text)? {
+        match code {
+            1..=3 | 11 | 12 | 14..=18 | 21..=23 => {
+                if code == 3 {
+                    open.push(out.len());
+                }
+                out.push(None);
+            }
+            // 한컴의 메모 끝 표지: `em%`로 시작하고 다섯째 단위가 메모 번호다.
+            4 => {
+                let number = extra.filter(|e| e.starts_with(b"em%")).and_then(|e| le16(e, 8));
+                if let Some(at) = open.pop() {
+                    *out.get_mut(at)? = number;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// 메모의 글이 글 문단뿐이고, 목록 머리의 문단 수가 맞는가.
+fn hwp_plain_list(l: &HwpList) -> Option<bool> {
+    let recs = parse_recs(&l.bytes).ok()?;
+    let [_, head, rest @ ..] = &recs[..] else { return Some(false) };
+    let paras = rest.iter().filter(|r| r.tag == TAG_PARA_HEADER).count();
+    let text = rest.iter().all(|r| (TAG_PARA_HEADER..=70).contains(&r.tag) && r.tag != TAG_PARA_LINE_SEG && r.level <= 2);
+    let inner = rest.iter().filter(|r| r.tag == TAG_PARA_TEXT).all(|r| {
+        l.bytes.get(r.body..r.end).and_then(glyphs).is_some_and(|g| g.iter().all(|(c, _)| !matches!(c, 1..=8 | 11 | 12 | 14..=23)))
+    });
+    Some(paras > 0 && text && inner && le16(l.bytes.get(head.body..head.end)?, 0)? as usize == paras)
+}
+
+/// 병합본 `x`의 메모가 모듈 주석 "hwp의 메모"를 지키는가. `last`는 마지막 구역.
+fn hwp_memos_ok(o: &HwpMemos, x: &HwpMemos, r: &HwpMemos, last: u32, journal: &EditJournal) -> bool {
+    let knew = |n: u32| o.fields(n) > 0 || o.list(n).is_some();
+    let pages = |m: &HwpMemos| m.lists.iter().filter(|l| l.memo.is_none()).map(|l| (l.section, l.bytes.clone())).collect::<Vec<_>>();
+    let elsewhere = |m: &HwpMemos| m.lists.iter().filter(|l| l.section != last).map(|l| l.bytes.clone()).collect::<Vec<_>>();
+    let list_ok = |l: &HwpList| {
+        let Some(n) = l.memo else { return true };
+        let count = |m: &HwpMemos| m.lists.iter().filter(|k| k.memo == Some(n)).count();
+        if o.lists.contains(l) {
+            let same = |m: &HwpMemos| m.lists.iter().filter(|k| *k == l).count();
+            // 번호가 겹치면 없어진 필드의 수만큼만 빠진다.
+            let left = if count(o) > 1 { count(x) + o.fields(n) == count(o) + x.fields(n) && x.fields(n) == r.fields(n) } else { count(x) == 1 };
+            return left && same(x) <= same(o);
+        }
+        let (alone, plain) = (count(x) == 1, hwp_plain_list(l) == Some(true));
+        let new = !knew(n) && matches!(&x.memos.iter().filter(|m| m.number == n).collect::<Vec<_>>()[..], [m] if m.closed && !o.ids.contains(&m.id));
+        alone && plain && r.lists.contains(l) && (new || (journal.memo_edited(n) && x.fields(n) > 0))
+    };
+    let gone = |l: &&HwpList| l.memo.is_some_and(|n| x.list(n).is_none());
+    let field_ok = |m: &HwpMemo| {
+        let listed = o.list(m.number).is_some() || !knew(m.number);
+        !listed || x.list(m.number).is_some()
+    };
+    pages(o) == pages(x)
+        && elsewhere(o) == elsewhere(x)
+        && x.lists.iter().all(list_ok)
+        && o.lists.iter().filter(gone).filter_map(|l| l.memo).all(|n| o.fields(n) > 0 && r.fields(n) == 0 && x.fields(n) == 0)
+        && x.memos.iter().all(field_ok)
+        && r.memos.iter().filter(|m| !knew(m.number)).all(|m| x.fields(m.number) == r.fields(m.number))
 }
 
 // ---- hwpx ----

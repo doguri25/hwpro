@@ -57,6 +57,9 @@ fn splitting_and_undoing_keeps_the_order_of_the_ends() {
         (&["라사{R{K파}}", "딴 문단"], |p| EditCmd::SplitParagraph { at: p.at(0, 2) }, &["라사", "{R{K파}}", "딴 문단"]),
         // 앞 문단에 남는 것을 품고 있던 필드.
         (&["{R№나}바", "딴 문단"], |p| EditCmd::SplitParagraph { at: p.at(0, 0) }, &["№", "{R나}바", "딴 문단"]),
+        // 채우지 않은 틀을 감싼 책갈피는 앞 문단에 통째로 남는다. 뒤 문단에 짝 없는 끝이 생겨 저장이 거절됐다.
+        (&["{K{B안내말}}", "딴 문단"], |p| EditCmd::SplitParagraph { at: p.at(0, 0) }, &["{K{B안내말}}", "", "딴 문단"]),
+        (&["가{K{L{B안내말}}}", "딴 문단"], |p| EditCmd::SplitParagraph { at: p.at(0, 1) }, &["가{K{L{B안내말}}}", "", "딴 문단"]),
     ]);
 }
 

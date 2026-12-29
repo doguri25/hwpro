@@ -1,13 +1,17 @@
-//! 받은 문서의 메모(읽기만). 메모는 글의 한 범위에 걸린 필드이고, 그 내용은 필드에 딸린 문단들이다(hwp는 구역 끝의 메모 목록,
-//! hwpx는 `<hp:fieldBegin type="MEMO">` 안. 둘 다 rhwp가 필드에 달아 준다). 새로 다는 것은 `memo_make.rs`가 한다.
+//! 문서의 메모 목록. 메모는 글의 한 범위에 걸린 필드이고, 그 내용은 필드에 딸린 문단들이다(hwp는 구역 끝의 메모 목록,
+//! hwpx는 `<hp:fieldBegin type="MEMO">` 안. 둘 다 rhwp가 필드에 달아 준다). 새로 다는 것은 `memo_make.rs`가, 고치고 지우는 것은 `memo_change.rs`가 한다.
+
+use std::collections::BTreeSet;
 
 use rhwp::model::control::{Control, Field, FieldType};
 use rhwp::model::paragraph::Paragraph;
+use rhwp::DocumentCore;
 
 use super::caret::has_text_at;
 use super::edit::{positions_of, range_text};
+use super::memo_change::number;
 use super::{DocEngine, EngineError};
-use crate::protocol::{CellStep, DocMemos, Memo, TextPos};
+use crate::protocol::{CellStep, DocFormat, DocMemos, Memo, MemoFixed, TextPos};
 
 /// 한 번에 주는 메모 수. 넘으면 `total`이 더 크다.
 const MEMO_MAX: usize = 500;
@@ -106,7 +110,24 @@ fn walk<'a>(paras: &'a [Paragraph], at: &TextPos, out: &mut Vec<Found<'a>>) {
     }
 }
 
+/// 문서의 메모를 문서 차례로.
+fn found_in(core: &DocumentCore) -> Vec<Found<'_>> {
+    let mut found = Vec::new();
+    for (s, section) in core.document().sections.iter().enumerate() {
+        walk(&section.paragraphs, &TextPos { section: s as u32, para: 0, offset: 0, cell: vec![] }, &mut found);
+    }
+    found
+}
+
 impl DocEngine {
+    /// 둘 넘는 메모가 함께 쓰는 번호. hwp는 메모의 글을 번호로만 찾으므로 이런 메모는 고치지도 지우지도 못한다. hwpx는 글이 필드 안에 있어 비어
+    /// 있다.
+    pub(super) fn shared_numbers(&self) -> BTreeSet<u32> {
+        let mut seen = BTreeSet::new();
+        let twice = |n: &u32| !seen.insert(*n);
+        if self.format == DocFormat::Hwpx { BTreeSet::new() } else { found_in(&self.core).iter().map(|f| number(f.field)).filter(twice).collect() }
+    }
+
     /// 메모가 걸린 글이 그려진 쪽. 문단이 한 쪽에만 있으면 길잡이로 알고, 쪽의 맨 위에 있거나 여러 쪽에 걸쳤으면 그 자리를 잰다.
     /// 재지 못하면 None. 들어온 머리말의 쪽은 그대로 둔다. 다른 문단을 재면 앞에서 지은 쪽의 셈을 버린다(`redraw`). `on`은 앞에 잰 문단이다.
     fn memo_page(&mut self, at: &TextPos, on: &mut Option<(u32, u32)>) -> Option<u32> {
@@ -125,11 +146,10 @@ impl DocEngine {
 
     /// 문서의 메모를 문서 차례로. 문서를 바꾸지 않는다. 결과의 `doc_id`는 비워 둔다.
     pub fn memos(&mut self) -> Result<DocMemos, EngineError> {
-        let mut found = Vec::new();
-        for (s, section) in self.core.document().sections.iter().enumerate() {
-            walk(&section.paragraphs, &TextPos { section: s as u32, para: 0, offset: 0, cell: vec![] }, &mut found);
-        }
+        let found = found_in(&self.core);
+        let shared = self.shared_numbers();
         let total = found.len() as u32;
+        let base = self.save_slot.base();
         let mut memos: Vec<Memo> = found
             .into_iter()
             .take(MEMO_MAX)
@@ -138,7 +158,11 @@ impl DocEngine {
                 text_of(&f.field.memo_paragraphs, 0, &mut text);
                 // 커서가 갈 수 없는 자리(칸에 달린 미주, 묶은 개체 따위)의 메모는 글만 준다.
                 let there = has_text_at(&self.core, &f.start);
+                let fixed = |drop| if there { self.memo_fixed(base.as_deref(), &f.start, f.field, drop, &shared) } else { Some(MemoFixed::Place) };
                 Memo {
+                    number: number(f.field),
+                    no_edit: fixed(false),
+                    no_drop: fixed(true),
                     author: author(&f.field.command),
                     text: cut(text.trim_matches('\n').to_string(), TEXT_MAX),
                     quote: cut(f.quote, QUOTE_MAX),

@@ -116,7 +116,13 @@ fn begin_xml(k: usize, kind: char, text: &str, memo: &str) -> String {
         format!("<hp:parameters cnt=\"2\" name=\"\"><hp:integerParam name=\"Prop\">0</hp:integerParam><hp:stringParam name=\"Command\">{s}</hp:stringParam></hp:parameters>")
     };
     let (kind, name, params) = match kind {
-        'M' => return memo.replacen("id=\"1\"", &format!("id=\"{}\"", field_id(k)), 1).replace(">memo1<", &format!(">memo{}<", k + 1)),
+        'M' => {
+            return memo
+                .replacen("id=\"1\"", &format!("id=\"{}\"", field_id(k)), 1)
+                .replace(">memo1<", &format!(">memo{}<", k + 1))
+                .replace("MEMO/65535/1/", &format!("MEMO/65535/{}/", k + 1))
+                .replace("name=\"Number\">1<", &format!("name=\"Number\">{}<", k + 1))
+        }
         'L' => ("HYPERLINK", String::new(), command(&format!("https\\://example.com/{k};1;0;0;"))),
         'D' => ("DATE", String::new(), command("$year-%m-%d")),
         'R' => ("CROSSREF", String::new(), command("?#1;0;0;0;1;")),

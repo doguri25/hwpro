@@ -1,4 +1,4 @@
-//! 고른 글에 메모를 단다(`EditCmd::AddMemo`). hwpx만 받는다.
+//! 고른 글에 메모를 단다(`EditCmd::AddMemo`): hwpx. hwp의 것은 `memo_hwp.rs`다.
 //! `cargo test -p bitgeul-core --all-features --test memo_make`
 //!
 //! 시험 문서의 줄 배치는 rhwp의 계산과 다르게 바꿔 둔다(한/글이 쓴 문서는 대개 그렇다). 그래야 줄을 다시 접은 것이 드러난다.
@@ -9,8 +9,8 @@ use std::io::{Cursor, Read};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::hwpx::{section_prefix, top_units};
 use bitgeul_core::preserve::open_core;
-use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, ErrorCode, NoMemo, NoNote, PicRef, TextPos};
-use bitgeul_core::testkit::{edit_fixture, hwp_fixture, locked_hwpx_fixture, memo_link_fixture, object_fixture, EditFixture, ObjectKind};
+use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, NoMemo, PicRef, TextPos};
+use bitgeul_core::testkit::{edit_fixture, locked_hwpx_fixture, memo_link_fixture, object_fixture, EditFixture, ObjectKind};
 use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::model::control::{Control, Field, Ruby};
 use rhwp::model::paragraph::{LineSeg, MarkpenMark, Paragraph};
@@ -847,14 +847,4 @@ fn the_text_survives_the_file() {
         let m = doc.memos().unwrap().memos.remove(0);
         assert_eq!((m.text.as_str(), m.author.as_str()), (text, "Kim & <이>"));
     }
-}
-
-/// hwp는 아직 달지 못한다. 각주 넣기의 답은 그대로다.
-#[test]
-fn hwp_documents_wait() {
-    let e = &mut open(&hwp_fixture(1));
-    assert_eq!(e.format(), DocFormat::Hwp);
-    let s = e.format_state(&body(0, 0), &body(0, 1)).unwrap();
-    assert_eq!((s.no_memo, s.no_note), (Some(NoMemo::Format), None::<NoNote>));
-    refused(e, &add(body(0, 0), 1, "글", ""), ErrorCode::NotEditable, Some(NoMemo::Format));
 }

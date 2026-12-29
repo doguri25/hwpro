@@ -12,6 +12,7 @@ pub mod hwpx_header;
 mod inner_hwp;
 mod inner_hwpx;
 pub mod locks;
+mod memo_tail;
 mod new_memo;
 pub mod note_num;
 pub mod page_def;
@@ -92,8 +93,10 @@ pub struct PreserveBase {
     pub pages: Vec<PageGate>,
     /// 구역마다 R0'의 각주·미주 번호와, 번호를 다시 매겨도 저장이 받는지(두 번째 바퀴 N6 ②, `note_num`).
     pub notes: Vec<NoteGates>,
-    /// 받은 파일의 가장 큰 필드 번호와 메모 번호. hwpx만 센다(hwp에는 메모를 달지 않는다).
+    /// 받은 파일의 가장 큰 필드 번호와 메모 번호.
     pub(crate) highest: Highest,
+    /// 구역마다 구역 끝 목록(hwp만, `memo_tail`).
+    pub(crate) tails: Vec<Tail>,
 }
 
 impl fmt::Debug for PreserveBase {
@@ -141,7 +144,7 @@ impl PreserveBase {
             BaseFormat::Hwpx => hwpx::capture(&o, r0, model, opt).map(|c| (c, hwpx_header::font_addable(&o, r0))),
         }))
         .unwrap_or_else(|_| Err(PreserveError::Parse("기준 만들기 중 패닉".into())))?;
-        let (Captured { sections, docinfo_r0, locks, paras, pages, notes, highest }, font_addable) = captured;
+        let (Captured { sections, docinfo_r0, locks, paras, pages, notes, highest, tails }, font_addable) = captured;
         // hwpx는 떼지 않는다(`shape_use` 모듈 주석).
         let o_counts = match format {
             BaseFormat::Hwp => OCounts::from_hwp_docinfo(&docinfo_r0),
@@ -161,6 +164,7 @@ impl PreserveBase {
             pages,
             notes,
             highest,
+            tails,
         })
     }
 
@@ -175,6 +179,12 @@ impl PreserveBase {
     /// 구역 `section`의 각주(미주) 번호를 다시 매겨도 저장이 받는가(`note_num`). 모르는 구역은 거짓.
     pub fn notes_open(&self, section: u32, kind: NoteKind) -> bool {
         self.notes.get(section as usize).is_some_and(|g| g.of(kind).ok)
+    }
+
+    /// 메모의 글이 늘거나 없어지거나 바뀌어도 저장이 받는가. hwpx는 메모의 글이 걸린 문단 안에 있어 늘 참이고, hwp는 마지막 구역의 끝
+    /// 목록(`memo_tail`)이 원본 그대로 다시 쓰여야 한다.
+    pub fn memos_open(&self) -> bool {
+        self.tails.last().is_none_or(|t| t.kept)
     }
 
     /// 구역 `section`의 저장본에 rhwp가 스스로 잰 줄 배치가 남는가(`page_def` "hwp의 표지"). hwpx와 한/글이 쓴 구역은 거짓이다.
@@ -229,6 +239,16 @@ pub(crate) struct Captured {
     pub pages: Vec<PageGate>,
     pub notes: Vec<NoteGates>,
     pub highest: Highest,
+    pub tails: Vec<Tail>,
+}
+
+/// hwp 구역 끝 목록의 기준.
+#[derive(Clone, Copy)]
+pub(crate) struct Tail {
+    /// R0' 목록의 해시. R1의 것도 이것이면 원본의 목록을 둔다.
+    pub r0: [u8; 32],
+    /// 원본과 R0'의 목록이 같은가. 다르면 바뀐 목록을 합치지 못한다.
+    pub kept: bool,
 }
 
 /// 손대지 않은 문단인데 줄 배치만 달라졌을 때.

@@ -9,7 +9,7 @@ use bitgeul_core::ai::digest::{Ask, Digested, DocBrief, Quote};
 use bitgeul_core::ai::ParaRef;
 use bitgeul_core::check::Rule;
 use bitgeul_core::protocol::{
-    Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocDue, DocDues, DocFont, DocMemos, LeftOut, LinkAt, Memo, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
+    Dropped, RichCopy, SavedCopy, CheckFinding, CheckResult, DocDue, DocDues, DocFont, DocMemos, LeftOut, LinkAt, Memo, MemoFixed, not_editable_message, save_reason_message, Align, BlockKind, Caret, CaretRect, CaretZone, CatalogArgs, CellStep, ControlShift, RecentDoc, RecentList, RestoredTab, SessionRestore, OutsideReport,
     CharMix, CharProps, CharVals, CmdError, DocCatalog, DocFormat, DocStatus, DocSummary, EditCmd, EqualAxis,
     EditArgs, EditResult, Editability, EndnoteShut, ErrorCode, FileReport, FindArgs, FindMatch, FindOptions, FindRange, FindRects,
     FindRectsArgs, FindResult, FindZone, UndoArgs, CAPTION_STEP, FormatArgs, FormatState, HeadKind, HeadSet, LineSpacing,
@@ -205,6 +205,8 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::DropEndnote { at: note_pos(0), control: None },
         EditCmd::DropEndnote { at: body(1, 4), control: Some(2) },
         EditCmd::AddMemo { start: body(1, 2), end: body(1, 5), text: "근거 확인\n둘째 줄".into(), author: "검토".into(), time: None },
+        EditCmd::SetMemo { at: body(1, 2), number: 3, text: "고친 글".into() },
+        EditCmd::DropMemo { at: body(1, 2), number: 3 },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -512,8 +514,21 @@ fn doc_memos() -> DocMemos {
                 start: Some(body(4, 3)),
                 end: Some(body(4, 7)),
                 page: Some(0),
+                number: 2,
+                no_edit: None,
+                no_drop: Some(MemoFixed::Reply),
             },
-            Memo { author: String::new(), text: "갈 수 없는 자리".into(), quote: String::new(), start: None, end: None, page: None },
+            Memo {
+                author: String::new(),
+                text: "갈 수 없는 자리".into(),
+                quote: String::new(),
+                start: None,
+                end: None,
+                page: None,
+                number: 5,
+                no_edit: Some(MemoFixed::Place),
+                no_drop: Some(MemoFixed::Place),
+            },
         ],
     }
 }
@@ -714,7 +729,7 @@ fn endnote_states() -> Vec<FormatState> {
 
 /// 고른 글에 메모를 달 수 없는 까닭. 달 수 있으면 `noMemo`가 아예 없다(`format_state.json`).
 fn memo_states() -> Vec<FormatState> {
-    [NoMemo::Place, NoMemo::Locked, NoMemo::Many, NoMemo::Taken, NoMemo::Format]
+    [NoMemo::Place, NoMemo::Locked, NoMemo::Many, NoMemo::Taken, NoMemo::Crossed, NoMemo::Format]
         .into_iter()
         .map(|n| FormatState { no_memo: Some(n), ..format_state() })
         .collect()
@@ -1090,7 +1105,9 @@ fn edit_cmds_roundtrip() {
             "MakeEndnote",
             "DropEndnote",
             "DropEndnote",
-            "AddMemo"
+            "AddMemo",
+            "SetMemo",
+            "DropMemo"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));

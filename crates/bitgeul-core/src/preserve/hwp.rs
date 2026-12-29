@@ -20,17 +20,18 @@ use sha2::{Digest, Sha256};
 
 use super::records::{
     align, cfb_streams, clear_line_seg_bit31, compressed, deflate, ext_payloads, graft_layout, has_gso_control, has_line_seg_bit31,
-    header_attr, parse_recs, plain, section_names, self_laid, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit,
+    header_attr, parse_recs, plain, section_names, self_laid, split_tail, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit,
     LINE_COUNT_AT, TAG_CTRL_HEADER, TAG_DOCUMENT_PROPERTIES, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
 };
 use super::locks::{open_heads, open_notes, root_lock};
 use super::note_num::{self, HwpNotes, NoteGates};
 use super::page_def::{self, PageVals};
 use super::tree::{hwp_tree, Node};
+use super::memo_tail;
 use super::new_memo::Highest;
 use super::{
     inner_hwp, CaptureOptions, Captured, InnerUnit, ModelShape, ParaShape, EditedLineSeg, LayoutPolicy, MergeReport, PreserveBase, PreserveError, PreserveOptions,
-    UnitAt, UnitHash, UnitLock,
+    Tail, UnitAt, UnitHash, UnitLock,
 };
 use crate::engine::journal::EditJournal;
 
@@ -115,13 +116,18 @@ pub(crate) fn capture(
         pages: Vec::new(),
         notes: Vec::new(),
         highest: Highest::default(),
+        tails: Vec::new(),
     };
     for (k, (name, o_name)) in names.iter().zip(&o_names).enumerate() {
-        let b = plain(&s, name, comp)?;
-        let ur = units(&parse_recs(&b)?);
+        let whole = plain(&s, name, comp)?;
+        let (b, tail) = split_tail(&whole)?;
+        let ur = units(&parse_recs(b)?);
         let hashes = ur.iter().map(|u| unit_hash(&b[u.start..u.end])).collect::<Result<Vec<_>, _>>()?;
-        let ob = plain(&o, o_name, comp_o)?;
-        let uo = units(&parse_recs(&ob)?);
+        let whole_o = plain(&o, o_name, comp_o)?;
+        let (ob, tail_o) = split_tail(&whole_o)?;
+        out.tails.push(Tail { r0: Sha256::digest(tail).into(), kept: tail == tail_o });
+        memo_tail::see(&mut out.highest, &whole_o)?;
+        let uo = units(&parse_recs(ob)?);
         if uo.len() != ur.len() {
             return Err(PreserveError::UnitCount { section: k as u32 });
         }
@@ -137,7 +143,7 @@ pub(crate) fn capture(
                 locks.push(UnitLock::Open);
                 continue;
             }
-            // 문단 단위만 모형 문단과 짝이 있다(뒤쪽 문단 아닌 단위는 늘 잠김).
+            // 문단 단위만 모형 문단과 짝이 있다(뒤쪽 문단 아닌 단위는 늘 잠김). 구역 끝 목록은 단위에 들지 않는다(`split_tail`).
             let shape = model.filter(|_| opt.inner && i < paras).and_then(|m| m.sections.get(k)?.get(i));
             locks.push(shape.and_then(|m| inner_lock(ou, ru, m, opt)).unwrap_or(UnitLock::Locked));
         }
@@ -148,7 +154,7 @@ pub(crate) fn capture(
             .take(paras)
             .map(|((u, v), l)| (&ob[u.start..u.end], &b[v.start..v.end], matches!(l, UnitLock::Open)))
             .collect();
-        let tagged = tags.contains(&Sha256::digest(&ob).into());
+        let tagged = tags.contains(&Sha256::digest(&whole_o).into());
         out.pages.push(page_def::hwp_gate(&pairs, !tagged));
         out.notes.push(note_num::gates::<HwpNotes>(uo.iter().zip(&ur).map(|(u, v)| (&ob[u.start..u.end], &b[v.start..v.end]))));
         out.sections.push(hashes);
@@ -281,9 +287,10 @@ pub(crate) fn merge(
         }
         let digest = |b: &[u8]| -> [u8; 32] { Sha256::digest(b).into() };
         let (o_auth, r_auth) = (o_tags.contains(&digest(&ob)), r_tags.contains(&digest(&rb)));
-        let merged = merge_section(
+        let ((o_body, o_tail), (r_body, r_tail)) = (split_tail(&ob)?, split_tail(&rb)?);
+        let mut merged = merge_section(
             k as u32,
-            &ob,
+            o_body,
             Base {
                 hashes: &base.sections[k],
                 locks: base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]),
@@ -292,11 +299,28 @@ pub(crate) fn merge(
                 page: base.pages.get(k).and_then(|g| g.vals),
                 notes: base.notes.get(k),
             },
-            &rb,
+            r_body,
             journal,
             opt,
             &mut report,
         )?;
+        // 구역 끝 목록(메모의 글과 바탕쪽)은 마지막 문단과 따로 합친다(`memo_tail`).
+        let tail = base.tails.get(k).ok_or(PreserveError::UnitCount { section: k as u32 })?;
+        if digest(r_tail) == tail.r0 {
+            merged.extend_from_slice(o_tail);
+        } else {
+            let locked = PreserveError::Locked { section: k as u32 };
+            // rhwp는 문서의 메모를 모두 마지막 구역에 쓴다.
+            if !tail.kept || k + 1 != o_sections.len() {
+                return Err(locked);
+            }
+            let numbers = |s: &BTreeMap<String, Vec<u8>>, comp: bool| {
+                let all = o_sections.iter().map(|n| plain(s, n, comp)).collect::<Result<Vec<_>, _>>()?;
+                memo_tail::memo_numbers(all.iter().map(Vec::as_slice))
+            };
+            let both = memo_tail::merge(o_tail, r_tail, &numbers(&o, comp_o)?, &numbers(&r, comp_r)?, |n| journal.memo_edited(n))?;
+            merged.extend(both.ok_or(locked)?);
+        }
         if merged != ob {
             // O 구역과 R1 구역이 둘 다 rhwp 표지로 인증되면(둘 다 bit 31 = rhwp 합성 줄) 병합 구역도 그 뜻이다.
             if o_auth && r_auth {

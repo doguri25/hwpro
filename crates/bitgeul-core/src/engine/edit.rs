@@ -26,7 +26,7 @@ use super::journal::{EditJournal, JournalSnapshot};
 use super::left_marks;
 use super::look::{keeping_space_marks, look_to_split, look_to_type, looks_of, needs_fragment, put_joined, put_looks, splits_back, Look};
 use super::marks;
-use super::memo_make;
+use super::{memo_change, memo_make};
 use super::note_make;
 use super::pens;
 use super::picture;
@@ -119,6 +119,8 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::DropEndnote { at, .. }
         | EditCmd::InsertTextAfter { at, .. }
         | EditCmd::PasteRich { at, .. }
+        | EditCmd::SetMemo { at, .. }
+        | EditCmd::DropMemo { at, .. }
         | EditCmd::InsertPicture { at, .. } => vec![at.clone()],
         EditCmd::SetPageNumber { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => vec![start_pos(cmd)],
         EditCmd::SetPage { section, .. } => vec![super::page_setup::section_start(*section)],
@@ -163,6 +165,8 @@ pub(crate) fn keeps_caret(cmd: &EditCmd) -> bool {
             | EditCmd::TableEqualize { .. }
             | EditCmd::TableTitle { .. }
             | EditCmd::AddMemo { .. }
+            | EditCmd::SetMemo { .. }
+            | EditCmd::DropMemo { .. }
     )
 }
 
@@ -198,6 +202,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::ApplyStyle { start, .. }
         | EditCmd::SetBlockKind { start, .. }
         | EditCmd::AddMemo { start, .. } => start.clone(),
+        EditCmd::SetMemo { at, .. } | EditCmd::DropMemo { at, .. } => at.clone(),
         EditCmd::TableCreate { at, .. } => at.clone(),
         EditCmd::TableInsertRow { table, .. }
         | EditCmd::TableInsertCol { table, .. }
@@ -249,7 +254,9 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::DropNote { .. }
         | EditCmd::MakeEndnote { .. }
         | EditCmd::DropEndnote { .. }
-        | EditCmd::AddMemo { .. } => false,
+        | EditCmd::AddMemo { .. }
+        | EditCmd::SetMemo { .. }
+        | EditCmd::DropMemo { .. } => false,
         // 모양 명령의 같은 값 판단은 실행 뒤에 한다(T2, `Executed::Unchanged`).
         EditCmd::PasteFormat { .. }
         | EditCmd::FormatChars { .. }
@@ -283,6 +290,9 @@ pub(crate) const LINE_BREAK: &str = "\n";
 pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     if let EditCmd::AddMemo { start, end, text, author, .. } = cmd {
         return memo_make::precheck(start, end, text, author);
+    }
+    if memo_change::is_change(cmd) {
+        return memo_change::precheck(cmd);
     }
     picture::precheck(cmd)?;
     is_cell_cmd(cmd)?;
@@ -325,7 +335,9 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         | EditCmd::DropNote { .. }
         | EditCmd::MakeEndnote { .. }
         | EditCmd::DropEndnote { .. }
-        | EditCmd::AddMemo { .. } => {}
+        | EditCmd::AddMemo { .. }
+        | EditCmd::SetMemo { .. }
+        | EditCmd::DropMemo { .. } => {}
         // 머리말·꼬리말을 가리켜야 한다. 정말 그것인지는 `zone::check`와 실행 직전 검사가 본다.
         EditCmd::DropZone { at } | EditCmd::SplitOddEven { at, .. } | EditCmd::InsertZoneField { at, .. } => {
             if at.cell.is_empty() {
@@ -385,6 +397,9 @@ pub(crate) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
     }
     if let EditCmd::AddMemo { start, end, .. } = cmd {
         return memo_make::validate(core, start, end);
+    }
+    if memo_change::is_change(cmd) {
+        return memo_change::validate(core, cmd);
     }
     if let EditCmd::InsertTextAfter { at, control, .. } | EditCmd::PasteRich { at, after: Some(control), .. } = cmd {
         return note_make::check_after(core, at, *control);
@@ -494,6 +509,9 @@ pub(crate) fn exec(
     }
     if matches!(cmd, EditCmd::AddMemo { .. }) {
         return memo_make::exec(core, journal, cmd);
+    }
+    if memo_change::is_change(cmd) {
+        return memo_change::exec(core, journal, cmd);
     }
     seam::following(core, journal, cmd, |core, journal| {
         slot::keeping(core, journal, cmd, |core, journal| match joined_or_split(cmd) {
@@ -670,7 +688,9 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         | EditCmd::DropNote { .. }
         | EditCmd::MakeEndnote { .. }
         | EditCmd::DropEndnote { .. }
-        | EditCmd::AddMemo { .. } => Err(EngineError::bad_position()),
+        | EditCmd::AddMemo { .. }
+        | EditCmd::SetMemo { .. }
+        | EditCmd::DropMemo { .. } => Err(EngineError::bad_position()),
         // 그림 명령은 `picture::exec_cmd`가 실행한다(그림 표가 있어야 한다). 여기로 오지 않는다.
         EditCmd::InsertPicture { .. } | EditCmd::SetPicture { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())

@@ -990,7 +990,7 @@ pub enum EditCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         control: Option<u32>,
     },
-    /// 한 문단 안 `[start, end)`의 글에 메모를 단다(hwpx만, 본문이나 본문 최상위 표의 칸). 혼자 온다. `text`는 앞뒤의 빈 줄을 떼고 1~4,000자,
+    /// 한 문단 안 `[start, end)`의 글에 메모를 단다(hwp와 hwpx의 본문이나 본문 최상위 표의 칸). 혼자 온다. `text`는 앞뒤의 빈 줄을 떼고 1~4,000자,
     /// 줄은 `\n`으로 나눈다. `author`는 비어도 된다. 달 수 없는 까닭은 `FormatState.no_memo`가 먼저 말한다.
     #[serde(rename_all = "camelCase")]
     AddMemo {
@@ -1003,6 +1003,13 @@ pub enum EditCmd {
         #[serde(skip)]
         time: Option<u64>,
     },
+    /// 단 메모의 글을 바꾼다. `at`과 `number`는 `doc_memos`가 준 메모의 `start`와 `number`다. 혼자 온다. `text`의 규칙은 `AddMemo`와 같다. 쓴
+    /// 사람과 단 때는 그대로다. 바꿀 수 없는 메모는 `Memo.no_edit`이 먼저 말한다.
+    #[serde(rename_all = "camelCase")]
+    SetMemo { at: TextPos, number: u32, text: String },
+    /// 메모 하나를 지운다. 걸린 글은 남는다. 가리키는 법은 `SetMemo`와 같고 혼자 온다. 지울 수 없는 메모는 `Memo.no_drop`이 먼저 말한다.
+    #[serde(rename_all = "camelCase")]
+    DropMemo { at: TextPos, number: u32 },
 }
 
 /// 고른 글에 메모를 달 수 없는 까닭(`FormatState.no_memo`).
@@ -1017,6 +1024,8 @@ pub enum NoMemo {
     Many,
     /// 고른 글에 이미 메모가 있다.
     Taken,
+    /// 고른 글이 링크나 누름틀, 책갈피에 반만 걸쳤다(hwp만).
+    Crossed,
     /// 아직 메모를 달지 못하는 형식이다.
     Format,
 }
@@ -1912,7 +1921,21 @@ pub struct CheckResult {
     pub findings: Vec<CheckFinding>,
 }
 
-/// 받은 문서의 메모 하나(읽기만). 커서가 갈 수 없는 자리의 메모면 `start`·`end`·`page`가 없다.
+/// 메모를 고치거나 지울 수 없는 까닭(`Memo.no_edit`·`no_drop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoFixed {
+    /// 본문이나 본문 최상위 표의 칸이 아니거나, 여러 문단에 걸친 메모다.
+    Place,
+    /// 걸린 문단이 통째로 열려 있지 않다(보기만 하는 문서도).
+    Locked,
+    /// 글 말고 다른 것(표, 그림, 링크)이나 여러 모양이 들었거나, 목록이 다 보여 주지 못하는 긴 메모다(고치기만).
+    Rich,
+    /// 댓글로 이어진 메모다(지우기만).
+    Reply,
+}
+
+/// 문서의 메모 하나. 커서가 갈 수 없는 자리의 메모면 `start`·`end`·`page`가 없다.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Memo {
@@ -1924,6 +1947,12 @@ pub struct Memo {
     pub start: Option<TextPos>,
     pub end: Option<TextPos>,
     pub page: Option<u32>,
+    /// 메모 번호. `SetMemo`와 `DropMemo`가 이것과 `start`로 메모를 가리킨다.
+    pub number: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_edit: Option<MemoFixed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_drop: Option<MemoFixed>,
 }
 
 /// `doc_memos`의 결과. 문서 차례. 너무 많으면 앞의 것만 주고 `total`은 실제 수.

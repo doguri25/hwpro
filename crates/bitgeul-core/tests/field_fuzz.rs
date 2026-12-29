@@ -121,7 +121,7 @@ fn round(seed: u64) -> Round {
         paras[1] = format!("{b}}}{}", paras[1]);
     }
     paras.push("딴 문단".into());
-    let steps = (0..1 + d.roll(4)).map(|_| Step(d.roll(12), std::array::from_fn(|_| d.roll(1 << 20)))).collect();
+    let steps = (0..1 + d.roll(4)).map(|_| Step(d.roll(14), std::array::from_fn(|_| d.roll(1 << 20)))).collect();
     let bold = (0..d.roll(3)).map(|_| std::array::from_fn(|_| d.roll(1 << 20))).collect();
     Round { place, hwpx, paras, bold, steps }
 }
@@ -138,7 +138,7 @@ fn lengths(e: &DocEngine, place: Place) -> Vec<usize> {
 }
 
 impl Step {
-    fn cmd(self, e: &DocEngine, r: &Round) -> Option<EditCmd> {
+    fn cmd(self, e: &mut DocEngine, r: &Round) -> Option<EditCmd> {
         let (len, place) = (lengths(e, r.place), r.place);
         let Step(kind, [a, b, c, k]) = self;
         let p = a % len.len();
@@ -162,10 +162,16 @@ impl Step {
             }
             9 => EditCmd::SplitParagraph { at: place.at(p, x) },
             10 if p > 0 => EditCmd::JoinWithPrevious { at: place.at(p, 0) },
+            12..=13 => {
+                let all = e.memos().expect("목록").memos;
+                let m = all.get(a % all.len().max(1))?;
+                let (at, number) = (m.start.clone()?, m.number);
+                if kind == 12 { EditCmd::SetMemo { at, number, text: format!("고친 글\n{k}") } } else { EditCmd::DropMemo { at, number } }
+            }
             _ if k % 2 == 0 => EditCmd::MakeNote { at: place.at(p, x), after: None },
             _ => {
                 let y = (x + 1 + c % 3).min(len[p]);
-                if x == y || !r.hwpx {
+                if x == y {
                     return None;
                 }
                 EditCmd::AddMemo { start: place.at(p, x), end: place.at(p, y), text: "확인".into(), author: String::new(), time: None }
@@ -215,7 +221,7 @@ fn play(r: &Round) -> Vec<Fault> {
     let mut log = String::new();
     let mut last = None;
     for (i, s) in r.steps.iter().enumerate() {
-        let Some(cmd) = s.cmd(&e, r) else { continue };
+        let Some(cmd) = s.cmd(&mut e, r) else { continue };
         let was = whole(&e, r);
         let name = brief(&cmd);
         if let Err(x) = e.apply(&[cmd], NOW + 10_000 * i as u64) {
@@ -285,6 +291,8 @@ fn brief(c: &EditCmd) -> String {
         EditCmd::JoinWithPrevious { at: p } => format!("잇기({})", at(p)),
         EditCmd::AddMemo { start, end, .. } => format!("메모({}~{})", at(start), at(end)),
         EditCmd::MakeNote { at: p, .. } => format!("각주({})", at(p)),
+        EditCmd::SetMemo { at: p, .. } => format!("메모고치기({})", at(p)),
+        EditCmd::DropMemo { at: p, .. } => format!("메모지우기({})", at(p)),
         _ => format!("{c:?}"),
     }
 }

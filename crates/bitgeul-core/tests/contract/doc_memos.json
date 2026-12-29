@@ -19,7 +19,9 @@
         "offset": 7,
         "cell": []
       },
-      "page": 0
+      "page": 0,
+      "number": 2,
+      "noDrop": "reply"
     },
     {
       "author": "",
@@ -27,7 +29,10 @@
       "quote": "",
       "start": null,
       "end": null,
-      "page": null
+      "page": null,
+      "number": 5,
+      "noEdit": "place",
+      "noDrop": "place"
     }
   ]
 }

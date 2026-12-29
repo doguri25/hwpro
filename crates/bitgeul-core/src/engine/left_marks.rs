@@ -122,6 +122,8 @@ fn stay(front: &mut Paragraph, back: &mut Paragraph, was: Paragraph) {
     back.controls.clear();
     back.ctrl_data_records.clear();
     back.field_ranges.clear();
+    // 책갈피는 rhwp가 나눈 자리에서 두 문단에 걸쳐 둔다. 앞 문단이 되찾았으므로 뒤 문단의 끝은 짝이 없다.
+    back.orphan_field_ends.clear();
     back.title_marks.clear();
     back.markpen_marks.clear();
     back.range_tags.clear();

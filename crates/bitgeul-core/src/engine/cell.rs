@@ -265,7 +265,9 @@ pub(crate) fn exec(
         | EditCmd::DropNote { .. }
         | EditCmd::MakeEndnote { .. }
         | EditCmd::DropEndnote { .. }
-        | EditCmd::AddMemo { .. } => Err(EngineError::bad_position()),
+        | EditCmd::AddMemo { .. }
+        | EditCmd::SetMemo { .. }
+        | EditCmd::DropMemo { .. } => Err(EngineError::bad_position()),
         EditCmd::PasteFormat { .. } | EditCmd::PasteRich { .. } => Err(EngineError::bad_position()),
         // 모양 명령은 칸 길도 `engine/format.rs`가 실행한다(`edit::exec`가 먼저 보낸다).
         EditCmd::FormatChars { .. }

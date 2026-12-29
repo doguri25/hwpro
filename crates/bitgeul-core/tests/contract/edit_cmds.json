@@ -766,5 +766,26 @@
     },
     "text": "근거 확인\n둘째 줄",
     "author": "검토"
+  },
+  {
+    "kind": "SetMemo",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "number": 3,
+    "text": "고친 글"
+  },
+  {
+    "kind": "DropMemo",
+    "at": {
+      "section": 0,
+      "para": 1,
+      "offset": 2,
+      "cell": []
+    },
+    "number": 3
   }
 ]

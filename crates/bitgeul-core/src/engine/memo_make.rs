@@ -1,4 +1,4 @@
-//! 고른 글에 메모를 단다(`EditCmd::AddMemo`). hwpx 본문과 본문 최상위 표의 칸만 받는다.
+//! 고른 글에 메모를 단다(`EditCmd::AddMemo`). hwp와 hwpx의 본문과 본문 최상위 표의 칸만 받는다. 고치기와 지우기는 `memo_change.rs`다.
 //!
 //! - 넣기는 rhwp가 한다(`insert_memo_at`). 그런데 rhwp는 걸린 문단의 줄을 다시 접고 뒤 문단들의 자리까지 옮긴다. 메모는 너비가 없어 줄이
 //!   바뀔 까닭이 없으므로, 떠 둔 줄 배치를 되살린다(`restore`): 걸린 문단은 줄 시작만 밀고 뒤 문단은 그대로 둔다. 그래야 고치지 않은
@@ -28,7 +28,7 @@ use crate::preserve::{Highest, PreserveBase};
 use crate::protocol::{DocFormat, EditCmd, ErrorCode, NoMemo, TextPos};
 
 /// 메모 글의 길이(글자). 목록이 보여 주는 만큼이다(`memo.rs`의 `TEXT_MAX`).
-const TEXT_MAX: usize = 4_000;
+pub(super) const TEXT_MAX: usize = 4_000;
 /// 글쓴이의 길이(UTF-16). rhwp의 상한과 같다.
 const AUTHOR_MAX: usize = 64;
 /// 한컴 저장본의 메모가 모두 쓰는 `fieldid`.
@@ -43,7 +43,7 @@ fn bad(why: &str) -> EngineError {
 }
 
 /// 앞뒤의 빈 줄(빈칸뿐인 줄도)을 뗀 글.
-fn trimmed(text: &str) -> &str {
+pub(super) fn trimmed(text: &str) -> &str {
     let mut lines = text.split_inclusive('\n').scan(0, |at, line| {
         let from = *at;
         *at += line.len();
@@ -55,25 +55,41 @@ fn trimmed(text: &str) -> &str {
     &text[from..last + line.len()]
 }
 
-/// 처음 실행할 명령: 글의 앞뒤 빈 줄을 떼고 시각을 적는다. 기록에 이 명령이 남는다. 메모를 다는 명령 하나가 아니면 `None`.
+/// 처음 실행할 명령: 글의 앞뒤 빈 줄을 떼고, 다는 것이면 시각을 적는다. 기록에 이 명령이 남는다. 메모를 달거나 고치는 명령 하나가 아니면 `None`.
 pub(super) fn stamp(cmds: &[EditCmd], now_ms: u64) -> Option<EditCmd> {
+    if let [EditCmd::SetMemo { at, number, text }] = cmds {
+        return Some(EditCmd::SetMemo { at: at.clone(), number: *number, text: trimmed(text).to_string() });
+    }
     let [EditCmd::AddMemo { start, end, text, author, time }] = cmds else { return None };
     let (start, end, text, author) = (start.clone(), end.clone(), trimmed(text).to_string(), author.clone());
     Some(EditCmd::AddMemo { start, end, text, author, time: time.or(Some(now_ms)) })
 }
 
-/// 문서를 보지 않는 검사. 저장본에 적을 수 없는 글자는 받지 않는다: 저장할 때 빠지면 저장본의 메모가 화면의 것과 다르다.
-pub(super) fn precheck(start: &TextPos, end: &TextPos, text: &str, author: &str) -> Result<(), EngineError> {
-    if !same_para(start, end) || start.offset >= end.offset {
-        return Err(bad("메모는 한 문단 안의 글에 단다"));
-    }
+/// 저장본에 적을 수 없는 글자인가.
+fn lost(c: char) -> bool {
+    matches!(c, '\u{FFFC}' | '\u{FFFE}' | '\u{FFFF}')
+}
+
+/// 메모 글의 검사. 저장본에 적을 수 없는 글자는 받지 않는다: 저장할 때 빠지면 저장본의 메모가 화면의 것과 다르다.
+pub(super) fn check_text(text: &str) -> Result<(), EngineError> {
     let text = trimmed(text);
     if text.is_empty() || text.chars().count() > TEXT_MAX {
         return Err(bad("메모의 글은 1~4,000자"));
     }
-    let lost = |c: char| matches!(c, '\u{FFFC}' | '\u{FFFE}' | '\u{FFFF}');
-    if text.chars().any(|c| lost(c) || (c.is_control() && !matches!(c, '\n' | '\t'))) || author.chars().any(|c| lost(c) || c.is_control()) {
+    if text.chars().any(|c| lost(c) || (c.is_control() && !matches!(c, '\n' | '\t'))) {
         return Err(bad("메모에 적을 수 없는 글자"));
+    }
+    Ok(())
+}
+
+/// 문서를 보지 않는 검사.
+pub(super) fn precheck(start: &TextPos, end: &TextPos, text: &str, author: &str) -> Result<(), EngineError> {
+    if !same_para(start, end) || start.offset >= end.offset {
+        return Err(bad("메모는 한 문단 안의 글에 단다"));
+    }
+    check_text(text)?;
+    if author.chars().any(|c| lost(c) || c.is_control()) {
+        return Err(bad("메모를 단 사람의 이름에 적을 수 없는 글자"));
     }
     // rhwp는 이 글자들을 버린다(명령의 칸을 나누는 글자다).
     if author.trim().chars().filter(|c| !matches!(c, '/' | '\\' | ';')).map(char::len_utf16).sum::<usize>() > AUTHOR_MAX {
@@ -98,7 +114,7 @@ fn same_para(a: &TextPos, b: &TextPos) -> bool {
 }
 
 /// 메모를 다는 자리인가: 본문이나 본문 최상위 표의 칸.
-fn holds(core: &DocumentCore, pos: &TextPos) -> bool {
+pub(super) fn holds(core: &DocumentCore, pos: &TextPos) -> bool {
     match zone::zone_of(core, pos) {
         Ok(Zone::Body) => true,
         Ok(Zone::Cell) => pos.cell.len() == 1,
@@ -106,7 +122,7 @@ fn holds(core: &DocumentCore, pos: &TextPos) -> bool {
     }
 }
 
-fn host<'a>(core: &'a DocumentCore, pos: &TextPos) -> Option<&'a Paragraph> {
+pub(super) fn host<'a>(core: &'a DocumentCore, pos: &TextPos) -> Option<&'a Paragraph> {
     zone::paragraphs(core, pos).ok()?.get(pos.cell.last().map_or(pos.para, |s| s.para) as usize)
 }
 
@@ -116,6 +132,13 @@ fn taken(p: &Paragraph, start: u32, end: u32) -> bool {
         let memo = matches!(p.controls.get(r.control_idx), Some(Control::Field(f)) if is_memo(f));
         memo && (start as usize) < r.end_char_idx && r.start_char_idx < end as usize
     })
+}
+
+/// 문단의 `[start, end)`가 어느 필드와 엇갈리는가(한쪽만 물린다). hwp의 끝 표지는 어느 필드의 것인지 적지 않고 가장 가까운 시작을 닫으므로,
+/// 엇갈린 메모는 다시 열 때 다른 필드와 짝이 바뀐다.
+fn crossed(p: &Paragraph, start: u32, end: u32) -> bool {
+    let (a, b) = (start as usize, end as usize);
+    p.field_ranges.iter().map(|r| (r.start_char_idx, r.end_char_idx)).any(|(x, y)| (x < a && a < y && y < b) || (a < x && x < b && b < y))
 }
 
 /// rhwp가 메모를 넣는 문단인가. rhwp의 `raw_slot_gaps`가 밖에서 부를 수 없어 옮겨 적었다: 글자 사이의 빈 데가 개체와 필드 끝의 자리(8칸씩)로만
@@ -264,8 +287,8 @@ fn wrap_shorter(p: &mut Paragraph, at: usize) -> Option<usize> {
 }
 
 /// 방금 넣은 메모(필드 번호 `id`)의 칸들을 한컴 저장본에 맞춘다. rhwp는 `fieldid`를 비우고, 부른 때의 시각을 적고, 걸린 글의 모양을 메모
-/// 글에 준다(제목에 달면 메모 글이 제목 모양이 된다). `received`는 받은 파일의 가장 큰 번호들이다.
-fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received: Highest) -> Option<()> {
+/// 글에 준다(제목에 달면 메모 글이 제목 모양이 된다). `received`는 받은 파일의 가장 큰 번호들이다. `fieldid`는 hwpx에만 있다.
+fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received: Highest, hwpx: bool) -> Option<()> {
     let at = p.controls.iter().position(|c| matches!(c, Control::Field(f) if f.field_id == id && is_memo(f)))?;
     let at = wrap_shorter(p, at)?;
     let Some(Control::Field(Field { command, instance_id, memo_paragraphs, field_id, memo_index, .. })) = p.controls.get_mut(at) else { return None };
@@ -277,13 +300,13 @@ fn dress(p: &mut Paragraph, id: u32, time: u64, style: (u8, u16, u32), received:
     *field_id = fresh(id, received.field)?;
     *memo_index = number;
     *command = format!("MEMO/{NO_SHAPE}/{number}/{}/{}/{rest}", time as u32, time >> 32);
-    *instance_id = Some(FIELD_ID);
+    *instance_id = hwpx.then_some(FIELD_ID);
     for q in memo_paragraphs {
         (q.style_id, q.para_shape_id) = (style.0, style.1);
         q.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: style.2 }];
     }
     let memo = p.field_ranges.iter_mut().find(|r| r.control_idx == at)?;
-    memo.end_field_id = FIELD_ID;
+    memo.end_field_id = if hwpx { FIELD_ID } else { 0 };
     // 메모를 품은 필드의 품은 수를 저장하고 다시 연 것과 같게 한다. rhwp는 메모를 끼우면서 그 수를 두고 본다.
     let from = memo.start_char_idx;
     p.field_ranges.iter_mut().filter(|r| r.control_idx < at && from < r.end_char_idx).for_each(|r| r.inner_slot_count += 1);
@@ -304,7 +327,7 @@ pub(super) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
         journal.forget_cell_lists(start.section, start.para);
         let was = core.document().sections.get(s).and_then(|x| x.paragraphs.get(p..)).ok_or_else(EngineError::bad_position)?.to_vec();
         let old = host(core, start).ok_or_else(EngineError::bad_position)?.clone();
-        let (style, received) = (memo_style(core), journal.highest);
+        let (style, received, hwpx) = (memo_style(core), journal.highest, journal.hwpx);
         let (a, b) = (start.offset as usize, end.offset as usize);
         let put = if start.cell.is_empty() {
             core.insert_memo_at(s, p, a, b, author, text)
@@ -315,7 +338,7 @@ pub(super) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &Edi
         let put = put.map_err(|e| failed(e.code.as_str()))?;
         let id = serde_json::from_str::<serde_json::Value>(&put).ok().and_then(|v| u32::try_from(v.get("id")?.as_u64()?).ok());
         let live = host_mut(core, start)?;
-        id.and_then(|id| dress(live, id, time.unwrap_or(0), style, received)).ok_or_else(|| failed("넣은 메모의 칸을 맞추지 못함"))?;
+        id.and_then(|id| dress(live, id, time.unwrap_or(0), style, received, hwpx)).ok_or_else(|| failed("넣은 메모의 칸을 맞추지 못함"))?;
         restore(live, &old, start.offset, end.offset);
         let live = live.clone();
         // 칸이면 rhwp가 같은 칸의 뒤 문단까지 옮긴다. 품은 문단을 떠 둔 것으로 놓고 고친 칸 문단만 옮겨 심는다. 본문의 뒤 문단은 떠 둔 줄 그대로다.
@@ -359,7 +382,7 @@ fn near(core: &DocumentCore, section: u32, para: u32) -> Vec<u32> {
 impl DocEngine {
     /// 고른 글(`start`~`end`)에 메모를 달 수 없는 까닭. 달 수 있으면 `None`. 고른 글이 없으면 그 자리만 보고 답한다.
     pub(crate) fn no_memo(&self, base: Option<&PreserveBase>, start: &TextPos, end: &TextPos) -> Option<NoMemo> {
-        if self.format != DocFormat::Hwpx {
+        if !matches!(self.format, DocFormat::Hwp | DocFormat::Hwpx) {
             return Some(NoMemo::Format);
         }
         if !holds(&self.core, start) || !holds(&self.core, end) {
@@ -368,11 +391,12 @@ impl DocEngine {
         if !same_para(start, end) {
             return Some(NoMemo::Many);
         }
-        let open = base.is_some_and(|b| self.whole_open(b, start.section, start.para));
-        match host(&self.core, start) {
-            Some(p) if open && takes(p) => taken(p, start.offset, end.offset).then_some(NoMemo::Taken),
-            _ => Some(NoMemo::Locked),
+        let open = base.is_some_and(|b| self.whole_open(b, start.section, start.para) && b.memos_open());
+        let Some(p) = host(&self.core, start).filter(|p| open && takes(p)) else { return Some(NoMemo::Locked) };
+        if taken(p, start.offset, end.offset) {
+            return Some(NoMemo::Taken);
         }
+        (self.format == DocFormat::Hwp && crossed(p, start.offset, end.offset)).then_some(NoMemo::Crossed)
     }
 
     /// 메모를 달 수 있는지 보고, 달기 전의 글자 자리를 뜬다(`memo_moves`가 견준다).
@@ -386,7 +410,7 @@ impl DocEngine {
             Some(NoMemo::Place) => Err(EngineError::zone_unsupported()),
             Some(NoMemo::Many) => Err(bad("메모는 한 문단 안의 글에 단다")),
             Some(NoMemo::Locked) => Err(self.memo_locked(start)),
-            Some(NoMemo::Taken | NoMemo::Format) => Err(EngineError::not_editable()),
+            Some(NoMemo::Taken | NoMemo::Crossed | NoMemo::Format) => Err(EngineError::not_editable()),
         }
     }
 

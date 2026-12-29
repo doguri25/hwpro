@@ -42,6 +42,7 @@ mod link;
 mod look;
 pub(crate) mod marks;
 mod memo;
+mod memo_change;
 mod memo_make;
 pub(crate) mod note_make;
 pub(crate) mod page_break;
@@ -524,8 +525,8 @@ impl DocEngine {
         if cmds.len() > 1 && cmds.iter().any(note_make::is_note_cmd) {
             return Err(EngineError::new(ErrorCode::BadArgs, "각주·미주 넣기·지우기는 혼자 와야 함"));
         }
-        if cmds.len() > 1 && cmds.iter().any(|c| matches!(c, EditCmd::AddMemo { .. })) {
-            return Err(EngineError::new(ErrorCode::BadArgs, "메모 달기는 혼자 와야 함"));
+        if cmds.len() > 1 && cmds.iter().any(|c| matches!(c, EditCmd::AddMemo { .. }) || memo_change::is_change(c)) {
+            return Err(EngineError::new(ErrorCode::BadArgs, "메모 명령은 혼자 와야 함"));
         }
         for cmd in cmds {
             edit::precheck(cmd)?;
@@ -560,6 +561,7 @@ impl DocEngine {
             EditCmd::AddMemo { start, end, .. } => Some((start, self.before_memo(&base, start, end)?)),
             _ => None,
         };
+        let changed = if memo_change::is_change(first) { Some((edit::start_pos(first), self.before_change(&base, first)?)) } else { None };
 
         let keep_caret = cmds.iter().all(edit::keeps_caret);
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
@@ -741,6 +743,11 @@ impl DocEngine {
         // 메모는 너비가 없다. 그런데도 글자가 움직였으면 달지 않는다(`memo_make.rs`).
         if let Some((at, _)) = memo.filter(|(_, was)| self.memo_moves(was)) {
             let locked = self.memo_locked(at);
+            self.take_back_copy(&done, &before);
+            return Err(locked);
+        }
+        if let Some((at, _)) = changed.filter(|(_, trial)| *trial && self.saved_and_opened(|_, _| ()).is_none()) {
+            let locked = self.memo_locked(&at);
             self.take_back_copy(&done, &before);
             return Err(locked);
         }
@@ -1371,6 +1378,7 @@ impl DocEngine {
             let every = (0..b.notes.len() as u32).flat_map(|s| [(s, NoteKind::Foot), (s, NoteKind::End)]);
             self.journal.set_odd_notes(every.filter(|(s, kind)| !b.notes_open(*s, *kind)));
             self.journal.highest = b.highest;
+            self.journal.hwpx = self.format == DocFormat::Hwpx;
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]
@@ -1803,7 +1811,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         // 각주나 미주를 품은 문단이 통째로 열려야 한다: 컨트롤 순번이 밀린다(N6 ②).
         _ if note_make::is_note_cmd(cmd) => one(&top_para(&start), Need::Whole),
         // 메모를 단 문단도 그렇다.
-        EditCmd::AddMemo { .. } => one(&top_para(&start), Need::Whole),
+        EditCmd::AddMemo { .. } | EditCmd::SetMemo { .. } | EditCmd::DropMemo { .. } => one(&top_para(&start), Need::Whole),
         EditCmd::SplitParagraph { at } => one(at, Need::Whole),
         EditCmd::ReplaceRange { start, end, .. } => {
             // 안쪽 컨트롤은 이미 `BAD_POSITION`이다. rhwp 지우기는 `[a, b)` 첫 자리의 컨트롤이 차지한

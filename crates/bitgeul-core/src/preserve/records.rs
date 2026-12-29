@@ -20,6 +20,7 @@ pub const TAG_LIST_HEADER: u16 = 72;
 pub const TAG_PAGE_DEF: u16 = 73;
 pub const TAG_SHAPE_COMPONENT: u16 = 76;
 pub const TAG_TABLE: u16 = 77;
+pub const TAG_MEMO_LIST: u16 = 93;
 /// PARA_HEADER 몸에서 줄 수(u16)가 놓인 자리.
 pub(super) const LINE_COUNT_AT: std::ops::Range<usize> = 16..18;
 /// PARA_LINE_SEG 항목 하나의 크기.
@@ -86,6 +87,21 @@ pub fn units(recs: &[Rec]) -> Vec<Unit> {
         }
     }
     out
+}
+
+/// 구역 스트림에서 본문 문단이 끝나고 구역 끝 목록이 시작하는 바이트 자리. 목록이 없으면 스트림의 끝이다.
+///
+/// 구역 끝 목록은 마지막 최상위 문단 뒤에 level 1로 놓인 것들이다: 메모의 글(MEMO_LIST와 LIST_HEADER와 문단들, 문서의 메모가 모두 마지막
+/// 구역에 모인다)과 마지막 쪽·임의 쪽 바탕쪽(LIST_HEADER와 문단들). 레코드의 수준만 보면 마지막 문단의 것처럼 보이지만 그 문단과 상관없다.
+pub fn tail_start(recs: &[Rec], len: usize) -> usize {
+    let last = recs.iter().rposition(|r| r.tag == TAG_PARA_HEADER && r.level == 0);
+    let list = |r: &&Rec| r.level == 1 && matches!(r.tag, TAG_LIST_HEADER | TAG_MEMO_LIST);
+    last.and_then(|at| recs[at + 1..].iter().find(list)).map_or(len, |r| r.start)
+}
+
+/// 구역 스트림을 (본문, 구역 끝 목록)으로 자른다.
+pub fn split_tail(b: &[u8]) -> Result<(&[u8], &[u8]), PreserveError> {
+    Ok(b.split_at(tail_start(&parse_recs(b)?, b.len())))
 }
 
 /// 스트림을 단위 바이트 조각들로.

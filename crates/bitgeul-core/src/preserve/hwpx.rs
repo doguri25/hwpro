@@ -810,6 +810,7 @@ pub(crate) fn capture(
         pages: Vec::new(),
         notes: Vec::new(),
         highest: Highest::default(),
+        tails: Vec::new(),
     };
     for k in 0..n {
         let r_path = fx.r_pkg.sections[k].clone();
