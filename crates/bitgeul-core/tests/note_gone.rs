@@ -624,6 +624,38 @@ fn numbers_close_up_around_a_table() {
     }
 }
 
+/// 각주가 든 표를 뒤 문단 아래로 옮기거나 앞으로 올리면 번호가 놓인 차례를 따른다. 번호를 다시 매긴 적이 있어도 저장된다.
+#[test]
+fn numbers_follow_a_moved_table() {
+    let long = "주 첫째/주 둘째/주 셋째";
+    let to = |para, after| vec![EditCmd::TableMove { table: table(), para, after }];
+    let cases: [Case; 2] = [
+        ("아래로", to(2, true), vec![(1, "앞 각주"), (2, "뒤 각주"), (3, "안 각주"), (4, "둘째 칸 각주"), (5, long)]),
+        ("위로", to(0, false), vec![(1, "안 각주"), (2, "둘째 칸 각주"), (3, long), (4, "앞 각주"), (5, "뒤 각주")]),
+    ];
+    for hwpx in [false, true] {
+        let received = cell_note_fixture(hwpx, false);
+        for (kind, o) in [("뜬", received.clone()), ("글자처럼", inline_table(&received, hwpx))] {
+            for first in [false, true] {
+                for (name, cmds, want) in &cases {
+                    let what = format!("hwpx={hwpx} {kind} 넣고={first} {name}");
+                    let mut e = open(&o);
+                    let mut want = want.clone();
+                    if first {
+                        // 뒤 문단에 새로 단 각주가 번호를 다시 매기게 한다.
+                        run(&mut e, &[make(NoteKind::Foot, body(2, 0))]);
+                        let back = want.iter().position(|w| w.1 == "뒤 각주").expect("뒤 각주");
+                        want.insert(back, (back as u16 + 1, ""));
+                        want[back + 1..].iter_mut().for_each(|w| w.0 += 1);
+                    }
+                    cuts(&mut e, cmds, &want, &what);
+                    all_back(&mut e, &o, &what);
+                }
+            }
+        }
+    }
+}
+
 /// 안쪽만 열린 표에서 앞 칸의 주를 지우면 같은 표의 뒤 번호가 당겨진다. 그 번호를 저장이 받을 수 없으면(rhwp가 다르게 쓰는 각주, 칸의
 /// 미주) 저장이 막히기 전에 그 지우기를 거절한다. 뒤에 그런 것이 없으면 지운다.
 #[test]

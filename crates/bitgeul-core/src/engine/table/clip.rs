@@ -183,6 +183,23 @@ fn as_it_is(t: &Table, clip: &Clip, at: &Spots) -> bool {
     at.clear.iter().all(|&i| bare(&t.cells[i])) && at.put.iter().all(|&(to, from)| shape(&t.cells[to]) == shape(&clip.cells[from]))
 }
 
+/// 칸을 붙이거나 줄, 칸을 지우면 표에서 사라지는 칸들과, 그 대신 들어오는 칸들. 그런 명령이 아니면 `None`이다.
+pub(crate) fn replaced<'a>(core: &'a DocumentCore, cmd: &'a EditCmd) -> Option<(Vec<&'a Cell>, Vec<&'a Cell>)> {
+    let whole = |table: &TableRef, inside: &dyn Fn(&Cell) -> bool| Some((model(core, table).ok()?.cells.iter().filter(|c| inside(c)).collect(), Vec::new()));
+    let (table, range, cells) = match cmd {
+        EditCmd::TablePaste { table, range, cells: Some(cells), .. } => (table, range, cells),
+        EditCmd::TableDeleteRows { table, top, bottom } => return whole(table, &|c| *top <= c.row && c.row + c.row_span.max(1) - 1 <= *bottom),
+        EditCmd::TableDeleteCols { table, left, right } => return whole(table, &|c| *left <= c.col && c.col + c.col_span.max(1) - 1 <= *right),
+        _ => return None,
+    };
+    let (t, grid) = (model(core, table).ok()?, resolve(core, table).ok()?.grid);
+    let spots = spots(&grid, range, &cells.clip);
+    let gone = spots.put.iter().map(|p| p.0).chain(spots.clear.iter().copied()).filter_map(|i| t.cells.get(i)).collect();
+    // 다른 문서에서 뜬 칸의 그림 번호는 이 문서의 것이 아니다.
+    let new = if cells.here { spots.put.iter().map(|p| &cells.clip.cells[p.1]).collect() } else { Vec::new() };
+    Some((gone, new))
+}
+
 /// 뜬 칸 하나의 모양과 글(이 문서의 번호로 바꾼 것)을 칸 `to`에 입힌다. 자리와 크기는 그대로다.
 fn put(to: &mut Cell, from: &Cell, paras: Vec<Paragraph>, border: u16, clip_pad: &Padding, own_pad: &Padding) {
     to.paragraphs = paras;
@@ -228,7 +245,7 @@ pub(super) fn exec_paste(core: &mut DocumentCore, journal: &mut EditJournal, cmd
         return Err(bad_args("붙일 칸이 없음"));
     }
     let own = model(core, table)?;
-    if cells.here && clip.pad == own.padding && as_it_is(own, clip, &spots) {
+    if cells.here && clip.pad == own.padding && as_it_is(own, clip, &spots) && clip.soil.still(core) {
         return Ok((unchanged(table, &at.grid, &spots.range), Some(CellSel { table: table.clone(), range: spots.range })));
     }
     let Spots { put: todo, clear, range } = spots;

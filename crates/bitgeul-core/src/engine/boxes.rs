@@ -139,12 +139,16 @@ pub(super) fn put_in_cell(core: &mut DocumentCore, at: &TextPos, width: u32, hei
         return Err(EngineError::edit_failed("칸 글상자: 도형이 없음"));
     };
     let host = host_mut(core, at)?.clone();
-    let (z, id) = graft::next_object(core.document());
+    let (z, [id, inner]) = graft::next_object(core.document());
     let common = shape.common_mut();
     (common.z_order, common.instance_id) = (z, id);
     // 칸 안의 그림처럼 문단에서 센 자리에 두고, 칸 밖으로 나가지 않게 한다. 안 그러면 한글이 표를 품은 문단에서 자리를 센다.
     (common.vert_rel_to, common.horz_rel_to, common.flow_with_text) = (VertRelTo::Para, HorzRelTo::Column, true);
     common.attr |= 1 << 13;
+    // rhwp가 준 것은 빈 문서에서의 차례와 크기로 지은 것이라, 같은 크기의 글상자끼리 겹친다.
+    if let Some(d) = shape.drawing_mut() {
+        d.inst_id = inner;
+    }
     if let Some(first) = shape.drawing_mut().and_then(|d| d.text_box.as_mut()).and_then(|t| t.paragraphs.first_mut()) {
         first.para_shape_id = host.para_shape_id;
         let look = host.char_shape_id_at(at.offset as usize).unwrap_or(0);

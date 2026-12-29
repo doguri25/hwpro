@@ -7,7 +7,7 @@
 
 use bitgeul_core::engine::{DocEngine, Rich};
 use bitgeul_core::protocol::{
-    Align, CellAt, CellPad, CellRange, CellStep, CharProps, EditCmd, EqualAxis, ErrorCode, LineSpacing, ParaProps, PicRef, Placement, TableRef, TextPos,
+    Align, CellAt, CellPad, CellRange, CellStep, CharProps, EditCmd, EqualAxis, ErrorCode, LineSpacing, ParaProps, PicCrop, PicRef, Placement, TableRef, TextPos,
 };
 use bitgeul_core::testkit::{
     clear_synth_lines, edit_fixture, inline_table, inner_table, paragraph_of, png_bytes, put_mark, slot_fixture, EditFixture, SlotKind,
@@ -242,6 +242,11 @@ fn a_picture_in_a_cell_moves_the_row() {
                 let gone = [vec![picture(at(2, 0, 1), (9000, 9000), place)], vec![EditCmd::DeletePicture { target: pic_in(2) }]];
                 let high = there_and_back(&o, &image(), &gone, &what);
                 assert_eq!(high[2], high[0], "{what}: 그림을 지우면 돌아온다 {high:?}");
+                let shape = |crop, angle| vec![EditCmd::ShapePicture { target: pic_in(2), crop, angle }];
+                let half = PicCrop { left: 0, top: 0, right: 0, bottom: 5000 };
+                let turned = [vec![picture(at(2, 0, 1), (12000, 4000), place)], shape(None, Some(90)), shape(None, Some(0)), shape(Some(half), None)];
+                let high = there_and_back(&o, &image(), &turned, &what);
+                assert!(high[2] > high[1] && high[3] == high[1] && high[4] < high[1], "{what}: 돌리거나 자른 그림만큼 바뀐다 {high:?}");
             }
         }
     }
@@ -396,6 +401,7 @@ fn reshaping_a_table_moves_the_row() {
     let row = |table: TableRef| EditCmd::TableInsertRow { table, row: 0, below: true };
     let gone = |table: TableRef, bottom| EditCmd::TableDeleteRows { table, top: 0, bottom };
     let line = |delta| EditCmd::TableMoveLine { table: t(), line: 1, delta };
+    let sized = |table: TableRef, width, height| EditCmd::TableSet { table, width, height, dx: 0, dy: 0, placement: None };
     let even = |axis| EditCmd::TableEqualize { table: t(), range: r(0, 0, 1, 1), axis };
     let pad = CellPad { top: Some(1500), bottom: Some(1500), ..CellPad::default() };
     let long = || insert(at(2, 0, 0), &"긴 글 ".repeat(40));
@@ -413,6 +419,8 @@ fn reshaping_a_table_moves_the_row() {
         ("안 여백", vec![EditCmd::TablePad { table: t(), range: r(1, 0, 1, 1), pad }, enter(2)], &[Greater, Greater]),
         ("높이", vec![high(t(), 1, 9000), enter(2), high(t(), 1, 3500), high(t(), 0, 9000)], &[Greater, Equal, Less, Greater]),
         ("높이를 같게", vec![even(EqualAxis::Height), enter(2), long()], &[Greater, Equal, Greater]),
+        ("표 크기", vec![sized(t(), None, Some(16000)), enter(2), sized(t(), None, Some(12000))], &[Greater, Equal, Less]),
+        ("표 너비", vec![long(), sized(t(), Some(24000), None)], &[Greater, Greater]),
     ];
     for x in [false, true] {
         let o = even_doc(x);
@@ -433,6 +441,7 @@ fn reshaping_a_table_moves_the_row() {
         let inner = || TableRef { cell: vec![CellStep { control: 0, cell: 2, para }], ..t() };
         let what = |name: &str| format!("안쪽 표 {name} hwpx {x}");
         grows(&[make.clone(), high(inner(), 1, 9000), high(inner(), 1, 3000)], &[Greater, Greater, Less], &what("높이"));
+        grows(&[make.clone(), sized(inner(), None, Some(15000)), sized(inner(), None, Some(9000))], &[Greater, Greater, Less], &what("크기"));
         let rows = [make.clone(), row(inner()), gone(inner(), 1), EditCmd::TableDelete { table: inner() }];
         grows(&rows, &[Greater, Greater, Less, Less], &what("줄"));
     }

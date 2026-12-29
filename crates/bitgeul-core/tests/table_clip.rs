@@ -6,14 +6,14 @@
 use bitgeul_core::engine::{Cells, DocEngine};
 use bitgeul_core::preserve::records::cfb_streams;
 use bitgeul_core::protocol::{
-    BorderKind, BorderLine, CellAlign, CellPad, CellRange, CellStep, CharProps, EditCmd, EditResult, ErrorCode, PicRef, TableRef, TextPos,
+    BorderKind, BorderLine, CellAlign, CellPad, CellRange, CellStep, CharProps, EditCmd, EditResult, ErrorCode, PicRef, Placement, TableRef, TextPos,
 };
-use bitgeul_core::testkit::marked::{save, NOW};
+use bitgeul_core::testkit::marked::{build, save, Place, NOW};
 use bitgeul_core::testkit::{
-    cell_note_fixture, edit_fixture, picture_fixture, put_slot, table_fixture2, EditFixture, PICTURE_FIXTURE_TABLE_PARA, TABLE2_FIRST_CONTROL,
+    cell_note_fixture, edit_fixture, locked_picture_fixture, picture_fixture, png_bytes, put_slot, table_fixture2, EditFixture, PICTURE_FIXTURE_TABLE_PARA, TABLE2_FIRST_CONTROL,
     TABLE2_MAIN_PARA,
 };
-use rhwp::model::control::Control;
+use rhwp::model::control::{Control, FieldType};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::shape::ShapeObject;
 use rhwp::model::table::{Cell, Table};
@@ -414,6 +414,73 @@ fn a_form_field_goes_along() {
         round(&mut e, paste(last_t(), r(0, 0, 0, 0), &cells), Some(&last_t()));
         assert_eq!(body_of(e.core_for_test(), &last_t(), 0, 0), was, "hwpx {hwpx}");
     }
+}
+
+/// 책갈피의 이름은 문서에 하나뿐이다. 자리에 단 것도, 글을 감싼 것도, 두 문단에 걸친 것도 복사에 따라가지 않고 글과 링크는 따라간다.
+#[test]
+fn bookmarks_are_left_behind() {
+    for hwpx in [false, true] {
+        let bytes = build(Place::Cell, hwpx, &["가⚑나{K다라}마{L바사}", "아{K자", "차}카", "끝"]);
+        let mut e = DocEngine::open(&bytes).unwrap();
+        let spot = Place::Cell.at(0, 0);
+        let t = TableRef { section: spot.section, para: spot.para, cell: vec![], control: spot.cell[0].control };
+        let c = &table(e.core_for_test(), &t).cells[spot.cell[0].cell as usize];
+        let (cells, dropped) = e.copy_cells(&t, &r(c.row, c.col, c.row, c.col)).unwrap().unwrap();
+        assert_eq!(dropped, Default::default(), "뺀 것을 알리지 않는다");
+        let end = e.core_for_test().document().sections[0].paragraphs.len() as u32 - 1;
+        let (done, _) = round(&mut e, EditCmd::TablePasteNew { at: TextPos { section: 0, para: end, offset: 0, cell: vec![] }, clip: 1, cells: Some(cells) }, None);
+        let new = &table(e.core_for_test(), &done.cells.unwrap().table).cells[0].paragraphs;
+        assert_eq!(new.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["가나다라마바사", "아자", "차카", "끝"], "hwpx {hwpx}");
+        let kinds: Vec<_> = new.iter().flat_map(|p| &p.controls).map(|c| if let Control::Field(f) = c { Some(f.field_type) } else { None }).collect();
+        assert_eq!(kinds, [Some(FieldType::Hyperlink)], "hwpx {hwpx}");
+        assert!(new.iter().all(|p| p.orphan_field_ends.is_empty()));
+    }
+}
+
+/// 되돌려 모양 표가 줄고 같은 번호에 다른 모양이 놓였으면 붙이기가 할 일 없는 것으로 보이지 않는다.
+#[test]
+fn a_reused_number_is_not_the_same_look() {
+    for (hwpx, bytes) in docs() {
+        let mut e = DocEngine::open(&bytes).unwrap();
+        let fill = |color: &str| EditCmd::TableFill { table: main_t(), range: r(1, 1, 1, 1), color: Some(color.into()) };
+        go(&mut e, fill("#fff2cc"));
+        let cells = copy(&e, &main_t(), r(1, 1, 1, 1));
+        let was = look_at(e.core_for_test(), &main_t(), 1, 1);
+        e.undo(NOW).unwrap().expect("되돌리기");
+        go(&mut e, fill("#0000ff"));
+        go(&mut e, paste(main_t(), r(1, 1, 1, 1), &cells));
+        assert_eq!(look_at(e.core_for_test(), &main_t(), 1, 1), was, "hwpx {hwpx}");
+    }
+}
+
+/// hwp에서 칸을 덮거나 줄, 칸을 지워 하나뿐인 그림이 사라지면 뒤 그림의 번호가 당겨진다. 뒤 그림이 잠긴 문단에 있으면 저장이 막히기 전에 거절한다.
+#[test]
+fn a_cell_with_the_only_copy_of_a_picture_before_a_locked_one() {
+    let mut e = DocEngine::open(&locked_picture_fixture(false)).unwrap();
+    let body = |para| TextPos { section: 0, para, offset: 0, cell: vec![] };
+    let last = e.core_for_test().document().sections[0].paragraphs.len() as u32 - 1;
+    let caret = go(&mut e, EditCmd::TableCreate { at: body(last), rows: 2, cols: 2 }).caret.pos;
+    let made = t_at(caret.para, caret.cell[0].control);
+    let blank = copy(&e, &made, r(1, 1, 1, 1));
+    let name = e.put_picture(png_bytes(20, 20)).unwrap().name;
+    let at = TextPos { cell: vec![CellStep { control: made.control, cell: 0, para: 0 }], ..body(made.para) };
+    go(&mut e, EditCmd::InsertPicture { at, name, width: Some(3000), height: Some(3000), placement: Placement::Inline });
+    // 칸의 그림이 묶음 1을 쓰게 하고 본문의 것은 지운다.
+    let core = e.core_mut_for_test();
+    let Control::Table(t) = &mut core.document_mut().sections[0].paragraphs[made.para as usize].controls[made.control as usize] else { panic!("표") };
+    let pic = t.cells[0].paragraphs[0].controls.iter_mut().find_map(|c| if let Control::Picture(p) = c { Some(p) } else { None }).expect("칸의 그림");
+    pic.image_attr.bin_data_id = 1;
+    go(&mut e, EditCmd::DeletePicture { target: PicRef { section: 0, para: 1, cell: vec![], control: 0 } });
+    for cmd in [
+        paste(made.clone(), r(0, 0, 0, 0), &blank),
+        EditCmd::TableDeleteRows { table: made.clone(), top: 0, bottom: 0 },
+        EditCmd::TableDeleteCols { table: made.clone(), left: 0, right: 0 },
+    ] {
+        assert_eq!(e.apply(std::slice::from_ref(&cmd), NOW).unwrap_err().code, ErrorCode::PartLocked, "{cmd:?}");
+    }
+    // 그림이 없는 칸은 덮고 지운다.
+    go(&mut e, paste(made.clone(), r(0, 1, 0, 1), &blank));
+    go(&mut e, EditCmd::TableDeleteRows { table: made, top: 1, bottom: 1 });
 }
 
 // ---- 다른 문서로 ----

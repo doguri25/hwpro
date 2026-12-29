@@ -195,6 +195,11 @@ pub(super) fn moved(pic_align: (HorzAlign, VertAlign), at: (i64, i64), by: (i64,
     (x, y)
 }
 
+/// 종이의 가장자리에서 센 자리는 종이 밖으로 나가지 않는다. 종이의 가운데에서 센 것은 가운데의 왼쪽이나 위가 0보다 작다.
+pub(super) fn on_paper(v: i64, paper: bool, centered: bool) -> i64 {
+    if paper && !centered { v.max(0) } else { v }
+}
+
 impl Reshape {
     /// 돌아간 그림의 바깥 네모를 `offset` 자리의 `to` 크기로 바꾼다.
     pub(super) fn sized(pic: &Picture, to: (u32, u32), offset: (i64, i64)) -> Reshape {
@@ -228,12 +233,11 @@ impl Reshape {
         let at = (i64::from(c.horizontal_offset as i32), i64::from(c.vertical_offset as i32));
         // 글자처럼 놓인 그림의 자리 값은 쓰이지 않으므로 받은 대로 둔다.
         let mut offset = if c.treat_as_char { at } else { moved((c.horz_align, c.vert_align), at, by, grow) };
-        // 종이에서 센 자리는 종이 밖으로 나가지 않는다.
-        if c.horz_rel_to == HorzRelTo::Paper && offset.0 != at.0 {
-            offset.0 = offset.0.max(0);
+        if offset.0 != at.0 {
+            offset.0 = on_paper(offset.0, c.horz_rel_to == HorzRelTo::Paper, c.horz_align == HorzAlign::Center);
         }
-        if c.vert_rel_to == VertRelTo::Paper && offset.1 != at.1 {
-            offset.1 = offset.1.max(0);
+        if offset.1 != at.1 {
+            offset.1 = on_paper(offset.1, c.vert_rel_to == VertRelTo::Paper, c.vert_align == VertAlign::Center);
         }
         Some(Reshape { size, angle, offset, window })
     }

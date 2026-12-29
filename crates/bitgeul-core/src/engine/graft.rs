@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use rhwp::model::bin_data::{BinData, BinDataBytes, BinDataCompression, BinDataContent, BinDataStatus, BinDataType};
-use rhwp::model::control::Control;
+use rhwp::model::control::{Control, FieldType};
 use rhwp::model::document::{DocInfo, Document};
 use rhwp::model::image::Picture;
 use rhwp::model::paragraph::Paragraph;
@@ -107,7 +107,8 @@ fn embeds(s: &ShapeObject) -> bool {
 /// 옮기는 컨트롤인가.
 fn moves(c: &Control) -> bool {
     match c {
-        Control::Field(f) => !is_memo(f),
+        // 글을 감싼 책갈피도 책갈피다. 이름이 문서에 하나뿐이어야 한다.
+        Control::Field(f) => !is_memo(f) && f.field_type != FieldType::Bookmark,
         Control::Table(_)
         | Control::Picture(_)
         | Control::Shape(_)
@@ -122,7 +123,7 @@ fn moves(c: &Control) -> bool {
     }
 }
 
-/// 옮기지 않는 컨트롤을 문단에서 표지째 빼고 센다. 표지의 자리를 모르는 메모가 있으면 컨트롤을 모두 뺀다.
+/// 옮기지 않는 컨트롤을 문단에서 표지째 빼고 센다. 책갈피는 보이지 않는 표시라 세지 않는다. 표지의 자리를 모르는 메모가 있으면 컨트롤을 모두 뺀다.
 fn clean(p: &mut Paragraph, dropped: &mut Dropped, stays: &dyn Fn(&Control) -> bool) {
     for i in (0..p.controls.len()).rev() {
         let c = &p.controls[i];
@@ -134,9 +135,13 @@ fn clean(p: &mut Paragraph, dropped: &mut Dropped, stays: &dyn Fn(&Control) -> b
             Control::Shape(_) => dropped.others += 1,
             _ => {}
         }
-        if matches!(c, Control::Field(_)) {
-            dropped.fields += 1;
-            if lift::memo(p, i).is_none() {
+        if let Control::Field(f) = c {
+            let mark = f.field_type == FieldType::Bookmark;
+            dropped.fields += u32::from(!mark);
+            if mark && !p.field_ranges.iter().any(|r| r.control_idx == i) {
+                // 뒤 문단에서 끝나는 책갈피의 시작. 끝은 `pair_ends`가 뺀다.
+                close_slot(p, i);
+            } else if lift::field(p, i).is_none() {
                 *p = bare(p);
                 return;
             }
@@ -207,6 +212,15 @@ impl Soil {
         let pictures = ids.into_iter().filter_map(|id| content(doc, id).map(|c| (id, (c.data.load_shared(), c.extension.clone())))).collect();
         let info = DocInfo { raw_stream: None, ..doc.doc_info.clone() };
         Soil { info, pictures }
+    }
+
+    /// 떠 온 문서의 모양 표가 그대로인가(뒤에 덧붙은 것은 괜찮다). 되돌리면 모양 표가 줄고 그 번호에 다른 모양이 놓일 수 있다.
+    pub fn still(&self, core: &DocumentCore) -> bool {
+        fn kept<T: std::fmt::Debug>(was: &[T], now: &[T]) -> bool {
+            now.len() >= was.len() && was.iter().zip(now).all(|(a, b)| format!("{a:?}") == format!("{b:?}"))
+        }
+        let (was, now) = (&self.info, &core.document().doc_info);
+        kept(&was.border_fills, &now.border_fills) && kept(&was.para_shapes, &now.para_shapes) && kept(&was.char_shapes, &now.char_shapes)
     }
 
     /// 떠 온 때의 테두리·배경 정의.
@@ -392,8 +406,8 @@ impl Ids {
     }
 }
 
-/// 새로 놓는 개체의 앞뒤 차례와 제 번호: 문서의 어느 개체보다 앞에 오고, 어느 번호와도 겹치지 않는다.
-pub(super) fn next_object(doc: &Document) -> (i32, u32) {
+/// 새로 놓는 도형의 앞뒤 차례와 제 번호 둘(개체의 것, 그림 요소의 것): 문서의 어느 개체보다 앞에 오고, 어느 번호와도 겹치지 않는다.
+pub(super) fn next_object(doc: &Document) -> (i32, [u32; 2]) {
     let mut top = 0;
     crate::preserve::unpen::each(doc, &mut |p: &Paragraph| {
         top = p.controls.iter().filter_map(super::band::common).map(|c| c.z_order).fold(top, i32::max);
@@ -401,7 +415,7 @@ pub(super) fn next_object(doc: &Document) -> (i32, u32) {
     // 한글은 개체의 번호에 이 비트를 세운다.
     let mut ids = Ids::of(doc);
     ids.next = 0x4000_0001;
-    (top.saturating_add(1), ids.fresh())
+    (top.saturating_add(1), [ids.fresh(), ids.fresh()])
 }
 
 struct Planting<'a> {

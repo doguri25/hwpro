@@ -234,6 +234,17 @@ fn a_box_is_made_in_a_cell() {
                 }
                 Err(why) => failed.push(format!("{what}: {why}")),
             }
+            if placement != Placement::Inline {
+                // 오른쪽 아래로 옮겼다가 처음 자리보다 왼쪽으로 옮긴다.
+                let go = |dx, dy| EditCmd::SetPicture { target: target.clone(), width: None, height: None, natural: false, dx, dy, placement: None };
+                e.apply(&[go(1_500, 1_500)], marked::NOW).unwrap();
+                e.apply(&[go(-2_250, -1_500)], marked::NOW).unwrap();
+                let now = boxes(&mut e).into_iter().find(|b| b.at == target).expect("옮긴 글상자");
+                assert!((now.x - it.x + 10.0).abs() < 0.1 && (now.y - it.y).abs() < 0.1, "{what} 왼쪽으로: {it:?} → {now:?}");
+                if let Err(why) = saved_as_seen(&mut e) {
+                    failed.push(format!("{what} 왼쪽으로: {why}"));
+                }
+            }
             for (name, cmd) in [
                 ("크기", EditCmd::SetPicture { target: target.clone(), width: Some(8_000), height: Some(12_000), natural: false, dx: 0, dy: 0, placement: None }),
                 ("둘러싸기", EditCmd::SetPicture { target: target.clone(), width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Wrap) }),
@@ -381,5 +392,29 @@ fn a_new_box_is_saved_by_the_manager() {
         m.engine_for_test(&id, move |e: &mut DocEngine| tx.send(text_walk(e.core_for_test())).unwrap()).unwrap();
         let saved = DocEngine::open(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(text_walk(saved.core_for_test()), rx.recv().unwrap());
+    }
+}
+
+/// 칸에 만든 같은 크기의 글상자들과 본문의 글상자는 제 번호가 서로 다르다. 연결선이 그 번호로 도형을 찾는다.
+#[test]
+fn boxes_do_not_share_their_numbers() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&picture_fixture(hwpx)).unwrap();
+        for place in [cell(0), cell(1), at(0, 0), at(0, 0)] {
+            made(&mut e, place, Placement::Inline);
+        }
+        let mut ids = Vec::new();
+        for p in &e.core_for_test().document().sections[0].paragraphs {
+            let inner = p.controls.iter().filter_map(|c| if let Control::Table(t) = c { Some(t) } else { None }).flat_map(|t| &t.cells).flat_map(|c| &c.paragraphs);
+            for c in std::iter::once(p).chain(inner).flat_map(|p| &p.controls) {
+                if let Control::Shape(s) = c {
+                    ids.extend([Some(s.common().instance_id), s.drawing().map(|d| d.inst_id)].into_iter().flatten());
+                }
+            }
+        }
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!((ids.len(), count), (8, 8), "hwpx {hwpx}");
     }
 }

@@ -8,7 +8,7 @@ use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, PicCrop, PicItem, Pic
 use bitgeul_core::testkit::{e2e_pictures_fixture, marked, picture_fixture, png_bytes, PICTURE_FIXTURE_TABLE_PARA};
 use rhwp::model::control::Control;
 use rhwp::model::image::Picture;
-use rhwp::model::shape::HorzAlign;
+use rhwp::model::shape::{HorzAlign, HorzRelTo};
 use rhwp::DocumentCore;
 
 const NONE: PicCrop = PicCrop { left: 0, top: 0, right: 0, bottom: 0 };
@@ -203,12 +203,17 @@ fn a_tilted_picture_keeps_its_middle() {
 /// 오른쪽이나 가운데에 맞춘 그림: 맞춘 변에서 자리를 센다.
 #[test]
 fn aligned_pictures_move_as_seen() {
-    for align in [HorzAlign::Center, HorzAlign::Right] {
+    // 종이 가운데에 놓인 그림은 가운데의 왼쪽이 0보다 작다.
+    for (align, offset, paper) in [(HorzAlign::Center, 7_500, false), (HorzAlign::Right, 7_500, false), (HorzAlign::Center, 0, true)] {
         let mut core = DocumentCore::from_bytes(&e2e_pictures_fixture(false)).unwrap();
         let target = PicRef { section: 0, para: 1, cell: vec![], control: 0 };
         let pic = model_mut(&mut core, &target);
-        (pic.common.horz_align, pic.common.horizontal_offset) = (align, 7_500);
+        (pic.common.horz_align, pic.common.horizontal_offset) = (align, offset);
         pic.common.attr = pic.common.attr & !(7 << 10) | (align as u32) << 10;
+        if paper {
+            pic.common.horz_rel_to = HorzRelTo::Paper;
+            pic.common.attr &= !(3 << 8);
+        }
         core.document_mut().sections[0].raw_stream = None;
         let mut e = DocEngine::open(&core.export_hwp_native().unwrap()).unwrap();
         let was = edges(&item(&mut e, &target));

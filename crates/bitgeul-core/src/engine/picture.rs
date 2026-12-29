@@ -14,7 +14,7 @@ use rhwp::model::control::{AutoNumber, Control};
 use rhwp::model::document::DocInfo;
 use rhwp::model::image::Picture;
 use rhwp::model::paragraph::{LineSeg, Paragraph, SpaceMetric};
-use rhwp::model::shape::{CommonObjAttr, HorzRelTo, ShapeObject, TextWrap, VertRelTo};
+use rhwp::model::shape::{CommonObjAttr, HorzAlign, HorzRelTo, ShapeObject, TextWrap, VertAlign, VertRelTo};
 use rhwp::model::table::{Cell, Table};
 use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
@@ -528,8 +528,15 @@ fn settle_cell(core: &mut DocumentCore, r: &PicRef, size: Option<CellSize>, was_
 
 /// 그림 속성 JSON 입히기(본문·칸).
 fn set_props(core: &mut DocumentCore, r: &PicRef, props: &Value) -> Result<(), EngineError> {
-    let json = props.to_string();
     if matches!(object(core, r)?, Object::Box(_)) {
+        // rhwp는 글상자의 자리를 0 이상의 수로만 읽고, 0보다 작으면 말없이 지나친다(0.9.2). 모형이 담는 꼴(같은 비트의 u32)로 준다.
+        let mut props = props.clone();
+        for key in ["horzOffset", "vertOffset"] {
+            if let Some(v) = props.get(key).and_then(Value::as_i64).filter(|v| *v < 0) {
+                props[key] = json!(v as i32 as u32);
+            }
+        }
+        let json = props.to_string();
         let (s, p, c) = (r.section as usize, r.para as usize, r.control as usize);
         return if r.cell.is_empty() {
             core.set_shape_properties_native(s, p, c, &json)
@@ -539,6 +546,7 @@ fn set_props(core: &mut DocumentCore, r: &PicRef, props: &Value) -> Result<(), E
         .map(drop)
         .map_err(rhwp_err("글상자 속성"));
     }
+    let json = props.to_string();
     if r.cell.is_empty() {
         core.set_picture_properties_native(r.section as usize, r.para as usize, r.control as usize, &json)
             .map(drop)
@@ -884,9 +892,9 @@ fn exec_set(
     let grow = size.map_or((0, 0), |s| (i64::from(s.0) - i64::from(cur_w), i64::from(s.1) - i64::from(cur_h)));
     let (paper, align) = if placed.is_some() { ((true, true), Default::default()) } else { (paper, align) };
     let offset = if floating { crop::moved(align, base, (i64::from(dx), i64::from(dy)), grow) } else { base };
-    // 종이에서 센 자리는 종이 밖으로 나가지 않는다.
-    let bound = |v: i64, was: i64, paper: bool| if paper && v != was { v.max(0) } else { v }.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-    let offset = (bound(offset.0, base.0, paper.0), bound(offset.1, base.1, paper.1));
+    let bound = |v: i64, was: i64, paper: bool, centered: bool| if v == was { v } else { crop::on_paper(v, paper, centered) }.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+    let centered = (align.0 == HorzAlign::Center, align.1 == VertAlign::Center);
+    let offset = (bound(offset.0, base.0, paper.0, centered.0), bound(offset.1, base.1, paper.1, centered.1));
     if offset != base {
         props.insert("horzOffset".into(), json!(offset.0));
         props.insert("vertOffset".into(), json!(offset.1));
@@ -1213,6 +1221,21 @@ impl DocEngine {
             let mut bins = Vec::new();
             visit_bins(std::slice::from_ref(gone), &mut |id| bins.push(id));
             renumbered_without(&self.core, &bins)
+        })
+    }
+
+    /// `check_renumber`와 같은 검사를, 칸을 붙이거나 줄, 칸을 지워 사라지는 그림들에 한다. 붙이는 칸이 다시 쓰는 그림은 사라지지 않는다.
+    pub(crate) fn check_replaced(&self, base: &crate::preserve::PreserveBase, cmd: &EditCmd) -> Result<(), EngineError> {
+        let Some((gone, new)) = super::table::clip::replaced(&self.core, cmd) else { return Ok(()) };
+        self.open_when_renumbered(base, || {
+            let bins = |cells: &[&rhwp::model::table::Cell]| {
+                let mut out = Vec::new();
+                cells.iter().flat_map(|c| &c.paragraphs).for_each(|p| visit_bins(&p.controls, &mut |id| out.push(id)));
+                out
+            };
+            let (mut gone, new) = (bins(&gone), bins(&new));
+            gone.retain(|id| !new.contains(id));
+            renumbered_without(&self.core, &gone)
         })
     }
 
