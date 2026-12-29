@@ -123,6 +123,15 @@ jobs:
           scripts/repack-dmg.sh --self-test
           scripts/repack-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg
 
+      - name: 앱이 켜지는지 보기
+        run: |
+          scripts/check-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg "$RUNNER_TEMP/launch"
+          cd "$RUNNER_TEMP/launch"
+          if [ -f launch.png ]; then
+            sips -s format jpeg -s formatOptions 50 -Z 1100 launch.png --out launch.jpg >/dev/null
+            echo "#### 그림 launch.jpg"; base64 <launch.jpg | tr -d '\n' | fold -w 1000; echo; echo "#### 끝"
+          fi
+
       - name: 파일 해시 적기
         run: |
           cd target/aarch64-apple-darwin/release/bundle/dmg

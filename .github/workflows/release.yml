@@ -260,6 +260,10 @@ jobs:
       - name: dmg 다시 담기(lzma)
         run: scripts/repack-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg
 
+      # 켜지지 않는 앱은 공개하지 않는다. 인텔 맥에서 만들 때는 켜 볼 수 없어 서명까지만 본다.
+      - name: 앱이 켜지는지 보기
+        run: scripts/check-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg "$RUNNER_TEMP/launch"
+
       - name: 서명 확인과 실행 요약
         run: |
           set +x
