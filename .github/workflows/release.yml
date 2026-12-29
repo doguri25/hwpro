@@ -158,7 +158,8 @@ jobs:
     name: 맥 dmg(애플 실리콘)
     needs: tag
     runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
-    timeout-minutes: 90
+    # 한 덩어리로 줄이는 링크(Cargo.toml의 lto)가 맥 기계에서 30분 넘게 걸린다
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -254,6 +255,10 @@ jobs:
           if [ -n "$BITGEUL_VERSION" ]; then export BITGEUL_UPDATE_TARGET=macos-arm64; fi
           # app도 같이 고른다: dmg만 고르면 Tauri가 dmg를 만든 뒤 .app을 지워서 아래 서명 확인이 볼 것이 없다.
           pnpm tauri build --target aarch64-apple-darwin --bundles app,dmg
+
+      # zlib dmg를 lzma로 다시 담는다(담긴 파일은 그대로, 크기만 준다). 서명한 dmg는 스크립트가 그대로 둔다.
+      - name: dmg 다시 담기(lzma)
+        run: scripts/repack-dmg.sh target/aarch64-apple-darwin/release/bundle/dmg
 
       - name: 서명 확인과 실행 요약
         run: |
