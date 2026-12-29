@@ -52,8 +52,11 @@ fn sections(b: &[u8]) -> Vec<Vec<u8>> {
     section_names(&s).expect("구역").iter().map(|n| plain(&s, n, comp).expect("풀기")).collect()
 }
 
+/// 문단 단위들, 번호마다의 메모, 메모의 차례.
+type Parts = (Vec<Vec<u8>>, BTreeMap<u32, Vec<u8>>, Vec<u32>);
+
 /// 구역의 문단 단위들과, 구역 끝 목록의 메모마다의 바이트.
-fn parts(section: &[u8]) -> (Vec<Vec<u8>>, BTreeMap<u32, Vec<u8>>, Vec<u32>) {
+fn parts(section: &[u8]) -> Parts {
     let (body, tail) = split_tail(section).expect("끝 목록");
     let recs = parse_recs(tail).expect("레코드");
     let starts: Vec<usize> = recs.iter().filter(|r| r.tag == MEMO_LIST).map(|r| r.start).chain([tail.len()]).collect();
