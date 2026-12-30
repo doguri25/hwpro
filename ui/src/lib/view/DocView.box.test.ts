@@ -260,6 +260,8 @@ test('상자 안의 그림을 고르면 놓는 법과 캡션이 없는 도구가
   await h.press(h.pic.x + 10, h.pic.y + 10);
   await h.settle(300);
   expect(tools(TOOL_LABEL).map((b) => b.dataset.id)).toEqual(['natural', 'crop', 'turn', 'remove']);
+  // 자리를 옮기지 못하므로 왼쪽과 위의 손잡이는 없다.
+  expect([...document.querySelectorAll<HTMLElement>('[data-handle]')].map((x) => x.dataset.handle)).toEqual(['e', 's', 'se']);
   h.sent.length = 0;
   expect(await h.view.caption('그림 1')).toBe(false);
   expect([h.sent, h.notes.at(-1)]).toEqual([[], BOX_TEXT.pictureSeat]);

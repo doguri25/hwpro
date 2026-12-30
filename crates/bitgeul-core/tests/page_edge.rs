@@ -106,6 +106,21 @@ fn a_table_below_a_bare_paragraph_stays_on_its_page() {
     });
 }
 
+/// 칸을 고쳤다 도로 지운 표의 문단은 받은 것을 쓰되, 위가 밀린 만큼 줄의 자리는 옮긴다. 칸 문단에 줄이 생겨 줄의 수가 달라도 그렇다.
+#[test]
+fn a_restored_table_moves_with_what_is_above() {
+    for hwpx in [true, false] {
+        saves_all_the_way("표 위의 글상자", &box_fixture(hwpx, false), |n| {
+            let cell = vec![CellStep { control: 0, cell: 0, para: 0 }];
+            vec![
+                EditCmd::InsertPicture { at: TextPos { cell: cell.clone(), ..at(3, 4) }, name: n.into(), width: Some(9_968), height: Some(7_290), placement: Placement::Inline },
+                EditCmd::InsertBox { at: at(1, 4), width: 9_628, height: 9_413, placement: Placement::Inline },
+                EditCmd::DeletePicture { target: PicRef { section: 0, para: 3, cell, control: 0 } },
+            ]
+        });
+    }
+}
+
 /// 줄 없이 받은 문단을 나누었다 되돌려도 줄이 남지 않는다. 남으면 그 뒤가 몇 px 밀렸다.
 #[test]
 fn undoing_a_split_leaves_a_bare_paragraph_bare() {

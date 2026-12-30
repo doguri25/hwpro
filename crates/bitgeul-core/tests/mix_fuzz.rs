@@ -245,7 +245,9 @@ impl<'a> Run<'a> {
         });
         let saved = catch_unwind(AssertUnwindSafe(|| marked::save(e))).map_err(|_| ("저장이 죽었다", String::new()))?.map_err(|x| ("저장 거절", x.to_string()))?;
         if !changed {
-            return if same_file(&saved, &self.last) { Ok(false) } else { Err(("거절했는데 저장본이 달라졌다", String::new())) };
+            // 해 보고 물린 명령(글자를 움직이는 책갈피 따위) 뒤에는 rhwp가 이번에 다시 짠 표인지를 잊어, hwpx의 표에 적는 높이가 넘친 글을 뺀 것이
+            // 된다. 다시 열면 줄 높이를 새로 재므로 모습은 같다.
+            return if same_file(&saved, &self.last) || same_look(&saved, &self.last) { Ok(false) } else { Err(("거절했는데 저장본이 달라졌다", String::new())) };
         }
         let mut again = DocEngine::open(&saved).map_err(|x| ("다시 열기", format!("{x:?}")))?;
         if text_walk(again.core_for_test()) != text_walk(e.core_for_test()) {

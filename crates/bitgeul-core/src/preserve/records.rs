@@ -212,11 +212,11 @@ pub fn unit_hash(unit: &[u8]) -> Result<UnitHash, PreserveError> {
 }
 
 /// O 단위에 R1 단위의 줄 배치(PARA_LINE_SEG 레코드 통째, PARA_HEADER 줄 수)를 끼운다.
-/// 두 단위의 레코드 배치(태그·level 열)가 다르면 `None`.
+/// 두 단위의 레코드 배치(태그·level 열)가 다르면(칸을 고쳤다 되돌려 칸 문단에 줄이 생겼다) 최상위 문단의 줄만 끼운다. 그마저 없으면 `None`.
 pub fn graft_layout(o: &[u8], r1: &[u8]) -> Option<Vec<u8>> {
     let (ro, rr) = (parse_recs(o).ok()?, parse_recs(r1).ok()?);
     if ro.len() != rr.len() || ro.iter().zip(&rr).any(|(x, y)| x.tag != y.tag || x.level != y.level) {
-        return None;
+        return graft_top(o, &ro, r1, &rr);
     }
     let mut out = Vec::with_capacity(o.len().max(r1.len()));
     for (x, y) in ro.iter().zip(&rr) {
@@ -231,6 +231,22 @@ pub fn graft_layout(o: &[u8], r1: &[u8]) -> Option<Vec<u8>> {
             out.extend_from_slice(&o[x.start..x.end]);
         }
     }
+    Some(out)
+}
+
+/// 최상위 문단의 줄 배치만 R1의 것으로 바꾼다. 둘 가운데 하나라도 그 줄이 없거나 문단 머리가 짧으면 `None`.
+fn graft_top(o: &[u8], ro: &[Rec], r1: &[u8], rr: &[Rec]) -> Option<Vec<u8>> {
+    let top = |recs: &[Rec]| {
+        let head = recs.first().filter(|x| x.tag == TAG_PARA_HEADER && x.level == 0 && x.end - x.body >= LINE_COUNT_AT.end)?;
+        let mut lines = recs.iter().filter(|x| x.tag == TAG_PARA_LINE_SEG && x.level == 1);
+        let line = lines.next().filter(|_| lines.next().is_none())?;
+        Some((head.body, line.start..line.end))
+    };
+    let ((head, line), (r_head, r_line)) = (top(ro)?, top(rr)?);
+    let mut out = o[..line.start].to_vec();
+    out[head + LINE_COUNT_AT.start..head + LINE_COUNT_AT.end].copy_from_slice(&r1[r_head + LINE_COUNT_AT.start..r_head + LINE_COUNT_AT.end]);
+    out.extend_from_slice(&r1[r_line]);
+    out.extend_from_slice(&o[line.end..]);
     Some(out)
 }
 
@@ -517,6 +533,13 @@ mod tests {
         d2.extend(rec(TAG_PARA_LINE_SEG, 1, &[3; 36]));
         assert_eq!(unit_hash(&d).unwrap().masked, unit_hash(&d2).unwrap().masked);
         assert!(graft_layout(&d, &d2).is_none());
+        // 안쪽 문단에만 줄이 생겼으면 최상위 문단의 줄만 옮긴다.
+        let inner = |lines: &[u8]| [rec(TAG_CTRL_HEADER, 1, b" lbt"), rec(TAG_LIST_HEADER, 2, &[0; 8]), rec(TAG_PARA_HEADER, 2, &[0; 22]), lines.to_vec()].concat();
+        let (top_a, top_b) = (a, b);
+        let mut long = top_b.clone();
+        long.extend(inner(&rec(TAG_PARA_LINE_SEG, 3, &[4; 36])));
+        let grafted = graft_layout(&[top_a, inner(&[])].concat(), &long).unwrap();
+        assert_eq!(grafted, [top_b, inner(&[])].concat());
     }
 
     #[test]

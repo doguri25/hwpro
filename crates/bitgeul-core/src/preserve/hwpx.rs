@@ -1555,7 +1555,8 @@ fn merge_section(
     Ok(out)
 }
 
-/// O 단위의 줄 배치 요소들을 R1 단위의 것(O에 맞게 고친 것)으로 차례로 바꾼다. 수가 다르거나 O에 없으면 `None`.
+/// O 단위의 줄 배치 요소들을 R1 단위의 것(O에 맞게 고친 것)으로 차례로 바꾼다. 수가 다르면(칸을 고쳤다 되돌려 칸 문단에 줄이 생겼다) 최상위 문단의
+/// 것만 바꾼다. 그마저 받은 것으로 두면 위에서 밀린 만큼 자리가 어긋난다. O나 R1의 그 문단에 없으면 `None`.
 fn graft(
     o: &str,
     o_pfx: &str,
@@ -1565,12 +1566,19 @@ fn graft(
 ) -> Result<Option<String>, PreserveError> {
     let so = lineseg_spans(o, &scan_tags(o)?, o_pfx)?;
     let sr = lineseg_spans(r, &scan_tags(r)?, r_pfx)?;
-    if so.is_empty() || so.len() != sr.len() {
+    let pairs: Vec<_> = if so.len() == sr.len() {
+        so.iter().zip(&sr).collect()
+    } else {
+        // 최상위 문단의 줄 배치는 단위의 맨 끝, 닫는 태그 바로 앞이다.
+        let last = |x: &str, at: &Range<usize>| x[at.end..].trim().strip_prefix("</").is_some_and(|t| t.find('>') == Some(t.len() - 1));
+        so.last().zip(sr.last()).filter(|(a, b)| last(o, a) && last(r, b)).into_iter().collect()
+    };
+    if pairs.is_empty() {
         return Ok(None);
     }
     let mut out = String::with_capacity(o.len() + r.len() / 4);
     let mut at = 0usize;
-    for (a, b) in so.iter().zip(&sr) {
+    for (a, b) in pairs {
         out.push_str(&o[at..a.start]);
         out.push_str(&fx.fix(&r[b.clone()])?);
         at = a.end;
