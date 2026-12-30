@@ -128,7 +128,7 @@ pub fn write(orig: &[u8], map: &OdtMap, edits: &OdtEdits) -> Result<Vec<u8>, Err
 /// 저장본 `out`을 다시 읽어 원본(`orig_map`·`orig`)과 기대(`edits`)에 맞는지 본다.
 pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> Result<(), VerifyMismatch> {
     let bad = VerifyMismatch;
-    let out_map = OdtMap::read(out, usize::MAX).map_err(|_| bad("다시 열 수 없음"))?;
+    let out_map = OdtMap::read(out, usize::MAX, &orig_map.shut_lists()).map_err(|_| bad("다시 열 수 없음"))?;
     if orig_map.mimetype_first_stored && !out_map.mimetype_first_stored {
         return Err(bad("mimetype 자리"));
     }

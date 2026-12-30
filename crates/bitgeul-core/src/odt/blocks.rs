@@ -1550,8 +1550,9 @@ fn lay(map: &OdtMap, parts: Vec<Laid>, dyes: &Dyes) -> Result<Vec<Op>, ErrorCode
     let mut ops: Vec<Op> = Vec::new();
     let mut at = map.spans.first().map_or(0, |s| s.range().start);
     let mut new: Vec<u8> = Vec::new();
-    let keep = |at: &mut usize, new: &mut Vec<u8>, ops: &mut Vec<Op>, r: Range<usize>| {
-        if r.start < *at {
+    // 제자리보다 앞당겨 적는 원문(닫는 태그 앞의 빈칸처럼)이 뒤에 올 조각의 자리(`limit`)를 넘으면 베껴 적는다.
+    let keep = |at: &mut usize, new: &mut Vec<u8>, ops: &mut Vec<Op>, r: Range<usize>, limit: usize| {
+        if r.start < *at || r.end > limit {
             new.extend_from_slice(&xml[r]);
             return;
         }
@@ -1560,29 +1561,32 @@ fn lay(map: &OdtMap, parts: Vec<Laid>, dyes: &Dyes) -> Result<Vec<Op>, ErrorCode
         }
         *at = r.end;
     };
-    let chunks = |gap: Option<Vec<Chunk>>, at: &mut usize, new: &mut Vec<u8>, ops: &mut Vec<Op>| {
+    let chunks = |gap: Option<Vec<Chunk>>, at: &mut usize, new: &mut Vec<u8>, ops: &mut Vec<Op>, limit: usize| {
         for c in gap.unwrap_or_default() {
             match c {
-                Chunk::Orig(r) => keep(at, new, ops, r),
+                Chunk::Orig(r) => keep(at, new, ops, r, limit),
                 Chunk::New(s) => new.extend_from_slice(s.as_bytes()),
             }
         }
     };
+    let mut limits: Vec<usize> = parts.iter().rev().filter_map(|p| if let Laid::Frag(f, _) = p { Some(f.range.start) } else { None }).collect();
     for p in parts {
+        let limit = limits.last().copied().unwrap_or(usize::MAX);
         match p {
             Laid::Gap(_) | Laid::Gone => {}
             Laid::Frag(f, inner) => {
-                chunks(gaps.next(), &mut at, &mut new, &mut ops);
-                chunks(Some(vec![Chunk::Orig(f.range.clone())]), &mut at, &mut new, &mut ops);
+                limits.pop();
+                chunks(gaps.next(), &mut at, &mut new, &mut ops, limit);
+                chunks(Some(vec![Chunk::Orig(f.range.clone())]), &mut at, &mut new, &mut ops, usize::MAX);
                 ops.extend(inner);
             }
             Laid::New((bytes, _)) => {
-                chunks(gaps.next(), &mut at, &mut new, &mut ops);
+                chunks(gaps.next(), &mut at, &mut new, &mut ops, limit);
                 new.extend(bytes);
             }
         }
     }
-    chunks(gaps.next(), &mut at, &mut new, &mut ops);
+    chunks(gaps.next(), &mut at, &mut new, &mut ops, usize::MAX);
     let end = map.spans.last().map_or(at, |s| s.range().end);
     if at < end || !new.is_empty() {
         ops.push(Op { at: at..end, bytes: new });

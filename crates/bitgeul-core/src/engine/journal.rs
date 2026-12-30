@@ -118,6 +118,10 @@ pub struct EditJournal {
     pub(super) watch: Watch,
     /// 저장이 적힌 높이를 지키는 표를 가리는 것. 저장 기준을 만들 때 정하고 되돌리지 않는다.
     pub(super) kept_heights: KeptHeights,
+    /// 받은 모양을 입힌 문서에서, 본문이 될 문단이 닮을 본문이 없을 때 쓸 (문단 모양, 글자 모양). 지을 때 정한다.
+    pub(super) spare: Option<(u16, u32)>,
+    /// 그런 문서의 원본 문단마다, 본문이면 그 (문단 모양, 글자 모양). 목록이 되었던 문단이 본문으로 돌아올 때 쓴다. 이것도 지을 때 정한다.
+    pub(super) bodies: Vec<Option<(u16, u32)>>,
     /// 받은 파일의 가장 큰 필드 번호와 메모 번호(`memo_make.rs`의 `dress`). 이것도 저장 기준을 만들 때 정하고 되돌리지 않는다.
     pub(super) highest: Highest,
     /// rhwp가 스스로 잰 줄의 표지가 저장본에도 남는 구역(`PreserveBase::keeps_made_lines`). 이것도 그때 정하고 되돌리지 않는다.

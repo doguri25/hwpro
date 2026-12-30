@@ -117,6 +117,9 @@ impl Part {
                 models.entry(frame).or_insert_with(|| f.style.clone());
             }
         }
+        if let Some(frame) = engine.spare_shape() {
+            models.entry(frame).or_insert_with(|| Some(odt::STANDARD.to_owned()));
+        }
         let things = (0..self.frags.len()).filter(|_| spot.is_none()).map(|p| {
             let frag = self.frags[p];
             let table = self.map.table(frag).is_some() && engine.has_table(p as u32);
@@ -277,11 +280,16 @@ fn row(part: &Part, engine: &DocEngine, spot: Spot, p: usize) -> Result<Row, Eng
         Some((_, true)) => own,
         // 칸 안에서는 종류가 바뀌지 않고 새 문단은 본문이다.
         _ if spot.is_some() => own,
-        _ => engine.list_at(p as u32).map(Rank::List).or_else(|| engine.para_kind(p as u32).map(level_of)).unwrap_or(own),
+        _ => match engine.list_at(p as u32) {
+            Some(at) => Rank::List(at),
+            // 목록의 모양이 아니면 목록에서 나온 문단이다. 글자 모양이 섞여 종류를 알 수 없어도 그렇다.
+            None => engine.para_kind(p as u32).map(level_of).unwrap_or(if own.spot().is_some() { Rank::Body } else { own }),
+        },
     };
-    // 목록에 들거나 나거나 옮긴 문단은 새 문단으로 적는다.
-    let block = block.filter(|_| level.spot() == own.spot());
     let frame = engine.flow_shape(spot, p).map(|f| engine.plain_shape(f));
+    // 목록에 들거나 나거나 옮긴 문단과 본문이 된 제목은 새 문단으로 적는다. 갈래는 제자리로 돌아왔어도 다른 문단의 모양을 입었으면 그렇다.
+    let dressed = |b: &usize| spot.is_some() || part.locked[*b] || part.frames.get(*b).is_none_or(|f| *f == frame);
+    let block = block.filter(|b| level == own && dressed(b));
     Ok(Row { block, text, level, inks: Inks::new(), frame, held })
 }
 
@@ -602,6 +610,24 @@ pub(super) fn is_ink(cmd: &EditCmd) -> bool {
 /// 목록에 드는 명령인가.
 pub(super) fn is_list(cmd: &EditCmd) -> bool {
     matches!(cmd, EditCmd::SetBlockKind { block: BlockKind::Bullet | BlockKind::Number | BlockKind::Same(_), .. })
+}
+
+/// 범위의 문단이 모두 목록에 들고 날 수 있고 같은 종류면 그 종류(`FormatState.block`). 깊이는 가리지 않는다.
+pub(super) fn block_state(odt: &OdtDoc, engine: &DocEngine, a: &TextPos, b: &TextPos) -> Option<BlockKind> {
+    let (None, p, q) = place(a, b).ok()? else { return None };
+    let one = |k: usize| {
+        let r = row(&odt.body, engine, None, k).ok()?;
+        let free = matches!(r.held, Held::Nothing) && !r.block.is_some_and(|b| odt.body.locked[b]) && !odt.body.shut;
+        match r.level {
+            _ if !free => None,
+            Rank::Body => Some(BlockKind::Body),
+            Rank::Heading(n) => Some(BlockKind::Heading(n)),
+            Rank::List(s) if s.follow => None,
+            Rank::List(s) => Some(if s.ordered { BlockKind::Number } else { BlockKind::Bullet }),
+        }
+    };
+    let first = one(p.min(q))?;
+    (p.min(q) + 1..=p.max(q)).all(|k| one(k) == Some(first)).then_some(first)
 }
 
 /// 글자 모양 명령들이 건너뛸 잠긴 문단의 수.
@@ -938,7 +964,7 @@ impl Walk<'_> {
     /// 문단 `p`의 갈래를 바꾼다. 목록에 들거나 나면 새 문단으로 적는다.
     fn turn(&mut self, p: usize, level: Rank) {
         let row = &mut self.rows[p];
-        if row.level.spot() != level.spot() {
+        if row.level != level {
             row.block = None;
         }
         row.level = level;
@@ -962,7 +988,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// 문단 `k`가 될 항목: 이미 그런 항목이면 그대로고, 바로 앞이나 뒤(`next`)의 받은 목록이 같은 갈래면 거기 든다. 없으면 새 목록이다.
+    /// 문단 `k`가 될 항목: 이미 그런 항목이면 그대로고, 바로 앞이나 뒤(`next`까지. 그 사이도 모두 항목이 된다)의 받은 목록이 같은 갈래면 거기 든다. 없으면 새 목록이다.
     fn item(&self, k: usize, next: usize, ordered: bool) -> (Rank, BlockKind) {
         let given = |p: usize| self.rows.get(p).and_then(|r| r.level.spot()).filter(|s| s.ordered == ordered);
         let whole = |s: &ListSpot| !s.follow && s.list != FRESH;
@@ -974,9 +1000,9 @@ impl Walk<'_> {
             let of = |p: &usize| given(*p).is_some_and(|t| whole(&t) && (t.list, t.depth) == (s.list, s.depth));
             (0..k).rev().take_while(|p| given(*p).is_some()).find(of)
         });
-        match above.or(Some(next).filter(|p| given(*p).is_some_and(|s| whole(&s)))) {
-            Some(p) => (self.rows[p].level, BlockKind::Same(p as u32)),
-            None => (Rank::List(ListSpot { list: FRESH, depth: 0, ordered, follow: false }), if ordered { BlockKind::Number } else { BlockKind::Bullet }),
+        match above.or_else(|| (k + 1..=next).find(|p| given(*p).is_some_and(|s| whole(&s)))) {
+            Some(p) => (self.rows[p].level.fresh(), BlockKind::Same(p as u32)),
+            None => (Rank::List(ListSpot { list: FRESH, depth: 0, ordered, follow: false, style: 0, start: None }), if ordered { BlockKind::Number } else { BlockKind::Bullet }),
         }
     }
 
@@ -1069,8 +1095,8 @@ impl Walk<'_> {
             self.out.push(EditCmd::SplitParagraph { at: prev });
             self.left = self.at(p, 0);
             // 목록이면 위에 빈 항목이 생기고, 그 밖은 빈 본문이다.
-            let level = if level.spot().is_some() { level } else { Rank::Body };
-            let differs = self.rows[p - 1].level != level;
+            let level = if level.spot().is_some() { level.fresh() } else { Rank::Body };
+            let differs = self.rows[p - 1].level.fresh() != level;
             self.rows.insert(p, Row { level, ..empty });
             if differs && self.spot.is_none() {
                 self.set(self.at(p, 0), if level == Rank::Body { BlockKind::Body } else { BlockKind::Same(p as u32 + 1) });
@@ -1087,7 +1113,7 @@ impl Walk<'_> {
         let tail = self.rows[p].text.split_off(k);
         let (no_head, no_tail) = (self.rows[p].text.is_empty(), tail.is_empty());
         self.push(EditCmd::SplitParagraph { at: self.at(p, offset) }, self.at(p + 1, 0));
-        let mut new = Row { text: tail, level, frame: self.rows[p].frame, ..empty };
+        let mut new = Row { text: tail, level: level.fresh(), frame: self.rows[p].frame, ..empty };
         if self.spot.is_some() {
             new.level = Rank::Body;
         } else if level.heading() {
@@ -1112,7 +1138,7 @@ impl Walk<'_> {
         }
         let (keeps_all, no_tail) = (head == self.rows[p].text.len(), tail == self.rows[q].text.len());
         // 앞에 남는 글이 없으면 뒤 문단을 그대로 살린다. 뒤가 같은 종류의 새 문단이면 앞 문단(원본일 수 있다)을 살린다.
-        let like = self.rows[q].block.is_none() && self.rows[p].level == self.rows[q].level;
+        let like = self.rows[q].block.is_none() && self.rows[p].level.fresh() == self.rows[q].level.fresh();
         let lift = x == 0 && p > 0 && !self.locked(p) && if self.locked(q) { y == 0 } else { !no_tail && !like };
         if self.locked(p) && !(keeps_all && no_tail) {
             return self.refuse(p);
@@ -1134,9 +1160,9 @@ impl Walk<'_> {
             self.caret = self.at(p, 0);
             return Ok(());
         }
-        if self.spot.is_none() && x == 0 && p == 0 && !no_tail && self.rows[0].level != self.rows[q].level {
+        if self.spot.is_none() && x == 0 && p == 0 && !no_tail && self.rows[0].level.fresh() != self.rows[q].level.fresh() {
             self.set(self.at(0, 0), self.kind(q));
-            self.turn(0, self.rows[q].level);
+            self.turn(0, self.rows[q].level.fresh());
         }
         self.same_level(p, q);
         self.push(cmd, self.at(p, x));
@@ -1151,8 +1177,8 @@ impl Walk<'_> {
     /// 문단 `p` 뒤부터 `q`까지가 `p`에 합쳐지기 전에 종류를 맞춘다. 뒤가 비었어도 그 글자 모양이 앞 문단 끝에 남고, 사이의 빈
     /// 문단은 되돌릴 때 앞 문단의 글자 모양을 물려받는다(종류 명령의 되돌리기는 문단마다 제 모양을 기억한다).
     fn same_level(&mut self, p: usize, q: usize) {
-        let level = self.rows[p].level;
-        if self.spot.is_none() && self.rows[p + 1..=q].iter().any(|r| r.level != level) {
+        let level = self.rows[p].level.fresh();
+        if self.spot.is_none() && self.rows[p + 1..=q].iter().any(|r| r.level.fresh() != level) {
             self.left = self.at(q, 0);
             self.out.push(EditCmd::SetBlockKind { start: self.at(p + 1, 0), end: self.at(q, 0), block: self.kind(p) });
         }
@@ -1166,7 +1192,8 @@ impl Walk<'_> {
             let (edits, levels) = part_edits(self.part, &self.rows).map_err(refuse)?;
             let off: Vec<usize> = (0..levels.len()).filter(|p| levels[*p] != self.rows[*p].level).collect();
             if off.is_empty() {
-                if self.left != self.caret {
+                // 할 일이 없는 명령(이미 그 종류인 문단)도 커서는 옮긴다.
+                if self.left != self.caret || self.out.is_empty() {
                     match self.spot {
                         None if self.rows[self.caret.para as usize].level.spot().is_none() => self.set(self.caret.clone(), self.kind(self.caret.para as usize)),
                         // 빈 글 넣기는 커서만 옮긴다.

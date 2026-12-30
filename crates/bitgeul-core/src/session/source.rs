@@ -537,11 +537,12 @@ pub(crate) fn lock_pictures(kind: &SourceKind, engine: &DocEngine, found: &mut P
     }
 }
 
-/// 범위의 문단 종류(`FormatState.block`). 마크다운이 아니거나 바꿀 수 없으면 None.
+/// 범위의 문단 종류(`FormatState.block`). 한컴 문서거나 바꿀 수 없으면 None.
 pub(crate) fn block_state(kind: &SourceKind, engine: &DocEngine, start: &TextPos, end: &TextPos) -> Option<BlockKind> {
     match kind {
         SourceKind::Markdown(md) => md_blocks::block_state(md, engine, start, end),
-        SourceKind::Hancom | SourceKind::Odt(_) => None,
+        SourceKind::Odt(odt) => odt_blocks::block_state(odt, engine, start, end),
+        SourceKind::Hancom => None,
     }
 }
 

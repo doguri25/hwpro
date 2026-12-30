@@ -45,6 +45,14 @@ impl Rank {
         matches!(self, Rank::Heading(_))
     }
 
+    /// 그 문단에서 나온 새 문단의 갈래: 항목이 정한 번호는 잇지 않는다.
+    pub fn fresh(self) -> Rank {
+        match self {
+            Rank::List(s) => Rank::List(ListSpot { start: None, ..s }),
+            _ => self,
+        }
+    }
+
     pub fn spot(self) -> Option<ListSpot> {
         match self {
             Rank::List(s) => Some(s),
@@ -115,8 +123,6 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
     let n = run.frags.len();
     let base = |i: usize| map.frag(run.frags[i]).map_or("", |f| f.plain_text.as_str());
     let level = |i: usize| map.frag(run.frags[i]).map_or(Rank::Body, Rank::of);
-    // 갈래가 달라도 앉을 수 있는가: 제목과 본문 사이만.
-    let near = |i: usize, want: Rank| level(i).spot() == want.spot();
     // 조각의 글 그대로인가.
     let whole = |j: usize, i: usize| run.paras[j].0 == base(i) && !base(i).is_empty();
     let touched = touched(run, &(0..n).map(base).collect::<Vec<_>>());
@@ -129,9 +135,9 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
     for (j, &(text, want, inks, frame, object)) in run.paras.iter().enumerate() {
         let now = seats.last().and_then(|s| s.0);
         let mine = &touched[j];
-        // 화면의 문단 모양이 그 조각의 것과 같은가. 무리에 같은 것이 없으면 가리지 않는다.
+        // 화면의 문단 모양이 그 조각의 것과 같은가. 어느 조각의 모양인지 모르면 가리지 않는다.
         let like = |i: usize| frame.is_some() && run.frames.get(i).copied().flatten() == frame;
-        let known = (0..n).any(like);
+        let known = (0..n).any(like) || frame.is_some_and(|f| run.models.contains_key(&f));
         let fits = |i: usize| !known || like(i);
         let mut want = if want.heading() && !(now.unwrap_or(0)..n).any(|i| level(i) == want) { Rank::Body } else { want };
         let seat = if object.is_some() {
@@ -152,11 +158,10 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
                 && !(1..run.paras.len()).any(|k| whole(k, 0) && run.paras[k].1 == want);
             // 자기 글이 나온 첫 조각.
             let mut ours = mine.iter().copied().filter(|i| next.contains(i));
-            let own = ours.clone().find(|i| fits(*i) && level(*i) == want).or(ours.next().filter(|i| mine.first() == Some(i)));
+            let own = ours.clone().find(|i| fits(*i) && level(*i) == want).or(ours.next().filter(|i| fits(*i) && mine.first() == Some(i)));
             // 새로 친 제목은 딸릴 제목 조각이 있어야 한다.
             let head = || next.clone().find(|i| mine.is_empty() && want.heading() && now.map(level) != Some(want) && level(*i) == want);
-            // 앉은 문단이 아직 없으면 종류가 달라도 자기 글이 나온 조각에 앉는다.
-            own.filter(|i| level(*i) == want).or(first.then_some(0)).or(own.filter(|i| now.is_none() && near(*i, want))).or_else(head)
+            own.filter(|i| level(*i) == want).or(first.then_some(0)).or_else(head)
         };
         free = mine.last().map_or(free, |i| free.max(i + 1));
         if seat.is_some() {

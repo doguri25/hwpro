@@ -546,6 +546,8 @@ pub(super) enum Job {
     Json(String),
     /// 정해 둔 모양 번호(서식 옮기기).
     Look(brush::Stroke),
+    /// 정해 둔 문단 모양과 바탕 글자 모양(문단의 종류).
+    Frame(u16, u32),
 }
 
 /// 모양만 바꾸는 명령인가(서식 붙이기까지). 이어지는 동안 갈무리를 함께 쓴다(`Run`).
@@ -641,7 +643,8 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             if !start.cell.is_empty() {
                 return Err(EngineError::bad_position());
             }
-            block_target(*block).map(drop)
+            // 다른 문단을 닮게 하는 종류는 문서를 보아야 안다(`exec_block`).
+            if matches!(block, BlockKind::Same(_)) { Ok(()) } else { block_target(*block).map(drop) }
         }
         _ => Ok(()),
     }
@@ -904,6 +907,11 @@ pub(super) fn apply_job(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, job:
     match job {
         Job::Json(json) => apply_one(core, cmd, t, json),
         Job::Look(stroke) => brush::apply(core, t, stroke),
+        Job::Frame(pid, cid) => {
+            let (sec, para) = (t.pos.section as usize, t.pos.para as usize);
+            looks::rebase(core, sec, para, *cid);
+            core.set_para_shape_id_native(sec, para, *pid).map(drop).map_err(rhwp_err("종류 바꾸기"))
+        }
     }
 }
 
@@ -916,21 +924,7 @@ pub(super) fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json
     let (s, e) = (t.span.0 as usize, t.span.1 as usize);
     let body = path.is_empty();
     if let EditCmd::SetBlockKind { block, .. } = cmd {
-        if let BlockKind::Same(n) = block {
-            let (pid, cid) = looks::frame_of(core, *n as usize).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
-            looks::rebase(core, sec, parent, cid);
-            return core.set_para_shape_id_native(sec, parent, pid).map(drop).map_err(rhwp_err("종류 바꾸기"));
-        }
         let kind = block_target(*block)?;
-        if let Some((pid, cid)) = looks::new_item(core, sec, parent, kind) {
-            looks::rebase(core, sec, parent, cid);
-            return core.set_para_shape_id_native(sec, parent, pid).map(drop).map_err(rhwp_err("종류 바꾸기"));
-        }
-        // 받은 모양을 입힌 문서(ODT)의 새 문단은 가까운 같은 종류의 문단을 따른다(저장본도 그렇다).
-        if let Some((pid, cid)) = looks::nearest(core, sec, parent, kind) {
-            looks::rebase(core, sec, parent, cid);
-            return core.set_para_shape_id_native(sec, parent, pid).map(drop).map_err(rhwp_err("종류 바꾸기"));
-        }
         let (pid, _) = build::ids_of(core, kind).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
         marks::rebase(core, sec, parent, kind)?;
         // 문단 모양이 같아도(제목 ↔ 본문) 부른다: 글자 크기가 달라져 줄을 다시 재야 한다.
@@ -1513,11 +1507,14 @@ fn exec_block(
     targets: &[Target],
 ) -> Result<(Undo, Executed), EngineError> {
     let mut todo = Vec::new();
+    // 받은 모양을 입힌 문서(ODT)면 문단마다 입을 모양. 다른 문단을 보고 정하므로 창(`Window`)으로 줄이기 전에 정한다.
+    let mut frames: Vec<(u16, u32)> = Vec::new();
     if let BlockKind::Same(n) = block {
-        let (pid, _) = looks::frame_of(core, n as usize).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
+        let like = looks::frame_of(core, n as usize).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
         for t in targets {
-            if paragraph(core, &t.pos)?.para_shape_id != pid {
+            if paragraph(core, &t.pos)?.para_shape_id != like.0 {
                 todo.push(t);
+                frames.push(like);
             }
         }
     } else {
@@ -1530,6 +1527,7 @@ fn exec_block(
                 todo.push(t);
             }
         }
+        frames = looks::frames_for(core, todo.iter().map(|t| &t.pos), kind, journal);
     }
     let (Some(first), Some(last)) = (todo.first(), todo.last()) else {
         return Ok((Undo::Restyle { saves: Saves::default() }, Executed::Unchanged));
@@ -1539,10 +1537,11 @@ fn exec_block(
     let pending = Pending::of(core, &first.pos, &last.pos)?;
     let mut window = if todo.len() > 1 { Window::new(core, cmd, &first.pos) } else { None };
     let mut done = Ok(());
-    for t in &todo {
+    for (i, t) in todo.iter().enumerate() {
+        let job = frames.get(i).map_or_else(|| Job::Json(String::new()), |f| Job::Frame(f.0, f.1));
         done = match window.as_mut() {
-            Some(w) => w.apply(core, cmd, t, &Job::Json(String::new())),
-            None => apply_one(core, cmd, t, ""),
+            Some(w) => w.apply(core, cmd, t, &job),
+            None => apply_job(core, cmd, t, &job),
         };
         if done.is_err() {
             break;

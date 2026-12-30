@@ -17,7 +17,7 @@ use super::looks::{self, TAG};
 use super::DocEngine;
 
 /// 앱에서 새로 만든 목록의 번호.
-pub(crate) const FRESH: u32 = u32::MAX;
+pub const FRESH: u32 = u32::MAX;
 
 /// 목록 항목의 문단 모양임을 알리는 왼쪽 여백의 끝 두 자리. 마크다운의 여백(백의 배수, 인용은 2~16)과 겹치지 않는다.
 const MARGIN_TAG: i32 = 22;
@@ -36,6 +36,10 @@ pub struct ListSpot {
     pub ordered: bool,
     /// 항목의 둘째 문단부터(기호와 번호가 없다).
     pub follow: bool,
+    /// 목록 스타일의 번호(`Looks::lists` 안의 자리). 이어 세는 목록이라도 스타일이 다를 수 있다. 새 목록이면 0이다.
+    pub style: u16,
+    /// 항목이 스스로 정한 번호. 그 항목에서 나뉜 문단은 이것을 잇지 않는다.
+    pub start: Option<u32>,
 }
 
 /// 목록 스타일의 수준 하나의 생김새.
@@ -50,29 +54,28 @@ pub struct LevelLook {
     pub first: u32,
 }
 
-/// 문단 모양에 딸린 목록 자리.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ListLook {
-    pub spot: ListSpot,
-    /// `Looks::lists` 안의 번호.
-    pub style: usize,
-}
-
 /// 목록마다 깊이마다의 지금 번호.
 #[derive(Debug, Default)]
 pub struct Counts(HashMap<u32, Vec<u32>>);
 
 impl Counts {
-    /// 항목 하나를 세고 그 번호를 준다. `start`는 항목이 정한 번호, `first`는 그 깊이의 첫 번호다.
-    pub fn item(&mut self, list: u32, depth: u8, start: Option<u32>, first: u32) -> u32 {
+    /// 깊이 `depth`부터 새로 센다.
+    pub fn cut(&mut self, list: u32, depth: u8) {
+        self.0.entry(list).or_default().truncate(depth.into());
+    }
+
+    /// 항목 하나를 세고 그 번호를 준다. `start`는 항목이 정한 번호, `first`는 그 깊이의 첫 번호다. 바깥 깊이를 건너뛴 항목은 보이지
+    /// 않는 바깥 항목을 하나 세고 든 것이고, 그 번호는 `outer`가 정한다(LibreOffice가 그렇게 센다).
+    pub fn item(&mut self, list: u32, depth: u8, start: Option<u32>, first: u32, outer: impl Fn(usize) -> u32) -> u32 {
         let c = self.0.entry(list).or_default();
         let d = usize::from(depth);
         c.truncate(d + 1);
-        // 바깥 깊이를 건너뛴 항목의 바깥은 아직 세지 않았다(0).
-        let was = c.get(d).copied().filter(|n| *n > 0);
-        c.resize(d + 1, 0);
-        c[d] = start.unwrap_or_else(|| was.map_or(first, |n| n.saturating_add(1)));
-        c[d]
+        let was = c.get(d).copied();
+        (c.len()..d).for_each(|k| c.push(outer(k)));
+        let n = start.unwrap_or_else(|| was.map_or(first, |n| n.saturating_add(1)));
+        c.truncate(d);
+        c.push(n);
+        n
     }
 
     /// 목록을 처음부터 센다.
@@ -126,11 +129,11 @@ pub(super) fn tag_margin(v: i32) -> i32 {
     v.div_euclid(100) * 100 + MARGIN_TAG
 }
 
-/// 본문 모양 `body`에 새 목록의 머리를 단 것.
+/// 본문 모양 `body`에 새 목록의 머리를 단 것. 기호의 자리는 저장본과 같이 본문의 여백과 첫 줄 들여쓰기에 더한다(`odt/ink.rs`의 `list`).
 fn headed(core: &DocumentCore, body: &ParaShape, ordered: bool) -> Option<ParaShape> {
     let (base, _) = build::ids_of(core, ParaKind::Item { depth: 0, ordered })?;
     let base = core.document().doc_info.para_shapes.get(usize::from(base))?;
-    let margin_left = tag_margin(body.margin_left + body.indent.min(0) + FRESH_HEAD);
+    let margin_left = tag_margin((body.margin_left + body.indent + FRESH_HEAD).max(0));
     Some(ParaShape { raw_data: None, margin_left, indent: 0, head_type: base.head_type, numbering_id: base.numbering_id, para_level: 0, attr1: body.attr1 & !HEAD_BITS | base.attr1 & HEAD_BITS, ..body.clone() })
 }
 
@@ -158,11 +161,14 @@ impl DocEngine {
     /// 본문 문단 `para`가 받은 문서의 목록에 들었으면 그 자리.
     pub(crate) fn list_at(&self, para: u32) -> Option<ListSpot> {
         let p = self.core.document().sections.first()?.paragraphs.get(para as usize)?;
-        self.list_of(p.para_shape_id).map(|l| l.0)
+        let s = self.list_of(p.para_shape_id)?;
+        // 다른 자리로 옮긴 문단은 새 문단으로 적으므로 제 번호를 잃는다.
+        let own = || self.seeds.starts.get(&self.orig_para(0, para).ok()??).filter(|(was, _)| *was == s).map(|(_, n)| *n);
+        Some(ListSpot { start: if self.seeds.starts.is_empty() { None } else { own() }, ..s })
     }
 
-    /// 문단 모양의 목록 자리와 그 깊이의 첫 번호.
-    fn list_of(&self, id: u16) -> Option<(ListSpot, u32)> {
+    /// 문단 모양의 목록 자리. 항목이 정한 번호는 모른다.
+    fn list_of(&self, id: u16) -> Option<ListSpot> {
         if !self.looked() {
             return None;
         }
@@ -170,7 +176,7 @@ impl DocEngine {
             return Some(*l);
         }
         match tagged(self.core.document().doc_info.para_shapes.get(usize::from(id))?)? {
-            ParaKind::Item { depth, ordered } => Some((ListSpot { list: FRESH, depth, ordered, follow: false }, 1)),
+            ParaKind::Item { depth, ordered } => Some(ListSpot { list: FRESH, depth, ordered, follow: false, style: 0, start: None }),
             _ => None,
         }
     }
@@ -196,20 +202,18 @@ impl DocEngine {
         let mut fresh = None;
         let mut changes = Vec::new();
         for (i, p) in sec.paragraphs.iter().enumerate() {
-            let at = self.list_of(p.para_shape_id);
+            let at = self.list_at(i as u32);
             // 새 목록은 이어진 것끼리 하나다.
-            let kind = at.filter(|(s, _)| s.list == FRESH).map(|(s, _)| s.ordered);
+            let kind = at.filter(|s| s.list == FRESH).map(|s| s.ordered);
             if fresh != kind {
                 ours.reset(FRESH);
             }
             fresh = kind;
             let mut want = None;
-            if let Some((s, first)) = at.filter(|(s, _)| !s.follow) {
-                let start = match self.orig_para(0, i as u32) {
-                    Ok(Some(block)) => self.seeds.starts.get(&block).copied(),
-                    _ => None,
-                };
-                let n = ours.item(s.list, s.depth, start, first);
+            if let Some(s) = at.filter(|s| !s.follow) {
+                let firsts = self.seeds.firsts.get(usize::from(s.style)).filter(|_| s.list != FRESH);
+                let first = |d: usize| firsts.and_then(|f| f.get(d)).copied().unwrap_or(1);
+                let n = ours.item(s.list, s.depth, s.start, first(s.depth.into()), first);
                 if s.ordered {
                     let id = shapes.get(usize::from(p.para_shape_id)).map_or(0, |s| s.numbering_id);
                     want = (theirs.next(id, s.depth, n) != n).then_some(NumberingRestart::NewStart(n));
@@ -241,10 +245,11 @@ mod tests {
     #[test]
     fn counting_follows_depth_and_starts() {
         let mut c = Counts::default();
-        let got: Vec<u32> = [(0, None), (1, None), (1, None), (0, None), (1, None), (0, Some(7)), (0, None), (2, None), (1, None)].map(|(d, s)| c.item(3, d, s, 1)).to_vec();
-        assert_eq!(got, [1, 1, 2, 2, 1, 7, 8, 1, 1]);
-        assert_eq!((c.item(4, 0, None, 5), c.item(3, 0, None, 1)), (5, 9));
+        let got: Vec<u32> = [(0, None), (1, None), (1, None), (0, None), (1, None), (0, Some(7)), (0, None), (2, None), (1, None)].map(|(d, s)| c.item(3, d, s, 1, |_| 1)).to_vec();
+        // 바깥을 건너뛴 항목 뒤의 바깥 항목은 둘째다.
+        assert_eq!(got, [1, 1, 2, 2, 1, 7, 8, 1, 2]);
+        assert_eq!((c.item(4, 1, None, 7, |_| 5), c.item(4, 0, None, 1, |_| 1), c.item(3, 0, None, 1, |_| 1)), (7, 6, 9));
         c.reset(3);
-        assert_eq!(c.item(3, 0, None, 1), 1);
+        assert_eq!(c.item(3, 0, None, 1, |_| 1), 1);
     }
 }

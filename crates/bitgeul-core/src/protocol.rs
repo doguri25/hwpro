@@ -1563,7 +1563,7 @@ pub struct FormatState {
     pub locked: bool,
     /// 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작하는가(N1). 표 칸 안이면 늘 거짓.
     pub page_break: bool,
-    /// 마크다운에서 종류를 바꿀 수 있는 첫 문단의 종류(W2). 다른 형식이거나 바꿀 수 없으면 없다.
+    /// 마크다운과 ODT에서 범위의 문단의 종류(W2). 다른 형식이거나, 바꿀 수 없거나, 여러 종류가 섞였으면 없다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<BlockKind>,
     /// 마크다운에서 범위(커서면 앞 글자)의 글이 모두 취소선인가(W3). 다른 형식이면 없다.

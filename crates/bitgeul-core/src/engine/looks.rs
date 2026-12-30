@@ -19,9 +19,10 @@ use rhwp::model::table::{Cell, VerticalAlign};
 use rhwp::DocumentCore;
 
 use super::build::{self, ParaKind};
-use super::lists::{self, LevelLook, ListLook, ListSpot};
+use super::lists::{self, LevelLook, ListSpot};
+use super::journal::EditJournal;
 use super::{grid, DocEngine};
-use crate::protocol::ErrorCode;
+use crate::protocol::{ErrorCode, TextPos};
 
 /// 문단 모양 꼬리표의 바탕. 개요·번호 수준(0~10)과 겹치지 않는다.
 pub(super) const TAG: u8 = 100;
@@ -260,7 +261,7 @@ pub struct ParaLook {
     /// 새 쪽에서 시작한다.
     pub new_page: bool,
     /// 목록 안의 문단이면 그 자리. `left`는 기호가 놓일 자리다.
-    pub list: Option<ListLook>,
+    pub list: Option<ListSpot>,
 }
 
 /// 문단 하나에 입힐 모양: `Looks`의 표 안 번호들.
@@ -338,11 +339,13 @@ pub struct Looks {
     pub blocks: Vec<FlowLook>,
     /// 본문이 아닌 블록마다, 그 뒤에 새 문단을 두면 저장이 스타일을 잇는 본문 블록(`odt/blocks.rs`의 `nearest_body`).
     pub beside: Vec<Option<usize>>,
+    /// 닮을 본문이 남지 않았을 때 새 본문의 (문단 모양, 글자 모양): 첫 본문의 것이고, 본문이 없는 문서면 저장이 쓰는 기본 스타일의 것이다.
+    pub spare: Option<(usize, usize)>,
     pub page: Option<PageLook>,
     /// 목록 스타일마다 수준(0부터)마다의 생김새.
     pub lists: Vec<Vec<LevelLook>>,
-    /// 번호를 스스로 정한 항목(블록 → 번호).
-    pub starts: BTreeMap<u32, u32>,
+    /// 번호를 스스로 정한 항목(블록 → 자리와 번호).
+    pub starts: BTreeMap<u32, (ListSpot, u32)>,
 }
 
 /// 문단 모양의 꼬리표가 말하는 종류. 꼬리표가 없으면 None.
@@ -357,13 +360,43 @@ pub(super) fn tagged(ps: &ParaShape) -> Option<ParaKind> {
 /// 새 `kind` 문단이 따를 모양: 앞에서, 없으면 뒤에서 가장 가까운 그 종류의 문단의 (문단 모양, 글자 모양). 받은 모양을 입힌 문서가 아니거나 그런
 /// 문단이 없으면 None.
 pub(super) fn nearest(core: &DocumentCore, section: usize, para: usize, kind: ParaKind) -> Option<(u16, u32)> {
+    nearest_at(core, section, para, kind).map(|n| n.1)
+}
+
+/// `nearest`와 그 문단의 번호.
+fn nearest_at(core: &DocumentCore, section: usize, para: usize, kind: ParaKind) -> Option<(usize, (u16, u32))> {
     let paras = &core.document().sections.get(section)?.paragraphs;
     let shapes = &core.document().doc_info.para_shapes;
-    let is = |p: &&Paragraph| {
+    let is = |i: &usize| {
+        let p = &paras[*i];
         shapes.get(usize::from(p.para_shape_id)).and_then(tagged) == Some(kind) && !p.controls.iter().any(|c| matches!(c, Control::Table(_)))
     };
-    let p = paras.get(..para)?.iter().rev().find(is).or_else(|| paras.get(para + 1..)?.iter().find(is))?;
-    Some((p.para_shape_id, p.char_shapes.last()?.char_shape_id))
+    let at = (0..para.min(paras.len())).rev().find(is).or_else(|| (para + 1..paras.len()).find(is))?;
+    Some((at, (paras[at].para_shape_id, paras[at].char_shapes.last()?.char_shape_id)))
+}
+
+/// 본문 문단들(`at`, 앞에서부터)을 `kind`로 바꿀 때 문단마다의 모양: 새 목록의 항목이거나(`new_item`) 가까운 같은 종류의 문단을 따른다(저장본도 그렇다). 앞에서
+/// 바꾼 문단도 그 종류로 본다. 본래 본문이던 문단이 본문으로 돌아오면 제 모양이고, 본문이 하나도 없으면 `spare`다. 받은 모양을 입힌 문서가 아니거나 따를 문단이 없으면 비었다.
+pub(super) fn frames_for<'p>(core: &mut DocumentCore, at: impl Iterator<Item = &'p TextPos>, kind: ParaKind, journal: &EditJournal) -> Vec<(u16, u32)> {
+    let spare = journal.spare;
+    let own = |section: usize, para: usize| {
+        let block = if section == 0 { journal.section(0).map_or(Some(para as u32), |m| m.get(para).copied().flatten()) } else { None };
+        block.and_then(|b| journal.bodies.get(b as usize).copied().flatten()).filter(|_| kind == ParaKind::Body)
+    };
+    let mut out: Vec<(u16, u32)> = Vec::new();
+    let mut last = None;
+    for pos in at {
+        let (section, para) = (pos.section as usize, pos.para as usize);
+        let frame = new_item(core, section, para, kind, spare).or_else(|| own(section, para)).or_else(|| match (last, nearest_at(core, section, para, kind)) {
+            (Some(p), Some((n, f))) if p < n && n < para => Some(f),
+            (Some(_), _) => out.last().copied(),
+            (None, n) => n.map(|n| n.1).or(spare.filter(|_| kind == ParaKind::Body)),
+        });
+        let Some(frame) = frame else { return Vec::new() };
+        last = Some(para);
+        out.push(frame);
+    }
+    out
 }
 
 /// 받은 모양을 입힌 문서의 본문 문단 `para`의 (문단 모양, 바탕 글자 모양).
@@ -375,12 +408,12 @@ pub(super) fn frame_of(core: &DocumentCore, para: usize) -> Option<(u16, u32)> {
 }
 
 /// 본문 문단이 새 목록의 항목이 될 때의 모양. 제목이면 가까운 본문의 모양에서 만든다. 받은 모양을 입힌 문서가 아니거나 항목으로 바꾸는 것이 아니면 None.
-pub(super) fn new_item(core: &mut DocumentCore, section: usize, para: usize, kind: ParaKind) -> Option<(u16, u32)> {
+fn new_item(core: &mut DocumentCore, section: usize, para: usize, kind: ParaKind, spare: Option<(u16, u32)>) -> Option<(u16, u32)> {
     let ParaKind::Item { depth: 0, ordered } = kind else { return None };
     let doc = core.document();
     let shape = doc.sections.get(section)?.paragraphs.get(para)?.para_shape_id;
     let body = tagged(doc.doc_info.para_shapes.get(usize::from(shape))?)? == ParaKind::Body;
-    let (pid, cid) = if body { frame_of(core, para)? } else { nearest(core, section, para, ParaKind::Body)? };
+    let (pid, cid) = if body { frame_of(core, para)? } else { nearest(core, section, para, ParaKind::Body).or(spare)? };
     Some((lists::head_of(core, pid, ordered)?, cid))
 }
 
@@ -390,8 +423,8 @@ pub(super) struct Dress<'a> {
     chars: HashMap<(ParaKind, usize), u32>,
     paras: HashMap<(ParaKind, usize), u16>,
     skins: HashMap<(u16, Skin), u16>,
-    /// 목록 스타일마다의 번호 정의와, 글머리표마다의 정의.
-    numbers: HashMap<usize, u16>,
+    /// 목록 스타일(바깥 번호를 함께 보이면 목록까지)마다의 번호 정의와, 글머리표마다의 정의.
+    numbers: HashMap<(u16, Option<u32>), u16>,
     bullets: HashMap<char, u16>,
     seeds: &'a mut Seeds,
 }
@@ -403,14 +436,18 @@ pub(super) struct Seeds {
     cells: BTreeMap<u32, Vec<Seed>>,
     /// 본문이 아닌 원본 문단마다, 그 뒤의 새 본문 문단의 (문단 모양, 글자 모양).
     beside: BTreeMap<u32, (u16, u32)>,
+    /// `Looks::spare`.
+    spare: Option<(u16, u32)>,
     /// 받은 모양을 옮긴 글자 모양마다 `Looks::chars`의 번호.
     chars: HashMap<usize, usize>,
     /// 그 글자 모양마다 문단의 바탕 모양.
     rests: HashMap<usize, usize>,
-    /// 목록 문단의 문단 모양마다 그 자리와 그 깊이의 첫 번호.
-    pub(super) lists: HashMap<u16, (ListSpot, u32)>,
+    /// 목록 문단의 문단 모양마다 그 자리.
+    pub(super) lists: HashMap<u16, ListSpot>,
+    /// 목록 스타일마다 깊이마다의 첫 번호.
+    pub(super) firsts: Vec<Vec<u32>>,
     /// `Looks::starts`.
-    pub(super) starts: BTreeMap<u32, u32>,
+    pub(super) starts: BTreeMap<u32, (ListSpot, u32)>,
 }
 
 /// 새 칸이 닮을 원본 칸 하나.
@@ -510,6 +547,7 @@ fn para_shape(base: &ParaShape, l: &ParaLook, kind: ParaKind) -> ParaShape {
 impl<'a> Dress<'a> {
     pub fn new(looks: &'a Looks, seeds: &'a mut Seeds) -> Dress<'a> {
         seeds.starts.clone_from(&looks.starts);
+        seeds.firsts = looks.lists.iter().map(|s| s.iter().map(|l| l.first).collect()).collect();
         Dress { looks, chars: HashMap::new(), paras: HashMap::new(), skins: HashMap::new(), numbers: HashMap::new(), bullets: HashMap::new(), seeds }
     }
 
@@ -561,28 +599,31 @@ impl<'a> Dress<'a> {
             let skin = Skin { fill: look.shade, lines: Some([None; 4]) };
             ps.border_fill_id = self.skin(core, ps.border_fill_id.max(1), &skin).ok_or(ErrorCode::EditFailed)?;
         }
-        let first = look.list.map(|l| self.head(core, &mut ps, l)).transpose()?;
+        look.list.map(|l| self.head(core, &mut ps, l)).transpose()?;
         let shapes = &mut core.document_mut().doc_info.para_shapes;
         shapes.push(ps);
         let id = u16::try_from(shapes.len() - 1).map_err(|_| ErrorCode::TooLarge)?;
         self.paras.insert((kind, i), id);
-        if let Some((l, first)) = look.list.zip(first) {
-            self.seeds.lists.insert(id, (l.spot, first));
+        if let Some(l) = look.list {
+            self.seeds.lists.insert(id, l);
         }
         Ok(id)
     }
 
-    /// 목록 문단의 머리(기호나 번호)를 단다. 그 깊이의 첫 번호를 준다.
-    fn head(&mut self, core: &mut DocumentCore, ps: &mut ParaShape, l: ListLook) -> Result<u32, ErrorCode> {
-        let levels = self.looks.lists.get(l.style).ok_or(ErrorCode::EditFailed)?;
-        let level = levels.get(usize::from(l.spot.depth)).ok_or(ErrorCode::EditFailed)?;
-        if l.spot.follow {
-            ps.para_level = TAG + 10 + l.spot.depth;
-            return Ok(level.first);
+    /// 목록 문단의 머리(기호나 번호)를 단다.
+    fn head(&mut self, core: &mut DocumentCore, ps: &mut ParaShape, l: ListSpot) -> Result<(), ErrorCode> {
+        let levels = self.looks.lists.get(usize::from(l.style)).ok_or(ErrorCode::EditFailed)?;
+        let level = levels.get(usize::from(l.depth)).ok_or(ErrorCode::EditFailed)?;
+        if l.follow {
+            ps.para_level = TAG + 10 + l.depth;
+            return Ok(());
         }
+        // rhwp는 정의마다 이어 센다. 바깥 번호를 함께 보이는 스타일은 목록마다 정의를 따로 두어야 그 번호가 제 목록의 것이다.
+        let shows_outer = levels.iter().any(|l| l.format.matches('^').count() > 1);
+        let key = (l.style, shows_outer.then_some(l.list));
         let known = match level.bullet {
             Some(c) => self.bullets.get(&c),
-            None => self.numbers.get(&l.style),
+            None => self.numbers.get(&key),
         };
         ps.numbering_id = match (known, level.bullet) {
             (Some(id), _) => *id,
@@ -600,14 +641,14 @@ impl<'a> Dress<'a> {
                 });
                 let json = serde_json::json!({ "levels": each.collect::<Vec<_>>() });
                 let id = core.set_numbering_native(0, &json.to_string()).map_err(build::fail)?;
-                self.numbers.insert(l.style, id);
+                self.numbers.insert(key, id);
                 id
             }
         };
         ps.head_type = if level.bullet.is_some() { HeadType::Bullet } else { HeadType::Number };
-        ps.para_level = l.spot.depth;
+        ps.para_level = l.depth;
         (ps.margin_left, ps.indent) = (lists::tag_margin(ps.margin_left), 0);
-        Ok(level.first)
+        Ok(())
     }
 
     /// 글을 넣은 문단 하나의 모양(모형만. 줄을 다시 재는 것은 부르는 쪽). `kind`는 문단의 종류다.
@@ -704,13 +745,16 @@ impl<'a> Dress<'a> {
             let ids = (self.para_id(core, ParaKind::Body, l.para)?, self.char_id(core, ParaKind::Body, l.rest)?);
             self.seeds.beside.insert(block as u32, ids);
         }
+        if let Some((para, rest)) = self.looks.spare {
+            self.seeds.spare = Some((self.para_id(core, ParaKind::Body, para)?, self.char_id(core, ParaKind::Body, rest)?));
+        }
         Ok(())
     }
 }
 
 impl DocEngine {
     /// 본문이나 표 칸의 문단 하나의 글자마다 모양(이어진 같은 모양끼리 묶은 것). 받은 모양이 아닌 글자는 `None`이다.
-    pub(crate) fn shades(&self, at: &crate::protocol::TextPos) -> Vec<(u32, Option<Shade>)> {
+    pub(crate) fn shades(&self, at: &TextPos) -> Vec<(u32, Option<Shade>)> {
         let Some(p) = super::marks::para(&self.core, at) else { return Vec::new() };
         let shapes = &self.core.document().doc_info.char_shapes;
         let of = |id: u32| {
@@ -730,6 +774,11 @@ impl DocEngine {
         out
     }
 
+    /// 닮을 본문이 없을 때 새 본문이 입는 문단 모양.
+    pub(crate) fn spare_shape(&self) -> Option<u16> {
+        self.journal.spare.map(|s| s.0)
+    }
+
     pub(super) fn looked(&self) -> bool {
         self.looked
     }
@@ -742,6 +791,10 @@ impl DocEngine {
                 cs.shadow_color = (rest << 16 | *id) as u32;
             }
         }
+        self.journal.spare = seeds.spare;
+        let n = self.core.document().sections.first().map_or(0, |s| s.paragraphs.len());
+        let body = |p: &usize| self.core.document().doc_info.para_shapes.get(usize::from(self.core.document().sections[0].paragraphs[*p].para_shape_id)).and_then(tagged) == Some(ParaKind::Body);
+        self.journal.bodies = (0..n).map(|p| Some(p).filter(body).and_then(|p| frame_of(&self.core, p))).collect();
         self.seeds = seeds;
         self.looked = true;
     }
@@ -839,7 +892,7 @@ impl DocEngine {
             let kind = doc.doc_info.para_shapes.get(usize::from(para.para_shape_id)).map(tagged);
             let plain = kind == Some(None) || (kind == Some(Some(ParaKind::Body)) && para.text.is_empty() && above.is_some());
             let table = para.controls.iter().any(|c| matches!(c, Control::Table(_)));
-            let Some((pid, cid)) = (plain && !table).then(|| above.or_else(|| nearest(&self.core, 0, p, ParaKind::Body))).flatten() else { continue };
+            let Some((pid, cid)) = (plain && !table).then(|| above.or_else(|| nearest(&self.core, 0, p, ParaKind::Body)).or(self.journal.spare)).flatten() else { continue };
             if para.para_shape_id == pid && matches!(para.char_shapes.as_slice(), [r] if r.char_shape_id == cid) {
                 continue;
             }

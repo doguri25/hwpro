@@ -20,6 +20,7 @@ pub mod write;
 
 pub use blank::new_doc;
 pub use blocks::{Model, OdtEdits, Regroup};
+pub use crate::engine::lists::{ListSpot, FRESH};
 pub(crate) use divide::{divide, Para, Rank, Run};
 pub(crate) use ink::untouched;
 pub use ink::{Ink, Inks, Seat};
@@ -32,4 +33,5 @@ pub use object::{NewFile, NewPicture, Object, Picture};
 pub use reshape::{ShapeCell, TableShape};
 pub use table::{GridCell, OdtCell, OdtTable};
 pub(crate) use blocks::{plain_ok, weaves};
+pub(crate) use read::STANDARD;
 pub use write::{can_edit, can_write, save, verify, write, SaveError, VerifyMismatch};

@@ -247,14 +247,11 @@ impl<'a> Dyes<'a> {
         name
     }
 
-    /// 새 목록 스타일의 이름.
+    /// 새 목록 스타일의 이름. 자리는 문단의 여백에 더해지는 옛 방식으로 적는다: 새 방식(`label-alignment`)에서는 문단 스타일의 여백이 목록의 자리를 없애거나
+    /// 쓰이지 않아, 여백이 있는 본문을 목록으로 만들면 자리가 달라진다.
     pub fn list(&self, ordered: bool) -> String {
         let props = (1..=10).map(|n| {
-            let step = f64::from(n) * 0.635;
-            let place = format!(
-                "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" text:list-tab-stop-position=\"{0:.3}cm\" fo:text-indent=\"-0.635cm\" fo:margin-left=\"{0:.3}cm\"/></style:list-level-properties>",
-                step + 0.635
-            );
+            let place = format!("<style:list-level-properties text:space-before=\"{:.3}cm\" text:min-label-width=\"0.635cm\"/>", f64::from(n) * 0.635);
             if ordered {
                 format!("<text:list-level-style-number text:level=\"{n}\" style:num-suffix=\".\" style:num-format=\"1\">{place}</text:list-level-style-number>")
             } else {

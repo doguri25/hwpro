@@ -25,7 +25,7 @@
 //! 묶음 한도: 입력 256MiB(`fsio::MAX_FILE_BYTES`), 항목 수 `MAX_ZIP_ENTRIES`, 풀린 `content.xml` `MAX_CONTENT_BYTES`
 //! (넘으면 `TOO_LARGE`, 실제로 풀면서 세므로 거짓 크기를 적은 압축 폭탄도 막는다), `manifest.xml` `MAX_MANIFEST_BYTES`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Cursor, Read};
 use std::ops::Range;
 use std::sync::Arc;
@@ -251,7 +251,7 @@ pub(super) type Namespaces = Arc<[(String, String)]>;
 type Breaking = Arc<HashMap<String, Option<String>>>;
 
 /// 본문 스타일을 모를 때 쓰는 스타일(ODF의 기본 문단 스타일).
-pub(super) const STANDARD: &str = "Standard";
+pub(crate) const STANDARD: &str = "Standard";
 
 impl OdtMap {
     /// `.odt` 묶음 바이트로 지도를 만든다.
@@ -260,7 +260,7 @@ impl OdtMap {
     /// - `mimetype`이 없거나 ODT 글 문서가 아님(다른 ODF 종류·서식 파일) → `UNSUPPORTED_FORMAT`.
     /// - `manifest.xml`에 `manifest:encryption-data`가 있음 → `ODT_ENCRYPTED`.
     pub fn parse(bytes: &[u8]) -> Result<OdtMap, ErrorCode> {
-        let mut map = OdtMap::read(bytes, table::MAX_CELL_PARAS)?;
+        let mut map = OdtMap::read(bytes, table::MAX_CELL_PARAS, &BTreeSet::new())?;
         map.rewritable = super::write::probe(bytes, &map);
         for t in map.tables.values_mut() {
             t.set_rewritable(map.rewritable);
@@ -344,8 +344,9 @@ impl OdtMap {
     }
 
     /// `parse`에서 다시 짓기 시험만 뺀 것(저장본을 다시 읽을 때 쓴다). `room`은 진짜 표로 읽을 칸 문단 수의 한도다. 저장본은 고치며
-    /// 늘어난 문단 때문에 표를 놓치지 않게 한도 없이 읽는다.
-    pub(super) fn read(bytes: &[u8], mut room: usize) -> Result<OdtMap, ErrorCode> {
+    /// 늘어난 문단 때문에 표를 놓치지 않게 한도 없이 읽는다. 바이트(의 해시)가 `shut`에 든 목록은 풀지 않는다: 받은 문서에서 잠긴 목록은 앞의 목록을
+    /// 고쳐 풀 수 있게 되었어도 저장본을 볼 때는 잠긴 조각이다(`shut_lists`).
+    pub(super) fn read(bytes: &[u8], mut room: usize, shut: &BTreeSet<[u8; 32]>) -> Result<OdtMap, ErrorCode> {
         if bytes.len() as u64 > crate::fsio::MAX_FILE_BYTES {
             return Err(ErrorCode::TooLarge);
         }
@@ -386,7 +387,7 @@ impl OdtMap {
         let mut looks = Styles::default();
         styles.iter().for_each(|s| looks.read(s));
         looks.read(&xml);
-        let Built { spans, mut blocks, tables: at, ns, no_body, breaking, widths, lists } = build(&xml, &looks)?;
+        let Built { spans, mut blocks, tables: at, ns, no_body, breaking, widths, lists } = build(&xml, &looks, shut)?;
         let head = Head { xml: xml.into(), content, mimetype_first_stored, breaking: Arc::new(breaking) };
         let ns: Namespaces = ns.into();
         // 표로 옮길 수 있는 표는 글 블록 대신 표 블록으로 내보낸다.
@@ -417,6 +418,12 @@ impl OdtMap {
             return Err(ErrorCode::Corrupt);
         }
         Ok(map)
+    }
+
+    /// 풀지 않은 목록들의 바이트 해시.
+    pub(super) fn shut_lists(&self) -> BTreeSet<[u8; 32]> {
+        let shut = |f: &&Frag| self.lists.shut.contains_key(&f.range.start);
+        self.spans.iter().filter_map(|s| if let Span::Frag(f) = s { Some(f) } else { None }).filter(shut).map(|f| f.hash).collect()
     }
 
     /// 화면에 입힐 모양. 블록 차례는 `blocks`와 같다.
@@ -700,7 +707,7 @@ fn note_break(
 }
 
 /// 원문 지도 짓기: `content.xml` 글 → 구간·블록과 쓰기에 쓸 것.
-fn build(xml: &str, styles: &Styles) -> Result<Built, ErrorCode> {
+fn build(xml: &str, styles: &Styles, shut: &BTreeSet<[u8; 32]>) -> Result<Built, ErrorCode> {
     let mut w = Walker::new(xml);
     let mut built = Built::default();
     let mut open_style = None;
@@ -730,6 +737,7 @@ fn build(xml: &str, styles: &Styles) -> Result<Built, ErrorCode> {
                         let mut f = Flow::new(ev.range.end, ev.depth + 1);
                         f.spans.push(Span::Gap(0..ev.range.end));
                         f.styles = Some(&styles.lists);
+                        f.shut = Some(shut).filter(|s| !s.is_empty());
                         flow = Some(f);
                     }
                 }
@@ -772,6 +780,8 @@ pub(super) struct Flow<'s> {
     plain_total: usize,
     /// 목록을 풀 때 볼 목록 스타일들. 칸 안에서는 풀지 않는다.
     styles: Option<&'s BTreeMap<String, ListStyle>>,
+    /// 풀지 않을 목록들의 바이트 해시.
+    shut: Option<&'s BTreeSet<[u8; 32]>>,
     /// 열린 맨 위 목록의 낱말들.
     held: Vec<Ev>,
     lists: Lists,
@@ -781,7 +791,7 @@ pub(super) struct Flow<'s> {
 
 impl<'s> Flow<'s> {
     pub fn new(start: usize, depth: usize) -> Flow<'s> {
-        Flow { spans: Vec::new(), blocks: Vec::new(), tables: Vec::new(), depth, cursor: start, cur: None, plain_total: 0, styles: None, held: Vec::new(), lists: Lists::default(), at: None }
+        Flow { spans: Vec::new(), blocks: Vec::new(), tables: Vec::new(), depth, cursor: start, cur: None, plain_total: 0, styles: None, shut: None, held: Vec::new(), lists: Lists::default(), at: None }
     }
 
     /// 묶음 안의 낱말 하나(묶음 자신의 여는·닫는 태그는 오지 않는다).
@@ -797,7 +807,9 @@ impl<'s> Flow<'s> {
         }
         let (evs, depth) = (std::mem::take(&mut self.held), self.depth);
         self.styles = None;
-        match self.lists.explode(styles, xml, &evs) {
+        let bytes = || evs.first().zip(evs.last()).and_then(|(a, b)| xml.as_bytes().get(a.range.start..b.range.end));
+        let shut = self.shut.is_some_and(|s| bytes().is_some_and(|b| s.contains(&sha256(b))));
+        match self.lists.explode(styles, xml, &evs, shut) {
             None => evs.iter().try_for_each(|ev| self.one(xml, ev))?,
             Some(items) => {
                 for item in items {
