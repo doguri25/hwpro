@@ -137,7 +137,7 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     m.style(k, CharProps { bold: Some(true), size: Some(1600), ..CharProps::default() })?;
     m.line("빛글에서 만들어 저장한 파일입니다. 한글에서 열었을 때 아래에 적힌 대로 보이는지 봐 주세요.")?;
 
-    m.head("1. 모양째 복사해 붙인 칸")?;
+    m.head("모양째 복사해 붙인 칸")?;
     m.line("아래 표의 첫 칸은 노란 바탕이고 굵은 글과 그림이 들었습니다. 마지막 칸이 첫 칸과 똑같아야 합니다.")?;
     let t = m.table(2, 3, "칸 ")?;
     m.run(EditCmd::TableFill { table: t.clone(), range: one(0, 0), color: Some("#fff2cc".into()) })?;
@@ -147,7 +147,7 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     let (cells, _) = m.e.copy_cells(&t, &one(0, 0)).map_err(|e| format!("칸 복사: {e:?}"))?.ok_or("복사할 수 없는 칸")?;
     m.run(EditCmd::TablePaste { table: t, range: one(1, 2), clip: 1, cells: Some(cells) })?;
 
-    m.head("2. 옮기고 크기를 바꾼 표")?;
+    m.head("옮기고 크기를 바꾼 표")?;
     let k = m.line("이 줄 바로 아래에 표가 있어야 합니다. 표는 본문 너비의 절반쯤이고 줄이 높습니다.")?;
     m.line("이 줄은 표 아래에 있어야 합니다.")?;
     let t = m.table(2, 2, "옮긴 칸 ")?;
@@ -156,7 +156,7 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     let t = TableRef { section: 0, para: at.para, cell: vec![], control: at.cell.first().ok_or("옮긴 표 자리 없음")?.control };
     m.run(EditCmd::TableSet { table: t, width: Some(21_000), height: Some(6_000), dx: 0, dy: 0, placement: None })?;
 
-    m.head("3. 글상자의 선과 배경, 칸 안의 글상자")?;
+    m.head("글상자의 선과 배경, 칸 안의 글상자")?;
     let k = m.line(" 왼쪽 상자는 굵고 파란 끊긴 선에 연노랑 바탕입니다.")?;
     let r = m.boxed(body(k, 0), "선은 파랑, 바탕은 노랑", (15_000, 3_500), Placement::Inline)?;
     let line = BorderLine { style: Some(LineStyle::Dash), width: Some(7), color: Some("#2f5bd0".into()) };
@@ -168,7 +168,7 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     let t = m.table(1, 2, "")?;
     m.boxed(in_cell(&t, 1), "칸 안의 글상자", (12_000, 3_000), Placement::Inline)?;
 
-    let k = m.head("4. 자르고 돌린 그림")?;
+    let k = m.head("자르고 돌린 그림")?;
     m.run(EditCmd::PageBreak { at: body(k, 0), on: true })?;
     m.line("원래 그림은 왼쪽 위가 빨강, 오른쪽 위가 초록, 왼쪽 아래가 파랑, 오른쪽 아래가 노랑입니다.")?;
     let k = m.line(" 원래 그림")?;
@@ -183,14 +183,14 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     let r = m.picture(body(k, 0), (12_000, 8_000), Placement::Inline)?;
     m.run(EditCmd::ShapePicture { target: r, crop: None, angle: Some(15), flip: None })?;
 
-    m.head("5. 링크와 책갈피")?;
+    m.head("링크와 책갈피")?;
     let k = m.line("여기를 누르면 예시 누리집이 열립니다.")?;
     m.run(EditCmd::SetLink { start: body(k, 0), end: body(k, 2), address: Some("https://example.com".into()) })?;
     m.run(EditCmd::AddBookmark { at: body(0, 0), name: "맨 앞".into() })?;
     let k = m.line("맨 앞으로 가는 링크입니다. 누르면 이 문서의 첫 줄로 가야 합니다.")?;
     m.run(EditCmd::SetLink { start: body(k, 0), end: body(k, 3), address: Some("#맨 앞".into()) })?;
 
-    let k = m.head("6. 뒤집은 그림과 캡션")?;
+    let k = m.head("뒤집은 그림과 캡션")?;
     m.run(EditCmd::PageBreak { at: body(k, 0), on: true })?;
     let k = m.line(" 왼쪽과 오른쪽을 뒤집어 왼쪽 위가 초록인 그림. 아래에 '그림 1 네 가지 색'이라고 적혀 있습니다.")?;
     let r = m.picture(body(k, 0), (12_000, 8_000), Placement::Inline)?;
@@ -200,7 +200,7 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     let t = m.table(2, 2, "")?;
     m.run(EditCmd::TableCaption { table: t, caption: Some(CaptionSet { text: Some("캡션이 달린 표".into()), side: None }) })?;
 
-    m.head("7. 글상자 안의 표와 그림, 각주와 글상자의 링크")?;
+    m.head("글상자 안의 표와 그림, 각주와 글상자의 링크")?;
     let k = m.line(" 왼쪽 상자에는 글 아래에 두 칸짜리 표와 작은 그림이 있습니다.")?;
     let r = m.boxed(body(k, 0), "상자의 글", (18_000, 11_000), Placement::Inline)?;
     let inside = |para, offset| TextPos { section: 0, para: r.para, offset, cell: vec![CellStep { control: r.control, cell: 0, para }] };
@@ -217,7 +217,7 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     m.line("끝.")?;
 
     // 차례는 첫 제목 앞의 빈 줄에 넣는다.
-    let k = m.paras().iter().position(|p| p.text.starts_with("1.")).ok_or("첫 제목 없음")? as u32;
+    let k = m.paras().iter().position(|p| p.text.starts_with("모양째 복사해")).ok_or("첫 제목 없음")? as u32;
     m.run(EditCmd::MakeToc { at: body(k - 1, 0), depth: None, refresh: false })?;
 
     let out = m.save()?;
