@@ -23,7 +23,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use super::flow::{Block, Boxed, Flow, Grid, Head, Hide, Openings, Para, Pic, Run, Section, What};
-use super::Picture;
+use super::{About, Picture};
 use crate::odt::read::{CONTENT_XML, MANIFEST_XML, MIMETYPE, ODT_MIME};
 use crate::protocol::{ConvertNote, ConvertThing, ErrorCode};
 
@@ -179,7 +179,7 @@ impl First {
     }
 }
 
-pub(super) fn write(flow: &Flow, openings: &Openings) -> Result<Made, ErrorCode> {
+pub(super) fn write(flow: &Flow, openings: &Openings, about: &About) -> Result<Made, ErrorCode> {
     let mut w = Writer {
         flow,
         body: flow.body_size(),
@@ -243,7 +243,7 @@ pub(super) fn write(flow: &Flow, openings: &Openings) -> Result<Made, ErrorCode>
     if w.left.contains_key(&ConvertThing::Columns) {
         notes.push(ConvertNote::Dropped { what: ConvertThing::Columns });
     }
-    let bytes = w.zip(&text, &head_styles.xml, &pages, &masters).ok_or(ErrorCode::ConvertFailed)?;
+    let bytes = w.zip(&text, &head_styles.xml, &pages, &masters, about).ok_or(ErrorCode::ConvertFailed)?;
     Ok(Made { bytes, notes, texts: w.texts })
 }
 
@@ -740,7 +740,7 @@ impl Writer<'_> {
         masters.push_str("</style:master-page>");
     }
 
-    fn zip(&self, text: &str, head_styles: &str, pages: &str, masters: &str) -> Option<Vec<u8>> {
+    fn zip(&self, text: &str, head_styles: &str, pages: &str, masters: &str, about: &About) -> Option<Vec<u8>> {
         let content = format!(
             "{XML_HEAD}<office:document-content{NS}><office:automatic-styles>{}</office:automatic-styles><office:body><office:text>{text}</office:text></office:body></office:document-content>",
             self.styles.xml
@@ -761,7 +761,8 @@ impl Writer<'_> {
             self.char_props(base)
         );
         let meta = format!(
-            "{XML_HEAD}<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" office:version=\"1.3\"><office:meta><meta:generator>Bitgeul</meta:generator></office:meta></office:document-meta>"
+            "{XML_HEAD}<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.3\"><office:meta><meta:generator>Bitgeul</meta:generator>{}</office:meta></office:document-meta>",
+            about_xml(about)
         );
         let entry = |path: &str, mime: &str| format!("<manifest:file-entry manifest:full-path=\"{path}\" manifest:media-type=\"{mime}\"/>");
         let mut listed = String::new();
@@ -792,6 +793,17 @@ impl Writer<'_> {
         }
         Some(w.finish().ok()?.into_inner())
     }
+}
+
+/// 제목과 지은이. 지은이는 처음 쓴 사람과 마지막에 쓴 사람 두 자리에 적는다: LibreOffice는 앞의 것을, 다른 프로그램은 뒤의 것(`dc:creator`)을 보인다.
+fn about_xml(about: &About) -> String {
+    let mut out = String::new();
+    for (tag, value) in [("dc:title", &about.title), ("meta:initial-creator", &about.author), ("dc:creator", &about.author)] {
+        if let Some(v) = value {
+            let _ = write!(out, "<{tag}>{}</{tag}>", esc(v));
+        }
+    }
+    out
 }
 
 fn bookmark(name: &str, out: &mut String) {

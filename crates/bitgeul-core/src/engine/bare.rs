@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rhwp::document_core::hyperlink::HyperlinkTarget;
+use rhwp::document_core::queries::document_info::DocumentSummary;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::CharShape;
@@ -13,6 +14,7 @@ use rhwp::DocumentCore;
 
 use super::build::{kind_of, ParaKind};
 use super::{anchor, looks, marks, Spelled};
+use crate::convert::About;
 use crate::markdown::link_address;
 use crate::preserve;
 use crate::protocol::{DocFormat, ErrorCode};
@@ -46,7 +48,7 @@ pub(crate) struct Ties {
 }
 
 /// `built`는 화면 문서를 내보낸 hwpx다.
-pub(crate) fn bare(built: &[u8], ties: &Ties) -> Result<Bare, ErrorCode> {
+pub(crate) fn bare(built: &[u8], ties: &Ties, about: &About) -> Result<Bare, ErrorCode> {
     let fail = |e: &dyn std::fmt::Display| {
         eprintln!("빛글: 화면 문서 다듬기 실패: {e}");
         ErrorCode::ConvertFailed
@@ -54,6 +56,17 @@ pub(crate) fn bare(built: &[u8], ties: &Ties) -> Result<Bare, ErrorCode> {
     let mut core = preserve::open_core(built).map_err(|e| fail(&e))?;
     let (dead_links, dead_marks) = put_ties(&mut core, ties);
     name_headings(&mut core);
+    // rhwp의 바탕에 적힌 만든 사람과 날짜를 남기지 않는다. 없는 것은 빈 글로 지운다.
+    let own = |v: &Option<String>| Some(v.clone().unwrap_or_default());
+    core.update_document_summary(DocumentSummary {
+        title: own(&about.title),
+        author: own(&about.author),
+        last_saved_by: own(&None),
+        date: own(&None),
+        created_at: own(&None),
+        last_saved_at: own(&None),
+        ..DocumentSummary::default()
+    });
     let plain = CharShape::default();
     let info = &mut core.document_mut().doc_info;
     for c in info.char_shapes.iter_mut().filter(|c| marks::read_tag(c).is_some() || looks::is_look(c)) {

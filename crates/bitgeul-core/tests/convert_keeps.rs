@@ -14,6 +14,7 @@ use bitgeul_core::protocol::{ConvertNote, DocFormat, DocStatus, EditCmd, TextPos
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit as t;
 use rhwp::document_core::hyperlink::HyperlinkTarget;
+use rhwp::document_core::queries::document_info::DocumentSummary;
 use rhwp::model::control::{Control, FieldType};
 use rhwp::model::hyperlink::{command_bookmark, command_uri};
 use rhwp::model::paragraph::Paragraph;
@@ -533,5 +534,46 @@ fn a_link_to_a_lost_bookmark_is_told() {
     });
     for to in [DocFormat::Odt, DocFormat::Markdown] {
         assert_eq!(said(&made(&b, to).notes), [note("flat", "link", 1)], "{to:?}");
+    }
+}
+
+
+// ───────── 문서 정보 ─────────
+
+fn titled(hwpx: bool) -> Vec<u8> {
+    doc(hwpx, &["글"], |d| {
+        let some = |s: &str| Some(s.to_owned());
+        d.update_document_summary(DocumentSummary { title: some("독서 행사 <계획> & 예산"), author: some("김빛글"), ..DocumentSummary::default() });
+    })
+}
+
+/// 제목과 지은이는 odt로 가고, odt에서 돌아온다.
+#[test]
+fn title_and_author_go_along() {
+    for hwpx in [false, true] {
+        let odt = made(&titled(hwpx), DocFormat::Odt);
+        let meta = entry(&odt.bytes, "meta.xml");
+        for want in ["<dc:title>독서 행사 &lt;계획&gt; &amp; 예산</dc:title>", "<meta:initial-creator>김빛글</meta:initial-creator>", "<dc:creator>김빛글</dc:creator>", "xmlns:dc="] {
+            assert!(meta.contains(want), "{want}: {meta}");
+        }
+        let e = env();
+        let (b, notes) = e.hwpx(&e.open(&e.put("가.odt", &odt.bytes)));
+        let s = core(&b).document_summary();
+        assert_eq!((s.title.as_deref(), s.author.as_deref()), (Some("독서 행사 <계획> & 예산"), Some("김빛글")));
+        assert_eq!(notes, [""; 0]);
+    }
+    // 없는 것은 지어내지 않는다.
+    let meta = entry(&made(&doc(true, &["글"], |d| d.update_document_summary(DocumentSummary { title: Some(String::new()), author: Some(String::new()), ..DocumentSummary::default() })), DocFormat::Odt).bytes, "meta.xml");
+    assert!(!meta.contains("<dc:title") && !meta.contains("creator"), "{meta}");
+}
+
+/// 마크다운에는 문서 정보가 없다. 빈 문서의 바탕에 적힌 남의 이름과 날짜도 들어가지 않는다.
+#[test]
+fn a_markdown_brings_no_name_along() {
+    let e = env();
+    let (b, _) = e.hwpx(&e.open(&e.put("가.md", "# 가\n\n나\n".as_bytes())));
+    let s = core(&b).document_summary();
+    for v in [s.title, s.author, s.last_saved_by, s.date, s.created_at, s.last_saved_at] {
+        assert_eq!(v.unwrap_or_default(), "");
     }
 }

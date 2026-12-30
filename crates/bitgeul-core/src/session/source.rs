@@ -1211,6 +1211,11 @@ pub(crate) struct OdtDoc {
 }
 
 impl OdtDoc {
+    /// 받은 파일의 제목과 지은이.
+    pub(super) fn about(&self) -> crate::convert::About {
+        crate::convert::About::of_odt(&self.orig)
+    }
+
     /// 화면에 보이지 않아 다른 형식으로 가지 못하는 것.
     pub(super) fn unseen(&self) -> Vec<ConvertNote> {
         let mut out = std::str::from_utf8(self.body.map.content_xml()).map_or_else(|_| Vec::new(), crate::convert::unseen_in_odt);

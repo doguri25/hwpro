@@ -31,7 +31,7 @@ use rhwp::DocumentCore;
 
 use crate::engine::bare::{bare, Ties};
 use crate::engine::{DocEngine, EngineError, Spelled};
-use crate::odt::scan::{decode_text, EvKind, Walker};
+use crate::odt::scan::{decode_text, local, EvKind, Walker};
 use crate::preserve::{self, field_walk, format_walk, memo_walk, picture_walk, records, slot_walk, unpen};
 use crate::protocol::{ConvertNote, ConvertThing, DocFormat, ErrorCode};
 
@@ -54,6 +54,52 @@ impl Picture {
         let ext = c.extension.trim_start_matches('.').to_ascii_lowercase();
         let ext = if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) { "png".to_owned() } else { ext };
         Some(Picture { ext, bytes: c.data.load_shared() }).filter(|p| !p.bytes.is_empty())
+    }
+}
+
+/// 문서 정보 가운데 형식마다 적을 자리가 있는 것. 비었거나 빈칸뿐인 것은 없는 것으로 친다.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct About {
+    pub title: Option<String>,
+    pub author: Option<String>,
+}
+
+impl About {
+    fn new(title: Option<String>, author: Option<String>) -> About {
+        let some = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        About { title: some(title), author: some(author) }
+    }
+
+    fn of(core: &DocumentCore) -> About {
+        let s = core.document_summary();
+        About::new(s.title, s.author)
+    }
+
+    /// odt의 `meta.xml`에서. 지은이는 처음 쓴 사람이고, 없으면 마지막에 고친 사람이다. 읽지 못하면 비워 둔다.
+    pub(crate) fn of_odt(odt: &[u8]) -> About {
+        let xml = part(odt, "meta.xml").and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+        let mut found: BTreeMap<&str, String> = BTreeMap::new();
+        let mut open = None;
+        let mut w = Walker::new(&xml);
+        while let Ok(Some(ev)) = w.next_ev() {
+            match ev.kind {
+                EvKind::Open { name, empty: false, .. } => open = ["title", "initial-creator", "creator"].into_iter().find(|k| local(&name) == *k),
+                EvKind::Close { .. } => open = None,
+                EvKind::Text => {
+                    if let (Some(k), Some(raw)) = (open, xml.get(ev.range)) {
+                        let _ = decode_text(raw, found.entry(k).or_default());
+                    }
+                }
+                EvKind::CData { inner } => {
+                    if let (Some(k), Some(raw)) = (open, xml.get(inner)) {
+                        found.entry(k).or_default().push_str(raw);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let first = found.remove("initial-creator").filter(|s| !s.trim().is_empty());
+        About::new(found.remove("title"), first.or_else(|| found.remove("creator")))
     }
 }
 
@@ -92,6 +138,7 @@ pub(crate) struct Shown {
     /// 화면 문서를 내보낸 hwpx.
     pub bytes: Vec<u8>,
     pub ties: Ties,
+    pub about: About,
     /// 원문의 링크 가운데 이을 수 없어 글로만 남는 것의 수.
     pub dead_links: u32,
     /// 화면에 보이지 않아 함께 가지 못하는 것.
@@ -121,7 +168,7 @@ pub fn convert_to(bytes: &[u8], to: DocFormat) -> Result<Converted, EngineError>
 /// 마크다운이나 odt의 화면 문서를 여느 hwpx로 다듬는다.
 fn shown(s: &Shown) -> Result<Converted, EngineError> {
     let failed = |what: String| EngineError::new(ErrorCode::ConvertFailed, what);
-    let made = bare(&s.bytes, &s.ties).map_err(|_| failed("화면 문서 다듬기".into()))?;
+    let made = bare(&s.bytes, &s.ties, &s.about).map_err(|_| failed("화면 문서 다듬기".into()))?;
     let now = DocEngine::open(&made.bytes).map_err(|e| failed(format!("바꾼 파일 열기: {e}")))?;
     if now.format() != DocFormat::Hwpx || !now.editability().editable {
         return Err(failed("바꾼 파일의 형식이나 편집 여부가 다름".into()));
@@ -231,7 +278,7 @@ pub fn to_markdown(bytes: &[u8]) -> Result<Converted, EngineError> {
 pub fn to_odt(bytes: &[u8]) -> Result<Converted, EngineError> {
     let failed = |what: &str| EngineError::new(ErrorCode::ConvertFailed, what.to_owned());
     let core = preserve::open_core(bytes).map_err(|e| failed(&format!("다시 읽기: {e}")))?;
-    let mut made = to_odt::write(&flow::read(&core), &flow::openings(&core)).map_err(|_| failed("odt 짓기"))?;
+    let mut made = to_odt::write(&flow::read(&core), &flow::openings(&core), &About::of(&core)).map_err(|_| failed("odt 짓기"))?;
     let got = crate::odt::OdtMap::parse(&made.bytes).map_err(|_| failed("바꾼 odt 열기"))?;
     let xml = std::str::from_utf8(got.content_xml()).map_err(|_| failed("바꾼 odt의 글자"))?;
     let read = odt_texts(xml).map_err(|_| failed("바꾼 odt 읽기"))?;
@@ -469,6 +516,14 @@ fn parts(file: &[u8]) -> Parts {
         }
     }
     out
+}
+
+/// 묶음의 항목 하나.
+fn part(file: &[u8], name: &str) -> Option<Vec<u8>> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(file)).ok()?;
+    let mut v = Vec::new();
+    z.by_name(name).ok()?.take(PART_MAX).read_to_end(&mut v).ok()?;
+    Some(v)
 }
 
 /// 조각 하나에서 읽는 양의 한도.
