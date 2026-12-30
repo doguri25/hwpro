@@ -24,6 +24,8 @@ export const FORM_TEXT = {
   /** AI가 찾은 값의 딱지. */
   ai: 'AI',
   check: 'AI, 확인 필요',
+  /** 직접 적은 값이 자료의 값과 다르다. */
+  theirs: (value: string) => `자료에는 ${[...value].length > 24 ? `${[...value].slice(0, 24).join('')}…` : value}`,
   unclear: (names: readonly string[]) => `같은 이름의 빈칸이 여럿이라 비워 두었습니다: ${some(names)}. 아래에서 직접 적어 주세요.`,
   spare: (names: readonly string[]) => `문서에 없는 이름: ${some(names)}`,
   over: (n: number) => `목록의 줄이 모자라 넣지 못한 값이 ${num(n)}개 있습니다. 표에 줄을 더 넣으면 채울 수 있습니다.`,

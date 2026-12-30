@@ -50,6 +50,8 @@ export interface FormRow {
   sure: boolean;
   /** 넣을 곳으로 골랐다. */
   on: boolean;
+  /** 직접 적은 값과 다른, 자료에 적힌 값. 자료를 다음 사람 것으로 바꿔도 직접 적은 값은 남는다. */
+  theirs?: string;
 }
 
 /** 문서마다 적던 것. */
@@ -171,7 +173,8 @@ export class FormSession {
       const by: By = mine !== undefined ? 'me' : rule !== undefined ? 'rule' : ai ? 'ai' : 'none';
       const value = mine ?? rule ?? ai?.value ?? '';
       const sure = by !== 'ai' || ai.sure;
-      return { key, blank, name: blank.names.join(' / '), value, by, sure, on: value.trim() !== '' && (draft.picked[key] ?? sure) };
+      const theirs = by === 'me' && rule?.trim() !== value.trim() ? rule : undefined;
+      return { key, blank, name: blank.names.join(' / '), value, by, sure, on: value.trim() !== '' && (draft.picked[key] ?? sure), theirs };
     });
   });
   readonly chosen = $derived(this.rows.filter((r) => r.on));
