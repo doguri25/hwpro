@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use crate::engine::{DocEngine, EngineError, ParaKind};
 use crate::link::openable;
+use crate::markdown::map::BareHead;
 use crate::markdown::{link_address, link_tail, Rich};
 use crate::protocol::{CharProps, EditCmd, ErrorCode, TextPos};
 
@@ -39,20 +40,19 @@ fn is_mark(c: char) -> bool {
     }
 }
 
-/// 제목의 이름에 남는 글자인가: 글자, 결합 부호, 십진수, 연결 부호(`_`), `-`.
+/// 제목의 이름에 남는 글자인가: 글자, 결합 부호, 십진수, 연결 부호(`_`), `-`. 유니코드가 글자로 치는 로마 숫자(`Ⅰ`)와 `〇`, 동그라미나 네모 안의 로마자(`ⓐ`)도 남는다.
 fn stays(c: char) -> bool {
     match c {
         '-' | '_' | '\u{203F}' | '\u{2040}' | '\u{2054}' | '\u{FE33}' | '\u{FE34}' | '\u{FE4D}'..='\u{FE4F}' | '\u{FF3F}' => true,
-        // 동그라미나 네모 안의 로마자는 기호다.
-        '\u{24B6}'..='\u{24E9}' | '\u{1F130}'..='\u{1F189}' => false,
         c if c.is_ascii() => c.is_ascii_alphanumeric(),
+        c if c.is_alphabetic() => true,
         c if c.is_numeric() => DIGITS.partition_point(|d| *d <= c as u32).checked_sub(1).is_some_and(|i| c as u32 - DIGITS[i] < 10),
-        c => c.is_alphabetic() || is_mark(c),
+        c => is_mark(c),
     }
 }
 
 /// 제목 글을 링크가 가리키는 이름으로: 소문자로 바꾸고 `stays`인 글자만 남기며 빈칸은 `-`로 적는다. GitHub의 규칙이다.
-fn slug(text: &str) -> String {
+pub(super) fn slug(text: &str) -> String {
     text.to_lowercase().chars().filter_map(|c| if c == ' ' { Some('-') } else { Some(c).filter(|c| stays(*c)) }).collect()
 }
 
@@ -79,17 +79,33 @@ pub(super) struct Heading {
 
 /// 문서의 제목들을 차례로.
 pub(super) fn headings(md: &MdDoc, engine: &DocEngine) -> Vec<Heading> {
+    let paras = (0..engine.top_count() as u32).filter_map(|para| {
+        let Some(ParaKind::Heading(level)) = engine.para_kind(para) else { return None };
+        // 태그나 그림이 든 제목은 고칠 수 없으므로 연 그대로다.
+        Some((para, level, engine.para_rich(para)?, md.bare_head(engine, para)))
+    });
+    named(paras)
+}
+
+/// 연 원문의 제목들. `para`는 블록의 번호다.
+pub(super) fn first_headings(md: &MdDoc) -> Vec<Heading> {
+    let blocks = md.map.block_list().iter().zip(&md.kinds).enumerate();
+    named(blocks.filter_map(|(i, (b, kind))| {
+        let ParaKind::Heading(level) = *kind else { return None };
+        Some((i as u32, level, b.rich(), md.map.bare_head(i).filter(|_| md.locked[i])))
+    }))
+}
+
+/// (문단, 수준, 글, 태그와 그림을 뺀 글)의 제목들에 이름을 단다.
+fn named<'a>(heads: impl Iterator<Item = (u32, u8, Rich, Option<&'a BareHead>)>) -> Vec<Heading> {
     let mut seen: HashMap<String, u32> = HashMap::new();
     let mut olds: HashMap<String, u32> = HashMap::new();
-    let one = |para: u32| {
-        let Some(ParaKind::Heading(level)) = engine.para_kind(para) else { return None };
-        let rich = engine.para_rich(para)?;
+    let one = |(para, level, rich, bare): (u32, u8, Rich, Option<&BareHead>)| {
         let text = rich.text.trim().replace('\n', " ");
         if text.is_empty() {
             return None;
         }
-        // 태그나 그림이 든 제목은 고칠 수 없으므로 연 그대로다.
-        let (bare, anchors) = match md.bare_head(engine, para) {
+        let (bare, anchors) = match bare {
             Some(b) => (b.text.clone(), b.anchors.clone()),
             // 원문의 줄바꿈과 줄 나눔은 이름에 남지 않는다.
             None => (rich.chars().map(|(c, m)| if m.soft { '\n' } else { c }).collect::<String>().trim().to_owned(), Vec::new()),
@@ -106,7 +122,7 @@ pub(super) fn headings(md: &MdDoc, engine: &DocEngine) -> Vec<Heading> {
         let old = if *n == 0 { old } else { format!("{old}-{n}") };
         Some(Heading { para, level, text, label: bare.replace('\n', " ").trim().to_owned(), slug, old, anchors })
     };
-    (0..engine.top_count() as u32).filter_map(one).collect()
+    heads.filter_map(one).collect()
 }
 
 /// 링크의 `#` 뒤 이름으로 제목을 찾는 표. 같은 이름이면 파일에 적는 이름, 전에 적던 이름, 글, 제목에 단 이름의 차례로 앞선다.
@@ -226,7 +242,20 @@ mod tests {
             assert_eq!(slug(text.trim()), want);
         }
         // 기호인 수는 빠지고, 십진수와 결합 부호와 연결 부호는 남는다.
-        for (text, want) in [("① 가½²Ⅳ", "-가"), ("⚙\u{fe0f} 설치", "\u{fe0f}-설치"), ("👩\u{200d}💻👍🏽 가", "-가"), ("२०, ١٢", "२०-١٢"), ("ที่ หนึ่ง", "ที่-หนึ่ง"), ("a‿b＿c", "a‿b＿c"), ("Ⓐ ㈜", "-")] {
+        for (text, want) in [("① 가½²㈜", "-가"), ("⚙\u{fe0f} 설치", "\u{fe0f}-설치"), ("👩\u{200d}💻👍🏽 가", "-가"), ("२०, ١٢", "२०-١٢"), ("ที่ หนึ่ง", "ที่-หนึ่ง"), ("a‿b＿c", "a‿b＿c")] {
+            assert_eq!(slug(text), want, "{text}");
+        }
+        // 글자인 수와 동그라미나 네모 안의 로마자는 남고, 큰 글자는 어느 글자든 작아진다. GitHub가 실제로 단 이름이다(github-slugger의 test/fixtures.json).
+        for (text, want) in [
+            ("ᛮ Ⅰ Ⅱ Ⅳ Ⅹ Ⅻ Ⅿ ⅰ ⅳ", "ᛮ-ⅰ-ⅱ-ⅳ-ⅹ-ⅻ-ⅿ-ⅰ-ⅳ"),
+            ("⏳ ⓔ ⓣ ⓘ ⓨ", "-ⓔ-ⓣ-ⓘ-ⓨ"),
+            ("Привет non-latin 你好", "привет-non-latin-你好"),
+            ("A Å Ą Ğ İ Ƃ", "a-å-ą-ğ-i\u{307}-ƃ"),
+            ("ǅ ᾈ ῼ Ψ Ằ", "ǆ-ᾀ-ῳ-ψ-ằ"),
+        ] {
+            assert_eq!(slug(text), want, "{text}");
+        }
+        for (text, want) in [("Ⅰ. 추진 배경", "ⅰ-추진-배경"), ("Ⓐ ⓑ 🄰", "ⓐ-ⓑ-🄰"), ("〇 〡〩", "〇-〡〩"), ("ＡＢＣ　안내 ２", "ａｂｃ안내-２"), ("ΑΒΓ ДЖ", "αβγ-дж")] {
             assert_eq!(slug(text), want, "{text}");
         }
         assert!(DIGITS.is_sorted());

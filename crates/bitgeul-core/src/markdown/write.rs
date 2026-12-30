@@ -204,22 +204,45 @@ fn head_kind(kind: ParaKind) -> &'static str {
     }
 }
 
-/// 이 원문이 쓰는 굳은 줄바꿈의 꼴.
+/// 이 원문이 쓰는 줄 나눔의 꼴. 다른 꼴로는 적을 수 없는 자리(글의 앞뒤 끝, 잇단 줄 나눔)의 `<br>`은 고른 것이 아니므로 보지 않는다.
 fn break_of(text: &str) -> Option<&'static str> {
-    let mut lines: Vec<&str> = text.split(['\n', '\r']).collect();
-    lines.pop();
-    lines.iter().find_map(|l| match l {
-        l if l.ends_with(inline::SPACES) => Some(inline::SPACES),
-        l if l.ends_with(inline::SLASH) => Some(inline::SLASH),
-        _ => None,
-    })
+    let mut lines = text.split(['\n', '\r']).peekable();
+    while let Some(line) = lines.next() {
+        let last = lines.peek().is_none();
+        let mut rest = line;
+        while let Some((before, tag)) = rest.split_once('<') {
+            let Some((_, after)) = tag.split_once('>').filter(|(t, _)| inline::is_br(&format!("<{t}>"))) else {
+                rest = tag;
+                continue;
+            };
+            rest = after;
+            if !is_blank(before.as_bytes()) && !after.trim_start().starts_with('<') {
+                match is_blank(after.as_bytes()) {
+                    false => return Some(inline::BR),
+                    true if !last => return Some(inline::BR_LINE),
+                    true => {}
+                }
+            }
+        }
+        if !last && line.ends_with(inline::SPACES) {
+            return Some(inline::SPACES);
+        }
+        if !last && line.ends_with(inline::SLASH) {
+            return Some(inline::SLASH);
+        }
+    }
+    None
 }
 
-/// 문서가 더 많이 쓰는 굳은 줄바꿈의 꼴. 없으면 역빗금이다: 줄 끝의 빈칸은 다른 편집기가 저장하며 떼는 일이 잦다.
+/// 문서가 가장 많이 쓰는 줄 나눔의 꼴. 없으면 역빗금이다: 줄 끝의 빈칸은 다른 편집기가 저장하며 떼는 일이 잦다.
 fn most_breaks(doc: &Doc) -> &'static str {
-    let texts = doc.lines.iter().filter(|l| l.frag.kind != FragKind::CodeBlock && l.block.text.contains('\n'));
-    let slashes = texts.filter_map(|l| break_of(l.text(doc.src))).map(|b| if b == inline::SLASH { 1 } else { -1 }).sum::<i32>();
-    if slashes >= 0 { inline::SLASH } else { inline::SPACES }
+    const ALL: [&str; 4] = [inline::BR, inline::BR_LINE, inline::SPACES, inline::SLASH];
+    let mut count = [0; 4];
+    // 한 줄 제목에는 `<br>`밖에 쓸 수 없다.
+    let texts = doc.lines.iter().filter(|l| l.frag.kind != FragKind::CodeBlock && !l.is_atx() && l.block.text.contains('\n'));
+    texts.filter_map(|l| break_of(l.text(doc.src))).filter_map(|b| ALL.iter().position(|a| *a == b)).for_each(|i| count[i] += 1);
+    // 같으면 뒤의 것.
+    (0..ALL.len()).max_by_key(|i| count[*i]).map_or(inline::SLASH, |i| ALL[i])
 }
 
 /// 줄머리가 차지하는 칸. 탭은 네 칸 자리까지다.
@@ -432,6 +455,11 @@ impl<'a> Exp<'a> {
             What::Rekind(k, t) | What::New(k, t) => Some((k, t)),
             _ => None,
         }
+    }
+
+    /// 바로 아랫줄을 글로 이을 수 있는 새 조각인가. 기호뿐인 줄(`-`)이나 링크 정의처럼 조각이 아닌 줄도 그 사이에 빈 줄이 있어야 제 뜻을 지킨다.
+    fn runs_on(&self) -> bool {
+        matches!(self.what, What::Rekind(ParaKind::Body, _) | What::New(ParaKind::Body, _) | What::NewTable(_) | What::NewPic(_))
     }
 
     fn is_frag(&self) -> bool {
@@ -866,7 +894,8 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
             sep.eol = eol;
         }
         if !e.untouched_after(prev) {
-            let blank = sep.mids.iter().any(|l| is_blank_line(l));
+            let stuck = prev.is_some_and(Exp::runs_on) && sep.mids.first().is_some_and(|l| !is_blank_line(l));
+            let blank = !stuck && sep.mids.iter().any(|l| is_blank_line(l));
             match layout.need(k) {
                 Need::Tight if sep.mids.iter().all(|l| is_blank_line(l)) => sep.mids.clear(),
                 Need::Blank if !blank => sep.mids.insert(0, eol),
@@ -929,9 +958,17 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
     if !kept {
         if exps.is_empty() {
             end.retain(|l| !is_blank_line(l));
-        } else if let Some(l) = end.first_mut().filter(|l| !ended && is_blank_line(l)) {
-            // 조각이 없던 문서의 첫 줄은 새 글 바로 뒤에 붙는다. 그 줄의 빈칸은 글 뒤의 빈칸이 되므로 줄바꿈만 남긴다.
-            *l = &l[trim_eol(l).len()..];
+        } else if let Some(first) = end.first_mut() {
+            // 조각이 없던 문서의 첫 줄은 새 글 바로 뒤에 붙는다. 빈칸뿐인 줄이면 그 빈칸이 글 뒤의 빈칸이 되므로 줄바꿈만 남긴다.
+            let eol = doc.eol_after(last).as_bytes();
+            match *first {
+                _ if ended => {}
+                l if is_blank_line(l) => *first = &l[trim_eol(l).len()..],
+                _ => end.insert(0, eol),
+            }
+            if exps.last().is_some_and(Exp::runs_on) && end.get(1).is_some_and(|l| !is_blank_line(l)) {
+                end.insert(1, eol);
+            }
         }
         if !map.final_newline {
             // 끝 줄바꿈이 없던 문서: 빈 줄과 마지막 줄바꿈을 뗀다.
