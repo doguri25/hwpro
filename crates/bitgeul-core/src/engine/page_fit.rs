@@ -15,7 +15,8 @@
 //! 3. **표 높이.** 칸의 글을 고친 표를 내보낼 때 rhwp는 저장 사본에만 표 높이를 잰 값으로 키워 적고(`grown_table_heights`) 화면의
 //!    표에는 옛 높이를 둔다. `settle_pages`가 그 높이를 화면의 표로 옮겨 두었다가 다음 배치를 시작할 때 도로 놓는다(rhwp의 명령은
 //!    늘 옛 높이에서 시작한다). 저장이 원본 높이를 지키는 표는 옮기지 않는다: 손대지 않은 표와, 단위 안 병합을 하는데 줄 수가
-//!    그대로인 표(`preserve::inner_hwp`·`inner_hwpx` "높이 규칙").
+//!    그대로인 표(`preserve::inner_hwp`·`inner_hwpx` "높이 규칙"). odt와 마크다운은 거꾸로다. 저장본을 열 때 문서를 새로 지으므로, 지을 때(`build.rs`)와
+//!    고칠 때 모두 키우지 않은 높이를 둔다(`level_tables`).
 //! 4. **열 때 새로 재는 줄.** hwpx(와 rhwp가 hwpx에서 만든 hwp)는 줄 배치가 없는 문단을 열 때 문서 차례대로 새로 잰다. 그 결과가
 //!    다시 접은 것과 다른 문서가 드물게 있다(그림 옆 글). 그럴 때만 시험 저장본을 다시 열어 그 줄을 옮긴다(`adopt_lines`).
 //!
@@ -94,14 +95,18 @@ fn folds_alike(p: &Paragraph) -> bool {
     !p.text.contains('\n')
 }
 
+/// 줄 배치를 받지 않은 구역에서, 스스로 잰 줄을 비우지 않고 둘 문단(칸)의 수.
+const KEPT: usize = 4;
+
 /// 줄 배치를 받지 않은 칸들에서, 고치며 생긴 줄을 저장본을 새로 열 때처럼 둔다: 글이 있는 문단은 줄이 없고 빈 문단은 스스로 잰 줄이 있다. 문단이
-/// 하나인 칸(보통의 글 치기)은 표지만 단다. 다시 짜야 하면 참.
+/// 하나인 칸은 그런 칸이 [`KEPT`]개까지면(보통의 글 치기) 표지만 단다. 다시 짜야 하면 참.
 fn drop_cell_lines(p: &mut Paragraph) -> bool {
     let mut changed = false;
     for c in &mut p.controls {
         let Control::Table(t) = c else { continue };
+        let few = t.cells.iter().filter(|c| c.paragraphs.iter().any(|p| !p.text.is_empty() && !p.line_segs.is_empty())).count() <= KEPT;
         for c in &mut t.cells {
-            let alone = c.paragraphs.len() == 1 && c.paragraphs.iter().all(folds_alike);
+            let alone = few && c.paragraphs.len() == 1 && c.paragraphs.iter().all(folds_alike);
             for p in &mut c.paragraphs {
                 // 고친 칸이라는 표시가 남으면 줄이 같아도 높이를 달리 센다.
                 changed |= std::mem::take(&mut p.cell_lines_edited) && !alone;
@@ -529,7 +534,6 @@ impl DocEngine {
     /// 줄이 있는 문단이 개체 없이 잇닿은 [`KEPT`]개까지이고 바로 아래도 개체가 아니면 표지만 달고 둔다. 그 줄은 어디에 놓일지에 끼어들지 않고, 구역을 모두 다시 짜지
     /// 않으므로 긴 문서에서 글을 치는 빠르기가 그대로다.
     pub(super) fn drop_own_lines(&mut self) -> Result<(), EngineError> {
-        const KEPT: usize = 4;
         for (i, _) in self.journal.bare.iter().enumerate().filter(|(_, bare)| **bare) {
             let Some(s) = self.core.document_mut().sections.get_mut(i) else { continue };
             let cells = self.journal.bare_cells.get(i) == Some(&true);

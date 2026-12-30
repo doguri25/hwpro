@@ -381,3 +381,27 @@ fn text_under_a_picture_at_the_top_of_a_page_stays() {
     }
     b.back();
 }
+
+/// 여러 쪽에 걸친 표에 줄과 칸을 넣고 빼도, 쪽을 넘긴 줄의 글이 다시 연 화면과 같은 자리에 있다. 줄 사이의 쪽 자리 표시는 그대로 남는다.
+#[test]
+fn rows_go_into_a_table_across_pages() {
+    let long: String = (0..45).map(|i| format!("낱말{i} ")).collect();
+    let rows: Vec<[String; 2]> = (0..20).map(|i| [p("Standard", &format!("칸 {i}")), p("Standard", &format!("{long}{i}"))]).collect();
+    let rows: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(String::as_str).collect()).collect();
+    let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+    // HTML에서 온 표처럼 좁은 칸이 있고, 칸의 글이 세로로 가운데에 있다.
+    let column = |name: &str, width: &str| format!("<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{width}\"/></style:style>");
+    let middle = "<style:style style:name=\"CM\" style:family=\"table-cell\"><style:table-cell-properties style:vertical-align=\"middle\" fo:padding=\"0.05cm\"/></style:style>";
+    let autos = [THINGS, middle, &column("N1", "0.75cm"), &column("W1", "15cm")].concat();
+    let table = table("T8", &["N1", "W1"], &rows).replace("table:style-name=\"C\"", "table:style-name=\"CM\"");
+    let table = table.replacen("</table:table-row><table:table-row>", &format!("</table:table-row>{SOFT}<table:table-row>"), 9);
+    let b = Bench::new("글.odt", &lo_odt(&autos, &(p("Standard", "앞") + &table + &p("Standard", "뒤"))));
+    let table = TableRef { section: 0, para: 1, cell: vec![], control: 0 };
+    let cmds = [row_at(1, 3, true), EditCmd::TableDeleteRows { table: table.clone(), top: 12, bottom: 12 }, col_at(1, 1, true), EditCmd::TableDeleteCols { table, left: 0, right: 0 }];
+    for cmd in cmds {
+        b.run(cmd.clone());
+        b.same(&format!("{cmd:?}"));
+    }
+    assert_eq!(b.body().matches(SOFT).count(), 9);
+    b.back();
+}
