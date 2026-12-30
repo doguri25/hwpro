@@ -104,6 +104,23 @@ describe('자료로 채우기', () => {
     expect(s.text()).toEqual(['연수 신청서', '성명:', '연락처:', '신청 사유: 새로 배우고 싶어서', '확인자 성명: 김가온', '끝']);
   });
 
+  test('자료를 다음 사람 것으로 바꿔도 직접 적은 값은 남고, 자료의 값과 다르면 그 줄에 자료의 값을 보인다', async () => {
+    const s = await open();
+    const theirs = () => rows().map((r) => r.querySelector('[data-testid="form-theirs"]')?.textContent ?? '');
+    await s.command('/채우기');
+    await s.paste('성명: 김하나');
+    put(field(2), '연구');
+    expect(theirs()).toEqual(['', '', '', '']);
+    await s.paste('성명: 이두리\n신청 사유: 새로 배우고 싶어서');
+    expect([values(), theirs()]).toEqual([['이두리', '', '연구', ''], ['', '', FORM_TEXT.theirs('새로 배우고 싶어서'), '']]);
+    // 비운 것도 직접 한 것이다. 같게 적으면 말할 것이 없다.
+    put(field(2), '');
+    expect(theirs()[2]).toBe('자료에는 새로 배우고 싶어서');
+    put(field(2), '새로 배우고 싶어서 ');
+    expect(theirs()[2]).toBe('');
+    expect(FORM_TEXT.theirs('가'.repeat(40))).toBe(`자료에는 ${'가'.repeat(24)}…`);
+  });
+
   test('닫아도 적던 것이 남고, 넣은 뒤에는 비운다', async () => {
     const s = await open();
     await s.command('/채우기');

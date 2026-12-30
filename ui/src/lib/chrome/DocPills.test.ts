@@ -98,7 +98,7 @@ describe('DocPills 새 문서', () => {
     ];
     const target = document.createElement('div');
     document.body.append(target);
-    let pills: { openCard(id: string): void } | undefined;
+    let pills: { openCard(id: string, back?: () => void, why?: string): void } | undefined;
     const comp = mount(DocPills, {
       target,
       props: {
@@ -107,11 +107,11 @@ describe('DocPills 새 문서', () => {
         onsaveas: () => {},
         // App.revertOriginal과 같은 모양: 던지지 않고 알린 뒤 카드가 닫힌 다음에 연다.
         onrevert: () => {
-          setTimeout(() => pills?.openCard('a'), 0);
+          setTimeout(() => pills?.openCard('a', undefined, '막힌 까닭'), 0);
         },
       },
     });
-    pills = comp as unknown as { openCard(id: string): void };
+    pills = comp as unknown as { openCard(id: string, back?: () => void, why?: string): void };
     cleanup.push(() => void unmount(comp));
     flushSync();
     (target.querySelector('button.state') as HTMLButtonElement).click();
@@ -121,6 +121,9 @@ describe('DocPills 새 문서', () => {
     button(target, '되돌리기')!.click();
     await new Promise((r) => setTimeout(r, 20));
     flushSync();
-    expect(target.querySelector('.savecard')).not.toBeNull();
+    expect(target.querySelector('.savecard')?.textContent).toContain('막힌 까닭');
+    // 상태 단추로 다시 열면 지난 까닭은 없다.
+    for (let i = 0; i < 2; i++) (target.querySelector('button.state') as HTMLButtonElement).click(), flushSync();
+    expect(target.querySelector('.savecard')?.textContent).not.toContain('막힌 까닭');
   });
 });

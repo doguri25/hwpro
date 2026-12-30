@@ -97,7 +97,7 @@
       <li class:at={i === session.at} class:off={!r.on} data-testid="form-row">
         <input type="checkbox" checked={r.on} disabled={r.value.trim() === ''} aria-label={FORM_TEXT.pick(r.name)} onchange={(e) => session.pick(r.key, e.currentTarget.checked)} />
         <div class="cell">
-          <span class="name">{r.name}{#if r.by === 'ai'}<span class="tag" class:look={!r.sure}>{r.sure ? FORM_TEXT.ai : FORM_TEXT.check}</span>{/if}</span>
+          <span class="name">{r.name}{#if r.by === 'ai'}<span class="tag" class:look={!r.sure}>{r.sure ? FORM_TEXT.ai : FORM_TEXT.check}</span>{/if}{#if r.theirs}<span class="tag look" data-testid="form-theirs">{FORM_TEXT.theirs(r.theirs)}</span>{/if}</span>
           <textarea
             value={r.value}
             rows="1"
@@ -150,7 +150,7 @@
   .name { display: block; margin: 0 2px 3px; font-size: 12px; line-height: 16px; font-weight: 700; color: var(--sub); overflow-wrap: anywhere; }
   li textarea { display: block; overflow: hidden; padding: 5px 9px; border-radius: 9px; }
   li.off textarea { color: var(--sub); }
-  .tag { margin-left: 6px; padding: 0 6px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--keycap); font-size: 11px; line-height: 16px; }
+  .tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--keycap); font-size: 11px; line-height: 16px; }
   .tag.look { box-shadow: inset 0 0 0 1px var(--accent); color: var(--text); }
   .note { flex: none; margin: 8px 7px 0; font-size: 11.5px; line-height: 16px; color: var(--sub); overflow-wrap: anywhere; word-break: keep-all; }
   .warn { color: var(--text); font-weight: 700; }

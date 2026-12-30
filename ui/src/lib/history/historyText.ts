@@ -14,6 +14,8 @@ export const HISTORY_TEXT = {
   undo: '되돌리기',
   editedSince: '돌아간 뒤 고친 것이 있어 되돌리지 않았습니다. /기록에서 고를 수 있습니다.',
   unreadable: '이 모습은 읽을 수 없습니다.',
+  /** 함께 열리는 저장 카드에 남는 까닭. */
+  blocked: '파일이 밖에서 바뀌었거나 저장할 수 없는 상태라 돌아가지 않았습니다.',
   saveFailed: '지난 모습을 남기지 못했습니다. 문서는 저장됐습니다.',
   commandName: '기록',
   commandHint: '지난 모습 펼치기',

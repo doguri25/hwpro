@@ -12,6 +12,7 @@ import { BackendError, type AiAt, type AiSuggestion } from '../backend';
 import { forgotText } from '../find/findText';
 import { AI_PROMPT_MAX_CHARS, FIND_RECTS_MAX, type AiPrepared, type AiReady, type AiRest, type DocId, type EditCmd, type EditResult, type FindRange, type FindRects, type SelRect, type TextPos } from '../protocol';
 import { marksOf, type Mark } from './aiParts';
+import { veiled } from './hiddenText';
 import { AI_TEXT, aiErrorText, filled, missText, reviewMissText } from './aiText';
 
 /** 이 세션이 쓰는 백엔드 몫. */
@@ -43,12 +44,12 @@ export function partly({ kind, parts, selection }: AiReady): boolean {
 
 /**
  * 짠 것이 아직 다 보이지 않았을 때: 사용자가 종이에서 통째로 고른 문단만 보낸다. 앱이 덧붙인 문단은 뺀다. 문단의 일부만 골랐으면 그 문단의
- * 나머지는 고른 글이 아니니 보인다(`partly`). 종이에서 잘 보이지 않는 글(흰 종이의 흰 글)이 고른 문단에 들었으면 고른 줄 모르는 글이니
- * 보인다. 고른 칸들도 그렇다: 합친 칸은 고른 범위를 다음 쪽까지 넓힌다. 앞뒤 문단이 빈 줄뿐이면 뺄 글이 없다.
+ * 나머지는 고른 글이 아니니 보인다(`partly`). 종이에서 잘 보이지 않는 글(흰 종이의 흰 글)이나 숨은 글자가 고른 문단에 들었으면 고른 줄
+ * 모르는 글이니 보인다. 고른 칸들도 그렇다: 합친 칸은 고른 범위를 다음 쪽까지 넓힌다. 앞뒤 문단이 빈 줄뿐이면 뺄 글이 없다.
  */
 export function pickedOnly(ready: AiReady): Verdict {
   const { kind, parts } = ready;
-  if (kind !== 'selection' || partly(ready) || parts.some((p) => p.role === 'target' && p.faint)) return 'hold';
+  if (kind !== 'selection' || partly(ready) || parts.some((p) => p.role === 'target' && (p.faint || veiled(p.text) > 0))) return 'hold';
   return parts.every((p) => p.role === 'target' || !filled(p)) ? 'go' : 'bare';
 }
 

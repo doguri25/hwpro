@@ -1,6 +1,6 @@
 // 화면만으로 되는 작은 기능: 대체 글꼴 알림, 서식 복사, 사진 형식, 화면 낭독기.
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { docIdByName, docTablesAll, expect, openForEdit, pagePoint, test, workCopy } from './fixtures';
+import { clickGlyph, docIdByName, docTablesAll, expect, inspectFile, openForEdit, pagePoint, test, workCopy } from './fixtures';
 import type { Page } from '@playwright/test';
 
 const shot = async (page: Page, name: string) => {
@@ -169,4 +169,44 @@ test('거절된 명령의 까닭은 명령 목록에 가리지 않는다', async
   await bar.fill('');
   await expect(list).toHaveCount(0);
   await expect.poll(async () => (await box(note)).bottom > (await page.evaluate(() => innerHeight)) - 130).toBe(true);
+});
+
+test('명령이 끝나기 전에 쉬지 않고 친 글은 명령 뒤에 서서 종이에 들어간다', async ({ page, request, theme }) => {
+  test.slow();
+  const path = await workCopy(request, 'tables.hwpx', `typing-${theme}`);
+  await openForEdit(page, theme, path);
+  await expect(page.locator('.overlay .caret')).toBeAttached({ timeout: 30_000 });
+  const bar = page.getByLabel('입력 막대');
+  const all = async () => (await inspectFile(request, path)).paragraphs.join('|');
+  // 큰 문서처럼 고침이 늦게 끝난다.
+  await page.route('**/cmd/doc_edit', async (r) => {
+    await new Promise((f) => setTimeout(f, 700));
+    await r.continue();
+  });
+  const cases = [['/표 아래로', '아래말'], ['/가운데', '가운말'], ['/제목 줄', '제목말'], ['/번호', '번호말'], ['/크기 20', '크기말'], ['/줄아래', '새줄말']] as const;
+  for (const [i, [command, word]] of cases.entries()) {
+    await clickGlyph(page, '칸');
+    await page.keyboard.press('End');
+    await bar.click();
+    await bar.fill(command);
+    const first = page.getByRole('option').first();
+    // 목록의 줄을 누르거나 Enter로 낸다.
+    if (i % 2 === 0 && (await first.count())) await first.click();
+    else await page.keyboard.press('Enter');
+    for (const ch of word) {
+      await page.keyboard.insertText(ch);
+      await page.waitForTimeout(60);
+    }
+    await expect(bar).toHaveValue('');
+    await expect.poll(all, { message: command, timeout: 15_000 }).toContain(word);
+  }
+  // 하지 못한 명령은 막대에 되돌아온다.
+  await page.keyboard.press('Control+Home');
+  await bar.click();
+  await bar.fill('/크기 9만');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('p.note')).toHaveClass(/\bon\b/);
+  await expect(bar).toHaveValue('/크기 9만');
+  await expect(bar).toBeFocused();
+  await shot(page, `typing-${theme}`);
 });

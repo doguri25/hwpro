@@ -57,6 +57,23 @@ for (const ext of ['hwp', 'hwpx']) {
   });
 }
 
+test('자료를 다음 사람 것으로 바꾸면, 직접 적어 둔 값 곁에 자료의 값이 보인다', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'apply-form.hwpx', `form-next-${theme}`));
+  await open(page);
+  const theirs = page.getByTestId('form-theirs');
+  await page.getByTestId('form-source').fill('성명: 김하나');
+  await expect(field(page, '성명')).toHaveValue('김하나');
+  await field(page, '직위').fill('교감');
+  await page.getByTestId('form-source').fill('성명: 이두리\n직위: 교사');
+  await expect(field(page, '성명')).toHaveValue('이두리');
+  await expect(field(page, '직위')).toHaveValue('교감');
+  await expect(theirs).toHaveText(['자료에는 교사']);
+  await theirs.scrollIntoViewIfNeeded();
+  if (process.env.BITGEUL_SHOT_DIR) await page.screenshot({ path: `${process.env.BITGEUL_SHOT_DIR}/form-next-${theme}.png` });
+  await field(page, '직위').fill('교사');
+  await expect(theirs).toHaveCount(0);
+});
+
 test('돌아가기를 누르면 아무것도 보내지 않고 적던 것이 남는다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'apply-form.hwp', `form-back-${theme}`);
   await openForEdit(page, theme, path);

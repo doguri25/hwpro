@@ -7,7 +7,7 @@ import type { EditorSession } from '../edit/editor.svelte';
 import { PICTURES_PAGES_MAX } from '../protocol';
 import type { Backend, CaptionSet, ControlShift, DocId, EditCmd, EditResult, PagePictures, PicCrop, PicFlip, PicItem, PicRef, Placement } from '../protocol';
 import type { BoxChange } from './boxLook';
-import { move, resize, toCommand, type Handle } from './handles';
+import { move, resize, toCommand, type Handle, type Room } from './handles';
 import { cropCommand, cropTo, flipSeen, noCrop, wholeRect } from './shape';
 
 /** 실패는 던지지 않는다(문서가 닫히는 중일 수 있다). 백엔드 오류가 아닌 것(코드 잘못)만 다시 던진다. */
@@ -47,7 +47,7 @@ interface DragStart {
   x: number;
   y: number;
   revision: number;
-  page: { width: number; height: number };
+  page: Room;
   /** 자르는 중이면 원래 그림이 차지할 네모. */
   whole: Rect | null;
 }
@@ -213,7 +213,7 @@ export class PictureSession {
     x: number,
     y: number,
     editorRevision: number,
-    page: { width: number; height: number } = { width: Infinity, height: Infinity },
+    page: Room = { width: Infinity, height: Infinity },
   ): void {
     const it = this.shown;
     if (!it || it.locked || this.reach === 'drop') return;

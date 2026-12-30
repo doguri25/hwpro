@@ -17,6 +17,8 @@ describe('적은 주소 읽기', () => {
     ['www.example.com/길?a=1#둘', 'https://www.example.com/길?a=1#둘'],
     ['예시.한국', 'https://예시.한국'],
     ['example.com:8080/x', 'https://example.com:8080/x'],
+    ['192.168.0.1', 'https://192.168.0.1'],
+    ['10.0.0.7:8080/x', 'https://10.0.0.7:8080/x'],
     ['http://example.com', 'http://example.com'],
     ['HTTPS://example.com/A', 'HTTPS://example.com/A'],
     ['mailto:a@example.com', 'mailto:a@example.com'],
@@ -27,17 +29,17 @@ describe('적은 주소 읽기', () => {
     expect(readLink(arg)).toEqual({ kind: 'to', address });
   });
 
-  test.each(['결론', 'C:\\자료\\a.exe', 'file:///home/a', 'javascript:alert(1)', 'example .com', '/home/a.txt', 'https://', 'a@b', '.com'])('%s은 주소가 아니다', (arg) => {
+  test.each(['결론', 'C:\\자료\\a.exe', 'file:///home/a', 'javascript:alert(1)', 'example .com', '/home/a.txt', 'https://', 'a@b', '.com', '3.1', '2026.12.30', '2026.12.30.', '1.2.3.4.5', '300.1.1.1'])('%s은 주소가 아니다', (arg) => {
     expect(readLink(arg)).toEqual({ kind: 'bad' });
   });
 
-  test.each(['붙임1.hwp', '계획(안).HWPX', '2026.12.보고서.pdf', '명단.xlsx', '사진.jpg', '서식.hwt', '보고.docx'])('%s은 파일 이름이다', (arg) => {
+  test.each(['붙임1.hwp', '계획(안).HWPX', '2026.12.보고서.pdf', '명단.xlsx', '사진.jpg', '서식.hwt', '보고.docx', '명단.csv', '메모.txt', '사진.gif', '녹음.mp3', '영상.MP4', '문서.hml', '표.cell', '표.ods', '셈.xlsm', '붙임1.hwp#2쪽', '붙임1.hwp?a'])('%s은 파일 이름이다', (arg) => {
     expect(readLink(arg)).toEqual({ kind: 'file' });
     expect(linkRows(arg, [], undefined)).toEqual([]);
   });
 
   test('길이 붙은 파일과, 도메인이 있는 끝 이름은 웹 주소다', () => {
-    for (const s of ['example.com/붙임1.hwp', 'example.zip', '빛글.md', 'pdf.example.com']) expect(readLink(s)).toEqual({ kind: 'to', address: `https://${s}` });
+    for (const s of ['example.com/붙임1.hwp', 'example.com?파일=명단.csv', 'example.zip', '빛글.md', 'pdf.example.com']) expect(readLink(s)).toEqual({ kind: 'to', address: `https://${s}` });
   });
 
   test('비었으면 묻고, 없음과 그 비슷한 말은 뗀다', () => {

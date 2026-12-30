@@ -316,3 +316,43 @@ test('바깥 파일을 읽지 못하면 까닭과 다시 해 볼 단추를 보�
   await go(b);
   await expect(note).toContainText('이 파일이 밖에서 바뀌었습니다.', { timeout: 2_000 });
 });
+
+test('지난 모습으로 돌아가지 못한 까닭은 탭 줄에 가리지 않고, 함께 열리는 저장 카드에도 남는다', async ({ page, request, theme }) => {
+  test.slow();
+  await page.setViewportSize({ width: 1024, height: 640 });
+  const files: string[] = [];
+  for (const n of ['2026학년도 운영계획', '가정통신문 초안', '회의록']) files.push(await workCopy(request, 'letter.hwpx', `${n}-${theme}`));
+  await openDocs(page, theme, files, { effects: 'full' });
+  await expect(page.locator('.overlay .caret').first()).toBeAttached({ timeout: 30_000 });
+  await editBox(page).first().focus();
+  await page.keyboard.insertText('하나');
+  await expect.poll(async () => (await inspectFile(request, files[2])).paragraphs.join('')).toContain('하나');
+  await bar(page).fill('/기록');
+  await page.keyboard.press('Enter');
+  const back = page.getByRole('button', { name: /이 모습으로 돌아가기/ }).first();
+  await page.waitForTimeout(700);
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  await expect(back).toBeVisible();
+  // 다른 프로그램이 저장했다.
+  await cmd(request, 'dev_alter_file', { path: files[2], op: 'appendByte' });
+  await back.click();
+  const note = page.locator('p.note[role="status"]');
+  await expect(note).toContainText('돌아가지 않았습니다');
+  await page.waitForTimeout(400);
+  await shot(page, `fan-blocked-${theme}`);
+  // 알림의 어느 곳을 보아도 그 위에 다른 것이 없다.
+  const hidden = await note.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    (el as HTMLElement).style.pointerEvents = 'auto';
+    const out: string[] = [];
+    for (let x = r.left + 12; x < r.right - 12; x += 16) for (const y of [r.top + 10, (r.top + r.bottom) / 2, r.bottom - 10]) {
+      const top = document.elementFromPoint(x, y);
+      if (top !== el) out.push(`${Math.round(x)},${Math.round(y)} ${top?.className}`);
+    }
+    (el as HTMLElement).style.pointerEvents = '';
+    return out;
+  });
+  expect(hidden).toEqual([]);
+  await expect(page.locator('.savecard')).toContainText('돌아가지 않았습니다');
+});

@@ -281,6 +281,21 @@ describe('보여 준 것만 나간다', () => {
     expect(s.p.may(s.docId, { ...white, kind: 'word' }, seen, false)).toBe('go');
   });
 
+  test('숨은 글자가 든 고른 글은 띠에 다 보인 뒤에만 곧장 보내고, 부탁하는 말에 들었으면 카드로 보인다', async () => {
+    const s = await setup();
+    await s.look('기한을 바꿔 줘');
+    const seen = s.p.seen(s.c.now());
+    const ready = await s.fresh('기한을 바꿔 줘');
+    const text = `기한\u200b은 ${ready.parts[0].text}`;
+    const veil: AiReady = { ...ready, kind: 'selection', selection: text, parts: [{ ...ready.parts[0], text }] };
+    expect(s.p.may(s.docId, veil, null, false)).toBe('hold');
+    expect(s.p.may(s.docId, { ...veil, selection: '기한', parts: [{ ...ready.parts[0], text: '기한' }] }, null, false)).toBe('go');
+    // 막대의 입력칸은 숨은 글자를 보이지 않는다.
+    known();
+    expect(s.p.may(s.docId, ready, seen, false)).toBe('go');
+    expect(s.p.may(s.docId, { ...ready, request: '기한을\u{e0053} 바꿔 줘' }, seen, false)).toBe('hold');
+  });
+
   test('고른 글에 앱이 덧붙인 앞뒤 문단은 띠에 다 보인 뒤에만 나간다. 아니면 빼고 다시 짠다', async () => {
     const s = await setup();
     // 둘째 문단을 통째로 골랐다.

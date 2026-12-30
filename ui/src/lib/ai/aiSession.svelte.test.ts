@@ -203,6 +203,18 @@ describe('AiSession', () => {
     expect([texts().slice(3), held.length]).toEqual([[['가나다']], 1]);
   });
 
+  test('통째로 고른 글에 숨은 글자가 들었으면 보내기 전에 보인다. 덧붙인 문단에만 들었으면 빼고 보낸다', async () => {
+    const texts = ['앞\u200b', '가나다', '라\u{e0053}마', '바\u200b사', '\u00ad아'];
+    const s = setup(texts);
+    const held: AiReady[] = [];
+    const send = (para: number) => s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(para, 0), to: at(para, [...texts[para]].length) }), editor: s.editor, hold: (r) => void held.push(r) });
+    for (const para of [2, 3, 4]) expect([para, await send(para)]).toEqual([para, 'held']);
+    expect(held.map((r) => r.parts.find((x) => x.role === 'target')!.text)).toEqual(texts.slice(2));
+    expect(s.backend.aiSent).toEqual([]);
+    expect(await send(1)).toBe('shown');
+    expect(s.backend.aiSent.map((r) => r.parts.map((p) => p.text))).toEqual([['가나다']]);
+  });
+
   test('문단의 일부만 골랐으면 고르지 않은 나머지도 나가는 글이다. 보였다고 할 때만 보내고, 아니면 보일 것으로 넘긴다', async () => {
     const s = setup(['앞', '가나다라 ', '바사아', '뒤']);
     const held: AiReady[] = [];
