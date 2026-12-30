@@ -293,6 +293,7 @@ fn unlike() -> String {
         LIST.to_owned(),
         own("PX", &format!("fo:padding=\"0in\" fo:border=\"{line}\""), ""),
         own("PL", &format!("fo:padding=\"0.05in\" fo:border-left=\"{line}\" fo:border-right=\"none\" fo:border-top=\"none\" fo:border-bottom=\"none\""), ""),
+        own("PQ", &format!("fo:break-before=\"page\" fo:padding=\"0in\" fo:border=\"{line}\""), ""),
         own("PS", "fo:background-color=\"#dddddd\"", ""),
         own("PF", "", "fo:font-weight=\"bold\" style:font-weight-asian=\"bold\""),
     ]
@@ -396,6 +397,44 @@ fn unlike_neighbors_are_cut_joined_and_rewritten() {
         b.back();
     }
     assert!(done as u64 > rounds * 4, "고친 것이 적다: {done}");
+}
+
+/// 테두리를 두른 문단의 곁이나 가운데에 표나 그림을 놓아도 새 칸, 표 아래의 빈 문단, 그림의 문단은 테두리를 두르지 않는다: 화면에 그리지 않는 상자가
+/// 다른 편집기에서만 보인다. 원래 두르던 글은 그대로다. 빈 줄만 두른 테두리(구분선)는 표 위에 남는다.
+#[test]
+fn tables_and_pictures_beside_a_box_do_not_put_it_on() {
+    let body = |s: &str| p("Text_20_body", s);
+    let item = |style: &str, s: &str| format!("<text:list text:style-name=\"L1\"><text:list-item>{}</text:list-item></text:list>", p(style, s));
+    let after = body("본문 하나") + &body("본문 둘");
+    // 이름, 본문, 자리, 그 뒤의 상자 수.
+    let docs: [(&str, String, (usize, usize), usize); 14] = [
+        ("상자의 끝", p("PX", "상자 글") + &after, (0, 4), 1),
+        ("상자의 앞", p("PX", "상자 글") + &after, (0, 0), 1),
+        ("상자의 가운데", p("PX", "상자 글") + &after, (0, 2), 2),
+        ("상자 다음 글의 앞", p("PX", "상자 글") + &after, (1, 0), 1),
+        ("상자 다음 글의 가운데", p("PX", "상자 글") + &after, (1, 2), 1),
+        ("상자 다음 빈 줄", p("PX", "상자 글") + &body("") + &after, (1, 0), 1),
+        ("상자 다음 항목의 앞", p("PX", "상자 글") + &item("Text_20_body", "항목") + &after, (1, 0), 1),
+        ("뒤의 상자", body("글") + &p("PX", "상자 글"), (1, 4), 1),
+        ("상자뿐인 앞과 먼 본문", p("PX", "하나") + &p("PX", "둘") + &p("PX", "셋") + &body("본문"), (1, 1), 3),
+        ("빈 상자", body("글") + &p("PX", "") + &after, (1, 0), 1),
+        ("상자 항목의 앞", body("글") + &item("PX", "항목") + &after, (1, 0), 1),
+        ("상자 항목의 끝", body("글") + &item("PX", "항목") + &after, (1, 2), 1),
+        ("새 쪽의 상자", body("글") + &p("PQ", "상자") + &p("PX", "글") + &after, (1, 2), 1),
+        ("맨 앞의 빈 상자", p("PX", "") + &after, (0, 0), 1),
+    ];
+    for (name, doc, (para, offset), want) in docs {
+        for what in ["표", "그림"] {
+            let b = Bench::new("글.odt", &lo_odt(&unlike(), &doc));
+            b.run(if what == "표" { grid(para, offset) } else { pic(&b, para, offset) });
+            let what = format!("{name} {what}");
+            b.same(&what);
+            assert_eq!(uses(&b.body(), "PX"), want, "{what}: {}", b.body());
+            assert_eq!(uses(&b.body(), "PQ"), usize::from(name == "새 쪽의 상자"), "{what}: {}", b.body());
+            assert!(!b.body().split("<table:table ").skip(1).any(|t| t.split("</table:table>").next().unwrap().contains("\"PX\"")), "{what}: {}", b.body());
+            b.back();
+        }
+    }
 }
 
 /// 본문이 모두 테두리를 둘렀으면 새 본문도 그렇다: 다른 본보기가 없다.

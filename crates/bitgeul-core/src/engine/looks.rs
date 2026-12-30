@@ -386,13 +386,18 @@ pub(super) fn nearest(core: &DocumentCore, section: usize, para: usize, kind: Pa
 fn nearest_at(core: &DocumentCore, section: usize, para: usize, kind: ParaKind) -> Option<(usize, (u16, u32))> {
     let paras = &core.document().sections.get(section)?.paragraphs;
     let shapes = &core.document().doc_info.para_shapes;
-    let is = |i: usize, edged: bool| {
+    let is = |i: usize, any: bool| {
         let p = &paras[i];
-        shapes.get(usize::from(p.para_shape_id)).is_some_and(|s| tagged(s) == Some(kind) && (edged || s.attr3 & EDGED == 0)) && !p.controls.iter().any(|c| matches!(c, Control::Table(_)))
+        shapes.get(usize::from(p.para_shape_id)).is_some_and(|s| tagged(s) == Some(kind)) && (any || !edged(core, p.para_shape_id)) && !p.controls.iter().any(|c| matches!(c, Control::Table(_)))
     };
-    let find = |edged: bool| (0..para.min(paras.len())).rev().find(|i| is(*i, edged)).or_else(|| (para + 1..paras.len()).find(|i| is(*i, edged)));
+    let find = |any: bool| (0..para.min(paras.len())).rev().find(|i| is(*i, any)).or_else(|| (para + 1..paras.len()).find(|i| is(*i, any)));
     let at = find(false).or_else(|| find(true))?;
     Some((at, (paras[at].para_shape_id, paras[at].char_shapes.last()?.char_shape_id)))
+}
+
+/// 문단 모양이 화면에 보이지 않는 테두리를 둘렀는가.
+fn edged(core: &DocumentCore, shape: u16) -> bool {
+    core.document().doc_info.para_shapes.get(usize::from(shape)).is_some_and(|s| tagged(s).is_some() && s.attr3 & EDGED != 0)
 }
 
 /// 본문 문단들(`at`, 앞에서부터)을 `kind`로 바꿀 때 문단마다의 모양: 새 목록의 항목이거나(`new_item`) 가까운 같은 종류의 문단을 따른다(저장본도 그렇다). 앞에서
@@ -853,6 +858,20 @@ impl DocEngine {
         self.journal.bodies = (0..n).map(|p| Some(p).filter(body).and_then(|p| frame_of(&self.core, p))).collect();
         self.seeds = seeds;
         self.looked = true;
+    }
+
+    /// 받은 모양을 입힌 문서의 문단 모양이 화면에 보이지 않는 테두리를 둘렀는가.
+    pub(crate) fn edged(&self, shape: u16) -> bool {
+        self.looked && edged(&self.core, shape)
+    }
+
+    /// 본문의 문단 `para`에 놓을 새 문단이 닮을, 테두리를 두르지 않은 본문의 번호: 제 것, 앞, 뒤 차례로 가장 가까운 것. 없으면 None.
+    pub(crate) fn plain_body(&self, para: usize) -> Option<usize> {
+        let doc = self.core.document();
+        let (paras, shapes) = (&doc.sections.first().filter(|_| self.looked)?.paragraphs, &doc.doc_info.para_shapes);
+        let body = |shape: u16| shapes.get(usize::from(shape)).and_then(tagged) == Some(ParaKind::Body);
+        let plain = |i: &usize| frame_of(&self.core, *i).is_some_and(|f| body(f.0) && !edged(&self.core, f.0));
+        (0..=para.min(paras.len().saturating_sub(1))).rev().find(plain).or_else(|| (para + 1..paras.len()).find(plain))
     }
 
     /// 줄과 칸을 넣은 ODT 표의 새 칸을 이웃 칸처럼 보이게 한다. 배치가 끝나기 전에 부른다. rhwp는 다른 칸을 본뜨므로 저장본과 어긋날 수 있다.
