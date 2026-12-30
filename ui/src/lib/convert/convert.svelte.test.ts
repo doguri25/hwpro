@@ -89,7 +89,8 @@ test('달라지는 것을 먼저 보이고, Enter로 저장할 곳을 묻고, �
   await start();
   h.fake.convertNotes = [{ kind: 'dropped', what: 'tracked' }, { kind: 'pages', from: 1, to: 2 }];
   await bar('/다른형식');
-  expect(card()!.textContent).toContain(CONVERT_TEXT.title('hwpx'));
+  expect(card()!.textContent).toContain('hwpx로 저장');
+  expect([CONVERT_TEXT.title('마크다운'), CONVERT_TEXT.commandHint('odt, 마크다운'), CONVERT_TEXT.noWay('hwp', '마크다운')]).toEqual(['마크다운으로 저장', 'odt, 마크다운으로 바꿔 저장', 'hwp 문서는 마크다운으로만 바꿔 저장할 수 있습니다.']);
   expect(card()!.querySelector('[data-testid="convert-name"]')!.textContent).toBe('보고.hwpx');
   expect([...card()!.querySelectorAll('li')].map((l) => l.textContent)).toEqual(h.fake.convertNotes.map(convertLine));
   expect(named('save_convert_dialog')).toBe(0);

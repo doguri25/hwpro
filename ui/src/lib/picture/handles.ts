@@ -28,12 +28,24 @@ export const OVERLAY_TEXT: { handles: Record<Handle, string>; locked: string } =
 /**
  * 끌기 결과 네모(쪽 px). 모서리는 시작 비율 유지, 변은 한 축, 가장 작게 PICTURE_MIN_PX.
  * `free`(글상자)면 모서리도 두 변을 따로 바꾼다. 손잡이의 맞은편이 고정된다. inline(글자처럼)이면 어느 손잡이든 왼쪽 위가 고정되고 크기만 바뀐다.
+ * `page`(쪽 크기)를 주면 쪽 끝에서 멈춘다. 이미 넘친 것은 지금 크기까지 된다.
  */
-export function resize(start: Rect, h: Handle, dx: number, dy: number, inline: boolean, free = false): Rect {
+export function resize(
+  start: Rect,
+  h: Handle,
+  dx: number,
+  dy: number,
+  inline: boolean,
+  free = false,
+  page: { width: number; height: number } = { width: Infinity, height: Infinity },
+): Rect {
   const west = h === 'nw' || h === 'w' || h === 'sw';
   const east = h === 'ne' || h === 'e' || h === 'se';
   const north = h === 'nw' || h === 'n' || h === 'ne';
   const south = h === 'sw' || h === 's' || h === 'se';
+  // 고정된 맞은편에서 쪽 끝까지. 글자처럼 놓인 것은 커지면 다음 쪽으로 넘어가니 높이는 쪽 하나까지다.
+  const maxW = Math.max(start.width, west && !inline ? start.left + start.width : page.width - start.left);
+  const maxH = Math.max(start.height, inline ? page.height : north ? start.top + start.height : page.height - start.top);
   // 손잡이를 바깥으로 끌면 커진다.
   let width = start.width + (east ? dx : west ? -dx : 0);
   let height = start.height + (south ? dy : north ? -dy : 0);
@@ -42,12 +54,13 @@ export function resize(start: Rect, h: Handle, dx: number, dy: number, inline: b
     const sw = width / start.width;
     const sh = height / start.height;
     const min = Math.max(PICTURE_MIN_PX / start.width, PICTURE_MIN_PX / start.height);
-    const s = Math.max(Math.abs(sw - 1) >= Math.abs(sh - 1) ? sw : sh, min);
+    const max = Math.min(maxW / start.width, maxH / start.height);
+    const s = Math.max(Math.min(Math.abs(sw - 1) >= Math.abs(sh - 1) ? sw : sh, max), min);
     width = start.width * s;
     height = start.height * s;
   } else {
-    width = Math.max(width, PICTURE_MIN_PX);
-    height = Math.max(height, PICTURE_MIN_PX);
+    width = Math.max(Math.min(width, maxW), PICTURE_MIN_PX);
+    height = Math.max(Math.min(height, maxH), PICTURE_MIN_PX);
   }
   if (inline) return { left: start.left, top: start.top, width, height };
   const left = west ? start.left + start.width - width : start.left;

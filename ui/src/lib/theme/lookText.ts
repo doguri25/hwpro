@@ -13,6 +13,6 @@ export const LOOK_TEXT = {
   effectsCommandHint: '전체·잔잔·정지',
   themeSet: (name: string) => `테마: ${name}`,
   effectsSet: (name: string) => `효과: ${name}`,
-  themeUsage: '`/테마 오로라`, `/테마 홀로그램`, `/테마 자동`처럼 적어 주세요.',
-  effectsUsage: '`/효과 전체`, `/효과 잔잔`, `/효과 정지`처럼 적어 주세요.',
+  themeUsage: '/테마 오로라, /테마 홀로그램, /테마 자동처럼 적어 주세요.',
+  effectsUsage: '/효과 전체, /효과 잔잔, /효과 정지처럼 적어 주세요.',
 } as const;

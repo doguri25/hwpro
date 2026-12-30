@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'vitest';
+import commandList from '../chrome/CommandList.svelte?raw';
+import contextTool from '../chrome/ContextTool.svelte?raw';
 import { cssVars, themeKeys, tokens } from './theme';
 
 describe('theme find colors', () => {
@@ -96,6 +98,31 @@ describe('glass stays readable over the moving light', () => {
         const c = over(t.grad[i + 1], p / 20, rgb(t.grad[i]));
         expect(ratio(rgb(t.onGrad), c), `${t.grad[i]} → ${t.grad[i + 1]} ${p * 5}%`).toBeGreaterThanOrEqual(4.5);
       }
+    }
+  });
+
+  // 명령 목록은 늘 흰 종이 위에 뜬다: 고른 줄(CommandList의 .row.active)의 이름과 설명도 읽힌다.
+  test.each(themeKeys)('%s: 흰 종이 위 카드에서 고른 줄의 글 >= 4.5', (k) => {
+    const t = tokens[k];
+    const mix = Number(/\.row\.active \{\s*background: color-mix\(in srgb, var\(--accent\) (\d+)%/.exec(commandList)?.[1]) / 100;
+    const row = over(t.accent, mix, over(t.glass, t.glassCard, rgb('#FFFFFF')));
+    for (const ink of [t.text, t.sub]) expect(ratio(rgb(ink), row), ink).toBeGreaterThanOrEqual(4.5);
+  });
+
+  // 카드 뒤로 종이의 글과 표 선이 비쳐 카드의 글과 섞여 읽히지 않는다.
+  test.each(themeKeys)('%s: 카드 뒤 종이의 검은 글은 거의 비치지 않는다', (k) => {
+    const t = tokens[k];
+    expect(ratio(over(t.glass, t.glassCard, rgb('#FFFFFF')), over(t.glass, t.glassCard, rgb('#000000')))).toBeLessThan(1.26);
+  });
+
+  // 그림 도구는 그림 위에 뜬다: 까만 그림 위에서도 '지우기'가 읽힌다. 마우스를 올린 바탕(글자색 10%)도 본다.
+  test.each(themeKeys)('%s: 까만 그림 위 맥락 도구의 지우기 >= 4.5', (k) => {
+    const t = tokens[k];
+    const warn = k === 'holo' ? /\[data-theme='holo'\]\) \.tool \{ --warn: (#\w{6})/ : /\n    --warn: (#\w{6})/;
+    const ink = warn.exec(contextTool)![1];
+    for (const under of ['#000000', '#FFFFFF']) {
+      const pill = over(t.glass, t.glassPill, rgb(under));
+      for (const bg of [pill, over(t.text, 0.1, pill)]) expect(ratio(rgb(ink), bg), `${ink} / ${under}`).toBeGreaterThanOrEqual(4.5);
     }
   });
 

@@ -34,7 +34,7 @@ export const COPIES_MIN = 1;
 export const COPIES_MAX = 99;
 
 /** 한글 낱말 끝 글자에 받침이 있고 ㄹ이 아니면 "으로", 아니면 "로"(영어·숫자 이름은 "로"). */
-function ro(word: string): string {
+export function ro(word: string): string {
   const last = [...word.trimEnd()].pop();
   if (!last) return '로';
   const c = last.codePointAt(0)!;

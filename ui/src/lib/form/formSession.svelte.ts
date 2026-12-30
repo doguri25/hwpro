@@ -3,7 +3,9 @@
 // 채우지 못한 칸에만 들인다.
 //
 // - 값의 차례: 직접 적은 것 → 규칙이 찾은 것 → AI가 찾은 것. 자료에 적힌 그대로가 아닌 AI의 값은 골라 두지 않는다.
-// - 적던 것은 문서마다 메모리에만 둔다: 카드를 닫았다 다시 열어도 남고, 넣거나 문서를 닫으면 지운다. 문서 글과 자료를 콘솔에 찍지 않는다.
+// - AI의 값은 물을 때의 자료에서 나온 것이다. 자료가 그 글을 품고 있을 때만(덧붙이기) 들이고 둔다. 아니면 모두 버린다: 두 사람의 것이 섞이지 않는다.
+// - 적던 것은 문서마다 메모리에만 둔다: 카드를 닫았다 다시 열어도 남고, 넣거나 문서를 닫으면 지운다(답을 기다리는 중에 넣었으면 자료는 남는다).
+//   문서 글과 자료를 콘솔에 찍지 않는다.
 import { BackendError, type AiCancelTarget } from '../backend';
 import { CardSend, type CardHost } from '../ai/cardSend.svelte';
 import type { AiPreview } from '../ai/aiPreview.svelte';
@@ -57,6 +59,8 @@ interface Draft {
   mine: Record<string, string>;
   /** AI가 찾은 값. */
   ai: Record<string, { value: string; sure: boolean }>;
+  /** AI가 그 값을 찾은 자료. */
+  from: string;
   /** 직접 고르거나 뺀 것. 값이 바뀌면 지운다. */
   picked: Record<string, boolean>;
   /** AI의 답에 대한 말. */
@@ -66,7 +70,7 @@ interface Draft {
   /** 열쇠가 가리키는 빈칸들. */
   of: readonly FormBlank[];
 }
-const EMPTY: Draft = { text: '', mine: {}, ai: {}, picked: {}, note: '', asked: false, of: [] };
+const EMPTY: Draft = { text: '', mine: {}, ai: {}, from: '', picked: {}, note: '', asked: false, of: [] };
 
 /** 자료를 적다가 이만큼 멈추면 다시 맞춰 본다. */
 export const PAUSE_MS = 250;
@@ -125,7 +129,15 @@ const carried = <T,>(all: Record<string, T>, to: Map<string, string>): Record<st
 /** 문서에 넣을 수 있는 한 줄로: 줄 바꿈과, 핵심부가 받지 않는 글자(워드에서 붙인 줄 바꿈 U+000B 따위)는 빈칸이 된다. */
 const oneLine = (s: string): string => s.replace(/[\u0000-\u0008\u000A-\u001F\u007F-\u009F\u2028\u2029\uFFFC\uFFFE\uFFFF]+/g, ' ');
 
-const bare = (s: string): string => s.replace(/\s+/g, '');
+/** 자료 `text`가 `was`를 그대로 품고 있다: 앞뒤에 덧붙이기만 했다. 끝의 번호나 낱말에 이어 적었으면 고친 것이다. */
+export function keeps(text: string, was: string): boolean {
+  const old = was.trim();
+  if (old === '') return true;
+  for (let i = text.indexOf(old); i >= 0; i = text.indexOf(old, i + 1)) {
+    if (!/[\p{L}\p{N}]$|\p{N}[-.,:/~]$/u.test(text.slice(0, i)) && !/^[\p{L}\p{N}]|^[-.,:/~]\p{N}/u.test(text.slice(i + old.length))) return true;
+  }
+  return false;
+}
 
 const without = <T,>(all: Record<string, T>, key: string): Record<string, T> => {
   const { [key]: _, ...rest } = all;
@@ -195,7 +207,7 @@ export class FormSession {
   async show(docId: DocId, text = ''): Promise<boolean> {
     this.close();
     this.docId = docId;
-    if (text.trim() !== '') this.write(docId, { text });
+    if (text.trim() !== '') this.source(docId, text);
     const my = this.gen;
     await this.host.settle(docId).catch(() => {});
     if (my !== this.gen) return false;
@@ -252,12 +264,16 @@ export class FormSession {
   /** 자료를 고쳤다. 잠깐 멈추면 다시 맞춰 본다. */
   type(text: string): void {
     if (this.docId === null || text === this.text) return;
-    const { ai, picked, note, asked } = this.now;
-    // AI가 앞의 자료에서 찾은 값은 새 자료에도 그대로 있을 때만 둔다. 다른 사람의 자료로 바꾸면 두 사람의 것이 섞인다.
-    const gone = Object.keys(ai).filter((k) => !ai[k].sure || !bare(text).includes(bare(ai[k].value)));
-    const drop = <T,>(all: Record<string, T>) => gone.reduce((rest, k) => without(rest, k), all);
-    this.write(this.docId, { text, ai: drop(ai), picked: drop(picked), ...(gone.length > 0 ? { note: '', asked: false } : { note, asked }) });
+    this.source(this.docId, text);
     this.later(PAUSE_MS);
+  }
+
+  /** 자료를 적는다. AI가 값을 찾은 자료가 아니게 되면 그 값들을 거둔다. */
+  private source(docId: DocId, text: string): void {
+    const { ai, from, picked } = this.drafts[docId] ?? EMPTY;
+    if (from === '' || keeps(text, from)) return this.write(docId, { text });
+    const kept = Object.fromEntries(Object.entries(picked).filter(([k]) => !(k in ai)));
+    this.write(docId, { text, ai: {}, from: '', picked: kept, note: '', asked: false });
   }
 
   /** 문서가 바뀌었다: 조용해지면 빈칸을 다시 찾는다. */
@@ -351,7 +367,9 @@ export class FormSession {
       // 거절은 편집 세션이 까닭을 알린다.
       const done = (await ed.applyBatch(cmds)) !== null;
       if (!done || my !== this.gen) return false;
-      this.drafts = without(this.drafts, docId);
+      // 답을 기다리는 중이면 자료는 둔다: 답이 갈 곳이고, 다시 열면 나머지를 이어서 채운다.
+      if (this.waiting) this.write(docId, { mine: {}, picked: {} });
+      else this.drafts = without(this.drafts, docId);
       this.close();
       this.host.say(FORM_TEXT.done(list.length), 6000);
       return true;
@@ -375,8 +393,14 @@ export class FormSession {
     return this.drafts[docId]?.text ?? '';
   }
 
-  /** AI의 답이 왔다. `sheet`는 물을 때의 빈칸들이다. */
-  answered(docId: DocId, answer: FormFilled, sheet: FormSheet): void {
+  /** AI의 답이 왔다. `sheet`와 `from`은 물을 때의 빈칸들과 자료다. */
+  answered(docId: DocId, answer: FormFilled, sheet: FormSheet, from: string): void {
+    const unseen = !this.shown || this.docId !== docId || !this.host.seen();
+    if (!keeps(this.textOf(docId), from)) {
+      this.write(docId, { asked: true, note: FORM_TEXT.changed });
+      if (unseen) this.host.say(FORM_TEXT.changed, 8000, docId);
+      return;
+    }
     const keys = keysOf(sheet.blanks);
     const found: Draft['ai'] = {};
     for (const f of answer.fills) if (keys[f.blank] !== undefined) found[keys[f.blank]] = { value: f.value, sure: f.sure };
@@ -385,26 +409,26 @@ export class FormSession {
     const ai = d.of.length > 0 ? carried(found, keysAfter(sheet.blanks, d.of)) : found;
     const picked = Object.fromEntries(Object.entries(d.picked).filter(([k]) => !(k in ai)));
     const unsure = answer.fills.filter((f) => !f.sure).length;
-    this.write(docId, { ai, picked, asked: true, note: [FORM_TEXT.found(answer.fills.length, unsure), answer.note].filter(Boolean).join(' ') });
-    if (!this.shown || this.docId !== docId || !this.host.seen()) this.host.say(FORM_TEXT.arrived, 8000, docId);
+    this.write(docId, { ai, from, picked, asked: true, note: [FORM_TEXT.found(answer.fills.length, unsure), answer.note].filter(Boolean).join(' ') });
+    if (unseen) this.host.say(FORM_TEXT.arrived, 8000, docId);
   }
 }
 
-/** AI로 나머지 찾기. 짤 때의 빈칸들을 함께 들고 있다가 답과 같이 건넨다. */
+/** AI로 나머지 찾기. 짤 때의 빈칸들과 자료를 함께 들고 있다가 답과 같이 건넨다. */
 export class FormAi extends CardSend<FormFilled> {
   constructor(
     backend: FormBackend,
     view: Pick<AiPreview, 'card' | 'open' | 'close' | 'sent'>,
-    host: Omit<CardHost<FormFilled>, 'answered'> & { textOf(docId: DocId): string; answered(docId: DocId, answer: FormFilled, sheet: FormSheet): void },
+    host: Omit<CardHost<FormFilled>, 'answered'> & { textOf(docId: DocId): string; answered(docId: DocId, answer: FormFilled, sheet: FormSheet, from: string): void },
   ) {
-    const sheets = new Map<DocId, FormSheet>();
+    const asked = new Map<DocId, { sheet: FormSheet; from: string }>();
     super(
       {
         kind: 'fill',
         make: async (docId) => {
           const text = host.textOf(docId);
           const sheet = await backend.formRead(docId, text);
-          sheets.set(docId, sheet);
+          asked.set(docId, { sheet, from: text });
           return backend.aiPrepareFill(docId, text);
         },
         send: (docId, prepId) => backend.aiFill(docId, prepId),
@@ -416,10 +440,10 @@ export class FormAi extends CardSend<FormFilled> {
       {
         ...host,
         answered: (docId, answer) => {
-          const sheet = sheets.get(docId);
-          sheets.delete(docId);
+          const was = asked.get(docId);
+          asked.delete(docId);
           // 짠 사이에 문서가 바뀌었으면 번호가 어긋난다.
-          if (sheet?.revision === answer.revision) host.answered(docId, answer, sheet);
+          if (was?.sheet.revision === answer.revision) host.answered(docId, answer, was.sheet, was.from);
           else host.say(FORM_TEXT.notDone, 7000, docId);
         },
       },

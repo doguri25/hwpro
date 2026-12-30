@@ -42,6 +42,7 @@
     items = [],
     scope = 'all',
     onpick,
+    listOnly = false,
     busy = false,
     recording = '',
     recStarting = false,
@@ -87,6 +88,8 @@
     scope?: CommandScope;
     /** 목록에서 줄을 골랐을 때(Enter·누르기). */
     onpick?: (item: CommandItem) => void;
+    /** 이 목록에서 고르는 것이 막대에 온 까닭의 전부다(한자): Esc가 목록만 닫지 않고 바로 막대를 떠난다. */
+    listOnly?: boolean;
     /** 처리 중(AI가 답을 찾는 중, 첫 바퀴 D3): 고리가 `gather` 빛으로 흐른다. */
     busy?: boolean;
     /** 녹음 중이면 지난 시간 글('00:12'). 비어 있으면 녹음 중이 아니다(첫 바퀴 E3a). */
@@ -198,7 +201,7 @@
       e.stopPropagation();
       return;
     }
-    if (listOpen && list?.handleKey(e)) return;
+    if (listOpen && !(listOnly && e.key === 'Escape') && list?.handleKey(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       // 고치기의 Enter는 글을 밖으로 보내고, 명령에는 한 번 더 묻는 것이 있다: 누르고 있는 글쇠의 되풀이는 듣지 않는다.

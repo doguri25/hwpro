@@ -202,6 +202,21 @@ for (const ext of ['hwp', 'hwpx']) {
     expect((await savedState(page, request, s)).pictures).toHaveLength(4);
   });
 
+  test(`${ext}: 손잡이를 종이 밖까지 끌어도 그림은 쪽 끝에서 멈춘다`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, ext, 'pic-edge');
+    const was = bodyPic(await list(request, s), 1);
+    await selectPic(page, was);
+    const right = (await pagePoint(page, { x: 794, y: 0 })).x;
+    const at = await center(page.locator('.pic-handle[data-handle="se"]'));
+    await dragBy(page, at, right - at.x + 80, 120);
+    await expect.poll(async () => Math.round((await list(request, s)).find((x) => x.at.para === 1 && x.at.cell.length === 0)!.width)).toBeGreaterThan(Math.round(was.width));
+    const now = bodyPic(await list(request, s), 1);
+    expect(now.x + now.width).toBeLessThanOrEqual(795);
+    expect(now.x + now.width).toBeGreaterThan(780);
+    expect(now.width / now.height).toBeCloseTo(was.width / was.height, 1);
+    await shot(page, `picture-edge-${ext}-${theme}`);
+  });
+
   test(`${ext}: 자르고 돌린 그림은 저장한 뒤에도 그대로다`, async ({ page, request, theme }) => {
     const s = await setup(page, request, theme, ext, 'pic-shape');
     const was = bodyPic(await list(request, s), 1);

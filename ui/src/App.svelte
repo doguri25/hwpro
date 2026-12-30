@@ -13,7 +13,7 @@
   import { bookmarkRows, isAnchorBar, linkRows } from './lib/link/anchors';
   import { ANCHOR_TEXT, BOOKMARK_BAR, DROP_BOOKMARK_BAR, LINK_BAR } from './lib/link/anchorText';
   import { Bookmarks } from './lib/link/bookmarks.svelte';
-  import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
+  import { findSymbols, rememberSymbol, SYMBOL_GRID_TEXT, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { COPY_TEXT } from './lib/chrome/copyText';
@@ -1011,7 +1011,8 @@
 
   function onescape() {
     // AI가 이 문서의 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
-    if (ai.cancel(store.activeId) || giveUpBrief() || giveUpForm()) return;
+    // 한자를 고르던 Esc는 그것만 그만둔다.
+    if (!hanja && (ai.cancel(store.activeId) || giveUpBrief() || giveUpForm())) return;
     // 카드가 떠 있으면 카드만 닫는다(기다리는 동안 막대에 새로 적은 글을 지우지 않게).
     if (aiCardUp) return ai.dismiss();
     if (tab) tab.view.bar = '';
@@ -1133,7 +1134,7 @@
     ...cardHost,
     left: () => featureLayer?.focusForm(),
     textOf: (docId) => form.textOf(docId),
-    answered: (docId, r, sheet) => form.answered(docId, r, sheet),
+    answered: (docId, r, sheet, from) => form.answered(docId, r, sheet, from),
   });
   const form: FormSession = new FormSession(
     backend,
@@ -1264,7 +1265,7 @@
   $effect(() => {
     void store.activeId;
     untrack(() => {
-      if (notice.includes(AI_TEXT.asking)) ai.remind();
+      if (notice.includes(AI_TEXT.asking) || notice.includes(AI_TEXT.reviewing)) ai.remind();
     });
   });
 
@@ -1659,6 +1660,7 @@
   function insertSymbol(t: NonNullable<typeof tab>, ch: string) {
     const ed = editorNow();
     if (!ed) return onbar();
+    if (docView?.inGrid()) return say(SYMBOL_GRID_TEXT, 5000);
     rememberSymbol(ch);
     docView?.dropPicks();
     ed.dispatch({ kind: 'type', text: ch });
@@ -1707,6 +1709,10 @@
     const caps = docCaps(t.format);
     if (!canLook(caps, name)) {
       say(caps.note, 5000);
+      return null;
+    }
+    if (docView?.inGrid()) {
+      say(FORMAT_TEXT.grid, 5000);
       return null;
     }
     const ed = editorNow();
@@ -1839,6 +1845,10 @@
     const { docId } = tab;
     if (!st.editable.editable) {
       onbar();
+      return false;
+    }
+    if (docView?.inGrid()) {
+      say(FORMAT_TEXT.grid, 5000);
       return false;
     }
     if (name === TASK_NAME) return runTask(docId);
@@ -2471,7 +2481,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} bind:listHeight={barList} items={barItems} scope={barScope} onpick={(it) => ((barEntered = true), void onpickItem(it))} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? ((barEntered = true), void runCommand(e.text)) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId || briefAi.waiting === tab.docId || formAi.waiting === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === aiPreview.off ? '' : aiPreview.off) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} {onblank} aside={barAside} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} bind:listHeight={barList} items={barItems} scope={barScope} onpick={(it) => ((barEntered = true), void onpickItem(it))} listOnly={hanja !== null} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? ((barEntered = true), void runCommand(e.text)) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId || briefAi.waiting === tab.docId || formAi.waiting === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === aiPreview.off ? '' : aiPreview.off) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} {onblank} aside={barAside} />
       {@const shown = sendCard ?? strip}
       {#if shown}
         <SendCard bind:this={sendView} session={aiPreview} of={shown} onsend={() => void sendFromCard()} onlook={() => void aiEnter(stripPrefix(tab?.view.bar ?? '', 'edit'))} onback={() => (form.shown ? featureLayer?.focusForm() : brief.shown && featureLayer?.focusBrief())} inbar={(el) => el.closest('.bar') !== null} inpaper={(el) => el.matches('.scroller, .surface')} tobar={() => bar?.focus()} />
