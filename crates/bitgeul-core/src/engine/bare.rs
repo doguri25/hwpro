@@ -9,11 +9,11 @@ use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::document_core::queries::document_info::DocumentSummary;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
-use rhwp::model::style::CharShape;
+use rhwp::model::style::{CharShape, HeadType};
 use rhwp::DocumentCore;
 
 use super::build::{kind_of, ParaKind};
-use super::{anchor, looks, marks, Spelled};
+use super::{anchor, bare_lists, looks, marks, Spelled};
 use crate::convert::About;
 use crate::markdown::link_address;
 use crate::preserve;
@@ -45,6 +45,8 @@ pub(crate) struct Ties {
     pub links: Vec<(Place, usize, usize, String)>,
     /// odt의 책갈피: (문단, 자리, 이름).
     pub marks: Vec<(Place, usize, String)>,
+    /// 번호를 새로 세는 목록 항목: (문단, 번호).
+    pub starts: Vec<(usize, u32)>,
 }
 
 /// `built`는 화면 문서를 내보낸 hwpx다.
@@ -56,6 +58,7 @@ pub(crate) fn bare(built: &[u8], ties: &Ties, about: &About) -> Result<Bare, Err
     let mut core = preserve::open_core(built).map_err(|e| fail(&e))?;
     let (dead_links, dead_marks) = put_ties(&mut core, ties);
     name_headings(&mut core);
+    bare_lists::own_numbers(&mut core, &ties.starts);
     // rhwp의 바탕에 적힌 만든 사람과 날짜를 남기지 않는다. 없는 것은 빈 글로 지운다.
     let own = |v: &Option<String>| Some(v.clone().unwrap_or_default());
     core.update_document_summary(DocumentSummary {
@@ -72,7 +75,8 @@ pub(crate) fn bare(built: &[u8], ties: &Ties, about: &About) -> Result<Bare, Err
     for c in info.char_shapes.iter_mut().filter(|c| marks::read_tag(c).is_some() || looks::is_look(c)) {
         (c.shadow_color, c.shadow_offset_x, c.raw_data) = (plain.shadow_color, plain.shadow_offset_x, None);
     }
-    for p in info.para_shapes.iter_mut().filter(|p| looks::tagged(p).is_some()) {
+    // 번호와 글머리표의 수준은 꼬리표가 아니라 목록의 깊이다.
+    for p in info.para_shapes.iter_mut().filter(|p| p.head_type == HeadType::None && looks::tagged(p).is_some()) {
         (p.para_level, p.raw_data) = (0, None);
     }
     let bytes = preserve::export_hwpx(&Spelled::new(&mut core, DocFormat::Hwpx)).map_err(|e| fail(&e))?;

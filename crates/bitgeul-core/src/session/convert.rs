@@ -18,6 +18,7 @@ use super::{copy_refused, md_links, odt_blocks, DocManager, Job, NewFile, WORKER
 use crate::convert::{self, About, Converted, Shown};
 use crate::engine::anchor;
 use crate::engine::bare::{Place, Ties};
+use crate::engine::bare_lists;
 use crate::engine::{DocEngine, EngineError};
 use crate::link::{openable, unescaped};
 use crate::markdown::link_address;
@@ -60,7 +61,7 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
         return Ok(Body::Ready(convert::From::Old(engine.original().clone())));
     }
     engine.ensure_editable()?;
-    let (ties, dead_links, lost, about) = match kind {
+    let (mut ties, dead_links, lost, about) = match kind {
         SourceKind::Hancom => return source::export(kind, engine).map(Body::Save),
         SourceKind::Markdown(md) => (md_ties(md, engine), 0, source::picture_notes(md, engine), About::default()),
         SourceKind::Odt(odt) => {
@@ -68,7 +69,9 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
             (ties, dead, odt.unseen(), odt.about())
         }
     };
-    Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, ties, about, dead_links, lost })))
+    ties.starts = bare_lists::starts(engine.core_ref());
+    let heads = bare_lists::heads(engine.core_ref());
+    Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, ties, about, dead_links, lost, heads })))
 }
 
 /// 마크다운의 링크. 제목으로 가는 링크가 가리키는 곳은 앱에서 누를 때와 같은 규칙으로 찾는다.

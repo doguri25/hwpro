@@ -31,6 +31,7 @@ use rhwp::parser::tags::HWPTAG_TRACK_CHANGE;
 use rhwp::DocumentCore;
 
 use crate::engine::bare::{bare, Ties};
+use crate::engine::bare_lists;
 use crate::engine::crop::Seen;
 use crate::engine::{DocEngine, EngineError, Spelled};
 use crate::odt::scan::{decode_text, local, EvKind, Walker};
@@ -190,6 +191,8 @@ pub(crate) struct Shown {
     pub dead_links: u32,
     /// 화면에 보이지 않아 함께 가지 못하는 것.
     pub lost: Vec<ConvertNote>,
+    /// 화면에 보이는 목록의 번호와 기호(`bare_lists::heads`).
+    pub heads: Vec<String>,
 }
 
 impl From {
@@ -225,6 +228,10 @@ fn shown(s: &Shown) -> Result<Converted, EngineError> {
     let wrong = differing(&texts(&was), &texts(now.core_ref()));
     if wrong > 0 {
         notes.push(ConvertNote::Text { count: wrong });
+    }
+    let heads = differing(&s.heads, &bare_lists::heads(now.core_ref()));
+    if heads > 0 {
+        notes.push(ConvertNote::Moved { what: ConvertThing::Listing, count: heads });
     }
     notes.extend(s.lost.iter().cloned());
     if made.dead_marks > 0 {

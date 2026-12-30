@@ -123,27 +123,42 @@ impl Counts {
 
 /// rhwp가 번호 정의마다 이어 세는 셈을 흉내 낸 것.
 #[derive(Default)]
-struct Theirs {
+pub(super) struct Theirs {
     id: Option<u16>,
     now: [u32; NUMBERING_LEVELS],
     kept: HashMap<u16, [u32; NUMBERING_LEVELS]>,
 }
 
 impl Theirs {
+    /// 정의 `id`의 다음 항목이 수준 `level`이면 수준마다의 셈. 세지는 않는다.
+    pub(super) fn peek(&self, id: u16, level: usize) -> [u32; NUMBERING_LEVELS] {
+        let mut now = if self.id == Some(id) { self.now } else { self.kept.get(&id).copied().unwrap_or_else(|| self.outer(level)) };
+        now[level] += 1;
+        now[level + 1..].fill(0);
+        now
+    }
+
+    /// 처음 나오는 정의가 물려받는 바깥 수준의 셈.
+    pub(super) fn outer(&self, level: usize) -> [u32; NUMBERING_LEVELS] {
+        let mut now = self.now;
+        now[level..].fill(0);
+        now
+    }
+
+    /// 정의 `id`의 항목을 세어 `now`가 되었다.
+    pub(super) fn count(&mut self, id: u16, now: [u32; NUMBERING_LEVELS]) {
+        if let Some(old) = self.id.replace(id).filter(|old| *old != id) {
+            self.kept.insert(old, self.now);
+        }
+        self.now = now;
+    }
+
     /// 다음 번호를 주고 `want`로 맞춘다.
     fn next(&mut self, id: u16, level: u8, want: u32) -> u32 {
         let level = usize::from(level).min(NUMBERING_LEVELS - 1);
-        if self.id != Some(id) {
-            if let Some(old) = self.id.replace(id) {
-                self.kept.insert(old, self.now);
-            }
-            let mut fresh = [0; NUMBERING_LEVELS];
-            fresh[..level].copy_from_slice(&self.now[..level]);
-            self.now = self.kept.get(&id).copied().unwrap_or(fresh);
-        }
-        let got = self.now[level] + 1;
-        self.now[level] = want;
-        self.now[level + 1..].fill(0);
+        let mut now = self.peek(id, level);
+        let got = std::mem::replace(&mut now[level], want);
+        self.count(id, now);
         got
     }
 }
