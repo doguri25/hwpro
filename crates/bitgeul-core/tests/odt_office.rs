@@ -6,7 +6,7 @@ mod odt_kit;
 
 use bitgeul_core::protocol::{BlockKind, CellStep, CharProps, EditCmd, ErrorCode, Placement, SaveState, TableRef, TextPos};
 use bitgeul_core::testkit::png_bytes;
-use odt_kit::{at, cell, h, lo_odt, p, style, table, Bench, THINGS};
+use odt_kit::{at, cell, h, lo_odt, p, style, table, Bench, Rng, THINGS};
 use rhwp::model::control::Control;
 
 fn ins(para: usize, offset: usize, text: &str) -> EditCmd {
@@ -282,6 +282,120 @@ fn new_paragraphs_do_not_put_on_an_unseen_border() {
         assert_eq!(uses(&b.body(), "PX"), 0, "{}", b.body());
         b.back();
     }
+}
+
+/// 문단 모양이 서로 다른 스타일들: 가운데 맞춤, 테두리, 왼쪽 선, 바탕, 굵게.
+fn unlike() -> String {
+    let own = |name: &str, para: &str, text: &str| style("paragraph", name, "Standard", para, text);
+    let line = "0.99pt solid #cc0000";
+    [
+        THINGS.to_owned(),
+        LIST.to_owned(),
+        own("PX", &format!("fo:padding=\"0in\" fo:border=\"{line}\""), ""),
+        own("PL", &format!("fo:padding=\"0.05in\" fo:border-left=\"{line}\" fo:border-right=\"none\" fo:border-top=\"none\" fo:border-bottom=\"none\""), ""),
+        own("PS", "fo:background-color=\"#dddddd\"", ""),
+        own("PF", "", "fo:font-weight=\"bold\" style:font-weight-asian=\"bold\""),
+    ]
+    .concat()
+}
+
+fn cut(from: (usize, usize), to: (usize, usize)) -> EditCmd {
+    EditCmd::DeleteRange { from: at(from.0, from.1), to: at(to.0, to.1) }
+}
+
+/// 첫 줄(제목)을 지우고 그 자리의 글을 새로 써도 저장되고, 새 글은 남은 줄의 모양이다. 그 뒤에 다른 곳에 친 글도 저장된다.
+#[test]
+fn the_first_line_is_rewritten_after_the_title_is_gone() {
+    let second = "다음과 같이 알립니다.";
+    let n = second.chars().count();
+    let fresh = "아주 다르게 새로 적은 긴 첫 줄입니다";
+    for title in ["PC", "PX", "PL", "PS", "PF", "Title", "Text_20_body"] {
+        let doc = lo_odt(&unlike(), &(p(title, "업무 협조 요청") + &p("Standard", second) + &p("Standard", "셋째 줄") + &p("Standard", "끝 줄")));
+        let ways: [(&str, Vec<Vec<EditCmd>>); 4] = [
+            ("줄째 지우고 새로 씀", vec![vec![cut((0, 0), (1, 0))], vec![cut((0, 0), (0, n)), ins(0, 0, fresh)]]),
+            ("비우고 끌어올린 뒤 새로 씀", vec![vec![cut((0, 0), (0, 8))], vec![EditCmd::JoinWithPrevious { at: at(1, 0) }], vec![cut((0, 0), (0, n))], vec![ins(0, 0, fresh)]]),
+            ("다음 줄의 앞쪽까지 지우고 새로 씀", vec![vec![cut((0, 0), (1, n - 3)), ins(0, 0, fresh)]]),
+            ("두 줄을 골라 새로 씀", vec![vec![cut((0, 0), (2, 0)), ins(0, 0, fresh)]]),
+        ];
+        for (name, steps) in ways {
+            let what = format!("{title} {name}");
+            let b = Bench::new("글.odt", &doc);
+            for cmds in steps {
+                b.m.edit(&b.id, cmds).unwrap();
+                b.same(&what);
+            }
+            let last = b.now(|e| e.core_for_test().document().sections[0].paragraphs.len()) - 1;
+            b.run(ins(last, 0, "그 뒤에 친 글 "));
+            b.same(&what);
+            let body = b.body();
+            assert!(body.contains(fresh) && body.contains("그 뒤에 친 글") && uses(&body, title) == 0, "{what}: {body}");
+            b.back();
+        }
+    }
+}
+
+/// 모양이 다른 이웃 문단을 지우고, 합치고, 나누고, 새로 쓰는 일을 마구 섞어도 늘 저장되고, 다시 연 글과 모양이 화면과 같고, 모두 되돌리면 받은
+/// 바이트다. `MIX_ROUNDS`(판 수)와 `MIX_SEED`(첫 씨앗)를 줄 수 있다.
+#[test]
+fn unlike_neighbors_are_cut_joined_and_rewritten() {
+    let env = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let (from, rounds) = (env("MIX_SEED", 1), env("MIX_ROUNDS", 25));
+    let words = ["업무 협조 요청", "다음과 같이 알립니다.", "가", "셋째 줄의 글", "Notice 2026", "붙임 자료를 봅니다", ""];
+    let styles = ["Standard", "Standard", "Text_20_body", "PC", "PX", "PL", "PS", "PF", "Title", "PB"];
+    let mut done = 0;
+    for seed in from..from + rounds {
+        let mut rng = Rng(0x9e37_79b9 ^ (seed * 7_919));
+        let mut body = String::new();
+        for i in 0..3 + rng.below(5) {
+            let word = format!("{}{}", words[rng.below(words.len())], ["", " 이어지는 글"][rng.below(2)]);
+            let one = p(styles[rng.below(styles.len())], &word);
+            body += &match rng.below(12) {
+                0 if i > 0 => h(1, &word),
+                1 => format!("<text:list text:style-name=\"L1\"><text:list-item>{one}</text:list-item></text:list>"),
+                2 if i > 0 => table("T8", &["A3"], &[&[&one]]),
+                _ => one,
+            };
+        }
+        let b = Bench::new("글.odt", &lo_odt(&unlike(), &body));
+        let mut log = vec![body];
+        for _ in 0..10 {
+            let len = b.now(|e| e.core_for_test().document().sections[0].paragraphs.iter().map(|p| p.text.chars().count()).collect::<Vec<_>>());
+            // 문서의 맨 앞을 자주 고른다.
+            let k = if rng.below(2) == 0 { 0 } else { rng.below(len.len()) };
+            let q = (k + 1).min(len.len() - 1);
+            let (o, r) = (rng.below(len[k] + 1), rng.below(len[q] + 1));
+            let new = ["새", "아주 다르게 새로 적은 긴 줄입니다", "New line 7"][rng.below(3)];
+            let cmds = match rng.below(12) {
+                0 | 1 if q > k => vec![cut((k, 0), (q, 0))],
+                2 | 3 => vec![cut((k, 0), (k, len[k])), ins(k, 0, new)],
+                4 if q > k => vec![cut((k, 0), (q, r)), ins(k, 0, new)],
+                5 if q > k => vec![cut((k, o), (q, r))],
+                6 if q > k => vec![EditCmd::JoinWithPrevious { at: at(q, 0) }],
+                7 => vec![enter(k, o)],
+                8 => vec![cut((k, 0), (k, len[k]))],
+                9 => vec![grid(k, o)],
+                10 => {
+                    log.push("되돌림".into());
+                    b.m.undo(&b.id).unwrap();
+                    Vec::new()
+                }
+                _ => vec![ins(k, o, new)],
+            };
+            if !cmds.is_empty() {
+                match b.m.edit(&b.id, cmds.clone()) {
+                    Ok(_) => done += 1,
+                    Err(ErrorCode::BadPosition | ErrorCode::PartLocked | ErrorCode::BadArgs | ErrorCode::NotEditable | ErrorCode::OdtEditUnsupported) => continue,
+                    Err(e) => panic!("씨앗 {seed} {e:?}: {cmds:?}\n{}", log.join("\n")),
+                }
+                log.push(format!("{cmds:?}"));
+            }
+            let saved = b.m.save_now(&b.id).unwrap();
+            assert_eq!(saved, SaveState::Saved, "씨앗 {seed}\n{}", log.join("\n"));
+            b.same(&format!("씨앗 {seed}\n{}", log.join("\n")));
+        }
+        b.back();
+    }
+    assert!(done as u64 > rounds * 4, "고친 것이 적다: {done}");
 }
 
 /// 본문이 모두 테두리를 둘렀으면 새 본문도 그렇다: 다른 본보기가 없다.
