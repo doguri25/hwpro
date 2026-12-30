@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::document_core::queries::document_info::DocumentSummary;
 use rhwp::model::control::Control;
+use rhwp::model::hyperlink::bookmark_command;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::{CharShape, HeadType};
 use rhwp::DocumentCore;
@@ -144,6 +145,15 @@ fn para_mut<'a>(core: &'a mut DocumentCore, at: &HyperlinkTarget) -> Option<&'a 
     }
 }
 
+/// 책갈피 `name`으로 가는 링크를 건다. 책갈피는 아직 없어도 된다.
+fn to_mark(core: &mut DocumentCore, at: &HyperlinkTarget, from: usize, to: usize, name: &str) -> Option<()> {
+    let command = bookmark_command(name).ok()?;
+    let id = core.insert_hyperlink_native(at, from, to, "https://localhost/").ok()?;
+    let link = para_mut(core, at)?.controls.iter_mut().find_map(|c| if let Control::Field(f) = c { Some(f).filter(|f| f.field_id == id) } else { None })?;
+    link.command = command;
+    Some(())
+}
+
 /// 책갈피를 달고 링크를 건다. (글로만 남긴 링크, 달지 못한 책갈피)의 수를 준다.
 fn put_ties(core: &mut DocumentCore, ties: &Ties) -> (u32, u32) {
     let mut links = tagged_links(core, ties);
@@ -176,24 +186,31 @@ fn put_ties(core: &mut DocumentCore, ties: &Ties) -> (u32, u32) {
         }
     }
     // 표지에는 글이 없어 글자의 순번은 그대로이고, 표의 순번만 밀릴 수 있다. 표가 든 문단에는 달지 않는다.
-    let mut here: BTreeSet<&str> = BTreeSet::new();
-    for (at, from, name) in &marks {
-        let done = anchor::name_ok(name)
-            && !here.contains(name.as_str())
-            && para_mut(core, at).filter(|p| !p.controls.iter().any(|c| matches!(c, Control::Table(_)))).is_some_and(|p| *from <= p.text.chars().count() && anchor::put(p, *from, name).is_some());
-        if done {
-            here.insert(name);
-        } else {
-            dead_marks += 1;
+    let mut here: BTreeSet<String> = BTreeSet::new();
+    marks.retain(|(at, from, name)| {
+        let fits = |p: &mut Paragraph| {
+            !p.controls.iter().any(|c| matches!(c, Control::Table(_))) && *from <= p.text.chars().count() && anchor::put(&mut p.clone(), *from, name).is_some()
+        };
+        let ok = anchor::name_ok(name) && !here.contains(name) && para_mut(core, at).is_some_and(fits);
+        if ok {
+            here.insert(name.clone());
         }
-    }
-    // 뒤에서부터: 앞 링크의 자리가 그대로다.
+        dead_marks += u32::from(!ok);
+        ok
+    });
+    // rhwp는 책갈피가 든 문단에 링크를 걸지 않으므로 링크를 먼저 건다. 책갈피로 가는 링크는 아무 주소로 걸고 명령을 바꾼다. 한 번에 하나씩 쪽을 다시
+    // 나누지 않게 묶는다. 뒤에서부터 걸면 앞 링크의 자리가 그대로다.
+    let _ = core.begin_batch_native();
     for (at, from, to, uri) in links.into_iter().rev() {
         let done = uri.is_some_and(|u| match u.strip_prefix('#') {
-            Some(name) => here.contains(name) && core.insert_bookmark_hyperlink_native(&at, from, to, name).is_ok(),
+            Some(name) => here.contains(name) && to_mark(core, &at, from, to, name).is_some(),
             None => core.insert_hyperlink_native(&at, from, to, &u).is_ok(),
         });
         dead_links += u32::from(!done);
+    }
+    let _ = core.end_batch_native();
+    for (at, from, name) in &marks {
+        dead_marks += u32::from(para_mut(core, at).and_then(|p| anchor::put(p, *from, name)).is_none());
     }
     (dead_links, dead_marks)
 }

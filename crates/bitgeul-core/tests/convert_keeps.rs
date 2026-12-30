@@ -540,6 +540,60 @@ fn links_of_a_table_shown_as_text() {
     assert!(notes.contains(&note("flat", "link", 1)), "{notes:?}");
 }
 
+/// 책갈피가 있는 문단의 링크도 간다: 본문, 제목, 표 칸. 그 문단의 링크가 그 책갈피로 가도 그렇다.
+#[test]
+fn a_bookmark_and_links_share_a_paragraph() {
+    let e = env();
+    let mark = |n: &str| format!("<text:bookmark text:name=\"{n}\"/>");
+    let body = format!(
+        "<text:p>{}첫 {} 글 {}</text:p><text:h text:outline-level=\"1\">제목 {}{}</text:h>\
+         <table:table><table:table-column/><table:table-row><table:table-cell><text:p>칸 {}{}</text:p></table:table-cell></table:table-row></table:table>\
+         <text:p>{}</text:p>",
+        mark("가"),
+        link("https://a.example/", "하나"),
+        link("https://b.example/", "둘"),
+        mark("나"),
+        link("https://c.example/", "셋"),
+        link("https://d.example/", &format!("넷{}다섯", mark("다"))),
+        link("#다", "여기로"),
+        link("#가", "처음으로"),
+    );
+    let (b, notes) = e.hwpx(&e.open(&e.put("책갈피.odt", &odt(&body))));
+    let d = core(&b);
+    let web = |c: &str| format!("https://{c}.example/");
+    let want = [("하나", web("a")), ("둘", web("b")), ("셋", web("c")), ("넷다섯", web("d")), ("여기로", "#다".into()), ("처음으로", "#가".into())];
+    assert_eq!(links(&d), want.map(|(a, b)| (a.to_owned(), b)));
+    assert_eq!(notes, [""; 0]);
+    assert_eq!(marks(&d), pairs(&[("가", "첫 하나 글 둘"), ("나", "제목 셋")]));
+    let text = entry(&b, "Contents/section0.xml");
+    assert_eq!((text.matches("<hp:bookmark").count(), text.matches("넷다섯").count() + text.matches("넷<").count()), (3, 1), "{text}");
+
+    let text = "[제목으로](#제목-링크)\n\n# 제목 [링크](https://k.example/)\n";
+    let (b, notes) = e.hwpx(&e.open(&e.put("제목.md", text.as_bytes())));
+    assert_eq!(links(&core(&b)), pairs(&[("제목으로", "#제목-링크"), ("링크", "https://k.example/")]));
+    assert_eq!((marks(&core(&b)), notes), (pairs(&[("제목-링크", "제목 링크")]), vec![]));
+    // 다시 바꾸고 다시 열어도 그대로다.
+    let hwp = made(&b, DocFormat::Hwp);
+    assert_eq!((links(&core(&hwp.bytes)), said(&hwp.notes)), (links(&core(&b)), vec![]));
+}
+
+/// 링크가 많아도 링크 없는 문서보다 몇 배만 걸린다. 링크마다 쪽을 다시 나누면 수백 배다.
+#[test]
+fn many_links_take_no_long_time() {
+    let e = env();
+    let time = |name: &str, one: &dyn Fn(usize) -> String| {
+        let text: String = (0..600).map(|i| format!("{}\n\n", one(i))).collect();
+        let id = e.open(&e.put(name, text.as_bytes()));
+        let from = std::time::Instant::now();
+        let (b, _) = e.hwpx(&id);
+        (from.elapsed(), links(&core(&b)).len())
+    };
+    let (plain, none) = time("글.md", &|i| format!("자료 {i} 누리집"));
+    let (tied, all) = time("링크.md", &|i| format!("자료 {i} [누리집](https://example.com/{i})"));
+    assert_eq!((none, all), (0, 600));
+    assert!(tied < plain * 6 + Duration::from_secs(1), "{tied:?} {plain:?}");
+}
+
 fn anchored(hwpx: bool) -> Vec<u8> {
     doc(hwpx, &["예산으로 갑니다. 없는 곳", "본문 가운데", "예산", "끝"], |d| {
         d.apply_char_format_native(0, 2, 0, 2, r#"{"bold":true}"#).unwrap();
