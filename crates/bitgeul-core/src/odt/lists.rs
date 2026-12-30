@@ -330,6 +330,11 @@ impl Tally {
         (known && n <= last_alike(style.level(d)?.look.digits)).then_some(n)
     }
 
+    /// 이어지는 문단 하나.
+    pub fn follow(&mut self, list: u32, depth: u8) {
+        self.counts.follow(list, depth);
+    }
+
     /// 목록 `list`의 깊이 `depth`에 있는 문단부터 새로 센다.
     pub fn restart(&mut self, list: u32, depth: u8) {
         self.counts.cut(list, depth);
@@ -420,7 +425,10 @@ impl Lists {
                 if item.restart {
                     self.tally.restart(list, at.spot.depth);
                 }
-                if !at.spot.follow {
+                if at.spot.follow {
+                    self.tally.follow(list, at.spot.depth);
+                    self.shown.follow(list, at.spot.depth);
+                } else {
                     let style = styles.get(&at.style)?;
                     let n = self.tally.item(list, at.spot.depth, at.spot.start, &at.style, style)?;
                     let shown = self.shown.item(list, at.spot.depth, at.spot.start, style.first(at.spot.depth.into()), |k| style.first(k));

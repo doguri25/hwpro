@@ -70,24 +70,45 @@ pub fn label(format: &str, counts: &[u32], digits: impl Fn(usize) -> u8) -> Stri
     out
 }
 
-/// 목록마다 깊이마다의 지금 번호.
+/// 목록마다의 셈.
 #[derive(Debug, Default)]
-pub struct Counts(HashMap<u32, Vec<u32>>);
+pub struct Counts(HashMap<u32, Count>);
+
+#[derive(Debug, Default)]
+struct Count {
+    /// 깊이마다의 지금 번호.
+    now: Vec<u32>,
+    /// 깊이마다, 센 항목이 나오기 전의 이어지는 문단 수.
+    idle: Vec<u32>,
+}
 
 impl Counts {
     /// 깊이 `depth`부터 새로 센다.
     pub fn cut(&mut self, list: u32, depth: u8) {
-        self.0.entry(list).or_default().truncate(depth.into());
+        let c = self.0.entry(list).or_default();
+        c.now.truncate(depth.into());
+        c.idle.truncate(depth.into());
+    }
+
+    /// 이어지는 문단 하나. 번호를 받지 않지만 뒤의 셈을 바꾼다(`item`).
+    pub fn follow(&mut self, list: u32, depth: u8) {
+        let c = self.0.entry(list).or_default();
+        c.idle.resize(usize::from(depth) + 1, 0);
+        if let Some(n) = c.idle.last_mut().filter(|_| c.now.len() <= depth.into()) {
+            *n += 1;
+        }
     }
 
     /// 항목 하나를 세고 그 번호를 준다. `start`는 항목이 정한 번호, `first`는 그 깊이의 첫 번호다. 바깥 깊이를 건너뛴 항목은 보이지
-    /// 않는 바깥 항목을 하나 세고 든 것이고, 그 번호는 `outer`가 정한다(LibreOffice가 그렇게 센다).
+    /// 않는 바깥 항목을 하나 세고 든 것이고, 그 번호는 `outer`가 정한다. 다만 그 깊이에 이어지는 문단이 둘 넘게 있었으면 세지 않는다: 안쪽을 품어
+    /// 항목으로 치는 것은 맨 앞의 문단뿐이다(LibreOffice가 그렇게 센다).
     pub fn item(&mut self, list: u32, depth: u8, start: Option<u32>, first: u32, outer: impl Fn(usize) -> u32) -> u32 {
-        let c = self.0.entry(list).or_default();
+        let Count { now: c, idle } = self.0.entry(list).or_default();
         let d = usize::from(depth);
         c.truncate(d + 1);
         let was = c.get(d).copied();
-        (c.len()..d).for_each(|k| c.push(outer(k)));
+        (c.len()..d).for_each(|k| c.push(outer(k).saturating_sub(u32::from(idle.get(k).is_some_and(|n| *n > 1)))));
+        idle.truncate(d);
         let n = start.unwrap_or_else(|| was.map_or(first, |n| n.saturating_add(1)));
         c.truncate(d);
         c.push(n);
@@ -226,6 +247,9 @@ impl DocEngine {
             }
             fresh = kind;
             let mut want = None;
+            if let Some(s) = at.filter(|s| s.follow) {
+                ours.follow(s.list, s.depth);
+            }
             if let Some(s) = at.filter(|s| !s.follow) {
                 let firsts = self.seeds.firsts.get(usize::from(s.style)).filter(|_| s.list != FRESH);
                 let first = |d: usize| firsts.and_then(|f| f.get(d)).copied().unwrap_or(1);
@@ -267,5 +291,14 @@ mod tests {
         assert_eq!((c.item(4, 1, None, 7, |_| 5), c.item(4, 0, None, 1, |_| 1), c.item(3, 0, None, 1, |_| 1)), (7, 6, 9));
         c.reset(3);
         assert_eq!(c.item(3, 0, None, 1, |_| 1), 1);
+        // 이어지는 문단 하나 아래의 안쪽 항목은 바깥을 하나 센 것이고, 둘 아래면 아니다.
+        for (idle, want) in [(1, 2), (2, 1), (3, 1)] {
+            c.reset(3);
+            (0..idle).for_each(|_| c.follow(3, 0));
+            assert_eq!((c.item(3, 1, None, 1, |_| 1), c.item(3, 0, None, 1, |_| 1)), (1, want), "{idle}");
+        }
+        // 이미 센 깊이의 것은 세지 않는다.
+        (0..2).for_each(|_| c.follow(3, 0));
+        assert_eq!((c.item(3, 1, None, 1, |_| 1), c.item(3, 0, None, 1, |_| 1)), (1, 2));
     }
 }
