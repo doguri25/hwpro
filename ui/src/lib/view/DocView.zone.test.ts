@@ -573,10 +573,12 @@ describe('머리말 안에서 다른 여백을 오른쪽 단추로 누른다', (
     expect([menu(), h.editor.zone?.which, h.fake.zonePageOf(h.id), h.editor.caretRect?.page]).toEqual([null, 'header', 1, 1]);
   });
 
-  test('그림을 글상자 위에 끌어 놓아 거절해도 들어온 쪽을 잊지 않는다', async () => {
+  test('그림을 글상자 위에 끌어 놓으면 머리말에서 나와 그 글상자에 넣는다', async () => {
     const h = await withBox();
+    const edit = vi.spyOn(h.fake, 'docEdit');
+    const box = (await h.fake.docHit(h.id, 1, 312, h.y))!.pos;
     await drop(h, 312, h.y, 1);
-    expect([h.notes.length, h.editor.zone?.which, h.fake.zonePageOf(h.id)]).toEqual([1, 'header', 1]);
+    expect([h.editor.zone, edit.mock.calls.at(-1)?.[1]]).toEqual([null, [expect.objectContaining({ kind: 'InsertPicture', at: box, placement: 'inline' })]]);
   });
 });
 

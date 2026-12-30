@@ -5,7 +5,7 @@
 
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{CaptionInfo, CaptionSet, CaptionSide, CellStep, EditCmd, ErrorCode, PicRef, Placement, TablePlacement, TextPos};
-use bitgeul_core::testkit::{caption_table_fixture, e2e_pictures_fixture, marked, numbered_fixture};
+use bitgeul_core::testkit::{caption_table_fixture, e2e_pictures_fixture, marked, numbered_fixture, svgs};
 
 fn at(para: u32) -> PicRef {
     PicRef { section: 0, para, cell: vec![], control: 0 }
@@ -33,32 +33,6 @@ fn table(para: u32, caption: Option<CaptionSet>) -> EditCmd {
 
 fn run(e: &mut DocEngine, cmd: EditCmd) {
     e.apply(std::slice::from_ref(&cmd), marked::NOW).unwrap_or_else(|x| panic!("{cmd:?}: {x:?}"));
-}
-
-/// 모든 쪽의 그림. 좌표는 소수 셋째 자리까지만 본다(더하는 차례에 따라 끝자리가 다르다).
-fn svgs(e: &mut DocEngine) -> Vec<String> {
-    let round = |svg: &str| {
-        let mut out = String::with_capacity(svg.len());
-        for (i, part) in svg.split('.').enumerate() {
-            if i > 0 {
-                out.push('.');
-            }
-            let digits = part.bytes().take_while(u8::is_ascii_digit).count();
-            let after = i > 0 && out.trim_end_matches('.').ends_with(|c: char| c.is_ascii_digit());
-            if after && digits > 3 {
-                let kept = (part[..4].parse::<u32>().unwrap_or(0) + 5) / 10;
-                out.push_str(&format!("{kept:03}"));
-                out.push_str(&part[digits..]);
-            } else if after {
-                out.push_str(&format!("{:0<3}", &part[..digits]));
-                out.push_str(&part[digits..]);
-            } else {
-                out.push_str(part);
-            }
-        }
-        out
-    };
-    (0..e.page_count()).map(|p| round(&e.render_svg(p).unwrap())).collect()
 }
 
 /// 화면에 보이는 글을 문서 차례로 이은 것에서 `name` 뒤의 번호들.

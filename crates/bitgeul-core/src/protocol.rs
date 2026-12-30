@@ -223,11 +223,16 @@ pub enum ErrorCode {
     ConvertStale,
     /// 이름을 정하지 않은 마크다운 문서에 그림을 넣으려 했다(그림 파일을 둘 문서 옆이 없다).
     MdPictureUnsaved,
+    // 차례
+    /// 차례에 담을 제목(개요 스타일이나 개요 번호가 붙은 문단)이 없음.
+    NoHeadings,
+    /// 새로 고칠 차례가 문서에 없음.
+    NoToc,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 89] = [
+    pub const ALL: [ErrorCode; 91] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -317,6 +322,8 @@ impl ErrorCode {
         ErrorCode::ConvertFailed,
         ErrorCode::ConvertStale,
         ErrorCode::MdPictureUnsaved,
+        ErrorCode::NoHeadings,
+        ErrorCode::NoToc,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -411,6 +418,8 @@ impl ErrorCode {
             ErrorCode::ConvertFailed => 86,
             ErrorCode::ConvertStale => 87,
             ErrorCode::MdPictureUnsaved => 88,
+            ErrorCode::NoHeadings => 89,
+            ErrorCode::NoToc => 90,
         }
     }
 }
@@ -632,6 +641,10 @@ impl CmdError {
             ErrorCode::ConvertFailed => "다른 형식으로 바꾸지 못해 파일을 만들지 않았습니다. 이 문서는 그대로입니다.",
             ErrorCode::ConvertStale => "그사이 문서를 고쳐서 달라지는 것을 다시 살펴봐야 합니다.",
             ErrorCode::MdPictureUnsaved => "마크다운에서는 그림을 문서 옆 폴더에 둡니다. 문서를 먼저 저장한 뒤 넣어 주세요.",
+            ErrorCode::NoHeadings => {
+                "차례에 담을 제목이 없습니다. 제목 문단에 '개요 1' 같은 개요 스타일을 먼저 입혀 주세요."
+            }
+            ErrorCode::NoToc => "새로 고칠 차례가 없습니다. 차례를 넣을 자리에서 /차례를 입력해 주세요.",
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()
@@ -1064,6 +1077,18 @@ pub enum EditCmd {
     /// 이미 그런 상태면 아무것도 하지 않는다.
     #[serde(rename_all = "camelCase")]
     PageBreak { at: TextPos, on: bool },
+    /// 차례(본문만, 혼자 온다). 개요 스타일이나 개요 번호가 붙은 문단을 수준 `depth`(1~7, 없으면 3)까지 모아 `at` 문단의 앞(글
+    /// 가운데면 나눈 자리)에 `제목 탭 쪽`을 한 줄씩 넣는다. `at`이 이미 만든 차례 안이면 그 차례를 새로 고친다. `refresh`면 넣지 않고
+    /// `at`이 든 차례, 없으면 문서의 첫 차례를 새로 고친다: 제목이 그대로면 쪽 번호만 바꾼다. 답의 커서는 넣은 차례의 바로 뒤이고, 새로
+    /// 고쳤으면 `at`이 있던 자리다. 담을 제목이 없으면 `NO_HEADINGS`, 고칠 차례가 없으면 `NO_TOC`.
+    #[serde(rename_all = "camelCase")]
+    MakeToc {
+        at: TextPos,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth: Option<u8>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refresh: bool,
+    },
     /// 쪽 번호(N2, 혼자 온다). `pos`: 0 없애기, 1~3 위(왼쪽·가운데·오른쪽), 4~6 아래, 7~10 바깥·안쪽. `style`: 번호
     /// 모양(HWP 표 134, 0 = 1·2·3), `dash`: 양옆 줄표. 구역에 있으면 그 자리에서 고치고 없으면 구역 첫 쪽에 넣는다.
     /// 앞뒤 글자와 사용자 기호는 지킨다. 이미 그런 상태면 아무것도 하지 않는다.
@@ -1801,6 +1826,9 @@ pub struct PicItem {
     /// 그림이 아니라 글상자다. 테두리를 눌러야 골라지고, 안을 누르면 글을 고친다.
     #[serde(rename = "box", default, skip_serializing_if = "std::ops::Not::not")]
     pub boxed: bool,
+    /// 글상자 안에 놓인 그림이다. 늘 글자처럼 놓이고 캡션을 달 수 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_box: bool,
     /// 글상자의 선과 배경.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<BoxLook>,
@@ -2067,6 +2095,9 @@ pub struct TableItem {
     pub cols: u16,
     /// 0 = 본문 표, 1 = 칸 안 표, …
     pub depth: u8,
+    /// 글상자 안의 표다(그 표의 칸에 든 표도). 표의 자리와 크기, 제목 줄, 캡션은 바꿀 수 없다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_box: bool,
     /// 놓일 자리 너비 px(오른쪽 끝 금 끌기 상한).
     pub place_w: f32,
     pub locked: bool,

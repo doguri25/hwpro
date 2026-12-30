@@ -189,6 +189,9 @@ export function follow(pos: TextPos, cmd: EditCmd, result: EditResult | null): T
       if (pos.cell.length > d || !result) return null;
       return { ...withPara(pos, d, para - 1), offset: result.caret.pos.offset + pos.offset };
     }
+    // 차례가 몇 줄인지, 어느 차례를 고쳤는지는 화면이 모른다.
+    case 'MakeToc':
+      return !cmd.refresh && onPath(pos, cmd.at) && paraAt(pos, 0) < cmd.at.para ? pos : null;
     case 'TableCreate':
     case 'TablePasteNew': {
       // 새 문단이 몇 개 생기는지는 그 문단의 글에 달렸다: 앞쪽 자리만 그대로고 나머지는 모른다.

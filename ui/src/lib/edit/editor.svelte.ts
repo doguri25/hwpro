@@ -285,7 +285,13 @@ export class EditorSession {
 
   /** 커서가 표 칸 안인가. */
   get inCell(): boolean {
-    return !this.draft && inTableCell(this.caret);
+    return !this.draft && (inTableCell(this.caret) || this.inBoxCell);
+  }
+
+  /** 커서가 글상자에 든 표의 칸 안인가: 글상자까지의 걸음 뒤에 표 걸음이 더 있다. 막 들어와 글상자를 아직 모르면(`boxAt`) 거짓이다. */
+  get inBoxCell(): boolean {
+    const box = this.boxAt;
+    return !!box && this.caret!.pos.cell.length > box.cell.length + 1;
   }
 
   /** 커서가 머리말·꼬리말에 놓인 표의 칸 안인가(표 세션은 이 표를 모른다. 칸의 글과 모양만 고친다). */
@@ -693,7 +699,7 @@ export class EditorSession {
   private async changeLink(address: string | null): Promise<AnchorDone> {
     if (this.disposed) return 'failed';
     await this.leaveSlot();
-    if (this.draft || this.zoneKind) return 'place';
+    if (this.draft || this.zoneKind === 'endnote') return 'place';
     const sel = this.selRange();
     if (sel && (sel.from.para !== sel.to.para || JSON.stringify(sel.from.cell) !== JSON.stringify(sel.to.cell))) return 'many';
     // 커서를 놓은 적이 없으면(문서를 막 열었다) 맨 앞 낱말에 걸지 않는다.
@@ -718,7 +724,7 @@ export class EditorSession {
     if (this.disposed) return 'failed';
     await this.leaveSlot();
     if (act === 'mark') {
-      if (this.draft || this.zoneKind) return 'place';
+      if (this.draft || this.zoneKind === 'endnote') return 'place';
       if (this.unplaced) return 'spot';
       return (await this.sendAnchor({ kind: 'AddBookmark', at: this.selRange()?.from ?? this.here(), name }, 'taken')) ?? 'marked';
     }

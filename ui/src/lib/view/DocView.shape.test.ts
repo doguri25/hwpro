@@ -7,6 +7,7 @@ import { EditorSession } from '../edit/editor.svelte';
 import { FormatSession } from '../format/formatSession.svelte';
 import { SHAPE_TEXT, TOOL_ITEM_TEXT } from '../picture/pictureText';
 import { CAPTION_TEXT } from '../caption/caption';
+import { TOC_TEXT } from '../toc/toc';
 import type { EditCmd, PicItem, PicShape } from '../protocol';
 import DocView from './DocView.svelte';
 
@@ -289,4 +290,28 @@ test('그림의 캡션: 도구와 막대로 달고, 글을 이어 고치고, 옮
   expect(await caption()).toBeUndefined();
   expect(await t.view.caption('없음')).toBe(false);
   expect(t.said()).toBe(CAPTION_TEXT.absent);
+});
+
+test('차례: 막대로 넣고, 제목이 바뀌면 새로 고치고, 할 수 없으면 까닭을 말한다', async () => {
+  const t = await setup();
+  const toc = async (arg: string) => {
+    const done = await t.view.toc(arg);
+    await t.settle();
+    return [done, t.said()];
+  };
+  expect(await toc('9')).toEqual([false, TOC_TEXT.unreadable]);
+  expect((await toc(''))[0]).toBe(false); // 제목이 없다
+  expect((await toc('새로'))[0]).toBe(false); // 차례가 없다
+  const at = (para: number, offset: number) => ({ section: 0, para, offset, cell: [] });
+  await t.editor.applyBatch([{ kind: 'ApplyStyle', start: at(0, 0), end: at(0, 3), style: 1 }]);
+  await t.editor.caretAt(at(0, 0));
+  expect(await toc('')).toEqual([true, TOC_TEXT.put]);
+  expect(t.editor.caret?.pos).toEqual(at(1, 0));
+  expect((await t.fake.docText(t.id, at(0, 0), at(1, 3))).split('\n')).toEqual(['가나다\t1', '가나다']);
+  // 제목을 하나 더 만든 뒤: 차례 아래에 있던 커서는 한 줄 밀린다.
+  await t.editor.applyBatch([{ kind: 'ApplyStyle', start: at(2, 0), end: at(2, 1), style: 2 }]);
+  await t.editor.caretAt(at(2, 1));
+  expect(await toc('새로')).toEqual([true, TOC_TEXT.renewed]);
+  expect(t.editor.caret?.pos).toEqual(at(3, 1));
+  expect((await t.fake.docText(t.id, at(0, 0), at(2, 3))).split('\n')).toEqual(['가나다\t1', '라마바\t1', '가나다']);
 });

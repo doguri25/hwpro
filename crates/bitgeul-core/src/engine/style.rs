@@ -12,12 +12,13 @@
 //!   다시 재고 구역 원본 바이트(`raw_stream`)를 비워, 기록에 없는 문단의 저장 바이트가 달라질 수 있다.
 
 use rhwp::model::paragraph::Paragraph;
-use rhwp::model::style::HeadType;
+use rhwp::model::style::{HeadType, ParaShapeMods};
 use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
 
 use super::error::EngineError;
-use super::format::Target;
+use super::format::{self, Target};
+use super::{brush, zone_edit};
 use crate::protocol::{ErrorCode, HeadSet, StyleItem, TextPos};
 
 /// 문서의 문단 스타일 목록(id 차례). 글자 스타일과 id가 255를 넘는 스타일은 넣지 않는다(T4 `doc_catalog`가 쓴다).
@@ -117,13 +118,45 @@ pub(crate) fn skips(pos: &TextPos) -> bool {
 /// `apply_cell_style_native`(배치 안에서 미룬다). 2단계 이상은 오지 않는다(`skips`).
 pub(crate) fn apply_style(core: &mut DocumentCore, t: &Target, style: u32) -> Result<(), EngineError> {
     let (sec, parent, s) = (t.pos.section as usize, t.pos.para as usize, style as usize);
+    if let Some(own) = outlined(core, t) {
+        brush::para_mut(core, &t.pos)?.para_shape_id = own;
+    }
     match t.pos.cell.as_slice() {
         [] => core.apply_style_native(sec, parent, s),
         [c] => core.apply_cell_style_native(sec, parent, c.control as usize, c.cell as usize, c.para as usize, s),
         _ => return Err(EngineError::bad_position()),
     }
-    .map(drop)
-    .map_err(|e| EngineError::edit_failed(format!("스타일 입히기: {e}")))
+    .map_err(|e| EngineError::edit_failed(format!("스타일 입히기: {e}")))?;
+    // 문단 모양을 손댄 제목은 rhwp가 그 모양을 남긴다. 개요 번호까지 남기지는 않는다.
+    if left_outline(core, t) {
+        let json = json!({ "headType": "None", "paraLevel": 0 }).to_string();
+        let (path, bad) = (zone_edit::path_of(&t.pos), |e| EngineError::edit_failed(format!("스타일 입히기: 개요 떼기: {e}")));
+        if path.is_empty() { core.apply_para_format_native(sec, parent, &json) } else { core.apply_para_format_in_cell_by_path(sec, parent, &path, &json) }.map_err(bad)?;
+    }
+    Ok(())
+}
+
+/// 개요가 아닌 스타일의 문단에 개요 머리가 남았는가.
+fn left_outline(core: &DocumentCore, t: &Target) -> bool {
+    let info = &core.document().doc_info;
+    let head = |id: u16| info.para_shapes.get(usize::from(id)).is_some_and(|s| s.head_type == HeadType::Outline);
+    let Ok(p) = format::paragraph(core, &t.pos) else { return false };
+    let Some(style) = info.styles.get(usize::from(p.style_id)) else { return false };
+    let named = [&style.local_name, &style.english_name].iter().any(|n| n.starts_with("개요 ") || n.starts_with("Outline "));
+    head(p.para_shape_id) && !named && !head(style.para_shape_id)
+}
+
+/// 지금 문단 모양이 스타일의 것에 개요 머리만 붙인 것이면 그 스타일의 모양 번호.
+///
+/// rhwp는 "개요 N" 스타일을 입힐 때 스타일의 모양을 그대로 쓰지 않고 개요 머리를 붙인 새 모양을 쓴다. 그런 문단에 다른 스타일을 입히면 사람이
+/// 문단 모양을 바꾼 것으로 보고 그 모양을 남긴다. 그러면 제목을 바탕글로 되돌려도 개요 번호가 붙어 있다.
+fn outlined(core: &DocumentCore, t: &Target) -> Option<u16> {
+    let p = format::paragraph(core, &t.pos).ok()?;
+    let info = &core.document().doc_info;
+    let own = info.styles.get(usize::from(p.style_id))?.para_shape_id;
+    let (now, base) = (info.para_shapes.get(usize::from(p.para_shape_id))?, info.para_shapes.get(usize::from(own))?);
+    let mods = ParaShapeMods { head_type: Some(HeadType::Outline), para_level: Some(now.para_level), numbering_id: Some(0), ..ParaShapeMods::default() };
+    (own != p.para_shape_id && now.head_type == HeadType::Outline && mods.apply_to(base) == *now).then_some(own)
 }
 
 /// 본문 문단 모양·스타일 명령이 구역을 작은 창으로 줄여 rhwp를 부르는가(`engine/format.rs` `Window`). 늘 참이다.

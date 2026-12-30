@@ -84,7 +84,8 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
     const oneCell = r.top === r.bottom && r.left === r.right;
     items = [{ id: 'merge', label: TABLE_TOOL_TEXT.merge, disabled: oneCell }, fill, border, look, delRows, delCols];
   } else {
-    items = [{ id: 'rowBelow', label: TABLE_TOOL_TEXT.rowBelow }, { id: 'colRight', label: TABLE_TOOL_TEXT.colRight }, delRows, delCols, fill, look, { id: 'seat', label: TABLE_TOOL_TEXT.seat, pressed: open === 'seat' }];
+    items = [{ id: 'rowBelow', label: TABLE_TOOL_TEXT.rowBelow }, { id: 'colRight', label: TABLE_TOOL_TEXT.colRight }, delRows, delCols, fill, look];
+    if (!table.inBox) items.push({ id: 'seat', label: TABLE_TOOL_TEXT.seat, pressed: open === 'seat' });
     // 칸 안의 표에는 달 수 없다.
     if (table.depth === 0) items.push({ id: 'caption', label: CAPTION_TEXT.name, pressed: open === 'caption' });
     const cell = cursorCell(table, caret);
@@ -124,7 +125,7 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
     const sub: ToolItem[] = [
       ...ALIGNS.map((a): ToolItem => ({ id: ALIGN_PREFIX + a, label: TABLE_TOOL_TEXT[a], pressed: cells.length > 0 && cells.every((c) => c.align === a) })),
       { id: 'pad', label: TABLE_TOOL_TEXT.pad },
-      { id: table.titleRows > 0 ? 'title:off' : 'title:on', label: TABLE_TOOL_TEXT.title, pressed: table.titleRows > 0 },
+      ...(table.inBox ? [] : [{ id: table.titleRows > 0 ? 'title:off' : 'title:on', label: TABLE_TOOL_TEXT.title, pressed: table.titleRows > 0 }]),
       { id: 'equal:width', label: TABLE_TOOL_TEXT.equalWidth, disabled: !severalIn(range, 'width') },
       { id: 'equal:height', label: TABLE_TOOL_TEXT.equalHeight, disabled: !severalIn(range, 'height') },
       back,

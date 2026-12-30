@@ -257,7 +257,7 @@ pub(crate) fn exec(
             Err(EngineError::bad_position())
         }
         // 칸 안에서는 쪽을 나눌 수 없다(`page_break::precheck`가 먼저 거절한다).
-        EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => Err(EngineError::not_editable()),
+        EditCmd::PageBreak { .. } | EditCmd::MakeToc { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => Err(EngineError::not_editable()),
         // 머리말·꼬리말 자리에만 되는 명령이다(표 칸을 가리키면 없는 자리다).
         EditCmd::MakeZone { .. }
         | EditCmd::DropZone { .. }

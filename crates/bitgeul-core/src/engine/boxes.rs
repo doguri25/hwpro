@@ -7,8 +7,11 @@
 //!   넣는 그림과 같다(문단에서 세고, 칸 밖으로 나가지 않는다).
 
 use rhwp::model::control::Control;
-use rhwp::model::shape::{HorzRelTo, ShapeObject, VertRelTo};
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::shape::{HorzRelTo, ShapeObject, TextBox, VertRelTo};
 use rhwp::model::style::FillType;
+use rhwp::model::table::{Cell, Table};
+use rhwp::model::Padding;
 use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
 
@@ -160,6 +163,51 @@ pub(super) fn put_in_cell(core: &mut DocumentCore, at: &TextPos, width: u32, hei
     live.control_mask |= HAS_OBJECT;
     note_make::reflow(core, at)?;
     Ok(PicRef { section: at.section, para: at.para, cell: at.cell.clone(), control: i as u32 })
+}
+
+/// 글 자리 `at`이 글상자 안이면, 그 글상자를 칸 하나짜리 표로 바꿔 놓고 `f`를 부른 뒤 돌려놓는다. rhwp는 글상자를 지나는 길에 표를 만들지
+/// 않고, 칸에 놓인 글상자의 표는 고치지도 않는다. 칸의 너비와 여백은 글상자의 것이라 줄은 같게 잰다. 묶음의 몇째 글상자면 칸도 그만큼 두어
+/// 길은 그대로다. 글상자 밖이면 그대로 부른다.
+pub(super) fn as_cell<T>(
+    core: &mut DocumentCore,
+    at: &TextPos,
+    f: impl FnOnce(&mut DocumentCore) -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    let bad = EngineError::bad_position;
+    let Some(depth) = zone::box_steps(core, at) else { return f(core) };
+    let step = at.cell[depth - 1];
+    let host = TextPos { cell: at.cell[..depth - 1].to_vec(), ..at.clone() };
+    let live = host_mut(core, &host)?.controls.get_mut(step.control as usize).ok_or_else(bad)?;
+    let Control::Shape(shape) = &mut *live else { return Err(bad()) };
+    let (text, inner) = place::box_frame(shape, step.cell).ok_or_else(EngineError::zone_unsupported)?;
+    let pad = Padding { left: text.margin_left, right: text.margin_right, top: text.margin_top, bottom: text.margin_bottom };
+    let grouped = matches!(**shape, ShapeObject::Group(_));
+    let sides = u32::from(pad.left.max(0) as u16) + u32::from(pad.right.max(0) as u16);
+    let (width, height) = (if grouped { inner + sides } else { shape.common().width }, shape.common().height);
+    let mut paragraphs = std::mem::take(&mut box_mut(shape, step.cell).ok_or_else(bad)?.paragraphs);
+    let blank = Cell { row_span: 1, col_span: 1, width, height, padding: pad, apply_inner_margin: true, paragraphs: vec![Paragraph::default()], ..Cell::default() };
+    let cells = (0..=step.cell).map(|i| {
+        let paragraphs = if i == step.cell { std::mem::take(&mut paragraphs) } else { blank.paragraphs.clone() };
+        Cell { col: i as u16, paragraphs, ..blank.clone() }
+    });
+    let mut table = Table { row_count: 1, col_count: step.cell as u16 + 1, padding: pad, cells: cells.collect(), ..Table::default() };
+    (table.common.width, table.common.height) = (width, height);
+    let own = std::mem::replace(live, Control::Table(Box::new(table)));
+
+    let done = f(core);
+
+    let live = host_mut(core, &host)?.controls.get_mut(step.control as usize).ok_or_else(bad)?;
+    let Control::Table(mut lent) = std::mem::replace(live, own) else { return Err(bad()) };
+    let Control::Shape(shape) = live else { return Err(bad()) };
+    if let Some((t, cell)) = box_mut(shape, step.cell).zip(lent.cells.get_mut(step.cell as usize)) {
+        t.paragraphs = std::mem::take(&mut cell.paragraphs);
+    }
+    core.refresh_section_native(at.section as usize).map_err(|e| EngineError::edit_failed(format!("글상자: 다시 맞추기: {e}")))?;
+    done
+}
+
+fn box_mut(shape: &mut ShapeObject, index: u32) -> Option<&mut TextBox> {
+    shape.textbox_shape_at_mut(index as usize)?.drawing_mut()?.text_box.as_mut()
 }
 
 #[cfg(test)]

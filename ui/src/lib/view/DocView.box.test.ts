@@ -6,9 +6,10 @@ import type { DocTab } from '../docs/docs.svelte';
 import { PAPER_MENU_TEXT } from '../edit/paperMenuText';
 import { BOX_TEXT } from '../edit/zoneText';
 import { FormatSession } from '../format/formatSession.svelte';
-import { BOX_LOOK_TEXT, BOX_MAKE_TEXT } from '../picture/pictureText';
-import type { CharProps, EditCmd, TableCellBox } from '../protocol';
+import { BOX_LOOK_TEXT, BOX_MAKE_TEXT, TOOL_LABEL } from '../picture/pictureText';
+import type { CharProps, EditCmd, PicItem, PicRef, TableCellBox, TableItem, TextPos } from '../protocol';
 import { sendTable, type TableHost } from '../table/tableRoutes';
+import { TABLE_TEXT } from '../table/tableText';
 import { TableSession } from '../table/tableSession.svelte';
 import DocView from './DocView.svelte';
 
@@ -161,14 +162,107 @@ test('글을 고르면 글자 도구가 뜨고, 안 되는 명령은 글상자�
   bold!.click();
   expect(h.shaped).toEqual([{ bold: true }]);
   h.fake.calls.length = 0;
-  expect(await h.view.runTableCommand('표', '3x4')).toBe(false);
   expect(await h.view.pageSetup()).toBe(false);
   expect(await h.view.pageBreak()).toBe(false);
   expect(await h.view.pageNumber()).toBe(false);
-  await h.view.insertAtCaret([new File(['x'], 'a.png', { type: 'image/png' })]);
   expect(await h.view.footnote('make')).toBe(false);
-  expect(h.notes).toEqual([BOX_TEXT.table, BOX_TEXT.pageSetup, BOX_TEXT.pageBreak, BOX_TEXT.pageNumber, BOX_TEXT.picture, BOX_TEXT.note]);
+  expect(h.notes).toEqual([BOX_TEXT.pageSetup, BOX_TEXT.pageBreak, BOX_TEXT.pageNumber, BOX_TEXT.note]);
   expect(h.fake.calls.some((c) => c.name === 'doc_edit')).toBe(false);
+});
+
+const FRAMED = { page: 0, height: FAKE_MODEL.lineHeight };
+/**
+ * 상자의 둘째 문단에 두 줄 두 칸짜리 표가, 첫 문단에 그림이 든 문서. 가짜 문서는 상자 안의 글만 알아, 그 표와 그림의 자리는 여기서 답하고
+ * 보낸 명령은 `sent`에 적는다.
+ */
+async function filled() {
+  const h = await setup();
+  const { control } = (await h.fake.docHit(h.id, 0, ...BOX))!.pos.cell[0];
+  const inBox = (para: number, offset = 0): TextPos => ({ section: 0, para: 1, offset, cell: [{ control, cell: 0, para }] });
+  const cell = (i: number, offset = 0): TextPos => ({ ...inBox(1, offset), cell: [...inBox(1).cell, { control: 0, cell: i, para: 0 }] });
+  const at: PicRef = { section: 0, para: 1, cell: inBox(1).cell, control: 0 };
+  const [x, y] = [FRAME.x, FRAME.y + 40];
+  const cells = [0, 1, 2, 3].map((i): TableCellBox => ({
+    row: i >> 1, col: i & 1, rowSpan: 1, colSpan: 1, x: x + (i & 1) * 60, y: y + (i >> 1) * 20, w: 60, h: 20, minW: 5, align: 'top', start: cell(i), end: cell(i, 2),
+  }));
+  const table: TableItem = {
+    at, anchor: inBox(1), page: 0, x, y, w: 120, h: 40, rows: 2, cols: 2, depth: 1, placeW: 200, locked: false, inBox: true, titleRows: 0, splits: true, placement: 'block', cells, over: [],
+  };
+  const pic: PicItem = {
+    at: { section: 0, para: 1, cell: inBox(0).cell, control: 0 }, anchor: inBox(0), page: 0, x: x + 150, y, width: 30, height: 30, placement: 'inline', z: 0, natural: [30, 30], locked: false,
+    inBox: true, over: [], shape: { crop: { left: 0, top: 0, right: 0, bottom: 0 }, angle: 0, flip: { horz: false, vert: false } },
+  };
+  const deep = (p: TextPos) => p.cell.length === 2;
+  const rectOf = (p: TextPos) => ({ ...FRAMED, x: cells[p.cell[1].cell].x + 2 + p.offset * FAKE_MODEL.charWidth, y: cells[p.cell[1].cell].y + 2 });
+  const { docCaret, docHit, docSelect, docEdit } = h.fake;
+  const sent: EditCmd[] = [];
+  vi.spyOn(h.fake, 'docCaret').mockImplementation(async (...a) => (deep(a[1]) ? { ...rectOf(a[1]), zone: 'textBox' } : docCaret.apply(h.fake, a)));
+  vi.spyOn(h.fake, 'docHit').mockImplementation(async (...a) => {
+    const hit = cells.find((c) => a[2] >= c.x && a[2] < c.x + c.w && a[3] >= c.y && a[3] < c.y + c.h);
+    return hit ? { pos: hit.start, rect: rectOf(hit.start), zone: 'textBox' } : docHit.apply(h.fake, a);
+  });
+  // 상자의 문단에서 고르면 상자 안이고, 본문에서 고르면 상자가 달린 자리에서 잘린다.
+  vi.spyOn(h.fake, 'docSelect').mockImplementation(async (...a) => (deep(a[2]) && !deep(a[1])
+    ? { anchor: a[1], focus: a[1].cell.length ? inBox(1) : body(1, 2), rects: [], ...(a[1].cell.length ? { zone: 'textBox' as const } : {}) }
+    : docSelect.apply(h.fake, a)));
+  vi.spyOn(h.fake, 'tables').mockImplementation(async (docId, pages) => ({ docId, revision: h.editor.revision, pages: pages.map((page) => ({ page, tables: page ? [] : [table] })) }));
+  vi.spyOn(h.fake, 'docPictures').mockImplementation(async (docId, pages) => ({ docId, revision: h.editor.revision, pages: pages.map((page) => ({ page, pictures: page ? [] : [pic] })) }));
+  // 글을 고치면 목록을 다시 묻는다.
+  await h.press(...BOX);
+  await h.typed('첫');
+  await h.settle(200);
+  vi.spyOn(h.fake, 'docEdit').mockImplementation(async (...a) => {
+    sent.push(...a[1]);
+    const caret = h.editor.caret!;
+    const r = await docEdit.call(h.fake, h.id, [{ kind: 'InsertText', at: inBox(0), text: '' }]);
+    return { ...r, caret };
+  });
+  return { ...h, at, cell, inBox, cells, pic, sent };
+}
+const tools = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(`[role="toolbar"][aria-label="${label}"] button[data-id]`)];
+
+test('상자 안 표의 칸에서는 Tab으로 다음 칸에 가고, 표 명령이 그 표에 간다. 자리와 캡션은 없다', async () => {
+  const h = await filled();
+  await h.press(h.cells[0].x + 5, h.cells[0].y + 5);
+  await h.settle(100);
+  expect([h.editor.zoneKind, h.editor.inCell]).toEqual(['textBox', true]);
+  await h.key('Tab');
+  expect(h.editor.caret?.pos).toEqual(h.cell(1));
+  await h.key('Tab', { shiftKey: true });
+  expect(h.editor.caret?.pos).toEqual(h.cell(0));
+  await h.settle(400);
+  expect(tools(TABLE_TEXT.toolLabel).map((b) => b.dataset.id)).toEqual(['rowBelow', 'colRight', 'delRows', 'delCols', 'fill', 'look']);
+  h.sent.length = 0;
+  expect(await h.view.runTableCommand('줄아래', '')).toBe(true);
+  expect(h.sent).toEqual([{ kind: 'TableInsertRow', table: h.at, row: 0, below: true }]);
+  h.sent.length = 0;
+  h.notes.length = 0;
+  expect(await h.view.caption('표 1')).toBe(false);
+  expect(await h.view.runTableCommand('제목', '줄')).toBe(false);
+  expect([h.sent, h.notes]).toEqual([[], [BOX_TEXT.tableSeat, BOX_TEXT.tableSeat]]);
+});
+
+test('상자의 글에는 표와 그림을 넣는다', async () => {
+  const h = await filled();
+  await h.press(...BOX);
+  h.sent.length = 0;
+  expect(h.editor.inCell).toBe(false);
+  expect(await h.view.runTableCommand('표', '3x4')).toBe(true);
+  expect(h.sent).toEqual([{ kind: 'TableCreate', at: h.inBox(0, 1), rows: 3, cols: 4 }]);
+  h.sent.length = 0;
+  await h.view.insertAtCaret([new File([png(40, 20) as BlobPart], 'a.png', { type: 'image/png' })]);
+  expect(h.sent).toMatchObject([{ kind: 'InsertPicture', at: h.inBox(0, 1), placement: 'inline' }]);
+  expect(h.notes).toEqual(['표 넣음']);
+});
+
+test('상자 안의 그림을 고르면 놓는 법과 캡션이 없는 도구가 뜬다', async () => {
+  const h = await filled();
+  await h.press(h.pic.x + 10, h.pic.y + 10);
+  await h.settle(300);
+  expect(tools(TOOL_LABEL).map((b) => b.dataset.id)).toEqual(['natural', 'crop', 'turn', 'remove']);
+  h.sent.length = 0;
+  expect(await h.view.caption('그림 1')).toBe(false);
+  expect([h.sent, h.notes.at(-1)]).toEqual([[], BOX_TEXT.pictureSeat]);
 });
 
 /** 머리만 있는 PNG(크기만 읽힌다). */

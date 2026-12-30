@@ -16,6 +16,7 @@ mod flow;
 mod to_md;
 mod to_odt;
 
+pub(crate) use flow::level_of;
 pub(crate) use to_md::place_pictures;
 
 use std::collections::BTreeMap;

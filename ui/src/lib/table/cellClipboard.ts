@@ -304,7 +304,8 @@ export class CellClipboard {
         ed.dispatch({ kind: 'paste', text });
       };
       const { caret, held, zone } = ed.turnSpot;
-      if (zone) return asText;
+      // 글상자의 글에는 글로 넣고, 그 안 표의 칸에는 칸으로 넣는다.
+      if (zone && !ed.inCell) return asText;
       try {
         // 글만으로는 엑셀의 칸인지 여느 글인지 모른다: 고른 칸으로 가린다(이 앱의 글이면 이미 안다).
         const block = got.block ?? (mine || clip.html !== '' ? [[got.text]] : (g: Grid, r: CellRange) => textBlock(got.text, g, r, late !== null));

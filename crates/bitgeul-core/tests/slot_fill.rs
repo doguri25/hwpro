@@ -770,6 +770,7 @@ fn siblings(core: &DocumentCore, p: &TextPos) -> u32 {
     let host = TextPos { cell: up.to_vec(), ..p.clone() };
     match &para(core, &host).controls[step.control as usize] {
         Control::Table(t) => t.cells[step.cell as usize].paragraphs.len() as u32,
+        Control::Shape(s) => s.textbox_shape_at(step.cell as usize).and_then(|s| s.drawing()).and_then(|d| d.text_box.as_ref()).map_or(1, |t| t.paragraphs.len() as u32),
         _ => 1,
     }
 }
@@ -838,12 +839,9 @@ fn a_table_is_not_made_inside_a_value() {
     each(|o, p, form| {
         let (s, want) = first(form);
         let o = filled(o, p, form);
-        // 글상자 안에는 아직 표를 만들지 않는다.
-        let boxed = !p.cell.is_empty() && matches!(para(open(&o).core_for_test(), &at_host(p)).controls[p.cell[0].control as usize], Control::Shape(_));
-        let shut = if boxed { ErrorCode::ZoneUnsupported } else { ErrorCode::PartLocked };
         for offset in 1..6 {
             let mut e = open(&o);
-            assert_eq!(e.apply(&[table(p, s + offset)], 0).expect_err("막힘").code, shut, "{offset}");
+            assert_eq!(e.apply(&[table(p, s + offset)], 0).expect_err("막힘").code, ErrorCode::PartLocked, "{offset}");
             assert_eq!(seen(e.core_for_test(), p), want(VALUE));
             assert!(save(&mut e) == o, "막힌 뒤의 저장본 = 받은 파일");
         }

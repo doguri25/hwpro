@@ -42,7 +42,7 @@ use super::page_def::{self, PageVals};
 use super::tree::{hwpx_tree, Item, Node};
 use super::{
     inner_hwpx, CaptureOptions, Captured, EditedLineSeg, InnerUnit, LayoutPolicy, MergeReport, ModelShape, ParaShape,
-    PreserveBase, PreserveError, PreserveOptions, UnitAt, UnitHash, UnitLock, HEADER_APPEND_M3E,
+    PreserveBase, PreserveError, PreserveOptions, UnitAt, UnitHash, UnitLock, HEADER_APPEND,
 };
 use crate::engine::journal::EditJournal;
 
@@ -1203,7 +1203,7 @@ pub(crate) fn merge(
             r_sections.push(read_text(&mut rz, p)?);
         }
         let used = used_header_refs(&r_sections)?;
-        let aug = augment_header(&o_header, r0, r1h, &used, HEADER_APPEND_M3E).map_err(|_| PreserveError::HeaderChanged)?;
+        let aug = augment_header(&o_header, r0, r1h, &used, HEADER_APPEND).map_err(|_| PreserveError::HeaderChanged)?;
         if aug.header != o_header {
             augmented = Some((aug.header, aug.appended));
         }

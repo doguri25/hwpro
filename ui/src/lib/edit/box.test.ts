@@ -4,7 +4,7 @@ import type { BackendError } from '../backend';
 import { FakeBackend, FAKE_MODEL, type FakeBox } from '../backend.fake';
 import type { TextPos } from '../protocol';
 import { EditorSession } from './editor.svelte';
-import { BOX_TEXT, inTableCell, isMargin, refusedIn } from './zoneText';
+import { BOX_TEXT, inTableCell, isMargin } from './zoneText';
 
 const body = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const inBox = (para: number, offset: number): TextPos => ({ section: 0, para: 1, offset, cell: [{ control: 80, cell: 0, para }] });
@@ -46,6 +46,16 @@ test('한 번 누르면 상자에 커서가 선다. 머리말의 일도 표 칸�
   expect(s.caret).toMatchObject({ zone: 'textBox', pos: inBox(0, 3) });
   expect([s.zoneKind, s.zone, s.zonePage, s.inCell, inTableCell(s.caret), isMargin(s.zoneKind)]).toEqual(['textBox', null, null, false, false, false]);
   expect(fake.calls.some((c) => c.name === 'doc_zone')).toBe(false);
+});
+
+test('상자의 글에도 링크를 걸고 책갈피를 단다', async () => {
+  const { fake, id, s, press } = await setup();
+  await press(1, 0);
+  expect(await s.anchor({ act: 'link', address: 'https://example.com' })).toBe('linked');
+  expect((await fake.docFormat(id, inBox(0, 1), inBox(0, 1))).link).toBe('https://example.com');
+  expect(await s.anchor({ act: 'mark', name: '상자 안' })).toBe('marked');
+  expect((await fake.docBookmarks(id)).bookmarks).toMatchObject([{ name: '상자 안', at: inBox(0, 1) }]);
+  expect(s.zoneKind).toBe('textBox');
 });
 
 test('나오면 그 도형이 달린 본문 자리다. 이어 치면 본문에 들어간다', async () => {
@@ -181,7 +191,6 @@ test('쪽 나누기와 각주 넣기는 보내지 않고 까닭을 말한다', a
   expect(await s.dropNote()).toBe(false);
   expect(said.slice(0, 2)).toEqual([BOX_TEXT.pageBreak, BOX_TEXT.note]);
   expect([fake.calls.filter((c) => c.name === 'doc_edit').length - before, rejected]).toEqual([0, []]);
-  expect(refusedIn('textBox', 'table')).toBe(BOX_TEXT.table);
 });
 
 test('잠긴 상자는 거절만 알리고 커서는 그 안에 남는다', async () => {

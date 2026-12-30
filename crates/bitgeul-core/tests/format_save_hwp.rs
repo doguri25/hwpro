@@ -28,10 +28,12 @@ const TAG_ID_MAPPINGS: u16 = 17;
 const TAG_FACE_NAME: u16 = 19;
 const TAG_CHAR_SHAPE: u16 = 21;
 const TAG_TAB_DEF: u16 = 22;
+const TAG_NUMBERING: u16 = 23;
 const TAG_PARA_SHAPE: u16 = 25;
 /// ID_MAPPINGS 몸의 u32 자리: 글자 모양 수, 탭 정의 수.
 const IDM_CHAR: usize = 9;
 const IDM_TAB_DEF: usize = 10;
+const IDM_NUMBERING: usize = 11;
 
 // ---- 도우미 ----
 
@@ -460,13 +462,31 @@ fn docinfo_non_append_change_is_header_changed() {
     recs.insert(k + 1, dup);
     bump_idm(&mut recs, IDM_CHAR, 1);
     refused(&recs, "무리 가운데");
-    // 허용 밖 태그(TAB_DEF)를 무리 끝에 덧붙임. BORDER_FILL은 M3e가 허용 태그로 더했다(`tests/table_save.rs`).
+    // 허용 밖 태그(NUMBERING)를 무리 끝에 덧붙임. BORDER_FILL은 M3e가, TAB_DEF는 차례가 허용 태그로 더했다.
     let mut recs = good.clone();
-    let b = last(TAG_TAB_DEF);
+    let b = last(TAG_NUMBERING);
     let dup = recs[b].clone();
     recs.insert(b + 1, dup);
-    bump_idm(&mut recs, IDM_TAB_DEF, 1);
+    bump_idm(&mut recs, IDM_NUMBERING, 1);
     refused(&recs, "허용 밖 태그");
+    // 탭(차례의 오른쪽 탭)은 무리 끝에만, 수까지 맞을 때만 받는다.
+    let tab = last(TAG_TAB_DEF);
+    let with_tab = |at: usize, count: i32| {
+        let mut recs = good.clone();
+        let mut new = recs[tab].clone();
+        let end = new.1.len() - 1;
+        new.1[end] ^= 1;
+        recs.insert(at, new);
+        bump_idm(&mut recs, IDM_TAB_DEF, count);
+        recs
+    };
+    let r1 = with_docinfo(&snap.r1, &with_tab(tab + 1, 1));
+    let (out, report) = merge(&snap.base, &r1, &snap.journal, &PreserveOptions::default()).expect("탭 덧붙기");
+    assert_eq!(count_tag(&out, TAG_TAB_DEF), count_tag(&o, TAG_TAB_DEF) + 1);
+    assert!(report.header_appended.contains(&("tabPr".to_string(), 1)), "{report:?}");
+    refused(&with_tab(tab, 1), "탭 무리 가운데");
+    refused(&with_tab(tab + 1, 0), "탭 수");
+    refused(&with_tab(last(TAG_PARA_SHAPE) + 1, 1), "탭 무리 밖");
     // 덧붙였는데 ID_MAPPINGS 수가 맞지 않음.
     let mut recs = good.clone();
     bump_idm(&mut recs, IDM_CHAR, 1);

@@ -24,7 +24,7 @@ use std::sync::Arc;
 use rhwp::model::document::DocInfo;
 use rhwp::model::paragraph::{CharShapeRef, LineSeg, Paragraph};
 use rhwp::model::style::{
-    BorderFill, BorderLine, BorderLineType, Bullet, CenterLine, CharShape, CharShapeMods, DiagonalLine, Fill, FillType, HeadType, Numbering,
+    Alignment, BorderFill, BorderLine, BorderLineType, Bullet, CenterLine, CharShape, CharShapeMods, DiagonalLine, Fill, FillType, HeadType, Numbering,
     ParaShape, ParaShapeMods, SolidFill, TabDef, UnderlineType, PARA_ATTR2_LINE_WRAP_MASK,
 };
 use rhwp::DocumentCore;
@@ -63,6 +63,8 @@ struct Look {
     para_border: Option<BorderFill>,
     tabs: Option<TabDef>,
     head: Head,
+    /// 같은 탭 정의가 문서에 없으면 새로 덧붙이는가(차례만. 저장이 받는다: `preserve/hwpx_header.rs`).
+    mint_tabs: bool,
 }
 
 /// 문단 머리와 그 정의.
@@ -468,6 +470,7 @@ impl Brush {
         let bit = |v: u32, n: u32| Some((v >> n) & 1 == 1);
         let (latin, korean) = break_units(p);
         let head = self.head_id(info);
+        let tab = self.tab_id(info);
         let mods = ParaShapeMods {
             alignment: Some(p.alignment),
             line_spacing: Some(p.line_spacing),
@@ -490,7 +493,7 @@ impl Brush {
             vertical_align: Some(((p.attr1 >> 20) & 3) as u8),
             english_break_unit: Some(latin),
             korean_break_unit: Some(korean),
-            tab_def_id: self.tab_id(info),
+            tab_def_id: tab,
             numbering_id: head.and_then(|h| h.1),
             border_fill_id: self.para_border_id(info),
             border_spacing: Some(p.border_spacing),
@@ -500,6 +503,9 @@ impl Brush {
         let mut new = mods.apply_to(&info.para_shapes.get(usize::from(base)).cloned().unwrap_or_default());
         new.attr1 = (new.attr1 & !(CONDENSE | GRID)) | (p.attr1 & (CONDENSE | GRID));
         let info = &mut core.document_mut().doc_info;
+        if let (None, true, Some(t)) = (tab, self.look.mint_tabs, &self.look.tabs) {
+            new.tab_def_id = place(&mut info.tab_defs, &mut info.raw_stream_dirty, t.clone()) as u16;
+        }
         place(&mut info.para_shapes, &mut info.raw_stream_dirty, new) as u16
     }
 
@@ -703,6 +709,24 @@ impl DocEngine {
     }
 }
 
+/// 차례의 줄: 문단 모양 `para_id`에서 왼쪽을 `inset`만큼 더 들이고 머리와 쪽 나눔을 떼고 탭을 `tabs`로 바꾼 본보기. 문서에 그런 탭이
+/// 없으면 입힐 때 새로 만든다.
+pub(super) fn toc_line(info: &DocInfo, char_id: u32, para_id: u16, inset: i32, tabs: TabDef) -> Option<Brush> {
+    let mut look = Arc::into_inner(of(info, char_id, para_id)?.look)?;
+    let mods = ParaShapeMods {
+        alignment: Some(Alignment::Left),
+        margin_left: Some(look.paras.margin_left + inset),
+        head_type: Some(HeadType::None),
+        para_level: Some(0),
+        keep_with_next: Some(false),
+        page_break_before: Some(false),
+        ..ParaShapeMods::default()
+    };
+    look.paras = mods.apply_to(&look.paras);
+    (look.head, look.tabs, look.mint_tabs) = (Head::None, Some(tabs), true);
+    Some(Brush { look: Arc::new(look), here: true })
+}
+
 /// 모양 표 `info`에서 글자 모양 `char_id`와 문단 모양 `para_id`의 본보기.
 pub(super) fn of(info: &DocInfo, char_id: u32, para_id: u16) -> Option<Brush> {
     let chars = info.char_shapes.get(char_id as usize)?.clone();
@@ -715,6 +739,7 @@ pub(super) fn of(info: &DocInfo, char_id: u32, para_id: u16) -> Option<Brush> {
         para_border: from_one(&info.border_fills, paras.border_fill_id).cloned(),
         tabs: info.tab_defs.get(usize::from(paras.tab_def_id)).cloned(),
         head: head_of(info, &paras),
+        mint_tabs: false,
         chars,
         paras,
     };

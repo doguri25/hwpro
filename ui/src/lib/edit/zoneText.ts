@@ -168,8 +168,8 @@ export const BOX_TEXT = {
   cut: '글상자보다 글이 길어 넘친 줄이 보이지 않습니다. 손잡이를 끌어 늘리면 보이고, 글은 그대로 저장됩니다.',
   // ---- 그 안에서 아직 안 되는 일 ----
   note: '글상자에는 아직 각주를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
-  table: '글상자에서는 아직 표를 넣거나 고칠 수 없습니다. Esc로 본문에 나온 뒤 하세요.',
-  picture: '글상자에는 아직 그림을 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
+  tableSeat: '글상자 안의 표는 아직 자리와 크기, 제목 줄, 캡션을 바꿀 수 없습니다. 줄과 칸, 배경과 테두리는 바꿀 수 있습니다.',
+  pictureSeat: '글상자 안의 그림은 글자처럼만 놓이고 캡션을 달 수 없습니다. 크기와 자르기, 돌리기는 됩니다.',
   textBox: '글상자 안에는 글상자를 넣을 수 없습니다. Esc로 본문에 나온 뒤 넣으세요.',
   style: '글상자에는 아직 스타일을 입힐 수 없습니다. 글자와 문단 모양은 바꿀 수 있습니다.',
   pageBreak: '글상자에서는 쪽을 나눌 수 없습니다. Esc로 본문에 나온 뒤 나누세요.',
@@ -180,8 +180,12 @@ export const BOX_TEXT = {
 } as const;
 
 /** 머리말·꼬리말이나 각주, 미주, 글상자 안에서 안 되는 일의 까닭. */
-export const refusedIn = (z: CaretZone, what: 'table' | 'picture' | 'textBox' | 'style' | 'pageBreak' | 'pageSetup' | 'ai' | 'summary'): string =>
-  (z === 'footnote' ? NOTE_TEXT : z === 'endnote' ? ENDNOTE_TEXT : z === 'textBox' ? BOX_TEXT : ZONE_TEXT)[what];
+export const refusedIn = (z: CaretZone, what: 'textBox' | 'style' | 'pageBreak' | 'pageSetup' | 'ai' | 'summary'): string => (z === 'textBox' ? BOX_TEXT : textOf(z))[what];
+
+const textOf = (z: Exclude<CaretZone, 'textBox'>) => (z === 'footnote' ? NOTE_TEXT : z === 'endnote' ? ENDNOTE_TEXT : ZONE_TEXT);
+
+/** 표나 그림을 넣을 수 없는 까닭(글상자에는 넣을 수 있다). */
+export const noObjectsIn = (z: Exclude<CaretZone, 'textBox'>, what: 'table' | 'picture'): string => textOf(z)[what];
 
 /**
  * 띠 한 줄: 무엇에 들어와 있고, 고치면 어디까지 바뀌는가. 아직 없음 > 고칠 수 없음 > 감춤 > 이어받음 > 적용 쪽 가운데 하나만

@@ -242,6 +242,8 @@ fn edit_cmds() -> Vec<EditCmd> {
         EditCmd::SetLink { start: body(1, 2), end: body(1, 2), address: None },
         EditCmd::AddBookmark { at: body(1, 2), name: "둘째 장".into() },
         EditCmd::DropBookmark { at: body(1, 2), name: "둘째 장".into() },
+        EditCmd::MakeToc { at: body(2, 3), depth: Some(2), refresh: false },
+        EditCmd::MakeToc { at: body(2, 3), depth: None, refresh: true },
     ]
 }
 fn page_number_state() -> PageNumberState {
@@ -290,6 +292,7 @@ fn doc_tables() -> DocTables {
                     rows: 1,
                     cols: 2,
                     depth: 0,
+                    in_box: false,
                     place_w: 600.0,
                     locked: false,
                     title_rows: 1,
@@ -431,6 +434,7 @@ fn page_pictures() -> PagePictures {
                 natural: Some([640, 480]),
                 locked: false,
                 boxed: false,
+                in_box: false,
                 look: None,
                 shape: Some(PicShape { crop: Some(PicCrop { left: 2_500, top: 0, right: 0, bottom: 1_000 }), angle: 90, flip: PicFlip { horz: true, vert: false } }),
                 caption: Some(CaptionInfo { text: "학교 전경".into(), side: CaptionSide::Bottom, fixed: false }),
@@ -451,6 +455,7 @@ fn page_pictures() -> PagePictures {
                 natural: None,
                 locked: false,
                 boxed: true,
+                in_box: false,
                 look: Some(BoxLook {
                     line: Some(BorderLine { style: Some(LineStyle::Solid), width: Some(1), color: Some("#000000".into()) }),
                     fill: Some("#ffffff".into()),
@@ -1283,7 +1288,9 @@ fn edit_cmds_roundtrip() {
             "SetLink",
             "SetLink",
             "AddBookmark",
-            "DropBookmark"
+            "DropBookmark",
+            "MakeToc",
+            "MakeToc"
         ]
     );
     assert!(file[4].as_object().unwrap().contains_key("expect"));
@@ -1485,6 +1492,8 @@ fn error_codes_all_have_korean_message() {
             "CONVERT_FAILED",
             "CONVERT_STALE",
             "MD_PICTURE_UNSAVED",
+            "NO_HEADINGS",
+            "NO_TOC",
         ]
     );
     for (code, text) in [
@@ -1930,7 +1939,7 @@ fn edit_result_leaves_out_the_keys_of_empty_lists() {
 
 #[test]
 fn error_codes_include_format() {
-    assert_eq!(ErrorCode::ALL.len(), 89);
+    assert_eq!(ErrorCode::ALL.len(), 91);
     assert_eq!(CmdError::new(ErrorCode::StyleNotFound).message, "그런 스타일이 없습니다. 목록에서 골라 주세요.");
     assert_eq!(CmdError::new(ErrorCode::FontNotFound).message, "그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.");
     assert_eq!(
@@ -2011,7 +2020,7 @@ fn edit_result_has_cells_key() {
 
 #[test]
 fn error_codes_include_tables() {
-    assert_eq!(ErrorCode::ALL.len(), 89);
+    assert_eq!(ErrorCode::ALL.len(), 91);
     for (code, name, msg) in [
         (ErrorCode::CellsNotRect, "CELLS_NOT_RECT", "네모 모양으로 고른 칸만 합칠 수 있습니다."),
         (ErrorCode::LastRow, "LAST_ROW", "표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요."),
@@ -2126,7 +2135,7 @@ fn history_restored_matches_contract() {
 
 #[test]
 fn error_codes_has_40_in_order() {
-    assert_eq!(ErrorCode::ALL.len(), 89);
+    assert_eq!(ErrorCode::ALL.len(), 91);
     assert_eq!(ErrorCode::ALL[37], ErrorCode::SideEffectLocked);
     assert_eq!(ErrorCode::ALL[38], ErrorCode::HistoryUnreadable);
     assert_eq!(ErrorCode::ALL[39], ErrorCode::RestoreBlocked);

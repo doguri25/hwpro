@@ -43,6 +43,32 @@ pub fn check_once(snap: &SaveSnapshot, out: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// 모든 쪽의 그림. 좌표는 소수 셋째 자리까지만 본다(더하는 차례에 따라 끝자리가 다르다).
+pub fn svgs(e: &mut crate::engine::DocEngine) -> Vec<String> {
+    let round = |svg: &str| {
+        let mut out = String::with_capacity(svg.len());
+        for (i, part) in svg.split('.').enumerate() {
+            if i > 0 {
+                out.push('.');
+            }
+            let digits = part.bytes().take_while(u8::is_ascii_digit).count();
+            let after = i > 0 && out.trim_end_matches('.').ends_with(|c: char| c.is_ascii_digit());
+            if after && digits > 3 {
+                let kept = (part[..4].parse::<u32>().unwrap_or(0) + 5) / 10;
+                out.push_str(&format!("{kept:03}"));
+                out.push_str(&part[digits..]);
+            } else if after {
+                out.push_str(&format!("{:0<3}", &part[..digits]));
+                out.push_str(&part[digits..]);
+            } else {
+                out.push_str(part);
+            }
+        }
+        out
+    };
+    (0..e.page_count()).map(|p| round(&e.render_svg(p).expect("그리기"))).collect()
+}
+
 /// `pages`쪽 문서. 쪽마다 10문단, 문단마다 "빛글 시험 {쪽}-{줄}"(1부터), 쪽 사이는 강제 쪽 나눔.
 fn build(pages: u32) -> DocumentCore {
     let pages = pages.max(1);
@@ -2191,6 +2217,7 @@ pub fn paragraph_at<'a>(core: &'a mut DocumentCore, at: &crate::protocol::TextPo
             Control::Header(h) => &mut h.paragraphs,
             Control::Footer(f) => &mut f.paragraphs,
             Control::Footnote(n) => &mut n.paragraphs,
+            Control::Shape(s) => &mut s.drawing_mut().and_then(|d| d.text_box.as_mut()).expect("글상자").paragraphs,
             _ => unreachable!("글이 든 자리"),
         };
         p = &mut paras[step.para as usize];
@@ -2207,6 +2234,7 @@ pub fn paragraph_of<'a>(core: &'a DocumentCore, at: &crate::protocol::TextPos) -
             Control::Header(h) => &h.paragraphs,
             Control::Footer(f) => &f.paragraphs,
             Control::Footnote(n) => &n.paragraphs,
+            Control::Shape(s) => &s.drawing().and_then(|d| d.text_box.as_ref()).expect("글상자").paragraphs,
             _ => unreachable!("글이 든 자리"),
         };
         &paras[step.para as usize]

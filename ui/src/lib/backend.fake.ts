@@ -685,6 +685,8 @@ const MESSAGES = {
   WRITE_FAILED: '파일을 쓰지 못했습니다.',
   CONVERT_FAILED: '다른 형식으로 바꾸지 못해 파일을 만들지 않았습니다. 이 문서는 그대로입니다.',
   CONVERT_STALE: '그사이 문서를 고쳐서 달라지는 것을 다시 살펴봐야 합니다.',
+  NO_HEADINGS: "차례에 담을 제목이 없습니다. 제목 문단에 '개요 1' 같은 개요 스타일을 먼저 입혀 주세요.",
+  NO_TOC: '새로 고칠 차례가 없습니다. 차례를 넣을 자리에서 /차례를 입력해 주세요.',
   NAME_TAKEN: '그 이름의 파일이 이미 있습니다. 다른 이름을 적거나, 덮어쓰려면 확장자까지 적어 주세요.',
   CELLS_NOT_RECT: '네모 모양으로 고른 칸만 합칠 수 있습니다.',
   LAST_ROW: '표의 줄을 모두 지울 수는 없습니다. 표를 지우려면 /표지우기를 쓰세요.',
@@ -1764,7 +1766,8 @@ export class FakeBackend implements AppBackend {
       after = { ...before, marks: before.marks.toSpliced(i, 1) };
     }
     if (format === 'md' || format === 'odt') throw fail('NOT_EDITABLE');
-    if (this.marginOf(m, at) || at.cell.length > 1) throw fail('ZONE_UNSUPPORTED');
+    const zone = this.marginOf(m, at);
+    if (zone && m.margins?.[zone]?.end) throw fail('ZONE_UNSUPPORTED');
     if (m.viewOnly || this.locked.get(e.docId)?.has(at.para)) throw fail('PART_LOCKED');
     this.clearCompose(m);
     m.undo.push({
@@ -2969,6 +2972,29 @@ export class FakeBackend implements AppBackend {
         w.shapes[at.para] = { ...w.shapes[at.para], pageBreak: true };
         return at;
       }
+      case 'MakeToc': {
+        // 핵심부의 규칙을 얇게: 제목 스타일의 문단을 모아 `제목 탭 쪽`을 넣는다. 고치기는 이어진 그런 줄을 갈아 넣는다.
+        if (c.at.cell.length > 0) throw fail('NOT_EDITABLE');
+        this.checkPos(c.at, paras);
+        const line = (t: string) => /\S\t\d+$/.test(t);
+        const level = (p: number) => Number(/^(?:제목|개요) (\d+)$/.exec(STYLES.find((x) => x.id === w.shapes[p].style)?.name ?? '')?.[1] ?? 9);
+        const old = c.refresh || line(paras[c.at.para]) ? (line(paras[c.at.para]) ? c.at.para : paras.findIndex(line)) : -1;
+        if (c.refresh && old < 0) throw fail('NO_TOC');
+        let from = c.at.para;
+        let gone = 0;
+        if (old >= 0) {
+          for (from = old; from > 0 && line(paras[from - 1]); ) from--;
+          while (line(paras[from + gone] ?? '')) gone++;
+        } else if (c.at.offset > 0) from = this.applyCmd(w, { kind: 'SplitParagraph', at: c.at }, locks, info).para;
+        const heads = paras.flatMap((t, p) => (!line(t) && t.trim() !== '' && level(p) <= (c.depth ?? 3) ? [p] : []));
+        if (heads.length === 0) throw fail('NO_HEADINGS');
+        const moved = (p: number) => (p < from ? p : p + heads.length - gone);
+        const lines = heads.map((p) => `${paras[p]}\t${Math.floor(moved(p) / FAKE_MODEL.parasPerPage) + 1}`);
+        paras.splice(from, gone, ...lines);
+        w.shapes.splice(from, gone, ...lines.map((t) => newShape(cpLen(t))));
+        this.movePics(w, (p) => ({ ...p, para: moved(p.para) }));
+        return old >= 0 ? at0(c.at.para < from ? c.at.para : c.at.para < from + gone ? from : moved(c.at.para), c.at.para < from || c.at.para >= from + gone ? c.at.offset : 0) : at0(from + lines.length, 0);
+      }
       case 'SetPageNumber': {
         if (c.pos > 10 || c.style > 16) throw fail('BAD_ARGS');
         if (c.section !== 0) throw fail('BAD_POSITION');
@@ -3335,6 +3361,7 @@ export class FakeBackend implements AppBackend {
       case 'SplitParagraph':
       case 'JoinWithPrevious':
       case 'PageBreak':
+      case 'MakeToc':
         return { ...c.at, cell: [] };
       case 'SetPage':
         return at0(0, 0);

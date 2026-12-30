@@ -75,6 +75,7 @@ pub mod picture_store;
 pub(crate) mod pictures;
 pub(crate) mod table;
 pub(crate) mod table_query;
+mod toc;
 pub mod save;
 mod seam;
 pub(crate) mod slot;
@@ -578,6 +579,12 @@ impl DocEngine {
         // 쪽 번호도 혼자 온다(N2): 놓을 문단을 지금 쪽 나눔으로 고르는데, 묶음 안에서는 앞 명령의 쪽 나눔이 아직 없다.
         if cmds.len() > 1 && cmds.iter().any(|c| matches!(c, EditCmd::SetPageNumber { .. })) {
             return Err(EngineError::new(ErrorCode::BadArgs, "쪽 번호 명령은 혼자 와야 함"));
+        }
+        if cmds.iter().any(|c| matches!(c, EditCmd::MakeToc { .. })) {
+            let [EditCmd::MakeToc { at, depth, refresh }] = cmds else {
+                return Err(EngineError::new(ErrorCode::BadArgs, "차례 명령은 혼자 와야 함"));
+            };
+            return self.make_toc(at, *depth, *refresh, now_ms);
         }
         if cmds.len() > 1 && cmds.iter().any(zone_make::is_arrange) {
             return Err(EngineError::new(ErrorCode::BadArgs, "머리말·꼬리말 만들기·지우기·홀짝·감추기는 혼자 와야 함"));
@@ -1883,7 +1890,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
     let one = |p: &TextPos, need: Need| Ok(vec![(p.clone(), need)]);
     let start = edit::start_pos(cmd);
     let whole = zone_edit::is_in(core, &start) && !zone_edit::is_box(core, &start);
-    if whole && !zone_make::is_arrange(cmd) && !note_make::is_note_cmd(cmd) {
+    if whole && !zone_make::is_arrange(cmd) && !note_make::is_note_cmd(cmd) && !anchor::is_anchor(cmd) {
         return one(&start, Need::Text);
     }
     match cmd {

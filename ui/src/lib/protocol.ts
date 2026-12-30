@@ -59,7 +59,7 @@ export const ERROR_CODES = [
   // AI를 끈 기록이 가득 찼거나 깨져서 모든 문서를 막았음.
   'AI_OFF_FULL', 'AI_OFF_UNREAD',
   // 다른 형식으로 저장: 바꾸지 못했음, 살펴본 뒤 문서를 고쳤음.
-  'CONVERT_FAILED', 'CONVERT_STALE', 'MD_PICTURE_UNSAVED',
+  'CONVERT_FAILED', 'CONVERT_STALE', 'MD_PICTURE_UNSAVED', 'NO_HEADINGS', 'NO_TOC',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
@@ -272,6 +272,8 @@ export type EditCmd =
   | { kind: 'ReplaceRange'; start: TextPos; end: TextPos; text: string; expect: string }
   /** 쪽 나누기: on = `at`에서 새 쪽을 시작(문단 맨 앞이면 표시만, 가운데면 문단을 나눈다), off = 그 문단의 쪽 나눔을 지운다. */
   | { kind: 'PageBreak'; at: TextPos; on: boolean }
+  /** 차례. 혼자 보낸다. `depth`는 1~7(없으면 3), `refresh`면 있는 차례를 새로 고친다. */
+  | { kind: 'MakeToc'; at: TextPos; depth?: number; refresh?: boolean }
   /** 쪽 번호(혼자 온다): `pos` 0 없애기, 1~3 위(왼쪽·가운데·오른쪽), 4~6 아래, 7~10 바깥·안쪽. `style` 번호 모양(0 = 1·2·3), `dash` 양옆 줄표. */
   | { kind: 'SetPageNumber'; section: number; pos: number; style: number; dash: boolean }
   /** 용지와 여백: 구역 하나의 값을 모두 준다(바꾸지 않을 값은 `docPageSetup`이 준 것 그대로). 값의 뜻은 `PageSetup`과 같다. */
@@ -474,6 +476,8 @@ export interface PicItem {
   over: [number, number, number, number][];
   /** 그림이 아니라 글상자다. 테두리를 눌러야 골라지고, 안을 누르면 글을 고친다. */
   box?: true;
+  /** 글상자 안에 놓인 그림이다. 늘 글자처럼 놓이고 캡션을 달 수 없다. */
+  inBox?: true;
   /** 글상자의 지금 선과 배경. 그림이면 없다. */
   look?: BoxLook;
   /** 그림이 잘리고 돌아간 모양. 글상자면 없다. */
@@ -519,6 +523,8 @@ export interface TableCellBox { row: number; col: number; rowSpan: number; colSp
 export type TablePlacement = 'inline' | 'block' | 'wrap';
 export interface TableItem { at: TableRef; anchor: TextPos; page: number; x: number; y: number; w: number; h: number;
   rows: number; cols: number; depth: number; placeW: number; locked: boolean;
+  /** 글상자 안의 표다. 표의 자리와 크기, 제목 줄, 캡션은 바꿀 수 없다. */
+  inBox?: true;
   /** 쪽을 넘으면 되풀이할 맨 위 줄 수. */
   titleRows: number;
   /** 쪽을 넘으면 나뉘는가. 거짓이면 제목 줄이 있어도 되풀이될 일이 없다. */
@@ -1331,6 +1337,8 @@ export function isEditCmd(v: unknown): v is EditCmd {
     case 'JoinWithPrevious':
     case 'DropZone':
       return hasExactKeys(v, ['kind', 'at']) && isTextPos(v.at);
+    case 'MakeToc':
+      return hasExactKeys(v, ['kind', 'at', ...given(v, ['depth', 'refresh'])]) && isTextPos(v.at) && (v.depth === undefined || (isUint(v.depth) && v.depth >= 1 && v.depth <= 7)) && (v.refresh === undefined || isBool(v.refresh));
     case 'PageBreak':
     case 'SplitOddEven':
       return hasExactKeys(v, ['kind', 'at', 'on']) && isTextPos(v.at) && isBool(v.on);

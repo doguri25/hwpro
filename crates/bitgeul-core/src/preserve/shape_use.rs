@@ -8,7 +8,7 @@
 //!
 //! 쓰임(`shape_use`)은 모형 전체에서 센다: 모든 문단(본문, 칸, 글상자, 머리말·꼬리말, 각주·미주, 숨은 설명, 메모,
 //! 캡션, 바탕쪽)의 글자 모양 구간·문단 모양, 스타일·번호·글머리표가 가리키는 모양, 글자 겹침·누름틀 안내문의
-//! 글자 모양. 글꼴은 남는 글자 모양이 가리키는 것이다. 모르는 컨트롤(`Control::Unknown`)을 만나면 다 세었다고
+//! 글자 모양. 글꼴은 남는 글자 모양이, 탭은 남는 문단 모양이 가리키는 것이다. 모르는 컨트롤(`Control::Unknown`)을 만나면 다 세었다고
 //! 할 수 없으므로(`complete == false`) 떼지 않는다.
 //!
 //! hwp만 뗀다. hwpx는 머리 덧붙이기 병합(`hwpx_header` 규칙 4)이 R1 머리에서 쓰이지 않는 꼬리를 이미 빼므로 결과가
@@ -21,7 +21,7 @@ use rhwp::model::control::{Control, FieldType};
 use rhwp::model::document::{DocInfo, Document};
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::shape::{Caption, ShapeObject};
-use rhwp::model::style::{CharShape, Font, HeadType, ParaShape};
+use rhwp::model::style::{CharShape, Font, HeadType, ParaShape, TabDef};
 use rhwp::DocumentCore;
 
 use super::records::parse_recs;
@@ -33,6 +33,7 @@ pub const LANGS: usize = 7;
 const TAG_ID_MAPPINGS: u16 = 17;
 const TAG_FACE_NAME: u16 = 19;
 const TAG_CHAR_SHAPE: u16 = 21;
+const TAG_TAB_DEF: u16 = 22;
 const TAG_PARA_SHAPE: u16 = 25;
 
 /// 기준(R0', 곧 고치기 전 모형)의 표 크기. 이보다 뒤의 번호만 뗄 수 있다.
@@ -41,6 +42,8 @@ pub struct OCounts {
     pub char_shapes: usize,
     pub para_shapes: usize,
     pub fonts: [usize; LANGS],
+    /// 셀 수 없으면 `usize::MAX`(탭은 떼지 않는다).
+    pub tabs: usize,
 }
 
 impl OCounts {
@@ -50,6 +53,7 @@ impl OCounts {
             char_shapes: info.char_shapes.len(),
             para_shapes: info.para_shapes.len(),
             fonts: std::array::from_fn(|l| info.font_faces.get(l).map_or(0, Vec::len)),
+            tabs: info.tab_defs.len(),
         }
     }
 
@@ -66,8 +70,9 @@ impl OCounts {
         for (l, f) in fonts.iter_mut().enumerate() {
             *f = at(1 + l)?;
         }
-        let o = OCounts { char_shapes: at(9)?, para_shapes: at(13)?, fonts };
         let count = |t: u16| recs.iter().filter(|r| r.tag == t).count();
+        let tabs = at(10).filter(|n| *n == count(TAG_TAB_DEF)).unwrap_or(usize::MAX);
+        let o = OCounts { char_shapes: at(9)?, para_shapes: at(13)?, fonts, tabs };
         (count(TAG_CHAR_SHAPE) == o.char_shapes
             && count(TAG_PARA_SHAPE) == o.para_shapes
             && count(TAG_FACE_NAME) == o.fonts.iter().sum::<usize>())
@@ -287,9 +292,9 @@ fn keep_len(len: usize, o: usize, used: &[bool]) -> usize {
     k
 }
 
-/// 남길 길이(글자 모양, 문단 모양, 언어마다 글꼴). 글꼴은 남는 글자 모양 전부가 가리키는 것을 남긴다
+/// 남길 길이(글자 모양, 문단 모양, 언어마다 글꼴, 탭). 글꼴은 남는 글자 모양 전부가 가리키는 것을 남긴다
 /// (가운데라 남는, 쓰이지 않는 글자 모양이 가리키는 새 글꼴도).
-fn keep_lens(info: &DocInfo, u: &ShapeUse, o: &OCounts) -> (usize, usize, [usize; LANGS]) {
+fn keep_lens(info: &DocInfo, u: &ShapeUse, o: &OCounts) -> (usize, usize, [usize; LANGS], usize) {
     let kc = keep_len(info.char_shapes.len(), o.char_shapes, &u.char_shapes);
     let kp = keep_len(info.para_shapes.len(), o.para_shapes, &u.para_shapes);
     let mut fu = u.clone();
@@ -300,7 +305,13 @@ fn keep_lens(info: &DocInfo, u: &ShapeUse, o: &OCounts) -> (usize, usize, [usize
         let len = info.font_faces.get(l).map_or(0, Vec::len);
         keep_len(len, o.fonts[l], &fu.fonts[l])
     });
-    (kc, kp, kf)
+    let mut tabs = vec![false; info.tab_defs.len()];
+    for p in info.para_shapes.iter().take(kp) {
+        if let Some(t) = tabs.get_mut(usize::from(p.tab_def_id)) {
+            *t = true;
+        }
+    }
+    (kc, kp, kf, keep_len(tabs.len(), o.tabs, &tabs))
 }
 
 /// 뗀 꼬리(되붙일 것)와 떼기 전 더러움 표시.
@@ -309,6 +320,7 @@ pub struct Tails {
     pub char_shapes: Vec<CharShape>,
     pub para_shapes: Vec<ParaShape>,
     pub fonts: [Vec<Font>; LANGS],
+    pub tabs: Vec<TabDef>,
     dirty: bool,
 }
 
@@ -319,7 +331,8 @@ pub fn trim_tail(info: &mut DocInfo, u: &ShapeUse, o: &OCounts) -> Tails {
     if !u.complete {
         return t;
     }
-    let (kc, kp, kf) = keep_lens(info, u, o);
+    let (kc, kp, kf, kt) = keep_lens(info, u, o);
+    t.tabs = info.tab_defs.split_off(kt.min(info.tab_defs.len()));
     t.char_shapes = info.char_shapes.split_off(kc.min(info.char_shapes.len()));
     t.para_shapes = info.para_shapes.split_off(kp.min(info.para_shapes.len()));
     for (l, keep) in kf.iter().enumerate() {
@@ -334,6 +347,7 @@ pub fn trim_tail(info: &mut DocInfo, u: &ShapeUse, o: &OCounts) -> Tails {
 pub fn restore(info: &mut DocInfo, t: Tails) {
     info.char_shapes.extend(t.char_shapes);
     info.para_shapes.extend(t.para_shapes);
+    info.tab_defs.extend(t.tabs);
     for (l, f) in t.fonts.into_iter().enumerate() {
         if let Some(v) = info.font_faces.get_mut(l) {
             v.extend(f);
@@ -355,9 +369,9 @@ impl<'a> TrimGuard<'a> {
             let doc = core.document();
             let u = shape_use(doc);
             let info = &doc.doc_info;
-            let (kc, kp, kf) = keep_lens(info, &u, o);
+            let (kc, kp, kf, kt) = keep_lens(info, &u, o);
             let now = OCounts::of(info);
-            let nothing = kc == now.char_shapes && kp == now.para_shapes && kf == now.fonts;
+            let nothing = kc == now.char_shapes && kp == now.para_shapes && kf == now.fonts && kt == now.tabs;
             (u.complete && !nothing).then_some((u, *o))
         });
         let tails = plan.map(|(u, o)| trim_tail(&mut core.document_mut().doc_info, &u, &o));

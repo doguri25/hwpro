@@ -4,7 +4,7 @@ import type { BackendError } from '../backend';
 import { FakeBackend, FAKE_MODEL, type FakeNote } from '../backend.fake';
 import type { EditCmd, TextPos } from '../protocol';
 import { EditorSession } from './editor.svelte';
-import { inTableCell, NOTE_TEXT, refusedIn, ZONE_TEXT } from './zoneText';
+import { inTableCell, NOTE_TEXT, noObjectsIn, refusedIn, ZONE_TEXT } from './zoneText';
 
 const body = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const inNote = (note: number, host: number, para: number, offset: number): TextPos => ({
@@ -255,7 +255,11 @@ describe('아직 안 되는 일', () => {
   });
 
   test('각주와 머리말은 저마다의 말로 까닭을 말한다', () => {
-    for (const what of ['table', 'picture', 'style', 'pageBreak', 'pageSetup', 'ai', 'summary'] as const) {
+    for (const what of ['table', 'picture'] as const) {
+      expect(noObjectsIn('footnote', what)).toMatch(/^각주/);
+      expect([noObjectsIn('header', what), noObjectsIn('footer', what)]).toEqual([ZONE_TEXT[what], ZONE_TEXT[what]]);
+    }
+    for (const what of ['style', 'pageBreak', 'pageSetup', 'ai', 'summary'] as const) {
       expect(refusedIn('footnote', what)).toMatch(/^각주/);
       expect([refusedIn('header', what), refusedIn('footer', what)]).toEqual([ZONE_TEXT[what], ZONE_TEXT[what]]);
     }

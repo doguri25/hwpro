@@ -1,11 +1,13 @@
 //! hwpx 머리(`Contents/header.xml`)의 단위 검사. 병합(`hwpx_header`)을 부르지 않고 O·R0'·R1·병합본의 머리 글만 보고 다시 판단한다.
 //!
-//! - 병합본의 머리에서 글꼴·테두리 배경·글자 모양·문단 모양 표 끝에 늘어난 요소를 빼고 그 표의 수를 되돌리면 O의 머리와 바이트까지
+//! - 병합본의 머리에서 글꼴·테두리 배경·글자 모양·탭·문단 모양 표 끝에 늘어난 요소를 빼고 그 표의 수를 되돌리면 O의 머리와 바이트까지
 //!   같다. 수는 늘어난 만큼 늘었다.
 //! - 늘어난 요소마다 R1의 같은 자리에 늘어난 요소가 있고 번호가 같다. 그리고 O의 어느 요소 하나를 두고 보아, 속성과 자식마다 R0'에서
 //!   R1로 바뀌지 않은 것은 O의 것(O에 없으면 없다), 바뀐 것은 R1의 것이다.
 //! - R0'에서 바뀐 자식이 O에 없으면 받지 않는다: rhwp가 채운 기본값과 받은 파일의 뜻이 같은지 모른다. 글자 모양의 밑줄·취소선·
 //!   외곽선·그림자만 받는다(없으면 그리지 않는다는 뜻뿐이다). 그때는 R1의 자식이 통째로 있어야 한다.
+//! - 늘어난 탭(`tabPr`)은 O와 견주지 않고 R1의 것과 통째로 같아야 한다. 늘어난 것 가운데 끝의 탭은 늘어난
+//!   문단 모양이 가리킨다.
 //! - 글자 모양의 음영이 '없음'으로 바뀐 것은 rhwp의 `#FFFFFFFF`가 아니라 `none`으로 적혀 있어야 한다(rhwp는 둘을 같은 값으로 읽는다).
 //! - 글자 모양의 자식은 O에서 차례가 맞았으면 병합본에서도 정해진 차례다.
 //! - 늘어난 요소의 이름은 O나 R1에 나오는 이름공간의 것이다. R1에서 선언하지 않은 접두어의 이름은 아는 이름에 들지 않는다: rhwp는
@@ -19,10 +21,11 @@ use std::ops::Range;
 use super::hwpx::{attr_spans, local, norm_tokens, prefix, root_namespaces, scan_tags, TagKind, Tok};
 
 /// 끝에 늘어날 수 있는 표: (담는 요소, 요소, 수 속성).
-const LISTS: [(&str, &str, &str); 4] = [
+const LISTS: [(&str, &str, &str); 5] = [
     ("fontface", "font", "fontCnt"),
     ("borderFills", "borderFill", "itemCnt"),
     ("charProperties", "charPr", "itemCnt"),
+    ("tabProperties", "tabPr", "itemCnt"),
     ("paraProperties", "paraPr", "itemCnt"),
 ];
 
@@ -289,11 +292,22 @@ fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
             let (new, asked) = (element(text)?, element(r1.get(n_list.items.get(had + i)?.clone())?)?);
             if new.attrs.get("id") != asked.attrs.get("id")
                 || !names(text, &x_ns, From::Piece)?.is_subset(&known)
-                || !bases.iter().any(|(o, b)| grown(o, b, &asked, &new, true))
+                || !if o_list.item == "tabPr" { new == asked } else { bases.iter().any(|(o, b)| grown(o, b, &asked, &new, true)) }
             {
                 return Some(false);
             }
             back.push((r.clone(), ""));
+        }
+    }
+    // 아무도 가리키지 않는 탭은 되돌린 고침의 찌꺼기다. 늘어난 것 가운데 끝의 탭은 늘어난 문단 모양이 가리킨다.
+    let grown_in = |item: &str| {
+        let (o_list, x_list) = lo.iter().zip(&lx).find(|(o, _)| o.item == item)?;
+        x_list.items.get(o_list.items.len()..)?.iter().map(|r| element(x.get(r.clone())?)).collect::<Option<Vec<El>>>()
+    };
+    if let Some(last) = grown_in("tabPr").and_then(|mut t| t.pop()) {
+        let id = last.attrs.get("id")?;
+        if !grown_in("paraPr")?.iter().any(|p| p.attrs.get("tabPrIDRef") == Some(id)) {
+            return Some(false);
         }
     }
     back.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
@@ -363,6 +377,35 @@ mod tests {
         }
         // 고치지 않았는데 늘었다.
         assert!(!header_ok(&head(&[O0]), &head(&[B0]), &head(&[B0]), &good));
+    }
+
+    /// 늘어난 탭은 R1의 것과 통째로 같고 늘어난 문단 모양이 가리켜야 한다.
+    #[test]
+    fn a_grown_tab_is_the_asked_one_and_is_used() {
+        const TAB0: &str = r#"<hh:tabPr id="0" autoTabLeft="0"/>"#;
+        const TAB1: &str = r#"<hh:tabPr id="1" autoTabLeft="0"><hh:tabItem pos="100" type="RIGHT"/></hh:tabPr>"#;
+        let head = |tabs: &[&str], refs: &[u32]| {
+            let paras: String = refs.iter().enumerate().map(|(i, t)| format!(r#"<hh:paraPr id="{i}" tabPrIDRef="{t}"/>"#)).collect();
+            format!(
+                r#"<?xml version="1.0"?><hh:head {NS}><hh:tabProperties itemCnt="{}">{}</hh:tabProperties><hh:paraProperties itemCnt="{}">{paras}</hh:paraProperties></hh:head>"#,
+                tabs.len(),
+                tabs.concat(),
+                refs.len()
+            )
+        };
+        let (o, n) = (head(&[TAB0], &[0]), head(&[TAB0, TAB1], &[0, 1]));
+        let ok = |x: &str| header_ok(&o, &o, &n, x);
+        assert!(ok(&n));
+        for (what, x) in [
+            ("자리가 다름", n.replace("pos=\"100\"", "pos=\"200\"")),
+            ("탭 자리가 없음", head(&[TAB0, r#"<hh:tabPr id="1" autoTabLeft="0"/>"#], &[0, 1])),
+            ("번호가 다름", n.replace("tabPr id=\"1\"", "tabPr id=\"2\"")),
+            ("있던 탭이 바뀜", n.replacen("autoTabLeft=\"0\"", "autoTabLeft=\"1\"", 1)),
+            ("쓰지 않는 탭", head(&[TAB0, TAB1], &[0])),
+            ("수가 다름", n.replacen("itemCnt=\"2\"", "itemCnt=\"3\"", 1)),
+        ] {
+            assert!(!ok(&x), "{what}");
+        }
     }
 
     /// 받은 파일의 표 차례가 rhwp와 달라도 이름으로 짝짓는다. 병합본의 차례는 받은 파일과 같아야 한다.

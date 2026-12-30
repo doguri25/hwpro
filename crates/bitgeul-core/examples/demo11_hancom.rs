@@ -1,5 +1,5 @@
-//! 한컴 한글 확인 꾸러미(데모 10 다음에 만든 것): 모양째 붙인 칸, 옮기고 크기를 바꾼 표, 선과 배경을 바꾼 글상자와 칸 안의 글상자, 자르고 돌린 그림, 링크와
-//! 책갈피가 든 문서를 hwp와 hwpx로 내고, 저마다 다른 형식으로도 바꿔 낸다.
+//! 한컴 한글 확인 꾸러미(데모 10 다음에 만든 것): 모양째 붙인 칸, 옮기고 크기를 바꾼 표, 선과 배경을 바꾼 글상자와 칸 안의 글상자, 자르고 돌리고 뒤집은 그림,
+//! 그림과 표의 캡션, 링크와 책갈피, 글상자 안의 표와 그림, 차례가 든 문서를 hwp와 hwpx로 내고, 저마다 다른 형식으로도 바꿔 낸다.
 //!
 //! `cargo run -p bitgeul-core --features testkit --example demo11_hancom -- <out_dir>`
 //!
@@ -13,7 +13,7 @@ use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::convert::{exchange, targets};
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{
-    BorderLine, BoxEdge, BoxFill, CellRange, CellStep, CharProps, DocFormat, EditCmd, EditResult, LineStyle, PicCrop, PicRef, Placement, TableRef, TextPos,
+    BorderLine, BoxEdge, BoxFill, CaptionSet, CellRange, CellStep, CharProps, DocFormat, EditCmd, EditResult, LineStyle, PicCrop, PicFlip, PicRef, Placement, TableRef, TextPos,
 };
 
 struct Maker {
@@ -55,6 +55,7 @@ impl Maker {
         if !text.is_empty() {
             self.run(EditCmd::InsertText { at: body(k, 0), text: text.into() })?;
             // 새 문단은 앞 문단의 모양을 이어받는다
+            self.named(k, "바탕글")?;
             self.style(k, CharProps { bold: Some(false), size: Some(1000), font: Some("바탕".into()), ..CharProps::default() })?;
         }
         Ok(k)
@@ -65,9 +66,17 @@ impl Maker {
         self.run(EditCmd::FormatChars { start: body(para, 0), end: body(para, n), props }).map(drop)
     }
 
+    /// 이름이 `name`인 스타일을 입힌다.
+    fn named(&mut self, para: u32, name: &str) -> Result<(), String> {
+        let all = self.e.catalog().map_err(|e| format!("스타일: {e:?}"))?.styles;
+        let style = all.iter().find(|s| s.name == name).ok_or_else(|| format!("{name} 스타일 없음"))?.id;
+        self.run(EditCmd::ApplyStyle { start: body(para, 0), end: body(para, 1), style }).map(drop)
+    }
+
     fn head(&mut self, text: &str) -> Result<u32, String> {
         self.line("")?;
         let k = self.line(text)?;
+        self.named(k, "개요 1")?;
         self.style(k, CharProps { bold: Some(true), size: Some(1200), ..CharProps::default() })?;
         Ok(k)
     }
@@ -180,7 +189,36 @@ fn make(format: DocFormat) -> Result<Vec<u8>, String> {
     m.run(EditCmd::AddBookmark { at: body(0, 0), name: "맨 앞".into() })?;
     let k = m.line("맨 앞으로 가는 링크입니다. 누르면 이 문서의 첫 줄로 가야 합니다.")?;
     m.run(EditCmd::SetLink { start: body(k, 0), end: body(k, 3), address: Some("#맨 앞".into()) })?;
+
+    let k = m.head("6. 뒤집은 그림과 캡션")?;
+    m.run(EditCmd::PageBreak { at: body(k, 0), on: true })?;
+    let k = m.line(" 왼쪽과 오른쪽을 뒤집어 왼쪽 위가 초록인 그림. 아래에 '그림 1 네 가지 색'이라고 적혀 있습니다.")?;
+    let r = m.picture(body(k, 0), (12_000, 8_000), Placement::Inline)?;
+    m.run(EditCmd::ShapePicture { target: r.clone(), crop: None, angle: None, flip: Some(PicFlip { horz: true, vert: false }) })?;
+    m.run(EditCmd::PictureCaption { target: r, caption: Some(CaptionSet { text: Some("네 가지 색".into()), side: None }) })?;
+    m.line("아래 표의 위에는 '표 1 캡션이 달린 표'라고 적혀 있습니다.")?;
+    let t = m.table(2, 2, "")?;
+    m.run(EditCmd::TableCaption { table: t, caption: Some(CaptionSet { text: Some("캡션이 달린 표".into()), side: None }) })?;
+
+    m.head("7. 글상자 안의 표와 그림, 각주와 글상자의 링크")?;
+    let k = m.line(" 왼쪽 상자에는 글 아래에 두 칸짜리 표와 작은 그림이 있습니다.")?;
+    let r = m.boxed(body(k, 0), "상자의 글", (18_000, 11_000), Placement::Inline)?;
+    let inside = |para, offset| TextPos { section: 0, para: r.para, offset, cell: vec![CellStep { control: r.control, cell: 0, para }] };
+    m.run(EditCmd::SetLink { start: inside(0, 0), end: inside(0, 3), address: Some("https://example.com/box".into()) })?;
+    m.run(EditCmd::SplitParagraph { at: inside(0, 5) })?;
+    m.picture(inside(1, 0), (3_000, 2_000), Placement::Inline)?;
+    m.run(EditCmd::SplitParagraph { at: inside(0, 5) })?;
+    let at = m.run(EditCmd::TableCreate { at: inside(1, 0), rows: 1, cols: 2 })?.caret.pos;
+    m.run(EditCmd::InsertText { at, text: "상자 안 표".into() })?;
+    let k = m.line("이 줄에는 각주가 있고, 각주의 글 앞부분은 링크입니다.")?;
+    let note = m.run(EditCmd::MakeNote { at: body(k, 9), after: None })?.caret.pos;
+    m.run(EditCmd::InsertText { at: note.clone(), text: "각주 링크 뒤의 글".into() })?;
+    m.run(EditCmd::SetLink { start: note.clone(), end: TextPos { offset: note.offset + 5, ..note }, address: Some("https://example.com/note".into()) })?;
     m.line("끝.")?;
+
+    // 차례는 첫 제목 앞의 빈 줄에 넣는다.
+    let k = m.paras().iter().position(|p| p.text.starts_with("1.")).ok_or("첫 제목 없음")? as u32;
+    m.run(EditCmd::MakeToc { at: body(k - 1, 0), depth: None, refresh: false })?;
 
     let out = m.save()?;
     let mut again = DocEngine::open(&out).map_err(|e| format!("다시 열기: {e:?}"))?;

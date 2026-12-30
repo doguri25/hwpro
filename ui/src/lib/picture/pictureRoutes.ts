@@ -3,7 +3,7 @@
 import { docCaps } from '../format/docCaps';
 import type { AppBackend } from '../backend';
 import { parseCommand } from '../chrome/commands';
-import { refusedIn } from '../edit/zoneText';
+import { noObjectsIn } from '../edit/zoneText';
 import type { PicturesDropped } from '../native';
 import { NOT_EDITABLE_TEXT, type Backend, type CaretZone, type DocId, type DocStatus, type NewDocFormat, type TextPos } from '../protocol';
 import { ofPicked, type AppPictures } from './files';
@@ -146,8 +146,8 @@ export async function barCommand(
   }
   // 고르게 해 놓고 거절하지 않는다.
   const zone = deps.view.inZone?.();
-  if (zone) {
-    deps.say(refusedIn(zone, 'picture'));
+  if (zone && zone !== 'textBox') {
+    deps.say(noObjectsIn(zone, 'picture'));
     return false;
   }
   if (!deps.inApp) {

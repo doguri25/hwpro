@@ -11,11 +11,13 @@
 //!    자식의 길은 (이름, 같은 이름 가운데 순번)이다. 바뀐 자식이 O 요소에 없으면 거절한다. 글자 모양의 밑줄·취소선·외곽선·
 //!    그림자(`DRAWN`)만은 R1의 자식을 통째로 제 차례에 끼운다: 한/글은 그리지 않는 것을 아예 적지 않기도 하고, 없다는 것은
 //!    그리지 않는다는 뜻뿐이다. 다른 자식(장평, 여백 따위)은 rhwp가 채운 기본값이 받은 파일의 뜻과 같은지 모르므로 만들지 않는다.
+//!    탭(`tabPr`)은 베끼지 않고 R1 것을 통째로 적는다: 속성 둘과 탭 자리뿐이라 rhwp가 모르는 것이 없고, O에는 탭 자리가 없는 빈 꼴만
+//!    있기 쉽다.
 //! 3. O 머리 글에서 그 표 마지막 요소 바로 뒤에 끼우고 수 속성을 올린다. R1 조각의 접두어는 O의 같은 URI 접두어로 바꾼다.
 //!    나머지 바이트는 O 그대로다.
 //! 4. 덧붙은 요소 가운데 R1이 쓰는 마지막 것까지만 넣는다(뒤에서 이어져 쓰이지 않는 것은 뺀다). 가운데 쓰이지 않는
 //!    것은 번호를 지키려고 넣는다. 쓰임: `charPr`·`paraPr`·`borderFill`은 R1 본문과 머리의 참조, 글꼴은 남는 `charPr`의
-//!    `fontRef`. 그 밖의 허용 표는 모두 넣는다. `borderFill`(M3e 표 칸 배경·테두리)은 배경을 두 번 바꾸면 가운데 것이
+//!    `fontRef`, 탭은 남는 `paraPr`의 `tabPrIDRef`. 그 밖의 허용 표는 모두 넣는다. `borderFill`(M3e 표 칸 배경·테두리)은 배경을 두 번 바꾸면 가운데 것이
 //!    쓰이지 않는 구멍이 흔하다. 쓰이지 않는 정의는 보이는 것을 바꾸지 않으므로 쓰이는 가장 큰 번호까지 모두 넣는다.
 //!
 //! 바깥 바이트를 읽으므로 색인 대신 `get`을 쓰고 패닉하지 않는다.
@@ -560,7 +562,7 @@ fn keep_len(r1: &Doc<'_>, new: &[usize], used: Option<&BTreeSet<String>>) -> usi
 // ---- 공개 ----
 
 /// O 머리 `o`, R0' 머리 `r0`, R1 머리 `r1`로 O'를 만든다. `used`는 R1 본문(구역 XML 전부)이 쓰는 머리 참조
-/// (표 이름 → 번호들, `charPr`·`paraPr`·`borderFill`을 본다). `allow`는 덧붙기를 받는 표(`HEADER_APPEND_M3E`).
+/// (표 이름 → 번호들, `charPr`·`paraPr`·`borderFill`을 본다). `allow`는 덧붙기를 받는 표(`HEADER_APPEND`).
 pub fn augment_header(
     o: &str,
     r0: &str,
@@ -587,7 +589,7 @@ pub fn augment_header(
         }
     }
 
-    // 넣을 수: charPr·paraPr·borderFill은 쓰임, 글꼴은 남는 charPr의 fontRef, 그 밖은 모두.
+    // 넣을 수: charPr·paraPr·borderFill은 쓰임, 글꼴은 남는 charPr의 fontRef, 탭은 남는 paraPr의 tabPrIDRef, 그 밖은 모두.
     let mut used_all: BTreeMap<String, BTreeSet<String>> =
         used.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
     header_internal_refs(&d1, &mut used_all);
@@ -608,6 +610,13 @@ pub fn augment_header(
                 }
             }
         }
+    }
+    if let Some(new) = added.get("tabPr") {
+        let paras = t1.get("paraPr").map(|t| t.items.as_slice()).unwrap_or(&[]);
+        let live = paras.len() - added.get("paraPr").map_or(0, |v| v.len() - keep.get("paraPr").copied().unwrap_or(0));
+        let tabs: BTreeSet<String> =
+            paras.get(..live).unwrap_or(&[]).iter().filter_map(|&p| d1.attr(p, "tabPrIDRef").map(str::to_string)).collect();
+        keep.insert("tabPr".to_string(), keep_len(&d1, new, Some(&tabs)));
     }
     for (name, new) in &added {
         if !keep.contains_key(name) {
@@ -634,6 +643,10 @@ pub fn augment_header(
             }
             if d1.attrs(ni).contains_key("binaryItemIDRef") {
                 return Err(format!("{name} 새 요소가 묶음 항목을 가리킴"));
+            }
+            if name == "tabPr" {
+                pieces.push_str(&fix_fragment(d1.text(ni), &pmap)?);
+                continue;
             }
             // 가장 가까운 기준(차이 수가 가장 적은 것, 같으면 앞의 것).
             let mut best: Option<(usize, usize)> = None;
@@ -916,6 +929,46 @@ mod tests {
         let a = augment_header(&r0, &r0, &r1, &used("charPr", &["2"]), ALLOW).unwrap();
         assert_eq!(a.appended, vec![("charPr".to_string(), 2)]);
         assert!(a.header.contains("itemCnt=\"3\""));
+    }
+
+    const HP: &str = r#"xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph""#;
+    const TAB0: &str = r#"<hh:tabPr id="0" autoTabLeft="0" autoTabRight="0"/>"#;
+    const TAB1: &str = r#"<hh:tabPr id="1" autoTabLeft="0" autoTabRight="0"><hp:switch><hp:default><hh:tabItem pos="85040" type="RIGHT" leader="DASH"/></hp:default></hp:switch></hh:tabPr>"#;
+
+    fn with_tabs(ns: &str, tabs: &[&str], refs: &[u32]) -> String {
+        let paras: String = refs.iter().enumerate().map(|(i, t)| format!(r#"<hh:paraPr id="{i}" tabPrIDRef="{t}"/>"#)).collect();
+        head(
+            ns,
+            &format!(
+                r#"<hh:tabProperties itemCnt="{}">{}</hh:tabProperties><hh:paraProperties itemCnt="{}">{paras}</hh:paraProperties>"#,
+                tabs.len(),
+                tabs.concat(),
+                refs.len()
+            ),
+        )
+    }
+
+    /// 새 탭은 R1 것을 통째로 적는다. 남는 문단 모양이 쓰지 않으면 넣지 않고, 이름공간이 없거나 허용하지 않으면 거절한다.
+    #[test]
+    fn a_new_tab_is_written_whole() {
+        let ns = format!("{NS} {HP}");
+        let allow: Vec<&str> = ALLOW.iter().copied().chain(["tabPr"]).collect();
+        let (r0, r1) = (with_tabs(&ns, &[TAB0], &[0]), with_tabs(&ns, &[TAB0, TAB1], &[0, 1]));
+        let a = augment_header(&r0, &r0, &r1, &used("paraPr", &["1"]), &allow).unwrap();
+        assert_eq!(a.header, r1);
+        assert_eq!(a.appended, vec![("paraPr".to_string(), 1), ("tabPr".to_string(), 1)]);
+        // 되돌려 아무 문단도 새 모양을 쓰지 않는다.
+        assert_eq!(augment_header(&r0, &r0, &r1, &used("paraPr", &["0"]), &allow).unwrap().header, r0);
+        // 접두어는 O의 것이다.
+        let own = |h: &str| h.replace("xmlns:hp=", "xmlns:p=").replace("hp:", "p:");
+        assert_eq!(augment_header(&own(&r0), &r0, &r1, &used("paraPr", &["1"]), &allow).unwrap().header, own(&r1));
+        // O에 그 이름공간이 없다.
+        let bare = with_tabs(NS, &[TAB0], &[0]);
+        assert!(augment_header(&bare, &r0, &r1, &used("paraPr", &["1"]), &allow).unwrap_err().contains("이름공간"));
+        assert!(augment_header(&r0, &r0, &r1, &used("paraPr", &["1"]), ALLOW).unwrap_err().contains("허용 밖"));
+        // 있던 탭이 바뀌었다.
+        let changed = r1.replace(r#"id="0" autoTabLeft="0""#, r#"id="0" autoTabLeft="1""#);
+        assert!(augment_header(&r0, &r0, &changed, &used("paraPr", &["1"]), &allow).unwrap_err().contains("있던 요소 바뀜"));
     }
 
     #[test]

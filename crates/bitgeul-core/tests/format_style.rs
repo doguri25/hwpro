@@ -199,6 +199,41 @@ fn apply_style_body_and_continue_after_split() {
     }
 }
 
+/// 제목을 바탕글로 되돌리면 개요 번호도 사라진다. rhwp는 개요 스타일에 새 문단 모양을 만들어 입힌 뒤(hwpx) 그것을 사람이 바꾼 모양으로 보고
+/// 남긴다. 가운데로 맞춘 제목도 맞춤만 남는다.
+#[test]
+fn a_heading_put_back_to_plain_text_loses_its_number() {
+    use bitgeul_core::testkit::marked::{save, NOW};
+    for hwpx in [false, true] {
+        for center in [false, true] {
+            for inside in [false, true] {
+                let format = if hwpx { bitgeul_core::protocol::DocFormat::Hwpx } else { bitgeul_core::protocol::DocFormat::Hwp };
+                let mut e = DocEngine::open(&bitgeul_core::blank::blank_bytes(format).unwrap()).unwrap();
+                let what = format!("hwpx={hwpx} 가운데={center} 칸={inside}");
+                let at = if inside { e.apply(&[EditCmd::TableCreate { at: body(0, 0), rows: 1, cols: 2 }], NOW).unwrap().caret.pos } else { body(0, 0) };
+                let end = TextPos { offset: 2, ..at.clone() };
+                e.apply(&[EditCmd::InsertText { at: at.clone(), text: "제목".into() }], NOW).unwrap();
+                let was = save(&mut e).unwrap();
+                let (heading, second, plain) = (style_id(&e, "개요 1"), style_id(&e, "개요 2"), style_id(&e, "바탕글"));
+                for (style, head) in [(heading, HeadType::Outline), (second, HeadType::Outline), (plain, HeadType::None)] {
+                    e.apply(&[style_cmd(at.clone(), end.clone(), style)], NOW).unwrap();
+                    assert_eq!(head_of(&e, &at).0, head, "{what} {style}");
+                    if center && style == heading {
+                        let props = ParaProps { align: Some(bitgeul_core::protocol::Align::Center), ..ParaProps::default() };
+                        e.apply(&[EditCmd::FormatParas { start: at.clone(), end: end.clone(), props }], NOW).unwrap();
+                    }
+                    let again = DocEngine::open(&save(&mut e).unwrap()).unwrap();
+                    assert_eq!(head_of(&again, &at).0, head, "{what} {style}: 다시 연 것");
+                }
+                for _ in 0..3 + usize::from(center) {
+                    e.undo(NOW).unwrap();
+                }
+                assert!(save(&mut e).unwrap() == was, "{what}: 되돌린 것");
+            }
+        }
+    }
+}
+
 #[test]
 fn apply_style_cell_one_level() {
     for hwpx in [false, true] {

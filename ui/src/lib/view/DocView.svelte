@@ -35,6 +35,7 @@
   import EditSurface from '../edit/EditSurface.svelte';
   import PaperMenu from '../edit/PaperMenu.svelte';
   import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+  import { TOC_TEXT, parseToc } from '../toc/toc';
   import { RICH_TEXT } from '../edit/richText';
   import PageNumberTool from '../edit/PageNumberTool.svelte';
   import { nearSpot } from '../edit/pageNumber';
@@ -46,7 +47,7 @@
   import NoteBand from '../edit/NoteBand.svelte';
   import ZoneBand from '../edit/ZoneBand.svelte';
   import { keysFor } from '../keys';
-  import { BOX_TEXT, ENDNOTE_TEXT, isMargin, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type NoteKind, type ZoneToolId } from '../edit/zoneText';
+  import { BOX_TEXT, ENDNOTE_TEXT, isMargin, noObjectsIn, NOTE_TEXT, refusedIn, ZONE_TEXT, zoneTools, type NoteKind, type ZoneToolId } from '../edit/zoneText';
   import { spotOf, topOf, type Spot } from './stayPut';
   import { docCaps } from '../format/docCaps';
   import FindOverlay from '../find/FindOverlay.svelte';
@@ -506,7 +507,7 @@
   let tableTool = $state<ReturnType<typeof ContextTool>>();
   /** 표 도구의 둘째 줄(배경·테두리). 다룰 표나 칸 선택이 바뀌면 첫 줄로. */
   let tableOpen = $state<ToolRow>('main');
-  const tableTarget = $derived(tables && editor ? toolTarget(tables, editor.zoneKind ? null : (editor.caret?.pos ?? null)) : null);
+  const tableTarget = $derived(tables && editor ? toolTarget(tables, editor.zoneKind && !editor.inCell ? null : (editor.caret?.pos ?? null)) : null);
   const tableTargetKey = $derived(tableTarget ? JSON.stringify([tableTarget.table.at, tableTarget.selection?.range ?? null]) : '');
   $effect(() => {
     void tableTargetKey;
@@ -547,7 +548,7 @@
 
   /** 손잡이를 보일 표의 쪽 조각들: 다룰 수 있는 표가 있고 글을 치거나 그림을 고르지 않은 때. */
   const tableGrips = $derived.by(() =>
-    docCaps(tab.format).tableLooks && tableTarget && tables && !tableTarget.table.locked && !typing && !pictures?.selected && !editor?.hasSelection ? tables.byRef(tableTarget.table.at) : [],
+    docCaps(tab.format).tableLooks && tableTarget && tables && !tableTarget.table.locked && !tableTarget.table.inBox && !typing && !pictures?.selected && !editor?.hasSelection ? tables.byRef(tableTarget.table.at) : [],
   );
   const gripTables = (): Listed => ({ revision: tables?.revision ?? -1, items: tables?.items ?? new Map() });
 
@@ -610,19 +611,20 @@
     await insertSrc(ed, src, async (here) => {
       const hit = p ? await ed.peek(p.page, p.x, p.y) : null;
       const inside = hit?.zone ?? (hit?.shut && 'endnote');
-      if (inside) return refused(inside);
-      if (ed.zoneKind) {
+      if (inside && inside !== 'textBox') return refused(inside);
+      if (ed.zoneKind && !inside) {
         // 위아래 여백에 놓았으면 머리말에 넣으려는 것이다(핵심부는 거기서도 가까운 본문을 답한다). 본문의 글 위에 놓았으면 나와서 거기에 넣는다.
         const margin = p && isMargin(ed.zoneKind) ? zones?.at(p.page, p.y) : null;
-        if (!hit || (margin && !onLine(hit, p!.page, p!.y))) return refused(ed.zoneKind);
+        if (!hit && ed.zoneKind === 'textBox') return here;
+        if (ed.zoneKind !== 'textBox' && (!hit || (margin && !onLine(hit, p!.page, p!.y)))) return refused(ed.zoneKind);
         void ed.leaveZone();
-      }
+      } else if (ed.zoneKind && ed.zoneKind !== 'textBox') void ed.leaveZone(); // 머리말을 고치다 글상자 위에 놓았다.
       return hit?.pos ?? here ?? DOC_START;
     });
   }
 
-  function refused(zone: CaretZone): null {
-    say(refusedIn(zone, 'picture'));
+  function refused(zone: Exclude<CaretZone, 'textBox'>): null {
+    say(noObjectsIn(zone, 'picture'));
     return null;
   }
 
@@ -643,7 +645,7 @@
         say(PICTURE_LOST_TEXT);
         return null;
       }
-      return ed.zoneKind ? refused(ed.zoneKind) : (held?.pos ?? here ?? DOC_START);
+      return ed.zoneKind && ed.zoneKind !== 'textBox' ? refused(ed.zoneKind) : (held?.pos ?? here ?? DOC_START);
     });
   }
 
@@ -749,13 +751,38 @@
     if (set && 'error' in set) return refuse(set.error);
     const [ed, on] = [editor, captionOf()];
     if (!ed || !on) return refuse(CAPTION_TEXT.pick);
+    if (on.table?.inBox) return refuse(BOX_TEXT.tableSeat);
     if (on.table) return tableHost && !on.table.locked ? jobs.track(runTable(tableHost, { name: '캡션', caption: set })) : refuse(CAPTION_TEXT.locked);
     const it = on.picture;
-    const why = it.box ? CAPTION_TEXT.box : it.locked ? CAPTION_TEXT.locked : noCaption(set, it.caption);
+    const why = it.box ? CAPTION_TEXT.box : it.inBox ? BOX_TEXT.pictureSeat : it.locked ? CAPTION_TEXT.locked : noCaption(set, it.caption);
     if (why) return refuse(why);
     const text = captionSay(set, it.caption);
     if ((await pictures!.setCaption(ed, set)) === 'failed') return false;
     say(text, true);
+    return true;
+  }
+
+  /** 커서 자리에 차례를 넣거나 있는 차례를 새로 고친다(막대 `/차례`). 했으면 true. */
+  export async function toc(arg: string): Promise<boolean> {
+    const refuse = (why: string) => {
+      say(why);
+      return false;
+    };
+    if (mode === 'grid') return refuse(TOC_TEXT.grid);
+    const want = parseToc(arg);
+    if (!want) return refuse(TOC_TEXT.unreadable);
+    commitHere();
+    dropPicks();
+    const ed = editor;
+    await ed?.idle();
+    const at = ed?.caret?.pos;
+    if (!ed || !at) return false;
+    if (at.cell.length > 0 && !want.refresh) return refuse(TOC_TEXT.outside);
+    const was = ed.revision;
+    // 칸이나 머리말에 있어도 있는 차례는 고칠 수 있다: 그것이 달린 본문 문단에서 찾는다.
+    const r = await ed.applyBatch([{ kind: 'MakeToc', at: at.cell.length > 0 ? { ...at, offset: 0, cell: [] } : at, ...want }]);
+    if (!r) return false;
+    say(r.revision === was ? TOC_TEXT.same : want.refresh ? TOC_TEXT.renewed : TOC_TEXT.put, true);
     return true;
   }
 

@@ -1015,5 +1015,25 @@
       "cell": []
     },
     "name": "둘째 장"
+  },
+  {
+    "kind": "MakeToc",
+    "at": {
+      "section": 0,
+      "para": 2,
+      "offset": 3,
+      "cell": []
+    },
+    "depth": 2
+  },
+  {
+    "kind": "MakeToc",
+    "at": {
+      "section": 0,
+      "para": 2,
+      "offset": 3,
+      "cell": []
+    },
+    "refresh": true
   }
 ]

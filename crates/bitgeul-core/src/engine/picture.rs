@@ -101,14 +101,9 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
     )
 }
 
-/// `r`이 가리키는 그림의 가장 안쪽 문단(본문이면 최상위 문단, 칸이면 칸 길 끝의 칸 문단). 표 칸만 따라간다.
+/// `r`이 가리키는 그림의 가장 안쪽 문단(본문이면 최상위 문단, 칸이면 칸 길 끝의 칸 문단). 표 칸과 글상자를 따라간다.
 fn host_para<'a>(core: &'a DocumentCore, section: u32, para: u32, cell: &[CellStep]) -> Option<&'a Paragraph> {
-    let mut p = core.document().sections.get(section as usize)?.paragraphs.get(para as usize)?;
-    for s in cell {
-        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { return None };
-        p = t.cells.get(s.cell as usize)?.paragraphs.get(s.para as usize)?;
-    }
-    Some(p)
+    super::zone_edit::walk(core, section, para, cell)
 }
 
 /// `r`이 가리키는 그림. 문단·칸·컨트롤이 없거나 `Control::Picture`가 아니면 `BAD_POSITION`.

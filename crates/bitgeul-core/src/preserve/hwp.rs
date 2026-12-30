@@ -44,17 +44,19 @@ const TAG_BIN_DATA: u16 = 18;
 const TAG_FACE_NAME: u16 = 19;
 const TAG_BORDER_FILL: u16 = 20;
 const TAG_CHAR_SHAPE: u16 = 21;
+const TAG_TAB_DEF: u16 = 22;
 const TAG_PARA_SHAPE: u16 = 25;
-/// DocInfo에서 끝에 덧붙기를 받는 태그: 글꼴·글자 모양·문단 모양(M3d), 테두리·배경(M3e). hwpx `HEADER_APPEND_M3E`와
+/// DocInfo에서 끝에 덧붙기를 받는 태그: 글꼴·글자 모양·문단 모양(M3d), 테두리·배경(M3e), 탭(차례). hwpx `HEADER_APPEND`와
 /// 같은 뜻이다. 그림 묶음(BIN_DATA) 무리는 따로 맞춘다(`merge_docinfo`).
-const DOCINFO_APPEND: &[u16] = &[TAG_FACE_NAME, TAG_BORDER_FILL, TAG_CHAR_SHAPE, TAG_PARA_SHAPE];
+const DOCINFO_APPEND: &[u16] = &[TAG_FACE_NAME, TAG_BORDER_FILL, TAG_CHAR_SHAPE, TAG_TAB_DEF, TAG_PARA_SHAPE];
 /// 그림 묶음 무리 맞추기 표의 상한(u32 칸 수).
 const BIN_ALIGN_MAX_CELLS: usize = 4_000_000;
-/// ID_MAPPINGS 몸의 u32 자리: 묶음, 글꼴 7칸(1..8), 테두리·배경, 글자 모양, 문단 모양.
+/// ID_MAPPINGS 몸의 u32 자리: 묶음, 글꼴 7칸(1..8), 테두리·배경, 글자 모양, 탭, 문단 모양.
 const IDM_BIN: usize = 0;
 const IDM_FONTS: usize = 1;
 const IDM_BORDER: usize = 8;
 const IDM_CHAR: usize = 9;
+const IDM_TAB: usize = 10;
 const IDM_PARA: usize = 13;
 /// FACE_NAME 언어를 ID_MAPPINGS로 가를 수 없을 때의 언어 칸(덧붙기를 받지 않는다).
 const LANG_UNKNOWN: u8 = u8::MAX;
@@ -740,6 +742,7 @@ fn appended_name(k: GroupKey) -> Option<String> {
         TAG_CHAR_SHAPE => Some("charPr".into()),
         TAG_PARA_SHAPE => Some("paraPr".into()),
         TAG_BORDER_FILL => Some("borderFill".into()),
+        TAG_TAB_DEF => Some("tabPr".into()),
         TAG_FACE_NAME => LANGS.get(k.1 as usize).map(|l| format!("font#{l}")),
         _ => None,
     }
@@ -753,7 +756,8 @@ fn appended_name(k: GroupKey) -> Option<String> {
 ///   자리이고, 바로 앞 R1 레코드가 같은 무리(무리 끝에 이어 붙음)이거나 R0'에 그 무리가 없고 태그 차례 자리여야 한다.
 /// - 그림 묶음(BIN_DATA) 무리는 그림 넣기·지우기(M3c)가 더하고 빼고 번호를 당기므로 예전처럼 무리 안에서 맞춘다:
 ///   같은 레코드는 O, 다른 레코드는 R1.
-/// - 끝에 R0' 레코드가 모두 쓰였어야 하고, 출력 ID_MAPPINGS의 묶음·글꼴·글자 모양·문단 모양 수가 레코드 수와 맞아야 한다.
+/// - 끝에 R0' 레코드가 모두 쓰였어야 하고, 출력 ID_MAPPINGS의 묶음·글꼴·글자 모양·문단 모양 수가 레코드 수와 맞아야 한다. 탭은 덧붙었을 때만
+///   본다: 받은 파일의 탭 수가 어긋나도 예전처럼 받는다.
 ///
 /// 어기면 `HeaderChanged`. O와 R0'의 레코드 구성(수·태그·level)이 다르면 `HeaderChanged`.
 /// 돌려주는 둘째 값은 덧붙인 모양 표와 수(`MergeReport::header_appended`, 표 이름 차례).
@@ -855,7 +859,8 @@ fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<(Vec<u8>, Appended), 
         && fonts == Some(count(TAG_FACE_NAME))
         && idm.get(IDM_BORDER) == Some(&count(TAG_BORDER_FILL))
         && idm.get(IDM_CHAR) == Some(&count(TAG_CHAR_SHAPE))
-        && idm.get(IDM_PARA) == Some(&count(TAG_PARA_SHAPE));
+        && idm.get(IDM_PARA) == Some(&count(TAG_PARA_SHAPE))
+        && (!appended.contains_key("tabPr") || idm.get(IDM_TAB) == Some(&count(TAG_TAB_DEF)));
     if !ok {
         return Err(PreserveError::HeaderChanged);
     }

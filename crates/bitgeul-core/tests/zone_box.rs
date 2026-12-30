@@ -539,6 +539,7 @@ fn closed_places_and_commands_are_refused_before_the_edit() {
     for hwpx in [false, true] {
         let o = box_fixture(hwpx, false);
         let mut e = open(&o);
+        let pic = e.put_picture(png_bytes(4, 4)).expect("그림").name;
         let p = BoxSpot::Vertical.find(e.core_for_test());
         assert_eq!(code(e.apply(&[insert(p.clone(), "가")], 0)), ErrorCode::ZoneUnsupported);
         assert_eq!(e.caret_rect(&p).expect_err("커서").code, ErrorCode::BadPosition);
@@ -551,7 +552,9 @@ fn closed_places_and_commands_are_refused_before_the_edit() {
             (EditCmd::PageBreak { at: p.clone(), on: true }, ErrorCode::NotEditable),
             (EditCmd::MakeNote { at: p.clone(), after: None }, ErrorCode::ZoneUnsupported),
             (EditCmd::MakeEndnote { at: p.clone(), after: None }, ErrorCode::ZoneUnsupported),
-            (EditCmd::TableCreate { at: p.clone(), rows: 2, cols: 2 }, ErrorCode::ZoneUnsupported),
+            // 글상자 안의 표와 그림은 글자처럼 놓은 것만이다(`box_inside.rs`).
+            (EditCmd::InsertBox { at: p.clone(), width: 6_000, height: 6_000, placement: Placement::Inline }, ErrorCode::ZoneUnsupported),
+            (EditCmd::InsertPicture { at: p.clone(), name: pic, width: None, height: None, placement: Placement::Wrap }, ErrorCode::ZoneUnsupported),
         ] {
             assert_eq!(code(e.apply(std::slice::from_ref(&cmd), 0)), want, "{cmd:?}");
         }

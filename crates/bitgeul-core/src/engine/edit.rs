@@ -12,7 +12,7 @@
 //!   넣기 되돌리기(`Undo::Delete`)는 늘 글만 지운다.
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::{ParaMeta, Paragraph};
+use rhwp::model::paragraph::{LineSeg, ParaMeta, Paragraph};
 use rhwp::{DocumentCore, HwpError};
 
 use super::caret::{cmp_pos, same_container};
@@ -125,6 +125,7 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::AddBookmark { at, .. }
         | EditCmd::DropBookmark { at, .. }
         | EditCmd::InsertPicture { at, .. }
+        | EditCmd::MakeToc { at, .. }
         | EditCmd::InsertBox { at, .. } => vec![at.clone()],
         EditCmd::SetPageNumber { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => vec![start_pos(cmd)],
         EditCmd::SetPage { section, .. } => vec![super::page_setup::section_start(*section)],
@@ -201,6 +202,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::InsertTextAfter { at, .. }
         | EditCmd::PasteRich { at, .. }
         | EditCmd::InsertPicture { at, .. }
+        | EditCmd::MakeToc { at, .. }
         | EditCmd::InsertBox { at, .. } => at.clone(),
         // 놓을 구역의 처음. 엔진이 고르기 전이면 첫 구역이다(문서에 늘 있다).
         EditCmd::MakeZone { spot, .. } => super::page_setup::section_start(spot.map_or(0, |s| s.section)),
@@ -265,7 +267,7 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::DeletePicture { .. } => false,
         EditCmd::PasteRich { .. } => false,
         // 이미 그런 상태인지는 문서를 봐야 안다(`page_break`·`page_number`·`page_setup`의 `exec`가 `None`으로 답한다).
-        EditCmd::PageBreak { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => false,
+        EditCmd::PageBreak { .. } | EditCmd::MakeToc { .. } | EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } => false,
         EditCmd::MakeZone { .. }
         | EditCmd::DropZone { .. }
         | EditCmd::SplitOddEven { .. }
@@ -358,6 +360,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             }
         }
         EditCmd::PageBreak { at, .. } => super::page_break::precheck(at)?,
+        EditCmd::MakeToc { at, depth, .. } => super::toc::precheck(at, *depth)?,
         EditCmd::SetPageNumber { pos, style, .. } => super::page_number::precheck(*pos, *style)?,
         EditCmd::SetPage { .. } => super::page_setup::precheck(cmd)?,
         // 각주는 본문과 본문 표의 칸에만, 미주는 본문에만 넣는다. 지우기가 가리키는 것은 `note_make::validate`가 본다.
@@ -724,6 +727,8 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         }
         // 다시 하기만 여기로 온다(처음은 `DocEngine::exec_page_break`). 할 일이 있던 명령만 기록에 남는다.
         EditCmd::PageBreak { .. } => Ok(super::page_break::exec(core, journal, cmd)?.unwrap_or_else(|| noop(cmd))),
+        // 차례는 글 명령들로 풀려 들어온다(`toc.rs`).
+        EditCmd::MakeToc { .. } => Err(EngineError::bad_position()),
         EditCmd::SetPageNumber { .. } => Ok(super::page_number::exec(core, journal, cmd)?.unwrap_or_else(|| noop(cmd))),
         EditCmd::SetPage { .. } => Ok(super::page_setup::exec(core, journal, cmd)?.unwrap_or_else(|| noop(cmd))),
         // 만들고 지우는 것은 위에서 갔고, 필드 넣기는 머리말·꼬리말 자리에만 온다.
@@ -780,13 +785,36 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
     }
 }
 
+/// 글 명령이 고칠 본문 문단들(구역, 첫 문단, 끝 문단). 칸 안이면 `None`.
+fn span_of(cmd: &EditCmd) -> Option<(usize, usize, usize)> {
+    let (from, to) = match cmd {
+        EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } | EditCmd::SplitParagraph { at } => (at, at.para),
+        EditCmd::JoinWithPrevious { at } => (at, at.para),
+        EditCmd::DeleteRange { from, to } => (from, to.para),
+        EditCmd::ReplaceRange { start, .. } => (start, start.para),
+        _ => return None,
+    };
+    let back = u32::from(matches!(cmd, EditCmd::JoinWithPrevious { .. }));
+    from.cell.is_empty().then(|| Some((from.section as usize, from.para.checked_sub(back)? as usize, to as usize)))?
+}
+
+/// 되돌리기가 고칠 본문 문단들. 조각과 사본은 줄 자리까지 되살리므로 뺀다.
+fn undo_span(u: &Undo) -> Option<(usize, usize, usize)> {
+    let (at, back) = match u {
+        Undo::Delete { from: at, .. } | Undo::Reinsert { at, .. } | Undo::Split { at, .. } | Undo::Unreplace { start: at, .. } => (at, 0),
+        Undo::Join { at, .. } => (at, 1),
+        _ => return None,
+    };
+    at.cell.is_empty().then(|| Some((at.section as usize, at.para.checked_sub(back)? as usize, at.para as usize)))?
+}
+
 /// 글 명령을 실행한다. 글을 넣을 때 rhwp가 지우는 값은 역연산에 실어 둔다.
 fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
     let look = match cmd {
         EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } => look_to_type(core, at),
         _ => None,
     };
-    let done = exec_there(core, journal, cmd)?;
+    let done = with_below(core, span_of(cmd), |core| exec_there(core, journal, cmd))?;
     let Some(look) = look else { return Ok(done) };
     Ok(Applied { undo: Undo::Typed { undo: Box::new(done.undo), look }, ..done })
 }
@@ -878,6 +906,142 @@ pub(crate) fn split_slot(p: &Paragraph, offset: u32, keep: EndKeep) -> usize {
         .filter(|&(at, c)| c.is_logical_inline() && stays(at))
         .count();
     offset + before
+}
+
+/// 고칠 문단들(`first..=last`)이나 그 바로 뒤가 줄 배치 없이 받은 문단일 때, 고친 뒤의 줄 자리를 바로잡을 셈.
+///
+/// 빛글이 스타일을 바꿔 저장한 문단은 줄 배치가 없다(한/글이 열 때 스스로 잰다). rhwp(`recalculate_section_vpos`)는 그런 문단 곁에서 두
+/// 가지를 틀린다.
+/// - 문단을 나누거나 합치면 뒤 문단을 그만큼 미는데, 바로 뒤가 줄 없는 문단이면 '고치기 전의 끝'을 새 문단의 빈 자리값이나 합친 뒤의
+///   끝에서 읽는다. Enter를 칠 때마다 그 아래가 점점 벌어지고 지워도 돌아오지 않는다.
+/// - 줄 없는 문단을 고치면 새로 잰 줄이 세로 자리 0에서 시작한다. 0은 '쪽의 처음'이라는 뜻이라 쪽이 갈린다. 줄 없는 문단의 바로 뒤
+///   문단을 고치면 그 높이만큼 위로 올라간다.
+///
+/// 그래서 고치기 전의 자리를 적어 두었다가, 고친 문단은 있던 자리로 옮기고 뒤 문단은 rhwp의 이어 밀기(`format::carry_vpos`)를 바르게 다시
+/// 한다. 줄 없는 문단이 있던 자리는 앞뒤 문단의 줄 사이를 그 수로 나누어 짐작한다.
+struct Below {
+    first: usize,
+    /// 첫 문단이 있던 자리.
+    top: Top,
+    end: Option<i32>,
+    lines: Vec<Vec<i32>>,
+}
+
+#[derive(Clone, Copy)]
+struct Top {
+    y: i32,
+    /// 앞에 이어진 줄 없는 문단의 수. 자리를 짐작할 뒤 문단이 없었을 때만 그 수만큼 더 내린다.
+    blind: i32,
+}
+
+impl Below {
+    fn of(core: &DocumentCore, s: usize, first: usize, last: usize) -> Option<Below> {
+        let paras = core.document().sections.get(s)?.paragraphs.as_slice();
+        if !near_bare(paras, first, last) {
+            return None;
+        }
+        // 받은 줄이 하나도 없는 구역이면 rhwp가 위에서부터 차례로 놓는다. 여기서 잰 줄에 기대어 자리를 적으면 그 차례가 어긋난다.
+        let received = |l: &LineSeg| l.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
+        if !paras.iter().flat_map(|p| &p.line_segs).any(received) {
+            return None;
+        }
+        // 줄 없는 문단 `i`의 (위, 아래). 뒤 문단이 새 쪽의 처음이거나 없으면 아래를 모른다.
+        let place = |i: usize| {
+            let above = paras[..i].iter().rposition(|p| !p.line_segs.is_empty());
+            let from = above.and_then(|a| super::format::seg_end(&paras[a])).unwrap_or(0);
+            let (before, below) = (i - above.map_or(0, |a| a + 1), paras[i..].iter().position(|p| !p.line_segs.is_empty()));
+            let room = below.and_then(|b| Some((b, paras[i + b].line_segs.first()?.vertical_pos.checked_sub(from)?))).filter(|(_, h)| *h > 0);
+            match room {
+                Some((b, h)) => {
+                    let part = |n: usize| from + (i64::from(h) * n as i64 / (before + b) as i64) as i32;
+                    (Top { y: part(before), blind: 0 }, Some(part(before + 1)))
+                }
+                None => (Top { y: from, blind: before as i32 }, None),
+            }
+        };
+        let top = paras.get(first)?.line_segs.first().map_or_else(|| place(first).0, |l| Top { y: l.vertical_pos, blind: 0 });
+        let end = super::format::seg_end(paras.get(last)?).or_else(|| place(last).1);
+        let lines = paras.get(last + 1..)?.iter().map(|p| p.line_segs.iter().map(|l| l.vertical_pos).collect()).collect();
+        Some(Below { first, top, end, lines })
+    }
+
+    fn follow(&self, core: &mut DocumentCore, s: usize) {
+        let Some(paras) = core.document_mut().sections.get_mut(s).map(|s| &mut s.paragraphs) else { return };
+        let Some(tail) = paras.len().checked_sub(self.lines.len()).filter(|t| *t > self.first) else { return };
+        let (made, rest) = paras.split_at_mut(tail);
+        // 그림 옆의 글이면 rhwp가 뒤 문단의 줄까지 새로 재고 그 높이만큼 민다. 그 자리는 그림 옆을 맞추는 쪽(`band`)이 본다.
+        if rest.iter().zip(&self.lines).any(|(p, was)| p.line_segs.len() != was.len()) {
+            return;
+        }
+        let made = &mut made[self.first..];
+        if let Some(l) = made[0].line_segs.first() {
+            let Top { y, blind } = self.top;
+            let by = y.saturating_add(blind.saturating_mul(super::format::seg_advance(l))).saturating_sub(l.vertical_pos);
+            made.iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.vertical_pos = l.vertical_pos.saturating_add(by));
+        }
+        let Some((now, end)) = made.last().and_then(super::format::seg_end).zip(self.end) else { return };
+        for (p, was) in rest.iter_mut().zip(&self.lines) {
+            p.line_segs.iter_mut().zip(was).for_each(|(l, y)| l.vertical_pos = *y);
+        }
+        super::format::carry_vpos(rest, now, Some(end), now.saturating_sub(end));
+    }
+}
+
+/// 문단들(`first..=last`)이나 그 바로 앞뒤에 줄 없는 문단이 있는가.
+fn near_bare(paras: &[Paragraph], first: usize, last: usize) -> bool {
+    [first.wrapping_sub(1), first, last, last + 1].into_iter().any(|i| paras.get(i).is_some_and(|p| p.line_segs.is_empty()))
+}
+
+/// 조합 중인 글을 넣기 전의 줄: 그 문단의 것과 뒤 문단들의 자리. 줄 없는 문단이 가까이 있을 때만 든다([`Below`]). 임시 글을 지우며 되돌려
+/// 놓지 않으면 줄이 없던 문단에 줄이 남아, 조합을 끝내고 넣는 글이 엉뚱한 자리에 놓인다.
+#[derive(Debug, Clone)]
+pub(super) struct Rest {
+    at: (usize, usize),
+    own: Vec<LineSeg>,
+    below: Vec<Vec<i32>>,
+}
+
+impl Rest {
+    pub(super) fn of(core: &DocumentCore, at: &TextPos) -> Option<Rest> {
+        let (s, p) = (at.section as usize, at.para as usize);
+        let paras = core.document().sections.get(s)?.paragraphs.as_slice();
+        if !at.cell.is_empty() || !near_bare(paras, p, p) {
+            return None;
+        }
+        let below = paras.get(p + 1..)?.iter().map(|p| p.line_segs.iter().map(|l| l.vertical_pos).collect()).collect();
+        Some(Rest { at: (s, p), own: paras.get(p)?.line_segs.clone(), below })
+    }
+
+    pub(super) fn put(&self, core: &mut DocumentCore) -> Result<(), EngineError> {
+        let (s, p) = self.at;
+        let paras = core.document_mut().sections.get_mut(s).and_then(|s| s.paragraphs.get_mut(p..)).ok_or_else(EngineError::bad_position)?;
+        let (own, below) = paras.split_first_mut().ok_or_else(EngineError::bad_position)?;
+        own.line_segs.clone_from(&self.own);
+        for (p, was) in below.iter_mut().zip(&self.below) {
+            p.line_segs.iter_mut().zip(was).for_each(|(l, y)| l.vertical_pos = *y);
+        }
+        core.refresh_section_native(s).map_err(rhwp_err("조합 지우기: 다시 맞추기"))
+    }
+}
+
+/// 본문 문단 `at`에 글을 넣는 일 `f`를 하고 줄 자리를 바로잡는다. 칸이면 하기만 한다.
+pub(super) fn with_below_at<T, E>(core: &mut DocumentCore, at: &TextPos, f: impl FnOnce(&mut DocumentCore) -> Result<T, E>) -> Result<T, E> {
+    let (s, p) = (at.section as usize, at.para as usize);
+    with_below(core, at.cell.is_empty().then_some((s, p, p)), f)
+}
+
+/// 본문 문단 `span`(구역, 첫 문단, 끝 문단)을 고치는 일 `f`를 하고 줄 자리를 바로잡는다([`Below`]).
+fn with_below<T, E>(
+    core: &mut DocumentCore,
+    span: Option<(usize, usize, usize)>,
+    f: impl FnOnce(&mut DocumentCore) -> Result<T, E>,
+) -> Result<T, E> {
+    let below = span.and_then(|(s, first, last)| Some((s, Below::of(core, s, first, last)?)));
+    let done = f(core)?;
+    if let Some((s, below)) = below {
+        below.follow(core, s);
+    }
+    Ok(done)
 }
 
 /// 본문 문단을 글 자리 `at`에서 나눈다.
@@ -1163,6 +1327,11 @@ pub(crate) fn exec_undo(
     if undo_pos(u).is_some_and(|p| !p.cell.is_empty()) {
         return cell::exec_undo(core, journal, u);
     }
+    with_below(core, undo_span(u), |core| undo_there(core, journal, u))
+}
+
+/// 본문의 글 역연산.
+fn undo_there(core: &mut DocumentCore, journal: &mut EditJournal, u: &Undo) -> Result<TextPos, EngineError> {
     match u {
         Undo::Delete { from, to } => {
             if from == to {

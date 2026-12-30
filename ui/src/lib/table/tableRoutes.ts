@@ -3,7 +3,7 @@
 import { BackendError } from '../backend';
 import type { EditorSession } from '../edit/editor.svelte';
 import { holdTurn } from '../edit/holdTurn';
-import { refusedIn, ZONE_TEXT } from '../edit/zoneText';
+import { BOX_TEXT, noObjectsIn, ZONE_TEXT } from '../edit/zoneText';
 import type { CellAt, CellRange, CellSel, EditCmd, TableCellBox, TableItem, TableRef, TextPos } from '../protocol';
 import { cellAt, joinGrid, rowHeights, type Grid } from './grid';
 import type { LineCmd, Listed } from './lineDrag';
@@ -128,8 +128,8 @@ export function sendTable(host: TableHost, cmd: EditCmd, say: string | null): Pr
  * 아무것도 하지 않는다: 같은 순번이 딴 칸일 수 있다.
  */
 export async function cellReady(host: TableHost, here: TextPos | null): Promise<boolean> {
-  // 머리말·꼬리말·각주·글상자 자리도 `cell`이 있지만 표가 아니다: 오지 않을 표 정보를 기다리지 않는다.
-  if (!here || here.cell.length === 0 || host.editor.zoneKind) return true;
+  // 머리말·꼬리말·각주·글상자 자리도 `cell`이 있지만 표가 아니다: 오지 않을 표 정보를 기다리지 않는다. 글상자 안의 표는 안다.
+  if (!here || here.cell.length === 0 || (host.editor.zoneKind && !host.editor.inCell)) return true;
   const rev = host.editor.revision;
   return (await host.tables.whenKnown(here, rev)) || !host.tables.behind(rev);
 }
@@ -147,11 +147,14 @@ export async function readCells(host: TableHost, sel: CellSel): Promise<Known | 
   return known && covered(known.grid, sel.range) ? known : null;
 }
 
-/** 커서가 머리말·꼬리말·각주·글상자면 까닭을 말하고 true. 그 안에는 아직 표를 넣거나 표의 줄과 칸을 고칠 수 없다. */
+/** 글상자 안의 표에는 아직 하지 못하는 명령: 표의 자리와 크기, 제목 줄, 캡션. */
+const NOT_IN_BOX: ReadonlySet<EditCmd['kind']> = new Set(['TableSet', 'TableMove', 'TableTitle', 'TableCaption']);
+
+/** 커서가 머리말·꼬리말·각주면 까닭을 말하고 true. 그 안에는 아직 표를 넣거나 표의 줄과 칸을 고칠 수 없다. */
 function refusedInZone(host: TableHost): boolean {
   const zone = host.editor.zoneKind;
-  if (!zone) return false;
-  host.say(host.editor.inMarginCell ? ZONE_TEXT.tableShape : refusedIn(zone, 'table'));
+  if (!zone || zone === 'textBox') return false;
+  host.say(host.editor.inMarginCell ? ZONE_TEXT.tableShape : noObjectsIn(zone, 'table'));
   return true;
 }
 
@@ -177,6 +180,10 @@ export function runTable(host: TableHost, cmd: TableCmd): Promise<boolean> {
     const b = toEdit(cmd, { caret, selection: sel, table, ...(table && { parts: tables.byRef(table.at) }) });
     if ('error' in b) {
       host.say(ready ? b.error : TABLE_TEXT.late);
+      return null;
+    }
+    if (table?.inBox && NOT_IN_BOX.has(b.cmd.kind)) {
+      host.say(BOX_TEXT.tableSeat);
       return null;
     }
     return { cmd: b.cmd, say: b.say, size: { rows: table?.rows, cols: table?.cols } };

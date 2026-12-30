@@ -7,10 +7,12 @@
 //! `place_w`(`table_query`)가 쓴다.
 
 use rhwp::model::control::Control;
+use rhwp::model::shape::{ShapeObject, TextBox};
 use rhwp::DocumentCore;
 use serde_json::Value;
 
 use super::error::EngineError;
+use super::zone_edit;
 use crate::protocol::{TextPos, HU_PER_PX};
 
 /// 글 자리 `at`에 놓을 것이 쓸 수 있는 너비(HU). 쪽 정보나 칸을 못 읽으면 `EDIT_FAILED`.
@@ -79,12 +81,33 @@ pub(crate) fn column_width_hu(core: &DocumentCore, page: u32) -> Option<u32> {
     min.is_finite().then(|| (min * f64::from(HU_PER_PX)).round() as u32)
 }
 
-/// 칸 길 끝 칸의 글 너비(칸 너비 − 왼쪽·오른쪽 안 여백, HU). 못 찾으면 None.
+/// 도형 안 `index`번째 글상자와 그 글 너비(도형의 너비 − 왼쪽·오른쪽 안 여백, HU). 묶음 안의 글상자는 묶음과 함께
+/// 늘고 줄어 제 너비로는 모르므로, 그 글의 줄에 적힌 너비를 쓴다. 줄이 없으면 모른다.
+pub(super) fn box_frame(shape: &ShapeObject, index: u32) -> Option<(&TextBox, u32)> {
+    let text = shape.textbox_shape_at(index as usize)?.drawing()?.text_box.as_ref()?;
+    if matches!(shape, ShapeObject::Group(_)) {
+        let wide = text.paragraphs.iter().flat_map(|p| &p.line_segs).map(|l| l.column_start.saturating_add(l.segment_width)).max()?;
+        return Some((text, u32::try_from(wide).ok().filter(|w| *w > 0)?));
+    }
+    let inner = i64::from(shape.common().width) - i64::from(text.margin_left) - i64::from(text.margin_right);
+    Some((text, inner.clamp(0, i64::from(u32::MAX)) as u32))
+}
+
+/// 칸 길 끝 칸이나 글상자의 글 너비(칸 너비 − 왼쪽·오른쪽 안 여백, HU). 못 찾으면 None.
 fn cell_width_hu(core: &DocumentCore, at: &TextPos) -> Option<u32> {
     let mut p = core.document().sections.get(at.section as usize)?.paragraphs.get(at.para as usize)?;
     let mut width = None;
     for s in &at.cell {
-        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { return None };
+        let t = match p.controls.get(s.control as usize)? {
+            Control::Table(t) => t,
+            Control::Shape(shape) => {
+                let (_, w) = box_frame(shape, s.cell)?;
+                width = Some(w);
+                p = zone_edit::step_in(&p.controls[s.control as usize], s.cell)?.get(s.para as usize)?;
+                continue;
+            }
+            _ => return None,
+        };
         let cell = t.cells.get(s.cell as usize)?;
         let pad = if cell.apply_inner_margin { &cell.padding } else { &t.padding };
         let inner = i64::from(cell.width) - i64::from(pad.left) - i64::from(pad.right);

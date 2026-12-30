@@ -35,6 +35,10 @@ const NEW: [ZoneSpot; 6] = [
 
 /// `spot`에서 여는 명령의 `number`. 머리말·꼬리말은 쪽 번호 필드·지우기·홀짝도 연다.
 fn opened(spot: ZoneSpot, n: usize) -> bool {
+    // 링크와 책갈피는 미주만 빼고 어디서나 단다(`zone_link.rs`).
+    if (49..=51).contains(&n) {
+        return spot != ZoneSpot::Endnote;
+    }
     match spot {
         ZoneSpot::Header | ZoneSpot::Footer => n <= 4 || (8..=9).contains(&n) || (23..=25).contains(&n) || (35..=36).contains(&n),
         // 각주는 글과 모양(N6 ③), 통째로 지우기(N6 ②). 표 칸의 각주(15절)도 같다.
@@ -85,6 +89,7 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich, cells: &Cells) 
         EditCmd::TableCreate { at: at.clone(), rows: 1, cols: 1 },
         EditCmd::TableDelete { table: t() },
         EditCmd::PageBreak { at: at.clone(), on: true },
+        EditCmd::MakeToc { at: at.clone(), depth: None, refresh: false },
         EditCmd::InsertZoneField { at: at.clone(), kind: ZoneField::Page },
         EditCmd::DropZone { at: at.clone() },
         EditCmd::SplitOddEven { at: at.clone(), on: true },
@@ -176,6 +181,7 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::DropBookmark { .. } => 51,
         EditCmd::PictureCaption { .. } => 52,
         EditCmd::TableCaption { .. } => 53,
+        EditCmd::MakeToc { .. } => 54,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -206,7 +212,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic, &brush, &rich, &cells);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=53).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=54).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;
@@ -214,7 +220,7 @@ fn every_command_is_refused_in_every_new_place() {
                 let what = format!("{spot:?} hwpx={hwpx} {cmd:?}");
                 // 쪽 나누기와 마크다운 문단 종류만 문서를 보기 전의 "칸 안" 검사가 먼저 막는다.
                 let want = match cmd {
-                    EditCmd::PageBreak { .. } => ErrorCode::NotEditable,
+                    EditCmd::PageBreak { .. } | EditCmd::MakeToc { .. } => ErrorCode::NotEditable,
                     EditCmd::SetBlockKind { .. } => ErrorCode::BadPosition,
                     // 칸 안의 표는 어디서나 문단 사이로 옮기지 않는다.
                     EditCmd::TableMove { .. } | EditCmd::TableCaption { .. } => ErrorCode::BadArgs,

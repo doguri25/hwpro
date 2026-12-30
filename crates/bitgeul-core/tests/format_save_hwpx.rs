@@ -421,7 +421,7 @@ fn unused_middle_appended_kept_for_numbering() {
     assert_eq!((v["bold"].clone(), v["italic"].clone()), (false.into(), true.into()), "{v}");
 }
 
-/// 덧붙이기 허용 밖의 표(tabPr. borderFill은 M3e가 허용 표로 더했다)나 표 밖이 바뀐 R1은 거절한다.
+/// 덧붙이기 허용 밖의 표(스타일)나 표 밖이 바뀐 R1은 거절한다. 허용한 표라도 아무도 쓰지 않는 새 탭은 넣지 않는다.
 #[test]
 fn not_allowed_table_or_outside_change_refused() {
     assert_eq!(HEADER_APPEND_M3D, &["charPr", "paraPr", "font"]);
@@ -431,26 +431,26 @@ fn not_allowed_table_or_outside_change_refused() {
     });
     let snap = e.export_for_save().unwrap();
     let h = entry(&snap.r1, HEADER);
-    // tabPr 하나 덧붙음(수 속성도 맞춤).
-    let bf = element(&h, "tabPr", "0").replacen("id=\"0\"", "id=\"99\"", 1);
-    let p = h.find("</hh:tabProperties>").unwrap();
-    let bad = with_entry(&snap.r1, HEADER, |x| {
-        let mut x = x.to_string();
-        x.insert_str(p, &bf);
-        // tabProperties의 itemCnt를 하나 올린다(수가 틀려서가 아니라 허용 밖 표라서 거절되는지 본다).
-        let at = x.find("<hh:tabProperties ").unwrap();
-        let v = at + x[at..].find("itemCnt=\"").unwrap() + "itemCnt=\"".len();
-        let end = v + x[v..].find('"').unwrap();
-        let n: usize = x[v..end].parse().unwrap();
-        x.replace_range(v..end, &(n + 1).to_string());
-        x
-    });
-    let got = merge(&snap.base, &bad, &snap.journal, &PreserveOptions::default());
-    assert_eq!(got.unwrap_err(), PreserveError::HeaderChanged);
+    // 요소 하나를 덧붙이고 `itemCnt`도 하나 올린다(수가 틀려서가 아니라 허용 밖 표라서 거절되는지 본다).
+    let with_one_more = |list: &str, name: &str| {
+        let new = element(&h, name, "0").replacen("id=\"0\"", "id=\"99\"", 1);
+        with_entry(&snap.r1, HEADER, |x| {
+            let mut x = x.to_string();
+            x.insert_str(x.find(&format!("</hh:{list}>")).unwrap(), &new);
+            let at = x.find(&format!("<hh:{list} ")).unwrap();
+            let v = at + x[at..].find("itemCnt=\"").unwrap() + "itemCnt=\"".len();
+            let end = v + x[v..].find('"').unwrap();
+            let n: usize = x[v..end].parse().unwrap();
+            x.replace_range(v..end, &(n + 1).to_string());
+            x
+        })
+    };
+    let merged = |r1: &[u8]| merge(&snap.base, r1, &snap.journal, &PreserveOptions::default());
+    assert_eq!(merged(&with_one_more("styles", "style")).unwrap_err(), PreserveError::HeaderChanged);
+    assert_eq!(merged(&with_one_more("tabProperties", "tabPr")).unwrap().0, merged(&snap.r1).unwrap().0);
     // 표 밖(beginNum)이 바뀜.
     let bad = with_entry(&snap.r1, HEADER, |x| x.replacen("page=\"1\"", "page=\"2\"", 1));
-    let got = merge(&snap.base, &bad, &snap.journal, &PreserveOptions::default());
-    assert_eq!(got.unwrap_err(), PreserveError::HeaderChanged);
+    assert_eq!(merged(&bad).unwrap_err(), PreserveError::HeaderChanged);
 }
 
 /// M3a Inner 단위(표 머리를 rhwp가 다르게 씀)의 열린 칸 문단에 굵게 → 머리 덧붙이기와 단위 안 병합이 같이 돈다.

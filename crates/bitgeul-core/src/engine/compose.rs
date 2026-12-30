@@ -11,7 +11,7 @@ use rhwp::{DocumentCore, HwpError};
 
 use super::band::Beside;
 use super::cell_frames::CellFrames;
-use super::edit;
+use super::edit::{self, Rest};
 use super::erase::{self, Spread};
 use super::error::EngineError;
 use super::host_row::{self, HostRow, Watch};
@@ -46,6 +46,8 @@ pub(crate) struct Composition {
     /// 글자처럼 놓인 표가 있는 본문 문단일 때 넣기 전의 줄이다.
     pub tall: Option<Tall>,
     pub runs: Option<Vec<CharShapeRef>>,
+    /// 줄 배치 없이 받은 본문 문단이 가까이 있을 때 넣기 전의 줄이다.
+    pub rest: Option<Rest>,
 }
 
 /// 임시 글을 넣기 전의 것(`Composition`의 `saved`와 `runs`).
@@ -75,7 +77,9 @@ fn put(core: &mut DocumentCore, journal: &EditJournal, at: &TextPos, after: Opti
     let (s, p, o) = (at.section as usize, at.para as usize, at.offset as usize);
     let mark = journal.marked().then(|| marks::typed_at(core, at));
     if at.cell.is_empty() {
-        slot::typed(core, at, text, seam, |core| core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기")))?;
+        edit::with_below_at(core, at, |core| {
+            slot::typed(core, at, text, seam, |core| core.insert_text_native(s, p, o, text).map(drop).map_err(rhwp_err("조합 넣기")))
+        })?;
     } else {
         slot::typed(core, at, text, seam, |core| {
             core.insert_text_in_cell_by_path(s, p, &cell_path(at), o, text).map(drop).map_err(rhwp_err("조합 칸 넣기"))
@@ -100,6 +104,9 @@ fn take(core: &mut DocumentCore, old: &Composition) -> Result<(), EngineError> {
     })?;
     if let Some(runs) = &old.runs {
         brush::para_mut(core, at)?.char_shapes.clone_from(runs);
+    }
+    if let Some(rest) = &old.rest {
+        rest.put(core)?;
     }
     old.look.as_ref().map_or(Ok(()), |look| look::put_looks(core, at, std::slice::from_ref(look)))
 }
@@ -212,12 +219,13 @@ impl DocEngine {
         self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref(), tall.as_ref());
         self.journal.watch.see(&self.core, cmd);
         let look = look::look_to_type(&self.core, at);
+        let rest = Rest::of(&self.core, at);
         let inserted = self.insert_new(cmd, at, after, text);
         match inserted {
             Ok((saved, runs)) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, cells, tall, runs });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, cells, tall, runs, rest });
                 }
                 Ok(true)
             }

@@ -594,6 +594,17 @@ fn edits_around_a_received_table() {
         (n..n + 6).filter(|p| *p != made).for_each(|p| touch(&mut e, p));
         let o = save(&mut e);
         // 표지 없는 줄로만 받은 표는 rhwp가 그림 아래로 밀지 않는다. 그런 표 뒤의 글은 표 아래에서도 그림을 비켜야 한다.
+        // 빛글은 hwpx의 새 표에 줄을 남기지 않으므로(`unline`) 줄은 같은 표를 rhwp로 바로 만들어 얻는다.
+        let mut raw = open(&beside(hwpx, host));
+        raw.core_mut_for_test().create_table_native(0, n as usize, 60, 2, 2).expect("rhwp 표");
+        assert_eq!(object(&raw, |c| matches!(c, Control::Table(_))).para, made);
+        for p in made as usize..made as usize + 2 {
+            let from = paras(&raw)[p].line_segs.clone();
+            let to = &mut e.core_mut_for_test().document_mut().sections[0].paragraphs[p].line_segs;
+            if to.is_empty() {
+                *to = from;
+            }
+        }
         let flat_table = export(&mut e, hwpx);
         let e = open(&o);
         assert!(drawn_wrong(&e).is_empty(), "시험 문서 {:?}", drawn_wrong(&e));

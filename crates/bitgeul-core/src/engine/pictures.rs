@@ -19,7 +19,7 @@ use super::boxes::look_of;
 use super::caret::picture_of;
 use super::crop::shape_of;
 use super::picture::{anchor_of, natural_px, object, placement_of, Object};
-use super::{DocEngine, EngineError};
+use super::{zone, DocEngine, EngineError};
 use crate::preserve::PreserveBase;
 use crate::protocol::{CellStep, PagePics, PagePictures, PicItem, PicRef, HU_PER_PX};
 
@@ -120,7 +120,8 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str, natural: &mut HashMa
             Object::Box(shape) => (None, look_of(shape), None),
         };
         let anchor = anchor_of(core, &at);
-        out.push(PicItem { at, anchor, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true, boxed: look.is_some(), look, shape, caption, over: Vec::new() });
+        let in_box = zone::box_steps(core, &anchor).is_some();
+        out.push(PicItem { at, anchor, in_box, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true, boxed: look.is_some(), look, shape, caption, over: Vec::new() });
     }
     out
 }

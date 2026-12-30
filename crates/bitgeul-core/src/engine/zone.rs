@@ -29,7 +29,7 @@ use rhwp::DocumentCore;
 
 use super::error::EngineError;
 use super::{edit, endnote_lines, picture, table, zone_edit};
-use crate::protocol::{CaretZone, EditCmd, PicRef, TextPos};
+use crate::protocol::{CaretZone, EditCmd, PicRef, Placement, TextPos};
 
 /// 글 자리의 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -239,18 +239,14 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         EditCmd::MakeNote { .. } | EditCmd::MakeEndnote { .. } | EditCmd::InsertTextAfter { .. } => false,
         // 본문과 본문 최상위 표의 칸에만 단다(`memo_make::holds`).
         EditCmd::AddMemo { .. } | EditCmd::SetMemo { .. } | EditCmd::DropMemo { .. } => false,
-        EditCmd::SetLink { .. } | EditCmd::AddBookmark { .. } | EditCmd::DropBookmark { .. } => false,
+        // 각주의 번호 앞에는 걸지 않는다(`anchor::validate`).
+        EditCmd::SetLink { .. } | EditCmd::AddBookmark { .. } | EditCmd::DropBookmark { .. } => zone != Zone::Endnote,
         // 글 자리가 아니라 쪽과 구역을 가리킨다.
         EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => false,
-        // 첫 판에서는 열지 않는다.
-        EditCmd::ApplyStyle { .. }
-        | EditCmd::SetBlockKind { .. }
-        | EditCmd::InsertPicture { .. }
-        | EditCmd::InsertBox { .. }
-        | EditCmd::SetPicture { .. }
+        // 글상자 안의 그림과 표(글자처럼 놓은 것만). 그림의 자리와 캡션, 표의 배치는 바꾸지 않는다.
+        EditCmd::InsertPicture { placement: Placement::Inline, .. }
+        | EditCmd::SetPicture { dx: 0, dy: 0, placement: None | Some(Placement::Inline), .. }
         | EditCmd::ShapePicture { .. }
-        | EditCmd::PictureCaption { .. }
-        | EditCmd::SetBox { .. }
         | EditCmd::DeletePicture { .. }
         | EditCmd::TableCreate { .. }
         | EditCmd::TableInsertRow { .. }
@@ -264,16 +260,25 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::TableBorder { .. }
         | EditCmd::TableAlign { .. }
         | EditCmd::TablePad { .. }
-        | EditCmd::TableTitle { .. }
+        | EditCmd::TableRowHeight { .. }
+        | EditCmd::TableEqualize { .. }
         | EditCmd::TablePaste { .. }
+        | EditCmd::TableDelete { .. } => matches!(zone, Zone::Box | Zone::BoxCell),
+        // 첫 판에서는 열지 않는다.
+        EditCmd::ApplyStyle { .. }
+        | EditCmd::SetBlockKind { .. }
+        | EditCmd::InsertPicture { .. }
+        | EditCmd::InsertBox { .. }
+        | EditCmd::SetPicture { .. }
+        | EditCmd::PictureCaption { .. }
+        | EditCmd::SetBox { .. }
+        | EditCmd::TableTitle { .. }
         | EditCmd::TablePasteNew { .. }
         | EditCmd::TableSet { .. }
         | EditCmd::TableCaption { .. }
         | EditCmd::TableMove { .. }
-        | EditCmd::TableRowHeight { .. }
-        | EditCmd::TableEqualize { .. }
-        | EditCmd::TableDelete { .. }
         | EditCmd::PageBreak { .. }
+        | EditCmd::MakeToc { .. }
         | EditCmd::SetPageNumber { .. }
         | EditCmd::SetPage { .. } => false,
     }

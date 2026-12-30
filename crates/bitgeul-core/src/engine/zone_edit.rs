@@ -184,14 +184,25 @@ pub(crate) fn walk_mut<'a>(mut paras: &'a mut Vec<Paragraph>, mut at: u32, cell:
     Some((paras, at))
 }
 
+/// 표 칸이나 글상자로 한 걸음 들어간 문단들. 다른 컨트롤이면 `None`.
+pub(crate) fn step_in(c: &Control, cell: u32) -> Option<&[Paragraph]> {
+    match c {
+        Control::Table(t) => t.cells.get(cell as usize).map(|c| &c.paragraphs[..]),
+        Control::Shape(s) => Some(&s.textbox_shape_at(cell as usize)?.drawing()?.text_box.as_ref()?.paragraphs),
+        _ => None,
+    }
+}
+
+/// 표 칸과 글상자를 따라간 가장 안쪽 문단.
+pub(crate) fn walk<'a>(core: &'a DocumentCore, section: u32, para: u32, cell: &[CellStep]) -> Option<&'a Paragraph> {
+    let top = core.document().sections.get(section as usize)?.paragraphs.get(para as usize)?;
+    cell.iter().try_fold(top, |p, s| step_in(p.controls.get(s.control as usize)?, s.cell)?.get(s.para as usize))
+}
+
 /// 컨트롤의 문단 목록 `paras`에서, 그 컨트롤의 걸음부터 적은 칸 길 `cell`을 따라간 칸이나 글상자의 문단들.
 fn inside<'a>(mut paras: &'a [Paragraph], cell: &[CellStep]) -> Option<&'a [Paragraph]> {
     for (up, step) in cell.iter().zip(cell.iter().skip(1)) {
-        paras = match paras.get(up.para as usize)?.controls.get(step.control as usize)? {
-            Control::Table(t) => &t.cells.get(step.cell as usize)?.paragraphs,
-            Control::Shape(s) => &s.textbox_shape_at(step.cell as usize)?.drawing()?.text_box.as_ref()?.paragraphs,
-            _ => return None,
-        };
+        paras = step_in(paras.get(up.para as usize)?.controls.get(step.control as usize)?, step.cell)?;
     }
     Some(paras)
 }

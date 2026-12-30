@@ -10,7 +10,7 @@
 //!   저장해 보고 다시 연 모습도 견준다.
 //! - 되돌리기는 명령 전 문서 사본(`Undo::Snapshot`)이다. 시각은 처음 실행할 때 명령에 적어(`stamp`) 다시 하기가 같은 메모를 만든다.
 
-use rhwp::model::control::{Control, Field};
+use rhwp::model::control::{Bookmark, Control, Field};
 use rhwp::model::paragraph::{CharShapeRef, FieldRange, Paragraph};
 use rhwp::DocumentCore;
 
@@ -35,6 +35,8 @@ const AUTHOR_MAX: usize = 64;
 const FIELD_ID: u32 = 623_209_829;
 /// 메모 모양을 따로 정하지 않았다는 값(명령의 둘째 칸). 한컴 저장본이 모두 이 값이다.
 const NO_SHAPE: &str = "65535";
+/// 번호를 가린 표지의 이름. 파일에는 남지 않는다.
+const VEIL: &str = "\u{1}번호";
 /// 1601년(FILETIME의 처음)부터 1970년까지의 ms.
 const EPOCH_MS: u64 = 11_644_473_600_000;
 
@@ -147,6 +149,53 @@ pub(super) fn crossed_by(p: &Paragraph, start: u32, end: u32, of: impl Fn(usize)
     let open = |c: usize| matches!(p.controls[c], Control::Field(_)) && !p.field_ranges.iter().any(|r| r.control_idx == c);
     p.field_ranges.iter().filter(|r| of(r.control_idx)).any(|r| half(r.start_char_idx, r.end_char_idx))
         || edit::positions_of(p).into_iter().enumerate().any(|(c, x)| open(c) && of(c) && half(x, usize::MAX))
+}
+
+/// 자동 번호(각주의 번호, 머리말의 쪽 번호)를 글자 없는 표지로 바꾼 문단과, 있던 번호들(글자의 자리, 컨트롤). 번호는 글자 하나를 차지하며 8칸을
+/// 쓰므로 그 글자만 빼면 여느 컨트롤과 같고, 글 흐름의 칸은 하나도 바뀌지 않는다. rhwp는 번호가 든 문단에 표지를 끼우지 않는다.
+fn veil(p: &Paragraph) -> (Paragraph, Vec<(usize, Control)>) {
+    let mut p = p.clone();
+    let spots = edit::positions_of(&p);
+    let mut numbers = Vec::new();
+    for (c, at) in p.controls.iter_mut().zip(spots) {
+        if matches!(c, Control::AutoNumber(_)) && at < p.char_offsets.len() {
+            numbers.push((at, std::mem::replace(c, Control::Bookmark(Bookmark { name: VEIL.into() }))));
+        }
+    }
+    for (at, _) in numbers.iter().rev() {
+        p.text = p.text.chars().enumerate().filter(|(i, _)| i != at).map(|(_, c)| c).collect();
+        p.char_offsets.remove(*at);
+        shift(&mut p, |x| x - usize::from(x > *at));
+    }
+    (p, numbers)
+}
+
+/// `veil`을 물린다.
+fn unveil(p: &mut Paragraph, numbers: Vec<(usize, Control)>) {
+    let mut veils: Vec<usize> = (0..p.controls.len()).filter(|&c| matches!(&p.controls[c], Control::Bookmark(b) if b.name == VEIL)).collect();
+    veils.truncate(numbers.len());
+    for ((at, number), c) in numbers.into_iter().zip(veils) {
+        // 글자의 칸은 바로 앞 글자의 끝에 그 앞의 표지들을 더한 자리다. 표지는 저마다 8칸이고 번호의 것이 마지막이다.
+        let next = p.char_offsets.get(at).copied().unwrap_or(p.char_count.saturating_sub(1));
+        let after = edit::positions_of(p).iter().skip(c + 1).take_while(|x| **x <= at).count() as u32;
+        let ends = p.field_ranges.iter().filter(|r| r.end_char_idx == at && r.start_char_idx < at).count() as u32;
+        p.controls[c] = number;
+        p.text = p.text.chars().take(at).chain([' ']).chain(p.text.chars().skip(at)).collect();
+        p.char_offsets.insert(at, next.saturating_sub(8 * (after + ends + 1)));
+        shift(p, |x| x + usize::from(x > at));
+    }
+}
+
+/// 필드의 범위(글자 순번)를 옮긴다.
+fn shift(p: &mut Paragraph, to: impl Fn(usize) -> usize) {
+    for r in &mut p.field_ranges {
+        (r.start_char_idx, r.end_char_idx) = (to(r.start_char_idx), to(r.end_char_idx));
+    }
+}
+
+/// 링크를 거는 문단인가: `takes`와 같되 자동 번호가 있어도 된다([`veil`]).
+pub(super) fn ties(p: &Paragraph) -> bool {
+    takes(p) || takes(&veil(p).0)
 }
 
 /// rhwp가 메모를 넣는 문단인가. rhwp의 `raw_slot_gaps`가 밖에서 부를 수 없어 옮겨 적었다: 글자 사이의 빈 데가 개체와 필드 끝의 자리(8칸씩)로만
@@ -352,10 +401,21 @@ pub(super) fn hang(
     let was = core.document().sections.get(s).and_then(|x| x.paragraphs.get(p..)).ok_or_else(EngineError::bad_position)?.to_vec();
     let old = host(core, start).ok_or_else(EngineError::bad_position)?.clone();
     let (a, b) = (start.offset as usize, end.offset as usize);
-    let put = if start.cell.is_empty() {
-        core.insert_memo_at(s, p, a, b, author, text)
-    } else {
-        core.insert_memo_by_path(s, p, &zone_edit::path_of(start), a, b, author, text)
+    let put = match zone::zone_of(core, start)? {
+        Zone::Body => core.insert_memo_at(s, p, a, b, author, text),
+        Zone::Cell => core.insert_memo_by_path(s, p, &zone_edit::path_of(start), a, b, author, text),
+        // rhwp의 길 함수는 머리말, 각주, 글상자를 받지 않거나 저마다 다르게 받는다. 그 문단을 잠시 품은 본문 문단의 자리에 놓고 끼운다.
+        _ => {
+            let seat = |core: &mut DocumentCore, q: Paragraph| std::mem::replace(&mut core.document_mut().sections[s].paragraphs[p], q);
+            let (veiled, numbers) = veil(&old);
+            let shown = |i: usize| i - numbers.iter().filter(|(at, _)| *at < i).count();
+            let top = seat(core, veiled);
+            let put = core.insert_memo_at(s, p, shown(a), shown(b), author, text);
+            let mut made = seat(core, top);
+            unveil(&mut made, numbers);
+            *host_mut(core, start)? = made;
+            put
+        }
     };
     let failed = |why: &str| EngineError::edit_failed(format!("표지 끼우기: {why}"));
     let put = put.map_err(|e| failed(e.code.as_str()))?;
@@ -390,6 +450,8 @@ pub(super) struct Near {
     pages: Vec<PageLook>,
     /// 줄이 저장본에 남지 않는 문단이라 다시 연 저장본도 견준다.
     trial: bool,
+    /// 이미 고친 문서를 그대로 저장해 다시 연 모습(쪽 수와 함께). `trial`일 때만 본다.
+    saved: Option<(u32, Vec<PageLook>)>,
     /// 가로 자리는 반올림만큼 봐준다.
     ease: bool,
 }
@@ -440,19 +502,25 @@ impl DocEngine {
     pub(super) fn look_near(&mut self, at: &TextPos, ease: bool) -> Near {
         let pages = near(&self.core, at.section, at.para);
         let trial = !host(&self.core, at).is_some_and(keeps_lines);
-        Near { count: self.core.page_count(), pages: look_pages(&mut self.core, &pages), trial, ease }
+        let saved = if trial && self.revision > 0 { self.saved_and_opened(|_, core| (core.page_count(), look_pages(core, &pages))) } else { None };
+        Near { count: self.core.page_count(), pages: look_pages(&mut self.core, &pages), trial, saved, ease }
     }
 
     /// 방금 단 메모가 글자를 움직였거나, 저장본을 다시 열면 움직이는가. `was`는 달기 전의 모습이다. 같은 쪽들을 다시 본다. 이미 고친
-    /// 문서는 메모가 없어도 다시 연 자리가 조금 다를 수 있어 저장 검사만큼 봐준다.
+    /// 문서는 메모가 없어도 다시 연 자리가 조금 다를 수 있어 저장 검사만큼 봐준다. 달기 전에 다시 연 것과 같아도 메모 탓이 아니다.
     pub(super) fn memo_moves(&mut self, was: &Near) -> bool {
         let pages: Vec<u32> = was.pages.iter().map(|p| p.page).collect();
         let edited = self.revision > 0;
-        let same = |core: &mut DocumentCore, ease: bool| {
-            let now = look_pages(core, &pages);
-            core.page_count() == was.count && (now == was.pages || was.ease && on_the_same_lines(&now, &was.pages) || ease && looks_alike(&now, &was.pages))
+        let alike = |now: &[PageLook], old: &[PageLook]| now == old || was.ease && on_the_same_lines(now, old);
+        if self.core.page_count() != was.count || !alike(&look_pages(&mut self.core, &pages), &was.pages) {
+            return true;
+        }
+        let same = |core: &mut DocumentCore| {
+            let (count, now) = (core.page_count(), look_pages(core, &pages));
+            count == was.count && (alike(&now, &was.pages) || edited && looks_alike(&now, &was.pages))
+                || was.saved.as_ref().is_some_and(|(n, old)| count == *n && (alike(&now, old) || looks_alike(&now, old)))
         };
-        !same(&mut self.core, false) || was.trial && self.saved_and_opened(|_, saved| same(saved, edited)) != Some(true)
+        was.trial && self.saved_and_opened(|_, saved| same(saved)) != Some(true)
     }
 
     /// 시험용: `at`의 문단에 달 때 견주는 쪽들.

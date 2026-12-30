@@ -4,7 +4,7 @@ import type { BackendError } from '../backend';
 import { FakeBackend, FAKE_MODEL, type FakeNote } from '../backend.fake';
 import type { EditCmd, EndnoteShut, TextPos } from '../protocol';
 import { EditorSession } from './editor.svelte';
-import { ENDNOTE_TEXT, refusedIn } from './zoneText';
+import { ENDNOTE_TEXT, noObjectsIn, refusedIn } from './zoneText';
 
 const body = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 const inNote = (para: number, offset: number): TextPos => ({ section: 0, para: 1, offset, cell: [{ control: 100, cell: 0, para }] });
@@ -162,5 +162,6 @@ test('아직 안 되는 일은 핵심부에 보내지 않고 미주의 말로 �
   expect(await s.makeNote()).toBe(false);
   expect(said).toEqual([ENDNOTE_TEXT.shape, ENDNOTE_TEXT.shape, ENDNOTE_TEXT.shape, ENDNOTE_TEXT.pageBreak, ENDNOTE_TEXT.note]);
   expect([edits(), rejected, s.selectionText]).toEqual([0, [], '첫 미주\n이어서']);
-  for (const what of ['table', 'picture', 'style', 'pageBreak', 'pageSetup', 'ai', 'summary'] as const) expect(refusedIn('endnote', what)).toMatch(/^미주/);
+  for (const what of ['style', 'pageBreak', 'pageSetup', 'ai', 'summary'] as const) expect(refusedIn('endnote', what)).toMatch(/^미주/);
+  for (const what of ['table', 'picture'] as const) expect(noObjectsIn('endnote', what)).toMatch(/^미주/);
 });

@@ -123,7 +123,7 @@ fn error_codes_are_38() {
     // AI 사용 한도가 하나(AI_LIMIT)를 더해 80개, AI에 보낼 양이 하나(AI_TOO_LONG)를 더해 81개, 인쇄 시간 제한이 둘(PRINTER_SILENT, PRINT_UNSURE)을 더해 83개, 문서마다 AI 끄기가 셋(AI_OFF, AI_OFF_FULL, AI_OFF_UNREAD)을 더해 86개,
     // 다른 형식으로 저장이 둘(CONVERT_FAILED, CONVERT_STALE)을 더해 88개, 마크다운의 그림이 하나(MD_PICTURE_UNSAVED)를 더해 89개가 됐다.
     // 표 코드 여섯은 그대로 32..38 자리다.
-    assert_eq!(ErrorCode::ALL.len(), 89);
+    assert_eq!(ErrorCode::ALL.len(), 91);
     assert_eq!(
         &ErrorCode::ALL[32..38],
         [

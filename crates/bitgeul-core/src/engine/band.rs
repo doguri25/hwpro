@@ -93,6 +93,7 @@ pub(super) fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         | EditCmd::TableEqualize { .. } => None,
         // 용지를 바꾸면 `page_fit`이 구역을 통째로 다시 접는다. 나머지는 머리말·꼬리말과 쪽 번호다.
         EditCmd::SetPage { .. }
+        | EditCmd::MakeToc { .. }
         | EditCmd::SetPageNumber { .. }
         | EditCmd::MakeZone { .. }
         | EditCmd::DropZone { .. }
@@ -179,7 +180,7 @@ fn top(p: &Paragraph) -> Option<i32> {
 }
 
 /// `para`번 문단이 옆에 놓였을 수 있는 개체의 문단(앞이나 자신). 비켜 가는 자리는 나중에 재므로 넉넉하게 본다.
-fn host_near(paras: &[Paragraph], para: usize) -> Option<usize> {
+pub(super) fn host_near(paras: &[Paragraph], para: usize) -> Option<usize> {
     // 문단 처음에서 개체의 아래 끝까지. 세로 자리가 용지에서 센 것이면 실제보다 멀다.
     let reach = |c: &Control| {
         let c = common(c).filter(|_| floats(c))?;

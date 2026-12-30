@@ -25,7 +25,7 @@ use super::picture::anchor_of;
 use super::place;
 use super::table::grid::grid_of;
 use super::table::{look, paint::overlapping};
-use super::DocEngine;
+use super::{zone, zone_edit, DocEngine};
 use crate::ai::{ParaRef, ParaText};
 use crate::preserve::PreserveBase;
 use crate::protocol::{
@@ -71,13 +71,30 @@ fn table_ref_of(c: &Value) -> Option<TableRef> {
     }
 }
 
+/// 글상자에 든 표의 자리. rhwp는 이런 표에 칸 길을 적지 않고 본문의 문단과 표 번호만 적어 다른 표와 헷갈린다. 온전한 길은 `stableIndex`
+/// (구역, 문단, 컨트롤 뒤에 칸·문단·컨트롤이 되풀이된다)에 있다. 길이 글상자를 지나고 거기에 표가 있을 때만 준다.
+fn boxed_table(core: &DocumentCore, c: &Value) -> Option<TableRef> {
+    let all: Vec<u32> = c.get("stableIndex")?.as_array()?.iter().map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())).collect::<Option<_>>()?;
+    let [section, para, first, rest @ ..] = &all[..] else { return None };
+    let (mut control, mut cell) = (*first, Vec::new());
+    for [c, para, next] in rest.as_chunks::<3>().0 {
+        cell.push(CellStep { control, cell: *c, para: *para });
+        control = *next;
+    }
+    let at = TableRef { section: *section, para: *para, cell, control };
+    let host = TextPos { section: at.section, para: at.para, offset: 0, cell: at.cell.clone() };
+    (zone::box_steps(core, &host).is_some() && resolve_table(core, &at).is_some()).then_some(at)
+}
+
+/// 쪽 개체 목록의 항목이 가리키는 표. 글상자 안의 것도 안다.
+fn table_on(core: &DocumentCore, c: &Value) -> Option<TableRef> {
+    let flat = table_ref_of(c)?;
+    Some(boxed_table(core, c).unwrap_or(flat))
+}
+
 /// `r`이 가리키는 표. 문단·칸·컨트롤이 없거나 `Control::Table`이 아니면 None.
 fn resolve_table<'a>(core: &'a DocumentCore, r: &TableRef) -> Option<&'a Table> {
-    let mut p = core.document().sections.get(r.section as usize)?.paragraphs.get(r.para as usize)?;
-    for s in &r.cell {
-        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { return None };
-        p = t.cells.get(s.cell as usize)?.paragraphs.get(s.para as usize)?;
-    }
+    let p = zone_edit::walk(core, r.section, r.para, &r.cell)?;
     match p.controls.get(r.control as usize) {
         Some(Control::Table(t)) => Some(t),
         _ => None,
@@ -156,7 +173,7 @@ pub(crate) fn drawn_cells(core: &mut DocumentCore, at: &TableRef) -> HashMap<(u1
         let layout = core.get_page_control_layout_native(page).ok().and_then(|j| serde_json::from_str::<Value>(&j).ok());
         let controls = layout.as_ref().and_then(|v| v.get("controls")).and_then(Value::as_array);
         let before = seen;
-        for part in controls.into_iter().flatten().filter(|c| table_ref_of(c).as_ref() == Some(at)) {
+        for part in controls.into_iter().flatten().filter(|c| table_on(core, c).as_ref() == Some(at)) {
             let list = part.get("cells").and_then(Value::as_array).into_iter().flatten();
             let here: HashMap<(u16, u16), f32> =
                 list.filter_map(|c| Some(((num16(c, "row")?, num16(c, "col")?), float(c, "h")?))).collect();
@@ -170,7 +187,7 @@ pub(crate) fn drawn_cells(core: &mut DocumentCore, at: &TableRef) -> HashMap<(u1
             }
             (last, shown, seen) = (last.max(end), here, true);
         }
-        if before && controls.into_iter().flatten().all(|c| table_ref_of(c).as_ref() != Some(at)) {
+        if before && controls.into_iter().flatten().all(|c| table_on(core, c).as_ref() != Some(at)) {
             break;
         }
     }
@@ -184,7 +201,7 @@ pub(crate) fn drawn_box(core: &mut DocumentCore, at: &TableRef) -> Option<[f32; 
     for page in first..=(last + 1).min(core.page_count().saturating_sub(1)) {
         redraw::settle(core);
         let layout: Value = serde_json::from_str(&core.get_page_control_layout_native(page).ok()?).ok()?;
-        for part in layout.get("controls")?.as_array()?.iter().filter(|c| table_ref_of(c).as_ref() == Some(at)) {
+        for part in layout.get("controls")?.as_array()?.iter().filter(|c| table_on(core, c).as_ref() == Some(at)) {
             let rect = [float(part, "x")?, float(part, "y")?, float(part, "w")?, float(part, "h")?];
             if found.replace(rect).is_some() {
                 return None;
@@ -233,7 +250,7 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str) -> Vec<TableItem> {
         if out.len() >= TABLES_PER_PAGE_MAX {
             break;
         }
-        let Some(at) = table_ref_of(c) else { continue };
+        let Some(at) = table_on(core, c) else { continue };
         let Some(table) = resolve_table(core, &at) else { continue };
         let (Some(x), Some(y), Some(w), Some(h)) = (float(c, "x"), float(c, "y"), float(c, "w"), float(c, "h")) else { continue };
         let by_pos: HashMap<(u16, u16), usize> = table.cells.iter().enumerate().map(|(i, m)| ((m.row, m.col), i)).collect();
@@ -248,6 +265,7 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str) -> Vec<TableItem> {
         let splits = splits(core, &at);
         let placement = super::table::seat::placement_of(table);
         out.push(TableItem {
+            in_box: zone::box_steps(core, &anchor).is_some(),
             at,
             anchor,
             page,

@@ -28,9 +28,9 @@ use crate::engine::error::EngineError;
 use crate::engine::format;
 use crate::engine::journal::EditJournal;
 use crate::engine::md_table;
-use crate::engine::place::place_width;
+use crate::engine::place::{page_range, place_width};
 use crate::engine::slot::{self, GuideLooks, LinesOut, Spelled};
-use crate::engine::{leaf, para_at, with_leaf, DocEngine};
+use crate::engine::{band, boxes, clash, leaf, para_at, with_leaf, zone_edit, DocEngine};
 use crate::preserve::shape_use::TrimGuard;
 use crate::preserve::{self, PreserveBase, PreserveError, PreserveOptions, UnitLock};
 use crate::protocol::{
@@ -42,8 +42,7 @@ const NEW_CELL_PAD_HU: u32 = 1_020;
 
 /// 새 표 자리 검사(`table::validate`가 부른다, 잠금 검사 전): 자리가 문서 안이 아니면 `BAD_POSITION`.
 pub(crate) fn validate_at(core: &DocumentCore, at: &TextPos) -> Result<(), EngineError> {
-    let (_, len) = edit::container_len(core, at)?;
-    if at.offset > len {
+    if at.offset as usize > para_at(core, at)?.text.chars().count() {
         return Err(EngineError::bad_position());
     }
     Ok(())
@@ -161,11 +160,10 @@ fn create(core: &mut DocumentCore, at: &TextPos, rows: u16, cols: u16, widths: &
         }
         Ok(TableRef { section: at.section, para, cell: Vec::new(), control })
     } else {
-        let path: Vec<(usize, usize, usize)> =
-            at.cell.iter().map(|c| (c.control as usize, c.cell as usize, c.para as usize)).collect();
-        let out = core
-            .create_table_in_cell_by_path_native(s, p, &path, off, rows, cols, Some(widths), None, true)
-            .map_err(rhwp_refused("칸 안 새 표"))?;
+        let out = boxes::as_cell(core, at, |core| {
+            core.create_table_in_cell_by_path_native(s, p, &zone_edit::path_of(at), off, rows, cols, Some(widths), None, true)
+                .map_err(rhwp_refused("칸 안 새 표"))
+        })?;
         let v: Value = serde_json::from_str(&out).map_err(|e| EngineError::edit_failed(format!("새 표 결과: {e}")))?;
         let (Some(cell_para), Some(control)) = (json_u32(&v, "cellParaIdx"), json_u32(&v, "controlIdx")) else {
             return Err(EngineError::edit_failed("칸 안 새 표 결과에 자리 없음"));
@@ -192,24 +190,41 @@ fn unline(core: &mut DocumentCore, journal: &EditJournal, r: &TableRef) -> Resul
     if !journal.hwpx && section.paragraphs.iter().enumerate().any(kept) {
         return Ok(());
     }
-    for p in section.paragraphs.iter_mut().skip(at).take(2).filter(|p| made(p)) {
-        if journal.hwpx {
-            p.line_segs.clear();
-        } else {
-            p.line_segs.iter_mut().for_each(|l| l.tag &= !MADE);
+    let near = !journal.hwpx && band::host_near(&section.paragraphs, at).is_some();
+    let fresh: Vec<usize> = (at..section.paragraphs.len().min(at + 2)).filter(|i| made(&section.paragraphs[*i])).collect();
+    let was = if near { over_pictures(core, r)? } else { 0.0 };
+    each_line(core, r, &fresh, |p| if journal.hwpx { p.line_segs.clear() } else { p.line_segs.iter_mut().for_each(|l| l.tag &= !MADE) })?;
+    // 그림을 비켜 가는 자리에서는 표지가 있어야 rhwp가 표를 그림 아래로 밀 때가 있다. 표지를 떼어 겹치면 도로 붙인다.
+    if near && over_pictures(core, r)? > was + 50.0 {
+        each_line(core, r, &fresh, |p| p.line_segs.iter_mut().for_each(|l| l.tag |= MADE))?;
+    }
+    Ok(())
+}
+
+/// 구역의 문단들을 고치고 다시 맞춘다.
+fn each_line(core: &mut DocumentCore, r: &TableRef, paras: &[usize], f: impl Fn(&mut Paragraph)) -> Result<(), EngineError> {
+    let s = r.section as usize;
+    let section = core.document_mut().sections.get_mut(s).ok_or_else(EngineError::bad_position)?;
+    for i in paras {
+        if let Some(p) = section.paragraphs.get_mut(*i) {
+            f(p);
         }
     }
-    core.refresh_section_native(r.section as usize).map_err(rhwp_refused("새 표: 다시 맞추기"))
+    core.refresh_section_native(s).map_err(rhwp_refused("새 표: 다시 맞추기"))
+}
+
+/// 표가 놓인 쪽들에서 둘러싸기 그림과 표가 겹쳐 그려진 넓이(px²).
+fn over_pictures(core: &mut DocumentCore, r: &TableRef) -> Result<f64, EngineError> {
+    core.end_batch_native().and_then(|_| core.begin_batch_native()).map_err(rhwp_refused("새 표: 쪽 나누기"))?;
+    let (first, last) = page_range(core, r.section, r.para);
+    let mut sum = [0.0; 3];
+    (first..=last).for_each(|page| clash::on_page(core, r.section as usize, page, &mut sum));
+    Ok(sum[0])
 }
 
 /// 표를 품은 문단(본문이면 최상위 문단, 칸 안이면 칸 길 끝 문단).
 fn host_para<'a>(core: &'a DocumentCore, r: &TableRef) -> Option<&'a Paragraph> {
-    let mut p = core.document().sections.get(r.section as usize)?.paragraphs.get(r.para as usize)?;
-    for s in &r.cell {
-        let Some(Control::Table(t)) = p.controls.get(s.control as usize) else { return None };
-        p = t.cells.get(s.cell as usize)?.paragraphs.get(s.para as usize)?;
-    }
-    Some(p)
+    zone_edit::walk(core, r.section, r.para, &r.cell)
 }
 
 /// `TableDelete` 실행.

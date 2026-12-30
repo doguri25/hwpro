@@ -451,7 +451,7 @@ impl Para<'_> {
 }
 
 /// 스타일 이름이 말하는 제목 수준.
-fn level_of(name: &str) -> Option<u8> {
+pub(crate) fn level_of(name: &str) -> Option<u8> {
     let name = name.trim();
     if matches!(name, "제목" | "Title") {
         return Some(1);

@@ -1,4 +1,5 @@
-//! 링크를 걸고 떼며(`EditCmd::SetLink`) 책갈피를 달고 지운다(`AddBookmark`·`DropBookmark`). hwp와 hwpx의 본문과 본문 최상위 표의 칸만 받는다.
+//! 링크를 걸고 떼며(`EditCmd::SetLink`) 책갈피를 달고 지운다(`AddBookmark`·`DropBookmark`). hwp와 hwpx의 본문과 표 칸, 머리말·꼬리말, 각주, 글상자가 받는다
+//! (미주는 아니다).
 //!
 //! - 링크는 글의 한 범위에 걸린 필드다. 표지 한 쌍을 끼우는 일이 메모와 같아 그 길로 끼운 뒤 필드를 링크로 바꾼다(`memo_make::hang`). rhwp의
 //!   링크 명령은 표나 각주가 든 문단을 받지 않고, 원래 꾸밈을 저장본에 rhwp만 아는 자리에 적으므로 쓰지 않는다.
@@ -19,7 +20,7 @@ use super::caret::{address, has_text_at};
 use super::edit::{self, positions_of, rhwp_err, Applied};
 use super::journal::EditJournal;
 use super::memo::{each_control, is_memo};
-use super::memo_make::{closed, crossed_by, fresh, hang, holds, host, lost, restore, same_para, takes, wrap_shorter, Near};
+use super::memo_make::{closed, crossed_by, fresh, hang, host, lost, restore, same_para, ties, wrap_shorter, Near};
 use super::note_make::host_mut;
 use super::page_break::with_snapshot_of;
 use super::zone_make::keeps_lines;
@@ -80,6 +81,11 @@ pub(super) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
     }
 }
 
+/// 링크와 책갈피를 다는 글 자리인가: 미주만 빼고 커서가 서는 모든 곳. 미주의 글은 문서 끝에 모여 따로 놓이므로 그 표지까지 견주지 못한다.
+fn holds(core: &DocumentCore, pos: &TextPos) -> bool {
+    zone::zone_of(core, pos).is_ok_and(|z| z != zone::Zone::Endnote)
+}
+
 /// 문서에 맞는 명령인가(`edit::validate`가 자리의 종류를 본 뒤).
 pub(super) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineError> {
     let (at, last) = match cmd {
@@ -92,6 +98,9 @@ pub(super) fn validate(core: &DocumentCore, cmd: &EditCmd) -> Result<(), EngineE
         return Err(EngineError::zone_unsupported());
     }
     let p = host(core, at).filter(|p| last as usize <= p.text.chars().count()).ok_or_else(EngineError::bad_position)?;
+    if at.offset < zone::floor(core, at) {
+        return Err(EngineError::bad_position());
+    }
     match cmd {
         EditCmd::SetLink { address: Some(a), .. } if named(a).is_some_and(|name| !exists(core, name)) => Err(bad("문서에 없는 책갈피")),
         EditCmd::AddBookmark { name, .. } if exists(core, name) => Err(bad("이미 있는 책갈피의 이름")),
@@ -396,7 +405,7 @@ impl DocEngine {
                     if self.format == DocFormat::Hwp && crossed_by(p, start.offset, end.offset, |c| !old.contains(&c)) {
                         return Err(EngineError::not_editable());
                     }
-                    (true, takes(p) && old.iter().all(known))
+                    (true, ties(p) && old.iter().all(known))
                 }
             },
             EditCmd::AddBookmark { at, .. } => (true, gap::room(p, at.offset as usize).is_some()),

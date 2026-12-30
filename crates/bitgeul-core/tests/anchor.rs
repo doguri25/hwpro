@@ -206,10 +206,15 @@ fn bookmarks_are_listed_with_their_place() {
         assert_eq!((got.total, got.revision), (3, 0));
         assert!(save(&mut e).expect("저장") == o);
     }
-    // 머리말의 것은 보여 주되 지우지 않는다.
-    let mut e = DocEngine::open(&build(Place::Header, true, &["머⚑리말"])).expect("열기");
+    // 머리말의 것도 지울 수 있다.
+    let o = build(Place::Header, true, &["머⚑리말"]);
+    let mut e = DocEngine::open(&o).expect("열기");
     let got = e.bookmarks().expect("목록").bookmarks;
-    assert_eq!(got.iter().map(|b| (b.name.as_str(), b.fixed)).collect::<Vec<_>>(), [("자리0", true)]);
+    assert_eq!(got.iter().map(|b| (b.name.as_str(), b.fixed)).collect::<Vec<_>>(), [("자리0", false)]);
+    e.apply(&[EditCmd::DropBookmark { at: got[0].at.clone().expect("자리"), name: "자리0".into() }], NOW).expect("지우기");
+    assert_eq!(e.bookmarks().expect("목록").total, 0);
+    e.undo(NOW).expect("되돌리기");
+    assert!(save(&mut e).expect("저장") == o);
 }
 
 #[test]
@@ -249,13 +254,7 @@ fn what_cannot_be_done_is_refused_and_changes_nothing() {
         assert_eq!((shown(e.core_for_test(), place, 2), e.revision()), (was, 0), "{cmd:?}");
         assert!(save(&mut e).expect("저장") == o, "{cmd:?}");
     }
-    // 각주와 머리말에는 걸지 않는다. 혼자 와야 한다.
-    for place in [Place::Note, Place::Header] {
-        let mut e = DocEngine::open(&build(place, true, &["가나다라"])).expect("열기");
-        for cmd in [link(place, 1, 3, Some(WEB)), mark(place, 1, "자리")] {
-            assert_eq!(e.apply(&[cmd], NOW).unwrap_err().code, ErrorCode::ZoneUnsupported, "{place:?}");
-        }
-    }
+    // 혼자 와야 한다(머리말, 각주 같은 자리는 `zone_link`가 본다).
     let mut e = DocEngine::open(&build(place, true, &["가나다라", "딴 문단"])).expect("열기");
     let two = [mark(place, 1, "하나"), mark(place, 2, "둘")];
     assert_eq!(e.apply(&two, NOW).unwrap_err().code, ErrorCode::BadArgs);

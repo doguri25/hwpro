@@ -60,6 +60,7 @@ fn big() -> (Vec<u8>, TextPos) {
 }
 
 /// 한 일마다의 가장 많은 짓기 수.
+#[derive(Clone, Copy)]
 struct Most {
     /// 글자 하나: 고침과 커서, 그 쪽의 그림, 그 쪽과 앞뒤 쪽의 표·그림 목록.
     typing: u64,
@@ -124,7 +125,8 @@ fn check(name: &str, (o, at): (Vec<u8>, TextPos), most: &Most) {
 #[test]
 fn a_page_is_built_no_more_than_it_must() {
     let body = Most { typing: 3, first_arrow: 1, arrow: 0, vertical: 2, first_drag: 2, drag: 0 };
-    check("글상자", boxed(), &body);
+    // 뒤 쪽의 글상자에 든 표도 목록에 실으므로, 그 위에 덮인 것을 알려고 그 쪽을 한 번 더 짓는다.
+    check("글상자", boxed(), &Most { typing: 4, ..body });
     check("미주", noted(), &body);
     // 칸의 선택은 rhwp가 표가 걸친 쪽을 늘 새로 짓는다.
     check("큰 표", big(), &Most { typing: 4, vertical: 0, first_drag: 4, drag: 3, ..body });

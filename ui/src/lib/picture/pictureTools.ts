@@ -27,15 +27,15 @@ export function pictureTools(item: PicItem, open: ToolRow = 'main', plain = fals
         { id: 'natural', label: TOOL_ITEM_TEXT.natural, disabled: item.natural === null },
         { id: 'crop', label: TOOL_ITEM_TEXT.crop, pressed: open === 'crop', disabled: noCrop(item) !== null },
         { id: 'turn', label: TOOL_ITEM_TEXT.turn, pressed: open === 'turn', disabled: !item.shape },
-        { id: 'caption', label: TOOL_ITEM_TEXT.caption, pressed: open === 'caption' },
+        ...(item.inBox ? [] : [{ id: 'caption', label: TOOL_ITEM_TEXT.caption, pressed: open === 'caption' }]),
       ];
-  const items: ToolItem[] = [
+  // 글상자 안의 그림은 늘 글자처럼 놓인다.
+  const seats: ToolItem[] = [
     { id: 'inline', label: TOOL_ITEM_TEXT.inline, pressed: item.placement === 'inline' },
     { id: 'wrap', label: TOOL_ITEM_TEXT.wrap, pressed: item.placement === 'wrap' },
     { id: 'front', label: TOOL_ITEM_TEXT.front, pressed: item.placement === 'front' },
-    ...own,
-    { id: 'remove', label: TOOL_ITEM_TEXT.remove, danger: true },
   ];
+  const items: ToolItem[] = [...(item.inBox ? [] : seats), ...own, { id: 'remove', label: TOOL_ITEM_TEXT.remove, danger: true }];
   const { look } = item;
   const back: ToolItem = { id: 'back', label: BOX_LOOK_TEXT.back };
   if (item.box && open === 'line') {

@@ -8,7 +8,6 @@
 //! 명령별 실행은 하위 모듈이 한다(T3 `rows`, T4 `merge`, T5 `width`, T6 `paint`, T7 `create`, 칸 글의 자리는 `look`).
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
 use rhwp::model::table::Table;
 use rhwp::DocumentCore;
 
@@ -16,6 +15,7 @@ use super::edit::{Applied, Undo};
 use super::error::EngineError;
 use super::host_row::HostRow;
 use super::journal::{EditJournal, JournalSnapshot};
+use super::{boxes, zone_edit};
 use crate::protocol::{
     CellRange, CellSel, CellStep, EditCmd, EqualAxis, ErrorCode, TableRef, TextPos, ROW_HEIGHT_HU, SPLIT_MAX, TABLE_MAX_COLS,
     TABLE_MAX_ROWS,
@@ -207,22 +207,7 @@ impl TableAt {
 
 /// `TableRef`가 가리키는 모형 표. 문단·칸·컨트롤이 없거나 표가 아니면 `BAD_POSITION`.
 pub(crate) fn model<'a>(core: &'a DocumentCore, r: &TableRef) -> Result<&'a Table, EngineError> {
-    let mut p: &Paragraph = core
-        .document()
-        .sections
-        .get(r.section as usize)
-        .and_then(|s| s.paragraphs.get(r.para as usize))
-        .ok_or_else(EngineError::bad_position)?;
-    for step in &r.cell {
-        let Some(Control::Table(t)) = p.controls.get(step.control as usize) else {
-            return Err(EngineError::bad_position());
-        };
-        p = t
-            .cells
-            .get(step.cell as usize)
-            .and_then(|c| c.paragraphs.get(step.para as usize))
-            .ok_or_else(EngineError::bad_position)?;
-    }
+    let p = zone_edit::walk(core, r.section, r.para, &r.cell).ok_or_else(EngineError::bad_position)?;
     match p.controls.get(r.control as usize) {
         Some(Control::Table(t)) => Ok(t),
         _ => Err(EngineError::bad_position()),
@@ -233,12 +218,8 @@ pub(crate) fn model<'a>(core: &'a DocumentCore, r: &TableRef) -> Result<&'a Tabl
 pub(super) fn model_mut<'a>(core: &'a mut DocumentCore, r: &TableRef) -> Result<&'a mut Table, EngineError> {
     let bad = EngineError::bad_position;
     let section = core.document_mut().sections.get_mut(r.section as usize).ok_or_else(bad)?;
-    let mut p = section.paragraphs.get_mut(r.para as usize).ok_or_else(bad)?;
-    for s in &r.cell {
-        let Some(Control::Table(t)) = p.controls.get_mut(s.control as usize) else { return Err(bad()) };
-        let cell = t.cells.get_mut(s.cell as usize).ok_or_else(bad)?;
-        p = cell.paragraphs.get_mut(s.para as usize).ok_or_else(bad)?;
-    }
+    let (paras, at) = zone_edit::walk_mut(&mut section.paragraphs, r.para, &r.cell).ok_or_else(bad)?;
+    let p = paras.get_mut(at as usize).ok_or_else(bad)?;
     match p.controls.get_mut(r.control as usize) {
         Some(Control::Table(t)) => Ok(t),
         _ => Err(bad()),
@@ -476,7 +457,9 @@ fn run_as(
     let at = resolve(core, table)?;
     let guard = Guard { whole, ..Guard::begin(core, journal, table.section, table.para)? };
     let host = HostRow::of_table(core, table);
-    if let Err(e) = op(core, &at) {
+    // 표 칸에 놓인 글상자의 표는 rhwp가 고치지 않는다. 글상자의 표는 모두 잠시 칸 안의 표로 두고 고친다.
+    let place = TextPos { section: table.section, para: table.para, offset: 0, cell: table.cell.clone() };
+    if let Err(e) = boxes::as_cell(core, &place, |core| op(core, &at)) {
         guard.abort(core, journal);
         return Err(e);
     }
