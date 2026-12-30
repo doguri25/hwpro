@@ -122,6 +122,28 @@ pub(crate) fn shape_of(core: &DocumentCore, pic: &Picture) -> PicShape {
     PicShape { crop, angle: angle_of(pic), flip: PicFlip { horz, vert } }
 }
 
+/// 원본에서 보이는 네모. 변마다 원본의 왼쪽이나 위에서 잰 몫(`FULL`분율)이고, 뒤집기와 돌리기 앞의 것이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Seen {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl Seen {
+    pub const FULL: u32 = 1_000_000;
+}
+
+/// 자른 그림이면 보이는 네모. 자르지 않았거나 알 수 없으면 `None`.
+pub(crate) fn seen_of(core: &DocumentCore, pic: &Picture) -> Option<Seen> {
+    let w = Window::of(core, pic)?;
+    let c = w.crop((false, false));
+    let part = |v: f64, full: f64| (v / full * f64::from(Seen::FULL)).round() as u32;
+    let ((x, y), [l, t, r, b]) = (w.full, w.seen);
+    (c.left + c.top + c.right + c.bottom > 0).then(|| Seen { left: part(l, x), top: part(t, y), right: part(r, x), bottom: part(b, y) })
+}
+
 /// 문서를 보지 않는 검사.
 pub(super) fn precheck(crop: Option<&PicCrop>, angle: Option<u32>) -> bool {
     let left = |a: u32, b: u32| a.checked_add(b).is_some_and(|cut| cut < PICTURE_CROP_FULL);

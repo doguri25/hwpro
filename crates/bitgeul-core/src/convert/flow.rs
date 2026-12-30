@@ -19,7 +19,7 @@ use rhwp::model::table::Table;
 use rhwp::renderer::{format_number, NumberFormat};
 use rhwp::DocumentCore;
 
-use crate::engine::crop::shape_of;
+use crate::engine::crop::{seen_of, shape_of, Seen};
 use crate::engine::edit::positions_of;
 use crate::protocol::ConvertThing;
 
@@ -35,8 +35,8 @@ pub(super) struct Flow<'a> {
     pub left: BTreeMap<ConvertThing, u32>,
     /// 글은 남지만 하던 일은 하지 않는 것의 수.
     pub flat: BTreeMap<ConvertThing, u32>,
-    /// 자르거나 돌리거나 뒤집은 그림의 수. 원래 그림으로 나간다.
-    pub reshaped: u32,
+    /// 돌리거나 뒤집은 그림의 수. 바로 선 그림으로 나간다.
+    pub turned: u32,
     /// `Para.names`에 있는 책갈피 이름들.
     pub names: BTreeSet<Rc<str>>,
     /// 문서 안으로 가는 링크마다 그 책갈피 이름(`names`에 있는 것만).
@@ -104,6 +104,8 @@ pub(super) enum What<'a> {
 pub(super) struct Pic<'a> {
     pub of: &'a Picture,
     pub place: &'a CommonObjAttr,
+    /// 자른 그림이면 보이는 네모.
+    pub seen: Option<Seen>,
 }
 
 pub(super) struct Boxed<'a> {
@@ -182,7 +184,7 @@ pub(super) fn openings(core: &DocumentCore) -> Openings {
 struct Reader<'a> {
     core: &'a DocumentCore,
     doc: &'a Document,
-    reshaped: u32,
+    turned: u32,
     notes: Vec<Note<'a>>,
     left: BTreeMap<ConvertThing, u32>,
     flat: BTreeMap<ConvertThing, u32>,
@@ -201,7 +203,7 @@ struct PageParts<'a> {
 
 pub(super) fn read(core: &DocumentCore) -> Flow<'_> {
     let doc = core.document();
-    let mut r = Reader { core, doc, reshaped: 0, notes: Vec::new(), left: BTreeMap::new(), flat: BTreeMap::new(), names: BTreeSet::new(), inner: Vec::new(), page: PageParts::default() };
+    let mut r = Reader { core, doc, turned: 0, notes: Vec::new(), left: BTreeMap::new(), flat: BTreeMap::new(), names: BTreeSet::new(), inner: Vec::new(), page: PageParts::default() };
     let mut sections = Vec::new();
     for s in &doc.sections {
         let blocks = r.blocks(&s.paragraphs, 0);
@@ -212,12 +214,12 @@ pub(super) fn read(core: &DocumentCore) -> Flow<'_> {
         let PageParts { heads, feet, number, columns } = std::mem::take(&mut r.page);
         sections.push(Section { page: &s.section_def.page_def, blocks, heads, feet, number, columns: columns.max(1) });
     }
-    let Reader { notes, left, mut flat, reshaped, names, mut inner, .. } = r;
+    let Reader { notes, left, mut flat, turned, names, mut inner, .. } = r;
     // 책갈피가 없는 링크는 어디로도 가지 않는다.
     let all = inner.len();
     inner.retain(|n| names.contains(n));
     *flat.entry(ConvertThing::Link).or_default() += (all - inner.len()) as u32;
-    Flow { doc, sections, notes, left, flat, reshaped, names, inner }
+    Flow { doc, sections, notes, left, flat, turned, names, inner }
 }
 
 impl<'a> Reader<'a> {
@@ -387,11 +389,9 @@ impl<'a> Reader<'a> {
     }
 
     fn pic(&mut self, pic: &'a Picture) -> What<'a> {
-        let shape = shape_of(self.core, pic);
-        let cut = shape.crop.is_some_and(|c| c.left + c.top + c.right + c.bottom > 0);
-        let turned = shape.angle > 0 || pic.shape_attr.horz_flip || pic.shape_attr.vert_flip;
-        self.reshaped += u32::from(cut || turned);
-        What::Picture(Pic { of: pic, place: &pic.common })
+        let turned = shape_of(self.core, pic).angle > 0 || pic.shape_attr.horz_flip || pic.shape_attr.vert_flip;
+        self.turned += u32::from(turned);
+        What::Picture(Pic { of: pic, place: &pic.common, seen: seen_of(self.core, pic) })
     }
 
     fn open(&self, p: &'a Paragraph, first: bool) -> Para<'a> {

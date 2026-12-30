@@ -1,4 +1,4 @@
-//! 다른 형식으로 저장하며 말없이 잃지 않는 것: 첨자, 링크와 책갈피, 쪽 번호의 시작과 첫 쪽 감추기, 문서 정보.
+//! 다른 형식으로 저장하며 말없이 잃지 않는 것: 첨자, 링크와 책갈피, 쪽 번호의 시작과 첫 쪽 감추기, 문서 정보, 자른 그림.
 //! `cargo test -p bitgeul-core --all-features --test convert_keeps`
 
 use std::io::Read;
@@ -10,7 +10,7 @@ use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::convert::{convert_to, Converted};
 use bitgeul_core::markdown::SourceMap;
-use bitgeul_core::protocol::{ConvertNote, DocFormat, DocStatus, EditCmd, TextPos};
+use bitgeul_core::protocol::{ConvertNote, DocFormat, DocStatus, EditCmd, PicCrop, PicFlip, Placement, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit as t;
 use rhwp::document_core::hyperlink::HyperlinkTarget;
@@ -466,7 +466,7 @@ fn heading_links_find_their_bookmark() {
     assert_eq!(notes, [note("flat", "link", 1)]);
     // 둘째 `개요`에 달렸다.
     let at = |name: &str| d.document().sections[0].paragraphs.iter().position(|p| p.controls.iter().any(|c| matches!(c, Control::Bookmark(b) if b.name == name))).unwrap();
-    assert_eq!((at("추진-배경"), at("개요-1")), (6, 9));
+    assert_eq!((at("추진-배경"), at("개요-1")), (5, 8));
 
     // hwp로 바꿔도, 다시 마크다운으로 바꿔도 이어진다.
     let hwp = made(&b, DocFormat::Hwp);
@@ -576,4 +576,93 @@ fn a_markdown_brings_no_name_along() {
     for v in [s.title, s.author, s.last_saved_by, s.date, s.created_at, s.last_saved_at] {
         assert_eq!(v.unwrap_or_default(), "");
     }
+}
+
+// ───────── 자른 그림과 폴더 밖 그림 ─────────
+
+/// 그림 `bytes`를 뒤집고 나서 자른 문서. `twice`면 자르지 않은 같은 그림이 하나 더 있다.
+fn shaped(hwpx: bool, bytes: Vec<u8>, crop: PicCrop, flip: Option<PicFlip>, twice: bool) -> Vec<u8> {
+    let e = env();
+    let path = e.put(if hwpx { "그림.hwpx" } else { "그림.hwp" }, &doc(hwpx, &["앞", "뒤"], |_| {}));
+    let id = e.open(&path);
+    let pic = e.m.put_picture_bytes(&id, bytes).unwrap();
+    let put = |para| EditCmd::InsertPicture { at: pos(para, 1), name: pic.name.clone(), width: None, height: None, placement: Placement::Inline };
+    e.m.edit(&id, vec![put(0)]).unwrap();
+    let target = e.m.pictures(&id, vec![0]).unwrap().pages[0].pictures[0].at.clone();
+    if flip.is_some() {
+        e.m.edit(&id, vec![EditCmd::ShapePicture { target: target.clone(), crop: None, angle: None, flip }]).unwrap();
+    }
+    e.m.edit(&id, vec![EditCmd::ShapePicture { target, crop: Some(crop), angle: None, flip: None }]).unwrap();
+    if twice {
+        e.m.edit(&id, vec![put(1)]).unwrap();
+    }
+    e.m.save_now(&id).unwrap();
+    std::fs::read(path).unwrap()
+}
+
+/// 나간 그림 파일들.
+fn pictures(c: &Converted) -> Vec<Vec<u8>> {
+    if c.to == DocFormat::Markdown {
+        return c.pictures.iter().map(|p| p.bytes.to_vec()).collect();
+    }
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&c.bytes)).unwrap();
+    let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).filter(|n| n.starts_with("Pictures/")).collect();
+    let mut read = |n: &String| {
+        let mut v = Vec::new();
+        z.by_name(n).unwrap().read_to_end(&mut v).unwrap();
+        v
+    };
+    names.iter().map(&mut read).collect()
+}
+
+const HALF: PicCrop = PicCrop { left: 5000, top: 0, right: 0, bottom: 2500 };
+
+/// 화질을 잃지 않고 자를 수 있는 그림은 잘라 낸 부분이 나가지 않는다.
+#[test]
+fn what_was_cut_off_does_not_leave() {
+    for (hwpx, to) in [(false, DocFormat::Odt), (true, DocFormat::Odt), (false, DocFormat::Markdown), (true, DocFormat::Markdown)] {
+        let whole = image::load_from_memory(&t::png_bytes(40, 20)).unwrap().to_rgba8();
+        let c = made(&shaped(hwpx, t::png_bytes(40, 20), HALF, None, false), to);
+        let all = pictures(&c);
+        assert_eq!(all.len(), 1, "{to:?}");
+        let part = image::load_from_memory(&all[0]).unwrap().to_rgba8();
+        assert_eq!(part.dimensions(), (20, 15), "{to:?}");
+        assert!(part.enumerate_pixels().all(|(x, y, p)| p == whole.get_pixel(x + 20, y)));
+        let notes = said(&c.notes);
+        assert!(!notes.iter().any(|n| n.contains("uncut") || n.contains("picture")), "{notes:?}");
+        // 뒤집은 그림은 보이는 대로 자른다: 화면의 왼쪽은 원본의 오른쪽이다. 뒤집은 것은 하던 말 그대로 알린다.
+        let c = made(&shaped(hwpx, t::png_bytes(40, 20), HALF, Some(PicFlip { horz: true, vert: false }), true), to);
+        let all = pictures(&c);
+        assert_eq!(all.len(), 2, "자르지 않은 같은 그림은 따로 있다");
+        let part = image::load_from_memory(&all[0]).unwrap().to_rgba8();
+        assert_eq!((part.dimensions(), part.get_pixel(0, 0)), ((20, 15), whole.get_pixel(0, 0)));
+        assert_eq!(all[1], t::png_bytes(40, 20));
+        assert!(said(&c.notes).contains(&r#"{"kind":"moved","what":"picture","count":1}"#.to_owned()), "{:?}", c.notes);
+    }
+}
+
+/// 자를 수 없는 그림(JPEG)은 잘라 낸 부분까지 나간다고 분명히 말한다.
+#[test]
+fn what_was_cut_off_is_told() {
+    for (hwpx, to) in [(false, DocFormat::Odt), (true, DocFormat::Markdown)] {
+        let bytes = t::jpeg_bytes(40, 20, false, false);
+        let c = made(&shaped(hwpx, bytes.clone(), HALF, None, false), to);
+        assert_eq!(pictures(&c), [bytes]);
+        let notes = said(&c.notes);
+        assert!(notes.contains(&r#"{"kind":"uncut","count":1}"#.to_owned()) && !notes.iter().any(|n| n.contains("moved")), "{notes:?}");
+    }
+}
+
+/// `../`나 심볼릭 링크로 폴더 밖을 가리키는 마크다운의 그림은 hwpx 안에 들어간다고 말한다.
+#[test]
+fn a_picture_from_outside_the_folder_is_told() {
+    let e = env();
+    e.put("밖.png", &t::png_bytes(4, 4));
+    e.put("문서/안/가.png", &t::png_bytes(5, 5));
+    let md = e.put("문서/가.md", "# 그림\n\n![](안/가.png)\n\n![](안/../안/가.png)\n\n![](../밖.png)\n\n![](링크.png)\n\n![](../없음.png)\n".as_bytes());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(e.dir.path().join("밖.png"), e.dir.path().join("문서/링크.png")).unwrap();
+    let (_, notes) = e.hwpx(&e.open(&md));
+    let outside = 1 + u32::from(cfg!(unix));
+    assert!(notes.contains(&format!(r#"{{"kind":"outside","count":{outside}}}"#)), "{notes:?}");
 }

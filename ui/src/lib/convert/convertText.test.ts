@@ -25,6 +25,8 @@ test('달라지는 것마다 한 문장', () => {
     [{ kind: 'beside', count: 2 }, '그림 2개는 문서 옆 폴더에 따로 둡니다. 문서를 옮길 때 함께 옮겨 주세요.'],
     [{ kind: 'dropped', what: 'font' }, '글꼴과 글자 크기, 색, 밑줄, 정렬이 빠집니다.'],
     [{ kind: 'flat', what: 'raised', count: 2 }, '위첨자와 아래첨자 2곳은 보통 글자로 남습니다.'],
+    [{ kind: 'uncut', count: 1 }, '자른 그림 1개는 잘라 낸 부분까지 그대로 들어갑니다.'],
+    [{ kind: 'outside', count: 2 }, '이 문서의 폴더 밖에 있는 그림 2개가 새 파일 안에 들어갑니다.'],
     [{ kind: 'lost', what: 'pageMark', count: 2 }, '구역 가운데의 쪽 감추기와 새 쪽 번호 2개가 빠집니다.'],
   ];
   for (const [note, line] of lines) expect(convertLine(note)).toBe(line);

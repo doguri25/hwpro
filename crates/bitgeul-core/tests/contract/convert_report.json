@@ -162,6 +162,14 @@
       "count": 1
     },
     {
+      "kind": "uncut",
+      "count": 1
+    },
+    {
+      "kind": "outside",
+      "count": 2
+    },
+    {
       "kind": "unmerged",
       "count": 2
     },

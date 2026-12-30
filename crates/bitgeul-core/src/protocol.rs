@@ -734,6 +734,10 @@ pub enum ConvertNote {
     Unmerged { count: u32 },
     /// 문서 옆 폴더에 따로 두는 그림의 수.
     Beside { count: u32 },
+    /// 잘라 낸 부분까지 그대로 들어가는 자른 그림의 수.
+    Uncut { count: u32 },
+    /// 문서 폴더 밖에서 읽어 와 문서 안에 들어가는 그림의 수.
+    Outside { count: u32 },
 }
 
 /// `ConvertNote`가 말하는 것의 종류. `Tracked`부터 `Columns`까지는 `Dropped`에만 온다.

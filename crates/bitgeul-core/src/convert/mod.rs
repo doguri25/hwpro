@@ -12,6 +12,7 @@
 //! 견줄 수 없는 것도 있다. 파일에는 있는데 rhwp가 읽지 않는 것(변경 내용 추적, 스크립트, 전자 서명 따위)은 받은 파일에서 따로 찾아
 //! 말한다(`left_behind`).
 
+mod cut;
 mod flow;
 mod to_md;
 mod to_odt;
@@ -30,6 +31,7 @@ use rhwp::parser::tags::HWPTAG_TRACK_CHANGE;
 use rhwp::DocumentCore;
 
 use crate::engine::bare::{bare, Ties};
+use crate::engine::crop::Seen;
 use crate::engine::{DocEngine, EngineError, Spelled};
 use crate::odt::scan::{decode_text, local, EvKind, Walker};
 use crate::preserve::{self, field_walk, format_walk, memo_walk, picture_walk, records, slot_walk, unpen};
@@ -100,6 +102,51 @@ impl About {
         }
         let first = found.remove("initial-creator").filter(|s| !s.trim().is_empty());
         About::new(found.remove("title"), first.or_else(|| found.remove("creator")))
+    }
+}
+
+/// 함께 내보내는 그림들. 같은 모습의 그림은 한 번만 든다.
+#[derive(Default)]
+struct Pictures {
+    all: Vec<Picture>,
+    /// (그림 번호, 보이는 네모) → `all`의 차례. 자르지 않았거나 자르지 못한 것은 네모가 없다.
+    at: BTreeMap<(u16, Option<Seen>), usize>,
+    /// 잘라 낸 부분까지 들어간 그림의 수.
+    uncut: u32,
+}
+
+impl Pictures {
+    /// 그림을 더하고 `all`의 차례를 준다. 바이트가 없으면 `None`.
+    fn add(&mut self, doc: &Document, pic: &flow::Pic) -> Option<usize> {
+        let id = pic.of.image_attr.bin_data_id;
+        let mut key = (id, pic.seen);
+        if let Some(k) = self.at.get(&key) {
+            return Some(*k);
+        }
+        let mut found = None;
+        if let Some(seen) = pic.seen {
+            let whole = Picture::of(doc, id)?;
+            match cut::cut(&whole.bytes, seen) {
+                Some(bytes) => found = Some(Picture { ext: "png".into(), bytes: bytes.into() }),
+                None => {
+                    self.uncut += 1;
+                    key.1 = None;
+                    if let Some(k) = self.at.get(&key) {
+                        return Some(*k);
+                    }
+                    found = Some(whole);
+                }
+            }
+        }
+        self.all.push(found.or_else(|| Picture::of(doc, id))?);
+        self.at.insert(key, self.all.len() - 1);
+        Some(self.all.len() - 1)
+    }
+
+    /// 그림에 일어나는 일. `turned`는 돌리거나 뒤집은 그림의 수다.
+    fn notes(&self, turned: u32) -> impl Iterator<Item = ConvertNote> {
+        let uncut = (self.uncut > 0).then_some(ConvertNote::Uncut { count: self.uncut });
+        uncut.into_iter().chain((turned > 0).then_some(ConvertNote::Moved { what: ConvertThing::Picture, count: turned }))
     }
 }
 
