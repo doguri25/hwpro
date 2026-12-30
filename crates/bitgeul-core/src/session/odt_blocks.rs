@@ -653,7 +653,12 @@ fn whole(odt: &OdtDoc, page: &Page) -> Result<(OdtEdits, Vec<Rank>), ErrorCode> 
 pub(super) fn fits(odt: &OdtDoc, engine: &DocEngine) -> Result<(), EngineError> {
     let page = page(odt, engine, true)?;
     let (edits, levels) = whole(odt, &page).map_err(refuse)?;
-    if !levels.into_iter().eq(page.body.iter().map(|r| r.level)) {
+    // 새 쪽에서 시작하는 문단이 다른 문단의 모양을 입었으면, 그 모양으로 새 쪽을 여는 스타일이 원문에 없다. 받으면 저장에서 막힌다.
+    let torn = |(p, r): (usize, &Row)| {
+        let plain = r.block.is_none() && r.given.is_none() && matches!(r.held, Held::Nothing) && !r.level.heading();
+        p > 0 && plain && r.frame.is_some_and(|f| f.1 && !odt.body.models.contains_key(&f))
+    };
+    if !levels.into_iter().eq(page.body.iter().map(|r| r.level)) || page.body.iter().enumerate().any(torn) {
         return Err(unsupported());
     }
     odt::can_write(&odt.body.map, &edits).map_err(refuse)
@@ -685,9 +690,9 @@ pub(super) fn is_ink(cmd: &EditCmd) -> bool {
     matches!(cmd, EditCmd::FormatChars { props, .. } if props.code.is_none() && props.link.is_none() && props.brush.is_none())
 }
 
-/// 목록에 드는 명령인가.
-pub(super) fn is_list(cmd: &EditCmd) -> bool {
-    matches!(cmd, EditCmd::SetBlockKind { block: BlockKind::Bullet | BlockKind::Number | BlockKind::Same(_), .. })
+/// 문단의 종류를 바꾸는 명령인가.
+pub(super) fn is_kind(cmd: &EditCmd) -> bool {
+    matches!(cmd, EditCmd::SetBlockKind { .. })
 }
 
 /// 범위의 문단이 모두 목록에 들고 날 수 있고 같은 종류면 그 종류(`FormatState.block`). 깊이는 가리지 않는다.
@@ -1106,18 +1111,20 @@ impl Walk<'_> {
     }
 
     /// 문단 `k`가 될 항목: 이미 그런 항목이면 그대로고, 바로 앞이나 뒤(`next`까지. 그 사이도 모두 항목이 된다)의 받은 목록이 같은 갈래면 거기 든다. 없으면 새 목록이다.
+    /// 새 쪽에서 시작하는 본문도 새 목록이다: 이웃을 닮으면 쪽 나눔을 적을 스타일이 없다.
     fn item(&self, k: usize, next: usize, ordered: bool) -> (Rank, BlockKind) {
         let given = |p: usize| self.rows.get(p).and_then(|r| r.level.spot()).filter(|s| s.ordered == ordered);
         let whole = |s: &ListSpot| !s.follow && s.list != FRESH;
         if let Some(s) = given(k).filter(|s| !s.follow) {
             return (Rank::List(s), BlockKind::Same(k as u32));
         }
+        let cuts = self.rows[k].level == Rank::Body && self.rows[k].frame.is_some_and(|f| f.1);
         // 이어지는 문단 뒤면 그 항목을 닮는다.
         let above = k.checked_sub(1).and_then(given).and_then(|s| {
             let of = |p: &usize| given(*p).is_some_and(|t| whole(&t) && (t.list, t.depth) == (s.list, s.depth));
             (0..k).rev().take_while(|p| given(*p).is_some()).find(of)
         });
-        match above.or_else(|| (k + 1..=next).find(|p| given(*p).is_some_and(|s| whole(&s)))) {
+        match above.or_else(|| (k + 1..=next).find(|p| given(*p).is_some_and(|s| whole(&s)))).filter(|_| !cuts) {
             Some(p) => (self.rows[p].level.fresh(), BlockKind::Same(p as u32)),
             None => (Rank::List(ListSpot { list: FRESH, depth: 0, ordered, follow: false, style: 0, start: None }), if ordered { BlockKind::Number } else { BlockKind::Bullet }),
         }

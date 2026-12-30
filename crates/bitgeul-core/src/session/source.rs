@@ -496,11 +496,11 @@ pub(crate) fn skipped(kind: &SourceKind, engine: &DocEngine, cmds: &[EditCmd]) -
     }
 }
 
-/// 한 뒤에야 적을 수 있는지 알 수 있는 묶음(ODT의 글자 모양과 목록과 그림, 표의 줄·칸 넣기와 빼기: 합친 칸이 어떻게 늘고 주는지는 rhwp가 정한다)을 엔진이 다 한 뒤에
+/// 한 뒤에야 적을 수 있는지 알 수 있는 묶음(ODT의 글자 모양과 문단의 종류와 그림, 표의 줄·칸 넣기와 빼기: 합친 칸이 어떻게 늘고 주는지는 rhwp가 정한다)을 엔진이 다 한 뒤에
 /// 본다. 거절하면 엔진이 되돌린다. 볼 것이 없으면 None.
 pub(crate) fn judge<'a>(kind: &'a SourceKind, cmds: &[EditCmd]) -> Option<Box<Judge<'a>>> {
     match kind {
-        SourceKind::Odt(odt) if cmds.iter().any(|c| crate::engine::table::is_table_cmd(c) || crate::engine::picture::is_picture_cmd(c) || odt_blocks::is_ink(c) || odt_blocks::is_list(c)) => Some(Box::new(move |e| odt_blocks::fits(odt, e))),
+        SourceKind::Odt(odt) if cmds.iter().any(|c| crate::engine::table::is_table_cmd(c) || crate::engine::picture::is_picture_cmd(c) || odt_blocks::is_ink(c) || odt_blocks::is_kind(c)) => Some(Box::new(move |e| odt_blocks::fits(odt, e))),
         _ => None,
     }
 }

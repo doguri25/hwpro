@@ -592,8 +592,9 @@ fn random_lists_always_save_and_read_back() {
 #[test]
 fn random_steps_in_a_libreoffice_document_with_lists_read_back() {
     let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
-    let start: u64 = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    roam(Field::Mixed, (start..start + rounds).collect());
+    let start: Option<u64> = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok());
+    let found: &[u64] = if start.is_none() { &[20016] } else { &[] };
+    roam(Field::Mixed, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
 }
 
 /// 한글과 영문의 기본 크기가 다른 문서(LibreOffice의 새 문서가 그렇다)에서 항목에 영문과 숫자를 쳐도 저장본의 크기가 화면과 같다.

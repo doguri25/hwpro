@@ -4,8 +4,8 @@
 
 mod odt_kit;
 
-use bitgeul_core::protocol::{EditCmd, SaveState};
-use odt_kit::{at, lo_odt, p, table, Bench, THINGS};
+use bitgeul_core::protocol::{BlockKind, EditCmd, ErrorCode, SaveState};
+use odt_kit::{at, h, lo_odt, p, style, table, Bench, THINGS};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{CharShapeRef, ColumnBreakType};
 use rhwp::model::style::Alignment;
@@ -194,7 +194,6 @@ fn a_list_that_would_look_otherwise_is_not_saved() {
 /// 목록이 든 문서의 저장은 헛되이 막히지 않는다: 나누고 합치고, 목록을 만들고 풀고, 모두 되돌려도 저장된다.
 #[test]
 fn edits_around_lists_are_saved_as_they_show() {
-    use bitgeul_core::protocol::BlockKind;
     let b = lists();
     let was = std::fs::read(&b.path).unwrap();
     let kind = |from: usize, to: usize, block| EditCmd::SetBlockKind { start: at(from, 0), end: at(to, 0), block };
@@ -215,4 +214,41 @@ fn edits_around_lists_are_saved_as_they_show() {
     while b.m.undo(&b.id).unwrap().is_some() {}
     assert_eq!(b.m.save_now(&b.id).unwrap(), SaveState::Saved);
     assert!(std::fs::read(&b.path).unwrap() == was, "모두 되돌림");
+}
+
+/// 새 쪽에서 시작하는 문단은 이웃한 목록에 들지 않고 새 목록이 된다: 쪽 나눔이 화면과 저장본에 함께 남는다. 그렇게 적을 수 없는 제목은 명령을 할 때
+/// 거절한다. 받아 놓고 저장에서 막히지 않는다.
+#[test]
+fn a_paragraph_on_a_new_page_becomes_a_list_of_its_own() {
+    let cut = "fo:break-before=\"page\"";
+    let autos = format!("{THINGS}{}{}", style("paragraph", "P2", "Standard", &format!("{cut} fo:margin-left=\"0.5in\""), ""), style("paragraph", "H2", "Heading_20_2", cut, ""));
+    let head = h(2, "새 쪽 제목").replace("Heading_20_2", "H2");
+    assert!(head.contains("\"H2\""), "{head}");
+    let b = Bench::new("글.odt", &lo_odt(&autos, &(p("Standard", "하나") + &p("Standard", "둘") + &p("P2", "새 쪽 page") + &p("Standard", "넷") + &head + &p("Standard", "끝"))));
+    let kind = |from: usize, to: usize, block| EditCmd::SetBlockKind { start: at(from, 0), end: at(to, 0), block };
+    let cuts = |b: &Bench| b.now(|e| e.core_for_test().document().sections[0].paragraphs.iter().map(|p| p.column_type == ColumnBreakType::Page).collect::<Vec<_>>());
+    let was = cuts(&b);
+    assert_eq!(was, [false, false, true, false, true, false]);
+    for block in [BlockKind::Bullet, BlockKind::Number] {
+        b.run(kind(0, 1, block));
+        b.same("이웃 목록");
+        for to in [2, 3] {
+            b.run(kind(2, to, block));
+            b.same("새 쪽의 문단");
+            assert_eq!(cuts(&b), was);
+            assert!(b.body().contains("text:style-name=\"P2\""), "{}", b.body());
+        }
+        b.run(ins(2, "더 "));
+        b.same("새 쪽의 항목에 친 글");
+        b.run(kind(2, 3, BlockKind::Body));
+        b.same("목록에서 나옴");
+        assert_eq!(cuts(&b), was);
+        for (from, to) in [(4, 4), (3, 5)] {
+            assert_eq!(b.m.edit(&b.id, vec![kind(from, to, block)]).unwrap_err(), ErrorCode::OdtEditUnsupported);
+            b.same("거절한 뒤");
+        }
+        assert_eq!(b.m.edit(&b.id, vec![kind(4, 4, BlockKind::Body)]).unwrap_err(), ErrorCode::OdtEditUnsupported);
+        b.same("제목을 거절한 뒤");
+    }
+    b.back();
 }
