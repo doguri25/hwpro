@@ -16,9 +16,11 @@ use rhwp::model::style::{HeadType, ParaShapeMods};
 use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
 
+use super::band::slide;
+use super::edit::rhwp_err;
 use super::error::EngineError;
-use super::format::{self, Target};
-use super::{brush, zone_edit};
+use super::format::{self, seg_end, shift_following, Frame, Target};
+use super::{brush, swap, zone_edit};
 use crate::protocol::{ErrorCode, HeadSet, StyleItem, TextPos};
 
 /// 문서의 문단 스타일 목록(id 차례). 글자 스타일과 id가 255를 넘는 스타일은 넣지 않는다(T4 `doc_catalog`가 쓴다).
@@ -134,6 +136,47 @@ pub(crate) fn apply_style(core: &mut DocumentCore, t: &Target, style: u32) -> Re
         if path.is_empty() { core.apply_para_format_native(sec, parent, &json) } else { core.apply_para_format_in_cell_by_path(sec, parent, &path, &json) }.map_err(bad)?;
     }
     Ok(())
+}
+
+/// 스타일이나 머리를 입힌 문단 `now`에 번호가 새로 붙었거나 다른 번호가 되었는가. `was`는 입히기 전의 (문단 모양, 스타일)이다. rhwp는 이런 문단의
+/// 줄을 잰 **뒤에** 번호를 정하므로, 잰 줄에 번호의 너비가 들어 있지 않다([`refold`], [`refold_cells`]).
+pub(super) fn renumbered(core: &DocumentCore, was: (u16, u8), now: &Paragraph) -> bool {
+    let head = |id: u16| core.document().doc_info.para_shapes.get(usize::from(id)).map(|s| (s.head_type, s.para_level, s.numbering_id));
+    let now_head = head(now.para_shape_id);
+    let numbered = matches!(now_head, Some((HeadType::Number | HeadType::Outline, ..)));
+    numbered && !now.line_segs.is_empty() && (now.style_id != was.1 || now_head != head(was.0))
+}
+
+/// 번호가 정해진 본문 문단들(`paras`, 차례대로)의 줄을 번호의 너비를 빼고 다시 접는다. 첫 줄의 자리는 그대로고 뒤 문단은 높이가 바뀐 만큼 민다.
+/// 문단이 많아도 구역은 두 번만 다시 짠다.
+pub(super) fn refold(core: &mut DocumentCore, section: u32, paras: &[usize]) -> Result<(), EngineError> {
+    let (Some(first), Some(last)) = (paras.first().copied(), paras.last().copied()) else { return Ok(()) };
+    let s = section as usize;
+    let failed = || rhwp_err("모양 입히기: 번호 너비로 다시 접기");
+    let live = core.document().sections.get(s).and_then(|x| x.paragraphs.get(first..=last)).ok_or_else(EngineError::bad_position)?;
+    let was: Vec<(Frame, Option<i32>, Option<i32>)> = live.iter().map(|p| (Frame::of(p), p.line_segs.first().map(|l| l.vertical_pos), seg_end(p))).collect();
+    core.reflow_body_paragraph_range_native(s, first..last + 1).map_err(failed())?;
+    let list = &mut core.document_mut().sections[s].paragraphs;
+    // 뒤에서부터: 뒤 문단들이 새 높이로 이어져 있어야 한꺼번에 밀린다.
+    for (k, (frame, top, end)) in was.into_iter().enumerate().rev().map(|(k, w)| (first + k, w)) {
+        let (head, rest) = list.split_at_mut(k + 1);
+        let p = &mut head[k];
+        if paras.binary_search(&k).is_err() {
+            frame.put(p);
+        } else if let Some(top) = top {
+            slide(p, top);
+            // 쪽을 넘기던 문단은 끝이 처음보다 위다. 뒤 문단은 이미 새 쪽의 자리다.
+            shift_following(rest, end.filter(|end| *end >= top), seg_end(p));
+        }
+    }
+    core.refresh_section_native(s).map_err(failed())
+}
+
+/// 번호가 붙은 칸 문단들(한 구역)의 줄을 번호의 너비를 빼고 다시 접는다. 칸의 번호는 구역을 다시 짤 때 정해진다.
+pub(super) fn refold_cells(core: &mut DocumentCore, paras: &[TextPos]) -> Result<(), EngineError> {
+    let Some(first) = paras.first() else { return Ok(()) };
+    core.refresh_section_native(first.section as usize).map_err(rhwp_err("모양 입히기: 칸의 번호 정하기"))?;
+    paras.iter().try_for_each(|at| swap::reflow(core, at))
 }
 
 /// 개요가 아닌 스타일의 문단에 개요 머리가 남았는가.
