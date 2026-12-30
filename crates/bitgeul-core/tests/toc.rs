@@ -174,3 +174,47 @@ fn what_cannot_be_done_is_refused_and_leaves_the_document() {
         assert_eq!(t.apply(&[cmd], marked::NOW).unwrap_err().code, ErrorCode::NotEditable);
     }
 }
+
+/// 개요가 아닌 줄(손으로 꾸민 제목)도 같은 글의 문단이 문서에 있으면 새로 고칠 때 남고, 쪽 번호도 맞는다. 없어진 제목의 줄만 빠진다.
+#[test]
+fn titles_that_are_not_outlines_stay_in_a_refreshed_toc() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&received(hwpx, 3, &[(1, "개요 1"), (4, "개요 1"), (6, "개요 1")])).unwrap();
+        run(&mut e, make(0, 0, None));
+        let made = lines(&e);
+        assert_eq!(made.len(), 3);
+        // 가운데 제목을 바탕글로 돌리고, 끝 제목은 다른 글로 바꾼다.
+        let find = |e: &DocEngine, t: &str| texts(e).iter().rposition(|x| !x.is_empty() && !x.contains('\t') && t.ends_with(x.as_str())).unwrap() as u32;
+        let (mid, last) = (find(&e, &made[1].0), find(&e, &made[2].0));
+        style(&mut e, mid, "바탕글");
+        let old = texts(&e)[last as usize].clone();
+        let bare = texts(&e)[mid as usize].clone();
+        run(&mut e, EditCmd::ReplaceRange { start: at(last, 0), end: at(last, old.chars().count() as u32), text: "바뀐 제목".into(), expect: old.clone() });
+        run(&mut e, refresh(last));
+        let now: Vec<String> = lines(&e).into_iter().map(|l| l.0).collect();
+        assert_eq!(now, [made[0].0.clone(), bare, "2. 바뀐 제목".into()], "hwpx {hwpx}");
+        // 줄 없이 받은 hwpx 문단의 글을 바꾸면 그 줄이 다시 열 때 1px 안에서 움직인다. 차례와 쪽만 견준다.
+        let mut again = if !hwpx { same_after_saving(&mut e, "손으로 꾸민 제목") } else { DocEngine::open(&marked::save(&mut e).unwrap()).unwrap() };
+        assert_eq!(lines(&again), lines(&e));
+        pages_are_right(&mut again, "손으로 꾸민 제목");
+    }
+}
+
+/// 표 칸에서 새로 고쳐도 커서는 그 칸에 남는다.
+#[test]
+fn refreshing_from_a_cell_keeps_the_caret_there() {
+    let mut e = DocEngine::open(&edit_fixture(EditFixture::Table)).unwrap();
+    style(&mut e, 0, "개요 1");
+    run(&mut e, make(0, 0, None));
+    let table = texts(&e).len() as u32;
+    let table = (0..table).find(|p| !e.core_for_test().document().sections[0].paragraphs[*p as usize].controls.iter().all(|c| !matches!(c, rhwp::model::control::Control::Table(_)))).unwrap();
+    // 제목을 하나 늘린다.
+    let end = texts(&e).len() as u32 - 1;
+    run(&mut e, EditCmd::InsertText { at: at(end, 0), text: "덧붙임".into() });
+    style(&mut e, end, "개요 1");
+    let cell = |para: u32| TextPos { cell: vec![CellStep { control: 0, cell: 0, para: 0 }], ..at(para, 1) };
+    let r = run(&mut e, EditCmd::MakeToc { at: cell(table), depth: None, refresh: true });
+    assert_eq!(r.caret.pos, cell(table + 1));
+    let bad = TextPos { cell: vec![CellStep { control: 9, cell: 0, para: 0 }], ..at(0, 0) };
+    assert_eq!(e.apply(&[EditCmd::MakeToc { at: bad, depth: None, refresh: true }], marked::NOW).unwrap_err().code, ErrorCode::BadPosition);
+}

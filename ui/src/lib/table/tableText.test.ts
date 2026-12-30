@@ -53,7 +53,7 @@ describe('tableText', () => {
     expect(tableErrorText('SIDE_EFFECT_LOCKED', { cmdKind: 'TableDelete' })).toBe('이 표를 지우면 고칠 수 없는 다른 곳이 바뀌어 그대로 두었습니다.');
     expect(tableErrorText('SIDE_EFFECT_LOCKED', { cmdKind: 'TableCreate' })).toBe('여기에 표를 넣으면 고칠 수 없는 다른 곳이 바뀌어 넣지 않았습니다.');
     expect(tableErrorText('SIDE_EFFECT_LOCKED', { cmdKind: 'TableMerge' })).toBe('고칠 수 없는 다른 곳이 함께 바뀌어 그대로 두었습니다.');
-    expect(tableErrorText('ODT_EDIT_UNSUPPORTED', { cmdKind: 'TableInsertRow' })).toBe('이 표는 줄과 칸을 바꿀 수 없습니다. 셈식이 든 표는 원본 그대로 둡니다.');
+    expect(tableErrorText('ODT_EDIT_UNSUPPORTED', { cmdKind: 'TableInsertRow' })).toBe('이 표는 줄과 칸을 바꿀 수 없습니다. 셈식이나 보호된 칸이 든 표는 원본 그대로 둡니다.');
     expect(tableErrorText('ODT_EDIT_UNSUPPORTED', { cmdKind: 'TableMerge' })).toBe('ODT에서는 표의 글과 줄, 칸만 고칠 수 있습니다.');
     expect(tableErrorText('ODT_EDIT_UNSUPPORTED', { cmdKind: 'TableCreate' })).toBeNull();
     expect(tableErrorText('BAD_ARGS', { cmdKind: 'TableBorder' })).toBe('합친 칸이 엇갈려 있어 고른 칸의 선만 바꿀 수 없습니다. 맞닿은 칸까지 골라 다시 해 주세요.');

@@ -302,3 +302,25 @@ fn the_way_it_was_written_stays() {
     let first = EditCmd::DeleteRange { from: at(c, 0, 2, 0), to: at(c, 0, 2, 2) };
     e.edit(vec![first]).saved("| 이름 | 값 |\n| --- | --- |\n|  | 100 |\n");
 }
+
+/// 칸에 여러 줄을 붙이면 줄 나눔으로 들어간다. 나눈 뒤의 글도 그 칸에 온다.
+#[test]
+fn several_lines_go_into_a_cell() {
+    let d = doc("| 가 | 나 |\n| --- | --- |\n| 하나 | 둘 |\n");
+    let cell = |para: u32, offset: u32| {
+        // 첫 문단의 표는 구역과 단 정의 뒤에 있다.
+        let mut p = at(2, 0, 2, offset);
+        p.cell[0].para = para;
+        p
+    };
+    d.edit(vec![
+        typed(cell(0, 1), "ㄱㄴ"),
+        EditCmd::SplitParagraph { at: cell(0, 3) },
+        typed(cell(1, 0), "ㄷ"),
+        EditCmd::SplitParagraph { at: cell(1, 1) },
+        EditCmd::SplitParagraph { at: cell(2, 0) },
+        typed(cell(3, 0), "ㄹ"),
+    ])
+    .saved("| 가 | 나 |\n| --- | --- |\n| 하ㄱㄴ<br>ㄷ<br><br>ㄹ나 | 둘 |\n");
+    d.undo().saved("| 가 | 나 |\n| --- | --- |\n| 하나 | 둘 |\n");
+}

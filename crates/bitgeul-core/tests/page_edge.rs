@@ -4,8 +4,9 @@
 //! 저장이 `PageCount`로 거절되었다(`engine/like_saved.rs`, `engine/band.rs`의 `Marked`).
 #![cfg(feature = "testkit")]
 
+use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CellStep, EditCmd, PicRef, Placement, TextPos};
+use bitgeul_core::protocol::{CaptionSet, CaptionSide, CellStep, DocFormat, EditCmd, PicRef, Placement, TextPos};
 use bitgeul_core::testkit::{box_fixture, e2e_pictures_fixture, marked, png_bytes, svgs};
 
 fn at(para: u32, offset: u32) -> TextPos {
@@ -66,6 +67,30 @@ fn a_table_on_a_full_page_is_saved() {
             EditCmd::TableDeleteRows { table: first_table(), top: 1, bottom: 1 },
         ]
     });
+    saves_all_the_way("캡션", &full, |_| {
+        let caption = CaptionSet { text: Some("길게 이어지는 글을 한 번에 넣어 줄이 바뀌게 한다".into()), side: None };
+        vec![
+            EditCmd::TableInsertCol { table: first_table(), col: 0, right: true },
+            EditCmd::TableCaption { table: first_table(), caption: Some(caption) },
+            EditCmd::MakeNote { at: at(34, 2), after: None },
+            EditCmd::TableDeleteRows { table: first_table(), top: 1, bottom: 1 },
+        ]
+    });
+    // 칸 안의 스타일만 바꾸면 표가 든 문단의 줄은 받은 그대로 저장한다.
+    saves_all_the_way("칸 안 스타일", &full, |_| {
+        let cell = |offset| TextPos { cell: vec![CellStep { control: 0, cell: 1, para: 0 }], ..at(3, offset) };
+        vec![
+            EditCmd::ApplyStyle { start: cell(0), end: cell(1), style: 3 },
+            EditCmd::TableCreate { at: at(7, 3), rows: 3, cols: 3 },
+            EditCmd::PageBreak { at: at(30, 3), on: true },
+            EditCmd::SplitParagraph { at: at(29, 4) },
+            EditCmd::InsertBox { at: at(11, 3), width: 11_165, height: 11_280, placement: Placement::Front },
+            EditCmd::SplitParagraph { at: at(18, 3) },
+            EditCmd::TableCaption { table: PicRef { para: 8, ..first_table() }, caption: Some(CaptionSet { text: None, side: Some(CaptionSide::Bottom) }) },
+        ]
+    });
+    // 쪽 수가 그대로인 명령 뒤에도 견준다.
+    saves_all_the_way("새 표와 지우기", &full, |_| vec![EditCmd::TableCreate { at: at(11, 1), rows: 2, cols: 2 }, EditCmd::TableDelete { table: first_table() }]);
 }
 
 /// 줄 없이 받은 문단 뒤에 표를 만들면 rhwp가 그 문단의 줄을 쪽의 처음(세로 자리 0)으로 재어 거기서 쪽이 갈렸다.
@@ -95,4 +120,22 @@ fn undoing_a_split_leaves_a_bare_paragraph_bare() {
     assert_eq!(bare(&e), was);
     while e.redo(u64::MAX / 2).unwrap().is_some() {}
     assert!(svgs(&mut e) == look, "다시 한 모습");
+}
+
+/// 빈 문단에 표만 든 문단을 붙였다 되돌리면 표는 도로 뒤 문단에 있다. 앞 문단에 남으면 그 앞의 것들은 되돌릴 수 없었다.
+#[test]
+fn joining_a_table_to_an_empty_paragraph_is_undone() {
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        let bytes = blank_bytes(format).unwrap();
+        let cell = TextPos { cell: vec![CellStep { control: 0, cell: 2, para: 0 }], ..at(1, 0) };
+        saves_all_the_way("표 앞의 빈 문단", &bytes, |_| {
+            vec![
+                EditCmd::InsertText { at: at(0, 0), text: "끝".into() },
+                EditCmd::TableCreate { at: at(0, 1), rows: 2, cols: 3 },
+                EditCmd::InsertText { at: cell.clone(), text: "글 조각".into() },
+                EditCmd::SplitParagraph { at: at(0, 1) },
+                EditCmd::JoinWithPrevious { at: at(2, 0) },
+            ]
+        });
+    }
 }

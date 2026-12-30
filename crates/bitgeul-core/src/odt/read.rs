@@ -178,6 +178,8 @@ pub struct OdtMap {
     pub(super) rewritable: bool,
     /// 화면에 짓지 않는 글(각주·미주·글상자, `styles.xml`의 머리글·바닥글)이 든 문단 수.
     unseen: usize,
+    /// 글이나 쪽 번호가 든 머리말과 꼬리말의 수.
+    head_foot: usize,
     styles: Arc<Styles>,
 }
 
@@ -218,6 +220,7 @@ impl OdtMap {
             breaking: doc.breaking.clone(),
             rewritable: false,
             unseen: 0,
+            head_foot: 0,
             styles: Arc::default(),
         }
     }
@@ -243,6 +246,11 @@ impl OdtMap {
             map.tables.insert(i, t);
             map
         }))
+    }
+
+    /// 글이나 쪽 번호가 든 머리말과 꼬리말의 수(화면에 보이지 않는다).
+    pub(crate) fn head_foot(&self) -> usize {
+        self.head_foot
     }
 
     /// 화면에 짓지 않는 글이 든 문단 수. `/공문`이 살피지 않은 글이 있다고 말할지 가린다.
@@ -325,8 +333,9 @@ impl OdtMap {
         styles.iter().for_each(|s| looks.read(s));
         looks.read(&xml);
         let unseen = unseen_paras(&xml, |n| n == "text:note" || n.starts_with("draw:"))
-            + styles.map_or(0, |s| unseen_paras(&s, |n| n.starts_with("style:header") || n.starts_with("style:footer")));
-        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false, unseen, styles: Arc::new(looks) };
+            + styles.as_deref().map_or(0, |s| unseen_paras(s, |n| n.starts_with("style:header") || n.starts_with("style:footer")));
+        let head_foot = styles.as_deref().map_or(0, filled_head_foot);
+        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false, unseen, head_foot, styles: Arc::new(looks) };
         if !map.covers_exactly() {
             return Err(ErrorCode::Corrupt);
         }
@@ -421,6 +430,32 @@ fn read_entry(
         return Err(over);
     }
     Ok((v, method))
+}
+
+/// 글이나 칸(쪽 번호 따위)이 든 머리말과 꼬리말의 수.
+fn filled_head_foot(xml: &str) -> usize {
+    let part = |n: &str| matches!(n, "style:header" | "style:header-left" | "style:header-first" | "style:footer" | "style:footer-left" | "style:footer-first");
+    let mut w = Walker::new(xml);
+    // 열린 머리말이나 꼬리말의 깊이와, 무엇이 들었는가.
+    let (mut open, mut count) = (None, 0);
+    while let Ok(Some(ev)) = w.next_ev() {
+        match &ev.kind {
+            EvKind::Open { name, empty: false, .. } if open.is_none() && part(name) => open = Some((ev.depth, false)),
+            EvKind::Open { name, .. } => {
+                if let Some(o) = &mut open {
+                    o.1 |= name.starts_with("draw:") || name.starts_with("text:page-");
+                }
+            }
+            EvKind::Close { .. } if open.is_some_and(|o| o.0 == ev.depth) => count += usize::from(open.take().is_some_and(|o| o.1)),
+            EvKind::Text | EvKind::CData { .. } => {
+                if let Some(o) = &mut open {
+                    o.1 |= xml.get(ev.range.clone()).is_some_and(|t| !t.trim().is_empty());
+                }
+            }
+            _ => {}
+        }
+    }
+    count
 }
 
 /// `hidden`인 요소 안에서 보이는 글이 든 문단 수. 쪽 번호·날짜 칸, 메모, 지운 글은 글로 치지 않는다.

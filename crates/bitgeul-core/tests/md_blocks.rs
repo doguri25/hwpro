@@ -603,3 +603,29 @@ fn random_edits_always_save_and_read_back() {
     }
     assert!(refused > 0, "거절되는 조합도 섞여야 한다");
 }
+
+/// 굵은 글로 시작하는 항목도 할 일이 된다. 상자가 뒤 글의 굵게를 이으면 다른 프로그램은 할 일로 읽지 않는다.
+#[test]
+fn a_task_box_before_bold_text_is_plain() {
+    let e = env();
+    for (src, want) in [("- **중요** 일\n", "- [ ] **중요** 일\n"), ("- ~~지난~~ 일\n", "- [ ] ~~지난~~ 일\n"), ("- 그냥 일\n", "- [ ] 그냥 일\n")] {
+        let d = e.open(src);
+        d.ok(put(0, 0, "☐ "));
+        assert_eq!(d.save(), want);
+        d.undo();
+        assert_eq!(d.save(), src);
+        d.close();
+    }
+}
+
+/// 원문 보기: 가로줄 앞에 빈 문단이 있어도 뒤의 줄이 제 문단을 가리킨다.
+#[test]
+fn a_rule_after_a_blank_paragraph_keeps_the_lines_in_step() {
+    let e = env();
+    let d = e.open("가\n\n---\n\n나\n\n다\n");
+    d.ok(enter(0, 1));
+    let lines = e.m.source(&d.id).unwrap().lines;
+    let of = |t: &str| lines.iter().find(|l| l.text == t).map(|l| (l.para, l.changed));
+    assert_eq!((of("---"), of("나"), of("다")), (Some((Some(2), false)), Some((Some(3), false)), Some((Some(4), false))));
+    d.close();
+}

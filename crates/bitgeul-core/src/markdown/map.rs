@@ -134,6 +134,13 @@ pub struct SourceMap {
 impl SourceMap {
     /// 원문 바이트로 지도를 만든다. UTF-8이 아니면 `NOT_UTF8`, 너무 크면 `TOO_LARGE`.
     /// 만든 뒤 구간이 원문을 빈틈없이 차례로 덮는지 검사하고, 어긋나면 `CORRUPT`.
+    /// 원문의 그림마다 시작하는 자리(글이나 표 칸에 섞인 것까지).
+    pub(crate) fn images(&self) -> Vec<usize> {
+        let off = if self.bom { '\u{feff}'.len_utf8() } else { 0 };
+        let events = Parser::new_ext(&self.src[off..], options()).into_offset_iter();
+        events.filter(|(e, _)| matches!(e, Event::Start(Tag::Image { .. }))).map(|(_, r)| r.start + off).collect()
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<SourceMap, ErrorCode> {
         if bytes.len() > MAX_MD_BYTES {
             return Err(ErrorCode::TooLarge);

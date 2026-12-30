@@ -360,7 +360,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             }
         }
         EditCmd::PageBreak { at, .. } => super::page_break::precheck(at)?,
-        EditCmd::MakeToc { at, depth, .. } => super::toc::precheck(at, *depth)?,
+        EditCmd::MakeToc { at, depth, refresh } => super::toc::precheck(at, *depth, *refresh)?,
         EditCmd::SetPageNumber { pos, style, .. } => super::page_number::precheck(*pos, *style)?,
         EditCmd::SetPage { .. } => super::page_setup::precheck(cmd)?,
         // 각주는 본문과 본문 표의 칸에만, 미주는 본문에만 넣는다. 지우기가 가리키는 것은 `note_make::validate`가 본다.
@@ -707,8 +707,11 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
             let meta = paragraphs[p.para as usize].capture_meta();
             let caret = at(p, p.para - 1, prev_len);
             // 앞 문단 끝에 개체가 있으면 다시 나눌 때 그 개체가 뒤 문단으로 넘어가고, 뒤 문단의 것 가운데 앞에 남는 것도 있다
-            // (`splits_back`). 그럴 때는 조각으로 되돌린다.
-            let undo = if has_control_at_end(&paragraphs[p.para as usize - 1]) || !splits_back(&paragraphs[p.para as usize]) {
+            // (`splits_back`). 빈 문단에 표만 든 문단이 붙으면 rhwp는 다시 나눌 때 표를 앞에 두고 뒤에 빈 문단을 만든다. 그럴 때는 조각으로
+            // 되돌린다.
+            let next = &paragraphs[p.para as usize];
+            let bare = prev_len == 0 && next.text.is_empty() && !next.controls.is_empty();
+            let undo = if bare || has_control_at_end(&paragraphs[p.para as usize - 1]) || !splits_back(next) {
                 let frag = core
                     .capture_delete_range_native(s(p), p.para as usize - 1, p.para as usize)
                     .map_err(rhwp_err("조각 잡기"))?;

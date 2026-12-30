@@ -188,7 +188,7 @@ impl<'a> Writer<'a> {
     fn link(&mut self, uri: &str) -> u16 {
         // 주소를 끊는 글자만 퍼센트로 적는다. 나머지는 주소의 것이라 그대로 둔다.
         let safe: String = uri.chars().flat_map(|c| {
-            let odd = c.is_whitespace() || c.is_control() || matches!(c, '(' | ')' | '<' | '>' | '\\' | '"');
+            let odd = c.is_whitespace() || c.is_control() || matches!(c, '(' | ')' | '<' | '>' | '\\' | '"' | '|');
             if odd { c.to_string().bytes().map(|b| format!("%{b:02X}")).collect::<String>().chars().collect::<Vec<_>>() } else { vec![c] }
         }).collect();
         // `&`는 뒤가 문자 참조로 읽힐 때만 막는다.
@@ -343,7 +343,14 @@ impl<'a> Writer<'a> {
     }
 
     /// 다 적은 글과, 다시 읽어 글이 달라진 덩어리의 수.
-    fn text(&self) -> (String, u32) {
+    fn text(&mut self) -> (String, u32) {
+        let mut pieces = std::mem::take(&mut self.pieces);
+        for p in &mut pieces {
+            if let Piece::Table(g) = p {
+                *g = self.shielded(g.clone());
+            }
+        }
+        self.pieces = pieces;
         let mut out = String::new();
         // 다시 읽었을 때의 글.
         let mut want: Vec<(Option<u8>, String)> = Vec::new();
@@ -457,6 +464,19 @@ impl<'a> Writer<'a> {
         (out, wrong)
     }
 
+    /// 표에 들 자리표를, 원문의 `|`를 막은 것으로 바꾼다. 막지 않으면 거기서 칸이 갈린다(표를 읽는 쪽이 `\|`를 `|`로 되돌린다).
+    fn shielded(&mut self, mut g: markdown::Grid) -> markdown::Grid {
+        for cell in g.rows.iter_mut().flat_map(|r| &mut r.cells) {
+            let safe = |(c, m): (char, Mark)| {
+                let raw = (c as u32).checked_sub(SLOT).and_then(|i| self.slots.get(i as usize)).filter(|raw| raw.contains('|'));
+                let raw = raw.map(|raw| raw.replace('|', "\\|"));
+                (raw.and_then(|raw| self.slot(raw)).unwrap_or(c), m)
+            };
+            *cell = cell.chars().map(safe).collect();
+        }
+        g
+    }
+
     /// 각주의 글을 끝에 모은다.
     fn define_notes(&mut self, out: &mut String) {
         let mut done = 0;
@@ -551,3 +571,30 @@ pub(crate) fn place_pictures(text: &str, names: &[String]) -> String {
     names.iter().enumerate().fold(text.to_owned(), |t, (k, n)| t.replace(&asset_mark(k), &address(n)))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 표 칸의 수식에 든 `|`는 칸을 가르지 않는다. 표 밖의 수식은 그대로다.
+    #[test]
+    fn a_bar_in_an_equation_does_not_split_its_cell() {
+        let mut core = rhwp::DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "밖").unwrap();
+        core.insert_equation_native(0, 0, 1, "|x|", 1000, 0).unwrap();
+        core.split_paragraph_native(0, 0, 2, None).unwrap();
+        core.create_table_native(0, 1, 0, 2, 2).unwrap();
+        let held = core.document().sections[0].paragraphs[0].clone();
+        let table = core.document_mut().sections[0].paragraphs.iter_mut().flat_map(|p| &mut p.controls);
+        let cells = table.filter_map(|c| if let rhwp::model::control::Control::Table(t) = c { Some(&mut t.cells) } else { None }).next().unwrap();
+        cells[2].paragraphs[0] = rhwp::model::paragraph::Paragraph { controls: held.controls.iter().filter(|c| matches!(c, rhwp::model::control::Control::Equation(_))).cloned().collect(), text: String::new(), ..held.clone() };
+        let bytes = core.export_hwpx_native().unwrap();
+        let made = crate::convert::convert_to(&bytes, crate::protocol::DocFormat::Markdown).unwrap();
+        let text = String::from_utf8(made.bytes).unwrap();
+        let raw = equation("|x|");
+        assert!(text.contains(&format!("밖{raw}")), "{text}");
+        let rows: Vec<_> = SourceMap::parse(text.as_bytes()).unwrap().blocks().into_iter().filter_map(|b| b.table).collect();
+        assert_eq!(rows.len(), 1, "{text}");
+        assert!(rows[0].rows.iter().all(|r| r.cells.len() == 2) && rows[0].rows[1].cells[0].text.contains(raw.trim_matches(['$', '`'])), "{text}");
+    }
+}

@@ -333,6 +333,11 @@ pub(super) fn list_mut(paras: &mut [Paragraph], visit: &mut impl FnMut(&mut Para
     list(paras, visit);
 }
 
+/// `list_mut`과 같은 차례로 읽는다.
+pub(super) fn list_ref(paras: &[Paragraph], visit: &mut impl FnMut(&Paragraph)) {
+    read::list(paras, visit);
+}
+
 /// 문서의 모든 문단을 읽는다. 구역이 따로 든 바탕쪽도 본다.
 pub(crate) fn each(doc: &Document, visit: &mut impl FnMut(&Paragraph)) {
     for s in &doc.sections {

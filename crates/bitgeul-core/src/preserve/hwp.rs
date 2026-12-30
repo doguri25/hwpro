@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use super::records::{
     align, cfb_streams, clear_line_seg_bit31, compressed, deflate, ext_payloads, graft_layout, has_gso_control, has_line_seg_bit31,
     header_attr, parse_recs, plain, section_names, self_laid, split_tail, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit,
-    LINE_COUNT_AT, TAG_CTRL_HEADER, TAG_DOCUMENT_PROPERTIES, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT,
+    LINE_COUNT_AT, TAG_CTRL_HEADER, TAG_DOCUMENT_PROPERTIES, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT, TAG_TABLE,
 };
 use super::locks::{open_heads, open_notes, root_lock};
 use super::note_num::{self, HwpNotes, NoteGates};
@@ -684,16 +684,36 @@ fn para_styles(unit: &[u8]) -> Result<Vec<ParaStyle>, PreserveError> {
     Ok(out)
 }
 
+/// 안쪽 문단이 든 자리들: 문단 목록마다 level, 표마다 level과 줄 수·칸 수(TABLE 몸 4..8). 문서 차례.
+fn holders(unit: &[u8]) -> Result<Vec<(u16, Vec<u8>)>, PreserveError> {
+    let of = |r: &Rec| match r.tag {
+        TAG_LIST_HEADER => Some((r.level, Vec::new())),
+        TAG_TABLE => Some((r.level, unit[r.body..r.end].iter().skip(4).take(4).copied().collect())),
+        _ => None,
+    };
+    Ok(parse_recs(unit)?.iter().filter_map(of).collect())
+}
+
 /// O 단위와 R1 단위의 문단 스타일이 다른가(M3d, 계획 "저장 모형" hwp 2). 최상위 문단 스타일이 다르면 참이고,
 /// 안쪽 문단 수가 같으면 그 스타일 열이 하나라도 다를 때도 참이다. 안쪽 문단 수가 다르면(칸 나누기·합치기)
-/// 짝을 지을 수 없으므로 최상위만 본다. 각주·미주·머리말·꼬리말·글상자 안의 문단은 세지 않는다: 스타일을 입힐 수는 없고, 스타일이 다른
+/// 짝을 지을 수 없으므로 최상위만 본다. 안쪽만 바뀌었으면 최상위 문단의 줄까지 달라졌을 때만 참이다. 각주·미주·머리말·꼬리말·글상자 안의 문단은 세지 않는다: 스타일을 입힐 수는 없고, 스타일이 다른
 /// 두 문단을 합쳤다 나누면 스타일이 달라지지만 빼는 줄 배치는 최상위 문단의 것뿐이고 그 문단은 그대로다. 표의 칸은 센다.
 pub(crate) fn restyled(o_unit: &[u8], r_unit: &[u8]) -> Result<bool, PreserveError> {
     let (a, b) = (para_styles(o_unit)?, para_styles(r_unit)?);
-    // 문단 수가 같아도 든 자리가 다르면(칸을 지우고 글상자를 넣음) 짝이 아니다.
-    let paired = a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.1 == y.1);
+    // 문단 수가 같아도 든 자리가 다르면(칸을 지우고 글상자나 캡션을 넣음) 짝이 아니다.
+    let paired = a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.1 == y.1) && holders(o_unit)? == holders(r_unit)?;
     let differs = |(x, y): (&ParaStyle, &ParaStyle)| !x.1 && x.0 != y.0;
-    Ok(a.first() != b.first() || (paired && a.iter().zip(&b).any(differs)))
+    if a.first() != b.first() {
+        return Ok(true);
+    }
+    // 칸 안 스타일만 바뀌고 표가 든 문단의 줄이 받은 그대로면 뺄 까닭이 없다. 빼면 화면과 다르게 쪽이 나뉜다.
+    Ok(paired && a.iter().zip(&b).any(differs) && top_lines(o_unit)? != top_lines(r_unit)?)
+}
+
+/// 최상위 문단의 줄 배치 몸들. 스스로 잰 줄의 표지(bit 31)는 빼고 본다: 받은 줄로 읽은 문서에서는 지워져 있다.
+fn top_lines(unit: &[u8]) -> Result<Vec<u8>, PreserveError> {
+    let unit = clear_line_seg_bit31(unit)?;
+    Ok(parse_recs(&unit)?.iter().filter(|r| r.tag == TAG_PARA_LINE_SEG && r.level == 1).flat_map(|r| &unit[r.start..r.end]).copied().collect())
 }
 
 /// 레코드 하나의 무리 열쇠: (태그, 언어 칸, level). FACE_NAME만 언어 칸이 있고(그 스트림의 ID_MAPPINGS 글꼴 수로

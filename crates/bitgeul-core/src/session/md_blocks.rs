@@ -285,6 +285,8 @@ pub(super) fn is_structural(cmd: &EditCmd) -> bool {
     match cmd {
         EditCmd::SplitParagraph { .. } | EditCmd::JoinWithPrevious { .. } | EditCmd::SetBlockKind { .. } => true,
         EditCmd::DeleteRange { from, to } => from.para != to.para,
+        // 할 일의 상자는 뒤 글의 표시를 떼어야 상자다(`plain_check`).
+        EditCmd::InsertText { at, text } => at.cell.is_empty() && at.offset == 0 && is_check(text),
         _ => false,
     }
 }
@@ -371,10 +373,7 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
                     out.push(add);
                     // 앞 글의 굵게 따위가 상자에 옮으면 상자로 적을 수 없다.
                     if !bare {
-                        let props = CharProps { bold: Some(false), italic: Some(false), strike: Some(false), ..CharProps::default() };
-                        let clear = EditCmd::FormatChars { start: at(p + 1), end: TextPos { offset: 2, ..at(p + 1) }, props };
-                        act(&mut row.text, &mut row.blank, row.kind, &clear, 0, 2);
-                        out.push(clear);
+                        plain_check(row, p + 1, &mut out);
                     }
                 }
             }
@@ -403,6 +402,10 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
                     row.touched = true;
                 }
                 out.push(cmd.clone());
+                // 할 일로 만들며 넣은 상자가 뒤 글의 굵게 따위를 이으면 상자로 적을 수 없다.
+                if matches!(cmd, EditCmd::InsertText { text, .. } if a.offset == 0 && is_check(text)) && !rows[p].text.is_plain() {
+                    plain_check(&mut rows[p], p, &mut out);
+                }
             }
         }
     }
@@ -413,6 +416,19 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
         return Err(denied());
     }
     Ok(out)
+}
+
+/// 확인 상자와 빈칸뿐인 글인가.
+fn is_check(text: &str) -> bool {
+    markdown::CHECKS.iter().any(|k| text.strip_prefix(k.0) == Some(" "))
+}
+
+/// 문단 `p` 앞의 상자와 빈칸에서 글자 표시를 뗀다.
+fn plain_check(row: &mut Row, p: usize, out: &mut Vec<EditCmd>) {
+    let props = CharProps { bold: Some(false), italic: Some(false), strike: Some(false), ..CharProps::default() };
+    let clear = EditCmd::FormatChars { start: at(p), end: TextPos { offset: 2, ..at(p) }, props };
+    act(&mut row.text, &mut row.blank, row.kind, &clear, 0, 2);
+    out.push(clear);
 }
 
 /// 확인 상자로 시작하는 목록 항목인가.

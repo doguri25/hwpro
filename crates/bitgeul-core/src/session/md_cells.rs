@@ -36,13 +36,38 @@ pub(super) fn is_align(cmd: &EditCmd) -> bool {
     known && !start.cell.is_empty() && !end.cell.is_empty() && *props == ParaProps { align: props.align, ..ParaProps::default() }
 }
 
+/// 나누기를 줄 나눔으로 푼 뒤에 온 명령의 자리를 첫 문단으로 옮긴다. `starts`는 나누기마다 그 뒤 글이 시작하는 자리다.
+fn unfold(cmd: &mut EditCmd, starts: &[TextPos]) {
+    let (a, b) = match cmd {
+        EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at } => (at, None),
+        EditCmd::FormatChars { start, end, .. } => (start, Some(end)),
+        _ => return,
+    };
+    for at in [Some(a), b].into_iter().flatten() {
+        let [step] = &at.cell[..] else { continue };
+        let Some(start) = step.para.checked_sub(1).and_then(|k| starts.get(k as usize)) else { continue };
+        let [first] = &start.cell[..] else { continue };
+        if (at.section, at.para, first.control, first.cell) == (start.section, start.para, step.control, step.cell) {
+            *at = TextPos { offset: start.offset + at.offset, ..start.clone() };
+        }
+    }
+}
+
 /// 칸 안의 Enter와 가로 맞춤을 마크다운의 표에 맞게 푼다(머리 주석). 다른 명령은 그대로 둔다.
 pub(super) fn spell(engine: &DocEngine, cmds: Vec<EditCmd>) -> Vec<EditCmd> {
     let mut out = Vec::with_capacity(cmds.len());
     let mut lined = BTreeSet::new();
-    for cmd in cmds {
+    // 나눈 뒤의 명령(여러 줄 붙이기)은 새 칸 문단에 온다. 나누지 않았으므로 줄 나눔 뒤의 자리로 옮긴다: 문단마다 그 첫 글자가 온 자리.
+    let mut folded: Vec<TextPos> = Vec::new();
+    for mut cmd in cmds {
+        if !folded.is_empty() {
+            unfold(&mut cmd, &folded);
+        }
         match &cmd {
             EditCmd::SplitParagraph { at } if !at.cell.is_empty() => {
+                if at.cell.len() == 1 {
+                    folded.push(TextPos { offset: at.offset + 1, ..at.clone() });
+                }
                 out.push(EditCmd::InsertText { at: at.clone(), text: crate::engine::edit::LINE_BREAK.to_owned() });
             }
             EditCmd::FormatParas { start, end, props } if is_align(&cmd) => {

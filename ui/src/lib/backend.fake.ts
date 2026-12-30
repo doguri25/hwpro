@@ -2974,8 +2974,8 @@ export class FakeBackend implements AppBackend {
       }
       case 'MakeToc': {
         // 핵심부의 규칙을 얇게: 제목 스타일의 문단을 모아 `제목 탭 쪽`을 넣는다. 고치기는 이어진 그런 줄을 갈아 넣는다.
-        if (c.at.cell.length > 0) throw fail('NOT_EDITABLE');
-        this.checkPos(c.at, paras);
+        if (c.at.cell.length > 0 && !c.refresh) throw fail('NOT_EDITABLE');
+        if (c.at.cell.length === 0) this.checkPos(c.at, paras);
         const line = (t: string) => /\S\t\d+$/.test(t);
         const level = (p: number) => Number(/^(?:제목|개요) (\d+)$/.exec(STYLES.find((x) => x.id === w.shapes[p].style)?.name ?? '')?.[1] ?? 9);
         const old = c.refresh || line(paras[c.at.para]) ? (line(paras[c.at.para]) ? c.at.para : paras.findIndex(line)) : -1;
@@ -2993,6 +2993,7 @@ export class FakeBackend implements AppBackend {
         paras.splice(from, gone, ...lines);
         w.shapes.splice(from, gone, ...lines.map((t) => newShape(cpLen(t))));
         this.movePics(w, (p) => ({ ...p, para: moved(p.para) }));
+        if (c.at.cell.length > 0) return { ...c.at, para: moved(c.at.para) };
         return old >= 0 ? at0(c.at.para < from ? c.at.para : c.at.para < from + gone ? from : moved(c.at.para), c.at.para < from || c.at.para >= from + gone ? c.at.offset : 0) : at0(from + lines.length, 0);
       }
       case 'SetPageNumber': {

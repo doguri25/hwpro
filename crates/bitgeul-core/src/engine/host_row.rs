@@ -65,7 +65,7 @@ fn stood(core: &DocumentCore, section: u32) -> Vec<Stood> {
 impl Before {
     pub(crate) fn of<'a>(core: &DocumentCore, journal: &EditJournal, reach: &[u32], cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
         let map = journal.snapshot(reach);
-        let pages = Pages::of(core, journal, reach);
+        let pages = Pages::of(core, journal, reach, cmds.clone());
         let bands = Beside::of(core, cmds.clone());
         let tall = Tall::of(core, cmds.clone());
         let marks = cmds.clone().into_iter().filter_map(|c| Marked::of(core, c)).collect();

@@ -779,8 +779,8 @@
     if (!ed || !at) return false;
     if (at.cell.length > 0 && !want.refresh) return refuse(TOC_TEXT.outside);
     const was = ed.revision;
-    // 칸이나 머리말에 있어도 있는 차례는 고칠 수 있다: 그것이 달린 본문 문단에서 찾는다.
-    const r = await ed.applyBatch([{ kind: 'MakeToc', at: at.cell.length > 0 ? { ...at, offset: 0, cell: [] } : at, ...want }]);
+    // 칸이나 머리말에 있어도 있는 차례는 고칠 수 있다. 커서는 그 자리에 남는다.
+    const r = await ed.applyBatch([{ kind: 'MakeToc', at, ...want }]);
     if (!r) return false;
     say(r.revision === was ? TOC_TEXT.same : want.refresh ? TOC_TEXT.renewed : TOC_TEXT.put, true);
     return true;

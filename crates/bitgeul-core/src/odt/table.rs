@@ -85,6 +85,8 @@ pub(super) struct Frame {
     pub groups: Vec<Group>,
     /// 셈식이 든 칸이 있는가. 줄이나 칸이 밀리면 셈식이 다른 칸을 가리키므로 짜임을 바꾸지 않는다.
     pub formula: bool,
+    /// 보호된 표나 칸이 있는가. 줄이나 칸을 지우면 보호된 것이 없어지므로 짜임을 바꾸지 않는다.
+    pub guarded: bool,
 }
 
 /// 되풀이될 수 있는 요소 하나.
@@ -282,7 +284,10 @@ pub(super) fn read(
         let group = inside.iter().rev().find_map(|(_, g)| *g);
         let part = |repeat| Part { range: ev.range.clone(), open_tag: ev.range.clone(), repeat, group };
         match name.as_str() {
-            _ if ev.depth == 0 => all_locked = protected(attrs),
+            _ if ev.depth == 0 => {
+                all_locked = protected(attrs);
+                frame.guarded = all_locked;
+            }
             "table:table-columns" | "table:table-header-columns" | "table:table-column-group" | "table:table-rows"
             | "table:table-header-rows" | "table:table-row-group" => {
                 if !*empty {
@@ -316,6 +321,7 @@ pub(super) fn read(
                     r.slots.push((part(repeat), (!covered).then_some(cells.len())));
                 }
                 frame.formula |= attr(attrs, "table:formula").is_some();
+                frame.guarded |= protected(attrs);
                 if covered {
                     skip = (!*empty).then_some((ev.depth, true));
                     row.slots.push(slot);

@@ -94,7 +94,7 @@ pub(crate) struct MdDoc {
     pub(super) locked: Vec<bool>,
     /// 표인 블록마다 지은 직후의 모습. 잠긴 표에는 없다.
     pub(super) tables: BTreeMap<usize, MdBase>,
-    /// 그림으로 보인 블록마다 지은 직후의 그림 번호(`engine/md_pic.rs`).
+    /// 그림으로 보인 블록마다(잠긴 것도) 지은 직후의 그림 번호(`engine/md_pic.rs`).
     pub(super) pics: BTreeMap<usize, u16>,
     /// 새 그림의 파일 이름. 끝 잠금.
     pub(super) placed: Mutex<md_pics::Placed>,
@@ -325,8 +325,8 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>, folder: Option<&Path>) -> Resul
         }
         if b.pic.is_some() {
             // 그림은 지울 수만 있다. 보이지 못한 그림은 잠근다.
-            let bin = engine.md_picture(i as u32).filter(|_| matches!(map.spans.get(b.frag), Some(Span::Frag(f)) if f.editable));
-            locked.push(bin.is_none());
+            let bin = engine.md_picture(i as u32);
+            locked.push(bin.is_none() || !matches!(map.spans.get(b.frag), Some(Span::Frag(f)) if f.editable));
             bin.map(|n| pics.insert(i, n));
             base.push(text);
             continue;
@@ -667,10 +667,17 @@ fn md_paras(md: &MdDoc, engine: &DocEngine) -> Vec<MdPara> {
         .collect()
 }
 
-/// 화면에 그림으로 보이지 않아 다른 형식으로 가지 못하는 그림(인터넷 주소이거나 읽지 못한 것)의 수.
+/// 화면에 그림으로 보이지 않아 다른 형식으로 가지 못하는 그림(인터넷 주소이거나 읽지 못한 것, 글이나 표 칸에 섞인 것)의 수.
 pub(super) fn unshown(md: &MdDoc, engine: &DocEngine) -> Vec<ConvertNote> {
     let blocks = md.map.block_list();
-    let count = md_paras(md, engine).iter().filter(|p| p.pic.is_none() && p.block().and_then(|b| blocks.get(b)).is_some_and(|b| b.pic.is_some())).count() as u32;
+    let images = md.map.images();
+    let held = |frag: usize| {
+        let r = md.map.spans[frag].range();
+        images.iter().filter(|at| r.contains(at)).count()
+    };
+    // 나눈 문단들은 한 블록에서 왔다.
+    let left: BTreeSet<usize> = md_paras(md, engine).iter().filter(|p| p.pic.is_none()).filter_map(MdPara::block).collect();
+    let count = left.iter().filter_map(|b| blocks.get(*b)).map(|b| held(b.frag)).sum::<usize>() as u32;
     (count > 0).then_some(ConvertNote::Lost { what: ConvertThing::Picture, count }).into_iter().collect()
 }
 
@@ -912,7 +919,7 @@ pub(crate) fn source_text(kind: &SourceKind, engine: &DocEngine, target: Option<
     let old = md.map.blocks();
     let mut p = 0;
     for b in map.blocks() {
-        let empty = b.text.is_empty() && b.table.is_none() && b.pic.is_none();
+        let empty = b.text.is_empty() && b.table.is_none() && b.pic.is_none() && b.kind != FragKind::Rule;
         while !empty && paras.get(p).is_some_and(|x| x.text.chars().all(|(c, _)| c.is_whitespace()) && !x.holds()) {
             p += 1;
         }
@@ -1128,7 +1135,10 @@ pub(crate) struct OdtDoc {
 impl OdtDoc {
     /// 화면에 보이지 않아 다른 형식으로 가지 못하는 것.
     pub(super) fn unseen(&self) -> Vec<ConvertNote> {
-        std::str::from_utf8(self.body.map.content_xml()).map_or_else(|_| Vec::new(), crate::convert::unseen_in_odt)
+        let mut out = std::str::from_utf8(self.body.map.content_xml()).map_or_else(|_| Vec::new(), crate::convert::unseen_in_odt);
+        let count = u32::try_from(self.body.map.head_foot()).unwrap_or(u32::MAX);
+        out.extend((count > 0).then_some(ConvertNote::Lost { what: ConvertThing::HeadFoot, count }));
+        out
     }
 
     fn disk(&self) -> Arc<[u8]> {

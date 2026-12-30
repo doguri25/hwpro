@@ -6,10 +6,11 @@
 //! - **제목**은 "개요 N" 스타일이나 개요 번호가 붙은 문단이다(한/글의 "개요 문단으로 모으기"와 같다). 본문과 표 칸의 문단을 문서 차례로
 //!   본다. 글이 없는 문단과 차례 자신의 줄은 뺀다.
 //! - **쪽**은 문서가 매긴 쪽 번호다. 차례가 들어가면 뒤 쪽이 밀리므로, 넣고 나서 다시 세어 다르면 되돌리고 새 번호로 다시 넣는다.
-//! - **있던 차례**는 글로 알아본다: 오른쪽 점선 탭이 있고 `글 탭 숫자`로 끝나는 문단이 이어진 것이며, 그 절반 이상이 지금 제목과 같아야
-//!   한다. 줄과 제목이 하나씩 맞으면 쪽 번호의 글자만 바꾼다: 받은 차례의 서식이 그대로 남는다.
+//! - **있던 차례**는 글로 알아본다: 오른쪽 점선 탭이 있고 `글 탭 숫자`로 끝나는 문단이 이어진 것이며, 그 절반 이상이 지금 제목이나
+//!   다른 문단의 글과 같아야 한다. 개요가 아닌 줄(손으로 꾸민 "부록" 따위)도 같은 글의 문단이 문서에 있으면 제목으로 친다. 줄과 제목이 하나씩 맞으면 쪽 번호의 글자만 바꾼다: 받은 차례의 서식이 그대로 남는다.
 //! - 넣은 뒤에는 저장을 해 보고, 받은 파일을 지키며 저장할 수 없으면 되돌린다.
 
+use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
 use rhwp::model::document::DocInfo;
@@ -18,7 +19,7 @@ use rhwp::model::style::{HeadType, TabDef, TabItem};
 
 use super::error::EngineError;
 use super::walk::Walk;
-use super::{brush, place, DocEngine};
+use super::{brush, place, zone_edit, DocEngine};
 use crate::convert::level_of;
 use crate::protocol::{CaretSpot, EditCmd, EditResult, ErrorCode, ParaProps, TextPos};
 
@@ -45,8 +46,9 @@ struct Heading {
     bare: String,
 }
 
-pub(super) fn precheck(at: &TextPos, depth: Option<u8>) -> Result<(), EngineError> {
-    if !at.cell.is_empty() {
+/// 있던 차례를 새로 고칠 때는 커서가 칸이나 머리말에 있어도 된다.
+pub(super) fn precheck(at: &TextPos, depth: Option<u8>, refresh: bool) -> Result<(), EngineError> {
+    if !at.cell.is_empty() && !refresh {
         return Err(EngineError::not_editable());
     }
     match depth {
@@ -95,6 +97,15 @@ fn entry<'p>(info: &DocInfo, p: &'p Paragraph) -> Option<(&'p str, RangeInclusiv
     Some((title, from..=from + digits.len() as u32))
 }
 
+/// 차례에 적힌, 개요가 아닌 제목들: 견줄 글([`names`])과 그 수준.
+type Typed = Vec<([String; 2], u8)>;
+
+/// 차례 줄의 제목을 문단과 견줄 글: 그대로와, 앞에 붙은 번호(`2.`, `(가)`)를 뺀 것.
+fn names(title: &str) -> [String; 2] {
+    let rest = title.trim_start().split_once(char::is_whitespace).filter(|(n, _)| n.ends_with(['.', ')']) && n.chars().count() <= 8);
+    [squeezed(title), squeezed(rest.map_or(title, |(_, t)| t))]
+}
+
 /// 본문에서 이어진 차례의 줄들.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Old {
@@ -104,40 +115,52 @@ struct Old {
 
 impl Old {
     fn holds(&self, at: &TextPos) -> bool {
-        self.section == at.section && self.paras.contains(&at.para)
+        at.cell.is_empty() && self.section == at.section && self.paras.contains(&at.para)
     }
 }
 
 impl DocEngine {
-    /// 문서의 제목들(모든 수준, 문서 차례).
-    fn headings(&self) -> Vec<Heading> {
+    /// 문서의 제목들(모든 수준, 문서 차례). `typed`는 있던 차례에 적힌, 개요가 아닌 제목들이다: 같은 글의 첫 문단을 넣는다.
+    fn headings(&self, typed: &Typed) -> Vec<Heading> {
         let doc = self.core.document();
         let info = &doc.doc_info;
         let w = Walk::new(doc);
+        let mut typed = typed.clone();
         let of = |(p, at): (&&Paragraph, &TextPos)| {
-            let level = level(info, p)?;
+            let level = level(info, p).or_else(|| (!typed.is_empty()).then_some(0))?;
             let bare = one_line(&p.text);
             if bare.is_empty() || bare.chars().count() > TITLE_MAX || entry(info, p).is_some() {
                 return None;
             }
             let number = p.numbering_marker.text().map(one_line).filter(|n| !n.is_empty());
             let text = number.map_or_else(|| bare.clone(), |n| format!("{n} {bare}"));
+            let level = match level {
+                0 => {
+                    let own = [squeezed(&text), squeezed(&bare)];
+                    typed.remove(typed.iter().position(|(names, _)| own.iter().any(|t| names.contains(t)))?).1
+                }
+                level => level,
+            };
             Some(Heading { at: at.clone(), level, text, bare })
         };
         w.src.iter().zip(&w.at).filter_map(of).collect()
     }
 
-    /// 문서에 있는 차례들. 줄의 절반 이상이 지금 제목과 같은 것만이다.
+    /// 문서에 있는 차례들. 줄의 절반 이상이 지금 제목이나 다른 문단과 같고, 제목과 같은 줄이 있는 것만이다.
     fn old_tocs(&self, heads: &[Heading]) -> Vec<Old> {
         let doc = self.core.document();
-        let known: std::collections::HashSet<String> = heads.iter().flat_map(|h| [squeezed(&h.text), squeezed(&h.bare)]).collect();
+        let known: HashSet<String> = heads.iter().flat_map(|h| [squeezed(&h.text), squeezed(&h.bare)]).collect();
+        // 손으로 꾸민 제목을 담은 차례도 알아본다: 줄의 글이 문서의 다른 문단과 같은가.
+        let w = Walk::new(doc);
+        let plain = |p: &&&Paragraph| p.text.chars().count() <= TITLE_MAX && entry(&doc.doc_info, p).is_none();
+        let typed: HashSet<String> = w.src.iter().filter(plain).map(|p| squeezed(&p.text)).collect();
         let mut out = Vec::new();
         for (section, s) in doc.sections.iter().enumerate() {
             let mut from = 0;
             while from < s.paragraphs.len() {
-                let run = s.paragraphs[from..].iter().map_while(|p| entry(&doc.doc_info, p)).map(|(t, _)| known.contains(&squeezed(t)));
-                let hits: Vec<bool> = run.collect();
-                if !hits.is_empty() && hits.iter().filter(|h| **h).count() * 2 >= hits.len() {
+                let run = s.paragraphs[from..].iter().map_while(|p| entry(&doc.doc_info, p)).map(|(t, _)| (known.contains(&squeezed(t)), names(t).iter().any(|t| typed.contains(t))));
+                let hits: Vec<(bool, bool)> = run.collect();
+                if hits.iter().any(|h| h.0) && hits.iter().filter(|h| h.0 || h.1).count() * 2 >= hits.len() {
                     out.push(Old { section: section as u32, paras: from as u32..=(from + hits.len() - 1) as u32 });
                 }
                 from += hits.len().max(1);
@@ -159,27 +182,43 @@ impl DocEngine {
     }
 
     pub(super) fn make_toc(&mut self, at: &TextPos, depth: Option<u8>, refresh: bool, now_ms: u64) -> Result<EditResult, EngineError> {
-        precheck(at, depth)?;
+        precheck(at, depth, refresh)?;
         if self.has_blocks() {
             return Err(EngineError::not_editable());
         }
+        if !at.cell.is_empty() {
+            zone_edit::walk(&self.core, at.section, at.para, &at.cell).ok_or_else(EngineError::bad_position)?;
+        }
         self.clear_composition()?;
-        let all = self.headings();
+        let all = self.headings(&Typed::new());
         let olds = self.old_tocs(&all);
         let old = match olds.iter().find(|o| o.holds(at)) {
             None if refresh => Some(olds.first().ok_or_else(|| EngineError::new(ErrorCode::NoToc, "차례로 보이는 문단이 없음"))?),
             old => old,
         };
         if let Some(old) = old {
+            let typed = self.typed_in(old, &all);
+            let all = self.headings(&typed);
             let had = self.depth_of(old, &all);
             let heads: Vec<Heading> = all.iter().filter(|h| h.level <= depth.unwrap_or(had)).cloned().collect();
             if let Some(r) = self.toc_pages(at, old, &heads, now_ms)? {
                 return Ok(r);
             }
-            return self.lay(at, Some(old.clone()), &heads, now_ms);
+            return self.lay(at, Some(old.clone()), &heads, &typed, now_ms);
         }
         let heads: Vec<Heading> = all.into_iter().filter(|h| h.level <= depth.unwrap_or(DEPTH)).collect();
-        self.lay(at, None, &heads, now_ms)
+        self.lay(at, None, &heads, &Typed::new(), now_ms)
+    }
+
+    /// 있던 차례의 줄 가운데 개요인 제목이 아닌 것. 수준은 바로 앞(없으면 바로 뒤)의 개요인 줄을 따른다.
+    fn typed_in(&self, old: &Old, heads: &[Heading]) -> Typed {
+        let doc = self.core.document();
+        let paras = &doc.sections[old.section as usize].paragraphs[*old.paras.start() as usize..=*old.paras.end() as usize];
+        let titles: Vec<[String; 2]> = paras.iter().filter_map(|p| entry(&doc.doc_info, p)).map(|(t, _)| names(t)).collect();
+        let level = |[t, _]: &[String; 2]| heads.iter().find(|h| squeezed(&h.text) == *t || squeezed(&h.bare) == *t).map(|h| h.level);
+        let levels: Vec<Option<u8>> = titles.iter().map(level).collect();
+        let near = |i: usize| levels[..i].iter().rev().chain(&levels[i..]).find_map(|l| *l).unwrap_or(1);
+        titles.iter().enumerate().filter(|(i, _)| levels[*i].is_none()).map(|(i, t)| (t.clone(), near(i))).collect()
     }
 
     /// 있던 차례가 담은 가장 깊은 수준. 알 수 없으면 기본값.
@@ -230,7 +269,7 @@ impl DocEngine {
     }
 
     /// 차례를 넣는다. `old`가 있으면 그 자리에 갈아 넣는다.
-    fn lay(&mut self, at: &TextPos, old: Option<Old>, heads: &[Heading], now_ms: u64) -> Result<EditResult, EngineError> {
+    fn lay(&mut self, at: &TextPos, old: Option<Old>, heads: &[Heading], typed: &Typed, now_ms: u64) -> Result<EditResult, EngineError> {
         if heads.is_empty() {
             return Err(EngineError::new(ErrorCode::NoHeadings, "개요 문단이 없음"));
         }
@@ -245,7 +284,7 @@ impl DocEngine {
             let (cmds, after) = self.toc_cmds(&from, old.as_ref(), heads, &pages, &lines)?;
             let done = self.apply(&cmds, now_ms)?;
             // 넣은 만큼 제목의 자리가 밀렸다. 다시 모으면 차례의 줄은 빠지므로 같은 제목이 같은 차례로 나온다.
-            let moved: Vec<Heading> = self.headings().into_iter().filter(|h| heads.iter().any(|w| w.level == h.level)).collect();
+            let moved: Vec<Heading> = self.headings(typed).into_iter().filter(|h| heads.iter().any(|w| w.level == h.level)).collect();
             let now = if moved.len() == heads.len() { self.heading_pages(&moved) } else { pages.clone() };
             let settled = now == pages || tries == TRIES;
             let fits = if settled { self.toc_saves() } else { Ok(()) };
@@ -270,8 +309,11 @@ impl DocEngine {
 
     /// 지금 모습을 저장할 수 있는가.
     fn toc_saves(&mut self) -> Result<(), EngineError> {
-        let base = self.ensure_base()?;
-        self.side_effect_check(&base)
+        self.ensure_base()?;
+        match self.trial_save()? {
+            None => Ok(()),
+            Some(refused) => Err(EngineError::new(ErrorCode::SideEffectLocked, format!("차례를 넣으면 저장할 수 없음: {}", refused.why))),
+        }
     }
 
     /// 수준마다 (스타일, 문단 모양). 문서에 "차례 N" 스타일이 있으면 그것을, 없으면 "바탕글"을 바탕으로 한다. 가장 얕은 수준이 왼쪽

@@ -345,3 +345,16 @@ fn random_edits_save_what_is_shown() {
     }
     assert!(done > refused * 2, "{done} {refused}");
 }
+
+/// 고칠 수 없는 자리(인용 안)의 그림은 받은 그림이다. 딴 곳을 고쳐 저장해도 새 그림으로 보고 파일을 만들지 않는다.
+#[test]
+fn a_locked_picture_is_not_a_new_one() {
+    let e = env();
+    e.put("b.png", &png(20, 20, 2));
+    let id = e.open(&e.put("글.md", "> ![](b.png)\n\n끝\n".as_bytes()));
+    assert_eq!(e.drawn(&id), 1);
+    e.edit(&id, vec![text(pos(1, 1), "!")]).unwrap();
+    e.save(&id);
+    assert_eq!(e.read("글.md"), "> ![](b.png)\n\n끝!\n");
+    assert!(!e.dir.path().join("글.assets").exists(), "새 그림이 없다");
+}

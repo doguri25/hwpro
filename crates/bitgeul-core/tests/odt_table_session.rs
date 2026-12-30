@@ -738,3 +738,21 @@ fn random_shapes_always_save() {
     }
     assert!(took > refused, "받은 {took}, 거절 {refused}");
 }
+
+/// 보호된 표나 칸이 있으면 줄과 칸을 바꾸지 않는다. 지우면 보호된 것이 없어진다.
+#[test]
+fn a_protected_table_keeps_its_shape() {
+    let e = env();
+    let row = |a: &str, b: &str| format!("<table:table-row>{}{}</table:table-row>", cell(a, &p("가")), cell(b, &p("나")));
+    let rows = |guard: &str| row("", "") + &row(guard, "") + &row("", "");
+    let table = |attr: &str, guard: &str| p("앞") + &format!("<table:table table:name=\"표\"{attr}><table:table-column table:number-columns-repeated=\"2\"/>{}</table:table>", rows(guard)) + &p("뒤");
+    let locked = " table:protected=\"true\"";
+    for (name, body) in [("표.odt", table(locked, "")), ("칸.odt", table("", locked))] {
+        let d = e.open(name, &body);
+        for cmd in [drop_rows(1, 1, 1), row_at(1, 0, true), drop_cols(1, 0, 0), col_at(1, 0, true)] {
+            d.refused(vec![cmd], ErrorCode::OdtEditUnsupported);
+        }
+    }
+    let d = e.open("안 보호.odt", &table(" table:protected=\"false\"", ""));
+    d.ok(vec![drop_rows(1, 1, 1)]);
+}

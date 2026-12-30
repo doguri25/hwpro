@@ -127,6 +127,8 @@
   const fontSubs = new FontSubs();
   const painter = new FormatPainter(isMac);
 
+  /** `/캡션`이 막대에 채워 보인 지금 글. */
+  let captionShown = '';
   let started = $state(false);
   let dragging = $state(false);
   const notice = $derived(notes.text);
@@ -1579,8 +1581,14 @@
       return bar?.focus();
     }
     if (item.id === 'caption') {
-      if (t.view.bar.trim() === `/${item.name}`) return void runCommand(item.name);
-      t.view.bar = docView?.captionText() ?? `/${item.name} `;
+      const now = docView?.captionText() ?? `/${item.name} `;
+      // 이미 있는 글은 보인 뒤에 지웠을 때만 없앤다: 이름만 다 적고 고르면 먼저 그 글을 채운다.
+      const typed = t.view.bar.trim() === `/${item.name}`;
+      if (typed && (now.trim() === t.view.bar.trim() || captionShown === now)) {
+        captionShown = '';
+        return void runCommand(item.name);
+      }
+      t.view.bar = captionShown = now;
       await tick();
       return bar?.focus();
     }

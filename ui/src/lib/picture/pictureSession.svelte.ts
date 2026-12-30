@@ -246,7 +246,7 @@ export class PictureSession {
       this.reload();
       return;
     }
-    const cmd = s.whole ? cropCommand(s.item, end) : toCommand(s.item.at, s.rect, end, s.item.placement === 'inline');
+    const cmd = s.whole ? cropCommand(s.item, end) : toCommand(s.item.at, s.rect, end, s.item.placement === 'inline' || !!s.item.inBox);
     if (!cmd) return;
     // 목록이 다시 올 때까지 테가 옛 자리로 튀지 않게 놓은 네모를 먼저 보인다.
     const shape = cmd.kind === 'ShapePicture' && cmd.crop && s.item.shape ? { shape: { ...s.item.shape, crop: cmd.crop } } : {};

@@ -92,7 +92,7 @@ pub(super) fn plan(now: Option<&CaptionInfo>, set: &CaptionSet, side: CaptionSid
     Ok((!same).then_some(want))
 }
 
-/// 캡션의 글을 `text`로 바꾼다. `fresh`면 문서의 캡션 스타일(없으면 바탕글)을 입힌다.
+/// 캡션의 글을 `text`로 바꾼다. 글이 그대로면 두고, 바뀌면 달라진 글자만 간다. `fresh`면 문서의 캡션 스타일(없으면 바탕글)을 입힌다.
 pub(super) fn write(doc_info: Look, c: &mut Caption, text: &str, fresh: bool) -> Result<(), EngineError> {
     let at = tail(c).ok_or_else(|| EngineError::edit_failed("캡션: 고칠 수 없는 글"))?;
     let p = &mut c.paragraphs[0];
@@ -105,11 +105,31 @@ pub(super) fn write(doc_info: Look, c: &mut Caption, text: &str, fresh: bool) ->
             }
         }
     }
-    let len = p.text.chars().count();
-    p.delete_text_at(at, len - at);
-    if !text.is_empty() {
-        p.insert_text_at(at, &if at > 0 { format!(" {text}") } else { text.to_string() });
+    let was: Vec<char> = p.text.chars().skip(at).collect();
+    let lead = was.iter().take_while(|c| c.is_whitespace()).count();
+    if was[lead..].iter().copied().eq(text.chars()) {
+        return Ok(());
     }
+    // 번호와 글 사이는 받은 대로 둔다("그림 1. 제목", "<표 1> 제목"). 이어 붙던 글을 다른 말로 바꾸면 띄운다.
+    let joined = lead == 0 && !was.is_empty() && was.first().copied() == text.chars().next();
+    let gap: String = match lead {
+        0 if at == 0 || joined => String::new(),
+        0 => " ".into(),
+        n => was[..n].iter().collect(),
+    };
+    let new: Vec<char> = if text.is_empty() { Vec::new() } else { gap.chars().chain(text.chars()).collect() };
+    // 달라진 데만 갈아, 글자마다의 모양을 지킨다.
+    let head = was.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let foot = was[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let (gone, put) = (was.len() - head - foot, new[head..new.len() - foot].iter().collect::<String>());
+    let from = at + head;
+    // 새 글은 지우는 첫 글자의 모양을 잇는다: rhwp는 넣는 자리 바로 앞 글자의 모양을 쓴다.
+    let first = usize::from(gone > 0);
+    if !put.is_empty() {
+        p.insert_text_at(from + first, &put);
+    }
+    p.delete_text_at(from + first + put.chars().count(), gone - first);
+    p.delete_text_at(from, first);
     Ok(())
 }
 
@@ -314,6 +334,45 @@ mod tests {
             let got = numbers(core.document_mut());
             assert!(got.len() == 4, "{got:?}");
             assert!(got.iter().all(|(now, want)| now == want), "hwpx {hwpx}: {got:?}");
+        }
+    }
+
+    /// 받은 캡션을 고쳐도 번호와 글 사이는 그대로이고, 바뀐 글자만 갈려 다른 글자의 모양이 남는다.
+    #[test]
+    fn editing_a_received_caption_keeps_the_rest_of_it() {
+        let core = DocumentCore::from_bytes(&crate::testkit::numbered_fixture(false)).unwrap();
+        let picture = |c: &Control| if let Control::Picture(p) = c { p.caption.clone() } else { None };
+        let given = core.document().sections[0].paragraphs[1].controls.iter().find_map(picture).unwrap();
+        let tail_of = |c: &Caption| tail(c).unwrap();
+        let at = tail_of(&given);
+        // 번호까지는 1번, 그 뒤는 2번, 그 `look3`째 글자부터는 3번 모양인 캡션.
+        let caption = |text: &str, look3: usize| {
+            let mut c = given.clone();
+            let p = &mut c.paragraphs[0];
+            p.delete_text_at(at, p.text.chars().count() - at);
+            p.insert_text_at(at, text);
+            let start = |i: usize| p.char_offsets[i];
+            p.char_shapes = [(0, 1), (start(at), 2), (start(at + look3), 3)].map(|(start_pos, char_shape_id)| CharShapeRef { start_pos, char_shape_id }).to_vec();
+            c
+        };
+        let shown = |c: &Caption| {
+            let p = &c.paragraphs[0];
+            let at = tail_of(c);
+            let look = |i: usize| p.char_shapes.iter().rev().find(|s| s.start_pos <= p.char_offsets[i]).unwrap().char_shape_id;
+            p.text.chars().enumerate().skip(at).map(|(i, c)| (c, look(i))).collect::<Vec<_>>()
+        };
+        let looks = |t: &str, ids: &str| t.chars().zip(ids.bytes().map(|b| u32::from(b - b'0'))).collect::<Vec<_>>();
+        for (tail, look3, text, want, ids) in [
+            (". 학교 전경", 5, ". 학교 정문", ". 학교 정문", "2222233"),
+            (". 학교 전경", 5, "정문", " 정문", "222"),
+            ("> 예산", 2, "> 결산", "> 결산", "2233"),
+            (" 하나 둘", 4, "하나 셋", " 하나 셋", "22223"),
+            ("  하나 둘", 5, "하나 둘", "  하나 둘", "222223"),
+            (" 하나 둘", 4, "", "", ""),
+        ] {
+            let mut c = caption(tail, look3);
+            write(Look::default(), &mut c, text, false).unwrap();
+            assert_eq!(shown(&c), looks(want, ids), "{tail:?} -> {text:?}");
         }
     }
 }

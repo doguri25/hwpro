@@ -140,7 +140,9 @@ fn past_slot(core: &mut DocumentCore, at: &TextPos) -> Result<TextPos, EngineErr
 
 /// rhwp로 새 표를 만들고 그 표 자리를 돌려준다.
 fn create(core: &mut DocumentCore, at: &TextPos, rows: u16, cols: u16, widths: &[u32]) -> Result<TableRef, EngineError> {
-    let (s, p, off) = (at.section as usize, at.para as usize, at.offset as usize);
+    let (s, p) = (at.section as usize, at.para as usize);
+    // rhwp의 자리는 글자처럼 놓인 그림과 각주도 한 칸으로 센다. 글 자리를 그대로 주면 그런 것 뒤에서는 표가 그만큼 앞에 놓인다.
+    let off = edit::split_slot(para_at(core, at)?, at.offset, EndKeep::Inline);
     if at.cell.is_empty() {
         // `repeat_header`를 주면 쪽에서 줄 단위로 나뉘는 표가 된다(안 주면 한 쪽을 넘는 줄이 종이 밖으로 나간다).
         let opts = TableCreationOptions {

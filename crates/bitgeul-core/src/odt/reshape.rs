@@ -136,7 +136,7 @@ impl<'a> Maker<'a> {
     fn new(map: &'a OdtMap, frag: usize, edits: &'a OdtEdits, shape: &'a TableShape) -> Result<Maker<'a>, ErrorCode> {
         let t = map.table(frag).ok_or(UNSUPPORTED)?;
         let f = &t.frame;
-        if f.formula || f.rows.is_empty() || shape.cells.iter().any(|c| c.from.is_some_and(|g| g >= t.grid.len())) {
+        if f.formula || f.guarded || f.rows.is_empty() || shape.cells.iter().any(|c| c.from.is_some_and(|g| g >= t.grid.len())) {
             return Err(UNSUPPORTED);
         }
         let cover = shape.cover().ok_or(UNSUPPORTED)?;

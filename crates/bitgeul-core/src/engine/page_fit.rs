@@ -399,8 +399,8 @@ fn adopt_lines(core: &mut DocumentCore, saved: &DocumentCore, sections: &[u32]) 
 }
 
 /// 시험 저장의 거절: 까닭과, 검증까지 갔으면 그 병합본.
-struct Refused {
-    why: Refusal,
+pub(super) struct Refused {
+    pub(super) why: Refusal,
     merged: Option<Vec<u8>>,
 }
 
@@ -521,7 +521,7 @@ impl DocEngine {
     }
 
     /// 지금 문서를 저장이 받는지 저장과 똑같이 해 본다(파일은 쓰지 않는다). 받으면 `None`.
-    fn trial_save(&mut self) -> Result<Option<Refused>, EngineError> {
+    pub(super) fn trial_save(&mut self) -> Result<Option<Refused>, EngineError> {
         let run = |e: &mut DocEngine| {
             let snap = e.export_for_save()?;
             Ok(match snap.merged() {

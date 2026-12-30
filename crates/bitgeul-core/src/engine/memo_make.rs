@@ -23,6 +23,7 @@ use super::place::{may_be_on, page_range};
 use super::zone::{self, Zone};
 use super::zone_make::keeps_lines;
 use super::{ends, gap, zone_edit, DocEngine, EngineError};
+use crate::preserve::unpen;
 use crate::preserve::verify::{look_pages, looks_alike, on_the_same_lines, PageLook};
 use crate::preserve::{Highest, PreserveBase};
 use crate::protocol::{DocFormat, EditCmd, ErrorCode, NoMemo, TextPos};
@@ -293,6 +294,23 @@ fn memo_style(core: &DocumentCore) -> (u8, u16, u32) {
     })
 }
 
+/// 받은 파일과 지금 문서에서 가장 큰 번호들. 글상자나 머리말의 글에 달 때 rhwp는 그것을 품은 본문 문단을 보지 못한 채 번호를 준다(`hang`).
+/// 그 문단에 이미 달린 것과 번호가 겹치면 저장 병합이 새 필드로 보지 않는다.
+pub(super) fn highest(core: &DocumentCore, journal: &EditJournal) -> Highest {
+    let mut out = journal.highest;
+    unpen::each(core.document(), &mut |p| {
+        for c in &p.controls {
+            let Control::Field(f) = c else { continue };
+            // `u32`의 끝은 번호가 아니다(`fresh`).
+            out.field = out.field.max(if f.field_id == u32::MAX { 0 } else { f.field_id });
+            if is_memo(f) {
+                out.memo = out.memo.max(super::memo_change::number(f));
+            }
+        }
+    });
+    out
+}
+
 /// 새 메모의 번호: rhwp가 준 것과 받은 파일의 가장 큰 번호(`received`) + 1 가운데 큰 것. 받은 파일이 쓴 번호는 그 필드가 지워졌어도 쓰지
 /// 않는다(저장 병합이 새 메모로 보지 않는다). rhwp의 번호는 지금 문서의 가장 큰 번호 + 1이라 남은 것과도 겹치지 않는다. `u32`의 끝은 rhwp가 더
 /// 더할 수 없어 되풀이하는 값이므로 쓰지 않는다.
@@ -378,7 +396,7 @@ pub(super) fn closed(p: &mut Paragraph, at: usize, field_id: u32) -> Option<()> 
 pub(super) fn exec(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
     let EditCmd::AddMemo { start, end, text, author, time } = cmd else { return Err(EngineError::bad_position()) };
     let ((), undo) = with_snapshot_of(core, journal, &[start.section], |core, journal| {
-        let (style, received, hwpx) = (memo_style(core), journal.highest, journal.hwpx);
+        let (style, received, hwpx) = (memo_style(core), highest(core, journal), journal.hwpx);
         hang(core, journal, start, end, [author, text], |p, id| dress(p, id, time.unwrap_or(0), style, received, hwpx))
     })?;
     Ok(Applied { forward: cmd.clone(), undo, caret: end.clone() })

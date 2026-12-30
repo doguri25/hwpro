@@ -4,7 +4,7 @@
 //! 보낸다. 한/글이 쓴 hwp에는 그 표지를 적을 데가 없어, 저장본의 줄은 모두 받은 줄이고 그림이나 도형을 넣은 문단에는 줄이 없다
 //! (`preserve/hwp.rs`). 그래서 꽉 찬 쪽에서 개체나 표를 놓거나 지우면 화면과 저장본의 쪽 수가 갈려 저장이 거절될 수 있다.
 //!
-//! 명령이 쪽 수를 바꾸었을 때만, 저장본에서 달라질 줄을 저장본처럼 바꾸어 쪽을 나누어 본다. 쪽 수가 그대로면 도로 놓고, 다르면 바꾼 채로 둔다.
+//! 개체나 표, 주를 다루는 명령이거나 명령이 쪽 수를 바꾸었을 때만, 저장본에서 달라질 줄을 저장본처럼 바꾸어 쪽을 나누어 본다. 쪽 수가 그대로면 도로 놓고, 다르면 바꾼 채로 둔다.
 //! rhwp가 만든 hwp(표지가 저장된다)와 hwpx(잰 줄을 적지 않는다)는 하지 않는다.
 
 use rhwp::model::control::Control;
@@ -15,12 +15,18 @@ use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::Frame;
 use super::journal::EditJournal;
+use super::note_make::is_note_cmd;
 use super::page_fit::{clear_lines, MADE};
+use super::picture::is_picture_cmd;
+use super::table::is_table_cmd;
+use crate::protocol::EditCmd;
 
 /// 배치를 시작하기 전의 쪽 수와, 명령이 고칠 구역마다 되돌릴 때 도로 놓을 줄.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Pages {
     count: u32,
+    /// 쪽 수가 그대로여도 견주어 본다: 있던 쪽 수에 우연히 맞았을 수 있다.
+    always: bool,
     sections: Vec<Lines>,
 }
 
@@ -52,7 +58,9 @@ impl Lines {
         }
         let paras = &mut core.document_mut().sections[self.section as usize].paragraphs;
         self.made.iter().for_each(|(i, f)| f.put(&mut paras[*i]));
-        self.bare.iter().for_each(|i| drop(clear_lines(&mut paras[*i])));
+        self.bare.iter().for_each(|i| {
+            clear_lines(&mut paras[*i]);
+        });
         core.refresh_section_native(self.section as usize).map_err(rhwp_err("저장본의 쪽: 줄 되돌리기"))?;
         Ok(true)
     }
@@ -78,14 +86,17 @@ fn loses_marks(journal: &EditJournal, section: u32) -> bool {
 }
 
 impl Pages {
-    pub(super) fn of(core: &DocumentCore, journal: &EditJournal, sections: &[u32]) -> Pages {
-        Pages { count: core.page_count(), sections: sections.iter().filter_map(|s| Lines::of(core, *s, loses_marks(journal, *s))).collect() }
+    pub(super) fn of<'a>(core: &DocumentCore, journal: &EditJournal, sections: &[u32], cmds: impl IntoIterator<Item = &'a EditCmd>) -> Pages {
+        let always = cmds.into_iter().any(|c| {
+            is_table_cmd(c) || is_picture_cmd(c) || is_note_cmd(c) || matches!(c, EditCmd::PageBreak { .. })
+        });
+        Pages { count: core.page_count(), always, sections: sections.iter().filter_map(|s| Lines::of(core, *s, loses_marks(journal, *s))).collect() }
     }
 
     /// 배치를 끝낸 뒤에 부른다.
     pub(super) fn settle(&self, core: &mut DocumentCore, journal: &EditJournal) -> Result<(), EngineError> {
         let pages = core.page_count();
-        if pages == self.count {
+        if pages == self.count && !self.always {
             return Ok(());
         }
         for s in self.sections.iter().map(|l| l.section).filter(|s| loses_marks(journal, *s) && !journal.refolded(*s)) {

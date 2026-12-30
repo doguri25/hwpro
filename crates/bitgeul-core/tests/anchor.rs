@@ -4,9 +4,9 @@
 
 use bitgeul_core::commands::{dispatch, Core};
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{EditCmd, ErrorCode, TextPos};
+use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, TextPos};
 use bitgeul_core::testkit::marked::{build, plain, save, section_xml, shown, steps, Place, Trial, NOW};
-use bitgeul_core::testkit::paragraph_of;
+use bitgeul_core::testkit::{box_fixture, paragraph_of};
 use rhwp::model::control::{Control, Field, FieldType};
 use serde_json::json;
 
@@ -320,4 +320,29 @@ fn commands_tell_the_place_of_the_bookmark() {
     let hit = json!({ "docId": id, "page": sel.page, "x": sel.x + sel.width / 2.0, "y": sel.y + sel.height / 2.0 });
     let v = dispatch(&core, "doc_link_at", hit).expect("링크");
     assert_eq!((&v["address"], &v["url"], &v["to"]), (&json!("#자리0"), &json!(null), &json!(Place::Body.at(1, 0))));
+}
+
+/// 링크나 메모가 달린 문단의 글상자 안에도 링크를 단다. rhwp는 글상자의 글에 달 때 품은 문단의 것을 보지 못해 같은 번호를 주었고,
+/// 그러면 저장이 거절되었다.
+#[test]
+fn a_link_in_a_box_and_one_beside_it_are_told_apart() {
+    for hwpx in [true, false] {
+        let mut e = DocEngine::open(&box_fixture(hwpx, false)).unwrap();
+        let body = |offset| TextPos { section: 0, para: 0, offset, cell: vec![] };
+        let link = |start, end| EditCmd::SetLink { start, end, address: Some("https://example.com".into()) };
+        let memo = |start, end| EditCmd::AddMemo { start, end, text: "메모".into(), author: "나".into(), time: None };
+        e.apply(&[link(body(3), body(5))], NOW).unwrap();
+        e.apply(&[memo(body(0), body(2))], NOW).unwrap();
+        let paras = &e.core_for_test().document().sections[0].paragraphs;
+        let control = paras[0].controls.iter().position(|c| matches!(c, Control::Shape(_))).unwrap() as u32;
+        let inner = |offset| TextPos { cell: vec![CellStep { control, cell: 0, para: 2 }], ..body(offset) };
+        e.apply(&[link(inner(4), inner(5))], NOW).unwrap();
+        let mut ids = Vec::new();
+        bitgeul_core::testkit::each_field(e.core_for_test().document(), &mut |f| ids.push(f.field_id));
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert!(count >= 3 && ids.len() == count, "hwpx {hwpx}: {ids:?}");
+        save(&mut e).unwrap_or_else(|x| panic!("hwpx {hwpx}: {x}"));
+    }
 }

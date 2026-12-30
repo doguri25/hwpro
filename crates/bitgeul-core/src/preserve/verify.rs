@@ -30,14 +30,14 @@ use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::BinDataContent;
 use rhwp::model::control::{AutoNumber, AutoNumberType, Control, Field, FieldType, Parameter};
 use rhwp::model::shape::{Caption, DrawingObjAttr};
-use rhwp::model::paragraph::{ColumnBreakType, FieldRange, Paragraph};
+use rhwp::model::paragraph::{ColumnBreakType, FieldRange, LineSeg, Paragraph};
 use rhwp::error::HwpError;
 use rhwp::model::table::{Cell, Table};
 use rhwp::model::style::{Alignment, CharShape, FillType, HeadType, LineSpacingType, ParaShape, UnderlineType};
 use rhwp::parser::FileFormat;
 
 use super::unguide::unguide;
-use super::unpen::unpen;
+use super::unpen::{self, unpen};
 use crate::engine::pages::section_of;
 
 /// 검증용 다시 열기 자리. 앱 전체에서 하나.
@@ -1312,6 +1312,10 @@ pub fn verify(
 /// R1에서는 고치기 전과 줄 배치만 다른 구역을 고른다)가 고른 구역의 쪽 수는 달라도 받는다. 고쳤다가 되돌리면 rhwp가 그 문단의 줄을 다시
 /// 재어, 받은 파일에 적힌 줄과 다르면 화면과 R1의 쪽만 달라진다. 그 구역은 받은 파일의 것이므로 달라지게 한 것이 없다. 쪽 수 말고는 그대로
 /// 본다(글, 그림, 참조, 서식, 표).
+///
+/// "줄만 다름" 규칙(`only_lines`): hwp 저장본은 새로 잰 줄을 그대로 적지 못할 때가 있다(rhwp의 표지가 남지 않고, 그림이 든 문단에서는
+/// 줄을 뺀다: `hwp.rs`). 꽉 찬 쪽에서는 그것만으로 rhwp가 쪽을 다르게 나눈다. 저장본의 줄을 R1에 옮겨 놓고 다시 나눈 쪽 수가 구역마다
+/// 저장본과 같으면 달라진 까닭이 줄뿐이므로 받는다.
 pub(crate) fn verify_with(
     preserved: &[u8],
     r1: &[u8],
@@ -1323,7 +1327,7 @@ pub(crate) fn verify_with(
 ) -> Result<VerifyReport, VerifyFailure> {
     let _slot = VERIFY_SLOT.lock().unwrap_or_else(|p| p.into_inner());
     let t = Instant::now();
-    let (page_count, pages, preserved_tables, layout_diff) = {
+    let (page_count, pages, preserved_tables, lines, layout_diff) = {
         let mut core = open(preserved).ok_or(VerifyFailure::DoesNotOpen)?;
         let got = text_walk(&core);
         if let Some(index) = first_mismatch(&got, expected) {
@@ -1347,18 +1351,18 @@ pub(crate) fn verify_with(
             .or_else(|| first_slot_diff(&core, layout))
             .or_else(|| first_memo_diff(&core, layout))
             .or_else(|| first_field_diff(&core, layout));
-        (core.page_count(), section_pages(&core), table_walk(&core), diff)
+        (core.page_count(), section_pages(&core), table_walk(&core), saved_lines(&core), diff)
     };
-    let r1_core = open(r1).ok_or(VerifyFailure::DoesNotOpen)?;
+    let mut r1_core = open(r1).ok_or(VerifyFailure::DoesNotOpen)?;
     let (r1_page_count, r1_pages) = (r1_core.page_count(), section_pages(&r1_core));
     if let Some((index, what)) = first_table_diff(&preserved_tables, &table_walk(&r1_core)) {
         return Err(VerifyFailure::Tables { index, what });
     }
-    drop(r1_core);
     if page_count != r1_page_count {
         let let_go = received(&pages);
         let same = |k: usize| pages[k] == r1_pages[k] || let_go.get(k) == Some(&true);
-        if pages.is_empty() || pages.len() != r1_pages.len() || !(0..pages.len()).all(same) {
+        let known = !pages.is_empty() && pages.len() == r1_pages.len();
+        if !known || !((0..pages.len()).all(same) || only_lines(&mut r1_core, &lines, &pages)) {
             return Err(VerifyFailure::PageCount { preserved: page_count, r1: r1_page_count });
         }
     }
@@ -1368,6 +1372,41 @@ pub(crate) fn verify_with(
     }
     let ms = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
     Ok(VerifyReport { page_count, r1_page_count, ms })
+}
+
+/// 구역마다, 모든 문단(칸과 개체 안까지, `unpen::list_mut`의 차례)의 줄.
+type SavedLines = Vec<Vec<Vec<LineSeg>>>;
+
+fn saved_lines(core: &DocumentCore) -> SavedLines {
+    let of = |paras: &[Paragraph]| {
+        let mut out = Vec::new();
+        unpen::list_ref(paras, &mut |p| out.push(p.line_segs.clone()));
+        out
+    };
+    core.document().sections.iter().map(|s| of(&s.paragraphs)).collect()
+}
+
+/// "줄만 다름" 규칙(`verify_with`). 한쪽에 줄이 없거나 두 줄이 같아야 한다: 크기나 자리가 다른 줄은 잘못 적은 것이므로 거절한다.
+/// (R1에만 없는 줄은 손대지 않은 문단의 받은 줄이다. 그런 문단이 받은 그대로인지는 `unit_check`가 본다.) 받은 줄인가 잰 줄인가의 표지(비트 31)만 달라도 된다. `r1`은 고친 채로 둔다.
+fn only_lines(r1: &mut DocumentCore, saved: &SavedLines, pages: &[u32]) -> bool {
+    let same = |a: &LineSeg, b: &LineSeg| {
+        let bare = |l: &LineSeg| LineSeg { tag: l.tag & !LineSeg::TAG_IMPLEMENTATION_PROPERTY, ..l.clone() };
+        bare(a) == bare(b)
+    };
+    if saved.len() != r1.document().sections.len() {
+        return false;
+    }
+    let mut fits = true;
+    for (section, lines) in r1.document_mut().sections.iter_mut().zip(saved) {
+        let mut lines = lines.iter();
+        unpen::list_mut(&mut section.paragraphs, &mut |p| {
+            let Some(l) = lines.next() else { return fits = false };
+            fits &= l.is_empty() || p.line_segs.is_empty() || l.len() == p.line_segs.len() && l.iter().zip(&p.line_segs).all(|(a, b)| same(a, b));
+            p.line_segs.clone_from(l);
+        });
+        fits &= lines.next().is_none();
+    }
+    fits && (0..saved.len()).all(|s| r1.refresh_section_native(s).is_ok()) && section_pages(r1) == pages
 }
 
 /// 구역마다의 쪽 수. 어느 구역의 쪽인지 읽지 못하면 비었다.
@@ -1389,4 +1428,49 @@ fn first_mismatch<T: PartialEq>(got: &[T], want: &[T]) -> Option<usize> {
         return Some(i);
     }
     (got.len() != want.len()).then(|| got.len().min(want.len()))
+}
+
+#[cfg(all(test, feature = "testkit"))]
+mod line_tests {
+    use super::*;
+    use crate::testkit::e2e_pictures_fixture;
+
+    fn core() -> DocumentCore {
+        open(&e2e_pictures_fixture(false)).unwrap()
+    }
+
+    /// "줄만 다름" 규칙은 줄이 없거나 표지만 다르고, 그 줄로 다시 나눈 쪽 수가 저장본과 같을 때만 받는다.
+    #[test]
+    fn only_known_line_differences_are_let_go() {
+        let lines = saved_lines(&core());
+        let pages = section_pages(&core());
+        let says = |lines: &SavedLines, pages: &[u32]| only_lines(&mut core(), lines, pages);
+        assert!(says(&lines, &pages));
+        // 줄이 빠지거나 표지만 다른 저장본.
+        let with = |f: &dyn Fn(&mut Vec<LineSeg>)| {
+            let mut x = lines.clone();
+            f(&mut x[0][2]);
+            x
+        };
+        assert!(says(&with(&|l| l.clear()), &pages));
+        assert!(says(&with(&|l| l[0].tag ^= LineSeg::TAG_IMPLEMENTATION_PROPERTY), &pages));
+        // 까닭이 줄이 아니다: 그 줄로 나누어도 저장본의 쪽 수가 되지 않는다.
+        assert!(!says(&lines, &[pages[0] + 1]));
+        assert!(!says(&with(&|l| l.clear()), &[pages[0] + 1]));
+        // 잘못 적은 줄.
+        assert!(!says(&with(&|l| l[0].line_height += 1), &pages));
+        assert!(!says(&with(&|l| l[0].vertical_pos += 1), &pages));
+        assert!(!says(&with(&|l| l[0].segment_width -= 1), &pages));
+        assert!(!says(&with(&|l| l.extend_from_within(..)), &pages));
+        // 문단이나 구역의 수가 다르다.
+        let mut short = lines.clone();
+        short[0].pop();
+        assert!(!says(&short, &pages));
+        let mut long = lines.clone();
+        long[0].push(Vec::new());
+        assert!(!says(&long, &pages));
+        long = lines.clone();
+        long.push(Vec::new());
+        assert!(!says(&long, &pages));
+    }
 }

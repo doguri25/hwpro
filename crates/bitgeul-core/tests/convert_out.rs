@@ -244,3 +244,17 @@ fn only_the_ways_we_know() {
     }
     assert_eq!(convert_to(&t::hwp_fixture(1), DocFormat::Hml).map(|_| ()).unwrap_err().code, ErrorCode::NotEditable);
 }
+
+/// 글이나 표 칸에 섞인 그림과 odt의 머리말은 화면에 없어 함께 가지 못한다. 빠진다고 말한다.
+#[test]
+fn what_the_screen_cannot_show_is_told() {
+    let e = env();
+    let id = e.open(&e.put("글.md", "로고 ![로고](a.png) 입니다 ![둘](b.png)\n\n| 가 |\n| --- |\n| ![셋](c.png) |\n\n`![아님](d.png)`\n".as_bytes()));
+    let (notes, _) = e.turn(&id, DocFormat::Hwpx, "글.hwpx");
+    assert_eq!(notes, [ConvertNote::Lost { what: ConvertThing::Picture, count: 3 }]);
+
+    let odt = made("머리말", &t::zone_fixture(true), DocFormat::Odt);
+    let id = e.open(&e.put("머리말.odt", &odt.bytes));
+    let (notes, _) = e.turn(&id, DocFormat::Hwpx, "머리말.hwpx");
+    assert!(notes.iter().any(|n| matches!(n, ConvertNote::Lost { what: ConvertThing::HeadFoot, count } if *count > 0)), "{notes:?}");
+}

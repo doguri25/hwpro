@@ -3089,3 +3089,14 @@ pub fn odt_table_sample() -> Vec<u8> {
     let styles = format!("<office:automatic-styles>{}{}</office:automatic-styles>", col("A", 4), col("B", 10));
     make_odt_with_content(&odt_content_xml(&body).replace("<office:automatic-styles/>", &styles))
 }
+
+/// 문서의 모든 필드(글상자와 칸 안까지).
+pub fn each_field(doc: &rhwp::model::document::Document, visit: &mut impl FnMut(&rhwp::model::control::Field)) {
+    crate::preserve::unpen::each(doc, &mut |p| {
+        for c in &p.controls {
+            if let rhwp::model::control::Control::Field(f) = c {
+                visit(f);
+            }
+        }
+    });
+}

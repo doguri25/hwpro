@@ -20,7 +20,7 @@ use super::caret::{address, has_text_at};
 use super::edit::{self, positions_of, rhwp_err, Applied};
 use super::journal::EditJournal;
 use super::memo::{each_control, is_memo};
-use super::memo_make::{closed, crossed_by, fresh, hang, host, lost, restore, same_para, ties, wrap_shorter, Near};
+use super::memo_make::{closed, crossed_by, fresh, hang, highest, host, lost, restore, same_para, ties, wrap_shorter, Near};
 use super::note_make::host_mut;
 use super::page_break::with_snapshot_of;
 use super::zone_make::keeps_lines;
@@ -242,7 +242,7 @@ fn set_link(core: &mut DocumentCore, journal: &mut EditJournal, start: &TextPos,
                 ..CharShapeMods::default()
             };
             deco::restyle(core, start, (start.offset, end.offset), |_| Some(blue.clone()))?;
-            let (received, hwpx) = (journal.highest, journal.hwpx);
+            let (received, hwpx) = (highest(core, journal), journal.hwpx);
             // rhwp는 이미 달린 메모와 겹치게 메모를 끼우지 않는다. 링크는 겹쳐도 되므로 그동안 그 메모들을 메모가 아닌 필드로 둔다.
             let mut memos = masked(host_mut(core, start)?);
             hang(core, journal, start, end, ["", "링크"], |p, id| {

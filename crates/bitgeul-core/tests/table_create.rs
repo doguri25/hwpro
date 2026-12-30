@@ -7,10 +7,10 @@ use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::{DocEngine, UndoView};
 use bitgeul_core::preserve::{merge, table_walk, verify, verify_units, PreserveOptions, UnitLock};
 use bitgeul_core::protocol::{
-    CellStep, DocFormat, EditCmd, EditResult, ErrorCode, PicRef, TableRef, TextPos, HU_PER_PX, NEW_TABLE_SIDE_GAP_HU,
+    CellStep, DocFormat, EditCmd, EditResult, ErrorCode, PicRef, Placement, TableRef, TextPos, HU_PER_PX, NEW_TABLE_SIDE_GAP_HU,
 };
 use bitgeul_core::testkit::{
-    all_locked_hwpx_fixture, hwp_fixture, locked_table_fixture, table_fixture2, TABLE2_FIRST_CONTROL,
+    all_locked_hwpx_fixture, hwp_fixture, locked_table_fixture, png_bytes, table_fixture2, TABLE2_FIRST_CONTROL,
     TABLE2_MAIN_PARA,
 };
 use rhwp::model::control::Control;
@@ -672,4 +672,31 @@ fn side_effect_check_timing() {
     apply1(&mut big, EditCmd::TableDelete { table: t_at(5, 0) });
     let (calls, us) = big.side_effect_stats_for_test();
     eprintln!("hwp_fixture(120): 지우기 전체 {:?}, 검사 {} µs (부른 수 {calls})", t.elapsed(), us);
+}
+
+/// 글자처럼 놓인 그림과 각주 뒤에서도 고른 글 자리에 표가 놓인다. rhwp의 자리는 그런 것도 한 칸으로 세어, 글 자리를 그대로 주면 표가 앞에 놓였다.
+#[test]
+fn a_table_after_an_inline_object_goes_to_its_place() {
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        for in_cell in [false, true] {
+            let mut e = DocEngine::open(&blank_bytes(format).unwrap()).unwrap();
+            let start = if in_cell { apply1(&mut e, EditCmd::TableCreate { at: body(0, 0), rows: 1, cols: 1 }).caret.pos } else { body(0, 0) };
+            let at = |para: u32, offset: u32| match &start.cell[..] {
+                [] => body(para, offset),
+                [step] => TextPos { cell: vec![CellStep { para, ..*step }], offset, ..start.clone() },
+                _ => unreachable!(),
+            };
+            let name = e.put_picture(png_bytes(30, 40)).unwrap().name;
+            apply1(&mut e, EditCmd::InsertText { at: at(0, 0), text: "가나다라마".into() });
+            apply1(&mut e, EditCmd::InsertPicture { at: at(0, 1), name, width: Some(3000), height: Some(3000), placement: Placement::Inline });
+            apply1(&mut e, EditCmd::MakeNote { at: at(0, 2), after: None });
+            apply1(&mut e, EditCmd::TableCreate { at: at(0, 3), rows: 1, cols: 1 });
+            let hwpx = format == DocFormat::Hwpx;
+            for core in [e.core_for_test(), &reopen(&e, hwpx)] {
+                let list = if in_cell { &table(core, &TableRef { section: 0, para: 0, cell: vec![], control: start.cell[0].control }).cells[0].paragraphs } else { &core.document().sections[0].paragraphs };
+                let got: Vec<(&str, bool)> = list.iter().map(|p| (p.text.as_str(), p.controls.iter().any(|c| matches!(c, Control::Table(_))))).collect();
+                assert_eq!((got[0], got[1].1, got[got.len() - 1]), (("가나다", false), true, ("라마", false)), "{format:?} 칸 {in_cell}: {got:?}");
+            }
+        }
+    }
 }
