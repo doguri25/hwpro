@@ -13,7 +13,7 @@ use std::sync::{Arc, Weak};
 
 use super::md_pics::Beside;
 use super::save::SaveDoc;
-use super::source::{self, OdtDoc, SaveBody, SourceKind};
+use super::source::{self, MdDoc, OdtDoc, SaveBody, SourceKind};
 use super::{copy_refused, md_links, odt_blocks, DocManager, Job, NewFile, WORKER_STACK_BYTES};
 use crate::convert::{self, About, Converted, Shown};
 use crate::engine::anchor;
@@ -62,7 +62,7 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
     engine.ensure_editable()?;
     let (ties, dead_links, lost, about) = match kind {
         SourceKind::Hancom => return source::export(kind, engine).map(Body::Save),
-        SourceKind::Markdown(md) => (md_ties(&md.links(), engine), 0, source::picture_notes(md, engine), About::default()),
+        SourceKind::Markdown(md) => (md_ties(md, engine), 0, source::picture_notes(md, engine), About::default()),
         SourceKind::Odt(odt) => {
             let (ties, dead) = odt_ties(odt, engine);
             (ties, dead, odt.unseen(), odt.about())
@@ -72,19 +72,23 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
 }
 
 /// 마크다운의 링크. 제목으로 가는 링크가 가리키는 곳은 앱에서 누를 때와 같은 규칙으로 찾는다.
-fn md_ties(links: &[String], engine: &DocEngine) -> Ties {
+fn md_ties(md: &MdDoc, engine: &DocEngine) -> Ties {
+    let links = md.links();
+    let heads = md_links::headings(md, engine);
+    let names = md_links::Names::new(&heads);
     let inner = links.iter().filter_map(|tail| link_address(tail)).filter(|a| a.starts_with('#'));
     let of = |a: String| {
-        let h = md_links::heading_named(engine, &a[1..])?;
-        Some((a, (h.para as usize, h.slug)))
+        let h = &heads[names.find(&unescaped(&a[1..]).unwrap_or_else(|| a[1..].to_owned()))?];
+        Some((a, (h.para as usize, h.slug.clone())))
     };
-    Ties { table: links.to_vec(), headings: inner.filter_map(of).collect(), ..Ties::default() }
+    Ties { headings: inner.filter_map(of).collect(), table: links.to_vec(), ..Ties::default() }
 }
 
 /// 마크다운 `text`의 제목마다 앱이 그리로 가는 주소(`#` 빼고).
 pub(crate) fn heading_slugs(text: &str) -> Option<Vec<String>> {
-    let (engine, _) = source::open(source::OpenAs::Markdown, text.as_bytes().to_vec(), None).ok()?;
-    Some(md_links::headings(&engine).into_iter().map(|h| h.slug).collect())
+    let (engine, kind) = source::open(source::OpenAs::Markdown, text.as_bytes().to_vec(), None).ok()?;
+    let SourceKind::Markdown(md) = kind else { return None };
+    Some(md_links::headings(&md, &engine).into_iter().map(|h| h.slug).collect())
 }
 
 /// odt의 링크와 책갈피, 이을 수 없는 링크의 수. 주소는 앱이 여는 것만 옮긴다.
