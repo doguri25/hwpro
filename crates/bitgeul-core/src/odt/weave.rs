@@ -471,12 +471,18 @@ impl Loom<'_> {
         let place = self.cur.split_last_mut().map(|(item, above)| {
             let follow = std::mem::replace(&mut item.filled, true) || item.kind == WrapKind::Header;
             let name = above.last().map_or("", |l| l.style.as_str());
+            if follow {
+                self.read.follow(read, depth as u8);
+            }
             let n = (!follow).then(|| self.read.item(read, depth as u8, start.filter(|_| item.starts), name, style));
             known = n != Some(None);
             (depth as u8, ordered, follow, n.flatten().filter(|_| ordered), name.to_owned())
         });
         let names = &self.map.styles().lists;
         let want = spot.map(|s| {
+            if s.follow {
+                self.shown.follow(s.list, s.depth);
+            }
             let n = (!s.follow).then(|| self.shown.item(s.list, s.depth, start, style.first(s.depth.into()), |k| style.first(k))).filter(|_| s.ordered);
             // 새 목록의 스타일은 엮으면서 정한 것이다.
             let name = if s.list == FRESH { place.as_ref().map(|p| p.4.clone()) } else { names.keys().nth(s.style.into()).cloned() };

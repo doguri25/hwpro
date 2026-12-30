@@ -351,8 +351,15 @@ fn items_are_counted_the_way_libreoffice_does() {
     // 안쪽 목록 뒤의 문단은 번호가 없고, 그 항목이 정한 번호도 쓰이지 않는다.
     let odd = format!("<text:list-item text:start-value=\"5\">{}{}</text:list-item>", inner(&["가"]), p("뒤 문단"));
     counts(&e, &list("N", "", &(odd + &li(&p("둘")))), &["  a) 가", "… 뒤 문단", "2. 둘"]);
+    // 번호 없는 머리의 문단이 하나면 그 아래의 안쪽 항목 때문에 하나를 센 것이고, 둘이면 세지 않는다.
+    let head = |body: &str| format!("<text:list-header>{body}</text:list-header>");
+    let two = p("머리") + &p("머리 둘");
+    counts(&e, &list("N", "", &(head(&p("머리")) + &li(&inner(&["가"])) + &li(&p("둘")))), &["… 머리", "  a) 가", "2. 둘"]);
+    counts(&e, &list("N", "", &(head(&two) + &li(&inner(&["가"])) + &li(&p("둘")))), &["… 머리", "… 머리 둘", "  a) 가", "1. 둘"]);
+    counts(&e, &list("N", "", &(head(&(two.clone() + &inner(&["가"]))) + &li(&p("둘")))), &["… 머리", "… 머리 둘", "  a) 가", "1. 둘"]);
+    counts(&e, &list("N", "", &(head(&(p("머리") + &inner(&["가"]) + &p("머리 둘"))) + &li(&p("둘")))), &["… 머리", "  a) 가", "… 머리 둘", "2. 둘"]);
     // 수준마다의 첫 번호와 건너뛴 수준.
-    let styles = list_style("S", &["1.@4", "a)@3", "i.#2"]) + &list_style("G", &["•", "(1)", "1.#2", "A.#3"]) + &list_style("Z", &["1.", "a)", "A.#3"]);
+    let styles = list_style("S", &["1.@4", "a)@3", "i.#2"]) + &list_style("G", &["•", "(1)", "1.#2", "A.#3"]) + &list_style("Z", &["1.", "a)", "A.#3"]) + &list_style("H", &["1.", "a)", "i."]);
     let styled = |body: &str, want: &[&str]| {
         let d = e.file(doc_with(&styles, &(body.to_owned() + &p("끝"))));
         d.shows(&[want, &["끝"]].concat());
@@ -365,6 +372,10 @@ fn items_are_counted_the_way_libreoffice_does() {
     styled(&deep, &["• 가", "  (1) 나", "    1.1. 다", "      1.1.A. 라"]);
     let deep = list("Z", "", &li(&(p("가") + &list("", "", &li(&(p("나") + &inner(&["다"])))))));
     styled(&deep, &["1. 가", "  a) 나", "    1.a.A. 다"]);
+    // 안쪽 목록의 머리도 같다.
+    let deep = |head: String| list("H", "", &(li(&(p("하나") + &list("", "", &(head + &li(&inner(&["깊이"])) + &li(&p("가")))))) + &li(&p("둘"))));
+    styled(&deep(head(&two)), &["1. 하나", "  … 머리", "  … 머리 둘", "    i. 깊이", "  a) 가", "2. 둘"]);
+    styled(&deep(head(&p("머리"))), &["1. 하나", "  … 머리", "    i. 깊이", "  b) 가", "2. 둘"]);
 }
 
 /// 화면이 LibreOffice와 같은 번호를 보일 수 없는 목록은 잠근다.

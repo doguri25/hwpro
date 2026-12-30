@@ -265,14 +265,16 @@ fn row(part: &Part, engine: &DocEngine, spot: Spot, p: usize) -> Result<Row, Eng
         }
     }
     let held = if spot.is_none() { held(part, engine, p as u32, block) } else { Held::Nothing };
-    // 든 것이 사라졌거나 다른 것이 들어온 문단은 새 문단이다. 그림이 있던 문단이면 그 스타일은 남는다.
+    let frame = engine.flow_shape(spot, p).map(|f| (engine.plain_shape(f.0), f.1));
+    let worn = |b: usize| part.frames.get(b).is_none_or(|f| *f == frame);
+    // 든 것이 사라졌거나 다른 것이 들어온 문단은 새 문단이다. 그림이 있던 문단이면 그 스타일은 남는다(목록에 들며 이웃의 모양을 입었으면 아니다).
     let was = block;
     let block = block.filter(|b| match held {
         Held::Nothing => part.thing(*b).is_none(),
         Held::Given(_) => true,
         Held::New(..) => false,
     });
-    let given = was.filter(|b| block.is_none() && matches!(part.thing(*b), Some(Thing::Picture(_)))).and_then(|b| part.map.frag(part.frags[b]));
+    let given = was.filter(|b| block.is_none() && worn(*b) && matches!(part.thing(*b), Some(Thing::Picture(_)))).and_then(|b| part.map.frag(part.frags[b]));
     let given = given.map(|f| odt::Model { style: f.style.clone(), whole: true });
     let was = block.map(|b| (part.ranks[b], part.locked[b]));
     let own = was.map_or(Rank::Body, |w| w.0);
@@ -286,9 +288,8 @@ fn row(part: &Part, engine: &DocEngine, spot: Spot, p: usize) -> Result<Row, Eng
             None => engine.para_kind(p as u32).map(level_of).unwrap_or(if own.spot().is_some() { Rank::Body } else { own }),
         },
     };
-    let frame = engine.flow_shape(spot, p).map(|f| (engine.plain_shape(f.0), f.1));
     // 목록에 들거나 나거나 옮긴 문단과 본문이 된 제목은 새 문단으로 적는다. 갈래는 제자리로 돌아왔어도 다른 문단의 모양을 입었으면 그렇다.
-    let dressed = |b: &usize| spot.is_some() || part.locked[*b] || part.frames.get(*b).is_none_or(|f| *f == frame);
+    let dressed = |b: &usize| spot.is_some() || part.locked[*b] || worn(*b);
     let block = block.filter(|b| level == own && dressed(b));
     Ok(Row { block, text, level, inks: Inks::new(), frame, given, held })
 }
