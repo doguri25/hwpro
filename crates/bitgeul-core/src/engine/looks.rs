@@ -843,7 +843,9 @@ impl DocEngine {
             }
             for c in &mut p.controls {
                 let Control::Table(t) = c else { continue };
-                changed |= t.cells.iter_mut().flat_map(|c| &mut c.paragraphs).fold(false, |any, p| trim(p) || any);
+                for p in t.cells.iter_mut().flat_map(|c| &mut c.paragraphs) {
+                    changed |= trim(p);
+                }
             }
         }
         changed

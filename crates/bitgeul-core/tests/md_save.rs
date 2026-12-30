@@ -753,7 +753,7 @@ fn typed(e: &Env, src: &str, cmds: Vec<EditCmd>) -> (String, Vec<String>, Vec<St
     }
     let source = e.m.source(&id).unwrap_or_else(|x| panic!("{src:?}: 원문 보기 {x:?}"));
     let lines = source.lines.iter().map(|l| format!("{}{}", if l.changed { "*" } else { "" }, l.text)).collect();
-    assert!(matches!(e.save(&id), SaveState::Saved { .. }), "{src:?}: {:?}", e.save(&id));
+    assert!(matches!(e.save(&id), SaveState::Saved), "{src:?}: {:?}", e.save(&id));
     let disk = std::fs::read_to_string(&path).unwrap();
     let again = e.open(&e.put("다시.md", disk.as_bytes()));
     let texts = e.texts(&again);

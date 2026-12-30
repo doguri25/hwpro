@@ -230,7 +230,7 @@ impl DocEngine {
         let p = marks::para(&self.core, at)?;
         let id = marks::ids(p).nth(n).or_else(|| p.char_shapes.first().filter(|_| p.text.is_empty()).map(|r| r.char_shape_id))?;
         let cs = self.core.document().doc_info.char_shapes.get(id as usize)?;
-        let kind = Some(at.para).filter(|_| at.cell.is_empty()).and_then(|p| self.para_kind(p)).unwrap_or(ParaKind::Body);
+        let kind = at.cell.is_empty().then_some(at.para).and_then(|p| self.para_kind(p)).unwrap_or(ParaKind::Body);
         let base = (!is_look(cs)).then(|| build::ids_of(&self.core, kind)).flatten()?.1;
         Some((char_now(&self.core, cs), char_now(&self.core, self.core.document().doc_info.char_shapes.get(base as usize)?)))
     }

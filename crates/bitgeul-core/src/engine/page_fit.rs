@@ -508,14 +508,21 @@ impl DocEngine {
         for (i, _) in self.journal.bare.iter().enumerate().filter(|(_, bare)| **bare) {
             let Some(s) = self.core.document_mut().sections.get_mut(i) else { continue };
             let cells = self.journal.bare_cells.get(i) == Some(&true);
-            let mut dropped = cells && s.paragraphs.iter_mut().fold(false, |any, p| drop_cell_lines(p) || any);
+            let mut dropped = false;
+            if cells {
+                for p in &mut s.paragraphs {
+                    dropped |= drop_cell_lines(p);
+                }
+            }
             let lined = |p: &Paragraph| !p.line_segs.is_empty();
             if let Some((first, last)) = s.paragraphs.iter().position(lined).zip(s.paragraphs.iter().rposition(lined)) {
                 let run = &mut s.paragraphs[first..=last];
                 if run.len() <= KEPT && run.iter().all(|p| lined(p) && p.controls.is_empty() && folds_alike(p)) {
                     run.iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.tag |= MADE);
                 } else {
-                    dropped |= run.iter_mut().fold(false, |any, p| clear_lines(p) || any);
+                    for p in run {
+                        dropped |= clear_lines(p);
+                    }
                 }
             }
             if dropped {

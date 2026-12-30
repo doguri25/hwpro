@@ -428,7 +428,7 @@ impl Styles {
     /// 그림 틀의 스타일 `style`이 정하는 (`fo:clip`, `style:mirror`).
     pub fn picture(&self, style: Option<&str>) -> (Option<&str>, Option<&str>) {
         let all = || self.defaults.get("graphic").into_iter().chain(self.chain("graphic", style));
-        (all().filter_map(|s| s.pic.clip.as_deref()).last(), all().filter_map(|s| s.pic.mirror.as_deref()).last())
+        (all().filter_map(|s| s.pic.clip.as_deref()).next_back(), all().filter_map(|s| s.pic.mirror.as_deref()).next_back())
     }
 
     /// 글자 스타일 `name`이 있는가.
