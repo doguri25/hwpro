@@ -1538,7 +1538,7 @@ fn exec_block(
         }
         frames = looks::frames_for(core, todo.iter().map(|t| &t.pos), kind, journal);
         // 마크다운의 빠른 길은 종류만 바꾼다.
-        plain = Some(kind).filter(|_| frames.is_empty());
+        plain = frames.is_empty().then_some(kind);
     }
     let (Some(first), Some(last)) = (todo.first(), todo.last()) else {
         return Ok((Undo::Restyle { saves: Saves::default() }, Executed::Unchanged));
