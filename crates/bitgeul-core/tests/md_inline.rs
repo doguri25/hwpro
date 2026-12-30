@@ -316,6 +316,76 @@ fn wrapped_paragraph_keeps_its_lines() {
     }
 }
 
+/// 한 문단의 떨어진 두 곳을 고쳐도 그 사이의 줄은 바이트까지 그대로다.
+#[test]
+fn lines_between_two_edits_keep_their_bytes() {
+    let e = env();
+    // 첫 줄의 맨 앞과 마지막 줄의 첫 글자 뒤에 글을 넣는다.
+    for src in [
+        "수신 하나<br>\n참조 둘 &middot; 셋<br>\n경유 셋<br>\n제목 넷\n",
+        "하나   \n둘 &amp; 셋    \n셋   \n넷\n",
+        "하나  \n둘  \n셋\\\n넷\n",
+        "하나  \n둘  \n셋  \r\n넷\r\n",
+        "하나 \n  둘 \\* 별\n 셋 &#45;\n넷\n",
+        "하나<br />둘 __굵게__ &lt;<BR>\n셋<br/>\n넷\n",
+        "- 하나<br>\n  둘 &middot; 셋<br>\n    넷\n- 다음\n",
+        "가 __나__ &middot; ~다~ <https://a.b/c_d> ``라`` \\\\\n넷\n",
+    ] {
+        let d = e.open(src);
+        let shown = d.riches()[0].text.clone();
+        let last = shown.chars().count() as u32 - shown.chars().rev().position(|c| c == '넷').unwrap() as u32;
+        let (head, rest) = src.split_at(if src.starts_with("- ") { 2 } else { 0 });
+        let want = format!("{head}새{}", rest.replacen('넷', "넷끝", 1));
+        d.ok(put(0, 0, "새"));
+        d.ok(put(0, last + 1, "끝"));
+        assert_eq!(d.save(), want);
+        d.undo();
+        d.undo();
+        assert_eq!(d.save(), src);
+        // 한 묶음으로 고쳐도 같다.
+        d.edit(vec![put(0, last, "끝"), put(0, 0, "새")]).unwrap();
+        assert_eq!(d.save(), want);
+        e.m.close(&d.id).unwrap();
+    }
+    // 두 줄을 통째로 바꾸고 하나를 지워도 남은 줄은 그대로다.
+    let src = "하나 &middot; 일<br>\n둘 &middot; 이<br>\n셋 &middot; 삼<br>\n넷 &middot; 사<br>\n다섯\n";
+    let d = e.open(src);
+    d.ok(del(0, 13, 18));
+    d.ok(put(0, 13, "새 줄"));
+    d.ok(del(0, 0, 6));
+    d.ok(put(0, 0, "처음"));
+    assert_eq!(d.save(), "처음<br>\n둘 &middot; 이<br>\n새 줄<br>\n넷 &middot; 사<br>\n다섯\n");
+}
+
+/// 새 줄 나눔은 그 문단이나 문서가 쓰는 꼴을 따른다. `<br>`도 그 하나이고, 그 뒤에서 줄을 바꾸는지까지 따른다.
+#[test]
+fn new_breaks_follow_the_document() {
+    let e = env();
+    for (src, want) in [
+        ("다라\n", "다\\\n라\n"),
+        ("가  \n나\n\n다라\n", "다  \n라\n"),
+        ("가<br>\n나\n\n다라\n", "다<br>\n라\n"),
+        ("가<br/>\r\n나\r\n\r\n다라\r\n", "다<br>\r\n라\r\n"),
+        ("가<br>나\n\n다라\n", "다<br>라\n"),
+        ("가<br>\n나<br>\n라<br>\n마\n\n나  \n나\n\n라  \n나\n\n다라\n", "다  \n라\n"),
+        ("- 가<br>\n  나\n- 다라\n", "- 다<br>\n  라\n"),
+        // 한 줄 제목과 문단 끝에는 `<br>`밖에 쓸 수 없으므로 고른 꼴이 아니다.
+        ("# 가<br>나\n\n다<br>\n\n다라\n", "다\\\n라\n"),
+        ("`<br>` 표시\n\n다라\n", "다\\\n라\n"),
+    ] {
+        let d = e.open(src);
+        let last = d.riches().len() as u32 - 1;
+        d.ok(put(last, 1, "\n"));
+        let saved = d.save();
+        assert_eq!(saved.strip_prefix(src.trim_end().strip_suffix("다라").unwrap().trim_end_matches("- ")), Some(want), "{src:?} → {saved:?}");
+        e.m.close(&d.id).unwrap();
+    }
+    // 문단이 쓰는 꼴이 문서보다 앞선다.
+    let d = e.open("가  \n나\n\n가  \n나\n\n다<br>\n라마\n");
+    d.ok(put(2, 3, "\n"));
+    assert_eq!(d.save(), "가  \n나\n\n가  \n나\n\n다<br>\n라<br>\n마\n");
+}
+
 #[test]
 fn kind_change_keeps_marks() {
     let e = env();

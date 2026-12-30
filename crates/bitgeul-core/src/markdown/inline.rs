@@ -8,6 +8,7 @@
 //! 후보를 쓴다. 하나도 없으면 `None`이고, 편집 전 검사와 저장이 모두 이 함수를 부르므로 받은 고침은 저장된다.
 //! 1. 바뀐 글자만 원문 사이에 끼운다(표시 기호와 고치지 않은 글자는 바이트 그대로).
 //! 2. 바뀐 곳을 감싼, 표시 기호 밖에서 시작하고 끝나는 부분만 새로 쓴다. 안 되면 한 글자씩 넓혀 한 번 더.
+//!    바뀐 곳이 떨어져 있으면 1·2를 곳마다 한다(`changes`). 그 사이의 줄은 고치지 않은 것이라 바이트 그대로여야 한다. 안 되면 한 덩이로 본다.
 //! 3. 줄 안 내용 전체를 새로 쓴다. 기호는 원래 꼴(`Mark`), 안 되면 `**`와 `_`처럼 겹치지 않는 꼴.
 //!
 //! 기호가 글자에 붙어 뜻을 잃는 자리(`**"인용"**은`)는 빈칸을 넣지 않고 이웃 글자를 문자 참조로 쓴다
@@ -19,11 +20,13 @@
 //! 문단 안의 줄 나눔은 화면 글의 `\n`이다. 원문의 굳은 줄바꿈(빈칸 둘이나 역빗금)과 `<br>`을 모두 그것으로 읽고, 새로 쓸 때는 문서가 쓰던 꼴(`Place::brk`)로
 //! 적는다. 굳은 줄바꿈이 뜻을 잃는 자리(글의 처음과 끝, 잇단 줄 나눔, 한 줄 제목, 표 칸)에는 `<br>`을 적는다. 이스케이프된 주소만 든 링크(`<https://…>`)는 주소가 글인 링크로 읽는다.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Tag};
 
 use super::map;
+use crate::history::diff::hunks;
 
 /// 백틱을 이보다 많이 쓴 코드는 잠근다.
 pub(crate) const MAX_TICKS: usize = 7;
@@ -417,6 +420,8 @@ pub(crate) struct Reader {
 
 /// 굳은 줄바꿈을 쓸 수 없는 자리의 줄 나눔.
 pub(crate) const BR: &str = "<br>";
+/// `<br>` 뒤에서 원문의 줄도 바꾼 꼴(그 줄바꿈은 줄 나눔에 든다).
+pub(crate) const BR_LINE: &str = "<br>\n";
 
 pub(crate) fn is_br(html: &str) -> bool {
     let inner = html.trim_ascii().strip_prefix('<').and_then(|s| s.strip_suffix('>')).map(|s| s.trim_end_matches('/').trim_ascii());
@@ -674,7 +679,7 @@ pub(crate) struct Place<'a> {
     /// 줄 안 줄바꿈의 줄 끝과 다음 줄의 들여쓰기.
     pub eol: &'a str,
     pub indent: &'a str,
-    /// 줄 나눔을 적는 꼴: 줄 끝의 빈칸 둘(`SPACES`)이나 역빗금(`SLASH`).
+    /// 줄 나눔을 적는 꼴: 줄 끝의 빈칸 둘(`SPACES`), 역빗금(`SLASH`), `<br>` 뒤에서 줄을 바꾼 것(`BR_LINE`), 바꾸지 않은 것(`BR`).
     pub brk: &'a str,
     /// 문서의 링크 표.
     pub links: &'a [String],
@@ -724,7 +729,7 @@ struct Gen<'a> {
     at: &'a Place<'a>,
     /// 줄바꿈으로 쓸 글자(빈칸).
     nl: Vec<bool>,
-    /// 굳은 줄바꿈으로 쓸 줄 나눔. 나머지 줄 나눔은 `<br>`이다.
+    /// 원문의 줄도 바꿀 줄 나눔(`Place::brk`의 꼴). 나머지 줄 나눔은 `<br>`이다.
     hard: Vec<bool>,
     /// 줄 앞이나 뒤 끝에 있어 문자 참조로 쓸 빈칸.
     edge: Vec<bool>,
@@ -767,7 +772,7 @@ impl<'a> Gen<'a> {
             let inside = m.link == 0 || (chars[i - 1].1.link == m.link && chars[i + 1].1.link == m.link);
             let near = nl[i - 1] || chars[i - 1].0 == '\n';
             nl[i] = at.breaks() && m.soft && c == ' ' && m.code == 0 && !near && inside;
-            hard[i] = lines && at.breaks() && c == '\n' && !near && inside;
+            hard[i] = lines && at.breaks() && at.brk != BR && c == '\n' && !near && inside;
         }
         let mut edge = vec![false; n];
         let ws = |i: usize| is_ws(chars[i].0) && chars[i].1.code == 0 && !nl[i];
@@ -925,7 +930,7 @@ impl<'a> Gen<'a> {
                 continue;
             }
             if self.nl[i] || self.hard[i] {
-                out.push_str(if self.hard[i] { self.at.brk } else { "" });
+                out.push_str(if self.hard[i] { self.at.brk.trim_end_matches('\n') } else { "" });
                 out.push_str(self.at.eol);
                 out.push_str(self.at.indent);
                 line_start = true;
@@ -1027,50 +1032,149 @@ pub(crate) fn write(new: &Rich, old: Option<(&Rich, &str)>, at: &Place) -> Optio
     None
 }
 
+/// 바뀐 곳 하나: 옛 글자의 범위와 새 글자의 범위.
+type Change = (Range<usize>, Range<usize>);
+
+/// 한 줄 안에서 글자의 차이를 이만큼까지 찾는다. 더 다르면 그 줄의 바뀐 곳은 하나로 본다.
+const MAX_CHANGE: usize = 400;
+
+/// 바뀐 곳들을 차례로. 사이에는 같은 글자가 하나는 있다. 줄부터 맞추고, 달라진 줄 안에서 글자를 맞춘다.
+fn changes(was: &[(char, Mark)], now: &[(char, Mark)]) -> Vec<Change> {
+    let same = |a: &(char, Mark), b: &(char, Mark)| a.0 == b.0 && a.1.look() == b.1.look();
+    // 앞뒤의 같은 글자를 뗀다.
+    let trim = |(a, b): Change| {
+        let (x, y) = (&was[a.clone()], &now[b.clone()]);
+        let head = x.iter().zip(y).take_while(|(p, q)| same(p, q)).count();
+        let room = x.len().min(y.len()) - head;
+        let tail = x.iter().rev().zip(y.iter().rev()).take(room).take_while(|(p, q)| same(p, q)).count();
+        (a.start + head..a.end - tail, b.start + head..b.end - tail)
+    };
+    let (a, b) = trim((0..was.len(), 0..now.len()));
+    if a.is_empty() || b.is_empty() {
+        return if a.is_empty() && b.is_empty() { Vec::new() } else { vec![(a, b)] };
+    }
+    // 토막(줄이나 글자)마다 번호를 매겨 견준다. 같은 토막은 같은 번호다.
+    let parts = |(a, b): Change, cut: &dyn Fn(&(char, Mark)) -> bool, max: usize| -> Option<Vec<Change>> {
+        let split = |all: &[(char, Mark)], r: &Range<usize>| -> Vec<Range<usize>> {
+            let mut end = r.start;
+            let next = |part: &[(char, Mark)]| {
+                let from = end;
+                end += part.len();
+                from..end
+            };
+            all[r.clone()].split_inclusive(|x| cut(x)).map(next).collect()
+        };
+        let (x, y) = (split(was, &a), split(now, &b));
+        let mut ids: HashMap<Vec<(char, Mark)>, u32> = HashMap::new();
+        let mut id = |part: &[(char, Mark)]| {
+            let n = ids.len() as u32;
+            *ids.entry(part.iter().map(|(c, m)| (*c, m.look())).collect()).or_insert(n)
+        };
+        let p: Vec<u32> = x.iter().map(|r| id(&was[r.clone()])).collect();
+        let q: Vec<u32> = y.iter().map(|r| id(&now[r.clone()])).collect();
+        let edge = |parts: &[Range<usize>], i: usize, end: usize| parts.get(i).map_or(end, |r| r.start);
+        let whole = |(p, q): Change| (edge(&x, p.start, a.end)..edge(&x, p.end, a.end), edge(&y, q.start, b.end)..edge(&y, q.end, b.end));
+        Some(hunks(&p, &q, max)?.into_iter().map(whole).collect())
+    };
+    let line_end = |x: &(char, Mark)| x.0 == '\n' || x.1.soft;
+    let lines = parts((a.clone(), b.clone()), &line_end, MAX_CHANGE).unwrap_or_else(|| vec![(a, b)]);
+    let inner = |line: Change| {
+        let (a, b) = trim(line);
+        let fine = if a.is_empty() || b.is_empty() { None } else { parts((a.clone(), b.clone()), &|_| true, MAX_CHANGE) };
+        fine.unwrap_or_else(|| vec![(a, b)])
+    };
+    lines.into_iter().flat_map(inner).filter(|(a, b)| !(a.is_empty() && b.is_empty())).collect()
+}
+
 /// 원문 `src`에서 바뀐 곳만 고친 것(머리 주석의 1·2). 안 되면 `None`.
 fn patch(gen: &Gen, new: &Rich, old: &Rich, src: &str) -> Option<String> {
     let at = gen.at;
     let read = map::read_alone(at.head, src).filter(|r| same(&r.rich, &r.links, old, at.links))?;
     let was: Vec<(char, Mark)> = old.chars().collect();
-    let now = gen.chars;
-    let alike = |a: &(char, Mark), b: &(char, Mark)| a.0 == b.0 && a.1.look() == b.1.look();
-    let head = was.iter().zip(now).take_while(|(a, b)| alike(a, b)).count();
-    let room = was.len().min(now.len()) - head;
-    let tail = was.iter().rev().zip(now.iter().rev()).take(room).take_while(|(a, b)| alike(a, b)).count();
-    let (was_end, now_end) = (was.len() - tail, now.len() - tail);
-    if head == was_end && head == now_end {
-        return Some(src.to_owned());
-    }
-    let join = |a: usize, mid: &str, b: usize| -> Option<String> {
-        let out = [src.get(..a)?, mid, src.get(b..)?].concat();
-        reads_as(&out, new, at).then_some(out)
-    };
+    let found = changes(&was, gen.chars);
+    let (Some(first), Some(last)) = (found.first(), found.last()) else { return Some(src.to_owned()) };
+    let one = [(first.0.start..last.0.end, first.1.start..last.1.end)];
+    let patched = patch_at(gen, new, &read, &was, src, &found);
+    patched.or_else(|| if found.len() > 1 { patch_at(gen, new, &read, &was, src, &one) } else { None })
+}
+
+/// 원문에서 새로 쓸 자리 하나.
+struct Cut {
+    was: Range<usize>,
+    now: Range<usize>,
+    src: Range<usize>,
+    /// 표시 기호는 그대로 두고 끼울 글. 없으면 표시 기호까지 새로 쓴다(그 자리는 표시 기호 밖에서 시작하고 끝난다).
+    text: Option<String>,
+}
+
+/// `found`의 곳들만 고친 것. 넓히다가 맞닿은 곳은 하나로 본다.
+fn patch_at(gen: &Gen, new: &Rich, read: &Read, was: &[(char, Mark)], src: &str, found: &[Change]) -> Option<String> {
+    let (at, now) = (gen.at, gen.chars);
     // 조각 안 링크 번호를 문서의 번호로.
-    let number = |n: u16| read.rich.marks().zip(&was).find(|(r, _)| r.link == n).map_or(0, |(_, w)| w.1.link);
+    let number = |n: u16| read.rich.marks().zip(was).find(|(r, _)| r.link == n).map_or(0, |(_, w)| w.1.link);
     let look = |m: Mark| Mark { link: number(m.link), ..m.look() };
-    let mid = &now[head..now_end];
-    let mark = mid.first().map(|x| x.1.look());
-    if mid.iter().all(|x| Some(x.1.look()) == mark && !x.1.soft) {
+    // 표시 기호는 그대로 두고 글자만 끼울 자리와 그 글.
+    let inside = |(a, b): &Change| -> Option<Cut> {
+        let mid = &now[b.clone()];
+        let mark = mid.first().map(|x| x.1.look());
+        if !mid.iter().all(|x| Some(x.1.look()) == mark && !x.1.soft) {
+            return None;
+        }
         // 고칠 곳의 앞뒤 자리 가운데 같은 기호 안에 있고 새 글의 모양과 맞는 것. 가장 바깥 것을 고르면 지울 때 빈 기호가 남지 않는다.
-        let (starts, ends) = (read.spots(head), read.spots(was_end));
+        let (starts, ends) = (read.spots(a.start), read.spots(a.end));
         let pairs = starts.iter().flat_map(|a| ends.iter().map(move |b| (a, b)));
         let fit = pairs.filter(|(a, b)| a.stack == b.stack && a.pos <= b.pos && mark.is_none_or(|m| m == look(a.mark)));
-        if let Some((a, b)) = fit.min_by_key(|(a, _)| a.stack.len()).map(|(a, b)| (a, b.pos)) {
-            let (code, a) = (a.mark.code > 0, a.pos);
-            let bars = |s: String| if at.head == CELL { s.replace('|', "\\|") } else { s };
-            let text = if code { bars(mid.iter().map(|x| x.0).collect()) } else { gen.text(head..now_end, true, 0, Guard::Space)? };
-            if let Some(out) = join(a, &text, b) {
-                return Some(out);
+        let (from, to) = fit.min_by_key(|(a, _)| a.stack.len())?;
+        let bars = |s: String| if at.head == CELL { s.replace('|', "\\|") } else { s };
+        let text = if from.mark.code > 0 { bars(mid.iter().map(|x| x.0).collect()) } else { gen.text(b.clone(), true, 0, Guard::Space)? };
+        Some(Cut { was: a.clone(), now: b.clone(), src: from.pos..to.pos, text: Some(text) })
+    };
+    let spot = |i: usize| read.spots(i).into_iter().find(|s| s.stack.is_empty()).map(|s| (i, s.pos));
+    // 표시 기호 밖까지, 적어도 `wider`글자 넓힌 자리.
+    let outside = |(a, b): &Change, wider: usize| -> Option<Cut> {
+        let (x, from) = (0..=a.start.saturating_sub(wider)).rev().find_map(spot)?;
+        let (y, to) = ((a.end + wider).min(was.len())..=was.len()).find_map(spot)?;
+        Some(Cut { was: x..y, now: b.start.saturating_sub(a.start - x)..b.end + (y - a.end), src: from..to, text: None })
+    };
+    let cuts = |of: &dyn Fn(&Change) -> Option<Cut>| -> Option<Vec<Cut>> {
+        let mut out: Vec<Cut> = Vec::new();
+        for (a, b) in found {
+            let cut = of(&(a.clone(), b.clone()))?;
+            match out.last_mut().filter(|l| l.was.end >= cut.was.start) {
+                Some(l) => {
+                    if l.was.end < cut.was.end {
+                        (l.was.end, l.src.end) = (cut.was.end, cut.src.end);
+                    }
+                    (l.now.end, l.text) = (b.end + (l.was.end - a.end), None);
+                }
+                None => out.push(cut),
             }
         }
+        Some(out)
+    };
+    let put = |cuts: &[Cut], style: usize, how: Guard| -> Option<String> {
+        let (mut out, mut from) = (String::with_capacity(src.len() + 16), 0);
+        for c in cuts {
+            out.push_str(src.get(from..c.src.start)?);
+            match &c.text {
+                Some(text) => out.push_str(text),
+                None => out.push_str(&gen.text(c.now.clone(), false, style, how)?),
+            }
+            from = c.src.end;
+        }
+        out.push_str(src.get(from..)?);
+        reads_as(&out, new, at).then_some(out)
+    };
+    let near = cuts(&|c| inside(c).or_else(|| outside(c, 0)))?;
+    if near.iter().any(|c| c.text.is_some()) {
+        if let Some(out) = put(&near, 0, Guard::Space) {
+            return Some(out);
+        }
     }
-    let outside = |i: usize| read.spots(i).into_iter().find(|s| s.stack.is_empty()).map(|s| s.pos);
     for wider in 0..2 {
-        let (a, from) = (0..=head.saturating_sub(wider)).rev().find_map(|i| Some((i, outside(i)?)))?;
-        let (b, to) = ((was_end + wider).min(was.len())..=was.len()).find_map(|i| Some((i, outside(i)?)))?;
+        let wide = cuts(&|c| outside(c, wider))?;
         for (style, how) in [(0, Guard::Space), (1, Guard::Space), (0, Guard::Rule)] {
-            let text = gen.text(a..b + now.len() - was.len(), false, style, how)?;
-            if let Some(out) = join(from, &text, to) {
+            if let Some(out) = put(&wide, style, how) {
                 return Some(out);
             }
         }
