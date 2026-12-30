@@ -314,7 +314,7 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>, folder: Option<&Path>) -> Resul
     };
     let quotes = blocks.iter().map(quote).enumerate().filter(|q| q.1 > 0).map(|(i, n)| (i, n.min(255) as u8)).collect();
     let (mut engine, links) =
-        DocEngine::from_marked_blocks(&build, &runs, &Extras { pics: shown, quotes }).map_err(|code| EngineError::new(code, "마크다운 문서 짓기"))?;
+        DocEngine::from_marked_blocks(&build, &runs, &Extras { pics: shown, quotes, ..Extras::default() }).map_err(|code| EngineError::new(code, "마크다운 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));
     }
@@ -1235,7 +1235,8 @@ fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
     let shown = |(i, (_, b)): (usize, &(usize, BuildBlock))| if pics.contains_key(&i) { BuildBlock::Para { text: String::new() } } else { b.clone() };
     let build: Vec<BuildBlock> = blocks.iter().enumerate().map(shown).collect();
     let (looks, roots) = map.looks();
-    let extras = Extras { pics, ..Extras::default() };
+    let columns = blocks.iter().zip(0..).filter_map(|((frag, _), i)| Some((i, map.table(*frag)?.columns()))).collect();
+    let extras = Extras { pics, columns, ..Extras::default() };
     let (mut engine, links) = DocEngine::from_looked_blocks(&build, &looks, &extras).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));

@@ -289,7 +289,12 @@ fn cells(core: &DocumentCore, t: &rhwp::model::table::Table, out: &mut Vec<Strin
 }
 
 fn lines(core: &DocumentCore, p: &Paragraph, pad: &str, out: &mut Vec<String>) {
-    out.push(format!("{pad}{}", para(core, p)));
+    let mut own = para(core, p);
+    // 표만 든 문단의 글자 모양은 보이지 않는다.
+    if p.text.is_empty() && p.controls.iter().any(|c| matches!(c, Control::Table(_))) {
+        own.truncate(own.find('|').unwrap_or(0));
+    }
+    out.push(format!("{pad}{own}"));
     for c in &p.controls {
         match c {
             Control::Table(t) => cells(core, t, out),

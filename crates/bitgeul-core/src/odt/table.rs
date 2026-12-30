@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use super::read::{Collect, Flow, FragKind, Head, Namespaces, OdtMap, Span};
 use super::scan::{Ev, EvKind, Walker};
-use crate::engine::{BuildCell, BuildTable};
+use crate::engine::{BuildCell, BuildTable, Columns, Wide};
 use crate::protocol::ErrorCode;
 
 /// 표로 옮기는 열 수 한도. 넘으면 글로만 보인다(A4 폭에 글자가 들어가지 않는다).
@@ -74,6 +74,9 @@ pub struct OdtTable {
     pub cells: Vec<OdtCell>,
     /// 열마다의 너비(HU). 하나라도 모르면 빈 목록.
     widths: Vec<u32>,
+    /// 표의 너비와, 정의가 있는 열마다의 너비(모두 비율로 적혔으면 비율).
+    wide: Wide,
+    defined: Vec<Option<u32>>,
     /// 줄과 열의 정의가 원문의 어디에 있는가(`reshape.rs`).
     pub(super) frame: Frame,
 }
@@ -136,14 +139,22 @@ impl OdtTable {
         });
         BuildTable { rows: self.rows, cols: self.cols, widths: self.widths.clone(), cells: cells.collect(), marked: false }
     }
+
+    /// 표의 너비와 열 정의.
+    pub(crate) fn columns(&self) -> Columns {
+        Columns { wide: self.wide, cols: self.defined.clone(), starts: self.grid.iter().map(|g| g.col).collect() }
+    }
 }
 
-/// 문서 머리의 자동 스타일에서 읽은 열 너비.
+/// 문서 머리의 자동 스타일에서 읽은 표와 열의 너비.
 #[derive(Default)]
 pub(super) struct Widths {
-    /// 지금 열린 열 스타일 이름.
+    /// 지금 열린 열이나 표 스타일의 이름.
     open: Option<String>,
     by_style: HashMap<String, u32>,
+    /// 열 스타일의 `style:rel-column-width`(`1000*`). 너비보다 앞선다.
+    ratios: HashMap<String, u32>,
+    tables: HashMap<String, Wide>,
 }
 
 impl Widths {
@@ -151,15 +162,34 @@ impl Widths {
     pub fn note(&mut self, name: &str, attrs: &[(String, String)]) {
         match name {
             "style:style" => {
-                self.open = attr(attrs, "style:name").filter(|_| attr(attrs, "style:family") == Some("table-column")).map(str::to_owned);
+                self.open = attr(attrs, "style:name").filter(|_| matches!(attr(attrs, "style:family"), Some("table-column" | "table"))).map(str::to_owned);
             }
             "style:table-column-properties" => {
                 if let (Some(n), Some(w)) = (&self.open, attr(attrs, "style:column-width").and_then(length)) {
                     self.by_style.insert(n.clone(), w);
                 }
+                let ratio = attr(attrs, "style:rel-column-width").and_then(|v| v.strip_suffix('*')?.trim().parse().ok()).filter(|r| (1..=10_000_000).contains(r));
+                if let (Some(n), Some(r)) = (&self.open, ratio) {
+                    self.ratios.insert(n.clone(), r);
+                }
             }
+            "style:table-properties" => self.tables.extend(self.open.clone().map(|n| (n, wide(attrs)))),
             _ => {}
         }
+    }
+}
+
+/// 표 스타일이 정하는 너비(LibreOffice와 같다): 자리(`table:align`)를 왼쪽·가운데·오른쪽으로 정한 표만 적힌 너비이고, 나머지는 글 너비를 채운다.
+fn wide(attrs: &[(String, String)]) -> Wide {
+    let side = |name| attr(attrs, name).or(attr(attrs, "fo:margin")).and_then(length).unwrap_or(0);
+    match attr(attrs, "table:align") {
+        Some("left" | "center" | "right") => {
+            let part = attr(attrs, "style:rel-width").and_then(|v| v.strip_suffix('%')?.trim().parse::<f64>().ok());
+            let part = part.filter(|p| (0.01..=100.0).contains(p)).map(|p| Wide::Part((p * 100.0).round() as u32));
+            part.or(attr(attrs, "style:width").and_then(length).map(Wide::Hu)).unwrap_or(Wide::Fill(0))
+        }
+        Some("margins") => Wide::Fill(side("fo:margin-left").saturating_add(side("fo:margin-right"))),
+        _ => Wide::Fill(0),
     }
 }
 
@@ -241,6 +271,8 @@ pub(super) fn read(
     let src = head.xml.get(range).ok_or(ErrorCode::Corrupt)?;
     let mut w = Walker::with_ns(src, ns);
     let mut columns: Vec<Option<u32>> = Vec::new();
+    let mut ratios: Vec<Option<u32>> = Vec::new();
+    let mut wide = Wide::Fill(0);
     let mut rows: Vec<Row> = Vec::new();
     let mut cells: Vec<OdtCell> = Vec::new();
     let mut all_locked = false;
@@ -293,6 +325,7 @@ pub(super) fn read(
             _ if ev.depth == 0 => {
                 all_locked = protected(attrs);
                 frame.guarded = all_locked;
+                wide = attr(attrs, "table:style-name").and_then(|s| widths.tables.get(s)).copied().unwrap_or(wide);
             }
             "table:table-columns" | "table:table-header-columns" | "table:table-column-group" | "table:table-rows"
             | "table:table-header-rows" | "table:table-row-group" => {
@@ -303,9 +336,10 @@ pub(super) fn read(
             }
             "table:table-column" => {
                 let n = count(attrs, "table:number-columns-repeated").min(MAX_COLS + 1);
-                let width = attr(attrs, "table:style-name").and_then(|s| widths.by_style.get(s)).copied();
+                let of = |by: &HashMap<String, u32>| attr(attrs, "table:style-name").and_then(|s| by.get(s)).copied();
                 if columns.len() <= MAX_COLS {
-                    columns.extend(std::iter::repeat_n(width, n));
+                    columns.extend(std::iter::repeat_n(of(&widths.by_style), n));
+                    ratios.extend(std::iter::repeat_n(of(&widths.ratios), n));
                 }
                 skip = (!*empty).then_some((ev.depth, true));
                 frame.columns.push(part(count(attrs, "table:number-columns-repeated")));
@@ -366,7 +400,9 @@ pub(super) fn read(
     let Some(left) = room.checked_sub(paras) else { return Ok(None) };
     *room = left;
     let widths: Option<Vec<u32>> = (0..n_cols).map(|c| columns.get(c).copied().flatten()).collect();
-    Ok(Some(OdtTable { rows: n_rows as u16, cols: n_cols as u16, grid, cells, widths: widths.unwrap_or_default(), frame }))
+    let mut defined = if ratios.iter().all(Option::is_some) { ratios } else { columns };
+    defined.truncate(n_cols);
+    Ok(Some(OdtTable { rows: n_rows as u16, cols: n_cols as u16, grid, cells, widths: widths.unwrap_or_default(), wide, defined, frame }))
 }
 
 impl Frame {

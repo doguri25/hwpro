@@ -32,7 +32,7 @@ use crate::engine::journal::EditJournal;
 use crate::engine::md_table;
 use crate::engine::place::{page_range, place_width};
 use crate::engine::slot::{self, GuideLooks, LinesOut, Spelled};
-use crate::engine::{band, boxes, clash, leaf, para_at, with_leaf, zone_edit, DocEngine};
+use crate::engine::{band, boxes, build_table, clash, leaf, para_at, with_leaf, zone_edit, DocEngine};
 use crate::preserve::shape_use::TrimGuard;
 use crate::preserve::{self, PreserveBase, PreserveError, PreserveOptions, UnitLock};
 use crate::protocol::{
@@ -119,6 +119,10 @@ pub(super) fn make(
         // 원본의 표가 있던 문단에 놓였을 수 있다. 새 표의 칸은 모두 새 칸이다.
         let cells = resolve(core, &new_ref).map_or(0, |t| t.grid.cells.len());
         journal.regrid(new_ref.section, new_ref.para, new_ref.control, &vec![None; cells]);
+        if let Err(e) = build_table::settle(core, journal, &new_ref, cols) {
+            guard.abort(core, journal);
+            return Err(e);
+        }
     }
     let undo = guard.finish(core);
     let caret = match resolve(core, &new_ref) {

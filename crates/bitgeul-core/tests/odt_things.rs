@@ -210,3 +210,118 @@ fn page_breaks_stay_where_they_are_shown() {
     let bad = bad + &more.into_iter().flatten().collect::<String>();
     assert!(bad.is_empty(), "화면과 저장본이 다르다\n{bad}");
 }
+
+/// 너비를 여러 가지로 적은 표 스타일과 열 스타일(쪽의 글 너비는 16cm다).
+const WIDE: &str = concat!(
+    "<style:style style:name=\"T0\" style:family=\"table\"><style:table-properties table:align=\"left\"/></style:style>",
+    "<style:style style:name=\"TN\" style:family=\"table\"><style:table-properties style:width=\"8cm\"/></style:style>",
+    "<style:style style:name=\"TC\" style:family=\"table\"><style:table-properties style:width=\"8cm\" table:align=\"center\"/></style:style>",
+    "<style:style style:name=\"TM\" style:family=\"table\"><style:table-properties style:width=\"16cm\" table:align=\"margins\"/></style:style>",
+    "<style:style style:name=\"TI\" style:family=\"table\"><style:table-properties style:width=\"11cm\" table:align=\"margins\" fo:margin-left=\"2cm\" fo:margin-right=\"3cm\"/></style:style>",
+    "<style:style style:name=\"TP\" style:family=\"table\"><style:table-properties style:width=\"8cm\" style:rel-width=\"60%\" table:align=\"left\"/></style:style>",
+    "<style:style style:name=\"T25\" style:family=\"table\"><style:table-properties style:width=\"25cm\" table:align=\"left\"/></style:style>",
+    "<style:style style:name=\"R1\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"3cm\" style:rel-column-width=\"1000*\"/></style:style>",
+    "<style:style style:name=\"R3\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"5cm\" style:rel-column-width=\"3000*\"/></style:style>",
+    "<style:style style:name=\"B04\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"0.4cm\"/></style:style>",
+);
+
+fn wide(body: &str) -> Vec<u8> {
+    lo_odt(&(THINGS.to_owned() + WIDE), &(s("앞") + body + &s("뒤")))
+}
+
+/// 첫 줄 칸들의 너비(0.1mm).
+fn widths(b: &Bench) -> Vec<i64> {
+    b.now(|e| {
+        let of = |c: &Control| if let Control::Table(t) = c { Some(t.cells.iter().filter(|c| c.row == 0).map(|c| (f64::from(c.width) * 254.0 / 7200.0).round() as i64).collect()) } else { None };
+        e.core_for_test().document().sections[0].paragraphs[1].controls.iter().find_map(of).unwrap()
+    })
+}
+
+/// 표의 너비는 표 스타일이 정하고 열은 그 안에서 비율대로 나눈다(LibreOffice로 잰 값과 견준다, 쪽을 채우는 표는 양옆 0.2cm만큼 좁다).
+#[test]
+fn tables_are_as_wide_as_the_file_says() {
+    let near = |a: &[i64], b: &[i64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1);
+    let of = |style: &str, cols: &[&str]| {
+        let x = s("가");
+        let row: Vec<&str> = cols.iter().map(|_| x.as_str()).collect();
+        widths(&Bench::new("글.odt", &wide(&table(style, cols, &[&row]))))
+    };
+    for (style, cols, want) in [
+        ("T8", &["A3", "A5"][..], &[300, 500][..]),
+        ("T8", &["A3", "A3", "A5"], &[218, 218, 364]),
+        ("T8", &["A3"], &[800]),
+        ("T8", &["A3", ""], &[300, 500]),
+        ("T8", &["A3", "", ""], &[300, 250, 250]),
+        ("T8", &["", ""], &[400, 400]),
+        ("T8", &["R1", "R3"], &[200, 600]),
+        ("TC", &["A3", "A5"], &[300, 500]),
+        ("TP", &["A3", "A5"], &[360, 600]),
+        ("TI", &["A3", "A5"], &[413, 688]),
+        ("T0", &["A3", "A5"], &[593, 988]),
+        ("TN", &["A3", "A5"], &[593, 988]),
+        ("TM", &["A3", "A5"], &[593, 988]),
+        ("없음", &["A3", "A5"], &[593, 988]),
+        ("T25", &["A5", "A5"], &[790, 790]),
+        ("T6", &["B07", "B53"], &[71, 529]),
+        ("T6", &["B04", "B04", "B04", "A5"], &[71, 71, 71, 386]),
+    ] {
+        let got = of(style, cols);
+        assert!(near(&got, want), "{style} {cols:?}: {got:?}, 바라는 것 {want:?}");
+    }
+}
+
+/// 칸을 넣고 뺀 표도 파일이 정한 너비 그대로다.
+#[test]
+fn the_table_width_stays_when_columns_change() {
+    let (a, b, c) = (s("가"), s("긴 글이 든 칸"), s("다"));
+    let two: &[&[&str]] = &[&[&a, &b], &[&b, &c]];
+    let mut bad = String::new();
+    let mut see = |what: &str, doc: &[u8], cmds: &[EditCmd]| {
+        if let Some(why) = wrong(doc, cmds) {
+            bad += &format!("[{what}] {why}");
+        }
+    };
+    for (style, cols) in [("T8", ["A3", "A5"]), ("T0", ["A3", "A5"]), ("TN", ["A3", "A5"]), ("TM", ["A5", "A3"]), ("TI", ["A3", "A5"]), ("TP", ["R1", "R3"]), ("없음", ["", ""]), ("T8", ["A3", ""]), ("T25", ["A5", "A3"]), ("T6", ["B07", "B53"])] {
+        let doc = wide(&table(style, &cols, two));
+        for cmds in [
+            vec![col_at(1, 0, false)],
+            vec![col_at(1, 0, true)],
+            vec![col_at(1, 1, true)],
+            vec![drop_cols(1, 0, 0)],
+            vec![drop_cols(1, 1, 1)],
+            vec![col_at(1, 0, false), col_at(1, 2, true), drop_cols(1, 1, 1)],
+            vec![col_at(1, 1, true), row_at(1, 0, true), EditCmd::InsertText { at: cell(1, 1, 0, 0), text: "길게 이어지는 글을 넣는다".into() }],
+        ] {
+            see(&format!("{style} {cols:?}"), &doc, &cmds);
+        }
+    }
+    // 되풀이되는 열 정의, 정의가 모자란 표, 합친 칸.
+    let three: &[&[&str]] = &[&[&a, &b, &c], &[&b, &c, &a]];
+    let twice = table("T8", &["A3", "A5"], three).replacen("table:style-name=\"A3\"/>", "table:style-name=\"A3\" table:number-columns-repeated=\"2\"/>", 1);
+    let short = table("T8", &["A3", "A5"], three);
+    let merged = table("T8", &["A3", "A5", "A3"], &[&[&a, &b], &[&b, &c, &a]]).replacen("<table:table-cell ", "<table:table-cell table:number-columns-spanned=\"2\" ", 1).replacen("</table:table-cell>", "</table:table-cell><table:covered-table-cell/>", 1);
+    for (what, t) in [("되풀이", twice), ("모자람", short), ("합침", merged)] {
+        let doc = wide(&t);
+        for k in 0..3 {
+            see(what, &doc, &[col_at(1, k, false)]);
+            see(what, &doc, &[col_at(1, k, true)]);
+            see(what, &doc, &[drop_cols(1, k, k)]);
+            see(what, &doc, &[col_at(1, k, true), drop_cols(1, k, k)]);
+        }
+        see(what, &doc, &[drop_rows(1, 1, 1)]);
+        see(what, &doc, &[drop_rows(1, 1, 1), col_at(1, 1, true)]);
+    }
+    assert!(bad.is_empty(), "화면과 저장본이 다르다\n{bad}");
+}
+
+/// 글이 들어갈 자리가 없을 만큼 열이 많아지면 넣지 않는다.
+#[test]
+fn columns_stop_when_there_is_no_room() {
+    let x = s("가");
+    let row = [x.as_str(); 23];
+    let b = Bench::new("글.odt", &wide(&table("T8", &["A3"; 23], &[&row])));
+    refused(&b, col_at(1, 0, true), ErrorCode::TableTooNarrow);
+    b.run(drop_cols(1, 0, 0));
+    b.same("칸 빼기");
+    b.back();
+}

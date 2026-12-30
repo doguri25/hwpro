@@ -111,6 +111,7 @@ pub use table::clip::Cells;
 pub use cache::CacheStats;
 pub use build::{BuildBlock, ParaKind, ParaLink};
 pub use build_table::{BuildCell, BuildTable};
+pub(crate) use build_table::{Columns, Wide};
 pub(crate) use build::{Extras, ListPlace};
 pub(crate) use format::block_target;
 pub use cache::{RhwpCacheBudget, SvgCache};

@@ -72,10 +72,11 @@ pub(super) fn exec(
         EditCmd::TableInsertCol { table, col, right } => {
             let (col, right) = (*col, *right);
             let new_col = if right { col + 1 } else { col };
-            // 넣은 뒤 표가 놓일 자리보다 넓으면 맞춘다(T5). 같은 명령·같은 되돌리기 안이다.
+            // 넣은 뒤 표가 놓일 자리보다 넓으면 맞춘다(T5). 같은 명령·같은 되돌리기 안이다. ODT의 표는 너비를 따로 정한다(`build_table::settle`).
+            let ruled = journal.sourced() && !journal.marked();
             let op = |core: &mut DocumentCore, at: &TableAt| {
                 insert_col(core, at, col, right)?;
-                super::width::fit_to_place(core, table)
+                if ruled { Ok(()) } else { super::width::fit_to_place(core, table) }
             };
             run(core, journal, cmd, table, op, |_| (0, new_col))?
         }
