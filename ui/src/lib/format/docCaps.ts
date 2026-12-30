@@ -10,6 +10,8 @@ export interface DocCaps {
   marks: boolean;
   /** 문단 종류(제목·목록)를 줄머리 기호와 `/제목`·`/글머리표`·`/번호`·`/본문`으로 정하나. */
   blocks: boolean;
+  /** `format`이 안 되는 형식에서 문단을 글머리표·번호 목록이나 보통 문단으로 바꾸나(`/글머리표`·`/번호`·`/본문`). 제목은 `blocks`가 정한다. */
+  lists: boolean;
   /** 문단 안에서 줄만 나누나(Shift+Enter). */
   breaks: boolean;
   /** 링크를 걸고 떼나(`/링크`). */
@@ -43,17 +45,17 @@ export interface DocCaps {
 }
 
 export const MD_FORMAT_NOTE = '마크다운으로 적을 수 없는 서식입니다.';
-export const ODT_FORMAT_NOTE = 'ODT에서는 아직 할 수 없습니다. 글자 모양은 바꿀 수 있습니다.';
+export const ODT_FORMAT_NOTE = 'ODT에서는 아직 할 수 없습니다. 글자 모양과 목록은 바꿀 수 있습니다.';
 
-const ALL: DocCaps = { pictureSize: true, pictureLooks: true, format: true, letters: false, marks: false, blocks: false, breaks: true, links: true, bookmarks: true, memos: true, addMemo: true, slots: true, tables: true, tableMake: true, tableLooks: true, columnAlign: false, source: false, toc: true, note: '' };
+const ALL: DocCaps = { pictureSize: true, pictureLooks: true, format: true, letters: false, marks: false, blocks: false, lists: false, breaks: true, links: true, bookmarks: true, memos: true, addMemo: true, slots: true, tables: true, tableMake: true, tableLooks: true, columnAlign: false, source: false, toc: true, note: '' };
 
 /** 형식(`DocSummary.format`)별로 되는 일. 모르는 형식·null은 한글 문서와 같다(모두 됨). */
 export function docCaps(format: string | null | undefined): DocCaps {
   switch (format) {
     case 'md':
-      return { pictureSize: false, pictureLooks: false, format: false, letters: false, marks: true, blocks: true, breaks: true, links: true, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: true, source: true, toc: true, note: MD_FORMAT_NOTE };
+      return { pictureSize: false, pictureLooks: false, format: false, letters: false, marks: true, blocks: true, lists: true, breaks: true, links: true, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: true, source: true, toc: true, note: MD_FORMAT_NOTE };
     case 'odt':
-      return { pictureSize: true, pictureLooks: false, format: false, letters: true, marks: false, blocks: false, breaks: true, links: false, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: false, source: false, toc: false, note: ODT_FORMAT_NOTE };
+      return { pictureSize: true, pictureLooks: false, format: false, letters: true, marks: false, blocks: false, lists: true, breaks: true, links: false, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: false, source: false, toc: false, note: ODT_FORMAT_NOTE };
     default:
       return ALL;
   }

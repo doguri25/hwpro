@@ -357,7 +357,7 @@ fn locked_and_nested_are_refused() {
 }
 
 #[test]
-fn hancom_and_odt_refuse_block_kind() {
+fn hancom_refuses_block_kind_and_odt_refuses_new_headings() {
     let e = env();
     let hwpx = e.dir.path().join("글.hwpx");
     std::fs::write(&hwpx, bitgeul_core::testkit::hwpx_fixture(1)).unwrap();
@@ -365,10 +365,25 @@ fn hancom_and_odt_refuse_block_kind() {
     assert_eq!(e.m.edit(&id, vec![set(0, 0, BlockKind::Bullet)]).map(|_| ()), Err(ErrorCode::BadArgs));
     assert_eq!(e.m.format_state(&id, pos(0, 0), pos(0, 0)).unwrap().block, None);
     let odt = e.dir.path().join("글.odt");
-    std::fs::write(&odt, bitgeul_core::testkit::odt_sample()).unwrap();
+    let orig = bitgeul_core::testkit::odt_sample();
+    std::fs::write(&odt, &orig).unwrap();
     let id = e.open_file(&odt);
-    assert_eq!(e.m.edit(&id, vec![set(0, 0, BlockKind::Bullet)]).map(|_| ()), Err(ErrorCode::OdtEditUnsupported));
-    assert_eq!(e.m.format_state(&id, pos(0, 0), pos(0, 0)).unwrap().block, None);
+    let state = |id: &str, p: u32| e.m.format_state(id, pos(p, 0), pos(p, 0)).unwrap().block;
+    assert_eq!(state(&id, 0), Some(BlockKind::Heading(1)));
+    // ODT에서는 제목으로 바꾸지 못한다. 글머리표와 번호 목록, 본문은 된다(`tests/odt_list.rs`).
+    for p in [0, 1] {
+        assert_eq!(e.m.edit(&id, vec![set(p, p, BlockKind::Heading(2))]).map(|_| ()), Err(ErrorCode::OdtEditUnsupported));
+    }
+    e.m.edit(&id, vec![set(0, 1, BlockKind::Bullet)]).unwrap();
+    assert_eq!([0, 1, 2].map(|p| state(&id, p)), [Some(BlockKind::Bullet), Some(BlockKind::Bullet), Some(BlockKind::Body)]);
+    assert_eq!(e.m.save_now(&id).unwrap(), SaveState::Saved);
+    let copy = odt.with_file_name("다시.odt");
+    std::fs::copy(&odt, &copy).unwrap();
+    let again = e.open_file(&copy);
+    assert_eq!([0, 1, 2].map(|p| state(&again, p)), [0, 1, 2].map(|p| state(&id, p)));
+    e.m.undo(&id).unwrap().unwrap();
+    assert_eq!(e.m.save_now(&id).unwrap(), SaveState::Saved);
+    assert!(std::fs::read(&odt).unwrap() == orig, "되돌리면 받은 바이트");
 }
 
 #[test]

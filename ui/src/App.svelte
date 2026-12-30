@@ -96,7 +96,7 @@
   import { formatKey, type FormatAction } from './lib/format/shortcuts';
   import { docCaps } from './lib/format/docCaps';
   import { mdRejectText } from './lib/markdown/mdText';
-  import { TASK_NAME, blockCmd, blockItems, checkCmds, isBlockCmdName } from './lib/markdown/blockKinds';
+  import { TASK_NAME, blockCmd, blockItems, canBlock, checkCmds } from './lib/markdown/blockKinds';
   import { canLook, onlyMarks } from './lib/markdown/inlineMarks';
   import { FormatSession } from './lib/format/formatSession.svelte';
   import { CANDIDATES, actionCmd, actionName, buildCmd, commandItems, isEmptySel, pickItem, type BuildResult, type FormatBuilder, type FormatSel } from './lib/format/formatCmds';
@@ -318,7 +318,7 @@
     // 미주는 글만 고친다: 모양을 바꾸는 줄은 하나도 듣지 않는다.
     const textOnly = ed?.zoneKind === 'endnote';
     const noShape = !canEdit || textOnly || ed?.zone?.exists === false;
-    // 마크다운에는 굵게·기울임·취소선만, ODT에는 글자 모양만 적을 수 있다. 다른 모양 줄은 끈다(쳐서 내면 까닭을 말한다).
+    // 마크다운에는 굵게·기울임·취소선만, ODT에는 글자 모양과 목록만 적을 수 있다. 다른 모양 줄은 끈다(쳐서 내면 까닭을 말한다).
     const caps = docCaps(t.format);
     const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac, fonts: fontSubs.has }).map((it) =>
       !canLook(caps, it.id.split(':')[1]) ? { ...it, value: undefined, disabled: true } :
@@ -326,8 +326,8 @@
     );
     const tableRows = (g?: TableGroup) => (docCaps(t.format).tables ? tableCommandItems(g, docCaps(t.format)) : []).map((it) => (holdsObjects ? it : { ...it, disabled: true }));
     if (tableList) return tableRows(tableList);
-    // 마크다운의 문단 종류(제목·목록)는 한컴의 같은 이름(글머리표·번호) 줄을 대신해 맨 앞에 선다.
-    if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
+    // 마크다운의 문단 종류(제목·목록)와 ODT의 목록은 한컴의 같은 이름(글머리표·번호) 줄을 대신해 맨 앞에 선다.
+    if (caps.lists && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit, listsOnly: !caps.blocks }), ...rows.filter((it) => !canBlock(caps, it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
     if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: holdsObjects ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), ...(canEdit && ed?.zoneKind === 'textBox' ? boxLookItems() : []), ...(canEdit && docView?.pickedPicture() ? pictureShapeItems() : []), captionItem({ disabled: !canEdit }), tocItem({ disabled: !editable || !!ed?.zone }), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote })] : docCaps(t.format).toc ? [tocItem({ disabled: !editable })] : []), ...(docCaps(t.format).links ? anchorItems({ disabled: !canEdit || textOnly, titles: !docCaps(t.format).bookmarks }) : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...convertRows(t), ...historyCommandItems(), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), ...(docCaps(t.format).source ? [sourceItem()] : []), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
@@ -1838,7 +1838,7 @@
     return copied || done?.result != null;
   }
 
-  /** 마크다운 문단의 종류(`/제목 2`·`/글머리표`): 고른 범위의 문단 모두에. 거절은 편집 세션이 알린다. 실행했으면 true. */
+  /** 마크다운과 ODT 문단의 종류(`/제목 2`·`/글머리표`): 고른 범위의 문단 모두에. 거절은 편집 세션이 알린다. 실행했으면 true. */
   async function runBlock(name: string, arg: string): Promise<boolean> {
     const st = tab?.status;
     if (!tab || st?.state !== 'ready') return false;
@@ -1878,7 +1878,7 @@
 
   /** 막대·목록의 모양 명령(`/크기 12` → name `크기`, arg `12`). 실행했으면 true(막대를 비운다). */
   async function runFormat(name: string, arg: string): Promise<boolean> {
-    if (docCaps(tab?.format).blocks && isBlockCmdName(name)) return runBlock(name, arg);
+    if (canBlock(docCaps(tab?.format), name)) return runBlock(name, arg);
     const g = formatTarget(name);
     if (!g) return false;
     const { ed, f, docId } = g;

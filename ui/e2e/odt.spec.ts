@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { FIXTURE_DIR } from './env';
-import { clickGlyph, editBox, expect, notice, openForEdit, paperCells, paperText, pillState, test, workCopy, type Theme } from './fixtures';
+import { SAVED_PILL, clickGlyph, editBox, expect, notice, openForEdit, paperCells, paperText, pillState, test, workCopy, type Theme } from './fixtures';
 
 const OPEN_NOTICE = '화면 배치가 원래 프로그램과 다를 수 있습니다. 저장하는 내용은 원본 그대로입니다.';
 const LOCKED = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
@@ -75,14 +75,14 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
 
       await openForEdit(page, theme, path);
       await expect(notice(page)).toHaveText(OPEN_NOTICE);
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
 
       // 한 문단 안에 글을 넣으면 자동 저장된다.
       await clickGlyph(page, '첫');
       await expect(editBox(page)).toBeFocused();
       await page.keyboard.type('번째');
       await expect.poll(() => paperText(page)).toContain('첫번째문단입니다.');
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
       await expect.poll(() => contentXml(readFileSync(file)).includes('첫번째 문단입니다.'), { message: '저장된 글' }).toBe(true);
       const saved = readFileSync(file);
       expectOtherEntriesSame(orig, saved);
@@ -99,7 +99,7 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
       // 새 문단 맨 앞 Backspace: 도로 합쳐져 나누기 전 파일과 같다.
       await page.keyboard.press('Backspace');
       await expect.poll(() => readFileSync(file).equals(saved), { message: 'Backspace 뒤 파일' }).toBe(true);
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
 
       // 서식이 섞인 문단의 두 토막을 한꺼번에 지운다: 지운 글자만 빠지고 남은 글의 모양과 그 밖은 바이트 그대로다.
       await clickGlyph(page, '굵');
@@ -111,7 +111,55 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
       expectOtherEntriesSame(orig, readFileSync(file));
       await page.keyboard.press('Control+z');
       await expect.poll(() => readFileSync(file).equals(saved), { message: '되돌린 파일' }).toBe(true);
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
+    });
+
+    test('odt_lists_make_leave_undo', async ({ page, request, theme }) => {
+      const path = await workCopy(request, 'odt-sample.odt', `odt-list-${theme}`);
+      const file = join(FIXTURE_DIR, path);
+      const orig = readFileSync(file);
+      const xml = () => contentXml(readFileSync(file));
+      const bar = page.getByLabel('입력 막대');
+      const run = async (text: string) => {
+        await bar.fill(text);
+        await bar.press('Enter');
+      };
+
+      await openForEdit(page, theme, path);
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
+      // 명령 목록에는 목록과 본문만 있고, 제목과 할 일은 까닭을 말한다.
+      await clickGlyph(page, '첫');
+      await bar.fill('/');
+      const names = page.getByRole('option');
+      for (const [name, n] of [['글머리표', 1], ['번호', 1], ['본문', 1], ['제목 1', 0], ['할일', 0]] as const) await expect(names.filter({ hasText: name }), name).toHaveCount(n);
+      await run('/제목 2');
+      await expect(notice(page)).toHaveText('ODT에서는 아직 할 수 없습니다. 글자 모양과 목록은 바꿀 수 있습니다.');
+      expect(readFileSync(file).equals(orig)).toBe(true);
+
+      // 번호를 붙이고 Enter로 다음 항목을 만든다. 목록의 태그와 그 스타일만 늘고 뒤의 글은 그대로다.
+      await run('/번호');
+      await expect.poll(xml, { message: '번호를 붙인 글' }).toMatch(/<text:list text:style-name="[^"]+"><text:list-item><text:p [^>]*>첫 문단입니다\.<\/text:p><\/text:list-item><\/text:list>/);
+      await clickGlyph(page, '첫');
+      await page.keyboard.press('End');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('둘째');
+      await expect.poll(xml, { message: '둘째 항목' }).toMatch(/첫 문단입니다\.<\/text:p><\/text:list-item><text:list-item><text:p [^>]*>둘째<\/text:p><\/text:list-item><\/text:list>/);
+      // 화면에도 번호가 보인다.
+      await expect.poll(() => paperText(page)).toMatch(/1\.첫문단입니다\..*2\.둘째/s);
+      const tail = (x: string) => x.slice(x.indexOf('앞 글 <text:span'));
+      expect(tail(xml())).toBe(tail(contentXml(orig)));
+
+      // 항목 맨 앞의 Backspace는 먼저 목록에서 나온다.
+      await clickGlyph(page, '둘');
+      await page.keyboard.press('Home');
+      await page.keyboard.press('Backspace');
+      await expect.poll(xml, { message: '목록에서 나온 문단' }).toMatch(/첫 문단입니다\.<\/text:p><\/text:list-item><\/text:list><text:p [^>]*>둘째<\/text:p>/);
+
+      await expect(async () => {
+        await page.keyboard.press('Control+z');
+        await expect.poll(() => readFileSync(file).equals(orig), { timeout: 1500 }).toBe(true);
+      }).toPass({ timeout: 20_000 });
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
     });
 
     test('odt_table_cells_type_tab_save', async ({ page, request, theme }) => {
@@ -121,7 +169,7 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
       const xml = () => contentXml(readFileSync(file));
 
       await openForEdit(page, theme, path);
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
       // 진짜 표로 보인다(칸 일곱: 합친 제목 칸 하나와 두 칸짜리 줄 셋).
       expect(await paperCells(page)).toBe(7);
 
@@ -166,7 +214,7 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
         await page.keyboard.press('Control+z');
         await expect.poll(() => readFileSync(file).equals(orig), { timeout: 1500 }).toBe(true);
       }).toPass({ timeout: 20_000 });
-      await expect(pillState(page)).toHaveText('저장됨');
+      await expect(pillState(page)).toHaveText(SAVED_PILL);
     });
   });
 }

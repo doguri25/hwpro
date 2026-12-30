@@ -995,7 +995,7 @@ pub enum EditCmd {
         #[serde(skip)]
         rich: Option<Rich>,
     },
-    /// `start..end`가 걸친 문단 전부의 종류를 정한다(W2, 마크다운만. 다른 형식은 거절). 결과 커서는 `end`다.
+    /// `start..end`가 걸친 문단 전부의 종류를 정한다(W2, 마크다운과 ODT만. ODT는 제목으로 바꾸지 않는다. 다른 형식은 거절). 결과 커서는 `end`다.
     /// 태그가 `kind`라서 종류의 JSON 열쇠는 `block`이다.
     #[serde(rename_all = "camelCase")]
     SetBlockKind { start: TextPos, end: TextPos, block: BlockKind },
@@ -1466,6 +1466,9 @@ pub enum BlockKind {
     /// 겹 깊이(0부터)를 정한 글머리표. 핵심부만 쓰고(차례, `session/md_toc.rs`) JSON에는 나오지 않는다.
     #[serde(skip)]
     Nested(u8),
+    /// 본문 문단 `para`와 같은 종류, 같은 목록. 핵심부가 ODT의 문단을 합칠 때 끼워 넣는 것이고 화면은 보내지 않는다.
+    #[serde(skip)]
+    Same(u32),
 }
 
 /// 바꿀 값만 Some. 모두 None이면 BAD_ARGS.
@@ -1584,7 +1587,7 @@ pub struct FormatState {
     pub locked: bool,
     /// 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작하는가(N1). 표 칸 안이면 늘 거짓.
     pub page_break: bool,
-    /// 마크다운에서 종류를 바꿀 수 있는 첫 문단의 종류(W2). 다른 형식이거나 바꿀 수 없으면 없다.
+    /// 마크다운과 ODT에서 범위의 문단의 종류(W2). 다른 형식이거나, 바꿀 수 없거나, 여러 종류가 섞였으면 없다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<BlockKind>,
     /// 마크다운에서 범위(커서면 앞 글자)의 글이 모두 취소선인가(W3). 다른 형식이면 없다.

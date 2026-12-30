@@ -312,11 +312,12 @@ fn lines(core: &DocumentCore, p: &Paragraph, pad: &str, out: &mut Vec<String>) {
     }
 }
 
-/// 문서를 통째로 글로: 쪽 수, 문단과 표와 그림의 모양.
+/// 문서를 통째로 글로: 쪽 수, 문단과 그 기호나 번호, 표와 그림의 모양.
 pub fn whole(core: &DocumentCore) -> Vec<String> {
     let mut out = vec![format!("{}쪽", core.page_count())];
-    for (i, p) in core.document().sections[0].paragraphs.iter().enumerate() {
-        lines(core, p, &format!("{i} "), &mut out);
+    let heads = bitgeul_core::testkit::outline(core);
+    for (i, (p, (head, _))) in core.document().sections[0].paragraphs.iter().zip(heads).enumerate() {
+        lines(core, p, &format!("{i} {}", head.map_or_else(String::new, |(mark, depth)| format!("[{mark} {depth}] "))), &mut out);
     }
     out
 }

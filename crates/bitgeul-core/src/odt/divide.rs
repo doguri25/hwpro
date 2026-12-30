@@ -9,6 +9,7 @@
 //! - 앉지 않은 문단은 앞 문단의 조각에서 나뉜 새 문단이고(`regrouped`), 앞에 앉은 문단이 없으면 무리의 맨 앞(문서 맨 앞이나 잠긴
 //!   조각 뒤)에 더한다(`added`).
 //! - 아무도 앉지 않은 조각은 앞 조각에 합쳐지거나, 앞이 없거나 앞 글이 그대로면 뺀다(`removed`).
+//! - 목록의 문단은 같은 목록의 같은 깊이에서 온 조각에만 앉는다. 자리가 바뀐 문단은 새 문단으로 적는다(`OdtEdits::spots`).
 //! - 제목인 새 문단은 같은 수준의 제목 조각에 딸려야만 제목으로 저장된다. 딸릴 곳이 없으면 본문이고, 그 사실을 돌려준다(화면을
 //!   저장본에 맞춘다).
 
@@ -18,14 +19,54 @@ use super::blocks::{align, cut, Model, OdtEdits, Regroup};
 use super::ink::{untouched, Inks, Seat};
 use super::object::Object;
 use super::read::{Frag, FragKind, OdtMap};
+use crate::engine::lists::ListSpot;
 use super::write::can_edit;
+
+/// 문단의 갈래.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Rank {
+    #[default]
+    Body,
+    /// 1~6.
+    Heading(u8),
+    List(ListSpot),
+}
+
+impl Rank {
+    pub fn of(f: &Frag) -> Rank {
+        match (f.kind, &f.list) {
+            (FragKind::H { level }, _) => Rank::Heading(level),
+            (_, Some(at)) => Rank::List(at.spot),
+            _ => Rank::Body,
+        }
+    }
+
+    pub fn heading(self) -> bool {
+        matches!(self, Rank::Heading(_))
+    }
+
+    /// 그 문단에서 나온 새 문단의 갈래: 항목이 정한 번호는 잇지 않는다.
+    pub fn fresh(self) -> Rank {
+        match self {
+            Rank::List(s) => Rank::List(ListSpot { start: None, ..s }),
+            _ => self,
+        }
+    }
+
+    pub fn spot(self) -> Option<ListSpot> {
+        match self {
+            Rank::List(s) => Some(s),
+            _ => None,
+        }
+    }
+}
 
 /// 화면의 문단 모양: 모양 번호와, 새 쪽에서 시작하는가.
 pub(crate) type Frame = (u16, bool);
 
-/// 문단 하나: 글과 제목 수준(본문이면 `None`), 글자의 모양(모르면 비었다), 화면의 문단 모양(모르면 `None`), 글 대신 놓인 새 그림이나 표, 꼭 써야 하는
-/// 스타일(그림이 빠진 문단이 쓰던 것. 조각에 앉지 않는다).
-pub(crate) type Para<'a> = (&'a str, Option<u8>, &'a Inks, Option<Frame>, Option<&'a Object>, Option<&'a Model>);
+/// 문단 하나: 글과 갈래, 글자의 모양(모르면 비었다), 화면의 문단 모양(모르면 `None`), 글 대신 놓인 새 그림이나 표, 꼭 써야 하는 스타일(그림이 빠진
+/// 문단이 쓰던 것. 조각에 앉지 않는다).
+pub(crate) type Para<'a> = (&'a str, Rank, &'a Inks, Option<Frame>, Option<&'a Object>, Option<&'a Model>);
 
 /// 무리 하나.
 pub(crate) struct Run<'a> {
@@ -95,14 +136,11 @@ fn touched(run: &Run, bases: &[&str]) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// 무리를 고침으로 옮겨 `out`에 더하고, 문단마다 실제로 저장될 제목 수준을 준다. 적을 수 있는지는 `can_write`가 본다.
-pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<u8>> {
+/// 무리를 고침으로 옮겨 `out`에 더하고, 문단마다 실제로 저장될 갈래를 준다. 적을 수 있는지는 `can_write`가 본다.
+pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
     let n = run.frags.len();
     let base = |i: usize| map.frag(run.frags[i]).map_or("", |f| f.plain_text.as_str());
-    let level = |i: usize| match map.frag(run.frags[i]).map(|f| f.kind) {
-        Some(FragKind::H { level }) => Some(level),
-        _ => None,
-    };
+    let level = |i: usize| map.frag(run.frags[i]).map_or(Rank::Body, Rank::of);
     // 조각의 글 그대로인가.
     let whole = |j: usize, i: usize| run.paras[j].0 == base(i) && !base(i).is_empty();
     let touched = touched(run, &(0..n).map(base).collect::<Vec<_>>());
@@ -119,7 +157,7 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
         let like = |i: usize| frame.is_some() && run.frames.get(i).copied().flatten() == frame;
         let known = (0..n).any(like) || frame.is_some_and(|f| run.models.contains_key(&f));
         let fits = |i: usize| !known || like(i);
-        let mut want = want.filter(|_| (now.unwrap_or(0)..n).any(|i| level(i) == want));
+        let mut want = if want.heading() && !(now.unwrap_or(0)..n).any(|i| level(i) == want) { Rank::Body } else { want };
         let seat = if object.is_some() || given.is_some() {
             // 그림과 표, 그림이 빠진 문단은 조각의 자리를 잇지 않는다.
             None
@@ -140,9 +178,8 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
             let mut ours = mine.iter().copied().filter(|i| next.contains(i));
             let own = ours.clone().find(|i| fits(*i) && level(*i) == want).or(ours.next().filter(|i| fits(*i) && mine.first() == Some(i)));
             // 새로 친 제목은 딸릴 제목 조각이 있어야 한다.
-            let head = || next.clone().find(|i| mine.is_empty() && want.is_some() && now.and_then(level) != want && level(*i) == want);
-            // 앉은 문단이 아직 없으면 종류가 달라도 자기 글이 나온 조각에 앉는다.
-            own.filter(|i| level(*i) == want).or(first.then_some(0)).or(own.filter(|_| now.is_none())).or_else(head)
+            let head = || next.clone().find(|i| mine.is_empty() && want.heading() && now.map(level) != Some(want) && level(*i) == want);
+            own.filter(|i| level(*i) == want).or(first.then_some(0)).or_else(head)
         };
         free = mine.last().map_or(free, |i| free.max(i + 1));
         if seat.is_some() {
@@ -150,8 +187,10 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
         }
         if let Some((at, paras)) = seats.last_mut() {
             // 조각에 앉은 문단은 그 조각의 태그를 이어받고, 뒤따르는 새 문단은 같은 수준의 제목이거나 본문이다.
-            let here = at.and_then(level);
-            want = if seat.is_some() { here } else { want.filter(|_| here == want) };
+            let here = at.map(level).unwrap_or_default();
+            if seat.is_some() || (want.heading() && here != want) {
+                want = if seat.is_some() { here } else { Rank::Body };
+            }
             paras.push((text, want, inks, frame, object, given));
         }
         levels.push(want);
@@ -160,6 +199,11 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
     let model = |out: &mut OdtEdits, at: Seat, p: &Para| {
         if let Some(m) = p.5.or_else(|| run.models.get(&p.3?)) {
             out.models.insert(at, m.clone());
+        }
+    };
+    let spot = |out: &mut OdtEdits, at: Seat, p: &Para| {
+        if let Some(s) = p.1.spot().filter(|_| p.4.is_none()) {
+            out.spots.insert(at, s);
         }
     };
     let object = |out: &mut OdtEdits, at: Seat, p: &Para| {
@@ -174,6 +218,7 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
                 note(out, Seat::Added(out.added.len()), p.2);
                 model(out, Seat::Added(out.added.len()), p);
                 object(out, Seat::Added(out.added.len()), p);
+                spot(out, Seat::Added(out.added.len()), p);
                 out.added.push((run.after, p.0.to_owned()));
             }
             out.removed.extend(&run.frags[..end]);
@@ -201,14 +246,17 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
                     note(out, Seat::Group(out.regrouped.len(), j), p.2);
                     object(out, Seat::Group(out.regrouped.len(), j), p);
                     // 첫 문단은 조각의 태그를 그대로 쓴다.
-                    if j > 0 && p.1.is_none() && (p.3 != run.frames.get(s).copied().flatten() || level(s).is_some() || p.5.is_some()) {
+                    if j > 0 {
+                        spot(out, Seat::Group(out.regrouped.len(), j), p);
+                    }
+                    if j > 0 && !p.1.heading() && (p.3 != run.frames.get(s).copied().flatten() || level(s) != Rank::Body || p.5.is_some()) {
                         model(out, Seat::Group(out.regrouped.len(), j), p);
                     }
                 }
                 out.regrouped.push(Regroup {
                     frags: frags.to_vec(),
                     texts: paras.iter().map(|p| p.0.to_owned()).collect(),
-                    heads: paras.iter().map(|p| p.1.is_some()).collect(),
+                    heads: paras.iter().map(|p| p.1.heading()).collect(),
                 });
             }
         }

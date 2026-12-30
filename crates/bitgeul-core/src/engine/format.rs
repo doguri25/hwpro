@@ -546,8 +546,8 @@ pub(super) enum Job {
     Json(String),
     /// 정해 둔 모양 번호(서식 옮기기).
     Look(brush::Stroke),
-    /// 종류 명령이 따를 문단의 (문단 모양, 글자 모양).
-    Like(u16, u32),
+    /// 정해 둔 문단 모양과 바탕 글자 모양(문단의 종류).
+    Frame(u16, u32),
 }
 
 /// 모양만 바꾸는 명령인가(서식 붙이기까지). 이어지는 동안 갈무리를 함께 쓴다(`Run`).
@@ -643,7 +643,8 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             if !start.cell.is_empty() {
                 return Err(EngineError::bad_position());
             }
-            block_target(*block).map(drop)
+            // 다른 문단을 닮게 하는 종류는 문서를 보아야 안다(`exec_block`).
+            if matches!(block, BlockKind::Same(_)) { Ok(()) } else { block_target(*block).map(drop) }
         }
         _ => Ok(()),
     }
@@ -906,10 +907,10 @@ pub(super) fn apply_job(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, job:
     match job {
         Job::Json(json) => apply_one(core, cmd, t, json),
         Job::Look(stroke) => brush::apply(core, t, stroke),
-        Job::Like(pid, cid) => {
-            let (s, p) = (t.pos.section as usize, t.pos.para as usize);
-            looks::rebase(core, s, p, *cid);
-            core.set_para_shape_id_native(s, p, *pid).map(drop).map_err(rhwp_err("종류 바꾸기"))
+        Job::Frame(pid, cid) => {
+            let (sec, para) = (t.pos.section as usize, t.pos.para as usize);
+            looks::rebase(core, sec, para, *cid);
+            core.set_para_shape_id_native(sec, para, *pid).map(drop).map_err(rhwp_err("종류 바꾸기"))
         }
     }
 }
@@ -1468,6 +1469,7 @@ pub(crate) fn block_target(block: BlockKind) -> Result<ParaKind, EngineError> {
         BlockKind::Nested(depth) if depth <= build::MAX_LIST_DEPTH => ParaKind::Item { depth, ordered: false },
         BlockKind::Nested(_) => return Err(bad_args(ErrorCode::BadArgs)),
         BlockKind::Number => ParaKind::Item { depth: 0, ordered: true },
+        BlockKind::Same(_) => return Err(bad_args(ErrorCode::BadArgs)),
     })
 }
 
@@ -1512,34 +1514,47 @@ fn exec_block(
     block: BlockKind,
     targets: &[Target],
 ) -> Result<(Undo, Executed), EngineError> {
-    let kind = block_target(block)?;
-    if build::ids_of(core, kind).is_none() {
-        return Err(bad_args(ErrorCode::BadArgs));
-    }
     let mut todo = Vec::new();
-    for t in targets {
-        if build::kind_of(core, paragraph(core, &t.pos)?) != Some(kind) {
-            todo.push(t);
+    // 받은 모양을 입힌 문서(ODT)면 문단마다 입을 모양. 다른 문단을 보고 정하므로 창(`Window`)으로 줄이기 전에 정한다.
+    let mut frames: Vec<(u16, u32)> = Vec::new();
+    let mut plain = None;
+    if let BlockKind::Same(n) = block {
+        let like = looks::frame_of(core, n as usize).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
+        for t in targets {
+            if paragraph(core, &t.pos)?.para_shape_id != like.0 {
+                todo.push(t);
+                frames.push(like);
+            }
         }
+    } else {
+        let kind = block_target(block)?;
+        if build::ids_of(core, kind).is_none() {
+            return Err(bad_args(ErrorCode::BadArgs));
+        }
+        for t in targets {
+            if build::kind_of(core, paragraph(core, &t.pos)?) != Some(kind) {
+                todo.push(t);
+            }
+        }
+        frames = looks::frames_for(core, todo.iter().map(|t| &t.pos), kind, journal);
+        // 마크다운의 빠른 길은 종류만 바꾼다.
+        plain = Some(kind).filter(|_| frames.is_empty());
     }
     let (Some(first), Some(last)) = (todo.first(), todo.last()) else {
         return Ok((Undo::Restyle { saves: Saves::default() }, Executed::Unchanged));
     };
     let paras = todo.iter().map(|t| capture(core, &t.pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, &first.pos)?;
-    if todo.iter().all(|t| quick::takes(core, journal, &t.pos)) {
+    if let Some(kind) = plain.filter(|_| todo.iter().all(|t| quick::takes(core, journal, &t.pos))) {
         todo.iter().try_for_each(|t| quick::retype(core, journal, &t.pos, kind))?;
         return Ok((Undo::Held, Executed::Changed));
     }
     quick::catch_up(core, journal)?;
     let pending = Pending::of(core, &first.pos, &last.pos)?;
-    // 받은 모양을 입힌 문서(ODT)의 새 문단은 가까운 같은 종류의 문단을 따른다(저장본도 그렇다). 창 안에는 그 문단이 없을 수 있어 먼저 찾는다.
-    let plain = journal.plain.filter(|_| kind == build::ParaKind::Body);
-    let like = looks::nearest(core, first.pos.section as usize, first.pos.para as usize, kind).or(plain);
-    let job = like.map_or_else(|| Job::Json(String::new()), |(p, c)| Job::Like(p, c));
     let mut window = if todo.len() > 1 { Window::new(core, cmd, &first.pos) } else { None };
     let mut done = Ok(());
-    for t in &todo {
+    for (i, t) in todo.iter().enumerate() {
+        let job = frames.get(i).map_or_else(|| Job::Json(String::new()), |f| Job::Frame(f.0, f.1));
         done = match window.as_mut() {
             Some(w) => w.apply(core, cmd, t, &job),
             None => apply_job(core, cmd, t, &job),

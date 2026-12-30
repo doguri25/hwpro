@@ -4,8 +4,8 @@
 
 mod odt_kit;
 
-use bitgeul_core::protocol::{EditCmd, SaveState};
-use odt_kit::{at, lo_odt, p, table, Bench, THINGS};
+use bitgeul_core::protocol::{BlockKind, EditCmd, ErrorCode, SaveState};
+use odt_kit::{at, h, lo_odt, p, style, table, Bench, THINGS};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{CharShapeRef, ColumnBreakType};
 use rhwp::model::style::Alignment;
@@ -126,4 +126,129 @@ fn a_table_that_would_look_otherwise_is_not_saved() {
             refuses(&format!("{what} {name}"), &b);
         }
     }
+}
+
+/// 겹 목록과 글머리표 목록이 든 문서. 첫 문단만 목록 밖이다.
+fn lists() -> Bench {
+    let place = |n: u32| format!("<style:list-level-properties text:space-before=\"{n}cm\" text:min-label-width=\"0.6cm\"/>");
+    let num = |n: u32, f: &str| format!("<text:list-level-style-number text:level=\"{n}\" style:num-suffix=\".\" text:display-levels=\"{n}\" style:num-format=\"{f}\">{}</text:list-level-style-number>", place(n));
+    let dot = format!("<text:list-level-style-bullet text:level=\"1\" text:bullet-char=\"•\">{}</text:list-level-style-bullet>", place(1));
+    let autos = format!("{THINGS}<text:list-style style:name=\"L1\">{}{}</text:list-style><text:list-style style:name=\"L2\">{dot}</text:list-style>", num(1, "1"), num(2, "가"));
+    let item = |inner: &str| format!("<text:list-item>{inner}</text:list-item>");
+    let inner = format!("<text:list>{}{}</text:list>", item(&p("Standard", "안 하나")), item(&p("Standard", "안 둘")));
+    let body = p("Standard", "앞 글")
+        + &format!("<text:list text:style-name=\"L1\">{}{}</text:list>", item(&(p("Standard", "하나") + &inner)), item(&p("Standard", "둘")))
+        + &format!("<text:list text:style-name=\"L2\">{}</text:list>", item(&p("Standard", "점")))
+        + &p("Standard", "끝");
+    Bench::new("글.odt", &lo_odt(&autos, &body))
+}
+
+/// 문단 `para`의 문단 모양을 그 자리에서 바꾼다: 저장은 어느 목록의 어느 깊이인지 모양의 번호로 안다.
+fn reshape(core: &mut DocumentCore, para: usize, f: impl FnOnce(&mut rhwp::model::style::ParaShape)) {
+    let id = usize::from(core.document().sections[0].paragraphs[para].para_shape_id);
+    f(&mut core.document_mut().doc_info.para_shapes[id]);
+    core.refresh_section_native(0).unwrap();
+}
+
+/// 화면에 그려진 번호와 기호, 깊이와 자리가 저장본의 것과 다르면 저장하지 않는다. 고친 문단이 아니어도 그렇다.
+#[test]
+fn a_list_that_would_look_otherwise_is_not_saved() {
+    use rhwp::model::paragraph::NumberingRestart;
+    use rhwp::model::style::HeadType;
+    type Change = fn(&mut DocumentCore);
+    let changes: [(&str, Change); 7] = [
+        ("번호", |core| {
+            core.document_mut().sections[0].paragraphs[4].numbering_restart = Some(NumberingRestart::NewStart(7));
+            core.refresh_section_native(0).unwrap();
+        }),
+        ("안쪽 번호", |core| {
+            core.document_mut().sections[0].paragraphs[3].numbering_restart = Some(NumberingRestart::NewStart(5));
+            core.refresh_section_native(0).unwrap();
+        }),
+        ("기호", |core| {
+            let id = core.document().sections[0].paragraphs[5].para_shape_id;
+            let bullet = usize::from(core.document().doc_info.para_shapes[usize::from(id)].numbering_id) - 1;
+            core.document_mut().doc_info.bullets[bullet].bullet_char = '▪';
+        }),
+        ("깊이", |core| reshape(core, 3, |s| s.para_level += 1)),
+        ("자리", |core| reshape(core, 4, |s| s.margin_left += 1_000)),
+        ("머리", |core| reshape(core, 5, |s| s.head_type = HeadType::None)),
+        ("없는 목록", |core| {
+            let item = core.document().sections[0].paragraphs[5].para_shape_id;
+            let head = core.document().doc_info.para_shapes[usize::from(item)].clone();
+            reshape(core, 6, |s| (s.head_type, s.numbering_id, s.margin_left, s.attr1) = (head.head_type, head.numbering_id, head.margin_left, head.attr1));
+        }),
+    ];
+    for (what, change_it) in changes {
+        for edited in [0, 2] {
+            let b = lists();
+            b.run(ins(edited, "새 "));
+            b.same("고친 뒤");
+            b.run(ins(edited, "또 "));
+            change(&b, change_it);
+            refuses(what, &b);
+        }
+    }
+}
+
+/// 목록이 든 문서의 저장은 헛되이 막히지 않는다: 나누고 합치고, 목록을 만들고 풀고, 모두 되돌려도 저장된다.
+#[test]
+fn edits_around_lists_are_saved_as_they_show() {
+    let b = lists();
+    let was = std::fs::read(&b.path).unwrap();
+    let kind = |from: usize, to: usize, block| EditCmd::SetBlockKind { start: at(from, 0), end: at(to, 0), block };
+    let steps = [
+        EditCmd::SplitParagraph { at: at(2, 2) },
+        ins(3, "New 3 "),
+        EditCmd::JoinWithPrevious { at: at(4, 0) },
+        kind(0, 0, BlockKind::Number),
+        kind(0, 0, BlockKind::Body),
+        kind(5, 6, BlockKind::Bullet),
+        kind(4, 4, BlockKind::Body),
+        EditCmd::DeleteRange { from: at(1, 1), to: at(3, 1) },
+    ];
+    for (i, cmd) in steps.into_iter().enumerate() {
+        b.run(cmd);
+        b.same(&format!("{i}째"));
+    }
+    while b.m.undo(&b.id).unwrap().is_some() {}
+    assert_eq!(b.m.save_now(&b.id).unwrap(), SaveState::Saved);
+    assert!(std::fs::read(&b.path).unwrap() == was, "모두 되돌림");
+}
+
+/// 새 쪽에서 시작하는 문단은 이웃한 목록에 들지 않고 새 목록이 된다: 쪽 나눔이 화면과 저장본에 함께 남는다. 그렇게 적을 수 없는 제목은 명령을 할 때
+/// 거절한다. 받아 놓고 저장에서 막히지 않는다.
+#[test]
+fn a_paragraph_on_a_new_page_becomes_a_list_of_its_own() {
+    let cut = "fo:break-before=\"page\"";
+    let autos = format!("{THINGS}{}{}", style("paragraph", "P2", "Standard", &format!("{cut} fo:margin-left=\"0.5in\""), ""), style("paragraph", "H2", "Heading_20_2", cut, ""));
+    let head = h(2, "새 쪽 제목").replace("Heading_20_2", "H2");
+    assert!(head.contains("\"H2\""), "{head}");
+    let b = Bench::new("글.odt", &lo_odt(&autos, &(p("Standard", "하나") + &p("Standard", "둘") + &p("P2", "새 쪽 page") + &p("Standard", "넷") + &head + &p("Standard", "끝"))));
+    let kind = |from: usize, to: usize, block| EditCmd::SetBlockKind { start: at(from, 0), end: at(to, 0), block };
+    let cuts = |b: &Bench| b.now(|e| e.core_for_test().document().sections[0].paragraphs.iter().map(|p| p.column_type == ColumnBreakType::Page).collect::<Vec<_>>());
+    let was = cuts(&b);
+    assert_eq!(was, [false, false, true, false, true, false]);
+    for block in [BlockKind::Bullet, BlockKind::Number] {
+        b.run(kind(0, 1, block));
+        b.same("이웃 목록");
+        for to in [2, 3] {
+            b.run(kind(2, to, block));
+            b.same("새 쪽의 문단");
+            assert_eq!(cuts(&b), was);
+            assert!(b.body().contains("text:style-name=\"P2\""), "{}", b.body());
+        }
+        b.run(ins(2, "더 "));
+        b.same("새 쪽의 항목에 친 글");
+        b.run(kind(2, 3, BlockKind::Body));
+        b.same("목록에서 나옴");
+        assert_eq!(cuts(&b), was);
+        for (from, to) in [(4, 4), (3, 5)] {
+            assert_eq!(b.m.edit(&b.id, vec![kind(from, to, block)]).unwrap_err(), ErrorCode::OdtEditUnsupported);
+            b.same("거절한 뒤");
+        }
+        assert_eq!(b.m.edit(&b.id, vec![kind(4, 4, BlockKind::Body)]).unwrap_err(), ErrorCode::OdtEditUnsupported);
+        b.same("제목을 거절한 뒤");
+    }
+    b.back();
 }

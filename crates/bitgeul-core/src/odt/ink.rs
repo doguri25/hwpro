@@ -14,13 +14,15 @@ use std::sync::Arc;
 use super::look::{family, lacking, length, Attrs, Chain, Styles};
 use super::read::Frag;
 use super::blocks::attr_value;
-use super::scan::{attr_spans, local, EvKind, Walker};
+use super::scan::{attr_spans, local, EvKind, Walker, TEXT_NS};
 use super::OdtMap;
 use crate::engine::looks::{CharLook, Tone};
 use crate::engine::seen::worn;
 use crate::protocol::ErrorCode;
 
 const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
+/// `Dyes::style`에서 목록 스타일의 갈래.
+const LIST: &str = "list";
 const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 
 /// 화면 글자 하나의 모양.
@@ -284,10 +286,25 @@ impl<'a> Dyes<'a> {
         if let Some(m) = more.iter().find(|m| m.0 .0 == family && m.0 .1 == props) {
             return m.1.clone();
         }
-        let taken = |n: &String| self.styles.has_named(family, n) || self.written(n) || more.iter().any(|m| m.0 .0 == family && m.1 == *n);
+        let taken = |n: &String| self.styles.has_named(family, n) || self.written(n) || (family == LIST && self.styles.lists.contains_key(n)) || more.iter().any(|m| m.0 .0 == family && m.1 == *n);
         let name = (1..).map(|i| format!("BG{i}")).find(|n| !taken(n)).unwrap_or_default();
         more.push(((family, props), name.clone()));
         name
+    }
+
+    /// 새 목록 스타일의 이름. 자리는 문단의 여백에 더해지는 옛 방식으로 적는다: 새 방식(`label-alignment`)에서는 문단 스타일의 여백이 목록의 자리를 없애거나
+    /// 쓰이지 않아, 여백이 있는 본문을 목록으로 만들면 자리가 달라진다.
+    pub fn list(&self, ordered: bool) -> String {
+        let props = (1..=10).map(|n| {
+            let place = format!("<style:list-level-properties text:space-before=\"{:.3}cm\" text:min-label-width=\"0.635cm\"/>", f64::from(n) * 0.635);
+            if ordered {
+                format!("<text:list-level-style-number text:level=\"{n}\" style:num-suffix=\".\" style:num-format=\"1\">{place}</text:list-level-style-number>")
+            } else {
+                let c = ['•', '◦', '▪'][(n as usize - 1) % 3];
+                format!("<text:list-level-style-bullet text:level=\"{n}\" text:bullet-char=\"{c}\">{place}</text:list-level-style-bullet>")
+            }
+        });
+        self.style(LIST, props.collect())
     }
 
     /// 새 개체의 이름: `first`가 준 이름부터 하나씩 센다.
@@ -314,7 +331,10 @@ impl<'a> Dyes<'a> {
             }
             out.push_str("/></style:style>");
         }
-        for ((family, props), name) in more.iter() {
+        for ((_, props), name) in more.iter().filter(|m| m.0 .0 == LIST) {
+            out.push_str(&format!("<text:list-style{} xmlns:text=\"{TEXT_NS}\" style:name=\"{name}\">{props}</text:list-style>", spot.decls));
+        }
+        for ((family, props), name) in more.iter().filter(|m| m.0 .0 != LIST) {
             out.push_str(&format!("<style:style{} style:name=\"{name}\" style:family=\"{family}\">{props}</style:style>", spot.decls));
         }
         bred.iter().for_each(|b| out.push_str(&b.xml));

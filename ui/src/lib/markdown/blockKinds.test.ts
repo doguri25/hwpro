@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import { parseCommand } from '../chrome/commands';
 import { scopeItems } from '../chrome/inputMode';
+import { docCaps } from '../format/docCaps';
 import type { TextPos } from '../protocol';
-import { BLOCK_TEXT, blockCmd, blockItems, blockMark, isBlockCmdName } from './blockKinds';
+import { BLOCK_TEXT, blockCmd, blockItems, blockMark, canBlock, isBlockCmdName } from './blockKinds';
 
 const pos = (para: number, offset: number): TextPos => ({ section: 0, para, offset, cell: [] });
 
@@ -70,5 +71,17 @@ describe('막대 명령', () => {
     for (const it of items) expect(cmd(`/${it.name}`)).toHaveProperty('cmd');
     expect(scopeItems(items, 'para')).toEqual(items);
     expect(blockItems({ disabled: true }).every((i) => i.disabled)).toBe(true);
+  });
+
+  test('odt에서는 목록과 본문만이고, 치는 기호는 알리지 않는다', () => {
+    const items = blockItems({ listsOnly: true });
+    expect(items.map((i) => [i.name, i.hint])).toEqual([['글머리표', undefined], ['번호', undefined], ['본문', BLOCK_TEXT.bodyHint]]);
+    expect(scopeItems(items, 'para')).toEqual(items);
+    expect(blockItems({ listsOnly: true, disabled: true }).every((i) => i.disabled)).toBe(true);
+    const names = ['제목', '글머리표', '번호', '할일', '본문', '굵게'];
+    const can = (format: string) => names.filter((n) => canBlock(docCaps(format), n));
+    expect(can('odt')).toEqual(['글머리표', '번호', '본문']);
+    expect(can('md')).toEqual(['제목', '글머리표', '번호', '할일', '본문']);
+    expect(can('hwpx')).toEqual([]);
   });
 });

@@ -313,6 +313,8 @@ export class EditorSession {
 
   /** 줄머리 기호(`# `·`- `·`1. `)를 치면 그 문단의 종류를 정한다(마크다운). 위쪽(DocView)이 켠다. */
   blocks = false;
+  /** 문단을 목록과 보통 문단으로 바꿀 수 있는 형식인가(`docCaps`). 그러면 항목 맨 앞의 Backspace는 목록에서 먼저 나온다. */
+  lists = false;
   /** 문단 안에서 줄을 나눌 수 있는 형식인가(`docCaps`). 아니면 Shift+Enter는 까닭만 알린다. */
   breaks = true;
   /** 글자·문단 모양을 바꿀 수 있는 형식인가(`docCaps`). 아니면 서식까지 붙이기는 글만 붙인다. */
@@ -1948,10 +1950,11 @@ export class EditorSession {
         if (after !== undefined && !i.by) return this.cutNote(at, after);
         if (after !== undefined && (i.by === 'wordLeft' || at.offset === 0)) return;
         if (at.offset === 0) {
-          // 쪽 나누기로 새 쪽에서 시작하는 문단이면 합치기 전에 쪽 나눔부터 지운다(다음 Backspace가 합친다). 제목·목록도 먼저 본문이 된다.
+          // 쪽 나누기로 새 쪽에서 시작하는 문단이면 합치기 전에 쪽 나눔부터 지운다(다음 Backspace가 합친다). 목록과 마크다운의 제목도 먼저 본문이 된다.
           const first = await this.firstState(at);
           if (first?.pageBreak) return this.edit([{ kind: 'PageBreak', at, on: false }]);
-          if (first?.block && first.block.kind !== 'body') return this.edit([{ kind: 'SetBlockKind', start: at, end: at, block: { kind: 'body' } }]);
+          const kind = first?.block?.kind ?? 'body';
+          if (kind !== 'body' && (kind !== 'heading' || this.blocks)) return this.edit([{ kind: 'SetBlockKind', start: at, end: at, block: { kind: 'body' } }]);
           return this.edit([{ kind: 'JoinWithPrevious', at }]);
         }
         let m = await this.backend.docMove(this.docId, at, i.by ?? 'left', null);
@@ -2109,9 +2112,9 @@ export class EditorSession {
     return true;
   }
 
-  /** `at`의 본문 문단의 지금 값(쪽 나누기, 마크다운이면 종류). 첫 문단은 종류만 볼 것이 있다. 못 물으면 null(지금처럼 합친다). */
+  /** `at`의 본문 문단의 지금 값(쪽 나누기, 마크다운과 ODT면 종류). 첫 문단은 종류만 볼 것이 있다. 못 물으면 null(지금처럼 합친다). */
   private async firstState(at: TextPos): Promise<FormatState | null> {
-    if (at.cell.length > 0 || (at.para === 0 && !this.blocks)) return null;
+    if (at.cell.length > 0 || (at.para === 0 && !this.lists)) return null;
     return this.backend.docFormat(this.docId, at, at).catch(() => null);
   }
 

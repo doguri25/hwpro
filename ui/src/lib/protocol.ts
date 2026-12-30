@@ -306,7 +306,10 @@ export type EditCmd =
    * 입힌다. 마지막에 기억한 `clip`이 아니면 BAD_ARGS.
    */
   | { kind: 'PasteRich'; at: TextPos; after?: number; clip: number }
-  /** 마크다운에서만: 범위에 걸친 문단을 모두 그 종류로. 바꿀 수 없는 문단이 끼면 MD_BLOCK_KIND(묶음 전체가 거절된다). */
+  /**
+   * 마크다운과 ODT에서만: 범위에 걸친 문단을 모두 그 종류로. 바꿀 수 없는 문단이 끼면 마크다운은 MD_BLOCK_KIND, ODT는 PART_LOCKED나
+   * ODT_EDIT_UNSUPPORTED다(묶음 전체가 거절된다). ODT는 제목으로 바꾸지 않는다.
+   */
   | { kind: 'SetBlockKind'; start: TextPos; end: TextPos; block: BlockKind }
   // ---- M3e 표 고치기 (표 명령은 `docEdit`의 cmds에 혼자 온다) ----
   | { kind: 'TableInsertRow'; table: TableRef; row: number; below: boolean }
@@ -760,7 +763,7 @@ export interface FormatState { docId: DocId; revision: number; chars: CharMix; c
   paras: ParaMix; parasFirst: ParaVals; style: number | null; locked: boolean;
   /** 범위의 첫 문단이 쪽 나누기로 새 쪽에서 시작한다. */
   pageBreak: boolean;
-  /** 마크다운: 범위 문단들의 종류. 바꿀 수 없는 문단이 끼거나 서로 다르면, 그리고 다른 형식에서는 없다. */
+  /** 마크다운과 ODT: 범위 문단들의 종류. 바꿀 수 없는 문단이 끼거나 서로 다르면, 그리고 다른 형식에서는 없다. */
   block?: BlockKind;
   /** 마크다운: 범위(커서면 앞 글자)의 글이 모두 취소선(줄 안 코드)인가. 다른 형식에서는 없다. */
   strike?: boolean; code?: boolean;

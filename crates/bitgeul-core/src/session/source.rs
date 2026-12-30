@@ -436,7 +436,7 @@ fn need_but(states: &[bool], a: &TextPos, b: &TextPos, skip: impl Fn(u32) -> boo
 }
 
 /// 편집 묶음을 엔진에 넣기 전에 본다(마크다운·ODT). 마크다운에 적을 수 없는 모양·그림·표 명령은 `MD_EDIT_UNSUPPORTED`, 잠긴 조각을 건드리면
-/// `PART_LOCKED`. 종류 바꾸기(`SetBlockKind`)는 마크다운만 받는다. 엔진에 넣을 묶음을 돌려준다(나누기·합치기는 종류 명령이
+/// `PART_LOCKED`. 종류 바꾸기(`SetBlockKind`)는 마크다운과 ODT만 받는다(ODT는 제목으로 바꾸지 않는다). 엔진에 넣을 묶음을 돌려준다(나누기·합치기는 종류 명령이
 /// 끼워진다, 마크다운은 `md_blocks::expand`, ODT는 `odt_blocks::expand`).
 pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCmd>) -> Result<Vec<EditCmd>, EngineError> {
     let md = match kind {
@@ -521,13 +521,13 @@ pub(crate) fn skipped(kind: &SourceKind, engine: &DocEngine, cmds: &[EditCmd]) -
     }
 }
 
-/// 한 뒤에야 적을 수 있는지 알 수 있는 묶음(ODT의 글자 모양과 그림, 표의 줄·칸 넣기와 빼기: 합친 칸이 어떻게 늘고 주는지는 rhwp가 정한다)을 엔진이 다 한 뒤에
+/// 한 뒤에야 적을 수 있는지 알 수 있는 묶음(ODT의 글자 모양과 문단의 종류와 그림, 표의 줄·칸 넣기와 빼기: 합친 칸이 어떻게 늘고 주는지는 rhwp가 정한다)을 엔진이 다 한 뒤에
 /// 본다. 마크다운의 차례(`toc`)는 풀 때 이미 저장까지 해 보았지만(`md_toc`), 줄이 많이 바뀌므로 엔진의 문서로 한 번 더 해 본다. 거절하면 엔진이 되돌린다.
 /// 볼 것이 없으면 None.
 pub(crate) fn judge<'a>(kind: &'a SourceKind, cmds: &[EditCmd], toc: bool) -> Option<Box<Judge<'a>>> {
     match kind {
         SourceKind::Markdown(md) if toc => Some(Box::new(move |e| write_paras(md, &md_paras(md, e), None).map(drop).map_err(|_| unsupported()))),
-        SourceKind::Odt(odt) if cmds.iter().any(|c| crate::engine::table::is_table_cmd(c) || crate::engine::picture::is_picture_cmd(c) || odt_blocks::is_ink(c)) => Some(Box::new(move |e| odt_blocks::fits(odt, e))),
+        SourceKind::Odt(odt) if cmds.iter().any(|c| crate::engine::table::is_table_cmd(c) || crate::engine::picture::is_picture_cmd(c) || odt_blocks::is_ink(c) || odt_blocks::is_kind(c)) => Some(Box::new(move |e| odt_blocks::fits(odt, e))),
         _ => None,
     }
 }
@@ -564,11 +564,12 @@ pub(crate) fn lock_pictures(kind: &SourceKind, engine: &DocEngine, found: &mut P
     }
 }
 
-/// 범위의 문단 종류(`FormatState.block`). 마크다운이 아니거나 바꿀 수 없으면 None.
+/// 범위의 문단 종류(`FormatState.block`). 한컴 문서거나 바꿀 수 없으면 None.
 pub(crate) fn block_state(kind: &SourceKind, engine: &DocEngine, start: &TextPos, end: &TextPos) -> Option<BlockKind> {
     match kind {
         SourceKind::Markdown(md) => md_blocks::block_state(md, engine, start, end),
-        SourceKind::Hancom | SourceKind::Odt(_) => None,
+        SourceKind::Odt(odt) => odt_blocks::block_state(odt, engine, start, end),
+        SourceKind::Hancom => None,
     }
 }
 
