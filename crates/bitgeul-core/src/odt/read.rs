@@ -10,7 +10,8 @@
 //! 규칙(`Flow`)으로 조각이 된다.
 //!
 //! 조각 종류: `text:p` → `P`, `text:h` → `H{level}`(`text:outline-level`, 없거나 틀리면 1, 1~6으로 맞춤), 그 밖은 `Locked`.
-//! `editable`은 `P`·`H`의 안쪽이 글·`text:span`(겹쳐도 됨)·`text:s`·`text:tab`·`text:line-break`(셋은 빈 요소)뿐일 때만.
+//! `editable`은 `P`·`H`의 안쪽이 글·`text:span`(겹쳐도 됨)·`text:s`·`text:tab`·`text:line-break`·`text:soft-page-break`(넷은 빈 요소)뿐일 때만.
+//! `text:soft-page-break`는 쓴 프로그램이 쪽이 바뀐 자리를 적어 둔 표시라 보이지 않고, 문단을 고쳐도 그 자리에 둔다.
 //! 주석·처리 지시가 안쪽에 있어도 잠근다(바꿔 끼우면 사라지므로).
 //!
 //! 화면 글(`plain_text`) — ODF 1.2 6.1.2 "White Space Characters"를 따른다:
@@ -88,7 +89,9 @@ const DECLS: &[&str] = &[
 ];
 
 /// `editable` 문단 안에 와도 되는 요소.
-const INLINE_OK: &[&str] = &["text:span", "text:s", "text:tab", "text:line-break"];
+const INLINE_OK: &[&str] = &["text:span", "text:s", "text:tab", "text:line-break", PAGE_MARK];
+/// LibreOffice가 쪽이 바뀐 자리를 적어 둔 표시. 보이지 않고, 열 때마다 새로 정해진다.
+const PAGE_MARK: &str = "text:soft-page-break";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FragKind {
@@ -124,7 +127,7 @@ pub struct Frag {
     pub hash: [u8; 32],
     pub plain_text: String,
     pub editable: bool,
-    /// 안쪽 전체가 `text:span` 하나로 감싸였으면 그 태그들(다른 것은 공백 하나도 없음).
+    /// 안쪽 전체가 `text:span` 하나로 감싸였으면 그 태그들(쪽 자리 표시 말고 다른 것은 공백 하나도 없음).
     pub outer_span: Option<OuterSpan>,
     /// 종이에 블록으로 보이는가(선언 요소는 아님).
     pub shown: bool,
@@ -965,7 +968,8 @@ fn outline_level(attrs: &[(String, String)]) -> u8 {
 
 /// 조각 안 낱말 하나를 받는다: 고칠 수 있는지 따지고, 화면 글을 모으고, 감싼 span을 찾는다.
 fn feed(b: &mut Building, ev: &Ev, xml: &str, body_depth: usize) -> Result<(), ErrorCode> {
-    let direct = ev.depth == body_depth + 1;
+    let mark = matches!(&ev.kind, EvKind::Open { name, .. } | EvKind::Close { name, .. } if name == PAGE_MARK);
+    let direct = ev.depth == body_depth + 1 && !mark;
     if direct && !matches!(ev.kind, EvKind::Close { .. }) {
         b.direct += 1;
         if b.direct == 1 {
@@ -978,7 +982,7 @@ fn feed(b: &mut Building, ev: &Ev, xml: &str, body_depth: usize) -> Result<(), E
     }
     match &ev.kind {
         EvKind::Open { name, attrs, empty, .. } => {
-            let inline_leaf = matches!(name.as_str(), "text:s" | "text:tab" | "text:line-break");
+            let inline_leaf = matches!(name.as_str(), "text:s" | "text:tab" | "text:line-break" | PAGE_MARK);
             if !INLINE_OK.contains(&name.as_str()) || (inline_leaf && !*empty) {
                 b.editable = false;
             }
