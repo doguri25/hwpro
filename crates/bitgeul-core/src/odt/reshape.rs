@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::blocks::{cell_bytes, ids, new_cell_paras, open_cell, OdtEdits};
+use super::blocks::{cell_bytes, ids, new_cell_paras, open_cell, Model, OdtEdits};
 use super::ink::{self, Dyes, Inks};
 use super::look::Styles;
 use super::read::{Frag, OdtMap};
@@ -47,6 +47,8 @@ pub struct ShapeCell {
     pub paras: Vec<String>,
     /// 새 칸의 문단마다 글자의 모양. 모르면 비었다.
     pub inks: Vec<Inks>,
+    /// 새 표의 칸 문단마다 화면에 보이는 문단 스타일. 모르면 `None`이거나 비었다(줄이나 칸을 넣은 표의 새 칸은 이웃 칸을 따른다).
+    pub models: Vec<Option<Model>>,
 }
 
 impl TableShape {
@@ -60,12 +62,13 @@ impl TableShape {
             from: Some(i),
             paras: Vec::new(),
             inks: Vec::new(),
+            models: Vec::new(),
         });
         TableShape { rows: t.rows, cols: t.cols, cells: cells.collect() }
     }
 
     /// 자리마다 그곳을 덮는 칸.
-    fn cover(&self) -> Option<Vec<usize>> {
+    pub(super) fn cover(&self) -> Option<Vec<usize>> {
         let (rows, cols) = (usize::from(self.rows), usize::from(self.cols));
         let mut out = vec![usize::MAX; rows * cols];
         for (i, c) in self.cells.iter().enumerate() {

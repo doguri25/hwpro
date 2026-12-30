@@ -35,6 +35,9 @@ function onEdge(it: PicItem, x: number, y: number): boolean {
   return near >= -BOX_EDGE.out && near <= BOX_EDGE.in;
 }
 
+/** 고칠 수 있는 데까지: 모두, 크기와 지우기만(ODT), 지우기만(크기와 자리를 적을 수 없는 마크다운). */
+export type PicReach = 'all' | 'size' | 'drop';
+
 const rectOf = (it: PicItem): Rect => ({ left: it.x, top: it.y, width: it.width, height: it.height });
 
 interface DragStart {
@@ -86,8 +89,11 @@ export class PictureSession {
   private flipped: PicFlip | null = null;
   private flipping: Promise<unknown> = Promise.resolve();
 
-  /** `plain`: 그림을 고르고 지우기만 된다(크기와 자리를 적을 수 없는 마크다운). */
-  constructor(backend: Backend, docId: DocId, readonly plain = false) {
+  /** 자리와 모양은 바꿀 수 없는 문서다. */
+  readonly plain: boolean;
+
+  constructor(backend: Backend, docId: DocId, readonly reach: PicReach = 'all') {
+    this.plain = reach !== 'all';
     this.backend = backend;
     this.docId = docId;
   }
@@ -210,8 +216,8 @@ export class PictureSession {
     page: { width: number; height: number } = { width: Infinity, height: Infinity },
   ): void {
     const it = this.shown;
-    if (!it || it.locked || this.plain) return;
-    if (kind === 'move' && it.placement === 'inline') return;
+    if (!it || it.locked || this.reach === 'drop') return;
+    if (kind === 'move' && (it.placement === 'inline' || this.plain)) return;
     const rect = rectOf(it);
     this.start = { kind, item: it, rect, x, y, revision: editorRevision, page, whole: this.cropping && kind !== 'move' ? wholeRect(it) : null };
     this.drag = { kind, rect };
@@ -273,7 +279,7 @@ export class PictureSession {
   /** 골라진 그림을 원래 크기로. */
   async natural(ed: EditorSession): Promise<void> {
     const it = this.selected;
-    if (!it || it.locked || this.plain) return;
+    if (!it || it.locked || this.reach === 'drop') return;
     await this.send(ed, { kind: 'SetPicture', target: it.at, width: null, height: null, natural: true, dx: 0, dy: 0, placement: null });
   }
 

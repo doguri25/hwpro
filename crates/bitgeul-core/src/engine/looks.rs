@@ -676,10 +676,10 @@ impl DocEngine {
 
     /// 줄과 칸을 넣은 ODT 표의 새 칸을 이웃 칸처럼 보이게 한다. 배치가 끝나기 전에 부른다. rhwp는 다른 칸을 본뜨므로 저장본과 어긋날 수 있다.
     fn dress_new_cells(&mut self) -> bool {
+        let mut changed = self.dress_new_tables();
         if self.seeds.cells.is_empty() {
-            return false;
+            return changed;
         }
-        let mut changed = false;
         let n = self.core.document().sections.first().map_or(0, |s| s.paragraphs.len() as u32);
         for p in 0..n {
             let Ok(Some(block)) = self.orig_para(0, p) else { continue };
@@ -717,6 +717,33 @@ impl DocEngine {
         changed
     }
 
+    /// 새 표의 칸 문단은 rhwp의 기본 모양으로 생긴다. 표 가까이의 본문처럼 보이게 한다. 한 번 맞춘 문단은 사용자의 것이라 다시 건드리지 않는다.
+    fn dress_new_tables(&mut self) -> bool {
+        let n = if self.looked { self.core.document().sections.first().map_or(0, |s| s.paragraphs.len()) } else { 0 };
+        let mut changed = false;
+        for p in 0..n {
+            let Some(control) = self.table_control(p as u32).map(|c| c as usize) else { continue };
+            if matches!(self.orig_para(0, p as u32), Ok(Some(block)) if self.keeps_table(p as u32, block)) {
+                continue;
+            }
+            let doc = self.core.document();
+            let shapes = &doc.doc_info.char_shapes;
+            let plain = |p: &Paragraph| p.char_shapes.iter().any(|r| shapes.get(r.char_shape_id as usize).is_none_or(|c| tag_of(c).is_none()));
+            let Some(Control::Table(t)) = doc.sections[0].paragraphs[p].controls.get(control) else { continue };
+            let each = t.cells.iter().enumerate().flat_map(|(i, c)| (0..).zip(&c.paragraphs).map(move |(k, p)| (i, k, p)));
+            let want: Vec<(usize, usize)> = each.filter(|x| plain(x.2)).map(|x| (x.0, x.1)).collect();
+            let Some((pid, cid)) = (!want.is_empty()).then(|| nearest(&self.core, 0, p, ParaKind::Body)).flatten() else { continue };
+            let cid = self.core.document().doc_info.char_shapes.get(cid as usize).and_then(rest_of).map_or(cid, |r| r as u32);
+            for (i, k) in want {
+                if let Some(p) = cell_para(&mut self.core, p, control, i, k) {
+                    (p.para_shape_id, p.char_shapes) = (pid, vec![CharShapeRef { start_pos: 0, char_shape_id: cid }]);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     /// 표 아래에서 시작한 새 문단은 표를 품은 문단의 모양(앱의 기본 모양)을 이어받는다. 저장본은 가까운 본문의 스타일이므로 화면도 그렇게 둔다.
     /// 제목 뒤의 빈 본문도 그렇다.
     fn dress_new_paras(&mut self) -> bool {
@@ -729,7 +756,11 @@ impl DocEngine {
         for p in 0..n {
             if let Ok(Some(block)) = self.orig_para(0, p as u32) {
                 above = self.seeds.beside.get(&block).copied();
-                continue;
+                // 표를 지운 자리의 빈 문단은 새 문단이다.
+                let gone = self.seeds.cells.contains_key(&block) && !self.has_table(p as u32);
+                if !gone || !self.core.document().sections[0].paragraphs[p].text.is_empty() {
+                    continue;
+                }
             }
             let doc = self.core.document();
             let para = &doc.sections[0].paragraphs[p];

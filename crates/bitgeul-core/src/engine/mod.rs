@@ -566,15 +566,16 @@ impl DocEngine {
         let Some(first) = cmds.first() else {
             return Err(EngineError::bad_position());
         };
-        // 그림 명령은 혼자 온다(그림 명령 하나 = 되돌리기 한 번). 마크다운에서만 그림을 둘 문단을 만드는 명령이 앞에 온다(`session/md_pics.rs`).
+        // 그림 명령은 혼자 온다(그림 명령 하나 = 되돌리기 한 번). 원문을 따로 지키는 문서에서만 그림이나 새 표를 둘 문단을 만드는 명령이 앞에
+        // 온다(`session/md_pics.rs`, `session/odt_blocks.rs`).
         let made_room = |c: &EditCmd| matches!(c, EditCmd::SplitParagraph { .. } | EditCmd::SetBlockKind { .. });
-        let roomed = self.markdown
-            && cmds.split_last().is_some_and(|(l, rest)| matches!(l, EditCmd::InsertPicture { .. }) && rest.iter().all(made_room));
+        let roomed = self.journal.sourced()
+            && cmds.split_last().is_some_and(|(l, rest)| matches!(l, EditCmd::InsertPicture { .. } | EditCmd::TableCreate { .. }) && rest.iter().all(made_room));
         if cmds.len() > 1 && !roomed && cmds.iter().any(picture::is_picture_cmd) {
             return Err(EngineError::bad_position());
         }
         // 표 명령도 혼자 온다(M3e). 다른 명령과 섞이거나 둘이 오면 `BAD_ARGS`.
-        if cmds.len() > 1 && cmds.iter().any(table::is_table_cmd) {
+        if cmds.len() > 1 && !roomed && cmds.iter().any(table::is_table_cmd) {
             return Err(EngineError::new(ErrorCode::BadArgs, "표 명령은 혼자 와야 함"));
         }
         // 쪽 번호도 혼자 온다(N2): 놓을 문단을 지금 쪽 나눔으로 고르는데, 묶음 안에서는 앞 명령의 쪽 나눔이 아직 없다.

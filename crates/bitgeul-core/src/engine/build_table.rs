@@ -153,6 +153,16 @@ impl DocEngine {
         Some((control, t.row_count, t.col_count, spots.collect()))
     }
 
+    /// 최상위 문단 `para`의 표의 컨트롤 번호.
+    pub(crate) fn table_control(&self, para: u32) -> Option<u32> {
+        table_of(&self.core, para as usize).map(|t| t.0 as u32)
+    }
+
+    /// 최상위 문단 `para`의 표가 원본 블록 `block`의 표인가(원본 칸이 하나라도 남았는가).
+    pub(crate) fn keeps_table(&self, para: u32, block: u32) -> bool {
+        self.grid_now(para, block).is_some_and(|g| g.3.iter().any(|c| c.1.is_some()))
+    }
+
     /// 지은 문서에서 최상위 문단 `para`의 표: 컨트롤 번호와 칸마다의 (줄, 열).
     pub(crate) fn built_table(&self, para: usize) -> Option<(u32, Vec<(u16, u16)>)> {
         let (control, t) = table_of(&self.core, para)?;

@@ -8,7 +8,7 @@ use std::time::Duration;
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::odt::{OdtMap, Span};
-use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, FindMatch, SaveState, TableRef, TextPos};
+use bitgeul_core::protocol::{CellRange, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, FindMatch, SaveState, TableRef, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{make_odt_with_content, odt_content_xml};
 use tempfile::TempDir;
@@ -329,8 +329,8 @@ fn locked_cells_say_so() {
     d.refused(vec![insert(at(1, 4, 9, 0), "새")], ErrorCode::BadPosition);
     d.refused(vec![delete(body_at(0, 0), at(1, 4, 1, 1))], ErrorCode::BadPosition);
     d.refused(vec![delete(body_at(0, 0), body_at(2, 0))], ErrorCode::PartLocked);
-    // 표의 짜임은 그대로 거절한다. 글자 모양은 잠긴 문단만 거절한다.
-    d.refused(vec![EditCmd::TableDelete { table: TableRef { section: 0, para: 1, cell: vec![], control: 0 } }], ErrorCode::OdtEditUnsupported);
+    // 칸 합치기는 아직 받지 않는다. 글자 모양은 잠긴 문단만 거절한다.
+    d.refused(vec![EditCmd::TableMerge { table: grid_table(1), range: CellRange { top: 0, left: 0, bottom: 0, right: 1 } }], ErrorCode::OdtEditUnsupported);
     let props = CharProps { bold: Some(true), ..Default::default() };
     d.refused(vec![EditCmd::FormatChars { start: at(1, 4, 0, 0), end: at(1, 4, 0, 1), props: props.clone() }], ErrorCode::PartLocked);
     d.ok(vec![EditCmd::FormatChars { start: at(1, 4, 1, 0), end: at(1, 4, 1, 1), props }]);
@@ -666,7 +666,7 @@ fn shapes_that_cannot_change() {
     d.refused(vec![row_at(1, 0, true)], ErrorCode::OdtEditUnsupported);
     d.undone(0);
     let d = e.open("양식.odt", &form());
-    d.refused(vec![EditCmd::TableDelete { table: grid_table(1) }], ErrorCode::OdtEditUnsupported);
+    d.refused(vec![EditCmd::TableMerge { table: grid_table(1), range: CellRange { top: 0, left: 0, bottom: 0, right: 1 } }], ErrorCode::OdtEditUnsupported);
 }
 
 /// 줄·칸 넣기와 빼기, 칸 글 고치기, 되돌리기를 섞어도 받은 고침은 저장되고 저장본의 글이 화면과 같다. 모두 되돌리면 받은 바이트다.

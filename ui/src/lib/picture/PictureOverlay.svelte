@@ -38,9 +38,9 @@
     return d ? picBox(places, { page: item.page, x: d.rect.left, y: d.rect.top, width: d.rect.width, height: d.rect.height }) : picBox(places, item);
   });
   const cropping = $derived(session.cropping);
-  const movable = $derived(!!item && !item.locked && editor !== null && item.placement !== 'inline' && !item.inBox && !cropping);
+  const movable = $derived(!!item && !item.locked && editor !== null && item.placement !== 'inline' && !item.inBox && !cropping && !session.plain);
   /** 비스듬히 기울인 그림의 테는 바깥 네모라 변만 따로 늘일 수 없다. 글상자 안의 그림은 자리를 옮기지 못해 왼쪽 위가 그대로인 쪽만 끈다. */
-  const handles = $derived(session.plain ? [] : item?.inBox ? (['e', 's', 'se'] as const) : item?.shape && item.shape.angle % 90 !== 0 ? HANDLES.filter((h) => h.length === 2) : HANDLES);
+  const handles = $derived(session.reach === 'drop' ? [] : item?.inBox ? (['e', 's', 'se'] as const) : item?.shape && item.shape.angle % 90 !== 0 ? HANDLES.filter((h) => h.length === 2) : HANDLES);
   const toBox = (r: { left: number; top: number; width: number; height: number } | null) => (item && r ? picBox(places, { page: item.page, x: r.left, y: r.top, width: r.width, height: r.height }) : null);
   /** 자르는 동안 보일 원래 그림의 네모와, 끄는 동안 잘려 나갈 자리를 어둡게 할 지금 네모. */
   const whole = $derived(cropping && item ? toBox(wholeRect(item)) : null);

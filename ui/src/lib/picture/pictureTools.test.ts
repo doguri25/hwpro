@@ -20,7 +20,8 @@ describe('pictureTools', () => {
     expect(pictureTools(item({ placement: 'front' })).items.find((x) => x.pressed)?.id).toBe('front');
   });
   test('마크다운의 그림은 지우기만 된다', () => {
-    expect(pictureTools(item(), 'main', true)).toEqual({ items: [{ id: 'remove', label: '지우기', danger: true }], sub: [] });
+    expect(pictureTools(item(), 'main', 'drop')).toEqual({ items: [{ id: 'remove', label: '지우기', danger: true }], sub: [] });
+    expect(pictureTools(item(), 'main', 'size').items.map((i) => i.id)).toEqual(['natural', 'remove']);
   });
   test('pictureAction maps ids', () => {
     expect(pictureAction('inline')).toEqual({ placement: 'inline' });

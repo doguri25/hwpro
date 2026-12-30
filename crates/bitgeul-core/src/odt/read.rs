@@ -34,6 +34,7 @@ use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive};
 
 use super::look::{Chain, Styles};
+use super::object::{self, Picture};
 use super::scan::{decode_text, local, Ev, EvKind, Walker};
 use super::table::{self, OdtTable, Widths};
 use crate::engine::looks::Looks;
@@ -54,6 +55,10 @@ const MAX_MIMETYPE_BYTES: u64 = 256;
 pub const MAX_SPACE_RUN: usize = 1_000;
 /// 모든 조각의 화면 글을 합친 한도(`text:s`로 부풀리는 것을 막는다). 넘으면 `TOO_LARGE`.
 pub const MAX_PLAIN_BYTES: usize = 256 * 1024 * 1024;
+
+/// 한 문서에서 보이는 그림의 수와 바이트의 한도. 넘는 그림은 잠긴 빈 문단으로 보인다.
+const MAX_PICTURES: usize = 300;
+const MAX_PICTURE_BYTES: u64 = 100 << 20;
 
 pub const CONTENT_XML: &str = "content.xml";
 const STYLES_XML: &str = "styles.xml";
@@ -127,6 +132,14 @@ pub struct Frag {
     pub(super) runs: Vec<(u32, Chain)>,
 }
 
+impl Frag {
+    /// 이 조각의 원문 `xml` 안에서 여는 태그 `<name`의 수.
+    pub(crate) fn count_in(&self, xml: &[u8], name: &[u8]) -> u32 {
+        let own = xml.get(self.range.clone()).unwrap_or(&[]);
+        own.windows(name.len() + 1).filter(|w| w[0] == b'<' && w[1..] == *name).count() as u32
+    }
+}
+
 // 구간은 거의 모두 조각이라 상자에 담아도 줄지 않는다.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +179,10 @@ pub struct OdtMap {
     blocks: Blocks,
     /// 표로 옮긴 표들(`spans` 안의 자리 → 표). 칸 지도에는 없다.
     tables: BTreeMap<usize, OdtTable>,
+    /// 그림 하나만 든 문단들. 칸 지도에는 없다.
+    pictures: BTreeMap<usize, Picture>,
+    /// 묶음의 목록(`manifest.xml`). 새 파일을 더할 수 있는 꼴일 때만.
+    pub(super) manifest: Option<Arc<Manifest>>,
     /// 조각에 걸린 이름공간(접두어, URI).
     pub(super) ns: Namespaces,
     /// `office:text`가 빈 요소(`<office:text/>`)인가 — 본문을 넣을 자리가 없다.
@@ -180,6 +197,48 @@ pub struct OdtMap {
     /// 글이나 쪽 번호가 든 머리말과 꼬리말의 수.
     head_foot: usize,
     styles: Arc<Styles>,
+}
+
+/// `META-INF/manifest.xml`과 새 파일의 줄을 더할 곳.
+#[derive(Debug)]
+pub(super) struct Manifest {
+    /// 묶음 안 차례.
+    pub index: usize,
+    pub xml: String,
+    /// 맨 끝 요소의 닫는 태그 자리.
+    pub at: usize,
+    /// `manifest:`의 접두어(콜론까지). 기본 이름공간이면 비었고, 그때는 속성에 쓸 접두어가 없어 더하지 못한다.
+    pub prefix: String,
+}
+
+impl Manifest {
+    fn read(index: usize, xml: String) -> Option<Manifest> {
+        let mut w = Walker::new(&xml);
+        let mut end = None;
+        while let Some(ev) = w.next_ev().ok()? {
+            if let (EvKind::Close { name, qname }, 0) = (&ev.kind, ev.depth) {
+                let prefix = qname.strip_suffix("manifest").filter(|p| p.len() > 1 && name.ends_with(":manifest"))?;
+                end = Some((ev.range.start, prefix.to_owned()));
+            }
+        }
+        let (at, prefix) = end?;
+        Some(Manifest { index, xml, at, prefix })
+    }
+
+    /// 적힌 파일들: (이름, 매체 종류).
+    pub fn entries(xml: &str) -> Result<Vec<(String, String)>, ErrorCode> {
+        let mut w = Walker::new(xml);
+        let mut out = Vec::new();
+        while let Some(ev) = w.next_ev()? {
+            if let EvKind::Open { name, attrs, .. } = &ev.kind {
+                if local(name) == "file-entry" {
+                    let get = |k: &str| attrs.iter().find(|(n, _)| local(n) == k).map(|(_, v)| v.clone()).unwrap_or_default();
+                    out.push((get("full-path"), get("media-type")));
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// 걸린 이름공간(접두어, URI).
@@ -214,6 +273,8 @@ impl OdtMap {
             xml: doc.xml.clone(),
             blocks,
             tables: BTreeMap::new(),
+            pictures: BTreeMap::new(),
+            manifest: None,
             ns,
             no_body: false,
             breaking: doc.breaking.clone(),
@@ -295,12 +356,14 @@ impl OdtMap {
         }
         let mimetype_first_stored = mi == 0 && mime_method == CompressionMethod::Stored;
 
+        let mut manifest = None;
         if let Some(i) = z.index_for_name(MANIFEST_XML) {
             let (m, _) = read_entry(&mut z, i, MAX_MANIFEST_BYTES, ErrorCode::TooLarge)?;
             let m = String::from_utf8(m).map_err(|_| ErrorCode::Corrupt)?;
             if manifest_encrypted(&m)? {
                 return Err(ErrorCode::OdtEncrypted);
             }
+            manifest = Manifest::read(i, m).map(Arc::new);
         }
 
         let ci = z.index_for_name(CONTENT_XML).ok_or(ErrorCode::Corrupt)?;
@@ -324,6 +387,11 @@ impl OdtMap {
             }
             tables.insert(i, t);
         }
+        let pictures = spans.iter().enumerate().filter_map(|(i, s)| match s {
+            Span::Frag(f) if f.kind == FragKind::P => Some((i, object::read_pic(&head.xml, &ns, f)?)),
+            _ => None,
+        });
+        let pictures = pictures.collect();
         let Head { xml, content, mimetype_first_stored, breaking } = head;
         // 알림 한 줄에 쓰는 수라, `styles.xml`을 읽지 못해도 문서는 연다.
         let styles = z.index_for_name(STYLES_XML).and_then(|i| read_entry(&mut z, i, MAX_CONTENT_BYTES, ErrorCode::TooLarge).ok());
@@ -338,7 +406,7 @@ impl OdtMap {
         for c in tables.values_mut().flat_map(|t: &mut OdtTable| &mut t.cells) {
             Arc::make_mut(&mut c.map).styles = styles.clone();
         }
-        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false, unseen, head_foot, styles };
+        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, pictures, manifest, ns, no_body, breaking, rewritable: false, unseen, head_foot, styles };
         if !map.covers_exactly() {
             return Err(ErrorCode::Corrupt);
         }
@@ -372,6 +440,42 @@ impl OdtMap {
     /// `spans[i]`가 표로 옮긴 표면 그 표. 표로 옮길 수 없는 표(칸이 어긋남, 너무 큼)는 `None`이고 글로만 보인다.
     pub fn table(&self, i: usize) -> Option<&OdtTable> {
         self.tables.get(&i)
+    }
+
+    /// `spans[i]`가 그림 하나만 든 문단이면 그 그림.
+    pub fn picture(&self, i: usize) -> Option<&Picture> {
+        self.pictures.get(&i)
+    }
+
+    /// 화면에 보일 그림들의 바이트(조각 → 바이트). `bytes`는 이 지도를 만든 묶음이다. 읽지 못한 것과 한도를 넘는 것은 들지 않는다.
+    pub(crate) fn picture_bytes(&self, bytes: &[u8]) -> BTreeMap<usize, Arc<[u8]>> {
+        let mut out = BTreeMap::new();
+        let Ok(mut z) = ZipArchive::new(Cursor::new(bytes)) else { return out };
+        let mut known: HashMap<&str, Arc<[u8]>> = HashMap::new();
+        let mut room = MAX_PICTURE_BYTES;
+        for (i, p) in self.pictures.iter().take(MAX_PICTURES) {
+            let got = match known.get(p.file.as_str()) {
+                Some(b) => b.clone(),
+                None => {
+                    let Some(k) = z.index_for_name(&p.file) else { continue };
+                    let Ok((b, _)) = read_entry(&mut z, k, room, ErrorCode::TooLarge) else { continue };
+                    room -= b.len() as u64;
+                    let b: Arc<[u8]> = b.into();
+                    known.insert(&p.file, b.clone());
+                    b
+                }
+            };
+            out.insert(*i, got);
+        }
+        out
+    }
+
+    /// `spans[i]`가 쪽을 나누거나 쪽 모양을 정하는 표인가.
+    pub(super) fn breaking_table(&self, i: usize) -> bool {
+        let Some(f) = self.frag(i).filter(|_| self.tables.contains_key(&i)) else { return false };
+        let mut w = Walker::with_ns(&self.xml[f.open_tag.clone()], &self.ns);
+        let Ok(Some(Ev { kind: EvKind::Open { attrs, .. }, .. })) = w.next_ev() else { return false };
+        attrs.iter().any(|(n, v)| n == "table:style-name" && self.breaking.contains_key(&table_key(v)))
     }
 
     /// 구간 하나의 원문 바이트.
@@ -560,6 +664,11 @@ struct Built {
     widths: Widths,
 }
 
+/// `Breaking`에서 표 스타일의 열쇠. 스타일 이름에는 `/`가 올 수 없어 문단 스타일과 섞이지 않는다.
+fn table_key(name: &str) -> String {
+    format!("table/{name}")
+}
+
 /// 자동 스타일 묶음에서 쪽·단을 나누는 문단 스타일을 모은다(문서 머리의 여는 태그마다 부른다).
 /// `open`은 지금 열린 문단 스타일 (이름, 부모).
 fn note_break(
@@ -571,12 +680,14 @@ fn note_break(
     let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim());
     let breaks = match name {
         "style:style" => {
-            *open = (get("style:family") == Some("paragraph"))
-                .then(|| get("style:name").map(|n| (n.to_owned(), get("style:parent-style-name").map(str::to_owned))))
-                .flatten();
+            *open = match (get("style:family"), get("style:name")) {
+                (Some("paragraph"), Some(n)) => Some((n.to_owned(), get("style:parent-style-name").map(str::to_owned))),
+                (Some("table"), Some(n)) => Some((table_key(n), None)),
+                _ => None,
+            };
             get("style:master-page-name").is_some_and(|m| !m.is_empty())
         }
-        "style:paragraph-properties" => {
+        "style:paragraph-properties" | "style:table-properties" => {
             ["fo:break-before", "fo:break-after"].iter().any(|k| get(k).is_some_and(|v| v != "auto"))
         }
         _ => false,

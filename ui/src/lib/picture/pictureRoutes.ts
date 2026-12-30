@@ -1,6 +1,5 @@
 // 그림 넣는 길을 화면에 잇는 순수한 갈래(앱·문서 보기가 부른다): 문서 확인, 앱 끌어 놓기, 막대 명령, 넣고 고르기.
 // 부품을 모른다: 문서 보기는 `PictureView`로, 알림은 `say`로 받는다.
-import { docCaps } from '../format/docCaps';
 import type { AppBackend } from '../backend';
 import { parseCommand } from '../chrome/commands';
 import { noObjectsIn } from '../edit/zoneText';
@@ -38,14 +37,12 @@ export interface PictureView {
 }
 
 const VIEW_ONLY_TEXT = '이 문서는 보기만 됩니다.';
-const NO_PICTURE_TEXT = 'ODT 문서에는 아직 그림을 넣을 수 없습니다.';
 
 /** 그림을 넣을 수 있는 문서인가. 없거나 준비 안 됨이면 "문서를 먼저 열어 주세요", 보기만이면 그 이유. */
-export function pictureGate(tab: { docId: DocId; status: DocStatus; format?: string | null } | null | undefined): { docId: DocId } | { notice: string } {
+export function pictureGate(tab: { docId: DocId; status: DocStatus } | null | undefined): { docId: DocId } | { notice: string } {
   if (!tab || tab.status.state !== 'ready') return { notice: NO_DOC_TEXT };
   const e = tab.status.editable;
   if (!e.editable) return { notice: e.reason ? NOT_EDITABLE_TEXT[e.reason] : VIEW_ONLY_TEXT };
-  if (!docCaps(tab.format).pictures) return { notice: NO_PICTURE_TEXT };
   return { docId: tab.docId };
 }
 

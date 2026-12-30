@@ -51,7 +51,7 @@
   const showTool = $derived(!!item && !item.locked && !session.drag && anchor !== null);
   /** 도구의 둘째 줄(글상자의 선·배경, 그림 돌리기). 다른 것을 고르면 첫 줄로. 자르는 동안은 자르기 줄이다. */
   let open = $state<ToolRow>('main');
-  const tools = $derived(item ? pictureTools(item, session.cropping ? 'crop' : open, session.plain) : { items: [], sub: [] });
+  const tools = $derived(item ? pictureTools(item, session.cropping ? 'crop' : open, session.reach) : { items: [], sub: [] });
 
   // 새 그림을 골랐을 때 한 번 알린다(같은 그림의 목록이 다시 와도 다시 읽지 않는다).
   let announced: PicRef | null = null;

@@ -14,7 +14,7 @@ use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::engine::ParaKind;
 use bitgeul_core::odt::{self, OdtMap, Span, ODT_MIME};
-use bitgeul_core::protocol::{
+use bitgeul_core::protocol::{BlockKind, 
     CharProps, DocFormat, DocStatus, DocSummary, EditCmd, ErrorCode, ParaProps, SaveReason, SaveState, TextPos,
 };
 use bitgeul_core::session::DocManager;
@@ -400,7 +400,7 @@ fn format_cmd_refused() {
     let center = ParaProps { align: Some(bitgeul_core::protocol::Align::Center), ..Default::default() };
     for cmds in [
         vec![EditCmd::FormatParas { start: pos(FIRST, 0), end: pos(FIRST, 0), props: center.clone() }],
-        vec![EditCmd::TableCreate { at: pos(FIRST, 0), rows: 2, cols: 2 }],
+        vec![EditCmd::SetBlockKind { start: pos(FIRST, 0), end: pos(FIRST, 0), block: BlockKind::Heading(1) }],
         vec![
             EditCmd::FormatChars { start: pos(FIRST, 0), end: pos(FIRST, 1), props: bold },
             EditCmd::FormatParas { start: pos(FIRST, 0), end: pos(FIRST, 0), props: center },

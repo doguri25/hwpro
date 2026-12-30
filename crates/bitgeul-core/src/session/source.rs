@@ -33,6 +33,7 @@ use crate::archive::archive_id;
 use crate::engine::looks::CharLook;
 use crate::engine::journal::Origin;
 use crate::engine::marks::only_marks;
+use crate::engine::md_pic::{build_pic, BuildPic};
 use crate::engine::md_table::MdTable;
 use crate::engine::{BuildBlock, BuildCell, BuildTable, DocEngine, EngineError, Extras, Judge, ListPlace, ParaKind, SaveSnapshot};
 use crate::fsio::{self, CommitError, DiskStamp, StageError};
@@ -495,11 +496,11 @@ pub(crate) fn skipped(kind: &SourceKind, engine: &DocEngine, cmds: &[EditCmd]) -
     }
 }
 
-/// 한 뒤에야 적을 수 있는지 알 수 있는 묶음(ODT의 글자 모양과, 표의 줄·칸 넣기와 빼기: 합친 칸이 어떻게 늘고 주는지는 rhwp가 정한다)을 엔진이 다 한 뒤에
+/// 한 뒤에야 적을 수 있는지 알 수 있는 묶음(ODT의 글자 모양과 그림, 표의 줄·칸 넣기와 빼기: 합친 칸이 어떻게 늘고 주는지는 rhwp가 정한다)을 엔진이 다 한 뒤에
 /// 본다. 거절하면 엔진이 되돌린다. 볼 것이 없으면 None.
 pub(crate) fn judge<'a>(kind: &'a SourceKind, cmds: &[EditCmd]) -> Option<Box<Judge<'a>>> {
     match kind {
-        SourceKind::Odt(odt) if cmds.iter().any(|c| crate::engine::table::is_table_cmd(c) || odt_blocks::is_ink(c)) => Some(Box::new(move |e| odt_blocks::fits(odt, e))),
+        SourceKind::Odt(odt) if cmds.iter().any(|c| crate::engine::table::is_table_cmd(c) || crate::engine::picture::is_picture_cmd(c) || odt_blocks::is_ink(c)) => Some(Box::new(move |e| odt_blocks::fits(odt, e))),
         _ => None,
     }
 }
@@ -1187,6 +1188,15 @@ impl OdtDoc {
     /// 화면에 보이지 않아 다른 형식으로 가지 못하는 것.
     pub(super) fn unseen(&self) -> Vec<ConvertNote> {
         let mut out = std::str::from_utf8(self.body.map.content_xml()).map_or_else(|_| Vec::new(), crate::convert::unseen_in_odt);
+        // 화면에 보이는 그림은 함께 간다.
+        let shown = self.body.shown_images();
+        out.retain_mut(|n| match n {
+            ConvertNote::Lost { what: ConvertThing::Picture, count } => {
+                *count = count.saturating_sub(shown);
+                *count > 0
+            }
+            _ => true,
+        });
         let count = u32::try_from(self.body.map.head_foot()).unwrap_or(u32::MAX);
         out.extend((count > 0).then_some(ConvertNote::Lost { what: ConvertThing::HeadFoot, count }));
         out
@@ -1206,12 +1216,27 @@ pub(crate) fn wants_odt(name: &OsStr) -> bool {
     Path::new(name).extension().and_then(OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("odt"))
 }
 
+/// 화면에 보일 그림들(블록 → 그림).
+fn odt_pictures(map: &OdtMap, bytes: &[u8], blocks: &[(usize, BuildBlock)]) -> BTreeMap<usize, BuildPic> {
+    let files = map.picture_bytes(bytes);
+    let one = |(i, (frag, _)): (usize, &(usize, BuildBlock))| {
+        let (pic, bytes) = (map.picture(*frag)?, files.get(frag)?);
+        let built = build_pic(bytes.to_vec(), &pic.alt)?;
+        Some((i, BuildPic { size: pic.width.zip(pic.height), ..built }))
+    };
+    blocks.iter().enumerate().filter_map(one).collect()
+}
+
 fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
     let map = OdtMap::parse(&bytes).map_err(|code| EngineError::new(code, "ODT 원문 지도"))?;
     let blocks = map.blocks();
-    let build: Vec<BuildBlock> = blocks.iter().map(|(_, b)| b.clone()).collect();
+    let pics = odt_pictures(&map, &bytes, &blocks);
+    // 그림을 보일 수 있는 문단은 잠긴 글이 아니라 빈 본문으로 짓고 그림을 놓는다.
+    let shown = |(i, (_, b)): (usize, &(usize, BuildBlock))| if pics.contains_key(&i) { BuildBlock::Para { text: String::new() } } else { b.clone() };
+    let build: Vec<BuildBlock> = blocks.iter().enumerate().map(shown).collect();
     let (looks, roots) = map.looks();
-    let (mut engine, links) = DocEngine::from_looked_blocks(&build, &looks).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
+    let extras = Extras { pics, ..Extras::default() };
+    let (mut engine, links) = DocEngine::from_looked_blocks(&build, &looks, &extras).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));
     }

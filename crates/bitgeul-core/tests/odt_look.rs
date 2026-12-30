@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
-use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, SaveState, TableRef, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, PicRef, Placement, SaveState, TableRef, TextPos};
 use bitgeul_core::session::DocManager;
-use bitgeul_core::testkit::{make_odt_with_styles, odt_content_xml};
+use bitgeul_core::testkit::{make_odt_with_styles, odt_content_xml, png_bytes};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::{LineSpacingType, UnderlineType};
@@ -99,6 +99,19 @@ fn view(core: &DocumentCore) -> Vec<String> {
     out
 }
 
+/// 문단마다 든 표의 짜임과 그림의 크기, 대체 글.
+fn things(core: &DocumentCore) -> Vec<String> {
+    let of = |p: &Paragraph| {
+        let each = p.controls.iter().filter_map(|c| match c {
+            Control::Table(t) => Some(format!("표 {}x{} {:?}", t.row_count, t.col_count, t.cells.iter().map(|c| (c.row, c.col, c.row_span, c.col_span)).collect::<Vec<_>>())),
+            Control::Picture(p) => Some(format!("그림 {}x{} {:?} {}", p.common.width, p.common.height, p.common.description, p.common.treat_as_char)),
+            _ => None,
+        });
+        each.collect::<Vec<_>>().join("+")
+    };
+    core.document().sections[0].paragraphs.iter().map(of).collect()
+}
+
 const NS: &str = "xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\"";
 
 fn style(family: &str, name: &str, parent: &str, text: &str, more: &str) -> String {
@@ -150,6 +163,31 @@ fn doc_of(body: &str, even: bool) -> Vec<u8> {
     }
     w.finish().unwrap().into_inner()
 }
+
+/// `Pictures/a.png`를 담고 파일 목록에도 적은 묶음.
+fn with_picture(bytes: Vec<u8>) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let plain = zip::write::SimpleFileOptions::default;
+    for i in 0..z.len() {
+        let name = z.name_for_index(i).unwrap().unwrap().to_string();
+        let mut s = String::new();
+        if name == "META-INF/manifest.xml" || name == "content.xml" {
+            std::io::Read::read_to_string(&mut z.by_index(i).unwrap(), &mut s).unwrap();
+            let entry = "<manifest:file-entry manifest:full-path=\"Pictures/a.png\" manifest:media-type=\"image/png\"/></manifest:manifest>";
+            let s = s.replace("</manifest:manifest>", entry).replace("<office:document-content ", &format!("<office:document-content {DRAW} "));
+            w.start_file(name, plain()).unwrap();
+            std::io::Write::write_all(&mut w, s.as_bytes()).unwrap();
+        } else {
+            w.raw_copy_file(z.by_index_raw(i).unwrap()).unwrap();
+        }
+    }
+    w.start_file("Pictures/a.png", plain()).unwrap();
+    std::io::Write::write_all(&mut w, &png_bytes(60, 40)).unwrap();
+    w.finish().unwrap().into_inner()
+}
+
+const DRAW: &str = "xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\"";
 
 fn doc(body: &str) -> Vec<u8> {
     doc_of(body, false)
@@ -441,9 +479,13 @@ fn mismatch(m: &DocManager, id: &str, path: &Path) -> Option<String> {
     std::fs::copy(path, &copy).unwrap();
     let again = open(m, &copy);
     let (now, then) = (with(m, id, view), with(m, &again, view));
-    m.close(&again).unwrap();
     let xml = content(&std::fs::read(&copy).unwrap());
+    let (have, got) = (with(m, id, things), with(m, &again, things));
     let off: Vec<_> = now.iter().zip(&then).filter(|(a, b)| a != b).collect();
+    m.close(&again).unwrap();
+    if have != got {
+        return Some(format!("{have:#?}\n{got:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]));
+    }
     (now != then).then(|| format!("{off:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]))
 }
 
@@ -485,19 +527,34 @@ fn shrink(m: &DocManager, dir: &Path, orig: &[u8], mut steps: Vec<Step>) -> Stri
 /// 글과 표를 고치고 모양을 바꾸는 일을 마구 섞어도 늘 저장되고, 다시 연 화면이 같고, 모두 되돌리면 받은 바이트다. `LOOK_ROUNDS`를 주면 그만큼 돈다.
 #[test]
 fn random_looks_always_save_and_read_back() {
-    let (m, dir, _data) = env();
     let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
     // 씨앗을 주지 않으면 앞서 어긋남을 찾아낸 것들도 돈다.
     let start: Option<u64> = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok());
     let found: &[u64] = if start.is_none() { &[2010, 3007, 10010, 20006, 30009, 200011] } else { &[] };
-    let first = start.unwrap_or(1);
+    roam(false, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
+}
+
+/// 위와 같고 그림과 새 표를 넣고 지우는 일도 섞는다. 받은 문서에도 그림이 있다.
+#[test]
+fn random_objects_always_save_and_read_back() {
+    let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let start: Option<u64> = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok());
+    let found: &[u64] = &[];
+    roam(true, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
+}
+
+const FRAME: &str = "<draw:frame draw:name=\"사진\" text:anchor-type=\"as-char\" svg:width=\"3cm\" svg:height=\"2cm\" draw:z-index=\"0\"><draw:image xlink:href=\"Pictures/a.png\" xlink:type=\"simple\"/><svg:desc>설명 &amp; 글</svg:desc></draw:frame>";
+
+fn roam(objects: bool, seeds: Vec<u64>) {
+    let (m, dir, _data) = env();
     let list = "<text:list><text:list-item><text:p text:style-name=\"Standard\">목록</text:p></text:list-item></text:list>";
     let heading = format!("<text:h text:style-name=\"Heading\" text:outline-level=\"2\">제목 {} 끝</text:h>", span("T2", "기운"));
     let body = sample() + list + &p("P1", &format!("{}{}", span("T1", "가"), span("T2", "나 다"))) + &heading + &p("Standard", "") + &p("Standard", &format!("끝{}", span("T1", "글")));
+    let body = if objects { body.replace(list, &(p("P1", FRAME) + list + &p("Standard", FRAME))) } else { body };
     let (mut took, mut refused) = (0, 0);
-    for seed in (first..first + rounds).chain(found.iter().copied()) {
+    for seed in seeds {
         let path = dir.path().join(format!("{seed}.odt"));
-        let orig = doc_of(&body, true);
+        let orig = if objects { with_picture(doc_of(&body, true)) } else { doc_of(&body, true) };
         std::fs::write(&path, &orig).unwrap();
         let id = open(&m, &path);
         let mut rng = Rng(0x5851_F42D_4C95_7F2D ^ (seed * 7919));
@@ -512,17 +569,18 @@ fn random_looks_always_save_and_read_back() {
             let k = rng.below(lens.len());
             let mut cell = vec![];
             let mut len = lens[k].0;
+            let control = with(&m, &id, move |c| c.document().sections[0].paragraphs[k].controls.iter().position(|c| matches!(c, Control::Table(_) | Control::Picture(_)))).unwrap_or(0) as u32;
             if let Some(cells) = &lens[k].1 {
                 let c = rng.below(cells.len());
                 let q = rng.below(cells[c].len());
                 len = cells[c][q];
-                cell = vec![CellStep { control: 0, cell: c as u32, para: q as u32 }];
+                cell = vec![CellStep { control, cell: c as u32, para: q as u32 }];
             }
             let spot = |o: usize| TextPos { cell: cell.clone(), ..at(k, o) };
             let (x, y) = (rng.below(len + 1), rng.below(len + 1));
             let (a, b) = (x.min(y), x.max(y));
             let on = rng.below(3) > 0;
-            let table = TableRef { section: 0, para: k as u32, cell: vec![], control: 0 };
+            let table = TableRef { section: 0, para: k as u32, cell: vec![], control };
             let look = |rng: &mut Rng| match rng.below(10) {
                 0 | 1 => bold(on),
                 2 => CharProps { italic: Some(on), ..CharProps::default() },
@@ -534,7 +592,17 @@ fn random_looks_always_save_and_read_back() {
                 8 => CharProps { spacing: Some([-7, 0, 13][rng.below(3)]), ..CharProps::default() },
                 _ => CharProps { ratio: Some([80, 100, 150][rng.below(3)]), ..CharProps::default() },
             };
+            let extra = if objects { rng.below(3) } else { 9 };
+            let picture = PicRef { section: 0, para: k as u32, cell: vec![], control };
             let cmds = match rng.below(14) {
+                0..=2 if extra == 0 => vec![EditCmd::TableCreate { at: at(k, a.min(lens[k].0)), rows: 1 + rng.below(3) as u16, cols: 1 + rng.below(3) as u16 }],
+                3..=5 if extra == 0 => {
+                    let name = m.put_picture_bytes(&id, png_bytes(40 + rng.below(2) as u32, 30)).unwrap().name;
+                    vec![EditCmd::InsertPicture { at: at(k, a.min(lens[k].0)), name, width: None, height: None, placement: Placement::Wrap }]
+                }
+                6..=8 if extra == 0 && lens[k].1.is_some() => vec![EditCmd::TableDelete { table }],
+                6..=8 if extra == 0 => vec![EditCmd::DeletePicture { target: picture }],
+                9..=11 if extra == 0 => vec![EditCmd::SetPicture { target: picture, width: Some(3000 + 7 * a as u32), height: Some(2000), natural: false, dx: 0, dy: 0, placement: None }],
                 0 | 1 => vec![EditCmd::InsertText { at: spot(a), text: ["새", "글 ", "가", "\n"][rng.below(4)].into() }],
                 2 => vec![EditCmd::DeleteRange { from: spot(a), to: spot(b) }],
                 3 => vec![EditCmd::SplitParagraph { at: spot(a) }],
@@ -569,7 +637,7 @@ fn random_looks_always_save_and_read_back() {
             if !cmds.is_empty() {
                 match m.edit(&id, cmds.clone()) {
                     Ok(_) => took += 1,
-                    Err(ErrorCode::PartLocked | ErrorCode::OdtEditUnsupported | ErrorCode::BadPosition | ErrorCode::BadArgs | ErrorCode::LastRow) => {
+                    Err(ErrorCode::PartLocked | ErrorCode::OdtEditUnsupported | ErrorCode::BadPosition | ErrorCode::BadArgs | ErrorCode::LastRow | ErrorCode::LastCol) => {
                         refused += 1;
                         continue;
                     }

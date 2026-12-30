@@ -409,7 +409,7 @@
       if (e.code === 'NOT_EDITABLE') onEditRejected?.(e);
     });
     setups = pg;
-    const ps = new PictureSession(be, docId, !docCaps(tab.format).pictureLooks);
+    const ps = new PictureSession(be, docId, docCaps(tab.format).pictureLooks ? 'all' : docCaps(tab.format).pictureSize ? 'size' : 'drop');
     pictures = ps;
     const ts = new TableSession(be, docId);
     tables = ts;

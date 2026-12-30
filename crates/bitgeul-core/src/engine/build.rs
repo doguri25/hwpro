@@ -634,9 +634,9 @@ impl DocEngine {
     }
 
     /// `from_blocks`와 같고 받은 문서의 글자·문단 모양(`looks.rs`)도 입힌다.
-    pub(crate) fn from_looked_blocks(blocks: &[BuildBlock], looks: &Looks) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
+    pub(crate) fn from_looked_blocks(blocks: &[BuildBlock], looks: &Looks, extras: &Extras) -> Result<(DocEngine, Vec<ParaLink>), ErrorCode> {
         let mut seeds = looks::Seeds::default();
-        let (mut engine, links) = DocEngine::build(blocks, None, Some((looks, &mut seeds)), &Extras::default())?;
+        let (mut engine, links) = DocEngine::build(blocks, None, Some((looks, &mut seeds)), extras)?;
         engine.set_seeds(seeds);
         Ok((engine, links))
     }

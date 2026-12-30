@@ -30,9 +30,9 @@ export interface DocCaps {
   tableLooks: boolean;
   /** 표의 세로줄마다 가로 맞춤 하나를 정하나(마크다운의 정렬 줄). */
   columnAlign: boolean;
-  /** 그림을 넣고 지우나. */
-  pictures: boolean;
-  /** 그림의 크기와 자리, 자르기와 돌리기도 고치나. */
+  /** 그림의 크기를 바꾸나. 넣고 지우는 일은 어느 형식이나 된다. */
+  pictureSize: boolean;
+  /** 그림의 자리, 자르기와 돌리기, 캡션도 고치나. */
   pictureLooks: boolean;
   /** 기호가 그대로 보이는 원문을 펼칠 수 있나(`/원문`). */
   source: boolean;
@@ -43,15 +43,15 @@ export interface DocCaps {
 export const MD_FORMAT_NOTE = '마크다운으로 적을 수 없는 서식입니다.';
 export const ODT_FORMAT_NOTE = 'ODT에서는 아직 할 수 없습니다. 글자 모양은 바꿀 수 있습니다.';
 
-const ALL: DocCaps = { pictures: true, pictureLooks: true, format: true, letters: false, marks: false, blocks: false, breaks: true, links: true, bookmarks: true, memos: true, addMemo: true, slots: true, tables: true, tableMake: true, tableLooks: true, columnAlign: false, source: false, note: '' };
+const ALL: DocCaps = { pictureSize: true, pictureLooks: true, format: true, letters: false, marks: false, blocks: false, breaks: true, links: true, bookmarks: true, memos: true, addMemo: true, slots: true, tables: true, tableMake: true, tableLooks: true, columnAlign: false, source: false, note: '' };
 
 /** 형식(`DocSummary.format`)별로 되는 일. 모르는 형식·null은 한글 문서와 같다(모두 됨). */
 export function docCaps(format: string | null | undefined): DocCaps {
   switch (format) {
     case 'md':
-      return { pictures: true, pictureLooks: false, format: false, letters: false, marks: true, blocks: true, breaks: true, links: true, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: true, source: true, note: MD_FORMAT_NOTE };
+      return { pictureSize: false, pictureLooks: false, format: false, letters: false, marks: true, blocks: true, breaks: true, links: true, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: true, source: true, note: MD_FORMAT_NOTE };
     case 'odt':
-      return { pictures: false, pictureLooks: false, format: false, letters: true, marks: false, blocks: false, breaks: true, links: false, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: false, tableLooks: false, columnAlign: false, source: false, note: ODT_FORMAT_NOTE };
+      return { pictureSize: true, pictureLooks: false, format: false, letters: true, marks: false, blocks: false, breaks: true, links: false, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: false, source: false, note: ODT_FORMAT_NOTE };
     default:
       return ALL;
   }

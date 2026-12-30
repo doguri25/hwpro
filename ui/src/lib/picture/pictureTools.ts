@@ -4,6 +4,7 @@ import type { CaptionSet, LineStyle, PicCrop, PicFlip, PicItem, Placement } from
 import type { ToolItem } from '../chrome/contextTool';
 import { FILL_COLORS } from '../table/tableText';
 import type { BoxChange } from './boxLook';
+import type { PicReach } from './pictureSession.svelte';
 import { BOX_LOOK_TEXT, SHAPE_TEXT, TOOL_ITEM_TEXT } from './pictureText';
 import { isCropped, noCrop, WHOLE } from './shape';
 
@@ -15,16 +16,18 @@ const FILL_PREFIX = 'fill:';
 const LINES = ['solid', 'dash', 'dot', 'double'] as const satisfies readonly LineStyle[];
 
 /** `open`이 'main'이 아니면 둘째 줄이 `sub`에 담긴다. 글상자에는 원래 크기와 자르기, 돌리기가 없고, 선과 배경이 있다. */
-/** `plain`이면 지우기만 있다(마크다운에는 그림의 크기와 자리를 적을 수 없다). */
-export function pictureTools(item: PicItem, open: ToolRow = 'main', plain = false): { items: ToolItem[]; sub: ToolItem[] } {
-  if (plain) return { items: [{ id: 'remove', label: TOOL_ITEM_TEXT.remove, danger: true }], sub: [] };
+/** `reach`가 'drop'이면 지우기만, 'size'면 원래 크기와 지우기만 있다. */
+export function pictureTools(item: PicItem, open: ToolRow = 'main', reach: PicReach = 'all'): { items: ToolItem[]; sub: ToolItem[] } {
+  const remove: ToolItem = { id: 'remove', label: TOOL_ITEM_TEXT.remove, danger: true };
+  const natural: ToolItem = { id: 'natural', label: TOOL_ITEM_TEXT.natural, disabled: item.natural === null };
+  if (reach !== 'all') return { items: reach === 'size' ? [natural, remove] : [remove], sub: [] };
   const own: ToolItem[] = item.box
     ? [
         { id: 'line', label: BOX_LOOK_TEXT.line, pressed: open === 'line' },
         { id: 'fill', label: BOX_LOOK_TEXT.fill, pressed: open === 'fill' },
       ]
     : [
-        { id: 'natural', label: TOOL_ITEM_TEXT.natural, disabled: item.natural === null },
+        natural,
         { id: 'crop', label: TOOL_ITEM_TEXT.crop, pressed: open === 'crop', disabled: noCrop(item) !== null },
         { id: 'turn', label: TOOL_ITEM_TEXT.turn, pressed: open === 'turn', disabled: !item.shape },
         ...(item.inBox ? [] : [{ id: 'caption', label: TOOL_ITEM_TEXT.caption, pressed: open === 'caption' }]),
@@ -35,7 +38,7 @@ export function pictureTools(item: PicItem, open: ToolRow = 'main', plain = fals
     { id: 'wrap', label: TOOL_ITEM_TEXT.wrap, pressed: item.placement === 'wrap' },
     { id: 'front', label: TOOL_ITEM_TEXT.front, pressed: item.placement === 'front' },
   ];
-  const items: ToolItem[] = [...(item.inBox ? [] : seats), ...own, { id: 'remove', label: TOOL_ITEM_TEXT.remove, danger: true }];
+  const items: ToolItem[] = [...(item.inBox ? [] : seats), ...own, remove];
   const { look } = item;
   const back: ToolItem = { id: 'back', label: BOX_LOOK_TEXT.back };
   if (item.box && open === 'line') {

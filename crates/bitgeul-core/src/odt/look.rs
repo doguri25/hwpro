@@ -415,7 +415,11 @@ impl Styles {
 
     /// 글자 스타일 `name`이 있는가.
     pub fn has_text(&self, name: &str) -> bool {
-        self.named.contains_key(&("text".to_owned(), name.to_owned()))
+        self.has_named("text", name)
+    }
+
+    pub fn has_named(&self, family: &str, name: &str) -> bool {
+        self.named.contains_key(&(family.to_owned(), name.to_owned()))
     }
 
     /// 문단 스타일 `para`의 문단에서 `spans`로 감싼 글자가 화면에서 `want`로 보이려면 덧입힐 것. `own`은 사용자가 덧입힌 것이다.

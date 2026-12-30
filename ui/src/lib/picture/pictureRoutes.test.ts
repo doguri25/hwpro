@@ -34,8 +34,6 @@ describe('pictureGate', () => {
     expect(pictureGate({ docId: 'd', status: ready(false, 'DISTRIBUTION') })).toEqual({ notice: NOT_EDITABLE_TEXT.DISTRIBUTION });
     expect(pictureGate({ docId: 'd', status: ready(false) })).toEqual({ notice: '이 문서는 보기만 됩니다.' });
     expect(pictureGate({ docId: 'd', status: ready(true) })).toEqual({ docId: 'd' });
-    expect(pictureGate({ docId: 'd', status: ready(true), format: 'md' })).toEqual({ docId: 'd' });
-    expect(pictureGate({ docId: 'd', status: ready(true), format: 'odt' })).toEqual({ notice: 'ODT 문서에는 아직 그림을 넣을 수 없습니다.' });
   });
 });
 

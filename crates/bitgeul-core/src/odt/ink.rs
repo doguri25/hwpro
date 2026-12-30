@@ -7,6 +7,7 @@
 //! - 저장본은 다시 읽어 글자마다 화면과 같은 모양으로 풀리는지 본다(`matches`).
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -103,7 +104,7 @@ pub(super) fn matches(styles: &Styles, f: &Frag, inks: &Inks) -> bool {
     })
 }
 
-fn points(hundredths: i32) -> String {
+pub(super) fn points(hundredths: i32) -> String {
     let (sign, v) = (if hundredths < 0 { "-" } else { "" }, hundredths.unsigned_abs());
     let mut s = format!("{sign}{}.{:02}", v / 100, v % 100);
     while s.ends_with('0') {
@@ -199,11 +200,15 @@ pub(super) type Splice = (Range<usize>, Vec<u8>);
 pub(super) struct Dyes<'a> {
     styles: &'a Styles,
     used: RefCell<Vec<(Tone, String)>>,
+    /// 글자가 아닌 것의 스타일: (갈래와 속성 요소, 이름).
+    more: RefCell<Vec<((&'static str, String), String)>>,
+    /// 개체에 준 이름의 번호.
+    names: RefCell<BTreeMap<&'static str, (String, usize)>>,
 }
 
 impl<'a> Dyes<'a> {
     pub fn new(map: &'a OdtMap) -> Dyes<'a> {
-        Dyes { styles: map.styles(), used: RefCell::default() }
+        Dyes { styles: map.styles(), used: RefCell::default(), more: RefCell::default(), names: RefCell::default() }
     }
 
     pub fn styles(&self) -> &'a Styles {
@@ -223,15 +228,36 @@ impl<'a> Dyes<'a> {
             return Err(ErrorCode::OdtEditUnsupported);
         }
         let taken = |n: &String| self.styles.has_text(n) || used.iter().any(|u| u.1 == *n);
-        let name = (1..).map(|i| format!("BG{i}")).find(|n| !taken(n)).ok_or(ErrorCode::OdtEditUnsupported)?;
+        let name = (1..).map(|i| format!("BG{i}")).find(|n| !taken(n)).unwrap_or_default();
         used.push((t.clone(), name.clone()));
         Ok(Some(name))
     }
 
+    /// 글자가 아닌 것(표와 칸)의 스타일 이름. 같은 것은 하나만 만든다.
+    pub fn style(&self, family: &'static str, props: String) -> String {
+        let mut more = self.more.borrow_mut();
+        if let Some(m) = more.iter().find(|m| m.0 .0 == family && m.0 .1 == props) {
+            return m.1.clone();
+        }
+        let taken = |n: &String| self.styles.has_named(family, n) || more.iter().any(|m| m.0 .0 == family && m.1 == *n);
+        let name = (1..).map(|i| format!("BG{i}")).find(|n| !taken(n)).unwrap_or_default();
+        more.push(((family, props), name.clone()));
+        name
+    }
+
+    /// 새 개체의 이름: `first`가 준 이름부터 하나씩 센다.
+    pub fn once(&self, stem: &'static str, first: impl FnOnce() -> String) -> String {
+        let mut names = self.names.borrow_mut();
+        let (name, n) = names.entry(stem).or_insert_with(|| (first(), 0));
+        let from: usize = name.strip_prefix(stem).and_then(|n| n.parse().ok()).unwrap_or(1);
+        *n += 1;
+        format!("{stem}{}", from + *n - 1)
+    }
+
     /// 새 스타일들을 문서 머리에 끼울 곳과 바이트. 새 스타일이 없으면 `None`.
     pub fn place(&self, xml: &str) -> Result<Option<Splice>, ErrorCode> {
-        let used = self.used.borrow();
-        if used.is_empty() {
+        let (used, more) = (self.used.borrow(), self.more.borrow());
+        if used.is_empty() && more.is_empty() {
             return Ok(None);
         }
         let spot = Spot::find(xml).ok_or(ErrorCode::OdtEditUnsupported)?;
@@ -242,6 +268,9 @@ impl<'a> Dyes<'a> {
                 out.push_str(&format!(" {k}=\"{}\"", v.replace('&', "&amp;").replace('<', "&lt;")));
             }
             out.push_str("/></style:style>");
+        }
+        for ((family, props), name) in more.iter() {
+            out.push_str(&format!("<style:style{} style:name=\"{name}\" style:family=\"{family}\">{props}</style:style>", spot.decls));
         }
         out.push_str(&spot.tail);
         Ok(Some((spot.at, out.into_bytes())))

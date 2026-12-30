@@ -9,6 +9,7 @@ mod blocks;
 mod divide;
 mod ink;
 mod look;
+mod object;
 pub mod read;
 pub mod scan;
 mod reshape;
@@ -25,6 +26,7 @@ pub use read::{
     MAX_MANIFEST_BYTES, MAX_PLAIN_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES, MIMETYPE, ODT_MIME,
 };
 pub use scan::MAX_XML_DEPTH;
+pub use object::{NewFile, NewPicture, Object, Picture};
 pub use reshape::{ShapeCell, TableShape};
 pub use table::{GridCell, OdtCell, OdtTable};
 pub(crate) use blocks::plain_ok;

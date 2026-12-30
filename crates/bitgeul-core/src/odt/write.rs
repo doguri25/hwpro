@@ -37,7 +37,8 @@ use zip::{ZipArchive, ZipWriter};
 use super::blocks::{expected, ids, marks_match, opened, plan, OdtEdits, Op, Want};
 use super::ink;
 use super::look::Styles;
-use super::read::{Frag, FragKind, OdtMap, Span, CONTENT_XML, MAX_CONTENT_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES};
+use super::object::{self, NewFile};
+use super::read::{Frag, FragKind, Manifest, OdtMap, Span, CONTENT_XML, MAX_CONTENT_BYTES, MAX_MANIFEST_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES};
 use super::scan::{decode_text, local, EvKind, Walker};
 use crate::protocol::ErrorCode;
 
@@ -81,7 +82,7 @@ pub fn can_write(map: &OdtMap, edits: &OdtEdits) -> Result<(), ErrorCode> {
     if ops.is_empty() {
         return Ok(());
     }
-    if !map.rewritable {
+    if !map.rewritable || (!edits.files.is_empty() && map.manifest.is_none()) {
         return Err(ErrorCode::OdtEditUnsupported);
     }
     let more: usize = ops.iter().map(|o| o.bytes.len()).sum();
@@ -93,7 +94,7 @@ pub fn can_write(map: &OdtMap, edits: &OdtEdits) -> Result<(), ErrorCode> {
 
 /// 원본 묶음에서 `content.xml`만 바꿔 다시 짓고 나머지 항목이 그대로인지 해 본다. 지도를 만들 때 한 번 부른다.
 pub(super) fn probe(orig: &[u8], map: &OdtMap) -> bool {
-    rezip(orig, map, b"<x/>").is_ok_and(|out| same_other_entries(orig, &out, map.content.index).is_ok())
+    rezip(orig, map, b"<x/>", &[]).is_ok_and(|out| same_other_entries(orig, &out, map, &[]).is_ok())
 }
 
 /// 고침을 끼운 `.odt` 바이트. 검증은 하지 않는다(`save`를 쓴다). 바꿀 것이 없으면 받은 바이트 그대로다.
@@ -116,7 +117,7 @@ pub fn write(orig: &[u8], map: &OdtMap, edits: &OdtEdits) -> Result<Vec<u8>, Err
     if content.len() as u64 > MAX_CONTENT_BYTES {
         return Err(ErrorCode::TooLarge);
     }
-    let out = rezip(orig, map, &content)?;
+    let out = rezip(orig, map, &content, &edits.files)?;
     if out.len() as u64 > crate::fsio::MAX_FILE_BYTES {
         return Err(ErrorCode::TooLarge);
     }
@@ -150,7 +151,7 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
             }
         }
     }
-    same_other_entries(orig, out, orig_map.content.index).map_err(bad)
+    same_other_entries(orig, out, orig_map, &edits.files).map_err(bad)
 }
 
 /// 본문(또는 칸 하나) 안쪽이 기대와 같은가.
@@ -185,6 +186,8 @@ pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits,
                 }
             }
             Want::Table(i) => verify_table(orig_map, i, out_map, at, edits, styles)?,
+            Want::Object(o, style) => object::check(orig_map, o, &style, out_map, at, styles).map_err(bad)?,
+            Want::Sized(i, size) => object::check_size(orig_map, i, size, out_map, at).map_err(bad)?,
             Want::Edited { frag: f, text, marks, inks } => {
                 if got.plain_text != text || got.kind != f.kind || got.qname != f.qname {
                     return Err(bad("고친 조각 글"));
@@ -639,10 +642,50 @@ fn check_names(z: &mut Zip<'_>) -> Result<(), ErrorCode> {
     Ok(())
 }
 
-/// 원래 차례대로 항목을 옮기고 `content.xml`만 새로 쓴다.
-fn rezip(orig: &[u8], map: &OdtMap, content: &[u8]) -> Result<Vec<u8>, ErrorCode> {
+/// 더할 파일들 가운데 원본에 아직 없는 것. 같은 이름의 다른 파일이 있으면 거절한다.
+fn missing<'a>(z: &mut Zip<'_>, files: &'a [NewFile]) -> Result<Vec<&'a NewFile>, ErrorCode> {
+    let mut out: Vec<&NewFile> = Vec::new();
+    for f in files {
+        let same = match z.index_for_name(&f.name) {
+            Some(i) => {
+                let mut v = Vec::new();
+                let e = z.by_index(i).map_err(|_| ErrorCode::Corrupt)?;
+                e.take(f.bytes.len() as u64 + 1).read_to_end(&mut v).map_err(|_| ErrorCode::Corrupt)?;
+                Some(v == f.bytes[..])
+            }
+            None => out.iter().find(|o| o.name == f.name).map(|o| o.bytes == f.bytes),
+        };
+        match same {
+            Some(true) => {}
+            Some(false) => return Err(ErrorCode::OdtEditUnsupported),
+            None => out.push(f),
+        }
+    }
+    Ok(out)
+}
+
+/// 새 파일의 줄을 더한 `manifest.xml`.
+fn listed(m: &Manifest, files: &[&NewFile]) -> Result<String, ErrorCode> {
+    let mut out = m.xml[..m.at].to_owned();
+    let p = &m.prefix;
+    for f in files {
+        let kind = object::media(&f.name).ok_or(ErrorCode::OdtEditUnsupported)?;
+        out.push_str(&format!("<{p}file-entry {p}full-path=\"{}\" {p}media-type=\"{kind}\"/>", super::blocks::attr_value(&f.name)));
+    }
+    out.push_str(&m.xml[m.at..]);
+    Ok(out)
+}
+
+/// 원래 차례대로 항목을 옮기고 `content.xml`만 새로 쓴다. 새 그림 파일(`files`)이 있으면 끝에 더하고 `manifest.xml`에 적는다.
+fn rezip(orig: &[u8], map: &OdtMap, content: &[u8], files: &[NewFile]) -> Result<Vec<u8>, ErrorCode> {
     let mut z = ZipArchive::new(Cursor::new(orig)).map_err(|_| ErrorCode::Corrupt)?;
     check_names(&mut z)?;
+    let fresh = missing(&mut z, files)?;
+    let manifest = match (&map.manifest, fresh.is_empty()) {
+        (_, true) => None,
+        (Some(m), false) => Some((m.index, listed(m, &fresh)?)),
+        (None, false) => return Err(ErrorCode::OdtEditUnsupported),
+    };
     let ci = map.content.index;
     // 지도가 이 원본에서 읽은 것인지: 같은 자리의 `content.xml`을 풀어 지도의 바이트와 견준다.
     {
@@ -661,15 +704,25 @@ fn rezip(orig: &[u8], map: &OdtMap, content: &[u8]) -> Result<Vec<u8>, ErrorCode
     let mut zw = ZipWriter::new(Cursor::new(Vec::with_capacity(orig.len() + content.len() / 4)));
     for i in 0..z.len() {
         let f = z.by_index_raw(i).map_err(|_| ErrorCode::Corrupt)?;
-        if i != ci {
-            zw.raw_copy_file(f).map_err(werr)?;
-            continue;
-        }
+        let content = match &manifest {
+            _ if i == ci => content,
+            Some((k, xml)) if i == *k => xml.as_bytes(),
+            _ => {
+                zw.raw_copy_file(f).map_err(werr)?;
+                continue;
+            }
+        };
         let opts = content_options(&f, content.len())?;
         let name = f.name().map_err(|_| ErrorCode::Corrupt)?.into_owned();
         drop(f);
         zw.start_file(name, opts).map_err(werr)?;
         zw.write_all(content).map_err(|_| ErrorCode::WriteFailed)?;
+    }
+    for f in fresh {
+        // 그림은 이미 눌러 담은 것이라 그대로 둔다.
+        let opts = FullFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zw.start_file(f.name.as_str(), opts).map_err(werr)?;
+        zw.write_all(&f.bytes).map_err(|_| ErrorCode::WriteFailed)?;
     }
     zw.set_raw_comment(z.comment().into()).map_err(werr)?;
     Ok(zw.finish().map_err(werr)?.into_inner())
@@ -704,12 +757,30 @@ fn content_options<R: Read>(
     Ok(opts)
 }
 
-/// `content.xml`(자리 `ci`) 밖의 항목이 이름·차례·압축된 바이트·머리 값까지 같은가.
-fn same_other_entries(orig: &[u8], out: &[u8], ci: usize) -> Result<(), &'static str> {
+/// `content.xml` 밖의 항목이 이름·차례·압축된 바이트·머리 값까지 같은가. 새 그림 파일(`files`)이 있으면 그것만 끝에 더해졌고 `manifest.xml`에는
+/// 그 줄들만 늘었어야 한다.
+fn same_other_entries(orig: &[u8], out: &[u8], map: &OdtMap, files: &[NewFile]) -> Result<(), &'static str> {
+    let ci = map.content.index;
     let mut a = ZipArchive::new(Cursor::new(orig)).map_err(|_| "원본 zip")?;
     let mut b = ZipArchive::new(Cursor::new(out)).map_err(|_| "저장본 zip")?;
-    if a.len() != b.len() {
+    let more = missing(&mut a, files).map_err(|_| "새 파일")?;
+    if a.len() + more.len() != b.len() {
         return Err("항목 수");
+    }
+    for (i, f) in more.iter().enumerate() {
+        let mut v = Vec::new();
+        let e = b.by_index(a.len() + i).map_err(|_| "새 파일 읽기")?;
+        if e.name_raw() != f.name.as_bytes() {
+            return Err("새 파일 이름");
+        }
+        e.take(f.bytes.len() as u64 + 1).read_to_end(&mut v).map_err(|_| "새 파일 읽기")?;
+        if v != f.bytes[..] {
+            return Err("새 파일 바이트");
+        }
+    }
+    let manifest = map.manifest.as_ref().filter(|_| !more.is_empty());
+    if manifest.is_none() && !more.is_empty() {
+        return Err("파일 목록");
     }
     if a.comment() != b.comment() {
         return Err("zip 주석");
@@ -726,6 +797,11 @@ fn same_other_entries(orig: &[u8], out: &[u8], ci: usize) -> Result<(), &'static
         }
         if fa.compression() != fb.compression() {
             return Err("항목 압축");
+        }
+        if let Some(m) = manifest.filter(|m| m.index == i) {
+            drop((fa, fb));
+            same_list(&m.xml, &text_of(&mut b, i)?, &more)?;
+            continue;
         }
         if i == ci {
             // 새로 쓴 항목. 시각은 원래 값이 zip 날짜로 맞지 않으면 쓰는 쪽이 기본값으로 바꾸므로 견주지 않는다.
@@ -744,6 +820,23 @@ fn same_other_entries(orig: &[u8], out: &[u8], ci: usize) -> Result<(), &'static
         }
     }
     Ok(())
+}
+
+fn text_of(z: &mut Zip<'_>, i: usize) -> Result<String, &'static str> {
+    let mut v = String::new();
+    let f = z.by_index(i).map_err(|_| "항목 읽기")?;
+    f.take(2 * MAX_MANIFEST_BYTES).read_to_string(&mut v).map_err(|_| "항목 읽기")?;
+    Ok(v)
+}
+
+/// 저장본의 파일 목록 `now`가 원본 `was`에 `more`의 줄만 끝에 더한 것인가. 바이트로도 뜻으로도 본다.
+fn same_list(was: &str, now: &str, more: &[&NewFile]) -> Result<(), &'static str> {
+    let read = |xml: &str| Manifest::entries(xml).map_err(|_| "파일 목록 읽기");
+    let (mut want, got) = (read(was)?, read(now)?);
+    want.extend(more.iter().map(|f| (f.name.clone(), object::media(&f.name).unwrap_or_default().to_owned())));
+    let head = was.bytes().zip(now.bytes()).take_while(|(a, b)| a == b).count();
+    let tail = was.bytes().rev().zip(now.bytes().rev()).take_while(|(a, b)| a == b).count();
+    if want == got && head + tail >= was.len() { Ok(()) } else { Err("파일 목록") }
 }
 
 fn raw_bytes(z: &mut Zip<'_>, i: usize) -> Result<Vec<u8>, &'static str> {
