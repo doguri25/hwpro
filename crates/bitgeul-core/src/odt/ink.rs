@@ -13,14 +13,12 @@ use std::sync::Arc;
 
 use super::look::{family, length, Attrs, Chain, Styles};
 use super::read::Frag;
-use super::scan::{EvKind, Walker, TEXT_NS};
+use super::scan::{EvKind, Walker};
 use super::OdtMap;
 use crate::engine::looks::{CharLook, Tone};
 use crate::protocol::ErrorCode;
 
 const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
-/// `Dyes::style`에서 목록 스타일의 갈래.
-const LIST: &str = "list";
 const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 
 /// 화면 글자 하나의 모양.
@@ -241,28 +239,10 @@ impl<'a> Dyes<'a> {
         if let Some(m) = more.iter().find(|m| m.0 .0 == family && m.0 .1 == props) {
             return m.1.clone();
         }
-        let taken = |n: &String| self.styles.has_named(family, n) || (family == LIST && self.styles.lists.contains_key(n)) || more.iter().any(|m| m.0 .0 == family && m.1 == *n);
+        let taken = |n: &String| self.styles.has_named(family, n) || more.iter().any(|m| m.0 .0 == family && m.1 == *n);
         let name = (1..).map(|i| format!("BG{i}")).find(|n| !taken(n)).unwrap_or_default();
         more.push(((family, props), name.clone()));
         name
-    }
-
-    /// 새 목록 스타일의 이름.
-    pub fn list(&self, ordered: bool) -> String {
-        let props = (1..=10).map(|n| {
-            let step = f64::from(n) * 0.635;
-            let place = format!(
-                "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" text:list-tab-stop-position=\"{0:.3}cm\" fo:text-indent=\"-0.635cm\" fo:margin-left=\"{0:.3}cm\"/></style:list-level-properties>",
-                step + 0.635
-            );
-            if ordered {
-                format!("<text:list-level-style-number text:level=\"{n}\" style:num-suffix=\".\" style:num-format=\"1\">{place}</text:list-level-style-number>")
-            } else {
-                let c = ['•', '◦', '▪'][(n as usize - 1) % 3];
-                format!("<text:list-level-style-bullet text:level=\"{n}\" text:bullet-char=\"{c}\">{place}</text:list-level-style-bullet>")
-            }
-        });
-        self.style(LIST, props.collect())
     }
 
     /// 새 개체의 이름: `first`가 준 이름부터 하나씩 센다.
@@ -289,10 +269,7 @@ impl<'a> Dyes<'a> {
             }
             out.push_str("/></style:style>");
         }
-        for ((_, props), name) in more.iter().filter(|m| m.0 .0 == LIST) {
-            out.push_str(&format!("<text:list-style{} xmlns:text=\"{TEXT_NS}\" style:name=\"{name}\">{props}</text:list-style>", spot.decls));
-        }
-        for ((family, props), name) in more.iter().filter(|m| m.0 .0 != LIST) {
+        for ((family, props), name) in more.iter() {
             out.push_str(&format!("<style:style{} style:name=\"{name}\" style:family=\"{family}\">{props}</style:style>", spot.decls));
         }
         out.push_str(&spot.tail);

@@ -12,15 +12,13 @@ mod look;
 mod object;
 pub mod read;
 pub mod scan;
-mod lists;
 mod reshape;
-mod weave;
 mod table;
 pub mod write;
 
 pub use blank::new_doc;
 pub use blocks::{Model, OdtEdits, Regroup};
-pub(crate) use divide::{divide, Para, Rank, Run};
+pub(crate) use divide::{divide, Para, Run};
 pub(crate) use ink::untouched;
 pub use ink::{Ink, Inks, Seat};
 pub use read::{
@@ -31,5 +29,5 @@ pub use scan::MAX_XML_DEPTH;
 pub use object::{NewFile, NewPicture, Object, Picture};
 pub use reshape::{ShapeCell, TableShape};
 pub use table::{GridCell, OdtCell, OdtTable};
-pub(crate) use blocks::{plain_ok, weaves};
+pub(crate) use blocks::plain_ok;
 pub use write::{can_edit, can_write, save, verify, write, SaveError, VerifyMismatch};

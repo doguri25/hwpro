@@ -34,13 +34,12 @@ use std::ops::Range;
 use zip::write::FullFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use super::blocks::{expected, ids, marks_match, opened, plan, plan_dyed, Expected, OdtEdits, Op, Want};
+use super::blocks::{expected, ids, marks_match, opened, plan, OdtEdits, Op, Want};
 use super::ink;
 use super::look::Styles;
 use super::object::{self, NewFile};
 use super::read::{Frag, FragKind, Manifest, OdtMap, Span, CONTENT_XML, MAX_CONTENT_BYTES, MAX_MANIFEST_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES};
 use super::scan::{decode_text, local, EvKind, Walker};
-use super::weave;
 use crate::protocol::ErrorCode;
 
 /// Zip64 덧붙임 필드 머리 번호. 쓰는 쪽이 새 크기로 따로 만든다.
@@ -137,8 +136,10 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
         return Err(bad("content.xml 항목"));
     }
     // 문서 머리에는 새 스타일만 더해졌어야 한다. 그 스타일이 화면의 모양을 내는지는 글자마다 풀어서 본다.
-    let (dye, _) = plan_dyed(orig_map, edits).map_err(|_| bad("고침을 세울 수 없음"))?;
-    verify_flow(orig_map, &out_map, edits, dye.as_ref(), Some(out_map.styles()))?;
+    let head = orig_map.frags_start();
+    let ops = plan(orig_map, edits).map_err(|_| bad("고침을 세울 수 없음"))?;
+    let dye = ops.first().filter(|o| o.at.end <= head && o.at.start < head && !o.bytes.is_empty() && edits.inked);
+    verify_flow(orig_map, &out_map, edits, dye, Some(out_map.styles()))?;
     if edits.makes_paras() {
         // 하나뿐이어야 하는 값이 새 문단으로 베껴지지 않았는가(원본에 이미 겹친 것은 원본 탓이다).
         let (before, after) = (ids(orig_map), ids(&out_map));
@@ -161,7 +162,7 @@ pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits,
         (Some(i), Some(s)) => ink::matches(s, f, i),
         _ => true,
     };
-    let Expected { frags: want, tail: want_tail, places } = expected(orig_map, edits, dye).map_err(|_| bad("기대를 세울 수 없음"))?;
+    let (want, want_tail) = expected(orig_map, edits, dye).map_err(|_| bad("기대를 세울 수 없음"))?;
     if out_map.spans.iter().filter(|s| matches!(s, Span::Frag(_))).count() != want.len() {
         return Err(bad("조각 수"));
     }
@@ -225,12 +226,6 @@ pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits,
     }
     if gap != want_tail {
         return Err(bad("빈틈 바이트"));
-    }
-    // 문단마다 목록의 깊이와 번호가 화면과 같아야 한다.
-    let own = |m: &OdtMap| m.spans.iter().filter_map(|s| if let Span::Frag(f) = s { Some(weave::place_of(f)) } else { None }).collect::<Vec<_>>();
-    let (got, was) = (own(out_map), own(orig_map));
-    if if places.is_empty() { got.iter().flatten().ne(was.iter().flatten()) } else { got != places } {
-        return Err(bad("목록의 자리"));
     }
     Ok(())
 }

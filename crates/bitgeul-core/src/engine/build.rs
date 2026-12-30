@@ -522,7 +522,7 @@ impl DocEngine {
     /// 마크다운 문서임을 적고 화면 번호를 원문 첫 번호부터 매긴다(지은 직후 한 번). 이것을 부른 문서만
     /// `SetBlockKind`를 받는다.
     pub(crate) fn set_list_places(&mut self, places: Vec<ListPlace>) {
-        let numbered = self.has_lists() || places.iter().any(|l| l.number.is_some());
+        let numbered = places.iter().any(|l| l.number.is_some());
         self.lists = Some(places);
         // 받은 모양을 입힌 문서(ODT)의 글자 모양은 표시가 아니라 진짜 값이다.
         if !self.looked() {
@@ -550,9 +550,6 @@ impl DocEngine {
     /// 마크다운 표의 머리를 다시 칠한다. 배치가 끝나기 전에 부른다(`end_batch`).
     pub(crate) fn redress(&mut self) {
         self.dress_new();
-        if self.looked() {
-            self.renumber_lists();
-        }
         if !self.markdown || !super::md_table::redress(&mut self.core) {
             return;
         }
@@ -576,7 +573,7 @@ impl DocEngine {
     /// 딸린 글은 끊지 않는다. 원문에서 번호 뒤 글자(`.`·`)`)가 다르면 다른 목록이다. 빈 본문 문단은 저장되지 않으므로 없는
     /// 것으로 본다. 처음 번호는 원문 항목이면 그 번호, 새 항목이면 1이다(쓰기와 같다, `markdown/write.rs`).
     pub(crate) fn renumber(&mut self) {
-        let Some(places) = self.lists.as_ref().filter(|_| !self.looked()) else { return };
+        let Some(places) = &self.lists else { return };
         let Some(sec) = self.core.document().sections.first() else { return };
         // 깊이마다: 열린 무리의 번호 뒤 글자(모르면 안쪽 None). 바깥 None이면 열린 무리가 없다.
         let mut open: Vec<Option<Option<char>>> = vec![None; usize::from(MAX_LIST_DEPTH) + 2];

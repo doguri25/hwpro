@@ -215,14 +215,14 @@ struct Row {
 }
 
 /// 읽고 있는 칸.
-struct Open<'s> {
+struct Open {
     start: usize,
     open_tag: Range<usize>,
     qname: String,
     style: Option<String>,
     locked: bool,
     ns: Namespaces,
-    flow: Flow<'s>,
+    flow: Flow,
     depth: usize,
 }
 

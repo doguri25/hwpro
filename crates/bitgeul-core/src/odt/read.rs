@@ -33,7 +33,6 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive};
 
-use super::lists::{ListAt, ListStyle, Lists};
 use super::look::{Chain, Styles};
 use super::object::{self, Picture};
 use super::scan::{decode_text, local, Ev, EvKind, Walker};
@@ -129,8 +128,6 @@ pub struct Frag {
     pub shown: bool,
     /// 문단 스타일 이름(`text:style-name`, 푼 값). 없으면 `None`.
     pub style: Option<String>,
-    /// 목록 안의 문단이면 그 자리.
-    pub list: Option<ListAt>,
     /// 화면 글의 구간마다 (글자 수, 감싼 글자 스타일들). 문단·제목만 쓴다(화면의 모양, `look.rs`).
     pub(super) runs: Vec<(u32, Chain)>,
 }
@@ -184,8 +181,6 @@ pub struct OdtMap {
     tables: BTreeMap<usize, OdtTable>,
     /// 그림 하나만 든 문단들. 칸 지도에는 없다.
     pictures: BTreeMap<usize, Picture>,
-    /// 푼 목록들. 칸 지도에는 없다.
-    pub(super) lists: Arc<Lists>,
     /// 묶음의 목록(`manifest.xml`). 새 파일을 더할 수 있는 꼴일 때만.
     pub(super) manifest: Option<Arc<Manifest>>,
     /// 조각에 걸린 이름공간(접두어, URI).
@@ -279,7 +274,6 @@ impl OdtMap {
             blocks,
             tables: BTreeMap::new(),
             pictures: BTreeMap::new(),
-            lists: Arc::default(),
             manifest: None,
             ns,
             no_body: false,
@@ -380,13 +374,7 @@ impl OdtMap {
             index: ci,
             compression,
         };
-        // 알림 한 줄에 쓰는 수라, `styles.xml`을 읽지 못해도 문서는 연다.
-        let styles = z.index_for_name(STYLES_XML).and_then(|i| read_entry(&mut z, i, MAX_CONTENT_BYTES, ErrorCode::TooLarge).ok());
-        let styles = styles.and_then(|(v, _)| String::from_utf8(v).ok());
-        let mut looks = Styles::default();
-        styles.iter().for_each(|s| looks.read(s));
-        looks.read(&xml);
-        let Built { spans, mut blocks, tables: at, ns, no_body, breaking, widths, lists } = build(&xml, &looks)?;
+        let Built { spans, mut blocks, tables: at, ns, no_body, breaking, widths } = build(&xml)?;
         let head = Head { xml: xml.into(), content, mimetype_first_stored, breaking: Arc::new(breaking) };
         let ns: Namespaces = ns.into();
         // 표로 옮길 수 있는 표는 글 블록 대신 표 블록으로 내보낸다.
@@ -400,11 +388,17 @@ impl OdtMap {
             tables.insert(i, t);
         }
         let pictures = spans.iter().enumerate().filter_map(|(i, s)| match s {
-            Span::Frag(f) if f.kind == FragKind::P && f.list.is_none() => Some((i, object::read_pic(&head.xml, &ns, f)?)),
+            Span::Frag(f) if f.kind == FragKind::P => Some((i, object::read_pic(&head.xml, &ns, f)?)),
             _ => None,
         });
         let pictures = pictures.collect();
         let Head { xml, content, mimetype_first_stored, breaking } = head;
+        // 알림 한 줄에 쓰는 수라, `styles.xml`을 읽지 못해도 문서는 연다.
+        let styles = z.index_for_name(STYLES_XML).and_then(|i| read_entry(&mut z, i, MAX_CONTENT_BYTES, ErrorCode::TooLarge).ok());
+        let styles = styles.and_then(|(v, _)| String::from_utf8(v).ok());
+        let mut looks = Styles::default();
+        styles.iter().for_each(|s| looks.read(s));
+        looks.read(&xml);
         let unseen = unseen_paras(&xml, |n| n == "text:note" || n.starts_with("draw:"))
             + styles.as_deref().map_or(0, |s| unseen_paras(s, |n| n.starts_with("style:header") || n.starts_with("style:footer")));
         let head_foot = styles.as_deref().map_or(0, filled_head_foot);
@@ -412,7 +406,7 @@ impl OdtMap {
         for c in tables.values_mut().flat_map(|t: &mut OdtTable| &mut t.cells) {
             Arc::make_mut(&mut c.map).styles = styles.clone();
         }
-        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, pictures, lists: Arc::new(lists), manifest, ns, no_body, breaking, rewritable: false, unseen, head_foot, styles };
+        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, pictures, manifest, ns, no_body, breaking, rewritable: false, unseen, head_foot, styles };
         if !map.covers_exactly() {
             return Err(ErrorCode::Corrupt);
         }
@@ -422,6 +416,11 @@ impl OdtMap {
     /// 화면에 입힐 모양. 블록 차례는 `blocks`와 같다.
     pub(crate) fn looks(&self) -> (Looks, Vec<super::look::Root>) {
         super::look::looks(self, &self.styles)
+    }
+
+    /// 첫 조각의 자리. 조각이 없으면 글의 끝이다.
+    pub(super) fn frags_start(&self) -> usize {
+        self.spans.iter().find(|s| matches!(s, Span::Frag(_))).map_or(self.xml.len(), |s| s.range().start)
     }
 
     pub(super) fn styles(&self) -> &Styles {
@@ -663,7 +662,6 @@ struct Built {
     no_body: bool,
     breaking: HashMap<String, Option<String>>,
     widths: Widths,
-    lists: Lists,
 }
 
 /// `Breaking`에서 표 스타일의 열쇠. 스타일 이름에는 `/`가 올 수 없어 문단 스타일과 섞이지 않는다.
@@ -700,7 +698,7 @@ fn note_break(
 }
 
 /// 원문 지도 짓기: `content.xml` 글 → 구간·블록과 쓰기에 쓸 것.
-fn build(xml: &str, styles: &Styles) -> Result<Built, ErrorCode> {
+fn build(xml: &str) -> Result<Built, ErrorCode> {
     let mut w = Walker::new(xml);
     let mut built = Built::default();
     let mut open_style = None;
@@ -729,7 +727,6 @@ fn build(xml: &str, styles: &Styles) -> Result<Built, ErrorCode> {
                         // 머리 빈틈: 문서 처음부터 `office:text` 여는 태그 끝까지.
                         let mut f = Flow::new(ev.range.end, ev.depth + 1);
                         f.spans.push(Span::Gap(0..ev.range.end));
-                        f.styles = Some(&styles.lists);
                         flow = Some(f);
                     }
                 }
@@ -752,14 +749,12 @@ fn build(xml: &str, styles: &Styles) -> Result<Built, ErrorCode> {
         None if built.no_body => Flow::new(0, 0),
         None => return Err(ErrorCode::Corrupt),
     };
-    let mut flow = flow;
-    built.lists = std::mem::take(&mut flow.lists);
     let (spans, blocks, tables) = flow.finish(xml.len());
     Ok(Built { spans, blocks, tables, ..built })
 }
 
 /// 한 묶음(본문, 표 칸)의 안쪽을 조각과 빈틈으로 나눈다: 바로 아래 요소마다 조각 하나.
-pub(super) struct Flow<'s> {
+pub(super) struct Flow {
     spans: Vec<Span>,
     blocks: Blocks,
     /// `table:table` 조각들의 자리.
@@ -770,50 +765,15 @@ pub(super) struct Flow<'s> {
     cursor: usize,
     cur: Option<Building>,
     plain_total: usize,
-    /// 목록을 풀 때 볼 목록 스타일들. 칸 안에서는 풀지 않는다.
-    styles: Option<&'s BTreeMap<String, ListStyle>>,
-    /// 열린 맨 위 목록의 낱말들.
-    held: Vec<Ev>,
-    lists: Lists,
-    /// 지금 푸는 목록 문단의 자리.
-    at: Option<ListAt>,
 }
 
-impl<'s> Flow<'s> {
-    pub fn new(start: usize, depth: usize) -> Flow<'s> {
-        Flow { spans: Vec::new(), blocks: Vec::new(), tables: Vec::new(), depth, cursor: start, cur: None, plain_total: 0, styles: None, held: Vec::new(), lists: Lists::default(), at: None }
+impl Flow {
+    pub fn new(start: usize, depth: usize) -> Flow {
+        Flow { spans: Vec::new(), blocks: Vec::new(), tables: Vec::new(), depth, cursor: start, cur: None, plain_total: 0 }
     }
 
     /// 묶음 안의 낱말 하나(묶음 자신의 여는·닫는 태그는 오지 않는다).
     pub fn take(&mut self, xml: &str, ev: &Ev) -> Result<(), ErrorCode> {
-        let Some(styles) = self.styles.filter(|_| self.cur.is_none()) else { return self.one(xml, ev) };
-        let opens = matches!(&ev.kind, EvKind::Open { name, empty: false, .. } if name == "text:list");
-        if self.held.is_empty() && !opens {
-            return self.one(xml, ev);
-        }
-        self.held.push(ev.clone());
-        if !(matches!(ev.kind, EvKind::Close { .. }) && ev.depth == self.depth) {
-            return Ok(());
-        }
-        let (evs, depth) = (std::mem::take(&mut self.held), self.depth);
-        self.styles = None;
-        match self.lists.explode(styles, xml, &evs) {
-            None => evs.iter().try_for_each(|ev| self.one(xml, ev))?,
-            Some(items) => {
-                for item in items {
-                    self.depth = evs[item.evs.start].depth;
-                    self.at = Some(item.at);
-                    evs[item.evs].iter().try_for_each(|ev| self.one(xml, ev))?;
-                }
-                (self.depth, self.at) = (depth, None);
-            }
-        }
-        self.styles = Some(styles);
-        Ok(())
-    }
-
-    /// `take`와 같고 목록을 풀지 않는다.
-    fn one(&mut self, xml: &str, ev: &Ev) -> Result<(), ErrorCode> {
         if let Some(b) = self.cur.as_mut() {
             if !(matches!(ev.kind, EvKind::Close { .. }) && ev.depth == self.depth) {
                 return feed(b, ev, xml, self.depth);
@@ -879,11 +839,7 @@ impl<'s> Flow<'s> {
         if shown {
             let text = plain_text.clone();
             let block = match b.kind {
-                FragKind::P => match self.at.as_ref().map(|a| a.spot) {
-                    None => BuildBlock::Para { text },
-                    Some(s) if s.follow => BuildBlock::ListPara { depth: s.depth, text },
-                    Some(s) => BuildBlock::ListItem { depth: s.depth, ordered: s.ordered, text },
-                },
+                FragKind::P => BuildBlock::Para { text },
                 FragKind::H { level } => BuildBlock::Heading { level, text },
                 FragKind::Locked => BuildBlock::Locked { text },
             };
@@ -906,7 +862,6 @@ impl<'s> Flow<'s> {
             outer_span,
             shown,
             style: b.style,
-            list: self.at.clone(),
             runs,
         }));
         Ok(())

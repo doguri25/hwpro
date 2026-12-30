@@ -16,8 +16,6 @@
 //! - 합치기·여러 문단 지우기: 앞에 글이 남으면 앞 문단을 따른다. 앞에 남는 글이 없으면(빈 줄 지우기, 줄째로 지우기) 뒤 문단이
 //!   그대로 남게 앞 문단 끝부터 지운다. 문서의 첫 문단이면 뒤 문단의 종류를 따른다.
 //! - 저장본이 제목으로 적을 수 없는 문단은 본문으로 맞춘다(`divide`가 돌려주는 수준).
-//! - 목록: 항목에서 Enter를 치면 같은 목록의 새 항목이고(항목의 맨 앞이면 위에), 빈 항목에서 Enter를 치면 본문이 되어 목록에서 나온다.
-//!   글머리표와 번호 명령은 이웃한 같은 갈래의 목록에 들게 하고, 이웃이 없으면 새 목록을 만든다. 번호는 엔진이 다시 매긴다.
 //! - 표 칸 안에는 종류 명령이 없다(화면도 칸 안의 제목을 본문 모양으로 보인다). 칸 문단의 종류는 원본 문단의 것이고 새 문단은
 //!   본문이다. 뒤가 새 본문 문단이 되어 제목 서식을 잃는 나누기(제목 가운데, 칸 첫 제목의 맨 앞)는 거절한다.
 //!
@@ -31,10 +29,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::engine::journal::{ListKey, Origin};
-use crate::engine::lists::{ListSpot, FRESH};
 use crate::engine::md_pic::PicNow;
 use crate::engine::{DocEngine, EngineError, ParaKind};
-use crate::odt::{self, FragKind, Ink, Inks, NewFile, NewPicture, Object, OdtEdits, OdtMap, Run, ShapeCell, Rank, TableShape};
+use crate::odt::{self, FragKind, Ink, Inks, NewFile, NewPicture, Object, OdtEdits, OdtMap, Run, ShapeCell, TableShape};
 use crate::protocol::{BlockKind, CellStep, CharProps, EditCmd, ErrorCode, PicRef, Placement, TableRef, TextPos};
 
 use super::source::OdtDoc;
@@ -52,8 +49,8 @@ pub(crate) struct Part {
     key: Option<(usize, usize)>,
     /// 블록마다 `map.spans` 안의 조각 자리.
     frags: Vec<usize>,
-    /// 블록마다 갈래.
-    ranks: Vec<Rank>,
+    /// 블록마다 문단 종류.
+    kinds: Vec<ParaKind>,
     /// 지은 직후의 문단 글. 블록이 없는 줄기면 빈 문단 하나다.
     base: Vec<String>,
     /// 블록마다 잠김.
@@ -103,9 +100,9 @@ impl Part {
             })
         };
         let locked = blocks.iter().enumerate().map(|b| !open(b)).collect();
-        let ranks = blocks.iter().map(|(f, _)| map.frag(*f).map_or(Rank::Body, Rank::of)).collect();
+        let kinds = blocks.iter().map(|(_, b)| b.kind()).collect();
         let frags = blocks.iter().map(|(f, _)| *f).collect();
-        Part { map, key, frags, ranks, base, locked, front_fixed: false, shut, fresh: false, frames: Vec::new(), models: BTreeMap::new(), things: Vec::new() }
+        Part { map, key, frags, kinds, base, locked, front_fixed: false, shut, fresh: false, frames: Vec::new(), models: BTreeMap::new(), things: Vec::new() }
     }
 
     /// 지은 직후의 엔진에서 문단마다의 모양을 읽어 둔다.
@@ -151,7 +148,7 @@ impl Part {
 
     /// 원문에 없는 칸(모자란 자리를 채운 빈 칸, 원문과 어긋난 표의 칸). `map`은 쓰지 않는다.
     pub fn pad(map: Arc<OdtMap>, base: Vec<String>) -> Part {
-        Part { map, key: None, frags: Vec::new(), ranks: Vec::new(), base, locked: Vec::new(), front_fixed: false, shut: true, fresh: false, frames: Vec::new(), models: BTreeMap::new(), things: Vec::new() }
+        Part { map, key: None, frags: Vec::new(), kinds: Vec::new(), base, locked: Vec::new(), front_fixed: false, shut: true, fresh: false, frames: Vec::new(), models: BTreeMap::new(), things: Vec::new() }
     }
 
     /// 새로 생긴 칸. `map`은 쓰지 않는다.
@@ -166,7 +163,8 @@ pub(crate) struct Row {
     /// 원본 블록 번호. 새 문단이면 `None`.
     block: Option<usize>,
     text: String,
-    level: Rank,
+    /// 제목 수준. 본문이면 `None`.
+    level: Option<u8>,
     /// 글자의 모양. 저장할 때와 모양을 바꾼 뒤에만 읽고(`inks_at`) 그 밖에는 비었다: 모양은 늘 적을 수 있어 받을지를 정하지 않는다.
     inks: Inks,
     /// 문단 모양 번호. 모르면(종류를 바꿨거나 엔진이 새로 고를 문단) `None`.
@@ -195,11 +193,15 @@ fn refuse(code: ErrorCode) -> EngineError {
     EngineError::new(code, "ODT 원본 서식대로 적을 수 없는 고침")
 }
 
-fn level_of(kind: ParaKind) -> Rank {
+fn level_of(kind: ParaKind) -> Option<u8> {
     match kind {
-        ParaKind::Heading(n) => Rank::Heading(n),
-        _ => Rank::Body,
+        ParaKind::Heading(n) => Some(n),
+        _ => None,
     }
+}
+
+fn kind_of(level: Option<u8>) -> BlockKind {
+    level.map_or(BlockKind::Body, BlockKind::Heading)
 }
 
 /// 글자 자리 → 바이트 자리. 글보다 뒤면 `None`.
@@ -271,18 +273,14 @@ fn row(part: &Part, engine: &DocEngine, spot: Spot, p: usize) -> Result<Row, Eng
         Held::Given(_) => true,
         Held::New(..) => false,
     });
-    let was = block.map(|b| (part.ranks[b], part.locked[b]));
-    let own = was.map_or(Rank::Body, |w| w.0);
-    let level = match was {
-        Some((_, true)) => own,
+    let was = block.map(|b| (part.kinds[b], part.locked[b]));
+    let kind = match was {
+        Some((kind, true)) => Some(kind),
         // 칸 안에서는 종류가 바뀌지 않고 새 문단은 본문이다.
-        _ if spot.is_some() => own,
-        _ => engine.list_at(p as u32).map(Rank::List).or_else(|| engine.para_kind(p as u32).map(level_of)).unwrap_or(own),
+        _ if spot.is_some() => was.map(|w| w.0),
+        _ => engine.para_kind(p as u32).or(was.map(|w| w.0)),
     };
-    // 목록에 들거나 나거나 옮긴 문단은 새 문단으로 적는다.
-    let block = block.filter(|_| level.spot() == own.spot());
-    let frame = engine.flow_shape(spot, p).map(|f| engine.plain_shape(f));
-    Ok(Row { block, text, level, inks: Inks::new(), frame, held })
+    Ok(Row { block, text, level: kind.and_then(level_of), inks: Inks::new(), frame: engine.flow_shape(spot, p), held })
 }
 
 /// 본문 문단 `p`(원본 블록 `block`)에 글 대신 든 것. 새 표는 글까지, 새 그림은 크기까지만 읽는다(`dressed`).
@@ -443,19 +441,19 @@ fn shuffled(engine: &DocEngine, was: CellAt) -> bool {
     engine.journal().cell_list(&list_key(was)).is_some_and(|m| m.iter().zip(0..).any(|(o, i)| *o != Some(i)))
 }
 
-/// 무리 하나(`rows`의 첫 문단이 머리)를 고침으로. `next`는 그 뒤에 남아 있는 첫 원본 블록이다. 문단마다 저장될 갈래를 준다.
-fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Result<Vec<Rank>, ErrorCode> {
+/// 무리 하나(`rows`의 첫 문단이 머리)를 고침으로. `next`는 그 뒤에 남아 있는 첫 원본 블록이다. 문단마다 저장될 제목 수준을 준다.
+fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Result<Vec<Option<u8>>, ErrorCode> {
     if part.fresh {
         // 적을 수 있는 글인지만 본다. 글은 표의 짜임에 든다(`shape_of`).
         let ok = rows.iter().all(|r| odt::plain_ok(&r.text));
-        return if ok { Ok(vec![Rank::Body; rows.len()]) } else { Err(ErrorCode::OdtEditUnsupported) };
+        return if ok { Ok(vec![None; rows.len()]) } else { Err(ErrorCode::OdtEditUnsupported) };
     }
     let Some(head) = rows.first() else { return Ok(Vec::new()) };
     let paras: Vec<odt::Para> = rows.iter().map(Row::para).collect();
     let Some(b) = head.block else {
         // 보일 조각이 없는 문서·칸.
         if part.frags.is_empty() && paras.len() == 1 && head.text.is_empty() && head.object().is_none() {
-            return Ok(vec![Rank::Body]);
+            return Ok(vec![None]);
         }
         // 첫 원본들이 사라졌다. 마지막에 사라진 것이 표나 그림이면 그 뒤의 조각들과 견준다.
         let gone = (0..next).rev().find(|b| part.thing(*b).is_some());
@@ -483,8 +481,8 @@ fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Resu
     }
     let pinned = b > 0 || part.front_fixed;
     let kept = || locked || part.map.frag(part.frags[b]).is_some_and(|f| odt::untouched(&part.map, f, &head.inks));
-    if rows.len() == 1 && next == b + 1 && head.text == part.base[b] && kept() && (locked || pinned || head.level == part.ranks[b]) {
-        return Ok(vec![part.ranks[b]]);
+    if rows.len() == 1 && next == b + 1 && head.text == part.base[b] && kept() && (locked || pinned || head.level == level_of(part.kinds[b])) {
+        return Ok(vec![if locked { head.level } else { level_of(part.kinds[b]) }]);
     }
     out.runs.insert(part.frags[b]);
     if !locked {
@@ -509,8 +507,8 @@ fn drop_things(part: &Part, gone: std::ops::Range<usize>, out: &mut OdtEdits) ->
     Ok(())
 }
 
-/// 줄기 하나의 지금 문단들을 고침으로 옮긴다. 문단마다 저장될 갈래도 준다.
-fn part_edits(part: &Part, rows: &[Row]) -> Result<(OdtEdits, Vec<Rank>), ErrorCode> {
+/// 줄기 하나의 지금 문단들을 고침으로 옮긴다. 문단마다 저장될 제목 수준도 준다.
+fn part_edits(part: &Part, rows: &[Row]) -> Result<(OdtEdits, Vec<Option<u8>>), ErrorCode> {
     let n = part.frags.len();
     let mut out = OdtEdits { inked: true, ..OdtEdits::default() };
     let mut levels = Vec::with_capacity(rows.len());
@@ -544,8 +542,8 @@ pub(super) fn edits_of(odt: &OdtDoc, page: &Page) -> Result<OdtEdits, ErrorCode>
     Ok(whole(odt, page)?.0)
 }
 
-/// `edits_of`와 같고 본문 문단마다 저장될 갈래도 준다.
-fn whole(odt: &OdtDoc, page: &Page) -> Result<(OdtEdits, Vec<Rank>), ErrorCode> {
+/// `edits_of`와 같고 본문 문단마다 저장될 제목 수준도 준다.
+fn whole(odt: &OdtDoc, page: &Page) -> Result<(OdtEdits, Vec<Option<u8>>), ErrorCode> {
     let (body, levels) = part_edits(&odt.body, &page.body)?;
     let mut parts = vec![(None, body)];
     for (was, rows) in &page.cells {
@@ -589,7 +587,6 @@ fn ends(cmd: &EditCmd) -> Option<(&TextPos, &TextPos)> {
         EditCmd::DeleteRange { from, to } => Some((from, to)),
         EditCmd::SplitParagraph { at } | EditCmd::JoinWithPrevious { at } => Some((at, at)),
         EditCmd::FormatChars { start, end, .. } if is_ink(cmd) => Some((start, end)),
-        EditCmd::SetBlockKind { start, end, block: BlockKind::Body | BlockKind::Bullet | BlockKind::Number } if start.cell.is_empty() && end.cell.is_empty() => Some((start, end)),
         _ => text_step(cmd).map(|(a, b, _)| (a, b)),
     }
 }
@@ -597,11 +594,6 @@ fn ends(cmd: &EditCmd) -> Option<(&TextPos, &TextPos)> {
 /// 원문에 적을 수 있는 글자 모양만 주는 명령인가.
 pub(super) fn is_ink(cmd: &EditCmd) -> bool {
     matches!(cmd, EditCmd::FormatChars { props, .. } if props.code.is_none() && props.link.is_none() && props.brush.is_none())
-}
-
-/// 목록에 드는 명령인가.
-pub(super) fn is_list(cmd: &EditCmd) -> bool {
-    matches!(cmd, EditCmd::SetBlockKind { block: BlockKind::Bullet | BlockKind::Number | BlockKind::Same(_), .. })
 }
 
 /// 글자 모양 명령들이 건너뛸 잠긴 문단의 수.
@@ -710,12 +702,7 @@ fn typing_fits(odt: &OdtDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result<boo
             return Ok(false);
         }
     }
-    let edits = collect(parts);
-    // 목록의 태그와 번호는 문서 전체를 보아야 정해진다.
-    if odt::weaves(&odt.body.map, &edits) {
-        return Ok(false);
-    }
-    odt::can_write(&odt.body.map, &edits).map_err(refuse)?;
+    odt::can_write(&odt.body.map, &collect(parts)).map_err(refuse)?;
     Ok(true)
 }
 
@@ -745,8 +732,6 @@ pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Re
     let mut walks: Vec<Walk> = Vec::new();
     // 모양만 입힐 때는 잠긴 칸을 건너뛴다. 모두 잠겼으면 거절한다.
     let looks = cmds.iter().all(is_ink);
-    // 사람이 친 Enter 하나인가. 붙여 넣은 여러 줄의 빈 줄은 목록을 끝내지 않는다.
-    let typed = cmds.len() == 1;
     let mut closed = None;
     for cmd in cmds {
         let (a, b) = ends(&cmd).ok_or_else(unsupported)?;
@@ -773,7 +758,7 @@ pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Re
                     },
                 };
                 let start = at(spot, 0, 0);
-                Walk { part, spot, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed }
+                Walk { part, spot, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false }
             }
         };
         if p.max(q) >= w.rows.len() {
@@ -838,7 +823,7 @@ fn room_for(odt: &OdtDoc, engine: &DocEngine, pos: &TextPos, cmd: &EditCmd) -> R
     }
     let start = at(None, 0, 0);
     let rows = rows(&odt.body, engine, None)?;
-    let mut w = Walk { part: &odt.body, spot: None, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed: false };
+    let mut w = Walk { part: &odt.body, spot: None, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false };
     let p = pos.para as usize;
     if p >= w.rows.len() || pos.offset > w.len(p) {
         return Err(EngineError::bad_position());
@@ -876,8 +861,6 @@ struct Walk<'a> {
     left: TextPos,
     /// 문단을 나누거나 합쳤다.
     moved: bool,
-    /// 사람이 친 Enter다.
-    typed: bool,
 }
 
 impl Walk<'_> {
@@ -890,21 +873,19 @@ impl Walk<'_> {
         // 쪽 모양을 정하는 첫 문단은 그 자리에 있어야 한다.
         let fixed = p == 0 && self.part.front_fixed;
         let (len, locked) = (self.len(p), self.locked(p));
-        if len == 0 && !locked && !fixed && self.rows[p].level == Rank::Body {
+        if len == 0 && !locked && !fixed && self.rows[p].level.is_none() {
             return Ok(p);
         }
         self.moved = true;
         self.split(p, offset)?;
-        // 글의 맨 앞이면 앞에 빈 문단이 생긴다.
-        let k = if offset == 0 && len > 0 && !fixed { p } else { p + 1 };
-        if k > p && (self.len(k) > 0 || self.locked(k)) {
-            self.split(k, 0)?;
+        if offset == 0 && len > 0 && !fixed {
+            // 앞에 생긴 빈 문단.
+            return Ok(p);
         }
-        if self.rows[k].level != Rank::Body {
-            self.turn(k, Rank::Body);
-            self.set(self.at(k, 0), BlockKind::Body);
+        if self.len(p + 1) > 0 || self.locked(p + 1) {
+            self.split(p + 1, 0)?;
         }
-        Ok(k)
+        Ok(p + 1)
     }
 
     fn at(&self, p: usize, offset: u32) -> TextPos {
@@ -921,63 +902,9 @@ impl Walk<'_> {
     }
 
     /// 종류 명령을 끼운다. 이미 그 종류면 엔진은 커서만 옮긴다. 본문에서만 부른다.
-    fn set(&mut self, pos: TextPos, block: BlockKind) {
+    fn set(&mut self, pos: TextPos, level: Option<u8>) {
         self.left = pos.clone();
-        self.out.push(EditCmd::SetBlockKind { start: pos.clone(), end: pos, block });
-    }
-
-    /// 문단 `p`의 갈래로 만드는 종류 명령. 목록이면 그 문단을 가리킨다.
-    fn kind(&self, p: usize) -> BlockKind {
-        match self.rows[p].level {
-            Rank::Body => BlockKind::Body,
-            Rank::Heading(n) => BlockKind::Heading(n),
-            Rank::List(_) => BlockKind::Same(p as u32),
-        }
-    }
-
-    /// 문단 `p`의 갈래를 바꾼다. 목록에 들거나 나면 새 문단으로 적는다.
-    fn turn(&mut self, p: usize, level: Rank) {
-        let row = &mut self.rows[p];
-        if row.level.spot() != level.spot() {
-            row.block = None;
-        }
-        row.level = level;
-    }
-
-    /// 문단 `p`~`q`를 본문이나 목록 항목으로 만든다.
-    fn block(&mut self, p: usize, q: usize, block: BlockKind) -> Result<(), EngineError> {
-        if let Some(l) = (p..=q).find(|k| self.locked(*k)) {
-            return self.refuse(l);
-        }
-        for k in p..=q {
-            let (to, how) = match block {
-                BlockKind::Bullet | BlockKind::Number => self.item(k, q + 1, block == BlockKind::Number),
-                _ => (Rank::Body, BlockKind::Body),
-            };
-            if self.rows[k].level != to {
-                self.turn(k, to);
-                self.set(self.at(k, 0), how);
-            }
-        }
-        Ok(())
-    }
-
-    /// 문단 `k`가 될 항목: 이미 그런 항목이면 그대로고, 바로 앞이나 뒤(`next`)의 받은 목록이 같은 갈래면 거기 든다. 없으면 새 목록이다.
-    fn item(&self, k: usize, next: usize, ordered: bool) -> (Rank, BlockKind) {
-        let given = |p: usize| self.rows.get(p).and_then(|r| r.level.spot()).filter(|s| s.ordered == ordered);
-        let whole = |s: &ListSpot| !s.follow && s.list != FRESH;
-        if let Some(s) = given(k).filter(|s| !s.follow) {
-            return (Rank::List(s), BlockKind::Same(k as u32));
-        }
-        // 이어지는 문단 뒤면 그 항목을 닮는다.
-        let above = k.checked_sub(1).and_then(given).and_then(|s| {
-            let of = |p: &usize| given(*p).is_some_and(|t| whole(&t) && (t.list, t.depth) == (s.list, s.depth));
-            (0..k).rev().take_while(|p| given(*p).is_some()).find(of)
-        });
-        match above.or(Some(next).filter(|p| given(*p).is_some_and(|s| whole(&s)))) {
-            Some(p) => (self.rows[p].level, BlockKind::Same(p as u32)),
-            None => (Rank::List(ListSpot { list: FRESH, depth: 0, ordered, follow: false }), if ordered { BlockKind::Number } else { BlockKind::Bullet }),
-        }
+        self.out.push(EditCmd::SetBlockKind { start: pos.clone(), end: pos, block: kind_of(level) });
     }
 
     fn push(&mut self, cmd: EditCmd, caret: TextPos) {
@@ -1001,19 +928,8 @@ impl Walk<'_> {
         if let EditCmd::FormatChars { start, end, props } = &cmd {
             return self.ink(start.offset, end.offset, p, q, props);
         }
-        if let EditCmd::SetBlockKind { block, .. } = cmd {
-            let caret = self.at(q, 0);
-            self.block(p.min(q), p.max(q), block)?;
-            self.caret = caret;
-            return Ok(());
-        }
         self.moved = true;
         match &cmd {
-            // 빈 항목에서 친 Enter는 목록에서 나온다.
-            EditCmd::SplitParagraph { .. } if self.typed && self.rows[p].text.is_empty() && self.rows[p].level.spot().is_some() => {
-                self.caret = self.at(p, 0);
-                self.block(p, p, BlockKind::Body)
-            }
             EditCmd::SplitParagraph { at } => self.split(p, at.offset),
             EditCmd::JoinWithPrevious { at: from } => {
                 if from.offset != 0 {
@@ -1062,26 +978,23 @@ impl Walk<'_> {
         let row = &self.rows[p];
         let k = byte_at(&row.text, offset).ok_or_else(EngineError::bad_position)?;
         let level = row.level;
-        let empty = Row { block: None, text: String::new(), level: Rank::Body, inks: Inks::new(), frame: None, held: Held::Nothing };
+        let empty = Row { block: None, text: String::new(), level: None, inks: Inks::new(), frame: None, held: Held::Nothing };
         if k == 0 && !row.text.is_empty() && p > 0 {
             // 원래 문단을 건드리지 않고 위에 빈 문단을 둔다.
             let prev = self.at(p - 1, self.len(p - 1));
             self.out.push(EditCmd::SplitParagraph { at: prev });
             self.left = self.at(p, 0);
-            // 목록이면 위에 빈 항목이 생기고, 그 밖은 빈 본문이다.
-            let level = if level.spot().is_some() { level } else { Rank::Body };
-            let differs = self.rows[p - 1].level != level;
-            self.rows.insert(p, Row { level, ..empty });
-            if differs && self.spot.is_none() {
-                self.set(self.at(p, 0), if level == Rank::Body { BlockKind::Body } else { BlockKind::Same(p as u32 + 1) });
+            if self.rows[p - 1].level.is_some() && self.spot.is_none() {
+                self.set(self.at(p, 0), None);
             }
+            self.rows.insert(p, empty);
             self.caret = self.at(p + 1, 0);
             return Ok(());
         }
         if self.locked(p) && k < row.text.len() {
             return self.refuse(p);
         }
-        if self.spot.is_some() && level != Rank::Body && k < row.text.len() {
+        if self.spot.is_some() && level.is_some() && k < row.text.len() {
             return Err(unsupported());
         }
         let tail = self.rows[p].text.split_off(k);
@@ -1089,14 +1002,14 @@ impl Walk<'_> {
         self.push(EditCmd::SplitParagraph { at: self.at(p, offset) }, self.at(p + 1, 0));
         let mut new = Row { text: tail, level, frame: self.rows[p].frame, ..empty };
         if self.spot.is_some() {
-            new.level = Rank::Body;
-        } else if level.heading() {
+            new.level = None;
+        } else if level.is_some() {
             if no_tail {
-                new.level = Rank::Body;
-                self.set(self.at(p + 1, 0), BlockKind::Body);
+                new.level = None;
+                self.set(self.at(p + 1, 0), None);
             } else if no_head {
-                self.rows[p].level = Rank::Body;
-                self.set(self.at(p, 0), BlockKind::Body);
+                self.rows[p].level = None;
+                self.set(self.at(p, 0), None);
             }
         }
         self.rows.insert(p + 1, new);
@@ -1135,8 +1048,8 @@ impl Walk<'_> {
             return Ok(());
         }
         if self.spot.is_none() && x == 0 && p == 0 && !no_tail && self.rows[0].level != self.rows[q].level {
-            self.set(self.at(0, 0), self.kind(q));
-            self.turn(0, self.rows[q].level);
+            self.rows[0].level = self.rows[q].level;
+            self.set(self.at(0, 0), self.rows[0].level);
         }
         self.same_level(p, q);
         self.push(cmd, self.at(p, x));
@@ -1154,7 +1067,7 @@ impl Walk<'_> {
         let level = self.rows[p].level;
         if self.spot.is_none() && self.rows[p + 1..=q].iter().any(|r| r.level != level) {
             self.left = self.at(q, 0);
-            self.out.push(EditCmd::SetBlockKind { start: self.at(p + 1, 0), end: self.at(q, 0), block: self.kind(p) });
+            self.out.push(EditCmd::SetBlockKind { start: self.at(p + 1, 0), end: self.at(q, 0), block: kind_of(level) });
         }
     }
 
@@ -1168,9 +1081,9 @@ impl Walk<'_> {
             if off.is_empty() {
                 if self.left != self.caret {
                     match self.spot {
-                        None if self.rows[self.caret.para as usize].level.spot().is_none() => self.set(self.caret.clone(), self.kind(self.caret.para as usize)),
+                        None => self.set(self.caret.clone(), self.rows[self.caret.para as usize].level),
                         // 빈 글 넣기는 커서만 옮긴다.
-                        _ => self.out.push(EditCmd::InsertText { at: self.caret, text: String::new() }),
+                        Some(_) => self.out.push(EditCmd::InsertText { at: self.caret, text: String::new() }),
                     }
                 }
                 return Ok((self.out, edits));
@@ -1181,7 +1094,7 @@ impl Walk<'_> {
             }
             for p in off {
                 self.rows[p].level = levels[p];
-                self.set(self.at(p, 0), self.kind(p));
+                self.set(self.at(p, 0), levels[p]);
             }
         }
         Err(unsupported())

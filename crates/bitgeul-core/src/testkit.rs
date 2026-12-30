@@ -2958,25 +2958,6 @@ fn build_boxes() -> DocumentCore {
     doc
 }
 
-/// 본문 문단마다 보이는 기호나 번호와 그 깊이(목록 밖이면 `None`), 글.
-pub fn outline(core: &DocumentCore) -> Vec<(Option<(String, u8)>, String)> {
-    use rhwp::model::paragraph::NumberingMarker;
-    use rhwp::model::style::HeadType;
-    let info = &core.document().doc_info;
-    let one = |p: &rhwp::model::paragraph::Paragraph| {
-        let ps = &info.para_shapes[usize::from(p.para_shape_id)];
-        let head = match (ps.head_type, &p.numbering_marker) {
-            (HeadType::Bullet, _) => Some(info.bullets[usize::from(ps.numbering_id) - 1].bullet_char.to_string()),
-            (HeadType::Number, NumberingMarker::Text(t, _)) => Some(t.clone()),
-            (HeadType::Number, _) => Some("?".to_owned()),
-            _ if ps.para_level >= 110 => return (Some((String::new(), ps.para_level - 110)), p.text.clone()),
-            _ => None,
-        };
-        (head.map(|h| (h, ps.para_level)), p.text.clone())
-    };
-    core.document().sections[0].paragraphs.iter().map(one).collect()
-}
-
 // ---- ODT(첫 바퀴 F1) ----
 
 /// 시험용 ODT `content.xml`: 이름공간을 선언한 뿌리와 `office:body > office:text` 안에 `body`를 그대로 넣는다.
