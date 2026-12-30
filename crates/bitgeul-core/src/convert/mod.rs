@@ -29,7 +29,7 @@ use rhwp::model::shape::ShapeObject;
 use rhwp::parser::tags::HWPTAG_TRACK_CHANGE;
 use rhwp::DocumentCore;
 
-use crate::engine::bare::bare;
+use crate::engine::bare::{bare, Ties};
 use crate::engine::{DocEngine, EngineError, Spelled};
 use crate::odt::scan::{decode_text, EvKind, Walker};
 use crate::preserve::{self, field_walk, format_walk, memo_walk, picture_walk, records, slot_walk, unpen};
@@ -91,8 +91,9 @@ pub(crate) enum From {
 pub(crate) struct Shown {
     /// 화면 문서를 내보낸 hwpx.
     pub bytes: Vec<u8>,
-    /// 원문의 링크 표.
-    pub links: Vec<String>,
+    pub ties: Ties,
+    /// 원문의 링크 가운데 이을 수 없어 글로만 남는 것의 수.
+    pub dead_links: u32,
     /// 화면에 보이지 않아 함께 가지 못하는 것.
     pub lost: Vec<ConvertNote>,
 }
@@ -120,7 +121,7 @@ pub fn convert_to(bytes: &[u8], to: DocFormat) -> Result<Converted, EngineError>
 /// 마크다운이나 odt의 화면 문서를 여느 hwpx로 다듬는다.
 fn shown(s: &Shown) -> Result<Converted, EngineError> {
     let failed = |what: String| EngineError::new(ErrorCode::ConvertFailed, what);
-    let made = bare(&s.bytes, &s.links).map_err(|_| failed("화면 문서 다듬기".into()))?;
+    let made = bare(&s.bytes, &s.ties).map_err(|_| failed("화면 문서 다듬기".into()))?;
     let now = DocEngine::open(&made.bytes).map_err(|e| failed(format!("바꾼 파일 열기: {e}")))?;
     if now.format() != DocFormat::Hwpx || !now.editability().editable {
         return Err(failed("바꾼 파일의 형식이나 편집 여부가 다름".into()));
@@ -132,8 +133,12 @@ fn shown(s: &Shown) -> Result<Converted, EngineError> {
         notes.push(ConvertNote::Text { count: wrong });
     }
     notes.extend(s.lost.iter().cloned());
-    if made.dead_links > 0 {
-        notes.push(ConvertNote::Flat { what: ConvertThing::Link, count: made.dead_links });
+    if made.dead_marks > 0 {
+        notes.push(ConvertNote::Lost { what: ConvertThing::Bookmark, count: made.dead_marks });
+    }
+    let dead = made.dead_links + s.dead_links;
+    if dead > 0 {
+        notes.push(ConvertNote::Flat { what: ConvertThing::Link, count: dead });
     }
     Ok(Converted { to: DocFormat::Hwpx, bytes: made.bytes, pictures: Vec::new(), notes })
 }

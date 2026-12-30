@@ -432,6 +432,42 @@ fn shape_of(odt: &OdtDoc, engine: &DocEngine, p: u32, block: u32, looks: bool) -
     Some((TableShape { rows, cols, cells }, now))
 }
 
+/// 지금 문서에 남아 있는 원본 조각 하나. 다른 형식으로 저장할 때 그 링크와 책갈피를 찾는다.
+pub(super) struct Given<'a> {
+    pub para: usize,
+    /// 표 칸이면 (칸, 칸 안의 문단).
+    pub cell: Option<(usize, usize)>,
+    pub map: &'a OdtMap,
+    pub frag: &'a odt::Frag,
+    /// 글이 받은 그대로다.
+    pub same: bool,
+}
+
+pub(super) fn given<'a>(odt: &'a OdtDoc, engine: &DocEngine) -> Vec<Given<'a>> {
+    let one = |part: &'a Part, spot: Spot, p: usize| {
+        let r = row(part, engine, spot, p).ok()?;
+        let block = r.block?;
+        let frag = part.map.frag(*part.frags.get(block)?)?;
+        let (para, cell) = spot.map_or((p, None), |s| (s.0 as usize, Some((s.2 as usize, p))));
+        Some((block as u32, Given { para, cell, map: &part.map, frag, same: r.text == frag.plain_text }))
+    };
+    let mut out = Vec::new();
+    for p in 0..engine.flow_len(None).unwrap_or(0) {
+        let Some((block, own)) = one(&odt.body, None, p) else { continue };
+        let Some((control, _, _, spots)) = engine.grid_now(p as u32, block) else {
+            out.push(own);
+            continue;
+        };
+        // 표는 칸마다의 조각으로 본다.
+        for (i, was) in (0..).zip(spots).filter_map(|(i, s)| Some((i, s.1?))) {
+            let Some(part) = odt.cells.get(&(block, control, was)) else { continue };
+            let spot = Some((p as u32, control, i));
+            out.extend((0..engine.flow_len(spot).unwrap_or(0)).filter_map(|k| Some(one(part, spot, k)?.1)));
+        }
+    }
+    out
+}
+
 fn list_key((para, control, cell): CellAt) -> ListKey {
     ListKey { section: 0, para, outer: Vec::new(), control, cell }
 }

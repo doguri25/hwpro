@@ -51,7 +51,7 @@ fn named(address: &str) -> Option<&str> {
 }
 
 /// 책갈피의 이름으로 쓸 수 있는가: 앞뒤에 빈칸이 없는 1~`BOOKMARK_NAME_MAX`자이고, 저장본에 남지 않거나 보이지 않는 글자가 없다.
-fn name_ok(name: &str) -> bool {
+pub(crate) fn name_ok(name: &str) -> bool {
     let odd = |c: char| c.is_control() || lost(c) || is_hidden(c);
     !name.is_empty() && name.trim() == name && name.chars().count() <= BOOKMARK_NAME_MAX && !name.chars().any(odd)
 }
@@ -304,7 +304,7 @@ fn name_record(name: &str) -> Vec<u8> {
 }
 
 /// 책갈피를 끼운다. 놓을 자리를 모르면 `None`이고 문단은 그대로다.
-fn put(p: &mut Paragraph, at: usize, name: &str) -> Option<()> {
+pub(super) fn put(p: &mut Paragraph, at: usize, name: &str) -> Option<()> {
     let room = gap::room(p, at)?;
     let was = p.clone();
     let push = |x: &mut u32| *x += 8 * u32::from(*x >= room.raw);

@@ -6,15 +6,20 @@
 //!
 //! 이 문서의 저장 자리와 이름, 저장 상태는 바뀌지 않는다. 파일을 쓰는 규칙은 사본 저장과 같다.
 
+use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use super::save::SaveDoc;
-use super::source::{self, SaveBody, SourceKind};
-use super::{copy_refused, DocManager, Job, NewFile, WORKER_STACK_BYTES};
+use super::source::{self, OdtDoc, SaveBody, SourceKind};
+use super::{copy_refused, md_links, odt_blocks, DocManager, Job, NewFile, WORKER_STACK_BYTES};
 use crate::convert::{self, Converted, Shown};
+use crate::engine::anchor;
+use crate::engine::bare::{Place, Ties};
 use crate::engine::{DocEngine, EngineError};
+use crate::link::{openable, unescaped};
+use crate::markdown::link_address;
 use crate::protocol::{ConvertReport, DocFormat, DocStatus, ErrorCode, SavedCopy};
 
 /// 바꿔 두고 저장을 기다리는 것. 마지막에 바꾼 것 하나만 든다.
@@ -54,12 +59,60 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
         return Ok(Body::Ready(convert::From::Old(engine.original().clone())));
     }
     engine.ensure_editable()?;
-    let (links, lost) = match kind {
+    let (ties, dead_links, lost) = match kind {
         SourceKind::Hancom => return source::export(kind, engine).map(Body::Save),
-        SourceKind::Markdown(md) => (md.links().to_vec(), source::unshown(md, engine)),
-        SourceKind::Odt(odt) => (Vec::new(), odt.unseen()),
+        SourceKind::Markdown(md) => (md_ties(&md.links(), engine), 0, source::unshown(md, engine)),
+        SourceKind::Odt(odt) => {
+            let (ties, dead) = odt_ties(odt, engine);
+            (ties, dead, odt.unseen())
+        }
     };
-    Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, links, lost })))
+    Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, ties, dead_links, lost })))
+}
+
+/// 마크다운의 링크. 제목으로 가는 링크가 가리키는 곳은 앱에서 누를 때와 같은 규칙으로 찾는다.
+fn md_ties(links: &[String], engine: &DocEngine) -> Ties {
+    let inner = links.iter().filter_map(|tail| link_address(tail)).filter(|a| a.starts_with('#'));
+    let of = |a: String| {
+        let h = md_links::heading_named(engine, &a[1..])?;
+        Some((a, (h.para as usize, h.slug)))
+    };
+    Ties { table: links.to_vec(), headings: inner.filter_map(of).collect(), ..Ties::default() }
+}
+
+/// odt의 링크와 책갈피, 이을 수 없는 링크의 수. 주소는 앱이 여는 것만 옮긴다.
+fn odt_ties(odt: &OdtDoc, engine: &DocEngine) -> (Ties, u32) {
+    let mut ties = Ties::default();
+    let mut links = Vec::new();
+    let mut dead = 0;
+    for g in odt_blocks::given(odt, engine) {
+        let Ok(found) = g.map.anchors(g.frag) else { continue };
+        let place = Place { para: g.para, cell: g.cell };
+        if g.same {
+            ties.marks.extend(found.marks.into_iter().map(|(at, name)| (place.clone(), at, name)));
+            links.extend(found.links.into_iter().map(|l| (place.clone(), l)));
+        } else {
+            // 글을 고친 문단에서는 자리를 모른다.
+            dead += found.links.len() as u32;
+            ties.marks.extend(found.marks.into_iter().map(|m| (place.clone(), usize::MAX, m.1)));
+        }
+    }
+    let names: BTreeSet<&str> = ties.marks.iter().filter(|m| m.1 != usize::MAX).map(|m| m.2.as_str()).filter(|n| anchor::name_ok(n)).collect();
+    let goal = |to: &str| match to.strip_prefix('#') {
+        Some(name) => {
+            let plain = unescaped(name);
+            let found = names.get(name).copied().or_else(|| names.get(plain.as_deref()?).copied())?;
+            Some(format!("#{found}"))
+        }
+        None => openable(to).map(|url| if to.contains(char::is_whitespace) { url } else { to.to_owned() }),
+    };
+    for (place, (from, to, address)) in links {
+        match goal(&address).filter(|_| from < to) {
+            Some(uri) => ties.links.push((place, from, to, uri)),
+            None => dead += 1,
+        }
+    }
+    (ties, dead)
 }
 
 impl DocManager {

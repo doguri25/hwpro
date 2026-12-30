@@ -200,3 +200,112 @@ fn small_letters_in_code_and_notes() {
     assert!(out.contains("단위 m²"), "{out}");
     assert_eq!(notes, [""; 0]);
 }
+
+// ───────── odt의 링크와 책갈피 ─────────
+
+/// 본문과 칸의 문단마다 링크의 (글, 주소). 책갈피로 가는 링크의 주소는 `#이름`이다.
+fn links(d: &DocumentCore) -> Vec<(String, String)> {
+    fn each(paras: &[Paragraph], out: &mut Vec<(String, String)>) {
+        for p in paras {
+            let text: Vec<char> = p.text.chars().collect();
+            for r in &p.field_ranges {
+                if let Some(Control::Field(f)) = p.controls.get(r.control_idx).filter(|c| matches!(c, Control::Field(f) if f.field_type == FieldType::Hyperlink)) {
+                    let to = command_bookmark(&f.command).map_or_else(|| command_uri(&f.command), |n| format!("#{n}"));
+                    out.push((text[r.start_char_idx..r.end_char_idx].iter().collect(), to));
+                }
+            }
+            for c in &p.controls {
+                if let Control::Table(t) = c {
+                    t.cells.iter().for_each(|c| each(&c.paragraphs, out));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    d.document().sections.iter().for_each(|s| each(&s.paragraphs, &mut out));
+    out
+}
+
+/// 책갈피마다 (이름, 그 문단의 글).
+fn marks(d: &DocumentCore) -> Vec<(String, String)> {
+    let all = d.document().sections.iter().flat_map(|s| &s.paragraphs);
+    all.flat_map(|p| p.controls.iter().filter_map(|c| if let Control::Bookmark(b) = c { Some((b.name.clone(), p.text.clone())) } else { None })).collect()
+}
+
+fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+fn link(to: &str, text: &str) -> String {
+    format!(r#"<text:a xlink:type="simple" xlink:href="{to}">{text}</text:a>"#)
+}
+
+fn odt(body: &str) -> Vec<u8> {
+    t::make_odt_with_content(&t::odt_content_xml(body))
+}
+
+/// odt의 웹 링크와 메일 링크는 hwpx의 진짜 링크가 된다. 목록과 표 칸의 것도, 앞뒤 빈칸과 다른 태그가 섞인 것도 글자까지 그 자리다.
+#[test]
+fn odt_links_become_real_links() {
+    let e = env();
+    let web = link("https://example.com/a?b=1&amp;c=2", "누리<text:span>집</text:span>");
+    let body = format!(
+        "<text:p>먼저 {web}과 {} 봅니다.</text:p><text:p>아무것도 없는 문단</text:p>\
+         <text:list><text:list-item><text:p>하나</text:p></text:list-item><text:list-item><text:p>둘 {}</text:p></text:list-item></text:list>\
+         <table:table><table:table-column/><table:table-row><table:table-cell><text:p>칸</text:p><text:p>칸의 {} 끝</text:p></table:table-cell></table:table-row></table:table>",
+        link("mailto:a@example.com", " 메일<text:s/>주소 "),
+        link("http://example.com/둘", "목록 링크"),
+        link("https://example.com/cell", "링크"),
+    );
+    let id = e.open(&e.put("링크.odt", &odt(&body)));
+    let want = pairs(&[("누리집", "https://example.com/a?b=1&c=2"), ("메일 주소", "mailto:a@example.com"), ("목록 링크", "http://example.com/둘"), ("링크", "https://example.com/cell")]);
+    let (b, notes) = e.hwpx(&id);
+    assert_eq!(links(&core(&b)), want);
+    assert_eq!(notes, [""; 0]);
+    // 앞에 문단을 더하고 다른 문단을 고쳐도 제자리에 있다.
+    let last = TextPos { section: 0, para: 1, offset: 3, cell: vec![] };
+    e.m.edit(&id, vec![EditCmd::SplitParagraph { at: last }]).unwrap();
+    e.m.edit(&id, vec![EditCmd::InsertText { at: pos(1, 0), text: "고친 ".into() }]).unwrap();
+    let (b, notes) = e.hwpx(&id);
+    assert_eq!(links(&core(&b)), want);
+    assert_eq!(notes, [""; 0]);
+}
+
+/// 여는 규칙을 지나지 못한 주소(프로그램, 파일)는 링크로 잇지 않고 센다. 글이 없는 링크도 센다. 화면에 없는 각주 안의 것은 각주로 센다.
+#[test]
+fn odt_links_we_do_not_open_are_told() {
+    let e = env();
+    let body = format!(
+        "<text:p>가 {} 나 {} 다 {} 라 {}{}</text:p><text:p>글<text:note text:id=\"a\" text:note-class=\"footnote\"><text:note-citation>1</text:note-citation><text:note-body><text:p>{}</text:p></text:note-body></text:note></text:p>",
+        link("javascript:alert(1)", "하나"),
+        link("../붙임.odt", "둘"),
+        link("file:///etc/passwd", "셋"),
+        link("https://example.com/", "넷"),
+        link("https://example.com/", ""),
+        link("https://example.com/", "각주 링크")
+    );
+    let (b, notes) = e.hwpx(&e.open(&e.put("링크.odt", &odt(&body))));
+    assert_eq!(links(&core(&b)), pairs(&[("넷", "https://example.com/")]));
+    assert_eq!(notes, [note("lost", "note", 1), note("flat", "link", 4)]);
+}
+
+/// 책갈피와 책갈피로 가는 링크. 없는 책갈피로 가는 것은 센다.
+#[test]
+fn odt_bookmarks_come_along() {
+    let e = env();
+    let body = format!(
+        "<text:p>차례 {} {} {} {}</text:p><text:h text:outline-level=\"1\"><text:bookmark-start text:name=\"예산 안\"/>예산<text:bookmark-end text:name=\"예산 안\"/></text:h><text:p>가운데<text:bookmark text:name=\"곳\"/> 표시</text:p><text:p>겹침<text:bookmark text:name=\"곳\"/></text:p>",
+        link("#예산 안", "예산으로"),
+        link("#%EA%B3%B3", "곳으로"),
+        link("#없는 것", "없는 곳"),
+        link("#예산|outline", "개요로")
+    );
+    let (b, notes) = e.hwpx(&e.open(&e.put("책갈피.odt", &odt(&body))));
+    let d = core(&b);
+    assert_eq!(marks(&d), pairs(&[("예산 안", "예산"), ("곳", "가운데 표시")]));
+    assert_eq!(links(&d), pairs(&[("예산으로", "#예산 안"), ("곳으로", "#곳")]));
+    assert_eq!(notes, [note("lost", "bookmark", 1), note("flat", "link", 2)]);
+    // 앱에서 열어도 그 자리로 간다.
+    let id = e.open(&e.put("다시.hwpx", &b));
+    assert_eq!(e.m.bookmarks(&id).unwrap().bookmarks.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["예산 안", "곳"]);
+}
