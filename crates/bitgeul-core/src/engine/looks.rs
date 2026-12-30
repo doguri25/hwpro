@@ -5,6 +5,9 @@
 //! 모양에 꼬리표를 단다: 머리(번호·글머리표)가 없는 문단의 수준(`para_level`)은 그려지지 않고 hwpx로 내보냈다 다시 열어도 남는다.
 //! 꼬리표는 `TAG + 0`(본문), `TAG + 1`~`TAG + 6`(제목), 목록 항목에서 이어지는 문단은 `TAG + 10`부터다. 기호나 번호가 있는 항목은 `lists.rs`가 가린다.
 //!
+//! 문단 모양에는 번호도 단다(`attr3`의 윗비트. rhwp가 그리는 데 쓰지 않고 hwpx에 적지 않으므로 다 지은 뒤에 단다): 원문의 어느 문단 스타일인지다. 모습이 같은 스타일이라도
+//! 다른 모양이어야 새 문단이 그 스타일로 저장되고(`odt/divide.rs`의 `models`), 화면에 그리지 않는 테두리를 저장할 때 견줄 수 있다(`seen.rs`).
+//!
 //! 글자 모양에도 꼬리표를 단다(그림자 자리). 가로 거리는 받은 모양이라는 표시이고, 색은 그 모양의 번호 자신(아래 16비트)과 그 문단의 바탕 모양의
 //! 번호(위 16비트. 다 지은 뒤에 단다)다. 화면에서 굵게를 켜거나 크기를
 //! 바꾸면 rhwp가 모양을 베껴 고치므로 꼬리표가 남고, 꼬리표가 가리키는 처음 모양과 견주면 원문의 어느 스타일에 무엇을 덧입혔는지 안다
@@ -33,6 +36,14 @@ const CHAR_TAG: i8 = -100;
 /// 받은 문서의 모양을 옮긴 글자 모양인가. 크기나 굵기가 우연히 앱의 기본 모양과 같아도 그것으로 보지 않는다.
 pub(super) fn is_look(cs: &CharShape) -> bool {
     cs.shadow_type == 0 && cs.shadow_offset_x == CHAR_TAG
+}
+
+/// 문단 모양이 화면에 그리지 않는 테두리를 두르는가.
+const EDGED: u32 = 1 << 5;
+
+/// 문단 모양의 표시: `Looks::paras`의 번호와 `EDGED`. 아래 다섯 비트는 줄 간격의 종류다.
+fn mark_of(i: usize, l: &ParaLook) -> u32 {
+    u32::try_from(i + 1).map_or(0, |n| n << 6) | if l.edges == [None; 4] { 0 } else { EDGED }
 }
 
 /// 글자 모양에 덧입힌 값들. 없는 값은 바탕을 따른다.
@@ -258,6 +269,8 @@ pub struct ParaLook {
     pub line: Option<Line>,
     /// 문단 바탕(0xRRGGBB).
     pub shade: Option<u32>,
+    /// 왼쪽, 오른쪽, 위, 아래 테두리. 화면에는 그리지 않는다: 저장본이 말없이 두르지 않는지 볼 때만 쓴다.
+    pub edges: [Option<Stroke>; 4],
     /// 새 쪽에서 시작한다.
     pub new_page: bool,
     /// 목록 안의 문단이면 그 자리. `left`는 기호가 놓일 자리다.
@@ -282,6 +295,8 @@ pub struct CellLook {
     pub paras: Vec<BlockLook>,
     pub skin: Skin,
     pub valign: Option<Valign>,
+    /// 이 칸을 닮은 새 칸의 문단. 원문에 없는 칸이면 없다: 새 칸이 닮지 않는다.
+    pub heir: Option<BlockLook>,
 }
 
 /// 칸의 바탕과 테두리.
@@ -361,7 +376,7 @@ pub(super) fn tagged(ps: &ParaShape) -> Option<ParaKind> {
     }
 }
 
-/// 새 `kind` 문단이 따를 모양: 앞에서, 없으면 뒤에서 가장 가까운 그 종류의 문단의 (문단 모양, 글자 모양). 받은 모양을 입힌 문서가 아니거나 그런
+/// 새 `kind` 문단이 따를 모양: 앞에서, 없으면 뒤에서 가장 가까운 그 종류의 문단의 (문단 모양, 글자 모양). 화면에 보이지 않는 테두리를 두른 것은 다른 것이 없을 때만이다. 받은 모양을 입힌 문서가 아니거나 그런
 /// 문단이 없으면 None.
 pub(super) fn nearest(core: &DocumentCore, section: usize, para: usize, kind: ParaKind) -> Option<(u16, u32)> {
     nearest_at(core, section, para, kind).map(|n| n.1)
@@ -371,11 +386,12 @@ pub(super) fn nearest(core: &DocumentCore, section: usize, para: usize, kind: Pa
 fn nearest_at(core: &DocumentCore, section: usize, para: usize, kind: ParaKind) -> Option<(usize, (u16, u32))> {
     let paras = &core.document().sections.get(section)?.paragraphs;
     let shapes = &core.document().doc_info.para_shapes;
-    let is = |i: &usize| {
-        let p = &paras[*i];
-        shapes.get(usize::from(p.para_shape_id)).and_then(tagged) == Some(kind) && !p.controls.iter().any(|c| matches!(c, Control::Table(_)))
+    let is = |i: usize, edged: bool| {
+        let p = &paras[i];
+        shapes.get(usize::from(p.para_shape_id)).is_some_and(|s| tagged(s) == Some(kind) && (edged || s.attr3 & EDGED == 0)) && !p.controls.iter().any(|c| matches!(c, Control::Table(_)))
     };
-    let at = (0..para.min(paras.len())).rev().find(is).or_else(|| (para + 1..paras.len()).find(is))?;
+    let find = |edged: bool| (0..para.min(paras.len())).rev().find(|i| is(*i, edged)).or_else(|| (para + 1..paras.len()).find(|i| is(*i, edged)));
+    let at = find(false).or_else(|| find(true))?;
     Some((at, (paras[at].para_shape_id, paras[at].char_shapes.last()?.char_shape_id)))
 }
 
@@ -442,6 +458,10 @@ pub(super) struct Seeds {
     beside: BTreeMap<u32, (u16, u32)>,
     /// `Looks::spare`.
     spare: Option<(u16, u32)>,
+    /// 만든 문단 모양마다의 표시(`mark_of`).
+    marks: BTreeMap<u16, u32>,
+    /// `Looks::paras`마다의 테두리.
+    edges: Vec<[Option<Stroke>; 4]>,
     /// 표를 품은 문단의 (문단 모양, 글자 모양). 원문에서 표는 문단이 아니라 모양이 없다.
     host: Option<(u16, u32)>,
     /// 원본 문단마다 받은 (문단 모양, 빈 줄의 글자 모양). 빈 문단에 새 표를 놓았다 지우면 이 모양으로 돌아온다.
@@ -464,7 +484,9 @@ pub(super) struct Seeds {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Seed {
     row: u16,
-    /// 첫 문단의 문단 모양과, 그 문단 스타일의 글자 모양(글을 감싼 모양은 잇지 않는다. 저장본의 새 칸도 그렇다).
+    /// 새 칸이 이 칸을 닮는가(`CellLook::heir`).
+    like: bool,
+    /// 새 칸의 문단 모양과, 그 문단 스타일의 글자 모양(글을 감싼 모양은 잇지 않는다. 저장본의 새 칸도 그렇다).
     para: u16,
     char: u32,
     fill: u16,
@@ -557,6 +579,7 @@ pub(super) fn para_shape(base: &ParaShape, l: &ParaLook, kind: ParaKind) -> Para
 impl<'a> Dress<'a> {
     pub fn new(looks: &'a Looks, seeds: &'a mut Seeds) -> Dress<'a> {
         seeds.starts.clone_from(&looks.starts);
+        seeds.edges = looks.paras.iter().map(|l| l.edges).collect();
         seeds.firsts = looks.lists.iter().map(|s| s.iter().map(|l| l.first).collect()).collect();
         Dress { looks, chars: HashMap::new(), paras: HashMap::new(), skins: HashMap::new(), numbers: HashMap::new(), bullets: HashMap::new(), seeds }
     }
@@ -614,6 +637,7 @@ impl<'a> Dress<'a> {
         shapes.push(ps);
         let id = u16::try_from(shapes.len() - 1).map_err(|_| ErrorCode::TooLarge)?;
         self.paras.insert((kind, i), id);
+        self.seeds.marks.insert(id, mark_of(i, look));
         if let Some(l) = look.list {
             self.seeds.lists.insert(id, l);
         }
@@ -742,10 +766,10 @@ impl<'a> Dress<'a> {
             if let (Some(v), Some(c)) = (l.valign, cell(core, para, control, i)) {
                 c.vertical_align = if v == Valign::Middle { VerticalAlign::Center } else { VerticalAlign::Bottom };
             }
-            let rest = l.paras.first().map(|p| self.char_id(core, ParaKind::Body, p.rest)).transpose()?;
+            let heir = l.heir.as_ref().map(|h| self.shapes(core, ParaKind::Body, h, &[])).transpose()?;
             if let Some(c) = cell(core, para, control, i) {
-                let (pid, cid) = c.paragraphs.first().map_or((0, 0), |p| (p.para_shape_id, p.char_shapes.first().map_or(0, |r| r.char_shape_id)));
-                seeds.push(Seed { row: c.row, para: pid, char: rest.unwrap_or(cid), fill: c.border_fill_id, valign: c.vertical_align });
+                let (para, char) = heir.as_ref().map_or((0, 0), |(pid, refs)| (*pid, refs[0].char_shape_id));
+                seeds.push(Seed { row: c.row, like: heir.is_some(), para, char, fill: c.border_fill_id, valign: c.vertical_align });
             }
         }
         self.seeds.cells.insert(para as u32, seeds);
@@ -764,6 +788,13 @@ impl<'a> Dress<'a> {
             self.seeds.spare = Some((self.para_id(core, ParaKind::Body, para)?, self.char_id(core, ParaKind::Body, rest)?));
         }
         Ok(())
+    }
+}
+
+impl Seeds {
+    /// 받은 스타일의 문단 모양 `ps`가 두르는, 화면에 그리지 않는 테두리.
+    pub(super) fn edges(&self, ps: &ParaShape) -> [Option<Stroke>; 4] {
+        (ps.attr3 as usize >> 6).checked_sub(1).and_then(|i| self.edges.get(i)).copied().unwrap_or_default()
     }
 }
 
@@ -810,6 +841,12 @@ impl DocEngine {
                 cs.shadow_color = (rest << 16 | *id) as u32;
             }
         }
+        let shapes = &mut self.core.document_mut().doc_info.para_shapes;
+        for (id, mark) in &seeds.marks {
+            if let Some(ps) = shapes.get_mut(usize::from(*id)) {
+                ps.attr3 = ps.attr3 & (EDGED - 1) | mark;
+            }
+        }
         self.journal.spare = seeds.spare;
         let n = self.core.document().sections.first().map_or(0, |s| s.paragraphs.len());
         let body = |p: &usize| self.core.document().doc_info.para_shapes.get(usize::from(self.core.document().sections[0].paragraphs[*p].para_shape_id)).and_then(tagged) == Some(ParaKind::Body);
@@ -834,7 +871,7 @@ impl DocEngine {
             }
             let from = |c: &super::build_table::GridSpot| c.1.map(|i| i as usize).filter(|i| *i < seeds.len());
             let lines = grid::lineage(rows.into(), spots.iter().filter_map(|c| Some((c.0[0].into(), seeds[from(c)?].row.into()))));
-            let old = || spots.iter().filter_map(|c| Some(((c.0[0], c.0[1]), from(c)?)));
+            let old = || spots.iter().filter_map(|c| Some(((c.0[0], c.0[1]), from(c).filter(|i| seeds[*i].like)?)));
             let new = spots.iter().enumerate().filter(|(_, c)| c.1.is_none());
             let want: Vec<(usize, Seed)> = new
                 .filter_map(|(i, c)| Some((i, seeds[grid::model(lines[usize::from(c.0[0])].is_none(), (c.0[0], c.0[1]), old())?])))

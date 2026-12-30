@@ -1300,8 +1300,10 @@ impl Walk<'_> {
             return self.refuse(l);
         }
         let (keeps_all, no_tail) = (head == self.rows[p].text.len(), tail == self.rows[q].text.len());
-        // 앞에 남는 글이 없으면 뒤 문단을 그대로 살린다. 뒤가 같은 종류의 새 문단이면 앞 문단(원본일 수 있다)을 살린다.
-        let like = self.rows[q].block.is_none() && self.rows[p].level.fresh() == self.rows[q].level.fresh();
+        // 앞에 남는 글이 없으면 뒤 문단을 그대로 살린다. 뒤가 같은 종류와 모양의 새 문단이면 앞 문단(원본일 수 있다)을 살린다.
+        let level = self.rows[p].level.fresh() == self.rows[q].level.fresh();
+        let shape = self.rows[p].frame.zip(self.rows[q].frame).is_none_or(|(a, b)| a.0 == b.0);
+        let like = self.rows[q].block.is_none() && level && shape;
         let lift = x == 0 && p > 0 && !self.locked(p) && if self.locked(q) { y == 0 } else { !no_tail && !like };
         if self.locked(p) && !(keeps_all && no_tail) {
             return self.refuse(p);
@@ -1323,11 +1325,14 @@ impl Walk<'_> {
             self.caret = self.at(p, 0);
             return Ok(());
         }
-        // 뒤 글의 종류를 따른다. 첫 문단이 자리를 떠날 수 없는 문서면 제 종류로 남는다.
+        // 뒤 글의 종류와 모양을 따른다: 앞 문단만 두른 테두리처럼 화면에 보이지 않는 것도 남지 않아야 한다. 첫 문단이 자리를 떠날 수 없는 문서면 제 것으로 남는다.
+        // 새 쪽에서 시작하던 본문의 모양은 쪽을 나누지 않는 첫 문단에 옮길 수 없다.
         let stays = self.part.front_fixed && self.rows[0].block.is_some();
-        if self.spot.is_none() && x == 0 && p == 0 && !no_tail && !stays && self.rows[0].level.fresh() != self.rows[q].level.fresh() {
-            self.set(self.at(0, 0), self.kind(q));
+        let worn = self.rows[q].frame.filter(|f| !shape && !f.1 && self.rows[q].level == Rank::Body);
+        if self.spot.is_none() && x == 0 && p == 0 && !no_tail && !stays && (!level || worn.is_some()) {
+            self.set(self.at(0, 0), if worn.is_some() { BlockKind::Same(q as u32) } else { self.kind(q) });
             self.turn(0, self.rows[q].level.fresh());
+            self.rows[0].frame = worn.or(self.rows[0].frame);
         }
         self.same_level(p, q);
         self.push(cmd, self.at(p, x));

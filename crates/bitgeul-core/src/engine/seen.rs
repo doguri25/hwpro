@@ -10,7 +10,7 @@ use rhwp::model::table::VerticalAlign;
 use rhwp::DocumentCore;
 
 use super::build::{self, ParaKind};
-use super::looks::{bgr, is_look, line_type, width_index, CharLook, Line, ParaLook, Side, Skin, Stroke, Valign};
+use super::looks::{bgr, is_look, line_type, width_index, CharLook, Line, ParaLook, Seeds, Side, Skin, Stroke, Valign};
 use super::{build_table, lists, marks, DocEngine};
 use crate::protocol::TextPos;
 
@@ -114,6 +114,8 @@ fn para_now(core: &DocumentCore, id: u16) -> Option<ParaLook> {
         below: Some(half(ps.spacing_after)),
         line,
         shade: fill_of(core, ps.border_fill_id),
+        // 모형에는 없다(`para_seen`이 채운다).
+        edges: [None; 4],
         new_page: false,
         // 목록의 자리는 문단마다 따로 본다(`HeadSeen`).
         list: None,
@@ -137,10 +139,12 @@ fn head_seen(core: &DocumentCore, p: &Paragraph) -> Option<HeadSeen> {
     Some(HeadSeen { depth, mark, left: ps.margin_left / 2 })
 }
 
-fn para_seen(core: &DocumentCore, p: &Paragraph) -> Option<ParaSeen> {
+/// 화면에 그리지 않는 문단 테두리는 모형에 없으므로 받은 스타일의 것(`seeds`)을 채운다.
+fn para_seen(core: &DocumentCore, seeds: &Seeds, p: &Paragraph) -> Option<ParaSeen> {
     let shapes = &core.document().doc_info.char_shapes;
     let now = |id: u32| shapes.get(id as usize).map(|cs| char_now(core, cs));
-    let look = ParaLook { new_page: p.column_type == ColumnBreakType::Page, ..para_now(core, p.para_shape_id)? };
+    let edges = seeds.edges(core.document().doc_info.para_shapes.get(usize::from(p.para_shape_id))?);
+    let look = ParaLook { new_page: p.column_type == ColumnBreakType::Page, edges, ..para_now(core, p.para_shape_id)? };
     let mut chars: Vec<(u32, CharLook)> = Vec::new();
     let mut last = None;
     for id in marks::ids(p) {
@@ -207,6 +211,7 @@ impl Basics {
             below: l.below.map(near).or(base.below),
             line: l.line.map(line).or(base.line),
             shade: l.shade.or(base.shade),
+            edges: l.edges,
             new_page: l.new_page,
             list: None,
         }
@@ -242,7 +247,7 @@ impl DocEngine {
 
     /// 줄기 `spot`(본문이나 표 칸)의 문단 `at`이 보이는 모양.
     pub(crate) fn para_seen(&self, spot: Option<(u32, u32, u32)>, at: usize) -> Option<ParaSeen> {
-        para_seen(&self.core, self.flow(spot)?.get(at)?)
+        para_seen(&self.core, &self.seeds, self.flow(spot)?.get(at)?)
     }
 
     /// 본문 문단마다 화면에 그려진 목록의 머리. 목록이 없는 문서면 모두 `None`이다.
@@ -259,7 +264,7 @@ impl DocEngine {
             let none = rhwp::model::style::BorderLineType::None;
             let line = |b: &rhwp::model::style::BorderLine| if b.line_type == none { (0, 0, 0) } else { (b.line_type as u8, b.width, bgr(b.color)) };
             let skin = SkinSeen { fill: fill_of(&self.core, c.border_fill_id), lines: Some([0, 1, 2, 3].map(|i| line(&border.borders[i]))), valign: c.vertical_align as u8 };
-            Some(CellSeen { width: c.width, skin, paras: c.paragraphs.iter().map(|p| para_seen(&self.core, p)).collect::<Option<_>>()? })
+            Some(CellSeen { width: c.width, skin, paras: c.paragraphs.iter().map(|p| para_seen(&self.core, &self.seeds, p)).collect::<Option<_>>()? })
         };
         Some((para > 0 && p.column_type == ColumnBreakType::Page, table.cells.iter().map(one).collect::<Option<_>>()?))
     }

@@ -282,3 +282,48 @@ fn a_place_a_picture_left_can_join_a_list() {
     b.same("목록에서 나옴");
     b.back();
 }
+
+/// 문단의 테두리는 화면에 그리지 않는다. 그래도 화면의 문단이 온 스타일의 것과 저장본의 것이 다르면 저장하지 않는다: 말없이 두르거나 벗기지 않는다.
+#[test]
+fn a_border_the_page_does_not_show_is_still_compared() {
+    let autos = format!("{THINGS}{}", style("paragraph", "PX", "Standard", "fo:border=\"0.99pt solid #cc0000\" fo:border-top=\"none\"", ""));
+    let inside = table("T8", &["A3", "A5"], &[&[&p("Standard", "칸 하나"), &p("PX", "칸 상자")]]);
+    let b = Bench::new("글.odt", &lo_odt(&autos, &(p("Standard", "앞 글") + &p("PX", "상자 글") + &inside + &p("Standard", "끝"))));
+    // 문단이 어느 스타일에서 왔는지는 문단 모양의 표시가 안다. 칸 안의 `k`번 칸이면 `cell`이다.
+    fn mark(core: &mut DocumentCore, para: usize, cell: Option<usize>, new: Option<u32>) -> u32 {
+        let id = match cell {
+            Some(k) => grid(core, para).cells[k].paragraphs[0].para_shape_id,
+            None => core.document().sections[0].paragraphs[para].para_shape_id,
+        };
+        let was = &mut core.document_mut().doc_info.para_shapes[usize::from(id)].attr3;
+        let old = *was;
+        *was = new.unwrap_or(old);
+        old
+    }
+    let ink = |k: usize| EditCmd::InsertText { at: odt_kit::cell(2, k, 0, 0), text: "새 ".into() };
+    let cases = [(ins(0, "새 "), 0, None, 1, None), (ins(1, "새 "), 1, None, 0, None), (ink(0), 2, Some(0), 1, None), (ink(1), 2, Some(1), 0, None)];
+    for (cmd, para, cell, other, there) in cases {
+        b.run(cmd.clone());
+        b.same("바르게 적은 것");
+        b.run(cmd);
+        // 다른 스타일에서 왔거나, 어느 스타일에서 왔는지 모른다.
+        for lose in [false, true] {
+            let swapped = b.now(move |e| {
+                let core = e.core_mut_for_test();
+                let new = if lose { mark(core, para, cell, None) & 0x1f } else { mark(core, other, there, None) };
+                mark(core, para, cell, Some(new))
+            });
+            // 테두리가 없는 문단은 표시를 잃어도 두른 것으로 보이지 않는다.
+            if lose && swapped & 0x20 == 0 {
+                b.same("표시를 잃은 보통 문단");
+                b.run(ins(3, "더 "));
+            } else {
+                refuses("테두리", &b);
+            }
+            change(&b, move |core| {
+                mark(core, para, cell, Some(swapped));
+            });
+        }
+        b.same("되돌려 놓은 뒤");
+    }
+}
