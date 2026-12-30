@@ -6,13 +6,15 @@
 //!
 //! 읽지 못하는 값은 없는 것으로 본다: 모양 때문에 문서를 못 여는 일은 없다.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use super::lists::{ListAt, ListStyle};
 use super::read::{Frag, FragKind, Span};
 use super::scan::{EvKind, Walker};
 use super::table::OdtTable;
 use super::OdtMap;
+use crate::engine::lists::{LevelLook, ListLook};
 use crate::engine::looks::{BlockLook, CellLook, CharLook, FlowLook, Line, Looks, PageLook, ParaLook, Side, Skin, Stroke, StrokeKind, Tone, Valign};
 
 /// 문단 안 구간을 감싼 스타일 이름들(바깥부터).
@@ -92,6 +94,8 @@ pub(super) struct Styles {
     /// 마스터 쪽 이름 → 쪽 틀 이름.
     masters: HashMap<String, String>,
     first_master: Option<String>,
+    /// 목록 스타일. 자동 스타일이 같은 이름의 이름 있는 스타일보다 앞선다.
+    pub lists: BTreeMap<String, ListStyle>,
 }
 
 /// 길이 → HU(1/7200in). `%`나 모르는 단위면 None.
@@ -289,11 +293,13 @@ impl Styles {
         // 열린 스타일: (갈래, 이름. 기본값이면 None).
         let mut open: Option<(String, Option<String>)> = None;
         let mut layout: Option<String> = None;
+        // 열린 목록 스타일의 이름과 그 안의 열린 수준.
+        let (mut list, mut level) = (None::<String>, None::<usize>);
         while let Ok(Some(ev)) = w.next_ev() {
             let EvKind::Open { name, attrs, .. } = &ev.kind else { continue };
             match name.as_str() {
                 // 본문에는 스타일이 없다.
-                "office:body" => return,
+                "office:body" => break,
                 "style:font-face" => {
                     if let (Some(n), Some(f)) = (attr(attrs, "style:name"), attr(attrs, "svg:font-family").and_then(family)) {
                         self.faces.insert(n.to_owned(), f);
@@ -333,11 +339,29 @@ impl Styles {
                         _ => style.cell.read(attrs),
                     }
                 }
+                "text:list-style" => {
+                    (open, level) = (None, None);
+                    list = attr(attrs, "style:name").map(str::to_owned);
+                    if let Some(n) = &list {
+                        self.lists.insert(n.clone(), ListStyle::default());
+                    }
+                }
+                "style:list-level-properties" | "style:list-level-label-alignment" => {
+                    if let Some((s, d)) = list.as_ref().and_then(|n| self.lists.get_mut(n)).zip(level) {
+                        s.place(d, name, attrs);
+                    }
+                }
+                n if n.starts_with("text:list-level-style-") => {
+                    open = None;
+                    level = list.as_ref().and_then(|l| self.lists.get_mut(l)).and_then(|s| s.open(n, attrs));
+                }
+                "text:outline-style" => (open, list) = (None, None),
                 // 목록·번호 스타일의 안쪽 값은 문단의 것이 아니다.
                 n if n.starts_with("text:") || n.starts_with("number:") || n.starts_with("draw:") => open = None,
                 _ => {}
             }
         }
+        self.lists.values_mut().for_each(ListStyle::settle);
     }
 
     /// 부모부터 자기까지.
@@ -451,7 +475,19 @@ impl Styles {
             line: p.line,
             shade: p.shade.flatten(),
             new_page,
+            list: None,
         }
+    }
+
+    /// 목록 안의 문단. 기호의 자리는 목록 스타일이 정하고, 그 문단의 스타일이 여백을 스스로 적었으면 그것을 따른다.
+    fn item_look(&self, para: Option<&str>, at: &ListAt, style: usize) -> ParaLook {
+        let look = self.para_look(para);
+        let own = self.chain("paragraph", para).last().map_or((None, None), |s| (s.para.left, s.para.indent));
+        let level = self.lists.get(&at.style).and_then(|s| s.level(usize::from(at.spot.depth)));
+        let (head, text) = level.map_or((0, 0), |l| (l.head, l.text));
+        let text = own.0.unwrap_or(text);
+        let head = text + own.1.unwrap_or(head - level.map_or(0, |l| l.text));
+        ParaLook { left: if at.spot.follow { text } else { head.max(0) }, indent: 0, list: Some(ListLook { spot: at.spot, style }), ..look }
     }
 
     fn cell_look(&self, style: Option<&str>) -> (Skin, Option<Valign>) {
@@ -578,6 +614,8 @@ struct Maker<'a> {
     paras: Pool<ParaLook>,
     /// 문단 스타일 이름 → 문단 모양 번호.
     seen: HashMap<Option<String>, usize>,
+    /// 목록 스타일의 이름들(`Looks::lists`의 차례).
+    lists: Vec<String>,
 }
 
 impl Maker<'_> {
@@ -587,9 +625,16 @@ impl Maker<'_> {
 
     fn frag(&mut self, f: &Frag) -> BlockLook {
         let style = f.style.as_deref();
-        let para = match self.seen.get(&f.style) {
-            Some(p) => *p,
-            None => {
+        let para = match (&f.list, self.seen.get(&f.style)) {
+            (Some(at), _) => {
+                let i = self.lists.iter().position(|n| *n == at.style).unwrap_or_else(|| {
+                    self.lists.push(at.style.clone());
+                    self.lists.len() - 1
+                });
+                self.paras.id(self.styles.item_look(style, at, i))
+            }
+            (None, Some(p)) => *p,
+            (None, None) => {
                 let p = self.paras.id(self.styles.para_look(style));
                 self.seen.insert(f.style.clone(), p);
                 p
@@ -640,14 +685,18 @@ impl Maker<'_> {
 
 /// 문서의 모양 모두와 글자 모양마다 나온 곳. 블록 차례는 `OdtMap::blocks`와 같다.
 pub(super) fn looks(map: &OdtMap, styles: &Styles) -> (Looks, Vec<Root>) {
-    let mut m = Maker { styles, chars: Pool { all: Vec::new(), at: HashMap::new() }, paras: Pool { all: Vec::new(), at: HashMap::new() }, seen: HashMap::new() };
+    let mut m = Maker { styles, chars: Pool { all: Vec::new(), at: HashMap::new() }, paras: Pool { all: Vec::new(), at: HashMap::new() }, seen: HashMap::new(), lists: Vec::new() };
     let blocks = m.flow(map);
     let shown: Vec<usize> = map.spans.iter().enumerate().filter(|(_, s)| matches!(s, Span::Frag(f) if f.shown)).map(|x| x.0).collect();
     let beside = |i: &usize| {
-        let (near, _) = map.frag(*i).filter(|f| f.kind != FragKind::P).and_then(|_| super::blocks::nearest_body(map, *i))?;
+        let (near, _) = map.frag(*i).filter(|f| f.kind != FragKind::P || f.list.is_some()).and_then(|_| super::blocks::nearest_body(map, *i))?;
         shown.binary_search(&near).ok()
     };
     let beside = shown.iter().map(beside).collect();
     let chars = m.chars.all.iter().map(|r| r.look.clone()).collect();
-    (Looks { chars, paras: m.paras.all, blocks, beside, page: styles.page() }, m.chars.all)
+    let empty = || LevelLook { bullet: None, format: String::new(), digits: 0, first: 1 };
+    let levels = |n: &String| styles.lists.get(n).map_or_else(Vec::new, |s| s.levels.iter().map(|l| l.as_ref().map_or_else(empty, |l| l.look.clone())).collect());
+    let lists = m.lists.iter().map(levels).collect();
+    let starts = (0..).zip(&shown).filter_map(|(b, i)| Some((b, map.frag(*i)?.list.as_ref()?.start?))).collect();
+    (Looks { chars, paras: m.paras.all, blocks, beside, page: styles.page(), lists, starts }, m.chars.all)
 }

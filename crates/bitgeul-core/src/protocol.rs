@@ -1442,6 +1442,9 @@ pub enum BlockKind {
     Heading(u8),
     Bullet,
     Number,
+    /// 본문 문단 `para`와 같은 종류, 같은 목록. 핵심부가 ODT의 문단을 합칠 때 끼워 넣는 것이고 화면은 보내지 않는다.
+    #[serde(skip)]
+    Same(u32),
 }
 
 /// 바꿀 값만 Some. 모두 None이면 BAD_ARGS.
