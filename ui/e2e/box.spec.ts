@@ -95,9 +95,11 @@ for (const ext of ['hwp', 'hwpx']) {
     const [first, cells] = [await flat(page), await paperCells(page)];
     await clickGlyph(page, '왼');
     await expect(editBox(page)).toBeFocused();
-    // 표 도구도 칸 고르기(F5)도 없다: 표의 칸이 아니라 글상자의 글이다.
-    await expect(page.getByRole('toolbar', { name: '표 도구' })).toHaveCount(0);
+    // 본문의 표처럼 표 도구가 뜨고 F5로 칸을 고른다. Esc는 고르기만 풀고 글상자에 머문다.
+    await expect(page.getByRole('toolbar', { name: '표 도구' })).toBeVisible();
     await page.keyboard.press('F5');
+    await expect(page.getByTestId('table-cell-sel')).toHaveCount(1);
+    await page.keyboard.press('Escape');
     await expect(page.getByTestId('table-cell-sel')).toHaveCount(0);
     await page.evaluate(() => {
       const of = (type: string, v: string) => [type, new Blob([v], { type })] as const;
