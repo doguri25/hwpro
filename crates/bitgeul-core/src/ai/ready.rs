@@ -219,7 +219,7 @@ impl Ready {
         // 가린 값의 일부만 골랐을 때 그 글자가 드러난다.
         let mut sources: Vec<&str> = ctx.sent.iter().map(|s| s.text.as_str()).collect();
         sources.push(request);
-        let (covered, mapping) = mask::cover(&sources);
+        let (covered, mapping) = mask::cover(&sources, &ctx.sent.iter().map(|s| &s.at).collect::<Vec<_>>());
         let mut masked: Vec<String> = covered.iter().map(mask::Covered::whole).collect();
         let request = masked.pop().unwrap_or_default();
         let picks = || ctx.sent.iter().zip(&covered).filter_map(|(s, c)| s.sel.map(|(a, b)| (c, a as usize, b as usize)));
