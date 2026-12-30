@@ -1509,7 +1509,7 @@
     if (parsed.kind === 'symbol' && t && editorNow() && findSymbols(parsed.arg).length > 0) return bar?.openList(t.view.bar);
     if (parsed.kind === 'hanja' && hanja?.pick && hanjaRows(hanja.pick, parsed.arg).length > 0) return bar?.openList(t?.view.bar);
     if (parsed.kind === 'painter') {
-      if (t && (await runPainter(parsed.act))) leaveBar(t);
+      if (t) await handOver(t, () => runPainter(parsed.act));
       return;
     }
     if (parsed.kind === 'pasteRich') {
@@ -1521,6 +1521,7 @@
     // 첫 바퀴 기능 명령(`/pdf`·`/설정` 따위): 기능 입구 하나로 넘긴다. 마쳤으면 막대만 비운다(초점은 기능이 정한다).
     const fc = parseCommand(text);
     if (isFeatureCommand(fc)) {
+      if (t && (fc.kind === 'pageBreak' || fc.kind === 'footnote' || fc.kind === 'endnote')) return handOver(t, () => feature(fc));
       // 달리는 중인 메모를 Enter로 한 번 더 보내지 않는다.
       const key = fc.kind === 'memo' || fc.kind === 'link' || fc.kind === 'bookmark' ? `${t?.docId}\n${text}` : null;
       if (key !== null && running.has(key)) return;
@@ -1534,9 +1535,8 @@
       }
       return;
     }
-    const was = t?.view.bar;
-    try {
-      const done = await barCommand(text, t, {
+    const act = () =>
+      barCommand(text, t, {
         inApp: isTauri(),
         backend,
         view: docView,
@@ -1548,7 +1548,10 @@
         newDoc,
         open: openDialog,
       });
-      if (done && t) leaveBar(t, was);
+    if (t && (parsed.kind === 'format' || parsed.kind === 'table')) return handOver(t, act);
+    const was = t?.view.bar;
+    try {
+      if ((await act()) && t) leaveBar(t, was);
     } catch (e) {
       onerr(e);
     }
@@ -1559,6 +1562,30 @@
     if (t.view.bar !== was) return;
     t.view.bar = '';
     if (store.activeId === t.docId) focusViewSoon();
+  }
+
+  /**
+   * 커서 자리를 고치는 명령: 편집 줄에 세우고 끝나기를 기다리지 않고 막대를 비워 종이로 간다. 이어 친 글은 줄에서 명령 뒤에 선다.
+   * 하지 못했으면 친 말을 막대에 되돌리고, 그사이 아무것도 치거나 누르지 않았으면 초점도 막대로 돌린다.
+   */
+  async function handOver(t: NonNullable<typeof tab>, act: () => Promise<boolean>) {
+    const was = t.view.bar;
+    let went = false;
+    const go = (e: Event) => void (went ||= !(e as KeyboardEvent).repeat);
+    const heard = ['keydown', 'pointerdown'];
+    for (const k of heard) window.addEventListener(k, go, true);
+    try {
+      const done = act();
+      leaveBar(t);
+      if (await done) return;
+    } catch (e) {
+      onerr(e);
+    } finally {
+      for (const k of heard) window.removeEventListener(k, go, true);
+    }
+    if (t.view.bar === '') t.view.bar = was;
+    await tick();
+    if (!went && store.activeId === t.docId) bar?.focus();
   }
 
   /** 명령 목록에서 고른 줄. 인자가 필요한 명령은 막대에 `/이름 `을 채우고 목록을 그대로 둔다. */
@@ -1634,12 +1661,7 @@
         bar?.focus();
         return;
       }
-      try {
-        if (await runTableCmd(tp.run.name, tp.run.arg)) leaveBar(t);
-      } catch (e) {
-        onerr(e);
-      }
-      return;
+      return handOver(t, () => runTableCmd(tp.run.name, tp.run.arg));
     }
     const p = pickItem(item);
     if (!p) return;
@@ -1649,11 +1671,7 @@
       bar?.focus();
       return;
     }
-    try {
-      if (await runFormat(p.run.name, p.run.arg)) leaveBar(t);
-    } catch (e) {
-      onerr(e);
-    }
+    return handOver(t, () => runFormat(p.run.name, p.run.arg));
   }
 
   /** 고른 기호를 커서 자리에 넣는다: 친 글과 같은 편집 줄을 지나 되돌리기·저장·칸·머리말에서 그대로 듣는다. */
@@ -1862,17 +1880,26 @@
   /** `/할일`: 커서의 문단을 할 일로 만들거나, 할 일이면 한 것과 하지 않은 것을 오간다. */
   async function runTask(docId: string): Promise<boolean> {
     const ed = editorNow();
-    const pos = ed?.caret?.pos;
-    if (!ed || !pos || pos.cell.length > 0) return false;
-    await settleFor(docId, false)();
-    const start = { ...pos, offset: 0 };
-    const [now, head] = await Promise.all([backend.docFormat(docId, start, start), backend.docText(docId, start, { ...pos, offset: 2 })]).catch(() => [null, ''] as const);
-    const step = checkCmds(pos, now?.block, head);
-    if (!step) return false;
-    const r = await ed.applyBatch(step.cmds);
-    if (!r) return false;
-    void ed.caretAt({ ...pos, offset: pos.offset + (step.cmds.some((c) => c.kind === 'InsertText') ? 2 : 0) });
-    tell(docId, step.say);
+    if (!ed) return false;
+    const job: { step: ReturnType<typeof checkCmds>; sent: Promise<boolean> | null } = { step: null, sent: null };
+    // 줄의 제 차례에 한다: 이어 친 글은 상자를 넣고 커서가 제자리로 간 뒤에 선다.
+    await ed.inTurn(
+      async (pos) => {
+        if (!pos || pos.cell.length > 0) return;
+        const start = { ...pos, offset: 0 };
+        const [now, head] = await Promise.all([backend.docFormat(docId, start, start), backend.docText(docId, start, { ...pos, offset: 2 })]).catch(() => [null, ''] as const);
+        job.step = checkCmds(pos, now?.block, head);
+      },
+      (pos) => {
+        if (!job.step || !pos) return;
+        const to = { ...pos, offset: pos.offset + (job.step.cmds.some((c) => c.kind === 'InsertText') ? 2 : 0) };
+        let ok = false;
+        job.sent = ed.applyBatch(job.step.cmds).then((r) => (ok = r !== null));
+        void ed.caretAt(() => (ok ? to : null));
+      },
+    );
+    if (!job.step || !(await job.sent)) return false;
+    tell(docId, job.step.say);
     return true;
   }
 
