@@ -311,8 +311,11 @@ impl Rng {
     }
 }
 
+/// 차례 줄: (깊이, 글, 주소).
+type Line = (u8, String, String);
+
 /// 다시 읽은 블록들: 차례(글머리표 링크)와 제목.
-fn read(src: &str) -> (Vec<(u8, String, String)>, Vec<(u8, String)>) {
+fn read(src: &str) -> (Vec<Line>, Vec<(u8, String)>) {
     let map = SourceMap::parse(src.as_bytes()).unwrap();
     let (mut list, mut heads) = (Vec::new(), Vec::new());
     for b in map.blocks() {
@@ -335,7 +338,7 @@ fn address(map: &SourceMap, b: &Block) -> String {
 }
 
 /// 제목들이 이 깊이까지면 차례가 어때야 하는가. 이름은 겹치지 않고 `slug`는 글 그대로인 글만 쓴다.
-fn expected(heads: &[(u8, String)], depth: u8) -> Vec<(u8, String, String)> {
+fn expected(heads: &[(u8, String)], depth: u8) -> Vec<Line> {
     let skip = usize::from(heads.first().is_some_and(|h| h.0 == 1) && heads.iter().filter(|h| h.0 == 1).count() == 1);
     let mut stack: Vec<u8> = Vec::new();
     let mut seen = std::collections::HashMap::new();
