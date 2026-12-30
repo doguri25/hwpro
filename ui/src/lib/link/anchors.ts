@@ -9,7 +9,12 @@ const { link: L, bookmark: B } = ANCHOR_TEXT;
 export type LinkAsk = { kind: 'ask' } | { kind: 'off' } | { kind: 'to'; address: string } | { kind: 'file' } | { kind: 'bad' };
 
 /** 도메인이 없는 끝 이름이라 웹 주소일 수 없다. */
-const FILE = /^[^/?#:@\\]+\.(hwpx?|hwtx?|pdf|docx?|xlsx?|pptx?|odt|jpe?g|png)$/i;
+const FILE = /^[^/?#:@\\]+\.(hwpx?|hwtx?|hml|cell|pdf|docx?|xls[xm]?|csv|pptx?|od[tsp]|rtf|txt|jpe?g|png|gif|bmp|svg|mp[34]|wav)$/i;
+/** 번호나 날짜다(`3.1`, `2026.12.30`): 숫자로 끝나는 웹 주소의 이름은 IP 주소뿐이다. */
+function isNumber(name: string): boolean {
+  const parts = name.replace(/:\d+$/, '').split('.');
+  return /^\d+$/.test(parts[parts.length - 1]) && !(parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255));
+}
 const OFF = ['없음', '없애기', '지우기', '떼기'];
 
 /** 적은 주소에 빠진 앞머리를 붙인다: `example.com`은 `https://`, `a@example.com`은 `mailto:`. `#이름`은 책갈피다. */
@@ -21,7 +26,9 @@ export function readLink(arg: string): LinkAsk {
   if (/\s/.test(s)) return { kind: 'bad' };
   if (/^(https?:\/\/|mailto:)./i.test(s)) return { kind: 'to', address: s };
   if (/^[^@/?#:]+@[^@/?#:]+\.[^@/?#:.]+$/.test(s)) return { kind: 'to', address: `mailto:${s}` };
-  if (FILE.test(s)) return { kind: 'file' };
+  const name = s.split(/[/?#]/, 1)[0];
+  if (FILE.test(name)) return { kind: 'file' };
+  if (isNumber(name)) return { kind: 'bad' };
   // 앞머리 없이 적은 웹 주소: 점이 든 이름과, 있으면 포트와 길.
   return /^[^\s./?#:@\\]+(\.[^\s./?#:@\\]+)+(:\d+)?([/?#].*)?$/.test(s) ? { kind: 'to', address: `https://${s}` } : { kind: 'bad' };
 }
