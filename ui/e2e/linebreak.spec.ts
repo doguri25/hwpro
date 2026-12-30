@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { FIXTURE_DIR } from './env';
-import { clickGlyph, expect, inspectFile, notice, openForEdit, test, workCopy } from './fixtures';
+import { clickGlyph, expect, glyphBox, inspectFile, notice, openForEdit, test, workCopy } from './fixtures';
 import type { Page } from '@playwright/test';
 
 const caret = (page: Page) => page.locator('.overlay .caret');
@@ -48,11 +48,14 @@ test('마크다운에서도 줄만 나눈다: 파일에는 그 줄에 굳은 줄
   const text = () => readFileSync(join(FIXTURE_DIR, path), 'utf8');
   const orig = text();
   await openForEdit(page, theme, path);
+  const glyph = await glyphBox(page, '달');
   await clickGlyph(page, '달', { side: 'before' });
+  // 커서가 누른 자리에 온 뒤에 잰다(연 직후에는 문서의 처음에 있다).
+  await expect.poll(async () => Math.abs((await at(page)).x - glyph.x) < 3 && (await at(page)).y > glyph.y - glyph.h).toBe(true);
   const from = await at(page);
   await page.keyboard.press('Shift+Enter');
   await expect.poll(async () => (await at(page)).y).toBeGreaterThan(from.y + 5);
-  expect((await at(page)).x).toBeLessThan(from.x);
+  await expect.poll(async () => (await at(page)).x).toBeLessThan(from.x);
   await expect(notice(page)).not.toContainText('나눌 수 없습니다');
   // 굳은 줄바꿈을 쓰지 않던 문서에는 역빗금 꼴로 적는다. 빈 줄이 생기지 않으므로 문단은 그대로 하나다.
   await expect.poll(text, { message: '저장된 원문' }).toBe(orig.replace('이번 달 독서', '이번 \\\n달 독서'));
