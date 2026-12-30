@@ -5,7 +5,7 @@ import type { FormBlank, TextPos } from '../protocol';
 import { key, tabApps, type } from '../view/tabFixture';
 import { aiClock } from '../ai/aiClock';
 import { FORM_TEXT } from './formText';
-import { keysAfter, keysOf, PAUSE_MS } from './formSession.svelte';
+import { keeps, keysAfter, keysOf, PAUSE_MS } from './formSession.svelte';
 
 vi.setConfig({ testTimeout: 60_000 });
 vi.mock('../backend', async (original) => (await import('../view/tabFixture')).fakeModule(original));
@@ -193,13 +193,16 @@ describe('AI로 나머지 찾기', () => {
   const MATERIAL = '성명: 홍길동\n연락은 010-1234-5678이고 새로 배우고 싶어 신청합니다. 확인은 가온이 합니다.';
   const SENT = ['연락처', '신청 사유', '확인자 성명'];
 
-  async function asked() {
+  async function asked(
+    answer: Record<string, { value: string; sure: boolean }> = { 연락처: { value: '010-1234-5678', sure: true }, '신청 사유': { value: '새로 배우고 싶어서', sure: false } },
+    material = MATERIAL,
+  ) {
     const s = await open();
-    s.fake.fillAnswer = { 연락처: { value: '010-1234-5678', sure: true }, '신청 사유': { value: '새로 배우고 싶어서', sure: false } };
+    s.fake.fillAnswer = answer;
     s.fake.fillNote = '확인자의 성을 알 수 없습니다.';
     await s.command('/채우기');
     expect(get<HTMLButtonElement>('form-ask')!.disabled).toBe(true);
-    await s.paste(MATERIAL);
+    await s.paste(material);
     await s.click('form-ask');
     await s.drawn();
     return s;
@@ -230,9 +233,98 @@ describe('AI로 나머지 찾기', () => {
     key(bar(), 'Enter');
     await s.calm();
     await s.paste(`${MATERIAL}\n고맙습니다.`);
-    expect(values()).toEqual(['홍길동', '010-1234-5678', '', '']);
+    expect(values()).toEqual(['홍길동', '010-1234-5678', '(뺌) 새로 배우고 싶어서', '']);
     await s.paste('성명: 김나린\n연락은 010-9999-8888');
     expect([values(), all('form-note')]).toEqual([['김나린', '', '', ''], []]);
+  });
+
+  test.each(['자료 칸에서', '막대에서'])('앞 사람의 짧은 값이 다음 사람의 자료에 우연히 들어 있어도 거둔다: %s 바꿈', async (where) => {
+    const s = await asked({ '신청 사유': { value: '3', sure: true } });
+    key(bar(), 'Enter');
+    await s.calm();
+    expect(values()).toEqual(['홍길동', '', '3', '']);
+    if (where === '막대에서') await s.command('/채우기 성명: 김나린');
+    else await s.paste('성명: 김나린\n5학년 3반이고 연락은 010-3456-7890');
+    expect([values(), all('form-note'), all('form-ask')]).toEqual([['김나린', '', '', ''], [], [FORM_TEXT.ask]]);
+  });
+
+  /** AI의 답을 붙들어 둔다. 돌려주는 것을 부르면 화면에 온다. */
+  function late(s: Awaited<ReturnType<typeof asked>>) {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    const real = s.fake.aiFill.bind(s.fake);
+    s.fake.aiFill = async (...a) => real(...a).then((r) => gate.then(() => r));
+    return async () => {
+      go();
+      await s.calm();
+    };
+  }
+
+  // 다른 사람의 자료로 바꿨거나, 같은 사람의 번호에서 오타를 고쳤거나, 끝의 번호에 빠진 숫자를 이어 적었다.
+  test.each([
+    ['다른 사람', MATERIAL, '성명: 김나린\n연락처는 아직 모릅니다.', '김나린'],
+    ['오타를 고침', MATERIAL, MATERIAL.replace('1234-5678', '1234-9999'), '홍길동'],
+    ['끝에 이어 적음', '성명: 홍길동\n연락은 010-1234-567', '성명: 홍길동\n연락은 010-1234-5678', '홍길동'],
+  ])('답을 기다리는 사이 자료가 바뀌면 앞 자료에서 찾은 값을 들이지 않고 그렇게 말한다. 곧바로 다시 찾을 수 있다: %s', async (_, first, next, name) => {
+    const s = await asked(undefined, first);
+    const come = late(s);
+    key(bar(), 'Enter');
+    await s.calm();
+    await s.paste(next);
+    await come();
+    expect([source().value, values()]).toEqual([next, [name, '', '', '']]);
+    expect([all('form-note'), all('form-ask'), get<HTMLButtonElement>('form-ask')!.disabled]).toEqual([[FORM_TEXT.changed], [FORM_TEXT.again], false]);
+    await s.click('form-put');
+    expect(s.text()).toEqual(['연수 신청서', `성명: ${name}`, '연락처:', '신청 사유:', '확인자 성명:', '끝']);
+  });
+
+  test('답을 기다리는 사이 자료를 덧붙이기만 했으면 그대로 들인다', async () => {
+    const s = await asked();
+    const come = late(s);
+    key(bar(), 'Enter');
+    await s.calm();
+    await s.paste(`급합니다.\n${MATERIAL} 고맙습니다.`);
+    await come();
+    expect(values()).toEqual(['홍길동', '010-1234-5678', '(뺌) 새로 배우고 싶어서', '']);
+  });
+
+  test('자료를 바꾸고 다른 문서를 보는 동안 온 답은 버리고, 어느 문서인지 알림으로 말한다', async () => {
+    const s = await asked();
+    const come = late(s);
+    key(bar(), 'Enter');
+    await s.calm();
+    await s.paste('성명: 김나린');
+    await s.go('나.hwp');
+    await come();
+    expect(s.notice()).toBe(`신청서.hwp: ${FORM_TEXT.changed}`);
+  });
+
+  test('답을 기다리는 사이 맞은 것을 먼저 넣어도, 다시 열면 자료와 AI가 찾은 나머지가 있다', async () => {
+    const s = await asked({ 연락처: { value: '010-1234-5678', sure: true }, '신청 사유': { value: '배우려고', sure: true } });
+    const come = late(s);
+    key(bar(), 'Enter');
+    await s.calm();
+    expect(values()).toEqual(['홍길동', '', '', '']);
+    put(field(3), '김가온');
+    await s.click('form-put');
+    expect([card(), s.text()[1], s.text()[4]]).toEqual([null, '성명: 홍길동', '확인자 성명: 김가온']);
+    s.fake.setForm(s.docId, BLANKS.slice(1, 3));
+    await come();
+    expect(s.notice()).toBe(FORM_TEXT.arrived);
+    await s.command('/채우기');
+    expect([source().value, values(), all('form-note')]).toEqual([MATERIAL, ['010-1234-5678', '배우려고'], [`${FORM_TEXT.found(2, 0)} 확인자의 성을 알 수 없습니다.`]]);
+    await s.click('form-put');
+    expect(s.text().slice(1, 5)).toEqual(['성명: 홍길동', '연락처: 010-1234-5678', '신청 사유: 배우려고', '확인자 성명: 김가온']);
+    // 기다리는 것이 없을 때 넣었으면 다음 사람을 위해 비운다.
+    s.fake.setForm(s.docId, BLANKS.slice(0, 1));
+    await s.command('/채우기');
+    expect([source().value, values(), all('form-note')]).toEqual(['', [''], []]);
+  });
+
+  test('자료에 덧붙인 것과 고친 것을 가른다', () => {
+    const was = '성명: 홍길동\n연락처 010-1111-222 ';
+    for (const now of [was, was.trim(), `${was}\n끝`, `앞\n${was}`, '성명: 홍길동\n연락처 010-1111-222.', '성명: 홍길동\n연락처 010-1111-222, 교사']) expect([now, keeps(now, was)]).toEqual([now, true]);
+    for (const now of ['', '성명: 홍길동', '성명: 홍길동\n연락처 010-1111-2222', '성명: 홍길동\n연락처 010-1111-222-3', '성명: 홍길동\n연락처 010-1111-222.5', '새성명: 홍길동\n연락처 010-1111-222']) expect([now, keeps(now, was)]).toEqual([now, false]);
   });
 
   test('카드에서 돌아가면 나가지 않고 적던 것이 그대로다', async () => {

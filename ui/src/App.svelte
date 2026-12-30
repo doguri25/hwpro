@@ -1133,7 +1133,7 @@
     ...cardHost,
     left: () => featureLayer?.focusForm(),
     textOf: (docId) => form.textOf(docId),
-    answered: (docId, r, sheet) => form.answered(docId, r, sheet),
+    answered: (docId, r, sheet, from) => form.answered(docId, r, sheet, from),
   });
   const form: FormSession = new FormSession(
     backend,
