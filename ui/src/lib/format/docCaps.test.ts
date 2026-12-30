@@ -28,6 +28,7 @@ describe('docCaps', () => {
       source: true,
       pictureSize: false,
       pictureLooks: false,
+      toc: true,
       note: '마크다운으로 적을 수 없는 서식입니다.',
     });
   });
@@ -36,7 +37,7 @@ describe('docCaps', () => {
     expect(c.format).toBe(false);
     expect(c).toMatchObject({ letters: true, marks: false });
     expect(c).toMatchObject({ breaks: true, links: false, bookmarks: false });
-    expect(c).toMatchObject({ tables: true, tableMake: true, tableLooks: false, columnAlign: false, pictureSize: true, pictureLooks: false });
+    expect(c).toMatchObject({ tables: true, tableMake: true, tableLooks: false, columnAlign: false, pictureSize: true, pictureLooks: false, toc: false });
     expect(c.note).toBe('ODT에서는 아직 할 수 없습니다. 글자 모양은 바꿀 수 있습니다.');
   });
 });

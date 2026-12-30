@@ -143,3 +143,30 @@ test('화면 낭독기: 커서를 옮기면 문단과 글자를 싣고 치는 �
   await expect(page.locator('.slot[data-page="0"] svg')).toContainText('c');
   await expect(live).toHaveText('문단 끝');
 });
+
+test('거절된 명령의 까닭은 명령 목록에 가리지 않는다', async ({ page, request, theme }) => {
+  await openForEdit(page, theme, await workCopy(request, 'four-pages.hwpx', `refuse-${theme}`));
+  const note = page.locator('p.note');
+  const list = page.getByTestId('command-list');
+  const bar = page.getByLabel('입력 막대');
+  await bar.fill('/차례');
+  await bar.press('Enter');
+  await expect(note).toHaveClass(/\bon\b/);
+  await expect(note).toContainText('차례');
+  // 친 글이 막대에 남아 목록이 다시 떠 있다: 알림은 그 위에 있다.
+  await expect(bar).toHaveValue('/차례');
+  await expect(list).toBeVisible();
+  const box = (l: typeof note) => l.evaluate((e) => (({ top, bottom }) => ({ top, bottom }))(e.getBoundingClientRect()));
+  await expect.poll(async () => (await box(note)).bottom <= (await box(list)).top).toBe(true);
+  await shot(page, `refuse-${theme}`);
+  // 줄이 많은 목록에서도 화면 안에 있다.
+  await bar.fill('/');
+  await expect(note).toHaveClass(/\bon\b/);
+  await expect.poll(async () => (await box(note)).bottom <= (await box(list)).top).toBe(true);
+  expect((await box(note)).top).toBeGreaterThan(0);
+  await shot(page, `refuse-all-${theme}`);
+  // 목록이 닫히면 제자리로 온다.
+  await bar.fill('');
+  await expect(list).toHaveCount(0);
+  await expect.poll(async () => (await box(note)).bottom > (await page.evaluate(() => innerHeight)) - 130).toBe(true);
+});

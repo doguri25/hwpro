@@ -31,6 +31,7 @@ use super::{anchor, memo_change, memo_make};
 use super::note_make;
 use super::pens;
 use super::picture;
+use super::quick;
 use super::seam;
 use super::swap;
 use super::table;
@@ -813,6 +814,11 @@ fn undo_span(u: &Undo) -> Option<(usize, usize, usize)> {
 
 /// 글 명령을 실행한다. 글을 넣을 때 rhwp가 지우는 값은 역연산에 실어 둔다.
 fn exec_text(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd) -> Result<Applied, EngineError> {
+    // 문단이 많은 묶음은 조판을 끝으로 미룬다. 그 길로 못 할 명령이면 밀린 조판부터 맞춘다.
+    if let Some(done) = quick::exec(core, journal, cmd)? {
+        return Ok(done);
+    }
+    quick::catch_up(core, journal)?;
     let look = match cmd {
         EditCmd::InsertText { at, .. } | EditCmd::InsertTextAfter { at, .. } => look_to_type(core, at),
         _ => None,

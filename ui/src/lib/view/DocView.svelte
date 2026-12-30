@@ -35,7 +35,7 @@
   import EditSurface from '../edit/EditSurface.svelte';
   import PaperMenu from '../edit/PaperMenu.svelte';
   import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
-  import { TOC_TEXT, parseToc } from '../toc/toc';
+  import { TOC_TEXT, mdRefusal, parseToc } from '../toc/toc';
   import { RICH_TEXT } from '../edit/richText';
   import PageNumberTool from '../edit/PageNumberTool.svelte';
   import { nearSpot } from '../edit/pageNumber';
@@ -780,9 +780,15 @@
     if (at.cell.length > 0 && !want.refresh) return refuse(TOC_TEXT.outside);
     const was = ed.revision;
     // 칸이나 머리말에 있어도 있는 차례는 고칠 수 있다. 커서는 그 자리에 남는다.
-    const r = await ed.applyBatch([{ kind: 'MakeToc', at, ...want }]);
+    const md = tab.format === 'md';
+    const { result: r, error } = await ed.tryBatch([{ kind: 'MakeToc', at, ...want }]);
+    if (error) {
+      const why = md ? mdRefusal(error.code) : null;
+      if (why) say(why);
+      else ed.tell(error);
+    }
     if (!r) return false;
-    say(r.revision === was ? TOC_TEXT.same : want.refresh ? TOC_TEXT.renewed : TOC_TEXT.put, true);
+    say(r.revision === was ? TOC_TEXT.same : want.refresh ? TOC_TEXT.renewed : md ? TOC_TEXT.mdPut : TOC_TEXT.put, true);
     return true;
   }
 

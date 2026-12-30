@@ -13,7 +13,7 @@
   import { detectMode, modeInfo, replaceInfo, scopeItems, stripPrefix, type CommandScope, type InputMode } from './inputMode';
   import { parseFindQuery } from '../find/findQuery';
   import CommandList from './CommandList.svelte';
-  import { filterItems, type CommandItem } from './commandList';
+  import { filterItems, placeList, type CommandItem } from './commandList';
   import { FORMAT_TEXT } from '../format/formatText';
   import { repeats } from '../heldKey';
   import RecButton from './RecButton.svelte';
@@ -24,6 +24,7 @@
     value = $bindable(''),
     focused = $bindable(false),
     composing = $bindable(false),
+    listHeight = $bindable(0),
     onsubmit,
     sending = null,
     onlook,
@@ -53,6 +54,8 @@
     focused?: boolean;
     /** 막대에서 글자를 조합하고 있다. */
     composing?: boolean;
+    /** 막대 위에 뜬 명령 목록이 차지한 높이(없으면 0). 알림이 그 위로 비킨다. */
+    listHeight?: number;
     /** `at`: 글쇠나 단추를 누른 때. */
     onsubmit?: (e: { mode: InputMode; text: string; raw: string; at: number }) => void;
     /** 고치기 방식에서 지금 보낼 것의 딱지. */
@@ -127,6 +130,11 @@
     void [vw, vh];
     const r = barEl.getBoundingClientRect();
     anchor = { left: r.left, top: r.top, width: r.width, height: r.height };
+  });
+  const view = $derived({ left: 0, top: 0, width: vw, height: vh });
+  $effect(() => {
+    const at = listOpen ? placeList(anchor, view, filterItems(scoped, value).length) : null;
+    listHeight = at?.side === 'above' ? at.height : 0;
   });
 
   /** 입력칸이 초점을 쥐고 있다. 창이 뒤에 있어도 참이다(`focused`는 그때 거짓이 된다). */
@@ -213,7 +221,7 @@
     items={scoped}
     query={value}
     {anchor}
-    view={{ left: 0, top: 0, width: vw, height: vh }}
+    {view}
     label={FORMAT_TEXT.listLabel}
     onpick={(it) => onpick?.(it)}
     onclose={() => (closed = true)}

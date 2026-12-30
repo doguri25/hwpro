@@ -20,48 +20,124 @@ fn bad(why: &str) -> EngineError {
     EngineError::new(ErrorCode::BadArgs, why)
 }
 
-/// 제목 글을 링크가 가리키는 이름으로: 소문자, 빈칸은 `-`, 글자와 숫자와 `-`·`_`만. 깃허브와 여러 편집기가 쓰는 규칙이다.
-pub(super) fn slug(text: &str) -> String {
-    let keep = |c: char| match c {
-        ' ' | '\n' => Some('-'),
-        c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
-        _ => None,
-    };
-    text.trim().to_lowercase().chars().filter_map(keep).collect()
+/// 십진수 열 개가 시작하는 자리들(아스키 밖). 분수와 동그라미 숫자는 수이지만 십진수가 아니다.
+#[rustfmt::skip]
+const DIGITS: [u32; 67] = [
+    0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0,
+    0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10, 0x104A0, 0x10D30, 0x11066, 0x110F0, 0x11136,
+    0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650, 0x116C0, 0x11730, 0x118E0, 0x11950, 0x11C50, 0x11D50, 0x11DA0, 0x11F50, 0x16A60, 0x16AC0, 0x16B50, 0x1D7CE,
+    0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E950, 0x1FBF0,
+];
+
+/// 앞 글자에 붙는 결합 부호인가(이모지 뒤의 U+FE0F도 든다). 글자를 모으는 규칙으로 가리고, 모으지 않는 부호 몇과 부호가 아닌데 모이는 것(폭 없는 이음,
+/// 살빛, 꼬리표)을 따로 본다.
+fn is_mark(c: char) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    match c {
+        '\u{200C}' | '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}' => false,
+        c => ["a", c.encode_utf8(&mut [0; 4])].concat().graphemes(true).count() == 1,
+    }
+}
+
+/// 제목의 이름에 남는 글자인가: 글자, 결합 부호, 십진수, 연결 부호(`_`), `-`.
+fn stays(c: char) -> bool {
+    match c {
+        '-' | '_' | '\u{203F}' | '\u{2040}' | '\u{2054}' | '\u{FE33}' | '\u{FE34}' | '\u{FE4D}'..='\u{FE4F}' | '\u{FF3F}' => true,
+        // 동그라미나 네모 안의 로마자는 기호다.
+        '\u{24B6}'..='\u{24E9}' | '\u{1F130}'..='\u{1F189}' => false,
+        c if c.is_ascii() => c.is_ascii_alphanumeric(),
+        c if c.is_numeric() => DIGITS.partition_point(|d| *d <= c as u32).checked_sub(1).is_some_and(|i| c as u32 - DIGITS[i] < 10),
+        c => c.is_alphabetic() || is_mark(c),
+    }
+}
+
+/// 제목 글을 링크가 가리키는 이름으로: 소문자로 바꾸고 `stays`인 글자만 남기며 빈칸은 `-`로 적는다. GitHub의 규칙이다.
+fn slug(text: &str) -> String {
+    text.to_lowercase().chars().filter_map(|c| if c == ' ' { Some('-') } else { Some(c).filter(|c| stays(*c)) }).collect()
+}
+
+/// 이 앱이 전에 적던 이름. 그렇게 적힌 링크도 찾는다.
+fn old_slug(text: &str) -> String {
+    let keep = |c: char| if c == ' ' { Some('-') } else { Some(c).filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')) };
+    text.to_lowercase().chars().filter_map(keep).collect()
 }
 
 /// 문서의 제목 하나.
 pub(super) struct Heading {
     pub para: u32,
-    #[allow(dead_code)]
     pub level: u8,
     pub text: String,
-    /// 같은 이름이 앞에 있으면 `-1`, `-2`가 붙는다.
+    /// HTML 태그와 그림을 뺀 글. 그것뿐이면 비었다.
+    pub label: String,
+    /// 앞에 같은 이름이 있으면 빈 이름이 나올 때까지 `-1`, `-2`로 올린다. 기호뿐인 제목은 비었다.
     pub slug: String,
+    /// 이 앱이 전에 적던 이름(`old_slug`).
+    old: String,
+    /// 제목에 든 `<a name="…">`의 이름들.
+    anchors: Vec<String>,
 }
 
 /// 문서의 제목들을 차례로.
-pub(super) fn headings(engine: &DocEngine) -> Vec<Heading> {
+pub(super) fn headings(md: &MdDoc, engine: &DocEngine) -> Vec<Heading> {
     let mut seen: HashMap<String, u32> = HashMap::new();
+    let mut olds: HashMap<String, u32> = HashMap::new();
     let one = |para: u32| {
         let Some(ParaKind::Heading(level)) = engine.para_kind(para) else { return None };
-        let text = engine.para_rich(para)?.text.trim().replace('\n', " ");
+        let rich = engine.para_rich(para)?;
+        let text = rich.text.trim().replace('\n', " ");
         if text.is_empty() {
             return None;
         }
-        let base = slug(&text);
-        let n = seen.entry(base.clone()).and_modify(|n| *n += 1).or_insert(0);
-        let slug = if *n == 0 { base } else { format!("{base}-{n}") };
-        Some(Heading { para, level, text, slug })
+        // 태그나 그림이 든 제목은 고칠 수 없으므로 연 그대로다.
+        let (bare, anchors) = match md.bare_head(engine, para) {
+            Some(b) => (b.text.clone(), b.anchors.clone()),
+            // 원문의 줄바꿈과 줄 나눔은 이름에 남지 않는다.
+            None => (rich.chars().map(|(c, m)| if m.soft { '\n' } else { c }).collect::<String>().trim().to_owned(), Vec::new()),
+        };
+        let base = slug(&bare);
+        let mut slug = base.clone();
+        while seen.contains_key(&slug) {
+            let n = seen.entry(base.clone()).and_modify(|n| *n += 1).or_insert(0);
+            slug = format!("{base}-{n}");
+        }
+        seen.insert(slug.clone(), 0);
+        let old = old_slug(&text);
+        let n = olds.entry(old.clone()).and_modify(|n| *n += 1).or_insert(0);
+        let old = if *n == 0 { old } else { format!("{old}-{n}") };
+        Some(Heading { para, level, text, label: bare.replace('\n', " ").trim().to_owned(), slug, old, anchors })
     };
     (0..engine.top_count() as u32).filter_map(one).collect()
 }
 
+/// 링크의 `#` 뒤 이름으로 제목을 찾는 표. 같은 이름이면 파일에 적는 이름, 전에 적던 이름, 글, 제목에 단 이름의 차례로 앞선다.
+pub(super) struct Names(HashMap<String, usize>);
+
+impl Names {
+    pub(super) fn new(heads: &[Heading]) -> Names {
+        let mut all = HashMap::new();
+        let mut add = |of: &dyn Fn(&Heading) -> Vec<String>| {
+            for (i, name) in heads.iter().enumerate().flat_map(|(i, h)| of(h).into_iter().map(move |n| (i, n))).filter(|n| !n.1.is_empty()) {
+                all.entry(name).or_insert(i);
+            }
+        };
+        add(&|h| vec![h.slug.clone()]);
+        add(&|h| vec![h.old.clone()]);
+        add(&|h| vec![h.text.clone(), h.label.clone()]);
+        add(&|h| h.anchors.clone());
+        Names(all)
+    }
+
+    /// 제목의 차례. `name`은 `%XX`를 푼 것이다.
+    pub(super) fn find(&self, name: &str) -> Option<usize> {
+        self.0.get(name).or_else(|| self.0.get(name.trim())).copied()
+    }
+}
+
 /// `#` 뒤의 이름이 가리키는 제목.
-pub(super) fn heading_named(engine: &DocEngine, name: &str) -> Option<Heading> {
-    let mut all = headings(engine);
+pub(super) fn heading_named(md: &MdDoc, engine: &DocEngine, name: &str) -> Option<Heading> {
+    let mut all = headings(md, engine);
     let name = crate::link::unescaped(name).unwrap_or_else(|| name.to_owned());
-    let at = all.iter().position(|h| h.slug == name).or_else(|| all.iter().position(|h| h.text == name.trim()))?;
+    let at = Names::new(&all).find(&name)?;
     Some(all.swap_remove(at))
 }
 
@@ -113,7 +189,7 @@ pub(super) fn spell(md: &MdDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Resul
         return Ok(vec![mark(from, to, 0)]);
     };
     let to = match address.strip_prefix('#') {
-        Some(name) => heading_named(engine, name).filter(|h| !h.slug.is_empty()).map(|h| format!("#{}", h.slug)).ok_or_else(|| bad("문서에 없는 제목"))?,
+        Some(name) => heading_named(md, engine, name).filter(|h| !h.slug.is_empty()).map(|h| format!("#{}", h.slug)).ok_or_else(|| bad("문서에 없는 제목"))?,
         None => openable(address).map(|_| address.trim().to_owned()).ok_or_else(|| bad("걸 수 없는 주소"))?,
     };
     let links = md.links();
@@ -147,7 +223,12 @@ mod tests {
     #[test]
     fn slugs_follow_the_common_rule() {
         for (text, want) in [("추진 배경", "추진-배경"), ("1. 개요 (안)", "1-개요-안"), ("  A & B_c  ", "a--b_c"), ("가나!", "가나"), ("「2027」 계획", "2027-계획")] {
-            assert_eq!(slug(text), want);
+            assert_eq!(slug(text.trim()), want);
         }
+        // 기호인 수는 빠지고, 십진수와 결합 부호와 연결 부호는 남는다.
+        for (text, want) in [("① 가½²Ⅳ", "-가"), ("⚙\u{fe0f} 설치", "\u{fe0f}-설치"), ("👩\u{200d}💻👍🏽 가", "-가"), ("२०, ١٢", "२०-١٢"), ("ที่ หนึ่ง", "ที่-หนึ่ง"), ("a‿b＿c", "a‿b＿c"), ("Ⓐ ㈜", "-")] {
+            assert_eq!(slug(text), want, "{text}");
+        }
+        assert!(DIGITS.is_sorted());
     }
 }

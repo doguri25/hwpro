@@ -26,7 +26,7 @@ use super::{format, zone_edit};
 use crate::protocol::{EditCmd, TextPos};
 
 /// 한 문단의 명령이 이만큼이면 컨트롤이 없어도 조각으로 되돌린다. 조각은 되살릴 때 문서 전체를 다시 조판하므로 적으면 손해다.
-const WORTH: usize = 200;
+pub(super) const WORTH: usize = 200;
 
 /// 명령이 그 안에서만 움직이는 최상위 문단(구역, 문단). 최상위 문단 수를 바꾸거나 다른 문단에 걸치면 `None`.
 fn stays(core: &DocumentCore, cmd: &EditCmd) -> Option<(u32, u32)> {

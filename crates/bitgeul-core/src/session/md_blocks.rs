@@ -27,15 +27,15 @@ use super::source::{self, fill_blanks, plan, unsupported, MdDoc, MdPara};
 /// 지금 문단 하나(명령을 따라 옮기며 본다).
 #[derive(Clone)]
 pub(super) struct Row {
-    origin: Origin,
-    text: Rich,
+    pub(super) origin: Origin,
+    pub(super) text: Rich,
     /// 문단이 비었을 때 칠 글의 표시.
-    blank: Mark,
+    pub(super) blank: Mark,
     /// 이 묶음이 글이나 종류를 바꿨다.
-    touched: bool,
-    kind: ParaKind,
+    pub(super) touched: bool,
+    pub(super) kind: ParaKind,
     /// 고칠 수 있는 조각이거나 새 문단.
-    free: bool,
+    pub(super) free: bool,
     /// 다른 항목에 딸린 문단(겹 항목, 이어지는 문단, 목록 안 제목·코드 따위). 앞 항목의 종류를 바꾸면 자리를 잃는다.
     inner: bool,
     /// 종류를 바꿀 수 없는 조각(밑줄로 그은 제목, 목록 안 제목).
@@ -118,6 +118,12 @@ impl Row {
     }
 }
 
+impl From<&Row> for MdPara {
+    fn from(r: &Row) -> MdPara {
+        MdPara { origin: r.origin.clone(), text: r.text.clone(), kind: r.kind, grid: r.grid.clone(), pic: r.pic }
+    }
+}
+
 /// 원래 블록 하나의 성질.
 fn row_of(md: &MdDoc, block: usize) -> (ParaKind, bool, bool) {
     let b = &md.map.block_list()[block];
@@ -196,7 +202,7 @@ pub(super) fn now(engine: &DocEngine, p: &TextPos) -> (Rich, Mark) {
 }
 
 /// 문단 안 명령 하나(글자 `a..b`)를 그 문단의 글에 해 본다. 엔진의 결과와 같아야 한다(`engine/marks.rs`).
-fn act(text: &mut Rich, blank: &mut Mark, kind: ParaKind, cmd: &EditCmd, a: u32, b: u32) {
+pub(super) fn act(text: &mut Rich, blank: &mut Mark, kind: ParaKind, cmd: &EditCmd, a: u32, b: u32) {
     let b = b.min(text.len());
     if a > b {
         return; // 엔진이 거절한다.
@@ -293,9 +299,14 @@ pub(super) fn is_structural(cmd: &EditCmd) -> bool {
 
 /// 지금 문단들을 저장까지 해 볼 수 있는가. 종류를 정했는데 비어 있는 문단은 글이 들어올 자리이므로 채워서 본다.
 pub(super) fn can_save(md: &MdDoc, rows: &[Row]) -> bool {
-    let para = |r: &Row| MdPara { origin: r.origin.clone(), text: r.text.clone(), kind: r.kind, grid: r.grid.clone(), pic: r.pic };
-    let paras: Vec<_> = rows.iter().map(para).collect();
+    let paras: Vec<_> = rows.iter().map(MdPara::from).collect();
     plan(md, &fill_blanks(md, &paras, "가"), None).is_ok_and(|e| markdown::write_checked(&md.map, &e).is_ok())
+}
+
+/// 지금 문단들을 저장 길 그대로 써 본 파일의 지도. 저장되지 않으면 `None`.
+pub(super) fn try_save(md: &MdDoc, rows: &[Row]) -> Option<markdown::SourceMap> {
+    let paras: Vec<_> = rows.iter().map(MdPara::from).collect();
+    source::write_paras(md, &paras, None).ok().map(|done| done.1)
 }
 
 /// 묶음을 보고 풀어 돌려준다. 자리가 틀린 명령은 그대로 두어 엔진이 묶음 전체를 거절하게 한다.

@@ -1,0 +1,1077 @@
+//! 마크다운 차례 만들기와 새로 고치기(`MakeToc`, 세션 길): 제목으로 가는 링크만 든 겹 글머리표 목록.
+//! 저장 바이트, 되돌리기, 다시 읽기, 거절, 그리고 무작위 고침.
+//! `cargo test -p bitgeul-core --all-features --test md_toc` (`MD_TOC_ROUNDS`, `MD_TOC_SEED`)
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bitgeul_core::clock::ManualClock;
+use bitgeul_core::config::{CoreConfig, SaveTiming};
+use bitgeul_core::markdown::{Block, FragKind, SourceMap};
+use bitgeul_core::protocol::{BlockKind, CellStep, DocStatus, EditCmd, EditResult, ErrorCode, SaveState, TextPos};
+use bitgeul_core::session::DocManager;
+use tempfile::TempDir;
+
+struct Env {
+    m: DocManager,
+    dir: TempDir,
+    clock: Arc<ManualClock>,
+    _data: TempDir,
+}
+
+fn env() -> Env {
+    let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let clock = Arc::new(ManualClock::new(1_000_000));
+    let mut cfg = CoreConfig::new(data.path().to_path_buf());
+    cfg.clock = clock.clone();
+    cfg.save = SaveTiming { quiet_ms: 50, max_interval_ms: 200 };
+    cfg.temp_roots = Vec::new();
+    Env { m: DocManager::with_config(Arc::new(cfg)), dir, clock, _data: data }
+}
+
+struct Doc<'a> {
+    e: &'a Env,
+    id: String,
+    path: PathBuf,
+}
+
+impl Env {
+    fn open(&self, src: &str) -> Doc<'_> {
+        self.open_as("글.md", src)
+    }
+
+    fn open_as(&self, name: &str, src: &str) -> Doc<'_> {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, src).unwrap();
+        let s = self.m.open_path(&path);
+        let s = self.m.wait_settled(&s.doc_id, Duration::from_secs(60)).unwrap();
+        assert!(matches!(s.status, DocStatus::Ready { .. }), "{s:?}");
+        Doc { e: self, id: s.doc_id, path }
+    }
+}
+
+fn pos(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: vec![] }
+}
+
+fn toc(para: u32, depth: Option<u8>, refresh: bool) -> EditCmd {
+    EditCmd::MakeToc { at: pos(para, 0), depth, refresh }
+}
+
+impl Doc<'_> {
+    fn edit(&self, cmd: EditCmd) -> Result<EditResult, ErrorCode> {
+        self.e.clock.advance(5_000);
+        self.e.m.edit(&self.id, vec![cmd])
+    }
+
+    #[track_caller]
+    fn ok(&self, cmd: EditCmd) -> EditResult {
+        self.edit(cmd).unwrap()
+    }
+
+    #[track_caller]
+    fn undo(&self) -> &Self {
+        assert!(self.e.m.undo(&self.id).unwrap().is_some());
+        self
+    }
+
+    #[track_caller]
+    fn saved(&self, want: &str) -> &Self {
+        assert_eq!(self.e.m.save_now(&self.id).unwrap(), SaveState::Saved);
+        assert_eq!(std::fs::read_to_string(&self.path).unwrap(), want);
+        self
+    }
+
+    fn disk(&self) -> String {
+        assert_eq!(self.e.m.save_now(&self.id).unwrap(), SaveState::Saved);
+        std::fs::read_to_string(&self.path).unwrap()
+    }
+}
+
+#[test]
+fn a_toc_is_made_of_nested_links_and_undone_at_once() {
+    let e = env();
+    let src = "# 계획서\n\n머리글\n\n## 추진 배경\n\n글\n\n### 필요성\n\n#### 깊은 것\n\n## 추진 배경\n\n##\n\n## [링크]가 든 **굵은** `제목` *a_b*\n\n끝\n";
+    let d = e.open(src);
+    let r = d.ok(toc(1, None, false));
+    let list = "- [추진 배경](#추진-배경)\n  - [필요성](#필요성)\n    - [깊은 것](#깊은-것)\n- [추진 배경](#추진-배경-1)\n- [\\[링크\\]가 든 굵은 제목 a\\_b](#링크가-든-굵은-제목-a_b)\n";
+    let want = src.replace("머리글\n\n", &format!("머리글\n\n{list}\n"));
+    d.saved(&want);
+    // 커서는 차례 바로 뒤의 문단.
+    assert_eq!(r.caret.pos, pos(7, 0));
+    // 다시 읽어도 같다: 새로 고칠 것이 없다.
+    let again = e.open_as("다시.md", &want);
+    let same = again.ok(toc(0, None, true));
+    assert_eq!(same.revision, again.ok(toc(0, None, true)).revision);
+    again.saved(&want);
+    // 되돌리기 한 번.
+    d.undo().saved(src);
+}
+
+#[test]
+fn levels_follow_the_title_and_the_asked_depth() {
+    let e = env();
+    // 1수준이 둘이면 1수준부터.
+    let src = "# 하나\n\n## 가\n\n### 나\n\n# 둘\n";
+    let d = e.open(src);
+    d.ok(toc(0, Some(2), false));
+    d.saved("# 하나\n\n- [하나](#하나)\n  - [가](#가)\n- [둘](#둘)\n\n## 가\n\n### 나\n\n# 둘\n");
+    // 맨 앞의 하나뿐인 1수준은 뺀다. 한 수준만.
+    let src = "# 이름\n\n## 가\n\n### 나\n\n## 다\n";
+    let d = e.open_as("2.md", src);
+    d.ok(toc(0, Some(1), false));
+    d.saved("# 이름\n\n- [가](#가)\n- [다](#다)\n\n## 가\n\n### 나\n\n## 다\n");
+    // 기본은 세 수준. 건너뛴 수준은 한 단계만.
+    let src = "글\n\n## 가\n\n#### 나\n\n##### 다\n\n###### 라\n";
+    let d = e.open_as("3.md", src);
+    d.ok(toc(0, None, false));
+    d.saved("글\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다)\n\n## 가\n\n#### 나\n\n##### 다\n\n###### 라\n");
+}
+
+#[test]
+fn refresh_touches_only_changed_lines() {
+    let e = env();
+    let src = "# 이름\r\n\r\n*  [가](#가)\r\n\r\n    *  [나](#나 \"말\")\r\n\r\n*  [다](#다)\r\n\r\n## 가\r\n\r\n### 나\r\n\r\n## 다\r\n";
+    let d = e.open(src);
+    let same = d.ok(toc(0, None, true));
+    assert_eq!(same.revision, d.ok(toc(1, None, false)).revision, "차례 안에서 /차례도 새로 고침");
+    d.saved(src);
+    assert_eq!(d.e.m.undo(&d.id).unwrap(), None, "바꾼 것이 없으면 되돌릴 것도 없다");
+    // 제목 하나의 글을 바꾼다: 그 줄만.
+    d.ok(EditCmd::InsertText { at: pos(6, 1), text: "음".into() });
+    let edited = src.replace("## 다\r\n", "## 다음\r\n");
+    d.saved(&edited);
+    d.ok(toc(0, None, true));
+    let want = edited.replace("[다](#다)", "[다음](#다음)");
+    d.saved(&want);
+    d.undo().saved(&edited);
+    // 제목을 더하고 뺀다.
+    d.ok(toc(0, None, true));
+    d.ok(EditCmd::SetBlockKind { start: pos(5, 0), end: pos(5, 0), block: BlockKind::Body });
+    d.ok(toc(0, None, true));
+    d.saved("# 이름\r\n\r\n*  [가](#가)\r\n\r\n*  [다음](#다음)\r\n\r\n## 가\r\n\r\n나\r\n\r\n## 다음\r\n");
+}
+
+#[test]
+fn refresh_adds_lines_in_the_lists_own_style() {
+    let e = env();
+    let src = "글\n\n+ [나](#나)\n\n## 가\n\n## 나\n\n## 다\n";
+    let d = e.open(src);
+    d.ok(toc(0, None, true));
+    d.saved(&src.replace("+ [나](#나)\n", "+ [가](#가)\n+ [나](#나)\n+ [다](#다)\n"));
+    d.undo().saved(src);
+}
+
+#[test]
+fn a_hand_made_list_is_left_alone() {
+    let e = env();
+    for (i, list) in [
+        "- [누리집](https://a.com)\n- [가](#가)\n",
+        "- [가](#가)\n- 그냥 글\n",
+        "- [가](#가) 보기\n",
+        "- [저기](#없는-것)\n- [여기](#또-없는-것)\n- [가](#가)\n",
+        "1. [가](#가)\n2. [나](#나)\n",
+        "- [가](#가)\n\n  덧붙임\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let src = format!("글\n\n{list}\n## 가\n\n## 나\n");
+        let d = e.open_as(&format!("{i}.md"), &src);
+        assert_eq!(d.edit(toc(0, None, true)).unwrap_err(), ErrorCode::NoToc, "{list}");
+        d.saved(&src);
+    }
+}
+
+#[test]
+fn places_that_cannot_take_a_toc() {
+    let e = env();
+    let src = "# 가\n\n- 항목\n\n## 나\n\n| ㄱ |\n|---|\n| ㄴ |\n";
+    let d = e.open(src);
+    assert_eq!(d.edit(toc(1, None, false)).unwrap_err(), ErrorCode::NotEditable, "목록 안");
+    assert_eq!(d.edit(toc(0, None, false)).unwrap_err(), ErrorCode::NotEditable, "글머리표 목록 바로 앞");
+    let cell = TextPos { section: 0, para: 3, offset: 0, cell: vec![CellStep { control: 0, cell: 1, para: 0 }] };
+    assert_eq!(d.edit(EditCmd::MakeToc { at: cell, depth: None, refresh: false }).unwrap_err(), ErrorCode::NotEditable);
+    assert_eq!(d.edit(toc(9, None, false)).unwrap_err(), ErrorCode::BadPosition);
+    assert_eq!(d.edit(toc(0, Some(8), false)).unwrap_err(), ErrorCode::BadArgs);
+    assert_eq!(d.edit(toc(0, None, true)).unwrap_err(), ErrorCode::NoToc);
+    d.saved(src);
+    for (i, src) in ["", "글\n", "# 이름뿐\n\n글\n", "##\n"].iter().enumerate() {
+        let d = e.open_as(&format!("{i}.md"), src);
+        assert_eq!(d.edit(toc(0, None, false)).unwrap_err(), ErrorCode::NoHeadings, "{src:?}");
+    }
+}
+
+#[test]
+fn a_toc_goes_after_any_top_paragraph() {
+    let e = env();
+    // 제목 뒤, 표 뒤, 문서 끝.
+    let d = e.open("## 가\n\n| ㄱ |\n|---|\n| ㄴ |\n");
+    d.ok(toc(0, None, false));
+    d.saved("## 가\n\n- [가](#가)\n\n| ㄱ |\n|---|\n| ㄴ |\n");
+    d.undo().saved("## 가\n\n| ㄱ |\n|---|\n| ㄴ |\n");
+    d.ok(toc(1, None, false));
+    d.saved("## 가\n\n| ㄱ |\n|---|\n| ㄴ |\n\n- [가](#가)\n");
+    // 새 빈 문단이면 그 자리.
+    let d = e.open_as("2.md", "## 가\n\n글\n");
+    d.ok(EditCmd::SplitParagraph { at: pos(1, 1) });
+    d.ok(toc(2, None, false));
+    d.saved("## 가\n\n글\n\n- [가](#가)\n");
+}
+
+/// 차례를 새로 고친 바이트를 내고, 다시 읽어 더 고칠 것이 없는지와 되돌리기를 본다.
+#[track_caller]
+fn refreshed(e: &Env, name: &str, src: &str, want: &str) {
+    let d = e.open_as(name, src);
+    d.ok(toc(0, None, true));
+    d.saved(want);
+    d.undo().saved(src);
+}
+
+#[test]
+fn refresh_at_the_edges_of_the_document() {
+    let e = env();
+    // 문서 맨 앞의 차례: 앞에 넣고 첫 줄을 뺀다.
+    refreshed(&e, "1.md", "* [나](#나)\n\n## 가\n\n## 나\n", "* [가](#가)\n* [나](#나)\n\n## 가\n\n## 나\n");
+    refreshed(&e, "2.md", "* [옛](#옛)\n* [가](#가)\n\n## 가\n", "* [가](#가)\n\n## 가\n");
+    // 표 바로 뒤의 차례에서 첫 줄과 끝 줄.
+    let table = "| ㄱ |\n|---|\n| ㄴ |\n";
+    let src = format!("{table}\n- [옛](#옛)\n- [가](#가)\n- [나](#나)\n- [끝](#끝)\n\n## 가\n\n## 나\n");
+    refreshed(&e, "3.md", &src, &format!("{table}\n- [가](#가)\n- [나](#나)\n\n## 가\n\n## 나\n"));
+    let src = format!("{table}\n- [나](#나)\n\n## 가\n\n## 나\n");
+    refreshed(&e, "4.md", &src, &format!("{table}\n- [가](#가)\n- [나](#나)\n\n## 가\n\n## 나\n"));
+    // 문서 끝의 차례.
+    refreshed(&e, "5.md", "## 가\n\n- [가](#가)\n- [옛](#옛)", "## 가\n\n- [가](#가)");
+    // 부모의 수준이 바뀌어 아래 줄의 들여쓰기가 달라진다.
+    let d = e.open_as("6.md", "글\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다)\n\n## 가\n\n## 나\n\n#### 다\n");
+    d.ok(toc(0, None, true));
+    d.saved("글\n\n- [가](#가)\n- [나](#나)\n  - [다](#다)\n\n## 가\n\n## 나\n\n#### 다\n");
+}
+
+#[test]
+fn any_heading_text_stays_a_working_link() {
+    let e = env();
+    // 태그와 그림은 차례의 글에 들지 않는다.
+    let bare = [("![그림](a.png) 뒤", "뒤"), ("<b> & $x^2$ | \\", "& $x^2$ | \\")];
+    let texts = ["a ] b [ c", bare[0].0, "`코드` 와 ~~줄~~", bare[1].0, "# 앞 샵 #", "[x] 상자", "☐ 상자", "1) 번호", "- 줄표", "끝\\", "🙂 웃음", "[^1] 각주", "http://a.com 주소", "A  B"];
+    for (i, text) in texts.iter().enumerate() {
+        for (end, lead) in [("\n", ""), ("", "\u{feff}")] {
+            let src = format!("{lead}글\n\n## {text}{end}");
+            let d = e.open_as(&format!("{i}{}.md", lead.len()), &src);
+            d.ok(toc(0, None, false));
+            let out = d.disk();
+            assert_eq!(out.ends_with('\n'), !end.is_empty(), "{out:?}");
+            assert_eq!(out.starts_with('\u{feff}'), !lead.is_empty(), "{out:?}");
+            // 다시 읽으면 링크 하나이고 제목의 글과 이름을 그대로 가리킨다.
+            let map = SourceMap::parse(out.as_bytes()).unwrap();
+            let blocks = map.blocks();
+            let item = blocks.iter().find(|b| matches!(b.kind, FragKind::ListItemPara { .. })).unwrap();
+            let want = bare.iter().find(|b| b.0 == *text).map_or(blocks.last().unwrap().text.trim(), |b| b.1);
+            assert_eq!(item.text, want, "{out:?}");
+            let link = d.e.m.format_state(&d.id, pos(1, 0), pos(1, 1)).unwrap().link.unwrap();
+            assert_eq!(address(&map, item), link, "{out:?}");
+            let again = e.open_as(&format!("{i}{}b.md", lead.len()), &out);
+            let same = again.ok(toc(0, None, true));
+            assert_eq!(same.revision, again.ok(toc(0, None, true)).revision);
+            again.saved(&out);
+            d.undo().saved(&src);
+        }
+    }
+}
+
+/// 새로 고친 바이트, 되돌리기와 다시하기, 그리고 그 파일을 다시 열어 새로 고쳐도 그대로인지를 본다.
+#[track_caller]
+fn settles(e: &Env, name: &str, src: &str, depth: Option<u8>, want: &str) {
+    let d = e.open_as(&format!("{name}.md"), src);
+    d.ok(toc(0, depth, true));
+    d.saved(want);
+    if src != want {
+        d.undo().saved(src);
+        assert!(e.m.redo(&d.id).unwrap().is_some());
+        d.saved(want);
+    }
+    d.ok(toc(0, depth, true));
+    d.saved(want);
+    let again = e.open_as(&format!("{name} 다시.md"), want);
+    again.ok(toc(0, depth, true));
+    again.saved(want);
+}
+
+/// 커서 문단 0에서 넣은 바이트와 되돌리기, 다시 열어 새로 고쳐도 그대로인지를 본다.
+#[track_caller]
+fn lays(e: &Env, name: &str, src: &str, want: &str) {
+    let d = e.open_as(&format!("{name}.md"), src);
+    d.ok(toc(0, None, false));
+    d.saved(want);
+    d.undo().saved(src);
+    let again = e.open_as(&format!("{name} 다시.md"), want);
+    again.ok(toc(0, None, true));
+    again.saved(want);
+}
+
+const TABLE: &str = "| ㄱ |\n|---|\n| ㄴ |\n";
+
+/// 차례가 문서 맨 앞이거나 표 바로 뒤이고 기호 뒤가 넓은 목록이어도 저장되고, 그 뒤에 친 글도 저장된다.
+#[test]
+fn wide_lists_at_the_edges_are_saved() {
+    let e = env();
+    let heads = "# 가\n\n## 다\n\n# 라\n";
+    for (i, (pad, deep)) in [("\t", "    - "), ("   ", "    - "), (" ", "  - ")].iter().enumerate() {
+        for (j, lead) in ["", TABLE].iter().enumerate() {
+            let lead = if lead.is_empty() { String::new() } else { format!("{lead}\n") };
+            let src = format!("{lead}-{pad}[가](#가)\n-{pad}[라](#라)\n\n{heads}");
+            let want = format!("{lead}-{pad}[가](#가)\n{deep}[다](#다)\n-{pad}[라](#라)\n\n{heads}");
+            settles(&e, &format!("{i}{j}"), &src, Some(3), &want);
+            // 첫 줄이 사라지는 때.
+            let src = format!("{lead}-{pad}[옛](#옛)\n-{pad}[가](#가)\n-{pad}[라](#라)\n\n{heads}");
+            settles(&e, &format!("{i}{j}b"), &src, Some(3), &want);
+        }
+    }
+    let d = e.open("-   [가](#가)\n-   [라](#라)\n\n# 가\n\n## 다\n\n# 라\n");
+    d.ok(toc(0, Some(3), true));
+    d.ok(EditCmd::InsertText { at: pos(5, 1), text: " 끝".into() });
+    d.saved("-   [가](#가)\n    - [다](#다)\n-   [라](#라)\n\n# 가\n\n## 다\n\n# 라 끝\n");
+}
+
+/// 첫 줄이 지워져도 고치지 않은 다음 줄은 바이트까지 그대로다.
+#[test]
+fn the_line_after_a_removed_first_line_keeps_its_bytes() {
+    let e = env();
+    for (i, lead) in [String::new(), format!("{TABLE}\n"), "글\n\n".to_owned()].iter().enumerate() {
+        let src = format!("{lead}- [옛](#옛)\n- [가_a](#가_a)\n- [`나`](#나 '말')\n\n## 가_a\n\n## `나`\n");
+        settles(&e, &i.to_string(), &src, None, &src.replace("- [옛](#옛)\n", ""));
+    }
+    // 겹 줄이 맨 위로 올라온다.
+    settles(&e, "올림", "- [옛](#옛)\n  - [가](#가)\n  - [나](#나)\n\n## 가\n\n## 나\n", None, "- [가](#가)\n- [나](#나)\n\n## 가\n\n## 나\n");
+}
+
+/// 탭으로 겹친 목록이 있는 문서에도 넣는다.
+#[test]
+fn a_toc_can_be_laid_beside_tab_lists() {
+    let e = env();
+    let src = "글\n\n## 가\n\n### 나\n\n#### 다\n\n- 하나\n\t- 둘\n\t\t- 셋\n";
+    lays(&e, "탭", src, &src.replacen("글\n\n", "글\n\n- [가](#가)\n\t- [나](#나)\n\t\t- [다](#다)\n\n", 1));
+    let src = "글\n\n## 가\n\n### 나\n\n#### 다\n\n1.\t하나\n\t- 둘\n\t\t- 셋\n\n-\t넓은 것\n";
+    let d = e.open_as("탭 번호.md", src);
+    d.ok(toc(0, None, false));
+    let (list, _) = read(&d.disk());
+    assert_eq!(list[..3].iter().map(|l| (l.0, l.1.as_str())).collect::<Vec<_>>(), [(1, "가"), (2, "나"), (3, "다")]);
+    d.undo().saved(src);
+}
+
+/// 새 줄이 겹 줄을 데리고 앞에 들어가도 그 목록의 기호를 잇는다.
+#[test]
+fn new_lines_before_the_list_join_it() {
+    let e = env();
+    let tail = "## 소개\n\n### 왜\n\n## 설치\n\n### 맥\n\n## 쓰기\n\n";
+    for (i, (mark, other)) in [("*", "-"), ("-", "*"), ("+", "-")].iter().enumerate() {
+        let old = format!("{mark} [설치](#설치)\n  {mark} [맥](#맥)\n{mark} [쓰기](#쓰기)\n");
+        let body: String = (0..6).map(|n| format!("{other} {n}째\n")).collect();
+        let src = format!("# 설명서\n\n{old}\n{tail}{body}");
+        let want = format!("# 설명서\n\n{mark} [소개](#소개)\n  {mark} [왜](#왜)\n{old}\n{tail}{body}");
+        settles(&e, &i.to_string(), &src, None, &want);
+    }
+}
+
+/// 바로 앞의 다른 목록에 새 줄이 붙지 않는다.
+#[test]
+fn new_lines_stay_out_of_the_list_above() {
+    let e = env();
+    let heads = "## 가\n\n## 나\n";
+    settles(&e, "1", &format!("* 메모\n\n- [나](#나)\n\n{heads}"), None, &format!("* 메모\n\n- [가](#가)\n- [나](#나)\n\n{heads}"));
+    settles(&e, "2", &format!("* 메모\n  - 겹\n\n- [나](#나 \"말\")\n\n{heads}"), None, &format!("* 메모\n  - 겹\n\n- [가](#가)\n- [나](#나 \"말\")\n\n{heads}"));
+    settles(&e, "3", "1. 메모\n\n- [나_b](#나_b)\n\n## 가\n\n## 나_b\n", None, "1. 메모\n\n- [가](#가)\n- [나_b](#나_b)\n\n## 가\n\n## 나_b\n");
+    // 받은 첫 줄이 사라지고, 앞서 넣은 줄이 맨 앞이 될 때도.
+    let d = e.open_as("넣은 줄.md", "- 할 일\n\n*\t[다](#다)\n*\t[**라**](#라 \"말\")\n\n## 다\n\n## 라\n");
+    let kind = |p, b| EditCmd::SetBlockKind { start: pos(p, 0), end: pos(p, 0), block: b };
+    d.ok(EditCmd::SplitParagraph { at: pos(3, 1) });
+    d.ok(kind(4, BlockKind::Heading(2)));
+    d.ok(EditCmd::InsertText { at: pos(4, 0), text: "나".into() });
+    d.ok(toc(0, None, true));
+    d.saved("- 할 일\n\n*\t[다](#다)\n*\t[나](#나)\n*\t[**라**](#라 \"말\")\n\n## 다\n\n## 나\n\n## 라\n");
+    d.ok(kind(4, BlockKind::Body));
+    d.ok(toc(0, None, true));
+    d.saved("- 할 일\n\n*\t[나](#나)\n*\t[**라**](#라 \"말\")\n\n다\n\n## 나\n\n## 라\n");
+    // 뒤의 목록에도 붙지 않는다.
+    settles(&e, "4", &format!("- [가](#가)\n\n* 메모\n\n{heads}"), None, &format!("- [가](#가)\n- [나](#나)\n\n* 메모\n\n{heads}"));
+}
+
+/// 줄이 다 새로 적히거나 깊이가 바뀌어도, 글머리표는 이웃 목록이 아니라 제 목록의 것이다.
+#[test]
+fn rewritten_lines_keep_their_own_bullet() {
+    let e = env();
+    let heads = "#### 가\n\n# 나\n\n## 다\n";
+    settles(
+        &e,
+        "뒤 이웃",
+        &format!("글\n\n+\t[가](#가)\n+\t[다](#다)\n\n- 뒤 목록\n\n{heads}"),
+        None,
+        &format!("글\n\n+\t[가](#가)\n+\t[나](#나)\n    + [다](#다)\n\n- 뒤 목록\n\n{heads}"),
+    );
+    let heads = "## 나\n\n## 다\n";
+    settles(
+        &e,
+        "앞 이웃",
+        &format!("이름\n\n- 할 일\n  - 겹\n\n* [이름](#이름)\n    * [나](#나)\n* [다](#다)\n\n{heads}"),
+        None,
+        &format!("이름\n\n- 할 일\n  - 겹\n\n* [나](#나)\n* [다](#다)\n\n{heads}"),
+    );
+    settles(
+        &e,
+        "겹 항목만 남음",
+        "글\n\n+\t[이름](#이름)\n\t+\t[나](#나)\n\n- 뒤 목록\n\n## 나\n",
+        None,
+        "글\n\n+\t[나](#나)\n\n- 뒤 목록\n\n## 나\n",
+    );
+}
+
+/// 글을 고친 제목은 수준이 바뀌고 바로 뒤에 옛 수준의 새 제목이 들어와도 원문의 적힌 꼴을 지킨다.
+#[test]
+fn an_edited_heading_keeps_its_source_when_a_new_one_follows() {
+    let e = env();
+    let src = "- [이름](#이름)\n  - [1\\. 개요](#1-개요--표 \"말\")\n- [끝](#끝)\n\n# 이름\n\n## 1\\. 개요 \\* 표\n\n# 끝\n";
+    let d = e.open(src);
+    d.ok(EditCmd::InsertText { at: pos(4, 9), text: "고".into() });
+    let kind = |p, b| EditCmd::SetBlockKind { start: pos(p, 0), end: pos(p, 0), block: b };
+    d.ok(kind(4, BlockKind::Heading(1)));
+    d.ok(EditCmd::SplitParagraph { at: pos(4, 10) });
+    d.ok(kind(5, BlockKind::Heading(2)));
+    d.ok(EditCmd::InsertText { at: pos(5, 0), text: "다".into() });
+    d.ok(toc(0, None, true));
+    d.saved("- [이름](#이름)\n- [1. 개요 \\* 표고](#1-개요--표고 \"말\")\n  - [다](#다)\n- [끝](#끝)\n\n# 이름\n\n# 1\\. 개요 \\* 표고\n\n## 다\n\n# 끝\n");
+}
+
+/// 1수준 제목이 하나 더해져 모두 한 단계 깊어져도 담던 줄은 남는다.
+#[test]
+fn a_second_title_keeps_the_lines() {
+    let e = env();
+    let heads = "## 가\n\n### 세부\n\n## 나\n\n# 부록\n";
+    settles(
+        &e,
+        "1",
+        &format!("# 이름\n\n- [가](#가)\n- [나](#나)\n\n{heads}"),
+        None,
+        &format!("# 이름\n\n- [이름](#이름)\n  - [가](#가)\n  - [나](#나)\n- [부록](#부록)\n\n{heads}"),
+    );
+    // 고칠 수 있는 목록은 세 단계까지다.
+    let heads = "## 가\n\n### 나\n\n#### 다\n\n# 부록\n";
+    settles(
+        &e,
+        "2",
+        &format!("# 이름\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다)\n\n{heads}"),
+        None,
+        &format!("# 이름\n\n- [이름](#이름)\n  - [가](#가)\n    - [나](#나)\n- [부록](#부록)\n\n{heads}"),
+    );
+}
+
+/// 설명과 글자 모양은 같은 이름의 제목을 따라간다.
+#[test]
+fn descriptions_and_marks_follow_their_heading() {
+    let e = env();
+    let heads = "### `foo()` 쓰기\n\n### `bar()` 쓰기\n";
+    let (foo, bar) = ("[`foo()` 쓰기](#foo-쓰기 \"foo 설명\")", "[`bar()` 쓰기](#bar-쓰기 \"bar 설명\")");
+    settles(&e, "1", &format!("글\n\n- [개요](#개요 \"개요 설명\")\n  - {foo}\n  - {bar}\n\n{heads}"), None, &format!("글\n\n- {foo}\n- {bar}\n\n{heads}"));
+    // 차례가 뒤바뀐 제목.
+    settles(&e, "2", &format!("글\n\n- {bar}\n- {foo}\n\n{heads}"), None, &format!("글\n\n- {foo}\n- {bar}\n\n{heads}"));
+    // 이름이 바뀐 제목은 제자리의 설명을 잇고, 그 앞에 새로 생긴 제목은 잇지 않는다.
+    let src = "글\n\n- [**설치** 방법](#설치-방법 \"하나\")\n- [쓰기](#쓰기 \"둘\")\n\n## 새 것\n\n## 설치 방법 안내\n\n## 쓰기\n";
+    settles(&e, "3", src, None, &src.replace("- [**설치** 방법](#설치-방법 \"하나\")", "- [새 것](#새-것)\n- [**설치** 방법 안내](#설치-방법-안내 \"하나\")"));
+    // 이름이 바뀐 제목이 하나뿐이면 닮지 않아도 자리로 잇는다.
+    let src = "글\n\n- [가](#가 \"하나\")\n- [나](#나 \"둘\")\n- [다](#다 \"셋\")\n\n## 가\n\n## 바뀐 것\n\n## 다\n";
+    settles(&e, "4", src, None, &src.replace("[나](#나 \"둘\")", "[바뀐 것](#바뀐-것 \"둘\")"));
+    // 지워진 제목의 설명은 다른 제목으로 가지 않는다.
+    let src = "글\n\n- [가](#가 \"하나\")\n- [나](#나 \"둘\")\n- [다](#다)\n\n## 나\n\n## 다\n\n## 라\n";
+    settles(&e, "5", src, None, &src.replace("- [가](#가 \"하나\")\n", "").replace("- [다](#다)\n", "- [다](#다)\n- [라](#라)\n"));
+}
+
+/// 설명이 있는 줄은 그 제목이 문서에 있는 동안 사라지지 않는다.
+#[test]
+fn a_described_line_stays_while_its_heading_does() {
+    let e = env();
+    // 담는 깊이를 줄여도 설명이 있는 줄과 그 바깥 줄은 남는다.
+    let heads = "## 가\n\n### 나\n\n#### 다\n\n### 라\n\n## 마\n";
+    settles(
+        &e,
+        "1",
+        &format!("글\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다 \"말\")\n  - [라](#라)\n- [마](#마)\n\n{heads}"),
+        Some(1),
+        &format!("글\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다 \"말\")\n- [마](#마)\n\n{heads}"),
+    );
+    // 문서의 이름이 된 제목.
+    let src = "# 이름\n\n- [이름](#이름 \"말\")\n  - [가](#가)\n\n## 가\n";
+    settles(&e, "2", src, None, src);
+    // 한 제목으로 가는 줄이 둘이고 둘 다 설명이 있으면 하나로 합칠 수 없다.
+    let src = "글\n\n- [가](#가 \"하나\")\n- [가](#가 \"둘\")\n\n## 가\n\n## 나\n";
+    let d = e.open_as("3.md", src);
+    assert_eq!(d.edit(toc(0, None, true)).unwrap_err(), ErrorCode::MdEditUnsupported);
+    d.saved(src);
+    // 하나에만 있으면 그 줄이 남는다.
+    settles(&e, "4", "글\n\n- [가](#가)\n- [가](#가 \"둘\")\n\n## 가\n", None, "글\n\n- [가](#가 \"둘\")\n\n## 가\n");
+}
+
+/// 되던 링크(GitHub의 이름이거나 앱이 그 제목을 찾는 이름)는 다시 쓰지 않는다.
+#[test]
+fn working_links_are_not_rewritten() {
+    let e = env();
+    for (i, (line, head)) in [
+        ("[① 추진](#-추진)", "① 추진"),
+        ("[⚙\u{fe0f} 설치](#\u{fe0f}-설치)", "⚙\u{fe0f} 설치"),
+        ("[½ x² Ⅳ](#-x-)", "½ x² Ⅳ"),
+        ("[การ ตั้งค่า](#การ-ตั้งค่า)", "การ ตั้งค่า"),
+        ("[हिन्दी](#हिन्दी)", "हिन्दी"),
+        ("[Cafe\u{301}](#cafe\u{301})", "Cafe\u{301}"),
+        ("[a‿b](#a‿b)", "a‿b"),
+        ("[설치](#설치)", "<a name=\"install\"></a>설치"),
+        ("[설치](#-설치)", "<a name=\"install\"></a> 설치"),
+        ("[설치](#install)", "<a name=\"install\"></a>설치"),
+        ("[이름](#이름-)", "이름 ![배지](https://a.com/b.svg)"),
+        ("[앞 뒤](#앞뒤)", "앞<br>뒤"),
+        // 예전 규칙으로 적힌 이름.
+        ("[① 추진](#①-추진)", "① 추진"),
+        ("[½ 컵](#½-컵)", "½ 컵"),
+        ("[앞 뒤](#앞-뒤)", "앞<br>뒤"),
+        ("[가 나](#가%20나)", "가 나"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let src = format!("글\n\n- {line}\n- [끝](#끝)\n\n## {head}\n\n## 끝\n");
+        settles(&e, &i.to_string(), &src, None, &src);
+    }
+}
+
+/// 새로 적는 이름은 GitHub의 것이고, 누르면 그 제목으로 간다.
+#[test]
+fn new_names_are_githubs() {
+    let e = env();
+    for (i, (head, line)) in [
+        ("① 추진", "[① 추진](#-추진)"),
+        ("⚙\u{fe0f} 설치", "[⚙\u{fe0f} 설치](#\u{fe0f}-설치)"),
+        ("<a name=\"install\"></a>설치", "[설치](#설치)"),
+        ("<b>굵은</b> ![배지](a.svg) 것", "[굵은  것](#굵은--것)"),
+        ("1. 개요 (안)", "[1. 개요 (안)](#1-개요-안)"),
+        ("ΑΣ Привет", "[ΑΣ Привет](#ας-привет)"),
+        ("२०२७ 계획", "[२०२७ 계획](#२०२७-계획)"),
+        ("`<b>` 태그", "[<b> 태그](#b-태그)"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let src = format!("글\n\n## {head}\n");
+        let d = e.open_as(&format!("{i}.md"), &src);
+        d.ok(toc(0, None, false));
+        let plain = d.disk().replace("\\<", "<").replace("\\>", ">");
+        assert_eq!(plain, format!("글\n\n- {line}\n\n## {head}\n"));
+        let caret = e.m.caret(&d.id, pos(1, 1)).unwrap().unwrap().rect;
+        let link = e.m.link_at(&d.id, caret.page, caret.x - 2.0, caret.y + caret.height / 2.0).unwrap().unwrap();
+        assert_eq!(link.to, Some(pos(2, 0)), "{head}: {link:?}");
+        d.undo().saved(&src);
+    }
+}
+
+/// 겹치는 이름은 빈 이름이 나올 때까지 번호를 올린다.
+#[test]
+fn numbered_names_do_not_collide() {
+    let e = env();
+    lays(
+        &e,
+        "1",
+        "글\n\n## 예제\n\n## 예제 1\n\n## 예제\n",
+        "글\n\n- [예제](#예제)\n- [예제 1](#예제-1)\n- [예제](#예제-2)\n\n## 예제\n\n## 예제 1\n\n## 예제\n",
+    );
+    lays(
+        &e,
+        "2",
+        "글\n\n## 예제\n\n## 예제\n\n## 예제 1\n",
+        "글\n\n- [예제](#예제)\n- [예제](#예제-1)\n- [예제 1](#예제-1-1)\n\n## 예제\n\n## 예제\n\n## 예제 1\n",
+    );
+}
+
+/// 기호뿐인 제목은 없는 것처럼 센다.
+#[test]
+fn nameless_headings_do_not_count() {
+    let e = env();
+    let src = "글\n\n## 가\n\n### 🎉\n\n#### 다\n\n## 라\n";
+    lays(&e, "1", src, &src.replacen("글\n\n", "글\n\n- [가](#가)\n  - [다](#다)\n- [라](#라)\n\n", 1));
+    let src = "## ★★★\n\n### 나\n";
+    lays(&e, "2", src, "## ★★★\n\n- [나](#나)\n\n### 나\n");
+    let heads = "## ★\n\n### 가\n\n## 나\n";
+    for (i, lead) in ["글\n\n", ""].iter().enumerate() {
+        settles(&e, &format!("새로 {i}"), &format!("{lead}- [끝](#끝)\n  - [가](#가)\n- [나](#나)\n\n{heads}"), None, &format!("{lead}- [가](#가)\n- [나](#나)\n\n{heads}"));
+    }
+    // 그림뿐인 1수준 제목 뒤의 것이 문서의 이름이다.
+    let d = e.open_as("3.md", "# ![로고](a.png)\n\n# 이름\n\n## 가\n");
+    d.ok(toc(1, None, false));
+    d.saved("# ![로고](a.png)\n\n# 이름\n\n- [가](#가)\n\n## 가\n");
+}
+
+/// 새 문서(받은 글이 없다)에서 친 제목으로도 겹 차례를 만들고 고친다.
+#[test]
+fn a_new_document_gets_a_nested_toc() {
+    let e = env();
+    let d = e.open("");
+    d.ok(EditCmd::InsertText { at: pos(0, 0), text: "머리".into() });
+    for (i, (level, text)) in [(2, "가"), (3, "나"), (4, "다")].into_iter().enumerate() {
+        let p = i as u32;
+        d.ok(EditCmd::SplitParagraph { at: pos(p, if p == 0 { 2 } else { 1 }) });
+        d.ok(EditCmd::SetBlockKind { start: pos(p + 1, 0), end: pos(p + 1, 0), block: BlockKind::Heading(level) });
+        d.ok(EditCmd::InsertText { at: pos(p + 1, 0), text: text.into() });
+    }
+    let src = "머리\n\n## 가\n\n### 나\n\n#### 다";
+    d.saved(src);
+    d.ok(toc(0, None, false));
+    d.saved("머리\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다)\n\n## 가\n\n### 나\n\n#### 다");
+    d.ok(EditCmd::InsertText { at: pos(6, 1), text: "음".into() });
+    d.ok(toc(0, None, true));
+    d.saved("머리\n\n- [가](#가)\n  - [나](#나)\n    - [다음](#다음)\n\n## 가\n\n### 나\n\n#### 다음");
+}
+
+// ───────────────────────── 무작위 ─────────────────────────
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// 차례 줄: (깊이, 글, 주소).
+type Line = (u8, String, String);
+
+/// 다시 읽은 블록들: 차례(글머리표 링크)와 제목.
+fn read(src: &str) -> (Vec<Line>, Vec<(u8, String)>) {
+    let map = SourceMap::parse(src.as_bytes()).unwrap();
+    let (mut list, mut heads) = (Vec::new(), Vec::new());
+    for b in map.blocks() {
+        match &b.kind {
+            FragKind::Heading { level, .. } if !b.text.trim().is_empty() => heads.push((*level, b.text.trim().to_owned())),
+            FragKind::ListItemPara { .. } => list.push((b.depth, b.text.clone(), address(&map, &b))),
+            _ => {}
+        }
+    }
+    (list, heads)
+}
+
+fn address(map: &SourceMap, b: &Block) -> String {
+    let n = b.runs.first().map_or(0, |r| r.1.link);
+    if n == 0 || b.runs.iter().any(|r| r.1.link != n) {
+        return String::new();
+    }
+    let tail = &map.links()[usize::from(n) - 1];
+    tail.trim_start_matches("](").trim_end_matches(')').split(' ').next().unwrap().to_owned()
+}
+
+/// 제목들이 이 깊이까지면 차례가 어때야 하는가. 이름은 겹치지 않고 `slug`는 글 그대로인 글만 쓴다.
+fn expected(heads: &[(u8, String)], depth: u8) -> Vec<Line> {
+    let skip = usize::from(heads.first().is_some_and(|h| h.0 == 1) && heads.iter().filter(|h| h.0 == 1).count() == 1);
+    let mut stack: Vec<u8> = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for (i, (level, text)) in heads.iter().enumerate() {
+        let n = seen.entry(text.clone()).and_modify(|n| *n += 1).or_insert(0);
+        let slug = if *n == 0 { format!("#{text}") } else { format!("#{text}-{n}") };
+        if i < skip {
+            continue;
+        }
+        while stack.last().is_some_and(|l| l >= level) {
+            stack.pop();
+        }
+        stack.push(*level);
+        if stack.len() as u8 <= depth {
+            out.push((stack.len() as u8, text.clone(), slug));
+        }
+    }
+    out
+}
+
+#[test]
+fn random_changes_then_refresh() {
+    let env_num = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (rounds, seed) = (env_num("MD_TOC_ROUNDS", 25), env_num("MD_TOC_SEED", 7));
+    let e = env();
+    let mut tally = [0u32; 2];
+    for round in 0..rounds {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9).wrapping_add(round * 1009 + 1));
+        let eol = if rng.below(2) == 0 { "\n" } else { "\r\n" };
+        let mut parts = vec!["## 처음".to_owned(), "머리".to_owned()];
+        for i in 0..2 + rng.below(5) {
+            parts.push(format!("{} 제목{}", "#".repeat(2 + rng.below(3) as usize), rng.below(4)));
+            if rng.below(2) == 0 {
+                parts.push(format!("글{i}"));
+            }
+        }
+        let src = parts.join(&eol.repeat(2)) + eol;
+        let d = e.open_as(&format!("r{round}.md"), &src);
+        d.ok(toc(1, None, false));
+        let mut cur = d.disk();
+        // 사람이 다른 글머리 기호로 고쳐 둔 차례.
+        let mark = ["- ", "* ", "+ "][rng.below(3) as usize];
+        cur = cur.split_inclusive('\n').map(|l| if l.trim_start().starts_with("- [") { l.replacen("- ", mark, 1) } else { l.to_owned() }).collect();
+        let mut log = vec![src.clone(), cur.clone()];
+        for step in 0..8 {
+            // 제목을 더하거나 지우거나 바꾼다. 문단은 저장본을 읽은 차례(빈 문단 없음)로 센다.
+            let fresh = e.open_as(&format!("r{round}-{step}.md"), &cur);
+            let map = SourceMap::parse(cur.as_bytes()).unwrap();
+            let blocks = map.blocks();
+            let heads: Vec<u32> = (0..blocks.len() as u32).filter(|i| matches!(blocks[*i as usize].kind, FragKind::Heading { .. })).collect();
+            let pick = heads[rng.below(heads.len() as u64) as usize];
+            let len = blocks[pick as usize].text.chars().count() as u32;
+            match rng.below(4) {
+                0 => {
+                    fresh.ok(EditCmd::SplitParagraph { at: pos(pick, len) });
+                    let level = 1 + rng.below(4) as u8;
+                    fresh.ok(EditCmd::SetBlockKind { start: pos(pick + 1, 0), end: pos(pick + 1, 0), block: BlockKind::Heading(level) });
+                    fresh.ok(EditCmd::InsertText { at: pos(pick + 1, 0), text: format!("새{}", rng.below(3)) });
+                }
+                1 if heads.len() > 2 => {
+                    fresh.ok(EditCmd::SetBlockKind { start: pos(pick, 0), end: pos(pick, 0), block: BlockKind::Body });
+                }
+                2 => {
+                    let level = 1 + rng.below(4) as u8;
+                    fresh.ok(EditCmd::SetBlockKind { start: pos(pick, 0), end: pos(pick, 0), block: BlockKind::Heading(level) });
+                }
+                _ => {
+                    fresh.ok(EditCmd::InsertText { at: pos(pick, len), text: "고".into() });
+                }
+            }
+            let before = fresh.disk();
+            let heads = read(&before).1;
+            // 있던 차례가 담던 깊이는 맞는 줄 가운데 가장 깊은 것이다. 깊이를 정해 고친다.
+            let depth = 1 + rng.below(3) as u8;
+            let got = fresh.edit(toc(0, Some(depth), true));
+            tally[usize::from(got.is_ok())] += 1;
+            log.push(before.clone());
+            if got == Err(ErrorCode::NoToc) {
+                // 거의 다 바뀌어 차례로 알아보지 못했다.
+                break;
+            }
+            got.unwrap_or_else(|c| panic!("{c:?} {log:?}"));
+            let after = fresh.disk();
+            let (list, heads_after) = read(&after);
+            assert_eq!(heads_after, heads, "{log:?}");
+            assert_eq!(list, expected(&heads, depth), "{log:?}\n{after:?}");
+            // 남은 줄의 글머리 기호는 그대로다.
+            assert!(after.lines().filter(|l| l.trim_start().contains("](#")).all(|l| l.trim_start().starts_with(mark)), "{log:?}\n{after:?}");
+            assert_eq!(after.matches('\r').count() > 0, eol == "\r\n", "{after:?}");
+            if after != before {
+                fresh.undo();
+                assert_eq!(fresh.disk(), before, "{log:?}");
+                assert!(fresh.e.m.redo(&fresh.id).unwrap().is_some());
+                assert_eq!(fresh.disk(), after, "{log:?}");
+            }
+            // 다음 걸음은 저장본에서.
+            cur = after;
+        }
+    }
+    // 거의 모든 걸음이 차례를 새로 고친다.
+    assert!(tally[1] > tally[0] * 10, "{tally:?}");
+    eprintln!("새로 고침 {}번, 알아보지 못함 {}번", tally[1], tally[0]);
+}
+
+// ───────────────────────── 무작위 문서 ─────────────────────────
+
+impl Rng {
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len() as u64) as usize]
+    }
+
+    fn one(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
+}
+
+/// 제목의 글에서 태그를 뺀 것(이 시험이 쓰는 것만).
+fn label(text: &str) -> String {
+    text.replace("<b>", "").replace("</b>", "").trim().to_owned()
+}
+
+/// 제목들의 이름. 이 시험이 쓰는 글자에서만 맞다.
+fn slugs(heads: &[(u8, String)]) -> Vec<String> {
+    let mut used: Vec<String> = Vec::new();
+    for (_, text) in heads {
+        let keep = |c: char| if c == ' ' { Some('-') } else { Some(c).filter(|c| (c.is_alphanumeric() && *c != '①') || matches!(c, '-' | '_')) };
+        let base: String = label(text).to_lowercase().chars().filter_map(keep).collect();
+        let next = (1..).map(|n| format!("{base}-{n}")).find(|s| !used.contains(s)).unwrap();
+        used.push(if used.contains(&base) { next } else { base });
+    }
+    used
+}
+
+/// 제목들을 `depth`까지 담은 차례. `told`는 설명이 있던 줄이 가리킨 이름들로, 그 제목은 더 깊거나 문서의 이름이어도 남는다.
+fn wanted(heads: &[(u8, String)], depth: u8, told: &[&str]) -> Vec<Line> {
+    let all: Vec<(u8, String, String)> = heads.iter().zip(slugs(heads)).filter(|(_, s)| !s.is_empty()).map(|((l, t), s)| (*l, label(t), s)).collect();
+    let title = all.first().is_some_and(|h| h.0 == 1) && all.iter().filter(|h| h.0 == 1).count() == 1;
+    let named = title && told.contains(&all[0].2.as_str());
+    let mut path: Vec<(u8, usize)> = Vec::new();
+    let (mut lines, mut keep) = (Vec::new(), Vec::new());
+    for (level, text, slug) in all.into_iter().skip(usize::from(title && !named)) {
+        path.retain(|p| p.0 < level);
+        path.push((level, lines.len()));
+        keep.push(path.len() as u8 <= depth + u8::from(named));
+        if told.contains(&slug.as_str()) {
+            path.iter().for_each(|p| keep[p.1] = true);
+        }
+        lines.push((path.len() as u8, text, format!("#{slug}")));
+    }
+    lines.into_iter().zip(keep).filter(|l| l.1).map(|l| l.0).collect()
+}
+
+/// 목록마다 (줄, 원문 줄)들. 글머리표가 아닌 것의 깊이는 99다.
+fn listed(src: &str) -> Vec<Vec<(Line, String)>> {
+    let map = SourceMap::parse(src.as_bytes()).unwrap();
+    let mut out: Vec<Vec<(Line, String)>> = Vec::new();
+    let mut now = None;
+    for b in map.blocks() {
+        if b.list.is_some() && b.list != now {
+            out.push(Vec::new());
+        }
+        now = b.list;
+        if now.is_none() {
+            continue;
+        }
+        let r = map.spans[b.frag].range();
+        let from = src[..r.start].rfind(['\n', '\r']).map_or(0, |i| i + 1);
+        let to = src[r.end..].find(['\n', '\r']).map_or(src.len(), |i| r.end + i);
+        let bullet = matches!(&b.kind, FragKind::ListItemPara { marker } if !marker.starts_with(|c: char| c.is_ascii_digit()));
+        out.last_mut().unwrap().push(((if bullet { b.depth } else { 99 }, b.text.clone(), address(&map, &b)), src[from..to].trim_start_matches('\u{feff}').to_owned()));
+    }
+    out
+}
+
+/// 차례 줄과 빈 줄을 뺀 줄들. 끝 줄바꿈이 없던 마지막 줄 뒤에 글이 올 수 있으므로 끝을 맞춘다.
+fn others(src: &str) -> Vec<String> {
+    let toc = |l: &str| l.trim_start().starts_with(['-', '*', '+']) && l.contains("](#");
+    let all = src.trim_start_matches('\u{feff}').to_owned() + if src.contains("\r\n") { "\r\n" } else { "\n" };
+    all.split('\n').filter(|l| !l.trim().is_empty() && !toc(l)).map(str::to_owned).collect()
+}
+
+fn said(raw: &str) -> Option<&str> {
+    raw.contains("\"설명").then(|| raw.split('"').nth(1).unwrap())
+}
+
+const PLAIN: [&str; 7] = ["가", "나", "다", "라", "추진 배경", "일정", "예산"];
+const ODD: [&str; 17] = [
+    "가 1", "가-1", "`foo` 함수", "A &amp; B", "a\\_b", "\\[x\\] 상자", "**굵은** 것", "[링](http://a.com) 크", "1. 개요", "- 줄", "끝\\\\", "<b>태그</b>", "🙂 웃음", "가\\|나", "① 하나", "🎉", "가 2",
+];
+
+/// 온갖 모양의 차례가 든 문서를 한 자리에서 고치고 새로 고친다: 문서 맨 앞과 표 바로 뒤, 탭과 넓은 목록, 설명과 모양이 든 줄, 이웃한 목록, 1수준 제목.
+/// 제목이 많아도 넣기·되돌리기·다시하기·새로 고치기가 저마다 문단 수의 제곱으로 느려지지 않는다. 전에는 이 문서에서 1분이 넘게 걸렸다.
+#[test]
+fn a_thousand_headings_take_seconds() {
+    let e = env();
+    let heads: String = (0..1000).map(|i| format!("## 제목 {i}\n\n글 {i}\n\n")).collect();
+    let list: String = (0..1000).map(|i| format!("- [제목 {i}](#제목-{i})\n")).collect();
+    let (src, want) = (format!("글\n\n{heads}"), format!("글\n\n{list}\n{heads}"));
+    let old = want.replace("5](#제목-", "5](#옛-제목-");
+    let start = std::time::Instant::now();
+    let d = e.open(&src);
+    d.ok(toc(0, None, false));
+    d.saved(&want).undo().saved(&src);
+    assert!(e.m.redo(&d.id).unwrap().is_some());
+    d.saved(&want);
+    let d = e.open_as("옛.md", &old);
+    d.ok(toc(0, None, true));
+    d.saved(&want).undo().saved(&old);
+    assert!(start.elapsed() < Duration::from_secs(60), "{:?}", start.elapsed());
+}
+
+/// 저장, 되돌리기와 다시하기, 다시 열어 새로 고치기까지 본다. (`MD_TOC_DOCS`, `MD_TOC_SEED`)
+#[test]
+fn random_documents_then_refresh() {
+    let env_num = |k: &str, d: u64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (rounds, seed) = (env_num("MD_TOC_DOCS", 30), env_num("MD_TOC_SEED", 7));
+    let e = env();
+    let mut tally = std::collections::BTreeMap::<String, u32>::new();
+    for round in 0..rounds {
+        let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(round.wrapping_mul(0x1234_5678_9ABC_DEF1)) | 1);
+        for _ in 0..5 {
+            r.below(2);
+        }
+        let odd = r.one(2);
+        let head = |r: &mut Rng| if odd && r.one(2) { r.pick(&ODD) } else { r.pick(&PLAIN) }.to_owned();
+        let mut parts: Vec<String> = Vec::new();
+        // 차례 앞: 없음(문서 맨 앞), 표, 그 밖.
+        match r.below(4) {
+            0 => {}
+            1 => parts.push(TABLE.trim_end().into()),
+            _ => {
+                if r.one(6) {
+                    parts.push("---\ntitle: x\n---".into());
+                }
+                if r.one(2) {
+                    parts.push("# 이름".into());
+                }
+                for _ in 0..r.below(3) {
+                    parts.push(r.pick(&["머리", TABLE.trim_end(), "```\n# 거짓 제목\n```", "<!-- toc -->", "> 인용", "* 메모 하나\n* 메모 둘", "- 할 일\n  - 겹", "1. 첫째\n2. 둘째", "+ 더함\n\n+ 느슨", "두 줄\n글", "***"]).into());
+                }
+            }
+        }
+        let mut body: Vec<String> = Vec::new();
+        for _ in 0..2 + r.below(5) {
+            body.push(format!("{} {}", "#".repeat(1 + r.below(4) as usize), head(&mut r)));
+            if r.one(2) {
+                body.push(r.pick(&["글", "- 항목\n  - 겹", "-\t항목\n\t- 겹", "* 항목", TABLE.trim_end(), "```\nx\n```", "글 [가](#가) 참조", "1. 번호"]).into());
+            }
+        }
+        let all = [parts.join("\n\n"), body.join("\n\n")].join("\n\n") + "\n";
+        let lines = wanted(&read(&all).1, 1 + r.below(3) as u8, &[]);
+        let marks = [["-", "*", "+"], ["*", "*", "*"], ["+", "+", "+"], ["-", "-", "-"]][r.below(4) as usize];
+        let (ind, pad) = [("    ", " "), ("\t", "\t"), ("    ", "   "), ("  ", " ")][r.below(4) as usize];
+        let mut rows = Vec::new();
+        for (n, (d, text, to)) in lines.iter().enumerate() {
+            let plain = bitgeul_core::markdown::escape(text);
+            let (text, to) = match r.below(14) {
+                0 => ("옛것".to_owned(), "#옛것".to_owned()),
+                1 if !plain.contains(['`', '\\']) => (format!("**{plain}**"), to.clone()),
+                2 => ("`코드`".to_owned(), to.clone()),
+                3 => continue,
+                _ => (plain, to.clone()),
+            };
+            let title = if r.one(4) { format!(" \"설명{n}\"") } else { String::new() };
+            rows.push(format!("{}{}{pad}[{text}]({to}{title})", ind.repeat(*d as usize - 1), marks[(*d as usize - 1).min(2)]));
+        }
+        let have = !rows.is_empty() && !r.one(8);
+        parts.push(if have { rows.join(if r.one(4) { "\n\n" } else { "\n" }) } else { "여기".into() });
+        parts.extend(["* 뒤 목록", "- 뒤 목록", "<!-- tocstop -->", "1. 뒤 번호", "[r]: http://a.com"].get(r.below(9) as usize).map(|s| s.to_string()));
+        parts.extend(body);
+        let mut src = parts.join("\n\n");
+        if !r.one(4) {
+            src.push('\n');
+        }
+        if r.one(6) {
+            src.insert(0, '\u{feff}');
+        }
+        if r.one(4) {
+            src = src.replace('\n', "\r\n");
+        }
+        let d = e.open_as(&format!("f{round}.md"), &src);
+        let mut log = vec![format!("{src:?}")];
+        for step in 0..6 {
+            for _ in 0..r.below(4) {
+                let heads = e.m.bookmarks(&d.id).unwrap().bookmarks;
+                if heads.is_empty() {
+                    break;
+                }
+                let h = &heads[r.below(heads.len() as u64) as usize];
+                let (p, len) = (h.at.as_ref().unwrap().para, h.name.chars().count() as u32);
+                let kind = |p, level| EditCmd::SetBlockKind { start: pos(p, 0), end: pos(p, 0), block: BlockKind::Heading(level) };
+                let cmds = match r.below(8) {
+                    0 => vec![EditCmd::InsertText { at: pos(p, len), text: r.pick(&["고", " 1", "*", "]", " "]).into() }],
+                    1 => vec![EditCmd::DeleteRange { from: pos(p, 0), to: pos(p, 1) }],
+                    2 | 3 => vec![kind(p, 1 + r.below(4) as u8)],
+                    4 => vec![EditCmd::SetBlockKind { start: pos(p, 0), end: pos(p, 0), block: BlockKind::Body }],
+                    5 | 6 => {
+                        let text = r.pick(&PLAIN).into();
+                        vec![EditCmd::SplitParagraph { at: pos(p, len) }, kind(p + 1, 1 + r.below(4) as u8), EditCmd::InsertText { at: pos(p + 1, 0), text }]
+                    }
+                    _ if p > 0 => vec![EditCmd::JoinWithPrevious { at: pos(p, 0) }],
+                    _ => continue,
+                };
+                e.clock.advance(5_000);
+                let ok = e.m.edit(&d.id, cmds.clone()).map(|_| ());
+                log.push(format!("{cmds:?} => {ok:?}"));
+            }
+            if r.one(5) {
+                let cmd = EditCmd::SplitParagraph { at: pos(r.below(6) as u32, 0) };
+                log.push(format!("{cmd:?} => {:?}", d.edit(cmd.clone()).map(|_| ())));
+            }
+            assert_eq!(e.m.save_now(&d.id).unwrap(), SaveState::Saved, "{log:#?}");
+            let before = d.disk();
+            let refresh = have || !r.one(3);
+            let depth = if r.one(2) { None } else { Some(1 + r.below(3) as u8) };
+            let caret = if r.one(2) { 0 } else { r.below(12) as u32 };
+            let got = d.edit(toc(caret, depth, refresh)).map(|_| ());
+            log.push(format!("앞 {before:?}\n    {caret} {depth:?} {refresh} => {got:?}"));
+            *tally.entry(format!("{} {got:?}", if refresh { "새로" } else { "넣기" })).or_default() += 1;
+            // 받았든 거절했든 저장된다.
+            assert_eq!(e.m.save_now(&d.id).unwrap(), SaveState::Saved, "{log:#?}");
+            let after = d.disk();
+            if got.is_err() {
+                assert_eq!(after, before, "{log:#?}");
+                match got {
+                    Err(ErrorCode::NoToc | ErrorCode::NoHeadings) => break,
+                    Err(ErrorCode::MdEditUnsupported) => eprintln!("거절 {log:#?}"),
+                    _ => {}
+                }
+                continue;
+            }
+            log.push(format!("뒤 {after:?}"));
+            let (heads, olds, news) = (read(&before).1, listed(&before), listed(&after));
+            assert_eq!(read(&after).1, heads, "제목이 달라짐 {log:#?}");
+            assert_eq!(others(&after), others(&before), "다른 줄이 달라짐 {log:#?}");
+            // 고친 차례는 있던 목록 하나에서 왔고, 기대한 그대로 한 목록으로 있다.
+            let names = slugs(&heads);
+            let tocs = olds.iter().filter(|l| l.iter().all(|x| x.0 .2.starts_with('#')));
+            let from: Vec<&[(Line, String)]> = if refresh { tocs.map(Vec::as_slice).collect() } else { vec![&[]] };
+            let fits = |old: &[(Line, String)]| {
+                // 설명이 있는 줄의 제목: 링크가 가는 것, 없으면 글이 같은 것(다른 줄의 것이 아니면).
+                let of = |(_, text, to): &Line| {
+                    let named = names.iter().position(|n| *n == to[1..]);
+                    named.or_else(|| (0..heads.len()).find(|h| label(&heads[*h].1) == *text && !old.iter().any(|o| o.0 .2[1..] == names[*h])))
+                };
+                let told: Vec<&str> = old.iter().filter(|x| said(&x.1).is_some()).filter_map(|x| of(&x.0)).map(|h| names[h].as_str()).collect();
+                let deep = depth.map_or(1..=8, |d| d..=d);
+                deep.into_iter().find_map(|d| {
+                    let want = wanted(&heads, d, &told);
+                    news.iter().find(|l| l.iter().map(|x| &x.0).eq(&want))
+                })
+            };
+            let Some((old, new)) = from.iter().find_map(|old| fits(old).map(|new| (*old, new))) else {
+                panic!("기대한 차례가 한 목록으로 없음 {log:#?}\n{news:#?}");
+            };
+            // 문서에 있는 제목의 설명은 그 제목에 있고, 사라진 제목의 것은 없던 줄에만 간다.
+            for (line, raw) in old {
+                let Some(words) = said(raw) else { continue };
+                let now: Vec<&(Line, String)> = new.iter().filter(|n| said(&n.1) == Some(words)).collect();
+                assert!(now.len() <= 1, "설명이 둘로 {log:#?}");
+                if names.iter().any(|n| *n == line.2[1..]) {
+                    assert!(now.len() == 1 && now[0].0 .2 == line.2, "{words}이 제자리에 없음 {log:#?}");
+                }
+            }
+            // 글과 이름이 같은 줄은 바이트까지 그대로다(들여쓰기는 깊이를 따른다). 제목의 차례가 바뀌어 다른 줄을 건너간 줄은 새로 적히므로 글자 모양까지만 본다.
+            let text = |raw: &str| raw[raw.find('[').unwrap()..].to_owned();
+            let place = |of: &[(Line, String)], name: &str| of.iter().position(|x| x.0 .2 == name);
+            let crossed = |name: &str| {
+                let (a, b) = (place(old, name), place(new, name));
+                old.iter().any(|o| place(new, &o.0 .2).is_some_and(|n| (place(old, &o.0 .2) < a) != (Some(n) < b) && o.0 .2 != name))
+            };
+            for (line, raw) in old {
+                let Some((_, now)) = new.iter().find(|n| (&n.0 .1, &n.0 .2) == (&line.1, &line.2)) else { continue };
+                if old.iter().filter(|o| o.0 .2 == line.2).count() > 1 {
+                    continue;
+                }
+                let same = if crossed(&line.2) {
+                    let bold = |raw: &str| (text(raw).replace("**", ""), raw.contains("**"));
+                    bold(now) == bold(raw)
+                } else {
+                    text(now) == text(raw)
+                };
+                assert!(same, "줄이 달라짐 {raw:?} {log:#?}");
+            }
+            if after != before {
+                d.undo();
+                assert_eq!(d.disk(), before, "되돌리기 {log:#?}");
+                assert!(e.m.redo(&d.id).unwrap().is_some());
+                assert_eq!(d.disk(), after, "다시하기 {log:#?}");
+            }
+            // 이어서, 그리고 다시 열어 새로 고쳐도 그대로다. 차례로 보이는 목록이 하나일 때만 어느 것인지 안다.
+            if news.iter().filter(|l| l.iter().all(|x| x.0 .2.starts_with('#'))).count() == 1 {
+                d.edit(toc(0, depth, true)).unwrap_or_else(|c| panic!("이어서 새로 {c:?} {log:#?}"));
+                assert_eq!(d.disk(), after, "이어서 새로 {log:#?}");
+                let again = e.open_as(&format!("g{round}-{step}.md"), &after);
+                again.edit(toc(0, depth, true)).unwrap_or_else(|c| panic!("다시 열어 새로 {c:?} {log:#?}"));
+                assert_eq!(again.disk(), after, "다시 열어 새로 {log:#?}");
+                e.m.close(&again.id).unwrap();
+            }
+        }
+        e.m.close(&d.id).unwrap();
+    }
+    eprintln!("{tally:#?}");
+    let count = |k: &str| tally.iter().filter(|(t, _)| t.contains(k)).map(|(_, n)| n).sum::<u32>();
+    assert!(count("새로 Ok") > 10 * count("MdEditUnsupported"), "{tally:?}");
+}

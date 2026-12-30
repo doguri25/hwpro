@@ -411,8 +411,10 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       }
       const caps = docCaps(t.format);
       const { editable, reason } = t.status.editable;
-      if (!caps.format || !editable) {
-        ctx.say(!caps.format ? caps.note : reason ? NOT_EDITABLE_TEXT[reason] : text.viewOnly, 5000);
+      // 차례는 모양이 안 되는 형식(마크다운)에도 있다.
+      const can = cmd.kind === 'toc' ? caps.toc : caps.format;
+      if (!can || !editable) {
+        ctx.say(!can ? caps.note : reason ? NOT_EDITABLE_TEXT[reason] : text.viewOnly, 5000);
         return false;
       }
       const v = ctx.view;

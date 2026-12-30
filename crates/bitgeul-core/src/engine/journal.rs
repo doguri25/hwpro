@@ -114,6 +114,8 @@ pub struct EditJournal {
     plan: Hold,
     /// 줄을 다시 재지 않는 모양 바꾸기만 이어지는 배치에서, 끝에 한 번만 다시 조판할 구역들(`None`이면 그때그때 한다).
     redraws: Option<BTreeSet<u32>>,
+    /// 모형만 고치고 끝에 한 번 조판하는 배치인가(`engine/quick.rs`).
+    quick: bool,
     /// 이어지는 모양 명령들의 열린 갈무리(`engine/format.rs`). 배치 하나 동안만 있다.
     run: Option<Box<Run>>,
     /// 글을 이어 넣을 자리가 누름틀의 안인가 밖인가(`engine/seam.rs`).
@@ -241,6 +243,19 @@ impl EditJournal {
     /// 이 배치의 다시 조판을 끝으로 미룬다. 배치 전체가 모형에 값을 적기만 할 때 쓴다(고른 칸 수만큼 구역을 다시 조판하지 않는다).
     pub(crate) fn redraw_once(&mut self, once: bool) {
         self.redraws = once.then(BTreeSet::new);
+    }
+
+    /// 이 배치를 빠른 길로 한다. 되돌리기는 문서 사본 하나이고 조판은 끝에 한 번이다.
+    pub(crate) fn set_quick(&mut self, quick: bool) {
+        self.quick = quick;
+        if quick {
+            self.set_plan(Hold::All);
+            self.redraw_once(true);
+        }
+    }
+
+    pub(crate) fn quick(&self) -> bool {
+        self.quick
     }
 
     /// 미루는 배치면 구역을 적고 참.

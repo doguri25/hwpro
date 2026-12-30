@@ -1442,6 +1442,9 @@ pub enum BlockKind {
     Heading(u8),
     Bullet,
     Number,
+    /// 겹 깊이(0부터)를 정한 글머리표. 핵심부만 쓰고(차례, `session/md_toc.rs`) JSON에는 나오지 않는다.
+    #[serde(skip)]
+    Nested(u8),
 }
 
 /// 바꿀 값만 Some. 모두 None이면 BAD_ARGS.

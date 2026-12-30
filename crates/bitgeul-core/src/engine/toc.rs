@@ -47,7 +47,7 @@ struct Heading {
 }
 
 /// 있던 차례를 새로 고칠 때는 커서가 칸이나 머리말에 있어도 된다.
-pub(super) fn precheck(at: &TextPos, depth: Option<u8>, refresh: bool) -> Result<(), EngineError> {
+pub(crate) fn precheck(at: &TextPos, depth: Option<u8>, refresh: bool) -> Result<(), EngineError> {
     if !at.cell.is_empty() && !refresh {
         return Err(EngineError::not_editable());
     }
