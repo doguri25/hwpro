@@ -9,8 +9,8 @@ use std::io::Cursor;
 
 use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, HeadSet, ParaProps, Placement, TextPos};
-use bitgeul_core::testkit::{clear_synth_lines, e2e_pictures_fixture, format_fixture_with, marked, png_bytes, svgs};
+use bitgeul_core::protocol::{CellRange, CellStep, DocFormat, EditCmd, HeadSet, ParaProps, PicRef, Placement, TextPos};
+use bitgeul_core::testkit::{clear_synth_lines, e2e_pictures_fixture, edit_fixture, EditFixture, format_fixture_with, marked, png_bytes, svgs};
 
 const LONG: &str = "우리 학교는 이번 학기에 여러 행사를 준비하고 있으며 자세한 일정과 준비물은 아래 표와 같으니 꼭 확인하여 주시기 바랍니다. 궁금한 점은 담임 선생님께 물어보십시오.";
 const SHORT: &str = "앞에 놓인 문단";
@@ -83,7 +83,9 @@ impl Doc {
             if let Some((para, offset)) = last {
                 self.run(EditCmd::SplitParagraph { at: at(para, offset) });
             }
-            self.run(text(i, 0, t));
+            if !t.is_empty() {
+                self.run(text(i, 0, t));
+            }
             last = Some((i, len(t)));
         }
     }
@@ -497,4 +499,40 @@ fn an_indented_paragraph_beside_a_picture_looks_the_same_when_reopened() {
             }
         }
     }
+}
+
+/// 표가 든 칸들을 떠서 다른 표의 칸에 새 표로 붙인다. rhwp는 저장할 때 붙인 표의 높이를 글에 맞춰 키워 적는다.
+#[test]
+fn a_table_pasted_into_a_cell_keeps_its_place_when_reopened() {
+    for (format, blank) in blanks() {
+        for (case, to) in [("모두", 1), ("한 칸", 0), ("새 표", 1)] {
+            let (source, table) = if case == "새 표" {
+                let mut d = Doc::open(&blank);
+                d.run(EditCmd::TableCreate { at: at(0, 0), rows: 2, cols: 2 });
+                d.run(EditCmd::InsertText { at: TextPos { cell: vec![CellStep { control: 2, cell: 0, para: 0 }], ..at(0, 0) }, text: "가".into() });
+                (d.e, PicRef { section: 0, para: 0, cell: Vec::new(), control: 2 })
+            } else {
+                (DocEngine::open(&edit_fixture(EditFixture::Table)).unwrap(), PicRef { section: 0, para: 1, cell: Vec::new(), control: 0 })
+            };
+            let cells = source.copy_cells(&table, &CellRange { top: 0, left: 0, bottom: to, right: to }).unwrap().unwrap().0;
+            let mut d = Doc::open(&blank);
+            d.lines([SHORT, "", SHORT]);
+            d.run(EditCmd::TableCreate { at: at(1, 0), rows: 2, cols: 2 });
+            let cell = TextPos { cell: vec![CellStep { control: 0, cell: 0, para: 0 }], ..at(1, 0) };
+            d.run(EditCmd::TablePasteNew { at: cell, clip: 1, cells: Some(cells) });
+            let name = format!("{format} {case}");
+            let saved = d.saved(&name);
+            let mut again = DocEngine::open(&saved).unwrap();
+            let (here, there) = (rules(&svgs(&mut d.e)), rules(&svgs(&mut again)));
+            assert!(here.len() == there.len() && here.iter().zip(&there).all(|(a, b)| (a - b).abs() < 1.0), "{name}: 가로 금\n  화면 {here:?}\n  저장본 {there:?}");
+            d.undone(&name, &blank);
+        }
+    }
+}
+
+/// 표의 가로 금들의 세로 자리.
+fn rules(pages: &[String]) -> Vec<f64> {
+    let mut out: Vec<f64> = pages.iter().flat_map(|p| tags(p, "line")).filter(|t| num(t, "y1") == num(t, "y2")).map(|t| num(&t, "y1")).collect();
+    out.sort_by(f64::total_cmp);
+    out
 }

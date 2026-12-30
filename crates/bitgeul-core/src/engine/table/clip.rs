@@ -20,7 +20,7 @@ use rhwp::DocumentCore;
 use super::edges::Edges;
 use super::grid::{Grid, GridCell};
 use super::paint::{lines_of, overlapping, remeasure, settle_lines, unchanged, Side};
-use super::{bad_args, create, model, model_mut, resolve, run, width, TableAt};
+use super::{bad_args, create, height, model, model_mut, resolve, run, width, TableAt};
 use crate::engine::edit::Applied;
 use crate::engine::error::EngineError;
 use crate::engine::format;
@@ -342,6 +342,9 @@ pub(super) fn exec_new(core: &mut DocumentCore, journal: &mut EditJournal, cmd: 
     };
     let even = even(total, clip.cols);
     let (mut a, table) = create::make(core, journal, cmd, at, (clip.rows, clip.cols), &even, fill)?;
+    if !table.cell.is_empty() {
+        height::grow(core, &mut journal.watch, &table)?;
+    }
     to_end(core, &mut a.caret);
     journal.left_out.append(&mut lost.left_out);
     let range = CellRange { top: 0, left: 0, bottom: clip.rows - 1, right: clip.cols - 1 };

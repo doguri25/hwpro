@@ -13,12 +13,12 @@ use rhwp::DocumentCore;
 use super::grid::Grid;
 use super::paint::unchanged;
 use super::{bad_args, model, model_mut, resolve, rhwp_refused, run, TableAt};
-use crate::engine::edit::Applied;
+use crate::engine::edit::{remeasure, Applied};
 use crate::engine::error::EngineError;
 use crate::engine::host_row::Watch;
 use crate::engine::journal::EditJournal;
 use crate::engine::table_query::drawn_cells;
-use crate::protocol::{CellRange, CellSel, EditCmd, TableRef, HU_PER_PX, ROW_HEIGHT_HU};
+use crate::protocol::{CellRange, CellSel, EditCmd, TableRef, TextPos, HU_PER_PX, ROW_HEIGHT_HU};
 
 /// 이만큼(HU, 0.5px 남짓)보다 가까운 두 높이는 같다. 그려진 높이는 0.1px로 반올림돼 온다.
 const SAME_HU: i64 = 40;
@@ -112,6 +112,22 @@ pub(super) fn after_split(core: &mut DocumentCore, table: &TableRef, was: (u16, 
         // 여러 쪽에 걸친 표처럼 잴 수 없으면 줄이지만 않는다.
         let total = measured_in_body(core, &at, table).map_or(least, |now| now.heights.iter().sum::<i64>() + now.gap * (now.heights.len() as i64 + 1));
         set_total(model_mut(core, table)?, total);
+    }
+    Ok(())
+}
+
+/// 칸 안에 새로 놓은 표에 그려진 높이를 적는다. 묶음 안에서 부른다. rhwp는 글이 넘친 표의 높이를 저장할 때 이렇게 키워 적는다(`grown_table_heights`).
+/// 칸에 적힌 높이의 합으로 두면 다시 연 표가 화면과 다른 자리에 놓인다. 여러 쪽에 걸친 표처럼 잴 수 없으면 그대로 둔다.
+pub(super) fn grow(core: &mut DocumentCore, watch: &mut Watch, table: &TableRef) -> Result<(), EngineError> {
+    let at = resolve(core, table)?;
+    let Ok(now) = measured(core, watch, &at, table) else { return Ok(()) };
+    let total = now.heights.iter().sum::<i64>() + now.gap * (now.heights.len() as i64 + 1);
+    let tbl = model_mut(core, table)?;
+    if total > i64::from(tbl.common.height) {
+        set_total(tbl, total);
+        // 표가 놓인 줄의 높이는 표를 만들 때의 것이다.
+        remeasure(core, &TextPos { section: table.section, para: table.para, cell: table.cell.clone(), offset: 0 });
+        core.refresh_section_native(at.section as usize).map_err(rhwp_refused("붙인 표의 높이"))?;
     }
     Ok(())
 }
