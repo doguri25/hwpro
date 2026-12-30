@@ -109,6 +109,8 @@ struct Loom<'a> {
     idents: Idents,
     /// 화면의 목록 번호 → 저장본을 읽을 때의 번호.
     given: HashMap<u32, u32>,
+    /// 풀지 않은 목록들의 저장본 번호. 이것을 잇는 목록도 풀리지 않는다.
+    blind: HashSet<u32>,
     shown: Counts,
     read: Tally,
     /// 다음 문단부터 저장본의 번호를 새로 센다.
@@ -135,6 +137,7 @@ pub(super) fn weave<'a>(map: &'a OdtMap, steps: &[Step<'a>], dyes: &'a Dyes<'a>)
         ahead: None,
         idents: Idents::default(),
         given: HashMap::new(),
+        blind: HashSet::new(),
         shown: Counts::default(),
         read: Tally::default(),
         restart: false,
@@ -181,6 +184,7 @@ impl Loom<'_> {
                 let known = self.given.values().any(|r| *r == read);
                 self.agreed &= self.given.get(list).map_or(!known, |r| *r == read);
                 self.given.insert(*list, read);
+                self.blind.insert(read);
             }
             self.put(gap, None);
             self.clean = true;
@@ -281,7 +285,7 @@ impl Loom<'_> {
         let wraps = &self.map.lists.wraps;
         let mut own = wraps.iter().enumerate().filter(|(_, w)| w.list == s.list && w.kind == WrapKind::List && w.depth == 0 && (s.depth > 0 || w.style == style));
         let ahead = own.clone().find(|(i, w)| w.open.start > self.pos && !self.opened.contains(i));
-        let id = ahead.or_else(|| own.rfind(|(i, _)| self.opened.contains(i))).or_else(|| own.next());
+        let id = ahead.or_else(|| own.clone().rfind(|(i, _)| self.opened.contains(i))).or_else(|| own.next());
         id.map(|(i, _)| Next::Wrap(i)).ok_or(UNSUPPORTED)
     }
 
@@ -417,6 +421,7 @@ impl Loom<'_> {
                     };
                     self.read.open(own.1, self.map.styles().lists.get(&w.style));
                     self.given.insert(w.list, own.1);
+                    self.agreed &= !self.blind.contains(&own.1);
                 }
                 self.opened.insert(id);
                 let ordered = w.kind == WrapKind::List && self.ordered(&w.style, depth);

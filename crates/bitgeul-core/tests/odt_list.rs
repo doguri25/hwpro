@@ -303,6 +303,15 @@ fn a_locked_list_keeps_counting_from_the_one_before() {
     d.save();
     d.back();
 
+    // 사이의 다른 목록이 없어지면 뒤의 목록이 잠긴 목록을 이어 세게 된다: 화면의 번호와 달라지므로 받지 않는다.
+    let shut = list("N", "", &li("<text:h text:style-name=\"H\" text:outline-level=\"1\">제목</text:h>"));
+    let d = e.open(&(shut + &p("사이") + &list("R", "", &lis(&["딴"])) + &on + &p("뒤")));
+    assert_eq!(d.lines()[1..], ["사이", "(I) 딴", "1. 이어", "뒤"]);
+    assert_eq!(d.edit(vec![set(2, 2, BlockKind::Body)]), Err(ErrorCode::OdtEditUnsupported));
+    d.ok(put(3, 0, "새"));
+    d.save();
+    d.back();
+
     // 열다섯째 `가나다` 번호는 화면과 LibreOffice가 달라 잠긴다. 앞의 항목을 지우면 열넷째가 된다.
     let texts: Vec<String> = (1..=14).map(|n| format!("글{n}")).collect();
     let many = list("R", " xml:id=\"a\"", &li(&(p("로마") + &list("", "", &lis(&texts.iter().map(String::as_str).collect::<Vec<_>>())))));
@@ -540,6 +549,9 @@ fn awkward_places_are_written_so_they_read_back() {
     try_it(&body, vec![set(1, 1, BlockKind::Number), join(2)], &["1. 하나", "2. 이어일곱", "3. 여덟"]);
     let got = try_it(&body, vec![set(2, 2, BlockKind::Body), set(2, 2, BlockKind::Number)], &["1. 하나", "… 이어", "7. 일곱", "8. 여덟"]);
     assert_eq!(got, body, "제자리로 돌아온 항목은 원문 그대로다");
+    // 목록이 뒤의 문단으로 옮겨 가 받은 항목이 하나도 남지 않아도 그 목록이다.
+    let body = p("앞") + &list("N", " xml:id=\"a\" text:continue-numbering=\"true\"", &lis(&["하나"])) + &p("둘") + &p("셋");
+    try_it(&body, vec![set(2, 3, BlockKind::Number), set(1, 2, BlockKind::Body)], &["앞", "하나", "둘", "1. 셋"]);
     // 태그 앞의 빈칸이 뒤에 올 조각보다 먼저 나와도 그 조각의 고침이 살아 있다.
     let body = format!("<text:list text:style-name=\"N\">\n <text:list-item>\n  {}\n  {}\n </text:list-item>\n</text:list>", p("하나"), p("이어"));
     let got = try_it(&body, vec![enter(0, 2), put(2, 0, "새로 ")], &["1. 하나", "2. ", "… 새로 이어"]);
@@ -918,6 +930,11 @@ impl Maker {
             body += &if m.r.chance(3) { m.text() } else { m.list(0) };
         }
         body += &m.text();
+        // 문서의 맨 앞 문단이 쪽을 나누는 스타일이면 그 앞에 문단을 둘 수 없다.
+        let first = "<style:style style:name=\"Brk\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:master-page-name=\"First\"/>";
+        if seed % 3 == 0 {
+            return doc_with(&(styles + first), &body.replacen("text:style-name=\"S\"", "text:style-name=\"Brk\"", 1));
+        }
         doc_with(&styles, &body)
     }
 }
@@ -1142,4 +1159,37 @@ fn libreoffice_puts_marks_at_the_same_place() {
         e.m.close(&d.id).unwrap();
     }
     assert!(off.is_empty() && seen > 100, "본 것 {seen}, 다른 것 {}\n{}", off.len(), off[..off.len().min(40)].join("\n"));
+}
+
+/// 큰 문서에서 고침 하나마다 걸리는 시간. `BIG`은 문단 수다.
+#[test]
+#[ignore = "시간을 재는 것이라 손으로 돌린다"]
+fn time_of_edits_in_a_large_document() {
+    let e = env();
+    let n = env_or("BIG", 4000) as u32;
+    let each = |i: u32| match i % 4 {
+        0 if env_or("PLAIN", 0) == 0 => list("N", "", &(li(&p(&format!("항목 {i} 길이가 웬만큼 되는 글 한 줄"))) + &li(&p(&format!("다음 {i} 둘째 항목"))))),
+        _ => p(&format!("본문 {i} 길이가 웬만큼 되는 글 한 줄이 여기 있습니다. 문장이 하나 더 있습니다.")),
+    };
+    let body: String = (0..n).map(each).collect();
+    let d = e.open(&body);
+    let mid = n / 8 * 5;
+    let time = |what: &str, f: &mut dyn FnMut()| {
+        let t = std::time::Instant::now();
+        f();
+        eprintln!("{what}: {:.1}ms", t.elapsed().as_secs_f64() * 1000.0);
+    };
+    let typing = |what: &str, para: u32| {
+        time(what, &mut || (0..10).for_each(|k| d.edit(vec![put(para, k, "가")]).map(drop).unwrap()));
+    };
+    typing("받은 본문에 열 글자", mid + 2);
+    typing("받은 항목에 열 글자", mid);
+    time("항목에서 Enter", &mut || _ = d.ok(enter(mid, 3)));
+    typing("새 항목이 생긴 뒤 그 항목에 열 글자", mid + 1);
+    typing("새 항목이 생긴 뒤 다른 본문에 열 글자", mid + 40);
+    time("본문 하나를 글머리표로", &mut || _ = d.ok(set(mid + 3, mid + 3, BlockKind::Bullet)));
+    typing("새 목록에 열 글자", mid + 3);
+    time("문단 200개를 번호로", &mut || _ = d.ok(set(100, 300, BlockKind::Number)));
+    time("저장", &mut || assert_eq!(e.m.save_now(&d.id).unwrap(), SaveState::Saved));
+    time("되돌리기", &mut || d.undo());
 }

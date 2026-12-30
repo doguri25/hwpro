@@ -975,15 +975,26 @@ impl Walk<'_> {
         if let Some(l) = (p..=q).find(|k| self.locked(*k)) {
             return self.refuse(l);
         }
+        let mut runs: Vec<(usize, usize, BlockKind)> = Vec::new();
         for k in p..=q {
             let (to, how) = match block {
                 BlockKind::Bullet | BlockKind::Number => self.item(k, q + 1, block == BlockKind::Number),
                 _ => (Rank::Body, BlockKind::Body),
             };
-            if self.rows[k].level != to {
-                self.turn(k, to);
-                self.set(self.at(k, 0), how);
+            if self.rows[k].level == to {
+                continue;
             }
+            self.turn(k, to);
+            // 이어진 문단들은 명령 하나로 바꾼다. 바로 앞 문단을 닮는 것은 그것이 닮은 문단을 닮는 것과 같다.
+            let alike = |r: &(usize, usize, BlockKind)| r.2 == how || (matches!(r.2, BlockKind::Same(_)) && how == BlockKind::Same(r.1 as u32));
+            match runs.last_mut().filter(|r| r.1 + 1 == k && alike(r)) {
+                Some(r) => r.1 = k,
+                None => runs.push((k, k, how)),
+            }
+        }
+        for (a, b, block) in runs {
+            self.left = self.at(b, 0);
+            self.out.push(EditCmd::SetBlockKind { start: self.at(a, 0), end: self.left.clone(), block });
         }
         Ok(())
     }
@@ -1160,7 +1171,9 @@ impl Walk<'_> {
             self.caret = self.at(p, 0);
             return Ok(());
         }
-        if self.spot.is_none() && x == 0 && p == 0 && !no_tail && self.rows[0].level.fresh() != self.rows[q].level.fresh() {
+        // 뒤 글의 종류를 따른다. 첫 문단이 자리를 떠날 수 없는 문서면 제 종류로 남는다.
+        let stays = self.part.front_fixed && self.rows[0].block.is_some();
+        if self.spot.is_none() && x == 0 && p == 0 && !no_tail && !stays && self.rows[0].level.fresh() != self.rows[q].level.fresh() {
             self.set(self.at(0, 0), self.kind(q));
             self.turn(0, self.rows[q].level.fresh());
         }
