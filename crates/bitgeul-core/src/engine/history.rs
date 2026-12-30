@@ -44,6 +44,7 @@ use super::host_row::Before;
 use super::journal::{EditJournal, JournalSnapshot};
 use super::picture::exec_cmd;
 use super::picture_store::PictureStore;
+use super::quick;
 use super::renote;
 use super::rich::{Carry, NextLook};
 use super::seam::{self, Seam};
@@ -488,6 +489,7 @@ impl UndoStack {
         journal.watch = group.before.watch(core, group.items.iter().map(|a| &a.forward));
         journal.set_plan(hold::plan(core, group.items.iter().map(|a| &a.forward)));
         journal.redraw_once(group.items.iter().all(|a| deco::only(&a.forward)));
+        journal.set_quick(quick::fits(journal, group.items.iter().map(|a| &a.forward)));
         let mut fresh: Vec<Applied> = Vec::with_capacity(group.items.len());
         let looks_at = |core: &DocumentCore, k: usize| format::run_of_looks(core, group.items[k..].iter().map(|a| &a.forward));
         // 넣은 글에 입힌 모양들은 처음처럼 한 번에 입힌다. 모양으로 시작하는 묶음은 있던 글에 입힌 것이다(`PasteFormat`).

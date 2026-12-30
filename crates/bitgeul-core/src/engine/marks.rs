@@ -19,6 +19,7 @@ use serde_json::json;
 use super::build::{self, ParaKind};
 use super::cell;
 use super::error::EngineError;
+use super::quick;
 use super::DocEngine;
 use crate::markdown::inline::typed_between;
 use crate::markdown::{Mark, Rich};
@@ -138,14 +139,14 @@ fn top(at: usize) -> TextPos {
 }
 
 /// 문단의 바탕 글자 모양(제목이거나 본문).
-fn base_of(core: &DocumentCore, p: &Paragraph) -> ParaKind {
+pub(super) fn base_of(core: &DocumentCore, p: &Paragraph) -> ParaKind {
     match build::kind_of(core, p) {
         Some(k @ ParaKind::Heading(_)) => k,
         _ => ParaKind::Body,
     }
 }
 
-fn none() -> EngineError {
+pub(super) fn none() -> EngineError {
     EngineError::edit_failed("표시를 달 글자 모양이 없음")
 }
 
@@ -168,9 +169,9 @@ fn put_runs(core: &mut DocumentCore, at: &TextPos, from: u32, base: ParaKind, ru
     set.map(drop).map_err(|e| EngineError::edit_failed(format!("표시 입히기: {e}")))
 }
 
-/// 지을 때: 글을 넣은 문단에 표시 구간을 입힌다.
+/// 지을 때: 글을 넣은 문단에 표시 구간을 입힌다. 모형만 고치므로 다 지은 뒤 구역을 다시 조판해야 한다(`build::fill`).
 pub(super) fn build_runs(core: &mut DocumentCore, at: usize, kind: ParaKind, runs: &[(u32, Mark)]) -> Result<(), EngineError> {
-    put_runs(core, &top(at), 0, kind, runs)
+    quick::put_runs(core, &top(at), 0, kind, runs)
 }
 
 /// 이 자리에 칠 글의 표시(`Rich::typed_mark`와 같은 규칙). 빈 문단은 그 문단의 모양을 잇는다(코드와 링크는 빼고).

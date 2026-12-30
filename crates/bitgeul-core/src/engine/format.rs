@@ -42,7 +42,7 @@ use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::host_row;
 use super::journal::EditJournal;
-use super::{brush, deco, looks, marks, style, zone, zone_edit};
+use super::{brush, deco, looks, marks, quick, style, zone, zone_edit};
 use crate::protocol::{
     Align, BlockKind, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
     INDENT_MAX_HU, LEVEL_MAX, LINE_PCT_MAX, MARGIN_MAX_HU, RATIO_MAX, RATIO_MIN, SIZE_MAX_HU,
@@ -1485,6 +1485,11 @@ fn exec_marks(
     };
     let paras = todo.iter().map(|(pos, _)| capture(core, pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, first)?;
+    if todo.iter().all(|(pos, _)| quick::takes(core, journal, pos)) {
+        todo.iter().try_for_each(|(pos, new)| quick::mark(core, journal, pos, new))?;
+        return Ok((Undo::Held, Executed::Changed));
+    }
+    quick::catch_up(core, journal)?;
     let pending = Pending::of(core, first, last)?;
     let done = todo.iter().try_for_each(|(pos, new)| marks::put(core, pos, new));
     if let Err(e) = done {
@@ -1522,6 +1527,11 @@ fn exec_block(
     };
     let paras = todo.iter().map(|t| capture(core, &t.pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, &first.pos)?;
+    if todo.iter().all(|t| quick::takes(core, journal, &t.pos)) {
+        todo.iter().try_for_each(|t| quick::retype(core, journal, &t.pos, kind))?;
+        return Ok((Undo::Held, Executed::Changed));
+    }
+    quick::catch_up(core, journal)?;
     let pending = Pending::of(core, &first.pos, &last.pos)?;
     // 받은 모양을 입힌 문서(ODT)의 새 문단은 가까운 같은 종류의 문단을 따른다(저장본도 그렇다). 창 안에는 그 문단이 없을 수 있어 먼저 찾는다.
     let plain = journal.plain.filter(|_| kind == build::ParaKind::Body);

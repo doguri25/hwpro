@@ -288,10 +288,12 @@ impl<'a> Plan<'a> {
                 }
                 self.rows.splice(p + 1..p + 1, new);
             }
-            // 맨 앞: 거꾸로, 첫 문단 앞을 나눠 가며 채운다.
+            // 맨 앞: 첫 문단 앞을 나눠 한 줄을 넣고, 나머지는 그 줄 뒤에.
             None => {
-                wants.iter().rev().for_each(|want| add(&mut self.cmds, at(0, 0), 0, &self.rows[0], want));
-                self.rows.splice(0..0, new.into_iter().rev());
+                let Some((want, rest)) = wants.split_first() else { return };
+                add(&mut self.cmds, at(0, 0), 0, &self.rows[0], want);
+                self.rows.splice(0..0, new);
+                self.insert(Some(0), rest);
             }
         }
     }

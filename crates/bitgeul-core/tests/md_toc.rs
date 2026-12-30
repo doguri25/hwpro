@@ -860,6 +860,26 @@ const ODD: [&str; 17] = [
 ];
 
 /// 온갖 모양의 차례가 든 문서를 한 자리에서 고치고 새로 고친다: 문서 맨 앞과 표 바로 뒤, 탭과 넓은 목록, 설명과 모양이 든 줄, 이웃한 목록, 1수준 제목.
+/// 제목이 많아도 넣기·되돌리기·다시하기·새로 고치기가 저마다 문단 수의 제곱으로 느려지지 않는다. 전에는 이 문서에서 1분이 넘게 걸렸다.
+#[test]
+fn a_thousand_headings_take_seconds() {
+    let e = env();
+    let heads: String = (0..1000).map(|i| format!("## 제목 {i}\n\n글 {i}\n\n")).collect();
+    let list: String = (0..1000).map(|i| format!("- [제목 {i}](#제목-{i})\n")).collect();
+    let (src, want) = (format!("글\n\n{heads}"), format!("글\n\n{list}\n{heads}"));
+    let old = want.replace("5](#제목-", "5](#옛-제목-");
+    let start = std::time::Instant::now();
+    let d = e.open(&src);
+    d.ok(toc(0, None, false));
+    d.saved(&want).undo().saved(&src);
+    assert!(e.m.redo(&d.id).unwrap().is_some());
+    d.saved(&want);
+    let d = e.open_as("옛.md", &old);
+    d.ok(toc(0, None, true));
+    d.saved(&want).undo().saved(&old);
+    assert!(start.elapsed() < Duration::from_secs(60), "{:?}", start.elapsed());
+}
+
 /// 저장, 되돌리기와 다시하기, 다시 열어 새로 고치기까지 본다. (`MD_TOC_DOCS`, `MD_TOC_SEED`)
 #[test]
 fn random_documents_then_refresh() {

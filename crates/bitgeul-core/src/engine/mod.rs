@@ -70,6 +70,7 @@ pub(crate) mod para_text;
 mod pens;
 pub(crate) mod picture;
 pub(crate) mod place;
+mod quick;
 mod renote;
 mod rich;
 pub mod picture_store;
@@ -675,6 +676,7 @@ impl DocEngine {
         self.journal.watch = before.watch(&self.core, cmds);
         self.journal.set_plan(hold::plan(&self.core, todo.iter().map(Cow::as_ref)));
         self.journal.redraw_once(cmds.iter().all(deco::only));
+        self.journal.set_quick(quick::fits(&self.journal, cmds));
         let was = control_shift::before(&self.core, cmds.iter());
         let mut done: Vec<Applied> = Vec::with_capacity(cmds.len());
         let mut caret = caret_before.clone();
@@ -1590,6 +1592,7 @@ impl DocEngine {
         self.journal.set_plan(Hold::None);
         self.journal.watch = Watch::default();
         self.journal.redraw_once(false);
+        self.journal.set_quick(false);
         self.journal.put_run(None);
         self.journal.recount.clear();
         self.journal.renumbered.clear();
