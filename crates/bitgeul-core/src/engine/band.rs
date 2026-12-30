@@ -335,6 +335,69 @@ impl Beside {
     }
 }
 
+/// 개체를 놓거나 바꾸기 전, 구역에서 "rhwp가 잰 줄" 표지가 달린 문단들.
+///
+/// rhwp는 본문에 개체를 놓을 때 둘러싸기 개체 옆의 받은 줄을 모두 다시 재며 표지를 단다. 한/글이 쓴 hwp에는 표지를 적을 데가 없어 저장본에서는
+/// 받은 줄로 읽히고, rhwp는 두 줄을 놓고 쪽을 다르게 나눈다. 꽉 찬 쪽에서는 화면과 저장본의 쪽 수가 갈려 저장이 거절되었다. 그래서 고치지 않은
+/// 문단에 새로 달린 표지는 떼어, 화면도 저장본처럼 놓는다(rhwp가 만든 hwp에는 표지가 저장되므로 하지 않는다: `EditJournal::signed`). 개체가 든 문단은 저장할 때 줄을 빼므로(`preserve/hwp.rs`) 그대로 둔다.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Marked {
+    section: u32,
+    /// 명령이 고치는 문단.
+    own: usize,
+    marked: Vec<bool>,
+    /// 고치기 전에 그 문단이 놓인 쪽들에서 둘러싸기 개체에 겹쳐 있던 넓이(px²).
+    clash: f64,
+}
+
+impl Marked {
+    pub(super) fn of(core: &DocumentCore, cmd: &EditCmd) -> Option<Marked> {
+        let (s, own) = match cmd {
+            EditCmd::InsertPicture { at, .. } | EditCmd::InsertBox { at, .. } if at.cell.is_empty() => (at.section, at.para),
+            EditCmd::SetPicture { target: r, .. } | EditCmd::ShapePicture { target: r, .. } | EditCmd::PictureCaption { target: r, .. } | EditCmd::DeletePicture { target: r } => {
+                r.cell.is_empty().then_some((r.section, r.para))?
+            }
+            _ => return None,
+        };
+        let paras = &core.document().sections.get(s as usize)?.paragraphs;
+        Some(Marked { section: s, own: own as usize, marked: paras.iter().map(marked).collect(), clash: overlap(core, s, own, own) })
+    }
+
+    pub(super) fn section(&self) -> u32 {
+        self.section
+    }
+
+    /// 새로 달린 표지를 뗀다. 그래서 고치기 전보다 둘러싸기 개체와 더 겹치면 도로 붙인다. 바꾸었거나 쪽을 나누어 보았으면 참.
+    pub(super) fn settle(&self, core: &mut DocumentCore) -> Result<bool, EngineError> {
+        let s = self.section as usize;
+        let Some(section) = core.document().sections.get(s).filter(|x| x.paragraphs.len() == self.marked.len()) else { return Ok(false) };
+        let fresh: Vec<usize> = section.paragraphs.iter().enumerate().filter(|(i, p)| *i != self.own && !self.marked[*i] && marked(p)).map(|(i, _)| i).collect();
+        let (Some(first), Some(last)) = (fresh.first().copied(), fresh.last().copied()) else { return Ok(false) };
+        let clash = |core: &mut DocumentCore| -> Result<f64, EngineError> {
+            core.end_batch_native().and_then(|_| core.begin_batch_native()).map_err(rhwp_err("옆 줄의 표지: 쪽 나누기"))?;
+            Ok(overlap(core, self.section, first as u32, last as u32))
+        };
+        let turn = |core: &mut DocumentCore, f: fn(&mut LineSeg)| {
+            let paras = &mut core.document_mut().sections[s].paragraphs;
+            fresh.iter().for_each(|i| paras[*i].line_segs.iter_mut().for_each(f));
+            core.refresh_section_native(s).map_err(rhwp_err("옆 줄의 표지"))
+        };
+        let was = clash(core)?.max(self.clash);
+        turn(core, |l| l.tag &= !MADE)?;
+        if clash(core)? > was + SLACK {
+            turn(core, |l| l.tag |= MADE)?;
+        }
+        Ok(true)
+    }
+}
+
+/// 본문 문단들(`first..=last`)이 놓인 쪽들에서 둘러싸기 개체에 겹쳐 그려진 넓이(px²).
+fn overlap(core: &DocumentCore, s: u32, first: u32, last: u32) -> f64 {
+    let mut sum = [0.0; 3];
+    (page_range(core, s, first).0..=page_range(core, s, last).1).for_each(|page| clash::on_page(core, s as usize, page, &mut sum));
+    sum.iter().sum()
+}
+
 /// `end`번부터 두 쪽 높이만큼의 문단. rhwp는 쪽의 끝을 보지 않고 개체의 높이가 다할 때까지 뒤 문단을 비켜 놓고, 그림 문단의 줄이 모두 rhwp가
 /// 잰 것이면 비켜 갈 자리를 그림 문단의 자리만큼 더 아래로 셈한다.
 fn beyond(section: &Section, end: usize) -> Vec<Paragraph> {

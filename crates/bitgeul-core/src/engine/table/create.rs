@@ -148,7 +148,7 @@ fn create(core: &mut DocumentCore, at: &TextPos, rows: u16, cols: u16, widths: &
             repeat_header: Some(false),
             ..Default::default()
         };
-        let out = core.create_table_with_options_native(s, p, off, rows, cols, &opts).map_err(rhwp_refused("새 표"))?;
+        let out = edit::with_below_at(core, at, |core| core.create_table_with_options_native(s, p, off, rows, cols, &opts)).map_err(rhwp_refused("새 표"))?;
         let v: Value = serde_json::from_str(&out).map_err(|e| EngineError::edit_failed(format!("새 표 결과: {e}")))?;
         let (Some(para), Some(control)) = (json_u32(&v, "paraIdx"), json_u32(&v, "controlIdx")) else {
             return Err(EngineError::edit_failed("새 표 결과에 자리 없음"));
@@ -185,9 +185,7 @@ fn unline(core: &mut DocumentCore, journal: &EditJournal, r: &TableRef) -> Resul
     let Some(section) = core.document_mut().sections.get_mut(r.section as usize).filter(|_| r.cell.is_empty()) else { return Ok(()) };
     let at = r.para as usize;
     let made = |p: &Paragraph| !p.line_segs.is_empty() && p.line_segs.iter().all(|l| l.tag & MADE != 0);
-    // rhwp가 만든 hwp에서는 표지가 뜻을 지닌 채 저장된다. 그런 구역에는 받은 문단에도 표지가 있다.
-    let kept = |(i, p): (usize, &Paragraph)| !(at..at + 2).contains(&i) && p.line_segs.iter().any(|l| l.tag & MADE != 0);
-    if !journal.hwpx && section.paragraphs.iter().enumerate().any(kept) {
+    if !journal.hwpx && journal.signed.contains(&r.section) {
         return Ok(());
     }
     let near = !journal.hwpx && band::host_near(&section.paragraphs, at).is_some();

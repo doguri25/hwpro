@@ -120,6 +120,8 @@ pub struct EditJournal {
     pub(super) kept_heights: KeptHeights,
     /// 받은 파일의 가장 큰 필드 번호와 메모 번호(`memo_make.rs`의 `dress`). 이것도 저장 기준을 만들 때 정하고 되돌리지 않는다.
     pub(super) highest: Highest,
+    /// rhwp가 스스로 잰 줄의 표지가 저장본에도 남는 구역(`PreserveBase::keeps_made_lines`). 이것도 그때 정하고 되돌리지 않는다.
+    pub(super) signed: BTreeSet<u32>,
     /// hwpx 문서인가. 문서를 열 때 정한다.
     pub(super) hwpx: bool,
     /// 글을 고친 메모의 번호. hwp는 메모의 글을 걸린 문단과 따로 적어, 어느 것을 고쳤는지 문단의 지도로는 알 수 없다. 되돌려도 남는다: 병합은

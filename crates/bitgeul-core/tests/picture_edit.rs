@@ -489,6 +489,7 @@ fn insert_undo_leaves_document_unchanged() {
         let mut e = open(&o);
         let name = e.put_picture(png_bytes(64, 48)).unwrap().name;
         let before_text = texts(&e);
+        e.ensure_base_for_test().unwrap();
         let journal = e.journal().clone();
         let n = picture_count(&e);
         e.apply(&[ins(body(5, 1), &name, None, Placement::Inline)], 0).unwrap();
@@ -605,6 +606,7 @@ fn split_and_join_after_insert_then_undo_all() {
     let mut e = open(&picture_fixture(false));
     let name = e.put_picture(png_bytes(30, 20)).unwrap().name;
     let start = texts(&e);
+    e.ensure_base_for_test().unwrap();
     let journal = e.journal().clone();
     let pics = picture_count(&e);
     e.apply(&[ins(body(5, 1), &name, None, Placement::Inline)], 0).unwrap();
@@ -782,6 +784,7 @@ fn delete_refused_when_renumber_hits_locked_unit() {
 #[test]
 fn picture_in_open_unit_keeps_cell_edits_open() {
     let mut e = open_with(&picture_fixture(false), INNER);
+    e.ensure_base_for_test().unwrap();
     let journal = e.journal().clone();
     let name = e.put_picture(png_bytes(30, 20)).unwrap().name;
     let cell = |para: u32, offset: u32| TextPos { section: 0, para: T, offset, cell: vec![st(0, 0, para)] };

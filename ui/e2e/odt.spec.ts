@@ -11,7 +11,6 @@ import { clickGlyph, editBox, expect, notice, openForEdit, paperCells, paperText
 
 const OPEN_NOTICE = '화면 배치가 원래 프로그램과 다를 수 있습니다. 저장하는 내용은 원본 그대로입니다.';
 const EDIT_REFUSED = 'ODT의 원래 서식을 지킬 수 없어 고치지 않았습니다.';
-const CELLS_ONLY = 'ODT의 표는 칸 안의 글만 고칠 수 있습니다.';
 const LOCKED = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
 
 interface Entry {
@@ -149,8 +148,6 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
       await page.keyboard.press('Tab');
       await page.keyboard.type('5');
       await expect(notice(page)).toHaveText(LOCKED);
-      // 표 도구 띠는 뜨지 않는다(줄·칸은 고칠 수 없다).
-      await expect(page.getByRole('toolbar', { name: '표 도구' })).toHaveCount(0);
       // Shift+Tab으로 금액 칸에 돌아와 끝에서 Enter: 칸 안에 새 문단.
       await page.keyboard.press('Shift+Tab');
       await page.keyboard.press('End');
@@ -159,12 +156,14 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
       const split = typed.replace('>금액</text:p>', '>금액</text:p><text:p text:style-name="Standard">(원)</text:p>');
       await expect.poll(xml, { message: '칸 안에서 나눈 뒤 저장된 글' }).toBe(split);
 
-      // 마지막 칸의 Tab은 줄을 넣지 않는다.
+      // 마지막 칸의 Tab은 줄을 넣는다. 넣은 줄 말고는 그대로다.
       await clickGlyph(page, '음');
       await page.keyboard.press('Tab');
-      await expect(notice(page)).toHaveText(CELLS_ONLY);
-      await settled(page);
-      expect(await paperCells(page)).toBe(7);
+      await expect.poll(() => paperCells(page)).toBe(9);
+      await expect.poll(() => (xml().match(/<table:table-row>/g) ?? []).length, { message: '넣은 줄' }).toBe(5);
+      const at = split.indexOf('</table:table>');
+      expect(xml().startsWith(split.slice(0, split.lastIndexOf('</table:table-row>', at)))).toBe(true);
+      expect(xml().endsWith(split.slice(at))).toBe(true);
 
       // 모두 되돌리면 받은 파일과 바이트가 같다.
       await expect(async () => {

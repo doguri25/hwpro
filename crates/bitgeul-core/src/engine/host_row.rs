@@ -18,7 +18,7 @@ use rhwp::model::table::{Cell, Table};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
-use super::band::{body_rows, common, slide, stand_in, Beside, Kept, Watched};
+use super::band::{body_rows, common, slide, stand_in, Beside, Kept, Marked, Watched};
 use super::cell::{cell_paragraph, cell_paragraphs};
 use super::cell_frames::CellFrames;
 use super::deco;
@@ -27,6 +27,7 @@ use super::error::EngineError;
 use super::format::{seg_end, shift_following, Frame};
 use super::journal::{EditJournal, JournalSnapshot, Origin};
 use super::note_make;
+use super::like_saved::Pages;
 use super::page_fit::MADE;
 use super::seam::Seam;
 use super::swap::width;
@@ -43,6 +44,10 @@ pub(crate) struct Before {
     stood: Vec<(u32, Vec<Stood>)>,
     /// 둘러싸기 그림이나 도형 옆 문단들의 줄(`band.rs`).
     bands: Vec<Beside>,
+    /// 개체를 놓거나 바꿀 구역의, rhwp가 잰 줄이라는 표지.
+    marks: Vec<Marked>,
+    /// 쪽 수가 달라졌는지 볼 것(`like_saved.rs`).
+    pages: Pages,
     /// 글을 고칠 칸들의 줄(`cell_frames.rs`).
     cells: CellFrames,
     /// 글자처럼 놓인 표와 글이 함께 있는 문단들의 줄(`tall.rs`).
@@ -58,9 +63,12 @@ fn stood(core: &DocumentCore, section: u32) -> Vec<Stood> {
 }
 
 impl Before {
-    pub(crate) fn of<'a>(core: &DocumentCore, map: JournalSnapshot, cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
+    pub(crate) fn of<'a>(core: &DocumentCore, journal: &EditJournal, reach: &[u32], cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
+        let map = journal.snapshot(reach);
+        let pages = Pages::of(core, journal, reach);
         let bands = Beside::of(core, cmds.clone());
         let tall = Tall::of(core, cmds.clone());
+        let marks = cmds.clone().into_iter().filter_map(|c| Marked::of(core, c)).collect();
         let cells = CellFrames::of(core, &map, cmds.clone());
         let mut rows: Vec<HostRow> = Vec::new();
         for pos in cmds.into_iter().map(host_pos) {
@@ -72,7 +80,7 @@ impl Before {
         sections.sort_unstable();
         sections.dedup();
         let stood = sections.into_iter().map(|s| (s, stood(core, s))).collect();
-        Before { map, rows, stood, bands, cells, tall }
+        Before { map, rows, stood, bands, marks, pages, cells, tall }
     }
 
     /// 이 요청이 시작할 때 이어 넣던 자리.
@@ -83,14 +91,15 @@ impl Before {
     /// `cmds`를 하는(또는 다시 하는) 배치가 지켜볼 것. 칸에 달린 각주나 칸 안 글상자의 글, 꾸밈만 주는 명령은 표의 높이와 상관없다.
     pub(crate) fn watch<'a>(&self, core: &DocumentCore, cmds: impl IntoIterator<Item = &'a EditCmd>) -> Watch {
         let bands = self.bands.iter().filter_map(|b| b.watch(core)).collect();
+        let marks = self.marks.clone();
         if self.rows.is_empty() {
-            return Watch { bands, tall: self.tall.clone(), ..Watch::default() };
+            return Watch { bands, marks, pages: self.pages.clone(), tall: self.tall.clone(), ..Watch::default() };
         }
         let reaches = |c: &&EditCmd| !deco::only(c) && (note_make::is_note_cmd(c) || in_table(core, &host_pos(c)));
         let mut cells: Vec<TextPos> = cmds.into_iter().filter(reaches).map(host_pos).collect();
         cells.dedup_by_key(|at| (at.section, at.para));
         let rows = self.rows.iter().filter(|r| cells.iter().any(|at| r.holds(at)));
-        Watch { rows: rows.filter_map(|r| Seen::of(core, r.clone(), None)).collect(), lost: false, bands, tall: self.tall.clone() }
+        Watch { rows: rows.filter_map(|r| Seen::of(core, r.clone(), None)).collect(), lost: false, bands, marks, pages: self.pages.clone(), tall: self.tall.clone() }
     }
 
     /// 역연산을 모두 한 뒤에 부른다. 적어 둔 값을 그대로 놓으므로 배치 끝에서 맞출 것이 없다.
@@ -131,12 +140,15 @@ impl Before {
                 eprintln!("빛글: 그림 옆 줄 되돌리기 실패: {}", e.detail);
             }
         }
+        if let Err(e) = self.pages.put(core) {
+            eprintln!("빛글: 저장본의 쪽에 맞춘 줄 되돌리기 실패: {}", e.detail);
+        }
     }
 }
 
 impl From<JournalSnapshot> for Before {
     fn from(map: JournalSnapshot) -> Before {
-        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), cells: CellFrames::default(), tall: Vec::new() }
+        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), marks: Vec::new(), pages: Pages::default(), cells: CellFrames::default(), tall: Vec::new() }
     }
 }
 
@@ -149,6 +161,10 @@ pub(crate) struct Watch {
     lost: bool,
     /// 요청이 고칠, 둘러싸기 그림이나 도형 옆의 본문 문단들.
     bands: Vec<Watched>,
+    /// 개체를 놓거나 바꿀 구역의, rhwp가 잰 줄이라는 표지.
+    marks: Vec<Marked>,
+    /// 배치를 시작하기 전의 쪽 수.
+    pages: Pages,
     /// 요청이 고칠, 글자처럼 놓인 표가 있는 본문 문단들.
     tall: Vec<Tall>,
 }
@@ -158,7 +174,7 @@ impl Watch {
     pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>) -> Watch {
         let row = HostRow::of(core, at).filter(|_| in_table(core, at));
         let bands = beside.and_then(|b| b.watch(core)).into_iter().collect();
-        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, tall: tall.cloned().into_iter().collect() }
+        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect() }
     }
 
     /// 명령을 하기 전에 부른다.
@@ -568,7 +584,17 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
             Err(e) => eprintln!("빛글: 표가 놓인 줄 맞추기 실패: {}", e.detail),
         }
     }
-    let done = watch.close(core, &mut Ledger(Some(journal)));
+    for marks in std::mem::take(&mut watch.marks).iter().filter(|m| !journal.hwpx && !journal.signed.contains(&m.section()) && !journal.refolded(m.section())) {
+        match marks.settle(core) {
+            Ok(changed) => watch.lost |= changed,
+            Err(e) => eprintln!("빛글: 옆 줄의 표지 떼기 실패: {}", e.detail),
+        }
+    }
+    let pages = std::mem::take(&mut watch.pages);
+    let mut done = watch.close(core, &mut Ledger(Some(journal)));
+    if done.is_ok() {
+        done = pages.settle(core, journal);
+    }
     journal.watch = watch;
     done
 }

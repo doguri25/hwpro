@@ -48,6 +48,7 @@ mod host_row;
 pub mod journal;
 mod left_marks;
 mod lift;
+mod like_saved;
 mod link;
 mod look;
 pub(crate) mod looks;
@@ -638,7 +639,7 @@ impl DocEngine {
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
         sections.sort_unstable();
         sections.dedup();
-        let before = Before::of(&self.core, self.journal.snapshot(&sections), cmds);
+        let before = Before::of(&self.core, &self.journal, &sections, cmds);
         let caret_before = edit::start_pos(first);
         // 새 표·표 지우기는 잠긴 곳이 있는 문서에서 실행 뒤 병합을 돌려 본다(`side_effect_check`). 막히면 이 사본으로
         // 되돌린다(조각 되돌리기는 다른 문단의 부작용을 되살리지 못한다).
@@ -1462,6 +1463,7 @@ impl DocEngine {
             let every = (0..b.notes.len() as u32).flat_map(|s| [(s, NoteKind::Foot), (s, NoteKind::End)]);
             self.journal.set_odd_notes(every.filter(|(s, kind)| !b.notes_open(*s, *kind)));
             self.journal.highest = b.highest;
+            self.journal.signed = (0..b.notes.len() as u32).filter(|s| b.keeps_made_lines(*s)).collect();
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]

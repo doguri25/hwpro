@@ -37,9 +37,16 @@ test('md_open_type_save_bytes_local', async ({ page, request, theme }) => {
   expect(before).toContain('책 한 권입니다.');
   expect(after).toBe(before.replace('책 한 권입니다.', '책 한 권추가입니다.'));
 
-  // 표 줄에 글을 치면 알림이 뜨고 파일은 그대로다.
-  const saved = bytesOf(path);
+  // 표는 진짜 표로 보이고, 칸에 친 글은 그 칸에만 들어간다.
   await clickGlyph(page, '간');
+  await expect(editBox(page)).toBeFocused();
+  await untilPending(page, () => page.keyboard.type('단한'));
+  await cmd(request, 'doc_flush', { docId: await onlyDocId(request) });
+  expect(bytesOf(path).toString('utf8')).toBe(after.replace('| 간식 |', '| 간단한식 |'));
+
+  // 코드에 글을 치면 알림이 뜨고 파일은 그대로다.
+  const saved = bytesOf(path);
+  await clickGlyph(page, '시');
   await expect(editBox(page)).toBeFocused();
   await page.keyboard.type('x');
   await expect(notice(page)).toHaveText('이 부분은 보기만 할 수 있습니다(표·코드 등).');

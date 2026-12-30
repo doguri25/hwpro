@@ -915,7 +915,7 @@ impl DocEngine {
         }
         self.injected_failure(0)?;
         let reach = reach(&self.core, kind, s);
-        let before = Before::of(&self.core, self.journal.snapshot(&reach), [cmd]);
+        let before = Before::of(&self.core, &self.journal, &reach, [cmd]);
         self.begin_batch()?;
         self.journal.watch = before.watch(&self.core, [cmd]);
         self.journal.watch.lose();

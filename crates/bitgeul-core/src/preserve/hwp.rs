@@ -690,8 +690,10 @@ fn para_styles(unit: &[u8]) -> Result<Vec<ParaStyle>, PreserveError> {
 /// 두 문단을 합쳤다 나누면 스타일이 달라지지만 빼는 줄 배치는 최상위 문단의 것뿐이고 그 문단은 그대로다. 표의 칸은 센다.
 pub(crate) fn restyled(o_unit: &[u8], r_unit: &[u8]) -> Result<bool, PreserveError> {
     let (a, b) = (para_styles(o_unit)?, para_styles(r_unit)?);
-    let differs = |(x, y): (&ParaStyle, &ParaStyle)| x != y && !(x.1 && y.1);
-    Ok(a.first() != b.first() || (a.len() == b.len() && a.iter().zip(&b).any(differs)))
+    // 문단 수가 같아도 든 자리가 다르면(칸을 지우고 글상자를 넣음) 짝이 아니다.
+    let paired = a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.1 == y.1);
+    let differs = |(x, y): (&ParaStyle, &ParaStyle)| !x.1 && x.0 != y.0;
+    Ok(a.first() != b.first() || (paired && a.iter().zip(&b).any(differs)))
 }
 
 /// 레코드 하나의 무리 열쇠: (태그, 언어 칸, level). FACE_NAME만 언어 칸이 있고(그 스트림의 ID_MAPPINGS 글꼴 수로
