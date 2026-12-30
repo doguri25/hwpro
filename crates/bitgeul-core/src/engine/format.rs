@@ -916,7 +916,16 @@ pub(super) fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json
     let (s, e) = (t.span.0 as usize, t.span.1 as usize);
     let body = path.is_empty();
     if let EditCmd::SetBlockKind { block, .. } = cmd {
+        if let BlockKind::Same(n) = block {
+            let (pid, cid) = looks::frame_of(core, *n as usize).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
+            looks::rebase(core, sec, parent, cid);
+            return core.set_para_shape_id_native(sec, parent, pid).map(drop).map_err(rhwp_err("종류 바꾸기"));
+        }
         let kind = block_target(*block)?;
+        if let Some((pid, cid)) = looks::new_item(core, sec, parent, kind) {
+            looks::rebase(core, sec, parent, cid);
+            return core.set_para_shape_id_native(sec, parent, pid).map(drop).map_err(rhwp_err("종류 바꾸기"));
+        }
         // 받은 모양을 입힌 문서(ODT)의 새 문단은 가까운 같은 종류의 문단을 따른다(저장본도 그렇다).
         if let Some((pid, cid)) = looks::nearest(core, sec, parent, kind) {
             looks::rebase(core, sec, parent, cid);
@@ -1463,6 +1472,7 @@ pub(crate) fn block_target(block: BlockKind) -> Result<ParaKind, EngineError> {
         BlockKind::Heading(_) => return Err(bad_args(ErrorCode::BadArgs)),
         BlockKind::Bullet => ParaKind::Item { depth: 0, ordered: false },
         BlockKind::Number => ParaKind::Item { depth: 0, ordered: true },
+        BlockKind::Same(_) => return Err(bad_args(ErrorCode::BadArgs)),
     })
 }
 
@@ -1502,14 +1512,23 @@ fn exec_block(
     block: BlockKind,
     targets: &[Target],
 ) -> Result<(Undo, Executed), EngineError> {
-    let kind = block_target(block)?;
-    if build::ids_of(core, kind).is_none() {
-        return Err(bad_args(ErrorCode::BadArgs));
-    }
     let mut todo = Vec::new();
-    for t in targets {
-        if build::kind_of(core, paragraph(core, &t.pos)?) != Some(kind) {
-            todo.push(t);
+    if let BlockKind::Same(n) = block {
+        let (pid, _) = looks::frame_of(core, n as usize).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
+        for t in targets {
+            if paragraph(core, &t.pos)?.para_shape_id != pid {
+                todo.push(t);
+            }
+        }
+    } else {
+        let kind = block_target(block)?;
+        if build::ids_of(core, kind).is_none() {
+            return Err(bad_args(ErrorCode::BadArgs));
+        }
+        for t in targets {
+            if build::kind_of(core, paragraph(core, &t.pos)?) != Some(kind) {
+                todo.push(t);
+            }
         }
     }
     let (Some(first), Some(last)) = (todo.first(), todo.last()) else {
