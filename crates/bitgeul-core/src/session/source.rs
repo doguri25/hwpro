@@ -1222,7 +1222,8 @@ fn odt_pictures(map: &OdtMap, bytes: &[u8], blocks: &[(usize, BuildBlock)]) -> B
     let one = |(i, (frag, _)): (usize, &(usize, BuildBlock))| {
         let (pic, bytes) = (map.picture(*frag)?, files.get(frag)?);
         let built = build_pic(bytes.to_vec(), &pic.alt)?;
-        Some((i, BuildPic { size: pic.width.zip(pic.height), ..built }))
+        // 바르게 자르고 돌릴 수 없으면 보이지 않는다. 틀린 그림을 보이는 것보다 낫다.
+        Some((i, BuildPic { size: pic.width.zip(pic.height), ..built }.turned(&map.picture_turn(*frag)?)?))
     };
     blocks.iter().enumerate().filter_map(one).collect()
 }

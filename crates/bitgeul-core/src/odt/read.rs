@@ -38,6 +38,7 @@ use super::object::{self, Picture};
 use super::scan::{decode_text, local, Ev, EvKind, Walker};
 use super::table::{self, OdtTable, Widths};
 use crate::engine::looks::Looks;
+use crate::engine::md_pic::PicTurn;
 use crate::engine::BuildBlock;
 use crate::protocol::ErrorCode;
 
@@ -460,6 +461,11 @@ impl OdtMap {
     /// `spans[i]`가 그림 하나만 든 문단이면 그 그림.
     pub fn picture(&self, i: usize) -> Option<&Picture> {
         self.pictures.get(&i)
+    }
+
+    /// 그 그림이 잘리고 돌아간 모양. 바르게 옮길 수 없는 꼴이면 `None`이다.
+    pub(crate) fn picture_turn(&self, i: usize) -> Option<PicTurn> {
+        object::turn_of(&self.styles, self.picture(i)?)
     }
 
     /// 화면에 보일 그림들의 바이트(조각 → 바이트). `bytes`는 이 지도를 만든 묶음이다. 읽지 못한 것과 한도를 넘는 것은 들지 않는다.

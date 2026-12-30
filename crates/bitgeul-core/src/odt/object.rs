@@ -1,7 +1,7 @@
 //! 문단 자리에 놓이는 것: 그림과 새 표.
 //!
-//! - 읽기: 글 없이 그림(`draw:frame` > `draw:image`) 하나만 든 문단이 그림 문단이다(`read_pic`). 묶음 안의 그림만 보인다. 다른 것이 함께
-//!   든 문단은 앞처럼 잠긴 글이다.
+//! - 읽기: 글 없이 그림(`draw:frame` > `draw:image`) 하나만 든 문단이 그림 문단이다(`read_pic`). 묶음 안의 그림만 보인다. 다른 것이 함께 든 문단은
+//!   앞처럼 잠긴 글이다. 스타일의 자르기와 틀의 돌리기는 화면의 그림에 입힌다(`turn_of`). 바르게 옮길 수 없는 꼴이면 그림을 보이지 않는다.
 //! - 그림 넣기: 새 문단 하나에 글자처럼 놓는다. 그림 파일은 묶음에 새 항목으로 더하고 `manifest.xml`에 한 줄을 적는다(`write.rs`). 이름은 바이트에서
 //!   정하므로 같은 그림은 한 번만 든다.
 //! - 크기 바꾸기: 그림 틀의 여는 태그에서 너비와 높이만 바꾼다.
@@ -18,6 +18,7 @@ use super::look::{length, Styles};
 use super::read::{Frag, OdtMap};
 use super::reshape::{ShapeCell, TableShape};
 use super::scan::{attr_spans, decode_text, local, EvKind, Walker};
+use crate::engine::md_pic::PicTurn;
 use crate::protocol::ErrorCode;
 
 const UNSUPPORTED: ErrorCode = ErrorCode::OdtEditUnsupported;
@@ -77,6 +78,9 @@ pub struct Picture {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub alt: String,
+    /// 그림 틀의 스타일과 `draw:transform`.
+    pub(super) style: Option<String>,
+    pub(super) transform: Option<String>,
     /// 그림 틀의 여는 태그.
     pub(super) tag: Range<usize>,
 }
@@ -96,6 +100,57 @@ fn rank(file: &str) -> u8 {
         "svg" => 2,
         _ => 1,
     }
+}
+
+/// `p`가 잘리고 돌아간 모양. 바르게 옮길 수 없는 꼴이면 `None`이다(LibreOffice로 잰 규칙).
+pub(super) fn turn_of(styles: &Styles, p: &Picture) -> Option<PicTurn> {
+    let (clip, mirror) = styles.picture(p.style.as_deref());
+    let mirrored = match mirror {
+        None | Some("none") => false,
+        Some("horizontal") => true,
+        // 위아래로 뒤집기는 LibreOffice가 하지 않고, 쪽에 따라 뒤집는 것은 화면이 알지 못한다.
+        Some(_) => return None,
+    };
+    Some(PicTurn { cut: clip.map_or(Some([0; 4]), clipped)?, angle: p.transform.as_deref().map_or(Some(0), turned)?, mirrored })
+}
+
+/// 0으로 볼 자르기(0.1mm).
+const CUT_SLACK_HU: i32 = 28;
+
+/// `rect(위, 오른쪽, 아래, 왼쪽)`. 네 변을 모두 적지 않았거나 그림 밖까지 보이는 것은 모른다.
+fn clipped(v: &str) -> Option<[i32; 4]> {
+    if v == "auto" {
+        return Some([0; 4]);
+    }
+    let sides: Vec<&str> = v.strip_prefix("rect")?.trim().strip_prefix('(')?.strip_suffix(')')?.split([',', ' ']).filter(|s| !s.is_empty()).collect();
+    let sides: [&str; 4] = sides.try_into().ok()?;
+    if sides == ["auto"; 4] {
+        return Some([0; 4]);
+    }
+    let mut out = [0; 4];
+    for (o, s) in out.iter_mut().zip(sides) {
+        let cut = if s == "0" { 0 } else { length(s)? };
+        *o = if cut.abs() <= CUT_SLACK_HU { 0 } else { cut };
+    }
+    out.iter().all(|v| *v >= 0).then_some(out)
+}
+
+/// `draw:transform`이 한 번 돌리고 옮기기만 하면 시계 방향 각도(0~359). 적힌 각도는 시계 반대 방향의 라디안이다. 옮긴 자리는 보지 않는다: 화면의 그림은
+/// 늘 글자처럼 놓인다.
+fn turned(v: &str) -> Option<u32> {
+    let mut angle = None;
+    let mut rest = v.trim();
+    while !rest.is_empty() {
+        let (name, more) = rest.split_once('(')?;
+        let (args, more) = more.split_once(')')?;
+        match name.trim() {
+            "translate" => {}
+            "rotate" if angle.is_none() => angle = Some(args.trim().parse::<f64>().ok().filter(|a| a.is_finite())?),
+            _ => return None,
+        }
+        rest = more.trim_start_matches([',', ' ']).trim();
+    }
+    Some((-angle.unwrap_or(0.0).to_degrees()).round().rem_euclid(360.0) as u32)
 }
 
 /// 문단 `f`가 그림 하나만 든 문단이면 그 그림.
@@ -121,7 +176,9 @@ pub(super) fn read_pic(xml: &str, ns: &[(String, String)], f: &Frag) -> Option<P
                     (None, "draw:frame") if found.is_none() && !*empty => {
                         let size = |k: &str| get(k).and_then(length).and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
                         let tag = f.range.start + ev.range.start..f.range.start + ev.range.end;
-                        found = Some(Picture { file: String::new(), width: size("svg:width"), height: size("svg:height"), alt: String::new(), tag });
+                        let own = |k: &str| get(k).map(str::to_owned);
+                        let (style, transform) = (own("draw:style-name"), own("draw:transform"));
+                        found = Some(Picture { file: String::new(), width: size("svg:width"), height: size("svg:height"), alt: String::new(), style, transform, tag });
                         inside = Some(ev.depth);
                     }
                     (Some(d), "draw:image") if ev.depth == d + 1 => {

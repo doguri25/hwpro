@@ -77,6 +77,14 @@ struct Style {
     text: TextProps,
     para: ParaProps,
     cell: CellProps,
+    pic: PicProps,
+}
+
+/// 그림 틀의 스타일에서 그림을 자르고 뒤집는 것(적힌 그대로).
+#[derive(Debug, Clone, Default)]
+struct PicProps {
+    clip: Option<String>,
+    mirror: Option<String>,
 }
 
 /// 문서의 스타일 모두.
@@ -321,7 +329,7 @@ impl Styles {
                     }
                     open = None;
                 }
-                "style:text-properties" | "style:paragraph-properties" | "style:table-cell-properties" => {
+                "style:text-properties" | "style:paragraph-properties" | "style:table-cell-properties" | "style:graphic-properties" => {
                     let Some((kind, own)) = &open else { continue };
                     let style = match own {
                         Some(n) => self.named.entry((kind.clone(), n.clone())).or_default(),
@@ -330,6 +338,10 @@ impl Styles {
                     match name.as_str() {
                         "style:text-properties" => style.text.read(attrs),
                         "style:paragraph-properties" => style.para.read(attrs),
+                        "style:graphic-properties" => {
+                            style.pic.clip = attr(attrs, "fo:clip").map(str::to_owned);
+                            style.pic.mirror = attr(attrs, "style:mirror").map(str::to_owned);
+                        }
                         _ => style.cell.read(attrs),
                     }
                 }
@@ -411,6 +423,12 @@ impl Styles {
             ratio: p.ratio,
             spacing: p.spacing.filter(|s| *s != 0).map(|s| gap_percent(s, size)),
         }
+    }
+
+    /// 그림 틀의 스타일 `style`이 정하는 (`fo:clip`, `style:mirror`).
+    pub fn picture(&self, style: Option<&str>) -> (Option<&str>, Option<&str>) {
+        let all = || self.defaults.get("graphic").into_iter().chain(self.chain("graphic", style));
+        (all().filter_map(|s| s.pic.clip.as_deref()).last(), all().filter_map(|s| s.pic.mirror.as_deref()).last())
     }
 
     /// 글자 스타일 `name`이 있는가.

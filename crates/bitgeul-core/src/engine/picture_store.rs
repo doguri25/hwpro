@@ -47,6 +47,50 @@ pub fn sniff(bytes: &[u8]) -> Result<(PicFormat, u32, u32), ErrorCode> {
     Ok((format, w, h))
 }
 
+/// 그림에 적힌 1인치의 점 수(가로, 세로). 적혀 있지 않으면 96이다. LibreOffice처럼 png는 pHYs(미터), jpg는 JFIF 머리만 본다(EXIF의 해상도는 보지 않는다).
+pub(crate) fn per_inch(bytes: &[u8]) -> (f64, f64) {
+    let known = match image::guess_format(bytes) {
+        Ok(ImageFormat::Png) => png_density(bytes),
+        Ok(ImageFormat::Jpeg) => jpeg_density(bytes),
+        Ok(ImageFormat::Bmp) => {
+            let at = |i: usize| Some(u32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?));
+            at(14).filter(|n| *n >= 40).and_then(|_| Some((f64::from(at(38)?) * 0.0254, f64::from(at(42)?) * 0.0254)))
+        }
+        _ => None,
+    };
+    known.filter(|(x, y)| (1.0..=100_000.0).contains(x) && (1.0..=100_000.0).contains(y)).unwrap_or((96.0, 96.0))
+}
+
+fn png_density(bytes: &[u8]) -> Option<(f64, f64)> {
+    let word = |i: usize| Some(u32::from_be_bytes(bytes.get(i..i.checked_add(4)?)?.try_into().ok()?));
+    let mut at = 8usize;
+    loop {
+        let len = word(at)? as usize;
+        match bytes.get(at + 4..at + 8)? {
+            b"pHYs" => return (*bytes.get(at + 16)? == 1).then_some((f64::from(word(at + 8)?) * 0.0254, f64::from(word(at + 12)?) * 0.0254)),
+            b"IDAT" => return None,
+            _ => at = at.checked_add(len)?.checked_add(12)?,
+        }
+    }
+}
+
+fn jpeg_density(bytes: &[u8]) -> Option<(f64, f64)> {
+    let mut at = 2usize;
+    while let [0xff, mark @ 0xe0..=0xef, a, b] = *bytes.get(at..at + 4)? {
+        let part = bytes.get(at + 4..at + 2 + usize::from(u16::from_be_bytes([a, b])))?;
+        if let (0xe0, [b'J', b'F', b'I', b'F', 0, _, _, unit, x0, x1, y0, y1, ..]) = (mark, part) {
+            let by = match unit {
+                1 => 1.0,
+                2 => 2.54,
+                _ => return None,
+            };
+            return Some((f64::from(u16::from_be_bytes([*x0, *x1])) * by, f64::from(u16::from_be_bytes([*y0, *y1])) * by));
+        }
+        at += 4 + part.len();
+    }
+    None
+}
+
 pub(crate) fn ext_of(format: PicFormat) -> &'static str {
     match format {
         PicFormat::Png => "png",

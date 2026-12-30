@@ -31,7 +31,7 @@ use super::journal::{EditJournal, NoteKind};
 use super::picture_store::PictureStore;
 use super::place::{self, page_range};
 use super::{boxes, note_make, DocEngine};
-use crate::protocol::{BoxEdge, BoxFill, CaptionSet, CaptionSide, CellStep, EditCmd, ErrorCode, PicCrop, PicFlip, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
+use crate::protocol::{BoxEdge, BoxFill, CaptionSet, CaptionSide, CellStep, EditCmd, ErrorCode, PicCrop, PicFlip, PicRef, PicShape, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
 use crate::redraw;
 
 /// 그려 보기·자리 찾기에서 앵커 쪽부터 더 볼 쪽 수.
@@ -827,6 +827,17 @@ pub(super) fn place_new(core: &mut DocumentCore, r: &PicRef, placement: Placemen
             placement_props(core, r, Some(Placement::Inline), to, &mut props);
         }
     }
+    set_props(core, r, &Value::Object(props))
+}
+
+/// 갓 글자처럼 놓은 그림을 받은 모양(`Reshape::laid`)대로 자르고 돌리고 뒤집는다.
+pub(super) fn shape_new(core: &mut DocumentCore, r: &PicRef, size: (u32, u32), shape: &PicShape) -> Result<(), EngineError> {
+    let reshape = Reshape::laid(core, resolve(core, r)?, size, shape).ok_or_else(|| EngineError::edit_failed("자를 수 없는 그림"))?;
+    let mut props = Map::new();
+    props.insert("horzFlip".into(), json!(shape.flip.horz));
+    props.insert("vertFlip".into(), json!(shape.flip.vert));
+    reshape.ready(picture_mut(core, r)?);
+    reshape.props(&mut props);
     set_props(core, r, &Value::Object(props))
 }
 

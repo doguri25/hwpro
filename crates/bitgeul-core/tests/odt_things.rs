@@ -396,3 +396,115 @@ fn pictures_are_shown_wherever_they_are() {
 fn resize(para: u32, width: u32, height: u32) -> EditCmd {
     EditCmd::SetPicture { target: PicRef { section: 0, para, cell: vec![], control: 0 }, width: Some(width), height: Some(height), natural: false, dx: 0, dy: 0, placement: None }
 }
+
+/// 가로 600점, 세로 400점의 그림들: 해상도를 적지 않은 png(96dpi로 본다), 300dpi인 png와 bmp, 150dpi인 jpg.
+fn dense() -> [(&'static str, Vec<u8>, f64); 4] {
+    let png = png_bytes(600, 400);
+    let mut chunk = b"pHYs".to_vec();
+    let per_meter = 11_811u32.to_be_bytes();
+    chunk.extend([per_meter, per_meter].concat());
+    chunk.push(1);
+    let crc = chunk.iter().fold(u32::MAX, |c, b| (0..8).fold(c ^ u32::from(*b), |c, _| if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 })) ^ u32::MAX;
+    // 머리 조각(IHDR) 바로 뒤.
+    let png300 = [&png[..33], &9u32.to_be_bytes(), &chunk, &crc.to_be_bytes(), &png[33..]].concat();
+    let img = image::load_from_memory(&png).unwrap().to_rgb8();
+    let mut jpg = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new(&mut jpg);
+    enc.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(150));
+    enc.encode_image(&img).unwrap();
+    let mut bmp = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+    let mut bmp = bmp.into_inner();
+    bmp[38..46].copy_from_slice(&[11_811u32.to_le_bytes(), 11_811u32.to_le_bytes()].concat());
+    [("Pictures/a.png", png, 96.0), ("Pictures/b.png", png300, 300.0), ("Pictures/c.jpg", jpg, 150.0), ("Pictures/d.bmp", bmp, 300.0)]
+}
+
+/// 잘라 놓은 그림은 잘린 대로, 돌려 놓은 그림은 돌아간 대로 보인다. 자른 길이는 원래 그림의 실제 크기(해상도)에 견준 것이다. 그림을 고치거나
+/// 지웠다 되돌려도 원문의 자르기와 돌리기는 그대로다.
+#[test]
+fn pictures_are_shown_cropped_and_turned() {
+    let clip = |t: f64, r: f64, b: f64, l: f64| format!("fo:clip=\"rect({t:.3}cm, {r:.3}cm, {b:.3}cm, {l:.3}cm)\"");
+    for (name, bytes, dpi) in &dense() {
+        let (w, h) = (600.0 / dpi * 2.54, 400.0 / dpi * 2.54);
+        let b = Bench::new("글.odt", &with(&clip(h * 0.1, w * 0.5, 0.0, w * 0.25), "", &[name], &[(name, PNG, bytes)]));
+        let (crop, angle, flip, size) = shown(&b).unwrap();
+        let near = crop.iter().zip([1000, 5000, 0, 2500]).all(|(a, b)| a.abs_diff(b) <= 10);
+        assert!(near && angle == 0 && !flip && size == [300, 200], "{name}: {crop:?} {angle} {size:?}");
+        b.same(name);
+        b.run(resize(1, 6_000, 4_000));
+        b.same("크기");
+        assert!(b.body().contains("fo:clip=\"rect("));
+        b.back();
+    }
+    let (name, bytes, _) = &dense()[0];
+    let turn = |v: &str| format!(" draw:transform=\"{v}\"");
+    let half = clip(0.0, 600.0 / 96.0 * 2.54 / 2.0, 0.0, 0.0);
+    for (style, more, want) in [
+        ("", turn("rotate (1.5707963267949) translate (0cm 3cm)"), ([0; 4], 270, false, [200, 300])),
+        ("", turn("rotate (-1.5707963267949)"), ([0; 4], 90, false, [200, 300])),
+        ("", turn("translate (-1.5cm -1cm) rotate (0.523598775598299) translate (1.5cm 1cm)"), ([0; 4], 330, false, [360, 323])),
+        ("", turn("translate (1cm 0cm)"), ([0; 4], 0, false, [300, 200])),
+        ("", turn("rotate (3.14159265358979)"), ([0; 4], 180, false, [300, 200])),
+        ("style:mirror=\"none\" fo:clip=\"rect(0cm, 0cm, 0cm, 0cm)\"", String::new(), ([0; 4], 0, false, [300, 200])),
+        ("fo:clip=\"rect(0in 0in 0in 0in)\"", turn("rotate (0) translate (0cm 0cm)"), ([0; 4], 0, false, [300, 200])),
+        ("fo:clip=\"auto\"", String::new(), ([0; 4], 0, false, [300, 200])),
+        ("style:mirror=\"horizontal\"", String::new(), ([0; 4], 0, true, [300, 200])),
+        (&half, turn("rotate (1.5707963267949) translate (0cm 3cm)"), ([0, 5000, 0, 0], 270, false, [200, 300])),
+        // 자르기의 변은 화면에서 뒤집힌 그림을 본 대로 적는다.
+        (&format!("style:mirror=\"horizontal\" {half}"), String::new(), ([0, 0, 0, 5000], 0, true, [300, 200])),
+    ] {
+        let b = Bench::new("글.odt", &with(style, &more, &[name], &[(name, PNG, bytes)]));
+        let what = format!("{style} {more}");
+        let got = shown(&b).unwrap_or_else(|| panic!("{what}: 안 보임"));
+        let near = got.0.iter().zip(want.0).all(|(a, b)| a.abs_diff(b) <= 10) && got.3.iter().zip(want.3).all(|(a, b)| (a - b).abs() <= 1);
+        assert!(near && (got.1, got.2) == (want.1, want.2), "{what}: {got:?}, 바라는 것 {want:?}");
+        b.run(type_at(0, 1, "글"));
+        b.same(&what);
+        let was = b.body();
+        // 두 배로: 바로 세운 크기로 적힌다.
+        let (w, h) = b.now(|e| { let p = e.core_for_test().document().sections[0].paragraphs[1].controls.iter().find_map(|c| if let Control::Picture(p) = c { Some((p.common.width, p.common.height)) } else { None }); p.unwrap() });
+        b.run(resize(1, w * 2, h * 2));
+        b.same(&format!("{what} 두 배"));
+        let bare = |x: &str| x.split("svg:width=\"").map(|s| s.split_once("svg:height=\"").map_or(s, |s| s.1.split_once('"').unwrap().1).to_owned()).collect::<String>();
+        assert_eq!(bare(&b.body()), bare(&was), "{what}");
+        let wide: f64 = b.body().split("svg:width=\"").nth(1).unwrap().split("pt\"").next().unwrap().parse().unwrap();
+        assert!((wide - 170.08).abs() < 0.3, "{what}: {wide}");
+        b.run(drop_picture(1));
+        b.same(&format!("{what} 지움"));
+        b.m.undo(&b.id).unwrap();
+        b.same(&format!("{what} 되돌림"));
+        b.back();
+    }
+}
+
+/// 바르게 옮길 수 없는 자르기와 돌리기는 틀린 그림을 보이지 않고 잠긴 문단으로 둔다. 원문은 그대로다.
+#[test]
+fn pictures_that_cannot_be_shown_right_stay_locked() {
+    let (name, bytes, _) = &dense()[0];
+    let turn = |v: &str| format!(" draw:transform=\"{v}\"");
+    for (style, more) in [
+        ("", turn("skewX (0.5)")),
+        ("", turn("rotate (0.5) skewX (0.5) translate (0cm 0cm)")),
+        ("", turn("scale (2 1)")),
+        ("", turn("matrix (1 0 0 1 0cm 0cm)")),
+        ("", turn("rotate (0.5) rotate (0.5)")),
+        ("", turn("rotate (90deg)")),
+        ("", turn("엉뚱한 것")),
+        ("fo:clip=\"rect(0cm, -1cm, 0cm, 0cm)\"", String::new()),
+        ("fo:clip=\"rect(auto, 1cm, auto, auto)\"", String::new()),
+        ("fo:clip=\"rect(0cm, 10%, 0cm, 0cm)\"", String::new()),
+        ("fo:clip=\"rect(0cm, 10cm, 0cm, 10cm)\"", String::new()),
+        ("fo:clip=\"rect(0cm, 1cm)\"", String::new()),
+        ("style:mirror=\"vertical\"", String::new()),
+        ("style:mirror=\"horizontal-on-even\"", String::new()),
+    ] {
+        let b = Bench::new("글.odt", &with(style, &more, &[name], &[(name, PNG, bytes)]));
+        let what = format!("{style} {more}");
+        assert_eq!(shown(&b), None, "{what}");
+        assert_eq!(b.m.edit(&b.id, vec![type_at(1, 0, "글")]).map(|r| r.revision), Err(ErrorCode::PartLocked), "{what}");
+        b.run(type_at(0, 1, "글"));
+        b.same(&what);
+        assert!(b.body().contains(&more) && b.body().contains(style), "{what}");
+        b.back();
+    }
+}
