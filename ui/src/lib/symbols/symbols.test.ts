@@ -26,6 +26,18 @@ describe('기호', () => {
     expect(chars('')).toHaveLength(SYMBOLS.length);
   });
 
+  test('보일 이름은 하나고 겹치지 않는다. 다른 이름은 보이지 않고 찾을 때만 쓴다', () => {
+    const names = SYMBOLS.map((s) => s.name);
+    expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
+    expect(names.filter((n) => /[|]|^\s|\s$|^(단위|수학|화폐) /.test(n))).toEqual([]);
+    const hint = (q: string) => symbolItems(q, {})[0].hint;
+    expect(['원', '당구장', '수컷', '넓이', '원주율'].map((q) => [chars(q)[0], hint(q)])).toEqual([['○', '흰 동그라미'], ['※', '참고표'], ['♂', '남자'], ['㎡', '제곱미터'], ['π', '파이']]);
+    // 이름과 찾을 말에 나뉘어 있어도 함께 맞는다.
+    expect(chars('흰 동그라미 원')).toEqual(['○']);
+    expect(chars('괄호 낫표 열기 겹')).toEqual(['『']);
+    expect(chars('단위 넓이')).toEqual(['㎡', '㎢', '㏊']);
+  });
+
   test('최근 쓴 것이 앞에 오고, 저장한 값이 깨져도 목록은 나온다', () => {
     rememberSymbol('★');
     rememberSymbol('→');
@@ -39,7 +51,7 @@ describe('기호', () => {
   test('목록 줄은 막대 글에 걸러지지 않고 글자를 보인다', () => {
     const items = symbolItems('동그라미', {});
     expect(filterItems(items, '/기호 동그라미')).toEqual(items);
-    expect(items[0]).toMatchObject({ id: 'sym:25cb', label: '○', hint: '흰 동그라미 원' });
+    expect(items[0]).toMatchObject({ id: 'sym:25cb', label: '○', hint: '흰 동그라미' });
     expect(symbolItems('', { disabled: true }).every((i) => i.disabled)).toBe(true);
   });
 });
