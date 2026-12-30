@@ -151,6 +151,8 @@
   let fanNow = $state(Date.now());
   /** 입력 막대에 초점이 있다(글자 도구는 그동안 숨는다). */
   let barFocused = $state(false);
+  /** 막대 위에 뜬 명령 목록의 높이. */
+  let barList = $state(0);
   /** 브라우저 길의 `/그림`이 여는 숨긴 파일 칸(앱은 Rust 파일 고르기를 쓴다). */
   let pictureInput = $state<HTMLInputElement>();
   /** 입력 막대가 보이는 화면인가(준비된 문서의 쪽 보기). 알림이 막대를 가리지 않게 자리를 올린다. */
@@ -2402,8 +2404,8 @@
   askPower={() => backend.appPower().then((r) => r.power)}
 />
 
-<!-- --strip: 보낼 글이 막대 위를 덮은 만큼 알림을 위로 올린다. -->
-<div class="screen" data-state={!tab ? 'empty' : tab.status.state} style:--strip="{aiPreview.tall && aiPreview.tall + 8}px">
+<!-- --strip: 보낼 글이나 명령 목록이 막대 위를 덮은 만큼 알림을 위로 올린다. -->
+<div class="screen" data-state={!tab ? 'empty' : tab.status.state} style:--strip="{(aiPreview.tall && aiPreview.tall + 8) + barList}px">
   <span class="sr-only" tabindex="-1" bind:this={restSpot}></span>
   <header class="top">
     {#if tab}
@@ -2469,7 +2471,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} items={barItems} scope={barScope} onpick={(it) => ((barEntered = true), void onpickItem(it))} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? ((barEntered = true), void runCommand(e.text)) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId || briefAi.waiting === tab.docId || formAi.waiting === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === aiPreview.off ? '' : aiPreview.off) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} {onblank} aside={barAside} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} bind:listHeight={barList} items={barItems} scope={barScope} onpick={(it) => ((barEntered = true), void onpickItem(it))} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? ((barEntered = true), void runCommand(e.text)) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId || briefAi.waiting === tab.docId || formAi.waiting === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === aiPreview.off ? '' : aiPreview.off) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} {onblank} aside={barAside} />
       {@const shown = sendCard ?? strip}
       {#if shown}
         <SendCard bind:this={sendView} session={aiPreview} of={shown} onsend={() => void sendFromCard()} onlook={() => void aiEnter(stripPrefix(tab?.view.bar ?? '', 'edit'))} onback={() => (form.shown ? featureLayer?.focusForm() : brief.shown && featureLayer?.focusBrief())} inbar={(el) => el.closest('.bar') !== null} inpaper={(el) => el.matches('.scroller, .surface')} tobar={() => bar?.focus()} />
