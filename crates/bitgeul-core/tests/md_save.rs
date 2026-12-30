@@ -743,3 +743,50 @@ fn task_lists_are_edited_in_place() {
     let back = read();
     assert!(back == src || e.m.undo(&id).unwrap().is_some(), "{back}");
 }
+
+/// `src`에 `cmds`를 하나씩 넣고 저장한다: 디스크, 원문 보기의 줄(고친 줄이면 앞에 `*`), 새로 연 문단을 준다. 되돌리면 처음 바이트다.
+fn typed(e: &Env, src: &str, cmds: Vec<EditCmd>) -> (String, Vec<String>, Vec<String>) {
+    let path = e.put("줄끝.md", src.as_bytes());
+    let id = e.open(&path);
+    for c in cmds {
+        e.edit(&id, vec![c]).unwrap();
+    }
+    let source = e.m.source(&id).unwrap_or_else(|x| panic!("{src:?}: 원문 보기 {x:?}"));
+    let lines = source.lines.iter().map(|l| format!("{}{}", if l.changed { "*" } else { "" }, l.text)).collect();
+    assert!(matches!(e.save(&id), SaveState::Saved { .. }), "{src:?}: {:?}", e.save(&id));
+    let disk = std::fs::read_to_string(&path).unwrap();
+    let again = e.open(&e.put("다시.md", disk.as_bytes()));
+    let texts = e.texts(&again);
+    assert_eq!(texts, e.texts(&id), "{src:?}: 화면과 저장본");
+    e.m.close(&again).unwrap();
+    while e.m.undo(&id).unwrap().is_some() {}
+    e.save(&id);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), src, "되돌리면 처음 바이트");
+    e.m.close(&id).unwrap();
+    (disk, lines, texts)
+}
+
+fn ins(para: u32, offset: u32, text: &str) -> EditCmd {
+    EditCmd::InsertText { at: pos(para, offset), text: text.into() }
+}
+
+/// 빈칸만 든 줄로 된 파일에 친 글도 저장된다. 글 뒤에 남은 빈칸은 줄바꿈 표시가 되므로 떼고, 다른 줄은 그대로다.
+#[test]
+fn typing_into_a_blank_file_is_saved() {
+    let e = env();
+    for (src, want) in [
+        ("", "안녕"),
+        ("\n", "안녕\n"),
+        ("  \n", "안녕\n"),
+        ("\t\n", "안녕\n"),
+        ("\u{feff}  \n", "\u{feff}안녕\n"),
+        ("  \n\n", "안녕\n\n"),
+        ("  \n  \n", "안녕\n  \n"),
+        ("  \r\n\r\n", "안녕\r\n\r\n"),
+        ("  \r", "안녕\r"),
+    ] {
+        assert_eq!(typed(&e, src, vec![ins(0, 0, "안녕")]).0, want, "{src:?}");
+        let more = typed(&e, src, vec![ins(0, 0, "안녕"), EditCmd::SplitParagraph { at: pos(0, 2) }, ins(1, 0, "하세요")]);
+        assert_eq!(more.2, ["안녕", "하세요"], "{src:?}: {more:?}");
+    }
+}
