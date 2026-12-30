@@ -6,7 +6,7 @@ mod odt_kit;
 use bitgeul_core::protocol::{EditCmd, ErrorCode, PicRef, TableRef, TextPos};
 use bitgeul_core::testkit::png_bytes;
 use rhwp::model::control::Control;
-use odt_kit::{at, cell, frame, lo_odt, p, table, with_media, Bench, THINGS};
+use odt_kit::{at, cell, frame, lo_odt, p, part, table, with_media, Bench, THINGS};
 
 fn t(para: u32) -> TableRef {
     TableRef { section: 0, para, cell: vec![], control: 0 }
@@ -342,4 +342,57 @@ fn a_new_table_is_saved_as_shown() {
         }
     }
     assert!(bad.is_empty(), "화면과 저장본이 다르다\n{bad}");
+}
+
+/// 문단 1의 그림: (위·오른쪽·아래·왼쪽에서 잘라 낸 만분율, 시계 방향 각도, 좌우로 뒤집음, 바깥 네모의 0.1mm 너비와 높이). 안 보이면 None.
+fn shown(b: &Bench) -> Option<([u32; 4], u32, bool, [i64; 2])> {
+    let all = b.m.pictures(&b.id, vec![0]).unwrap();
+    let x = all.pages[0].pictures.first()?;
+    let s = x.shape.unwrap();
+    let c = s.crop.unwrap();
+    let mm = |v: f32| (f64::from(v) * 254.0 / 96.0).round() as i64;
+    Some(([c.top, c.right, c.bottom, c.left], s.angle, s.flip.horz, [mm(x.width), mm(x.height)]))
+}
+
+const PNG: &str = "image/png";
+
+fn with(style: &str, more: &str, images: &[&str], files: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    let g = format!("<style:style style:name=\"GX\" style:family=\"graphic\"><style:graphic-properties style:wrap=\"none\" {style}/></style:style>");
+    with_media(&lo_odt(&(THINGS.to_owned() + &g), &(s("앞") + &p("PC", &frame("GX", more, images)) + &s("뒤"))), files)
+}
+
+/// 그림의 파일이 묶음 안에 있으면 폴더 이름과 상관없이 보이고, 대체 그림이 여럿이면 그릴 수 있는 것을 보인다. 바깥 주소와 없는 파일은 보이지 않는다.
+#[test]
+fn pictures_are_shown_wherever_they_are() {
+    let png = png_bytes(60, 40);
+    let svg: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"60\" height=\"40\"><rect width=\"60\" height=\"40\"/></svg>";
+    let files: &[(&str, &str, &[u8])] = &[("media/image1.png", PNG, &png), ("Pictures/a.png", PNG, &png), ("Pictures/b.svg", "image/svg+xml", svg), ("그림 1.png", PNG, &png), ("mimetype.png/x", PNG, &png)];
+    for images in [&["media/image1.png"][..], &["./media/image1.png"], &["Pictures/b.svg", "Pictures/a.png"], &["Pictures/a.png", "Pictures/b.svg"], &["그림 1.png"]] {
+        let b = Bench::new("글.odt", &with("", " style:rel-width=\"scale\" style:rel-height=\"scale\"", images, files));
+        assert_eq!(shown(&b), Some(([0; 4], 0, false, [300, 200])), "{images:?}");
+        b.run(type_at(0, 1, "글"));
+        b.same(&format!("{images:?}"));
+        b.run(drop_picture(1));
+        b.same("지움");
+        b.back();
+        // 크기를 바꾸면 틀의 크기만 바뀐다.
+        let b = Bench::new("글.odt", &with("", "", images, files));
+        let inner = |x: &str| x[x.find("<draw:image").unwrap()..x.find("</draw:frame>").unwrap()].to_owned();
+        let was = inner(&part(&b.orig, "content.xml"));
+        b.run(resize(1, 6_000, 4_000));
+        b.same("크기");
+        assert_eq!(inner(&b.body()), was);
+        b.back();
+    }
+    for image in ["http://example.com/a.png", "file:///media/image1.png", "/media/image1.png", "../media/image1.png", "Pictures/../media/image1.png", "media/none.png", "Pictures/b.svg", "content.xml", "", "#a"] {
+        let b = Bench::new("글.odt", &with("", "", &[image], files));
+        assert_eq!(shown(&b), None, "{image}");
+        b.run(type_at(0, 1, "글"));
+        b.same(image);
+        b.back();
+    }
+}
+
+fn resize(para: u32, width: u32, height: u32) -> EditCmd {
+    EditCmd::SetPicture { target: PicRef { section: 0, para, cell: vec![], control: 0 }, width: Some(width), height: Some(height), natural: false, dx: 0, dy: 0, placement: None }
 }

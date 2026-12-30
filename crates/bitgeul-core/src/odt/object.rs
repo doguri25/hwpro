@@ -1,6 +1,6 @@
 //! 문단 자리에 놓이는 것: 그림과 새 표.
 //!
-//! - 읽기: 글 없이 그림(`draw:frame` > `draw:image`) 하나만 든 문단이 그림 문단이다(`read_pic`). 묶음 안의 그림(`Pictures/…`)만 보인다. 다른 것이 함께
+//! - 읽기: 글 없이 그림(`draw:frame` > `draw:image`) 하나만 든 문단이 그림 문단이다(`read_pic`). 묶음 안의 그림만 보인다. 다른 것이 함께
 //!   든 문단은 앞처럼 잠긴 글이다.
 //! - 그림 넣기: 새 문단 하나에 글자처럼 놓는다. 그림 파일은 묶음에 새 항목으로 더하고 `manifest.xml`에 한 줄을 적는다(`write.rs`). 이름은 바이트에서
 //!   정하므로 같은 그림은 한 번만 든다.
@@ -81,6 +81,23 @@ pub struct Picture {
     pub(super) tag: Range<usize>,
 }
 
+/// 묶음 안 이름이 될 수 있는 주소이면 그 이름. 바깥 주소와 묶음의 뿌리를 벗어나는 것은 아니다.
+fn inside(href: &str) -> Option<&str> {
+    let name = href.strip_prefix("./").unwrap_or(href);
+    let outside = name.is_empty() || name.starts_with(['/', '#']) || name.contains([':', '\\']) || name.split('/').any(|s| s == "..");
+    (!outside).then_some(name)
+}
+
+/// 대체 그림이 여럿일 때 먼저 볼 차례: 그릴 수 있는 것, svg 아닌 것, 나머지. 차례가 같으면 앞의 것이다.
+fn rank(file: &str) -> u8 {
+    let ext = file.rsplit_once('.').map_or(String::new(), |e| e.1.to_ascii_lowercase());
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" => 0,
+        "svg" => 2,
+        _ => 1,
+    }
+}
+
 /// 문단 `f`가 그림 하나만 든 문단이면 그 그림.
 pub(super) fn read_pic(xml: &str, ns: &[(String, String)], f: &Frag) -> Option<Picture> {
     if f.editable || !f.plain_text.is_empty() || f.empty_element {
@@ -107,12 +124,11 @@ pub(super) fn read_pic(xml: &str, ns: &[(String, String)], f: &Frag) -> Option<P
                         found = Some(Picture { file: String::new(), width: size("svg:width"), height: size("svg:height"), alt: String::new(), tag });
                         inside = Some(ev.depth);
                     }
-                    // 대체 그림이 여럿이면 첫째다.
                     (Some(d), "draw:image") if ev.depth == d + 1 => {
                         let pic = found.as_mut()?;
-                        if pic.file.is_empty() {
-                            let href = get("xlink:href")?;
-                            pic.file = href.strip_prefix("./").unwrap_or(href).to_owned();
+                        let file = self::inside(get("xlink:href")?)?;
+                        if pic.file.is_empty() || rank(file) < rank(&pic.file) {
+                            pic.file = file.to_owned();
                         }
                         // 그림 안의 글(글상자처럼 쓰는 것)은 보이지 못한다.
                         if !*empty {
@@ -144,7 +160,7 @@ pub(super) fn read_pic(xml: &str, ns: &[(String, String)], f: &Frag) -> Option<P
             _ => return None,
         }
     }
-    found.filter(|p| p.file.starts_with("Pictures/") && !p.file.contains(".."))
+    found.filter(|p| !p.file.is_empty())
 }
 
 /// 그림 틀의 태그 `tag`에서 크기만 바꾼 것.
