@@ -391,7 +391,7 @@ fn a_placeholder_written_differently_keeps_the_number() {
     for (find, replace) in [
         ("문의 〔전화1〕", "연락처 〔전화 1〕"),
         ("문의 〔전화1〕", "연락처 [전화1]"),
-        ("문의 〔전화1〕", "연락처 (전화1)"),
+        ("문의 (전화1)", "연락처 (전화1)"),
         ("문의 〔전화1〕", "연락처 〔전화１〕"),
         ("문의 〔전화1〕", "연락처 〔 전화1 〕"),
         ("문의 〔전화1〕", "연락처 【전화1】"),
@@ -405,6 +405,24 @@ fn a_placeholder_written_differently_keeps_the_number() {
     for replace in ["연락처 〔전화 2〕", "연락처 〔전화번호1〕"] {
         let server = ok_server(&reply(json!([{ "paragraph": "p0.1", "find": "문의 〔전화1〕", "replace": replace, "reason": "" }])));
         assert_eq!(provider(&server).suggest(&req()).unwrap_err(), ErrorCode::AiNotFound, "{replace}");
+    }
+}
+
+/// 문서에서 번호를 묶은 소괄호는 AI가 자리표의 괄호를 빼고 답해도 남는다.
+#[test]
+fn brackets_around_a_number_stay() {
+    let text = "비상 연락망 (010-1234-5678)";
+    let r = SuggestReq { paras: vec![para(0, text)], from: pos(0, 0), to: pos(0, text.chars().count() as u32), prompt: "띄어쓰기".into() };
+    for (find, replace) in [
+        ("비상 연락망 (〔전화1〕)", "비상연락망(전화1)"),
+        ("비상 연락망 (전화1)", "비상연락망(전화1)"),
+        ("비상 연락망 (〔전화1〕)", "비상연락망(〔전화1)"),
+        ("비상 연락망", "비상연락망"),
+    ] {
+        let fake = FakeProvider::new(FakeAnswer::Json(reply(json!([{ "paragraph": "p0.0", "find": find, "replace": replace, "reason": "" }]))));
+        let c = fake.suggest(&r).unwrap().changes.remove(0);
+        let n = |s: &str| s.contains("010-1234-5678");
+        assert_eq!((n(&c.find), c.replace.replace("(010-1234-5678)", "()")), (find.contains('('), if find.contains('(') { "비상연락망()" } else { "비상연락망" }.to_owned()), "{replace}");
     }
 }
 

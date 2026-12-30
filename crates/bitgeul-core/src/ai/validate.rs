@@ -107,7 +107,7 @@ fn one(raw: RawChange, ctx: &Context, mapping: &Mapping) -> Option<(usize, u32, 
     if raw.find.chars().count() > MAX_TEXT || raw.replace.chars().count() > MAX_TEXT {
         return None;
     }
-    let find = mask::unmask(mapping, &raw.find).ok()?;
+    let find = mask::unmask_find(mapping, &raw.find).ok()?;
     let replace = mask::unmask_change(mapping, &raw.find, &raw.replace).ok()?;
     let reason = mask::unmask(mapping, &raw.reason).unwrap_or_default();
     if find.is_empty() || find == replace {

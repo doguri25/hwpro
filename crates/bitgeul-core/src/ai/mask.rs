@@ -60,6 +60,8 @@ pub struct Mapping {
     reserved: Vec<String>,
     /// 원문에 자리표와 비슷하게 적힌 글(`[전화1]`, `전화1`)의 자리표. 그 번호를 쓰지 않아야 답의 비슷한 글이 어느 쪽인지 갈린다.
     alike: BTreeSet<String>,
+    /// 원문에서 자리표를 바로 묶고 있던 괄호의 종류([`bracket`]). 자리표의 괄호가 아니라 글의 것이다.
+    boxed: BTreeSet<(String, usize)>,
 }
 
 impl std::fmt::Debug for Mapping {
@@ -210,7 +212,10 @@ fn cover_all(texts: &[&str], find: impl Fn(usize, &[char]) -> Vec<Span>) -> (Vec
                 .into_iter()
                 .map(|(a, b, kind)| {
                     let value: String = chars[a..b].iter().collect();
-                    (a, b, m.placeholder_for(kind, &value, &mut counters))
+                    let token = m.placeholder_for(kind, &value, &mut counters);
+                    let around = [a.checked_sub(1).and_then(|k| bracket(OPEN, chars[k])), chars.get(b).and_then(|ch| bracket(CLOSE, *ch))];
+                    m.boxed.extend(around.into_iter().flatten().filter(|kind| *kind != OWN).map(|kind| (token.clone(), kind)));
+                    (a, b, token)
                 })
                 .collect();
             Covered { chars, spots }
@@ -229,10 +234,17 @@ pub fn unmask(m: &Mapping, s: &str) -> Result<String, UnknownPlaceholder> {
     }
 }
 
+/// 문서에서 찾을 글을 되돌린다. 원문에서 소괄호로 묶지 않은 번호면 소괄호는 자리표의 괄호를 달리 적은 것이다.
+pub(super) fn unmask_find(m: &Mapping, find: &str) -> Result<String, UnknownPlaceholder> {
+    unmask(m, &tidied(m, find, false))
+}
+
 /// 글 `find`를 바꿀 글 `replace`를 되돌린다. `find`에 있던 자리표가 사라지고 괄호만 뗀 글(`전화1`)이 남았으면 그것이 자리표다. 알아볼 수 없게
 /// 적었으면(`〔전화번호1〕`) `Err`: 번호가 그 글자로 바뀌지 않게 한다.
 pub(super) fn unmask_change(m: &Mapping, find: &str, replace: &str) -> Result<String, UnknownPlaceholder> {
-    let (find, mut replace) = (tidied(m, find), tidied(m, replace));
+    // 찾을 글에 자리표의 괄호를 소괄호로 적었으면 바꿀 글의 소괄호도 그렇다.
+    let round = tidied(m, find, false) == tidied(m, find, true);
+    let (find, mut replace) = (tidied(m, find, round), tidied(m, replace, round));
     let mut lost = false;
     for token in placeholder_tokens(&find).iter().filter(|t| m.get(t).is_some()) {
         if replace.contains(token.as_str()) {
@@ -258,27 +270,47 @@ pub(super) fn unmask_change(m: &Mapping, find: &str, replace: &str) -> Result<St
     unmask(m, &replace)
 }
 
-/// 자리표를 묶는 괄호로 볼 것들. 짝이 맞지 않아도 된다.
+/// 자리표를 묶는 괄호로 볼 것들. 짝이 맞지 않아도 된다. `[`, `(`, `{`와 그 전각은 종류가 같다([`bracket`]).
 const OPEN: &str = "〔[({<【〈《「『［（｛〖";
 const CLOSE: &str = "〕])}>】〉》」』］）｝〗";
+/// 괄호의 종류: 자리표의 것과 소괄호.
+const OWN: usize = 0;
+const ROUND: usize = 2;
 
-/// `s` 맨 앞의, 자리표와 비슷한 글(`〔전화 1〕`, `[전화1]`, `〔전화１〕`)의 길이(바이트)와 그 자리표.
-fn alike(s: &str) -> Option<(usize, String)> {
+/// `set`에 든 괄호 `ch`의 종류.
+fn bracket(set: &str, ch: char) -> Option<usize> {
+    let i = set.chars().position(|c| c == ch)?;
+    Some(if (10..=12).contains(&i) { i - 9 } else { i })
+}
+
+/// 자리표와 비슷한 글(`〔전화 1〕`, `[전화1]`, `〔전화１〕`).
+struct Alike {
+    token: String,
+    /// 길이(바이트).
+    len: usize,
+    open: char,
+    close: char,
+}
+
+/// `s` 맨 앞의, 자리표와 비슷한 글.
+fn alike(s: &str) -> Option<Alike> {
     let blank = |c: char| c.is_whitespace() && c != '\n';
-    let inner = s.strip_prefix(|c| OPEN.contains(c))?.trim_start_matches(blank);
+    let open = s.chars().next().filter(|c| OPEN.contains(*c))?;
+    let inner = s[open.len_utf8()..].trim_start_matches(blank);
     let tag = TAGS.iter().find(|t| inner.starts_with(**t))?;
     let rest = inner[tag.len()..].trim_start_matches(blank);
     let digit = |c: char| c.to_digit(10).or_else(|| u32::from(c).checked_sub(0xFF10).filter(|d| *d < 10));
     let number: String = rest.chars().map_while(digit).map(|d| d.to_string()).collect();
-    let rest = rest.trim_start_matches(|c| digit(c).is_some()).trim_start_matches(blank).strip_prefix(|c| CLOSE.contains(c))?;
-    (1..=9).contains(&number.len()).then(|| (s.len() - rest.len(), format!("〔{tag}{number}〕")))
+    let rest = rest.trim_start_matches(|c| digit(c).is_some()).trim_start_matches(blank);
+    let close = rest.chars().next().filter(|c| CLOSE.contains(*c))?;
+    (1..=9).contains(&number.len()).then(|| Alike { token: format!("〔{tag}{number}〕"), len: s.len() - rest.len() + close.len_utf8(), open, close })
 }
 
 /// 글에 든, 자리표와 비슷하지만 자리표는 아닌 글의 자리표들. 괄호 없이 적은 것(`전화1`)도 센다.
 fn alike_tokens(t: &str) -> Vec<String> {
     let mut v = Vec::new();
     for (k, _) in t.char_indices().filter(|(_, c)| OPEN.contains(*c)) {
-        v.extend(alike(&t[k..]).filter(|(n, token)| t[k..k + n] != *token).map(|(_, token)| token));
+        v.extend(alike(&t[k..]).filter(|a| t[k..k + a.len] != a.token).map(|a| a.token));
     }
     for tag in TAGS {
         for (k, _) in t.match_indices(tag).filter(|(k, _)| !t[..*k].ends_with('〔')) {
@@ -290,24 +322,56 @@ fn alike_tokens(t: &str) -> Vec<String> {
 }
 
 /// AI가 조금 다르게 적은 자리표를 제 꼴로 고친 글. 보낸 적 없는 번호면 `〔…〕`로 적은 것만 고친다(되돌릴 때 모르는 자리표로 걸린다): 다른 괄호의 것은
-/// 보통 글일 수 있다.
-fn tidied(m: &Mapping, s: &str) -> String {
+/// 보통 글일 수 있다. 원문에서 그 번호를 묶었던 괄호는 글의 것이라 남기고, 한쪽만 적었으면 짝을 맞춘다. `round`면 소괄호도 늘 글의 것이다.
+fn tidied(m: &Mapping, s: &str, round: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(c) = rest.chars().next() {
-        let found = alike(rest).filter(|(_, token)| m.get(token).is_some() || (c == '〔' && !m.alike.contains(token)));
-        let (n, text) = found.map_or((c.len_utf8(), None), |(n, token)| (n, Some(token)));
-        out.push_str(text.as_deref().unwrap_or(&rest[..n]));
-        rest = &rest[n..];
+        let Some(a) = alike(rest).filter(|a| m.get(&a.token).is_some() || (c == '〔' && !m.alike.contains(&a.token))) else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        rest = &rest[a.len..];
+        let texts = |kind: &usize| (round && *kind == ROUND) || m.boxed.contains(&(a.token.clone(), *kind));
+        let (open, close) = (bracket(OPEN, a.open).filter(texts), bracket(CLOSE, a.close).filter(texts));
+        let mate = |from: &str, to: &str, c: char| from.chars().position(|x| x == c).and_then(|i| to.chars().nth(i));
+        let (before, after) = match (open, close) {
+            // `((전화1))`: 글의 괄호는 바깥에 이미 있다.
+            (Some(o), Some(_)) if out.chars().last().and_then(|c| bracket(OPEN, c)) == Some(o) && rest.chars().next().and_then(|c| bracket(CLOSE, c)) == Some(o) => (None, None),
+            (Some(_), Some(_)) => (Some(a.open), Some(a.close)),
+            (Some(o), None) => (Some(a.open), mate(OPEN, CLOSE, a.open).filter(|_| !lone(rest.chars().take_while(|c| *c != '\n'), OPEN, CLOSE, o))),
+            (None, Some(k)) => (mate(CLOSE, OPEN, a.close).filter(|_| !lone(out.chars().rev().take_while(|c| *c != '\n'), CLOSE, OPEN, k)), Some(a.close)),
+            (None, None) => (None, None),
+        };
+        out.extend(before);
+        out.push_str(&a.token);
+        out.extend(after);
     }
     out
+}
+
+/// 글에 종류 `kind`의, 짝이 없는 끝 괄호(`to`)가 있는가. 거꾸로 읽는 글이면 `from`과 `to`를 바꾸어 준다.
+fn lone(text: impl Iterator<Item = char>, from: &str, to: &str, kind: usize) -> bool {
+    let mut depth = 0;
+    for c in text {
+        if bracket(from, c) == Some(kind) {
+            depth += 1;
+        } else if bracket(to, c) == Some(kind) {
+            if depth == 0 {
+                return true;
+            }
+            depth -= 1;
+        }
+    }
+    false
 }
 
 /// 아는 자리표만 원래 값으로 되돌리고 모르는 자리표는 글자 그대로 둔다(녹음 요약: 항목을 버리지 않고 "근거 없음"으로 둔다).
 /// 둘째 값은 모두 아는 자리표였는가.
 pub fn unmask_known(m: &Mapping, s: &str) -> (String, bool) {
     let mut all_known = true;
-    let s = tidied(m, s);
+    let s = tidied(m, s, true);
     let mut out = String::with_capacity(s.len());
     let mut rest = s.as_str();
     while let Some(k) = rest.find('〔') {
@@ -964,7 +1028,7 @@ mod tests {
     #[test]
     fn placeholders_written_a_little_differently_come_back() {
         let (_, m) = apply("문의 010-1234-5678, a@b.kr");
-        for t in ["〔전화 1〕", "[전화1]", "(전화1)", "〔전화１〕", "〔 전화1 〕", "【전화1】", "［전화 １］", "〔전화1]", "<전화1>"] {
+        for t in ["〔전화 1〕", "[전화1]", "〔전화１〕", "〔 전화1 〕", "【전화1】", "［전화 １］", "〔전화1]", "<전화1>"] {
             assert_eq!(unmask(&m, &format!("〔{t}〕 [메일1]로")).as_deref(), Ok("〔010-1234-5678〕 a@b.kr로"), "{t}");
         }
         assert_eq!(unmask(&m, "〔전화 2〕"), Err(UnknownPlaceholder));
@@ -976,6 +1040,39 @@ mod tests {
         assert_eq!(s, "[전화1] 〔전화4〕 (전화 2) 〔전화5〕 전화3 〔전화6〕");
         assert_eq!(unmask(&m, "(전화1) [전화 4] 전화3 (전화 2)").as_deref(), Ok("(전화1) 010-1234-5678 전화3 (전화 2)"));
         assert_eq!(unmask(&m, "〔전화1〕"), Err(UnknownPlaceholder));
+    }
+
+    /// 소괄호와, 원문에서 번호를 묶었던 괄호는 글의 것이다: 자리표의 괄호를 빼고 답해도 남고 짝도 맞는다.
+    #[test]
+    fn brackets_of_the_text_stay_around_a_placeholder() {
+        let n = "010-1234-5678";
+        let (_, m) = apply("비상 연락망 (010-1234-5678)");
+        for (t, want) in [
+            ("비상연락망(전화1)", "비상연락망(N)"),
+            ("홍길동 선생님(전화1)께", "홍길동 선생님(N)께"),
+            ("(전화 1), （전화１）", "(N), （N）"),
+            ("연락망(〔전화1)께", "연락망(N)께"),
+            ("연락망(전화1〕)께", "연락망(N)께"),
+            ("연락망(전화1〕께", "연락망(N)께"),
+            ("연락망〔전화1)께", "연락망(N)께"),
+            ("(문의 〔전화1)", "(문의 N)"),
+            ("(전화1〕 또는 가온)", "(N 또는 가온)"),
+            ("((전화1))", "(N)"),
+            ("(〔전화1〕)", "(N)"),
+            ("연락망[전화1]", "연락망N"),
+        ] {
+            assert_eq!(unmask(&m, t), Ok(want.replace('N', n)), "{t}");
+            assert_eq!(unmask_change(&m, "비상 연락망 (〔전화1〕)", t), Ok(want.replace('N', n)), "{t}");
+        }
+        assert_eq!(unmask_find(&m, "연락망 (전화1)"), Ok(format!("연락망 ({n})")));
+        // 원문의 괄호가 소괄호가 아닐 때.
+        let (_, m) = apply("가온 [010-1234-5678] <a@b.kr>");
+        assert_eq!(unmask(&m, "가온 선생님 [전화1], <메일1〕").as_deref(), Ok("가온 선생님 [010-1234-5678], <a@b.kr>"));
+        // 원문에 괄호가 없던 번호. 찾을 글에도 소괄호로 적었으면 소괄호가 자리표의 괄호다.
+        let (_, m) = apply("홍길동 010-1234-5678");
+        assert_eq!(unmask_change(&m, "홍길동 〔전화1〕", "홍길동(전화1)").as_deref(), Ok("홍길동(010-1234-5678)"));
+        assert_eq!(unmask_find(&m, "홍길동 (전화1)").as_deref(), Ok("홍길동 010-1234-5678"));
+        assert_eq!(unmask_change(&m, "홍길동 (전화1)", "홍길동 선생님 (전화1)").as_deref(), Ok("홍길동 선생님 010-1234-5678"));
     }
 
     /// 고친 글에서 자리표가 사라지고 괄호만 뗀 글이 남았으면 그것이 자리표다. 알아볼 수 없게 적었으면 받지 않는다.
