@@ -114,6 +114,54 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
       await expect(pillState(page)).toHaveText('저장됨');
     });
 
+    test('odt_lists_make_leave_undo', async ({ page, request, theme }) => {
+      const path = await workCopy(request, 'odt-sample.odt', `odt-list-${theme}`);
+      const file = join(FIXTURE_DIR, path);
+      const orig = readFileSync(file);
+      const xml = () => contentXml(readFileSync(file));
+      const bar = page.getByLabel('입력 막대');
+      const run = async (text: string) => {
+        await bar.fill(text);
+        await bar.press('Enter');
+      };
+
+      await openForEdit(page, theme, path);
+      await expect(pillState(page)).toHaveText('저장됨');
+      // 명령 목록에는 목록과 본문만 있고, 제목과 할 일은 까닭을 말한다.
+      await clickGlyph(page, '첫');
+      await bar.fill('/');
+      const names = page.getByRole('option');
+      for (const [name, n] of [['글머리표', 1], ['번호', 1], ['본문', 1], ['제목 1', 0], ['할일', 0]] as const) await expect(names.filter({ hasText: name }), name).toHaveCount(n);
+      await run('/제목 2');
+      await expect(notice(page)).toHaveText('ODT에서는 아직 할 수 없습니다. 글자 모양과 목록은 바꿀 수 있습니다.');
+      expect(readFileSync(file).equals(orig)).toBe(true);
+
+      // 번호를 붙이고 Enter로 다음 항목을 만든다. 목록의 태그와 그 스타일만 늘고 뒤의 글은 그대로다.
+      await run('/번호');
+      await expect.poll(xml, { message: '번호를 붙인 글' }).toMatch(/<text:list text:style-name="[^"]+"><text:list-item><text:p [^>]*>첫 문단입니다\.<\/text:p><\/text:list-item><\/text:list>/);
+      await clickGlyph(page, '첫');
+      await page.keyboard.press('End');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('둘째');
+      await expect.poll(xml, { message: '둘째 항목' }).toMatch(/첫 문단입니다\.<\/text:p><\/text:list-item><text:list-item><text:p [^>]*>둘째<\/text:p><\/text:list-item><\/text:list>/);
+      // 화면에도 번호가 보인다.
+      await expect.poll(() => paperText(page)).toMatch(/1\.첫문단입니다\..*2\.둘째/s);
+      const tail = (x: string) => x.slice(x.indexOf('앞 글 <text:span'));
+      expect(tail(xml())).toBe(tail(contentXml(orig)));
+
+      // 항목 맨 앞의 Backspace는 먼저 목록에서 나온다.
+      await clickGlyph(page, '둘');
+      await page.keyboard.press('Home');
+      await page.keyboard.press('Backspace');
+      await expect.poll(xml, { message: '목록에서 나온 문단' }).toMatch(/첫 문단입니다\.<\/text:p><\/text:list-item><\/text:list><text:p [^>]*>둘째<\/text:p>/);
+
+      await expect(async () => {
+        await page.keyboard.press('Control+z');
+        await expect.poll(() => readFileSync(file).equals(orig), { timeout: 1500 }).toBe(true);
+      }).toPass({ timeout: 20_000 });
+      await expect(pillState(page)).toHaveText('저장됨');
+    });
+
     test('odt_table_cells_type_tab_save', async ({ page, request, theme }) => {
       const path = await workCopy(request, 'odt-table.odt', `odt-table-${theme}`);
       const file = join(FIXTURE_DIR, path);

@@ -1,6 +1,7 @@
 // 마크다운 문단의 종류(제목·목록): 줄머리 기호 알아보기와 입력 막대 명령(`/제목 2`·`/글머리표`·`/번호`·`/본문`).
 import type { CommandItem } from '../chrome/commandList';
 import type { BlockKind, EditCmd, TextPos } from '../protocol';
+import type { DocCaps } from '../format/docCaps';
 import { parseSwitch } from '../format/units';
 
 /** 할 일 명령의 이름. */
@@ -60,6 +61,11 @@ export function checkCmds(at: TextPos, block: BlockKind | null | undefined, head
 
 const NAMES = new Set(['제목', '글머리표', '번호', '본문', TASK_NAME]);
 export const isBlockCmdName = (name: string): boolean => NAMES.has(name);
+/** 제목을 적을 수 없는 형식(ODT)에서도 되는 것. */
+const LISTS = new Set(['글머리표', '번호', '본문']);
+/** 그 형식에서 문단의 종류를 정하는 명령인가. 아니면 모양 명령으로 본다. */
+export const canBlock = (caps: Pick<DocCaps, 'blocks' | 'lists'>, name: string): boolean =>
+  (caps.blocks && isBlockCmdName(name)) || (caps.lists && LISTS.has(name));
 
 /** 막대 명령을 고침으로. 범위는 고른 문단 모두(없으면 커서 문단)이고, `say`는 읽어 주기 글이다. */
 export function blockCmd(name: string, arg: string, sel: { start: TextPos; end: TextPos }): { cmd: EditCmd; say: string } | { error: string } {
@@ -72,9 +78,10 @@ export function blockCmd(name: string, arg: string, sel: { start: TextPos; end: 
   return /^[1-6]$/.test(level) ? to({ kind: 'heading', value: Number(level) }, `제목 ${level}`) : { error: BLOCK_TEXT.headingRange };
 }
 
-/** 명령 목록의 종류 줄(마크다운에서만). `name`이 그대로 명령 글이다. */
-export function blockItems(opts: { disabled?: boolean } = {}): CommandItem[] {
-  const row = (name: string, hint: string): CommandItem => ({ id: `block:${name}`, name, hint, ...(opts.disabled ? { disabled: true } : {}) });
+/** 명령 목록의 종류 줄. `name`이 그대로 명령 글이다. `listsOnly`(ODT)면 목록과 본문만이고, 줄머리 기호를 치는 길은 없으므로 알리지 않는다. */
+export function blockItems(opts: { disabled?: boolean; listsOnly?: boolean } = {}): CommandItem[] {
+  const row = (name: string, hint?: string): CommandItem => ({ id: `block:${name}`, name, ...(hint ? { hint } : {}), ...(opts.disabled ? { disabled: true } : {}) });
+  if (opts.listsOnly) return [row('글머리표'), row('번호'), row('본문', BLOCK_TEXT.bodyHint)];
   return [
     ...[1, 2, 3, 4, 5, 6].map((n) => row(`제목 ${n}`, BLOCK_TEXT.spaceHint('#'.repeat(n)))),
     row('글머리표', BLOCK_TEXT.spaceHint('-')),

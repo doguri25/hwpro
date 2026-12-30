@@ -974,7 +974,7 @@ pub enum EditCmd {
         #[serde(skip)]
         rich: Option<Rich>,
     },
-    /// `start..end`가 걸친 문단 전부의 종류를 정한다(W2, 마크다운만. 다른 형식은 거절). 결과 커서는 `end`다.
+    /// `start..end`가 걸친 문단 전부의 종류를 정한다(W2, 마크다운과 ODT만. ODT는 제목으로 바꾸지 않는다. 다른 형식은 거절). 결과 커서는 `end`다.
     /// 태그가 `kind`라서 종류의 JSON 열쇠는 `block`이다.
     #[serde(rename_all = "camelCase")]
     SetBlockKind { start: TextPos, end: TextPos, block: BlockKind },

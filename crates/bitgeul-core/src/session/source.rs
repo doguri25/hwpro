@@ -414,7 +414,7 @@ fn need_but(states: &[bool], a: &TextPos, b: &TextPos, skip: impl Fn(u32) -> boo
 }
 
 /// 편집 묶음을 엔진에 넣기 전에 본다(마크다운·ODT). 마크다운에 적을 수 없는 모양·그림·표 명령은 `MD_EDIT_UNSUPPORTED`, 잠긴 조각을 건드리면
-/// `PART_LOCKED`. 종류 바꾸기(`SetBlockKind`)는 마크다운만 받는다. 엔진에 넣을 묶음을 돌려준다(나누기·합치기는 종류 명령이
+/// `PART_LOCKED`. 종류 바꾸기(`SetBlockKind`)는 마크다운과 ODT만 받는다(ODT는 제목으로 바꾸지 않는다). 엔진에 넣을 묶음을 돌려준다(나누기·합치기는 종류 명령이
 /// 끼워진다, 마크다운은 `md_blocks::expand`, ODT는 `odt_blocks::expand`).
 pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCmd>) -> Result<Vec<EditCmd>, EngineError> {
     let md = match kind {

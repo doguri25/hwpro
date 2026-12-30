@@ -3592,9 +3592,13 @@ export class FakeBackend implements AppBackend {
     const pageCfg = this.pageCfgs.get(docId)?.(m.page);
     if (pageCfg?.locked && cmds.some((c) => c.kind === 'SetPage')) throw fail('PART_LOCKED');
     const stays = cmds.every((c) => c.kind === 'SetPage' || SHAPES_TABLE.has(c.kind));
-    const md = this.summary(e, true).format === 'md';
+    const format: string | null = this.summary(e, true).format;
+    const md = format === 'md';
     for (const c of cmds) {
-      if (c.kind === 'SetBlockKind' && !md) throw fail('BAD_ARGS');
+      if (c.kind === 'SetBlockKind' && !md) {
+        if (format !== 'odt') throw fail('BAD_ARGS');
+        if (c.block.kind === 'heading') throw fail('ODT_EDIT_UNSUPPORTED');
+      }
       if (c.kind !== 'FormatChars') continue;
       const { bold: _b, italic: _i, strike: _s, code, ...others } = c.props;
       if (!md && code != null) throw fail('BAD_ARGS');
@@ -4590,8 +4594,9 @@ export class FakeBackend implements AppBackend {
     }
     const run = from < start.offset ? { shadeRun: [from, to] as [number, number] } : {};
     const kinds = new Set(shapes.map((x, i) => (locks?.has(start.para + i) ? '' : JSON.stringify(x.block ?? { kind: 'body' }))));
-    const md = this.summary(e, true).format === 'md';
-    const block = md && kinds.size === 1 && !kinds.has('') ? { block: shapes[0].block ?? { kind: 'body' as const } } : {};
+    const format: string | null = this.summary(e, true).format;
+    const md = format === 'md';
+    const block = (md || format === 'odt') && kinds.size === 1 && !kinds.has('') ? { block: shapes[0].block ?? { kind: 'body' as const } } : {};
     const marks = md ? { strike: vals.every((v) => v.strike), code: vals.every((v) => v.code === true) } : {};
     const plain = vals.map(({ code: _c, ...v }): CharVals => v);
     return {

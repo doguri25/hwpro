@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { FakeBackend } from '../backend.fake';
 import { BackendError } from '../backend';
 import type { BlockKind, EditCmd, TextPos } from '../protocol';
+import { docCaps } from '../format/docCaps';
 import { checkCmds } from '../markdown/blockKinds';
 import { EditorSession } from './editor.svelte';
 
@@ -16,7 +17,7 @@ function setup(paras: string[], opts: { name?: string; latency?: number } = {}) 
   fake.setLatency(opts.latency ?? 0);
   const rejected: BackendError[] = [];
   const s = new EditorSession(fake, id, () => {}, () => 0, (e) => void rejected.push(e));
-  s.blocks = name.endsWith('.md');
+  ({ blocks: s.blocks, lists: s.lists } = docCaps(name.slice(name.lastIndexOf('.') + 1)));
   const type = async (...texts: string[]) => {
     for (const text of texts) {
       s.dispatch({ kind: 'type', text });
@@ -158,6 +159,35 @@ describe('Enter와 Backspace', () => {
     await u.type('# ');
     await u.press('backspace');
     expect(await u.kindAt(0)).toEqual({ kind: 'body' });
+  });
+
+  test('odt의 항목도 먼저 목록에서 나오고, 제목은 바로 앞과 합친다', async () => {
+    const t = setup(['앞', '항목'], { name: 'a.odt' });
+    const kind = async (para: number, block: BlockKind) => t.fake.docEdit(t.id, [{ kind: 'SetBlockKind', start: pos(para, 0), end: pos(para, 0), block }]);
+    for (const para of [0, 1]) {
+      await kind(para, { kind: 'number' });
+      await t.s.caretAt(pos(para, 0));
+      await t.press('backspace');
+      expect(t.sent().at(-1)).toEqual([{ kind: 'SetBlockKind', start: pos(para, 0), end: pos(para, 0), block: { kind: 'body' } }]);
+      expect(await t.kindAt(para)).toEqual({ kind: 'body' });
+    }
+    await t.press('backspace');
+    expect(t.fake.textOf(t.id)).toEqual(['앞항목']);
+    // 받은 제목은 본문으로 바꿀 수 없으므로 묻지 않고 합친다.
+    const u = setup(['앞', '제목'], { name: 'a.odt' });
+    const real = u.fake.docFormat.bind(u.fake);
+    u.fake.docFormat = async (...a) => ({ ...(await real(...a)), block: H(1) });
+    await u.s.caretAt(pos(1, 0));
+    await u.press('backspace');
+    expect(u.sent()).toEqual([[{ kind: 'JoinWithPrevious', at: pos(1, 0) }]]);
+  });
+
+  test('odt에서 제목으로 바꾸는 것은 거절된다', async () => {
+    const t = setup(['글'], { name: 'a.odt' });
+    const block = (b: BlockKind) => t.fake.docEdit(t.id, [{ kind: 'SetBlockKind', start: pos(0, 0), end: pos(0, 0), block: b }]);
+    await expect(block(H(1))).rejects.toMatchObject({ code: 'ODT_EDIT_UNSUPPORTED' });
+    await block({ kind: 'bullet' });
+    expect(await t.kindAt(0)).toEqual({ kind: 'bullet' });
   });
 });
 
