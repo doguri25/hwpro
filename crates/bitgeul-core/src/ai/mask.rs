@@ -2,8 +2,8 @@
 //!
 //! | 대상 | 찾는 방법 | 자리표 |
 //! |---|---|---|
-//! | 주민등록번호 | `숫자6-숫자7`이고 검증 숫자가 맞는 것. 붙임표 앞뒤에 빈칸이 있거나 긴 붙임표면 앞이 생년월일 꼴인 것도 | `〔주민1〕` |
-//! | 전화번호 | 휴대전화(010 등)·지역 번호(02, 031…)·070·050x·대표 번호(15xx·16xx·18xx)를 `-` 또는 `.`로 이은 꼴, 앞자리를 괄호로 적은 꼴(`(02) 2100-1234`, `031)123-4567`), 붙여 쓴 휴대전화 10~11자리 | `〔전화1〕` |
+//! | 주민등록번호 | `숫자6-숫자7`이고 검증 숫자가 맞는 것. 붙임표 앞뒤에 빈칸이 있거나 긴 붙임표면 앞이 생년월일 꼴인 것도. 붙여 쓴 13자리는 생년월일 꼴이고 검증 숫자도 맞는 것, 검증 숫자가 맞지 않으면 곁에 이름(주민등록번호, 생년월일)이 있는 것 | `〔주민1〕` |
+//! | 전화번호 | 휴대전화(010 등)·지역 번호(02, 031…)·070·050x·대표 번호(15xx·16xx·18xx)를 `-` 또는 `.`로 이은 꼴, 앞자리를 괄호로 적은 꼴(`(02) 2100-1234`, `031)123-4567`), 붙여 쓴 휴대전화 10~11자리, `+82`로 시작하는 것. 붙여 쓴 지역 번호 전화는 곁에 이름(전화, 연락처)이 있는 것 | `〔전화1〕` |
 //! | 계좌번호 | 붙임표로 이은 숫자 묶음(둘 이상), 숫자 합 10~14자리 | `〔계좌1〕` |
 //! | 전자우편 | `이름@도메인.최상위` | `〔메일1〕` |
 //!
@@ -11,7 +11,11 @@
 //! - 원문에 이미 자리표 꼴 글(`〔주민1〕` 따위)이 있으면 그 번호는 건너뛰고(겹치지 않게), 되돌릴 때도 그 글은 그대로 둔다.
 //! - 답에 **보낸 적 없는 자리표**가 있으면 [`unmask`]가 `Err`를 준다 → 그 변경을 버린다(지어낸 값이 문서에 들어가지 않게).
 //! - 숫자 앞뒤에 영문자·숫자가 붙어 있으면 다른 낱말의 일부로 보고 가리지 않는다.
-//! - 전각 숫자, 두 칸에 나눠 적은 번호, 빈칸만으로 띄운 번호(`010 1234 5678`)는 찾지 못한다.
+//! - 붙임표는 긴 것(`–`, `—`, `‑` 따위)과 앞뒤에 빈칸이 있는 것도 받는다. 그렇게 적은 계좌번호는 묶음이 셋 이상일 때만 본다: 날짜와 금액의
+//!   범위(`100000 – 200000`)와 같은 꼴이기 때문이다.
+//! - "곁"은 같은 줄, 바로 위에 이름만 적은 줄, 탭으로 나눈 표의 같은 칸 위쪽, 문서의 같은 표다([`Named`]).
+//! - 전각 숫자, 두 칸에 나눠 적은 번호, 빈칸만으로 띄운 번호(`010 1234 5678`), 붙여 쓴 계좌번호, 곁에 이름이 없는 붙여 쓴 지역 번호 전화와
+//!   검증 숫자가 맞지 않는 붙여 쓴 주민등록번호(2020년 10월 뒤에 받은 것), 한글이 든 전자우편 주소는 찾지 못한다.
 //!
 //! 받아 적은 글(녹음 요약, [`apply_all_spoken`])에만 더하는 규칙. 문서 고치기는 위 표 그대로다.
 //! - 전화번호(대표 번호 빼고)와 주민등록번호는 붙임표 자리에 빈칸 하나나 점도 받는다(`010 1234 5678`). 주민등록번호는
@@ -19,6 +23,10 @@
 //! - 말로 읽은 숫자(`공·영·일·이·삼·사·오·육·륙·칠·팔·구`, 숫자 글자가 섞여도 된다)가 빈칸·붙임표만 사이에 두고 이어져
 //!   전화번호 꼴(앞자리 + 7~8자리)이나 주민등록번호 꼴(13자리)이면 가린다. 그보다 짧으면 보통 낱말로 본다.
 //! - 줄이 갈리거나 사이에 다른 말이 끼면 찾지 못한다(화면이 "놓치는 것이 있을 수 있습니다."로 알린다).
+
+use std::collections::BTreeMap;
+
+use super::context::ParaRef;
 
 /// 가린 값의 종류.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,13 +111,26 @@ pub fn apply(text: &str) -> (String, Mapping) {
 
 /// 여러 글을 한 대응표로 가린다(같은 값은 어느 글에 있어도 같은 자리표).
 pub fn apply_all(texts: &[&str]) -> (Vec<String>, Mapping) {
-    let (covered, m) = cover_all(texts, find_spans);
+    let (covered, m) = cover_all(texts, |_, c| find_spans(c, Named::default()));
     (covered.iter().map(Covered::whole).collect(), m)
 }
 
-/// [`apply_all`]과 같되 가린 자리를 함께 준다. 글의 일부([`Covered::cut`])도 같은 자리표로 가려진다.
-pub(super) fn cover(texts: &[&str]) -> (Vec<Covered>, Mapping) {
-    cover_all(texts, find_spans)
+/// [`apply_all`]과 같되 가린 자리를 함께 준다. 글의 일부([`Covered::cut`])도 같은 자리표로 가려진다. `at`은 앞에서부터 글마다의 자리다: 같은
+/// 표의 다른 칸에 적힌 이름도 본다.
+pub(super) fn cover(texts: &[&str], at: &[&ParaRef]) -> (Vec<Covered>, Mapping) {
+    let table = |i: usize| {
+        let r = at.get(i)?;
+        let (last, outer) = r.cell.split_last()?;
+        Some((r.section, r.para, outer.iter().map(|s| (s.control, s.cell, s.para)).collect::<Vec<_>>(), last.control))
+    };
+    let mut named = BTreeMap::new();
+    for (i, t) in texts.iter().enumerate() {
+        if let Some(key) = table(i) {
+            let n: &mut Named = named.entry(key).or_default();
+            *n = n.or(Named::of(t.chars()));
+        }
+    }
+    cover_all(texts, |i, c| find_spans(c, table(i).and_then(|key| named.get(&key).copied()).unwrap_or_default()))
 }
 
 /// 가린 자리를 아는 글. 원래 글은 `Debug`에 보이지 않는다.
@@ -161,11 +182,11 @@ impl Covered {
 
 /// 받아 적은 글(녹음 요약)을 가린다: [`apply_all`]의 규칙에 "받아 적은 글" 규칙을 더한다(모듈 머리).
 pub fn apply_all_spoken(texts: &[&str]) -> (Vec<String>, Mapping) {
-    let (covered, m) = cover_all(texts, spoken_spans);
+    let (covered, m) = cover_all(texts, |_, c| spoken_spans(c));
     (covered.iter().map(Covered::whole).collect(), m)
 }
 
-fn cover_all(texts: &[&str], find: impl Fn(&[char]) -> Vec<Span>) -> (Vec<Covered>, Mapping) {
+fn cover_all(texts: &[&str], find: impl Fn(usize, &[char]) -> Vec<Span>) -> (Vec<Covered>, Mapping) {
     let mut m = Mapping::default();
     for t in texts {
         for tok in placeholder_tokens(t) {
@@ -177,9 +198,10 @@ fn cover_all(texts: &[&str], find: impl Fn(&[char]) -> Vec<Span>) -> (Vec<Covere
     let mut counters = [0u32; 4];
     let out = texts
         .iter()
-        .map(|t| {
+        .enumerate()
+        .map(|(i, t)| {
             let chars: Vec<char> = t.chars().collect();
-            let spots = find(&chars)
+            let spots = find(i, &chars)
                 .into_iter()
                 .map(|(a, b, kind)| {
                     let value: String = chars[a..b].iter().collect();
@@ -276,11 +298,57 @@ type Span = (usize, usize, Kind);
 /// 전화번호가 있는가(보통 글의 규칙).
 pub(super) fn has_phone(text: &str) -> bool {
     let c: Vec<char> = text.chars().collect();
-    find_spans(&c).iter().any(|s| s.2 == Kind::Phone)
+    find_spans(&c, Named::default()).iter().any(|s| s.2 == Kind::Phone)
 }
 
-/// 가릴 구간들(겹치지 않고 차례대로).
-fn find_spans(c: &[char]) -> Vec<Span> {
+/// 번호 곁에 적힌 이름. 숫자만 보고는 상품 번호나 문서 번호와 가릴 수 없는 꼴에 쓴다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Named {
+    rrn: bool,
+    phone: bool,
+}
+
+impl Named {
+    /// 글에 든 이름. 양식은 이름의 글자 사이를 띄우기도 한다(`주 민 등 록 번 호`).
+    fn of(text: impl Iterator<Item = char>) -> Named {
+        let s: String = text.filter(|ch| !ch.is_whitespace()).flat_map(char::to_lowercase).collect();
+        // `주민센터`, `주민 의견`은 번호의 이름이 아니다.
+        let own = |rest: &str| ["등록", "번호"].iter().any(|w| rest.starts_with(w)) || !rest.starts_with(|ch: char| ('가'..='힣').contains(&ch));
+        // `hotel`의 `tel`은 아니다.
+        let word = |w: &str| s.match_indices(w).any(|(k, _)| !s[..k].ends_with(|ch: char| ch.is_ascii_alphanumeric()));
+        Named {
+            rrn: s.contains("생년월일") || s.contains("외국인등록") || s.match_indices("주민").any(|(k, w)| own(&s[k + w.len()..])),
+            phone: ["전화", "연락처", "휴대폰", "핸드폰", "팩스", "☎", "℡"].iter().any(|w| s.contains(w)) || word("tel") || word("fax"),
+        }
+    }
+
+    fn or(self, other: Named) -> Named {
+        Named { rrn: self.rrn || other.rrn, phone: self.phone || other.phone }
+    }
+
+    /// 글자 `at` 곁의 이름: 같은 줄, 탭으로 나눈 표면 같은 칸의 위쪽 줄들, 아니면 바로 위에 이름만 적은 줄.
+    fn near(c: &[char], at: usize) -> Named {
+        let lines: Vec<&[char]> = c[..at].split(|ch| *ch == '\n').collect();
+        let (own, above) = lines.split_last().map_or((&[][..], &[][..]), |(own, above)| (*own, above));
+        let end = c[at..].iter().position(|ch| *ch == '\n').map_or(c.len(), |n| at + n);
+        let line = &c[at - own.len()..end];
+        let mut found = Named::of(line.iter().copied());
+        if line.contains(&'\t') {
+            let column = own.iter().filter(|ch| **ch == '\t').count();
+            for up in above.iter().rev().take_while(|l| l.contains(&'\t')) {
+                found = found.or(Named::of(up.split(|ch| *ch == '\t').nth(column).unwrap_or_default().iter().copied()));
+            }
+        } else if let Some(up) = above.iter().rev().find(|l| l.iter().any(|ch| !ch.is_whitespace())) {
+            if up.len() <= 20 && !up.iter().any(char::is_ascii_digit) {
+                found = found.or(Named::of(up.iter().copied()));
+            }
+        }
+        found
+    }
+}
+
+/// 가릴 구간들(겹치지 않고 차례대로). `table`은 이 글이 든 표에 적힌 이름이다.
+fn find_spans(c: &[char], table: Named) -> Vec<Span> {
     let mut spans = email_spans(c);
     let mut i = 0;
     while i < c.len() {
@@ -288,7 +356,7 @@ fn find_spans(c: &[char]) -> Vec<Span> {
             i += 1;
             continue;
         }
-        if let Some(s) = printed(c, i).filter(|s| !spans.iter().any(|&(a, b, _)| s.0 < b && a < s.1)) {
+        if let Some(s) = abroad(c, i).or_else(|| printed(c, i)).filter(|s| !spans.iter().any(|&(a, b, _)| s.0 < b && a < s.1)) {
             i = s.1;
             spans.push(s);
             continue;
@@ -310,7 +378,9 @@ fn find_spans(c: &[char]) -> Vec<Span> {
         let inside_email = spans.iter().any(|&(a, b, _)| start < b && a < end);
         if next_ok && !inside_email {
             let tok: String = c[start..end].iter().collect();
-            if let Some(kind) = classify(&tok) {
+            // 붙여 쓴 큰 금액이 생년월일 꼴일 수 있다.
+            let alone = || Some(tok.as_str()).filter(|_| c.get(end) != Some(&'원'));
+            if let Some(kind) = classify(&tok).or_else(|| run_on(alone()?, || table.or(Named::near(c, start)))) {
                 spans.push((start, end, kind));
             }
         }
@@ -320,38 +390,140 @@ fn find_spans(c: &[char]) -> Vec<Span> {
     spans
 }
 
-/// 숫자 `i`에서 시작하는, 인쇄된 양식의 꼴: 붙임표 앞뒤에 빈칸이 있거나 긴 붙임표를 쓴 주민등록번호(`900101 - 1234568`)와 지역 번호를 괄호로
-/// 적은 전화번호(`(02) 2100-1234`, `031)123-4567`).
-fn printed(c: &[char], i: usize) -> Option<Span> {
-    let digits = |from: usize| -> (usize, String) {
-        let d: String = c[from..].iter().take_while(|ch| ch.is_ascii_digit()).collect();
-        (from + d.len(), d)
-    };
-    let blanks = |from: usize| from + c[from..].iter().take_while(|ch| matches!(ch, ' ' | '\u{a0}' | '\u{3000}')).count();
-    let ends = |at: usize| !c.get(at).is_some_and(char::is_ascii_alphanumeric);
-    let (head_end, head) = digits(i);
-    if c.get(head_end) == Some(&')') {
-        let from = head_end + 1 + usize::from(c.get(head_end + 1) == Some(&' '));
-        let (mid_end, mid) = digits(from);
-        let (end, last) = c.get(mid_end).filter(|ch| matches!(ch, '-' | '.')).map(|_| digits(mid_end + 1))?;
-        let start = if i > 0 && c[i - 1] == '(' { i - 1 } else { i };
-        return (is_phone(&[&head, &mid, &last]) && ends(end)).then_some((start, end, Kind::Phone));
-    }
-    let dash = blanks(head_end);
-    let ch = c.get(dash).filter(|ch| matches!(ch, '-' | '–' | '－'))?;
-    let from = blanks(dash + 1);
-    // 빈칸 없이 `-`로 이은 것은 `classify`가 본다.
-    if *ch == '-' && dash == head_end && from == dash + 1 {
+/// `at`부터의 숫자들과 그 끝.
+fn digits(c: &[char], at: usize) -> (usize, String) {
+    let d: String = c.get(at..).unwrap_or_default().iter().take_while(|ch| ch.is_ascii_digit()).collect();
+    (at + d.len(), d)
+}
+
+/// `at`부터의 빈칸을 지난 자리.
+fn past_blanks(c: &[char], at: usize) -> usize {
+    at + c.get(at..).unwrap_or_default().iter().take_while(|ch| matches!(ch, ' ' | '\u{a0}' | '\u{3000}')).count()
+}
+
+/// 번호의 묶음을 잇는 글자. 붙임표 말고도 줄표, 빼기표, 전각 붙임표, 그리고 붙임표 대신 치는 한글 `ㅡ`.
+fn is_dash(ch: char) -> bool {
+    matches!(ch, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}' | '－' | 'ㅡ')
+}
+
+/// `at`에서 붙임표 하나로 이어진 다음 숫자의 자리와, 앞뒤에 빈칸이 없는 여느 붙임표(`-`)인가.
+fn dashed(c: &[char], at: usize) -> Option<(usize, char, bool)> {
+    let k = past_blanks(c, at);
+    let ch = *c.get(k).filter(|ch| is_dash(**ch))?;
+    let from = past_blanks(c, k + 1);
+    c.get(from).filter(|ch| ch.is_ascii_digit())?;
+    Some((from, ch, from > at + 1))
+}
+
+/// 번호가 `at`에서 끝나는가: 다른 글자나 숫자 묶음이 바로 붙지 않았다.
+fn ends(c: &[char], at: usize) -> bool {
+    !c.get(at).is_some_and(char::is_ascii_alphanumeric) && !(c.get(at).is_some_and(|ch| is_dash(*ch)) && c.get(at + 1).is_some_and(char::is_ascii_digit))
+}
+
+/// 숫자 `i`에서 시작하는 `+82` 전화번호(`+82 10-1234-5678`, `(+82)10 1234 5678`, `+82-(0)2-123-4567`). 나라 번호가 있어 붙여 쓰거나 빈칸으로
+/// 띄운 것도 전화번호다.
+fn abroad(c: &[char], i: usize) -> Option<Span> {
+    let (head_end, head) = digits(c, i);
+    if i == 0 || c[i - 1] != '+' || !head.starts_with("82") {
         return None;
     }
-    let (end, tail) = digits(from);
-    let all = format!("{head}{tail}");
-    (head.len() == 6 && tail.len() == 7 && ends(end) && (rrn_ok(&all) || birth_first(&all))).then_some((i, end, Kind::Rrn))
+    let boxed = i > 1 && c[i - 2] == '(' && c.get(i + 2) == Some(&')');
+    let mut at = i + 2;
+    if head_end == at {
+        at = past_blanks(c, at + usize::from(boxed));
+        if c.get(at).is_some_and(|ch| is_dash(*ch) || *ch == '.') {
+            at = past_blanks(c, at + 1);
+        }
+        if c.get(at..at + 3) == Some(&['(', '0', ')'][..]) {
+            at = past_blanks(c, at + 3);
+        }
+    }
+    let mut all = String::new();
+    let mut found = None;
+    for _ in 0..3 {
+        let (end, d) = digits(c, at);
+        if d.is_empty() {
+            break;
+        }
+        all.push_str(&d);
+        let whole = if all.starts_with('0') { all.clone() } else { format!("0{all}") };
+        if is_phone_run(&whole) && ends(c, end) {
+            found = Some((i - 1 - usize::from(boxed), end, Kind::Phone));
+        }
+        let plain = c.get(end).is_some_and(|ch| matches!(ch, '.' | ' ')).then_some(end + 1);
+        at = match dashed(c, end).map(|d| d.0).or(plain) {
+            Some(next) => next,
+            None => break,
+        };
+    }
+    found
+}
+
+/// 숫자 `i`에서 시작하는, 인쇄된 양식의 꼴: 붙임표 앞뒤에 빈칸이 있거나 긴 붙임표를 쓴 번호(`900101 - 1234568`, `010–1234–5678`)와 지역 번호를
+/// 괄호로 적은 전화번호(`(02) 2100-1234`, `031)123-4567`).
+fn printed(c: &[char], i: usize) -> Option<Span> {
+    let (head_end, head) = digits(c, i);
+    if c.get(head_end) == Some(&')') {
+        let from = head_end + 1 + usize::from(c.get(head_end + 1) == Some(&' '));
+        let (mid_end, mid) = digits(c, from);
+        let dot = c.get(mid_end).is_some_and(|ch| *ch == '.').then_some(mid_end + 1);
+        let (end, last) = digits(c, dashed(c, mid_end).map(|d| d.0).or(dot)?);
+        let start = if i > 0 && c[i - 1] == '(' { i - 1 } else { i };
+        return (is_phone(&[&head, &mid, &last]) && !c.get(end).is_some_and(char::is_ascii_alphanumeric)).then_some((start, end, Kind::Phone));
+    }
+    // 묶음마다 (끝, 숫자)와, 묶음 사이마다 (붙임표, 여느 것이 아닌가).
+    let mut groups = vec![(head_end, head)];
+    let mut dashes: Vec<(char, bool)> = Vec::new();
+    while let Some((from, ch, odd)) = dashed(c, groups[groups.len() - 1].0) {
+        groups.push(digits(c, from));
+        dashes.push((ch, odd || ch != '-'));
+    }
+    let g: Vec<&str> = groups.iter().map(|g| g.1.as_str()).collect();
+    // 앞 `n`묶음만의 번호. 모두 여느 붙임표로 이은 것은 `classify`가 본다.
+    let odd = |n: usize| groups.len() >= n && dashes[..n - 1].iter().any(|d| d.1) && ends(c, groups[n - 1].0);
+    if odd(2) && g[0].len() == 6 && g[1].len() == 7 {
+        let all = g[..2].concat();
+        return (rrn_ok(&all) || birth_first(&all)).then_some((i, groups[1].0, Kind::Rrn));
+    }
+    let n = groups.len();
+    if odd(n) && dashes.iter().all(|d| *d == dashes[0]) && is_loose_account(&g) {
+        return Some((i, groups[n - 1].0, Kind::Account));
+    }
+    (odd(3) && is_phone(&g[..3])).then(|| (i, groups[2].0, Kind::Phone))
+}
+
+/// 긴 붙임표나 빈칸을 둔 붙임표로 이은 묶음들이 계좌번호 꼴인가. 날짜와 금액의 범위, 점수의 나열은 아니다. 전화번호 꼴은 전화번호로 본다.
+fn is_loose_account(g: &[&str]) -> bool {
+    let sum: usize = g.iter().map(|x| x.len()).sum();
+    let year = g[0].len() == 4 && (g[0].starts_with("19") || g[0].starts_with("20"));
+    g.len() >= 3
+        && (10..=14).contains(&sum)
+        && g[0].len() >= 3
+        && g.iter().any(|x| x.len() >= 4 && x.len() != g[0].len())
+        && !(year && g[1].len() <= 2)
+        && !g.iter().all(|x| x.ends_with('0'))
+        && !(g.len() == 3 && is_phone(g))
+}
+
+/// 붙여 쓴 숫자 `tok`이 번호인가. `named`는 곁에 적힌 이름이고 숫자의 꼴이 맞을 때만 묻는다.
+fn run_on(tok: &str, named: impl FnOnce() -> Named) -> Option<Kind> {
+    if !tok.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if tok.len() == RRN_LEN && birth_first(tok) {
+        return (rrn_ok(tok) || named().rrn).then_some(Kind::Rrn);
+    }
+    (is_phone_run(tok) && named().phone).then_some(Kind::Phone)
+}
+
+/// 붙여 쓴 숫자가 앞자리, 가운데, 끝 네 자리로 나뉘는 전화번호 꼴인가.
+fn is_phone_run(d: &str) -> bool {
+    [(3, 4), (3, 3), (2, 4), (2, 3), (4, 4), (4, 3)].iter().any(|&(a, b)| d.len() == a + b + 4 && is_phone(&[&d[..a], &d[a..a + b], &d[a + b..]]))
 }
 
 /// 받아 적은 글에서 가릴 구간들(겹치지 않고 차례대로).
 fn spoken_spans(c: &[char]) -> Vec<Span> {
-    let mut found = find_spans(c);
+    let mut found = find_spans(c, Named::default());
     found.extend(loose_spans(c));
     // 겹치면 긴 것을, 길이가 같으면 문서 규칙이 찾은 것을 남긴다(차례를 지키는 정렬).
     found.sort_by_key(|s| std::cmp::Reverse(s.1 - s.0));
@@ -728,8 +900,126 @@ mod tests {
     /// 넓힌 규칙은 받아 적은 글에만 쓴다: 문서 고치기는 그대로다.
     #[test]
     fn document_rule_stays_narrow() {
-        for t in ["010 1234 5678", "900101 1234568", "공일공 일이삼사 오육칠팔", "9001011234568", "９００１０１-１２３４５６８"] {
+        for t in ["010 1234 5678", "900101 1234568", "공일공 일이삼사 오육칠팔", "９００１０１-１２３４５６８"] {
             assert_eq!(apply(t).0, t);
+        }
+    }
+
+    /// 가리고, 풀면 글자까지 원래 글인지 본다.
+    fn covered(t: &str) -> String {
+        let (v, m) = apply(t);
+        assert_eq!(unmask(&m, &v).as_deref(), Ok(t), "풀면 원래 글");
+        v
+    }
+
+    /// 붙여 쓴 13자리. 검증 숫자가 맞지 않는 번호(2020년 10월 뒤에 받은 것)는 곁에 이름이 있을 때만 가린다.
+    #[test]
+    fn a_run_on_resident_number_is_masked() {
+        for (t, want) in [
+            ("9001011234568", "〔주민1〕"),
+            ("가온\t9001011234568\t110123456789", "가온\t〔주민1〕\t110123456789"),
+            ("(9001011234568)", "(〔주민1〕)"),
+            ("주민등록번호 9001011234567", "주민등록번호 〔주민1〕"),
+            ("주 민 등 록 번 호 : 2103053234567", "주 민 등 록 번 호 : 〔주민1〕"),
+            ("주민번호:9001011234567", "주민번호:〔주민1〕"),
+            ("주민\t9001011234567", "주민\t〔주민1〕"),
+            ("외국인등록번호 9001015234567", "외국인등록번호 〔주민1〕"),
+            ("생년월일(주민번호 뒷자리까지)\n9001011234567", "생년월일(주민번호 뒷자리까지)\n〔주민1〕"),
+            // 탭으로 나눈 표: 머리글의 같은 칸.
+            ("이름\t주민등록번호\t비고\n가온\t9001011234567\t8801028123458\n나래\t9502022234567\t", "이름\t주민등록번호\t비고\n가온\t〔주민1〕\t8801028123458\n나래\t〔주민2〕\t"),
+        ] {
+            assert_eq!(covered(t), want, "{t}");
+        }
+        for t in [
+            // 곁에 이름이 없는 상품 번호와 문서 번호. `880…`은 생년월일 꼴일 수 있다.
+            "8801028123458", "바코드 8801028123458", "상품번호\t8801123456789", "제 9001011234567 호", "주민센터 비품 8801028123458", "주민 의견 8801028123458",
+            // 이름이 있어도 생년월일 꼴이 아니거나 자릿수가 다르다.
+            "주민등록번호 9013011234567", "주민등록번호 9001019234567", "주민등록번호 90010112345678", "주민등록번호 A9001011234567",
+            // 이름은 다른 칸의 것이다.
+            "주민등록번호\t상품번호\n\t8801028123458",
+            // 멀리 있는 이름.
+            "주민등록번호는 적지 않습니다.\n상품 안내\n8801028123458",
+        ] {
+            assert_eq!(covered(t), t, "가리지 않는다");
+        }
+    }
+
+    /// 문서의 표에서는 다른 칸에 적힌 이름도 본다.
+    #[test]
+    fn a_name_in_the_same_table_counts() {
+        let at = |para: u32, cell: u32| ParaRef { section: 0, para, cell: vec![crate::protocol::CellStep { control: 0, cell, para: 0 }] };
+        let body = ParaRef { section: 0, para: 9, cell: Vec::new() };
+        let texts = ["주민등록번호", "연락처", "9001011234567", "0212345678", "8801028123458", "0212345678", "9001011234567"];
+        let places = [at(1, 0), at(1, 1), at(1, 2), at(1, 3), at(2, 0), at(2, 1), body];
+        let (v, _) = cover(&texts, &places.iter().collect::<Vec<_>>());
+        let v: Vec<String> = v.iter().map(Covered::whole).collect();
+        assert_eq!(v, ["주민등록번호", "연락처", "〔주민1〕", "〔전화1〕", "8801028123458", "0212345678", "9001011234567"]);
+    }
+
+    #[test]
+    fn country_codes_and_run_on_area_codes() {
+        for (t, want) in [
+            ("+821012345678", "〔전화1〕"),
+            ("+82 10-1234-5678", "〔전화1〕"),
+            ("+82-10-1234-5678로", "〔전화1〕로"),
+            ("+82 10 1234 5678", "〔전화1〕"),
+            ("+82.10.1234.5678", "〔전화1〕"),
+            ("(+82)10-1234-5678", "〔전화1〕"),
+            ("+82 (0)10-1234-5678", "〔전화1〕"),
+            ("+82 010-1234-5678", "〔전화1〕"),
+            ("+82 2-123-4567, +82212345678", "〔전화1〕, 〔전화2〕"),
+            ("+82 – 10 – 1234 – 5678", "〔전화1〕"),
+            ("전화 0212345678", "전화 〔전화1〕"),
+            ("연락처\t0311234567", "연락처\t〔전화1〕"),
+            ("연 락 처: 03112345678", "연 락 처: 〔전화1〕"),
+            ("Tel.0212345678 / FAX 021234567", "Tel.〔전화1〕 / FAX 〔전화2〕"),
+            ("이름\t전화번호\n가온\t07012345678", "이름\t전화번호\n가온\t〔전화1〕"),
+        ] {
+            assert_eq!(covered(t), want, "{t}");
+        }
+        for t in [
+            "0212345678", "문서 번호 0212345678", "hotel 0212345678", "전화 0212345", "전화 021234567890", "전화 0012345678", "+82", "+82 5", "+82 1234",
+            "기온 +82도, 10-20도", "전화 문의 건수 1234567890",
+        ] {
+            assert_eq!(covered(t), t, "가리지 않는다");
+        }
+    }
+
+    #[test]
+    fn long_or_spaced_hyphens() {
+        for (t, want) in [
+            ("010–1234–5678, 010—1234—5679, 010‑1234‑5670", "〔전화1〕, 〔전화2〕, 〔전화3〕"),
+            ("010 - 1234 - 5678", "〔전화1〕"),
+            ("010-1234 - 5678", "〔전화1〕"),
+            ("010ㅡ1234ㅡ5678", "〔전화1〕"),
+            ("(02) 2100 - 1234, 031)123–4567", "〔전화1〕, 〔전화2〕"),
+            ("02 – 123 – 4567 – 010 – 1234 – 5678", "〔전화1〕 – 〔전화2〕"),
+            ("900101—1234568 / 900101‑1234567", "〔주민1〕 / 〔주민2〕"),
+            ("농협 302–1234–5678–91", "농협 〔계좌1〕"),
+            ("110 - 123 - 456789 (가온)", "〔계좌1〕 (가온)"),
+            ("3333 – 01 – 1234567", "〔계좌1〕"),
+            ("010-1234-5678 - 010-2222-3333", "〔전화1〕 - 〔전화2〕"),
+        ] {
+            assert_eq!(covered(t), want, "{t}");
+        }
+        for t in [
+            "2026 – 03 – 02", "2026-03-02 – 2026-03-05", "2026-03-02 - 03-05", "2026.3.2. – 3.5.", "2026 – 12 – 345678", "20260302 – 20260305",
+            "100000 – 200000원", "10000 - 20000", "1,000,000 – 2,000,000", "1000 - 2000 - 3000", "500 – 1000 – 2000", "100 - 95 - 98 - 90",
+            "1500 – 1600명", "교육과 – 12345", "제2026–123호", "3 – 5학년", "1 - 2 - 3", "09:00 – 10:30",
+            "010 –\n1234 – 5678", "a010–1234–5678", "010–1234–5678b",
+        ] {
+            assert_eq!(covered(t), t, "가리지 않는다");
+        }
+    }
+
+    /// 금액, 문서 번호, 날짜, 상품 번호는 그대로 나간다.
+    #[test]
+    fn ordinary_numbers_stay() {
+        for t in [
+            "금 1,234,560원(금일백이십삼만사천오백육십원)", "총 1234567890123원", "9001012345670원", "교육지원과-12345(2026. 3. 2.)", "제2026-0012호", "2026-03-02",
+            "2026. 3. 2. 14:00~16:00", "ISBN 9788936434267", "학번 20260315", "예산 과목 210-01", "1-2-3", "버전 1.2.3.4",
+        ] {
+            assert_eq!(covered(t), t, "가리지 않는다");
         }
     }
 

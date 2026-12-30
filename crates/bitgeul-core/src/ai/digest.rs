@@ -230,7 +230,7 @@ impl Digest {
             _ => {}
         }
         let texts: Vec<&str> = paras.iter().map(|p| p.text.as_str()).collect();
-        let (covered, mapping) = mask::cover(&texts);
+        let (covered, mapping) = mask::cover(&texts, &paras.iter().map(|p| &p.at).collect::<Vec<_>>());
         let masked: Vec<String> = covered.iter().map(mask::Covered::whole).collect();
         let prompt = Prompt { system: SYSTEM, user: render(&paras, &masked) };
         Ok(Digest { paras, dues, masked, mapping, prompt })
