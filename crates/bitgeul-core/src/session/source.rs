@@ -952,7 +952,9 @@ pub(crate) fn source_text(kind: &SourceKind, engine: &DocEngine, target: Option<
     let text = std::str::from_utf8(&bytes).map_err(|_| EngineError::edit_failed("원문 보기: UTF-8"))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let skipped = bytes.len() - text.len();
-    let mut starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    // 줄 끝은 CRLF와 LF, 홀로 선 CR이다.
+    let ends = text.bytes().enumerate().filter(|(i, b)| *b == b'\n' || (*b == b'\r' && text.as_bytes().get(i + 1) != Some(&b'\n')));
+    let mut starts: Vec<usize> = std::iter::once(0).chain(ends.map(|(i, _)| i + 1)).collect();
     if starts.len() > 1 && starts.last() == Some(&text.len()) {
         starts.pop();
     }

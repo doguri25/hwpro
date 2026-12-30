@@ -790,3 +790,31 @@ fn typing_into_a_blank_file_is_saved() {
         assert_eq!(more.2, ["안녕", "하세요"], "{src:?}: {more:?}");
     }
 }
+
+/// 새 줄은 그 파일에 있는 줄 끝으로 쓴다. 줄 끝이 CR뿐인 파일도 저장되고, 원문 보기가 줄마다 나뉜다.
+#[test]
+fn new_lines_use_the_line_ends_of_the_file() {
+    let e = env();
+    let enter = |p: u32, o: u32| vec![EditCmd::SplitParagraph { at: pos(p, o) }, ins(p + 1, 0, "새 문단")];
+    for (src, cmds, want) in [
+        ("가\r\r나", enter(1, 1), "가\r\r나\r\r새 문단"),
+        ("가\r\r나\r", enter(1, 1), "가\r\r나\r\r새 문단\r"),
+        ("가\r\r나", enter(0, 1), "가\r\r새 문단\r\r나"),
+        ("- a\r- b", enter(1, 1), "- a\r- b\r- 새 문단"),
+        ("# 제\r\r본문", enter(1, 2), "# 제\r\r본문\r\r새 문단"),
+        ("가\r\r나", vec![ins(1, 1, "\n"), ins(1, 2, "다음")], "가\r\r나\\\r다음"),
+        ("가\n\n나", enter(1, 1), "가\n\n나\n\n새 문단"),
+        ("가\r\n\r\n나", enter(1, 1), "가\r\n\r\n나\r\n\r\n새 문단"),
+        // 줄바꿈이 두 번 바뀐 파일.
+        ("가\r\r\n\r\r\n나", enter(1, 1), "가\r\r\n\r\r\n나\r\n\r\n새 문단"),
+    ] {
+        let (disk, lines, _) = typed(&e, src, cmds);
+        assert_eq!(disk, want, "{src:?}");
+        let split: Vec<&str> = want.strip_suffix('\r').unwrap_or(want).split('\n').flat_map(|l| l.strip_suffix('\r').unwrap_or(l).split('\r')).collect();
+        let plain: Vec<&str> = lines.iter().map(|l| l.trim_start_matches('*')).collect();
+        assert_eq!(plain, split, "{src:?}");
+        // 고친 표시는 새로 쓴 줄에만 붙는다.
+        let marked: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix('*')).collect();
+        assert!(marked.iter().all(|l| !l.starts_with('가') && !l.starts_with('#')) && !marked.is_empty(), "{src:?}: {lines:?}");
+    }
+}
