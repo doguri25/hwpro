@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use super::context::escape;
 use super::mask::{self, Mapping};
+use super::validate::shown;
 use super::{AiPart, ParaRef, PartRole, Prompt};
 use crate::form::{FormBlank, FormFill, MAX_VALUE};
 use crate::link::is_hidden;
@@ -202,7 +203,9 @@ fn numbers(s: &str) -> impl Iterator<Item = &str> {
 
 fn check(answer: &str, f: &Filling) -> Result<Filled, ErrorCode> {
     let reply: Reply = serde_json::from_str(answer).map_err(|_| ErrorCode::AiRefused)?;
-    let mut out = Filled { fills: Vec::new(), note: super::summary::tidy(&reply.note), dropped: 0 };
+    // 모르는 자리표가 든 말은 무엇을 가리키는지 알 수 없어 보이지 않는다(고치기의 까닭 글과 같다).
+    let note = mask::unmask(&f.mapping, &reply.note).unwrap_or_default();
+    let mut out = Filled { fills: Vec::new(), note: shown(&super::summary::tidy(&note)), dropped: 0 };
     let known: Vec<&str> = numbers(&f.raw).collect();
     let text = letters(&f.raw);
     for raw in reply.fills {
@@ -339,5 +342,14 @@ mod tests {
         // 숫자를 이어 적은 것은 자료에 없는 숫자라 버린다. 날짜의 글 사이 빈칸을 없앤 것은 확인하게 한다.
         assert_eq!(sure("전화 010-1234-5678", "01012345678"), None);
         assert_eq!(sure("2026년 1월 5일", "2026년1월5일"), Some(false));
+    }
+
+    /// AI가 적은 말의 자리표도 원래 글로 보인다. 보낸 적 없는 자리표가 든 말은 보이지 않는다.
+    #[test]
+    fn the_note_comes_back_unmasked() {
+        let note = |note: &str| pipeline(&filling(), |_| Ok(serde_json::json!({ "fills": [], "note": note }).to_string())).unwrap().note;
+        assert_eq!(note("〔전화1〕이 누구의 것인지\n더 필요합니다."), "010-1234-5678이 누구의 것인지 더 필요합니다.");
+        assert_eq!(note("〔전화7〕이 필요합니다."), "");
+        assert_eq!(note("숨\u{202e}은 글"), "숨은 글");
     }
 }
