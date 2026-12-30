@@ -239,8 +239,8 @@ fn unquoted(ps: &ParaShape) -> i32 {
     ps.margin_left - if quoted { n * QUOTE_STEP_HU } else { 0 }
 }
 
-/// 문단 `para`를 인용으로 보인다: 지금 모양에서 들여쓰고 왼쪽에 선을 긋는다. 종류는 그대로 읽힌다.
-fn quote(core: &mut DocumentCore, para: usize, depth: u8) -> Result<(), ErrorCode> {
+/// 문단 모양 `base`에서 들여쓰고 왼쪽에 선을 그은 인용의 모양. 종류는 그대로 읽힌다.
+fn quoted(core: &mut DocumentCore, base: u16, depth: u8) -> Result<u16, ErrorCode> {
     let info = &mut core.document_mut().doc_info;
     let side = BorderLine { line_type: BorderLineType::Solid, width: border_width_index(0.7), color: QUOTE_LINE };
     let none = BorderLine { line_type: BorderLineType::None, ..side };
@@ -250,16 +250,29 @@ fn quote(core: &mut DocumentCore, para: usize, depth: u8) -> Result<(), ErrorCod
         info.border_fills.len() - 1
     });
     let border = u16::try_from(at + 1).map_err(|_| ErrorCode::EditFailed)?;
-    let now = core.document().sections[0].paragraphs[para].para_shape_id;
     let shapes = &mut core.document_mut().doc_info.para_shapes;
-    let mut new = shapes.get(usize::from(now)).ok_or(ErrorCode::EditFailed)?.clone();
+    let mut new = shapes.get(usize::from(base)).ok_or(ErrorCode::EditFailed)?.clone();
     new.margin_left += QUOTE_STEP_HU * i32::from(depth.clamp(1, MAX_QUOTE_DEPTH));
     (new.border_fill_id, new.border_spacing, new.raw_data) = (border, [QUOTE_GAP_HU, 0, 0, 0], None);
     let at = shapes.iter().position(|s| *s == new).unwrap_or_else(|| {
         shapes.push(new);
         shapes.len() - 1
     });
-    core.set_para_shape_id_native(0, para, u16::try_from(at).map_err(|_| ErrorCode::EditFailed)?).map(drop).map_err(fail)
+    u16::try_from(at).map_err(|_| ErrorCode::EditFailed)
+}
+
+/// 인용인 블록마다의 문단 모양. 글을 넣기 전에 만든다: 다 지은 문단의 모양을 바꾸면 그때마다 rhwp가 구역 전체를 다시 짠다.
+fn quoted_shapes(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], quotes: &BTreeMap<usize, u8>) -> Result<BTreeMap<usize, u16>, ErrorCode> {
+    let mut out = BTreeMap::new();
+    for (&i, &depth) in quotes {
+        let Some(b) = blocks.get(i) else { continue };
+        out.insert(i, quoted(core, sheet.ids(b.kind())?.0, depth)?);
+    }
+    if !out.is_empty() {
+        // 새 모양을 rhwp가 줄을 잴 때 보게 한다.
+        core.refresh_section_native(0).map_err(fail)?;
+    }
+    Ok(out)
 }
 
 /// 문단 모양이 지은 종류 가운데 어느 것의 것인가. 코드는 글자 모양이 정하므로 본문, 제목은 수준을 글자 모양이 정하므로 `Heading(0)`으로 답한다.
@@ -428,8 +441,8 @@ fn plain_heads(core: &mut DocumentCore, cid: u32) {
     }
 }
 
-/// 블록을 rhwp 모형으로 짓고 hwpx 바이트로 내보낸다. `runs`가 있으면 글자 표시를 다는 문서(마크다운)다.
-fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: Option<(&Looks, &mut looks::Seeds)>, extras: &Extras) -> Result<Vec<u8>, ErrorCode> {
+/// 블록을 rhwp 모형으로 짓는다. `runs`가 있으면 글자 표시를 다는 문서(마크다운)다.
+fn build_core(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: Option<(&Looks, &mut looks::Seeds)>, extras: &Extras) -> Result<DocumentCore, ErrorCode> {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().map_err(fail)?;
     let page = format!(
@@ -451,16 +464,17 @@ fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: O
     if blocks.is_empty() {
         set_ids(&mut core, 0, sheet.ids(ParaKind::Body)?);
         core.refresh_section_native(0).map_err(fail)?;
-        return export(&core);
+        return Ok(core);
     }
 
+    let quotes = quoted_shapes(&mut core, &sheet, blocks, &extras.quotes)?;
     core.begin_batch_native().map_err(fail)?;
-    let built = fill(&mut core, &sheet, blocks, runs.unwrap_or_default(), &mut dress, extras)
+    let built = fill(&mut core, &sheet, blocks, runs.unwrap_or_default(), &mut dress, extras, &quotes)
         .and_then(|()| dress.as_mut().map_or(Ok(()), |d| d.beside(&mut core)));
     let ended = core.end_batch_native().map_err(fail);
     built?;
     ended?;
-    export(&core)
+    Ok(core)
 }
 
 /// 지은 문서의 hwpx. rhwp가 내보내며 글에 맞추어 키운 표의 높이는 적지 않는다: 고칠 때는 그 높이가 없다(`level_tables`).
@@ -473,13 +487,14 @@ fn export(core: &DocumentCore) -> Result<Vec<u8>, ErrorCode> {
 }
 
 /// 블록마다(`runs`는 블록마다의 표시 구간, 모자라면 없는 것): (첫 블록 밖이면) 앞 문단 끝에서 나눠 새 문단을 만들고, 모양 id를 주고, 글을 넣는다.
-fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[Vec<(u32, Mark)>], dress: &mut Option<Dress>, extras: &Extras) -> Result<(), ErrorCode> {
+fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[Vec<(u32, Mark)>], dress: &mut Option<Dress>, extras: &Extras, quotes: &BTreeMap<usize, u16>) -> Result<(), ErrorCode> {
     for (i, b) in blocks.iter().enumerate() {
         if i > 0 {
             let len = core.get_paragraph_length_native(0, i - 1).map_err(fail)?;
             core.split_paragraph_native(0, i - 1, len, None).map_err(fail)?;
         }
-        let ids = sheet.ids(b.kind())?;
+        let mut ids = sheet.ids(b.kind())?;
+        ids.0 = quotes.get(&i).copied().filter(|_| !matches!(b, BuildBlock::Table(_))).unwrap_or(ids.0);
         let text = clean_text(b.text());
         if text.is_empty() {
             // 글이 없으면 줄 배치를 다시 재는 길로 문단 모양을 바꾼다(나누기가 물려준 줄 높이를 고친다).
@@ -510,8 +525,9 @@ fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[V
             (_, Some(FlowLook::Para(l)), Some(d)) => d.body(core, i, b.kind(), l)?,
             _ => {}
         }
-        if let Some(depth) = extras.quotes.get(&i) {
-            quote(core, i, *depth)?;
+        // 표를 품은 문단은 표를 놓은 뒤에 인용이 된다: 들여쓴 문단에 놓으면 쪽에 걸친 표가 다르게 나뉜다.
+        if let (BuildBlock::Table(_), Some(&id)) = (b, quotes.get(&i)) {
+            core.document_mut().sections[0].paragraphs[i].para_shape_id = id;
         }
         if let Some(pic) = extras.pics.get(&i) {
             let indent = b.kind().list_depth().map_or(0, |d| (i32::from(d) + 1) * LIST_STEP_HU + FOLLOW_HU) as u32;
@@ -666,7 +682,7 @@ impl DocEngine {
         if blocks.len() > MAX_BLOCKS {
             return Err(ErrorCode::TooLarge);
         }
-        let bytes = build_hwpx(blocks, runs, looks, extras)?;
+        let bytes = export(&build_core(blocks, runs, looks, extras)?)?;
         let engine = DocEngine::open_owned(Arc::from(bytes)).map_err(|e| {
             eprintln!("빛글: 지은 문서 다시 열기 실패: {}", e.detail);
             ErrorCode::EditFailed
@@ -748,6 +764,68 @@ mod tests {
             seen
         };
         assert_eq!(run(true), run(false));
+    }
+
+    /// 글을 넣기 전에 인용의 모양을 정해도, 다 지은 문단에 rhwp의 명령으로 하나씩 입힌 것과 줄 나눔도 쪽도 같다.
+    #[test]
+    fn quotes_look_the_same_as_when_dressed_one_by_one() {
+        use crate::engine::BuildCell;
+        let long = "줄이 넘어가는 긴 글입니다. ".repeat(12);
+        let cells = (0..4).map(|i| BuildCell { row: i / 2, col: i % 2, row_span: 1, col_span: 1, paras: vec![BuildBlock::Para { text: long.clone() }], runs: Vec::new(), align: Default::default() }).collect();
+        let kinds = [
+            BuildBlock::Para { text: long.clone() },
+            BuildBlock::Heading { level: 2, text: long.clone() },
+            BuildBlock::ListItem { depth: 1, ordered: true, text: long.clone() },
+            BuildBlock::ListItem { depth: 0, ordered: false, text: long.clone() },
+            BuildBlock::ListPara { depth: 0, text: long.clone() },
+            BuildBlock::Code { text: long.clone() },
+            BuildBlock::Para { text: String::new() },
+            BuildBlock::Table(BuildTable { rows: 2, cols: 2, widths: Vec::new(), cells, marked: false }),
+            BuildBlock::Para { text: format!("{long}\n{long}") },
+        ];
+        // 종류마다 인용이 아닌 것과 한 겹, 두 겹, 열두 겹.
+        let blocks: Vec<BuildBlock> = kinds.iter().flat_map(|b| vec![b.clone(); 4]).collect();
+        let quotes: BTreeMap<usize, u8> = (0..blocks.len()).filter(|i| i % 4 > 0).map(|i| (i, [1, 2, 12][i % 4 - 1])).collect();
+        let seen = |core: &DocumentCore| {
+            let e = DocEngine::open_owned(Arc::from(export(core).unwrap())).unwrap();
+            let info = &e.core.document().doc_info;
+            let look = |p: &Paragraph| {
+                let mut shape = info.para_shapes[usize::from(p.para_shape_id)].clone();
+                // 테두리의 번호는 만든 차례일 뿐이다.
+                let border = std::mem::take(&mut shape.border_fill_id).checked_sub(1).map(|b| info.border_fills[usize::from(b)].borders);
+                format!("{:?} {shape:?} {border:?}", p.line_segs)
+            };
+            let paras: Vec<String> = e.core.document().sections[0].paragraphs.iter().map(look).collect();
+            let pages: Vec<String> = (0..e.core.page_count()).map(|p| e.core.render_page_svg_native(p).unwrap()).collect();
+            (paras, pages)
+        };
+        let new = seen(&build_core(&blocks, Some(&[]), None, &Extras { quotes: quotes.clone(), ..Extras::default() }).unwrap());
+        let mut core = build_core(&blocks, Some(&[]), None, &Extras::default()).unwrap();
+        for (&i, &depth) in quotes.iter().rev() {
+            let now = core.document().sections[0].paragraphs[i].para_shape_id;
+            let id = quoted(&mut core, now, depth).unwrap();
+            core.set_para_shape_id_native(0, i, id).unwrap();
+        }
+        let old = seen(&core);
+        assert!(new.1.len() > 3);
+        for (i, (new, old)) in new.0.iter().zip(&old.0).enumerate() {
+            assert_eq!(new, old, "{i} {:?}", blocks[i].kind());
+        }
+        assert!(new.1 == old.1, "쪽의 그림이 다르다");
+    }
+
+    /// 인용이 많아도 인용이 없는 문서와 비슷한 시간에 지어진다(앞에는 인용 수의 제곱으로 느렸다).
+    #[test]
+    fn many_quotes_build_as_fast_as_plain_text() {
+        let blocks: Vec<BuildBlock> = (0..800).map(|i| BuildBlock::Para { text: format!("글 {i}") }).collect();
+        let time = |quotes| {
+            let from = std::time::Instant::now();
+            build_core(&blocks, Some(&[]), None, &Extras { quotes, ..Extras::default() }).unwrap();
+            from.elapsed()
+        };
+        let plain = time(BTreeMap::new());
+        let quoted = time((0..blocks.len()).step_by(2).map(|i| (i, 1)).collect());
+        assert!(quoted < plain * 10 + std::time::Duration::from_millis(500), "{plain:?} {quoted:?}");
     }
 
     #[test]
