@@ -260,7 +260,8 @@ fn para(core: &DocumentCore, p: &Paragraph) -> String {
     let gap = if ps.line_spacing_type == LineSpacingType::Percent { format!("{}%", ps.line_spacing) } else { format!("{:?}{}", ps.line_spacing_type, ps.line_spacing) };
     let fill = info.border_fills.get(usize::from(ps.border_fill_id).wrapping_sub(1)).and_then(|b| b.fill.solid.as_ref()).map(|s| format!(" 바탕{:06x}", s.background_color));
     let fill = fill.filter(|f| !f.ends_with("ffffffff"));
-    let cut = if p.column_type == ColumnBreakType::None { "" } else { "쪽나눔 " };
+    // 구역의 첫 문단이라는 표시는 쪽을 가르지 않는다.
+    let cut = if matches!(p.column_type, ColumnBreakType::None | ColumnBreakType::Section) { "" } else { "쪽나눔 " };
     let mut out = format!("{cut}{},{},{} {:?} {gap} {}/{}{}|", ps.margin_left, ps.margin_right, ps.indent, ps.alignment, ps.spacing_before, ps.spacing_after, fill.unwrap_or_default());
     let ids: Vec<u32> = p.char_offsets.iter().map(|o| p.char_shapes.iter().rfind(|r| r.start_pos <= *o).unwrap().char_shape_id).collect();
     let mut last: Option<String> = None;
@@ -339,7 +340,10 @@ pub fn rows(e: &mut DocEngine) -> Vec<Vec<(f64, String)>> {
     let page = |svg: &String| {
         let mut out: Vec<(f64, String)> = Vec::new();
         for part in svg.split("<text ").skip(1) {
-            let y = part.split(" y=\"").nth(1).and_then(|r| r.split('"').next()).and_then(|y| y.parse().ok()).unwrap_or(f64::NAN);
+            let y = part.split(" y=\"").nth(1).and_then(|r| r.split('"').next()).and_then(|y| y.parse().ok());
+            // 장평이 있는 글자는 옮긴 자리로 적힌다.
+            let moved = || part.split_once("translate(").and_then(|r| r.1.split(')').next()?.split([',', ' ']).filter(|v| !v.is_empty()).nth(1)?.parse().ok());
+            let y = y.or_else(moved).unwrap_or(f64::NAN);
             let text = part.split('>').nth(1).and_then(|r| r.split('<').next()).unwrap_or("").to_owned();
             match out.last_mut() {
                 Some((at, line)) if *at == y => line.push_str(&text),
@@ -351,12 +355,13 @@ pub fn rows(e: &mut DocEngine) -> Vec<Vec<(f64, String)>> {
     svgs(e).iter().map(page).collect()
 }
 
-/// 두 화면의 쪽과 줄이 다르면 그 까닭. 자리는 한글 단위 몇 개까지 같은 것으로 본다.
+/// 두 화면의 쪽과 줄이 다르면 그 까닭. 자리는 1픽셀까지 같은 것으로 본다: 칸을 고친 표에는 고치기 전에 잰 높이가 적혀 있어 뒤의 줄 하나가
+/// 그 안에서 어긋날 수 있다.
 pub fn moved(now: &[Vec<(f64, String)>], then: &[Vec<(f64, String)>]) -> Option<String> {
     if now.len() != then.len() {
         return Some(format!("쪽 수: 화면 {} 저장본 {}", now.len(), then.len()));
     }
-    let same = |a: &(f64, String), b: &(f64, String)| a.1 == b.1 && (a.0 - b.0).abs() < 0.1;
+    let same = |a: &(f64, String), b: &(f64, String)| a.1 == b.1 && (a.0 - b.0).abs() < 1.0;
     let page = now.iter().zip(then).position(|(a, b)| a.len() != b.len() || !a.iter().zip(b).all(|(a, b)| same(a, b)))?;
     let off = now[page].iter().zip(&then[page]).find(|(a, b)| !same(a, b));
     Some(format!("{page}쪽 줄: 화면 {}줄 저장본 {}줄, 처음 다른 줄 {off:?}", now[page].len(), then[page].len()))

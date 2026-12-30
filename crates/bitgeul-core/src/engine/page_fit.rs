@@ -78,6 +78,50 @@ pub(super) fn clear_lines(p: &mut Paragraph) -> bool {
     !std::mem::take(&mut p.line_segs).is_empty()
 }
 
+/// `paras`의 표 칸들(안쪽 표까지)에 받은 줄 배치가 하나도 없는가.
+pub(super) fn cells_are_bare(paras: &[Paragraph]) -> bool {
+    let own = |p: &Paragraph| if p.text.is_empty() { p.line_segs.iter().all(|l| l.tag & MADE != 0) } else { p.line_segs.is_empty() };
+    let mut tables = paras.iter().flat_map(|p| &p.controls).filter_map(|c| match c {
+        Control::Table(t) => Some(t),
+        _ => None,
+    });
+    tables.all(|t| t.cells.iter().all(|c| c.paragraphs.iter().all(own) && cells_are_bare(&c.paragraphs)))
+}
+
+/// 스스로 잰 줄이 새로 열 때 짜는 줄과 같은 문단인가. 줄바꿈이 든 글에서는 글자가 없는 줄의 높이를 달리 센다.
+fn folds_alike(p: &Paragraph) -> bool {
+    !p.text.contains('\n')
+}
+
+/// 줄 배치를 받지 않은 칸들에서, 고치며 생긴 줄을 저장본을 새로 열 때처럼 둔다: 글이 있는 문단은 줄이 없고 빈 문단은 스스로 잰 줄이 있다. 문단이
+/// 하나인 칸(보통의 글 치기)은 표지만 단다. 다시 짜야 하면 참.
+fn drop_cell_lines(p: &mut Paragraph) -> bool {
+    let mut changed = false;
+    for c in &mut p.controls {
+        let Control::Table(t) = c else { continue };
+        for c in &mut t.cells {
+            let alone = c.paragraphs.len() == 1 && c.paragraphs.iter().all(folds_alike);
+            for p in &mut c.paragraphs {
+                // 고친 칸이라는 표시가 남으면 줄이 같아도 높이를 달리 센다.
+                changed |= std::mem::take(&mut p.cell_lines_edited) && !alone;
+                p.cell_vpos_reset = None;
+                if !p.text.is_empty() && !alone {
+                    changed |= !p.line_segs.is_empty() && clear_lines(p);
+                }
+                for l in p.line_segs.iter_mut().filter(|l| l.tag & MADE == 0) {
+                    l.tag |= MADE;
+                    changed |= l.vertical_pos != 0 && !alone;
+                    if !alone {
+                        l.vertical_pos = 0;
+                    }
+                }
+                changed |= drop_cell_lines(p);
+            }
+        }
+    }
+    changed
+}
+
 /// 칸 문단의 줄이 다시 연 저장본에서 지닐 상태.
 #[derive(Clone, Copy)]
 enum CellState {
@@ -463,17 +507,20 @@ impl DocEngine {
         const KEPT: usize = 4;
         for (i, _) in self.journal.bare.iter().enumerate().filter(|(_, bare)| **bare) {
             let Some(s) = self.core.document_mut().sections.get_mut(i) else { continue };
+            let cells = self.journal.bare_cells.get(i) == Some(&true);
+            let mut dropped = cells && s.paragraphs.iter_mut().fold(false, |any, p| drop_cell_lines(p) || any);
             let lined = |p: &Paragraph| !p.line_segs.is_empty();
-            let Some((first, last)) = s.paragraphs.iter().position(lined).zip(s.paragraphs.iter().rposition(lined)) else { continue };
-            let run = &mut s.paragraphs[first..=last];
-            if run.len() <= KEPT && run.iter().all(|p| lined(p) && p.controls.is_empty()) {
-                run.iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.tag |= MADE);
-                continue;
+            if let Some((first, last)) = s.paragraphs.iter().position(lined).zip(s.paragraphs.iter().rposition(lined)) {
+                let run = &mut s.paragraphs[first..=last];
+                if run.len() <= KEPT && run.iter().all(|p| lined(p) && p.controls.is_empty() && folds_alike(p)) {
+                    run.iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.tag |= MADE);
+                } else {
+                    dropped |= run.iter_mut().fold(false, |any, p| clear_lines(p) || any);
+                }
             }
-            run.iter_mut().for_each(|p| {
-                clear_lines(p);
-            });
-            self.core.refresh_section_native(i).map_err(rhwp_err("스스로 잰 줄 비우기"))?;
+            if dropped {
+                self.core.refresh_section_native(i).map_err(rhwp_err("스스로 잰 줄 비우기"))?;
+            }
         }
         Ok(())
     }

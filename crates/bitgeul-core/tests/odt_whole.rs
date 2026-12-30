@@ -4,8 +4,9 @@
 
 mod odt_kit;
 
-use bitgeul_core::protocol::{CharProps, DocFormat, EditCmd};
-use odt_kit::{at, h, lo_odt, p, style, unlined, Bench};
+use bitgeul_core::protocol::{CharProps, DocFormat, EditCmd, Placement, TableRef};
+use bitgeul_core::testkit::png_bytes;
+use odt_kit::{at, cell, h, lo_odt, p, style, table, unlined, Bench, THINGS};
 
 fn ins(para: usize, offset: usize, text: &str) -> EditCmd {
     EditCmd::InsertText { at: at(para, offset), text: text.into() }
@@ -47,6 +48,50 @@ fn play(what: &str, bytes: &[u8], cmds: Vec<EditCmd>) -> String {
     let body = b.body();
     b.back();
     body
+}
+
+/// 줄의 높이와 자리까지 저장본을 새로 연 것과 같다: 문단의 모양이 바뀐 뒤에 옛 모양으로 잰 줄이나, 지운 글자의 모양이 남지 않는다.
+#[test]
+fn heights_follow_the_saved_file() {
+    let autos = THINGS.to_owned() + &style("paragraph", "P1", "Standard", "fo:text-align=\"center\" fo:margin-top=\"0.5cm\" fo:margin-bottom=\"0.4cm\" fo:line-height=\"180%\"", "") + &style("text", "T1", "", "", "fo:font-size=\"30pt\" style:font-size-asian=\"30pt\"");
+    let big = |t: &str| format!("<text:span text:style-name=\"T1\">{t}</text:span>");
+    let doc = |body: &str| lo_odt(&autos, &(p("Standard", "앞 글") + body + &p("Standard", "뒤 글") + &p("Standard", "끝")));
+    let grid = |rows: u16| EditCmd::TableCreate { at: at(1, 2), rows, cols: 2 };
+    play("가운데 문단에 새 표", &doc(&p("P1", "가운데 문단")), vec![grid(2), split(3, 0), ins(3, 0, "표 뒤 after")]);
+    let empty = doc(&p("P1", ""));
+    play("빈 문단에 새 표를 놓았다 지우기", &empty, vec![EditCmd::TableCreate { at: at(1, 0), rows: 1, cols: 1 }, EditCmd::TableDelete { table: TableRef { section: 0, para: 1, cell: vec![], control: 0 } }, ins(1, 0, "글")]);
+    play("큰 글 끝 지우기", &doc(&p("Standard", &format!("작은 글 {}", big("큰 Big")))), vec![cut((1, 5), (1, 10)), ins(1, 5, "x")]);
+    play("영문 끝 지우기", &doc(&p("Standard", "한글 English")), vec![cut((1, 2), (1, 10))]);
+    play("제목 뒤 엔터", &doc(&(h(1, "제목 One") + &p("Standard", ""))), vec![split(1, 6), split(2, 0), ins(2, 0, "글"), split(1, 0)]);
+    play("줄바꿈", &doc(&p("Standard", "한글 문단")), vec![ins(1, 0, "\n"), ins(1, 1, "\n"), ins(1, 2, "A"), split(1, 3), ins(2, 0, "\n")]);
+}
+
+/// 간격이 있는 문단이 든 칸에서 엔터를 치거나 줄을 바꾸어도 표의 높이가 저장본과 같다.
+#[test]
+fn a_cell_grows_as_the_saved_file_does() {
+    let autos = THINGS.to_owned() + &style("paragraph", "PY", "Standard", "fo:margin-top=\"10pt\"", "") + &style("paragraph", "PX", "Standard", "fo:margin-bottom=\"10pt\"", "");
+    let long = "긴 글 long text 가 나 다 라 마 바 사 아 자 차 카 타 파 하 거 너 더 러 머";
+    for name in ["PY", "PX"] {
+        let grid = table("T8", &["A3", "A5"], &[&[&p(name, "칸 a1"), &(p(name, "나") + &p("Standard", "둘째 2nd"))], &[&p(name, ""), &p("Standard", "끝")]]);
+        let doc = lo_odt(&autos, &(p("Standard", "앞") + &grid + &p("Standard", "표 뒤") + &p("Standard", "끝")));
+        let put = |c: usize, inner: usize, o: usize, text: &str| EditCmd::InsertText { at: cell(1, c, inner, o), text: text.into() };
+        let cut = |c: usize, inner: usize, o: usize| EditCmd::SplitParagraph { at: cell(1, c, inner, o) };
+        play(&format!("{name} 나누기"), &doc, vec![cut(0, 0, 2), put(0, 1, 0, long), cut(1, 1, 0), cut(2, 0, 0)]);
+        play(&format!("{name} 치기"), &doc, vec![put(0, 0, 2, long), put(1, 0, 1, long), put(2, 0, 0, "나"), put(2, 0, 0, "\n"), put(0, 0, 0, "\n")]);
+    }
+}
+
+/// 글 가운데나 제목 앞에 놓은 그림의 문단은 앞뒤 글자의 크기를 지니지 않는다.
+#[test]
+fn a_picture_among_text_leaves_no_stray_size() {
+    let doc = lo_odt("", &(h(1, "큰 제목 One") + &p("Standard", "영문 뒤 English 2026 한글") + &p("Standard", "끝")));
+    for (para, offset) in [(0, 0), (0, 4), (1, 0), (1, 12), (1, 20), (2, 1)] {
+        let b = Bench::new("글.odt", &doc);
+        let name = b.m.put_picture_bytes(&b.id, png_bytes(40, 30)).unwrap().name;
+        b.run(EditCmd::InsertPicture { at: at(para, offset), name, width: None, height: None, placement: Placement::Wrap });
+        b.same(&format!("{para}:{offset}"));
+        b.back();
+    }
 }
 
 fn plain(paras: &[&str]) -> Vec<u8> {

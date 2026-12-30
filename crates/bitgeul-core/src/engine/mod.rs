@@ -280,7 +280,10 @@ impl DocEngine {
             .map_err(|e| EngineError::new(ErrorCode::Corrupt, e.detail))?;
         let section_count = core.document().sections.len();
         let bare = core.document().sections.iter().map(|s| format == DocFormat::Hwpx && s.paragraphs.iter().all(|p| p.line_segs.is_empty()));
-        let journal = EditJournal::new(section_count).of(format).with_bare(bare.collect());
+        let bare: Vec<bool> = bare.collect();
+        let cells = core.document().sections.iter().zip(&bare).map(|(s, bare)| *bare && page_fit::cells_are_bare(&s.paragraphs));
+        let cells = cells.collect();
+        let journal = EditJournal::new(section_count).of(format).with_bare(bare, cells);
         let snapshot_cap = history::snapshot_cap(weigh::copy_of(core.document()));
 
         Ok(DocEngine {
