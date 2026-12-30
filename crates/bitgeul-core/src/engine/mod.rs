@@ -143,7 +143,7 @@ pub(crate) use slot::Spelled;
 
 use crate::preserve::{self, BaseFormat, CaptureOptions, ModelShape, Need, PreserveBase, PreserveError, PreserveOptions, UnitLock};
 use crate::protocol::{
-    Caret, CaretSpot, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
+    Caret, CaretRect, CaretSpot, CharProps, DocFormat, EditCmd, EditResult, Editability, ErrorCode, NotEditableReason, PageBox,
     PageNumberState, ParaProps, PicInfo, TextPos,
 };
 use crate::redraw;
@@ -229,6 +229,8 @@ pub struct DocEngine {
     catalog: format_state::CatalogCache,
     /// 머리말·꼬리말에 들어온 쪽(`caret/zone.rs`). 본문·칸의 자리를 물으면 비운다.
     zone_page: Option<u32>,
+    /// 누르기와 커서 옮김이 마지막으로 준 자리와 네모(그때의 판). 접힌 곳은 앞줄의 끝이자 뒷줄의 처음이라 자리만으로는 줄을 모른다.
+    seat: Option<(u64, TextPos, CaretRect)>,
     /// 쪽을 그릴 때 베끼는 표가 있는가(`copies_tables`)와 그 답을 찾은 수정 번호.
     copies: Option<(u64, bool)>,
     /// 쪽을 버리지 않고 다시 볼 수 있는 것(`redraw::Kept`). 베끼는 표가 있는 문서에서만 쓴다.
@@ -329,6 +331,7 @@ impl DocEngine {
             pictures: picture_store::PictureStore::default(),
             catalog: format_state::CatalogCache::default(),
             zone_page: None,
+            seat: None,
             copies: None,
             kept: redraw::Kept::default(),
             lists: None,
