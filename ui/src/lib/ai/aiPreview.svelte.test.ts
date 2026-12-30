@@ -283,8 +283,8 @@ describe('보여 준 것만 나간다', () => {
 
   test('고른 글에 앱이 덧붙인 앞뒤 문단은 띠에 다 보인 뒤에만 나간다. 아니면 빼고 다시 짠다', async () => {
     const s = await setup();
-    // 둘째 문단의 두 글자를 골랐다.
-    const ask = { docId: s.docId, prompt: '더 짧게', revision: 0, from: at(1), to: { ...at(1), offset: 2 } };
+    // 둘째 문단을 통째로 골랐다.
+    const ask = { docId: s.docId, prompt: '더 짧게', revision: 0, from: at(1), to: { ...at(1), offset: [...'장소는 강당이다'].length } };
     s.p.want(ask, false);
     await s.c.pass(PAUSE_MS);
     const ready = s.p.latest!;
@@ -304,7 +304,11 @@ describe('보여 준 것만 나간다', () => {
     const blank = (...which: number[]) => ({ ...ready, parts: ready.parts.map((x, i) => (which.includes(i) ? { ...x, text: ' ', chars: 1 } : x)) });
     expect([may(blank(0, 2)), may(blank(0)), may(blank(2))]).toEqual(['go', 'bare', 'bare']);
     // 뺀 묶음은 고른 문단뿐이라 곧장 나간다.
-    expect(may({ ...ready, parts: ready.parts.filter((x) => x.role === 'target') })).toBe('go');
+    const alone = { ...ready, parts: ready.parts.filter((x) => x.role === 'target') };
+    expect(may(alone)).toBe('go');
+    // 두 글자만 골랐으면 그 문단의 나머지는 고른 글이 아니다: 띠에 다 보았을 때만 간다.
+    const few = [...ready.selection].slice(0, 2).join('');
+    expect([may({ ...ready, selection: few }), may({ ...alone, selection: few }), may({ ...blank(0, 2), selection: few })]).toEqual(['go', 'hold', 'hold']);
   });
 
   test('카드가 떠 있는 동안에는 띠에서 본 것이 없다', async () => {
@@ -329,7 +333,7 @@ describe('보여 준 것만 나간다', () => {
     const seen = s.p.seen(s.c.now());
     const ready = await s.fresh('기한을 바꿔 줘');
     expect(s.p.may(s.docId, ready, seen, false)).toBe('hold');
-    const chosen: AiReady = { ...ready, kind: 'selection' };
+    const chosen: AiReady = { ...ready, kind: 'selection', selection: ready.parts.map((x) => x.text).join('\n') };
     expect(s.p.may(s.docId, chosen, null, false)).toBe('go');
     expect(s.p.may(s.docId, chosen, seen, true)).toBe('hold');
     // 고른 글을 보낸 것은 고르지 않은 것을 본 것으로 치지 않는다.

@@ -55,13 +55,13 @@ function setup(paragraphs = ['가나다라마', '바사아']) {
 describe('AiSession', () => {
   test('ai_session_accept_sends_one_edit', async () => {
     const s = setup();
-    const o = await s.ai.send('더 공손하게', { docId: s.docId, range: () => ({ from: at(0, 1), to: at(0, 3) }), editor: s.editor });
+    const o = await s.ai.send('더 공손하게', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor });
     expect(o).toBe('shown');
     expect(s.ai.shown?.resp.changes).toHaveLength(1);
     expect(s.ai.shown?.marks).toHaveLength(1);
     expect(s.said).toContain(AI_TEXT.asking);
     // 보낸 것은 문서 번호·범위뿐: 문서 글은 화면이 모아 보내지 않는다. 뒤 문단이 붙어 있어 빼고 다시 짰다.
-    const ask = { docId: s.docId, from: at(0, 1), to: at(0, 3) };
+    const ask = { docId: s.docId, from: at(0, 0), to: at(0, 5) };
     expect(s.backend.calls.filter((c) => c.name === 'ai_prepare').map((c) => c.args)).toEqual([ask, { ...ask, bare: true }]);
     expect(s.backend.calls.find((c) => c.name === 'ai_suggest')?.args).toEqual({ docId: s.docId, prepId: 'prep-2' });
     const before = s.names().filter((n) => n === 'doc_edit').length;
@@ -69,8 +69,8 @@ describe('AiSession', () => {
     expect(await s.ai.accept()).toBe('applied');
     expect(s.names().filter((n) => n === 'doc_edit').length - before).toBe(1);
     // 바뀐 글자만: 뒤에 붙인 글은 끝 글자를 닻으로 넣는다.
-    expect(s.editor.sent).toEqual([[{ kind: 'ReplaceRange', start: at(0, 2), end: at(0, 3), text: '다 (고침)', expect: '다' }]]);
-    expect(await s.backend.docText(s.docId, at(0, 0), at(0, 10))).toBe('가나다 (고침)라마');
+    expect(s.editor.sent).toEqual([[{ kind: 'ReplaceRange', start: at(0, 4), end: at(0, 5), text: '마 (고침)', expect: '마' }]]);
+    expect(await s.backend.docText(s.docId, at(0, 0), at(0, 10))).toBe('가나다라마 (고침)');
     expect(s.ai.shown).toBeNull();
     // 되돌리기 한 번에 모두 돌아온다.
     await s.backend.docUndo(s.docId);
@@ -112,7 +112,7 @@ describe('AiSession', () => {
 
   test('esc_leaves_doc_unchanged', async () => {
     const s = setup();
-    await s.ai.send('더 공손하게', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 2) }), editor: s.editor });
+    await s.ai.send('더 공손하게', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor });
     expect(s.ai.shown).not.toBeNull();
     s.ai.dismiss();
     expect(s.ai.shown).toBeNull();
@@ -137,7 +137,7 @@ describe('AiSession', () => {
     };
     const said: string[] = [];
     const ai = new AiSession(backend, (t) => void said.push(t), { now });
-    const p = ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 2) }), editor: s.editor });
+    const p = ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor });
     await vi.waitFor(() => expect(said).toEqual([AI_TEXT.asking]));
     await s.editor.tryBatch([{ kind: 'InsertText', at: at(1, 0), text: '새' }]);
     release();
@@ -147,11 +147,11 @@ describe('AiSession', () => {
 
     // 핵심부가 먼저 알아챈 경우(AI_STALE)도 같은 문구.
     s.backend.aiRejects.push('AI_STALE');
-    expect(await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 2) }), editor: s.editor })).toBe('stale');
+    expect(await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor })).toBe('stale');
     expect(s.said.at(-1)).toBe(AI_TEXT.stale);
 
     // 카드를 띄운 뒤 문서가 바뀌면 Enter는 보내지 않고 버린다.
-    expect(await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 2) }), editor: s.editor })).toBe('shown');
+    expect(await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor })).toBe('shown');
     await s.editor.tryBatch([{ kind: 'InsertText', at: at(1, 0), text: '또' }]);
     const edits = s.names().filter((n) => n === 'doc_edit').length;
     look(s.ai);
@@ -182,7 +182,7 @@ describe('AiSession', () => {
 
   test('고른 글에 앱이 덧붙인 문단은 부르는 쪽이 보였다고 할 때만 나간다. 아니면 그 문단을 빼고 다시 짜서 보낸다', async () => {
     const s = setup(['앞', '가나다', '뒤']);
-    const t = { docId: s.docId, range: () => ({ from: at(1, 0), to: at(1, 2) }), editor: s.editor };
+    const t = { docId: s.docId, range: () => ({ from: at(1, 0), to: at(1, 3) }), editor: s.editor };
     const texts = () => s.backend.aiSent.map((r) => r.parts.map((p) => p.text));
     expect(await s.ai.send('고쳐', { ...t, may: () => 'go' })).toBe('shown');
     expect(texts()).toEqual([['앞', '가나다', '뒤']]);
@@ -203,9 +203,29 @@ describe('AiSession', () => {
     expect([texts().slice(3), held.length]).toEqual([[['가나다']], 1]);
   });
 
+  test('문단의 일부만 골랐으면 고르지 않은 나머지도 나가는 글이다. 보였다고 할 때만 보내고, 아니면 보일 것으로 넘긴다', async () => {
+    const s = setup(['앞', '가나다라 ', '바사아', '뒤']);
+    const held: AiReady[] = [];
+    const send = (from: TextPos, to: TextPos, may?: () => 'go') => s.ai.send('고쳐', { docId: s.docId, range: () => ({ from, to }), editor: s.editor, may, hold: (r) => void held.push(r) });
+    for (const [from, to] of [[at(1, 1), at(1, 3)], [at(1, 0), at(1, 2)], [at(1, 2), at(2, 3)], [at(1, 0), at(2, 1)]]) {
+      expect(await send(from, to)).toBe('held');
+      // 앞뒤 문단을 붙이는 것은 여느 고른 글과 같다.
+      expect(held.at(-1)!.parts.map((x) => x.text)[0]).toBe('앞');
+    }
+    expect(s.backend.aiSent).toEqual([]);
+    expect(await send(at(1, 1), at(1, 3), () => 'go')).toBe('shown');
+    s.ai.dismiss();
+    // 통째로 고른 것은 한 번에 나간다. 끝의 빈칸만 빠진 것도 통째로 고른 것이다.
+    for (const to of [at(1, 5), at(1, 4), at(2, 3), at(2, 0)]) {
+      expect(await send(at(1, 0), to)).toBe('shown');
+      s.ai.dismiss();
+    }
+    expect([held.length, s.backend.aiSent.slice(1).map((r) => r.parts.map((x) => x.text))]).toEqual([4, [['가나다라 '], ['가나다라 '], ['가나다라 ', '바사아'], ['가나다라 ']]]);
+  });
+
   test('앞뒤 문단을 빼고 다시 짜는 동안 고른 곳이 바뀌면 보내지 않고 그만둔다. 문서가 바뀌면 처음부터 다시 짠다', async () => {
     const s = setup(['앞', '가나다', '뒤']);
-    let range = { from: at(1, 0), to: at(1, 2) };
+    let range = { from: at(1, 0), to: at(1, 3) };
     let during: (() => unknown) | null = () => void (range = { from: at(2, 0), to: at(2, 1) });
     const prepare = s.backend.aiPrepare.bind(s.backend);
     s.backend.aiPrepare = async (...a) => {
@@ -218,11 +238,16 @@ describe('AiSession', () => {
     expect(await s.ai.send('고쳐', t)).toBe('stale');
     expect([s.backend.aiSent, s.said.at(-1), s.ai.asking]).toEqual([[], AI_TEXT.movedAsk, false]);
     // 다시 짜는 동안 앞 문단이 늘었다: 늘어난 글도 고른 글이 아니다.
-    range = { from: at(1, 0), to: at(1, 2) };
-    during = () => s.editor.tryBatch([{ kind: 'InsertText', at: at(1, 3), text: '라' }]);
+    range = { from: at(1, 0), to: at(1, 3) };
+    during = () => s.editor.tryBatch([{ kind: 'InsertText', at: at(0, 1), text: '라' }]);
     expect(await s.ai.send('고쳐', t)).toBe('shown');
-    expect(s.backend.aiSent.map((r) => r.parts.map((p) => p.text))).toEqual([['가나다라']]);
+    expect(s.backend.aiSent.map((r) => r.parts.map((p) => p.text))).toEqual([['가나다']]);
     expect(s.backend.calls.filter((c) => c.name === 'ai_prepare').slice(2).map((c) => (c.args as { bare?: boolean }).bare ?? false)).toEqual([false, true, false, true]);
+    s.ai.dismiss();
+    // 고른 문단이 늘어 고른 글이 그 일부가 됐으면 늘어난 글을 보인다.
+    during = () => s.editor.tryBatch([{ kind: 'InsertText', at: at(1, 3), text: '라' }]);
+    expect(await s.ai.send('고쳐', t)).toBe('held');
+    expect(s.backend.aiSent).toHaveLength(1);
   });
 
   test('들고 있던 것을 짠 뒤에 문서가 바뀌었으면 새로 짠 것을 다시 묻는다', async () => {
@@ -261,7 +286,7 @@ describe('AiSession', () => {
   test('키가 없으면 설정 안내 한 줄, 요청 중 Esc는 그만두기', async () => {
     const s = setup();
     s.backend.aiRejects.push('AI_NO_KEY');
-    expect(await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 1) }), editor: s.editor })).toBe('failed');
+    expect(await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor })).toBe('failed');
     expect(s.said.at(-1)).toBe(AI_ERROR_TEXT.AI_NO_KEY);
     expect(s.said.at(-1)).toBe('/설정에서 API 키를 넣으면 AI가 도와줍니다.');
 
@@ -279,7 +304,7 @@ describe('AiSession', () => {
     };
     const said: string[] = [];
     const ai = new AiSession(backend, (t) => void said.push(t), { now });
-    const p = ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 1) }), editor: s.editor });
+    const p = ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor });
     await Promise.resolve();
     expect(ai.asking).toBe(true);
     expect(ai.cancel('다른 문서'), '다른 문서의 Esc는 이 요청을 끊지 않는다').toBe(false);
@@ -297,7 +322,7 @@ describe('AiSession', () => {
     const s = setup();
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));
-    const range = () => ({ from: at(0, 0), to: at(0, 1) });
+    const range = () => ({ from: at(0, 0), to: at(0, 5) });
     const p = s.ai.send('고쳐', { docId: s.docId, range, editor: s.editor, settle: () => held });
     expect(s.ai.cancel(s.docId)).toBe(true);
     // 그만둔 뒤 다시 시킨 것은 나간다.
@@ -311,7 +336,7 @@ describe('AiSession', () => {
 
   test('짜는 사이에 문서가 바뀌면 보내지 않고 조용히 다시 짜서 보낸다. 자꾸 바뀌면 그만둔다', async () => {
     const s = setup();
-    const range = () => ({ from: at(0, 0), to: at(0, 2) });
+    const range = () => ({ from: at(0, 0), to: at(0, 5) });
     let edits = 1;
     const prepare = s.backend.aiPrepare.bind(s.backend);
     s.backend.aiPrepare = async (...a) => {
@@ -334,7 +359,7 @@ describe('AiSession', () => {
     const held = new Promise<void>((r) => (answer = r));
     const suggest = s.backend.aiSuggest.bind(s.backend);
     s.backend.aiSuggest = async (...a) => (await held, suggest(...a));
-    const range = () => ({ from: at(0, 0), to: at(0, 1) });
+    const range = () => ({ from: at(0, 0), to: at(0, 5) });
     let flushed!: () => void;
     const settle = () => new Promise<void>((r) => (flushed = r));
     const p = s.ai.send('고쳐', { docId: s.docId, range, editor: s.editor, settle, may: () => 'go' });
@@ -365,7 +390,7 @@ describe('AiSession', () => {
     const s = setup();
     const suggest = s.backend.aiSuggest.bind(s.backend);
     s.backend.aiSuggest = async (...a) => ({ ...(await suggest(...a)), more: 30 });
-    await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 1) }), editor: s.editor });
+    await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor });
     look(s.ai);
     expect(await s.ai.accept()).toBe('applied');
     expect(s.said.at(-1)).toBe(`${AI_TEXT.applied(1, 1)} ${AI_TEXT.moreLeft(30)}`);
@@ -381,7 +406,7 @@ describe('AiSession', () => {
   test('부탁 글이 너무 길면 보내지 않고 알린다. 막대의 글은 비우지 않는다', async () => {
     const s = setup();
     let emptied = 0;
-    const ask = (n: number) => s.ai.send(` ${'😀'.repeat(n)} `, { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 1) }), editor: s.editor, arrived: () => void emptied++ });
+    const ask = (n: number) => s.ai.send(` ${'😀'.repeat(n)} `, { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor, arrived: () => void emptied++ });
     expect(await ask(AI_PROMPT_MAX_CHARS + 1)).toBe('long');
     expect(s.said).toEqual([AI_TEXT.promptLong]);
     expect([s.names().includes('ai_suggest'), emptied, s.ai.asking]).toEqual([false, 0, false]);
@@ -396,7 +421,7 @@ describe('AiSession', () => {
       return r.result ? { ...r, result: { ...r.result, forgot: 1 } } : r;
     };
     const apply = async () => {
-      await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 1) }), editor: s.editor });
+      await s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(1, 0), to: at(1, [...s.backend.textOf(s.docId)[1]].length) }), editor: s.editor });
       look(s.ai);
       expect(await s.ai.accept()).toBe('applied');
       return s.said.at(-1);
@@ -543,7 +568,7 @@ describe('AiSession', () => {
     const settle = async () => {
       if (typed) await t.editor.tryBatch([{ kind: 'InsertText', at: at(0, 0), text: '가' }]);
     };
-    await t.ai.send('고쳐', { docId: t.docId, range: () => ({ from: at(0, 0), to: at(0, 2) }), editor: t.editor, settle });
+    await t.ai.send('고쳐', { docId: t.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: t.editor, settle });
     typed = t.editor.owes = true;
     look(t.ai);
     expect(await t.ai.accept()).toBe('stale');
@@ -664,7 +689,7 @@ describe('AiSession', () => {
     const said: [string, string][] = [];
     let where: 'away' | 'behind' | null = 'away';
     const ai = new AiSession(s.backend, (t, _, docId) => void said.push([docId, t]), { waits: () => where, now });
-    const range = () => ({ from: at(0, 0), to: at(0, 2) });
+    const range = () => ({ from: at(0, 0), to: at(0, 5) });
     const ask = (docId: string) => ai.send('고쳐', { docId, range, editor: s.editor });
     const p = ask(s.docId);
     expect([ai.askingDoc, ai.asking, ai.sentDoc]).toEqual([s.docId, true, null]);
@@ -704,7 +729,7 @@ describe('AiSession', () => {
 
   test('부탁한 문서를 닫으면 요청도 그만둔다', async () => {
     const s = setup();
-    const p = s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 2) }), editor: s.editor });
+    const p = s.ai.send('고쳐', { docId: s.docId, range: () => ({ from: at(0, 0), to: at(0, 5) }), editor: s.editor });
     s.ai.forget('b');
     expect(s.ai.asking).toBe(true);
     s.ai.forget(s.docId);
@@ -724,7 +749,7 @@ describe('AiSession', () => {
 
   test('제안이 뜨기 직전에 부른 쪽이 막대를 비운다', async () => {
     const s = setup();
-    const range = () => ({ from: at(0, 0), to: at(0, 2) });
+    const range = () => ({ from: at(0, 0), to: at(0, 5) });
     const seen: unknown[] = [];
     const arrived = () => void seen.push(s.ai.shown);
     await s.ai.send('고쳐', { docId: s.docId, range, editor: s.editor, arrived });

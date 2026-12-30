@@ -369,12 +369,13 @@ const pickFrom3 = (key: string, times: number, lines: number) => async (page: Pa
 
 /**
  * 종이에서 가려졌거나 잘렸거나 화면 밖이거나 색이 옅은 글, 고른 글에 앱이 덧붙인 글이 나가는 장면들. 띠나 카드에는 모두 보인 뒤에 나간다.
- * `picked`: 종이에서 고른 문단들. 그것만은 종이에 보인 것으로 친다. `hasty`: 치자마자 Enter를 누른다. `only`: 나간 문단은 이것뿐이다.
+ * `picked`: 종이에서 통째로 고른 문단들. 그것만은 종이에 보인 것으로 친다. `hasty`: 치자마자 Enter를 누른다. `held`: 그 Enter는 카드로 편다.
+ * `only`: 나간 문단은 이것뿐이다.
  * `says`: 띠의 Enter가 하는 일, 막대의 딱지, 띠 머리의 수.
  */
 const SCENES: {
   name: string; file: string; at: string; size?: [number, number]; set?: (page: Page) => Promise<void>; ask: (tag: string) => string; has: string[]; presses: number;
-  picked?: string[]; hasty?: true; only?: string[]; says?: [string, string, RegExp];
+  picked?: string[]; hasty?: true; held?: true; only?: string[]; says?: [string, string, RegExp];
 }[] = [
   { name: '글상자가 덮은 글', file: 'unseen.hwpx', at: '둠', ask: (t) => `가린 말을 ${t} 말로 고쳐 줘`, has: ['가린 말: 도형 뒤에 숨은 메모'], presses: 1 },
   { name: '흰 글', file: 'faint.hwpx', at: '모', ask: (t) => `장소를 ${t} 말로 고쳐 줘`, has: ['장소: 도서관 흰 메모'], presses: 1 },
@@ -413,12 +414,17 @@ const SCENES: {
     ask: (t) => `${t} 말로 더 짧게 고쳐 줘`, has: ['가 모둠', '아이 1', '아이 40'], presses: 0,
   },
   {
-    name: '고른 글, 치자마자 누른 Enter', file: 'many.hwpx', at: '봉', set: pickFrom3('Shift+ArrowRight', 2, 1),
+    name: '통째로 고른 글, 치자마자 누른 Enter', file: 'many.hwpx', at: '봉', set: pickFrom3('Shift+ArrowDown', 2, 2),
     ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 1, picked: [act(3)], hasty: true, only: [act(3)],
   },
   {
-    name: '고른 글, 앞뒤 글까지 띠에 다 보인 뒤', file: 'many.hwpx', at: '봉', set: pickFrom3('Shift+ArrowRight', 2, 1),
-    ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 1, picked: [act(3)], only: [act(2), act(3), act(4)],
+    // 고르지 않은 나머지는 종이에서 고른 글이 아니다: 카드로 다 보인 뒤에 나간다.
+    name: '두 글자만 고른 글, 치자마자 누른 Enter', file: 'many.hwpx', at: '봉', set: pickFrom3('Shift+ArrowRight', 2, 1),
+    ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 1, hasty: true, held: true, only: [act(2), act(3), act(4)],
+  },
+  {
+    name: '두 글자만 고른 글, 앞뒤 글까지 띠에 다 보인 뒤', file: 'many.hwpx', at: '봉', set: pickFrom3('Shift+ArrowRight', 2, 1),
+    ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 1, only: [act(2), act(3), act(4)],
     says: ['보내기', '3문단 보냄', /^3문단 · \d+자$/],
   },
   {
@@ -427,9 +433,15 @@ const SCENES: {
     ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 1, picked: [3, 4, 5, 6, 7].map(act), only: [3, 4, 5, 6, 7].map(act),
     says: ['앞뒤 글 빼고 보내기', '고른 5문단 보냄', /^고른 5문단$/],
   },
+  {
+    // 한 줄 덜 골라 다섯째 문단이 반만 들었다.
+    name: '일부만 고른 문단이 든 글이 띠에 넘칠 때', file: 'many.hwpx', at: '봉', size: [1000, 600], set: pickFrom3('Shift+ArrowDown', 9, 9),
+    ask: (t) => `${t} 말로 더 짧게`, has: [], presses: 0, only: [2, 3, 4, 5, 6, 7, 8].map(act),
+    says: ['모두 보기', '7문단 보냄', /^7문단 · \d+자$/],
+  },
 ];
 for (const scene of SCENES) {
-  test(`보낸 문서 글은 고른 문단 말고는 모두 Enter 전에 띠나 카드에 글자 그대로 보였다: ${scene.name}`, async ({ page, request, theme }) => {
+  test(`보낸 문서 글은 통째로 고른 문단 말고는 모두 Enter 전에 띠나 카드에 글자 그대로 보였다: ${scene.name}`, async ({ page, request, theme }) => {
     test.slow();
     await known(page);
     if (scene.size) await page.setViewportSize({ width: scene.size[0], height: scene.size[1] });
@@ -441,6 +453,12 @@ for (const scene of SCENES) {
     if (scene.hasty) {
       await bar(page).fill(scene.ask(tag));
       await page.keyboard.press('Enter');
+      if (scene.held) {
+        await expect(sendCard(page)).toBeVisible();
+        const read = await readAndSend(page);
+        seen = read.seen;
+        expect(read.presses).toBe(scene.presses);
+      }
     } else {
       await say(page, scene.ask(tag));
       await expect(strip(page)).toBeVisible();
@@ -463,6 +481,51 @@ for (const scene of SCENES) {
     if (scene.only) expect(paras).toEqual(scene.only);
   });
 }
+
+test('긴 문단의 두 글자만 골랐으면 그 문단이 카드에 끝까지 보인 뒤에만 나간다', async ({ page, request, theme }) => {
+  test.slow();
+  await known(page);
+  const path = await workCopy(request, 'format.hwpx', `send-long-${theme}`);
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '첫', { side: 'before' });
+  await page.keyboard.press('Home');
+  await page.keyboard.insertText(`${Array.from({ length: 90 }, (_, i) => `${i + 1}째 줄에는 상담에서 나온 이야기를 그대로 적었습니다.`).join(' ')} 맨끝말입니다. `);
+  await expect.poll(async () => (await lines(request, path))[0]).toContain('맨끝말입니다');
+  await page.keyboard.press('Control+Home');
+  for (let i = 0; i < 2; i++) await page.keyboard.press('Shift+ArrowRight');
+  await expect(page.locator('.overlay .sel')).toHaveCount(1);
+  const sent = sends(page);
+  const tag = `긴문단${theme}${test.info().retry}`;
+  await say(page, `${tag} 짧게 고쳐 줘`);
+  await expect(page.getByTestId('send-go')).toHaveText('Enter모두 보기');
+  await expect(chip(page)).toHaveText('2문단 보냄');
+  await read(page);
+  await shot(page, `long-strip-${theme}`);
+  await page.keyboard.press('Enter');
+  await expect(sendCard(page)).toContainText('고른 글이 든 문단은 통째로 보냅니다');
+  await shot(page, `long-card-${theme}`);
+  /** 카드의 글에서 맨 끝 말이 지금 눈에 보이는가. */
+  const end = () =>
+    page.getByTestId('send-part').first().evaluate((el) => {
+      const node = [...el.childNodes].findLast((n) => n.nodeType === 3 && n.textContent!.includes('맨끝말'))!;
+      const range = document.createRange();
+      const at = node.textContent!.indexOf('맨끝말');
+      range.setStart(node, at);
+      range.setEnd(node, at + 3);
+      const [r, view] = [range.getBoundingClientRect(), el.closest('.body')!.getBoundingClientRect()];
+      return r.top >= view.top && r.bottom <= view.bottom;
+    });
+  let seen = false;
+  for (let k = 0; k < 20 && (await sendCard(page).count()); k++) {
+    await read(page);
+    expect(sent).toEqual([]);
+    seen ||= await end();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(250);
+  }
+  expect([seen, sent.length]).toEqual([true, 1]);
+  expect((await got(request, tag))[0]).toContain('맨끝말입니다');
+});
 
 test('150%에서 녹음 패널이 종이를 덮어도 띠는 그 위에 다 보인다', async ({ page, request, theme }) => {
   test.slow();
