@@ -26,7 +26,7 @@ use rhwp::model::style::{HeadType, ParaShape};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
-use super::clash::{self, Area};
+use super::clash::{self, Area, Look};
 use super::deco;
 use super::edit::rhwp_err;
 use super::error::EngineError;
@@ -754,7 +754,7 @@ pub(super) fn keep_beside(core: &mut DocumentCore, journal: &EditJournal, bands:
     Ok(())
 }
 
-/// 명령이 가리킨 문단들(`own`)의 줄도 화면대로 저장본에 적히게 표지를 뗀다. 본문 문단은 표지를 떼어 모습이 달라지면 그대로 둔다.
+/// 명령이 가리킨 문단들(`own`)의 줄도 화면대로 저장본에 적히게 표지를 뗀다. 떼어서 쪽 수가 달라지거나 더 겹치는 본문 문단은 그대로 둔다([`unmark`]).
 /// - 글 없이 개체와 각주나 미주만 있는 문단: 줄이 없으면 다시 연 rhwp가 주 번호를 그리지 않거나 문단의 높이를 0으로 센다.
 /// - 글자처럼 놓인 그림이나 도형이 든 hwp 문단(`objects`: 개체나 주를 다루는 명령일 때만 본다): 병합이 줄을 빼면(`rewrite_how`) 다시 열 때 그 줄의
 ///   글이 몇 px 위에 놓이고, 뒤의 쪽이 달라져 저장이 거절되기도 한다.
@@ -814,8 +814,9 @@ pub(super) fn on_axis(section: &Section) -> bool {
     section.paragraphs.iter().any(|p| p.source_line_seg_vertical_pos.is_some() || p.rebuilt_source_line_frame)
 }
 
-/// 문단들에 줄 배치 `bare`를 놓고 쪽을 다시 나눈다. 쪽 수나 그 문단들이 있는 쪽의 모습이 달라지면 물리고 `false`를 돌려준다. 개체 옆의 줄이면(`own`이
-/// `None`) 달라진 모습도 글줄끼리, 글줄과 개체, 개체끼리 더 겹치지 않으면 받는다: 물리면 줄이 저장본에 적히지 않아 다시 열 때 글이 개체 밑에 깔린다.
+/// 문단들에 줄 배치 `bare`를 놓고 쪽을 다시 나눈다. 쪽 수가 달라지거나, 그 문단들이 있는 쪽의 모습이 달라지면서 글끼리, 글과 개체, 개체끼리 더 겹치면 물리고
+/// `false`를 돌려준다. 더 겹치지 않으면 몇 px 옮겨져도 받는다: 물리면 줄이 저장본에 적히지 않아, 다시 열 때 글이 화면과 다른 자리에 놓이거나 개체 밑에
+/// 깔린다.
 fn unmark(core: &mut DocumentCore, section: u32, bare: &[(usize, Frame)], own: Option<usize>) -> Result<bool, EngineError> {
     let (Some((from, _)), Some((to, _))) = (bare.first(), bare.last()) else { return Ok(true) };
     let s = section as usize;
@@ -826,10 +827,9 @@ fn unmark(core: &mut DocumentCore, section: u32, bare: &[(usize, Frame)], own: O
     put_lines(core, section, bare)?;
     let after = look(core);
     let near = |a: &[f64; 4], b: &[f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0);
-    let alike = |a: &[Vec<Area>; 2], b: &[Vec<Area>; 2]| a.iter().zip(b).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b)));
-    let clear = |a: &[Vec<Area>; 2], b: &[Vec<Area>; 2]| clash::crowd(a).iter().zip(clash::crowd(b)).all(|(a, b)| b <= a + SLACK);
-    let fits = |a, b| alike(a, b) || own.is_none() && clear(a, b);
-    let same = before.0 == after.0 && before.1.iter().zip(&after.1).all(|(a, b)| fits(a, b));
+    let alike = |a: &[Area], b: &[Area]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b));
+    let clear = |a: &Look, b: &Look| clash::crowd(a).iter().zip(clash::crowd(b)).all(|(a, b)| b <= a + SLACK);
+    let same = before.0 == after.0 && before.1.iter().zip(&after.1).all(|(a, b)| alike(&a.places, &b.places) || clear(a, b));
     if !same {
         put_lines(core, section, &was)?;
     }

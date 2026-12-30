@@ -14,22 +14,27 @@ use super::band::{common, floats};
 /// 상자(왼쪽, 위, 오른쪽, 아래), px.
 pub(super) type Area = [f64; 4];
 
-/// 본문에 그려진 글줄의 상자: 보이는 글이 있는 데까지만. 표, 글상자, 머리말과 각주의 글은 뺀다. 문단 `own`의 글줄은 글자가 놓인 높이와 오른쪽
-/// 끝만 본다: 글자처럼 놓인 개체와 함께 있으면 글자는 그 자리인데 상자의 높이와 왼쪽 끝이 표지에 따라 다르다.
-fn lines(n: &RenderNode, s: usize, own: Option<usize>, out: &mut Vec<Area>) {
+/// 글자들이 그려진 상자와, 그 위에서 글자의 밑금까지의 거리, 글자 크기.
+struct Run(Area, f64, f64);
+
+/// 본문에 그려진 글줄마다 그 문단의 번호와 보이는 글을 `each`에 준다. 표, 글상자, 머리말과 각주의 글은 뺀다.
+fn lines(n: &RenderNode, s: usize, each: &mut dyn FnMut(Option<usize>, &[Run])) {
     match &n.node_type {
         RenderNodeType::TextLine(l) if l.section_index == Some(s) => {
-            let loose = own.is_some() && l.para_index == own;
             let seen = n.children.iter().filter_map(|c| match &c.node_type {
-                RenderNodeType::TextRun(r) if !r.text.trim().is_empty() => Some((c.bbox.x + c.bbox.width, c.bbox.y, r.baseline, c)),
+                RenderNodeType::TextRun(r) if !r.text.trim().is_empty() => Some(Run([c.bbox.x, c.bbox.y, c.bbox.x + c.bbox.width, c.bbox.y + c.bbox.height], r.baseline, r.style.font_size)),
                 _ => None,
             });
-            let area = |(right, y, base, c): (f64, f64, f64, &RenderNode)| if loose { [right, y + base, right, y + base] } else { [c.bbox.x, y, right, y + c.bbox.height] };
-            out.extend(seen.map(area).reduce(join).map(|a| if loose { [a[2], a[1], a[2], a[3]] } else { a }));
+            each(l.para_index, &seen.collect::<Vec<_>>());
         }
-        RenderNodeType::Page(_) | RenderNodeType::Body { .. } | RenderNodeType::Column(_) => n.children.iter().for_each(|c| lines(c, s, own, out)),
+        RenderNodeType::Page(_) | RenderNodeType::Body { .. } | RenderNodeType::Column(_) => n.children.iter().for_each(|c| lines(c, s, each)),
         _ => {}
     }
+}
+
+/// 글줄의 상자: 보이는 글이 있는 데까지만.
+fn whole(line: &[Run]) -> Option<Area> {
+    line.iter().map(|r| r.0).reduce(join)
 }
 
 fn join(a: Area, b: Area) -> Area {
@@ -42,17 +47,38 @@ fn shared(a: &Area, b: &Area) -> f64 {
     if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
 }
 
-/// `page`쪽에 그려진 구역 `s`의 본문 글줄([`lines`])의 상자와 개체의 상자.
-pub(super) fn look(core: &DocumentCore, s: usize, page: u32, own: Option<usize>) -> [Vec<Area>; 2] {
-    let mut out = Vec::new();
-    if let Ok(tree) = core.build_page_render_tree(page) {
-        lines(&tree.root, s, own, &mut out);
-    }
-    [out, controls(core, s, page).into_values().collect()]
+/// 한 쪽의 본문에 그려진 것.
+pub(super) struct Look {
+    /// 글줄과 개체의 자리.
+    pub(super) places: Vec<Area>,
+    /// 글이 덮는 곳과 개체가 덮는 곳.
+    words: Vec<Area>,
+    objects: Vec<Area>,
 }
 
-/// 한 쪽([`look`])에서 글줄끼리, 글줄과 개체, 개체끼리 겹친 넓이. 다 더하면 글과 표의 겹침이 준 만큼 표가 그림 위로 올라가도 모른다.
-pub(super) fn crowd([words, objects]: &[Vec<Area>; 2]) -> [f64; 3] {
+/// `page`쪽에 그려진 구역 `s`의 본문 글줄([`lines`])과 개체. 문단 `own`에는 글자처럼 놓인 개체가 있을 수 있다. 그 글줄은 글자의 자리는 같아도 상자의 높이와 왼쪽
+/// 끝이 표지에 따라 다르므로, 자리는 밑금의 높이와 오른쪽 끝만 보고 덮는 곳은 글자의 크기로 본다.
+pub(super) fn look(core: &DocumentCore, s: usize, page: u32, own: Option<usize>) -> Look {
+    let (mut places, mut words) = (Vec::new(), Vec::new());
+    if let Ok(tree) = core.build_page_render_tree(page) {
+        lines(&tree.root, s, &mut |para, line| {
+            if own.is_none() || para != own {
+                places.extend(whole(line));
+                words.extend(whole(line));
+                return;
+            }
+            let base = |Run([_, y, right, _], base, _): &Run| [*right, y + base, *right, y + base];
+            places.extend(line.iter().map(base).reduce(join).map(|a| [a[2], a[1], a[2], a[3]]));
+            words.extend(line.iter().map(|Run([x, y, right, _], base, size)| [*x, y + base - size, *right, y + base]));
+        });
+    }
+    let objects: Vec<Area> = controls(core, s, page).into_values().collect();
+    places.extend(&objects);
+    Look { places, words, objects }
+}
+
+/// 한 쪽에서 글끼리, 글과 개체, 개체끼리 겹친 넓이. 다 더하면 글과 표의 겹침이 준 만큼 표가 그림 위로 올라가도 모른다.
+pub(super) fn crowd(Look { words, objects, .. }: &Look) -> [f64; 3] {
     let own = |v: &[Area]| v.iter().enumerate().flat_map(|(i, a)| v[..i].iter().map(move |b| shared(a, b))).sum::<f64>();
     [own(words), words.iter().flat_map(|a| objects.iter().map(move |b| shared(a, b))).sum(), own(objects)]
 }
@@ -88,7 +114,7 @@ pub(super) fn on_page(core: &DocumentCore, s: usize, page: u32, sum: &mut [f64; 
     }
     let mut words = Vec::new();
     if let Ok(tree) = core.build_page_render_tree(page) {
-        lines(&tree.root, s, None, &mut words);
+        lines(&tree.root, s, &mut |_, line| words.extend(whole(line)));
     }
     for (at, b) in &around {
         sum[1] += words.iter().map(|a| shared(a, b)).sum::<f64>();

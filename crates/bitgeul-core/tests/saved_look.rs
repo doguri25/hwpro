@@ -654,9 +654,16 @@ fn rules(pages: &[String]) -> Vec<f64> {
 /// 그림이 든 문단에서는 병합이 줄을 뺀다.
 #[test]
 fn what_is_put_in_a_received_hwp_keeps_its_place_when_reopened() {
+    // 문단 위 간격, 줄에 적힌 문단 사이, 더한 줄 간격. 뒤의 둘은 줄이 적히면 글이 몇 px 옮겨 놓이는 문서다.
+    for (before, gap, spacing) in [(1_000, 500, 0), (0, 1_500, 0), (2_000, 500, 900)] {
+        put_in_a_received_hwp(before, gap, spacing);
+    }
+}
+
+fn put_in_a_received_hwp(before: i32, gap: i32, spacing: i32) {
     let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(DocFormat::Hwp).unwrap()).unwrap();
     // 문단 위 간격이 있으면 rhwp가 칸과 문단의 높이를 줄의 표지에 따라 달리 센다.
-    doc.document_mut().doc_info.para_shapes.iter_mut().for_each(|s| s.spacing_before = 1_000);
+    doc.document_mut().doc_info.para_shapes.iter_mut().for_each(|s| s.spacing_before = before);
     doc.document_mut().doc_info.raw_stream = None;
     // 여섯째 문단은 비어 있다.
     let line = |i: usize| if i == 5 { "" } else if i % 4 == 0 { LONG } else { SHORT };
@@ -671,8 +678,9 @@ fn what_is_put_in_a_received_hwp_keeps_its_place_when_reopened() {
     clear_synth_lines(&mut doc);
     let mut y = 0;
     for p in &mut doc.document_mut().sections[0].paragraphs {
-        y += 500;
+        y += gap;
         for l in &mut p.line_segs {
+            l.line_spacing += spacing;
             l.vertical_pos = y;
             y += l.line_height + l.line_spacing;
         }
@@ -684,7 +692,7 @@ fn what_is_put_in_a_received_hwp_keeps_its_place_when_reopened() {
     let bytes = file.into_inner().into_inner();
     for case in ["표", "그림", "글 사이 그림", "표 뒤 그림", "표에 줄"] {
         for para in [0, 1, 4, 5, 11] {
-            let name = format!("{case} {para}");
+            let name = format!("{before} {gap} {spacing} {case} {para}");
             let mut d = Doc::open(&bytes);
             let table = EditCmd::TableCreate { at: at(para, 0), rows: 2, cols: 3 };
             match case {
