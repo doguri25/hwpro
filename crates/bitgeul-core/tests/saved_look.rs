@@ -458,6 +458,22 @@ fn a_picture_put_beside_another_does_not_cover_the_text() {
     }
 }
 
+/// 그림이 있는 문단에 그림을 하나 더 놓으면 rhwp는 옆 문단의 줄을 다시 재지만, 저장본의 그 문단에는 받은 줄이 남는다. 저장본에서 글이 그림에 깔린다면 화면도
+/// 그렇게 보여야 한다. 화면만 멀쩡하면 다시 열 때까지 알 수 없다.
+#[test]
+fn a_neighbour_keeping_its_received_lines_looks_the_same_on_the_screen() {
+    let mut d = Doc::open(&received(Lined::All, 24));
+    d.picture(2, 0, (9_000, 20_000), Placement::Wrap);
+    let bytes = marked::save(&mut d.e).unwrap();
+    for size in [SMALL, (9_000, 6_000)] {
+        let name = format!("{size:?}");
+        let mut d = Doc::open(&bytes);
+        d.turned(2, size);
+        d.saved(&name);
+        d.undone(&name, &bytes);
+    }
+}
+
 /// 줄 없는 문단이 섞인 hwpx에서 둘러싸기 그림 옆에 글을 치면, 옆에 있던 문단이 그림 아래로 밀려나 다시 넓어진다. 그 줄이 적히지 않으면 저장본에 받은 좁은
 /// 줄이 남아 뒤의 글이 밀리고, 쪽 수가 달라져 저장이 거절되었다.
 #[test]

@@ -9,11 +9,12 @@
 //! 적히게 한다(`write_lines`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use rhwp::model::control::Control;
 use rhwp::model::document::{Document, Section};
-use rhwp::model::paragraph::{tab_ext_is_placeholder, ColumnBreakType, Paragraph};
+use rhwp::model::paragraph::{tab_ext_is_placeholder, ColumnBreakType, LineSeg, Paragraph};
 use rhwp::DocumentCore;
 
 use super::band;
@@ -103,6 +104,23 @@ pub(super) fn lined(doc: &Document) -> BTreeMap<u32, BTreeSet<u32>> {
     (0u32..).zip(&doc.sections).map(|(s, sec)| (s, bare(sec), sec)).filter(|(_, bare, sec)| bare.len() < sec.paragraphs.len()).map(|(s, bare, _)| (s, bare)).collect()
 }
 
+/// 구역마다, 받은 본문 문단의 글과 모양과 개체를 줄인 지문과 그 줄([`EditJournal::came`]).
+pub(super) type Came = BTreeMap<u32, Vec<(u64, Vec<LineSeg>)>>;
+
+/// 줄이 적힌 구역의 [`Came`]. 다시 재어진 것이 줄뿐인 문단에는 저장이 받은 줄을 그대로 둔다. 그런 문단을 가리고 저장본의 모습을 어림하는 데 쓴다.
+pub(super) fn came(doc: &Document, lined: &BTreeMap<u32, BTreeSet<u32>>) -> Came {
+    let of = |p: &Paragraph| (print(p), p.line_segs.clone());
+    lined.keys().filter_map(|s| Some((*s, doc.sections.get(*s as usize)?.paragraphs.iter().map(of).collect()))).collect()
+}
+
+fn print(p: &Paragraph) -> u64 {
+    let mut h = DefaultHasher::new();
+    (&p.text, &p.char_offsets, p.para_shape_id, p.controls.len()).hash(&mut h);
+    p.char_shapes.iter().for_each(|r| (r.start_pos, r.char_shape_id).hash(&mut h));
+    p.controls.iter().for_each(|c| format!("{:?}", band::common(c)).hash(&mut h));
+    h.finish()
+}
+
 /// 저장본에 rhwp가 잰 줄의 표지가 남지 않는 hwp 구역인가.
 pub(super) fn loses_marks(journal: &EditJournal, section: u32) -> bool {
     !journal.hwpx && !journal.signed.contains(&section)
@@ -133,9 +151,9 @@ pub(super) fn writes_lines(journal: &EditJournal, section: u32, sec: &Section) -
 /// 그대로 둔다.
 ///
 /// 표지가 있는 줄은 rhwp가 그릴 때마다 개체 옆으로 다시 재고, 뗀 줄은 적힌 값대로 그린다. 그 값으로는 둘러싸기 개체와 더 겹치면 물린다
-/// ([`band::keep_beside`]와 같다): 글이 그림 밑에 깔리는 것이 다시 열 때 몇 px 옮겨지는 것보다 나쁘다. 다만 줄을 적지 않으면 다시 열 때 쪽 수가 달라지는
-/// 문서에서는 적는다. 그것은 다시 매긴 자리로 쪽을 나누어 보아야 알 수 있어 내보내서 센다. 그림을 다른 그림 옆에 놓을 때나 있는 일이라 글을 칠 때는
-/// 하지 않는다.
+/// ([`band::keep_beside`]와 같다): 글이 그림 밑에 깔리는 것이 다시 열 때 몇 px 옮겨지는 것보다 나쁘다. 다만 물려서 쪽 수가 달라지거나, 다시 연 문서에서는
+/// 그대로 겹치면 적는다: 화면과 저장본이 말없이 다른 것이 더 나쁘고, 쪽 수가 다르면 저장이 거절되기도 한다. 다시 연 모습은 내보내 보아야 안다. 그림을 다른
+/// 그림 옆에 놓을 때나 있는 일이라 글을 칠 때는 하지 않는다.
 fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> Result<(), EngineError> {
     let s = section as usize;
     let Some(sec) = core.document().sections.get(s).filter(|sec| writes_lines(journal, section, sec)) else { return Ok(()) };
@@ -170,15 +188,33 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
     };
     write(core)?;
     let after = before.and_then(|_| band::clash_near(core, section, from, to));
-    if before.zip(after).is_none_or(|(before, after)| !band::worse(&before, &after)) {
-        return Ok(());
-    }
+    let Some(before) = before.filter(|before| after.is_some_and(|after| band::worse(before, &after))) else { return Ok(()) };
+    let pages = core.page_count();
     again(core, &|core| {
         was.iter().zip(&mut core.document_mut().sections[s].paragraphs).for_each(|(f, p)| f.put(p));
         core.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 줄 물리기"))
     })?;
-    let reopened = core.export_hwpx_native().and_then(|b| DocumentCore::from_bytes(&b));
-    if reopened.is_ok_and(|r| r.page_count() == core.page_count()) {
+    // 저장본에서도 겹치지 않아야 물린다. 아니면 화면만 멀쩡하고 다시 열면 글이 깔린다. 줄만 다시 재어진 문단에는 저장이 받은 줄을 그대로 두므로
+    // (`preserve/hwpx.rs`의 `graft`), 내보낸 것에도 그 줄을 놓고 본다.
+    let came = |i: usize| {
+        let Origin::Orig { para, .. } = journal.origin(section, i as u32, &[]) else { return None };
+        let (was, lines) = journal.came.get(&section)?.get(para as usize)?;
+        (*was == print(core.document().sections[s].paragraphs.get(i)?)).then_some((i, lines))
+    };
+    let kept: Vec<(usize, &Vec<LineSeg>)> = fresh.iter().filter_map(|i| came(*i)).collect();
+    let holds = |mut r: DocumentCore| {
+        let put = |r: &mut DocumentCore| {
+            for (i, lines) in &kept {
+                let Some(p) = r.document_mut().sections[s].paragraphs.get_mut(*i) else { continue };
+                let top = p.line_segs.first().map(|l| l.vertical_pos);
+                (p.line_segs, p.layout_float_band) = (lines.to_vec(), false);
+                top.into_iter().for_each(|y| band::slide(p, y));
+            }
+            r.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 받은 줄"))
+        };
+        (kept.is_empty() || again(&mut r, &put).is_ok()) && r.page_count() == pages && band::clash_near(&r, section, from, to).is_some_and(|there| !band::worse(&before, &there))
+    };
+    if core.page_count() == pages && core.export_hwpx_native().and_then(|b| DocumentCore::from_bytes(&b)).is_ok_and(holds) {
         return Ok(());
     }
     write(core)
