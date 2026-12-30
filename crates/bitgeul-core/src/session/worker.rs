@@ -732,10 +732,11 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 };
                 // 원문 형식이 받지 못하는 고침은 엔진을 바꾸기 전에 거절한다(`session::source`).
                 let skipped = super::source::skipped(side.kind(), e, &cmds);
+                let toc = matches!(cmds[..], [EditCmd::MakeToc { .. }]);
                 let r = need_place(side, &cmds)
                     .and_then(|()| super::source::check_edit(side.kind(), e, cmds))
                     .and_then(|cmds| {
-                        let judge = super::source::judge(side.kind(), &cmds);
+                        let judge = super::source::judge(side.kind(), &cmds, toc);
                         e.apply_judged(&cmds, caret.as_ref(), now(), judge.as_deref())
                     })
                     .map(|r| EditResult { skipped: r.skipped + skipped, ..r })

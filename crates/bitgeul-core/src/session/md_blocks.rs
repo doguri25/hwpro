@@ -118,6 +118,12 @@ impl Row {
     }
 }
 
+impl From<&Row> for MdPara {
+    fn from(r: &Row) -> MdPara {
+        MdPara { origin: r.origin.clone(), text: r.text.clone(), kind: r.kind, grid: r.grid.clone(), pic: r.pic }
+    }
+}
+
 /// 원래 블록 하나의 성질.
 fn row_of(md: &MdDoc, block: usize) -> (ParaKind, bool, bool) {
     let b = &md.map.block_list()[block];
@@ -293,9 +299,14 @@ pub(super) fn is_structural(cmd: &EditCmd) -> bool {
 
 /// 지금 문단들을 저장까지 해 볼 수 있는가. 종류를 정했는데 비어 있는 문단은 글이 들어올 자리이므로 채워서 본다.
 pub(super) fn can_save(md: &MdDoc, rows: &[Row]) -> bool {
-    let para = |r: &Row| MdPara { origin: r.origin.clone(), text: r.text.clone(), kind: r.kind, grid: r.grid.clone(), pic: r.pic };
-    let paras: Vec<_> = rows.iter().map(para).collect();
+    let paras: Vec<_> = rows.iter().map(MdPara::from).collect();
     plan(md, &fill_blanks(md, &paras, "가"), None).is_ok_and(|e| markdown::write_checked(&md.map, &e).is_ok())
+}
+
+/// 지금 문단들을 저장 길 그대로 써 본 파일의 지도. 저장되지 않으면 `None`.
+pub(super) fn try_save(md: &MdDoc, rows: &[Row]) -> Option<markdown::SourceMap> {
+    let paras: Vec<_> = rows.iter().map(MdPara::from).collect();
+    source::write_paras(md, &paras, None).ok().map(|done| done.1)
 }
 
 /// 묶음을 보고 풀어 돌려준다. 자리가 틀린 명령은 그대로 두어 엔진이 묶음 전체를 거절하게 한다.

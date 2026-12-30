@@ -127,6 +127,8 @@ pub struct SourceMap {
     src: String,
     blocks: Vec<Block>,
     links: Vec<String>,
+    /// 태그나 그림이 든 제목마다(블록 번호) 그것을 뺀 글.
+    heads: HashMap<usize, BareHead>,
     crlf_count: usize,
     lf_count: usize,
 }
@@ -163,7 +165,7 @@ impl SourceMap {
 
         let (mut pieces, top) = walk(&src, body_start);
         pieces.extend(raw_pieces(&src, body_start, &top));
-        let (spans, blocks, links) = assemble(&src, body_start, pieces);
+        let (spans, blocks, links, heads) = assemble(&src, body_start, pieces);
         let map = SourceMap {
             spans,
             eol,
@@ -172,6 +174,7 @@ impl SourceMap {
             src,
             blocks,
             links,
+            heads,
             crlf_count: crlf,
             lf_count: lf + cr,
         };
@@ -215,6 +218,11 @@ impl SourceMap {
         &self.links
     }
 
+    /// 블록이 태그나 그림이 든 제목이면 그것을 뺀 글.
+    pub(crate) fn bare_head(&self, block: usize) -> Option<&BareHead> {
+        self.heads.get(&block)
+    }
+
     /// 새 조각에 쓸 줄 끝: 문서에서 더 많이 쓴 것.
     pub fn new_line(&self) -> &'static str {
         if self.crlf_count > self.lf_count {
@@ -237,6 +245,51 @@ impl SourceMap {
     }
 }
 
+/// 제목의 글에서 HTML 태그와 그림(대체 글까지)을 뺀 것. GitHub가 제목의 이름을 짓는 글이다.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BareHead {
+    /// 줄 나눔은 `\n`이다. 뺀 것 옆의 빈칸은 그대로 있다.
+    pub text: String,
+    /// `<a name="…">`·`<a id="…">`가 단 이름들.
+    pub anchors: Vec<String>,
+    /// 뺀 것이 있는가.
+    cut: bool,
+    /// 열린 그림의 수.
+    images: u32,
+}
+
+impl BareHead {
+    fn feed(&mut self, ev: &Event) {
+        match ev {
+            Event::Start(Tag::Image { .. }) => (self.cut, self.images) = (true, self.images + 1),
+            Event::End(TagEnd::Image) => self.images = self.images.saturating_sub(1),
+            _ if self.images > 0 => {}
+            Event::Text(s) | Event::Code(s) => self.text.push_str(s),
+            Event::InlineHtml(s) if super::inline::is_br(s) => self.text.push('\n'),
+            Event::InlineHtml(s) => {
+                self.cut = true;
+                self.anchors.extend(anchor_of(s));
+            }
+            Event::SoftBreak | Event::HardBreak if !self.text.ends_with('\n') => self.text.push('\n'),
+            _ => {}
+        }
+    }
+}
+
+/// `<a …>` 태그가 단 이름.
+fn anchor_of(tag: &str) -> Option<String> {
+    let rest = tag.strip_prefix("<a").or_else(|| tag.strip_prefix("<A")).filter(|r| r.starts_with(|c: char| c.is_ascii_whitespace()))?;
+    ["name", "id"].iter().find_map(|key| {
+        let at = rest.match_indices(key).find(|(i, _)| rest[..*i].ends_with(|c: char| c.is_ascii_whitespace()))?.0;
+        let value = rest[at + key.len()..].trim_start().strip_prefix('=')?.trim_start();
+        let value = match value.chars().next()? {
+            q @ ('"' | '\'') => value[1..].split(q).next()?,
+            _ => value.split(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/')).next()?,
+        };
+        (!value.is_empty()).then(|| value.to_owned())
+    })
+}
+
 /// 조각 후보(해시·줄머리를 붙이기 전).
 struct Piece {
     range: Range<usize>,
@@ -249,6 +302,8 @@ struct Piece {
     table: Option<table::Parsed>,
     /// 그림 하나만 든 문단이면 그 그림과, 지울 수 있는 자리인가.
     pic: Option<(Pic, bool)>,
+    /// 태그나 그림이 든 제목이면 그것을 뺀 글.
+    bare: Option<BareHead>,
 }
 
 /// 읽고 있는 표: 줄마다의 칸들.
@@ -285,6 +340,8 @@ struct Leaf {
     /// 바로 앞이 `<br>`이다. 이어지는 원문의 줄바꿈은 그 줄 나눔에 든다.
     br: bool,
     pic: pic::Scan,
+    /// 제목이면 태그와 그림을 뺀 글.
+    bare: Option<BareHead>,
 }
 
 enum Fed {
@@ -455,6 +512,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                     list: top_list(&ctx),
                     table: None,
                     pic: None,
+                    bare: None,
                 });
             }
             other => {
@@ -480,7 +538,7 @@ fn table_piece(src: &str, t: OpenTable) -> Piece {
         Some(_) => (FragKind::Table, String::new()),
         None => (FragKind::Raw, normalize_eol(src.get(range.clone()).unwrap_or(""))),
     };
-    Piece { range, kind, read: None, text, depth: 0, list: None, table, pic: None }
+    Piece { range, kind, read: None, text, depth: 0, list: None, table, pic: None, bare: None }
 }
 
 fn list_depth(ctx: &[Ctx]) -> u8 {
@@ -505,8 +563,10 @@ fn new_leaf(kind: FragKind, block: Range<usize>, ctx: &[Ctx], implicit: bool) ->
             .iter()
             .any(|c| matches!(c, Ctx::Quote | Ctx::Table | Ctx::Other));
     let reader = (is_text(&kind) && !locked).then(Reader::default);
+    let bare = matches!(kind, FragKind::Heading { .. }).then(BareHead::default);
     Leaf {
         kind,
+        bare,
         block,
         inline: None,
         text: String::new(),
@@ -540,11 +600,11 @@ fn mark_item_leaf(ctx: &mut [Ctx]) {
     }
 }
 
-/// 목록 항목 범위의 첫 낱말(기호). 길어도 열 글자까지만.
+/// 목록 항목 범위의 첫 낱말(기호). 길어도 열 글자까지만. 탭 하나를 바깥 항목과 나눠 쓴 겹 항목이면 파서가 주는 범위가 앞 줄의 줄바꿈부터다.
 fn marker_at(src: &str, start: usize) -> String {
     src.get(start..)
         .unwrap_or("")
-        .trim_start_matches([' ', '\t'])
+        .trim_ascii_start()
         .chars()
         .take_while(|c| !c.is_whitespace())
         .take(10)
@@ -587,6 +647,9 @@ fn feed(src: &str, leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
     let fed = feed_text(leaf, ev, r);
     if matches!(fed, Fed::Continue) {
         leaf.pic.feed(ev);
+        if let Some(bare) = leaf.bare.as_mut() {
+            bare.feed(ev);
+        }
     }
     if let (Fed::Continue, Some(reader)) = (&fed, leaf.reader.as_mut()) {
         reader.feed(src, ev, r);
@@ -704,7 +767,8 @@ fn finish(src: &str, leaf: Leaf, pieces: &mut Vec<Piece>) {
         depth: leaf.depth,
         list: leaf.list,
         table: None,
-pic,
+        pic,
+        bare: leaf.bare.filter(|b| b.cut),
     });
 }
 
@@ -746,7 +810,8 @@ fn raw_pieces(src: &str, off: usize, top: &[Range<usize>]) -> Vec<Piece> {
                             depth: 0,
                             list: None,
                             table: None,
-                    pic: None,
+                            pic: None,
+                            bare: None,
                         });
                     }
                 }
@@ -817,7 +882,7 @@ impl Links {
     }
 }
 
-fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Block>, Vec<String>) {
+fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Block>, Vec<String>, HashMap<usize, BareHead>) {
     pieces.sort_by_key(|p| p.range.start);
     let mut merged: Vec<Piece> = Vec::with_capacity(pieces.len());
     for p in pieces {
@@ -828,6 +893,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
                 last.read = None;
                 last.table = None;
                 last.pic = None;
+                last.bare = None;
                 last.text = normalize_eol(src.get(last.range.clone()).unwrap_or(""));
                 continue;
             }
@@ -837,6 +903,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
     let mut spans = Vec::with_capacity(merged.len() * 2 + 1);
     let mut blocks = Vec::with_capacity(merged.len());
     let mut links = Links::default();
+    let mut heads = HashMap::new();
     let mut cursor = 0;
     for p in merged {
         let Some(slice) = src.get(p.range.clone()) else {
@@ -861,6 +928,9 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
             prefix,
             editable,
         }));
+        if let Some(bare) = p.bare {
+            heads.insert(blocks.len(), bare);
+        }
         blocks.push(Block {
             frag: spans.len() - 1,
             kind: p.kind,
@@ -875,7 +945,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
     if cursor < src.len() {
         spans.push(Span::Gap(cursor..src.len()));
     }
-    (spans, blocks, links.all)
+    (spans, blocks, links.all, heads)
 }
 
 /// 줄머리 `head` 뒤에 놓인 줄 안 내용 `text`만 따로 파싱한다. 조각이 꼭 하나이고 그 내용이 `text`를 처음부터 끝까지

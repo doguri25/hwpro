@@ -70,6 +70,8 @@ pub struct NewFrag {
     pub grid: Option<Grid>,
     /// 새 그림이면 그 주소와 대체 글(`text`는 비고 `kind`는 본문이다).
     pub pic: Option<Pic>,
+    /// 바로 뒤에 올 원래 조각에서 나뉜 앞 문단이다: 목록이면 앞 목록이 아니라 그 조각의 목록에 든다.
+    pub leads: bool,
 }
 
 /// 지운 조각의 자리를 남기는 방법.
@@ -218,6 +220,11 @@ fn most_breaks(doc: &Doc) -> &'static str {
     let texts = doc.lines.iter().filter(|l| l.frag.kind != FragKind::CodeBlock && l.block.text.contains('\n'));
     let slashes = texts.filter_map(|l| break_of(l.text(doc.src))).map(|b| if b == inline::SLASH { 1 } else { -1 }).sum::<i32>();
     if slashes >= 0 { inline::SLASH } else { inline::SPACES }
+}
+
+/// 줄머리가 차지하는 칸. 탭은 네 칸 자리까지다.
+fn columns(head: &str) -> usize {
+    head.chars().fold(0, |n, c| if c == '\t' { n / 4 * 4 + 4 } else { n + 1 })
 }
 
 /// 줄머리와 폭이 같은 빈칸(이어지는 줄의 들여쓰기).
@@ -409,6 +416,8 @@ struct Exp<'a> {
     what: What<'a>,
     /// 이 앞에 놓일 원래 빈틈들. 비었으면 앞 조각 바로 뒤에 끼운 새 조각이다.
     gaps: Range<usize>,
+    /// `NewFrag::leads`.
+    leads: bool,
 }
 
 impl<'a> Exp<'a> {
@@ -468,14 +477,15 @@ fn expect<'a>(doc: &Doc, edits: &'a MdEdits) -> Result<(Vec<Exp<'a>>, Range<usiz
         let keep = keep.filter(|_| doc.index_of(*i).is_ok_and(|k| doc.lines[k].frag.kind != FragKind::Table));
         put(*i, keep)?;
     }
-    let mut added: BTreeMap<Option<usize>, Vec<What>> = BTreeMap::new();
+    let mut added: BTreeMap<Option<usize>, Vec<(What, bool)>> = BTreeMap::new();
     for n in edits.added.iter().filter(|n| n.grid.is_some() || n.pic.is_some() || good(&n.text)) {
         let at = n.after.map(|s| doc.index_of(s)).transpose()?;
-        added.entry(at).or_default().push(match (&n.grid, &n.pic) {
+        let what = match (&n.grid, &n.pic) {
             (Some(g), _) => What::NewTable(g),
             (None, Some(p)) => What::NewPic(p),
             (None, None) => What::New(n.kind, &n.text),
-        });
+        };
+        added.entry(at).or_default().push((what, n.leads));
     }
     let fresh = edits.rekind.iter().map(|(_, k, _)| k).chain(edits.added.iter().map(|n| &n.kind));
     let texts = edits.edited.iter().map(|(_, t)| t).chain(edits.rekind.iter().map(|(_, _, t)| t));
@@ -488,15 +498,15 @@ fn expect<'a>(doc: &Doc, edits: &'a MdEdits) -> Result<(Vec<Exp<'a>>, Range<usiz
     }
     let mut out = Vec::with_capacity(doc.lines.len() + edits.added.len());
     let mut used = 0;
-    out.extend(added.remove(&None).into_iter().flatten().map(|what| Exp { orig: None, what, gaps: 0..0 }));
+    out.extend(added.remove(&None).into_iter().flatten().map(|(what, leads)| Exp { orig: None, what, gaps: 0..0, leads }));
     for i in 0..doc.lines.len() {
         if let Some(what) = change.get(&i).copied().unwrap_or(Some(What::Same)) {
-            out.push(Exp { orig: Some(i), what, gaps: used..i + 1 });
+            out.push(Exp { orig: Some(i), what, gaps: used..i + 1, leads: false });
             used = i + 1;
         }
         // 앞 조각이 지워졌으면 첫 새 조각이 그 자리를 이어받는다.
-        for what in added.remove(&Some(i)).into_iter().flatten() {
-            out.push(Exp { orig: None, what, gaps: used..used.max(i + 1) });
+        for (what, leads) in added.remove(&Some(i)).into_iter().flatten() {
+            out.push(Exp { orig: None, what, gaps: used..used.max(i + 1), leads });
             used = i + 1;
         }
     }
@@ -564,6 +574,8 @@ struct Layout<'d, 'a> {
     common: (char, char),
     /// (목록, 깊이)마다 첫 번호, 항목 수, 모두 같은 번호인가.
     numbers: BTreeMap<(u32, u8), (u32, usize, bool)>,
+    /// 원래 목록마다 첫 맨 위 항목의 줄.
+    tops: BTreeMap<u32, usize>,
     /// 마지막으로 놓은 맨 위 항목의 차례.
     top: Option<usize>,
 }
@@ -571,8 +583,8 @@ struct Layout<'d, 'a> {
 impl<'d, 'a> Layout<'d, 'a> {
     fn new(doc: &'d Doc<'d>, exps: &'d [Exp<'a>], same_numbers: bool) -> Self {
         let mut seen: Vec<(char, usize)> = Vec::new();
-        let mut numbers = BTreeMap::new();
-        for l in &doc.lines {
+        let (mut numbers, mut tops) = (BTreeMap::new(), BTreeMap::new());
+        for (i, l) in doc.lines.iter().enumerate() {
             let FragKind::ListItemPara { marker } = &l.frag.kind else { continue };
             let Some((_, number, m)) = split_marker(marker) else { continue };
             match seen.iter_mut().find(|(c, _)| *c == m) {
@@ -580,6 +592,9 @@ impl<'d, 'a> Layout<'d, 'a> {
                 None => seen.push((m, 1)),
             }
             if let Some(list) = l.block.list {
+                if l.block.depth == 1 {
+                    tops.entry(list).or_insert(i);
+                }
                 let n = numbers.entry((list, l.block.depth)).or_insert((number, 0, true));
                 n.1 += 1;
                 n.2 &= n.0 == number;
@@ -591,7 +606,7 @@ impl<'d, 'a> Layout<'d, 'a> {
         };
         let common = (most(&['-', '*', '+'], '-'), most(&['.', ')'], '.'));
         let places = Vec::with_capacity(exps.len());
-        Layout { doc, exps, same_numbers, places, alias: BTreeMap::new(), lists: 0, common, numbers, top: None }
+        Layout { doc, exps, same_numbers, places, alias: BTreeMap::new(), lists: 0, common, numbers, tops, top: None }
     }
 
     /// 원래 항목의 줄머리.
@@ -659,7 +674,12 @@ impl<'d, 'a> Layout<'d, 'a> {
                 format!("{} ", "#".repeat(usize::from(n)))
             }
             ParaKind::Item { depth: 0, ordered } => {
-                let joined = self.open().filter(|(_, s)| s.ordered == ordered).map(|(id, s)| (id, s.next(self.same_numbers)));
+                // 다른 목록에 있던 항목과, 뒤 조각에서 나뉜 항목은 기호가 다른 앞 목록에 붙지 않는다.
+                let e = &self.exps[k];
+                let from = e.orig.or_else(|| self.following(k, ordered).filter(|_| e.leads));
+                let own = from.and_then(|i| self.top_style(i, ordered));
+                let open = self.open().filter(|(_, s)| s.ordered == ordered && own.as_ref().is_none_or(|o| o.mark == s.mark));
+                let joined = open.map(|(id, s)| (id, s.next(self.same_numbers)));
                 let (id, style) = match joined {
                     Some(j) => j,
                     None => (self.fresh_list(), self.first_style(k, ordered)),
@@ -698,13 +718,43 @@ impl<'d, 'a> Layout<'d, 'a> {
         e.orig.or(e.gaps.end.checked_sub(1))
     }
 
-    /// 새 목록의 첫 항목: 바로 뒤에 이어질 같은 종류 목록의 기호, 없으면 문서에서 가장 많이 쓴 것.
+    /// `k` 뒤에서, 그 목록에 이어지는 줄(같은 종류의 맨 위 항목과 그에 딸린 것) 가운데 처음 만나는, 원래 목록에 있던 줄. 깊이나 글이 바뀐 것도 본다.
+    fn following(&self, k: usize, ordered: bool) -> Option<usize> {
+        for p in &self.exps[k + 1..] {
+            let joins = match p.fresh() {
+                None => false,
+                Some((ParaKind::Item { depth: 0, ordered: o }, _)) if o == ordered => true,
+                Some((ParaKind::Item { depth: 1.., .. } | ParaKind::Follow { .. }, _)) => true,
+                Some(_) => return None,
+            };
+            let was = p.orig.filter(|i| self.doc.lines[*i].block.list.is_some());
+            if was.is_some() || !joins {
+                return was;
+            }
+        }
+        None
+    }
+
+    /// 원래 줄 `i`가 든 목록의 맨 위 줄머리(맨 위 항목이면 제 것). 종류가 다르면 None.
+    fn top_style(&self, i: usize, ordered: bool) -> Option<Style> {
+        let b = &self.doc.lines[i].block;
+        let own = Some(i).filter(|_| b.depth == 1).and_then(|i| self.style_of(i));
+        own.or_else(|| self.style_of(*self.tops.get(&b.list?)?)).filter(|s| s.ordered == ordered)
+    }
+
+    /// `k`의 새 겹 항목이 든 목록이 원래 어느 목록인가(뒤에 이어질 목록이라도).
+    fn home(&self, k: usize) -> Option<u32> {
+        let now = self.places.last().and_then(|p| p.list)?;
+        let was = self.alias.iter().find(|(_, id)| **id == now).map(|(list, _)| *list);
+        let ordered = self.open().is_some_and(|(_, s)| s.ordered);
+        was.or_else(|| self.doc.lines[self.following(k, ordered)?].block.list)
+    }
+
+    /// 새 목록의 첫 항목: 제가 있던 목록이나 바로 뒤에 이어질 같은 종류 목록의 기호, 없으면 문서에서 가장 많이 쓴 것.
     fn first_style(&self, k: usize, ordered: bool) -> Style {
-        let same = |p: &&Exp| matches!(p.fresh(), Some((ParaKind::Item { depth: 0, ordered: o }, _)) if o == ordered);
-        let after = self.exps[k + 1..].iter().find(|p| !same(p));
-        let next = after.filter(|p| p.fresh().is_none()).and_then(|p| p.orig);
-        let next = next.filter(|i| self.doc.lines[*i].block.depth == 1).and_then(|i| self.style_of(i));
-        match next.filter(|s| s.ordered == ordered) {
+        // 겹 항목이던 줄이 맨 위로 오면 제 목록의 것이 먼저다.
+        let own = self.exps[k].orig.and_then(|i| self.top_style(i, ordered));
+        match own.or_else(|| self.following(k, ordered).and_then(|i| self.top_style(i, ordered))) {
             Some(s) => Style { number: if s.same { s.number } else { 1 }, ..s },
             None => {
                 let mark = if ordered { self.common.1 } else { self.common.0 };
@@ -713,7 +763,8 @@ impl<'d, 'a> Layout<'d, 'a> {
         }
     }
 
-    /// 겹 항목: 바로 앞 같은 깊이 형제의 다음, 없으면 가까운 원래 형제(지운 것 포함)와 같은 줄머리.
+    /// 겹 항목: 바로 앞 같은 깊이 형제의 다음, 없으면 가까운 원래 형제(지운 것 포함, 같은 목록의 것이 먼저)와 같은 줄머리. 바깥 항목의 글이 시작하는
+    /// 칸에 맞지 않는 줄머리는 쓰지 않는다.
     fn nested_style(&self, k: usize, depth: u8, ordered: bool) -> Style {
         let before = self.places.iter().rev().take_while(|p| p.list.is_some()).filter_map(|p| p.item.as_ref());
         let sibling = before.take_while(|(d, _)| *d >= depth).find(|(d, _)| *d == depth);
@@ -721,14 +772,17 @@ impl<'d, 'a> Layout<'d, 'a> {
             return s.next(self.same_numbers);
         }
         let near = self.near(k).unwrap_or(0);
+        let (wide, home) = (self.parent_width(depth.saturating_sub(1)), self.home(k));
         // 받은 글이 없는 새 문서에는 원래 줄이 없다.
-        let fits = |i: &usize| self.doc.lines.get(*i).is_some_and(|l| l.block.depth == depth + 1);
-        let around = (0..=near).rev().chain(near + 1..self.doc.lines.len()).filter(fits);
-        if let Some(s) = around.filter_map(|i| self.style_of(i)).find(|s| s.ordered == ordered) {
+        let like = |i: &usize| self.doc.lines.get(*i).is_some_and(|l| l.block.depth == depth + 1);
+        let around = || (0..=near).rev().chain(near + 1..self.doc.lines.len()).filter(like);
+        let fits = |s: &Style| s.ordered == ordered && (wide..wide + 4).contains(&columns(&s.indent));
+        let ours = around().filter(|i| home.is_some() && self.doc.lines[*i].block.list == home);
+        if let Some(s) = ours.chain(around()).filter_map(|i| self.style_of(i)).find(fits) {
             return s;
         }
         let mark = if ordered { self.common.1 } else { self.common.0 };
-        let indent = " ".repeat(self.parent_width(depth.saturating_sub(1)));
+        let indent = " ".repeat(wide);
         Style { ordered, mark, number: 1, same: false, indent, pad: " ".into(), loose: false }
     }
 
@@ -748,7 +802,7 @@ impl<'d, 'a> Layout<'d, 'a> {
     /// 앞에 놓은 깊이 `depth` 항목의 글이 시작하는 칸.
     fn parent_width(&self, depth: u8) -> usize {
         let items = self.places.iter().rev().filter_map(|p| p.item.as_ref());
-        items.take_while(|(d, _)| *d >= depth).find(|(d, _)| *d == depth).map_or(2, |(_, s)| s.head().chars().count())
+        items.take_while(|(d, _)| *d >= depth).find(|(d, _)| *d == depth).map_or(2, |(_, s)| columns(&s.head()))
     }
 
     /// 지금까지 놓은 마지막 둘 사이에 빈 줄이 어떠해야 하는가.
@@ -1222,7 +1276,7 @@ mod tests {
             added: f
                 .add
                 .iter()
-                .map(|(a, kind, t)| NewFrag { after: (!a.is_empty()).then(|| frag_of(map, a)), kind: *kind, text: Rich::from(*t), grid: None, pic: None })
+                .map(|(a, kind, t)| NewFrag { after: (!a.is_empty()).then(|| frag_of(map, a)), kind: *kind, text: Rich::from(*t), grid: None, pic: None, leads: false })
                 .collect(),
             removed: f.cut.iter().map(|t| frag_of(map, t)).collect(),
             ..Default::default()
