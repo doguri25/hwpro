@@ -8,7 +8,7 @@
 //! rhwp가 만든 hwp(표지가 저장된다)와 hwpx(잰 줄을 적지 않는다)는 하지 않는다.
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{tab_ext_is_placeholder, Paragraph};
 use rhwp::DocumentCore;
 
 use super::edit::rhwp_err;
@@ -78,6 +78,12 @@ fn holds_gso(p: &Paragraph) -> bool {
         Control::Footer(n) => any(&n.paragraphs),
         _ => false,
     })
+}
+
+/// 줄이 있어도 rhwp가 저장본에 적지 않는 문단인가: 새로 잰 줄에 너비를 셈하지 않은 탭이 있다(rhwp `can_serialize_line_partition`).
+pub(super) fn omitted(p: &Paragraph) -> bool {
+    let tabs = p.text.chars().filter(|c| *c == '\t').count();
+    p.stored_text_partition_is_dirty() || !p.layout_space_metrics.is_empty() && (0..tabs).any(|i| p.tab_extended.get(i).is_none_or(tab_ext_is_placeholder))
 }
 
 /// 저장본에 rhwp가 잰 줄의 표지가 남지 않는 hwp 구역인가.

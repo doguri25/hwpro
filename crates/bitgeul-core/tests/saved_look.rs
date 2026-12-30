@@ -304,6 +304,31 @@ fn pictures_on_many_pages_look_the_same_when_reopened() {
     }
 }
 
+/// 스타일을 입혀 저장한 hwp를 다시 열어 그림을 넣는다. 스타일이 바뀐 문단의 줄이 저장본에 남아 있어야 그림의 자리를 바로 셈한다.
+#[test]
+fn a_picture_put_in_a_reopened_document_looks_the_same_when_reopened() {
+    for (format, blank) in blanks().into_iter().take(1) {
+        for head in [Head::None, Head::Number, Head::Outline(2)] {
+            for lines in [[SHORT, SHORT, SHORT, SHORT, LONG], [LONG, SHORT, LONG, LONG, SHORT]] {
+                for para in [0u32, 1] {
+                    let name = format!("{format} {head:?} {para} 글자 {}", len(lines[0]));
+                    let mut d = Doc::open(&blank);
+                    d.lines(lines);
+                    if let Some(c) = head.over(at(0, 0), at(4, 1)) {
+                        d.run(c);
+                    }
+                    let first = d.saved(&name);
+                    let mut d = Doc::open(&first);
+                    d.picture(para, 0, SMALL, Placement::Wrap);
+                    d.saved(&name);
+                    d.clear(&name);
+                    d.undone(&name, &first);
+                }
+            }
+        }
+    }
+}
+
 /// 이미 친 글에 개요나 번호를 붙이면 줄도 번호의 너비만큼 좁혀 접는다. rhwp는 줄을 잰 뒤에 번호를 정하므로 그대로 두면 글이 본문 밖으로 나가고, 다시
 /// 열면 줄이 달리 갈린다.
 #[test]

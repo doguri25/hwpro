@@ -42,7 +42,8 @@ use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::host_row;
 use super::journal::EditJournal;
-use super::{brush, deco, looks, marks, style, zone, zone_edit};
+use super::page_fit::MADE;
+use super::{brush, deco, like_saved, looks, marks, style, zone, zone_edit};
 use crate::protocol::{
     Align, BlockKind, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
     INDENT_MAX_HU, LEVEL_MAX, LINE_PCT_MAX, MARGIN_MAX_HU, RATIO_MAX, RATIO_MIN, SIZE_MAX_HU,
@@ -274,7 +275,8 @@ impl Pending {
     /// 입힌 뒤 본문 문단의 줄을 제자리에 둔다. 줄이 그대로면 받은 배치를 건드리지 않는다.
     /// - 스타일을 입히면 rhwp는 그 문단의 줄을 쪽 맨 위(0)에서부터 적고 뒤 문단은 그대로 둔다. 앞에 그림이 있으면 새 쪽으로 읽혀 저장이
     ///   거절된다. 입히기 전 자리로 내리고, 높이가 바뀐 만큼 뒤 문단을 민다.
-    fn settle_lines(&self, core: &mut DocumentCore) {
+    /// - hwp의 병합은 스타일이 바뀐 문단에서 rhwp가 잰 줄을 뺀다(`preserve/hwp.rs`의 `restyled`). 제자리에 둔 줄은 저장본에도 남게 표지를 뗀다.
+    fn settle_lines(&self, core: &mut DocumentCore, hwpx: bool) {
         let top = |p: &Paragraph| p.line_segs.first().map_or(0, |l| l.vertical_pos);
         let Some(sec) = core.document().sections.get(self.section as usize) else { return };
         let was_now = || self.hosts.iter().filter_map(|(para, was)| Some((*para, was, sec.paragraphs.get(*para)?)));
@@ -315,6 +317,27 @@ impl Pending {
         }
         if let Err(e) = style::refold(core, self.section, &headed) {
             eprintln!("빛글: 번호가 붙은 문단 다시 접기 실패: {}", e.detail);
+        }
+        if !hwpx {
+            self.write_restyled(core);
+        }
+    }
+
+    /// 스타일이 바뀐 본문 문단의 줄에서 "rhwp가 잰 줄" 표지를 뗀다. 떼어도 저장본에 적히지 않을 줄은 둔다.
+    fn write_restyled(&self, core: &mut DocumentCore) {
+        let Some(sec) = core.document_mut().sections.get_mut(self.section as usize) else { return };
+        let mut lines = Vec::new();
+        for (i, p) in sec.paragraphs.iter_mut().enumerate() {
+            if self.hosts.get(&i).is_some_and(|was| was.style_id != p.style_id) && !like_saved::omitted(p) {
+                lines.extend(p.line_segs.iter_mut().filter(|l| l.tag & MADE != 0));
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        lines.into_iter().for_each(|l| l.tag &= !MADE);
+        if let Err(e) = core.refresh_section_native(self.section as usize) {
+            eprintln!("빛글: 스타일을 입힌 문단의 줄 남기기 실패: {e}");
         }
     }
 
@@ -1348,7 +1371,7 @@ fn paint(
     run.redraw |= quiet && !body;
     let same = done.and_then(|()| {
         if body && todo.iter().any(|(_, job)| !still(job)) {
-            own.pending(run).into_iter().for_each(|p| p.settle_lines(core));
+            own.pending(run).into_iter().for_each(|p| p.settle_lines(core, journal.hwpx));
         }
         paras.iter().try_fold(true, |same, p| Ok(same && capture(core, &p.at)? == *p))
     });
@@ -1484,7 +1507,7 @@ pub(crate) fn exec_looks(
     let done = lay(core);
     if let (Ok(()), Some(p)) = (&done, &pending) {
         if first.cell.is_empty() {
-            p.settle_lines(core);
+            p.settle_lines(core, journal.hwpx);
         } else {
             let headed = headed(core, &paras);
             if !headed.is_empty() {
