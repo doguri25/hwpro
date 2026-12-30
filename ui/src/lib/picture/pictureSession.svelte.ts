@@ -206,7 +206,7 @@ export class PictureSession {
 
   /**
    * 끌기 시작. x·y는 골라진 그림이 놓인 쪽의 쪽 px, editorRevision은 지금 편집 세션 수정 번호.
-   * 몸통(move)은 떠 있는 그림만, 잠긴 그림은 끌지 않는다. page는 몸통 끌기를 자를 쪽 크기(쪽 px, 없으면 자르지 않는다).
+   * 몸통(move)은 떠 있는 그림만, 잠긴 그림은 끌지 않는다. page는 옮기거나 키울 때 넘지 않을 쪽 크기(쪽 px, 없으면 자르지 않는다).
    */
   beginDrag(
     kind: 'move' | Handle,
@@ -229,7 +229,7 @@ export class PictureSession {
     if (!s) return;
     const dx = x - s.x;
     const dy = y - s.y;
-    const rect = s.kind === 'move' ? move(s.rect, dx, dy, s.page) : s.whole ? cropTo(s.rect, s.kind, dx, dy, s.whole) : resize(s.rect, s.kind, dx, dy, s.item.placement === 'inline', s.item.box);
+    const rect = s.kind === 'move' ? move(s.rect, dx, dy, s.page) : s.whole ? cropTo(s.rect, s.kind, dx, dy, s.whole) : resize(s.rect, s.kind, dx, dy, s.item.placement === 'inline', s.item.box, s.page);
     this.drag = { kind: s.kind, rect };
   }
 

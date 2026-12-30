@@ -78,6 +78,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['app_info', isAppInfo],
   ['doc_list', isDocList],
   ['saved_copy', isSavedCopy],
+  ['saved_copy_left', isSavedCopy],
   ['convert_report', isConvertReport],
   ['data_opened', isDataOpened],
   ['defaults_status', isDefaultsStatus],

@@ -36,6 +36,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub use ai_prep::AiAsk;
+pub(crate) use convert::heading_slugs;
 pub use gate::{OpenGate, OpenPermit, OPEN_SLOTS};
 pub use worker::{OpenHook, WORKER_STACK_BYTES};
 
@@ -48,7 +49,7 @@ use crate::fsio;
 use crate::protocol::{
     Caret, CaretAt, CaretSpot, CheckResult, CmdError, DocFormat, DocId, DocStatus, DocSummary, EditCmd, EditResult,
     DocBookmarks, DocCatalog, DocDues, DocMemos, DocSource, DocTables, LinkAt, ErrorCode, FindOptions, FindRange, FindRects, FindResult, FormatState, HistoryCount, HistoryDiff, HistoryEntry, HistoryList,
-    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedCopy, Selection, SlotAt, TextPos, ZoneInfo, CellRange, CellsCopy, TableRef,
+    HistoryRestored, HistorySource, HistorySvg, MarginKind, Motion, Moved, OpenStage, PageBox, PageNumberState, PagePictures, PageSetup, PicInfo, RichCopy, SaveReason, SaveState, OutsideReport, SavedAs, SavedCopy, Selection, SlotAt, TextPos, ZoneInfo, CellRange, CellsCopy, TableRef,
 };
 use preview::{Preview, PreviewKey, TextsSlot};
 use save::{ArchiveInfo, Dest, Location, Registered, SaveCtx, SaveDoc, SaveFail, CLOSE_WAIT};
@@ -836,6 +837,11 @@ impl DocManager {
     /// 무엇이든 있으면(이 문서 자신의 파일이어도) 쓰지 않고 `NameTaken`. 실패하면 문서의 자리·상태는 그대로고
     /// `WriteFailed`(고칠 수 없는 문서는 `NotEditable`).
     pub fn save_as(&self, id: &str, path: &Path) -> Result<DocSummary, ErrorCode> {
+        self.save_as_told(id, path).map(|s| s.summary)
+    }
+
+    /// [`Self::save_as`]와 같고, 새 폴더에 함께 두지 못한 그림의 수도 준다.
+    pub fn save_as_told(&self, id: &str, path: &Path) -> Result<SavedAs, ErrorCode> {
         let h = self.handle(id, None)?;
         let NewFile { target, expect, asked } = new_file(h.format, path)?;
         h.save.wait_until(CLOSE_WAIT, |g| g.in_flight == 0);
@@ -855,6 +861,7 @@ impl DocManager {
             Ok(Err(SaveFail::Gone)) | Err(_) => return Err(gone_code(&h.shared)),
         }
         let name = target.file_name().map(|n| n.to_string_lossy().into_owned());
+        let pictures_left = h.save.lock().pictures_left;
         // 이제 고치는 것은 새 파일이다.
         crate::recent::note(&self.ctx.cfg.data_dir, &target, self.ctx.now());
         let mut inner = self.lock();
@@ -864,7 +871,7 @@ impl DocManager {
                 entry.name = name;
             }
         }
-        Ok(entry.summary(false))
+        Ok(SavedAs { summary: entry.summary(false), pictures_left })
     }
 
     /// 사본 저장: 지금 문서(저장하지 않은 고침 포함)를 저장 길과 같은 병합·검증으로 `path`에 쓴다. 문서의 저장
@@ -875,7 +882,7 @@ impl DocManager {
         let NewFile { target, expect, .. } = self.copy_place(h.format, path)?;
         let body = self.call(id, None, Job::ExportCopy)?;
         // 병합·검증의 거절은 쓰기 실패가 아니다(디스크·권한 탓으로 말하지 않는다).
-        let bytes = body.bytes(&target).map_err(|r| {
+        let (bytes, beside) = body.bytes(&target, h.save.folder()).map_err(|r| {
             eprintln!("빛글: 문서 {id}: 사본 만들기 실패: {r:?}");
             copy_refused(r)
         })?;
@@ -883,7 +890,7 @@ impl DocManager {
         if h.save.lock().force_verify_failure {
             return Err(ErrorCode::SaveRefused);
         }
-        self.write_copy(&h.save, target, expect.as_ref(), &bytes)
+        self.write_copy(&h.save, target, expect.as_ref(), &bytes, beside)
     }
 
     /// 사본을 쓸 자리. 열어 둔 문서의 파일이면 `NameTaken`.
@@ -904,14 +911,18 @@ impl DocManager {
         Ok(place)
     }
 
-    /// 문서 `doc`의 글을 담은 `bytes`를 새 파일로 쓰고 번호를 준다.
-    fn write_copy(&self, doc: &SaveDoc, target: PathBuf, expect: Option<&fsio::DiskStamp>, bytes: &[u8]) -> Result<SavedCopy, ErrorCode> {
+    /// 문서 `doc`의 글을 담은 `bytes`를 새 파일로 쓰고 번호를 준다. 쓰지 못하면 그 옆에 둔 그림(`beside`)을 거둔다.
+    fn write_copy(&self, doc: &SaveDoc, target: PathBuf, expect: Option<&fsio::DiskStamp>, bytes: &[u8], beside: md_pics::Beside) -> Result<SavedCopy, ErrorCode> {
         self.ctx.follow_file(doc, || sha256(bytes), || {});
-        save::write_copy(&target, expect, bytes)?;
+        if let Err(e) = save::write_copy(&target, expect, bytes) {
+            beside.failed(&target, bytes);
+            return Err(e);
+        }
+        let pictures_left = beside.keep();
         let name = fsio::display_name(&target, &target);
         let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
         copies.push(target);
-        Ok(SavedCopy { copy: copies.len() as u32, name })
+        Ok(SavedCopy { copy: copies.len() as u32, name, pictures_left })
     }
 
     /// 방금 만든 사본을 연다. 모르는 번호이거나 파일이 없어졌으면 `NotFound`.
@@ -2624,20 +2635,26 @@ impl DocManager {
     /// 양식의 빈칸과, 붙여 넣은 자료(`text`, 비어도 된다)에서 규칙이 찾은 값(`form_read`). 통신은 없고 문서의 글을 바꾸지 않는다. 고칠 수 없는
     /// 문서면 `NotEditable`. 자료는 들고 있지 않는다.
     pub fn form_read(&self, id: &str, text: &str) -> Result<crate::form::FormSheet, ErrorCode> {
+        Ok(self.form_sheet(id, text)?.0)
+    }
+
+    /// 둘째는 빈칸마다 그 이름이 종이에서 잘 보이지 않는 글인가다.
+    fn form_sheet(&self, id: &str, text: &str) -> Result<(crate::form::FormSheet, Vec<bool>), ErrorCode> {
         let text = text.to_owned();
-        let sheet = self.call(id, None, |reply| Job::FormSheet { text, reply })?;
-        Ok(crate::form::FormSheet { doc_id: id.to_owned(), ..sheet })
+        let (sheet, faint) = self.call(id, None, |reply| Job::FormSheet { text, reply })?;
+        Ok((crate::form::FormSheet { doc_id: id.to_owned(), ..sheet }, faint))
     }
 
     /// 규칙이 채우지 못한 빈칸의 이름과 자료를 짠다(`ai_prepare`의 `fill`). 통신은 없다. 남은 빈칸이 없으면 `Blank`.
     pub fn ai_prepare_fill(&self, id: &str, text: &str) -> Result<AiPrepared, ErrorCode> {
-        let sheet = self.form_read(id, text)?;
+        let (sheet, faint) = self.form_sheet(id, text)?;
         let open: Vec<_> = (0u32..).zip(&sheet.blanks).filter(|(k, _)| sheet.fills.iter().all(|f| f.blank != *k)).collect();
         let filling = match crate::ai::Filling::new(&open, text) {
             Err(ErrorCode::AiNotFound) => return Ok(AiPrepared::Miss { why: crate::ai::ready::MissWhy::Blank, word: None, count: None }),
             filling => filling?,
         };
-        let parts = filling.parts();
+        let faint = |k: u32| faint.get(k as usize).copied().unwrap_or(false);
+        let parts: Vec<_> = filling.parts().into_iter().zip(&open).map(|(p, (k, _))| crate::ai::AiPart { faint: faint(*k), ..p }).collect();
         Ok(AiPrepared::Ready {
             revision: sheet.revision,
             kind: AskKind::Fill,

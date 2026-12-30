@@ -81,13 +81,16 @@ interface Made {
   cmd: EditCmd;
   say: string | null;
   size?: { rows?: number; cols?: number };
+  /** 끝난 뒤 커서가 보이게 화면을 넘긴다. */
+  show?: true;
 }
 
 /**
  * 줄의 제 차례에 `make`로 표 명령을 만들어 혼자 보내고, 답을 받을 때까지 줄을 붙든다. 거절이면 표 글귀(줄 하나뿐 표·좁아짐·부작용
  * 따위)로 알리고, 표 글귀가 없는 거절(잠김 등)은 다른 고침 거절과 같은 길(`rejected`)로 보낸다. 결과의 칸 선택은 그 일(`n`)이 고른
  * 것이 된다(없으면 옛 선택을 버린다. 그사이 다른 칸을 눌렀으면 누른 것이 보인다). 커서를 지키는 답(금 옮기기·줄 높이·같게·제목 줄)이면
- * 칸 선택도 그대로 둔다. 수정 번호가 그대로면 `say` 대신 바뀐 것이 없다고 알린다. 보냈으면 true.
+ * 칸 선택도 그대로 둔다. 표를 옮기면 커서는 있던 칸의 있던 글자를 따라가고 칸은 고르지 않는다: 이어 친 글쇠가 표 전체를 합치거나
+ * 비우지 않는다. 수정 번호가 그대로면 `say` 대신 바뀐 것이 없다고 알린다. 보냈으면 true.
  */
 async function send(host: TableHost, n: number, make: () => Promise<Made | null>, moves = false): Promise<boolean> {
   const { editor: ed, tables } = host;
@@ -98,7 +101,8 @@ async function send(host: TableHost, n: number, make: () => Promise<Made | null>
       if (!m) return;
       // 글을 조합하다 지우고 탭을 다녀오면 편집 세션의 번호가 핵심부보다 낮다. 표 목록의 번호는 핵심부의 것이다.
       const from = Math.max(ed.revision, tables.revision);
-      const out = await put([m.cmd]);
+      const moved = m.cmd.kind === 'TableMove';
+      const out = await put([m.cmd], moved);
       ok = out.result !== null;
       if (ed.left) return;
       if (out.error) {
@@ -109,9 +113,12 @@ async function send(host: TableHost, n: number, make: () => Promise<Made | null>
       }
       const r = out.result;
       if (!r) return;
-      if (!r.keepCaret) tables.choose(n, r.cells);
+      if (!r.keepCaret) tables.choose(n, moved ? null : r.cells);
       const same = m.say === announceText.rowLowered ? announceText.rowKept : announceText.unchanged;
       if (m.say) host.say(r.revision === from ? same : m.say, true);
+      // 손잡이는 놓은 자리가 이미 보인다. 막대로 옮긴 표는 화면 밖으로 나갔을 수 있다.
+      const at = ed.caret;
+      if (moved && m.show && at) return () => void ed.caretAt(at.pos, at.zone, false, at.after);
     }, { moves }),
   );
   return ok;
@@ -186,7 +193,7 @@ export function runTable(host: TableHost, cmd: TableCmd): Promise<boolean> {
       host.say(BOX_TEXT.tableSeat);
       return null;
     }
-    return { cmd: b.cmd, say: b.say, size: { rows: table?.rows, cols: table?.cols } };
+    return { cmd: b.cmd, say: b.say, size: { rows: table?.rows, cols: table?.cols }, show: true };
   }, cmd.name === '줄아래'); // 커서가 새 줄로 간다
 }
 

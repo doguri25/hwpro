@@ -83,6 +83,16 @@ test('Ctrl+Shift+S: 사본을 저장하고 원본 탭에 남으며, 사본 열�
   expect(host().textContent).toContain('보고 (사본).hwpx');
 });
 
+test('마크다운 사본에 함께 두지 못한 그림이 있으면 그 수를 말한다', async () => {
+  await start();
+  h.fake.copyDialogName = '보고 (사본).md';
+  h.fake.copyPicturesLeft = 2;
+  press({ key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true });
+  await settle();
+  h.fake.copyPicturesLeft = 0;
+  expect(note()?.textContent).toContain(COPY_TEXT.saved('보고 (사본).md') + ' 그림 2개는 함께 두지 못했습니다.');
+});
+
 test('대화 상자를 취소하면 알림이 없고, 이름이 겹치면 까닭을 말한다', async () => {
   await start();
   press({ key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true });

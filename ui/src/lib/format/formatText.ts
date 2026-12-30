@@ -18,6 +18,7 @@ export const FORMAT_TEXT = {
   penMark: '한컴에서 칠한 형광펜은 아직 지울 수 없습니다.',
   penMarkNow: '한컴에서 칠함',
   switchUnreadable: '이 명령 뒤에는 켬이나 끔만 적을 수 있습니다. 명령만 적으면 켜고 끄기가 바뀝니다.',
+  grid: '모두 보기에서는 모양을 바꿀 수 없습니다. 쪽을 눌러 돌아간 뒤 하세요.',
   noLetters: '고른 곳에 바꿀 글자가 없습니다.',
   // 핵심부 문구와 글자 그대로
   fontNotFound: '그런 글꼴을 찾지 못했습니다. 목록에서 골라 주세요.',

@@ -501,6 +501,7 @@ describe('runFeature', () => {
       ['link', 'example.com', NOT_EDITABLE_TEXT.DISTRIBUTION],
       ['link', '', ANCHOR_TEXT.link.ask],
       ['link', '결론', ANCHOR_TEXT.done.address],
+      ['link', '붙임1.hwp', ANCHOR_TEXT.link.file],
     ] as const) {
       said.length = 0;
       expect(await runFeature({ kind, arg }, c)).toBe(false);
@@ -518,6 +519,7 @@ describe('runFeature', () => {
     for (const [kind, arg, why, sent] of [
       ['link', '#없는 제목', ANCHOR_TEXT.link.titleDone.noMark, 1],
       ['link', '결론', ANCHOR_TEXT.link.titleDone.address, 1],
+      ['link', '붙임1.hwp', ANCHOR_TEXT.link.titleFile, 1],
       ['bookmark', '둘째', ANCHOR_TEXT.bookmark.noFormat, 1],
     ] as const) {
       said.length = 0;
@@ -853,7 +855,7 @@ describe('/쪽 12', () => {
     expect([r.done, r.said]).toEqual([false, ['4쪽까지 있습니다.']]);
     const bad = await run('끝');
     expect([bad.done, bad.goToPage.mock.calls.length]).toEqual([false, 0]);
-    expect(bad.said[0]).toContain('/쪽 12');
+    expect(bad.said).toEqual(['/쪽 12처럼 쪽 번호를 적어 주세요.']);
   });
 
   test('인자가 없으면 모두 보기', async () => {

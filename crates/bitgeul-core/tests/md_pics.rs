@@ -236,6 +236,125 @@ fn a_blocked_folder_keeps_the_document() {
     assert_eq!(e.read("글.md"), "가\n");
 }
 
+/// 저장이 막히면 이번에 만든 그림 폴더도 남지 않는다. 전부터 있던 것은 그대로다.
+#[test]
+fn a_failed_save_leaves_nothing_behind() {
+    let e = env();
+    let path = e.put("글.md", "가\n".as_bytes());
+    let id = e.open(&path);
+    e.insert(&id, pos(0, 1), png(9, 9, 1)).unwrap();
+    // 그사이 파일이 바깥에서 바뀌었다: 문서를 쓰지 않는다.
+    e.put("글.md", "바뀜\n".as_bytes());
+    assert!(!matches!(e.m.save_now(&id), Ok(SaveState::Saved)));
+    assert!(!e.dir.path().join("글.assets").exists());
+    // 폴더와 다른 그림이 이미 있으면 그것은 둔다.
+    let mine = png(5, 5, 5);
+    e.put("글.assets/그림1.png", &mine);
+    let to = e.dir.path().join("딴 곳/글.md");
+    e.put("딴 곳/글.assets/그림1.png", &mine);
+    e.m.force_verify_failure_for_test(&id).unwrap();
+    assert!(e.m.save_copy(&id, &to).is_err());
+    let names = |d: &str| std::fs::read_dir(e.dir.path().join(d)).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+    assert_eq!((names("글.assets"), names("딴 곳/글.assets"), to.exists()), (vec!["그림1.png".to_string()], vec!["그림1.png".to_string()], false));
+}
+
+/// 다른 폴더에 사본을 만들거나 다른 곳에 저장하면 받은 그림도 같은 상대 경로로 함께 간다. 글은 바뀌지 않는다.
+#[test]
+fn given_pictures_go_along_to_another_folder() {
+    let e = env();
+    let (a, b, c) = (png(40, 30, 1), png(20, 20, 2), png(15, 15, 3));
+    e.put("원본/보고.assets/그림 1.png", &a);
+    e.put("원본/b.png", &b);
+    e.put("원본/안 쓰는 것.png", &c);
+    let src = "![가](보고.assets/그림%201.png)\n\n글에 섞인 ![](./b.png) 그림\n\n![](https://a.kr/c.png)\n\n![없음](없음.png)\n\n끝\n";
+    let id = e.open(&e.put("원본/보고.md", src.as_bytes()));
+    let at = |name: &str| e.dir.path().join(name);
+    std::fs::create_dir_all(at("사본")).unwrap();
+    let made = e.m.save_copy(&id, &at("사본/보고 (사본).md")).unwrap();
+    assert_eq!((made.pictures_left, e.read("사본/보고 (사본).md").as_str()), (0, src), "고친 것이 없는 사본은 바이트까지 같다");
+    let files = |d: &str| {
+        let mut all = Vec::new();
+        let mut left = vec![at(d)];
+        while let Some(dir) = left.pop() {
+            for f in std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()) {
+                if f.is_dir() { left.push(f) } else { all.push(f.strip_prefix(at(d)).unwrap().to_str().unwrap().to_owned()) }
+            }
+        }
+        all.sort();
+        all
+    };
+    assert_eq!(files("사본"), ["b.png", "보고 (사본).md", "보고.assets/그림 1.png"]);
+    assert_eq!((std::fs::read(at("사본/b.png")).unwrap(), std::fs::read(at("사본/보고.assets/그림 1.png")).unwrap()), (b.clone(), a.clone()));
+    let copy = e.open(&at("사본/보고 (사본).md"));
+    assert_eq!(e.drawn(&copy), 1);
+    e.m.close(&copy).unwrap();
+    // 한 번 더 해도 같은 파일을 그대로 쓴다.
+    assert_eq!(e.m.save_copy(&id, &at("사본/또.md")).unwrap().pictures_left, 0);
+
+    // 다른 곳에 저장: 새 그림과 받은 그림이 함께 간다. 원본 폴더는 그대로다.
+    e.insert(&id, pos(4, 1), c.clone()).unwrap();
+    std::fs::create_dir_all(at("새 곳")).unwrap();
+    let saved = e.m.save_as_told(&id, &at("새 곳/새 이름.md")).unwrap();
+    assert_eq!((saved.pictures_left, saved.summary.name.as_str()), (0, "새 이름.md"));
+    assert_eq!(files("새 곳"), ["b.png", "보고.assets/그림 1.png", "새 이름.assets/그림1.png", "새 이름.md"]);
+    assert_eq!(files("원본"), ["b.png", "보고.assets/그림 1.png", "보고.md", "안 쓰는 것.png"]);
+    e.m.close(&id).unwrap();
+    let id = e.open(&at("새 곳/새 이름.md"));
+    assert_eq!(e.drawn(&id), 2);
+}
+
+/// 저장하기 전에 지운 그림은 따라가지 않고, 되돌려 다시 쓰이면 다음 저장에서 따라간다.
+#[test]
+fn only_pictures_in_use_go_along() {
+    let e = env();
+    e.put("원본/b.png", &png(20, 20, 2));
+    let id = e.open(&e.put("원본/글.md", "가\n\n![](b.png)\n\n나\n".as_bytes()));
+    e.edit(&id, vec![EditCmd::DeletePicture { target: PicRef { section: 0, para: 1, cell: vec![], control: 0 } }]).unwrap();
+    let to = e.dir.path().join("새 곳");
+    std::fs::create_dir_all(&to).unwrap();
+    e.m.save_as(&id, &to.join("글.md")).unwrap();
+    assert!(!to.join("b.png").exists());
+    e.m.undo(&id).unwrap();
+    e.save(&id);
+    assert!(e.read("새 곳/글.md").contains("![](b.png)") && to.join("b.png").exists());
+}
+
+/// 새 폴더에 둘 수 없는 그림은 두지 않고 센다: 문서 폴더 밖의 것, 다른 내용의 같은 이름, 링크로 밖을 가리키는 폴더.
+#[test]
+fn pictures_that_cannot_go_are_counted() {
+    let e = env();
+    let (a, b) = (png(40, 30, 1), png(20, 20, 2));
+    for name in ["밖.png", "원본/같은 이름.png", "원본/링크/c.png", "원본/d.png", "원본/e/f.png"] {
+        e.put(name, &a);
+    }
+    let at = |name: &str| e.dir.path().join(name);
+    let mut text = "![](../밖.png)\n\n![](같은%20이름.png)\n\n![](링크/c.png)\n\n![](d.png)\n\n![](e/f.png)\n".to_owned();
+    e.put("깊은/새 곳/같은 이름.png", &b);
+    // `e`라는 이름의 파일이 있어 폴더를 만들 수 없다.
+    e.put("깊은/새 곳/e", b"x");
+    e.put("바깥/놓지 말 것", b"x");
+    let mut want = 3;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(at("바깥"), at("깊은/새 곳/링크")).unwrap();
+        std::os::unix::fs::symlink(at("밖.png"), at("원본/밖으로.png")).unwrap();
+        text.push_str("\n![](밖으로.png)\n");
+        want += 2;
+    }
+    let id = e.open(&e.put("원본/글.md", text.as_bytes()));
+    let made = e.m.save_copy(&id, &at("깊은/새 곳/글.md")).unwrap();
+    assert_eq!(made.pictures_left, want);
+    assert_eq!(serde_json::to_value(&made).unwrap()["picturesLeft"], want);
+    assert_eq!(std::fs::read(at("깊은/새 곳/같은 이름.png")).unwrap(), b);
+    assert_eq!(std::fs::read(at("깊은/새 곳/d.png")).unwrap(), a);
+    assert_eq!(std::fs::read_dir(at("바깥")).unwrap().count(), 1);
+    assert!(!at("깊은/밖.png").exists());
+    // `../`라도 새 자리에서 같은 그림이 보이면 잃는 것이 아니다.
+    std::fs::create_dir_all(at("옆")).unwrap();
+    let made = e.m.save_copy(&id, &at("옆/글.md")).unwrap();
+    assert_eq!(made.pictures_left, u32::from(cfg!(unix)));
+}
+
 #[test]
 fn a_document_without_a_name_has_no_side() {
     let e = env();

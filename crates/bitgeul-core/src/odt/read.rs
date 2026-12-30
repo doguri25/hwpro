@@ -996,7 +996,7 @@ impl Collect {
             )
     }
 
-    fn open(&mut self, name: &str, attrs: &[(String, String)], empty: bool) {
+    pub(super) fn open(&mut self, name: &str, attrs: &[(String, String)], empty: bool) {
         if self.skip > 0 {
             if !empty {
                 self.skip += 1;
@@ -1067,7 +1067,7 @@ impl Collect {
         }
     }
 
-    fn close(&mut self, name: &str) {
+    pub(super) fn close(&mut self, name: &str) {
         if self.skip > 0 {
             self.skip -= 1;
             return;
@@ -1090,7 +1090,7 @@ impl Collect {
         self.sep = Some(if self.cell > 0 { " " } else { "\n" });
     }
 
-    fn chars(&mut self, s: &str) {
+    pub(super) fn chars(&mut self, s: &str) {
         if self.skip > 0 || self.para == 0 {
             return;
         }
@@ -1106,6 +1106,17 @@ impl Collect {
                 self.emit(c);
             }
         }
+    }
+
+    /// 지금 보이지 않는 것 안인가.
+    pub(super) fn hides(&self) -> bool {
+        self.skip > 0
+    }
+
+    /// 다음에 보일 글자의 자리(앞에 밀린 가름과 공백까지 센다).
+    pub(super) fn at(&self) -> usize {
+        let apart = self.sep.filter(|_| !self.out.is_empty() && !self.out.ends_with('\n')).map_or(0, |s| s.chars().count());
+        self.out.chars().count() + apart + usize::from(self.pending)
     }
 
     /// 보일 글자 하나를 낸다(앞에 밀린 가름·공백을 먼저).

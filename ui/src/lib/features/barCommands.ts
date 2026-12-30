@@ -225,6 +225,7 @@ async function anchorCommand(ctx: FeatureCtx, kind: 'link' | 'bookmark', arg: st
   if (kind === 'link') {
     const to = readLink(arg);
     if (to.kind === 'ask') return no(text.ask);
+    if (to.kind === 'file') return no(caps.bookmarks ? ANCHOR_TEXT.link.file : ANCHOR_TEXT.link.titleFile);
     if (to.kind === 'bad') return no(why('address'));
     ask = { act: 'link', address: to.kind === 'off' ? null : to.address };
   } else {
@@ -371,7 +372,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       }
       const n = /^([0-9]+)\s*쪽?$/.exec(cmd.arg)?.[1];
       if (n === undefined) {
-        ctx.say('`/쪽 12`처럼 쪽 번호를 적어 주세요.');
+        ctx.say('/쪽 12처럼 쪽 번호를 적어 주세요.');
         return false;
       }
       const total = await ctx.view.goToPage(Number(n));

@@ -198,7 +198,7 @@
     white-space: nowrap;
     --warn: #ffb02e;
   }
-  :global([data-theme='holo']) .tool { --warn: #c2410c; }
+  :global([data-theme='holo']) .tool { --warn: #a83408; }
   .row { display: flex; align-items: center; gap: 2px; }
   .row.sub {
     padding-top: 2px;

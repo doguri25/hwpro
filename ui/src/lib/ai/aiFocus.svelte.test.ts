@@ -77,6 +77,12 @@ async function asked(
   }
   await s.calm();
   await say('더 공손하게');
+  if (chars !== undefined) {
+    // 문단의 일부만 골랐으니 보낼 글을 카드로 보고 보낸다.
+    pass();
+    hit('Enter');
+    await s.calm();
+  }
   expect(s.notice()).toBe(AI_TEXT.asking);
   const text = () => s.fake.textOf(docId).join('/');
   const came = async () => {

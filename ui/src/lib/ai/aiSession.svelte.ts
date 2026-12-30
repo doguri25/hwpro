@@ -1,5 +1,5 @@
 // 말로 고치기(첫 바퀴 D3): 핵심부가 짠 것(`ai_prepare`)을 보내고(`ai_suggest`) 제안을 받아 종이 위 네모와 카드로 보인다.
-// 짠 것을 그대로 보내도 되는지는 부르는 쪽이 정한다(`AiTarget.may`, 규칙은 aiPreview.svelte.ts). 정해 주지 않으면 고른 문단만 보낸다
+// 짠 것을 그대로 보내도 되는지는 부르는 쪽이 정한다(`AiTarget.may`, 규칙은 aiPreview.svelte.ts). 정해 주지 않으면 통째로 고른 문단만 보낸다
 // (`pickedOnly`).
 // 카드는 한 곳씩 보인다: →←로 옮기고(next) Delete로 뺀다(toggle). 아직 보지 않은 곳이 있으면 Enter는 그곳으로 가고, 다 봤으면
 // 뺀 것 말고 모두를 `ReplaceRange` 묶음 하나로 보낸다(accept, 되돌리기 한 번에 모두 돌아온다). Esc(dismiss)는 카드만 닫는다.
@@ -36,13 +36,19 @@ export interface AiEditor {
 /** 짠 것을 어떻게 할까. `go`: 그대로 보낸다. `bare`: 앱이 고른 글에 덧붙인 문단을 빼고 다시 짠다. `hold`: 보내지 않고 보인다. */
 export type Verdict = 'go' | 'bare' | 'hold';
 
+/** 고른 글이 문단의 일부뿐이다: 고르지 않은 나머지도 나간다. 앞뒤 끝의 빈칸만 빠진 것은 통째로 고른 것이다. */
+export function partly({ kind, parts, selection }: AiReady): boolean {
+  return kind === 'selection' && selection.trim() !== parts.flatMap((p) => (p.role === 'target' ? [p.text] : [])).join('\n').trim();
+}
+
 /**
- * 짠 것이 아직 다 보이지 않았을 때: 사용자가 종이에서 고른 문단만 보낸다. 앱이 덧붙인 문단은 뺀다. 종이에서 잘 보이지 않는 글(흰 종이의 흰
- * 글)이 고른 문단에 들었으면 고른 줄 모르는 글이니 보인다. 고른 칸들도 그렇다: 합친 칸은 고른 범위를 다음 쪽까지 넓힌다. 앞뒤 문단이 빈
- * 줄뿐이면 뺄 글이 없다.
+ * 짠 것이 아직 다 보이지 않았을 때: 사용자가 종이에서 통째로 고른 문단만 보낸다. 앱이 덧붙인 문단은 뺀다. 문단의 일부만 골랐으면 그 문단의
+ * 나머지는 고른 글이 아니니 보인다(`partly`). 종이에서 잘 보이지 않는 글(흰 종이의 흰 글)이 고른 문단에 들었으면 고른 줄 모르는 글이니
+ * 보인다. 고른 칸들도 그렇다: 합친 칸은 고른 범위를 다음 쪽까지 넓힌다. 앞뒤 문단이 빈 줄뿐이면 뺄 글이 없다.
  */
-export function pickedOnly({ kind, parts }: AiReady): Verdict {
-  if (kind !== 'selection' || parts.some((p) => p.role === 'target' && p.faint)) return 'hold';
+export function pickedOnly(ready: AiReady): Verdict {
+  const { kind, parts } = ready;
+  if (kind !== 'selection' || partly(ready) || parts.some((p) => p.role === 'target' && p.faint)) return 'hold';
   return parts.every((p) => p.role === 'target' || !filled(p)) ? 'go' : 'bare';
 }
 
@@ -54,7 +60,7 @@ export interface AiTarget {
   editor: AiEditor;
   /** 밀린 입력이 핵심부에 닿을 때까지 기다린다(수정 번호를 맞추려고). */
   settle?: () => Promise<void>;
-  /** 짠 것을 그대로 보내도 되는가. 없으면 고른 문단만 보낸다. */
+  /** 짠 것을 그대로 보내도 되는가. 없으면 통째로 고른 문단만 보낸다. */
   may?: (ready: AiReady) => Verdict;
   /** 보내지 않고 보일 것(보내는 내용 카드). */
   hold?: (ready: AiReady) => void;
@@ -80,6 +86,8 @@ export interface Shown {
   settle?: () => Promise<void>;
   /** 맞춤법과 문장 검토의 답이다. */
   review?: boolean;
+  /** 고른 글이나 칸만 살핀 검토다. */
+  picked?: boolean;
 }
 
 /** 검토가 끝나지 않은 문서: 이어서 볼 자리와 처음에 덧붙인 말. */
@@ -196,6 +204,8 @@ export class AiSession {
     try {
       let ready: AiPrepared;
       let verdict: Verdict = 'hold';
+      /** 고른 글이나 칸만 살핀다: 나눠 보던 문서의 남은 곳은 그대로다. */
+      let picked = false;
       /** 앞뒤 문단을 빼고 다시 짜는 고른 글. */
       let bare: ReturnType<AiTarget['range']> | null = null;
       for (let turn = 1; ; ) {
@@ -204,6 +214,7 @@ export class AiSession {
         if (my <= this.cancelledSeq) return 'cancelled';
         const made = turn === 1 && !bare && t.made?.revision === t.editor.revision ? t.made : null;
         const range = t.range();
+        picked = !!(range.to || range.cells);
         ready = made ?? (await this.backend.aiPrepare(docId, prompt, bare ? { ...bare, bare: true } : range));
         if (my <= this.cancelledSeq) return 'cancelled';
         if (ready.state === 'miss') {
@@ -243,9 +254,9 @@ export class AiSession {
         this.say(AI_TEXT.stale, 5000, docId);
         return 'stale';
       }
-      if (t.review) this.setRest(docId, ready.rest ? { ...ready.rest, more: prompt } : null);
+      if (t.review && !picked) this.setRest(docId, ready.rest ? { ...ready.rest, more: prompt } : null);
       if (resp.changes.length === 0) {
-        const said = t.review ? [AI_TEXT.reviewNothing, this.restText(docId)].filter(Boolean).join(' ') : resp.note || AI_TEXT.nothing;
+        const said = t.review ? [AI_TEXT.reviewNothing, picked ? '' : this.restText(docId)].filter(Boolean).join(' ') : resp.note || AI_TEXT.nothing;
         this.say(said, 6000, docId);
         return 'nothing';
       }
@@ -262,7 +273,7 @@ export class AiSession {
       this.out = new Set();
       this.seen = new Set();
       this.drawnAt = Infinity;
-      this.shown = { docId, revision, resp, marks, editor: t.editor, settle: t.settle, review: t.review };
+      this.shown = { docId, revision, resp, marks, editor: t.editor, settle: t.settle, review: t.review, picked };
       return 'shown';
     } catch (e) {
       if (my <= this.cancelledSeq) return 'cancelled';
@@ -428,7 +439,7 @@ export class AiSession {
       if (forgot) this.forgotSaid.add(s.docId);
       const more = s.resp.more ? AI_TEXT.moreLeft(s.resp.more) : '';
       const said = s.review ? AI_TEXT.reviewed(left, total) : AI_TEXT.applied(left, total);
-      const rest = s.review ? this.restText(s.docId) : '';
+      const rest = s.review && !s.picked ? this.restText(s.docId) : '';
       this.say([said, more, rest, forgot].filter(Boolean).join(' '), more || rest || forgot ? 8000 : 5000, s.docId);
       return 'applied';
     } finally {
@@ -440,7 +451,7 @@ export class AiSession {
   dismiss(): void {
     const s = this.shown;
     this.shown = null;
-    const rest = s?.review ? this.restText(s.docId) : '';
+    const rest = s?.review && !s.picked ? this.restText(s.docId) : '';
     if (s && rest) this.say(rest, 6000, s.docId);
   }
 

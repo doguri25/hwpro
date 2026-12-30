@@ -118,6 +118,23 @@ describe('맞춤법과 문장 검토', () => {
     expect(s.said.at(-1)).toBe(''); // 카드가 뜰 때 기다림 알림을 지운 것뿐이다.
   });
 
+  test('나눠 보던 사이 고른 글만 따로 검토해도 이어서 볼 곳이 그대로 남고, 남은 곳을 다시 말하지 않는다', async () => {
+    const s = setup();
+    s.backend.reviewMost = 2;
+    await s.review('쉽게');
+    s.ai.dismiss();
+    const rest = { count: 1, at: at(3, 0), more: '쉽게' };
+    const len = [...ROUGH[1]].length;
+    expect(await s.review('', { from: at(1, 0), to: at(1, len) })).toBe('shown');
+    expect(s.ai.reviewRest[s.docId]).toEqual(rest);
+    s.ai.dismiss();
+    expect(s.said.at(-1)).toBe('');
+    expect(await s.review('', { from: at(0, 0), to: at(0, 1) })).toBe('nothing');
+    expect([s.said.at(-1), s.ai.reviewRest[s.docId]]).toEqual([AI_TEXT.reviewNothing, rest]);
+    s.ai.forget(s.docId);
+    expect(s.ai.reviewRest[s.docId]).toBeUndefined();
+  });
+
   test('고칠 곳이 없거나 볼 글이 없으면 그렇게 말한다', async () => {
     const s = setup(['감사합니다.']);
     expect(await s.review()).toBe('nothing');

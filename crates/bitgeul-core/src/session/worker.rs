@@ -130,7 +130,7 @@ pub(crate) enum Job {
     AiPrepare { ask: super::AiAsk, reply: Reply<super::ai_prep::Prepared> },
     /// 받은 공문 정리에 보낼 문서 글을 짠다(`ai_prep::letter`). 통신은 없고 문서를 바꾸지 않는다.
     /// 양식의 빈칸과, 붙여 넣은 자료에서 규칙이 찾은 값(`ai_prep::sheet`).
-    FormSheet { text: String, reply: Reply<crate::form::FormSheet> },
+    FormSheet { text: String, reply: Reply<(crate::form::FormSheet, Vec<bool>)> },
     AiLetter(Reply<(u64, Result<super::ai_prep::Letter, super::ai_prep::NotFound>)>),
     /// 글을 읽은 뒤(`revision`) 문서가 그대로인가. 바뀌었거나 조합하는 중이면 `AI_STALE`. 문서를 바꾸지 않는다.
     AiFresh { revision: u64, reply: Reply<()> },

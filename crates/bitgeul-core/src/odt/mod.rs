@@ -8,6 +8,7 @@ mod blank;
 mod blocks;
 mod divide;
 mod ink;
+mod links;
 mod look;
 mod object;
 pub mod read;

@@ -4,6 +4,9 @@
 //! 자동 스타일 하나로 적는다. 줄 간격은 글자 크기의 몇 %인지로 정하는 한글과 달리 odt는 글꼴 높이의 %라, 가장 큰 글자에서 잰 길이로 적고
 //! 더 높은 것(그림)이 있으면 늘어나게 한다(`style:line-height-at-least`).
 //!
+//! 구역의 첫 쪽에서만 감추는 머리말, 꼬리말, 쪽 번호는 첫 쪽만의 마스터(`First1`)로, 구역이 새로 시작하는 쪽 번호는 첫 문단의
+//! `style:page-number`로 적는다. 구역 가운데에서 바뀌는 것은 적을 자리가 없어 센다.
+//!
 //! 번호와 글머리표는 그려지던 글자로 적는다. `가.`나 `①` 같은 번호를 odt의 목록으로 옮기면 프로그램마다 다르게 보인다.
 //! 원문에서 읽은 글은 모두 [`esc`]를 거친다.
 
@@ -19,8 +22,8 @@ use rhwp::model::table::{Cell, VerticalAlign};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
-use super::flow::{Block, Boxed, Flow, Grid, Head, Para, Pic, Run, Section, What};
-use super::Picture;
+use super::flow::{Block, Boxed, Flow, Grid, Head, Hide, Openings, Para, Pic, Run, Section, What};
+use super::{About, Picture, Pictures};
 use crate::odt::read::{CONTENT_XML, MANIFEST_XML, MIMETYPE, ODT_MIME};
 use crate::protocol::{ConvertNote, ConvertThing, ErrorCode};
 
@@ -68,8 +71,7 @@ struct Writer<'a> {
     flow: &'a Flow<'a>,
     body: i32,
     styles: Styles,
-    pictures: Vec<Picture>,
-    seen: BTreeMap<u16, usize>,
+    pictures: Pictures,
     left: BTreeMap<ConvertThing, u32>,
     flat: BTreeMap<ConvertThing, u32>,
     texts: Vec<String>,
@@ -117,13 +119,71 @@ fn line(b: &BorderLine) -> String {
     format!("{}mm {kind} {}", border_width_mm_str(b.width), color(b.color).unwrap_or_else(|| "#000000".into()))
 }
 
-pub(super) fn write(flow: &Flow) -> Result<Made, ErrorCode> {
+/// 구역의 쪽에 놓이는 것. 머리말과 꼬리말은 (홀수 쪽, 짝수 쪽)이다.
+#[derive(Default, Clone, Copy)]
+struct Sheet<'a> {
+    heads: [Option<&'a [Block<'a>]>; 2],
+    feet: [Option<&'a [Block<'a>]>; 2],
+    number: Option<&'a (u8, String)>,
+}
+
+impl<'a> Sheet<'a> {
+    /// 앞 구역의 것(`self`)에서 이 구역이 다시 정한 것만 바꾼다.
+    fn next(mut self, s: &'a Section<'a>) -> Sheet<'a> {
+        for (slots, parts) in [(&mut self.heads, &s.heads), (&mut self.feet, &s.feet)] {
+            let of = |want| parts.iter().rev().find(|x| x.0 == want).map(|x| x.1.as_slice());
+            for (slot, side) in slots.iter_mut().zip([HeaderFooterApply::Odd, HeaderFooterApply::Even]) {
+                *slot = of(side).or_else(|| of(HeaderFooterApply::Both)).or(*slot);
+            }
+        }
+        self.number = s.number.as_ref().or(self.number);
+        self
+    }
+
+    fn number(&self) -> Option<&'a (u8, String)> {
+        self.number.filter(|n| (1..=10).contains(&n.0))
+    }
+
+    /// `hide`가 정말로 감추는 것이 있는가.
+    fn hides(&self, hide: Hide) -> bool {
+        let any = |x: &[Option<&[Block]>; 2]| x.iter().any(Option::is_some);
+        hide.head && any(&self.heads) || hide.foot && any(&self.feet) || hide.number && self.number().is_some()
+    }
+
+    fn without(mut self, hide: Hide) -> Sheet<'a> {
+        if hide.head {
+            self.heads = [None; 2];
+        }
+        if hide.foot {
+            self.feet = [None; 2];
+        }
+        if hide.number {
+            self.number = None;
+        }
+        self
+    }
+}
+
+/// 구역의 첫 문단이나 표가 정하는 것.
+struct First {
+    master: String,
+    number: Option<u32>,
+}
+
+impl First {
+    /// (스타일의 속성, 문단이나 표 모양의 속성).
+    fn attrs(first: Option<First>) -> (String, String) {
+        let Some(f) = first else { return (String::new(), String::new()) };
+        (format!(" style:master-page-name=\"{}\"", f.master), f.number.map_or(String::new(), |n| format!(" style:page-number=\"{n}\"")))
+    }
+}
+
+pub(super) fn write(flow: &Flow, openings: &Openings, about: &About) -> Result<Made, ErrorCode> {
     let mut w = Writer {
         flow,
         body: flow.body_size(),
         styles: Styles::default(),
-        pictures: Vec::new(),
-        seen: BTreeMap::new(),
+        pictures: Pictures::default(),
         left: flow.left.clone(),
         flat: flow.flat.clone(),
         texts: Vec::new(),
@@ -136,17 +196,31 @@ pub(super) fn write(flow: &Flow) -> Result<Made, ErrorCode> {
     let mut pages = String::new();
     let mut masters = String::new();
     let mut head_styles = Styles::default();
+    let mut sheets: Vec<Sheet> = Vec::new();
     for (i, s) in flow.sections.iter().enumerate() {
+        let sheet = sheets.last().copied().unwrap_or_default().next(s);
+        sheets.push(sheet);
+        let opening = openings.first.get(i).copied().unwrap_or_default();
+        let own = sheet.hides(opening.hide);
         let p = s.page;
         w.room = (i64::from(p.width) - i64::from(p.margin_left) - i64::from(p.margin_right)).max(1000);
         // 머리말의 글은 따로 있는 styles.xml에 들어 스타일도 그 안에 있어야 한다. 읽는 글의 차례에는 넣지 않는다.
         std::mem::swap(&mut w.styles, &mut head_styles);
         let said = w.texts.len();
-        w.page(i, s, &mut pages, &mut masters);
+        w.page(i, s, &sheet, &mut pages);
+        if own {
+            w.master(&format!("First{}", i + 1), Some(&master(i)), i, &sheet, opening.hide, &mut masters);
+        }
+        w.master(&master(i), None, i, &sheet, Hide::default(), &mut masters);
         w.texts.truncate(said);
         std::mem::swap(&mut w.styles, &mut head_styles);
-        let first = Some(format!(" style:master-page-name=\"{}\"", master(i)));
-        w.blocks(&s.blocks, first, &mut text);
+        let first = First { master: if own { format!("First{}", i + 1) } else { master(i) }, number: opening.number };
+        w.blocks(&s.blocks, Some(first), &mut text);
+        // 쪽 하나에 마스터는 하나라, 구역 가운데에서 바뀌는 머리말은 마지막 것만 남는다.
+        for parts in [&s.heads, &s.feet] {
+            let again = parts.iter().enumerate().filter(|(k, x)| parts[k + 1..].iter().any(|y| y.0 == x.0)).count() as u32;
+            *w.left.entry(ConvertThing::HeadFoot).or_default() += again;
+        }
         if s.columns > 1 {
             *w.left.entry(ConvertThing::Columns).or_default() += 1;
         }
@@ -154,15 +228,18 @@ pub(super) fn write(flow: &Flow) -> Result<Made, ErrorCode> {
     if text.is_empty() {
         text.push_str("<text:p text:style-name=\"Standard\"/>");
     }
+    let hidden = openings.hidden.iter().filter(|(i, hide)| sheets.get(*i).is_some_and(|s| s.hides(*hide))).count() as u32;
+    // 번호가 어디에도 보이지 않으면 새 번호도 보이지 않던 것이다.
+    let shown = |b: &[Block]| b.iter().any(|b| matches!(b, Block::Para(p) if p.runs.iter().any(|r| matches!(r.what, What::PageNumber))));
+    let numbered = sheets.iter().any(|s| s.number().is_some() || s.heads.iter().chain(&s.feet).flatten().any(|b| shown(b)));
+    *w.left.entry(ConvertThing::PageMark).or_default() += hidden + if numbered { openings.jumps } else { 0 };
     let mut notes: Vec<ConvertNote> = w.left.iter().filter(|x| *x.1 > 0 && *x.0 != ConvertThing::Columns).map(|(what, count)| ConvertNote::Lost { what: *what, count: *count }).collect();
     notes.extend(w.flat.iter().filter(|x| *x.1 > 0).map(|(what, count)| ConvertNote::Flat { what: *what, count: *count }));
-    if flow.reshaped > 0 {
-        notes.push(ConvertNote::Moved { what: ConvertThing::Picture, count: flow.reshaped });
-    }
+    notes.extend(w.pictures.notes(flow.turned));
     if w.left.contains_key(&ConvertThing::Columns) {
         notes.push(ConvertNote::Dropped { what: ConvertThing::Columns });
     }
-    let bytes = w.zip(&text, &head_styles.xml, &pages, &masters).ok_or(ErrorCode::ConvertFailed)?;
+    let bytes = w.zip(&text, &head_styles.xml, &pages, &masters, about).ok_or(ErrorCode::ConvertFailed)?;
     Ok(Made { bytes, notes, texts: w.texts })
 }
 
@@ -171,7 +248,7 @@ fn master(section: usize) -> String {
 }
 
 impl Writer<'_> {
-    fn blocks(&mut self, blocks: &[Block], mut first: Option<String>, out: &mut String) {
+    fn blocks(&mut self, blocks: &[Block], mut first: Option<First>, out: &mut String) {
         for b in blocks {
             match b {
                 Block::Para(p) => self.para(p, first.take(), out),
@@ -255,7 +332,7 @@ impl Writer<'_> {
         out
     }
 
-    fn para(&mut self, p: &Para, first: Option<String>, out: &mut String) {
+    fn para(&mut self, p: &Para, first: Option<First>, out: &mut String) {
         let size_of = |look: u32| self.flow.char_shape(look).map_or(1000, |c| c.base_size);
         let plain_look = p.of.char_shapes.last().map_or(0, |r| r.char_shape_id);
         let size = p.runs.iter().filter(|r| matches!(r.what, What::Text(_))).map(|r| size_of(r.look)).max().unwrap_or_else(|| size_of(plain_look));
@@ -263,12 +340,12 @@ impl Writer<'_> {
         // 쪽 모양을 새로 정하는 문단은 그것으로 쪽이 나뉜다.
         let props = self.para_props(p, size);
         let props = if first.is_some() { props.replace(" fo:break-before=\"page\"", "") } else { props };
+        let (page, start) = First::attrs(first);
         // 빈 문단의 높이는 문단 스타일의 글자 크기가 정한다.
         let look = p.runs.iter().find(|r| matches!(r.what, What::Text(_))).map_or(plain_look, |r| r.look);
         let parent = level.map_or("Standard".into(), |n| format!("Heading_20_{n}"));
         let body = format!(
-            " style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{}><style:paragraph-properties{props}/><style:text-properties{}/></style:style>",
-            first.unwrap_or_default(),
+            " style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{page}><style:paragraph-properties{props}{start}/><style:text-properties{}/></style:style>",
             self.char_props(look)
         );
         let name = self.styles.name("P", body);
@@ -287,9 +364,14 @@ impl Writer<'_> {
             self.text(&head, look, None, look, &mut inner);
             said.push_str(&head);
         }
-        for r in &p.runs {
+        let mut names = p.names.iter().peekable();
+        for (i, r) in p.runs.iter().enumerate() {
+            while let Some((_, name)) = names.next_if(|n| n.0 <= i) {
+                bookmark(name, &mut inner);
+            }
             self.run(r, look, &mut inner, &mut said);
         }
+        names.for_each(|(_, name)| bookmark(name, &mut inner));
         // 글상자와 각주의 글은 이 문단 글에 넣지 않는다(다시 읽을 때도 그렇다).
         self.texts[at] = said;
         match level {
@@ -341,7 +423,8 @@ impl Writer<'_> {
     fn run(&mut self, r: &Run, base: u32, out: &mut String, said: &mut String) {
         match &r.what {
             What::Text(t) => {
-                self.text(t, r.look, r.link.as_deref(), base, out);
+                let gone = |uri: &&str| uri.strip_prefix('#').is_some_and(|name| !self.flow.names.contains(name));
+                self.text(t, r.look, r.link.as_deref().filter(|uri| !gone(uri)), base, out);
                 said.push_str(t);
             }
             What::Note(k) => {
@@ -416,24 +499,15 @@ impl Writer<'_> {
     }
 
     fn picture(&mut self, p: &Pic, out: &mut String) {
-        let id = p.of.image_attr.bin_data_id;
-        let k = match self.seen.get(&id) {
-            Some(k) => *k,
-            None => {
-                let Some(pic) = Picture::of(self.flow.doc, id) else {
-                    *self.left.entry(ConvertThing::Picture).or_default() += 1;
-                    return;
-                };
-                self.pictures.push(pic);
-                self.seen.insert(id, self.pictures.len() - 1);
-                self.pictures.len() - 1
-            }
+        let Some(k) = self.pictures.add(self.flow.doc, p) else {
+            *self.left.entry(ConvertThing::Picture).or_default() += 1;
+            return;
         };
         self.frames += 1;
         let (at, style) = self.place(p.place);
         let style = self.styles.name("G", format!(" style:family=\"graphic\" style:parent-style-name=\"Graphics\"><style:graphic-properties{style}/></style:style>"));
         let (w, h) = (mm(i64::from(p.place.width)), mm(i64::from(p.place.height)));
-        let name = picture_name(k, &self.pictures[k]);
+        let name = picture_name(k, &self.pictures.all[k]);
         let _ = write!(
             out,
             "<draw:frame draw:style-name=\"{style}\" draw:name=\"Picture{}\"{at} svg:width=\"{w}\" svg:height=\"{h}\"><draw:image xlink:href=\"{name}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/><svg:desc>{}</svg:desc></draw:frame>",
@@ -507,7 +581,7 @@ impl Writer<'_> {
         self.styles.name("C", format!(" style:family=\"table-cell\"><style:table-cell-properties{s}/></style:style>"))
     }
 
-    fn table(&mut self, t: &Grid, first: Option<String>, out: &mut String) {
+    fn table(&mut self, t: &Grid, first: Option<First>, out: &mut String) {
         let (rows, cols) = (usize::from(t.of.row_count), usize::from(t.of.col_count));
         if rows == 0 || cols == 0 {
             return;
@@ -517,11 +591,11 @@ impl Writer<'_> {
         let widths = widths(t, cols);
         let total: i64 = widths.iter().sum();
         let align = match t.of.common.horz_align { HorzAlign::Center => "center", HorzAlign::Right => "right", _ => "left" };
+        let (page, start) = First::attrs(first);
         let style = self.styles.name(
             "B",
             format!(
-                " style:family=\"table\"{}><style:table-properties style:width=\"{}\" table:align=\"{align}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" table:border-model=\"collapsing\"/></style:style>",
-                first.unwrap_or_default(),
+                " style:family=\"table\"{page}><style:table-properties{start} style:width=\"{}\" table:align=\"{align}\" fo:margin-top=\"{}\" fo:margin-bottom=\"{}\" table:border-model=\"collapsing\"/></style:style>",
                 mm(total),
                 mm(i64::from(t.of.outer_margin_top)),
                 mm(i64::from(t.of.outer_margin_bottom))
@@ -586,14 +660,12 @@ impl Writer<'_> {
 
     // ───────── 쪽 ─────────
 
-    /// 구역 하나의 쪽 모양과 머리말, 꼬리말.
-    fn page(&mut self, i: usize, s: &Section, pages: &mut String, masters: &mut String) {
+    /// 구역 하나의 쪽 모양.
+    fn page(&mut self, i: usize, s: &Section, sheet: &Sheet, pages: &mut String) {
         let p = s.page;
-        let number = s.number.as_ref().filter(|n| (1..=10).contains(&n.0));
-        let top_number = number.filter(|n| matches!(n.0, 1..=3 | 7 | 9));
-        let foot_number = number.filter(|n| !matches!(n.0, 1..=3 | 7 | 9));
-        let has_head = !s.heads.is_empty() || top_number.is_some();
-        let has_foot = !s.feet.is_empty() || foot_number.is_some();
+        let at_top = sheet.number().map(|n| at_top(n.0));
+        let has_head = sheet.heads.iter().any(Option::is_some) || at_top == Some(true);
+        let has_foot = sheet.feet.iter().any(Option::is_some) || at_top == Some(false);
         // 한글의 본문은 위 여백과 머리말 여백을 더한 자리에서 시작한다.
         let edge = |outer: u32, inner: u32, has: bool| if has { i64::from(outer) } else { i64::from(outer) + i64::from(inner) };
         let (w, h) = (p.width.min(p.height), p.width.max(p.height));
@@ -618,40 +690,44 @@ impl Writer<'_> {
             area("header", p.margin_header, has_head),
             area("footer", p.margin_footer, has_foot)
         );
-        let name = master(i);
-        let _ = write!(masters, "<style:master-page style:name=\"{name}\" style:page-layout-name=\"Page{}\">", i + 1);
-        for (tag, parts, number) in [("header", &s.heads, top_number), ("footer", &s.feet, foot_number)] {
-            let of = |want: &[HeaderFooterApply]| parts.iter().rev().find(|x| want.contains(&x.0)).map(|x| &x.1);
-            let right = of(&[HeaderFooterApply::Both]).or_else(|| of(&[HeaderFooterApply::Odd]));
-            let left = of(&[HeaderFooterApply::Even]);
-            if right.is_none() && left.is_none() && number.is_none() {
+    }
+
+    /// 마스터 쪽 하나: 구역 `i`의 쪽 모양에 머리말과 꼬리말. `next`가 있으면 한 쪽만 쓰고 그것으로 넘어간다.
+    fn master(&mut self, name: &str, next: Option<&str>, i: usize, sheet: &Sheet, hide: Hide, masters: &mut String) {
+        let next = next.map_or(String::new(), |n| format!(" style:next-style-name=\"{n}\""));
+        let _ = write!(masters, "<style:master-page style:name=\"{name}\" style:page-layout-name=\"Page{}\"{next}>", i + 1);
+        let left = sheet.without(hide);
+        for (tag, all, sides, top) in [("header", &sheet.heads, left.heads, true), ("footer", &sheet.feet, left.feet, false)] {
+            let here = |s: &Sheet| s.number().is_some_and(|n| at_top(n.0) == top);
+            if all.iter().all(Option::is_none) && !here(sheet) {
                 continue;
             }
-            let mut body = String::new();
-            if let Some(b) = right {
-                self.blocks(b, None, &mut body);
-            }
-            if let Some((at, dash)) = number {
-                let side = match at { 1 | 4 => "start", 3 | 6 => "end", _ => "center" };
-                let style = self.styles.name("N", format!(" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"{side}\"/></style:style>"));
-                let dash = esc(dash);
-                let gap = if dash.is_empty() { "" } else { " " };
-                let _ = write!(body, "<text:p text:style-name=\"{style}\">{dash}{gap}<text:page-number text:select-page=\"current\"/>{gap}{dash}</text:p>");
-            }
-            if body.is_empty() {
-                body.push_str("<text:p/>");
-            }
-            let _ = write!(masters, "<style:{tag}>{body}</style:{tag}>");
-            if let Some(b) = left {
+            let number = left.number().filter(|_| here(&left));
+            // 짝수 쪽의 것이 다를 때만 따로 적는다.
+            let twice = all[0].map(<[_]>::as_ptr) != all[1].map(<[_]>::as_ptr);
+            for (tail, blocks) in ["", "-left"].iter().zip(sides).take(1 + usize::from(twice)) {
                 let mut body = String::new();
-                self.blocks(b, None, &mut body);
-                let _ = write!(masters, "<style:{tag}-left>{body}</style:{tag}-left>");
+                if let Some(b) = blocks {
+                    self.blocks(b, None, &mut body);
+                }
+                if let Some((at, dash)) = number {
+                    let side = match at { 1 | 4 => "start", 3 | 6 => "end", _ => "center" };
+                    let style = self.styles.name("N", format!(" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"{side}\"/></style:style>"));
+                    let dash = esc(dash);
+                    let gap = if dash.is_empty() { "" } else { " " };
+                    let _ = write!(body, "<text:p text:style-name=\"{style}\">{dash}{gap}<text:page-number text:select-page=\"current\"/>{gap}{dash}</text:p>");
+                }
+                // 감춘 쪽도 본문은 같은 자리에서 시작한다.
+                if body.is_empty() {
+                    body.push_str("<text:p/>");
+                }
+                let _ = write!(masters, "<style:{tag}{tail}>{body}</style:{tag}{tail}>");
             }
         }
         masters.push_str("</style:master-page>");
     }
 
-    fn zip(&self, text: &str, head_styles: &str, pages: &str, masters: &str) -> Option<Vec<u8>> {
+    fn zip(&self, text: &str, head_styles: &str, pages: &str, masters: &str, about: &About) -> Option<Vec<u8>> {
         let content = format!(
             "{XML_HEAD}<office:document-content{NS}><office:automatic-styles>{}</office:automatic-styles><office:body><office:text>{text}</office:text></office:body></office:document-content>",
             self.styles.xml
@@ -672,14 +748,15 @@ impl Writer<'_> {
             self.char_props(base)
         );
         let meta = format!(
-            "{XML_HEAD}<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" office:version=\"1.3\"><office:meta><meta:generator>Bitgeul</meta:generator></office:meta></office:document-meta>"
+            "{XML_HEAD}<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.3\"><office:meta><meta:generator>Bitgeul</meta:generator>{}</office:meta></office:document-meta>",
+            about_xml(about)
         );
         let entry = |path: &str, mime: &str| format!("<manifest:file-entry manifest:full-path=\"{path}\" manifest:media-type=\"{mime}\"/>");
         let mut listed = String::new();
         for (path, mime) in [(CONTENT_XML, "text/xml"), ("styles.xml", "text/xml"), ("meta.xml", "text/xml")] {
             listed.push_str(&entry(path, mime));
         }
-        for (k, p) in self.pictures.iter().enumerate() {
+        for (k, p) in self.pictures.all.iter().enumerate() {
             listed.push_str(&entry(&picture_name(k, p), mime_of(&p.ext)));
         }
         let manifest = format!(
@@ -691,7 +768,7 @@ impl Writer<'_> {
             ("styles.xml".into(), styles.into_bytes().into()),
             ("meta.xml".into(), meta.into_bytes().into()),
         ];
-        entries.extend(self.pictures.iter().enumerate().map(|(k, p)| (picture_name(k, p), p.bytes.clone())));
+        entries.extend(self.pictures.all.iter().enumerate().map(|(k, p)| (picture_name(k, p), p.bytes.clone())));
         entries.push((MANIFEST_XML.into(), manifest.into_bytes().into()));
         let mut w = ZipWriter::new(Cursor::new(Vec::new()));
         for (name, body) in entries {
@@ -703,6 +780,26 @@ impl Writer<'_> {
         }
         Some(w.finish().ok()?.into_inner())
     }
+}
+
+/// 제목과 지은이. 지은이는 처음 쓴 사람과 마지막에 쓴 사람 두 자리에 적는다: LibreOffice는 앞의 것을, 다른 프로그램은 뒤의 것(`dc:creator`)을 보인다.
+fn about_xml(about: &About) -> String {
+    let mut out = String::new();
+    for (tag, value) in [("dc:title", &about.title), ("meta:initial-creator", &about.author), ("dc:creator", &about.author)] {
+        if let Some(v) = value {
+            let _ = write!(out, "<{tag}>{}</{tag}>", esc(v));
+        }
+    }
+    out
+}
+
+fn bookmark(name: &str, out: &mut String) {
+    let _ = write!(out, "<text:bookmark text:name=\"{}\"/>", esc(name));
+}
+
+/// 쪽 번호 자리(`PageNumberPos.position`)가 쪽의 위인가.
+fn at_top(position: u8) -> bool {
+    matches!(position, 1..=3 | 7 | 9)
 }
 
 fn picture_name(k: usize, p: &Picture) -> String {

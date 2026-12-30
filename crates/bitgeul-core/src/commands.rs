@@ -464,7 +464,7 @@ mod dev {
             "dev_save_as" => {
                 let a: DevSaveAsArgs = parse(args)?;
                 let path = writable(root, &a.path, &["work"])?;
-                json(&core.docs.save_as(&a.doc_id, &path).map_err(CmdError::new)?)
+                json(&core.docs.save_as_told(&a.doc_id, &path).map_err(CmdError::new)?)
             }
             _ => Err(CmdError::new(ErrorCode::UnknownCommand)),
         }

@@ -126,6 +126,8 @@ pub(crate) struct SaveInner {
     /// 아직 지난 모습에 적지 않은 편집의 출처(M3g). 작업 스레드가 편집 뒤에 더하고, 내보낼 때 `SaveTask`로 옮기고,
     /// 저장이 실패하면 되돌려 합친다.
     pub sources: BTreeSet<HistorySource>,
+    /// 마지막 저장에서 새 폴더에 함께 두지 못한 그림의 수(마크다운).
+    pub pictures_left: u32,
     /// 기록 부채에 놓일 모습 수(받은 원본 포함)의 사본. 열 때 작업 스레드가 읽고, 저장마다 `apply_outcome`이 고친다.
     pub history_count: u32,
     /// 마지막 저장에서 지난 모습을 남기지 못했다(다음 성공에 false).
@@ -205,6 +207,7 @@ impl SaveDoc {
                 ai_off_lost: false,
                 rec_key: None,
                 sources: BTreeSet::new(),
+                pictures_left: 0,
                 history_count: 0,
                 history_failed: false,
                 #[cfg(any(test, feature = "testkit"))]
@@ -249,6 +252,13 @@ impl SaveDoc {
 
     pub(crate) fn location(&self) -> Option<Location> {
         self.lock().location.clone()
+    }
+
+    /// 문서가 지금 있는 폴더(이름 없는 문서는 이름 없는 폴더).
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
+        let g = self.lock();
+        let path = g.location.as_ref().map(|l| &l.canonical).or(g.untitled.as_ref().map(|u| &u.path));
+        path.and_then(|p| p.parent()).map(Path::to_path_buf)
     }
 
     /// 지우기 표시가 있고 작업 스레드가 끝났으면(남은 저장 없음) 표시를 떼고 지울 계획을 준다(한 번만).

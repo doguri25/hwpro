@@ -168,7 +168,10 @@ describe('보고 보내기', () => {
     expect(!!answer()).toBe(true);
     key(bar(), 'Escape');
     await s.calm();
-    // 카드를 거치지 않고 치자마자 친 Enter도 나간다. 앱이 덧붙인 앞뒤 글은 아직 보이지 않았으니 빼고 보낸다.
+    // 문단을 통째로 고르면 카드를 거치지 않고 치자마자 친 Enter도 나간다. 앱이 덧붙인 앞뒤 글은 아직 보이지 않았으니 빼고 보낸다.
+    s.pressBody(1);
+    key(s.ta(), 'End', { shiftKey: true });
+    await s.calm();
     put('더 짧게');
     enter();
     await s.calm();
@@ -189,6 +192,33 @@ describe('보고 보내기', () => {
     }
     // 고르지 않은 요청을 본 것으로 치지는 않는다.
     expect([s.sent().length, localStorage.getItem(FIRST_KEY)]).toEqual([4, null]);
+  });
+
+  test('문단의 일부만 골랐으면 고르지 않은 나머지가 띠나 카드에 보인 뒤에만 나간다', async () => {
+    const s = await open(PARAS, { known: false });
+    s.pressBody(1);
+    for (let i = 0; i < 2; i++) key(s.ta(), 'ArrowRight', { shiftKey: true });
+    await s.calm();
+    const three = ['제출 기한은 3일이다', '장소는 강당이다', '문의 〔전화1〕'];
+    // 치자마자, 그리고 띠가 막 그려진 때 누른 Enter는 카드로 편다.
+    for (const drawn of [false, true]) {
+      put(`더 짧게 ${drawn}`);
+      if (drawn) await s.settle();
+      enter();
+      await s.calm();
+      expect([s.sent(), written().parts, all('send-chosen')]).toEqual([[], three, ['장소']]);
+      expect(sendCard()!.querySelector('.why')!.textContent).toBe(AI_TEXT.sendPartly);
+      key(bar(), 'Escape');
+      await s.calm();
+    }
+    // 띠에 다 보인 채 읽을 만큼 지났으면 지금처럼 한 번이다.
+    put('더 짧게');
+    await s.settle();
+    expect(all('send-go')[0]).toBe(`Enter${AI_TEXT.sendOk}`);
+    pass();
+    enter();
+    await s.calm();
+    expect([s.sent().map(sentParts), !!sendCard(), !!answer()]).toEqual([[three], false, true]);
   });
 
   test('추리지 못하면 까닭을 알리고, 키가 없으면 딱지 없이 설정을 안내한다', async () => {
@@ -420,7 +450,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
     key(bar(), 'Escape');
     // 고른 글은 멀쩡하고 앱이 덧붙인 앞 문단에 들었으면, 그 문단을 빼고 나간다.
     s.pressBody(1);
-    for (let i = 0; i < 2; i++) key(s.ta(), 'ArrowRight', { shiftKey: true });
+    key(s.ta(), 'End', { shiftKey: true });
     await s.calm();
     put('더 공손하게');
     enter();
@@ -525,6 +555,41 @@ describe('보지 않은 것은 나가지 않는다', () => {
     }
   });
 
+  test('문단의 일부만 고른 글이 띠에 다 들지 않으면 띠는 모두 보기라고 하고, Enter는 카드로 편다. 끝까지 보인 뒤에만 나간다', async () => {
+    const undo = sized(100);
+    try {
+      const paras = Array.from({ length: 12 }, (_, i) => `기한 ${i}`);
+      const s = await open(paras);
+      // 셋째 문단의 가운데부터 여덟째 문단의 가운데까지.
+      s.pressBody(2);
+      key(s.ta(), 'ArrowRight');
+      for (let i = 0; i < 5; i++) key(s.ta(), 'ArrowDown', { shiftKey: true });
+      await s.calm();
+      put('더 쉽게');
+      await s.settle();
+      expect([rest(), all('send-go')[0]]).toEqual(['아래로 5문단 더', `Enter${AI_TEXT.sendOpen}`]);
+      // 카드에서 앞뒤 글까지 나가므로 수도 모두 센다.
+      expect([chip(), all('send-size')[0]?.split(' · ')[0], live().textContent]).toEqual(['8문단 보냄', '8문단', '보낼 글 8문단']);
+      pass();
+      pass();
+      enter();
+      await s.calm();
+      expect([s.sent(), !!sendCard(), !!strip()]).toEqual([[], true, false]);
+      const seen = new Set<string | null>();
+      for (let k = 0; k < 9 && sendCard(); k++) {
+        expect(s.sent()).toEqual([]);
+        all('send-part').forEach((t) => seen.add(t));
+        pass();
+        enter();
+        await s.calm();
+      }
+      expect(s.sent().map(sentParts)).toEqual([paras.slice(1, 9)]);
+      expect([...seen]).toEqual(paras.slice(1, 9));
+    } finally {
+      undo();
+    }
+  });
+
   test('카드가 한 화면을 넘으면 끝까지 내려 본 뒤의 Enter만 보낸다. Enter는 아래로 넘긴다', async () => {
     const undo = sized(100);
     try {
@@ -571,7 +636,7 @@ describe('보지 않은 것은 나가지 않는다', () => {
     let seed = 20261227;
     const dice = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
     let [sends, chosen] = [0, 0];
-    // 종이에서 고른 문단. 그 글은 고를 때 본 것이다.
+    // 종이에서 통째로 고른 문단. 그 글은 고를 때 본 것이다.
     let picked: number | null = null;
     for (let i = 0; i < 260; i++) {
       const n = s.sent().length;
@@ -605,9 +670,14 @@ describe('보지 않은 것은 나가지 않는다', () => {
           break;
         case 7:
         case 8:
+          // 통째로 고르면 종이에서 본 것이고, 한 글자만 고르면 그 문단의 나머지는 본 것이 아니다.
           picked = dice(3);
           s.pressBody(picked);
-          key(s.ta(), 'ArrowRight', { shiftKey: true });
+          if (dice(2)) key(s.ta(), 'End', { shiftKey: true });
+          else {
+            key(s.ta(), 'ArrowRight', { shiftKey: true });
+            picked = null;
+          }
           bar().focus();
           break;
         default:

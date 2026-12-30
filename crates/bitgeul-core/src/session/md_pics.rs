@@ -3,10 +3,11 @@
 //! - 읽는 것은 상대 경로뿐이다(`markdown::pic::local_paths`). 인터넷 주소의 그림은 내려받지 않고 경로를 적은 글로 보인다.
 //! - 새 그림은 문서와 같은 폴더의 `<문서 이름>.assets/그림N.확장자`에 둔다. 이름은 한 번 정하면 문서를 닫을 때까지 같다. 이미 있는 파일은
 //!   바이트가 같을 때만 다시 쓰고, 다르면 다음 번호로 간다. 문서에서 그림을 지워도 파일은 지우지 않는다(다른 문서가 쓰고 있을 수 있다).
-//! - 그림 파일을 먼저 쓰고 문서를 쓴다. 그림을 쓰지 못하면 문서도 그대로 둔다.
+//! - 그림 파일을 먼저 쓰고 문서를 쓴다. 그림을 쓰지 못하면 문서도 그대로 두고, 문서를 쓰지 못하면 이번에 둔 그림과 폴더를 거둔다([`Beside`]).
+//! - 다른 폴더에 저장하거나 사본을 만들면 받은 그림도 새 폴더의 같은 상대 경로에 둔다([`Beside::carry`]). 글은 바꾸지 않는다.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
@@ -25,21 +26,31 @@ use super::source::{unsupported, MdDoc, MdPara};
 const MAX_PICS: usize = 300;
 const MAX_BYTES: usize = 100 << 20;
 
-/// 블록마다 문서 폴더에서 읽은 그림. 읽지 못한 것은 들지 않는다.
-pub(super) fn load(blocks: &[Block], folder: Option<&Path>) -> BTreeMap<usize, BuildPic> {
-    let mut out = BTreeMap::new();
-    let Some(folder) = folder else { return out };
+/// 파일 `path`가 폴더 `folder` 밖에 있는가. `../`와 심볼릭 링크를 모두 따라가서 본다.
+fn is_outside(path: &Path, folder: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    !real(path).zip(real(folder)).is_some_and(|(p, f)| p.starts_with(f))
+}
+
+/// 블록마다 문서 폴더에서 읽은 그림과, 그 가운데 폴더 밖에서 온 것. 읽지 못한 것은 들지 않는다.
+pub(super) fn load(blocks: &[Block], folder: Option<&Path>) -> (BTreeMap<usize, BuildPic>, BTreeSet<usize>) {
+    let (mut out, mut outside) = (BTreeMap::new(), BTreeSet::new());
+    let Some(folder) = folder else { return (out, outside) };
     let mut room = MAX_BYTES;
     for (i, pic) in blocks.iter().enumerate().filter_map(|(i, b)| b.pic.as_ref().map(|p| (i, p))) {
         if out.len() >= MAX_PICS {
             break;
         }
-        let read = local_paths(&pic.path, folder).iter().find_map(|p| fsio::read_picture(p, None).ok());
-        let Some(built) = read.filter(|b| b.len() <= room).and_then(|b| build_pic(b, &pic.alt)) else { continue };
+        let read = local_paths(&pic.path, folder).into_iter().find_map(|p| fsio::read_picture(&p, None).ok().map(|b| (p, b)));
+        let Some((path, bytes)) = read.filter(|r| r.1.len() <= room) else { continue };
+        let Some(built) = build_pic(bytes, &pic.alt) else { continue };
         room -= built.bytes.len();
         out.insert(i, built);
+        if is_outside(&path, folder) {
+            outside.insert(i);
+        }
     }
-    out
+    (out, outside)
 }
 
 /// 새로 넣은 그림 하나(저장 한 벌에 담는다).
@@ -141,19 +152,113 @@ fn folder_of(target: &Path) -> (String, PathBuf) {
     (folder, dir)
 }
 
-/// 그림 파일을 둔다. 같은 파일이 이미 있으면 쓰지 않는다.
-pub(crate) fn put(assets: &[Asset]) -> Result<(), SaveReason> {
-    for a in assets.iter().filter(|a| !same_file(&a.path, &a.bytes)) {
-        let failed = |what: &str| {
-            eprintln!("빛글: 문서 옆에 그림 파일을 두지 못함({what})");
-            SaveReason::WriteFailed
-        };
-        let dir = a.path.parent().ok_or(SaveReason::WriteFailed)?;
-        std::fs::create_dir_all(dir).map_err(|_| failed("폴더"))?;
-        let staged = fsio::stage(&a.path, &a.bytes).map_err(|_| failed("쓰기"))?;
-        staged.commit_new().map_err(|_| failed("이름"))?;
+/// 이번 저장에서 문서 옆에 만든 그림 파일과 폴더. 문서를 쓴 뒤 [`Beside::keep`]을 부르지 않으면 버려지면서 모두 거둔다. 있던 것은 건드리지 않는다.
+#[derive(Debug, Default)]
+pub(crate) struct Beside {
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+    /// 새 폴더에 함께 두지 못한 그림의 수.
+    left: u32,
+}
+
+impl Beside {
+    /// 문서도 썼다. 함께 두지 못한 그림의 수를 준다.
+    pub(crate) fn keep(mut self) -> u32 {
+        self.files.clear();
+        // 그림을 두지 못해 빈 채로 남은 폴더만 지워진다.
+        self.sweep();
+        self.left
     }
-    Ok(())
+
+    /// 문서를 `target`에 쓰지 못했다고 한다. 그래도 그 자리에 `bytes`가 있으면(쓴 뒤에 지문을 읽지 못함) 그림을 둔다.
+    pub(crate) fn failed(self, target: &Path, bytes: &[u8]) {
+        if same_file(target, bytes) {
+            self.keep();
+        }
+    }
+
+    fn sweep(&mut self) {
+        self.files.drain(..).for_each(|f| drop(std::fs::remove_file(f)));
+        // 안의 것부터. 그사이 다른 것이 든 폴더는 지워지지 않는다.
+        self.dirs.drain(..).rev().for_each(|d| drop(std::fs::remove_dir(d)));
+    }
+
+    /// 폴더를 하나씩 만들며 만든 것을 적어 둔다.
+    fn make_dir(&mut self, dir: &Path) -> std::io::Result<()> {
+        if dir.as_os_str().is_empty() || dir.is_dir() {
+            return Ok(());
+        }
+        dir.parent().map_or(Ok(()), |up| self.make_dir(up))?;
+        std::fs::create_dir(dir)?;
+        self.dirs.push(dir.to_owned());
+        Ok(())
+    }
+
+    /// 새 그림 파일을 둔다. 같은 파일이 이미 있으면 쓰지 않는다.
+    pub(crate) fn put(&mut self, assets: &[Asset]) -> Result<(), SaveReason> {
+        for a in assets.iter().filter(|a| !same_file(&a.path, &a.bytes)) {
+            let failed = |what: &str| {
+                eprintln!("빛글: 문서 옆에 그림 파일을 두지 못함({what})");
+                SaveReason::WriteFailed
+            };
+            let dir = a.path.parent().ok_or(SaveReason::WriteFailed)?;
+            self.make_dir(dir).map_err(|_| failed("폴더"))?;
+            self.write(&a.path, &a.bytes).ok_or_else(|| failed("쓰기"))?;
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> Option<()> {
+        fsio::stage(path, bytes).ok()?.commit_new().ok()?;
+        self.files.push(path.to_owned());
+        Some(())
+    }
+
+    /// 글이 가리키는(`addresses`) 문서 폴더 안의 그림을 `folders`(차례로 찾는다)에서 `to`의 같은 상대 경로로 옮겨 적는다. 옮길 수 없는 것
+    /// (`../`로 밖을 가리킴, 다른 내용의 파일이 이미 있음, 쓰지 못함)은 센다. 원래도 없던 그림은 세지 않는다. `again`이면 이미 옮긴 뒤라
+    /// 그 자리에 파일이 있기만 하면 넘어간다.
+    pub(crate) fn carry(&mut self, addresses: &[String], folders: &[PathBuf], to: &Path, again: bool) {
+        for address in addresses {
+            let there = local_paths(address, to);
+            if again && there.iter().any(|p| p.is_file()) {
+                continue;
+            }
+            let read = |paths: Vec<PathBuf>| paths.into_iter().find_map(|p| fsio::read_picture(&p, None).ok().map(|b| (p, b)));
+            let Some((folder, (path, bytes))) = folders.iter().filter(|f| *f != to).find_map(|f| read(local_paths(address, f)).map(|r| (f, r))) else { continue };
+            let done = match read(there) {
+                Some((_, there)) => there == bytes,
+                None => self.carry_one(folder, &path, &bytes, to).is_some(),
+            };
+            self.left += u32::from(!done);
+        }
+    }
+
+    fn carry_one(&mut self, folder: &Path, path: &Path, bytes: &[u8], to: &Path) -> Option<()> {
+        let names: Vec<_> = path.strip_prefix(folder).ok()?.components().filter(|c| *c != Component::CurDir).collect();
+        let inside = names.iter().all(|c| matches!(c, Component::Normal(_))) && !is_outside(path, folder);
+        let (name, up) = names.split_last().filter(|_| inside)?;
+        let mut dir = to.to_owned();
+        for c in up {
+            dir.push(c);
+            // 링크를 따라가면 새 폴더 밖에 쓰게 된다.
+            match std::fs::symlink_metadata(&dir) {
+                Ok(m) if m.is_dir() => {}
+                Ok(_) => return None,
+                Err(_) => {
+                    std::fs::create_dir(&dir).ok()?;
+                    self.dirs.push(dir.clone());
+                }
+            }
+        }
+        // 끊어진 링크도 있는 것이다(`commit_new`가 그 이름을 덮지 않는다).
+        self.write(&dir.join(name), bytes)
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        self.sweep();
+    }
 }
 
 /// 그림을 넣고 지우는 명령을 엔진에 넣을 묶음으로 푼다. 그림은 새 본문 문단 하나를 차지한다: 글 가운데면 문단을 나누고 그 사이에 둔다.

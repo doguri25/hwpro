@@ -152,6 +152,24 @@
       "count": 4
     },
     {
+      "kind": "flat",
+      "what": "raised",
+      "count": 2
+    },
+    {
+      "kind": "lost",
+      "what": "pageMark",
+      "count": 1
+    },
+    {
+      "kind": "uncut",
+      "count": 1
+    },
+    {
+      "kind": "outside",
+      "count": 2
+    },
+    {
       "kind": "unmerged",
       "count": 2
     },

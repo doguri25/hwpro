@@ -682,6 +682,19 @@ pub struct PageSvg {
 pub struct SavedCopy {
     pub copy: u32,
     pub name: String,
+    /// 문서 폴더의 그림 가운데 새 폴더에 함께 두지 못한 것의 수(마크다운).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pictures_left: u32,
+}
+
+/// 다른 곳에 저장의 답: 문서의 새 요약에, 새 폴더에 함께 두지 못한 그림의 수를 덧붙인다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAs {
+    #[serde(flatten)]
+    pub summary: DocSummary,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pictures_left: u32,
 }
 
 /// `doc_convert`의 답: 다른 형식으로 바꿔 두었고, 저장하면 이렇게 달라진다. 파일은 아직 쓰지 않았다.
@@ -721,9 +734,13 @@ pub enum ConvertNote {
     Unmerged { count: u32 },
     /// 문서 옆 폴더에 따로 두는 그림의 수.
     Beside { count: u32 },
+    /// 잘라 낸 부분까지 그대로 들어가는 자른 그림의 수.
+    Uncut { count: u32 },
+    /// 문서 폴더 밖에서 읽어 와 문서 안에 들어가는 그림의 수.
+    Outside { count: u32 },
 }
 
-/// `ConvertNote`가 말하는 것의 종류. 뒤의 일곱(`Listing` 빼고)은 `Dropped`에만 온다.
+/// `ConvertNote`가 말하는 것의 종류. `Tracked`부터 `Columns`까지는 `Dropped`에만 온다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConvertThing {
@@ -754,7 +771,7 @@ pub enum ConvertThing {
     History,
     /// 전자 서명.
     Signature,
-    /// 글꼴과 글자 크기, 색, 정렬.
+    /// 글꼴과 글자 크기, 색, 밑줄, 정렬.
     Font,
     /// 쪽 크기와 여백, 쪽 나눔.
     Page,
@@ -762,6 +779,10 @@ pub enum ConvertThing {
     Columns,
     /// 문단 앞의 번호와 글머리표.
     Listing,
+    /// 위첨자와 아래첨자. 이어진 것을 한 곳으로 센다.
+    Raised,
+    /// 구역 가운데에서 머리말, 꼬리말, 쪽 번호를 감춘 쪽과 번호를 새로 시작하는 쪽.
+    PageMark,
 }
 
 /// `doc_outside`의 답: 다른 프로그램이 열어 둔 파일을 바꿨는가. 보지 못한 것을 `Same`이라 하지 않는다.

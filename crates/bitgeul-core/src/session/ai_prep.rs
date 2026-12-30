@@ -119,19 +119,22 @@ pub(crate) fn prepare(kind: &SourceKind, engine: &mut DocEngine, ask: &AiAsk) ->
     Ok((engine.revision(), made))
 }
 
-/// 양식의 빈칸과, 자료에서 규칙이 찾은 값. 고칠 수 있는 문서여야 한다. 잠긴 빈칸은 빼고 센다.
-pub(crate) fn sheet(kind: &SourceKind, engine: &mut DocEngine, text: &str) -> Result<FormSheet, EngineError> {
+/// 양식의 빈칸과, 자료에서 규칙이 찾은 값. 고칠 수 있는 문서여야 한다. 잠긴 빈칸은 빼고 센다. 둘째는 빈칸마다 그 이름이 종이에서 잘 보이지 않는
+/// 글인가다.
+pub(crate) fn sheet(kind: &SourceKind, engine: &mut DocEngine, text: &str) -> Result<(FormSheet, Vec<bool>), EngineError> {
     engine.ensure_editable()?;
     engine.clear_composition()?;
     let base = engine.ensure_base()?;
-    let all = engine.blanks();
+    let all = engine.named_blanks();
     let total = all.len();
-    let blanks: Vec<_> = {
+    let doc = engine.document();
+    let (blanks, faints): (Vec<_>, Vec<_>) = {
         let shut = source_lock(kind, engine);
-        all.into_iter().filter(|b| !(engine.pos_locked(&base, &b.at, Need::Text) || shut(&b.at))).collect()
+        let open = all.into_iter().filter(|n| !(engine.pos_locked(&base, &n.blank.at, Need::Text) || shut(&n.blank.at)));
+        open.map(|n| (n.blank, n.from.iter().any(|at| faint(doc, at)))).unzip()
     };
     let form::Matched { fills, unclear, spare, over } = form::fill(&blanks, &form::read(text));
-    Ok(FormSheet { doc_id: String::new(), revision: engine.revision(), locked: (total - blanks.len()) as u32, blanks, fills, unclear, spare, over })
+    Ok((FormSheet { doc_id: String::new(), revision: engine.revision(), locked: (total - blanks.len()) as u32, blanks, fills, unclear, spare, over }, faints))
 }
 
 /// 받은 공문 정리에 보낼 문서 글 전체.

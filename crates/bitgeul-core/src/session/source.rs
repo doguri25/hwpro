@@ -98,8 +98,12 @@ pub(crate) struct MdDoc {
     pub(super) tables: BTreeMap<usize, MdBase>,
     /// 그림으로 보인 블록마다(잠긴 것도) 지은 직후의 그림 번호(`engine/md_pic.rs`).
     pub(super) pics: BTreeMap<usize, u16>,
+    /// 그 가운데 문서 폴더 밖에서 읽은 것.
+    outside: BTreeSet<usize>,
     /// 링크 표: 원문의 것(`map.links`) 뒤에 새로 건 것을 잇는다. 더하기만 하므로 번호는 문서를 닫을 때까지 같다. 끝 잠금.
     links: Mutex<Arc<Vec<String>>>,
+    /// 열 때 그림을 찾은 폴더.
+    folder: Option<PathBuf>,
     /// 새 그림의 파일 이름. 끝 잠금.
     pub(super) placed: Mutex<md_pics::Placed>,
     /// 마지막으로 읽거나 쓴 바이트의 지도(바꿀 것이 없는지 가린다). 끝 잠금(다른 잠금을 쥔 채 잡지 않는다).
@@ -129,6 +133,15 @@ pub(super) fn grid_of(t: &MdTable, cols: Option<usize>) -> Grid {
 }
 
 impl MdDoc {
+    /// 다른 폴더에 쓰는 글(`map`)이 가리키는 받은 그림을 그 옆에 함께 둔다. 문서가 지금 있는 폴더가 `here`다.
+    fn carry(&self, beside: &mut md_pics::Beside, map: &SourceMap, here: Option<PathBuf>, target: &Path, again: bool) {
+        let folders: Vec<PathBuf> = self.folder.iter().cloned().chain(here).collect();
+        let to = target.parent().unwrap_or(Path::new(""));
+        if folders.iter().any(|f| f != to) {
+            beside.carry(&map.image_addresses(), &folders, to, again);
+        }
+    }
+
     /// 지금의 링크 표.
     pub(super) fn links(&self) -> Arc<Vec<String>> {
         self.links.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -313,7 +326,7 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>, folder: Option<&Path>) -> Resul
     drop(bytes);
     let blocks = map.blocks();
     let fits = tables_fit(&blocks);
-    let shown = md_pics::load(&blocks, folder);
+    let (shown, outside) = md_pics::load(&blocks, folder);
     let build: Vec<BuildBlock> = blocks.iter().zip(&fits).enumerate().map(|(i, (b, t))| build_pic_block(b, shown.contains_key(&i)).unwrap_or_else(|| build_block(b, *t))).collect();
     let runs: Vec<_> = blocks.iter().map(|b| b.runs.clone()).collect();
     let quote = |b: &Block| match map.spans.get(b.frag) {
@@ -373,7 +386,8 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>, folder: Option<&Path>) -> Resul
     let links = Mutex::new(Arc::new(map.links().to_vec()));
     let map = Arc::new(map);
     let kinds = build.iter().map(BuildBlock::kind).collect();
-    let doc = MdDoc { map: map.clone(), frags, kinds, base, locked, tables, pics, links, placed: Mutex::default(), disk: Mutex::new(map) };
+    let folder = folder.map(Path::to_path_buf);
+    let doc = MdDoc { map: map.clone(), frags, kinds, base, locked, tables, pics, outside, links, folder, placed: Mutex::default(), disk: Mutex::new(map) };
     Ok((engine, SourceKind::Markdown(Arc::new(doc))))
 }
 
@@ -632,9 +646,11 @@ pub(crate) enum SaveBody {
 }
 
 impl SaveBody {
-    /// 저장 길과 같은 병합·검증을 거친, `target`에 쓸 파일 바이트. 문서와 저장 상태는 건드리지 않는다(사본 저장).
-    pub(crate) fn bytes(&self, target: &Path) -> Result<Vec<u8>, SaveReason> {
-        match self {
+    /// 저장 길과 같은 병합·검증을 거친, `target`에 쓸 파일 바이트와 그 옆에 둔 그림. 문서와 저장 상태는 건드리지 않는다(사본 저장).
+    /// `here`는 문서가 지금 있는 폴더다.
+    pub(crate) fn bytes(&self, target: &Path, here: Option<PathBuf>) -> Result<(Vec<u8>, md_pics::Beside), SaveReason> {
+        let mut beside = md_pics::Beside::default();
+        let bytes = match self {
             SaveBody::Hancom(snap) => {
                 let bytes = snap.merged().map_err(|e| {
                     eprintln!("빛글: {e}");
@@ -644,21 +660,23 @@ impl SaveBody {
                     eprintln!("빛글: {e}");
                     e.reason()
                 })?;
-                Ok(bytes)
+                bytes
             }
             SaveBody::Markdown(snap) => {
                 // 문서 옆에 그림 파일을 둔다(사본이면 사본의 옆).
                 let (names, assets) = md_pics::assign(&snap.doc, target, &snap.pics);
-                let (bytes, _) = write_paras(&snap.doc, &snap.paras, Some(&names))?;
-                md_pics::put(&assets)?;
-                Ok(bytes)
+                let (bytes, map) = write_paras(&snap.doc, &snap.paras, Some(&names))?;
+                beside.put(&assets)?;
+                snap.doc.carry(&mut beside, &map, here, target, false);
+                bytes
             }
             SaveBody::Odt(snap) => {
                 let odt = &snap.doc;
                 let edits = odt_blocks::edits_of(odt, &snap.page).map_err(|_| SaveReason::VerifyFailed)?;
-                odt::save(&odt.orig, &odt.body.map, &edits).map_err(|_| SaveReason::VerifyFailed)
+                odt::save(&odt.orig, &odt.body.map, &edits).map_err(|_| SaveReason::VerifyFailed)?
             }
-        }
+        };
+        Ok((bytes, beside))
     }
 }
 
@@ -727,8 +745,9 @@ fn md_paras(md: &MdDoc, engine: &DocEngine) -> Vec<MdPara> {
         .collect()
 }
 
-/// 화면에 그림으로 보이지 않아 다른 형식으로 가지 못하는 그림(인터넷 주소이거나 읽지 못한 것, 글이나 표 칸에 섞인 것)의 수.
-pub(super) fn unshown(md: &MdDoc, engine: &DocEngine) -> Vec<ConvertNote> {
+/// 다른 형식으로 바꿀 때 그림에 일어나는 일: 화면에 그림으로 보이지 않아 가지 못하는 것(인터넷 주소이거나 읽지 못한 것, 글이나 표 칸에 섞인 것)과
+/// 문서 폴더 밖에서 읽어 와 문서 안에 들어가는 것의 수.
+pub(super) fn picture_notes(md: &MdDoc, engine: &DocEngine) -> Vec<ConvertNote> {
     let blocks = md.map.block_list();
     let images = md.map.images();
     let held = |frag: usize| {
@@ -736,9 +755,12 @@ pub(super) fn unshown(md: &MdDoc, engine: &DocEngine) -> Vec<ConvertNote> {
         images.iter().filter(|at| r.contains(at)).count()
     };
     // 나눈 문단들은 한 블록에서 왔다.
-    let left: BTreeSet<usize> = md_paras(md, engine).iter().filter(|p| p.pic.is_none()).filter_map(MdPara::block).collect();
+    let paras = md_paras(md, engine);
+    let left: BTreeSet<usize> = paras.iter().filter(|p| p.pic.is_none()).filter_map(MdPara::block).collect();
     let count = left.iter().filter_map(|b| blocks.get(*b)).map(|b| held(b.frag)).sum::<usize>() as u32;
-    (count > 0).then_some(ConvertNote::Lost { what: ConvertThing::Picture, count }).into_iter().collect()
+    let outside = paras.iter().filter(|p| md_pics::is_given(md, p) && p.block().is_some_and(|b| md.outside.contains(&b))).count() as u32;
+    let lost = (count > 0).then_some(ConvertNote::Lost { what: ConvertThing::Picture, count });
+    lost.into_iter().chain((outside > 0).then_some(ConvertNote::Outside { count: outside })).collect()
 }
 
 /// 저장할 한 벌을 뜬다(문서 작업 스레드). 한컴 문서는 지금 길(`export_for_save`) 그대로.
@@ -1087,14 +1109,21 @@ pub(crate) fn save_markdown(ctx: &SaveCtx, doc: &SaveDoc, snap: &MdSnap, dest: &
         }
     }
     // 그림이 먼저다: 문서가 없는 그림을 가리키는 때가 없다.
-    if let Err(reason) = md_pics::put(&assets) {
+    let mut beside = md_pics::Beside::default();
+    if let Err(reason) = beside.put(&assets) {
         return Problem(reason);
     }
+    md.carry(&mut beside, &new_map, doc.folder(), &target, matches!(dest, Dest::InPlace));
     // 받은 원본은 연 md 바이트다.
     let (stamp, history) = match commit_bytes(ctx, doc, &target, expect.as_ref(), (&bytes, md.map.bytes()), sources, "마크다운") {
         Ok(s) => s,
-        Err(out) => return out,
+        Err(out) => {
+            beside.failed(&target, &bytes);
+            return out;
+        }
     };
+    let left = beside.keep();
+    doc.lock().pictures_left = left;
     md.set_disk(new_map);
     SaveOutcome::Saved { stamp, revision: snap.revision, history }
 }
@@ -1251,6 +1280,11 @@ pub(crate) struct OdtDoc {
 }
 
 impl OdtDoc {
+    /// 받은 파일의 제목과 지은이.
+    pub(super) fn about(&self) -> crate::convert::About {
+        crate::convert::About::of_odt(&self.orig)
+    }
+
     /// 화면에 보이지 않아 다른 형식으로 가지 못하는 것.
     pub(super) fn unseen(&self) -> Vec<ConvertNote> {
         let mut out = std::str::from_utf8(self.body.map.content_xml()).map_or_else(|_| Vec::new(), crate::convert::unseen_in_odt);

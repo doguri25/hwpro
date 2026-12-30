@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bitgeul_core::commands::Core;
-use bitgeul_core::protocol::{CmdError, DocSummary, ErrorCode, SavedCopy};
+use bitgeul_core::protocol::{CmdError, DocSummary, ErrorCode, SavedAs, SavedCopy};
 use tauri::{AppHandle, Emitter, Runtime, State};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 
@@ -101,7 +101,7 @@ pub async fn save_as_dialog(
     app: AppHandle,
     core: State<'_, Arc<Core>>,
     doc_id: String,
-) -> Result<Option<DocSummary>, CmdError> {
+) -> Result<Option<SavedAs>, CmdError> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (name, dir) = core.docs.save_as_hint(&doc_id).map_err(CmdError::new)?;
@@ -114,7 +114,7 @@ pub async fn save_as_dialog(
             return Ok(None);
         };
         let path = picked.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
-        core.docs.save_as(&doc_id, &path).map(Some).map_err(CmdError::new)
+        core.docs.save_as_told(&doc_id, &path).map(Some).map_err(CmdError::new)
     })
     .await
     .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))

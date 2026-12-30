@@ -143,6 +143,19 @@ impl SourceMap {
         events.filter(|(e, _)| matches!(e, Event::Start(Tag::Image { .. }))).map(|(_, r)| r.start + off).collect()
     }
 
+    /// 원문의 그림이 가리키는 주소들(같은 것은 하나로).
+    pub(crate) fn image_addresses(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for e in Parser::new_ext(&self.src, options()) {
+            if let Event::Start(Tag::Image { dest_url, .. }) = e {
+                if !out.iter().any(|a| **a == *dest_url) {
+                    out.push(dest_url.into_string());
+                }
+            }
+        }
+        out
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<SourceMap, ErrorCode> {
         if bytes.len() > MAX_MD_BYTES {
             return Err(ErrorCode::TooLarge);

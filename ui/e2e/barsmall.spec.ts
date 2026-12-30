@@ -182,6 +182,14 @@ test('F9 turns the word at the caret into hanja, /한자 turns it back, and the 
   await expect(list.getByRole('option').first()).toContainText('學校');
   await expect(bar(page)).toBeFocused();
   await shot(page, `hanja-${theme}`);
+  // Esc 한 번이면 문서로 돌아가, 이어 친 글이 종이에 들어간다.
+  await page.keyboard.press('Escape');
+  await expect(editBox(page)).toBeFocused();
+  await page.keyboard.type('x');
+  await expect.poll(first).toContain('학교는x ');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.press('F9');
+  await expect(list.getByRole('option').first()).toContainText('學校');
   await page.keyboard.press('Enter');
   await expect(editBox(page)).toBeFocused();
   await expect.poll(first).toContain('學校는 ');

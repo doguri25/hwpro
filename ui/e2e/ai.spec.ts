@@ -33,6 +33,14 @@ async function pickWord(page: Page): Promise<void> {
   await expect(page.locator('.overlay .sel').first()).toBeAttached();
 }
 
+/** 막대에 적은 부탁을 보낸다. 문단의 일부만 골랐으니 그 문단을 카드로 보고 보낸다. */
+async function ask(page: Page): Promise<void> {
+  await bar(page).press('Enter');
+  await expect(page.getByTestId('send-card')).toBeVisible();
+  await read(page);
+  await page.keyboard.press('Enter');
+}
+
 async function expectPara(request: APIRequestContext, path: string, index: number, want: string): Promise<void> {
   await expect.poll(async () => (await inspectFile(request, path)).paragraphs[index], { message: `문단 ${index}` }).toBe(want);
 }
@@ -42,7 +50,7 @@ test('ai_suggest_accept_undo', async ({ page, request, theme }) => {
   await openForEdit(page, theme, path);
   await pickWord(page);
   await bar(page).fill('더 공손하게');
-  await bar(page).press('Enter');
+  await ask(page);
   await expect(card(page)).toBeVisible();
   await expect(card(page)).toContainText('빛글 (고침)');
   await expect(page.getByTestId('ai-mark').first()).toBeVisible();
@@ -81,7 +89,7 @@ test('카드가 뜨며 화면이 멈춘 동안 친 Enter는 제안을 받지 않
     }, when);
     const stalled = page.waitForEvent('console', (m) => m.text() === '멈춤');
     await bar(page).fill('더 공손하게');
-    await bar(page).press('Enter');
+    await ask(page);
     await stalled;
     await page.keyboard.press('Enter');
     await hears(page, bar(page));
@@ -170,7 +178,7 @@ test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글�
   const slow = await slowAnswer(page, 1500);
   await pickWord(page);
   await bar(page).fill('더 공손하게');
-  await bar(page).press('Enter');
+  await ask(page);
   await slow.sent;
   await bar(page).fill('다음에 부탁할 말');
   await expect(card(page)).toBeVisible();
@@ -196,7 +204,7 @@ test('기다리는 동안 막대에 적은 글과 종이에서 조합하던 글�
   const again = await slowAnswer(page, 1500);
   await pickWord(page);
   await bar(page).fill('더 공손하게');
-  await bar(page).press('Enter');
+  await ask(page);
   await again.sent;
   await clickGlyph(page, '험');
   const cdp = await page.context().newCDPSession(page);
@@ -241,7 +249,7 @@ test('부탁과 제안은 그 문서에 남는다: 다른 문서들을 거쳐 �
   }
   await pickWord(page);
   await bar(page).fill('더 공손하게');
-  await bar(page).press('Enter');
+  await ask(page);
   await expect.poll(() => asked).toBe(1);
 
   // 다른 문서에서는 어느 문서의 일인지 보이고, 그 막대는 바쁘지 않다. Esc는 저쪽 요청을 끊지 않는다.
@@ -283,14 +291,14 @@ test('부탁과 제안은 그 문서에 남는다: 다른 문서들을 거쳐 �
   await go(b);
   await expect(bar(page)).toHaveValue('짧게');
   await pickWord(page);
-  await bar(page).press('Enter');
+  await ask(page);
   await expect(card(page)).toBeVisible();
   await page.keyboard.press('Control+w');
   await expect(page.getByRole('tab')).toHaveCount(2);
   await go(a);
   await pickWord(page);
   await bar(page).fill('짧게');
-  await bar(page).press('Enter');
+  await ask(page);
   await expect(card(page)).toBeVisible();
   expect(asked).toBe(3);
 });
@@ -301,7 +309,7 @@ test('설정이 떠 있는 동안 온 제안은 설정을 닫은 뒤에 뜬다',
   const slow = await slowAnswer(page, 1500);
   await pickWord(page);
   await bar(page).fill('더 공손하게');
-  await bar(page).press('Enter');
+  await ask(page);
   await slow.sent;
   await bar(page).fill('/설정');
   await page.keyboard.press('Enter');
@@ -327,7 +335,7 @@ test('기록 부채를 접은 뒤에 카드가 뜨고, 종이에서 친 글쇠�
   const slow = await slowAnswer(page, 1500);
   await pickWord(page);
   await bar(page).fill('더 공손하게');
-  await bar(page).press('Enter');
+  await ask(page);
   await slow.sent;
   await bar(page).fill('/기록');
   await page.keyboard.press('Enter');
@@ -371,7 +379,7 @@ test('카드가 듣는 동안에도 치던 글은 막대나 종이에 들어간�
   await openForEdit(page, theme, path);
   await pickWord(page);
   await bar(page).fill('더 공손하게');
-  await bar(page).press('Enter');
+  await ask(page);
   await hears(page, bar(page));
   await read(page);
   // 이어 친 글은 치던 막대로 간다. 제안은 남고 카드는 듣지 않는다.
@@ -417,7 +425,7 @@ test('카드 단추에서 찾기를 열고 친 Enter는 제안을 받지 않고 
   await openForEdit(page, theme, path);
   await pickWord(page);
   await bar(page).fill('더 공손하게');
-  await bar(page).press('Enter');
+  await ask(page);
   await hears(page, bar(page));
   await editBox(page).focus();
   await page.keyboard.press('Shift+Tab');
@@ -442,7 +450,7 @@ test('답을 기다리는 문서를 고치면 곧바로 부탁을 거두고 알�
   const slow = await slowAnswer(page, 4000);
   await pickWord(page);
   await bar(page).fill('더 공손하게');
-  await bar(page).press('Enter');
+  await ask(page);
   await slow.sent;
   await clickGlyph(page, '시');
   await page.keyboard.type('X');
@@ -463,7 +471,7 @@ test('띄어쓰기 없는 긴 주소도 카드 안에서 줄을 바꾼다', asyn
   });
   await pickWord(page);
   await bar(page).fill('메일 주소를 붙여 줘');
-  await bar(page).press('Enter');
+  await ask(page);
   const after = card(page).locator('dd.after');
   await expect(after).toContainText(address);
   const right = async (l: typeof after) => (await l.boundingBox().then((b) => b!.x + b!.width))!;

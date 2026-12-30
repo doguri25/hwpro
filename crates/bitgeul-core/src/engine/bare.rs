@@ -1,16 +1,20 @@
 //! 마크다운과 odt의 화면 문서를 여느 hwpx로 다듬는다(다른 형식으로 저장).
 //!
 //! 화면 문서는 저장하지 않는 모델이라 앱만 아는 꼬리표(`marks`, `looks`)가 글자와 문단 모양에 달려 있고, 링크는 모양뿐이다. 꼬리표를 떼고, 링크를
-//! 진짜 링크로 바꾸고, 제목에 개요 스타일을 단다. 보이는 모습은 그대로다.
+//! 진짜 링크로 바꾸고, 제목에 개요 스타일을 단다. 문서 안으로 가는 링크는 그 자리에 책갈피를 달아 잇는다. 보이는 모습은 그대로다.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use rhwp::document_core::hyperlink::HyperlinkTarget;
+use rhwp::document_core::queries::document_info::DocumentSummary;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::CharShape;
 use rhwp::DocumentCore;
 
 use super::build::{kind_of, ParaKind};
-use super::{looks, marks, Spelled};
+use super::{anchor, looks, marks, Spelled};
+use crate::convert::About;
 use crate::markdown::link_address;
 use crate::preserve;
 use crate::protocol::{DocFormat, ErrorCode};
@@ -19,17 +23,50 @@ pub(crate) struct Bare {
     pub bytes: Vec<u8>,
     /// 글로만 남긴 링크의 수.
     pub dead_links: u32,
+    /// 달지 못한 책갈피의 수.
+    pub dead_marks: u32,
 }
 
-/// `built`는 화면 문서를 내보낸 hwpx, `links`는 원문의 링크 표다(`SourceMap::links`).
-pub(crate) fn bare(built: &[u8], links: &[String]) -> Result<Bare, ErrorCode> {
+/// 글이 놓인 문단: 본문의 문단이거나, 그 문단에 놓인 표의 (칸, 칸 안의 문단).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub para: usize,
+    pub cell: Option<(usize, usize)>,
+}
+
+/// 원문의 링크와 책갈피. 화면 문서에는 모양뿐이거나 아예 없다.
+#[derive(Debug, Default)]
+pub(crate) struct Ties {
+    /// 마크다운의 링크 표(`SourceMap::links`). 글자의 표시가 이 번호를 지닌다.
+    pub table: Vec<String>,
+    /// 표의 주소 가운데 제목으로 가는 것(`#이름`)마다 그 제목의 문단과 달 책갈피의 이름.
+    pub headings: BTreeMap<String, (usize, String)>,
+    /// odt의 링크: (문단, 처음, 끝, 주소). 책갈피로 가는 것은 `#이름`이다.
+    pub links: Vec<(Place, usize, usize, String)>,
+    /// odt의 책갈피: (문단, 자리, 이름).
+    pub marks: Vec<(Place, usize, String)>,
+}
+
+/// `built`는 화면 문서를 내보낸 hwpx다.
+pub(crate) fn bare(built: &[u8], ties: &Ties, about: &About) -> Result<Bare, ErrorCode> {
     let fail = |e: &dyn std::fmt::Display| {
         eprintln!("빛글: 화면 문서 다듬기 실패: {e}");
         ErrorCode::ConvertFailed
     };
     let mut core = preserve::open_core(built).map_err(|e| fail(&e))?;
-    let dead_links = put_links(&mut core, links);
+    let (dead_links, dead_marks) = put_ties(&mut core, ties);
     name_headings(&mut core);
+    // rhwp의 바탕에 적힌 만든 사람과 날짜를 남기지 않는다. 없는 것은 빈 글로 지운다.
+    let own = |v: &Option<String>| Some(v.clone().unwrap_or_default());
+    core.update_document_summary(DocumentSummary {
+        title: own(&about.title),
+        author: own(&about.author),
+        last_saved_by: own(&None),
+        date: own(&None),
+        created_at: own(&None),
+        last_saved_at: own(&None),
+        ..DocumentSummary::default()
+    });
     let plain = CharShape::default();
     let info = &mut core.document_mut().doc_info;
     for c in info.char_shapes.iter_mut().filter(|c| marks::read_tag(c).is_some() || looks::is_look(c)) {
@@ -39,7 +76,7 @@ pub(crate) fn bare(built: &[u8], links: &[String]) -> Result<Bare, ErrorCode> {
         (p.para_level, p.raw_data) = (0, None);
     }
     let bytes = preserve::export_hwpx(&Spelled::new(&mut core, DocFormat::Hwpx)).map_err(|e| fail(&e))?;
-    Ok(Bare { bytes, dead_links })
+    Ok(Bare { bytes, dead_links, dead_marks })
 }
 
 /// 문단마다 링크 표시가 이어진 구간: (처음, 끝, 링크 번호).
@@ -55,11 +92,16 @@ fn spans(core: &DocumentCore, p: &Paragraph) -> Vec<(usize, usize, u16)> {
     out
 }
 
-fn put_links(core: &mut DocumentCore, links: &[String]) -> u32 {
-    let mut found: Vec<(HyperlinkTarget, (usize, usize, u16))> = Vec::new();
+/// 걸 링크 하나.
+type Tie = (HyperlinkTarget, usize, usize, Option<String>);
+
+/// 글자의 표시로 있는 링크들(마크다운).
+fn tagged_links(core: &DocumentCore, ties: &Ties) -> Vec<Tie> {
+    let mut found: Vec<Tie> = Vec::new();
     for (para, p) in core.document().sections.first().map_or(&[][..], |s| &s.paragraphs).iter().enumerate() {
         let mut add = |cell_path: Vec<(usize, usize, usize)>, p: &Paragraph| {
-            found.extend(spans(core, p).into_iter().map(|s| (HyperlinkTarget { section: 0, para, cell_path: cell_path.clone() }, s)));
+            let uri = |n: u16| ties.table.get(usize::from(n) - 1).and_then(|tail| link_address(tail));
+            found.extend(spans(core, p).into_iter().map(|(a, b, n)| (HyperlinkTarget { section: 0, para, cell_path: cell_path.clone() }, a, b, uri(n))));
         };
         add(Vec::new(), p);
         for (k, c) in p.controls.iter().enumerate() {
@@ -70,14 +112,83 @@ fn put_links(core: &mut DocumentCore, links: &[String]) -> u32 {
             }
         }
     }
-    let mut dead = 0;
-    // 뒤에서부터: 앞 링크의 자리가 그대로다.
-    for (at, (from, to, link)) in found.into_iter().rev() {
-        let uri = links.get(usize::from(link) - 1).and_then(|tail| link_address(tail));
-        let done = uri.is_some_and(|u| core.insert_hyperlink_native(&at, from, to, &u).is_ok());
-        dead += u32::from(!done);
+    found
+}
+
+/// 문단 자리를 지금 문서의 것으로. 표는 그 문단의 첫 표다(화면 문서는 문단 하나에 표를 하나만 둔다).
+fn target(core: &DocumentCore, at: &Place) -> Option<HyperlinkTarget> {
+    let p = core.document().sections.first()?.paragraphs.get(at.para)?;
+    let cell_path = match at.cell {
+        Some((cell, q)) => vec![(p.controls.iter().position(|c| matches!(c, Control::Table(_)))?, cell, q)],
+        None => Vec::new(),
+    };
+    Some(HyperlinkTarget { section: 0, para: at.para, cell_path })
+}
+
+fn para_mut<'a>(core: &'a mut DocumentCore, at: &HyperlinkTarget) -> Option<&'a mut Paragraph> {
+    let p = core.document_mut().sections.first_mut()?.paragraphs.get_mut(at.para)?;
+    match at.cell_path[..] {
+        [] => Some(p),
+        [(k, cell, q)] => match p.controls.get_mut(k)? {
+            Control::Table(t) => t.cells.get_mut(cell)?.paragraphs.get_mut(q),
+            _ => None,
+        },
+        _ => None,
     }
-    dead
+}
+
+/// 책갈피를 달고 링크를 건다. (글로만 남긴 링크, 달지 못한 책갈피)의 수를 준다.
+fn put_ties(core: &mut DocumentCore, ties: &Ties) -> (u32, u32) {
+    let mut links = tagged_links(core, ties);
+    // 이름마다 달 자리 하나. 제목의 책갈피는 그리로 가는 링크가 있을 때만 단다.
+    let mut marks: Vec<(HyperlinkTarget, usize, String)> = Vec::new();
+    let mut taken: BTreeMap<String, usize> = BTreeMap::new();
+    for uri in links.iter_mut().filter_map(|l| l.3.as_mut().filter(|u| u.starts_with('#'))) {
+        let Some((para, name)) = ties.headings.get(uri.as_str()).filter(|h| anchor::name_ok(&h.1)) else { continue };
+        *uri = format!("#{name}");
+        if *taken.entry(name.clone()).or_insert_with(|| {
+            marks.push((HyperlinkTarget::body(0, *para), 0, name.clone()));
+            *para
+        }) != *para
+        {
+            *uri = "#".into();
+        }
+    }
+    let mut dead_marks = 0;
+    for (at, from, name) in &ties.marks {
+        match target(core, at) {
+            Some(at) => marks.push((at, *from, name.clone())),
+            None => dead_marks += 1,
+        }
+    }
+    let mut dead_links = 0;
+    for (at, from, to, uri) in &ties.links {
+        match target(core, at) {
+            Some(at) => links.push((at, *from, *to, Some(uri.clone()))),
+            None => dead_links += 1,
+        }
+    }
+    // 표지에는 글이 없어 글자의 순번은 그대로이고, 표의 순번만 밀릴 수 있다. 표가 든 문단에는 달지 않는다.
+    let mut here: BTreeSet<&str> = BTreeSet::new();
+    for (at, from, name) in &marks {
+        let done = anchor::name_ok(name)
+            && !here.contains(name.as_str())
+            && para_mut(core, at).filter(|p| !p.controls.iter().any(|c| matches!(c, Control::Table(_)))).is_some_and(|p| *from <= p.text.chars().count() && anchor::put(p, *from, name).is_some());
+        if done {
+            here.insert(name);
+        } else {
+            dead_marks += 1;
+        }
+    }
+    // 뒤에서부터: 앞 링크의 자리가 그대로다.
+    for (at, from, to, uri) in links.into_iter().rev() {
+        let done = uri.is_some_and(|u| match u.strip_prefix('#') {
+            Some(name) => here.contains(name) && core.insert_bookmark_hyperlink_native(&at, from, to, name).is_ok(),
+            None => core.insert_hyperlink_native(&at, from, to, &u).is_ok(),
+        });
+        dead_links += u32::from(!done);
+    }
+    (dead_links, dead_marks)
 }
 
 /// 제목 문단에 그 수준의 개요 스타일을 단다. 모양은 문단의 것이 그대로 있다.

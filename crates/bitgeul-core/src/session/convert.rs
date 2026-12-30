@@ -6,15 +6,21 @@
 //!
 //! 이 문서의 저장 자리와 이름, 저장 상태는 바뀌지 않는다. 파일을 쓰는 규칙은 사본 저장과 같다.
 
+use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
+use super::md_pics::Beside;
 use super::save::SaveDoc;
-use super::source::{self, SaveBody, SourceKind};
-use super::{copy_refused, DocManager, Job, NewFile, WORKER_STACK_BYTES};
-use crate::convert::{self, Converted, Shown};
+use super::source::{self, OdtDoc, SaveBody, SourceKind};
+use super::{copy_refused, md_links, odt_blocks, DocManager, Job, NewFile, WORKER_STACK_BYTES};
+use crate::convert::{self, About, Converted, Shown};
+use crate::engine::anchor;
+use crate::engine::bare::{Place, Ties};
 use crate::engine::{DocEngine, EngineError};
+use crate::link::{openable, unescaped};
+use crate::markdown::link_address;
 use crate::protocol::{ConvertReport, DocFormat, DocStatus, ErrorCode, SavedCopy};
 
 /// 바꿔 두고 저장을 기다리는 것. 마지막에 바꾼 것 하나만 든다.
@@ -54,12 +60,66 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
         return Ok(Body::Ready(convert::From::Old(engine.original().clone())));
     }
     engine.ensure_editable()?;
-    let (links, lost) = match kind {
+    let (ties, dead_links, lost, about) = match kind {
         SourceKind::Hancom => return source::export(kind, engine).map(Body::Save),
-        SourceKind::Markdown(md) => (md.links().to_vec(), source::unshown(md, engine)),
-        SourceKind::Odt(odt) => (Vec::new(), odt.unseen()),
+        SourceKind::Markdown(md) => (md_ties(&md.links(), engine), 0, source::picture_notes(md, engine), About::default()),
+        SourceKind::Odt(odt) => {
+            let (ties, dead) = odt_ties(odt, engine);
+            (ties, dead, odt.unseen(), odt.about())
+        }
     };
-    Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, links, lost })))
+    Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, ties, about, dead_links, lost })))
+}
+
+/// 마크다운의 링크. 제목으로 가는 링크가 가리키는 곳은 앱에서 누를 때와 같은 규칙으로 찾는다.
+fn md_ties(links: &[String], engine: &DocEngine) -> Ties {
+    let inner = links.iter().filter_map(|tail| link_address(tail)).filter(|a| a.starts_with('#'));
+    let of = |a: String| {
+        let h = md_links::heading_named(engine, &a[1..])?;
+        Some((a, (h.para as usize, h.slug)))
+    };
+    Ties { table: links.to_vec(), headings: inner.filter_map(of).collect(), ..Ties::default() }
+}
+
+/// 마크다운 `text`의 제목마다 앱이 그리로 가는 주소(`#` 빼고).
+pub(crate) fn heading_slugs(text: &str) -> Option<Vec<String>> {
+    let (engine, _) = source::open(source::OpenAs::Markdown, text.as_bytes().to_vec(), None).ok()?;
+    Some(md_links::headings(&engine).into_iter().map(|h| h.slug).collect())
+}
+
+/// odt의 링크와 책갈피, 이을 수 없는 링크의 수. 주소는 앱이 여는 것만 옮긴다.
+fn odt_ties(odt: &OdtDoc, engine: &DocEngine) -> (Ties, u32) {
+    let mut ties = Ties::default();
+    let mut links = Vec::new();
+    let mut dead = 0;
+    for g in odt_blocks::given(odt, engine) {
+        let Ok(found) = g.map.anchors(g.frag) else { continue };
+        let place = Place { para: g.para, cell: g.cell };
+        if g.same {
+            ties.marks.extend(found.marks.into_iter().map(|(at, name)| (place.clone(), at, name)));
+            links.extend(found.links.into_iter().map(|l| (place.clone(), l)));
+        } else {
+            // 글을 고친 문단에서는 자리를 모른다.
+            dead += found.links.len() as u32;
+            ties.marks.extend(found.marks.into_iter().map(|m| (place.clone(), usize::MAX, m.1)));
+        }
+    }
+    let names: BTreeSet<&str> = ties.marks.iter().filter(|m| m.1 != usize::MAX).map(|m| m.2.as_str()).filter(|n| anchor::name_ok(n)).collect();
+    let goal = |to: &str| match to.strip_prefix('#') {
+        Some(name) => {
+            let plain = unescaped(name);
+            let found = names.get(name).copied().or_else(|| names.get(plain.as_deref()?).copied())?;
+            Some(format!("#{found}"))
+        }
+        None => openable(to).map(|url| if to.contains(char::is_whitespace) { url } else { to.to_owned() }),
+    };
+    for (place, (from, to, address)) in links {
+        match goal(&address).filter(|_| from < to) {
+            Some(uri) => ties.links.push((place, from, to, uri)),
+            None => dead += 1,
+        }
+    }
+    (ties, dead)
 }
 
 impl DocManager {
@@ -75,10 +135,14 @@ impl DocManager {
         let (revision, body) = self.call(id, None, Job::ExportConvert)?;
         let from = match body {
             Body::Ready(from) => from,
-            Body::Save(body) => convert::From::Hancom(body.bytes(Path::new("")).map_err(|r| {
-                eprintln!("빛글: 문서 {id}: 바꿀 바이트 만들기 실패: {r:?}");
-                copy_refused(r)
-            })?),
+            Body::Save(body) => convert::From::Hancom(
+                body.bytes(Path::new(""), None)
+                    .map_err(|r| {
+                        eprintln!("빛글: 문서 {id}: 바꿀 바이트 만들기 실패: {r:?}");
+                        copy_refused(r)
+                    })?
+                    .0,
+            ),
         };
         #[cfg(any(test, feature = "testkit"))]
         if self.handle(id, None)?.save.lock().force_verify_failure {
@@ -121,8 +185,9 @@ impl DocManager {
         let saved = self
             .copy_place(kept.made.to, path)
             .and_then(|NewFile { target, expect, .. }| {
-                let bytes = place(&kept.made, &target)?;
-                self.write_copy(&h.save, target, expect.as_ref(), &bytes)
+                let mut beside = Beside::default();
+                let bytes = place(&kept.made, &target, &mut beside)?;
+                self.write_copy(&h.save, target, expect.as_ref(), &bytes, beside)
             });
         if saved.is_err() && self.handle(id, None).is_ok() {
             // 다른 곳을 골라 다시 저장할 수 있게 둔다. 그사이 새로 바꾼 것이 있으면 그것이 맞다.
@@ -157,13 +222,13 @@ impl DocManager {
 }
 
 /// 저장할 자리가 정해진 파일 바이트. 마크다운의 그림은 옆 폴더(`<이름>.assets`)에 두고 그 주소를 적는다. 있던 파일은 바이트가 같을 때만 다시 쓴다.
-fn place<'a>(made: &'a Converted, target: &Path) -> Result<std::borrow::Cow<'a, [u8]>, ErrorCode> {
+fn place<'a>(made: &'a Converted, target: &Path, beside: &mut Beside) -> Result<std::borrow::Cow<'a, [u8]>, ErrorCode> {
     if made.pictures.is_empty() {
         return Ok(made.bytes.as_slice().into());
     }
     let pictures: Vec<(&str, Arc<[u8]>)> = made.pictures.iter().map(|p| (p.ext.as_str(), p.bytes.clone())).collect();
     let (names, assets) = super::md_pics::beside(target, &pictures);
-    super::md_pics::put(&assets).map_err(copy_refused)?;
+    beside.put(&assets).map_err(copy_refused)?;
     let text = std::str::from_utf8(&made.bytes).map_err(|_| ErrorCode::ConvertFailed)?;
     Ok(convert::place_pictures(text, &names).into_bytes().into())
 }

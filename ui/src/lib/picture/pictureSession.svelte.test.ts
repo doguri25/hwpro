@@ -130,7 +130,9 @@ describe('PictureSession', () => {
     const { fake, ed, s, ref } = await setup('wrap');
     s.select(ref);
     const start = s.selected!;
-    s.beginDrag('se', start.x + start.width, start.y + start.height, ed.revision);
+    s.beginDrag('se', start.x + start.width, start.y + start.height, ed.revision, { width: 794, height: 1123 });
+    s.dragTo(9000, start.y + start.height);
+    expect(s.drag!.rect.left + s.drag!.rect.width).toBeCloseTo(794);
     s.dragTo(start.x + start.width + 40, start.y + start.height + 30);
     // 끄는 동안 다른 고침이 들어가 수정 번호가 바뀐다.
     await ed.applyBatch([{ kind: 'InsertText', at: pos(2, 0), text: '가' }]);

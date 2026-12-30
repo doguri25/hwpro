@@ -1,4 +1,5 @@
 // 다른 형식으로 저장 카드의 화면 글. 달라지는 것 하나가 한 줄이다.
+import { ro } from '../export/exportText';
 import type { ConvertNote, ConvertThing, DocFormat } from '../protocol';
 
 /** 바꿔 저장할 수 있는 형식. */
@@ -9,9 +10,9 @@ export const FORMAT_NAMES: Readonly<Record<DocFormat, string>> = { hwp: 'hwp', h
 
 export const CONVERT_TEXT = {
   commandName: '다른형식',
-  commandHint: (to: string) => `${to}로 바꿔 저장`,
+  commandHint: (to: string) => `${to}${ro(to)} 바꿔 저장`,
   choose: '바꿀 형식',
-  title: (to: string) => `${to}로 저장`,
+  title: (to: string) => `${to}${ro(to)} 저장`,
   close: '닫기',
   nameLabel: '파일 이름',
   originalLabel: '이 문서',
@@ -32,7 +33,7 @@ export const CONVERT_TEXT = {
   saved: (name: string, watching = true) => `저장했습니다: ${name}.` + (watching ? ' 지금은 원본을 고치고 있습니다.' : ''),
   open: '바꾼 파일 열기',
   noDoc: '문서를 연 뒤에 쓸 수 있습니다.',
-  noWay: (from: string, to: string) => `${from} 문서는 ${to}로만 바꿔 저장할 수 있습니다.`,
+  noWay: (from: string, to: string) => `${from} 문서는 ${to}${ro(to)}만 바꿔 저장할 수 있습니다.`,
   already: (format: string) => `이미 ${format} 문서입니다. 따로 저장하려면 /사본을 쓰세요.`,
 } as const;
 
@@ -85,10 +86,12 @@ const THINGS: Readonly<Record<ConvertThing, readonly [name: string, subject: '�
   script: ['스크립트', '가'],
   history: ['문서 이력', '이'],
   signature: ['전자 서명', '이'],
-  font: ['글꼴과 글자 크기, 색, 정렬', '이'],
+  font: ['글꼴과 글자 크기, 색, 밑줄, 정렬', '이'],
   page: ['쪽 크기와 여백, 쪽 나눔', '이'],
   columns: ['다단', '이'],
   listing: ['문단 번호와 글머리표', '가'],
+  raised: ['위첨자와 아래첨자', '가'],
+  pageMark: ['구역 가운데의 쪽 감추기와 새 쪽 번호', '가'],
 };
 
 /** 쪽을 이만큼까지만 적고 나머지는 수로 말한다. */
@@ -117,10 +120,15 @@ export function convertLine(n: ConvertNote): string {
     case 'drawn':
       return `${pagesOf(n.pages)}에서 줄이나 그림의 자리가 달라집니다.`;
     case 'flat':
+      if (n.what === 'raised') return `${THINGS.raised[0]} ${n.count}곳은 보통 글자로 남습니다.`;
       return n.what === 'table' || n.what === 'box' ? `${THINGS[n.what][0]} ${n.count}개는 틀 없이 글만 남습니다.` : `${THINGS[n.what][0]} ${n.count}개는 보이는 글로만 남습니다.`;
     case 'unmerged':
       return `합친 칸 ${n.count}개가 나뉘고, 글은 첫 칸에 남습니다.`;
     case 'beside':
       return `그림 ${n.count}개는 문서 옆 폴더에 따로 둡니다. 문서를 옮길 때 함께 옮겨 주세요.`;
+    case 'uncut':
+      return `자른 그림 ${n.count}개는 잘라 낸 부분까지 그대로 들어갑니다.`;
+    case 'outside':
+      return `이 문서의 폴더 밖에 있는 그림 ${n.count}개가 새 파일 안에 들어갑니다.`;
   }
 }

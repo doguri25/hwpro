@@ -363,6 +363,16 @@ describe('revertOriginal · saveAs', () => {
     const st = store.tabs[0].status;
     expect(st.state === 'ready' && st.save.state).toBe('saved');
   });
+
+  test('saveAs tells how many pictures could not come along', async () => {
+    const said: unknown[][] = [];
+    store = new DocsStore(fake, { onNotice: (...a) => said.push(a) });
+    const a = fake.addEditable('a.md', ['가']);
+    await store.start();
+    fake.saveAsDialog = async (docId) => ({ ...(await fake.docStatus(docId)), name: 'b.md', picturesLeft: 3 });
+    expect(await store.saveAs(a.docId)).toBe(true);
+    expect(said).toEqual([[expect.stringMatching(/^그림 3개는 함께 두지 못했습니다/), 8000, a.docId]]);
+  });
 });
 
 describe('BackendError', () => {
