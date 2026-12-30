@@ -4,7 +4,7 @@
 //! 값이 없게, 스타일이 말하지 않는 값에는 앱의 기본 모양(`Basics`)을 채운다.
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::paragraph::{ColumnBreakType, NumberingMarker, Paragraph};
 use rhwp::model::style::{Alignment, CharShape, LineSpacingType, UnderlineType};
 use rhwp::model::table::VerticalAlign;
 use rhwp::DocumentCore;
@@ -20,6 +20,16 @@ pub struct ParaSeen {
     pub look: ParaLook,
     /// (글자 수, 모양). 글이 없으면 빈 줄의 모양 하나가 길이 0으로 든다.
     pub chars: Vec<(u32, CharLook)>,
+}
+
+/// 목록 문단의 머리.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadSeen {
+    pub depth: u8,
+    /// 화면에 그려진 기호나 번호. 이어지는 문단이면 `None`이다.
+    pub mark: Option<String>,
+    /// 기호(이어지는 문단이면 글)의 자리.
+    pub left: i32,
 }
 
 /// 칸의 테두리와 바탕, 세로 자리.
@@ -105,8 +115,26 @@ fn para_now(core: &DocumentCore, id: u16) -> Option<ParaLook> {
         line,
         shade: fill_of(core, ps.border_fill_id),
         new_page: false,
+        // 목록의 자리는 문단마다 따로 본다(`HeadSeen`).
         list: None,
     })
+}
+
+/// 화면이 그 문단에 그린 목록의 머리. 목록 밖이면 `None`.
+fn head_seen(core: &DocumentCore, p: &Paragraph) -> Option<HeadSeen> {
+    let info = &core.document().doc_info;
+    let ps = info.para_shapes.get(usize::from(p.para_shape_id))?;
+    let (depth, mark) = match (lists::tagged(ps)?, &p.numbering_marker) {
+        (ParaKind::Follow { depth }, _) => (depth, None),
+        (ParaKind::Item { depth, ordered: false }, _) => {
+            let bullet = usize::from(ps.numbering_id).checked_sub(1).and_then(|i| info.bullets.get(i));
+            (depth, Some(bullet.map_or_else(String::new, |b| b.bullet_char.to_string())))
+        }
+        (ParaKind::Item { depth, .. }, NumberingMarker::Text(t, _)) => (depth, Some(t.clone())),
+        (ParaKind::Item { depth, .. }, _) => (depth, Some(String::new())),
+        _ => return None,
+    };
+    Some(HeadSeen { depth, mark, left: ps.margin_left / 2 })
 }
 
 fn para_seen(core: &DocumentCore, p: &Paragraph) -> Option<ParaSeen> {
@@ -215,6 +243,11 @@ impl DocEngine {
     /// 줄기 `spot`(본문이나 표 칸)의 문단 `at`이 보이는 모양.
     pub(crate) fn para_seen(&self, spot: Option<(u32, u32, u32)>, at: usize) -> Option<ParaSeen> {
         para_seen(&self.core, self.flow(spot)?.get(at)?)
+    }
+
+    /// 본문 문단마다 화면에 그려진 목록의 머리. 목록이 없는 문서면 모두 `None`이다.
+    pub(crate) fn heads_seen(&self) -> Option<Vec<Option<HeadSeen>>> {
+        Some(self.flow(None)?.iter().map(|p| head_seen(&self.core, p)).collect())
     }
 
     /// 최상위 문단 `para`의 표의 칸들이 보이는 모양과, 표가 새 쪽에서 시작하는지.

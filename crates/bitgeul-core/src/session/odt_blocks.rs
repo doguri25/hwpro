@@ -427,7 +427,7 @@ pub(super) fn snap(odt: &OdtDoc, engine: &DocEngine) -> Result<Page, EngineError
 }
 
 fn seen(odt: &OdtDoc, engine: &DocEngine, page: &Page) -> Option<Seen> {
-    let mut out = Seen { basics: engine.basics()?, paras: Vec::new(), tables: Vec::new() };
+    let mut out = Seen { basics: engine.basics()?, paras: Vec::new(), tables: Vec::new(), heads: engine.heads_seen()? };
     for (p, r) in page.body.iter().enumerate() {
         let reshaped = || r.block.is_some_and(|b| page.shapes.contains_key(&odt.body.frags[b]));
         match &r.held {

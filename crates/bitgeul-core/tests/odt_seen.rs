@@ -127,3 +127,92 @@ fn a_table_that_would_look_otherwise_is_not_saved() {
         }
     }
 }
+
+/// 겹 목록과 글머리표 목록이 든 문서. 첫 문단만 목록 밖이다.
+fn lists() -> Bench {
+    let place = |n: u32| format!("<style:list-level-properties text:space-before=\"{n}cm\" text:min-label-width=\"0.6cm\"/>");
+    let num = |n: u32, f: &str| format!("<text:list-level-style-number text:level=\"{n}\" style:num-suffix=\".\" text:display-levels=\"{n}\" style:num-format=\"{f}\">{}</text:list-level-style-number>", place(n));
+    let dot = format!("<text:list-level-style-bullet text:level=\"1\" text:bullet-char=\"•\">{}</text:list-level-style-bullet>", place(1));
+    let autos = format!("{THINGS}<text:list-style style:name=\"L1\">{}{}</text:list-style><text:list-style style:name=\"L2\">{dot}</text:list-style>", num(1, "1"), num(2, "가"));
+    let item = |inner: &str| format!("<text:list-item>{inner}</text:list-item>");
+    let inner = format!("<text:list>{}{}</text:list>", item(&p("Standard", "안 하나")), item(&p("Standard", "안 둘")));
+    let body = p("Standard", "앞 글")
+        + &format!("<text:list text:style-name=\"L1\">{}{}</text:list>", item(&(p("Standard", "하나") + &inner)), item(&p("Standard", "둘")))
+        + &format!("<text:list text:style-name=\"L2\">{}</text:list>", item(&p("Standard", "점")))
+        + &p("Standard", "끝");
+    Bench::new("글.odt", &lo_odt(&autos, &body))
+}
+
+/// 문단 `para`의 문단 모양을 그 자리에서 바꾼다: 저장은 어느 목록의 어느 깊이인지 모양의 번호로 안다.
+fn reshape(core: &mut DocumentCore, para: usize, f: impl FnOnce(&mut rhwp::model::style::ParaShape)) {
+    let id = usize::from(core.document().sections[0].paragraphs[para].para_shape_id);
+    f(&mut core.document_mut().doc_info.para_shapes[id]);
+    core.refresh_section_native(0).unwrap();
+}
+
+/// 화면에 그려진 번호와 기호, 깊이와 자리가 저장본의 것과 다르면 저장하지 않는다. 고친 문단이 아니어도 그렇다.
+#[test]
+fn a_list_that_would_look_otherwise_is_not_saved() {
+    use rhwp::model::paragraph::NumberingRestart;
+    use rhwp::model::style::HeadType;
+    type Change = fn(&mut DocumentCore);
+    let changes: [(&str, Change); 7] = [
+        ("번호", |core| {
+            core.document_mut().sections[0].paragraphs[4].numbering_restart = Some(NumberingRestart::NewStart(7));
+            core.refresh_section_native(0).unwrap();
+        }),
+        ("안쪽 번호", |core| {
+            core.document_mut().sections[0].paragraphs[3].numbering_restart = Some(NumberingRestart::NewStart(5));
+            core.refresh_section_native(0).unwrap();
+        }),
+        ("기호", |core| {
+            let id = core.document().sections[0].paragraphs[5].para_shape_id;
+            let bullet = usize::from(core.document().doc_info.para_shapes[usize::from(id)].numbering_id) - 1;
+            core.document_mut().doc_info.bullets[bullet].bullet_char = '▪';
+        }),
+        ("깊이", |core| reshape(core, 3, |s| s.para_level += 1)),
+        ("자리", |core| reshape(core, 4, |s| s.margin_left += 1_000)),
+        ("머리", |core| reshape(core, 5, |s| s.head_type = HeadType::None)),
+        ("없는 목록", |core| {
+            let item = core.document().sections[0].paragraphs[5].para_shape_id;
+            let head = core.document().doc_info.para_shapes[usize::from(item)].clone();
+            reshape(core, 6, |s| (s.head_type, s.numbering_id, s.margin_left, s.attr1) = (head.head_type, head.numbering_id, head.margin_left, head.attr1));
+        }),
+    ];
+    for (what, change_it) in changes {
+        for edited in [0, 2] {
+            let b = lists();
+            b.run(ins(edited, "새 "));
+            b.same("고친 뒤");
+            b.run(ins(edited, "또 "));
+            change(&b, change_it);
+            refuses(what, &b);
+        }
+    }
+}
+
+/// 목록이 든 문서의 저장은 헛되이 막히지 않는다: 나누고 합치고, 목록을 만들고 풀고, 모두 되돌려도 저장된다.
+#[test]
+fn edits_around_lists_are_saved_as_they_show() {
+    use bitgeul_core::protocol::BlockKind;
+    let b = lists();
+    let was = std::fs::read(&b.path).unwrap();
+    let kind = |from: usize, to: usize, block| EditCmd::SetBlockKind { start: at(from, 0), end: at(to, 0), block };
+    let steps = [
+        EditCmd::SplitParagraph { at: at(2, 2) },
+        ins(3, "New 3 "),
+        EditCmd::JoinWithPrevious { at: at(4, 0) },
+        kind(0, 0, BlockKind::Number),
+        kind(0, 0, BlockKind::Body),
+        kind(5, 6, BlockKind::Bullet),
+        kind(4, 4, BlockKind::Body),
+        EditCmd::DeleteRange { from: at(1, 1), to: at(3, 1) },
+    ];
+    for (i, cmd) in steps.into_iter().enumerate() {
+        b.run(cmd);
+        b.same(&format!("{i}째"));
+    }
+    while b.m.undo(&b.id).unwrap().is_some() {}
+    assert_eq!(b.m.save_now(&b.id).unwrap(), SaveState::Saved);
+    assert!(std::fs::read(&b.path).unwrap() == was, "모두 되돌림");
+}

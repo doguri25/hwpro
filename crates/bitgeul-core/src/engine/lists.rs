@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use rhwp::model::paragraph::NumberingRestart;
 use rhwp::model::style::{HeadType, ParaShape, NUMBERING_LEVELS};
+use rhwp::renderer::{format_number, NumberFormat};
 use rhwp::DocumentCore;
 
 use super::build::{self, ParaKind};
@@ -52,6 +53,21 @@ pub struct LevelLook {
     pub digits: u8,
     /// 첫 번호.
     pub first: u32,
+}
+
+/// 번호의 꼴 `format`(`^1.^2)`)에 깊이마다의 번호를 넣은 글. `digits`는 깊이마다의 숫자 모양 번호다.
+pub fn label(format: &str, counts: &[u32], digits: impl Fn(usize) -> u8) -> String {
+    let mut parts = format.split('^');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        // 숫자의 자리는 한 글자다.
+        let mut rest = part.chars();
+        let depth = rest.next().map_or(0, |c| (c as usize).wrapping_sub('1' as usize));
+        let n = counts.get(depth).copied().unwrap_or(0);
+        out.push_str(&format_number(n as u16, NumberFormat::from_hwp_format(digits(depth))));
+        out.push_str(rest.as_str());
+    }
+    out
 }
 
 /// 목록마다 깊이마다의 지금 번호.
