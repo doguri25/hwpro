@@ -973,6 +973,33 @@ fn settle(md: &MdDoc, paras: &[MdPara]) -> Option<Vec<MdPara>> {
     out
 }
 
+/// 문단마다, 연 원문의 어느 블록이 그것인가: 자리를 지킨 문단이 그대로이거나 조금만 고친 것이면 그것, 아니면 글이 그대로인 문단. 새로 온 문단은
+/// `None`이다. 글 앞에서 나누면 원래 자리는 앞의 문단이 이어받지만 글이 있는 뒤 문단이 그것이다. 제목이나 목록 항목이 본문이 된 것(또는 그 반대)은 다른 것이
+/// 없을 때만 고른다.
+pub(super) fn homes(md: &MdDoc, paras: &[MdPara]) -> Vec<Option<usize>> {
+    let settled = settle(md, paras);
+    let paras = settled.as_deref().unwrap_or(paras);
+    let mut out = vec![None; paras.len()];
+    let mut from = 0;
+    for run in paras.chunk_by(|_, next| next.block().is_none()) {
+        if let Some(b) = run[0].block().filter(|b| *b < md.frags.len()) {
+            let base = &md.base[b];
+            let sort = |p: &MdPara| !p.is_blank() && std::mem::discriminant(&p.kind) == std::mem::discriminant(&md.kinds[b]);
+            let same = |p: &MdPara| !p.is_blank() && p.text.same_look(base);
+            // 조금 고친 것으로 보이는가.
+            let kin = |p: &MdPara| sort(p) && !base.text.is_empty() && (p.text.text.contains(&base.text) || alike(&p.text.text, &base.text));
+            let first = |ok: bool| ok.then_some(0);
+            let own = first(kin(&run[0])).or_else(|| run.iter().position(|p| sort(p) && same(p))).or(first(sort(&run[0])));
+            let own = own.or_else(|| run.iter().position(kin)).or_else(|| run.iter().position(same)).or(first(!run[0].is_blank()));
+            if let Some(k) = own {
+                out[from + k] = Some(b);
+            }
+        }
+        from += run.len();
+    }
+    out
+}
+
 /// 지금 문단들을 원문 고침으로 옮겨 쓰고 검증한다. 빈 항목은 파일에 적지 않는데, 그러면 딸린 글이 매달릴 곳을 잃어 어긋날
 /// 때가 있다. 그때는 빈 항목에 빈칸 하나(`&#32;`)를 두고, 그래도 안 되면 빠진 층을 이어(`bridge`) 다시 쓴다. 글이 디스크에
 /// 못 가는 것보다 보이지 않는 빈 항목이 남는 쪽이 낫다. `names`가 없으면 저장되는지 해 보는 것이다(`plan`).

@@ -5,22 +5,23 @@
 //!   제목(기호나 그림뿐)은 가리킬 수 없으므로 없는 것으로 센다.
 //! - **있던 차례**는 글로 알아본다: 이어진 목록의 항목이 모두 `#…` 링크 하나뿐이고, 그 절반 이상이 지금 제목으로 간다. 글이 없는 항목은 저장되지 않으므로
 //!   세지 않고, 새로 고치면 지우거나 다른 줄로 쓴다.
-//! - 새로 고칠 때는 달라진 줄만 고친다. 줄은 제목의 것이다(`own`): 링크가 가는 제목, 아니면 글이 같은 제목, 아니면(제목의 이름이 바뀌었다) 같은
-//!   자리의 제목. 링크의 설명(`"…"`)과 글자 모양은 그 제목을 따라가고, 이미 그 제목으로 가는 링크는 다시 쓰지 않는다. 설명이 있는 줄은 그 제목이
-//!   문서에 있는 동안 남는다.
+//! - 새로 고칠 때는 달라진 줄만 고친다. 줄은 제목의 것이다(`own`): 링크가 가는 제목, 아니면 글이 같은 제목, 아니면(제목의 이름이 바뀌었다) 연 때
+//!   그 이름이던 제목이나 같은 자리의 제목. 링크의 설명(`"…"`)과 글자 모양은 그 제목을 따라가고, 이미 그 제목으로 가는 링크는 다시 쓰지 않는다. 설명이 있는 줄은 그 제목이
+//!   문서에 있는 동안 남는다. 이름이 같은 제목들은 하나만 달라져도 뒤의 이름(`#개요-1`)이 당겨지거나 밀리므로, 지금의 이름보다 그 링크가 가리키던 제목을
+//!   먼저 찾는다(`aims`).
 //! - 엔진에 넣기 전에 뒤의 모습으로 저장까지 해 보고 다시 읽어, 바라던 항목이 한 목록으로 있는지 본다(`Plan::holds`). 그렇게 적을 수 없으면 첫 줄만
 //!   살려 새로 쓰고, 그래도 안 되면 목록을 통째로 새로 쓰고, 다 안 되면 거절한다.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::engine::journal::Origin;
 use crate::engine::{DocEngine, EngineError, ParaKind};
-use crate::markdown::{has_title, link_address, link_tail, same_text, FragKind, Mark, Rich, SourceMap};
+use crate::markdown::{has_title, link_address, link_tail, same_text, Block, FragKind, Mark, Rich, SourceMap};
 use crate::protocol::{BlockKind, CharProps, EditCmd, ErrorCode, TextPos};
 
 use super::md_blocks::{self, Row};
 use super::md_links::{self, Heading, Names};
-use super::source::{alike, ends, unsupported, MdDoc};
+use super::source::{alike, ends, homes, unsupported, MdDoc, MdPara};
 
 /// 묻지 않았을 때 담는 수준. 이보다 깊은 목록은 고칠 수 없다(`markdown::map`).
 const DEPTH: u8 = 3;
@@ -139,7 +140,7 @@ struct Old {
 /// 있던 차례들. `skip`은 차례에 담지 않는 앞쪽 제목의 수다.
 fn old_tocs(md: &MdDoc, rows: &[Row], heads: &[Heading], names: &Names, skip: usize) -> Vec<Old> {
     let links = md.links();
-    let texts: std::collections::HashSet<&str> = heads[skip..].iter().map(|h| h.label.as_str()).collect();
+    let texts: HashSet<&str> = heads[skip..].iter().map(|h| h.label.as_str()).collect();
     let old = |paras: Vec<usize>| {
         let lines = paras.iter().map(|&p| line_of(&links, p, &rows[p])).collect::<Option<Vec<Line>>>()?;
         let hits = lines.iter().filter(|l| names.find(&l.name).is_some_and(|h| h >= skip) || texts.contains(text_of(&rows[l.para]).as_str())).count();
@@ -151,11 +152,155 @@ fn old_tocs(md: &MdDoc, rows: &[Row], heads: &[Heading], names: &Names, skip: us
     lists(md, rows).into_iter().filter_map(old).collect()
 }
 
-/// 제목마다 있던 차례의 어느 줄이 그 제목의 것인가: 링크가 가는 제목이 먼저이고 글이 같은 제목이 다음이다. 한 제목으로 가는 줄이 여럿이면 설명이
+/// 이름과, 그 뒤에 붙은 번호(`개요-1`이면 `개요`와 1). 없으면 0이다.
+fn numbered(name: &str) -> (&str, u32) {
+    let parts = name.rsplit_once('-').filter(|(_, n)| n.bytes().all(|b| b.is_ascii_digit()));
+    parts.and_then(|(stem, n)| Some((stem, n.parse().ok()?))).unwrap_or((name, 0))
+}
+
+/// 줄마다 링크가 가리키는 제목. 끊긴 줄이 연 그대로이면 연 때 그 이름이던 제목이다. 이름의 바탕이 같은 제목이 여럿이면 지금의 이름으로는 틀릴 수 있어 다음을 먼저 본다. `deep`은 제목마다의 깊이, `depth`는
+/// 차례의 깊이, `asked`는 새로 고칠 깊이다.
+/// 1. 연 그대로인 줄이고 바탕이 같은 줄이 그때 다 이어져 있었으면, 연 원문에서 그 이름이던 제목. 그 제목이 지워졌으면 없다.
+/// 2. 아니면(다시 연 문서의 낡은 차례이거나 새로 고치며 적은 줄이다) 글이 같은 줄과 제목이 하나씩뿐이면 그것. 아니면 확실한 줄들 사이에 남은 줄과 제목의 수가
+///    같을 때 차례대로.
+///
+/// 다 아니면 지금의 이름을 믿는다(링크와 설명을 옮기지 않는다).
+fn aims(md: &MdDoc, rows: &[Row], lines: &[Line], heads: &[Heading], names: &Names, deep: &[u8], (depth, asked): (u8, u8)) -> Vec<Option<usize>> {
+    let mut to: Vec<Option<usize>> = lines.iter().map(|l| names.find(&l.name)).collect();
+    let texts: Vec<String> = lines.iter().map(|l| text_of(&rows[l.para])).collect();
+    // 링크의 이름에서 번호를 뗀 바탕. 제목의 글이 `가-1`이면 그 이름은 번호가 없는 것이다.
+    let base = |name: &str, text: &str| if name == md_links::slug(text) { name.to_owned() } else { numbered(name).0.to_owned() };
+    let keys: Vec<String> = lines.iter().zip(&texts).map(|(l, t)| base(&l.name, t)).collect();
+    let first = md_links::first_headings(md);
+    let mut twins: HashSet<String> = HashSet::new();
+    for heads in [&first[..], heads] {
+        let mut seen = HashSet::new();
+        twins.extend(heads.iter().map(|h| md_links::slug(&h.label)).filter(|b| !seen.insert(b.clone())));
+    }
+    let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
+    for i in (0..lines.len()).filter(|i| !lines[*i].is_blank()) {
+        groups.entry(&keys[i]).or_default().push(i);
+    }
+    groups.retain(|key, group| group.len() > 1 || twins.contains(*key));
+    let mut cut: Vec<usize> = (0..lines.len()).filter(|i| to[*i].is_none() && !lines[*i].is_blank() && !groups.contains_key(keys[*i].as_str())).collect();
+    if groups.is_empty() && cut.is_empty() {
+        return to;
+    }
+
+    let homes = homes(md, &rows.iter().map(MdPara::from).collect::<Vec<_>>());
+    let blocks = md.map.block_list();
+    let was = |b: &Block| target(md.map.links(), b.runs.iter().map(|r| r.1)).map(|(name, tail)| (name, tail, b.rich().text.replace('\n', " ")));
+    // 링크와 설명이 연 그대로인 줄이면 그때의 글. 새로 고치며 넣은 줄이 옛 줄과 같아 보일 수 있으므로 새 문단은 아니다.
+    let kept = |i: usize| {
+        let p = lines[i].para;
+        let was = homes[p].filter(|_| rows[p].origin != Origin::New).and_then(|b| was(&blocks[b]));
+        was.filter(|(_, tail, _)| *tail == lines[i].tail).map(|(_, _, text)| text)
+    };
+    let same = |i: usize| kept(i).is_some();
+    let first_names = Names::new(&first);
+    let now: HashMap<usize, usize> = heads.iter().enumerate().filter_map(|(h, x)| Some((homes[x.para as usize]?, h))).collect();
+    let opened = |i: usize| first_names.find(&lines[i].name).and_then(|f| now.get(&(first[f].para as usize)).copied());
+    // 이름이 바뀌어 끊긴 줄은 연 때의 제목으로. 그 이름을 물려받은 제목으로 가던 줄도 연 그대로이면 함께 제 제목으로 간다. 아니면 두고, 자리로 잇는
+    // 데(`adopt`) 맡긴다.
+    while let Some(i) = cut.pop() {
+        let Some(h) = opened(i).filter(|_| same(i)) else { continue };
+        match to.iter().position(|t| *t == Some(h)) {
+            None => to[i] = Some(h),
+            Some(k) if same(k) && opened(k).is_some_and(|own| own != h) => {
+                (to[i], to[k]) = (Some(h), None);
+                cut.push(k);
+            }
+            Some(_) => {}
+        }
+    }
+    // 이 목록들에 있던 줄의 수와, 그때 끊긴 줄이 있던 바탕.
+    let from: HashSet<u32> = lines.iter().filter_map(|l| blocks[homes[l.para]?].list).collect();
+    let mut count = 0;
+    let mut broken: HashSet<String> = HashSet::new();
+    for b in blocks.iter().filter(|b| b.list.is_some_and(|l| from.contains(&l))) {
+        count += 1;
+        broken.extend(was(b).filter(|w| first_names.find(&w.0).is_none()).map(|(name, _, text)| base(&name, &text)));
+    }
+    let filled: Vec<usize> = (0..lines.len()).filter(|i| !lines[*i].is_blank()).collect();
+    // 손을 댄 차례가 지금 문서와 딱 맞으면(물은 깊이까지 다 있으면) 이미 새로 고친 것이다. 그때 정한 것을 둔다.
+    let intact = filled.len() == count && filled.iter().all(|i| kept(*i).as_ref() == Some(&texts[*i]));
+    let right: Option<Vec<usize>> = filled.iter().map(|i| to[*i].filter(|h| heads[*h].label == texts[*i])).collect();
+    let full = |v: &[usize]| (0..heads.len()).filter(|h| (1..=asked).contains(&deep[*h])).all(|h| v.binary_search(&h).is_ok());
+    if !intact && right.is_some_and(|v| v.is_sorted_by(|a, b| a < b) && full(&v)) {
+        return to;
+    }
+
+    let mut sure = vec![false; lines.len()];
+    let mut loose = vec![false; lines.len()];
+    for (key, group) in &groups {
+        let number = |i: &usize| if lines[*i].name == *key { 0 } else { numbered(&lines[*i].name).1 };
+        // 이름의 번호가 차례대로인가. 새로 고칠 때마다 이렇게 적힌다.
+        let rises = group.windows(2).all(|w| number(&w[0]) < number(&w[1]));
+        for &i in group {
+            if !broken.contains(*key) && same(i) {
+                (to[i], sure[i]) = (opened(i), true);
+            } else {
+                loose[i] = rises;
+            }
+        }
+    }
+    let only = |all: &mut dyn Iterator<Item = usize>| all.next().filter(|_| all.next().is_none());
+    let held: HashSet<usize> = (0..lines.len()).filter(|i| sure[*i]).filter_map(|i| to[i]).collect();
+    for i in (0..lines.len()).filter(|i| loose[*i]).collect::<Vec<_>>() {
+        let line = only(&mut (0..lines.len()).filter(|k| !sure[*k] && texts[*k] == texts[i]));
+        let head = only(&mut (0..heads.len()).filter(|h| !held.contains(h) && heads[*h].label == texts[i]));
+        if let (Some(_), Some(h)) = (line, head) {
+            (to[i], loose[i]) = (Some(h), false);
+        }
+    }
+    let mut by: Vec<Option<usize>> = vec![None; heads.len()];
+    for i in (0..lines.len()).filter(|i| !loose[*i]) {
+        if let Some(h) = to[i] {
+            by[h].get_or_insert(i);
+        }
+    }
+    let firm = in_order(&by.iter().enumerate().filter_map(|(h, i)| Some(((*i)?, h, 1))).collect::<Vec<_>>(), lines.len());
+    let (mut a, mut b) = (0, 0);
+    let mut pairs: Vec<Vec<(usize, usize)>> = Vec::new();
+    for (i, h) in firm.into_iter().chain([(lines.len(), heads.len())]) {
+        let olds: Vec<usize> = (a..i).filter(|i| loose[*i] || (to[*i].is_none() && !sure[*i] && !lines[*i].is_blank())).collect();
+        // 연 그대로인 줄은 연 뒤에 새로 온 제목의 것일 수 없다.
+        let given = olds.iter().all(|i| same(*i));
+        let news: Vec<usize> = (b..h).filter(|h| by[*h].is_none() && (1..=depth).contains(&deep[*h]) && !(given && homes[heads[*h].para as usize].is_none())).collect();
+        // 글이 줄 하나와 같은 제목이 다른 글의 줄과 짝이 되면 어긋난 것이다.
+        let fits = |(i, h): (&usize, &usize)| texts[*i] == heads[*h].label || !olds.iter().any(|i| texts[*i] == heads[*h].label);
+        if olds.len() == news.len() && olds.iter().zip(&news).all(fits) {
+            pairs.push(olds.into_iter().zip(news).filter(|(i, _)| loose[*i]).collect());
+        }
+        (a, b) = (i + 1, h + 1);
+    }
+    // 링크가 가는 제목에 아무 줄도 남지 않게 되는 짝도 어긋난 것이다.
+    let mut taken: HashSet<usize> = (0..heads.len()).filter(|h| by[*h].is_some()).chain(pairs.iter().flatten().map(|x| x.1)).collect();
+    let (good, bad): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|p| p.iter().all(|(i, h)| to[*i].is_none_or(|t| t == *h || taken.contains(&t))));
+    for (_, h) in bad.iter().flatten() {
+        taken.remove(h);
+    }
+    for (i, h) in good.into_iter().flatten() {
+        (to[i], loose[i]) = (Some(h), false);
+    }
+    // 다른 줄이 가져간 제목이면 그 이름은 밀린 것이다.
+    for i in (0..lines.len()).filter(|i| loose[*i]) {
+        to[i] = to[i].filter(|h| !taken.contains(h));
+    }
+    // 끊긴 줄의 설명은 글이 같고 설명이 없는 짝(뒤의 것 먼저)의 제목에라도 둔다: 어느 쪽이 남은 것인지 모를 때 글을 잃지 않는 쪽이다.
+    for i in (0..lines.len()).filter(|i| loose[*i] && has_title(&lines[*i].tail)) {
+        let plain = |k: &usize| loose[*k] && to[*k].is_some_and(|h| heads[h].label == texts[i]) && texts[*k] == texts[i] && !has_title(&lines[*k].tail);
+        if let Some(k) = (0..lines.len()).rev().find(|k| to[i].is_none() && plain(k)) {
+            to.swap(i, k);
+        }
+    }
+    to
+}
+
+/// 제목마다 있던 차례의 어느 줄이 그 제목의 것인가: 링크가 가는 제목(`to`)이 먼저이고 글이 같은 제목이 다음이다. 한 제목으로 가는 줄이 여럿이면 설명이
 /// 있는 줄이 앞선다. 문서에 있는 제목의 설명을 둘 곳이 없으면 `None`. 함께 주는 것은 제목이 사라진 줄들이다.
-fn owners(rows: &[Row], lines: &[Line], heads: &[Heading], names: &Names) -> Option<(Vec<Option<usize>>, Vec<usize>)> {
+fn owners(rows: &[Row], lines: &[Line], heads: &[Heading], to: &[Option<usize>]) -> Option<(Vec<Option<usize>>, Vec<usize>)> {
     let mut own: Vec<Option<usize>> = vec![None; heads.len()];
-    let to: Vec<Option<usize>> = lines.iter().map(|l| names.find(&l.name)).collect();
     let told = |i: &usize| has_title(&lines[*i].tail);
     let (first, second): (Vec<usize>, Vec<usize>) = (0..lines.len()).partition(told);
     let order = || first.iter().chain(&second).copied();
@@ -400,7 +545,7 @@ impl<'a> Plan<'a> {
 /// `wants` 그대로인 목록의 수.
 fn found(map: &SourceMap, wants: &[Want], links: &[String]) -> usize {
     let texts: Vec<Rich> = wants.iter().map(|w| w.text.tidy()).collect();
-    let is = |b: &crate::markdown::Block, w: &Want, t: &Rich| {
+    let is = |b: &Block, w: &Want, t: &Rich| {
         let bullet = matches!(&b.kind, FragKind::ListItemPara { marker } if !marker.starts_with(|c: char| c.is_ascii_digit()));
         bullet && b.depth == w.depth && same_text(&b.rich(), map.links(), t, links)
     };
@@ -503,7 +648,12 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     }
     let (rows, old) = (start.rows.clone(), old.as_ref());
     let lines = old.map_or(&[][..], |o| &o.lines);
-    let (own, gone) = owners(&rows, lines, &heads, &names).ok_or_else(unsupported)?;
+    let deepest = old.map_or(DEPTH, |o| o.depth);
+    // 설명을 단 문서의 이름이 맨 바깥에 있으면 목록의 깊이가 제목의 깊이보다 하나 크다.
+    let outer = skip == 1 && lines.iter().any(|l| has_title(&l.tail) && names.find(&l.name) == Some(0));
+    let asked = depth.unwrap_or((deepest - u8::from(outer)).max(1));
+    let to = aims(md, &rows, lines, &heads, &names, &depths(&heads, skip), (deepest, asked));
+    let (own, gone) = owners(&rows, lines, &heads, &to).ok_or_else(unsupported)?;
     let told = |h: usize| own[h].is_some_and(|i| has_title(&lines[i].tail));
     // 설명을 달아 담은 문서의 이름은 계속 담는다.
     let named = skip == 1 && told(0);
@@ -512,8 +662,8 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     let limit = match (depth, old) {
         (Some(d), _) => d + u8::from(named),
         (None, None) => DEPTH,
-        // 담던 줄은 제목의 겹침이 바뀌어 깊어져도 담는다.
-        (None, Some(o)) => own.iter().zip(&deep).filter(|(o, _)| o.is_some()).map(|(_, d)| *d).max().unwrap_or(0).max(o.depth).min(DEPTH),
+        // 담던 줄은 제목의 겹침이 바뀌어 깊어져도 담고, 문서의 이름만 담지는 않는다.
+        (None, Some(o)) => own.iter().zip(&deep).filter(|(o, _)| o.is_some()).map(|(_, d)| *d).max().unwrap_or(0).max(o.depth).max(1 + u8::from(named)).min(DEPTH),
     };
     let mut takes: Vec<bool> = deep.iter().map(|d| (1..=limit).contains(d)).collect();
     // 설명이 있는 줄은 더 깊어도 바깥 줄과 함께 남는다.

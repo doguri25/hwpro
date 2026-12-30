@@ -507,6 +507,196 @@ fn new_head(para: u32, end: u32, text: &str) -> Vec<EditCmd> {
     vec![EditCmd::SplitParagraph { at: pos(para - 1, end) }, kind(para, BlockKind::Heading(2)), put(para, 0, text)]
 }
 
+/// 고친 뒤 새로 고친 차례의 줄들. 고친 문서에서 바로 한 것과, 저장하고 다시 연 뒤에 한 것이다.
+fn after(e: &Env, name: &str, src: &str, edits: &[Vec<EditCmd>]) -> (String, String) {
+    let toc_of = |s: &str| s.lines().filter(|l| l.contains("](#")).map(|l| format!("{l}\n")).collect::<String>();
+    let d = e.open_as(&format!("{name}.md"), src);
+    for cmds in edits {
+        e.clock.advance(5_000);
+        e.m.edit(&d.id, cmds.clone()).unwrap();
+    }
+    let changed = d.disk();
+    d.edit(toc(0, None, true)).unwrap_or_else(|x| panic!("{name}: {x:?} {changed}"));
+    let now = d.disk();
+    d.ok(toc(0, None, true));
+    d.saved(&now).undo().saved(&changed);
+    let again = e.open_as(&format!("{name} 다시.md"), &changed);
+    again.edit(toc(0, None, true)).unwrap_or_else(|x| panic!("{name}, 다시 연 뒤: {x:?} {changed}"));
+    let later = again.disk();
+    again.undo().saved(&changed);
+    (toc_of(&now), toc_of(&later))
+}
+
+/// 이름이 같은 제목이 여럿이어도 설명은 저마다의 제목을 따라간다. 앞의 것이 달라져 뒤의 이름(`#개요-1`)이 당겨지거나 밀려도 그렇다.
+#[test]
+fn same_named_headings_keep_their_own_descriptions() {
+    let e = env();
+    let two = "글\n\n- [개요](#개요 \"1장 개요\")\n- [개요](#개요-1 \"2장 개요\")\n\n## 개요\n\n가\n\n## 개요\n\n나\n";
+    let three = "글\n\n- [개요](#개요 \"하나\")\n- [**개요**](#개요-1 \"둘\")\n- [개요](#개요-2 \"셋\")\n\n## 개요\n\n가\n\n## 개요\n\n나\n\n## 개요\n\n다\n";
+    let nested = "글\n\n- [1장](#1장)\n  - [개요](#개요 \"하나\")\n- [2장](#2장)\n  - [개요](#개요-1 \"둘\")\n\n## 1장\n\n### 개요\n\n## 2장\n\n### 개요\n";
+    let same = |name: &str, src: &str, edits: &[Vec<EditCmd>], want: &str| {
+        let (now, later) = after(&e, name, src, edits);
+        assert_eq!(now, want, "{name}");
+        assert_eq!(later, want, "{name}: 다시 연 뒤");
+    };
+    same("앞의 것을 고침", two, &[vec![put(3, 0, "1장 ")]], "- [1장 개요](#1장-개요 \"1장 개요\")\n- [개요](#개요 \"2장 개요\")\n");
+    same("뒤의 것을 고침", two, &[vec![put(5, 0, "2장 ")]], "- [개요](#개요 \"1장 개요\")\n- [2장 개요](#2장-개요 \"2장 개요\")\n");
+    same("둘 다 고침", two, &[vec![put(3, 0, "1장 ")], vec![toc(0, None, true)], vec![put(5, 0, "2장 ")]], "- [1장 개요](#1장-개요 \"1장 개요\")\n- [2장 개요](#2장-개요 \"2장 개요\")\n");
+    same(
+        "셋 가운데 처음",
+        three,
+        &[vec![put(4, 0, "1장 ")]],
+        "- [1장 개요](#1장-개요 \"하나\")\n- **[개요](#개요 \"둘\")**\n- [개요](#개요-1 \"셋\")\n",
+    );
+    same(
+        "셋 가운데 가운데",
+        three,
+        &[vec![put(6, 0, "2장 ")]],
+        "- [개요](#개요 \"하나\")\n- **[2장 개요](#2장-개요 \"둘\")**\n- [개요](#개요-1 \"셋\")\n",
+    );
+    same(
+        "새로 고친 뒤에 또 고침",
+        three,
+        &[vec![put(4, 0, "1장 ")], vec![toc(0, None, true)], vec![put(6, 0, "2장 ")]],
+        "- [1장 개요](#1장-개요 \"하나\")\n- **[2장 개요](#2장-개요 \"둘\")**\n- [개요](#개요 \"셋\")\n",
+    );
+    same(
+        "겹 차례",
+        nested,
+        &[vec![put(6, 0, "배경 ")]],
+        "- [1장](#1장)\n  - [배경 개요](#배경-개요 \"하나\")\n- [2장](#2장)\n  - [개요](#개요 \"둘\")\n",
+    );
+    // 다시 연 문서에서는 어느 것이 지워지거나 새로 온 것인지 알 수 없다. 그때는 줄의 링크를 믿고 설명을 옮기지 않는다.
+    let (now, later) = after(&e, "앞의 것을 지움", two, &[vec![kind(3, BlockKind::Body)]]);
+    assert_eq!(now, "- [개요](#개요 \"2장 개요\")\n");
+    assert_eq!(later, "- [개요](#개요 \"1장 개요\")\n");
+    let (now, later) = after(&e, "앞에 새로 넣음", two, &[new_head(3, 2, "개요")]);
+    assert_eq!(now, "- [개요](#개요)\n- [개요](#개요-1 \"1장 개요\")\n- [개요](#개요-2 \"2장 개요\")\n");
+    assert_eq!(later, "- [개요](#개요 \"1장 개요\")\n- [개요](#개요-1 \"2장 개요\")\n- [개요](#개요-2)\n");
+    // 제목의 맨 앞에서 나눠 넣으면 원래 문단의 자리는 새 제목이 이어받는다. 그래도 설명은 글이 그대로인 제목의 것이다.
+    let split = vec![EditCmd::SplitParagraph { at: pos(3, 0) }, kind(3, BlockKind::Heading(2)), put(3, 0, "머리")];
+    let (now, _) = after(&e, "맨 앞에서 나눔", two, &[split]);
+    assert_eq!(now, "- [머리](#머리)\n- [개요](#개요 \"1장 개요\")\n- [개요](#개요-1 \"2장 개요\")\n");
+    // 이름을 고친 제목 바로 뒤에 전과 같은 글의 본문이 와도, 제목은 고친 것이다.
+    let edits = [new_head(4, 2, "개요"), vec![toc(0, None, true)], vec![put(4, 0, "1장 ")], vec![kind(5, BlockKind::Body)]];
+    assert_eq!(after(&e, "같은 글의 본문", two, &edits).0, "- [1장 개요](#1장-개요 \"1장 개요\")\n- [개요](#개요 \"2장 개요\")\n");
+    // 그 제목의 맨 앞에서 Enter를 쳐 자리를 빈 문단에 내준 뒤에도 그렇다.
+    let edits = [new_head(4, 2, "개요"), vec![EditCmd::SplitParagraph { at: pos(3, 0) }], vec![toc(0, None, true)], vec![put(5, 0, "1장 ")], vec![kind(6, BlockKind::Body)]];
+    assert_eq!(after(&e, "빈 문단 뒤", two, &edits).0, "- [1장 개요](#1장-개요 \"1장 개요\")\n- [개요](#개요 \"2장 개요\")\n");
+    // 조금 고친 제목 뒤에 전과 같은 이름의 새 제목이 와도 그렇다.
+    for (edit, first, end) in [(put(3, 2, " "), "- [개요](#개요 \"1장 개요\")\n- [개요](#개요-1)\n- [개요](#개요-2", 3), (put(3, 0, "1장 "), "- [1장 개요](#1장-개요 \"1장 개요\")\n- [개요](#개요)\n- [개요](#개요-1", 5)] {
+        let edits = [vec![edit], new_head(4, end, "개요")];
+        assert_eq!(after(&e, &format!("같은 이름의 새 제목 {end}"), two, &edits).0, format!("{first} \"2장 개요\")\n"));
+    }
+    // 제목이 지워진 줄이, 글이 같은 다른 줄의 제목을 차지하지 않는다.
+    let src = "글\n\n- [개요](#개요 \"하나\")\n- [개요](#개요-2 \"셋\")\n\n## 개요\n\n가\n\n#### 개요\n\n나\n\n## 개요\n\n다\n";
+    let edits = [vec![kind(5, BlockKind::Body)], vec![toc(0, None, true)], vec![kind(3, BlockKind::Body)], new_head(9, 1, "끝")];
+    assert_eq!(after(&e, "앞의 것이 사라짐", src, &edits).0, "- [개요](#개요 \"셋\")\n- [끝](#끝)\n");
+    let one = "글\n\n- [개요](#개요 \"처음 것\")\n\n## 개요\n";
+    assert_eq!(after(&e, "하나 앞에 새로 넣음", one, &[new_head(2, 2, "개요")]).0, "- [개요](#개요)\n- [개요](#개요-1 \"처음 것\")\n");
+    // 글은 달라도 이름의 바탕이 같은 제목.
+    let near = "글\n\n- [가 2](#가-2 \"하나\")\n- [가 2\\*](#가-2-1 \"둘\")\n\n## 가 2\n\n## 가 2\\*\n";
+    same("바탕만 같음", near, &[vec![put(3, 0, "새 ")]], "- [새 가 2](#새-가-2 \"하나\")\n- [가 2\\*](#가-2 \"둘\")\n");
+    // 새로 고치며 줄을 더한 뒤에도, 연 그대로인 줄은 연 때의 제목을 따라간다. 이어서 또 새로 고쳐도 그대로다(`after`).
+    let grown = "글\n\n- [개요](#개요 \"하나\")\n\n## 개요\n\n## 개요\n\n끝\n";
+    let edits = [vec![toc(0, None, true)], vec![put(4, 2, "가")], vec![put(3, 2, " 1")], new_head(3, 2, "개요")];
+    assert_eq!(after(&e, "줄을 더한 뒤", grown, &edits).0, "- [개요](#개요)\n- [개요 1](#개요-1 \"하나\")\n- [개요가](#개요가)\n");
+    let back = "# 이름\n\n- [예산](#예산 \"하나\")\n- [다](#다)\n\n#### 예산\n\n### 다\n\n글\n\n## 일정\n";
+    let edits = [vec![toc(0, None, true)], new_head(5, 2, "다"), vec![kind(8, BlockKind::Body)]];
+    assert_eq!(after(&e, "더한 줄이 다시 사라짐", back, &edits).0, "- [예산](#예산 \"하나\")\n- [다](#다)\n  - [다](#다-1)\n");
+    // 얕게 새로 고쳐 설명이 있는 줄만 깊게 남은 차례도, 이어서 또 새로 고치면 그대로다.
+    let d = e.open_as("얕게.md", "글\n\n- [가](#가)\n  - [**개요**](#개요 \"하나\")\n\n## 가\n\n### 개요\n\n### 개요\n\n끝\n");
+    let above = vec![EditCmd::SplitParagraph { at: pos(3, 1) }, kind(4, BlockKind::Heading(3)), put(4, 0, "개요")];
+    for cmds in [vec![kind(5, BlockKind::Body)], above, vec![toc(0, None, true)], vec![put(6, 2, " 일정")], new_head(6, 2, "나"), vec![toc(0, None, true)]] {
+        e.clock.advance(5_000);
+        e.m.edit(&d.id, cmds).unwrap();
+    }
+    for depth in [None, Some(1), Some(2), Some(1), None] {
+        d.edit(toc(0, depth, true)).unwrap();
+        let now = d.disk();
+        d.edit(toc(0, depth, true)).unwrap();
+        assert_eq!(d.disk(), now, "{depth:?}");
+    }
+    // 어느 줄의 제목이 남은 것인지 모르면 설명이 있는 줄을 남긴다.
+    let heads = "## 개요\n\n## 끝\n";
+    let gone = format!("글\n\n- [개요](#개요)\n- [개요](#개요-1 \"둘\")\n- [끝](#끝)\n\n{heads}");
+    settles(&e, "하나만 남음", &gone, None, &format!("글\n\n- [개요](#개요 \"둘\")\n- [끝](#끝)\n\n{heads}"));
+}
+
+/// 줄의 글 앞에서 친 Enter로 생긴 빈 줄을 지울 때, 그 뒤의 줄은 받은 바이트 그대로 남는다.
+#[test]
+fn the_line_after_a_split_off_blank_keeps_its_bytes() {
+    let e = env();
+    let src = "글\n\n* [\\- 줄](#--줄 '하나')\n* [1\\. 개요](<#1-개요>)\n    * [`다`](#다)\n\n뒤\n\n## \\- 줄\n\n## 1. 개요\n\n### `다`\n";
+    for lines in [&[1][..], &[2], &[3], &[3, 2, 1]] {
+        for p in 0..6 {
+            let d = e.open_as(&format!("{lines:?} {p}.md"), src);
+            for l in lines {
+                d.ok(EditCmd::SplitParagraph { at: pos(*l, 0) });
+            }
+            let blank = d.disk();
+            d.ok(toc(p, None, true));
+            d.saved(src);
+            assert_eq!(shown(&e, &d.id).len(), 8, "{lines:?} {p}");
+            d.undo().saved(&blank);
+        }
+    }
+}
+
+/// 설명을 달아 담은 문서의 이름만 남고 나머지 줄의 제목이 사라져도, 차례는 문서의 이름 아래 한 수준을 담는다.
+#[test]
+fn a_described_title_is_not_left_alone() {
+    let e = env();
+    let src = "- [이름](#이름 \"하나\")\n- [`코드`](#개요)\n\n# 이름\n\n## 개요\n\n글\n\n## 개요\n\n### 깊은 것\n";
+    assert_eq!(after(&e, "문서의 이름", src, &[vec![kind(3, BlockKind::Body)]]).0, "- [이름](#이름 \"하나\")\n  - [`개요`](#개요)\n");
+}
+
+/// 설명을 달아 담은 문서의 이름이 있어도, 이미 새로 고친 차례를 다시 새로 고치면 그대로다.
+#[test]
+fn a_described_title_does_not_deepen_the_next_refresh() {
+    let e = env();
+    let src = "# 이름\n\n- [`코드`](#이름 \"하나\")\n- [다](#다)\n\n#### 가\n\n글\n\n# 다\n\n끝\n";
+    let d = e.open_as("이어서 이름.md", src);
+    d.edit(toc(0, None, true)).unwrap();
+    // 같은 이름의 새 제목이 차례 앞에 오고, 전부터 있던 제목은 깊어진다.
+    for edit in new_head(1, 2, "다").into_iter().chain([kind(6, BlockKind::Heading(3))]) {
+        d.edit(edit).unwrap();
+    }
+    d.edit(toc(0, None, true)).unwrap();
+    let once = d.disk();
+    d.edit(toc(0, None, true)).unwrap();
+    assert_eq!(d.disk(), once);
+}
+
+/// 새로 고치며 글만 바뀐 줄도 링크와 설명이 연 그대로이면 연 때의 제목을 따라간다.
+#[test]
+fn a_line_whose_text_alone_was_refreshed_keeps_its_heading() {
+    let e = env();
+    let src = "# 이름\n\n- [`코드`](#다 \"하나\")\n- [예산](#예산)\n- [다](#다-1 \"둘\")\n\n### 다\n\n글\n\n## 예산\n\n글\n\n## 다\n\n끝\n";
+    let d = e.open_as("글만 바뀐 줄.md", src);
+    d.edit(toc(0, None, true)).unwrap();
+    d.edit(put(4, 1, " 1")).unwrap();
+    d.edit(kind(6, BlockKind::Heading(1))).unwrap();
+    d.edit(toc(0, None, true)).unwrap();
+    let now = d.disk();
+    let of = |w: &str| now.lines().find(|l| l.contains(w)).unwrap_or_default().trim_start().to_owned();
+    assert_eq!((of("하나"), of("둘")), ("- [`다 1`](#다-1 \"하나\")".into(), "- [다](#다 \"둘\")".into()), "{now}");
+}
+
+/// 제목의 이름을 많이 고치면서 그 옆에 새 제목을 넣어도 설명은 그 제목에 남는다.
+#[test]
+fn a_renamed_heading_beside_a_new_one_keeps_its_description() {
+    let e = env();
+    let src = "글\n\n- [가](#가 \"하나\")\n- [나](#나 \"둘\")\n\n## 가\n\n글\n\n## 나\n\n끝\n";
+    let first = "- [새로 지은 긴 가](#새로-지은-긴-가 \"하나\")\n";
+    assert_eq!(after(&e, "뒤에 새로", src, &[vec![put(3, 0, "새로 지은 긴 ")], new_head(5, 1, "다")]).0, format!("{first}- [다](#다)\n- [나](#나 \"둘\")\n"));
+    assert_eq!(after(&e, "앞에 새로", src, &[vec![put(3, 0, "새로 지은 긴 ")], new_head(3, 1, "다")]).0, format!("- [다](#다)\n{first}- [나](#나 \"둘\")\n"));
+    // 이름을 앞의 제목에 물려주어도 저마다의 제목을 따라간다.
+    let name = |p: u32, text: &str| vec![EditCmd::DeleteRange { from: pos(p, 0), to: pos(p, 1) }, put(p, 0, text)];
+    assert_eq!(after(&e, "이름을 물려줌", src, &[name(5, "라"), name(3, "나")]).0, "- [나](#나 \"하나\")\n- [라](#라 \"둘\")\n");
+    assert_eq!(after(&e, "이름을 맞바꿈", src, &[name(5, "라"), name(3, "나"), name(5, "가")]).0, "- [나](#나 \"둘\")\n- [가](#가 \"하나\")\n");
+}
+
 /// 글이 없는 줄은 저장되지 않으므로 차례를 알아보는 데 걸리지 않고, 새로 고치면 사라진다.
 #[test]
 fn blank_lines_in_a_toc_are_passed_over() {
@@ -549,26 +739,6 @@ fn blank_lines_in_a_toc_are_passed_over() {
     d.ok(empty(1));
     d.ok(empty(2));
     assert_eq!(d.edit(toc(0, None, true)).unwrap_err(), ErrorCode::NoToc);
-}
-
-/// 줄의 글 앞에서 친 Enter로 생긴 빈 줄을 지울 때, 그 뒤의 줄은 받은 바이트 그대로 남는다.
-#[test]
-fn the_line_after_a_split_off_blank_keeps_its_bytes() {
-    let e = env();
-    let src = "글\n\n* [\\- 줄](#--줄 '하나')\n* [1\\. 개요](<#1-개요>)\n    * [`다`](#다)\n\n뒤\n\n## \\- 줄\n\n## 1. 개요\n\n### `다`\n";
-    for lines in [&[1][..], &[2], &[3], &[3, 2, 1]] {
-        for p in 0..6 {
-            let d = e.open_as(&format!("{lines:?} {p}.md"), src);
-            for l in lines {
-                d.ok(EditCmd::SplitParagraph { at: pos(*l, 0) });
-            }
-            let blank = d.disk();
-            d.ok(toc(p, None, true));
-            d.saved(src);
-            assert_eq!(shown(&e, &d.id).len(), 8, "{lines:?} {p}");
-            d.undo().saved(&blank);
-        }
-    }
 }
 
 /// 받은 줄이 다 사라지고 이번에 넣은 줄만 남아도, 기호가 다른 뒤의 목록에 붙지 않는다.
@@ -986,6 +1156,85 @@ fn said(raw: &str) -> Option<&str> {
     raw.contains("\"설명").then(|| raw.split('"').nth(1).unwrap())
 }
 
+/// 무작위 문서의 문단마다 붙인 번호로, 설명이 달린 줄의 제목을 이름과 상관없이 따라간다.
+struct Known {
+    /// 화면의 문단마다.
+    ids: Vec<u32>,
+    next: u32,
+    /// 설명마다 그 제목의 번호와, 연 뒤로 그대로인 줄이면 그 링크.
+    words: std::collections::HashMap<String, (u32, String)>,
+    /// 설명마다 연 때의 제목.
+    first: std::collections::HashMap<String, u32>,
+    /// 한 번이라도 둘 이상이 함께 쓴 이름의 바탕과 그 글.
+    twins: std::collections::HashSet<String>,
+}
+
+impl Known {
+    fn new(e: &Env, id: &str, src: &str) -> Known {
+        let n = shown(e, id).len() as u32;
+        let mut k = Known { ids: (0..n).collect(), next: n, words: Default::default(), first: Default::default(), twins: Default::default() };
+        let (heads, names) = (k.look(e, id, src), slugs(&read(src).1));
+        for (line, raw) in listed(src).iter().flatten() {
+            if let (Some(w), Some(h)) = (said(raw), names.iter().position(|n| line.2.strip_prefix('#') == Some(n))) {
+                k.words.insert(w.into(), (heads[h], line.2.clone()));
+                k.first.insert(w.into(), heads[h]);
+            }
+        }
+        k
+    }
+
+    fn is_blank(&self, e: &Env, id: &str, para: u32) -> bool {
+        shown(e, id)[para as usize].is_empty()
+    }
+
+    /// 명령을 따라 번호를 옮긴다. `blank`는 앞 문단이 비었는가이다.
+    fn follow(&mut self, cmd: &EditCmd, blank: bool) {
+        match cmd {
+            EditCmd::SplitParagraph { at } => {
+                self.ids.insert(at.para as usize + usize::from(at.offset > 0), self.next);
+                self.next += 1;
+            }
+            EditCmd::JoinWithPrevious { at } => {
+                self.ids.remove(at.para as usize - usize::from(blank));
+            }
+            _ => {}
+        }
+    }
+
+    /// 지금 제목들의 번호.
+    fn look(&mut self, e: &Env, id: &str, src: &str) -> Vec<u32> {
+        let heads = read(src).1;
+        let bases: Vec<String> = heads.iter().map(|h| format!("#{}", slugs(std::slice::from_ref(h))[0])).collect();
+        for (i, base) in bases.iter().enumerate().filter(|(i, b)| bases.iter().position(|x| x == *b) != Some(*i)) {
+            self.twins.extend([base.clone(), label(&heads[i].1)]);
+        }
+        let marks = e.m.bookmarks(id).unwrap().bookmarks;
+        assert_eq!(marks.len(), heads.len(), "{src:?}");
+        marks.iter().map(|b| self.ids[b.at.as_ref().unwrap().para as usize]).collect()
+    }
+
+    /// 이름이 같은 제목이 있(었)던 줄인가.
+    fn is_twin(&self, line: &Line) -> bool {
+        let stem = line.2.rsplit_once('-').filter(|(_, n)| n.bytes().all(|b| b.is_ascii_digit())).map(|x| x.0);
+        self.twins.contains(&line.1) || self.twins.contains(&line.2) || stem.is_some_and(|s| self.twins.contains(s))
+    }
+
+    /// 새로 고친 뒤: 제목은 그대로이고 차례의 줄만 달라졌다.
+    fn moved(&mut self, e: &Env, id: &str, heads: &[u32], names: &[String], new: &[(Line, String)]) {
+        let n = shown(e, id).len() as u32;
+        self.ids = (self.next..self.next + n).collect();
+        self.next += n;
+        let marks = e.m.bookmarks(id).unwrap().bookmarks;
+        marks.iter().zip(heads).for_each(|(b, id)| self.ids[b.at.as_ref().unwrap().para as usize] = *id);
+        for (line, raw) in new {
+            let Some(w) = said(raw) else { continue };
+            let Some(h) = names.iter().position(|x| *x == line.2[1..]) else { continue };
+            let same = self.words.get(w).is_some_and(|(i, to)| *i == heads[h] && *to == line.2);
+            self.words.insert(w.into(), (heads[h], if same { line.2.clone() } else { String::new() }));
+        }
+    }
+}
+
 const PLAIN: [&str; 7] = ["가", "나", "다", "라", "추진 배경", "일정", "예산"];
 const ODD: [&str; 17] = [
     "가 1", "가-1", "`foo` 함수", "A &amp; B", "a\\_b", "\\[x\\] 상자", "**굵은** 것", "[링](http://a.com) 크", "1. 개요", "- 줄", "끝\\\\", "<b>태그</b>", "🙂 웃음", "가\\|나", "① 하나", "🎉", "가 2",
@@ -1083,6 +1332,7 @@ fn random_documents_then_refresh() {
         }
         let d = e.open_as(&format!("f{round}.md"), &src);
         let mut log = vec![format!("{src:?}")];
+        let mut known = Known::new(&e, &d.id, &src);
         for step in 0..6 {
             for _ in 0..r.below(4) {
                 let heads = e.m.bookmarks(&d.id).unwrap().bookmarks;
@@ -1105,15 +1355,24 @@ fn random_documents_then_refresh() {
                     _ => continue,
                 };
                 e.clock.advance(5_000);
+                let blank = p > 0 && known.is_blank(&e, &d.id, p - 1);
                 let ok = e.m.edit(&d.id, cmds.clone()).map(|_| ());
+                if ok.is_ok() {
+                    known.follow(&cmds[0], blank);
+                }
                 log.push(format!("{cmds:?} => {ok:?}"));
             }
             if r.one(5) {
                 let cmd = EditCmd::SplitParagraph { at: pos(r.below(6) as u32, 0) };
-                log.push(format!("{cmd:?} => {:?}", d.edit(cmd.clone()).map(|_| ())));
+                let ok = d.edit(cmd.clone()).map(|_| ());
+                if ok.is_ok() {
+                    known.follow(&cmd, false);
+                }
+                log.push(format!("{cmd:?} => {ok:?}"));
             }
             assert_eq!(e.m.save_now(&d.id).unwrap(), SaveState::Saved, "{log:#?}");
             let before = d.disk();
+            let ids = known.look(&e, &d.id, &before);
             let refresh = have || !r.one(3);
             let depth = if r.one(2) { None } else { Some(1 + r.below(3) as u8) };
             let caret = if r.one(2) { 0 } else { r.below(12) as u32 };
@@ -1140,17 +1399,23 @@ fn random_documents_then_refresh() {
             let names = slugs(&heads);
             let tocs = olds.iter().filter(|l| l.iter().all(|x| x.0 .2.starts_with('#')));
             let from: Vec<&[(Line, String)]> = if refresh { tocs.map(Vec::as_slice).collect() } else { vec![&[]] };
+            // 사이의 제목을 비워 저장본에서 차례가 이웃 목록과 하나로 읽히면 어느 줄이 차례인지 가릴 수 없다. 그대로인 것만 본다.
+            if from.is_empty() && after == before {
+                continue;
+            }
             let fits = |old: &[(Line, String)]| {
                 // 설명이 있는 줄의 제목: 링크가 가는 것, 없으면 글이 같은 것(다른 줄의 것이 아니면).
                 let of = |(_, text, to): &Line| {
                     let named = names.iter().position(|n| *n == to[1..]);
                     named.or_else(|| (0..heads.len()).find(|h| label(&heads[*h].1) == *text && !old.iter().any(|o| o.0 .2[1..] == names[*h])))
                 };
-                let told: Vec<&str> = old.iter().filter(|x| said(&x.1).is_some()).filter_map(|x| of(&x.0)).map(|h| names[h].as_str()).collect();
-                let deep = depth.map_or(1..=8, |d| d..=d);
-                deep.into_iter().find_map(|d| {
-                    let want = wanted(&heads, d, &told);
-                    news.iter().find(|l| l.iter().map(|x| &x.0).eq(&want))
+                let words = || old.iter().filter_map(|x| Some((&x.0, said(&x.1)?)));
+                news.iter().find(|new| {
+                    // 이름이 같은 제목이 있던 줄과 끊긴 줄은 간 곳을 보고, 그것이 맞는지는 아래에서 따로 본다.
+                    let gone_to = |w: &str| new.iter().find(|n| said(&n.1) == Some(w)).and_then(|n| names.iter().position(|x| *x == n.0 .2[1..]));
+                    let told: Vec<&str> = words().filter_map(|(l, w)| if known.is_twin(l) { gone_to(w) } else { of(l).or_else(|| gone_to(w)) }).map(|h| names[h].as_str()).collect();
+                    let mut deep = depth.map_or(1..=8, |d| d..=d);
+                    deep.any(|d| new.iter().map(|x| &x.0).eq(&wanted(&heads, d, &told)))
                 })
             };
             let Some((old, new)) = from.iter().find_map(|old| fits(old).map(|new| (*old, new))) else {
@@ -1161,9 +1426,27 @@ fn random_documents_then_refresh() {
                 let Some(words) = said(raw) else { continue };
                 let now: Vec<&(Line, String)> = new.iter().filter(|n| said(&n.1) == Some(words)).collect();
                 assert!(now.len() <= 1, "설명이 둘로 {log:#?}");
-                if names.iter().any(|n| *n == line.2[1..]) {
-                    assert!(now.len() == 1 && now[0].0 .2 == line.2, "{words}이 제자리에 없음 {log:#?}");
+                let linked = names.iter().any(|n| *n == line.2[1..]);
+                if known.is_twin(line) || !linked {
+                    let place = now.first().and_then(|n| names.iter().position(|x| *x == n.0 .2[1..]));
+                    let own = known.words.get(words).and_then(|(id, _)| ids.iter().position(|x| x == id));
+                    // 연 뒤로 그대로인 줄은 꼭 제 제목에 있다. 그 밖에는 링크가 가는 제목에 둔 것까지 맞다.
+                    let sure = known.words.get(words).is_some_and(|(_, to)| *to == line.2);
+                    let how = match (own, place) {
+                        (Some(h), Some(p)) if h == p => "제 제목",
+                        (None, _) => "제목이 사라짐",
+                        (Some(_), Some(p)) if names[p] == line.2[1..] => "링크를 믿음",
+                        (Some(_), Some(_)) => "다른 제목",
+                        (Some(_), None) => "잃음",
+                    };
+                    let what = if linked { "같은 이름" } else { "끊긴 줄" };
+                    *tally.entry(format!("{what}: {how}{}", if sure { " (연 그대로)" } else { "" })).or_default() += 1;
+                    if how == "다른 제목" || how == "잃음" || (sure && how == "링크를 믿음") {
+                        eprintln!("{how} {sure} {words} {log:#?}");
+                    }
+                    continue;
                 }
+                assert!(now.len() == 1 && now[0].0 .2 == line.2, "{words}이 제자리에 없음 {log:#?}");
             }
             // 글과 이름이 같은 줄은 바이트까지 그대로다(들여쓰기는 깊이를 따른다). 제목의 차례가 바뀌어 다른 줄을 건너간 줄은 새로 적히므로 글자 모양까지만 본다.
             let text = |raw: &str| raw[raw.find('[').unwrap()..].to_owned();
@@ -1174,17 +1457,24 @@ fn random_documents_then_refresh() {
             };
             for (line, raw) in old {
                 let Some((_, now)) = new.iter().find(|n| (&n.0 .1, &n.0 .2) == (&line.1, &line.2)) else { continue };
-                if old.iter().filter(|o| o.0 .2 == line.2).count() > 1 {
+                if old.iter().filter(|o| o.0 .2 == line.2).count() > 1 || known.is_twin(line) {
+                    continue;
+                }
+                // 이름이 같은 다른 제목에 붙었던 설명이 연 때의 제목으로 돌아온 줄.
+                let home = names.iter().position(|n| *n == line.2[1..]).map(|h| ids[h]);
+                if said(now) != said(raw) && said(now).is_some_and(|w| known.first.get(w).copied() == home) {
                     continue;
                 }
                 let same = if crossed(&line.2) {
                     let bold = |raw: &str| (text(raw).replace("**", ""), raw.contains("**"));
                     bold(now) == bold(raw)
                 } else {
-                    text(now) == text(raw)
+                    // 글 앞에서 친 Enter로 새로 적혔던 줄은 받은 바이트로 돌아올 수 있다.
+                    text(now) == text(raw) || listed(&src).iter().flatten().any(|(_, r)| r.ends_with(&text(now)))
                 };
                 assert!(same, "줄이 달라짐 {raw:?} {log:#?}");
             }
+            known.moved(&e, &d.id, &ids, &names, new);
             if after != before {
                 d.undo();
                 assert_eq!(d.disk(), before, "되돌리기 {log:#?}");

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use crate::engine::{DocEngine, EngineError, ParaKind};
 use crate::link::openable;
+use crate::markdown::map::BareHead;
 use crate::markdown::{link_address, link_tail, Rich};
 use crate::protocol::{CharProps, EditCmd, ErrorCode, TextPos};
 
@@ -51,7 +52,7 @@ fn stays(c: char) -> bool {
 }
 
 /// 제목 글을 링크가 가리키는 이름으로: 소문자로 바꾸고 `stays`인 글자만 남기며 빈칸은 `-`로 적는다. GitHub의 규칙이다.
-fn slug(text: &str) -> String {
+pub(super) fn slug(text: &str) -> String {
     text.to_lowercase().chars().filter_map(|c| if c == ' ' { Some('-') } else { Some(c).filter(|c| stays(*c)) }).collect()
 }
 
@@ -78,17 +79,33 @@ pub(super) struct Heading {
 
 /// 문서의 제목들을 차례로.
 pub(super) fn headings(md: &MdDoc, engine: &DocEngine) -> Vec<Heading> {
+    let paras = (0..engine.top_count() as u32).filter_map(|para| {
+        let Some(ParaKind::Heading(level)) = engine.para_kind(para) else { return None };
+        // 태그나 그림이 든 제목은 고칠 수 없으므로 연 그대로다.
+        Some((para, level, engine.para_rich(para)?, md.bare_head(engine, para)))
+    });
+    named(paras)
+}
+
+/// 연 원문의 제목들. `para`는 블록의 번호다.
+pub(super) fn first_headings(md: &MdDoc) -> Vec<Heading> {
+    let blocks = md.map.block_list().iter().zip(&md.kinds).enumerate();
+    named(blocks.filter_map(|(i, (b, kind))| {
+        let ParaKind::Heading(level) = *kind else { return None };
+        Some((i as u32, level, b.rich(), md.map.bare_head(i).filter(|_| md.locked[i])))
+    }))
+}
+
+/// (문단, 수준, 글, 태그와 그림을 뺀 글)의 제목들에 이름을 단다.
+fn named<'a>(heads: impl Iterator<Item = (u32, u8, Rich, Option<&'a BareHead>)>) -> Vec<Heading> {
     let mut seen: HashMap<String, u32> = HashMap::new();
     let mut olds: HashMap<String, u32> = HashMap::new();
-    let one = |para: u32| {
-        let Some(ParaKind::Heading(level)) = engine.para_kind(para) else { return None };
-        let rich = engine.para_rich(para)?;
+    let one = |(para, level, rich, bare): (u32, u8, Rich, Option<&BareHead>)| {
         let text = rich.text.trim().replace('\n', " ");
         if text.is_empty() {
             return None;
         }
-        // 태그나 그림이 든 제목은 고칠 수 없으므로 연 그대로다.
-        let (bare, anchors) = match md.bare_head(engine, para) {
+        let (bare, anchors) = match bare {
             Some(b) => (b.text.clone(), b.anchors.clone()),
             // 원문의 줄바꿈과 줄 나눔은 이름에 남지 않는다.
             None => (rich.chars().map(|(c, m)| if m.soft { '\n' } else { c }).collect::<String>().trim().to_owned(), Vec::new()),
@@ -105,7 +122,7 @@ pub(super) fn headings(md: &MdDoc, engine: &DocEngine) -> Vec<Heading> {
         let old = if *n == 0 { old } else { format!("{old}-{n}") };
         Some(Heading { para, level, text, label: bare.replace('\n', " ").trim().to_owned(), slug, old, anchors })
     };
-    (0..engine.top_count() as u32).filter_map(one).collect()
+    heads.filter_map(one).collect()
 }
 
 /// 링크의 `#` 뒤 이름으로 제목을 찾는 표. 같은 이름이면 파일에 적는 이름, 전에 적던 이름, 글, 제목에 단 이름의 차례로 앞선다.
