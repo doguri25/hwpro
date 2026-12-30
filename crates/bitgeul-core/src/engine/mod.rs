@@ -278,6 +278,8 @@ impl DocEngine {
         let pages = collect_pages(&core)
             .map_err(|e| EngineError::new(ErrorCode::Corrupt, e.detail))?;
         let section_count = core.document().sections.len();
+        let bare = core.document().sections.iter().map(|s| format == DocFormat::Hwpx && s.paragraphs.iter().all(|p| p.line_segs.is_empty()));
+        let journal = EditJournal::new(section_count).of(format).with_bare(bare.collect());
         let snapshot_cap = history::snapshot_cap(weigh::copy_of(core.document()));
 
         Ok(DocEngine {
@@ -292,7 +294,7 @@ impl DocEngine {
             editability: editability_of(format, distribution, &bytes),
             original: bytes,
             revision: 0,
-            journal: EditJournal::new(section_count).of(format),
+            journal,
             capture_opts: capture_options(),
             #[cfg(feature = "testkit")]
             r0: None,
@@ -1623,7 +1625,7 @@ impl DocEngine {
         let seals = self.seals.iter().flatten();
         let sections = self.core.document_mut().sections.iter_mut();
         sections.zip(seals).filter(|(s, _)| s.raw_stream.is_some()).for_each(|(s, seal)| s.raw_provenance.clone_from(seal));
-        let settled = self.settle_pages();
+        let settled = self.settle_pages().and(self.drop_own_lines());
         let ended = host_row::finish(&mut self.core, &mut self.journal);
         self.kept = redraw::Kept::default();
         ended?;

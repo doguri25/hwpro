@@ -124,6 +124,8 @@ pub struct EditJournal {
     pub(super) signed: BTreeSet<u32>,
     /// hwpx 문서인가. 문서를 열 때 정한다.
     pub(super) hwpx: bool,
+    /// 구역마다, 본문에 줄 배치를 하나도 받지 않은 hwpx인가(`DocEngine::drop_own_lines`). 문서를 열 때 정하고 되돌리지 않는다.
+    pub(super) bare: Vec<bool>,
     /// 글을 고친 메모의 번호. hwp는 메모의 글을 걸린 문단과 따로 적어, 어느 것을 고쳤는지 문단의 지도로는 알 수 없다. 되돌려도 남는다: 병합은
     /// 글이 정말 다를 때만 고친 것으로 본다(`preserve/memo_tail.rs`).
     memos: BTreeSet<u32>,
@@ -167,6 +169,10 @@ impl EditJournal {
     /// 그 형식의 문서를 고치는 지도.
     pub(super) fn of(self, format: DocFormat) -> EditJournal {
         EditJournal { hwpx: format == DocFormat::Hwpx, ..self }
+    }
+
+    pub(super) fn with_bare(self, bare: Vec<bool>) -> EditJournal {
+        EditJournal { bare, ..self }
     }
 
     pub(crate) fn set_marked(&mut self) {
