@@ -391,6 +391,10 @@ impl<'a> Reader<'a> {
     fn pic(&mut self, pic: &'a Picture) -> What<'a> {
         let turned = shape_of(self.core, pic).angle > 0 || pic.shape_attr.horz_flip || pic.shape_attr.vert_flip;
         self.turned += u32::from(turned);
+        // 그림에 걸린 링크를 적는 쓰기는 없다.
+        if pic.href.as_deref().is_some_and(|h| !h.trim().is_empty()) {
+            self.lose(ConvertThing::Link);
+        }
         What::Picture(Pic { of: pic, place: &pic.common, seen: seen_of(self.core, pic) })
     }
 

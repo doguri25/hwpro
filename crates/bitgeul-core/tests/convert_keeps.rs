@@ -666,3 +666,22 @@ fn a_picture_from_outside_the_folder_is_told() {
     let outside = 1 + u32::from(cfg!(unix));
     assert!(notes.contains(&format!(r#"{{"kind":"outside","count":{outside}}}"#)), "{notes:?}");
 }
+
+/// 그림에 걸린 링크(hwpx의 `href`)는 옮기지 않으니 센다.
+#[test]
+fn a_link_on_a_picture_is_told() {
+    for (href, want) in [("https://example.com/", vec![note("lost", "link", 1)]), ("", vec![])] {
+        let mut d = core(&shaped(true, t::png_bytes(8, 8), PicCrop::default(), None, false));
+        for c in d.document_mut().sections[0].paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            if let Control::Picture(p) = c {
+                p.href = Some(href.to_owned());
+            }
+        }
+        d.document_mut().sections[0].raw_stream = None;
+        let b = d.export_hwpx_native().unwrap();
+        for to in [DocFormat::Odt, DocFormat::Markdown] {
+            let notes = said(&made(&b, to).notes);
+            assert_eq!(notes.into_iter().filter(|n| n.contains("link")).collect::<Vec<_>>(), want, "{to:?}");
+        }
+    }
+}
