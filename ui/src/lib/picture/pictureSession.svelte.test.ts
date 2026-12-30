@@ -160,6 +160,55 @@ describe('PictureSession', () => {
     expect(editCmds(fake).flat().some((c) => c.kind === 'SetPicture')).toBe(false);
   });
 
+  // 놓자마자 다시 끌면 앞의 고침이 아직 오가는 중이다. 둘째 끌기는 앞의 것이 놓인 모양에서 이어진다.
+  for (const when of ['둘째를 놓을 때도 가는 중', '둘째를 끄는 동안 끝남'] as const) {
+    test(`a second drag right after the first is kept: ${when}`, async () => {
+      const { fake, ed, s, ref } = await setup('wrap');
+      s.select(ref);
+      const start = s.selected!;
+      const pull = (dx: number) => {
+        const it = s.selected!;
+        s.beginDrag('e', it.x + it.width, it.y, ed.revision, { width: 794, height: 1123 });
+        s.dragTo(it.x + it.width + dx, it.y);
+      };
+      fake.setLatency(20);
+      pull(40);
+      const first = s.endDrag(ed);
+      expect(ed.quiet).toBe(false);
+      pull(-10);
+      expect(s.drag!.rect.width).toBeCloseTo(start.width + 30);
+      if (when === '둘째를 끄는 동안 끝남') await first;
+      const second = s.endDrag(ed);
+      // 기다리는 동안 테는 놓은 자리에 있다.
+      expect(s.drag?.rect.width ?? s.selected!.width).toBeCloseTo(start.width + 30);
+      await Promise.all([first, second]);
+      fake.setLatency(0);
+      await wait(60);
+      expect(s.drag).toBeNull();
+      expect(editCmds(fake).flat().filter((c) => c.kind === 'SetPicture')).toHaveLength(2);
+      expect(s.selected!.width).toBeCloseTo(start.width + 30, 0);
+    });
+  }
+
+  test('a second drag is dropped when something else was edited after the first', async () => {
+    const { fake, ed, s, ref } = await setup('wrap');
+    s.select(ref);
+    const start = s.selected!;
+    fake.setLatency(20);
+    s.beginDrag('e', 0, 0, ed.revision, { width: 794, height: 1123 });
+    s.dragTo(40, 0);
+    const first = s.endDrag(ed);
+    s.beginDrag('e', 0, 0, ed.revision, { width: 794, height: 1123 });
+    s.dragTo(-10, 0);
+    const typed = ed.applyBatch([{ kind: 'InsertText', at: pos(1, 0), text: '가' }]);
+    await Promise.all([first, s.endDrag(ed), typed]);
+    fake.setLatency(0);
+    await wait(60);
+    expect(s.drag).toBeNull();
+    expect(editCmds(fake).flat().filter((c) => c.kind === 'SetPicture')).toHaveLength(1);
+    expect(s.selected!.width).toBeCloseTo(start.width + 40, 0);
+  });
+
   test('inline picture body does not move; locked picture does not drag', async () => {
     const { ed, s, ref } = await setup('inline');
     s.select(ref);
