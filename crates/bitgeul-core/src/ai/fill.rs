@@ -6,7 +6,7 @@
 //! - 문서에서 나가는 것은 빈칸의 이름표뿐이다. 문서의 다른 글은 보내지 않는다. 규칙(`crate::form`)이 이미 채운 빈칸은 보내지 않는다.
 //! - **지어낸 값이 골라진 채 오지 않는다.** 값이 자료에 적힌 그대로가 아니면(고쳐 적었거나 지어냈으면) `sure: false`로 주고, 화면은 그것을 골라
 //!   두지 않는다. 글자가 차례로 있어도 낱말의 끝을 넘어 이어 붙이거나(`김철 수신`의 `김철수`) 낱말의 가운데를 떼어 낸 것은 그대로가 아니다
-//!   ([`as_written`]). 자료에 없는 숫자가 든 값은 버린다.
+//!   ([`as_written`]). 자료에 없는 숫자가 든 값은 버린다. 같은 수를 다르게 적은 것(`2026-03-02`와 `2026. 3. 2.`)은 버리지 않고 `sure: false`로 준다.
 //! - 모르는 빈칸 번호, 같은 빈칸에 둘째로 온 값, 모르는 자리표가 든 값은 버린다. 틀에 안 맞으면 답 전체가 `AI_REFUSED`.
 
 use serde::Deserialize;
@@ -155,29 +155,66 @@ struct Letter {
     c: char,
     /// 앞 글자와 떨어져 있다(사이에 빈칸이나 기호가 있거나 맨 앞이다).
     apart: bool,
+    /// 앞 글자와의 사이에 든 빈칸과 기호.
+    gap: String,
 }
 
-/// 빈칸과 기호를 뺀 글자들. 보이지 않는 글자는 없는 것으로 본다.
-fn letters(s: &str) -> Vec<Letter> {
-    let (mut out, mut apart) = (Vec::new(), true);
+/// 빈칸과 기호를 뺀 글자들과, 끝 글자 뒤에 남은 기호. 보이지 않는 글자는 없는 것으로 본다.
+fn letters(s: &str) -> (Vec<Letter>, String) {
+    let (mut out, mut gap) = (Vec::new(), String::new());
     for c in s.chars().filter(|c| !is_hidden(*c)) {
         if !c.is_alphanumeric() {
-            apart = true;
+            gap.push(match c {
+                '\u{2010}'..='\u{2015}' | '\u{2212}' | '－' => '-',
+                '～' | '〜' | '∼' => '~',
+                '％' => '%',
+                '：' => ':',
+                '／' => '/',
+                '，' => ',',
+                c => c,
+            });
             continue;
         }
         for c in c.to_lowercase() {
-            out.push(Letter { c, apart });
-            apart = false;
+            let gap = std::mem::take(&mut gap);
+            out.push(Letter { c, apart: out.is_empty() || !gap.is_empty(), gap });
         }
     }
-    out
+    (out, gap)
 }
 
-/// 값 바로 뒤에 붙어 있어도 되는 조사와 어미의 첫머리("홍길동이고", "교사다", "3일까지").
-const TAILS: [&str; 33] = [
-    "은", "는", "이", "가", "을", "를", "의", "에", "와", "과", "도", "로", "으로", "만", "까지", "부터", "께", "라", "고", "며", "다", "입", "예요", "였", "인", "임", "요", "님", "씨", "하고",
-    "처럼", "보다", "마다",
+/// 이름과 수 뒤에 붙는 조사. 이어 붙기도 한다(`까지는`, `에서의`).
+#[rustfmt::skip]
+const PARTICLES: &[&str] = &[
+    "은", "는", "이", "가", "을", "를", "의", "에", "와", "과", "도", "로", "으로", "만", "까지", "부터", "께", "께서", "에서", "에게", "한테", "이랑", "하고", "처럼", "보다", "마다", "로서", "으로서",
+    "로써", "으로써", "이나", "이든지", "이야", "뿐", "밖에", "마저", "조차", "대로", "이라도", "라도", "씩", "정도", "쯤", "가량", "이내",
 ];
+/// 말을 맺거나 잇는 `이다`의 꼴. `…`로 끝난 것은 뒤에 무엇이 와도 된다.
+#[rustfmt::skip]
+const COPULAS: &[&str] = &[
+    "고", "며", "다", "요", "인", "임", "이고…", "이며…", "이다…", "이라…", "이에요…", "예요…", "에요…", "이었…", "이였…", "였…", "인데…", "인지…", "입니…", "임을", "라고…", "라는…", "라며", "라서", "라면", "이요",
+    "이자",
+];
+/// 이름 뒤에 붙는 부르는 말. 뒤의 넷은 이름의 끝 글자이기도 해서 앞이 세 글자 이상일 때만 본다(`김소양`의 `김소`).
+const TITLES: &[&str] = &["님", "씨", "선생님", "선생", "군", "양", "랑", "야"];
+const NAME_ENDS: usize = 4;
+/// 날짜와 때 뒤에 붙는 말. `반`은 수를 바꾸므로 아니다(`10시반`).
+const TIMES: &[&str] = &["자", "경"];
+
+/// 글자 `value` 바로 뒤에 붙은 `rest`가 값이 아닌 말(조사, 어미, 부르는 말)뿐인가.
+fn is_tail(rest: &str, value: &[Letter]) -> bool {
+    fn particles(rest: &str) -> bool {
+        rest.is_empty() || PARTICLES.iter().any(|t| rest.strip_prefix(t).is_some_and(particles))
+    }
+    let plain = |rest: &str| particles(rest) || COPULAS.iter().any(|t| t.strip_suffix('…').map_or(rest == *t, |t| rest.starts_with(t)));
+    let counts = value.iter().any(|l| l.c.is_numeric());
+    let extra = match counts {
+        true => TIMES,
+        false if value.len() > 2 => TITLES,
+        false => &TITLES[..TITLES.len() - NAME_ENDS],
+    };
+    plain(rest) || extra.iter().any(|t| rest.strip_prefix(t).is_some_and(plain))
+}
 
 /// `at` 바로 앞에서 낱말이 갈리는가. 숫자와 글자, 로마자와 한글 사이도 갈린다("총5명").
 fn is_edge(text: &[Letter], at: usize) -> bool {
@@ -185,20 +222,52 @@ fn is_edge(text: &[Letter], at: usize) -> bool {
     at == 0 || text.get(at).is_none_or(|l| l.apart || kind(l) != kind(&text[at - 1]))
 }
 
-/// 값이 자료에 적힌 그대로인가. 낱말의 처음에서 시작해 낱말의 끝이나 조사 앞에서 끝나고, 자료에서 떨어진 글자를 이어 붙이지 않았다. 떨어진 자리에
-/// 든 것(빈칸, 붙임표, 온점)과 대소문자는 달라도 되고, 자료에서 붙여 쓴 것을 띄어 써도 된다.
-fn as_written(text: &[Letter], value: &[Letter]) -> bool {
-    let ends = |at: usize| {
-        let rest: String = text[at..].iter().take_while(|l| !l.apart).map(|l| l.c).collect();
-        is_edge(text, at) || TAILS.iter().any(|t| rest.starts_with(t))
-    };
-    let same = |w: &[Letter]| w.iter().zip(value).enumerate().all(|(i, (a, b))| a.c == b.c && (i == 0 || b.apart || !a.apart));
-    !value.is_empty() && text.windows(value.len()).enumerate().any(|(at, w)| same(w) && is_edge(text, at) && ends(at + value.len()))
+/// `at` 바로 앞이 한 수의 가운데인가: 숫자 사이에 자릿점, 소수점, 붙임표 따위만 있다(`1,234`, `3.5`, `10:30`).
+fn mid_number(text: &[Letter], at: usize) -> bool {
+    let digit = |i: usize| text.get(i).is_some_and(|l| l.c.is_numeric());
+    at > 0 && digit(at - 1) && digit(at) && matches!(text[at].gap.as_str(), "," | "." | "-" | ":" | "/")
 }
 
-/// 이어진 숫자들.
-fn numbers(s: &str) -> impl Iterator<Item = &str> {
-    s.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty())
+/// 수의 뜻을 바꾸는 단위 기호.
+fn units(gap: &str) -> String {
+    gap.chars().filter(|c| "%‰°′″₩$€£¥".contains(*c)).collect()
+}
+
+/// 값이 자료에 적힌 그대로인가. 낱말의 처음에서 시작해 낱말의 끝이나 조사 앞에서 끝나고, 자료에서 떨어진 글자를 이어 붙이지 않았다. 떨어진 자리에
+/// 든 것(빈칸, 붙임표, 온점)과 대소문자는 달라도 되고, 자료에서 붙여 쓴 것을 띄어 써도 된다. 숫자 사이의 다른 기호(`~`, `:`, `/`, 자릿점)는 같아야 하고,
+/// 수의 가운데에서 시작하거나 끝나지 않으며, 빼기표와 단위 기호를 더하거나 빼지 않았다.
+fn as_written((text, tail): &(Vec<Letter>, String), (value, after): &(Vec<Letter>, String)) -> bool {
+    let digit = |l: &Letter| l.c.is_numeric();
+    let marks = |l: &Letter| l.gap.chars().filter(|c| !c.is_whitespace() && !matches!(c, '-' | '.' | '(' | ')')).collect::<String>();
+    let same = |at: usize| {
+        value.iter().enumerate().all(|(i, b)| {
+            let a = &text[at + i];
+            let numbers = i > 0 && digit(b) && digit(&value[i - 1]);
+            a.c == b.c && (i == 0 || (if numbers { a.apart == b.apart && marks(a) == marks(b) } else { b.apart || !a.apart }))
+        })
+    };
+    let starts = |at: usize| {
+        let (a, b) = (&text[at], &value[0]);
+        let minus = |l: &Letter| digit(l) && l.gap.ends_with('-');
+        is_edge(text, at) && !mid_number(text, at) && minus(a) == minus(b) && units(&a.gap).ends_with(&units(&b.gap))
+    };
+    let ends = |at: usize| {
+        let rest: String = (at..text.len()).take_while(|i| !is_edge(text, *i)).map(|i| text[i].c).collect();
+        let unit = units(text.get(at).map_or(tail, |l| &l.gap)).starts_with(&units(after));
+        unit && !mid_number(text, at) && (is_edge(text, at) || is_tail(&rest, value))
+    };
+    !value.is_empty() && (0..(text.len() + 1).saturating_sub(value.len())).any(|at| same(at) && starts(at) && ends(at + value.len()))
+}
+
+/// 이어진 숫자들(앞의 0을 뗀 것). `whole`이면 자릿점으로 나눈 것을 하나로 읽는다(`1,234,560`).
+fn numbers(s: &str, whole: bool) -> Vec<String> {
+    let parts: Vec<&str> = s.split(|c: char| !c.is_ascii_digit() && !(whole && c == ',')).collect();
+    let grouped = |p: &str| {
+        let mut groups = p.split(',');
+        groups.next().is_some_and(|g| (1..=3).contains(&g.len())) && groups.all(|g| g.len() == 3)
+    };
+    let split = parts.into_iter().flat_map(|p| if grouped(p) { vec![p.replace(',', "")] } else { p.split(',').map(str::to_owned).collect() });
+    split.filter(|n| !n.is_empty()).map(|n| Some(n.trim_start_matches('0')).filter(|n| !n.is_empty()).unwrap_or("0").to_owned()).collect()
 }
 
 fn check(answer: &str, f: &Filling) -> Result<Filled, ErrorCode> {
@@ -206,7 +275,9 @@ fn check(answer: &str, f: &Filling) -> Result<Filled, ErrorCode> {
     // 모르는 자리표가 든 말은 무엇을 가리키는지 알 수 없어 보이지 않는다(고치기의 까닭 글과 같다).
     let note = mask::unmask(&f.mapping, &reply.note).unwrap_or_default();
     let mut out = Filled { fills: Vec::new(), note: shown(&super::summary::tidy(&note)), dropped: 0 };
-    let known: Vec<&str> = numbers(&f.raw).collect();
+    let (parts, wholes) = (numbers(&f.raw, false), numbers(&f.raw, true));
+    // 자릿점만 다르게 적은 같은 수도 자료의 수다.
+    let made_up = |v: &str| numbers(v, true).iter().any(|n| !wholes.contains(n)) && numbers(v, false).iter().any(|n| !parts.contains(n));
     let text = letters(&f.raw);
     for raw in reply.fills {
         let blank = f.blanks.iter().find(|(k, ..)| raw.blank == format!("b{}", k + 1)).map(|b| b.0);
@@ -220,7 +291,7 @@ fn check(answer: &str, f: &Filling) -> Result<Filled, ErrorCode> {
             continue;
         }
         let twice = out.fills.iter().any(|x| x.blank == blank);
-        let strange = numbers(&value).any(|n| !known.contains(&n)) || value.chars().any(is_hidden);
+        let strange = made_up(&value) || value.chars().any(is_hidden);
         if twice || strange || value.chars().count() > MAX_VALUE {
             out.dropped += 1;
             continue;
@@ -342,6 +413,103 @@ mod tests {
         // 숫자를 이어 적은 것은 자료에 없는 숫자라 버린다. 날짜의 글 사이 빈칸을 없앤 것은 확인하게 한다.
         assert_eq!(sure("전화 010-1234-5678", "01012345678"), None);
         assert_eq!(sure("2026년 1월 5일", "2026년1월5일"), Some(false));
+    }
+
+    /// 뒤에 붙은 말이 조사나 부르는 말이면 그대로 옮긴 값이다. 이름이나 수의 끝을 떼어 낸 것은 아니다.
+    #[test]
+    fn what_follows_a_copied_value() {
+        for (material, value) in [
+            ("홍길동이랑 김철수랑 왔다", "김철수"),
+            ("홍길동이랑 김철수랑 왔다", "홍길동"),
+            ("홍길동선생님께서는", "홍길동"),
+            ("홍길동군은 5학년", "홍길동"),
+            ("홍길동한테 말함", "홍길동"),
+            ("이름은 김철수야", "김철수"),
+            ("담당은 가온이에요", "가온"),
+            ("담당은 가온이라고 합니다", "가온"),
+            ("한 반에 30명씩", "30명"),
+            ("30명정도 옵니다", "30명"),
+            ("3월 2일자 공문", "3월 2일"),
+            ("10시경에", "10시"),
+            ("3월 2일까지는", "3월 2일"),
+            ("강당에서의 행사", "강당"),
+        ] {
+            assert_eq!(sure(material, value), Some(true), "{material:?} {value:?}");
+        }
+        for (material, value) in [
+            ("이름은 이다은입니다", "이다"),
+            ("이름은 정보라입니다", "정보"),
+            ("이름은 김소양입니다", "김소"),
+            ("이름은 김은경입니다", "김은"),
+            ("이름은 이사랑입니다", "이사"),
+            // 열 시가 아니다.
+            ("10시반에 모임", "10시"),
+        ] {
+            assert_eq!(sure(material, value), Some(false), "{material:?} {value:?}");
+        }
+    }
+
+    /// 숫자 사이의 기호가 다르거나 수의 앞뒤가 잘렸거나 단위가 더 붙은 값은 다른 값이다.
+    #[test]
+    fn a_changed_number_is_not_as_written() {
+        for (material, value) in [
+            ("3~5명", "3.5명"),
+            ("3~5명", "3-5명"),
+            ("예산 1,234,567원", "234,567원"),
+            ("예산 1,234,567원", "567원"),
+            ("예산 1,234,567원", "1,234"),
+            ("예산 1,234,567원", "1.234.567원"),
+            ("사이 3.5점", "5점"),
+            ("사이 3.5점", "3"),
+            ("기온 -5도", "5도"),
+            ("기온 −5도", "5도"),
+            ("기온 5도", "-5도"),
+            ("10:30", "10.30"),
+            ("10:30", "30"),
+            ("3/4", "3.4"),
+            ("참가자 50", "50%"),
+            ("참가자 50", "$50"),
+            ("전화 010-1234-5678", "1234-5678"),
+        ] {
+            assert_eq!(sure(material, value), Some(false), "{material:?} {value:?}");
+        }
+        for (material, value) in [
+            ("3~5명", "3~5명"),
+            ("3 ~ 5명", "3~5명"),
+            ("3～5명", "3~5명"),
+            ("9:00~10:30", "10:30"),
+            ("9:00~10:30", "9:00"),
+            ("예산 1,234,567원", "1,234,567원"),
+            ("기온 -5도", "-5도"),
+            ("기온 -5도", "−5도"),
+            ("인원 - 30명", "30명"),
+            ("참석률 50%", "50%"),
+            ("참석률 50％입니다", "50%"),
+            ("1. 30명", "30명"),
+            ("3/4", "3/4"),
+            ("2026.3.2.(월) 14:00", "2026. 3. 2."),
+            ("2026. 3. 2.(월) 14:00", "14:00"),
+        ] {
+            assert_eq!(sure(material, value), Some(true), "{material:?} {value:?}");
+        }
+    }
+
+    /// 같은 날짜와 금액을 다르게 적은 값은 버리지 않고 확인하게 한다. 자료에 없는 수는 버린다.
+    #[test]
+    fn the_same_number_written_differently_is_kept() {
+        for (material, value) in [
+            ("일시 2026-03-02", "2026. 3. 2."),
+            ("일시 2026.03.02", "2026년 3월 2일"),
+            ("일시 2026. 3. 2.", "2026-03-02"),
+            ("금 1,234,560원", "1234560"),
+            ("금 1234560원", "1,234,560원"),
+            ("금 1,234,560원", "금1234560원"),
+        ] {
+            assert_eq!(sure(material, value), Some(false), "{material:?} {value:?}");
+        }
+        for (material, value) in [("오후 2시", "14:00"), ("3, 4명", "34명"), ("2026-03-02", "2026-03-20"), ("1,234원", "12,34원"), ("금 1,234,560원", "1,234,561원")] {
+            assert_eq!(sure(material, value), None, "{material:?} {value:?}");
+        }
     }
 
     /// AI가 적은 말의 자리표도 원래 글로 보인다. 보낸 적 없는 자리표가 든 말은 보이지 않는다.
