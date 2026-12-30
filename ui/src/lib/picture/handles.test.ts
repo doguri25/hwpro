@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { HANDLES, OVERLAY_TEXT, move, resize, toCommand } from './handles';
+import { HANDLES, OVERLAY_TEXT, cellEdge, move, resize, toCommand } from './handles';
+import type { TableCellBox } from '../protocol';
 import type { Rect } from '../chrome/contextTool';
 import type { PicRef } from '../protocol';
 
@@ -71,6 +72,33 @@ describe('크기는 쪽 안에서 멈춘다', () => {
     expect(drag('nw', -5000, -5000)).toEqual([0, 125, 260, 195]);
     // 글상자는 두 변을 따로 막는다.
     expect(drag('se', 5000, 10, right, false, true)).toEqual([600, 200, 194, 70]);
+  });
+
+  test('칸 안의 그림은 칸 끝에 닿으면 핵심부처럼 오른쪽과 아래로 커진다. 줄이는 것은 여느 그림과 같다', () => {
+    const at = (h: (typeof HANDLES)[number], dx: number, dy: number, edge: { left: number; top: number }) => box(resize(start, h, dx, dy, false, false, { ...page, ...edge }));
+    // 칸 끝에 붙어 있다.
+    const stuck = { left: 100, top: 200 };
+    expect(at('w', -60, 0, stuck)).toEqual([100, 200, 220, 120]);
+    expect(at('nw', -40, -30, stuck)).toEqual([100, 200, 200, 150]);
+    expect(at('n', 0, -60, stuck)).toEqual([100, 200, 160, 180]);
+    expect(at('w', 40, 0, stuck)).toEqual([140, 200, 120, 120]);
+    // 칸 끝까지 30px 남았다.
+    expect(at('w', -20, 0, { left: 70, top: 200 })).toEqual([80, 200, 180, 120]);
+    expect(at('w', -60, 0, { left: 70, top: 200 })).toEqual([70, 200, 220, 120]);
+    // 쪽 끝에서 멈춘다.
+    expect(at('w', -900, 0, stuck)).toEqual([100, 200, 694, 120]);
+    expect(at('sw', -900, 0, stuck)[0] + at('sw', -900, 0, stuck)[2]).toBeLessThanOrEqual(794);
+    expect(at('n', 0, -2000, stuck)).toEqual([100, 200, 160, 923]);
+    // 끝을 모르면 지금 자리다. 이미 끝을 넘은 그림도 그렇다.
+    expect(at('w', -60, 0, { left: Infinity, top: Infinity })).toEqual([100, 200, 220, 120]);
+  });
+
+  test('칸의 끝은 칸의 여백 안쪽이다. 문단이 칸의 맨 위에 있을 때만 위쪽 끝을 안다', () => {
+    const cell = { x: 90, y: 190, w: 300, h: 200, align: 'top' } as TableCellBox;
+    expect(cellEdge(cell, 0)).toEqual({ left: 90 + 6.8, top: 190 + 1.88 });
+    expect(cellEdge(cell, 1).top).toBe(Infinity);
+    expect(cellEdge({ ...cell, align: 'middle' }, 0).top).toBe(Infinity);
+    expect(cellEdge(undefined, 0)).toEqual({ left: Infinity, top: Infinity });
   });
 
   test('글자처럼 놓인 그림은 왼쪽 위가 제자리라, 커서 아래로 밀릴 수 있는 높이는 쪽 높이까지다', () => {

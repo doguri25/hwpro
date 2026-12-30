@@ -1,7 +1,7 @@
 <script lang="ts">
   // 그림 고르기의 덧그림 층 묶음: 테·손잡이(PictureOverlay), 그림 도구 띠(ContextTool), 고를 때 읽어 주는 글.
   // 문서 보기(DocView)가 편집면 위에 하나 둔다. 도구에서 나가면(Esc·지우기) `onexit`으로 편집면에 초점을 돌려준다.
-  import { flushSync } from 'svelte';
+  import { flushSync, type ComponentProps } from 'svelte';
   import ContextTool from '../chrome/ContextTool.svelte';
   import type { Rect } from '../chrome/contextTool';
   import type { EditorSession } from '../edit/editor.svelte';
@@ -18,6 +18,7 @@
     session,
     editor,
     view,
+    edge,
     onexit,
     onlocked,
     onopenbar,
@@ -27,6 +28,7 @@
     editor: EditorSession;
     /** 보이는 영역(스크롤 내용 px). 도구 띠를 이 안에 둔다. */
     view: Rect;
+    edge?: ComponentProps<typeof PictureOverlay>['edge'];
     /** 도구에서 나갈 때(Esc, 지우기 뒤). */
     onexit: () => void;
     /** 잠긴 그림이나 글상자를 새로 골랐을 때 한 번. */
@@ -125,7 +127,7 @@
   }
 </script>
 
-<PictureOverlay {places} {session} {editor} {labels} />
+<PictureOverlay {places} {session} {editor} {edge} {labels} />
 {#if showTool && anchor}
   <ContextTool bind:this={tool} {anchor} {view} label={toolLabel} items={tools.items} sub={tools.sub} {onpick} onexit={leave} />
 {/if}

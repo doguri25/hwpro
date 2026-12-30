@@ -4,6 +4,7 @@
   // 종이 SVG는 건드리지 않는다. 덧그림 층(스크롤 내용 좌표, inset 0) 안에 둔다. 손잡이·몸통 말고는 눌림을 받지 않는다.
   import type { EditorSession } from '../edit/editor.svelte';
   import { picBox, type PagePlace } from '../edit/geometry';
+  import type { PicItem } from '../protocol';
   import { HANDLES, OVERLAY_TEXT, type Handle } from './handles';
   import { BOX_EDGE, samePicRef, type PictureSession } from './pictureSession.svelte';
   import { wholeRect } from './shape';
@@ -12,12 +13,15 @@
     places,
     session,
     editor,
+    edge,
     labels = OVERLAY_TEXT,
   }: {
     places: PagePlace[];
     session: PictureSession;
     /** 끌기를 보낼 편집 세션. 없으면 끌지 않는다(보기만 문서의 그림은 목록에서 이미 잠김이다). */
     editor: EditorSession | null;
+    /** 칸 안의 그림이 갈 수 있는 왼쪽과 위의 끝(쪽 px, `cellEdge`). */
+    edge?: (it: PicItem) => { left: number; top: number };
     labels?: { handles: Record<Handle, string>; crops?: Record<Handle, string>; locked: string; boxLocked?: string };
   } = $props();
 
@@ -73,6 +77,8 @@
     session.beginDrag(kind, p.x, p.y, editor.revision, {
       width: (place.width ?? Infinity) / place.scale,
       height: (place.height ?? Infinity) / place.scale,
+      // 글상자는 칸 밖에도 놓인다.
+      ...(item && !item.box && item.at.cell.length > 0 && edge?.(item)),
     });
     if (!session.drag) return;
     const ed = editor;

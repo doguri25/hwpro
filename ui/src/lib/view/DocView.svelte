@@ -22,7 +22,7 @@
   import type { MemoAdd, MemoAsk, MemoChange, MemoTarget } from '../memo/memoSession.svelte';
   import { tick, untrack } from 'svelte';
   import type { DocTab } from '../docs/docs.svelte';
-  import type { Backend, Caret, CaretZone, CellSel, ErrorCode, MarginKind, Memo, PageBox, PicCrop, SelRect } from '../protocol';
+  import type { Backend, Caret, CaretZone, CellSel, ErrorCode, MarginKind, Memo, PageBox, PicCrop, PicItem, SelRect } from '../protocol';
   import type { BackendError } from '../backend';
   import { BOTTOM_PAD, TOP_PAD, clampZoom, currentPage, defaultZoom, layoutPages, visibleRange, ZOOM_STEP } from './layout';
   import { acceptsFormatKeys, fitRatio, nextMode, zoomForRatio, GRID_FIT_RATIO, TO_SINGLE, type ViewMode } from './viewMode';
@@ -66,6 +66,7 @@
   import { PictureSession, samePicRef } from '../picture/pictureSession.svelte';
   import { CAPTION_TEXT, captionBar, captionSay, noCaption, parseCaption } from '../caption/caption';
   import PictureLayer from '../picture/PictureLayer.svelte';
+  import { cellEdge } from '../picture/handles';
   import { guideAt } from '../slot/slotGuide';
   import type { SlotSession } from '../slot/slotSession.svelte';
   import CaretReader from '../a11y/CaretReader.svelte';
@@ -1140,6 +1141,12 @@
   let surface = $state<ReturnType<typeof EditSurface>>();
   /** 오른쪽 단추 메뉴가 떠 있다(다른 도구 띠를 숨긴다). */
   let menuOpen = $state(false);
+  /** 칸 안의 그림을 키울 때 갈 수 있는 왼쪽과 위의 끝. */
+  function pictureEdge(it: PicItem): ReturnType<typeof cellEdge> {
+    const c = tables?.cellOf(it.anchor);
+    const cells = c ? (tables?.byRef(c.table) ?? []).filter((t) => t.page === it.page).flatMap((t) => t.cells) : [];
+    return cellEdge(cells.find((b) => b.row === c?.at.row && b.col === c.at.col), it.anchor.cell.at(-1)?.para ?? 0);
+  }
   let pictureLayer = $state<ReturnType<typeof PictureLayer>>();
   let charTool = $state<ReturnType<typeof CharTool>>();
   /** 편집면이 알리는 끌기·치기·선택 끝 네모(글자 도구가 쓴다). */
@@ -1928,6 +1935,7 @@
           session={pictures}
           {editor}
           view={viewRect}
+          edge={pictureEdge}
           onexit={() => surface?.focusInput()}
           onlocked={say}
           onopenbar={(text) => onopenbar?.(text)}

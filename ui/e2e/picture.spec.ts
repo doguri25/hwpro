@@ -217,6 +217,32 @@ for (const ext of ['hwp', 'hwpx']) {
     await shot(page, `picture-edge-${ext}-${theme}`);
   });
 
+  test(`${ext}: 칸 안의 그림은 왼쪽이나 위의 손잡이로 키워도 끄는 동안 보인 그대로 된다`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, ext, 'pic-cell-edge');
+    const now = async () => cellPic(await list(request, s));
+    const k = await scaleOf(page);
+    for (const [handle, dx, dy] of [['w', -60, 0], ['nw', -30, -20], ['w', 40, 0], ['w', -20, 0], ['w', -900, 0]] as const) {
+      const was = await now();
+      await selectPic(page, was);
+      const from = await center(page.locator(`.pic-handle[data-handle="${handle}"]`));
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + (dx * k) / 2, from.y + (dy * k) / 2, { steps: 4 });
+      await page.mouse.move(from.x + dx * k, from.y + dy * k, { steps: 4 });
+      const shown = (await frame(page).boundingBox())!;
+      const paper = (await pagePoint(page, { x: 0, y: 0 })).x;
+      await page.mouse.up();
+      const what = `${handle} ${dx},${dy}`;
+      await expect.poll(async () => Math.round((await now()).width), { message: what }).not.toBe(Math.round(was.width));
+      const done = await now();
+      expect(Math.abs(done.x - (shown.x - paper) / k), `${what} 왼쪽 끝`).toBeLessThan(3);
+      expect(Math.abs(done.x + done.width - (shown.x + shown.width - paper) / k), `${what} 오른쪽 끝`).toBeLessThan(3);
+      expect(done.x + done.width).toBeLessThanOrEqual(795);
+      await shot(page, `picture-cell-${ext}-${handle}${dx}`);
+      await page.keyboard.press('Escape');
+    }
+  });
+
   test(`${ext}: 자르고 돌린 그림은 저장한 뒤에도 그대로다`, async ({ page, request, theme }) => {
     const s = await setup(page, request, theme, ext, 'pic-shape');
     const was = bodyPic(await list(request, s), 1);

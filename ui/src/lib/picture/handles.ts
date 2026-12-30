@@ -1,6 +1,6 @@
 // 골라진 그림의 손잡이 계산(순수 함수). 네모는 모두 쪽 px(쪽 왼쪽 위가 0,0)다.
 import type { Rect } from '../chrome/contextTool';
-import { HU_PER_PX, PICTURE_MIN_PX, type EditCmd, type PicRef } from '../protocol';
+import { HU_PER_PX, PICTURE_MIN_PX, type EditCmd, type PicRef, type TableCellBox } from '../protocol';
 
 export type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -25,10 +25,33 @@ export const OVERLAY_TEXT: { handles: Record<Handle, string>; locked: string } =
   locked: '잠긴 그림입니다. 고칠 수 없습니다.',
 };
 
+/** 끌어서 넘지 않을 쪽 크기. `left`와 `top`이 있으면 그보다 왼쪽이나 위로 가지 못한다(칸 안의 그림). */
+export interface Room {
+  width: number;
+  height: number;
+  left?: number;
+  top?: number;
+}
+
+/** 새 표의 칸 안 여백(HU): 왼쪽 1.8mm, 위 0.5mm. 화면은 그 칸의 여백을 모른다. */
+const CELL_PAD = { left: 510, top: 141 };
+
+/**
+ * 칸 안에 떠 있는 그림이 갈 수 있는 왼쪽과 위의 끝(쪽 px). 문서에는 칸 안쪽보다 왼쪽이나 위인 자리를 적지 못한다. 위쪽 끝은 그 문단의 위라, 칸의 맨
+ * 위에 있는 문단(`para`가 0)일 때만 안다. 모르면 무한대다(지금 자리에서 더 가지 않는다).
+ */
+export function cellEdge(cell: TableCellBox | undefined, para: number): { left: number; top: number } {
+  return {
+    left: cell ? cell.x + CELL_PAD.left / HU_PER_PX : Infinity,
+    top: cell?.align === 'top' && para === 0 ? cell.y + CELL_PAD.top / HU_PER_PX : Infinity,
+  };
+}
+
 /**
  * 끌기 결과 네모(쪽 px). 모서리는 시작 비율 유지, 변은 한 축, 가장 작게 PICTURE_MIN_PX.
  * `free`(글상자)면 모서리도 두 변을 따로 바꾼다. 손잡이의 맞은편이 고정된다. inline(글자처럼)이면 어느 손잡이든 왼쪽 위가 고정되고 크기만 바뀐다.
- * `page`(쪽 크기)를 주면 쪽 끝에서 멈춘다. 이미 넘친 것은 지금 크기까지 된다.
+ * `page`(쪽 크기)를 주면 쪽 끝에서 멈춘다. 이미 넘친 것은 지금 크기까지 된다. 왼쪽이나 위의 끝(`Room`)에 닿은 뒤로는 오른쪽이나 아래로 커진다: 핵심부가
+ * 자리를 거기까지만 옮기고 크기는 그대로 입힌다.
  */
 export function resize(
   start: Rect,
@@ -37,15 +60,17 @@ export function resize(
   dy: number,
   inline: boolean,
   free = false,
-  page: { width: number; height: number } = { width: Infinity, height: Infinity },
+  page: Room = { width: Infinity, height: Infinity },
 ): Rect {
   const west = h === 'nw' || h === 'w' || h === 'sw';
   const east = h === 'ne' || h === 'e' || h === 'se';
   const north = h === 'nw' || h === 'n' || h === 'ne';
   const south = h === 'sw' || h === 's' || h === 'se';
   // 고정된 맞은편에서 쪽 끝까지. 글자처럼 놓인 것은 커지면 다음 쪽으로 넘어가니 높이는 쪽 하나까지다.
-  const maxW = Math.max(start.width, west && !inline ? start.left + start.width : page.width - start.left);
-  const maxH = Math.max(start.height, inline ? page.height : north ? start.top + start.height : page.height - start.top);
+  const minL = page.left === undefined ? null : Math.min(start.left, page.left);
+  const minT = page.top === undefined ? null : Math.min(start.top, page.top);
+  const maxW = Math.max(start.width, west && !inline ? (minL === null ? start.left + start.width : page.width - minL) : page.width - start.left);
+  const maxH = Math.max(start.height, inline ? page.height : north ? (minT === null ? start.top + start.height : page.height - minT) : page.height - start.top);
   // 손잡이를 바깥으로 끌면 커진다.
   let width = start.width + (east ? dx : west ? -dx : 0);
   let height = start.height + (south ? dy : north ? -dy : 0);
@@ -63,8 +88,8 @@ export function resize(
     height = Math.max(Math.min(height, maxH), PICTURE_MIN_PX);
   }
   if (inline) return { left: start.left, top: start.top, width, height };
-  const left = west ? start.left + start.width - width : start.left;
-  const top = north ? start.top + start.height - height : start.top;
+  const left = west ? Math.max(start.left + start.width - width, minL ?? -Infinity) : start.left;
+  const top = north ? Math.max(start.top + start.height - height, minT ?? -Infinity) : start.top;
   return { left, top, width, height };
 }
 
