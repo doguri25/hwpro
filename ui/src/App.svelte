@@ -13,7 +13,7 @@
   import { bookmarkRows, isAnchorBar, linkRows } from './lib/link/anchors';
   import { ANCHOR_TEXT, BOOKMARK_BAR, DROP_BOOKMARK_BAR, LINK_BAR } from './lib/link/anchorText';
   import { Bookmarks } from './lib/link/bookmarks.svelte';
-  import { findSymbols, rememberSymbol, symbolItems, symbolOfId } from './lib/symbols/symbols';
+  import { findSymbols, rememberSymbol, SYMBOL_GRID_TEXT, symbolItems, symbolOfId } from './lib/symbols/symbols';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { COPY_TEXT } from './lib/chrome/copyText';
@@ -1659,6 +1659,7 @@
   function insertSymbol(t: NonNullable<typeof tab>, ch: string) {
     const ed = editorNow();
     if (!ed) return onbar();
+    if (docView?.inGrid()) return say(SYMBOL_GRID_TEXT, 5000);
     rememberSymbol(ch);
     docView?.dropPicks();
     ed.dispatch({ kind: 'type', text: ch });
@@ -1707,6 +1708,10 @@
     const caps = docCaps(t.format);
     if (!canLook(caps, name)) {
       say(caps.note, 5000);
+      return null;
+    }
+    if (docView?.inGrid()) {
+      say(FORMAT_TEXT.grid, 5000);
       return null;
     }
     const ed = editorNow();
@@ -1839,6 +1844,10 @@
     const { docId } = tab;
     if (!st.editable.editable) {
       onbar();
+      return false;
+    }
+    if (docView?.inGrid()) {
+      say(FORMAT_TEXT.grid, 5000);
       return false;
     }
     if (name === TASK_NAME) return runTask(docId);

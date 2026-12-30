@@ -596,6 +596,9 @@
     say(editor ? PICTURE_GRID_TEXT : PICTURE_CLOSED_TEXT);
   }
 
+  /** 모두 보기인가. 커서가 보이지 않으니 막대의 모양 명령과 기호를 받지 않는다. */
+  export function inGrid(): boolean { return mode === 'grid'; }
+
   /** 지금 사진을 받지 못하는 까닭(모두 보기). */
   export function refuses(): string | null { return mode === 'grid' ? PICTURE_GRID_TEXT : null; }
 

@@ -2,6 +2,8 @@
 import type { CommandItem } from '../chrome/commandList';
 import { readStored, writeStored } from '../storage';
 
+export const SYMBOL_GRID_TEXT = '모두 보기에서는 기호를 넣을 수 없습니다. 쪽을 눌러 돌아간 뒤 하세요.';
+
 export interface Sym {
   ch: string;
   name: string;
