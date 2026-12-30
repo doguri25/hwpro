@@ -9,7 +9,7 @@ import { dropSpot } from './dropSpot';
 import { toCmd, type Listed } from './lineDrag';
 import { floats, moveCmd, shift, sizeCmd, sized, type SeatCmd } from './seatDrag';
 import TableGrips from './TableGrips.svelte';
-import { lineDrop, seatDrop, type TableHost } from './tableRoutes';
+import { lineDrop, runTable, seatDrop, type TableHost } from './tableRoutes';
 import { TableSession } from './tableSession.svelte';
 import { announceText, TABLE_TEXT } from './tableText';
 
@@ -108,6 +108,7 @@ describe('표 손잡이', () => {
   const pointer = (target: EventTarget, type: string, x: number, y: number) =>
     target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
 
+  type Setup = Awaited<ReturnType<typeof setup>>;
   async function setup(placement?: TablePlacement) {
     const fake = new FakeBackend({ clock: () => 0 });
     const docId = fake.addTableSample('t.hwp').docId;
@@ -149,7 +150,7 @@ describe('표 손잡이', () => {
   }
   const lineY = (n: number) => FAKE_MODEL.originY + n * FAKE_MODEL.lineHeight;
 
-  test('옮기기 손잡이를 다른 문단에 놓으면 선을 보이다가 그 앞뒤로 옮기고, 옮긴 표가 골라진다', async () => {
+  test('옮기기 손잡이를 다른 문단에 놓으면 선을 보이다가 그 앞뒤로 옮긴다. 칸은 고르지 않는다', async () => {
     const s = await setup();
     pointer(s.q('table-grip-move')!, 'pointerdown', s.t.x - 10, s.t.y + 5);
     pointer(window, 'pointermove', s.t.x, lineY(6) + FAKE_MODEL.lineHeight - 1);
@@ -163,8 +164,30 @@ describe('표 손잡이', () => {
     expect(s.q('table-drop-line')).toBeNull();
     expect(s.fake.textOf(s.docId)).toEqual(['표 앞 문단입니다.', '', '', '', '', '표 뒤 문단입니다.', '']);
     expect(s.fake.tableRefs(s.docId)).toEqual([{ section: 0, para: 6, cell: [], control: 0 }]);
-    expect(s.tables.selection).toEqual({ table: { section: 0, para: 6, cell: [], control: 0 }, range: { top: 0, left: 0, bottom: 2, right: 2 } });
+    expect(s.tables.selection).toBeNull();
     expect(s.said).toEqual([announceText.moved]);
+  });
+
+  test.each([
+    ['손잡이', (s: Setup) => void seatDrop(s.host, { kind: 'TableMove', table: s.t.at, para: 6, after: true }, s.listed()), 6],
+    ['/표 아래로', (s: Setup) => void runTable(s.host, { name: '표 옮기기', down: true }), 2],
+    ['/표 위로', (s: Setup) => void runTable(s.host, { name: '표 옮기기', down: false }), 0],
+  ])('옮긴 뒤 커서는 있던 칸, 있던 글자에 그대로다. 이어 친 글이 거기 들어가고 다른 칸은 그대로다: %s', async (_, move, para) => {
+    const s = await setup();
+    const texts = () => s.fake.tableState(s.docId, { section: 0, para, cell: [], control: 0 }).cells.map((c) => c.text);
+    const cell = s.t.cells[4];
+    await s.editor.caretAt({ ...cell.start, offset: 1 });
+    // 칸을 골라 둔 채 옮겨도 고른 것은 풀린다.
+    s.tables.adopt({ table: s.t.at, range: { top: 0, left: 0, bottom: 1, right: 1 } });
+    move(s);
+    // 답이 오기 전에 친 글도 같은 칸에 들어간다.
+    s.editor.dispatch({ kind: 'type', text: '가' });
+    await s.settle();
+    expect(s.said).toEqual([announceText.moved]);
+    expect(s.fake.tableRefs(s.docId)).toEqual([{ section: 0, para, cell: [], control: 0 }]);
+    expect(s.tables.selection).toBeNull();
+    expect(s.editor.caret!.pos).toEqual({ section: 0, para, offset: 2, cell: [{ control: 0, cell: cell.start.cell[0].cell, para: 0 }] });
+    expect(texts()).toEqual(['합침', 'C', 'D', 'E', 'F가', 'G', 'H', 'I']);
   });
 
   test('자리를 차지하는 표를 옆으로 끌면 그만큼 밀고, 둘러싸기 표는 놓은 자리로 간다', async () => {

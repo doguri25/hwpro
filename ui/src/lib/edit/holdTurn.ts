@@ -2,9 +2,11 @@
 import type { BackendError } from '../backend';
 import type { EditCmd, EditResult } from '../protocol';
 import type { EditorSession } from './editor.svelte';
+import type { Keep } from './intentQueue';
 
 export type Sent = { result: EditResult | null; error: BackendError | null };
-export type Send = (cmds: EditCmd[]) => Promise<Sent>;
+/** `keep`은 `EditorSession.applyBatch`의 것이다. */
+export type Send = (cmds: EditCmd[], keep?: Keep) => Promise<Sent>;
 
 /**
  * 줄에 서서 제 차례에 `work`를 한다. `send`는 묶음을 보내고 그 답을 준다. 일이 돌려준 함수는 맨 끝에 불리고, 거기서 넣은 의도도
@@ -18,7 +20,7 @@ export function holdTurn(ed: EditorSession, work: (send: Send) => Promise<(() =>
   return new Promise((finish) => {
     const NOTHING: Sent = { result: null, error: null };
     let wake = () => {};
-    let ask: EditCmd[] | null = null;
+    let ask: Parameters<Send> | null = null;
     /** 답을 기다리는 `send`. */
     let answer: ((s: Sent) => void) | null = null;
     let over = false;
@@ -33,11 +35,11 @@ export function holdTurn(ed: EditorSession, work: (send: Send) => Promise<(() =>
             return woken;
           },
           () => {
-            const cmds = ask;
+            const asked = ask;
             ask = null;
-            if (!cmds) return end?.();
+            if (!asked) return end?.();
             more = true;
-            const sent = ed.tryBatch(cmds);
+            const sent = ed.tryBatch(...asked);
             turn(() => void sent.then((s) => answer?.(s)), true);
           },
           { through, moves },
@@ -49,12 +51,12 @@ export function holdTurn(ed: EditorSession, work: (send: Send) => Promise<(() =>
           finish();
         });
     };
-    const send: Send = (cmds) =>
+    const send: Send = (...what) =>
       over
         ? Promise.resolve(NOTHING)
         : new Promise((done) => {
             answer = done;
-            ask = cmds;
+            ask = what;
             wake();
           });
     turn(

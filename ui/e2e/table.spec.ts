@@ -11,6 +11,7 @@ import {
   docTablesAll,
   editBox,
   expect,
+  inspectFile,
   notice,
   openForEdit,
   pagePoint,
@@ -518,6 +519,35 @@ for (const ext of ['hwp', 'hwpx']) {
     await page.keyboard.press('Escape');
     await expect(pillState(page)).toHaveText(SAVED_PILL);
     expect(shape(bodyTable(await reopenTables(request, s.path), 4))).toMatchObject({ rows: 4, cols: 2 });
+  });
+
+  test(`${ext}: 표를 옮겨도 커서는 있던 칸에 있어, 이어 친 글과 Backspace가 그 칸에만 든다`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-move-${ext}`);
+    const main = async () => (await all(request, s)).find((t) => t.at.cell.length === 0 && t.rows === 4)!;
+    const paras = async () => (await inspectFile(request, s.path)).paragraphs;
+    const before = await paras();
+    await clickCell(page, await main(), 1, 1);
+    await page.keyboard.press('End');
+    const grip = (await page.getByTestId('table-grip-move').boundingBox())!;
+    const [x, y] = [grip.x + grip.width / 2, grip.y + grip.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 250, { steps: 10 });
+    await page.mouse.up();
+    await expect(notice(page)).toHaveText('표 옮김');
+    const moved = (await main()).at.para;
+    expect(moved).toBeGreaterThan(2);
+    await expect(cellSel(page)).toHaveCount(0);
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('memo');
+    await changes(request, s, () => barCmd(page, '/표 위로'));
+    await expect.poll(async () => (await main()).at.para).toBeLessThan(moved);
+    await expect(cellSel(page)).toHaveCount(0);
+    await expect(editBox(page)).toBeFocused();
+    await expect(page.locator('.overlay .caret')).toBeInViewport();
+    await page.keyboard.type('Z');
+    const want = before.map((t) => (t === '칸11' ? '칸1memoZ' : t)).sort();
+    await expect.poll(async () => (await paras()).sort()).toEqual(want);
   });
 
   test(`${ext}: nested table ops`, async ({ page, request, theme }) => {
