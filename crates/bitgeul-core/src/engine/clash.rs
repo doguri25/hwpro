@@ -12,7 +12,7 @@ use serde_json::Value;
 use super::band::{common, floats};
 
 /// 상자(왼쪽, 위, 오른쪽, 아래), px.
-type Area = [f64; 4];
+pub(super) type Area = [f64; 4];
 
 /// 본문에 그려진 글줄의 상자: 보이는 글이 있는 데까지만. 표, 글상자, 머리말과 각주의 글은 뺀다.
 fn lines(n: &RenderNode, s: usize, out: &mut Vec<Area>) {
@@ -37,11 +37,19 @@ fn shared(a: &Area, b: &Area) -> f64 {
     if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
 }
 
-/// `page`쪽에서 구역 `s`의 둘러싸기 그림과 도형에 겹쳐 그려진 [표, 글줄, 다른 개체]의 넓이를 `sum`에 더한다. 글 앞이나 뒤에 두는 개체와 칸 안의
-/// 것은 뺀다.
-pub(super) fn on_page(core: &DocumentCore, s: usize, page: u32, sum: &mut [f64; 3]) {
+/// `page`쪽에 그려진 구역 `s`의 본문 글줄과 개체의 상자.
+pub(super) fn look(core: &DocumentCore, s: usize, page: u32) -> Vec<Area> {
+    let mut out = Vec::new();
+    if let Ok(tree) = core.build_page_render_tree(page) {
+        lines(&tree.root, s, &mut out);
+    }
+    out.extend(controls(core, s, page).into_values());
+    out
+}
+
+/// `page`쪽에 그려진 구역 `s`의 본문 개체: (문단, 컨트롤) 번호와 상자. 칸, 머리말, 각주 안의 것은 뺀다.
+fn controls(core: &DocumentCore, s: usize, page: u32) -> BTreeMap<(usize, usize), Area> {
     let list: Value = core.get_page_control_layout_native(page).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
-    let Some(section) = core.document().sections.get(s) else { return };
     // 같은 개체의 조각(묶음, 테두리)은 하나로 본다.
     let mut seen: BTreeMap<(usize, usize), Area> = BTreeMap::new();
     for c in list["controls"].as_array().into_iter().flatten() {
@@ -55,6 +63,14 @@ pub(super) fn on_page(core: &DocumentCore, s: usize, page: u32, sum: &mut [f64; 
         let a = [x, y, x + w, y + h];
         seen.entry((p, k)).and_modify(|b| *b = join(*b, a)).or_insert(a);
     }
+    seen
+}
+
+/// `page`쪽에서 구역 `s`의 둘러싸기 그림과 도형에 겹쳐 그려진 [표, 글줄, 다른 개체]의 넓이를 `sum`에 더한다. 글 앞이나 뒤에 두는 개체와 칸 안의
+/// 것은 뺀다.
+pub(super) fn on_page(core: &DocumentCore, s: usize, page: u32, sum: &mut [f64; 3]) {
+    let Some(section) = core.document().sections.get(s) else { return };
+    let seen = controls(core, s, page);
     let control = |(p, k): &(usize, usize)| section.paragraphs.get(*p)?.controls.get(*k);
     let around: Vec<((usize, usize), Area)> = seen.iter().filter(|(at, _)| control(at).is_some_and(floats)).map(|(at, a)| (*at, *a)).collect();
     if around.is_empty() {

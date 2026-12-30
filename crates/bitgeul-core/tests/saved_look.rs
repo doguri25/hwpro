@@ -162,6 +162,148 @@ fn blanks() -> [(&'static str, Vec<u8>); 2] {
     [("hwp", blank_bytes(DocFormat::Hwp).unwrap()), ("hwpx", blank_bytes(DocFormat::Hwpx).unwrap())]
 }
 
+/// 번호나 개요가 붙은 문단은 다시 열 때 그림을 비켜 재지 않아, 저장본에 줄이 없으면 글이 그림 밑에 깔렸다.
+#[test]
+fn a_headed_paragraph_beside_a_picture_looks_the_same_when_reopened() {
+    for (format, blank) in blanks() {
+        for above in [0u32, 1, 34] {
+            for head in [Head::None, Head::Number, Head::Outline(2), Head::Outline(3), Head::Outline(6)] {
+                for (size, wh) in [("작은", SMALL), ("큰", BIG)] {
+                    for order in ["머리 먼저", "그림 먼저", "그림 뒤 글", "가운데 그림"] {
+                        let name = format!("{format} 앞 {above} {head:?} {size} {order}");
+                        let mut d = Doc::open(&blank);
+                        d.lines((0..above).map(|_| SHORT).chain([LONG, LONG]));
+                        match order {
+                            "머리 먼저" => {
+                                d.head(head, above);
+                                d.picture(above, 0, wh, Placement::Wrap);
+                            }
+                            "그림 먼저" => {
+                                d.picture(above, 0, wh, Placement::Wrap);
+                                d.head(head, above);
+                            }
+                            "그림 뒤 글" => {
+                                d.picture(above, 0, wh, Placement::Wrap);
+                                d.head(head, above);
+                                d.run(text(above, 5, "사이에 친 글"));
+                            }
+                            _ => {
+                                d.head(head, above);
+                                d.picture(above, 20, wh, Placement::Wrap);
+                            }
+                        }
+                        d.saved(&name);
+                        // 쪽 끝에 놓인 큰 그림은 옆의 글이 다음 쪽으로 넘어가야 해서 재지 못한다. 전부터 있던 한계다.
+                        if (above, wh) != (34, BIG) {
+                            d.clear(&name);
+                        }
+                        d.undone(&name, &blank);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 받은 문서의 문단에도 같다. 글머리표는 받은 문서에 모양이 있어야 붙는다.
+#[test]
+fn a_received_paragraph_beside_a_picture_looks_the_same_when_reopened() {
+    for hwpx in [false, true] {
+        for (kind, bytes) in [("글", format_fixture_with(hwpx, true)), ("그림", e2e_pictures_fixture(hwpx))] {
+            for head in [Head::None, Head::Number, Head::Bullet, Head::Outline(1)] {
+                for para in [1u32, 5] {
+                    // '그림' 문서의 1번 문단에는 다른 그림이 이미 있다. 둘러싸기 그림 둘이 달린 문단은 rhwp가 재지 못한다(전부터 있던 한계).
+                    if kind == "그림" && (para == 1 || matches!(head, Head::Number | Head::Bullet)) {
+                        continue;
+                    }
+                    let name = format!("hwpx {hwpx} {kind} {head:?} {para}");
+                    let mut d = Doc::open(&bytes);
+                    d.run(text(para, 0, LONG));
+                    d.head(head, para);
+                    d.picture(para, 0, SMALL, Placement::Wrap);
+                    d.saved(&name);
+                    d.clear(&name);
+                    d.undone(&name, &bytes);
+                }
+            }
+        }
+    }
+}
+
+/// 저장본에 적힌 줄은 그림의 오른쪽에서 시작해 본문의 끝까지다. 높이와 자리는 화면의 것이고, 스스로 잰 줄의 표지는 없다.
+#[test]
+fn lines_beside_a_picture_are_written_as_shown() {
+    for (format, blank) in blanks() {
+        for head in [Head::None, Head::Number, Head::Outline(2)] {
+            let mut d = Doc::open(&blank);
+            d.lines([SHORT, LONG, LONG]);
+            d.head(head, 1);
+            d.picture(1, 0, SMALL, Placement::Wrap);
+            let shown = d.e.core_for_test().document().sections[0].paragraphs[1].line_segs.clone();
+            let saved = d.saved(format);
+            let read = rhwp::parser::parse_document(&saved).unwrap();
+            let lines = &read.sections[0].paragraphs[1].line_segs;
+            let page = &read.sections[0].section_def.page_def;
+            let body = (page.width - page.margin_left - page.margin_right) as i32;
+            assert!(lines.len() > 1, "{format} {head:?}: 줄 {}", lines.len());
+            for (l, s) in lines.iter().zip(&shown) {
+                assert_eq!(l.tag & MADE, 0, "{format} {head:?}: 표지");
+                assert_eq!((l.text_start, l.vertical_pos, l.line_height), (s.text_start, s.vertical_pos, s.line_height), "{format} {head:?}");
+                assert!(l.column_start >= SMALL.0 as i32, "{format} {head:?}: 그림 밑 {l:?}");
+                assert!((l.column_start + l.segment_width - body).abs() < 100, "{format} {head:?}: 오른쪽 끝 {l:?} {body}");
+            }
+        }
+    }
+}
+
+/// 위에 문단이 여럿 있는 자리에 그림을 놓아도 그림 아래의 문단은 들여 쓰이지 않는다. rhwp는 그림 문단이 놓인 높이를 두 번 더해 비킬 자리를
+/// 그만큼 아래로 셈한다.
+#[test]
+fn paragraphs_below_a_picture_are_not_pushed_aside() {
+    for (format, blank) in blanks() {
+        for above in [2u32, 5, 12] {
+            for head in [Head::None, Head::Number] {
+                let name = format!("{format} 앞 {above} {head:?}");
+                let mut d = Doc::open(&blank);
+                d.lines((0..above + 12).map(|_| SHORT));
+                d.head(head, above);
+                d.picture(above, 0, SMALL, Placement::Wrap);
+                let paras = &d.e.core_for_test().document().sections[0].paragraphs;
+                let aside: Vec<usize> = (0..paras.len()).filter(|i| paras[*i].line_segs.iter().any(|l| l.column_start >= SMALL.0 as i32)).collect();
+                let host = above as usize;
+                assert!(aside.iter().all(|i| (host..host + 4).contains(i)), "{name}: 비킨 문단 {aside:?}");
+                d.saved(&name);
+                d.clear(&name);
+            }
+        }
+    }
+}
+
+/// 여러 쪽에 흩어진 그림. 하나마다 저장하고 다시 열어 이어 놓은 것도 같다.
+#[test]
+fn pictures_on_many_pages_look_the_same_when_reopened() {
+    for (format, blank) in blanks() {
+        for head in [Head::None, Head::Number] {
+            for hosts in [[20u32, 45, 70], [30, 36, 60]] {
+                for reopen in [false, true] {
+                    let name = format!("{format} {head:?} {hosts:?} 다시 열며 {reopen}");
+                    let mut d = Doc::open(&blank);
+                    d.lines((0..90).map(|i| if hosts.contains(&i) { LONG } else { SHORT }));
+                    for host in hosts {
+                        d.head(head, host);
+                        d.picture(host, 0, SMALL, Placement::Wrap);
+                        if reopen {
+                            d = Doc::open(&d.saved(&name));
+                        }
+                    }
+                    d.saved(&name);
+                    d.clear(&name);
+                }
+            }
+        }
+    }
+}
+
 /// 이미 친 글에 개요나 번호를 붙이면 줄도 번호의 너비만큼 좁혀 접는다. rhwp는 줄을 잰 뒤에 번호를 정하므로 그대로 두면 글이 본문 밖으로 나가고, 다시
 /// 열면 줄이 달리 갈린다.
 #[test]
@@ -214,6 +356,29 @@ fn a_head_put_on_typed_text_takes_its_width_from_the_lines() {
                         d.run(look);
                     }
                     d.saved(&name);
+                    d.undone(&name, &blank);
+                }
+            }
+        }
+    }
+}
+
+/// 여백과 첫 줄 들여쓰기가 있는 문단도 같다. 번호와 그림 사이의 좁은 틈에 글자가 끼지 않는다.
+#[test]
+fn an_indented_paragraph_beside_a_picture_looks_the_same_when_reopened() {
+    for (format, blank) in blanks() {
+        for head in [Head::None, Head::Number, Head::Outline(2)] {
+            for (left, indent) in [(2_000, 0), (3_000, -1_500), (0, -2_000), (0, 2_000)] {
+                for wh in [SMALL, BIG] {
+                    let name = format!("{format} {head:?} 여백 {left} 들여쓰기 {indent} {wh:?}");
+                    let mut d = Doc::open(&blank);
+                    d.lines([SHORT, LONG, LONG]);
+                    d.head(head, 1);
+                    let props = ParaProps { margin_left: Some(left), indent: Some(indent), ..Default::default() };
+                    d.run(EditCmd::FormatParas { start: at(1, 0), end: at(1, 1), props });
+                    d.picture(1, 0, wh, Placement::Wrap);
+                    d.saved(&name);
+                    d.clear(&name);
                     d.undone(&name, &blank);
                 }
             }

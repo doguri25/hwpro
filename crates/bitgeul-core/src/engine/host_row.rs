@@ -18,7 +18,7 @@ use rhwp::model::table::{Cell, Table};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
-use super::band::{body_rows, common, slide, stand_in, Beside, Kept, Marked, Watched};
+use super::band::{body_rows, common, keep_beside, slide, stand_in, Beside, Kept, Marked, Watched};
 use super::cell::{cell_paragraph, cell_paragraphs};
 use super::cell_frames::CellFrames;
 use super::deco;
@@ -571,7 +571,8 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     // 바이트만 잃어 rhwp가 본문의 자리를 다른 규칙으로 놓는다(`DocEngine::begin_batch`).
     let edited = |s: u32| core.document().sections.get(s as usize).is_some_and(|sec| sec.raw_stream.is_none());
     watch.rows.retain(|r| !journal.refolded(r.row.section) && edited(r.row.section));
-    for band in std::mem::take(&mut watch.bands).iter().filter(|b| !journal.refolded(b.section())) {
+    let bands = std::mem::take(&mut watch.bands);
+    for band in bands.iter().filter(|b| !journal.refolded(b.section())) {
         match band.settle(core) {
             Ok(changed) => watch.lost |= changed,
             // 글은 이미 들어갔다. 줄만 rhwp가 잰 대로 남는다.
@@ -592,6 +593,10 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     }
     let pages = std::mem::take(&mut watch.pages);
     let mut done = watch.close(core, &mut Ledger(Some(journal)));
+    if done.is_ok() {
+        let near: Vec<_> = bands.iter().map(Watched::reach).filter(|(s, _)| !journal.refolded(*s)).collect();
+        done = keep_beside(core, journal.hwpx, &near);
+    }
     if done.is_ok() {
         done = pages.settle(core, journal);
     }

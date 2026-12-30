@@ -296,7 +296,8 @@ pub struct PreserveOptions {
     pub layout: LayoutPolicy,
     pub edited_lineseg: EditedLineSeg,
     /// hwp: 문단 스타일이 바뀐 열린 단위(`hwp::restyled`)의 줄 배치(M3d, 기본 `Strip`). rhwp 스타일 적용은 첫 줄 vpos를
-    /// 0으로 되돌리고 bit 31을 켜서 그대로 두면 쪽 수가 달라진다(조사 C3). `Keep`이면 `edited_lineseg` 규칙을 따른다.
+    /// 0으로 되돌리고 bit 31을 켜서 그대로 두면 쪽 수가 달라진다(조사 C3). 그래서 본문 문단에 bit 31이 켜진 줄이 있을 때만
+    /// 쓴다. `Keep`이면 `edited_lineseg` 규칙을 따른다.
     /// hwpx는 보지 않는다.
     pub restyled_lineseg: EditedLineSeg,
     /// hwp: 받은 파일에 줄 배치가 없던 문단에 생긴, rhwp가 스스로 잰 줄을 뺀다(`hwp.rs`의 "없던 줄"). 기본은 두는 것이다.

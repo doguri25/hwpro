@@ -164,6 +164,17 @@ impl Frame {
             && self.cell_lines_edited == p.cell_lines_edited
     }
 
+    /// rhwp가 잰 줄이 있는가.
+    pub(super) fn made(&self) -> bool {
+        self.line_segs.iter().any(|l| l.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
+    }
+
+    /// `wide`에서는 줄이 모두 같은 너비인 문단을 여기서는 더 좁혀 놓았는가.
+    pub(super) fn pinches(&self, wide: &Frame) -> bool {
+        let Some(full) = wide.line_segs.first().map(|l| l.segment_width) else { return false };
+        wide.line_segs.iter().all(|l| l.segment_width == full) && self.line_segs.iter().any(|l| l.segment_width + 200 < full)
+    }
+
     pub(super) fn put(&self, p: &mut Paragraph) {
         let f = self.clone();
         p.line_segs = f.line_segs;
