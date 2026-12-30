@@ -371,7 +371,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
       }
       const n = /^([0-9]+)\s*쪽?$/.exec(cmd.arg)?.[1];
       if (n === undefined) {
-        ctx.say('`/쪽 12`처럼 쪽 번호를 적어 주세요.');
+        ctx.say('/쪽 12처럼 쪽 번호를 적어 주세요.');
         return false;
       }
       const total = await ctx.view.goToPage(Number(n));

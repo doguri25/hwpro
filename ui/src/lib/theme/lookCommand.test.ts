@@ -32,6 +32,7 @@ describe('/테마 · /효과', () => {
     const said: string[] = [];
     expect(runLook('theme', '보라', (m) => said.push(m))).toBe(false);
     expect(look.theme).toBe('aurora');
-    expect(said[0]).toContain('/테마');
+    expect(runLook('effects', '없음', (m) => said.push(m))).toBe(false);
+    expect(said).toEqual(['/테마 오로라, /테마 홀로그램, /테마 자동처럼 적어 주세요.', '/효과 전체, /효과 잔잔, /효과 정지처럼 적어 주세요.']);
   });
 });

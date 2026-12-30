@@ -853,7 +853,7 @@ describe('/쪽 12', () => {
     expect([r.done, r.said]).toEqual([false, ['4쪽까지 있습니다.']]);
     const bad = await run('끝');
     expect([bad.done, bad.goToPage.mock.calls.length]).toEqual([false, 0]);
-    expect(bad.said[0]).toContain('/쪽 12');
+    expect(bad.said).toEqual(['/쪽 12처럼 쪽 번호를 적어 주세요.']);
   });
 
   test('인자가 없으면 모두 보기', async () => {
