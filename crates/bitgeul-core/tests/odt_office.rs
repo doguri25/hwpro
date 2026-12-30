@@ -337,3 +337,47 @@ fn tables_and_pictures_go_into_the_middle_of_an_item() {
     b.back();
     assert_eq!(b.m.save_now(&b.id).unwrap(), SaveState::Saved);
 }
+
+/// 쪽의 맨 위에 놓인 표의 칸에 글을 치거나 문단을 나눠도, 표 뒤의 글은 다시 연 화면과 같은 자리에 있다. 빈 줄에 새로 넣은 표와 받은 표 모두 그렇다.
+#[test]
+fn text_under_a_table_at_the_top_of_a_page_stays() {
+    let fill = |n: usize| (0..n).map(|i| p("Standard", &format!("{i}째 줄"))).collect::<String>();
+    let inside = |para: usize, c: usize, q: usize, o: usize, text: &str| EditCmd::InsertText { at: cell(para, c, q, o), text: text.into() };
+    let host = |b: &Bench| b.now(|e| e.core_for_test().document().sections[0].paragraphs.iter().position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_)))).unwrap());
+    let mut tops = [0; 3];
+    for n in 31..36 {
+        let row: &[&str] = &[&p("Standard", "가"), &p("Standard", "나")];
+        let received = table("T8", &["A3", "A5"], &[row]);
+        for (i, body) in [p("Standard", ""), p("Standard", ""), received].iter().enumerate() {
+            let b = Bench::new("글.odt", &lo_odt(THINGS, &(fill(n) + body + &p("Standard", "끝글"))));
+            if i < 2 {
+                b.run(EditCmd::TableCreate { at: at(n, 0), rows: 1 + i as u16, cols: 2 });
+            }
+            b.same(&format!("{n}줄 뒤의 표 {i}"));
+            let k = host(&b);
+            for cmd in [inside(k, 0, 0, 0, "새"), EditCmd::SplitParagraph { at: cell(k, 0, 0, 1) }, inside(k, 0, 1, 0, "둘째"), inside(k, 1, 0, 0, &"긴 글을 친다 ".repeat(12))] {
+                b.run(cmd.clone());
+                b.same(&format!("{n}줄 뒤의 표 {i}: {cmd:?}"));
+                tops[i] += usize::from(b.now(|e| e.core_for_test().dump_page_items(Some(1)).lines().nth(4).is_some_and(|l| l.contains(" Table "))));
+            }
+            b.back();
+        }
+    }
+    assert!(tops.iter().all(|n| *n > 0), "쪽의 맨 위에 놓인 표가 없다 {tops:?}");
+}
+
+/// 새 쪽의 맨 위에서 그림을 놓은 뒤의 글은 다시 연 화면과 같은 자리에 있다. 문단 간격이 있는 목록에서 그렇다.
+#[test]
+fn text_under_a_picture_at_the_top_of_a_page_stays() {
+    let gap = |more: &str| format!("<style:paragraph-properties fo:margin-top=\"0.1cm\" fo:margin-bottom=\"0.1cm\"{more}/>");
+    let dress = |name: &str, more: &str| format!("<style:style style:name=\"{name}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\">{}</style:style>", gap(more));
+    let autos = [THINGS, LIST, &dress("G", ""), &dress("GP", " fo:break-before=\"page\"")].concat();
+    let list = format!("<text:list text:style-name=\"L1\"><text:list-item>{}</text:list-item><text:list-item>{}</text:list-item></text:list>", p("GP", "항목 하나"), p("G", "항목 둘"));
+    let b = Bench::new("글.odt", &lo_odt(&autos, &(table("T8", &["A3"], &[&[&p("Standard", "가")]]) + &list + &p("Standard", "끝"))));
+    // 항목의 끝에서 Enter를 치고 그 빈 항목에 그림을 놓는다.
+    for cmd in [enter(1, 5), pic(&b, 2, 0), ins(1, 1, "새"), ins(2, 0, "그림 위"), enter(2, 2), ins(3, 1, "가"), ins(5, 2, "글"), EditCmd::DeleteRange { from: at(2, 0), to: at(3, 3) }, ins(2, 0, "위"), ins(1, 1, "글")] {
+        b.run(cmd.clone());
+        b.same(&format!("{cmd:?}"));
+    }
+    b.back();
+}
