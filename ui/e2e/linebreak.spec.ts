@@ -1,6 +1,9 @@
 // 문단 안 줄 나눔(Shift+Enter).
 // `BITGEUL_SHOT_DIR`가 있으면 화면을 남긴다.
-import { cmd, docIdByName, expect, inspectFile, notice, openForEdit, test, workCopy } from './fixtures';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { FIXTURE_DIR } from './env';
+import { clickGlyph, expect, inspectFile, notice, openForEdit, test, workCopy } from './fixtures';
 import type { Page } from '@playwright/test';
 
 const caret = (page: Page) => page.locator('.overlay .caret');
@@ -40,13 +43,19 @@ for (const ext of ['hwp', 'hwpx']) {
   });
 }
 
-test('마크다운에서는 줄 나눔이 안 된다고 말하고 문단을 나누지 않는다', async ({ page, request, theme }) => {
+test('마크다운에서도 줄만 나눈다: 파일에는 그 줄에 굳은 줄바꿈 하나만 늘고, 되돌리면 받은 바이트다', async ({ page, request, theme }) => {
   const path = await workCopy(request, 'md-sample.md', `break-md-${theme}`);
+  const text = () => readFileSync(join(FIXTURE_DIR, path), 'utf8');
+  const orig = text();
   await openForEdit(page, theme, path);
-  const id = await docIdByName(request, path.slice(path.lastIndexOf('/') + 1));
-  const rev = async () => (await cmd<{ revision: number }>(request, 'doc_find', { docId: id, query: '가' })).revision;
-  const was = await rev();
+  await clickGlyph(page, '달', { side: 'before' });
+  const from = await at(page);
   await page.keyboard.press('Shift+Enter');
-  await expect(notice(page)).toContainText('줄만 나눌 수 없습니다');
-  expect(await rev()).toBe(was);
+  await expect.poll(async () => (await at(page)).y).toBeGreaterThan(from.y + 5);
+  expect((await at(page)).x).toBeLessThan(from.x);
+  await expect(notice(page)).not.toContainText('나눌 수 없습니다');
+  // 굳은 줄바꿈을 쓰지 않던 문서에는 역빗금 꼴로 적는다. 빈 줄이 생기지 않으므로 문단은 그대로 하나다.
+  await expect.poll(text, { message: '저장된 원문' }).toBe(orig.replace('이번 달 독서', '이번 \\\n달 독서'));
+  await page.keyboard.press('Control+z');
+  await expect.poll(text, { message: '되돌린 원문' }).toBe(orig);
 });

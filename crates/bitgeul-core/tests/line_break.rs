@@ -5,13 +5,16 @@
 #![cfg(feature = "testkit")]
 
 use std::io::{Cursor, Read};
+use std::sync::Arc;
 use std::time::Duration;
 
+use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::{
     box_walk, format_walk, merge, note_format_walk, note_walk, text_walk, verify, verify_units, PreserveOptions,
 };
 use bitgeul_core::protocol::{CellStep, EditCmd, ErrorCode, Motion, TextPos};
+use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{box_fixture, cell_note_fixture, format_fixture_with, make_odt_with_content, odt_content_xml, zone_fixture};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -280,29 +283,39 @@ fn only_a_lone_break_is_accepted() {
     assert_eq!(e.revision(), 0);
 }
 
-/// 마크다운과 ODT에는 적을 수 없다: 까닭이 있는 오류로 거절하고, 문단을 나누지 않으며 되돌릴 것도 남지 않는다.
+/// 마크다운과 ODT에서도 줄만 나눈다: 문단은 그대로이고, 저장본을 다시 열어도 같으며, 되돌리면 받은 바이트다.
 #[test]
-fn text_formats_say_no() {
-    use bitgeul_core::commands::{dispatch, Core};
-    use serde_json::json;
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.md"), "글 하나\n\n- 항목\n").unwrap();
+fn text_formats_break_lines_too() {
+    let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut cfg = CoreConfig::new(data.path().to_path_buf());
+    cfg.temp_roots = Vec::new();
+    let m = DocManager::with_config(Arc::new(cfg));
     let odt = make_odt_with_content(&odt_content_xml("<text:p>글 하나</text:p><text:p>글 둘</text:p>"));
-    std::fs::write(dir.path().join("b.odt"), odt).unwrap();
-    let core = Core::with_fixture_root(dir.path().to_path_buf());
-    for (f, code) in [("a.md", ErrorCode::MdEditUnsupported), ("b.odt", ErrorCode::OdtEditUnsupported)] {
-        let sum = dispatch(&core, "doc_open_path", json!({ "path": f })).unwrap();
-        let id = sum["docId"].as_str().unwrap().to_string();
-        core.docs.wait_settled(&id, Duration::from_secs(20)).unwrap();
-        let pos = |p: u32, o: u32| json!({ "section": 0, "para": p, "offset": o, "cell": [] });
-        let whole = || dispatch(&core, "doc_text", json!({ "docId": id, "from": pos(0, 0), "to": pos(1, 2) })).unwrap();
-        let was = whole();
-        for (p, o) in [(0, 2), (0, 0), (0, 4), (1, 1)] {
-            let cmds = json!([{ "kind": "InsertText", "at": pos(p, o), "text": "\n" }]);
-            let r = dispatch(&core, "doc_edit", json!({ "docId": id, "cmds": cmds }));
-            assert_eq!(r.expect_err("막음").code, code, "{f} {p}:{o}");
+    for (f, bytes) in [("a.md", "글 하나\n\n글 둘\n".as_bytes().to_vec()), ("b.odt", odt)] {
+        let path = dir.path().join(f);
+        std::fs::write(&path, &bytes).unwrap();
+        let open = || m.wait_settled(&m.open_path(&path).doc_id, Duration::from_secs(20)).unwrap().doc_id;
+        let whole = |id: &str, end: u32| m.text(id, body(0, 0), body(1, end)).unwrap();
+        let id = open();
+        assert_eq!(whole(&id, 3), "글 하나\n글 둘", "{f}");
+        for (at, want) in [(body(0, 2), "글 \n하나\n글 둘"), (body(1, 1), "글 \n하나\n글\n 둘")] {
+            m.edit(&id, vec![brk(&at)]).unwrap_or_else(|e| panic!("{f} {at:?} {e:?}"));
+            assert_eq!(whole(&id, 3 + at.para), want, "{f} {at:?}");
         }
-        assert_eq!(whole(), was, "{f}");
-        assert!(dispatch(&core, "doc_undo", json!({ "docId": id })).unwrap().is_null(), "{f}: 되돌릴 것이 없다");
+        m.save_now(&id).unwrap();
+        m.close(&id).unwrap();
+        let id = open();
+        assert_eq!(whole(&id, 4), "글 \n하나\n글\n 둘", "{f} 다시 연 글");
+        m.close(&id).unwrap();
+
+        std::fs::write(&path, &bytes).unwrap();
+        let id = open();
+        m.edit(&id, vec![brk(&body(0, 2))]).unwrap();
+        m.save_now(&id).unwrap();
+        assert_ne!(std::fs::read(&path).unwrap(), bytes, "{f} 저장본");
+        m.undo(&id).unwrap();
+        m.save_now(&id).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{f} 되돌린 바이트");
+        m.close(&id).unwrap();
     }
 }

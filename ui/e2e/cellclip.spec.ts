@@ -264,7 +264,7 @@ test('원본 서식을 지키려고 잠긴 표: 잠긴 칸은 두고 까닭을 �
   await expect.poll(() => texts(s, 5)).toEqual([['1', '2'], ['3', '가\n나']]);
 });
 
-test('odt: 칸에는 나눠 넣고, 본문에서는 표 대신 글로 넣는다', async ({ page, request, context, theme }) => {
+test('odt: 칸에는 나눠 넣고, 본문에서는 새 표가 된다. 되돌리면 표가 없어진다', async ({ page, request, context, theme }) => {
   const s = await setup(page, request, context, theme, 'odt-table.odt', 'clip-odt');
   await putClip(s, '가\t나\n다\t라', EXCEL([['가', '나'], ['다', '라']]));
   // odt에는 표 도구가 없다: 누르기만 한다. 값을 지닌 칸("1,000")은 잠겨 있고 핵심부가 어느 칸인지 미리 알려 주지 않아,
@@ -288,8 +288,14 @@ test('odt: 칸에는 나눠 넣고, 본문에서는 표 대신 글로 넣는다'
   const p = await pagePoint(page, { x: t.x + 4, y: t.y - 14 }, t.page);
   await page.mouse.click(p.x, p.y);
   await page.keyboard.press('Control+v');
-  await expect(notice(page)).toHaveText('여기에는 표를 넣을 수 없어 글로 넣었습니다.');
-  expect(await bodyTables(s)).toHaveLength(1);
+  await expect.poll(async () => (await bodyTables(s)).length).toBe(2);
+  const made = (await bodyTables(s)).find((x) => x.rows === 2 && x.cols === 2)!;
+  await expect.poll(() => texts(s, made.at.para)).toEqual([['가', '나'], ['다', '라']]);
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
+  await shot(s, 'clip-odt-newtable');
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  await expect.poll(async () => (await bodyTables(s)).length).toBe(1);
 });
 
 for (const ext of ['hwp', 'hwpx']) {
