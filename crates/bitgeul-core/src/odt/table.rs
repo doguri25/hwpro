@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::read::{Flow, FragKind, Head, Namespaces, OdtMap, Span};
+use super::read::{Collect, Flow, FragKind, Head, Namespaces, OdtMap, Span};
 use super::scan::{Ev, EvKind, Walker};
 use crate::engine::{BuildCell, BuildTable};
 use crate::protocol::ErrorCode;
@@ -49,6 +49,8 @@ pub struct OdtCell {
     pub style: Option<String>,
     /// 칸 전체를 고칠 수 없다(머리 설명).
     pub locked: bool,
+    /// 화면에 보이지 않는 것(그림, 각주, 메모)이 들었다. 그 줄이나 칸을 말없이 지우지 않는다.
+    pub unseen: bool,
     /// 칸 안쪽만 덮는 지도(범위는 `content.xml` 안의 자리).
     pub map: Arc<OdtMap>,
 }
@@ -221,6 +223,7 @@ struct Open {
     qname: String,
     style: Option<String>,
     locked: bool,
+    unseen: bool,
     ns: Namespaces,
     flow: Flow,
     depth: usize,
@@ -261,7 +264,10 @@ pub(super) fn read(
         if let Some(o) = open.as_mut() {
             if ev.depth > o.depth {
                 // 문단 안의 그림도 칸을 잠근다. 문단이 아닌 것이 바로 안에 있는지는 다 읽고 본다.
-                o.locked |= matches!(&ev.kind, EvKind::Open { name, .. } if name.starts_with("draw:") || name.starts_with("dr3d:"));
+                if let EvKind::Open { name, .. } = &ev.kind {
+                    o.locked |= name.starts_with("draw:") || name.starts_with("dr3d:");
+                    o.unseen |= Collect::skipped(name);
+                }
                 o.flow.take(&head.xml, &ev)?;
                 continue;
             }
@@ -337,6 +343,7 @@ pub(super) fn read(
                     qname: qname.clone(),
                     style: attr(attrs, "table:style-name").map(str::to_owned),
                     locked: all_locked || row.repeat > 1 || repeat > 1 || protected(attrs) || has_value(attrs),
+                    unseen: false,
                     // 이름공간은 쌓이기만 하므로 수가 같으면 같은 것이다.
                     ns: if here.len() == ns.len() { ns.clone() } else { here.into() },
                     flow: Flow::new(ev.range.end, ev.depth + 1),
@@ -394,6 +401,7 @@ fn close(head: &Head, o: Open, tail: Range<usize>) -> OdtCell {
         qname: o.qname,
         style: o.style,
         locked: o.locked || other,
+        unseen: o.unseen,
         map: Arc::new(map),
     }
 }

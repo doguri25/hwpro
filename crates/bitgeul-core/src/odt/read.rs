@@ -931,7 +931,7 @@ fn feed(b: &mut Building, ev: &Ev, xml: &str, body_depth: usize) -> Result<(), E
 
 /// 화면 글 모으기(머리 주석의 공백 규칙).
 #[derive(Default)]
-struct Collect {
+pub(super) struct Collect {
     out: String,
     /// 열린 문단(`text:p`·`text:h`) 수.
     para: usize,
@@ -957,7 +957,8 @@ struct Collect {
 }
 
 impl Collect {
-    fn skipped(name: &str) -> bool {
+    /// 화면 글에 나오지 않는 요소인가.
+    pub(super) fn skipped(name: &str) -> bool {
         name.starts_with("draw:")
             || name.starts_with("svg:")
             || name.starts_with("dr3d:")

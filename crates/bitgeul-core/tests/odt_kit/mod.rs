@@ -186,8 +186,45 @@ pub fn lo_odt(autos: &str, body: &str) -> Vec<u8> {
         "</office:styles>".to_owned(),
     ]
     .concat();
-    let xml = odt_content_xml(body).replace("<office:automatic-styles/>", &format!("<office:automatic-styles>{autos}</office:automatic-styles>"));
+    let xml = odt_content_xml(body).replace("<office:automatic-styles/>", &format!("<office:automatic-styles>{autos}</office:automatic-styles>")).replacen("<office:document-content ", &format!("<office:document-content {NS} "), 1);
     with_parts(&make_odt_with_styles("@", &styles), &[("content.xml", xml.as_bytes())])
+}
+
+/// 표와 그림의 스타일: 표 T8(너비 8cm)과 T6(6cm), 열 A3·A5·B07·B53(너비 cm), 칸 C(노란 바탕, 붉은 선), 가운데 문단 PC, 새 쪽 문단 PB, 그림 G.
+pub const THINGS: &str = concat!(
+    "<style:style style:name=\"PC\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"center\"/></style:style>",
+    "<style:style style:name=\"PB\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:break-before=\"page\"/></style:style>",
+    "<style:style style:name=\"C\" style:family=\"table-cell\"><style:table-cell-properties fo:background-color=\"#ffee99\" fo:padding=\"0.1cm\" fo:border=\"2pt solid #cc0000\"/></style:style>",
+    "<style:style style:name=\"T8\" style:family=\"table\"><style:table-properties style:width=\"8cm\" table:align=\"left\"/></style:style>",
+    "<style:style style:name=\"T6\" style:family=\"table\"><style:table-properties style:width=\"6cm\" table:align=\"left\"/></style:style>",
+    "<style:style style:name=\"A3\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"3cm\"/></style:style>",
+    "<style:style style:name=\"A5\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"5cm\"/></style:style>",
+    "<style:style style:name=\"B07\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"0.7cm\"/></style:style>",
+    "<style:style style:name=\"B53\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"5.3cm\"/></style:style>",
+    "<style:style style:name=\"G\" style:family=\"graphic\"><style:graphic-properties style:wrap=\"none\"/></style:style>",
+);
+
+/// 스타일이 `style`이고 열이 `cols`인 표. 칸은 문단들이다.
+pub fn table(style: &str, cols: &[&str], rows: &[&[&str]]) -> String {
+    let cell = |x: &&str| format!("<table:table-cell table:style-name=\"C\" office:value-type=\"string\">{x}</table:table-cell>");
+    let rows: String = rows.iter().map(|r| format!("<table:table-row>{}</table:table-row>", r.iter().map(cell).collect::<String>())).collect();
+    let cols: String = cols.iter().map(|c| format!("<table:table-column table:style-name=\"{c}\"/>")).collect();
+    format!("<table:table table:name=\"표\" table:style-name=\"{style}\">{cols}{rows}</table:table>")
+}
+
+/// 스타일이 `style`인 그림 틀(너비 3cm, 높이 2cm). `more`는 틀의 속성, `images`는 그림 파일들.
+pub fn frame(style: &str, more: &str, images: &[&str]) -> String {
+    let images: String = images.iter().map(|h| format!("<draw:image xlink:href=\"{h}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>")).collect();
+    format!("<draw:frame draw:style-name=\"{style}\" draw:name=\"사진\" text:anchor-type=\"as-char\" svg:width=\"3cm\" svg:height=\"2cm\"{more}>{images}</draw:frame>")
+}
+
+/// 묶음에 그림 파일들을 (이름, 매체 종류, 바이트)로 더한 것.
+pub fn with_media(zip: &[u8], files: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    let list: String = files.iter().map(|f| format!("<manifest:file-entry manifest:full-path=\"{}\" manifest:media-type=\"{}\"/>", f.0, f.1)).collect();
+    let manifest = part(zip, "META-INF/manifest.xml").replace("</manifest:manifest>", &format!("{list}</manifest:manifest>"));
+    let mut parts: Vec<(&str, &[u8])> = vec![("META-INF/manifest.xml", manifest.as_bytes())];
+    parts.extend(files.iter().map(|f| (f.0, f.2)));
+    with_parts(zip, &parts)
 }
 
 pub fn p(style: &str, inner: &str) -> String {

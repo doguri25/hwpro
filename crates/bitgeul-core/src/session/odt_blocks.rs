@@ -741,7 +741,7 @@ pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Re
         [EditCmd::TableInsertRow { table, .. }
         | EditCmd::TableInsertCol { table, .. }
         | EditCmd::TableDeleteRows { table, .. }
-        | EditCmd::TableDeleteCols { table, .. }] => return open_table(odt, engine, table, false).map(|()| cmds),
+        | EditCmd::TableDeleteCols { table, .. }] => return open_table(odt, engine, table, false).and_then(|()| keeps_shape(odt, engine, &cmds[0])).map(|()| cmds),
         [EditCmd::TableDelete { table }] => return open_table(odt, engine, table, true).map(|()| cmds),
         [EditCmd::DeletePicture { target }] => return open_picture(odt, engine, target).map(|()| cmds),
         [EditCmd::SetPicture { target, dx: 0, dy: 0, placement: None | Some(Placement::Inline), .. }] => return open_picture(odt, engine, target).map(|()| cmds),
@@ -835,6 +835,34 @@ fn open_table(odt: &OdtDoc, engine: &DocEngine, table: &TableRef, whole: bool) -
         _ => false,
     };
     if open { Ok(()) } else { Err(shut()) }
+}
+
+/// 받은 표에서 지워도 되는 줄과 칸인가. 받은 칸이 하나도 남지 않으면 표의 모양을 적을 데가 없고, 화면에 보이지 않는 것이 든 칸은 말없이 지우지
+/// 않는다.
+fn keeps_shape(odt: &OdtDoc, engine: &DocEngine, cmd: &EditCmd) -> Result<(), EngineError> {
+    let (table, by_row, from, to) = match cmd {
+        EditCmd::TableDeleteRows { table, top, bottom } => (table, true, *top, *bottom),
+        EditCmd::TableDeleteCols { table, left, right } => (table, false, *left, *right),
+        _ => return Ok(()),
+    };
+    let row = row(&odt.body, engine, None, table.para as usize)?;
+    let (Held::Given(_), Some(b)) = (&row.held, row.block) else { return Ok(()) };
+    let Some((_, rows, cols, spots)) = engine.grid_now(table.para, b as u32) else { return Ok(()) };
+    let end = to.saturating_add(1);
+    if from == 0 && end >= if by_row { rows } else { cols } {
+        return Ok(()); // 엔진이 까닭을 대며 거절한다(`LAST_ROW`·`LAST_COL`).
+    }
+    // 범위 밖에 걸친 칸은 줄어들 뿐 남는다.
+    let (gone, left): (Vec<_>, Vec<_>) = spots.iter().filter_map(|(at, was)| Some((at, (*was)? as usize))).partition(|(at, _)| {
+        let (at, n) = if by_row { (at[0], at[2]) } else { (at[1], at[3]) };
+        at >= from && at + n <= end
+    });
+    let given = odt.body.map.table(odt.body.frags[b]);
+    let unseen = |i: usize| given.and_then(|t| t.cells.get(t.grid.get(i)?.cell?)).is_some_and(|c| c.unseen);
+    if gone.iter().any(|g| unseen(g.1)) {
+        return Err(EngineError::new(ErrorCode::SideEffectLocked, "지울 줄이나 칸에 보이지 않는 것이 있음"));
+    }
+    if left.is_empty() { Err(unsupported()) } else { Ok(()) }
 }
 
 /// 지우거나 크기를 바꿀 수 있는 그림인가.
