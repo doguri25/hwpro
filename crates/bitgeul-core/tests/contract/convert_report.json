@@ -157,6 +157,11 @@
       "count": 2
     },
     {
+      "kind": "lost",
+      "what": "pageMark",
+      "count": 1
+    },
+    {
       "kind": "unmerged",
       "count": 2
     },

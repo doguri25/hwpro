@@ -111,6 +111,66 @@ pub(super) struct Grid<'a> {
     pub cells: Vec<Vec<Block<'a>>>,
 }
 
+/// 구역이 첫 쪽에서만 다르게 하는 것.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Opening {
+    /// 앞 쪽에서 이어지지 않는 쪽 번호.
+    pub number: Option<u32>,
+    pub hide: Hide,
+}
+
+/// 한 쪽에서 감추는 것.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Hide {
+    pub head: bool,
+    pub foot: bool,
+    pub number: bool,
+}
+
+/// 쪽마다의 번호와 감추기.
+#[derive(Debug, Default)]
+pub(super) struct Openings {
+    /// 구역마다 첫 쪽의 것.
+    pub first: Vec<Opening>,
+    /// 구역 가운데서 감추는 쪽마다 (구역, 감추는 것).
+    pub hidden: Vec<(usize, Hide)>,
+    /// 구역 가운데서 번호가 새로 시작하는 쪽의 수.
+    pub jumps: u32,
+}
+
+/// 새 번호, 감추기, 구역의 시작 번호는 글의 자리로 적혀 있어 어느 쪽의 것인지는 조판이 안다. 그래서 쪽마다 물어 읽는다.
+pub(super) fn openings(core: &DocumentCore) -> Openings {
+    let sections = &core.document().sections;
+    let mut out = Openings { first: vec![Opening::default(); sections.len()], ..Openings::default() };
+    let json = |r: Result<String, _>| r.ok().and_then(|s: String| serde_json::from_str::<serde_json::Value>(&s).ok());
+    // 앞 쪽의 (구역, 번호).
+    let mut last: Option<(usize, u64)> = None;
+    for page in 0..core.page_count() {
+        let Some(info) = json(core.get_page_info_native(page)) else { continue };
+        let (Some(section), Some(number)) = (info["sectionIndex"].as_u64().map(|s| s as usize), info["pageNumber"].as_u64()) else { continue };
+        let first = last.is_none_or(|l| l.0 != section);
+        let jump = number != last.map_or(1, |l| l.1 + 1);
+        last = Some((section, number));
+        // 한 쪽에 여럿이면 마지막 것이 정한다.
+        let hides = json(core.get_page_hides_on_page_native(page));
+        let on = |key: &str| hides.as_ref().and_then(|h| h["hides"].as_array()?.last()?[key].as_bool()).unwrap_or(false);
+        let mut hide = Hide { head: on("hideHeader"), foot: on("hideFooter"), number: on("hidePageNum") };
+        match (first, out.first.get_mut(section)) {
+            (true, Some(opening)) => {
+                let def = &sections[section].section_def;
+                hide.head |= def.hide_header;
+                hide.foot |= def.hide_footer;
+                *opening = Opening { number: jump.then_some(number as u32), hide };
+            }
+            _ => {
+                out.jumps += u32::from(jump);
+                out.hidden.extend((hide != Hide::default()).then_some((section, hide)));
+            }
+        }
+    }
+    out
+}
+
 /// 문단 하나를 읽으며 그 뒤에 이을 것을 모은다.
 struct Reader<'a> {
     core: &'a DocumentCore,

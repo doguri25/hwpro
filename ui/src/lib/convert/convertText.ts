@@ -90,6 +90,7 @@ const THINGS: Readonly<Record<ConvertThing, readonly [name: string, subject: '�
   columns: ['다단', '이'],
   listing: ['문단 번호와 글머리표', '가'],
   raised: ['위첨자와 아래첨자', '가'],
+  pageMark: ['구역 가운데의 쪽 감추기와 새 쪽 번호', '가'],
 };
 
 /** 쪽을 이만큼까지만 적고 나머지는 수로 말한다. */

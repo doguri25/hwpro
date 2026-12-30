@@ -224,7 +224,7 @@ pub fn to_markdown(bytes: &[u8]) -> Result<Converted, EngineError> {
 pub fn to_odt(bytes: &[u8]) -> Result<Converted, EngineError> {
     let failed = |what: &str| EngineError::new(ErrorCode::ConvertFailed, what.to_owned());
     let core = preserve::open_core(bytes).map_err(|e| failed(&format!("다시 읽기: {e}")))?;
-    let mut made = to_odt::write(&flow::read(&core)).map_err(|_| failed("odt 짓기"))?;
+    let mut made = to_odt::write(&flow::read(&core), &flow::openings(&core)).map_err(|_| failed("odt 짓기"))?;
     let got = crate::odt::OdtMap::parse(&made.bytes).map_err(|_| failed("바꾼 odt 열기"))?;
     let xml = std::str::from_utf8(got.content_xml()).map_err(|_| failed("바꾼 odt의 글자"))?;
     let read = odt_texts(xml).map_err(|_| failed("바꾼 odt 읽기"))?;

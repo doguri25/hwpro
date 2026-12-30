@@ -101,7 +101,7 @@ export function isSavedCopy(v: unknown): v is SavedCopy {
 /** `ConvertNote`가 말하는 것의 종류. `tracked`부터 `columns`까지는 `dropped`에만 온다. */
 export const CONVERT_THINGS = [
   'table', 'picture', 'box', 'shape', 'equation', 'chart', 'ole', 'form', 'headFoot', 'masterPage', 'note', 'memo', 'slot', 'link',
-  'bookmark', 'field', 'number', 'ruby', 'other', 'tracked', 'script', 'history', 'signature', 'font', 'page', 'columns', 'listing', 'raised',
+  'bookmark', 'field', 'number', 'ruby', 'other', 'tracked', 'script', 'history', 'signature', 'font', 'page', 'columns', 'listing', 'raised', 'pageMark',
 ] as const;
 export type ConvertThing = (typeof CONVERT_THINGS)[number];
 

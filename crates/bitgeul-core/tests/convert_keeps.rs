@@ -309,3 +309,144 @@ fn odt_bookmarks_come_along() {
     let id = e.open(&e.put("다시.hwpx", &b));
     assert_eq!(e.m.bookmarks(&id).unwrap().bookmarks.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["예산 안", "곳"]);
 }
+
+// ───────── 쪽 번호의 시작과 첫 쪽 ─────────
+
+/// 구역마다 문단 셋. 둘째와 셋째 문단은 새 쪽에서 시작한다. 첫 구역에 머리말과 꼬리말과 쪽 번호(가운데 아래)가 있다.
+fn pages(hwpx: bool, sections: usize, f: impl FnOnce(&mut DocumentCore)) -> Vec<u8> {
+    doc(hwpx, &["첫 쪽", "둘째 쪽", "셋째 쪽"].repeat(sections), |d| {
+        for s in (1..sections).rev() {
+            d.split_section_native(0, s * 3, 0).unwrap();
+        }
+        for s in 0..sections {
+            for p in [1, 2] {
+                d.document_mut().sections[s].paragraphs[p].column_type = rhwp::model::paragraph::ColumnBreakType::Page;
+            }
+            d.document_mut().sections[s].raw_stream = None;
+            d.refresh_section_native(s).unwrap();
+        }
+        d.create_header_footer_native(0, true, 0).unwrap();
+        d.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리말 글").unwrap();
+        d.create_header_footer_native(0, false, 0).unwrap();
+        d.insert_text_in_header_footer_native(0, false, 0, 0, 0, "꼬리말 글").unwrap();
+        d.set_page_number_position_native(0, 5, 0, true).unwrap();
+        f(d);
+    })
+}
+
+struct Sheets {
+    content: String,
+    styles: String,
+    notes: Vec<String>,
+}
+
+fn sheets(bytes: &[u8]) -> Sheets {
+    let c = made(bytes, DocFormat::Odt);
+    if let Ok(dir) = std::env::var("BITGEUL_ODT_OUT") {
+        let n = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::write(Path::new(&dir).join(format!("{n:02}.odt")), &c.bytes).unwrap();
+    }
+    Sheets { content: entry(&c.bytes, "content.xml"), styles: entry(&c.bytes, "styles.xml"), notes: said(&c.notes) }
+}
+
+impl Sheets {
+    /// 마스터 쪽 하나의 글.
+    fn master(&self, name: &str) -> &str {
+        let from = self.styles.find(&format!("<style:master-page style:name=\"{name}\"")).unwrap_or_else(|| panic!("{name}: {}", self.styles));
+        &self.styles[from..from + self.styles[from..].find("</style:master-page>").unwrap()]
+    }
+
+    /// 쪽 모양을 정하는 문단마다 (마스터, 시작 번호).
+    fn starts(&self) -> Vec<(String, Option<String>)> {
+        let of = |s: &str, name: &str| s.split_once(&format!("{name}=\"")).map(|x| x.1.split('"').next().unwrap().to_owned());
+        self.content.split("<style:style ").filter_map(|s| Some((of(s, "style:master-page-name")?, of(s, "style:page-number")))).collect()
+    }
+}
+
+/// 새 번호로 시작, 구역의 시작 번호, 이어지는 구역. 번호가 이어지면 적지 않는다.
+#[test]
+fn page_numbers_start_where_they_did() {
+    for hwpx in [false, true] {
+        let s = sheets(&pages(hwpx, 1, |_| {}));
+        assert_eq!((s.starts(), s.notes), (vec![("Standard".into(), None)], vec![]));
+        let s = sheets(&pages(hwpx, 1, |d| drop(d.insert_new_number_native(0, 0, 0, 7).unwrap())));
+        assert_eq!((s.starts(), s.notes), (vec![("Standard".into(), Some("7".into()))], vec![]));
+        let s = sheets(&pages(hwpx, 2, |d| {
+            let def = |d: &mut DocumentCore, s: usize, n: u16| {
+                let sec = &mut d.document_mut().sections[s];
+                sec.raw_stream = None;
+                sec.section_def.page_num = n;
+                for c in sec.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+                    if let Control::SectionDef(x) = c {
+                        x.page_num = n;
+                    }
+                }
+            };
+            def(d, 1, 21);
+        }));
+        assert_eq!((s.starts(), s.notes), (vec![("Standard".into(), None), ("Section2".into(), Some("21".into()))], vec![]));
+        let s = sheets(&pages(hwpx, 2, |_| {}));
+        assert_eq!((s.starts(), s.notes), (vec![("Standard".into(), None), ("Section2".into(), None)], vec![]));
+    }
+}
+
+/// 구역 첫 쪽의 머리말, 꼬리말, 쪽 번호 감추기는 첫 쪽만의 마스터가 된다. 감추지 않은 것은 남는다.
+#[test]
+fn the_first_page_hides_what_it_hid() {
+    for hwpx in [false, true] {
+        for (hide, want) in [((true, false, false), [false, true, true]), ((false, true, false), [true, false, true]), ((true, true, true), [false; 3]), ((false, false, true), [true, true, false])] {
+            let s = sheets(&pages(hwpx, 1, |d| drop(d.set_page_hide_native(0, 0, hide.0, hide.1, false, false, false, hide.2).unwrap())));
+            assert_eq!((s.starts(), &s.notes), (vec![("First1".into(), None)], &vec![]));
+            let first = s.master("First1");
+            assert_eq!([first.contains("머리말 글"), first.contains("꼬리말 글"), first.contains("text:page-number")], want, "{first}");
+            assert!(first.contains("style:next-style-name=\"Standard\"") && first.contains("style:page-layout-name=\"Page1\""), "{first}");
+            let rest = s.master("Standard");
+            assert!(rest.contains("머리말 글") && rest.contains("꼬리말 글") && rest.contains("text:page-number"), "{rest}");
+        }
+        // 감추기와 시작 번호가 함께.
+        let s = sheets(&pages(hwpx, 1, |d| {
+            d.set_page_hide_native(0, 0, true, true, false, false, false, true).unwrap();
+            d.insert_new_number_native(0, 0, 0, 5).unwrap();
+        }));
+        assert_eq!((s.starts(), s.notes), (vec![("First1".into(), Some("5".into()))], vec![]));
+        // 구역 정의의 감추기.
+        let s = sheets(&pages(hwpx, 1, |d| {
+            let sec = &mut d.document_mut().sections[0];
+            sec.raw_stream = None;
+            sec.section_def.hide_header = true;
+            sec.section_def.flags |= 1;
+            for c in sec.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+                if let Control::SectionDef(x) = c {
+                    x.hide_header = true;
+                    x.flags |= 1;
+                }
+            }
+        }));
+        assert_eq!(s.starts(), [("First1".into(), None)]);
+        assert!(!s.master("First1").contains("머리말 글") && s.master("First1").contains("꼬리말 글"));
+    }
+}
+
+/// 구역 가운데의 감추기와 새 번호는 적을 자리가 없어 센다. 마크다운에는 쪽이 없으므로 따로 말하지 않는다.
+#[test]
+fn page_marks_inside_a_section_are_told() {
+    for hwpx in [false, true] {
+        let b = pages(hwpx, 1, |d| {
+            d.set_page_hide_native(0, 1, true, true, false, false, false, true).unwrap();
+            d.insert_new_number_native(0, 2, 0, 31).unwrap();
+        });
+        let s = sheets(&b);
+        assert_eq!((s.starts(), s.notes), (vec![("Standard".into(), None)], vec![note("lost", "pageMark", 2)]));
+        assert!(!md(&b).1.iter().any(|n| n.contains("pageMark")));
+    }
+}
+
+/// 머리말과 꼬리말과 쪽 번호는 다시 정하지 않은 다음 구역에도 이어진다.
+#[test]
+fn later_sections_keep_the_running_head() {
+    for hwpx in [false, true] {
+        let s = sheets(&pages(hwpx, 2, |_| {}));
+        let m = s.master("Section2");
+        assert!(m.contains("머리말 글") && m.contains("꼬리말 글") && m.contains("text:page-number"), "{m}");
+    }
+}
