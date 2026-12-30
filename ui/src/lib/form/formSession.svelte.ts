@@ -132,6 +132,7 @@ const oneLine = (s: string): string => s.replace(/[\u0000-\u0008\u000A-\u001F\u0
 /** 자료 `text`가 `was`를 그대로 품고 있다: 앞뒤에 덧붙이기만 했다. 끝의 번호나 낱말에 이어 적었으면 고친 것이다. */
 export function keeps(text: string, was: string): boolean {
   const old = was.trim();
+  if (old === '') return true;
   for (let i = text.indexOf(old); i >= 0; i = text.indexOf(old, i + 1)) {
     if (!/[\p{L}\p{N}]$|\p{N}[-.,:/~]$/u.test(text.slice(0, i)) && !/^[\p{L}\p{N}]|^[-.,:/~]\p{N}/u.test(text.slice(i + old.length))) return true;
   }

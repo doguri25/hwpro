@@ -324,6 +324,7 @@ describe('AI로 나머지 찾기', () => {
   test('자료에 덧붙인 것과 고친 것을 가른다', () => {
     const was = '성명: 홍길동\n연락처 010-1111-222 ';
     for (const now of [was, was.trim(), `${was}\n끝`, `앞\n${was}`, '성명: 홍길동\n연락처 010-1111-222.', '성명: 홍길동\n연락처 010-1111-222, 교사']) expect([now, keeps(now, was)]).toEqual([now, true]);
+    expect([keeps('성명', ''), keeps('', ' ')]).toEqual([true, true]);
     for (const now of ['', '성명: 홍길동', '성명: 홍길동\n연락처 010-1111-2222', '성명: 홍길동\n연락처 010-1111-222-3', '성명: 홍길동\n연락처 010-1111-222.5', '새성명: 홍길동\n연락처 010-1111-222']) expect([now, keeps(now, was)]).toEqual([now, false]);
   });
 
