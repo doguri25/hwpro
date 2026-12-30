@@ -335,7 +335,11 @@ impl OdtMap {
         let unseen = unseen_paras(&xml, |n| n == "text:note" || n.starts_with("draw:"))
             + styles.as_deref().map_or(0, |s| unseen_paras(s, |n| n.starts_with("style:header") || n.starts_with("style:footer")));
         let head_foot = styles.as_deref().map_or(0, filled_head_foot);
-        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false, unseen, head_foot, styles: Arc::new(looks) };
+        let styles = Arc::new(looks);
+        for c in tables.values_mut().flat_map(|t: &mut OdtTable| &mut t.cells) {
+            Arc::make_mut(&mut c.map).styles = styles.clone();
+        }
+        let map = OdtMap { spans, content, mimetype_first_stored, xml, blocks, tables, ns, no_body, breaking, rewritable: false, unseen, head_foot, styles };
         if !map.covers_exactly() {
             return Err(ErrorCode::Corrupt);
         }
@@ -343,8 +347,17 @@ impl OdtMap {
     }
 
     /// 화면에 입힐 모양. 블록 차례는 `blocks`와 같다.
-    pub(crate) fn looks(&self) -> Looks {
+    pub(crate) fn looks(&self) -> (Looks, Vec<super::look::Root>) {
         super::look::looks(self, &self.styles)
+    }
+
+    /// 첫 조각의 자리. 조각이 없으면 글의 끝이다.
+    pub(super) fn frags_start(&self) -> usize {
+        self.spans.iter().find(|s| matches!(s, Span::Frag(_))).map_or(self.xml.len(), |s| s.range().start)
+    }
+
+    pub(super) fn styles(&self) -> &Styles {
+        &self.styles
     }
 
     /// `content.xml` 원래 바이트.

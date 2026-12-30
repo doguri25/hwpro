@@ -1,9 +1,15 @@
 // 마크다운 글자 표시: 막대·글쇠로 되는 것(굵게·기울임·취소선)과, 치는 대로 바꾸기(`**글**`·`*글*`·`` `글` ``)의 알아보기.
+import type { DocCaps } from '../format/docCaps';
+import { isLetterCmdName } from '../format/formatCmds';
 import type { CharProps } from '../protocol';
 
 /** 마크다운에 적을 수 있는 글자 모양 명령. */
 const NAMES = new Set(['굵게', '기울임', '취소선']);
 export const isMarkCmdName = (name: string): boolean => NAMES.has(name);
+
+/** 이 형식의 문서에 모양 명령 `name`을 보낼 수 있나. */
+export const canLook = (caps: Pick<DocCaps, 'format' | 'letters' | 'marks'>, name: string): boolean =>
+  caps.format || (caps.letters && isLetterCmdName(name)) || (caps.marks && isMarkCmdName(name));
 
 /** 닫는 기호로 완성된 표시. 자리는 문단 안 글자(스칼라) 수, `typed`만 이번에 친 글의 문자열 길이(닫는 기호까지). */
 export interface InlineMark {

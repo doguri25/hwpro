@@ -335,43 +335,38 @@ fn locked_frag_refused() {
     assert_eq!(std::fs::read(&path).unwrap(), orig);
 }
 
+/// 서식이 다른 글에 걸친 고침도 화면에 보이는 대로 저장된다.
 #[test]
-fn mixed_span_cross_edit_refused_at_edit_time() {
+fn cross_span_edits_are_saved_as_they_look() {
     let e = env();
     let orig = odt_sample();
     let map = OdtMap::parse(&orig).unwrap();
     let path = e.put("예.odt", &orig);
     let id = e.open(&path);
-    let before = e.revision(&id);
-    // "앞 글 |굵은 글| 뒤 글": "글 굵"을 지우면 span 밖 글과 안 글이 한 번에 바뀐다 — 서식을 잃는다.
-    let cross = vec![EditCmd::DeleteRange { from: pos(MIXED, 2), to: pos(MIXED, 5) }];
-    assert_eq!(e.edit(&id, cross), Err(ErrorCode::OdtEditUnsupported));
-    let cross = vec![EditCmd::ReplaceRange {
-        start: pos(MIXED, 0),
-        end: pos(MIXED, char_len(ODT_SAMPLE_TEXTS[MIXED as usize])),
-        text: "모두 새 글".into(),
-        expect: ODT_SAMPLE_TEXTS[MIXED as usize].into(),
-    }];
-    assert_eq!(e.edit(&id, cross), Err(ErrorCode::OdtEditUnsupported));
-    // 한 묶음 안의 두 넣기가 서로 다른 노드에 걸쳐도 거절한다.
+    let body = |saved: &[u8]| {
+        let m = OdtMap::parse(saved).unwrap();
+        (block_texts(&m)[MIXED as usize].to_owned(), String::from_utf8(m.content_xml().to_vec()).unwrap())
+    };
+    // "앞 글 |굵은 글| 뒤 글": "글 굵"을 지운다.
+    e.edit(&id, vec![EditCmd::DeleteRange { from: pos(MIXED, 2), to: pos(MIXED, 5) }]).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let (text, xml) = body(&std::fs::read(&path).unwrap());
+    assert_eq!(text, "앞 은 글 뒤 글");
+    assert!(xml.contains(&format!("앞 {} 뒤 글", t1("은 글"))), "{xml}");
+    e.m.undo(&id).unwrap();
+    // 한 묶음 안의 두 넣기가 서로 다른 노드에 걸친다.
     let two = vec![
         EditCmd::InsertText { at: pos(MIXED, 0), text: "가".into() },
         EditCmd::InsertText { at: pos(MIXED, 1 + char_len("앞 글 굵은")), text: "나".into() },
     ];
-    assert_eq!(e.edit(&id, two), Err(ErrorCode::OdtEditUnsupported));
-    assert_eq!(e.revision(&id), before);
-    assert_eq!(e.texts(&id), sample_texts());
+    e.edit(&id, two).unwrap();
+    assert_eq!(e.save(&id), SaveState::Saved);
+    let (_, xml) = body(&std::fs::read(&path).unwrap());
+    assert!(xml.contains(&format!("가앞 글 {} 뒤 글", t1("굵은나 글"))), "{xml}");
+    e.m.undo(&id).unwrap();
 
-    // span 안에서만 고치면 받는다.
     e.edit(&id, vec![EditCmd::InsertText { at: pos(MIXED, char_len("앞 글 굵은")), text: "(정말)".into() }]).unwrap();
-    // 판정은 늘 받은 원본 글 대비다: 이미 span 안이 바뀐 조각에서 앞 글 노드까지 바꾸면 노드 둘에 걸친다 — 따로 와도 거절.
-    let rev = e.revision(&id);
-    assert_eq!(
-        e.edit(&id, vec![EditCmd::InsertText { at: pos(MIXED, 0), text: "맨 ".into() }]),
-        Err(ErrorCode::OdtEditUnsupported)
-    );
-    assert_eq!(e.m.compose(&id, pos(MIXED, 0), "ㄱ".into()).map(|_| ()), Err(ErrorCode::OdtEditUnsupported));
-    assert_eq!(e.revision(&id), rev);
+    // 화면 모양을 모르면(글만 견주면) 두 노드에 걸친 고침이라 거절할 것이다.
     assert!(!odt::can_edit(&map, frag_of(&map, MIXED), "맨 앞 글 굵은(정말) 글 뒤 글"));
     assert_eq!(e.save(&id), SaveState::Saved);
     let saved = std::fs::read(&path).unwrap();
@@ -404,12 +399,11 @@ fn format_cmd_refused() {
     let bold = CharProps { bold: Some(true), ..Default::default() };
     let center = ParaProps { align: Some(bitgeul_core::protocol::Align::Center), ..Default::default() };
     for cmds in [
-        vec![EditCmd::FormatChars { start: pos(FIRST, 0), end: pos(FIRST, 2), props: bold.clone() }],
-        vec![EditCmd::FormatParas { start: pos(FIRST, 0), end: pos(FIRST, 0), props: center }],
+        vec![EditCmd::FormatParas { start: pos(FIRST, 0), end: pos(FIRST, 0), props: center.clone() }],
         vec![EditCmd::TableCreate { at: pos(FIRST, 0), rows: 2, cols: 2 }],
         vec![
-            EditCmd::InsertText { at: pos(FIRST, 0), text: "가".into() },
             EditCmd::FormatChars { start: pos(FIRST, 0), end: pos(FIRST, 1), props: bold },
+            EditCmd::FormatParas { start: pos(FIRST, 0), end: pos(FIRST, 0), props: center },
         ],
     ] {
         assert_eq!(e.edit(&id, cmds.clone()), Err(ErrorCode::OdtEditUnsupported), "{cmds:?}");
@@ -535,7 +529,7 @@ fn split_and_join_keep_formatting() {
     e.edit(&id, vec![insert(1, 0, "맨 ")]).unwrap();
     assert_eq!(
         e.saved_body(&id, &path),
-        format!("{P1}\n{}{}\n{P1}", std_p(&format!("맨 앞 글<text:s/>{}", t1("굵"))), std_p(&format!("{}<text:s/>뒤 (끝)글", t1("은 글"))))
+        format!("{P1}\n{}{}\n{P1}", std_p(&format!("맨 앞 글 {}", t1("굵"))), std_p(&format!("{} 뒤 (끝)글", t1("은 글"))))
     );
     assert!(e.m.undo(&id).unwrap().is_some() && e.m.undo(&id).unwrap().is_some());
     // 문단 맨 앞 Backspace로 도로 합치면 받은 바이트다.
@@ -604,7 +598,7 @@ fn delete_first_heading() {
     e.edit(&id, vec![delete((0, 0), (0, 4)), enter(0, 0), insert(1, 0, "새 ")]).unwrap();
     e.edit(&id, vec![insert(0, 0, "맨 위")]).unwrap();
     assert_eq!(e.kinds(&id), [ParaKind::Body; 3]);
-    assert_eq!(e.saved_body(&id, &path), format!("{}\n{}\n{P1}", std_p("맨 위"), P_MIXED.replace("앞 글", "새")));
+    assert_eq!(e.saved_body(&id, &path), format!("{}\n{}\n{P1}", std_p("맨 위"), std_p(&format!("{} 뒤 글", t1("새 굵은 글")))));
 }
 
 #[test]
@@ -774,7 +768,7 @@ fn both_ends_of_split_paragraph_can_change() {
     e.edit(&id, vec![insert(1, 0, "그 ")]).unwrap();
     e.edit(&id, vec![insert(0, 2, "쪽")]).unwrap();
     assert_eq!(e.texts(&id), ["앞 쪽", "그 글 굵은 글 뒤 글!"]);
-    assert_eq!(e.saved_body(&id, &path), format!("{}{}", std_p("앞 쪽"), std_p(&format!("그 글<text:s/>{}<text:s/>뒤 글!", t1("굵은 글")))));
+    assert_eq!(e.saved_body(&id, &path), format!("{}{}", std_p("앞 쪽"), std_p(&format!("그 글 {} 뒤 글!", t1("굵은 글")))));
 }
 
 /// 첫 문단이 쪽을 나누는 스타일이면 그 앞에 문단을 둘 수 없다. 화면이 저장본과 어긋나지 않게 그 문단이 맨 앞에 남는다.
@@ -864,35 +858,34 @@ fn split_inside_joined_paragraphs() {
     assert_eq!(e.texts(&id), ["가나", "다라 굵은 글 하나다른 굵은 글마바사아 자차카타"]);
     e.edit(&id, vec![enter(1, 19)]).unwrap();
     let two = t1("굵은 글 하나다른 굵은 글");
-    let want = format!("{}{}{}\n", std_p("가나"), std_p(&format!("다라<text:s/>{two}마바")), std_p("사아 자차카타"));
+    let want = format!("{}{}{}\n", std_p("가나"), std_p(&format!("다라 {two}마바")), std_p("사아 자차카타"));
     assert_eq!(e.saved_body(&id, &path), want);
 }
 
-/// 서식을 잃는 옮김은 그 자리에서 거절하고 문서는 그대로다. 옮겨도 서식이 따라가면 받는다.
+/// 지우고 다른 곳에 다시 친 글은 그 자리의 모양을 입는다: 저장본도 화면에 보이는 그대로다.
 #[test]
-fn losing_formatting_is_refused_at_edit_time() {
+fn retyped_text_is_saved_as_it_looks() {
     let e = env();
     let body = std_p(&format!("앞 글 {} 뒤 글", t1("아주 굵은 글자")));
     let (id, path) = e.open_body("예.odt", &body);
     e.edit(&id, vec![enter(0, 13)]).unwrap();
-    // 굵은 글을 오려 뒤 문단에 붙이면 나뉜 자리만 옮긴 셈이라 굵기가 따라간다.
+    // 굵은 글을 지우고 뒤 문단 머리에 친다.
     e.edit(&id, vec![delete((0, 4), (0, 12)), insert(1, 0, "아주 굵은 글자 ")]).unwrap();
-    assert_eq!(e.saved_body(&id, &path), format!("{}{}", std_p("앞 글<text:s text:c=\"2\"/>"), std_p(&format!("{} 뒤 글", t1("아주 굵은 글자")))));
+    assert_eq!(e.saved_body(&id, &path), format!("{}{}", std_p("앞 글<text:s text:c=\"2\"/>"), std_p("아주 굵은 글자 뒤 글")));
     e.m.undo(&id).unwrap();
-    // 앞으로 옮겨도 그렇다.
     e.edit(&id, vec![delete((0, 4), (0, 12)), insert(0, 0, "아주 굵은 글자 ")]).unwrap();
-    assert_eq!(e.saved_body(&id, &path), format!("{}{}", std_p(&format!("{}<text:s/>앞 글<text:s text:c=\"2\"/>", t1("아주 굵은 글자"))), std_p("뒤 글")));
+    assert_eq!(e.saved_body(&id, &path), format!("{}{}", std_p("아주 굵은 글자 앞 글<text:s text:c=\"2\"/>"), std_p("뒤 글")));
     while e.m.undo(&id).unwrap().is_some() {}
     assert_eq!(e.saved_body(&id, &path), body);
 
-    // 서식이 다른 두 글의 차례를 바꾸면 하나는 서식을 잃는다.
+    // 서식이 다른 두 글의 차례를 바꾼다.
     let body = std_p(&format!("{}{} 뒤 글", t1("아주 굵은 글자"), t1("기울인 글자들").replace("T1", "T2")));
     let (id, path) = e.open_body("둘.odt", &body);
     e.edit(&id, vec![enter(0, 16)]).unwrap();
-    let before = (e.revision(&id), e.texts(&id));
-    assert_eq!(e.edit(&id, vec![delete((0, 0), (0, 8)), insert(0, 7, "아주 굵은 글자")]), Err(ErrorCode::OdtEditUnsupported));
-    assert_eq!((e.revision(&id), e.texts(&id)), before);
-    e.m.undo(&id).unwrap();
+    e.edit(&id, vec![delete((0, 0), (0, 8)), insert(0, 7, "아주 굵은 글자")]).unwrap();
+    assert_eq!(e.texts(&id)[0], "기울인 글자들아주 굵은 글자 ");
+    assert_eq!(e.saved_body(&id, &path), std_p(&format!("{}<text:s/>", t1("기울인 글자들아주 굵은 글자").replace("T1", "T2"))) + &std_p("뒤 글"));
+    while e.m.undo(&id).unwrap().is_some() {}
     assert_eq!(e.saved_body(&id, &path), body);
     // 종류를 바꾸는 명령은 ODT에서 아직 받지 않는다.
     let kind = EditCmd::SetBlockKind { start: pos(0, 0), end: pos(0, 0), block: bitgeul_core::protocol::BlockKind::Heading(1) };

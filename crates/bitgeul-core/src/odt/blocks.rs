@@ -27,6 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
+use super::ink::{self, Dyes, Inks, Seat};
 use super::read::{Frag, FragKind, OdtMap, Span, STANDARD};
 use super::reshape::{self, TableShape};
 use super::table::OdtCell;
@@ -54,6 +55,11 @@ pub struct OdtEdits {
     pub cells: BTreeMap<(usize, usize), OdtEdits>,
     /// 줄이나 칸을 넣고 뺀 표: 표 조각 → 새 짜임. 남은 칸의 글은 `cells`에 그대로 적는다.
     pub shapes: BTreeMap<usize, TableShape>,
+    /// 문단마다 화면 글자의 모양. 없는 문단은 글만 고친다.
+    pub inks: BTreeMap<Seat, Inks>,
+    /// 화면의 모양을 아는 쪽의 고침이다. 글자마다 모양을 따로 적으므로 서식을 잃을 걱정으로 거절하지 않는다(`Moved`). 적을 수 있는지만 물을
+    /// 때는 `inks`를 비워 두어도 된다: 모양은 늘 적을 수 있다.
+    pub inked: bool,
 }
 
 impl OdtEdits {
@@ -94,9 +100,9 @@ pub(super) enum Want<'a> {
     /// 안 고친 조각.
     Same(&'a Frag),
     /// 글만 바뀐 조각(여는 태그는 그대로). 서식까지 견줄 것이 있으면 `marks`.
-    Edited { frag: &'a Frag, text: String, marks: Marks },
+    Edited { frag: &'a Frag, text: String, marks: Marks, inks: Option<Inks> },
     /// 새 문단.
-    New { kind: FragKind, qname: String, style: Option<String>, text: String, marks: Marks },
+    New { kind: FragKind, qname: String, style: Option<String>, text: String, marks: Marks, inks: Option<Inks> },
     /// 칸 안만 고친 표(`map.spans` 안의 자리).
     Table(usize),
 }
@@ -108,7 +114,10 @@ const UNSUPPORTED: ErrorCode = ErrorCode::OdtEditUnsupported;
 
 // ───────────────────────── 문단 안쪽: 서식이 같은 글 토막 ─────────────────────────
 
+#[derive(Clone)]
 struct SpanTag {
+    /// 스타일 이름. 없으면 빈 글.
+    name: String,
     open: String,
     close: String,
     /// 두 번째부터 쓸 여는 태그(`id`를 뺀 것)이자 서식을 견주는 열쇠.
@@ -126,16 +135,18 @@ struct Run {
     items: Vec<Item>,
     /// 화면에 보이는 글자. 비었으면 빈 span의 자리이거나 보이지 않는 공백이다.
     vis: Vec<char>,
+    /// 원문이 아니라 새로 적은 토막이다.
+    new: bool,
 }
 
 impl Run {
     fn of(stack: Vec<usize>, vis: Vec<char>, prefix: &str) -> Run {
         let (raw, items) = encode(&vis, false, false, prefix);
-        Run { stack, raw, items, vis }
+        Run { stack, raw, items, vis, new: true }
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Runs {
     tags: Vec<SpanTag>,
     runs: Vec<Run>,
@@ -148,6 +159,10 @@ impl Runs {
 
     fn text(&self) -> Vec<char> {
         self.runs.iter().flat_map(|r| r.vis.iter().copied()).collect()
+    }
+
+    fn names<'a>(&'a self, stack: &[usize]) -> Vec<&'a str> {
+        stack.iter().map(|t| self.tags[*t].name.as_str()).collect()
     }
 
     /// 글자마다의 서식.
@@ -180,14 +195,19 @@ impl Runs {
 
 /// 고칠 수 있는 조각의 안쪽을 읽는다. 읽은 글이 지도의 화면 글과 다르면 거절한다.
 fn read_runs(map: &OdtMap, f: &Frag) -> Result<Runs, ErrorCode> {
-    let src = std::str::from_utf8(&map.content_xml()[f.range.clone()]).map_err(|_| ErrorCode::Corrupt)?;
+    runs_in(map, &map.content_xml()[f.range.clone()], &f.plain_text)
+}
+
+/// 문단 요소의 바이트 `src`의 안쪽. 글이 `want`가 아니면 거절한다.
+fn runs_in(map: &OdtMap, src: &[u8], want: &str) -> Result<Runs, ErrorCode> {
+    let src = std::str::from_utf8(src).map_err(|_| ErrorCode::Corrupt)?;
     let mut w = Walker::with_ns(src, &map.ns);
     let mut out = Runs::default();
     let mut stack: Vec<usize> = Vec::new();
     // span마다 열릴 때의 토막 수(안에 토막이 없었는지 본다).
     let mut opened: Vec<usize> = Vec::new();
     let mut open = false;
-    let blank = |stack: &[usize]| Run { stack: stack.to_vec(), raw: String::new(), items: Vec::new(), vis: Vec::new() };
+    let blank = |stack: &[usize]| Run { stack: stack.to_vec(), raw: String::new(), items: Vec::new(), vis: Vec::new(), new: false };
     while let Some(ev) = w.next_ev().map_err(|_| ErrorCode::Corrupt)? {
         if ev.depth == 0 {
             continue;
@@ -204,7 +224,9 @@ fn read_runs(map: &OdtMap, f: &Frag) -> Result<Runs, ErrorCode> {
             EvKind::Open { name, attrs, empty, .. } => match local(name) {
                 "span" => {
                     open = false;
+                    let style = attrs.iter().find(|(n, _)| n == "text:style-name");
                     out.tags.push(SpanTag {
+                        name: style.map_or_else(String::new, |(_, v)| v.clone()),
                         open: raw.to_owned(),
                         close: String::new(),
                         key: without_ids(raw),
@@ -247,7 +269,7 @@ fn read_runs(map: &OdtMap, f: &Frag) -> Result<Runs, ErrorCode> {
     for (c, n) in text.iter().zip(owners) {
         out.runs[n].vis.push(*c);
     }
-    if text.iter().collect::<String>() != f.plain_text {
+    if !want.chars().eq(text) {
         return Err(UNSUPPORTED);
     }
     Ok(out)
@@ -295,23 +317,38 @@ fn render(tags: &[SpanTag], runs: &[Run], seen: &mut HashSet<usize>) -> String {
     out
 }
 
-/// 토막들이 화면 글 `want`로 읽히게 맞춘다. 원문 그대로 이어 붙여 되면 그대로, 아니면(나뉜 자리의 공백 따위) 다시 적는다:
-/// 앞뒤 토막의 글자와 맞닿은 낱 공백은 그대로 두어 보고, 그래도 어긋나면 토막 끝의 공백을 모두 `text:s`로.
-fn settle(mut runs: Vec<Run>, want: &[char], prefix: &str) -> Result<Vec<Run>, ErrorCode> {
-    let reads = |runs: &[Run]| collapse(&flat(runs)).0 == want;
-    if reads(&runs) {
-        return Ok(runs);
-    }
+/// 토막 끝의 낱 공백을, 이웃 토막의 보이는 글자와 맞닿았으면 그대로 적는다.
+fn soften(runs: &mut [Run], want: &[char], prefix: &str, which: impl Fn(&Run) -> bool) {
     let mut at = 0;
-    for r in &mut runs {
+    for r in runs {
         let end = at + r.vis.len();
         let solid = |c: Option<&char>| c.is_some_and(|c| !c.is_ascii_whitespace());
         let (lead, trail) = (at > 0 && solid(want.get(at - 1)), solid(want.get(end)));
         let both = lead && trail;
         let (lead, trail) = if r.vis.len() == 1 { (both, both) } else { (lead, trail) };
-        (r.raw, r.items) = encode(&r.vis, lead, trail, prefix);
+        if which(r) {
+            (r.raw, r.items) = encode(&r.vis, lead, trail, prefix);
+        }
         at = end;
     }
+}
+
+/// 토막들이 화면 글 `want`로 읽히게 맞춘다. 원문 그대로 이어 붙여 되면 그대로, 아니면(나뉜 자리의 공백 따위) 다시 적는다:
+/// 앞뒤 토막의 글자와 맞닿은 낱 공백은 그대로 두어 보고, 그래도 어긋나면 토막 끝의 공백을 모두 `text:s`로. 새로 적은 토막의 낱 공백은 처음부터
+/// 그대로 적어 본다.
+fn settle(mut runs: Vec<Run>, want: &[char], prefix: &str) -> Result<Vec<Run>, ErrorCode> {
+    let reads = |runs: &[Run]| collapse(&flat(runs)).0 == want;
+    if runs.iter().any(|r| r.new && (r.vis.first() == Some(&' ') || r.vis.last() == Some(&' '))) {
+        let mut soft = runs.clone();
+        soften(&mut soft, want, prefix, |r| r.new);
+        if reads(&soft) {
+            return Ok(soft);
+        }
+    }
+    if reads(&runs) {
+        return Ok(runs);
+    }
+    soften(&mut runs, want, prefix, |_| true);
     if reads(&runs) {
         return Ok(runs);
     }
@@ -323,6 +360,95 @@ fn settle(mut runs: Vec<Run>, want: &[char], prefix: &str) -> Result<Vec<Run>, E
     } else {
         Err(UNSUPPORTED)
     }
+}
+
+// ───────────────────────── 화면의 모양 입히기 ─────────────────────────
+
+/// 문단 요소 `qname`의 안쪽에 쓸 스타일 `name`의 span.
+fn span_tag(qname: &str, name: &str) -> SpanTag {
+    let p = text_prefix(qname);
+    let el = if p.is_empty() { "span".to_owned() } else { format!("{p}:span") };
+    // 기본 이름공간은 속성에 걸리지 않으므로 접두어를 그 자리에서 선언한다.
+    let (decl, p) = if p.is_empty() { (format!(" xmlns:text=\"{TEXT_NS}\""), "text") } else { (String::new(), p) };
+    let open = if name.is_empty() { format!("<{el}>") } else { format!("<{el}{decl} {p}:style-name=\"{}\">", attr_value(name)) };
+    SpanTag { name: name.to_owned(), key: open.clone(), open, close: format!("</{el}>"), empty: false }
+}
+
+/// 토막들을 `inks`(`ink::settle`을 지난 것)대로 감싼다. 이미 그대로인 토막은 건드리지 않는다. 달라진 것이 없으면 거짓.
+fn paint(all: &mut Runs, inks: &Inks, qname: &str, dyes: &Dyes) -> Result<bool, ErrorCode> {
+    let have: Vec<_> = all.runs.iter().map(|r| (r.vis.len(), all.names(&r.stack))).collect();
+    if inks.is_empty() || ink::same(have, inks) {
+        return Ok(false);
+    }
+    let given = all.tags.len();
+    let mut left: Vec<(usize, &ink::Ink)> = inks.iter().map(|(n, i)| (*n as usize, i)).rev().collect();
+    let mut out: Vec<Run> = Vec::with_capacity(all.runs.len() + 2);
+    // 바로 앞 토막의 span들: 맞닿은 글이 같은 스타일이면 이어서 감싼다.
+    let mut prev: Vec<usize> = Vec::new();
+    for r in std::mem::take(&mut all.runs) {
+        let mut at = 0;
+        while at < r.vis.len() {
+            let Some((n, i)) = left.last_mut() else { return Err(UNSUPPORTED) };
+            let len = (*n).min(r.vis.len() - at);
+            let (part, i) = (at..at + len, *i);
+            *n -= len;
+            if *n == 0 {
+                left.pop();
+            }
+            at += len;
+            if len == 0 {
+                continue;
+            }
+            let own: Vec<String> = all.names(&r.stack).into_iter().map(str::to_owned).collect();
+            let mut want: Vec<String> = i.chain.as_ref().map_or_else(|| own.clone(), |c| c.to_vec());
+            want.extend(dyes.name(&i.tone)?);
+            let stack = if want == own { r.stack.clone() } else { restack(&mut all.tags, &r.stack, &prev, &want, qname) };
+            prev.clone_from(&stack);
+            out.push(if len == r.vis.len() { Run { stack, ..r.clone() } } else { Run::of(stack, r.vis[part].to_vec(), text_prefix(qname)) });
+        }
+        if r.vis.is_empty() {
+            prev.clone_from(&r.stack);
+            out.push(r);
+        }
+    }
+    all.runs = out;
+    all.join_spans(given);
+    Ok(true)
+}
+
+impl Runs {
+    /// 새로 만든 span(`given`번부터)이 바로 뒤의 같은 스타일 span과 맞닿았으면 그 span에 넣는다.
+    fn join_spans(&mut self, given: usize) {
+        for i in (1..self.runs.len()).rev() {
+            for k in 0..self.runs[i].stack.len() {
+                let (a, b) = (&self.runs[i - 1].stack, &self.runs[i].stack);
+                let (Some(&x), y) = (a.get(k), b[k]) else { break };
+                if x == y {
+                    continue;
+                }
+                if x < given || self.tags[x].name != self.tags[y].name || self.tags[y].empty {
+                    break;
+                }
+                for t in self.runs.iter_mut().flat_map(|r| r.stack.iter_mut()).filter(|t| **t == x) {
+                    *t = y;
+                }
+            }
+        }
+    }
+}
+
+/// 이름이 `want`인 span들. 제 것(`own`)을 먼저, 그다음 바로 앞 토막의 것(`prev`)을 쓰고, 없으면 만든다.
+fn restack(tags: &mut Vec<SpanTag>, own: &[usize], prev: &[usize], want: &[String], qname: &str) -> Vec<usize> {
+    let mut stack: Vec<usize> = Vec::with_capacity(want.len());
+    for (k, name) in want.iter().enumerate() {
+        let of = |from: &[usize]| from.get(k).copied().filter(|t| from[..k] == stack[..] && tags[*t].name == *name && !tags[*t].empty);
+        let t = of(own).or_else(|| of(prev)).unwrap_or_else(|| {
+            tags.push(span_tag(qname, name));
+            tags.len() - 1
+        });
+        stack.push(t);
+    }
+    stack
 }
 
 // ───────────────────────── 원래 글과 새 글 맞추기 ─────────────────────────
@@ -585,14 +711,22 @@ struct Moved {
     fresh: bool,
     /// 부르는 쪽이 무리를 적어 주었는가(`OdtEdits::runs`).
     tracked: bool,
+    /// 보지 않는다(`OdtEdits::inked`).
+    off: bool,
 }
 
 impl Moved {
     fn gone(&mut self, text: &[char], mark: String) {
+        if self.off {
+            return;
+        }
         self.gone.push((text.iter().collect::<String>().trim().to_owned(), mark));
     }
 
     fn typed(&mut self, text: &[char], mark: String) {
+        if self.off {
+            return;
+        }
         self.typed.push((text.iter().collect(), mark, self.fresh));
     }
 
@@ -711,8 +845,8 @@ struct Shape {
     qname: String,
     style: Option<String>,
     open: String,
-    /// 감쌀 span의 여는·닫는 태그.
-    wrap: Option<(String, String)>,
+    /// 감쌀 span.
+    wrap: Option<SpanTag>,
 }
 
 /// 여는 태그에 적힌 이름공간 선언(원문 글).
@@ -803,7 +937,12 @@ fn shape(map: &OdtMap, near: Option<usize>, heading: bool) -> Result<Shape, Erro
         }
     }
     open.push('>');
-    let wrap = own.and_then(|f| f.outer_span.as_ref()).map(|s| (without_ids(&xml[s.open.clone()]), xml[s.close.clone()].to_owned()));
+    let wrap = own.and_then(|f| f.outer_span.as_ref().map(|s| (f, s))).map(|(f, s)| {
+        let open = without_ids(&xml[s.open.clone()]);
+        // 안쪽 전체를 감쌌으므로 어느 글자든 맨 바깥 스타일이 그것이다.
+        let name = f.runs.first().and_then(|r| r.1.first()).cloned().unwrap_or_default();
+        SpanTag { name, key: open.clone(), open, close: xml[s.close.clone()].to_owned(), empty: false }
+    });
     Ok(Shape { kind, qname, style, open, wrap })
 }
 
@@ -817,15 +956,19 @@ fn shape_once<'s>(slots: &'s mut [Option<Shape>; 2], map: &OdtMap, i: usize, kee
 }
 
 /// 새 문단들을 차례대로 적는다.
-fn new_paras(shape: &Shape, texts: &[&str], moved: &mut Moved) -> Result<Vec<u8>, ErrorCode> {
-    let (head, tail) = shape.wrap.as_ref().map_or(("", ""), |(a, b)| (a, b));
+fn new_paras<'t>(shape: &Shape, texts: impl IntoIterator<Item = (&'t str, Option<&'t Inks>)>, moved: &mut Moved, dyes: &Dyes) -> Result<Vec<u8>, ErrorCode> {
+    let prefix = text_prefix(&shape.qname);
     let mut out = String::new();
-    for t in texts {
+    for (t, inks) in texts {
         let chars = new_text(t)?;
-        moved.typed(&chars, head.to_owned());
-        let run = settle(vec![Run::of(Vec::new(), chars.clone(), text_prefix(&shape.qname))], &chars, text_prefix(&shape.qname))?;
-        let inner: String = run.iter().map(|r| r.raw.as_str()).collect();
-        out.push_str(&format!("{}{head}{inner}{tail}</{}>", shape.open, shape.qname));
+        moved.typed(&chars, shape.wrap.as_ref().map_or_else(String::new, |w| w.key.clone()));
+        let tags: Vec<SpanTag> = shape.wrap.iter().cloned().collect();
+        let mut all = Runs { runs: vec![Run::of((0..tags.len()).collect(), chars.clone(), prefix)], tags };
+        if let Some(inks) = inks {
+            paint(&mut all, &ink::settle(dyes.styles(), shape.style.as_deref(), inks), &shape.qname, dyes)?;
+        }
+        let runs = settle(all.runs, &chars, prefix)?;
+        out.push_str(&format!("{}{}</{}>", shape.open, render(&all.tags, &runs, &mut HashSet::new()), shape.qname));
     }
     Ok(out.into_bytes())
 }
@@ -856,6 +999,8 @@ enum Touch<'a> {
 }
 
 struct Group {
+    /// `OdtEdits::regrouped` 안의 자리.
+    at: usize,
     texts: Vec<Vec<char>>,
     heads: Vec<bool>,
     runs: Runs,
@@ -870,6 +1015,11 @@ impl Group {
         self.cuts[0].len_kept() == self.first_len && self.texts[0].len() == self.first_len && f.plain_text.chars().eq(self.texts[0].iter().copied())
     }
 
+    /// 첫 조각의 바이트까지 그대로인가: 글도 모양도 같다.
+    fn head_kept(&self, map: &OdtMap, f: &Frag, inks: Option<&Inks>) -> bool {
+        self.head_same(f) && inks.is_none_or(|i| ink::untouched(map, f, i))
+    }
+
     /// 새 문단 `j`가 첫 조각의 글(과 span)을 이어받는가. 아니면 새로 친 본문 문단이다.
     fn keeps(&self, f: &Frag, j: usize) -> bool {
         let c = &self.cuts[j];
@@ -880,8 +1030,9 @@ impl Group {
 struct Layout<'a> {
     touched: BTreeMap<usize, Touch<'a>>,
     groups: Vec<Group>,
-    after: BTreeMap<usize, Vec<&'a str>>,
-    front: Vec<&'a str>,
+    /// 조각 뒤에 더할 문단들: (`OdtEdits::added` 안의 자리, 글).
+    after: BTreeMap<usize, Vec<(usize, &'a str)>>,
+    front: Vec<(usize, &'a str)>,
     /// 맨 앞에 더할 문단이 놓일 구간 자리(그 구간 바로 앞). 첫 보이는 조각이고, 없으면 꼬리 빈틈이다.
     front_at: usize,
 }
@@ -905,8 +1056,9 @@ fn layout<'a>(map: &OdtMap, edits: &'a OdtEdits) -> Result<Layout<'a>, ErrorCode
     let mut once = |i: usize| if seen.insert(i) { Ok(()) } else { Err(UNSUPPORTED) };
     for (i, text) in &edits.edited {
         once(*i)?;
-        // 글이 같으면 고친 것이 아니다.
-        if open_frag(map, *i)?.plain_text != *text {
+        let f = open_frag(map, *i)?;
+        // 글도 모양도 같으면 고친 것이 아니다.
+        if f.plain_text != *text || edits.inks.get(&Seat::Frag(*i)).is_some_and(|inks| !ink::untouched(map, f, inks)) {
             l.touched.insert(*i, Touch::Edited(text));
         }
     }
@@ -915,7 +1067,7 @@ fn layout<'a>(map: &OdtMap, edits: &'a OdtEdits) -> Result<Layout<'a>, ErrorCode
         open_frag(map, *i)?;
         l.touched.insert(*i, Touch::Removed);
     }
-    for g in &edits.regrouped {
+    for (k, g) in edits.regrouped.iter().enumerate() {
         let (Some(&head), Some(&last), false) = (g.frags.first(), g.frags.last(), g.texts.is_empty()) else {
             return Err(UNSUPPORTED);
         };
@@ -955,15 +1107,15 @@ fn layout<'a>(map: &OdtMap, edits: &'a OdtEdits) -> Result<Layout<'a>, ErrorCode
         l.touched.insert(head, Touch::Head(l.groups.len()));
         // 못은 문단의 출처를 아는 쪽의 고침에만 쓴다. 그 밖에는 어느 글자가 남은 것인지 애매하면 거절한다.
         let cuts = align(&runs.text(), &breaks, &texts, !edits.runs.is_empty());
-        l.groups.push(Group { texts, heads: g.heads.clone(), runs, first_len, cuts });
+        l.groups.push(Group { at: k, texts, heads: g.heads.clone(), runs, first_len, cuts });
     }
-    for (at, text) in &edits.added {
+    for (k, (at, text)) in edits.added.iter().enumerate() {
         match at {
             None if map.no_body => return Err(UNSUPPORTED),
-            None => l.front.push(text),
+            None => l.front.push((k, text)),
             // 선언 요소 사이에는 문단이 올 수 없다.
             Some(i) if !map.spans.get(*i).is_some_and(shown) => return Err(UNSUPPORTED),
-            Some(i) => l.after.entry(*i).or_default().push(text),
+            Some(i) => l.after.entry(*i).or_default().push((k, text)),
         }
     }
     // 첫 문단의 자동 스타일이 쪽을 나누면 문서의 쪽 모양(여백·머리말)도 거기서 정해진다. 그 앞에 문단이 오면 그 문단이 다음 쪽으로
@@ -1010,7 +1162,7 @@ fn with_inner(xml: &[u8], f: &Frag, inner: &str) -> Vec<u8> {
 }
 
 /// 다시 묶은 문단들: 첫 조각을 바꿀 바이트(그대로면 `None`)와 그 뒤에 놓을 새 문단들.
-fn write_group(map: &OdtMap, i: usize, g: &Group, moved: &mut Moved) -> Result<(Option<Vec<u8>>, Vec<u8>), ErrorCode> {
+fn write_group<'e>(map: &OdtMap, i: usize, g: &Group, inks: &dyn Fn(usize) -> Option<&'e Inks>, moved: &mut Moved, dyes: &Dyes) -> Result<(Option<Vec<u8>>, Vec<u8>), ErrorCode> {
     let f = open_frag(map, i)?;
     let prefix = text_prefix(&f.qname);
     // 첫 조각 전체를 감싼 span: 빈 새 문단도 이것으로 감싼다.
@@ -1034,6 +1186,8 @@ fn write_group(map: &OdtMap, i: usize, g: &Group, moved: &mut Moved) -> Result<(
         last.map_or_else(Vec::new, |r| r.stack.clone())
     };
     let mut seen = HashSet::new();
+    // 모양을 입히며 새 span을 더한다. 앞 문단에서 연 span의 번호는 그대로다.
+    let mut tags = g.runs.tags.clone();
     let (mut head, mut rest) = (None, Vec::new());
     let mut shapes: [Option<Shape>; 2] = [None, None];
     for (j, (c, t)) in g.cuts.iter().zip(&g.texts).enumerate() {
@@ -1056,21 +1210,30 @@ fn write_group(map: &OdtMap, i: usize, g: &Group, moved: &mut Moved) -> Result<(
         } else {
             change(&g.runs, part, c, t, prefix, moved)
         };
+        let mut dress = |runs: Vec<Run>, style: Option<&str>| -> Result<Vec<Run>, ErrorCode> {
+            let Some(own) = inks(j) else { return Ok(runs) };
+            let mut all = Runs { tags: std::mem::take(&mut tags), runs };
+            paint(&mut all, &ink::settle(dyes.styles(), style, own), &f.qname, dyes)?;
+            tags = all.tags;
+            Ok(all.runs)
+        };
         if j == 0 {
-            if g.head_same(f) {
+            if g.head_kept(map, f, inks(0)) {
                 seen.extend(runs.iter().flat_map(|r| r.stack.iter().copied()));
             } else {
-                head = Some(with_inner(map.content_xml(), f, &render(&g.runs.tags, &settle(runs, t, prefix)?, &mut seen)));
+                let runs = dress(runs, f.style.as_deref())?;
+                head = Some(with_inner(map.content_xml(), f, &render(&tags, &settle(runs, t, prefix)?, &mut seen)));
             }
             continue;
         }
         let shape = shape_once(&mut shapes, map, i, keeps)?;
         if keeps {
-            let inner = render(&g.runs.tags, &settle(runs, t, prefix)?, &mut seen);
+            let runs = dress(runs, shape.style.as_deref())?;
+            let inner = render(&tags, &settle(runs, t, prefix)?, &mut seen);
             rest.extend_from_slice(format!("{}{inner}</{}>", shape.open, shape.qname).as_bytes());
         } else {
             let text: String = t.iter().collect();
-            rest.extend(new_paras(shape, &[&text], moved)?);
+            rest.extend(new_paras(shape, [(text.as_str(), inks(j))], moved, dyes)?);
         }
     }
     moved.fresh = false;
@@ -1088,13 +1251,13 @@ pub(super) fn open_cell(map: &OdtMap, (frag, cell): (usize, usize)) -> Result<&O
 }
 
 /// 칸 요소의 원문에서 안쪽만 고친 것.
-pub(super) fn cell_bytes(map: &OdtMap, c: &OdtCell, e: &OdtEdits) -> Result<String, ErrorCode> {
+pub(super) fn cell_bytes(map: &OdtMap, c: &OdtCell, e: &OdtEdits, dyes: &Dyes) -> Result<String, ErrorCode> {
     if !e.cells.is_empty() || !e.shapes.is_empty() {
         return Err(UNSUPPORTED);
     }
     let xml = map.xml();
     let utf8 = |b: Vec<u8>| String::from_utf8(b).map_err(|_| ErrorCode::Corrupt);
-    let inner = plan_flow(&c.map, e)?;
+    let inner = plan_flow(&c.map, e, dyes)?;
     if c.empty_element {
         if inner.is_empty() {
             return Ok(xml[c.range.clone()].to_owned());
@@ -1116,46 +1279,58 @@ pub(super) fn cell_bytes(map: &OdtMap, c: &OdtCell, e: &OdtEdits) -> Result<Stri
     utf8(out)
 }
 
-/// 새 칸에 놓을 문단들. `map`은 모양을 이어받을 칸의 지도다.
-pub(super) fn new_cell_paras(map: &OdtMap, texts: &[&str]) -> Result<String, ErrorCode> {
+/// 새 칸에 놓을 문단들. `map`은 모양을 이어받을 칸의 지도다. `inks`는 문단마다의 모양이다(모르면 비었다).
+pub(super) fn new_cell_paras(map: &OdtMap, texts: &[&str], inks: &[Inks], dyes: &Dyes) -> Result<String, ErrorCode> {
     let near = map.spans.iter().position(|s| matches!(s, Span::Frag(f) if f.shown && f.kind == FragKind::P));
     let shape = shape(map, near, false)?;
     // 이웃 칸의 글을 감싼 글자 모양은 잇지 않는다: 새 칸은 그 칸의 문단 스타일대로 시작한다.
-    let bytes = new_paras(&Shape { wrap: None, ..shape }, texts, &mut Moved::default())?;
+    let each = texts.iter().enumerate().map(|(i, t)| (*t, inks.get(i)));
+    let bytes = new_paras(&Shape { wrap: None, ..shape }, each, &mut Moved { off: true, ..Moved::default() }, dyes)?;
     String::from_utf8(bytes).map_err(|_| ErrorCode::Corrupt)
 }
 
 /// 고침을 `content.xml`에서 바꿀 곳들로 옮긴다(앞에서부터, 겹치지 않음). 적을 수 없으면 까닭. 문서를 짓지 않는다.
 pub(super) fn plan(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
-    let mut ops = plan_flow(map, edits)?;
+    let dyes = Dyes::new(map);
+    let mut ops = plan_body(map, edits, &dyes)?;
+    // 새 자동 스타일은 문서 머리에 있어 늘 맨 앞이다.
+    if let Some((at, bytes)) = dyes.place(map.xml())? {
+        ops.insert(0, Op { at, bytes });
+    }
+    debug_assert!(ops.windows(2).all(|w| w[0].at.end <= w[1].at.start), "바꿀 곳이 겹침");
+    Ok(ops)
+}
+
+fn plan_body(map: &OdtMap, edits: &OdtEdits, dyes: &Dyes) -> Result<Vec<Op>, ErrorCode> {
+    let mut ops = plan_flow(map, edits, dyes)?;
     for (i, shape) in &edits.shapes {
         let f = map.frag(*i).ok_or(UNSUPPORTED)?;
-        ops.push(Op { at: f.range.clone(), bytes: reshape::write(map, *i, edits, shape)?.into_bytes() });
+        ops.push(Op { at: f.range.clone(), bytes: reshape::write(map, *i, edits, shape, dyes)?.into_bytes() });
     }
     for (at, e) in edits.cells.iter().filter(|(at, _)| !edits.shapes.contains_key(&at.0)) {
         let c = open_cell(map, *at)?;
         if !e.cells.is_empty() {
             return Err(UNSUPPORTED);
         }
-        let inner = plan_flow(&c.map, e)?;
+        let inner = plan_flow(&c.map, e, dyes)?;
         if !c.empty_element || inner.is_empty() {
             ops.extend(inner);
             continue;
         }
-        ops.push(Op { at: c.range.clone(), bytes: cell_bytes(map, c, e)?.into_bytes() });
+        ops.push(Op { at: c.range.clone(), bytes: cell_bytes(map, c, e, dyes)?.into_bytes() });
     }
     if !edits.cells.is_empty() || !edits.shapes.is_empty() {
         ops.sort_by_key(|o| (o.at.start, o.at.end));
     }
-    debug_assert!(ops.windows(2).all(|w| w[0].at.end <= w[1].at.start), "바꿀 곳이 겹침");
     Ok(ops)
 }
 
 /// 본문이나 칸 하나의 고침.
-fn plan_flow(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
+fn plan_flow(map: &OdtMap, edits: &OdtEdits, dyes: &Dyes) -> Result<Vec<Op>, ErrorCode> {
     let l = layout(map, edits)?;
     let mut ops: Vec<Op> = Vec::new();
-    let mut moved = Moved { tracked: !edits.runs.is_empty(), ..Moved::default() };
+    let mut moved = Moved { tracked: !edits.runs.is_empty(), off: edits.inked, ..Moved::default() };
+    let added = |texts: &[(usize, &'_ str)]| texts.iter().map(|(k, _)| (edits.added[*k].1.as_str(), edits.inks.get(&Seat::Added(*k)))).collect::<Vec<_>>();
     for (i, span) in map.spans.iter().enumerate() {
         if edits.runs.contains(&i) {
             moved.settle()?;
@@ -1164,7 +1339,7 @@ fn plan_flow(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
             let near = map.frag(i).filter(|f| f.shown).map(|_| i);
             let at = span.range().start;
             moved.fresh = true;
-            ops.push(Op { at: at..at, bytes: new_paras(&shape(map, near, false)?, &l.front, &mut moved)? });
+            ops.push(Op { at: at..at, bytes: new_paras(&shape(map, near, false)?, added(&l.front), &mut moved, dyes)? });
             moved.fresh = false;
         }
         let Span::Frag(f) = span else { continue };
@@ -1173,8 +1348,10 @@ fn plan_flow(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
             None if f.shown => moved.settle()?,
             None | Some(Touch::Joined) => {}
             Some(Touch::Edited(text)) => {
-                note_edit(map, f, text, &mut moved)?;
-                if let Some(bytes) = plan_frag(map, i, text)? {
+                if !edits.inked {
+                    note_edit(map, f, text, &mut moved)?;
+                }
+                if let Some(bytes) = write_edit(map, i, text, edits, dyes)? {
                     ops.push(Op { at: f.range.clone(), bytes });
                 }
             }
@@ -1185,14 +1362,15 @@ fn plan_flow(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
                 }
             }
             Some(Touch::Head(g)) => {
-                let (head, rest) = write_group(map, i, &l.groups[*g], &mut moved)?;
+                let inks = |j: usize| edits.inks.get(&Seat::Group(l.groups[*g].at, j));
+                let (head, rest) = write_group(map, i, &l.groups[*g], &inks, &mut moved, dyes)?;
                 ops.extend(head.map(|bytes| Op { at: f.range.clone(), bytes }));
                 tail = rest;
             }
         }
         if let Some(texts) = l.after.get(&i) {
             moved.fresh = true;
-            tail.extend(new_paras(&shape(map, Some(i), false)?, texts, &mut moved)?);
+            tail.extend(new_paras(&shape(map, Some(i), false)?, added(texts), &mut moved, dyes)?);
             moved.fresh = false;
         }
         if matches!(l.touched.get(&i), Some(Touch::Removed | Touch::Joined)) {
@@ -1203,6 +1381,39 @@ fn plan_flow(map: &OdtMap, edits: &OdtEdits) -> Result<Vec<Op>, ErrorCode> {
     }
     moved.settle()?;
     Ok(ops)
+}
+
+/// 글이나 모양을 바꾼 조각의 새 바이트. 그대로면 `None`. 글 노드 하나만 고쳐서 되면 그렇게 하고(`plan_frag`), 여러 서식에 걸친 고침은
+/// 모양을 아는 쪽의 것일 때만 토막마다 다시 적는다.
+fn write_edit(map: &OdtMap, i: usize, text: &str, edits: &OdtEdits, dyes: &Dyes) -> Result<Option<Vec<u8>>, ErrorCode> {
+    let f = map.frag(i).ok_or(UNSUPPORTED)?;
+    let plain = plan_frag(map, i, text);
+    let inks = edits.inks.get(&Seat::Frag(i));
+    if !edits.inked || (inks.is_none() && plain.is_ok()) {
+        return plain;
+    }
+    let prefix = text_prefix(&f.qname);
+    let new = new_text(text)?;
+    let (mut all, bytes) = match plain {
+        Ok(Some(b)) => (runs_in(map, &b, text)?, Some(b)),
+        Ok(None) => (read_runs(map, f)?, None),
+        Err(UNSUPPORTED) => {
+            let all = read_runs(map, f)?;
+            let c = cut(&all.text(), &new);
+            let runs = change(&all, all.runs.clone(), &c, &new, prefix, &mut Moved { off: true, ..Moved::default() });
+            (Runs { runs, ..all }, None)
+        }
+        Err(e) => return Err(e),
+    };
+    let painted = match inks {
+        Some(inks) => paint(&mut all, &ink::settle(dyes.styles(), f.style.as_deref(), inks), &f.qname, dyes)?,
+        None => false,
+    };
+    if !painted && (bytes.is_some() || f.plain_text == text) {
+        return Ok(bytes);
+    }
+    let inner = render(&all.tags, &settle(all.runs, &new, prefix)?, &mut HashSet::new());
+    Ok(Some(with_inner(map.content_xml(), f, &inner)))
 }
 
 /// 글만 바꾼 조각에서 지운 글과 새로 친 글을 적어 둔다.
@@ -1221,22 +1432,24 @@ fn note_edit(map: &OdtMap, f: &Frag, text: &str, moved: &mut Moved) -> Result<()
 /// 기대하는 조각마다 (그 앞 빈틈 바이트, 조각)과 마지막 빈틈.
 pub(super) type Expected<'a> = (Vec<(Vec<u8>, Want<'a>)>, Vec<u8>);
 
-/// 고침 뒤에 있어야 할 조각들의 차례. 적은 바이트(`plan`)는 보지 않는다.
-pub(super) fn expected<'a>(map: &'a OdtMap, edits: &OdtEdits) -> Result<Expected<'a>, ErrorCode> {
+/// 고침 뒤에 있어야 할 조각들의 차례. 적은 바이트(`plan`)는 문서 머리에 더한 새 스타일(`dye`)만 본다.
+pub(super) fn expected<'a>(map: &'a OdtMap, edits: &OdtEdits, dye: Option<&Op>) -> Result<Expected<'a>, ErrorCode> {
     let l = layout(map, edits)?;
     let mut out: Vec<(Vec<u8>, Want<'a>)> = Vec::new();
     let mut gap: Vec<u8> = Vec::new();
-    let fresh = |s: &Shape, text: String, marks: Marks| Want::New {
+    let own = |style: Option<&str>, seat: Seat| edits.inks.get(&seat).filter(|i| !i.is_empty()).map(|i| ink::settle(map.styles(), style, i));
+    let fresh = |s: &Shape, text: String, marks: Marks, seat: Seat| Want::New {
+        inks: own(s.style.as_deref(), seat),
         kind: s.kind,
         qname: s.qname.clone(),
         style: s.style.clone(),
         text,
         marks,
     };
-    let fresh_all = |out: &mut Vec<(Vec<u8>, Want<'a>)>, gap: &mut Vec<u8>, near: Option<usize>, texts: &[&str]| {
+    let fresh_all = |out: &mut Vec<(Vec<u8>, Want<'a>)>, gap: &mut Vec<u8>, near: Option<usize>, texts: &[(usize, &str)]| {
         if !texts.is_empty() {
             let s = shape(map, near, false)?;
-            out.extend(texts.iter().map(|t| (std::mem::take(gap), fresh(&s, t.to_string(), Marks::new()))));
+            out.extend(texts.iter().map(|(k, t)| (std::mem::take(gap), fresh(&s, t.to_string(), Marks::new(), Seat::Added(*k)))));
         }
         Ok::<(), ErrorCode>(())
     };
@@ -1246,7 +1459,11 @@ pub(super) fn expected<'a>(map: &'a OdtMap, edits: &OdtEdits) -> Result<Expected
             fresh_all(&mut out, &mut gap, near, &l.front)?;
         }
         let Span::Frag(f) = span else {
-            gap.extend_from_slice(map.slice(span));
+            let (r, xml) = (span.range(), map.content_xml());
+            match dye.filter(|d| r.start <= d.at.start && d.at.end <= r.end) {
+                Some(d) => gap.extend([&xml[r.start..d.at.start], &d.bytes, &xml[d.at.end..r.end]].concat()),
+                None => gap.extend_from_slice(map.slice(span)),
+            }
             continue;
         };
         match l.touched.get(&i) {
@@ -1255,7 +1472,7 @@ pub(super) fn expected<'a>(map: &'a OdtMap, edits: &OdtEdits) -> Result<Expected
             }
             None => out.push((std::mem::take(&mut gap), Want::Same(f))),
             Some(Touch::Edited(t)) => {
-                out.push((std::mem::take(&mut gap), Want::Edited { frag: f, text: t.to_string(), marks: Marks::new() }));
+                out.push((std::mem::take(&mut gap), Want::Edited { frag: f, text: t.to_string(), marks: Marks::new(), inks: own(f.style.as_deref(), Seat::Frag(i)) }));
             }
             Some(Touch::Removed | Touch::Joined) => {}
             Some(Touch::Head(g)) => {
@@ -1266,17 +1483,20 @@ pub(super) fn expected<'a>(map: &'a OdtMap, edits: &OdtEdits) -> Result<Expected
                     let text: String = t.iter().collect();
                     let keeps = j == 0 || g.keeps(f, j);
                     let mut marks: Marks = vec![None; t.len()];
-                    for k in c.kept.iter().filter(|_| keeps) {
+                    let seat = Seat::Group(g.at, j);
+                    // 모양을 따로 적었으면 그것을 본다.
+                    let inks = edits.inks.get(&seat).filter(|i| !i.is_empty());
+                    for k in c.kept.iter().filter(|_| keeps && inks.is_none()) {
                         for i in 0..k.len {
                             marks[k.new + i] = Some(old[k.old + i].clone());
                         }
                     }
                     let want = if j > 0 {
-                        fresh(shape_once(&mut shapes, map, i, keeps)?, text, marks)
-                    } else if g.head_same(f) {
+                        fresh(shape_once(&mut shapes, map, i, keeps)?, text, marks, seat)
+                    } else if g.head_kept(map, f, inks) {
                         Want::Same(f)
                     } else {
-                        Want::Edited { frag: f, text, marks }
+                        Want::Edited { frag: f, text, marks, inks: own(f.style.as_deref(), seat) }
                     };
                     out.push((std::mem::take(&mut gap), want));
                 }

@@ -100,7 +100,7 @@ pub(super) fn shape_id(core: &mut DocumentCore, base: ParaKind, m: Mark) -> Opti
 }
 
 /// 문단의 글자마다 글자 모양 id.
-fn ids(p: &Paragraph) -> impl Iterator<Item = u32> + '_ {
+pub(super) fn ids(p: &Paragraph) -> impl Iterator<Item = u32> + '_ {
     let mut k = 0;
     p.char_offsets.iter().map(move |o| {
         while p.char_shapes.get(k + 1).is_some_and(|r| r.start_pos <= *o) {
@@ -125,7 +125,7 @@ pub(super) fn rich_of(core: &DocumentCore, p: &Paragraph) -> Rich {
 }
 
 /// 구역 0의 문단(최상위나 표 칸).
-fn para<'a>(core: &'a DocumentCore, at: &TextPos) -> Option<&'a Paragraph> {
+pub(super) fn para<'a>(core: &'a DocumentCore, at: &TextPos) -> Option<&'a Paragraph> {
     if at.cell.is_empty() {
         return core.document().sections.first()?.paragraphs.get(at.para as usize);
     }

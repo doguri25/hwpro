@@ -385,7 +385,7 @@ fn runs_bound_the_moved_text_check() {
     refused(&orig, &map, &runs(split, &[ix[2]]), ErrorCode::OdtEditUnsupported);
     // 문단의 출처를 알면 양 끝을 고친 문단의 가운데 글이 제 span을 지닌다.
     let ends = runs(regroup(&[ix[2]], &["앞X 글 굵은 글 뒤 기울Y 끝", "둘째"]), &[ix[2]]);
-    let kept = MIXED.replace("앞 글 <", "앞X 글<text:s/><").replace("기울<", "기울Y<") + "<text:p text:style-name=\"P1\">둘째</text:p>";
+    let kept = MIXED.replace("앞 글 <", "앞X 글 <").replace("기울<", "기울Y<") + "<text:p text:style-name=\"P1\">둘째</text:p>";
     assert_eq!(saved_body(&orig, &map, &ends), bold("발표하였습니다") + &plain("그리고 정리를") + &kept);
     // 한 무리의 조각들 사이에서 다른 무리가 시작할 수는 없다.
     refused(&orig, &map, &runs(regroup(&ix[..2], &["발표하였습니다그리고 정리를"]), &[ix[0], ix[1]]), ErrorCode::OdtEditUnsupported);

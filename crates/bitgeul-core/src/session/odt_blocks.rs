@@ -19,6 +19,9 @@
 //! - 표 칸 안에는 종류 명령이 없다(화면도 칸 안의 제목을 본문 모양으로 보인다). 칸 문단의 종류는 원본 문단의 것이고 새 문단은
 //!   본문이다. 뒤가 새 본문 문단이 되어 제목 서식을 잃는 나누기(제목 가운데, 칸 첫 제목의 맨 앞)는 거절한다.
 //!
+//! 글자 모양(`FormatChars`)은 잠긴 문단과 표를 건너뛰고 입힌다. 적을 수 있는지는 엔진이 다 한 뒤에 본다(`fits`): 저장할 모양은 화면의 글자
+//! 모양에서 되읽는다.
+//!
 //! 글자 치기는 문서 전체를 다시 셈하지 않는다: 건드린 문단이 든 무리만 읽고 그 무리의 고침만 물어본다. 무리끼리는 서로 영향을
 //! 주지 않는다(`OdtEdits::runs`).
 
@@ -27,8 +30,8 @@ use std::sync::Arc;
 
 use crate::engine::journal::{ListKey, Origin};
 use crate::engine::{DocEngine, EngineError, ParaKind};
-use crate::odt::{self, FragKind, OdtEdits, OdtMap, Run, ShapeCell, TableShape};
-use crate::protocol::{BlockKind, CellStep, EditCmd, ErrorCode, TextPos};
+use crate::odt::{self, FragKind, Ink, Inks, OdtEdits, OdtMap, Run, ShapeCell, TableShape};
+use crate::protocol::{BlockKind, CellStep, CharProps, EditCmd, ErrorCode, TextPos};
 
 use super::source::OdtDoc;
 
@@ -107,6 +110,8 @@ pub(crate) struct Row {
     text: String,
     /// 제목 수준. 본문이면 `None`.
     level: Option<u8>,
+    /// 글자의 모양. 저장할 때와 모양을 바꾼 뒤에만 읽고(`inks_at`) 그 밖에는 비었다: 모양은 늘 적을 수 있어 받을지를 정하지 않는다.
+    inks: Inks,
 }
 
 pub(super) fn unsupported() -> EngineError {
@@ -196,13 +201,36 @@ fn row(part: &Part, engine: &DocEngine, spot: Spot, p: usize) -> Result<Row, Eng
         _ if spot.is_some() => was.map(|w| w.0),
         _ => engine.para_kind(p as u32).or(was.map(|w| w.0)),
     };
-    Ok(Row { block, text, level: kind.and_then(level_of) })
+    Ok(Row { block, text, level: kind.and_then(level_of), inks: Inks::new() })
 }
 
 /// 줄기 하나의 지금 문단 모두.
 fn rows(part: &Part, engine: &DocEngine, spot: Spot) -> Result<Vec<Row>, EngineError> {
     let n = engine.flow_len(spot).ok_or_else(EngineError::bad_position)?;
     (0..n).map(|p| row(part, engine, spot, p)).collect()
+}
+
+/// 줄기 `spot`의 문단 `p`의 글자마다 모양.
+fn inks_at(odt: &OdtDoc, engine: &DocEngine, spot: Spot, p: usize) -> Inks {
+    let pos = at(spot, p, 0);
+    // 조합 중인 임시 글이 섞인 문단은 글자 수가 맞지 않는다. 조합하는 동안은 저장하지 않는다.
+    if engine.composition_span().is_some_and(|(c, _)| spot_of(c).is_ok_and(|w| w == (spot, p))) {
+        return Inks::new();
+    }
+    let one = |s: Option<crate::engine::looks::Shade>| {
+        let Some((s, root)) = s.and_then(|s| odt.roots.get(s.look).cloned().map(|r| (s, r))) else { return Ink::default() };
+        Ink { chain: Some(root.0), look: Some(root.1), tone: s.tone }
+    };
+    engine.shades(&pos).into_iter().map(|(n, s)| (n, one(s))).collect()
+}
+
+/// `rows`와 같고 글자의 모양도 읽는다.
+fn shown_rows(odt: &OdtDoc, part: &Part, engine: &DocEngine, spot: Spot) -> Result<Vec<Row>, EngineError> {
+    let mut out = rows(part, engine, spot)?;
+    for (p, r) in out.iter_mut().enumerate() {
+        r.inks = inks_at(odt, engine, spot, p);
+    }
+    Ok(out)
 }
 
 /// 지금 문서: 본문 문단들과, 처음과 달라진 칸들(원본 블록 번호로 적은 자리)의 문단들.
@@ -213,16 +241,17 @@ pub(crate) struct Page {
     shapes: BTreeMap<usize, TableShape>,
 }
 
-/// 지금 문서를 읽는다. 잠긴 칸이 달라졌으면 `PART_LOCKED`(편집 전 검사가 막으므로 있을 수 없는 일이다).
-pub(super) fn page(odt: &OdtDoc, engine: &DocEngine) -> Result<Page, EngineError> {
-    let body = rows(&odt.body, engine, None)?;
+/// 지금 문서를 읽는다. 잠긴 칸이 달라졌으면 `PART_LOCKED`(편집 전 검사가 막으므로 있을 수 없는 일이다). `looks`면 글자의 모양도 읽는다.
+pub(super) fn page(odt: &OdtDoc, engine: &DocEngine, looks: bool) -> Result<Page, EngineError> {
+    let read = |part: &Part, spot: Spot| if looks { shown_rows(odt, part, engine, spot) } else { rows(part, engine, spot) };
+    let body = read(&odt.body, None)?;
     let mut cells = Vec::new();
     let mut shapes = BTreeMap::new();
     for (p, block) in body.iter().enumerate().filter_map(|(p, r)| Some((p as u32, r.block? as u32))) {
         let mut now: BTreeMap<u32, u32> = BTreeMap::new();
         let table = odt.tables.get(&block).filter(|t| engine.journal().regridded(0, block, t.0));
         if let Some((_, frag)) = table {
-            let (shape, places) = shape_of(engine, p, block).ok_or_else(EngineError::bad_position)?;
+            let (shape, places) = shape_of(odt, engine, p, block, looks).ok_or_else(EngineError::bad_position)?;
             if odt.body.map.table(*frag).is_none_or(|t| TableShape::of(t) != shape) {
                 shapes.insert(*frag, shape);
             }
@@ -233,36 +262,42 @@ pub(super) fn page(odt: &OdtDoc, engine: &DocEngine) -> Result<Page, EngineError
             let Some(cell) = (if table.is_some() { now.get(&was.2).copied() } else { Some(was.2) }) else { continue };
             let spot = Some((p, was.1, cell));
             let n = engine.flow_len(spot).ok_or_else(EngineError::bad_position)?;
-            let same = |i: usize| engine.flow_text(spot, i).as_ref() == part.base.get(i);
+            let look = |i: usize| match part.frags.get(i).and_then(|f| part.map.frag(*f)) {
+                Some(f) if looks && !part.shut && !part.locked[i] => odt::untouched(&part.map, f, &inks_at(odt, engine, spot, i)),
+                _ => true,
+            };
+            let same = |i: usize| engine.flow_text(spot, i).as_ref() == part.base.get(i) && look(i);
             if n == part.base.len() && (0..n).all(same) && !shuffled(engine, *was) {
                 continue;
             }
             if part.shut {
                 return Err(EngineError::part_locked(0, p));
             }
-            cells.push((*was, rows(part, engine, spot)?));
+            cells.push((*was, read(part, spot)?));
         }
     }
     Ok(Page { body, cells, shapes })
 }
 
 /// 문단 `p`(원본 블록 `block`)의 표의 지금 짜임과, 남아 있는 원본 칸마다 지금 번호.
-fn shape_of(engine: &DocEngine, p: u32, block: u32) -> Option<(TableShape, BTreeMap<u32, u32>)> {
+fn shape_of(odt: &OdtDoc, engine: &DocEngine, p: u32, block: u32, looks: bool) -> Option<(TableShape, BTreeMap<u32, u32>)> {
     let (control, rows, cols, spots) = engine.grid_now(p, block)?;
     let mut now = BTreeMap::new();
     let mut cells = Vec::with_capacity(spots.len());
     for (i, ([row, col, row_span, col_span], from)) in (0..).zip(spots) {
-        let paras = match from {
-            Some(o) => {
-                now.insert(o, i);
-                Vec::new()
-            }
+        let (mut paras, mut inks) = (Vec::new(), Vec::new());
+        match from {
+            Some(o) => drop(now.insert(o, i)),
             None => {
                 let spot = Some((p, control, i));
-                (0..engine.flow_len(spot)?).map(|k| engine.flow_text(spot, k)).collect::<Option<_>>()?
+                let n = engine.flow_len(spot)?;
+                paras = (0..n).map(|k| engine.flow_text(spot, k)).collect::<Option<_>>()?;
+                if looks {
+                    inks = (0..n).map(|k| inks_at(odt, engine, spot, k)).collect();
+                }
             }
-        };
-        cells.push(ShapeCell { row, col, row_span, col_span, from: from.map(|o| o as usize), paras });
+        }
+        cells.push(ShapeCell { row, col, row_span, col_span, from: from.map(|o| o as usize), paras, inks });
     }
     Some((TableShape { rows, cols, cells }, now))
 }
@@ -284,11 +319,14 @@ fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Resu
         return if ok { Ok(vec![None; rows.len()]) } else { Err(ErrorCode::OdtEditUnsupported) };
     }
     let Some(head) = rows.first() else { return Ok(Vec::new()) };
-    let paras: Vec<odt::Para> = rows.iter().map(|r| (r.text.as_str(), r.level)).collect();
+    let paras: Vec<odt::Para> = rows.iter().map(|r| (r.text.as_str(), r.level, &r.inks)).collect();
     let Some(b) = head.block else {
         // 보일 조각이 없는 문서·칸.
         if paras.len() > 1 || !head.text.is_empty() {
-            out.added.extend(paras.iter().map(|p| (None, p.0.to_owned())));
+            for p in &paras {
+                out.inks.insert(odt::Seat::Added(out.added.len()), p.2.clone());
+                out.added.push((None, p.0.to_owned()));
+            }
         }
         return Ok(vec![None; paras.len()]);
     };
@@ -300,7 +338,8 @@ fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Resu
         return Err(ErrorCode::PartLocked);
     }
     let pinned = b > 0 || part.front_fixed;
-    if rows.len() == 1 && next == b + 1 && head.text == part.base[b] && (locked || pinned || head.level == level_of(part.kinds[b])) {
+    let kept = || locked || part.map.frag(part.frags[b]).is_some_and(|f| odt::untouched(&part.map, f, &head.inks));
+    if rows.len() == 1 && next == b + 1 && head.text == part.base[b] && kept() && (locked || pinned || head.level == level_of(part.kinds[b])) {
         return Ok(vec![if locked { head.level } else { level_of(part.kinds[b]) }]);
     }
     out.runs.insert(part.frags[b]);
@@ -318,7 +357,7 @@ fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Resu
 fn part_edits(part: &Part, rows: &[Row]) -> Result<(OdtEdits, Vec<Option<u8>>), ErrorCode> {
 
     let n = part.frags.len();
-    let mut out = OdtEdits::default();
+    let mut out = OdtEdits { inked: true, ..OdtEdits::default() };
     let mut levels = Vec::with_capacity(rows.len());
     if n > 0 && rows.first().and_then(|r| r.block) != Some(0) {
         return Err(ErrorCode::OdtEditUnsupported);
@@ -335,7 +374,7 @@ fn part_edits(part: &Part, rows: &[Row]) -> Result<(OdtEdits, Vec<Option<u8>>), 
 
 /// 줄기마다의 고침을 문서의 고침 하나로 모은다.
 fn collect(parts: Vec<(Option<(usize, usize)>, OdtEdits)>) -> OdtEdits {
-    let mut out = OdtEdits::default();
+    let mut out = OdtEdits { inked: true, ..OdtEdits::default() };
     for (key, edits) in parts {
         match key {
             Some(_) if edits.is_empty() => {}
@@ -360,7 +399,7 @@ pub(super) fn edits_of(odt: &OdtDoc, page: &Page) -> Result<OdtEdits, ErrorCode>
 
 /// 줄·칸 명령을 한 뒤의 문서를 저장할 수 있는가(`source::judge`).
 pub(super) fn fits(odt: &OdtDoc, engine: &DocEngine) -> Result<(), EngineError> {
-    let edits = edits_of(odt, &page(odt, engine)?).map_err(refuse)?;
+    let edits = edits_of(odt, &page(odt, engine, true)?).map_err(refuse)?;
     odt::can_write(&odt.body.map, &edits).map_err(refuse)
 }
 
@@ -379,8 +418,26 @@ fn ends(cmd: &EditCmd) -> Option<(&TextPos, &TextPos)> {
     match cmd {
         EditCmd::DeleteRange { from, to } => Some((from, to)),
         EditCmd::SplitParagraph { at } | EditCmd::JoinWithPrevious { at } => Some((at, at)),
+        EditCmd::FormatChars { start, end, .. } if is_ink(cmd) => Some((start, end)),
         _ => text_step(cmd).map(|(a, b, _)| (a, b)),
     }
+}
+
+/// 원문에 적을 수 있는 글자 모양만 주는 명령인가.
+pub(super) fn is_ink(cmd: &EditCmd) -> bool {
+    matches!(cmd, EditCmd::FormatChars { props, .. } if props.code.is_none() && props.link.is_none() && props.brush.is_none())
+}
+
+/// 글자 모양 명령들이 건너뛸 잠긴 문단의 수.
+pub(super) fn shut(odt: &OdtDoc, engine: &DocEngine, cmds: &[EditCmd]) -> u32 {
+    let one = |cmd: &EditCmd| -> usize {
+        let EditCmd::FormatChars { start, end, .. } = cmd else { return 0 };
+        let Ok((spot, p, q)) = place(start, end) else { return 0 };
+        let Ok((part, _)) = part_of(odt, engine, spot) else { return q.saturating_sub(p) + 1 };
+        let rows = (p..=q).filter_map(|k| row(part, engine, spot, k).ok());
+        rows.filter(|r| !r.text.is_empty() && (part.shut || r.block.is_some_and(|b| part.locked[b]))).count()
+    };
+    if cmds.iter().all(is_ink) { cmds.iter().map(one).sum::<usize>() as u32 } else { 0 }
 }
 
 /// 자리 `a`~`b`가 든 줄기와 두 문단 번호. 줄기가 다르면 `BAD_POSITION`.
@@ -460,7 +517,7 @@ fn typing_fits(odt: &OdtDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result<boo
     let mut parts: Vec<(Option<(usize, usize)>, OdtEdits)> = Vec::new();
     for run in &runs {
         let k = parts.iter().position(|e| e.0 == run.part.key).unwrap_or_else(|| {
-            parts.push((run.part.key, OdtEdits::default()));
+            parts.push((run.part.key, OdtEdits { inked: true, ..OdtEdits::default() }));
             parts.len() - 1
         });
         let levels = run_edits(run.part, &run.rows, run.next, &mut parts[k].1).map_err(refuse)?;
@@ -486,18 +543,25 @@ pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Re
         };
         return if open && table.section == 0 && table.cell.is_empty() { Ok(cmds) } else { Err(EngineError::part_locked(table.section, table.para)) };
     }
-    // 모양·종류·그림과 다른 표 명령은 아직 받지 않는다.
+    // 문단 모양·종류·그림과 다른 표 명령은 아직 받지 않는다.
     if !cmds.iter().all(|c| ends(c).is_some()) {
         return Err(unsupported());
     }
     if cmds.iter().all(|c| text_step(c).is_some()) && typing_fits(odt, engine, &cmds)? {
         return Ok(cmds);
     }
-    let mut now = page(odt, engine)?;
+    let mut now = page(odt, engine, false)?;
     // 건드린 줄기들. 마지막으로 건드린 것이 끝에 온다: 커서는 그 줄기에 남는다.
     let mut walks: Vec<Walk> = Vec::new();
+    // 모양만 입힐 때는 잠긴 칸을 건너뛴다. 모두 잠겼으면 거절한다.
+    let looks = cmds.iter().all(is_ink);
+    let mut closed = None;
     for cmd in cmds {
         let (a, b) = ends(&cmd).ok_or_else(unsupported)?;
+        if looks && place(a, b).is_ok_and(|w| part_of(odt, engine, w.0).map_or(true, |p| p.0.shut)) {
+            closed.get_or_insert(a.para);
+            continue;
+        }
         let (spot, p, q) = place(a, b)?;
         let mut w = match walks.iter().position(|w| w.spot == spot) {
             Some(k) => walks.remove(k),
@@ -525,6 +589,9 @@ pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Re
         }
         w.step(cmd, p, q)?;
         walks.push(w);
+    }
+    if let Some(p) = closed.or(walks.first().map(|w| w.caret.para)).filter(|_| looks && walks.iter().all(|w| w.out.is_empty())) {
+        return Err(EngineError::part_locked(0, p));
     }
     let body = walks.iter().find(|w| w.spot.is_none());
     if walks.len() > 1 && body.is_some_and(|w| w.moved) {
@@ -614,6 +681,9 @@ impl Walk<'_> {
             self.push(cmd, caret);
             return Ok(());
         }
+        if let EditCmd::FormatChars { start, end, props } = &cmd {
+            return self.ink(start.offset, end.offset, p, q, props);
+        }
         self.moved = true;
         match &cmd {
             EditCmd::SplitParagraph { at } => self.split(p, at.offset),
@@ -639,11 +709,32 @@ impl Walk<'_> {
         }
     }
 
+    /// 문단 `p`의 `x`글자부터 문단 `q`의 `y`글자까지 모양을 입힌다. 잠긴 문단은 건너뛴다.
+    fn ink(&mut self, x: u32, y: u32, p: usize, q: usize, props: &CharProps) -> Result<(), EngineError> {
+        if p > q || (p == q && x > y) || x > self.len(p) || y > self.len(q) {
+            return Err(EngineError::bad_position());
+        }
+        let caret = self.at(q, y);
+        let mut k = p;
+        while k <= q {
+            let end = (k..=q).find(|i| self.locked(*i)).unwrap_or(q + 1);
+            if k < end {
+                let start = self.at(k, if k == p { x } else { 0 });
+                let last = self.at(end - 1, if end - 1 == q { y } else { self.len(end - 1) });
+                self.out.push(EditCmd::FormatChars { start, end: last.clone(), props: props.clone() });
+                self.left = last;
+            }
+            k = end + 1;
+        }
+        self.caret = if self.left.para == caret.para && self.left.cell == caret.cell { caret } else { self.left.clone() };
+        Ok(())
+    }
+
     fn split(&mut self, p: usize, offset: u32) -> Result<(), EngineError> {
         let row = &self.rows[p];
         let k = byte_at(&row.text, offset).ok_or_else(EngineError::bad_position)?;
         let level = row.level;
-        let empty = Row { block: None, text: String::new(), level: None };
+        let empty = Row { block: None, text: String::new(), level: None, inks: Inks::new() };
         if k == 0 && !row.text.is_empty() && p > 0 {
             // 원래 문단을 건드리지 않고 위에 빈 문단을 둔다.
             let prev = self.at(p - 1, self.len(p - 1));

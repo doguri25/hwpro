@@ -97,9 +97,9 @@
   import { docCaps } from './lib/format/docCaps';
   import { mdRejectText } from './lib/markdown/mdText';
   import { TASK_NAME, blockCmd, blockItems, checkCmds, isBlockCmdName } from './lib/markdown/blockKinds';
-  import { isMarkCmdName, onlyMarks } from './lib/markdown/inlineMarks';
+  import { canLook, onlyMarks } from './lib/markdown/inlineMarks';
   import { FormatSession } from './lib/format/formatSession.svelte';
-  import { CANDIDATES, actionCmd, buildCmd, commandItems, isEmptySel, pickItem, type BuildResult, type FormatBuilder, type FormatSel } from './lib/format/formatCmds';
+  import { CANDIDATES, actionCmd, actionName, buildCmd, commandItems, isEmptySel, pickItem, type BuildResult, type FormatBuilder, type FormatSel } from './lib/format/formatCmds';
   import { FORMAT_TEXT } from './lib/format/formatText';
   import { noLetters, toCells } from './lib/format/cellFormat';
   import { charPropsSay, withPending } from './lib/format/pending';
@@ -220,7 +220,7 @@
   let fmt = $state.raw<FormatSession | null>(null);
   $effect(() => {
     const t = tab;
-    if (!t || t.status.state !== 'ready' || !t.pages || !(docCaps(t.format).format || docCaps(t.format).marks)) return void (fmt = null);
+    if (!t || t.status.state !== 'ready' || !t.pages || !canLook(docCaps(t.format), '굵게')) return void (fmt = null);
     const pages = t.pages;
     untrack(() => {
       let had = formats.get(t.docId);
@@ -316,10 +316,10 @@
     // 미주는 글만 고친다: 모양을 바꾸는 줄은 하나도 듣지 않는다.
     const textOnly = ed?.zoneKind === 'endnote';
     const noShape = !canEdit || textOnly || ed?.zone?.exists === false;
-    // 마크다운에는 굵게·기울임·취소선만 적을 수 있다. 다른 모양 줄은 끈다(쳐서 내면 까닭을 말한다).
-    const { marks } = docCaps(t.format);
+    // 마크다운에는 굵게·기울임·취소선만, ODT에는 글자 모양만 적을 수 있다. 다른 모양 줄은 끈다(쳐서 내면 까닭을 말한다).
+    const caps = docCaps(t.format);
     const rows = commandItems(state, fmt?.catalog ?? null, raw, { mac: isMac, fonts: fontSubs.has }).map((it) =>
-      marks && !isMarkCmdName(it.name) ? { ...it, value: undefined, disabled: true } :
+      !canLook(caps, it.id.split(':')[1]) ? { ...it, value: undefined, disabled: true } :
       noShape || (noFont && about(it.id, '글꼴')) || (ed?.zoneKind && about(it.id, '스타일')) ? { ...it, disabled: true } : it,
     );
     const tableRows = (g?: TableGroup) => (docCaps(t.format).tables ? tableCommandItems(g, docCaps(t.format)) : []).map((it) => (holdsObjects ? it : { ...it, disabled: true }));
@@ -1690,10 +1690,10 @@
 
   // ---- 모양 명령 실행 ----
   /**
-   * 지금 탭이 고칠 수 있는 준비된 문서면 편집 세션과 지금 값 세션. 보기만이면 그 이유를 알리고 null. `mark`는 마크다운에도
-   * 적을 수 있는 모양(굵게·기울임·취소선)인가.
+   * 지금 탭이 고칠 수 있는 준비된 문서면 편집 세션과 지금 값 세션. 보기만이면 그 이유를 알리고 null. `name`은 그 형식에
+   * 적을 수 있는지 볼 모양 명령이다.
    */
-  function formatTarget(mark: boolean): { ed: EditorSession; f: FormatSession; docId: string } | null {
+  function formatTarget(name: string): { ed: EditorSession; f: FormatSession; docId: string } | null {
     const t = tab;
     const st = t?.status;
     if (!t || st?.state !== 'ready') return null;
@@ -1703,7 +1703,7 @@
     }
     // 모양을 적을 수 없는 형식(마크다운·ODT): 문서에 보내지 않고 알림 한 줄만.
     const caps = docCaps(t.format);
-    if (!caps.format && !(mark && caps.marks)) {
+    if (!canLook(caps, name)) {
       say(caps.note, 5000);
       return null;
     }
@@ -1783,7 +1783,7 @@
       onbar();
       return false;
     }
-    const g = formatTarget(false);
+    const g = formatTarget('');
     if (!g) return false;
     const { ed, f, docId } = g;
     // 보고 있지 않은 문서의 일은 못 한 것(뺀 모양, 잠긴 문단)이 있을 때만 이름과 함께 말한다.
@@ -1867,7 +1867,7 @@
   /** 막대·목록의 모양 명령(`/크기 12` → name `크기`, arg `12`). 실행했으면 true(막대를 비운다). */
   async function runFormat(name: string, arg: string): Promise<boolean> {
     if (docCaps(tab?.format).blocks && isBlockCmdName(name)) return runBlock(name, arg);
-    const g = formatTarget(isMarkCmdName(name));
+    const g = formatTarget(name);
     if (!g) return false;
     const { ed, f, docId } = g;
     return applyFormat(ed, f, async (sel, now) => {
@@ -1888,7 +1888,7 @@
     if (!t) return;
     if (a.t === 'tool') {
       const caps = docCaps(t.format);
-      return void (!caps.format && !caps.marks ? say(caps.note, 5000) : docView?.focusCharTool());
+      return void (!canLook(caps, '굵게') ? say(caps.note, 5000) : docView?.focusCharTool());
     }
     if (a.t === 'bar') {
       t.view.bar = a.text;
@@ -1906,7 +1906,7 @@
       }
       return;
     }
-    const g = formatTarget(a.t === 'toggle' && a.key !== 'underline');
+    const g = formatTarget(actionName(a));
     if (!g) return;
     const { ed, f, docId } = g;
     // settle은 확정 글을 곧바로(첫 기다림 전에) 줄에 넣는다. 줄이 비기를 기다리지 않는다: 모양 명령도 줄에서 차례를 지킨다.
@@ -1938,7 +1938,7 @@
 
   /** 글자 도구에서 고른 모양을 지금 선택에 입힌다. 그 사이 선택이 없어졌으면(커서만) 다음 글 모양으로 쌓는다. */
   async function onCharTool(props: CharProps) {
-    const g = formatTarget(onlyMarks(props));
+    const g = formatTarget(onlyMarks(props) ? '굵게' : '크기');
     if (!g) return;
     const say = charPropsSay(props);
     try {

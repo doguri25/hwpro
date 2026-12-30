@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::{CellGrid, CharShapeRef, LineSeg, Paragraph, SpaceMetric};
+use rhwp::model::paragraph::{CellGrid, LineSeg, Paragraph, SpaceMetric};
 use rhwp::model::style::HeadType;
 use rhwp::model::table::Table;
 use rhwp::{DocumentCore, HwpError};
@@ -919,7 +919,7 @@ pub(super) fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json
         let kind = block_target(*block)?;
         // 받은 모양을 입힌 문서(ODT)의 새 문단은 가까운 같은 종류의 문단을 따른다(저장본도 그렇다).
         if let Some((pid, cid)) = looks::nearest(core, sec, parent, kind) {
-            core.document_mut().sections[sec].paragraphs[parent].char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: cid }];
+            looks::rebase(core, sec, parent, cid);
             return core.set_para_shape_id_native(sec, parent, pid).map(drop).map_err(rhwp_err("종류 바꾸기"));
         }
         let (pid, _) = build::ids_of(core, kind).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;

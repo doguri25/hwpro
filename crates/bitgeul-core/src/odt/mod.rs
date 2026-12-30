@@ -7,6 +7,7 @@
 mod blank;
 mod blocks;
 mod divide;
+mod ink;
 mod look;
 pub mod read;
 pub mod scan;
@@ -17,6 +18,8 @@ pub mod write;
 pub use blank::new_doc;
 pub use blocks::{OdtEdits, Regroup};
 pub(crate) use divide::{divide, Para, Run};
+pub(crate) use ink::untouched;
+pub use ink::{Ink, Inks, Seat};
 pub use read::{
     ContentEntry, Frag, FragKind, OdtMap, OuterSpan, Span, CONTENT_XML, MANIFEST_XML, MAX_CONTENT_BYTES,
     MAX_MANIFEST_BYTES, MAX_PLAIN_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES, MIMETYPE, ODT_MIME,

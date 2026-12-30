@@ -731,12 +731,14 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                     HistorySource::Typed
                 };
                 // 원문 형식이 받지 못하는 고침은 엔진을 바꾸기 전에 거절한다(`session::source`).
+                let skipped = super::source::skipped(side.kind(), e, &cmds);
                 let r = need_place(side, &cmds)
                     .and_then(|()| super::source::check_edit(side.kind(), e, cmds))
                     .and_then(|cmds| {
                         let judge = super::source::judge(side.kind(), &cmds);
                         e.apply_judged(&cmds, caret.as_ref(), now(), judge.as_deref())
                     })
+                    .map(|r| EditResult { skipped: r.skipped + skipped, ..r })
                     .map(|r| with_id(r, id));
                 note_source(e, revision, side, source);
                 publish(shared, e, revision, side);
@@ -863,6 +865,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 let r = e.format_state(&start, &end).map(|mut r| {
                     r.doc_id = id.to_string();
                     r.block = super::source::block_state(side.kind(), e, &start, &end);
+                    r.locked |= super::source::looks_shut(side.kind(), e, &start, &end);
                     r.link = r.link.or_else(|| super::source::link_state(side.kind(), e, &start, &end));
                     // 마크다운·odt는 원문에 각주와 미주, 메모를 적지 않는다.
                     if side.kind().format().is_some() {

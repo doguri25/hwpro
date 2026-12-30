@@ -1,0 +1,323 @@
+//! 화면의 글자 모양을 원문의 스타일로 적기. 화면 글자마다 원문의 어느 `text:span` 스타일들 안에 있어야 하는지(`Ink::chain`)와 그 위에 덧입힐
+//! 것(`Ink::tone`)을 받아, 덧입힐 것마다 자동 스타일(`office:automatic-styles`) 하나를 만들어 글자를 한 겹 더 감싼다(`blocks.rs`의 `paint`).
+//!
+//! - 받은 스타일은 고치지 않는다: 같은 스타일을 쓰는 다른 글까지 바뀐다. 새 스타일의 이름은 문서에 없는 것(`BG1`…)이다.
+//! - 새 스타일에는 덧입힌 값만 적는다. 나머지는 밖의 스타일을 잇는다. 한글·영문·그 밖의 글자(asian, complex)에 같은 값을 준다. 글꼴은 저마다다.
+//! - 문단 스타일이 다른 문단으로 옮겨 온 글은 화면에서 옛 모양을 지니므로, 새 자리의 스타일과 달라진 만큼을 덧입힌다(`settle`).
+//! - 저장본은 다시 읽어 글자마다 화면과 같은 모양으로 풀리는지 본다(`matches`).
+
+use std::cell::RefCell;
+use std::ops::Range;
+use std::sync::Arc;
+
+use super::look::{family, length, Attrs, Chain, Styles};
+use super::read::Frag;
+use super::scan::{EvKind, Walker};
+use super::OdtMap;
+use crate::engine::looks::{CharLook, Tone};
+use crate::protocol::ErrorCode;
+
+const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
+const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
+
+/// 화면 글자 하나의 모양.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ink {
+    /// 감싼 글자 스타일들(바깥부터). 모르면(`None`) 글을 고친 결과를 그대로 둔다.
+    pub chain: Option<Chain>,
+    /// 스타일만으로 보이던 모양과 그것을 본 쪽(한글·영문).
+    pub look: Option<Arc<(CharLook, usize)>>,
+    /// 사용자가 덧입힌 것.
+    pub tone: Tone,
+}
+
+/// 문단 하나의 모양: (글자 수, 모양). 비었으면 모른다.
+pub type Inks = Vec<(u32, Ink)>;
+
+/// 고친 뒤의 문단 하나를 가리키는 이름(`OdtEdits` 안의 자리).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Seat {
+    /// `edited`에 든 조각.
+    Frag(usize),
+    /// `added` 안의 자리.
+    Added(usize),
+    /// `regrouped` 안의 자리와 그 안의 문단.
+    Group(usize, usize),
+}
+
+/// 문단 스타일 `style`의 문단에 놓일 때 덧입힐 것을 정한다. 모두 되면 `tone`이 저장할 것 그대로다.
+pub(super) fn settle(styles: &Styles, style: Option<&str>, inks: &Inks) -> Inks {
+    let one = |i: &Ink| match (&i.chain, &i.look) {
+        (Some(c), Some(l)) => Ink { tone: styles.lacking(style, c, l.1, &l.0.with(&i.tone), &i.tone), ..i.clone() },
+        _ => i.clone(),
+    };
+    inks.iter().map(|(n, i)| (*n, one(i))).collect()
+}
+
+/// 구간마다의 스타일 이름들(`have`)이 이미 `inks`(`settle`을 지난 것)대로인가.
+pub(super) fn same<'a>(have: impl IntoIterator<Item = (usize, Vec<&'a str>)>, inks: &Inks) -> bool {
+    let mut want = inks.iter().flat_map(|(n, i)| std::iter::repeat_n(i, *n as usize));
+    have.into_iter().all(|(n, names)| {
+        (0..n).all(|_| {
+            want.next().is_none_or(|i| i.tone == Tone::default() && i.chain.as_ref().is_none_or(|c| c.iter().map(String::as_str).eq(names.iter().copied())))
+        })
+    })
+}
+
+/// 원문 조각이 이미 화면의 모양 그대로인가.
+pub(crate) fn untouched(map: &OdtMap, f: &Frag, inks: &Inks) -> bool {
+    inks.is_empty() || same(runs_of(f), &settle(map.styles(), f.style.as_deref(), inks))
+}
+
+fn runs_of(f: &Frag) -> impl Iterator<Item = (usize, Vec<&str>)> {
+    f.runs.iter().map(|(n, c)| (*n as usize, c.iter().map(String::as_str).collect()))
+}
+
+/// 저장본의 문단 `f`가 화면과 같게 보이는가. `inks`는 `settle`을 지난 것이다. 이름이 아니라 푼 모양을 견준다.
+pub(super) fn matches(styles: &Styles, f: &Frag, inks: &Inks) -> bool {
+    let mut got = f.runs.iter().flat_map(|(n, c)| std::iter::repeat_n(c, *n as usize));
+    let mut last: Option<(&Ink, &Chain, bool)> = None;
+    inks.iter().flat_map(|(n, i)| std::iter::repeat_n(i, *n as usize)).all(|i| {
+        let Some(c) = got.next() else { return false };
+        if let Some((a, b, ok)) = last {
+            if std::ptr::eq(a, i) && Arc::ptr_eq(b, c) {
+                return ok;
+            }
+        }
+        let own = usize::from(i.tone != Tone::default());
+        let framed = i.chain.as_ref().is_none_or(|w| c.len() == w.len() + own && c[..w.len()] == w[..]);
+        let shown = match (&i.look, &i.chain) {
+            (Some(l), Some(_)) => {
+                let want = l.0.with(&i.tone);
+                want.agrees(&styles.char_look(f.style.as_deref(), c, l.1))
+            }
+            // 감싼 스타일을 모르면 덧입힌 값만 본다.
+            _ => {
+                let got = styles.char_look(f.style.as_deref(), c, 1);
+                got.with(&i.tone).agrees(&got)
+            }
+        };
+        last = Some((i, c, framed && shown));
+        framed && shown
+    })
+}
+
+fn points(hundredths: i32) -> String {
+    let (sign, v) = (if hundredths < 0 { "-" } else { "" }, hundredths.unsigned_abs());
+    let mut s = format!("{sign}{}.{:02}", v / 100, v % 100);
+    while s.ends_with('0') {
+        s.pop();
+    }
+    format!("{}pt", s.trim_end_matches('.'))
+}
+
+fn hex(rgb: u32) -> String {
+    format!("#{rgb:06x}")
+}
+
+/// `style:text-properties`의 속성들.
+fn attrs(t: &Tone) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut three = |name: &str, v: String| {
+        out.push((format!("fo:{name}"), v.clone()));
+        out.push((format!("style:{name}-asian"), v.clone()));
+        out.push((format!("style:{name}-complex"), v));
+    };
+    if let Some(s) = t.size {
+        three("font-size", points(s));
+    }
+    if let Some(b) = t.bold {
+        three("font-weight", if b { "bold" } else { "normal" }.into());
+    }
+    if let Some(i) = t.italic {
+        three("font-style", if i { "italic" } else { "normal" }.into());
+    }
+    let mut put = |name: &str, v: &str| out.push((name.to_owned(), v.to_owned()));
+    let quoted = |f: &String| format!("'{f}'");
+    if let Some(f) = &t.fonts.1 {
+        put("fo:font-family", &quoted(f));
+        put("style:font-family-complex", &quoted(f));
+    }
+    if let Some(f) = &t.fonts.0 {
+        put("style:font-family-asian", &quoted(f));
+    }
+    match t.underline {
+        Some(true) => {
+            put("style:text-underline-style", "solid");
+            put("style:text-underline-width", "auto");
+            put("style:text-underline-color", "font-color");
+        }
+        Some(false) => put("style:text-underline-style", "none"),
+        None => {}
+    }
+    match t.strike {
+        Some(true) => {
+            put("style:text-line-through-style", "solid");
+            put("style:text-line-through-type", "single");
+        }
+        Some(false) => {
+            put("style:text-line-through-style", "none");
+            put("style:text-line-through-type", "none");
+        }
+        None => {}
+    }
+    match t.color {
+        Some(Some(c)) => put("fo:color", &hex(c)),
+        Some(None) => put("style:use-window-font-color", "true"),
+        None => {}
+    }
+    if let Some(c) = t.shade {
+        put("fo:background-color", &c.map_or("transparent".to_owned(), hex));
+    }
+    match t.script {
+        Some(1..) => put("style:text-position", "super 58%"),
+        Some(0) => put("style:text-position", "0% 100%"),
+        Some(_) => put("style:text-position", "sub 58%"),
+        None => {}
+    }
+    if let Some(r) = t.ratio {
+        put("style:text-scale", &format!("{r}%"));
+    }
+    if let Some(s) = t.spacing {
+        put("fo:letter-spacing", &if s == 0 { "normal".to_owned() } else { points(s) });
+    }
+    out
+}
+
+/// 되읽어 같은 값인가(따옴표나 쉼표가 든 글꼴 이름은 적을 수 없다).
+fn readable(t: &Tone, attrs: &Attrs) -> bool {
+    let fonts = [&t.fonts.0, &t.fonts.1].into_iter().flatten().all(|f| family(&format!("'{f}'")).as_ref() == Some(f) && !f.contains(['\'', '"']));
+    let lengths = attrs.iter().filter(|a| a.1.ends_with("pt")).all(|a| [t.size, t.spacing].contains(&length(&a.1)));
+    fonts && lengths && t.size.is_none_or(|s| s > 0) && t.ratio.is_none_or(|r| (50..=200).contains(&r))
+}
+
+/// 끼울 곳과 그 바이트.
+pub(super) type Splice = (Range<usize>, Vec<u8>);
+
+/// 새 자동 스타일들. 처음 쓰일 때 이름을 얻는다.
+pub(super) struct Dyes<'a> {
+    styles: &'a Styles,
+    used: RefCell<Vec<(Tone, String)>>,
+}
+
+impl<'a> Dyes<'a> {
+    pub fn new(map: &'a OdtMap) -> Dyes<'a> {
+        Dyes { styles: map.styles(), used: RefCell::default() }
+    }
+
+    pub fn styles(&self) -> &'a Styles {
+        self.styles
+    }
+
+    /// 덧입힐 것의 스타일 이름. 덧입힐 것이 없으면 `None`, 적을 수 없는 값이면 거절한다.
+    pub fn name(&self, t: &Tone) -> Result<Option<String>, ErrorCode> {
+        if *t == Tone::default() {
+            return Ok(None);
+        }
+        let mut used = self.used.borrow_mut();
+        if let Some((_, n)) = used.iter().find(|u| u.0 == *t) {
+            return Ok(Some(n.clone()));
+        }
+        if !readable(t, &attrs(t)) {
+            return Err(ErrorCode::OdtEditUnsupported);
+        }
+        let taken = |n: &String| self.styles.has_text(n) || used.iter().any(|u| u.1 == *n);
+        let name = (1..).map(|i| format!("BG{i}")).find(|n| !taken(n)).ok_or(ErrorCode::OdtEditUnsupported)?;
+        used.push((t.clone(), name.clone()));
+        Ok(Some(name))
+    }
+
+    /// 새 스타일들을 문서 머리에 끼울 곳과 바이트. 새 스타일이 없으면 `None`.
+    pub fn place(&self, xml: &str) -> Result<Option<Splice>, ErrorCode> {
+        let used = self.used.borrow();
+        if used.is_empty() {
+            return Ok(None);
+        }
+        let spot = Spot::find(xml).ok_or(ErrorCode::OdtEditUnsupported)?;
+        let mut out = spot.head;
+        for (t, name) in used.iter() {
+            out.push_str(&format!("<style:style{} style:name=\"{name}\" style:family=\"text\"><style:text-properties", spot.decls));
+            for (k, v) in attrs(t) {
+                out.push_str(&format!(" {k}=\"{}\"", v.replace('&', "&amp;").replace('<', "&lt;")));
+            }
+            out.push_str("/></style:style>");
+        }
+        out.push_str(&spot.tail);
+        Ok(Some((spot.at, out.into_bytes())))
+    }
+}
+
+/// 자동 스타일 묶음의 끝.
+struct Spot {
+    at: Range<usize>,
+    /// 새 스타일의 앞뒤에 놓을 것(빈 묶음을 풀거나 묶음을 새로 만든다).
+    head: String,
+    tail: String,
+    /// 여기 걸리지 않은 이름공간 선언.
+    decls: String,
+}
+
+impl Spot {
+    fn find(xml: &str) -> Option<Spot> {
+        let mut w = Walker::new(xml);
+        let mut inside = None;
+        while let Some(ev) = w.next_ev().ok()? {
+            let plain = |at: Range<usize>, w: &Walker| Spot { at, head: String::new(), tail: String::new(), decls: decls(w) };
+            match &ev.kind {
+                EvKind::Open { name, qname, empty, .. } if name == "office:automatic-styles" && inside.is_none() => {
+                    if *empty {
+                        let tag = &xml[ev.range.clone()];
+                        let head = format!("{}>", tag.strip_suffix("/>")?.trim_end());
+                        return Some(Spot { head, tail: format!("</{qname}>"), ..plain(ev.range.clone(), &w) });
+                    }
+                    inside = Some(ev.depth);
+                }
+                EvKind::Close { .. } if inside == Some(ev.depth) => return Some(plain(ev.range.start..ev.range.start, &w)),
+                EvKind::Open { name, qname, .. } if name == "office:body" => {
+                    let own = qname.strip_suffix("body")?;
+                    let (head, tail) = (format!("<{own}automatic-styles>"), format!("</{own}automatic-styles>"));
+                    return Some(Spot { head, tail, ..plain(ev.range.start..ev.range.start, &w) });
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+/// `style:`과 `fo:`가 제 이름공간에 걸려 있지 않으면 그 선언.
+fn decls(w: &Walker) -> String {
+    let bound = |p: &str, uri: &str| w.ns_in_scope().iter().rev().find(|n| n.0 == p).is_some_and(|n| n.1 == uri);
+    [("style", STYLE_NS), ("fo", FO_NS)].into_iter().filter(|(p, uri)| !bound(p, uri)).map(|(p, uri)| format!(" xmlns:{p}=\"{uri}\"")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_are_written_as_lengths_and_colours() {
+        assert_eq!([points(1050), points(1200), points(-5), points(0)], ["10.5pt", "12pt", "-0.05pt", "0pt"]);
+        assert_eq!(hex(0xFF), "#0000ff");
+        let t = Tone { fonts: (Some("가'나".into()), None), ..Tone::default() };
+        assert!(!readable(&t, &attrs(&t)));
+        let t = Tone { size: Some(1050), spacing: Some(-31), fonts: (Some("함초롬바탕".into()), None), ..Tone::default() };
+        assert!(readable(&t, &attrs(&t)));
+    }
+
+    /// 묶음이 비었거나 없거나 접두어가 달라도 자리를 찾는다.
+    #[test]
+    fn the_spot_is_found_in_any_head() {
+        let ns = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"";
+        let full = format!("<office:d {ns} xmlns:style=\"{STYLE_NS}\"><office:automatic-styles><a/></office:automatic-styles><office:body/></office:d>");
+        let s = Spot::find(&full).unwrap();
+        assert_eq!((&full[..s.at.start], s.at.len(), s.decls.as_str()), (&full[..full.find("</office:auto").unwrap()], 0, &*format!(" xmlns:fo=\"{FO_NS}\"")));
+        let none = "<o:d xmlns:o=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\"><o:automatic-styles /><o:body/></o:d>";
+        let s = Spot::find(none).unwrap();
+        assert_eq!((&none[s.at.clone()], &*s.head, &*s.tail), ("<o:automatic-styles />", "<o:automatic-styles>", "</o:automatic-styles>"));
+        let none = none.replace("<o:automatic-styles />", "");
+        let s = Spot::find(&none).unwrap();
+        assert_eq!((s.at.start, &*s.head), (none.find("<o:body").unwrap(), "<o:automatic-styles>"));
+        assert!(Spot::find("<x/>").is_none());
+    }
+}

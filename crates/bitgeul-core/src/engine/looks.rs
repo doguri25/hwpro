@@ -4,6 +4,11 @@
 //! 지금까지처럼 모양에서 되읽는데(`build::kind_of`), 받은 문서의 모양은 무엇이든 될 수 있어 크기나 굵기로는 알 수 없다. 그래서 문단
 //! 모양에 꼬리표를 단다: 머리(번호·글머리표)가 없는 문단의 수준(`para_level`)은 그려지지 않고 hwpx로 내보냈다 다시 열어도 남는다.
 //! 꼬리표는 `TAG + 0`(본문), `TAG + 1`~`TAG + 6`(제목)이다.
+//!
+//! 글자 모양에도 꼬리표를 단다(그림자 자리). 가로 거리는 받은 모양이라는 표시이고, 색은 그 모양의 번호 자신(아래 16비트)과 그 문단의 바탕 모양의
+//! 번호(위 16비트. 다 지은 뒤에 단다)다. 화면에서 굵게를 켜거나 크기를
+//! 바꾸면 rhwp가 모양을 베껴 고치므로 꼬리표가 남고, 꼬리표가 가리키는 처음 모양과 견주면 원문의 어느 스타일에 무엇을 덧입혔는지 안다
+//! (`Shade`). 문단을 나누고 합치고 되돌려도 글자를 따라온다.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -26,6 +31,173 @@ const CHAR_TAG: i8 = -100;
 /// 받은 문서의 모양을 옮긴 글자 모양인가. 크기나 굵기가 우연히 앱의 기본 모양과 같아도 그것으로 보지 않는다.
 pub(super) fn is_look(cs: &CharShape) -> bool {
     cs.shadow_type == 0 && cs.shadow_offset_x == CHAR_TAG
+}
+
+/// 글자 모양에 덧입힌 값들. 없는 값은 바탕을 따른다.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Tone {
+    /// 1/100pt.
+    pub size: Option<i32>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strike: Option<bool>,
+    /// 0xRRGGBB. 안쪽이 `None`이면 저절로(기본 색)다.
+    pub color: Option<Option<u32>>,
+    /// 안쪽이 `None`이면 바탕색이 없다.
+    pub shade: Option<Option<u32>>,
+    /// (한글 글꼴, 영문 글꼴).
+    pub fonts: (Option<String>, Option<String>),
+    pub script: Option<i8>,
+    /// 장평(%).
+    pub ratio: Option<u8>,
+    /// 자간(1/100pt).
+    pub spacing: Option<i32>,
+}
+
+/// 화면 글자의 모양: 받은 모양(`Looks::chars`의 번호)과 그 위에 덧입힌 것.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shade {
+    pub look: usize,
+    pub tone: Tone,
+}
+
+/// 꼬리표가 가리키는 처음 모양.
+fn tag_of(cs: &CharShape) -> Option<usize> {
+    is_look(cs).then_some((cs.shadow_color & 0xFFFF) as usize)
+}
+
+/// 처음 모양이 있던 문단의 바탕 모양(글자를 감싼 스타일이 없을 때의 것).
+fn rest_of(cs: &CharShape) -> Option<usize> {
+    is_look(cs).then_some((cs.shadow_color >> 16) as usize)
+}
+
+/// 자간(1/100pt). rhwp는 글자 크기의 %로 적는다.
+fn letter_gap(cs: &CharShape) -> i32 {
+    (i32::from(cs.spacings[0]) * cs.base_size + 50).div_euclid(100)
+}
+
+/// 글자 모양 `cs`가 꼬리표의 처음 모양에 덧입힌 것. 꼬리표가 없으면 None.
+fn tone_of(core: &DocumentCore, cs: &CharShape) -> Option<Tone> {
+    core.document().doc_info.char_shapes.get(tag_of(cs)?).map(|base| difference(core, cs, base))
+}
+
+/// `base`를 `cs`로 만들려면 덧입힐 것.
+fn difference(core: &DocumentCore, cs: &CharShape, base: &CharShape) -> Tone {
+    let info = &core.document().doc_info;
+    fn set<T: PartialEq>(now: T, was: T) -> Option<T> {
+        (now != was).then_some(now)
+    }
+    let shade = |cs: &CharShape| rhwp::model::color::char_shade(cs.shade_color).map(bgr);
+    let name = |lang: usize, cs: &CharShape| info.font_faces.get(lang).and_then(|l| l.get(usize::from(cs.font_ids[lang]))).map(|f| f.name.clone());
+    let lined = |cs: &CharShape| cs.underline_type != UnderlineType::None;
+    let mut fonts = (name(0, cs), name(1, cs));
+    if fonts == (name(0, base), name(1, base)) {
+        fonts = (None, None);
+    }
+    let script = |cs: &CharShape| i8::from(cs.superscript) - i8::from(cs.subscript);
+    Tone {
+        size: set(cs.base_size, base.base_size),
+        bold: set(cs.bold, base.bold),
+        italic: set(cs.italic, base.italic),
+        underline: set(lined(cs), lined(base)),
+        strike: set(cs.strikethrough, base.strikethrough),
+        color: set(cs.text_color, base.text_color).map(|c| Some(bgr(c))),
+        shade: set(shade(cs), shade(base)),
+        fonts,
+        script: set(script(cs), script(base)),
+        ratio: set(cs.ratios[0], base.ratios[0]),
+        spacing: set(letter_gap(cs), letter_gap(base)),
+    }
+}
+
+/// `a`를 `b`로 덮어쓴 것.
+fn over(a: Tone, b: Tone) -> Tone {
+    Tone {
+        size: b.size.or(a.size),
+        bold: b.bold.or(a.bold),
+        italic: b.italic.or(a.italic),
+        underline: b.underline.or(a.underline),
+        strike: b.strike.or(a.strike),
+        color: b.color.or(a.color),
+        shade: b.shade.or(a.shade),
+        fonts: (b.fonts.0.or(a.fonts.0), b.fonts.1.or(a.fonts.1)),
+        script: b.script.or(a.script),
+        ratio: b.ratio.or(a.ratio),
+        spacing: b.spacing.or(a.spacing),
+    }
+}
+
+/// 받은 모양을 입힌 문서에서 문단의 종류를 바꿀 때: 글자는 새 문단의 바탕 모양 `id`가 되고, 옛 문단의 바탕과 다르던 것(감싼 스타일과 사용자가 덧입힌
+/// 것)은 남는다(모형만).
+pub(super) fn rebase(core: &mut DocumentCore, section: usize, para: usize, id: u32) {
+    let p = &core.document().sections[section].paragraphs[para];
+    let shapes = &core.document().doc_info.char_shapes;
+    let own = |r: &CharShapeRef| -> Option<Tone> {
+        let cs = shapes.get(r.char_shape_id as usize)?;
+        let rest = shapes.get(rest_of(cs)?)?;
+        Some(over(difference(core, shapes.get(tag_of(cs)?)?, rest), tone_of(core, cs)?))
+    };
+    // 빈 문단은 새로 시작한다.
+    let tones: Vec<(u32, Tone)> = match p.text.is_empty() {
+        true => vec![(0, Tone::default())],
+        false => p.char_shapes.iter().map(|r| (r.start_pos, own(r).unwrap_or_default())).collect(),
+    };
+    let mut refs: Vec<CharShapeRef> = Vec::with_capacity(tones.len());
+    for (start_pos, t) in tones {
+        let char_shape_id = toned(core, id, &t);
+        if refs.last().is_none_or(|r| r.char_shape_id != char_shape_id) {
+            refs.push(CharShapeRef { start_pos, char_shape_id });
+        }
+    }
+    core.document_mut().sections[section].paragraphs[para].char_shapes = refs;
+}
+
+/// 글자 모양 `id`에 `t`를 덧입힌 모양의 번호.
+fn toned(core: &mut DocumentCore, id: u32, t: &Tone) -> u32 {
+    if *t == Tone::default() {
+        return id;
+    }
+    let Some(mut cs) = core.document().doc_info.char_shapes.get(id as usize).cloned() else { return id };
+    cs.raw_data = None;
+    cs.base_size = t.size.unwrap_or(cs.base_size);
+    cs.bold = t.bold.unwrap_or(cs.bold);
+    cs.italic = t.italic.unwrap_or(cs.italic);
+    if let Some(Some(c)) = t.color {
+        cs.text_color = bgr(c);
+    }
+    if let Some(u) = t.underline {
+        cs.underline_type = if u { UnderlineType::Bottom } else { UnderlineType::None };
+        cs.underline_color = cs.text_color;
+    }
+    if let Some(on) = t.strike {
+        cs.strikethrough = on;
+        cs.strike_color = cs.text_color;
+    }
+    if let Some(s) = t.shade {
+        cs.shade_color = s.map_or(rhwp::model::color::NONE, bgr);
+    }
+    if let Some(n) = t.script {
+        (cs.superscript, cs.subscript) = (n > 0, n < 0);
+    }
+    if let Some(r) = t.ratio {
+        cs.ratios = [r; 7];
+    }
+    if let Some(s) = t.spacing {
+        cs.spacings = [(s * 100 / cs.base_size.max(1)).clamp(-50, 50) as i8; 7];
+    }
+    for (lang, slot) in cs.font_ids.iter_mut().enumerate() {
+        let name = if lang == 1 { &t.fonts.1 } else { &t.fonts.0 };
+        if let Some(id) = name.as_ref().and_then(|n| face(core, lang, n)) {
+            *slot = id;
+        }
+    }
+    let shapes = &mut core.document_mut().doc_info.char_shapes;
+    if let Some(i) = shapes.iter().position(|x| *x == cs) {
+        return i as u32;
+    }
+    shapes.push(cs);
+    (shapes.len() - 1) as u32
 }
 
 /// 글자 모양 하나. 없는 값은 앱의 기본 모양을 따른다.
@@ -201,6 +373,10 @@ pub(super) struct Seeds {
     cells: BTreeMap<u32, Vec<Seed>>,
     /// 본문이 아닌 원본 문단마다, 그 뒤의 새 본문 문단의 (문단 모양, 글자 모양).
     beside: BTreeMap<u32, (u16, u32)>,
+    /// 받은 모양을 옮긴 글자 모양마다 `Looks::chars`의 번호.
+    chars: HashMap<usize, usize>,
+    /// 그 글자 모양마다 문단의 바탕 모양.
+    rests: HashMap<usize, usize>,
 }
 
 /// 새 칸이 닮을 원본 칸 하나.
@@ -325,10 +501,15 @@ impl<'a> Dress<'a> {
         let look = self.looks.chars.get(i).ok_or(ErrorCode::EditFailed)?;
         let (_, base) = build::ids_of(core, kind).ok_or(ErrorCode::EditFailed)?;
         let base = core.document().doc_info.char_shapes[base as usize].clone();
-        let cs = char_shape(core, &base, look);
+        let mut cs = char_shape(core, &base, look);
         let shapes = &mut core.document_mut().doc_info.char_shapes;
+        let id = u32::try_from(shapes.len()).map_err(|_| ErrorCode::TooLarge)?;
+        // 번호가 꼬리표에 들지 않으면 달지 않는다: 그 글자의 모양은 바꿔도 저장하지 못하고 거절한다.
+        if id <= 0xFFFF {
+            cs.shadow_color = id;
+            self.seeds.chars.insert(id as usize, i);
+        }
         shapes.push(cs);
-        let id = u32::try_from(shapes.len() - 1).map_err(|_| ErrorCode::TooLarge)?;
         self.chars.insert((kind, i), id);
         Ok(id)
     }
@@ -360,6 +541,7 @@ impl<'a> Dress<'a> {
         for (n, look) in &l.runs {
             let Some(start) = offsets.get(at) else { break };
             let id = self.char_id(core, kind, *look)?;
+            self.seeds.rests.insert(id as usize, rest as usize);
             if refs.last().is_none_or(|r| r.char_shape_id != id) {
                 refs.push(CharShapeRef { start_pos: if at == 0 { 0 } else { *start }, char_shape_id: id });
             }
@@ -450,7 +632,39 @@ impl<'a> Dress<'a> {
 }
 
 impl DocEngine {
+    /// 본문이나 표 칸의 문단 하나의 글자마다 모양(이어진 같은 모양끼리 묶은 것). 받은 모양이 아닌 글자는 `None`이다.
+    pub(crate) fn shades(&self, at: &crate::protocol::TextPos) -> Vec<(u32, Option<Shade>)> {
+        let Some(p) = super::marks::para(&self.core, at) else { return Vec::new() };
+        let shapes = &self.core.document().doc_info.char_shapes;
+        let of = |id: u32| {
+            let cs = shapes.get(id as usize)?;
+            let look = *self.seeds.chars.get(&tag_of(cs)?)?;
+            Some(Shade { look, tone: tone_of(&self.core, cs)? })
+        };
+        let mut out: Vec<(u32, Option<Shade>)> = Vec::new();
+        let mut last = None;
+        for id in super::marks::ids(p) {
+            match out.last_mut() {
+                Some((n, _)) if last == Some(id) => *n += 1,
+                _ => out.push((1, of(id))),
+            }
+            last = Some(id);
+        }
+        out
+    }
+
+    pub(super) fn looked(&self) -> bool {
+        self.looked
+    }
+
     pub(super) fn set_seeds(&mut self, seeds: Seeds) {
+        let shapes = &mut self.core.document_mut().doc_info.char_shapes;
+        for id in seeds.chars.keys() {
+            let rest = seeds.rests.get(id).copied().filter(|r| *r <= 0xFFFF).unwrap_or(*id);
+            if let Some(cs) = shapes.get_mut(*id) {
+                cs.shadow_color = (rest << 16 | *id) as u32;
+            }
+        }
         self.seeds = seeds;
         self.looked = true;
     }
@@ -458,7 +672,9 @@ impl DocEngine {
     /// 줄과 칸을 넣은 ODT 표의 새 칸을 이웃 칸처럼 보이게 한다. 배치가 끝나기 전에 부른다. rhwp는 다른 칸을 본뜨므로 저장본과 어긋날 수 있다.
     fn dress_new_cells(&mut self) -> bool {
         let mut changed = false;
-        if self.seeds.cells.is_empty() || !self.journal.any_regridded() {
+        // 이번에 생긴 칸만 본다: 앞서 생긴 칸은 그 뒤에 사용자가 모양을 바꿨을 수 있다.
+        let born = self.journal.take_born();
+        if self.seeds.cells.is_empty() || born.is_empty() {
             return changed;
         }
         let n = self.core.document().sections.first().map_or(0, |s| s.paragraphs.len() as u32);
@@ -472,7 +688,7 @@ impl DocEngine {
             let from = |c: &super::build_table::GridSpot| c.1.map(|i| i as usize).filter(|i| *i < seeds.len());
             let lines = grid::lineage(rows.into(), spots.iter().filter_map(|c| Some((c.0[0].into(), seeds[from(c)?].row.into()))));
             let old = || spots.iter().filter_map(|c| Some(((c.0[0], c.0[1]), from(c)?)));
-            let new = spots.iter().enumerate().filter(|(_, c)| c.1.is_none());
+            let new = spots.iter().enumerate().filter(|(i, c)| c.1.is_none() && born.contains(&(block, control, *i as u32)));
             let want: Vec<(usize, Seed)> = new
                 .filter_map(|(i, c)| Some((i, seeds[grid::model(lines[usize::from(c.0[0])].is_none(), (c.0[0], c.0[1]), old())?])))
                 .collect();

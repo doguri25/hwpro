@@ -87,6 +87,8 @@ pub struct EditJournal {
     /// 줄·칸을 넣거나 지워 칸 번호가 원본과 달라진 최상위 표들. 원문을 따로 지키는 문서(`sourced`)에만 적는다: 한컴 문서의 병합은 짜임이
     /// 바뀐 표를 품은 문단을 통째로 새로 쓰므로 칸의 원본을 묻지 않는다.
     grids: GridMaps,
+    /// 이번 묶음에서 생긴 칸들(`take_born`).
+    born: BTreeSet<(u32, u32, u32)>,
     /// 원문을 따로 지키는 문서(마크다운·odt)인가. 지을 때 한 번 정하고 되돌리지 않는다.
     sourced: bool,
     /// 본문을 새 폭으로 다시 접은 구역.
@@ -191,10 +193,6 @@ impl EditJournal {
         self.grids.get(&(section, para, control)).map_or(Some(cell), |m| m.get(cell as usize).copied().flatten())
     }
 
-    pub(crate) fn any_regridded(&self) -> bool {
-        !self.grids.is_empty()
-    }
-
     /// 표의 칸 번호가 원본과 달라진 적이 있는가(되돌리면 아니다).
     pub(crate) fn regridded(&self, section: u32, para: u32, control: u32) -> bool {
         self.grids.contains_key(&(section, para, control))
@@ -204,7 +202,13 @@ impl EditJournal {
     pub(crate) fn regrid(&mut self, section: u32, para: u32, control: u32, from: &[Option<u32>]) {
         let Origin::Orig { para, .. } = self.origin(section, para, &[]) else { return };
         let now = from.iter().map(|c| c.and_then(|c| self.cell_origin(section, para, control, c))).collect();
+        self.born.extend(from.iter().zip(0..).filter(|(c, _)| c.is_none()).map(|(_, i)| (para, control, i)));
         self.grids.insert((section, para, control), now);
+    }
+
+    /// 지난번에 물은 뒤로 생긴 칸들: (원본 문단, 컨트롤, 지금 칸 번호).
+    pub(crate) fn take_born(&mut self) -> BTreeSet<(u32, u32, u32)> {
+        std::mem::take(&mut self.born)
     }
 
     pub(crate) fn hold(&mut self, what: Hold) {

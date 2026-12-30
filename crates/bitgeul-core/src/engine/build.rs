@@ -524,7 +524,10 @@ impl DocEngine {
     pub(crate) fn set_list_places(&mut self, places: Vec<ListPlace>) {
         let numbered = places.iter().any(|l| l.number.is_some());
         self.lists = Some(places);
-        self.journal.set_marked();
+        // 받은 모양을 입힌 문서(ODT)의 글자 모양은 표시가 아니라 진짜 값이다.
+        if !self.looked() {
+            self.journal.set_marked();
+        }
         self.journal.set_sourced();
         if !numbered {
             return;

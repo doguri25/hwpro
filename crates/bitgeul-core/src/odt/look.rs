@@ -13,10 +13,10 @@ use super::read::{Frag, FragKind, Span};
 use super::scan::{EvKind, Walker};
 use super::table::OdtTable;
 use super::OdtMap;
-use crate::engine::looks::{BlockLook, CellLook, CharLook, FlowLook, Line, Looks, PageLook, ParaLook, Side, Skin, Stroke, StrokeKind, Valign};
+use crate::engine::looks::{BlockLook, CellLook, CharLook, FlowLook, Line, Looks, PageLook, ParaLook, Side, Skin, Stroke, StrokeKind, Tone, Valign};
 
 /// 문단 안 구간을 감싼 스타일 이름들(바깥부터).
-pub(super) type Chain = Arc<[String]>;
+pub(crate) type Chain = Arc<[String]>;
 
 /// 스타일 사슬이 서로를 가리키는 잘못된 문서에서도 끝나게 하는 한도.
 const MAX_PARENTS: usize = 32;
@@ -95,7 +95,7 @@ pub(super) struct Styles {
 }
 
 /// 길이 → HU(1/7200in). `%`나 모르는 단위면 None.
-fn length(v: &str) -> Option<i32> {
+pub(super) fn length(v: &str) -> Option<i32> {
     let v = v.trim();
     let at = v.find(|c: char| c.is_ascii_alphabetic() || c == '%')?;
     let n: f64 = v[..at].trim().parse().ok()?;
@@ -147,12 +147,12 @@ fn stroke(v: &str) -> Option<Stroke> {
 }
 
 /// 글꼴 이름을 감싼 따옴표와 대체 글꼴을 뗀다: `'함초롬바탕', serif`.
-fn family(v: &str) -> Option<String> {
+pub(super) fn family(v: &str) -> Option<String> {
     let first = v.split(',').next()?.trim().trim_matches(['\'', '"']).trim();
     (!first.is_empty() && first.chars().count() <= 100).then(|| first.to_owned())
 }
 
-type Attrs = [(String, String)];
+pub(super) type Attrs = [(String, String)];
 
 fn attr<'a>(attrs: &'a Attrs, name: &str) -> Option<&'a str> {
     attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v.trim())
@@ -363,7 +363,7 @@ impl Styles {
     }
 
     /// 문단 스타일 `para`의 문단 안 구간 하나의 글자 모양. `side`는 볼 쪽(한글·영문)이다.
-    fn char_look(&self, para: Option<&str>, spans: &[String], side: usize) -> CharLook {
+    pub fn char_look(&self, para: Option<&str>, spans: &[String], side: usize) -> CharLook {
         let default = self.defaults.get("paragraph");
         let mut all: Vec<&Style> = default.into_iter().collect();
         all.extend(self.chain("paragraph", para));
@@ -409,8 +409,18 @@ impl Styles {
             fonts: (self.font(&p.font[ASIAN]), self.font(&p.font[LATIN])),
             script: p.script.unwrap_or(0),
             ratio: p.ratio,
-            spacing: p.spacing.filter(|s| *s != 0).map(|s| (s * 100 / size.unwrap_or(1100).max(1)).clamp(-50, 50) as i8),
+            spacing: p.spacing.filter(|s| *s != 0).map(|s| gap_percent(s, size)),
         }
+    }
+
+    /// 글자 스타일 `name`이 있는가.
+    pub fn has_text(&self, name: &str) -> bool {
+        self.named.contains_key(&("text".to_owned(), name.to_owned()))
+    }
+
+    /// 문단 스타일 `para`의 문단에서 `spans`로 감싼 글자가 화면에서 `want`로 보이려면 덧입힐 것. `own`은 사용자가 덧입힌 것이다.
+    pub fn lacking(&self, para: Option<&str>, spans: &[String], side: usize, want: &CharLook, own: &Tone) -> Tone {
+        lacking(&self.char_look(para, spans, side), want, own)
     }
 
     fn para_look(&self, para: Option<&str>) -> ParaLook {
@@ -463,6 +473,69 @@ impl Styles {
     }
 }
 
+/// 자간(1/100pt)을 글자 크기의 %로.
+fn gap_percent(gap: i32, size: Option<i32>) -> i8 {
+    let size = size.unwrap_or(1100).max(1);
+    ((gap * 100 + gap.signum() * size / 2) / size).clamp(-50, 50) as i8
+}
+
+impl CharLook {
+    /// `t`를 덧입힌 모양.
+    pub(super) fn with(&self, t: &Tone) -> CharLook {
+        let size = t.size.or(self.size);
+        CharLook {
+            size,
+            bold: t.bold.or(self.bold),
+            italic: t.italic.or(self.italic),
+            underline: t.underline.unwrap_or(self.underline),
+            strike: t.strike.unwrap_or(self.strike),
+            color: t.color.unwrap_or(self.color),
+            shade: t.shade.unwrap_or(self.shade),
+            fonts: (t.fonts.0.clone().or_else(|| self.fonts.0.clone()), t.fonts.1.clone().or_else(|| self.fonts.1.clone())),
+            script: t.script.unwrap_or(self.script),
+            ratio: t.ratio.or(self.ratio),
+            spacing: t.spacing.map_or(self.spacing, |s| Some(gap_percent(s, size))),
+        }
+    }
+
+    /// 화면에서 같게 보이는가. 자간은 %로 옮기며 1만큼 어긋날 수 있다.
+    pub(super) fn agrees(&self, got: &CharLook) -> bool {
+        let gap = |l: &CharLook| i32::from(l.spacing.unwrap_or(0));
+        let near = (gap(self) - gap(got)).abs() <= 1;
+        lacking(got, &CharLook { spacing: if near { got.spacing } else { self.spacing }, ..self.clone() }, &Tone::default()) == Tone::default()
+    }
+}
+
+/// `have`를 `want`로 보이게 하려면 덧입힐 것. 원하는 값을 모르면 덧입히지 않는다.
+fn lacking(have: &CharLook, want: &CharLook, own: &Tone) -> Tone {
+    fn new<T: PartialEq + Clone>(want: &Option<T>, have: &Option<T>) -> Option<T> {
+        want.clone().filter(|w| have.as_ref() != Some(w))
+    }
+    let gap = want.spacing.unwrap_or(0);
+    Tone {
+        size: new(&want.size, &have.size),
+        bold: new(&want.bold, &have.bold),
+        italic: new(&want.italic, &have.italic),
+        underline: (want.underline != have.underline).then_some(want.underline),
+        strike: (want.strike != have.strike).then_some(want.strike),
+        color: (want.color != have.color).then_some(want.color),
+        shade: (want.shade != have.shade).then_some(want.shade),
+        fonts: (new(&want.fonts.0, &have.fonts.0), new(&want.fonts.1, &have.fonts.1)),
+        script: (want.script != have.script).then_some(want.script),
+        ratio: Some(want.ratio.unwrap_or(100)).filter(|r| *r != have.ratio.unwrap_or(100)),
+        // 크기가 달라지면 %가 같아도 길이는 다르다. 사용자가 바꾼 것은 그대로 적는다.
+        spacing: own.spacing.or_else(|| (gap != have.spacing.unwrap_or(0)).then(|| i32::from(gap) * want.size.unwrap_or(1100) / 100)),
+    }
+}
+
+/// 화면의 글자 모양 하나가 나온 곳: 감싼 스타일들, 본 쪽(한글·영문), 그 모양.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Root {
+    pub chain: Chain,
+    pub side: usize,
+    pub look: CharLook,
+}
+
 /// 모양 표: 같은 모양은 한 번호다.
 struct Pool<T> {
     all: Vec<T>,
@@ -496,13 +569,18 @@ fn sides(text: &str) -> Vec<usize> {
 
 struct Maker<'a> {
     styles: &'a Styles,
-    chars: Pool<CharLook>,
+    /// 모습이 같아도 감싼 스타일이 다르면 따로 센다: 저장할 때 글자마다 어느 스타일로 감쌀지 화면에서 되읽는다.
+    chars: Pool<Root>,
     paras: Pool<ParaLook>,
     /// 문단 스타일 이름 → 문단 모양 번호.
     seen: HashMap<Option<String>, usize>,
 }
 
 impl Maker<'_> {
+    fn char_id(&mut self, style: Option<&str>, chain: &Chain, side: usize) -> usize {
+        self.chars.id(Root { chain: chain.clone(), side, look: self.styles.char_look(style, chain, side) })
+    }
+
     fn frag(&mut self, f: &Frag) -> BlockLook {
         let style = f.style.as_deref();
         let para = match self.seen.get(&f.style) {
@@ -520,12 +598,12 @@ impl Maker<'_> {
             for side in sides.by_ref().take(*n as usize) {
                 match runs.last_mut() {
                     Some((n, _)) if last == Some(side) => *n += 1,
-                    _ => runs.push((1, self.chars.id(self.styles.char_look(style, chain, side)))),
+                    _ => runs.push((1, self.char_id(style, chain, side))),
                 }
                 last = Some(side);
             }
         }
-        let rest = self.chars.id(self.styles.char_look(style, &[], ASIAN));
+        let rest = self.char_id(style, &Chain::default(), ASIAN);
         BlockLook { para, runs, rest }
     }
 
@@ -556,8 +634,8 @@ impl Maker<'_> {
     }
 }
 
-/// 문서의 모양 모두. 블록 차례는 `OdtMap::blocks`와 같다.
-pub(super) fn looks(map: &OdtMap, styles: &Styles) -> Looks {
+/// 문서의 모양 모두와 글자 모양마다 나온 곳. 블록 차례는 `OdtMap::blocks`와 같다.
+pub(super) fn looks(map: &OdtMap, styles: &Styles) -> (Looks, Vec<Root>) {
     let mut m = Maker { styles, chars: Pool { all: Vec::new(), at: HashMap::new() }, paras: Pool { all: Vec::new(), at: HashMap::new() }, seen: HashMap::new() };
     let blocks = m.flow(map);
     let shown: Vec<usize> = map.spans.iter().enumerate().filter(|(_, s)| matches!(s, Span::Frag(f) if f.shown)).map(|x| x.0).collect();
@@ -566,5 +644,6 @@ pub(super) fn looks(map: &OdtMap, styles: &Styles) -> Looks {
         shown.binary_search(&near).ok()
     };
     let beside = shown.iter().map(beside).collect();
-    Looks { chars: m.chars.all, paras: m.paras.all, blocks, beside, page: styles.page() }
+    let chars = m.chars.all.iter().map(|r| r.look.clone()).collect();
+    (Looks { chars, paras: m.paras.all, blocks, beside, page: styles.page() }, m.chars.all)
 }

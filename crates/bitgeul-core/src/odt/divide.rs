@@ -13,11 +13,12 @@
 //!   저장본에 맞춘다).
 
 use super::blocks::{align, cut, OdtEdits, Regroup};
+use super::ink::{untouched, Inks, Seat};
 use super::read::{FragKind, OdtMap};
 use super::write::can_edit;
 
-/// 문단 하나: 글과 제목 수준(본문이면 `None`).
-pub(crate) type Para<'a> = (&'a str, Option<u8>);
+/// 문단 하나: 글과 제목 수준(본문이면 `None`), 글자의 모양(모르면 비었다).
+pub(crate) type Para<'a> = (&'a str, Option<u8>, &'a Inks);
 
 /// 무리 하나.
 pub(crate) struct Run<'a> {
@@ -86,7 +87,7 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
     let mut seats: Vec<(Option<usize>, Vec<Para>)> = vec![(None, Vec::new())];
     // 앞 문단들의 글이 나온 조각은 여기 앞이다. 그 조각에 앉으면 앞 문단의 글이 제 서식을 잃는다.
     let mut free = 0;
-    for (j, &(text, want)) in run.paras.iter().enumerate() {
+    for (j, &(text, want, inks)) in run.paras.iter().enumerate() {
         let now = seats.last().and_then(|s| s.0);
         let mine = &touched[j];
         let mut want = want.filter(|_| (now.unwrap_or(0)..n).any(|i| level(i) == want));
@@ -117,7 +118,7 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
             // 조각에 앉은 문단은 그 조각의 태그를 이어받고, 뒤따르는 새 문단은 같은 수준의 제목이거나 본문이다.
             let here = at.and_then(level);
             want = if seat.is_some() { here } else { want.filter(|_| here == want) };
-            paras.push((text, want));
+            paras.push((text, want, inks));
         }
         levels.push(want);
     }
@@ -125,23 +126,47 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
     let mut end = n;
     for (seat, paras) in seats.into_iter().rev() {
         let Some(s) = seat else {
-            out.added.extend(paras.iter().map(|p| (run.after, p.0.to_owned())));
+            for p in &paras {
+                note(out, Seat::Added(out.added.len()), p.2);
+                out.added.push((run.after, p.0.to_owned()));
+            }
             out.removed.extend(&run.frags[..end]);
             break;
         };
         let frags = &run.frags[s..end];
         end = s;
+        let kept = |i: usize, p: &Para| map.frag(run.frags[i]).is_some_and(|f| untouched(map, f, p.2));
         match (frags, paras.as_slice()) {
-            ([_], [p]) if p.0 == base(s) => {}
+            ([_], [p]) if p.0 == base(s) && kept(s, p) => {}
             // 글 하나만 고친 것이면 한 토막 안의 고침만 받는다(`plan_frag`). 나뉘고 합쳐진 무리에서는 토막마다 다시 적는 길도 있다.
-            ([f], [p]) if (n == 1 && run.paras.len() == 1) || can_edit(map, *f, p.0) => out.edited.push((*f, p.0.to_owned())),
-            ([_, rest @ ..], [p]) if p.0 == base(s) => out.removed.extend(rest),
-            _ => out.regrouped.push(Regroup {
-                frags: frags.to_vec(),
-                texts: paras.iter().map(|p| p.0.to_owned()).collect(),
-                heads: paras.iter().map(|p| p.1.is_some()).collect(),
-            }),
+            ([f], [p]) if (n == 1 && run.paras.len() == 1) || p.0 == base(s) || can_edit(map, *f, p.0) => {
+                note(out, Seat::Frag(*f), p.2);
+                out.edited.push((*f, p.0.to_owned()));
+            }
+            ([f, rest @ ..], [p]) if p.0 == base(s) => {
+                out.removed.extend(rest);
+                if !kept(s, p) {
+                    note(out, Seat::Frag(*f), p.2);
+                    out.edited.push((*f, p.0.to_owned()));
+                }
+            }
+            _ => {
+                for (j, p) in paras.iter().enumerate() {
+                    note(out, Seat::Group(out.regrouped.len(), j), p.2);
+                }
+                out.regrouped.push(Regroup {
+                    frags: frags.to_vec(),
+                    texts: paras.iter().map(|p| p.0.to_owned()).collect(),
+                    heads: paras.iter().map(|p| p.1.is_some()).collect(),
+                });
+            }
         }
     }
     levels
+}
+
+fn note(out: &mut OdtEdits, at: Seat, inks: &Inks) {
+    if !inks.is_empty() {
+        out.inks.insert(at, inks.clone());
+    }
 }

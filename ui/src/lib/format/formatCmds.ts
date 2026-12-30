@@ -99,6 +99,9 @@ export const FORMAT_COMMANDS: readonly FormatCmdDef[] = [
 ];
 
 const NAMES = new Set(FORMAT_COMMANDS.map((c) => c.name));
+/** 글자 모양 명령(문단 모양이 아닌 것). */
+const LETTERS = new Set(['굵게', '기울임', '밑줄', '취소선', '크기', '글꼴', '색', '형광펜', '자간', '장평']);
+export const isLetterCmdName = (name: string): boolean => LETTERS.has(name);
 export const isFormatCmdName = (name: string): boolean => NAMES.has(name);
 
 const TOGGLE_LABEL = { 굵게: 'bold', 기울임: 'italic', 밑줄: 'underline', 취소선: 'strike' } as const;
@@ -294,6 +297,20 @@ export function stepCmd(
           : { kind: 'fixed', value: clamp(base.value + dir * LINE_STEP_HU, 0, SIZE_MAX_HU) };
       return paras(sel, { lineSpacing: next }, announceText.value('줄 간격', lineText(next)));
     }
+  }
+}
+
+/** 단축키가 뜻하는 명령의 이름. 도구나 막대를 여는 글쇠는 빈 글. */
+export function actionName(action: FormatAction): string {
+  switch (action.t) {
+    case 'toggle':
+      return TOGGLE_NAME[action.key];
+    case 'step':
+      return { size: '크기', spacing: '자간', ratio: '장평', line: '줄간격' }[action.key];
+    case 'align':
+      return NAME_BY_ALIGN[action.value];
+    default:
+      return '';
   }
 }
 

@@ -333,7 +333,7 @@ fn verify_catches_changes_in_a_reshaped_table() {
     shape.rows = 3;
     shape.cells[2].row = 2;
     shape.cells[3].row = 2;
-    let new = |col: u16, t: &str| ShapeCell { row: 1, col, row_span: 1, col_span: 1, from: None, paras: vec![t.into()] };
+    let new = |col: u16, t: &str| ShapeCell { row: 1, col, row_span: 1, col_span: 1, from: None, paras: vec![t.into()], inks: vec![] };
     shape.cells.splice(2..2, [new(0, "새"), new(1, "")]);
     let edits = OdtEdits { shapes: [(table_at(&map), shape)].into(), ..Default::default() };
     let want = saved(&orig, &map, &edits);

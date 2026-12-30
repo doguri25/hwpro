@@ -329,11 +329,12 @@ fn locked_cells_say_so() {
     d.refused(vec![insert(at(1, 4, 9, 0), "새")], ErrorCode::BadPosition);
     d.refused(vec![delete(body_at(0, 0), at(1, 4, 1, 1))], ErrorCode::BadPosition);
     d.refused(vec![delete(body_at(0, 0), body_at(2, 0))], ErrorCode::PartLocked);
-    // 표의 짜임과 모양은 그대로 거절한다.
+    // 표의 짜임은 그대로 거절한다. 글자 모양은 잠긴 문단만 거절한다.
     d.refused(vec![EditCmd::TableDelete { table: TableRef { section: 0, para: 1, cell: vec![], control: 0 } }], ErrorCode::OdtEditUnsupported);
     let props = CharProps { bold: Some(true), ..Default::default() };
-    d.refused(vec![EditCmd::FormatChars { start: at(1, 4, 1, 0), end: at(1, 4, 1, 1), props }], ErrorCode::OdtEditUnsupported);
-    d.undone(1);
+    d.refused(vec![EditCmd::FormatChars { start: at(1, 4, 0, 0), end: at(1, 4, 0, 1), props: props.clone() }], ErrorCode::PartLocked);
+    d.ok(vec![EditCmd::FormatChars { start: at(1, 4, 1, 0), end: at(1, 4, 1, 1), props }]);
+    d.undone(2);
 }
 
 #[test]

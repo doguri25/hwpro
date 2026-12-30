@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
 
 use crate::archive::archive_id;
+use crate::engine::looks::CharLook;
 use crate::engine::journal::Origin;
 use crate::engine::marks::only_marks;
 use crate::engine::md_table::MdTable;
@@ -492,13 +493,28 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
     Ok(cmds)
 }
 
-/// 한 뒤에야 적을 수 있는지 알 수 있는 묶음(ODT 표의 줄·칸 넣기와 빼기: 합친 칸이 어떻게 늘고 주는지는 rhwp가 정한다)을 엔진이 다 한 뒤에
+/// 원문이 잠가 건너뛸 문단의 수(`EditResult.skipped`에 더한다). 한컴 문서의 잠긴 문단은 엔진이 센다.
+pub(crate) fn skipped(kind: &SourceKind, engine: &DocEngine, cmds: &[EditCmd]) -> u32 {
+    match kind {
+        SourceKind::Odt(odt) => odt_blocks::shut(odt, engine, cmds),
+        SourceKind::Hancom | SourceKind::Markdown(_) => 0,
+    }
+}
+
+/// 한 뒤에야 적을 수 있는지 알 수 있는 묶음(ODT의 글자 모양과, 표의 줄·칸 넣기와 빼기: 합친 칸이 어떻게 늘고 주는지는 rhwp가 정한다)을 엔진이 다 한 뒤에
 /// 본다. 거절하면 엔진이 되돌린다. 볼 것이 없으면 None.
 pub(crate) fn judge<'a>(kind: &'a SourceKind, cmds: &[EditCmd]) -> Option<Box<Judge<'a>>> {
     match kind {
-        SourceKind::Odt(odt) if cmds.iter().any(crate::engine::table::is_table_cmd) => Some(Box::new(move |e| odt_blocks::fits(odt, e))),
+        SourceKind::Odt(odt) if cmds.iter().any(|c| crate::engine::table::is_table_cmd(c) || odt_blocks::is_ink(c)) => Some(Box::new(move |e| odt_blocks::fits(odt, e))),
         _ => None,
     }
+}
+
+/// 원문이 잠가 모양을 바꿀 수 없는 글뿐인가(ODT). 한컴 문서의 잠금은 엔진이 안다.
+pub(crate) fn looks_shut(kind: &SourceKind, engine: &DocEngine, start: &TextPos, end: &TextPos) -> bool {
+    let SourceKind::Odt(_) = kind else { return false };
+    let cmd = EditCmd::FormatChars { start: start.clone(), end: end.clone(), props: Default::default() };
+    check_edit(kind, engine, vec![cmd]).is_err()
 }
 
 /// 찾은 곳 가운데 원문의 잠긴 조각에 든 것을 잠긴 곳으로 한다(마크다운·ODT). 엔진은 원문의 조각을 모르므로, 그대로 두면 모두 바꾸기가
@@ -733,7 +749,7 @@ pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBo
             if engine.is_composing() {
                 return Err(EngineError::edit_failed("composing"));
             }
-            let page = odt_blocks::page(odt, engine)?;
+            let page = odt_blocks::page(odt, engine, true)?;
             Ok(SaveBody::Odt(OdtSnap { doc: odt.clone(), revision: engine.revision(), page }))
         }
     }
@@ -1152,6 +1168,9 @@ fn commit_bytes(
 // - 새 문서(O2): 받은 원본이 `odt::new_doc()`의 빈 문서일 뿐 같은 길이다. 보관은 하지 않는다(`commit_bytes`).
 
 /// 열린 ODT 문서 하나.
+/// 원문에서 글자를 감싼 스타일들과 그 모양(본 쪽까지).
+pub(super) type Root = (Arc<[String]>, Arc<(CharLook, usize)>);
+
 #[derive(Debug)]
 pub(crate) struct OdtDoc {
     /// 받은 `.odt` 바이트(쓰기 기준, 받은 원본 보관).
@@ -1164,6 +1183,8 @@ pub(crate) struct OdtDoc {
     pub(super) tables: BTreeMap<u32, (u32, usize)>,
     /// 새로 생긴 칸의 문단들.
     pub(super) fresh: Part,
+    /// 화면의 글자 모양 번호(`engine::looks::Shade::look`)마다 그 글이 받은 것.
+    pub(super) roots: Vec<Root>,
     /// 마지막으로 읽거나 쓴 바이트(바꿀 것이 없는지 가린다). 끝 잠금.
     disk: Mutex<Arc<[u8]>>,
 }
@@ -1195,7 +1216,8 @@ fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
     let map = OdtMap::parse(&bytes).map_err(|code| EngineError::new(code, "ODT 원문 지도"))?;
     let blocks = map.blocks();
     let build: Vec<BuildBlock> = blocks.iter().map(|(_, b)| b.clone()).collect();
-    let (mut engine, links) = DocEngine::from_looked_blocks(&build, &map.looks()).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
+    let (looks, roots) = map.looks();
+    let (mut engine, links) = DocEngine::from_looked_blocks(&build, &looks).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));
     }
@@ -1220,12 +1242,13 @@ fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
             cells.insert((i as u32, control, k as u32), part);
         }
     }
+    let roots = roots.into_iter().map(|r| (r.chain, Arc::new((r.look, r.side)))).collect();
     let fresh = Part::fresh(map.clone());
     let body = Part::body(map, grids.into_iter().map(|g| g.0).collect());
     // 나누기·합치기에서 종류를 맞추는 명령(`SetBlockKind`)을 엔진이 받게 한다. 번호 목록은 없다.
     engine.set_list_places(Vec::new());
     let orig: Arc<[u8]> = Arc::from(bytes);
-    let doc = OdtDoc { orig: orig.clone(), body, cells, tables, fresh, disk: Mutex::new(orig) };
+    let doc = OdtDoc { orig: orig.clone(), body, cells, tables, fresh, roots, disk: Mutex::new(orig) };
     Ok((engine, SourceKind::Odt(Arc::new(doc))))
 }
 

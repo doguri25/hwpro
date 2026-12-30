@@ -34,7 +34,9 @@ use std::ops::Range;
 use zip::write::FullFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use super::blocks::{expected, ids, marks_match, opened, plan, OdtEdits, Want};
+use super::blocks::{expected, ids, marks_match, opened, plan, OdtEdits, Op, Want};
+use super::ink;
+use super::look::Styles;
 use super::read::{Frag, FragKind, OdtMap, Span, CONTENT_XML, MAX_CONTENT_BYTES, MAX_SPACE_RUN, MAX_ZIP_ENTRIES};
 use super::scan::{decode_text, local, EvKind, Walker};
 use crate::protocol::ErrorCode;
@@ -132,7 +134,11 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
     {
         return Err(bad("content.xml 항목"));
     }
-    verify_flow(orig_map, &out_map, edits)?;
+    // 문서 머리에는 새 스타일만 더해졌어야 한다. 그 스타일이 화면의 모양을 내는지는 글자마다 풀어서 본다.
+    let head = orig_map.frags_start();
+    let ops = plan(orig_map, edits).map_err(|_| bad("고침을 세울 수 없음"))?;
+    let dye = ops.first().filter(|o| o.at.end <= head && o.at.start < head && !o.bytes.is_empty() && edits.inked);
+    verify_flow(orig_map, &out_map, edits, dye, Some(out_map.styles()))?;
     if edits.makes_paras() {
         // 하나뿐이어야 하는 값이 새 문단으로 베껴지지 않았는가(원본에 이미 겹친 것은 원본 탓이다).
         let (before, after) = (ids(orig_map), ids(&out_map));
@@ -148,9 +154,14 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
 }
 
 /// 본문(또는 칸 하나) 안쪽이 기대와 같은가.
-pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits) -> Result<(), VerifyMismatch> {
+/// `dye`는 문서 머리에 끼운 새 스타일이고, `styles`는 저장본의 스타일이다(없으면 글자의 모양은 보지 않는다).
+pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits, dye: Option<&Op>, styles: Option<&Styles>) -> Result<(), VerifyMismatch> {
     let bad = VerifyMismatch;
-    let (want, want_tail) = expected(orig_map, edits).map_err(|_| bad("기대를 세울 수 없음"))?;
+    let inked = |f: &Frag, inks: &Option<ink::Inks>| match (inks, styles) {
+        (Some(i), Some(s)) => ink::matches(s, f, i),
+        _ => true,
+    };
+    let (want, want_tail) = expected(orig_map, edits, dye).map_err(|_| bad("기대를 세울 수 없음"))?;
     if out_map.spans.iter().filter(|s| matches!(s, Span::Frag(_))).count() != want.len() {
         return Err(bad("조각 수"));
     }
@@ -173,8 +184,8 @@ pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits)
                     return Err(bad("안 고친 조각 바이트"));
                 }
             }
-            Want::Table(i) => verify_table(orig_map, i, out_map, at, edits)?,
-            Want::Edited { frag: f, text, marks } => {
+            Want::Table(i) => verify_table(orig_map, i, out_map, at, edits, styles)?,
+            Want::Edited { frag: f, text, marks, inks } => {
                 if got.plain_text != text || got.kind != f.kind || got.qname != f.qname {
                     return Err(bad("고친 조각 글"));
                 }
@@ -187,8 +198,11 @@ pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits)
                 if !marks_match(out_map, got, &marks) {
                     return Err(bad("고친 조각 서식"));
                 }
+                if !inked(got, &inks) {
+                    return Err(bad("고친 조각 모양"));
+                }
             }
-            Want::New { kind, qname, style, text, marks } => {
+            Want::New { kind, qname, style, text, marks, inks } => {
                 if got.kind != kind || got.qname != qname || !got.editable {
                     return Err(bad("더한 조각 종류"));
                 }
@@ -201,6 +215,9 @@ pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits)
                 if !marks_match(out_map, got, &marks) {
                     return Err(bad("더한 조각 서식"));
                 }
+                if !inked(got, &inks) {
+                    return Err(bad("더한 조각 모양"));
+                }
             }
         }
     }
@@ -211,10 +228,10 @@ pub(super) fn verify_flow(orig_map: &OdtMap, out_map: &OdtMap, edits: &OdtEdits)
 }
 
 /// 칸 안만 고친 표: 고친 칸의 안쪽은 본문과 같은 검사로 보고, 그 밖의 바이트(다른 칸, 칸 태그, 덮인 칸, 열 정의)는 모두 같아야 한다.
-fn verify_table(orig_map: &OdtMap, i: usize, out_map: &OdtMap, j: usize, edits: &OdtEdits) -> Result<(), VerifyMismatch> {
+fn verify_table(orig_map: &OdtMap, i: usize, out_map: &OdtMap, j: usize, edits: &OdtEdits, styles: Option<&Styles>) -> Result<(), VerifyMismatch> {
     let bad = VerifyMismatch;
     if let Some(shape) = edits.shapes.get(&i) {
-        return super::reshape::check_at(orig_map, i, edits, shape, out_map, j).map_err(bad);
+        return super::reshape::check_at(orig_map, i, edits, shape, out_map, j, styles).map_err(bad);
     }
     let (Some(f), Some(g), Some(a), Some(b)) = (orig_map.frag(i), out_map.frag(j), orig_map.table(i), out_map.table(j)) else {
         return Err(bad("표가 사라짐"));
@@ -231,7 +248,7 @@ fn verify_table(orig_map: &OdtMap, i: usize, out_map: &OdtMap, j: usize, edits: 
         if x[from..c.range.start] != y[to..d.range.start] || (if opens { opened(c_tag) != d_tag } else { c_tag != d_tag }) {
             return Err(bad("칸 밖 바이트"));
         }
-        verify_flow(&c.map, &d.map, e)?;
+        verify_flow(&c.map, &d.map, e, None, styles)?;
         (from, to) = if opens { (c.range.end, d.range.end) } else { (c.inner_range.end, d.inner_range.end) };
     }
     if x[from..f.range.end] != y[to..g.range.end] {

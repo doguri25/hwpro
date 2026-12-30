@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
-use bitgeul_core::protocol::{CellStep, DocStatus, EditCmd, ErrorCode, SaveState, TableRef, TextPos};
+use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, SaveState, TableRef, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{make_odt_with_styles, odt_content_xml};
 use rhwp::model::control::Control;
@@ -67,6 +67,12 @@ fn para(core: &DocumentCore, p: &Paragraph) -> String {
         }
         if c.text_color != 0 {
             s += &format!(" #{:06x}", c.text_color);
+        }
+        if let Some(v) = rhwp::model::color::char_shade(c.shade_color) {
+            s += &format!(" 음{v:06x}");
+        }
+        if (c.ratios[0], c.spacings[0]) != (100, 0) {
+            s += &format!(" {}%{:+}", c.ratios[0], c.spacings[0]);
         }
         s + " " + &info.font_faces[0][usize::from(c.font_ids[0])].name + "}"
     };
@@ -299,4 +305,236 @@ fn a_new_paragraph_after_a_table_looks_as_saved() {
         m.close(&id).unwrap();
         m.close(&again).unwrap();
     }
+}
+
+fn at(para: usize, offset: usize) -> TextPos {
+    TextPos { section: 0, para: para as u32, offset: offset as u32, cell: vec![] }
+}
+
+fn ink(start: TextPos, end: TextPos, props: CharProps) -> EditCmd {
+    EditCmd::FormatChars { start, end, props }
+}
+
+fn bold(on: bool) -> CharProps {
+    CharProps { bold: Some(on), ..CharProps::default() }
+}
+
+fn content(bytes: &[u8]) -> String {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut s = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("content.xml").unwrap(), &mut s).unwrap();
+    s
+}
+
+/// 저장하고 파일의 본문과, 문서 머리에 새로 생긴 스타일들을 준다. 다시 연 화면이 지금 화면과 같은지도 본다.
+#[track_caller]
+fn saved(m: &DocManager, id: &str, path: &Path) -> (String, String) {
+    assert_eq!(m.save_now(id).unwrap(), SaveState::Saved);
+    let copy = path.with_extension("copy.odt");
+    std::fs::copy(path, &copy).unwrap();
+    let again = open(m, &copy);
+    assert_eq!(with(m, id, view), with(m, &again, view));
+    m.close(&again).unwrap();
+    let xml = content(&std::fs::read(path).unwrap());
+    let (head, body) = xml.split_once("<office:text>").unwrap();
+    let new = head.find("<style:style xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" style:name=\"BG");
+    let new = new.map_or("", |i| &head[i..head.find("</office:automatic-styles>").unwrap()]);
+    let new = new.replace(" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\"", "");
+    (body.split_once("</office:text>").unwrap().0.to_owned(), new)
+}
+
+/// 모양을 바꾸면 그 글만 새 자동 스타일로 한 겹 감싸고, 나머지 바이트는 그대로다. 되돌리면 받은 바이트로 돌아간다.
+#[test]
+fn a_look_is_saved_as_an_automatic_style() {
+    let (m, dir, _data) = env();
+    let path = dir.path().join("글.odt");
+    let orig = doc_of(&(p("Standard", "가나 다라") + &p("P1", &format!("앞 {} 뒤", span("T1", "굵은 글")))), true);
+    std::fs::write(&path, &orig).unwrap();
+    let id = open(&m, &path);
+    let run = |cmds: Vec<EditCmd>| m.edit(&id, cmds).unwrap();
+    run(vec![ink(at(0, 3), at(0, 5), bold(true))]);
+    let (body, new) = saved(&m, &id, &path);
+    assert_eq!(body, p("Standard", "가나 <text:span text:style-name=\"BG1\">다라</text:span>") + &p("P1", &format!("앞 {} 뒤", span("T1", "굵은 글"))));
+    assert!(new.contains("<style:style style:name=\"BG1\" style:family=\"text\"><style:text-properties fo:font-weight=\"bold\" style:font-weight-asian=\"bold\" style:font-weight-complex=\"bold\"/></style:style>"), "{new}");
+    // 이미 굵은 글의 일부를 얇게, 크기와 색까지: 제 스타일 안에 한 겹 더.
+    let more = CharProps { bold: Some(false), size: Some(1650), color: Some("#12ab34".into()), underline: Some(false), ..CharProps::default() };
+    run(vec![ink(at(1, 1), at(1, 4), more)]);
+    let (body, new) = saved(&m, &id, &path);
+    let want = p("P1", "앞<text:span text:style-name=\"BG2\"> </text:span><text:span text:style-name=\"T1\"><text:span text:style-name=\"BG3\">굵은</text:span> 글</text:span> 뒤");
+    assert!(body.ends_with(&want), "{body}");
+    assert_eq!(new.matches("<style:style ").count(), 3, "{new}");
+    // 이미 그 모양이면 고칠 것이 없다.
+    let before = std::fs::read(&path).unwrap();
+    run(vec![ink(at(0, 3), at(0, 5), bold(true))]);
+    saved(&m, &id, &path);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    while m.undo(&id).unwrap().is_some() {}
+    assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);
+    assert_eq!(std::fs::read(&path).unwrap(), orig);
+}
+
+/// 짧은 글 옆에 친 글도 화면에 보이는 모양대로 저장된다. 여러 서식에 걸친 고침도 받는다.
+#[test]
+fn text_beside_short_words_keeps_its_own_look() {
+    let (m, dir, _data) = env();
+    let path = dir.path().join("글.odt");
+    std::fs::write(&path, doc_of(&(p("Standard", &format!("{}나 다{}", span("T1", "가"), span("T2", "라"))) + &p("Standard", "끝")), true)).unwrap();
+    let id = open(&m, &path);
+    // 굵은 한 글자를 지우고 보통 글자 뒤에 같은 글자를 친다: 굵어지지 않는다.
+    m.edit(&id, vec![EditCmd::DeleteRange { from: at(0, 0), to: at(0, 1) }]).unwrap();
+    m.edit(&id, vec![EditCmd::InsertText { at: at(0, 1), text: "가".into() }]).unwrap();
+    assert_eq!(saved(&m, &id, &path).0, p("Standard", &format!("나가 다{}", span("T2", "라"))) + &p("Standard", "끝"));
+    // 두 서식에 걸친 글을 한꺼번에 바꾼다.
+    m.edit(&id, vec![EditCmd::ReplaceRange { start: at(0, 3), end: at(0, 5), text: "새 글".into(), expect: "다라".into() }]).unwrap();
+    assert!(saved(&m, &id, &path).0.starts_with(&p("Standard", &format!("나가 새{}", span("T2", " 글")))));
+}
+
+/// 문단 스타일이 다른 문단과 합치면, 옮겨 온 글은 화면에 보이던 모양을 지닌다.
+#[test]
+fn joined_text_keeps_the_look_it_had() {
+    let (m, dir, _data) = env();
+    let path = dir.path().join("글.odt");
+    std::fs::write(&path, doc_of(&(p("Standard", "검은 글") + &p("P1", &format!("붉은 {}", span("T1", "글")))), true)).unwrap();
+    let id = open(&m, &path);
+    m.edit(&id, vec![EditCmd::JoinWithPrevious { at: at(1, 0) }]).unwrap();
+    let (body, new) = saved(&m, &id, &path);
+    assert_eq!(body, p("Standard", "검은 글<text:span text:style-name=\"BG1\">붉은 </text:span><text:span text:style-name=\"T1\"><text:span text:style-name=\"BG1\">글</text:span></text:span>"));
+    assert!(new.contains("fo:color=\"#ff0000\"") && new.matches("<style:style ").count() == 1, "{new}");
+}
+
+/// 목록이나 표처럼 잠긴 것은 건너뛰고 그 수를 알린다. 모두 잠겼으면 거절한다.
+#[test]
+fn locked_paragraphs_are_skipped() {
+    let list = "<text:list><text:list-item><text:p text:style-name=\"Standard\">목록</text:p></text:list-item></text:list>";
+    let (m, dir, _data) = env();
+    let path = dir.path().join("글.odt");
+    std::fs::write(&path, doc_of(&(p("Standard", "앞") + list + &p("Standard", "뒤")), true)).unwrap();
+    let id = open(&m, &path);
+    let r = m.edit(&id, vec![ink(at(0, 0), at(2, 1), bold(true))]).unwrap();
+    assert_eq!((r.skipped, r.caret.pos), (1, at(2, 1)));
+    let one = |t: &str| p("Standard", &span("BG1", t));
+    assert_eq!(saved(&m, &id, &path).0, one("앞") + list + &one("뒤"));
+    assert_eq!(m.edit(&id, vec![ink(at(1, 0), at(1, 2), bold(true))]).unwrap_err(), ErrorCode::PartLocked);
+    // 글자 도구는 잠긴 글에 뜨지 않는다.
+    let shut = |a: TextPos, b: TextPos| m.format_state(&id, a, b).unwrap().locked;
+    assert_eq!([shut(at(1, 0), at(1, 2)), shut(at(0, 0), at(2, 1)), shut(at(0, 0), at(0, 1)), shut(at(0, 0), at(0, 0))], [true, false, false, false]);
+    assert!(m.catalog(&id).unwrap().font_addable);
+    m.undo(&id).unwrap();
+    assert_eq!(saved(&m, &id, &path).0, p("Standard", "앞") + list + &p("Standard", "뒤"));
+}
+
+/// 글과 표를 고치고 모양을 바꾸는 일을 마구 섞어도 늘 저장되고, 다시 연 화면이 같고, 모두 되돌리면 받은 바이트다. `LOOK_ROUNDS`를 주면 그만큼 돈다.
+#[test]
+fn random_looks_always_save_and_read_back() {
+    let (m, dir, _data) = env();
+    let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let start: u64 = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let list = "<text:list><text:list-item><text:p text:style-name=\"Standard\">목록</text:p></text:list-item></text:list>";
+    let heading = format!("<text:h text:style-name=\"Heading\" text:outline-level=\"2\">제목 {} 끝</text:h>", span("T2", "기운"));
+    let body = sample() + list + &p("P1", &format!("{}{}", span("T1", "가"), span("T2", "나 다"))) + &heading + &p("Standard", "") + &p("Standard", &format!("끝{}", span("T1", "글")));
+    let (mut took, mut refused) = (0, 0);
+    for seed in start..start + rounds {
+        let path = dir.path().join(format!("{seed}.odt"));
+        let orig = doc_of(&body, true);
+        std::fs::write(&path, &orig).unwrap();
+        let id = open(&m, &path);
+        let mut rng = Rng(0x5851_F42D_4C95_7F2D ^ (seed * 7919));
+        let mut log: Vec<String> = Vec::new();
+        for step in 0..25 {
+            // 문단마다 글자 수와, 표면 칸마다 문단들의 글자 수.
+            let lens = with(&m, &id, |c| {
+                let n = |p: &Paragraph| p.text.chars().count();
+                let of = |p: &Paragraph| (n(p), p.controls.iter().find_map(|c| if let Control::Table(t) = c { Some(t.cells.iter().map(|c| c.paragraphs.iter().map(n).collect::<Vec<_>>()).collect::<Vec<_>>()) } else { None }));
+                c.document().sections[0].paragraphs.iter().map(of).collect::<Vec<_>>()
+            });
+            let k = rng.below(lens.len());
+            let mut cell = vec![];
+            let mut len = lens[k].0;
+            if let Some(cells) = &lens[k].1 {
+                let c = rng.below(cells.len());
+                let q = rng.below(cells[c].len());
+                len = cells[c][q];
+                cell = vec![CellStep { control: 0, cell: c as u32, para: q as u32 }];
+            }
+            let spot = |o: usize| TextPos { cell: cell.clone(), ..at(k, o) };
+            let (x, y) = (rng.below(len + 1), rng.below(len + 1));
+            let (a, b) = (x.min(y), x.max(y));
+            let on = rng.below(3) > 0;
+            let table = TableRef { section: 0, para: k as u32, cell: vec![], control: 0 };
+            let look = |rng: &mut Rng| match rng.below(10) {
+                0 | 1 => bold(on),
+                2 => CharProps { italic: Some(on), ..CharProps::default() },
+                3 => CharProps { underline: Some(on), strike: Some(!on), ..CharProps::default() },
+                4 => CharProps { size: Some([1000, 1650, 2400][rng.below(3)]), ..CharProps::default() },
+                5 => CharProps { color: Some(["#000000", "#ff0000", "#1c5d99"][rng.below(3)].into()), ..CharProps::default() },
+                6 => CharProps { shade: Some(["none", "#fff2a8"][rng.below(2)].into()), ..CharProps::default() },
+                7 => CharProps { font: Some(["함초롬돋움", "함초롬바탕"][rng.below(2)].into()), ..CharProps::default() },
+                8 => CharProps { spacing: Some([-7, 0, 13][rng.below(3)]), ..CharProps::default() },
+                _ => CharProps { ratio: Some([80, 100, 150][rng.below(3)]), ..CharProps::default() },
+            };
+            let cmds = match rng.below(14) {
+                0 | 1 => vec![EditCmd::InsertText { at: spot(a), text: ["새", "글 ", "가"][rng.below(3)].into() }],
+                2 => vec![EditCmd::DeleteRange { from: spot(a), to: spot(b) }],
+                3 => vec![EditCmd::SplitParagraph { at: spot(a) }],
+                4 => vec![EditCmd::JoinWithPrevious { at: spot(0) }],
+                5 if lens[k].1.is_some() => vec![EditCmd::TableInsertRow { table, row: 0, below: on }],
+                6 if lens[k].1.is_some() => vec![EditCmd::TableInsertCol { table, col: 0, right: on }],
+                7 if lens[k].1.is_some() => vec![EditCmd::TableDeleteRows { table, top: 0, bottom: 0 }],
+                5 => {
+                    // 커서에서 모양을 고르고 이어 친 글.
+                    let props = look(&mut rng);
+                    vec![EditCmd::InsertText { at: spot(a), text: "이어".into() }, ink(spot(a), spot(a + 2), props)]
+                }
+                6 if lens[k].1.is_none() => {
+                    let j = rng.below(lens.len());
+                    let (from, to) = if j < k { (j, k) } else { (k, j) };
+                    let (from, to) = (at(from, 0), at(to, lens[to].0));
+                    vec![ink(from, to, look(&mut rng))]
+                }
+                8 => {
+                    let n = 1 + rng.below(3);
+                    for _ in 0..n {
+                        m.undo(&id).unwrap();
+                    }
+                    if on {
+                        m.redo(&id).unwrap();
+                    }
+                    log.push(format!("{step}: 되돌리기 {n} 다시 {on}"));
+                    vec![]
+                }
+                _ => vec![ink(spot(a), spot(b), look(&mut rng))],
+            };
+            if !cmds.is_empty() {
+                log.push(format!("{step}: {cmds:?}"));
+                match m.edit(&id, cmds) {
+                    Ok(_) => took += 1,
+                    Err(ErrorCode::PartLocked | ErrorCode::OdtEditUnsupported | ErrorCode::BadPosition | ErrorCode::BadArgs | ErrorCode::LastRow) => {
+                        refused += 1;
+                        log.last_mut().unwrap().push_str(" (거절)");
+                        continue;
+                    }
+                    Err(e) => panic!("{e:?}\n{}", log.join("\n")),
+                }
+            }
+            if step % 3 > 0 {
+                continue;
+            }
+            assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved, "씨앗 {seed}\n{}\n{:#?}", log.join("\n"), with(&m, &id, view));
+            let copy = dir.path().join(format!("{seed}-{step}.odt"));
+            std::fs::copy(&path, &copy).unwrap();
+            let again = open(&m, &copy);
+            let (now, then) = (with(&m, &id, view), with(&m, &again, view));
+            if now != then {
+                let off: Vec<_> = now.iter().zip(&then).filter(|(a, b)| a != b).collect();
+                panic!("씨앗 {seed}\n{}\n{off:#?}\n{}", log.join("\n"), content(&std::fs::read(&copy).unwrap()));
+            }
+            m.close(&again).unwrap();
+        }
+        while m.undo(&id).unwrap().is_some() {}
+        assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);
+        assert_eq!(std::fs::read(&path).unwrap(), orig, "씨앗 {seed}: 모두 되돌림");
+        m.close(&id).unwrap();
+    }
+    eprintln!("받은 {took}, 거절 {refused}");
+    assert!(took > refused, "너무 많이 거절했다: {took}/{refused}");
 }

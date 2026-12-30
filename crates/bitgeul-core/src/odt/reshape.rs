@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use super::blocks::{cell_bytes, ids, new_cell_paras, open_cell, OdtEdits};
-use super::read::OdtMap;
+use super::ink::{self, Dyes, Inks};
+use super::look::Styles;
+use super::read::{Frag, OdtMap};
 use super::scan::{attr_spans, local};
 use super::table::{Frame, OdtTable, Part, RowPart};
 use crate::engine::grid;
@@ -43,6 +45,8 @@ pub struct ShapeCell {
     pub from: Option<usize>,
     /// 새 칸의 문단 글들.
     pub paras: Vec<String>,
+    /// 새 칸의 문단마다 글자의 모양. 모르면 비었다.
+    pub inks: Vec<Inks>,
 }
 
 impl TableShape {
@@ -55,6 +59,7 @@ impl TableShape {
             col_span: g.col_span,
             from: Some(i),
             paras: Vec::new(),
+            inks: Vec::new(),
         });
         TableShape { rows: t.rows, cols: t.cols, cells: cells.collect() }
     }
@@ -80,6 +85,7 @@ impl TableShape {
 /// 짓는 데 드는 것.
 struct Maker<'a> {
     map: &'a OdtMap,
+    dyes: &'a Dyes<'a>,
     xml: &'a str,
     t: &'a OdtTable,
     edits: &'a OdtEdits,
@@ -133,7 +139,7 @@ fn repeated(xml: &str, p: &Part, prefix: &str, name: &str, n: usize) -> String {
 }
 
 impl<'a> Maker<'a> {
-    fn new(map: &'a OdtMap, frag: usize, edits: &'a OdtEdits, shape: &'a TableShape) -> Result<Maker<'a>, ErrorCode> {
+    fn new(map: &'a OdtMap, frag: usize, edits: &'a OdtEdits, shape: &'a TableShape, dyes: &'a Dyes<'a>) -> Result<Maker<'a>, ErrorCode> {
         let t = map.table(frag).ok_or(UNSUPPORTED)?;
         let f = &t.frame;
         if f.formula || f.guarded || f.rows.is_empty() || shape.cells.iter().any(|c| c.from.is_some_and(|g| g >= t.grid.len())) {
@@ -153,7 +159,7 @@ impl<'a> Maker<'a> {
         if row_of.len() != usize::from(t.rows) || rows.iter().all(Option::is_none) {
             return Err(UNSUPPORTED);
         }
-        Ok(Maker { map, xml: map.xml(), t, edits, frag, shape, cover, rows, cols, row_of, slot_of })
+        Ok(Maker { map, dyes, xml: map.xml(), t, edits, frag, shape, cover, rows, cols, row_of, slot_of })
     }
 
     fn frame(&self) -> &'a Frame {
@@ -196,7 +202,7 @@ impl<'a> Maker<'a> {
     /// 안을 고친 칸 요소의 새 바이트.
     fn edited(&self, cell: usize) -> Result<Option<String>, ErrorCode> {
         let Some(e) = self.edits.cells.get(&(self.frag, cell)).filter(|e| !e.is_empty()) else { return Ok(None) };
-        cell_bytes(self.map, open_cell(self.map, (self.frag, cell))?, e).map(Some)
+        cell_bytes(self.map, open_cell(self.map, (self.frag, cell))?, e, self.dyes).map(Some)
     }
 
     /// 다시 늘어놓은 줄 하나. `like`는 줄 스타일을 이어받을 줄 요소다.
@@ -289,7 +295,7 @@ impl<'a> Maker<'a> {
             }
         }
         let paras = if cell.paras.is_empty() { vec![""] } else { cell.paras.iter().map(String::as_str).collect() };
-        Ok(format!("{open}>{}</{}>", new_cell_paras(&like.map, &paras)?, like.qname))
+        Ok(format!("{open}>{}</{}>", new_cell_paras(&like.map, &paras, &cell.inks, self.dyes)?, like.qname))
     }
 
     /// 줄 요소마다 그 자리에 놓을 바이트. `None`이면 없어졌다.
@@ -428,8 +434,8 @@ fn without_ids(tag: &str) -> String {
 }
 
 /// 표 조각의 새 바이트. 적을 수 없으면 까닭.
-pub(super) fn write(map: &OdtMap, frag: usize, edits: &OdtEdits, shape: &TableShape) -> Result<String, ErrorCode> {
-    let m = Maker::new(map, frag, edits, shape)?;
+pub(super) fn write(map: &OdtMap, frag: usize, edits: &OdtEdits, shape: &TableShape, dyes: &Dyes) -> Result<String, ErrorCode> {
+    let m = Maker::new(map, frag, edits, shape, dyes)?;
     let out = m.table()?;
     let read = map.table_alone(frag, &out)?.ok_or(UNSUPPORTED)?;
     // 되풀이되던 칸을 풀어 놓으면 하나뿐이어야 하는 `xml:id`가 여럿이 될 수 있다.
@@ -437,6 +443,7 @@ pub(super) fn write(map: &OdtMap, frag: usize, edits: &OdtEdits, shape: &TableSh
     if twice(ids(&read)?) > twice(ids(map)?) {
         return Err(UNSUPPORTED);
     }
+    // 새 스타일은 이 표만으로는 알 수 없다. 글자의 모양은 저장본에서 본다.
     check(map, frag, edits, shape, &read).map_err(|why| {
         eprintln!("빛글: ODT 표 다시 짓기 어긋남: {why}");
         UNSUPPORTED
@@ -448,11 +455,11 @@ pub(super) fn write(map: &OdtMap, frag: usize, edits: &OdtEdits, shape: &TableSh
 /// `new`는 `map`과 다른 문서에서 읽었을 수 있다(저장본).
 pub(super) fn check(map: &OdtMap, frag: usize, edits: &OdtEdits, shape: &TableShape, new: &OdtMap) -> Result<(), &'static str> {
     let at = new.spans.iter().position(|s| matches!(s, super::read::Span::Frag(_))).ok_or("표가 사라짐")?;
-    check_at(map, frag, edits, shape, new, at)
+    check_at(map, frag, edits, shape, new, at, None)
 }
 
 /// `check`와 같다. 새 표는 `new`의 `spans[at]`다.
-pub(super) fn check_at(map: &OdtMap, frag: usize, edits: &OdtEdits, shape: &TableShape, new: &OdtMap, at: usize) -> Result<(), &'static str> {
+pub(super) fn check_at(map: &OdtMap, frag: usize, edits: &OdtEdits, shape: &TableShape, new: &OdtMap, at: usize, styles: Option<&Styles>) -> Result<(), &'static str> {
     let (Some(a), Some(b), Some(f), Some(g)) = (map.table(frag), new.table(at), map.frag(frag), new.frag(at)) else { return Err("표가 사라짐") };
     if (b.rows, b.cols) != (shape.rows, shape.cols) || b.grid.len() != shape.cells.len() {
         return Err("표 크기");
@@ -507,17 +514,24 @@ pub(super) fn check_at(map: &OdtMap, frag: usize, edits: &OdtEdits, shape: &Tabl
                     return Err("칸의 여는 태그");
                 }
                 match edits.cells.get(&(frag, k)).filter(|e| !e.is_empty()) {
-                    Some(e) => super::write::verify_flow(&old.map, &cell.map, e).map_err(|m| m.0)?,
+                    Some(e) => super::write::verify_flow(&old.map, &cell.map, e, None, styles).map_err(|m| m.0)?,
                     None if x[old.inner_range.clone()] != y[cell.inner_range.clone()] => return Err("안 고친 칸"),
                     None => {}
                 }
             }
             (None, None) if s.from.is_some() => {}
             (_, Some(cell)) => {
-                let texts: Vec<&str> = cell.map.spans.iter().filter_map(|s| if let super::read::Span::Frag(f) = s { Some(f.plain_text.as_str()) } else { None }).collect();
+                let frags: Vec<&Frag> = cell.map.spans.iter().filter_map(|s| if let super::read::Span::Frag(f) = s { Some(f) } else { None }).collect();
+                let texts: Vec<&str> = frags.iter().map(|f| f.plain_text.as_str()).collect();
                 let want: Vec<&str> = if s.paras.is_empty() { vec![""] } else { s.paras.iter().map(String::as_str).collect() };
                 if cell.locked || texts != want {
                     return Err("새 칸");
+                }
+                if let Some(styles) = styles {
+                    let shown = |(f, i): (&&Frag, &Inks)| i.is_empty() || ink::matches(styles, f, &ink::settle(map.styles(), f.style.as_deref(), i));
+                    if !frags.iter().zip(&s.inks).all(shown) {
+                        return Err("새 칸의 모양");
+                    }
                 }
             }
             _ => return Err("칸이 사라짐"),

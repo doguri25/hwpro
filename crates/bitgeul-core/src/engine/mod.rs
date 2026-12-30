@@ -1191,7 +1191,7 @@ impl DocEngine {
         if matches!(cmd, EditCmd::FormatChars { props, .. } if props.code.is_some()) && !self.has_blocks() {
             return Err(EngineError::new(ErrorCode::BadArgs, "코드는 마크다운에서만 바꾼다"));
         }
-        if let (false, Some([rest, deco])) = (self.has_blocks(), deco::split(cmd)) {
+        if let (false, Some([rest, deco])) = (self.journal.marked(), deco::split(cmd)) {
             let step = self.exec_format(index, &rest, base)?;
             return self.exec_after(index, step, &deco, base);
         }

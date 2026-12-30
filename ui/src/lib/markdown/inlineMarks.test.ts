@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { inlineMark, isMarkCmdName, onlyMarks } from './inlineMarks';
+import { docCaps } from '../format/docCaps';
+import { canLook, inlineMark, isMarkCmdName, onlyMarks } from './inlineMarks';
 
 /** 한 글자씩 친 것으로 보고 처음 완성된 표시의 (열쇠, 안쪽 글, 친 글자 수)를 준다. */
 function typedOne(text: string): [string, string, string] | null {
@@ -35,5 +36,13 @@ describe('inlineMark', () => {
     expect(['굵게', '기울임', '취소선', '밑줄', '크기'].map(isMarkCmdName)).toEqual([true, true, true, false, false]);
     expect(onlyMarks({ bold: true, strike: false, size: null })).toBe(true);
     expect(onlyMarks({ bold: true, size: 1200 })).toBe(false);
+  });
+
+  test('형식마다 보낼 수 있는 모양 명령', () => {
+    const names = ['굵게', '밑줄', '크기', '글꼴', '형광펜', '장평', '가운데', '줄간격', '스타일', ''];
+    const of = (format: string) => names.filter((n) => canLook(docCaps(format), n));
+    expect(of('md')).toEqual(['굵게']);
+    expect(of('odt')).toEqual(names.slice(0, 6));
+    expect(of('hwpx')).toEqual(names);
   });
 });
