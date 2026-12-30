@@ -11,8 +11,9 @@
 //! - 원문에 이미 자리표 꼴 글(`〔주민1〕` 따위)이 있으면 그 번호는 건너뛰고(겹치지 않게), 되돌릴 때도 그 글은 그대로 둔다.
 //! - 답에 **보낸 적 없는 자리표**가 있으면 [`unmask`]가 `Err`를 준다 → 그 변경을 버린다(지어낸 값이 문서에 들어가지 않게).
 //! - 숫자 앞뒤에 영문자·숫자가 붙어 있으면 다른 낱말의 일부로 보고 가리지 않는다. 전화의 이름인 로마자(`TEL02-…`, `HP010-…`) 뒤의 전화번호는 가린다.
+//!   번호 뒤에 다음 번호의 이름이 붙은 것(`02-2100-1234FAX02-…`)도 거기서 끝난 번호로 본다.
 //! - 온점은 번호의 이음표일 수도 있고 글의 마침표일 수도 있다. 이은 숫자 전체가 번호가 아니면 온점 앞까지를 보고(`010-1234-5678.2월`), 목록 번호나 날짜가
-//!   앞에 붙었으면(`1.010-…`, `2026.3.2.010-…`) 그 뒤를 본다.
+//!   앞에 붙었으면(`1.010-…`, `1-1.010-…`, `2026.3.2.010-…`) 그 뒤를 본다.
 //! - 붙임표는 긴 것(`–`, `—`, `‑` 따위)과 앞뒤에 빈칸이 있는 것도 받는다. 그렇게 적은 계좌번호는 묶음이 셋 이상일 때만 본다: 날짜와 금액의
 //!   범위(`100000 – 200000`)와 같은 꼴이기 때문이다.
 //! - "곁"은 같은 줄, 바로 위에 이름만 적은 줄, 탭으로 나눈 표의 같은 칸 위쪽, 문서의 같은 표다([`Named`]).
@@ -459,7 +460,7 @@ impl Named {
         // `주민센터`, `주민 의견`은 번호의 이름이 아니다.
         let own = |rest: &str| ["등록", "번호"].iter().any(|w| rest.starts_with(w)) || !rest.starts_with(|ch: char| ('가'..='힣').contains(&ch));
         // `hotel`의 `tel`은 아니다.
-        let word = |w: &str| s.match_indices(w).any(|(k, _)| !s[..k].ends_with(|ch: char| ch.is_ascii_alphanumeric()));
+        let word = |w: &str| s.match_indices(w).any(|(k, _)| !s[..k].ends_with(|ch: char| ch.is_ascii_alphabetic()));
         Named {
             rrn: s.contains("생년월일") || s.contains("외국인등록") || s.match_indices("주민").any(|(k, w)| own(&s[k + w.len()..])),
             phone: ["전화", "연락처", "휴대폰", "핸드폰", "팩스", "☎", "℡"].iter().any(|w| s.contains(w)) || word("tel") || word("fax"),
@@ -497,8 +498,17 @@ const PHONE_LETTERS: [&str; 5] = ["t", "h", "m", "f", "p"];
 
 /// `at` 바로 앞이 `names`에 든 로마자인가. `hotel` 같은 낱말의 끝은 아니다.
 fn called(c: &[char], at: usize, names: &[&str]) -> bool {
-    let word: String = c[..at].iter().rev().take_while(|ch| ch.is_ascii_alphanumeric()).collect();
+    let word: String = c[..at].iter().rev().take_while(|ch| ch.is_ascii_alphabetic()).collect();
     names.iter().any(|w| w.chars().rev().eq(word.chars().map(|ch| ch.to_ascii_lowercase())))
+}
+
+/// `at` 바로 뒤에 다른 글자가 붙지 않았는가. 빈칸 없이 이어 적은 다음 번호의 이름(`02-2100-1234FAX02-…`)은 번호의 글자가 아니다.
+fn closed(c: &[char], at: usize) -> bool {
+    if !c.get(at).is_some_and(char::is_ascii_alphanumeric) {
+        return true;
+    }
+    let next: String = c[at..].iter().take(6).map(char::to_ascii_lowercase).collect();
+    PHONE_WORDS.iter().chain(&["email", "e-mail", "mail"]).any(|w| next.starts_with(w)) || PHONE_LETTERS.iter().any(|w| next.strip_prefix(w).is_some_and(|rest| rest.starts_with(['0', '('])))
 }
 
 /// `at` 앞에(빈칸과 쌍점 따위를 건너) 전화의 이름이 바로 있는가.
@@ -543,11 +553,30 @@ fn token(c: &[char], start: usize, end: usize, whole: bool, named: impl Fn() -> 
     kind(first).map(|k| (first, k)).or_else(|| third.and_then(|to| kind(to).map(|k| (to, k))))
 }
 
-/// `[start, end)`가 목록 번호나 날짜의 앞부분과 온점으로 시작하면(`1.010-…`, `2026.3.2.010-…`) 그 온점 뒤의 자리.
+/// `[start, end)`가 목록 번호나 날짜와 온점으로 시작하면(`1.010-…`, `1-1.010-…`, `2026.3.2.010-…`) 그 온점 뒤의 자리. 다른 숫자 뒤면(`101-1201.010-…`)
+/// 꼴이 뚜렷한 주민등록번호와 전화번호 앞의 온점만 본다.
 fn past_number(c: &[char], start: usize, end: usize) -> Option<usize> {
-    let (to, head) = digits(c, start);
-    let year = head.len() == 4 && (head.starts_with("19") || head.starts_with("20"));
-    (to < end && c[to] == '.' && (head.len() <= 2 || year) && !head.bytes().all(|b| b == b'0')).then_some(to + 1)
+    let mut at = start;
+    loop {
+        let (to, head) = digits(c, at);
+        let year = at == start && head.len() == 4 && (head.starts_with("19") || head.starts_with("20"));
+        if to >= end || !(head.len() <= 2 || year) || head.bytes().all(|b| b == b'0') {
+            break;
+        }
+        if c[to] == '.' {
+            return Some(to + 1);
+        }
+        at = to + 1;
+    }
+    let plain = |at: &usize| {
+        let tok: String = c[*at..end].iter().take_while(|ch| **ch != '.').collect();
+        match classify(&tok) {
+            Some(Kind::Rrn) => true,
+            Some(Kind::Phone) => tok.matches('-').count() == 2,
+            _ => false,
+        }
+    };
+    (start..end).filter(|i| c[*i] == '.').map(|i| i + 1).find(plain)
 }
 
 /// 가릴 구간들(겹치지 않고 차례대로). `table`은 이 글이 든 표에 적힌 이름이다.
@@ -581,8 +610,7 @@ fn find_spans(c: &[char], table: Named) -> Vec<Span> {
                 break j;
             }
         };
-        let whole = end >= c.len() || !c[end].is_ascii_alphanumeric();
-        let found = token(c, start, end, whole, || table.or(Named::near(c, start))).map(|(to, kind)| (start, to, kind));
+        let found = token(c, start, end, closed(c, end), || table.or(Named::near(c, start))).map(|(to, kind)| (start, to, kind));
         // 판 번호의 뒤(`1.2.3-20260315-1234`)는 계좌번호가 아니다.
         let version = |s: &Span| s.2 == Kind::Account && listed == Some(start) && digits(c, start).1.len() < 3;
         if let Some(s) = found.filter(|s| fits(s) && !version(s)) {
@@ -627,7 +655,7 @@ fn dashed(c: &[char], at: usize) -> Option<(usize, char, bool)> {
 
 /// 번호가 `at`에서 끝나는가: 다른 글자나 숫자 묶음이 바로 붙지 않았다.
 fn ends(c: &[char], at: usize) -> bool {
-    !c.get(at).is_some_and(char::is_ascii_alphanumeric) && !(c.get(at).is_some_and(|ch| is_dash(*ch)) && c.get(at + 1).is_some_and(char::is_ascii_digit))
+    closed(c, at) && !(c.get(at).is_some_and(|ch| is_dash(*ch)) && c.get(at + 1).is_some_and(char::is_ascii_digit))
 }
 
 /// 숫자 `i`에서 시작하는 `+82` 전화번호(`+82 10-1234-5678`, `(+82)10 1234 5678`, `+82-(0)2-123-4567`). 나라 번호가 있어 붙여 쓰거나 빈칸으로
@@ -679,7 +707,7 @@ fn printed(c: &[char], i: usize) -> Option<Span> {
         let dot = c.get(mid_end).is_some_and(|ch| *ch == '.').then_some(mid_end + 1);
         let (end, last) = digits(c, dashed(c, mid_end).map(|d| d.0).or(dot)?);
         let start = if i > 0 && c[i - 1] == '(' { i - 1 } else { i };
-        return (is_phone(&[&head, &mid, &last]) && !c.get(end).is_some_and(char::is_ascii_alphanumeric)).then_some((start, end, Kind::Phone));
+        return (is_phone(&[&head, &mid, &last]) && closed(c, end)).then_some((start, end, Kind::Phone));
     }
     // 묶음마다 (끝, 숫자)와, 묶음 사이마다 (붙임표, 여느 것이 아닌가).
     let mut groups = vec![(head_end, head)];
@@ -1323,6 +1351,22 @@ mod tests {
             ("HP010-1234-5678, hp01012345678, M010.1234.5678", "HP〔전화1〕, hp〔전화2〕, M〔전화3〕"),
             ("Tel0212345678", "Tel〔전화1〕"),
             ("TEL031)123-4567, T010 - 1234 - 5678", "TEL〔전화1〕, T〔전화2〕"),
+            // 붙임표로 이은 목록 번호.
+            ("1-1.900101-1234568 가온", "1-1.〔주민1〕 가온"),
+            ("1-1.010-1234-5678 가온", "1-1.〔전화1〕 가온"),
+            ("2-3.02-2100-1234, 1-2-3.010.1234.5678", "2-3.〔전화1〕, 1-2-3.〔전화2〕"),
+            ("1-1.900101 - 1234568, 1-2.031)123-4567", "1-1.〔주민1〕, 1-2.〔전화1〕"),
+            ("1-1.110-123-456789", "1-1.〔계좌1〕"),
+            ("2026-3-2.010-1234-5678.2월", "2026-3-2.〔전화1〕.2월"),
+            ("101-1201.010-1234-5678, 123.900101-1234568", "101-1201.〔전화1〕, 123.〔주민1〕"),
+            // 빈칸 없이 이어 적은 전화의 이름.
+            ("TEL02-2100-1234FAX02-2100-1235", "TEL〔전화1〕FAX〔전화2〕"),
+            ("02-2100-1234fax:02-2100-1235", "〔전화1〕fax:〔전화2〕"),
+            ("T02-2100-1234F02-2100-1235M010.1234.5678", "T〔전화1〕F〔전화2〕M〔전화3〕"),
+            ("TEL(02)2100-1234FAX(02)2100-1235", "TEL〔전화1〕FAX〔전화2〕"),
+            ("TEL0221001234FAX0221001235", "TEL〔전화1〕FAX〔전화2〕"),
+            ("02-2100-1234Fax 없음, 010-1234-5678E-mail", "〔전화1〕Fax 없음, 〔전화2〕E-mail"),
+            ("TEL2100-1234FAX2100-1235", "TEL〔전화1〕FAX〔전화2〕"),
         ] {
             assert_eq!(covered(t), want, "{t}");
         }
@@ -1331,8 +1375,11 @@ mod tests {
             "2026.3.2.-2026.3.5.", "2026.03.02-03.05", "26.12.18-20", "26.3.2-26.12.31", "2026.3.2.14:00", "1.2026-0012호", "제1.2026-12호", "1.교육지원과-12345",
             "1.5배, 3.141592", "1.1234567890원", "0.0101234567", "0.01012345678", "1.000.000-2.000.000", "1,234.567-8", "1.2.3-20260315-1234", "v1.2.3-20260315", "4.5-5.0",
             "1.210-01 예산", "10.20-30", "192.168.0.1", "3.100-200-300",
+            "3-2.제1항", "3-2.15-1234", "1-1.2026-0012호", "교육과-12.2026-0012호", "3-2.2026-03-02", "1-1.2026.3.2.-2026.3.5.", "1-1.2100-1234", "2026-1.1,234,560원", "1-1.2.3-20260315-1234",
+            "3-2.1,234,567원", "10-1.5배", "0-1.01012345678", "123.110-123-456789", "1234.01012345678",
             // 전화의 이름이 아닌 로마자.
             "a010-1234-5678", "KS010-1234-5678", "hotel010-1234-5678", "HP900101-1234568", "TEL110-123-456789", "TEL2026-03-02", "HP1010-1234-5678",
+            "010-1234-5678b", "02-2100-1234m2", "KS02-2100-1234A", "M010-1234-5678A", "2100-1234F2100-1235",
         ] {
             assert_eq!(covered(t), t, "가리지 않는다");
         }
