@@ -5,9 +5,11 @@ import { ANCHOR_TEXT, BOOKMARK_BAR, LINK_BAR } from './anchorText';
 
 const { link: L, bookmark: B } = ANCHOR_TEXT;
 
-/** `/링크` 뒤의 글: 아직 적지 않았다, 뗀다, 주소로 읽었다, 주소가 아니다. */
-export type LinkAsk = { kind: 'ask' } | { kind: 'off' } | { kind: 'to'; address: string } | { kind: 'bad' };
+/** `/링크` 뒤의 글: 아직 적지 않았다, 뗀다, 주소로 읽었다, 파일 이름이다, 주소가 아니다. */
+export type LinkAsk = { kind: 'ask' } | { kind: 'off' } | { kind: 'to'; address: string } | { kind: 'file' } | { kind: 'bad' };
 
+/** 도메인이 없는 끝 이름이라 웹 주소일 수 없다. */
+const FILE = /^[^/?#:@\\]+\.(hwpx?|hwtx?|pdf|docx?|xlsx?|pptx?|odt|jpe?g|png)$/i;
 const OFF = ['없음', '없애기', '지우기', '떼기'];
 
 /** 적은 주소에 빠진 앞머리를 붙인다: `example.com`은 `https://`, `a@example.com`은 `mailto:`. `#이름`은 책갈피다. */
@@ -19,6 +21,7 @@ export function readLink(arg: string): LinkAsk {
   if (/\s/.test(s)) return { kind: 'bad' };
   if (/^(https?:\/\/|mailto:)./i.test(s)) return { kind: 'to', address: s };
   if (/^[^@/?#:]+@[^@/?#:]+\.[^@/?#:.]+$/.test(s)) return { kind: 'to', address: `mailto:${s}` };
+  if (FILE.test(s)) return { kind: 'file' };
   // 앞머리 없이 적은 웹 주소: 점이 든 이름과, 있으면 포트와 길.
   return /^[^\s./?#:@\\]+(\.[^\s./?#:@\\]+)+(:\d+)?([/?#].*)?$/.test(s) ? { kind: 'to', address: `https://${s}` } : { kind: 'bad' };
 }

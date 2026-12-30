@@ -25,6 +25,9 @@ export const ANCHOR_TEXT = {
       locked: '원본 서식을 지키려고 이 문단의 링크는 바꿀 수 없습니다.',
     } as Partial<Record<AnchorDone, string>>,
     ask: '걸 주소를 이어 적으세요. 보기: /링크 example.com',
+    /** 붙임 파일의 이름을 적었다. */
+    file: '파일로 가는 링크는 걸 수 없습니다. 웹 주소나 메일 주소, #책갈피를 적어 주세요.',
+    titleFile: '파일로 가는 링크는 걸 수 없습니다. 웹 주소나 메일 주소, #제목을 적어 주세요.',
     noDoc: '링크를 걸 문서를 먼저 여세요.',
   },
   bookmark: {

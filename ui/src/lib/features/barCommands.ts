@@ -225,6 +225,7 @@ async function anchorCommand(ctx: FeatureCtx, kind: 'link' | 'bookmark', arg: st
   if (kind === 'link') {
     const to = readLink(arg);
     if (to.kind === 'ask') return no(text.ask);
+    if (to.kind === 'file') return no(caps.bookmarks ? ANCHOR_TEXT.link.file : ANCHOR_TEXT.link.titleFile);
     if (to.kind === 'bad') return no(why('address'));
     ask = { act: 'link', address: to.kind === 'off' ? null : to.address };
   } else {
