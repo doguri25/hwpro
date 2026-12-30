@@ -34,6 +34,7 @@ use rhwp::{DocumentCore, HwpError};
 use super::build_table::{self, BuildTable, Columns};
 use super::md_pic::BuildPic;
 use super::looks::{self, Dress, FlowLook, Looks};
+use super::page_fit::level_tables;
 use super::{marks, DocEngine};
 use crate::markdown::Mark;
 use crate::protocol::ErrorCode;
@@ -450,7 +451,7 @@ fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: O
     if blocks.is_empty() {
         set_ids(&mut core, 0, sheet.ids(ParaKind::Body)?);
         core.refresh_section_native(0).map_err(fail)?;
-        return core.export_hwpx_native().map_err(fail);
+        return export(&core);
     }
 
     core.begin_batch_native().map_err(fail)?;
@@ -459,7 +460,16 @@ fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: O
     let ended = core.end_batch_native().map_err(fail);
     built?;
     ended?;
-    core.export_hwpx_native().map_err(fail)
+    export(&core)
+}
+
+/// 지은 문서의 hwpx. rhwp가 내보내며 글에 맞추어 키운 표의 높이는 적지 않는다: 고칠 때는 그 높이가 없다(`level_tables`).
+fn export(core: &DocumentCore) -> Result<Vec<u8>, ErrorCode> {
+    let mut doc = core.hwpx_export_expected_document();
+    for p in doc.sections.iter_mut().flat_map(|s| &mut s.paragraphs) {
+        level_tables(p);
+    }
+    rhwp::serializer::serialize_hwpx(&doc).map_err(|e| fail(HwpError::RenderError(e.to_string())))
 }
 
 /// 블록마다(`runs`는 블록마다의 표시 구간, 모자라면 없는 것): (첫 블록 밖이면) 앞 문단 끝에서 나눠 새 문단을 만들고, 모양 id를 주고, 글을 넣는다.

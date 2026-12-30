@@ -919,7 +919,7 @@ pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Re
                     },
                 };
                 let start = at(spot, 0, 0);
-                Walk { part, spot, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed }
+                Walk { part, spot, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed, followed: false }
             }
         };
         if p.max(q) >= w.rows.len() {
@@ -1012,7 +1012,7 @@ fn room_for(odt: &OdtDoc, engine: &DocEngine, pos: &TextPos, cmd: &EditCmd) -> R
     }
     let start = at(None, 0, 0);
     let rows = rows(&odt.body, engine, None)?;
-    let mut w = Walk { part: &odt.body, spot: None, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed: false };
+    let mut w = Walk { part: &odt.body, spot: None, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed: false, followed: true };
     let p = pos.para as usize;
     if p >= w.rows.len() || pos.offset > w.len(p) {
         return Err(EngineError::bad_position());
@@ -1052,6 +1052,8 @@ struct Walk<'a> {
     moved: bool,
     /// 사람이 친 Enter다.
     typed: bool,
+    /// 뒤에 오는 명령이 커서를 옮긴다: 커서만 옮기는 명령을 끼우지 않는다.
+    followed: bool,
 }
 
 impl Walk<'_> {
@@ -1298,8 +1300,10 @@ impl Walk<'_> {
             return self.refuse(l);
         }
         let (keeps_all, no_tail) = (head == self.rows[p].text.len(), tail == self.rows[q].text.len());
-        // 앞에 남는 글이 없으면 뒤 문단을 그대로 살린다. 뒤가 같은 종류의 새 문단이면 앞 문단(원본일 수 있다)을 살린다.
-        let like = self.rows[q].block.is_none() && self.rows[p].level.fresh() == self.rows[q].level.fresh();
+        // 앞에 남는 글이 없으면 뒤 문단을 그대로 살린다. 뒤가 같은 종류와 모양의 새 문단이면 앞 문단(원본일 수 있다)을 살린다.
+        let level = self.rows[p].level.fresh() == self.rows[q].level.fresh();
+        let shape = self.rows[p].frame.zip(self.rows[q].frame).is_none_or(|(a, b)| a.0 == b.0);
+        let like = self.rows[q].block.is_none() && level && shape;
         let lift = x == 0 && p > 0 && !self.locked(p) && if self.locked(q) { y == 0 } else { !no_tail && !like };
         if self.locked(p) && !(keeps_all && no_tail) {
             return self.refuse(p);
@@ -1321,11 +1325,14 @@ impl Walk<'_> {
             self.caret = self.at(p, 0);
             return Ok(());
         }
-        // 뒤 글의 종류를 따른다. 첫 문단이 자리를 떠날 수 없는 문서면 제 종류로 남는다.
+        // 뒤 글의 종류와 모양을 따른다: 앞 문단만 두른 테두리처럼 화면에 보이지 않는 것도 남지 않아야 한다. 첫 문단이 자리를 떠날 수 없는 문서면 제 것으로 남는다.
+        // 새 쪽에서 시작하던 본문의 모양은 쪽을 나누지 않는 첫 문단에 옮길 수 없다.
         let stays = self.part.front_fixed && self.rows[0].block.is_some();
-        if self.spot.is_none() && x == 0 && p == 0 && !no_tail && !stays && self.rows[0].level.fresh() != self.rows[q].level.fresh() {
-            self.set(self.at(0, 0), self.kind(q));
+        let worn = self.rows[q].frame.filter(|f| !shape && !f.1 && self.rows[q].level == Rank::Body);
+        if self.spot.is_none() && x == 0 && p == 0 && !no_tail && !stays && (!level || worn.is_some()) {
+            self.set(self.at(0, 0), if worn.is_some() { BlockKind::Same(q as u32) } else { self.kind(q) });
             self.turn(0, self.rows[q].level.fresh());
+            self.rows[0].frame = worn.or(self.rows[0].frame);
         }
         self.same_level(p, q);
         self.push(cmd, self.at(p, x));
@@ -1356,7 +1363,7 @@ impl Walk<'_> {
             let off: Vec<usize> = (0..levels.len()).filter(|p| levels[*p] != self.rows[*p].level).collect();
             if off.is_empty() {
                 // 할 일이 없는 명령(이미 그 종류인 문단)도 커서는 옮긴다.
-                if self.left != self.caret || self.out.is_empty() {
+                if !self.followed && (self.left != self.caret || self.out.is_empty()) {
                     match self.spot {
                         None if self.rows[self.caret.para as usize].level.spot().is_none() => self.set(self.caret.clone(), self.kind(self.caret.para as usize)),
                         // 빈 글 넣기는 커서만 옮긴다.

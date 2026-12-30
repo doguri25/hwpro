@@ -238,7 +238,7 @@ impl Loom<'_> {
         // 다음 안쪽 목록을 감쌀 목록의 스타일.
         let mut outer = String::new();
         let wraps = &self.map.lists.wraps;
-        // 여는 태그들이 바로 뒤의 원문 문단이 들 태그들과 같은 동안은 그것을 먼저 연다: 그래야 그 문단이 같은 목록에 이어 든다.
+        // 여는 태그들이 바로 뒤의 원문 문단이 들 태그들과 같은 동안은 그것을 연다: 그래야 그 문단이 같은 목록에 이어 든다. 닫혔던 목록도 다시 연다.
         let mut path = self.ahead.map(|n| n.path.as_slice());
         if inside {
             keep = if self.cur.get(at).is_some_and(like) { at + 1 + usize::from(s.follow) } else { self.cur.len().min(at) };
@@ -256,7 +256,7 @@ impl Loom<'_> {
         }
         while keep + rest.len() <= at {
             let k = keep + rest.len();
-            let own = path.and_then(|p| p.get(k)).copied().filter(|i| !self.opened.contains(i));
+            let own = path.and_then(|p| p.get(k)).copied();
             if k % 2 == 1 {
                 let whole = own.filter(|i| !self.spent(*i) && wraps[*i].kind == WrapKind::Item);
                 rest.push(whole.map_or(Next::Item(false, None), Next::Wrap));

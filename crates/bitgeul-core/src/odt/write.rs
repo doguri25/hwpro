@@ -3,7 +3,7 @@
 //!
 //! 조각 하나를 고칠 때(`plan_frag`):
 //! - 조각 안쪽을 "글 노드"로 나눈다. 글 노드는 같은 부모 요소 안에서 이어지는 글·CDATA·`text:s`·`text:tab`이다
-//!   (`text:span`의 여는·닫는 태그가 노드를 가른다).
+//!   (`text:span`의 여는·닫는 태그와 쪽 자리 표시가 노드를 가른다).
 //! - 원래 화면 글과 새 글의 같은 앞머리·같은 꼬리를 뺀 "바뀐 구간"을 찾고, 그 구간을 맡은 글 노드 **하나**의 바이트만
 //!   새로 쓴다. 다른 노드와 `text:span`·속성 바이트는 그대로다. 안쪽이 노드 하나뿐이면(글만 있거나 span 하나가 감쌈)
 //!   그 노드 = 안쪽 글 전체를 다시 쓰는 셈이다. 빈 구간에 끼워 넣기는 맞닿은 노드 가운데 왼쪽 것(없으면 오른쪽)에 붙인다.
@@ -388,6 +388,11 @@ fn scan_inner(src: &str, base: usize) -> Result<Inner, ErrorCode> {
             EvKind::CData { inner } => add.extend(src[inner.clone()].chars().map(Item::Soft)),
             EvKind::Open { name, attrs, empty, .. } => match local(name) {
                 "span" => {
+                    open = false;
+                    continue;
+                }
+                // 쪽 자리 표시는 그 자리에 둔다.
+                "soft-page-break" if *empty => {
                     open = false;
                     continue;
                 }

@@ -167,13 +167,18 @@ struct Run {
     stack: Vec<usize>,
     raw: String,
     items: Vec<Item>,
-    /// 화면에 보이는 글자. 비었으면 빈 span의 자리이거나 보이지 않는 공백이다.
+    /// 화면에 보이는 글자. 비었으면 빈 span의 자리이거나 보이지 않는 공백, 쪽 자리 표시(`is_mark`)다.
     vis: Vec<char>,
     /// 원문이 아니라 새로 적은 토막이다.
     new: bool,
 }
 
 impl Run {
+    /// 쪽 자리 표시(`text:soft-page-break`)인가. 글을 고쳐도 그 자리에 그대로 적는다.
+    fn is_mark(&self) -> bool {
+        self.items.is_empty() && !self.raw.is_empty()
+    }
+
     fn of(stack: Vec<usize>, vis: Vec<char>, prefix: &str) -> Run {
         let (raw, items) = encode(&vis, false, false, prefix);
         Run { stack, raw, items, vis, new: true }
@@ -273,6 +278,11 @@ fn runs_in(map: &OdtMap, src: &[u8], want: &str) -> Result<Runs, ErrorCode> {
                     } else {
                         opened.push(out.runs.len());
                     }
+                    continue;
+                }
+                "soft-page-break" if *empty => {
+                    open = false;
+                    out.runs.push(Run { raw: raw.to_owned(), ..blank(&stack) });
                     continue;
                 }
                 "s" if *empty => add.extend(std::iter::repeat_n(Item::Hard(' '), space_run(attrs))),
@@ -388,11 +398,11 @@ fn settle(mut runs: Vec<Run>, want: &[char], prefix: &str) -> Result<Vec<Run>, E
     if reads(&runs) {
         return Ok(runs);
     }
-    soften(&mut runs, want, prefix, |_| true);
+    soften(&mut runs, want, prefix, |r| !r.is_mark());
     if reads(&runs) {
         return Ok(runs);
     }
-    for r in &mut runs {
+    for r in runs.iter_mut().filter(|r| !r.is_mark()) {
         (r.raw, r.items) = encode(&r.vis, false, false, prefix);
     }
     if reads(&runs) {
@@ -426,7 +436,8 @@ fn paint(all: &mut Runs, inks: &Inks, qname: &str, dyes: &Dyes) -> Result<bool, 
         let mut want: Vec<String> = i.chain.as_ref().map_or_else(|| all.names(&own).into_iter().map(str::to_owned).collect(), |c| c.to_vec());
         want.extend(dyes.name(&i.tone)?);
         let stack = restack(&mut all.tags, &own, &[], &want, qname);
-        all.runs = vec![Run::of(stack, Vec::new(), text_prefix(qname))];
+        let marks = std::mem::take(&mut all.runs).into_iter().filter(Run::is_mark).map(|r| Run { stack: Vec::new(), ..r });
+        all.runs = marks.chain([Run::of(stack, Vec::new(), text_prefix(qname))]).collect();
         return Ok(true);
     }
     let given = all.tags.len();
@@ -849,6 +860,9 @@ fn change_one(all: &Runs, runs: Vec<Run>, m: Range<usize>, x: &[char], prefix: &
         if !put.is_empty() {
             moved.typed(put, all.mark(&r.stack));
         }
+        if r.is_mark() {
+            out.push(Run { vis: Vec::new(), ..r.clone() });
+        }
         let r = Run::of(r.stack, r.vis, prefix);
         if r.vis.is_empty() {
             spare.get_or_insert(r);
@@ -860,7 +874,7 @@ fn change_one(all: &Runs, runs: Vec<Run>, m: Range<usize>, x: &[char], prefix: &
         moved.typed(x, String::new());
         out.push(Run::of(Vec::new(), x.to_vec(), prefix));
     }
-    if out.is_empty() {
+    if out.iter().all(Run::is_mark) {
         out.extend(spare);
     }
     out
@@ -963,16 +977,29 @@ pub(super) fn attr_value(v: &str) -> String {
     out
 }
 
-/// 가장 가까운 본문 조각(거리가 같으면 뒤의 것).
+/// 가장 가까운 본문 조각(거리가 같으면 뒤의 것). 화면에 보이지 않는 테두리를 두른 것은 다른 것이 없을 때만이다.
 pub(super) fn nearest_body(map: &OdtMap, i: usize) -> Option<(usize, &Frag)> {
-    map.spans
-        .iter()
-        .enumerate()
-        .filter_map(|(j, s)| match s {
-            Span::Frag(f) if j != i && f.shown && f.kind == FragKind::P && f.list.is_none() => Some((j, f)),
-            _ => None,
-        })
-        .min_by_key(|(j, _)| (j.abs_diff(i), *j < i))
+    let body = |j: usize| map.frag(j).filter(|f| f.shown && f.kind == FragKind::P && f.list.is_none()).map(|f| (j, f));
+    let mut edged = None;
+    for d in 1..map.spans.len().max(i + 1) {
+        for x in [body(i + d), i.checked_sub(d).and_then(body)].into_iter().flatten() {
+            if !map.styles().edged(x.1.style.as_deref()) {
+                return Some(x);
+            }
+            edged = edged.or(Some(x));
+        }
+    }
+    edged
+}
+
+/// `map`이 덮는 칸을 닮은 새 칸의 문단이 스타일을 이을 조각: 목록 밖의 첫 문단. 목록이나 제목만 든 칸이면 없고 기본 스타일을 쓴다. 화면의 새 칸도
+/// 이것을 닮는다(`look.rs`).
+pub(super) fn cell_heir(map: &OdtMap) -> Option<&Frag> {
+    heir_at(map).and_then(|i| map.frag(i))
+}
+
+fn heir_at(map: &OdtMap) -> Option<usize> {
+    map.spans.iter().position(|s| matches!(s, Span::Frag(f) if f.shown && f.kind == FragKind::P && f.list.is_none()))
 }
 
 /// 조각 `near`를 이웃으로 하는 새 문단의 모양. `exact`면 화면의 문단 모양을 아는 쪽의 고침이라 쪽 나눔을 뺀 나머지가 같은 스타일을 쓴다. `heading`이면 제목을 나눈 뒷부분이라 제목 그대로다.
@@ -1298,7 +1325,7 @@ fn write_group(map: &OdtMap, i: usize, g: &Group, edits: &OdtEdits, moved: &mut 
     let inks = |j: usize| edits.inks.get(&Seat::Group(g.at, j));
     let prefix = text_prefix(&f.qname);
     // 첫 조각 전체를 감싼 span: 빈 새 문단도 이것으로 감싼다.
-    let outer: Vec<usize> = match (&f.outer_span, g.runs.runs.first()) {
+    let outer: Vec<usize> = match (&f.outer_span, g.runs.runs.iter().find(|r| !r.is_mark() || !r.stack.is_empty())) {
         (Some(_), Some(r)) => r.stack.iter().take(1).copied().collect(),
         _ => Vec::new(),
     };
@@ -1341,12 +1368,12 @@ fn write_group(map: &OdtMap, i: usize, g: &Group, edits: &OdtEdits, moved: &mut 
         }
         let runs = if !keeps {
             Vec::new()
-        } else if part.is_empty() {
+        } else if part.iter().all(Run::is_mark) {
             let stack = if t.is_empty() { outer.clone() } else { before(c.from) };
             if !t.is_empty() {
                 moved.typed(t, g.runs.mark(&stack));
             }
-            vec![Run::of(stack, t.clone(), prefix)]
+            part.into_iter().chain([Run::of(stack, t.clone(), prefix)]).collect()
         } else {
             change(&g.runs, part, c, t, prefix, moved)
         };
@@ -1442,8 +1469,7 @@ fn table_paras(map: &OdtMap, near: Option<usize>, cell: &ShapeCell, dyes: &Dyes)
 
 /// 새 칸에 놓을 문단들. `map`은 모양을 이어받을 칸의 지도다. `inks`는 문단마다의 모양이다(모르면 비었다).
 pub(super) fn new_cell_paras(map: &OdtMap, texts: &[&str], inks: &[Inks], dyes: &Dyes) -> Result<String, ErrorCode> {
-    let near = map.spans.iter().position(|s| matches!(s, Span::Frag(f) if f.shown && f.kind == FragKind::P));
-    let shape = shape(map, near, false, None, false, dyes.exact())?;
+    let shape = shape(map, heir_at(map), false, None, false, dyes.exact())?;
     // 이웃 칸의 글을 감싼 글자 모양은 잇지 않는다: 새 칸은 그 칸의 문단 스타일대로 시작한다.
     let each = texts.iter().enumerate().map(|(i, t)| (*t, inks.get(i)));
     let bytes = new_paras(&Shape { wrap: None, ..shape }, each, &mut Moved { off: true, ..Moved::default() }, dyes)?;

@@ -1,0 +1,407 @@
+//! LibreOffice와 워드에서 온 odt에 흔한 꼴: 쪽 자리 표시가 든 문단, 겉보기가 같고 이름이 다른 스타일(통째로 굵은 문단, 테두리를 두른 문단), 목록이나
+//! 제목이 든 칸이 있는 표, 목록 항목의 가운데에 놓는 표와 그림. 고친 뒤 화면과 저장본이 같고, 되돌리면 받은 바이트인지 본다.
+//! `cargo test -p bitgeul-core --all-features --test odt_office`
+
+mod odt_kit;
+
+use bitgeul_core::protocol::{BlockKind, CellStep, CharProps, EditCmd, ErrorCode, Placement, SaveState, TableRef, TextPos};
+use bitgeul_core::testkit::png_bytes;
+use odt_kit::{at, cell, h, lo_odt, p, style, table, Bench, THINGS};
+use rhwp::model::control::Control;
+
+fn ins(para: usize, offset: usize, text: &str) -> EditCmd {
+    EditCmd::InsertText { at: at(para, offset), text: text.into() }
+}
+
+fn enter(para: usize, offset: usize) -> EditCmd {
+    EditCmd::SplitParagraph { at: at(para, offset) }
+}
+
+fn kind(from: usize, to: usize, block: BlockKind) -> EditCmd {
+    EditCmd::SetBlockKind { start: at(from, 0), end: at(to, 0), block }
+}
+
+fn grid(para: usize, offset: usize) -> EditCmd {
+    EditCmd::TableCreate { at: at(para, offset), rows: 2, cols: 2 }
+}
+
+/// 그림 넣기.
+fn pic(b: &Bench, para: usize, offset: usize) -> EditCmd {
+    let name = b.m.put_picture_bytes(&b.id, png_bytes(40, 30)).unwrap().name;
+    EditCmd::InsertPicture { at: at(para, offset), name, width: None, height: None, placement: Placement::Inline }
+}
+
+/// 스타일이 `style`인 문단의 수.
+fn uses(body: &str, style: &str) -> usize {
+    let text = &body[body.find("<office:text").unwrap()..];
+    text.matches(&format!("<text:p text:style-name=\"{style}\"")).count()
+}
+
+/// 본문의 글만(글자를 감싼 태그를 뺀 것).
+fn bare(body: &str) -> String {
+    let text = &body[body.find("<office:text").unwrap()..];
+    let mut out = String::new();
+    for (i, part) in text.split('<').enumerate() {
+        let (tag, rest) = if i == 0 { ("", part) } else { part.split_once('>').unwrap() };
+        if !tag.contains("text:span") && i > 0 {
+            out.push_str(&format!("<{tag}>"));
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
+const SOFT: &str = "<text:soft-page-break/>";
+
+/// LibreOffice는 쪽이 바뀌는 자리의 문단에 표시(`text:soft-page-break`)를 적어 둔다. 보이지 않는 표시일 뿐이라 이웃 문단처럼 고쳐지고, 고친 뒤에도
+/// 그 자리에 남는다.
+#[test]
+fn a_page_mark_does_not_lock_its_paragraph() {
+    let span = |s: &str| format!("<text:span text:style-name=\"T1\">{s}</text:span>");
+    let autos = format!("{THINGS}{}", style("text", "T1", "", "", "fo:font-weight=\"bold\" style:font-weight-asian=\"bold\""));
+    let forms = [
+        format!("{SOFT}가나 다라"),
+        format!("가나{SOFT} 다라"),
+        format!("가나 {SOFT}다라"),
+        format!("가나 다라{SOFT}"),
+        format!("{SOFT}{}", span("가나 다라")),
+        format!("{}{SOFT}{}", span("가나"), " 다라"),
+        span(&format!("가{SOFT}나 다라")),
+        span(&format!("{SOFT}가나 다라")),
+        format!("가나 {SOFT} 다라"),
+    ];
+    let steps: [(&str, Vec<EditCmd>); 12] = [
+        ("치기", vec![ins(1, 1, "ABC")]),
+        ("맨 앞에 치기", vec![ins(1, 0, "앞 ")]),
+        ("표시 자리에 치기", vec![ins(1, 2, "새")]),
+        ("맨 끝에 치기", vec![ins(1, 5, " 끝")]),
+        ("걸쳐 지우기", vec![EditCmd::DeleteRange { from: at(1, 1), to: at(1, 4) }]),
+        ("모두 지우고 치기", vec![EditCmd::DeleteRange { from: at(1, 0), to: at(1, 5) }, ins(1, 0, "새 글")]),
+        ("나누기", vec![enter(1, 2)]),
+        ("맨 앞에서 나누기", vec![enter(1, 0)]),
+        ("맨 끝에서 나누고 치기", vec![enter(1, 5), ins(2, 0, "새 글")]),
+        ("앞과 합치기", vec![EditCmd::JoinWithPrevious { at: at(1, 0) }]),
+        ("뒤와 합치고 나누기", vec![EditCmd::JoinWithPrevious { at: at(2, 0) }, enter(1, 5)]),
+        ("굵게", vec![EditCmd::FormatChars { start: at(1, 1), end: at(1, 4), props: CharProps { bold: Some(true), ..CharProps::default() } }]),
+    ];
+    for form in &forms {
+        for (name, cmds) in &steps {
+            let what = format!("{form}: {name}");
+            let b = Bench::new("글.odt", &lo_odt(&autos, &(p("Standard", "앞 글") + &p("Standard", form) + &p("Standard", "뒤 글"))));
+            for c in cmds {
+                b.run(c.clone());
+                b.same(&what);
+            }
+            if !name.contains("모두") {
+                assert_eq!(b.body().matches(SOFT).count(), 1, "{what}: {}", b.body());
+            }
+            b.back();
+        }
+    }
+    // 글이 없는 문단도, 칸 안과 항목도 그렇다.
+    let list = format!("<text:list text:style-name=\"L1\"><text:list-item>{}</text:list-item><text:list-item>{}</text:list-item></text:list>", p("Standard", "하나"), p("Standard", &format!("{SOFT}둘째")));
+    let inside = table("T8", &["A3", "A5"], &[&[&p("Standard", "가"), &(p("Standard", "위") + SOFT + &p("Standard", &format!("{SOFT}아래")))]]);
+    let b = Bench::new("글.odt", &lo_odt(&(autos.clone() + LIST), &(p("Standard", SOFT) + &list + &inside + &p("Standard", "끝"))));
+    b.run(ins(0, 0, "빈 줄"));
+    b.same("빈 문단에 치기");
+    b.run(ins(2, 1, "새"));
+    b.run(enter(2, 2));
+    b.same("항목");
+    b.run(EditCmd::InsertText { at: cell(4, 1, 1, 1), text: "새".into() });
+    b.run(EditCmd::SplitParagraph { at: cell(4, 1, 1, 1) });
+    b.same("칸 안");
+    assert_eq!(b.body().matches(SOFT).count(), 4, "{}", b.body());
+    b.back();
+    // 여러 문단에 거는 목록 명령도 막히지 않는다.
+    let b = Bench::new("글.odt", &lo_odt(THINGS, &(p("Standard", "하나") + &p("Standard", &format!("둘{SOFT}째")) + &p("Standard", "셋"))));
+    for block in [BlockKind::Number, BlockKind::Bullet, BlockKind::Body] {
+        b.run(kind(0, 2, block));
+        b.same("모두 골라 목록");
+    }
+    b.back();
+    // 안에 무엇이 든 이상한 표시는 그대로 잠근다.
+    let b = Bench::new("글.odt", &lo_odt(THINGS, &(p("Standard", "앞") + &p("Standard", "가<text:soft-page-break>나</text:soft-page-break>다"))));
+    assert_eq!(b.m.edit(&b.id, vec![ins(1, 0, "x")]).unwrap_err(), ErrorCode::PartLocked);
+}
+
+/// 번호 목록 스타일 하나(두 수준).
+const LIST: &str = concat!(
+    "<text:list-style style:name=\"L1\"><text:list-level-style-number text:level=\"1\" style:num-suffix=\".\" style:num-format=\"1\"><style:list-level-properties text:space-before=\"1cm\" text:min-label-width=\"0.6cm\"/></text:list-level-style-number>",
+    "<text:list-level-style-number text:level=\"2\" style:num-suffix=\")\" style:num-format=\"a\"><style:list-level-properties text:space-before=\"2cm\" text:min-label-width=\"0.6cm\"/></text:list-level-style-number></text:list-style>",
+);
+
+/// 문단 모양은 같고 글자 모양만 다른 스타일들. 앞의 것이 문서의 첫 문단에 걸린다.
+fn plain_twins() -> [(&'static str, String); 5] {
+    let one = |text: &str| style("paragraph", "P1", "Standard", "", text);
+    [
+        ("굵게", one("fo:font-weight=\"bold\" style:font-weight-asian=\"bold\"")),
+        ("기울임", one("fo:font-style=\"italic\" style:font-style-asian=\"italic\"")),
+        ("16pt", one("fo:font-size=\"16pt\" style:font-size-asian=\"16pt\"")),
+        ("색", one("fo:color=\"#cc0000\"")),
+        ("글꼴", one("style:font-name-asian=\"Noto Sans CJK KR\" fo:background-color=\"#ffff00\"")),
+    ]
+}
+
+/// 통째로 굵은(크거나 붉은) 문단의 끝이나 가운데, 그 뒤 보통 문단의 맨 앞에 그림과 표를 넣어도 저장되고, 이어서 친 글도 저장된다.
+#[test]
+fn a_picture_goes_after_a_paragraph_dressed_as_a_whole() {
+    for (what, auto) in plain_twins() {
+        let bytes = lo_odt(&(THINGS.to_owned() + &auto), &(p("P1", "소제목 글") + &p("Standard", "보통 글") + &p("Standard", "끝")));
+        for (para, offset) in [(0, 5), (0, 3), (0, 0), (1, 0), (1, 2), (1, 4), (2, 0)] {
+            for object in ["그림", "표"] {
+                let name = format!("{what} {para},{offset} {object}");
+                let b = Bench::new("글.odt", &bytes);
+                b.run(if object == "그림" { pic(&b, para, offset) } else { grid(para, offset) });
+                b.same(&name);
+                let last = b.now(|e| odt_kit::lens(e).len()) - 1;
+                b.run(ins(last, 1, " NEW"));
+                b.same(&format!("{name} 뒤에 친 글"));
+                assert!(bare(&b.body()).contains("끝 NEW"), "{name}: {}", b.body());
+                b.back();
+            }
+        }
+        // 굵은 문단 끝에서 Enter로 만든 빈 문단에 넣고, 앞 문단을 지워 합치기도 한다.
+        let b = Bench::new("글.odt", &bytes);
+        b.run(enter(0, 5));
+        b.run(pic(&b, 1, 0));
+        b.same(&format!("{what} Enter 뒤"));
+        b.run(EditCmd::DeleteRange { from: at(0, 2), to: at(0, 5) });
+        b.run(ins(2, 0, "더 "));
+        b.same(&format!("{what} 앞을 지움"));
+        b.back();
+    }
+}
+
+fn row_at(para: u32, row: u16, below: bool) -> EditCmd {
+    EditCmd::TableInsertRow { table: TableRef { section: 0, para, cell: vec![], control: 0 }, row, below }
+}
+
+fn col_at(para: u32, col: u16, right: bool) -> EditCmd {
+    EditCmd::TableInsertCol { table: TableRef { section: 0, para, cell: vec![], control: 0 }, col, right }
+}
+
+/// 본문의 `para`번 문단에 있는 표의 빈 칸들.
+fn blanks(b: &Bench, para: usize) -> Vec<TextPos> {
+    let all = b.now(move |e| {
+        let p = &e.core_for_test().document().sections[0].paragraphs[para];
+        let t = p.controls.iter().find_map(|c| if let Control::Table(t) = c { Some(t) } else { None }).unwrap();
+        t.cells.iter().map(|c| c.paragraphs.iter().all(|p| p.text.is_empty())).collect::<Vec<_>>()
+    });
+    (0..).zip(all).filter(|x| x.1).map(|(i, _)| TextPos { cell: vec![CellStep { control: 0, cell: i, para: 0 }], ..at(para, 0) }).collect()
+}
+
+/// 목록이나 제목이 든 칸의 곁에 줄과 칸을 넣어도 저장되고, 새 칸에 친 글은 문서의 글꼴이다(새 글꼴을 적지 않는다).
+#[test]
+fn rows_go_in_next_to_cells_with_lists_and_headings() {
+    // 워드에서 온 문서처럼 바탕 스타일에 간격이 있고 칸의 문단은 간격이 없다.
+    let autos = format!(
+        "{THINGS}{LIST}{}{}{}",
+        style("paragraph", "PT", "Text_20_body", "fo:margin-top=\"0in\" fo:margin-bottom=\"0in\" fo:line-height=\"100%\" fo:text-align=\"start\"", "fo:font-size=\"11pt\" style:font-size-asian=\"11pt\""),
+        style("paragraph", "PL", "PT", "fo:margin-left=\"0.3in\"", ""),
+        style("paragraph", "PC2", "Text_20_body", "fo:text-align=\"end\"", "fo:color=\"#0000cc\""),
+    );
+    let list = |n: usize| format!("<text:list text:style-name=\"L1\">{}</text:list>", format!("<text:list-item>{}</text:list-item>", p("PL", "항목")).repeat(n));
+    let forms = [
+        ("목록만", list(2)),
+        ("목록 뒤 글", list(1) + &p("PC2", "뒤 글")),
+        ("글 뒤 목록", p("PC2", "앞 글") + &list(1)),
+        ("제목", h(2, "작은 제목")),
+        ("제목과 글", h(2, "작은 제목") + &p("PC2", "글")),
+    ];
+    for (what, form) in &forms {
+        for every in [false, true] {
+            // `every`면 글이 든 칸이 하나도 없다.
+            let text = |s: &str| if every { list(1) } else { p("PT", s) };
+            let grid = table("T8", &["A3", "A5"], &[&[&text("구분"), &text("내용")], &[&text("준비"), form], &[&text("마무리"), &text("정리")]]);
+            let bytes = lo_odt(&autos, &(p("Text_20_body", "앞") + &grid + &p("Text_20_body", "뒤")));
+            for (k, cmd) in [row_at(1, 1, true), row_at(1, 1, false), row_at(1, 2, true), col_at(1, 1, true), col_at(1, 1, false), col_at(1, 0, true)].into_iter().enumerate() {
+                let name = format!("{what} {every} {k}째");
+                let b = Bench::new("글.odt", &bytes);
+                b.run(cmd);
+                b.same(&name);
+                let new = blanks(&b, 1);
+                assert_eq!(new.len(), if k < 3 { 2 } else { 3 }, "{name}");
+                for at in new {
+                    b.run(EditCmd::InsertText { at, text: "새 New 글".into() });
+                }
+                b.same(&format!("{name} 새 칸에 친 글"));
+                let made = bare(&b.body());
+                assert!(made.contains(">새 New 글</text:p>") && !b.body().contains("fo:font-family"), "{name}: {}", b.body());
+                b.back();
+            }
+        }
+    }
+}
+
+/// 첫 문단에만 테두리를 두른 문서. 테두리는 화면에 그리지 않으므로, 새로 생긴 문단이 말없이 두르면 안 된다.
+fn boxed(body: &str) -> Vec<u8> {
+    let autos = format!("{THINGS}{LIST}{}", style("paragraph", "PX", "Text_20_body", "fo:padding=\"0in\" fo:border=\"0.99pt solid #cc0000\"", ""));
+    lo_odt(&autos, &(p("PX", "상자 글") + body))
+}
+
+#[test]
+fn new_paragraphs_do_not_put_on_an_unseen_border() {
+    let list = format!("<text:list text:style-name=\"L1\"><text:list-item>{}</text:list-item><text:list-item>{}</text:list-item></text:list>", p("Text_20_body", "하나"), p("Text_20_body", "둘"));
+    let body = |s: &str| p("Text_20_body", s);
+    let long = body("본문 하나") + &body("본문 둘") + &list + &body("끝");
+    let near = list.clone() + &body("끝");
+    let steps: [(&str, &str, Vec<EditCmd>); 9] = [
+        ("본문 뒤 새 표", &long, vec![grid(2, 4)]),
+        ("목록 뒤 새 표", &long, vec![grid(4, 1)]),
+        ("항목을 본문으로", &long, vec![kind(3, 3, BlockKind::Body)]),
+        ("항목 끝 Enter 두 번", &long, vec![enter(4, 1), enter(5, 0), ins(5, 0, "나온 글")]),
+        ("새 항목", &long, vec![enter(3, 2), ins(4, 0, "새 항목")]),
+        ("본문을 목록으로", &long, vec![kind(1, 2, BlockKind::Number)]),
+        ("상자 바로 뒤 목록에서 나옴", &near, vec![kind(1, 1, BlockKind::Body)]),
+        ("상자 바로 뒤 목록 뒤 새 표", &near, vec![grid(2, 1), ins(4, 0, "글")]),
+        ("상자 바로 뒤 목록 모두 본문으로", &near, vec![kind(1, 2, BlockKind::Body)]),
+    ];
+    for (name, doc, cmds) in steps {
+        let b = Bench::new("글.odt", &boxed(doc));
+        for c in cmds {
+            b.run(c);
+            b.same(name);
+            assert_eq!(uses(&b.body(), "PX"), 1, "{name}: {}", b.body());
+        }
+        b.back();
+    }
+    // 테두리를 두른 문단에서 나뉜 것은 LibreOffice에서처럼 그 테두리를 잇는다.
+    let b = Bench::new("글.odt", &boxed(&long));
+    b.run(enter(0, 2));
+    b.same("상자를 나눔");
+    assert_eq!(uses(&b.body(), "PX"), 2, "{}", b.body());
+    b.back();
+    // 맨 앞의 상자를 줄째 지우면 남은 글은 제 스타일이다.
+    for doc in [long.clone(), body("본문")] {
+        let b = Bench::new("글.odt", &boxed(&doc));
+        b.run(EditCmd::DeleteRange { from: at(0, 0), to: at(1, 0) });
+        b.same("상자를 줄째 지움");
+        assert_eq!(uses(&b.body(), "PX"), 0, "{}", b.body());
+        b.run(ins(0, 0, "새 "));
+        b.same("남은 글에 친 글");
+        assert_eq!(uses(&b.body(), "PX"), 0, "{}", b.body());
+        b.back();
+    }
+}
+
+/// 본문이 모두 테두리를 둘렀으면 새 본문도 그렇다: 다른 본보기가 없다.
+#[test]
+fn a_document_of_boxes_makes_boxes() {
+    let b = Bench::new("글.odt", &boxed(&p("PX", "둘")));
+    b.run(grid(1, 1));
+    b.same("새 표");
+    b.back();
+}
+
+/// 목록 항목의 처음과 가운데에도 표와 그림이 들어간다: 항목이 나뉘고 그 사이에 놓인다. 번호는 화면과 저장본이 같다.
+#[test]
+fn tables_and_pictures_go_into_the_middle_of_an_item() {
+    let item = |s: &str| format!("<text:list-item>{}</text:list-item>", p("Standard", s));
+    let deep = format!("<text:list-item>{}<text:list>{}{}</text:list></text:list-item>", p("Standard", "둘째 항목"), item("안쪽 하나"), item("안쪽 둘"));
+    let lists = [
+        format!("<text:list text:style-name=\"L1\">{}{}{}</text:list>", item("첫째 항목"), item("둘째 항목"), item("셋째 항목")),
+        format!("<text:list text:style-name=\"L1\">{}{deep}{}</text:list>", item("첫째 항목"), item("셋째 항목")),
+    ];
+    for (n, list) in lists.iter().enumerate() {
+        for front in [true, false] {
+            let from = usize::from(front);
+            let body = if front { p("Standard", "앞") } else { String::new() } + list + &p("Standard", "뒤");
+            let bytes = lo_odt(&(THINGS.to_owned() + LIST), &body);
+            let items = if n == 0 { 3 } else { 5 };
+            for para in from..from + items {
+                for offset in [0, 2, 4] {
+                    for object in ["그림", "표"] {
+                        let name = format!("{n} {front} {para},{offset} {object}");
+                        let b = Bench::new("글.odt", &bytes);
+                        let was = b.now(|e| odt_kit::lens(e)[..].iter().sum::<usize>());
+                        b.run(if object == "그림" { pic(&b, para, offset) } else { grid(para, offset) });
+                        b.same(&name);
+                        assert_eq!(b.now(|e| odt_kit::lens(e)[..].iter().sum::<usize>()), was, "{name}");
+                        let last = b.now(|e| odt_kit::lens(e).len()) - 1;
+                        b.run(ins(last, 0, "더 "));
+                        b.same(&format!("{name} 뒤에 친 글"));
+                        b.back();
+                    }
+                }
+            }
+        }
+    }
+    // Enter로 새로 만든 항목도 그렇다.
+    let b = Bench::new("글.odt", &lo_odt(&(THINGS.to_owned() + LIST), &(lists[0].clone() + &p("Standard", "뒤"))));
+    b.run(enter(1, 5));
+    b.run(ins(2, 0, "새 항목"));
+    b.run(grid(2, 0));
+    b.same("새 항목의 맨 앞");
+    b.run(pic(&b, 4, 1));
+    b.same("새 항목의 가운데");
+    b.back();
+    assert_eq!(b.m.save_now(&b.id).unwrap(), SaveState::Saved);
+}
+
+/// 쪽의 맨 위에 놓인 표의 칸에 글을 치거나 문단을 나눠도, 표 뒤의 글은 다시 연 화면과 같은 자리에 있다. 빈 줄에 새로 넣은 표와 받은 표 모두 그렇다.
+#[test]
+fn text_under_a_table_at_the_top_of_a_page_stays() {
+    let fill = |n: usize| (0..n).map(|i| p("Standard", &format!("{i}째 줄"))).collect::<String>();
+    let inside = |para: usize, c: usize, q: usize, o: usize, text: &str| EditCmd::InsertText { at: cell(para, c, q, o), text: text.into() };
+    let host = |b: &Bench| b.now(|e| e.core_for_test().document().sections[0].paragraphs.iter().position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_)))).unwrap());
+    let mut tops = [0; 3];
+    for n in 31..36 {
+        let row: &[&str] = &[&p("Standard", "가"), &p("Standard", "나")];
+        let received = table("T8", &["A3", "A5"], &[row]);
+        for (i, body) in [p("Standard", ""), p("Standard", ""), received].iter().enumerate() {
+            let b = Bench::new("글.odt", &lo_odt(THINGS, &(fill(n) + body + &p("Standard", "끝글"))));
+            if i < 2 {
+                b.run(EditCmd::TableCreate { at: at(n, 0), rows: 1 + i as u16, cols: 2 });
+            }
+            b.same(&format!("{n}줄 뒤의 표 {i}"));
+            let k = host(&b);
+            for cmd in [inside(k, 0, 0, 0, "새"), EditCmd::SplitParagraph { at: cell(k, 0, 0, 1) }, inside(k, 0, 1, 0, "둘째"), inside(k, 1, 0, 0, &"긴 글을 친다 ".repeat(12))] {
+                b.run(cmd.clone());
+                b.same(&format!("{n}줄 뒤의 표 {i}: {cmd:?}"));
+                tops[i] += usize::from(b.now(|e| e.core_for_test().dump_page_items(Some(1)).lines().nth(4).is_some_and(|l| l.contains(" Table "))));
+            }
+            b.back();
+        }
+    }
+    assert!(tops.iter().all(|n| *n > 0), "쪽의 맨 위에 놓인 표가 없다 {tops:?}");
+}
+
+/// 새 쪽의 맨 위에서 그림을 놓은 뒤의 글은 다시 연 화면과 같은 자리에 있다. 문단 간격이 있는 목록에서 그렇다.
+#[test]
+fn text_under_a_picture_at_the_top_of_a_page_stays() {
+    let gap = |more: &str| format!("<style:paragraph-properties fo:margin-top=\"0.1cm\" fo:margin-bottom=\"0.1cm\"{more}/>");
+    let dress = |name: &str, more: &str| format!("<style:style style:name=\"{name}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\">{}</style:style>", gap(more));
+    let autos = [THINGS, LIST, &dress("G", ""), &dress("GP", " fo:break-before=\"page\"")].concat();
+    let list = format!("<text:list text:style-name=\"L1\"><text:list-item>{}</text:list-item><text:list-item>{}</text:list-item></text:list>", p("GP", "항목 하나"), p("G", "항목 둘"));
+    let b = Bench::new("글.odt", &lo_odt(&autos, &(table("T8", &["A3"], &[&[&p("Standard", "가")]]) + &list + &p("Standard", "끝"))));
+    // 항목의 끝에서 Enter를 치고 그 빈 항목에 그림을 놓는다.
+    for cmd in [enter(1, 5), pic(&b, 2, 0), ins(1, 1, "새"), ins(2, 0, "그림 위"), enter(2, 2), ins(3, 1, "가"), ins(5, 2, "글"), EditCmd::DeleteRange { from: at(2, 0), to: at(3, 3) }, ins(2, 0, "위"), ins(1, 1, "글")] {
+        b.run(cmd.clone());
+        b.same(&format!("{cmd:?}"));
+    }
+    b.back();
+}
+
+/// 여러 쪽에 걸친 표에 줄과 칸을 넣고 빼도, 쪽을 넘긴 줄의 글이 다시 연 화면과 같은 자리에 있다. 줄 사이의 쪽 자리 표시는 그대로 남는다.
+#[test]
+fn rows_go_into_a_table_across_pages() {
+    let long: String = (0..45).map(|i| format!("낱말{i} ")).collect();
+    let rows: Vec<[String; 2]> = (0..20).map(|i| [p("Standard", &format!("칸 {i}")), p("Standard", &format!("{long}{i}"))]).collect();
+    let rows: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(String::as_str).collect()).collect();
+    let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+    // HTML에서 온 표처럼 좁은 칸이 있고, 칸의 글이 세로로 가운데에 있다.
+    let column = |name: &str, width: &str| format!("<style:style style:name=\"{name}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{width}\"/></style:style>");
+    let middle = "<style:style style:name=\"CM\" style:family=\"table-cell\"><style:table-cell-properties style:vertical-align=\"middle\" fo:padding=\"0.05cm\"/></style:style>";
+    let autos = [THINGS, middle, &column("N1", "0.75cm"), &column("W1", "15cm")].concat();
+    let table = table("T8", &["N1", "W1"], &rows).replace("table:style-name=\"C\"", "table:style-name=\"CM\"");
+    let table = table.replacen("</table:table-row><table:table-row>", &format!("</table:table-row>{SOFT}<table:table-row>"), 9);
+    let b = Bench::new("글.odt", &lo_odt(&autos, &(p("Standard", "앞") + &table + &p("Standard", "뒤"))));
+    let table = TableRef { section: 0, para: 1, cell: vec![], control: 0 };
+    let cmds = [row_at(1, 3, true), EditCmd::TableDeleteRows { table: table.clone(), top: 12, bottom: 12 }, col_at(1, 1, true), EditCmd::TableDeleteCols { table, left: 0, right: 0 }];
+    for cmd in cmds {
+        b.run(cmd.clone());
+        b.same(&format!("{cmd:?}"));
+    }
+    assert_eq!(b.body().matches(SOFT).count(), 9);
+    b.back();
+}

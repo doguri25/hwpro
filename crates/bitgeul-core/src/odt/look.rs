@@ -6,8 +6,8 @@
 //!
 //! 읽지 못하는 값은 없는 것으로 본다: 모양 때문에 문서를 못 여는 일은 없다.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use super::lists::{ListAt, ListStyle};
 use super::read::{Frag, FragKind, Span, STANDARD};
@@ -63,6 +63,7 @@ struct ParaProps {
     below: Option<i32>,
     line: Option<Line>,
     shade: Option<Option<u32>>,
+    edges: [Option<Option<Stroke>>; 4],
     new_page: Option<bool>,
 }
 
@@ -106,6 +107,8 @@ pub(super) struct Styles {
     first_master: Option<String>,
     /// 목록 스타일. 자동 스타일이 같은 이름의 이름 있는 스타일보다 앞선다.
     pub lists: BTreeMap<String, ListStyle>,
+    /// 테두리를 두른 문단 스타일들. 처음 물을 때 푼다.
+    edged: OnceLock<HashSet<String>>,
 }
 
 /// 길이 → HU(1/7200in). `%`나 모르는 단위면 None.
@@ -258,9 +261,18 @@ impl ParaProps {
         if let Some(v) = get("fo:background-color") {
             self.shade = Some(color(v));
         }
+        borders(a, &mut self.edges);
         if let Some(v) = get("fo:break-before") {
             self.new_page = Some(v == "page");
         }
+    }
+}
+
+/// 왼쪽, 오른쪽, 위, 아래 테두리.
+fn borders(a: &Attrs, slots: &mut [Option<Option<Stroke>>; 4]) {
+    let all = attr(a, "fo:border").map(stroke);
+    for (slot, name) in slots.iter_mut().zip(["fo:border-left", "fo:border-right", "fo:border-top", "fo:border-bottom"]) {
+        *slot = attr(a, name).map(stroke).or(all).or(*slot);
     }
 }
 
@@ -270,10 +282,7 @@ impl CellProps {
         if let Some(v) = get("fo:background-color") {
             self.fill = Some(color(v));
         }
-        let all = get("fo:border").map(stroke);
-        for (slot, name) in self.lines.iter_mut().zip(["fo:border-left", "fo:border-right", "fo:border-top", "fo:border-bottom"]) {
-            *slot = get(name).map(stroke).or(all).or(*slot);
-        }
+        borders(a, &mut self.lines);
         if let Some(v) = get("style:vertical-align") {
             self.valign = Some(match v {
                 "middle" => Some(Valign::Middle),
@@ -480,6 +489,9 @@ impl Styles {
             p.below = t.below.or(p.below);
             p.line = t.line.or(p.line);
             p.shade = t.shade.or(p.shade);
+            for (now, new) in p.edges.iter_mut().zip(t.edges) {
+                *now = new.or(*now);
+            }
         }
         // 쪽 나누기는 그 문단의 스타일에만 걸린 것을 본다: 부모의 것은 이어받지만 드물고, 새 문단마다 쪽이 바뀌어 보이면 안 된다.
         let new_page = self.chain("paragraph", para).last().and_then(|s| s.para.new_page).unwrap_or(false);
@@ -492,9 +504,17 @@ impl Styles {
             below: p.below,
             line: p.line,
             shade: p.shade.flatten(),
+            edges: p.edges.map(Option::flatten),
             new_page,
             list: None,
         }
+    }
+
+    /// 문단 스타일 `style`이 화면에 그리지 않는 테두리를 두르는가. 새 문단은 다른 본보기가 있으면 이런 문단을 닮지 않는다.
+    pub(super) fn edged(&self, style: Option<&str>) -> bool {
+        let own = |s: Option<&str>| self.para_look(s).edges != [None; 4];
+        let all = self.edged.get_or_init(|| self.named.keys().filter(|(family, name)| family == "paragraph" && own(Some(name))).map(|k| k.1.clone()).collect());
+        style.map_or_else(|| own(None), |s| all.contains(s))
     }
 
     /// 목록 안의 문단. 기호와 글의 자리는 목록 스타일이 정한다. 문단의 여백은 LibreOffice가 하는 대로 따른다: 새 방식(`label-alignment`)의 목록에서는
@@ -635,11 +655,15 @@ pub(crate) fn sides(text: &str) -> Vec<usize> {
         .collect()
 }
 
+/// 이보다 많은 문단 모양은 스타일마다 가르지 않는다: 화면 문서의 문단 모양이 많을수록 고칠 때마다 느려지고, 65,535개를 넘을 수 없다.
+const MANY_PARAS: usize = 4_000;
+
 struct Maker<'a> {
     styles: &'a Styles,
     /// 모습이 같아도 감싼 스타일이 다르면 따로 센다: 저장할 때 글자마다 어느 스타일로 감쌀지 화면에서 되읽는다.
     chars: Pool<Root>,
-    paras: Pool<ParaLook>,
+    /// 문단도 스타일의 이름마다 따로 센다: 글자 모양이나 화면에 그리지 않는 테두리만 다른 스타일이 하나로 섞이면 새 문단이 엉뚱한 스타일로 저장된다.
+    paras: Pool<(Option<String>, ParaLook)>,
     /// 문단 스타일 이름 → 문단 모양 번호.
     seen: HashMap<Option<String>, usize>,
 }
@@ -649,13 +673,25 @@ impl Maker<'_> {
         self.chars.id(Root { chain: chain.clone(), side, look: self.styles.char_look(style, chain, side) })
     }
 
+    fn para_id(&mut self, style: Option<&str>, look: ParaLook) -> usize {
+        let own = (self.paras.all.len() < MANY_PARAS).then(|| style.unwrap_or_default().to_owned());
+        self.paras.id((own, look))
+    }
+
+    /// 스타일이 `style`인 빈 문단.
+    fn bare(&mut self, style: Option<&str>) -> BlockLook {
+        let para = self.para_id(style, self.styles.para_look(style));
+        let [rest_latin, rest] = [LATIN, ASIAN].map(|side| self.char_id(style, &Chain::default(), side));
+        BlockLook { para, runs: Vec::new(), rest, rest_latin }
+    }
+
     fn frag(&mut self, f: &Frag) -> BlockLook {
         let style = f.style.as_deref();
         let para = match (&f.list, self.seen.get(&f.style)) {
-            (Some(at), _) => self.paras.id(self.styles.item_look(style, at)),
+            (Some(at), _) => self.para_id(style, self.styles.item_look(style, at)),
             (None, Some(p)) => *p,
             (None, None) => {
-                let p = self.paras.id(self.styles.para_look(style));
+                let p = self.para_id(style, self.styles.para_look(style));
                 self.seen.insert(f.style.clone(), p);
                 p
             }
@@ -701,7 +737,10 @@ impl Maker<'_> {
             let Some(c) = g.cell.map(|c| &t.cells[c]) else { return CellLook::default() };
             let (skin, valign) = self.styles.cell_look(c.style.as_deref());
             let paras = self.flow(&c.map).into_iter().map_while(|f| if let FlowLook::Para(b) = f { Some(b) } else { None });
-            CellLook { paras: paras.collect(), skin, valign }
+            let paras = paras.collect();
+            // 새 칸은 이 칸이 잠겼어도(목록이나 제목이 들어서) 저장본이 이을 스타일을 입는다.
+            let heir = super::blocks::cell_heir(&c.map).map_or(Some(STANDARD), |f| f.style.as_deref());
+            CellLook { paras, skin, valign, heir: Some(self.bare(heir)) }
         };
         t.grid.iter().map(cell).collect()
     }
@@ -717,15 +756,14 @@ pub(super) fn looks(map: &OdtMap, styles: &Styles) -> (Looks, Vec<Root>) {
         shown.binary_search(&near).ok()
     };
     let beside = shown.iter().map(beside).collect();
-    let body = map.spans.iter().find_map(|s| match s {
-        Span::Frag(f) if f.shown && f.kind == FragKind::P && f.list.is_none() => Some(m.frag(f)),
-        _ => None,
-    });
-    let spare = body.map_or_else(|| (m.paras.id(styles.para_look(Some(STANDARD))), m.char_id(Some(STANDARD), &Chain::default(), ASIAN)), |b| (b.para, b.rest));
+    let bodies = || map.spans.iter().filter_map(|s| if let Span::Frag(f) = s { Some(f) } else { None }).filter(|f| f.shown && f.kind == FragKind::P && f.list.is_none());
+    let body = bodies().find(|f| !styles.edged(f.style.as_deref())).or_else(|| bodies().next());
+    let spare = m.bare(body.map_or(Some(STANDARD), |f| f.style.as_deref()));
+    let spare = (spare.para, spare.rest);
     let chars = m.chars.all.iter().map(|r| r.look.clone()).collect();
     let latin = m.chars.all.iter().map(|r| r.side == LATIN).collect();
     let empty = || LevelLook { bullet: None, format: String::new(), digits: 0, first: 1 };
     let lists = styles.lists.values().map(|s| s.levels.iter().map(|l| l.as_ref().map_or_else(empty, |l| l.look.clone())).collect()).collect();
     let starts = (0..).zip(&shown).filter_map(|(b, i)| map.frag(*i)?.list.as_ref().and_then(|l| Some((b, (ListSpot { start: None, ..l.spot }, l.spot.start?))))).collect();
-    (Looks { chars, latin, paras: m.paras.all, blocks, beside, spare: Some(spare), page: styles.page(), lists, starts }, m.chars.all)
+    (Looks { chars, latin, paras: m.paras.all.into_iter().map(|p| p.1).collect(), blocks, beside, spare: Some(spare), page: styles.page(), lists, starts }, m.chars.all)
 }
