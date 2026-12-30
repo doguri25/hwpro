@@ -1,4 +1,5 @@
 // 다른 형식으로 저장 카드의 화면 글. 달라지는 것 하나가 한 줄이다.
+import { ro } from '../export/exportText';
 import type { ConvertNote, ConvertThing, DocFormat } from '../protocol';
 
 /** 바꿔 저장할 수 있는 형식. */
@@ -9,9 +10,9 @@ export const FORMAT_NAMES: Readonly<Record<DocFormat, string>> = { hwp: 'hwp', h
 
 export const CONVERT_TEXT = {
   commandName: '다른형식',
-  commandHint: (to: string) => `${to}로 바꿔 저장`,
+  commandHint: (to: string) => `${to}${ro(to)} 바꿔 저장`,
   choose: '바꿀 형식',
-  title: (to: string) => `${to}로 저장`,
+  title: (to: string) => `${to}${ro(to)} 저장`,
   close: '닫기',
   nameLabel: '파일 이름',
   originalLabel: '이 문서',
@@ -32,7 +33,7 @@ export const CONVERT_TEXT = {
   saved: (name: string, watching = true) => `저장했습니다: ${name}.` + (watching ? ' 지금은 원본을 고치고 있습니다.' : ''),
   open: '바꾼 파일 열기',
   noDoc: '문서를 연 뒤에 쓸 수 있습니다.',
-  noWay: (from: string, to: string) => `${from} 문서는 ${to}로만 바꿔 저장할 수 있습니다.`,
+  noWay: (from: string, to: string) => `${from} 문서는 ${to}${ro(to)}만 바꿔 저장할 수 있습니다.`,
   already: (format: string) => `이미 ${format} 문서입니다. 따로 저장하려면 /사본을 쓰세요.`,
 } as const;
 
