@@ -66,6 +66,22 @@ fn heights_follow_the_saved_file() {
     play("줄바꿈", &doc(&p("Standard", "한글 문단")), vec![ins(1, 0, "\n"), ins(1, 1, "\n"), ins(1, 2, "A"), split(1, 3), ins(2, 0, "\n")]);
 }
 
+/// 새 쪽에서 시작하는 문단에 놓은 새 표의 칸도 그 문단의 글자 모양이고, 저장된다.
+#[test]
+fn a_table_in_a_paragraph_on_a_new_page_is_saved() {
+    let autos = style("paragraph", "PN", "Standard", "fo:break-before=\"page\" fo:text-align=\"center\"", "fo:font-size=\"14pt\" style:font-size-asian=\"14pt\"");
+    for (text, offset) in [("", 0), ("새 쪽 page", 0), ("새 쪽 page", 3)] {
+        let doc = lo_odt(&autos, &(p("Standard", "앞 글") + &p("PN", text) + &p("Standard", "뒤 글")));
+        let grid = EditCmd::TableCreate { at: at(1, offset), rows: 2, cols: 2 };
+        let body = play(&format!("{text} {offset}"), &doc, vec![grid, ins(0, 0, "가")]);
+        assert!(body.contains("style-name=\"PN\""), "쪽 나눔이 사라졌다: {body}");
+    }
+    // 받은 표의 칸에 그런 문단이 있을 때 더한 줄과 칸.
+    let doc = lo_odt(&(autos + THINGS), &(p("Standard", "앞 글") + &table("T8", &["A3", "A5"], &[&[&p("PN", "가 a"), &p("PN", "")]]) + &p("Standard", "뒤 글")));
+    let grid = || TableRef { section: 0, para: 1, cell: vec![], control: 0 };
+    play("줄과 칸", &doc, vec![EditCmd::TableInsertRow { table: grid(), row: 0, below: true }, EditCmd::InsertText { at: cell(1, 2, 0, 0), text: "새 new".into() }, EditCmd::TableInsertCol { table: grid(), col: 0, right: true }]);
+}
+
 /// 간격이 있는 문단이 든 칸에서 엔터를 치거나 줄을 바꾸어도 표의 높이가 저장본과 같다.
 #[test]
 fn a_cell_grows_as_the_saved_file_does() {

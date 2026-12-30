@@ -341,7 +341,7 @@ pub(super) fn check(map: &OdtMap, o: &Object, style: &Option<String>, new: &OdtM
                     return Err("새 표의 문단 스타일");
                 }
                 if let Some(styles) = styles {
-                    let shown = |(f, i): (&&Frag, &Inks)| i.is_empty() || ink::matches(styles, f, &ink::settle(map.styles(), f.style.as_deref(), i));
+                    let shown = |(f, i): (&&Frag, &Inks)| i.is_empty() || ink::matches(styles, f, &ink::settle(styles, f.style.as_deref(), i));
                     if !frags.iter().zip(&s.inks).all(shown) {
                         return Err("새 표의 모양");
                     }
