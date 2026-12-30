@@ -13,6 +13,7 @@
   import { partly, pickedOnly } from './aiSession.svelte';
   import { FORM_TEXT } from '../form/formText';
   import { AI_TEXT, filled } from './aiText';
+  import { pieces, veiled } from './hiddenText';
   import { FADE, ReadDown } from './readDown';
 
   let { session, of, onsend, onlook, onback, inbar, inpaper, tobar }: {
@@ -44,13 +45,6 @@
     return ready.parts.flatMap((p, i) => (filled(p) && !named.has(i) ? [{ p, names: p.labels.map((k) => ready.parts[k]) }] : []));
   });
 
-  /** 눈에 보이지 않는 글자(핵심부 `link::is_hidden`과 같다. 이모지를 잇는 글자는 뺐다). 있다는 것을 글로 적는다. */
-  const HIDDEN = '\\u00ad\\u034f\\u061c\\u115f\\u1160\\u180b-\\u180f\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufeff\\uffa0\\ufff0-\\ufffb\\u{e0000}-\\u{e0fff}';
-  const SPLIT = new RegExp(`(〔[^〔〕]{1,12}〕|[${HIDDEN}]+)`, 'u');
-  /** 가린 자리표, 보이지 않는 글자, 그대로인 글로 나눈다. */
-  const pieces = (text: string) => text.split(SPLIT).map((t, i) => ({ t, kind: i % 2 === 0 ? 'plain' : t[0] === '〔' ? 'masked' : 'hidden' }));
-  const veiled = (text: string) => pieces(text).reduce((n, p) => n + (p.kind === 'hidden' ? [...p.t].length : 0), 0);
-
   /** 양식 채우기의 부탁하는 말은 붙여 넣은 자료고, 줄은 빈칸의 이름이다. */
   const askTag = $derived(ready.kind === 'fill' ? FORM_TEXT.sendAsk : AI_TEXT.sendAsk);
   const sizeOf = (r: typeof ready, bare = false) => (r.kind === 'fill' ? FORM_TEXT.sendSize(r.parts.length, r.chars, r.masked) : AI_TEXT.sendSize(r, bare));
@@ -63,7 +57,8 @@
       ready.rest ? AI_TEXT.reviewPart(ready.rest.count) : '',
       ready.kind === 'review' && !ready.selection ? AI_TEXT.reviewAside : '',
       ready.kind === 'fill' ? FORM_TEXT.sendWhy : '',
-      ready.kind === 'brief' ? AI_TEXT.sendLetter(ready.outside, ready.parts.filter((p) => p.faint).length, veiled(ready.parts.map((p) => p.text).join('\n'))) : '',
+      ready.kind === 'brief' ? AI_TEXT.sendLetter(ready.outside, ready.parts.filter((p) => p.faint).length) : '',
+      card ? AI_TEXT.sendVeiled(veiled([ready.request, ...ready.parts.map((p) => p.text)].join('\n'))) : '',
     ].filter(Boolean).join(' '),
   );
 
@@ -73,7 +68,7 @@
   let items = $state<HTMLElement>();
   const rest = $derived(session.rest);
   /** 띠에서 Enter가 하는 일. 다 보이지 않았으면 통째로 고른 문단만 보내거나 카드로 편다. */
-  const does = $derived(session.asks(ready) ? AI_TEXT.sendOpen : { go: AI_TEXT.sendOk, bare: AI_TEXT.sendBare, hold: AI_TEXT.sendOpen }[rest === null ? 'go' : pickedOnly(ready)]);
+  const does = $derived(session.asks(ready) || veiled(ready.request) ? AI_TEXT.sendOpen : { go: AI_TEXT.sendOk, bare: AI_TEXT.sendBare, hold: AI_TEXT.sendOpen }[rest === null ? 'go' : pickedOnly(ready)]);
   let big = $state(false);
   /** 처음 그리기 전에 크기를 정한다. 그 전에는 아무것도 본 것이 아니다. */
   let sized = false;

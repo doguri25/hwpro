@@ -482,6 +482,30 @@ for (const scene of SCENES) {
   });
 }
 
+test('숨은 글자가 든 문단은 통째로 골라 바로 보내도 숨은 글자의 수를 카드로 먼저 보인다', async ({ page, request, theme }) => {
+  await known(page);
+  const path = await workCopy(request, 'format.hwpx', `send-hidden-${theme}`);
+  await openForEdit(page, theme, path);
+  await clickGlyph(page, '첫', { side: 'before' });
+  await page.keyboard.press('Home');
+  const hidden = [...'SECRET'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('');
+  await page.keyboard.insertText(`받은 글${hidden}입니다. `);
+  await expect.poll(async () => (await lines(request, path))[0]).toContain(hidden);
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await expect(page.locator('.overlay .sel')).toHaveCount(1);
+  const sent = sends(page);
+  const tag = `숨은글자${theme}${test.info().retry}`;
+  await bar(page).fill(`${tag} 짧게 고쳐 줘`);
+  await page.keyboard.press('Enter');
+  await expect(sendCard(page)).toContainText('숨은 글자가 6개 있습니다');
+  await expect(part(page).filter({ hasText: '받은 글' })).toContainText('숨은 글자 6개');
+  expect(sent).toEqual([]);
+  await shot(page, `hidden-card-${theme}`);
+  await readAndSend(page);
+  await expect.poll(async () => (await got(request, tag)).length).toBe(1);
+});
+
 test('긴 문단의 두 글자만 골랐으면 그 문단이 카드에 끝까지 보인 뒤에만 나간다', async ({ page, request, theme }) => {
   test.slow();
   await known(page);
