@@ -409,7 +409,7 @@ export class FormSession {
     const ai = d.of.length > 0 ? carried(found, keysAfter(sheet.blanks, d.of)) : found;
     const picked = Object.fromEntries(Object.entries(d.picked).filter(([k]) => !(k in ai)));
     const unsure = answer.fills.filter((f) => !f.sure).length;
-    this.write(docId, { ai, from, picked, asked: true, note: [FORM_TEXT.found(answer.fills.length, unsure), answer.note].filter(Boolean).join(' ') });
+    this.write(docId, { ai, from, picked, asked: true, note: [FORM_TEXT.found(answer.fills.length, unsure, answer.dropped), answer.note].filter(Boolean).join(' ') });
     if (unseen) this.host.say(FORM_TEXT.arrived, 8000, docId);
   }
 }

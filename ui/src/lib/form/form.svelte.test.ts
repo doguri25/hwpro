@@ -219,13 +219,26 @@ describe('AI로 나머지 찾기', () => {
     expect(s.fake.fillSent.map((r) => r.parts.map((p) => p.text))).toEqual([SENT]);
     expect([!!card(), get('send-card')]).toEqual([true, null]);
     expect(values()).toEqual(['홍길동', '010-1234-5678', '(뺌) 새로 배우고 싶어서', '']);
-    expect(all('form-note')).toEqual([`${FORM_TEXT.found(2, 1)} 확인자의 성을 알 수 없습니다.`]);
+    expect(all('form-note')).toEqual([`${FORM_TEXT.found(2, 1, 0)} 확인자의 성을 알 수 없습니다.`]);
     // 답이 왔다고 문서가 바뀌지는 않는다.
     expect(s.text()).toEqual(PARAS);
     box(2).click();
     flushSync();
     await s.click('form-put');
     expect(s.text()).toEqual(['연수 신청서', '성명: 홍길동', '연락처: 010-1234-5678', '신청 사유: 새로 배우고 싶어서', '확인자 성명:', '끝']);
+  });
+
+  test.each([
+    [{ 연락처: { value: '010-1234-5678', sure: false } }, 2, 'AI가 1곳의 값을 찾았습니다. 자료와 글자가 다르거나 낱말의 일부만 옮긴 1곳은 골라 두지 않았습니다. 맞으면 골라 주세요. 자료와 맞지 않는 값 2개는 뺐습니다.'],
+    [{}, 1, 'AI가 찾은 값 1개는 자료와 맞지 않아 뺐습니다.'],
+    [{}, 0, 'AI가 자료에서 더 찾은 값이 없습니다.'],
+  ])('버린 값이 있으면 그 수를 말한다: %j %d', async (answer, dropped, said) => {
+    const s = await asked(answer);
+    const real = s.fake.aiFill.bind(s.fake);
+    s.fake.aiFill = async (...a) => ({ ...(await real(...a)), dropped });
+    key(bar(), 'Enter');
+    await s.calm();
+    expect(all('form-note')).toEqual([`${said} 확인자의 성을 알 수 없습니다.`]);
   });
 
   test('자료를 바꾸면 AI가 앞의 자료에서 찾은 값은 거둔다. 덧붙이기만 했으면 그대로 둔다', async () => {
@@ -312,7 +325,7 @@ describe('AI로 나머지 찾기', () => {
     await come();
     expect(s.notice()).toBe(FORM_TEXT.arrived);
     await s.command('/채우기');
-    expect([source().value, values(), all('form-note')]).toEqual([MATERIAL, ['010-1234-5678', '배우려고'], [`${FORM_TEXT.found(2, 0)} 확인자의 성을 알 수 없습니다.`]]);
+    expect([source().value, values(), all('form-note')]).toEqual([MATERIAL, ['010-1234-5678', '배우려고'], [`${FORM_TEXT.found(2, 0, 0)} 확인자의 성을 알 수 없습니다.`]]);
     await s.click('form-put');
     expect(s.text().slice(1, 5)).toEqual(['성명: 홍길동', '연락처: 010-1234-5678', '신청 사유: 배우려고', '확인자 성명: 김가온']);
     // 기다리는 것이 없을 때 넣었으면 다음 사람을 위해 비운다.

@@ -47,9 +47,19 @@ export const FORM_TEXT = {
   arrived: 'AI가 값을 찾았습니다. /채우기를 치면 볼 수 있습니다.',
   /** 답을 기다리는 사이 채울 내용이 바뀌었다. */
   changed: '채울 내용이 바뀌어 AI의 답을 쓰지 않았습니다. 다시 찾아 주세요.',
-  /** AI가 찾은 값의 수와, 그 가운데 자료에 적힌 그대로가 아니라 골라 두지 않은 수. */
-  found: (n: number, unsure: number) =>
-    n === 0 ? 'AI가 자료에서 더 찾은 값이 없습니다.' : `AI가 ${num(n)}곳의 값을 찾았습니다.${unsure > 0 ? ` 자료와 글자가 다른 ${num(unsure)}곳은 골라 두지 않았습니다. 맞으면 골라 주세요.` : ''}`,
+  /** AI가 찾은 값의 수와, 그 가운데 자료에 적힌 그대로가 아니라 골라 두지 않은 수, 자료와 맞지 않아(자료에 없는 숫자 따위) 버린 수. */
+  found: (n: number, unsure: number, dropped: number) =>
+    n === 0
+      ? dropped > 0
+        ? `AI가 찾은 값 ${num(dropped)}개는 자료와 맞지 않아 뺐습니다.`
+        : 'AI가 자료에서 더 찾은 값이 없습니다.'
+      : [
+          `AI가 ${num(n)}곳의 값을 찾았습니다.`,
+          unsure > 0 ? `자료와 글자가 다르거나 낱말의 일부만 옮긴 ${num(unsure)}곳은 골라 두지 않았습니다. 맞으면 골라 주세요.` : '',
+          dropped > 0 ? `자료와 맞지 않는 값 ${num(dropped)}개는 뺐습니다.` : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
   sendSize: (blanks: number, chars: number, masked: number) => [`빈칸 ${num(blanks)}곳`, `${num(chars)}자`, masked ? `가림 ${num(masked)}곳` : ''].filter(Boolean).join(' · '),
   /** 보내는 내용 카드. */
   sendWhy: '빈칸의 이름과 채울 내용만 보냅니다. 문서의 다른 글은 보내지 않습니다.',
