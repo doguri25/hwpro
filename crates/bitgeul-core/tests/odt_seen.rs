@@ -251,4 +251,34 @@ fn a_paragraph_on_a_new_page_becomes_a_list_of_its_own() {
         b.same("제목을 거절한 뒤");
     }
     b.back();
+    // 받은 번호 목록 뒤에서는 1부터 새로 센다. 보통 문단은 그 목록에 들어 이어 센다.
+    let list = "<text:list-style style:name=\"L1\"><text:list-level-style-number text:level=\"1\" style:num-suffix=\".\" style:num-format=\"1\"><style:list-level-properties text:space-before=\"1cm\" text:min-label-width=\"0.6cm\"/></text:list-level-style-number></text:list-style>";
+    let items = format!("<text:list text:style-name=\"L1\"><text:list-item>{}</text:list-item><text:list-item>{}</text:list-item></text:list>", p("Standard", "하나"), p("Standard", "둘"));
+    for (next, mark) in [("P2", "1."), ("Standard", "3.")] {
+        let b = Bench::new("글.odt", &lo_odt(&(autos.clone() + list), &(items.clone() + &p(next, "셋") + &p("Standard", "끝"))));
+        b.run(kind(2, 2, BlockKind::Number));
+        b.same(next);
+        assert_eq!(b.now(|e| bitgeul_core::testkit::outline(e.core_for_test())[2].0.clone().unwrap().0), mark, "{next}");
+        b.back();
+    }
+}
+
+/// 그림을 지운 자리가 이웃한 목록에 들면 그림이 쓰던 스타일이 아니라 이웃 항목의 것을 쓴다. 목록 밖에서는 그림의 것이 남는다.
+#[test]
+fn a_place_a_picture_left_can_join_a_list() {
+    let frame = odt_kit::frame("G", "", &["media/a.png"]);
+    let bytes = lo_odt(THINGS, &(p("Standard", "하나") + &p("PC", &frame) + &p("Standard", "둘")));
+    let b = Bench::new("글.odt", &odt_kit::with_media(&bytes, &[("media/a.png", "image/png", &bitgeul_core::testkit::png_bytes(120, 80))]));
+    let kind = |para: usize, block| EditCmd::SetBlockKind { start: at(para, 0), end: at(para, 0), block };
+    b.run(EditCmd::DeletePicture { target: bitgeul_core::protocol::PicRef { section: 0, para: 1, cell: vec![], control: 0 } });
+    b.same("그림을 지움");
+    assert!(b.body().contains("<text:p text:style-name=\"PC\">"), "{}", b.body());
+    b.run(kind(0, BlockKind::Number));
+    b.run(kind(1, BlockKind::Number));
+    b.same("이웃 목록에 듦");
+    b.run(ins(1, "새 글"));
+    b.same("친 글");
+    b.run(kind(1, BlockKind::Body));
+    b.same("목록에서 나옴");
+    b.back();
 }
