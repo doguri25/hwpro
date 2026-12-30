@@ -1011,7 +1011,8 @@
 
   function onescape() {
     // AI가 이 문서의 답을 찾는 중이면 그만두기만 한다(막대 글은 남겨 다시 보낼 수 있게).
-    if (ai.cancel(store.activeId) || giveUpBrief() || giveUpForm()) return;
+    // 한자를 고르던 Esc는 그것만 그만둔다.
+    if (!hanja && (ai.cancel(store.activeId) || giveUpBrief() || giveUpForm())) return;
     // 카드가 떠 있으면 카드만 닫는다(기다리는 동안 막대에 새로 적은 글을 지우지 않게).
     if (aiCardUp) return ai.dismiss();
     if (tab) tab.view.bar = '';
@@ -2480,7 +2481,7 @@
       {#if fan?.open}
         <HistoryFanView bind:this={fanView} {fan} nowMs={fanNow} onrestore={() => void restoreFan(tab.docId)} onclose={closeFan} />
       {/if}
-      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} bind:listHeight={barList} items={barItems} scope={barScope} onpick={(it) => ((barEntered = true), void onpickItem(it))} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? ((barEntered = true), void runCommand(e.text)) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId || briefAi.waiting === tab.docId || formAi.waiting === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === aiPreview.off ? '' : aiPreview.off) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} {onblank} aside={barAside} />
+      <InputBar bind:this={bar} bind:value={tab.view.bar} bind:focused={barFocused} bind:listHeight={barList} items={barItems} scope={barScope} onpick={(it) => ((barEntered = true), void onpickItem(it))} listOnly={hanja !== null} onsubmit={(e) => (e.mode === 'find' ? void replaceEnter() : e.mode === 'command' ? ((barEntered = true), void runCommand(e.text)) : void aiEnter(e.text, e.at))} onlook={(text) => void aiEnter(text)} sending={sendChip} bind:composing={barComposing} busy={ai.askingDoc === tab.docId || briefAi.waiting === tab.docId || formAi.waiting === tab.docId} recording={rec.recording ? fmtClock(rec.ms) : ''} {recStarting} recKeys={keysFor(REC_TEXT.barKeys, isMac)} {voice} onrecord={() => void feature({ kind: 'record', arg: '' })} count={find?.countText ?? ''} note={aiPreview.off ? (notice === aiPreview.off ? '' : aiPreview.off) : detectMode(tab.view.bar) === 'find' ? (find?.whereText ?? '') : ''} live={find?.live ?? ''} {onstep} {onescape} {onblank} aside={barAside} />
       {@const shown = sendCard ?? strip}
       {#if shown}
         <SendCard bind:this={sendView} session={aiPreview} of={shown} onsend={() => void sendFromCard()} onlook={() => void aiEnter(stripPrefix(tab?.view.bar ?? '', 'edit'))} onback={() => (form.shown ? featureLayer?.focusForm() : brief.shown && featureLayer?.focusBrief())} inbar={(el) => el.closest('.bar') !== null} inpaper={(el) => el.matches('.scroller, .surface')} tobar={() => bar?.focus()} />

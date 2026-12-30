@@ -66,19 +66,29 @@ describe('F9', () => {
     expect((await s.paper())[0]).toBe('우리 학교는 안전');
   });
 
-  test.each([1, 2])('한자 글쇠로 띄우고 Esc를 %i번 눌러 그만둔 뒤 이어 치면 낱말은 그대로이고 커서 자리에 들어간다', async (times) => {
+  test.each(['HanjaMode', 'F9', '/한자', '/한자 배울'])('%s(으)로 띄우고 Esc 한 번이면 문서로 돌아간다. 이어 치면 낱말은 그대로이고 커서 자리에 들어간다', async (how) => {
     const s = await open(['우리 학교']);
     await s.caret(0, 5);
-    await s.hit('HanjaMode');
+    if (how.startsWith('/')) await s.say(how);
+    else await s.hit(how);
     await vi.waitFor(() => expect(rows().length).toBeGreaterThan(0));
     await vi.waitFor(() => expect(marks()).toBe(1));
-    for (let i = 0; i < times; i++) await s.hit('Escape');
-    if (document.activeElement !== s.ta()) s.ta().focus();
+    await s.hit('Escape');
+    expect([bar().value, rows(), marks(), document.activeElement]).toEqual(['', [], 0, s.ta()]);
     type(s.ta(), '는');
     await s.calm();
     expect(await s.paper()).toEqual(['우리 학교는']);
     await s.hit('Backspace');
     expect(await s.paper()).toEqual(['우리 학교']);
+  });
+
+  test('조합 중의 Esc는 조합만 거두고 목록은 그대로다', async () => {
+    const s = await open(['우리 학교']);
+    await s.caret(0, 5);
+    await s.hit('F9');
+    await vi.waitFor(() => expect(rows().length).toBeGreaterThan(0));
+    await s.hit('Escape', { isComposing: true });
+    expect([bar().value, rows().length > 0, document.activeElement]).toEqual(['/한자 ', true, bar()]);
   });
 
   test('막대에 /한자가 남아 있어도 다른 낱말에서 누르면 그 낱말을 새로 찾는다', async () => {
