@@ -27,7 +27,7 @@ test('제안 카드는 그 문서에서, 앞에 연 카드와 닫기·끝내기 
   const { docId } = backend.addEditable('a.hwp', ['가나다']);
   const ai = new AiSession(backend, () => {});
   const editor = { revision: 0, composing: '', owes: false, tryBatch: async () => ({ result: null, error: null }) };
-  await ai.send('고쳐', { docId, range: () => ({ from: at(0), to: at(2) }), editor });
+  await ai.send('고쳐', { docId, range: () => ({ from: at(0), to: at(3) }), editor });
   const paper = document.createElement('textarea');
   document.body.append(paper);
   const props = $state({ ai, activeDocId: docId, ahead: false, onpaper: () => paper.focus(), attext: () => document.activeElement === paper });
@@ -104,7 +104,7 @@ async function yielding() {
     for (let i = 0; i < 4; i++) await tick();
   };
   const suggest = async () => {
-    await ai.send('고쳐', { docId, range: () => ({ from: at(0), to: at(2) }), editor });
+    await ai.send('고쳐', { docId, range: () => ({ from: at(0), to: at(12) }), editor });
     await calm();
     said.length = 0;
   };
