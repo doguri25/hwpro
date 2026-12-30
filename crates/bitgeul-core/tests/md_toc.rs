@@ -485,6 +485,79 @@ fn descriptions_and_marks_follow_their_heading() {
     settles(&e, "5", src, None, &src.replace("- [가](#가 \"하나\")\n", "").replace("- [다](#다)\n", "- [다](#다)\n- [라](#라)\n"));
 }
 
+/// 화면의 문단마다의 글.
+fn shown(e: &Env, id: &str) -> Vec<String> {
+    let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let o = out.clone();
+    e.m.engine_for_test(id, move |x: &mut bitgeul_core::engine::DocEngine| *o.lock().unwrap() = (0..).map_while(|p| x.para_rich(p)).map(|r| r.text).collect()).unwrap();
+    let v = out.lock().unwrap().clone();
+    v
+}
+
+/// 글이 없는 줄은 저장되지 않으므로 차례를 알아보는 데 걸리지 않고, 새로 고치면 사라진다.
+#[test]
+fn blank_lines_in_a_toc_are_passed_over() {
+    let e = env();
+    let src = "글\n\n- [가](#가)\n- [나](#나)\n- [라](#라)\n\n뒤\n\n## 가\n\n## 나\n\n## 다\n\n## 라\n";
+    let want = src.replace("- [라]", "- [다](#다)\n- [라]");
+    let empty = |p: u32| EditCmd::DeleteRange { from: pos(p, 0), to: pos(p, 1) };
+    let enter = |p: u32, o: u32| EditCmd::SplitParagraph { at: pos(p, o) };
+    let texts = |d: &Doc| shown(&e, &d.id);
+    for (n, edit) in [empty(1), empty(2), empty(3), enter(1, 1), enter(2, 0), enter(3, 1)].into_iter().enumerate() {
+        for (p, refresh) in [(0, true), (1, true), (2, true), (2, false), (3, true), (4, true)] {
+            let d = e.open_as(&format!("{n} {p} {refresh}.md"), src);
+            d.ok(edit.clone());
+            let blank = d.disk();
+            d.edit(toc(p, None, refresh)).unwrap_or_else(|x| panic!("{edit:?} {p}: {x:?}"));
+            d.saved(&want);
+            assert_eq!(texts(&d), ["글", "가", "나", "다", "라", "뒤", "가", "나", "다", "라"], "{edit:?} {p}");
+            d.undo().saved(&blank).undo().saved(src);
+        }
+    }
+    // 고칠 것이 빈 줄뿐이어도 된다.
+    for (n, edit) in [enter(1, 1), enter(2, 0), enter(4, 1)].into_iter().enumerate() {
+        let d = e.open_as(&format!("그대로 {n}.md"), &want);
+        d.ok(edit.clone());
+        d.ok(toc(2, None, true));
+        d.saved(&want);
+        assert_eq!(texts(&d).len(), 10, "{edit:?}");
+    }
+    // 겹 줄과 설명.
+    let src = "글\n\n- [가](#가 \"하나\")\n  - [나](#나 \"둘\")\n- [다](#다)\n\n## 가\n\n### 나\n\n## 다\n";
+    let d = e.open_as("겹.md", src);
+    d.ok(enter(2, 1));
+    d.ok(toc(0, None, true));
+    d.saved(src);
+    d.ok(empty(3));
+    d.ok(toc(0, None, true));
+    d.saved(src);
+    // 줄이 모두 비었으면 차례가 아니다.
+    let d = e.open_as("모두.md", "글\n\n- [가](#가)\n- [나](#나)\n\n## 가\n\n## 나\n");
+    d.ok(empty(1));
+    d.ok(empty(2));
+    assert_eq!(d.edit(toc(0, None, true)).unwrap_err(), ErrorCode::NoToc);
+}
+
+/// 줄의 글 앞에서 친 Enter로 생긴 빈 줄을 지울 때, 그 뒤의 줄은 받은 바이트 그대로 남는다.
+#[test]
+fn the_line_after_a_split_off_blank_keeps_its_bytes() {
+    let e = env();
+    let src = "글\n\n* [\\- 줄](#--줄 '하나')\n* [1\\. 개요](<#1-개요>)\n    * [`다`](#다)\n\n뒤\n\n## \\- 줄\n\n## 1. 개요\n\n### `다`\n";
+    for lines in [&[1][..], &[2], &[3], &[3, 2, 1]] {
+        for p in 0..6 {
+            let d = e.open_as(&format!("{lines:?} {p}.md"), src);
+            for l in lines {
+                d.ok(EditCmd::SplitParagraph { at: pos(*l, 0) });
+            }
+            let blank = d.disk();
+            d.ok(toc(p, None, true));
+            d.saved(src);
+            assert_eq!(shown(&e, &d.id).len(), 8, "{lines:?} {p}");
+            d.undo().saved(&blank);
+        }
+    }
+}
+
 /// 설명이 있는 줄은 그 제목이 문서에 있는 동안 사라지지 않는다.
 #[test]
 fn a_described_line_stays_while_its_heading_does() {

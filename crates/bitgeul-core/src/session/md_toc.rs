@@ -3,7 +3,8 @@
 //! - 차례는 제목으로 가는 링크만 든 겹 글머리표 목록(`- [제목 글](#이름)`)이다. 표시용 주석이나 쪽 번호는 없다.
 //! - 깊이는 제목의 겹침으로 센다: 건너뛴 수준은 한 단계만 들어간다. 맨 앞의 제목이 하나뿐인 1수준이면 문서의 이름이라 뺀다. 이름이 없는
 //!   제목(기호나 그림뿐)은 가리킬 수 없으므로 없는 것으로 센다.
-//! - **있던 차례**는 글로 알아본다: 이어진 목록의 항목이 모두 `#…` 링크 하나뿐이고, 그 절반 이상이 지금 제목으로 간다.
+//! - **있던 차례**는 글로 알아본다: 이어진 목록의 항목이 모두 `#…` 링크 하나뿐이고, 그 절반 이상이 지금 제목으로 간다. 글이 없는 항목은 저장되지 않으므로
+//!   세지 않고, 새로 고치면 지우거나 다른 줄로 쓴다.
 //! - 새로 고칠 때는 달라진 줄만 고친다. 줄은 제목의 것이다(`own`): 링크가 가는 제목, 아니면 글이 같은 제목, 아니면(제목의 이름이 바뀌었다) 같은
 //!   자리의 제목. 링크의 설명(`"…"`)과 글자 모양은 그 제목을 따라가고, 이미 그 제목으로 가는 링크는 다시 쓰지 않는다. 설명이 있는 줄은 그 제목이
 //!   문서에 있는 동안 남는다.
@@ -60,24 +61,35 @@ struct Line {
     para: usize,
     /// 가리키는 이름(`%XX`를 푼 것).
     name: String,
-    /// 링크 원문.
+    /// 링크 원문. 글이 없는 항목이면 비었다.
     tail: String,
 }
 
-/// 항목이 `#…` 링크 하나뿐이면 그 줄.
-fn line_of(links: &[String], para: usize, row: &Row) -> Option<Line> {
-    if !matches!(row.kind, ParaKind::Item { ordered: false, .. }) || !row.free || row.holds() {
-        return None;
+impl Line {
+    fn is_blank(&self) -> bool {
+        self.tail.is_empty()
     }
-    let mut marks = row.text.marks().map(|m| m.link);
-    let n = marks.next().filter(|n| *n > 0)?;
-    if marks.any(|m| m != n) {
+}
+
+/// 글 전체가 `#…` 링크 하나면 가리키는 이름과 링크 원문.
+fn target(links: &[String], mut marks: impl Iterator<Item = Mark>) -> Option<(String, String)> {
+    let n = marks.next().map(|m| m.link).filter(|n| *n > 0)?;
+    if marks.any(|m| m.link != n) {
         return None;
     }
     let tail = links.get(usize::from(n) - 1)?;
     let address = link_address(tail)?;
     let name = address.strip_prefix('#')?;
-    Some(Line { para, name: crate::link::unescaped(name).unwrap_or_else(|| name.to_owned()), tail: tail.clone() })
+    Some((crate::link::unescaped(name).unwrap_or_else(|| name.to_owned()), tail.clone()))
+}
+
+/// 항목이 `#…` 링크 하나뿐이거나 글이 없으면 그 줄.
+fn line_of(links: &[String], para: usize, row: &Row) -> Option<Line> {
+    if !matches!(row.kind, ParaKind::Item { ordered: false, .. }) || !row.free || row.holds() {
+        return None;
+    }
+    let (name, tail) = if row.is_empty() { Default::default() } else { target(links, row.text.marks())? };
+    Some(Line { para, name, tail })
 }
 
 /// 이어진 목록들(빈 문단은 건너뛴다). 맨 위 항목에서 글머리표·번호가 바뀌거나 원문의 목록이 바뀌면 다른 목록이다.
@@ -132,8 +144,9 @@ fn old_tocs(md: &MdDoc, rows: &[Row], heads: &[Heading], names: &Names, skip: us
         let lines = paras.iter().map(|&p| line_of(&links, p, &rows[p])).collect::<Option<Vec<Line>>>()?;
         let hits = lines.iter().filter(|l| names.find(&l.name).is_some_and(|h| h >= skip) || texts.contains(text_of(&rows[l.para]).as_str())).count();
         // 제목의 이름이 바뀌어도 담던 깊이가 줄지 않게, 깊이는 목록의 모습에서도 읽는다.
-        let depth = paras.iter().filter_map(|&p| rows[p].kind.list_depth()).max().map_or(1, |d| d + 1);
-        (hits > 0 && hits * 2 >= paras.len()).then_some(Old { lines, depth })
+        let filled = || lines.iter().filter(|l| !l.is_blank());
+        let depth = filled().filter_map(|l| rows[l.para].kind.list_depth()).max().map_or(1, |d| d + 1);
+        (hits > 0 && hits * 2 >= filled().count()).then_some(Old { lines, depth })
     };
     lists(md, rows).into_iter().filter_map(old).collect()
 }
@@ -161,6 +174,7 @@ fn owners(rows: &[Row], lines: &[Line], heads: &[Heading], names: &Names) -> Opt
     for i in left {
         match alike.get_mut(text_of(&rows[lines[i].para]).as_str()).and_then(Vec::pop) {
             Some(h) => own[h] = Some(i),
+            None if lines[i].is_blank() => {}
             None if to[i].is_none() => gone.push(i),
             None if told(&i) => return None,
             None => {}
@@ -262,8 +276,27 @@ impl<'a> Plan<'a> {
         Plan { md, rows: rows.to_vec(), cmds: Vec::new() }
     }
 
+    /// 여기까지에서 다시 시작하는 것.
+    fn again(&self) -> Plan<'a> {
+        Plan { md: self.md, rows: self.rows.clone(), cmds: self.cmds.clone() }
+    }
+
     fn len(&self, p: usize) -> u32 {
         self.rows[p].text.len()
+    }
+
+    /// 줄의 글 앞에서 친 Enter는 원래 문단의 자리를 빈 줄에 내주고 글을 새 문단으로 만든다. 그 글을 제자리로 올려야 받은 줄로 남는다.
+    fn settle(&mut self, lines: &mut Vec<Line>, heads: &mut [Heading]) -> Result<(), EngineError> {
+        for i in (0..lines.len()).rev() {
+            let p = lines[i].para;
+            while self.rows[p].is_empty() && self.rows[p].origin != Origin::New && lines.get(i + 1).is_some_and(|n| n.para == p + 1 && self.rows[p + 1].origin == Origin::New) {
+                self.pull(p)?;
+                lines.remove(i);
+                lines[i..].iter_mut().for_each(|l| l.para -= 1);
+                heads.iter_mut().filter(|h| h.para as usize > p).for_each(|h| h.para -= 1);
+            }
+        }
+        Ok(())
     }
 
     fn write(&mut self, p: usize, want: &Want) {
@@ -305,8 +338,13 @@ impl<'a> Plan<'a> {
             self.rows.remove(p);
             return Ok(());
         }
-        // 앞에 이을 문단이 없다: 뒤 문단의 글이 이 문단으로 온다. 이 문단의 자리와 종류가 남으므로 종류를 맞춘다. 저장은 글과 종류가 그대로인 뒤 줄을
-        // 원래 조각으로 본다(`source::settle`).
+        // 앞에 이을 문단이 없다.
+        self.pull(p)
+    }
+
+    /// 줄 `p`를 지우며 뒤 문단의 글을 이 문단으로 올린다. 이 문단의 자리와 종류가 남으므로 종류를 맞춘다. 저장은 글과 종류가 그대로인 뒤 줄을 원래 조각으로
+    /// 본다(`source::settle`).
+    fn pull(&mut self, p: usize) -> Result<(), EngineError> {
         let next = self.rows.get(p + 1).filter(|n| !n.holds()).cloned().ok_or_else(unsupported)?;
         self.cmds.push(EditCmd::DeleteRange { from: at(p, 0), to: at(p + 1, 0) });
         self.rows.remove(p + 1);
@@ -348,12 +386,13 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
-    /// 저장까지 해 보고 다시 읽어, 바라던 줄들이 다른 것이 섞이지 않은 한 목록으로 새로 있는가. `was`는 고치기 전을 같은 길로 읽은 것이다.
-    fn holds(&self, was: &SourceMap, wants: &[Want]) -> bool {
+    /// 저장까지 해 보고 다시 읽어, 바라던 줄들이 다른 것이 섞이지 않은 한 목록으로 새로 있는가. `was`는 고치기 전을 같은 길로 읽은 것이고, `had`면 그 목록이
+    /// 글이 없는 항목만 빼면 이미 그대로였다.
+    fn holds(&self, was: &SourceMap, wants: &[Want], had: bool) -> bool {
         let links = self.md.links();
         md_blocks::try_save(self.md, &self.rows).is_some_and(|now| {
-            let count = |map: &SourceMap| found(map, wants, &links);
-            count(&now) == count(was) + 1 && bare_marks(&now) <= bare_marks(was)
+            let (before, after) = (found(was, wants, &links), found(&now, wants, &links));
+            (after == before + 1 || (had && after > 0 && after == before)) && bare_marks(&now) <= bare_marks(was)
         })
     }
 }
@@ -438,6 +477,7 @@ fn put_caret(pos: TextPos) -> EditCmd {
 pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Option<u8>, refresh: bool) -> Result<Vec<EditCmd>, EngineError> {
     crate::engine::toc_precheck(caret, depth, refresh)?;
     let rows = md_blocks::rows(md, engine);
+    let count = rows.len();
     let p = caret.para as usize;
     if caret.section != 0 || p >= rows.len() {
         return Err(EngineError::bad_position());
@@ -447,14 +487,21 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     let names = Names::new(&heads);
     let title = heads.first().is_some_and(|h| h.level == 1) && heads.iter().filter(|h| h.level == 1).count() == 1;
     let mut skip = usize::from(title);
-    let olds = old_tocs(md, &rows, &heads, &names, skip);
-    let old = match olds.iter().find(|o| caret.cell.is_empty() && o.lines.iter().any(|l| l.para == p)) {
-        None if refresh => Some(olds.first().ok_or_else(|| EngineError::new(ErrorCode::NoToc, "차례로 보이는 목록이 없음"))?),
-        old => old,
-    };
+    let mut olds = old_tocs(md, &rows, &heads, &names, skip);
+    let here = olds.iter().position(|o| caret.cell.is_empty() && o.lines.iter().any(|l| l.para == p));
+    if here.is_none() && refresh && olds.is_empty() {
+        return Err(EngineError::new(ErrorCode::NoToc, "차례로 보이는 목록이 없음"));
+    }
+    let mut old = here.or(refresh.then_some(0)).map(|i| olds.swap_remove(i));
     if old.is_none() && is_list(rows[p].kind) {
         return Err(EngineError::not_editable());
     }
+    let below = old.as_ref().and_then(|o| o.lines.last()).is_some_and(|l| p > l.para);
+    let mut start = Plan::new(md, &rows);
+    if let Some(old) = &mut old {
+        start.settle(&mut old.lines, &mut heads)?;
+    }
+    let (rows, old) = (start.rows.clone(), old.as_ref());
     let lines = old.map_or(&[][..], |o| &o.lines);
     let (own, gone) = owners(&rows, lines, &heads, &names).ok_or_else(unsupported)?;
     let told = |h: usize| own[h].is_some_and(|i| has_title(&lines[i].tail));
@@ -492,10 +539,13 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     adopt(&rows, lines, &heads, &gone, &mut entries, &kept);
     let wants = wants(md, &rows, lines, &heads, &names, &entries)?;
     let item = |d: u8| ParaKind::Item { depth: d - 1, ordered: false };
-    let mut kept = before(&entries, &|i, j| {
+    let same = |i: usize, j: usize| {
         let row = &rows[lines[i].para];
         row.kind == item(wants[j].depth) && row.text.same_look(&wants[j].text)
-    });
+    };
+    let filled: Vec<usize> = (0..lines.len()).filter(|i| !lines[*i].is_blank()).collect();
+    let had = filled.len() == wants.len() && filled.iter().enumerate().all(|(j, i)| same(*i, j));
+    let mut kept = before(&entries, &same);
     let paras: Vec<usize> = lines.iter().map(|l| l.para).collect();
     let (first, last) = (paras[0], paras[paras.len() - 1]);
     // 바로 위가 다른 글머리표 목록이면 그 바로 뒤의 새 줄은 그 목록에 붙는다(첫 줄 앞에 넣은 것도, 첫 줄을 지워 맨 앞이 된 것도): 받은 첫 줄을 새 첫
@@ -504,31 +554,31 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     if kept.first().is_some_and(|&(i, j)| if i == 0 { j > 0 } else { fresh(i) && !fresh(0) }) && below_bullets(&rows, first) {
         kept.remove(0);
     }
-    let mut plan = Plan::new(md, &rows);
+    let mut plan = start.again();
     plan.mend(&paras, &wants, &kept)?;
     if plan.cmds.is_empty() {
         return Ok(vec![put_caret(caret.clone())]);
     }
     let was = md_blocks::try_save(md, &rows).ok_or_else(unsupported)?;
-    if !plan.holds(&was, &wants) {
+    if !plan.holds(&was, &wants, had) {
         // 남긴 줄의 들여쓰기 따위가 맞지 않는다: 첫 줄만 고쳐 쓰고 나머지는 그 목록의 꼴로 새로 넣는다.
-        plan = Plan::new(md, &rows);
+        plan = start.again();
         paras[1..].iter().rev().try_for_each(|&p| plan.remove(p))?;
         plan.insert(Some(first), &wants[1..]);
         plan.write(first, &wants[0]);
-        if !plan.holds(&was, &wants) {
+        if !plan.holds(&was, &wants, had) {
             // 새 목록을 뒤에 넣고 옛 줄을 지운다.
-            plan = Plan::new(md, &rows);
+            plan = start.again();
             plan.insert(Some(last), &wants);
             paras.iter().rev().try_for_each(|&p| plan.remove(p))?;
-            if !plan.holds(&was, &wants) {
+            if !plan.holds(&was, &wants, had) {
                 return Err(unsupported());
             }
         }
     }
     let mut to = caret.clone();
-    if p > last {
-        to.para = (p + plan.rows.len() - rows.len()) as u32;
+    if below {
+        to.para = (p + plan.rows.len() - count) as u32;
     } else if caret.cell.is_empty() && p >= first {
         to = at(first, 0);
     }
@@ -586,7 +636,7 @@ fn lay(md: &MdDoc, rows: Vec<Row>, p: usize, wants: &[Want]) -> Result<Vec<EditC
         p + wants.len() + 1
     };
     let was = md_blocks::try_save(md, &rows).ok_or_else(unsupported)?;
-    if !plan.holds(&was, wants) {
+    if !plan.holds(&was, wants, false) {
         return Err(unsupported());
     }
     let caret = if end < plan.rows.len() { at(end, 0) } else { at(end - 1, plan.len(end - 1)) };
