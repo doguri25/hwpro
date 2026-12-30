@@ -8,11 +8,9 @@
 - 셋째 묶음의 커밋: c9141d3(마크다운 링크와 줄 나눔), cca375f와 d896473(odt 글자 모양과 줄 나눔), aeea331(odt 그림과 새 표).
 - 온전한 마지막 코드는 aeea331이다. 그 뒤로 덜 된 목록 코드를 올렸다가(e2ccab7) 바로 되돌렸으므로(d2cd525) 가지 끝의 코드는 aeea331과 같다.
 
-## 덜 된 것: odt 목록 고치기
+## 끝낸 것: odt 목록 고치기
 
-있는 곳은 커밋 e2ccab7 이다. 이어 하려면 `git revert d2cd525`(되돌린 것을 다시 되돌리기) 또는 `git cherry-pick e2ccab7`.
-
-지금 상태: 짓기는 되고 기존 시험(lib, contract, odt_blocks, odt_read, odt_save, odt_session, odt_table, odt_object, odt_look)은 통과한다. **목록 자체의 시험은 하나도 없고 실제 문서로도 돌려 보지 않았다.** clippy, odt_table_session, 변환 시험, 화면 시험도 이 상태로는 돌리지 않았다.
+이 글을 쓸 때 덜 되었던 것(커밋 e2ccab7)을 가지 `next-list`에서 끝냈다. 시험은 `tests/odt_list.rs`(손으로 돌리는 것 셋: LibreOffice의 번호와 자리를 화면과 견주는 것 둘, 큰 문서에서 시간을 재는 것 하나)와 `tests/odt_look.rs`의 `random_lists_always_save_and_read_back`이다. 무작위 시험은 `LIST_ROUNDS=<바퀴> LIST_SEED=<씨앗>`으로 돌린다. 되는 것과 잠근 것은 `docs/기술문서.md`의 "목록"에 있다.
 
 짜임:
 
@@ -23,18 +21,9 @@
 - `protocol.rs`의 `BlockKind::Same`은 핵심부만 쓰고 JSON에는 나오지 않는다.
 - `testkit::outline`: 문단마다 보이는 기호나 번호와 깊이를 주는 시험 도우미.
 
-남은 일:
-
-1. `tests/odt_list.rs`를 쓴다: 보이기, 글 고치기, Enter와 지우기, 목록 밖으로 나오기, 겹 목록, 이어 세는 목록, 첫 번호를 정한 항목, 새 목록, 되돌리면 받은 바이트, 잘못 엮은 저장본의 거절.
-2. `tests/odt_look.rs`의 무작위 걸음(`roam`)에 목록을 넣는다.
-3. LibreOffice로 열어 번호와 들여쓰기가 화면과 같은지 본다.
-4. 화면: `ui/src/lib/format/docCaps.ts`에서 odt의 `blocks`가 꺼져 있어 글머리표와 번호 단추가 없다. 제목으로 바꾸기는 핵심부가 받지 않으므로 함께 켜면 안 된다. 지금 종류를 알려 주는 `source.rs`의 `block_state`도 odt에는 없다.
-5. 글을 칠 때의 빠르기: 새 항목이 있는 문서는 글자마다 문서 전체를 보는 길로 간다(`typing_fits`). 큰 문서에서 재어 본다.
-6. README, `docs/사용안내.md`, `docs/기술문서.md`, `docs/release/demo-notes.md`의 "odt 목록은 고칠 수 없다"를 고친다.
-
 ## 남은 순서
 
-1. odt 목록 고치기(위).
+1. (끝남) odt 목록 고치기(위).
 2. 마크다운과 odt의 차례 넣기. hwp와 hwpx의 것은 `engine/toc.rs`와 `ui/src/lib/toc/toc.ts`(`/차례`, `/차례 새로`)다. 마크다운은 `md_links::headings`와 `#제목` 링크로 만들 수 있다(`level`에 붙은 `allow(dead_code)`를 뗀다).
 3. hwp와 hwpx의 글상자 안 메모와 각주. rhwp의 한계로 원본 그대로 저장할 수 없으면 억지로 넣지 않고 까닭을 적는다.
 4. 셋째 묶음의 새 기능을 처음부터 다시 훑고, 무작위 시험과 맥, 우분투 전체 시험을 돌린다.
@@ -104,7 +93,7 @@ GitHub에서 돌리는 법: `ci.yml`을 직접 실행(workflow_dispatch)한다. 
 - 글상자 안의 메모와 각주, 세로쓰기 글상자의 글.
 - 머리말의 표에서 칸 안에 표가 또 든 것의 링크: 원본 그대로 저장할 수 없어 잠근다. 한 문단에 각주와 미주가 함께 있는 hwp도 그렇다.
 - 미주의 글과 빈 칸에 링크나 책갈피 달기.
-- 마크다운과 odt의 차례. odt의 목록, 문단 모양, 표 모양 고치기.
+- 마크다운과 odt의 차례. odt의 문단 모양, 표 모양 고치기.
 - 셈식이나 보호된 칸이 든 odt 표의 줄과 칸: 셈식이 자리로 다른 칸을 가리켜 바꾸면 값이 틀어진다.
 - 차례는 필드로 넣지 않아 한/글의 '차례 새로 고침'과 이어지지 않는다.
 - 더 있는 목록은 README와 `docs/release/demo-notes.md`.
