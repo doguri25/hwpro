@@ -100,7 +100,7 @@ fn convert_report() -> ConvertReport {
     notes.extend([Tracked, Script, History, Signature, Font, Page, Columns].map(|what| ConvertNote::Dropped { what }));
     notes.extend([Memo, Slot, Link].map(|what| ConvertNote::Moved { what, count: 1 }));
     notes.extend([ConvertNote::Looks { count: 3 }, ConvertNote::Pages { from: 8, to: 9 }, ConvertNote::Drawn { pages: vec![0, 4] }]);
-    notes.extend([ConvertNote::Flat { what: Listing, count: 4 }, ConvertNote::Flat { what: Raised, count: 2 }, ConvertNote::Lost { what: PageMark, count: 1 }, ConvertNote::Unmerged { count: 2 }, ConvertNote::Beside { count: 3 }]);
+    notes.extend([ConvertNote::Flat { what: Listing, count: 4 }, ConvertNote::Flat { what: Raised, count: 2 }, ConvertNote::Lost { what: PageMark, count: 1 }, ConvertNote::Uncut { count: 1 }, ConvertNote::Outside { count: 2 }, ConvertNote::Unmerged { count: 2 }, ConvertNote::Beside { count: 3 }]);
     ConvertReport { ticket: 1, to: DocFormat::Hwpx, name: "보고.hwpx".into(), notes }
 }
 

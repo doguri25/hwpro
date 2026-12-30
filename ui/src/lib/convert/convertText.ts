@@ -125,5 +125,9 @@ export function convertLine(n: ConvertNote): string {
       return `합친 칸 ${n.count}개가 나뉘고, 글은 첫 칸에 남습니다.`;
     case 'beside':
       return `그림 ${n.count}개는 문서 옆 폴더에 따로 둡니다. 문서를 옮길 때 함께 옮겨 주세요.`;
+    case 'uncut':
+      return `자른 그림 ${n.count}개는 잘라 낸 부분까지 그대로 들어갑니다.`;
+    case 'outside':
+      return `이 문서의 폴더 밖에 있는 그림 ${n.count}개가 새 파일 안에 들어갑니다.`;
   }
 }

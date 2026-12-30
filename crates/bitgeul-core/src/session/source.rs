@@ -98,6 +98,8 @@ pub(crate) struct MdDoc {
     pub(super) tables: BTreeMap<usize, MdBase>,
     /// 그림으로 보인 블록마다(잠긴 것도) 지은 직후의 그림 번호(`engine/md_pic.rs`).
     pub(super) pics: BTreeMap<usize, u16>,
+    /// 그 가운데 문서 폴더 밖에서 읽은 것.
+    outside: BTreeSet<usize>,
     /// 링크 표: 원문의 것(`map.links`) 뒤에 새로 건 것을 잇는다. 더하기만 하므로 번호는 문서를 닫을 때까지 같다. 끝 잠금.
     links: Mutex<Arc<Vec<String>>>,
     /// 열 때 그림을 찾은 폴더.
@@ -316,7 +318,7 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>, folder: Option<&Path>) -> Resul
     drop(bytes);
     let blocks = map.blocks();
     let fits = tables_fit(&blocks);
-    let shown = md_pics::load(&blocks, folder);
+    let (shown, outside) = md_pics::load(&blocks, folder);
     let build: Vec<BuildBlock> = blocks.iter().zip(&fits).enumerate().map(|(i, (b, t))| build_pic_block(b, shown.contains_key(&i)).unwrap_or_else(|| build_block(b, *t))).collect();
     let runs: Vec<_> = blocks.iter().map(|b| b.runs.clone()).collect();
     let quote = |b: &Block| match map.spans.get(b.frag) {
@@ -377,7 +379,7 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>, folder: Option<&Path>) -> Resul
     let map = Arc::new(map);
     let kinds = build.iter().map(BuildBlock::kind).collect();
     let folder = folder.map(Path::to_path_buf);
-    let doc = MdDoc { map: map.clone(), frags, kinds, base, locked, tables, pics, links, folder, placed: Mutex::default(), disk: Mutex::new(map) };
+    let doc = MdDoc { map: map.clone(), frags, kinds, base, locked, tables, pics, outside, links, folder, placed: Mutex::default(), disk: Mutex::new(map) };
     Ok((engine, SourceKind::Markdown(Arc::new(doc))))
 }
 
@@ -733,8 +735,9 @@ fn md_paras(md: &MdDoc, engine: &DocEngine) -> Vec<MdPara> {
         .collect()
 }
 
-/// 화면에 그림으로 보이지 않아 다른 형식으로 가지 못하는 그림(인터넷 주소이거나 읽지 못한 것, 글이나 표 칸에 섞인 것)의 수.
-pub(super) fn unshown(md: &MdDoc, engine: &DocEngine) -> Vec<ConvertNote> {
+/// 다른 형식으로 바꿀 때 그림에 일어나는 일: 화면에 그림으로 보이지 않아 가지 못하는 것(인터넷 주소이거나 읽지 못한 것, 글이나 표 칸에 섞인 것)과
+/// 문서 폴더 밖에서 읽어 와 문서 안에 들어가는 것의 수.
+pub(super) fn picture_notes(md: &MdDoc, engine: &DocEngine) -> Vec<ConvertNote> {
     let blocks = md.map.block_list();
     let images = md.map.images();
     let held = |frag: usize| {
@@ -742,9 +745,12 @@ pub(super) fn unshown(md: &MdDoc, engine: &DocEngine) -> Vec<ConvertNote> {
         images.iter().filter(|at| r.contains(at)).count()
     };
     // 나눈 문단들은 한 블록에서 왔다.
-    let left: BTreeSet<usize> = md_paras(md, engine).iter().filter(|p| p.pic.is_none()).filter_map(MdPara::block).collect();
+    let paras = md_paras(md, engine);
+    let left: BTreeSet<usize> = paras.iter().filter(|p| p.pic.is_none()).filter_map(MdPara::block).collect();
     let count = left.iter().filter_map(|b| blocks.get(*b)).map(|b| held(b.frag)).sum::<usize>() as u32;
-    (count > 0).then_some(ConvertNote::Lost { what: ConvertThing::Picture, count }).into_iter().collect()
+    let outside = paras.iter().filter(|p| md_pics::is_given(md, p) && p.block().is_some_and(|b| md.outside.contains(&b))).count() as u32;
+    let lost = (count > 0).then_some(ConvertNote::Lost { what: ConvertThing::Picture, count });
+    lost.into_iter().chain((outside > 0).then_some(ConvertNote::Outside { count: outside })).collect()
 }
 
 /// 저장할 한 벌을 뜬다(문서 작업 스레드). 한컴 문서는 지금 길(`export_for_save`) 그대로.

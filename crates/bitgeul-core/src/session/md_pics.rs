@@ -6,7 +6,7 @@
 //! - 그림 파일을 먼저 쓰고 문서를 쓴다. 그림을 쓰지 못하면 문서도 그대로 두고, 문서를 쓰지 못하면 이번에 둔 그림과 폴더를 거둔다([`Beside`]).
 //! - 다른 폴더에 저장하거나 사본을 만들면 받은 그림도 새 폴더의 같은 상대 경로에 둔다([`Beside::carry`]). 글은 바꾸지 않는다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,21 +26,31 @@ use super::source::{unsupported, MdDoc, MdPara};
 const MAX_PICS: usize = 300;
 const MAX_BYTES: usize = 100 << 20;
 
-/// 블록마다 문서 폴더에서 읽은 그림. 읽지 못한 것은 들지 않는다.
-pub(super) fn load(blocks: &[Block], folder: Option<&Path>) -> BTreeMap<usize, BuildPic> {
-    let mut out = BTreeMap::new();
-    let Some(folder) = folder else { return out };
+/// 파일 `path`가 폴더 `folder` 밖에 있는가. `../`와 심볼릭 링크를 모두 따라가서 본다.
+fn is_outside(path: &Path, folder: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    !real(path).zip(real(folder)).is_some_and(|(p, f)| p.starts_with(f))
+}
+
+/// 블록마다 문서 폴더에서 읽은 그림과, 그 가운데 폴더 밖에서 온 것. 읽지 못한 것은 들지 않는다.
+pub(super) fn load(blocks: &[Block], folder: Option<&Path>) -> (BTreeMap<usize, BuildPic>, BTreeSet<usize>) {
+    let (mut out, mut outside) = (BTreeMap::new(), BTreeSet::new());
+    let Some(folder) = folder else { return (out, outside) };
     let mut room = MAX_BYTES;
     for (i, pic) in blocks.iter().enumerate().filter_map(|(i, b)| b.pic.as_ref().map(|p| (i, p))) {
         if out.len() >= MAX_PICS {
             break;
         }
-        let read = local_paths(&pic.path, folder).iter().find_map(|p| fsio::read_picture(p, None).ok());
-        let Some(built) = read.filter(|b| b.len() <= room).and_then(|b| build_pic(b, &pic.alt)) else { continue };
+        let read = local_paths(&pic.path, folder).into_iter().find_map(|p| fsio::read_picture(&p, None).ok().map(|b| (p, b)));
+        let Some((path, bytes)) = read.filter(|r| r.1.len() <= room) else { continue };
+        let Some(built) = build_pic(bytes, &pic.alt) else { continue };
         room -= built.bytes.len();
         out.insert(i, built);
+        if is_outside(&path, folder) {
+            outside.insert(i);
+        }
     }
-    out
+    (out, outside)
 }
 
 /// 새로 넣은 그림 하나(저장 한 벌에 담는다).
@@ -224,9 +234,8 @@ impl Beside {
     }
 
     fn carry_one(&mut self, folder: &Path, path: &Path, bytes: &[u8], to: &Path) -> Option<()> {
-        let real = |p: &Path| std::fs::canonicalize(p).ok();
         let names: Vec<_> = path.strip_prefix(folder).ok()?.components().filter(|c| *c != Component::CurDir).collect();
-        let inside = names.iter().all(|c| matches!(c, Component::Normal(_))) && real(path)?.starts_with(real(folder)?);
+        let inside = names.iter().all(|c| matches!(c, Component::Normal(_))) && !is_outside(path, folder);
         let (name, up) = names.split_last().filter(|_| inside)?;
         let mut dir = to.to_owned();
         for c in up {

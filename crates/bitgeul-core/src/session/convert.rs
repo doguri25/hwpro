@@ -62,7 +62,7 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
     engine.ensure_editable()?;
     let (ties, dead_links, lost, about) = match kind {
         SourceKind::Hancom => return source::export(kind, engine).map(Body::Save),
-        SourceKind::Markdown(md) => (md_ties(&md.links(), engine), 0, source::unshown(md, engine), About::default()),
+        SourceKind::Markdown(md) => (md_ties(&md.links(), engine), 0, source::picture_notes(md, engine), About::default()),
         SourceKind::Odt(odt) => {
             let (ties, dead) = odt_ties(odt, engine);
             (ties, dead, odt.unseen(), odt.about())

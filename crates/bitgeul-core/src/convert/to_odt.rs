@@ -23,7 +23,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipWriter};
 
 use super::flow::{Block, Boxed, Flow, Grid, Head, Hide, Openings, Para, Pic, Run, Section, What};
-use super::{About, Picture};
+use super::{About, Picture, Pictures};
 use crate::odt::read::{CONTENT_XML, MANIFEST_XML, MIMETYPE, ODT_MIME};
 use crate::protocol::{ConvertNote, ConvertThing, ErrorCode};
 
@@ -71,8 +71,7 @@ struct Writer<'a> {
     flow: &'a Flow<'a>,
     body: i32,
     styles: Styles,
-    pictures: Vec<Picture>,
-    seen: BTreeMap<u16, usize>,
+    pictures: Pictures,
     left: BTreeMap<ConvertThing, u32>,
     flat: BTreeMap<ConvertThing, u32>,
     texts: Vec<String>,
@@ -184,8 +183,7 @@ pub(super) fn write(flow: &Flow, openings: &Openings, about: &About) -> Result<M
         flow,
         body: flow.body_size(),
         styles: Styles::default(),
-        pictures: Vec::new(),
-        seen: BTreeMap::new(),
+        pictures: Pictures::default(),
         left: flow.left.clone(),
         flat: flow.flat.clone(),
         texts: Vec::new(),
@@ -237,9 +235,7 @@ pub(super) fn write(flow: &Flow, openings: &Openings, about: &About) -> Result<M
     *w.left.entry(ConvertThing::PageMark).or_default() += hidden + if numbered { openings.jumps } else { 0 };
     let mut notes: Vec<ConvertNote> = w.left.iter().filter(|x| *x.1 > 0 && *x.0 != ConvertThing::Columns).map(|(what, count)| ConvertNote::Lost { what: *what, count: *count }).collect();
     notes.extend(w.flat.iter().filter(|x| *x.1 > 0).map(|(what, count)| ConvertNote::Flat { what: *what, count: *count }));
-    if flow.reshaped > 0 {
-        notes.push(ConvertNote::Moved { what: ConvertThing::Picture, count: flow.reshaped });
-    }
+    notes.extend(w.pictures.notes(flow.turned));
     if w.left.contains_key(&ConvertThing::Columns) {
         notes.push(ConvertNote::Dropped { what: ConvertThing::Columns });
     }
@@ -503,24 +499,15 @@ impl Writer<'_> {
     }
 
     fn picture(&mut self, p: &Pic, out: &mut String) {
-        let id = p.of.image_attr.bin_data_id;
-        let k = match self.seen.get(&id) {
-            Some(k) => *k,
-            None => {
-                let Some(pic) = Picture::of(self.flow.doc, id) else {
-                    *self.left.entry(ConvertThing::Picture).or_default() += 1;
-                    return;
-                };
-                self.pictures.push(pic);
-                self.seen.insert(id, self.pictures.len() - 1);
-                self.pictures.len() - 1
-            }
+        let Some(k) = self.pictures.add(self.flow.doc, p) else {
+            *self.left.entry(ConvertThing::Picture).or_default() += 1;
+            return;
         };
         self.frames += 1;
         let (at, style) = self.place(p.place);
         let style = self.styles.name("G", format!(" style:family=\"graphic\" style:parent-style-name=\"Graphics\"><style:graphic-properties{style}/></style:style>"));
         let (w, h) = (mm(i64::from(p.place.width)), mm(i64::from(p.place.height)));
-        let name = picture_name(k, &self.pictures[k]);
+        let name = picture_name(k, &self.pictures.all[k]);
         let _ = write!(
             out,
             "<draw:frame draw:style-name=\"{style}\" draw:name=\"Picture{}\"{at} svg:width=\"{w}\" svg:height=\"{h}\"><draw:image xlink:href=\"{name}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/><svg:desc>{}</svg:desc></draw:frame>",
@@ -769,7 +756,7 @@ impl Writer<'_> {
         for (path, mime) in [(CONTENT_XML, "text/xml"), ("styles.xml", "text/xml"), ("meta.xml", "text/xml")] {
             listed.push_str(&entry(path, mime));
         }
-        for (k, p) in self.pictures.iter().enumerate() {
+        for (k, p) in self.pictures.all.iter().enumerate() {
             listed.push_str(&entry(&picture_name(k, p), mime_of(&p.ext)));
         }
         let manifest = format!(
@@ -781,7 +768,7 @@ impl Writer<'_> {
             ("styles.xml".into(), styles.into_bytes().into()),
             ("meta.xml".into(), meta.into_bytes().into()),
         ];
-        entries.extend(self.pictures.iter().enumerate().map(|(k, p)| (picture_name(k, p), p.bytes.clone())));
+        entries.extend(self.pictures.all.iter().enumerate().map(|(k, p)| (picture_name(k, p), p.bytes.clone())));
         entries.push((MANIFEST_XML.into(), manifest.into_bytes().into()));
         let mut w = ZipWriter::new(Cursor::new(Vec::new()));
         for (name, body) in entries {

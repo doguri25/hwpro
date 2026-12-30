@@ -16,7 +16,7 @@ use std::rc::Rc;
 use rhwp::model::style::CharShape;
 
 use super::flow::{Block, Flow, Grid, Head, Para, Pic, Run, What};
-use super::Picture;
+use super::{Picture, Pictures};
 use crate::engine::build::CODE_FONT;
 use crate::markdown::inline::{self, Mark, Place, Rich, MAX_LINKS, SPACES};
 use crate::markdown::pic::address;
@@ -70,9 +70,7 @@ struct Writer<'a> {
     links: Vec<String>,
     /// 자리표마다 바꿔 끼울 원문.
     slots: Vec<String>,
-    pictures: Vec<Picture>,
-    /// 그림 번호 → `pictures`의 차례.
-    seen: BTreeMap<u16, usize>,
+    pictures: Pictures,
     pieces: Vec<Piece>,
     /// 각주 차례 → 번호.
     numbers: BTreeMap<usize, usize>,
@@ -89,8 +87,7 @@ pub(super) fn write(flow: &Flow, goals: &Goals) -> Made {
         body: flow.body_size(),
         links: Vec::new(),
         slots: Vec::new(),
-        pictures: Vec::new(),
-        seen: BTreeMap::new(),
+        pictures: Pictures::default(),
         pieces: Vec::new(),
         numbers: BTreeMap::new(),
         flat: flow.flat.clone(),
@@ -114,19 +111,17 @@ pub(super) fn write(flow: &Flow, goals: &Goals) -> Made {
     }
     notes.extend(w.left.iter().filter(|x| *x.1 > 0).map(|(what, count)| ConvertNote::Lost { what: *what, count: *count }));
     notes.extend(w.flat.iter().filter(|x| *x.1 > 0).map(|(what, count)| ConvertNote::Flat { what: *what, count: *count }));
-    if flow.reshaped > 0 {
-        notes.push(ConvertNote::Moved { what: ConvertThing::Picture, count: flow.reshaped });
-    }
+    notes.extend(w.pictures.notes(flow.turned));
     if w.unmerged > 0 {
         notes.push(ConvertNote::Unmerged { count: w.unmerged });
     }
     // 마크다운에는 자리가 없는 것들이라 문서가 무엇이든 빠진다.
     notes.push(ConvertNote::Dropped { what: ConvertThing::Font });
     notes.push(ConvertNote::Dropped { what: ConvertThing::Page });
-    if !w.pictures.is_empty() {
-        notes.push(ConvertNote::Beside { count: w.pictures.len() as u32 });
+    if !w.pictures.all.is_empty() {
+        notes.push(ConvertNote::Beside { count: w.pictures.all.len() as u32 });
     }
-    Made { text: w.fill(&text), pictures: w.pictures, notes, headings: w.headings }
+    Made { text: w.fill(&text), pictures: w.pictures.all, notes, headings: w.headings }
 }
 
 /// 보통 글자와 그 위첨자, 아래첨자. 앞의 둘은 어느 글꼴에나 있는 유니코드 첨자 묶음(U+2070~209C와 `¹²³`)의 것뿐이다.
@@ -332,17 +327,9 @@ impl<'a> Writer<'a> {
     }
 
     fn picture(&mut self, p: &Pic) -> Option<usize> {
-        let id = p.of.image_attr.bin_data_id;
-        if let Some(k) = self.seen.get(&id) {
-            return Some(*k);
-        }
-        let Some(pic) = Picture::of(self.flow.doc, id) else {
-            self.lose(ConvertThing::Picture, 1);
-            return None;
-        };
-        self.pictures.push(pic);
-        self.seen.insert(id, self.pictures.len() - 1);
-        Some(self.pictures.len() - 1)
+        let k = self.pictures.add(self.flow.doc, p);
+        self.lose(ConvertThing::Picture, u32::from(k.is_none()));
+        k
     }
 
     fn table(&mut self, t: &Grid) {

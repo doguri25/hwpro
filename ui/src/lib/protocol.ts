@@ -120,7 +120,9 @@ export type ConvertNote =
   /** 나뉘는 합친 칸. */
   | { kind: 'unmerged'; count: number }
   /** 문서 옆 폴더에 따로 두는 그림. */
-  | { kind: 'beside'; count: number };
+  | { kind: 'beside'; count: number }
+  | { kind: 'uncut'; count: number }
+  | { kind: 'outside'; count: number };
 
 /** `doc_convert`의 답. 바꿔 두었을 뿐 파일은 아직 쓰지 않았다. `ticket`은 저장할 때 준다. */
 export interface ConvertReport {
@@ -130,7 +132,7 @@ export interface ConvertReport {
   notes: ConvertNote[];
 }
 
-const CONVERT_KEYS: Readonly<Record<string, string>> = { text: 'count,kind', lost: 'count,kind,what', dropped: 'kind,what', moved: 'count,kind,what', looks: 'count,kind', pages: 'from,kind,to', drawn: 'kind,pages', flat: 'count,kind,what', unmerged: 'count,kind', beside: 'count,kind' };
+const CONVERT_KEYS: Readonly<Record<string, string>> = { text: 'count,kind', lost: 'count,kind,what', dropped: 'kind,what', moved: 'count,kind,what', looks: 'count,kind', pages: 'from,kind,to', drawn: 'kind,pages', flat: 'count,kind,what', unmerged: 'count,kind', beside: 'count,kind', uncut: 'count,kind', outside: 'count,kind' };
 
 function isConvertNote(v: unknown): v is ConvertNote {
   if (typeof v !== 'object' || v === null) return false;
