@@ -13,7 +13,7 @@ use rhwp::model::style::CharShape;
 use super::flow::{Block, Flow, Grid, Head, Para, Pic, Run, What};
 use super::Picture;
 use crate::engine::build::CODE_FONT;
-use crate::markdown::inline::{self, Mark, Place, Rich, MAX_LINKS};
+use crate::markdown::inline::{self, Mark, Place, Rich, MAX_LINKS, SPACES};
 use crate::markdown::pic::address;
 use crate::markdown::{self, escape, FragKind, GridRow, SourceMap};
 use crate::protocol::{ConvertNote, ConvertThing};
@@ -334,7 +334,7 @@ impl<'a> Writer<'a> {
     // ───────── 적기 ─────────
 
     fn line(&self, head: &str, text: &Rich) -> String {
-        let at = Place { head, eol: "\n", indent: "", links: &self.links };
+        let at = Place { head, eol: "\n", indent: "", brk: SPACES, links: &self.links };
         inline::write(&text.tidy(), None, &at).unwrap_or_else(|| {
             // 모양을 적을 수 없으면 글만 적는다.
             let plain = Rich::from(text.text.as_str());

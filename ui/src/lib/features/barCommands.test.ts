@@ -511,6 +511,24 @@ describe('runFeature', () => {
     expect(none.said).toEqual([ANCHOR_TEXT.link.noDoc]);
   });
 
+  test('마크다운에는 링크만 걸고, 없는 제목과 걸 수 없는 주소를 제목으로 말한다. 책갈피와 odt는 까닭을 말한다', async () => {
+    const tabOf = (format: string) => ({ docId: 'd1', name: 'a', format, status: { state: 'ready', pageCount: 1, editable: { editable: true }, save: { state: 'saved' }, originalKept: false, historyCount: 0 } }) as unknown as NonNullable<FeatureCtx['tab']>;
+    const anchor = vi.fn(async () => 'noMark' as const);
+    const { c, said } = ctx({ tab: tabOf('md'), view: { anchor } as unknown as FeatureCtx['view'] });
+    for (const [kind, arg, why, sent] of [
+      ['link', '#없는 제목', ANCHOR_TEXT.link.titleDone.noMark, 1],
+      ['link', '결론', ANCHOR_TEXT.link.titleDone.address, 1],
+      ['bookmark', '둘째', ANCHOR_TEXT.bookmark.noFormat, 1],
+    ] as const) {
+      said.length = 0;
+      expect(await runFeature({ kind, arg }, c)).toBe(false);
+      expect([said, anchor.mock.calls.length]).toEqual([[why], sent]);
+    }
+    const odt = ctx({ tab: tabOf('odt') });
+    expect(await runFeature({ kind: 'link', arg: 'example.com' }, odt.c)).toBe(false);
+    expect(odt.said).toEqual([ODT_FORMAT_NOTE]);
+  });
+
   test('/채울곳은 고칠 수 있는 문서에서만 가고, 갔으면 종이로 돌아간다', async () => {
     const tabOf = (editable: object) => ({ docId: 'd1', name: 'a.hwp', status: { state: 'ready', pageCount: 1, editable, save: { state: 'saved' }, originalKept: false, historyCount: 0 } }) as unknown as NonNullable<FeatureCtx['tab']>;
     const slot = vi.fn(async () => true);

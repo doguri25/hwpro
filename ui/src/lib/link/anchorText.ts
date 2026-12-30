@@ -15,6 +15,15 @@ export const ANCHOR_TEXT = {
     offName: '링크 없음',
     offHint: '글은 두고 링크만 떼기',
     toMark: '책갈피로 가는 링크',
+    /** 책갈피가 없는 형식(마크다운)에서 문서 안의 갈 곳은 제목이다. */
+    toTitle: '제목으로 가는 링크',
+    titleHint: '고른 글에 주소나 제목 걸기',
+    titleDone: {
+      noMark: '이 문서에 그런 제목이 없습니다.',
+      address: '걸 수 없는 주소입니다. 웹 주소(example.com)나 메일 주소를 적으세요. 제목으로 보내려면 제목 앞에 #을 붙입니다.',
+      half: '다른 링크에 반만 걸친 글입니다. 통째로 고르거나 그 밖의 글을 고르세요.',
+      locked: '원본 서식을 지키려고 이 문단의 링크는 바꿀 수 없습니다.',
+    } as Partial<Record<AnchorDone, string>>,
     ask: '걸 주소를 이어 적으세요. 보기: /링크 example.com',
     noDoc: '링크를 걸 문서를 먼저 여세요.',
   },
@@ -30,6 +39,7 @@ export const ANCHOR_TEXT = {
     askDrop: '지울 책갈피의 이름을 이어 적으세요.',
     none: '지울 책갈피가 없습니다.',
     noDoc: '책갈피를 볼 문서를 먼저 여세요.',
+    noFormat: '마크다운에는 책갈피가 없습니다. /링크 뒤에 #과 제목을 적으면 그 제목으로 가는 링크가 됩니다.',
     long: '책갈피의 이름은 100자까지 적을 수 있습니다.',
     nowhere: '그 책갈피의 자리는 보일 수 없습니다.',
     failed: '책갈피를 읽지 못했습니다. 다시 한번 해 보세요.',

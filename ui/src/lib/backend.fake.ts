@@ -1765,7 +1765,8 @@ export class FakeBackend implements AppBackend {
       if (i < 0) throw fail('BAD_POSITION');
       after = { ...before, marks: before.marks.toSpliced(i, 1) };
     }
-    if (format === 'md' || format === 'odt') throw fail('NOT_EDITABLE');
+    // 마크다운에는 링크만 적을 수 있다(핵심부의 답도 같다).
+    if (format === 'odt' || (format === 'md' && c.kind !== 'SetLink')) throw fail('NOT_EDITABLE');
     const zone = this.marginOf(m, at);
     if (zone && m.margins?.[zone]?.end) throw fail('ZONE_UNSUPPORTED');
     if (m.viewOnly || this.locked.get(e.docId)?.has(at.para)) throw fail('PART_LOCKED');

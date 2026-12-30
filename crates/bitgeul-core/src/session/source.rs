@@ -37,10 +37,10 @@ use crate::engine::{BuildBlock, BuildCell, BuildTable, DocEngine, EngineError, E
 use crate::fsio::{self, CommitError, DiskStamp, StageError};
 use crate::markdown::{self, Block, FragKind, Grid, GridRow, MdEdits, NewFrag, Pic, Rich, SourceMap, Span, VerifyFail};
 use crate::odt::{self, OdtMap, SaveError as OdtSaveError};
-use crate::protocol::{TABLE_MAX_COLS, BlockKind, ConvertNote, ConvertThing, DocFormat, DocSource, EditCmd, ErrorCode, FindMatch, HistorySource, PagePictures, SaveReason, SourceLine, TextPos};
+use crate::protocol::{TABLE_MAX_COLS, BlockKind, ConvertNote, ConvertThing, DocBookmarks, DocFormat, DocSource, EditCmd, ErrorCode, FindMatch, HistorySource, PagePictures, SaveReason, SourceLine, TextPos};
 
 use super::odt_blocks::Part;
-use super::{md_blocks, md_cells, md_pics, odt_blocks};
+use super::{md_blocks, md_cells, md_links, md_pics, odt_blocks};
 use super::save::{archive_guard, keep_version, relink_new_doc, ArchiveInfo, Dest, HistoryKept, SaveCtx, SaveDoc, SaveOutcome};
 
 /// 문서의 원문 형식.
@@ -88,7 +88,7 @@ pub(crate) struct MdDoc {
     pub(super) frags: Vec<usize>,
     /// 블록마다 문단 종류.
     pub(super) kinds: Vec<ParaKind>,
-    /// 블록마다 지은 직후의 문단 글과 표시(링크 번호는 `map.links`의 것이고, 문서를 닫을 때까지 바뀌지 않는다).
+    /// 블록마다 지은 직후의 문단 글과 표시(링크 번호는 `links`의 것이다).
     base: Vec<Rich>,
     /// 블록마다 잠김.
     pub(super) locked: Vec<bool>,
@@ -96,6 +96,8 @@ pub(crate) struct MdDoc {
     pub(super) tables: BTreeMap<usize, MdBase>,
     /// 그림으로 보인 블록마다(잠긴 것도) 지은 직후의 그림 번호(`engine/md_pic.rs`).
     pub(super) pics: BTreeMap<usize, u16>,
+    /// 링크 표: 원문의 것(`map.links`) 뒤에 새로 건 것을 잇는다. 더하기만 하므로 번호는 문서를 닫을 때까지 같다. 끝 잠금.
+    links: Mutex<Arc<Vec<String>>>,
     /// 새 그림의 파일 이름. 끝 잠금.
     pub(super) placed: Mutex<md_pics::Placed>,
     /// 마지막으로 읽거나 쓴 바이트의 지도(바꿀 것이 없는지 가린다). 끝 잠금(다른 잠금을 쥔 채 잡지 않는다).
@@ -125,6 +127,21 @@ pub(super) fn grid_of(t: &MdTable, cols: Option<usize>) -> Grid {
 }
 
 impl MdDoc {
+    /// 지금의 링크 표.
+    pub(super) fn links(&self) -> Arc<Vec<String>> {
+        self.links.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// 이 원문(`](주소 "제목")`)의 번호(1부터). 없으면 표에 더한다. 표가 가득 찼으면 `None`.
+    pub(super) fn link_number(&self, tail: String) -> Option<u16> {
+        let mut links = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        let at = links.iter().position(|l| *l == tail).unwrap_or_else(|| {
+            Arc::make_mut(&mut links).push(tail);
+            links.len() - 1
+        });
+        u16::try_from(at + 1).ok()
+    }
+
     fn disk(&self) -> Arc<SourceMap> {
         self.disk.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -343,9 +360,10 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>, folder: Option<&Path>) -> Resul
         base.push(text);
     }
     let frags = blocks.iter().map(|b| b.frag).collect();
+    let links = Mutex::new(Arc::new(map.links().to_vec()));
     let map = Arc::new(map);
     let kinds = build.iter().map(BuildBlock::kind).collect();
-    let doc = MdDoc { map: map.clone(), frags, kinds, base, locked, tables, pics, placed: Mutex::default(), disk: Mutex::new(map) };
+    let doc = MdDoc { map: map.clone(), frags, kinds, base, locked, tables, pics, links, placed: Mutex::default(), disk: Mutex::new(map) };
     Ok((engine, SourceKind::Markdown(Arc::new(doc))))
 }
 
@@ -418,11 +436,7 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
         return md_pics::expand(md, engine, &cmds);
     }
     // 표 칸에서는 Enter가 칸 안의 줄 나눔(`<br>`)이고 정렬은 세로줄 전체의 것이다.
-    let cmds = md_cells::spell(engine, cmds);
-    // 문단에는 줄 나눔이 없다(문단 끝의 줄 나눔은 마크다운에 적을 수 없다).
-    if cmds.iter().any(|c| is_line_break(c) && md_cells::cell_of(c).is_none()) {
-        return Err(unsupported());
-    }
+    let cmds = md_links::spell(md, engine, md_cells::spell(engine, cmds))?;
     let text_cmd = |c: &EditCmd| {
         matches!(
             c,
@@ -525,10 +539,32 @@ pub(crate) fn link_at(kind: &SourceKind, engine: &mut DocEngine, page: u32, x: f
     match kind {
         SourceKind::Markdown(md) => {
             let n = engine.link_mark_at(page, x, y)?;
-            Ok(n.and_then(|n| md.map.links().get(usize::from(n) - 1)).and_then(|tail| markdown::link_address(tail)))
+            Ok(n.and_then(|n| md.links().get(usize::from(n) - 1).cloned()).and_then(|tail| markdown::link_address(&tail)))
         }
         SourceKind::Hancom | SourceKind::Odt(_) => engine.link_at(page, x, y),
     }
+}
+
+/// 범위에 닿은 링크 하나의 주소(`FormatState.link`). 한글 문서의 것은 엔진이 이미 답했다.
+pub(crate) fn link_state(kind: &SourceKind, engine: &DocEngine, start: &TextPos, end: &TextPos) -> Option<String> {
+    let SourceKind::Markdown(md) = kind else { return None };
+    md_links::state(md, engine, start, end)
+}
+
+/// `#이름`으로 가는 링크의 자리: 한글 문서는 책갈피, 마크다운은 제목.
+pub(crate) fn link_target(kind: &SourceKind, engine: &DocEngine, name: &str) -> Option<TextPos> {
+    match kind {
+        SourceKind::Markdown(_) => md_links::heading_named(engine, name).map(|h| TextPos { section: 0, para: h.para, offset: 0, cell: vec![] }),
+        SourceKind::Hancom | SourceKind::Odt(_) => engine.bookmark_named(name),
+    }
+}
+
+/// 문서 안에서 링크가 갈 수 있는 자리의 목록: 한글 문서는 책갈피, 마크다운은 제목(달고 지우는 것이 아니라 `fixed`다).
+pub(crate) fn bookmarks(kind: &SourceKind, engine: &mut DocEngine) -> Result<DocBookmarks, EngineError> {
+    let SourceKind::Markdown(_) = kind else { return engine.bookmarks() };
+    let at = |para| TextPos { section: 0, para, offset: 0, cell: vec![] };
+    let found = md_links::headings(engine).into_iter().map(|h| (h.text, at(h.para), false)).collect();
+    Ok(engine.bookmark_list(found))
 }
 
 /// 조합 글(입력기)을 넣기 전에 본다(마크다운·ODT). 잠긴 조각이면 `PART_LOCKED`. 빈 글(취소)은 늘 받는다.
@@ -619,7 +655,7 @@ pub(crate) struct MdPara {
 impl MdPara {
     /// 저장할 것이 없는 문단.
     fn is_blank(&self) -> bool {
-        !self.holds() && self.text.is_empty()
+        !self.holds() && self.text.is_void()
     }
 
     /// 표나 그림이 차지한 문단인가.
@@ -741,7 +777,7 @@ pub(crate) fn plan(md: &MdDoc, paras: &[MdPara], names: Option<&md_pics::Names>)
     if names.is_some() && paras.iter().any(|p| !md_pics::is_given(md, p) && p.pic.is_some_and(|b| name_of(b).is_none())) {
         return Err("이름 없는 새 그림");
     }
-    let mut edits = MdEdits::default();
+    let mut edits = MdEdits { links: md.links().to_vec(), ..MdEdits::default() };
     for b in (0..n).filter(|b| !seen[*b]) {
         if md.locked[b] {
             return Err("잠긴 조각이 사라짐");
@@ -799,7 +835,7 @@ pub(crate) fn plan(md: &MdDoc, paras: &[MdPara], names: Option<&md_pics::Names>)
         }
         // 원래 조각으로 볼 문단: 글과 종류가 그대로인 것, 없으면 종류가 같은 첫 글, 없으면 첫 글. 딸린 문단은 앞에 새 글을
         // 두면 매달릴 항목이 없을 수 있어(`- - 가`) 늘 첫 글이 그 자리를 잇는다.
-        let find = |f: &dyn Fn(&MdPara) -> bool| paras.iter().position(|p| !p.text.is_empty() && !p.holds() && f(p));
+        let find = |f: &dyn Fn(&MdPara) -> bool| paras.iter().position(|p| !p.is_blank() && !p.holds() && f(p));
         let same = |p: &MdPara| p.kind == kind;
         let alone = !matches!(kind, ParaKind::Follow { .. } | ParaKind::Item { depth: 1.., .. });
         let Some(k) = find(&|p| alone && same(p) && p.text.same_look(base)).or_else(|| find(&same)).or_else(|| find(&|_| true)) else {

@@ -111,7 +111,7 @@ fn is_hangul(c: char) -> bool {
 }
 
 /// `%XX`를 푼다. 꼴이 틀렸거나 UTF-8이 아니면 `None`.
-fn unescaped(s: &str) -> Option<String> {
+pub(crate) fn unescaped(s: &str) -> Option<String> {
     let mut out = Vec::with_capacity(s.len());
     let mut bytes = s.bytes();
     while let Some(b) = bytes.next() {

@@ -42,12 +42,12 @@ export const isAnchorBar = (raw: string): boolean => [LINK_BAR, BOOKMARK_BAR].so
 const has = (name: string, query: string) => name.toLowerCase().includes(query.toLowerCase());
 const value = (b: BookmarkItem) => (b.page === null ? {} : { value: B.page(b.page + 1) });
 
-/** `/링크 ` 뒤의 줄. `now`는 고른 글(커서)에 걸린 주소다. 주소를 적는 동안에는 줄이 없어 Enter가 적은 주소를 그대로 보낸다. */
-export function linkRows(arg: string, marks: readonly BookmarkItem[], now: string | undefined): CommandItem[] {
+/** `/링크 ` 뒤의 줄. `now`는 고른 글(커서)에 걸린 주소다. `marks`는 문서 안의 갈 곳이고, 책갈피가 없는 형식이면(`titles`) 제목이다. 주소를 적는 동안에는 줄이 없어 Enter가 적은 주소를 그대로 보낸다. */
+export function linkRows(arg: string, marks: readonly BookmarkItem[], now: string | undefined, titles = false): CommandItem[] {
   const s = arg.trim();
   const always = true;
   const off: CommandItem[] = now === undefined ? [] : [{ id: 'link:off', name: L.offName, hint: L.offHint, always }];
-  const to = (list: readonly BookmarkItem[]) => list.map((b): CommandItem => ({ id: `link:mark:${marks.indexOf(b)}`, name: `${L.commandName} #${b.name}`, hint: L.toMark, ...value(b), always }));
+  const to = (list: readonly BookmarkItem[]) => list.map((b): CommandItem => ({ id: `link:mark:${marks.indexOf(b)}`, name: `${L.commandName} #${b.name}`, hint: titles ? L.toTitle : L.toMark, ...value(b), always }));
   if (s === '') return [{ id: 'link:guide', name: L.guideName, hint: now === undefined ? L.guideHint : L.now(now), always }, ...off, ...to(marks)];
   if (OFF.some((o) => o.startsWith(s))) return off;
   if (!s.startsWith('#') && readLink(s).kind !== 'bad') return [];

@@ -439,6 +439,11 @@ impl DocEngine {
                 found.push((name.to_string(), TextPos { offset: spot(p, c), ..here.clone() }, droppable(p, c)));
             }
         });
+        Ok(self.bookmark_list(found))
+    }
+
+    /// 찾은 것(이름, 자리, 지울 수 있는 표지인가)들의 쪽을 찾아 목록으로.
+    pub(crate) fn bookmark_list(&mut self, mut found: Vec<(String, TextPos, bool)>) -> DocBookmarks {
         let total = found.len() as u32;
         found.truncate(LIST_MAX);
         let base = if self.editability.editable && !found.is_empty() { self.ensure_base().ok() } else { None };
@@ -457,7 +462,7 @@ impl DocEngine {
                 b.page = b.at.as_ref().and_then(|at| self.memo_page(at, &mut on));
             }
         }
-        Ok(DocBookmarks { doc_id: String::new(), revision: self.revision, total, bookmarks })
+        DocBookmarks { doc_id: String::new(), revision: self.revision, total, bookmarks }
     }
 
     /// 책갈피 `name`의 자리. 없거나 커서를 둘 수 없는 자리면 `None`.

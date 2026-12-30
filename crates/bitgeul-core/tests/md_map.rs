@@ -126,12 +126,15 @@ fn check_map(name: &str, bytes: &[u8], map: &SourceMap) {
         assert_eq!(f.kind, b.kind, "{name}");
         assert!(!b.text.contains('\r'), "{name}: 화면 글에 CR");
         if f.editable && b.table.is_none() {
-            // 고칠 수 있는 조각의 글은 한 줄이고, 원문의 줄바꿈마다 그 자리를 아는 빈칸이 하나 있다(W3).
-            assert!(!b.text.contains('\n'), "{name}: 고칠 수 있는 글에 줄바꿈");
+            // 고칠 수 있는 조각의 글에는 원문의 줄바꿈마다 그 자리를 아는 빈칸이나 줄 나눔이 하나 있다(W3). `<br>`은 줄바꿈 없이도 줄을 나눈다.
             let slice = std::str::from_utf8(&bytes[f.range.clone()]).unwrap();
-            let lines = slice.replace("\r\n", "\n").matches(['\n', '\r']).count();
-            let breaks: Vec<char> = b.rich().chars().filter(|(_, m)| m.soft).map(|(c, _)| c).collect();
-            assert_eq!(breaks, vec![' '; lines], "{name}: {slice:?}");
+            let slice = slice.replace("\r\n", "\n").replace('\r', "\n");
+            let br = |s: &str| s.matches("<br").count();
+            let joined = slice.split('\n').filter(|l| l.trim_end().ends_with("<br>") || l.trim_end().ends_with("<br/>")).count().min(slice.matches('\n').count());
+            let rich = b.rich();
+            assert!(rich.chars().all(|(c, m)| !m.soft || c == ' '), "{name}: {slice:?}");
+            let breaks = rich.chars().filter(|(c, m)| m.soft || *c == '\n').count();
+            assert_eq!(breaks, slice.matches('\n').count() + br(&slice) - joined, "{name}: {slice:?}");
         }
     }
 }
@@ -463,7 +466,7 @@ fn inline_markup_para_is_locked() {
     let b = block_by_text(&map, "이 문단은 여든 칸에서 줄을 접어 썼다. 다음 줄로 이어지는 글이 한 문단을 이룬다. 마지막 줄은 여기까지다.");
     assert!(frag_of(&map, &b).editable, "접어 쓴 문단");
     let hard = map.blocks().into_iter().find(|b| b.text.starts_with("줄 끝 공백 두 개로")).unwrap();
-    assert!(!frag_of(&map, &hard).editable, "강제 줄바꿈은 잠근다");
+    assert!(frag_of(&map, &hard).editable, "굳은 줄바꿈은 줄 나눔이다");
 
     let map = parse_ok("빽빽한 항목", "- 가 **굵**\n- 꾸밈 없음\n".as_bytes());
     let b = block_by_text(&map, "가 굵");

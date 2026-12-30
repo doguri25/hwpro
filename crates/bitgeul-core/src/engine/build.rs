@@ -69,11 +69,6 @@ impl BuildBlock {
         }
     }
 
-    /// 줄바꿈을 문단 안 줄바꿈으로 지키는 블록인가.
-    fn keeps_newlines(&self) -> bool {
-        matches!(self, BuildBlock::Code { .. } | BuildBlock::Locked { .. })
-    }
-
     /// 이 블록의 문단 종류. 잠긴 글은 본문 모양이다.
     pub fn kind(&self) -> ParaKind {
         match self {
@@ -398,9 +393,8 @@ pub(super) fn fail(e: HwpError) -> ErrorCode {
     ErrorCode::EditFailed
 }
 
-/// 블록 글을 문단 글로: 제어 문자(탭 빼고)를 걸러 낸다. 코드·잠긴 글은 줄바꿈(CRLF·CR은 LF로)을 지키고,
-/// 다른 블록은 줄바꿈을 공백 하나로 바꾼다(마크다운 문단 안 줄바꿈은 공백으로 보이는 것과 같다).
-pub(crate) fn clean_text(text: &str, keep_newlines: bool) -> String {
+/// 블록 글을 문단 글로: 제어 문자(탭 빼고)를 걸러 낸다. 줄바꿈(CRLF·CR은 LF로)은 문단 안의 줄 나눔이다. 원문에서 빈칸으로 읽히는 줄바꿈은 부르는 쪽이 이미 빈칸으로 바꿨다.
+pub(crate) fn clean_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -409,7 +403,7 @@ pub(crate) fn clean_text(text: &str, keep_newlines: bool) -> String {
                 if c == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                out.push(if keep_newlines { '\n' } else { ' ' });
+                out.push('\n');
             }
             '\t' => out.push('\t'),
             c if c.is_control() => {}
@@ -474,7 +468,7 @@ fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[V
             core.split_paragraph_native(0, i - 1, len, None).map_err(fail)?;
         }
         let ids = sheet.ids(b.kind())?;
-        let text = clean_text(b.text(), b.keeps_newlines());
+        let text = clean_text(b.text());
         if text.is_empty() {
             // 글이 없으면 줄 배치를 다시 재는 길로 문단 모양을 바꾼다(나누기가 물려준 줄 높이를 고친다).
             let inherited = core.document().sections[0].paragraphs[i].para_shape_id;
@@ -739,8 +733,7 @@ mod tests {
 
     #[test]
     fn clean_text_drops_controls_keeps_tab() {
-        assert_eq!(clean_text("가\u{0}나\t다\u{1F}라", false), "가나\t다라");
-        assert_eq!(clean_text("a\r\nb\rc\nd", false), "a b c d");
-        assert_eq!(clean_text("a\r\nb\rc\nd", true), "a\nb\nc\nd");
+        assert_eq!(clean_text("가\u{0}나\t다\u{1F}라"), "가나\t다라");
+        assert_eq!(clean_text("a\r\nb\rc\nd"), "a\nb\nc\nd");
     }
 }

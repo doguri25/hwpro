@@ -330,7 +330,7 @@ impl<'a> Writer<'a> {
         if new.is_empty() {
             return Some(Some(String::new()));
         }
-        let at = inline::Place { head: CELL, eol: "\n", indent: "", links: self.links };
+        let at = inline::Place { head: CELL, eol: "\n", indent: "", brk: inline::SPACES, links: self.links };
         let was = was.as_ref().filter(|(r, _)| !r.is_empty());
         inline::write(new, was.map(|(r, s)| (r, *s)), &at).map(Some)
     }

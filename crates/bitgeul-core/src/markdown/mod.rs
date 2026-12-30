@@ -8,7 +8,7 @@ pub mod pic;
 pub mod table;
 pub mod write;
 
-pub(crate) use inline::{link_address, CHECKS};
+pub(crate) use inline::{link_address, link_tail, CHECKS};
 pub use inline::{Mark, Rich};
 pub use map::{Block, Eol, Frag, FragKind, SourceMap, Span, MAX_MD_BYTES};
 pub use pic::Pic;

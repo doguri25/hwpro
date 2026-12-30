@@ -56,7 +56,7 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
     engine.ensure_editable()?;
     let (links, lost) = match kind {
         SourceKind::Hancom => return source::export(kind, engine).map(Body::Save),
-        SourceKind::Markdown(md) => (md.map.links().to_vec(), source::unshown(md, engine)),
+        SourceKind::Markdown(md) => (md.links().to_vec(), source::unshown(md, engine)),
         SourceKind::Odt(odt) => (Vec::new(), odt.unseen()),
     };
     Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, links, lost })))

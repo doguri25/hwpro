@@ -299,9 +299,10 @@
     if (asked.kind === 'hanja') return canEdit && hanja?.docId === t.docId && hanja.pick ? hanjaRows(hanja.pick, asked.arg).map((r) => r.item) : [];
     // `/링크 `와 `/책갈피 ` 뒤는 목록이 통째로 그 명령의 것이다.
     if ((asked.kind === 'link' || asked.kind === 'bookmark') && isAnchorBar(raw)) {
-      if (t.status.state !== 'ready' || !docCaps(t.format).format) return [];
+      const caps = docCaps(t.format);
+      if (t.status.state !== 'ready' || !(asked.kind === 'link' ? caps.links : caps.bookmarks)) return [];
       const marks = bookmarks.of(t.docId);
-      return asked.kind === 'bookmark' ? bookmarkRows(asked.arg, marks, canEdit) : canEdit ? linkRows(asked.arg, marks, fmt?.state?.link) : [];
+      return asked.kind === 'bookmark' ? bookmarkRows(asked.arg, marks, canEdit) : canEdit ? linkRows(asked.arg, marks, fmt?.state?.link, !caps.bookmarks) : [];
     }
     // 머리말·꼬리말·각주·미주 안에서는 아직 안 되는 줄을 끈다(쳐서 내면 까닭을 말한다).
     const editable = canEdit && !editorNow()?.zoneKind;
@@ -327,7 +328,7 @@
     if (docCaps(t.format).blocks && !CANDIDATES.test(raw)) rows.splice(0, rows.length, ...blockItems({ disabled: !canEdit }), ...rows.filter((it) => !isBlockCmdName(it.name)));
     // 새문서·열기는 문서를 고치는 명령이 아니라 잠긴·보기 전용 문서에서도 켜져 있다.
     // 기록(`/기록`)도 문서를 고치지 않으므로 늘 켜져 있다(지난 모습이 없으면 펼쳐 빈 상태를 보인다).
-    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: holdsObjects && docCaps(t.format).pictures ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), ...(canEdit && ed?.zoneKind === 'textBox' ? boxLookItems() : []), ...(canEdit && docView?.pickedPicture() ? pictureShapeItems() : []), captionItem({ disabled: !canEdit }), tocItem({ disabled: !editable || !!ed?.zone }), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote }), ...anchorItems({ disabled: !canEdit || textOnly })] : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...convertRows(t), ...historyCommandItems(), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), ...(docCaps(t.format).source ? [sourceItem()] : []), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
+    if (!CANDIDATES.test(raw)) rows.push({ id: 'picture', name: '그림', disabled: holdsObjects && docCaps(t.format).pictures ? undefined : true }, ...(docCaps(t.format).format ? [textBoxItem({ disabled: !canEdit || (!!ed?.zoneKind && ed.zoneKind !== 'textBox') }), ...(canEdit && ed?.zoneKind === 'textBox' ? boxLookItems() : []), ...(canEdit && docView?.pickedPicture() ? pictureShapeItems() : []), captionItem({ disabled: !canEdit }), tocItem({ disabled: !editable || !!ed?.zone }), pageBreakItem({ mac: isMac, disabled: !editable }), ...(ed?.zone ? [] : [pageNumberItem({ disabled: !editable })]), pageSetupItem({ disabled: !editable }), ...marginItems({ disabled: !canEdit }), noteItem({ disabled: !editable || !!fmt?.state?.noNote }), endnoteItem({ disabled: !editable || !!fmt?.state?.noEndnote })] : []), ...(docCaps(t.format).links ? anchorItems({ disabled: !canEdit || textOnly, titles: !docCaps(t.format).bookmarks }) : []), ...tableRows(), ...docCommandItems({ mac: isMac }), newMarkdownItem(), newOdtItem(), recentItem(), copyItem({ mac: isMac, disabled: !(t.status.state === 'ready' && t.status.editable.editable) }), ...convertRows(t), ...historyCommandItems(), ...(reloadable[t.docId] ? [reloadCommandItem()] : []), changesCommandItem(), ...reviewItems({ rest: ai.reviewRest[t.docId]?.count, disabled: !canEdit }), ...(docCaps(t.format).source ? [sourceItem()] : []), briefItem(), formItem({ disabled: !canEdit }), ...(canEdit && docCaps(t.format).addMemo ? [memoItem({ add: true })] : memo.counts[t.docId] ? [memoItem()] : []), ...(slots.left[t.docId] ? [slotItem(slots.left[t.docId])] : []), ...(docCaps(t.format).format ? painterItems({ mac: isMac, disabled: !canEdit, textOnly }) : []), ...recCommandItems({ mac: isMac }), pagesItem(), symbolItem({ disabled: !canEdit }), hanjaItem({ disabled: !canEdit }), ...aiItems(), ...lookCommandItems(), updateCommandItem());
     // 머리말·꼬리말에 있으면 거기서 되는 일이 먼저다.
     if (canEdit && ed?.zone && !CANDIDATES.test(raw)) rows.unshift(...zoneToolItems(ed.zone));
     if (canEdit && ed?.zoneKind === 'footnote' && !CANDIDATES.test(raw)) rows.unshift(dropNoteItem({ disabled: ed.noteShut !== null }));
@@ -344,7 +345,7 @@
   // 막대에 `/링크 `나 `/책갈피 `를 적는 동안 문서의 책갈피를 읽어 둔다.
   $effect(() => {
     const t = tab;
-    const on = !!t && t.status.state === 'ready' && isAnchorBar(t.view.bar) && docCaps(t.format).format;
+    const on = !!t && t.status.state === 'ready' && isAnchorBar(t.view.bar) && docCaps(t.format).links;
     const revision = on ? store.revisionOf(t.docId) : 0;
     untrack(() => (on ? void bookmarks.look(t.docId, revision) : bookmarks.close()));
   });

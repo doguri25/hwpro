@@ -1,7 +1,7 @@
 //! 조각의 줄 안 내용(W3, 표 칸도): 글과 그 모양(굵게·기울임·취소선·코드·링크)의 구간 목록, 원문에서 읽기, 원문으로 쓰기.
 //!
 //! 읽기(`Reader`)는 파서 이벤트를 따라가며 화면 글자마다 원문 바이트 범위를 적는다(역빗금·문자 참조·줄 안 줄바꿈까지).
-//! 이벤트 사이에 설명할 수 없는 바이트가 하나라도 있거나 모르는 문법(그림, HTML, 자동·참조 링크, 강제 줄바꿈, 할 일 상자,
+//! 이벤트 사이에 설명할 수 없는 바이트가 하나라도 있거나 모르는 문법(그림, `<br>`이 아닌 HTML, 참조 링크,
 //! 꺼 둔 확장처럼 보이는 글, 짝을 잃은 `*`·`~`·백틱)이 있으면 그 조각은 읽지 않은 것으로 하고 지도가 잠근다.
 //!
 //! 쓰기(`write`)는 후보를 차례로 만들어 **그 조각만** 다시 파싱해 보고, 화면과 같은 글자·모양·링크 주소가 나오는 첫
@@ -15,6 +15,9 @@
 //!
 //! 굵게·기울임·취소선의 앞뒤 끝에 걸린 빈칸은 쓰기 전에 모양을 뗀다(`Rich::tidy`): `**가 **나`는 굵게가 되지 않고, 빈칸의
 //! 굵기는 보이지 않는다. 줄 안 줄바꿈(soft break)은 화면에 빈칸이고 그 빈칸에 표(`Mark::soft`)를 달아 다시 쓸 때 줄을 나눈다.
+//!
+//! 문단 안의 줄 나눔은 화면 글의 `\n`이다. 원문의 굳은 줄바꿈(빈칸 둘이나 역빗금)과 `<br>`을 모두 그것으로 읽고, 새로 쓸 때는 문서가 쓰던 꼴(`Place::brk`)로
+//! 적는다. 굳은 줄바꿈이 뜻을 잃는 자리(글의 처음과 끝, 잇단 줄 나눔, 한 줄 제목, 표 칸)에는 `<br>`을 적는다. 이스케이프된 주소만 든 링크(`<https://…>`)는 주소가 글인 링크로 읽는다.
 
 use std::ops::Range;
 
@@ -143,6 +146,15 @@ impl Rich {
         self.runs.iter().all(|r| r.1 == Mark::default())
     }
 
+    /// 글이 없거나 줄 나눔뿐인가. 마크다운에 적을 것이 없어 빈 문단과 같다.
+    pub fn is_void(&self) -> bool {
+        self.text.bytes().all(|b| b == b'\n')
+    }
+
+    pub(crate) fn has_breaks(&self) -> bool {
+        self.text.contains('\n')
+    }
+
     /// 글자마다의 모양.
     pub fn marks(&self) -> impl Iterator<Item = Mark> + '_ {
         self.runs.iter().flat_map(|(n, m)| std::iter::repeat_n(*m, *n as usize))
@@ -191,14 +203,24 @@ impl Rich {
         typed_between(prev, self.marks().nth(at as usize))
     }
 
-    /// 굵게·기울임·취소선이 켜진 구간의 앞뒤 끝 빈칸에서 그 모양을 뗀다(머리 주석). 링크와 코드 안의 빈칸은 그대로 둔다.
+    /// 굵게·기울임·취소선이 켜진 구간의 앞뒤 끝 빈칸에서 그 모양을 뗀다(머리 주석). 링크와 코드 안의 빈칸은 그대로 둔다. 줄 나눔에는 코드가 없고, 링크의 끝에
+    /// 놓인 줄 나눔은 링크 밖의 것이다.
     pub fn tidy(&self) -> Rich {
         if self.is_plain() {
             return self.clone();
         }
         let mut v: Vec<(char, Mark)> = self.chars().collect();
+        for i in (0..v.len()).filter(|i| self.has_breaks() && v[*i].0 == '\n').collect::<Vec<_>>() {
+            v[i].1.code = 0;
+        }
+        // 링크의 앞쪽 끝은 앞에서부터, 뒤쪽 끝은 뒤에서부터 보아야 잇단 줄 나눔이 모두 빠진다.
+        for (i, near) in (0..v.len()).map(|i| (i, i.checked_sub(1))).chain((0..v.len()).rev().map(|i| (i, Some(i + 1)))) {
+            if v[i].0 == '\n' && v[i].1.link != near.and_then(|k| v.get(k)).map_or(0, |x| x.1.link) {
+                v[i].1.link = 0;
+            }
+        }
         for f in FLAGS {
-            let loose = |(c, m): (char, Mark)| is_ws(c) && m.code == 0 && m.link == 0;
+            let loose = |(c, m): (char, Mark)| (is_ws(c) || c == '\n') && m.code == 0 && m.link == 0;
             let mut i = 0;
             while i < v.len() {
                 if v[i].1.flags() & f == 0 {
@@ -256,6 +278,44 @@ struct Delim {
     open: bool,
     /// 이 기호 뒤의 모양.
     mark: Mark,
+}
+
+/// 링크 글 뒤의 원문을 주소와 그 뒤의 것(제목, 앞 빈칸까지)으로 나눈다.
+fn split_tail(tail: &str) -> Option<(&str, &str)> {
+    let inner = tail.strip_prefix("](")?.strip_suffix(')')?.trim_start_matches(is_ws);
+    let (mut deep, mut skip) = (0, false);
+    let angle = inner.starts_with('<');
+    let end = inner.char_indices().skip(usize::from(angle)).find(|(_, c)| {
+        if std::mem::take(&mut skip) {
+            return false;
+        }
+        match c {
+            '\\' => skip = true,
+            '>' if angle => return true,
+            '(' if !angle => deep += 1,
+            ')' if !angle => deep -= 1,
+            _ => {}
+        }
+        !angle && (is_ws(*c) || deep < 0)
+    });
+    let at = end.map_or(inner.len(), |(i, c)| i + if angle { c.len_utf8() } else { 0 });
+    Some(inner.split_at(at))
+}
+
+/// 주소 `address`로 가는 링크의 글 뒤 원문. `was`는 주소를 바꾸는 링크의 것으로, 제목이 있으면 지킨다. 적을 수 없는 주소면 `None`.
+pub(crate) fn link_tail(address: &str, was: &str) -> Option<String> {
+    let title = split_tail(was).map_or("", |t| t.1.trim_end_matches(is_ws));
+    // 괄호와 꺾쇠, `|`는 원문의 문법과 겹친다. 같은 주소의 `%XX` 꼴로 적는다.
+    let safe = |c: char| match c {
+        '(' | ')' | '<' | '>' | '|' | '"' | '`' => format!("%{:02X}", c as u32),
+        c => c.to_string(),
+    };
+    let plain: String = address.chars().map(safe).collect();
+    if plain.is_empty() || plain.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let same = |tail: &String| link_address(tail).as_deref() == Some(plain.as_str());
+    [plain.clone(), plain.replace('\\', "\\\\").replace('&', "&amp;")].iter().map(|a| format!("]({a}{title})")).find(same)
 }
 
 /// 링크 글 뒤의 원문(`](주소 "제목")`)에 적힌 주소.
@@ -342,11 +402,15 @@ pub(crate) struct Reader {
     soft: bool,
     dead: bool,
     ids: u32,
-    /// 표 칸의 글이다: `<br>`은 줄 나눔이고 코드 안의 `\|`는 `|`다.
+    /// 표 칸의 글이다: 코드 안의 `\|`는 `|`다.
     cell: bool,
+    /// 바로 앞이 `<br>`이다.
+    br: bool,
+    /// 글자가 주소 그대로인 링크(`<https://…>`)의 자리들. 그 안의 `_`나 `~`는 표시 기호가 아니다.
+    bare: Vec<Range<usize>>,
 }
 
-/// 표 칸 안의 줄 나눔.
+/// 굳은 줄바꿈을 쓸 수 없는 자리의 줄 나눔.
 pub(crate) const BR: &str = "<br>";
 
 pub(crate) fn is_br(html: &str) -> bool {
@@ -398,6 +462,7 @@ impl Reader {
     }
 
     fn step(&mut self, src: &str, ev: &Event, r: &Range<usize>) -> Option<()> {
+        let after_br = std::mem::take(&mut self.br);
         match ev {
             Event::Text(s) => {
                 let mut from = self.enter(src, r.start, true)?;
@@ -411,7 +476,7 @@ impl Reader {
                     }
                 } else {
                     let mut it = s.chars();
-                    let c = it.next().filter(|_| seg.starts_with('&') && seg.ends_with(';'))?;
+                    let c = it.next().filter(|c| seg.starts_with('&') && seg.ends_with(';') && *c != '\n')?;
                     if it.next().is_some() {
                         return None;
                     }
@@ -442,10 +507,21 @@ impl Reader {
                 self.delim(at..r.end, id, false, before);
                 self.pos = Some(r.end);
             }
-            Event::InlineHtml(s) if self.cell && is_br(s) => {
+            Event::InlineHtml(s) if is_br(s) => {
                 self.enter(src, r.start, false)?;
                 self.push('\n', self.mark, r.clone());
                 self.pos = Some(r.end);
+                self.br = !self.cell;
+            }
+            Event::HardBreak => {
+                let from = self.pos.filter(|_| !self.soft)?;
+                let seg = src.get(from..r.end)?.trim_end_matches(['\n', '\r']);
+                if !(seg == "\\" || seg.chars().all(is_ws)) {
+                    return None;
+                }
+                self.push('\n', self.mark, from..r.end);
+                self.pos = Some(r.end);
+                self.soft = true;
             }
             // 할 일의 확인 상자는 글 맨 앞의 두 글자(`CHECKS`와 빈칸)로 읽는다. 쓸 때 되돌린다(`write`).
             Event::TaskListMarker(done) if self.read.toks.is_empty() && self.read.delims.is_empty() => {
@@ -462,7 +538,12 @@ impl Reader {
                 if !src.get(from..r.start)?.chars().all(is_ws) {
                     return None;
                 }
-                self.push(' ', Mark { soft: true, ..self.mark }, from..r.end);
+                // `<br>` 뒤의 줄바꿈은 그 줄 나눔에 든다.
+                if after_br {
+                    self.read.toks.last_mut()?.end = r.end;
+                } else {
+                    self.push(' ', Mark { soft: true, ..self.mark }, from..r.end);
+                }
                 self.pos = Some(r.end);
                 self.soft = true;
             }
@@ -478,6 +559,12 @@ impl Reader {
                         let two = seg.len() > 4 && seg.starts_with(b"~~") && seg.ends_with(b"~~");
                         (1 + usize::from(two), Mark { strike: 2 - u8::from(two), ..before })
                     }
+                    Tag::Link { link_type: LinkType::Autolink | LinkType::Email, dest_url, .. } if before.link == 0 => {
+                        let mail = if matches!(tag, Tag::Link { link_type: LinkType::Email, .. }) && !dest_url.starts_with("mailto:") { "mailto:" } else { "" };
+                        self.read.links.push(link_tail(&format!("{mail}{dest_url}"), "")?);
+                        self.bare.push(r.clone());
+                        (1, Mark { link: u16::try_from(self.read.links.len()).ok()?, ..before })
+                    }
                     Tag::Link { link_type: LinkType::Inline, .. } if before.link == 0 => {
                         self.read.links.push(String::new());
                         (1, Mark { link: u16::try_from(self.read.links.len()).ok()?, ..before })
@@ -485,7 +572,7 @@ impl Reader {
                     _ => return None,
                 };
                 let id = self.id();
-                self.stack.push(Frame { id, before, len, link: matches!(tag, Tag::Link { .. }) });
+                self.stack.push(Frame { id, before, len, link: matches!(tag, Tag::Link { link_type: LinkType::Inline, .. }) });
                 self.delim(r.start..r.start + len, id, true, mark);
                 self.pos = Some(r.start + len);
             }
@@ -540,18 +627,18 @@ impl Reader {
     /// 읽은 것이 원문 `r`을 남김없이 설명하면 준다.
     pub(crate) fn finish(self, src: &str, r: &Range<usize>) -> Option<Read> {
         let whole = !self.dead && self.stack.is_empty() && !self.soft && self.pos == Some(r.end) && !self.read.toks.is_empty();
-        (whole && self.read.spots(0)[0].pos == r.start && !self.read.suspicious(src)).then_some(self.read)
+        (whole && self.read.spots(0)[0].pos == r.start && !self.read.suspicious(src, &self.bare)).then_some(self.read)
     }
 }
 
 impl Read {
     /// 막지 않은 글자가 꺼 둔 확장(각주·위키 링크·수식·위 첨자·속성)이나 짝을 잃은 표시 기호처럼 보이는가.
-    fn suspicious(&self, src: &str) -> bool {
+    fn suspicious(&self, src: &str, bare: &[Range<usize>]) -> bool {
         let chars: Vec<(char, bool)> = self
             .rich
             .chars()
             .zip(&self.toks)
-            .map(|((c, m), t)| (c, m.code == 0 && src.get(t.clone()).is_some_and(|s| s.len() == c.len_utf8() && s.starts_with(c))))
+            .map(|((c, m), t)| (c, m.code == 0 && !bare.iter().any(|b| b.contains(&t.start)) && src.get(t.clone()).is_some_and(|s| s.len() == c.len_utf8() && s.starts_with(c))))
             .collect();
         let raw = |i: usize| chars.get(i).filter(|x| x.1).map(|x| x.0);
         let word = |i: Option<usize>| i.and_then(|i| chars.get(i)).is_some_and(|x| x.0.is_alphanumeric());
@@ -582,10 +669,14 @@ pub(crate) struct Place<'a> {
     /// 줄 안 줄바꿈의 줄 끝과 다음 줄의 들여쓰기.
     pub eol: &'a str,
     pub indent: &'a str,
+    /// 줄 나눔을 적는 꼴: 줄 끝의 빈칸 둘(`SPACES`)이나 역빗금(`SLASH`).
+    pub brk: &'a str,
     /// 문서의 링크 표.
     pub links: &'a [String],
 }
 
+pub(crate) const SPACES: &str = "  ";
+pub(crate) const SLASH: &str = "\\";
 pub(crate) const ATX: &str = "# ";
 pub(crate) const ITEM: &str = "- ";
 /// 표의 칸.
@@ -626,8 +717,10 @@ enum Seg<'a> {
 struct Gen<'a> {
     chars: &'a [(char, Mark)],
     at: &'a Place<'a>,
-    /// 줄바꿈으로 쓸 글자.
+    /// 줄바꿈으로 쓸 글자(빈칸).
     nl: Vec<bool>,
+    /// 굳은 줄바꿈으로 쓸 줄 나눔. 나머지 줄 나눔은 `<br>`이다.
+    hard: Vec<bool>,
     /// 줄 앞이나 뒤 끝에 있어 문자 참조로 쓸 빈칸.
     edge: Vec<bool>,
 }
@@ -659,28 +752,32 @@ fn code_span(text: &str, hint: usize) -> String {
 }
 
 impl<'a> Gen<'a> {
-    fn new(chars: &'a [(char, Mark)], at: &'a Place<'a>) -> Gen<'a> {
+    /// `lines`가 거짓이면 줄 나눔을 모두 `<br>`로 쓴다.
+    fn new(chars: &'a [(char, Mark)], at: &'a Place<'a>, lines: bool) -> Gen<'a> {
         let n = chars.len();
-        let mut nl = vec![false; n];
+        let (mut nl, mut hard) = (vec![false; n], vec![false; n]);
         for i in 1..n.saturating_sub(1) {
             let (c, m) = chars[i];
             // 링크 글의 맨 앞과 맨 끝에서는 줄을 나누지 않는다.
             let inside = m.link == 0 || (chars[i - 1].1.link == m.link && chars[i + 1].1.link == m.link);
-            nl[i] = at.breaks() && m.soft && c == ' ' && m.code == 0 && !nl[i - 1] && inside;
+            let near = nl[i - 1] || chars[i - 1].0 == '\n';
+            nl[i] = at.breaks() && m.soft && c == ' ' && m.code == 0 && !near && inside;
+            hard[i] = lines && at.breaks() && c == '\n' && !near && inside;
         }
         let mut edge = vec![false; n];
         let ws = |i: usize| is_ws(chars[i].0) && chars[i].1.code == 0 && !nl[i];
+        let cut = |i: usize| nl[i] || hard[i];
         let mut on = true;
-        for i in 0..n {
-            on = nl[i] || (on && ws(i));
-            edge[i] = on && !nl[i];
+        for (i, e) in edge.iter_mut().enumerate() {
+            on = cut(i) || (on && ws(i));
+            *e = on && !cut(i);
         }
         on = true;
         for i in (0..n).rev() {
-            on = nl[i] || (on && ws(i));
-            edge[i] |= on && !nl[i];
+            on = cut(i) || (on && ws(i));
+            edge[i] |= on && !cut(i);
         }
-        Gen { chars, at, nl, edge }
+        Gen { chars, at, nl, hard, edge }
     }
 
     /// 글자 `r`을 덩이로 나눠 기호를 여닫는다. `within`은 바깥에서 이미 켠 모양.
@@ -740,18 +837,17 @@ impl<'a> Gen<'a> {
             Punct,
             Word,
         }
-        let of_char = |c: char| match c {
-            // 표 칸의 줄 나눔은 `<br>`로 적힌다.
-            '\n' => Near::Punct,
+        let of_char = |k: usize| match self.chars[k].0 {
+            '\n' if !self.hard[k] => Near::Punct, // `<br>`로 적힌다.
             c if c.is_whitespace() => Near::Space,
             c if c.is_alphanumeric() => Near::Word,
             _ => Near::Punct,
         };
         let near = |segs: &[Seg], i: Option<usize>, out: Option<usize>| match i.and_then(|i| segs.get(i)) {
             Some(Seg::Ch(_, true)) => Near::Punct,
-            Some(Seg::Ch(k, false)) => of_char(self.chars[*k].0),
+            Some(Seg::Ch(k, false)) => of_char(*k),
             Some(_) => Near::Punct,
-            None => out.and_then(|k| self.chars.get(k)).map_or(Near::Edge, |x| of_char(x.0)),
+            None => out.filter(|k| *k < self.chars.len()).map_or(Near::Edge, of_char),
         };
         let is_delim = |s: &Seg| matches!(s, Seg::Open(_) | Seg::Close(_));
         let mut i = 0;
@@ -794,7 +890,7 @@ impl<'a> Gen<'a> {
 
     fn render(&self, segs: &[Seg], from: usize) -> String {
         let mut out = String::new();
-        let mut line_start = from == 0 || self.nl[from - 1];
+        let mut line_start = from == 0 || self.nl[from - 1] || self.hard[from - 1];
         // 줄 앞 자리의 번호 뒤 글자(1~9자리 수 뒤 `.`·`)`).
         let mut mark_at = None;
         for (k, s) in segs.iter().enumerate() {
@@ -815,7 +911,7 @@ impl<'a> Gen<'a> {
                 Seg::Ch(i, coded) => (*i, *coded),
             };
             let c = self.chars[i].0;
-            if c == '\n' {
+            if c == '\n' && !self.hard[i] {
                 out.push_str(BR);
                 continue;
             }
@@ -823,7 +919,8 @@ impl<'a> Gen<'a> {
                 out.push_str(&format!("&#{};", c as u32));
                 continue;
             }
-            if self.nl[i] {
+            if self.nl[i] || self.hard[i] {
+                out.push_str(if self.hard[i] { self.at.brk } else { "" });
                 out.push_str(self.at.eol);
                 out.push_str(self.at.indent);
                 line_start = true;
@@ -860,8 +957,8 @@ impl<'a> Gen<'a> {
 /// 보통 글을 막아 쓴다. `heading`이면 `# ` 뒤에 올 글이라 줄 앞 자리의 `-`·`1.` 따위를 막지 않는다.
 pub(crate) fn escape_in(text: &str, heading: bool) -> String {
     let chars: Vec<(char, Mark)> = text.chars().map(|c| (c, Mark::default())).collect();
-    let at = Place { head: if heading { ATX } else { "" }, eol: "\n", indent: "", links: &[] };
-    Gen::new(&chars, &at).text(0..chars.len(), false, 0, Guard::Space).unwrap_or_default()
+    let at = Place { head: if heading { ATX } else { "" }, eol: "\n", indent: "", brk: SPACES, links: &[] };
+    Gen::new(&chars, &at, true).text(0..chars.len(), false, 0, Guard::Space).unwrap_or_default()
 }
 
 /// 이 원문을 그 자리에서 다시 파싱하면 `want`와 같은가.
@@ -903,19 +1000,22 @@ pub(crate) fn write(new: &Rich, old: Option<(&Rich, &str)>, at: &Place) -> Optio
             return Some(out);
         }
     }
-    if at.head != CELL && new.is_plain() && old.is_none_or(|(o, src)| o.is_plain() && o.text == src && !src.contains(SPECIAL)) {
+    if at.head != CELL && new.is_plain() && !new.has_breaks() && old.is_none_or(|(o, src)| o.is_plain() && o.text == src && !src.contains(SPECIAL)) {
         return Some(escape_in(&new.text, at.head == ATX));
     }
     let chars: Vec<(char, Mark)> = new.chars().collect();
-    let gen = Gen::new(&chars, at);
-    if let Some(out) = old.and_then(|(o, src)| patch(&gen, new, o, src)) {
-        return Some(out);
-    }
-    for how in [Guard::Space, Guard::Rule, Guard::All] {
-        for style in STYLES {
-            let out = gen.text(0..chars.len(), false, style, how)?;
-            if reads_as(&out, new, at) {
-                return Some(out);
+    // 굳은 줄바꿈으로 안 되면 모두 `<br>`로 해 본다.
+    for lines in [true, false].into_iter().take(1 + usize::from(at.breaks() && new.has_breaks())) {
+        let gen = Gen::new(&chars, at, lines);
+        if let Some(out) = old.and_then(|(o, src)| patch(&gen, new, o, src)) {
+            return Some(out);
+        }
+        for how in [Guard::Space, Guard::Rule, Guard::All] {
+            for style in STYLES {
+                let out = gen.text(0..chars.len(), false, style, how)?;
+                if reads_as(&out, new, at) {
+                    return Some(out);
+                }
             }
         }
     }
@@ -989,7 +1089,7 @@ mod tests {
     }
 
     fn at<'a>(head: &'a str, links: &'a [String]) -> Place<'a> {
-        Place { head, eol: "\n", indent: "", links }
+        Place { head, eol: "\n", indent: "", brk: SPACES, links }
     }
 
     #[track_caller]
@@ -1050,7 +1150,7 @@ mod tests {
     #[test]
     fn unknown_or_unpaired_marks_are_not_read() {
         for src in [
-            "![그림](a.png)", "가 <b>나</b>", "<https://example.invalid>", "가  \n나", "가\\\n나", "[^1] 각주", "[[위키]]", "[글][이름]",
+            "![그림](a.png)", "가 <b>나</b>", "가&#10;나", "[^1] 각주", "[[위키]]", "[글][이름]",
             "$a$ 수식", "2^3^", "**가 *나** 다*", "**가", "`가", "~~가", "_가", "`가\n나`", "[](주소)", "[가](주소\n\"제목\")", "제목 {#id}",
             "````````가````````", "가 * 나",
         ] {
@@ -1147,7 +1247,7 @@ mod tests {
     fn must(now: &Rich, was: Option<(&Rich, &str)>, p: &Place) -> String {
         write(now, was, p).unwrap_or_else(|| {
             let chars: Vec<_> = now.chars().collect();
-            let last = Gen::new(&chars, p).text(0..chars.len(), false, 1, Guard::All);
+            let last = Gen::new(&chars, p, true).text(0..chars.len(), false, 1, Guard::All);
             panic!("적지 못함 {:?} {now:?} {last:?}", p.head)
         })
     }
@@ -1163,8 +1263,8 @@ mod tests {
             (seed % n as u64) as usize
         };
         let links = ["](a)".to_string(), "](<b c> \"제목\")".to_string()];
-        const CHARS: [char; 32] = [
-            '가', '나', '은', 'a', '1', ' ', ' ', '"', '.', ')', '(', '*', '_', '~', '`', '[', ']', '!', '\\', '&', '-', '#', '…', '\t', ':',
+        const CHARS: [char; 34] = [
+            '\n', '\n', '가', '나', '은', 'a', '1', ' ', ' ', '"', '.', ')', '(', '*', '_', '~', '`', '[', ']', '!', '\\', '&', '-', '#', '…', '\t', ':',
             '|', '<', '>', '=', '$', '^', '{',
         ];
         for round in 0..1500 {
@@ -1187,6 +1287,9 @@ mod tests {
                     .collect()
             };
             let mut now = piece(1 + round % 5).tidy();
+            if now.is_void() {
+                continue;
+            }
             let mut src = must(&now, None, &p);
             for _ in 0..3 {
                 let n = now.len() as usize;
@@ -1195,9 +1298,67 @@ mod tests {
                 let a = more.len() as usize * 7 % (n + 1);
                 now.splice(a as u32, (a + round % 3) as u32, &more);
                 now = now.tidy();
+                if now.is_void() {
+                    break;
+                }
                 src = must(&now, Some((&was, &src)), &p);
                 assert!(reads_as(&src, &now, &p), "{src:?} {now:?}");
             }
+        }
+    }
+
+    /// 굳은 줄바꿈과 `<br>`은 모두 `\n`으로 읽고, 고치지 않은 것은 그 꼴 그대로 둔다.
+    #[test]
+    fn line_breaks_read_and_write() {
+        for src in ["가  \n나", "가\\\n나", "가   \r\n  나", "가<br>나", "가<br/>\n나", "가 <BR />나"] {
+            let r = read(src);
+            assert_eq!(r.rich.text.replace(' ', ""), "가\n나", "{src:?}");
+            assert_eq!(edited(src, |r| r.splice(0, 1, &Rich::from("다"))), src.replace('가', "다"));
+        }
+        let p = Place { brk: SLASH, indent: "  ", ..at("", &[]) };
+        let to = |t: &str| write(&Rich::from(t), None, &p).unwrap();
+        assert_eq!(to("가\n나"), "가\\\n  나");
+        assert_eq!(to("가\n- 나"), "가\\\n  \\- 나");
+        // 굳은 줄바꿈을 쓸 수 없는 자리.
+        assert_eq!(to("가\n"), "가<br>");
+        assert_eq!(to("\n가"), "<br>가");
+        assert_eq!(to("가\n\n나"), "가\\\n  <br>나");
+        assert_eq!(write(&Rich::from("가\n나"), None, &Place { head: ATX, ..p }).unwrap(), "가<br>나");
+        assert_eq!(write(&Rich::from("\n"), None, &p), None, "줄 나눔뿐인 글은 적을 것이 없다");
+        // 표시의 끝에 놓인 줄 나눔은 표시 밖으로 나가고, 안의 것은 그대로다.
+        let links = ["](a)".to_string()];
+        let tidy = |parts: &[(&str, Mark)]| write(&rich(parts).tidy(), None, &at("", &links)).unwrap();
+        assert_eq!(tidy(&[("가\n", B), ("나", NONE)]), "**가**  \n나");
+        assert_eq!(tidy(&[("가\n나", B)]), "**가  \n나**");
+        assert_eq!(tidy(&[("가\n나\n", L), ("다", NONE)]), "[가  \n나](a)  \n다");
+        assert_eq!(tidy(&[("가\n나", C)]), "`가`  \n`나`");
+        assert_eq!(edited("가\\\n나", cut(1, 2)), "가나");
+    }
+
+    #[test]
+    fn bare_addresses_are_links_whose_text_is_the_address() {
+        let r = read("보기 <https://a.com/b_c~d> 끝");
+        assert_eq!((r.rich.text.as_str(), &r.links[..]), ("보기 https://a.com/b_c~d 끝", &["](https://a.com/b_c~d)".to_string()][..]));
+        assert_eq!(read("<a@b.com>").links, ["](mailto:a@b.com)"]);
+        assert_eq!(edited("보기 <https://a.com/b_c> 끝", put(0, "새 ")), "새 보기 <https://a.com/b_c> 끝");
+        // 글만 바꾸면 주소는 남는다.
+        assert_eq!(edited("<https://a.com>", |r| r.splice(0, 8, &Rich::default())), "[a.com](https://a.com)");
+    }
+
+    #[test]
+    fn tails_keep_the_title_and_guard_the_address() {
+        for (address, was, want) in [
+            ("https://a.com", "", "](https://a.com)"),
+            ("https://a.com/(가)|b", "](x)", "](https://a.com/%28가%29%7Cb)"),
+            ("https://a.com?a=1&lt;b", "](x)", "](https://a.com?a=1&amp;lt;b)"),
+            ("https://b.com", "](<가 나> \"제목)\")", "](https://b.com \"제목)\")"),
+            ("https://b.com", "](a(b)c '제목' )", "](https://b.com '제목')"),
+            ("#추진-배경", "](https://b.com)", "](#추진-배경)"),
+        ] {
+            assert_eq!(link_tail(address, was).as_deref(), Some(want));
+        }
+        for bad in ["", "a b", "a\nb"] {
+            assert_eq!(link_tail(bad, ""), None);
         }
     }
 

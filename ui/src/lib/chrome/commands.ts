@@ -350,12 +350,12 @@ export function memoItem(opts: { add?: boolean } = {}): CommandItem {
   return { id: 'memo', name: MEMO_TEXT.commandName, hint: opts.add ? MEMO_TEXT.addHint : MEMO_TEXT.commandHint };
 }
 
-/** 링크와 책갈피 줄(`/링크`, `/책갈피`). 적을 수 없는 형식(마크다운·ODT)에서는 부르는 쪽이 넣지 않는다. 책갈피로 가기는 보기만 되는 문서에서도 된다. */
-export function anchorItems(opts: { disabled?: boolean } = {}): CommandItem[] {
+/** 링크와 책갈피 줄(`/링크`, `/책갈피`). 적을 수 없는 형식(ODT)에서는 부르는 쪽이 넣지 않는다. 책갈피가 없는 형식(마크다운)이면(`titles`) 링크 줄뿐이다. 책갈피로 가기는 보기만 되는 문서에서도 된다. */
+export function anchorItems(opts: { disabled?: boolean; titles?: boolean } = {}): CommandItem[] {
   const { link, bookmark } = ANCHOR_TEXT;
   return [
-    { id: 'link', name: link.commandName, hint: link.commandHint, ...(opts.disabled ? { disabled: true } : {}) },
-    { id: 'bookmark', name: bookmark.commandName, hint: bookmark.commandHint },
+    { id: 'link', name: link.commandName, hint: opts.titles ? link.titleHint : link.commandHint, ...(opts.disabled ? { disabled: true } : {}) },
+    ...(opts.titles ? [] : [{ id: 'bookmark', name: bookmark.commandName, hint: bookmark.commandHint }]),
   ];
 }
 

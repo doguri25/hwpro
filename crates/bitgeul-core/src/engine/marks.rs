@@ -198,9 +198,9 @@ pub(super) fn settle(core: &mut DocumentCore, pos: &TextPos, n: u32, m: Mark) ->
     put_runs(core, pos, pos.offset, base, &[(n, m)])
 }
 
-/// 마크다운이 받는 글자 값(굵게·기울임·취소선·코드)만 있는가.
+/// 마크다운이 받는 글자 값(굵게·기울임·취소선·코드·링크)만 있는가.
 pub(crate) fn only_marks(p: &CharProps) -> bool {
-    CharProps { bold: None, italic: None, strike: None, code: None, ..p.clone() } == CharProps::default()
+    CharProps { bold: None, italic: None, strike: None, code: None, link: None, ..p.clone() } == CharProps::default()
 }
 
 /// 글자 값을 표시로 옮긴다. 이미 켜져 있던 기호의 꼴은 지킨다. 제목 글은 늘 굵으므로 켜도 달라지지 않고, 끄면 안의 `**`만 걷는다.
@@ -211,7 +211,7 @@ pub(crate) fn apply_props(m: Mark, p: &CharProps, heading: bool) -> Mark {
         None => now,
     };
     let bold = if heading && p.bold == Some(true) { m.bold } else { set(m.bold, p.bold) };
-    Mark { bold, italic: set(m.italic, p.italic), strike: set(m.strike, p.strike), code: set(m.code, p.code), ..m }
+    Mark { bold, italic: set(m.italic, p.italic), strike: set(m.strike, p.strike), code: set(m.code, p.code), link: p.link.unwrap_or(m.link), ..m }
 }
 
 /// `FormatChars` 하나가 문단 하나에 할 일. 달라지는 것이 없으면 None.

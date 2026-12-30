@@ -422,10 +422,9 @@ fn unsure_inline_stays_locked() {
         "가[^1] 나\n\n[^1]: 각주\n",
         "가 $x$ 와 $y$\n",
         "가 [나][이름] 다\n\n[이름]: https://example.invalid\n",
-        "<https://example.invalid> 가\n",
         "가 [나](a \"제\n목\") 다\n",
         "가 *나 **다* 라**\n",
-        "가  \n나\n",
+        "가&#10;나\n",
     ] {
         let d = e.open(src);
         let r = d.edit(vec![put(0, 0, "가")]).map(|_| ());
@@ -465,9 +464,10 @@ fn random_marks_always_save_and_read_back() {
         "가 **나다** *라* ~~마~~ `바` [사아](a)\n",
         "# 제목 __하나__ 끝\n글 **굵은** 글\n이어진 *줄*\n- 가 [나 **다** 라](<b c> \"제\")\n- `코 드`다\n\n끝",
         "가 _나_ 다\r\n라 ~마~ 바\r\n\r\n1. **하나**\r\n2. 둘 \\*별\\* &amp;\r\n\r\n밑줄 *제목*\r\n===\r\n",
+        "가 **나  \n다** 라\\\n[마<br>바](a)\n\n- 가<br>\n  나\n\n# 제<br>목\n\n<https://a.b/c_d> 끝\n",
         "- **가**\n  - *나* [다](c)\n\n  딸린 **글**\n- 라\n\n가 ![그림](a) 나\n\n***마***\n",
     ];
-    let words = ["가", "나 다", "*", "**", "`", "_", " ", "\"말\"", "은", "[", "](", "~~", "\\", "&", "# ", "- ", "1. ", "!", "a_b"];
+    let words = ["가", "나 다", "\n", "\n", "*", "**", "`", "_", " ", "\"말\"", "은", "[", "](", "~~", "\\", "&", "# ", "- ", "1. ", "!", "a_b"];
     let env = env();
     let rounds: u64 = std::env::var("MD_INLINE_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let mut refused = 0;
@@ -493,7 +493,7 @@ fn random_marks_always_save_and_read_back() {
                     6 => del(p32, a, b.min(a + 3)),
                     7 if a < b => {
                         let expect = shown[p].text.chars().skip(a as usize).take((b - a) as usize).collect();
-                        EditCmd::ReplaceRange { start: pos(p32, a), end: pos(p32, b), text: words[rng.below(words.len())].into(), expect }
+                        EditCmd::ReplaceRange { start: pos(p32, a), end: pos(p32, b), text: words[rng.below(words.len())].replace('\n', "가"), expect }
                     }
                     8 => chars(p32, a, b, bold(on)),
                     9 => chars(p32, a, b, italic(on)),
@@ -527,7 +527,7 @@ fn random_marks_always_save_and_read_back() {
                     let saved = std::fs::read_to_string(&d.path).unwrap();
                     let at = || format!("문서 {n} 씨앗 {seed} {src:?}\n{}\n화면 {:#?}\n{saved}", log.join("\n"), d.screen());
                     assert_eq!(state, SaveState::Saved, "{}", at());
-                    let want = shown.iter().filter(|r| !r.is_empty() && r.text != " ").map(|r| show(&r.tidy(), &d.links));
+                    let want = shown.iter().filter(|r| !r.is_void() && r.text != " ").map(|r| show(&r.tidy(), &d.links));
                     assert_eq!(read_back(&saved), want.collect::<Vec<_>>(), "{}", at());
                 }
             }

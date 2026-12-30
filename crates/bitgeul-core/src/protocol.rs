@@ -875,7 +875,7 @@ pub struct TextPos {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum EditCmd {
-    /// `text`가 `"\n"` 하나면 문단 안 줄 나눔(Shift+Enter, 한글 문서만). 다른 글에 섞인 `\n`과 `\r`는 넣을 수 없다(`\t`는 된다).
+    /// `text`가 `"\n"` 하나면 문단 안 줄 나눔(Shift+Enter, 한글 문서와 마크다운). 다른 글에 섞인 `\n`과 `\r`는 넣을 수 없다(`\t`는 된다).
     #[serde(rename_all = "camelCase")]
     InsertText { at: TextPos, text: String },
     /// 같은 컨테이너 안, `from` ≤ `to`.
@@ -1205,6 +1205,7 @@ pub enum EditCmd {
     /// 한 문단 안 `[start, end)`의 글에 링크를 걸고 링크답게 꾸민다(파란 글자와 밑줄). 자리는 `AddMemo`와 같고 혼자 온다. `address`는 웹이나 메일
     /// 주소(`link::openable`이 여는 것), 또는 문서에 있는 책갈피를 가리키는 `#이름`이다. 범위(커서도 된다)가 링크 하나의 안이면 그 링크의 주소를
     /// 바꾸고, 링크를 통째로 품으면 새 링크로 바꾸며, 반만 걸치면 받지 않는다. `address`가 없으면 범위에 닿은 링크를 떼고 글은 남긴다.
+    /// 마크다운에서는 꾸미지 않고, `#이름`은 문서의 제목이다.
     #[serde(rename_all = "camelCase")]
     SetLink {
         start: TextPos,
@@ -1398,6 +1399,9 @@ pub struct CharProps {
     /// 줄 안 코드(W3, 마크다운만).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<bool>,
+    /// 마크다운의 링크 번호(0이면 뗀다). `EditCmd::SetLink`를 풀며 핵심부가 넣는다. 화면은 보내지도 받지도 않는다.
+    #[serde(skip)]
+    pub link: Option<u16>,
     /// 통째로 입힐 모양(`EditCmd::PasteFormat`). 엔진이 넣고 기록(다시 하기)에만 쓴다. 있으면 다른 값은 비었다.
     #[serde(skip)]
     pub brush: Option<Brush>,

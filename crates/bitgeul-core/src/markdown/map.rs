@@ -280,8 +280,10 @@ struct Leaf {
     depth: u8,
     list: Option<u32>,
     cells: usize,
-    /// 표 칸의 글이다(`<br>`은 줄 나눔이다).
+    /// 표 칸의 글이다.
     cell: bool,
+    /// 바로 앞이 `<br>`이다. 이어지는 원문의 줄바꿈은 그 줄 나눔에 든다.
+    br: bool,
     pic: pic::Scan,
 }
 
@@ -515,6 +517,7 @@ fn new_leaf(kind: FragKind, block: Range<usize>, ctx: &[Ctx], implicit: bool) ->
         list: top_list(ctx),
         cells: 0,
         cell: false,
+        br: false,
         pic: pic::Scan::default(),
     }
 }
@@ -592,6 +595,7 @@ fn feed(src: &str, leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
 }
 
 fn feed_text(leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
+    let after_br = std::mem::take(&mut leaf.br);
     match ev {
         Event::Start(tag) => {
             if leaf.implicit && leaf.nest == 0 && !is_inline_tag(tag) {
@@ -625,7 +629,11 @@ fn feed_text(leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
             extend(&mut leaf.inline, r);
             leaf.text.push_str(s);
         }
-        Event::InlineHtml(s) if leaf.cell && super::inline::is_br(s) => leaf.text.push('\n'),
+        Event::InlineHtml(s) if super::inline::is_br(s) => {
+            extend(&mut leaf.inline, r);
+            leaf.text.push('\n');
+            leaf.br = !leaf.cell;
+        }
         Event::Code(s)
         | Event::InlineMath(s)
         | Event::DisplayMath(s)
@@ -642,7 +650,7 @@ fn feed_text(leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
         }
         Event::SoftBreak => {
             extend(&mut leaf.inline, r);
-            leaf.text.push(' ');
+            leaf.text.push_str(if after_br { "" } else { " " });
         }
         Event::HardBreak => {
             extend(&mut leaf.inline, r);
@@ -679,7 +687,7 @@ fn finish(src: &str, leaf: Leaf, pieces: &mut Vec<Piece>) {
     let pic = leaf.pic.done().filter(|_| matches!(leaf.kind, FragKind::Para | FragKind::ListItemPara { .. }) && !leaf.cell);
     let pic = pic.map(|p| (p, leaf.reader.is_some()));
     let read = leaf.reader.and_then(|r| r.finish(src, &range)).filter(|_| pic.is_none());
-    let read = read.filter(|r| r.rich.text == leaf.text && !leaf.text.chars().any(|c| c.is_control() && c != '\t'));
+    let read = read.filter(|r| r.rich.text == leaf.text && !leaf.text.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n')));
     let text = match leaf.kind {
         FragKind::CodeBlock | FragKind::FrontMatter => {
             let t = normalize_eol(&leaf.text);

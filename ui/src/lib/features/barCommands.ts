@@ -12,7 +12,7 @@ import type { ConvertDeps } from '../convert/convert.svelte';
 import { EXPORT_TEXT } from '../export/exportText';
 import type { ExportDeps, Printer } from '../export/types';
 import { NOT_EDITABLE_TEXT, type BookmarkItem, type DocFormat, type DocId, type DocStatus } from '../protocol';
-import type { AnchorAsk } from '../edit/intentQueue';
+import type { AnchorAsk, AnchorDone } from '../edit/intentQueue';
 import { readBookmark, readLink, tooLong } from '../link/anchors';
 import { ANCHOR_TEXT } from '../link/anchorText';
 import type { FeatureCommand } from '../chrome/commands';
@@ -216,14 +216,16 @@ async function anchorCommand(ctx: FeatureCtx, kind: 'link' | 'bookmark', arg: st
   const no = (why: string) => (ctx.say(why, 5000), false);
   if (!t || t.status.state !== 'ready') return no(text.noDoc);
   const caps = docCaps(t.format);
-  if (!caps.format) return no(caps.note);
+  if (!(kind === 'link' ? caps.links : caps.bookmarks)) return no(kind === 'bookmark' && caps.links ? ANCHOR_TEXT.bookmark.noFormat : caps.note);
   const { editable, reason } = t.status.editable;
   const end = ending(ctx, t.docId);
+  // 책갈피가 없는 형식에서 문서 안의 갈 곳은 제목이다.
+  const why = (d: AnchorDone) => (caps.bookmarks ? undefined : ANCHOR_TEXT.link.titleDone[d]) ?? ANCHOR_TEXT.done[d];
   let ask: AnchorAsk;
   if (kind === 'link') {
     const to = readLink(arg);
     if (to.kind === 'ask') return no(text.ask);
-    if (to.kind === 'bad') return no(ANCHOR_TEXT.done.address);
+    if (to.kind === 'bad') return no(why('address'));
     ask = { act: 'link', address: to.kind === 'off' ? null : to.address };
   } else {
     const { bookmark } = ANCHOR_TEXT;
@@ -240,7 +242,7 @@ async function anchorCommand(ctx: FeatureCtx, kind: 'link' | 'bookmark', arg: st
   }
   if (!editable) return no(reason ? NOT_EDITABLE_TEXT[reason] : ANCHOR_TEXT.viewOnly);
   const done = (await ctx.view?.anchor(ask)) ?? 'failed';
-  return end(['linked', 'moved', 'unlinked', 'marked', 'unmarked'].includes(done), ANCHOR_TEXT.done[done]);
+  return end(['linked', 'moved', 'unlinked', 'marked', 'unmarked'].includes(done), why(done));
 }
 
 /** 기능 글쇠를 기능 명령으로. 기능 글쇠가 아니면 null. */

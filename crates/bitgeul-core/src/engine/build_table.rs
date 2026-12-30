@@ -106,7 +106,7 @@ pub(super) fn place(core: &mut DocumentCore, para: usize, t: &BuildTable, looks:
         c.paragraphs = vec![empty; b.paras.len().max(1)];
         for (p, b) in c.paragraphs.iter_mut().zip(&b.paras) {
             // 줄바꿈은 원문에 줄바꿈이 있다는 뜻이고 그런 문단은 잠겨 있다. 칸에서는 줄이 뜻을 가르므로 그대로 보인다.
-            let text = clean_text(b.text(), true);
+            let text = clean_text(b.text());
             if !text.is_empty() {
                 p.insert_text_at(0, &text);
             }

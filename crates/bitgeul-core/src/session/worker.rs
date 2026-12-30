@@ -804,7 +804,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 })
             }),
             Job::Bookmarks(reply) => run_job(id, &mut engine, shared, reply, |e| {
-                let r = e.bookmarks().map(|mut r| {
+                let r = super::source::bookmarks(side.kind(), e).map(|mut r| {
                     r.doc_id = id.to_string();
                     r
                 });
@@ -823,8 +823,8 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             }),
             Job::LinkAt { page, x, y, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let address = super::source::link_at(side.kind(), e, page, x, y)?;
-                // 책갈피로 가는 링크면 그 자리도 준다.
-                let to = address.as_deref().and_then(|a| a.strip_prefix('#')).and_then(|name| e.bookmark_named(name));
+                // 책갈피나 제목으로 가는 링크면 그 자리도 준다.
+                let to = address.as_deref().and_then(|a| a.strip_prefix('#')).and_then(|name| super::source::link_target(side.kind(), e, name));
                 Ok(address.map(|a| LinkAt { to, ..crate::link::describe(a) }))
             }),
             Job::FindRects { ranges, pages, reply } => run_job(id, &mut engine, shared, reply, |e| {
@@ -863,6 +863,7 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
                 let r = e.format_state(&start, &end).map(|mut r| {
                     r.doc_id = id.to_string();
                     r.block = super::source::block_state(side.kind(), e, &start, &end);
+                    r.link = r.link.or_else(|| super::source::link_state(side.kind(), e, &start, &end));
                     // 마크다운·odt는 원문에 각주와 미주, 메모를 적지 않는다.
                     if side.kind().format().is_some() {
                         r.no_note = Some(NoNote::Place);

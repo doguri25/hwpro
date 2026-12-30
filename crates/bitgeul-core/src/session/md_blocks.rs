@@ -187,7 +187,7 @@ fn to_kind(block: BlockKind) -> Option<ParaKind> {
 }
 
 /// 문단의 지금 글과, 비었을 때 칠 글의 표시. 조합 중인 임시 글은 뺀다(명령의 자리는 그 글이 없는 문서 기준이다).
-fn now(engine: &DocEngine, p: &TextPos) -> (Rich, Mark) {
+pub(super) fn now(engine: &DocEngine, p: &TextPos) -> (Rich, Mark) {
     let mut text = engine.rich_at(p).unwrap_or_default();
     if let Some((at, len)) = engine.composition_span().filter(|(at, _)| at.section == 0 && at.para == p.para && at.cell == p.cell) {
         text.splice(at.offset, at.offset + len, &Rich::default());
@@ -235,9 +235,9 @@ struct Tried {
     kind: Option<ParaKind>,
 }
 
-/// 이 글을 그 종류의 문단으로 적을 수 있는가. 표시가 없는 글은 늘 적을 수 있다.
+/// 이 글을 그 종류의 문단으로 적을 수 있는가. 표시도 줄 나눔도 없는 글은 늘 적을 수 있고, 줄 나눔뿐인 글은 빈 문단처럼 적지 않는다.
 fn check_text(md: &MdDoc, kind: ParaKind, text: &Rich) -> Result<(), EngineError> {
-    if text.is_plain() || markdown::writable(kind, &text.tidy(), md.map.links()) {
+    if text.is_void() || (text.is_plain() && !text.has_breaks()) || markdown::writable(kind, &text.tidy(), &md.links()) {
         Ok(())
     } else {
         Err(unsupported())
@@ -274,7 +274,7 @@ impl<'a> Trial<'a> {
     pub(super) fn check(&self) -> Result<(), EngineError> {
         self.paras.values().try_for_each(|t| match t.kind {
             Some(kind) => check_text(self.md, kind, &t.text),
-            None if markdown::writable_cell(&t.text.tidy(), self.md.map.links()) => Ok(()),
+            None if markdown::writable_cell(&t.text.tidy(), &self.md.links()) => Ok(()),
             None => Err(unsupported()),
         })
     }

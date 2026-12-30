@@ -39,7 +39,7 @@ use super::table::{self, Grid};
 use crate::engine::ParaKind;
 use crate::protocol::ErrorCode;
 
-/// 저장할 고침. 조각 번호는 `SourceMap::spans` 안의 자리(그 자리는 늘 `Span::Frag`), 링크 번호는 `SourceMap::links`의 것.
+/// 저장할 고침. 조각 번호는 `SourceMap::spans` 안의 자리(그 자리는 늘 `Span::Frag`), 링크 번호는 `links`의 것.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MdEdits {
     /// 글을 바꿀 조각(고칠 수 있는 조각만)과 새 글.
@@ -54,6 +54,8 @@ pub struct MdEdits {
     pub removed: Vec<usize>,
     /// 지우되 자리를 남길 조각(`removed`에 든 것만). `write_checked`가 정한다.
     pub kept: Vec<(usize, Keep)>,
+    /// 링크 표. `SourceMap::links` 뒤에 새로 건 링크를 이은 것이다. 비었으면 지도의 것을 쓴다.
+    pub links: Vec<String>,
     /// 새 번호를 앞 번호와 같게 쓴다(자릿수가 늘면 딸린 목록이 어긋날 때). `write_checked`가 정한다.
     pub same_numbers: bool,
 }
@@ -80,6 +82,10 @@ pub enum Keep {
 }
 
 impl MdEdits {
+    fn links<'a>(&'a self, map: &'a SourceMap) -> &'a [String] {
+        if self.links.is_empty() { map.links() } else { &self.links }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.edited.is_empty() && self.rekind.is_empty() && self.tables.is_empty() && self.added.is_empty() && self.removed.is_empty()
     }
@@ -180,12 +186,12 @@ pub fn escape(text: &str) -> String {
 /// 줄머리 `kind` 뒤에 이 줄 안 내용을 적을 수 있는가. 고침을 받기 전에 묻는다: 여기서 되면 저장 때도 된다(저장은 원문을
 /// 살린 꼴을 먼저 해 보고, 안 되면 여기서 만든 꼴을 쓴다).
 pub(crate) fn writable(kind: ParaKind, text: &Rich, links: &[String]) -> bool {
-    inline::write(text, None, &inline::Place { head: head_kind(kind), eol: "\n", indent: "", links }).is_some()
+    inline::write(text, None, &inline::Place { head: head_kind(kind), eol: "\n", indent: "", brk: inline::SPACES, links }).is_some()
 }
 
 /// 표 칸에 이 글을 적을 수 있는가. 빈 칸은 늘 적을 수 있다.
 pub(crate) fn writable_cell(text: &Rich, links: &[String]) -> bool {
-    text.is_empty() || inline::write(text, None, &inline::Place { head: inline::CELL, eol: "\n", indent: "", links }).is_some()
+    text.is_empty() || inline::write(text, None, &inline::Place { head: inline::CELL, eol: "\n", indent: "", brk: inline::SPACES, links }).is_some()
 }
 
 fn head_kind(kind: ParaKind) -> &'static str {
@@ -194,6 +200,24 @@ fn head_kind(kind: ParaKind) -> &'static str {
         ParaKind::Item { .. } => ITEM,
         _ => "",
     }
+}
+
+/// 이 원문이 쓰는 굳은 줄바꿈의 꼴.
+fn break_of(text: &str) -> Option<&'static str> {
+    let mut lines: Vec<&str> = text.split(['\n', '\r']).collect();
+    lines.pop();
+    lines.iter().find_map(|l| match l {
+        l if l.ends_with(inline::SPACES) => Some(inline::SPACES),
+        l if l.ends_with(inline::SLASH) => Some(inline::SLASH),
+        _ => None,
+    })
+}
+
+/// 문서가 더 많이 쓰는 굳은 줄바꿈의 꼴. 없으면 역빗금이다: 줄 끝의 빈칸은 다른 편집기가 저장하며 떼는 일이 잦다.
+fn most_breaks(doc: &Doc) -> &'static str {
+    let texts = doc.lines.iter().filter(|l| l.frag.kind != FragKind::CodeBlock && l.block.text.contains('\n'));
+    let slashes = texts.filter_map(|l| break_of(l.text(doc.src))).map(|b| if b == inline::SLASH { 1 } else { -1 }).sum::<i32>();
+    if slashes >= 0 { inline::SLASH } else { inline::SPACES }
 }
 
 /// 줄머리와 폭이 같은 빈칸(이어지는 줄의 들여쓰기).
@@ -414,7 +438,7 @@ impl<'a> Exp<'a> {
 
 /// 고침대로 했을 때의 차례와, 맨 끝에 놓일 빈틈들.
 fn expect<'a>(doc: &Doc, edits: &'a MdEdits) -> Result<(Vec<Exp<'a>>, Range<usize>), ErrorCode> {
-    let good = |t: &Rich| !t.is_empty() && !t.text.contains(['\n', '\r']);
+    let good = |t: &Rich| !t.is_void() && !t.text.contains('\r');
     let mut change: BTreeMap<usize, Option<What>> = BTreeMap::new();
     let mut put = |span: usize, what: Option<What<'a>>| {
         let i = doc.index_of(span)?;
@@ -761,6 +785,8 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
     let doc = Doc::new(map);
     let (exps, tail) = expect(&doc, edits)?;
     let mut layout = Layout::new(&doc, &exps, edits.same_numbers);
+    let links = edits.links(map);
+    let brk = most_breaks(&doc);
     let mut out = Vec::with_capacity(doc.src.len() + 64);
     out.extend_from_slice(&doc.src[..doc.off]);
     // 마지막으로 놓은 원래 줄(새 줄의 줄바꿈은 그 줄을 따른다).
@@ -808,7 +834,7 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
                     }
                     None => (eol_at(map, l.lines.end), blank_of(&l.frag.prefix)),
                 };
-                let at = inline::Place { head, eol, indent: &indent, links: map.links() };
+                let at = inline::Place { head, eol, indent: &indent, brk: break_of(was).unwrap_or(brk), links };
                 let text = inline::write(t, Some((&l.block.rich(), was)), &at).ok_or(ErrorCode::MdEditUnsupported)?;
                 out.extend_from_slice(&doc.src[l.lines.start..l.frag.range.start]);
                 out.extend_from_slice(text.as_bytes());
@@ -818,19 +844,19 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
                 let was = l.block.table.as_deref().ok_or(ErrorCode::BadArgs)?;
                 let src = std::str::from_utf8(doc.src).map_err(|_| ErrorCode::NotUtf8)?;
                 let first = l.frag.range.start + line_len(&doc.src[l.frag.range.clone()]);
-                let text = table::write(g, Some((was, src)), map.links(), eol_at(map, first)).ok_or(ErrorCode::MdEditUnsupported)?;
+                let text = table::write(g, Some((was, src)), links, eol_at(map, first)).ok_or(ErrorCode::MdEditUnsupported)?;
                 out.extend_from_slice(&doc.src[l.lines.start..l.frag.range.start]);
                 out.extend_from_slice(text.as_bytes());
                 out.extend_from_slice(&doc.src[l.frag.range.end..l.lines.end]);
             }
             (What::NewTable(g), _) => {
-                let text = table::write(g, None, map.links(), doc.eol_after(last)).ok_or(ErrorCode::MdEditUnsupported)?;
+                let text = table::write(g, None, links, doc.eol_after(last)).ok_or(ErrorCode::MdEditUnsupported)?;
                 out.extend_from_slice(text.as_bytes());
             }
             (What::NewPic(p), _) => out.extend_from_slice(pic::write(p).as_bytes()),
             (What::Marker, Some(l)) => out.extend_from_slice(l.frag.prefix.trim_end().as_bytes()),
             (What::Rekind(kind, t) | What::New(kind, t), _) => {
-                let at = inline::Place { head: head_kind(kind), eol: doc.eol_after(last), indent: &blank_of(&head), links: map.links() };
+                let at = inline::Place { head: head_kind(kind), eol: doc.eol_after(last), indent: &blank_of(&head), brk, links };
                 // 여러 줄이던 글은 들여쓰기가 달라지므로 새로 쓴다.
                 let was = line.map(|l| (l.block.rich(), l.text(doc.src))).filter(|(_, w)| !w.contains(['\n', '\r']));
                 let text = inline::write(t, was.as_ref().map(|(r, w)| (r, *w)), &at).ok_or(ErrorCode::MdEditUnsupported)?;
@@ -915,13 +941,13 @@ fn kind_ok(kind: ParaKind, l: &Line) -> bool {
     }
 }
 
-/// 조각 하나(③과 ②의 조각 쪽).
-fn frag_fail(k: usize, e: &Exp, old: &Doc, new: &Doc, l: &Line) -> Option<VerifyFail> {
+/// 조각 하나(③과 ②의 조각 쪽). `links`는 고침의 링크 표.
+fn frag_fail(k: usize, e: &Exp, old: &Doc, new: &Doc, l: &Line, links: &[String]) -> Option<VerifyFail> {
     let was = e.orig.map(|i| &old.lines[i]);
     let same_kind = was.is_some_and(|w| w.frag.kind == l.frag.kind && w.block.depth == l.block.depth);
     let bytes = |d: &Doc, l: &Line| d.src[l.frag.range.clone()].to_vec();
     // 글과 모양 구간. 읽지 못해 잠긴 조각은 모양을 모르므로 고친 조각일 수 없다.
-    let reads = |t: &Rich| inline::same(&l.block.rich(), new.map.links(), t, old.map.links());
+    let reads = |t: &Rich| inline::same(&l.block.rich(), new.map.links(), t, links);
     match e.what {
         What::Same => {
             let tables = |w: &Line| match (&w.block.table, &l.block.table) {
@@ -940,7 +966,7 @@ fn frag_fail(k: usize, e: &Exp, old: &Doc, new: &Doc, l: &Line) -> Option<Verify
             (!l.frag.editable || !reads(t) || !kind_ok(kind, l)).then_some(VerifyFail::Text(k))
         }
         What::Table(g) | What::NewTable(g) => {
-            let reads = l.block.table.as_ref().is_some_and(|t| table::same(&t.grid(), new.map.links(), g, old.map.links()));
+            let reads = l.block.table.as_ref().is_some_and(|t| table::same(&t.grid(), new.map.links(), g, links));
             (!l.frag.editable || !reads || l.frag.kind != FragKind::Table).then_some(VerifyFail::Text(k))
         }
         What::NewPic(p) => (l.block.pic.as_ref() != Some(p) || !l.frag.editable || l.frag.kind != FragKind::Para || l.block.depth > 0).then_some(VerifyFail::Text(k)),
@@ -975,7 +1001,7 @@ fn check(orig: &SourceMap, out: &[u8], edits: &MdEdits) -> Result<SourceMap, (Ve
     // ②·③ 조각마다.
     let want: Vec<usize> = (0..exps.len()).filter(|k| exps[*k].is_frag()).collect();
     for (n, (k, l)) in want.iter().zip(&new_doc.lines).enumerate() {
-        if let Some(f) = frag_fail(n, &exps[*k], &old_doc, &new_doc, l) {
+        if let Some(f) = frag_fail(n, &exps[*k], &old_doc, &new_doc, l, edits.links(orig)) {
             let f = if want.len() == new_doc.lines.len() { f } else { VerifyFail::FragCount(want.len(), new_doc.lines.len()) };
             return Err((f, *k));
         }
