@@ -113,6 +113,7 @@ pub use build::{BuildBlock, ParaKind, ParaLink};
 pub use build_table::{BuildCell, BuildTable};
 pub(crate) use build::{Extras, ListPlace};
 pub(crate) use format::block_target;
+pub(crate) use toc::precheck as toc_precheck;
 pub use cache::{RhwpCacheBudget, SvgCache};
 #[cfg(feature = "testkit")]
 #[doc(hidden)]

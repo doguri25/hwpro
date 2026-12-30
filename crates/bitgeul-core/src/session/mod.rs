@@ -19,6 +19,7 @@ mod md_blocks;
 mod md_cells;
 mod md_links;
 mod md_pics;
+mod md_toc;
 mod odt_blocks;
 pub(crate) mod preview;
 pub(crate) mod save;

@@ -42,7 +42,7 @@ use crate::odt::{self, OdtMap, SaveError as OdtSaveError};
 use crate::protocol::{TABLE_MAX_COLS, BlockKind, ConvertNote, ConvertThing, DocBookmarks, DocFormat, DocSource, EditCmd, ErrorCode, FindMatch, HistorySource, PagePictures, SaveReason, SourceLine, TextPos};
 
 use super::odt_blocks::Part;
-use super::{md_blocks, md_cells, md_links, md_pics, odt_blocks};
+use super::{md_blocks, md_cells, md_links, md_pics, md_toc, odt_blocks};
 use super::save::{archive_guard, keep_version, relink_new_doc, ArchiveInfo, Dest, HistoryKept, SaveCtx, SaveDoc, SaveOutcome};
 
 /// 문서의 원문 형식.
@@ -425,6 +425,9 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
         SourceKind::Odt(odt) => return odt_blocks::expand(odt, engine, cmds),
         SourceKind::Markdown(md) => md,
     };
+    if let [EditCmd::MakeToc { at, depth, refresh }] = &cmds[..] {
+        return md_toc::expand(md, engine, at, *depth, *refresh);
+    }
     if cmds.iter().any(crate::engine::table::is_table_cmd) {
         return md_cells::check_table(md, engine, &cmds).map(|()| cmds);
     }

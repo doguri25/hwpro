@@ -1462,6 +1462,8 @@ pub(crate) fn block_target(block: BlockKind) -> Result<ParaKind, EngineError> {
         BlockKind::Heading(n) if (1..=6).contains(&n) => ParaKind::Heading(n),
         BlockKind::Heading(_) => return Err(bad_args(ErrorCode::BadArgs)),
         BlockKind::Bullet => ParaKind::Item { depth: 0, ordered: false },
+        BlockKind::Nested(depth) if depth <= build::MAX_LIST_DEPTH => ParaKind::Item { depth, ordered: false },
+        BlockKind::Nested(_) => return Err(bad_args(ErrorCode::BadArgs)),
         BlockKind::Number => ParaKind::Item { depth: 0, ordered: true },
     })
 }

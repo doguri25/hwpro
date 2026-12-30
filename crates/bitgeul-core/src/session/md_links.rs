@@ -33,7 +33,6 @@ pub(super) fn slug(text: &str) -> String {
 /// 문서의 제목 하나.
 pub(super) struct Heading {
     pub para: u32,
-    #[allow(dead_code)]
     pub level: u8,
     pub text: String,
     /// 같은 이름이 앞에 있으면 `-1`, `-2`가 붙는다.
