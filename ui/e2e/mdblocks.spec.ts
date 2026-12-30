@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { FIXTURE_DIR } from './env';
-import { clickGlyph, cmd, docIdByName, editBox, expect, notice, openForEdit, paperSvg, paperText, pillState, settled, tabs, test, untilPending, workCopy, type Theme } from './fixtures';
+import { clickGlyph, cmd, docIdByName, editBox, expect, notice, openForEdit, paperSvg, paperText, pillState, SAVED_PILL, settled, tabs, test, untilPending, workCopy, type Theme } from './fixtures';
 
 const bytesOf = (rel: string): string => readFileSync(join(FIXTURE_DIR, rel)).toString('utf8');
 const bar = (page: Page) => page.getByLabel('입력 막대');
@@ -33,7 +33,7 @@ async function savedAs(request: APIRequestContext, scene: string): Promise<strin
 async function flushed(page: Page, request: APIRequestContext, path: string, act: () => Promise<void>): Promise<string> {
   await untilPending(page, act);
   await cmd(request, 'doc_flush', { docId: await docIdByName(request, path.slice(path.lastIndexOf('/') + 1)) });
-  await expect(pillState(page)).toHaveText('저장됨');
+  await expect(pillState(page)).toHaveText(SAVED_PILL);
   return bytesOf(path);
 }
 
