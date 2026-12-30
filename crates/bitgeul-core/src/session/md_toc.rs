@@ -181,7 +181,8 @@ fn aims(md: &MdDoc, rows: &[Row], lines: &[Line], heads: &[Heading], names: &Nam
     for i in (0..lines.len()).filter(|i| !lines[*i].is_blank()) {
         groups.entry(&keys[i]).or_default().push(i);
     }
-    groups.retain(|key, group| group.len() > 1 || twins.contains(*key));
+    // 글이 번호로 끝나는 제목(`개요 1`)의 이름은 이름이 같은 제목들의 번호와 섞인다.
+    groups.retain(|key, group| group.len() > 1 || twins.contains(*key) || twins.contains(numbered(key).0));
     let mut cut: Vec<usize> = (0..lines.len()).filter(|i| to[*i].is_none() && !lines[*i].is_blank() && !groups.contains_key(keys[*i].as_str())).collect();
     if groups.is_empty() && cut.is_empty() {
         return to;
@@ -213,13 +214,14 @@ fn aims(md: &MdDoc, rows: &[Row], lines: &[Line], heads: &[Heading], names: &Nam
             Some(_) => {}
         }
     }
-    // 이 목록들에 있던 줄의 수와, 그때 끊긴 줄이 있던 바탕.
+    // 이 목록들에 있던 줄의 수와, 그때 낡은 줄이 있던 바탕: 링크가 끊겼거나, 글은 다른 제목과 같은데 링크가 가는 제목과는 다르다.
     let from: HashSet<u32> = lines.iter().filter_map(|l| blocks[homes[l.para]?].list).collect();
     let mut count = 0;
     let mut broken: HashSet<String> = HashSet::new();
     for b in blocks.iter().filter(|b| b.list.is_some_and(|l| from.contains(&l))) {
         count += 1;
-        broken.extend(was(b).filter(|w| first_names.find(&w.0).is_none()).map(|(name, _, text)| base(&name, &text)));
+        let stale = |(name, _, text): &(String, String, String)| first_names.find(name).is_none_or(|f| first[f].label != *text && first.iter().any(|h| h.label == *text));
+        broken.extend(was(b).filter(stale).map(|(name, _, text)| base(&name, &text)));
     }
     let filled: Vec<usize> = (0..lines.len()).filter(|i| !lines[*i].is_blank()).collect();
     // 손을 댄 차례가 지금 문서와 딱 맞으면(물은 깊이까지 다 있으면) 이미 새로 고친 것이다. 그때 정한 것을 둔다.
@@ -237,7 +239,7 @@ fn aims(md: &MdDoc, rows: &[Row], lines: &[Line], heads: &[Heading], names: &Nam
         // 이름의 번호가 차례대로인가. 새로 고칠 때마다 이렇게 적힌다.
         let rises = group.windows(2).all(|w| number(&w[0]) < number(&w[1]));
         for &i in group {
-            if !broken.contains(*key) && same(i) {
+            if !broken.contains(*key) && !broken.contains(numbered(key).0) && same(i) {
                 (to[i], sure[i]) = (opened(i), true);
             } else {
                 loose[i] = rises;
@@ -270,7 +272,7 @@ fn aims(md: &MdDoc, rows: &[Row], lines: &[Line], heads: &[Heading], names: &Nam
         // 글이 줄 하나와 같은 제목이 다른 글의 줄과 짝이 되면 어긋난 것이다.
         let fits = |(i, h): (&usize, &usize)| texts[*i] == heads[*h].label || !olds.iter().any(|i| texts[*i] == heads[*h].label);
         if olds.len() == news.len() && olds.iter().zip(&news).all(fits) {
-            pairs.push(olds.into_iter().zip(news).filter(|(i, _)| loose[*i]).collect());
+            pairs.push(olds.into_iter().zip(news).collect());
         }
         (a, b) = (i + 1, h + 1);
     }
@@ -280,7 +282,7 @@ fn aims(md: &MdDoc, rows: &[Row], lines: &[Line], heads: &[Heading], names: &Nam
     for (_, h) in bad.iter().flatten() {
         taken.remove(h);
     }
-    for (i, h) in good.into_iter().flatten() {
+    for (i, h) in good.into_iter().flatten().filter(|(i, _)| loose[*i]).collect::<Vec<_>>() {
         (to[i], loose[i]) = (Some(h), false);
     }
     // 다른 줄이 가져간 제목이면 그 이름은 밀린 것이다.
