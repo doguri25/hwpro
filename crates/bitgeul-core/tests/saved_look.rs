@@ -458,6 +458,23 @@ fn a_picture_put_beside_another_does_not_cover_the_text() {
     }
 }
 
+/// 줄 없는 문단이 섞인 hwpx에서 둘러싸기 그림 옆에 글을 치면, 옆에 있던 문단이 그림 아래로 밀려나 다시 넓어진다. 그 줄이 적히지 않으면 저장본에 받은 좁은
+/// 줄이 남아 뒤의 글이 밀리고, 쪽 수가 달라져 저장이 거절되었다.
+#[test]
+fn text_pushed_out_from_beside_a_picture_is_written_wide() {
+    let mut d = Doc::open(&received(Lined::Some, 24));
+    d.picture(3, 0, (30_000, 9_000), Placement::Wrap);
+    let bytes = marked::save(&mut d.e).unwrap();
+    for para in 3..=9 {
+        let name = format!("{para}");
+        let mut d = Doc::open(&bytes);
+        d.run(text(para, 3, LONG));
+        d.clear(&name);
+        d.saved(&name);
+        d.undone(&name, &bytes);
+    }
+}
+
 /// 쪽이 거의 찬 받은 hwp에 그림을 글자처럼 넣고 둘러싸기로 바꾼다. 넣을 때 뗀 표지 때문에 rhwp가 옆을 다시 재지 않고, 비켜 놓은 줄은 쪽 수를 바꾸어 쓰지
 /// 못하는 자리다. 글이 그림 밑에 깔렸다.
 #[test]

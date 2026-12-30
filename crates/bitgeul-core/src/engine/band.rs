@@ -33,7 +33,7 @@ use super::error::EngineError;
 use super::format::{seg_advance, seg_end, shift_following, Frame};
 use super::host_row::line_of;
 use super::journal::EditJournal;
-use super::like_saved::{came_bare, loses_marks, omitted, writes_lines};
+use super::like_saved::{came_bare, came_lined, loses_marks, omitted, writes_lines};
 use super::note_make;
 use super::place::page_range;
 use crate::protocol::{EditCmd, Placement, TextPos, HU_PER_PX};
@@ -748,8 +748,9 @@ pub(super) fn keep_beside(core: &mut DocumentCore, journal: &EditJournal, bands:
         let Some(sec) = core.document().sections.get(section as usize) else { continue };
         // 이런 구역에서는 rhwp가 받은 줄의 자리가 없는 줄을 적지 않는다(`body_uses_source_line_frames`).
         let axis = journal.hwpx && on_axis(sec);
-        let lost = |p: &Paragraph| p.layout_float_band && marked(p) || axis && p.source_line_seg_vertical_pos.is_none() && !marked(p) && dodges(p);
-        let found: Vec<usize> = range.filter(|i| sec.paragraphs.get(*i).is_some_and(lost)).collect();
+        // 줄이 적힌 채 온 문단이 개체 옆을 벗어나 다시 넓어졌으면 그 줄도 적는다. 적지 않으면 저장본에는 받은 좁은 줄이 남는다.
+        let lost = |i: usize, p: &Paragraph| p.layout_float_band && marked(p) || axis && p.source_line_seg_vertical_pos.is_none() && !marked(p) && (dodges(p) || came_lined(journal, section, i as u32));
+        let found: Vec<usize> = range.filter(|i| sec.paragraphs.get(*i).is_some_and(|p| lost(*i, p))).collect();
         if found.is_empty() {
             continue;
         }

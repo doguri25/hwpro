@@ -243,6 +243,11 @@ pub(super) fn came_bare(journal: &EditJournal, section: u32, i: u32) -> bool {
     matches!(journal.origin(section, i, &[]), Origin::Orig { para, .. } if journal.lined.get(&section).is_none_or(|bare| bare.contains(&para)))
 }
 
+/// 본문 문단 `i`가 줄이 적힌 채 온 문단인가.
+pub(super) fn came_lined(journal: &EditJournal, section: u32, i: u32) -> bool {
+    matches!(journal.origin(section, i, &[]), Origin::Orig { para, .. } if journal.lined.get(&section).is_some_and(|bare| !bare.contains(&para)))
+}
+
 impl Pages {
     pub(super) fn of<'a>(core: &DocumentCore, journal: &EditJournal, sections: &[u32], cmds: impl IntoIterator<Item = &'a EditCmd>) -> Pages {
         let always = cmds.into_iter().any(|c| {
