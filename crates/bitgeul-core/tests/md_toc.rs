@@ -277,6 +277,27 @@ fn any_heading_text_stays_a_working_link() {
     }
 }
 
+/// 새 문서(받은 글이 없다)에서 친 제목으로도 겹 차례를 만들고 고친다.
+#[test]
+fn a_new_document_gets_a_nested_toc() {
+    let e = env();
+    let d = e.open("");
+    d.ok(EditCmd::InsertText { at: pos(0, 0), text: "머리".into() });
+    for (i, (level, text)) in [(2, "가"), (3, "나"), (4, "다")].into_iter().enumerate() {
+        let p = i as u32;
+        d.ok(EditCmd::SplitParagraph { at: pos(p, if p == 0 { 2 } else { 1 }) });
+        d.ok(EditCmd::SetBlockKind { start: pos(p + 1, 0), end: pos(p + 1, 0), block: BlockKind::Heading(level) });
+        d.ok(EditCmd::InsertText { at: pos(p + 1, 0), text: text.into() });
+    }
+    let src = "머리\n\n## 가\n\n### 나\n\n#### 다";
+    d.saved(src);
+    d.ok(toc(0, None, false));
+    d.saved("머리\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다)\n\n## 가\n\n### 나\n\n#### 다");
+    d.ok(EditCmd::InsertText { at: pos(6, 1), text: "음".into() });
+    d.ok(toc(0, None, true));
+    d.saved("머리\n\n- [가](#가)\n  - [나](#나)\n    - [다음](#다음)\n\n## 가\n\n### 나\n\n#### 다음");
+}
+
 // ───────────────────────── 무작위 ─────────────────────────
 
 struct Rng(u64);

@@ -1,6 +1,7 @@
 // 그림 자르기와 돌리기의 화면: 도구, 테의 손잡이 끌기, 글쇠, 막대 명령.
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { BackendError } from '../backend';
 import { FakeBackend } from '../backend.fake';
 import type { DocTab } from '../docs/docs.svelte';
 import { EditorSession } from '../edit/editor.svelte';
@@ -42,7 +43,7 @@ function png(w: number, h: number): Uint8Array {
 }
 
 /** 글 가운데에 160×120px 그림 하나를 넣고 고른 문서. */
-async function setup(opts: { lock?: boolean } = {}) {
+async function setup(opts: { lock?: boolean; format?: DocTab['format'] } = {}) {
   const fake = new FakeBackend({ clock: () => 0 });
   const id = fake.addEditable('a.hwp', ['가나다', '라마바']).docId;
   const info = await fake.picPut(id, png(160, 120));
@@ -50,7 +51,7 @@ async function setup(opts: { lock?: boolean } = {}) {
   if (opts.lock) fake.lockParagraph(id, 1);
   const sum = await fake.docStatus(id);
   const tab: DocTab = {
-    docId: id, name: 'a.hwp', format: 'hwp', status: sum.status, newDoc: null, pages: (await fake.docPages(id)).pages,
+    docId: id, name: 'a.hwp', format: opts.format ?? 'hwp', status: sum.status, newDoc: null, pages: (await fake.docPages(id)).pages,
     livePageCount: null, view: { zoom: 1, scrollTop: 0, page: 0, bar: '' },
   };
   const bar: string[] = [];
@@ -314,4 +315,15 @@ test('차례: 막대로 넣고, 제목이 바뀌면 새로 고치고, 할 수 �
   expect(await toc('새로')).toEqual([true, TOC_TEXT.renewed]);
   expect(t.editor.caret?.pos).toEqual(at(3, 1));
   expect((await t.fake.docText(t.id, at(0, 0), at(2, 3))).split('\n')).toEqual(['가나다\t1', '라마바\t1', '가나다']);
+});
+
+test('차례: 마크다운에서는 제목을 만드는 법과 피할 자리를 말한다', async () => {
+  const t = await setup({ format: 'md' });
+  expect(await t.view.toc('')).toBe(false); // 제목이 없다
+  await t.settle();
+  expect(t.said()).toBe(TOC_TEXT.mdNoHeadings);
+  vi.spyOn(t.fake, 'docEdit').mockRejectedValueOnce(new BackendError({ code: 'NOT_EDITABLE', message: '' }));
+  expect(await t.view.toc('')).toBe(false);
+  await t.settle();
+  expect(t.said()).toBe(TOC_TEXT.mdOutside);
 });

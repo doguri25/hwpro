@@ -721,7 +721,8 @@ impl<'d, 'a> Layout<'d, 'a> {
             return s.next(self.same_numbers);
         }
         let near = self.near(k).unwrap_or(0);
-        let fits = |i: &usize| self.doc.lines[*i].block.depth == depth + 1;
+        // 받은 글이 없는 새 문서에는 원래 줄이 없다.
+        let fits = |i: &usize| self.doc.lines.get(*i).is_some_and(|l| l.block.depth == depth + 1);
         let around = (0..=near).rev().chain(near + 1..self.doc.lines.len()).filter(fits);
         if let Some(s) = around.filter_map(|i| self.style_of(i)).find(|s| s.ordered == ordered) {
             return s;
@@ -735,7 +736,7 @@ impl<'d, 'a> Layout<'d, 'a> {
     fn follow_indent(&self, k: usize, depth: u8) -> String {
         let near = self.near(k).unwrap_or(0);
         let around = (0..=near.min(self.doc.lines.len().saturating_sub(1))).rev();
-        let like = around.map(|i| &self.doc.lines[i]).take_while(|l| l.block.depth > depth).find(|l| {
+        let like = around.filter_map(|i| self.doc.lines.get(i)).take_while(|l| l.block.depth > depth).find(|l| {
             l.block.depth == depth + 1 && l.frag.kind == FragKind::Para && is_blank(l.frag.prefix.as_bytes())
         });
         match like {

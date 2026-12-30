@@ -108,7 +108,7 @@ fn lists(md: &MdDoc, rows: &[Row]) -> Vec<Vec<usize>> {
     out
 }
 
-/// 있던 차례 하나: 문단들과, 맞는 줄 가운데 가장 깊은 수준.
+/// 있던 차례 하나: 문단들과, 목록이 겹친 깊이(1부터).
 struct Old {
     paras: Vec<usize>,
     depth: u8,
@@ -117,16 +117,14 @@ struct Old {
 fn old_tocs(md: &MdDoc, rows: &[Row], all: &[Entry]) -> Vec<Old> {
     let links = md.links();
     let old = |paras: Vec<usize>| {
-        let mut depth = 0;
         let mut hits = 0;
         for &p in &paras {
             let (name, _) = link_of(&links, &rows[p])?;
             let text = &rows[p].text.text;
-            if let Some(e) = all.iter().find(|e| e.slug == name).or_else(|| all.iter().find(|e| e.text == *text)) {
-                hits += 1;
-                depth = depth.max(e.depth);
-            }
+            hits += usize::from(all.iter().any(|e| e.slug == name || e.text == *text));
         }
+        // 제목의 이름이 바뀌어도 담던 깊이가 줄지 않게, 깊이는 목록의 모습에서 읽는다.
+        let depth = paras.iter().filter_map(|&p| rows[p].kind.list_depth()).max().map_or(1, |d| d + 1);
         (hits > 0 && hits * 2 >= paras.len()).then_some(Old { paras, depth })
     };
     lists(md, rows).into_iter().filter_map(old).collect()
