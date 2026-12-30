@@ -485,6 +485,14 @@ fn descriptions_and_marks_follow_their_heading() {
     settles(&e, "5", src, None, &src.replace("- [가](#가 \"하나\")\n", "").replace("- [다](#다)\n", "- [다](#다)\n- [라](#라)\n"));
 }
 
+fn put(para: u32, offset: u32, text: &str) -> EditCmd {
+    EditCmd::InsertText { at: pos(para, offset), text: text.into() }
+}
+
+fn kind(para: u32, block: BlockKind) -> EditCmd {
+    EditCmd::SetBlockKind { start: pos(para, 0), end: pos(para, 0), block }
+}
+
 /// 화면의 문단마다의 글.
 fn shown(e: &Env, id: &str) -> Vec<String> {
     let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -492,6 +500,11 @@ fn shown(e: &Env, id: &str) -> Vec<String> {
     e.m.engine_for_test(id, move |x: &mut bitgeul_core::engine::DocEngine| *o.lock().unwrap() = (0..).map_while(|p| x.para_rich(p)).map(|r| r.text).collect()).unwrap();
     let v = out.lock().unwrap().clone();
     v
+}
+
+/// 문단 `para` 앞에 수준 2의 제목을 넣는 묶음. `end`는 그 앞 문단의 글자 수다.
+fn new_head(para: u32, end: u32, text: &str) -> Vec<EditCmd> {
+    vec![EditCmd::SplitParagraph { at: pos(para - 1, end) }, kind(para, BlockKind::Heading(2)), put(para, 0, text)]
 }
 
 /// 글이 없는 줄은 저장되지 않으므로 차례를 알아보는 데 걸리지 않고, 새로 고치면 사라진다.
@@ -555,6 +568,45 @@ fn the_line_after_a_split_off_blank_keeps_its_bytes() {
             assert_eq!(shown(&e, &d.id).len(), 8, "{lines:?} {p}");
             d.undo().saved(&blank);
         }
+    }
+}
+
+/// 받은 줄이 다 사라지고 이번에 넣은 줄만 남아도, 기호가 다른 뒤의 목록에 붙지 않는다.
+#[test]
+fn added_lines_alone_stay_out_of_the_list_below() {
+    let e = env();
+    for (n, (mark, other)) in [("-", "*"), ("*", "-"), ("+", "-")].iter().enumerate() {
+        let below = format!("{other} 뒤 목록\n\n");
+        for between in [false, true] {
+            // 앞에 새 제목을 넣어 새로 고친 뒤 받은 제목을 본문으로.
+            let d = e.open_as(&format!("가 {n} {between}.md"), &format!("앞\n\n{mark} [가](#가)\n\n{below}## 가\n\n다\n"));
+            e.m.edit(&d.id, new_head(3, 4, "새")).unwrap();
+            d.ok(toc(0, None, true));
+            if between {
+                d.saved(&format!("앞\n\n{mark} [새](#새)\n{mark} [가](#가)\n\n{below}## 새\n\n## 가\n\n다\n"));
+            }
+            d.ok(kind(5, BlockKind::Body));
+            d.ok(toc(0, None, true));
+            d.saved(&format!("앞\n\n{mark} [새](#새)\n\n{below}## 새\n\n가\n\n다\n"));
+            // 이름이 같은 제목.
+            let d = e.open_as(&format!("나 {n} {between}.md"), &format!("앞\n\n{mark} [개요](#개요)\n{mark} [개요](#개요-1)\n\n{below}## 개요\n\n## 개요\n\n다\n"));
+            d.ok(put(4, 0, "1장 "));
+            d.ok(toc(0, None, true));
+            if between {
+                d.saved(&format!("앞\n\n{mark} [1장 개요](#1장-개요)\n{mark} [개요](#개요)\n\n{below}## 1장 개요\n\n## 개요\n\n다\n"));
+            }
+            d.ok(kind(5, BlockKind::Body));
+            d.ok(toc(0, None, true));
+            d.saved(&format!("앞\n\n{mark} [1장 개요](#1장-개요)\n\n{below}## 1장 개요\n\n개요\n\n다\n"));
+        }
+        // 새 줄이 여럿 남을 때.
+        let d = e.open_as(&format!("다 {n}.md"), &format!("앞\n\n{mark} [가](#가)\n\n{below}## 가\n\n다\n"));
+        e.m.edit(&d.id, new_head(4, 1, "끝")).unwrap();
+        e.m.edit(&d.id, new_head(3, 4, "새")).unwrap();
+        d.ok(toc(0, None, true));
+        d.ok(kind(6, BlockKind::Body));
+        d.ok(toc(0, None, true));
+        d.saved(&format!("앞\n\n{mark} [새](#새)\n{mark} [끝](#끝)\n\n{below}## 새\n\n가\n\n## 끝\n\n다\n"));
     }
 }
 

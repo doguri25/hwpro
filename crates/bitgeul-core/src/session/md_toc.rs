@@ -561,11 +561,13 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     }
     let was = md_blocks::try_save(md, &rows).ok_or_else(unsupported)?;
     if !plan.holds(&was, &wants, had) {
-        // 남긴 줄의 들여쓰기 따위가 맞지 않는다: 첫 줄만 고쳐 쓰고 나머지는 그 목록의 꼴로 새로 넣는다.
+        // 남긴 줄의 들여쓰기 따위가 맞지 않거나, 넣은 줄만 남아 이웃 목록의 기호를 이었다: 받은 첫 줄만 고쳐 쓰고 나머지는 그 목록의 꼴로 새로 넣는다.
         plan = start.again();
-        paras[1..].iter().rev().try_for_each(|&p| plan.remove(p))?;
-        plan.insert(Some(first), &wants[1..]);
-        plan.write(first, &wants[0]);
+        let keep = (0..paras.len()).find(|i| !fresh(*i)).unwrap_or(0);
+        let at = paras[keep] - keep;
+        paras.iter().rev().filter(|p| **p != paras[keep]).try_for_each(|&p| plan.remove(p))?;
+        plan.insert(Some(at), &wants[1..]);
+        plan.write(at, &wants[0]);
         if !plan.holds(&was, &wants, had) {
             // 새 목록을 뒤에 넣고 옛 줄을 지운다.
             plan = start.again();
