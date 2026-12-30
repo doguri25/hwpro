@@ -318,6 +318,11 @@ pub(crate) fn link_tail(address: &str, was: &str) -> Option<String> {
     [plain.clone(), plain.replace('\\', "\\\\").replace('&', "&amp;")].iter().map(|a| format!("]({a}{title})")).find(same)
 }
 
+/// 링크 글 뒤의 원문에 제목(`"…"`)이 있는가.
+pub(crate) fn has_title(tail: &str) -> bool {
+    split_tail(tail).is_some_and(|t| !t.1.trim_matches(is_ws).is_empty())
+}
+
 /// 링크 글 뒤의 원문(`](주소 "제목")`)에 적힌 주소.
 pub(crate) fn link_address(tail: &str) -> Option<String> {
     pulldown_cmark::Parser::new(&format!("[a{tail}")).find_map(|e| match e {
