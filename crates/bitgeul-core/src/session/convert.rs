@@ -74,7 +74,7 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
     };
     ties.starts = bare_lists::starts(engine.core_ref());
     let heads = bare_lists::heads(engine.core_ref());
-    Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, ties, about, dead_links, lost, heads })))
+    Ok(Body::Ready(convert::From::Shown(Box::new(Shown { bytes: engine.export_shown()?, ties, about, dead_links, lost, heads }))))
 }
 
 /// 마크다운의 링크와, 이을 수 없는 링크의 수. 제목으로 가는 링크가 가리키는 곳은 앱에서 누를 때와 같은 규칙으로 찾는다.

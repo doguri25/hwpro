@@ -179,7 +179,7 @@ pub(crate) enum From {
     /// 고칠 수 없는 옛 형식(hwp 3.x, hml)의 받은 파일.
     Old(Arc<[u8]>),
     /// 마크다운이나 odt의 화면 문서.
-    Shown(Shown),
+    Shown(Box<Shown>),
 }
 
 pub(crate) struct Shown {
