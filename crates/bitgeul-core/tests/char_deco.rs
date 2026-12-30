@@ -476,17 +476,17 @@ fn refusals_leave_the_document_alone() {
     assert_eq!((e.revision(), save(&mut e) == o), (0, true));
 }
 
-/// 마크다운에는 형광펜이 없고(취소선은 있다), ODT에는 둘 다 없다. 까닭을 말하고 문서는 그대로다.
+/// 마크다운에는 형광펜이 없다(취소선은 있다): 까닭을 말하고 문서는 그대로다. ODT에는 둘 다 적는다.
 #[test]
 fn other_formats_answer_why_not() {
     let (dir, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut cfg = CoreConfig::new(data.path().to_path_buf());
     cfg.temp_roots = Vec::new();
     let m = DocManager::with_config(Arc::new(cfg));
-    let (md, odt) = (ErrorCode::MdEditUnsupported, ErrorCode::OdtEditUnsupported);
+    let md = ErrorCode::MdEditUnsupported;
     for (name, bytes, cases) in [
         ("a.md", md_sample(), [(shade(YELLOW), Err(md)), (CharProps { shade: Some(NO_SHADE.into()), ..strike(true) }, Err(md)), (strike(true), Ok(1))]),
-        ("a.odt", odt_sample(), [(shade(YELLOW), Err(odt)), (strike(true), Err(odt)), (shade(NO_SHADE), Err(odt))]),
+        ("a.odt", odt_sample(), [(shade(YELLOW), Ok(1)), (strike(true), Ok(2)), (shade(NO_SHADE), Ok(3))]),
     ] {
         let path = dir.path().join(name);
         std::fs::write(&path, bytes).unwrap();

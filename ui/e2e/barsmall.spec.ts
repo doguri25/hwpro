@@ -59,10 +59,12 @@ for (const kind of ['typing', 'composing'] as const)
     const current = page.locator('.stage .glyph:not(.vertical)');
     await expect(current).toHaveText(/^3\/4$/);
     await expect(editBox(page)).toBeFocused();
+    // 옮겨 온 그 자리에서 벗어난 적이 있는지 본다. 옮기며 생긴 스크롤 알림은 다음 그리기에 늦게 올 수 있어, 알림의 수가 아니라 자리로 견준다.
     const seen = await page.evaluateHandle(() => {
       const tops: number[] = [];
       const box = document.querySelector('.scroller:not(.hidden)')!;
-      box.addEventListener('scroll', () => tops.push(box.scrollTop));
+      const here = box.scrollTop;
+      box.addEventListener('scroll', () => box.scrollTop !== here && tops.push(box.scrollTop));
       return tops;
     });
     if (kind === 'typing') await page.keyboard.type('Z');
