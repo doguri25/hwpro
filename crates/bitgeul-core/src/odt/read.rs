@@ -188,7 +188,7 @@ pub struct OdtMap {
     pub(super) ns: Namespaces,
     /// `office:text`가 빈 요소(`<office:text/>`)인가 — 본문을 넣을 자리가 없다.
     pub(super) no_body: bool,
-    /// 쪽·단을 나누는 문단 자동 스타일 → 부모 스타일 이름.
+    /// 쪽·단을 나누는 문단 자동 스타일.
     breaking: Breaking,
     /// `content.xml`만 바꾼 묶음을 다시 짓고 다른 항목이 그대로인지 열 때 해 보았는가. 거짓이면 고친 것을 저장할 수 없으므로
     /// `can_edit`·`can_write`가 늘 거절한다.
@@ -244,7 +244,15 @@ impl Manifest {
 
 /// 걸린 이름공간(접두어, URI).
 pub(super) type Namespaces = Arc<[(String, String)]>;
-type Breaking = Arc<HashMap<String, Option<String>>>;
+type Breaking = Arc<HashMap<String, Break>>;
+
+/// 쪽·단을 나누는 자동 스타일 하나.
+#[derive(Debug)]
+struct Break {
+    parent: Option<String>,
+    /// `style:style` 요소가 시작하는 자리.
+    at: usize,
+}
 
 /// 본문 스타일을 모를 때 쓰는 스타일(ODF의 기본 문단 스타일).
 pub(super) const STANDARD: &str = "Standard";
@@ -329,13 +337,19 @@ impl OdtMap {
         let mut name = name;
         // 부모가 서로를 가리키는 잘못된 문서에서도 끝난다.
         for _ in 0..=self.breaking.len() {
-            match self.breaking.get(name) {
+            match self.breaking.get(name).map(|b| &b.parent) {
                 Some(Some(parent)) => name = parent,
                 Some(None) => return STANDARD.to_owned(),
                 None => return name.to_owned(),
             }
         }
         STANDARD.to_owned()
+    }
+
+    /// 쪽·단을 나누는 자동 스타일 `name`의 요소가 시작하는 자리. 그 부모까지 쪽을 나누는 드문 스타일은 `None`.
+    pub(super) fn break_at(&self, name: &str) -> Option<usize> {
+        let b = self.breaking.get(name)?;
+        b.parent.as_ref().is_none_or(|p| !self.breaking.contains_key(p)).then_some(b.at)
     }
 
     /// `parse`에서 다시 짓기 시험만 뺀 것(저장본을 다시 읽을 때 쓴다). `room`은 진짜 표로 읽을 칸 문단 수의 한도다. 저장본은 고치며
@@ -661,7 +675,7 @@ struct Built {
     tables: Vec<usize>,
     ns: Vec<(String, String)>,
     no_body: bool,
-    breaking: HashMap<String, Option<String>>,
+    breaking: HashMap<String, Break>,
     widths: Widths,
 }
 
@@ -671,19 +685,20 @@ fn table_key(name: &str) -> String {
 }
 
 /// 자동 스타일 묶음에서 쪽·단을 나누는 문단 스타일을 모은다(문서 머리의 여는 태그마다 부른다).
-/// `open`은 지금 열린 문단 스타일 (이름, 부모).
+/// `at`은 그 태그의 자리, `open`은 지금 열린 문단 스타일 (이름, 부모, 자리).
 fn note_break(
     name: &str,
     attrs: &[(String, String)],
-    open: &mut Option<(String, Option<String>)>,
-    breaking: &mut HashMap<String, Option<String>>,
+    at: usize,
+    open: &mut Option<(String, Option<String>, usize)>,
+    breaking: &mut HashMap<String, Break>,
 ) {
     let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim());
     let breaks = match name {
         "style:style" => {
             *open = match (get("style:family"), get("style:name")) {
-                (Some("paragraph"), Some(n)) => Some((n.to_owned(), get("style:parent-style-name").map(str::to_owned))),
-                (Some("table"), Some(n)) => Some((table_key(n), None)),
+                (Some("paragraph"), Some(n)) => Some((n.to_owned(), get("style:parent-style-name").map(str::to_owned), at)),
+                (Some("table"), Some(n)) => Some((table_key(n), None, at)),
                 _ => None,
             };
             get("style:master-page-name").is_some_and(|m| !m.is_empty())
@@ -693,8 +708,8 @@ fn note_break(
         }
         _ => false,
     };
-    if let (true, Some((n, parent))) = (breaks, open.as_ref()) {
-        breaking.insert(n.clone(), parent.clone());
+    if let (true, Some((n, parent, at))) = (breaks, open.as_ref()) {
+        breaking.insert(n.clone(), Break { parent: parent.clone(), at: *at });
     }
 }
 
@@ -732,7 +747,7 @@ fn build(xml: &str) -> Result<Built, ErrorCode> {
                     }
                 }
                 if before && names.iter().any(|n| n == "office:automatic-styles") {
-                    note_break(name, attrs, &mut open_style, &mut built.breaking);
+                    note_break(name, attrs, ev.range.start, &mut open_style, &mut built.breaking);
                     built.widths.note(name, attrs);
                 }
                 if !*empty {

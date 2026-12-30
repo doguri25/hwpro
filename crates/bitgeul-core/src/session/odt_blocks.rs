@@ -61,10 +61,10 @@ pub(crate) struct Part {
     shut: bool,
     /// 새로 생긴 칸이다. 글은 표의 새 짜임(`TableShape`)에 적는다.
     fresh: bool,
-    /// 지은 직후의 문단 모양 번호.
-    frames: Vec<Option<u16>>,
-    /// 그 번호마다 그 모양인 본문 조각의 스타일.
-    models: BTreeMap<u16, odt::Model>,
+    /// 지은 직후의 문단 모양.
+    frames: Vec<Option<odt::Frame>>,
+    /// 그 모양마다 새 문단이 이어받을 스타일.
+    models: BTreeMap<odt::Frame, odt::Model>,
     /// 블록마다 글 대신 든 것. 본문에만 있다.
     things: Vec<Option<Thing>>,
 }
@@ -107,13 +107,8 @@ impl Part {
 
     /// 지은 직후의 엔진에서 문단마다의 모양을 읽어 둔다.
     pub fn framed(self, engine: &DocEngine, spot: Spot) -> Part {
-        let frames: Vec<Option<u16>> = (0..self.frags.len()).map(|p| engine.flow_shape(spot, p)).collect();
-        let mut models = BTreeMap::new();
-        for (p, frame) in frames.iter().enumerate().filter_map(|(p, f)| Some((p, (*f)?))) {
-            if let Some(f) = self.map.frag(self.frags[p]).filter(|f| f.kind == FragKind::P && f.shown) {
-                models.entry(frame).or_insert_with(|| f.style.clone());
-            }
-        }
+        let frames: Vec<_> = (0..self.frags.len()).map(|p| engine.flow_shape(spot, p)).collect();
+        let models = odt::models(&self.map, &self.frags, &frames);
         let things = (0..self.frags.len()).filter(|_| spot.is_none()).map(|p| {
             let frag = self.frags[p];
             let table = self.map.table(frag).is_some() && engine.has_table(p as u32);
@@ -167,8 +162,10 @@ pub(crate) struct Row {
     level: Option<u8>,
     /// 글자의 모양. 저장할 때와 모양을 바꾼 뒤에만 읽고(`inks_at`) 그 밖에는 비었다: 모양은 늘 적을 수 있어 받을지를 정하지 않는다.
     inks: Inks,
-    /// 문단 모양 번호. 모르면(종류를 바꿨거나 엔진이 새로 고를 문단) `None`.
-    frame: Option<u16>,
+    /// 문단 모양. 모르면(종류를 바꿨거나 엔진이 새로 고를 문단) `None`.
+    frame: Option<odt::Frame>,
+    /// 그림이 빠진 문단이면 원문에서 쓰던 스타일.
+    given: Option<odt::Model>,
     held: Held,
 }
 
@@ -185,7 +182,7 @@ impl Row {
     }
 
     fn para(&self) -> odt::Para<'_> {
-        (&self.text, self.level, &self.inks, self.frame, self.object())
+        (&self.text, self.level, &self.inks, self.frame, self.object(), self.given.as_ref())
     }
 }
 
@@ -267,12 +264,15 @@ fn row(part: &Part, engine: &DocEngine, spot: Spot, p: usize) -> Result<Row, Eng
         }
     }
     let held = if spot.is_none() { held(part, engine, p as u32, block) } else { Held::Nothing };
-    // 든 것이 사라졌거나 다른 것이 들어온 문단은 새 문단이다.
+    // 든 것이 사라졌거나 다른 것이 들어온 문단은 새 문단이다. 그림이 있던 문단이면 그 스타일은 남는다.
+    let was = block;
     let block = block.filter(|b| match held {
         Held::Nothing => part.thing(*b).is_none(),
         Held::Given(_) => true,
         Held::New(..) => false,
     });
+    let given = was.filter(|b| block.is_none() && matches!(part.thing(*b), Some(Thing::Picture(_)))).and_then(|b| part.map.frag(part.frags[b]));
+    let given = given.map(|f| odt::Model { style: f.style.clone(), whole: true });
     let was = block.map(|b| (part.kinds[b], part.locked[b]));
     let kind = match was {
         Some((kind, true)) => Some(kind),
@@ -280,7 +280,7 @@ fn row(part: &Part, engine: &DocEngine, spot: Spot, p: usize) -> Result<Row, Eng
         _ if spot.is_some() => was.map(|w| w.0),
         _ => engine.para_kind(p as u32).or(was.map(|w| w.0)),
     };
-    Ok(Row { block, text, level: kind.and_then(level_of), inks: Inks::new(), frame: engine.flow_shape(spot, p), held })
+    Ok(Row { block, text, level: kind.and_then(level_of), inks: Inks::new(), frame: engine.flow_shape(spot, p), given, held })
 }
 
 /// 본문 문단 `p`(원본 블록 `block`)에 글 대신 든 것. 새 표는 글까지, 새 그림은 크기까지만 읽는다(`dressed`).
@@ -1034,7 +1034,7 @@ impl Walk<'_> {
         let row = &self.rows[p];
         let k = byte_at(&row.text, offset).ok_or_else(EngineError::bad_position)?;
         let level = row.level;
-        let empty = Row { block: None, text: String::new(), level: None, inks: Inks::new(), frame: None, held: Held::Nothing };
+        let empty = Row { block: None, text: String::new(), level: None, inks: Inks::new(), frame: None, given: None, held: Held::Nothing };
         if k == 0 && !row.text.is_empty() && p > 0 {
             // 원래 문단을 건드리지 않고 위에 빈 문단을 둔다.
             let prev = self.at(p - 1, self.len(p - 1));
@@ -1056,7 +1056,7 @@ impl Walk<'_> {
         let tail = self.rows[p].text.split_off(k);
         let (no_head, no_tail) = (self.rows[p].text.is_empty(), tail.is_empty());
         self.push(EditCmd::SplitParagraph { at: self.at(p, offset) }, self.at(p + 1, 0));
-        let mut new = Row { text: tail, level, frame: self.rows[p].frame, ..empty };
+        let mut new = Row { text: tail, level, frame: self.rows[p].frame.map(|f| (f.0, false)), ..empty };
         if self.spot.is_some() {
             new.level = None;
         } else if level.is_some() {

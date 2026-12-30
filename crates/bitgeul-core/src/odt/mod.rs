@@ -18,7 +18,7 @@ pub mod write;
 
 pub use blank::new_doc;
 pub use blocks::{Model, OdtEdits, Regroup};
-pub(crate) use divide::{divide, Para, Run};
+pub(crate) use divide::{divide, models, Frame, Para, Run};
 pub(crate) use ink::untouched;
 pub(crate) use look::{sides, ASIAN};
 pub use ink::{Ink, Inks, Seat};

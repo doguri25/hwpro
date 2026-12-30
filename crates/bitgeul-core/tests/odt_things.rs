@@ -3,9 +3,10 @@
 
 mod odt_kit;
 
-use bitgeul_core::protocol::{EditCmd, ErrorCode, TableRef};
+use bitgeul_core::protocol::{EditCmd, ErrorCode, PicRef, TableRef, TextPos};
 use bitgeul_core::testkit::png_bytes;
-use odt_kit::{at, frame, lo_odt, p, table, with_media, Bench, THINGS};
+use rhwp::model::control::Control;
+use odt_kit::{at, cell, frame, lo_odt, p, table, with_media, Bench, THINGS};
 
 fn t(para: u32) -> TableRef {
     TableRef { section: 0, para, cell: vec![], control: 0 }
@@ -112,4 +113,100 @@ fn rows_with_something_unseen_do_not_go_quietly() {
     b.run(drop_rows(1, 1, 1));
     b.same("줄바꿈이 든 칸");
     b.back();
+}
+
+/// 새 쪽에서 시작하는 가운데 문단(PD, 부모는 가운데가 아니다)과 제목(HD), 쪽 모양을 정하는 문단(PM).
+const PD: &str = concat!("<style:style style:name=\"HD\" style:family=\"paragraph\" style:parent-style-name=\"Heading_20_1\" style:master-page-name=\"\"><style:paragraph-properties fo:text-align=\"center\" fo:break-before=\"page\"/></style:style>",
+    "<style:style style:name=\"PM\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:master-page-name=\"Standard\"><style:paragraph-properties style:page-number=\"auto\" fo:text-align=\"end\"/><style:text-properties officeooo:rsid=\"001\"/></style:style>",
+    "<style:style style:name=\"PD\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:text-align=\"center\" fo:break-before=\"page\"/><style:text-properties fo:font-size=\"20pt\" style:font-size-asian=\"20pt\"/></style:style>");
+
+fn paged(body: &str) -> Vec<u8> {
+    with_media(&lo_odt(&(THINGS.to_owned() + PD), &(s("앞") + body + &s("뒤"))), &[("Pictures/a.png", "image/png", &png_bytes(60, 40))])
+}
+
+/// `cmds`를 하나씩 한 뒤 화면과 저장본이 다르면 그 까닭. 모두 되돌리면 받은 바이트다.
+fn wrong(doc: &[u8], cmds: &[EditCmd]) -> Option<String> {
+    let b = Bench::new("글.odt", doc);
+    cmds.iter().for_each(|c| b.run(c.clone()));
+    let why = b.off().map(|w| format!("{cmds:?}\n{w}\n{}\n", b.body()));
+    b.back();
+    why
+}
+
+fn drop_picture(para: u32) -> EditCmd {
+    EditCmd::DeletePicture { target: PicRef { section: 0, para, cell: vec![], control: 0 } }
+}
+
+fn type_at(para: usize, offset: usize, text: &str) -> EditCmd {
+    EditCmd::InsertText { at: at(para, offset), text: text.into() }
+}
+
+fn enter(para: usize, offset: usize) -> EditCmd {
+    EditCmd::SplitParagraph { at: at(para, offset) }
+}
+
+/// 그림을 지운 문단은 제 스타일 그대로 남는다: 새 쪽에서 시작하던 것이면 여전히 새 쪽이다.
+#[test]
+fn a_paragraph_without_its_picture_keeps_its_style() {
+    let pic = frame("G", "", &["Pictures/a.png"]);
+    for style in ["PB", "PD", "PC", "Standard"] {
+        for more in [vec![], vec![type_at(1, 0, "글")], vec![enter(1, 0)], vec![type_at(1, 0, "글"), enter(1, 1)], vec![enter(1, 0), type_at(1, 0, "앞줄"), type_at(2, 0, "뒷줄")]] {
+            let what = format!("{style} {more:?}");
+            let b = Bench::new("글.odt", &paged(&p(style, &pic)));
+            b.run(drop_picture(1));
+            for cmd in more {
+                b.run(cmd);
+            }
+            b.same(&what);
+            assert!(b.body().contains(&format!("text:style-name=\"{style}\"")), "{what}: {}", b.body());
+            b.back();
+        }
+    }
+    // 쪽 모양을 정하는 첫 문단이어도 그 자리에 남으므로 지울 수 있다.
+    let b = Bench::new("글.odt", &with_media(&lo_odt(&(THINGS.to_owned() + PD), &(p("PM", &pic) + &s("뒤"))), &[("Pictures/a.png", "image/png", &png_bytes(60, 40))]));
+    let control = b.now(|e| e.core_for_test().document().sections[0].paragraphs[0].controls.iter().position(|c| matches!(c, Control::Picture(_))).unwrap());
+    b.run(EditCmd::DeletePicture { target: PicRef { section: 0, para: 0, cell: vec![], control: control as u32 } });
+    b.same("첫 문단");
+    b.run(type_at(0, 0, "글"));
+    b.same("첫 문단에 친 글");
+    b.run(EditCmd::JoinWithPrevious { at: at(1, 0) });
+    b.same("첫 문단에 합침");
+    assert!(b.body().contains("text:style-name=\"PM\">"), "{}", b.body());
+    b.back();
+    // 이웃 문단과 함께 바뀌어도 그렇다.
+    let b = Bench::new("글.odt", &paged(&(s("가나") + &p("PB", &pic) + &s("다라"))));
+    b.run(drop_picture(2));
+    b.run(enter(1, 1));
+    b.run(EditCmd::DeleteRange { from: at(3, 0), to: at(4, 1) });
+    b.same("이웃");
+    b.back();
+}
+
+/// 쪽 나눔은 화면에 보이는 그 문단에만 남는다. 새 쪽에서 시작하는 문단을 나누면 뒷부분은 모양이 같고 쪽만 나누지 않는다.
+#[test]
+fn page_breaks_stay_where_they_are_shown() {
+    let del = |a: (usize, usize), b: (usize, usize)| EditCmd::DeleteRange { from: at(a.0, a.1), to: at(b.0, b.1) };
+    let one = |cmds: &[EditCmd]| ["PB", "PD"].into_iter().filter_map(|s| wrong(&paged(&p(s, "가나")), cmds)).collect::<String>();
+    let bad: String = [
+        vec![enter(1, 1)],
+        vec![enter(1, 0)],
+        vec![enter(1, 2)],
+        vec![enter(1, 2), type_at(2, 0, "새 글")],
+        vec![del((0, 1), (1, 0)), enter(0, 1)],
+        vec![del((0, 0), (1, 0))],
+        vec![del((0, 0), (1, 1)), enter(0, 0)],
+        vec![del((1, 1), (2, 0)), enter(1, 1)],
+        vec![del((1, 0), (2, 0))],
+        vec![EditCmd::JoinWithPrevious { at: at(1, 0) }, enter(0, 1), enter(1, 1)],
+    ]
+    .iter()
+    .map(|cmds| one(cmds))
+    .collect();
+    let title = paged("<text:h text:style-name=\"HD\" text:outline-level=\"1\">제목 하나</text:h>");
+    let first = with_media(&lo_odt(&(THINGS.to_owned() + PD), &(p("PM", "첫 문단") + &s("뒤"))), &[]);
+    let inside = doc(&table("T8", &["A3", "A5"], &[&[&p("PB", "가나"), &s("다")]]));
+    let split = |at: TextPos| EditCmd::SplitParagraph { at };
+    let more = [wrong(&title, &[enter(1, 2)]), wrong(&title, &[enter(1, 5)]), wrong(&first, &[enter(0, 2)]), wrong(&first, &[enter(0, 4), type_at(1, 0, "글")]), wrong(&inside, &[split(cell(1, 0, 0, 1))])];
+    let bad = bad + &more.into_iter().flatten().collect::<String>();
+    assert!(bad.is_empty(), "화면과 저장본이 다르다\n{bad}");
 }

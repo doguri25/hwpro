@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use super::look::{family, length, Attrs, Chain, Styles};
 use super::read::Frag;
-use super::scan::{EvKind, Walker};
+use super::blocks::attr_value;
+use super::scan::{attr_spans, local, EvKind, Walker};
 use super::OdtMap;
 use crate::engine::looks::{CharLook, Tone};
 use crate::protocol::ErrorCode;
@@ -216,13 +217,29 @@ pub(super) struct Dyes<'a> {
     used: RefCell<Vec<(Tone, String)>>,
     /// 글자가 아닌 것의 스타일: (갈래와 속성 요소, 이름).
     more: RefCell<Vec<((&'static str, String), String)>>,
+    /// 쪽 나눔만 뺀 문단 스타일들.
+    bred: RefCell<Vec<Bred>>,
+    /// 화면의 문단 모양을 아는 쪽의 고침인가(`OdtEdits::inked`).
+    exact: bool,
     /// 개체에 준 이름의 번호.
     names: RefCell<BTreeMap<&'static str, (String, usize)>>,
 }
 
 impl<'a> Dyes<'a> {
-    pub fn new(map: &'a OdtMap) -> Dyes<'a> {
-        Dyes { xml: map.xml(), styles: map.styles(), used: RefCell::default(), more: RefCell::default(), names: RefCell::default() }
+    pub fn new(map: &'a OdtMap, exact: bool) -> Dyes<'a> {
+        Dyes { xml: map.xml(), styles: map.styles(), used: RefCell::default(), more: RefCell::default(), bred: RefCell::default(), exact, names: RefCell::default() }
+    }
+
+    pub fn exact(&self) -> bool {
+        self.exact
+    }
+
+    /// `b`를 문서 머리에 적게 한다.
+    pub fn breed(&self, b: &Bred) {
+        let mut bred = self.bred.borrow_mut();
+        if !bred.iter().any(|x| x.name == b.name) {
+            bred.push(b.clone());
+        }
     }
 
     pub fn styles(&self) -> &'a Styles {
@@ -274,8 +291,8 @@ impl<'a> Dyes<'a> {
 
     /// 새 스타일들을 문서 머리에 끼울 곳과 바이트. 새 스타일이 없으면 `None`.
     pub fn place(&self, xml: &str) -> Result<Option<Splice>, ErrorCode> {
-        let (used, more) = (self.used.borrow(), self.more.borrow());
-        if used.is_empty() && more.is_empty() {
+        let (used, more, bred) = (self.used.borrow(), self.more.borrow(), self.bred.borrow());
+        if used.is_empty() && more.is_empty() && bred.is_empty() {
             return Ok(None);
         }
         let spot = Spot::find(xml).ok_or(ErrorCode::OdtEditUnsupported)?;
@@ -290,9 +307,62 @@ impl<'a> Dyes<'a> {
         for ((family, props), name) in more.iter() {
             out.push_str(&format!("<style:style{} style:name=\"{name}\" style:family=\"{family}\">{props}</style:style>", spot.decls));
         }
+        bred.iter().for_each(|b| out.push_str(&b.xml));
         out.push_str(&spot.tail);
         Ok(Some((spot.at, out.into_bytes())))
     }
+}
+
+/// 받은 문단 스타일에서 쪽 나눔만 뺀 새 스타일. 새 쪽에서 시작하는 문단을 나눈 뒷부분이 쓴다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Bred {
+    pub name: String,
+    /// 정의. 원문의 것에서 이름과 쪽 나눔만 다르다.
+    xml: String,
+}
+
+/// 쪽을 나누는 자동 스타일 `from`에서 쪽 나눔만 뺀 것. 그 밖에 적힌 것이 없으면(부모 스타일과 같으면) `None`. 이름은 문서와 `from`만으로 정해진다.
+pub(super) fn bred(map: &OdtMap, from: &str) -> Option<Bred> {
+    let src = &map.xml()[map.break_at(from)?..];
+    let taken = |n: &String| map.styles().has_named("paragraph", n) || map.xml().contains(&format!("\"{n}\"")) || map.xml().contains(&format!("'{n}'"));
+    let name = (1..).map(|i| format!("{from}BG{i}")).find(|n| !taken(n))?;
+    let mut w = Walker::with_ns(src, &map.ns);
+    let (mut out, mut at, mut own) = (String::new(), 0, false);
+    while let Some(ev) = w.next_ev().ok()? {
+        let ends = match &ev.kind {
+            EvKind::Open { name: kind, empty, .. } => {
+                let (tag, head) = (&src[ev.range.clone()], ev.depth == 0);
+                own |= !head && !kind.ends_with("-properties");
+                for (n, whole) in attr_spans(tag).into_iter().filter(|(n, _)| !tag[n.clone()].starts_with("xmlns")) {
+                    let put = match local(&tag[n.clone()]) {
+                        "name" if head => format!("{}=\"{}\"", &tag[n.clone()], attr_value(&name)),
+                        "master-page-name" if head => String::new(),
+                        "break-before" | "break-after" | "page-number" if kind == "style:paragraph-properties" => String::new(),
+                        "family" | "parent-style-name" | "display-name" if head => continue,
+                        // LibreOffice가 고친 때를 적어 둔 것이다.
+                        "rsid" | "paragraph-rsid" => continue,
+                        _ => {
+                            own = true;
+                            continue;
+                        }
+                    };
+                    // 뺀 속성 앞의 빈칸도 뺀다.
+                    let from = ev.range.start + if put.is_empty() { tag[..whole.start].trim_end().len() } else { whole.start };
+                    out.push_str(&src[at..from]);
+                    out.push_str(&put);
+                    at = ev.range.start + whole.end;
+                }
+                head && *empty
+            }
+            EvKind::Close { .. } => ev.depth == 0,
+            _ => false,
+        };
+        if ends {
+            out.push_str(&src[at..ev.range.end]);
+            return own.then_some(Bred { name, xml: out });
+        }
+    }
+    None
 }
 
 /// 자동 스타일 묶음의 끝.

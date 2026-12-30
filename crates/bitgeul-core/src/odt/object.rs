@@ -12,7 +12,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::blocks::{attr_value, Model};
+use super::blocks::{attr_value, modelled, Model};
 use super::ink::{self, points, Dyes, Inks};
 use super::look::{length, Styles};
 use super::read::{Frag, OdtMap};
@@ -263,7 +263,7 @@ pub(super) fn check(map: &OdtMap, o: &Object, style: &Option<String>, new: &OdtM
                 if !frags.iter().map(|f| f.plain_text.as_str()).eq(want) {
                     return Err("새 표의 글");
                 }
-                let model = |(f, m): (&&Frag, &Option<Model>)| m.as_ref().is_none_or(|m| f.style == m.as_deref().map(|s| map.flowing_style(s)));
+                let model = |(f, m): (&&Frag, &Option<Model>)| m.as_ref().is_none_or(|m| f.style == modelled(map, m).0);
                 if !frags.iter().zip(&s.models).all(model) {
                     return Err("새 표의 문단 스타일");
                 }
