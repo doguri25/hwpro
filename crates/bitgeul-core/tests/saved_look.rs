@@ -103,6 +103,15 @@ impl Doc {
         self.run(EditCmd::InsertPicture { at: at(para, offset), name, width: Some(w), height: Some(h), placement });
     }
 
+    /// 앱처럼 그림을 글자처럼 넣은 뒤 둘러싸기로 바꾼다.
+    fn turned(&mut self, para: u32, size: (u32, u32)) {
+        self.picture(para, 0, size, Placement::Inline);
+        let list = &self.e.core_for_test().document().sections[0].paragraphs[para as usize].controls;
+        let control = list.iter().position(|c| matches!(c, rhwp::model::control::Control::Picture(p) if p.common.treat_as_char)).unwrap() as u32;
+        let target = PicRef { section: 0, para, cell: vec![], control };
+        self.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Wrap) });
+    }
+
     /// 그림에 깔린 글이 없는지 본다. 그림 옆의 좁은 칸에서는 rhwp가 줄 끝의 글자를 눌러 담아 몇 자가 넘칠 수 있다.
     fn clear(&mut self, name: &str) {
         for (i, page) in svgs(&mut self.e).iter().enumerate() {
@@ -418,6 +427,65 @@ fn a_received_hwpx_keeps_its_places_when_reopened() {
                 d.undone(&name, &bytes);
             }
         }
+    }
+}
+
+/// 둘러싸기 그림이 이미 있는 받은 hwpx에서 그 옆의 문단에 그림을 하나 더 놓는다. rhwp가 놓은 줄은 그릴 때마다 옆을 다시 잴 때만 그림을 비키고, 적힌
+/// 값대로 그리면 글과 새 그림이 앞의 그림에 겹친다. 저장본에 줄을 남기려고 표지를 떼다가 그렇게 되면 안 된다.
+#[test]
+fn a_picture_put_beside_another_does_not_cover_the_text() {
+    let plain = received(Lined::All, 24);
+    for (host, first, paras) in [(1u32, BIG, 2..=5u32), (5, BIG, 6..=9), (3, (30_000, 9_000), 4..=5), (2, (9_000, 20_000), 3..=9)] {
+        let mut d = Doc::open(&plain);
+        d.picture(host, 0, first, Placement::Wrap);
+        let bytes = marked::save(&mut d.e).unwrap();
+        for (para, size) in paras.flat_map(|p| [(p, SMALL), (p, (9_000, 6_000))]) {
+            for turned in [false, true] {
+                let name = format!("{host} {first:?} {para} {size:?} {turned}");
+                let mut d = Doc::open(&bytes);
+                if turned {
+                    d.turned(para, size);
+                } else {
+                    d.picture(para, 0, size, Placement::Wrap);
+                }
+                d.clear(&name);
+                // 큰 그림 옆에 바로 놓은 것은 다시 연 모습까지 같다. 나머지는 몇 px 어긋나는 자리가 있다(전부터 있던 한계).
+                let saved = if first.0 >= BIG.0 && !turned { d.saved(&name) } else { marked::save(&mut d.e).unwrap() };
+                Doc::open(&saved).clear(&format!("{name} 저장본"));
+                d.undone(&name, &bytes);
+            }
+        }
+    }
+}
+
+/// 쪽이 거의 찬 받은 hwp에 그림을 글자처럼 넣고 둘러싸기로 바꾼다. 넣을 때 뗀 표지 때문에 rhwp가 옆을 다시 재지 않고, 비켜 놓은 줄은 쪽 수를 바꾸어 쓰지
+/// 못하는 자리다. 글이 그림 밑에 깔렸다.
+#[test]
+fn a_picture_turned_to_wrap_on_a_full_page_does_not_cover_the_text() {
+    let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(DocFormat::Hwp).unwrap()).unwrap();
+    doc.document_mut().doc_info.para_shapes.iter_mut().for_each(|s| s.spacing_before = 600);
+    doc.document_mut().doc_info.raw_stream = None;
+    let line = |i: usize| if i % 3 == 0 { LONG } else { SHORT };
+    for i in 0..30 {
+        if i > 0 {
+            doc.split_paragraph_native(0, i - 1, len(line(i - 1)) as usize, None).unwrap();
+        }
+        doc.insert_text_native(0, i, 0, line(i)).unwrap();
+    }
+    clear_synth_lines(&mut doc);
+    let mut file = cfb::CompoundFile::open(Cursor::new(doc.export_hwp_native().unwrap())).unwrap();
+    file.remove_stream("/RhwpLineSegTags").unwrap();
+    file.flush().unwrap();
+    let bytes = file.into_inner().into_inner();
+    for para in (0..=24).step_by(3) {
+        let name = format!("꽉 찬 쪽 {para}");
+        let mut d = Doc::open(&bytes);
+        d.turned(para, BIG);
+        d.clear(&name);
+        let saved = marked::save(&mut d.e).unwrap();
+        Doc::open(&saved).clear(&format!("{name} 저장본"));
+        assert_eq!(DocEngine::open(&saved).unwrap().core_for_test().page_count(), d.e.core_for_test().page_count(), "{name}: 쪽 수");
+        d.undone(&name, &bytes);
     }
 }
 

@@ -571,6 +571,17 @@ impl Watched {
             better = less(&self.clash(core)?);
         }
         put_frames(core, s, first, if better { &ours } else { &theirs })?;
+        // 쪽 수 때문에 맞춘 줄을 쓰지 못하는데 rhwp의 줄이 더 겹치면, 새로 잰 줄에 표지를 달아 본다. 앞 명령의 끝에서 표지를 뗀 줄(`keep_own`)은 rhwp가 받은
+        // 줄로 보고 옆을 다시 재지 않는다. 앱은 그림을 글자처럼 넣은 뒤 둘러싸기로 바꾼다.
+        if !better && less(&rhwp) {
+            let paras = &core.document().sections[s].paragraphs[first..];
+            let again: Vec<Frame> = paras.iter().map(|p| Frame::of(p).stamped(marked(p) || !p.layout_space_metrics.is_empty())).collect();
+            put_frames(core, s, first, &again)?;
+            let turned = self.clash(core)?;
+            if worse(&rhwp, &turned) || turned.iter().sum::<f64>() + SLACK >= rhwp.iter().sum() {
+                put_frames(core, s, first, &theirs)?;
+            }
+        }
         Ok(true)
     }
 
@@ -869,6 +880,19 @@ fn to_received(core: &DocumentCore, section: &Section, s: u32, i: usize) -> i32 
 
 /// 겹친 넓이가 이만큼(px²) 다르면 같다고 본다.
 const SLACK: f64 = 50.0;
+
+/// 본문 문단 `from`부터 `to`까지가 놓인 쪽들에서 둘러싸기 개체에 겹쳐 그려진 [표, 글줄, 다른 개체]의 넓이(px²). 구역에 그런 개체가 없으면 `None`이다.
+pub(super) fn clash_near(core: &DocumentCore, section: u32, from: usize, to: usize) -> Option<[f64; 3]> {
+    core.document().sections.get(section as usize)?.paragraphs.iter().flat_map(|p| &p.controls).any(floats).then_some(())?;
+    let mut sum = [0.0; 3];
+    (page_range(core, section, from as u32).0..=page_range(core, section, to as u32).1).for_each(|page| clash::on_page(core, section as usize, page, &mut sum));
+    Some(sum)
+}
+
+/// 겹친 넓이의 어느 하나라도 늘었는가.
+pub(super) fn worse(before: &[f64; 3], after: &[f64; 3]) -> bool {
+    before.iter().zip(after).any(|(a, b)| *b > a + SLACK)
+}
 
 /// 구역 `s`의 `first`번부터 줄을 놓는다.
 fn put_frames(core: &mut DocumentCore, s: usize, first: usize, frames: &[Frame]) -> Result<(), EngineError> {

@@ -131,6 +131,11 @@ pub(super) fn writes_lines(journal: &EditJournal, section: u32, sec: &Section) -
 /// 새 문단의 줄도 적어야 하는 구역([`writes_lines`])에서, 명령이 만들거나 다시 잰 문단의 줄이 저장본에 적히게 표지를 뗀다. rhwp는 줄이 없는 본문
 /// 문단이 하나라도 새로 생기면 다시 열 때 구역 전체의 세로 자리를 새로 매겨, 고치지 않은 문단까지 화면과 다른 자리에 놓는다. 처음부터 줄이 없던 문단은
 /// 그대로 둔다.
+///
+/// 표지가 있는 줄은 rhwp가 그릴 때마다 개체 옆으로 다시 재고, 뗀 줄은 적힌 값대로 그린다. 그 값으로는 둘러싸기 개체와 더 겹치면 물린다
+/// ([`band::keep_beside`]와 같다): 글이 그림 밑에 깔리는 것이 다시 열 때 몇 px 옮겨지는 것보다 나쁘다. 다만 줄을 적지 않으면 다시 열 때 쪽 수가 달라지는
+/// 문서에서는 적는다. 그것은 다시 매긴 자리로 쪽을 나누어 보아야 알 수 있어 내보내서 센다. 그림을 다른 그림 옆에 놓을 때나 있는 일이라 글을 칠 때는
+/// 하지 않는다.
 fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> Result<(), EngineError> {
     let s = section as usize;
     let Some(sec) = core.document().sections.get(s).filter(|sec| writes_lines(journal, section, sec)) else { return Ok(()) };
@@ -139,27 +144,44 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
     let map = journal.section(section);
     let came_bare = |i: usize| map.map_or(Some(i as u32), |m| m.get(i).copied().flatten()).is_some_and(|o| bare.contains(&o));
     let fresh: Vec<usize> = sec.paragraphs.iter().enumerate().filter(|(i, p)| !p.line_segs.is_empty() && unwritten(p) && !omitted(p) && !came_bare(*i)).map(|(i, _)| i).collect();
-    if fresh.is_empty() {
+    let (Some(&from), Some(&to)) = (fresh.first(), fresh.last()) else { return Ok(()) };
+    // 줄을 버리지 않는 `flat` 구역에서는 적지 않으면 글이 한자리에 겹치므로 늘 적는다.
+    let before = if journal.flat.contains(&section) { None } else { band::clash_near(core, section, from, to) };
+    let was: Vec<Frame> = if before.is_some() { sec.paragraphs.iter().map(Frame::of).collect() } else { Vec::new() };
+    let write = |core: &mut DocumentCore| {
+        again(core, &|core| {
+            let paras = &mut core.document_mut().sections[s].paragraphs;
+            fresh.iter().for_each(|i| paras[*i].line_segs.iter_mut().for_each(|l| l.tag &= !MADE));
+            // 받은 줄이 없던 구역에서 줄 없던 문단은 자리 0에서 재어 둔다(`edit.rs`의 `Below`). 이제 적힌 줄이 있으니 0은 쪽의 처음으로 읽힌다. 앞 문단에 잇는다.
+            let (mut end, mut blind) = (0, 0);
+            for p in paras.iter_mut() {
+                let Some(first) = p.line_segs.first() else {
+                    blind += 1;
+                    continue;
+                };
+                if first.tag & MADE != 0 && first.vertical_pos == 0 && end > 0 && p.column_type == ColumnBreakType::None {
+                    let top = seg_advance(first).saturating_mul(blind).saturating_add(end);
+                    band::slide(p, top);
+                }
+                (end, blind) = (seg_end(p).unwrap_or(0), 0);
+            }
+            core.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 줄 적기"))
+        })
+    };
+    write(core)?;
+    let after = before.and_then(|_| band::clash_near(core, section, from, to));
+    if before.zip(after).is_none_or(|(before, after)| !band::worse(&before, &after)) {
         return Ok(());
     }
     again(core, &|core| {
-        let paras = &mut core.document_mut().sections[s].paragraphs;
-        fresh.iter().for_each(|i| paras[*i].line_segs.iter_mut().for_each(|l| l.tag &= !MADE));
-        // 받은 줄이 없던 구역에서 줄 없던 문단은 자리 0에서 재어 둔다(`edit.rs`의 `Below`). 이제 적힌 줄이 있으니 0은 쪽의 처음으로 읽힌다. 앞 문단에 잇는다.
-        let (mut end, mut blind) = (0, 0);
-        for p in paras.iter_mut() {
-            let Some(first) = p.line_segs.first() else {
-                blind += 1;
-                continue;
-            };
-            if first.tag & MADE != 0 && first.vertical_pos == 0 && end > 0 && p.column_type == ColumnBreakType::None {
-                let top = seg_advance(first).saturating_mul(blind).saturating_add(end);
-                band::slide(p, top);
-            }
-            (end, blind) = (seg_end(p).unwrap_or(0), 0);
-        }
-        core.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 줄 적기"))
-    })
+        was.iter().zip(&mut core.document_mut().sections[s].paragraphs).for_each(|(f, p)| f.put(p));
+        core.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 줄 물리기"))
+    })?;
+    let reopened = core.export_hwpx_native().and_then(|b| DocumentCore::from_bytes(&b));
+    if reopened.is_ok_and(|r| r.page_count() == core.page_count()) {
+        return Ok(());
+    }
+    write(core)
 }
 
 /// 표를 만들거나 바꾼 뒤, 그 표(`tables`: 구역, 본문 문단, 컨트롤. 컨트롤이 `None`이면 그 문단의 표 모두)의 칸에 새로 생긴 줄에서 표지를 뗀다. 한/글이 쓴
