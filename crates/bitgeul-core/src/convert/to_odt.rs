@@ -368,9 +368,14 @@ impl Writer<'_> {
             self.text(&head, look, None, look, &mut inner);
             said.push_str(&head);
         }
-        for r in &p.runs {
+        let mut names = p.names.iter().peekable();
+        for (i, r) in p.runs.iter().enumerate() {
+            while let Some((_, name)) = names.next_if(|n| n.0 <= i) {
+                bookmark(name, &mut inner);
+            }
             self.run(r, look, &mut inner, &mut said);
         }
+        names.for_each(|(_, name)| bookmark(name, &mut inner));
         // 글상자와 각주의 글은 이 문단 글에 넣지 않는다(다시 읽을 때도 그렇다).
         self.texts[at] = said;
         match level {
@@ -422,7 +427,8 @@ impl Writer<'_> {
     fn run(&mut self, r: &Run, base: u32, out: &mut String, said: &mut String) {
         match &r.what {
             What::Text(t) => {
-                self.text(t, r.look, r.link.as_deref(), base, out);
+                let gone = |uri: &&str| uri.strip_prefix('#').is_some_and(|name| !self.flow.names.contains(name));
+                self.text(t, r.look, r.link.as_deref().filter(|uri| !gone(uri)), base, out);
                 said.push_str(t);
             }
             What::Note(k) => {
@@ -786,6 +792,10 @@ impl Writer<'_> {
         }
         Some(w.finish().ok()?.into_inner())
     }
+}
+
+fn bookmark(name: &str, out: &mut String) {
+    let _ = write!(out, "<text:bookmark text:name=\"{}\"/>", esc(name));
 }
 
 /// 쪽 번호 자리(`PageNumberPos.position`)가 쪽의 위인가.

@@ -450,3 +450,88 @@ fn later_sections_keep_the_running_head() {
         assert!(m.contains("머리말 글") && m.contains("꼬리말 글") && m.contains("text:page-number"), "{m}");
     }
 }
+
+// ───────── 문서 안 링크 ─────────
+
+/// 마크다운의 `#제목` 링크는 그 제목에 책갈피를 달아 잇는다. 없는 제목으로 가는 것만 센다.
+#[test]
+fn heading_links_find_their_bookmark() {
+    let e = env();
+    let text = "# 계획\n\n- [추진 배경](#추진-배경)\n- [둘째 개요](#개요-1) 와 [누리집](https://example.com/)\n- [없는 것](#없는-것)\n\n| 가 |\n| --- |\n| [칸에서](#추진-배경) |\n\n## 추진 배경\n\n글\n\n## 개요\n\n## 개요\n\n끝\n";
+    let (b, notes) = e.hwpx(&e.open(&e.put("차례.md", text.as_bytes())));
+    let d = core(&b);
+    assert_eq!(marks(&d), pairs(&[("추진-배경", "추진 배경"), ("개요-1", "개요")]));
+    assert_eq!(links(&d), pairs(&[("추진 배경", "#추진-배경"), ("둘째 개요", "#개요-1"), ("누리집", "https://example.com/"), ("칸에서", "#추진-배경")]));
+    assert_eq!(notes, [note("flat", "link", 1)]);
+    // 둘째 `개요`에 달렸다.
+    let at = |name: &str| d.document().sections[0].paragraphs.iter().position(|p| p.controls.iter().any(|c| matches!(c, Control::Bookmark(b) if b.name == name))).unwrap();
+    assert_eq!((at("추진-배경"), at("개요-1")), (6, 9));
+
+    // hwp로 바꿔도, 다시 마크다운으로 바꿔도 이어진다.
+    let hwp = made(&b, DocFormat::Hwp);
+    assert_eq!((links(&core(&hwp.bytes)).len(), said(&hwp.notes)), (4, vec![]));
+    let (back, notes) = md(&b);
+    assert_eq!(back, text.replace("[없는 것](#없는-것)", "없는 것"));
+    assert_eq!(notes, [""; 0]);
+}
+
+fn anchored(hwpx: bool) -> Vec<u8> {
+    doc(hwpx, &["예산으로 갑니다. 없는 곳", "본문 가운데", "예산", "끝"], |d| {
+        d.apply_char_format_native(0, 2, 0, 2, r#"{"bold":true}"#).unwrap();
+        let style = d.document().doc_info.styles.iter().position(|s| s.local_name == "개요 2").unwrap();
+        d.document_mut().sections[0].paragraphs[2].style_id = style as u8;
+        for (para, at, name) in [(2, 0, "예산 자리"), (1, 3, "가운데"), (3, 0, "아무도 안 씀")] {
+            d.add_bookmark_native(0, para, at, name).unwrap();
+        }
+        let here = HyperlinkTarget::body(0, 0);
+        for (a, b, to) in [(0, 4, "예산 자리"), (5, 8, "가운데")] {
+            d.insert_bookmark_hyperlink_native(&here, a, b, to).unwrap();
+        }
+    })
+}
+
+/// 한글 문서의 책갈피와 그리로 가는 링크는 odt의 `text:bookmark`와 `#이름`이 된다.
+#[test]
+fn bookmarks_and_their_links_go_to_odt() {
+    for hwpx in [false, true] {
+        let c = made(&anchored(hwpx), DocFormat::Odt);
+        let xml = entry(&c.bytes, "content.xml");
+        for name in ["예산 자리", "가운데", "아무도 안 씀"] {
+            assert_eq!(xml.matches(&format!("<text:bookmark text:name=\"{name}\"/>")).count(), 1, "{xml}");
+        }
+        assert!(xml.contains("xlink:href=\"#예산 자리\">예산으로</text:a>") && xml.contains("xlink:href=\"#가운데\">갑니다</text:a>"), "{xml}");
+        assert_eq!(said(&c.notes), [""; 0]);
+        // 다시 한글 문서로.
+        let e = env();
+        let (b, notes) = e.hwpx(&e.open(&e.put("가.odt", &c.bytes)));
+        assert_eq!(links(&core(&b)), pairs(&[("예산으로", "#예산 자리"), ("갑니다", "#가운데")]));
+        assert_eq!((marks(&core(&b)).len(), notes), (3, vec![]));
+    }
+}
+
+/// 마크다운에는 제목으로 가는 링크만 있다. 제목이 아닌 곳으로 가는 링크와 쓰이지 않은 책갈피는 센다.
+#[test]
+fn only_links_to_headings_go_to_markdown() {
+    for hwpx in [false, true] {
+        let (out, notes) = md(&anchored(hwpx));
+        assert!(out.starts_with("[예산으로](#예산) 갑니다. 없는 곳\n") && out.contains("## 예산\n"), "{out}");
+        assert_eq!(notes, [note("lost", "bookmark", 2), note("flat", "link", 1)], "{out}");
+        let e = env();
+        let id = e.open(&e.put("가.md", out.as_bytes()));
+        assert!(e.m.bookmarks(&id).unwrap().bookmarks.iter().any(|b| b.name == "예산"));
+    }
+}
+
+/// 지워진 책갈피로 가는 링크는 어디로도 가지 않으므로 링크로 적지 않는다.
+#[test]
+fn a_link_to_a_lost_bookmark_is_told() {
+    let b = doc(true, &["예산으로", "예산"], |d| {
+        d.add_bookmark_native(0, 1, 0, "예산").unwrap();
+        d.insert_bookmark_hyperlink_native(&HyperlinkTarget::body(0, 0), 0, 4, "예산").unwrap();
+        let at = d.document().sections[0].paragraphs[1].controls.iter().position(|c| matches!(c, Control::Bookmark(_))).unwrap();
+        d.delete_bookmark_native(0, 1, at).unwrap();
+    });
+    for to in [DocFormat::Odt, DocFormat::Markdown] {
+        assert_eq!(said(&made(&b, to).notes), [note("flat", "link", 1)], "{to:?}");
+    }
+}

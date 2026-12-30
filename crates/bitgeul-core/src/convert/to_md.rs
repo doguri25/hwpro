@@ -6,9 +6,12 @@
 //!   (`session::convert`) 여기서는 자리표를 적어 둔다([`asset_mark`]).
 //! - 위첨자와 아래첨자는 마크다운에 없어 유니코드의 작은 글자로 적는다(`10⁵`, `CO₂`). 작은 글자가 없는 글자가 섞였으면 그 자리는 통째로 보통
 //!   글자로 두고 센다. `<sup>`는 쓰지 않는다: 태그가 든 문단은 앱에서 고칠 수 없다.
+//! - 문서 안 링크는 책갈피가 제목에 있으면 그 제목으로 가는 링크(`#제목`)가 된다. 제목의 주소는 다 적은 것을 앱의 규칙으로 읽어야 알 수
+//!   있으므로 두 번 적는다([`write`]의 `goals`).
 //! - 줄 안 글은 마크다운 저장과 같은 쓰기(`markdown::inline::write`)로 적고, 다 적은 것을 다시 읽어 문단마다 글이 같은지 본다.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use rhwp::model::style::CharShape;
 
@@ -34,7 +37,12 @@ pub(super) struct Made {
     pub text: String,
     pub pictures: Vec<Picture>,
     pub notes: Vec<ConvertNote>,
+    /// 제목마다 거기 있는 책갈피의 이름.
+    pub headings: Vec<Vec<Rc<str>>>,
 }
+
+/// 책갈피 이름마다 그것이 있는 제목의 주소(`#` 빼고).
+pub(super) type Goals = BTreeMap<Rc<str>, String>;
 
 /// 문서에 적을 덩어리 하나.
 enum Piece {
@@ -56,6 +64,8 @@ enum Kind {
 
 struct Writer<'a> {
     flow: &'a Flow<'a>,
+    goals: &'a Goals,
+    headings: Vec<Vec<Rc<str>>>,
     body: i32,
     links: Vec<String>,
     /// 자리표마다 바꿔 끼울 원문.
@@ -71,9 +81,11 @@ struct Writer<'a> {
     unmerged: u32,
 }
 
-pub(super) fn write(flow: &Flow) -> Made {
+pub(super) fn write(flow: &Flow, goals: &Goals) -> Made {
     let mut w = Writer {
         flow,
+        goals,
+        headings: Vec::new(),
         body: flow.body_size(),
         links: Vec::new(),
         slots: Vec::new(),
@@ -91,6 +103,9 @@ pub(super) fn write(flow: &Flow) -> Made {
         w.lose(ConvertThing::HeadFoot, parts);
         w.lose(ConvertThing::Number, u32::from(s.number.is_some()));
     }
+    // 제목이 아닌 곳으로 가는 링크, 그리고 아무 링크도 가지 않는 책갈피.
+    w.flatten(ConvertThing::Link, flow.inner.iter().filter(|n| !goals.contains_key(*n)).count() as u32);
+    w.lose(ConvertThing::Bookmark, flow.names.iter().filter(|n| !goals.contains_key(*n) || !flow.inner.contains(n)).count() as u32);
     let (mut text, wrong) = w.text();
     w.define_notes(&mut text);
     let mut notes = Vec::new();
@@ -111,7 +126,7 @@ pub(super) fn write(flow: &Flow) -> Made {
     if !w.pictures.is_empty() {
         notes.push(ConvertNote::Beside { count: w.pictures.len() as u32 });
     }
-    Made { text: w.fill(&text), pictures: w.pictures, notes }
+    Made { text: w.fill(&text), pictures: w.pictures, notes, headings: w.headings }
 }
 
 /// 보통 글자와 그 위첨자, 아래첨자. 앞의 둘은 어느 글꼴에나 있는 유니코드 첨자 묶음(U+2070~209C와 `¹²³`)의 것뿐이다.
@@ -206,7 +221,10 @@ impl<'a> Writer<'a> {
                 mark.strike = u8::from(c.strikethrough);
             }
             if let Some(uri) = &r.link {
-                mark.link = self.link(uri);
+                mark.link = match uri.strip_prefix('#') {
+                    Some(name) => self.goals.get(name).map_or(0, |slug| self.link(&format!("#{slug}"))),
+                    None => self.link(uri),
+                };
             }
             match &r.what {
                 What::Text(t) => out.extend(small.as_ref().unwrap_or(t).chars().map(|c| match c {
@@ -287,6 +305,9 @@ impl<'a> Writer<'a> {
         } else {
             let lines: Vec<Rich> = lines.into_iter().filter(|l| !l.is_empty()).collect();
             if !lines.is_empty() {
+                if let Kind::Heading(_) = kind {
+                    self.headings.push(p.names.iter().map(|n| n.1.clone()).collect());
+                }
                 self.pieces.push(Piece::Text(kind, lines));
             }
         }

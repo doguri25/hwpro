@@ -81,6 +81,12 @@ fn md_ties(links: &[String], engine: &DocEngine) -> Ties {
     Ties { table: links.to_vec(), headings: inner.filter_map(of).collect(), ..Ties::default() }
 }
 
+/// 마크다운 `text`의 제목마다 앱이 그리로 가는 주소(`#` 빼고).
+pub(crate) fn heading_slugs(text: &str) -> Option<Vec<String>> {
+    let (engine, _) = source::open(source::OpenAs::Markdown, text.as_bytes().to_vec(), None).ok()?;
+    Some(md_links::headings(&engine).into_iter().map(|h| h.slug).collect())
+}
+
 /// odt의 링크와 책갈피, 이을 수 없는 링크의 수. 주소는 앱이 여는 것만 옮긴다.
 fn odt_ties(odt: &OdtDoc, engine: &DocEngine) -> (Ties, u32) {
     let mut ties = Ties::default();

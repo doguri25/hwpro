@@ -216,7 +216,14 @@ pub fn exchange(bytes: &[u8], to: DocFormat) -> Result<Converted, EngineError> {
 /// 한글 문서를 마크다운으로 적는다.
 pub fn to_markdown(bytes: &[u8]) -> Result<Converted, EngineError> {
     let core = preserve::open_core(bytes).map_err(|e| EngineError::new(ErrorCode::ConvertFailed, format!("다시 읽기: {e}")))?;
-    let made = to_md::write(&flow::read(&core));
+    let flow = flow::read(&core);
+    let mut made = to_md::write(&flow, &to_md::Goals::new());
+    // 문서 안 링크가 갈 제목이 있으면 그 주소를 알아내 다시 적는다. 제목의 글은 달라지지 않으므로 주소도 그대로다.
+    if made.headings.iter().flatten().any(|n| flow.inner.contains(n)) {
+        let slugs = crate::session::heading_slugs(&made.text).filter(|s| s.len() == made.headings.len()).unwrap_or_default();
+        let goals = made.headings.iter().zip(slugs).filter(|x| !x.1.is_empty()).flat_map(|(names, slug)| names.iter().map(move |n| (n.clone(), slug.clone()))).collect();
+        made = to_md::write(&flow, &goals);
+    }
     Ok(Converted { to: DocFormat::Markdown, bytes: made.text.into_bytes(), pictures: made.pictures, notes: made.notes })
 }
 

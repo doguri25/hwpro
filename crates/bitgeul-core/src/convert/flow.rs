@@ -3,7 +3,7 @@
 //! 모양은 풀지 않고 문서의 모양 번호로 둔다. 자리를 옮기거나 버린 것은 부르는 쪽이 셀 수 있게 여기서 지우지 않는다: 글로 옮길 수 없는 개체는
 //! [`Flow::left`]에 종류마다 센다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use rhwp::model::control::{AutoNumber, AutoNumberType, Control, FieldType};
@@ -37,6 +37,10 @@ pub(super) struct Flow<'a> {
     pub flat: BTreeMap<ConvertThing, u32>,
     /// 자르거나 돌리거나 뒤집은 그림의 수. 원래 그림으로 나간다.
     pub reshaped: u32,
+    /// `Para.names`에 있는 책갈피 이름들.
+    pub names: BTreeSet<Rc<str>>,
+    /// 문서 안으로 가는 링크마다 그 책갈피 이름(`names`에 있는 것만).
+    pub inner: Vec<Rc<str>>,
 }
 
 pub(super) struct Section<'a> {
@@ -65,6 +69,8 @@ pub(super) struct Para<'a> {
     /// 앞에서 쪽을 나눈다.
     pub breaks: bool,
     pub runs: Vec<Run<'a>>,
+    /// 책갈피마다 (그 앞에 놓일 `runs`의 차례, 이름). 이름은 문서에서 하나뿐이다.
+    pub names: Vec<(usize, Rc<str>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +85,7 @@ pub(super) struct Run<'a> {
     pub what: What<'a>,
     /// 글자 모양 번호.
     pub look: u32,
+    /// 주소. 책갈피로 가는 링크는 `#이름`이다.
     pub link: Option<Rc<str>>,
 }
 
@@ -179,6 +186,8 @@ struct Reader<'a> {
     notes: Vec<Note<'a>>,
     left: BTreeMap<ConvertThing, u32>,
     flat: BTreeMap<ConvertThing, u32>,
+    names: BTreeSet<Rc<str>>,
+    inner: Vec<Rc<str>>,
     page: PageParts<'a>,
 }
 
@@ -192,7 +201,7 @@ struct PageParts<'a> {
 
 pub(super) fn read(core: &DocumentCore) -> Flow<'_> {
     let doc = core.document();
-    let mut r = Reader { core, doc, reshaped: 0, notes: Vec::new(), left: BTreeMap::new(), flat: BTreeMap::new(), page: PageParts::default() };
+    let mut r = Reader { core, doc, reshaped: 0, notes: Vec::new(), left: BTreeMap::new(), flat: BTreeMap::new(), names: BTreeSet::new(), inner: Vec::new(), page: PageParts::default() };
     let mut sections = Vec::new();
     for s in &doc.sections {
         let blocks = r.blocks(&s.paragraphs, 0);
@@ -203,8 +212,12 @@ pub(super) fn read(core: &DocumentCore) -> Flow<'_> {
         let PageParts { heads, feet, number, columns } = std::mem::take(&mut r.page);
         sections.push(Section { page: &s.section_def.page_def, blocks, heads, feet, number, columns: columns.max(1) });
     }
-    let Reader { notes, left, flat, reshaped, .. } = r;
-    Flow { doc, sections, notes, left, flat, reshaped }
+    let Reader { notes, left, mut flat, reshaped, names, mut inner, .. } = r;
+    // 책갈피가 없는 링크는 어디로도 가지 않는다.
+    let all = inner.len();
+    inner.retain(|n| names.contains(n));
+    *flat.entry(ConvertThing::Link).or_default() += (all - inner.len()) as u32;
+    Flow { doc, sections, notes, left, flat, reshaped, names, inner }
 }
 
 impl<'a> Reader<'a> {
@@ -226,6 +239,9 @@ impl<'a> Reader<'a> {
 
     fn para(&mut self, p: &'a Paragraph, depth: u8, out: &mut Vec<Block<'a>>) {
         let at = positions_of(p);
+        let links = links_of(p);
+        self.inner.extend(links.iter().filter_map(|l| l.2.as_deref()?.strip_prefix('#').map(Rc::from)));
+        *self.flat.entry(ConvertThing::Link).or_default() += links.iter().filter(|l| l.2.is_none()).count() as u32;
         // 표는 글 사이에 둘 수 없어 문단을 나눈다. 다른 것은 글 사이에 그대로 둔다.
         let mut order: Vec<usize> = (0..p.controls.len()).collect();
         order.sort_by_key(|i| at[*i]);
@@ -233,7 +249,7 @@ impl<'a> Reader<'a> {
         let mut last = 0;
         let mut split = false;
         for i in order {
-            self.text(p, last, at[i], &mut now.runs);
+            text(p, &links, last, at[i], &mut now.runs);
             last = last.max(at[i]);
             let look = p.char_shape_id_at(at[i]).unwrap_or(0);
             let what = match &p.controls[i] {
@@ -310,17 +326,19 @@ impl<'a> Reader<'a> {
                 Control::Hyperlink(h) => Some(What::Text(h.text.clone())),
                 Control::Field(f) => {
                     match f.field_type {
+                        // 이 문단에 자리가 없는 링크(여러 문단에 걸친 것)는 옮기지 못한다.
+                        FieldType::Hyperlink if !p.field_ranges.iter().any(|r| r.control_idx == i) => self.flatten(ConvertThing::Link),
                         FieldType::Hyperlink => {}
                         FieldType::Memo => self.lose(ConvertThing::Memo),
                         _ if f.command.starts_with("MEMO/") => self.lose(ConvertThing::Memo),
                         FieldType::ClickHere => self.flatten(ConvertThing::Slot),
-                        FieldType::Bookmark => self.lose(ConvertThing::Bookmark),
+                        FieldType::Bookmark => self.name(f.ctrl_data_name.as_deref().unwrap_or(""), &mut now),
                         _ => self.flatten(ConvertThing::Field),
                     }
                     None
                 }
-                Control::Bookmark(_) => {
-                    self.lose(ConvertThing::Bookmark);
+                Control::Bookmark(b) => {
+                    self.name(&b.name, &mut now);
                     None
                 }
                 Control::Form(f) => {
@@ -342,11 +360,30 @@ impl<'a> Reader<'a> {
                 now.runs.push(Run { what, look, link: None });
             }
         }
-        self.text(p, last, p.text.chars().count(), &mut now.runs);
+        text(p, &links, last, p.text.chars().count(), &mut now.runs);
         // 표만 든 문단은 표가 그 자리를 차지한다.
         if !split || !now.runs.is_empty() {
             out.push(Block::Para(now));
+        } else if !now.names.is_empty() {
+            // 그 문단의 책갈피는 표의 첫 글로 옮긴다.
+            let names = now.names.into_iter().map(|n| (0, n.1));
+            match out.iter_mut().rev().find_map(|b| if let Block::Table(t) = b { first_para(t) } else { None }) {
+                Some(p) => drop(p.names.splice(0..0, names)),
+                None => names.for_each(|n| {
+                    self.names.remove(&n.1);
+                    self.lose(ConvertThing::Bookmark);
+                }),
+            }
         }
+    }
+
+    /// 책갈피를 지금 자리에 둔다. 이름이 비었거나 앞에 같은 것이 있으면 링크가 갈 수 없는 것이라 센다.
+    fn name(&mut self, name: &str, now: &mut Para) {
+        let name: Rc<str> = name.into();
+        if name.trim().is_empty() || !self.names.insert(name.clone()) {
+            return self.lose(ConvertThing::Bookmark);
+        }
+        now.names.push((now.runs.len(), name));
     }
 
     fn pic(&mut self, pic: &'a Picture) -> What<'a> {
@@ -371,23 +408,7 @@ impl<'a> Reader<'a> {
             _ => Head::None,
         };
         let breaks = first && matches!(p.column_type, ColumnBreakType::Page | ColumnBreakType::Section);
-        Para { of: p, head, breaks, runs: Vec::new() }
-    }
-
-    /// 문단 글의 `from..to`를 모양과 링크마다 나눠 더한다.
-    fn text(&self, p: &Paragraph, from: usize, to: usize, runs: &mut Vec<Run<'a>>) {
-        if from >= to {
-            return;
-        }
-        let links = links_of(p);
-        for (i, c) in p.text.chars().enumerate().skip(from).take(to - from) {
-            let look = p.char_shape_id_at(i).unwrap_or(0);
-            let link = links.iter().find(|l| (l.0..l.1).contains(&i)).map(|l| l.2.clone());
-            match runs.last_mut() {
-                Some(Run { what: What::Text(t), look: l, link: k }) if *l == look && *k == link => t.push(c),
-                _ => runs.push(Run { what: What::Text(c.to_string()), look, link }),
-            }
-        }
+        Para { of: p, head, breaks, runs: Vec::new(), names: Vec::new() }
     }
 
     fn caption(&mut self, c: Option<&'a Caption>, depth: u8) -> Vec<Block<'a>> {
@@ -443,18 +464,43 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// 문단의 링크: (처음, 끝, 주소). 문서 안 책갈피로 가는 링크와 열 수 없는 주소는 글만 남긴다.
-fn links_of(p: &Paragraph) -> Vec<(usize, usize, Rc<str>)> {
+/// 문단의 링크: (처음, 끝, 주소). 문서 안 책갈피로 가는 것은 `#이름`이다. 열 수 없는 주소는 `None`이고 글만 남긴다.
+fn links_of(p: &Paragraph) -> Vec<(usize, usize, Option<Rc<str>>)> {
     let of = |r: &rhwp::model::paragraph::FieldRange| {
         let Control::Field(f) = p.controls.get(r.control_idx)? else { return None };
-        if f.field_type != FieldType::Hyperlink || command_bookmark(&f.command).is_some() {
+        if f.field_type != FieldType::Hyperlink || r.start_char_idx >= r.end_char_idx {
             return None;
         }
-        let uri = command_uri(&f.command);
-        classify_destination(&uri)?;
-        Some((r.start_char_idx, r.end_char_idx, Rc::from(uri)))
+        let uri = match command_bookmark(&f.command) {
+            Some(name) => Some(format!("#{name}")),
+            None => Some(command_uri(&f.command)).filter(|uri| classify_destination(uri).is_some()),
+        };
+        Some((r.start_char_idx, r.end_char_idx, uri.map(Rc::from)))
     };
     p.field_ranges.iter().filter_map(of).collect()
+}
+
+/// 문단 글의 `from..to`를 모양과 링크마다 나눠 더한다.
+fn text(p: &Paragraph, links: &[(usize, usize, Option<Rc<str>>)], from: usize, to: usize, runs: &mut Vec<Run>) {
+    if from >= to {
+        return;
+    }
+    for (i, c) in p.text.chars().enumerate().skip(from).take(to - from) {
+        let look = p.char_shape_id_at(i).unwrap_or(0);
+        let link = links.iter().find(|l| (l.0..l.1).contains(&i)).and_then(|l| l.2.clone());
+        match runs.last_mut() {
+            Some(Run { what: What::Text(t), look: l, link: k }) if *l == look && *k == link => t.push(c),
+            _ => runs.push(Run { what: What::Text(c.to_string()), look, link }),
+        }
+    }
+}
+
+/// 표에서 글이 처음 놓이는 문단.
+fn first_para<'t, 'a>(t: &'t mut Grid<'a>) -> Option<&'t mut Para<'a>> {
+    t.cells.iter_mut().flatten().find_map(|b| match b {
+        Block::Para(p) => Some(p),
+        Block::Table(t) => first_para(t),
+    })
 }
 
 fn auto_number(n: &AutoNumber) -> Option<What<'static>> {
