@@ -28,8 +28,8 @@ struct Entry {
 }
 
 /// 문서의 제목 모두를 차례의 깊이와 함께. 문서의 이름은 뺀다.
-fn entries(engine: &DocEngine) -> Vec<Entry> {
-    let heads = md_links::headings(engine);
+fn entries(md: &MdDoc, engine: &DocEngine) -> Vec<Entry> {
+    let heads = md_links::headings(md, engine);
     let title = heads.first().is_some_and(|h| h.level == 1) && heads.iter().filter(|h| h.level == 1).count() == 1;
     let mut open: Vec<u8> = Vec::new();
     let one = |h: md_links::Heading| {
@@ -301,7 +301,7 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     if caret.section != 0 || p >= rows.len() {
         return Err(EngineError::bad_position());
     }
-    let all = entries(engine);
+    let all = entries(md, engine);
     let olds = old_tocs(md, &rows, &all);
     let old = match olds.iter().find(|o| caret.cell.is_empty() && o.paras.contains(&p)) {
         None if refresh => Some(olds.first().ok_or_else(|| EngineError::new(ErrorCode::NoToc, "차례로 보이는 목록이 없음"))?),

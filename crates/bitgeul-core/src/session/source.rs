@@ -578,16 +578,16 @@ pub(crate) fn link_state(kind: &SourceKind, engine: &DocEngine, start: &TextPos,
 /// `#이름`으로 가는 링크의 자리: 한글 문서는 책갈피, 마크다운은 제목.
 pub(crate) fn link_target(kind: &SourceKind, engine: &DocEngine, name: &str) -> Option<TextPos> {
     match kind {
-        SourceKind::Markdown(_) => md_links::heading_named(engine, name).map(|h| TextPos { section: 0, para: h.para, offset: 0, cell: vec![] }),
+        SourceKind::Markdown(md) => md_links::heading_named(md, engine, name).map(|h| TextPos { section: 0, para: h.para, offset: 0, cell: vec![] }),
         SourceKind::Hancom | SourceKind::Odt(_) => engine.bookmark_named(name),
     }
 }
 
 /// 문서 안에서 링크가 갈 수 있는 자리의 목록: 한글 문서는 책갈피, 마크다운은 제목(달고 지우는 것이 아니라 `fixed`다).
 pub(crate) fn bookmarks(kind: &SourceKind, engine: &mut DocEngine) -> Result<DocBookmarks, EngineError> {
-    let SourceKind::Markdown(_) = kind else { return engine.bookmarks() };
+    let SourceKind::Markdown(md) = kind else { return engine.bookmarks() };
     let at = |para| TextPos { section: 0, para, offset: 0, cell: vec![] };
-    let found = md_links::headings(engine).into_iter().map(|h| (h.text, at(h.para), false)).collect();
+    let found = md_links::headings(md, engine).into_iter().map(|h| (h.text, at(h.para), false)).collect();
     Ok(engine.bookmark_list(found))
 }
 
