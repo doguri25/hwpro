@@ -32,6 +32,7 @@ use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::{seg_advance, seg_end, shift_following, Frame};
 use super::host_row::line_of;
+use super::journal::EditJournal;
 use super::place::page_range;
 use crate::protocol::{EditCmd, Placement, TextPos, HU_PER_PX};
 
@@ -719,12 +720,11 @@ impl Watched {
 /// 표지가 달린 줄은 저장본에 남지 않는다: hwpx에는 rhwp가 적지 않고, 한/글이 쓴 hwp에서는 그림이 든 문단이면 병합이 뺀다(`preserve/hwp.rs`의
 /// `rewrite_how`). 줄이 없는 문단은 다시 열 때 rhwp가 새로 재는데, 번호나 개요, 글머리표가 붙은 문단과 쪽의 끝이나 뒤쪽에 놓인 문단에서는 개체를
 /// 비키지 않아 글이 그림 밑에 깔린다. rhwp가 만든 hwp에는 표지째 저장되지만, 다시 열면 개체 옆이라는 것(`layout_float_band`)을 잃어 마찬가지다.
-pub(super) fn keep_beside(core: &mut DocumentCore, hwpx: bool, near: &[(u32, Range<usize>)]) -> Result<(), EngineError> {
-    for (section, range) in near {
-        let s = *section as usize;
-        let Some(sec) = core.document().sections.get(s) else { continue };
-        // 받은 줄의 자리를 따로 지닌 구역에서는 rhwp가 그것이 없는 줄을 적지 않는다(`body_uses_source_line_frames`).
-        let axis = hwpx && sec.paragraphs.iter().any(|p| p.source_line_seg_vertical_pos.is_some() || p.rebuilt_source_line_frame);
+pub(super) fn keep_beside(core: &mut DocumentCore, journal: &EditJournal, near: &[(u32, Range<usize>)]) -> Result<(), EngineError> {
+    for (section, range) in near.iter().filter(|(s, _)| !journal.flat.contains(s)) {
+        let Some(sec) = core.document().sections.get(*section as usize) else { continue };
+        // 이런 구역에서는 rhwp가 받은 줄의 자리가 없는 줄을 적지 않는다(`body_uses_source_line_frames`).
+        let axis = journal.hwpx && on_axis(sec);
         let lost = |p: &Paragraph| p.layout_float_band && marked(p) || axis && p.source_line_seg_vertical_pos.is_none() && !marked(p) && dodges(p);
         let found: Vec<usize> = range.clone().filter(|i| sec.paragraphs.get(*i).is_some_and(lost)).collect();
         if found.is_empty() {
@@ -743,14 +743,20 @@ pub(super) fn keep_beside(core: &mut DocumentCore, hwpx: bool, near: &[(u32, Ran
                 (i, Frame::of(&p))
             })
             .collect();
-        // 표지가 없으면 rhwp가 달리 그리는 문단이 있다(그림 양쪽으로 갈린 줄 따위). 보이는 것이 달라지면 그대로 둔다.
-        if !unmark(core, *section, &bare)? && bare.len() > 1 {
+        // 표지가 없으면 rhwp가 달리 그리는 문단이 있다(그림 양쪽으로 갈린 줄 따위). 보이는 것이 달라지면 그대로 둔다. 줄이 적힌 문단이 하나도 없는
+        // hwpx에서는 개체 옆의 줄을 다 적거나 하나도 적지 않는다: 하나라도 적혀 있으면 rhwp가 다시 열 때 나머지를 개체 옆으로 재지 않는다.
+        if !unmark(core, *section, &bare)? && bare.len() > 1 && (!journal.hwpx || journal.lined.contains_key(section)) {
             for one in &bare {
                 unmark(core, *section, std::slice::from_ref(one))?;
             }
         }
     }
     Ok(())
+}
+
+/// 받은 줄의 자리를 따로 지닌 구역인가. rhwp는 줄 없는 본문 문단이 섞인 hwpx를 열 때 구역 전체의 자리를 새로 매기고 받은 자리를 옆에 적어 둔다.
+pub(super) fn on_axis(section: &Section) -> bool {
+    section.paragraphs.iter().any(|p| p.source_line_seg_vertical_pos.is_some() || p.rebuilt_source_line_frame)
 }
 
 /// 문단들에 줄 배치 `bare`를 놓고 쪽을 다시 나눈다. 쪽 수나 그 문단들이 있는 쪽의 모습이 달라지면 물리고 `false`를 돌려준다.

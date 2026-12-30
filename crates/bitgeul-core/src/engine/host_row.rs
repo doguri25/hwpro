@@ -595,7 +595,7 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     let mut done = watch.close(core, &mut Ledger(Some(journal)));
     if done.is_ok() {
         let near: Vec<_> = bands.iter().map(Watched::reach).filter(|(s, _)| !journal.refolded(*s)).collect();
-        done = keep_beside(core, journal.hwpx, &near);
+        done = keep_beside(core, journal, &near);
     }
     if done.is_ok() {
         done = pages.settle(core, journal);

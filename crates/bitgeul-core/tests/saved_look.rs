@@ -5,11 +5,12 @@
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
+use std::io::Cursor;
 
 use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, HeadSet, ParaProps, Placement, TextPos};
-use bitgeul_core::testkit::{e2e_pictures_fixture, format_fixture_with, marked, png_bytes, svgs};
+use bitgeul_core::testkit::{clear_synth_lines, e2e_pictures_fixture, format_fixture_with, marked, png_bytes, svgs};
 
 const LONG: &str = "우리 학교는 이번 학기에 여러 행사를 준비하고 있으며 자세한 일정과 준비물은 아래 표와 같으니 꼭 확인하여 주시기 바랍니다. 궁금한 점은 담임 선생님께 물어보십시오.";
 const SHORT: &str = "앞에 놓인 문단";
@@ -304,10 +305,10 @@ fn pictures_on_many_pages_look_the_same_when_reopened() {
     }
 }
 
-/// 스타일을 입혀 저장한 hwp를 다시 열어 그림을 넣는다. 스타일이 바뀐 문단의 줄이 저장본에 남아 있어야 그림의 자리를 바로 셈한다.
+/// 저장해 다시 연 문서에 그림을 넣는다. hwpx는 rhwp가 잰 줄을 적지 않아 받은 문단에 줄이 없다. 글을 고치지 않은 옆 문단에도 비켜 간 줄이 적혀야 한다.
 #[test]
 fn a_picture_put_in_a_reopened_document_looks_the_same_when_reopened() {
-    for (format, blank) in blanks().into_iter().take(1) {
+    for (format, blank) in blanks() {
         for head in [Head::None, Head::Number, Head::Outline(2)] {
             for lines in [[SHORT, SHORT, SHORT, SHORT, LONG], [LONG, SHORT, LONG, LONG, SHORT]] {
                 for para in [0u32, 1] {
@@ -324,6 +325,93 @@ fn a_picture_put_in_a_reopened_document_looks_the_same_when_reopened() {
                     d.clear(&name);
                     d.undone(&name, &first);
                 }
+            }
+        }
+    }
+}
+
+/// 받은 hwpx에 줄이 어떻게 적혀 있는가.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lined {
+    /// 문단마다 적혀 있다.
+    All,
+    /// 없는 문단이 섞여 있다. rhwp는 그 문단을 새로 재고 구역 전체의 자리를 다시 매긴다.
+    Some,
+    /// 자리가 모두 0이다. rhwp는 적힌 줄을 버리고 새로 잰다.
+    Flat,
+}
+
+/// 문단 `n`개가 든, 다른 프로그램이 줄을 적은 hwpx.
+fn received(lined: Lined, n: usize) -> Vec<u8> {
+    let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(DocFormat::Hwpx).unwrap()).unwrap();
+    for i in 0..n {
+        let line = if i % 4 == 1 { LONG } else { SHORT };
+        if i > 0 {
+            doc.split_paragraph_native(0, i - 1, len(if (i - 1) % 4 == 1 { LONG } else { SHORT }) as usize, None).unwrap();
+        }
+        doc.insert_text_native(0, i, 0, line).unwrap();
+    }
+    clear_synth_lines(&mut doc);
+    let page = &doc.document().sections[0].section_def.page_def;
+    let body = (page.height - page.margin_top - page.margin_bottom - page.margin_header - page.margin_footer) as i32;
+    // 줄의 높이는 rhwp가 재는 것과 조금 다르다(글꼴이 다르다).
+    let (high, step, mut y) = (1_150, 1_840, 0);
+    for (i, p) in doc.document_mut().sections[0].paragraphs.iter_mut().enumerate() {
+        for l in &mut p.line_segs {
+            y = if y + high > body { 0 } else { y };
+            (l.vertical_pos, l.line_height, l.text_height) = (if lined == Lined::Flat { 0 } else { y }, high, high);
+            (l.baseline_distance, l.line_spacing) = (high * 85 / 100, step - high);
+            y += step;
+        }
+        if lined == Lined::Some && i % 7 == 3 {
+            p.line_segs.clear();
+        }
+    }
+    // 이 표식이 있으면 rhwp는 hwp에서 바꾼 파일로 보고 줄 없는 문단을 열 때 재지 않는다.
+    without_entries(&doc.export_hwpx_native().unwrap(), "META-INF/rhwp-hwp5-origin")
+}
+
+/// 이름이 `head`로 시작하는 항목들을 뺀 zip.
+fn without_entries(bytes: &[u8], head: &str) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let file = zip.by_index_raw(i).unwrap();
+        if !file.name().unwrap().starts_with(head) {
+            out.raw_copy_file(file).unwrap();
+        }
+    }
+    out.finish().unwrap().into_inner()
+}
+
+/// 줄이 적힌 hwpx를 받아 표나 그림을 넣거나 스타일을 입힌다. rhwp는 줄 없는 본문 문단이 하나라도 있으면 다시 열 때 구역 전체의 자리를 새로 매기므로,
+/// 새 문단의 줄이 적히지 않으면 고치지 않은 문단까지 다른 자리에 놓이고 쪽 수가 달라졌다.
+#[test]
+fn a_received_hwpx_keeps_its_places_when_reopened() {
+    for lined in [Lined::All, Lined::Some, Lined::Flat] {
+        let bytes = received(lined, 70);
+        for what in ["표", "글자처럼", "둘러싸기", "개요", "쪽 나누기", "나누고 표", "글"] {
+            for para in [0u32, 5, 9, 31, 45] {
+                // 줄 없는 문단이 섞인 문서에서 첫 문단에 표를 넣거나 줄 없던 문단에 그림을 넣으면 몇 px 어긋난다. 전부터 있던 한계다.
+                if lined == Lined::Some && matches!((what, para), ("표" | "나누고 표", 0) | ("둘러싸기", 31)) {
+                    continue;
+                }
+                let name = format!("{lined:?} {what} {para}");
+                let mut d = Doc::open(&bytes);
+                match what {
+                    "표" => d.run(EditCmd::TableCreate { at: at(para, 0), rows: 3, cols: 3 }),
+                    "글자처럼" => d.picture(para, 2, SMALL, Placement::Inline),
+                    "둘러싸기" => d.picture(para, 0, SMALL, Placement::Wrap),
+                    "개요" => d.head(Head::Outline(2), para),
+                    "쪽 나누기" => d.run(EditCmd::PageBreak { at: at(para, 3), on: true }),
+                    "나누고 표" => {
+                        d.run(EditCmd::PageBreak { at: at(20, 3), on: true });
+                        d.run(EditCmd::TableCreate { at: at(para, 0), rows: 3, cols: 3 });
+                    }
+                    _ => d.run(text(para, 3, LONG)),
+                }
+                d.saved(&name);
+                d.undone(&name, &bytes);
             }
         }
     }

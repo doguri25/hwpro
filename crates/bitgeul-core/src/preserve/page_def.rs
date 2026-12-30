@@ -59,6 +59,8 @@ pub struct PageGate {
     pub relayout: bool,
     /// rhwp가 스스로 잰 줄 배치가 저장본에 남는다(hwp이고 원본 구역을 rhwp 표지가 인증한다).
     pub made: bool,
+    /// 받은 본문 문단의 줄 배치를 rhwp가 모두 버린다(hwpx이고, 적힌 자리가 모두 0이면 그렇다).
+    pub flat: bool,
 }
 
 // ---- hwp ----
@@ -259,6 +261,7 @@ pub(super) fn hwp_gate(units: &[(&[u8], &[u8], bool)], strip: bool) -> PageGate 
         plant: vals.is_some() && hwp_vals(o) == vals,
         relayout: units.iter().all(|(o, b, open)| *open || hwp_can_relay(o, b, strip)),
         made: !strip,
+        flat: false,
     }
 }
 
@@ -456,7 +459,10 @@ pub(super) fn hwpx_gate(units: &[(&str, &str, bool)]) -> PageGate {
             })
         }
     });
-    PageGate { vals, plant, relayout, made: false }
+    // 최상위 문단의 줄 배치는 단위의 맨 끝에 있다.
+    let lined = |u: &str| u.rfind("</").is_some_and(|at| u[..at].trim_end().ends_with("linesegarray>"));
+    let flat = units.iter().any(|(o, ..)| lined(o)) && !units.iter().any(|(_, b, _)| lined(b));
+    PageGate { vals, plant, relayout, made: false, flat }
 }
 
 #[cfg(test)]

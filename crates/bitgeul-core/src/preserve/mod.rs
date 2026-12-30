@@ -195,6 +195,11 @@ impl PreserveBase {
         self.pages.get(section as usize).is_some_and(|g| g.made)
     }
 
+    /// 구역 `section`의 받은 줄 배치를 rhwp가 버리고 새로 재는가. 이런 구역에 자리가 있는 줄을 하나라도 적으면 다시 열 때 버리지 않아 모두 한 자리에 겹친다.
+    pub fn drops_lines(&self, section: u32) -> bool {
+        self.pages.get(section as usize).is_some_and(|g| g.flat)
+    }
+
     /// 구역 `section`의 원본 문단 `para`의 잠금. 모르는 번호(구역·문단 밖)는 `&UnitLock::Locked`.
     pub fn unit_lock(&self, section: u32, para: u32) -> &UnitLock {
         let (s, p) = (section as usize, para as usize);
