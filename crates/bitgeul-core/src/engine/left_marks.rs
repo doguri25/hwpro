@@ -35,7 +35,7 @@ fn left_by_split(p: &Paragraph, i: usize) -> bool {
 }
 
 /// `offset`에서 나누면 앞 문단에 남을, 커서 뒤에 있는 것들의 순번. 커서와 같은 자리의 것은 앞 문단 끝에 남는 것이 맞다.
-fn behind(p: &Paragraph, offset: u32) -> Vec<usize> {
+pub(super) fn behind(p: &Paragraph, offset: u32) -> Vec<usize> {
     let at = positions_of(p);
     (0..at.len()).filter(|&i| at[i] > offset as usize && left_by_split(p, i)).collect()
 }

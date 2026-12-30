@@ -700,3 +700,39 @@ fn a_table_after_an_inline_object_goes_to_its_place() {
         }
     }
 }
+
+/// 표를 글 가운데에 넣으면 그 뒤의 책갈피와 링크도 글과 함께 표 아래로 간다. 책갈피가 표 앞에 남고 뒤 글의 모양이 밀려 저장이 거절되었다.
+#[test]
+fn marks_behind_a_new_table_go_with_their_text() {
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        for (in_cell, offset) in [(false, 2), (true, 2), (true, 0)] {
+            let what = format!("{format:?} 칸 {in_cell} {offset}");
+            let hwpx = format == DocFormat::Hwpx;
+            let mut e = DocEngine::open(&blank_bytes(format).unwrap()).unwrap();
+            let start = if in_cell { apply1(&mut e, EditCmd::TableCreate { at: body(0, 0), rows: 1, cols: 1 }).caret.pos } else { body(0, 0) };
+            let at = |offset: u32| TextPos { offset, ..start.clone() };
+            apply1(&mut e, EditCmd::InsertText { at: at(0), text: "가나다라마바사".into() });
+            apply1(&mut e, EditCmd::SetLink { start: at(5), end: at(6), address: Some("https://example.com".into()) });
+            apply1(&mut e, EditCmd::AddBookmark { at: at(4), name: "자리".into() });
+            let was = export(&e, hwpx);
+            apply1(&mut e, EditCmd::TableCreate { at: at(offset), rows: 1, cols: 1 });
+            for core in [e.core_for_test(), &reopen(&e, hwpx)] {
+                let list = if in_cell { &table(core, &TableRef { section: 0, para: 0, cell: vec![], control: start.cell[0].control }).cells[0].paragraphs } else { &core.document().sections[0].paragraphs };
+                let is_table = |p: &Paragraph| p.controls.iter().any(|c| matches!(c, Control::Table(_)));
+                let texts: Vec<&str> = list.iter().map(|p| if is_table(p) { "표" } else { p.text.as_str() }).collect();
+                let want: &[&str] = match (in_cell, offset) {
+                    (false, _) => &["가나", "표", "", "다라마바사"],
+                    (true, 0) => &["표", "", "가나다라마바사"],
+                    _ => &["가나", "표", "다라마바사"],
+                };
+                assert_eq!(texts, want, "{what}");
+                let back = &list[list.len() - 1];
+                assert_eq!((back.controls.len(), back.char_offsets[0]), (2, 0), "{what}");
+                assert_eq!(back.field_ranges.iter().map(|r| (r.start_char_idx, r.end_char_idx)).collect::<Vec<_>>(), [(5 - offset as usize, 6 - offset as usize)], "{what}");
+            }
+            save(&mut e);
+            e.undo(1).unwrap().unwrap();
+            assert!(export(&e, hwpx) == was, "{what}: 되돌리기");
+        }
+    }
+}

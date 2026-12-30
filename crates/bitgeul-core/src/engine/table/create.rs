@@ -21,6 +21,8 @@ use rhwp::DocumentCore;
 use serde_json::{json, Value};
 
 use super::{cell_start, resolve, rhwp_refused, run, Guard, TableAt};
+use crate::engine::left_marks;
+use crate::engine::look::container_mut;
 use crate::engine::cell;
 use crate::engine::cut_slot;
 use crate::engine::edit::{self, Applied, EndKeep};
@@ -93,7 +95,7 @@ pub(super) fn make(
 ) -> Result<(Applied, TableRef), EngineError> {
     let guard = Guard::begin(core, journal, at.section, at.para)?;
     let made = past_slot(core, at)
-        .and_then(|at| create(core, &at, rows, cols, widths))
+        .and_then(|at| create_apart(core, &at, rows, cols, widths))
         .and_then(|r| unline(core, journal, &r).map(|()| r))
         .and_then(|r| fill(core, &r).map(|()| r))
         .and_then(|r| {
@@ -136,6 +138,34 @@ fn past_slot(core: &mut DocumentCore, at: &TextPos) -> Result<TextPos, EngineErr
     let split = if at.cell.is_empty() { edit::split_body } else { cell::split_cell };
     split(core, at, EndKeep::Inline, None, "새 표: 나누기")?;
     Ok(with_leaf(at, leaf(at) + 1))
+}
+
+/// 새 표를 만든다. 표 뒤로 갈 글에 책갈피처럼 rhwp의 나누기가 두고 가는 표시가 있으면 먼저 Enter처럼 나누어 표시를 글과 함께 보낸다(`left_marks`).
+/// 표를 만들며 나누면 표시가 표 앞에 남고, 뒤 글의 칸이 어긋나 링크가 있는 hwp는 저장이 거절된다.
+fn create_apart(core: &mut DocumentCore, at: &TextPos, rows: u16, cols: u16, widths: &[u32]) -> Result<TableRef, EngineError> {
+    let body = at.cell.is_empty();
+    // 본문 문단의 맨 앞이면 rhwp는 나누지 않는다.
+    if (body && at.offset == 0) || left_marks::behind(para_at(core, at)?, at.offset).is_empty() {
+        return create(core, at, rows, cols, widths);
+    }
+    let split = if body { edit::split_body } else { cell::split_cell };
+    split(core, at, EndKeep::Inline, None, "새 표: 나누기")?;
+    let made = create(core, at, rows, cols, widths)?;
+    // 글의 끝에서도 나누므로 표 아래의 빈 문단이 하나 더 생긴다(칸은 글 맨 앞이면 표 아래에 하나가 있는 것이 보통이다).
+    let extra = made.cell.last().map_or(made.para, |c| c.para) as usize + 1 + usize::from(body);
+    let empty = |p: &Paragraph| p.text.is_empty() && p.controls.is_empty();
+    if body {
+        if core.document().sections[at.section as usize].paragraphs.get(extra).is_some_and(empty) {
+            core.delete_paragraph_native(at.section as usize, extra).map_err(rhwp_refused("새 표: 빈 문단"))?;
+        }
+    } else if at.offset > 0 {
+        let paras = container_mut(core, at)?;
+        if paras.len() > extra + 1 && empty(&paras[extra]) {
+            paras.remove(extra);
+            edit::remeasure(core, &with_leaf(at, extra as u32));
+        }
+    }
+    Ok(made)
 }
 
 /// rhwp로 새 표를 만들고 그 표 자리를 돌려준다.
