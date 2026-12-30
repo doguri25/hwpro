@@ -791,6 +791,39 @@ fn typing_into_a_blank_file_is_saved() {
     }
 }
 
+/// 글이 없는 목록 기호나 인용 기호만 든 파일에 친 글도 저장된다. 기호 줄은 그대로이고, 글과의 사이에 빈 줄이 있다(없으면 `-`가 밑줄 제목으로 읽힌다).
+#[test]
+fn typing_into_a_file_of_bare_marks_is_saved() {
+    let e = env();
+    for (src, want) in [
+        ("- \n", "안녕\n\n- \n"),
+        ("-", "안녕\n\n-"),
+        ("* \n", "안녕\n\n* \n"),
+        ("1. \n", "안녕\n\n1. \n"),
+        ("> \n", "안녕\n\n> \n"),
+        ("- \r", "안녕\r\r- \r"),
+        ("-\r\n   \r\n", "안녕\r\n\r\n-\r\n   \r\n"),
+        ("\u{feff}- \n", "\u{feff}안녕\n\n- \n"),
+        ("- \n- \n", "안녕\n\n- \n- \n"),
+        ("\n- \n", "안녕\n\n- \n"),
+        ("  \n-", "안녕\n\n-"),
+        ("\n\n- \n", "안녕\n\n- \n"),
+    ] {
+        assert_eq!(typed(&e, src, vec![ins(0, 0, "안녕")]).0, want, "{src:?}");
+        let more = typed(&e, src, vec![ins(0, 0, "안녕"), EditCmd::SplitParagraph { at: pos(0, 2) }, ins(1, 0, "하세요")]);
+        assert_eq!(more.2, ["안녕", "하세요"], "{src:?}: {more:?}");
+    }
+    let enter = |p: u32, o: u32| vec![EditCmd::SplitParagraph { at: pos(p, o) }, ins(p + 1, 0, "새 문단")];
+    for (src, want) in [
+        ("# 제\n- \n", "# 제\n\n새 문단\n\n- \n"),
+        ("가\n\n> \n", "가\n\n새 문단\n\n> \n"),
+        ("# 제\n- \n\n나\n", "# 제\n\n새 문단\n\n- \n\n나\n"),
+        ("# 제\n[a]: b\n\n나 [a]\n", "# 제\n\n새 문단\n\n[a]: b\n\n나 [a]\n"),
+    ] {
+        assert_eq!(typed(&e, src, enter(0, 1)).0, want, "{src:?}");
+    }
+}
+
 /// 새 줄은 그 파일에 있는 줄 끝으로 쓴다. 줄 끝이 CR뿐인 파일도 저장되고, 원문 보기가 줄마다 나뉜다.
 #[test]
 fn new_lines_use_the_line_ends_of_the_file() {

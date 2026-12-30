@@ -434,6 +434,11 @@ impl<'a> Exp<'a> {
         }
     }
 
+    /// 바로 아랫줄을 글로 이을 수 있는 새 조각인가. 기호뿐인 줄(`-`)이나 링크 정의처럼 조각이 아닌 줄도 그 사이에 빈 줄이 있어야 제 뜻을 지킨다.
+    fn runs_on(&self) -> bool {
+        matches!(self.what, What::Rekind(ParaKind::Body, _) | What::New(ParaKind::Body, _) | What::NewTable(_) | What::NewPic(_))
+    }
+
     fn is_frag(&self) -> bool {
         !matches!(self.what, What::Marker)
     }
@@ -866,7 +871,8 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
             sep.eol = eol;
         }
         if !e.untouched_after(prev) {
-            let blank = sep.mids.iter().any(|l| is_blank_line(l));
+            let stuck = prev.is_some_and(Exp::runs_on) && sep.mids.first().is_some_and(|l| !is_blank_line(l));
+            let blank = !stuck && sep.mids.iter().any(|l| is_blank_line(l));
             match layout.need(k) {
                 Need::Tight if sep.mids.iter().all(|l| is_blank_line(l)) => sep.mids.clear(),
                 Need::Blank if !blank => sep.mids.insert(0, eol),
@@ -929,9 +935,17 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
     if !kept {
         if exps.is_empty() {
             end.retain(|l| !is_blank_line(l));
-        } else if let Some(l) = end.first_mut().filter(|l| !ended && is_blank_line(l)) {
-            // 조각이 없던 문서의 첫 줄은 새 글 바로 뒤에 붙는다. 그 줄의 빈칸은 글 뒤의 빈칸이 되므로 줄바꿈만 남긴다.
-            *l = &l[trim_eol(l).len()..];
+        } else if let Some(first) = end.first_mut() {
+            // 조각이 없던 문서의 첫 줄은 새 글 바로 뒤에 붙는다. 빈칸뿐인 줄이면 그 빈칸이 글 뒤의 빈칸이 되므로 줄바꿈만 남긴다.
+            let eol = doc.eol_after(last).as_bytes();
+            match *first {
+                _ if ended => {}
+                l if is_blank_line(l) => *first = &l[trim_eol(l).len()..],
+                _ => end.insert(0, eol),
+            }
+            if exps.last().is_some_and(Exp::runs_on) && end.get(1).is_some_and(|l| !is_blank_line(l)) {
+                end.insert(1, eol);
+            }
         }
         if !map.final_newline {
             // 끝 줄바꿈이 없던 문서: 빈 줄과 마지막 줄바꿈을 뗀다.
