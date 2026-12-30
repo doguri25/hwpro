@@ -163,6 +163,12 @@ test('바깥에서 바뀐 파일: 창이 앞으로 오면 알리고 다시 불�
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(note).toContainText('이 파일이 밖에서 바뀌었습니다.');
   await shot(page, `outside-${theme}`);
+  // 막대에 명령 목록이 떠도 서로 가리지 않는다: 알림의 단추를 누를 수 있다.
+  await bar(page).fill('/');
+  const list = page.getByTestId('command-list');
+  await expect(list).toBeVisible();
+  await expect.poll(async () => { const [n, l] = [await note.boundingBox(), await list.boundingBox()]; return !!n && !!l && n.y > 0 && n.y + n.height <= l.y; }).toBe(true);
+  await shot(page, `outside-list-${theme}`);
   await note.getByRole('button', { name: '바뀐 것 불러오기' }).click();
   await expect(note).toHaveCount(0);
   await expect(page.locator('.screen')).toHaveAttribute('data-state', 'ready');
