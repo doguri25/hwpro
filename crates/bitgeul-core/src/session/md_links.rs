@@ -39,15 +39,14 @@ fn is_mark(c: char) -> bool {
     }
 }
 
-/// 제목의 이름에 남는 글자인가: 글자, 결합 부호, 십진수, 연결 부호(`_`), `-`.
+/// 제목의 이름에 남는 글자인가: 글자, 결합 부호, 십진수, 연결 부호(`_`), `-`. 유니코드가 글자로 치는 로마 숫자(`Ⅰ`)와 `〇`, 동그라미나 네모 안의 로마자(`ⓐ`)도 남는다.
 fn stays(c: char) -> bool {
     match c {
         '-' | '_' | '\u{203F}' | '\u{2040}' | '\u{2054}' | '\u{FE33}' | '\u{FE34}' | '\u{FE4D}'..='\u{FE4F}' | '\u{FF3F}' => true,
-        // 동그라미나 네모 안의 로마자는 기호다.
-        '\u{24B6}'..='\u{24E9}' | '\u{1F130}'..='\u{1F189}' => false,
         c if c.is_ascii() => c.is_ascii_alphanumeric(),
+        c if c.is_alphabetic() => true,
         c if c.is_numeric() => DIGITS.partition_point(|d| *d <= c as u32).checked_sub(1).is_some_and(|i| c as u32 - DIGITS[i] < 10),
-        c => c.is_alphabetic() || is_mark(c),
+        c => is_mark(c),
     }
 }
 
@@ -226,7 +225,20 @@ mod tests {
             assert_eq!(slug(text.trim()), want);
         }
         // 기호인 수는 빠지고, 십진수와 결합 부호와 연결 부호는 남는다.
-        for (text, want) in [("① 가½²Ⅳ", "-가"), ("⚙\u{fe0f} 설치", "\u{fe0f}-설치"), ("👩\u{200d}💻👍🏽 가", "-가"), ("२०, ١٢", "२०-١٢"), ("ที่ หนึ่ง", "ที่-หนึ่ง"), ("a‿b＿c", "a‿b＿c"), ("Ⓐ ㈜", "-")] {
+        for (text, want) in [("① 가½²㈜", "-가"), ("⚙\u{fe0f} 설치", "\u{fe0f}-설치"), ("👩\u{200d}💻👍🏽 가", "-가"), ("२०, ١٢", "२०-١٢"), ("ที่ หนึ่ง", "ที่-หนึ่ง"), ("a‿b＿c", "a‿b＿c")] {
+            assert_eq!(slug(text), want, "{text}");
+        }
+        // 글자인 수와 동그라미나 네모 안의 로마자는 남고, 큰 글자는 어느 글자든 작아진다. GitHub가 실제로 단 이름이다(github-slugger의 test/fixtures.json).
+        for (text, want) in [
+            ("ᛮ Ⅰ Ⅱ Ⅳ Ⅹ Ⅻ Ⅿ ⅰ ⅳ", "ᛮ-ⅰ-ⅱ-ⅳ-ⅹ-ⅻ-ⅿ-ⅰ-ⅳ"),
+            ("⏳ ⓔ ⓣ ⓘ ⓨ", "-ⓔ-ⓣ-ⓘ-ⓨ"),
+            ("Привет non-latin 你好", "привет-non-latin-你好"),
+            ("A Å Ą Ğ İ Ƃ", "a-å-ą-ğ-i\u{307}-ƃ"),
+            ("ǅ ᾈ ῼ Ψ Ằ", "ǆ-ᾀ-ῳ-ψ-ằ"),
+        ] {
+            assert_eq!(slug(text), want, "{text}");
+        }
+        for (text, want) in [("Ⅰ. 추진 배경", "ⅰ-추진-배경"), ("Ⓐ ⓑ 🄰", "ⓐ-ⓑ-🄰"), ("〇 〡〩", "〇-〡〩"), ("ＡＢＣ　안내 ２", "ａｂｃ안내-２"), ("ΑΒΓ ДЖ", "αβγ-дж")] {
             assert_eq!(slug(text), want, "{text}");
         }
         assert!(DIGITS.is_sorted());
