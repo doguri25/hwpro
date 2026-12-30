@@ -4,38 +4,13 @@
 
 mod odt_kit;
 
-use std::io::{Read, Write};
-
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{CharProps, DocFormat, EditCmd, ErrorCode, Placement};
 use bitgeul_core::testkit::{hwp_fixture, hwpx_fixture, make_odt, png_bytes};
-use odt_kit::{at, cell, lens, moved, rows, Bench, Rng};
+use odt_kit::{at, cell, lens, moved, rows, unlined, Bench, Rng};
 use rhwp::model::control::Control;
 
 const WORDS: [&str; 8] = ["첫째 문단", "둘째 문단", "셋째 문단", "넷째 문단", "다섯째 문단", "여섯째 문단", "일곱째 문단", "여덟째 문단"];
-
-/// hwpx의 줄 배치를 모두 뗀 것(다른 도구가 만든 문서가 그렇다).
-fn unlined(bytes: &[u8]) -> Vec<u8> {
-    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for i in 0..z.len() {
-        let name = z.name_for_index(i).unwrap().unwrap().to_string();
-        if !name.contains("section") {
-            out.raw_copy_file(z.by_index_raw(i).unwrap()).unwrap();
-            continue;
-        }
-        let mut s = String::new();
-        z.by_index(i).unwrap().read_to_string(&mut s).unwrap();
-        const END: &str = "</hp:linesegarray>";
-        while let Some(from) = s.find("<hp:linesegarray") {
-            let to = from + s[from..].find(END).unwrap() + END.len();
-            s.replace_range(from..to, "");
-        }
-        out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
-        out.write_all(s.as_bytes()).unwrap();
-    }
-    out.finish().unwrap().into_inner()
-}
 
 /// 짧은 문단 여덟 개짜리 문서들(모두 한 쪽).
 fn docs() -> Vec<(&'static str, Vec<u8>)> {

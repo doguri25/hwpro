@@ -591,7 +591,7 @@ pub(super) fn format_one(core: &mut DocumentCore, cmd: &EditCmd, t: &format::Tar
             stroke.put(paras_mut(core, &t.pos)?.get_mut(leaf(&t.pos)).ok_or_else(EngineError::bad_position)?);
             return if stroke.flows() { insert(core, &t.pos, "") } else { Ok(()) };
         }
-        Job::Look(_) => return format::apply_job(core, cmd, t, job),
+        Job::Look(_) | Job::Like(..) => return format::apply_job(core, cmd, t, job),
     };
     let (s, p, (a, b)) = (t.pos.section as usize, leaf(&t.pos), t.span);
     match (cmd, place) {

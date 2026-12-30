@@ -348,14 +348,42 @@ fn inks_at(odt: &OdtDoc, engine: &DocEngine, spot: Spot, p: usize) -> Inks {
         let Some((s, root)) = s.and_then(|s| odt.roots.get(s.look).cloned().map(|r| (s, r))) else { return Ink::default() };
         Ink { chain: Some(root.0), look: Some(root.1), tone: s.tone }
     };
-    engine.shades(&pos).into_iter().map(|(n, s)| (n, one(s))).collect()
+    let mut sides = odt::sides(&engine.flow_text(spot, p).unwrap_or_default()).into_iter();
+    let mut out = Inks::new();
+    for (n, s) in engine.shades(&pos) {
+        let ink = one(s);
+        if n == 0 {
+            // 빈 줄은 한글 쪽으로 본다(`look.rs`의 `frag`와 같다).
+            let look = ink.look.as_ref().map(|l| Arc::new((l.0.clone(), odt::ASIAN)));
+            out.push((0, Ink { look, ..ink }));
+            continue;
+        }
+        let mut last = None;
+        for _ in 0..n {
+            let side = sides.next();
+            match out.last_mut() {
+                Some((n, _)) if last == Some(side) => *n += 1,
+                _ => {
+                    let look = ink.look.as_ref().map(|l| match side {
+                        Some(s) if s != l.1 => Arc::new((l.0.clone(), s)),
+                        _ => l.clone(),
+                    });
+                    out.push((1, Ink { look, ..ink.clone() }));
+                }
+            }
+            last = Some(side);
+        }
+    }
+    out
 }
 
 /// `rows`와 같고 글자의 모양도 읽는다.
 fn shown_rows(odt: &OdtDoc, part: &Part, engine: &DocEngine, spot: Spot) -> Result<Vec<Row>, EngineError> {
     let mut out = rows(part, engine, spot)?;
     for (p, r) in out.iter_mut().enumerate() {
-        r.inks = inks_at(odt, engine, spot, p);
+        if matches!(r.held, Held::Nothing) {
+            r.inks = inks_at(odt, engine, spot, p);
+        }
         if spot.is_none() {
             r.held = dressed(odt, part, engine, p as u32, std::mem::take(&mut r.held))?;
         }

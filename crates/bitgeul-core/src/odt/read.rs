@@ -128,7 +128,8 @@ pub struct Frag {
     pub shown: bool,
     /// 문단 스타일 이름(`text:style-name`, 푼 값). 없으면 `None`.
     pub style: Option<String>,
-    /// 화면 글의 구간마다 (글자 수, 감싼 글자 스타일들). 문단·제목만 쓴다(화면의 모양, `look.rs`).
+    /// 화면 글의 구간마다 (글자 수, 감싼 글자 스타일들). 문단·제목만 쓴다(화면의 모양, `look.rs`). 글이 없으면 빈 줄에 보이는 스타일이
+    /// 있을 때만 길이 0인 구간 하나다.
     pub(super) runs: Vec<(u32, Chain)>,
 }
 
@@ -951,6 +952,8 @@ struct Collect {
     /// `pending`인 공백이 든 스타일들.
     pending_chain: Chain,
     runs: Vec<(u32, Chain)>,
+    /// 마지막에 열린 span의 스타일들. 글이 없는 문단은 빈 줄이 이 모양이다(LibreOffice도 그렇게 읽고 쓴다).
+    hollow: Option<Chain>,
 }
 
 impl Collect {
@@ -994,9 +997,15 @@ impl Collect {
                 }
             }
             // 스타일이 없는 것도 넣는다: 닫힐 때 하나를 뺀다.
-            "text:span" | "text:a" if !empty => {
-                let name = attrs.iter().find(|(k, _)| k == "text:style-name").map_or("", |(_, v)| v).to_owned();
-                self.chain = self.chain.iter().cloned().chain([name]).collect();
+            "text:span" | "text:a" if !empty || (name == "text:span" && self.out.is_empty()) => {
+                let style = attrs.iter().find(|(k, _)| k == "text:style-name").map_or("", |(_, v)| v).to_owned();
+                let chain: Chain = self.chain.iter().cloned().chain([style]).collect();
+                if name == "text:span" && self.out.is_empty() {
+                    self.hollow = Some(chain.clone());
+                }
+                if !empty {
+                    self.chain = chain;
+                }
             }
             "text:s" if self.para > 0 => {
                 let n = attrs
@@ -1096,6 +1105,9 @@ impl Collect {
     }
 
     fn finish(&mut self) -> (String, Vec<(u32, Chain)>) {
+        if self.out.is_empty() {
+            self.runs = self.hollow.take().map(|c| (0, c)).into_iter().collect();
+        }
         (std::mem::take(&mut self.out), std::mem::take(&mut self.runs))
     }
 

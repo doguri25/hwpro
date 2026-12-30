@@ -401,6 +401,15 @@ fn paint(all: &mut Runs, inks: &Inks, qname: &str, dyes: &Dyes) -> Result<bool, 
     if inks.is_empty() || ink::same(have, inks) {
         return Ok(false);
     }
+    if let Some(i) = ink::hollow(inks) {
+        // 글이 없는 문단: 빈 span 하나가 빈 줄의 모양이다.
+        let own = all.runs.iter().rev().find(|r| !r.stack.is_empty()).map_or_else(Vec::new, |r| r.stack.clone());
+        let mut want: Vec<String> = i.chain.as_ref().map_or_else(|| all.names(&own).into_iter().map(str::to_owned).collect(), |c| c.to_vec());
+        want.extend(dyes.name(&i.tone)?);
+        let stack = restack(&mut all.tags, &own, &[], &want, qname);
+        all.runs = vec![Run::of(stack, Vec::new(), text_prefix(qname))];
+        return Ok(true);
+    }
     let given = all.tags.len();
     let mut left: Vec<(usize, &ink::Ink)> = inks.iter().map(|(n, i)| (*n as usize, i)).rev().collect();
     let mut out: Vec<Run> = Vec::with_capacity(all.runs.len() + 2);

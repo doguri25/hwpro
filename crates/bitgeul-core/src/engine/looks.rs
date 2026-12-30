@@ -264,10 +264,12 @@ pub struct ParaLook {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlockLook {
     pub para: usize,
-    /// (글자 수, 글자 모양). 비었으면 `rest`만 쓴다.
+    /// (글자 수, 글자 모양). 비었으면 `rest`만 쓴다. 글이 없는 문단의 빈 줄이 `rest`와 다르면 길이 0인 구간 하나다.
     pub runs: Vec<(u32, usize)>,
     /// 글이 없는 문단과 구간 뒤의 글자 모양.
     pub rest: usize,
+    /// 영문 쪽으로 본 `rest`.
+    pub rest_latin: usize,
 }
 
 /// 칸 하나에 입힐 모양.
@@ -330,11 +332,15 @@ pub struct PageLook {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Looks {
     pub chars: Vec<CharLook>,
+    /// 글자 모양마다 영문 쪽으로 본 것인가.
+    pub latin: Vec<bool>,
     pub paras: Vec<ParaLook>,
     /// 블록마다.
     pub blocks: Vec<FlowLook>,
     /// 본문이 아닌 블록마다, 그 뒤에 새 문단을 두면 저장이 스타일을 잇는 본문 블록(`odt/blocks.rs`의 `nearest_body`).
     pub beside: Vec<Option<usize>>,
+    /// 본문이 하나도 없는 문서의 새 문단.
+    pub plain: Option<BlockLook>,
     pub page: Option<PageLook>,
 }
 
@@ -378,6 +384,8 @@ pub(super) struct Seeds {
     cells: BTreeMap<u32, Vec<Seed>>,
     /// 본문이 아닌 원본 문단마다, 그 뒤의 새 본문 문단의 (문단 모양, 글자 모양).
     beside: BTreeMap<u32, (u16, u32)>,
+    /// 본문이 하나도 없는 문서에서 새 본문 문단의 (문단 모양, 글자 모양).
+    plain: Option<(u16, u32)>,
     /// 받은 모양을 옮긴 글자 모양마다 `Looks::chars`의 번호.
     chars: HashMap<usize, usize>,
     /// 그 글자 모양마다 문단의 바탕 모양.
@@ -541,12 +549,13 @@ impl<'a> Dress<'a> {
     /// 글을 넣은 문단 하나의 모양(모형만. 줄을 다시 재는 것은 부르는 쪽). `kind`는 문단의 종류다.
     fn shapes(&mut self, core: &mut DocumentCore, kind: ParaKind, l: &BlockLook, offsets: &[u32]) -> Result<(u16, Vec<CharShapeRef>), ErrorCode> {
         let rest = self.char_id(core, kind, l.rest)?;
+        let rest_latin = self.char_id(core, kind, l.rest_latin)?;
         let mut refs: Vec<CharShapeRef> = Vec::new();
         let mut at = 0usize;
         for (n, look) in &l.runs {
-            let Some(start) = offsets.get(at) else { break };
+            let Some(start) = offsets.get(at).or((*n == 0).then_some(&0)) else { break };
             let id = self.char_id(core, kind, *look)?;
-            self.seeds.rests.insert(id as usize, rest as usize);
+            self.seeds.rests.insert(id as usize, if self.looks.latin[*look] { rest_latin } else { rest } as usize);
             if refs.last().is_none_or(|r| r.char_shape_id != id) {
                 refs.push(CharShapeRef { start_pos: if at == 0 { 0 } else { *start }, char_shape_id: id });
             }
@@ -632,12 +641,16 @@ impl<'a> Dress<'a> {
             let ids = (self.para_id(core, ParaKind::Body, l.para)?, self.char_id(core, ParaKind::Body, l.rest)?);
             self.seeds.beside.insert(block as u32, ids);
         }
+        if let Some(l) = &self.looks.plain {
+            self.seeds.plain = Some((self.para_id(core, ParaKind::Body, l.para)?, self.char_id(core, ParaKind::Body, l.rest)?));
+        }
         Ok(())
     }
 }
 
 impl DocEngine {
-    /// 본문이나 표 칸의 문단 하나의 글자마다 모양(이어진 같은 모양끼리 묶은 것). 받은 모양이 아닌 글자는 `None`이다.
+    /// 본문이나 표 칸의 문단 하나의 글자마다 모양(이어진 같은 모양끼리 묶은 것). 받은 모양이 아닌 글자는 `None`이다. 글이 없는 문단은 빈
+    /// 줄의 모양 하나를 길이 0으로 준다.
     pub(crate) fn shades(&self, at: &crate::protocol::TextPos) -> Vec<(u32, Option<Shade>)> {
         let Some(p) = super::marks::para(&self.core, at) else { return Vec::new() };
         let shapes = &self.core.document().doc_info.char_shapes;
@@ -655,6 +668,9 @@ impl DocEngine {
             }
             last = Some(id);
         }
+        if let (true, Some(r)) = (out.is_empty(), p.char_shapes.first()) {
+            out.push((0, of(r.char_shape_id)));
+        }
         out
     }
 
@@ -670,6 +686,7 @@ impl DocEngine {
                 cs.shadow_color = (rest << 16 | *id) as u32;
             }
         }
+        self.journal.plain = seeds.plain;
         self.seeds = seeds;
         self.looked = true;
     }
@@ -767,7 +784,7 @@ impl DocEngine {
             let kind = doc.doc_info.para_shapes.get(usize::from(para.para_shape_id)).map(tagged);
             let plain = kind == Some(None) || (kind == Some(Some(ParaKind::Body)) && para.text.is_empty() && above.is_some());
             let table = para.controls.iter().any(|c| matches!(c, Control::Table(_)));
-            let Some((pid, cid)) = (plain && !table).then(|| above.or_else(|| nearest(&self.core, 0, p, ParaKind::Body))).flatten() else { continue };
+            let Some((pid, cid)) = (plain && !table).then(|| above.or_else(|| nearest(&self.core, 0, p, ParaKind::Body)).or(self.seeds.plain)).flatten() else { continue };
             if para.para_shape_id == pid && matches!(para.char_shapes.as_slice(), [r] if r.char_shape_id == cid) {
                 continue;
             }

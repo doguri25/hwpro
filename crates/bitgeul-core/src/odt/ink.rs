@@ -32,8 +32,16 @@ pub struct Ink {
     pub tone: Tone,
 }
 
-/// 문단 하나의 모양: (글자 수, 모양). 비었으면 모른다.
+/// 문단 하나의 모양: (글자 수, 모양). 비었으면 모른다. 글이 없는 문단은 빈 줄의 모양 하나가 길이 0으로 든다.
 pub type Inks = Vec<(u32, Ink)>;
+
+/// 글이 없는 문단의 빈 줄 모양.
+pub(super) fn hollow(inks: &Inks) -> Option<&Ink> {
+    match inks.as_slice() {
+        [(0, i)] => Some(i),
+        _ => None,
+    }
+}
 
 /// 고친 뒤의 문단 하나를 가리키는 이름(`OdtEdits` 안의 자리).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -61,12 +69,13 @@ pub(super) fn settle(styles: &Styles, style: Option<&str>, inks: &Inks) -> Inks 
 
 /// 구간마다의 스타일 이름들(`have`)이 이미 `inks`(`settle`을 지난 것)대로인가.
 pub(super) fn same<'a>(have: impl IntoIterator<Item = (usize, Vec<&'a str>)>, inks: &Inks) -> bool {
+    let fits = |i: &Ink, names: &[&str]| i.tone == Tone::default() && i.chain.as_ref().is_none_or(|c| c.iter().map(String::as_str).eq(names.iter().copied()));
+    if let Some(i) = hollow(inks) {
+        // 글이 없으면 마지막 빈 span이 빈 줄의 모양이다.
+        return fits(i, &have.into_iter().map(|h| h.1).filter(|n| !n.is_empty()).last().unwrap_or_default());
+    }
     let mut want = inks.iter().flat_map(|(n, i)| std::iter::repeat_n(i, *n as usize));
-    have.into_iter().all(|(n, names)| {
-        (0..n).all(|_| {
-            want.next().is_none_or(|i| i.tone == Tone::default() && i.chain.as_ref().is_none_or(|c| c.iter().map(String::as_str).eq(names.iter().copied())))
-        })
-    })
+    have.into_iter().all(|(n, names)| (0..n).all(|_| want.next().is_none_or(|i| fits(i, &names))))
 }
 
 /// 원문 조각이 이미 화면의 모양 그대로인가.
@@ -80,10 +89,13 @@ fn runs_of(f: &Frag) -> impl Iterator<Item = (usize, Vec<&str>)> {
 
 /// 저장본의 문단 `f`가 화면과 같게 보이는가. `inks`는 `settle`을 지난 것이다. 이름이 아니라 푼 모양을 견준다.
 pub(super) fn matches(styles: &Styles, f: &Frag, inks: &Inks) -> bool {
-    let mut got = f.runs.iter().flat_map(|(n, c)| std::iter::repeat_n(c, *n as usize));
+    // 글이 없는 문단은 빈 줄 하나를 견준다.
+    let (bare, empty) = (Chain::default(), hollow(inks).is_some());
+    let len = |n: &u32| (*n as usize).max(usize::from(empty));
+    let mut got = f.runs.iter().flat_map(|(n, c)| std::iter::repeat_n(c, len(n)));
     let mut last: Option<(&Ink, &Chain, bool)> = None;
-    inks.iter().flat_map(|(n, i)| std::iter::repeat_n(i, *n as usize)).all(|i| {
-        let Some(c) = got.next() else { return false };
+    inks.iter().flat_map(|(n, i)| std::iter::repeat_n(i, len(n))).all(|i| {
+        let Some(c) = got.next().or(empty.then_some(&bare)) else { return false };
         if let Some((a, b, ok)) = last {
             if std::ptr::eq(a, i) && Arc::ptr_eq(b, c) {
                 return ok;
@@ -198,6 +210,8 @@ pub(super) type Splice = (Range<usize>, Vec<u8>);
 
 /// 새 자동 스타일들. 처음 쓰일 때 이름을 얻는다.
 pub(super) struct Dyes<'a> {
+    /// 받은 `content.xml`. 정의 없이 쓰이는 이름도 새 이름으로 쓰지 않는다: 그 글이 새 스타일을 입는다.
+    xml: &'a str,
     styles: &'a Styles,
     used: RefCell<Vec<(Tone, String)>>,
     /// 글자가 아닌 것의 스타일: (갈래와 속성 요소, 이름).
@@ -208,11 +222,15 @@ pub(super) struct Dyes<'a> {
 
 impl<'a> Dyes<'a> {
     pub fn new(map: &'a OdtMap) -> Dyes<'a> {
-        Dyes { styles: map.styles(), used: RefCell::default(), more: RefCell::default(), names: RefCell::default() }
+        Dyes { xml: map.xml(), styles: map.styles(), used: RefCell::default(), more: RefCell::default(), names: RefCell::default() }
     }
 
     pub fn styles(&self) -> &'a Styles {
         self.styles
+    }
+
+    fn written(&self, name: &str) -> bool {
+        self.xml.contains(&format!("\"{name}\"")) || self.xml.contains(&format!("'{name}'"))
     }
 
     /// 덧입힐 것의 스타일 이름. 덧입힐 것이 없으면 `None`, 적을 수 없는 값이면 거절한다.
@@ -227,7 +245,7 @@ impl<'a> Dyes<'a> {
         if !readable(t, &attrs(t)) {
             return Err(ErrorCode::OdtEditUnsupported);
         }
-        let taken = |n: &String| self.styles.has_text(n) || used.iter().any(|u| u.1 == *n);
+        let taken = |n: &String| self.styles.has_text(n) || self.written(n) || used.iter().any(|u| u.1 == *n);
         let name = (1..).map(|i| format!("BG{i}")).find(|n| !taken(n)).unwrap_or_default();
         used.push((t.clone(), name.clone()));
         Ok(Some(name))
@@ -239,7 +257,7 @@ impl<'a> Dyes<'a> {
         if let Some(m) = more.iter().find(|m| m.0 .0 == family && m.0 .1 == props) {
             return m.1.clone();
         }
-        let taken = |n: &String| self.styles.has_named(family, n) || more.iter().any(|m| m.0 .0 == family && m.1 == *n);
+        let taken = |n: &String| self.styles.has_named(family, n) || self.written(n) || more.iter().any(|m| m.0 .0 == family && m.1 == *n);
         let name = (1..).map(|i| format!("BG{i}")).find(|n| !taken(n)).unwrap_or_default();
         more.push(((family, props), name.clone()));
         name

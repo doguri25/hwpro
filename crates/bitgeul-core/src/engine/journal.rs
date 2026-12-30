@@ -89,6 +89,8 @@ pub struct EditJournal {
     grids: GridMaps,
     /// 원문을 따로 지키는 문서(마크다운·odt)인가. 지을 때 한 번 정하고 되돌리지 않는다.
     sourced: bool,
+    /// 받은 모양을 입힌 문서에 본문이 하나도 없을 때 새 본문이 따를 (문단 모양, 글자 모양). 모양을 입힐 때 정하고 되돌리지 않는다.
+    pub(super) plain: Option<(u16, u32)>,
     /// 본문을 새 폭으로 다시 접은 구역.
     refolded: BTreeSet<u32>,
     /// 글자 모양에 마크다운 표시(`engine/marks.rs`)를 적는 문서인가. 지을 때 한 번 정하고 되돌리지 않는다.
