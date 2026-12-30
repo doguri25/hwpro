@@ -26,11 +26,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use super::ink::{self, Bred, Dyes, Inks, Seat};
 use super::object::{self, NewFile, Object};
 use super::read::{Frag, FragKind, OdtMap, Span, STANDARD};
 use super::reshape::{self, ShapeCell, TableShape};
+use super::seen::Seen;
 use super::table::OdtCell;
 use super::scan::{attr_spans, decode_attr, decode_text, local, EvKind, Walker, TEXT_NS};
 use super::write::{collapse, encode, plan_frag, space_run, text_prefix, writable, Item};
@@ -71,6 +73,8 @@ pub struct OdtEdits {
     /// 화면의 모양을 아는 쪽의 고침이다. 글자마다 모양을 따로 적으므로 서식을 잃을 걱정으로 거절하지 않는다(`Moved`). 적을 수 있는지만 물을
     /// 때는 `inks`를 비워 두어도 된다: 모양은 늘 적을 수 있다.
     pub inked: bool,
+    /// 달라진 문단과 표가 화면에 보이던 모양. 있으면 저장본을 다시 읽어 견준다(`seen.rs`).
+    pub seen: Option<Arc<Seen>>,
 }
 
 /// 새 문단이 이어받을 스타일.

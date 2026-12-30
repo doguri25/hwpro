@@ -55,7 +55,7 @@ impl DocEngine {
     }
 
     /// 구역 0의 문단 줄기: 본문(`None`)이나 표 칸(최상위 문단, 컨트롤, 칸).
-    fn flow(&self, cell: Option<(u32, u32, u32)>) -> Option<&[Paragraph]> {
+    pub(super) fn flow(&self, cell: Option<(u32, u32, u32)>) -> Option<&[Paragraph]> {
         let top = &self.core.document().sections.first()?.paragraphs;
         let Some((para, control, cell)) = cell else { return Some(top) };
         match top.get(para as usize)?.controls.get(control as usize)? {

@@ -440,12 +440,7 @@ impl Styles {
         self.named.contains_key(&(family.to_owned(), name.to_owned()))
     }
 
-    /// 문단 스타일 `para`의 문단에서 `spans`로 감싼 글자가 화면에서 `want`로 보이려면 덧입힐 것. `own`은 사용자가 덧입힌 것이다.
-    pub fn lacking(&self, para: Option<&str>, spans: &[String], side: usize, want: &CharLook, own: &Tone) -> Tone {
-        lacking(&self.char_look(para, spans, side), want, own)
-    }
-
-    fn para_look(&self, para: Option<&str>) -> ParaLook {
+    pub(super) fn para_look(&self, para: Option<&str>) -> ParaLook {
         let mut p = ParaProps::default();
         for t in self.defaults.get("paragraph").into_iter().chain(self.chain("paragraph", para)).map(|s| &s.para) {
             p.side = t.side.or(p.side);
@@ -472,7 +467,7 @@ impl Styles {
         }
     }
 
-    fn cell_look(&self, style: Option<&str>) -> (Skin, Option<Valign>) {
+    pub(super) fn cell_look(&self, style: Option<&str>) -> (Skin, Option<Valign>) {
         let mut c = CellProps::default();
         let mut seen = false;
         for s in self.defaults.get("table-cell").into_iter().chain(self.chain("table-cell", style)) {
@@ -528,8 +523,8 @@ impl CharLook {
     }
 }
 
-/// `have`를 `want`로 보이게 하려면 덧입힐 것. 원하는 값을 모르면 덧입히지 않는다.
-fn lacking(have: &CharLook, want: &CharLook, own: &Tone) -> Tone {
+/// `have`를 `want`로 보이게 하려면 덧입힐 것. 원하는 값을 모르면 덧입히지 않는다. `own`은 사용자가 덧입힌 것이다.
+pub(super) fn lacking(have: &CharLook, want: &CharLook, own: &Tone) -> Tone {
     fn new<T: PartialEq + Clone>(want: &Option<T>, have: &Option<T>) -> Option<T> {
         want.clone().filter(|w| have.as_ref() != Some(w))
     }

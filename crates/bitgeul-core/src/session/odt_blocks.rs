@@ -31,7 +31,7 @@ use std::sync::Arc;
 use crate::engine::journal::{ListKey, Origin};
 use crate::engine::md_pic::PicNow;
 use crate::engine::{DocEngine, EngineError, ParaKind};
-use crate::odt::{self, FragKind, Ink, Inks, NewFile, NewPicture, Object, OdtEdits, OdtMap, Run, ShapeCell, TableShape};
+use crate::odt::{self, FragKind, Ink, Inks, NewFile, NewPicture, Object, OdtEdits, OdtMap, Run, Seen, ShapeCell, TableShape};
 use crate::protocol::{BlockKind, CellStep, CharProps, EditCmd, ErrorCode, PicRef, Placement, TableRef, TextPos};
 
 use super::source::OdtDoc;
@@ -344,14 +344,20 @@ fn inks_at(odt: &OdtDoc, engine: &DocEngine, spot: Spot, p: usize) -> Inks {
     if engine.composition_span().is_some_and(|(c, _)| spot_of(c).is_ok_and(|w| w == (spot, p))) {
         return Inks::new();
     }
-    let one = |s: Option<crate::engine::looks::Shade>| {
-        let Some((s, root)) = s.and_then(|s| odt.roots.get(s.look).cloned().map(|r| (s, r))) else { return Ink::default() };
-        Ink { chain: Some(root.0), look: Some(root.1), tone: s.tone }
+    let one = |s: Option<crate::engine::looks::Shade>, from: usize| {
+        let Some((s, root)) = s.and_then(|s| odt.roots.get(s.look).cloned().map(|r| (s, r))) else {
+            // 받은 모양이 아닌 글자(앱이 만든 글)는 저장본에서 달리 보일 것을 모두 적는다.
+            let Some((look, base)) = engine.bare_look(&pos, from) else { return Ink::default() };
+            return Ink { chain: Some(Default::default()), look: Some(Arc::new((look, odt::ASIAN))), base: Some(Arc::new(base)), ..Ink::default() };
+        };
+        Ink { chain: Some(root.0), look: Some(root.1), tone: s.tone, base: None }
     };
     let mut sides = odt::sides(&engine.flow_text(spot, p).unwrap_or_default()).into_iter();
     let mut out = Inks::new();
+    let mut from = 0;
     for (n, s) in engine.shades(&pos) {
-        let ink = one(s);
+        let ink = one(s, from);
+        from += n as usize;
         if n == 0 {
             // 빈 줄은 한글 쪽으로 본다(`look.rs`의 `frag`와 같다).
             let look = ink.look.as_ref().map(|l| Arc::new((l.0.clone(), odt::ASIAN)));
@@ -397,13 +403,56 @@ pub(crate) struct Page {
     cells: Vec<(CellAt, Vec<Row>)>,
     /// 줄이나 칸을 넣고 뺀 표(표 조각 → 짜임).
     shapes: BTreeMap<usize, TableShape>,
+    /// `cells`의 칸마다 지금 자리.
+    spots: Vec<CellAt>,
+    /// 달라진 문단과 표가 보이는 모양. 저장할 때만 뜬다(`snap`).
+    seen: Option<Arc<Seen>>,
+}
+
+/// 저장할 문서를 읽는다: `page`와, 달라진 문단과 표가 화면에 보이는 모양. 저장은 저장본을 다시 읽어 그 모양과 견준다.
+pub(super) fn snap(odt: &OdtDoc, engine: &DocEngine) -> Result<Page, EngineError> {
+    let page = page(odt, engine, true)?;
+    let seen = seen(odt, engine, &page).ok_or_else(|| EngineError::edit_failed("화면의 모양을 읽지 못함"))?;
+    Ok(Page { seen: Some(Arc::new(seen)), ..page })
+}
+
+fn seen(odt: &OdtDoc, engine: &DocEngine, page: &Page) -> Option<Seen> {
+    let mut out = Seen { basics: engine.basics()?, paras: Vec::new(), tables: Vec::new() };
+    for (p, r) in page.body.iter().enumerate() {
+        let reshaped = || r.block.is_some_and(|b| page.shapes.contains_key(&odt.body.frags[b]));
+        match &r.held {
+            Held::New(Object::Table(_), _) => out.tables.push((p, engine.table_seen(p as u32)?)),
+            Held::Given(_) if reshaped() => out.tables.push((p, engine.table_seen(p as u32)?)),
+            Held::Given(_) => {}
+            Held::Nothing | Held::New(..) if differs(&odt.body, r) => out.paras.push((p, None, 0, engine.para_seen(None, p)?)),
+            _ => {}
+        }
+    }
+    for ((was, rows), spot) in page.cells.iter().zip(&page.spots) {
+        // 줄과 칸을 바꾼 표는 통째로 떴다.
+        if odt.tables.get(&was.0).is_some_and(|t| page.shapes.contains_key(&t.1)) {
+            continue;
+        }
+        for (k, _) in rows.iter().enumerate().filter(|(_, r)| odt.cells.get(was).is_none_or(|part| differs(part, r))) {
+            out.paras.push((spot.0 as usize, Some(spot.2 as usize), k, engine.para_seen(Some(*spot), k)?));
+        }
+    }
+    Some(out)
+}
+
+/// 원본 문단이 아니거나 글이나 모양이 원본과 달라진 문단인가.
+fn differs(part: &Part, r: &Row) -> bool {
+    let Some(b) = r.block else { return true };
+    let kept = || part.map.frag(part.frags[b]).is_some_and(|f| odt::untouched(&part.map, f, &r.inks));
+    let framed = part.frames.get(b).is_none_or(|f| *f == r.frame);
+    !part.locked[b] && !(r.text == part.base[b] && r.level == level_of(part.kinds[b]) && framed && kept())
 }
 
 /// 지금 문서를 읽는다. 잠긴 칸이 달라졌으면 `PART_LOCKED`(편집 전 검사가 막으므로 있을 수 없는 일이다). `looks`면 글자의 모양도 읽는다.
 pub(super) fn page(odt: &OdtDoc, engine: &DocEngine, looks: bool) -> Result<Page, EngineError> {
     let read = |part: &Part, spot: Spot| if looks { shown_rows(odt, part, engine, spot) } else { rows(part, engine, spot) };
     let body = read(&odt.body, None)?;
-    let mut cells = Vec::new();
+    let (mut cells, mut spots) = (Vec::new(), Vec::new());
     let mut shapes = BTreeMap::new();
     for (p, block) in body.iter().enumerate().filter_map(|(p, r)| Some((p as u32, r.block? as u32))) {
         let mut now: BTreeMap<u32, u32> = BTreeMap::new();
@@ -432,9 +481,10 @@ pub(super) fn page(odt: &OdtDoc, engine: &DocEngine, looks: bool) -> Result<Page
                 return Err(EngineError::part_locked(0, p));
             }
             cells.push((*was, read(part, spot)?));
+            spots.push((p, was.1, cell));
         }
     }
-    Ok(Page { body, cells, shapes })
+    Ok(Page { body, cells, shapes, spots, seen: None })
 }
 
 /// 문단 `p`(원본 블록 `block`)의 표의 지금 짜임과, 남아 있는 원본 칸마다 지금 번호.
@@ -586,7 +636,7 @@ fn whole(odt: &OdtDoc, page: &Page) -> Result<(OdtEdits, Vec<Option<u8>>), Error
             }
         }
     }
-    Ok((OdtEdits { shapes: page.shapes.clone(), files, ..collect(parts) }, levels))
+    Ok((OdtEdits { shapes: page.shapes.clone(), files, seen: page.seen.clone(), ..collect(parts) }, levels))
 }
 
 /// 표나 그림 명령, 글자 모양을 바꾸는 명령을 한 뒤의 문서를 화면에 보이는 대로 저장할 수 있는가(`source::judge`).

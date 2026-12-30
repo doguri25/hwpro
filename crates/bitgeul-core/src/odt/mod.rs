@@ -13,6 +13,7 @@ mod object;
 pub mod read;
 pub mod scan;
 mod reshape;
+mod seen;
 mod table;
 pub mod write;
 
@@ -29,6 +30,7 @@ pub use read::{
 pub use scan::MAX_XML_DEPTH;
 pub use object::{NewFile, NewPicture, Object, Picture};
 pub use reshape::{ShapeCell, TableShape};
+pub use seen::Seen;
 pub use table::{GridCell, OdtCell, OdtTable};
 pub(crate) use blocks::plain_ok;
 pub use write::{can_edit, can_write, save, verify, write, SaveError, VerifyMismatch};

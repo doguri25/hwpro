@@ -11,12 +11,13 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::look::{family, length, Attrs, Chain, Styles};
+use super::look::{family, lacking, length, Attrs, Chain, Styles};
 use super::read::Frag;
 use super::blocks::attr_value;
 use super::scan::{attr_spans, local, EvKind, Walker};
 use super::OdtMap;
 use crate::engine::looks::{CharLook, Tone};
+use crate::engine::seen::worn;
 use crate::protocol::ErrorCode;
 
 const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
@@ -31,6 +32,14 @@ pub struct Ink {
     pub look: Option<Arc<(CharLook, usize)>>,
     /// 사용자가 덧입힌 것.
     pub tone: Tone,
+    /// 받은 모양이 아닌 글자면, 스타일이 말하지 않는 값에 화면이 쓰는 모양.
+    pub base: Option<Arc<CharLook>>,
+}
+
+/// 문단 스타일이 `style`이고 `chain`으로 감싼 글자가 보이는 모양. `i`가 받은 모양이 아니면 스타일이 말하지 않는 값까지 채운다.
+fn resolved(styles: &Styles, style: Option<&str>, chain: &Chain, side: usize, i: &Ink) -> CharLook {
+    let look = styles.char_look(style, chain, side);
+    i.base.as_ref().map_or_else(|| look.clone(), |b| worn(&look, b))
 }
 
 /// 문단 하나의 모양: (글자 수, 모양). 비었으면 모른다. 글이 없는 문단은 빈 줄의 모양 하나가 길이 0으로 든다.
@@ -61,7 +70,8 @@ pub(super) fn settle(styles: &Styles, style: Option<&str>, inks: &Inks) -> Inks 
     let one = |i: &Ink| match (&i.chain, &i.look) {
         (Some(c), Some(l)) => {
             let shown = l.0.with(&i.tone);
-            Ink { chain: i.chain.clone(), tone: styles.lacking(style, c, l.1, &shown, &i.tone), look: Some(Arc::new((shown, l.1))) }
+            let tone = lacking(&resolved(styles, style, c, l.1, i), &shown, &i.tone);
+            Ink { tone, look: Some(Arc::new((shown, l.1))), ..i.clone() }
         }
         _ => i.clone(),
     };
@@ -105,7 +115,7 @@ pub(super) fn matches(styles: &Styles, f: &Frag, inks: &Inks) -> bool {
         let own = usize::from(i.tone != Tone::default());
         let framed = i.chain.as_ref().is_none_or(|w| c.len() == w.len() + own && c[..w.len()] == w[..]);
         let shown = match (&i.look, &i.chain) {
-            (Some(l), Some(_)) => l.0.agrees(&styles.char_look(f.style.as_deref(), c, l.1)),
+            (Some(l), Some(_)) => l.0.agrees(&resolved(styles, f.style.as_deref(), c, l.1, i)),
             // 감싼 스타일을 모르면 덧입힌 값만 본다.
             _ => {
                 let got = styles.char_look(f.style.as_deref(), c, 1);

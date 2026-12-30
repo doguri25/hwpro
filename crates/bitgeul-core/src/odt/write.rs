@@ -63,6 +63,7 @@ pub struct VerifyMismatch(pub &'static str);
 pub fn save(orig: &[u8], map: &OdtMap, edits: &OdtEdits) -> Result<Vec<u8>, SaveError> {
     let out = write(orig, map, edits).map_err(SaveError::Refused)?;
     if out.as_slice() == orig {
+        as_seen(map, edits).map_err(SaveError::VerifyFailed)?;
         return Ok(out);
     }
     verify(map, orig, &out, edits).map_err(SaveError::VerifyFailed)?;
@@ -151,7 +152,13 @@ pub fn verify(orig_map: &OdtMap, orig: &[u8], out: &[u8], edits: &OdtEdits) -> R
             }
         }
     }
+    as_seen(&out_map, edits)?;
     same_other_entries(orig, out, orig_map, &edits.files).map_err(bad)
+}
+
+/// 저장본이 화면에 보이던 모양과 같은가.
+fn as_seen(out: &OdtMap, edits: &OdtEdits) -> Result<(), VerifyMismatch> {
+    edits.seen.as_ref().map_or(Ok(()), |s| super::seen::check(out, s).map_err(VerifyMismatch))
 }
 
 /// 본문(또는 칸 하나) 안쪽이 기대와 같은가.

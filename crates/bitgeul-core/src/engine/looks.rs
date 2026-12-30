@@ -409,7 +409,7 @@ pub(super) struct Seed {
     valign: VerticalAlign,
 }
 
-fn bgr(rgb: u32) -> u32 {
+pub(super) fn bgr(rgb: u32) -> u32 {
     (rgb & 0xFF) << 16 | rgb & 0xFF00 | rgb >> 16 & 0xFF
 }
 
@@ -424,7 +424,7 @@ fn face(core: &mut DocumentCore, lang: usize, name: &str) -> Option<u16> {
 }
 
 /// `kind`의 기본 글자 모양 `base`에 `l`을 입힌 것.
-fn char_shape(core: &mut DocumentCore, base: &CharShape, l: &CharLook) -> CharShape {
+pub(super) fn char_shape(core: &mut DocumentCore, base: &CharShape, l: &CharLook) -> CharShape {
     let mut cs = CharShape { raw_data: None, shadow_type: 0, shadow_offset_x: CHAR_TAG, ..base.clone() };
     if let Some(s) = l.size {
         cs.base_size = s.clamp(100, 40_960);
@@ -463,7 +463,7 @@ fn char_shape(core: &mut DocumentCore, base: &CharShape, l: &CharLook) -> CharSh
     cs
 }
 
-fn para_shape(base: &ParaShape, l: &ParaLook, kind: ParaKind) -> ParaShape {
+pub(super) fn para_shape(base: &ParaShape, l: &ParaLook, kind: ParaKind) -> ParaShape {
     // rhwp의 문단 여백과 간격은 HU의 두 배로 적는다.
     let twice = |v: i32| v.clamp(-60_000, 60_000) * 2;
     let mut ps = ParaShape { raw_data: None, ..base.clone() };
@@ -890,7 +890,7 @@ impl DocEngine {
     }
 }
 
-fn line_type(k: StrokeKind) -> BorderLineType {
+pub(super) fn line_type(k: StrokeKind) -> BorderLineType {
     match k {
         StrokeKind::Solid => BorderLineType::Solid,
         StrokeKind::Dash => BorderLineType::Dash,
@@ -900,7 +900,7 @@ fn line_type(k: StrokeKind) -> BorderLineType {
 }
 
 /// 굵기에 가장 가까운 한글의 선 굵기 번호(0.1mm부터 5mm까지).
-fn width_index(hu: u32) -> u8 {
+pub(super) fn width_index(hu: u32) -> u8 {
     const MM100: [i64; 16] = [10, 12, 15, 20, 25, 30, 40, 50, 60, 70, 100, 150, 200, 300, 400, 500];
     let want = i64::from(hu) * 2540 / 7200;
     (0u8..).zip(MM100).min_by_key(|(_, w)| (w - want).abs()).map_or(0, |(i, _)| i)

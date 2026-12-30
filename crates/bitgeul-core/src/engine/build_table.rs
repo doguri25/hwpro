@@ -127,8 +127,13 @@ fn share(wide: Wide, cols: &[Option<u32>], body: u32) -> Vec<u32> {
     raw.iter().zip(&narrow).map(part).collect()
 }
 
+/// 받은 표의 열 너비: 표의 너비와 열 정의가 `rule`이고 열이 `cols`개다.
+pub(super) fn laid(rule: &Columns, cols: u16, body: u32) -> Vec<u32> {
+    share(rule.wide, &defined(&(0..usize::from(cols)).map(Some).collect::<Vec<_>>(), &rule.cols), body)
+}
+
 /// 본문의 글 너비.
-fn body_width(core: &DocumentCore) -> u32 {
+pub(super) fn body_width(core: &DocumentCore) -> u32 {
     let page = &core.document().sections[0].section_def.page_def;
     page.width.saturating_sub(page.margin_left + page.margin_right)
 }
@@ -191,7 +196,7 @@ fn table_of(core: &DocumentCore, para: usize) -> Option<(usize, &Table)> {
 pub(super) fn place(core: &mut DocumentCore, para: usize, t: &BuildTable, rule: Option<&Columns>, looks: Option<(&mut Dress, &[CellLook])>) -> Result<(), ErrorCode> {
     let body = body_width(core);
     let widths = match rule {
-        Some(r) => share(r.wide, &defined(&(0..usize::from(t.cols)).map(Some).collect::<Vec<_>>(), &r.cols), body),
+        Some(r) => laid(r, t.cols, body),
         None => fit(&t.widths, t.cols, body.saturating_sub(NEW_TABLE_SIDE_GAP_HU)),
     };
     let options = TableCreationOptions {

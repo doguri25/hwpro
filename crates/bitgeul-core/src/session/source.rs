@@ -744,7 +744,7 @@ pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBo
             if engine.is_composing() {
                 return Err(EngineError::edit_failed("composing"));
             }
-            let page = odt_blocks::page(odt, engine, true)?;
+            let page = odt_blocks::snap(odt, engine)?;
             Ok(SaveBody::Odt(OdtSnap { doc: odt.clone(), revision: engine.revision(), page }))
         }
     }

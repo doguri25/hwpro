@@ -79,6 +79,7 @@ pub(crate) mod table_query;
 mod toc;
 pub mod save;
 mod seam;
+pub(crate) mod seen;
 pub(crate) mod slot;
 mod slot_mark;
 mod slot_tour;
