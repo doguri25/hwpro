@@ -334,7 +334,7 @@ fn a_new_table_is_saved_as_shown() {
     let plain = wide("");
     for cols in [1, 2, 3, 7] {
         let new = EditCmd::TableCreate { at: at(0, 1), rows: 2, cols };
-        see(&plain, &[new.clone()]);
+        see(&plain, std::slice::from_ref(&new));
         see(&plain, &[new.clone(), col_at(1, 0, true)]);
         see(&plain, &[new.clone(), col_at(1, cols - 1, true), row_at(1, 1, true)]);
         if cols > 1 {

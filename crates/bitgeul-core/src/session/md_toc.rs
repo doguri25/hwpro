@@ -389,7 +389,7 @@ fn in_order(pairs: &[(usize, usize, u64)], lines: usize) -> Vec<(usize, usize)> 
         let mut x = i + 1;
         while x <= lines {
             best[x] = best[x].max((top.0 + w, k + 1));
-            x += x & x.wrapping_neg();
+            x += 1 << x.trailing_zeros();
         }
     }
     let (mut top, mut x) = ((0, 0), lines);

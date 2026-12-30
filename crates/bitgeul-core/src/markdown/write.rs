@@ -738,7 +738,7 @@ impl<'d, 'a> Layout<'d, 'a> {
     /// 원래 줄 `i`가 든 목록의 맨 위 줄머리(맨 위 항목이면 제 것). 종류가 다르면 None.
     fn top_style(&self, i: usize, ordered: bool) -> Option<Style> {
         let b = &self.doc.lines[i].block;
-        let own = Some(i).filter(|_| b.depth == 1).and_then(|i| self.style_of(i));
+        let own = (b.depth == 1).then_some(i).and_then(|i| self.style_of(i));
         own.or_else(|| self.style_of(*self.tops.get(&b.list?)?)).filter(|s| s.ordered == ordered)
     }
 

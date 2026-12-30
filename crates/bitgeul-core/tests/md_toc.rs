@@ -381,7 +381,7 @@ fn new_lines_stay_out_of_the_list_above() {
     let heads = "## 가\n\n## 나\n";
     settles(&e, "1", &format!("* 메모\n\n- [나](#나)\n\n{heads}"), None, &format!("* 메모\n\n- [가](#가)\n- [나](#나)\n\n{heads}"));
     settles(&e, "2", &format!("* 메모\n  - 겹\n\n- [나](#나 \"말\")\n\n{heads}"), None, &format!("* 메모\n  - 겹\n\n- [가](#가)\n- [나](#나 \"말\")\n\n{heads}"));
-    settles(&e, "3", &format!("1. 메모\n\n- [나_b](#나_b)\n\n## 가\n\n## 나_b\n"), None, "1. 메모\n\n- [가](#가)\n- [나_b](#나_b)\n\n## 가\n\n## 나_b\n");
+    settles(&e, "3", "1. 메모\n\n- [나_b](#나_b)\n\n## 가\n\n## 나_b\n", None, "1. 메모\n\n- [가](#가)\n- [나_b](#나_b)\n\n## 가\n\n## 나_b\n");
     // 받은 첫 줄이 사라지고, 앞서 넣은 줄이 맨 앞이 될 때도.
     let d = e.open_as("넣은 줄.md", "- 할 일\n\n*\t[다](#다)\n*\t[**라**](#라 \"말\")\n\n## 다\n\n## 라\n");
     let kind = |p, b| EditCmd::SetBlockKind { start: pos(p, 0), end: pos(p, 0), block: b };
