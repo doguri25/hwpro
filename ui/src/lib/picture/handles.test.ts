@@ -53,6 +53,40 @@ describe('resize', () => {
   });
 });
 
+describe('크기는 쪽 안에서 멈춘다', () => {
+  const page = { width: 794, height: 1123 };
+  const box = (r: Rect) => [r.left, r.top, r.width, r.height].map(Math.round);
+  const drag = (h: (typeof HANDLES)[number], dx: number, dy: number, from: Rect = start, inline = false, free = false) => box(resize(from, h, dx, dy, inline, free, page));
+
+  test('변은 맞은편에서 쪽 끝까지만 커진다', () => {
+    expect(drag('e', 5000, 0)).toEqual([100, 200, 694, 120]);
+    expect(drag('s', 0, 5000)).toEqual([100, 200, 160, 923]);
+    expect(drag('w', -5000, 0)).toEqual([0, 200, 260, 120]);
+    expect(drag('n', 0, -5000)).toEqual([100, 0, 160, 320]);
+  });
+
+  test('모서리는 먼저 닿는 쪽 끝에서 멈추고 비율을 지킨다. 아래로만 끌어도 옆이 넘치지 않는다', () => {
+    const right: Rect = { left: 600, top: 200, width: 80, height: 60 };
+    for (const [dx, dy] of [[5000, 5000], [60, 200]]) expect(drag('se', dx, dy, right)).toEqual([600, 200, 194, 146]);
+    expect(drag('nw', -5000, -5000)).toEqual([0, 125, 260, 195]);
+    // 글상자는 두 변을 따로 막는다.
+    expect(drag('se', 5000, 10, right, false, true)).toEqual([600, 200, 194, 70]);
+  });
+
+  test('글자처럼 놓인 그림은 왼쪽 위가 제자리라, 커서 아래로 밀릴 수 있는 높이는 쪽 높이까지다', () => {
+    const low: Rect = { left: 100, top: 1000, width: 160, height: 120 };
+    expect(drag('s', 0, 5000, low, true)).toEqual([100, 1000, 160, 1123]);
+    expect(drag('w', -5000, 0, low, true)).toEqual([100, 1000, 694, 120]);
+  });
+
+  test('받을 때 이미 넘친 그림은 지금 크기까지만 되고, 줄이는 것은 된다', () => {
+    const over: Rect = { left: 700, top: 200, width: 200, height: 100 };
+    expect(drag('se', 50, 50, over)).toEqual([700, 200, 200, 100]);
+    expect(drag('e', 50, 0, over)).toEqual([700, 200, 200, 100]);
+    expect(drag('se', -100, -50, over)).toEqual([700, 200, 100, 50]);
+  });
+});
+
 describe('move', () => {
   test('move clamps to page', () => {
     const page = { width: 794, height: 1123 };
