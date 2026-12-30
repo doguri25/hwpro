@@ -174,10 +174,10 @@ fn empty_and_multiline_blocks_stay_one_para() {
         assert_eq!(rows[i].2, "", "빈 블록 {i}");
     }
     assert_eq!(rows[6].2, "뒤");
-    // 문단·제목·목록 항목의 줄바꿈은 공백 하나다.
+    // 문단·제목의 줄바꿈도 문단 안 줄 나눔이다(원문에서 빈칸으로 읽히는 줄바꿈은 읽는 쪽이 이미 빈칸으로 바꿨다).
     let (e, _) = DocEngine::from_blocks(&[para("가\n나"), heading(1, "다\r\n라")]).expect("짓기");
     let rows = e.para_texts();
-    assert_eq!((rows[0].2.as_str(), rows[1].2.as_str()), ("가 나", "다 라"));
+    assert_eq!((rows[0].2.as_str(), rows[1].2.as_str()), ("가\n나", "다\n라"));
 }
 
 #[test]

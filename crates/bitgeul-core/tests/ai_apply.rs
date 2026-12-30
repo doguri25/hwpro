@@ -332,26 +332,34 @@ fn locked_pieces_of_md_and_odt_are_left_out() {
         (&body(0), "문단", "단락"),
         (&body(1), "글", "말"),
         (&body(2), "앞 글", "앞 말"),
-        // 서식이 바뀌는 자리를 걸친 고침은 원문에 적을 수 없다.
+        // 서식이 바뀌는 자리를 걸친 고침도 원문에 적는다. 달라진 글자만 바뀌고 "뒤"는 제 모양 그대로다.
         (&body(2), "굵은 글 뒤", "굵은글뒤"),
     ]);
     let r = env.suggest(&id, &body(0), &body(2), &ai).unwrap();
-    assert_eq!((finds(&r), r.dropped), (vec!["문단", "앞 글"], 2));
+    assert_eq!((finds(&r), r.dropped), (vec!["문단", "앞 글", "굵은 글 뒤"], 1));
     env.accept(&id, &r).unwrap();
-    assert_eq!(texts(&id), ["첫 단락입니다.", "목록 글", "앞 말 굵은 글 뒤 글"]);
+    assert_eq!(texts(&id), ["첫 단락입니다.", "목록 글", "앞 말 굵은글뒤 글"]);
     env.m.save_now(&id).unwrap();
+    let xml = || {
+        let bytes = std::fs::read(env.dir.path().join("글.odt")).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("content.xml").unwrap(), &mut s).unwrap();
+        s
+    };
+    let was = odt_content_xml(&(p("첫 문단입니다.") + list + &p(mixed)));
+    let want = was.replace("첫 문단", "첫 단락").replace("앞 글 ", "앞 말 ").replace("굵은 글</text:span> 뒤 글", "굵은글</text:span>뒤 글");
+    assert_eq!(xml(), want);
     env.m.undo(&id).unwrap().unwrap();
-    // 따로는 되지만 함께는 원문에 적을 수 없는 둘(서식 하나를 사이에 두었다): 앞의 것만 남는다.
+    env.m.save_now(&id).unwrap();
+    assert_eq!(xml(), was, "되돌리면 받은 글");
+    // 서식 하나를 사이에 둔 둘도 함께 받아들인다.
     let ai = answer(&[(&body(2), "앞 글", "앞 말"), (&body(2), "뒤 글", "뒤 말")]);
     let r = env.suggest(&id, &body(2), &body(2), &ai).unwrap();
-    assert_eq!((finds(&r), r.dropped), (vec!["앞 글"], 1));
+    assert_eq!((finds(&r), r.dropped), (vec!["앞 글", "뒤 글"], 0));
     env.accept(&id, &r).unwrap();
-    env.m.undo(&id).unwrap().unwrap();
-    let ai = answer(&[(&body(2), "뒤 글", "뒤 말")]);
-    let r = env.suggest(&id, &body(2), &body(2), &ai).unwrap();
-    assert_eq!((finds(&r), r.dropped), (vec!["뒤 글"], 0));
-    env.accept(&id, &r).unwrap();
-    assert_eq!(texts(&id)[2], "앞 글 굵은 글 뒤 말");
+    env.m.save_now(&id).unwrap();
+    assert_eq!(xml(), was.replace("앞 글 ", "앞 말 ").replace(" 뒤 글", " 뒤 말"));
 }
 
 /// 답을 기다리는 동안 한글을 치고 있었으면 제안을 버린다. 치던 글자는 그대로 있다.
