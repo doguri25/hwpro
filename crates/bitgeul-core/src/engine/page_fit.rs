@@ -35,6 +35,7 @@ use rhwp::model::table::{Cell, Table};
 use rhwp::model::Padding;
 use rhwp::DocumentCore;
 
+use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::Frame;
 use super::journal::Origin;
@@ -75,6 +76,50 @@ pub(super) fn clear_lines(p: &mut Paragraph) -> bool {
     p.layout_float_band = false;
     p.layout_only_fill_lines = 0;
     !std::mem::take(&mut p.line_segs).is_empty()
+}
+
+/// `paras`의 표 칸들(안쪽 표까지)에 받은 줄 배치가 하나도 없는가.
+pub(super) fn cells_are_bare(paras: &[Paragraph]) -> bool {
+    let own = |p: &Paragraph| if p.text.is_empty() { p.line_segs.iter().all(|l| l.tag & MADE != 0) } else { p.line_segs.is_empty() };
+    let mut tables = paras.iter().flat_map(|p| &p.controls).filter_map(|c| match c {
+        Control::Table(t) => Some(t),
+        _ => None,
+    });
+    tables.all(|t| t.cells.iter().all(|c| c.paragraphs.iter().all(own) && cells_are_bare(&c.paragraphs)))
+}
+
+/// 스스로 잰 줄이 새로 열 때 짜는 줄과 같은 문단인가. 줄바꿈이 든 글에서는 글자가 없는 줄의 높이를 달리 센다.
+fn folds_alike(p: &Paragraph) -> bool {
+    !p.text.contains('\n')
+}
+
+/// 줄 배치를 받지 않은 칸들에서, 고치며 생긴 줄을 저장본을 새로 열 때처럼 둔다: 글이 있는 문단은 줄이 없고 빈 문단은 스스로 잰 줄이 있다. 문단이
+/// 하나인 칸(보통의 글 치기)은 표지만 단다. 다시 짜야 하면 참.
+fn drop_cell_lines(p: &mut Paragraph) -> bool {
+    let mut changed = false;
+    for c in &mut p.controls {
+        let Control::Table(t) = c else { continue };
+        for c in &mut t.cells {
+            let alone = c.paragraphs.len() == 1 && c.paragraphs.iter().all(folds_alike);
+            for p in &mut c.paragraphs {
+                // 고친 칸이라는 표시가 남으면 줄이 같아도 높이를 달리 센다.
+                changed |= std::mem::take(&mut p.cell_lines_edited) && !alone;
+                p.cell_vpos_reset = None;
+                if !p.text.is_empty() && !alone {
+                    changed |= !p.line_segs.is_empty() && clear_lines(p);
+                }
+                for l in p.line_segs.iter_mut().filter(|l| l.tag & MADE == 0) {
+                    l.tag |= MADE;
+                    changed |= l.vertical_pos != 0 && !alone;
+                    if !alone {
+                        l.vertical_pos = 0;
+                    }
+                }
+                changed |= drop_cell_lines(p);
+            }
+        }
+    }
+    changed
 }
 
 /// 칸 문단의 줄이 다시 연 저장본에서 지닐 상태.
@@ -451,6 +496,40 @@ impl DocEngine {
             true => recompose(&mut self.core, first),
             false => Ok(()),
         }
+    }
+
+    /// 줄 배치를 하나도 받지 않은 hwpx 구역(odt와 마크다운도 그렇다)에서, 고치며 생긴 줄을 저장본처럼 비운다. rhwp가 문단을 나누며 잰
+    /// 줄에는 "스스로 잼" 표지가 없어, 위의 문단이 다시 밀리면 그 줄을 받은 파일의 쪽 바뀜으로 읽고 뒤의 글을 다음 쪽으로 보낸다.
+    ///
+    /// 줄이 있는 문단이 개체 없이 잇닿은 [`KEPT`]개까지면 표지만 달고 둔다. 그 줄은 어디에 놓일지에 끼어들지 않고, 구역을 모두 다시 짜지
+    /// 않으므로 긴 문서에서 글을 치는 빠르기가 그대로다.
+    pub(super) fn drop_own_lines(&mut self) -> Result<(), EngineError> {
+        const KEPT: usize = 4;
+        for (i, _) in self.journal.bare.iter().enumerate().filter(|(_, bare)| **bare) {
+            let Some(s) = self.core.document_mut().sections.get_mut(i) else { continue };
+            let cells = self.journal.bare_cells.get(i) == Some(&true);
+            let mut dropped = false;
+            if cells {
+                for p in &mut s.paragraphs {
+                    dropped |= drop_cell_lines(p);
+                }
+            }
+            let lined = |p: &Paragraph| !p.line_segs.is_empty();
+            if let Some((first, last)) = s.paragraphs.iter().position(lined).zip(s.paragraphs.iter().rposition(lined)) {
+                let run = &mut s.paragraphs[first..=last];
+                if run.len() <= KEPT && run.iter().all(|p| lined(p) && p.controls.is_empty() && folds_alike(p)) {
+                    run.iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.tag |= MADE);
+                } else {
+                    for p in run {
+                        dropped |= clear_lines(p);
+                    }
+                }
+            }
+            if dropped {
+                self.core.refresh_section_native(i).map_err(rhwp_err("스스로 잰 줄 비우기"))?;
+            }
+        }
+        Ok(())
     }
 
     /// rhwp가 이 문서를 다시 열 때 줄 배치가 없는 본문 문단을 새로 재는가(rhwp `from_parsed_document`의 `include_empty`와 같은

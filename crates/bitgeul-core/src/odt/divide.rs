@@ -61,8 +61,12 @@ impl Rank {
     }
 }
 
-/// 문단 하나: 글과 갈래, 글자의 모양(모르면 비었다), 화면의 문단 모양(모르면 `None`), 글 대신 놓인 새 그림이나 표.
-pub(crate) type Para<'a> = (&'a str, Rank, &'a Inks, Option<u16>, Option<&'a Object>);
+/// 화면의 문단 모양: 모양 번호와, 새 쪽에서 시작하는가.
+pub(crate) type Frame = (u16, bool);
+
+/// 문단 하나: 글과 갈래, 글자의 모양(모르면 비었다), 화면의 문단 모양(모르면 `None`), 글 대신 놓인 새 그림이나 표, 꼭 써야 하는 스타일(그림이 빠진
+/// 문단이 쓰던 것. 조각에 앉지 않는다).
+pub(crate) type Para<'a> = (&'a str, Rank, &'a Inks, Option<Frame>, Option<&'a Object>, Option<&'a Model>);
 
 /// 무리 하나.
 pub(crate) struct Run<'a> {
@@ -74,9 +78,23 @@ pub(crate) struct Run<'a> {
     /// 첫 문단이 첫 조각을 떠날 수 없다(문서의 첫 무리가 아니거나, 첫 조각 앞에 문단을 둘 수 없는 문서).
     pub pinned: bool,
     /// 조각마다 화면에서의 문단 모양. 비었으면 모른다.
-    pub frames: &'a [Option<u16>],
+    pub frames: &'a [Option<Frame>],
     /// 화면의 문단 모양마다 그 모양인 본문 조각의 스타일.
-    pub models: &'a BTreeMap<u16, Model>,
+    pub models: &'a BTreeMap<Frame, Model>,
+}
+
+/// 화면의 문단 모양 `frames`마다 새 본문 문단이 이어받을 스타일. 쪽을 나누지 않는 조각의 것이 앞선다: 그 밖의 조각에서는 쪽 나눔을 뺀 스타일을 새로
+/// 만들어야 한다.
+pub(crate) fn models(map: &OdtMap, frags: &[usize], frames: &[Option<Frame>]) -> BTreeMap<Frame, Model> {
+    let mut out = BTreeMap::new();
+    let all = || frags.iter().zip(frames).filter_map(|(i, f)| Some(((*f)?, map.frag(*i).filter(|f| f.kind == FragKind::P && f.shown)?)));
+    let flows = |f: &Frag| f.style.as_deref().is_none_or(|s| map.flowing_style(s) == s);
+    for (frame, f) in all().filter(|(_, f)| flows(f)).chain(all().filter(|(_, f)| !flows(f))) {
+        for (frame, whole) in [(frame, frame.1), ((frame.0, false), false)] {
+            out.entry(frame).or_insert_with(|| Model { style: f.style.clone(), whole });
+        }
+    }
+    out
 }
 
 /// 문단마다 자기 글이 나온 조각들(차례대로).
@@ -132,7 +150,7 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
     let mut seats: Vec<(Option<usize>, Vec<Para>)> = vec![(None, Vec::new())];
     // 앞 문단들의 글이 나온 조각은 여기 앞이다. 그 조각에 앉으면 앞 문단의 글이 제 서식을 잃는다.
     let mut free = 0;
-    for (j, &(text, want, inks, frame, object)) in run.paras.iter().enumerate() {
+    for (j, &(text, want, inks, frame, object, given)) in run.paras.iter().enumerate() {
         let now = seats.last().and_then(|s| s.0);
         let mine = &touched[j];
         // 화면의 문단 모양이 그 조각의 것과 같은가. 어느 조각의 모양인지 모르면 가리지 않는다.
@@ -140,8 +158,8 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
         let known = (0..n).any(like) || frame.is_some_and(|f| run.models.contains_key(&f));
         let fits = |i: usize| !known || like(i);
         let mut want = if want.heading() && !(now.unwrap_or(0)..n).any(|i| level(i) == want) { Rank::Body } else { want };
-        let seat = if object.is_some() {
-            // 그림과 표는 조각의 자리를 잇지 않는다.
+        let seat = if object.is_some() || given.is_some() {
+            // 그림과 표, 그림이 빠진 문단은 조각의 자리를 잇지 않는다.
             None
         } else if j == 0 && run.pinned {
             Some(0)
@@ -173,13 +191,13 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
             if seat.is_some() || (want.heading() && here != want) {
                 want = if seat.is_some() { here } else { Rank::Body };
             }
-            paras.push((text, want, inks, frame, object));
+            paras.push((text, want, inks, frame, object, given));
         }
         levels.push(want);
     }
 
     let model = |out: &mut OdtEdits, at: Seat, p: &Para| {
-        if let Some(m) = p.3.and_then(|f| run.models.get(&f)) {
+        if let Some(m) = p.5.or_else(|| run.models.get(&p.3?)) {
             out.models.insert(at, m.clone());
         }
     };
@@ -231,7 +249,7 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
                     if j > 0 {
                         spot(out, Seat::Group(out.regrouped.len(), j), p);
                     }
-                    if j > 0 && !p.1.heading() && (p.3 != run.frames.get(s).copied().flatten() || level(s) != Rank::Body) {
+                    if j > 0 && !p.1.heading() && (p.3 != run.frames.get(s).copied().flatten() || level(s) != Rank::Body || p.5.is_some()) {
                         model(out, Seat::Group(out.regrouped.len(), j), p);
                     }
                 }

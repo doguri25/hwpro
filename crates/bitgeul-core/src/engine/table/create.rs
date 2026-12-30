@@ -16,7 +16,7 @@
 
 use rhwp::document_core::{TableColumnWidths, TableCreationOptions};
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::{LineSeg, Paragraph};
+use rhwp::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use rhwp::DocumentCore;
 use serde_json::{json, Value};
 
@@ -32,7 +32,7 @@ use crate::engine::journal::EditJournal;
 use crate::engine::md_table;
 use crate::engine::place::{page_range, place_width};
 use crate::engine::slot::{self, GuideLooks, LinesOut, Spelled};
-use crate::engine::{band, boxes, clash, leaf, para_at, with_leaf, zone_edit, DocEngine};
+use crate::engine::{band, boxes, build_table, clash, leaf, para_at, with_leaf, zone_edit, DocEngine};
 use crate::preserve::shape_use::TrimGuard;
 use crate::preserve::{self, PreserveBase, PreserveError, PreserveOptions, UnitLock};
 use crate::protocol::{
@@ -94,7 +94,7 @@ pub(super) fn make(
     fill: impl FnOnce(&mut DocumentCore, &TableRef) -> Result<(), EngineError>,
 ) -> Result<(Applied, TableRef), EngineError> {
     let guard = Guard::begin(core, journal, at.section, at.para)?;
-    let made = past_slot(core, at)
+    let made = past_slot(core, at, journal.sourced())
         .and_then(|at| create_apart(core, &at, rows, cols, widths))
         .and_then(|r| unline(core, journal, &r).map(|()| r))
         .and_then(|r| fill(core, &r).map(|()| r))
@@ -119,6 +119,10 @@ pub(super) fn make(
         // 원본의 표가 있던 문단에 놓였을 수 있다. 새 표의 칸은 모두 새 칸이다.
         let cells = resolve(core, &new_ref).map_or(0, |t| t.grid.cells.len());
         journal.regrid(new_ref.section, new_ref.para, new_ref.control, &vec![None; cells]);
+        if let Err(e) = build_table::settle(core, journal, &new_ref, cols) {
+            guard.abort(core, journal);
+            return Err(e);
+        }
     }
     let undo = guard.finish(core);
     let caret = match resolve(core, &new_ref) {
@@ -129,10 +133,13 @@ pub(super) fn make(
 }
 
 /// 표를 만들 자리. 빈 누름틀로 끝나는 문단의 끝이면 Enter처럼 그 아래에 빈 문단을 만들고 거기로 간다: rhwp는 그 자리에서 문단을 나누며 틀을 표 아래
-/// 문단으로 보낸다. 글이 없는 본문 문단에서는 나누지 않고 뒤에 만든다.
-fn past_slot(core: &mut DocumentCore, at: &TextPos) -> Result<TextPos, EngineError> {
+/// 문단으로 보낸다. 글이 없는 본문 문단에서는 나누지 않고 뒤에 만든다. 원문의 문단에 적는 문서(`sourced`)에서는 새 쪽에서 시작하는 빈 문단도 그대로
+/// 두고 그 아래에 만든다: 표는 쪽 나눔을 적을 데가 없어, 그 문단에 놓으면 저장본에서만 쪽 나눔이 사라진다.
+fn past_slot(core: &mut DocumentCore, at: &TextPos, sourced: bool) -> Result<TextPos, EngineError> {
     let p = para_at(core, at)?;
-    if !slot::reaches(core, at) || !slot::ends_empty(p, at.offset) || (at.cell.is_empty() && p.text.is_empty()) {
+    let new_page = sourced && at.cell.is_empty() && at.para > 0 && p.text.is_empty() && p.column_type == ColumnBreakType::Page;
+    let slotted = slot::reaches(core, at) && slot::ends_empty(p, at.offset) && !(at.cell.is_empty() && p.text.is_empty());
+    if !new_page && !slotted {
         return Ok(at.clone());
     }
     let split = if at.cell.is_empty() { edit::split_body } else { cell::split_cell };

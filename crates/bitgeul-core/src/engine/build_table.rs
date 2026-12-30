@@ -10,10 +10,12 @@ use rhwp::model::table::{Table, VerticalAlign};
 use rhwp::DocumentCore;
 
 use super::build::{clean_text, fail, BuildBlock};
+use super::error::EngineError;
+use super::journal::{EditJournal, Origin};
 use super::looks::{CellLook, Dress};
-use super::{md_table, DocEngine};
+use super::{grid, md_table, DocEngine};
 use crate::markdown::{Align, Mark};
-use crate::protocol::{ErrorCode, CELL_MIN_TEXT_HU, NEW_TABLE_SIDE_GAP_HU};
+use crate::protocol::{ErrorCode, TableRef, CELL_MIN_TEXT_HU, NEW_TABLE_SIDE_GAP_HU};
 
 /// 표의 칸 하나: [줄, 열, 줄 합침, 열 합침]과 원본 칸(새 칸이면 None).
 pub(crate) type GridSpot = ([u16; 4], Option<u32>);
@@ -43,6 +45,29 @@ pub struct BuildCell {
     pub align: Align,
 }
 
+/// 표가 얼마나 넓은가(ODT의 표 스타일이 정한다).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wide {
+    Hu(u32),
+    /// 글 너비의 만분율.
+    Part(u32),
+    /// 글 너비에서 양옆 여백의 합만큼 뺀 것.
+    Fill(u32),
+}
+
+/// 표의 너비와 열 정의(ODT). 열은 표의 너비를 이 비율로 나눈다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Columns {
+    pub wide: Wide,
+    /// 정의가 있는 열마다의 너비. 모르면 None이다.
+    pub cols: Vec<Option<u32>>,
+    /// 원본 칸마다 시작하는 열.
+    pub starts: Vec<u16>,
+}
+
+/// 너비를 적지 않은 새 표.
+static NEW_COLUMNS: Columns = Columns { wide: Wide::Fill(0), cols: Vec::new(), starts: Vec::new() };
+
 /// 새 표 칸의 왼쪽·오른쪽 안 여백과 글자가 들어갈 폭.
 const MIN_COL_HU: u32 = 1_020 + CELL_MIN_TEXT_HU;
 
@@ -62,6 +87,102 @@ fn fit(widths: &[u32], cols: u16, room: u32) -> Vec<u32> {
     widths.iter().map(|w| MIN_COL_HU + (spare * u64::from(*w) / total) as u32).collect()
 }
 
+/// 글 너비 `body`에 놓을 표의 열 너비: 표의 너비를 열 정의의 비율대로 나누되 좁은 열도 글자가 들어가게 한다. 너비를 모르는 열은 나머지를 고르게 갖는다.
+fn share(wide: Wide, cols: &[Option<u32>], body: u32) -> Vec<u32> {
+    let n = cols.len().max(1) as u32;
+    let room = body.saturating_sub(NEW_TABLE_SIDE_GAP_HU);
+    if n * MIN_COL_HU > room {
+        return fit(&[], n as u16, room);
+    }
+    let wide = match wide {
+        Wide::Hu(w) => w,
+        Wide::Part(p) => (u64::from(body) * u64::from(p) / 10_000) as u32,
+        Wide::Fill(side) => body.saturating_sub(side),
+    };
+    let wide = wide.clamp(n * MIN_COL_HU, room);
+    let known: u64 = cols.iter().flatten().map(|w| u64::from(*w)).sum();
+    let blank = cols.iter().filter(|w| w.is_none()).count() as u64;
+    if known == 0 {
+        return fit(&[], n as u16, wide);
+    }
+    let rest = u64::from(wide).saturating_sub(known) / blank.max(1);
+    let raw: Vec<u64> = cols.iter().map(|w| w.map_or(rest, u64::from)).collect();
+    // 비율대로 나누면 너무 좁아지는 열을 먼저 채우고 남은 것을 나머지 열이 나눈다.
+    let mut narrow = vec![false; raw.len()];
+    let (mut left, mut sum) = (u64::from(wide), raw.iter().sum::<u64>().max(1));
+    while let Some(i) = (0..raw.len()).find(|i| !narrow[*i] && raw[*i] * left < u64::from(MIN_COL_HU) * sum) {
+        narrow[i] = true;
+        left -= u64::from(MIN_COL_HU);
+        sum -= raw[i];
+    }
+    let mut upto = 0;
+    let part = |(w, narrow): (&u64, &bool)| {
+        if *narrow {
+            return MIN_COL_HU;
+        }
+        let from = upto * left / sum;
+        upto += w;
+        (upto * left / sum - from) as u32
+    };
+    raw.iter().zip(&narrow).map(part).collect()
+}
+
+/// 받은 표의 열 너비: 표의 너비와 열 정의가 `rule`이고 열이 `cols`개다.
+pub(super) fn laid(rule: &Columns, cols: u16, body: u32) -> Vec<u32> {
+    share(rule.wide, &defined(&(0..usize::from(cols)).map(Some).collect::<Vec<_>>(), &rule.cols), body)
+}
+
+/// 본문의 글 너비.
+pub(super) fn body_width(core: &DocumentCore) -> u32 {
+    let page = &core.document().sections[0].section_def.page_def;
+    page.width.saturating_sub(page.margin_left + page.margin_right)
+}
+
+/// 줄이나 칸을 넣고 뺀 ODT의 표의 열 너비를 저장본을 다시 열 때와 같게 한다: 저장이 적을 열 정의(`odt/reshape.rs`의 `columns_out`)로 `place`와
+/// 같은 셈을 한다. 새 표는 고르게 나눈다. `had`는 명령 앞의 열 수다: 글자가 들어갈 자리가 없게 열을 늘리면 `TABLE_TOO_NARROW`.
+pub(super) fn settle(core: &mut DocumentCore, journal: &EditJournal, table: &TableRef, had: u16) -> Result<(), EngineError> {
+    if !journal.sourced() || journal.marked() || table.section != 0 || !table.cell.is_empty() {
+        return Ok(());
+    }
+    let para = table.para as usize;
+    let Some((control, t)) = table_of(core, para).filter(|t| t.0 == table.control as usize) else { return Ok(()) };
+    let rule = match journal.origin(0, table.para, &[]) {
+        Origin::Orig { para, .. } => journal.columns.get(&para).map(|r| (para, r)),
+        _ => None,
+    };
+    let old = rule.map_or_else(Vec::new, |(block, r)| {
+        let was = |i: usize| r.starts.get(journal.cell_origin(0, block, table.control, i as u32)? as usize);
+        t.cells.iter().enumerate().filter_map(|(i, c)| Some((usize::from(c.col), usize::from(*was(i)?)))).collect()
+    });
+    let rule = rule.filter(|_| !old.is_empty()).map_or(&NEW_COLUMNS, |r| r.1);
+    let n = usize::from(t.col_count);
+    let cols = defined(&grid::lineage(n, old.into_iter()), &rule.cols);
+    let body = body_width(core);
+    if t.col_count > had && n as u32 * MIN_COL_HU > body.saturating_sub(NEW_TABLE_SIDE_GAP_HU) {
+        return Err(EngineError::new(ErrorCode::TableTooNarrow, "글자가 들어갈 자리가 없게 열이 많음"));
+    }
+    let widths = share(rule.wide, &cols, body);
+    core.set_table_column_widths_native(0, para, control, widths).map_err(|e| EngineError::edit_failed(format!("열 너비: {e}")))?;
+    stack(core, para, control);
+    Ok(())
+}
+
+/// 지금 열마다의 정의. 새 열은 바로 앞의 받은 열(앞에 없으면 첫 받은 열)의 정의를 되풀이하고, 정의가 없는 받은 열은 뒤로 밀린다.
+fn defined(now: &[Option<usize>], cols: &[Option<u32>]) -> Vec<Option<u32>> {
+    let mut at = now.iter().flatten().next().filter(|w| **w < cols.len()).copied().unwrap_or(0);
+    let mut out = Vec::with_capacity(now.len());
+    for w in now {
+        match w {
+            Some(w) if *w >= cols.len() => continue,
+            Some(w) => at = *w,
+            None => {}
+        }
+        out.extend(cols.get(at).copied());
+    }
+    out.resize(now.len(), None);
+    out
+}
+
 /// 문단의 첫 표와 그 컨트롤 번호(구역 첫 문단에는 구역·단 정의가 앞에 있다).
 fn table_of(core: &DocumentCore, para: usize) -> Option<(usize, &Table)> {
     let p = core.document().sections.first()?.paragraphs.get(para)?;
@@ -71,11 +192,13 @@ fn table_of(core: &DocumentCore, para: usize) -> Option<(usize, &Table)> {
     })
 }
 
-/// 빈 문단 `para`를 표로 바꾼다. 문단 수는 그대로다.
-pub(super) fn place(core: &mut DocumentCore, para: usize, t: &BuildTable, looks: Option<(&mut Dress, &[CellLook])>) -> Result<(), ErrorCode> {
-    let page = &core.document().sections[0].section_def.page_def;
-    let room = page.width.saturating_sub(page.margin_left + page.margin_right + NEW_TABLE_SIDE_GAP_HU);
-    let widths = fit(&t.widths, t.cols, room);
+/// 빈 문단 `para`를 표로 바꾼다. 문단 수는 그대로다. `rule`은 받은 표의 너비와 열 정의다.
+pub(super) fn place(core: &mut DocumentCore, para: usize, t: &BuildTable, rule: Option<&Columns>, looks: Option<(&mut Dress, &[CellLook])>) -> Result<(), ErrorCode> {
+    let body = body_width(core);
+    let widths = match rule {
+        Some(r) => laid(r, t.cols, body),
+        None => fit(&t.widths, t.cols, body.saturating_sub(NEW_TABLE_SIDE_GAP_HU)),
+    };
     let options = TableCreationOptions {
         column_widths: Some(TableColumnWidths::Absolute(widths.clone())),
         repeat_header: Some(false),
@@ -184,5 +307,29 @@ mod tests {
         // 모르면 고르게.
         assert_eq!(fit(&[], 3, 10_000), [3_334, 3_333, 3_333]);
         assert_eq!(fit(&[1; 64], 64, 45_000).len(), 64);
+    }
+
+    #[test]
+    fn columns_share_the_table() {
+        let hu = |v: &[u32]| v.iter().map(|w| (*w > 0).then_some(*w)).collect::<Vec<_>>();
+        assert_eq!(share(Wide::Hu(14_000), &hu(&[5_000, 9_000]), 48_000), [5_000, 9_000]);
+        assert_eq!(share(Wide::Hu(14_000), &hu(&[5_000, 5_000, 10_000]), 48_000), [3_500, 3_500, 7_000]);
+        assert_eq!(share(Wide::Hu(14_000), &hu(&[5_000, 0, 0]), 48_000), [5_000, 4_500, 4_500]);
+        assert_eq!(share(Wide::Part(5_000), &hu(&[1, 3]), 48_000), [6_000, 18_000]);
+        assert_eq!(share(Wide::Fill(8_000), &hu(&[1, 1]), 48_000), [20_000, 20_000]);
+        assert_eq!(share(Wide::Fill(0), &hu(&[1, 1]), 48_566), [24_000, 24_000]);
+        // 좁은 열은 글자가 들어갈 만큼, 나머지는 비율대로. 합은 그대로다.
+        assert_eq!(share(Wide::Hu(14_000), &hu(&[100, 6_000, 6_000]), 48_000), [MIN_COL_HU, 5_990, 5_990]);
+        assert_eq!(share(Wide::Hu(1_000), &hu(&[1, 9]), 48_000), [MIN_COL_HU, MIN_COL_HU]);
+        assert_eq!(share(Wide::Hu(1), &[None; 64], 48_000).len(), 64);
+    }
+
+    #[test]
+    fn new_columns_repeat_a_definition() {
+        let (a, b) = (Some(1), Some(2));
+        assert_eq!(defined(&[Some(0), None, Some(1)], &[a, b]), [a, a, b]);
+        assert_eq!(defined(&[None, Some(1)], &[a, b]), [b, b]);
+        assert_eq!(defined(&[Some(0), Some(1), Some(2), None], &[a, b]), [a, b, b, None]);
+        assert_eq!(defined(&[None, None], &[]), [None, None]);
     }
 }

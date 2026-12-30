@@ -139,7 +139,7 @@ fn turned((w, h): (u32, u32), angle: u32) -> (u32, u32) {
 }
 
 /// 바로 세웠을 때의 크기.
-fn upright(pic: &Picture) -> (u32, u32) {
+pub(super) fn upright(pic: &Picture) -> (u32, u32) {
     let (w, h) = ((pic.shape_attr.current_width as i32).unsigned_abs(), (pic.shape_attr.current_height as i32).unsigned_abs());
     if angle_of(pic) == 0 || w == 0 || h == 0 {
         (pic.common.width, pic.common.height)
@@ -202,6 +202,15 @@ pub(super) fn on_paper(v: i64, paper: bool, centered: bool) -> i64 {
 }
 
 impl Reshape {
+    /// 갓 놓은 그림을 `shape`대로 자르고 돌려, 자른 뒤 바로 세운 크기가 `size`가 되게 한다. 자른 변은 뒤집기 전의 그림에서 센다. 자를 수 없는 그림이면 None.
+    pub(super) fn laid(core: &DocumentCore, pic: &Picture, size: (u32, u32), shape: &PicShape) -> Option<Reshape> {
+        let window = match shape.crop.filter(|c| *c != PicCrop::default()) {
+            Some(crop) => Some(Window::of(core, pic).filter(|_| can_note_full(pic))?.cut(crop, (false, false))),
+            None => None,
+        };
+        Some(Reshape { size, angle: shape.angle, offset: (0, 0), window })
+    }
+
     /// 돌아간 그림의 바깥 네모를 `offset` 자리의 `to` 크기로 바꾼다.
     pub(super) fn sized(pic: &Picture, to: (u32, u32), offset: (i64, i64)) -> Reshape {
         Reshape { size: upright_for(pic, to), angle: angle_of(pic), offset, window: None }

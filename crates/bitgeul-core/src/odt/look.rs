@@ -34,7 +34,7 @@ enum Size {
 /// 한글·영문이 따로인 값.
 type Pair<T> = [Option<T>; 2];
 const LATIN: usize = 0;
-const ASIAN: usize = 1;
+pub(crate) const ASIAN: usize = 1;
 
 #[derive(Debug, Clone, Default)]
 struct TextProps {
@@ -81,6 +81,14 @@ struct Style {
     text: TextProps,
     para: ParaProps,
     cell: CellProps,
+    pic: PicProps,
+}
+
+/// 그림 틀의 스타일에서 그림을 자르고 뒤집는 것(적힌 그대로).
+#[derive(Debug, Clone, Default)]
+struct PicProps {
+    clip: Option<String>,
+    mirror: Option<String>,
 }
 
 /// 문서의 스타일 모두.
@@ -332,7 +340,7 @@ impl Styles {
                     }
                     open = None;
                 }
-                "style:text-properties" | "style:paragraph-properties" | "style:table-cell-properties" => {
+                "style:text-properties" | "style:paragraph-properties" | "style:table-cell-properties" | "style:graphic-properties" => {
                     let Some((kind, own)) = &open else { continue };
                     let style = match own {
                         Some(n) => self.named.entry((kind.clone(), n.clone())).or_default(),
@@ -341,6 +349,10 @@ impl Styles {
                     match name.as_str() {
                         "style:text-properties" => style.text.read(attrs),
                         "style:paragraph-properties" => style.para.read(attrs),
+                        "style:graphic-properties" => {
+                            style.pic.clip = attr(attrs, "fo:clip").map(str::to_owned);
+                            style.pic.mirror = attr(attrs, "style:mirror").map(str::to_owned);
+                        }
                         _ => style.cell.read(attrs),
                     }
                 }
@@ -442,6 +454,12 @@ impl Styles {
         }
     }
 
+    /// 그림 틀의 스타일 `style`이 정하는 (`fo:clip`, `style:mirror`).
+    pub fn picture(&self, style: Option<&str>) -> (Option<&str>, Option<&str>) {
+        let all = || self.defaults.get("graphic").into_iter().chain(self.chain("graphic", style));
+        (all().filter_map(|s| s.pic.clip.as_deref()).next_back(), all().filter_map(|s| s.pic.mirror.as_deref()).next_back())
+    }
+
     /// 글자 스타일 `name`이 있는가.
     pub fn has_text(&self, name: &str) -> bool {
         self.has_named("text", name)
@@ -451,12 +469,7 @@ impl Styles {
         self.named.contains_key(&(family.to_owned(), name.to_owned()))
     }
 
-    /// 문단 스타일 `para`의 문단에서 `spans`로 감싼 글자가 화면에서 `want`로 보이려면 덧입힐 것. `own`은 사용자가 덧입힌 것이다.
-    pub fn lacking(&self, para: Option<&str>, spans: &[String], side: usize, want: &CharLook, own: &Tone) -> Tone {
-        lacking(&self.char_look(para, spans, side), want, own)
-    }
-
-    fn para_look(&self, para: Option<&str>) -> ParaLook {
+    pub(super) fn para_look(&self, para: Option<&str>) -> ParaLook {
         let mut p = ParaProps::default();
         for t in self.defaults.get("paragraph").into_iter().chain(self.chain("paragraph", para)).map(|s| &s.para) {
             p.side = t.side.or(p.side);
@@ -486,7 +499,7 @@ impl Styles {
 
     /// 목록 안의 문단. 기호와 글의 자리는 목록 스타일이 정한다. 문단의 여백은 LibreOffice가 하는 대로 따른다: 새 방식(`label-alignment`)의 목록에서는
     /// 그 문단에만 걸린 것(자동 스타일)이 목록의 것을 대신하고, 옛 방식에서는 목록의 것에 더해진다.
-    fn item_look(&self, para: Option<&str>, at: &ListAt) -> ParaLook {
+    pub(super) fn item_look(&self, para: Option<&str>, at: &ListAt) -> ParaLook {
         let look = self.para_look(para);
         let level = self.lists.get(&at.style).and_then(|s| s.level(usize::from(at.spot.depth)));
         let (head, text) = match level {
@@ -503,7 +516,7 @@ impl Styles {
         ParaLook { left: if at.spot.follow { text } else { head }.max(0), indent: 0, list: Some(ListSpot { start: None, ..at.spot }), ..look }
     }
 
-    fn cell_look(&self, style: Option<&str>) -> (Skin, Option<Valign>) {
+    pub(super) fn cell_look(&self, style: Option<&str>) -> (Skin, Option<Valign>) {
         let mut c = CellProps::default();
         let mut seen = false;
         for s in self.defaults.get("table-cell").into_iter().chain(self.chain("table-cell", style)) {
@@ -559,16 +572,18 @@ impl CharLook {
     }
 }
 
-/// `have`를 `want`로 보이게 하려면 덧입힐 것. 원하는 값을 모르면 덧입히지 않는다.
-fn lacking(have: &CharLook, want: &CharLook, own: &Tone) -> Tone {
+/// `have`를 `want`로 보이게 하려면 덧입힐 것. 원하는 값을 모르면 덧입히지 않는다. `own`은 사용자가 덧입힌 것이다.
+pub(super) fn lacking(have: &CharLook, want: &CharLook, own: &Tone) -> Tone {
     fn new<T: PartialEq + Clone>(want: &Option<T>, have: &Option<T>) -> Option<T> {
         want.clone().filter(|w| have.as_ref() != Some(w))
     }
+    // 말하지 않은 굵기와 기울임은 보통이다: 바탕이 켜 두었으면 끈다.
+    let off = |want: Option<bool>, have: Option<bool>| (want.is_none() && have == Some(true)).then_some(false);
     let gap = want.spacing.unwrap_or(0);
     Tone {
         size: new(&want.size, &have.size),
-        bold: new(&want.bold, &have.bold),
-        italic: new(&want.italic, &have.italic),
+        bold: new(&want.bold, &have.bold).or(off(want.bold, have.bold)),
+        italic: new(&want.italic, &have.italic).or(off(want.italic, have.italic)),
         underline: (want.underline != have.underline).then_some(want.underline),
         strike: (want.strike != have.strike).then_some(want.strike),
         color: (want.color != have.color).then_some(want.color),
@@ -605,7 +620,7 @@ impl<T: Clone + Eq + std::hash::Hash> Pool<T> {
 }
 
 /// 글자마다 볼 쪽. 한글·한자는 한글 쪽, 영문자와 숫자는 영문 쪽이고, 공백과 문장 부호는 앞 글자(없으면 뒤 글자)를 따른다.
-fn sides(text: &str) -> Vec<usize> {
+pub(crate) fn sides(text: &str) -> Vec<usize> {
     let own = |c: char| match c {
         _ if c.is_ascii_alphanumeric() => Some(LATIN),
         _ if c as u32 >= 0x1100 && c.is_alphanumeric() => Some(ASIAN),
@@ -648,6 +663,9 @@ impl Maker<'_> {
         let mut runs: Vec<(u32, usize)> = Vec::with_capacity(f.runs.len());
         let mut sides = sides(&f.plain_text).into_iter();
         for (n, chain) in &f.runs {
+            if *n == 0 {
+                runs.push((0, self.char_id(style, chain, ASIAN)));
+            }
             let mut last = None;
             for side in sides.by_ref().take(*n as usize) {
                 match runs.last_mut() {
@@ -658,7 +676,8 @@ impl Maker<'_> {
             }
         }
         let rest = self.char_id(style, &Chain::default(), ASIAN);
-        BlockLook { para, runs, rest }
+        let rest_latin = self.char_id(style, &Chain::default(), LATIN);
+        BlockLook { para, runs, rest, rest_latin }
     }
 
     fn flow(&mut self, map: &OdtMap) -> Vec<FlowLook> {
@@ -704,8 +723,9 @@ pub(super) fn looks(map: &OdtMap, styles: &Styles) -> (Looks, Vec<Root>) {
     });
     let spare = body.map_or_else(|| (m.paras.id(styles.para_look(Some(STANDARD))), m.char_id(Some(STANDARD), &Chain::default(), ASIAN)), |b| (b.para, b.rest));
     let chars = m.chars.all.iter().map(|r| r.look.clone()).collect();
+    let latin = m.chars.all.iter().map(|r| r.side == LATIN).collect();
     let empty = || LevelLook { bullet: None, format: String::new(), digits: 0, first: 1 };
     let lists = styles.lists.values().map(|s| s.levels.iter().map(|l| l.as_ref().map_or_else(empty, |l| l.look.clone())).collect()).collect();
     let starts = (0..).zip(&shown).filter_map(|(b, i)| map.frag(*i)?.list.as_ref().and_then(|l| Some((b, (ListSpot { start: None, ..l.spot }, l.spot.start?))))).collect();
-    (Looks { chars, paras: m.paras.all, blocks, beside, spare: Some(spare), page: styles.page(), lists, starts }, m.chars.all)
+    (Looks { chars, latin, paras: m.paras.all, blocks, beside, spare: Some(spare), page: styles.page(), lists, starts }, m.chars.all)
 }

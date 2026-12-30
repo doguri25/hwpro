@@ -314,7 +314,7 @@ pub(crate) fn open(kind: OpenAs, bytes: Vec<u8>, folder: Option<&Path>) -> Resul
     };
     let quotes = blocks.iter().map(quote).enumerate().filter(|q| q.1 > 0).map(|(i, n)| (i, n.min(255) as u8)).collect();
     let (mut engine, links) =
-        DocEngine::from_marked_blocks(&build, &runs, &Extras { pics: shown, quotes }).map_err(|code| EngineError::new(code, "마크다운 문서 짓기"))?;
+        DocEngine::from_marked_blocks(&build, &runs, &Extras { pics: shown, quotes, ..Extras::default() }).map_err(|code| EngineError::new(code, "마크다운 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));
     }
@@ -745,7 +745,7 @@ pub(crate) fn export(kind: &SourceKind, engine: &mut DocEngine) -> Result<SaveBo
             if engine.is_composing() {
                 return Err(EngineError::edit_failed("composing"));
             }
-            let page = odt_blocks::page(odt, engine, true)?;
+            let page = odt_blocks::snap(odt, engine)?;
             Ok(SaveBody::Odt(OdtSnap { doc: odt.clone(), revision: engine.revision(), page }))
         }
     }
@@ -953,7 +953,9 @@ pub(crate) fn source_text(kind: &SourceKind, engine: &DocEngine, target: Option<
     let text = std::str::from_utf8(&bytes).map_err(|_| EngineError::edit_failed("원문 보기: UTF-8"))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let skipped = bytes.len() - text.len();
-    let mut starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
+    // 줄 끝은 CRLF와 LF, 홀로 선 CR이다.
+    let ends = text.bytes().enumerate().filter(|(i, b)| *b == b'\n' || (*b == b'\r' && text.as_bytes().get(i + 1) != Some(&b'\n')));
+    let mut starts: Vec<usize> = std::iter::once(0).chain(ends.map(|(i, _)| i + 1)).collect();
     if starts.len() > 1 && starts.last() == Some(&text.len()) {
         starts.pop();
     }
@@ -1223,7 +1225,8 @@ fn odt_pictures(map: &OdtMap, bytes: &[u8], blocks: &[(usize, BuildBlock)]) -> B
     let one = |(i, (frag, _)): (usize, &(usize, BuildBlock))| {
         let (pic, bytes) = (map.picture(*frag)?, files.get(frag)?);
         let built = build_pic(bytes.to_vec(), &pic.alt)?;
-        Some((i, BuildPic { size: pic.width.zip(pic.height), ..built }))
+        // 바르게 자르고 돌릴 수 없으면 보이지 않는다. 틀린 그림을 보이는 것보다 낫다.
+        Some((i, BuildPic { size: pic.width.zip(pic.height), ..built }.turned(&map.picture_turn(*frag)?)?))
     };
     blocks.iter().enumerate().filter_map(one).collect()
 }
@@ -1236,7 +1239,8 @@ fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
     let shown = |(i, (_, b)): (usize, &(usize, BuildBlock))| if pics.contains_key(&i) { BuildBlock::Para { text: String::new() } } else { b.clone() };
     let build: Vec<BuildBlock> = blocks.iter().enumerate().map(shown).collect();
     let (looks, roots) = map.looks();
-    let extras = Extras { pics, ..Extras::default() };
+    let columns = blocks.iter().zip(0..).filter_map(|((frag, _), i)| Some((i, map.table(*frag)?.columns()))).collect();
+    let extras = Extras { pics, columns, ..Extras::default() };
     let (mut engine, links) = DocEngine::from_looked_blocks(&build, &looks, &extras).map_err(|code| EngineError::new(code, "ODT 문서 짓기"))?;
     if links.len() != blocks.len() || links.iter().enumerate().any(|(i, l)| l.block != i || l.para as usize != i) {
         return Err(EngineError::new(ErrorCode::EditFailed, "블록과 문단 대응이 어긋남"));

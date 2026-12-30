@@ -9,12 +9,14 @@ use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
 use bitgeul_core::protocol::{BlockKind, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, PicRef, Placement, SaveState, TableRef, TextPos};
 use bitgeul_core::session::DocManager;
-use bitgeul_core::testkit::{make_odt_with_styles, odt_content_xml, outline, png_bytes};
+use bitgeul_core::testkit::{make_odt_with_styles, odt_content_xml, png_bytes};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::{LineSpacingType, UnderlineType};
 use rhwp::DocumentCore;
 use tempfile::TempDir;
+
+mod odt_kit;
 
 const LONG: Duration = Duration::from_secs(60);
 
@@ -486,16 +488,30 @@ fn mismatch(m: &DocManager, id: &str, path: &Path) -> Option<String> {
     let (now, then) = (with(m, id, view), with(m, &again, view));
     let xml = content(&std::fs::read(&copy).unwrap());
     let (have, got) = (with(m, id, things), with(m, &again, things));
-    let (heads, read) = (with(m, id, outline), with(m, &again, outline));
+    // 글자 모양과 문단 모양, 목록의 기호와 번호, 쪽 수, 표의 너비·바탕·선·세로 자리, 그림까지 통째로, 그리고 줄마다의 자리.
+    let (all, read) = (with(m, id, odt_kit::whole), with(m, &again, odt_kit::whole));
+    let (seen, saw) = (rows(m, id), rows(m, &again));
     let off: Vec<_> = now.iter().zip(&then).filter(|(a, b)| a != b).collect();
     m.close(&again).unwrap();
     if have != got {
         return Some(format!("{have:#?}\n{got:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]));
     }
-    if heads != read {
-        return Some(format!("{heads:#?}\n{read:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]));
+    if now != then {
+        return Some(format!("{off:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]));
     }
-    (now != then).then(|| format!("{off:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]))
+    if all != read {
+        let off: Vec<_> = all.iter().zip(&read).filter(|(a, b)| a != b).collect();
+        return Some(format!("통째: {off:#?}\n{}", &xml[xml.find("<office:automatic-styles").unwrap()..]));
+    }
+    odt_kit::moved(&seen, &saw)
+}
+
+fn rows(m: &DocManager, id: &str) -> Vec<Vec<(f64, String)>> {
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let o = out.clone();
+    m.engine_for_test(id, move |e| *o.lock().unwrap() = odt_kit::rows(e)).unwrap();
+    let v = out.lock().unwrap().clone();
+    v
 }
 
 /// 어긋남이 남는 한 걸음을 줄여, 남은 걸음들과 까닭을 글로 준다.
@@ -504,6 +520,8 @@ fn shrink(m: &DocManager, dir: &Path, orig: &[u8], mut steps: Vec<Step>) -> Stri
     let play = |steps: &[Step]| {
         std::fs::write(&path, orig).unwrap();
         let id = open(m, &path);
+        // 걸음이 놓은 그림들(`roam`).
+        (40..42).for_each(|w| _ = m.put_picture_bytes(&id, png_bytes(w, 30)).unwrap());
         for s in steps {
             match s {
                 Step::Edit(cmds) => _ = m.edit(&id, cmds.clone()),
@@ -540,7 +558,7 @@ fn random_looks_always_save_and_read_back() {
     // 씨앗을 주지 않으면 앞서 어긋남을 찾아낸 것들도 돈다.
     let start: Option<u64> = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok());
     let found: &[u64] = if start.is_none() { &[2010, 3007, 10010, 20006, 30009, 200011] } else { &[] };
-    roam(Mix::Looks, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
+    roam(Field::Plain, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
 }
 
 /// 위와 같고 그림과 새 표를 넣고 지우는 일도 섞는다. 받은 문서에도 그림이 있다.
@@ -548,8 +566,18 @@ fn random_looks_always_save_and_read_back() {
 fn random_objects_always_save_and_read_back() {
     let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
     let start: Option<u64> = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok());
-    let found: &[u64] = &[];
-    roam(Mix::Objects, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
+    let found: &[u64] = &[1015];
+    roam(Field::Objects, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
+}
+
+/// LibreOffice의 기본값(영문 12pt, 한글 10.5pt, 굵기를 말하지 않는 바탕)으로 된 문서에서, 영문과 숫자를 섞어 치고 엔터를 치고 합치고 여러 문단을
+/// 지우는 일까지 섞는다. 잘라 돌려 둔 그림과 너비가 정해진 표, 새 쪽에서 시작하는 문단도 있다.
+#[test]
+fn random_steps_in_a_libreoffice_document_read_back() {
+    let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+    let start: Option<u64> = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok());
+    let found: &[u64] = &[1028];
+    roam(Field::Office, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(if start.is_none() { found } else { &[] }.iter().copied()).collect());
 }
 
 /// 위와 같고 글머리표와 번호 목록을 만들고 푸는 일을 섞는다. 받은 문서에도 겹 목록과 정한 번호, 풀 수 없는 목록이 있다.
@@ -557,12 +585,19 @@ fn random_objects_always_save_and_read_back() {
 fn random_lists_always_save_and_read_back() {
     let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
     let start: u64 = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-    roam(Mix::Lists, (start..start + rounds).collect());
+    roam(Field::Lists, (start..start + rounds).collect());
+}
+
+/// LibreOffice의 기본값으로 된 문서에서 목록, 그림과 표, 여러 문단을 지우는 일까지 모두 섞는다.
+#[test]
+fn random_steps_in_a_libreoffice_document_with_lists_read_back() {
+    let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let start: u64 = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    roam(Field::Mixed, (start..start + rounds).collect());
 }
 
 /// 한글과 영문의 기본 크기가 다른 문서(LibreOffice의 새 문서가 그렇다)에서 항목에 영문과 숫자를 쳐도 저장본의 크기가 화면과 같다.
 #[test]
-#[ignore = "가지 next-d11의 글자 크기 고침(df62d1d0)을 합친 뒤에 켠다: 본문에서도 같은 흠이다"]
 fn latin_letters_typed_in_an_item_read_back() {
     let (m, dir, _data) = env();
     let path = dir.path().join("글.odt");
@@ -580,14 +615,6 @@ fn latin_letters_typed_in_an_item_read_back() {
     m.edit(&id, vec![EditCmd::SetBlockKind { start: at(4, 0), end: at(4, 0), block: BlockKind::Bullet }]).unwrap();
     type_in(4, 1, "d4");
     same("새 목록에 친 글");
-}
-
-/// 무작위 시험에 글과 글자 모양 말고 섞을 것.
-#[derive(Clone, Copy, PartialEq)]
-enum Mix {
-    Looks,
-    Objects,
-    Lists,
 }
 
 /// 글머리표와 번호가 섞인 목록 스타일. 둘째는 자리를 새 방식으로 정한다.
@@ -608,15 +635,22 @@ fn list_styles() -> String {
     .concat()
 }
 
-const FRAME: &str = "<draw:frame draw:name=\"사진\" text:anchor-type=\"as-char\" svg:width=\"3cm\" svg:height=\"2cm\" draw:z-index=\"0\"><draw:image xlink:href=\"Pictures/a.png\" xlink:type=\"simple\"/><svg:desc>설명 &amp; 글</svg:desc></draw:frame>";
+/// 무작위 걸음이 돌아다닐 문서.
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Plain,
+    /// 그림과 새 표도 넣고 지운다.
+    Objects,
+    /// LibreOffice의 기본값으로 된 문서. 영문과 숫자를 섞어 치고 여러 문단을 지운다.
+    Office,
+    /// 겹 목록과 정한 번호, 풀 수 없는 목록이 있는 문서. 목록을 만들고 푼다.
+    Lists,
+    /// `Office`에 `Lists`의 목록들을 더한 것.
+    Mixed,
+}
 
-fn roam(mix: Mix, seeds: Vec<u64>) {
-    let (objects, lists) = (mix == Mix::Objects, mix == Mix::Lists);
-    let (m, dir, _data) = env();
-    let list = "<text:list><text:list-item><text:p text:style-name=\"Standard\">목록</text:p></text:list-item></text:list>";
-    let heading = format!("<text:h text:style-name=\"Heading\" text:outline-level=\"2\">제목 {} 끝</text:h>", span("T2", "기운"));
-    let body = sample() + list + &p("P1", &format!("{}{}", span("T1", "가"), span("T2", "나 다"))) + &heading + &p("Standard", "") + &p("Standard", &format!("끝{}", span("T1", "글")));
-    let body = if objects { body.replace(list, &(p("P1", FRAME) + list + &p("Standard", FRAME))) } else { body };
+/// 겹 목록과 정한 번호, 글머리표 목록. 가운데에 `between`이 놓인다.
+fn lists_around(between: &str) -> String {
     let nest = format!(
         "<text:list text:style-name=\"L1\" xml:id=\"n1\"><text:list-item>{}{}<text:list><text:list-item>{}</text:list-item><text:list-item>{}</text:list-item></text:list></text:list-item><text:list-item text:start-value=\"4\">{}</text:list-item></text:list>",
         p("Standard", &format!("하나 {}", span("T1", "굵은"))),
@@ -626,14 +660,59 @@ fn roam(mix: Mix, seeds: Vec<u64>) {
         p("Standard", "넷"),
     );
     let dots = format!("<text:list text:style-name=\"L2\"><text:list-item>{}</text:list-item></text:list>", p("Standard", "점 abc 12"));
-    let body = if lists { body.replace(list, &(nest + list + &dots)) } else { body };
+    nest + between + &dots
+}
+
+/// 씨앗마다 처음 스타일의 꼴이 다르다(한글이 10.5pt나 10pt, 굵기를 말하는 문단 스타일이 있고 없고).
+fn office(seed: u64, lists: bool) -> Vec<u8> {
+    use odt_kit::{frame, h, lo_odt, p, style, table, with_media, THINGS};
+    let autos = THINGS.to_owned()
+        + &style("paragraph", "P1", "Text_20_body", "fo:text-align=\"center\"", if seed % 2 == 0 { "fo:font-weight=\"bold\" style:font-weight-asian=\"bold\"" } else { "fo:font-size=\"14pt\"" })
+        + &style("paragraph", "P2", "Standard", "fo:break-before=\"page\" fo:margin-left=\"0.5in\"", "")
+        + &style("text", "T1", "", "", "fo:font-weight=\"bold\" style:font-weight-asian=\"bold\"")
+        + &style("text", "T2", "", "", "fo:font-size=\"16pt\" fo:color=\"#c00000\"")
+        + &style("text", "T3", "", "", "fo:font-weight=\"normal\" style:font-weight-asian=\"normal\" style:font-size-asian=\"9pt\"")
+        + "<style:style style:name=\"G2\" style:family=\"graphic\"><style:graphic-properties style:wrap=\"none\" fo:clip=\"rect(0.2cm, 0.3cm, 0cm, 0cm)\"/></style:style>";
+    let turn = " draw:transform=\"rotate (1.5707963267949) translate (0cm 3cm)\"";
+    let body = h(1, &format!("제목 One {}", span("T3", "작은 2")))
+        + &p("Text_20_body", &format!("Body 글 text 12 {} 뒤 end", span("T1", "굵은 Bold 3")))
+        + &p("Standard", "English only 2026")
+        + &p("P1", &format!("가운데 mid {}", span("T2", "붉은 Red")))
+        + &p("Standard", "")
+        + &table("T8", &["A3", "A5"], &[&[&p("Standard", "칸 a1"), &(p("P1", "나 b") + &p("Standard", "둘째 2nd"))], &[&p("Standard", ""), &p("PC", "끝 z")]])
+        + &p("Standard", "표 뒤 after")
+        + &p("PC", &frame("G2", turn, &["media/a.png"]))
+        + "<text:list><text:list-item><text:p text:style-name=\"Standard\">목록 list</text:p></text:list-item></text:list>"
+        + &h(2, "작은 Two")
+        + &p("P2", "새 쪽 page 2")
+        + &p("Standard", &frame("G", "", &["media/a.png"]))
+        + &p("Text_20_body", "끝 문단 The end.");
+    let list = "<text:list><text:list-item><text:p text:style-name=\"Standard\">목록 list</text:p></text:list-item></text:list>";
+    let (autos, body) = if lists { (autos + &list_styles(), body.replace(list, &lists_around(list))) } else { (autos, body) };
+    let doc = lo_odt(&autos, &body);
+    let doc = if seed % 3 == 0 { odt_kit::with_parts(&doc, &[("styles.xml", odt_kit::part(&doc, "styles.xml").replace("10.5pt", "10pt").as_bytes())]) } else { doc };
+    with_media(&doc, &[("media/a.png", "image/png", &png_bytes(120, 80))])
+}
+
+const FRAME: &str = "<draw:frame draw:name=\"사진\" text:anchor-type=\"as-char\" svg:width=\"3cm\" svg:height=\"2cm\" draw:z-index=\"0\"><draw:image xlink:href=\"Pictures/a.png\" xlink:type=\"simple\"/><svg:desc>설명 &amp; 글</svg:desc></draw:frame>";
+
+fn roam(field: Field, seeds: Vec<u64>) {
+    let objects = matches!(field, Field::Objects | Field::Office | Field::Mixed);
+    let (wide, lists) = (matches!(field, Field::Office | Field::Lists | Field::Mixed), matches!(field, Field::Lists | Field::Mixed));
+    let (m, dir, _data) = env();
+    let list = "<text:list><text:list-item><text:p text:style-name=\"Standard\">목록</text:p></text:list-item></text:list>";
+    let heading = format!("<text:h text:style-name=\"Heading\" text:outline-level=\"2\">제목 {} 끝</text:h>", span("T2", "기운"));
+    let body = sample() + list + &p("P1", &format!("{}{}", span("T1", "가"), span("T2", "나 다"))) + &heading + &p("Standard", "") + &p("Standard", &format!("끝{}", span("T1", "글")));
+    let body = if objects { body.replace(list, &(p("P1", FRAME) + list + &p("Standard", FRAME))) } else { body };
+    let body = if lists { body.replace(list, &lists_around(list)) } else { body };
     let (mut took, mut refused) = (0, 0);
     for seed in seeds {
         let path = dir.path().join(format!("{seed}.odt"));
-        let orig = match mix {
-            Mix::Looks => doc_of(&body, true),
-            Mix::Objects => with_picture(doc_of(&body, true)),
-            Mix::Lists => doc_with(&body, true, &list_styles()),
+        let orig = match field {
+            Field::Plain => doc_of(&body, true),
+            Field::Objects => with_picture(doc_of(&body, true)),
+            Field::Lists => doc_with(&body, true, &list_styles()),
+            Field::Office | Field::Mixed => office(seed, lists),
         };
         std::fs::write(&path, &orig).unwrap();
         let id = open(&m, &path);
@@ -675,11 +754,24 @@ fn roam(mix: Mix, seeds: Vec<u64>) {
             let extra = if objects { rng.below(3) } else { 9 };
             let turn = lists && rng.below(4) == 0;
             let picture = PicRef { section: 0, para: k as u32, cell: vec![], control };
-            let cmds = match rng.below(14) {
+            let cmds = match rng.below(if wide { 24 } else { 14 }) {
                 n if turn => {
                     let to = (k + rng.below(3)).min(lens.len() - 1);
                     let block = [BlockKind::Bullet, BlockKind::Number, BlockKind::Number, BlockKind::Body][n % 4];
                     vec![EditCmd::SetBlockKind { start: at(k, 0), end: at(to, 0), block }]
+                }
+                14..=16 => vec![EditCmd::InsertText { at: spot([a, 0, len][rng.below(3)]), text: ["Ab ", "12", "x", "나B3", "The 글", " "][rng.below(6)].into() }],
+                17 | 18 => vec![EditCmd::SplitParagraph { at: spot([a, 0, len][rng.below(3)]) }],
+                19 => vec![EditCmd::JoinWithPrevious { at: spot(0) }],
+                // 두세 문단에 걸쳐 지운다.
+                20..=22 if cell.is_empty() => {
+                    let to = (k + 1 + rng.below(2)).min(lens.len() - 1);
+                    let end = rng.below(lens[to].0 + 1);
+                    vec![EditCmd::DeleteRange { from: at(k, a), to: at(to, if to == k { len } else { end }) }]
+                }
+                // 엔터를 치고 이어서 친다.
+                23 => {
+                    vec![EditCmd::SplitParagraph { at: spot(a) }, EditCmd::InsertText { at: { let mut t = spot(0); match t.cell.last_mut() { Some(c) => c.para += 1, None => t.para += 1 }; t }, text: "이어 on 5".into() }]
                 }
                 0..=2 if extra == 0 => vec![EditCmd::TableCreate { at: at(k, a.min(lens[k].0)), rows: 1 + rng.below(3) as u16, cols: 1 + rng.below(3) as u16 }],
                 3..=5 if extra == 0 => {
@@ -740,7 +832,7 @@ fn roam(mix: Mix, seeds: Vec<u64>) {
         }
         while m.undo(&id).unwrap().is_some() {}
         assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);
-        assert_eq!(std::fs::read(&path).unwrap(), orig, "씨앗 {seed}: 모두 되돌림");
+        assert!(std::fs::read(&path).unwrap() == orig, "씨앗 {seed}: 모두 되돌림");
         m.close(&id).unwrap();
     }
     eprintln!("받은 {took}, 거절 {refused}");

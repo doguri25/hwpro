@@ -39,6 +39,7 @@ use super::object::{self, Picture};
 use super::scan::{decode_text, local, Ev, EvKind, Walker};
 use super::table::{self, OdtTable, Widths};
 use crate::engine::looks::Looks;
+use crate::engine::md_pic::PicTurn;
 use crate::engine::BuildBlock;
 use crate::protocol::ErrorCode;
 
@@ -131,7 +132,8 @@ pub struct Frag {
     pub style: Option<String>,
     /// 목록 안의 문단이면 그 자리.
     pub list: Option<ListAt>,
-    /// 화면 글의 구간마다 (글자 수, 감싼 글자 스타일들). 문단·제목만 쓴다(화면의 모양, `look.rs`).
+    /// 화면 글의 구간마다 (글자 수, 감싼 글자 스타일들). 문단·제목만 쓴다(화면의 모양, `look.rs`). 글이 없으면 빈 줄에 보이는 스타일이
+    /// 있을 때만 길이 0인 구간 하나다.
     pub(super) runs: Vec<(u32, Chain)>,
 }
 
@@ -192,7 +194,7 @@ pub struct OdtMap {
     pub(super) ns: Namespaces,
     /// `office:text`가 빈 요소(`<office:text/>`)인가 — 본문을 넣을 자리가 없다.
     pub(super) no_body: bool,
-    /// 쪽·단을 나누는 문단 자동 스타일 → 부모 스타일 이름.
+    /// 쪽·단을 나누는 문단 자동 스타일.
     breaking: Breaking,
     /// `content.xml`만 바꾼 묶음을 다시 짓고 다른 항목이 그대로인지 열 때 해 보았는가. 거짓이면 고친 것을 저장할 수 없으므로
     /// `can_edit`·`can_write`가 늘 거절한다.
@@ -248,7 +250,15 @@ impl Manifest {
 
 /// 걸린 이름공간(접두어, URI).
 pub(super) type Namespaces = Arc<[(String, String)]>;
-type Breaking = Arc<HashMap<String, Option<String>>>;
+type Breaking = Arc<HashMap<String, Break>>;
+
+/// 쪽·단을 나누는 자동 스타일 하나.
+#[derive(Debug)]
+struct Break {
+    parent: Option<String>,
+    /// `style:style` 요소가 시작하는 자리.
+    at: usize,
+}
 
 /// 본문 스타일을 모를 때 쓰는 스타일(ODF의 기본 문단 스타일).
 pub(crate) const STANDARD: &str = "Standard";
@@ -334,13 +344,19 @@ impl OdtMap {
         let mut name = name;
         // 부모가 서로를 가리키는 잘못된 문서에서도 끝난다.
         for _ in 0..=self.breaking.len() {
-            match self.breaking.get(name) {
+            match self.breaking.get(name).map(|b| &b.parent) {
                 Some(Some(parent)) => name = parent,
                 Some(None) => return STANDARD.to_owned(),
                 None => return name.to_owned(),
             }
         }
         STANDARD.to_owned()
+    }
+
+    /// 쪽·단을 나누는 자동 스타일 `name`의 요소가 시작하는 자리. 그 부모까지 쪽을 나누는 드문 스타일은 `None`.
+    pub(super) fn break_at(&self, name: &str) -> Option<usize> {
+        let b = self.breaking.get(name)?;
+        b.parent.as_ref().is_none_or(|p| !self.breaking.contains_key(p)).then_some(b.at)
     }
 
     /// `parse`에서 다시 짓기 시험만 뺀 것(저장본을 다시 읽을 때 쓴다). `room`은 진짜 표로 읽을 칸 문단 수의 한도다. 저장본은 고치며
@@ -453,6 +469,11 @@ impl OdtMap {
     /// `spans[i]`가 그림 하나만 든 문단이면 그 그림.
     pub fn picture(&self, i: usize) -> Option<&Picture> {
         self.pictures.get(&i)
+    }
+
+    /// 그 그림이 잘리고 돌아간 모양. 바르게 옮길 수 없는 꼴이면 `None`이다.
+    pub(crate) fn picture_turn(&self, i: usize) -> Option<PicTurn> {
+        object::turn_of(&self.styles, self.picture(i)?)
     }
 
     /// 화면에 보일 그림들의 바이트(조각 → 바이트). `bytes`는 이 지도를 만든 묶음이다. 읽지 못한 것과 한도를 넘는 것은 들지 않는다.
@@ -668,7 +689,7 @@ struct Built {
     tables: Vec<usize>,
     ns: Vec<(String, String)>,
     no_body: bool,
-    breaking: HashMap<String, Option<String>>,
+    breaking: HashMap<String, Break>,
     widths: Widths,
     lists: Lists,
 }
@@ -679,19 +700,20 @@ fn table_key(name: &str) -> String {
 }
 
 /// 자동 스타일 묶음에서 쪽·단을 나누는 문단 스타일을 모은다(문서 머리의 여는 태그마다 부른다).
-/// `open`은 지금 열린 문단 스타일 (이름, 부모).
+/// `at`은 그 태그의 자리, `open`은 지금 열린 문단 스타일 (이름, 부모, 자리).
 fn note_break(
     name: &str,
     attrs: &[(String, String)],
-    open: &mut Option<(String, Option<String>)>,
-    breaking: &mut HashMap<String, Option<String>>,
+    at: usize,
+    open: &mut Option<(String, Option<String>, usize)>,
+    breaking: &mut HashMap<String, Break>,
 ) {
     let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim());
     let breaks = match name {
         "style:style" => {
             *open = match (get("style:family"), get("style:name")) {
-                (Some("paragraph"), Some(n)) => Some((n.to_owned(), get("style:parent-style-name").map(str::to_owned))),
-                (Some("table"), Some(n)) => Some((table_key(n), None)),
+                (Some("paragraph"), Some(n)) => Some((n.to_owned(), get("style:parent-style-name").map(str::to_owned), at)),
+                (Some("table"), Some(n)) => Some((table_key(n), None, at)),
                 _ => None,
             };
             get("style:master-page-name").is_some_and(|m| !m.is_empty())
@@ -701,8 +723,8 @@ fn note_break(
         }
         _ => false,
     };
-    if let (true, Some((n, parent))) = (breaks, open.as_ref()) {
-        breaking.insert(n.clone(), parent.clone());
+    if let (true, Some((n, parent, at))) = (breaks, open.as_ref()) {
+        breaking.insert(n.clone(), Break { parent: parent.clone(), at: *at });
     }
 }
 
@@ -742,7 +764,7 @@ fn build(xml: &str, styles: &Styles, shut: &BTreeSet<[u8; 32]>) -> Result<Built,
                     }
                 }
                 if before && names.iter().any(|n| n == "office:automatic-styles") {
-                    note_break(name, attrs, &mut open_style, &mut built.breaking);
+                    note_break(name, attrs, ev.range.start, &mut open_style, &mut built.breaking);
                     built.widths.note(name, attrs);
                 }
                 if !*empty {
@@ -987,7 +1009,7 @@ fn feed(b: &mut Building, ev: &Ev, xml: &str, body_depth: usize) -> Result<(), E
 
 /// 화면 글 모으기(머리 주석의 공백 규칙).
 #[derive(Default)]
-struct Collect {
+pub(super) struct Collect {
     out: String,
     /// 열린 문단(`text:p`·`text:h`) 수.
     para: usize,
@@ -1008,10 +1030,13 @@ struct Collect {
     /// `pending`인 공백이 든 스타일들.
     pending_chain: Chain,
     runs: Vec<(u32, Chain)>,
+    /// 마지막에 열린 span의 스타일들. 글이 없는 문단은 빈 줄이 이 모양이다(LibreOffice도 그렇게 읽고 쓴다).
+    hollow: Option<Chain>,
 }
 
 impl Collect {
-    fn skipped(name: &str) -> bool {
+    /// 화면 글에 나오지 않는 요소인가.
+    pub(super) fn skipped(name: &str) -> bool {
         name.starts_with("draw:")
             || name.starts_with("svg:")
             || name.starts_with("dr3d:")
@@ -1051,9 +1076,15 @@ impl Collect {
                 }
             }
             // 스타일이 없는 것도 넣는다: 닫힐 때 하나를 뺀다.
-            "text:span" | "text:a" if !empty => {
-                let name = attrs.iter().find(|(k, _)| k == "text:style-name").map_or("", |(_, v)| v).to_owned();
-                self.chain = self.chain.iter().cloned().chain([name]).collect();
+            "text:span" | "text:a" if !empty || (name == "text:span" && self.out.is_empty()) => {
+                let style = attrs.iter().find(|(k, _)| k == "text:style-name").map_or("", |(_, v)| v).to_owned();
+                let chain: Chain = self.chain.iter().cloned().chain([style]).collect();
+                if name == "text:span" && self.out.is_empty() {
+                    self.hollow = Some(chain.clone());
+                }
+                if !empty {
+                    self.chain = chain;
+                }
             }
             "text:s" if self.para > 0 => {
                 let n = attrs
@@ -1153,6 +1184,9 @@ impl Collect {
     }
 
     fn finish(&mut self) -> (String, Vec<(u32, Chain)>) {
+        if self.out.is_empty() {
+            self.runs = self.hollow.take().map(|c| (0, c)).into_iter().collect();
+        }
         (std::mem::take(&mut self.out), std::mem::take(&mut self.runs))
     }
 

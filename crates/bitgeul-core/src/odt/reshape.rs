@@ -531,7 +531,7 @@ pub(super) fn check_at(map: &OdtMap, frag: usize, edits: &OdtEdits, shape: &Tabl
                     return Err("새 칸");
                 }
                 if let Some(styles) = styles {
-                    let shown = |(f, i): (&&Frag, &Inks)| i.is_empty() || ink::matches(styles, f, &ink::settle(map.styles(), f.style.as_deref(), i));
+                    let shown = |(f, i): (&&Frag, &Inks)| i.is_empty() || ink::matches(styles, f, &ink::settle(styles, f.style.as_deref(), i));
                     if !frags.iter().zip(&s.inks).all(shown) {
                         return Err("새 칸의 모양");
                     }

@@ -15,14 +15,16 @@ pub mod scan;
 mod lists;
 mod reshape;
 mod weave;
+mod seen;
 mod table;
 pub mod write;
 
 pub use blank::new_doc;
 pub use blocks::{Model, OdtEdits, Regroup};
 pub use crate::engine::lists::{ListSpot, FRESH};
-pub(crate) use divide::{divide, Para, Rank, Run};
+pub(crate) use divide::{divide, models, Frame, Para, Rank, Run};
 pub(crate) use ink::untouched;
+pub(crate) use look::{sides, ASIAN};
 pub use ink::{Ink, Inks, Seat};
 pub use read::{
     ContentEntry, Frag, FragKind, OdtMap, OuterSpan, Span, CONTENT_XML, MANIFEST_XML, MAX_CONTENT_BYTES,
@@ -31,6 +33,7 @@ pub use read::{
 pub use scan::MAX_XML_DEPTH;
 pub use object::{NewFile, NewPicture, Object, Picture};
 pub use reshape::{ShapeCell, TableShape};
+pub use seen::Seen;
 pub use table::{GridCell, OdtCell, OdtTable};
 pub(crate) use blocks::{plain_ok, weaves};
 pub(crate) use read::STANDARD;

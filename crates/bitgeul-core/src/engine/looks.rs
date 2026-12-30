@@ -268,10 +268,12 @@ pub struct ParaLook {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BlockLook {
     pub para: usize,
-    /// (글자 수, 글자 모양). 비었으면 `rest`만 쓴다.
+    /// (글자 수, 글자 모양). 비었으면 `rest`만 쓴다. 글이 없는 문단의 빈 줄이 `rest`와 다르면 길이 0인 구간 하나다.
     pub runs: Vec<(u32, usize)>,
     /// 글이 없는 문단과 구간 뒤의 글자 모양.
     pub rest: usize,
+    /// 영문 쪽으로 본 `rest`.
+    pub rest_latin: usize,
 }
 
 /// 칸 하나에 입힐 모양.
@@ -334,6 +336,8 @@ pub struct PageLook {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Looks {
     pub chars: Vec<CharLook>,
+    /// 글자 모양마다 영문 쪽으로 본 것인가.
+    pub latin: Vec<bool>,
     pub paras: Vec<ParaLook>,
     /// 블록마다.
     pub blocks: Vec<FlowLook>,
@@ -438,6 +442,10 @@ pub(super) struct Seeds {
     beside: BTreeMap<u32, (u16, u32)>,
     /// `Looks::spare`.
     spare: Option<(u16, u32)>,
+    /// 표를 품은 문단의 (문단 모양, 글자 모양). 원문에서 표는 문단이 아니라 모양이 없다.
+    host: Option<(u16, u32)>,
+    /// 원본 문단마다 받은 (문단 모양, 빈 줄의 글자 모양). 빈 문단에 새 표를 놓았다 지우면 이 모양으로 돌아온다.
+    own: BTreeMap<u32, (u16, u32)>,
     /// 받은 모양을 옮긴 글자 모양마다 `Looks::chars`의 번호.
     chars: HashMap<usize, usize>,
     /// 그 글자 모양마다 문단의 바탕 모양.
@@ -448,6 +456,8 @@ pub(super) struct Seeds {
     pub(super) firsts: Vec<Vec<u32>>,
     /// `Looks::starts`.
     pub(super) starts: BTreeMap<u32, (ListSpot, u32)>,
+    /// (문단 모양, 영문의 바탕 모양)마다 한글의 바탕 모양. 글이 없는 문단은 한글의 것을 쓴다.
+    hangul: HashMap<(u16, u32), u32>,
 }
 
 /// 새 칸이 닮을 원본 칸 하나.
@@ -461,7 +471,7 @@ pub(super) struct Seed {
     valign: VerticalAlign,
 }
 
-fn bgr(rgb: u32) -> u32 {
+pub(super) fn bgr(rgb: u32) -> u32 {
     (rgb & 0xFF) << 16 | rgb & 0xFF00 | rgb >> 16 & 0xFF
 }
 
@@ -476,7 +486,7 @@ fn face(core: &mut DocumentCore, lang: usize, name: &str) -> Option<u16> {
 }
 
 /// `kind`의 기본 글자 모양 `base`에 `l`을 입힌 것.
-fn char_shape(core: &mut DocumentCore, base: &CharShape, l: &CharLook) -> CharShape {
+pub(super) fn char_shape(core: &mut DocumentCore, base: &CharShape, l: &CharLook) -> CharShape {
     let mut cs = CharShape { raw_data: None, shadow_type: 0, shadow_offset_x: CHAR_TAG, ..base.clone() };
     if let Some(s) = l.size {
         cs.base_size = s.clamp(100, 40_960);
@@ -515,7 +525,7 @@ fn char_shape(core: &mut DocumentCore, base: &CharShape, l: &CharLook) -> CharSh
     cs
 }
 
-fn para_shape(base: &ParaShape, l: &ParaLook, kind: ParaKind) -> ParaShape {
+pub(super) fn para_shape(base: &ParaShape, l: &ParaLook, kind: ParaKind) -> ParaShape {
     // rhwp의 문단 여백과 간격은 HU의 두 배로 적는다.
     let twice = |v: i32| v.clamp(-60_000, 60_000) * 2;
     let mut ps = ParaShape { raw_data: None, ..base.clone() };
@@ -654,12 +664,13 @@ impl<'a> Dress<'a> {
     /// 글을 넣은 문단 하나의 모양(모형만. 줄을 다시 재는 것은 부르는 쪽). `kind`는 문단의 종류다.
     fn shapes(&mut self, core: &mut DocumentCore, kind: ParaKind, l: &BlockLook, offsets: &[u32]) -> Result<(u16, Vec<CharShapeRef>), ErrorCode> {
         let rest = self.char_id(core, kind, l.rest)?;
+        let rest_latin = self.char_id(core, kind, l.rest_latin)?;
         let mut refs: Vec<CharShapeRef> = Vec::new();
         let mut at = 0usize;
         for (n, look) in &l.runs {
-            let Some(start) = offsets.get(at) else { break };
+            let Some(start) = offsets.get(at).or((*n == 0).then_some(&0)) else { break };
             let id = self.char_id(core, kind, *look)?;
-            self.seeds.rests.insert(id as usize, rest as usize);
+            self.seeds.rests.insert(id as usize, if self.looks.latin[*look] { rest_latin } else { rest } as usize);
             if refs.last().is_none_or(|r| r.char_shape_id != id) {
                 refs.push(CharShapeRef { start_pos: if at == 0 { 0 } else { *start }, char_shape_id: id });
             }
@@ -668,7 +679,9 @@ impl<'a> Dress<'a> {
         if refs.is_empty() {
             refs.push(CharShapeRef { start_pos: 0, char_shape_id: rest });
         }
-        Ok((self.para_id(core, kind, l.para)?, refs))
+        let pid = self.para_id(core, kind, l.para)?;
+        self.seeds.hangul.insert((pid, rest_latin), rest);
+        Ok((pid, refs))
     }
 
     /// 최상위 문단 `para`에 입힌다.
@@ -676,6 +689,7 @@ impl<'a> Dress<'a> {
         let offsets = core.document().sections[0].paragraphs[para].char_offsets.clone();
         let (pid, refs) = self.shapes(core, kind, l, &offsets)?;
         let new_page = self.looks.paras[l.para].new_page && para > 0;
+        self.seeds.own.insert(para as u32, (pid, refs[0].char_shape_id));
         let p = &mut core.document_mut().sections[0].paragraphs[para];
         (p.para_shape_id, p.char_shapes) = (pid, refs);
         if new_page {
@@ -745,6 +759,7 @@ impl<'a> Dress<'a> {
             let ids = (self.para_id(core, ParaKind::Body, l.para)?, self.char_id(core, ParaKind::Body, l.rest)?);
             self.seeds.beside.insert(block as u32, ids);
         }
+        self.seeds.host = build::ids_of(core, ParaKind::Body);
         if let Some((para, rest)) = self.looks.spare {
             self.seeds.spare = Some((self.para_id(core, ParaKind::Body, para)?, self.char_id(core, ParaKind::Body, rest)?));
         }
@@ -753,7 +768,8 @@ impl<'a> Dress<'a> {
 }
 
 impl DocEngine {
-    /// 본문이나 표 칸의 문단 하나의 글자마다 모양(이어진 같은 모양끼리 묶은 것). 받은 모양이 아닌 글자는 `None`이다.
+    /// 본문이나 표 칸의 문단 하나의 글자마다 모양(이어진 같은 모양끼리 묶은 것). 받은 모양이 아닌 글자는 `None`이다. 글이 없는 문단은 빈
+    /// 줄의 모양 하나를 길이 0으로 준다.
     pub(crate) fn shades(&self, at: &TextPos) -> Vec<(u32, Option<Shade>)> {
         let Some(p) = super::marks::para(&self.core, at) else { return Vec::new() };
         let shapes = &self.core.document().doc_info.char_shapes;
@@ -770,6 +786,9 @@ impl DocEngine {
                 _ => out.push((1, of(id))),
             }
             last = Some(id);
+        }
+        if let (true, Some(r)) = (out.is_empty(), p.char_shapes.first()) {
+            out.push((0, of(r.char_shape_id)));
         }
         out
     }
@@ -842,7 +861,8 @@ impl DocEngine {
         changed
     }
 
-    /// 새 표의 칸 문단은 rhwp의 기본 모양으로 생긴다. 표 가까이의 본문처럼 보이게 한다. 한 번 맞춘 문단은 사용자의 것이라 다시 건드리지 않는다.
+    /// 새 표의 칸 문단은 rhwp의 기본 모양으로 생긴다. 표 가까이의 본문처럼 보이게 한다. 한 번 맞춘 문단은 사용자의 것이라 다시 건드리지 않는다. 표를
+    /// 품은 문단은 받은 표의 것과 같게 한다: 저장본에는 표만 있고 문단이 없다.
     fn dress_new_tables(&mut self) -> bool {
         let n = if self.looked { self.core.document().sections.first().map_or(0, |s| s.paragraphs.len()) } else { 0 };
         let mut changed = false;
@@ -850,6 +870,14 @@ impl DocEngine {
             let Some(control) = self.table_control(p as u32).map(|c| c as usize) else { continue };
             if matches!(self.orig_para(0, p as u32), Ok(Some(block)) if self.keeps_table(p as u32, block)) {
                 continue;
+            }
+            if let Some((pid, cid)) = self.seeds.host {
+                let host = &mut self.core.document_mut().sections[0].paragraphs[p];
+                if host.para_shape_id != pid && host.text.is_empty() {
+                    (host.para_shape_id, host.char_shapes) = (pid, vec![CharShapeRef { start_pos: 0, char_shape_id: cid }]);
+                    host.line_segs.clear();
+                    changed = true;
+                }
             }
             let doc = self.core.document();
             let shapes = &doc.doc_info.char_shapes;
@@ -879,10 +907,12 @@ impl DocEngine {
         let mut changed = false;
         let mut above = None;
         for p in 0..n {
+            let mut own = None;
             if let Ok(Some(block)) = self.orig_para(0, p as u32) {
                 above = self.seeds.beside.get(&block).copied();
-                // 표를 지운 자리의 빈 문단은 새 문단이다.
-                let gone = self.seeds.cells.contains_key(&block) && !self.has_table(p as u32);
+                // 표를 지운 자리의 빈 문단은 새 문단이다. 받은 빈 문단에 놓았던 새 표를 지웠으면 받은 문단이다.
+                own = self.seeds.own.get(&block).copied();
+                let gone = (own.is_some() || self.seeds.cells.contains_key(&block)) && !self.has_table(p as u32);
                 if !gone || !self.core.document().sections[0].paragraphs[p].text.is_empty() {
                     continue;
                 }
@@ -892,21 +922,86 @@ impl DocEngine {
             let kind = doc.doc_info.para_shapes.get(usize::from(para.para_shape_id)).map(tagged);
             let plain = kind == Some(None) || (kind == Some(Some(ParaKind::Body)) && para.text.is_empty() && above.is_some());
             let table = para.controls.iter().any(|c| matches!(c, Control::Table(_)));
-            let Some((pid, cid)) = (plain && !table).then(|| above.or_else(|| nearest(&self.core, 0, p, ParaKind::Body)).or(self.journal.spare)).flatten() else { continue };
+            if own.is_some() && kind != Some(None) {
+                continue;
+            }
+            let Some((pid, cid)) = (plain && !table).then(|| own.or(above).or_else(|| nearest(&self.core, 0, p, ParaKind::Body)).or(self.journal.spare)).flatten() else { continue };
             if para.para_shape_id == pid && matches!(para.char_shapes.as_slice(), [r] if r.char_shape_id == cid) {
                 continue;
             }
             let para = &mut self.core.document_mut().sections[0].paragraphs[p];
             (para.para_shape_id, para.char_shapes) = (pid, vec![CharShapeRef { start_pos: 0, char_shape_id: cid }]);
+            // 옛 모양으로 잰 줄은 남기지 않는다. 다시 짤 때 새로 잰다.
+            para.line_segs.clear();
             changed = true;
+        }
+        changed
+    }
+
+    /// 글 끝을 지운 문단에는 지운 글자의 모양이 글 뒤에 남아 줄 높이를 키운다. 원문에는 글 뒤의 모양이 없으므로 뗀다. 빈 문단에는 하나만 둔다.
+    fn trim_tails(&mut self) -> bool {
+        if !self.looked {
+            return false;
+        }
+        fn trim(p: &mut Paragraph) -> bool {
+            let holds = p.text.is_empty() && p.controls.iter().any(|c| matches!(c, Control::Table(_) | Control::Picture(_)));
+            let keep = p.char_offsets.last().map_or(1, |end| p.char_shapes.iter().take_while(|r| r.start_pos <= *end).count().max(1));
+            if holds || p.char_shapes.len() <= keep {
+                return false;
+            }
+            p.char_shapes.truncate(keep);
+            true
+        }
+        let mut changed = false;
+        for p in self.core.document_mut().sections.iter_mut().take(1).flat_map(|s| &mut s.paragraphs) {
+            if trim(p) {
+                p.line_segs.clear();
+                changed = true;
+            }
+            for c in &mut p.controls {
+                let Control::Table(t) = c else { continue };
+                for p in t.cells.iter_mut().flat_map(|c| &mut c.paragraphs) {
+                    changed |= trim(p);
+                }
+            }
+        }
+        changed
+    }
+
+    /// 그림만 든 문단에는 저장본에 글자 모양을 적을 데가 없다. 글 가운데에서 갈라져 나온 문단이면 앞 글자의 모양 대신 문단의 바탕 모양을 둔다.
+    fn dress_picture_paras(&mut self) -> bool {
+        if !self.looked {
+            return false;
+        }
+        let doc = self.core.document_mut();
+        let shapes = &doc.doc_info.char_shapes;
+        let mut changed = false;
+        for p in doc.sections.iter_mut().take(1).flat_map(|s| &mut s.paragraphs) {
+            if !p.text.is_empty() || !p.controls.iter().any(|c| matches!(c, Control::Picture(_))) {
+                continue;
+            }
+            let Some(cs) = p.char_shapes.first().and_then(|r| shapes.get(r.char_shape_id as usize)) else { continue };
+            if tag_of(cs).is_none() {
+                continue;
+            }
+            let rest = cs.shadow_color >> 16;
+            // 제목 앞에 놓은 그림처럼 문단의 모양까지 바뀌었으면 바뀐 모양의 바탕이다.
+            let hangul = &self.seeds.hangul;
+            let rest = hangul.get(&(p.para_shape_id, rest)).copied().or_else(|| hangul.iter().filter(|(k, _)| k.0 == p.para_shape_id).min().map(|(_, v)| *v)).unwrap_or(rest);
+            if !matches!(p.char_shapes.as_slice(), [r] if r.char_shape_id == rest) {
+                p.char_shapes = vec![CharShapeRef { start_pos: 0, char_shape_id: rest }];
+                p.line_segs.clear();
+                changed = true;
+            }
         }
         changed
     }
 
     /// 새 칸과 새 문단을 저장본이 보일 모양으로 둔다. 배치가 끝나기 전에 부른다.
     pub(super) fn dress_new(&mut self) {
-        let cells = self.dress_new_cells();
-        if self.dress_new_paras() || cells {
+        let changed = self.dress_new_cells() | self.trim_tails();
+        let changed = self.dress_new_paras() | changed;
+        if self.dress_picture_paras() | changed {
             if let Err(e) = self.core.refresh_section_native(0) {
                 eprintln!("빛글: 새 칸 모양 맞추기 실패: {e}");
             }
@@ -914,7 +1009,7 @@ impl DocEngine {
     }
 }
 
-fn line_type(k: StrokeKind) -> BorderLineType {
+pub(super) fn line_type(k: StrokeKind) -> BorderLineType {
     match k {
         StrokeKind::Solid => BorderLineType::Solid,
         StrokeKind::Dash => BorderLineType::Dash,
@@ -924,7 +1019,7 @@ fn line_type(k: StrokeKind) -> BorderLineType {
 }
 
 /// 굵기에 가장 가까운 한글의 선 굵기 번호(0.1mm부터 5mm까지).
-fn width_index(hu: u32) -> u8 {
+pub(super) fn width_index(hu: u32) -> u8 {
     const MM100: [i64; 16] = [10, 12, 15, 20, 25, 30, 40, 50, 60, 70, 100, 150, 200, 300, 400, 500];
     let want = i64::from(hu) * 2540 / 7200;
     (0u8..).zip(MM100).min_by_key(|(_, w)| (w - want).abs()).map_or(0, |(i, _)| i)

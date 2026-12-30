@@ -127,8 +127,8 @@ pub struct SourceMap {
     src: String,
     blocks: Vec<Block>,
     links: Vec<String>,
-    crlf_count: usize,
-    lf_count: usize,
+    /// 줄 끝의 수: CRLF, LF, 홀로 CR.
+    eols: [usize; 3],
 }
 
 impl SourceMap {
@@ -172,8 +172,7 @@ impl SourceMap {
             src,
             blocks,
             links,
-            crlf_count: crlf,
-            lf_count: lf + cr,
+            eols: [crlf, lf, cr],
         };
         if !map.covers_exactly() {
             return Err(ErrorCode::Corrupt);
@@ -215,10 +214,13 @@ impl SourceMap {
         &self.links
     }
 
-    /// 새 조각에 쓸 줄 끝: 문서에서 더 많이 쓴 것.
+    /// 새 조각에 쓸 줄 끝: 문서에서 가장 많이 쓴 것. 줄 끝이 없는 문서면 LF다.
     pub fn new_line(&self) -> &'static str {
-        if self.crlf_count > self.lf_count {
+        let [crlf, lf, cr] = self.eols;
+        if crlf > lf && crlf >= cr {
             "\r\n"
+        } else if cr > lf {
+            "\r"
         } else {
             "\n"
         }

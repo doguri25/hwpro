@@ -743,3 +743,78 @@ fn task_lists_are_edited_in_place() {
     let back = read();
     assert!(back == src || e.m.undo(&id).unwrap().is_some(), "{back}");
 }
+
+/// `src`에 `cmds`를 하나씩 넣고 저장한다: 디스크, 원문 보기의 줄(고친 줄이면 앞에 `*`), 새로 연 문단을 준다. 되돌리면 처음 바이트다.
+fn typed(e: &Env, src: &str, cmds: Vec<EditCmd>) -> (String, Vec<String>, Vec<String>) {
+    let path = e.put("줄끝.md", src.as_bytes());
+    let id = e.open(&path);
+    for c in cmds {
+        e.edit(&id, vec![c]).unwrap();
+    }
+    let source = e.m.source(&id).unwrap_or_else(|x| panic!("{src:?}: 원문 보기 {x:?}"));
+    let lines = source.lines.iter().map(|l| format!("{}{}", if l.changed { "*" } else { "" }, l.text)).collect();
+    assert!(matches!(e.save(&id), SaveState::Saved), "{src:?}: {:?}", e.save(&id));
+    let disk = std::fs::read_to_string(&path).unwrap();
+    let again = e.open(&e.put("다시.md", disk.as_bytes()));
+    let texts = e.texts(&again);
+    assert_eq!(texts, e.texts(&id), "{src:?}: 화면과 저장본");
+    e.m.close(&again).unwrap();
+    while e.m.undo(&id).unwrap().is_some() {}
+    e.save(&id);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), src, "되돌리면 처음 바이트");
+    e.m.close(&id).unwrap();
+    (disk, lines, texts)
+}
+
+fn ins(para: u32, offset: u32, text: &str) -> EditCmd {
+    EditCmd::InsertText { at: pos(para, offset), text: text.into() }
+}
+
+/// 빈칸만 든 줄로 된 파일에 친 글도 저장된다. 글 뒤에 남은 빈칸은 줄바꿈 표시가 되므로 떼고, 다른 줄은 그대로다.
+#[test]
+fn typing_into_a_blank_file_is_saved() {
+    let e = env();
+    for (src, want) in [
+        ("", "안녕"),
+        ("\n", "안녕\n"),
+        ("  \n", "안녕\n"),
+        ("\t\n", "안녕\n"),
+        ("\u{feff}  \n", "\u{feff}안녕\n"),
+        ("  \n\n", "안녕\n\n"),
+        ("  \n  \n", "안녕\n  \n"),
+        ("  \r\n\r\n", "안녕\r\n\r\n"),
+        ("  \r", "안녕\r"),
+    ] {
+        assert_eq!(typed(&e, src, vec![ins(0, 0, "안녕")]).0, want, "{src:?}");
+        let more = typed(&e, src, vec![ins(0, 0, "안녕"), EditCmd::SplitParagraph { at: pos(0, 2) }, ins(1, 0, "하세요")]);
+        assert_eq!(more.2, ["안녕", "하세요"], "{src:?}: {more:?}");
+    }
+}
+
+/// 새 줄은 그 파일에 있는 줄 끝으로 쓴다. 줄 끝이 CR뿐인 파일도 저장되고, 원문 보기가 줄마다 나뉜다.
+#[test]
+fn new_lines_use_the_line_ends_of_the_file() {
+    let e = env();
+    let enter = |p: u32, o: u32| vec![EditCmd::SplitParagraph { at: pos(p, o) }, ins(p + 1, 0, "새 문단")];
+    for (src, cmds, want) in [
+        ("가\r\r나", enter(1, 1), "가\r\r나\r\r새 문단"),
+        ("가\r\r나\r", enter(1, 1), "가\r\r나\r\r새 문단\r"),
+        ("가\r\r나", enter(0, 1), "가\r\r새 문단\r\r나"),
+        ("- a\r- b", enter(1, 1), "- a\r- b\r- 새 문단"),
+        ("# 제\r\r본문", enter(1, 2), "# 제\r\r본문\r\r새 문단"),
+        ("가\r\r나", vec![ins(1, 1, "\n"), ins(1, 2, "다음")], "가\r\r나\\\r다음"),
+        ("가\n\n나", enter(1, 1), "가\n\n나\n\n새 문단"),
+        ("가\r\n\r\n나", enter(1, 1), "가\r\n\r\n나\r\n\r\n새 문단"),
+        // 줄바꿈이 두 번 바뀐 파일.
+        ("가\r\r\n\r\r\n나", enter(1, 1), "가\r\r\n\r\r\n나\r\n\r\n새 문단"),
+    ] {
+        let (disk, lines, _) = typed(&e, src, cmds);
+        assert_eq!(disk, want, "{src:?}");
+        let split: Vec<&str> = want.strip_suffix('\r').unwrap_or(want).split('\n').flat_map(|l| l.strip_suffix('\r').unwrap_or(l).split('\r')).collect();
+        let plain: Vec<&str> = lines.iter().map(|l| l.trim_start_matches('*')).collect();
+        assert_eq!(plain, split, "{src:?}");
+        // 고친 표시는 새로 쓴 줄에만 붙는다.
+        let marked: Vec<&str> = lines.iter().filter_map(|l| l.strip_prefix('*')).collect();
+        assert!(marked.iter().all(|l| !l.starts_with('가') && !l.starts_with('#')) && !marked.is_empty(), "{src:?}: {lines:?}");
+    }
+}

@@ -869,10 +869,14 @@ pub fn write(map: &SourceMap, edits: &MdEdits) -> Result<Vec<u8>, ErrorCode> {
     }
     let sep = doc.fold(tail.clone());
     let kept = tail.len() == 1 && exps.last().is_none_or(|e| e.what.stays());
+    let ended = !sep.eol.is_empty();
     let mut end: Vec<&[u8]> = std::iter::once(sep.eol).chain(sep.mids).filter(|l| !l.is_empty()).collect();
     if !kept {
         if exps.is_empty() {
             end.retain(|l| !is_blank_line(l));
+        } else if let Some(l) = end.first_mut().filter(|l| !ended && is_blank_line(l)) {
+            // 조각이 없던 문서의 첫 줄은 새 글 바로 뒤에 붙는다. 그 줄의 빈칸은 글 뒤의 빈칸이 되므로 줄바꿈만 남긴다.
+            *l = &l[trim_eol(l).len()..];
         }
         if !map.final_newline {
             // 끝 줄바꿈이 없던 문서: 빈 줄과 마지막 줄바꿈을 뗀다.

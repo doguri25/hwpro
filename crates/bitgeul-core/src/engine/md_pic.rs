@@ -10,7 +10,7 @@ use rhwp::DocumentCore;
 
 use super::picture;
 use super::{DocEngine, EngineError};
-use crate::protocol::{ErrorCode, PicRef, Placement};
+use crate::protocol::{ErrorCode, PicCrop, PicRef, PicShape, Placement, PICTURE_CROP_FULL};
 
 /// 지을 그림 하나.
 #[derive(Debug, Clone)]
@@ -22,12 +22,41 @@ pub(crate) struct BuildPic {
     pub alt: String,
     /// 원문에 적힌 크기(HU). 없으면 픽셀에서 정한다.
     pub size: Option<(u32, u32)>,
+    /// 자르고 돌리고 뒤집은 것. `size`는 자른 뒤, 돌리기 전의 크기이고, 자른 변은 뒤집기 전의 그림에서 센다.
+    pub shape: Option<PicShape>,
+}
+
+/// 원문이 그림을 자르고 돌린 것(ODT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PicTurn {
+    /// 위, 오른쪽, 아래, 왼쪽에서 잘라 낸 길이(HU). 원래 그림의 실제 크기에 견준 값이다.
+    pub cut: [i32; 4],
+    /// 시계 방향 각도(0~359).
+    pub angle: u32,
+    pub mirrored: bool,
+}
+
+impl BuildPic {
+    /// `turn`을 입힌 것. 남는 것이 없게 자르거나 크기를 모르면 None.
+    pub fn turned(mut self, turn: &PicTurn) -> Option<BuildPic> {
+        if *turn == (PicTurn { cut: [0; 4], angle: 0, mirrored: false }) {
+            return Some(self);
+        }
+        self.size?;
+        let (x, y) = super::picture_store::per_inch(&self.bytes);
+        let (w, h) = (f64::from(self.width_px) / x * 7200.0, f64::from(self.height_px) / y * 7200.0);
+        let part = |cut: i32, full: f64| (f64::from(cut) / full * f64::from(PICTURE_CROP_FULL)).round() as u32;
+        let [top, right, bottom, left] = turn.cut;
+        let crop = PicCrop { left: part(left, w), top: part(top, h), right: part(right, w), bottom: part(bottom, h) };
+        self.shape = Some(PicShape { crop: Some(crop), angle: turn.angle, flip: crate::protocol::PicFlip { horz: turn.mirrored, vert: false } });
+        super::crop::precheck(Some(&crop), Some(turn.angle)).then_some(self)
+    }
 }
 
 /// 바이트를 가려 지을 그림으로. 그릴 수 없는 형식이면 None.
 pub(crate) fn build_pic(bytes: Vec<u8>, alt: &str) -> Option<BuildPic> {
     let (format, width_px, height_px) = super::picture_store::sniff(&bytes).ok()?;
-    Some(BuildPic { bytes: Arc::from(bytes), ext: super::picture_store::ext_of(format), width_px, height_px, alt: alt.to_owned(), size: None })
+    Some(BuildPic { bytes: Arc::from(bytes), ext: super::picture_store::ext_of(format), width_px, height_px, alt: alt.to_owned(), size: None, shape: None })
 }
 
 fn picture_in(core: &DocumentCore, para: usize) -> Option<(usize, &Picture)> {
@@ -43,7 +72,9 @@ pub(super) fn place(core: &mut DocumentCore, para: usize, pic: &BuildPic, max: u
         .map_err(super::build::fail)?;
     let control = picture::control_idx(&put).ok_or(ErrorCode::EditFailed)?;
     let r = PicRef { section: 0, para: para as u32, cell: Vec::new(), control };
-    picture::place_new(core, &r, Placement::Inline).map_err(|e: EngineError| e.code)
+    picture::place_new(core, &r, Placement::Inline)
+        .and_then(|()| pic.shape.map_or(Ok(()), |s| picture::shape_new(core, &r, (w, h), &s)))
+        .map_err(|e: EngineError| e.code)
 }
 
 /// 문단에 든 그림의 지금 모습.
@@ -51,7 +82,7 @@ pub(super) fn place(core: &mut DocumentCore, para: usize, pic: &BuildPic, max: u
 pub(crate) struct PicNow {
     pub control: u32,
     pub bin: u16,
-    /// 크기(HU).
+    /// 크기(HU). 돌아간 그림은 바로 세운 크기다.
     pub width: u32,
     pub height: u32,
 }
@@ -76,7 +107,8 @@ impl DocEngine {
     /// 구역 0의 최상위 문단 `para`에 든 그림.
     pub(crate) fn picture_now(&self, para: u32) -> Option<PicNow> {
         let (control, p) = picture_in(&self.core, para as usize)?;
-        Some(PicNow { control: control as u32, bin: p.image_attr.bin_data_id, width: p.common.width, height: p.common.height })
+        let (width, height) = super::crop::upright(p);
+        Some(PicNow { control: control as u32, bin: p.image_attr.bin_data_id, width, height })
     }
 
     /// 그림 표 번호의 바이트.
