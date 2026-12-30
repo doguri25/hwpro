@@ -19,7 +19,8 @@ const SANS = ['Malgun Gothic', '맑은 고딕', 'Apple SD Gothic Neo', 'HCR Dotu
 const ALSO: Readonly<Record<string, string>> = {
   굴림: 'Gulim', 돋움: 'Dotum', 바탕: 'Batang', 굴림체: 'GulimChe', 함초롬바탕: 'HCR Batang', 함초롬돋움: 'HCR Dotum', '맑은 고딕': 'Malgun Gothic',
 };
-const SERIF_NAME = /바탕|명조|궁서|batang|myeongjo|myungjo|gungsuh|times|georgia|palatino|(?<!sans.*)serif/i;
+// 'sans' 뒤의 serif는 세지 않는다. 뒤돌아보기 정규식은 사파리 16.4부터라, 그보다 옛 맥 13에서는 화면이 통째로 뜨지 않는다.
+const SERIF_NAME = /바탕|명조|궁서|batang|myeongjo|myungjo|gungsuh|times|georgia|palatino|^(?:(?!sans).)*serif/i;
 
 /** 종이가 그 글꼴을 찾는 차례. 문서 엔진의 대체 목록에서 한글 글꼴만 옮긴 것이다. */
 export function familiesFor(name: string): string[] {
