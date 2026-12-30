@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::{CoreConfig, SaveTiming};
-use bitgeul_core::protocol::{CellStep, CharProps, DocStatus, EditCmd, ErrorCode, PicRef, Placement, SaveState, TableRef, TextPos};
+use bitgeul_core::protocol::{BlockKind, CellStep, CharProps, DocStatus, EditCmd, ErrorCode, PicRef, Placement, SaveState, TableRef, TextPos};
 use bitgeul_core::session::DocManager;
-use bitgeul_core::testkit::{make_odt_with_styles, odt_content_xml, png_bytes};
+use bitgeul_core::testkit::{make_odt_with_styles, odt_content_xml, outline, png_bytes};
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::{LineSpacingType, UnderlineType};
@@ -146,10 +146,15 @@ fn autos() -> String {
 
 /// `even`이면 한글과 영문의 기본 크기가 같다.
 fn doc_of(body: &str, even: bool) -> Vec<u8> {
+    doc_with(body, even, "")
+}
+
+/// 위와 같고 자동 스타일에 `more`를 더한다.
+fn doc_with(body: &str, even: bool, more: &str) -> Vec<u8> {
     let styles = if even { styles().replace("10.5pt", "12pt").replace("200%", "140%") } else { styles() };
     let bytes = make_odt_with_styles("@", &styles);
     // `content.xml`만 자동 스타일을 넣은 것으로 바꾼다.
-    let xml = odt_content_xml(body).replace("<office:automatic-styles/>", &format!("<office:automatic-styles>{}</office:automatic-styles>", autos()));
+    let xml = odt_content_xml(body).replace("<office:automatic-styles/>", &format!("<office:automatic-styles>{}{more}</office:automatic-styles>", autos()));
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for i in 0..z.len() {
@@ -481,10 +486,14 @@ fn mismatch(m: &DocManager, id: &str, path: &Path) -> Option<String> {
     let (now, then) = (with(m, id, view), with(m, &again, view));
     let xml = content(&std::fs::read(&copy).unwrap());
     let (have, got) = (with(m, id, things), with(m, &again, things));
+    let (heads, read) = (with(m, id, outline), with(m, &again, outline));
     let off: Vec<_> = now.iter().zip(&then).filter(|(a, b)| a != b).collect();
     m.close(&again).unwrap();
     if have != got {
         return Some(format!("{have:#?}\n{got:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]));
+    }
+    if heads != read {
+        return Some(format!("{heads:#?}\n{read:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]));
     }
     (now != then).then(|| format!("{off:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]))
 }
@@ -531,7 +540,7 @@ fn random_looks_always_save_and_read_back() {
     // 씨앗을 주지 않으면 앞서 어긋남을 찾아낸 것들도 돈다.
     let start: Option<u64> = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok());
     let found: &[u64] = if start.is_none() { &[2010, 3007, 10010, 20006, 30009, 200011] } else { &[] };
-    roam(false, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
+    roam(Mix::Looks, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
 }
 
 /// 위와 같고 그림과 새 표를 넣고 지우는 일도 섞는다. 받은 문서에도 그림이 있다.
@@ -540,21 +549,92 @@ fn random_objects_always_save_and_read_back() {
     let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
     let start: Option<u64> = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok());
     let found: &[u64] = &[];
-    roam(true, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
+    roam(Mix::Objects, (start.unwrap_or(1)..start.unwrap_or(1) + rounds).chain(found.iter().copied()).collect());
+}
+
+/// 위와 같고 글머리표와 번호 목록을 만들고 푸는 일을 섞는다. 받은 문서에도 겹 목록과 정한 번호, 풀 수 없는 목록이 있다.
+#[test]
+fn random_lists_always_save_and_read_back() {
+    let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    let start: u64 = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    roam(Mix::Lists, (start..start + rounds).collect());
+}
+
+/// 한글과 영문의 기본 크기가 다른 문서(LibreOffice의 새 문서가 그렇다)에서 항목에 영문과 숫자를 쳐도 저장본의 크기가 화면과 같다.
+#[test]
+#[ignore = "가지 next-d11의 글자 크기 고침(df62d1d0)을 합친 뒤에 켠다: 본문에서도 같은 흠이다"]
+fn latin_letters_typed_in_an_item_read_back() {
+    let (m, dir, _data) = env();
+    let path = dir.path().join("글.odt");
+    let item = |t: &str| format!("<text:list-item>{}</text:list-item>", p("Standard", t));
+    let body = format!("{}<text:list text:style-name=\"L1\">{}{}</text:list>{}", p("Standard", "앞"), item("하나"), item("둘 two"), p("Standard", "뒤"));
+    std::fs::write(&path, doc_with(&body, false, &list_styles())).unwrap();
+    let id = open(&m, &path);
+    let same = |step: &str| assert_eq!(mismatch(&m, &id, &path), None, "{step}");
+    let type_in = |k: usize, o: usize, text: &str| m.edit(&id, vec![EditCmd::InsertText { at: at(k, o), text: text.into() }]).unwrap();
+    type_in(1, 2, " ab 12");
+    same("항목에 친 글");
+    m.edit(&id, vec![EditCmd::SplitParagraph { at: at(2, 5) }]).unwrap();
+    type_in(3, 0, "c 3 다");
+    same("새 항목에 친 글");
+    m.edit(&id, vec![EditCmd::SetBlockKind { start: at(4, 0), end: at(4, 0), block: BlockKind::Bullet }]).unwrap();
+    type_in(4, 1, "d4");
+    same("새 목록에 친 글");
+}
+
+/// 무작위 시험에 글과 글자 모양 말고 섞을 것.
+#[derive(Clone, Copy, PartialEq)]
+enum Mix {
+    Looks,
+    Objects,
+    Lists,
+}
+
+/// 글머리표와 번호가 섞인 목록 스타일. 둘째는 자리를 새 방식으로 정한다.
+fn list_styles() -> String {
+    let place = |n: u32| format!("<style:list-level-properties text:space-before=\"{n}cm\" text:min-label-width=\"0.6cm\"/>");
+    let align = "<style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\"><style:list-level-label-alignment text:label-followed-by=\"listtab\" fo:text-indent=\"-0.6cm\" fo:margin-left=\"1.6cm\"/></style:list-level-properties>";
+    let num = |n: u32, f: &str, end: &str, more: &str, at: &str| format!("<text:list-level-style-number text:level=\"{n}\" style:num-suffix=\"{end}\" style:num-format=\"{f}\"{more}>{at}</text:list-level-style-number>");
+    let dot = |n: u32, c: &str, at: &str| format!("<text:list-level-style-bullet text:level=\"{n}\" text:bullet-char=\"{c}\">{at}</text:list-level-style-bullet>");
+    [
+        &format!("<text:list-style {NS} style:name=\"L1\">"),
+        &num(1, "1", ".", "", &place(1)),
+        &num(2, "가, 나, 다, ...", ")", " text:start-value=\"2\"", &place(2)),
+        &format!("</text:list-style><text:list-style {NS} style:name=\"L2\">"),
+        &dot(1, "•", align),
+        &dot(2, "◦", align),
+        "</text:list-style>",
+    ]
+    .concat()
 }
 
 const FRAME: &str = "<draw:frame draw:name=\"사진\" text:anchor-type=\"as-char\" svg:width=\"3cm\" svg:height=\"2cm\" draw:z-index=\"0\"><draw:image xlink:href=\"Pictures/a.png\" xlink:type=\"simple\"/><svg:desc>설명 &amp; 글</svg:desc></draw:frame>";
 
-fn roam(objects: bool, seeds: Vec<u64>) {
+fn roam(mix: Mix, seeds: Vec<u64>) {
+    let (objects, lists) = (mix == Mix::Objects, mix == Mix::Lists);
     let (m, dir, _data) = env();
     let list = "<text:list><text:list-item><text:p text:style-name=\"Standard\">목록</text:p></text:list-item></text:list>";
     let heading = format!("<text:h text:style-name=\"Heading\" text:outline-level=\"2\">제목 {} 끝</text:h>", span("T2", "기운"));
     let body = sample() + list + &p("P1", &format!("{}{}", span("T1", "가"), span("T2", "나 다"))) + &heading + &p("Standard", "") + &p("Standard", &format!("끝{}", span("T1", "글")));
     let body = if objects { body.replace(list, &(p("P1", FRAME) + list + &p("Standard", FRAME))) } else { body };
+    let nest = format!(
+        "<text:list text:style-name=\"L1\" xml:id=\"n1\"><text:list-item>{}{}<text:list><text:list-item>{}</text:list-item><text:list-item>{}</text:list-item></text:list></text:list-item><text:list-item text:start-value=\"4\">{}</text:list-item></text:list>",
+        p("Standard", &format!("하나 {}", span("T1", "굵은"))),
+        p("P1", "하나에 이어"),
+        p("Standard", "안 하나"),
+        p("P1", &span("T2", "안 둘")),
+        p("Standard", "넷"),
+    );
+    let dots = format!("<text:list text:style-name=\"L2\"><text:list-item>{}</text:list-item></text:list>", p("Standard", "점 abc 12"));
+    let body = if lists { body.replace(list, &(nest + list + &dots)) } else { body };
     let (mut took, mut refused) = (0, 0);
     for seed in seeds {
         let path = dir.path().join(format!("{seed}.odt"));
-        let orig = if objects { with_picture(doc_of(&body, true)) } else { doc_of(&body, true) };
+        let orig = match mix {
+            Mix::Looks => doc_of(&body, true),
+            Mix::Objects => with_picture(doc_of(&body, true)),
+            Mix::Lists => doc_with(&body, true, &list_styles()),
+        };
         std::fs::write(&path, &orig).unwrap();
         let id = open(&m, &path);
         let mut rng = Rng(0x5851_F42D_4C95_7F2D ^ (seed * 7919));
@@ -593,8 +673,14 @@ fn roam(objects: bool, seeds: Vec<u64>) {
                 _ => CharProps { ratio: Some([80, 100, 150][rng.below(3)]), ..CharProps::default() },
             };
             let extra = if objects { rng.below(3) } else { 9 };
+            let turn = lists && rng.below(4) == 0;
             let picture = PicRef { section: 0, para: k as u32, cell: vec![], control };
             let cmds = match rng.below(14) {
+                n if turn => {
+                    let to = (k + rng.below(3)).min(lens.len() - 1);
+                    let block = [BlockKind::Bullet, BlockKind::Number, BlockKind::Number, BlockKind::Body][n % 4];
+                    vec![EditCmd::SetBlockKind { start: at(k, 0), end: at(to, 0), block }]
+                }
                 0..=2 if extra == 0 => vec![EditCmd::TableCreate { at: at(k, a.min(lens[k].0)), rows: 1 + rng.below(3) as u16, cols: 1 + rng.below(3) as u16 }],
                 3..=5 if extra == 0 => {
                     let name = m.put_picture_bytes(&id, png_bytes(40 + rng.below(2) as u32, 30)).unwrap().name;

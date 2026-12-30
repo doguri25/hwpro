@@ -294,7 +294,8 @@ fn nothing_left_is_not_found() {
     assert_eq!(ai.calls(), 1);
 }
 
-/// 마크다운의 HTML과 코드, ODT의 목록은 원본 서식을 지키려고 잠겨 있다(한컴 문서의 잠김과 다른 곳에서 안다).
+/// 마크다운의 HTML과 코드, ODT의 풀 수 없는 목록(여기서는 스타일이 없어 기호를 모르는 것)은 원본 서식을 지키려고 잠겨 있다(한컴 문서의 잠김과
+/// 다른 곳에서 안다). 풀 수 있는 목록의 글은 본문처럼 고친다.
 #[test]
 fn locked_pieces_of_md_and_odt_are_left_out() {
     let env = env();
@@ -324,21 +325,26 @@ fn locked_pieces_of_md_and_odt_are_left_out() {
 
     let p = |t: &str| format!("<text:p text:style-name=\"Standard\">{t}</text:p>");
     let list = "<text:list><text:list-item><text:p>목록 글</text:p></text:list-item></text:list>";
+    let level = "<text:list-level-style-number text:level=\"1\" style:num-suffix=\".\" style:num-format=\"1\"/>";
+    let style = format!("<office:automatic-styles><text:list-style style:name=\"L1\">{level}</text:list-style></office:automatic-styles>");
+    let open = |t: &str| format!("<text:list text:style-name=\"L1\"><text:list-item>{}</text:list-item></text:list>", p(t));
     let mixed = "앞 글 <text:span text:style-name=\"T1\">굵은 글</text:span> 뒤 글";
-    let odt = make_odt_with_content(&odt_content_xml(&(p("첫 문단입니다.") + list + &p(mixed))));
+    let whole = odt_content_xml(&(p("첫 문단입니다.") + list + &p(mixed) + &open("할 일 하나"))).replace("<office:automatic-styles/>", &style);
+    let odt = make_odt_with_content(&whole);
     let id = env.open(&env.put("글.odt", &odt));
-    assert_eq!(texts(&id), ["첫 문단입니다.", "목록 글", "앞 글 굵은 글 뒤 글"]);
+    assert_eq!(texts(&id), ["첫 문단입니다.", "목록 글", "앞 글 굵은 글 뒤 글", "할 일 하나"]);
     let ai = answer(&[
         (&body(0), "문단", "단락"),
         (&body(1), "글", "말"),
         (&body(2), "앞 글", "앞 말"),
         // 서식이 바뀌는 자리를 걸친 고침도 원문에 적는다. 달라진 글자만 바뀌고 "뒤"는 제 모양 그대로다.
         (&body(2), "굵은 글 뒤", "굵은글뒤"),
+        (&body(3), "하나", "둘"),
     ]);
-    let r = env.suggest(&id, &body(0), &body(2), &ai).unwrap();
-    assert_eq!((finds(&r), r.dropped), (vec!["문단", "앞 글", "굵은 글 뒤"], 1));
+    let r = env.suggest(&id, &body(0), &body(3), &ai).unwrap();
+    assert_eq!((finds(&r), r.dropped), (vec!["문단", "앞 글", "굵은 글 뒤", "하나"], 1));
     env.accept(&id, &r).unwrap();
-    assert_eq!(texts(&id), ["첫 단락입니다.", "목록 글", "앞 말 굵은글뒤 글"]);
+    assert_eq!(texts(&id), ["첫 단락입니다.", "목록 글", "앞 말 굵은글뒤 글", "할 일 둘"]);
     env.m.save_now(&id).unwrap();
     let xml = || {
         let bytes = std::fs::read(env.dir.path().join("글.odt")).unwrap();
@@ -347,8 +353,8 @@ fn locked_pieces_of_md_and_odt_are_left_out() {
         std::io::Read::read_to_string(&mut zip.by_name("content.xml").unwrap(), &mut s).unwrap();
         s
     };
-    let was = odt_content_xml(&(p("첫 문단입니다.") + list + &p(mixed)));
-    let want = was.replace("첫 문단", "첫 단락").replace("앞 글 ", "앞 말 ").replace("굵은 글</text:span> 뒤 글", "굵은글</text:span>뒤 글");
+    let was = whole;
+    let want = was.replace("할 일 하나", "할 일 둘").replace("첫 문단", "첫 단락").replace("앞 글 ", "앞 말 ").replace("굵은 글</text:span> 뒤 글", "굵은글</text:span>뒤 글");
     assert_eq!(xml(), want);
     env.m.undo(&id).unwrap().unwrap();
     env.m.save_now(&id).unwrap();
