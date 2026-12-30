@@ -18,7 +18,7 @@ use std::ops::Range;
 use pulldown_cmark::Alignment;
 
 use super::inline::{self, Mark, Read, Rich, CELL};
-use super::map;
+use super::map::{self, LinkSpan};
 
 /// 칸 글의 가로 자리(세로줄마다).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -52,6 +52,8 @@ pub struct Cell {
     pub text: String,
     /// 글의 모양 구간. 읽지 못한 칸은 비었다.
     pub runs: Vec<(u32, Mark)>,
+    /// 읽지 못한 칸의 링크.
+    pub links: Vec<LinkSpan>,
     pub editable: bool,
 }
 
@@ -139,6 +141,7 @@ pub(crate) fn same(a: &Grid, a_links: &[String], b: &Grid, b_links: &[String]) -
 /// 파서가 읽은 칸 하나: 화면 글과 줄 안 내용을 읽는 것.
 pub(super) struct RawCell {
     pub text: String,
+    pub links: Vec<LinkSpan>,
     pub reader: Option<inline::Reader>,
 }
 
@@ -181,7 +184,7 @@ fn split_row(src: &str, line: Range<usize>) -> Row {
     if !trail && at < body.end {
         segs.push(at..body.end);
     }
-    let cell = |seg: Range<usize>| Cell { range: trim(bytes, seg.clone()), seg, text: String::new(), runs: Vec::new(), editable: true };
+    let cell = |seg: Range<usize>| Cell { range: trim(bytes, seg.clone()), seg, text: String::new(), runs: Vec::new(), links: Vec::new(), editable: true };
     Row { line, written: segs.len(), cells: segs.into_iter().map(cell).collect(), lead, trail }
 }
 
@@ -211,10 +214,10 @@ pub(super) fn read(src: &str, range: Range<usize>, aligns: &[Alignment], rows: V
         sound &= row.written <= n && raw.len() == n;
         let end = row.line.end;
         row.cells.truncate(n);
-        row.cells.resize(n, Cell { seg: end..end, range: end..end, text: String::new(), runs: Vec::new(), editable: true });
+        row.cells.resize(n, Cell { seg: end..end, range: end..end, text: String::new(), runs: Vec::new(), links: Vec::new(), editable: true });
         let mut read = Vec::with_capacity(n);
         for (cell, raw) in row.cells.iter_mut().zip(raw) {
-            cell.text = raw.text;
+            (cell.text, cell.links) = (raw.text, raw.links);
             if cell.range.is_empty() {
                 // 빈 칸. 파서도 비었다고 해야 한다.
                 sound &= cell.text.is_empty();

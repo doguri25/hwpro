@@ -10,7 +10,7 @@ use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::convert::{convert_to, Converted};
 use bitgeul_core::markdown::SourceMap;
-use bitgeul_core::protocol::{ConvertNote, DocFormat, DocStatus, EditCmd, PicCrop, PicFlip, Placement, TextPos};
+use bitgeul_core::protocol::{CellStep, ConvertNote, DocFormat, DocStatus, EditCmd, PicCrop, PicFlip, Placement, TableRef, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit as t;
 use rhwp::document_core::hyperlink::HyperlinkTarget;
@@ -474,6 +474,70 @@ fn heading_links_find_their_bookmark() {
     let (back, notes) = md(&b);
     assert_eq!(back, text.replace("[없는 것](#없는-것)", "없는 것"));
     assert_eq!(notes, [""; 0]);
+}
+
+/// 화면에 링크로 보이지 않는 자리의 링크도 진짜 링크가 된다: 인용, 인용 안의 목록과 표와 제목, 참조식, 각주 정의, 그림이나 HTML이 섞인 문단과 칸.
+#[test]
+fn links_the_screen_does_not_show_go_along() {
+    let e = env();
+    let text = "> 자세한 것은 [가온 누리집](https://a.example/)을 보세요.\n>\n> - [목록](https://b.example/ \"제목\")\n>\n> | [표](https://c.example/) | 나 |\n> | --- | --- |\n> | 1 | [둘](https://d.example/) |\n>\n> # [인용 제목](https://e.example/)\n\n\
+                1. 항목 [하나](https://f.example/)\n\n   > 안 인용 **[셋](https://g.example/)** 과 <mail@example.com>\n\n   | 가 | [나](https://h.example/) |\n   | --- | --- |\n   | 1 | 2 |\n\n\
+                [참조][r]와 [r]\n\n[r]: https://ref.example/\n\n각주[^1] 글\n\n[^1]: 풀이 [각주 링크](https://i.example/)\n\n\
+                <b>굵은</b> [뒤](https://j.example/) ![그림](없는.png) [끝](#본문)\n\n\
+                | 가 | 나 |\n| --- | --- |\n| [보통](https://k.example/) | <b>굵</b> [칸](https://l.example/) |\n\n# 본문\n";
+    let id = e.open(&e.put("인용.md", text.as_bytes()));
+    let (b, notes) = e.hwpx(&id);
+    let want = [
+        ("가온 누리집", "https://a.example/"),
+        ("목록", "https://b.example/"),
+        ("표", "https://c.example/"),
+        ("둘", "https://d.example/"),
+        ("인용 제목", "https://e.example/"),
+        ("하나", "https://f.example/"),
+        ("셋", "https://g.example/"),
+        ("mail@example.com", "mailto:mail@example.com"),
+        ("나", "https://h.example/"),
+        ("참조", "https://ref.example/"),
+        ("r", "https://ref.example/"),
+        ("각주 링크", "https://i.example/"),
+        ("뒤", "https://j.example/"),
+        ("끝", "#본문"),
+        ("보통", "https://k.example/"),
+        ("칸", "https://l.example/"),
+    ];
+    assert_eq!(links(&core(&b)), pairs(&want));
+    assert_eq!(marks(&core(&b)), pairs(&[("본문", "본문")]));
+    assert!(!notes.iter().any(|n| n.contains("link")), "{notes:?}");
+
+    // 줄을 넣어 칸과 문단의 차례가 밀려도 제자리다.
+    let at = (0..40).find(|p| e.m.edit(&id, vec![EditCmd::InsertText { at: TextPos { cell: vec![CellStep { control: 0, cell: 0, para: 0 }], ..pos(*p, 0) }, text: "새".into() }]).is_ok()).unwrap();
+    e.m.edit(&id, vec![EditCmd::TableInsertRow { table: TableRef { section: 0, para: at, control: 0, cell: vec![] }, row: 0, below: true }]).unwrap();
+    assert_eq!(links(&core(&e.hwpx(&id).0)), pairs(&want));
+}
+
+/// 걸 글이 없거나 여는 주소가 아닌 링크는 센다. 화면에 그림으로 보이는 문단의 링크가 그렇다.
+#[test]
+fn links_that_cannot_go_are_told() {
+    let e = env();
+    e.put("그림.png", &t::png_bytes(8, 8));
+    let text = "[![그림](그림.png)](https://a.example/)\n\n> [파일](다른.md)과 [프로그램](javascript:a)과 [누리집](https://b.example/)\n\n> [없는 곳](#없는-곳)\n";
+    let (b, notes) = e.hwpx(&e.open(&e.put("링크.md", text.as_bytes())));
+    // 다른 파일로 가는 링크는 여느 문단의 것처럼 적힌 그대로 간다.
+    assert_eq!(links(&core(&b)), pairs(&[("파일", "다른.md"), ("누리집", "https://b.example/")]));
+    assert!(notes.contains(&note("flat", "link", 3)), "{notes:?}");
+}
+
+/// 세로줄이 많아 글로만 보이는 표의 링크도 제 글에 걸린다.
+#[test]
+fn links_of_a_table_shown_as_text() {
+    let e = env();
+    let row = |one: &str| format!("| {} |\n", vec![one; 70].join(" | "));
+    let last = format!("| 가나 | [다라](https://a.example/) | <b>굵</b> [마](https://b.example/) |{}\n", " 바 |".repeat(67));
+    let text = format!("> [여는 앱 없음](다른:주소)\n\n{}{}{last}\n끝\n", row("머리"), row("---"));
+    let id = e.open(&e.put("넓은 표.md", text.as_bytes()));
+    let (b, notes) = e.hwpx(&id);
+    assert_eq!(links(&core(&b)), pairs(&[("다라", "https://a.example/"), ("마", "https://b.example/")]));
+    assert!(notes.contains(&note("flat", "link", 1)), "{notes:?}");
 }
 
 fn anchored(hwpx: bool) -> Vec<u8> {

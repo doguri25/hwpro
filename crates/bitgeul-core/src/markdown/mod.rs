@@ -10,7 +10,7 @@ pub mod write;
 
 pub(crate) use inline::{has_title, link_address, link_tail, same as same_text, CHECKS};
 pub use inline::{Mark, Rich};
-pub use map::{Block, Eol, Frag, FragKind, SourceMap, Span, MAX_MD_BYTES};
+pub use map::{Block, Eol, Frag, FragKind, LinkSpan, SourceMap, Span, MAX_MD_BYTES};
 pub use pic::Pic;
 pub(crate) use table::columns;
 pub(crate) use write::{writable, writable_cell};

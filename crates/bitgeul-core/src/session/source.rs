@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
 
 use crate::archive::archive_id;
+use crate::engine::bare::{Place, Tie};
 use crate::engine::looks::CharLook;
 use crate::engine::journal::Origin;
 use crate::engine::marks::only_marks;
@@ -37,7 +38,7 @@ use crate::engine::md_pic::{build_pic, BuildPic};
 use crate::engine::md_table::MdTable;
 use crate::engine::{BuildBlock, BuildCell, BuildTable, DocEngine, EngineError, Extras, Judge, ListPlace, ParaKind, SaveSnapshot};
 use crate::fsio::{self, CommitError, DiskStamp, StageError};
-use crate::markdown::{self, Block, FragKind, Grid, GridRow, MdEdits, NewFrag, Pic, Rich, SourceMap, Span, VerifyFail};
+use crate::markdown::{self, link_address, Block, FragKind, Grid, GridRow, LinkSpan, Mark, MdEdits, NewFrag, Pic, Rich, SourceMap, Span, VerifyFail};
 use crate::odt::{self, OdtMap, SaveError as OdtSaveError};
 use crate::protocol::{TABLE_MAX_COLS, BlockKind, ConvertNote, ConvertThing, DocBookmarks, DocFormat, DocSource, EditCmd, ErrorCode, FindMatch, HistorySource, PagePictures, SaveReason, SourceLine, TextPos};
 
@@ -147,6 +148,52 @@ impl MdDoc {
         self.links.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// 글자에 표시가 없는 링크: 읽지 못해 잠긴 문단과 칸(인용, 참조식, 각주 따위)과 글로만 보인 표의 것. 화면에서 자리를 모르는 것은 수만 센다.
+    pub(super) fn hidden_links(&self, engine: &DocEngine) -> (Vec<Tie>, u32) {
+        let (mut found, mut dead) = (Vec::new(), 0);
+        let table = self.links();
+        for (para, shown) in (0..).zip(engine.para_riches()) {
+            let Ok(Some(b)) = engine.orig_para(0, para) else { continue };
+            let Some(b) = self.map.block_list().get(b as usize) else { continue };
+            let mut add = |cell: Option<usize>, known: bool, at: usize, links: &[LinkSpan]| {
+                for (from, to, address) in links {
+                    if known && from < to {
+                        let place = Place { para: para as usize, cell: cell.map(|c| (c, 0)) };
+                        found.push((place, at + *from as usize, at + *to as usize, address.clone()));
+                    } else {
+                        dead += 1;
+                    }
+                }
+            };
+            let Some(t) = &b.table else {
+                add(None, b.pic.is_none() && shown.text == b.text, 0, &b.links);
+                continue;
+            };
+            let of = |o: usize| t.rows.get(o / t.aligns.len()).and_then(|r| r.cells.get(o % t.aligns.len()));
+            if let Some(now) = engine.md_table(para) {
+                for (i, (from, rich)) in now.cells.iter().enumerate() {
+                    if let Some(cell) = from.and_then(|o| of(o as usize)) {
+                        add(Some(i), rich.text == cell.text, 0, &cell.links);
+                    }
+                }
+                continue;
+            }
+            // 글로 보인 표에서는 고칠 수 있던 칸의 링크에도 표시가 없다.
+            let known = shown.text == table_text(t);
+            let mut at = 0;
+            for r in &t.rows {
+                for (i, cell) in r.cells.iter().enumerate() {
+                    at += if i > 0 { CELL_GAP.len() } else { 0 };
+                    add(None, known, at, &cell.links);
+                    add(None, known, at, &marked_links(&cell.runs, &table));
+                    at += cell.text.chars().count();
+                }
+                at += 1;
+            }
+        }
+        (found, dead)
+    }
+
     /// 이 원문(`](주소 "제목")`)의 번호(1부터). 없으면 표에 더한다. 표가 가득 찼으면 `None`.
     pub(super) fn link_number(&self, tail: String) -> Option<u16> {
         let mut links = self.links.lock().unwrap_or_else(|e| e.into_inner());
@@ -227,10 +274,27 @@ fn tables_fit(blocks: &[Block]) -> Vec<bool> {
     fits.collect()
 }
 
-/// 표로 짓지 않는 표의 글: 줄마다 칸 사이에 ` | `.
+/// 표로 짓지 않는 표의 칸 사이.
+const CELL_GAP: &str = " | ";
+
+/// 표로 짓지 않는 표의 글: 줄마다 칸 사이에 [`CELL_GAP`].
 fn table_text(t: &markdown::Table) -> String {
-    let row = |r: &markdown::table::Row| r.cells.iter().map(|c| c.text.replace('\n', " ")).collect::<Vec<_>>().join(" | ");
+    let row = |r: &markdown::table::Row| r.cells.iter().map(|c| c.text.replace('\n', " ")).collect::<Vec<_>>().join(CELL_GAP);
     t.rows.iter().map(row).collect::<Vec<_>>().join("\n")
+}
+
+/// 모양 구간에 든 링크. `table`은 문서의 링크 표다.
+fn marked_links(runs: &[(u32, Mark)], table: &[String]) -> Vec<LinkSpan> {
+    let mut out: Vec<LinkSpan> = Vec::new();
+    let (mut at, mut last) = (0, 0);
+    for (n, m) in runs {
+        match out.last_mut().filter(|_| m.link == last) {
+            Some(l) if last > 0 => l.1 = at + n,
+            _ => out.extend(m.link.checked_sub(1).and_then(|i| link_address(table.get(usize::from(i))?)).map(|a| (at, at + n, a))),
+        }
+        (at, last) = (at + n, m.link);
+    }
+    out
 }
 
 /// 지도의 블록 하나를 짓는 블록으로. 목록 안 문단은 목록 들여쓰기로, 목록 안 표의 줄·HTML·머리말·원문 조각은 잠긴 글로 보인다. `table`: 표를 진짜 표로 짓는가.

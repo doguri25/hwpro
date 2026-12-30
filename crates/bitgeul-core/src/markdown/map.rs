@@ -91,6 +91,9 @@ impl Span {
     }
 }
 
+/// 링크 하나: 글 안의 처음과 끝(글자), 주소. 자리를 모르면 처음과 끝이 같다.
+pub type LinkSpan = (u32, u32, String);
+
 /// 화면에 보일 조각 하나(C2가 받는다).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
@@ -101,6 +104,8 @@ pub struct Block {
     pub text: String,
     /// 고칠 수 있는 조각이면 글의 모양 구간(글자 수와 모양). 잠긴 조각은 비었다.
     pub runs: Vec<(u32, Mark)>,
+    /// 읽지 못해 잠긴 조각의 링크. 고칠 수 있는 조각의 링크는 `runs`에 있다.
+    pub links: Vec<LinkSpan>,
     /// 목록 겹 깊이(목록 밖 0, 맨 위 목록 1).
     pub depth: u8,
     /// 가장 바깥이 목록이면 그 목록이 문서에서 몇 번째인가(같은 목록의 조각은 같은 수). 목록 밖·인용 안이면 None.
@@ -312,6 +317,7 @@ struct Piece {
     /// 읽은 줄 안 내용. 있으면 고칠 수 있다.
     read: Option<Read>,
     text: String,
+    links: Vec<LinkSpan>,
     depth: u8,
     list: Option<u32>,
     table: Option<table::Parsed>,
@@ -342,6 +348,8 @@ struct Leaf {
     block: Range<usize>,
     inline: Option<Range<usize>>,
     text: String,
+    /// 링크마다 `text` 안의 자리(바이트)와 주소.
+    links: Vec<(Range<usize>, String)>,
     /// 고칠 수 있는 자리의 글 조각이면 줄 안 내용을 함께 읽는다.
     reader: Option<Reader>,
     nest: u32,
@@ -433,7 +441,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                 }
                 (Event::End(TagEnd::TableCell), _) => {
                     if let (Some(leaf), Some(row)) = (cur.take(), t.rows.last_mut()) {
-                        row.push(table::RawCell { text: leaf.text, reader: leaf.reader });
+                        row.push(table::RawCell { links: link_spans(&leaf.links, &leaf.text, &leaf.text), text: leaf.text, reader: leaf.reader });
                     }
                     open = Some(t);
                 }
@@ -523,6 +531,7 @@ fn walk(src: &str, off: usize) -> (Vec<Piece>, Vec<Range<usize>>) {
                     kind: FragKind::Rule,
                     read: None,
                     text: String::new(),
+                    links: Vec::new(),
                     depth: list_depth(&ctx),
                     list: top_list(&ctx),
                     table: None,
@@ -553,7 +562,7 @@ fn table_piece(src: &str, t: OpenTable) -> Piece {
         Some(_) => (FragKind::Table, String::new()),
         None => (FragKind::Raw, normalize_eol(src.get(range.clone()).unwrap_or(""))),
     };
-    Piece { range, kind, read: None, text, depth: 0, list: None, table, pic: None, bare: None }
+    Piece { range, kind, read: None, text, links: Vec::new(), depth: 0, list: None, table, pic: None, bare: None }
 }
 
 fn list_depth(ctx: &[Ctx]) -> u8 {
@@ -585,6 +594,7 @@ fn new_leaf(kind: FragKind, block: Range<usize>, ctx: &[Ctx], implicit: bool) ->
         block,
         inline: None,
         text: String::new(),
+        links: Vec::new(),
         reader,
         nest: 0,
         implicit,
@@ -661,6 +671,11 @@ fn is_text(kind: &FragKind) -> bool {
 fn feed(src: &str, leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
     let fed = feed_text(leaf, ev, r);
     if matches!(fed, Fed::Continue) {
+        match ev {
+            Event::Start(tag) => leaf.links.extend(super::inline::address_of(tag).map(|a| (leaf.text.len()..leaf.text.len(), a))),
+            Event::End(TagEnd::Link) => leaf.links.last_mut().into_iter().for_each(|l| l.0.end = leaf.text.len()),
+            _ => {}
+        }
         leaf.pic.feed(ev);
         if let Some(bare) = leaf.bare.as_mut() {
             bare.feed(ev);
@@ -742,6 +757,18 @@ fn feed_text(leaf: &mut Leaf, ev: &Event, r: &Range<usize>) -> Fed {
     Fed::Continue
 }
 
+/// 읽은 글 `text` 안의 링크를 화면 글 `shown`의 글자 자리로.
+fn link_spans(links: &[(Range<usize>, String)], text: &str, shown: &str) -> Vec<LinkSpan> {
+    let known = text == shown;
+    let (mut byte, mut char) = (0, 0u32);
+    let mut to = |at: usize| {
+        char += text.get(byte..at).map_or(0, |s| s.chars().count()) as u32;
+        byte = at;
+        char
+    };
+    links.iter().map(|(r, a)| if known { (to(r.start), to(r.end), a.clone()) } else { (0, 0, a.clone()) }).collect()
+}
+
 /// 화면 글의 줄바꿈을 `\n`으로 맞춘다.
 fn normalize_eol(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
@@ -774,11 +801,14 @@ fn finish(src: &str, leaf: Leaf, pieces: &mut Vec<Piece>) {
         FragKind::Html | FragKind::Raw => normalize_eol(slice),
         _ => normalize_eol(&leaf.text),
     };
+    // 원문 그대로 보이는 조각에는 주소도 보인다.
+    let links = if matches!(leaf.kind, FragKind::Html | FragKind::Raw) { Vec::new() } else { link_spans(&leaf.links, &leaf.text, &text) };
     pieces.push(Piece {
         range,
         kind: leaf.kind,
         read,
         text,
+        links,
         depth: leaf.depth,
         list: leaf.list,
         table: None,
@@ -822,6 +852,7 @@ fn raw_pieces(src: &str, off: usize, top: &[Range<usize>]) -> Vec<Piece> {
                             kind: FragKind::Raw,
                             read: None,
                             text: s.to_owned(),
+                            links: Vec::new(),
                             depth: 0,
                             list: None,
                             table: None,
@@ -888,7 +919,7 @@ impl Links {
         for (row, reads) in table.rows.iter_mut().zip(t.reads) {
             for (cell, read) in row.cells.iter_mut().zip(reads) {
                 match read.and_then(|r| self.renumber(&r.rich, &r.links)) {
-                    Some(runs) => cell.runs = runs,
+                    Some(runs) => (cell.runs, cell.links) = (runs, Vec::new()),
                     None => cell.editable = false,
                 }
             }
@@ -906,6 +937,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
                 last.range.end = last.range.end.max(p.range.end);
                 last.kind = FragKind::Raw;
                 last.read = None;
+                last.links = Vec::new();
                 last.table = None;
                 last.pic = None;
                 last.bare = None;
@@ -934,7 +966,8 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
         let runs = p.read.and_then(|r| links.renumber(&r.rich, &r.links));
         let sound = p.table.as_ref().is_some_and(|t| t.sound);
         let table = p.table.map(|t| Box::new(links.adopt(t)));
-        let editable = runs.is_some() || sound || matches!(p.pic, Some((_, true)));
+        let read = runs.is_some();
+        let editable = read || sound || matches!(p.pic, Some((_, true)));
         let runs = runs.unwrap_or_default();
         spans.push(Span::Frag(Frag {
             range: p.range,
@@ -951,6 +984,7 @@ fn assemble(src: &str, off: usize, mut pieces: Vec<Piece>) -> (Vec<Span>, Vec<Bl
             kind: p.kind,
             text: p.text,
             runs,
+            links: if read { Vec::new() } else { p.links },
             depth: p.depth,
             list: p.list,
             table,

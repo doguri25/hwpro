@@ -34,15 +34,18 @@ pub(crate) struct Place {
     pub cell: Option<(usize, usize)>,
 }
 
+/// 링크 하나: 문단, 처음과 끝(글자), 주소.
+pub(crate) type Tie = (Place, usize, usize, String);
+
 /// 원문의 링크와 책갈피. 화면 문서에는 모양뿐이거나 아예 없다.
 #[derive(Debug, Default)]
 pub(crate) struct Ties {
     /// 마크다운의 링크 표(`SourceMap::links`). 글자의 표시가 이 번호를 지닌다.
     pub table: Vec<String>,
-    /// 표의 주소 가운데 제목으로 가는 것(`#이름`)마다 그 제목의 문단과 달 책갈피의 이름.
+    /// 마크다운의 주소 가운데 제목으로 가는 것(`#이름`)마다 그 제목의 문단과 달 책갈피의 이름.
     pub headings: BTreeMap<String, (usize, String)>,
-    /// odt의 링크: (문단, 처음, 끝, 주소). 책갈피로 가는 것은 `#이름`이다.
-    pub links: Vec<(Place, usize, usize, String)>,
+    /// 글자에 표시가 없는 링크(odt의 모든 링크와 마크다운의 잠긴 글에 든 것). 책갈피로 가는 것은 `#이름`이다.
+    pub links: Vec<Tie>,
     /// odt의 책갈피: (문단, 자리, 이름).
     pub marks: Vec<(Place, usize, String)>,
     /// 번호를 새로 세는 목록 항목: (문단, 번호).
@@ -96,12 +99,12 @@ fn spans(core: &DocumentCore, p: &Paragraph) -> Vec<(usize, usize, u16)> {
     out
 }
 
-/// 걸 링크 하나.
-type Tie = (HyperlinkTarget, usize, usize, Option<String>);
+/// 문서에 걸 링크 하나. 주소를 모르면 `None`이다.
+type Found = (HyperlinkTarget, usize, usize, Option<String>);
 
 /// 글자의 표시로 있는 링크들(마크다운).
-fn tagged_links(core: &DocumentCore, ties: &Ties) -> Vec<Tie> {
-    let mut found: Vec<Tie> = Vec::new();
+fn tagged_links(core: &DocumentCore, ties: &Ties) -> Vec<Found> {
+    let mut found: Vec<Found> = Vec::new();
     for (para, p) in core.document().sections.first().map_or(&[][..], |s| &s.paragraphs).iter().enumerate() {
         let mut add = |cell_path: Vec<(usize, usize, usize)>, p: &Paragraph| {
             let uri = |n: u16| ties.table.get(usize::from(n) - 1).and_then(|tail| link_address(tail));
@@ -144,6 +147,13 @@ fn para_mut<'a>(core: &'a mut DocumentCore, at: &HyperlinkTarget) -> Option<&'a 
 /// 책갈피를 달고 링크를 건다. (글로만 남긴 링크, 달지 못한 책갈피)의 수를 준다.
 fn put_ties(core: &mut DocumentCore, ties: &Ties) -> (u32, u32) {
     let mut links = tagged_links(core, ties);
+    let mut dead_links = 0;
+    for (at, from, to, uri) in &ties.links {
+        match target(core, at) {
+            Some(at) => links.push((at, *from, *to, Some(uri.clone()))),
+            None => dead_links += 1,
+        }
+    }
     // 이름마다 달 자리 하나. 제목의 책갈피는 그리로 가는 링크가 있을 때만 단다.
     let mut marks: Vec<(HyperlinkTarget, usize, String)> = Vec::new();
     let mut taken: BTreeMap<String, usize> = BTreeMap::new();
@@ -163,13 +173,6 @@ fn put_ties(core: &mut DocumentCore, ties: &Ties) -> (u32, u32) {
         match target(core, at) {
             Some(at) => marks.push((at, *from, name.clone())),
             None => dead_marks += 1,
-        }
-    }
-    let mut dead_links = 0;
-    for (at, from, to, uri) in &ties.links {
-        match target(core, at) {
-            Some(at) => links.push((at, *from, *to, Some(uri.clone()))),
-            None => dead_links += 1,
         }
     }
     // 표지에는 글이 없어 글자의 순번은 그대로이고, 표의 순번만 밀릴 수 있다. 표가 든 문단에는 달지 않는다.

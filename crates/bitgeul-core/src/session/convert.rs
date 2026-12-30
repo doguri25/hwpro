@@ -63,7 +63,10 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
     engine.ensure_editable()?;
     let (mut ties, dead_links, lost, about) = match kind {
         SourceKind::Hancom => return source::export(kind, engine).map(Body::Save),
-        SourceKind::Markdown(md) => (md_ties(md, engine), 0, source::picture_notes(md, engine), About::default()),
+        SourceKind::Markdown(md) => {
+            let (ties, dead) = md_ties(md, engine);
+            (ties, dead, source::picture_notes(md, engine), About::default())
+        }
         SourceKind::Odt(odt) => {
             let (ties, dead) = odt_ties(odt, engine);
             (ties, dead, odt.unseen(), odt.about())
@@ -74,17 +77,19 @@ pub(crate) fn body(kind: &SourceKind, engine: &mut DocEngine) -> Result<Body, En
     Ok(Body::Ready(convert::From::Shown(Shown { bytes: engine.export_shown()?, ties, about, dead_links, lost, heads })))
 }
 
-/// 마크다운의 링크. 제목으로 가는 링크가 가리키는 곳은 앱에서 누를 때와 같은 규칙으로 찾는다.
-fn md_ties(md: &MdDoc, engine: &DocEngine) -> Ties {
-    let links = md.links();
+/// 마크다운의 링크와, 이을 수 없는 링크의 수. 제목으로 가는 링크가 가리키는 곳은 앱에서 누를 때와 같은 규칙으로 찾는다.
+fn md_ties(md: &MdDoc, engine: &DocEngine) -> (Ties, u32) {
+    let table = md.links();
+    let (links, dead) = md.hidden_links(engine);
     let heads = md_links::headings(md, engine);
     let names = md_links::Names::new(&heads);
-    let inner = links.iter().filter_map(|tail| link_address(tail)).filter(|a| a.starts_with('#'));
+    let all = table.iter().filter_map(|tail| link_address(tail)).chain(links.iter().map(|l| l.3.clone()));
+    let inner = all.filter(|a| a.starts_with('#'));
     let of = |a: String| {
         let h = &heads[names.find(&unescaped(&a[1..]).unwrap_or_else(|| a[1..].to_owned()))?];
         Some((a, (h.para as usize, h.slug.clone())))
     };
-    Ties { headings: inner.filter_map(of).collect(), table: links.to_vec(), ..Ties::default() }
+    (Ties { headings: inner.filter_map(of).collect(), table: table.to_vec(), links, ..Ties::default() }, dead)
 }
 
 /// 마크다운 `text`의 제목마다 앱이 그리로 가는 주소(`#` 빼고).

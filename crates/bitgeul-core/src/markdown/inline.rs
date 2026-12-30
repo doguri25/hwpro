@@ -323,6 +323,13 @@ pub(crate) fn has_title(tail: &str) -> bool {
     split_tail(tail).is_some_and(|t| !t.1.trim_matches(is_ws).is_empty())
 }
 
+/// 파서가 읽은 링크의 주소. 꺾쇠로 적은 메일 주소에는 `mailto:`를 붙인다.
+pub(crate) fn address_of(tag: &Tag) -> Option<String> {
+    let Tag::Link { link_type, dest_url, .. } = tag else { return None };
+    let mail = if *link_type == LinkType::Email && !dest_url.starts_with("mailto:") { "mailto:" } else { "" };
+    Some(format!("{mail}{dest_url}"))
+}
+
 /// 링크 글 뒤의 원문(`](주소 "제목")`)에 적힌 주소.
 pub(crate) fn link_address(tail: &str) -> Option<String> {
     pulldown_cmark::Parser::new(&format!("[a{tail}")).find_map(|e| match e {
@@ -564,9 +571,8 @@ impl Reader {
                         let two = seg.len() > 4 && seg.starts_with(b"~~") && seg.ends_with(b"~~");
                         (1 + usize::from(two), Mark { strike: 2 - u8::from(two), ..before })
                     }
-                    Tag::Link { link_type: LinkType::Autolink | LinkType::Email, dest_url, .. } if before.link == 0 => {
-                        let mail = if matches!(tag, Tag::Link { link_type: LinkType::Email, .. }) && !dest_url.starts_with("mailto:") { "mailto:" } else { "" };
-                        self.read.links.push(link_tail(&format!("{mail}{dest_url}"), "")?);
+                    Tag::Link { link_type: LinkType::Autolink | LinkType::Email, .. } if before.link == 0 => {
+                        self.read.links.push(link_tail(&address_of(tag)?, "")?);
                         self.bare.push(r.clone());
                         (1, Mark { link: u16::try_from(self.read.links.len()).ok()?, ..before })
                     }
