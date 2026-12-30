@@ -212,7 +212,7 @@ fn cells_that_cannot_change_in_one_place_are_locked() {
     // LibreOffice가 글 칸마다 적는 값 갈래는 글과 어긋날 것이 없다.
     assert!(!first(&OdtMap::parse(&odt_body(&table(&[&cell(" office:value-type=\"string\"", &p("글"))]))).unwrap()).cells[0].locked);
     // 문단 하나만 잠기는 것은 본문과 같다.
-    let orig = odt_body(&table(&[&cell("", &(p("줄<text:line-break/>바꿈") + &p("글")))]));
+    let orig = odt_body(&table(&[&cell("", &(p("줄<text:bookmark text:name=\"b\"/>바꿈") + &p("글")))]));
     let map = OdtMap::parse(&orig).unwrap();
     refused(&orig, &map, &in_cell(&map, 0, |ix| typed(ix[0], "새")), ErrorCode::PartLocked);
     assert!(saved(&orig, &map, &in_cell(&map, 0, |ix| typed(ix[1], "새 글"))).contains(">새 글<"));
@@ -363,7 +363,7 @@ fn verify_catches_changes_in_a_reshaped_table() {
     wrong.shapes.values_mut().for_each(|s| s.cells[0].col_span = 2);
     refused(&orig, &map, &wrong, ErrorCode::OdtEditUnsupported);
     let mut wrong = edits.clone();
-    wrong.shapes.values_mut().for_each(|s| s.cells[2].paras = vec!["줄\n바꿈".into()]);
+    wrong.shapes.values_mut().for_each(|s| s.cells[2].paras = vec!["\u{1}".into()]);
     refused(&orig, &map, &wrong, ErrorCode::OdtEditUnsupported);
 }
 

@@ -12,13 +12,15 @@
 //! - 제목인 새 문단은 같은 수준의 제목 조각에 딸려야만 제목으로 저장된다. 딸릴 곳이 없으면 본문이고, 그 사실을 돌려준다(화면을
 //!   저장본에 맞춘다).
 
-use super::blocks::{align, cut, OdtEdits, Regroup};
+use std::collections::BTreeMap;
+
+use super::blocks::{align, cut, Model, OdtEdits, Regroup};
 use super::ink::{untouched, Inks, Seat};
 use super::read::{FragKind, OdtMap};
 use super::write::can_edit;
 
-/// 문단 하나: 글과 제목 수준(본문이면 `None`), 글자의 모양(모르면 비었다).
-pub(crate) type Para<'a> = (&'a str, Option<u8>, &'a Inks);
+/// 문단 하나: 글과 제목 수준(본문이면 `None`), 글자의 모양(모르면 비었다), 화면의 문단 모양(모르면 `None`).
+pub(crate) type Para<'a> = (&'a str, Option<u8>, &'a Inks, Option<u16>);
 
 /// 무리 하나.
 pub(crate) struct Run<'a> {
@@ -29,6 +31,10 @@ pub(crate) struct Run<'a> {
     pub paras: &'a [Para<'a>],
     /// 첫 문단이 첫 조각을 떠날 수 없다(문서의 첫 무리가 아니거나, 첫 조각 앞에 문단을 둘 수 없는 문서).
     pub pinned: bool,
+    /// 조각마다 화면에서의 문단 모양. 비었으면 모른다.
+    pub frames: &'a [Option<u16>],
+    /// 화면의 문단 모양마다 그 모양인 본문 조각의 스타일.
+    pub models: &'a BTreeMap<u16, Model>,
 }
 
 /// 문단마다 자기 글이 나온 조각들(차례대로).
@@ -87,13 +93,18 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
     let mut seats: Vec<(Option<usize>, Vec<Para>)> = vec![(None, Vec::new())];
     // 앞 문단들의 글이 나온 조각은 여기 앞이다. 그 조각에 앉으면 앞 문단의 글이 제 서식을 잃는다.
     let mut free = 0;
-    for (j, &(text, want, inks)) in run.paras.iter().enumerate() {
+    for (j, &(text, want, inks, frame)) in run.paras.iter().enumerate() {
         let now = seats.last().and_then(|s| s.0);
         let mine = &touched[j];
+        // 화면의 문단 모양이 그 조각의 것과 같은가. 무리에 같은 것이 없으면 가리지 않는다.
+        let like = |i: usize| frame.is_some() && run.frames.get(i).copied().flatten() == frame;
+        let known = (0..n).any(like);
+        let fits = |i: usize| !known || like(i);
         let mut want = want.filter(|_| (now.unwrap_or(0)..n).any(|i| level(i) == want));
         let seat = if j == 0 && run.pinned {
             Some(0)
-        } else if now.is_some_and(|c| mine.contains(&c) && level(c) == want) {
+        } else if now.is_some_and(|c| level(c) == want && fits(c) && (mine.contains(&c) || (known && !mine.iter().any(|i| *i > c && *i >= free && fits(*i) && level(*i) == want)))) {
+            // 앞 문단의 조각에서 나뉜 것으로 적어야 화면의 문단 모양이 된다. 글자의 모양은 따로 적는다.
             None
         } else {
             let next = free.max(now.map_or(0, |c| c + 1))..n;
@@ -104,7 +115,8 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
                 && level(0) == want
                 && !(1..run.paras.len()).any(|k| whole(k, 0) && run.paras[k].1 == want);
             // 자기 글이 나온 첫 조각.
-            let own = mine.first().copied().filter(|i| next.contains(i));
+            let mut ours = mine.iter().copied().filter(|i| next.contains(i));
+            let own = ours.clone().find(|i| fits(*i) && level(*i) == want).or(ours.next().filter(|i| mine.first() == Some(i)));
             // 새로 친 제목은 딸릴 제목 조각이 있어야 한다.
             let head = || next.clone().find(|i| mine.is_empty() && want.is_some() && now.and_then(level) != want && level(*i) == want);
             // 앉은 문단이 아직 없으면 종류가 달라도 자기 글이 나온 조각에 앉는다.
@@ -118,16 +130,22 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
             // 조각에 앉은 문단은 그 조각의 태그를 이어받고, 뒤따르는 새 문단은 같은 수준의 제목이거나 본문이다.
             let here = at.and_then(level);
             want = if seat.is_some() { here } else { want.filter(|_| here == want) };
-            paras.push((text, want, inks));
+            paras.push((text, want, inks, frame));
         }
         levels.push(want);
     }
 
+    let model = |out: &mut OdtEdits, at: Seat, p: &Para| {
+        if let Some(m) = p.3.and_then(|f| run.models.get(&f)) {
+            out.models.insert(at, m.clone());
+        }
+    };
     let mut end = n;
     for (seat, paras) in seats.into_iter().rev() {
         let Some(s) = seat else {
             for p in &paras {
                 note(out, Seat::Added(out.added.len()), p.2);
+                model(out, Seat::Added(out.added.len()), p);
                 out.added.push((run.after, p.0.to_owned()));
             }
             out.removed.extend(&run.frags[..end]);
@@ -153,6 +171,10 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Option<
             _ => {
                 for (j, p) in paras.iter().enumerate() {
                     note(out, Seat::Group(out.regrouped.len(), j), p.2);
+                    // 첫 문단은 조각의 태그를 그대로 쓴다.
+                    if j > 0 && p.1.is_none() && (p.3 != run.frames.get(s).copied().flatten() || level(s).is_some()) {
+                        model(out, Seat::Group(out.regrouped.len(), j), p);
+                    }
                 }
                 out.regrouped.push(Regroup {
                     frags: frags.to_vec(),

@@ -60,6 +60,10 @@ pub(crate) struct Part {
     shut: bool,
     /// 새로 생긴 칸이다. 글은 표의 새 짜임(`TableShape`)에 적는다.
     fresh: bool,
+    /// 지은 직후의 문단 모양 번호.
+    frames: Vec<Option<u16>>,
+    /// 그 번호마다 그 모양인 본문 조각의 스타일.
+    models: BTreeMap<u16, odt::Model>,
 }
 
 impl Part {
@@ -76,7 +80,19 @@ impl Part {
         let locked = blocks.iter().enumerate().map(|b| !open(b)).collect();
         let kinds = blocks.iter().map(|(_, b)| b.kind()).collect();
         let frags = blocks.iter().map(|(f, _)| *f).collect();
-        Part { map, key, frags, kinds, base, locked, front_fixed: false, shut, fresh: false }
+        Part { map, key, frags, kinds, base, locked, front_fixed: false, shut, fresh: false, frames: Vec::new(), models: BTreeMap::new() }
+    }
+
+    /// 지은 직후의 엔진에서 문단마다의 모양을 읽어 둔다.
+    pub fn framed(self, engine: &DocEngine, spot: Spot) -> Part {
+        let frames: Vec<Option<u16>> = (0..self.frags.len()).map(|p| engine.flow_shape(spot, p)).collect();
+        let mut models = BTreeMap::new();
+        for (p, frame) in frames.iter().enumerate().filter_map(|(p, f)| Some((p, (*f)?))) {
+            if let Some(f) = self.map.frag(self.frags[p]).filter(|f| f.kind == FragKind::P && f.shown) {
+                models.entry(frame).or_insert_with(|| f.style.clone());
+            }
+        }
+        Part { frames, models, ..self }
     }
 
     pub fn body(map: Arc<OdtMap>, base: Vec<String>) -> Part {
@@ -93,7 +109,7 @@ impl Part {
 
     /// 원문에 없는 칸(모자란 자리를 채운 빈 칸, 원문과 어긋난 표의 칸). `map`은 쓰지 않는다.
     pub fn pad(map: Arc<OdtMap>, base: Vec<String>) -> Part {
-        Part { map, key: None, frags: Vec::new(), kinds: Vec::new(), base, locked: Vec::new(), front_fixed: false, shut: true, fresh: false }
+        Part { map, key: None, frags: Vec::new(), kinds: Vec::new(), base, locked: Vec::new(), front_fixed: false, shut: true, fresh: false, frames: Vec::new(), models: BTreeMap::new() }
     }
 
     /// 새로 생긴 칸. `map`은 쓰지 않는다.
@@ -112,6 +128,8 @@ pub(crate) struct Row {
     level: Option<u8>,
     /// 글자의 모양. 저장할 때와 모양을 바꾼 뒤에만 읽고(`inks_at`) 그 밖에는 비었다: 모양은 늘 적을 수 있어 받을지를 정하지 않는다.
     inks: Inks,
+    /// 문단 모양 번호. 모르면(종류를 바꿨거나 엔진이 새로 고를 문단) `None`.
+    frame: Option<u16>,
 }
 
 pub(super) fn unsupported() -> EngineError {
@@ -201,7 +219,7 @@ fn row(part: &Part, engine: &DocEngine, spot: Spot, p: usize) -> Result<Row, Eng
         _ if spot.is_some() => was.map(|w| w.0),
         _ => engine.para_kind(p as u32).or(was.map(|w| w.0)),
     };
-    Ok(Row { block, text, level: kind.and_then(level_of), inks: Inks::new() })
+    Ok(Row { block, text, level: kind.and_then(level_of), inks: Inks::new(), frame: engine.flow_shape(spot, p) })
 }
 
 /// 줄기 하나의 지금 문단 모두.
@@ -319,7 +337,7 @@ fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Resu
         return if ok { Ok(vec![None; rows.len()]) } else { Err(ErrorCode::OdtEditUnsupported) };
     }
     let Some(head) = rows.first() else { return Ok(Vec::new()) };
-    let paras: Vec<odt::Para> = rows.iter().map(|r| (r.text.as_str(), r.level, &r.inks)).collect();
+    let paras: Vec<odt::Para> = rows.iter().map(|r| (r.text.as_str(), r.level, &r.inks, r.frame)).collect();
     let Some(b) = head.block else {
         // 보일 조각이 없는 문서·칸.
         if paras.len() > 1 || !head.text.is_empty() {
@@ -344,10 +362,10 @@ fn run_edits(part: &Part, rows: &[Row], next: usize, out: &mut OdtEdits) -> Resu
     }
     out.runs.insert(part.frags[b]);
     if !locked {
-        let run = Run { after: None, frags: &part.frags[b..next], paras: &paras, pinned };
+        let run = Run { after: None, frags: &part.frags[b..next], paras: &paras, pinned, frames: part.frames.get(b..next).unwrap_or_default(), models: &part.models };
         return Ok(odt::divide(&part.map, &run, out));
     }
-    let run = Run { after: Some(part.frags[b]), frags: &part.frags[b + 1..next], paras: &paras[1..], pinned: false };
+    let run = Run { after: Some(part.frags[b]), frags: &part.frags[b + 1..next], paras: &paras[1..], pinned: false, frames: part.frames.get(b + 1..next).unwrap_or_default(), models: &part.models };
     let mut levels = vec![head.level];
     levels.extend(odt::divide(&part.map, &run, out));
     Ok(levels)
@@ -734,7 +752,7 @@ impl Walk<'_> {
         let row = &self.rows[p];
         let k = byte_at(&row.text, offset).ok_or_else(EngineError::bad_position)?;
         let level = row.level;
-        let empty = Row { block: None, text: String::new(), level: None, inks: Inks::new() };
+        let empty = Row { block: None, text: String::new(), level: None, inks: Inks::new(), frame: None };
         if k == 0 && !row.text.is_empty() && p > 0 {
             // 원래 문단을 건드리지 않고 위에 빈 문단을 둔다.
             let prev = self.at(p - 1, self.len(p - 1));
@@ -756,7 +774,7 @@ impl Walk<'_> {
         let tail = self.rows[p].text.split_off(k);
         let (no_head, no_tail) = (self.rows[p].text.is_empty(), tail.is_empty());
         self.push(EditCmd::SplitParagraph { at: self.at(p, offset) }, self.at(p + 1, 0));
-        let mut new = Row { text: tail, level, ..empty };
+        let mut new = Row { text: tail, level, frame: self.rows[p].frame, ..empty };
         if self.spot.is_some() {
             new.level = None;
         } else if level.is_some() {

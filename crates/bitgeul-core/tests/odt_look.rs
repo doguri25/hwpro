@@ -423,23 +423,85 @@ fn locked_paragraphs_are_skipped() {
     assert_eq!(saved(&m, &id, &path).0, p("Standard", "앞") + list + &p("Standard", "뒤"));
 }
 
+/// 무작위 시험의 한 걸음.
+#[derive(Clone, Debug)]
+enum Step {
+    Edit(Vec<EditCmd>),
+    /// 이만큼 되돌리고, 참이면 하나 다시 한다.
+    Back(usize, bool),
+}
+
+/// 지금 문서를 저장하고 다시 연 화면과 견준다. 어긋나면 그 까닭.
+fn mismatch(m: &DocManager, id: &str, path: &Path) -> Option<String> {
+    let state = m.save_now(id).unwrap();
+    if state != SaveState::Saved {
+        return Some(format!("{state:?}\n{:#?}", with(m, id, view)));
+    }
+    let copy = path.with_extension("copy.odt");
+    std::fs::copy(path, &copy).unwrap();
+    let again = open(m, &copy);
+    let (now, then) = (with(m, id, view), with(m, &again, view));
+    m.close(&again).unwrap();
+    let xml = content(&std::fs::read(&copy).unwrap());
+    let off: Vec<_> = now.iter().zip(&then).filter(|(a, b)| a != b).collect();
+    (now != then).then(|| format!("{off:#?}\n{}", &xml[xml.find("<office:text>").unwrap()..]))
+}
+
+/// 어긋남이 남는 한 걸음을 줄여, 남은 걸음들과 까닭을 글로 준다.
+fn shrink(m: &DocManager, dir: &Path, orig: &[u8], mut steps: Vec<Step>) -> String {
+    let path = dir.join("줄임.odt");
+    let play = |steps: &[Step]| {
+        std::fs::write(&path, orig).unwrap();
+        let id = open(m, &path);
+        for s in steps {
+            match s {
+                Step::Edit(cmds) => _ = m.edit(&id, cmds.clone()),
+                Step::Back(n, again) => {
+                    (0..*n).for_each(|_| _ = m.undo(&id).unwrap());
+                    if *again {
+                        m.redo(&id).unwrap();
+                    }
+                }
+            }
+        }
+        let bad = mismatch(m, &id, &path);
+        m.close(&id).unwrap();
+        bad
+    };
+    let mut why = play(&steps).unwrap_or_else(|| "중간에 저장한 때에만 어긋난다".into());
+    let mut i = steps.len();
+    while i > 0 {
+        i -= 1;
+        let mut fewer = steps.clone();
+        fewer.remove(i);
+        if let Some(bad) = play(&fewer) {
+            (steps, why) = (fewer, bad);
+            i = i.min(steps.len());
+        }
+    }
+    format!("{}\n{why}", steps.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>().join("\n"))
+}
+
 /// 글과 표를 고치고 모양을 바꾸는 일을 마구 섞어도 늘 저장되고, 다시 연 화면이 같고, 모두 되돌리면 받은 바이트다. `LOOK_ROUNDS`를 주면 그만큼 돈다.
 #[test]
 fn random_looks_always_save_and_read_back() {
     let (m, dir, _data) = env();
     let rounds: u64 = std::env::var("LOOK_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
-    let start: u64 = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    // 씨앗을 주지 않으면 앞서 어긋남을 찾아낸 것들도 돈다.
+    let start: Option<u64> = std::env::var("LOOK_SEED").ok().and_then(|v| v.parse().ok());
+    let found: &[u64] = if start.is_none() { &[2010, 3007, 10010, 20006, 30009, 200011] } else { &[] };
+    let first = start.unwrap_or(1);
     let list = "<text:list><text:list-item><text:p text:style-name=\"Standard\">목록</text:p></text:list-item></text:list>";
     let heading = format!("<text:h text:style-name=\"Heading\" text:outline-level=\"2\">제목 {} 끝</text:h>", span("T2", "기운"));
     let body = sample() + list + &p("P1", &format!("{}{}", span("T1", "가"), span("T2", "나 다"))) + &heading + &p("Standard", "") + &p("Standard", &format!("끝{}", span("T1", "글")));
     let (mut took, mut refused) = (0, 0);
-    for seed in start..start + rounds {
+    for seed in (first..first + rounds).chain(found.iter().copied()) {
         let path = dir.path().join(format!("{seed}.odt"));
         let orig = doc_of(&body, true);
         std::fs::write(&path, &orig).unwrap();
         let id = open(&m, &path);
         let mut rng = Rng(0x5851_F42D_4C95_7F2D ^ (seed * 7919));
-        let mut log: Vec<String> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
         for step in 0..25 {
             // 문단마다 글자 수와, 표면 칸마다 문단들의 글자 수.
             let lens = with(&m, &id, |c| {
@@ -473,7 +535,7 @@ fn random_looks_always_save_and_read_back() {
                 _ => CharProps { ratio: Some([80, 100, 150][rng.below(3)]), ..CharProps::default() },
             };
             let cmds = match rng.below(14) {
-                0 | 1 => vec![EditCmd::InsertText { at: spot(a), text: ["새", "글 ", "가"][rng.below(3)].into() }],
+                0 | 1 => vec![EditCmd::InsertText { at: spot(a), text: ["새", "글 ", "가", "\n"][rng.below(4)].into() }],
                 2 => vec![EditCmd::DeleteRange { from: spot(a), to: spot(b) }],
                 3 => vec![EditCmd::SplitParagraph { at: spot(a) }],
                 4 => vec![EditCmd::JoinWithPrevious { at: spot(0) }],
@@ -499,36 +561,28 @@ fn random_looks_always_save_and_read_back() {
                     if on {
                         m.redo(&id).unwrap();
                     }
-                    log.push(format!("{step}: 되돌리기 {n} 다시 {on}"));
+                    steps.push(Step::Back(n, on));
                     vec![]
                 }
                 _ => vec![ink(spot(a), spot(b), look(&mut rng))],
             };
             if !cmds.is_empty() {
-                log.push(format!("{step}: {cmds:?}"));
-                match m.edit(&id, cmds) {
+                match m.edit(&id, cmds.clone()) {
                     Ok(_) => took += 1,
                     Err(ErrorCode::PartLocked | ErrorCode::OdtEditUnsupported | ErrorCode::BadPosition | ErrorCode::BadArgs | ErrorCode::LastRow) => {
                         refused += 1;
-                        log.last_mut().unwrap().push_str(" (거절)");
                         continue;
                     }
-                    Err(e) => panic!("{e:?}\n{}", log.join("\n")),
+                    Err(e) => panic!("{e:?}\n{steps:#?}\n{cmds:?}"),
                 }
+                steps.push(Step::Edit(cmds));
             }
             if step % 3 > 0 {
                 continue;
             }
-            assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved, "씨앗 {seed}\n{}\n{:#?}", log.join("\n"), with(&m, &id, view));
-            let copy = dir.path().join(format!("{seed}-{step}.odt"));
-            std::fs::copy(&path, &copy).unwrap();
-            let again = open(&m, &copy);
-            let (now, then) = (with(&m, &id, view), with(&m, &again, view));
-            if now != then {
-                let off: Vec<_> = now.iter().zip(&then).filter(|(a, b)| a != b).collect();
-                panic!("씨앗 {seed}\n{}\n{off:#?}\n{}", log.join("\n"), content(&std::fs::read(&copy).unwrap()));
+            if let Some(why) = mismatch(&m, &id, &path) {
+                panic!("씨앗 {seed} {step}째: {}\n처음 까닭: {why}", shrink(&m, dir.path(), &orig, steps));
             }
-            m.close(&again).unwrap();
         }
         while m.undo(&id).unwrap().is_some() {}
         assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);

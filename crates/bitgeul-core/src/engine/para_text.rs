@@ -74,6 +74,11 @@ impl DocEngine {
         self.flow(cell)?.get(at).map(own_text)
     }
 
+    /// `flow`의 문단 하나의 문단 모양 번호. 받은 모양이 같은 문단은 번호가 같다.
+    pub(crate) fn flow_shape(&self, cell: Option<(u32, u32, u32)>, at: usize) -> Option<u16> {
+        self.flow(cell)?.get(at).map(|p| p.para_shape_id)
+    }
+
     /// 구역 0의 최상위 문단마다 (제 글, 첫 표의 칸마다 그 문단 글들). 표가 없으면 빈 목록.
     pub fn para_grids(&self) -> Vec<(String, Vec<Vec<String>>)> {
         let cells = |p: &Paragraph| {

@@ -35,7 +35,7 @@ describe('docCaps', () => {
     const c = docCaps('odt');
     expect(c.format).toBe(false);
     expect(c).toMatchObject({ letters: true, marks: false });
-    expect(c).toMatchObject({ breaks: false, links: false, bookmarks: false });
+    expect(c).toMatchObject({ breaks: true, links: false, bookmarks: false });
     expect(c).toMatchObject({ tables: true, tableMake: false, tableLooks: false, columnAlign: false, pictures: false, pictureLooks: false });
     expect(c.note).toBe('ODT에서는 아직 할 수 없습니다. 글자 모양은 바꿀 수 있습니다.');
   });

@@ -51,7 +51,7 @@ export function docCaps(format: string | null | undefined): DocCaps {
     case 'md':
       return { pictures: true, pictureLooks: false, format: false, letters: false, marks: true, blocks: true, breaks: true, links: true, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: true, tableLooks: false, columnAlign: true, source: true, note: MD_FORMAT_NOTE };
     case 'odt':
-      return { pictures: false, pictureLooks: false, format: false, letters: true, marks: false, blocks: false, breaks: false, links: false, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: false, tableLooks: false, columnAlign: false, source: false, note: ODT_FORMAT_NOTE };
+      return { pictures: false, pictureLooks: false, format: false, letters: true, marks: false, blocks: false, breaks: true, links: false, bookmarks: false, memos: false, addMemo: false, slots: false, tables: true, tableMake: false, tableLooks: false, columnAlign: false, source: false, note: ODT_FORMAT_NOTE };
     default:
       return ALL;
   }

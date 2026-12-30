@@ -89,8 +89,8 @@ fn add_after_body_follows_neighbour() {
     assert_eq!(got, format!("\n {a}\n {b}{new}\n {c}\n"));
     // 스타일 이름이 없는 문단 뒤에는 스타일 이름 없이.
     assert_eq!(saved_body(&orig, &map, &added(Some(ix[2]), &["글"])), format!("\n {a}\n {b}\n {c}<text:p>글</text:p>\n"));
-    // 줄바꿈과 XML에 쓸 수 없는 글자는 받지 않는다.
-    for bad in ["가\n나", "가\r나", "\u{1}"] {
+    // XML에 쓸 수 없는 글자는 받지 않는다.
+    for bad in ["가\r나", "\u{1}"] {
         refused(&orig, &map, &added(Some(ix[0]), &[bad]), ErrorCode::OdtEditUnsupported);
     }
 }
@@ -655,7 +655,8 @@ fn random_edits_save_when_can_write() {
             };
             body.push_str(&match r.below(8) {
                 0 => format!("<text:h text:style-name=\"H\" text:outline-level=\"2\">{inner}</text:h>\n"),
-                1 => format!("<text:p>{inner}<text:line-break/></text:p>"),
+                1 => format!("<text:p>{inner}<text:bookmark text:name=\"b\"/></text:p>"),
+                3 => format!("<text:p>{inner}<text:line-break/>{inner}</text:p>"),
                 2 => format!("<text:p text:style-name=\"{style}\"/>"),
                 _ => format!("<text:p xml:id=\"x{n}\" text:style-name=\"{style}\">{inner}</text:p>\n"),
             });
@@ -677,7 +678,7 @@ fn random_edits_save_when_can_write() {
             let at = r.below(trial[p].1.len() + 1);
             match r.below(6) {
                 0 | 1 => {
-                    let x = r.pick(&["a", " ", "bc d", "  ", "\t", "<&>", "e]]>f"]);
+                    let x = r.pick(&["a", " ", "bc d", "  ", "\t", "\n", "<&>", "e]]>f"]);
                     trial[p].1.splice(at..at, x.chars());
                 }
                 2 => {

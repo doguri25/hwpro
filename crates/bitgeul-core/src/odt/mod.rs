@@ -16,7 +16,7 @@ mod table;
 pub mod write;
 
 pub use blank::new_doc;
-pub use blocks::{OdtEdits, Regroup};
+pub use blocks::{Model, OdtEdits, Regroup};
 pub(crate) use divide::{divide, Para, Run};
 pub(crate) use ink::untouched;
 pub use ink::{Ink, Inks, Seat};

@@ -310,7 +310,7 @@ fn locked_cells_say_so() {
         cell(" office:value-type=\"date\" office:date-value=\"2026-01-02\"", &p("2026-01-02")),
         cell("", &(nested + &p("밖"))),
         cell("", &format!("<text:list><text:list-item>{}</text:list-item></text:list>", p("항목"))),
-        cell("", &(p("줄<text:line-break/>바꿈") + &p("글"))),
+        cell("", &(p("줄<text:bookmark text:name=\"b\"/>바꿈") + &p("글"))),
     ]
     .concat();
     let d = e.open("잠김.odt", &(p("앞") + &table(&[&row]) + &p("뒤")));
@@ -482,7 +482,7 @@ fn random_cell_edits_always_save() {
             cell("", ""),
             "<table:table-cell/>".to_owned(),
             cell(" office:value-type=\"float\" office:value=\"1\"", &p("1")),
-            cell("", &(p("아자") + &p("줄<text:line-break/>바꿈") + &p("차카"))),
+            cell("", &(p("아자") + &p("줄<text:bookmark text:name=\"b\"/>바꿈") + &p("차카"))),
         ];
         let t1 = table(&[&cells[..3].concat(), &cells[3..].concat()]);
         let body = if round == 0 { t1.clone() + &p("끝") } else { p("처음") + &t1 + &p("사이") + &t1 + &h("끝 제목") };
@@ -501,7 +501,7 @@ fn random_cell_edits_always_save() {
             let spot = |p, o| c.map_or(body_at(p, o), |c| at(para, c, p, o));
             let q = r.below(paras.len());
             let o = r.below(paras[q] + 1);
-            let token = ["a", " ", "b c", "\t", "<&>"][r.below(5)];
+            let token = ["a", " ", "b c", "\t", "<&>", "\n"][r.below(6)];
             let cmds = match r.below(9) {
                 0 | 1 => vec![insert(spot(q as u32, o as u32), token)],
                 2 | 3 => vec![enter(spot(q as u32, o as u32))],

@@ -131,7 +131,12 @@ fn over(a: Tone, b: Tone) -> Tone {
 /// 받은 모양을 입힌 문서에서 문단의 종류를 바꿀 때: 글자는 새 문단의 바탕 모양 `id`가 되고, 옛 문단의 바탕과 다르던 것(감싼 스타일과 사용자가 덧입힌
 /// 것)은 남는다(모형만).
 pub(super) fn rebase(core: &mut DocumentCore, section: usize, para: usize, id: u32) {
-    let p = &core.document().sections[section].paragraphs[para];
+    let refs = rebased(core, &core.document().sections[section].paragraphs[para].clone(), id);
+    core.document_mut().sections[section].paragraphs[para].char_shapes = refs;
+}
+
+/// 문단 `p`의 바탕 모양이 `id`가 되면 글자마다의 모양.
+fn rebased(core: &mut DocumentCore, p: &Paragraph, id: u32) -> Vec<CharShapeRef> {
     let shapes = &core.document().doc_info.char_shapes;
     let own = |r: &CharShapeRef| -> Option<Tone> {
         let cs = shapes.get(r.char_shape_id as usize)?;
@@ -150,7 +155,7 @@ pub(super) fn rebase(core: &mut DocumentCore, section: usize, para: usize, id: u
             refs.push(CharShapeRef { start_pos, char_shape_id });
         }
     }
-    core.document_mut().sections[section].paragraphs[para].char_shapes = refs;
+    refs
 }
 
 /// 글자 모양 `id`에 `t`를 덧입힌 모양의 번호.
@@ -671,12 +676,10 @@ impl DocEngine {
 
     /// 줄과 칸을 넣은 ODT 표의 새 칸을 이웃 칸처럼 보이게 한다. 배치가 끝나기 전에 부른다. rhwp는 다른 칸을 본뜨므로 저장본과 어긋날 수 있다.
     fn dress_new_cells(&mut self) -> bool {
-        let mut changed = false;
-        // 이번에 생긴 칸만 본다: 앞서 생긴 칸은 그 뒤에 사용자가 모양을 바꿨을 수 있다.
-        let born = self.journal.take_born();
-        if self.seeds.cells.is_empty() || born.is_empty() {
-            return changed;
+        if self.seeds.cells.is_empty() {
+            return false;
         }
+        let mut changed = false;
         let n = self.core.document().sections.first().map_or(0, |s| s.paragraphs.len() as u32);
         for p in 0..n {
             let Ok(Some(block)) = self.orig_para(0, p) else { continue };
@@ -688,22 +691,27 @@ impl DocEngine {
             let from = |c: &super::build_table::GridSpot| c.1.map(|i| i as usize).filter(|i| *i < seeds.len());
             let lines = grid::lineage(rows.into(), spots.iter().filter_map(|c| Some((c.0[0].into(), seeds[from(c)?].row.into()))));
             let old = || spots.iter().filter_map(|c| Some(((c.0[0], c.0[1]), from(c)?)));
-            let new = spots.iter().enumerate().filter(|(i, c)| c.1.is_none() && born.contains(&(block, control, *i as u32)));
+            let new = spots.iter().enumerate().filter(|(_, c)| c.1.is_none());
             let want: Vec<(usize, Seed)> = new
                 .filter_map(|(i, c)| Some((i, seeds[grid::model(lines[usize::from(c.0[0])].is_none(), (c.0[0], c.0[1]), old())?])))
                 .collect();
             for (i, s) in want {
                 let Some(c) = cell(&mut self.core, p as usize, control as usize, i) else { continue };
-                let refs = vec![CharShapeRef { start_pos: 0, char_shape_id: s.char }];
-                let same = c.border_fill_id == s.fill && c.vertical_align == s.valign;
-                if same && c.paragraphs.iter().all(|p| p.para_shape_id == s.para && matches!(p.char_shapes.as_slice(), [r] if r.char_shape_id == s.char)) {
-                    continue;
-                }
+                changed |= (c.border_fill_id, c.vertical_align) != (s.fill, s.valign);
                 (c.border_fill_id, c.vertical_align) = (s.fill, s.valign);
-                for p in &mut c.paragraphs {
-                    (p.para_shape_id, p.char_shapes) = (s.para, refs.clone());
+                // 앞서 생긴 칸은 그 뒤에 사용자가 모양을 바꿨을 수 있다: 덧입힌 것은 남긴다.
+                for k in 0..c.paragraphs.len() {
+                    let Some(old) = cell_para(&mut self.core, p as usize, control as usize, i, k).cloned() else { break };
+                    let refs = rebased(&mut self.core, &old, s.char);
+                    let same = old.char_shapes.iter().map(|r| (r.start_pos, r.char_shape_id)).eq(refs.iter().map(|r| (r.start_pos, r.char_shape_id)));
+                    if old.para_shape_id == s.para && same {
+                        continue;
+                    }
+                    if let Some(p) = cell_para(&mut self.core, p as usize, control as usize, i, k) {
+                        (p.para_shape_id, p.char_shapes) = (s.para, refs);
+                    }
+                    changed = true;
                 }
-                changed = true;
             }
         }
         changed

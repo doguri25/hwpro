@@ -12,7 +12,7 @@
 //!   확인한다(`collapse`). 같지 않으면 거절한다. `can_edit`도 같은 판단을 문서를 짓지 않고 한다.
 //!
 //! 글 쓰기: XML 이스케이프(`& < >`), 낱 공백은 앞뒤가 보이는 글자일 때만 그대로, 그 밖의 공백(이어진 공백, 노드 머리·꼬리)은
-//! `text:s`(`text:c`), 탭은 `text:tab`, 줄바꿈은 `text:line-break`(다시 열면 그 문단은 잠긴다 — `read.rs`).
+//! `text:s`(`text:c`), 탭은 `text:tab`, 줄바꿈은 `text:line-break`.
 //! XML에 쓸 수 없는 글자(탭·줄바꿈 밖의 제어 문자, CR, U+FFFE·U+FFFF)는 거절한다.
 //!
 //! zip(`write`): 원래 차례대로, `content.xml` 밖의 항목은 `raw_copy_file`(압축된 바이트·항목 머리 그대로, `mimetype`은 첫 항목·
@@ -378,6 +378,7 @@ fn scan_inner(src: &str, base: usize) -> Result<Inner, ErrorCode> {
                 }
                 "s" if *empty => add.extend(std::iter::repeat_n(Item::Hard(' '), space_run(attrs))),
                 "tab" if *empty => add.push(Item::Hard('\t')),
+                "line-break" if *empty => add.push(Item::Hard('\n')),
                 _ => return Err(unsupported),
             },
             EvKind::Close { name, .. } => {

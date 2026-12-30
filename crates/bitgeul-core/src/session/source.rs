@@ -412,10 +412,6 @@ fn need_but(states: &[bool], a: &TextPos, b: &TextPos, skip: impl Fn(u32) -> boo
     }
 }
 
-fn is_line_break(cmd: &EditCmd) -> bool {
-    matches!(cmd, EditCmd::InsertText { text, .. } | EditCmd::InsertTextAfter { text, .. } if text == crate::engine::edit::LINE_BREAK)
-}
-
 /// 편집 묶음을 엔진에 넣기 전에 본다(마크다운·ODT). 마크다운에 적을 수 없는 모양·그림·표 명령은 `MD_EDIT_UNSUPPORTED`, 잠긴 조각을 건드리면
 /// `PART_LOCKED`. 종류 바꾸기(`SetBlockKind`)는 마크다운만 받는다. 엔진에 넣을 묶음을 돌려준다(나누기·합치기는 종류 명령이
 /// 끼워진다, 마크다운은 `md_blocks::expand`, ODT는 `odt_blocks::expand`).
@@ -425,8 +421,6 @@ pub(crate) fn check_edit(kind: &SourceKind, engine: &DocEngine, cmds: Vec<EditCm
             return Err(EngineError::new(ErrorCode::BadArgs, "문단 종류는 마크다운에서만 바꾼다"));
         }
         SourceKind::Hancom => return Ok(cmds),
-        // 원문에 줄 나눔을 적는 길이 아직 없다. 문단을 나누지 않고 거절한다.
-        SourceKind::Odt(_) if cmds.iter().any(is_line_break) => return Err(odt_blocks::unsupported()),
         SourceKind::Odt(odt) => return odt_blocks::expand(odt, engine, cmds),
         SourceKind::Markdown(md) => md,
     };
@@ -1160,8 +1154,8 @@ fn commit_bytes(
 //   글자 그대로 같을 때만 그 문단을 고칠 수 있다. 표는 진짜 표로 짓고(`engine/build_table.rs`) 칸마다 본문과 같은 꼴의 줄기
 //   (`Part`: 칸 지도, 조각, 처음 글)를 둔다. 지은 표의 칸 차례가 원문과 어긋나거나 원문이 잠근 칸(`odt/table.rs`)은 통째로 잠근다.
 // - 편집: 글 넣기·지우기·바꾸기와 문단 나누기·합치기를 본문과 표 칸에서 받는다(O2, `odt_blocks.rs`). 묶음을 다 한 뒤의 문단들을
-//   저장과 같은 함수로 고침(`OdtEdits`)으로 옮겨 `odt::can_write`가 참일 때만 엔진에 넘긴다. 적을 수 없는 고침과 모양·그림·표 명령(줄·칸
-//   더하기와 빼기까지)은 `ODT_EDIT_UNSUPPORTED`, 잠긴 조각·칸은 `PART_LOCKED`.
+//   저장과 같은 함수로 고침(`OdtEdits`)으로 옮겨 `odt::can_write`가 참일 때만 엔진에 넘긴다. 글자 모양과 표의 줄·칸은 엔진이 다 한 뒤에 본다.
+//   적을 수 없는 고침과 문단 모양·그림, 다른 표 명령은 `ODT_EDIT_UNSUPPORTED`, 잠긴 조각·칸은 `PART_LOCKED`.
 // - 저장: 지금 본문과 고친 칸의 문단들(일지의 원본 번호, 글, 종류) → `odt_blocks::edits_of` → `odt::save`(쓰기 + 검증) → 단계 쓰기. 거절·검증
 //   실패면 파일 그대로, 저장 상태는 문제(`VerifyFailed`). 쓰기 기준은 늘 받은 원본 바이트와 그 지도다(고친 조각은 화면 글로 늘
 //   같은 바이트가 나온다). 지문·받은 원본 보관·바깥 변경 감지는 받은 `.odt` 바이트로 한다. 지난 모습은 남기지 않는다(G5).
@@ -1239,12 +1233,13 @@ fn open_odt(bytes: Vec<u8>) -> Result<(DocEngine, SourceKind), EngineError> {
                 Some((c, cell)) => Part::cell(cell.map.clone(), (*frag, c), cell.locked, texts.clone()),
                 None => Part::pad(map.clone(), texts.clone()),
             };
-            cells.insert((i as u32, control, k as u32), part);
+            let at = (i as u32, control, k as u32);
+            cells.insert(at, part.framed(&engine, Some(at)));
         }
     }
     let roots = roots.into_iter().map(|r| (r.chain, Arc::new((r.look, r.side)))).collect();
     let fresh = Part::fresh(map.clone());
-    let body = Part::body(map, grids.into_iter().map(|g| g.0).collect());
+    let body = Part::body(map, grids.into_iter().map(|g| g.0).collect()).framed(&engine, None);
     // 나누기·합치기에서 종류를 맞추는 명령(`SetBlockKind`)을 엔진이 받게 한다. 번호 목록은 없다.
     engine.set_list_places(Vec::new());
     let orig: Arc<[u8]> = Arc::from(bytes);

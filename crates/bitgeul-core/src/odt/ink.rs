@@ -45,10 +45,14 @@ pub enum Seat {
     Group(usize, usize),
 }
 
-/// 문단 스타일 `style`의 문단에 놓일 때 덧입힐 것을 정한다. 모두 되면 `tone`이 저장할 것 그대로다.
+/// 문단 스타일 `style`의 문단에 놓일 때 덧입힐 것을 정한다. 이것을 지나면 `tone`은 저장할 것 그대로이고 `look`은 다 덧입힌 화면의 모양이다(문단
+/// 스타일이 이미 주는 것은 `tone`에서 빠진다).
 pub(super) fn settle(styles: &Styles, style: Option<&str>, inks: &Inks) -> Inks {
     let one = |i: &Ink| match (&i.chain, &i.look) {
-        (Some(c), Some(l)) => Ink { tone: styles.lacking(style, c, l.1, &l.0.with(&i.tone), &i.tone), ..i.clone() },
+        (Some(c), Some(l)) => {
+            let shown = l.0.with(&i.tone);
+            Ink { chain: i.chain.clone(), tone: styles.lacking(style, c, l.1, &shown, &i.tone), look: Some(Arc::new((shown, l.1))) }
+        }
         _ => i.clone(),
     };
     inks.iter().map(|(n, i)| (*n, one(i))).collect()
@@ -87,10 +91,7 @@ pub(super) fn matches(styles: &Styles, f: &Frag, inks: &Inks) -> bool {
         let own = usize::from(i.tone != Tone::default());
         let framed = i.chain.as_ref().is_none_or(|w| c.len() == w.len() + own && c[..w.len()] == w[..]);
         let shown = match (&i.look, &i.chain) {
-            (Some(l), Some(_)) => {
-                let want = l.0.with(&i.tone);
-                want.agrees(&styles.char_look(f.style.as_deref(), c, l.1))
-            }
+            (Some(l), Some(_)) => l.0.agrees(&styles.char_look(f.style.as_deref(), c, l.1)),
             // 감싼 스타일을 모르면 덧입힌 값만 본다.
             _ => {
                 let got = styles.char_look(f.style.as_deref(), c, 1);

@@ -128,11 +128,11 @@ fn spaces_and_tabs_encoded() {
         "<text:s text:c=\"2\"/>앞<text:s text:c=\"2\"/>뒤<text:tab/>끝 가 나<text:s/>",
         "</text:p>"
     )));
-    // 줄바꿈은 `text:line-break`(다시 열면 그 문단은 잠긴다).
+    // 줄바꿈은 `text:line-break`.
     let out = save_one(&orig, 0, "윗줄\n아랫줄");
     assert!(content_of(&out).contains(">윗줄<text:line-break/>아랫줄</text:p>"));
     let back = OdtMap::parse(&out).unwrap();
-    assert!(!back.frag(shown(&back)[0]).unwrap().editable);
+    assert!(back.frag(shown(&back)[0]).unwrap().editable);
 }
 
 #[test]
