@@ -2635,20 +2635,26 @@ impl DocManager {
     /// 양식의 빈칸과, 붙여 넣은 자료(`text`, 비어도 된다)에서 규칙이 찾은 값(`form_read`). 통신은 없고 문서의 글을 바꾸지 않는다. 고칠 수 없는
     /// 문서면 `NotEditable`. 자료는 들고 있지 않는다.
     pub fn form_read(&self, id: &str, text: &str) -> Result<crate::form::FormSheet, ErrorCode> {
+        Ok(self.form_sheet(id, text)?.0)
+    }
+
+    /// 둘째는 빈칸마다 그 이름이 종이에서 잘 보이지 않는 글인가다.
+    fn form_sheet(&self, id: &str, text: &str) -> Result<(crate::form::FormSheet, Vec<bool>), ErrorCode> {
         let text = text.to_owned();
-        let sheet = self.call(id, None, |reply| Job::FormSheet { text, reply })?;
-        Ok(crate::form::FormSheet { doc_id: id.to_owned(), ..sheet })
+        let (sheet, faint) = self.call(id, None, |reply| Job::FormSheet { text, reply })?;
+        Ok((crate::form::FormSheet { doc_id: id.to_owned(), ..sheet }, faint))
     }
 
     /// 규칙이 채우지 못한 빈칸의 이름과 자료를 짠다(`ai_prepare`의 `fill`). 통신은 없다. 남은 빈칸이 없으면 `Blank`.
     pub fn ai_prepare_fill(&self, id: &str, text: &str) -> Result<AiPrepared, ErrorCode> {
-        let sheet = self.form_read(id, text)?;
+        let (sheet, faint) = self.form_sheet(id, text)?;
         let open: Vec<_> = (0u32..).zip(&sheet.blanks).filter(|(k, _)| sheet.fills.iter().all(|f| f.blank != *k)).collect();
         let filling = match crate::ai::Filling::new(&open, text) {
             Err(ErrorCode::AiNotFound) => return Ok(AiPrepared::Miss { why: crate::ai::ready::MissWhy::Blank, word: None, count: None }),
             filling => filling?,
         };
-        let parts = filling.parts();
+        let faint = |k: u32| faint.get(k as usize).copied().unwrap_or(false);
+        let parts: Vec<_> = filling.parts().into_iter().zip(&open).map(|(p, (k, _))| crate::ai::AiPart { faint: faint(*k), ..p }).collect();
         Ok(AiPrepared::Ready {
             revision: sheet.revision,
             kind: AskKind::Fill,

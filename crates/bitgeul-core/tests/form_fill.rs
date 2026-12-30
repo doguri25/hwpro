@@ -14,6 +14,7 @@ use bitgeul_core::form::{fill, read, BlankKind, FormFill, FormSheet};
 use bitgeul_core::protocol::{EditCmd, ErrorCode, TextPos};
 use bitgeul_core::secret::MemoryStore;
 use bitgeul_core::testkit::{apply_form_fixture, edit_fixture, form_fixture, locked_form_fixture, marked, odt_table_sample, EditFixture};
+use rhwp::DocumentCore;
 use serde_json::{json, Value};
 
 struct Env {
@@ -200,6 +201,42 @@ fn only_the_rest_goes_to_the_ai() {
     let want = [(1, "010-1234-5678", true), (2, "교사", true), (9, "홍길동 드림", false)];
     assert_eq!(fills.iter().map(|f| (f.blank, f.value.as_str(), f.sure)).collect::<Vec<_>>(), want);
     assert_eq!(t.send(&id, &prep), Err(ErrorCode::AiStale), "한 번 보낸 것은 다시 보내지 않는다");
+}
+
+/// 빈칸의 이름이 종이에서 잘 보이지 않는 글이면 보내는 카드에 그렇다고 적힌다. 이름은 다른 칸에 있으므로 그 칸을 본다.
+#[test]
+fn names_hard_to_see_on_paper_are_marked() {
+    let white = r##"{"textColor":"#ffffff"}"##;
+    let marked = |t: &Env, id: &str| -> Vec<String> {
+        let prep = t.prepare(id, "아무 말").unwrap();
+        let parts = prep["parts"].as_array().unwrap().clone();
+        parts.iter().filter(|p| p["faint"] == true).map(|p| p["text"].as_str().unwrap().to_owned()).collect()
+    };
+    for hwpx in [false, true] {
+        let t = env();
+        assert_eq!(marked(&t, &t.open("신청서.hwp", &apply_form_fixture(hwpx))), [""; 0], "hwpx {hwpx}");
+        let bytes = apply_form_fixture(hwpx);
+        let blanks = DocEngine::open(&bytes).unwrap().blanks();
+        let para = |name: &str| blanks.iter().find(|b| b.names[0] == name).unwrap().at.para as usize;
+        let mut d = DocumentCore::from_bytes(&bytes).unwrap();
+        // 제목은 나가지 않는다. 성명, 목록의 머리글 `학년`, 쌍점으로 끝난 `신청일:`.
+        d.apply_char_format_native(0, 0, 0, 6, white).unwrap();
+        d.apply_char_format_in_cell_by_path(0, para("성명"), &[(0, 0, 0)], 0, 2, white).unwrap();
+        d.apply_char_format_in_cell_by_path(0, para("학년"), &[(0, 2, 0)], 0, 2, white).unwrap();
+        d.apply_char_format_native(0, para("신청일"), 0, 4, white).unwrap();
+        let bytes = if hwpx { d.export_hwpx_native() } else { d.export_hwp_native() }.unwrap();
+        assert_eq!(marked(&t, &t.open("신청서.hwp", &bytes)), ["성명", "학년 / 1", "학년 / 2", "신청일"], "hwpx {hwpx}");
+
+        // 누름틀의 이름은 바로 앞의 글이다.
+        let bytes = form_fixture(hwpx);
+        let blanks = DocEngine::open(&bytes).unwrap().blanks();
+        let at = blanks.iter().find(|b| b.names == ["기간"]).unwrap().at.clone();
+        assert_eq!(at.cell, []);
+        let mut d = DocumentCore::from_bytes(&bytes).unwrap();
+        d.apply_char_format_native(0, at.para as usize, 0, 2, white).unwrap();
+        let bytes = if hwpx { d.export_hwpx_native() } else { d.export_hwp_native() }.unwrap();
+        assert_eq!(marked(&t, &t.open("양식.hwp", &bytes)), ["기간"], "hwpx {hwpx}");
+    }
 }
 
 #[test]

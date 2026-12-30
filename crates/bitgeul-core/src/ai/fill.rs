@@ -116,7 +116,7 @@ impl Filling {
         &self.prompt
     }
 
-    /// 화면에 보일 빈칸의 이름들(가린 뒤, 나가는 그대로).
+    /// 화면에 보일 빈칸의 이름들(가린 뒤, 나가는 그대로). `faint`는 문서를 아는 쪽이 채운다.
     pub fn parts(&self) -> Vec<AiPart> {
         let part = |(_, at, name): &(u32, ParaRef, String)| AiPart { at: at.clone(), role: PartRole::Label, chars: 0, labels: Vec::new(), faint: false, text: name.clone() };
         self.blanks.iter().map(part).collect()

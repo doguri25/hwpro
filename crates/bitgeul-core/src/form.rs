@@ -134,6 +134,10 @@ impl GridCell {
     fn is_name(&self) -> bool {
         is_name(&self.text)
     }
+    /// 이름표로 적을 글.
+    pub fn name(&self) -> String {
+        self.text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 fn is_name(text: &str) -> bool {
@@ -143,40 +147,39 @@ fn is_name(text: &str) -> bool {
 /// 뜻이 없는 머리글. 이름으로 쓰지 않는다.
 const VAGUE: [&str; 12] = ["내용", "비고", "세부내용", "작성내용", "기재내용", "기재란", "작성란", "값", "답변", "입력", "기타", "구분"];
 
-/// 빈 칸 `i`의 이름표들. 알 수 없으면 빈 목록이고, 그런 칸은 채울 곳으로 치지 않는다(꾸밈 칸, 결재란의 도장 자리 따위도 이름이 있으면 든다).
+/// 빈 칸 `i`의 이름표인 칸들(`cells`의 차례). 알 수 없으면 빈 목록이고, 그런 칸은 채울 곳으로 치지 않는다(꾸밈 칸, 결재란의 도장 자리 따위도 이름이 있으면 든다).
 ///
 /// - 바로 왼쪽 칸이 이름이면 그것이다(`성명 | 빈칸 | 연락처 | 빈칸`).
 /// - 머리줄이 있는 표에서 줄이 비었으면 머리글과 줄의 이름을 함께 쓴다(`시간 | 월 | 화` 아래의 `1교시 | 빈칸 | 빈칸`).
 /// - 둘 다 아니면 바로 위 칸이다(`신청 사유` 아래의 넓은 빈 칸).
-pub fn names(cells: &[GridCell], i: usize) -> Vec<String> {
+pub fn names(cells: &[GridCell], i: usize) -> Vec<usize> {
     let me = &cells[i];
     let row: Vec<&GridCell> = cells.iter().filter(|c| c.meets_row(me)).collect();
     let left = row.iter().find(|c| c.col + c.cols == me.col && c.is_name()).copied();
     // 줄의 나머지가 비어 있어야 목록이나 격자의 줄이다.
     let open = row.iter().all(|c| c.col == 0 || c.text.is_empty());
     let head = if open { head_of(cells, me) } else { None };
-    let tidy = |c: &GridCell| c.text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out = Vec::new();
+    let mut out: Vec<&GridCell> = Vec::new();
     if let Some(head) = head {
         // 줄의 이름: 맨 앞 칸. 번호뿐이면 머리글 뒤에, 이름이면 앞에 둔다.
         let first = row.iter().find(|c| c.col == 0 && me.col > 0 && !c.text.is_empty()).copied();
         match first {
             Some(f) if f.is_name() => {
-                out.push(tidy(f));
+                out.push(f);
                 if !VAGUE.contains(&key(&head.text).as_str()) {
-                    out.push(tidy(head));
+                    out.push(head);
                 }
             }
-            Some(f) => out.extend([tidy(head), tidy(f)]),
-            None => out.push(tidy(head)),
+            Some(f) => out.extend([head, f]),
+            None => out.push(head),
         }
     } else if let Some(left) = left {
-        out.push(tidy(left));
+        out.push(left);
     } else {
         let above = cells.iter().find(|c| c.row + c.rows == me.row && c.col == me.col && c.cols == me.cols && c.is_name());
-        out.extend(above.map(tidy));
+        out.extend(above);
     }
-    out
+    out.into_iter().filter_map(|c| cells.iter().position(|o| std::ptr::eq(o, c))).collect()
 }
 
 /// `me`가 든 열의 머리글. 머리줄은 칸이 셋 이상이거나 바탕이 칠해졌고, 모두 글이 있고, 바탕이 같은 맨 위 줄이다(머리줄이 두 줄이면 아래의 것).
@@ -455,7 +458,7 @@ mod tests {
 
     fn blanks_of(rows: &[&str]) -> Vec<Vec<String>> {
         let g = grid(rows);
-        (0..g.len()).filter(|&i| g[i].text.is_empty()).map(|i| names(&g, i)).collect()
+        (0..g.len()).filter(|&i| g[i].text.is_empty()).map(|i| names(&g, i).into_iter().map(|k| g[k].name()).collect()).collect()
     }
 
     fn cell(names: &[&str]) -> FormBlank {
