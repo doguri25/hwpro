@@ -8,11 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::document_core::queries::document_info::DocumentSummary;
 use rhwp::model::control::Control;
-use rhwp::model::hyperlink::bookmark_command;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::style::{CharShape, HeadType};
 use rhwp::DocumentCore;
 
+use super::bare_links::{self, Link};
 use super::build::{kind_of, ParaKind};
 use super::{anchor, bare_lists, looks, marks, Spelled};
 use crate::convert::About;
@@ -54,13 +54,17 @@ pub(crate) struct Ties {
 }
 
 /// `built`는 화면 문서를 내보낸 hwpx다.
-pub(crate) fn bare(built: &[u8], ties: &Ties, about: &About) -> Result<Bare, ErrorCode> {
+pub(crate) fn bare(built: DocumentCore, ties: &Ties, about: &About) -> Result<Bare, ErrorCode> {
+    bare_by(built, ties, about, bare_links::hang_all)
+}
+
+/// `hang`: 링크를 거는 법(시험이 두 길의 결과를 견준다).
+pub(crate) fn bare_by(mut core: DocumentCore, ties: &Ties, about: &About, hang: fn(&mut DocumentCore, Vec<Link>) -> u32) -> Result<Bare, ErrorCode> {
     let fail = |e: &dyn std::fmt::Display| {
         eprintln!("빛글: 화면 문서 다듬기 실패: {e}");
         ErrorCode::ConvertFailed
     };
-    let mut core = preserve::open_core(built).map_err(|e| fail(&e))?;
-    let (dead_links, dead_marks) = put_ties(&mut core, ties);
+    let (dead_links, dead_marks) = put_ties(&mut core, ties, hang);
     name_headings(&mut core);
     bare_lists::own_numbers(&mut core, &ties.starts);
     // rhwp의 바탕에 적힌 만든 사람과 날짜를 남기지 않는다. 없는 것은 빈 글로 지운다.
@@ -133,7 +137,7 @@ fn target(core: &DocumentCore, at: &Place) -> Option<HyperlinkTarget> {
     Some(HyperlinkTarget { section: 0, para: at.para, cell_path })
 }
 
-fn para_mut<'a>(core: &'a mut DocumentCore, at: &HyperlinkTarget) -> Option<&'a mut Paragraph> {
+pub(super) fn para_mut<'a>(core: &'a mut DocumentCore, at: &HyperlinkTarget) -> Option<&'a mut Paragraph> {
     let p = core.document_mut().sections.first_mut()?.paragraphs.get_mut(at.para)?;
     match at.cell_path[..] {
         [] => Some(p),
@@ -145,17 +149,8 @@ fn para_mut<'a>(core: &'a mut DocumentCore, at: &HyperlinkTarget) -> Option<&'a 
     }
 }
 
-/// 책갈피 `name`으로 가는 링크를 건다. 책갈피는 아직 없어도 된다.
-fn to_mark(core: &mut DocumentCore, at: &HyperlinkTarget, from: usize, to: usize, name: &str) -> Option<()> {
-    let command = bookmark_command(name).ok()?;
-    let id = core.insert_hyperlink_native(at, from, to, "https://localhost/").ok()?;
-    let link = para_mut(core, at)?.controls.iter_mut().find_map(|c| if let Control::Field(f) = c { Some(f).filter(|f| f.field_id == id) } else { None })?;
-    link.command = command;
-    Some(())
-}
-
 /// 책갈피를 달고 링크를 건다. (글로만 남긴 링크, 달지 못한 책갈피)의 수를 준다.
-fn put_ties(core: &mut DocumentCore, ties: &Ties) -> (u32, u32) {
+fn put_ties(core: &mut DocumentCore, ties: &Ties, hang: fn(&mut DocumentCore, Vec<Link>) -> u32) -> (u32, u32) {
     let mut links = tagged_links(core, ties);
     let mut dead_links = 0;
     for (at, from, to, uri) in &ties.links {
@@ -198,17 +193,12 @@ fn put_ties(core: &mut DocumentCore, ties: &Ties) -> (u32, u32) {
         dead_marks += u32::from(!ok);
         ok
     });
-    // rhwp는 책갈피가 든 문단에 링크를 걸지 않으므로 링크를 먼저 건다. 책갈피로 가는 링크는 아무 주소로 걸고 명령을 바꾼다. 한 번에 하나씩 쪽을 다시
-    // 나누지 않게 묶는다. 뒤에서부터 걸면 앞 링크의 자리가 그대로다.
-    let _ = core.begin_batch_native();
-    for (at, from, to, uri) in links.into_iter().rev() {
-        let done = uri.is_some_and(|u| match u.strip_prefix('#') {
-            Some(name) => here.contains(name) && to_mark(core, &at, from, to, name).is_some(),
-            None => core.insert_hyperlink_native(&at, from, to, &u).is_ok(),
-        });
-        dead_links += u32::from(!done);
-    }
-    let _ = core.end_batch_native();
+    // rhwp는 책갈피가 든 문단에 링크를 걸지 않으므로 링크를 먼저 건다.
+    let all = links.len();
+    let known = |uri: &String| uri.strip_prefix('#').is_none_or(|name| here.contains(name));
+    let links: Vec<Link> = links.into_iter().filter_map(|(at, from, to, uri)| Some(Link { at, from, to, uri: uri.filter(known)? })).collect();
+    dead_links += (all - links.len()) as u32;
+    dead_links += hang(core, links);
     for (at, from, name) in &marks {
         dead_marks += u32::from(para_mut(core, at).and_then(|p| anchor::put(p, *from, name)).is_none());
     }

@@ -218,14 +218,15 @@ pub fn convert_to(bytes: &[u8], to: DocFormat) -> Result<Converted, EngineError>
 /// 마크다운이나 odt의 화면 문서를 여느 hwpx로 다듬는다.
 fn shown(s: &Shown) -> Result<Converted, EngineError> {
     let failed = |what: String| EngineError::new(ErrorCode::ConvertFailed, what);
-    let made = bare(&s.bytes, &s.ties, &s.about).map_err(|_| failed("화면 문서 다듬기".into()))?;
+    let was = preserve::open_core(&s.bytes).map_err(|e| failed(format!("화면 문서 읽기: {e}")))?;
+    let before = texts(&was);
+    let made = bare(was, &s.ties, &s.about).map_err(|_| failed("화면 문서 다듬기".into()))?;
     let now = DocEngine::open(&made.bytes).map_err(|e| failed(format!("바꾼 파일 열기: {e}")))?;
     if now.format() != DocFormat::Hwpx || !now.editability().editable {
         return Err(failed("바꾼 파일의 형식이나 편집 여부가 다름".into()));
     }
-    let was = preserve::open_core(&s.bytes).map_err(|e| failed(format!("다시 읽기: {e}")))?;
     let mut notes = Vec::new();
-    let wrong = differing(&texts(&was), &texts(now.core_ref()));
+    let wrong = differing(&before, &texts(now.core_ref()));
     if wrong > 0 {
         notes.push(ConvertNote::Text { count: wrong });
     }

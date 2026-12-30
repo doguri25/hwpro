@@ -4,7 +4,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bitgeul_core::clock::ManualClock;
 use bitgeul_core::config::CoreConfig;
@@ -577,21 +577,34 @@ fn a_bookmark_and_links_share_a_paragraph() {
     assert_eq!((links(&core(&hwp.bytes)), said(&hwp.notes)), (links(&core(&b)), vec![]));
 }
 
-/// 링크가 많아도 링크 없는 문서보다 몇 배만 걸린다. 링크마다 쪽을 다시 나누면 수백 배다.
+/// 링크가 많아도 링크 없는 문서보다 몇 배만 걸린다. 문단마다 하나씩 있든, 한 문단이나 한 표에 몰렸든 그렇다.
 #[test]
 fn many_links_take_no_long_time() {
     let e = env();
-    let time = |name: &str, one: &dyn Fn(usize) -> String| {
-        let text: String = (0..600).map(|i| format!("{}\n\n", one(i))).collect();
-        let id = e.open(&e.put(name, text.as_bytes()));
-        let from = std::time::Instant::now();
-        let (b, _) = e.hwpx(&id);
-        (from.elapsed(), links(&core(&b)).len())
+    let time = |name: &str, bytes: &[u8]| {
+        let id = e.open(&e.put(name, bytes));
+        let from = Instant::now();
+        let (b, notes) = e.hwpx(&id);
+        (from.elapsed(), links(&core(&b)), notes)
     };
-    let (plain, none) = time("글.md", &|i| format!("자료 {i} 누리집"));
-    let (tied, all) = time("링크.md", &|i| format!("자료 {i} [누리집](https://example.com/{i})"));
-    assert_eq!((none, all), (0, 600));
-    assert!(tied < plain * 6 + Duration::from_secs(1), "{tied:?} {plain:?}");
+    let tied = |i: usize| format!("[누리집](https://example.com/{i})");
+    let anchor = |i: usize| link(&format!("https://example.com/{i}"), "누리집");
+    let rows = |v: Vec<String>| format!("| 자료 |\n| --- |\n| {} |", v.join(" |\n| ")).into_bytes();
+    type Kind<'a> = (&'a str, usize, &'a dyn Fn(usize) -> String, &'a dyn Fn(Vec<String>) -> Vec<u8>);
+    let kinds: [Kind; 4] = [
+        ("글.md", 600, &tied, &|v| v.join("\n\n").into_bytes()),
+        ("한 문단.md", 400, &tied, &|v| v.join(", ").into_bytes()),
+        ("표.md", 800, &tied, &rows),
+        ("한 문단.odt", 400, &anchor, &|v| odt(&format!("<text:p>{}</text:p>", v.join(", ")))),
+    ];
+    for (name, n, one, whole) in kinds {
+        let each = |one: &dyn Fn(usize) -> String| whole((0..n).map(|i| format!("자료 {i} {}", one(i))).collect());
+        let (plain, none, _) = time(name, &each(&|_| "누리집".into()));
+        let (tied, all, notes) = time(name, &each(one));
+        let want: Vec<_> = (0..n).map(|i| ("누리집".to_owned(), format!("https://example.com/{i}"))).collect();
+        assert_eq!((none, all, notes), (vec![], want, vec![]), "{name}");
+        assert!(tied < plain * 6 + Duration::from_secs(1), "{name}: {tied:?} {plain:?}");
+    }
 }
 
 fn anchored(hwpx: bool) -> Vec<u8> {

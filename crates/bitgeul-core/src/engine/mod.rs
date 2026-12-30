@@ -9,6 +9,7 @@
 
 pub(crate) mod anchor;
 pub(crate) mod bare;
+pub(crate) mod bare_links;
 pub(crate) mod bare_lists;
 mod band;
 mod base;

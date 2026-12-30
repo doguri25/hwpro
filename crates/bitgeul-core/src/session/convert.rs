@@ -244,3 +244,54 @@ fn place<'a>(made: &'a Converted, target: &Path, beside: &mut Beside) -> Result<
     let text = std::str::from_utf8(&made.bytes).map_err(|_| ErrorCode::ConvertFailed)?;
     Ok(convert::place_pictures(text, &names).into_bytes().into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::bare::bare_by;
+    use crate::engine::bare_links::{hang_all, one_by_one, Link};
+    use crate::preserve::open_core;
+    use crate::session::source::OpenAs;
+    use rhwp::DocumentCore;
+    use std::io::Read;
+
+    fn section(hwpx: &[u8]) -> String {
+        let mut xml = String::new();
+        zip::ZipArchive::new(std::io::Cursor::new(hwpx)).unwrap().by_name("Contents/section0.xml").unwrap().read_to_string(&mut xml).unwrap();
+        xml
+    }
+
+    /// 표 높이를 뺀 것. rhwp의 명령은 칸의 줄을 다시 짜고, 그런 표만 내보낼 때 높이를 내용에 맞춘다. 한꺼번에 걸면 링크 없는 표처럼 줄 수의 높이다.
+    fn but_table_heights(xml: &str) -> String {
+        let mut parts = xml.split("<hp:tbl ");
+        let first = parts.next().unwrap().to_owned();
+        parts.fold(first, |all, t| {
+            let (a, rest) = t.split_once(" height=\"").unwrap();
+            all + "<hp:tbl " + a + rest.split_once('"').unwrap().1
+        })
+    }
+
+    /// 링크를 한꺼번에 건 파일이 rhwp의 명령으로 하나씩 건 파일과 같다: 글자의 자리, 링크의 범위와 번호, 다시 열었을 때의 쪽과 줄.
+    #[test]
+    fn links_put_at_once_are_the_links_rhwp_puts() {
+        let long = "가나다라 마바사 ".repeat(9);
+        let many: String = (0..20).map(|i| format!("{long}[자료 {i}](https://example.com/{i}?a=1;b#c){} ", if i % 3 == 0 { "[붙음](#제목-링크)" } else { "" })).collect();
+        let text = format!(
+            "[처음](https://a.example/)과 {many}\n\n# 제목 [링크](https://b.example/)\n\n{many}\n\n- 항목 [하나](https://c.example/) 😀 [둘😀](https://d.example/)끝\n- **굵은 [셋](https://e.example/)**\n\n\
+             1. 번호\t[탭 뒤](https://h.example/)\n\n| 칸 | {many} |\n| --- | --- |\n| [넷](https://f.example/) | 글<br>{many} |\n\n> 인용 {many}\n\n[다섯](https://g.example/)"
+        );
+        let (mut engine, kind) = source::open(OpenAs::Markdown, text.into_bytes(), None).unwrap();
+        let Body::Ready(convert::From::Shown(s)) = body(&kind, &mut engine).unwrap() else { panic!() };
+        let hangs: [fn(&mut DocumentCore, Vec<Link>) -> u32; 2] = [hang_all, one_by_one];
+        let [once, each] = hangs.map(|hang| {
+            let b = bare_by(open_core(&s.bytes).unwrap(), &s.ties, &s.about, hang).unwrap();
+            assert_eq!((b.dead_links, b.dead_marks), (0, 0));
+            let core = open_core(&b.bytes).unwrap();
+            let pages: Vec<String> = (0..core.page_count()).map(|n| core.render_page_svg_native(n).unwrap()).collect();
+            (section(&b.bytes), pages)
+        });
+        assert_eq!(once.0.matches("<hp:fieldBegin ").count(), 5 * 27 + 8);
+        assert!(but_table_heights(&once.0) == but_table_heights(&each.0));
+        assert!(once.1.len() > 5 && once.1 == each.1);
+    }
+}
