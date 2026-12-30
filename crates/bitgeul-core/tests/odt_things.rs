@@ -325,3 +325,21 @@ fn columns_stop_when_there_is_no_room() {
     b.same("칸 빼기");
     b.back();
 }
+
+/// 새 표는 고른 열로 적는다. 칸을 더하고 빼도 그렇고, 칸 글의 세로 자리와 선도 화면과 같다.
+#[test]
+fn a_new_table_is_saved_as_shown() {
+    let mut bad = String::new();
+    let mut see = |doc: &[u8], cmds: &[EditCmd]| bad += &wrong(doc, cmds).unwrap_or_default();
+    let plain = wide("");
+    for cols in [1, 2, 3, 7] {
+        let new = EditCmd::TableCreate { at: at(0, 1), rows: 2, cols };
+        see(&plain, &[new.clone()]);
+        see(&plain, &[new.clone(), col_at(1, 0, true)]);
+        see(&plain, &[new.clone(), col_at(1, cols - 1, true), row_at(1, 1, true)]);
+        if cols > 1 {
+            see(&plain, &[new, drop_cols(1, 0, 0)]);
+        }
+    }
+    assert!(bad.is_empty(), "화면과 저장본이 다르다\n{bad}");
+}
