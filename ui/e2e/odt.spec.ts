@@ -1,5 +1,5 @@
 // ODT(첫 바퀴 F3): 열면 안내 한 줄, 문단 안 글 고치기는 자동 저장되고 고친 조각 밖과 다른 zip 항목은 바이트 그대로,
-// 문단 나누기(Enter)·합치기(Backspace)도 저장되며, 원본 서식을 잃을 고침은 알림만 뜨고 파일은 그대로다.
+// 문단 나누기(Enter)·합치기(Backspace)와 모양이 섞인 글 지우기도 저장되며, 되돌리면 파일도 되돌아간다. 잠긴 칸은 알림만 뜨고 파일은 그대로다.
 // 표 칸은 Tab으로 옮겨 다니며 고치고, 고친 문단 밖은 여기서도 바이트 그대로다(`odt-table.odt`, testkit `odt_table_sample`).
 // 시험 문서 `odt-sample.odt`(testkit `odt_sample`)의 사본(work/…)을 연다.
 // 저장된 파일은 시험 문서 폴더에서 바로 읽어 zip 항목을 견준다(`dev_inspect_file`은 한컴 문서만 다시 연다).
@@ -7,10 +7,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { FIXTURE_DIR } from './env';
-import { clickGlyph, editBox, expect, notice, openForEdit, paperCells, paperText, pillState, settled, test, workCopy, type Theme } from './fixtures';
+import { clickGlyph, editBox, expect, notice, openForEdit, paperCells, paperText, pillState, test, workCopy, type Theme } from './fixtures';
 
 const OPEN_NOTICE = '화면 배치가 원래 프로그램과 다를 수 있습니다. 저장하는 내용은 원본 그대로입니다.';
-const EDIT_REFUSED = 'ODT의 원래 서식을 지킬 수 없어 고치지 않았습니다.';
 const LOCKED = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
 
 interface Entry {
@@ -102,20 +101,17 @@ for (const look of ['aurora', 'holo'] as Theme[]) {
       await expect.poll(() => readFileSync(file).equals(saved), { message: 'Backspace 뒤 파일' }).toBe(true);
       await expect(pillState(page)).toHaveText('저장됨');
 
-      // 서식이 섞인 문단의 두 토막을 한꺼번에 바꾸면 알림만 뜨고 문서·파일은 그대로다.
+      // 서식이 섞인 문단의 두 토막을 한꺼번에 지운다: 지운 글자만 빠지고 남은 글의 모양과 그 밖은 바이트 그대로다.
       await clickGlyph(page, '굵');
-      await page.keyboard.press('Shift+ArrowRight');
-      await page.keyboard.press('Shift+ArrowRight');
-      await page.keyboard.press('Shift+ArrowRight');
-      await page.keyboard.press('Shift+ArrowRight');
-      await page.keyboard.press('Shift+ArrowRight');
-      const before = await paperText(page);
+      for (let i = 0; i < 5; i++) await page.keyboard.press('Shift+ArrowRight');
       await page.keyboard.press('Delete');
-      await expect(notice(page)).toHaveText(EDIT_REFUSED);
-      await settled(page);
-      expect(await paperText(page)).toBe(before);
+      const cut = body.replace('굵은 글</text:span> 뒤 글', '굵</text:span> 글');
+      expect(cut).not.toBe(body);
+      await expect.poll(() => contentXml(readFileSync(file)), { message: '두 토막을 지운 글' }).toBe(cut);
+      expectOtherEntriesSame(orig, readFileSync(file));
+      await page.keyboard.press('Control+z');
+      await expect.poll(() => readFileSync(file).equals(saved), { message: '되돌린 파일' }).toBe(true);
       await expect(pillState(page)).toHaveText('저장됨');
-      expect(readFileSync(file).equals(saved), '거절 뒤 파일 그대로').toBe(true);
     });
 
     test('odt_table_cells_type_tab_save', async ({ page, request, theme }) => {
