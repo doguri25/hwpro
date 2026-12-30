@@ -32,7 +32,7 @@ enum Size {
 /// 한글·영문이 따로인 값.
 type Pair<T> = [Option<T>; 2];
 const LATIN: usize = 0;
-const ASIAN: usize = 1;
+pub(crate) const ASIAN: usize = 1;
 
 #[derive(Debug, Clone, Default)]
 struct TextProps {
@@ -515,11 +515,13 @@ fn lacking(have: &CharLook, want: &CharLook, own: &Tone) -> Tone {
     fn new<T: PartialEq + Clone>(want: &Option<T>, have: &Option<T>) -> Option<T> {
         want.clone().filter(|w| have.as_ref() != Some(w))
     }
+    // 말하지 않은 굵기와 기울임은 보통이다: 바탕이 켜 두었으면 끈다.
+    let off = |want: Option<bool>, have: Option<bool>| (want.is_none() && have == Some(true)).then_some(false);
     let gap = want.spacing.unwrap_or(0);
     Tone {
         size: new(&want.size, &have.size),
-        bold: new(&want.bold, &have.bold),
-        italic: new(&want.italic, &have.italic),
+        bold: new(&want.bold, &have.bold).or(off(want.bold, have.bold)),
+        italic: new(&want.italic, &have.italic).or(off(want.italic, have.italic)),
         underline: (want.underline != have.underline).then_some(want.underline),
         strike: (want.strike != have.strike).then_some(want.strike),
         color: (want.color != have.color).then_some(want.color),
@@ -556,7 +558,7 @@ impl<T: Clone + Eq + std::hash::Hash> Pool<T> {
 }
 
 /// 글자마다 볼 쪽. 한글·한자는 한글 쪽, 영문자와 숫자는 영문 쪽이고, 공백과 문장 부호는 앞 글자(없으면 뒤 글자)를 따른다.
-fn sides(text: &str) -> Vec<usize> {
+pub(crate) fn sides(text: &str) -> Vec<usize> {
     let own = |c: char| match c {
         _ if c.is_ascii_alphanumeric() => Some(LATIN),
         _ if c as u32 >= 0x1100 && c.is_alphanumeric() => Some(ASIAN),
@@ -598,6 +600,9 @@ impl Maker<'_> {
         let mut runs: Vec<(u32, usize)> = Vec::with_capacity(f.runs.len());
         let mut sides = sides(&f.plain_text).into_iter();
         for (n, chain) in &f.runs {
+            if *n == 0 {
+                runs.push((0, self.char_id(style, chain, ASIAN)));
+            }
             let mut last = None;
             for side in sides.by_ref().take(*n as usize) {
                 match runs.last_mut() {
@@ -608,7 +613,8 @@ impl Maker<'_> {
             }
         }
         let rest = self.char_id(style, &Chain::default(), ASIAN);
-        BlockLook { para, runs, rest }
+        let rest_latin = self.char_id(style, &Chain::default(), LATIN);
+        BlockLook { para, runs, rest, rest_latin }
     }
 
     fn flow(&mut self, map: &OdtMap) -> Vec<FlowLook> {
@@ -648,6 +654,10 @@ pub(super) fn looks(map: &OdtMap, styles: &Styles) -> (Looks, Vec<Root>) {
         shown.binary_search(&near).ok()
     };
     let beside = shown.iter().map(beside).collect();
+    let rest = m.char_id(Some(super::read::STANDARD), &Chain::default(), ASIAN);
+    let para = m.paras.id(styles.para_look(Some(super::read::STANDARD)));
+    let plain = Some(BlockLook { para, runs: Vec::new(), rest, rest_latin: rest });
     let chars = m.chars.all.iter().map(|r| r.look.clone()).collect();
-    (Looks { chars, paras: m.paras.all, blocks, beside, page: styles.page() }, m.chars.all)
+    let latin = m.chars.all.iter().map(|r| r.side == LATIN).collect();
+    (Looks { chars, latin, paras: m.paras.all, blocks, beside, plain, page: styles.page() }, m.chars.all)
 }

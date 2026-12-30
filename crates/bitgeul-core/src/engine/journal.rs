@@ -14,7 +14,9 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use super::build_table::Columns;
 use super::format::Run;
 use super::host_row::{Grown, GrownKey, Watch};
 use super::page_fit::KeptHeights;
@@ -89,6 +91,10 @@ pub struct EditJournal {
     grids: GridMaps,
     /// 원문을 따로 지키는 문서(마크다운·odt)인가. 지을 때 한 번 정하고 되돌리지 않는다.
     sourced: bool,
+    /// 받은 모양을 입힌 문서에 본문이 하나도 없을 때 새 본문이 따를 (문단 모양, 글자 모양). 모양을 입힐 때 정하고 되돌리지 않는다.
+    pub(super) plain: Option<(u16, u32)>,
+    /// 받은 표(원본 최상위 문단)마다의 너비와 열 정의(ODT). 열 때 정하고 되돌리지 않는다.
+    pub(super) columns: Arc<BTreeMap<u32, Columns>>,
     /// 본문을 새 폭으로 다시 접은 구역.
     refolded: BTreeSet<u32>,
     /// 글자 모양에 마크다운 표시(`engine/marks.rs`)를 적는 문서인가. 지을 때 한 번 정하고 되돌리지 않는다.
@@ -124,6 +130,8 @@ pub struct EditJournal {
     pub(super) signed: BTreeSet<u32>,
     /// hwpx 문서인가. 문서를 열 때 정한다.
     pub(super) hwpx: bool,
+    /// 구역마다, 본문에 줄 배치를 하나도 받지 않은 hwpx인가(`DocEngine::drop_own_lines`). 문서를 열 때 정하고 되돌리지 않는다.
+    pub(super) bare: Vec<bool>,
     /// 글을 고친 메모의 번호. hwp는 메모의 글을 걸린 문단과 따로 적어, 어느 것을 고쳤는지 문단의 지도로는 알 수 없다. 되돌려도 남는다: 병합은
     /// 글이 정말 다를 때만 고친 것으로 본다(`preserve/memo_tail.rs`).
     memos: BTreeSet<u32>,
@@ -167,6 +175,10 @@ impl EditJournal {
     /// 그 형식의 문서를 고치는 지도.
     pub(super) fn of(self, format: DocFormat) -> EditJournal {
         EditJournal { hwpx: format == DocFormat::Hwpx, ..self }
+    }
+
+    pub(super) fn with_bare(self, bare: Vec<bool>) -> EditJournal {
+        EditJournal { bare, ..self }
     }
 
     pub(crate) fn set_marked(&mut self) {

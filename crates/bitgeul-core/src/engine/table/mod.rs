@@ -15,7 +15,7 @@ use super::edit::{Applied, Undo};
 use super::error::EngineError;
 use super::host_row::HostRow;
 use super::journal::{EditJournal, JournalSnapshot};
-use super::{boxes, zone_edit};
+use super::{boxes, build_table, zone_edit};
 use crate::protocol::{
     CellRange, CellSel, CellStep, EditCmd, EqualAxis, ErrorCode, TableRef, TextPos, ROW_HEIGHT_HU, SPLIT_MAX, TABLE_MAX_COLS,
     TABLE_MAX_ROWS,
@@ -466,7 +466,7 @@ fn run_as(
     host.into_iter().for_each(|h| h.relay(core));
     #[cfg(feature = "testkit")]
     grow_docinfo_if_hooked(core);
-    if let Err(e) = guard.map(core, journal) {
+    if let Err(e) = guard.map(core, journal).and_then(|()| build_table::settle(core, journal, table, at.grid.cols)) {
         guard.abort(core, journal);
         return Err(e);
     }

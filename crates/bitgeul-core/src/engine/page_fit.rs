@@ -35,6 +35,7 @@ use rhwp::model::table::{Cell, Table};
 use rhwp::model::Padding;
 use rhwp::DocumentCore;
 
+use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::Frame;
 use super::journal::Origin;
@@ -451,6 +452,30 @@ impl DocEngine {
             true => recompose(&mut self.core, first),
             false => Ok(()),
         }
+    }
+
+    /// 줄 배치를 하나도 받지 않은 hwpx 구역(odt와 마크다운도 그렇다)에서, 고치며 생긴 줄을 저장본처럼 비운다. rhwp가 문단을 나누며 잰
+    /// 줄에는 "스스로 잼" 표지가 없어, 위의 문단이 다시 밀리면 그 줄을 받은 파일의 쪽 바뀜으로 읽고 뒤의 글을 다음 쪽으로 보낸다.
+    ///
+    /// 줄이 있는 문단이 개체 없이 잇닿은 [`KEPT`]개까지면 표지만 달고 둔다. 그 줄은 어디에 놓일지에 끼어들지 않고, 구역을 모두 다시 짜지
+    /// 않으므로 긴 문서에서 글을 치는 빠르기가 그대로다.
+    pub(super) fn drop_own_lines(&mut self) -> Result<(), EngineError> {
+        const KEPT: usize = 4;
+        for (i, _) in self.journal.bare.iter().enumerate().filter(|(_, bare)| **bare) {
+            let Some(s) = self.core.document_mut().sections.get_mut(i) else { continue };
+            let lined = |p: &Paragraph| !p.line_segs.is_empty();
+            let Some((first, last)) = s.paragraphs.iter().position(lined).zip(s.paragraphs.iter().rposition(lined)) else { continue };
+            let run = &mut s.paragraphs[first..=last];
+            if run.len() <= KEPT && run.iter().all(|p| lined(p) && p.controls.is_empty()) {
+                run.iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.tag |= MADE);
+                continue;
+            }
+            run.iter_mut().for_each(|p| {
+                clear_lines(p);
+            });
+            self.core.refresh_section_native(i).map_err(rhwp_err("스스로 잰 줄 비우기"))?;
+        }
+        Ok(())
     }
 
     /// rhwp가 이 문서를 다시 열 때 줄 배치가 없는 본문 문단을 새로 재는가(rhwp `from_parsed_document`의 `include_empty`와 같은

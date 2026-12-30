@@ -546,6 +546,8 @@ pub(super) enum Job {
     Json(String),
     /// 정해 둔 모양 번호(서식 옮기기).
     Look(brush::Stroke),
+    /// 종류 명령이 따를 문단의 (문단 모양, 글자 모양).
+    Like(u16, u32),
 }
 
 /// 모양만 바꾸는 명령인가(서식 붙이기까지). 이어지는 동안 갈무리를 함께 쓴다(`Run`).
@@ -904,6 +906,11 @@ pub(super) fn apply_job(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, job:
     match job {
         Job::Json(json) => apply_one(core, cmd, t, json),
         Job::Look(stroke) => brush::apply(core, t, stroke),
+        Job::Like(pid, cid) => {
+            let (s, p) = (t.pos.section as usize, t.pos.para as usize);
+            looks::rebase(core, s, p, *cid);
+            core.set_para_shape_id_native(s, p, *pid).map(drop).map_err(rhwp_err("종류 바꾸기"))
+        }
     }
 }
 
@@ -917,11 +924,6 @@ pub(super) fn apply_one(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, json
     let body = path.is_empty();
     if let EditCmd::SetBlockKind { block, .. } = cmd {
         let kind = block_target(*block)?;
-        // 받은 모양을 입힌 문서(ODT)의 새 문단은 가까운 같은 종류의 문단을 따른다(저장본도 그렇다).
-        if let Some((pid, cid)) = looks::nearest(core, sec, parent, kind) {
-            looks::rebase(core, sec, parent, cid);
-            return core.set_para_shape_id_native(sec, parent, pid).map(drop).map_err(rhwp_err("종류 바꾸기"));
-        }
         let (pid, _) = build::ids_of(core, kind).ok_or_else(|| bad_args(ErrorCode::BadArgs))?;
         marks::rebase(core, sec, parent, kind)?;
         // 문단 모양이 같아도(제목 ↔ 본문) 부른다: 글자 크기가 달라져 줄을 다시 재야 한다.
@@ -1293,13 +1295,14 @@ fn paint(
     run.pending.cover(core, first.para as usize, last.pos.para as usize)?;
     // 부를 문단이 둘 이상일 때만 창을 쓴다(하나면 구역을 한 번 다시 짜는 것은 같다).
     let mut window = if todo.len() > 1 { Window::new(core, cmd, first) } else { None };
+    let mut moved = false;
     let mut done = todo.iter().try_for_each(|(t, job)| match window.as_mut() {
         Some(w) => w.apply(core, cmd, t, job),
-        None => match seated(core, cmd, t, |core| apply_job(core, cmd, t, job))? {
-            true => core.refresh_section_native(t.pos.section as usize).map(drop).map_err(rhwp_err("모양 입히기: 줄 자리")),
-            false => Ok(()),
-        },
+        None => seated(core, cmd, t, |core| apply_job(core, cmd, t, job)).map(|m| moved |= m),
     });
+    if moved && done.is_ok() {
+        done = core.refresh_section_native(first.section as usize).map(drop).map_err(rhwp_err("모양 입히기: 줄 자리"));
+    }
     done = done.and_then(|()| match window {
         Some(w) => w.finish(core),
         None if body && quiet => redraw(core, journal, first.section),
@@ -1520,12 +1523,16 @@ fn exec_block(
     let paras = todo.iter().map(|t| capture(core, &t.pos)).collect::<Result<Vec<_>, _>>()?;
     touch(core, journal, &first.pos)?;
     let pending = Pending::of(core, &first.pos, &last.pos)?;
+    // 받은 모양을 입힌 문서(ODT)의 새 문단은 가까운 같은 종류의 문단을 따른다(저장본도 그렇다). 창 안에는 그 문단이 없을 수 있어 먼저 찾는다.
+    let plain = journal.plain.filter(|_| kind == build::ParaKind::Body);
+    let like = looks::nearest(core, first.pos.section as usize, first.pos.para as usize, kind).or(plain);
+    let job = like.map_or_else(|| Job::Json(String::new()), |(p, c)| Job::Like(p, c));
     let mut window = if todo.len() > 1 { Window::new(core, cmd, &first.pos) } else { None };
     let mut done = Ok(());
     for t in &todo {
         done = match window.as_mut() {
-            Some(w) => w.apply(core, cmd, t, &Job::Json(String::new())),
-            None => apply_one(core, cmd, t, ""),
+            Some(w) => w.apply(core, cmd, t, &job),
+            None => apply_job(core, cmd, t, &job),
         };
         if done.is_err() {
             break;

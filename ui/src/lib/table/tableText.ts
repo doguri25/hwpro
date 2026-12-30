@@ -48,6 +48,10 @@ export const TABLE_TEXT = {
   locked: '이 표는 원본 서식을 지키려고 잠겨 있습니다.',
   /** ODT 표의 줄·칸·모양을 바꾸려 할 때(마지막 칸의 Tab 따위). */
   odtShape: '이 표는 줄과 칸을 바꿀 수 없습니다. 셈식이나 보호된 칸이 든 표는 원본 그대로 둡니다.',
+  /** 받은 줄과 칸이 하나도 남지 않게 지우는 것도 여기 든다. */
+  odtShapeDelete: '여기는 지울 수 없습니다. 원래 있던 줄과 칸이 하나는 남아야 표의 모양을 지킬 수 있고, 셈식이나 보호된 칸이 든 표는 원본 그대로 둡니다.',
+  /** 지울 줄이나 칸에 그림·각주·메모처럼 화면에 보이지 않는 것이 들었다. */
+  deleteUnseen: '지울 곳에 화면에 보이지 않는 것(그림이나 각주 따위)이 들어 있어 지우지 않았습니다.',
   odtTable: 'ODT에서는 표를 넣고 지우고 줄과 칸, 글을 고칠 수 있습니다. 표의 모양은 아직 바꿀 수 없습니다.',
   toolLabel: '표 도구',
   /** 제 차례에 보니 고른 칸이 없어졌거나 표를 다시 읽지 못했다. */
@@ -142,11 +146,13 @@ export function tableErrorText(code: ErrorCode, ctx: { cmdKind?: string; rows?: 
       if (ctx.cmdKind === 'TableDelete') return TABLE_TEXT.deleteSideEffect;
       if (ctx.cmdKind === 'TableCreate') return TABLE_TEXT.createSideEffect;
       if (ctx.cmdKind === 'TableMove') return TABLE_TEXT.moveSideEffect;
+      if (/^TableDelete(Rows|Cols)$/.test(ctx.cmdKind ?? '')) return TABLE_TEXT.deleteUnseen;
       return TABLE_TEXT.sideEffect;
     case 'ODT_EDIT_UNSUPPORTED':
       // 표 넣기는 표가 아닌 다른 고침 거절과 같은 글로 알린다.
       if (ctx.cmdKind === 'TableCreate') return null;
-      return /^Table(Insert|Delete)(Row|Col)/.test(ctx.cmdKind ?? '') ? TABLE_TEXT.odtShape : TABLE_TEXT.odtTable;
+      if (/^TableDelete(Rows|Cols)$/.test(ctx.cmdKind ?? '')) return TABLE_TEXT.odtShapeDelete;
+      return /^TableInsert(Row|Col)$/.test(ctx.cmdKind ?? '') ? TABLE_TEXT.odtShape : TABLE_TEXT.odtTable;
     default:
       return null;
   }

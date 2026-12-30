@@ -12,7 +12,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::blocks::{attr_value, Model};
+use super::blocks::{attr_value, modelled, Model};
 use super::ink::{self, points, Dyes, Inks};
 use super::look::{length, Styles};
 use super::read::{Frag, OdtMap};
@@ -27,8 +27,8 @@ const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 const TEXT_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
 const TABLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
 
-/// 새 칸의 선과 안 여백(화면의 새 표와 같다).
-const CELL_PROPS: &str = "<style:table-cell-properties fo:padding-top=\"0.05cm\" fo:padding-bottom=\"0.05cm\" fo:padding-left=\"0.18cm\" fo:padding-right=\"0.18cm\" fo:border=\"0.5pt solid #000000\"/>";
+/// 새 칸의 선과 안 여백, 글의 세로 자리(화면의 새 표와 같다).
+const CELL_PROPS: &str = "<style:table-cell-properties fo:padding-top=\"0.05cm\" fo:padding-bottom=\"0.05cm\" fo:padding-left=\"0.18cm\" fo:padding-right=\"0.18cm\" fo:border=\"0.35pt solid #000000\" style:vertical-align=\"middle\"/>";
 
 /// 새 문단 자리에 놓을 것.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,7 +263,7 @@ pub(super) fn check(map: &OdtMap, o: &Object, style: &Option<String>, new: &OdtM
                 if !frags.iter().map(|f| f.plain_text.as_str()).eq(want) {
                     return Err("새 표의 글");
                 }
-                let model = |(f, m): (&&Frag, &Option<Model>)| m.as_ref().is_none_or(|m| f.style == m.as_deref().map(|s| map.flowing_style(s)));
+                let model = |(f, m): (&&Frag, &Option<Model>)| m.as_ref().is_none_or(|m| f.style == modelled(map, m).0);
                 if !frags.iter().zip(&s.models).all(model) {
                     return Err("새 표의 문단 스타일");
                 }

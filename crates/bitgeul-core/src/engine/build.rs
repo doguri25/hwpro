@@ -31,7 +31,7 @@ use rhwp::model::paragraph::{CharShapeRef, NumberingRestart, Paragraph};
 use rhwp::model::style::{border_width_index, BorderFill, BorderLine, BorderLineType, CharShape, HeadType, LineSpacingType, ParaShape, NUMBERING_LEVELS};
 use rhwp::{DocumentCore, HwpError};
 
-use super::build_table::{self, BuildTable};
+use super::build_table::{self, BuildTable, Columns};
 use super::md_pic::BuildPic;
 use super::looks::{self, Dress, FlowLook, Looks};
 use super::{marks, DocEngine};
@@ -120,6 +120,8 @@ pub(crate) struct Extras {
     pub pics: BTreeMap<usize, BuildPic>,
     /// 인용 안의 블록과 인용의 겹 수.
     pub quotes: BTreeMap<usize, u8>,
+    /// 표 블록의 너비와 열 정의(ODT).
+    pub columns: BTreeMap<u32, Columns>,
 }
 
 /// 블록 수 상한. 넘으면 `TOO_LARGE`(짓기가 문단 수에 비례해 오래 걸린다).
@@ -493,8 +495,8 @@ fn fill(core: &mut DocumentCore, sheet: &Sheet, blocks: &[BuildBlock], runs: &[V
     for (i, b) in blocks.iter().enumerate().rev() {
         let look = dress.as_ref().and_then(|d| d.block(i));
         match (b, look, dress.as_mut()) {
-            (BuildBlock::Table(t), Some(FlowLook::Table(cells)), Some(d)) => build_table::place(core, i, t, Some((d, cells)))?,
-            (BuildBlock::Table(t), ..) => build_table::place(core, i, t, None)?,
+            (BuildBlock::Table(t), Some(FlowLook::Table(cells)), Some(d)) => build_table::place(core, i, t, extras.columns.get(&(i as u32)), Some((d, cells)))?,
+            (BuildBlock::Table(t), ..) => build_table::place(core, i, t, extras.columns.get(&(i as u32)), None)?,
             (_, Some(FlowLook::Para(l)), Some(d)) => d.body(core, i, b.kind(), l)?,
             _ => {}
         }
@@ -638,6 +640,7 @@ impl DocEngine {
         let mut seeds = looks::Seeds::default();
         let (mut engine, links) = DocEngine::build(blocks, None, Some((looks, &mut seeds)), extras)?;
         engine.set_seeds(seeds);
+        engine.journal.columns = Arc::new(extras.columns.clone());
         Ok((engine, links))
     }
 

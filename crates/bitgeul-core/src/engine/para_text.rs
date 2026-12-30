@@ -8,7 +8,7 @@
 //! - 그림·머리말 같은 다른 개체의 글은 넣지 않는다(문단 글에 없는 개체는 견주지 못한다 — 알려진 한계).
 
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 
 use super::{zone, DocEngine};
 
@@ -74,9 +74,9 @@ impl DocEngine {
         self.flow(cell)?.get(at).map(own_text)
     }
 
-    /// `flow`의 문단 하나의 문단 모양 번호. 받은 모양이 같은 문단은 번호가 같다.
-    pub(crate) fn flow_shape(&self, cell: Option<(u32, u32, u32)>, at: usize) -> Option<u16> {
-        self.flow(cell)?.get(at).map(|p| p.para_shape_id)
+    /// `flow`의 문단 하나의 문단 모양 번호와, 새 쪽에서 시작하는가. 받은 모양이 같은 문단은 번호가 같다.
+    pub(crate) fn flow_shape(&self, cell: Option<(u32, u32, u32)>, at: usize) -> Option<(u16, bool)> {
+        self.flow(cell)?.get(at).map(|p| (p.para_shape_id, p.column_type == ColumnBreakType::Page))
     }
 
     /// 구역 0의 최상위 문단마다 (제 글, 첫 표의 칸마다 그 문단 글들). 표가 없으면 빈 목록.
