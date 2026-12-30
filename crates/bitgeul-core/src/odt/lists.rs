@@ -424,7 +424,7 @@ impl Lists {
                     let style = styles.get(&at.style)?;
                     let n = self.tally.item(list, at.spot.depth, at.spot.start, &at.style, style)?;
                     let shown = self.shown.item(list, at.spot.depth, at.spot.start, style.first(at.spot.depth.into()), |k| style.first(k));
-                    at.number = Some(n).filter(|_| at.spot.ordered);
+                    at.number = at.spot.ordered.then_some(n);
                     if at.spot.ordered && n != shown {
                         return None;
                     }
