@@ -723,7 +723,7 @@ pub enum ConvertNote {
     Beside { count: u32 },
 }
 
-/// `ConvertNote`가 말하는 것의 종류. 뒤의 일곱(`Listing` 빼고)은 `Dropped`에만 온다.
+/// `ConvertNote`가 말하는 것의 종류. `Tracked`부터 `Columns`까지는 `Dropped`에만 온다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConvertThing {
@@ -754,7 +754,7 @@ pub enum ConvertThing {
     History,
     /// 전자 서명.
     Signature,
-    /// 글꼴과 글자 크기, 색, 정렬.
+    /// 글꼴과 글자 크기, 색, 밑줄, 정렬.
     Font,
     /// 쪽 크기와 여백, 쪽 나눔.
     Page,
@@ -762,6 +762,8 @@ pub enum ConvertThing {
     Columns,
     /// 문단 앞의 번호와 글머리표.
     Listing,
+    /// 위첨자와 아래첨자. 이어진 것을 한 곳으로 센다.
+    Raised,
 }
 
 /// `doc_outside`의 답: 다른 프로그램이 열어 둔 파일을 바꿨는가. 보지 못한 것을 `Same`이라 하지 않는다.

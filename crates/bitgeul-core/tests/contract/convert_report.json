@@ -152,6 +152,11 @@
       "count": 4
     },
     {
+      "kind": "flat",
+      "what": "raised",
+      "count": 2
+    },
+    {
       "kind": "unmerged",
       "count": 2
     },

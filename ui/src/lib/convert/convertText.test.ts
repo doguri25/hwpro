@@ -23,7 +23,8 @@ test('달라지는 것마다 한 문장', () => {
     [{ kind: 'flat', what: 'box', count: 1 }, '글상자 1개는 틀 없이 글만 남습니다.'],
     [{ kind: 'unmerged', count: 2 }, '합친 칸 2개가 나뉘고, 글은 첫 칸에 남습니다.'],
     [{ kind: 'beside', count: 2 }, '그림 2개는 문서 옆 폴더에 따로 둡니다. 문서를 옮길 때 함께 옮겨 주세요.'],
-    [{ kind: 'dropped', what: 'font' }, '글꼴과 글자 크기, 색, 정렬이 빠집니다.'],
+    [{ kind: 'dropped', what: 'font' }, '글꼴과 글자 크기, 색, 밑줄, 정렬이 빠집니다.'],
+    [{ kind: 'flat', what: 'raised', count: 2 }, '위첨자와 아래첨자 2곳은 보통 글자로 남습니다.'],
   ];
   for (const [note, line] of lines) expect(convertLine(note)).toBe(line);
   // 이름과 토씨가 맞는다: 받침이 있으면 '이', 없으면 '가'.

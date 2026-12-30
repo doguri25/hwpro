@@ -85,10 +85,11 @@ const THINGS: Readonly<Record<ConvertThing, readonly [name: string, subject: '�
   script: ['스크립트', '가'],
   history: ['문서 이력', '이'],
   signature: ['전자 서명', '이'],
-  font: ['글꼴과 글자 크기, 색, 정렬', '이'],
+  font: ['글꼴과 글자 크기, 색, 밑줄, 정렬', '이'],
   page: ['쪽 크기와 여백, 쪽 나눔', '이'],
   columns: ['다단', '이'],
   listing: ['문단 번호와 글머리표', '가'],
+  raised: ['위첨자와 아래첨자', '가'],
 };
 
 /** 쪽을 이만큼까지만 적고 나머지는 수로 말한다. */
@@ -117,6 +118,7 @@ export function convertLine(n: ConvertNote): string {
     case 'drawn':
       return `${pagesOf(n.pages)}에서 줄이나 그림의 자리가 달라집니다.`;
     case 'flat':
+      if (n.what === 'raised') return `${THINGS.raised[0]} ${n.count}곳은 보통 글자로 남습니다.`;
       return n.what === 'table' || n.what === 'box' ? `${THINGS[n.what][0]} ${n.count}개는 틀 없이 글만 남습니다.` : `${THINGS[n.what][0]} ${n.count}개는 보이는 글로만 남습니다.`;
     case 'unmerged':
       return `합친 칸 ${n.count}개가 나뉘고, 글은 첫 칸에 남습니다.`;

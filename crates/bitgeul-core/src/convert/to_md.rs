@@ -4,6 +4,8 @@
 //! - 표는 GFM 표가 된다. 합친 칸은 나뉘고 글은 첫 칸에 남는다. 칸이 하나뿐인 표(제목을 두르는 틀)는 그 안의 글만 남긴다.
 //! - 각주는 `[^1]`, 수식은 `$…$`(LaTeX)로 적는다. 그림은 문서 옆 폴더의 파일을 가리킨다. 파일 이름은 저장할 자리를 안 뒤에 정하므로
 //!   (`session::convert`) 여기서는 자리표를 적어 둔다([`asset_mark`]).
+//! - 위첨자와 아래첨자는 마크다운에 없어 유니코드의 작은 글자로 적는다(`10⁵`, `CO₂`). 작은 글자가 없는 글자가 섞였으면 그 자리는 통째로 보통
+//!   글자로 두고 센다. `<sup>`는 쓰지 않는다: 태그가 든 문단은 앱에서 고칠 수 없다.
 //! - 줄 안 글은 마크다운 저장과 같은 쓰기(`markdown::inline::write`)로 적고, 다 적은 것을 다시 읽어 문단마다 글이 같은지 본다.
 
 use std::collections::BTreeMap;
@@ -112,6 +114,22 @@ pub(super) fn write(flow: &Flow) -> Made {
     Made { text: w.fill(&text), pictures: w.pictures, notes }
 }
 
+/// 보통 글자와 그 위첨자, 아래첨자. 앞의 둘은 어느 글꼴에나 있는 유니코드 첨자 묶음(U+2070~209C와 `¹²³`)의 것뿐이다.
+const SMALL: [(&str, &str); 2] = [("0123456789+-=()in−", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ⁻"), ("0123456789+-=()aeoxhklmnpst−", "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ₋")];
+
+/// 글자 `c`의 위첨자(`way`가 1)나 아래첨자(-1). 빈칸과 이미 작은 글자는 그대로다. 작은 글자가 없으면 `None`.
+fn small(c: char, way: i8) -> Option<char> {
+    let (from, to) = match way {
+        1 => SMALL[0],
+        -1 => SMALL[1],
+        _ => return Some(c),
+    };
+    if c.is_whitespace() || to.contains(c) {
+        return Some(c);
+    }
+    from.chars().zip(to.chars()).find(|x| x.0 == c).map(|x| x.1)
+}
+
 fn is_mono(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [CODE_FONT, "Consolas", "Courier New", "Menlo", "Monaco", "나눔고딕코딩", "NanumGothicCoding"].iter().any(|m| m.to_ascii_lowercase() == name)
@@ -146,10 +164,38 @@ impl<'a> Writer<'a> {
         face(0).is_some_and(is_mono) && face(1).is_some_and(is_mono)
     }
 
+    /// 토막마다, 위첨자나 아래첨자면 작은 글자로 옮긴 글. 이어진 첨자는 한 곳으로 보고, 한 글자라도 옮길 수 없으면 그대로 두고 센다.
+    fn raised(&mut self, runs: &[Run]) -> Vec<Option<String>> {
+        let flow = self.flow;
+        // 글이 아닌 것은 첨자가 아니다.
+        let side = |r: &Run| match (&r.what, flow.char_shape(r.look)) {
+            (What::Text(_), Some(c)) => i8::from(c.superscript) - i8::from(c.subscript),
+            _ => 0,
+        };
+        let one_of = |r: &Run, way: i8| match &r.what {
+            What::Text(t) => t.chars().map(|c| small(c, way)).collect::<Option<String>>(),
+            _ => Some(String::new()),
+        };
+        let mut out = Vec::with_capacity(runs.len());
+        let mut left = 0;
+        for one in runs.chunk_by(|a, b| side(a) == side(b)) {
+            let way = side(&one[0]);
+            let made: Option<Vec<String>> = one.iter().map(|r| one_of(r, way)).collect();
+            left += u32::from(made.is_none());
+            match made.filter(|_| way != 0) {
+                Some(made) => out.extend(made.into_iter().map(Some)),
+                None => out.extend(one.iter().map(|_| None)),
+            }
+        }
+        self.flatten(ConvertThing::Raised, left);
+        out
+    }
+
     /// 글 토막들을 줄 안 글로. 그림과 글상자는 `after`에 모아 문단 뒤에 둔다.
     fn rich<'b>(&mut self, runs: &'b [Run<'b>], bare: bool, after: &mut Vec<&'b What<'b>>) -> Rich {
         let mut out: Vec<(char, Mark)> = Vec::new();
-        for r in runs {
+        let small = self.raised(runs);
+        for (r, small) in runs.iter().zip(&small) {
             let mut mark = Mark::default();
             if let Some(c) = self.flow.char_shape(r.look) {
                 if self.is_code(c) {
@@ -163,7 +209,7 @@ impl<'a> Writer<'a> {
                 mark.link = self.link(uri);
             }
             match &r.what {
-                What::Text(t) => out.extend(t.chars().map(|c| match c {
+                What::Text(t) => out.extend(small.as_ref().unwrap_or(t).chars().map(|c| match c {
                     '\n' => ('\n', Mark::default()),
                     '\t' => (' ', mark),
                     c if c.is_control() || c as u32 >= SLOT => ('\u{FFFD}', mark),
@@ -208,7 +254,9 @@ impl<'a> Writer<'a> {
         let said = |r: &&Run| matches!(&r.what, What::Text(t) if !t.trim().is_empty());
         let coded = p.runs.iter().filter(said).all(|r| r.link.is_none() && self.flow.char_shape(r.look).is_some_and(|c| self.is_code(c)));
         if coded && p.head == Head::None && p.runs.iter().any(|r| said(&r)) && p.runs.iter().all(|r| matches!(r.what, What::Text(_))) {
-            return self.pieces.push(Piece::Code(p.plain()));
+            let small = self.raised(&p.runs);
+            let text = p.runs.iter().zip(small).filter_map(|(r, small)| if let What::Text(t) = &r.what { Some(small.unwrap_or_else(|| t.clone())) } else { None });
+            return self.pieces.push(Piece::Code(text.collect()));
         }
         let mut text = self.rich(&p.runs, level.is_some(), &mut after);
         let depth = self.flow.doc.doc_info.para_shapes.get(usize::from(p.of.para_shape_id)).map_or(0, |s| s.para_level.min(8));
@@ -574,6 +622,23 @@ pub(crate) fn place_pictures(text: &str, names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 작은 글자는 저마다 한 글자에서만 온다(두 빼기표만 같은 것이 된다). 그래서 옮긴 글을 읽으면 원래 글을 안다.
+    #[test]
+    fn a_small_letter_tells_which_letter_it_was() {
+        for (way, (from, to)) in [1, -1].into_iter().zip(SMALL) {
+            assert_eq!(from.chars().count(), to.chars().count());
+            let mut seen = BTreeMap::new();
+            for c in from.chars() {
+                let s = small(c, way).unwrap();
+                assert!(s != c && s as u32 != 0xFFFD && small(s, way) == Some(s), "{c}");
+                assert!(seen.insert(s, c).is_none_or(|was| (was, c) == ('-', '−')), "{c}");
+            }
+            assert!(['주', 'z', '*', '.', '０'].iter().all(|c| small(*c, way).is_none()));
+            assert_eq!(small(' ', way), Some(' '));
+        }
+        assert_eq!(small('5', 0), Some('5'));
+    }
 
     /// 표 칸의 수식에 든 `|`는 칸을 가르지 않는다. 표 밖의 수식은 그대로다.
     #[test]
