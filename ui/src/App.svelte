@@ -1264,7 +1264,7 @@
   $effect(() => {
     void store.activeId;
     untrack(() => {
-      if (notice.includes(AI_TEXT.asking)) ai.remind();
+      if (notice.includes(AI_TEXT.asking) || notice.includes(AI_TEXT.reviewing)) ai.remind();
     });
   });
 

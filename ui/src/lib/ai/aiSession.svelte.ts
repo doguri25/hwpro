@@ -86,6 +86,8 @@ export interface Shown {
   settle?: () => Promise<void>;
   /** 맞춤법과 문장 검토의 답이다. */
   review?: boolean;
+  /** 고른 글이나 칸만 살핀 검토다. */
+  picked?: boolean;
 }
 
 /** 검토가 끝나지 않은 문서: 이어서 볼 자리와 처음에 덧붙인 말. */
@@ -202,6 +204,8 @@ export class AiSession {
     try {
       let ready: AiPrepared;
       let verdict: Verdict = 'hold';
+      /** 고른 글이나 칸만 살핀다: 나눠 보던 문서의 남은 곳은 그대로다. */
+      let picked = false;
       /** 앞뒤 문단을 빼고 다시 짜는 고른 글. */
       let bare: ReturnType<AiTarget['range']> | null = null;
       for (let turn = 1; ; ) {
@@ -210,6 +214,7 @@ export class AiSession {
         if (my <= this.cancelledSeq) return 'cancelled';
         const made = turn === 1 && !bare && t.made?.revision === t.editor.revision ? t.made : null;
         const range = t.range();
+        picked = !!(range.to || range.cells);
         ready = made ?? (await this.backend.aiPrepare(docId, prompt, bare ? { ...bare, bare: true } : range));
         if (my <= this.cancelledSeq) return 'cancelled';
         if (ready.state === 'miss') {
@@ -249,9 +254,9 @@ export class AiSession {
         this.say(AI_TEXT.stale, 5000, docId);
         return 'stale';
       }
-      if (t.review) this.setRest(docId, ready.rest ? { ...ready.rest, more: prompt } : null);
+      if (t.review && !picked) this.setRest(docId, ready.rest ? { ...ready.rest, more: prompt } : null);
       if (resp.changes.length === 0) {
-        const said = t.review ? [AI_TEXT.reviewNothing, this.restText(docId)].filter(Boolean).join(' ') : resp.note || AI_TEXT.nothing;
+        const said = t.review ? [AI_TEXT.reviewNothing, picked ? '' : this.restText(docId)].filter(Boolean).join(' ') : resp.note || AI_TEXT.nothing;
         this.say(said, 6000, docId);
         return 'nothing';
       }
@@ -268,7 +273,7 @@ export class AiSession {
       this.out = new Set();
       this.seen = new Set();
       this.drawnAt = Infinity;
-      this.shown = { docId, revision, resp, marks, editor: t.editor, settle: t.settle, review: t.review };
+      this.shown = { docId, revision, resp, marks, editor: t.editor, settle: t.settle, review: t.review, picked };
       return 'shown';
     } catch (e) {
       if (my <= this.cancelledSeq) return 'cancelled';
@@ -434,7 +439,7 @@ export class AiSession {
       if (forgot) this.forgotSaid.add(s.docId);
       const more = s.resp.more ? AI_TEXT.moreLeft(s.resp.more) : '';
       const said = s.review ? AI_TEXT.reviewed(left, total) : AI_TEXT.applied(left, total);
-      const rest = s.review ? this.restText(s.docId) : '';
+      const rest = s.review && !s.picked ? this.restText(s.docId) : '';
       this.say([said, more, rest, forgot].filter(Boolean).join(' '), more || rest || forgot ? 8000 : 5000, s.docId);
       return 'applied';
     } finally {
@@ -446,7 +451,7 @@ export class AiSession {
   dismiss(): void {
     const s = this.shown;
     this.shown = null;
-    const rest = s?.review ? this.restText(s.docId) : '';
+    const rest = s?.review && !s.picked ? this.restText(s.docId) : '';
     if (s && rest) this.say(rest, 6000, s.docId);
   }
 
