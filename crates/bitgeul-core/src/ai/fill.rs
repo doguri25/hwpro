@@ -233,17 +233,33 @@ fn units(gap: &str) -> String {
     gap.chars().filter(|c| "%‰°′″₩$€£¥".contains(*c)).collect()
 }
 
+/// 같은 글자 `a`와 `b`에서 `i`번째 앞의 기호가 달라도 같은 번호인가: 전화번호나 날짜처럼 숫자를 셋 이상으로 나누고 한 가지 기호(붙임표, 온점, 빈칸)로 이은
+/// 것이다. 둘로 나눈 것은 기호가 뜻을 바꾼다(`3-5명`과 `3.5명`).
+fn same_parts(a: &[Letter], b: &[Letter], i: usize) -> bool {
+    let joined = |l: &Letter| l.c.is_numeric() && l.gap.chars().all(|c| c.is_whitespace() || matches!(c, '-' | '.' | '(' | ')'));
+    let inside = |k: usize| a[k - 1].c.is_numeric() && joined(&a[k]) && joined(&b[k]);
+    let from = (1..=i).rev().take_while(|k| inside(*k)).last();
+    let to = (i..a.len()).take_while(|k| inside(*k)).last();
+    let (Some(from), Some(to)) = (from, to) else { return false };
+    let one_sign = |t: &[Letter]| {
+        let mut signs = t[from..=to].iter().flat_map(|l| l.gap.chars()).filter(|c| matches!(c, '-' | '.'));
+        let first = signs.next();
+        signs.all(|c| Some(c) == first)
+    };
+    to - from + 2 >= 6 && a[from..=to].iter().filter(|l| l.apart).count() >= 2 && one_sign(a) && one_sign(b)
+}
+
 /// 값이 자료에 적힌 그대로인가. 낱말의 처음에서 시작해 낱말의 끝이나 조사 앞에서 끝나고, 자료에서 떨어진 글자를 이어 붙이지 않았다. 떨어진 자리에
-/// 든 것(빈칸, 붙임표, 온점)과 대소문자는 달라도 되고, 자료에서 붙여 쓴 것을 띄어 써도 된다. 숫자 사이의 다른 기호(`~`, `:`, `/`, 자릿점)는 같아야 하고,
+/// 든 것과 대소문자는 달라도 되고, 자료에서 붙여 쓴 것을 띄어 써도 된다. 숫자 사이의 기호는 빈칸만 달라도 되고(전화번호와 날짜는 [`same_parts`]),
 /// 수의 가운데에서 시작하거나 끝나지 않으며, 빼기표와 단위 기호를 더하거나 빼지 않았다.
 fn as_written((text, tail): &(Vec<Letter>, String), (value, after): &(Vec<Letter>, String)) -> bool {
     let digit = |l: &Letter| l.c.is_numeric();
-    let marks = |l: &Letter| l.gap.chars().filter(|c| !c.is_whitespace() && !matches!(c, '-' | '.' | '(' | ')')).collect::<String>();
+    let marks = |l: &Letter| l.gap.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let same = |at: usize| {
         value.iter().enumerate().all(|(i, b)| {
             let a = &text[at + i];
             let numbers = i > 0 && digit(b) && digit(&value[i - 1]);
-            a.c == b.c && (i == 0 || (if numbers { a.apart == b.apart && marks(a) == marks(b) } else { b.apart || !a.apart }))
+            a.c == b.c && (i == 0 || (if numbers { a.apart == b.apart && (marks(a) == marks(b) || same_parts(&text[at..at + value.len()], value, i)) } else { b.apart || !a.apart }))
         })
     };
     let starts = |at: usize| {
@@ -470,6 +486,16 @@ mod tests {
             ("참가자 50", "50%"),
             ("참가자 50", "$50"),
             ("전화 010-1234-5678", "1234-5678"),
+            // 붙임표와 온점이 같은 것은 전화번호와 날짜처럼 셋 이상으로 나눈 번호에서뿐이다.
+            ("모둠은 3-5명", "3.5명"),
+            ("평균 3.5점", "3-5점"),
+            ("평균 3.5점", "3 5점"),
+            ("1.5억", "1-5억"),
+            ("3-2반", "3.2반"),
+            ("3(5)명", "3.5명"),
+            ("표 1 3-5점", "표 1 3.5점"),
+            ("2026. 3-5월", "2026. 3.5월"),
+            ("1. 3-5점", "1. 3.5점"),
         ] {
             assert_eq!(sure(material, value), Some(false), "{material:?} {value:?}");
         }
@@ -477,6 +503,13 @@ mod tests {
             ("3~5명", "3~5명"),
             ("3 ~ 5명", "3~5명"),
             ("3～5명", "3~5명"),
+            ("3-5명", "3 - 5명"),
+            ("3–5명", "3-5명"),
+            ("12. 25.에", "12.25."),
+            ("계좌 110-123-456789", "110 123 456789"),
+            ("전화 (02) 2100-1234", "02-2100-1234"),
+            ("전화 02-2100-1234", "(02)2100-1234"),
+            ("전화 02.2100.1234", "02-2100-1234"),
             ("9:00~10:30", "10:30"),
             ("9:00~10:30", "9:00"),
             ("예산 1,234,567원", "1,234,567원"),
