@@ -19,7 +19,7 @@ use super::DocEngine;
 use crate::preserve::shape_use::TrimGuard;
 use crate::preserve::{
     self, format_expect, picture_walk, text_walk, FormatExpect, PictureHash, PreserveBase, PreserveError, PreserveOptions,
-    VerifyFailure,
+    VerifyFailure, VerifyReport,
 };
 use crate::protocol::{DocFormat, SaveReason};
 
@@ -80,8 +80,14 @@ impl SaveSnapshot {
         let (bytes, report) =
             preserve::merge(&self.base, &self.r1, &self.journal, &PreserveOptions::default()).map_err(Refusal::Merge)?;
         preserve::verify_units(&self.base, &bytes, &self.r1, &self.journal).map_err(Refusal::Units)?;
-        if report.new_lines > 0 && matches!(self.check(&bytes), Err(Refusal::Saved(VerifyFailure::PageCount { .. }))) {
-            return Ok(self.without_new_lines().filter(|bare| self.check(bare).is_ok()).unwrap_or(bytes));
+        if report.new_lines > 0 {
+            let judged = self.judge(&bytes, |_| {});
+            let refused = matches!(judged, Err(Refusal::Saved(VerifyFailure::PageCount { .. })));
+            if refused || judged.is_ok_and(|r| r.by_lines) {
+                // 줄만 달라 받을 수 있는 것보다 쪽 수까지 맞는 것이 낫다.
+                let better = |bare: &Vec<u8>| self.judge(bare, |_| {}).is_ok_and(|r| refused || !r.by_lines);
+                return Ok(self.without_new_lines().filter(better).unwrap_or(bytes));
+            }
         }
         Ok(bytes)
     }
@@ -101,9 +107,12 @@ impl SaveSnapshot {
 
     /// `check`와 같고, 다시 연 병합본을 `look`에도 보인다(`preserve::verify_with`).
     pub(crate) fn check_with(&self, bytes: &[u8], look: impl FnOnce(&mut DocumentCore)) -> Result<(), Refusal> {
+        self.judge(bytes, look).map(drop)
+    }
+
+    fn judge(&self, bytes: &[u8], look: impl FnOnce(&mut DocumentCore)) -> Result<VerifyReport, Refusal> {
         let received = |pages: &[u32]| preserve::received_sections(&self.base, bytes, &self.r1, pages);
         preserve::verify_with(bytes, &self.r1, &self.text, &self.pictures, &self.shapes, received, look)
-            .map(drop)
             .map_err(Refusal::Saved)
     }
 }

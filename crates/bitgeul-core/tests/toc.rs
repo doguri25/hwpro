@@ -193,8 +193,8 @@ fn titles_that_are_not_outlines_stay_in_a_refreshed_toc() {
         run(&mut e, refresh(last));
         let now: Vec<String> = lines(&e).into_iter().map(|l| l.0).collect();
         assert_eq!(now, [made[0].0.clone(), bare, "2. 바뀐 제목".into()], "hwpx {hwpx}");
-        // 줄 없이 받은 hwpx 문단의 글을 바꾸면 그 줄이 다시 열 때 1px 안에서 움직인다. 차례와 쪽만 견준다.
-        let mut again = if !hwpx { same_after_saving(&mut e, "손으로 꾸민 제목") } else { DocEngine::open(&marked::save(&mut e).unwrap()).unwrap() };
+        // 줄 없이 받은 문단은 다시 열 때 자리를 새로 재어 소수점 아래가 달라질 수 있다("370"과 "369.1000"은 같은 자리다). 차례와 쪽을 견준다.
+        let mut again = DocEngine::open(&marked::save(&mut e).unwrap()).unwrap();
         assert_eq!(lines(&again), lines(&e));
         pages_are_right(&mut again, "손으로 꾸민 제목");
     }

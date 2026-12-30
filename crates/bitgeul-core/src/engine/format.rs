@@ -886,6 +886,19 @@ fn plan_one(core: &DocumentCore, cmd: &EditCmd, t: &Target, shared: &str) -> Res
     }
 }
 
+/// 문단 하나에 모양을 입히는 일 `f`를 한다. 줄 없이 받은 본문 문단이면 새로 잰 줄을 있던 자리에 놓는다: rhwp는 세로 자리 0에서 재고, 그대로 두면
+/// 위에서 문단을 나눌 때 그 아래가 벌어진다. 마크다운(종류 명령)은 줄을 받은 문단이 없어 볼 것이 없다.
+///
+/// 옮긴 줄은 그 뒤에 구역을 다시 맞추어야 화면에 든다. 그래야 하면 참을 준다.
+fn seated(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, f: impl FnOnce(&mut DocumentCore) -> Result<(), EngineError>) -> Result<bool, EngineError> {
+    let at = &t.pos;
+    let bare = core.document().sections.get(at.section as usize).and_then(|s| s.paragraphs.get(at.para as usize)).is_some_and(|p| p.line_segs.is_empty());
+    if bare && at.cell.is_empty() && !matches!(cmd, EditCmd::SetBlockKind { .. }) {
+        return edit::with_below_at(core, at, f).map(|()| true);
+    }
+    f(core).map(|()| false)
+}
+
 /// 문단 하나에 할 일을 한다(본문, 칸, 글상자).
 pub(super) fn apply_job(core: &mut DocumentCore, cmd: &EditCmd, t: &Target, job: &Job) -> Result<(), EngineError> {
     match job {
@@ -1090,6 +1103,12 @@ impl Window {
 
     /// 본문 문단 `t` 하나에 명령을 입힌다(창 또는 구역 그대로).
     fn apply(&mut self, core: &mut DocumentCore, cmd: &EditCmd, t: &Target, job: &Job) -> Result<(), EngineError> {
+        let moved = seated(core, cmd, t, |core| self.put(core, cmd, t, job))?;
+        self.dirty |= moved;
+        Ok(())
+    }
+
+    fn put(&mut self, core: &mut DocumentCore, cmd: &EditCmd, t: &Target, job: &Job) -> Result<(), EngineError> {
         if matches!(job, Job::Look(stroke) if !stroke.flows()) {
             // 줄도 뒤 문단도 그대로다.
             self.dirty = true;
@@ -1276,7 +1295,10 @@ fn paint(
     let mut window = if todo.len() > 1 { Window::new(core, cmd, first) } else { None };
     let mut done = todo.iter().try_for_each(|(t, job)| match window.as_mut() {
         Some(w) => w.apply(core, cmd, t, job),
-        None => apply_job(core, cmd, t, job),
+        None => match seated(core, cmd, t, |core| apply_job(core, cmd, t, job))? {
+            true => core.refresh_section_native(t.pos.section as usize).map(drop).map_err(rhwp_err("모양 입히기: 줄 자리")),
+            false => Ok(()),
+        },
     });
     done = done.and_then(|()| match window {
         Some(w) => w.finish(core),

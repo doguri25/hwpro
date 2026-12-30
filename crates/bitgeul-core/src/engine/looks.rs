@@ -156,6 +156,8 @@ pub struct Looks {
     pub paras: Vec<ParaLook>,
     /// 블록마다.
     pub blocks: Vec<FlowLook>,
+    /// 본문이 아닌 블록마다, 그 뒤에 새 문단을 두면 저장이 스타일을 잇는 본문 블록(`odt/blocks.rs`의 `nearest_body`).
+    pub beside: Vec<Option<usize>>,
     pub page: Option<PageLook>,
 }
 
@@ -192,8 +194,14 @@ pub(super) struct Dress<'a> {
     seeds: &'a mut Seeds,
 }
 
-/// 표(최상위 문단의 원본 번호)마다 원본 칸들의 모양.
-pub(super) type Seeds = BTreeMap<u32, Vec<Seed>>;
+/// 새 칸과 새 문단이 닮을 모양.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Seeds {
+    /// 표(최상위 문단의 원본 번호)마다 원본 칸들의 모양.
+    cells: BTreeMap<u32, Vec<Seed>>,
+    /// 본문이 아닌 원본 문단마다, 그 뒤의 새 본문 문단의 (문단 모양, 글자 모양).
+    beside: BTreeMap<u32, (u16, u32)>,
+}
 
 /// 새 칸이 닮을 원본 칸 하나.
 #[derive(Debug, Clone, Copy)]
@@ -426,7 +434,17 @@ impl<'a> Dress<'a> {
                 seeds.push(Seed { row: c.row, para: pid, char: rest.unwrap_or(cid), fill: c.border_fill_id, valign: c.vertical_align });
             }
         }
-        self.seeds.insert(para as u32, seeds);
+        self.seeds.cells.insert(para as u32, seeds);
+        Ok(())
+    }
+
+    /// 본문이 아닌 문단 뒤에 올 새 문단의 모양을 적어 둔다.
+    pub fn beside(&mut self, core: &mut DocumentCore) -> Result<(), ErrorCode> {
+        for (block, near) in self.looks.beside.iter().enumerate() {
+            let Some(FlowLook::Para(l)) = near.and_then(|n| self.looks.blocks.get(n)) else { continue };
+            let ids = (self.para_id(core, ParaKind::Body, l.para)?, self.char_id(core, ParaKind::Body, l.rest)?);
+            self.seeds.beside.insert(block as u32, ids);
+        }
         Ok(())
     }
 }
@@ -440,13 +458,13 @@ impl DocEngine {
     /// 줄과 칸을 넣은 ODT 표의 새 칸을 이웃 칸처럼 보이게 한다. 배치가 끝나기 전에 부른다. rhwp는 다른 칸을 본뜨므로 저장본과 어긋날 수 있다.
     fn dress_new_cells(&mut self) -> bool {
         let mut changed = false;
-        if self.seeds.is_empty() || !self.journal.any_regridded() {
+        if self.seeds.cells.is_empty() || !self.journal.any_regridded() {
             return changed;
         }
         let n = self.core.document().sections.first().map_or(0, |s| s.paragraphs.len() as u32);
         for p in 0..n {
             let Ok(Some(block)) = self.orig_para(0, p) else { continue };
-            let Some(seeds) = self.seeds.get(&block) else { continue };
+            let Some(seeds) = self.seeds.cells.get(&block) else { continue };
             let Some((control, rows, _, spots)) = self.grid_now(p, block) else { continue };
             if !self.journal.regridded(0, block, control) {
                 continue;
@@ -476,21 +494,28 @@ impl DocEngine {
     }
 
     /// 표 아래에서 시작한 새 문단은 표를 품은 문단의 모양(앱의 기본 모양)을 이어받는다. 저장본은 가까운 본문의 스타일이므로 화면도 그렇게 둔다.
+    /// 제목 뒤의 빈 본문도 그렇다.
     fn dress_new_paras(&mut self) -> bool {
         if !self.looked {
             return false;
         }
         let n = self.core.document().sections.first().map_or(0, |s| s.paragraphs.len());
         let mut changed = false;
+        let mut above = None;
         for p in 0..n {
-            if !matches!(self.orig_para(0, p as u32), Ok(None)) {
+            if let Ok(Some(block)) = self.orig_para(0, p as u32) {
+                above = self.seeds.beside.get(&block).copied();
                 continue;
             }
             let doc = self.core.document();
             let para = &doc.sections[0].paragraphs[p];
-            let plain = doc.doc_info.para_shapes.get(usize::from(para.para_shape_id)).is_some_and(|s| tagged(s).is_none());
+            let kind = doc.doc_info.para_shapes.get(usize::from(para.para_shape_id)).map(tagged);
+            let plain = kind == Some(None) || (kind == Some(Some(ParaKind::Body)) && para.text.is_empty() && above.is_some());
             let table = para.controls.iter().any(|c| matches!(c, Control::Table(_)));
-            let Some((pid, cid)) = (plain && !table).then(|| nearest(&self.core, 0, p, ParaKind::Body)).flatten() else { continue };
+            let Some((pid, cid)) = (plain && !table).then(|| above.or_else(|| nearest(&self.core, 0, p, ParaKind::Body))).flatten() else { continue };
+            if para.para_shape_id == pid && matches!(para.char_shapes.as_slice(), [r] if r.char_shape_id == cid) {
+                continue;
+            }
             let para = &mut self.core.document_mut().sections[0].paragraphs[p];
             (para.para_shape_id, para.char_shapes) = (pid, vec![CharShapeRef { start_pos: 0, char_shape_id: cid }]);
             changed = true;

@@ -11,7 +11,7 @@ use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::records::{
     cfb_streams, compressed, deflate, parse_recs, plain, TAG_CTRL_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_TABLE,
 };
-use bitgeul_core::preserve::{merge, verify_bare_units, verify_units, PreserveError, PreserveOptions, VerifyFailure};
+use bitgeul_core::preserve::{merge, verify, verify_bare_units, verify_units, PreserveError, PreserveOptions, VerifyFailure};
 use bitgeul_core::protocol::{CellStep, CharProps, EditCmd, TextPos};
 use bitgeul_core::testkit::{
     clear_synth_lines, edit_fixture, format_fixture_with, hwp_fixture, hwpx_fixture, inner_hwp_fixture, EditFixture,
@@ -314,8 +314,8 @@ fn lines_that_move_pages_are_left_out() {
     let snap = e.export_for_save().expect("내보내기");
     let (kept, report) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
     assert!(report.new_lines > 0 && !measured(&section(&kept)).is_empty(), "시험 준비");
-    let got = snap.check(&kept);
-    assert!(matches!(got, Err(Refusal::Saved(VerifyFailure::PageCount { preserved: 1, r1: 2 }))), "시험 준비: {got:?}");
+    let got = verify(&kept, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("시험 준비");
+    assert_eq!((got.page_count, got.r1_page_count, got.by_lines), (1, 2, true), "시험 준비");
     let (_, x) = save(&mut e).expect("저장");
     assert!(lines(&section(&x)).iter().all(|l| l.1 == 0 && !l.2));
 }

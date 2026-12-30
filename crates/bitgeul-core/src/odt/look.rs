@@ -560,5 +560,11 @@ impl Maker<'_> {
 pub(super) fn looks(map: &OdtMap, styles: &Styles) -> Looks {
     let mut m = Maker { styles, chars: Pool { all: Vec::new(), at: HashMap::new() }, paras: Pool { all: Vec::new(), at: HashMap::new() }, seen: HashMap::new() };
     let blocks = m.flow(map);
-    Looks { chars: m.chars.all, paras: m.paras.all, blocks, page: styles.page() }
+    let shown: Vec<usize> = map.spans.iter().enumerate().filter(|(_, s)| matches!(s, Span::Frag(f) if f.shown)).map(|x| x.0).collect();
+    let beside = |i: &usize| {
+        let (near, _) = map.frag(*i).filter(|f| f.kind != FragKind::P).and_then(|_| super::blocks::nearest_body(map, *i))?;
+        shown.binary_search(&near).ok()
+    };
+    let beside = shown.iter().map(beside).collect();
+    Looks { chars: m.chars.all, paras: m.paras.all, blocks, beside, page: styles.page() }
 }

@@ -85,8 +85,14 @@ fn paragraphs_below_keep_their_place() {
                 }
                 let saved = marked::save(&mut e).unwrap_or_else(|x| panic!("hwpx {hwpx} {seed} {log:#?}: {x}"));
                 let again = svgs(&mut DocEngine::open(&saved).unwrap());
+                // 줄 없는 문단들의 자리는 앞뒤 줄 사이를 나누어 짐작하므로 한글 단위(1/75px) 하나쯤 다를 수 있다.
+                let near = |a: &[(String, String)], b: &[(String, String)]| {
+                    let y = |s: &str| s.parse::<f64>().unwrap_or(f64::NAN);
+                    a.len() == b.len() && a.iter().zip(b).all(|(x, z)| x.1 == z.1 && (y(&x.0) - y(&z.0)).abs() < 0.03)
+                };
                 for (p, (a, b)) in live.iter().zip(&again).enumerate() {
-                    assert_eq!(rows(a), rows(b), "hwpx {hwpx} {seed} {p}쪽 {log:#?}");
+                    let (a, b) = (rows(a), rows(b));
+                    assert!(near(&a, &b), "hwpx {hwpx} {seed} {p}쪽 {log:#?}\n{a:?}\n{b:?}");
                 }
                 assert_eq!(live.len(), again.len(), "hwpx {hwpx} {seed} {log:#?}");
             }
@@ -97,6 +103,22 @@ fn paragraphs_below_keep_their_place() {
             }
             assert_eq!(back, start, "hwpx {hwpx} {seed} 되돌린 화면 {log:#?}");
             assert!(marked::save(&mut e).unwrap() == bytes, "hwpx {hwpx} {seed} 되돌린 바이트 {log:#?}");
+        }
+    }
+}
+
+/// 줄 없이 받은 문단에 스타일을 입힌 뒤 그 위에서 문단을 나누어도 아래가 한 줄만 밀린다. 새로 잰 줄이 세로 자리 0에 남아 세 줄이 밀렸다.
+#[test]
+fn styling_a_bare_paragraph_keeps_the_gap_below() {
+    for hwpx in [false, true] {
+        let mut e = DocEngine::open(&received(hwpx)).unwrap();
+        e.apply(&[EditCmd::ApplyStyle { start: at(2, 0), end: at(2, 9), style: 0 }], marked::NOW).unwrap();
+        let was = rows(&svgs(&mut e)[0]);
+        e.apply(&[EditCmd::SplitParagraph { at: at(1, 0) }], marked::NOW).unwrap();
+        let now = rows(&svgs(&mut e)[0]);
+        let y = |r: &(String, String)| r.0.parse::<f64>().unwrap();
+        for (a, b) in was.iter().zip(&now).skip(1) {
+            assert!(a.1 == b.1 && (y(b) - y(a) - 21.333).abs() < 0.1, "hwpx {hwpx}: {a:?} → {b:?}");
         }
     }
 }

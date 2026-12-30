@@ -49,6 +49,8 @@ pub struct VerifyReport {
     pub page_count: u32,
     /// R1을 다시 연 쪽 수.
     pub r1_page_count: u32,
+    /// 쪽 수가 줄 배치 때문에 달라 받은 것인가("줄만 다름" 규칙).
+    pub by_lines: bool,
     /// 검증에 든 시간(자리 기다림 제외).
     pub ms: u32,
 }
@@ -1358,11 +1360,15 @@ pub(crate) fn verify_with(
     if let Some((index, what)) = first_table_diff(&preserved_tables, &table_walk(&r1_core)) {
         return Err(VerifyFailure::Tables { index, what });
     }
+    let mut by_lines = false;
     if page_count != r1_page_count {
         let let_go = received(&pages);
         let same = |k: usize| pages[k] == r1_pages[k] || let_go.get(k) == Some(&true);
         let known = !pages.is_empty() && pages.len() == r1_pages.len();
-        if !known || !((0..pages.len()).all(same) || only_lines(&mut r1_core, &lines, &pages)) {
+        if known && !(0..pages.len()).all(same) {
+            by_lines = only_lines(&mut r1_core, &lines, &pages);
+        }
+        if !known || !by_lines && !(0..pages.len()).all(same) {
             return Err(VerifyFailure::PageCount { preserved: page_count, r1: r1_page_count });
         }
     }
@@ -1371,7 +1377,7 @@ pub(crate) fn verify_with(
         return Err(e);
     }
     let ms = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    Ok(VerifyReport { page_count, r1_page_count, ms })
+    Ok(VerifyReport { page_count, r1_page_count, by_lines, ms })
 }
 
 /// 구역마다, 모든 문단(칸과 개체 안까지, `unpen::list_mut`의 차례)의 줄.

@@ -458,7 +458,8 @@ fn build_hwpx(blocks: &[BuildBlock], runs: Option<&[Vec<(u32, Mark)>]>, looks: O
     }
 
     core.begin_batch_native().map_err(fail)?;
-    let built = fill(&mut core, &sheet, blocks, runs.unwrap_or_default(), &mut dress, extras);
+    let built = fill(&mut core, &sheet, blocks, runs.unwrap_or_default(), &mut dress, extras)
+        .and_then(|()| dress.as_mut().map_or(Ok(()), |d| d.beside(&mut core)));
     let ended = core.end_batch_native().map_err(fail);
     built?;
     ended?;

@@ -749,7 +749,7 @@ fn attr_value(v: &str) -> String {
 }
 
 /// 가장 가까운 본문 조각(거리가 같으면 뒤의 것).
-fn nearest_body(map: &OdtMap, i: usize) -> Option<&Frag> {
+pub(super) fn nearest_body(map: &OdtMap, i: usize) -> Option<(usize, &Frag)> {
     map.spans
         .iter()
         .enumerate()
@@ -758,14 +758,13 @@ fn nearest_body(map: &OdtMap, i: usize) -> Option<&Frag> {
             _ => None,
         })
         .min_by_key(|(j, _)| (j.abs_diff(i), *j < i))
-        .map(|(_, f)| f)
 }
 
 /// 조각 `near`를 이웃으로 하는 새 문단의 모양. `heading`이면 제목을 나눈 뒷부분이라 제목 그대로다.
 fn shape(map: &OdtMap, near: Option<usize>, heading: bool) -> Result<Shape, ErrorCode> {
     let xml = map.xml();
     let own = near.and_then(|i| map.frag(i)).filter(|f| f.kind == FragKind::P || (heading && f.kind != FragKind::Locked));
-    let donor = own.or_else(|| near.and_then(|i| nearest_body(map, i)));
+    let donor = own.or_else(|| near.and_then(|i| nearest_body(map, i)).map(|x| x.1));
     let mut ns = map.ns.to_vec();
     let (kind, qname, style, decls) = match donor {
         Some(f) => {

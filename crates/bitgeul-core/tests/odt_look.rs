@@ -277,3 +277,26 @@ fn the_screen_matches_the_saved_file() {
     }
     assert!(took > rounds, "받은 {took}");
 }
+
+/// 표나 제목 바로 뒤의 새 문단은 저장본이 잇는 본문의 모양으로 보인다: 거리가 같으면 뒤의 본문이다.
+#[test]
+fn a_new_paragraph_after_a_table_looks_as_saved() {
+    let heading = "<text:h text:style-name=\"Heading\" text:outline-level=\"2\">제목</text:h>";
+    let body = sample() + &p("P1", "가운데") + heading + &p("Standard", "끝");
+    let (m, dir, _data) = env();
+    let path = dir.path().join("글.odt");
+    std::fs::write(&path, doc_of(&body, true)).unwrap();
+    for (para, offset) in [(3, 0), (6, 2)] {
+        let id = open(&m, &path);
+        m.edit(&id, vec![EditCmd::SplitParagraph { at: TextPos { section: 0, para, offset, cell: vec![] } }]).unwrap();
+        assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);
+        let copy = dir.path().join(format!("{para}.odt"));
+        std::fs::copy(&path, &copy).unwrap();
+        let again = open(&m, &copy);
+        assert_eq!(with(&m, &id, view), with(&m, &again, view), "{para}");
+        m.undo(&id).unwrap();
+        assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);
+        m.close(&id).unwrap();
+        m.close(&again).unwrap();
+    }
+}
