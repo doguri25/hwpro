@@ -919,7 +919,7 @@ pub(super) fn expand(odt: &OdtDoc, engine: &DocEngine, cmds: Vec<EditCmd>) -> Re
                     },
                 };
                 let start = at(spot, 0, 0);
-                Walk { part, spot, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed }
+                Walk { part, spot, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed, followed: false }
             }
         };
         if p.max(q) >= w.rows.len() {
@@ -1012,7 +1012,7 @@ fn room_for(odt: &OdtDoc, engine: &DocEngine, pos: &TextPos, cmd: &EditCmd) -> R
     }
     let start = at(None, 0, 0);
     let rows = rows(&odt.body, engine, None)?;
-    let mut w = Walk { part: &odt.body, spot: None, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed: false };
+    let mut w = Walk { part: &odt.body, spot: None, rows, out: Vec::new(), caret: start.clone(), left: start, moved: false, typed: false, followed: true };
     let p = pos.para as usize;
     if p >= w.rows.len() || pos.offset > w.len(p) {
         return Err(EngineError::bad_position());
@@ -1052,6 +1052,8 @@ struct Walk<'a> {
     moved: bool,
     /// 사람이 친 Enter다.
     typed: bool,
+    /// 뒤에 오는 명령이 커서를 옮긴다: 커서만 옮기는 명령을 끼우지 않는다.
+    followed: bool,
 }
 
 impl Walk<'_> {
@@ -1356,7 +1358,7 @@ impl Walk<'_> {
             let off: Vec<usize> = (0..levels.len()).filter(|p| levels[*p] != self.rows[*p].level).collect();
             if off.is_empty() {
                 // 할 일이 없는 명령(이미 그 종류인 문단)도 커서는 옮긴다.
-                if self.left != self.caret || self.out.is_empty() {
+                if !self.followed && (self.left != self.caret || self.out.is_empty()) {
                     match self.spot {
                         None if self.rows[self.caret.para as usize].level.spot().is_none() => self.set(self.caret.clone(), self.kind(self.caret.para as usize)),
                         // 빈 글 넣기는 커서만 옮긴다.

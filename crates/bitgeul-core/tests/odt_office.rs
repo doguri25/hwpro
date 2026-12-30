@@ -4,7 +4,8 @@
 
 mod odt_kit;
 
-use bitgeul_core::protocol::{BlockKind, CharProps, EditCmd, ErrorCode};
+use bitgeul_core::protocol::{BlockKind, CharProps, EditCmd, ErrorCode, Placement, SaveState};
+use bitgeul_core::testkit::png_bytes;
 use odt_kit::{at, cell, lo_odt, p, style, table, Bench, THINGS};
 
 fn ins(para: usize, offset: usize, text: &str) -> EditCmd {
@@ -17,6 +18,16 @@ fn enter(para: usize, offset: usize) -> EditCmd {
 
 fn kind(from: usize, to: usize, block: BlockKind) -> EditCmd {
     EditCmd::SetBlockKind { start: at(from, 0), end: at(to, 0), block }
+}
+
+fn grid(para: usize, offset: usize) -> EditCmd {
+    EditCmd::TableCreate { at: at(para, offset), rows: 2, cols: 2 }
+}
+
+/// 그림 넣기.
+fn pic(b: &Bench, para: usize, offset: usize) -> EditCmd {
+    let name = b.m.put_picture_bytes(&b.id, png_bytes(40, 30)).unwrap().name;
+    EditCmd::InsertPicture { at: at(para, offset), name, width: None, height: None, placement: Placement::Inline }
 }
 
 const SOFT: &str = "<text:soft-page-break/>";
@@ -97,3 +108,48 @@ const LIST: &str = concat!(
     "<text:list-style style:name=\"L1\"><text:list-level-style-number text:level=\"1\" style:num-suffix=\".\" style:num-format=\"1\"><style:list-level-properties text:space-before=\"1cm\" text:min-label-width=\"0.6cm\"/></text:list-level-style-number>",
     "<text:list-level-style-number text:level=\"2\" style:num-suffix=\")\" style:num-format=\"a\"><style:list-level-properties text:space-before=\"2cm\" text:min-label-width=\"0.6cm\"/></text:list-level-style-number></text:list-style>",
 );
+
+/// 목록 항목의 처음과 가운데에도 표와 그림이 들어간다: 항목이 나뉘고 그 사이에 놓인다. 번호는 화면과 저장본이 같다.
+#[test]
+fn tables_and_pictures_go_into_the_middle_of_an_item() {
+    let item = |s: &str| format!("<text:list-item>{}</text:list-item>", p("Standard", s));
+    let deep = format!("<text:list-item>{}<text:list>{}{}</text:list></text:list-item>", p("Standard", "둘째 항목"), item("안쪽 하나"), item("안쪽 둘"));
+    let lists = [
+        format!("<text:list text:style-name=\"L1\">{}{}{}</text:list>", item("첫째 항목"), item("둘째 항목"), item("셋째 항목")),
+        format!("<text:list text:style-name=\"L1\">{}{deep}{}</text:list>", item("첫째 항목"), item("셋째 항목")),
+    ];
+    for (n, list) in lists.iter().enumerate() {
+        for front in [true, false] {
+            let from = usize::from(front);
+            let body = if front { p("Standard", "앞") } else { String::new() } + list + &p("Standard", "뒤");
+            let bytes = lo_odt(&(THINGS.to_owned() + LIST), &body);
+            let items = if n == 0 { 3 } else { 5 };
+            for para in from..from + items {
+                for offset in [0, 2, 4] {
+                    for object in ["그림", "표"] {
+                        let name = format!("{n} {front} {para},{offset} {object}");
+                        let b = Bench::new("글.odt", &bytes);
+                        let was = b.now(|e| odt_kit::lens(e)[..].iter().sum::<usize>());
+                        b.run(if object == "그림" { pic(&b, para, offset) } else { grid(para, offset) });
+                        b.same(&name);
+                        assert_eq!(b.now(|e| odt_kit::lens(e)[..].iter().sum::<usize>()), was, "{name}");
+                        let last = b.now(|e| odt_kit::lens(e).len()) - 1;
+                        b.run(ins(last, 0, "더 "));
+                        b.same(&format!("{name} 뒤에 친 글"));
+                        b.back();
+                    }
+                }
+            }
+        }
+    }
+    // Enter로 새로 만든 항목도 그렇다.
+    let b = Bench::new("글.odt", &lo_odt(&(THINGS.to_owned() + LIST), &(lists[0].clone() + &p("Standard", "뒤"))));
+    b.run(enter(1, 5));
+    b.run(ins(2, 0, "새 항목"));
+    b.run(grid(2, 0));
+    b.same("새 항목의 맨 앞");
+    b.run(pic(&b, 4, 1));
+    b.same("새 항목의 가운데");
+    b.back();
+    assert_eq!(b.m.save_now(&b.id).unwrap(), SaveState::Saved);
+}
