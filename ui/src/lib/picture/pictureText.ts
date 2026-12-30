@@ -26,6 +26,7 @@ export const TOOL_ITEM_TEXT = {
   natural: '원래 크기',
   crop: '자르기',
   turn: '돌리기·뒤집기',
+  caption: '캡션',
   remove: '지우기',
 } as const;
 

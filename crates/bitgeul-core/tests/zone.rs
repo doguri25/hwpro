@@ -16,7 +16,7 @@ use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::{Brush, Cells, DocEngine, Rich};
 use bitgeul_core::preserve::{note_walk, text_walk};
 use bitgeul_core::protocol::{
-    BlockKind, BorderKind, BoxEdge, CellAlign, CellPad, CellAt, CellRange, CellStep, CharProps, DocStatus, EditCmd, EqualAxis, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement, TableRef,
+    BlockKind, BorderKind, BoxEdge, CellAlign, CellPad, CellAt, CellRange, CellStep, CaptionSet, CharProps, DocStatus, EditCmd, EqualAxis, ErrorCode, MarginKind, Motion, ParaProps, PicRef, Placement, TableRef,
     TextPos, ZoneField,
 };
 use bitgeul_core::session::DocManager;
@@ -60,6 +60,7 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich, cells: &Cells) 
     let bold = CharProps { bold: Some(true), ..CharProps::default() };
     let para = ParaProps { indent: Some(100), ..ParaProps::default() };
     let t = || target.clone();
+    let caption = CaptionSet { text: Some("글".into()), side: None };
     vec![
         EditCmd::InsertText { at: at.clone(), text: "가".into() },
         EditCmd::DeleteRange { from: at.clone(), to: end.clone() },
@@ -109,6 +110,8 @@ fn commands(at: &TextPos, pic: &str, brush: &Brush, rich: &Rich, cells: &Cells) 
         EditCmd::TableMove { table: t(), para: 0, after: false },
         EditCmd::SetBox { target: t(), edge: Some(BoxEdge { line: None }), fill: None },
         EditCmd::ShapePicture { target: t(), crop: None, angle: Some(90), flip: None },
+        EditCmd::PictureCaption { target: t(), caption: Some(caption.clone()) },
+        EditCmd::TableCaption { table: t(), caption: Some(caption) },
         EditCmd::SetLink { start: at.clone(), end, address: Some("https://example.com".into()) },
         EditCmd::AddBookmark { at: at.clone(), name: "자리".into() },
         EditCmd::DropBookmark { at: at.clone(), name: "자리".into() },
@@ -171,6 +174,8 @@ fn number(cmd: &EditCmd) -> usize {
         EditCmd::SetLink { .. } => 49,
         EditCmd::AddBookmark { .. } => 50,
         EditCmd::DropBookmark { .. } => 51,
+        EditCmd::PictureCaption { .. } => 52,
+        EditCmd::TableCaption { .. } => 53,
         // 자리를 받지 않는다(구역이나 쪽 번호뿐).
         EditCmd::SetPageNumber { .. } | EditCmd::SetPage { .. } | EditCmd::MakeZone { .. } | EditCmd::HideOnFirst { .. } => usize::MAX,
     }
@@ -201,7 +206,7 @@ fn every_command_is_refused_in_every_new_place() {
         for spot in NEW {
             let at = spot.find(e.core_for_test());
             let cmds = commands(&at, &pic, &brush, &rich, &cells);
-            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=51).collect(), "빠진 명령");
+            assert_eq!(cmds.iter().map(number).collect::<BTreeSet<_>>(), (0..=53).collect(), "빠진 명령");
             for cmd in cmds {
                 if opened(spot, number(&cmd)) {
                     continue;
@@ -212,7 +217,7 @@ fn every_command_is_refused_in_every_new_place() {
                     EditCmd::PageBreak { .. } => ErrorCode::NotEditable,
                     EditCmd::SetBlockKind { .. } => ErrorCode::BadPosition,
                     // 칸 안의 표는 어디서나 문단 사이로 옮기지 않는다.
-                    EditCmd::TableMove { .. } => ErrorCode::BadArgs,
+                    EditCmd::TableMove { .. } | EditCmd::TableCaption { .. } => ErrorCode::BadArgs,
                     _ => ErrorCode::ZoneUnsupported,
                 };
                 assert_eq!(e.apply(std::slice::from_ref(&cmd), 0).expect_err(&what).code, want, "{what}");

@@ -31,6 +31,11 @@
           "titleRows": 1,
           "splits": true,
           "placement": "block",
+          "caption": {
+            "text": "",
+            "side": "top",
+            "fixed": true
+          },
           "cells": [
             {
               "row": 0,

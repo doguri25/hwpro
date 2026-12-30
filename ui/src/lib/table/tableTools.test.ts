@@ -16,12 +16,12 @@ const sel = (top: number, left: number, bottom: number, right: number): CellSel 
 const labels = (xs: { label: string }[]) => xs.map((x) => x.label);
 
 describe('tableTools', () => {
-  test('caret: seven items; merged cell adds 나누기', () => {
+  test('caret: eight items; merged cell adds 나누기', () => {
     const plain = tableTools({ table: item(), selection: null, caret: pos(2), open: 'main' });
-    expect(labels(plain.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경', '칸 모양', '배치']);
+    expect(labels(plain.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경', '칸 모양', '배치', '캡션']);
     expect(plain.sub).toEqual([]);
     const merged = tableTools({ table: item(), selection: null, caret: pos(0), open: 'main' });
-    expect(labels(merged.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경', '칸 모양', '배치', '나누기']);
+    expect(labels(merged.items)).toEqual(['줄 넣기', '칸 넣기', '줄 지우기', '칸 지우기', '배경', '칸 모양', '배치', '캡션', '나누기']);
   });
   test('selection: 합치기 배경 테두리 칸 모양 줄 지우기 칸 지우기; 합치기 off for one cell', () => {
     const many = tableTools({ table: item(), selection: sel(1, 0, 1, 1), caret: null, open: 'main' });
@@ -49,6 +49,18 @@ describe('tableTools', () => {
     expect(labels(t.sub)).toEqual(['노랑', '연두', '하늘', '분홍', '회색', '없음', '돌아가기']);
     expect(t.sub.slice(0, 5).map((s) => s.swatch)).toEqual(['#fff2cc', '#e2efda', '#ddebf7', '#fce4d6', '#d9d9d9']);
     expect(t.sub[5].swatch).toBeUndefined();
+  });
+  test('캡션 줄: 지금 자리가 눌려 보이고, 칸 안의 표에는 없다', () => {
+    const at = { selection: null, caret: pos(2), open: 'caption' } as const;
+    const none = tableTools({ table: item(), ...at });
+    expect(labels(none.sub)).toEqual(['글 적기', '위에', '아래에', '없애기', '돌아가기']);
+    expect(labels(none.sub.filter((i) => i.disabled))).toEqual(['없애기']);
+    const made = tableTools({ table: { ...item(), caption: { text: '예산', side: 'top', fixed: false } }, ...at });
+    expect(labels(made.sub.filter((i) => i.pressed))).toEqual(['위에']);
+    const fixed = tableTools({ table: { ...item(), caption: { text: '예산', side: 'top', fixed: true } }, ...at });
+    expect(labels(fixed.sub.filter((i) => i.disabled))).toEqual(['글 적기', '위에', '아래에']);
+    expect(labels(tableTools({ table: { ...item(), depth: 1 }, ...at }).items)).not.toContain('캡션');
+    expect([pickTableTool('caption'), pickTableTool('caption:write'), pickTableTool('caption:bottom'), pickTableTool('caption:none')]).toEqual([{ open: 'caption' }, { write: true }, { name: '캡션', caption: { side: 'bottom' } }, { name: '캡션', caption: null }]);
   });
   test('seat sub row shows how the table sits', () => {
     const t = tableTools({ table: { ...item(), placement: 'wrap' }, selection: null, caret: pos(2), open: 'seat' });

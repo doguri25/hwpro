@@ -71,7 +71,7 @@ pub(super) fn span(cmd: &EditCmd) -> Option<(u32, u32, u32)> {
         // 글자처럼 넣은 그림은 곧 둘러싸기로 바꾸는 일이 많다. 여기서 맞추면 rhwp가 그 뒤에 새 그림의 옆을 비우지 못하는 문서가 있다.
         EditCmd::InsertPicture { placement: Placement::Inline, .. } => None,
         EditCmd::InsertPicture { at, .. } | EditCmd::InsertBox { at, .. } | EditCmd::TableCreate { at, .. } | EditCmd::TablePasteNew { at, .. } => body(at, at),
-        EditCmd::SetPicture { target: r, .. } | EditCmd::ShapePicture { target: r, .. } | EditCmd::DeletePicture { target: r } | EditCmd::TableDelete { table: r } | EditCmd::TableSet { table: r, .. } => {
+        EditCmd::SetPicture { target: r, .. } | EditCmd::ShapePicture { target: r, .. } | EditCmd::PictureCaption { target: r, .. } | EditCmd::DeletePicture { target: r } | EditCmd::TableDelete { table: r } | EditCmd::TableSet { table: r, .. } | EditCmd::TableCaption { table: r, .. } => {
             r.cell.is_empty().then_some((r.section, r.para, r.para))
         }
         // 표 안만 고친다. 표의 높이가 달라져 뒤 문단이 개체 옆에 들거나 나는 것은 맞추지 않는다.
@@ -111,8 +111,8 @@ fn places(cmd: &EditCmd) -> Option<Weigh> {
     match cmd {
         // 개체가 새로 옆을 차지하는 일은 rhwp가 놓은 것이 저장본과 더 잘 맞는다. 비켜 주는 일은 맞추지 않으면 옆의 글이 좁은 채로 남는다.
         EditCmd::SetPicture { placement: Some(Placement::Wrap), .. } => Some(Weigh::Better),
-        EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::DeletePicture { .. } => Some(Weigh::NoWorse),
-        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::TableCreate { .. } | EditCmd::TablePasteNew { .. } | EditCmd::TableDelete { .. } | EditCmd::TableSet { .. } => Some(Weigh::Better),
+        EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::PictureCaption { .. } | EditCmd::DeletePicture { .. } => Some(Weigh::NoWorse),
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::TableCreate { .. } | EditCmd::TablePasteNew { .. } | EditCmd::TableDelete { .. } | EditCmd::TableSet { .. } | EditCmd::TableCaption { .. } => Some(Weigh::Better),
         _ => None,
     }
 }
@@ -644,7 +644,7 @@ fn put_frames(core: &mut DocumentCore, s: usize, first: usize, frames: &[Frame])
 
 /// 이 명령이 둘레에 개체가 없던 곳에 둘러싸기 개체를 놓을 수 있는가.
 fn hangs(cmd: &EditCmd) -> bool {
-    matches!(cmd, EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. })
+    matches!(cmd, EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::PictureCaption { .. })
 }
 
 /// 첫 줄이 `to`에 오게 문단의 줄들을 민다. 다음 쪽이나 단으로 넘어가 자리를 다시 세는 줄부터는 그대로 둔다.

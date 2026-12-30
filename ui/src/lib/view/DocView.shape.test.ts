@@ -6,6 +6,7 @@ import type { DocTab } from '../docs/docs.svelte';
 import { EditorSession } from '../edit/editor.svelte';
 import { FormatSession } from '../format/formatSession.svelte';
 import { SHAPE_TEXT, TOOL_ITEM_TEXT } from '../picture/pictureText';
+import { CAPTION_TEXT } from '../caption/caption';
 import type { EditCmd, PicItem, PicShape } from '../protocol';
 import DocView from './DocView.svelte';
 
@@ -267,4 +268,25 @@ test('뒤집기를 잇달아 누르면 앞의 모양에서 이어 뒤집는다',
   await Promise.all([t.view.pictureShape('flip', '좌우'), t.view.pictureShape('flip', '위아래'), t.view.pictureShape('flip', '좌우')]);
   await t.settle();
   expect((await t.pic()).shape).toEqual(shape({}, 0, { vert: true }));
+});
+
+test('그림의 캡션: 도구와 막대로 달고, 글을 이어 고치고, 옮기고, 없앤다', async () => {
+  const t = await setup();
+  const caption = async () => (await t.pic()).caption;
+  await t.pick(CAPTION_TEXT.name);
+  await t.pick(CAPTION_TEXT.write);
+  expect(t.bar).toEqual(['/캡션 ']);
+  expect(await t.view.caption('학교 전경')).toBe(true);
+  await t.settle();
+  expect(t.said()).toBe(CAPTION_TEXT.put);
+  expect(await caption()).toEqual({ text: '학교 전경', side: 'bottom', fixed: false });
+  expect(t.view.captionText()).toBe('/캡션 학교 전경');
+  await t.pick(CAPTION_TEXT.top);
+  expect(await caption()).toEqual({ text: '학교 전경', side: 'top', fixed: false });
+  expect(await t.view.caption('학교 전경')).toBe(false);
+  expect(t.said()).toBe(CAPTION_TEXT.unchanged);
+  await t.pick(CAPTION_TEXT.none);
+  expect(await caption()).toBeUndefined();
+  expect(await t.view.caption('없음')).toBe(false);
+  expect(t.said()).toBe(CAPTION_TEXT.absent);
 });

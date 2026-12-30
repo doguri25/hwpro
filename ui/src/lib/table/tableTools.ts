@@ -1,4 +1,5 @@
 // 표 도구의 내용: 항목과 그 항목이 뜻하는 일(틀은 chrome/ContextTool).
+import { CAPTION_TEXT, captionTools, pickCaption } from '../caption/caption';
 import type { ToolItem } from '../chrome/contextTool';
 import type { CellAlign, CellSel, TableItem, TablePlacement, TextPos } from '../protocol';
 import { chosenCells, cursorCell, parseTableCmdParts, severalIn, wholeRange, type ColumnAlign, type TableCmd } from './tableCmds';
@@ -40,7 +41,7 @@ export const TABLE_TOOL_TEXT = {
 } as const;
 
 /** 둘째 줄을 연 쪽(`main`은 없음). */
-export type ToolRow = 'main' | 'fill' | 'border' | 'look' | 'seat' | 'lines';
+export type ToolRow = 'main' | 'fill' | 'border' | 'look' | 'seat' | 'lines' | 'caption';
 
 export interface TableToolCtx {
   /** 도구가 다룰 표(커서를 품은 가장 안쪽 표나 칸 선택의 표). */
@@ -84,6 +85,8 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
     items = [{ id: 'merge', label: TABLE_TOOL_TEXT.merge, disabled: oneCell }, fill, border, look, delRows, delCols];
   } else {
     items = [{ id: 'rowBelow', label: TABLE_TOOL_TEXT.rowBelow }, { id: 'colRight', label: TABLE_TOOL_TEXT.colRight }, delRows, delCols, fill, look, { id: 'seat', label: TABLE_TOOL_TEXT.seat, pressed: open === 'seat' }];
+    // 칸 안의 표에는 달 수 없다.
+    if (table.depth === 0) items.push({ id: 'caption', label: CAPTION_TEXT.name, pressed: open === 'caption' });
     const cell = cursorCell(table, caret);
     if (cell && (cell.rowSpan > 1 || cell.colSpan > 1)) items.push({ id: 'split', label: TABLE_TOOL_TEXT.split });
   }
@@ -114,6 +117,7 @@ export function tableTools(ctx: TableToolCtx): { items: ToolItem[]; sub: ToolIte
     ];
     return { items, sub };
   }
+  if (open === 'caption' && !selection) return { items, sub: captionTools(table.caption) };
   if (open === 'look') {
     const cells = chosenCells(table, selection, caret);
     const range = selection?.range ?? wholeRange(table);
@@ -143,7 +147,7 @@ function plainTools({ selection, open }: TableToolCtx, can: { lines: boolean; dr
  * 항목을 눌렀을 때 할 일. 표 명령이면 그 `TableCmd`(`toEdit`로 이어진다), 둘째 줄을 여닫는 일이면 `{open}`(이미 연 줄이면 닫는다),
  * 값을 적어야 하는 일이면 입력 막대에 채울 글 `{bar}`다.
  */
-export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar: string } {
+export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar: string } | { write: true } {
   const cmd = (name: string, arg: string): TableCmd => {
     const c = parseTableCmdParts(name, arg);
     if (c === null || 'error' in c) throw new Error(`알 수 없는 표 도구: ${id}`);
@@ -160,6 +164,7 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar:
     case 'border':
     case 'look':
     case 'lines':
+    case 'caption':
     case 'seat': return { open: id };
     case 'drop': return cmd('표지우기', '');
     case 'back': return { open: 'main' };
@@ -171,6 +176,8 @@ export function pickTableTool(id: string): TableCmd | { open: ToolRow } | { bar:
     case 'side': return { bar: '/표 너비 ' };
     case 'lineKind': return { bar: '/테두리 ' };
   }
+  const caption = pickCaption(id);
+  if (caption) return 'write' in caption ? caption : { name: '캡션', caption: caption.caption };
   if (id.startsWith(FILL_PREFIX)) {
     const v = id.slice(FILL_PREFIX.length);
     return cmd('배경', v === 'none' ? '없음' : v);

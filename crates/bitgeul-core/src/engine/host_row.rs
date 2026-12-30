@@ -500,7 +500,7 @@ fn host_pos(cmd: &EditCmd) -> TextPos {
         TextPos { cell: if t.cell.is_empty() { vec![top] } else { t.cell.clone() }, ..within(t) }
     };
     match cmd {
-        EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::DeletePicture { target } => within(target),
+        EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::PictureCaption { target, .. } | EditCmd::DeletePicture { target } => within(target),
         // 놓는 방식까지 바꾸면 줄을 새로 짠다.
         EditCmd::TableDelete { table } | EditCmd::TableSet { table, placement: Some(_), .. } | EditCmd::TableMove { table, .. } => within(table),
         EditCmd::TableInsertRow { table, .. }
@@ -514,6 +514,7 @@ fn host_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::TableRowHeight { table, .. }
         | EditCmd::TableEqualize { table, .. }
         | EditCmd::TableSet { table, .. }
+        | EditCmd::TableCaption { table, .. }
         | EditCmd::TablePaste { table, .. } => of_table(table),
         _ => start_pos(cmd),
     }

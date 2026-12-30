@@ -19,6 +19,7 @@ mod build_table;
 pub mod cache;
 pub mod caret;
 pub(crate) mod cell;
+pub(crate) mod caption;
 mod cell_frames;
 /// 공문 표기 검사(두 번째 바퀴 K1).
 mod check;
@@ -261,7 +262,7 @@ impl DocEngine {
         let format = error::format_from_detected(detected)
             .map_err(|code| EngineError::new(code, format!("형식 판별: {detected:?}")))?;
 
-        let core = preserve::open_core(&bytes)
+        let mut core = preserve::open_core(&bytes)
             .map_err(|e| EngineError::new(classify_open_error(detected, &e), e.to_string()))?;
 
         let distribution = core.document().header.distribution;
@@ -269,6 +270,9 @@ impl DocEngine {
             return Err(EngineError::new(ErrorCode::Distribution, "배포용 HWP5 문서"));
         }
 
+        if format == DocFormat::Hwp {
+            caption::pin(&mut core);
+        }
         let pages = collect_pages(&core)
             .map_err(|e| EngineError::new(ErrorCode::Corrupt, e.detail))?;
         let section_count = core.document().sections.len();
@@ -867,7 +871,7 @@ impl DocEngine {
         let after = self.journal.snapshot(&sections);
         let picture = if roomed { done.last() } else { done.first() }.and_then(|a| match (&a.forward, &a.undo) {
             (EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. }, edit::Undo::PicRestore { inserted: Some(target), .. }) => Some(target.clone()),
-            (EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::SetBox { target, .. }, _) => Some(target.clone()),
+            (EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::PictureCaption { target, .. } | EditCmd::SetBox { target, .. }, _) => Some(target.clone()),
             _ => None,
         });
         let shifts = was.shifts(&self.core);
@@ -1603,6 +1607,9 @@ impl DocEngine {
         self.renumber();
         self.redress();
         renote::recount(&mut self.core, &mut self.journal);
+        if caption::recount(&mut self.core) {
+            self.kept.clear();
+        }
         let seals = self.seals.iter().flatten();
         let sections = self.core.document_mut().sections.iter_mut();
         sections.zip(seals).filter(|(s, _)| s.raw_stream.is_some()).for_each(|(s, seal)| s.raw_provenance.clone_from(seal));
@@ -1919,7 +1926,7 @@ fn lock_queries(core: &DocumentCore, cmd: &EditCmd) -> Result<Vec<(TextPos, Need
         }
         // 그림 명령(M3c)은 그 그림이 사는 최상위 문단 하나를 통째로 묻는다(칸 안 그림도 품은 최상위 문단으로).
         // 단위가 통째로 열려 있을 때만 컨트롤이 늘거나 줄어 순번 짝이 어긋나지 않는다.
-        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. } => {
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::PictureCaption { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. } => {
             Ok(edit::positions(cmd).into_iter().map(|p| (top_para(&p), Need::Whole)).collect())
         }
         // 모양 명령(M3d)은 입힐 문단마다 그 문단 글 자리를 묻는다(Inner 병합이 문단 머리·글자 모양 구간을 통째로

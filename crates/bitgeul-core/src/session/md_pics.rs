@@ -190,7 +190,7 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, cmds: &[EditCmd]) -> Result
             let put = EditCmd::InsertPicture { at, name: name.clone(), width: *width, height: *height, placement: crate::protocol::Placement::Inline };
             Ok(out.into_iter().chain([put]).collect())
         }
-        EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } => Err(unsupported()),
+        EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::PictureCaption { .. } => Err(unsupported()),
         _ => Err(EngineError::new(ErrorCode::BadArgs, "그림 명령이 아님")),
     }
 }

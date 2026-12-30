@@ -17,6 +17,7 @@ import { readBookmark, readLink, tooLong } from '../link/anchors';
 import { ANCHOR_TEXT } from '../link/anchorText';
 import type { FeatureCommand } from '../chrome/commands';
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
+import { CAPTION_TEXT } from '../caption/caption';
 import { BOX_MAKE_TEXT, SHAPE_TEXT } from '../picture/pictureText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
@@ -395,9 +396,10 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
     case 'pictureCrop': // 고른 그림을 자르고 돌리고 뒤집는다. 할 수 없는 까닭은 보기가 알린다.
     case 'pictureTurn':
     case 'pictureFlip':
+    case 'caption': // 고른 그림이나 커서가 든 표의 캡션.
     case 'pageBreak': {
       // N1: 커서 자리에서 쪽을 나눈다. 글쇠(Ctrl/Cmd+Enter)와 같은 길이고, 나누지 못한 까닭은 보기가 알린다.
-      const text = cmd.kind === 'pageSetup' ? PAGE_SETUP_TEXT : cmd.kind === 'pageNumber' ? PAGE_NUMBER_TEXT : cmd.kind === 'pageBreak' ? PAGE_BREAK_TEXT : cmd.kind === 'textBox' ? BOX_MAKE_TEXT : cmd.kind === 'pictureCrop' || cmd.kind === 'pictureTurn' || cmd.kind === 'pictureFlip' ? SHAPE_TEXT : cmd.kind === 'footnote' || cmd.kind === 'dropNote' ? NOTE_TEXT : cmd.kind === 'endnote' || cmd.kind === 'dropEndnote' ? ENDNOTE_TEXT : ZONE_TEXT;
+      const text = cmd.kind === 'pageSetup' ? PAGE_SETUP_TEXT : cmd.kind === 'pageNumber' ? PAGE_NUMBER_TEXT : cmd.kind === 'pageBreak' ? PAGE_BREAK_TEXT : cmd.kind === 'textBox' ? BOX_MAKE_TEXT : cmd.kind === 'caption' ? CAPTION_TEXT : cmd.kind === 'pictureCrop' || cmd.kind === 'pictureTurn' || cmd.kind === 'pictureFlip' ? SHAPE_TEXT : cmd.kind === 'footnote' || cmd.kind === 'dropNote' ? NOTE_TEXT : cmd.kind === 'endnote' || cmd.kind === 'dropEndnote' ? ENDNOTE_TEXT : ZONE_TEXT;
       const t = ctx.tab;
       if (!t || t.status.state !== 'ready') {
         ctx.say(text.noDoc);
@@ -422,6 +424,7 @@ export async function runFeature(cmd: FeatureCommand, ctx: FeatureCtx): Promise<
         pictureCrop: () => v?.pictureShape('crop', cmd.arg),
         pictureTurn: () => v?.pictureShape('turn', cmd.arg),
         pictureFlip: () => v?.pictureShape('flip', cmd.arg),
+        caption: () => v?.caption(cmd.arg),
         pageBreak: () => v?.pageBreak(),
         header: () => v?.enterMargin('header'),
         footer: () => v?.enterMargin('footer'),

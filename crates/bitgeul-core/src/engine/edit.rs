@@ -130,7 +130,7 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         EditCmd::SetPage { section, .. } => vec![super::page_setup::section_start(*section)],
         EditCmd::DeleteRange { from, to } => vec![from.clone(), to.clone()],
         EditCmd::ReplaceRange { start, end, .. } => vec![start.clone(), end.clone()],
-        EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::SetBox { target, .. } | EditCmd::DeletePicture { target } => {
+        EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::PictureCaption { target, .. } | EditCmd::SetBox { target, .. } | EditCmd::DeletePicture { target } => {
             vec![pic_para_pos(target)]
         }
         EditCmd::PasteFormat { start, end, .. }
@@ -156,6 +156,7 @@ pub(crate) fn positions(cmd: &EditCmd) -> Vec<TextPos> {
         | EditCmd::TableTitle { table, .. }
         | EditCmd::TablePaste { table, .. }
         | EditCmd::TableSet { table, .. }
+        | EditCmd::TableCaption { table, .. }
         | EditCmd::TableMove { table, .. }
         | EditCmd::TableRowHeight { table, .. }
         | EditCmd::TableEqualize { table, .. }
@@ -173,6 +174,7 @@ pub(crate) fn keeps_caret(cmd: &EditCmd) -> bool {
             | EditCmd::TableEqualize { .. }
             | EditCmd::TableTitle { .. }
             | EditCmd::TableSet { .. }
+            | EditCmd::TableCaption { .. }
             | EditCmd::AddMemo { .. }
             | EditCmd::SetMemo { .. }
             | EditCmd::DropMemo { .. }
@@ -208,7 +210,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         EditCmd::SetPage { section, .. } => super::page_setup::section_start(*section),
         EditCmd::DeleteRange { from, .. } => from.clone(),
         EditCmd::ReplaceRange { start, .. } => start.clone(),
-        EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::SetBox { target, .. } | EditCmd::DeletePicture { target } => pic_para_pos(target),
+        EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::PictureCaption { target, .. } | EditCmd::SetBox { target, .. } | EditCmd::DeletePicture { target } => pic_para_pos(target),
         EditCmd::PasteFormat { start, .. }
         | EditCmd::FormatChars { start, .. }
         | EditCmd::FormatParas { start, .. }
@@ -232,6 +234,7 @@ pub(crate) fn start_pos(cmd: &EditCmd) -> TextPos {
         | EditCmd::TableTitle { table, .. }
         | EditCmd::TablePaste { table, .. }
         | EditCmd::TableSet { table, .. }
+        | EditCmd::TableCaption { table, .. }
         | EditCmd::TableMove { table, .. }
         | EditCmd::TableRowHeight { table, .. }
         | EditCmd::TableEqualize { table, .. }
@@ -258,6 +261,7 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         EditCmd::SplitParagraph { .. } => false,
         EditCmd::JoinWithPrevious { at } => at.cell.last().map_or(at.para, |s| s.para) == 0,
         EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::SetBox { .. } => picture::is_noop(cmd),
+        EditCmd::PictureCaption { .. } => false,
         EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::DeletePicture { .. } => false,
         EditCmd::PasteRich { .. } => false,
         // 이미 그런 상태인지는 문서를 봐야 안다(`page_break`·`page_number`·`page_setup`의 `exec`가 `None`으로 답한다).
@@ -300,6 +304,7 @@ pub(crate) fn is_noop(cmd: &EditCmd) -> bool {
         | EditCmd::TablePaste { .. }
         | EditCmd::TablePasteNew { .. }
         | EditCmd::TableSet { .. }
+        | EditCmd::TableCaption { .. }
         | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }
@@ -380,7 +385,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
             }
         }
         // 그림 명령의 문서를 보지 않는 검사는 위 `picture::precheck`가 했다.
-        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. } => {}
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::PictureCaption { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. } => {}
         // 모양 명령: 범위 규칙은 `DeleteRange`와 같고 값 검사는 `BAD_ARGS`(`format::precheck`).
         EditCmd::PasteFormat { .. }
         | EditCmd::FormatChars { .. }
@@ -406,6 +411,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         | EditCmd::TablePaste { .. }
         | EditCmd::TablePasteNew { .. }
         | EditCmd::TableSet { .. }
+        | EditCmd::TableCaption { .. }
         | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }
@@ -737,7 +743,7 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         | EditCmd::AddBookmark { .. }
         | EditCmd::DropBookmark { .. } => Err(EngineError::bad_position()),
         // 그림 명령은 `picture::exec_cmd`가 실행한다(그림 표가 있어야 한다). 여기로 오지 않는다.
-        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. } => {
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::PictureCaption { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())
         }
         // 다른 명령으로 풀려 실행되고 기록된다(`DocEngine::exec_paste`, `DocEngine::unfold_rich`). 여기로 오지 않는다.
@@ -766,6 +772,7 @@ fn exec_there(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd)
         | EditCmd::TablePaste { .. }
         | EditCmd::TablePasteNew { .. }
         | EditCmd::TableSet { .. }
+        | EditCmd::TableCaption { .. }
         | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }

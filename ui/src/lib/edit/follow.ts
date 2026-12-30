@@ -87,8 +87,8 @@ function split(pos: TextPos, at: TextPos): TextPos | null {
 
 /** 용지·모양은 글 자리를 옮기지 않는다. */
 const STAYS = new Set<EditCmd['kind']>([
-  'SetPage', 'SetPicture', 'ShapePicture', 'SetBox', 'FormatChars', 'FormatParas', 'ApplyStyle', 'PasteFormat', 'SetBlockKind', 'TableMoveLine', 'TableFill',
-  'TableBorder', 'TableAlign', 'TablePad', 'TableTitle', 'TableRowHeight', 'TableEqualize', 'TableSet', 'SetMemo',
+  'SetPage', 'SetPicture', 'ShapePicture', 'PictureCaption', 'SetBox', 'FormatChars', 'FormatParas', 'ApplyStyle', 'PasteFormat', 'SetBlockKind', 'TableMoveLine', 'TableFill',
+  'TableBorder', 'TableAlign', 'TablePad', 'TableTitle', 'TableRowHeight', 'TableEqualize', 'TableSet', 'TableCaption', 'SetMemo',
 ]);
 
 /** 답의 커서가 `cmds[i]`의 것이면 그 답: 하나만 보냈거나, 고른 글을 지우고 붙인 묶음의 붙이기. */

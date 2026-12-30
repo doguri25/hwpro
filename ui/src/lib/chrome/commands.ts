@@ -3,6 +3,7 @@
 // 이름만 읽고(인자는 `arg`에 그대로), 실행과 인자 풀기는 `features/barCommands.ts`의 `runFeature`가 한다.
 import { PAGE_BREAK_TEXT } from '../edit/pageBreakText';
 import { HANJA_TEXT } from '../hanja/hanjaText';
+import { CAPTION_TEXT } from '../caption/caption';
 import { BOX_LOOK_TEXT, BOX_MAKE_TEXT, SHAPE_TEXT } from '../picture/pictureText';
 import { PAGE_NUMBER_TEXT } from '../edit/pageNumberText';
 import { PAGE_SETUP_TEXT } from '../edit/pageSetupText';
@@ -48,7 +49,7 @@ export type BarCommand =
   | { kind: 'unknown'; name: string };
 
 /** 첫 바퀴 기능 명령의 종류. 이름은 `FEATURE_NAMES`. */
-export type FeatureKind = 'form' | 'link' | 'bookmark' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'source' | 'slot' | 'update' | 'words' | 'textBox' | 'pictureCrop' | 'pictureTurn' | 'pictureFlip' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai' | 'convert';
+export type FeatureKind = 'form' | 'link' | 'bookmark' | 'pdf' | 'print' | 'pages' | 'settings' | 'wipe' | 'record' | 'recordings' | 'summary' | 'voiceModel' | 'pageBreak' | 'pageNumber' | 'pageSetup' | 'header' | 'footer' | 'oddEven' | 'firstHidden' | 'totalPages' | 'dropHeader' | 'dropFooter' | 'footnote' | 'dropNote' | 'endnote' | 'dropEndnote' | 'check' | 'review' | 'memo' | 'brief' | 'source' | 'slot' | 'update' | 'words' | 'textBox' | 'pictureCrop' | 'pictureTurn' | 'pictureFlip' | 'caption' | 'theme' | 'effects' | 'symbol' | 'hanja' | 'recent' | 'ai' | 'convert';
 /** 기능 명령 하나. `arg`는 이름 뒤 글(앞뒤 공백만 지움). 풀기는 각 기능 과제가 `runFeature`에서 한다. */
 export type FeatureCommand = { kind: FeatureKind; arg: string };
 
@@ -68,6 +69,7 @@ export const FEATURE_NAMES: Readonly<Record<string, FeatureKind>> = {
   그림자르기: 'pictureCrop',
   그림돌리기: 'pictureTurn',
   그림뒤집기: 'pictureFlip',
+  캡션: 'caption',
   쪽나누기: 'pageBreak',
   쪽번호: 'pageNumber',
   용지: 'pageSetup',
@@ -222,6 +224,12 @@ export function boxLookItems(): CommandItem[] {
     { id: 'textBoxLine', name: `${commandName} ${BOX_LOOK_TEXT.line}`, hint: BOX_LOOK_TEXT.lineHint },
     { id: 'textBoxFill', name: `${commandName} ${BOX_LOOK_TEXT.fill}`, hint: BOX_LOOK_TEXT.fillHint },
   ];
+}
+
+/** 명령 목록의 캡션 줄. 고르면 입력 막대에 이름과 지금 글을 채운다. */
+export function captionItem(opts: { disabled?: boolean } = {}): CommandItem {
+  const row: CommandItem = { id: 'caption', name: CAPTION_TEXT.name, hint: CAPTION_TEXT.hint };
+  return opts.disabled ? { ...row, disabled: true } : row;
 }
 
 /** 그림을 고른 동안만 나오는 줄: 자르기와 돌리기, 뒤집기. 고르면 입력 막대에 이름을 채운다. */

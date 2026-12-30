@@ -17,6 +17,7 @@ import {
   type CellRange,
   type CellSel,
   type EditCmd,
+  type CaptionSet,
   type EqualAxis,
   type LineStyle,
   type TableCellBox,
@@ -24,6 +25,7 @@ import {
   type TablePlacement,
   type TextPos,
 } from '../protocol';
+import { CAPTION_TEXT, captionSay, noCaption } from '../caption/caption';
 import type { CommandItem } from '../chrome/commandList';
 import { parseMm, toHu } from '../edit/pageSetup';
 import { parseColor } from '../format/units';
@@ -90,6 +92,8 @@ export type TableCmd =
   | { name: '표 놓기'; placement: TablePlacement }
   /** 표 전체의 너비나 높이(HU). */
   | { name: '표 크기'; side: 'width' | 'height'; size: number }
+  /** 달고 고치기(null이면 없애기). */
+  | { name: '캡션'; caption: CaptionSet | null }
   /** 앞 문단의 앞으로(`down`이면 뒤 문단의 뒤로). */
   | { name: '표 옮기기'; down: boolean }
   | { name: '줄위' | '줄아래' | '칸왼쪽' | '칸오른쪽' | '줄지우기' | '칸지우기' | '합치기' | '표지우기' }
@@ -324,6 +328,10 @@ export function toEdit(cmd: TableCmd, ctx: TableCtx): EditBuild {
   if (cmd.name === '표지우기') return { cmd: { kind: 'TableDelete', table: ref }, say: announceText.deleted };
   if (cmd.name === '표 놓기') return { cmd: { kind: 'TableSet', table: ref, dx: 0, dy: 0, placement: cmd.placement }, say: announceText.seated[cmd.placement] };
   if (cmd.name === '표 크기') return { cmd: { kind: 'TableSet', table: ref, dx: 0, dy: 0, [cmd.side]: cmd.size }, say: announceText.sized };
+  if (cmd.name === '캡션') {
+    const why = ref.cell.length > 0 ? CAPTION_TEXT.nested : noCaption(cmd.caption, table.caption);
+    return why ? { error: why } : { cmd: { kind: 'TableCaption', table: ref, caption: cmd.caption }, say: captionSay(cmd.caption, table.caption) };
+  }
   if (cmd.name === '표 옮기기') {
     if (ref.cell.length > 0) return { error: TABLE_TEXT.moveNested };
     if (!cmd.down && ref.para === 0) return { error: TABLE_TEXT.moveTop };

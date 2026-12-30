@@ -63,6 +63,7 @@
   import type { TextPos } from '../protocol';
   import type { CellSpan } from '../format/cellFormat';
   import { PictureSession, samePicRef } from '../picture/pictureSession.svelte';
+  import { CAPTION_TEXT, captionBar, captionSay, noCaption, parseCaption } from '../caption/caption';
   import PictureLayer from '../picture/PictureLayer.svelte';
   import { guideAt } from '../slot/slotGuide';
   import type { SlotSession } from '../slot/slotSession.svelte';
@@ -557,7 +558,8 @@
     if ('open' in a) tableOpen = tableOpen === a.open ? 'main' : a.open;
     else {
       tableOpen = 'main';
-      if ('bar' in a) h.openBar?.(a.bar);
+      if ('write' in a) h.openBar?.(captionBar(tableTarget?.table.caption));
+      else if ('bar' in a) h.openBar?.(a.bar);
       else void jobs.track(runTable(h, a));
     }
   }
@@ -725,6 +727,36 @@
     const done = await pictures!.setShape(ed, change);
     if (done === 'same') say(SHAPE_TEXT.unchanged, true);
     return done === 'small' ? refuse(SHAPE_TEXT.small) : done !== 'failed';
+  }
+
+  /** 캡션을 달 것: 고른 그림, 없으면 커서나 고른 칸이 든 표. */
+  const captionOf = () => (pictures?.selected ? { picture: pictures.selected } : tableTarget ? { table: tableTarget.table } : null);
+
+  /** 막대에 채울 `/캡션`: 지금 글이 있으면 이어서 고치게 한다. */
+  export function captionText(): string {
+    const on = captionOf();
+    return captionBar(on?.picture?.caption ?? on?.table?.caption);
+  }
+
+  /** 고른 그림이나 커서가 든 표의 캡션을 달고 고치고 없앤다(막대 `/캡션`). 했으면 true. */
+  export async function caption(arg: string): Promise<boolean> {
+    const refuse = (why: string) => {
+      say(why);
+      return false;
+    };
+    if (mode === 'grid') return refuse(CAPTION_TEXT.grid);
+    const set = parseCaption(arg);
+    if (set && 'error' in set) return refuse(set.error);
+    const [ed, on] = [editor, captionOf()];
+    if (!ed || !on) return refuse(CAPTION_TEXT.pick);
+    if (on.table) return tableHost && !on.table.locked ? jobs.track(runTable(tableHost, { name: '캡션', caption: set })) : refuse(CAPTION_TEXT.locked);
+    const it = on.picture;
+    const why = it.box ? CAPTION_TEXT.box : it.locked ? CAPTION_TEXT.locked : noCaption(set, it.caption);
+    if (why) return refuse(why);
+    const text = captionSay(set, it.caption);
+    if ((await pictures!.setCaption(ed, set)) === 'failed') return false;
+    say(text, true);
+    return true;
   }
 
   /** 새 글상자의 크기: 60mm × 25mm. */

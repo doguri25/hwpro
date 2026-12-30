@@ -12,10 +12,10 @@ const item = (o: Partial<PicItem> = {}): PicItem => ({
 describe('pictureTools', () => {
   test('marks current placement and disables natural without size', () => {
     const t = pictureTools(item()).items;
-    expect(t.map((x) => x.label)).toEqual(['글자처럼', '둘러싸기', '글 위에', '원래 크기', '자르기', '돌리기·뒤집기', '지우기']);
+    expect(t.map((x) => x.label)).toEqual(['글자처럼', '둘러싸기', '글 위에', '원래 크기', '자르기', '돌리기·뒤집기', '캡션', '지우기']);
     expect(t.filter((x) => x.pressed).map((x) => x.id)).toEqual(['wrap']);
     expect(t[3].disabled).toBe(false);
-    expect(t[6].danger).toBe(true);
+    expect(t[7].danger).toBe(true);
     expect(pictureTools(item({ natural: null })).items[3].disabled).toBe(true);
     expect(pictureTools(item({ placement: 'front' })).items.find((x) => x.pressed)?.id).toBe('front');
   });

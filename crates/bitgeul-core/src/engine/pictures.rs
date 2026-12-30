@@ -109,6 +109,10 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str, natural: &mut HashMa
         let f = |k: &str| c.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let (Some(x), Some(y), Some(w), Some(h)) = (f("x"), f("y"), f("w"), f("h")) else { continue };
         let z = c.get("zOrder").and_then(Value::as_i64).map_or(0, |z| z.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
+        let caption = match &it {
+            Object::Picture(pic) => super::caption::info_of(pic.caption.as_ref()),
+            Object::Box(_) => None,
+        };
         let (natural, look, shape) = match it {
             Object::Picture(pic) => {
                 (*natural.entry(pic.image_attr.bin_data_id).or_insert_with(|| natural_px(core, pic).map(|(w, h)| [w, h])), None, Some(shape_of(core, pic)))
@@ -116,7 +120,7 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str, natural: &mut HashMa
             Object::Box(shape) => (None, look_of(shape), None),
         };
         let anchor = anchor_of(core, &at);
-        out.push(PicItem { at, anchor, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true, boxed: look.is_some(), look, shape, over: Vec::new() });
+        out.push(PicItem { at, anchor, page, x: x as f32, y: y as f32, width: w as f32, height: h as f32, placement, z, natural, locked: true, boxed: look.is_some(), look, shape, caption, over: Vec::new() });
     }
     out
 }

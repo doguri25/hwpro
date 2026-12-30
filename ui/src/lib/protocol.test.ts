@@ -85,7 +85,7 @@ const guards: [prefix: string, guard: (v: unknown) => boolean][] = [
   ['session_restore', isSessionRestore],
   ['outside', (v: unknown): v is unknown => Array.isArray(v) && v.every(isOutsideReport)],
   ['error_codes', isErrorCodeContract],
-  ['edit_cmds', (v) => Array.isArray(v) && v.length === 72 && v.every(isEditCmd)],
+  ['edit_cmds', (v) => Array.isArray(v) && v.length === 75 && v.every(isEditCmd)],
   ['pic_info', isPicInfo],
   ['page_pictures', isPagePictures],
   ['picked_pictures', isPickedPictures],
@@ -568,6 +568,8 @@ describe('그림 계약', () => {
     const shaped = { kind: 'ShapePicture', target: paint.target };
     expect([shaped, { ...shaped, crop, angle: 359 }, { ...shaped, flip: { horz: true, vert: false } }, { ...shaped, angle: 360 }, { ...shaped, crop: null }, { ...shaped, crop: { ...crop, left: -1 } }, { ...shaped, flip: { horz: true } }].map(isEditCmd)).toEqual([true, true, true, false, false, false, false]);
     const flip = { horz: false, vert: true };
+    const cap = { kind: 'PictureCaption', target: paint.target, caption: { text: '학교', side: 'top' } };
+    expect([cap, { ...cap, caption: null }, { ...cap, caption: {} }, { ...cap, caption: { side: 'middle' } }, { kind: 'PictureCaption', target: paint.target }].map(isEditCmd)).toEqual([true, true, true, false, false]);
     expect([{ crop, angle: 0, flip }, { crop: null, angle: 90, flip }, { crop, angle: 0 }, { crop, angle: -1, flip }].map((shape) => isPagePictures(withItem({ ...item, shape })))).toEqual([true, true, false, false]);
     expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: -1 }] })).toBe(false);
     expect(isPickedPictures({ pick: 1, files: [{ name: 'a.webp', bytes: 1, path: '/x/a.webp' }] })).toBe(false);

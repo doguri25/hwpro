@@ -253,7 +253,7 @@ pub(crate) fn exec(
             Ok(Applied { forward: cmd.clone(), undo, caret })
         }
         // 그림 명령은 칸 안이어도 `engine/picture.rs`(T3)가 실행한다. 여기까지 오지 않는다.
-        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. } => {
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::PictureCaption { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. } => {
             Err(EngineError::bad_position())
         }
         // 칸 안에서는 쪽을 나눌 수 없다(`page_break::precheck`가 먼저 거절한다).
@@ -300,6 +300,7 @@ pub(crate) fn exec(
         | EditCmd::TablePaste { .. }
         | EditCmd::TablePasteNew { .. }
         | EditCmd::TableSet { .. }
+        | EditCmd::TableCaption { .. }
         | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }

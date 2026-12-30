@@ -1,5 +1,6 @@
 // 그림과 글상자 도구의 내용: 항목과 그 항목이 뜻하는 일.
-import type { LineStyle, PicCrop, PicFlip, PicItem, Placement } from '../protocol';
+import { captionTools, pickCaption } from '../caption/caption';
+import type { CaptionSet, LineStyle, PicCrop, PicFlip, PicItem, Placement } from '../protocol';
 import type { ToolItem } from '../chrome/contextTool';
 import { FILL_COLORS } from '../table/tableText';
 import type { BoxChange } from './boxLook';
@@ -7,7 +8,7 @@ import { BOX_LOOK_TEXT, SHAPE_TEXT, TOOL_ITEM_TEXT } from './pictureText';
 import { isCropped, noCrop, WHOLE } from './shape';
 
 /** 둘째 줄을 연 쪽(`main`은 없음). 글상자에는 선과 배경, 그림에는 자르기와 돌리기·뒤집기가 있다. */
-export type ToolRow = 'main' | 'line' | 'fill' | 'crop' | 'turn';
+export type ToolRow = 'main' | 'line' | 'fill' | 'crop' | 'turn' | 'caption';
 
 const LINE_PREFIX = 'line:';
 const FILL_PREFIX = 'fill:';
@@ -26,6 +27,7 @@ export function pictureTools(item: PicItem, open: ToolRow = 'main', plain = fals
         { id: 'natural', label: TOOL_ITEM_TEXT.natural, disabled: item.natural === null },
         { id: 'crop', label: TOOL_ITEM_TEXT.crop, pressed: open === 'crop', disabled: noCrop(item) !== null },
         { id: 'turn', label: TOOL_ITEM_TEXT.turn, pressed: open === 'turn', disabled: !item.shape },
+        { id: 'caption', label: TOOL_ITEM_TEXT.caption, pressed: open === 'caption' },
       ];
   const items: ToolItem[] = [
     { id: 'inline', label: TOOL_ITEM_TEXT.inline, pressed: item.placement === 'inline' },
@@ -69,20 +71,21 @@ export function pictureTools(item: PicItem, open: ToolRow = 'main', plain = fals
     ];
     return { items, sub };
   }
+  if (!item.box && open === 'caption') return { items, sub: captionTools(item.caption) };
   return { items, sub: [] };
 }
 
 const PLACEMENTS: Placement[] = ['inline', 'wrap', 'front'];
 
 /** 항목을 눌렀을 때 할 일. `open`은 둘째 줄을 여닫고, `bar`는 값을 적도록 입력 막대에 채울 글이다. */
-export type PictureAct = { placement: Placement } | { natural: true } | { remove: true } | { open: ToolRow } | { bar: string } | { look: BoxChange } | { crop: PicCrop } | { turn: number } | { upright: true } | { flip: keyof PicFlip };
+export type PictureAct = { placement: Placement } | { natural: true } | { remove: true } | { open: ToolRow } | { bar: string } | { look: BoxChange } | { crop: PicCrop } | { turn: number } | { upright: true } | { flip: keyof PicFlip } | { write: true } | { caption: CaptionSet | null };
 
 export function pictureAction(id: string): PictureAct {
   const p = PLACEMENTS.find((x) => x === id);
   if (p) return { placement: p };
   if (id === 'natural') return { natural: true };
   if (id === 'remove') return { remove: true };
-  if (id === 'line' || id === 'fill' || id === 'crop' || id === 'turn') return { open: id };
+  if (id === 'line' || id === 'fill' || id === 'crop' || id === 'turn' || id === 'caption') return { open: id };
   if (id === 'back' || id === 'cropDone') return { open: 'main' };
   if (id === 'cropNone') return { crop: WHOLE };
   if (id === 'turnLeft') return { turn: 270 };
@@ -93,6 +96,8 @@ export function pictureAction(id: string): PictureAct {
   if (id === 'turnMore') return { bar: `/${SHAPE_TEXT.turnName} ` };
   if (id === 'lineMore') return { bar: '/글상자 선 ' };
   if (id === 'fillMore') return { bar: '/글상자 배경 ' };
+  const caption = pickCaption(id);
+  if (caption) return caption;
   if (id === `${LINE_PREFIX}none`) return { look: { edge: { line: null } } };
   const style = LINES.find((s) => id === LINE_PREFIX + s);
   if (style) return { look: { edge: { line: { style, width: null, color: null } } } };

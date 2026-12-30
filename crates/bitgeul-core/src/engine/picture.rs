@@ -20,6 +20,7 @@ use rhwp::DocumentCore;
 use serde_json::{json, Map, Value};
 
 use super::band;
+use super::caption;
 use super::crop::{self, Reshape};
 use super::cut_slot;
 use super::edit::{self, Applied, Undo};
@@ -30,7 +31,7 @@ use super::journal::{EditJournal, NoteKind};
 use super::picture_store::PictureStore;
 use super::place::{self, page_range};
 use super::{boxes, note_make, DocEngine};
-use crate::protocol::{BoxEdge, BoxFill, CellStep, EditCmd, ErrorCode, PicCrop, PicFlip, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
+use crate::protocol::{BoxEdge, BoxFill, CaptionSet, CaptionSide, CellStep, EditCmd, ErrorCode, PicCrop, PicFlip, PicRef, Placement, TextPos, HU_PER_PX, PICTURE_MIN_HU};
 use crate::redraw;
 
 /// 그려 보기·자리 찾기에서 앵커 쪽부터 더 볼 쪽 수.
@@ -44,14 +45,14 @@ fn rhwp_err(what: &'static str) -> impl Fn(rhwp::HwpError) -> EngineError {
 pub(crate) fn is_picture_cmd(cmd: &EditCmd) -> bool {
     matches!(
         cmd,
-        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. }
+        EditCmd::InsertPicture { .. } | EditCmd::InsertBox { .. } | EditCmd::SetPicture { .. } | EditCmd::ShapePicture { .. } | EditCmd::PictureCaption { .. } | EditCmd::SetBox { .. } | EditCmd::DeletePicture { .. }
     )
 }
 
 /// 명령이 가리키는 그림(바꾸기·지우기).
 pub(crate) fn target_of(cmd: &EditCmd) -> Option<&PicRef> {
     match cmd {
-        EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::SetBox { target, .. } | EditCmd::DeletePicture { target } => Some(target),
+        EditCmd::SetPicture { target, .. } | EditCmd::ShapePicture { target, .. } | EditCmd::PictureCaption { target, .. } | EditCmd::SetBox { target, .. } | EditCmd::DeletePicture { target } => Some(target),
         _ => None,
     }
 }
@@ -77,6 +78,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         EditCmd::ShapePicture { crop, angle, .. } if !crop::precheck(crop.as_ref(), *angle) => {
             return Err(EngineError::new(ErrorCode::BadArgs, "그림을 자를 몫이나 각도"));
         }
+        EditCmd::PictureCaption { caption, .. } => return super::caption::precheck(caption.as_ref()),
         EditCmd::SetBox { edge, fill, .. } if !boxes::precheck(edge.as_ref(), fill.as_ref()) => {
             return Err(EngineError::new(ErrorCode::BadArgs, "글상자의 선 굵기나 색"));
         }
@@ -807,6 +809,7 @@ pub(crate) fn exec_cmd(
         }
         EditCmd::SetPicture { target, .. } => exec_set(core, journal, cmd, target),
         EditCmd::ShapePicture { target, crop, angle, flip } => exec_shape(core, journal, target, *crop, *angle, *flip),
+        EditCmd::PictureCaption { target, caption } => exec_caption(core, journal, cmd, target, caption.as_ref()),
         EditCmd::SetBox { target, edge, fill } => exec_look(core, journal, target, edge.as_ref(), fill.as_ref()),
         _ => Err(EngineError::bad_position()),
     }
@@ -923,16 +926,27 @@ fn put(
     mut props: Map<String, Value>,
     was_inline: bool,
 ) -> Result<Undo, EngineError> {
+    put_with(core, journal, target, was_inline, |core| {
+        if let Some(reshape) = reshape {
+            reshape.ready(picture_mut(core, target)?);
+            reshape.props(&mut props);
+        }
+        set_props(core, target, &Value::Object(props))
+    })
+}
+
+/// `put`과 같다. 입히는 일은 `op`가 한다.
+fn put_with(
+    core: &mut DocumentCore,
+    journal: &mut EditJournal,
+    target: &PicRef,
+    was_inline: bool,
+    op: impl FnOnce(&mut DocumentCore) -> Result<(), EngineError>,
+) -> Result<Undo, EngineError> {
     let (frag, marks) = capture(core, target.section, target.para)?;
     let cell = CellSize::of(core, target.section, target.para, &target.cell, Some(target.control));
     let put = touch(core, journal, target.section, target.para).and_then(|()| {
-        let Some(reshape) = reshape else {
-            set_props(core, target, &Value::Object(props))?;
-            return settle_cell(core, target, cell, was_inline);
-        };
-        reshape.ready(picture_mut(core, target)?);
-        reshape.props(&mut props);
-        set_props(core, target, &Value::Object(props))?;
+        op(core)?;
         settle_cell(core, target, cell, was_inline)
     });
     if let Err(e) = put {
@@ -979,6 +993,34 @@ fn exec_shape(
     }
     let undo = put(core, journal, target, Some(&reshape), props, was_inline)?;
     Ok(Applied { forward, undo, caret })
+}
+
+/// `PictureCaption`: 캡션을 달고 고치고 없앤다.
+///
+/// rhwp는 캡션의 너비가 달라질 때만 캡션의 줄을 다시 잰다. 그래서 먼저 아주 좁게 옆에 두었다가 제자리로 옮긴다.
+fn exec_caption(core: &mut DocumentCore, journal: &mut EditJournal, cmd: &EditCmd, target: &PicRef, set: Option<&CaptionSet>) -> Result<Applied, EngineError> {
+    let pic = resolve(core, target)?;
+    let now = caption::info_of(pic.caption.as_ref());
+    let was_inline = pic.common.treat_as_char;
+    let (gap, width) = pic.caption.as_ref().map_or((caption::GAP, caption::WIDTH), |c| (c.spacing, c.width));
+    let caret = anchor_of(core, target);
+    let want = match set {
+        Some(set) => caption::plan(now.as_ref(), set, CaptionSide::Bottom)?,
+        None => None,
+    };
+    if want.is_none() && (set.is_some() || now.is_none()) {
+        return Ok(Applied { forward: EditCmd::InsertText { at: caret.clone(), text: String::new() }, undo: Undo::Delete { from: caret.clone(), to: caret.clone() }, caret });
+    }
+    let look = caption::look(core);
+    let undo = put_with(core, journal, target, was_inline, |core| {
+        let Some(want) = &want else { return set_props(core, target, &json!({ "hasCaption": false })) };
+        set_props(core, target, &json!({ "hasCaption": true, "captionDirection": "Left", "captionWidth": 1 }))?;
+        let made = picture_mut(core, target)?.caption.as_mut().ok_or_else(|| EngineError::edit_failed("그림의 캡션이 없음"))?;
+        caption::write(look, made, &want.text, now.is_none())?;
+        let side = format!("{:?}", caption::direction_of(want.side));
+        set_props(core, target, &json!({ "hasCaption": true, "captionDirection": side, "captionWidth": width, "captionSpacing": gap }))
+    })?;
+    Ok(Applied { forward: cmd.clone(), undo, caret })
 }
 
 /// `SetBox`: 지금과 다른 것만 속성 JSON 한 번으로 입힌다. 줄은 다시 재지 않는다.

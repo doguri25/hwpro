@@ -501,6 +501,27 @@ pub fn locked_picture_fixture(hwpx: bool) -> Vec<u8> {
     picture_heads_differ(&build_object(ObjectKind::Picture), hwpx, &[2])
 }
 
+/// 번호가 달린 문서: `build_e2e_pictures`의 그림 셋(본문 둘, 칸 하나)과 표(문단 3) 뒤에 표 둘을 더하고(문단 5·7) 둘째 표와 칸의 그림 말고는
+/// 모두 rhwp로 캡션을 달았다. 번호는 캡션이 없는 개체도 센다.
+pub fn numbered_fixture(hwpx: bool) -> Vec<u8> {
+    let mut doc = build_e2e_pictures();
+    let para = |doc: &mut DocumentCore, at: usize| {
+        let len = doc.get_paragraph_length_native(0, at).expect("문단 길이");
+        doc.split_paragraph_native(0, at, len, None).expect("문단 나누기");
+    };
+    para(&mut doc, 4);
+    doc.create_table_native(0, 5, 0, 2, 2).expect("둘째 표");
+    para(&mut doc, 6);
+    doc.create_table_native(0, 7, 0, 1, 2).expect("셋째 표");
+    for p in [3, 7] {
+        doc.set_table_properties_native(0, p, 0, r#"{"hasCaption":true}"#).expect("표 캡션");
+    }
+    for p in [1, 2] {
+        doc.set_picture_properties_native(0, p, 0, r#"{"hasCaption":true,"captionDirection":"Bottom"}"#).expect("그림 캡션");
+    }
+    if hwpx { doc.export_hwpx_native() } else { doc.export_hwp_native() }.expect("내보내기")
+}
+
 /// `EditFixture::Table`의 바깥 표(구역 0 문단 1, 컨트롤 0)에 캡션(문단 하나, 글 "표 제목")을 단 문서.
 /// 칸·칸 문단 번호는 `EditFixture::Table`과 같다(캡션은 칸 순번에 들지 않는다). `hwpx`면 hwpx로 내보낸다.
 ///

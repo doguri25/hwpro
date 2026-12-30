@@ -43,6 +43,11 @@
               "vert": false
             }
           },
+          "caption": {
+            "text": "학교 전경",
+            "side": "bottom",
+            "fixed": false
+          },
           "over": [
             [
               120.0,

@@ -329,6 +329,8 @@ export type EditCmd =
   | { kind: 'TablePasteNew'; at: TextPos; clip: number }
   /** 표의 크기(HU, 칸을 같은 비율로)와 자리, 놓는 법. 준 것만 바뀐다. 글이 넘치는 줄은 글보다 낮아지지 않는다. 글자처럼 놓인 표에는
    * `dx`·`dy`가 뜻이 없다. */
+  | { kind: 'PictureCaption'; target: PicRef; caption: CaptionSet | null }
+  | { kind: 'TableCaption'; table: TableRef; caption: CaptionSet | null }
   | { kind: 'TableSet'; table: TableRef; width?: number; height?: number; dx: number; dy: number; placement?: TablePlacement }
   /** 본문의 표를 문단 `para`의 앞(`after`면 뒤)으로 옮긴다. 답의 `cells`가 옮긴 표다. */
   | { kind: 'TableMove'; table: TableRef; para: number; after: boolean }
@@ -476,11 +478,20 @@ export interface PicItem {
   look?: BoxLook;
   /** 그림이 잘리고 돌아간 모양. 글상자면 없다. */
   shape?: PicShape;
+  /** 그림의 캡션(글상자에는 없다). */
+  caption?: CaptionInfo;
 }
 /** 원래 그림의 네 변에서 잘라 낸 몫(만분율). 변은 그림을 바로 세웠을 때 보이는 대로다. */
 export interface PicCrop { left: number; top: number; right: number; bottom: number }
 /** `crop`이 null이면 어디까지가 원래 그림인지 몰라 자를 수 없다. `angle`은 시계 방향으로 돌아간 각도(0~359). 먼저 뒤집고(`flip`) 그다음 돌린 모습이다. */
 export interface PicShape { crop: PicCrop | null; angle: number; flip: PicFlip }
+/** 캡션의 글자 수 상한. */
+export const CAPTION_MAX_CHARS = 500;
+export type CaptionSide = 'left' | 'right' | 'top' | 'bottom';
+/** 캡션에서 바꿀 것. `text`는 번호 뒤의 한 줄이다. */
+export interface CaptionSet { text?: string; side?: CaptionSide }
+/** 지금 캡션. `fixed`면 글과 자리를 고칠 수 없고 없애기만 된다. */
+export interface CaptionInfo { text: string; side: CaptionSide; fixed: boolean }
 /** 왼쪽과 오른쪽(`horz`), 위와 아래(`vert`)를 바꾸었는가. */
 export interface PicFlip { horz: boolean; vert: boolean }
 export interface BoxEdge { line: BorderLine | null }
@@ -512,6 +523,7 @@ export interface TableItem { at: TableRef; anchor: TextPos; page: number; x: num
   titleRows: number;
   /** 쪽을 넘으면 나뉘는가. 거짓이면 제목 줄이 있어도 되풀이될 일이 없다. */
   splits: boolean; placement: TablePlacement; cells: TableCellBox[];
+  caption?: CaptionInfo;
   /** 이 표 위에 그려진 글상자의 네모(쪽 px). 이 안을 누르면 글상자다. */
   over: [number, number, number, number][] }
 export interface DocTables { docId: string; revision: number; pages: { page: number; tables: TableItem[] }[] }
@@ -1128,6 +1140,10 @@ const isBoxLook = (v: unknown): v is BoxLook =>
 const isPicCrop = (v: unknown): v is PicCrop =>
   isRec(v) && hasExactKeys(v, ['left', 'top', 'right', 'bottom']) && [v.left, v.top, v.right, v.bottom].every(isUint);
 const isAngle = (v: unknown): v is number => isUint(v) && v < 360;
+const isCaptionSide = (v: unknown): v is CaptionSide => v === 'left' || v === 'right' || v === 'top' || v === 'bottom';
+const isCaptionInfo = (v: unknown): v is CaptionInfo => isRec(v) && hasExactKeys(v, ['text', 'side', 'fixed']) && isStr(v.text) && isCaptionSide(v.side) && typeof v.fixed === 'boolean';
+const isCaptionSet = (v: unknown): v is CaptionSet | null =>
+  v === null || (isRec(v) && hasExactKeys(v, given(v, ['text', 'side'])) && (v.text === undefined || isStr(v.text)) && (v.side === undefined || isCaptionSide(v.side)));
 const isPicFlip = (v: unknown): v is PicFlip => isRec(v) && hasExactKeys(v, ['horz', 'vert']) && typeof v.horz === 'boolean' && typeof v.vert === 'boolean';
 const isPicShape = (v: unknown): v is PicShape => isRec(v) && hasExactKeys(v, ['crop', 'angle', 'flip']) && (v.crop === null || isPicCrop(v.crop)) && isAngle(v.angle) && isPicFlip(v.flip);
 const isCellPad = (v: unknown): v is CellPad =>
@@ -1402,6 +1418,10 @@ export function isEditCmd(v: unknown): v is EditCmd {
       return hasExactKeys(v, ['kind', 'target', ...given(v, ['edge', 'fill'])]) && isPicRef(v.target) && (v.edge === undefined || isBoxEdge(v.edge)) && (v.fill === undefined || isBoxFill(v.fill));
     case 'ShapePicture':
       return hasExactKeys(v, ['kind', 'target', ...given(v, ['crop', 'angle', 'flip'])]) && isPicRef(v.target) && (v.crop === undefined || isPicCrop(v.crop)) && (v.angle === undefined || isAngle(v.angle)) && (v.flip === undefined || isPicFlip(v.flip));
+    case 'PictureCaption':
+      return hasExactKeys(v, ['kind', 'target', 'caption']) && isPicRef(v.target) && isCaptionSet(v.caption);
+    case 'TableCaption':
+      return hasExactKeys(v, ['kind', 'table', 'caption']) && isPicRef(v.table) && isCaptionSet(v.caption);
     case 'FormatChars':
       return hasExactKeys(v, ['kind', 'start', 'end', 'props']) && isTextPos(v.start) && isTextPos(v.end) && isCharProps(v.props);
     case 'FormatParas':
@@ -1922,10 +1942,11 @@ const isBoxes = (v: unknown): v is [number, number, number, number][] => Array.i
 function isPicItem(v: unknown): v is PicItem {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked', 'over', ...given(v, ['box', 'look', 'shape'])]) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'width', 'height', 'placement', 'z', 'natural', 'locked', 'over', ...given(v, ['box', 'look', 'shape', 'caption'])]) &&
     (v.box === undefined || v.box === true) &&
     (v.look === undefined || isBoxLook(v.look)) &&
     (v.shape === undefined || isPicShape(v.shape)) &&
+    (v.caption === undefined || isCaptionInfo(v.caption)) &&
     isPicRef(v.at) &&
     isTextPos(v.anchor) &&
     isUint(v.page) &&
@@ -1969,7 +1990,8 @@ const isTablePlacement = (v: unknown): v is TablePlacement => v === 'inline' || 
 function isTableItem(v: unknown): v is TableItem {
   return (
     isRec(v) &&
-    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'w', 'h', 'rows', 'cols', 'depth', 'placeW', 'locked', 'titleRows', 'splits', 'placement', 'cells', 'over']) &&
+    hasExactKeys(v, ['at', 'anchor', 'page', 'x', 'y', 'w', 'h', 'rows', 'cols', 'depth', 'placeW', 'locked', 'titleRows', 'splits', 'placement', 'cells', 'over', ...given(v, ['caption'])]) &&
+    (v.caption === undefined || isCaptionInfo(v.caption)) &&
     isPicRef(v.at) && isTextPos(v.anchor) && isUint(v.page) &&
     isNum(v.x) && isNum(v.y) && isNum(v.w) && isNum(v.h) &&
     isUint(v.rows) && isUint(v.cols) && isUint(v.depth) && isNum(v.placeW) && isBool(v.locked) && isUint(v.titleRows) && isBool(v.splits) &&

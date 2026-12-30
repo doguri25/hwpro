@@ -932,6 +932,40 @@
     }
   },
   {
+    "kind": "PictureCaption",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "caption": {
+      "text": "학교 전경"
+    }
+  },
+  {
+    "kind": "PictureCaption",
+    "target": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "caption": null
+  },
+  {
+    "kind": "TableCaption",
+    "table": {
+      "section": 0,
+      "para": 3,
+      "cell": [],
+      "control": 0
+    },
+    "caption": {
+      "side": "bottom"
+    }
+  },
+  {
     "kind": "SetLink",
     "start": {
       "section": 0,

@@ -146,6 +146,9 @@ import type {
   BoxLook,
   PicCrop,
   PicShape,
+  CaptionInfo,
+  CaptionSet,
+  CaptionSide,
   CellStep,
   ControlShift,
   TableCellBox,
@@ -280,6 +283,13 @@ const NOTE_CONTROL = 100;
 /** 글상자는 그것이 달린 문단(본문이나 칸)의 컨트롤이다. */
 const BOX_CONTROL = 80;
 /** 새 글상자의 선과 배경. */
+/** 캡션을 바꾼 뒤의 것(핵심부와 같은 규칙). */
+function captioned(now: CaptionInfo | undefined, set: CaptionSet | null, side: CaptionSide): CaptionInfo | undefined {
+  if (set === null) return undefined;
+  if (now?.fixed) throw fail('BAD_ARGS');
+  return { text: (set.text ?? now?.text ?? '').trim(), side: set.side ?? now?.side ?? side, fixed: false };
+}
+
 const UNSHAPED: PicShape = { crop: { left: 0, top: 0, right: 0, bottom: 0 }, angle: 0, flip: { horz: false, vert: false } };
 const BOX_LOOK: BoxLook = { line: { style: 'solid', width: 1, color: '#000000' }, fill: '#ffffff', fancy: false };
 /** 글상자의 너비(글자 수). */
@@ -471,6 +481,7 @@ interface FakePic {
   dy: number;
   /** 잘리고 돌아간 모양. 없으면 그대로인 그림이다. */
   shape?: PicShape;
+  caption?: CaptionInfo;
 }
 
 /** 한 번의 doc_edit가 적용되는 작업 사본. */
@@ -820,6 +831,7 @@ interface FakeTable {
   placement?: TablePlacement;
   dx?: number;
   dy?: number;
+  caption?: CaptionInfo;
 }
 /** `docCopyCells`가 기억한 칸들. 왼쪽 위가 (0, 0)이다. */
 interface FakeCells {
@@ -912,7 +924,7 @@ interface PlacedTable {
 }
 
 /** 표의 모양만 바꾸는 명령: 커서와 보던 자리를 지킨다(핵심부 `edit::keeps_caret`). */
-const SHAPES_TABLE: ReadonlySet<string> = new Set<EditCmd['kind']>(['TableMoveLine', 'TableRowHeight', 'TableEqualize', 'TableTitle', 'TableSet']);
+const SHAPES_TABLE: ReadonlySet<string> = new Set<EditCmd['kind']>(['TableMoveLine', 'TableRowHeight', 'TableEqualize', 'TableTitle', 'TableSet', 'TableCaption']);
 
 export class FakeBackend implements AppBackend {
   /** 부른 순서(요청이 시작된 순서) 기록. 이름은 snake_case 명령 이름. */
@@ -2750,6 +2762,11 @@ export class FakeBackend implements AppBackend {
         w.cells = this.selOf(ref, { top: r.top, left: r.left, bottom, right });
         return this.cellEnd(start(coverOf(t, r.top, r.left)), coverOf(t, r.top, r.left)!);
       }
+      case 'TableCaption': {
+        if (owner) throw fail('BAD_ARGS');
+        t.caption = captioned(t.caption, c.caption, 'top');
+        return start(t.cells[0]);
+      }
       case 'TableSet': {
         if (c.placement) [t.placement, t.dx, t.dy] = [c.placement, 0, 0];
         if (t.placement !== 'inline') [t.dx, t.dy] = [(t.dx ?? 0) + c.dx / HU_PER_PX, (t.dy ?? 0) + c.dy / HU_PER_PX];
@@ -3086,6 +3103,13 @@ export class FakeBackend implements AppBackend {
         w.picture = this.refOf(w.pics, i);
         return at0(p.para, p.offset);
       }
+      case 'PictureCaption': {
+        const p = w.pics[this.picIndex(w, c.target)];
+        guard(c.target.para);
+        p.caption = captioned(p.caption, c.caption, 'bottom');
+        w.picture = c.target;
+        return at0(p.para, p.offset);
+      }
       case 'DeletePicture': {
         const i = this.picIndex(w, c.target);
         guard(c.target.para);
@@ -3325,6 +3349,7 @@ export class FakeBackend implements AppBackend {
         return { ...c.at, cell: [] };
       case 'SetPicture':
       case 'ShapePicture':
+      case 'PictureCaption':
       case 'SetBox':
       case 'DeletePicture':
         return at0(c.target.para, 0);
@@ -3418,7 +3443,7 @@ export class FakeBackend implements AppBackend {
               page: p.page, x: p.x, y: p.y, w: p.w, h: p.h,
               rows: p.t.rows, cols: p.t.cols, depth: p.depth, placeW: p.placeW,
               locked: m.viewOnly !== undefined || (locks?.has(p.ref.para) ?? false),
-              titleRows: p.t.titleRows ?? 0, splits: true, placement: p.t.placement ?? 'block',
+              titleRows: p.t.titleRows ?? 0, splits: true, placement: p.t.placement ?? 'block', ...(p.t.caption && { caption: p.t.caption }),
               cells: p.boxes,
               over: boxesOver(m, p.page),
             })),
@@ -3478,7 +3503,7 @@ export class FakeBackend implements AppBackend {
     if (cmds.length === 0) throw fail('EDIT_FAILED');
     // 표 명령과 그림 명령이 섞이면 그림 검사가 먼저라 BAD_POSITION이다(핵심부 `apply`와 같은 차례).
     // 그림 명령끼리 여러 개 오는 것은 핵심부는 막지만 이 가짜는 지금까지 받아 왔고 시험이 기대고 있어 그대로 둔다.
-    const isPic = (c: EditCmd) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'ShapePicture' || c.kind === 'DeletePicture';
+    const isPic = (c: EditCmd) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'ShapePicture' || c.kind === 'PictureCaption' || c.kind === 'DeletePicture';
     if (cmds.length > 1 && cmds.some(isPic) && cmds.some((c) => c.kind.startsWith('Table'))) throw fail('BAD_POSITION');
     const boxed = cmds.find((c) => c.kind === 'InsertBox' || c.kind === 'SetBox' || ((c.kind === 'SetPicture' || c.kind === 'DeletePicture') && c.target.control === BOX_CONTROL));
     if (boxed) {
@@ -3524,7 +3549,7 @@ export class FakeBackend implements AppBackend {
     const margin = spots.map((p) => this.marginOf(m, p)).find((w) => w !== null);
     if (margin) return this.editMargin(e, m, margin, cmds, rich);
     this.checkTableCmds(cmds);
-    if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'ShapePicture' || c.kind === 'DeletePicture')) {
+    if (cmds.some((c) => c.kind === 'InsertPicture' || c.kind === 'SetPicture' || c.kind === 'ShapePicture' || c.kind === 'PictureCaption' || c.kind === 'DeletePicture')) {
       const code = this.pictureRejects.shift();
       if (code) throw new BackendError({ code, message: MESSAGES[code as keyof typeof MESSAGES] ?? `내부 오류입니다(코드: ${code}).` });
     }
@@ -4374,6 +4399,7 @@ export class FakeBackend implements AppBackend {
           locked: m.viewOnly !== undefined || (locks?.has(p.para) ?? false),
           over: boxesOver(m, r.page),
           shape: p.shape ?? UNSHAPED,
+          ...(p.caption && { caption: p.caption }),
         };
       });
       const box = m.margins?.box;

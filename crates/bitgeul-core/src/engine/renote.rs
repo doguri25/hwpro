@@ -37,6 +37,7 @@ fn never(cmd: &EditCmd) -> bool {
             | EditCmd::InsertPicture { .. }
             | EditCmd::SetPicture { .. }
             | EditCmd::ShapePicture { .. }
+            | EditCmd::PictureCaption { .. }
             | EditCmd::SetBox { .. }
             | EditCmd::InsertZoneField { .. }
             | EditCmd::PageBreak { .. }
@@ -49,6 +50,7 @@ fn never(cmd: &EditCmd) -> bool {
             | EditCmd::TablePad { .. }
             | EditCmd::TableTitle { .. }
             | EditCmd::TableSet { .. }
+            | EditCmd::TableCaption { .. }
             | EditCmd::TableRowHeight { .. }
             | EditCmd::TableEqualize { .. }
     );

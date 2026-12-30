@@ -5,7 +5,7 @@ import { BackendError } from '../backend';
 import type { Rect } from '../chrome/contextTool';
 import type { EditorSession } from '../edit/editor.svelte';
 import { PICTURES_PAGES_MAX } from '../protocol';
-import type { Backend, ControlShift, DocId, EditCmd, EditResult, PagePictures, PicCrop, PicFlip, PicItem, PicRef, Placement } from '../protocol';
+import type { Backend, CaptionSet, ControlShift, DocId, EditCmd, EditResult, PagePictures, PicCrop, PicFlip, PicItem, PicRef, Placement } from '../protocol';
 import type { BoxChange } from './boxLook';
 import { move, resize, toCommand, type Handle } from './handles';
 import { cropCommand, cropTo, flipSeen, noCrop, wholeRect } from './shape';
@@ -332,6 +332,13 @@ export class PictureSession {
     const done = this.flipping.then(() => (at && this.ref && samePicRef(at, this.ref) ? this.setShape(ed, flipSeen(way, this.flips, this.angle)) : 'failed' as const));
     this.flipping = done.catch(() => undefined);
     return done;
+  }
+
+  /** 골라진 그림의 캡션을 달거나 고치거나(null이면) 없앤다. */
+  async setCaption(ed: EditorSession, caption: CaptionSet | null): Promise<'changed' | 'failed'> {
+    const it = this.selected;
+    if (!it || it.box || it.locked || this.plain) return 'failed';
+    return (await this.send(ed, { kind: 'PictureCaption', target: it.at, caption })) ? 'changed' : 'failed';
   }
 
   /** 골라졌거나 커서가 든 글상자의 선과 배경을 바꾼다. 'same'은 이미 그런 모양이다. */

@@ -516,7 +516,7 @@ impl<'a, 'b> LinesOut<'a, 'b> {
     }
 }
 
-/// hwpx로 내보내는 동안만 빈 틀의 안내문을 글로 넣어 두는 보호자. 저장 기준(R0', `base.rs`)도 이것으로 뜬다.
+/// 내보내는 동안만 새 캡션의 번호를 보이는 번호로 적어 두고(`caption::Numbered`), hwpx면 빈 틀의 안내문을 글로 넣어 두는 보호자. 저장 기준(R0', `base.rs`)도 이것으로 뜬다.
 ///
 /// rhwp의 hwpx 저장기는 빈 틀에 안내문을 되살리며 그 길이만큼 자리를 더 세지만 뒤 글자의 자리(`char_offsets`)에는 그 길이가 없다. 그래서 그 뒤의
 /// 컨트롤이 제자리를 얻지 못하고 다음 글자 뒤로 밀린다: `[안내]¹글`이 `[안내]글¹`이 된다. 안내문이 글이면 그런 셈이 없다. 틀 뒤에 다른 컨트롤이 있고
@@ -524,15 +524,17 @@ impl<'a, 'b> LinesOut<'a, 'b> {
 pub(crate) struct Spelled<'a> {
     core: &'a mut DocumentCore,
     saved: Vec<(TextPos, Paragraph)>,
+    numbers: super::caption::Numbered,
 }
 
 impl<'a> Spelled<'a> {
     pub(crate) fn new(core: &'a mut DocumentCore, format: DocFormat) -> Spelled<'a> {
+        let numbers = super::caption::Numbered::put(core);
         let mut twisted = Vec::new();
         for (s, section) in core.document().sections.iter().enumerate().filter(|_| format == DocFormat::Hwpx) {
             each_para(&section.paragraphs, s, &mut |at, p| twisted.extend(spelled(p).map(|now| (at.clone(), now))));
         }
-        let mut guard = Spelled { core, saved: Vec::new() };
+        let mut guard = Spelled { core, saved: Vec::new(), numbers };
         for (at, now) in twisted {
             if let Ok(p) = look::paragraph_mut(guard.core, &at) {
                 let was = std::mem::replace(p, now);
@@ -564,6 +566,7 @@ impl Drop for Spelled<'_> {
                 *p = was;
             }
         }
+        self.numbers.undo(self.core);
     }
 }
 

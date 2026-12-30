@@ -16,7 +16,7 @@
 
 use rhwp::document_core::{TableColumnWidths, TableCreationOptions};
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{LineSeg, Paragraph};
 use rhwp::DocumentCore;
 use serde_json::{json, Value};
 
@@ -95,6 +95,7 @@ pub(super) fn make(
     let guard = Guard::begin(core, journal, at.section, at.para)?;
     let made = past_slot(core, at)
         .and_then(|at| create(core, &at, rows, cols, widths))
+        .and_then(|r| unline(core, journal, &r).map(|()| r))
         .and_then(|r| fill(core, &r).map(|()| r))
         .and_then(|r| {
             if journal.marked() && r.cell.is_empty() {
@@ -175,6 +176,30 @@ fn create(core: &mut DocumentCore, at: &TextPos, rows: u16, cols: u16, widths: &
         }
         Ok(TableRef { section: at.section, para: at.para, cell, control })
     }
+}
+
+/// 새 표의 문단과 그 뒤에 생긴 문단의 줄을 저장해 다시 연 것처럼 둔다.
+///
+/// 그 줄에는 rhwp가 스스로 잰 줄이라는 표지가 있는데, hwpx에는 그런 줄이 적히지 않아 다시 열면 줄이 없고, hwp에는 표지 없이 적혀 받은 줄로
+/// 읽힌다. rhwp는 자리를 차지하는 표를 셋에서 저마다 다르게 놓으므로, 그대로 두면 이어서 만든 표가 다시 열 때 몇 px 움직인다.
+fn unline(core: &mut DocumentCore, journal: &EditJournal, r: &TableRef) -> Result<(), EngineError> {
+    const MADE: u32 = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+    let Some(section) = core.document_mut().sections.get_mut(r.section as usize).filter(|_| r.cell.is_empty()) else { return Ok(()) };
+    let at = r.para as usize;
+    let made = |p: &Paragraph| !p.line_segs.is_empty() && p.line_segs.iter().all(|l| l.tag & MADE != 0);
+    // rhwp가 만든 hwp에서는 표지가 뜻을 지닌 채 저장된다. 그런 구역에는 받은 문단에도 표지가 있다.
+    let kept = |(i, p): (usize, &Paragraph)| !(at..at + 2).contains(&i) && p.line_segs.iter().any(|l| l.tag & MADE != 0);
+    if !journal.hwpx && section.paragraphs.iter().enumerate().any(kept) {
+        return Ok(());
+    }
+    for p in section.paragraphs.iter_mut().skip(at).take(2).filter(|p| made(p)) {
+        if journal.hwpx {
+            p.line_segs.clear();
+        } else {
+            p.line_segs.iter_mut().for_each(|l| l.tag &= !MADE);
+        }
+    }
+    core.refresh_section_native(r.section as usize).map_err(rhwp_refused("새 표: 다시 맞추기"))
 }
 
 /// 표를 품은 문단(본문이면 최상위 문단, 칸 안이면 칸 길 끝 문단).

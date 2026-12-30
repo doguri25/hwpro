@@ -923,6 +923,9 @@ pub enum EditCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flip: Option<PicFlip>,
     },
+    /// 그림의 캡션을 달거나 고친다(`caption`의 준 것만). 없으면(null) 캡션을 없앤다. 처음 달 때는 `그림 `과 번호로 시작하고 아래에 놓인다.
+    #[serde(rename_all = "camelCase")]
+    PictureCaption { target: PicRef, caption: Option<CaptionSet> },
     /// `start..end`(`DeleteRange`와 같은 범위 규칙)의 글에 글자 모양을 입힌다(M3d).
     #[serde(rename_all = "camelCase")]
     FormatChars { start: TextPos, end: TextPos, props: CharProps },
@@ -1049,6 +1052,9 @@ pub enum EditCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<TablePlacement>,
     },
+    /// 본문 표의 캡션을 달거나 고친다(`PictureCaption`과 같다). 처음 달 때는 `표 `와 번호로 시작하고 위에 놓인다. 칸 안의 표는 `BAD_ARGS`.
+    #[serde(rename_all = "camelCase")]
+    TableCaption { table: TableRef, caption: Option<CaptionSet> },
     /// 본문의 표를 문단 `para`의 앞(`after`면 뒤)으로 옮긴다. 글자처럼 놓였거나 자리를 차지하는 표를 끌어 옮길 때 쓴다. 표만 든 문단이면 문단째 가고,
     /// 다른 글이 있으면 표만 새 문단으로 간다. `para`가 쪽 나눔으로 시작하면 앞에 넣은 표가 새 쪽의 처음이 된다.
     #[serde(rename_all = "camelCase")]
@@ -1801,6 +1807,9 @@ pub struct PicItem {
     /// 그림이 잘리고 돌아간 모양(글상자에는 없다).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<PicShape>,
+    /// 그림의 캡션(글상자에는 싣지 않는다).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<CaptionInfo>,
     /// 이 그림 위에 그려진 글상자들의 네모 `[x, y, width, height]`. 그 안을 누르면 그림이 아니라 글상자의 글을 누른 것이다.
     pub over: Vec<[f32; 4]>,
 }
@@ -1813,6 +1822,38 @@ pub struct PicCrop {
     pub top: u32,
     pub right: u32,
     pub bottom: u32,
+}
+
+/// 캡션의 글자 수 상한.
+pub const CAPTION_MAX_CHARS: usize = 500;
+
+/// 캡션이 놓이는 쪽.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptionSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// 캡션에서 바꿀 것. `text`는 번호 뒤의 글이다(한 줄).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionSet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<CaptionSide>,
+}
+
+/// 지금 캡션. `text`는 번호 뒤의 글이다. `fixed`면 다른 것이 섞여 글과 자리를 고칠 수 없고 없애기만 된다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionInfo {
+    pub text: String,
+    pub side: CaptionSide,
+    pub fixed: bool,
 }
 
 /// 그림이 뒤집힌 모양. 먼저 뒤집고 그다음 돌린다.
@@ -2034,6 +2075,8 @@ pub struct TableItem {
     /// 쪽을 넘으면 나뉘는가. 거짓이면 제목 줄이 있어도 되풀이될 일이 없다.
     pub splits: bool,
     pub placement: TablePlacement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<CaptionInfo>,
     pub cells: Vec<TableCellBox>,
     /// 이 표 위에 그려진 글상자의 네모 `[x, y, width, height]`(쪽 px). 이 안을 누르면 글상자다.
     pub over: Vec<[f32; 4]>,

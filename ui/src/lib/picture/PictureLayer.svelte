@@ -9,6 +9,7 @@
   import type { PicRef } from '../protocol';
   import PictureOverlay from './PictureOverlay.svelte';
   import { samePicRef, type PictureSession } from './pictureSession.svelte';
+  import { captionBar } from '../caption/caption';
   import { BOX_MAKE_TEXT, HANDLE_IDS, LOCKED_ANNOUNCE, SELECTED_ANNOUNCE, SHAPE_TEXT, TOOL_LABEL, cropLabel, handleLabel } from './pictureText';
   import { pictureAction, pictureTools, type ToolRow } from './pictureTools';
 
@@ -100,6 +101,8 @@
     else if ('look' in a) void session.setLook(editor, a.look);
     else if ('crop' in a) void session.setShape(editor, { crop: a.crop });
     else if ('turn' in a) void session.turn(editor, a.turn);
+    else if ('write' in a) onopenbar?.(captionBar(session.selected?.caption));
+    else if ('caption' in a) void session.setCaption(editor, a.caption);
     else if ('flip' in a) void session.flip(editor, a.flip);
     else if ('upright' in a) void session.setShape(editor, { angle: 0 });
     else if ('open' in a) {

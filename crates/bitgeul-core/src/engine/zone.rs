@@ -249,6 +249,7 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::InsertBox { .. }
         | EditCmd::SetPicture { .. }
         | EditCmd::ShapePicture { .. }
+        | EditCmd::PictureCaption { .. }
         | EditCmd::SetBox { .. }
         | EditCmd::DeletePicture { .. }
         | EditCmd::TableCreate { .. }
@@ -267,6 +268,7 @@ pub(crate) fn allows(zone: Zone, cmd: &EditCmd) -> bool {
         | EditCmd::TablePaste { .. }
         | EditCmd::TablePasteNew { .. }
         | EditCmd::TableSet { .. }
+        | EditCmd::TableCaption { .. }
         | EditCmd::TableMove { .. }
         | EditCmd::TableRowHeight { .. }
         | EditCmd::TableEqualize { .. }

@@ -263,6 +263,7 @@ fn page_items(core: &DocumentCore, page: u32, layout: &str) -> Vec<TableItem> {
             title_rows: look::title_rows(table),
             splits,
             placement,
+            caption: super::caption::info_of(table.caption.as_ref()),
             cells,
             over: Vec::new(),
         });

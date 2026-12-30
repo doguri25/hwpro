@@ -21,6 +21,7 @@ use crate::protocol::{
     TABLE_MAX_ROWS,
 };
 
+mod caption;
 pub(crate) mod clip;
 pub(crate) mod create;
 mod edges;
@@ -56,6 +57,7 @@ pub(crate) fn is_table_cmd(cmd: &EditCmd) -> bool {
             | EditCmd::TablePaste { .. }
             | EditCmd::TablePasteNew { .. }
             | EditCmd::TableSet { .. }
+            | EditCmd::TableCaption { .. }
             | EditCmd::TableMove { .. }
     )
 }
@@ -79,6 +81,7 @@ pub(crate) fn table_of(cmd: &EditCmd) -> Option<&TableRef> {
         | EditCmd::TableEqualize { table, .. }
         | EditCmd::TablePaste { table, .. }
         | EditCmd::TableSet { table, .. }
+        | EditCmd::TableCaption { table, .. }
         | EditCmd::TableMove { table, .. }
         | EditCmd::TableDelete { table } => Some(table),
         _ => None,
@@ -121,6 +124,7 @@ pub(crate) fn precheck(cmd: &EditCmd) -> Result<(), EngineError> {
         EditCmd::TablePaste { range, .. } if !range_ordered(range) => Err(bad_args("칸 범위 순서")),
         EditCmd::TablePaste { .. } | EditCmd::TablePasteNew { .. } => clip::precheck(cmd),
         EditCmd::TableSet { .. } | EditCmd::TableMove { .. } => seat::precheck(cmd),
+        EditCmd::TableCaption { table, caption } => caption::precheck(table, caption.as_ref()),
         EditCmd::TablePad { pad, .. } => look::check_pad(pad),
         EditCmd::TableBorder { line: Some(line), .. } => paint::check_line(line),
         EditCmd::TableRowHeight { top, bottom, height, .. } if top > bottom || !ROW_HEIGHT_HU.contains(height) => {
@@ -172,6 +176,7 @@ pub(crate) fn exec_table(
         EditCmd::TablePaste { .. } => clip::exec_paste(core, journal, cmd),
         EditCmd::TablePasteNew { .. } => clip::exec_new(core, journal, cmd),
         EditCmd::TableSet { .. } => seat::exec_set(core, journal, cmd),
+        EditCmd::TableCaption { table, caption } => caption::exec(core, journal, cmd, table, caption.as_ref()),
         EditCmd::TableMove { .. } => seat::exec_move(core, journal, cmd),
         _ => Err(EngineError::bad_position()),
     }
