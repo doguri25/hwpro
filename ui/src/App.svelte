@@ -743,7 +743,7 @@
       const made = await store.saveCopy(docId, settleFor(docId, false));
       if (!made) return;
       // 쓰는 사이 다른 탭으로 옮겼으면 어느 문서의 일인지 이름을 붙인다. 사본은 따로 있는 파일이라 원본 탭을 닫아도 열 수 있다.
-      const text = ofDoc(docId, COPY_TEXT.saved(made.name, docId === store.activeId));
+      const text = ofDoc(docId, COPY_TEXT.saved(made.name, docId === store.activeId) + COPY_TEXT.picturesLeft(made.picturesLeft));
       notes.answer({ kind: 'copy', stays: true, text, button: { text: COPY_TEXT.open, run: () => void openCopy(made.copy) } });
     } catch (e) {
       if (e instanceof BackendError && e.code === 'NAME_TAKEN') say(ofDoc(docId, COPY_TEXT.nameTaken), 6000);

@@ -1,6 +1,7 @@
 // 열린 문서(탭) 상태. 여는 중인 문서는 pollMs마다 doc_status로 묻는다.
 import { AI_TEXT } from '../ai/aiText';
 import { BackendError, type AppBackend } from '../backend';
+import { COPY_TEXT } from '../chrome/copyText';
 import { NEW_DOC_TEXT } from '../chrome/newDocText';
 import { SESSION_TEXT } from './outsideText';
 import { HistoryFan, type FanNotice } from '../history/historyFan.svelte';
@@ -565,6 +566,7 @@ export class DocsStore {
       const s = await this.backend.saveAsDialog(docId);
       if (!s) return false;
       this.applySummary(s, false);
+      if (s.picturesLeft) this.onNotice(COPY_TEXT.picturesLeft(s.picturesLeft).trim(), 8000, docId);
       return true;
     } catch (e) {
       this.dropIfUnknown(docId, e);

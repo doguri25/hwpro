@@ -84,12 +84,18 @@ export interface NewDocInfo { untitled: boolean; blank: boolean }
 export interface SavedCopy {
   copy: number;
   name: string;
+  /** 새 폴더에 함께 두지 못한 그림의 수(마크다운). 없으면 0이다. */
+  picturesLeft?: number;
 }
+
+/** 다른 곳에 저장의 답: 새 요약에 `SavedCopy.picturesLeft`를 덧붙인다. */
+export type SavedAs = DocSummary & Pick<SavedCopy, 'picturesLeft'>;
 
 export function isSavedCopy(v: unknown): v is SavedCopy {
   if (typeof v !== 'object' || v === null) return false;
   const o = v as Record<string, unknown>;
-  return Object.keys(o).sort().join() === 'copy,name' && Number.isInteger(o.copy) && typeof o.name === 'string';
+  const { picturesLeft = 1, ...rest } = o;
+  return Object.keys(rest).sort().join() === 'copy,name' && [o.copy, picturesLeft].every((n) => Number.isInteger(n) && (n as number) > 0) && typeof o.name === 'string';
 }
 
 /** `ConvertNote`가 말하는 것의 종류. `tracked`부터 `columns`까지는 `dropped`에만 온다. */
@@ -903,7 +909,7 @@ export interface Backend {
   docPageSetup(docId: DocId, page: number): Promise<PageSetup>;
   /** `at`은 누른 곳(쪽 px). 없으면 처음 자리를 준다. */
   docZone(docId: DocId, page: number, which: MarginKind, at?: { x: number; y: number }): Promise<ZoneInfo>;
-  saveAsDialog(docId: DocId): Promise<DocSummary | null>; // 브라우저에서는 null
+  saveAsDialog(docId: DocId): Promise<SavedAs | null>; // 브라우저에서는 null
   /** 사본으로 저장(원본 문서는 그대로). 취소했거나 브라우저면 null. */
   saveCopyDialog(docId: DocId): Promise<SavedCopy | null>;
   /** 다른 형식(hwp와 hwpx 사이)으로 바꿔 두고 달라지는 것을 알린다. 파일은 쓰지 않는다. */

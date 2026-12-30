@@ -11,6 +11,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
+use super::md_pics::Beside;
 use super::save::SaveDoc;
 use super::source::{self, OdtDoc, SaveBody, SourceKind};
 use super::{copy_refused, md_links, odt_blocks, DocManager, Job, NewFile, WORKER_STACK_BYTES};
@@ -128,10 +129,14 @@ impl DocManager {
         let (revision, body) = self.call(id, None, Job::ExportConvert)?;
         let from = match body {
             Body::Ready(from) => from,
-            Body::Save(body) => convert::From::Hancom(body.bytes(Path::new("")).map_err(|r| {
-                eprintln!("빛글: 문서 {id}: 바꿀 바이트 만들기 실패: {r:?}");
-                copy_refused(r)
-            })?),
+            Body::Save(body) => convert::From::Hancom(
+                body.bytes(Path::new(""), None)
+                    .map_err(|r| {
+                        eprintln!("빛글: 문서 {id}: 바꿀 바이트 만들기 실패: {r:?}");
+                        copy_refused(r)
+                    })?
+                    .0,
+            ),
         };
         #[cfg(any(test, feature = "testkit"))]
         if self.handle(id, None)?.save.lock().force_verify_failure {
@@ -174,8 +179,9 @@ impl DocManager {
         let saved = self
             .copy_place(kept.made.to, path)
             .and_then(|NewFile { target, expect, .. }| {
-                let bytes = place(&kept.made, &target)?;
-                self.write_copy(&h.save, target, expect.as_ref(), &bytes)
+                let mut beside = Beside::default();
+                let bytes = place(&kept.made, &target, &mut beside)?;
+                self.write_copy(&h.save, target, expect.as_ref(), &bytes, beside)
             });
         if saved.is_err() && self.handle(id, None).is_ok() {
             // 다른 곳을 골라 다시 저장할 수 있게 둔다. 그사이 새로 바꾼 것이 있으면 그것이 맞다.
@@ -210,13 +216,13 @@ impl DocManager {
 }
 
 /// 저장할 자리가 정해진 파일 바이트. 마크다운의 그림은 옆 폴더(`<이름>.assets`)에 두고 그 주소를 적는다. 있던 파일은 바이트가 같을 때만 다시 쓴다.
-fn place<'a>(made: &'a Converted, target: &Path) -> Result<std::borrow::Cow<'a, [u8]>, ErrorCode> {
+fn place<'a>(made: &'a Converted, target: &Path, beside: &mut Beside) -> Result<std::borrow::Cow<'a, [u8]>, ErrorCode> {
     if made.pictures.is_empty() {
         return Ok(made.bytes.as_slice().into());
     }
     let pictures: Vec<(&str, Arc<[u8]>)> = made.pictures.iter().map(|p| (p.ext.as_str(), p.bytes.clone())).collect();
     let (names, assets) = super::md_pics::beside(target, &pictures);
-    super::md_pics::put(&assets).map_err(copy_refused)?;
+    beside.put(&assets).map_err(copy_refused)?;
     let text = std::str::from_utf8(&made.bytes).map_err(|_| ErrorCode::ConvertFailed)?;
     Ok(convert::place_pictures(text, &names).into_bytes().into())
 }

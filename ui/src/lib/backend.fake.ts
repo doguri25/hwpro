@@ -87,6 +87,7 @@ import type {
   ParaProps,
   ParaVals,
   DocSummary,
+  SavedAs,
   SavedCopy,
   ConvertNote,
   ConvertReport,
@@ -4786,7 +4787,7 @@ export class FakeBackend implements AppBackend {
   /** 다음 `saveAsDialog` 하나를 이 코드로 실패시킨다(시험 손잡이). */
   saveAsRejects: (keyof typeof MESSAGES)[] = [];
 
-  async saveAsDialog(docId: DocId): Promise<DocSummary | null> {
+  async saveAsDialog(docId: DocId): Promise<SavedAs | null> {
     this.record('save_as_dialog', { docId });
     const reject = this.saveAsRejects.shift();
     if (reject) throw fail(reject);
@@ -4795,6 +4796,8 @@ export class FakeBackend implements AppBackend {
 
   /** `saveCopyDialog`의 다음 답: 사본 이름, null이면 취소(시험 손잡이). */
   copyDialogName: string | null = null;
+  /** 그 사본에 함께 두지 못한 그림의 수. */
+  copyPicturesLeft = 0;
   /** 다음 `saveCopyDialog` 하나를 이 코드로 실패시킨다. */
   saveCopyRejects: (keyof typeof MESSAGES)[] = [];
   private copies: string[] = [];
@@ -4805,7 +4808,8 @@ export class FakeBackend implements AppBackend {
     if (reject) throw fail(reject);
     if (this.copyDialogName === null) return null;
     this.copies.push(this.copyDialogName);
-    return { copy: this.copies.length, name: this.copyDialogName };
+    const made = { copy: this.copies.length, name: this.copyDialogName };
+    return this.copyPicturesLeft > 0 ? { ...made, picturesLeft: this.copyPicturesLeft } : made;
   }
 
   /** `docConvert`가 말할 것(시험이 채운다). */

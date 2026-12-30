@@ -682,6 +682,19 @@ pub struct PageSvg {
 pub struct SavedCopy {
     pub copy: u32,
     pub name: String,
+    /// 문서 폴더의 그림 가운데 새 폴더에 함께 두지 못한 것의 수(마크다운).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pictures_left: u32,
+}
+
+/// 다른 곳에 저장의 답: 문서의 새 요약에, 새 폴더에 함께 두지 못한 그림의 수를 덧붙인다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAs {
+    #[serde(flatten)]
+    pub summary: DocSummary,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pictures_left: u32,
 }
 
 /// `doc_convert`의 답: 다른 형식으로 바꿔 두었고, 저장하면 이렇게 달라진다. 파일은 아직 쓰지 않았다.

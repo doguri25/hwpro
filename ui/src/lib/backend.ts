@@ -26,6 +26,7 @@ import {
   type PageNumberState,
   type DocId,
   type DocSummary,
+  type SavedAs,
   type SavedCopy,
   type ConvertReport,
   type SessionRestore,
@@ -568,7 +569,7 @@ export function createBackend(): AppBackend {
     picturesDone: (pick: number) => invokeTauri<void>('pictures_done', { pick }),
     saveAsDialog: async (docId: DocId) => {
       if (!isTauri()) return null;
-      return invokeTauri<DocSummary | null>('save_as_dialog', { docId });
+      return invokeTauri<SavedAs | null>('save_as_dialog', { docId });
     },
     saveCopyDialog: async (docId: DocId) => {
       if (!isTauri()) return null;
