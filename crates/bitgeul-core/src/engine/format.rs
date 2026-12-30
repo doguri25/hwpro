@@ -1293,13 +1293,14 @@ fn paint(
     run.pending.cover(core, first.para as usize, last.pos.para as usize)?;
     // 부를 문단이 둘 이상일 때만 창을 쓴다(하나면 구역을 한 번 다시 짜는 것은 같다).
     let mut window = if todo.len() > 1 { Window::new(core, cmd, first) } else { None };
+    let mut moved = false;
     let mut done = todo.iter().try_for_each(|(t, job)| match window.as_mut() {
         Some(w) => w.apply(core, cmd, t, job),
-        None => match seated(core, cmd, t, |core| apply_job(core, cmd, t, job))? {
-            true => core.refresh_section_native(t.pos.section as usize).map(drop).map_err(rhwp_err("모양 입히기: 줄 자리")),
-            false => Ok(()),
-        },
+        None => seated(core, cmd, t, |core| apply_job(core, cmd, t, job)).map(|m| moved |= m),
     });
+    if moved && done.is_ok() {
+        done = core.refresh_section_native(first.section as usize).map(drop).map_err(rhwp_err("모양 입히기: 줄 자리"));
+    }
     done = done.and_then(|()| match window {
         Some(w) => w.finish(core),
         None if body && quiet => redraw(core, journal, first.section),
