@@ -8,6 +8,7 @@
     id,
     title,
     detail,
+    why = '',
     attention = false,
     canRevert,
     canSaveAs,
@@ -23,6 +24,8 @@
     id: string;
     title: string;
     detail: string | null;
+    /** 이 카드를 연 까닭. 맨 앞에 적는다. */
+    why?: string;
     attention?: boolean;
     canRevert: boolean;
     canSaveAs: boolean;
@@ -82,6 +85,7 @@
 
 <section {id} bind:this={root} class="savecard glass card" class:attention aria-label="저장 상태">
   <h3>{title}</h3>
+  {#if why}<p class="ask">{why}</p>{/if}
   {#if detail}<p class="detail">{detail}</p>{/if}
   {@render extra?.()}
   {#if confirming}

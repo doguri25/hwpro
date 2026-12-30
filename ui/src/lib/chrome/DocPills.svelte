@@ -102,15 +102,19 @@
   });
 
   /** 그 문서(지금 문서)의 저장 카드를 연다(M3g: 저장 상태 때문에 돌아가기가 막혔을 때 App이 부른다). */
-  export function openCard(id: string, back?: () => void): void {
+  export function openCard(id: string, back?: () => void, why = ''): void {
     cardId = id;
+    cardWhy = why;
     goBack = back ?? null;
   }
+  /** 카드를 연 까닭(돌아가지 못했다). 상태 단추로 열면 없다. */
+  let cardWhy = $state('');
   /** 카드를 닫으면 갈 곳(막대에서 열었으면 종이). 없으면 상태 단추. */
   let goBack: (() => void) | null = null;
 
   function toggleCard(id: string) {
     goBack = null;
+    cardWhy = '';
     cardId = cardId === id ? null : id;
   }
 
@@ -188,6 +192,7 @@
           id="save-card-{d.id}"
           title={d.save.title}
           detail={d.save.detail}
+          why={cardWhy}
           attention={d.save.attention}
           canRevert={d.save.canRevert && !!onrevert}
           canSaveAs={d.save.canSaveAs && !!onsaveas}

@@ -2070,7 +2070,7 @@
     onerr(e, docId);
     if (!(e instanceof BackendError && e.code === 'RESTORE_BLOCKED')) return;
     const open = () => {
-      if (store.activeId === docId) pillsView?.openCard(docId);
+      if (store.activeId === docId) pillsView?.openCard(docId, undefined, HISTORY_TEXT.blocked);
     };
     if (afterCardClose) setTimeout(open, 0);
     else void tick().then(open);
@@ -2582,8 +2582,9 @@
   }
   .note.on { opacity: 1; }
   .note.above { bottom: calc(112px + var(--strip, 0px)); }
-  /* 부채가 펼쳐진 동안은 받침판이 막대 바로 위까지 내려와 아래에서는 겹친다: 받침판 위 가장자리 위(탭 줄 높이)에 둔다. */
-  .note.onfan { bottom: auto; top: 18px; }
+  /* 부채가 펼쳐진 동안은 받침판이 막대 바로 위까지 내려와 아래에서는 겹친다: 받침판 위 가장자리 위(탭 줄 높이)에 둔다.
+     그 자리의 탭 줄(.top)보다 앞에, 비치지 않는 바탕으로 뜬다. 탭 줄 아래는 함께 열리는 저장 카드의 자리다. */
+  .note.onfan { bottom: auto; top: 18px; z-index: 7; background: var(--glass-solid); }
   @media (prefers-reduced-motion: reduce) { .note { transition: none; } }
   .ver { position: absolute; right: 12px; bottom: 6px; font-size: 10px; color: var(--sub); opacity: 0.5; z-index: 1; pointer-events: none; }
 </style>
