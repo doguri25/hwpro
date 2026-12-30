@@ -99,14 +99,14 @@ fn folds_alike(p: &Paragraph) -> bool {
 const KEPT: usize = 4;
 
 /// 줄 배치를 받지 않은 칸들에서, 고치며 생긴 줄을 저장본을 새로 열 때처럼 둔다: 글이 있는 문단은 줄이 없고 빈 문단은 스스로 잰 줄이 있다. 문단이
-/// 하나인 칸은 그런 칸이 [`KEPT`]개까지면(보통의 글 치기) 표지만 단다. 다시 짜야 하면 참.
-fn drop_cell_lines(p: &mut Paragraph) -> bool {
+/// 하나인 칸은 표지만 단다. `few`면 줄이 있는 칸이 [`KEPT`]개까지일 때만(보통의 글 치기) 그런다. 다시 짜야 하면 참.
+fn drop_cell_lines(p: &mut Paragraph, few: bool) -> bool {
     let mut changed = false;
     for c in &mut p.controls {
         let Control::Table(t) = c else { continue };
-        let few = t.cells.iter().filter(|c| c.paragraphs.iter().any(|p| !p.text.is_empty() && !p.line_segs.is_empty())).count() <= KEPT;
+        let keeps = !few || t.cells.iter().filter(|c| c.paragraphs.iter().any(|p| !p.text.is_empty() && !p.line_segs.is_empty())).count() <= KEPT;
         for c in &mut t.cells {
-            let alone = few && c.paragraphs.len() == 1 && c.paragraphs.iter().all(folds_alike);
+            let alone = keeps && c.paragraphs.len() == 1 && c.paragraphs.iter().all(folds_alike);
             for p in &mut c.paragraphs {
                 // 고친 칸이라는 표시가 남으면 줄이 같아도 높이를 달리 센다.
                 changed |= std::mem::take(&mut p.cell_lines_edited) && !alone;
@@ -121,7 +121,7 @@ fn drop_cell_lines(p: &mut Paragraph) -> bool {
                         l.vertical_pos = 0;
                     }
                 }
-                changed |= drop_cell_lines(p);
+                changed |= drop_cell_lines(p, few);
             }
         }
     }
@@ -534,20 +534,22 @@ impl DocEngine {
     /// 줄이 있는 문단이 개체 없이 잇닿은 [`KEPT`]개까지이고 바로 아래도 개체가 아니면 표지만 달고 둔다. 그 줄은 어디에 놓일지에 끼어들지 않고, 구역을 모두 다시 짜지
     /// 않으므로 긴 문서에서 글을 치는 빠르기가 그대로다.
     pub(super) fn drop_own_lines(&mut self) -> Result<(), EngineError> {
+        // 표를 글에 맞추어 놓는 규칙은 원문을 따로 두는 문서에만 쓴다. hwpx는 저장본도 화면의 문서에서 나온다.
+        let built = self.journal.sourced();
         for (i, _) in self.journal.bare.iter().enumerate().filter(|(_, bare)| **bare) {
             let Some(s) = self.core.document_mut().sections.get_mut(i) else { continue };
             let cells = self.journal.bare_cells.get(i) == Some(&true);
             let mut dropped = false;
             if cells {
                 for p in &mut s.paragraphs {
-                    dropped |= drop_cell_lines(p);
-                    dropped |= self.journal.sourced() && level_tables(p);
+                    dropped |= drop_cell_lines(p, built);
+                    dropped |= built && level_tables(p);
                 }
             }
             let lined = |p: &Paragraph| !p.line_segs.is_empty();
             if let Some((first, last)) = s.paragraphs.iter().position(lined).zip(s.paragraphs.iter().rposition(lined)) {
                 // 바로 아래가 개체를 품은 줄 없는 문단이면 두지 않는다. rhwp는 그 문단의 자리를 위 문단의 줄이 있을 때 달리 정한다.
-                let next = s.paragraphs.get(last + 1).is_none_or(|p| p.controls.is_empty());
+                let next = !built || s.paragraphs.get(last + 1).is_none_or(|p| p.controls.is_empty());
                 let run = &mut s.paragraphs[first..=last];
                 if next && run.len() <= KEPT && run.iter().all(|p| lined(p) && p.controls.is_empty() && folds_alike(p)) {
                     run.iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.tag |= MADE);
