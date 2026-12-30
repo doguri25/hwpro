@@ -9,6 +9,7 @@
 //! 적히게 한다(`write_lines`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use rhwp::model::control::Control;
 use rhwp::model::document::{Document, Section};
@@ -19,12 +20,12 @@ use super::band;
 use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::{seg_advance, seg_end, Frame};
-use super::journal::EditJournal;
+use super::journal::{EditJournal, Origin};
 use super::note_make::is_note_cmd;
 use super::page_fit::{clear_lines, MADE};
 use super::picture::is_picture_cmd;
 use super::table::is_table_cmd;
-use crate::protocol::EditCmd;
+use crate::protocol::{EditCmd, TextPos};
 
 /// 배치를 시작하기 전의 쪽 수와, 명령이 고칠 구역마다 되돌릴 때 도로 놓을 줄.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -103,7 +104,7 @@ pub(super) fn lined(doc: &Document) -> BTreeMap<u32, BTreeSet<u32>> {
 }
 
 /// 저장본에 rhwp가 잰 줄의 표지가 남지 않는 hwp 구역인가.
-fn loses_marks(journal: &EditJournal, section: u32) -> bool {
+pub(super) fn loses_marks(journal: &EditJournal, section: u32) -> bool {
     !journal.hwpx && !journal.signed.contains(&section)
 }
 
@@ -124,7 +125,7 @@ pub(super) fn writes_lines(journal: &EditJournal, section: u32, sec: &Section) -
     if journal.flat.contains(&section) {
         return sec.paragraphs.iter().skip(1).any(|p| p.column_type != ColumnBreakType::None);
     }
-    journal.lined.contains_key(&section) && !band::on_axis(sec)
+    journal.hwpx && journal.lined.contains_key(&section) && !band::on_axis(sec)
 }
 
 /// 새 문단의 줄도 적어야 하는 구역([`writes_lines`])에서, 명령이 만들거나 다시 잰 문단의 줄이 저장본에 적히게 표지를 뗀다. rhwp는 줄이 없는 본문
@@ -161,6 +162,65 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
     })
 }
 
+/// 표를 만들거나 바꾼 뒤, 그 표(`tables`: 구역, 본문 문단, 컨트롤. 컨트롤이 `None`이면 그 문단의 표 모두)의 칸에 새로 생긴 줄에서 표지를 뗀다. 한/글이 쓴
+/// hwp에는 표지 없이 적히는데, rhwp는 표지가 있는 칸의 높이를 몇 px 다르게 세어 표 뒤의 글이 화면과 저장본에서 다른 자리에 놓인다. 새 표와 같은 문단에
+/// 있던 표는 받은 바이트로 저장되므로 두어야 한다.
+pub(super) fn unmark_cells(core: &mut DocumentCore, journal: &EditJournal, tables: &[(u32, u32, Option<u32>)]) -> Result<(), EngineError> {
+    fn off(p: &mut Paragraph, only: Option<u32>) -> bool {
+        let tables = (0u32..).zip(&mut p.controls).filter(|(k, _)| only.is_none_or(|o| o == *k)).filter_map(|(_, c)| if let Control::Table(t) = c { Some(&mut t.cells) } else { None });
+        tables.flatten().flat_map(|c| &mut c.paragraphs).fold(false, |any, p| {
+            let made = p.line_segs.iter_mut().filter(|l| l.tag & MADE != 0).map(|l| l.tag &= !MADE).count() > 0;
+            off(p, None) || made || any
+        })
+    }
+    for &(section, para, control) in tables.iter().filter(|(s, ..)| loses_marks(journal, *s) && !journal.refolded(*s)) {
+        let s = section as usize;
+        let host = core.document_mut().sections.get_mut(s).and_then(|sec| sec.paragraphs.get_mut(para as usize));
+        if host.is_some_and(|p| off(p, control)) {
+            again(core, &|core| core.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 칸의 줄")))?;
+        }
+    }
+    Ok(())
+}
+
+/// hwpx에서 개체를 놓은 본문 문단(`own`)과 그 둘레(`near`)의 줄을 받은 줄로 읽으면 쪽 수가 달라지는지 본다. 저장본에 적힌 줄은 다시 열 때 받은 줄이 되고,
+/// rhwp는 새로 잰 줄(`layout_space_metrics`가 있다)과 달리 그 자리에서 쪽을 가를 수 있다. 달라지면 받은 줄로 둔다.
+pub(super) fn count_as_saved(core: &mut DocumentCore, journal: &EditJournal, own: &[TextPos], near: &[(u32, Range<usize>)]) -> Result<(), EngineError> {
+    let mut held: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
+    let reach = own.iter().filter(|at| at.cell.is_empty()).map(|at| (at.section, at.para as usize..at.para as usize + 1)).chain(near.iter().cloned());
+    reach.filter(|(s, _)| journal.hwpx && !journal.refolded(*s)).for_each(|(s, r)| held.entry(s).or_default().extend(r));
+    let fresh = |p: &Paragraph| !p.layout_space_metrics.is_empty() && p.line_segs.iter().all(|l| l.tag & MADE == 0) && !omitted(p);
+    for (section, paras) in held {
+        let s = section as usize;
+        let Some(sec) = core.document().sections.get(s) else { continue };
+        let was: Vec<(usize, Frame)> = paras.into_iter().filter_map(|i| Some((i, sec.paragraphs.get(i).filter(|p| fresh(p))?))).map(|(i, p)| (i, Frame::of(p))).collect();
+        if was.is_empty() {
+            continue;
+        }
+        let pages = core.page_count();
+        let turn = |core: &mut DocumentCore, f: &dyn Fn(&Frame, &mut Paragraph)| {
+            again(core, &|core| {
+                let paras = &mut core.document_mut().sections[s].paragraphs;
+                was.iter().for_each(|(i, was)| f(was, &mut paras[*i]));
+                core.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 개체를 놓은 줄"))
+            })
+        };
+        turn(core, &|_, p| {
+            p.layout_space_metrics.clear();
+            p.rebuilt_source_line_frame = false;
+        })?;
+        if core.page_count() == pages {
+            turn(core, &|was, p| was.put(p))?;
+        }
+    }
+    Ok(())
+}
+
+/// 본문 문단 `i`가 줄 없이 온 문단인가. 글을 고치지 않는 한 저장본에도 줄이 적히지 않는다.
+pub(super) fn came_bare(journal: &EditJournal, section: u32, i: u32) -> bool {
+    matches!(journal.origin(section, i, &[]), Origin::Orig { para, .. } if journal.lined.get(&section).is_none_or(|bare| bare.contains(&para)))
+}
+
 impl Pages {
     pub(super) fn of<'a>(core: &DocumentCore, journal: &EditJournal, sections: &[u32], cmds: impl IntoIterator<Item = &'a EditCmd>) -> Pages {
         let always = cmds.into_iter().any(|c| {
@@ -184,7 +244,7 @@ impl Pages {
                 let paras = &mut core.document_mut().sections[s as usize].paragraphs;
                 for (i, _) in &lines.made {
                     let p = &mut paras[*i];
-                    if holds_gso(p) {
+                    if holds_gso(p) || omitted(p) {
                         clear_lines(p);
                     } else {
                         p.line_segs.iter_mut().for_each(|l| l.tag &= !MADE);

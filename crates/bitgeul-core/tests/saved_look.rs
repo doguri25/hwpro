@@ -13,6 +13,8 @@ use bitgeul_core::protocol::{CellRange, CellStep, DocFormat, EditCmd, HeadSet, P
 use bitgeul_core::testkit::{clear_synth_lines, e2e_pictures_fixture, edit_fixture, EditFixture, format_fixture_with, marked, png_bytes, svgs};
 
 const LONG: &str = "우리 학교는 이번 학기에 여러 행사를 준비하고 있으며 자세한 일정과 준비물은 아래 표와 같으니 꼭 확인하여 주시기 바랍니다. 궁금한 점은 담임 선생님께 물어보십시오.";
+/// 두 줄로 접히는, 탭이 든 글.
+const LONG_TAB: &str = "이름\t우리 학교는 이번 학기에 여러 행사를 준비하고 있으며 자세한 일정과 준비물은 아래 표와 같으니 꼭 확인하여 주시기 바랍니다.";
 const SHORT: &str = "앞에 놓인 문단";
 const SMALL: (u32, u32) = (6_672, 5_232);
 const BIG: (u32, u32) = (15_000, 14_000);
@@ -501,6 +503,117 @@ fn an_indented_paragraph_beside_a_picture_looks_the_same_when_reopened() {
     }
 }
 
+/// 글 없이 그림만 있는 문단에 단 각주와 미주. 줄이 저장본에 없으면 다시 연 rhwp가 주 번호를 그리지 않는다.
+#[test]
+fn a_note_beside_a_lone_picture_is_still_shown_when_reopened() {
+    for (format, blank) in blanks() {
+        for end in [false, true] {
+            for case in ["그림 뒤 주", "주 뒤 그림", "글을 지움", "글과 그림", "가운데 문단", "둘러싸기", "번호", "칸"] {
+                noted(&format!("{format} {} {case}", if end { "미주" } else { "각주" }), &blank, end, case);
+            }
+        }
+    }
+}
+
+fn noted(name: &str, blank: &[u8], end: bool, case: &str) {
+    // 표 칸에는 미주를 달지 못한다. 둘러싸기 그림만 있는 문단의 미주는 hwp에서 미주 구역이 8px 내려간다(rhwp가 저장본에서 달리 센다).
+    if end && (case == "칸" || case == "둘러싸기") {
+        return;
+    }
+    let make = |para, offset| match end {
+        true => EditCmd::MakeEndnote { at: at(para, offset), after: None },
+        false => EditCmd::MakeNote { at: at(para, offset), after: None },
+    };
+    let mut d = Doc::open(blank);
+    match case {
+        "주 뒤 그림" => {
+            d.run(make(0, 0));
+            d.picture(0, 0, SMALL, Placement::Inline);
+        }
+        "글을 지움" => {
+            d.run(text(0, 0, "가나"));
+            d.picture(0, 2, SMALL, Placement::Inline);
+            d.run(make(0, 2));
+            d.run(EditCmd::DeleteRange { from: at(0, 0), to: at(0, 2) });
+        }
+        "글과 그림" => {
+            d.picture(0, 0, SMALL, Placement::Inline);
+            d.run(text(0, 0, "가"));
+            d.run(make(0, 1));
+        }
+        "둘러싸기" => {
+            d.picture(0, 0, SMALL, Placement::Wrap);
+            d.run(make(0, 0));
+        }
+        "번호" => {
+            d.picture(0, 0, SMALL, Placement::Inline);
+            d.run(Head::Number.over(at(0, 0), at(0, 0)).unwrap());
+            d.run(make(0, 0));
+        }
+        "칸" => {
+            d.run(EditCmd::TableCreate { at: at(0, 0), rows: 2, cols: 2 });
+            let cell = TextPos { cell: vec![CellStep { control: 2, cell: 0, para: 0 }], ..at(0, 0) };
+            let name = d.e.put_picture(png_bytes(40, 40)).unwrap().name;
+            d.run(EditCmd::InsertPicture { at: cell.clone(), name, width: Some(SMALL.0), height: Some(SMALL.1), placement: Placement::Inline });
+            d.run(EditCmd::MakeNote { at: cell, after: None });
+        }
+        "가운데 문단" => {
+            d.lines([SHORT, "", SHORT]);
+            d.picture(1, 0, SMALL, Placement::Inline);
+            d.run(make(1, 0));
+        }
+        _ => {
+            d.picture(0, 0, SMALL, Placement::Inline);
+            d.run(make(0, 0));
+        }
+    }
+    d.saved(name);
+    d.undone(name, blank);
+}
+
+/// 표 바로 뒤 문단의 탭. rhwp는 너비를 셈하지 않은 탭이 든 문단의 줄을 hwp에 적지 않는다.
+#[test]
+fn tabs_right_below_a_table_keep_their_place_when_reopened() {
+    for (format, blank) in blanks() {
+        for line in ["이름 나이", "이름\t나이", "\t이름", "이름\t", LONG_TAB] {
+            for above in [false, true] {
+                for case in ["치기", "나눔", "번호", "나중에 표"] {
+                    tabbed(&format!("{format} {line:?} 앞 글 {above} {case}"), &blank, line, above, case);
+                }
+            }
+        }
+    }
+}
+
+fn tabbed(name: &str, blank: &[u8], line: &str, above: bool, case: &str) {
+    // 문서의 첫 문단에서는 rhwp가 탭이 든 긴 줄을 접을 때와 다시 열 때 탭의 너비를 달리 센다(표와 상관없다).
+    if case == "나중에 표" && line == LONG_TAB && !above {
+        return;
+    }
+    let table = |para| EditCmd::TableCreate { at: at(para, 0), rows: 2, cols: 3 };
+    let mut d = Doc::open(blank);
+    let host = u32::from(above);
+    if above {
+        d.lines([SHORT, ""]);
+    }
+    if case == "나중에 표" {
+        d.run(text(host, 0, line));
+        d.run(table(host));
+    } else {
+        d.run(table(host));
+        d.run(text(host + 1, 0, line));
+    }
+    if case == "나눔" {
+        d.run(EditCmd::SplitParagraph { at: at(host + 1, len(line)) });
+        d.run(text(host + 2, 0, SHORT));
+    }
+    if case == "번호" {
+        d.head(Head::Number, host + 1);
+    }
+    d.saved(name);
+    d.undone(name, blank);
+}
+
 /// 표가 든 칸들을 떠서 다른 표의 칸에 새 표로 붙인다. rhwp는 저장할 때 붙인 표의 높이를 글에 맞춰 키워 적는다.
 #[test]
 fn a_table_pasted_into_a_cell_keeps_its_place_when_reopened() {
@@ -535,4 +648,92 @@ fn rules(pages: &[String]) -> Vec<f64> {
     let mut out: Vec<f64> = pages.iter().flat_map(|p| tags(p, "line")).filter(|t| num(t, "y1") == num(t, "y2")).map(|t| num(&t, "y1")).collect();
     out.sort_by(f64::total_cmp);
     out
+}
+
+/// 한/글이 줄을 적은 hwp에 표나 글자처럼 놓는 그림을 넣는다. 새로 잰 줄의 표지는 저장본에 남지 않는데, 표지가 있으면 rhwp가 새 표의 칸 높이를 달리 세고
+/// 그림이 든 문단에서는 병합이 줄을 뺀다.
+#[test]
+fn what_is_put_in_a_received_hwp_keeps_its_place_when_reopened() {
+    let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(DocFormat::Hwp).unwrap()).unwrap();
+    // 문단 위 간격이 있으면 rhwp가 칸과 문단의 높이를 줄의 표지에 따라 달리 센다.
+    doc.document_mut().doc_info.para_shapes.iter_mut().for_each(|s| s.spacing_before = 1_000);
+    doc.document_mut().doc_info.raw_stream = None;
+    // 여섯째 문단은 비어 있다.
+    let line = |i: usize| if i == 5 { "" } else if i % 4 == 0 { LONG } else { SHORT };
+    for i in 0..12 {
+        if i > 0 {
+            doc.split_paragraph_native(0, i - 1, len(line(i - 1)) as usize, None).unwrap();
+        }
+        if !line(i).is_empty() {
+            doc.insert_text_native(0, i, 0, line(i)).unwrap();
+        }
+    }
+    clear_synth_lines(&mut doc);
+    let mut y = 0;
+    for p in &mut doc.document_mut().sections[0].paragraphs {
+        y += 500;
+        for l in &mut p.line_segs {
+            l.vertical_pos = y;
+            y += l.line_height + l.line_spacing;
+        }
+    }
+    // rhwp가 쟀다는 표지의 스트림이 없으면 한/글이 쓴 문서로 본다.
+    let mut file = cfb::CompoundFile::open(Cursor::new(doc.export_hwp_native().unwrap())).unwrap();
+    file.remove_stream("/RhwpLineSegTags").unwrap();
+    file.flush().unwrap();
+    let bytes = file.into_inner().into_inner();
+    for case in ["표", "그림", "글 사이 그림", "표 뒤 그림", "표에 줄"] {
+        for para in [0, 1, 4, 5, 11] {
+            let name = format!("{case} {para}");
+            let mut d = Doc::open(&bytes);
+            let table = EditCmd::TableCreate { at: at(para, 0), rows: 2, cols: 3 };
+            match case {
+                "표" => d.run(table),
+                "그림" => d.picture(para, 0, SMALL, Placement::Inline),
+                "글 사이 그림" => d.picture(para, if para == 5 { 0 } else { 3 }, SMALL, Placement::Inline),
+                "표 뒤 그림" => {
+                    d.run(table);
+                    d.picture(para + 1, 0, SMALL, Placement::Inline);
+                }
+                _ => {
+                    d.run(table);
+                    let paras = &d.e.core_for_test().document().sections[0].paragraphs;
+                    let table = |p: &rhwp::model::paragraph::Paragraph| p.controls.iter().position(|c| matches!(c, rhwp::model::control::Control::Table(_)));
+                    let (para, control) = (0u32..).zip(paras).find_map(|(i, p)| Some((i, table(p)? as u32))).unwrap();
+                    d.run(EditCmd::TableInsertRow { table: PicRef { section: 0, para, cell: Vec::new(), control }, row: 0, below: true });
+                }
+            }
+            d.saved(&name);
+            d.undone(&name, &bytes);
+        }
+    }
+}
+
+/// 줄에 적힌 자리로는 쪽이 다른 데서 갈리는 hwpx(다른 프로그램이 쪽을 달리 센 것)에 그림을 놓는다. rhwp는 새로 잰 줄과 받은 줄을 놓고 쪽을 다르게 가르므로, 저장본처럼
+/// 세지 않으면 다시 연 쪽 수가 말없이 달라진다.
+#[test]
+fn a_picture_keeps_the_pages_of_a_document_paged_by_others() {
+    let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(DocFormat::Hwpx).unwrap()).unwrap();
+    let text = "우리 학교는 이번 학기에 여러 행사를 준비하고 있습니다. ".repeat(21);
+    for i in 0..12 {
+        if i > 0 {
+            doc.split_paragraph_native(0, i - 1, len(&text) as usize, None).unwrap();
+        }
+        doc.insert_text_native(0, i, 0, &text).unwrap();
+    }
+    clear_synth_lines(&mut doc);
+    let mut y = 0;
+    for (i, l) in doc.document_mut().sections[0].paragraphs.iter_mut().flat_map(|p| &mut p.line_segs).enumerate() {
+        y = if i == 7 || y + 1_000 > 50_000 { 0 } else { y };
+        l.vertical_pos = y;
+        y += l.line_height + l.line_spacing;
+    }
+    let bytes = without_entries(&doc.export_hwpx_native().unwrap(), "META-INF/rhwp-hwp5-origin");
+    for para in [2, 5] {
+        let name = format!("쪽을 달리 센 문서 {para}");
+        let mut d = Doc::open(&bytes);
+        d.picture(para, 0, SMALL, Placement::Wrap);
+        d.saved(&name);
+        d.undone(&name, &bytes);
+    }
 }

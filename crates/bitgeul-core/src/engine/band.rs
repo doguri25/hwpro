@@ -26,13 +26,15 @@ use rhwp::model::style::{HeadType, ParaShape};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::DocumentCore;
 
-use super::clash;
+use super::clash::{self, Area};
 use super::deco;
 use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::{seg_advance, seg_end, shift_following, Frame};
 use super::host_row::line_of;
 use super::journal::EditJournal;
+use super::like_saved::{came_bare, loses_marks, omitted, writes_lines};
+use super::note_make;
 use super::place::page_range;
 use crate::protocol::{EditCmd, Placement, TextPos, HU_PER_PX};
 
@@ -509,6 +511,12 @@ impl Watched {
         (self.section, self.first as usize..self.end as usize + self.beyond.0.len())
     }
 
+    /// 둘레가 구역의 첫 문단부터이면, 고치기 전 그 문단에 매긴 자리에 더하면 받은 자리가 되는 값.
+    fn first_by(&self) -> Option<i32> {
+        let p = self.was.0.first().filter(|_| self.first == 0)?;
+        Some(p.source_line_seg_vertical_pos.as_ref()?.first()?.saturating_sub(top(p)?))
+    }
+
     /// 최상위 문단 `gone`개가 `at`에서 사라지고 그 자리에 `new`개가 생겼다. 첫 문단이 앞 문단에 합쳐졌으면 그 문단부터 본다.
     pub(super) fn shift(&mut self, section: u32, at: u32, gone: u32, new: u32) {
         if self.section != section {
@@ -714,44 +722,91 @@ impl Watched {
     }
 }
 
-/// 개체를 비켜 가는 문단들(`near`: 구역과 문단 번호)의 줄에서 "rhwp가 잰 줄" 표지를 떼어, 화면의 줄이 저장본에 적히게 한다. 쪽이 나뉘어 있을 때
+/// 개체를 비켜 가는 문단들(`bands`의 둘레)의 줄에서 "rhwp가 잰 줄" 표지를 떼어, 화면의 줄이 저장본에 적히게 한다. 쪽이 나뉘어 있을 때
 /// 부르고, 바꾼 구역은 쪽을 다시 나눈다.
 ///
 /// 표지가 달린 줄은 저장본에 남지 않는다: hwpx에는 rhwp가 적지 않고, 한/글이 쓴 hwp에서는 그림이 든 문단이면 병합이 뺀다(`preserve/hwp.rs`의
 /// `rewrite_how`). 줄이 없는 문단은 다시 열 때 rhwp가 새로 재는데, 번호나 개요, 글머리표가 붙은 문단과 쪽의 끝이나 뒤쪽에 놓인 문단에서는 개체를
 /// 비키지 않아 글이 그림 밑에 깔린다. rhwp가 만든 hwp에는 표지째 저장되지만, 다시 열면 개체 옆이라는 것(`layout_float_band`)을 잃어 마찬가지다.
-pub(super) fn keep_beside(core: &mut DocumentCore, journal: &EditJournal, near: &[(u32, Range<usize>)]) -> Result<(), EngineError> {
-    for (section, range) in near.iter().filter(|(s, _)| !journal.flat.contains(s)) {
-        let Some(sec) = core.document().sections.get(*section as usize) else { continue };
+pub(super) fn keep_beside(core: &mut DocumentCore, journal: &EditJournal, bands: &[Watched]) -> Result<(), EngineError> {
+    // 줄이 하나도 없이 온 hwp에서는 글을 고치지 않은 이웃의 줄이 저장본에 적히지 않는다. 그림 문단의 줄만 적히면 rhwp가 다시 열 때 이웃을 개체 옆으로
+    // 재지 않으므로 모두 두고 다시 재게 한다.
+    let alone = |s: u32| loses_marks(journal, s) && !journal.lined.contains_key(&s);
+    for band in bands.iter().filter(|b| !journal.refolded(b.section) && !journal.flat.contains(&b.section) && !alone(b.section)) {
+        let (section, range) = band.reach();
+        let Some(sec) = core.document().sections.get(section as usize) else { continue };
         // 이런 구역에서는 rhwp가 받은 줄의 자리가 없는 줄을 적지 않는다(`body_uses_source_line_frames`).
         let axis = journal.hwpx && on_axis(sec);
         let lost = |p: &Paragraph| p.layout_float_band && marked(p) || axis && p.source_line_seg_vertical_pos.is_none() && !marked(p) && dodges(p);
-        let found: Vec<usize> = range.clone().filter(|i| sec.paragraphs.get(*i).is_some_and(lost)).collect();
+        let found: Vec<usize> = range.filter(|i| sec.paragraphs.get(*i).is_some_and(lost)).collect();
         if found.is_empty() {
             continue;
         }
-        let shifts: Vec<Option<i32>> = found.iter().map(|i| axis.then(|| to_received(core, sec, *section, *i))).collect();
-        let bare: Vec<(usize, Frame)> = found
-            .into_iter()
-            .zip(shifts)
-            .map(|(i, shift)| {
-                let mut p = sec.paragraphs[i].clone();
-                Frame::of(&p).stamped(false).put(&mut p);
-                if let Some(by) = shift {
-                    p.source_line_seg_vertical_pos = Some(p.line_segs.iter().map(|l| l.vertical_pos.saturating_add(by)).collect());
-                }
-                (i, Frame::of(&p))
-            })
-            .collect();
+        let bare: Vec<(usize, Frame)> = found.into_iter().map(|i| (i, unmarked(core, sec, section, i, axis.then(|| band.first_by())))).collect();
         // 표지가 없으면 rhwp가 달리 그리는 문단이 있다(그림 양쪽으로 갈린 줄 따위). 보이는 것이 달라지면 그대로 둔다. 줄이 적힌 문단이 하나도 없는
         // hwpx에서는 개체 옆의 줄을 다 적거나 하나도 적지 않는다: 하나라도 적혀 있으면 rhwp가 다시 열 때 나머지를 개체 옆으로 재지 않는다.
-        if !unmark(core, *section, &bare)? && bare.len() > 1 && (!journal.hwpx || journal.lined.contains_key(section)) {
+        if !unmark(core, section, &bare, None)? && bare.len() > 1 && (!journal.hwpx || journal.lined.contains_key(&section)) {
             for one in &bare {
-                unmark(core, *section, std::slice::from_ref(one))?;
+                unmark(core, section, std::slice::from_ref(one), None)?;
             }
         }
     }
     Ok(())
+}
+
+/// 명령이 가리킨 문단들(`own`)의 줄도 화면대로 저장본에 적히게 표지를 뗀다. 본문 문단은 표지를 떼어 모습이 달라지면 그대로 둔다.
+/// - 글 없이 개체와 각주나 미주만 있는 문단: 줄이 없으면 다시 연 rhwp가 주 번호를 그리지 않거나 문단의 높이를 0으로 센다.
+/// - 글자처럼 놓인 그림이나 도형이 든 hwp 문단(`objects`: 개체나 주를 다루는 명령일 때만 본다): 병합이 줄을 빼면(`rewrite_how`) 다시 열 때 그 줄의
+///   글이 몇 px 위에 놓이고, 뒤의 쪽이 달라져 저장이 거절되기도 한다.
+pub(super) fn keep_own(core: &mut DocumentCore, journal: &EditJournal, own: &[TextPos], objects: bool) -> Result<(), EngineError> {
+    let drawn = |c: &Control| matches!(c, Control::Picture(_) | Control::Shape(_));
+    let note = |c: &Control| matches!(c, Control::Footnote(_) | Control::Endnote(_));
+    let lone = |p: &Paragraph| p.text.is_empty() && p.controls.iter().any(note) && p.controls.iter().any(|c| drawn(c) || matches!(c, Control::Table(_)));
+    for at in own.iter().filter(|at| !journal.flat.contains(&at.section) && !journal.refolded(at.section)) {
+        let (section, para) = (at.section, at.para);
+        if !at.cell.is_empty() {
+            // hwp에서는 칸의 줄이 저장본에 남는다.
+            if let Some(p) = note_make::host_mut(core, at).ok().filter(|p| journal.hwpx && marked(p) && lone(p)) {
+                let bare = Frame::of(p).stamped(false);
+                bare.put(p);
+                put_lines(core, section, &[])?;
+            }
+            continue;
+        }
+        let Some(sec) = core.document().sections.get(section as usize) else { continue };
+        let Some(p) = sec.paragraphs.get(para as usize).filter(|p| !p.layout_float_band && !p.line_segs.is_empty()) else { continue };
+        // 자리를 차지하는 표 바로 뒤의 문단은 표지에 따라 표에서 떨어지는 거리가 다르다. 저장본처럼 둔다: 표지 없이 적히는 줄이면 떼고(새 표를 만들 때는
+        // `table/create.rs`의 `unline`이 뗀다), 너비를 셈하지 않은 탭이 있어 rhwp가 줄을 적지 않으면 단다.
+        let below = (para as usize).checked_sub(1).is_some_and(|i| sec.paragraphs[i].controls.iter().any(|c| matches!(c, Control::Table(t) if !t.common.treat_as_char)));
+        if below && marked(p) != omitted(p) && !came_bare(journal, section, para) && (loses_marks(journal, section) || writes_lines(journal, section, sec)) {
+            let turned = Frame::of(p).stamped(omitted(p));
+            put_lines(core, section, &[(para as usize, turned)])?;
+            continue;
+        }
+        if !marked(p) {
+            continue;
+        }
+        let row = objects && !journal.hwpx && !journal.signed.contains(&section) && p.controls.iter().any(|c| drawn(c) && common(c).is_some_and(|c| c.treat_as_char));
+        // 줄이 적힌 문단이 하나도 없는 문서에 하나를 적으면 rhwp가 다시 열 때 나머지를 개체 옆으로 재지 않는다.
+        let alone = !journal.lined.contains_key(&section);
+        if !(lone(p) || row) || alone && sec.paragraphs.iter().any(|p| p.layout_float_band && marked(p)) {
+            continue;
+        }
+        let bare = unmarked(core, sec, section, para as usize, (journal.hwpx && on_axis(sec)).then_some(None));
+        unmark(core, section, &[(para as usize, bare)], Some(para as usize))?;
+    }
+    Ok(())
+}
+
+/// `i`번 문단의 줄 배치에서 표지를 뗀 것. 받은 줄의 자리를 따로 지닌 구역(`axis`가 있다)이면 그 자리도 적는다. `axis`의 값은 [`Watched::first_by`]다.
+fn unmarked(core: &DocumentCore, sec: &Section, section: u32, i: usize, axis: Option<Option<i32>>) -> Frame {
+    let mut p = sec.paragraphs[i].clone();
+    Frame::of(&p).stamped(false).put(&mut p);
+    if let Some(first) = axis {
+        let by = first.filter(|_| i == 0).unwrap_or_else(|| to_received(core, sec, section, i));
+        p.source_line_seg_vertical_pos = Some(p.line_segs.iter().map(|l| l.vertical_pos.saturating_add(by)).collect());
+    }
+    Frame::of(&p)
 }
 
 /// 받은 줄의 자리를 따로 지닌 구역인가. rhwp는 줄 없는 본문 문단이 섞인 hwpx를 열 때 구역 전체의 자리를 새로 매기고 받은 자리를 옆에 적어 둔다.
@@ -759,30 +814,37 @@ pub(super) fn on_axis(section: &Section) -> bool {
     section.paragraphs.iter().any(|p| p.source_line_seg_vertical_pos.is_some() || p.rebuilt_source_line_frame)
 }
 
-/// 문단들에 줄 배치 `bare`를 놓고 쪽을 다시 나눈다. 쪽 수나 그 문단들이 있는 쪽의 모습이 달라지면 물리고 `false`를 돌려준다.
-fn unmark(core: &mut DocumentCore, section: u32, bare: &[(usize, Frame)]) -> Result<bool, EngineError> {
+/// 문단들에 줄 배치 `bare`를 놓고 쪽을 다시 나눈다. 쪽 수나 그 문단들이 있는 쪽의 모습이 달라지면 물리고 `false`를 돌려준다. 개체 옆의 줄이면(`own`이
+/// `None`) 달라진 모습도 글줄끼리, 글줄과 개체, 개체끼리 더 겹치지 않으면 받는다: 물리면 줄이 저장본에 적히지 않아 다시 열 때 글이 개체 밑에 깔린다.
+fn unmark(core: &mut DocumentCore, section: u32, bare: &[(usize, Frame)], own: Option<usize>) -> Result<bool, EngineError> {
     let (Some((from, _)), Some((to, _))) = (bare.first(), bare.last()) else { return Ok(true) };
     let s = section as usize;
     let pages = page_range(core, section, *from as u32).0..=page_range(core, section, *to as u32).1;
-    let look = |core: &DocumentCore| (core.page_count(), pages.clone().flat_map(|p| super::clash::look(core, s, p)).collect::<Vec<_>>());
+    let look = |core: &DocumentCore| (core.page_count(), pages.clone().map(|p| clash::look(core, s, p, own)).collect::<Vec<_>>());
     let was: Vec<(usize, Frame)> = bare.iter().map(|(i, _)| (*i, Frame::of(&core.document().sections[s].paragraphs[*i]))).collect();
     let before = look(core);
-    let put = |core: &mut DocumentCore, frames: &[(usize, Frame)]| {
-        let paras = &mut core.document_mut().sections[s].paragraphs;
-        frames.iter().for_each(|(i, f)| f.put(&mut paras[*i]));
-        core.begin_batch_native().map_err(rhwp_err("그림 옆 줄 남기기: 배치"))?;
-        let done = core.refresh_section_native(s).map_err(rhwp_err("그림 옆 줄 남기기"));
-        core.end_batch_native().map_err(rhwp_err("그림 옆 줄 남기기: 쪽 나누기"))?;
-        done.map(drop)
-    };
-    put(core, bare)?;
+    put_lines(core, section, bare)?;
     let after = look(core);
     let near = |a: &[f64; 4], b: &[f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0);
-    let same = before.0 == after.0 && before.1.len() == after.1.len() && before.1.iter().zip(&after.1).all(|(a, b)| near(a, b));
+    let alike = |a: &[Vec<Area>; 2], b: &[Vec<Area>; 2]| a.iter().zip(b).all(|(a, b)| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b)));
+    let clear = |a: &[Vec<Area>; 2], b: &[Vec<Area>; 2]| clash::crowd(a).iter().zip(clash::crowd(b)).all(|(a, b)| b <= a + SLACK);
+    let fits = |a, b| alike(a, b) || own.is_none() && clear(a, b);
+    let same = before.0 == after.0 && before.1.iter().zip(&after.1).all(|(a, b)| fits(a, b));
     if !same {
-        put(core, &was)?;
+        put_lines(core, section, &was)?;
     }
     Ok(same)
+}
+
+/// 문단들에 줄 배치를 놓고 쪽을 다시 나눈다.
+fn put_lines(core: &mut DocumentCore, section: u32, frames: &[(usize, Frame)]) -> Result<(), EngineError> {
+    let s = section as usize;
+    let paras = &mut core.document_mut().sections[s].paragraphs;
+    frames.iter().for_each(|(i, f)| f.put(&mut paras[*i]));
+    core.begin_batch_native().map_err(rhwp_err("그림 옆 줄 남기기: 배치"))?;
+    let done = core.refresh_section_native(s).map_err(rhwp_err("그림 옆 줄 남기기"));
+    core.end_batch_native().map_err(rhwp_err("그림 옆 줄 남기기: 쪽 나누기"))?;
+    done.map(drop)
 }
 
 /// 개체를 비켜 좁아진 줄이 있는가.

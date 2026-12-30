@@ -121,6 +121,7 @@ pub(super) fn make(
         let cells = resolve(core, &new_ref).map_or(0, |t| t.grid.cells.len());
         journal.regrid(new_ref.section, new_ref.para, new_ref.control, &vec![None; cells]);
     }
+    journal.watch.made(&new_ref);
     let undo = guard.finish(core);
     let caret = match resolve(core, &new_ref) {
         Ok(t) => cell_start(&new_ref, &t.grid, 0, 0),
