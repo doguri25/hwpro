@@ -528,7 +528,7 @@ fn lacking(have: &CharLook, want: &CharLook, own: &Tone) -> Tone {
         script: (want.script != have.script).then_some(want.script),
         ratio: Some(want.ratio.unwrap_or(100)).filter(|r| *r != have.ratio.unwrap_or(100)),
         // 크기가 달라지면 %가 같아도 길이는 다르다. 사용자가 바꾼 것은 그대로 적는다.
-        spacing: own.spacing.or_else(|| (gap != have.spacing.unwrap_or(0)).then(|| i32::from(gap) * want.size.unwrap_or(1100) / 100)),
+        spacing: own.spacing.or_else(|| (gap != have.spacing.unwrap_or(0)).then_some(i32::from(gap) * want.size.unwrap_or(1100) / 100)),
     }
 }
 
