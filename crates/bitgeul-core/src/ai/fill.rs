@@ -5,7 +5,8 @@
 //!
 //! - 문서에서 나가는 것은 빈칸의 이름표뿐이다. 문서의 다른 글은 보내지 않는다. 규칙(`crate::form`)이 이미 채운 빈칸은 보내지 않는다.
 //! - **지어낸 값이 골라진 채 오지 않는다.** 값이 자료에 적힌 그대로가 아니면(고쳐 적었거나 지어냈으면) `sure: false`로 주고, 화면은 그것을 골라
-//!   두지 않는다. 자료에 없는 숫자가 든 값은 버린다.
+//!   두지 않는다. 글자가 차례로 있어도 낱말의 끝을 넘어 이어 붙이거나(`김철 수신`의 `김철수`) 낱말의 가운데를 떼어 낸 것은 그대로가 아니다
+//!   ([`as_written`]). 자료에 없는 숫자가 든 값은 버린다.
 //! - 모르는 빈칸 번호, 같은 빈칸에 둘째로 온 값, 모르는 자리표가 든 값은 버린다. 틀에 안 맞으면 답 전체가 `AI_REFUSED`.
 
 use serde::Deserialize;
@@ -14,6 +15,7 @@ use super::context::escape;
 use super::mask::{self, Mapping};
 use super::{AiPart, ParaRef, PartRole, Prompt};
 use crate::form::{FormBlank, FormFill, MAX_VALUE};
+use crate::link::is_hidden;
 use crate::protocol::ErrorCode;
 
 /// 화면의 보내는 내용 카드에 적히는 부탁.
@@ -147,9 +149,50 @@ struct RawFill {
     value: String,
 }
 
-/// 빈칸과 기호를 뺀 글자.
-fn plain(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+/// 견줄 글자 하나.
+struct Letter {
+    c: char,
+    /// 앞 글자와 떨어져 있다(사이에 빈칸이나 기호가 있거나 맨 앞이다).
+    apart: bool,
+}
+
+/// 빈칸과 기호를 뺀 글자들. 보이지 않는 글자는 없는 것으로 본다.
+fn letters(s: &str) -> Vec<Letter> {
+    let (mut out, mut apart) = (Vec::new(), true);
+    for c in s.chars().filter(|c| !is_hidden(*c)) {
+        if !c.is_alphanumeric() {
+            apart = true;
+            continue;
+        }
+        for c in c.to_lowercase() {
+            out.push(Letter { c, apart });
+            apart = false;
+        }
+    }
+    out
+}
+
+/// 값 바로 뒤에 붙어 있어도 되는 조사와 어미의 첫머리("홍길동이고", "교사다", "3일까지").
+const TAILS: [&str; 33] = [
+    "은", "는", "이", "가", "을", "를", "의", "에", "와", "과", "도", "로", "으로", "만", "까지", "부터", "께", "라", "고", "며", "다", "입", "예요", "였", "인", "임", "요", "님", "씨", "하고",
+    "처럼", "보다", "마다",
+];
+
+/// `at` 바로 앞에서 낱말이 갈리는가. 숫자와 글자, 로마자와 한글 사이도 갈린다("총5명").
+fn is_edge(text: &[Letter], at: usize) -> bool {
+    let kind = |l: &Letter| (l.c.is_numeric(), l.c.is_ascii());
+    at == 0 || text.get(at).is_none_or(|l| l.apart || kind(l) != kind(&text[at - 1]))
+}
+
+/// 값이 자료에 적힌 그대로인가. 낱말의 처음에서 시작해 낱말의 끝이나 조사 앞에서 끝나고, 자료에서 떨어진 글자를 이어 붙이지 않았다. 떨어진 자리에
+/// 든 것(빈칸, 붙임표, 온점)과 대소문자는 달라도 되고, 자료에서 붙여 쓴 것을 띄어 써도 된다.
+fn as_written(text: &[Letter], value: &[Letter]) -> bool {
+    let ends = |at: usize| {
+        let rest: String = text[at..].iter().take_while(|l| !l.apart).map(|l| l.c).collect();
+        is_edge(text, at) || TAILS.iter().any(|t| rest.starts_with(t))
+    };
+    let same = |w: &[Letter]| w.iter().zip(value).enumerate().all(|(i, (a, b))| a.c == b.c && (i == 0 || b.apart || !a.apart));
+    !value.is_empty() && text.windows(value.len()).enumerate().any(|(at, w)| same(w) && is_edge(text, at) && ends(at + value.len()))
 }
 
 /// 이어진 숫자들.
@@ -161,7 +204,7 @@ fn check(answer: &str, f: &Filling) -> Result<Filled, ErrorCode> {
     let reply: Reply = serde_json::from_str(answer).map_err(|_| ErrorCode::AiRefused)?;
     let mut out = Filled { fills: Vec::new(), note: super::summary::tidy(&reply.note), dropped: 0 };
     let known: Vec<&str> = numbers(&f.raw).collect();
-    let whole = plain(&f.raw);
+    let text = letters(&f.raw);
     for raw in reply.fills {
         let blank = f.blanks.iter().find(|(k, ..)| raw.blank == format!("b{}", k + 1)).map(|b| b.0);
         // 문단 하나에 넣는 글이다: 줄바꿈과 탭은 빈칸으로.
@@ -174,13 +217,12 @@ fn check(answer: &str, f: &Filling) -> Result<Filled, ErrorCode> {
             continue;
         }
         let twice = out.fills.iter().any(|x| x.blank == blank);
-        let strange = numbers(&value).any(|n| !known.contains(&n)) || value.chars().any(crate::link::is_hidden);
+        let strange = numbers(&value).any(|n| !known.contains(&n)) || value.chars().any(is_hidden);
         if twice || strange || value.chars().count() > MAX_VALUE {
             out.dropped += 1;
             continue;
         }
-        let bare = plain(&value);
-        out.fills.push(FormFill { blank, sure: !bare.is_empty() && whole.contains(&bare), value });
+        out.fills.push(FormFill { blank, sure: as_written(&text, &letters(&value)), value });
     }
     out.fills.sort_by_key(|x| x.blank);
     Ok(out)
@@ -243,5 +285,59 @@ mod tests {
         assert_eq!(got, (vec![(0, "홍길동".into(), true)], 4));
         assert_eq!(pipeline(&filling(), |_| Ok("[]".into())).map(|_| ()), Err(ErrorCode::AiRefused));
         assert_eq!(pipeline(&filling(), |_| Err(ErrorCode::AiOffline)).map(|_| ()), Err(ErrorCode::AiOffline));
+    }
+
+    /// 자료 `material`에서 값 `value`가 골라진 채 오는가. 버린 값이면 `None`.
+    fn sure(material: &str, value: &str) -> Option<bool> {
+        let b = blank(0, &["칸"]);
+        let f = Filling::new(&[(0, &b)], material).unwrap();
+        let answer = serde_json::json!({ "fills": [{ "blank": "b1", "value": value }], "note": "" }).to_string();
+        pipeline(&f, |_| Ok(answer)).unwrap().fills.first().map(|f| f.sure)
+    }
+
+    /// 자료의 글자를 낱말의 끝을 넘어 잇거나, 낱말의 가운데를 떼어 낸 값은 지어낸 것일 수 있다.
+    #[test]
+    fn letters_joined_across_words_are_not_as_written() {
+        for (material, value) in [
+            ("받는 사람은 김철 수신 바랍니다", "김철수"),
+            ("김철\n수신", "김철수"),
+            ("김철, 수신", "김철수"),
+            ("제3 회의실에서", "제3회"),
+            ("전국어린이날 행사", "국어"),
+            ("이름은 김철수입니다", "김철"),
+            ("새봄초등학교 교사", "새봄초"),
+            ("새봄 초등학교", "새봄초등학교"),
+        ] {
+            assert_eq!(sure(material, value), Some(false), "{material:?} {value:?}");
+        }
+    }
+
+    /// 낱말의 처음부터 그대로 옮긴 값. 뒤에 조사나 어미가 붙어 있던 것은 떼고, 같은 자리에서 띄운 것은 빈칸이든 기호든 같다.
+    #[test]
+    fn values_copied_from_the_material_are_as_written() {
+        for (material, value) in [
+            ("이름은 김철수이고 직위는 교사다", "김철수"),
+            ("이름은 김철수이고 직위는 교사다", "교사"),
+            ("이름: 김철수(인)", "김철수"),
+            ("김철수", "김철수"),
+            ("전국어린이날에는 국어를 쉰다", "국어"),
+            ("모두 5명이 옵니다", "5"),
+            ("총5명", "5명"),
+            ("전화 010-1234-5678", "010 1234 5678"),
+            ("전화 010 1234 5678", "010-1234-5678"),
+            ("2026. 1. 5.부터", "2026.1.5."),
+            ("2026.1.5.부터", "2026. 1. 5."),
+            ("2026. 1. 5.", "2026-1-5"),
+            ("2026년1월5일", "2026년 1월 5일"),
+            ("새봄초등학교", "새봄 초등학교"),
+            ("메일은 A@example.com", "a@example.com"),
+            ("김\u{200b}철수", "김철수"),
+            ("사유: 새로 배우고 싶어서\n끝", "새로 배우고 싶어서"),
+        ] {
+            assert_eq!(sure(material, value), Some(true), "{material:?} {value:?}");
+        }
+        // 숫자를 이어 적은 것은 자료에 없는 숫자라 버린다. 날짜의 글 사이 빈칸을 없앤 것은 확인하게 한다.
+        assert_eq!(sure("전화 010-1234-5678", "01012345678"), None);
+        assert_eq!(sure("2026년 1월 5일", "2026년1월5일"), Some(false));
     }
 }
