@@ -38,7 +38,6 @@ const shot = async (page: Page, name: string) => {
 };
 
 const LOCKED_TEXT = '잠긴 그림입니다. 고칠 수 없습니다.';
-const LOCKED_EDIT = '이 부분은 고치면 원본 서식이 달라질 수 있어 잠겨 있습니다. 다른 부분은 고칠 수 있습니다.';
 const UNKNOWN_TEXT = '아직 없는 명령입니다: /없는명령';
 
 const png = (w: number, h: number, name = 'a.png'): PicFile => ({ name, mimeType: 'image/png', buffer: pngBytes(w, h) });
@@ -343,23 +342,24 @@ for (const ext of ['hwp', 'hwpx']) {
     expect((await savedState(page, request, s)).pictures).toHaveLength(4);
   });
 
-  // 알려진 규칙: hwp는 그림을 지우면 뒤 묶음 번호가 한 칸씩 당겨진다. 뒤 번호를 쓰는 그림이 잠긴 단위에 있으면(문단 2의 그림, 문단 1보다 큰 번호)
-  // 지우기가 거절된다(저장이 영영 실패하지 않게). hwpx는 번호가 없어 지워진다.
-  test(`${ext}: deleting an older picture ${ext === 'hwp' ? 'is refused while a locked picture would be renumbered' : 'works'}`, async ({ page, request, theme }) => {
+  // hwp에서 rhwp는 그림을 지우면 뒤 그림의 번호를 한 칸씩 당긴다. 뒤 번호를 쓰는 그림이 잠긴 문단에 있어도(문단 2) 저장은 받은 번호를 지키므로
+  // 지울 수 있고, 다시 연 저장본에 남은 그림들이 제자리에 있다(그림의 바이트는 핵심부 시험 `deleted_picture`가 본다).
+  test(`${ext}: deleting an older picture works while a later one is locked`, async ({ page, request, theme }) => {
     const s = await setup(page, request, theme, ext, 'pic-delete-old');
+    const locked = bodyPic(await list(request, s), 2);
+    expect(locked.locked).toBe(true);
     await selectPic(page, bodyPic(await list(request, s), 1));
     await page.keyboard.press('Delete');
-    if (ext === 'hwp') {
-      await expect(notice(page)).toHaveText(LOCKED_EDIT);
-      await expect(notice(page)).toHaveClass(/\bon\b/);
-      expect(await list(request, s)).toHaveLength(3);
-      await expect(pillState(page)).not.toHaveText('고치는 중');
-    } else {
-      await expect.poll(async () => (await list(request, s)).length).toBe(2);
-      await page.keyboard.press('Control+z');
-      await expect.poll(async () => (await list(request, s)).length).toBe(3);
-      expect((await savedState(page, request, s)).pictures).toHaveLength(3);
-    }
+    await expect.poll(async () => (await list(request, s)).length).toBe(2);
+    await page.keyboard.press('Control+z');
+    await expect.poll(async () => (await list(request, s)).length).toBe(3);
+    await page.keyboard.press('Control+Shift+z');
+    await expect.poll(async () => (await list(request, s)).length).toBe(2);
+    const left = await list(request, s);
+    const saved = (await savedState(page, request, s)).pictures;
+    const look = (v: PicEntry[]) => v.map((p) => [p.anchor.para, p.at.cell.length, Math.round(p.x), Math.round(p.y), Math.round(p.width), Math.round(p.height)]);
+    expect(look(saved)).toEqual(look(left));
+    expect(saved.some((p) => p.anchor.para === 2 && p.width === locked.width)).toBe(true);
   });
 
   test(`${ext}: cell picture is selectable and the tool deletes it`, async ({ page, request, theme }) => {
