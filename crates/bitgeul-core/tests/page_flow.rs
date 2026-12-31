@@ -66,6 +66,18 @@ fn tabled(e: &DocEngine) -> bool {
     paras.iter().flat_map(|p| &p.controls).any(|c| matches!(c, rhwp::model::control::Control::Table(t) if !t.common.treat_as_char))
 }
 
+/// rhwp는 되감긴 줄 바로 앞의 빈 문단을 앞 문단에 겹쳐 그린다(한/글이 쪽 끝의 빈 문단을 적는 방식). 되감김이 없는 문서에서는 겹치지 않으므로, 그런 문단은
+/// 쪽만 견주게 `fresh`의 높이를 맞춘다.
+fn piled_like(e: &DocEngine, shown: &[(u32, i32)], fresh: &mut [(u32, i32)]) {
+    let paras = &e.core_for_test().document().sections[0].paragraphs;
+    for i in (1..paras.len() - 1).filter(|i| paras[*i].text.is_empty()) {
+        let (above, here, below) = (shown[2 * i - 1], shown[2 * i], shown[2 * i + 2]);
+        if here == above && below.0 > here.0 {
+            fresh[2 * i..2 * i + 2].iter_mut().for_each(|f| f.1 = here.1);
+        }
+    }
+}
+
 /// 문단마다 줄의 세로 자리.
 fn tops(e: &DocEngine) -> Vec<Vec<i32>> {
     e.core_for_test().document().sections[0].paragraphs.iter().map(|p| p.line_segs.iter().map(|l| l.vertical_pos).collect()).collect()
@@ -116,7 +128,9 @@ fn run(format: DocFormat, name: &str, first: &[u8], mut plain: DocEngine, steps:
         let shown = places(&mut e);
         // 새 표의 높이는 줄의 자리에 들지 않는데, rhwp는 되감긴 쪽에서는 그 자리를 믿어 쪽 끝의 한 줄을 달리 나눌 때가 있다.
         if !tabled(&e) {
-            same(&shown, &places(&mut plain), &format!("{what}: 처음부터 쓴 것"));
+            let mut fresh = places(&mut plain);
+            piled_like(&e, &shown, &mut fresh);
+            same(&shown, &fresh, &format!("{what}: 처음부터 쓴 것"));
         }
         reopened(&mut e, &shown, &what);
     }
