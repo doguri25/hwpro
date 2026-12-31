@@ -614,7 +614,19 @@ impl DocManager {
         motion: Motion,
         preferred_x: Option<f32>,
     ) -> Result<Moved, ErrorCode> {
-        self.call(id, None, |reply| Job::Move { pos, after, motion, preferred_x, reply })
+        self.call(id, None, |reply| Job::Move { pos, after, motion, preferred_x, extend: false, reply })
+    }
+
+    /// 선택을 넓히는 `move_from`(`DocEngine::extend_from`).
+    pub fn extend_from(
+        &self,
+        id: &str,
+        pos: TextPos,
+        after: Option<u32>,
+        motion: Motion,
+        preferred_x: Option<f32>,
+    ) -> Result<Moved, ErrorCode> {
+        self.call(id, None, |reply| Job::Move { pos, after, motion, preferred_x, extend: true, reply })
     }
 
     /// 다음(`back`이면 앞) 채울 곳. `enter`면 `DocEngine::slot_to`, 아니면 `DocEngine::slot_from`과 같다.

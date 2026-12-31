@@ -17,7 +17,7 @@ use rhwp::renderer::render_tree::PageRenderTree;
 
 use super::glyphs::ParaGlyphs;
 use super::zone::whole;
-use super::{attached_at, char_len, container, leaf, para_text, same_container, same_para, with_leaf, Step};
+use super::{attached_at, char_len, container, container_end, leaf, para_text, same_container, same_para, with_leaf, Step};
 use crate::engine::error::EngineError;
 use crate::engine::DocEngine;
 use crate::protocol::{CaretRect, CellStep, TextPos};
@@ -158,12 +158,15 @@ impl DocEngine {
         cell().is_some_and(|c| c.col_span > 1)
     }
 
-    /// `pos`의 줄에서 아래로(위로) 떠난다. 갈 데가 없으면 본문에서는 그 문단의 끝(처음)이고 칸에서는 제자리다.
-    pub(super) fn step_in_order(&self, pos: &TextPos, down: bool, preferred_x: Option<f32>) -> Result<Step, EngineError> {
+    /// `pos`의 줄에서 아래로(위로) 떠난다. 갈 데가 없으면 본문에서는 그 문단의 끝(처음)이고 칸에서는 제자리다. `extend`면 `pos`의 목록에서만
+    /// 가고, 갈 데가 없으면 그 목록의 끝(처음)이다.
+    pub(super) fn step_in_order(&self, pos: &TextPos, down: bool, preferred_x: Option<f32>, extend: bool) -> Result<Step, EngineError> {
         let rect = self.drawn(pos)?.map(|g| g.rect);
         let x = preferred_x.or(rect.map(|r| r.x)).unwrap_or(0.0);
-        let (to, rect, read) = match (Walk { doc: self, down, x: f64::from(x), trees: RefCell::default() }).leave(pos, rect.as_ref()) {
+        let walk = Walk { doc: self, down, extend, x: f64::from(x), trees: RefCell::default() };
+        let (to, rect, read) = match walk.leave(pos, rect.as_ref()) {
             Some((to, rect)) => (to, Some(rect), true),
+            None if extend => (if down { container_end(&self.core, pos)? } else { with_leaf(pos, 0, 0) }, None, false),
             // 문서의 첫 줄 위와 끝 줄 아래는 문단의 처음과 끝이다(rhwp의 답과 같다).
             None if pos.cell.is_empty() => (with_leaf(pos, leaf(pos), if down { char_len(para_text(&self.core, pos)?) } else { 0 }), None, false),
             None => (pos.clone(), rect, false),
@@ -188,10 +191,11 @@ impl DocEngine {
     }
 }
 
-/// 걸음 하나. 가는 쪽과 가로 자리, 이 걸음에서 지은 쪽 그림 나무들.
+/// 걸음 하나. 가는 쪽과 선택을 넓히는지, 가로 자리, 이 걸음에서 지은 쪽 그림 나무들.
 struct Walk<'a> {
     doc: &'a DocEngine,
     down: bool,
+    extend: bool,
     x: f64,
     trees: RefCell<Vec<(u32, Option<Rc<PageRenderTree>>)>>,
 }
@@ -203,9 +207,13 @@ impl Walk<'_> {
         let mut from = rect.map(|r| self.row_under(pos, r));
         loop {
             let beyond = from.as_ref().and_then(|f| self.go_on(&at, Some(f)));
-            let next = || successors(self.doc.neighbor(&at, self.down), |p| self.doc.neighbor(p, self.down)).find_map(|p| self.go_on(&p, None));
+            let stays = |p: &TextPos| !self.extend || same_container(p, pos);
+            let next = || successors(self.doc.neighbor(&at, self.down), |p| self.doc.neighbor(p, self.down)).take_while(stays).find_map(|p| self.go_on(&p, None));
             if let Some(to) = beyond.or_else(next) {
                 return Some(to);
+            }
+            if self.extend {
+                return None;
             }
             let step = *at.cell.last()?;
             let host = attached_at(&self.doc.core, &at, at.cell.len() - 1)?;
@@ -248,7 +256,8 @@ impl Walk<'_> {
     fn go_on(&self, at: &TextPos, from: Option<&From>) -> Option<Place> {
         let para = self.doc.para_at(at)?;
         let mut held = tables(para).peekable();
-        if held.peek().is_none() {
+        // 넓힐 때 표는 글과 함께 통째로 지난다. 표만 든 문단에는 한 번 선다.
+        if self.extend || held.peek().is_none() {
             return self.enter_line(at, para, from).map(|(to, ..)| to);
         }
         // 글 없이 표만 든 문단에는 서지 않는다. 거기 선 커서는 표의 왼쪽 위나(글자처럼 놓인 표면) 왼쪽 아래에 있다. 아래는 늘 표 속이다.

@@ -2937,6 +2937,9 @@ pub struct MoveArgs {
     pub preferred_x: Option<f32>,
     /// `Caret.after`.
     pub after: Option<u32>,
+    /// 선택을 넓히는 이동이면 참(`DocEngine::extend_from`). 없으면 거짓이다.
+    #[serde(default)]
+    pub extend: bool,
 }
 
 /// `doc_slot`의 인자.

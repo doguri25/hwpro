@@ -918,6 +918,11 @@ impl DocEngine {
         motion: Motion,
         preferred_x: Option<f32>,
     ) -> Result<Moved, EngineError> {
+        self.go(pos, motion, preferred_x, false)
+    }
+
+    /// `extend`면 위아래가 `pos`의 목록을 떠나지 않는다(`extend_from`).
+    fn go(&mut self, pos: &TextPos, motion: Motion, preferred_x: Option<f32>, extend: bool) -> Result<Moved, EngineError> {
         para_text(&self.core, pos)?;
         if let Some(m) = Margin::of(&self.core, pos) {
             self.settle();
@@ -946,7 +951,7 @@ impl DocEngine {
             Motion::WordLeft => (self.word_left(pos)?, None),
             Motion::WordRight => (self.word_right(pos)?, None),
             Motion::Up | Motion::Down => {
-                let step = |e: &mut DocEngine| e.step_vertical(pos, motion == Motion::Down, preferred_x);
+                let step = |e: &mut DocEngine| e.step_vertical(pos, motion == Motion::Down, preferred_x, extend);
                 // rhwp는 칸 안의 위아래를 남은 나무에서 찾고, 본문의 위아래는 늘 새로 지은 나무에서 찾는다.
                 let (to, x, rect, drawn) = if !pos.cell.is_empty() && self.is_plain(pos) && self.copies_tables() {
                     let _ = self.look_caret(pos);
@@ -1100,24 +1105,26 @@ impl DocEngine {
         para_text(&self.core, to).is_ok() && caret_zone(&self.core, to).is_none()
     }
 
-    fn step_vertical(&self, pos: &TextPos, down: bool, preferred_x: Option<f32>) -> Result<Step, EngineError> {
+    fn step_vertical(&self, pos: &TextPos, down: bool, preferred_x: Option<f32>, extend: bool) -> Result<Step, EngineError> {
         let preferred_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0));
+        let in_order = |x| self.step_in_order(pos, down, x, extend);
         if self.is_unlined(pos) {
-            return self.step_in_order(pos, down, preferred_x);
+            return in_order(preferred_x);
         }
         let fold = self.at_fold(pos)?;
         let (from, x) = fold.as_ref().map_or((pos, preferred_x), |(at, x)| (at, preferred_x.or(Some(*x))));
         // `pos`는 이미 맞는 자리다. 문단 밖이라는 답은 옮겨 갈 문단에 개체가 있어 자리가 글 길이를 넘은 것이다.
-        let Ok(m) = self.native_vertical(from, down, x) else { return self.step_in_order(pos, down, preferred_x) };
+        let Ok(m) = self.native_vertical(from, down, x) else { return in_order(preferred_x) };
         let (to, x) = (from_native(m.position), Some(m.preferred_x as f32));
         // 문서의 처음과 끝이 아닌데 제자리면 그려지지 않은 문단이나 표 끝에서 막힌 것이다.
-        if to == *from || self.crosses_table(from, &to) || self.is_unlined(&to) || !self.accepts(&to) {
-            return self.step_in_order(pos, down, x);
+        let leaves = extend && !same_container(pos, &to);
+        if to == *from || leaves || self.crosses_table(from, &to) || self.is_unlined(&to) || !self.accepts(&to) {
+            return in_order(x);
         }
         if let Some(fold) = self.fold_missed(from, &to, down) {
             return match self.hit_after_fold(&fold, m.preferred_x as f32)? {
                 Some(c) => Ok((c.pos, x, c.rect, false)),
-                None => self.step_in_order(pos, down, x),
+                None => in_order(x),
             };
         }
         // 앞 문단의 끝 줄로 올라간 것인데 그 줄의 처음이 접힌 곳이면, rhwp의 네모는 그 앞줄 끝이다.

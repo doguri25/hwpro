@@ -3846,8 +3846,8 @@ export class FakeBackend implements AppBackend {
     });
   }
 
-  async docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null, after?: number): Promise<Moved> {
-    return this.request('doc_move', { docId, pos, motion, preferredX, ...(after === undefined ? {} : { after }) }, docId, (_e, m) => {
+  async docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null, after?: number, extend?: boolean): Promise<Moved> {
+    return this.request('doc_move', { docId, pos, motion, preferredX, ...(after === undefined ? {} : { after }), ...(extend === undefined ? {} : { extend }) }, docId, (_e, m) => {
       const which = this.marginOf(m, pos);
       const key = this.zoneKey(m, pos);
       const own = (p: TextPos) => (which ? this.outer(m, which, p) : p);

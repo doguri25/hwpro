@@ -860,7 +860,8 @@ export interface Backend {
   docHit(docId: DocId, page: number, x: number, y: number): Promise<Caret | null>;
   docCaret(docId: DocId, pos: TextPos, after?: number): Promise<CaretAt | null>;
   docSelect(docId: DocId, anchor: TextPos, focus: TextPos): Promise<Selection>;
-  docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null, after?: number): Promise<Moved>;
+  /** `extend`는 선택을 넓히는 이동이다. 위아래가 `pos`의 목록(본문의 구역이나 칸)을 떠나지 않고 거기 놓인 표를 통째로 지난다. */
+  docMove(docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null, after?: number, extend?: boolean): Promise<Moved>;
   docText(docId: DocId, from: TextPos, to: TextPos): Promise<string>;
   docRevertOriginal(docId: DocId): Promise<DocSummary>;
   // ---- M3g 지난 모습(모습 번호 0 = 받은 원본) ----

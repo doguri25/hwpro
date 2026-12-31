@@ -1,5 +1,6 @@
 //! 본문의 위아래 화살표로 문서를 끝에서 끝까지 걷는다. 처음에서 아래만, 끝에서 위만 눌러도 반대쪽 끝에 닿고, 멈추거나 돌거나 보이는 줄과
-//! 표를 건너뛰지 않으며, 기억한 가로 자리는 그대로다. 시험 견본 모두와 까다로운 글에서 본다.
+//! 표를 건너뛰지 않으며, 기억한 가로 자리는 그대로다. 넓히는(Shift) 위아래는 닻이 있는 목록의 양 끝에 닿고 거기 놓인 표를 통째로 지난다.
+//! 시험 견본 모두와 까다로운 글에서 본다.
 //! `cargo test -p bitgeul-core --all-features --test caret_walk`
 #![cfg(feature = "testkit")]
 
@@ -10,11 +11,11 @@ use std::time::Duration;
 
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CaretRect, CellStep, DocStatus, EditCmd, Motion, TextPos};
+use bitgeul_core::protocol::{CaretRect, CellStep, DocStatus, EditCmd, Motion, Moved, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::*;
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::LineSeg;
+use rhwp::model::paragraph::{LineSeg, Paragraph};
 use rhwp::model::table::TablePageBreak;
 use rhwp::DocumentCore;
 
@@ -58,13 +59,27 @@ type Trail = Vec<(TextPos, Option<CaretRect>)>;
 
 /// 화면처럼 자리와 가로 자리를 이어 주며 더 가지 않을 때까지 누른다.
 fn walk(name: &str, e: &mut DocEngine, start: TextPos, x: Option<f32>, m: Motion) -> Trail {
+    walk_by(name, e, start, x, m, |e, at, x| e.move_caret(at, m, x).unwrap())
+}
+
+/// `start`에서 Shift를 누른 채 걷는다. 고른 끝이 다음 커서다.
+fn widen(name: &str, e: &mut DocEngine, start: TextPos, x: Option<f32>, m: Motion) -> Trail {
+    let anchor = start.clone();
+    walk_by(name, e, start, x, m, |e, at, x| {
+        let to = e.extend_from(at, None, m, x).unwrap();
+        assert_eq!(e.select(&anchor, &to.pos).unwrap().focus, to.pos, "{name} {m:?}: 고른 끝이 {at:?}에서 간 곳과 다르다");
+        to
+    })
+}
+
+fn walk_by(name: &str, e: &mut DocEngine, start: TextPos, x: Option<f32>, m: Motion, step: impl Fn(&mut DocEngine, &TextPos, Option<f32>) -> Moved) -> Trail {
     let rect = e.caret_rect(&start).unwrap();
     let (mut x, mut out, mut seen) = (x, vec![(start, rect)], HashSet::new());
     loop {
         let (at, from) = out.last().unwrap().clone();
         let spot = |p: &TextPos, r: Option<CaretRect>| (format!("{p:?}"), r.map(|r| (r.page, r.y.round() as i32)));
         assert!(seen.insert(spot(&at, from)), "{name} {m:?} {x:?}: 돈다 {at:?} {from:?}");
-        let to = e.move_caret(&at, m, x).unwrap();
+        let to = step(e, &at, x);
         if spot(&to.pos, to.rect) == spot(&at, from) {
             return out;
         }
@@ -134,6 +149,43 @@ fn reaches_both_ends(name: &str, e: &mut DocEngine) {
             assert!(missed.is_empty(), "{name} {m:?} {x:?}: 지나지 않음 {:?}, 끝 {:?}", &missed[..missed.len().min(3)], path.last());
         }
     }
+    widens_to_both_ends(name, e, &all);
+}
+
+/// 글 목록(본문은 구역마다, 표는 표마다 첫 칸과 끝 칸)의 처음과 끝.
+fn lists(e: &DocEngine) -> Vec<(TextPos, TextPos)> {
+    let ends = |at: TextPos, paras: &[Paragraph]| {
+        let mut end = TextPos { offset: paras.last().unwrap().text.chars().count() as u32, ..at.clone() };
+        let last = paras.len() as u32 - 1;
+        *end.cell.last_mut().map_or(&mut end.para, |c| &mut c.para) = last;
+        (at, end)
+    };
+    let mut out = Vec::new();
+    for (section, sec) in (0u32..).zip(&e.core_for_test().document().sections) {
+        out.push(ends(TextPos { section, ..body(0, 0) }, &sec.paragraphs));
+        for (para, p) in (0u32..).zip(&sec.paragraphs) {
+            for (control, c) in (0u32..).zip(&p.controls) {
+                let Control::Table(t) = c else { continue };
+                for cell in [0, t.cells.len() - 1] {
+                    let step = CellStep { control, cell: cell as u32, para: 0 };
+                    out.push(ends(TextPos { section, cell: vec![step], ..body(para, 0) }, &t.cells[cell].paragraphs));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn widens_to_both_ends(name: &str, e: &mut DocEngine, all: &[Shown]) {
+    for (first, last) in lists(e) {
+        for (start, end, m) in [(&first, &last, Motion::Down), (&last, &first, Motion::Up)] {
+            let path = widen(name, e, start.clone(), None, m);
+            assert_eq!(&path.last().unwrap().0, end, "{name} {m:?}: {start:?}에서 넓힌 끝");
+            let lines = all.iter().filter(|s| first.cell.is_empty() && s.para.0 == first.section && s.what.is_ok());
+            let missed: Vec<&Shown> = lines.filter(|s| !passes(&path, s)).collect();
+            assert!(missed.is_empty(), "{name} {m:?}: 넓히며 지나지 않음 {:?}", &missed[..missed.len().min(3)]);
+        }
+    }
 }
 
 /// `dir`에 견본을 모두 적는다.
@@ -163,6 +215,12 @@ fn samples(dir: &Path) -> Vec<PathBuf> {
             ("글자처럼 놓인 표", inline_table(&edit(EditFixture::Table), hwpx)),
             ("두 구역", edit(EditFixture::TwoSections)),
             ("긴 문단", edit(EditFixture::LongParagraph)),
+            ("첫 문단이 표", table_fixture2(hwpx)),
+            ("글과 표가 한 문단", {
+                let mut d = DocumentCore::from_bytes(&edit(EditFixture::Table)).unwrap();
+                d.insert_text_native(0, 1, 0, "표와 한 문단에 있는 글").unwrap();
+                if hwpx { d.export_hwpx_native() } else { d.export_hwp_native() }.unwrap()
+            }),
             ("빈 문단 두 줄", wide_fixture(hwpx, 1, |d| {
                 // 빈 문단에 줄 정보가 둘이면 rhwp는 둘째 줄에서 떠나지 못한다.
                 let p = &mut d.document_mut().sections[0].paragraphs[5];

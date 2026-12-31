@@ -3,6 +3,7 @@
 // 장면마다 시험 문서의 사본(work/…)을 열고, 저장된 파일을 다시 열어(dev_inspect_file) 문단 글로 확인한다.
 // 모두 선택(Ctrl+A)과 끌어 선택 중 자동 스크롤은 M2에 없다(장면 없음).
 import type { APIRequestContext, Page } from '@playwright/test';
+import { WEB_URL } from './env';
 import {
   cdpKey,
   clickGlyph,
@@ -293,6 +294,23 @@ test('backspace at the start of the paragraph after a table keeps the table', as
   await expect.poll(async () => (await fileParas(request, path)).length, { message: '문단 수' }).toBe(count - 1);
   await expect.poll(() => paperCells(page)).toBe(4);
   expect((await inspectFile(request, path)).paragraphs).toContain('파하');
+});
+
+test('Shift+위아래로 넓힌 선택은 표를 통째로 지나 문서 끝까지 가고, 그 글이 복사된다', async ({ page, context, request, theme }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: WEB_URL });
+  await openObjects(page, request, theme, 'objwiden');
+  const copied = async () => {
+    await page.keyboard.press('Control+c');
+    return (await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r', '');
+  };
+  // 표가 글과 한 문단에 있기도 하고 홀로 있기도 하다. 줄은 여섯이 넘지 않는다.
+  for (const [ch, side, key] of [['첫', 'before', 'Shift+ArrowDown'], ['하', 'after', 'Shift+ArrowUp']] as const) {
+    await page.evaluate(() => navigator.clipboard.writeText('-'));
+    await clickGlyph(page, ch, { side });
+    for (let i = 0; i < 9; i++) await page.keyboard.press(key);
+    await expect.poll(copied, { message: key }).toBe('첫 문단\n가나다라\n마바사아\n자차카타\n\n파하');
+    await page.keyboard.press('ArrowLeft');
+  }
 });
 
 test('typing then erasing in the empty paragraph of a table keeps the table', async ({ page, request, theme }) => {

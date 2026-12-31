@@ -95,6 +95,16 @@ impl DocEngine {
     /// 번호의 앞뒤를 아는 커서 이동(`doc_move`). `after`는 지금 커서의 `Caret.after`다. 좌우와 낱말은 번호 하나를 한 걸음으로 지나고, 줄 끝과
     /// 문서 끝은 번호 뒤에 서고, 위아래는 `x`를 따라 앞뒤를 고른다.
     pub fn move_from(&mut self, pos: &TextPos, after: Option<u32>, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
+        self.go_from(pos, after, motion, preferred_x, false)
+    }
+
+    /// 선택을 넓히는(Shift) `move_from`. 위아래는 `pos`의 목록(본문이면 구역, 칸이면 그 칸)을 떠나지 않고, 거기 놓인 표를 통째로 지난다. 고른
+    /// 끝은 닻의 목록 안에 있으므로, 표 속으로 들어가면 표 앞에서 더 가지 못한다.
+    pub fn extend_from(&mut self, pos: &TextPos, after: Option<u32>, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
+        self.go_from(pos, after, motion, preferred_x, true)
+    }
+
+    fn go_from(&mut self, pos: &TextPos, after: Option<u32>, motion: Motion, preferred_x: Option<f32>, extend: bool) -> Result<Moved, EngineError> {
         let here = notes_at(&self.core, pos);
         let after = after.filter(|a| here.contains(a));
         let step = match motion {
@@ -111,7 +121,7 @@ impl DocEngine {
             (None, Some(_)) if vertical => self.caret_beside(pos, after)?.map(|r| r.x),
             (x, _) => x,
         };
-        let mut m = self.move_caret(pos, motion, preferred_x)?;
+        let mut m = self.go(pos, motion, preferred_x, extend)?;
         let limit = match motion {
             // 뒤에서 오면 번호 뒤에 먼저 닿는다.
             Motion::Left | Motion::WordLeft if m.pos != *pos => return self.behind(m),
