@@ -896,6 +896,72 @@ fn noted(name: &str, blank: &[u8], end: bool, case: &str) {
     d.undone(name, blank);
 }
 
+/// 둘러싸기 그림이 든 문단이나 그 이웃에 각주, 미주, 머리말이 함께 있다. rhwp는 이런 컨트롤이 든 문단을 그림 옆으로 재지 않아 글이 그림 밑에 깔렸다.
+#[test]
+fn notes_and_headers_beside_a_picture_do_not_cover_the_text() {
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        for header in [false, true] {
+            let bytes = received_with(format, header);
+            for (note, first) in [(None, true), (Some((2, false)), true), (Some((2, false)), false), (Some((2, true)), true), (Some((2, true)), false), (Some((3, true)), true)] {
+                // 머리말은 첫 문단에 든다.
+                let host = if header { 0 } else { 2 };
+                if header == note.is_some() {
+                    continue;
+                }
+                let name = format!("{format:?} 머리말 {header} 주 {note:?} 먼저 {first}");
+                let mut d = Doc::open(&bytes);
+                let make = note.map(|(para, end)| match end {
+                    true => EditCmd::MakeEndnote { at: at(para, 10), after: None },
+                    false => EditCmd::MakeNote { at: at(para, 10), after: None },
+                });
+                if let Some(c) = make.clone().filter(|_| first) {
+                    d.run(c);
+                }
+                d.turned(host, (12_000, 6_000));
+                if let Some(c) = make.filter(|_| !first) {
+                    d.run(c);
+                }
+                d.clear(&name);
+                d.saved(&name);
+                d.moved(host, 5_000, 0);
+                d.clear(&format!("{name} 옮김"));
+                d.saved(&format!("{name} 옮김"));
+                d.undone(&name, &bytes);
+            }
+        }
+    }
+}
+
+/// 두 줄이 넘는 문단 열둘에 다른 프로그램이 줄을 적은 문서. `header`면 첫 문단에 머리말이 든다.
+fn received_with(format: DocFormat, header: bool) -> Vec<u8> {
+    let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(format).unwrap()).unwrap();
+    let line = format!("{LONG} {LONG}");
+    for i in 0..12 {
+        if i > 0 {
+            doc.split_paragraph_native(0, i - 1, len(&line) as usize, None).unwrap();
+        }
+        doc.insert_text_native(0, i, 0, &line).unwrap();
+    }
+    if header {
+        doc.create_header_footer_native(0, true, 0).unwrap();
+        doc.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리말 글").unwrap();
+    }
+    clear_synth_lines(&mut doc);
+    let mut y = 0;
+    for l in doc.document_mut().sections[0].paragraphs.iter_mut().flat_map(|p| &mut p.line_segs) {
+        l.vertical_pos = y;
+        y += l.line_height + l.line_spacing;
+    }
+    if format == DocFormat::Hwpx {
+        return without_entries(&doc.export_hwpx_native().unwrap(), "META-INF/rhwp-hwp5-origin");
+    }
+    // rhwp가 쟀다는 표지의 스트림이 없으면 한/글이 쓴 문서로 본다.
+    let mut file = cfb::CompoundFile::open(Cursor::new(doc.export_hwp_native().unwrap())).unwrap();
+    file.remove_stream("/RhwpLineSegTags").unwrap();
+    file.flush().unwrap();
+    file.into_inner().into_inner()
+}
+
 /// 표 바로 뒤 문단의 탭. rhwp는 너비를 셈하지 않은 탭이 든 문단의 줄을 hwp에 적지 않는다.
 #[test]
 fn tabs_right_below_a_table_keep_their_place_when_reopened() {

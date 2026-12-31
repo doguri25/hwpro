@@ -19,11 +19,13 @@ use std::ops::Range;
 
 use rhwp::model::control::{Bookmark, Control};
 use rhwp::model::document::{DocInfo, Document, Section};
+use rhwp::model::image::Picture;
 use rhwp::model::page::{ColumnDef, PageAreas};
 use rhwp::model::paragraph::{CharShapeRef, ColumnBreakType, LineSeg, Paragraph};
 use rhwp::model::shape::{CommonObjAttr, HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
 use rhwp::model::style::{HeadType, ParaShape};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+use rhwp::renderer::{format_number, NumberFormat};
 use rhwp::DocumentCore;
 
 use super::clash::{self, Area, Look};
@@ -1274,6 +1276,16 @@ impl Bench {
             // 가르는 개체의 자리는 따로 셈하고, 글 앞뒤에 놓인 개체는 줄과 상관없다. 자리만 지키는 표식으로 바꾼다.
             let aside = |c: &&mut Control| matches!(wrap(c), Some(TextWrap::TopAndBottom | TextWrap::InFrontOfText | TextWrap::BehindText));
             p.controls.iter_mut().filter(aside).for_each(|c| *c = Control::Bookmark(Bookmark::default()));
+            // 머리말과 꼬리말은 줄에 자리가 없고, 주는 번호만큼 자리를 차지한다. rhwp는 이런 컨트롤이 든 문단을 개체 옆으로 재지 않는다. 개체 없이 각주만 든
+            // 문단은 그대로 잰다.
+            let plain_notes = !p.controls.iter().any(|c| matches!(c, Control::Endnote(_)) || common(c).is_some());
+            for k in 0..p.controls.len() {
+                match &p.controls[k] {
+                    Control::Header(_) | Control::Footer(_) => p.controls[k] = Control::Bookmark(Bookmark::default()),
+                    Control::Footnote(_) | Control::Endnote(_) if !plain_notes => p.controls[k] = number_room(doc, &p, k),
+                    _ => {}
+                }
+            }
             let n = sections.len() - 1;
             slots.push(Slot { section: n, para: sections[n].paragraphs.len(), fresh, cut, side: Side::Clear });
             sections[n].paragraphs.push(p);
@@ -1390,6 +1402,24 @@ impl Bench {
         self.core.reflow_body_paragraph_range_native(s, i..i + 1).ok()?;
         Some(self.para(k).clone())
     }
+}
+
+/// `p`의 `k`번 컨트롤인 주의 번호가 줄에서 차지하는 너비로, 글자처럼 놓인 낮은 그림. 번호의 크기는 글의 3/4이고(rhwp `FootnoteMarkerNode::font_size`), 너비는
+/// 넉넉히 잡는다: 줄이 조금 먼저 접힐 뿐 번호가 개체 밑으로 밀리지 않는다.
+fn number_room(doc: &Document, p: &Paragraph, k: usize) -> Control {
+    let (number, format, before, after) = match &p.controls[k] {
+        Control::Footnote(n) => (n.number, n.number_shape, n.before_decoration_letter, n.after_decoration_letter),
+        Control::Endnote(n) => (n.number, n.number_shape, n.before_decoration_letter, n.after_decoration_letter),
+        _ => return Control::Bookmark(Bookmark::default()),
+    };
+    let at = p.control_text_positions().get(k).copied().unwrap_or(0);
+    let shape = p.char_shape_id_at(at).and_then(|id| doc.doc_info.char_shapes.get(id as usize));
+    let size = shape.map_or(1_000, |x| i64::from(x.base_size) * i64::from(x.ratios[0].max(100)) / 100);
+    let letter = |c: u16| char::from_u32(u32::from(c)).filter(|c| *c != '\0');
+    let number = format_number(number, NumberFormat::from_hwp_format(format as u8));
+    let hundredths: i64 = letter(before).into_iter().chain(number.chars()).chain(letter(after).or(Some(')'))).map(|c| if c.is_ascii() { 60 } else { 100 }).sum();
+    let common = CommonObjAttr { treat_as_char: true, width: (size * 3 / 4 * hundredths / 100).clamp(1, 20_000) as u32, height: 100, ..CommonObjAttr::default() };
+    Control::Picture(Box::new(Picture { common, ..Picture::default() }))
 }
 
 /// 개체의 아래 끝(줄과 같이 쪽 맨 위에서 센다). `host`는 개체 문단의 자리, `above`는 본문의 위 자리다. 셈할 수 없으면 끝이 없다고 본다.
