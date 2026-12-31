@@ -13,11 +13,15 @@ use std::ops::{Deref, DerefMut};
 
 use rhwp::model::document::{Document, Section};
 use rhwp::model::paragraph::Paragraph;
+use rhwp::model::shape::TextWrap;
 use rhwp::model::style::ParaShape;
 use rhwp::DocumentCore;
 use serde::Deserialize;
 
+use super::band::common;
+use super::host_row::line_of;
 use super::journal::EditJournal;
+use super::place::first_page;
 use super::zone::has_columns;
 
 /// 쪽이 시작하는 줄: (본문 문단, 줄).
@@ -111,7 +115,11 @@ fn restarts(section: &Section) -> bool {
 fn rewound(section: &Section, starts: &[Option<Start>], shapes: &[ParaShape]) -> Vec<(usize, Vec<i32>)> {
     // 문단 모양은 간격을 두 배로 적는다.
     let above = |p: &Paragraph| shapes.get(usize::from(p.para_shape_id)).map_or(0, |s| s.spacing_before / 2);
-    let at = |(p, l): Start| section.paragraphs.get(p).and_then(|p| Some(p.line_segs.get(l)?.vertical_pos - if l == 0 { above(p) } else { 0 }));
+    // 자리를 따로 차지하는 표나 그림이 쪽의 맨 위에 있으면 되감지 않는다. 앞 쪽에서 이어진 자리에서는 rhwp가 표를 놓고 그 줄을 표 아래에 두지만, 쪽의 처음에서
+    // 되감긴 자리에서는 줄을 표의 옆에 숨겨, 표 뒤의 글이 화면보다 한 줄 올라간다.
+    let apart = |p: &Paragraph| p.controls.iter().filter_map(common).any(|c| !c.treat_as_char && c.text_wrap == TextWrap::TopAndBottom);
+    let first = |p: &&Paragraph, l: usize| l > 0 || !apart(p);
+    let at = |(p, l): Start| section.paragraphs.get(p).filter(|p| first(p, l)).and_then(|p| Some(p.line_segs.get(l)?.vertical_pos - if l == 0 { above(p) } else { 0 }));
     let mut turns = starts.iter().skip(1).flatten().filter_map(|s| Some((*s, at(*s)?))).peekable();
     let mut base = 0;
     let mut out = Vec::new();
@@ -131,7 +139,24 @@ fn rewound(section: &Section, starts: &[Option<Start>], shapes: &[ParaShape]) ->
     out
 }
 
-/// 구역마다, 쪽의 첫 줄. 앞 쪽에서 이어진 표가 쪽의 맨 위에 있으면 그 뒤의 글이 어느 높이에 놓이는지 여기서는 모르므로 `None`이다.
+/// 쪽 `page`의 맨 위에 문단 `p`의 몇째 줄이 놓였는가. 커서의 자리(`page_caret_starts`)는 문단의 가운데에 글자처럼 놓인 표에서 쪽이 시작해도 문단의 처음이라 한다.
+fn top_line(core: &DocumentCore, page: usize, p: &Paragraph) -> Option<usize> {
+    let pages = core.dump_page_items_json(Some(u32::try_from(page).ok()?));
+    let item = pages.get(0)?.get("columns")?.get(0)?.get("items")?.get(0)?;
+    let number = |key: &str| item.get(key).and_then(serde_json::Value::as_u64).map(|n| n as usize);
+    match item.get("kind")?.as_str()? {
+        "fullParagraph" => Some(0),
+        "partialParagraph" => number("startLine"),
+        _ => {
+            let k = number("controlIndex")?;
+            let inline = p.controls.get(k).and_then(common).is_some_and(|c| c.treat_as_char);
+            if inline { line_of(p, k) } else { Some(0) }
+        }
+    }
+}
+
+/// 구역마다, 쪽의 첫 줄. 앞 쪽에서 이어진 표나, 앞 쪽에 줄을 둔 문단의 개체가 쪽의 맨 위에 있으면 그 뒤의 글이 어느 높이에 놓이는지 여기서는 모르므로
+/// `None`이다.
 pub(super) fn page_starts(core: &DocumentCore) -> Vec<Vec<Option<Start>>> {
     #[derive(Deserialize)]
     struct Spot {
@@ -150,11 +175,22 @@ pub(super) fn page_starts(core: &DocumentCore) -> Vec<Vec<Option<Start>>> {
     for (page, spot) in spots.into_iter().enumerate() {
         let Some(first) = core.get_position_of_page_native(page).ok().and_then(|j| serde_json::from_str::<First>(&j).ok()) else { return Vec::new() };
         let Some(starts) = out.get_mut(first.sec) else { return Vec::new() };
+        let fresh = starts.is_empty();
         let before: usize = doc.sections[..first.sec].iter().map(|s| s.paragraphs.len()).sum();
         let own = spot.filter(|s| s.list == 0 && s.para == before + first.para);
         starts.push(own.and_then(|s| {
-            let lines = &doc.sections[first.sec].paragraphs.get(first.para)?.line_segs;
-            Some((first.para, lines.iter().rposition(|l| l.text_start <= s.pos)?))
+            let p = doc.sections[first.sec].paragraphs.get(first.para)?;
+            let line = p.line_segs.iter().rposition(|l| l.text_start <= s.pos)?;
+            if first.para == 0 && fresh {
+                return Some((0, 0));
+            }
+            if p.controls.is_empty() {
+                return Some((first.para, line));
+            }
+            let line = if p.line_segs.len() > 1 { top_line(core, page, p).unwrap_or(line) } else { line };
+            // 앞 쪽에서 시작한 문단의 개체만 넘어왔다.
+            let split = line == 0 && first_page(core, (first.sec as u32, first.para as u32)).is_some_and(|at| (at as usize) < page);
+            (!split).then_some((first.para, line))
         }));
     }
     out

@@ -1178,6 +1178,26 @@ fn a_table_pasted_into_a_cell_keeps_its_place_when_reopened() {
     }
 }
 
+/// 표를 품은 문단이 쪽의 첫 줄이면, 저장할 때 그 줄을 쪽의 처음으로 되감아 적어 다시 열 때 표 아래의 글이 한 줄 올라가고 쪽이 줄기도 했다.
+#[test]
+fn a_table_at_the_top_of_a_page_keeps_the_text_in_place_when_reopened() {
+    let cases = [("짧은 글", 60, 0, 39..44, (2, 2)), ("긴 글", 55, 7, 26..32, (3, 4)), ("세 쪽", 130, 0, 80..84, (2, 2))];
+    for (format, blank) in blanks() {
+        for (case, count, every, hosts, (rows, cols)) in cases.clone() {
+            for host in hosts {
+                let name = format!("{format} {case} {host}번째");
+                let mut d = Doc::open(&blank);
+                d.lines((0..count).map(|i| if every > 0 && i % every == 3 { LONG } else { SHORT }));
+                d.run(EditCmd::TableCreate { at: at(host, 0), rows, cols });
+                d.saved(&name);
+                // 앞쪽을 더 고쳐도 같다.
+                d.run(text(2, 0, LONG));
+                d.saved(&name);
+            }
+        }
+    }
+}
+
 /// 표의 가로 금들의 세로 자리.
 fn rules(pages: &[String]) -> Vec<f64> {
     let mut out: Vec<f64> = pages.iter().flat_map(|p| tags(p, "line")).filter(|t| num(t, "y1") == num(t, "y2")).map(|t| num(&t, "y1")).collect();
