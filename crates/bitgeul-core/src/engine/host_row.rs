@@ -224,10 +224,10 @@ struct Own {
 
 impl Watch {
     /// `at`에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것. `held`는 조합을 시작하기 전의 표들이다.
-    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>) -> Watch {
+    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>, flow: Option<&flow::Kept>) -> Watch {
         let row = HostRow::of(core, at).filter(|_| in_table(core, at));
         let bands = beside.and_then(|b| b.watch(core)).into_iter().collect();
-        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect(), own: Own::default(), flow: Vec::new() }
+        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect(), own: Own::default(), flow: flow.and_then(|f| f.watch(core)).into_iter().collect() }
     }
 
     /// 명령을 하기 전에 부른다.
@@ -631,7 +631,7 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     watch.rows.retain(|r| !journal.refolded(r.row.section) && edited(r.row.section));
     let bands = std::mem::take(&mut watch.bands);
     for band in bands.iter().filter(|b| !journal.refolded(b.section())) {
-        match band.settle(core) {
+        match band.settle(core, watch.flow.iter().any(|f| f.section() == band.section())) {
             Ok(changed) => watch.lost |= changed,
             // 글은 이미 들어갔다. 줄만 rhwp가 잰 대로 남는다.
             Err(e) => eprintln!("빛글: 그림 옆 줄 맞추기 실패: {}", e.detail),

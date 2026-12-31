@@ -290,11 +290,28 @@ fn a_style_keeps_the_paragraph_in_place() {
     }
 }
 
-/// 저장본을 다시 연 줄이 지금 줄과 같은가. rhwp가 잰 줄(표지가 있다)은 hwpx에 적히지 않는다.
+/// 저장본을 다시 연 줄이 지금 줄과 같은가. rhwp가 잰 줄(표지가 있다)은 hwpx에 적히지 않는다. 쪽마다 다시 세지 않고 받은 구역이 여러 쪽이면 저장할 때
+/// 쪽마다 다시 세어 적으므로(`page_lines`), 그때는 줄의 세로 자리 대신 글이 보이는 자리를 견준다.
 fn saved_alike(e: &mut DocEngine, what: &str) -> bool {
-    let (now, saved) = (segs(e), segs(&again(e, what)));
+    let mut again = again(e, what);
+    let (now, saved) = (segs(e), segs(&again));
     let made = |p: &[LineSeg]| p.iter().any(|l| l.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);
-    now.len() == saved.len() && now.iter().zip(&saved).all(|(now, saved)| now == saved || made(now) && saved.is_empty())
+    let same = |now: &[Vec<LineSeg>]| now.len() == saved.len() && now.iter().zip(&saved).all(|(now, saved)| now == saved || made(now) && saved.is_empty());
+    let turns = |p: &[Vec<LineSeg>]| p.iter().flatten().zip(p.iter().flatten().skip(1)).any(|(a, b)| b.vertical_pos < a.vertical_pos);
+    if same(&now) || turns(&now) || !turns(&saved) {
+        return same(&now);
+    }
+    let tops = saved.iter().flatten().map(|l| l.vertical_pos).collect::<Vec<_>>();
+    let mut moved = now.clone();
+    moved.iter_mut().flatten().zip(tops).for_each(|(l, top)| l.vertical_pos = top);
+    same(&moved) && look(e) == look(&mut again)
+}
+
+/// 문단마다 처음과 끝이 보이는 쪽과 높이.
+fn look(e: &mut DocEngine) -> Vec<Option<(u32, i32)>> {
+    let ends = paras(e).iter().map(|p| p.text.chars().count() as u32).enumerate();
+    let spots: Vec<TextPos> = ends.flat_map(|(p, end)| [at(p as u32, 0), at(p as u32, end)]).collect();
+    spots.iter().map(|p| e.caret_rect(p).expect("자리").map(|r| (r.page, r.y.round() as i32))).collect()
 }
 
 /// 되돌리면 받은 줄과 받은 바이트이고, 다시 하면 처음 한 줄이다. 저장본을 다시 연 줄도 같다.
@@ -743,8 +760,8 @@ fn pages(hwpx: bool, across: bool) -> Vec<u8> {
     export(&mut e, hwpx)
 }
 
-/// 쪽 아래쪽에 둘러싸기 그림이 있는 문서에서 그 옆의 글을 고쳐도, 그림이 없는 다음 쪽의 줄은 받은 그대로다. rhwp는 쪽의 끝을 보지 않고 다음
-/// 쪽 문단까지 비켜 놓는다.
+/// 쪽 아래쪽에 둘러싸기 그림이 있는 문서에서 그 옆의 글을 고쳐도, 그림이 없는 다음 쪽의 줄은 비켜 가지 않는다. rhwp는 쪽의 끝을 보지 않고 다음
+/// 쪽 문단까지 비켜 놓는다. 줄이 그대로인 고침이면 받은 자리 그대로이고, 글을 키워 쪽에서 넘친 줄이 있으면 그만큼 고르게 밀린다.
 #[test]
 fn a_low_picture_leaves_the_next_page_alone() {
     let mut wrong = Vec::new();
@@ -769,7 +786,9 @@ fn a_low_picture_leaves_the_next_page_alone() {
                 let mut e = open(&o);
                 e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
                 let now = segs(&e);
-                let changed: Vec<usize> = (next..was.len()).filter(|k| now[*k] != was[*k]).collect();
+                let by = if how == "크게" { now[next][0].vertical_pos - was[next][0].vertical_pos } else { 0 };
+                let down = |p: &[LineSeg]| p.iter().map(|l| LineSeg { vertical_pos: l.vertical_pos + by, ..l.clone() }).collect::<Vec<_>>();
+                let changed: Vec<usize> = (next..was.len()).filter(|k| now[*k] != down(&was[*k])).collect();
                 if !changed.is_empty() {
                     wrong.push(format!("{what}: 다음 쪽 {next}부터 바뀐 문단 {changed:?} {:?} 처음 {:?}", lines(&e)[changed[0]], lines(&open(&o))[changed[0]]));
                 }
@@ -783,10 +802,10 @@ fn a_low_picture_leaves_the_next_page_alone() {
     assert!(wrong.is_empty(), "{}건\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// 쪽을 넘어가는 문단은 넘어간 줄의 자리를 새 쪽의 맨 위부터 다시 센다. 그림 옆의 글이 줄거나 늘어 그 문단이 오르내려도 넘어간 줄과 다음
-/// 쪽의 줄은 받은 자리 그대로다.
+/// 쪽을 넘어가는 문단은 넘어간 줄의 자리를 새 쪽의 맨 위부터 다시 센다. 그림 옆의 글이 줄거나 늘어 그 문단이 오르내리면 넘어가는 데도 다시 정하고,
+/// 줄마다의 자리는 처음부터 쪽을 나눈 것과 같다.
 #[test]
-fn lines_carried_to_the_next_page_stay() {
+fn lines_carried_to_the_next_page_follow() {
     for hwpx in [false, true] {
         let mut e = open(&pages(hwpx, true));
         put_picture(&mut e, 2, 12_000, 12_000, Placement::Wrap);
@@ -812,8 +831,13 @@ fn lines_carried_to_the_next_page_stay() {
             e.apply(&[cmd], 0).unwrap_or_else(|x| panic!("{what}: {x:?}"));
             let now = lines(&e);
             assert_ne!(now[across][0].1, was[across][0].1, "{what}: 넘어가는 문단이 움직인다");
-            assert_eq!(now[across][turn..], was[across][turn..], "{what}: 문단 {across}의 넘어간 줄");
-            assert_eq!(now[across + 1..], was[across + 1..], "{what}: 다음 쪽");
+            assert_ne!(turns(&now[across]), Some(turn - 1), "{what}: 문단 {across}의 넘어가는 데");
+            let mut y = 0;
+            for (k, l) in segs(&e).iter().enumerate().flat_map(|(k, p)| p.iter().map(move |l| (k, l))) {
+                y = if y + l.line_height > room { 0 } else { y };
+                assert_eq!(l.vertical_pos, y, "{what}: 문단 {k} {now:?}");
+                y += l.line_height + l.line_spacing;
+            }
             there_and_back(&mut e, &o, &what);
         }
     }
@@ -1006,8 +1030,8 @@ fn one_request_beside_two_pictures_leaves_no_mark() {
                 wrong.push(format!("{what}: 그림 문단 2, {b}. 표지가 남은 문단 {marked:?}"));
             }
             let reopened = open(&save(&mut e));
-            let differ: Vec<usize> = (0..was.len()).filter(|k| lines(&reopened)[*k] != lines(&e)[*k]).collect();
-            if !differ.is_empty() || reopened.page_count() != e.page_count() {
+            if !saved_alike(&mut e, &what) || reopened.page_count() != e.page_count() {
+                let differ: Vec<usize> = (0..was.len()).filter(|k| lines(&reopened)[*k] != lines(&e)[*k]).collect();
                 let pages = (e.page_count(), reopened.page_count());
                 wrong.push(format!("{what}: 쪽 {pages:?} 다시 연 줄이 다른 문단 {differ:?} {:?}", differ.first().map(|k| (lines(&e)[*k].clone(), lines(&reopened)[*k].clone()))));
                 continue;

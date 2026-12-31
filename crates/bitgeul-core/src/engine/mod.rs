@@ -136,6 +136,9 @@ pub use error::{classify_open_error, precheck_format, EngineError};
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
 pub use format::set_font_addable_for_test;
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub use flow::flow_runs_for_test;
 use host_row::{Before, Watch};
 pub use journal::{EditJournal, JournalSnapshot, NoteKind};
 #[cfg(feature = "testkit")]

@@ -10,6 +10,7 @@
 //!
 //! 여러 단 구역과, 줄 없는 문단이 섞여 rhwp가 자리를 새로 매긴 구역(`band::on_axis`)은 다루지 않는다. 되돌리면 배치 전의 자리를 그대로 놓는다([`Kept`]).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -47,10 +48,10 @@ pub(super) struct Turns {
 struct Turn {
     para: u32,
     line: usize,
-    /// 줄이 시작하는 글자.
-    text: u32,
     /// 사용자가 나눈 쪽인가.
     hard: bool,
+    /// 되감겨 적혔는가. 사용자가 나눈 쪽에는 되감지 않은 것도 있다.
+    back: bool,
     /// 적힌 자리에서 문단 위 간격을 뺀 것.
     top: i32,
     page: Page,
@@ -65,6 +66,8 @@ struct Page {
     low: i64,
     /// 글과 따로 자리를 차지하는 개체들의 높이.
     objects: i64,
+    /// 각주들의 높이.
+    notes: i64,
     /// 그 사이에 rhwp가 따로 나눈 쪽의 수.
     more: usize,
 }
@@ -81,8 +84,9 @@ struct Row {
     high: i32,
     /// 앞 문단과의 간격. 문단의 첫 줄에만 있다.
     gap: i32,
-    /// 문단의 첫 줄이면, 글과 따로 자리를 차지하는 개체들의 높이.
+    /// 문단의 첫 줄이면, 글과 따로 자리를 차지하는 개체들과 각주들의 높이.
     objects: i64,
+    notes: i64,
     /// rhwp가 스스로 잰 줄이라는 표지가 있는가. rhwp는 그런 줄을 되감김으로 읽지 않는다.
     made: bool,
     /// 사용자가 나눈 쪽의 첫 줄인가.
@@ -96,16 +100,22 @@ pub(super) struct Was {
     rows: Vec<Row>,
 }
 
+impl Was {
+    pub(super) fn section(&self) -> u32 {
+        self.section
+    }
+}
+
 /// 되돌릴 때 놓을, 한 구역의 줄마다의 자리.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Kept {
+pub(crate) struct Kept {
     section: u32,
     tops: Vec<i32>,
 }
 
-/// 사용자가 나눈 쪽인가.
+/// 사용자가 나눈 쪽인가. 한 단짜리 구역에서 단 설정만 바꾸는 나눔은 쪽을 넘기지 않는다.
 fn hard(p: &Paragraph, shapes: &[ParaShape]) -> bool {
-    p.column_type != ColumnBreakType::None || shapes.get(usize::from(p.para_shape_id)).is_some_and(|s| s.attr1 >> 19 & 1 != 0)
+    !matches!(p.column_type, ColumnBreakType::None | ColumnBreakType::MultiColumn) || shapes.get(usize::from(p.para_shape_id)).is_some_and(|s| s.attr1 >> 19 & 1 != 0)
 }
 
 /// 문단 위와 아래의 간격. 문단 모양은 간격을 두 배로 적는다.
@@ -119,6 +129,12 @@ fn objects(p: &Paragraph) -> i64 {
     p.controls.iter().filter_map(tall).sum()
 }
 
+/// 문단에 달린 각주들의 높이.
+fn notes(p: &Paragraph) -> i64 {
+    let notes = p.controls.iter().filter_map(|c| if let Control::Footnote(n) = c { Some(n) } else { None });
+    notes.flat_map(|n| &n.paragraphs).flat_map(|p| &p.line_segs).map(|l| i64::from(seg_advance(l))).sum()
+}
+
 fn rows(section: &Section, shapes: &[ParaShape]) -> Vec<Row> {
     let mut out = Vec::new();
     let mut below = 0;
@@ -127,8 +143,8 @@ fn rows(section: &Section, shapes: &[ParaShape]) -> Vec<Row> {
         let hard = hard(p, shapes);
         let row = |(line, l): (usize, &LineSeg)| {
             let first = line == 0;
-            let (gap, objects) = if first { (below + above, objects(p)) } else { (0, 0) };
-            Row { para, line, top: l.vertical_pos, left: l.column_start, step: seg_advance(l), high: l.line_height, gap, objects, made: l.tag & MADE != 0, hard: first && hard }
+            let (gap, objects, notes) = if first { (below + above, objects(p), notes(p)) } else { (0, 0, 0) };
+            Row { para, line, top: l.vertical_pos, left: l.column_start, step: seg_advance(l), high: l.line_height, gap, objects, notes, made: l.tag & MADE != 0, hard: first && hard }
         };
         out.extend(p.line_segs.iter().enumerate().map(row));
         below = after;
@@ -164,7 +180,7 @@ pub(super) fn received(core: &DocumentCore, starts: &[Vec<Option<Start>>]) -> Re
         let turn = |i: usize, page: Page| {
             let (r, p) = (rows[i], &sec.paragraphs[rows[i].para]);
             let above = if r.line == 0 { gaps(p, shapes).0 } else { 0 };
-            Turn { para: r.para as u32, line: r.line, text: p.line_segs[r.line].text_start, hard: i == 0 || r.hard, top: r.top - above, page }
+            Turn { para: r.para as u32, line: r.line, hard: i == 0 || r.hard, back: back(&rows, i), top: r.top - above, page }
         };
         let mut list = vec![turn(0, Page::default())];
         let (mut from, mut more) = (0, 0);
@@ -176,7 +192,7 @@ pub(super) fn received(core: &DocumentCore, starts: &[Vec<Option<Start>>]) -> Re
             };
             let (here, last) = (&rows[from..i], rows[i - 1]);
             let (end, low) = (i64::from(last.top) + i64::from(last.step), i64::from(last.top) + i64::from(last.high));
-            list.push(turn(i, Page { height: height(here), end, low, objects: here.iter().map(|r| r.objects).sum(), more }));
+            list.push(turn(i, Page { height: height(here), end, low, objects: here.iter().map(|r| r.objects).sum(), notes: here.iter().map(|r| r.notes).sum(), more }));
             turned.insert(i);
             (from, more) = (i, 0);
         }
@@ -235,14 +251,14 @@ pub(super) fn settle(core: &mut DocumentCore, journal: &EditJournal, was: &[Was]
         let Some(sec) = doc.sections.get(section).filter(|sec| !has_columns(sec)) else { continue };
         let rows = rows(sec, &doc.doc_info.para_shapes);
         let Some(changed) = changed(&w.rows, &rows) else { continue };
-        Flow::new(core, journal.section(w.section), section, turns, rows).settle(core, &changed)?;
+        Flow::new(core, journal.section(w.section), section, turns, rows, (&w.rows, &changed)).settle(core, &changed)?;
     }
     Ok(())
 }
 
 /// 배치 앞뒤로 달라진 지금의 줄들. 자리까지 본다.
 fn changed(was: &[Row], now: &[Row]) -> Option<Range<usize>> {
-    let same = |a: &Row, b: &Row| (a.top, a.step, a.high, a.objects, a.hard) == (b.top, b.step, b.high, b.objects, b.hard);
+    let same = |a: &Row, b: &Row| (a.top, a.step, a.high, a.gap, a.objects, a.notes, a.hard) == (b.top, b.step, b.high, b.gap, b.objects, b.notes, b.hard);
     let head = was.iter().zip(now).take_while(|(a, b)| same(a, b)).count();
     if head == was.len() && head == now.len() {
         return None;
@@ -263,7 +279,11 @@ struct Flow<'a> {
     walls: Vec<usize>,
     /// 되감겨 있는 줄들. 받은 것도, 우리가 나뉜 쪽에 맞추어 되감은 것도 있다.
     old: BTreeSet<usize>,
+    /// 그 가운데 고친 줄들 뒤에서, 고치기 전에도 쪽의 시작이던 줄들. 거기서 쪽이 시작하면 그 뒤는 고치기 전과 같다.
+    stood: BTreeSet<usize>,
     body: i64,
+    /// 지금의 쪽은 나누어 본 것이라([`Flow::trial`]) 같은 자리라도 다시 나누어야 하는가.
+    tried: Cell<bool>,
 }
 
 /// 한 토막(사용자가 나눈 쪽 사이)에서 정한 것.
@@ -276,7 +296,7 @@ struct Plan {
 }
 
 impl<'a> Flow<'a> {
-    fn new(core: &DocumentCore, map: Option<&[Option<u32>]>, section: usize, turns: &'a Turns, rows: Vec<Row>) -> Flow<'a> {
+    fn new(core: &DocumentCore, map: Option<&[Option<u32>]>, section: usize, turns: &'a Turns, rows: Vec<Row>, (was, changed): (&[Row], &Range<usize>)) -> Flow<'a> {
         let doc = core.document();
         let sec = &doc.sections[section];
         let origin = |para: usize| map.map_or(Some(para as u32), |m| m.get(para).copied().flatten());
@@ -285,7 +305,7 @@ impl<'a> Flow<'a> {
         let mut at = BTreeMap::new();
         for (t, turn) in turns.list.iter().enumerate() {
             let Some(&para) = place.get(&turn.para) else { continue };
-            let same = |i: &usize| (turn.line == 0 || sec.paragraphs[para].line_segs[turn.line].text_start == turn.text) && turn.hard == is_wall(*i);
+            let same = |i: &usize| turn.hard == is_wall(*i);
             let last = at.last_key_value().map(|(i, _)| *i);
             if let Some(i) = find(&rows, (para, turn.line)).filter(same).filter(|i| last.is_none_or(|l| *i > l)) {
                 at.insert(i, t);
@@ -293,9 +313,11 @@ impl<'a> Flow<'a> {
         }
         let walls: Vec<usize> = (0..rows.len()).filter(|i| is_wall(*i)).chain([rows.len()]).collect();
         let soft = |i: usize| rows[i].top != 0 && origin(rows[i].para).is_some_and(|p| turns.soft.contains(&(p, rows[i].line)));
-        let old = (0..rows.len()).filter(|i| back(&rows, *i) && !soft(*i)).collect();
+        let old: BTreeSet<usize> = (0..rows.len()).filter(|i| back(&rows, *i) && !soft(*i)).collect();
+        // 뒤가 그대로여도, 쪽의 첫 줄들을 지워 그 자리에 온 줄은 고치기 전에 쪽의 시작이 아니었다.
+        let stood = old.range(changed.end..).copied().filter(|i| back(was, i + was.len() - rows.len())).collect();
         let (above, below) = body_rows(sec);
-        Flow { section, turns, at, walls, old, body: i64::from(below - above), rows }
+        Flow { section, turns, at, walls, old, stood, body: i64::from(below - above), tried: Cell::new(false), rows }
     }
 
     fn settle(&self, core: &mut DocumentCore, changed: &Range<usize>) -> Result<(), EngineError> {
@@ -310,7 +332,7 @@ impl<'a> Flow<'a> {
                 let plan = self.plan(core, &here, changed, &broken)?;
                 self.turn(core, &here, &plan.turns, false)?;
                 let starts = if plan.held.is_empty() { break } else { self.starts(core) };
-                let Some(bad) = plan.held.into_iter().find(|i| !self.stands(&starts, *i)) else { break };
+                let Some(bad) = plan.held.iter().copied().find(|i| !self.stands(&starts, here.start, &plan.turns, *i)) else { break };
                 broken.insert(bad);
             }
         }
@@ -324,29 +346,24 @@ impl<'a> Flow<'a> {
             return Ok(Plan::default());
         }
         let old = |from: usize| self.old.range(from.max(inside.start)..inside.end).copied();
-        // 고친 줄 앞은 그대로다.
-        let mut plan = Plan { turns: old(0).take_while(|i| *i < changed.start).collect(), held: Vec::new() };
+        // 고친 줄 앞은 그대로다. 문단의 첫 줄이나 끝 줄만 떼어 놓지 않는 규칙과 다음 문단과 묶는 규칙이 있어, 바로 앞 문단의 것은 다시 본다.
+        let near = self.rows.get(changed.start).map_or(self.rows[self.rows.len() - 1].para + 1, |r| r.para);
+        let mut plan = Plan { turns: old(0).take_while(|i| self.rows[*i].para + 1 < near).collect(), held: Vec::new() };
         // 마지막으로 정한 쪽의 시작.
         let mut before = plan.turns.last().copied().unwrap_or(here.start);
         loop {
-            if before >= changed.end && (before == here.start || self.old.contains(&before)) {
-                // 여기부터는 고치기 전과 같다.
+            if before == here.start && before >= changed.end || self.stood.contains(&before) {
                 plan.turns.extend(old(before + 1));
                 return Ok(plan);
             }
-            let next = self.at.range(before + 1..inside.end).next().map(|(i, t)| (*i, *t));
-            let near = self.at.get(&before).zip(next).filter(|(b, (i, t))| *b + 1 == *t && !broken.contains(i)).map(|(_, (i, t))| (i, &self.turns.list[t].page));
-            if let Some((i, page)) = near {
-                let (rows, last) = (&self.rows[before..i], self.rows[i - 1]);
-                let same = page.objects == rows.iter().map(|r| r.objects).sum::<i64>();
-                if same && page.holds(height(rows), i64::from(last.step - last.high), self.need(core, i), self.body) {
-                    plan.turns.insert(i);
-                    plan.held.push(i);
-                    before = i;
-                    continue;
-                }
+            if let Some(i) = self.kept(core, before, inside.end, broken) {
+                plan.turns.insert(i);
+                plan.held.push(i);
+                before = i;
+                continue;
             }
-            if next.is_none() && old(before + 1).next().is_none() && self.pages(core, before, here.end) <= self.more(before, here.end) {
+            let rest = self.at.range(before + 1..inside.end).next().is_some() || old(before + 1).next().is_some();
+            if !rest && self.pages(core, before, here.end) <= self.more(before, here.end) {
                 return Ok(plan);
             }
             let starts = self.trial(core, here, &plan.turns)?;
@@ -355,7 +372,7 @@ impl<'a> Flow<'a> {
             for i in starts.into_iter().filter(|i| (from..inside.end).contains(i)) {
                 plan.turns.insert(i);
                 before = i;
-                met = self.at.contains_key(&i) || i >= changed.end && self.old.contains(&i);
+                met = self.at.contains_key(&i) || self.stood.contains(&i) || self.kept(core, i, inside.end, broken).is_some();
                 if met {
                     break;
                 }
@@ -364,6 +381,20 @@ impl<'a> Flow<'a> {
                 return Ok(plan);
             }
         }
+    }
+
+    /// `before`에서 시작한 쪽이 그대로 끝나는 받은 시작. 앞이 밀리거나 당겨져 쪽이 다른 줄에서 시작해도, 남은 자리가 받아 내면 다음 쪽은 받은 그대로다.
+    fn kept(&self, core: &DocumentCore, before: usize, end: usize, broken: &BTreeSet<usize>) -> Option<usize> {
+        let page = |(i, t): (&usize, &usize)| (*i, &self.turns.list[*t].page);
+        let holds = |(i, page): &(usize, &Page)| {
+            let (rows, last) = (&self.rows[before..*i], self.rows[*i - 1]);
+            let same = page.objects == rows.iter().map(|r| r.objects).sum::<i64>();
+            // 각주도 쪽의 자리를 쓴다.
+            let notes = rows.iter().map(|r| r.notes).sum::<i64>() - page.notes;
+            same && !broken.contains(i) && page.holds(height(rows) + notes, i64::from(last.step - last.high), self.need(core, *i), self.body)
+        };
+        // 쪽보다 큰 표가 있으면 두 시작의 사이가 한 쪽보다 높다.
+        self.at.range(before + 1..end).map(page).take_while(|(i, page)| height(&self.rows[before..*i]) <= self.body + page.height).find(holds)?.0.into()
     }
 
     /// 받은 문서에서 `before` 뒤로 토막의 끝까지 rhwp가 따로 나눈 쪽의 수.
@@ -388,12 +419,11 @@ impl<'a> Flow<'a> {
         page_starts(core).into_iter().nth(self.section).unwrap_or_default()
     }
 
-    /// 받은 시작인 줄 `i`에서 쪽이 시작하고, 앞의 받은 시작과의 사이에 쪽이 늘지 않았는가.
-    fn stands(&self, starts: &[Option<Start>], i: usize) -> bool {
-        let page = |i: usize| starts.iter().position(|s| *s == Some((self.rows[i].para, self.rows[i].line)));
-        let Some((before, _)) = self.at.range(..i).next_back() else { return true };
-        let before = if *before == 0 { Some(0) } else { page(*before) };
-        before.zip(page(i)).is_some_and(|(a, b)| b - a <= self.turns.list[self.at[&i]].page.more + 1)
+    /// 받은 시작인 줄 `i`에서 쪽이 시작하고, 앞 시작과의 사이에 쪽이 늘지 않았는가. `first`는 토막의 첫 줄이다.
+    fn stands(&self, starts: &[Option<Start>], first: usize, turns: &BTreeSet<usize>, i: usize) -> bool {
+        let page = |i: usize| if i == 0 { Some(0) } else { starts.iter().position(|s| *s == Some((self.rows[i].para, self.rows[i].line))) };
+        let before = page(turns.range(..i).next_back().copied().unwrap_or(first));
+        page(i).is_some_and(|b| before.is_none_or(|a| b - a <= self.turns.list[self.at[&i]].page.more + 1))
     }
 
     /// 줄 `i`가 앞 쪽에 들어가려면 드는 높이.
@@ -424,9 +454,12 @@ impl<'a> Flow<'a> {
         let paras = self.rows[here.start].para..=self.rows[here.end - 1].para;
         let lines = |p: &Paragraph| p.line_segs.iter().map(|l| l.vertical_pos).collect::<Vec<_>>();
         let now = core.document().sections[self.section].paragraphs[paras.clone()].iter().flat_map(lines);
-        if now.eq(tops.iter().copied()) && !free {
+        if now.eq(tops.iter().copied()) && !free && !self.tried.get() {
             return Ok(());
         }
+        #[cfg(feature = "testkit")]
+        RUNS_FOR_TEST.with(|c| c.set(c.get() + 1));
+        self.tried.set(free);
         core.begin_batch_native().map_err(rhwp_err("쪽 잇기: 배치"))?;
         let mut stamped = Vec::new();
         let list = &mut core.document_mut().sections[self.section].paragraphs[paras.clone()];
@@ -451,9 +484,14 @@ impl<'a> Flow<'a> {
         for i in here.clone() {
             let r = self.rows[i];
             let last = out.last().copied();
-            if let Some(last) = last.filter(|_| self.old.contains(&i) || turns.contains(&i)) {
-                let above = if r.line == 0 { gaps(&paras[r.para], &doc.doc_info.para_shapes).0 } else { 0 };
-                let top = if turns.contains(&i) { self.at.get(&i).map_or(0, |t| self.turns.list[*t].top).saturating_add(above) } else { last.saturating_add(self.rows[i - 1].step).saturating_add(r.gap) };
+            let above = || if r.line == 0 { gaps(&paras[r.para], &doc.doc_info.para_shapes).0 } else { 0 };
+            let turn = self.at.get(&i).map(|t| &self.turns.list[*t]);
+            let top = || turn.map_or(0, |t| t.top).saturating_add(above());
+            if last.is_none() {
+                // 사용자가 나눈 쪽도 처음부터 센다. 되감지 않고 받은 것은 그대로 둔다.
+                by = if i > 0 && turn.is_none_or(|t| t.back) { top().saturating_sub(r.top) } else { 0 };
+            } else if let Some(last) = last.filter(|_| self.old.contains(&i) || turns.contains(&i)) {
+                let top = if turns.contains(&i) { top() } else { last.saturating_add(self.rows[i - 1].step).saturating_add(r.gap) };
                 by = top.saturating_sub(r.top);
             } else if last.is_some() && r.top < self.rows[i - 1].top {
                 by = 0;
@@ -462,4 +500,16 @@ impl<'a> Flow<'a> {
         }
         out
     }
+}
+
+#[cfg(feature = "testkit")]
+thread_local! {
+    static RUNS_FOR_TEST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// 시험용: 이 스레드에서 되감김을 다시 정하느라 쪽을 나눈 횟수.
+#[cfg(feature = "testkit")]
+#[doc(hidden)]
+pub fn flow_runs_for_test() -> u32 {
+    RUNS_FOR_TEST.with(std::cell::Cell::get)
 }

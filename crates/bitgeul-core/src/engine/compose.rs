@@ -14,6 +14,7 @@ use super::cell_frames::CellFrames;
 use super::edit::{self, Rest};
 use super::erase::{self, Spread};
 use super::error::EngineError;
+use super::flow;
 use super::host_row::{self, HostRow, Watch};
 use super::journal::EditJournal;
 use super::look::{self, Look};
@@ -48,6 +49,8 @@ pub(crate) struct Composition {
     pub runs: Option<Vec<CharShapeRef>>,
     /// 줄 배치 없이 받은 본문 문단이 가까이 있을 때 넣기 전의 줄이다.
     pub rest: Option<Rest>,
+    /// 받은 여러 쪽 구역일 때 넣기 전의 줄마다의 자리다. 임시 글이 쪽을 넘기면 뒤 쪽의 되감김을 옮긴다(`flow.rs`).
+    pub flow: Option<flow::Kept>,
 }
 
 /// 임시 글을 넣기 전의 것(`Composition`의 `saved`와 `runs`).
@@ -216,7 +219,11 @@ impl DocEngine {
             }
             None => Tall::at(&self.core, at),
         };
-        self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref(), tall.as_ref());
+        if let Some(held) = old.as_ref().and_then(|o| o.flow.as_ref()) {
+            held.put(&mut self.core).map_err(|e| (e, true))?;
+        }
+        let flow = flow::Kept::of(&self.core, &self.journal, at.section);
+        self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref(), tall.as_ref(), flow.as_ref());
         self.journal.watch.see(&self.core, cmd);
         let look = look::look_to_type(&self.core, at);
         let rest = Rest::of(&self.core, at);
@@ -225,7 +232,7 @@ impl DocEngine {
             Ok((saved, runs)) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, cells, tall, runs, rest });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, cells, tall, runs, rest, flow });
                 }
                 Ok(true)
             }
@@ -277,7 +284,8 @@ impl DocEngine {
             .and_then(|()| old.cells.put(&mut self.core))
             .and_then(|()| old.row.as_ref().map_or(Ok(()), |row| row.put(&mut self.core)))
             .and_then(|()| old.tall.as_ref().map_or(Ok(()), |t| t.put(&mut self.core)))
-            .and_then(|()| old.beside.as_ref().map_or(Ok(()), |b| b.put(&mut self.core)));
+            .and_then(|()| old.beside.as_ref().map_or(Ok(()), |b| b.put(&mut self.core)))
+            .and_then(|()| old.flow.as_ref().map_or(Ok(()), |f| f.put(&mut self.core)));
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 비우기 배치 끝내기 실패: {}", e.detail);
         }
