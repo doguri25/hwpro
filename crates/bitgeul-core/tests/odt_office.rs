@@ -488,12 +488,12 @@ fn untouched_paragraphs_keep_their_own_styles() {
                 b.m.edit(&b.id, cmds.clone()).unwrap_or_else(|e| panic!("씨앗 {seed} {e:?}: {cmds:?}\n{}", log.join("\n")));
                 past.push(own.clone());
                 own.retain(|(t, _)| !hit.iter().any(|k| texts[*k] == *t));
+                // 새 쪽에서 시작하던 문단이 문서의 맨 앞에 오면 쪽을 나눌 데가 없어 앞 문단의 모양이 된다(기술문서의 한계).
+                let front = b.now(|e| e.core_for_test().document().sections[0].paragraphs[0].text.clone());
+                own.retain(|(t, one)| *t != front || !one.contains("\"PB\""));
                 log.push(format!("{cmds:?}"));
                 done += 1;
             }
-            // 새 쪽에서 시작하던 문단이 문서의 맨 앞에 오면 쪽을 나눌 데가 없어 앞 문단의 모양이 된다.
-            let front = b.now(|e| e.core_for_test().document().sections[0].paragraphs[0].text.clone());
-            own.retain(|(t, one)| *t != front || !one.contains("\"PB\""));
             let what = format!("씨앗 {seed}\n{}", log.join("\n"));
             b.same(&what);
             for (_, one) in &own {
