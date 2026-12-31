@@ -272,6 +272,46 @@ fn changed(was: &[Row], now: &[Row]) -> Option<Range<usize>> {
     Some(head..now.len() - tail)
 }
 
+/// 줄들을 `tops`로 옮길 때 다시 짜야 하는 문단: 줄들이 함께 옮겨 가지 않는 문단과, 앞이나 뒤 문단과 달리 옮겨 가는 개체가 든 문단.
+fn bent(paras: &[Paragraph], tops: &[i32]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut last: Option<(usize, i32)> = None;
+    for (i, p) in paras.iter().enumerate().filter(|(_, p)| !p.line_segs.is_empty()) {
+        let by = |(l, top): (&LineSeg, &i32)| top.wrapping_sub(l.vertical_pos);
+        let mut moved = p.line_segs.iter().zip(&tops[from..]).map(by);
+        let first = moved.next().unwrap_or(0);
+        let apart = last.filter(|(_, by)| *by != first).map(|(k, _)| k);
+        out.extend(apart.filter(|k| !paras[*k].controls.is_empty()));
+        if moved.any(|by| by != first) || apart.is_some() && !p.controls.is_empty() {
+            out.push(i);
+        }
+        from += p.line_segs.len();
+        last = Some((i, tops[from - 1].wrapping_sub(p.line_segs[p.line_segs.len() - 1].vertical_pos)));
+    }
+    out.dedup();
+    out
+}
+
+/// 줄의 자리를 옮긴 구역의 쪽을 다시 나누게 한다. 배치 안에서 부른다.
+///
+/// 구역을 모두 다시 짜고 재면(`refresh_section_native`) 쪽을 나누는 것보다 더 드는 문서가 있다. rhwp는 글을 넣을 때 뒤 문단의 줄을 옮기고도 고친 문단만 다시
+/// 짜므로, 여기서도 `bent`만 다시 짜게 한다. 그것만 하는 공개 명령이 없어 빈 범위의 글자 모양을 바꾸라고 한다: 문서는 달라지지 않는다. 그 명령은 부를 때마다
+/// 문서의 모양을 모두 다시 풀므로, 그 품이 더 들면 구역을 모두 다시 짠다.
+fn refresh(core: &mut DocumentCore, section: usize, mut bent: Vec<usize>) -> Result<(), EngineError> {
+    let doc = core.document();
+    let paras = &doc.sections[section].paragraphs;
+    let typed = |i: &usize| !paras[*i].text.is_empty();
+    if bent.is_empty() {
+        bent.extend((0..paras.len()).find(typed));
+    }
+    let shapes = doc.doc_info.char_shapes.len() + doc.doc_info.para_shapes.len();
+    if bent.is_empty() || !bent.iter().all(typed) || bent.len() * (shapes + paras.len() / 8) > paras.len() * 10 {
+        return core.refresh_section_native(section).map_err(rhwp_err("쪽 잇기"));
+    }
+    bent.into_iter().try_for_each(|i| core.apply_char_format_native(section, i, 0, 0, "{}").map(drop).map_err(rhwp_err("쪽 잇기: 문단 다시 짜기")))
+}
+
 /// 고친 구역 하나. 줄의 번호는 `rows`의 것이다.
 struct Flow<'a> {
     section: usize,
@@ -468,14 +508,17 @@ impl<'a> Flow<'a> {
         RUNS_FOR_TEST.with(|c| c.set(c.get() + 1));
         self.tried.set(free);
         core.begin_batch_native().map_err(rhwp_err("쪽 잇기: 배치"))?;
+        let list = &mut core.document_mut().sections[self.section].paragraphs[paras.clone()];
+        let bent = bent(list, &tops);
+        list.iter_mut().flat_map(|p| &mut p.line_segs).zip(tops).for_each(|(l, v)| l.vertical_pos = v);
+        let done = refresh(core, self.section, bent.iter().map(|i| paras.start() + i).collect());
+        // 표지는 쪽을 나누는 데만 보인다. 줄을 짤 때 보이면 잰 줄의 글자 폭으로 짠다.
         let mut stamped = Vec::new();
         let list = &mut core.document_mut().sections[self.section].paragraphs[paras.clone()];
-        list.iter_mut().flat_map(|p| &mut p.line_segs).zip(tops).for_each(|(l, v)| l.vertical_pos = v);
         for (i, p) in list.iter_mut().enumerate().filter(|(_, p)| free && p.layout_space_metrics.is_empty() && !p.line_segs.is_empty()) {
             p.layout_space_metrics = p.line_segs.iter().map(|l| (l.text_start, SpaceMetric::HalfCell)).collect();
             stamped.push(i);
         }
-        let done = core.refresh_section_native(self.section).map_err(rhwp_err("쪽 잇기"));
         let ended = core.end_batch_native().map(drop).map_err(rhwp_err("쪽 잇기: 쪽 나누기"));
         let list = &mut core.document_mut().sections[self.section].paragraphs[paras];
         stamped.into_iter().for_each(|i| list[i].layout_space_metrics.clear());
