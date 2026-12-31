@@ -222,7 +222,7 @@ impl DocEngine {
         if let Some(held) = old.as_ref().and_then(|o| o.flow.as_ref()) {
             held.put(&mut self.core).map_err(|e| (e, true))?;
         }
-        let flow = flow::Kept::of(&self.core, &self.journal, at.section);
+        let flow = flow::Kept::of(&self.core, &self.journal, at.section, [cmd]);
         self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref(), tall.as_ref(), flow.as_ref());
         self.journal.watch.see(&self.core, cmd);
         let look = look::look_to_type(&self.core, at);

@@ -138,6 +138,10 @@ impl Frame {
         }
     }
 
+    pub(super) fn lines(&self) -> &[LineSeg] {
+        &self.line_segs
+    }
+
     /// 줄마다 "rhwp가 잰 줄" 표지를 달거나(`made`) 뗀다. 개체 옆이라는 표지는 rhwp가 잰 줄에만 뜻이 있다.
     pub(super) fn stamped(mut self, made: bool) -> Frame {
         let mark = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
