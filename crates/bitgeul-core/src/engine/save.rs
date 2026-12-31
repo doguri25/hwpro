@@ -11,7 +11,6 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use rhwp::model::bin_data::BinDataType;
-use rhwp::model::document::Section;
 use rhwp::DocumentCore;
 
 use super::error::EngineError;
@@ -158,12 +157,8 @@ impl DocEngine {
             // hwp는 rhwp 줄 배치 표지도(`TagsHidden`), 꼬리도 내보내는 동안만 뗀다(놓을 때 되붙는다, 실패해도).
             // 안내문을 담은 문단의 줄 배치도 그동안만 빼고(`LinesOut`), hwpx에서는 안내문을 글로 넣어 둔다(`Spelled`).
             let mut lines = LinesOut::new(&mut core);
-            // 세로 자리는 쪽마다 다시 시작하게 적는다. 손대지 않은 구역과, 쌓인 채 온 줄이 그대로인 구역은 받은 바이트 그대로다.
-            let journal = &self.journal;
-            // 고칠 때마다 되감아 둔 구역(`flow.rs`)은 화면에 보이는 자리 그대로 적는다.
-            let flows = |s: u32| journal.turns.contains_key(&s) && !journal.refolded(s);
-            let ours = |s: u32, sec: &Section| journal.section(s).is_some() && !flows(s) && journal.piled.get(&s) != Some(&page_lines::print(sec));
-            let mut paged = PerPage::new(&mut lines, ours);
+            // 세로 자리는 쪽마다 다시 시작하게 적는다.
+            let mut paged = PerPage::new(&mut lines, |s, sec| page_lines::rewinds(&self.journal, s, sec));
             let mut spelled = Spelled::new(&mut paged, self.format);
             let mut hidden = TagsHidden::new(&mut spelled, self.format == DocFormat::Hwp);
             let doc = TrimGuard::new(&mut hidden, base.o_counts.as_ref());

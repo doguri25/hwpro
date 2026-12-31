@@ -23,6 +23,7 @@ use super::format::{seg_advance, seg_end, Frame};
 use super::journal::{EditJournal, Origin};
 use super::note_make::is_note_cmd;
 use super::page_fit::{clear_lines, MADE};
+use super::page_lines::{page_starts, rewinds, PerPage};
 use super::picture::is_picture_cmd;
 use super::place::page_start;
 use super::table::is_table_cmd;
@@ -255,10 +256,11 @@ pub(super) fn unmark_cells(core: &mut DocumentCore, journal: &EditJournal, table
 }
 
 /// 개체를 놓은 본문 문단(`own`)이나 그 둘레가 있는 구역(`near`)에서, 새로 잰 줄을 받은 줄로 읽으면 쪽이 달리 갈리는지 본다. 저장본에 적힌 줄은 다시 열 때
-/// 받은 줄이 되고, rhwp는 새로 잰 줄(`layout_space_metrics`가 있다)과 달리 쪽 끝에서 쪽을 달리 가를 수 있다. 달라지면 받은 줄로 둔다.
+/// 받은 줄이 되고, rhwp는 새로 잰 줄(`layout_space_metrics`가 있다)과 달리 쪽 끝에서 쪽을 달리 가를 수 있다. 저장할 때처럼 쪽마다 되감아 놓고 보고
+/// ([`PerPage`]), 그래도 달라지면 받은 줄로 둔다.
 pub(super) fn count_as_saved(core: &mut DocumentCore, journal: &EditJournal, own: &[TextPos], near: &[u32]) -> Result<(), EngineError> {
     let held: BTreeSet<u32> = own.iter().filter(|at| at.cell.is_empty()).map(|at| at.section).chain(near.iter().copied()).filter(|s| !journal.refolded(*s)).collect();
-    let starts = |core: &DocumentCore| (0..core.page_count()).map(|page| page_start(core, page)).collect::<Vec<_>>();
+    let starts = |core: &DocumentCore| ((0..core.page_count()).map(|page| page_start(core, page)).collect::<Vec<_>>(), page_starts(core));
     for section in held {
         let s = section as usize;
         let Some(sec) = core.document().sections.get(s) else { continue };
@@ -270,20 +272,26 @@ pub(super) fn count_as_saved(core: &mut DocumentCore, journal: &EditJournal, own
             continue;
         }
         let pages = starts(core);
-        let turn = |core: &mut DocumentCore, f: &dyn Fn(&Frame, &mut Paragraph)| {
+        let turn = |core: &mut DocumentCore, back: bool| {
             again(core, &|core| {
                 let paras = &mut core.document_mut().sections[s].paragraphs;
-                was.iter().for_each(|(i, was)| f(was, &mut paras[*i]));
+                for (i, was) in &was {
+                    if back {
+                        was.put(&mut paras[*i]);
+                    } else {
+                        paras[*i].layout_space_metrics.clear();
+                        paras[*i].rebuilt_source_line_frame = false;
+                    }
+                }
                 core.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 개체를 놓은 줄"))
             })
         };
-        turn(core, &|_, p| {
-            p.layout_space_metrics.clear();
-            p.rebuilt_source_line_frame = false;
-        })?;
-        if starts(core) == pages {
-            turn(core, &|was, p| was.put(p))?;
-        }
+        let same = {
+            let mut saved = PerPage::new(core, |k, sec| k == section && rewinds(journal, k, sec));
+            turn(&mut saved, false)?;
+            starts(&saved) == pages
+        };
+        turn(core, same)?;
     }
     Ok(())
 }

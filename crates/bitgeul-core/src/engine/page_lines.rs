@@ -17,6 +17,7 @@ use rhwp::model::style::ParaShape;
 use rhwp::DocumentCore;
 use serde::Deserialize;
 
+use super::journal::EditJournal;
 use super::zone::has_columns;
 
 /// 쪽이 시작하는 줄: (본문 문단, 줄).
@@ -74,6 +75,13 @@ impl Drop for PerPage<'_> {
             sections[s].paragraphs[i].line_segs.iter_mut().zip(v).for_each(|(l, v)| l.vertical_pos = v);
         }
     }
+}
+
+/// 저장할 때 쪽마다 되감아 적을 구역인가. 손대지 않은 구역과, 쌓인 채 온 줄이 그대로인 구역은 받은 바이트 그대로이고, 고칠 때마다 되감아 둔 구역(`flow.rs`)은
+/// 화면에 보이는 자리 그대로 적는다.
+pub(super) fn rewinds(journal: &EditJournal, section: u32, sec: &Section) -> bool {
+    let flows = journal.turns.contains_key(&section) && !journal.refolded(section);
+    journal.section(section).is_some() && !flows && journal.piled.get(&section) != Some(&print(sec))
 }
 
 /// 받은 문서에서 자리가 쌓인 채 온 구역들. 저장 기준을 만들 때 정한다.
