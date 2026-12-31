@@ -102,10 +102,15 @@ pub(super) struct Shift {
     to: Vec<usize>,
     /// 병합본에 남아야 하는 O의 기록 수.
     kept: usize,
+    /// R1의 머리가 O의 것과 같아 바꿀 번호가 없다. 끝에 채움이 붙어 풀지 못하는 머리도 있다.
+    still: bool,
 }
 
 impl Shift {
-    pub(super) fn of(r0: &[u8], r: &[u8]) -> Option<Shift> {
+    pub(super) fn of(o: &[u8], r0: &[u8], r: &[u8]) -> Option<Shift> {
+        if r == o {
+            return Some(Shift { to: Vec::new(), kept: 0, still: true });
+        }
         let (r0, r) = (Info::read(r0)?, Info::read(r)?);
         let (mut to, mut kept, mut new) = (Vec::new(), 0, 0);
         for b in &r.bins {
@@ -115,12 +120,15 @@ impl Shift {
             }
             to.push(kept + new);
         }
-        Some(Shift { to, kept })
+        Some(Shift { to, kept, still: false })
     }
 
     /// `r`의 레코드가 적는 번호를 바꾼 것.
     pub(super) fn apply(&self, r: &[u8]) -> Option<Vec<u8>> {
         let mut out = r.to_vec();
+        if self.still {
+            return Some(out);
+        }
         for rec in parse_recs(r).ok()? {
             let Some((at, n)) = picture(rec.tag, r.get(rec.body..rec.end)?) else { continue };
             let Some(to) = self.to.get(n - 1) else { continue };
@@ -136,7 +144,7 @@ impl Shift {
 
 /// 병합본의 머리 `x`가 O의 것 `o`에서 위의 만큼만 달라졌는가. `r`은 번호를 바꾼 R1의 머리다.
 pub(super) fn info_ok(o: &[u8], r: &[u8], x: &[u8], shift: &Shift) -> bool {
-    o == x || judge(o, r, x, shift).unwrap_or(false)
+    o == x || !shift.still && judge(o, r, x, shift).unwrap_or(false)
 }
 
 fn judge(o: &[u8], r: &[u8], x: &[u8], shift: &Shift) -> Option<bool> {

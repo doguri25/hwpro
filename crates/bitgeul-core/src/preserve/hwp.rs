@@ -276,7 +276,8 @@ pub(crate) fn merge(
 
     let o_di = plain(&o, "/DocInfo", comp_o)?;
     let mut r_di = plain(&r, "/DocInfo", comp_r)?;
-    let slots = Slots::of(&base.docinfo_r0, &r_di)?;
+    // R1이 받은 문서 정보를 그대로 썼으면 번호도 그대로다(끝에 채움이 붙어 풀지 못하는 것도 있다).
+    let slots = if r_di == o_di { None } else { Slots::of(&base.docinfo_r0, &r_di)? };
     if let Some(s) = &slots {
         r_di = s.info(&base.docinfo_r0, &r_di)?;
     }

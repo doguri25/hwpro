@@ -1227,8 +1227,7 @@ fn a_number_inside_a_box_is_counted() {
     }
 }
 
-/// hwp에서 머리말을 지우면 그 안의 그림이 혼자 쓰던 묶음도 사라져 뒤 그림의 번호가 당겨진다. 뒤 그림이 잠긴 문단에 있으면 그 문단은
-/// 받은 바이트 그대로여야 하므로 고치기 전에 거절한다.
+/// hwp에서 머리말을 지우면 그 안의 그림이 혼자 쓰던 묶음도 사라진다. 저장본이 뒤 그림의 번호를 지키므로 뒤 그림이 잠긴 문단에 있어도 된다.
 #[test]
 fn dropping_one_with_a_picture_keeps_locked_pictures() {
     let o = |locked: bool| {
@@ -1246,16 +1245,15 @@ fn dropping_one_with_a_picture_keeps_locked_pictures() {
         });
         if locked { lock_paras(o, false, |i| i == 3) } else { o }
     };
-    let file = o(true);
-    let mut e = open(&file);
-    let at = enter(&mut e, 0, Header);
-    assert_eq!(code(e.apply(&[EditCmd::DropZone { at }], 0)), ErrorCode::PartLocked);
-    assert_untouched(&mut e, &file, "잠긴 그림");
-    // 잠긴 그림이 없으면 된다.
-    let mut e = open(&o(false));
-    let at = enter(&mut e, 0, Header);
-    e.apply(&[EditCmd::DropZone { at }], 0).expect("열린 그림");
-    saved_like_screen(&mut e, "열린 그림");
+    for (locked, what) in [(true, "잠긴 그림"), (false, "열린 그림")] {
+        let file = o(locked);
+        let mut e = open(&file);
+        let at = enter(&mut e, 0, Header);
+        e.apply(&[EditCmd::DropZone { at }], 0).expect(what);
+        saved_like_screen(&mut e, what);
+        undo(&mut e);
+        assert!(save(&mut e) == file, "{what}: 되돌리면 받은 바이트");
+    }
 }
 
 /// rhwp는 고친 hwp의 본문을 다른 규칙으로 놓는데(`session_edited`) 저장본을 다시 열면 그 규칙이 아니다. 머리말을 고친 화면은

@@ -1292,7 +1292,7 @@ fn hwp_sections(
     let names = section_names(&o).map_err(|_| BROKEN)?;
     let [o_info, r_info, x_info] = [(&o, comp_o), (&r, comp_r), (&x, comp_x)].map(|(s, comp)| plain(s, "/DocInfo", comp).map_err(|_| BROKEN));
     let (o_info, r_info, x_info) = (o_info?, r_info?, x_info?);
-    let shift = Shift::of(&base.docinfo_r0, &r_info).ok_or(BROKEN)?;
+    let shift = Shift::of(&o_info, &base.docinfo_r0, &r_info).ok_or(BROKEN)?;
     if !info_ok(&o_info, &shift.apply(&r_info).ok_or(BROKEN)?, &x_info, &shift) {
         return Err(VerifyFailure::Header);
     }
