@@ -1,0 +1,278 @@
+//! 본문의 위아래 화살표로 문서를 끝에서 끝까지 걷는다. 처음에서 아래만, 끝에서 위만 눌러도 반대쪽 끝에 닿고, 멈추거나 돌거나 보이는 줄과
+//! 표를 건너뛰지 않으며, 기억한 가로 자리는 그대로다. 시험 견본 모두와 까다로운 글에서 본다.
+//! `cargo test -p bitgeul-core --all-features --test caret_walk`
+#![cfg(feature = "testkit")]
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use bitgeul_core::config::CoreConfig;
+use bitgeul_core::engine::DocEngine;
+use bitgeul_core::protocol::{CaretRect, CellStep, DocStatus, EditCmd, Motion, TextPos};
+use bitgeul_core::session::DocManager;
+use bitgeul_core::testkit::*;
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::LineSeg;
+use rhwp::model::table::TablePageBreak;
+use rhwp::DocumentCore;
+
+/// 앱과 같은 길로 열어 핵심부에서 본다. 열리지 않는 견본(암호, 깨진 파일)이면 false.
+fn with(path: &Path, f: impl FnOnce(&mut DocEngine) + Send + 'static) -> bool {
+    let data = tempfile::tempdir().unwrap();
+    let mut cfg = CoreConfig::new(data.path().to_path_buf());
+    cfg.temp_roots = Vec::new();
+    let m = DocManager::with_config(Arc::new(cfg));
+    let s = m.open_path(path);
+    let s = m.wait_settled(&s.doc_id, Duration::from_secs(60)).unwrap();
+    let ready = matches!(s.status, DocStatus::Ready { .. });
+    if ready {
+        m.engine_for_test(&s.doc_id, f).unwrap_or_else(|e| panic!("{path:?}: {e:?}"));
+    }
+    ready
+}
+
+fn with_bytes(name: &str, bytes: &[u8], f: impl FnOnce(&mut DocEngine) + Send + 'static) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    assert!(with(&path, f), "{name}: 열리지 않음");
+}
+
+fn body(para: u32, offset: u32) -> TextPos {
+    TextPos { section: 0, para, offset, cell: Vec::new() }
+}
+
+/// 문단 1에 놓인 표의 칸 2.
+fn cell(offset: u32) -> TextPos {
+    TextPos { cell: vec![CellStep { control: 0, cell: 2, para: 0 }], ..body(1, offset) }
+}
+
+/// 한 줄에 있는가. 크기가 다른 글이 섞인 줄에서는 커서마다 위 끝이 다르다.
+fn level(a: &CaretRect, b: &CaretRect) -> bool {
+    a.page == b.page && (a.y + a.height).min(b.y + b.height) - a.y.max(b.y) > a.height.min(b.height) / 2.0
+}
+
+type Trail = Vec<(TextPos, Option<CaretRect>)>;
+
+/// 화면처럼 자리와 가로 자리를 이어 주며 더 가지 않을 때까지 누른다.
+fn walk(name: &str, e: &mut DocEngine, start: TextPos, x: Option<f32>, m: Motion) -> Trail {
+    let rect = e.caret_rect(&start).unwrap();
+    let (mut x, mut out, mut seen) = (x, vec![(start, rect)], HashSet::new());
+    loop {
+        let (at, from) = out.last().unwrap().clone();
+        let spot = |p: &TextPos, r: Option<CaretRect>| (format!("{p:?}"), r.map(|r| (r.page, r.y.round() as i32)));
+        assert!(seen.insert(spot(&at, from)), "{name} {m:?} {x:?}: 돈다 {at:?} {from:?}");
+        let to = e.move_caret(&at, m, x).unwrap();
+        if spot(&to.pos, to.rect) == spot(&at, from) {
+            return out;
+        }
+        let keeps = x.zip(to.preferred_x).is_none_or(|(a, b)| (a - b).abs() < 0.1);
+        assert!(keeps, "{name} {m:?}: 가로 자리가 {x:?}에서 {:?}로 바뀜 {at:?} → {:?}", to.preferred_x, to.pos);
+        x = to.preferred_x;
+        out.push((to.pos, to.rect));
+    }
+}
+
+/// 본문에 보이는 것 하나: 문단과, 그 글의 줄(그 줄의 첫 커서) 또는 거기 놓인 표(컨트롤 순번).
+#[derive(Debug)]
+struct Shown {
+    para: (u32, u32),
+    what: Result<CaretRect, u32>,
+}
+
+fn shown(e: &mut DocEngine) -> Vec<Shown> {
+    let sections = &e.core_for_test().document().sections;
+    let paras: Vec<((u32, u32), u32, Vec<u32>)> = (0u32..)
+        .zip(sections)
+        .flat_map(|(s, sec)| (0u32..).zip(&sec.paragraphs).map(move |(p, para)| ((s, p), para)))
+        .map(|(at, p)| {
+            let tables = (0u32..).zip(&p.controls).filter(|(_, c)| matches!(c, Control::Table(_))).map(|(i, _)| i).collect();
+            (at, p.text.chars().count() as u32, tables)
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (para, len, tables) in paras {
+        let at = |offset, cell| TextPos { section: para.0, para: para.1, offset, cell };
+        // 글 없이 표만 든 문단에는 줄이 없다.
+        if len > 0 || tables.is_empty() {
+            let mut last: Option<CaretRect> = None;
+            for o in (0..=len).step_by(if len > 400 { 7 } else { 1 }) {
+                let Some(r) = e.caret_rect(&at(o, Vec::new())).unwrap() else { continue };
+                if last.is_none_or(|l| !level(&l, &r)) {
+                    out.push(Shown { para, what: Ok(r) });
+                }
+                last = Some(r);
+            }
+        }
+        for control in tables {
+            if e.caret_rect(&at(0, vec![CellStep { control, cell: 0, para: 0 }])).unwrap().is_some() {
+                out.push(Shown { para, what: Err(control) });
+            }
+        }
+    }
+    out
+}
+
+fn passes(path: &Trail, s: &Shown) -> bool {
+    path.iter().filter(|(p, _)| (p.section, p.para) == s.para).any(|(p, r)| match &s.what {
+        Ok(line) => p.cell.is_empty() && r.is_some_and(|r| level(&r, line)),
+        Err(control) => p.cell.first().is_some_and(|c| c.control == *control),
+    })
+}
+
+fn reaches_both_ends(name: &str, e: &mut DocEngine) {
+    let all = shown(e);
+    for (from, m) in [(Motion::DocStart, Motion::Down), (Motion::DocEnd, Motion::Up)] {
+        let start = e.move_caret(&body(0, 0), from, None).unwrap().pos;
+        // 표로 끝나는 문서의 맨 끝에서는 커서가 그 표의 왼쪽 위에 그려진다. 표는 그 아래라 위로는 지나지 않는다.
+        let below = |s: &&Shown| m == Motion::Down || s.what.is_ok() || s.para != (start.section, start.para);
+        for x in [None, Some(300.0), Some(640.0)] {
+            let path = walk(name, e, start.clone(), x, m);
+            let missed: Vec<&Shown> = all.iter().filter(below).filter(|s| !passes(&path, s)).collect();
+            assert!(missed.is_empty(), "{name} {m:?} {x:?}: 지나지 않음 {:?}, 끝 {:?}", &missed[..missed.len().min(3)], path.last());
+        }
+    }
+}
+
+/// `dir`에 견본을 모두 적는다.
+fn samples(dir: &Path) -> Vec<PathBuf> {
+    let mut out = write_fixture_dir(dir).unwrap();
+    out.extend(write_e2e_fixtures(dir).unwrap());
+    let mut put = |name: String, bytes: Vec<u8>| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        out.push(path);
+    };
+    for hwpx in [false, true] {
+        let ext = if hwpx { "hwpx" } else { "hwp" };
+        let edit = |kind| if hwpx { edit_fixture_hwpx(kind) } else { edit_fixture(kind) };
+        let more = [
+            ("캡션", caption_table_fixture(hwpx)),
+            ("번호", numbered_fixture(hwpx)),
+            ("그림", picture_fixture(hwpx)),
+            ("칸 속 개체", inner_object_fixture(hwpx)),
+            ("긴 표", long_table_fixture(hwpx)),
+            ("쪽 넘는 표", paged_table_fixture(hwpx, 60)),
+            ("본문 밖", zone_fixture(hwpx)),
+            ("쪽 넘는 메모", paged_memo_fixture(hwpx)),
+            ("안쪽 칸 각주", cell_note_fixture(hwpx, true)),
+            ("안쪽 칸 미주", cell_endnote_fixture(hwpx, true)),
+            ("칸 글상자", cell_box_fixture(hwpx)),
+            ("글자처럼 놓인 표", inline_table(&edit(EditFixture::Table), hwpx)),
+            ("두 구역", edit(EditFixture::TwoSections)),
+            ("긴 문단", edit(EditFixture::LongParagraph)),
+            ("빈 문단 두 줄", wide_fixture(hwpx, 1, |d| {
+                // 빈 문단에 줄 정보가 둘이면 rhwp는 둘째 줄에서 떠나지 못한다.
+                let p = &mut d.document_mut().sections[0].paragraphs[5];
+                (p.text, p.char_offsets, p.char_count) = (String::new(), Vec::new(), 1);
+                p.line_segs.truncate(1);
+                p.line_segs.push(LineSeg { text_start: 1, ..p.line_segs[0].clone() });
+            })),
+        ];
+        more.into_iter().for_each(|(name, bytes)| put(format!("{name}.{ext}"), bytes));
+        SlotKind::ALL.into_iter().for_each(|k| put(format!("빈 틀 {k:?}.{ext}"), slot_fixture(hwpx, k)));
+    }
+    put("개체.hwp".into(), object_fixture(ObjectKind::Picture));
+    put("칸 개체.hwp".into(), cell_object_fixture());
+    put("칸 속 미주.hwp".into(), inner_endnote_fixture(1));
+    put("머리말 그림.hwp".into(), margin_picture_fixture());
+    put("머리말 글상자.hwp".into(), margin_box_fixture());
+    // 옛 문서의 기호는 다른 글자로 그려져 글자 네모를 읽지 못한다.
+    put("옛 기호.hwp".into(), wide_fixture(false, 1, |d| {
+        d.insert_text_native(0, 3, 0, "기호 \u{a806}\u{a807} 다음 줄\n둘째 줄\n셋째 줄").unwrap();
+        let doc = d.document_mut();
+        doc.header.version.build = 1;
+        doc.header.version.revision = 5;
+        doc.header.raw_data = None;
+        doc.sections[0].paragraphs[3].line_segs.clear();
+    }));
+
+    for (kind, wanted) in [("md_samples", "md"), ("odt_samples", "odt")] {
+        for f in std::fs::read_dir(Path::new("tests").join(kind)).unwrap().map(|f| f.unwrap().path()) {
+            if f.extension().is_some_and(|x| x == wanted) {
+                put(f.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&f).unwrap());
+            }
+        }
+    }
+    let long = "가나다라 마바사아 자차카타 파하. ".repeat(300);
+    let table = "| 가 | 나 |\n|---|---|\n| 다 | 라 |\n";
+    put("쪽 넘는 문단.md".into(), format!("앞\n\n{long}\n\n뒤\n").into_bytes());
+    put("표뿐.md".into(), table.into());
+    put("표로 시작하고 끝남.md".into(), format!("{table}\n가운데\n\n{table}").into_bytes());
+    put("여백.odt".into(), with_margins(&["앞", &long, "뒤"]));
+    std::fs::write(dir.join("점.png"), png_bytes(200, 300)).unwrap();
+    let pic = "![그림](점.png)";
+    put("그림.md".into(), format!("{pic}\n\n앞\n\n{pic}\n\n가운데\n\n{pic}\n{pic}\n\n뒤 {pic} 이어서\n\n---\n\n끝\n\n{pic}\n").into_bytes());
+    out
+}
+
+/// 쪽 여백을 정한 ODT. 쪽의 맨 아래(여백)를 눌러도 글이 나오지 않는다.
+fn with_margins(paras: &[&str]) -> Vec<u8> {
+    let text: String = paras.iter().map(|p| format!("<text:p>{p}</text:p>")).collect();
+    make_odt_with_styles(
+        &text,
+        "<office:styles/><office:automatic-styles><style:page-layout style:name=\"쪽\"><style:page-layout-properties \
+         xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" fo:page-width=\"21cm\" fo:page-height=\"29.7cm\" \
+         fo:margin-top=\"2cm\" fo:margin-bottom=\"2cm\" fo:margin-left=\"2cm\" fo:margin-right=\"2cm\"/></style:page-layout>\
+         </office:automatic-styles><office:master-styles><style:master-page style:name=\"Standard\" style:page-layout-name=\"쪽\"/>\
+         </office:master-styles>",
+    )
+}
+
+/// 확장자가 `exts`인 견본마다 걷는다. 걸은 문서 수.
+fn walk_samples(exts: &[&str]) -> usize {
+    let dir = tempfile::tempdir().unwrap();
+    let files = samples(dir.path());
+    let ours = files.iter().filter(|f| f.extension().is_some_and(|x| exts.iter().any(|e| x == *e)));
+    ours.filter(|f| {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        with(f, move |e| reaches_both_ends(&name, e))
+    })
+    .count()
+}
+
+#[test]
+fn every_hwp_sample_is_walked_from_end_to_end() {
+    assert!(walk_samples(&["hwp"]) >= 50);
+}
+
+#[test]
+fn every_hwpx_sample_is_walked_from_end_to_end() {
+    assert!(walk_samples(&["hwpx"]) >= 45);
+}
+
+#[test]
+fn every_markdown_and_odt_sample_is_walked_from_end_to_end() {
+    assert!(walk_samples(&["md", "odt"]) >= 25);
+}
+
+/// 쪽을 넘는 칸의 글도 줄마다 지나고, 커서는 지나는 줄에 그려진다.
+#[test]
+fn a_cell_over_the_page_is_walked_line_by_line() {
+    for (name, hwpx) in [("칸.hwp", false), ("칸.hwpx", true)] {
+        let mut core = DocumentCore::from_bytes(&edit_fixture(EditFixture::Table)).unwrap();
+        let sec = &mut core.document_mut().sections[0];
+        sec.raw_stream = None;
+        let Control::Table(t) = &mut sec.paragraphs[1].controls[0] else { panic!("표") };
+        t.page_break = TablePageBreak::CellBreak;
+        let bytes = if hwpx { core.export_hwpx_native() } else { core.export_hwp_native() }.unwrap();
+        with_bytes(name, &bytes, move |e| {
+            e.apply(&[EditCmd::InsertText { at: cell(0), text: "가나다라 마바사 ".repeat(500) }], 0).unwrap();
+            for (start, m) in [(cell(0), Motion::Down), (cell(4500), Motion::Up)] {
+                let path = walk(name, e, start, None, m);
+                let inside: Vec<_> = path.iter().filter(|(p, _)| p.cell == cell(0).cell).map(|(p, r)| (r.unwrap(), p.offset)).collect();
+                assert!(inside.len() > 60, "{name} {m:?}: {}", inside.len());
+                let pages: HashSet<u32> = inside.iter().map(|(r, _)| r.page).collect();
+                assert!(pages.len() > 1, "{name} {m:?}: {pages:?}");
+                for w in inside.windows(2) {
+                    let (a, b) = ((w[0].0.page, w[0].0.y, w[0].1), (w[1].0.page, w[1].0.y, w[1].1));
+                    let (a, b) = if m == Motion::Down { (a, b) } else { (b, a) };
+                    assert!((a.0, a.1) < (b.0, b.1) && a.2 < b.2 && b.2 - a.2 < 90, "{name} {m:?}: {a:?} → {b:?}");
+                }
+                assert!(path.last().unwrap().0.cell != cell(0).cell, "{name} {m:?}: 칸 밖으로");
+            }
+        });
+    }
+}

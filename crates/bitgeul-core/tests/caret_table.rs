@@ -160,14 +160,16 @@ fn walk(name: &str, e: &mut DocEngine, start: TextPos, x: Option<f32>, m: Motion
         let (at, from) = out.last().unwrap().clone();
         let to = e.move_caret(&at, m, x).unwrap();
         let rect = to.rect.unwrap_or_else(|| panic!("{name}: 커서가 없음 {:?}", to.pos));
-        if to.pos == at || (m == Motion::Down && to.pos.offset > at.offset && (rect.page, rect.y) == (from.page, from.y)) {
+        if to.pos == at || (m == Motion::Down && to.pos.cell == at.cell && to.pos.offset > at.offset && (rect.page, rect.y) == (from.page, from.y)) {
             return out;
         }
         if m == Motion::Up && at.cell.is_empty() && at.para == 0 && to.pos == body(0, 0) {
             return out;
         }
         let (a, b) = ((from.page, from.y), (rect.page, rect.y));
-        assert!(if m == Motion::Down { b > a } else { b < a }, "{name} {m:?}: {at:?} {a:?} → {:?} {b:?}", to.pos);
+        // 글 없이 표만 든 문단에 선 커서는 그 표의 왼쪽 위에 그려진다. 아래로 가면 바로 그 표의 첫 줄이다.
+        let enters = at.cell.is_empty() && !to.pos.cell.is_empty() && to.pos.para == at.para && b == a;
+        assert!(if m == Motion::Down { b > a || enters } else { b < a }, "{name} {m:?}: {at:?} {a:?} → {:?} {b:?}", to.pos);
         assert!(out.len() < 2000, "{name}: 끝나지 않는다");
         x = to.preferred_x;
         out.push((to.pos, rect));
@@ -270,8 +272,9 @@ fn walks_through(name: &str, e: &mut DocEngine, tables: usize, inner: bool) {
             keeps_columns(name, e, &path);
             let mut seen: Vec<u32> = path.iter().filter(|(p, _)| !p.cell.is_empty()).map(|(p, _)| p.para).collect();
             seen.dedup();
-            let first = usize::from(hosts(e).contains(&start.para));
-            assert_eq!(seen.len(), tables - first, "{name} {m:?} {x:?}: 지난 표 {seen:?}");
+            // 표로 끝나는 문서의 맨 끝에서는 그 표가 커서 아래에 있다.
+            let below = usize::from(m == Motion::Up && hosts(e).contains(&start.para));
+            assert_eq!(seen.len(), tables - below, "{name} {m:?} {x:?}: 지난 표 {seen:?}");
             if inner && x == Some(640.0) {
                 assert!(path.iter().any(|(p, _)| p.cell.len() == 2), "{name} {m:?}: 안쪽 표를 건너뜀 {path:?}");
             }

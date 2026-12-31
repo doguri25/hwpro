@@ -52,11 +52,10 @@ struct Object {
     line: Option<usize>,
 }
 
-/// 커서 하나와 그 줄의 위아래, 줄 번호.
+/// 커서 하나와 그 줄 번호.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Spot {
     pub rect: CaretRect,
-    pub line: (f32, f32),
     pub row: usize,
 }
 
@@ -654,10 +653,8 @@ impl ParaGlyphs {
     }
 
     fn spot(&self, x: f64, g: &Glyph) -> Spot {
-        let l = &self.lines[g.line];
         Spot {
             rect: CaretRect { page: self.page, x: x as f32, y: g.y as f32, height: g.height as f32 },
-            line: (l.top as f32, l.bottom as f32),
             row: g.line,
         }
     }
