@@ -565,8 +565,10 @@ impl Watched {
         let (mine, pages) = (self.clash(core)?, core.page_count());
         put_frames(core, s, first, &theirs)?;
         let rhwp = self.clash(core)?;
-        // 쪽 수가 달라지는 자리에서는 저장본을 다시 열었을 때 쪽이 달리 갈리는 문서가 있다.
-        let as_many = pages == core.page_count();
+        // 쪽 수가 달라지는 자리에서는 저장본을 다시 열었을 때 쪽이 달리 갈리는 문서가 있다. 그래도 그림을 지우거나 옮기거나 둘러싸기를 풀 때(`NoWorse`)는 받는다:
+        // 받지 않으면 그림이 떠난 자리에 좁은 줄과 늘어난 쪽이 남는다. rhwp의 줄대로면 글이 그림에 깔리는데 맞춘 줄은 그렇지 않을 때도 받는다.
+        let buried = |v: &[f64; 3]| v[1] > SLACK;
+        let as_many = pages == core.page_count() || weigh == Weigh::NoWorse || buried(&rhwp) && !buried(&mine);
         // 크게 나아지면 한 가지가 조금 더 겹치는 것(그림 끝이 표에 1px 닿는 따위)은 견딘다.
         let give = SLACK.max((rhwp.iter().sum::<f64>() - mine.iter().sum::<f64>()) / 10.0);
         let no_worse = as_many && mine.iter().zip(&rhwp).all(|(a, b)| *a <= b + give);

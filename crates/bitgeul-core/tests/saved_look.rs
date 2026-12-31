@@ -644,6 +644,58 @@ fn a_picture_turned_back_in_a_partly_lined_hwpx_looks_the_same_when_reopened() {
     }
 }
 
+/// 받은 문서의 앞쪽에 그림을 둘러싸기로 놓았다가 지우거나 글자처럼 되돌려 지우면 처음 화면으로 돌아온다. 지워서 쪽이 주는 자리에서는 그림을 비키던 좁은 줄과
+/// 늘어난 쪽이 남았다.
+#[test]
+fn a_picture_taken_out_leaves_the_document_as_it_was() {
+    let lines = [LONG; 30];
+    let hwpx = received_of(Lined::All, lines, 1_600);
+    let mut doc = rhwp::DocumentCore::from_bytes(&hwpx).unwrap();
+    let mut file = cfb::CompoundFile::open(Cursor::new(doc.export_hwp_with_adapter().unwrap())).unwrap();
+    let _ = file.remove_stream("/RhwpLineSegTags");
+    file.flush().unwrap();
+    for (kind, bytes) in [("hwpx", hwpx), ("hwp", file.into_inner().into_inner())] {
+        let first = svgs(&mut Doc::open(&bytes).e);
+        for size in [SMALL, BIG] {
+            for host in [2u32, 5, 12] {
+                for how in ["지움", "옮긴 뒤", "글자처럼 뒤"] {
+                    let name = format!("{kind} {size:?} {host} {how}");
+                    let mut d = Doc::open(&bytes);
+                    d.turned(host, size);
+                    match how {
+                        "옮긴 뒤" => d.moved(host, 5_000, 2_000),
+                        "글자처럼 뒤" => {
+                            let target = d.drawn(host, false);
+                            d.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Inline) });
+                        }
+                        _ => {}
+                    }
+                    let target = d.drawn(host, how == "글자처럼 뒤");
+                    d.run(EditCmd::DeletePicture { target });
+                    assert_eq!(look(&svgs(&mut d.e)), look(&first), "{name}: 처음 화면");
+                    d.saved(&name);
+                }
+            }
+        }
+    }
+}
+
+/// 새 문서의 쪽 가운데에 큰 그림을 넣고 둘러싸기로 바꾼다. 비켜 놓은 줄이 쪽을 늘리는 자리에서는 rhwp의 줄이 그대로 남아 글이 그림 밑에 깔렸다.
+#[test]
+fn a_picture_that_adds_a_page_does_not_cover_the_text() {
+    for (kind, blank) in blanks() {
+        for n in [40, 41, 43] {
+            for (host, size) in [(23u32, BIG), (24, SMALL), (4, SMALL)] {
+                let name = format!("{kind} {n} {host} {size:?}");
+                let mut d = Doc::open(&blank);
+                d.lines([LONG; 43].into_iter().take(n));
+                d.turned(host, size);
+                d.clear(&name);
+            }
+        }
+    }
+}
+
 /// 줄 없는 문단이 섞인 hwpx에서 둘러싸기 그림 옆에 글을 치면, 옆에 있던 문단이 그림 아래로 밀려나 다시 넓어진다. 그 줄이 적히지 않으면 저장본에 받은 좁은
 /// 줄이 남아 뒤의 글이 밀리고, 쪽 수가 달라져 저장이 거절되었다.
 #[test]
