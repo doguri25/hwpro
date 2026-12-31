@@ -5,11 +5,11 @@
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CellRange, CellStep, DocFormat, EditCmd, HeadSet, ParaProps, PicRef, Placement, TextPos};
+use bitgeul_core::protocol::{CellRange, CellStep, CharProps, DocFormat, EditCmd, HeadSet, ParaProps, PicRef, Placement, TextPos};
 use bitgeul_core::testkit::{clear_synth_lines, e2e_pictures_fixture, edit_fixture, EditFixture, format_fixture_with, marked, png_bytes, svgs};
 
 const LONG: &str = "우리 학교는 이번 학기에 여러 행사를 준비하고 있으며 자세한 일정과 준비물은 아래 표와 같으니 꼭 확인하여 주시기 바랍니다. 궁금한 점은 담임 선생님께 물어보십시오.";
@@ -453,6 +453,72 @@ fn a_received_hwpx_keeps_its_places_when_reopened() {
             }
         }
     }
+}
+
+/// 줄 묶음이 문단의 맨 끝이 아닌 hwpx. 뒤에 주석이나 글 묶음이 오거나(python-hwpx로 글을 덧붙인 파일) 맨 앞에 있다. 그런 문단보다 위를 고치면 받은 묶음을 두고
+/// 하나를 더 끼워 저장이 거절되었다.
+#[test]
+fn lines_followed_by_more_are_replaced_where_they_are() {
+    const END: &str = "</hp:linesegarray>";
+    let plain = received(Lined::All, 24);
+    let run = "<hp:run charPrIDRef=\"0\"><hp:t>덧붙인 글</hp:t></hp:run>";
+    // 위 문단의 줄이 늘면 뒤의 모든 문단의 줄 자리가 바뀐다.
+    for (kind, more) in [("주석", "<!-- 덧붙임 -->"), ("글 묶음", run), ("맨 앞", "")] {
+        for some in [false, true] {
+            let mut count = 0;
+            let bytes = with_section(&plain, |xml| {
+                let mut out = String::new();
+                for (i, p) in xml.split_inclusive("</hp:p>").enumerate() {
+                    let at = p.find("<hp:linesegarray>").zip(p.find(END).map(|e| e + END.len())).filter(|_| i > 0 && (!some || i == 12));
+                    let Some((from, to)) = at else {
+                        out += p;
+                        continue;
+                    };
+                    count += 1;
+                    let head = p.find("<hp:run").unwrap();
+                    out += &match kind {
+                        "맨 앞" => [&p[..head], &p[from..to], &p[head..from], &p[to..]].concat(),
+                        _ => [&p[..to], more, &p[to..]].concat(),
+                    };
+                }
+                out
+            });
+            assert_eq!(count, if some { 1 } else { 23 }, "{kind}");
+            for what in ["엔터", "긴 글", "지우기", "글자 크기", "표", "글자처럼", "둘러싸기"] {
+                let name = format!("{kind} {some} {what}");
+                let mut d = Doc::open(&bytes);
+                match what {
+                    "엔터" => d.run(EditCmd::SplitParagraph { at: at(5, 3) }),
+                    "긴 글" => d.run(text(5, 3, LONG)),
+                    "지우기" => d.run(EditCmd::DeleteRange { from: at(5, 0), to: at(6, 0) }),
+                    "글자 크기" => d.run(EditCmd::FormatChars { start: at(5, 0), end: at(5, 3), props: CharProps { size: Some(2_000), ..Default::default() } }),
+                    "표" => d.run(EditCmd::TableCreate { at: at(5, 0), rows: 3, cols: 3 }),
+                    "글자처럼" => d.picture(5, 0, SMALL, Placement::Inline),
+                    _ => d.picture(5, 0, SMALL, Placement::Wrap),
+                }
+                d.saved(&name);
+                d.undone(&name, &bytes);
+            }
+        }
+    }
+}
+
+/// 첫 구역의 XML을 고친 hwpx.
+fn with_section(bytes: &[u8], f: impl FnOnce(&str) -> String) -> Vec<u8> {
+    const NAME: &str = "Contents/section0.xml";
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let xml = std::io::read_to_string(zip.by_name(NAME).unwrap()).unwrap();
+    let (xml, mut out) = (f(&xml), zip::ZipWriter::new(Cursor::new(Vec::new())));
+    for i in 0..zip.len() {
+        let file = zip.by_index_raw(i).unwrap();
+        if file.name().unwrap() == NAME {
+            out.start_file(NAME, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(xml.as_bytes()).unwrap();
+        } else {
+            out.raw_copy_file(file).unwrap();
+        }
+    }
+    out.finish().unwrap().into_inner()
 }
 
 /// 둘러싸기 그림이 이미 있는 받은 hwpx에서 그 옆의 문단에 그림을 하나 더 놓는다. rhwp가 놓은 줄은 그릴 때마다 옆을 다시 잴 때만 그림을 비키고, 적힌
