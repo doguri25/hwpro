@@ -32,7 +32,7 @@ use super::clash::{self, Area, Look};
 use super::deco;
 use super::edit::rhwp_err;
 use super::error::EngineError;
-use super::format::{seg_advance, seg_end, shift_following, Frame};
+use super::format::{seg_advance, seg_end, Frame};
 use super::host_row::line_of;
 use super::journal::EditJournal;
 use super::like_saved::{came_bare, came_lines, came_offset, kept, loses_marks, omitted, reopened, writes_lines};
@@ -345,7 +345,7 @@ impl Beside {
         }
         let paras = &mut core.document_mut().sections[s].paragraphs;
         frames().zip(&mut paras[first..]).for_each(|(f, p)| f.put(p));
-        shift_following(&mut paras[end..], next, self.next);
+        follow(&mut paras[end..], next, self.next);
         for (p, was) in paras[end..].iter_mut().zip(&self.stored) {
             let Some(by) = was.zip(offset(p)).map(|(was, now)| was.saturating_sub(now)) else { continue };
             pull(p, by);
@@ -751,9 +751,9 @@ impl Watched {
             let last = |list: &[Paragraph], end: i32| list.iter().rev().find_map(seg_end).unwrap_or(end);
             let from = last(spilt, old);
             spilt.iter_mut().zip(&self.beyond.0).for_each(|(p, was)| Frame::of(was).put(p));
-            shift_following(spilt, Some(last(was, new)), Some(new));
+            follow(spilt, Some(last(was, new)), Some(new));
             let to = last(spilt, new);
-            shift_following(rest, Some(from), Some(to));
+            follow(rest, Some(from), Some(to));
         }
         if changed {
             core.refresh_section_native(s).map_err(rhwp_err("그림 옆 줄 맞추기"))?;
@@ -1153,6 +1153,23 @@ pub(super) fn slide(p: &mut Paragraph, to: i32) {
     let here = turns(p);
     let stored = p.source_line_seg_vertical_pos.iter_mut().flatten().take(here);
     p.line_segs.iter_mut().take(here).map(|l| &mut l.vertical_pos).chain(stored).for_each(|y| *y = y.saturating_add(by));
+}
+
+/// 앞 문단의 줄 끝이 `was`에서 `now`로 바뀐 만큼 뒤 문단들의 줄을 민다. 새 쪽이나 단에서 시작하는 문단과, 문단 안에서 다음 쪽으로 넘어간 줄부터는 자리를
+/// 다시 세므로 그대로 둔다. `format::shift_following`은 넘어간 줄까지 민다(rhwp가 표의 줄을 맞출 때 하는 셈).
+fn follow(rest: &mut [Paragraph], was: Option<i32>, now: Option<i32>) {
+    let Some((mut end, by)) = was.zip(now).map(|(was, now)| (was, now.saturating_sub(was))).filter(|(_, by)| *by != 0) else { return };
+    for p in rest {
+        let Some((y, last)) = top(p).zip(seg_end(p)) else { continue };
+        if y < end {
+            return;
+        }
+        end = last;
+        slide(p, y.saturating_add(by));
+        if turns(p) < p.line_segs.len() {
+            return;
+        }
+    }
 }
 
 /// `k`번 문단이 가질 줄 배치. 지금 것을 그대로 두려면 `None`이다. 세로 자리는 부르는 쪽이 맞춘다.

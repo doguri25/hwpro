@@ -644,6 +644,42 @@ fn a_picture_turned_back_in_a_partly_lined_hwpx_looks_the_same_when_reopened() {
     }
 }
 
+/// 줄 없는 문단이 섞였고 글이 여러 쪽에 걸친 hwpx. 문단마다 두 줄이고 줄은 `step`씩 내려간다. `turn`번 문단에서 쪽을 나눈다.
+fn pages_partly_lined(step: i32, turn: Option<usize>) -> Vec<u8> {
+    let mut doc = rhwp::DocumentCore::from_bytes(&received_of(Lined::All, [LONG; 60], 1_600)).unwrap();
+    let mut y = 0;
+    for (i, p) in doc.document_mut().sections[0].paragraphs.iter_mut().enumerate() {
+        if turn == Some(i) {
+            (p.column_type, y) = (rhwp::model::paragraph::ColumnBreakType::Page, 0);
+        }
+        for l in &mut p.line_segs {
+            y = if y + 1_000 > 65_000 { 0 } else { y };
+            (l.vertical_pos, l.line_spacing) = (y, step - 1_000);
+            y += step;
+        }
+        if i % 7 == 3 {
+            p.line_segs.clear();
+        }
+    }
+    without_entries(&doc.export_hwpx_native().unwrap(), "META-INF/rhwp-hwp5-origin")
+}
+
+/// 줄 없는 문단이 섞인 hwpx의 앞쪽에 그림을 놓는다. 뒤 문단을 밀 때 문단 안에서 다음 쪽으로 넘어간 줄까지 밀어 자리가 쪽의 처음을 벗어났고, 다시 연 쪽 수가
+/// 말없이 달라졌다.
+#[test]
+fn a_picture_above_a_paragraph_that_crosses_a_page_keeps_the_pages_when_reopened() {
+    for (turn, hosts) in [(None, vec![5, 12, 18]), (Some(2), vec![3]), (Some(6), vec![7]), (Some(15), vec![16])] {
+        let bytes = pages_partly_lined(1_600, turn);
+        for (host, size) in hosts.into_iter().flat_map(|h| [(h, SMALL), (h, BIG)]) {
+            let name = format!("쪽 나눔 {turn:?} 그림 {host} {size:?}");
+            let mut d = Doc::open(&bytes);
+            d.turned(host, size);
+            d.saved(&name);
+            d.undone(&name, &bytes);
+        }
+    }
+}
+
 /// 받은 문서의 앞쪽에 그림을 둘러싸기로 놓았다가 지우거나 글자처럼 되돌려 지우면 처음 화면으로 돌아온다. 지워서 쪽이 주는 자리에서는 그림을 비키던 좁은 줄과
 /// 늘어난 쪽이 남았다.
 #[test]
