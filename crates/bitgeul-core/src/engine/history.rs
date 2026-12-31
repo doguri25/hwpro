@@ -48,6 +48,7 @@ use super::quick;
 use super::renote;
 use super::rich::{Carry, NextLook};
 use super::seam::{self, Seam};
+use super::spill::{self, Spilt};
 use crate::protocol::{CaretSpot, ControlShift, EditCmd, ErrorCode, PicName, TextPos};
 
 pub const UNDO_MAX_GROUPS: usize = 200;
@@ -286,6 +287,7 @@ impl UndoStack {
                 }
                 top.starts.push((top.items.len(), new.before.seam().cloned()));
                 top.items.extend(new.items);
+                spill::absorb(&mut top.before.spilt, new.before.spilt);
                 (top.after, top.carry) = (new.after, new.carry);
                 top.last_ms = new.last_ms;
             }
@@ -540,6 +542,13 @@ impl UndoStack {
         self.undo.push(Group { items: fresh, ..group });
         self.enforce_limits(core);
         Ok(Some(caret))
+    }
+
+    /// 방금 다시 한 묶음이 쪽을 넘겨 다시 접은 줄들의 앞 모습(`spill.rs`). 되돌린 뒤에는 비어 있다.
+    pub(crate) fn keep_spilt(&mut self, spilt: Vec<Spilt>) {
+        if let Some(top) = self.undo.last_mut() {
+            spill::absorb(&mut top.before.spilt, spilt);
+        }
     }
 
     /// 방금 되돌린 묶음(다시 할 묶음의 맨 위)을 기록에서 뺀다(그려 볼 수 없는 그림 넣기를 거둘 때, M3c).

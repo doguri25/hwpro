@@ -87,6 +87,7 @@ pub mod save;
 mod seam;
 pub(crate) mod seen;
 pub(crate) mod slot;
+mod spill;
 mod slot_mark;
 mod slot_tour;
 pub mod style;
@@ -663,7 +664,7 @@ impl DocEngine {
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
         sections.sort_unstable();
         sections.dedup();
-        let before = Before::of(&self.core, &self.journal, &sections, cmds);
+        let mut before = Before::of(&self.core, &self.journal, &sections, cmds);
         let caret_before = edit::start_pos(first);
         // 새 표·표 지우기는 잠긴 곳이 있는 문서에서 실행 뒤 병합을 돌려 본다(`side_effect_check`). 막히면 이 사본으로
         // 되돌린다(조각 되돌리기는 다른 문단의 부작용을 되살리지 못한다).
@@ -781,6 +782,7 @@ impl DocEngine {
             // 명령은 모두 들어갔다. 조판만 실패한 것이라 기록은 남기고 로그만 한다.
             eprintln!("빛글: 배치 끝내기 실패: {}", e.detail);
         }
+        before.spilt = std::mem::take(&mut self.journal.spilt);
         if !self.journal.recount.is_empty() {
             // 남은 번호를 셀 수 없다. 저장이 막힐 번호를 남기지 않는다.
             if let Some((copy, _)) = side_snap {
@@ -1371,6 +1373,10 @@ impl DocEngine {
         };
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 되돌리기 배치 끝내기 실패: {}", e.detail);
+        }
+        let spilt = std::mem::take(&mut self.journal.spilt);
+        if redo {
+            self.history.keep_spilt(spilt);
         }
         self.journal.renumbered.clear();
         if sets_page && matches!(result, Ok(Some(_))) {

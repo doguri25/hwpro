@@ -32,6 +32,7 @@ use super::like_saved::{self, Pages};
 use super::page_fit::MADE;
 use super::picture::is_picture_cmd;
 use super::seam::Seam;
+use super::spill::{self, Crossed, Spilt};
 use super::swap::width;
 use super::table::height::set_total;
 use super::table::is_table_cmd;
@@ -60,6 +61,9 @@ pub(crate) struct Before {
     own: Vec<(TextPos, Frame)>,
     /// 고칠 구역의 줄마다의 자리(`flow.rs`).
     flow: Vec<flow::Kept>,
+    /// 고칠 구역에서 개체 옆의 글이 쪽을 넘어가 있던 자리와, 배치 끝에서 다시 접은 줄들의 앞 모습(`spill.rs`).
+    crossed: Vec<Crossed>,
+    pub(super) spilt: Vec<Spilt>,
 }
 
 /// 명령들이 가리키는 문단.
@@ -88,7 +92,9 @@ impl Before {
         let cells = CellFrames::of(core, &map, cmds.clone());
         let mut rows: Vec<HostRow> = Vec::new();
         let frame = |at: TextPos| walk(core, at.section, at.para, &at.cell).map(Frame::of).map(|f| (at, f));
-        let own = own(cmds.clone()).into_iter().filter_map(frame).collect();
+        let own: Vec<(TextPos, Frame)> = own(cmds.clone()).into_iter().filter_map(frame).collect();
+        let first = |s: u32| cmds.clone().into_iter().map(host_pos).filter(|at| at.section == s).map(|at| at.para as usize).min();
+        let crossed = reach.iter().filter_map(|s| Some(Crossed::of(core, journal, *s, first(*s)?))).collect();
         for pos in cmds.into_iter().map(host_pos) {
             if !rows.iter().rev().any(|r| r.holds(&pos)) {
                 rows.extend(HostRow::of(core, &pos));
@@ -98,7 +104,7 @@ impl Before {
         sections.sort_unstable();
         sections.dedup();
         let stood = sections.into_iter().map(|s| (s, stood(core, s))).collect();
-        Before { map, rows, stood, bands, marks, pages, cells, tall, own, flow }
+        Before { map, rows, stood, bands, marks, pages, cells, tall, own, flow, crossed, spilt: Vec::new() }
     }
 
     /// 이 요청이 시작할 때 이어 넣던 자리.
@@ -117,13 +123,13 @@ impl Before {
         };
         let flow = self.flow.iter().filter_map(|k| k.watch(core)).collect();
         if self.rows.is_empty() {
-            return Watch { own, bands, marks, pages: self.pages.clone(), tall: self.tall.clone(), flow, ..Watch::default() };
+            return Watch { own, bands, marks, pages: self.pages.clone(), tall: self.tall.clone(), flow, crossed: self.crossed.clone(), ..Watch::default() };
         }
         let reaches = |c: &&EditCmd| !deco::only(c) && (note_make::is_note_cmd(c) || in_table(core, &host_pos(c)));
         let mut cells: Vec<TextPos> = cmds.into_iter().filter(reaches).map(host_pos).collect();
         cells.dedup_by_key(|at| (at.section, at.para));
         let rows = self.rows.iter().filter(|r| cells.iter().any(|at| r.holds(at)));
-        Watch { rows: rows.filter_map(|r| Seen::of(core, r.clone(), None)).collect(), lost: false, bands, marks, pages: self.pages.clone(), tall: self.tall.clone(), own, flow }
+        Watch { rows: rows.filter_map(|r| Seen::of(core, r.clone(), None)).collect(), lost: false, bands, marks, pages: self.pages.clone(), tall: self.tall.clone(), own, flow, crossed: self.crossed.clone() }
     }
 
     /// 역연산을 모두 한 뒤에 부른다. 적어 둔 값을 그대로 놓으므로 배치 끝에서 맞출 것이 없다.
@@ -159,6 +165,10 @@ impl Before {
                 eprintln!("빛글: 표가 놓인 줄 되돌리기 실패: {}", e.detail);
             }
         }
+        // 이어 친 글의 뒤 명령이 적은 것일 수 있어, 처음 것을 놓는 둘레보다 먼저 놓는다.
+        if let Err(e) = spill::put(core, &self.spilt) {
+            eprintln!("빛글: 쪽을 넘은 줄 되돌리기 실패: {}", e.detail);
+        }
         for band in &self.bands {
             if let Err(e) = band.put(core) {
                 eprintln!("빛글: 그림 옆 줄 되돌리기 실패: {}", e.detail);
@@ -188,7 +198,7 @@ impl Before {
 
 impl From<JournalSnapshot> for Before {
     fn from(map: JournalSnapshot) -> Before {
-        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), marks: Vec::new(), pages: Pages::default(), cells: CellFrames::default(), tall: Vec::new(), own: Vec::new(), flow: Vec::new() }
+        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), marks: Vec::new(), pages: Pages::default(), cells: CellFrames::default(), tall: Vec::new(), own: Vec::new(), flow: Vec::new(), crossed: Vec::new(), spilt: Vec::new() }
     }
 }
 
@@ -210,6 +220,8 @@ pub(crate) struct Watch {
     own: Own,
     /// 배치를 시작하기 전의 줄들(`flow.rs`).
     flow: Vec<flow::Was>,
+    /// 배치를 시작하기 전에 쪽을 넘어가 있던 개체 옆의 글(`spill.rs`).
+    crossed: Vec<Crossed>,
 }
 
 /// 요청의 명령이 가리키는 문단들(`band::keep_own`).
@@ -224,10 +236,10 @@ struct Own {
 
 impl Watch {
     /// `at`에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것. `held`는 조합을 시작하기 전의 표들이다.
-    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>, flow: Option<&flow::Kept>) -> Watch {
+    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>, flow: Option<&flow::Kept>, crossed: Crossed) -> Watch {
         let row = HostRow::of(core, at).filter(|_| in_table(core, at));
         let bands = beside.and_then(|b| b.watch(core)).into_iter().collect();
-        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect(), own: Own::default(), flow: flow.and_then(|f| f.watch(core)).into_iter().collect() }
+        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect(), own: Own::default(), flow: flow.and_then(|f| f.watch(core)).into_iter().collect(), crossed: vec![crossed] }
     }
 
     /// 명령을 하기 전에 부른다.
@@ -661,12 +673,23 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     if done.is_ok() {
         done = pages.settle(core, journal);
     }
-    if done.is_ok() && own.objects {
-        let near: Vec<u32> = bands.iter().map(Watched::section).collect();
-        done = like_saved::count_as_saved(core, journal, &own.paras, &near);
-    }
-    if done.is_ok() {
-        done = flow::settle(core, journal, &watch.flow);
+    let near: Vec<u32> = bands.iter().map(Watched::section).collect();
+    let crossed = std::mem::take(&mut watch.crossed);
+    // 넘어간 줄을 다시 접으면 뒤 쪽이 달라지고, 쪽을 다시 정하면 넘어간 줄이 달라질 수 있다.
+    for round in 0..4 {
+        let turned = done.is_ok() && spill::settle(core, journal, &bands, &crossed).unwrap_or_else(|e| {
+            eprintln!("빛글: 쪽을 넘은 줄 다시 접기 실패: {}", e.detail);
+            false
+        });
+        if round > 0 && !turned {
+            break;
+        }
+        if done.is_ok() && own.objects {
+            done = like_saved::count_as_saved(core, journal, &own.paras, &near);
+        }
+        if done.is_ok() {
+            done = flow::settle(core, journal, &watch.flow);
+        }
     }
     watch.flow.clear();
     journal.watch = watch;

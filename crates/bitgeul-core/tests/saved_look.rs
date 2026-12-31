@@ -103,6 +103,26 @@ impl Doc {
         self.run(EditCmd::InsertPicture { at: at(para, offset), name, width: Some(w), height: Some(h), placement });
     }
 
+    /// 문단 처음에 둘러싸기 그림이나 글상자를 놓는다.
+    fn object(&mut self, para: u32, (width, height): (u32, u32), boxed: bool) {
+        if boxed {
+            self.run(EditCmd::InsertBox { at: at(para, 0), width, height, placement: Placement::Wrap });
+        } else {
+            self.picture(para, 0, (width, height), Placement::Wrap);
+        }
+    }
+
+    /// 둘러싸기 개체가 든 첫 문단.
+    fn host(&self) -> u32 {
+        let paras = &self.e.core_for_test().document().sections[0].paragraphs;
+        paras.iter().position(|p| p.controls.iter().any(floating)).unwrap() as u32
+    }
+
+    fn object_at(&self, para: u32) -> PicRef {
+        let list = &self.e.core_for_test().document().sections[0].paragraphs[para as usize].controls;
+        PicRef { section: 0, para, cell: vec![], control: list.iter().position(floating).unwrap() as u32 }
+    }
+
     /// 앱처럼 그림을 글자처럼 넣은 뒤 둘러싸기로 바꾼다.
     fn turned(&mut self, para: u32, size: (u32, u32)) {
         self.picture(para, 0, size, Placement::Inline);
@@ -142,10 +162,73 @@ impl Doc {
         saved
     }
 
+    /// 본문의 글자가 모두 화면에 그려졌는지 본다. 번호와 글머리표가 더 그려지므로 한글만 센다.
+    fn whole(&mut self, name: &str) {
+        assert_eq!(drawn(&mut self.e), written(&self.e), "{name}: 그려진 글자 수와 글의 글자 수");
+    }
+
+    /// 명령 하나를 하고, 글자가 모두 보이는지와 저장해 다시 연 모습이 같은지 본다. 되돌리면 하기 전과, 다시 하면 한 뒤와 줄까지 같다.
+    fn step(&mut self, name: &str, cmd: EditCmd) {
+        let before = rows(&self.e);
+        self.run(cmd);
+        self.whole(name);
+        self.saved(name);
+        let after = rows(&self.e);
+        self.e.undo(self.now).unwrap().unwrap();
+        assert!(rows(&self.e) == before, "{name}: 되돌린 줄\n{}", apart(&before, &rows(&self.e)));
+        self.whole(&format!("{name}, 되돌린 뒤"));
+        self.e.redo(self.now).unwrap().unwrap();
+        assert!(rows(&self.e) == after, "{name}: 다시 한 줄\n{}", apart(&after, &rows(&self.e)));
+    }
+
     fn undone(&mut self, name: &str, bytes: &[u8]) {
         while self.e.undo(u64::MAX / 2).unwrap().is_some() {}
         assert!(marked::save(&mut self.e).unwrap() == bytes, "{name}: 되돌린 저장본");
     }
+}
+
+fn floating(c: &rhwp::model::control::Control) -> bool {
+    use rhwp::model::control::Control;
+    match c {
+        Control::Picture(p) => !p.common.treat_as_char,
+        Control::Shape(s) => !s.common().treat_as_char,
+        _ => false,
+    }
+}
+
+/// 명령이 고치는 첫 문단.
+fn start_of(cmd: &EditCmd) -> u32 {
+    match cmd {
+        EditCmd::InsertText { at, .. } | EditCmd::SplitParagraph { at } | EditCmd::JoinWithPrevious { at } => at.para,
+        EditCmd::DeleteRange { from, .. } => from.para,
+        _ => 0,
+    }
+}
+
+fn hangul(s: &str) -> usize {
+    s.chars().filter(|c| ('가'..='힣').contains(c)).count()
+}
+
+/// 화면에 그려진 한글의 수.
+fn drawn(e: &mut DocEngine) -> usize {
+    svgs(e).iter().flat_map(|page| tags(page, "text")).map(|t| hangul(t.split('>').nth(1).unwrap_or("").split('<').next().unwrap_or(""))).sum()
+}
+
+/// 본문에 적힌 한글의 수.
+fn written(e: &DocEngine) -> usize {
+    e.core_for_test().document().sections.iter().flat_map(|s| &s.paragraphs).map(|p| hangul(&p.text)).sum()
+}
+
+/// 본문의 줄마다 (문단, 글 자리, 세로 자리, 왼쪽, 너비).
+fn rows(e: &DocEngine) -> Vec<(usize, u32, i32, i32, i32)> {
+    let paras = e.core_for_test().document().sections[0].paragraphs.iter().enumerate();
+    paras.flat_map(|(i, p)| p.line_segs.iter().map(move |l| (i, l.text_start, l.vertical_pos, l.column_start, l.segment_width))).collect()
+}
+
+/// 달라진 줄 몇 개.
+fn apart<T: PartialEq + std::fmt::Debug>(want: &[T], got: &[T]) -> String {
+    let only = |a: &[T], b: &[T]| a.iter().filter(|x| !b.contains(x)).take(6).map(|x| format!("{x:?}")).collect::<Vec<_>>();
+    format!("  바랐던 것만 {:?}\n  나온 것만 {:?}", only(want, got), only(got, want))
 }
 
 /// `<name …>` 요소들. 속성 앞에 빈칸을 둔다.
@@ -226,12 +309,143 @@ fn a_headed_paragraph_beside_a_picture_looks_the_same_when_reopened() {
                             }
                         }
                         d.saved(&name);
-                        // 쪽 끝에 놓인 큰 그림은 옆의 글이 다음 쪽으로 넘어가야 해서 재지 못한다. 전부터 있던 한계다.
-                        if (above, wh) != (34, BIG) {
-                            d.clear(&name);
+                        // 개요 번호는 "가."처럼 한글이라 셀 수 없다.
+                        if !matches!(head, Head::Outline(_)) {
+                            d.whole(&name);
                         }
+                        d.clear(&name);
                         d.undone(&name, &blank);
                     }
+                }
+            }
+        }
+    }
+}
+
+/// 쪽의 끝에 놓인 개체 옆의 글이 다음 쪽으로 넘어간 뒤에 하는 일들. `host`는 개체가 든 문단이다.
+fn after_crossing(host: u32) -> Vec<(&'static str, EditCmd)> {
+    vec![
+        ("위에 글", text(host - 3, 0, LONG)),
+        ("위에 엔터", EditCmd::SplitParagraph { at: at(host - 2, 2) }),
+        ("위 글 지우기", EditCmd::DeleteRange { from: at(host - 3, 0), to: at(host - 3, len(LONG)) }),
+        ("개체 문단에 글", text(host + 1, 3, LONG)),
+        ("뒤 문단에 글", text(host + 2, 3, SHORT)),
+        ("위 문단 잇기", EditCmd::JoinWithPrevious { at: at(host - 1, 0) }),
+        ("위 문단들 지우기", EditCmd::DeleteRange { from: at(3, 0), to: at(8, 2) }),
+    ]
+}
+
+/// 쪽의 끝에 놓인 개체 옆의 줄이 다음 쪽으로 넘어가면 거기에는 개체가 없으므로 한/글처럼 전폭이다. 좁은 채로 두면 rhwp는 그 문단을 전폭으로 다시 접으면서도
+/// 넘어간 줄의 번호로 그려, 접은 뒤의 줄 수를 넘은 글이 화면에서 사라졌다.
+#[test]
+fn text_pushed_past_the_page_from_beside_an_object_is_all_shown() {
+    let long = [LONG, LONG, LONG].join(" ");
+    for (format, blank) in blanks() {
+        for above in [31u32, 33, 34, 36] {
+            for (shape, tail) in [("한 문단", vec![long.as_str()]), ("두 문단", vec![LONG, LONG]), ("여러 문단", vec![LONG, SHORT, LONG, SHORT, LONG, LONG])] {
+                for boxed in [false, true] {
+                    let name = format!("{format} 앞 {above} {shape} 글상자 {boxed}");
+                    let mut d = Doc::open(&blank);
+                    d.lines((0..above).map(|_| SHORT).chain(tail.iter().copied()));
+                    d.head(Head::Number, above);
+                    d.object(above, BIG, boxed);
+                    d.whole(&name);
+                    d.saved(&name);
+                    for (what, cmd) in after_crossing(above) {
+                        if start_of(&cmd) < d.e.core_for_test().document().sections[0].paragraphs.len() as u32 {
+                            d.step(&format!("{name}, {what}"), cmd);
+                        }
+                    }
+                    let host = d.host();
+                    let target = d.object_at(host);
+                    d.step(&format!("{name}, 옮기기"), EditCmd::SetPicture { target: target.clone(), width: None, height: None, natural: false, dx: 0, dy: -20, placement: None });
+                    d.step(&format!("{name}, 지우기"), EditCmd::DeletePicture { target });
+                    d.undone(&name, &blank);
+                }
+            }
+        }
+    }
+}
+
+/// 쪽 끝의 개체 곁에서 이어 고쳐도 글이 개체에 덮이지 않는다. 위의 글이 줄어 개체 옆으로 돌아온 줄은 다시 좁고, rhwp가 다음 쪽에 그리는 글상자(쪽을 넘는
+/// 문단에 달린 것) 옆의 줄도 좁다.
+#[test]
+fn text_near_the_page_end_does_not_go_under_the_object() {
+    let mut bad = Vec::new();
+    for (format, blank) in blanks() {
+        let shift = u32::from(format == "hwpx");
+        for (above, wh, boxed) in [(35 + shift, (30_000, 9_000), false), (36 + shift, BIG, true)] {
+            let mut d = Doc::open(&blank);
+            d.lines((0..above).map(|_| SHORT).chain([LONG, LONG]));
+            d.object(above, wh, boxed);
+            for (what, cmd) in after_crossing(above).into_iter().take(5) {
+                let name = format!("{format} 앞 {above} 글상자 {boxed}, {what}");
+                d.step(&name, cmd);
+                let hidden: usize = svgs(&mut d.e).iter().map(|p| under(p).len() + under_boxes(p).len()).sum();
+                // 위에 줄이 늘면 종이에서 자리를 센 그림에 앞 줄이 조금 깔린다(`docs/기술문서.md`의 남는 곳).
+                if hidden > 12 {
+                    bad.push(format!("{name}: 깔린 글자 {hidden}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// 한글을 조합하는 동안에도 글이 모두 보이고, 조합을 걷으면 넣기 전의 줄 그대로다. 임시 글이 줄을 늘려 쪽의 끝을 넘기는 자리를 고른다.
+#[test]
+fn composing_near_the_page_end_beside_an_object_shows_all_and_leaves_nothing() {
+    let full = &LONG[..LONG.char_indices().nth(49).unwrap().0];
+    for (format, blank) in blanks() {
+        for above in [32u32, 33, 34, 35] {
+            for boxed in [false, true] {
+                let mut d = Doc::open(&blank);
+                // 한 글자만 더 치면 두 줄이 되는 문단이 개체 위에 있다.
+                d.lines((0..above).map(|i| if i == 5 { full } else { SHORT }).chain([LONG, SHORT, LONG, SHORT, LONG, LONG]));
+                d.head(Head::Number, above);
+                d.object(above, BIG, boxed);
+                for (para, offset) in [(5, len(full)), (above, 3), (above + 1, 3), (above + 2, 3), (above + 4, 3)] {
+                    let name = format!("{format} 앞 {above} 글상자 {boxed} 문단 {para}");
+                    let before = rows(&d.e);
+                    for text in ["ㅎ", "하", "한", "한글을 치면 줄이 늘어난다", "한"] {
+                        d.e.compose(&at(para, offset), text).unwrap();
+                        let (shown, text) = (drawn(&mut d.e), written(&d.e));
+                        assert_eq!(shown, text, "{name}: 조합 중에 그려진 글자 수");
+                    }
+                    d.e.clear_composition().unwrap();
+                    assert!(rows(&d.e) == before, "{name}: 걷은 뒤\n{}", apart(&before, &rows(&d.e)));
+                    d.whole(&name);
+                }
+                d.saved(&format!("{format} 앞 {above} 글상자 {boxed}"));
+            }
+        }
+    }
+}
+
+/// 받은 여러 쪽 문서에서도 같다. 쪽마다 줄의 자리를 다시 세고, 고치면 뒤 쪽의 글을 밀거나 당긴다(`engine/flow.rs`).
+#[test]
+fn text_pushed_past_the_page_in_a_received_document_is_all_shown() {
+    for (format, blank) in blanks() {
+        let mut d = Doc::open(&blank);
+        d.lines((0..110).map(|i| if i % 6 == 5 { LONG } else { SHORT }));
+        let bytes = d.saved(format);
+        for host in [24u32, 29, 31, 33] {
+            for head in [Head::None, Head::Number] {
+                for boxed in [false, true] {
+                    let name = format!("받은 {format} {host} {head:?} 글상자 {boxed}");
+                    let mut d = Doc::open(&bytes);
+                    d.head(head, host);
+                    d.object(host, BIG, boxed);
+                    d.whole(&name);
+                    d.saved(&name);
+                    for (what, cmd) in after_crossing(host) {
+                        d.step(&format!("{name}, {what}"), cmd);
+                    }
+                    let host = d.host();
+                    let target = d.object_at(host);
+                    d.step(&format!("{name}, 옮기기"), EditCmd::SetPicture { target: target.clone(), width: None, height: None, natural: false, dx: 0, dy: -20, placement: None });
+                    d.step(&format!("{name}, 지우기"), EditCmd::DeletePicture { target });
+                    d.undone(&name, &bytes);
                 }
             }
         }
