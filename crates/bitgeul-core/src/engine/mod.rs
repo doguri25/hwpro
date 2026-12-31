@@ -38,6 +38,7 @@ mod ends;
 mod erase;
 pub mod error;
 mod far_ends;
+mod flow;
 pub mod find;
 pub(crate) mod format;
 pub mod history;
@@ -1502,7 +1503,9 @@ impl DocEngine {
             self.journal.flat = (0..b.notes.len() as u32).filter(|s| b.drops_lines(*s)).collect();
             self.journal.lined = like_saved::lined(self.core.document());
             self.journal.came = if self.format == DocFormat::Hwpx { like_saved::came(self.core.document(), &self.journal.lined).into() } else { Default::default() };
-            self.journal.piled = page_lines::piled(&self.core);
+            let starts = page_lines::page_starts(&self.core);
+            self.journal.piled = page_lines::piled(&self.core, &starts);
+            self.journal.turns = flow::received(&self.core, &starts).into();
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]

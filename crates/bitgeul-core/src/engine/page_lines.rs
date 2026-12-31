@@ -20,7 +20,7 @@ use serde::Deserialize;
 use super::zone::has_columns;
 
 /// 쪽이 시작하는 줄: (본문 문단, 줄).
-type Start = (usize, usize);
+pub(super) type Start = (usize, usize);
 
 /// 되감지 않고 쌓인 채 온 구역과 그 줄의 지문([`piled`]).
 pub(super) type Piled = BTreeMap<u32, u64>;
@@ -77,9 +77,9 @@ impl Drop for PerPage<'_> {
 }
 
 /// 받은 문서에서 자리가 쌓인 채 온 구역들. 저장 기준을 만들 때 정한다.
-pub(super) fn piled(core: &DocumentCore) -> Piled {
+pub(super) fn piled(core: &DocumentCore, starts: &[Vec<Option<Start>>]) -> Piled {
     let sections = &core.document().sections;
-    let many = page_starts(core).into_iter().enumerate().filter(|(_, starts)| starts.len() > 1);
+    let many = starts.iter().enumerate().filter(|(_, starts)| starts.len() > 1);
     many.filter_map(|(s, _)| Some((s as u32, sections.get(s).filter(|sec| !restarts(sec))?))).map(|(s, sec)| (s, print(sec))).collect()
 }
 
@@ -124,7 +124,7 @@ fn rewound(section: &Section, starts: &[Option<Start>], shapes: &[ParaShape]) ->
 }
 
 /// 구역마다, 쪽의 첫 줄. 앞 쪽에서 이어진 표가 쪽의 맨 위에 있으면 그 뒤의 글이 어느 높이에 놓이는지 여기서는 모르므로 `None`이다.
-fn page_starts(core: &DocumentCore) -> Vec<Vec<Option<Start>>> {
+pub(super) fn page_starts(core: &DocumentCore) -> Vec<Vec<Option<Start>>> {
     #[derive(Deserialize)]
     struct Spot {
         list: u32,
