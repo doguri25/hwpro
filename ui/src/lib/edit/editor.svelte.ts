@@ -1356,7 +1356,7 @@ export class EditorSession {
     const { note, back } = this;
     const zone = this.caret?.zone;
     if (!note || !back || this.disposed || (zone !== 'footnote' && zone !== 'endnote')) return;
-    const why = await this.whyKept(zone, back, note);
+    const why = (await this.whyNot(back))[zone];
     if (this.note === note) this.noteShut = why;
   }
 
@@ -1366,12 +1366,6 @@ export class EditorSession {
       (f) => ({ footnote: f.noNote ?? null, endnote: f.noEndnote ?? null }),
       () => ({ footnote: null, endnote: null }),
     );
-  }
-
-  /** 번호가 `host`의 문단에 달린 각주나 미주를 지울 수 없는 까닭. 미주는 그 안(`inside`)에서 한 번 더 묻는다: 지우면 안의 그림이 잠긴 그림의 번호를 당길 수 있다. */
-  private async whyKept(kind: NoteKind, host: TextPos, inside: TextPos): Promise<NoEndnote | null> {
-    const why = (await this.whyNot(host))[kind];
-    return why ?? (kind === 'endnote' ? (await this.whyNot(inside)).endnote : null);
   }
 
   /** 그 쪽의 머리말(꼬리말)에 들어간다. 없으면 만들기 전 모습으로 선다. 들어가지 못하면 있던 자리 그대로다. */
@@ -2093,9 +2087,7 @@ export class EditorSession {
 
   /** 각주나 미주 하나를 지우고 알린다. 지울 수 없으면 지우기 전에 까닭을 알리고 false. `host`는 번호가 달린 문단의 자리. */
   private async dropAt(kind: NoteKind, what: { at: TextPos; control?: number }, host: TextPos): Promise<boolean> {
-    const { at, control } = what;
-    const inside = control === undefined ? at : { ...at, offset: 0, cell: [...at.cell, { control, cell: 0, para: 0 }] };
-    const why = await this.whyKept(kind, host, inside);
+    const why = (await this.whyNot(host))[kind];
     if (why) {
       if (!this.disposed) this.onNote?.(kind === 'endnote' ? ENDNOTE_TEXT.cannotDrop[why] : NOTE_TEXT.cannotDrop[why as NoNote]);
       return false;

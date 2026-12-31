@@ -265,8 +265,6 @@ export interface FakeZoneRules {
   oddNumbers?: boolean;
   /** 미주를 넣거나 지울 수 없는 문서: 배치('layout')나 번호 매기기('numbers') 탓. */
   endnotes?: 'layout' | 'numbers';
-  /** 미주를 지우면 안의 그림이 잠긴 그림의 번호를 당긴다: 넣을 수는 있고 지울 수는 없다. */
-  endnoteKept?: boolean;
 }
 
 /** 홀짝을 나누면 짝수 쪽용은 `…Even`에 놓인다. */
@@ -1552,7 +1550,7 @@ export class FakeBackend implements AppBackend {
     const slot = this.marginOf(m, p);
     const z = isNote(slot) ? m.margins![slot]! : null;
     const host = z ? markPos(z.mark!) : p;
-    const noEndnote = z && !z.end ? 'place' : this.noEndnote(e, m, host) ?? (z && m.zoneRules?.endnoteKept ? 'locked' : undefined);
+    const noEndnote = z && !z.end ? 'place' : this.noEndnote(e, m, host);
     return { ...(z?.end ? { noNote: 'place' } : this.noNote(e, m, host)), ...(noEndnote ? { noEndnote } : {}) };
   }
 
@@ -1572,7 +1570,7 @@ export class FakeBackend implements AppBackend {
     const end = c.kind === 'MakeEndnote' || c.kind === 'DropEndnote';
     if (slot && (making || !isNote(slot) || !!m.margins![slot]!.end !== end)) throw fail('ZONE_UNSUPPORTED');
     const host = slot ? markPos({ ...m.margins![slot]!.mark!, offset: 0 }) : c.at;
-    const why = end ? this.noEndnote(e, m, host) ?? (!making && m.zoneRules?.endnoteKept ? 'locked' : undefined) : this.noNote(e, m, host).noNote;
+    const why = end ? this.noEndnote(e, m, host) : this.noNote(e, m, host).noNote;
     if (why) throw fail(({ place: 'ZONE_UNSUPPORTED', layout: 'ZONE_UNSUPPORTED', locked: 'PART_LOCKED', numbers: 'NOT_EDITABLE' } as const)[why]);
     let caret: TextPos;
     let sides: Snapshot['sides'];
