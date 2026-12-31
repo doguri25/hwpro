@@ -12,8 +12,9 @@
 //! - 목록의 문단은 같은 목록의 같은 깊이에서 온 조각에만 앉는다. 자리가 바뀐 문단은 새 문단으로 적는다(`OdtEdits::spots`).
 //! - 제목인 새 문단은 같은 수준의 제목 조각에 딸려야만 제목으로 저장된다. 딸릴 곳이 없으면 본문이고, 그 사실을 돌려준다(화면을
 //!   저장본에 맞춘다).
+//! - 그래서 제목의 자리를 먼저 정한다(`homes`). 다른 문단은 제목들 사이의 조각에만 앉고, 못 앉으면 새 문단으로 적는다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::blocks::{align, cut, Model, OdtEdits, Regroup};
 use super::ink::{untouched, Inks, Seat};
@@ -136,6 +137,29 @@ fn touched(run: &Run, bases: &[&str]) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// 제목 문단마다 딸릴 제목 조각. `suits(j, i)`는 문단 `j`의 갈래와 모양이 조각 `i`의 것인가다. 앞 제목의 조각에서 나뉜 제목은 그 조각이고, 자기 글이 나온
+/// 조각이 없으면(새로 썼다) 앞 제목 뒤의 첫 조각이다. 제목이 아니거나 딸릴 조각이 없으면 `None`.
+fn homes(run: &Run, touched: &[Vec<usize>], suits: impl Fn(usize, usize) -> bool) -> Vec<Option<usize>> {
+    let mut prev = run.pinned.then_some(0);
+    let mut free = 0;
+    let mut out = Vec::with_capacity(run.paras.len());
+    for (j, p) in run.paras.iter().enumerate() {
+        if !p.1.heading() || p.4.is_some() || p.5.is_some() {
+            out.push(None);
+            continue;
+        }
+        let mine = &touched[j];
+        let next = prev.map_or(0, |c| c + 1);
+        let same = prev.filter(|c| (j == 0 && run.pinned) || suits(j, *c));
+        let own = || mine.iter().copied().find(|i| *i >= next.max(free) && suits(j, *i));
+        let home = same.filter(|c| (j == 0 && run.pinned) || mine.contains(c)).or_else(own).or(same).or_else(|| (next..run.frags.len()).find(|i| suits(j, *i)));
+        free = mine.last().map_or(free, |i| free.max(i + 1));
+        prev = home.or(prev);
+        out.push(home);
+    }
+    out
+}
+
 /// 무리를 고침으로 옮겨 `out`에 더하고, 문단마다 실제로 저장될 갈래를 준다. 적을 수 있는지는 `can_write`가 본다.
 pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
     let n = run.frags.len();
@@ -150,24 +174,39 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
     let mut seats: Vec<(Option<usize>, Vec<Para>)> = vec![(None, Vec::new())];
     // 앞 문단들의 글이 나온 조각은 여기 앞이다. 그 조각에 앉으면 앞 문단의 글이 제 서식을 잃는다.
     let mut free = 0;
+    // 화면의 문단 모양이 그 조각의 것과 같은가. 어느 조각의 모양인지 모르면 가리지 않는다.
+    let like = |j: usize, i: usize| run.paras[j].3.is_some() && run.frames.get(i).copied().flatten() == run.paras[j].3;
+    let known: Vec<bool> = (0..run.paras.len()).map(|j| (0..n).any(|i| like(j, i)) || run.paras[j].3.is_some_and(|f| run.models.contains_key(&f))).collect();
+    let suits = |j: usize, i: usize| level(i) == run.paras[j].1 && (!known[j] || like(j, i));
+    // 본문은 어디에나 새로 적을 수 있지만 제목은 같은 수준의 제목 조각이 있어야 제목으로 남는다. 그래서 제목의 자리를 먼저 정하고 다른 문단은 그
+    // 사이에만 앉는다: 제목 아래에서 앞으로 옮긴 글이 제 조각에 앉으면 제목이 갈 데가 없다.
+    let homes = homes(run, &touched, suits);
+    let mut roofs = homes.clone();
+    for j in (1..roofs.len()).rev() {
+        roofs[j - 1] = roofs[j - 1].or(roofs[j]);
+    }
+    let mut floor = 0;
+    // 조각의 글과 모양을 그대로 지닌 마지막 문단.
+    let last: HashMap<&str, usize> = run.paras.iter().enumerate().map(|(j, p)| (p.0, j)).collect();
+    let kept_after = |i: usize, j: usize| last.get(base(i)).is_some_and(|k| *k > j && whole(*k, i) && suits(*k, i));
     for (j, &(text, want, inks, frame, object, given)) in run.paras.iter().enumerate() {
         let now = seats.last().and_then(|s| s.0);
         let mine = &touched[j];
-        // 화면의 문단 모양이 그 조각의 것과 같은가. 어느 조각의 모양인지 모르면 가리지 않는다.
-        let like = |i: usize| frame.is_some() && run.frames.get(i).copied().flatten() == frame;
-        let known = (0..n).any(like) || frame.is_some_and(|f| run.models.contains_key(&f));
-        let fits = |i: usize| !known || like(i);
+        let (known, fits) = (known[j], |i: usize| !known[j] || like(j, i));
         let mut want = if want.heading() && !(now.unwrap_or(0)..n).any(|i| level(i) == want) { Rank::Body } else { want };
+        let open = free.max(floor)..roofs[j].unwrap_or(n);
         let seat = if object.is_some() || given.is_some() {
             // 그림과 표, 그림이 빠진 문단은 조각의 자리를 잇지 않는다.
             None
         } else if j == 0 && run.pinned {
             Some(0)
-        } else if now.is_some_and(|c| level(c) == want && fits(c) && (mine.contains(&c) || (known && !mine.iter().any(|i| *i > c && *i >= free && fits(*i) && level(*i) == want)))) {
+        } else if want.heading() {
+            homes[j].filter(|h| now.is_none_or(|c| *h > c))
+        } else if now.is_some_and(|c| level(c) == want && fits(c) && (mine.contains(&c) || (known && !mine.iter().any(|i| *i > c && open.contains(i) && fits(*i) && level(*i) == want)))) {
             // 앞 문단의 조각에서 나뉜 것으로 적어야 화면의 문단 모양이 된다. 글자의 모양은 따로 적는다.
             None
         } else {
-            let next = free.max(now.map_or(0, |c| c + 1))..n;
+            let next = open.start.max(now.map_or(0, |c| c + 1))..open.end;
             // 첫 문단은 첫 조각에 앉는다. 그 글을 뒤 문단이 그대로 지녔으면(문서 맨 앞에서 Enter) 뒤 문단에 내준다. 화면의 문단 모양이 첫 조각의 것이
             // 아니면(첫 줄을 지워 뒤 문단이 올라온 뒤 새로 썼다) 새 문단으로 적는다: 첫 조각에 앉으면 지운 줄의 스타일이 저장본에 남는다.
             let first = j == 0
@@ -179,11 +218,12 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
             // 자기 글이 나온 첫 조각.
             let mut ours = mine.iter().copied().filter(|i| next.contains(i));
             let own = ours.clone().find(|i| fits(*i) && level(*i) == want).or(ours.next().filter(|i| fits(*i) && mine.first() == Some(i)));
-            // 새로 친 제목은 딸릴 제목 조각이 있어야 한다. 화면의 모양도 그 조각의 것이어야 한다.
-            let head = || next.clone().find(|i| mine.is_empty() && want.heading() && now.map(level) != Some(want) && level(*i) == want && fits(*i));
-            own.filter(|i| level(*i) == want).or(first.then_some(0)).or_else(head)
+            own.filter(|i| level(*i) == want).or(first.then_some(0))
         };
-        free = mine.last().map_or(free, |i| free.max(i + 1));
+        let past = mine.last().map_or(free, |i| free.max(i + 1));
+        // 앉지 않은 문단은 뒤 문단이 그대로 지닌 조각을 지나치지 않는다.
+        free = if seat.is_some() { past } else { (free..past).find(|i| kept_after(*i, j)).unwrap_or(past) };
+        floor = homes[j].map_or(floor, |h| h + 1);
         if seat.is_some() {
             seats.push((seat, Vec::new()));
         }

@@ -395,6 +395,117 @@ fn lines_between_two_edits_keep_their_bytes() {
     assert_eq!(d.save(), "처음<br>\n둘 &middot; 이<br>\n새 줄<br>\n넷 &middot; 사<br>\n다섯\n");
 }
 
+/// 접어 쓴 문단의 여러 줄에 빈칸이 든 말을 넣어도 원문의 줄 수는 그대로다: 친 빈칸은 빈칸이고 줄바꿈은 제자리에 남는다.
+#[test]
+fn typed_spaces_do_not_become_line_ends() {
+    let e = env();
+    for (head, pad) in [("", ""), ("1. ", "   "), ("- ", "  ")] {
+        // 넣을 (자리, 글)과 그 뒤의 세 줄.
+        type Way = (&'static [(u32, &'static str)], [&'static str; 3]);
+        let ways: [Way; 6] = [
+            (&[(2, "바꾼 말")], ["가나바꾼 말", "다라", "마바"]),
+            (&[(2, "바꾼 말"), (9, "바꾼 말")], ["가나바꾼 말", "다라바꾼 말", "마바"]),
+            (&[(2, " 바꾼 말")], ["가나 바꾼 말", "다라", "마바"]),
+            (&[(2, " 바꾼 말"), (10, " 또 넣은 말")], ["가나 바꾼 말", "다라 또 넣은 말", "마바"]),
+            (&[(3, "바꾼 말 "), (9, " 말")], ["가나", "바꾼 말 다 말라", "마바"]),
+            (&[(6, "새 말 "), (3, "새 말 "), (0, "새 말 ")], ["새 말 가나", "새 말 다라", "새 말 마바"]),
+        ];
+        for (puts, want) in ways {
+            let lines = |l: [&str; 3]| format!("{head}{}\n{pad}{}\n{pad}{}\n", l[0], l[1], l[2]);
+            let src = lines(["가나", "다라", "마바"]);
+            let d = e.open(&src);
+            for (at, text) in puts {
+                d.ok(put(0, *at, text));
+            }
+            assert_eq!(d.save(), lines(want), "{puts:?}");
+            while e.m.undo(&d.id).unwrap().is_some() {}
+            assert_eq!(d.save(), src);
+            e.m.close(&d.id).unwrap();
+        }
+    }
+    // 줄바꿈이던 빈칸을 지우고 다시 친 빈칸은 원문의 줄바꿈으로 둔다.
+    let d = e.open("가나\n다라\n");
+    d.ok(del(0, 2, 3));
+    d.ok(put(0, 2, " "));
+    assert_eq!(d.save(), "가나\n다라\n");
+}
+
+/// 앞에 글자가 붙으면 다르게 적어야 하는 표기로 시작하는 줄의 맨 앞에 글을 쳐도, 앞 줄은 줄 나눔의 표기까지 그대로다.
+#[test]
+fn typing_at_a_line_start_leaves_the_line_above() {
+    let e = env();
+    for eol in ["<br/>\n", "<BR>\n", "    \n", "  \n", "\\\n", "<br>\n", "\n", "<br/>"] {
+        for (line, want) in [("__둘__ 끝", "새**둘** 끝"), ("_둘_ 끝", "새*둘* 끝"), ("**\"둘\"** 끝", ""), ("**둘** 끝", "새**둘** 끝")] {
+            let src = format!("가나 &middot; 글{eol}{line}<br/>\n셋 &middot;    \n넷\\\n다섯\n");
+            let d = e.open(&src);
+            let at = d.riches()[0].text.chars().position(|c| c == '둘').unwrap() as u32 - u32::from(line.contains('"'));
+            d.ok(put(0, at, "새"));
+            let saved = d.save();
+            let (head, tail) = (format!("가나 &middot; 글{eol}"), "<br/>\n셋 &middot;    \n넷\\\n다섯\n");
+            assert!(saved.starts_with(&head) && saved.ends_with(tail), "{src:?} → {saved:?}");
+            // 따옴표에 붙은 굵은 글은 그 줄 안에서 어떻게 적든 된다.
+            if !want.is_empty() {
+                assert_eq!(saved, format!("{head}{want}{tail}"));
+            }
+            d.undo();
+            assert_eq!(d.save(), src);
+            e.m.close(&d.id).unwrap();
+        }
+    }
+}
+
+/// 여러 줄 문단의 아무 줄에나 잇달아 글을 넣어도, 손대지 않은 줄은 줄 나눔의 표기까지 바이트 그대로고 줄 수도 그대로다. `MD_LINES_ROUNDS`(판 수)와
+/// `MD_LINES_SEED`(첫 씨앗)를 줄 수 있다.
+#[test]
+fn untouched_lines_keep_their_bytes() {
+    let env = env();
+    let var = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let (from, rounds) = (var("MD_LINES_SEED", 1), var("MD_LINES_ROUNDS", 60));
+    // (원문, 보이는 글)
+    let lines = [
+        ("하나", "하나"),
+        ("둘 &middot; 셋", "둘 · 셋"),
+        ("__넷__ 끝", "넷 끝"),
+        ("_다섯_ 여섯", "다섯 여섯"),
+        ("**\"인용\"** 뒤", "\"인용\" 뒤"),
+        ("[일곱](a) 뒤", "일곱 뒤"),
+        ("앞 `여덟`", "앞 여덟"),
+        ("**아홉** &amp;", "아홉 &"),
+        ("가 \\* 나", "가 * 나"),
+    ];
+    let ends = ["\n", "\n", "  \n", "    \n", "<br>\n", "<br/>\n", "\\\n"];
+    for seed in from..from + rounds {
+        let mut rng = Rng(0xd1b5_4a32 ^ (seed * 7_393));
+        let picks: Vec<_> = (0..3 + rng.below(4)).map(|_| (lines[rng.below(lines.len())], ends[rng.below(ends.len())])).collect();
+        let last = picks.len() - 1;
+        let was: Vec<String> = picks.iter().enumerate().map(|(i, (l, e))| format!("{}{}", l.0, if i == last { "\n" } else { e })).collect();
+        let mut lens: Vec<usize> = picks.iter().map(|p| p.0 .1.chars().count()).collect();
+        let src = was.concat();
+        let d = env.open(&src);
+        let mut hit = vec![false; lens.len()];
+        let mut log = Vec::new();
+        for _ in 0..1 + rng.below(3) {
+            let i = rng.below(lens.len());
+            let word = ["새", "바꾼 말", " 앞칸", "뒤칸 "][rng.below(4)];
+            let o = [0, lens[i], rng.below(lens[i] + 1)][rng.below(3)];
+            let at = lens[..i].iter().map(|n| n + 1).sum::<usize>() + o;
+            log.push(format!("{i}째 줄 {o} {word:?}"));
+            d.ok(put(0, at as u32, word));
+            lens[i] += word.chars().count();
+            hit[i] = true;
+            let saved = d.save();
+            let now: Vec<&str> = saved.split_inclusive('\n').collect();
+            assert_eq!(now.len(), was.len(), "씨앗 {seed} {src:?} {log:?} → {saved:?}");
+            for k in (0..was.len()).filter(|k| !hit[*k]) {
+                assert_eq!(now[k], was[k], "씨앗 {seed} {k}째 줄 {src:?} {log:?} → {saved:?}");
+            }
+        }
+        while env.m.undo(&d.id).unwrap().is_some() {}
+        assert_eq!(d.save(), src);
+        env.m.close(&d.id).unwrap();
+    }
+}
+
 /// 새 줄 나눔은 그 문단이나 문서가 쓰는 꼴을 따른다. `<br>`도 그 하나이고, 그 뒤에서 줄을 바꾸는지까지 따른다.
 #[test]
 fn new_breaks_follow_the_document() {

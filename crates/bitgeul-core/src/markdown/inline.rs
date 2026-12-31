@@ -7,7 +7,8 @@
 //! 쓰기(`write`)는 후보를 차례로 만들어 **그 조각만** 다시 파싱해 보고, 화면과 같은 글자·모양·링크 주소가 나오는 첫
 //! 후보를 쓴다. 하나도 없으면 `None`이고, 편집 전 검사와 저장이 모두 이 함수를 부르므로 받은 고침은 저장된다.
 //! 1. 바뀐 글자만 원문 사이에 끼운다(표시 기호와 고치지 않은 글자는 바이트 그대로).
-//! 2. 바뀐 곳을 감싼, 표시 기호 밖에서 시작하고 끝나는 부분만 새로 쓴다. 안 되면 한 글자씩 넓혀 한 번 더.
+//! 2. 바뀐 곳을 감싼, 표시 기호 밖에서 시작하고 끝나는 부분만 새로 쓴다. 안 되면 뒤, 앞, 앞뒤로 한 글자씩 넓혀 본다. 줄 나눔은
+//!    맨 나중에만 넘는다: 앞 줄의 표기까지 새로 쓰게 된다.
 //!    바뀐 곳이 떨어져 있으면 1·2를 곳마다 한다(`changes`). 그 사이의 줄은 고치지 않은 것이라 바이트 그대로여야 한다. 안 되면 한 덩이로 본다.
 //!    바뀐 곳을 여러 가지로 볼 수 있으면 원문의 표기를 더 많이 남기는 쪽을 먼저 해 본다(`sparing`).
 //! 3. 줄 안 내용 전체를 새로 쓴다. 기호는 원래 꼴(`Mark`), 안 되면 `**`와 `_`처럼 겹치지 않는 꼴.
@@ -16,7 +17,8 @@
 //! (`**"인용"**&#51008;`). 어디서 보아도 같은 글이다.
 //!
 //! 굵게·기울임·취소선의 앞뒤 끝에 걸린 빈칸은 쓰기 전에 모양을 뗀다(`Rich::tidy`): `**가 **나`는 굵게가 되지 않고, 빈칸의
-//! 굵기는 보이지 않는다. 줄 안 줄바꿈(soft break)은 화면에 빈칸이고 그 빈칸에 표(`Mark::soft`)를 달아 다시 쓸 때 줄을 나눈다.
+//! 굵기는 보이지 않는다. 줄 안 줄바꿈(soft break)은 화면에 빈칸이고 그 빈칸에 표(`Mark::soft`)를 달아 다시 쓸 때 줄을 나눈다. 바뀐 곳을 찾을 때 친 빈칸과는
+//! 다른 글자로 본다.
 //!
 //! 문단 안의 줄 나눔은 화면 글의 `\n`이다. 원문의 굳은 줄바꿈(빈칸 둘이나 역빗금)과 `<br>`을 모두 그것으로 읽고, 새로 쓸 때는 문서가 쓰던 꼴(`Place::brk`)로
 //! 적는다. 굳은 줄바꿈이 뜻을 잃는 자리(글의 처음과 끝, 잇단 줄 나눔, 한 줄 제목, 표 칸)에는 `<br>`을 적는다. 이스케이프된 주소만 든 링크(`<https://…>`)는 주소가 글인 링크로 읽는다.
@@ -67,6 +69,11 @@ impl Mark {
             link: self.link,
             soft: false,
         }
+    }
+
+    /// 원문에 적은 것이 같은지 볼 모양: 화면에 같은 빈칸이라도 줄바꿈이던 것과 친 것은 다르다.
+    fn kept(self) -> Mark {
+        Mark { soft: self.soft, ..self.look() }
     }
 
     fn flags(self) -> u8 {
@@ -1045,9 +1052,10 @@ type Change = (Range<usize>, Range<usize>);
 /// 한 줄 안에서 글자의 차이를 이만큼까지 찾는다. 더 다르면 그 줄의 바뀐 곳은 하나로 본다.
 const MAX_CHANGE: usize = 400;
 
-/// 바뀐 곳들을 차례로. 사이에는 같은 글자가 하나는 있다. 줄부터 맞추고, 달라진 줄 안에서 글자를 맞춘다.
+/// 바뀐 곳들을 차례로. 사이에는 같은 글자가 하나는 있다. 줄부터 맞추고, 달라진 줄 안에서 글자를 맞춘다. 줄바꿈이던 빈칸은 친 빈칸과 맞추지 않는다:
+/// 맞추면 친 빈칸이 줄바꿈의 자리를 차지하고 원래 줄바꿈이 새로 적힌다.
 fn changes(was: &[(char, Mark)], now: &[(char, Mark)]) -> Vec<Change> {
-    let same = |a: &(char, Mark), b: &(char, Mark)| a.0 == b.0 && a.1.look() == b.1.look();
+    let same = |a: &(char, Mark), b: &(char, Mark)| a.0 == b.0 && a.1.kept() == b.1.kept();
     // 앞뒤의 같은 글자를 뗀다.
     let trim = |(a, b): Change| {
         let (x, y) = (&was[a.clone()], &now[b.clone()]);
@@ -1075,7 +1083,7 @@ fn changes(was: &[(char, Mark)], now: &[(char, Mark)]) -> Vec<Change> {
         let mut ids: HashMap<Vec<(char, Mark)>, u32> = HashMap::new();
         let mut id = |part: &[(char, Mark)]| {
             let n = ids.len() as u32;
-            *ids.entry(part.iter().map(|(c, m)| (*c, m.look())).collect()).or_insert(n)
+            *ids.entry(part.iter().map(|(c, m)| (*c, m.kept())).collect()).or_insert(n)
         };
         let p: Vec<u32> = x.iter().map(|r| id(&was[r.clone()])).collect();
         let q: Vec<u32> = y.iter().map(|r| id(&now[r.clone()])).collect();
@@ -1090,7 +1098,19 @@ fn changes(was: &[(char, Mark)], now: &[(char, Mark)]) -> Vec<Change> {
         let fine = if a.is_empty() || b.is_empty() { None } else { parts((a.clone(), b.clone()), &|_| true, MAX_CHANGE) };
         fine.unwrap_or_else(|| vec![(a, b)])
     };
-    lines.into_iter().flat_map(inner).filter(|(a, b)| !(a.is_empty() && b.is_empty())).collect()
+    lines.into_iter().flat_map(inner).filter_map(|c| settle(was, now, c)).collect()
+}
+
+/// 바뀐 곳에서 화면에 같은 앞뒤를 뗀다: 줄바꿈을 지우고 그 자리에 친 빈칸은 원문의 줄바꿈 그대로 둔다. 남는 것이 없으면 `None`.
+fn settle(was: &[(char, Mark)], now: &[(char, Mark)], (mut a, mut b): Change) -> Option<Change> {
+    let same = |i: usize, j: usize| was[i].0 == now[j].0 && was[i].1.look() == now[j].1.look();
+    while !a.is_empty() && !b.is_empty() && same(a.start, b.start) {
+        (a.start, b.start) = (a.start + 1, b.start + 1);
+    }
+    while !a.is_empty() && !b.is_empty() && same(a.end - 1, b.end - 1) {
+        (a.end, b.end) = (a.end - 1, b.end - 1);
+    }
+    (!(a.is_empty() && b.is_empty())).then_some((a, b))
 }
 
 /// 이보다 큰 자리(옛 글자 수 × 새 글자 수)에서는 `sparing`을 찾지 않는다.
@@ -1106,7 +1126,7 @@ fn sparing(was: &[(char, Mark)], now: &[(char, Mark)], found: &[Change], odd: im
     if found.len() < 2 || lost(found) == 0 || a.len().saturating_mul(b.len()) > MAX_SPARING {
         return None;
     }
-    let same = |i: usize, j: usize| a[i].0 == b[j].0 && a[i].1.look() == b[j].1.look();
+    let same = |i: usize, j: usize| a[i].0 == b[j].0 && a[i].1.kept() == b[j].1.kept();
     // `best[i][j]`는 `a[i..]`와 `b[j..]`에서 남길 수 있는 가장 큰 무게다.
     let wide = b.len() + 1;
     let mut best = vec![0u32; (a.len() + 1) * wide];
@@ -1137,6 +1157,7 @@ fn sparing(was: &[(char, Mark)], now: &[(char, Mark)], found: &[Change], odd: im
             (c.0.end, c.1.end) = (x + i, y + j);
         }
     }
+    let out: Vec<Change> = out.into_iter().filter_map(|c| settle(was, now, c)).collect();
     (lost(&out) < lost(found)).then_some(out)
 }
 
@@ -1166,6 +1187,14 @@ struct Cut {
     text: Option<String>,
 }
 
+/// 바뀐 곳을 앞뒤로 한 글자 더 새로 쓰는가. `over`면 줄 나눔도 넘는다.
+#[derive(Clone, Copy, Default)]
+struct Wide {
+    before: bool,
+    after: bool,
+    over: bool,
+}
+
 /// `found`의 곳들만 고친 것. 넓히다가 맞닿은 곳은 하나로 본다.
 fn patch_at(gen: &Gen, new: &Rich, read: &Read, was: &[(char, Mark)], src: &str, found: &[Change]) -> Option<String> {
     let (at, now) = (gen.at, gen.chars);
@@ -1189,10 +1218,13 @@ fn patch_at(gen: &Gen, new: &Rich, read: &Read, was: &[(char, Mark)], src: &str,
         Some(Cut { was: a.clone(), now: b.clone(), src: from.pos..to.pos, text: Some(text) })
     };
     let spot = |i: usize| read.spots(i).into_iter().find(|s| s.stack.is_empty()).map(|s| (i, s.pos));
-    // 표시 기호 밖까지, 적어도 `wider`글자 넓힌 자리.
-    let outside = |(a, b): &Change, wider: usize| -> Option<Cut> {
-        let (x, from) = (0..=a.start.saturating_sub(wider)).rev().find_map(spot)?;
-        let (y, to) = ((a.end + wider).min(was.len())..=was.len()).find_map(spot)?;
+    // 표시 기호 밖까지 넓힌 자리. `wide`는 앞과 뒤로 한 글자씩 더 넓히는가다.
+    let outside = |(a, b): &Change, wide: Wide| -> Option<Cut> {
+        let line_end = |i: usize| was.get(i).is_some_and(|x| x.0 == '\n' || x.1.soft);
+        let before = wide.before && a.start > 0 && (wide.over || !line_end(a.start - 1));
+        let after = wide.after && a.end < was.len() && (wide.over || !line_end(a.end));
+        let (x, from) = (0..=a.start - usize::from(before)).rev().find_map(spot)?;
+        let (y, to) = (a.end + usize::from(after)..=was.len()).find_map(spot)?;
         Some(Cut { was: x..y, now: b.start.saturating_sub(a.start - x)..b.end + (y - a.end), src: from..to, text: None })
     };
     let cuts = |of: &dyn Fn(&Change) -> Option<Cut>| -> Option<Vec<Cut>> {
@@ -1224,14 +1256,21 @@ fn patch_at(gen: &Gen, new: &Rich, read: &Read, was: &[(char, Mark)], src: &str,
         out.push_str(src.get(from..)?);
         reads_as(&out, new, at).then_some(out)
     };
-    let near = cuts(&|c| inside(c).or_else(|| outside(c, 0)))?;
+    let near = cuts(&|c| inside(c).or_else(|| outside(c, Wide::default())))?;
     if near.iter().any(|c| c.text.is_some()) {
         if let Some(out) = put(&near, 0, Guard::Space) {
             return Some(out);
         }
     }
-    for wider in 0..2 {
-        let wide = cuts(&|c| outside(c, wider))?;
+    // 줄 끝은 표시 기호의 뜻을 바꾸지 않는다. 그 너머까지 새로 쓰면 손대지 않은 줄의 표기가 달라지므로 다른 길이 없을 때만 넘는다.
+    let mut tried: Vec<Vec<Range<usize>>> = Vec::new();
+    for (before, after, over) in [(false, false, false), (false, true, false), (true, false, false), (true, true, false), (true, true, true)] {
+        let wide = cuts(&|c| outside(c, Wide { before, after, over }))?;
+        let spans = wide.iter().map(|c| c.src.clone()).collect();
+        if tried.contains(&spans) {
+            continue;
+        }
+        tried.push(spans);
         for (style, how) in [(0, Guard::Space), (1, Guard::Space), (0, Guard::Rule)] {
             if let Some(out) = put(&wide, style, how) {
                 return Some(out);
