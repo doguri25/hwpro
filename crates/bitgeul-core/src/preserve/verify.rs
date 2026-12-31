@@ -62,7 +62,8 @@ pub enum VerifyFailure {
     PageCount { preserved: u32, r1: u32 },
     /// `index`번째 글(`text_walk` 순서)이 다름. 글 수가 다르면 짧은 쪽 길이.
     Text { index: usize },
-    /// `index`번째 그림(`picture_walk` 순서)의 바이트 해시가 다름. 그림 수가 다르면 짧은 쪽 길이.
+    /// `index`번째 그림(`picture_walk` 순서)의 바이트 해시가 다름. 그림 수가 다르면 짧은 쪽 길이. hwp에서 받은 파일이 쓰던 그림 스트림이 바뀌었으면
+    /// 받은 파일의 그 스트림 차례(`unit_check`).
     Pictures { index: usize },
     /// `index`번째 문단(`format_walk` 순서)의 글자·문단 모양 값이나 스타일 이름이 다름. 문단 수가 다르면 짧은 쪽 길이.
     Format { index: usize },

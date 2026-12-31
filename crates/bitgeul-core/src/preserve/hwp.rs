@@ -1,7 +1,8 @@
 //! HWP5(CFB) 보존 병합(계획서 "저장 설계" 3, 조사 2.3 채택안).
 //!
 //! 출력은 O의 CFB를 열어 DocInfo와 바뀐 `/BodyText/SectionN`만 갈아 쓴 것이다(O의 압축 플래그대로).
-//! R1에만 있는 스트림은 `/BinData/*`만 더하고 나머지(`/RhwpLineSegTags` 등)는 뺀다. O에 이미 있는
+//! R1에만 있는 스트림은 `/BinData/*`만 더하고 나머지(`/RhwpLineSegTags` 등)는 뺀다. O의 DocInfo가 가리키지 않던 `/BinData/*`를 새 그림이
+//! 이름으로 쓰면 그 바이트로 갈아 쓴다(`unit_check`의 `bins_ok`가 따로 본다). O에 이미 있는
 //! `/RhwpLineSegTags`는 갈아 쓴 구역의 해시를 끝에 덧붙인다(`merge` 안 주석). O에 그 표지가 없는 구역(한/글이 쓴
 //! 구역)에 그림(개체)을 품은 R1 단위를 쓸 때는 rhwp가 계산한 최상위 줄 배치(bit 31)를 뺀다(`Base::strip_synth`). 고친
 //! 머리말·꼬리말 안의 문단에도 같은 규칙을 쓴다(`strip_head_line_seg`).
@@ -12,7 +13,7 @@
 //! 다를 때만 뺀 것을 쓴다(`SaveSnapshot::merged`): 저장되던 문서의 바이트는 바뀌지 않는다.
 //! 갈아 쓸 스트림도 더할 스트림도 없으면 O 바이트를 그대로 돌려준다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::ops::Range;
 
@@ -348,15 +349,21 @@ pub(crate) fn merge(
         }
     }
 
+    // 그림 묶음의 이름은 대소문자를 가리지 않는다. 그림을 지우고 저장하면 그 스트림은 가리키는 기록 없이 남고, 다시 연 rhwp는 새 그림에 같은 번호를 준다.
+    // 그런 주인 없는 스트림만 새 바이트로 갈아 쓴다. O가 가리키는 스트림은 이름이 같아도 받은 그대로 둔다.
+    let owners = (!report.docinfo_original).then(|| bin_streams(&o_di).zip(bin_streams(replace.get("/DocInfo")?))).flatten();
+    let taken_over = |n: &str| owners.as_ref().is_some_and(|(was, now)| !was.contains(&n.to_uppercase()) && now.contains(&n.to_uppercase()));
     let mut added: Vec<(&String, &Vec<u8>)> = Vec::new();
     for (n, v) in &r {
-        if o.contains_key(n) {
+        if !n.starts_with("/BinData/") {
+            if !o.contains_key(n) {
+                report.dropped_streams.push(n.clone());
+            }
             continue;
         }
-        if n.starts_with("/BinData/") {
-            added.push((n, v));
-        } else {
-            report.dropped_streams.push(n.clone());
+        match o.iter().find(|(had, _)| had.eq_ignore_ascii_case(n)) {
+            Some((_, was)) if was == v || !taken_over(n) => {}
+            _ => added.push((n, v)),
         }
     }
     report.added_items = added.iter().map(|(n, _)| (*n).clone()).collect();
@@ -384,6 +391,21 @@ pub(crate) fn merge(
     }
     c.flush().map_err(io)?;
     Ok((c.into_inner().into_inner(), report))
+}
+
+/// DocInfo의 그림 묶음 기록(문서 안에 든 것)이 가리키는 스트림 이름들(대문자로). 풀지 못하면 `None`.
+fn bin_streams(di: &[u8]) -> Option<HashSet<String>> {
+    let recs = parse_recs(di).ok()?;
+    let mut out = HashSet::new();
+    for r in recs.iter().filter(|r| r.tag == TAG_BIN_DATA) {
+        let units: Vec<u16> = di[r.body..r.end].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        // 속성의 아래 네 비트: 1 그림, 2 OLE. 그 밖은 바깥 파일을 잇는 것이라 스트림이 없다.
+        let [attr, id, len, ext @ ..] = &units[..] else { continue };
+        if matches!(attr & 0xf, 1 | 2) {
+            out.insert(format!("/BinData/BIN{id:04X}.{}", String::from_utf16_lossy(ext.get(..usize::from(*len))?)).to_uppercase());
+        }
+    }
+    Some(out)
 }
 
 /// rhwp 줄 배치 표지 스트림 이름·머리·상한(rhwp `model/line_seg_tags.rs`의 `HWP_STREAM`·`MAGIC`·`MAX_BYTES`).

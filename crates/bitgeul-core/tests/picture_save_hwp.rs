@@ -3,6 +3,7 @@
 //! `cargo test -p bitgeul-core --all-features --test picture_save_hwp`
 #![cfg(feature = "testkit")]
 
+use std::io::Write;
 use std::path::Path;
 use std::sync::mpsc::sync_channel;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::preserve::records::{cfb_streams, compressed, plain};
-use bitgeul_core::preserve::{merge, text_walk, verify, verify_units, CaptureOptions, PreserveOptions};
+use bitgeul_core::preserve::{merge, text_walk, verify, verify_units, CaptureOptions, PreserveOptions, VerifyFailure};
 use bitgeul_core::protocol::{CellStep, DocStatus, EditCmd, PicRef, Placement, SaveState, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::{picture_fixture, png_bytes, PICTURE_FIXTURE_TABLE_PARA};
@@ -501,4 +502,73 @@ fn delete_each_picture_then_save() {
         }
     }
     assert!(failed.is_empty(), "실패:\n{}", failed.join("\n"));
+}
+
+/// 저장한 파일에서 그림을 지우고 저장한 뒤 다시 열어 다른 그림을 넣어도 저장된다. hwp에서 지운 그림의 바이트는 주인 없는 스트림(`/BinData/BIN0001.png`)으로
+/// 남고 rhwp가 새 그림에 같은 이름을 다시 쓴다. 병합이 있던 바이트를 두어 저장이 거절되었다.
+#[test]
+fn another_picture_after_a_deleted_one_is_saved() {
+    let mut failed = Vec::new();
+    for (what, o) in originals() {
+        // 표 칸의 그림이 마지막 묶음이다.
+        let mut e = DocEngine::open(&o).unwrap();
+        let last = picture_refs(&e).pop().unwrap();
+        e.apply(&[EditCmd::DeletePicture { target: last }], 0).unwrap();
+        for reopen in [true, false] {
+            let what = format!("{what} 다시 엶={reopen}");
+            let mut e = if reopen { DocEngine::open(&product_save(&mut e).unwrap()).unwrap() } else { std::mem::replace(&mut e, DocEngine::open(&o).unwrap()) };
+            let name = e.put_picture(png_bytes(50, 70)).unwrap().name;
+            let cmd = EditCmd::InsertPicture { at: at(Spot::BodyMiddle, 0), name, width: Some(4_000), height: Some(3_000), placement: Placement::Inline };
+            e.apply(&[cmd], 0).unwrap();
+            let before = svgs(&mut e);
+            match product_save(&mut e) {
+                Ok(out) if svgs(&mut DocEngine::open(&out).unwrap()) == before => {}
+                Ok(_) => failed.push(format!("{what}: SVG가 다름")),
+                Err(why) => failed.push(format!("{what}: {why}")),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "실패:\n{}", failed.join("\n"));
+}
+
+/// 받은 파일의 기록이 가리키는 그림 스트림은 이름이 같은 새 바이트가 있어도 받은 그대로다. 병합본에서 바꾸거나 빼면 단위 검사가 거절한다. 가리키는 기록이 없던
+/// 스트림도 R1의 바이트가 아니면 거절한다.
+#[test]
+fn a_picture_stream_in_use_is_never_replaced() {
+    let swapped = |file: &[u8], name: &str, bytes: Option<&[u8]>| {
+        let mut c = cfb::CompoundFile::open(std::io::Cursor::new(file.to_vec())).unwrap();
+        match bytes {
+            Some(b) => c.create_stream(name).unwrap().write_all(b).unwrap(),
+            None => c.remove_stream(name).unwrap(),
+        }
+        c.flush().unwrap();
+        c.into_inner().into_inner()
+    };
+    let insert = |o: &[u8]| {
+        let mut e = DocEngine::open(o).unwrap();
+        let name = e.put_picture(png_bytes(50, 70)).unwrap().name;
+        let cmd = EditCmd::InsertPicture { at: at(Spot::BodyMiddle, 0), name, width: Some(4_000), height: Some(3_000), placement: Placement::Inline };
+        e.apply(&[cmd], 0).unwrap();
+        e.export_for_save().unwrap()
+    };
+    let merged = |snap: &bitgeul_core::engine::SaveSnapshot, r1: &[u8]| merge(&snap.base, r1, &snap.journal, &PreserveOptions::default()).unwrap().0;
+    let o = picture_fixture(false);
+    let snap = insert(&o);
+    let r1 = swapped(&snap.r1, "/BinData/BIN0002.png", Some(b"other"));
+    let out = merged(&snap, &r1);
+    assert_eq!(cfb_streams(&out).unwrap()["/BinData/BIN0002.png"], cfb_streams(&o).unwrap()["/BinData/BIN0002.png"], "쓰이는 스트림은 받은 그대로");
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("단위 검사");
+    for bytes in [Some(&b"other"[..]), None] {
+        let bad = swapped(&out, "/BinData/BIN0002.png", bytes);
+        assert_eq!(verify_units(&snap.base, &bad, &r1, &snap.journal), Err(VerifyFailure::Pictures { index: 1 }), "{bytes:?}");
+    }
+
+    let mut e = DocEngine::open(&o).unwrap();
+    let last = picture_refs(&e).pop().unwrap();
+    e.apply(&[EditCmd::DeletePicture { target: last }], 0).unwrap();
+    let snap = insert(&product_save(&mut e).unwrap());
+    let out = merged(&snap, &snap.r1);
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("주인 없던 스트림");
+    let bad = swapped(&out, "/BinData/BIN0005.png", Some(b"other"));
+    assert_eq!(verify_units(&snap.base, &bad, &snap.r1, &snap.journal), Err(VerifyFailure::Pictures { index: 4 }));
 }
