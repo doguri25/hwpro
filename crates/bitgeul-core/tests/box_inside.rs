@@ -142,6 +142,45 @@ fn a_table_goes_into_a_box() {
     assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
 }
 
+/// 글상자 안 표의 칸에 친 긴 글은 hwpx에서도 hwp와 같은 데서 접힌다. rhwp는 이런 칸만은 줄이 적혀 있지 않으면 접지 않는다.
+#[test]
+fn long_text_wraps_in_a_table_in_a_box() {
+    let long = "가나다라마바사아자차 ".repeat(8);
+    let mut bad = Vec::new();
+    let mut seen: Vec<Vec<(i32, i32)>> = Vec::new();
+    for (name, bytes, at) in docs() {
+        let mut spots = Vec::new();
+        for (three, again) in [(false, false), (false, true), (true, true)] {
+            let name = format!("{name} 문단 셋 {three} 다시 연 뒤 {again}");
+            let mut e = DocEngine::open(&bytes).expect("열기");
+            let cell = e.apply(&[EditCmd::TableCreate { at: at.clone(), rows: 2, cols: 2 }], NOW).expect("표").caret.pos;
+            if three {
+                e.apply(&[insert(&cell, "첫째")], NOW).expect("첫 문단");
+                let next = e.apply(&[EditCmd::SplitParagraph { at: shift(&cell, 2) }], NOW).expect("나누기").caret.pos;
+                e.apply(&[insert(&next, "둘째")], NOW).expect("둘째 문단");
+            }
+            if again {
+                e = DocEngine::open(&save(&mut e).expect("저장")).expect("다시 열기");
+            }
+            let (first, look) = (save(&mut e).expect("저장"), svgs(&mut e));
+            let cmds = [insert(&cell, &long), EditCmd::SplitParagraph { at: shift(&cell, 30) }, EditCmd::DeleteRange { from: shift(&cell, 3), to: shift(&cell, 20) }];
+            for cmd in &cmds {
+                let r = e.apply(std::slice::from_ref(cmd), NOW).expect("고치기").caret.rect.expect("커서");
+                spots.push((r.x.round() as i32, r.y.round() as i32));
+                bad.extend(differs(&mut e).map(|why| format!("{name}: {why}")));
+            }
+            cmds.iter().for_each(|_| drop(e.undo(NOW).expect("되돌리기")));
+            if svgs(&mut e) != look || save(&mut e).expect("저장") != first {
+                bad.push(format!("{name}: 되돌린 것이 처음과 다름"));
+            }
+        }
+        seen.push(spots);
+    }
+    assert!(bad.is_empty(), "{}: {bad:#?}", bad.len());
+    let (hwpx, hwp) = seen.split_at(2);
+    assert_eq!(hwpx, hwp, "hwpx와 hwp의 커서 자리");
+}
+
 /// 받은 문서의 글상자에 든 표도 고친다.
 #[test]
 fn a_received_table_in_a_box_is_changed() {

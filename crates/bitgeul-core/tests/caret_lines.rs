@@ -388,10 +388,7 @@ fn aparts() -> Vec<Apart> {
         };
         add("글상자", &table, &|e| boxed(body(0, 1))(e), 6, None);
         add("칸 안의 글상자", &table, &|e| boxed(ZoneSpot::Cell.find(e.core_for_test()))(e), 6, None);
-        // hwpx에서는 줄 배치를 비운 이런 칸의 글을 rhwp가 접지 않고 한 줄로 그린다.
-        if !hwpx {
-            add("글상자 안의 표 칸", &box_fixture(false, false), &|e| BoxSpot::TableCell(0).find(e.core_for_test()), 3, None);
-        }
+        add("글상자 안의 표 칸", &box_fixture(hwpx, false), &|e| BoxSpot::TableCell(0).find(e.core_for_test()), 3, None);
         add("각주", &table, &|e| made(EditCmd::MakeNote { at: body(0, 1), after: None })(e), 12, None);
         add("칸의 각주", &table, &|e| made(EditCmd::MakeNote { at: ZoneSpot::Cell.find(e.core_for_test()), after: None })(e), 12, None);
         add("미주", &table, &|e| made(EditCmd::MakeEndnote { at: body(0, 1), after: None })(e), 12, None);
