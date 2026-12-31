@@ -10,6 +10,7 @@
 //! 글쇠마다 불리므로 문서 전체를 훑지 않는다(물러선 선택 사각형만 4,096자까지 잰다).
 
 mod boxed;
+mod cell;
 mod endnote;
 mod glyphs;
 mod linked;
@@ -1100,6 +1101,9 @@ impl DocEngine {
     fn step_vertical(&self, pos: &TextPos, down: bool, preferred_x: Option<f32>) -> Result<Step, EngineError> {
         let preferred_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0));
         if self.is_unlined(pos) {
+            if self.near_table(pos, down) {
+                return self.step_by_table(pos, down, preferred_x);
+            }
             let aim = || Some(from_native(self.native_vertical(pos, down, preferred_x).ok()?.position));
             return self.legacy_vertical(pos, down, preferred_x, &aim);
         }
@@ -1109,10 +1113,8 @@ impl DocEngine {
             Ok(m) => {
                 let to = from_native(m.position);
                 let x = Some(m.preferred_x as f32);
-                if to == *from && !pos.cell.is_empty() {
-                    // rhwp는 표의 첫 행 위·마지막 행 아래로 나가지 않고 제자리에 둔다.
-                    // 그때는 물러선 길(아래·위 줄 히트 시험)로 표 밖에 나간다.
-                    return self.legacy_vertical(pos, down, x, &|| None);
+                if self.crosses_table(from, &to) {
+                    return self.step_by_table(pos, down, x);
                 }
                 if !self.accepts(&to) {
                     return Ok((pos.clone(), x, self.drawn(pos)?.map(|g| g.rect)));
@@ -1125,6 +1127,7 @@ impl DocEngine {
                 Ok((to, x, last.or(m.caret.map(|c| geo_from_native(&c).rect))))
             }
             // `pos`는 이미 맞는 자리다. 문단 밖이라는 답은 옮겨 갈 문단에 개체가 있어 자리가 글 길이를 넘은 것이다.
+            Err(_) if self.near_table(pos, down) => self.step_by_table(pos, down, preferred_x),
             Err(_) => self.legacy_vertical(pos, down, preferred_x, &|| None),
         }
     }
@@ -1152,7 +1155,8 @@ impl DocEngine {
     }
 
     /// 물러선 위아래 이동: 지금 줄 바로 아래(위)를 히트 시험하고(같은 줄이 나오면 조금씩 더),
-    /// 쪽 밖이거나 같은 줄·빈 곳뿐이면 다음 쪽 y=1(앞 쪽 y=높이−1)로 한 번 더. `aim`은 줄이 멀리 떨어졌을 때 볼 이웃 문단이나 칸의 자리다.
+    /// 쪽 밖이거나 같은 줄·빈 곳뿐이면 다음 쪽 y=1(앞 쪽 y=높이−1)로 한 번 더. `aim`은 줄이 멀리 떨어졌을 때 볼 이웃 문단의 자리다.
+    /// 본문끼리만 쓴다(표가 얽히면 `step_by_table`).
     fn legacy_vertical(
         &self,
         pos: &TextPos,
@@ -1203,7 +1207,7 @@ impl DocEngine {
                 found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
             }
         }
-        // 옆 칸이 높거나 문단 사이가 넓으면 다음 줄은 더 멀다. 이웃의 첫 줄(끝 줄)을 바로 본다. 쪽을 넘기기 전에는 같은 쪽의 것만이다.
+        // 문단 사이가 넓으면 다음 줄은 더 멀다. 이웃의 첫 줄(끝 줄)을 바로 본다. 쪽을 넘기기 전에는 같은 쪽의 것만이다.
         let far = if found.is_none() { self.far_line(pos, down, aim)? } else { None };
         if let Some(cr) = far.filter(|cr| cr.page == r.page) {
             found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
@@ -1228,14 +1232,14 @@ impl DocEngine {
         Ok(match found {
             Some(c) if self.accepts(&c.pos) => (c.pos, Some(x), c.rect),
             // 문서의 첫 줄 위와 끝 줄 아래는 문단의 처음과 끝이다(rhwp의 답과 같다).
-            _ => match aim().filter(|to| pos.cell.is_empty() && same_para(to, pos)) {
+            _ => match aim().filter(|to| same_para(to, pos)) {
                 Some(edge) => (edge, Some(x), None),
                 None => (pos.clone(), Some(x), Some(r)),
             },
         })
     }
 
-    /// `aim`이 다른 문단이나 칸이면 그 첫 줄(위로 가면 끝 줄)의 커서.
+    /// `aim`이 다른 문단이면 그 첫 줄(위로 가면 끝 줄)의 커서.
     fn far_line(&self, pos: &TextPos, down: bool, aim: &dyn Fn() -> Option<TextPos>) -> Result<Option<CaretRect>, EngineError> {
         let Some(to) = aim().filter(|to| self.accepts(to) && !same_para(to, pos)) else {
             return Ok(None);
