@@ -26,6 +26,7 @@ use super::note_make::is_note_cmd;
 use super::page_fit::{clear_lines, MADE};
 use super::picture::is_picture_cmd;
 use super::table::is_table_cmd;
+use crate::preserve::open_core;
 use crate::protocol::{EditCmd, TextPos};
 
 /// 배치를 시작하기 전의 쪽 수와, 명령이 고칠 구역마다 되돌릴 때 도로 놓을 줄.
@@ -216,7 +217,7 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
         };
         (kept.is_empty() || again(&mut r, &put).is_ok()) && r.page_count() == pages && band::clash_near(&r, section, from, to).is_some_and(|there| more(&there) * 4.0 < more(&after))
     };
-    if core.page_count() == pages && core.export_hwpx_native().and_then(|b| DocumentCore::from_bytes(&b)).is_ok_and(holds) {
+    if core.page_count() == pages && core.export_hwpx_native().and_then(|b| open_core(&b)).is_ok_and(holds) {
         return Ok(());
     }
     write(core)
