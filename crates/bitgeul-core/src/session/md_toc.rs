@@ -2,12 +2,12 @@
 //!
 //! - 차례는 제목으로 가는 링크만 든 겹 글머리표 목록(`- [제목 글](#이름)`)이다. 표시용 주석이나 쪽 번호는 없다.
 //! - 깊이는 제목의 겹침으로 센다: 건너뛴 수준은 한 단계만 들어간다. 맨 앞의 제목이 하나뿐인 1수준이면 문서의 이름이라 뺀다. 이름이 없는
-//!   제목(기호나 그림뿐)은 가리킬 수 없으므로 없는 것으로 센다.
+//!   제목(기호나 그림뿐)은 가리킬 수 없으므로 없는 것으로 센다. 더 깊이 물어도 세 수준까지 담는다(`DEPTH`).
 //! - **있던 차례**는 글로 알아본다: 이어진 목록의 항목이 모두 `#…` 링크 하나뿐이고, 그 절반 이상이 지금 제목으로 간다. 글이 없는 항목은 저장되지 않으므로
 //!   세지 않고, 새로 고치면 지우거나 다른 줄로 쓴다.
 //! - 새로 고칠 때는 달라진 줄만 고친다. 줄은 제목의 것이다(`own`): 링크가 가는 제목, 아니면 글이 같은 제목, 아니면(제목의 이름이 바뀌었다) 연 때
 //!   그 이름이던 제목이나 같은 자리의 제목. 링크의 설명(`"…"`)과 글자 모양은 그 제목을 따라가고, 이미 그 제목으로 가는 링크는 다시 쓰지 않는다. 설명이 있는 줄은 그 제목이
-//!   문서에 있는 동안 남는다. 이름이 같은 제목들은 하나만 달라져도 뒤의 이름(`#개요-1`)이 당겨지거나 밀리므로, 지금의 이름보다 그 링크가 가리키던 제목을
+//!   문서에 있는 동안 남는다(세 수준보다 깊어지면 셋째 겹에). 이름이 같은 제목들은 하나만 달라져도 뒤의 이름(`#개요-1`)이 당겨지거나 밀리므로, 지금의 이름보다 그 링크가 가리키던 제목을
 //!   먼저 찾는다(`aims`).
 //! - 엔진에 넣기 전에 뒤의 모습으로 저장까지 해 보고 다시 읽어, 바라던 항목이 한 목록으로 있는지 본다(`Plan::holds`). 그렇게 적을 수 없으면 첫 줄만
 //!   살려 새로 쓰고, 그래도 안 되면 목록을 통째로 새로 쓰고, 다 안 되면 거절한다.
@@ -23,7 +23,7 @@ use super::md_blocks::{self, Row};
 use super::md_links::{self, Heading, Names};
 use super::source::{alike, ends, homes, unsupported, MdDoc, MdPara};
 
-/// 묻지 않았을 때 담는 수준. 이보다 깊은 목록은 고칠 수 없다(`markdown::map`).
+/// 담는 가장 깊은 수준이고, 묻지 않았을 때 담는 수준이다. 이보다 깊은 목록은 고칠 수 없다(`markdown::map`).
 const DEPTH: u8 = 3;
 
 /// 제목마다 차례의 깊이(1부터). 앞의 `skip`개는 0이다.
@@ -653,7 +653,7 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     let deepest = old.map_or(DEPTH, |o| o.depth);
     // 설명을 단 문서의 이름이 맨 바깥에 있으면 목록의 깊이가 제목의 깊이보다 하나 크다.
     let outer = skip == 1 && lines.iter().any(|l| has_title(&l.tail) && names.find(&l.name) == Some(0));
-    let asked = depth.unwrap_or((deepest - u8::from(outer)).max(1));
+    let asked = depth.unwrap_or(deepest - u8::from(outer)).clamp(1, DEPTH - u8::from(outer));
     let to = aims(md, &rows, lines, &heads, &names, &depths(&heads, skip), (deepest, asked));
     let (own, gone) = owners(&rows, lines, &heads, &to).ok_or_else(unsupported)?;
     let told = |h: usize| own[h].is_some_and(|i| has_title(&lines[i].tail));
@@ -662,7 +662,7 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     skip -= usize::from(named);
     let deep = depths(&heads, skip);
     let limit = match (depth, old) {
-        (Some(d), _) => d + u8::from(named),
+        (Some(d), _) => d.saturating_add(u8::from(named)).min(DEPTH),
         (None, None) => DEPTH,
         // 담던 줄은 제목의 겹침이 바뀌어 깊어져도 담고, 문서의 이름만 담지는 않는다.
         (None, Some(o)) => own.iter().zip(&deep).filter(|(o, _)| o.is_some()).map(|(_, d)| *d).max().unwrap_or(0).max(o.depth).max(1 + u8::from(named)).min(DEPTH),
@@ -671,12 +671,14 @@ pub(super) fn expand(md: &MdDoc, engine: &DocEngine, caret: &TextPos, depth: Opt
     // 설명이 있는 줄은 더 깊어도 바깥 줄과 함께 남는다.
     for h in (skip..heads.len()).filter(|h| told(*h)) {
         let (mut at, mut d) = (h, deep[h]);
-        while !std::mem::replace(&mut takes[at], true) && d > 1 {
+        takes[at] = true;
+        while d > 1 {
             at = (0..at).rev().find(|k| deep[*k] == d - 1).unwrap_or(at);
             d -= 1;
+            takes[at] |= d <= DEPTH;
         }
     }
-    let mut entries: Vec<Entry> = (skip..heads.len()).filter(|h| takes[*h]).map(|h| Entry { depth: deep[h], head: h, own: own[h] }).collect();
+    let mut entries: Vec<Entry> = (skip..heads.len()).filter(|h| takes[*h]).map(|h| Entry { depth: deep[h].min(DEPTH), head: h, own: own[h] }).collect();
     if entries.is_empty() {
         return Err(EngineError::new(ErrorCode::NoHeadings, "제목이 없음"));
     }
