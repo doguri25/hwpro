@@ -1,16 +1,65 @@
-//! 다른 프로그램이 만든 문서의 저장: 용지를 바꾼 뒤의 고침.
+//! 다른 프로그램이 만든 문서의 저장: 머리(DocInfo)의 레코드 차례가 rhwp와 다른 hwp, 그림 채우기가 뒤 묶음을 가리키는 hwp, 지운 그림의 바이트.
 //! `cargo test -p bitgeul-core --all-features --test received_save`
 #![cfg(feature = "testkit")]
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
-use bitgeul_core::preserve::look_walk;
-use bitgeul_core::protocol::{CharProps, EditCmd, ParaProps, TextPos};
-use bitgeul_core::testkit::png_bytes;
+use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain, unit_slices};
+use bitgeul_core::preserve::{look_walk, verify_units, VerifyFailure};
+use bitgeul_core::protocol::{CharProps, EditCmd, ParaProps, PicRef, Placement, TextPos};
+use bitgeul_core::testkit::{format_fixture_with, locked_picture_fixture, picture_fixture, png_bytes, svgs};
 use rhwp::model::control::Control;
 use rhwp::model::shape::{HorzRelTo, VertRelTo};
 use rhwp::DocumentCore;
+
+const IDM: u16 = 17;
+const BIN: u16 = 18;
+const BORDER: u16 = 20;
+const CHAR: u16 = 21;
+const BULLET: u16 = 24;
+const STYLE: u16 = 26;
+const SECTION: &str = "/BodyText/Section0";
+
+type Recs = Vec<(u16, Vec<u8>)>;
+
+/// 레코드 하나(level 1).
+fn rec(tag: u16, body: &[u8]) -> (u16, Vec<u8>) {
+    let head = u32::from(tag) | 1 << 10 | (body.len() as u32) << 20;
+    (tag, [&head.to_le_bytes()[..], body].concat())
+}
+
+/// DocInfo의 (태그, 레코드 바이트)들.
+fn info(b: &[u8]) -> Recs {
+    let s = cfb_streams(b).unwrap();
+    let di = plain(&s, "/DocInfo", compressed(&s).unwrap()).unwrap();
+    parse_recs(&di).unwrap().iter().map(|r| (r.tag, di[r.start..r.end].to_vec())).collect()
+}
+
+fn with_info(b: &[u8], recs: &Recs) -> Vec<u8> {
+    let di = recs.iter().flat_map(|r| r.1.clone()).collect::<Vec<u8>>();
+    let comp = compressed(&cfb_streams(b).unwrap()).unwrap();
+    repacked(b, |c| c.create_stream("/DocInfo").unwrap().write_all(&if comp { deflate(&di) } else { di }).unwrap())
+}
+
+fn repacked(b: &[u8], change: impl FnOnce(&mut cfb::CompoundFile<Cursor<Vec<u8>>>)) -> Vec<u8> {
+    let mut c = cfb::CompoundFile::open(Cursor::new(b.to_vec())).unwrap();
+    change(&mut c);
+    c.flush().unwrap();
+    c.into_inner().into_inner()
+}
+
+fn at(recs: &Recs, tag: u16) -> usize {
+    recs.iter().position(|r| r.0 == tag).unwrap()
+}
+
+/// ID_MAPPINGS의 `i`번째 수를 `delta`만큼.
+fn count(recs: &mut Recs, i: usize, delta: i32) {
+    let k = at(recs, IDM);
+    let v = &mut recs[k].1[4 + i * 4..8 + i * 4];
+    let n = u32::from_le_bytes(v.try_into().unwrap()).checked_add_signed(delta).unwrap();
+    v.copy_from_slice(&n.to_le_bytes());
+}
 
 /// 제품의 저장: 병합, 단위 검사, 다시 연 검증.
 fn save(e: &mut DocEngine) -> Result<(SaveSnapshot, Vec<u8>), String> {
@@ -22,6 +71,175 @@ fn save(e: &mut DocEngine) -> Result<(SaveSnapshot, Vec<u8>), String> {
 
 fn body(para: u32, offset: u32) -> TextPos {
     TextPos { section: 0, para, offset, cell: vec![] }
+}
+
+/// 저장본을 다시 열면 화면과 같고, 되돌려 저장하면 받은 바이트다.
+fn reopens_and_undoes(e: &mut DocEngine, out: &[u8], o: &[u8]) {
+    assert_eq!(svgs(&mut DocEngine::open(out).unwrap()), svgs(e), "다시 연 화면");
+    e.undo(0).unwrap().expect("되돌릴 것");
+    assert!(save(e).unwrap().1 == o, "되돌려 저장하면 받은 바이트");
+}
+
+/// 글머리표가 스타일 뒤에 있고 그 수는 0으로 적힌 옛 판(ID_MAPPINGS 60바이트)의 문서. rhwp는 글머리표를 앞으로 모아 다시 쓴다.
+fn moved_bullet() -> Vec<u8> {
+    let o = format_fixture_with(false, true);
+    let mut recs = info(&o);
+    let bullet = recs.remove(at(&recs, BULLET));
+    let last = recs.iter().rposition(|r| r.0 == STYLE).unwrap();
+    recs.insert(last + 1, bullet);
+    count(&mut recs, 12, -1);
+    let k = at(&recs, IDM);
+    let head = u32::from(IDM) | 60 << 20;
+    recs[k].1 = [&head.to_le_bytes()[..], &recs[k].1[4..64]].concat();
+    with_info(&o, &recs)
+}
+
+/// 레코드 차례가 rhwp와 다른 머리도 글자 모양을 바꾸면 저장된다. 받은 레코드는 그 차례와 바이트 그대로고 글자 모양 하나만 는다.
+#[test]
+fn a_head_in_another_order_is_saved_in_that_order() {
+    let o = moved_bullet();
+    let mut e = DocEngine::open(&o).unwrap();
+    let props = CharProps { size: Some(1600), ..CharProps::default() };
+    e.apply(&[EditCmd::FormatChars { start: body(1, 0), end: body(1, 3), props }], 0).unwrap();
+    let (snap, out) = save(&mut e).expect("저장");
+    let (was, mut now) = (info(&o), info(&out));
+    let new = now.iter().rposition(|r| r.0 == CHAR).unwrap();
+    assert_eq!(now[new + 1].0, was[new].0, "글자 모양 무리의 끝");
+    now.remove(new);
+    count(&mut now, 9, -1);
+    assert!(now == was, "받은 레코드는 그대로");
+
+    // 검사는 병합과 따로 본다.
+    let refused = |what: &str, change: &dyn Fn(&mut Recs)| {
+        let mut recs = info(&out);
+        change(&mut recs);
+        let bad = with_info(&out, &recs);
+        assert_eq!(verify_units(&snap.base, &bad, &snap.r1, &snap.journal), Err(VerifyFailure::Header), "{what}");
+    };
+    verify_units(&snap.base, &out, &snap.r1, &snap.journal).unwrap();
+    refused("받은 레코드가 바뀜", &|r| *r.iter_mut().rfind(|r| r.0 == STYLE).unwrap().1.last_mut().unwrap() ^= 1);
+    refused("받은 레코드가 빠짐", &|r| drop(r.remove(at(r, BULLET))));
+    refused("받은 차례가 바뀜", &|r| {
+        let b = r.remove(at(r, BULLET));
+        r.insert(at(r, STYLE), b);
+    });
+    refused("수가 맞지 않음", &|r| count(r, 9, 1));
+    refused("받은 수가 바뀜", &|r| count(r, 12, 1));
+    refused("R1에 없는 모양", &|r| r[new].1[10] ^= 1);
+    refused("늘 수 없는 태그", &|r| {
+        let b = r[at(r, BULLET)].clone();
+        r.push(b);
+    });
+    refused("무리 앞에 낌", &|r| {
+        let c = r.remove(new);
+        r.insert(at(r, CHAR), c);
+    });
+
+    reopens_and_undoes(&mut e, &out, &o);
+}
+
+/// `picture_fixture`에, 마지막 묶음(칸의 그림)을 배경으로 쓰는 테두리·배경(단색도 함께)과 그림 글머리표를 더한 문서.
+fn painted() -> Vec<u8> {
+    let o = picture_fixture(false);
+    let mut recs = info(&o);
+    let bins = recs.iter().filter(|r| r.0 == BIN).count() as u8;
+    let mut fill = vec![0u8; 32];
+    fill.extend(3u32.to_le_bytes());
+    fill.extend([0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+    fill.extend([5, 0, 0, 0, bins, 0, 0, 0, 0, 0, 0, 0]);
+    let last = recs.iter().rposition(|r| r.0 == BORDER).unwrap();
+    recs.insert(last + 1, rec(BORDER, &fill));
+    count(&mut recs, 8, 1);
+    let mut bullet = vec![0u8; 12];
+    bullet.extend([0x22, 0x20, 1, 0, 0, 0, 0, 0, 0, bins, 0, 0]);
+    let para = at(&recs, 25);
+    recs.insert(para, rec(BULLET, &bullet));
+    count(&mut recs, 12, 1);
+    with_info(&o, &recs)
+}
+
+/// 앞 그림을 지워도 뒤 그림의 번호는 그대로다: 그 그림을 쓰는 배경과 글머리표까지, 머리는 받은 바이트다.
+#[test]
+fn a_background_keeps_its_picture() {
+    let o = painted();
+    let mut e = DocEngine::open(&o).unwrap();
+    let target = PicRef { section: 0, para: 1, cell: vec![], control: 0 };
+    e.apply(&[EditCmd::DeletePicture { target }], 0).expect("그림 지우기");
+    let (snap, out) = save(&mut e).expect("저장");
+    let now = info(&out);
+    assert!(now == info(&o), "머리는 받은 그대로");
+
+    let fill = now.iter().rposition(|r| r.0 == BORDER).unwrap();
+    let refused = |what: &str, change: &dyn Fn(&mut Recs)| {
+        let mut recs = now.clone();
+        change(&mut recs);
+        let bad = with_info(&out, &recs);
+        assert_eq!(verify_units(&snap.base, &bad, &snap.r1, &snap.journal), Err(VerifyFailure::Header), "{what}");
+    };
+    refused("배경이 다른 그림", &|r| r[fill].1[4 + 52] -= 1);
+    refused("글머리표가 다른 그림", &|r| {
+        let k = at(r, BULLET);
+        r[k].1[4 + 21] -= 1;
+    });
+    refused("배경의 다른 바이트", &|r| r[fill].1[4 + 37] ^= 1);
+    refused("쓰는 묶음 기록이 빠짐", &|r| {
+        let k = r.iter().rposition(|r| r.0 == BIN).unwrap();
+        r.remove(k);
+        count(r, 0, -1);
+    });
+    refused("지운 그림의 자리가 빠짐", &|r| {
+        let k = at(r, BIN);
+        r.remove(k);
+        count(r, 0, -1);
+    });
+    refused("없던 묶음 기록", &|r| {
+        let k = at(r, BIN);
+        r.insert(k, r[k + 1].clone());
+        count(r, 0, 1);
+    });
+
+    reopens_and_undoes(&mut e, &out, &o);
+}
+
+/// 구역 0의 최상위 문단 단위들.
+fn paras(b: &[u8]) -> Vec<Vec<u8>> {
+    let s = cfb_streams(b).unwrap();
+    unit_slices(&plain(&s, SECTION, compressed(&s).unwrap()).unwrap()).unwrap().into_iter().map(<[u8]>::to_vec).collect()
+}
+
+/// 통째로 다시 쓸 수 없는 문단(문단 2)의 그림보다 앞 번호의 그림을 지워도 저장된다. 손대지 않은 문단은 그림 번호까지 받은 바이트다. 이어서 새 그림을
+/// 넣고 마지막 번호의 그림을 지워도 그렇다.
+#[test]
+fn a_picture_that_cannot_be_rewritten_keeps_its_number() {
+    let o = locked_picture_fixture(false);
+    let mut e = DocEngine::open(&o).unwrap();
+    let pic = |para| PicRef { section: 0, para, cell: vec![], control: 0 };
+    e.apply(&[EditCmd::DeletePicture { target: pic(1) }], 0).expect("앞 그림 지우기");
+    let (snap, out) = save(&mut e).expect("저장");
+    let (was, now) = (paras(&o), paras(&out));
+    assert!(was[2..] == now[2..], "손대지 않은 문단");
+    reopens_and_undoes(&mut e, &out, &o);
+
+    // 검사는 병합과 따로 본다: 받은 문단이 다른 번호를 적으면 거절한다.
+    let mut moved = now.clone();
+    let k = 4 + moved[3].windows(4).position(|w| (u32::from_le_bytes(w.try_into().unwrap()) & 0x3ff) == 85).unwrap() + 71;
+    assert_eq!(moved[3][k], 3, "문단 3의 그림 번호");
+    moved[3][k] = 2;
+    let bad = with_section(&out, &moved.concat());
+    assert!(matches!(verify_units(&snap.base, &bad, &snap.r1, &snap.journal), Err(VerifyFailure::Outside { section: 0, unit: 3 } | VerifyFailure::Structure { section: 0, unit: 3 })));
+
+    e.apply(&[EditCmd::DeletePicture { target: pic(1) }], 0).unwrap();
+    let name = e.put_picture(png_bytes(50, 70)).unwrap().name;
+    e.apply(&[EditCmd::InsertPicture { at: body(5, 0), name, width: Some(4_000), height: Some(3_000), placement: Placement::Inline }], 5_000).unwrap();
+    e.apply(&[EditCmd::DeletePicture { target: pic(4) }], 10_000).expect("뒤 그림 지우기");
+    let (_, out) = save(&mut e).expect("넣고 지운 뒤 저장");
+    assert!(was[2..4] == paras(&out)[2..4], "손대지 않은 문단");
+    assert_eq!(svgs(&mut DocEngine::open(&out).unwrap()), svgs(&mut e), "다시 연 화면");
+}
+
+fn with_section(b: &[u8], body: &[u8]) -> Vec<u8> {
+    let comp = compressed(&cfb_streams(b).unwrap()).unwrap();
+    repacked(b, |c| c.create_stream(SECTION).unwrap().write_all(&if comp { deflate(body) } else { body.to_vec() }).unwrap())
 }
 
 /// 첫 문단에 위아래로 뜬 표(6줄), 그 아래 글 네 문단, 폭을 거의 채운 둘러싸기 그림, 그 아래 글. 그림 때문에 여백을 바꾸면 다시 연 저장본의 줄을

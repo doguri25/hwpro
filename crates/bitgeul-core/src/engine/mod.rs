@@ -1555,11 +1555,7 @@ impl DocEngine {
             }
             _ => {}
         }
-        if let EditCmd::DeletePicture { target } = cmd {
-            // hwp에서 지우면 내보낼 때 뒤 묶음 번호가 당겨진다(계획 "잠금" 3).
-            self.check_renumber(base, target)?;
-        }
-        self.check_replaced(base, cmd)
+        Ok(())
     }
 
     /// 글자를 바꾸는 명령 하나를 지금 문서에 넣을 수 있는지(자리, 지금 글, 컨트롤, 잠김) 본다. 넣지는 않는다.

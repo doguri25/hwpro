@@ -620,22 +620,6 @@ impl DocEngine {
         page_number::place(&self.core, section, open)
     }
 
-    /// hwp에서 지우면 안에 든 그림의 묶음도 사라져 뒤 묶음 번호가 당겨진다. 그 번호를 쓰는 잠긴 문단이 있으면 `PART_LOCKED`.
-    fn check_bins(&self, base: &PreserveBase, act: &Act, at: &TextPos) -> Result<(), EngineError> {
-        #[cfg(feature = "testkit")]
-        if self.skip_locks {
-            return Ok(());
-        }
-        let here = pointed(&self.core, at).map(|(_, i, _)| (at.para, i));
-        let gone = match act {
-            Act::Drop => here?,
-            Act::Join(para, other) if here? != (*para, *other) => (*para, *other),
-            _ => return Ok(()),
-        };
-        let paras = &self.core.document().sections[at.section as usize].paragraphs;
-        self.check_dropped(base, &paras[gone.0 as usize].controls[gone.1])
-    }
-
     /// 놓을 곳을 정한 명령. 이미 있는 쪽에 만들라면 `BAD_ARGS`, 놓을 곳이 없으면 `PART_LOCKED`.
     fn resolve(&self, base: &PreserveBase, cmd: &EditCmd) -> Result<EditCmd, EngineError> {
         let mut out = cmd.clone();
@@ -701,7 +685,6 @@ impl DocEngine {
         // 시험은 받은 파일에 줄 배치가 없던 표가 든 문단에서만 견줌의 답을 바꿔치기한다.
         let made = |p: &u32| page_number::has_made_lines(&self.core, section, *p);
         let risky = cfg!(feature = "testkit") && self.format != DocFormat::Hwpx && paras.iter().any(made);
-        self.check_bins(base, &act, &start)?;
         self.injected_failure(0)?;
 
         let before = Before::from(self.journal.snapshot(&[section]));

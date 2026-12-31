@@ -755,28 +755,25 @@ fn inner_unit_refuses_picture_ops() {
     }
 }
 
+/// 뒤 번호의 그림이 잠긴 단위에 있어도 앞 그림을 지울 수 있다. 저장본에서 뒤 그림은 받은 번호를 지킨다.
 #[test]
-fn delete_refused_when_renumber_hits_locked_unit() {
+fn deleting_before_a_locked_picture_keeps_its_number() {
     for opt in [OFF, INNER] {
-        let o = locked_picture_fixture(false);
-        let mut e = open_with(&o, opt);
-        // 번호 1 그림(열린 단위 1)을 지우면 번호 2 그림(잠긴 단위 2)이 당겨진다.
-        assert_eq!(pic(&e, &pr(1, vec![], 0)).image_attr.bin_data_id, 1);
-        assert_eq!(pic(&e, &pr(2, vec![], 0)).image_attr.bin_data_id, 2);
-        let err = e.apply(&[del(pr(1, vec![], 0))], 0).unwrap_err();
-        assert_eq!(err.code, ErrorCode::PartLocked);
-        assert!(err.detail.ends_with("원본 문단 2"), "{}", err.detail);
-        assert_eq!(e.revision(), 0);
-        // 번호 3 그림(단위 3): 그보다 큰 번호 4는 열린 단위 4에 있다 → 된다.
-        e.apply(&[del(pr(3, vec![], 0))], 0).unwrap();
-        let snap = e.export_for_save().unwrap();
-        let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
-        verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
-        let again = DocumentCore::from_bytes(&out).unwrap();
-        assert!(matches!(again.document().sections[0].paragraphs[3].controls.first(), None | Some(Control::SectionDef(_)) | Some(Control::ColumnDef(_))) || !again.document().sections[0].paragraphs[3].controls.iter().any(|c| matches!(c, Control::Picture(_))));
-        // 같은 바이트의 그림이 번호를 함께 쓰면 정리되지 않으므로 막지 않는다(새로 넣은 그림 둘은 묶음이 따로라 해당 없음).
+        for para in [1, 3] {
+            let o = locked_picture_fixture(false);
+            let mut e = open_with(&o, opt);
+            assert_eq!(pic(&e, &pr(para, vec![], 0)).image_attr.bin_data_id, para as u16);
+            e.apply(&[del(pr(para, vec![], 0))], 0).unwrap();
+            let snap = e.export_for_save().unwrap();
+            let (out, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
+            verify(&out, &snap.r1, &snap.text, &snap.pictures, &snap.shapes).expect("검증");
+            let again = DocumentCore::from_bytes(&out).unwrap();
+            for q in 1..=4 {
+                let held = again.document().sections[0].paragraphs[q as usize].controls.iter().find_map(|c| if let Control::Picture(p) = c { Some(p.image_attr.bin_data_id) } else { None });
+                assert_eq!(held, (q != para).then_some(q as u16), "문단 {q}");
+            }
+        }
     }
-    // hwpx는 묶음을 바이트로 다시 짝지으므로 번호 밀림 검사가 없다.
     let mut e = open_with(&locked_picture_fixture(true), OFF);
     e.apply(&[del(pr(1, vec![], 0))], 0).unwrap();
 }

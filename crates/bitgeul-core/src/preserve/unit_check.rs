@@ -10,7 +10,8 @@
 //!   **밖**(네 나무를 편집 지도로 함께 걷는다, 어기면 `Outside`).
 //! - 출력에 들지 않은(구역 지도에 없는) Locked·Inner 원본 단위 → `Outside`. hwpx는 구역 머리·꼬리 원문도 O여야 한다.
 //!
-//! 머리(`Contents/header.xml`, hwpx만)는 O의 것에 바꾼 모양만 표 끝에 덧붙인 것이어야 한다(`unit_header`, 어기면 `Header`).
+//! 머리(hwpx의 `Contents/header.xml`, hwp의 `/DocInfo`)는 O의 것에 바꾼 모양만 표 끝에 덧붙인 것이어야 한다(`unit_header`, `unit_info`, 어기면
+//! `Header`).
 //!
 //! 밖 규칙(마디 하나): 병합본 하위 나무 = O 하위 나무면 받는다. 문단 마디는 O = R0' 하위 나무째일 때 병합본 = R1 하위
 //! 나무도 받는다(나눈·합친 문단, 통째). 그 밖은 네 마디의 자식 모양이 같아야 하고, 자기 부분이 O와 같거나(허용 필드·
@@ -131,6 +132,7 @@ use super::records::{
 use super::hwp::mask_ext_payloads;
 use super::tree::{hwp_tree, hwpx_tree, same_shape, Kind, Node};
 use super::unit_header::{header_ok, refs_ok};
+use super::unit_info::{info_ok, Shift};
 use super::verify::{open_core, section_pages};
 use super::{BaseFormat, PreserveBase, UnitHash, UnitLock, VerifyFailure};
 use crate::engine::journal::{EditJournal, ListKey, NoteKind};
@@ -1288,17 +1290,21 @@ fn hwp_sections(
     let comp_x = compressed(&x).map_err(|_| BROKEN)?;
     let comp_r = compressed(&r).map_err(|_| BROKEN)?;
     let names = section_names(&o).map_err(|_| BROKEN)?;
-    let used = |s: &BTreeMap<String, Vec<u8>>, comp: bool| plain(s, "/DocInfo", comp).ok().and_then(|di| bin_numbers(&di));
-    if let Some(index) = lost_bin([&o, &x, &r], used(&o, comp_o).as_ref(), used(&x, comp_x).as_ref()) {
+    let [o_info, r_info, x_info] = [(&o, comp_o), (&r, comp_r), (&x, comp_x)].map(|(s, comp)| plain(s, "/DocInfo", comp).map_err(|_| BROKEN));
+    let (o_info, r_info, x_info) = (o_info?, r_info?, x_info?);
+    let shift = Shift::of(&base.docinfo_r0, &r_info).ok_or(BROKEN)?;
+    if !info_ok(&o_info, &shift.apply(&r_info).ok_or(BROKEN)?, &x_info, &shift) {
+        return Err(VerifyFailure::Header);
+    }
+    if let Some(index) = lost_bin([&o, &x, &r], bin_numbers(&o_info).as_ref(), bin_numbers(&x_info).as_ref()) {
         return Err(VerifyFailure::Pictures { index });
     }
     for kind in renoted_kinds(base, journal) {
         let all = names.iter().map(|n| hwp_numbers(kind, &plain(&x, n, comp_x).ok()?).map(|c| c.0)).collect::<Option<Vec<_>>>();
         // 문서 속성(첫 레코드, 태그 16): 구역 수, 쪽, 각주, 미주 시작 번호(u16씩).
-        let info = plain(&x, "/DocInfo", comp_x).map_err(|_| BROKEN)?;
-        let props = parse_recs(&info).ok().and_then(|v| v.into_iter().find(|r| r.tag == 16));
+        let props = parse_recs(&x_info).ok().and_then(|v| v.into_iter().find(|r| r.tag == 16));
         let at = if kind == NoteKind::End { 6 } else { 4 };
-        let first = props.and_then(|r| le16(info.get(r.body..r.end)?, at));
+        let first = props.and_then(|r| le16(x_info.get(r.body..r.end)?, at));
         check_numbers(kind, &all.ok_or(BROKEN)?, first.ok_or(BROKEN)?, journal)?;
     }
     let mut memos = [HwpMemos::default(), HwpMemos::default(), HwpMemos::default()];
@@ -1316,6 +1322,8 @@ fn hwp_sections(
             continue;
         }
         let (tagged, lost) = (hwp_tagged(&x, &xb), dropped && hwp_tagged(&r, &rb) && !hwp_tagged(&o, &ob));
+        // R1의 그림 번호는 받은 번호로 바꾸어 견준다(`Shift`).
+        let rb = shift.apply(&rb).ok_or(st)?;
         // 구역 끝 목록은 마지막 문단의 것이 아니다. 따로 본다(`check_hwp_memos`).
         let [ob, xb, rb] = [&ob, &xb, &rb].map(|b| split_tail(b).map(|s| s.0));
         let (ob, xb, rb) = (ob.map_err(|_| st)?, xb.map_err(|_| st)?, rb.map_err(|_| st)?);

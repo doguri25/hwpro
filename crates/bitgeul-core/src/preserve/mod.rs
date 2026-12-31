@@ -6,6 +6,7 @@
 //! 확신이 서지 않으면(새 구역 스트림, 단위 수 불일치, 레코드 파싱 실패, 머리 정보 변화) 추측하지 않고 거절한다.
 //! rhwp 자체 저장(R1)으로 물러서는 길은 없다. `merge`·`verify`는 파일을 쓰지 않는다(바이트만 돌려준다).
 
+mod bin_slots;
 pub mod hwp;
 pub mod hwpx;
 pub mod hwpx_header;
@@ -24,6 +25,7 @@ pub mod tree;
 mod unit_check;
 mod uncross;
 mod unit_header;
+mod unit_info;
 mod unguide;
 pub(crate) mod unpen;
 pub mod verify;
