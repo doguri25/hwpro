@@ -106,16 +106,28 @@ impl Doc {
     /// 앱처럼 그림을 글자처럼 넣은 뒤 둘러싸기로 바꾼다.
     fn turned(&mut self, para: u32, size: (u32, u32)) {
         self.picture(para, 0, size, Placement::Inline);
-        let list = &self.e.core_for_test().document().sections[0].paragraphs[para as usize].controls;
-        let control = list.iter().position(|c| matches!(c, rhwp::model::control::Control::Picture(p) if p.common.treat_as_char)).unwrap() as u32;
-        let target = PicRef { section: 0, para, cell: vec![], control };
+        let target = self.drawn(para, true);
         self.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Wrap) });
     }
 
-    /// 그림에 깔린 글이 없는지 본다. 그림 옆의 좁은 칸에서는 rhwp가 줄 끝의 글자를 눌러 담아 몇 자가 넘칠 수 있다.
+    /// 둘러싸기 그림을 끈다.
+    fn moved(&mut self, para: u32, dx: i32, dy: i32) {
+        let target = self.drawn(para, false);
+        self.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx, dy, placement: None });
+    }
+
+    /// 문단의 첫 그림.
+    fn drawn(&self, para: u32, inline: bool) -> PicRef {
+        let list = &self.e.core_for_test().document().sections[0].paragraphs[para as usize].controls;
+        let control = list.iter().position(|c| matches!(c, rhwp::model::control::Control::Picture(p) if p.common.treat_as_char == inline)).unwrap() as u32;
+        PicRef { section: 0, para, cell: vec![], control }
+    }
+
+    /// 그림에 깔린 글과 서로 겹친 글이 없는지 본다. 그림 옆의 좁은 칸에서는 rhwp가 줄 끝의 글자를 눌러 담아 몇 자가 넘칠 수 있다.
     fn clear(&mut self, name: &str) {
         for (i, page) in svgs(&mut self.e).iter().enumerate() {
             assert!(under(page).len() <= 3, "{name}: {i}쪽에서 그림에 깔린 글자 {:?}", under(page));
+            assert!(crammed(page) <= 3, "{name}: {i}쪽에서 겹친 글자 {}", crammed(page));
         }
     }
 
@@ -150,6 +162,13 @@ fn under(svg: &str) -> Vec<(i64, i64)> {
     let pictures: Vec<[f64; 4]> = tags(svg, "image").map(|t| ["x", "y", "width", "height"].map(|k| num(&t, k))).collect();
     let hit = |x: f64, y: f64| pictures.iter().any(|[px, py, w, h]| x + 3.0 < px + w && x + 9.0 > *px && y - 10.0 < py + h && y > *py);
     tags(svg, "text").map(|t| (num(&t, "x"), num(&t, "y"))).filter(|(x, y)| hit(*x, *y)).map(|(x, y)| (x as i64, y as i64)).collect()
+}
+
+/// 다른 글자 위에 그려진 글자의 수.
+fn crammed(svg: &str) -> usize {
+    let glyphs: Vec<(f64, f64)> = tags(svg, "text").filter(|t| t.split('>').nth(1).is_some_and(|x| !x.split('<').next().unwrap_or("").trim().is_empty())).map(|t| (num(&t, "x"), num(&t, "y"))).collect();
+    let over = |(x, y): (f64, f64), (a, b): (f64, f64)| (a - x).abs() < 2.0 && (b - y).abs() < 7.0 || (a - x).abs() < 6.0 && (0.5..7.0).contains(&(b - y).abs());
+    glyphs.iter().enumerate().filter(|(i, g)| glyphs[..*i].iter().any(|h| over(**g, *h))).count()
 }
 
 /// 쪽마다 글줄과 그림이 놓인 자리(px). 줄마다 첫 글자의 가로 자리와 그 줄의 글을 적는다.
@@ -356,19 +375,25 @@ enum Lined {
 
 /// 문단 `n`개가 든, 다른 프로그램이 줄을 적은 hwpx.
 fn received(lined: Lined, n: usize) -> Vec<u8> {
+    received_of(lined, (0..n).map(|i| if i % 4 == 1 { LONG } else { SHORT }), 1_840)
+}
+
+/// `lines`를 문단으로 지닌, 다른 프로그램이 `step`마다 줄을 적은 hwpx.
+fn received_of<'a>(lined: Lined, lines: impl IntoIterator<Item = &'a str>, step: i32) -> Vec<u8> {
     let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(DocFormat::Hwpx).unwrap()).unwrap();
-    for i in 0..n {
-        let line = if i % 4 == 1 { LONG } else { SHORT };
+    let mut last = 0;
+    for (i, line) in lines.into_iter().enumerate() {
         if i > 0 {
-            doc.split_paragraph_native(0, i - 1, len(if (i - 1) % 4 == 1 { LONG } else { SHORT }) as usize, None).unwrap();
+            doc.split_paragraph_native(0, i - 1, last, None).unwrap();
         }
         doc.insert_text_native(0, i, 0, line).unwrap();
+        last = len(line) as usize;
     }
     clear_synth_lines(&mut doc);
     let page = &doc.document().sections[0].section_def.page_def;
     let body = (page.height - page.margin_top - page.margin_bottom - page.margin_header - page.margin_footer) as i32;
     // 줄의 높이는 rhwp가 재는 것과 조금 다르다(글꼴이 다르다).
-    let (high, step, mut y) = (1_150, 1_840, 0);
+    let (high, mut y) = (step * 5 / 8, 0);
     for (i, p) in doc.document_mut().sections[0].paragraphs.iter_mut().enumerate() {
         for l in &mut p.line_segs {
             y = if y + high > body { 0 } else { y };
@@ -471,6 +496,35 @@ fn a_neighbour_keeping_its_received_lines_looks_the_same_on_the_screen() {
         d.turned(2, size);
         d.saved(&name);
         d.undone(&name, &bytes);
+    }
+}
+
+/// 줄이 적힌 받은 hwpx에서 둘러싸기 그림을 글 가운데로 옮긴다. 그림 양쪽으로 갈린 줄은 저장본에 바르게 적혔는데도, rhwp가 다시 열 때 오른쪽 조각을 왼쪽
+/// 끝에서 그려 글끼리 겹치고 그림에 깔렸다. 옮긴 뒤 옆에 글을 치면 화면에서도 그랬다.
+#[test]
+fn a_picture_moved_into_the_text_parts_the_lines_when_reopened_too() {
+    let bytes = received_of(Lined::All, [LONG; 14], 1_600);
+    for size in [SMALL, (6_672, 9_000), (12_000, 5_232)] {
+        for (dx, dy) in [(5_000, 0), (5_000, 2_000), (14_000, 0), (14_000, 2_000), (24_000, 1_000)] {
+            let name = format!("{size:?} {dx} {dy}");
+            let mut d = Doc::open(&bytes);
+            d.turned(2, size);
+            d.moved(2, dx, dy);
+            d.clear(&name);
+            let saved = d.saved(&name);
+            Doc::open(&saved).clear(&format!("{name} 저장본"));
+            for c in [text(3, 5, "가"), EditCmd::SplitParagraph { at: at(3, 20) }] {
+                let name = format!("{name} {c:?}");
+                d.run(c.clone());
+                d.clear(&name);
+                d.saved(&name);
+                let mut d = Doc::open(&saved);
+                d.run(c);
+                d.clear(&format!("{name} 다시 연 뒤"));
+                d.saved(&format!("{name} 다시 연 뒤"));
+            }
+            d.undone(&name, &bytes);
+        }
     }
 }
 

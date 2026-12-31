@@ -1281,7 +1281,18 @@ pub fn open_core(bytes: &[u8]) -> Result<DocumentCore, HwpError> {
         let doc = std::mem::take(core.document_mut());
         core.set_document(doc);
     }
+    for p in core.document_mut().sections.iter_mut().flat_map(|s| &mut s.paragraphs).filter(|p| split_row(&p.line_segs)) {
+        p.layout_float_band = true;
+    }
     Ok(core)
+}
+
+/// 한 높이에 놓인 두 조각으로 갈린 줄이 있는가. 개체가 글 가운데 있으면 그 양쪽의 글이 이런 줄이 된다.
+pub(crate) fn split_row(lines: &[LineSeg]) -> bool {
+    let end = |l: &LineSeg| l.column_start.saturating_add(l.segment_width);
+    lines.windows(2).any(|w| {
+        w[0].vertical_pos == w[1].vertical_pos && w.iter().all(|l| l.segment_width > 0) && (w[1].column_start >= end(&w[0]) || w[0].column_start >= end(&w[1]))
+    })
 }
 
 /// rhwp가 열 때와 뒤에 다르게 푸는 글자(첨자 모양, 조합하지 않은 첫가끝 가운뎃소리·끝소리)가 있는가.

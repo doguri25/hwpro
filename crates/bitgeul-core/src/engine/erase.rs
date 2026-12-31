@@ -13,7 +13,7 @@ use rhwp::model::shape::TextWrap;
 use rhwp::{DocumentCore, HwpError};
 
 use super::memo::is_memo;
-use super::{leaf, look, para_at};
+use super::{band, leaf, look, para_at};
 use crate::protocol::TextPos;
 
 /// 고친 문단에 남은 글이 개체와 겹치게 퍼질 때.
@@ -238,7 +238,7 @@ fn bare_memos(p: &Paragraph) -> usize {
 
 /// 방금 줄을 다시 잰 문단 `p`와 함께 한 벌로 짜인 문단들의 끝(그다음 번호).
 pub(super) fn laid_with(paras: &[Paragraph], p: usize) -> usize {
-    let along = |q: &&Paragraph| q.layout_float_band && !q.controls.iter().any(sits_beside_text);
+    let along = |q: &&Paragraph| q.layout_float_band && band::marked(q) && !q.controls.iter().any(sits_beside_text);
     p + 1 + if paras[p].layout_float_band { paras[p + 1..].iter().take_while(along).count() } else { 0 }
 }
 

@@ -44,6 +44,7 @@ use super::host_row;
 use super::journal::EditJournal;
 use super::page_fit::MADE;
 use super::{brush, deco, like_saved, looks, marks, quick, style, zone, zone_edit};
+use crate::preserve::split_row;
 use crate::protocol::{
     Align, BlockKind, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
     INDENT_MAX_HU, LEVEL_MAX, LINE_PCT_MAX, MARGIN_MAX_HU, RATIO_MAX, RATIO_MIN, SIZE_MAX_HU,
@@ -141,7 +142,7 @@ impl Frame {
     pub(super) fn stamped(mut self, made: bool) -> Frame {
         let mark = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
         self.line_segs.iter_mut().for_each(|l| l.tag = if made { l.tag | mark } else { l.tag & !mark });
-        self.layout_float_band &= made;
+        self.layout_float_band = if made { self.layout_float_band } else { split_row(&self.line_segs) };
         self
     }
 

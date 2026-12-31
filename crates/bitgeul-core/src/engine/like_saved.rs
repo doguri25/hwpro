@@ -26,7 +26,7 @@ use super::note_make::is_note_cmd;
 use super::page_fit::{clear_lines, MADE};
 use super::picture::is_picture_cmd;
 use super::table::is_table_cmd;
-use crate::preserve::open_core;
+use crate::preserve::{open_core, split_row};
 use crate::protocol::{EditCmd, TextPos};
 
 /// 배치를 시작하기 전의 쪽 수와, 명령이 고칠 구역마다 되돌릴 때 도로 놓을 줄.
@@ -170,7 +170,11 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
     let write = |core: &mut DocumentCore| {
         again(core, &|core| {
             let paras = &mut core.document_mut().sections[s].paragraphs;
-            fresh.iter().for_each(|i| paras[*i].line_segs.iter_mut().for_each(|l| l.tag &= !MADE));
+            for i in &fresh {
+                let p = &mut paras[*i];
+                p.line_segs.iter_mut().for_each(|l| l.tag &= !MADE);
+                p.layout_float_band = split_row(&p.line_segs);
+            }
             // 받은 줄이 없던 구역에서 줄 없던 문단은 자리 0에서 재어 둔다(`edit.rs`의 `Below`). 이제 적힌 줄이 있으니 0은 쪽의 처음으로 읽힌다. 앞 문단에 잇는다.
             let (mut end, mut blind) = (0, 0);
             for p in paras.iter_mut() {
@@ -210,7 +214,7 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
             for (i, lines) in &kept {
                 let Some(p) = r.document_mut().sections[s].paragraphs.get_mut(*i) else { continue };
                 let top = p.line_segs.first().map(|l| l.vertical_pos);
-                (p.line_segs, p.layout_float_band) = (lines.to_vec(), false);
+                (p.line_segs, p.layout_float_band) = (lines.to_vec(), split_row(lines));
                 top.into_iter().for_each(|y| band::slide(p, y));
             }
             r.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 받은 줄"))

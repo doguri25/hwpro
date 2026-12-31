@@ -786,7 +786,7 @@ pub(super) fn keep_own(core: &mut DocumentCore, journal: &EditJournal, own: &[Te
             continue;
         }
         let Some(sec) = core.document().sections.get(section as usize) else { continue };
-        let Some(p) = sec.paragraphs.get(para as usize).filter(|p| !p.layout_float_band && !p.line_segs.is_empty()) else { continue };
+        let Some(p) = sec.paragraphs.get(para as usize).filter(|p| !(p.layout_float_band && marked(p)) && !p.line_segs.is_empty()) else { continue };
         // 자리를 차지하는 표 바로 뒤의 문단은 표지에 따라 표에서 떨어지는 거리가 다르다. 저장본처럼 둔다: 표지 없이 적히는 줄이면 떼고(새 표를 만들 때는
         // `table/create.rs`의 `unline`이 뗀다), 너비를 셈하지 않은 탭이 있어 rhwp가 줄을 적지 않으면 단다.
         let below = (para as usize).checked_sub(1).is_some_and(|i| sec.paragraphs[i].controls.iter().any(|c| matches!(c, Control::Table(t) if !t.common.treat_as_char)));
@@ -977,7 +977,7 @@ fn torn(was: &Paragraph, now: &Paragraph) -> bool {
 }
 
 /// rhwp가 잰 줄이 있는가.
-fn marked(p: &Paragraph) -> bool {
+pub(super) fn marked(p: &Paragraph) -> bool {
     p.line_segs.iter().any(|l| l.tag & MADE != 0)
 }
 
