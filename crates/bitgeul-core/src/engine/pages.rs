@@ -10,6 +10,8 @@ use crate::protocol::{BodyBox, ErrorCode, MarginKind, PageBox};
 struct RawPageInfo {
     page_index: u32,
     page_number: u32,
+    #[serde(default)]
+    section_index: usize,
     width: f32,
     height: f32,
     header_area: Option<RawArea>,
@@ -25,6 +27,11 @@ struct RawArea {
 /// rhwp 쪽 정보 JSON(`pageIndex, pageNumber, width, height, …`) → `PageBox`.
 /// 모양이 틀리거나 크기가 양수가 아니면 `Corrupt`(열기 중에 부르므로).
 pub fn parse_page_info(json: &str) -> Result<PageBox, EngineError> {
+    parse_page(json).map(|(page, _)| page)
+}
+
+/// `parse_page_info`와 그 쪽이 든 구역.
+pub(super) fn parse_page(json: &str) -> Result<(PageBox, usize), EngineError> {
     let raw: RawPageInfo = serde_json::from_str(json)
         .map_err(|e| EngineError::new(ErrorCode::Corrupt, format!("쪽 정보 JSON: {e}")))?;
     if !(raw.width.is_finite() && raw.height.is_finite() && raw.width > 0.0 && raw.height > 0.0) {
@@ -33,14 +40,15 @@ pub fn parse_page_info(json: &str) -> Result<PageBox, EngineError> {
             format!("쪽 크기가 이상함: {}×{}", raw.width, raw.height),
         ));
     }
-    Ok(PageBox {
+    let page = PageBox {
         index: raw.page_index,
         width: raw.width,
         height: raw.height,
         page_number: raw.page_number,
         footer_top: raw.footer_area.map_or(raw.height, |a| a.y.clamp(0.0, raw.height)),
         header_bottom: raw.header_area.map_or(0.0, |a| (a.y + a.height).clamp(0.0, raw.height)),
-    })
+    };
+    Ok((page, raw.section_index))
 }
 
 /// 쪽 정보 JSON에서 그 쪽이 든 구역.

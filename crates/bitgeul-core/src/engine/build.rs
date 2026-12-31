@@ -565,7 +565,7 @@ impl DocEngine {
             eprintln!("빛글: 목록 번호 매기기 실패: {}", e.detail);
         }
         match super::collect_pages(&self.core) {
-            Ok(pages) => self.pages = pages,
+            Ok((pages, ends)) => (self.pages, self.section_ends) = (pages, ends),
             Err(e) => eprintln!("빛글: 목록 번호 뒤 쪽 정보를 모으지 못함: {}", e.detail),
         }
     }

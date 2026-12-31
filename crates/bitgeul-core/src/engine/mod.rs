@@ -179,6 +179,8 @@ pub struct DocEngine {
     core: DocumentCore,
     format: DocFormat,
     pages: Vec<PageBox>,
+    /// 구역마다 마지막 쪽의 번호(`carry_numbers`).
+    section_ends: Vec<u32>,
     svg: SvgCache,
     budget: RhwpCacheBudget,
     svg_cap: usize,
@@ -284,7 +286,7 @@ impl DocEngine {
         if format == DocFormat::Hwp {
             caption::pin(&mut core);
         }
-        let pages = collect_pages(&core)
+        let (pages, section_ends) = collect_pages(&core)
             .map_err(|e| EngineError::new(ErrorCode::Corrupt, e.detail))?;
         let section_count = core.document().sections.len();
         let bare = core.document().sections.iter().map(|s| format == DocFormat::Hwpx && s.paragraphs.iter().all(|p| p.line_segs.is_empty()));
@@ -299,6 +301,7 @@ impl DocEngine {
             core,
             format,
             pages,
+            section_ends,
             svg: SvgCache::default(),
             budget: RhwpCacheBudget::default(),
             svg_cap: MAX_PAGE_SVG_BYTES,
@@ -1407,11 +1410,25 @@ impl DocEngine {
 
     /// `after_change`에서 수정 번호만 올리지 않는다.
     fn repaint(&mut self) {
+        let now = self.carry_numbers();
         self.trim_caches();
-        match collect_pages(&self.core) {
-            Ok(pages) => self.pages = pages,
+        match now {
+            Ok((pages, ends)) => (self.pages, self.section_ends) = (pages, ends),
             Err(e) => eprintln!("빛글: 편집 뒤 쪽 정보를 다시 모으지 못함(옛 것을 둠): {}", e.detail),
         }
+    }
+
+    /// 쪽 정보를 다시 모은다. 쪽 번호는 앞 구역에서 이어지는데 rhwp는 고친 구역만 쪽을 다시 나누므로, 마지막 번호가 달라진 구역이 있으면 그 뒤
+    /// 구역도 다시 나눈다. 그래서 뒤 구역의 번호가 그대로면 거기서 멈춘다.
+    fn carry_numbers(&mut self) -> Result<(Vec<PageBox>, Vec<u32>), EngineError> {
+        let mut now = collect_pages(&self.core)?;
+        for s in 1..now.1.len() {
+            if self.section_ends.get(s - 1) != now.1.get(s - 1) {
+                page_number::again(&mut self.core, s)?;
+                now = collect_pages(&self.core)?;
+            }
+        }
+        Ok(now)
     }
 
     /// 고칠 수 없는 문서면 `NOT_EDITABLE`.
@@ -2028,20 +2045,24 @@ fn deletes_other_than_slots(p: &rhwp::model::paragraph::Paragraph, a: u32, b: u3
     a < b && edit::positions_of(p).into_iter().enumerate().any(|(i, at)| cut(at) && !slot::stays(p, i))
 }
 
-/// 쪽 정보 전부. 하나라도 못 읽으면 그 쪽 번호를 담은 오류.
-fn collect_pages(core: &DocumentCore) -> Result<Vec<PageBox>, EngineError> {
+/// 쪽 정보 전부와 구역마다 마지막 쪽의 번호. 하나라도 못 읽으면 그 쪽 번호를 담은 오류.
+fn collect_pages(core: &DocumentCore) -> Result<(Vec<PageBox>, Vec<u32>), EngineError> {
     let count = core.page_count();
     let mut pages = Vec::with_capacity(count as usize);
+    let mut ends = vec![0; core.document().sections.len()];
     for p in 0..count {
         let json = core
             .get_page_info_native(p)
             .map_err(|e| EngineError::new(ErrorCode::Corrupt, format!("{p}쪽 정보: {e}")))?;
-        let mut page = parse_page_info(&json)?;
+        let (mut page, section) = pages::parse_page(&json)?;
+        if let Some(end) = ends.get_mut(section) {
+            *end = page.page_number;
+        }
         // rhwp의 pageIndex가 구역 안 순번일 수도 있어, 문서 전체 순번으로 맞춘다.
         page.index = p;
         pages.push(page);
     }
-    Ok(pages)
+    Ok((pages, ends))
 }
 
 /// 고칠 수 있는지 정한다. 원본 보존 저장이 HWP5 CFB와 HWPX만 되므로 HWP 3.0·HML은 보기만.

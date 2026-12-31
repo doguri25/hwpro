@@ -335,17 +335,18 @@ fn keep_lines(mut old: Paragraph, now: &mut Paragraph) {
     *now = old;
 }
 
-/// 이 구역과 뒤 구역들을 다시 조판하게 한다. 뒤 구역은 이 구역의 쪽 번호를 이어 받는다. 뒤 구역의 글은 그대로이므로 들고
-/// 있던 원본 스트림을 돌려놓는다.
+/// 글이 그대로인 구역 `s`를 다시 조판하게 한다. 들고 있던 원본 스트림을 돌려놓는다.
+pub(super) fn again(core: &mut DocumentCore, s: usize) -> Result<(), EngineError> {
+    let raw = core.document_mut().sections[s].raw_stream.take();
+    let done = core.refresh_section_native(s);
+    core.document_mut().sections[s].raw_stream = raw;
+    done.map_err(failed("다시 조판"))
+}
+
+/// 이 구역과 뒤 구역들을 다시 조판하게 한다. 뒤 구역은 이 구역의 쪽 번호를 이어 받는다.
 pub(crate) fn refresh(core: &mut DocumentCore, s: usize) -> Result<(), EngineError> {
     core.refresh_section_native(s).map_err(failed("다시 조판"))?;
-    for next in s + 1..core.document().sections.len() {
-        let raw = core.document_mut().sections[next].raw_stream.take();
-        let done = core.refresh_section_native(next);
-        core.document_mut().sections[next].raw_stream = raw;
-        done.map_err(failed("다시 조판"))?;
-    }
-    Ok(())
+    (s + 1..core.document().sections.len()).try_for_each(|next| again(core, next))
 }
 
 /// 명령을 실행한다. 할 일이 없었으면 `None`. 놓을 문단(`para`)은 엔진이 채워 보낸다(다시 하기는 기록에 남은 것을 쓴다).
