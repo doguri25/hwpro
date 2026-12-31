@@ -21,17 +21,17 @@ use std::collections::VecDeque;
 
 use super::glyphs::{self, ParaGlyphs, Spot};
 use super::linked::link_on;
-use super::{char_len, cmp_pos, container, container_end, leaf, next_boundary, with_leaf};
+use super::{char_len, cmp_pos, container, container_end, leaf, next_boundary, same_spot, with_leaf};
 use crate::engine::error::EngineError;
 use crate::engine::pages;
 use crate::engine::place::page_range;
-use crate::engine::zone::{self, Zone};
+use crate::engine::zone::{self, caret_zone, Zone};
 use crate::engine::zone_edit;
 use crate::engine::zone_make;
 use crate::engine::DocEngine;
 use crate::protocol::{
-    ApplyPages, BodyBox, Caret, CaretRect, CaretZone, CellStep, EditCmd, ErrorCode, FirstHidden, MarginKind, Motion, SelRect, TextPos, ZoneInfo,
-    HU_PER_PX,
+    ApplyPages, BodyBox, Caret, CaretRect, CaretZone, CellStep, EditCmd, ErrorCode, FirstHidden, MarginKind, Motion, Moved, SelRect, TextPos,
+    ZoneInfo, HU_PER_PX,
 };
 
 /// 보이는 쪽을 찾을 때 그림 나무를 지어 보는 최대 쪽 수. 나무를 짓기 전에 (구역, 적용 쪽)으로 거르므로, 같은 적용 쪽의 머리말이
@@ -218,8 +218,12 @@ impl View {
         out
     }
 
-    fn caret(&self, at: &TextPos) -> Option<Spot> {
-        self.para(leaf(at))?.caret(at.offset).map(|(spot, _)| spot)
+    /// `at`의 커서가 `rect`로 그려진 조각과 자리. 접힌 곳의 커서는 `spot`이 모르는 뒷줄에도 선다.
+    fn spot_at<'v>(views: impl Iterator<Item = &'v View>, at: &TextPos, rect: &CaretRect) -> Option<(usize, Spot)> {
+        views.enumerate().find_map(|(i, v)| {
+            let g = v.para(leaf(at))?;
+            (0..g.rows().count()).filter_map(|row| g.caret_on(at.offset, row)).find(|s| same_spot(&s.rect, rect)).map(|s| (i, s))
+        })
     }
 
     /// 모든 줄: (문단, 그 문단의 몇째 줄, 네모). 문서 차례.
@@ -287,6 +291,9 @@ fn entries(section: usize, paras: &[Paragraph]) -> Vec<Entry> {
     }
     out
 }
+
+/// 목록 안에서 옮긴 답: 자리, 기억할 가로 자리, 찾아간 줄에서 본 커서와 그 조각.
+type Within = (TextPos, Option<f32>, Option<(usize, Spot)>);
 
 impl DocEngine {
     /// 물은 자리가 본문이나 칸이면 들어온 쪽을 잊는다. 각주는 누를 때(`hit`) 이미 잊었고, 화면이 뒤늦게 묻기도 하므로 그대로 둔다.
@@ -401,7 +408,8 @@ impl DocEngine {
 
     /// 머리말·꼬리말 자리의 커서 네모.
     pub(super) fn margin_rect(&mut self, m: &Margin, pos: &TextPos) -> Option<CaretRect> {
-        self.margin_view(m, &mut Trees::default())?.caret(pos).map(|s| s.rect)
+        let view = self.margin_view(m, &mut Trees::default());
+        self.stood(view.iter(), pos).map(|(_, s)| s.rect)
     }
 
     /// `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 `m` 안이다. `pages`(처음과 끝)가 있으면 그 쪽들에 보이는 것을 모두 주고, 거기
@@ -424,83 +432,61 @@ impl DocEngine {
         views.iter().flat_map(|v| View::boxes(std::iter::once(v), a, b)).collect()
     }
 
-    /// 위아래·줄 처음과 끝·목록 처음과 끝(좌우와 낱말은 `step_*`·`word_*`가 목록 안에서 움직인다). 돌려주는 x는 위아래만.
-    pub(super) fn margin_move(
-        &mut self,
-        m: &Margin,
-        pos: &TextPos,
-        motion: Motion,
-        preferred_x: Option<f32>,
-    ) -> Result<(TextPos, Option<f32>), EngineError> {
-        let end = match motion {
-            Motion::Left => return Ok((self.step_left(pos)?, None)),
-            Motion::Right => return Ok((self.step_right(pos)?, None)),
-            Motion::WordLeft => return Ok((self.word_left(pos)?, None)),
-            Motion::WordRight => return Ok((self.word_right(pos)?, None)),
-            Motion::DocStart => return Ok((m.start(), None)),
-            Motion::DocEnd => return Ok((container_end(&self.core, pos)?, None)),
-            Motion::Down | Motion::LineEnd => true,
-            Motion::Up | Motion::LineStart => false,
-        };
-        let view = self.margin_view(m, &mut Trees::default());
-        let spot = view.as_ref().and_then(|v| Some((v, v.caret(pos)?)));
-        if matches!(motion, Motion::LineStart | Motion::LineEnd) {
-            let edge = spot.and_then(|(v, s)| v.para(leaf(pos))?.row_ends(s.row));
-            let len = char_len(super::para_text(&self.core, pos)?);
-            let (a, b) = edge.unwrap_or((0, len));
-            return Ok((with_leaf(pos, leaf(pos), if end { b } else { a }), None));
-        }
-        let preferred_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0));
-        let Some((view, spot)) = spot else { return Ok((pos.clone(), preferred_x)) };
-        let x = preferred_x.unwrap_or(spot.rect.x);
-        let to = self.next_row(std::slice::from_ref(view), pos, (0, spot.row), end, f64::from(x));
-        Ok((to.unwrap_or_else(|| pos.clone()), Some(x)))
+    /// 머리말·꼬리말(그 안의 칸) 안의 이동. 모든 이동이 그 목록 안에서 멈춘다.
+    pub(super) fn margin_move(&mut self, m: &Margin, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
+        let views: Vec<View> = self.margin_view(m, &mut Trees::default()).into_iter().collect();
+        let (to, preferred_x, spot) = self.move_within(&views, pos, motion, preferred_x)?;
+        Ok(Moved { zone: caret_zone(&self.core, &to), pos: to, rect: spot.map(|(_, s)| s.rect), preferred_x, after: None })
     }
 
-    /// 각주나 글상자 하나의 문단 목록 안에서 옮긴다. 모든 이동이 그 목록 안에서 멈춘다. `views`는 그 목록이 그려진 조각들이다.
-    /// `preferred_x`는 위아래만 쓰고 돌려준다.
-    pub(super) fn move_within(&self, views: &[View], pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<(TextPos, Option<f32>), EngineError> {
+    /// `pos`에 선 커서의 조각과 자리. 접힌 곳에서는 커서가 그려진 줄의 것이다.
+    pub(super) fn stood<'v>(&self, views: impl Iterator<Item = &'v View> + Clone, pos: &TextPos) -> Option<(usize, Spot)> {
+        self.seated(pos).and_then(|r| View::spot_at(views.clone(), pos, &r)).or_else(|| View::spot(views, pos))
+    }
+
+    /// 머리말이나 각주, 글상자 하나의 문단 목록 안에서 옮긴다. 모든 이동이 그 목록 안에서 멈춘다. `views`는 그 목록이 그려진 조각들이다.
+    /// `preferred_x`는 위아래만 쓰고 돌려준다. 자리와 함께 찾아간 줄에서 본 커서를 준다.
+    pub(super) fn move_within(&mut self, views: &[View], pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Within, EngineError> {
         let len = char_len(super::para_text(&self.core, pos)?);
-        let spot = View::spot(views.iter(), pos);
+        let spot = self.stood(views.iter(), pos);
+        let here = spot.map(|(v, s)| (v, s.row));
         let mut keep_x = None;
-        let to = match motion {
-            Motion::Left => self.step_left(pos)?,
-            Motion::Right => self.step_right(pos)?,
-            Motion::WordLeft => self.word_left(pos)?,
-            Motion::WordRight => self.word_right(pos)?,
-            Motion::DocStart => with_leaf(pos, 0, 0),
-            Motion::DocEnd => container_end(&self.core, pos)?,
+        let (to, on) = match motion {
+            Motion::Left => (self.step_left(pos)?, None),
+            Motion::Right => (self.step_right(pos)?, None),
+            Motion::WordLeft => (self.word_left(pos)?, None),
+            Motion::WordRight => (self.word_right(pos)?, None),
+            Motion::DocStart => (with_leaf(pos, 0, 0), None),
+            Motion::DocEnd => (container_end(&self.core, pos)?, None),
             Motion::LineStart | Motion::LineEnd => {
-                let edge = spot.and_then(|(v, s)| views[v].para(leaf(pos))?.row_ends(s.row));
+                let edge = here.and_then(|(v, row)| views[v].para(leaf(pos))?.row_ends(row));
                 let (a, b) = edge.unwrap_or((0, len));
-                with_leaf(pos, leaf(pos), if matches!(motion, Motion::LineEnd) { b } else { a })
+                (with_leaf(pos, leaf(pos), if matches!(motion, Motion::LineEnd) { b } else { a }), here)
             }
             Motion::Up | Motion::Down => {
                 keep_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0)).or(spot.as_ref().map(|(_, s)| s.rect.x));
                 let down = matches!(motion, Motion::Down);
-                let next = spot.zip(keep_x).and_then(|((v, s), x)| self.next_row(views, pos, (v, s.row), down, f64::from(x)));
-                next.unwrap_or_else(|| pos.clone())
+                let next = here.zip(keep_x).and_then(|(here, x)| self.next_row(views, pos, here, down, f64::from(x)));
+                next.map_or_else(|| (pos.clone(), here), |(to, on)| (to, Some(on)))
             }
         };
-        Ok((to, keep_x))
+        let plain = View::spot(views.iter(), &to);
+        let spot = on.and_then(|(v, row)| Some((v, views[v].para(leaf(&to))?.caret_on(to.offset, row)?))).or(plain);
+        self.sit_moved(&to, spot.map(|(_, s)| s.rect), plain.map(|(_, s)| s.rect));
+        Ok((to, keep_x, spot))
     }
 
-    /// 아래(위) 줄에서 `x`에 가장 가까운 자리. 끝 줄이면 None. `views`는 차례로 이어지는 조각들(머리말은 하나, 쪽을 넘는 각주는
-    /// 쪽마다 하나)이고 지금 줄은 (몇째 조각, 그 문단의 몇째 줄)이다.
-    pub(super) fn next_row(&self, views: &[View], pos: &TextPos, now: (usize, usize), down: bool, x: f64) -> Option<TextPos> {
+    /// 아래(위) 줄에서 `x`에 가장 가까운 자리와 그 줄. 끝 줄이면 None. `views`는 차례로 이어지는 조각들(머리말은 하나, 쪽을 넘는
+    /// 각주는 쪽마다 하나)이고 줄은 (몇째 조각, 그 문단의 몇째 줄)이다.
+    fn next_row(&self, views: &[View], pos: &TextPos, now: (usize, usize), down: bool, x: f64) -> Option<(TextPos, (usize, usize))> {
         let rows: Vec<_> = views.iter().enumerate().flat_map(|(v, view)| view.rows().map(move |(p, r, b)| (v, p, r, b.1))).collect();
         let now = rows.iter().position(|&(v, p, r, _)| (v, p, r) == (now.0, leaf(pos), now.1))?;
         // 한 줄이 개체를 사이에 두고 나뉘면 높이가 같다. 높이가 다른 줄까지 간다.
         let other = |r: &&(usize, u32, usize, f64)| r.0 != rows[now].0 || (r.3 - rows[now].3).abs() > 0.5;
         let &(v, para, row, _) = if down { rows[now + 1..].iter().find(other) } else { rows[..now].iter().rev().find(other) }?;
-        let g = views[v].para(para)?;
         let text = &container(&self.core, pos).ok()?.get(para as usize)?.text;
-        let mut offset = whole(text, g.on_line(row, x)?);
-        // 줄이 넘어가는 자리의 커서는 앞줄 끝에 선다. 그 줄 처음으로 가려면 한 글자 뒤에 선다(안 그러면 더 내려가지 못한다).
-        if offset > 0 && g.row_ends(row)?.0 == offset && g.caret(offset)?.0.row != row {
-            offset = next_boundary(text, offset).unwrap_or(offset);
-        }
-        Some(with_leaf(pos, para, offset))
+        let offset = whole(text, views[v].para(para)?.on_line(row, x)?);
+        Some((with_leaf(pos, para, offset), (v, row)))
     }
 
     /// `page`쪽이 홀수 쪽인가.
@@ -654,7 +640,10 @@ impl DocEngine {
             glyphs::margin_cell_at(node, x, y).and_then(|c| on(Margin { cell: Some(c), ..m })).or_else(|| on(m))
         });
         let (pos, rect) = match hit {
-            Some((pos, rect)) => (pos, Some(rect)),
+            Some((pos, rect)) => {
+                self.sit(&pos, Some(rect));
+                (pos, Some(rect))
+            }
             None => (start.clone(), self.margin_rect(&m, &start)),
         };
         out.later = !zone_edit::is_first(&self.core, &pos);

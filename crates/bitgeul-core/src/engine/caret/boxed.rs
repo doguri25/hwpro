@@ -270,7 +270,7 @@ impl DocEngine {
     /// 글상자 자리의 커서 네모. 글상자 밖으로 넘쳐 그려지지 않는 줄이면 None.
     pub(super) fn box_rect(&mut self, pos: &TextPos) -> Option<CaretRect> {
         let shown = self.box_shown(pos, &mut Trees::default());
-        let (i, spot) = View::spot(shown.iter().map(|s| &s.view), pos)?;
+        let (i, spot) = self.stood(shown.iter().map(|s| &s.view), pos)?;
         shown[i].seen(spot.rect.y, spot.rect.height).then_some(spot.rect)
     }
 
@@ -286,9 +286,9 @@ impl DocEngine {
     /// 글상자 안의 이동. 모든 이동이 그 문단 목록(글상자, 또는 그 안 표의 칸 하나) 안에서 멈춘다.
     pub(super) fn box_move(&mut self, pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
         let (views, clips): (Vec<View>, Vec<(f64, f64)>) = self.box_shown(pos, &mut Trees::default()).into_iter().map(|s| (s.view, s.clip)).unzip();
-        let (to, preferred_x) = self.move_within(&views, pos, motion, preferred_x)?;
+        let (to, preferred_x, spot) = self.move_within(&views, pos, motion, preferred_x)?;
         let seen = |(i, r): &(usize, CaretRect)| f64::from(r.y) < clips[*i].1 && f64::from(r.y + r.height) > clips[*i].0;
-        let rect = View::spot(views.iter(), &to).map(|(i, s)| (i, s.rect)).filter(seen).map(|(_, r)| r);
+        let rect = spot.map(|(i, s)| (i, s.rect)).filter(seen).map(|(_, r)| r);
         Ok(Moved { zone: caret_zone(&self.core, &to), pos: to, rect, preferred_x, after: None })
     }
 

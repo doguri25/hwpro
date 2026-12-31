@@ -422,6 +422,11 @@ fn same_line(a: &CaretRect, b: &CaretRect) -> bool {
     a.page == b.page && (a.y - b.y).abs() < a.height.min(b.height) / 2.0
 }
 
+/// 같은 자리에 선 두 커서가 한곳에 그려졌는가.
+fn same_spot(a: &CaretRect, b: &CaretRect) -> bool {
+    a.page == b.page && (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0
+}
+
 /// 위아래 이동의 답: 자리, 기억할 가로 자리, 그 줄에서 본 커서.
 type Step = (TextPos, Option<f32>, Option<CaretRect>);
 
@@ -604,6 +609,10 @@ impl DocEngine {
     pub fn caret_rect(&mut self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
         self.note_place(pos);
         let rect = self.look_caret(pos)?;
+        // 본문 밖의 글은 `rect_of`가 이미 서 있는 줄을 본다.
+        if caret_zone(&self.core, pos).is_some() {
+            return Ok(rect);
+        }
         Ok(self.seated(pos).filter(|s| rect.is_some_and(|r| !same_line(s, &r))).or(rect))
     }
 
@@ -917,9 +926,7 @@ impl DocEngine {
         para_text(&self.core, pos)?;
         if let Some(m) = Margin::of(&self.core, pos) {
             self.settle();
-            let (to, preferred_x) = self.margin_move(&m, pos, motion, preferred_x)?;
-            let (rect, zone) = (self.margin_rect(&m, &to), caret_zone(&self.core, &to));
-            return Ok(Moved { pos: to, rect, preferred_x, zone, after: None });
+            return self.margin_move(&m, pos, motion, preferred_x);
         }
         if let Some(n) = Note::of(&self.core, pos) {
             self.settle();
@@ -977,13 +984,22 @@ impl DocEngine {
             Some(rect) => Some(rect),
             None => self.look_caret(&to).unwrap_or(None),
         };
-        let rect = self.on_the_line(&to, rect, seen);
-        self.sit(&to, rect);
-        Ok(Moved { pos: to, rect, preferred_x, zone: None, after: None })
+        let on = self.on_the_line(&to, rect, seen);
+        self.sit_moved(&to, on, rect);
+        Ok(Moved { pos: to, rect: on, preferred_x, zone: None, after: None })
     }
 
     fn sit(&mut self, pos: &TextPos, rect: Option<CaretRect>) {
         self.seat = rect.map(|r| (self.revision, pos.clone(), r));
+    }
+
+    /// 옮겨서 `pos`의 `rect`에 섰다. `plain`은 자리만 물었을 때의 네모다. 둘이 같으면 앞서 앉은 다른 자리를 잊지 않는다: 화면은 커서를
+    /// 두고도 그 글의 처음과 끝(각주 띠)이나 곁의 낱말(메모)을 이동으로 묻는다.
+    fn sit_moved(&mut self, pos: &TextPos, rect: Option<CaretRect>, plain: Option<CaretRect>) {
+        let folded = rect.zip(plain).is_some_and(|(r, p)| !same_spot(&r, &p));
+        if folded || self.seat.as_ref().is_some_and(|s| s.1 == *pos) {
+            self.sit(pos, rect);
+        }
     }
 
     /// 커서 `pos`의 네모: `seen`이 접힌 곳의 뒷줄 처음이면 그것, 아니면 `rect`(접힌 곳이면 앞줄 끝이다).
