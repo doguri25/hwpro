@@ -47,7 +47,7 @@ pub(crate) use locks::UnitAt;
 pub use verify::{format_bad_refs, format_expect, format_walk, FormatExpect, picture_walk, project_rows, table_walk, text_walk, verify, CellMap, Side, TableMap, PictureHash, verify_bare_units, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
 pub(crate) use uncross::export_hwpx;
 pub(crate) use unit_check::received_sections;
-pub(crate) use verify::{split_row, verify_with};
+pub(crate) use verify::{looks_alike, split_row, verify_with};
 pub use verify::{box_walk, break_walk, field_walk, layout_expect, look_pages, look_walk, memo_walk, note_bad_refs, note_format_walk, note_walk, open_core, page_walk, para_breaks, slot_walk, table_look_walk, CellLook, TableLook, LayoutExpect, PageLook, BREAK_COLUMN, BREAK_PAGE};
 
 /// 보존 병합의 원본 형식.

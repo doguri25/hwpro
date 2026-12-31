@@ -98,6 +98,8 @@ pub struct EditJournal {
     pub(super) columns: Arc<BTreeMap<u32, Columns>>,
     /// 본문을 새 폭으로 다시 접은 구역.
     refolded: BTreeSet<u32>,
+    /// 그 가운데 다시 연 저장본의 줄을 옮겨 놓은 구역(`page_fit.rs`의 `adopt_lines`).
+    laid: BTreeSet<u32>,
     /// 글자 모양에 마크다운 표시(`engine/marks.rs`)를 적는 문서인가. 지을 때 한 번 정하고 되돌리지 않는다.
     marked: bool,
     /// 각주나 미주를 넣거나 지워 그 번호를 다시 매긴 구역.
@@ -179,6 +181,7 @@ pub struct JournalSnapshot {
     grids: GridMaps,
     /// 그 구역들 가운데 다시 접은 구역.
     refolded: Vec<u32>,
+    laid: Vec<u32>,
     /// 그 구역들 가운데 번호를 다시 매긴 구역과 그 종류.
     renoted: Vec<(u32, NoteKind)>,
     seam: Option<Box<Seam>>,
@@ -319,6 +322,16 @@ impl EditJournal {
     /// 구역의 본문 폭이 바뀌어 rhwp가 본문을 다시 접었다. `touch`한 구역에만 부른다.
     pub fn mark_refolded(&mut self, section: u32) {
         self.refolded.insert(section);
+        self.laid.remove(&section);
+    }
+
+    /// 다시 접은 구역에 다시 연 저장본의 줄을 옮겨 놓았다.
+    pub(super) fn mark_laid(&mut self, section: u32) {
+        self.laid.insert(section);
+    }
+
+    pub(super) fn laid(&self, section: u32) -> bool {
+        self.laid.contains(&section)
     }
 
     /// 구역의 본문을 새 폭으로 다시 접은 적이 있는가(되돌리면 아니다).
@@ -429,10 +442,11 @@ impl EditJournal {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let refolded = entries.iter().map(|(e, _)| *e).filter(|e| self.refolded.contains(e)).collect();
+        let laid = entries.iter().map(|(e, _)| *e).filter(|e| self.laid.contains(e)).collect();
         let renoted = self.renoted.iter().filter(|(s, _)| entries.iter().any(|(e, _)| e == s)).copied().collect();
         let grown = self.grown.iter().filter(|(k, _)| entries.iter().any(|(e, _)| *e == k.0)).map(|(k, v)| (*k, *v)).collect();
         let grids = self.grids.iter().filter(|(k, _)| entries.iter().any(|(e, _)| *e == k.0)).map(|(k, v)| (*k, v.clone())).collect();
-        JournalSnapshot { entries, lists, grids, refolded, renoted, grown, seam: self.seam.clone() }
+        JournalSnapshot { entries, lists, grids, refolded, laid, renoted, grown, seam: self.seam.clone() }
     }
 
     /// 사본에 든 구역들을 사본 때로 되돌린다(다른 구역은 그대로).
@@ -442,11 +456,13 @@ impl EditJournal {
             self.lists.retain(|k, _| k.section != *section);
             self.grids.retain(|k, _| k.0 != *section);
             self.refolded.remove(section);
+            self.laid.remove(section);
             self.renoted.retain(|(s, _)| s != section);
             self.grown.retain(|k, _| k.0 != *section);
         }
         self.grids.extend(s.grids.iter().map(|(k, v)| (*k, v.clone())));
         self.refolded.extend(&s.refolded);
+        self.laid.extend(&s.laid);
         self.renoted.extend(&s.renoted);
         self.grown.extend(s.grown.iter().copied());
         for (k, v) in &s.lists {

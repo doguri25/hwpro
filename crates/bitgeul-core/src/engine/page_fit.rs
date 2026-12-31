@@ -18,7 +18,9 @@
 //!    그대로인 표(`preserve::inner_hwp`·`inner_hwpx` "높이 규칙"). odt와 마크다운은 거꾸로다. 저장본을 열 때 문서를 새로 지으므로, 지을 때(`build.rs`)와
 //!    고칠 때 모두 키우지 않은 높이를 둔다(`level_tables`).
 //! 4. **열 때 새로 재는 줄.** hwpx(와 rhwp가 hwpx에서 만든 hwp)는 줄 배치가 없는 문단을 열 때 문서 차례대로 새로 잰다. 그 결과가
-//!    다시 접은 것과 다른 문서가 드물게 있다(그림 옆 글). 그럴 때만 시험 저장본을 다시 열어 그 줄을 옮긴다(`adopt_lines`).
+//!    다시 접은 것과 다른 문서가 드물게 있고(그림 옆 글), 같더라도 다시 접은 줄은 문단마다 자리 0에서 시작해 다음 고침에 쪽이 달리
+//!    나뉜다. 시험 저장본을 다시 열어 그 줄을 옮긴다(`adopt_lines`). 그 뒤에 위아래로 뜬 표나 그림 바로 아래의 문단을 고치면 rhwp가 그 문단을 개체의 높이만큼 위로 당겨 놓는다. 고칠 때마다 다시
+//!    내린다(`below_floats`).
 //!
 //! 그래도 저장이 거절할 문서는 용지를 바꾸지 않는다: `fit_to_saved`가 저장 스레드와 같은 병합·검증(`SaveSnapshot::merged`,
 //! `check`)을 파일 없이 해 보고, 거절이면 `apply`가 실행 전 사본으로 되돌려 `NOT_EDITABLE`로 답한다.
@@ -31,20 +33,22 @@ use std::sync::Arc;
 
 use rhwp::model::control::Control;
 use rhwp::model::document::Document;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::shape::{TextWrap, VertRelTo};
+use rhwp::model::style::ParaShape;
 use rhwp::model::table::{Cell, Table};
 use rhwp::model::Padding;
 use rhwp::DocumentCore;
 
 use super::edit::rhwp_err;
 use super::error::EngineError;
-use super::format::Frame;
+use super::format::{seg_end, Frame};
 use super::journal::Origin;
 use super::save::Refusal;
 use super::slot::{self, Bare, ReceivedLooks};
 use super::table::height::set_total;
 use super::DocEngine;
-use crate::preserve::{open_core, PreserveBase, UnitLock, VerifyFailure};
+use crate::preserve::{look_walk, looks_alike, open_core, PreserveBase, UnitLock, VerifyFailure};
 use crate::protocol::{CellStep, DocFormat, ErrorCode};
 
 /// rhwp가 스스로 잰 줄의 표지(줄 속성의 비트 31).
@@ -441,21 +445,26 @@ fn recompose(core: &mut DocumentCore, section: u32) -> Result<(), EngineError> {
     }
 }
 
-/// 다시 연 저장본 `saved`의 줄 배치를 구역 `sections`의 문단마다 옮긴다(파일 머리 4). 문단 짝이 맞지 않으면 아무것도 하지 않고 거짓.
+/// 구역의 문단마다(그 문단의 각주까지) 줄의 틀.
+type Frames = Vec<Vec<Frame>>;
+
+fn frames_of(doc: &Document, section: u32) -> Option<Frames> {
+    let s = doc.sections.get(section as usize)?;
+    Some(s.paragraphs.iter().map(|p| refolds(p).map(Frame::of).collect()).collect())
+}
+
+/// 다시 연 저장본 `saved`의 줄을 화면의 구역 `sections`로 옮긴다. 문단의 짝이 맞지 않거나 다시 조판하지 못하면 거짓.
 fn adopt_lines(core: &mut DocumentCore, saved: &DocumentCore, sections: &[u32]) -> bool {
-    let of = |d: &Document, s: u32| -> Option<Vec<Vec<Frame>>> {
-        let s = d.sections.get(s as usize)?;
-        Some(s.paragraphs.iter().map(|p| refolds(p).map(Frame::of).collect()).collect())
-    };
-    let shape = |v: &[Vec<Frame>]| v.iter().map(Vec::len).collect::<Vec<_>>();
-    let mut all = Vec::new();
-    for &s in sections {
-        match (of(core.document(), s), of(saved.document(), s)) {
-            (Some(live), Some(file)) if shape(&live) == shape(&file) => all.push((s, file)),
-            _ => return false,
-        }
+    let all: Option<Vec<(u32, Frames)>> = sections.iter().map(|&s| Some((s, frames_of(saved.document(), s)?))).collect();
+    all.is_some_and(|all| put_frames(core, all))
+}
+
+fn put_frames(core: &mut DocumentCore, all: Vec<(u32, Frames)>) -> bool {
+    let shape = |v: &Frames| v.iter().map(Vec::len).collect::<Vec<_>>();
+    let Some(&(first, _)) = all.first() else { return false };
+    if all.iter().any(|(s, f)| frames_of(core.document(), *s).is_none_or(|live| shape(&live) != shape(f))) {
+        return false;
     }
-    let Some(&first) = sections.first() else { return false };
     for (s, frames) in all {
         let paras = &mut core.document_mut().sections[s as usize].paragraphs;
         for (p, frames) in paras.iter_mut().zip(frames) {
@@ -473,6 +482,61 @@ fn adopt_lines(core: &mut DocumentCore, saved: &DocumentCore, sections: &[u32]) 
     recompose(core, first).is_ok()
 }
 
+/// 위아래로 뜬 표나 그림을 품은 문단 `host`가, 줄 없는 문단을 열 때 다음 줄(제자리 `y`, 높이 `height`)을 아래로 미는 만큼. rhwp가 열며 세로 자리를
+/// 매기는 셈(`document.rs`의 `running_vpos`)과 같다: 문단 기준으로 내려 놓은 개체는 그 띠에 걸치는 줄만 밀고, 그 밖의 개체는 제 높이에서 글줄을 뺀 만큼 민다.
+fn pushed(host: &Paragraph, y: i32, height: i32) -> i32 {
+    let Some(top) = host.line_segs.first().map(|l| l.vertical_pos) else { return 0 };
+    let lines: i32 = host.line_segs.iter().map(|l| l.line_height.saturating_add(l.line_spacing)).fold(0, i32::saturating_add);
+    let (mut by, mut band): (i32, Option<(i32, i32)>) = (0, None);
+    for c in &host.controls {
+        let (common, margins) = match c {
+            Control::Table(t) => (&t.common, i32::from(t.outer_margin_top) + i32::from(t.outer_margin_bottom)),
+            Control::Picture(p) => (&p.common, 0),
+            _ => continue,
+        };
+        if common.treat_as_char || common.text_wrap != TextWrap::TopAndBottom || common.height == 0 {
+            continue;
+        }
+        let offset = common.vertical_offset as i32;
+        let total = (common.height as i32).saturating_add(offset).saturating_add(margins);
+        if total <= lines {
+            continue;
+        }
+        if common.vert_rel_to == VertRelTo::Para && offset > 0 {
+            let (from, to) = (top.saturating_add(offset), top.saturating_add(total));
+            band = Some(band.map_or((from, to), |(a, b)| (a.min(from), b.max(to))));
+        } else {
+            by = by.saturating_add(total - lines);
+        }
+    }
+    match band {
+        Some((from, to)) if y.saturating_add(by).saturating_add(height) > from => by.max(to.saturating_sub(y)),
+        _ => by,
+    }
+}
+
+/// 옮겨 놓은 줄(`adopt_lines`)이 있는 구역에서, rhwp가 고치며 뜬 개체를 품은 문단의 줄에 바로 이어 놓은 문단을 개체 아래로 내린다. 옮긴 것이 있으면 참.
+fn below_floats(paras: &mut [Paragraph], shapes: &[ParaShape]) -> bool {
+    let gaps = |p: &Paragraph| shapes.get(usize::from(p.para_shape_id)).map_or((0, 0), |s| (s.spacing_before / 2, s.spacing_after / 2));
+    let mut moved = false;
+    for i in 1..paras.len() {
+        let (above, rest) = paras.split_at_mut(i);
+        let (host, next) = (&above[i - 1], &rest[0]);
+        let (Some(end), Some(first)) = (seg_end(host), next.line_segs.first()) else { continue };
+        if next.column_type != ColumnBreakType::None {
+            continue;
+        }
+        let y = end.saturating_add(gaps(host).1).saturating_add(gaps(next).0);
+        let by = pushed(host, y, first.line_height);
+        // 반올림으로 하나쯤 다를 수 있다.
+        if by > 1 && first.vertical_pos.abs_diff(y) <= 1 {
+            rest.iter_mut().flat_map(|p| &mut p.line_segs).for_each(|l| l.vertical_pos = l.vertical_pos.saturating_add(by));
+            moved = true;
+        }
+    }
+    moved
+}
+
 /// 시험 저장의 거절: 까닭과, 검증까지 갔으면 그 병합본.
 pub(super) struct Refused {
     pub(super) why: Refusal,
@@ -488,8 +552,13 @@ impl DocEngine {
         let drops = !self.measured_on_open();
         let left = self.core.document().sections.iter().filter(|s| s.raw_stream.is_some()).count();
         let mut changed = std::mem::take(&mut self.heights_released) | (left < self.raw_sections);
-        for (i, s) in (0u32..).zip(&mut self.core.document_mut().sections) {
-            if !drops || !refolded.contains(&i) {
+        let doc = self.core.document_mut();
+        for (i, s) in (0u32..).zip(&mut doc.sections) {
+            if !refolded.contains(&i) {
+                continue;
+            }
+            if !drops {
+                changed |= self.journal.laid(i) && below_floats(&mut s.paragraphs, &doc.doc_info.para_shapes);
                 continue;
             }
             let certified = base.keeps_made_lines(i);
@@ -635,14 +704,42 @@ impl DocEngine {
 
     /// 지금 문서를 저장이 받는지 저장과 똑같이 해 본다(파일은 쓰지 않는다). 받으면 `None`.
     pub(super) fn trial_save(&mut self) -> Result<Option<Refused>, EngineError> {
+        Ok(self.try_saving()?.err())
+    }
+
+    /// 시험 저장: 받으면 그 병합본, 받지 않으면 까닭.
+    fn try_saving(&mut self) -> Result<Result<Vec<u8>, Refused>, EngineError> {
         let run = |e: &mut DocEngine| {
             let snap = e.export_for_save()?;
             Ok(match snap.merged() {
-                Ok(bytes) => snap.check(&bytes).err().map(|why| Refused { why, merged: Some(bytes) }),
-                Err(why) => Some(Refused { why, merged: None }),
+                Ok(bytes) => match snap.check(&bytes) {
+                    Ok(_) => Ok(bytes),
+                    Err(why) => Err(Refused { why, merged: Some(bytes) }),
+                },
+                Err(why) => Err(Refused { why, merged: None }),
             })
         };
         catch_unwind(AssertUnwindSafe(|| run(self))).unwrap_or_else(|_| Err(EngineError::edit_failed("시험 저장 중 패닉")))
+    }
+
+    /// 저장할 수 있는 화면에도 다시 연 저장본의 줄을 옮긴다. 다시 접은 문단의 줄은 모두 자리 0에서 시작해, 그 뒤에 한 문단을 고치면 거기서부터만 제자리를
+    /// 얻어 쪽이 저장본과 달리 나뉜다. 옮긴 모습이 저장본과 다르면 그대로 둔다.
+    fn lay_as_saved(&mut self, merged: &[u8]) {
+        let refolded = self.journal.refolded_sections();
+        if refolded.is_empty() || !self.measured_on_open() {
+            return;
+        }
+        let (Ok(saved), Some(own)) = (open_core(merged), self.own_frames(&refolded)) else { return };
+        let was = look_walk(&mut self.core, &refolded);
+        if adopt_lines(&mut self.core, &saved, &refolded) && looks_alike(&look_walk(&mut self.core, &refolded), &was) {
+            refolded.iter().for_each(|s| self.journal.mark_laid(*s));
+        } else {
+            put_frames(&mut self.core, own);
+        }
+    }
+
+    fn own_frames(&self, sections: &[u32]) -> Option<Vec<(u32, Frames)>> {
+        sections.iter().map(|&s| Some((s, frames_of(self.core.document(), s)?))).collect()
     }
 
     /// 용지를 바꾼 지금 문서를 저장할 수 있는가. 다시 열 때 줄을 새로 재는 문서에서 모습만 다르면 저장본의 줄로 맞추고 한 번 더
@@ -652,12 +749,19 @@ impl DocEngine {
         if let Some(base) = self.save_slot.base() {
             self.side_effect_hook(&base);
         }
-        let Some(Refused { why, merged }) = self.trial_save()? else { return Ok(()) };
+        let Refused { why, merged } = match self.try_saving()? {
+            Ok(bytes) => {
+                self.lay_as_saved(&bytes);
+                return Ok(());
+            }
+            Err(refused) => refused,
+        };
         let looks = matches!(why, Refusal::Saved(VerifyFailure::Look { .. } | VerifyFailure::PageCount { .. }));
         let refolded = self.journal.refolded_sections();
         if looks && !refolded.is_empty() && self.measured_on_open() {
             let saved = merged.and_then(|b| open_core(&b).ok());
             if saved.is_some_and(|d| adopt_lines(&mut self.core, &d, &refolded)) && self.trial_save()?.is_none() {
+                refolded.iter().for_each(|s| self.journal.mark_laid(*s));
                 return Ok(());
             }
         }
