@@ -243,11 +243,13 @@ fn any(d: &mut Dice, e: &DocEngine) -> Step {
 /// 아무 고침이나 이어서 해도 처음부터 쓴 문서와 쪽이 같다. `PAGE_FLOW_SEEDS="처음 끝"`으로 씨앗을 고른다.
 #[test]
 fn pages_follow_any_edits() {
-    let range = std::env::var("PAGE_FLOW_SEEDS").unwrap_or("0 12".into());
-    let mut range = range.split(' ').map(|n| n.parse::<u64>().unwrap());
-    let (from, to) = (range.next().unwrap(), range.next().unwrap());
+    // 372에서는 새 표가 쪽의 맨 위에 오고 되감김이 하나도 남지 않는다.
+    let seeds: Vec<u64> = match std::env::var("PAGE_FLOW_SEEDS") {
+        Ok(range) => range.split_once(' ').map(|(from, to)| (from.parse().unwrap()..to.parse().unwrap()).collect()).unwrap(),
+        Err(_) => (0..12).chain([372]).collect(),
+    };
     let mut bad = Vec::new();
-    for seed in from..to {
+    for seed in seeds {
         let mut d = Dice((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let format = FORMATS[(seed % 2) as usize];
         let docs = docs();
