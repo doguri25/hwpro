@@ -360,6 +360,151 @@ fn a_heading_comes_up_in_its_own_look() {
     }
 }
 
+/// 제목 바로 아래 줄을 문서의 맨 앞으로 옮겨도, 제목을 나눈 사이에 그 줄의 글자를 쳐도 제목은 제목으로 남는다. 뒤에 제목을 고쳐도 그렇다.
+#[test]
+fn the_title_stays_when_the_next_line_moves_above_it() {
+    let title = "운영 계획";
+    for (style, level) in [("Heading_20_1", 1), ("HC", 1), ("Heading_20_2", 2)] {
+        let own = |t: &str| format!("<text:h text:style-name=\"{style}\" text:outline-level=\"{level}\">{t}</text:h>");
+        for line in ["아래와 같이 여름 배움터를 운영합니다.", "글"] {
+            let doc = lo_odt(&unlike(), &(own(title) + &p("PC", line) + &p("Standard", "셋째 줄") + &h(1, "뒤 제목") + &p("Standard", "끝 줄")));
+            let paste = |k: usize| vec![enter(k, 0), ins(k, 0, line)];
+            let typed = || std::iter::once(vec![enter(0, 0)]).chain(line.chars().enumerate().map(|(i, c)| vec![ins(0, i, &c.to_string())])).collect::<Vec<_>>();
+            let away = || vec![cut((1, 0), (2, 0))];
+            let ways: [(&str, Vec<Vec<EditCmd>>, usize); 5] = [
+                ("잘라 붙임", vec![away(), paste(0)], 1),
+                ("복사해 붙이고 원래 줄을 지움", vec![paste(0), vec![cut((2, 0), (3, 0))]], 1),
+                ("줄을 지우고 맨 앞에서 침", std::iter::once(away()).chain(typed()).collect(), 1),
+                ("두 줄을 옮김", vec![vec![cut((1, 0), (3, 0))], vec![enter(0, 0), ins(0, 0, line), enter(0, line.chars().count()), ins(1, 0, "셋째 줄")]], 2),
+                ("빈 줄을 두고 옮김", vec![away(), vec![enter(0, 0)], vec![enter(0, 0), ins(1, 0, line)]], 2),
+            ];
+            for (name, steps, at) in ways {
+                let what = format!("{style} {line} {name}");
+                let b = Bench::new("글.odt", &doc);
+                for cmds in steps {
+                    b.m.edit(&b.id, cmds).unwrap();
+                }
+                b.same(&what);
+                assert!(b.body().contains(&own(title)), "{what}: {}", b.body());
+                for (offset, put, want) in [(5, " 안", "운영 계획 안"), (0, "2026 ", "2026 운영 계획 안")] {
+                    b.run(ins(at, offset, put));
+                    b.same(&what);
+                    assert!(b.body().contains(&own(want)), "{what}: {}", b.body());
+                }
+                // 모두 새로 써도 제목이다.
+                b.m.edit(&b.id, vec![cut((at, 0), (at, 12)), ins(at, 0, "아래의 새 이름")]).unwrap();
+                b.same(&what);
+                assert!(b.body().contains(&own("아래의 새 이름")), "{what}: {}", b.body());
+                b.back();
+            }
+            // 나눈 제목의 사이.
+            let b = Bench::new("글.odt", &doc);
+            for cmds in [away(), vec![enter(0, 3)], vec![enter(0, 3)], vec![ins(1, 0, line)]] {
+                b.m.edit(&b.id, cmds).unwrap();
+                b.same(style);
+            }
+            assert!(b.body().contains(&own("계획")), "{style} {line}: {}", b.body());
+            b.back();
+            // 그림이나 표가 가운데에 든 제목의 앞쪽에 지운 줄이 든 두 줄을 붙인다.
+            for what in ["그림", "표"] {
+                let b = Bench::new("글.odt", &doc);
+                b.m.edit(&b.id, away()).unwrap();
+                b.run(if what == "표" { grid(0, 1) } else { pic(&b, 0, 1) });
+                b.m.edit(&b.id, vec![ins(0, 1, "하나"), enter(0, 3), ins(1, 0, line)]).unwrap();
+                b.same(what);
+                assert!(b.body().contains(&own("영 계획")), "{style} {line} {what}: {}", b.body());
+                b.back();
+            }
+        }
+    }
+}
+
+/// 글이 서로 다른 문단들을 옮기고(잘라 붙이기), 지우고, 합치고, 나누고, 새로 쓰는 일을 마구 섞어도 손대지 않은 문단은 저장본에서 받은 꼴(태그와
+/// 스타일) 그대로다. `MOVE_ROUNDS`(판 수)와 `MOVE_SEED`(첫 씨앗)를 줄 수 있다.
+#[test]
+fn untouched_paragraphs_keep_their_own_styles() {
+    let env = |name: &str, or: u64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let (from, rounds) = (env("MOVE_SEED", 1), env("MOVE_ROUNDS", 25));
+    let words = ["운영 계획", "아래와 같이 여름 배움터를 운영합니다.", "가", "글", "Notice", "계획", "가운데 놓인 글"];
+    let styles = ["Standard", "Standard", "Text_20_body", "PC", "PX", "PS", "PF", "PB"];
+    let mut done = 0;
+    for seed in from..from + rounds {
+        let mut rng = Rng(0x51_7cc1 ^ (seed * 6_151));
+        // 손대지 않은 문단의 (글, 받은 꼴).
+        let mut own: Vec<(String, String)> = Vec::new();
+        for i in 0..3 + rng.below(5) {
+            let text = match rng.below(3) {
+                0 => format!("{}{i}", words[rng.below(words.len())]),
+                1 => format!("{i}{}", words[rng.below(words.len())]),
+                _ => format!("{} {i} {}", words[rng.below(words.len())], words[rng.below(words.len())]),
+            };
+            let one = match rng.below(if i == 0 { 5 } else { 12 }) {
+                0 | 1 => h(1, &text),
+                2 => h(1, &text).replace("Heading_20_1", "HC"),
+                3 => h(2, &text),
+                // 새 쪽에서 시작하는 첫 문단은 문서의 쪽 모양을 정하므로 자리를 떠나지 않는다(기술문서의 한계).
+                _ => p(styles[rng.below(styles.len() - usize::from(i == 0))], &text),
+            };
+            own.push((text, one));
+        }
+        let body: String = own.iter().map(|o| o.1.as_str()).collect();
+        let b = Bench::new("글.odt", &lo_odt(&unlike(), &body));
+        let mut log = vec![body];
+        let mut past = Vec::new();
+        for _ in 0..9 {
+            let texts = b.now(|e| e.core_for_test().document().sections[0].paragraphs.iter().map(|p| p.text.clone()).collect::<Vec<_>>());
+            let len = |k: usize| texts[k].chars().count();
+            let n = texts.len();
+            let k = if rng.below(2) == 0 { 0 } else { rng.below(n) };
+            let (o, new) = (rng.below(len(k) + 1), ["새", "아주 다르게 새로 적은 긴 줄입니다", "계획"][rng.below(3)]);
+            // (묶음들, 손댄 문단들)
+            let (steps, hit): (Vec<Vec<EditCmd>>, Vec<usize>) = match rng.below(12) {
+                0..=4 if n > 2 => {
+                    // 줄 하나를 잘라 다른 줄의 앞에 붙이거나, 거기서 Enter를 치고 한 글자씩 친다.
+                    let s = if rng.below(2) == 0 { (k + 1).min(n - 2) } else { rng.below(n - 1) };
+                    let to = if rng.below(2) == 0 { 0 } else { rng.below(n - 1) };
+                    let line = texts[s].clone();
+                    let gone = vec![cut((s, 0), (s + 1, 0))];
+                    if rng.below(3) == 0 {
+                        let keys = line.chars().enumerate().map(|(i, c)| vec![ins(to, i, &c.to_string())]);
+                        ([gone, vec![enter(to, 0)]].into_iter().chain(keys).collect(), vec![s])
+                    } else {
+                        (vec![gone, vec![enter(to, 0), ins(to, 0, &line)]], vec![s])
+                    }
+                }
+                5 if k + 1 < n => (vec![vec![cut((k, 0), (k + 1, 0))]], vec![k]),
+                6 => (vec![vec![cut((k, 0), (k, len(k))), ins(k, 0, new)]], vec![k]),
+                7 if k + 1 < n => (vec![vec![EditCmd::JoinWithPrevious { at: at(k + 1, 0) }]], vec![k, k + 1]),
+                8 | 9 => (vec![vec![enter(k, o)]], if o == 0 || o == len(k) { vec![] } else { vec![k] }),
+                10 if !past.is_empty() => {
+                    b.m.undo(&b.id).unwrap();
+                    own = past.pop().unwrap();
+                    log.push("되돌림".into());
+                    (Vec::new(), Vec::new())
+                }
+                _ => (vec![vec![ins(k, o, new)]], vec![k]),
+            };
+            for cmds in steps {
+                b.m.edit(&b.id, cmds.clone()).unwrap_or_else(|e| panic!("씨앗 {seed} {e:?}: {cmds:?}\n{}", log.join("\n")));
+                past.push(own.clone());
+                own.retain(|(t, _)| !hit.iter().any(|k| texts[*k] == *t));
+                log.push(format!("{cmds:?}"));
+                done += 1;
+            }
+            // 새 쪽에서 시작하던 문단이 문서의 맨 앞에 오면 쪽을 나눌 데가 없어 앞 문단의 모양이 된다.
+            let front = b.now(|e| e.core_for_test().document().sections[0].paragraphs[0].text.clone());
+            own.retain(|(t, one)| *t != front || !one.contains("\"PB\""));
+            let what = format!("씨앗 {seed}\n{}", log.join("\n"));
+            b.same(&what);
+            for (_, one) in &own {
+                assert!(b.body().contains(one), "{what}\n손대지 않은 문단이 바뀜: {one}\n{}", b.body().split_once("<office:text").unwrap().1);
+            }
+        }
+        b.back();
+    }
+    assert!(done > rounds * 5, "고친 것이 적다: {done}");
+}
+
 /// 모양이 다른 이웃 문단을 지우고, 합치고, 나누고, 새로 쓰는 일을 마구 섞어도 늘 저장되고, 다시 연 글과 모양이 화면과 같고, 모두 되돌리면 받은
 /// 바이트다. `MIX_ROUNDS`(판 수)와 `MIX_SEED`(첫 씨앗)를 줄 수 있다.
 #[test]
