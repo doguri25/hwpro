@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bitgeul_core::config::CoreConfig;
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CaretRect, CellStep, DocStatus, EditCmd, Motion, Moved, TextPos};
+use bitgeul_core::protocol::{Align, CaretRect, CellStep, DocStatus, EditCmd, Motion, Moved, ParaProps, TextPos};
 use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::*;
 use rhwp::model::control::Control;
@@ -188,6 +188,17 @@ fn widens_to_both_ends(name: &str, e: &mut DocEngine, all: &[Shown]) {
     }
 }
 
+/// 120자 문단에 적힌 줄을 `f`로 바꾼 문서. 받은 문서에는 적힌 줄과 그려지는 줄이 다른 것이 있다.
+fn relined(hwpx: bool, f: fn(&mut Vec<LineSeg>)) -> Vec<u8> {
+    wide_fixture(hwpx, 1, |d| {
+        d.insert_text_native(0, 6, 0, &"가나다라 마바사아 자차카타 파하. ".repeat(6)).unwrap();
+        clear_synth_lines(d);
+        let lines = &mut d.document_mut().sections[0].paragraphs[6].line_segs;
+        assert_eq!(lines.len(), 3, "세 줄");
+        f(lines);
+    })
+}
+
 /// `dir`에 견본을 모두 적는다.
 fn samples(dir: &Path) -> Vec<PathBuf> {
     let mut out = write_fixture_dir(dir).unwrap();
@@ -221,6 +232,16 @@ fn samples(dir: &Path) -> Vec<PathBuf> {
                 d.insert_text_native(0, 1, 0, "표와 한 문단에 있는 글").unwrap();
                 if hwpx { d.export_hwpx_native() } else { d.export_hwp_native() }.unwrap()
             }),
+            ("적힌 줄이 하나", relined(hwpx, |lines| lines.truncate(1))),
+            ("적힌 줄이 어긋남", relined(hwpx, |lines| {
+                lines.remove(1);
+                lines[1].text_start += 10;
+            })),
+            ("적힌 줄의 시작이 뒤로 밀림", relined(hwpx, |lines| lines[1..].iter_mut().for_each(|l| l.text_start += 7))),
+            ("두 단", wide_fixture(hwpx, 2, |d| {
+                d.set_column_def_native(0, 2, 0, true, 1134).unwrap();
+                (0..20).for_each(|p| d.insert_text_native(0, p, 0, &"가나다라 마바사아 자차카타 파하. ".repeat(11)).map(|_| ()).unwrap());
+            })),
             ("빈 문단 두 줄", wide_fixture(hwpx, 1, |d| {
                 // 빈 문단에 줄 정보가 둘이면 rhwp는 둘째 줄에서 떠나지 못한다.
                 let p = &mut d.document_mut().sections[0].paragraphs[5];
@@ -396,5 +417,34 @@ fn a_cell_over_the_page_is_walked_line_by_line() {
                 assert!(path.last().unwrap().0.cell != cell(0).cell, "{name} {m:?}: 칸 밖으로");
             }
         });
+    }
+}
+
+/// 줄바꿈으로 나눈 칸의 짧은 줄은 가운데나 오른쪽으로 맞춰도 하나씩 지난다.
+#[test]
+fn short_lines_in_a_cell_are_walked_whatever_the_alignment() {
+    for (name, bytes) in [("칸.hwp", edit_fixture(EditFixture::Table)), ("칸.hwpx", edit_fixture_hwpx(EditFixture::Table))] {
+        for align in [Align::Left, Align::Center, Align::Right] {
+            with_bytes(name, &bytes, move |e| {
+                let text = "첫 줄은 조금 깁니다\n짧음\n셋째 줄이 가장 긴 줄입니다\n넷째";
+                let len = text.chars().count() as u32;
+                let props = ParaProps { align: Some(align), ..ParaProps::default() };
+                let old = paragraph_of(e.core_for_test(), &cell(0)).text.chars().count() as u32;
+                e.apply(&[EditCmd::DeleteRange { from: cell(0), to: cell(old) }], 0).unwrap();
+                for part in text.split_inclusive('\n').rev().flat_map(|l| [(l.ends_with('\n')).then_some("\n"), Some(l.trim_end_matches('\n'))]).flatten() {
+                    e.apply(&[EditCmd::InsertText { at: cell(0), text: part.into() }], 0).unwrap();
+                }
+                e.apply(&[EditCmd::FormatParas { start: cell(0), end: cell(0), props }], 0).unwrap();
+                let line = |o: u32| text.chars().take(o as usize).filter(|c| *c == '\n').count();
+                for o in 0..=len {
+                    for (m, to) in [(Motion::Down, line(o) + 1), (Motion::Up, line(o).wrapping_sub(1))] {
+                        let at = e.move_caret(&cell(o), m, None).unwrap().pos;
+                        let inside = at.cell == cell(0).cell;
+                        assert_eq!(inside, to < 4, "{name} {align:?} {m:?} {o} → {at:?}");
+                        assert!(!inside || line(at.offset) == to, "{name} {align:?} {m:?} {o} → {}", at.offset);
+                    }
+                }
+            });
+        }
     }
 }

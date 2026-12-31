@@ -17,7 +17,7 @@ use rhwp::renderer::render_tree::PageRenderTree;
 
 use super::glyphs::ParaGlyphs;
 use super::zone::whole;
-use super::{attached_at, char_len, container, container_end, leaf, para_text, same_container, same_para, with_leaf, Step};
+use super::{attached_at, char_len, container, container_end, leaf, next_boundary, para_text, same_container, same_line, same_para, with_leaf, Step};
 use crate::engine::error::EngineError;
 use crate::engine::DocEngine;
 use crate::protocol::{CaretRect, CellStep, TextPos};
@@ -34,29 +34,35 @@ struct From {
 }
 
 enum What {
-    /// 그 줄의 첫 글 자리와, 그 쪽에서 읽은 문단(글자 네모를 읽지 못하면 None).
-    Row(u32, Option<ParaGlyphs>),
+    /// 그 줄의 첫 글 자리와 단, 그 쪽에서 읽은 문단(글자 네모를 읽지 못하면 None).
+    Row(u32, usize, Option<ParaGlyphs>),
     /// 그 문단의 몇째 컨트롤.
     Table(u32),
 }
 
-/// 문단에 그려진 줄 하나: 몇째 줄, 첫 글 자리, 위아래와 좌우.
+/// 문단에 그려진 줄 하나: 몇째 줄, 첫 글 자리, 놓인 단이나 칸, 위아래와 좌우. 한 줄이 개체나 글자 크기로 나뉘어 있으면 그 한 조각이다.
 struct Row {
     index: usize,
     start: u32,
+    area: usize,
     top: f64,
     bottom: f64,
     sides: (f64, f64),
 }
 
 fn rows(g: &ParaGlyphs) -> Vec<Row> {
-    let row = |(index, (left, top, right, bottom))| Some(Row { index, start: g.row_ends(index)?.0, top, bottom, sides: (left, right) });
+    let row = |(index, (left, top, right, bottom))| Some(Row { index, start: g.row_ends(index)?.0, area: g.area_of(index), top, bottom, sides: (left, right) });
     g.rows().enumerate().filter_map(row).collect()
 }
 
 /// `v`가 `[a, b]`에서 떨어진 거리.
 fn gap(v: f64, (a, b): (f64, f64)) -> f64 {
     (a - v).max(v - b).max(0.0)
+}
+
+/// 위아래가 `a`와 `b`인 조각이 나란한가. 크기가 다른 글이나 높은 개체가 든 조각끼리도 한 줄이면 작은 쪽이 거의 다 겹친다.
+fn beside(a: (f64, f64), b: (f64, f64)) -> bool {
+    a.1.min(b.1) - a.0.max(b.0) > (a.1 - a.0).min(b.1 - b.0) / 2.0
 }
 
 /// 위아래가 `a`와 `b`인 커서가 한 줄에 있는가.
@@ -86,9 +92,10 @@ fn reached(down: bool, a: (u32, f64), b: (u32, f64)) -> bool {
 impl From {
     fn is_past_row(&self, down: bool, page: u32, row: &Row) -> bool {
         match self.what {
-            // 한 줄이 개체를 사이에 두고 나뉘면 높이가 같다. 쪽마다 되풀이되는 제목 줄은 같은 글 자리다. 다음 단의 줄은 더 높다.
-            What::Row(start, _) => {
-                (if down { row.start > start } else { row.start < start }) && (page != self.page || (row.top - self.top).abs() > 0.5)
+            // 쪽마다 되풀이되는 제목 줄은 같은 글 자리다. 다음 단에는 같은 높이의 줄이 있을 수 있다.
+            What::Row(start, area, _) => {
+                let same = page == self.page && row.area == area && beside((row.top, row.bottom), (self.top, self.bottom));
+                (if down { row.start > start } else { row.start < start }) && !same
             }
             What::Table(_) => self.is_past(down, (page, if down { row.top } else { row.bottom })),
         }
@@ -164,7 +171,12 @@ impl DocEngine {
         let rect = self.drawn(pos)?.map(|g| g.rect);
         let x = preferred_x.or(rect.map(|r| r.x)).unwrap_or(0.0);
         let walk = Walk { doc: self, down, extend, x: f64::from(x), trees: RefCell::default() };
-        let (to, rect, read) = match walk.leave(pos, rect.as_ref()) {
+        let next = match walk.leave(pos, rect.as_ref()) {
+            // rhwp가 글 자리를 어긋나게 세는 문단에서는 다음 줄에서 찾은 자리의 커서가 떠난 줄에 그려진다. 그 줄도 떠난다.
+            Some((at, seen)) if at == *pos && !self.starts_line(&at, &seen) => walk.leave(&at, Some(&seen)),
+            next => next,
+        };
+        let (to, rect, read) = match next {
             Some((to, rect)) => (to, Some(rect), true),
             None if extend => (if down { container_end(&self.core, pos)? } else { with_leaf(pos, 0, 0) }, None, false),
             // 문서의 첫 줄 위와 끝 줄 아래는 문단의 처음과 끝이다(rhwp의 답과 같다).
@@ -172,6 +184,12 @@ impl DocEngine {
             None => (pos.clone(), rect, false),
         };
         Ok((to, Some(x), rect, read))
+    }
+
+    /// `rect`의 줄이 `at`에서 시작하는가. 접힌 곳은 앞줄의 끝이기도 하므로 다음 글자의 커서로 안다.
+    fn starts_line(&self, at: &TextPos, rect: &CaretRect) -> bool {
+        let next = para_text(&self.core, at).ok().and_then(|text| next_boundary(text, at.offset));
+        next.and_then(|o| self.geo(&with_leaf(at, leaf(at), o)).ok().flatten()).is_some_and(|g| same_line(&g.rect, rect))
     }
 
     /// 같은 목록의 다음(앞) 문단. 본문에서는 구역을 넘는다.
@@ -233,13 +251,14 @@ impl Walk<'_> {
 
     /// 커서 `rect`가 선 줄.
     fn row_under(&self, pos: &TextPos, rect: &CaretRect) -> From {
-        let (top, bottom) = (f64::from(rect.y), f64::from(rect.y + rect.height));
+        let (x, top, bottom) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.y + rect.height));
         let middle = (top + bottom) / 2.0;
         let read = self.doc.para_at(pos).and_then(|p| self.read_on(pos, p, rect.page));
         let lines = read.as_ref().map_or_else(Vec::new, rows);
-        let on = lines.into_iter().min_by(|a, b| gap(middle, (a.top, a.bottom)).total_cmp(&gap(middle, (b.top, b.bottom))));
-        let (top, bottom, start) = on.map_or((top, bottom, pos.offset), |r| (r.top, r.bottom, r.start));
-        From { page: rect.page, top, bottom, what: What::Row(start, read) }
+        let far = |r: &Row| (gap(middle, (r.top, r.bottom)), gap(x, r.sides));
+        let on = lines.into_iter().map(|r| (far(&r), r)).min_by(|(a, _), (b, _)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let (top, bottom, start, area) = on.map_or((top, bottom, pos.offset, 0), |(_, r)| (r.top, r.bottom, r.start, r.area));
+        From { page: rect.page, top, bottom, what: What::Row(start, area, read) }
     }
 
     fn read_on(&self, at: &TextPos, para: &Paragraph, page: u32) -> Option<ParaGlyphs> {
@@ -323,7 +342,7 @@ impl Walk<'_> {
         let on = |page: u32, g: &ParaGlyphs| {
             let lines: Vec<Row> = rows(g).into_iter().filter(|r| from.is_none_or(|f| f.is_past_row(self.down, page, r))).collect();
             let first = if self.down { lines.first() } else { lines.last() }?;
-            let beside = |r: &&Row| (r.top - first.top).abs() <= 0.5;
+            let beside = |r: &&Row| r.area == first.area && beside((r.top, r.bottom), (first.top, first.bottom));
             let level: Vec<&Row> = if self.down { lines.iter().take_while(beside).collect() } else { lines.iter().rev().take_while(beside).collect() };
             let row = level.into_iter().min_by(|a, b| gap(self.x, a.sides).total_cmp(&gap(self.x, b.sides)))?;
             let offset = whole(&para.text, g.on_line(row.index, self.x)?);
@@ -335,7 +354,7 @@ impl Walk<'_> {
             return drawn.and_then(|(page, g)| on(page, &g)).or_else(|| self.enter_unread(at, para, None));
         };
         let read = matches!(f.what, What::Table(_)).then(|| self.read_on(at, para, f.page)).flatten();
-        let Some(here) = (if let What::Row(_, g) = &f.what { g.as_ref() } else { read.as_ref() }) else {
+        let Some(here) = (if let What::Row(_, _, g) = &f.what { g.as_ref() } else { read.as_ref() }) else {
             return self.enter_unread(at, para, from);
         };
         if let Some(to) = on(f.page, here) {
@@ -362,7 +381,7 @@ impl Walk<'_> {
         // 가는 쪽으로 센 `i`번째 글 자리.
         let nth = |i: u32| if self.down { i } else { len - i };
         let after = match from.map(|f| &f.what) {
-            Some(What::Row(start, _)) => nth((*start).min(len)) + 1,
+            Some(What::Row(start, ..)) => nth((*start).min(len)) + 1,
             _ => 0,
         };
         let first = search(after..len + 1, |i| from.is_none_or(|f| rect(nth(i)).is_some_and(|r| past(f, &r))));

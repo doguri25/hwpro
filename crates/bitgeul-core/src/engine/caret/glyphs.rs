@@ -753,6 +753,11 @@ impl ParaGlyphs {
         self.lines.iter().map(|l| (l.x0, l.top, l.x1, l.bottom))
     }
 
+    /// 줄 `line`이 놓인 단이나 칸.
+    pub(super) fn area_of(&self, line: usize) -> usize {
+        self.lines[line].area
+    }
+
     /// 줄 `line`의 첫 글자 앞과 마지막 글자 뒤의 글 자리. 글이 없는 줄이면 그 빈 자리.
     pub(super) fn row_ends(&self, line: usize) -> Option<(u32, u32)> {
         let mut on_line = self.glyphs.iter().filter(|g| g.line == line);
