@@ -651,10 +651,10 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     }
     let pages = std::mem::take(&mut watch.pages);
     let mut done = watch.close(core, &mut Ledger(Some(journal)));
-    if done.is_ok() {
-        done = keep_beside(core, journal, &bands);
-    }
     let own = std::mem::take(&mut watch.own);
+    if done.is_ok() {
+        done = keep_beside(core, journal, &bands, &own.paras);
+    }
     if done.is_ok() {
         done = keep_own(core, journal, &own.paras, own.objects).and_then(|()| like_saved::unmark_cells(core, journal, &own.tables));
     }
@@ -662,7 +662,7 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
         done = pages.settle(core, journal);
     }
     if done.is_ok() && own.objects {
-        let near: Vec<_> = bands.iter().map(Watched::reach).collect();
+        let near: Vec<u32> = bands.iter().map(Watched::section).collect();
         done = like_saved::count_as_saved(core, journal, &own.paras, &near);
     }
     if done.is_ok() {

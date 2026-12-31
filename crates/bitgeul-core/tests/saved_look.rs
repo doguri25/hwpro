@@ -5,11 +5,11 @@
 #![cfg(feature = "testkit")]
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 
 use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CellRange, CellStep, DocFormat, EditCmd, HeadSet, ParaProps, PicRef, Placement, TextPos};
+use bitgeul_core::protocol::{CellRange, CellStep, CharProps, DocFormat, EditCmd, HeadSet, ParaProps, PicRef, Placement, TextPos};
 use bitgeul_core::testkit::{clear_synth_lines, e2e_pictures_fixture, edit_fixture, EditFixture, format_fixture_with, marked, png_bytes, svgs};
 
 const LONG: &str = "우리 학교는 이번 학기에 여러 행사를 준비하고 있으며 자세한 일정과 준비물은 아래 표와 같으니 꼭 확인하여 주시기 바랍니다. 궁금한 점은 담임 선생님께 물어보십시오.";
@@ -106,16 +106,28 @@ impl Doc {
     /// 앱처럼 그림을 글자처럼 넣은 뒤 둘러싸기로 바꾼다.
     fn turned(&mut self, para: u32, size: (u32, u32)) {
         self.picture(para, 0, size, Placement::Inline);
-        let list = &self.e.core_for_test().document().sections[0].paragraphs[para as usize].controls;
-        let control = list.iter().position(|c| matches!(c, rhwp::model::control::Control::Picture(p) if p.common.treat_as_char)).unwrap() as u32;
-        let target = PicRef { section: 0, para, cell: vec![], control };
+        let target = self.drawn(para, true);
         self.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Wrap) });
     }
 
-    /// 그림에 깔린 글이 없는지 본다. 그림 옆의 좁은 칸에서는 rhwp가 줄 끝의 글자를 눌러 담아 몇 자가 넘칠 수 있다.
+    /// 둘러싸기 그림을 끈다.
+    fn moved(&mut self, para: u32, dx: i32, dy: i32) {
+        let target = self.drawn(para, false);
+        self.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx, dy, placement: None });
+    }
+
+    /// 문단의 첫 그림.
+    fn drawn(&self, para: u32, inline: bool) -> PicRef {
+        let list = &self.e.core_for_test().document().sections[0].paragraphs[para as usize].controls;
+        let control = list.iter().position(|c| matches!(c, rhwp::model::control::Control::Picture(p) if p.common.treat_as_char == inline)).unwrap() as u32;
+        PicRef { section: 0, para, cell: vec![], control }
+    }
+
+    /// 그림에 깔린 글과 서로 겹친 글이 없는지 본다. 그림 옆의 좁은 칸에서는 rhwp가 줄 끝의 글자를 눌러 담아 몇 자가 넘칠 수 있다.
     fn clear(&mut self, name: &str) {
         for (i, page) in svgs(&mut self.e).iter().enumerate() {
             assert!(under(page).len() <= 3, "{name}: {i}쪽에서 그림에 깔린 글자 {:?}", under(page));
+            assert!(crammed(page) <= 3, "{name}: {i}쪽에서 겹친 글자 {}", crammed(page));
         }
     }
 
@@ -150,6 +162,13 @@ fn under(svg: &str) -> Vec<(i64, i64)> {
     let pictures: Vec<[f64; 4]> = tags(svg, "image").map(|t| ["x", "y", "width", "height"].map(|k| num(&t, k))).collect();
     let hit = |x: f64, y: f64| pictures.iter().any(|[px, py, w, h]| x + 3.0 < px + w && x + 9.0 > *px && y - 10.0 < py + h && y > *py);
     tags(svg, "text").map(|t| (num(&t, "x"), num(&t, "y"))).filter(|(x, y)| hit(*x, *y)).map(|(x, y)| (x as i64, y as i64)).collect()
+}
+
+/// 다른 글자 위에 그려진 글자의 수.
+fn crammed(svg: &str) -> usize {
+    let glyphs: Vec<(f64, f64)> = tags(svg, "text").filter(|t| t.split('>').nth(1).is_some_and(|x| !x.split('<').next().unwrap_or("").trim().is_empty())).map(|t| (num(&t, "x"), num(&t, "y"))).collect();
+    let over = |(x, y): (f64, f64), (a, b): (f64, f64)| (a - x).abs() < 2.0 && (b - y).abs() < 7.0 || (a - x).abs() < 6.0 && (0.5..7.0).contains(&(b - y).abs());
+    glyphs.iter().enumerate().filter(|(i, g)| glyphs[..*i].iter().any(|h| over(**g, *h))).count()
 }
 
 /// 쪽마다 글줄과 그림이 놓인 자리(px). 줄마다 첫 글자의 가로 자리와 그 줄의 글을 적는다.
@@ -356,19 +375,25 @@ enum Lined {
 
 /// 문단 `n`개가 든, 다른 프로그램이 줄을 적은 hwpx.
 fn received(lined: Lined, n: usize) -> Vec<u8> {
+    received_of(lined, (0..n).map(|i| if i % 4 == 1 { LONG } else { SHORT }), 1_840)
+}
+
+/// `lines`를 문단으로 지닌, 다른 프로그램이 `step`마다 줄을 적은 hwpx.
+fn received_of<'a>(lined: Lined, lines: impl IntoIterator<Item = &'a str>, step: i32) -> Vec<u8> {
     let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(DocFormat::Hwpx).unwrap()).unwrap();
-    for i in 0..n {
-        let line = if i % 4 == 1 { LONG } else { SHORT };
+    let mut last = 0;
+    for (i, line) in lines.into_iter().enumerate() {
         if i > 0 {
-            doc.split_paragraph_native(0, i - 1, len(if (i - 1) % 4 == 1 { LONG } else { SHORT }) as usize, None).unwrap();
+            doc.split_paragraph_native(0, i - 1, last, None).unwrap();
         }
         doc.insert_text_native(0, i, 0, line).unwrap();
+        last = len(line) as usize;
     }
     clear_synth_lines(&mut doc);
     let page = &doc.document().sections[0].section_def.page_def;
     let body = (page.height - page.margin_top - page.margin_bottom - page.margin_header - page.margin_footer) as i32;
     // 줄의 높이는 rhwp가 재는 것과 조금 다르다(글꼴이 다르다).
-    let (high, step, mut y) = (1_150, 1_840, 0);
+    let (high, mut y) = (step * 5 / 8, 0);
     for (i, p) in doc.document_mut().sections[0].paragraphs.iter_mut().enumerate() {
         for l in &mut p.line_segs {
             y = if y + high > body { 0 } else { y };
@@ -430,6 +455,72 @@ fn a_received_hwpx_keeps_its_places_when_reopened() {
     }
 }
 
+/// 줄 묶음이 문단의 맨 끝이 아닌 hwpx. 뒤에 주석이나 글 묶음이 오거나(python-hwpx로 글을 덧붙인 파일) 맨 앞에 있다. 그런 문단보다 위를 고치면 받은 묶음을 두고
+/// 하나를 더 끼워 저장이 거절되었다.
+#[test]
+fn lines_followed_by_more_are_replaced_where_they_are() {
+    const END: &str = "</hp:linesegarray>";
+    let plain = received(Lined::All, 24);
+    let run = "<hp:run charPrIDRef=\"0\"><hp:t>덧붙인 글</hp:t></hp:run>";
+    // 위 문단의 줄이 늘면 뒤의 모든 문단의 줄 자리가 바뀐다.
+    for (kind, more) in [("주석", "<!-- 덧붙임 -->"), ("글 묶음", run), ("맨 앞", "")] {
+        for some in [false, true] {
+            let mut count = 0;
+            let bytes = with_section(&plain, |xml| {
+                let mut out = String::new();
+                for (i, p) in xml.split_inclusive("</hp:p>").enumerate() {
+                    let at = p.find("<hp:linesegarray>").zip(p.find(END).map(|e| e + END.len())).filter(|_| i > 0 && (!some || i == 12));
+                    let Some((from, to)) = at else {
+                        out += p;
+                        continue;
+                    };
+                    count += 1;
+                    let head = p.find("<hp:run").unwrap();
+                    out += &match kind {
+                        "맨 앞" => [&p[..head], &p[from..to], &p[head..from], &p[to..]].concat(),
+                        _ => [&p[..to], more, &p[to..]].concat(),
+                    };
+                }
+                out
+            });
+            assert_eq!(count, if some { 1 } else { 23 }, "{kind}");
+            for what in ["엔터", "긴 글", "지우기", "글자 크기", "표", "글자처럼", "둘러싸기"] {
+                let name = format!("{kind} {some} {what}");
+                let mut d = Doc::open(&bytes);
+                match what {
+                    "엔터" => d.run(EditCmd::SplitParagraph { at: at(5, 3) }),
+                    "긴 글" => d.run(text(5, 3, LONG)),
+                    "지우기" => d.run(EditCmd::DeleteRange { from: at(5, 0), to: at(6, 0) }),
+                    "글자 크기" => d.run(EditCmd::FormatChars { start: at(5, 0), end: at(5, 3), props: CharProps { size: Some(2_000), ..Default::default() } }),
+                    "표" => d.run(EditCmd::TableCreate { at: at(5, 0), rows: 3, cols: 3 }),
+                    "글자처럼" => d.picture(5, 0, SMALL, Placement::Inline),
+                    _ => d.picture(5, 0, SMALL, Placement::Wrap),
+                }
+                d.saved(&name);
+                d.undone(&name, &bytes);
+            }
+        }
+    }
+}
+
+/// 첫 구역의 XML을 고친 hwpx.
+fn with_section(bytes: &[u8], f: impl FnOnce(&str) -> String) -> Vec<u8> {
+    const NAME: &str = "Contents/section0.xml";
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let xml = std::io::read_to_string(zip.by_name(NAME).unwrap()).unwrap();
+    let (xml, mut out) = (f(&xml), zip::ZipWriter::new(Cursor::new(Vec::new())));
+    for i in 0..zip.len() {
+        let file = zip.by_index_raw(i).unwrap();
+        if file.name().unwrap() == NAME {
+            out.start_file(NAME, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(xml.as_bytes()).unwrap();
+        } else {
+            out.raw_copy_file(file).unwrap();
+        }
+    }
+    out.finish().unwrap().into_inner()
+}
+
 /// 둘러싸기 그림이 이미 있는 받은 hwpx에서 그 옆의 문단에 그림을 하나 더 놓는다. rhwp가 놓은 줄은 그릴 때마다 옆을 다시 잴 때만 그림을 비키고, 적힌
 /// 값대로 그리면 글과 새 그림이 앞의 그림에 겹친다. 저장본에 줄을 남기려고 표지를 떼다가 그렇게 되면 안 된다.
 #[test]
@@ -471,6 +562,189 @@ fn a_neighbour_keeping_its_received_lines_looks_the_same_on_the_screen() {
         d.turned(2, size);
         d.saved(&name);
         d.undone(&name, &bytes);
+    }
+}
+
+/// 줄이 적힌 받은 hwpx에서 둘러싸기 그림을 글 가운데로 옮긴다. 그림 양쪽으로 갈린 줄은 저장본에 바르게 적혔는데도, rhwp가 다시 열 때 오른쪽 조각을 왼쪽
+/// 끝에서 그려 글끼리 겹치고 그림에 깔렸다. 옮긴 뒤 옆에 글을 치면 화면에서도 그랬다.
+#[test]
+fn a_picture_moved_into_the_text_parts_the_lines_when_reopened_too() {
+    let bytes = received_of(Lined::All, [LONG; 14], 1_600);
+    for size in [SMALL, (6_672, 9_000), (12_000, 5_232)] {
+        for (dx, dy) in [(5_000, 0), (5_000, 2_000), (14_000, 0), (14_000, 2_000), (24_000, 1_000)] {
+            let name = format!("{size:?} {dx} {dy}");
+            let mut d = Doc::open(&bytes);
+            d.turned(2, size);
+            d.moved(2, dx, dy);
+            d.clear(&name);
+            let saved = d.saved(&name);
+            Doc::open(&saved).clear(&format!("{name} 저장본"));
+            for c in [text(3, 5, "가"), EditCmd::SplitParagraph { at: at(3, 20) }] {
+                let name = format!("{name} {c:?}");
+                d.run(c.clone());
+                d.clear(&name);
+                d.saved(&name);
+                let mut d = Doc::open(&saved);
+                d.run(c);
+                d.clear(&format!("{name} 다시 연 뒤"));
+                d.saved(&format!("{name} 다시 연 뒤"));
+            }
+            d.undone(&name, &bytes);
+        }
+    }
+}
+
+/// 줄 없는 문단이 섞인 hwpx에서 둘러싸기 그림을 옮긴다. 다시 열면 이웃이 받은 넓은 줄로 그려져 글이 그림에 깔리거나, 그림 뒤의 문단이 앞 문단보다 위의
+/// 자리로 적혀 거기서 새 쪽이 시작되었다.
+#[test]
+fn a_picture_moved_in_a_partly_lined_hwpx_looks_the_same_when_reopened() {
+    let bytes = received_of(Lined::Some, [LONG; 16], 1_600);
+    for host in [1u32, 2, 4, 8] {
+        for size in [SMALL, (12_000, 8_000), BIG] {
+            for by in [None, Some((5_000, 2_000)), Some((12_000, 0)), Some((3_000, 6_000))] {
+                let name = format!("{host} {size:?} {by:?}");
+                let mut d = Doc::open(&bytes);
+                d.turned(host, size);
+                if let Some((dx, dy)) = by {
+                    d.moved(host, dx, dy);
+                }
+                d.clear(&name);
+                d.saved(&name);
+                d.undone(&name, &bytes);
+            }
+        }
+    }
+}
+
+/// 줄 없는 문단이 섞인 hwpx에서 둘러싸기로 바꾼 그림을 글자처럼 되돌리고 지운다. 이웃에 글자처럼 놓인 그림이 있기도 하다. 그림 뒤 문단의 적히는 자리가 앞
+/// 문단과 어긋나, 다시 열면 그림 높이만큼 더 벌어지거나 쪽이 달리 갈렸다.
+#[test]
+fn a_picture_turned_back_in_a_partly_lined_hwpx_looks_the_same_when_reopened() {
+    for n in [12, 24] {
+        let bytes = received_of(Lined::Some, [LONG; 24].into_iter().take(n), 1_600);
+        for host in [2u32, 5, 6] {
+            for size in [SMALL, BIG] {
+                for near in [None, Some(4u32), Some(7)] {
+                    let name = format!("{n} {host} {size:?} {near:?}");
+                    let mut d = Doc::open(&bytes);
+                    if let Some(near) = near {
+                        d.picture(near, 0, SMALL, Placement::Inline);
+                    }
+                    d.turned(host, size);
+                    let target = d.drawn(host, false);
+                    d.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Inline) });
+                    d.saved(&format!("{name} 글자처럼"));
+                    let target = d.drawn(host, true);
+                    d.run(EditCmd::DeletePicture { target });
+                    d.saved(&format!("{name} 지움"));
+                    d.undone(&name, &bytes);
+                }
+            }
+        }
+    }
+}
+
+/// 줄 없는 문단이 섞였고 글이 여러 쪽에 걸친 hwpx. 문단마다 두 줄이고 줄은 `step`씩 내려간다. `turn`번 문단에서 쪽을 나눈다.
+fn pages_partly_lined(step: i32, turn: Option<usize>) -> Vec<u8> {
+    let mut doc = rhwp::DocumentCore::from_bytes(&received_of(Lined::All, [LONG; 60], 1_600)).unwrap();
+    let mut y = 0;
+    for (i, p) in doc.document_mut().sections[0].paragraphs.iter_mut().enumerate() {
+        if turn == Some(i) {
+            (p.column_type, y) = (rhwp::model::paragraph::ColumnBreakType::Page, 0);
+        }
+        for l in &mut p.line_segs {
+            y = if y + 1_000 > 65_000 { 0 } else { y };
+            (l.vertical_pos, l.line_spacing) = (y, step - 1_000);
+            y += step;
+        }
+        if i % 7 == 3 {
+            p.line_segs.clear();
+        }
+    }
+    without_entries(&doc.export_hwpx_native().unwrap(), "META-INF/rhwp-hwp5-origin")
+}
+
+/// 줄 없는 문단이 섞인 hwpx의 앞쪽에 그림을 놓는다. 뒤 문단을 밀 때 문단 안에서 다음 쪽으로 넘어간 줄까지 밀어 자리가 쪽의 처음을 벗어났고, 다시 연 쪽 수가
+/// 말없이 달라졌다.
+#[test]
+fn a_picture_above_a_paragraph_that_crosses_a_page_keeps_the_pages_when_reopened() {
+    for (turn, hosts) in [(None, vec![5, 12, 18]), (Some(2), vec![3]), (Some(6), vec![7]), (Some(15), vec![16])] {
+        let bytes = pages_partly_lined(1_600, turn);
+        for (host, size) in hosts.into_iter().flat_map(|h| [(h, SMALL), (h, BIG)]) {
+            let name = format!("쪽 나눔 {turn:?} 그림 {host} {size:?}");
+            let mut d = Doc::open(&bytes);
+            d.turned(host, size);
+            d.saved(&name);
+            d.undone(&name, &bytes);
+        }
+    }
+}
+
+/// 줄 없는 문단이 섞인 hwpx에서 쪽을 나눈 문단에 그림을 글자처럼 넣는다. 그 문단부터 받은 자리를 다시 세는데, 뒤 문단의 자리를 앞 쪽의 문단에 이어 적어서 다시
+/// 연 모습이 말없이 달라졌다. 6번에서 나누면 그 문단에 이어 적어야 같고, 15번에서 나누면 받은 자리대로 두어야 같다.
+#[test]
+fn a_picture_in_a_paragraph_that_starts_a_page_keeps_the_pages_when_reopened() {
+    for (turn, size) in [(6, SMALL), (6, BIG), (15, SMALL)] {
+        let bytes = pages_partly_lined(1_640, Some(turn));
+        let name = format!("쪽을 나눈 문단 {turn}의 그림 {size:?}");
+        let mut d = Doc::open(&bytes);
+        d.picture(turn as u32, 0, size, Placement::Inline);
+        d.saved(&name);
+        d.undone(&name, &bytes);
+    }
+}
+
+/// 받은 문서의 앞쪽에 그림을 둘러싸기로 놓았다가 지우거나 글자처럼 되돌려 지우면 처음 화면으로 돌아온다. 지워서 쪽이 주는 자리에서는 그림을 비키던 좁은 줄과
+/// 늘어난 쪽이 남았다.
+#[test]
+fn a_picture_taken_out_leaves_the_document_as_it_was() {
+    let lines = [LONG; 30];
+    let hwpx = received_of(Lined::All, lines, 1_600);
+    let doc = rhwp::DocumentCore::from_bytes(&hwpx).unwrap();
+    let mut file = cfb::CompoundFile::open(Cursor::new(doc.export_hwp_with_adapter().unwrap())).unwrap();
+    let _ = file.remove_stream("/RhwpLineSegTags");
+    file.flush().unwrap();
+    for (kind, bytes) in [("hwpx", hwpx), ("hwp", file.into_inner().into_inner())] {
+        let first = svgs(&mut Doc::open(&bytes).e);
+        for size in [SMALL, BIG] {
+            for host in [2u32, 5, 12] {
+                for how in ["지움", "옮긴 뒤", "글자처럼 뒤"] {
+                    let name = format!("{kind} {size:?} {host} {how}");
+                    let mut d = Doc::open(&bytes);
+                    d.turned(host, size);
+                    match how {
+                        "옮긴 뒤" => d.moved(host, 5_000, 2_000),
+                        "글자처럼 뒤" => {
+                            let target = d.drawn(host, false);
+                            d.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Inline) });
+                        }
+                        _ => {}
+                    }
+                    let target = d.drawn(host, how == "글자처럼 뒤");
+                    d.run(EditCmd::DeletePicture { target });
+                    assert_eq!(look(&svgs(&mut d.e)), look(&first), "{name}: 처음 화면");
+                    d.saved(&name);
+                }
+            }
+        }
+    }
+}
+
+/// 새 문서의 쪽 가운데에 큰 그림을 넣고 둘러싸기로 바꾼다. 비켜 놓은 줄이 쪽을 늘리는 자리에서는 rhwp의 줄이 그대로 남아 글이 그림 밑에 깔렸다. 쪽 끝의
+/// 문단은 다시 열 때 다음 쪽으로 넘어가기도 했다.
+#[test]
+fn a_picture_that_adds_a_page_does_not_cover_the_text() {
+    for (kind, blank) in blanks() {
+        for n in [40, 41, 43] {
+            for (host, size) in [(23u32, BIG), (24, SMALL), (4, SMALL)] {
+                let name = format!("{kind} {n} {host} {size:?}");
+                let mut d = Doc::open(&blank);
+                d.lines([LONG; 43].into_iter().take(n));
+                d.turned(host, size);
+                d.clear(&name);
+                d.saved(&name);
+            }
+        }
     }
 }
 
@@ -670,6 +944,166 @@ fn noted(name: &str, blank: &[u8], end: bool, case: &str) {
     }
     d.saved(name);
     d.undone(name, blank);
+}
+
+/// 둘러싸기 그림이 든 문단이나 그 이웃에 각주, 미주, 머리말이 함께 있다. rhwp는 이런 컨트롤이 든 문단을 그림 옆으로 재지 않아 글이 그림 밑에 깔렸다.
+#[test]
+fn notes_and_headers_beside_a_picture_do_not_cover_the_text() {
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        for header in [false, true] {
+            let bytes = received_with(format, &format!("{LONG} {LONG}"), header);
+            for (note, first) in [(None, true), (Some((2, false)), true), (Some((2, false)), false), (Some((2, true)), true), (Some((2, true)), false), (Some((3, true)), true)] {
+                // 머리말은 첫 문단에 든다.
+                let host = if header { 0 } else { 2 };
+                if header == note.is_some() {
+                    continue;
+                }
+                let name = format!("{format:?} 머리말 {header} 주 {note:?} 먼저 {first}");
+                let mut d = Doc::open(&bytes);
+                let make = note.map(|(para, end)| match end {
+                    true => EditCmd::MakeEndnote { at: at(para, 10), after: None },
+                    false => EditCmd::MakeNote { at: at(para, 10), after: None },
+                });
+                if let Some(c) = make.clone().filter(|_| first) {
+                    d.run(c);
+                }
+                d.turned(host, (12_000, 6_000));
+                if let Some(c) = make.filter(|_| !first) {
+                    d.run(c);
+                }
+                d.clear(&name);
+                d.saved(&name);
+                d.moved(host, 5_000, 0);
+                d.clear(&format!("{name} 옮김"));
+                d.saved(&format!("{name} 옮김"));
+                d.undone(&name, &bytes);
+            }
+        }
+    }
+}
+
+/// 그림을 단의 오른쪽 끝에 두고, 왼쪽 여백이 있거나 번호가 붙은 이웃을 옆에 둔다. rhwp는 줄이 단의 처음에서 시작하지 않고 너비가 모두 같으면 개체를 비킨 줄로
+/// 보지 않아, 옳게 적은 줄을 전폭으로 그렸다. 줄 없는 문단이 섞인 hwpx에서는 왼쪽부터 시작하는 좁은 줄이 저장본에 적히지 않았다.
+#[test]
+fn an_inset_paragraph_left_of_a_picture_does_not_go_under_it() {
+    let margin = |para| EditCmd::FormatParas { start: at(para, 0), end: at(para, 1), props: ParaProps { margin_left: Some(1_000), ..Default::default() } };
+    let hanging = |para| EditCmd::FormatParas { start: at(para, 0), end: at(para, 1), props: ParaProps { margin_left: Some(1_000), indent: Some(-1_000), ..Default::default() } };
+    let style = |para, style| EditCmd::ApplyStyle { start: at(para, 0), end: at(para, 1), style };
+    let looks = [("여백", margin(3)), ("내어쓰기", hanging(3)), ("개요", style(3, 2)), ("본문", style(3, 1)), ("번호", Head::Number.on(3).unwrap())];
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        for bare in [false, true] {
+            if bare && format == DocFormat::Hwp {
+                continue;
+            }
+            let bytes = received_with(format, LONG, false);
+            let bytes = if bare { without_lines_at(&bytes, 3) } else { bytes };
+            for (case, look) in &looks {
+                for first in [true, false] {
+                    let name = format!("{format:?} 줄 없는 문단 {bare} {case} 먼저 {first}");
+                    let mut d = Doc::open(&bytes);
+                    if first {
+                        d.run(look.clone());
+                    }
+                    d.turned(2, (SMALL.0, 9_000));
+                    d.moved(2, 42_520 - SMALL.0 as i32, 0);
+                    if !first {
+                        d.run(look.clone());
+                    }
+                    d.clear(&name);
+                    d.saved(&name);
+                    d.undone(&name, &bytes);
+                }
+            }
+        }
+    }
+}
+
+/// `para`번 문단의 줄을 뺀 hwpx.
+fn without_lines_at(bytes: &[u8], para: usize) -> Vec<u8> {
+    let mut doc = rhwp::DocumentCore::from_bytes(bytes).unwrap();
+    doc.document_mut().sections[0].paragraphs[para].line_segs.clear();
+    without_entries(&doc.export_hwpx_native().unwrap(), "META-INF/rhwp-hwp5-origin")
+}
+
+/// 글상자를 단의 처음에서 조금 떨어뜨려 놓고 그 오른쪽으로 각주나 미주가 든 이웃을 비키게 한다. rhwp는 단의 끝에 닿는 줄이 글상자의 너비와 맞지 않으면 전폭으로 그렸고,
+/// hwp에서는 화면만 비켜 그렸다.
+#[test]
+fn a_noted_paragraph_right_of_a_moved_box_does_not_go_under_it() {
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        for bare in [false, true] {
+            if bare && format == DocFormat::Hwp {
+                continue;
+            }
+            let bytes = received_with(format, LONG, false);
+            let bytes = if bare { without_lines_at(&bytes, 3) } else { bytes };
+            for note in [None, Some((true, false)), Some((false, false)), Some((true, true))] {
+                for dx in [1_000, 3_000, 5_000] {
+                    let name = format!("{format:?} 줄 없는 문단 {bare} (먼저, 미주) {note:?} {dx}");
+                    let mut d = Doc::open(&bytes);
+                    let make = note.map(|(_, end)| match end {
+                        true => EditCmd::MakeEndnote { at: at(3, 10), after: None },
+                        false => EditCmd::MakeNote { at: at(3, 10), after: None },
+                    });
+                    let first = note.is_some_and(|(first, _)| first);
+                    if let Some(c) = make.clone().filter(|_| first) {
+                        d.run(c);
+                    }
+                    d.run(EditCmd::InsertBox { at: at(2, 0), width: 17_008, height: 7_087, placement: Placement::Inline });
+                    let shape = |d: &Doc| {
+                        let list = &d.e.core_for_test().document().sections[0].paragraphs[2].controls;
+                        PicRef { section: 0, para: 2, cell: vec![], control: list.iter().position(|c| matches!(c, rhwp::model::control::Control::Shape(_))).unwrap() as u32 }
+                    };
+                    let target = shape(&d);
+                    d.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Wrap) });
+                    let target = shape(&d);
+                    d.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx, dy: 0, placement: None });
+                    if let Some(c) = make.filter(|_| !first) {
+                        d.run(c);
+                    }
+                    let hidden = under_boxes(&svgs(&mut d.e)[0]);
+                    assert!(hidden.len() <= 5, "{name}: 글상자에 깔린 글자 {hidden:?}");
+                    d.saved(&name);
+                    d.undone(&name, &bytes);
+                }
+            }
+        }
+    }
+}
+
+/// 빈 글상자(흰 바탕에 검은 테두리)에 겹쳐 그려진 글자들.
+fn under_boxes(svg: &str) -> Vec<(i64, i64)> {
+    let boxes: Vec<[f64; 4]> = tags(svg, "rect").map(|t| t.split('>').next().unwrap_or("").to_owned()).filter(|t| t.contains("fill=\"#ffffff\"") && t.contains("stroke=\"#000000\"")).map(|t| ["x", "y", "width", "height"].map(|k| num(&t, k))).collect();
+    let hit = |x: f64, y: f64| boxes.iter().any(|[px, py, w, h]| x + 3.0 < px + w && x + 9.0 > *px && y - 10.0 < py + h && y > *py);
+    tags(svg, "text").map(|t| (num(&t, "x"), num(&t, "y"))).filter(|(x, y)| hit(*x, *y)).map(|(x, y)| (x as i64, y as i64)).collect()
+}
+
+/// `line`을 담은 문단 열둘에 다른 프로그램이 줄을 적은 문서. `header`면 첫 문단에 머리말이 든다.
+fn received_with(format: DocFormat, line: &str, header: bool) -> Vec<u8> {
+    let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(format).unwrap()).unwrap();
+    for i in 0..12 {
+        if i > 0 {
+            doc.split_paragraph_native(0, i - 1, len(line) as usize, None).unwrap();
+        }
+        doc.insert_text_native(0, i, 0, line).unwrap();
+    }
+    if header {
+        doc.create_header_footer_native(0, true, 0).unwrap();
+        doc.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리말 글").unwrap();
+    }
+    clear_synth_lines(&mut doc);
+    let mut y = 0;
+    for l in doc.document_mut().sections[0].paragraphs.iter_mut().flat_map(|p| &mut p.line_segs) {
+        l.vertical_pos = y;
+        y += l.line_height + l.line_spacing;
+    }
+    if format == DocFormat::Hwpx {
+        return without_entries(&doc.export_hwpx_native().unwrap(), "META-INF/rhwp-hwp5-origin");
+    }
+    // rhwp가 쟀다는 표지의 스트림이 없으면 한/글이 쓴 문서로 본다.
+    let mut file = cfb::CompoundFile::open(Cursor::new(doc.export_hwp_native().unwrap())).unwrap();
+    file.remove_stream("/RhwpLineSegTags").unwrap();
+    file.flush().unwrap();
+    file.into_inner().into_inner()
 }
 
 /// 표 바로 뒤 문단의 탭. rhwp는 너비를 셈하지 않은 탭이 든 문단의 줄을 hwp에 적지 않는다.

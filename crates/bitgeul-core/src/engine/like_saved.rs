@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::ops::Range;
 
 use rhwp::model::control::Control;
 use rhwp::model::document::{Document, Section};
@@ -25,8 +24,9 @@ use super::journal::{EditJournal, Origin};
 use super::note_make::is_note_cmd;
 use super::page_fit::{clear_lines, MADE};
 use super::picture::is_picture_cmd;
+use super::place::page_start;
 use super::table::is_table_cmd;
-use crate::preserve::open_core;
+use crate::preserve::{open_core, split_row};
 use crate::protocol::{EditCmd, TextPos};
 
 /// 배치를 시작하기 전의 쪽 수와, 명령이 고칠 구역마다 되돌릴 때 도로 놓을 줄.
@@ -105,12 +105,13 @@ pub(super) fn lined(doc: &Document) -> BTreeMap<u32, BTreeSet<u32>> {
     (0u32..).zip(&doc.sections).map(|(s, sec)| (s, bare(sec), sec)).filter(|(_, bare, sec)| bare.len() < sec.paragraphs.len()).map(|(s, bare, _)| (s, bare)).collect()
 }
 
-/// 구역마다, 받은 본문 문단의 글과 모양과 개체를 줄인 지문과 그 줄([`EditJournal::came`]).
-pub(super) type Came = BTreeMap<u32, Vec<(u64, Vec<LineSeg>)>>;
+/// 구역마다, 받은 본문 문단의 글과 모양과 개체를 줄인 지문과 그 줄, 줄의 자리에 더하면 받은 자리가 되는 값([`EditJournal::came`]). 마지막 것은 받은
+/// 자리를 따로 지닌 문단에만 있다(`band::on_axis`).
+pub(super) type Came = BTreeMap<u32, Vec<(u64, Vec<LineSeg>, Option<i32>)>>;
 
 /// 줄이 적힌 구역의 [`Came`]. 다시 재어진 것이 줄뿐인 문단에는 저장이 받은 줄을 그대로 둔다. 그런 문단을 가리고 저장본의 모습을 어림하는 데 쓴다.
 pub(super) fn came(doc: &Document, lined: &BTreeMap<u32, BTreeSet<u32>>) -> Came {
-    let of = |p: &Paragraph| (print(p), p.line_segs.clone());
+    let of = |p: &Paragraph| (print(p), p.line_segs.clone(), band::offset(p));
     lined.keys().filter_map(|s| Some((*s, doc.sections.get(*s as usize)?.paragraphs.iter().map(of).collect()))).collect()
 }
 
@@ -147,6 +148,33 @@ pub(super) fn writes_lines(journal: &EditJournal, section: u32, sec: &Section) -
     journal.hwpx && journal.lined.contains_key(&section) && !band::on_axis(sec)
 }
 
+/// 줄이 있지만 rhwp가 hwpx에 적지 않을 문단들. 줄 없이 받은 문단은 뺀다.
+fn fresh(journal: &EditJournal, section: u32, sec: &Section) -> Vec<usize> {
+    let none = BTreeSet::new();
+    let bare = journal.lined.get(&section).unwrap_or(&none);
+    let map = journal.section(section);
+    let came_bare = |i: usize| map.map_or(Some(i as u32), |m| m.get(i).copied().flatten()).is_some_and(|o| bare.contains(&o));
+    sec.paragraphs.iter().enumerate().filter(|(i, p)| !p.line_segs.is_empty() && unwritten(p) && !omitted(p) && !came_bare(*i)).map(|(i, _)| i).collect()
+}
+
+/// hwpx로 저장해 다시 연 모습. 줄만 다시 재어진 문단에는 저장이 받은 줄을 그대로 두므로(`preserve/hwpx.rs`의 `graft`), 구역 `section`의 그런 문단은 받은
+/// 줄로 내보낸다.
+pub(super) fn reopened(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> Option<DocumentCore> {
+    let sec = core.document_mut().sections.get_mut(section as usize)?;
+    let mut was = Vec::new();
+    for i in fresh(journal, section, sec) {
+        let p = &mut sec.paragraphs[i];
+        let Some((lines, by)) = kept(journal, section, i as u32, p) else { continue };
+        was.push((i, Frame::of(p)));
+        p.source_line_seg_vertical_pos = by.map(|by| lines.iter().map(|l| l.vertical_pos.saturating_add(by)).collect());
+        p.line_segs = lines.to_vec();
+    }
+    let bytes = core.export_hwpx_native();
+    let paras = &mut core.document_mut().sections[section as usize].paragraphs;
+    was.iter().for_each(|(i, f)| f.put(&mut paras[*i]));
+    open_core(&bytes.ok()?).ok()
+}
+
 /// 새 문단의 줄도 적어야 하는 구역([`writes_lines`])에서, 명령이 만들거나 다시 잰 문단의 줄이 저장본에 적히게 표지를 뗀다. rhwp는 줄이 없는 본문
 /// 문단이 하나라도 새로 생기면 다시 열 때 구역 전체의 세로 자리를 새로 매겨, 고치지 않은 문단까지 화면과 다른 자리에 놓는다. 처음부터 줄이 없던 문단은
 /// 그대로 둔다.
@@ -158,11 +186,7 @@ pub(super) fn writes_lines(journal: &EditJournal, section: u32, sec: &Section) -
 fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> Result<(), EngineError> {
     let s = section as usize;
     let Some(sec) = core.document().sections.get(s).filter(|sec| writes_lines(journal, section, sec)) else { return Ok(()) };
-    let none = BTreeSet::new();
-    let bare = journal.lined.get(&section).unwrap_or(&none);
-    let map = journal.section(section);
-    let came_bare = |i: usize| map.map_or(Some(i as u32), |m| m.get(i).copied().flatten()).is_some_and(|o| bare.contains(&o));
-    let fresh: Vec<usize> = sec.paragraphs.iter().enumerate().filter(|(i, p)| !p.line_segs.is_empty() && unwritten(p) && !omitted(p) && !came_bare(*i)).map(|(i, _)| i).collect();
+    let fresh = fresh(journal, section, sec);
     let (Some(&from), Some(&to)) = (fresh.first(), fresh.last()) else { return Ok(()) };
     // 줄을 버리지 않는 `flat` 구역에서는 적지 않으면 글이 한자리에 겹치므로 늘 적는다.
     let before = if journal.flat.contains(&section) { None } else { band::clash_near(core, section, from, to) };
@@ -170,7 +194,11 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
     let write = |core: &mut DocumentCore| {
         again(core, &|core| {
             let paras = &mut core.document_mut().sections[s].paragraphs;
-            fresh.iter().for_each(|i| paras[*i].line_segs.iter_mut().for_each(|l| l.tag &= !MADE));
+            for i in &fresh {
+                let p = &mut paras[*i];
+                p.line_segs.iter_mut().for_each(|l| l.tag &= !MADE);
+                p.layout_float_band = split_row(&p.line_segs);
+            }
             // 받은 줄이 없던 구역에서 줄 없던 문단은 자리 0에서 재어 둔다(`edit.rs`의 `Below`). 이제 적힌 줄이 있으니 0은 쪽의 처음으로 읽힌다. 앞 문단에 잇는다.
             let (mut end, mut blind) = (0, 0);
             for p in paras.iter_mut() {
@@ -195,29 +223,11 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
         was.iter().zip(&mut core.document_mut().sections[s].paragraphs).for_each(|(f, p)| f.put(p));
         core.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 줄 물리기"))
     })?;
-    // 저장본에서도 겹치지 않아야 물린다. 아니면 화면만 멀쩡하고 다시 열면 글이 깔린다. 줄만 다시 재어진 문단에는 저장이 받은 줄을 그대로 두므로
-    // (`preserve/hwpx.rs`의 `graft`), 내보낸 것에도 그 줄을 놓고 본다.
-    let came = |i: usize| {
-        let Origin::Orig { para, .. } = journal.origin(section, i as u32, &[]) else { return None };
-        let (was, lines) = journal.came.get(&section)?.get(para as usize)?;
-        (*was == print(core.document().sections[s].paragraphs.get(i)?)).then_some((i, lines))
-    };
-    let kept: Vec<(usize, &Vec<LineSeg>)> = fresh.iter().filter_map(|i| came(*i)).collect();
+    // 저장본에서도 겹치지 않아야 물린다. 아니면 화면만 멀쩡하고 다시 열면 글이 깔린다.
     // 적으면 겹칠 넓이에 견주어 얼마 안 되면 겹치지 않는 것으로 본다.
     let more = |v: &[f64; 3]| v.iter().zip(&before).map(|(v, b)| (v - b).max(0.0)).sum::<f64>();
-    let holds = |mut r: DocumentCore| {
-        let put = |r: &mut DocumentCore| {
-            for (i, lines) in &kept {
-                let Some(p) = r.document_mut().sections[s].paragraphs.get_mut(*i) else { continue };
-                let top = p.line_segs.first().map(|l| l.vertical_pos);
-                (p.line_segs, p.layout_float_band) = (lines.to_vec(), false);
-                top.into_iter().for_each(|y| band::slide(p, y));
-            }
-            r.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 받은 줄"))
-        };
-        (kept.is_empty() || again(&mut r, &put).is_ok()) && r.page_count() == pages && band::clash_near(&r, section, from, to).is_some_and(|there| more(&there) * 4.0 < more(&after))
-    };
-    if core.page_count() == pages && core.export_hwpx_native().and_then(|b| open_core(&b)).is_ok_and(holds) {
+    let holds = |r: DocumentCore| r.page_count() == pages && band::clash_near(&r, section, from, to).is_some_and(|there| more(&there) * 4.0 < more(&after));
+    if core.page_count() == pages && reopened(core, journal, section).is_some_and(holds) {
         return Ok(());
     }
     write(core)
@@ -244,21 +254,22 @@ pub(super) fn unmark_cells(core: &mut DocumentCore, journal: &EditJournal, table
     Ok(())
 }
 
-/// hwpx에서 개체를 놓은 본문 문단(`own`)과 그 둘레(`near`)의 줄을 받은 줄로 읽으면 쪽 수가 달라지는지 본다. 저장본에 적힌 줄은 다시 열 때 받은 줄이 되고,
-/// rhwp는 새로 잰 줄(`layout_space_metrics`가 있다)과 달리 그 자리에서 쪽을 가를 수 있다. 달라지면 받은 줄로 둔다.
-pub(super) fn count_as_saved(core: &mut DocumentCore, journal: &EditJournal, own: &[TextPos], near: &[(u32, Range<usize>)]) -> Result<(), EngineError> {
-    let mut held: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
-    let reach = own.iter().filter(|at| at.cell.is_empty()).map(|at| (at.section, at.para as usize..at.para as usize + 1)).chain(near.iter().cloned());
-    reach.filter(|(s, _)| journal.hwpx && !journal.refolded(*s)).for_each(|(s, r)| held.entry(s).or_default().extend(r));
-    let fresh = |p: &Paragraph| !p.layout_space_metrics.is_empty() && p.line_segs.iter().all(|l| l.tag & MADE == 0) && !omitted(p);
-    for (section, paras) in held {
+/// 개체를 놓은 본문 문단(`own`)이나 그 둘레가 있는 구역(`near`)에서, 새로 잰 줄을 받은 줄로 읽으면 쪽이 달리 갈리는지 본다. 저장본에 적힌 줄은 다시 열 때
+/// 받은 줄이 되고, rhwp는 새로 잰 줄(`layout_space_metrics`가 있다)과 달리 쪽 끝에서 쪽을 달리 가를 수 있다. 달라지면 받은 줄로 둔다.
+pub(super) fn count_as_saved(core: &mut DocumentCore, journal: &EditJournal, own: &[TextPos], near: &[u32]) -> Result<(), EngineError> {
+    let held: BTreeSet<u32> = own.iter().filter(|at| at.cell.is_empty()).map(|at| at.section).chain(near.iter().copied()).filter(|s| !journal.refolded(*s)).collect();
+    let starts = |core: &DocumentCore| (0..core.page_count()).map(|page| page_start(core, page)).collect::<Vec<_>>();
+    for section in held {
         let s = section as usize;
         let Some(sec) = core.document().sections.get(s) else { continue };
-        let was: Vec<(usize, Frame)> = paras.into_iter().filter_map(|i| Some((i, sec.paragraphs.get(i).filter(|p| fresh(p))?))).map(|(i, p)| (i, Frame::of(p))).collect();
+        // rhwp가 만든 hwp에는 표지도 저장된다.
+        let signed = !journal.hwpx && journal.signed.contains(&section);
+        let fresh = |p: &Paragraph| !p.layout_space_metrics.is_empty() && (signed || p.line_segs.iter().all(|l| l.tag & MADE == 0)) && !omitted(p);
+        let was: Vec<(usize, Frame)> = sec.paragraphs.iter().enumerate().filter(|(_, p)| fresh(p)).map(|(i, p)| (i, Frame::of(p))).collect();
         if was.is_empty() {
             continue;
         }
-        let pages = core.page_count();
+        let pages = starts(core);
         let turn = |core: &mut DocumentCore, f: &dyn Fn(&Frame, &mut Paragraph)| {
             again(core, &|core| {
                 let paras = &mut core.document_mut().sections[s].paragraphs;
@@ -270,7 +281,7 @@ pub(super) fn count_as_saved(core: &mut DocumentCore, journal: &EditJournal, own
             p.layout_space_metrics.clear();
             p.rebuilt_source_line_frame = false;
         })?;
-        if core.page_count() == pages {
+        if starts(core) == pages {
             turn(core, &|was, p| was.put(p))?;
         }
     }
@@ -282,10 +293,23 @@ pub(super) fn came_bare(journal: &EditJournal, section: u32, i: u32) -> bool {
     matches!(journal.origin(section, i, &[]), Origin::Orig { para, .. } if journal.lined.get(&section).is_none_or(|bare| bare.contains(&para)))
 }
 
+/// 본문 문단 `i`의 줄의 자리에 더하면 받은 자리가 되던 값([`Came`]).
+pub(super) fn came_offset(journal: &EditJournal, section: u32, i: u32) -> Option<i32> {
+    let Origin::Orig { para, .. } = journal.origin(section, i, &[]) else { return None };
+    journal.came.get(&section)?.get(para as usize)?.2
+}
+
+/// 본문 문단 `i`가 받은 것과 줄만 달라 저장이 그대로 둘(`preserve/hwpx.rs`의 `graft`) 받은 줄과, 줄의 자리에 더하면 받은 자리가 되는 값.
+pub(super) fn kept<'a>(journal: &'a EditJournal, section: u32, i: u32, p: &Paragraph) -> Option<(&'a [LineSeg], Option<i32>)> {
+    let Origin::Orig { para, .. } = journal.origin(section, i, &[]) else { return None };
+    let (was, lines, by) = journal.came.get(&section)?.get(para as usize)?;
+    (*was == print(p)).then_some((lines, *by))
+}
+
 /// 본문 문단 `i`가 받을 때 지녔던 줄. 줄이 적힌 hwpx 구역에서만 안다([`EditJournal::came`]).
 pub(super) fn came_lines(journal: &EditJournal, section: u32, i: u32) -> &[LineSeg] {
     let Origin::Orig { para, .. } = journal.origin(section, i, &[]) else { return &[] };
-    journal.came.get(&section).and_then(|v| v.get(para as usize)).map_or(&[], |(_, lines)| lines)
+    journal.came.get(&section).and_then(|v| v.get(para as usize)).map_or(&[], |(_, lines, _)| lines)
 }
 
 impl Pages {

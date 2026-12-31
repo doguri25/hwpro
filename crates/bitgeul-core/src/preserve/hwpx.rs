@@ -1605,6 +1605,23 @@ fn merge_section(
     Ok(out)
 }
 
+/// 단위 바로 아래에 있는(최상위 문단의) 줄 배치 요소가 `spans`의 몇째인가.
+fn own_span(tags: &[Tag], spans: &[Range<usize>]) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut own = None;
+    for t in tags {
+        if t.kind == TagKind::Close {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth == 1 && own.is_none() {
+            own = spans.iter().position(|s| s.start == t.start);
+        }
+        depth += usize::from(t.kind == TagKind::Open);
+    }
+    own
+}
+
 /// O 단위의 줄 배치 요소들을 R1 단위의 것(O에 맞게 고친 것)으로 차례로 바꾼다. 수가 다르면(칸을 고쳤다 되돌려 칸 문단에 줄이 생겼다) 최상위 문단의
 /// 것만 바꾼다. 그마저 받은 것으로 두면 위에서 밀린 만큼 자리가 어긋난다. 줄이 없이 온 최상위 문단에 R1이 줄을 적었으면(그림이 옆에 와서 비켜 간
 /// 줄이다) 그것을 넣는다. R1의 그 문단에 없으면 `None`.
@@ -1615,19 +1632,21 @@ fn graft(
     r_pfx: &str,
     fx: &mut Fixer<'_, '_>,
 ) -> Result<Option<String>, PreserveError> {
-    let mut so = lineseg_spans(o, &scan_tags(o)?, o_pfx)?;
-    let sr = lineseg_spans(r, &scan_tags(r)?, r_pfx)?;
-    // 최상위 문단의 줄 배치는 단위의 맨 끝, 닫는 태그 바로 앞이다.
-    let last = |x: &str, at: &Range<usize>| x[at.end..].trim().strip_prefix("</").is_some_and(|t| t.find('>') == Some(t.len() - 1));
-    let own = |x: &str, spans: &[Range<usize>]| spans.last().is_some_and(|at| last(x, at));
-    if own(r, &sr) && !own(o, &so) {
-        so.extend(o.rfind("</").map(|end| end..end));
-    }
-    let pairs: Vec<_> = if so.len() == sr.len() {
-        so.iter().zip(&sr).collect()
-    } else {
-        so.last().zip(sr.last()).filter(|(a, b)| last(o, a) && last(r, b)).into_iter().collect()
+    let (to, tr) = (scan_tags(o)?, scan_tags(r)?);
+    let (mut so, mut sr) = (lineseg_spans(o, &to, o_pfx)?, lineseg_spans(r, &tr, r_pfx)?);
+    // 최상위 문단의 것은 단위 바로 아래의 자식이다. 흔히 맨 끝이지만 뒤에 주석이나 글 묶음이 더 오거나 맨 앞에 있기도 하다.
+    let own_o = own_span(&to, &so).map(|i| so.remove(i));
+    let own_r = own_span(&tr, &sr).map(|i| sr.remove(i));
+    let mut pairs: Vec<(Range<usize>, Range<usize>)> = match (own_o, own_r) {
+        (Some(_), None) => return Ok(None),
+        (None, None) => Vec::new(),
+        (Some(a), Some(b)) => vec![(a, b)],
+        (None, Some(b)) => o.rfind("</").map(|end| (end..end, b)).into_iter().collect(),
     };
+    if so.len() == sr.len() {
+        pairs.extend(so.into_iter().zip(sr));
+        pairs.sort_by_key(|(a, _)| a.start);
+    }
     if pairs.is_empty() {
         return Ok(None);
     }

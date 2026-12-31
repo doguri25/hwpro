@@ -62,7 +62,8 @@ pub enum VerifyFailure {
     PageCount { preserved: u32, r1: u32 },
     /// `index`번째 글(`text_walk` 순서)이 다름. 글 수가 다르면 짧은 쪽 길이.
     Text { index: usize },
-    /// `index`번째 그림(`picture_walk` 순서)의 바이트 해시가 다름. 그림 수가 다르면 짧은 쪽 길이.
+    /// `index`번째 그림(`picture_walk` 순서)의 바이트 해시가 다름. 그림 수가 다르면 짧은 쪽 길이. hwp에서 받은 파일이 쓰던 그림 스트림이 바뀌었으면
+    /// 받은 파일의 그 스트림 차례(`unit_check`).
     Pictures { index: usize },
     /// `index`번째 문단(`format_walk` 순서)의 글자·문단 모양 값이나 스타일 이름이 다름. 문단 수가 다르면 짧은 쪽 길이.
     Format { index: usize },
@@ -1281,7 +1282,18 @@ pub fn open_core(bytes: &[u8]) -> Result<DocumentCore, HwpError> {
         let doc = std::mem::take(core.document_mut());
         core.set_document(doc);
     }
+    for p in core.document_mut().sections.iter_mut().flat_map(|s| &mut s.paragraphs).filter(|p| split_row(&p.line_segs)) {
+        p.layout_float_band = true;
+    }
     Ok(core)
+}
+
+/// 한 높이에 놓인 두 조각으로 갈린 줄이 있는가. 개체가 글 가운데 있으면 그 양쪽의 글이 이런 줄이 된다.
+pub(crate) fn split_row(lines: &[LineSeg]) -> bool {
+    let end = |l: &LineSeg| l.column_start.saturating_add(l.segment_width);
+    lines.windows(2).any(|w| {
+        w[0].vertical_pos == w[1].vertical_pos && w.iter().all(|l| l.segment_width > 0) && (w[1].column_start >= end(&w[0]) || w[0].column_start >= end(&w[1]))
+    })
 }
 
 /// rhwp가 열 때와 뒤에 다르게 푸는 글자(첨자 모양, 조합하지 않은 첫가끝 가운뎃소리·끝소리)가 있는가.

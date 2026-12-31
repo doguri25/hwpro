@@ -146,23 +146,70 @@ fn hwp_insert_picture_saves_end_to_end() {
     save_with_picture(false);
 }
 
-/// hwp 원본에 레코드 없는 고아 묶음 스트림이 있고, 새 그림이 그 이름을 받는다: 병합은 O에 같은 이름이 있으면 R1
-/// 스트림을 더하지 않으므로 저장본의 새 그림은 고아 바이트를 가리킨다. 저장 검증이 그림 다름으로 막아
-/// `VERIFY_FAILED`를 알리고 받은 파일은 그대로다(병합이 다른 그림을 받으면 검증이 마지막으로 막는다).
+/// hwp `o`에 고른 일을 하고 다시 묶은 것.
+fn repacked(o: Vec<u8>, change: impl FnOnce(&mut cfb::CompoundFile<std::io::Cursor<Vec<u8>>>)) -> Vec<u8> {
+    let mut c = cfb::CompoundFile::open(std::io::Cursor::new(o)).unwrap();
+    change(&mut c);
+    c.flush().unwrap();
+    c.into_inner().into_inner()
+}
+
+/// hwp 원본에 레코드 없는 고아 묶음 스트림이 있고, 새 그림이 그 이름을 받는다. 그림을 지우고 저장한 파일이 이런 꼴이다. 새 그림의 바이트로 갈아 쓰므로
+/// 저장되고, 저장본에는 받은 그림이 모두 그대로 있고 올린 그림이 하나 는다.
 #[test]
-fn save_session_reports_verify_failed_for_picture_mismatch() {
+fn a_new_picture_takes_over_an_orphan_stream() {
     use bitgeul_core::preserve::records::cfb_streams;
-    use bitgeul_core::protocol::SaveReason;
     use std::io::Write;
     let o = picture_fixture(false);
     let names: Vec<String> = cfb_streams(&o).unwrap().into_keys().filter(|n| n.starts_with("/BinData/")).collect();
-    let next = names.len() + 1;
-    let ext = names[0].rsplit('.').next().unwrap().to_string();
-    let orphan = format!("/BinData/BIN{next:04X}.{ext}");
-    let mut c = cfb::CompoundFile::open(std::io::Cursor::new(o)).unwrap();
-    c.create_stream(&orphan).unwrap().write_all(&png_bytes(70, 20)).unwrap();
-    c.flush().unwrap();
-    let o = c.into_inner().into_inner();
+    let ext = names[0].rsplit('.').next().unwrap();
+    let orphan = format!("/BinData/BIN{:04X}.{ext}", names.len() + 1);
+    let o = repacked(o, |c| c.create_stream(&orphan).unwrap().write_all(&png_bytes(70, 20)).unwrap());
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let path = dir.path().join("doc.hwp");
+    std::fs::write(&path, &o).unwrap();
+    let m = manager(data.path());
+    let id = m.open_path(&path).doc_id;
+    m.wait_settled(&id, LONG).unwrap();
+    let png = png_bytes(40, 30);
+    let name = m.put_picture_bytes(&id, png.clone()).unwrap().name;
+    m.edit(&id, vec![insert(5, 1, &name, Placement::Inline)]).expect("그림 넣기");
+    assert_eq!(m.save_now(&id).unwrap(), SaveState::Saved);
+    let saved = std::fs::read(&path).unwrap();
+    let mut left = walk(&saved);
+    let new = left.iter().position(|h| *h == hash(&png)).expect("올린 그림이 있다");
+    left.remove(new);
+    assert_eq!(left, walk(&o), "나머지 그림은 받은 그대로");
+    let (was, now) = (cfb_streams(&o).unwrap(), cfb_streams(&saved).unwrap());
+    assert!(names.iter().all(|n| was[n] == now[n]), "받은 그림의 스트림은 받은 그대로");
+    assert_ne!(was[&orphan], now[&orphan], "새 그림이 고아의 이름을 받았다");
+}
+
+/// 받은 hwp의 마지막 그림이 가장 큰 번호(`BINFFFF`)를 쓰면 rhwp는 새 그림에도 그 번호를 준다. 병합은 쓰이는 스트림을 받은 그대로 두므로 저장본의 새 그림은
+/// 받은 그림의 바이트를 가리킨다. 저장 검증이 그림 다름으로 막아 `VERIFY_FAILED`를 알리고 받은 파일은 그대로다(병합이 다른 그림을 받으면 검증이
+/// 마지막으로 막는다).
+#[test]
+fn save_session_reports_verify_failed_for_picture_mismatch() {
+    use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, parse_recs, plain};
+    use bitgeul_core::protocol::SaveReason;
+    use std::io::Write;
+    let o = picture_fixture(false);
+    let streams = cfb_streams(&o).unwrap();
+    let last = streams.keys().rfind(|n| n.starts_with("/BinData/")).unwrap().clone();
+    let taken = format!("/BinData/BINFFFF.{}", last.rsplit('.').next().unwrap());
+    let comp = compressed(&streams).unwrap();
+    let mut info = plain(&streams, "/DocInfo", comp).unwrap();
+    // 그림 묶음 기록(태그 18): 속성 2바이트 뒤가 번호다.
+    let at = parse_recs(&info).unwrap().iter().rfind(|r| r.tag == 18).unwrap().body + 2;
+    info[at..at + 2].copy_from_slice(&[0xff, 0xff]);
+    let o = repacked(o, |c| {
+        c.remove_stream(&last).unwrap();
+        c.create_stream(&taken).unwrap().write_all(&streams[&last]).unwrap();
+        c.create_stream("/DocInfo").unwrap().write_all(&if comp { deflate(&info) } else { info }).unwrap();
+    });
+    assert_eq!(walk(&o), walk(&picture_fixture(false)), "번호만 바뀐 같은 그림들");
 
     let dir = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -177,7 +224,7 @@ fn save_session_reports_verify_failed_for_picture_mismatch() {
     let state = m.save_now(&id).unwrap();
     assert!(
         matches!(state, SaveState::Problem { reason: SaveReason::VerifyFailed }),
-        "그림 다름은 VERIFY_FAILED: {state:?} (고아 {orphan})"
+        "그림 다름은 VERIFY_FAILED: {state:?} ({taken})"
     );
     assert_eq!(std::fs::read(&path).unwrap(), o, "받은 파일 그대로");
 }

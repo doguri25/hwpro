@@ -10,6 +10,7 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
+use rhwp::model::bin_data::BinDataType;
 use rhwp::model::document::Section;
 use rhwp::DocumentCore;
 
@@ -190,7 +191,7 @@ impl DocEngine {
 /// rhwp 줄 배치 표지 스트림 이름(rhwp `model/line_seg_tags.rs`의 `HWP_STREAM`).
 pub(super) const LINE_SEG_TAGS: &str = "/RhwpLineSegTags";
 
-/// 내보내는 동안 모형의 추가 스트림에서 rhwp 줄 배치 표지를 떼어 두는 보호자. 놓을 때 제자리에 되붙인다(실패·패닉에도).
+/// 내보내는 동안 모형의 추가 스트림에서 rhwp 줄 배치 표지와, 새 그림과 이름이 같은 주인 없는 그림 스트림을 떼어 두는 보호자. 놓을 때 제자리에 되붙인다(실패·패닉에도).
 /// 표지가 없으면(한/글이 쓴 문서) 아무것도 하지 않는다.
 ///
 /// 까닭: rhwp는 원본 구역 바이트(raw)가 남아 있고 이 표지가 그 바이트를 인증하는 구역을 "rhwp가 줄 캐시를 가진
@@ -201,6 +202,9 @@ pub(super) const LINE_SEG_TAGS: &str = "/RhwpLineSegTags";
 /// O와 같고(병합이 건너뜀), 고친 구역(raw 없음)은 원래도 이 갱신을 타지 않으므로 R1이 그대로다.
 /// 표지가 없으면 `document_mut`도 부르지 않는다(미뤄 둔 칸 줄 자리를 정리하는 부수 효과가 있어, 한/글이 쓴 문서의
 /// 지금 저장 결과를 바이트 하나 바꾸지 않으려고).
+///
+/// 그림을 지우고 저장한 hwp를 다시 열면 그 그림의 스트림이 추가 스트림에 있고, rhwp는 새 그림에 같은 번호를 준다. 둘 다 있으면 rhwp가 추가 스트림을 나중에
+/// 써서 새 그림이 지운 그림으로 저장된다.
 struct TagsHidden<'a> {
     core: &'a mut DocumentCore,
     /// (원래 자리, 스트림).
@@ -210,11 +214,15 @@ struct TagsHidden<'a> {
 impl<'a> TagsHidden<'a> {
     fn new(core: &'a mut DocumentCore, hide: bool) -> TagsHidden<'a> {
         let mut tags = Vec::new();
-        if hide && core.document().extra_streams.iter().any(|(n, _)| n == LINE_SEG_TAGS) {
+        let doc = core.document();
+        let bins = doc.doc_info.bin_data_list.iter().filter(|b| hide && !matches!(b.data_type, BinDataType::Link));
+        let bins: Vec<String> = bins.map(|b| format!("/BinData/BIN{:04X}.{}", b.storage_id, b.extension.as_deref().unwrap_or("dat"))).collect();
+        let out = |n: &str| n == LINE_SEG_TAGS || n.starts_with("/BinData/") && bins.iter().any(|b| b.eq_ignore_ascii_case(n));
+        if hide && doc.extra_streams.iter().any(|(n, _)| out(n)) {
             let streams = &mut core.document_mut().extra_streams;
             let mut i = 0;
             while i < streams.len() {
-                if streams[i].0 == LINE_SEG_TAGS {
+                if out(&streams[i].0) {
                     tags.push((i + tags.len(), streams.remove(i)));
                 } else {
                     i += 1;
