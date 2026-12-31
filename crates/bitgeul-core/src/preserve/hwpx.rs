@@ -34,6 +34,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use super::bin_items::{self, plain_name};
 use super::hwpx_header::augment_header;
 use super::locks::{open_ends, open_heads, open_notes, root_lock};
 use super::new_memo::{new_fields, Highest};
@@ -679,7 +680,7 @@ fn same_norm(o: &str, r: &str) -> Result<bool, PreserveError> {
 
 // ---- zip ----
 
-type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
+pub(super) type Zip<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 fn open_zip(b: &[u8]) -> Result<Zip<'_>, PreserveError> {
     ZipArchive::new(Cursor::new(b)).map_err(|e| perr(format!("zip 열기: {e}")))
@@ -1351,6 +1352,18 @@ pub(crate) fn merge(
         .filter(|n| !o_names.contains(n) && !taken_r.contains(n.as_str()))
         .collect();
 
+    // 지운 그림의 파일과 목록 항목(`bin_items`).
+    let gone = bin_items::dropped(&mut fx.oz, &replace);
+    let hpf_name = fx
+        .oz
+        .file_names()
+        .filter_map(|n| n.ok().map(|c| c.into_owned()))
+        .find(|n| plain_name(n) == CONTENT_HPF)
+        .unwrap_or_else(|| CONTENT_HPF.to_string());
+    if let Some(hpf) = gone.hpf {
+        replace.insert(hpf_name.clone(), hpf);
+    }
+
     // 새 묶음 항목: R1 바이트를 다시 읽어 해시를 확인하고, content.hpf에 한 줄씩 더한다.
     let mut extra: Vec<NewEntry> = Vec::with_capacity(fx.added.len());
     if !fx.added.is_empty() {
@@ -1369,14 +1382,11 @@ pub(crate) fn merge(
             .iter()
             .map(|a| NewItem { id: a.id.clone(), href: a.href.clone(), media_type: a.media_type.clone() })
             .collect();
-        let hpf = read_text(&mut fx.oz, CONTENT_HPF)?;
-        let name = fx
-            .oz
-            .file_names()
-            .filter_map(|n| n.ok().map(|c| c.into_owned()))
-            .find(|n| n.trim_start_matches("./").trim_start_matches('/') == CONTENT_HPF)
-            .unwrap_or_else(|| CONTENT_HPF.to_string());
-        replace.insert(name, insert_manifest_items(&hpf, &items)?);
+        let hpf = match replace.remove(&hpf_name) {
+            Some(cut) => cut,
+            None => read_text(&mut fx.oz, CONTENT_HPF)?,
+        };
+        replace.insert(hpf_name, insert_manifest_items(&hpf, &items)?);
     }
 
     if replace.is_empty() {
@@ -1404,7 +1414,7 @@ pub(crate) fn merge(
             }
         }
     }
-    write_zip(&mut fx.oz, &replace, &extra).map(|out| (out, report))
+    write_zip(&mut fx.oz, &replace, &gone.files, &extra).map(|out| (out, report))
 }
 
 #[derive(Clone, Copy)]
@@ -1899,10 +1909,11 @@ struct NewEntry {
     modified: Option<zip::DateTime>,
 }
 
-/// O 항목을 순서·압축 그대로 옮기고 `replace`에 든 항목만 새로 쓴 뒤, `extra`를 끝에 더한다.
+/// O 항목을 순서·압축 그대로 옮기고 `replace`에 든 항목만 새로 쓰고 `gone`은 뺀 뒤, `extra`를 끝에 더한다.
 fn write_zip(
     oz: &mut Zip<'_>,
     replace: &BTreeMap<String, String>,
+    gone: &BTreeSet<String>,
     extra: &[NewEntry],
 ) -> Result<Vec<u8>, PreserveError> {
     let zerr = |e: zip::result::ZipError| perr(format!("zip 쓰기: {e}"));
@@ -1911,6 +1922,9 @@ fn write_zip(
     for i in 0..oz.len() {
         let f = oz.by_index_raw(i).map_err(zerr)?;
         let name = f.name().map_err(zerr)?.into_owned();
+        if gone.contains(&name) {
+            continue;
+        }
         match replace.get(&name).or_else(|| replace.get(&format!("./{name}"))) {
             Some(data) => {
                 let mut opts = SimpleFileOptions::default().compression_method(f.compression());

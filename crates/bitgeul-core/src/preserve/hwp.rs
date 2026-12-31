@@ -11,7 +11,7 @@
 //! 프로그램이 만든 문서)을 고쳐 쓰면 rhwp가 스스로 잰 줄(bit 31)이 새로 생긴다. 다시 열 때 한/글이 적은 줄로 읽혀, 나머지 문단을 스스로
 //! 재는 문서의 쪽이 갈릴 수 있다. 그 줄을 빼면 받은 파일처럼 여는 프로그램이 잰다. 저장은 먼저 예전대로 줄을 두고, 다시 연 쪽 수가 화면과
 //! 다를 때만 뺀 것을 쓴다(`SaveSnapshot::merged`): 저장되던 문서의 바이트는 바뀌지 않는다.
-//! 지운 그림의 자리(`bin_slots`): R1에서 당겨진 그림 번호를 받은 번호로 되돌린 뒤에 합친다.
+//! 지운 그림의 자리(`bin_slots`): R1에서 당겨진 그림 번호를 받은 번호로 되돌린 뒤에 합치고, 지운 그림의 바이트는 저장본에 남기지 않는다.
 //! 갈아 쓸 스트림도 더할 스트림도 없으면 O 바이트를 그대로 돌려준다.
 
 use std::borrow::Cow;
@@ -26,7 +26,7 @@ use super::records::{
     header_attr, parse_recs, plain, section_names, self_laid, split_tail, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit,
     LINE_COUNT_AT, TAG_CTRL_HEADER, TAG_DOCUMENT_PROPERTIES, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT, TAG_TABLE,
 };
-use super::bin_slots::Slots;
+use super::bin_slots::{vacated, Slots, BLANK};
 use super::locks::{open_heads, open_notes, root_lock};
 use super::note_num::{self, HwpNotes, NoteGates};
 use super::page_def::{self, PageVals};
@@ -289,11 +289,15 @@ pub(crate) fn merge(
     }
 
     let (o_tags, r_tags) = (line_seg_tags(&o), line_seg_tags(&r));
+    // 받은 구역들과 저장본의 구역들.
+    let (mut was, mut now): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (Vec::new(), Vec::new());
     let mut new_tags: Vec<[u8; 32]> = Vec::new();
     for (k, name) in o_sections.iter().enumerate() {
         let ob = plain(&o, name, comp_o)?;
         let mut rb = plain(&r, name, comp_r)?;
         if ob == rb {
+            now.push(ob.clone());
+            was.push(ob);
             continue;
         }
         let digest = |b: &[u8]| -> [u8; 32] { Sha256::digest(b).into() };
@@ -340,8 +344,10 @@ pub(crate) fn merge(
             if o_auth && r_auth {
                 new_tags.push(digest(&merged));
             }
-            replace.insert(name.clone(), merged);
+            replace.insert(name.clone(), merged.clone());
         }
+        now.push(merged);
+        was.push(ob);
     }
     // rhwp 줄 배치 표지(`/RhwpLineSegTags`, rhwp `model/line_seg_tags.rs`): rhwp는 구역 레코드 바이트의 해시가
     // 이 스트림에 있을 때만 줄 배치 tag bit 31을 자기 합성 줄 표지로 읽고, 없으면 한/글 저장 줄로 읽어 쪽 나누기가
@@ -381,24 +387,40 @@ pub(crate) fn merge(
     if replace.is_empty() && added.is_empty() {
         return Ok((base.orig.to_vec(), report));
     }
+    // 문서 이력에 든 앞 판의 글은 읽지 않는다. 이력이 있으면 그림을 비우지 않는다.
+    let gone = if o.keys().any(|n| n.starts_with("/DocHistory")) {
+        Vec::new()
+    } else {
+        vacated((&o_di, &was), (replace.get("/DocInfo").unwrap_or(&o_di), &now))
+    };
 
     let io = |e: std::io::Error| perr(format!("CFB 쓰기: {e}"));
     let mut c = cfb::CompoundFile::open(Cursor::new(base.orig.to_vec())).map_err(io)?;
+    // 갈아 쓰거나 없앨 스트림은 먼저 0으로 덮는다. 그러지 않으면 지운 글과 그림의 바이트가 파일의 빈 자리에 남는다.
+    for (name, was) in &o {
+        if replace.contains_key(name) || raw_replace.iter().any(|(n, _)| n == name) || added.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) || gone.iter().any(|v| v.name.eq_ignore_ascii_case(name)) {
+            c.open_stream(name).map_err(io)?.write_all(&vec![0; was.len()]).map_err(io)?;
+        }
+    }
+    let put = |c: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, name: &str, data: &[u8]| c.create_stream(name).and_then(|mut s| s.write_all(data)).map_err(io);
     for (name, body) in &replace {
-        let data = if comp_o { deflate(body) } else { body.clone() };
-        let mut s = c.create_stream(name).map_err(io)?;
-        s.write_all(&data).map_err(io)?;
+        put(&mut c, name, &if comp_o { deflate(body) } else { body.clone() })?;
     }
     for (name, data) in &raw_replace {
-        let mut s = c.create_stream(name).map_err(io)?;
-        s.write_all(data).map_err(io)?;
+        put(&mut c, name, data)?;
+    }
+    for v in gone {
+        let Some(name) = o.keys().find(|n| n.eq_ignore_ascii_case(&v.name)) else { continue };
+        match v.slot {
+            Some(how) => put(&mut c, name, &if how == 1 || how == 0 && comp_o { deflate(BLANK) } else { BLANK.to_vec() })?,
+            None => c.remove_stream(name).map_err(io)?,
+        }
     }
     for (name, data) in added {
         if !c.exists("/BinData") {
             c.create_storage("/BinData").map_err(io)?;
         }
-        let mut s = c.create_stream(name).map_err(io)?;
-        s.write_all(data).map_err(io)?;
+        put(&mut c, name, data)?;
     }
     c.flush().map_err(io)?;
     Ok((c.into_inner().into_inner(), report))

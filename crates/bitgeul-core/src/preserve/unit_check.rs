@@ -132,7 +132,8 @@ use super::records::{
 use super::hwp::mask_ext_payloads;
 use super::tree::{hwp_tree, hwpx_tree, same_shape, Kind, Node};
 use super::unit_header::{header_ok, refs_ok};
-use super::unit_info::{info_ok, Shift};
+use super::unit_pack::check_pack;
+use super::unit_info::{emptied_ok, info_ok, Shift, Uses};
 use super::verify::{open_core, section_pages};
 use super::{BaseFormat, PreserveBase, UnitHash, UnitLock, VerifyFailure};
 use crate::engine::journal::{EditJournal, ListKey, NoteKind};
@@ -1254,16 +1255,9 @@ fn renoted_kinds(base: &PreserveBase, journal: &EditJournal) -> Vec<NoteKind> {
     NOTES.into_iter().filter(|kind| (0u32..).zip(&base.sections).any(|(k, _)| journal.renoted(k, *kind))).collect()
 }
 
-/// 문서 정보의 그림 묶음 기록(태그 18)이 쓰는 스트림 번호들. 바깥 파일을 잇는 기록(종류 0)에는 스트림이 없다.
-fn bin_numbers(info: &[u8]) -> Option<HashSet<u32>> {
-    let recs = parse_recs(info).ok()?;
-    let bins = recs.iter().filter(|r| r.tag == 18).filter_map(|r| info.get(r.body..r.end)).filter(|b| b.first().is_some_and(|a| a & 0xf != 0));
-    bins.map(|b| le16(b, 2)).collect()
-}
-
-/// 받은 파일의 그림 스트림 가운데 병합본에서 없어지거나 까닭 없이 바뀐 첫 것. 받은 파일의 기록이 그 번호를 쓰지 않고 병합본의 기록은 쓰며 바이트가 R1의
-/// 것일 때만 바뀔 수 있다. 확장자는 보지 않는다. 기록을 읽지 못하면 모두 쓰던 것으로 본다.
-fn lost_bin([o, x, r]: [&BTreeMap<String, Vec<u8>>; 3], had: Option<&HashSet<u32>>, has: Option<&HashSet<u32>>) -> Option<usize> {
+/// 받은 파일의 그림 스트림 가운데 병합본에서 없어지거나 까닭 없이 바뀐 첫 것. 바뀔 수 있는 것은 둘이다: 받은 파일의 기록이 그 번호를 쓰지 않고 병합본의
+/// 기록은 쓰며 바이트가 R1의 것이거나, 지운 그림을 비운 것이다(`emptied_ok`). 확장자는 보지 않는다. 기록을 읽지 못하면 모두 쓰던 것으로 본다.
+fn lost_bin([o, x, r]: [&BTreeMap<String, Vec<u8>>; 3], uses: Option<(&Uses, &Uses)>, packed: bool) -> Option<usize> {
     let number = |n: &str| u32::from_str_radix(n.strip_prefix("/BinData/BIN")?.split('.').next()?, 16).ok();
     fn find<'a>(s: &'a BTreeMap<String, Vec<u8>>, n: &str) -> Option<&'a Vec<u8>> {
         s.get(n).or_else(|| s.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v))
@@ -1271,8 +1265,11 @@ fn lost_bin([o, x, r]: [&BTreeMap<String, Vec<u8>>; 3], had: Option<&HashSet<u32
     let bins = o.iter().filter(|(n, _)| n.starts_with("/BinData/"));
     bins.enumerate().find_map(|(i, (n, was))| {
         let now = find(x, n);
-        let free = || number(n).is_some_and(|k| had.is_some_and(|v| !v.contains(&k)) && has.is_some_and(|v| v.contains(&k)));
-        (now != Some(was) && !(now.is_some() && now == find(r, n) && free())).then_some(i)
+        let free = || {
+            let (Some(id), Some((had, has))) = (number(n), uses) else { return false };
+            now.is_some() && now == find(r, n) && !had.names(id) && has.names(id) || emptied_ok(id, now.map(Vec::as_slice), had, has, packed)
+        };
+        (now != Some(was) && !free()).then_some(i)
     })
 }
 
@@ -1296,7 +1293,12 @@ fn hwp_sections(
     if !info_ok(&o_info, &shift.apply(&r_info).ok_or(BROKEN)?, &x_info, &shift) {
         return Err(VerifyFailure::Header);
     }
-    if let Some(index) = lost_bin([&o, &x, &r], bin_numbers(&o_info).as_ref(), bin_numbers(&x_info).as_ref()) {
+    let uses = |s: &BTreeMap<String, Vec<u8>>, info: &[u8], comp: bool| {
+        let all = names.iter().map(|n| plain(s, n, comp).ok()).collect::<Option<Vec<_>>>()?;
+        Uses::read(info, &all, s.keys().any(|n| n.contains("DocHistory")))
+    };
+    let (had, has) = (uses(&o, &o_info, comp_o), uses(&x, &x_info, comp_x));
+    if let Some(index) = lost_bin([&o, &x, &r], had.as_ref().zip(has.as_ref()), comp_o) {
         return Err(VerifyFailure::Pictures { index });
     }
     for kind in renoted_kinds(base, journal) {
@@ -2517,6 +2519,8 @@ fn hwpx_sections(
         let first = value.map_or(Some(1), |(_, v)| x_head.get(v)?.parse().ok());
         check_numbers(kind, &all, first.ok_or(BROKEN)?, journal)?;
     }
+    let edited: Vec<&str> = std::iter::once(hwpx::HEADER_XML).chain(o_paths.iter().take(base.sections.len()).map(String::as_str)).collect();
+    check_pack(&base.orig, merged, &edited)?;
     let (mut of, mut xf, mut rf) = (Fields::default(), Fields::default(), Fields::default());
     // 머리가 센 것보다 많은 구역은 병합이 손대지 않는다. 그 필드도 센다.
     for (k, p) in o_paths.iter().enumerate().skip(base.sections.len()) {

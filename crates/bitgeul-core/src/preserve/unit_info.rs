@@ -1,4 +1,4 @@
-//! hwp 머리(`/DocInfo`)의 단위 검사. 병합(`hwp::merge_docinfo`, `bin_slots`)을 부르지 않고 O·R0'·R1·병합본의 풀린 레코드만 보고
+//! hwp 머리(`/DocInfo`)와 그림 묶음의 단위 검사. 병합(`hwp::merge_docinfo`, `bin_slots`)을 부르지 않고 O·R0'·R1·병합본의 풀린 레코드만 보고
 //! 다시 판단한다.
 //!
 //! 번호(`Shift`): R1은 아무도 쓰지 않게 된 그림 묶음 기록을 빼고 뒤의 번호를 당긴다. 병합본은 받은 번호를 지킨다. R1의 기록마다 R0'에서 같은 기록을
@@ -10,8 +10,15 @@
 //!   만큼만 다르다(길이는 같다).
 //! - O에 없는 레코드는 글꼴, 테두리·배경, 글자 모양, 탭, 문단 모양, 그림 묶음뿐이고 R1에 같은 바이트로 있다. 글꼴 말고는 O의 같은 태그가 모두
 //!   지나간 뒤에 온다. 글꼴은 같은 언어의 O 글꼴이 모두 지나간 뒤다.
+//!
+//! 비운 그림(`emptied_ok`): O의 그림 스트림은 그것을 적은 기록이 모두 그림이고 O에서 저마다 쓰였으며 병합본에서는 아무도 쓰지 않을 때만 없어지거나
+//! 빈 그림이 될 수 있다. 병합본에 그 스트림의 기록이 남아 있으면 빈 그림이고, 없으면 스트림도 없다. 쓰는 곳은 머리와 모든 구역의 레코드에서 센다. 동영상
+//! 레코드나 문서 이력이 있거나, 그림 번호의 종류(0x8002)일 수 있는 두 바이트가 든 매개 변수 레코드가 그림을 가리키지 않는다고 할 수 없으면(`points_nowhere`) 비운
+//! 그림을 받지 않는다.
 
-use super::records::{parse_recs, Rec};
+use std::collections::HashSet;
+
+use super::records::{inflate, parse_recs, Rec};
 
 const COUNTS: u16 = 17;
 const BIN: u16 = 18;
@@ -206,4 +213,108 @@ fn grown(x: &Info<'_>, k: usize, r: &Info<'_>) -> Option<bool> {
     let Some(rec) = x.recs.get(k) else { return Some(false) };
     let new = x.rec(k)?;
     Some(GROWS.contains(&rec.tag) && (0..r.recs.len()).any(|j| r.recs[j].tag == rec.tag && r.rec(j) == Some(new)))
+}
+
+/// 매개 변수 레코드를 끝까지 읽어 그림 번호가 모두 0(그림 없음)이면 `Some`. 두 바이트씩 센다. 묶음의 머리는 셋(번호, 수, 빈 값), 목록의 머리는
+/// 둘(수, 빈 값)이고, 묶음의 항목만 값 앞에 번호가 있다. 모르는 종류가 있거나 끝이 맞지 않으면 `None`.
+fn points_nowhere(b: &[u8]) -> Option<()> {
+    let (v, []) = b.as_chunks::<2>() else { return None };
+    let get = |at: usize| v.get(at).map(|c| u16::from_le_bytes(*c));
+    // 아직 읽을 항목 수와, 그 항목에 번호가 있는가.
+    let mut left = vec![(get(1)?, true)];
+    let mut at = 3;
+    while let Some((n, named)) = left.last_mut() {
+        if *n == 0 {
+            left.pop();
+            continue;
+        }
+        *n -= 1;
+        at += if *named { 2 } else { 1 };
+        match get(at - 1)? {
+            0x8000 => {
+                left.push((get(at + 1)?, true));
+                at += 3;
+            }
+            0x8001 => {
+                left.push((get(at)?, false));
+                at += 2;
+            }
+            0x8002 if get(at)? == 0 => at += 1,
+            1 => at += 1 + usize::from(get(at)?),
+            2..=9 => at += 2,
+            _ => return None,
+        }
+    }
+    (at == v.len()).then_some(())
+}
+
+/// 파일 하나의 묶음 기록과 그것을 쓰는 번호들.
+pub(super) struct Uses {
+    /// 기록마다 (속성, 스트림 번호).
+    bins: Vec<(u16, u32)>,
+    /// 모두 알 수 없으면 `None`.
+    used: Option<HashSet<usize>>,
+}
+
+impl Uses {
+    /// 풀린 머리와 구역들에서 읽는다. `past`는 문서 이력이 있는가다.
+    pub(super) fn read(info: &[u8], sections: &[Vec<u8>], past: bool) -> Option<Uses> {
+        let recs = parse_recs(info).ok()?;
+        let bins = recs.iter().filter(|r| r.tag == BIN).map(|r| {
+            let [a, b, id @ ..] = info.get(r.body..r.end)? else { return None };
+            Some((u16::from_le_bytes([*a, *b]), id.first_chunk::<2>().map_or(0, |v| u32::from(u16::from_le_bytes(*v)))))
+        });
+        let mut used = HashSet::new();
+        let mut read = |b: &[u8]| {
+            for r in parse_recs(b).ok()? {
+                let body = b.get(r.body..r.end)?;
+                if r.tag == 98 {
+                    return None;
+                }
+                if matches!(r.tag, 27 | 87) && body.chunks(2).any(|v| v == [0x02, 0x80]) {
+                    points_nowhere(body)?;
+                }
+                used.extend(picture(r.tag, body).map(|p| p.1));
+            }
+            Some(())
+        };
+        let all = std::iter::once(info).chain(sections.iter().map(Vec::as_slice)).try_for_each(&mut read);
+        Some(Uses { bins: bins.collect::<Option<_>>()?, used: all.filter(|()| !past).map(|()| used) })
+    }
+
+    #[cfg(test)]
+    pub(super) fn used_for_test(&self) -> Option<Vec<usize>> {
+        let mut out: Vec<usize> = self.used.as_ref()?.iter().copied().collect();
+        out.sort_unstable();
+        Some(out)
+    }
+
+    /// 스트림 `id`를 적은 기록들의 (순번, 속성). 바깥 파일을 잇는 기록(종류 0)에는 스트림이 없다.
+    fn of(&self, id: u32) -> Vec<(usize, u16)> {
+        self.bins.iter().enumerate().filter(|(_, b)| b.0 & 0xf != 0 && b.1 == id).map(|(i, b)| (i + 1, b.0)).collect()
+    }
+
+    /// 스트림 `id`를 적은 기록이 있는가.
+    pub(super) fn names(&self, id: u32) -> bool {
+        !self.of(id).is_empty()
+    }
+}
+
+/// O의 그림 스트림 `id`가 병합본에서 `now`가 된 것이 비운 그림인가(모듈 주석 "비운 그림"). `packed`는 문서가 스트림을 압축하는가다.
+pub(super) fn emptied_ok(id: u32, now: Option<&[u8]>, o: &Uses, x: &Uses, packed: bool) -> bool {
+    let (Some(was), Some(is)) = (&o.used, &x.used) else { return false };
+    let (had, has) = (o.of(id), x.of(id));
+    let free = !had.is_empty() && had.iter().all(|(n, attr)| attr & 0xf == 1 && was.contains(n)) && has.iter().all(|(n, _)| !is.contains(n));
+    free && match (has.first(), now) {
+        (None, None) => true,
+        (Some((_, attr)), Some(b)) => {
+            let blank = super::bin_slots::BLANK;
+            match attr >> 4 & 3 {
+                0 if !packed => b == blank,
+                0 | 1 => inflate(b).is_ok_and(|b| b == blank),
+                _ => b == blank,
+            }
+        }
+        _ => false,
+    }
 }
