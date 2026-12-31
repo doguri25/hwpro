@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::ops::Range;
 
 use rhwp::model::control::Control;
 use rhwp::model::document::{Document, Section};
@@ -25,6 +24,7 @@ use super::journal::{EditJournal, Origin};
 use super::note_make::is_note_cmd;
 use super::page_fit::{clear_lines, MADE};
 use super::picture::is_picture_cmd;
+use super::place::page_start;
 use super::table::is_table_cmd;
 use crate::preserve::{open_core, split_row};
 use crate::protocol::{EditCmd, TextPos};
@@ -254,21 +254,22 @@ pub(super) fn unmark_cells(core: &mut DocumentCore, journal: &EditJournal, table
     Ok(())
 }
 
-/// hwpx에서 개체를 놓은 본문 문단(`own`)과 그 둘레(`near`)의 줄을 받은 줄로 읽으면 쪽 수가 달라지는지 본다. 저장본에 적힌 줄은 다시 열 때 받은 줄이 되고,
-/// rhwp는 새로 잰 줄(`layout_space_metrics`가 있다)과 달리 그 자리에서 쪽을 가를 수 있다. 달라지면 받은 줄로 둔다.
-pub(super) fn count_as_saved(core: &mut DocumentCore, journal: &EditJournal, own: &[TextPos], near: &[(u32, Range<usize>)]) -> Result<(), EngineError> {
-    let mut held: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
-    let reach = own.iter().filter(|at| at.cell.is_empty()).map(|at| (at.section, at.para as usize..at.para as usize + 1)).chain(near.iter().cloned());
-    reach.filter(|(s, _)| journal.hwpx && !journal.refolded(*s)).for_each(|(s, r)| held.entry(s).or_default().extend(r));
-    let fresh = |p: &Paragraph| !p.layout_space_metrics.is_empty() && p.line_segs.iter().all(|l| l.tag & MADE == 0) && !omitted(p);
-    for (section, paras) in held {
+/// 개체를 놓은 본문 문단(`own`)이나 그 둘레가 있는 구역(`near`)에서, 새로 잰 줄을 받은 줄로 읽으면 쪽이 달리 갈리는지 본다. 저장본에 적힌 줄은 다시 열 때
+/// 받은 줄이 되고, rhwp는 새로 잰 줄(`layout_space_metrics`가 있다)과 달리 쪽 끝에서 쪽을 달리 가를 수 있다. 달라지면 받은 줄로 둔다.
+pub(super) fn count_as_saved(core: &mut DocumentCore, journal: &EditJournal, own: &[TextPos], near: &[u32]) -> Result<(), EngineError> {
+    let held: BTreeSet<u32> = own.iter().filter(|at| at.cell.is_empty()).map(|at| at.section).chain(near.iter().copied()).filter(|s| !journal.refolded(*s)).collect();
+    let starts = |core: &DocumentCore| (0..core.page_count()).map(|page| page_start(core, page)).collect::<Vec<_>>();
+    for section in held {
         let s = section as usize;
         let Some(sec) = core.document().sections.get(s) else { continue };
-        let was: Vec<(usize, Frame)> = paras.into_iter().filter_map(|i| Some((i, sec.paragraphs.get(i).filter(|p| fresh(p))?))).map(|(i, p)| (i, Frame::of(p))).collect();
+        // rhwp가 만든 hwp에는 표지도 저장된다.
+        let signed = !journal.hwpx && journal.signed.contains(&section);
+        let fresh = |p: &Paragraph| !p.layout_space_metrics.is_empty() && (signed || p.line_segs.iter().all(|l| l.tag & MADE == 0)) && !omitted(p);
+        let was: Vec<(usize, Frame)> = sec.paragraphs.iter().enumerate().filter(|(_, p)| fresh(p)).map(|(i, p)| (i, Frame::of(p))).collect();
         if was.is_empty() {
             continue;
         }
-        let pages = core.page_count();
+        let pages = starts(core);
         let turn = |core: &mut DocumentCore, f: &dyn Fn(&Frame, &mut Paragraph)| {
             again(core, &|core| {
                 let paras = &mut core.document_mut().sections[s].paragraphs;
@@ -280,7 +281,7 @@ pub(super) fn count_as_saved(core: &mut DocumentCore, journal: &EditJournal, own
             p.layout_space_metrics.clear();
             p.rebuilt_source_line_frame = false;
         })?;
-        if core.page_count() == pages {
+        if starts(core) == pages {
             turn(core, &|was, p| was.put(p))?;
         }
     }

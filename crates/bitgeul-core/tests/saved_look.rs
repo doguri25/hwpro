@@ -650,7 +650,7 @@ fn a_picture_turned_back_in_a_partly_lined_hwpx_looks_the_same_when_reopened() {
 fn a_picture_taken_out_leaves_the_document_as_it_was() {
     let lines = [LONG; 30];
     let hwpx = received_of(Lined::All, lines, 1_600);
-    let mut doc = rhwp::DocumentCore::from_bytes(&hwpx).unwrap();
+    let doc = rhwp::DocumentCore::from_bytes(&hwpx).unwrap();
     let mut file = cfb::CompoundFile::open(Cursor::new(doc.export_hwp_with_adapter().unwrap())).unwrap();
     let _ = file.remove_stream("/RhwpLineSegTags");
     file.flush().unwrap();
@@ -680,7 +680,8 @@ fn a_picture_taken_out_leaves_the_document_as_it_was() {
     }
 }
 
-/// 새 문서의 쪽 가운데에 큰 그림을 넣고 둘러싸기로 바꾼다. 비켜 놓은 줄이 쪽을 늘리는 자리에서는 rhwp의 줄이 그대로 남아 글이 그림 밑에 깔렸다.
+/// 새 문서의 쪽 가운데에 큰 그림을 넣고 둘러싸기로 바꾼다. 비켜 놓은 줄이 쪽을 늘리는 자리에서는 rhwp의 줄이 그대로 남아 글이 그림 밑에 깔렸다. 쪽 끝의
+/// 문단은 다시 열 때 다음 쪽으로 넘어가기도 했다.
 #[test]
 fn a_picture_that_adds_a_page_does_not_cover_the_text() {
     for (kind, blank) in blanks() {
@@ -691,6 +692,7 @@ fn a_picture_that_adds_a_page_does_not_cover_the_text() {
                 d.lines([LONG; 43].into_iter().take(n));
                 d.turned(host, size);
                 d.clear(&name);
+                d.saved(&name);
             }
         }
     }

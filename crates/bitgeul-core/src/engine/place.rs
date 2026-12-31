@@ -27,7 +27,7 @@ pub(crate) fn place_width(core: &DocumentCore, at: &TextPos) -> Result<u32, Engi
 }
 
 /// 쪽 `page`의 첫 문단 (구역, 문단).
-fn page_start(core: &DocumentCore, page: u32) -> Option<(u32, u32)> {
+pub(super) fn page_start(core: &DocumentCore, page: u32) -> Option<(u32, u32)> {
     let v: Value = serde_json::from_str(&core.get_position_of_page_native(page as usize).ok()?).ok()?;
     Some((u32::try_from(v.get("sec")?.as_u64()?).ok()?, u32::try_from(v.get("para")?.as_u64()?).ok()?))
 }

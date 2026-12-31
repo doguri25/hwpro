@@ -650,7 +650,7 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
         done = pages.settle(core, journal);
     }
     if done.is_ok() && own.objects {
-        let near: Vec<_> = bands.iter().map(Watched::reach).collect();
+        let near: Vec<u32> = bands.iter().map(Watched::section).collect();
         done = like_saved::count_as_saved(core, journal, &own.paras, &near);
     }
     journal.watch = watch;
