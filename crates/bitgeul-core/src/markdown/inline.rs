@@ -9,6 +9,7 @@
 //! 1. 바뀐 글자만 원문 사이에 끼운다(표시 기호와 고치지 않은 글자는 바이트 그대로).
 //! 2. 바뀐 곳을 감싼, 표시 기호 밖에서 시작하고 끝나는 부분만 새로 쓴다. 안 되면 한 글자씩 넓혀 한 번 더.
 //!    바뀐 곳이 떨어져 있으면 1·2를 곳마다 한다(`changes`). 그 사이의 줄은 고치지 않은 것이라 바이트 그대로여야 한다. 안 되면 한 덩이로 본다.
+//!    바뀐 곳을 여러 가지로 볼 수 있으면 원문의 표기를 더 많이 남기는 쪽을 먼저 해 본다(`sparing`).
 //! 3. 줄 안 내용 전체를 새로 쓴다. 기호는 원래 꼴(`Mark`), 안 되면 `**`와 `_`처럼 겹치지 않는 꼴.
 //!
 //! 기호가 글자에 붙어 뜻을 잃는 자리(`**"인용"**은`)는 빈칸을 넣지 않고 이웃 글자를 문자 참조로 쓴다
@@ -1092,6 +1093,53 @@ fn changes(was: &[(char, Mark)], now: &[(char, Mark)]) -> Vec<Change> {
     lines.into_iter().flat_map(inner).filter(|(a, b)| !(a.is_empty() && b.is_empty())).collect()
 }
 
+/// 이보다 큰 자리(옛 글자 수 × 새 글자 수)에서는 `sparing`을 찾지 않는다.
+const MAX_SPARING: usize = 1 << 20;
+
+/// 바뀐 곳들 `found`가 새로 쓰면 표기가 달라질 글자(`odd`)를 품었으면, 그런 글자를 더 많이 남기는 다른 맞춤. 똑같은 줄이 여럿이거나 같은 글자가 많으면 바뀐
+/// 곳을 여러 가지로 볼 수 있고, `changes`는 바뀐 글자의 수만 본다.
+fn sparing(was: &[(char, Mark)], now: &[(char, Mark)], found: &[Change], odd: impl Fn(usize) -> bool) -> Option<Vec<Change>> {
+    let lost = |found: &[Change]| found.iter().flat_map(|c| c.0.clone()).filter(|i| odd(*i)).count();
+    let (first, last) = (found.first()?, found.last()?);
+    let (x, y) = (first.0.start, first.1.start);
+    let (a, b) = (&was[x..last.0.end], &now[y..last.1.end]);
+    if found.len() < 2 || lost(found) == 0 || a.len().saturating_mul(b.len()) > MAX_SPARING {
+        return None;
+    }
+    let same = |i: usize, j: usize| a[i].0 == b[j].0 && a[i].1.look() == b[j].1.look();
+    // `best[i][j]`는 `a[i..]`와 `b[j..]`에서 남길 수 있는 가장 큰 무게다.
+    let wide = b.len() + 1;
+    let mut best = vec![0u32; (a.len() + 1) * wide];
+    let weights: Vec<u32> = (0..a.len()).map(|i| if odd(x + i) { 1024 } else { 1 }).collect();
+    let kept = |best: &[u32], i: usize, j: usize| if same(i, j) { weights[i] + best[(i + 1) * wide + j + 1] } else { 0 };
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            best[i * wide + j] = kept(&best, i, j).max(best[(i + 1) * wide + j]).max(best[i * wide + j + 1]);
+        }
+    }
+    let mut out: Vec<Change> = Vec::new();
+    let (mut i, mut j, mut open) = (0, 0, false);
+    while i < a.len() || j < b.len() {
+        let (inside, top) = (i < a.len() && j < b.len(), best[i * wide + j]);
+        if inside && same(i, j) && kept(&best, i, j) == top {
+            (i, j, open) = (i + 1, j + 1, false);
+            continue;
+        }
+        if !std::mem::replace(&mut open, true) {
+            out.push((x + i..x + i, y + j..y + j));
+        }
+        if j == b.len() || (i < a.len() && best[(i + 1) * wide + j] == top) {
+            i += 1;
+        } else {
+            j += 1;
+        }
+        if let Some(c) = out.last_mut() {
+            (c.0.end, c.1.end) = (x + i, y + j);
+        }
+    }
+    (lost(&out) < lost(found)).then_some(out)
+}
+
 /// 원문 `src`에서 바뀐 곳만 고친 것(머리 주석의 1·2). 안 되면 `None`.
 fn patch(gen: &Gen, new: &Rich, old: &Rich, src: &str) -> Option<String> {
     let at = gen.at;
@@ -1100,8 +1148,13 @@ fn patch(gen: &Gen, new: &Rich, old: &Rich, src: &str) -> Option<String> {
     let found = changes(&was, gen.chars);
     let (Some(first), Some(last)) = (found.first(), found.last()) else { return Some(src.to_owned()) };
     let one = [(first.0.start..last.0.end, first.1.start..last.1.end)];
-    let patched = patch_at(gen, new, &read, &was, src, &found);
-    patched.or_else(|| if found.len() > 1 { patch_at(gen, new, &read, &was, src, &one) } else { None })
+    let odd = |i: usize| {
+        let (c, m) = was[i];
+        let raw = read.toks.get(i).and_then(|t| src.get(t.clone()));
+        m.link > 0 || c.is_ascii_punctuation() || raw != Some(c.encode_utf8(&mut [0; 4]))
+    };
+    let patched = sparing(&was, gen.chars, &found, odd).and_then(|found| patch_at(gen, new, &read, &was, src, &found));
+    patched.or_else(|| patch_at(gen, new, &read, &was, src, &found)).or_else(|| if found.len() > 1 { patch_at(gen, new, &read, &was, src, &one) } else { None })
 }
 
 /// 원문에서 새로 쓸 자리 하나.

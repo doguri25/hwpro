@@ -28,7 +28,7 @@ use std::collections::HashMap;
 
 use rhwp::document_core::native_interaction::{
     NativeCaretRect, NativeCellPathEntry, NativeInteractionError, NativeTextPosition,
-    NativeTextSelection, NativeVerticalDirection,
+    NativeTextSelection, NativeVerticalDirection, NativeVerticalMove,
 };
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -42,6 +42,7 @@ use self::glyphs::ParaGlyphs;
 use self::note::Note;
 use super::edit::{positions_of, split_slot, EndKeep};
 use super::error::EngineError;
+use super::memo_make::same_para;
 use super::place::{may_be_on, page_range};
 use self::zone::Margin;
 pub(crate) use self::zone::{Pages, Trees};
@@ -407,6 +408,23 @@ fn on_empty_slot(para: &Paragraph, offset: u32) -> bool {
     para.field_ranges.iter().any(|r| (r.start_char_idx, r.end_char_idx) == (at, at))
 }
 
+/// 문단의 줄이 `offset` 앞에서 저절로 접혔는가(줄바꿈 글자 뒤는 아니다).
+fn folds_at(para: &Paragraph, offset: u32) -> bool {
+    let at = offset as usize;
+    let Some((before, here)) = at.checked_sub(1).and_then(|b| Some((*para.char_offsets.get(b)?, *para.char_offsets.get(at)?))) else {
+        return false;
+    };
+    para.line_segs.iter().any(|l| before < l.text_start && l.text_start <= here) && para.text.chars().nth(at - 1) != Some('\n')
+}
+
+/// 두 커서가 한 줄에 있는가. 줄 간격이 좁아 네모가 조금 겹쳐도 다른 줄은 가른다.
+fn same_line(a: &CaretRect, b: &CaretRect) -> bool {
+    a.page == b.page && (a.y - b.y).abs() < a.height.min(b.height) / 2.0
+}
+
+/// 위아래 이동의 답: 자리, 기억할 가로 자리, 그 줄에서 본 커서.
+type Step = (TextPos, Option<f32>, Option<CaretRect>);
+
 /// 물러선 위아래 이동이 한 쪽 안에서 히트 시험해 보는 최대 횟수.
 const VERTICAL_PROBES: u32 = 6;
 
@@ -433,8 +451,9 @@ impl DocEngine {
                 caret?
             }
         };
-        if caret.is_some() {
+        if let Some(c) = &caret {
             self.zone_page = None;
+            self.sit(&c.pos, c.rect);
         }
         Ok(caret)
     }
@@ -581,10 +600,15 @@ impl DocEngine {
     }
 
     /// 위치의 커서 사각형. 못 구하면 `None`. 위치가 문서에 맞지 않으면 `BAD_POSITION`. 머리말·꼬리말은 들어온 쪽의 것이고,
-    /// 본문·칸의 자리를 물으면 들어온 쪽을 잊는다.
+    /// 본문·칸의 자리를 물으면 들어온 쪽을 잊는다. 접힌 곳에 선 커서는 서 있는 줄의 것이다.
     pub fn caret_rect(&mut self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
         self.note_place(pos);
-        self.look_caret(pos)
+        let rect = self.look_caret(pos)?;
+        Ok(self.seated(pos).filter(|s| rect.is_some_and(|r| !same_line(s, &r))).or(rect))
+    }
+
+    fn seated(&self, pos: &TextPos) -> Option<CaretRect> {
+        self.seat.as_ref().filter(|(at, p, _)| *at == self.revision && p == pos).map(|s| s.2)
     }
 
     /// `rect_of`를 앞서 지은 쪽의 셈에 물들지 않게 묻는다.
@@ -911,6 +935,8 @@ impl DocEngine {
         }
         // 위아래가 떠나는 쪽. 거기로 돌아오면 그 나무에서 커서를 읽는다.
         let mut from = None;
+        // 찾아간 줄에서 본 커서.
+        let mut seen = None;
         let (to, preferred_x) = match motion {
             Motion::Left => (self.step_left(pos)?, None),
             Motion::Right => (self.step_right(pos)?, None),
@@ -919,20 +945,23 @@ impl DocEngine {
             Motion::Up | Motion::Down => {
                 let step = |e: &mut DocEngine| e.step_vertical(pos, motion == Motion::Down, preferred_x);
                 // rhwp는 칸 안의 위아래를 남은 나무에서 찾고, 본문의 위아래는 늘 새로 지은 나무에서 찾는다.
-                if !pos.cell.is_empty() && self.is_plain(pos) && self.copies_tables() {
+                let (to, x, rect) = if !pos.cell.is_empty() && self.is_plain(pos) && self.copies_tables() {
                     let _ = self.look_caret(pos);
                     self.look(self.kept.page(), step)?
                 } else {
                     from = self.settle_on(pos);
                     step(self)?
-                }
+                };
+                seen = rect;
+                (to, x)
             }
             Motion::LineStart | Motion::LineEnd => {
                 let page = self.kept_for(&[pos]).filter(|p| !self.core.page_has_footnote_footholds_native(*p));
-                let (to, page) = self.look(page, |e| e.line_edge(pos, motion == Motion::LineEnd))?;
+                let (to, page, rect) = self.look(page, |e| e.line_edge(pos, motion == Motion::LineEnd))?;
                 if let Some(page) = page {
                     self.kept.mark(page);
                 }
+                seen = rect;
                 (to, None)
             }
             Motion::DocStart => (TextPos { section: 0, para: 0, offset: 0, cell: Vec::new() }, None),
@@ -948,7 +977,49 @@ impl DocEngine {
             Some(rect) => Some(rect),
             None => self.look_caret(&to).unwrap_or(None),
         };
+        let rect = self.on_the_line(&to, rect, seen);
+        self.sit(&to, rect);
         Ok(Moved { pos: to, rect, preferred_x, zone: None, after: None })
+    }
+
+    fn sit(&mut self, pos: &TextPos, rect: Option<CaretRect>) {
+        self.seat = rect.map(|r| (self.revision, pos.clone(), r));
+    }
+
+    /// 커서 `pos`의 네모: `seen`이 접힌 곳의 뒷줄 처음이면 그것, 아니면 `rect`(접힌 곳이면 앞줄 끝이다).
+    fn on_the_line(&mut self, pos: &TextPos, rect: Option<CaretRect>, seen: Option<CaretRect>) -> Option<CaretRect> {
+        let (Some(end), Some(start)) = (rect, seen.filter(|s| rect.is_some_and(|r| !same_line(&r, s)))) else { return rect };
+        let next = para_text(&self.core, pos).ok().and_then(|text| next_boundary(text, pos.offset));
+        let Some(next) = next else { return rect };
+        let below = self.look_caret(&with_leaf(pos, leaf(pos), next)).ok().flatten();
+        Some(below.filter(|b| same_line(b, &start)).map_or(end, |b| CaretRect { x: start.x, ..b }))
+    }
+
+    /// 접힌 곳 `pos`가 뒷줄의 처음으로서 갖는 네모. 그 줄의 가로 자리 `x`를 눌러 본다.
+    fn after_fold(&self, pos: &TextPos, x: f32) -> Result<Option<CaretRect>, EngineError> {
+        let para = container(&self.core, pos)?.get(leaf(pos) as usize).filter(|p| folds_at(p, pos.offset));
+        let Some(next) = para.and_then(|p| next_boundary(&p.text, pos.offset)) else { return Ok(None) };
+        let Some(below) = self.geo(&with_leaf(pos, leaf(pos), next))?.map(|g| g.rect) else { return Ok(None) };
+        let hit = self.body_hit(below.page, x, below.y + below.height / 2.0)?;
+        Ok(hit.filter(|c| c.pos == *pos).and_then(|c| c.rect))
+    }
+
+    /// `pos`에 선 커서의 네모와 칸 경계. 접힌 곳에서는 화면에 그려진 줄의 것이다.
+    fn drawn(&self, pos: &TextPos) -> Result<Option<Geo>, EngineError> {
+        Ok(self.geo(pos)?.map(|g| match self.seated(pos).filter(|s| !same_line(s, &g.rect)) {
+            Some(rect) => Geo { rect, line: None, ..g },
+            None => g,
+        }))
+    }
+
+    /// 접힌 곳에 선 커서의 위아래를 rhwp에 물을 자리와 가로 자리. rhwp는 접힌 곳을 뒷줄로 보므로 앞줄 끝의 커서는 한 글자 앞에서 묻는다.
+    fn at_fold(&self, pos: &TextPos) -> Result<Option<(TextPos, f32)>, EngineError> {
+        let Some(para) = container(&self.core, pos)?.get(leaf(pos) as usize).filter(|p| folds_at(p, pos.offset)) else {
+            return Ok(None);
+        };
+        let (Some(drawn), Some(end)) = (self.drawn(pos)?, self.geo(pos)?) else { return Ok(None) };
+        let back = prev_boundary(&para.text, pos.offset).filter(|_| same_line(&drawn.rect, &end.rect));
+        Ok(Some((with_leaf(pos, leaf(pos), back.unwrap_or(pos.offset)), drawn.rect.x)))
     }
 
     fn step_right(&self, pos: &TextPos) -> Result<TextPos, EngineError> {
@@ -1010,32 +1081,47 @@ impl DocEngine {
         para_text(&self.core, to).is_ok() && caret_zone(&self.core, to).is_none()
     }
 
-    fn step_vertical(
-        &self,
-        pos: &TextPos,
-        down: bool,
-        preferred_x: Option<f32>,
-    ) -> Result<(TextPos, Option<f32>), EngineError> {
+    fn step_vertical(&self, pos: &TextPos, down: bool, preferred_x: Option<f32>) -> Result<Step, EngineError> {
         let preferred_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0));
-        let dir = if down { NativeVerticalDirection::Down } else { NativeVerticalDirection::Up };
-        match self.core.native_move_vertical(&to_native(pos), dir, preferred_x.map(f64::from)) {
+        if self.is_unlined(pos) {
+            let aim = || Some(from_native(self.native_vertical(pos, down, preferred_x).ok()?.position));
+            return self.legacy_vertical(pos, down, preferred_x, &aim);
+        }
+        let fold = self.at_fold(pos)?;
+        let (from, x) = fold.as_ref().map_or((pos, preferred_x), |(at, x)| (at, preferred_x.or(Some(*x))));
+        match self.native_vertical(from, down, x) {
             Ok(m) => {
                 let to = from_native(m.position);
                 let x = Some(m.preferred_x as f32);
-                if to == *pos && !pos.cell.is_empty() {
+                if to == *from && !pos.cell.is_empty() {
                     // rhwp는 표의 첫 행 위·마지막 행 아래로 나가지 않고 제자리에 둔다.
                     // 그때는 물러선 길(아래·위 줄 히트 시험)로 표 밖에 나간다.
-                    return self.legacy_vertical(pos, down, x);
+                    return self.legacy_vertical(pos, down, x, &|| None);
                 }
-                if self.accepts(&to) {
-                    Ok((to, x))
-                } else {
-                    Ok((pos.clone(), x))
+                if !self.accepts(&to) {
+                    return Ok((pos.clone(), x, self.drawn(pos)?.map(|g| g.rect)));
                 }
+                if self.is_unlined(&to) {
+                    return self.legacy_vertical(pos, down, x, &|| Some(to.clone()));
+                }
+                // 앞 문단의 끝 줄로 올라간 것인데 그 줄의 처음이 접힌 곳이면, rhwp의 네모는 그 앞줄 끝이다.
+                let last = if !down && !same_para(&to, pos) { self.after_fold(&to, m.preferred_x as f32)? } else { None };
+                Ok((to, x, last.or(m.caret.map(|c| geo_from_native(&c).rect))))
             }
             // `pos`는 이미 맞는 자리다. 문단 밖이라는 답은 옮겨 갈 문단에 개체가 있어 자리가 글 길이를 넘은 것이다.
-            Err(_) => self.legacy_vertical(pos, down, preferred_x),
+            Err(_) => self.legacy_vertical(pos, down, preferred_x, &|| None),
         }
+    }
+
+    fn native_vertical(&self, pos: &TextPos, down: bool, x: Option<f32>) -> Result<NativeVerticalMove, NativeInteractionError> {
+        let dir = if down { NativeVerticalDirection::Down } else { NativeVerticalDirection::Up };
+        self.core.native_move_vertical(&to_native(pos), dir, x.map(f64::from))
+    }
+
+    /// 글은 있는데 줄 정보가 없는 문단인가. 마크다운과 odt는 모두 그렇고, 줄을 비운 한글 문서에도 있다. rhwp는 그런 문단을 한 줄로 센다.
+    fn is_unlined(&self, pos: &TextPos) -> bool {
+        let para = container(&self.core, pos).ok().and_then(|ps| ps.get(leaf(pos) as usize));
+        para.is_some_and(|p| p.line_segs.is_empty() && !p.text.is_empty())
     }
 
     /// 같은 컨테이너의 아래(위) 문단에 개체가 들었으면 그 처음(끝) 커서.
@@ -1050,15 +1136,16 @@ impl DocEngine {
     }
 
     /// 물러선 위아래 이동: 지금 줄 바로 아래(위)를 히트 시험하고(같은 줄이 나오면 조금씩 더),
-    /// 쪽 밖이거나 같은 줄·빈 곳뿐이면 다음 쪽 y=1(앞 쪽 y=높이−1)로 한 번 더.
+    /// 쪽 밖이거나 같은 줄·빈 곳뿐이면 다음 쪽 y=1(앞 쪽 y=높이−1)로 한 번 더. `aim`은 줄이 멀리 떨어졌을 때 볼 이웃 문단이나 칸의 자리다.
     fn legacy_vertical(
         &self,
         pos: &TextPos,
         down: bool,
         preferred_x: Option<f32>,
-    ) -> Result<(TextPos, Option<f32>), EngineError> {
-        let Some(g) = self.geo(pos)? else {
-            return Ok((pos.clone(), preferred_x));
+        aim: &dyn Fn() -> Option<TextPos>,
+    ) -> Result<Step, EngineError> {
+        let Some(g) = self.drawn(pos)? else {
+            return Ok((pos.clone(), preferred_x, None));
         };
         let r = g.rect;
         let x = preferred_x.unwrap_or(r.x);
@@ -1100,6 +1187,11 @@ impl DocEngine {
                 found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
             }
         }
+        // 옆 칸이 높거나 문단 사이가 넓으면 다음 줄은 더 멀다. 이웃의 첫 줄(끝 줄)을 바로 본다. 쪽을 넘기기 전에는 같은 쪽의 것만이다.
+        let far = if found.is_none() { self.far_line(pos, down, aim)? } else { None };
+        if let Some(cr) = far.filter(|cr| cr.page == r.page) {
+            found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
+        }
         if found.is_none() {
             let next = if down {
                 (r.page + 1 < self.page_count()).then(|| (r.page + 1, 1.0))
@@ -1110,26 +1202,39 @@ impl DocEngine {
                 found = self.body_hit(p, x, ny)?.filter(moved);
             }
         }
-        // 줄 사이 빈 곳을 누르면 rhwp가 한 글자 옆을 주기도 한다. 개체가 든 문단에서 나갈 때는 찾은 줄의 가운데를 다시 본다.
-        if g.line.is_some() {
-            if let Some(cr) = found.as_ref().and_then(|c| c.rect) {
-                found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved).or(found);
-            }
+        if let (None, Some(cr)) = (&found, far) {
+            found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
         }
-        let to = match found {
-            Some(c) if self.accepts(&c.pos) => c.pos,
-            _ => pos.clone(),
+        // 줄 사이 빈 곳을 누르면 rhwp가 한 글자 옆을 주기도 한다. 찾은 줄의 가운데를 다시 본다.
+        if let Some(cr) = found.as_ref().and_then(|c| c.rect) {
+            found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved).or(found);
+        }
+        Ok(match found {
+            Some(c) if self.accepts(&c.pos) => (c.pos, Some(x), c.rect),
+            // 문서의 첫 줄 위와 끝 줄 아래는 문단의 처음과 끝이다(rhwp의 답과 같다).
+            _ => match aim().filter(|to| pos.cell.is_empty() && same_para(to, pos)) {
+                Some(edge) => (edge, Some(x), None),
+                None => (pos.clone(), Some(x), Some(r)),
+            },
+        })
+    }
+
+    /// `aim`이 다른 문단이나 칸이면 그 첫 줄(위로 가면 끝 줄)의 커서.
+    fn far_line(&self, pos: &TextPos, down: bool, aim: &dyn Fn() -> Option<TextPos>) -> Result<Option<CaretRect>, EngineError> {
+        let Some(to) = aim().filter(|to| self.accepts(to) && !same_para(to, pos)) else {
+            return Ok(None);
         };
-        Ok((to, Some(x)))
+        let offset = if down { 0 } else { char_len(para_text(&self.core, &to)?) };
+        Ok(self.geo(&with_leaf(&to, leaf(&to), offset))?.map(|g| g.rect))
     }
 
     /// 줄 처음·끝: 같은 줄 가운데 높이에서 칸이면 칸 왼쪽+1/오른쪽−1, 본문이면 x=0/쪽 너비로 히트 시험.
-    /// 결과가 같은 문단이 아니면 문단 처음/끝. 본 쪽을 함께 준다.
-    fn line_edge(&self, pos: &TextPos, end: bool) -> Result<(TextPos, Option<u32>), EngineError> {
+    /// 결과가 같은 문단이 아니면 문단 처음/끝. 본 쪽과 그 줄에서 본 커서를 함께 준다.
+    fn line_edge(&self, pos: &TextPos, end: bool) -> Result<(TextPos, Option<u32>, Option<CaretRect>), EngineError> {
         let len = char_len(para_text(&self.core, pos)?);
         let fallback = with_leaf(pos, leaf(pos), if end { len } else { 0 });
-        let Some(g) = self.geo(pos)? else {
-            return Ok((fallback, None));
+        let Some(g) = self.drawn(pos)? else {
+            return Ok((fallback, None, None));
         };
         let r = g.rect;
         let y = r.y + r.height / 2.0;
@@ -1143,14 +1248,13 @@ impl DocEngine {
             match g.cell_bounds {
                 Some((bx, _, bw, _)) if end => bx + bw - 1.0,
                 Some((bx, _, _, _)) => bx + 1.0,
-                None => return Ok((fallback, Some(r.page))),
+                None => return Ok((fallback, Some(r.page), None)),
             }
         };
-        let to = match self.body_hit(r.page, x, y)? {
-            Some(c) if same_container(&c.pos, pos) && leaf(&c.pos) == leaf(pos) => c.pos,
-            _ => fallback,
-        };
-        Ok((to, Some(r.page)))
+        Ok(match self.body_hit(r.page, x, y)? {
+            Some(c) if same_para(&c.pos, pos) => (c.pos, Some(r.page), c.rect),
+            _ => (fallback, Some(r.page), None),
+        })
     }
 
     /// 같은 컨테이너 안 글(문단 사이 `\n`, 탭 `\t`). `to`는 `from`의 컨테이너 안으로 잘린다.

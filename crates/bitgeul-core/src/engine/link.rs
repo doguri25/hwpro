@@ -31,7 +31,11 @@ impl DocEngine {
 
     /// 마크다운에서 그 점에 그려진 글자의 링크 번호(1부터).
     pub(crate) fn link_mark_at(&mut self, page: u32, x: f32, y: f32) -> Result<Option<u16>, EngineError> {
-        let Some(at) = self.hit(page, x, y)?.map(|c| c.pos) else { return Ok(None) };
+        // 마우스가 지나간 것이다. 커서가 선 줄은 그대로 둔다.
+        let seat = self.seat.take();
+        let hit = self.hit(page, x, y);
+        self.seat = seat;
+        let Some(at) = hit?.map(|c| c.pos) else { return Ok(None) };
         for from in [at.offset.checked_sub(1), Some(at.offset)].into_iter().flatten() {
             let one = FindRange { start: TextPos { offset: from, ..at.clone() }, end: TextPos { offset: from + 1, ..at.clone() } };
             let Some(link) = self.mark_of_char(&one.start).map(|m| m.link).filter(|l| *l > 0) else { continue };

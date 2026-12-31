@@ -316,6 +316,44 @@ fn wrapped_paragraph_keeps_its_lines() {
     }
 }
 
+/// 똑같은 줄이 여럿이거나 같은 글자가 많아 어디가 그대로인지 여러 가지로 볼 수 있을 때도, 손대지 않은 표기는 바이트까지 그대로다.
+#[test]
+fn repeated_text_keeps_its_notation_when_two_places_change() {
+    let e = env();
+    for (line, eol) in [
+        ("담당 &middot; 교무부", "<br>\n"),
+        ("담당 &middot; 교무부", "\\\n"),
+        ("담당 &middot; 교무부", "  \n"),
+        ("담당 &middot; 교무부", "\n"),
+        ("담당 &amp; 교무부", "<br>\n"),
+        ("담당 \\* 교무부", "<br>\n"),
+        ("담당 <https://a.kr> 교무부", "<br>\n"),
+    ] {
+        for n in [3, 4, 6] {
+            let src = format!("{}끝\n", format!("{line}{eol}").repeat(n));
+            let d = e.open(&src);
+            let len = (d.riches()[0].text.chars().count() as u32 - 1) / n as u32;
+            // 셋째 줄 끝, 그리고 첫 줄 앞.
+            d.ok(put(0, 3 * len - 1, "나"));
+            d.ok(put(0, 0, "새"));
+            let mut lines = vec![line.to_string(); n];
+            lines[0].insert(0, '새');
+            lines[2].push('나');
+            assert_eq!(d.save(), lines.iter().map(|l| format!("{l}{eol}")).collect::<String>() + "끝\n", "{line} {eol:?} {n}");
+            d.undo();
+            d.undo();
+            assert_eq!(d.save(), src);
+            e.m.close(&d.id).unwrap();
+        }
+    }
+    // 한 줄 안에서도 그렇다.
+    let d = e.open("가 &copy; 가격 100원 제목\n");
+    d.ok(del(0, 4, 11));
+    d.ok(put(0, 4, "새"));
+    d.ok(put(0, 1, " 끼움 "));
+    assert_eq!(d.save(), "가 끼움  &copy; 새 제목\n");
+}
+
 /// 한 문단의 떨어진 두 곳을 고쳐도 그 사이의 줄은 바이트까지 그대로다.
 #[test]
 fn lines_between_two_edits_keep_their_bytes() {

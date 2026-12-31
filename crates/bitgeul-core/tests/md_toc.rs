@@ -129,6 +129,43 @@ fn levels_follow_the_title_and_the_asked_depth() {
     d.saved("글\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다)\n\n## 가\n\n#### 나\n\n##### 다\n\n###### 라\n");
 }
 
+/// 마크다운의 목록은 세 겹까지만 고칠 수 있다. 더 깊이 물어도 세 수준까지 담고, 설명을 단 줄의 제목이 더 깊어지면 그 줄은 셋째 겹에 남는다.
+#[test]
+fn a_toc_goes_three_levels_deep() {
+    let e = env();
+    let heads = "## 가\n\n### 나\n\n#### 다\n\n##### 라\n\n###### 마\n\n## 바\n";
+    let three = format!("글\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다)\n- [바](#바)\n\n{heads}");
+    for depth in [4, 5, 7] {
+        let d = e.open_as(&format!("깊이 {depth}.md"), &format!("글\n\n{heads}"));
+        d.ok(toc(0, Some(depth), false));
+        d.saved(&three);
+        // 차례 안에서 물어도, 이어서 새로 고쳐도 그대로다.
+        d.ok(toc(1, Some(depth), false));
+        d.ok(toc(0, None, true));
+        d.saved(&three).undo().saved(&format!("글\n\n{heads}"));
+        settles(&e, &format!("있던 것 {depth}"), &format!("글\n\n- [가](#가)\n- [바](#바)\n\n{heads}"), Some(depth), &three);
+    }
+    let told = "글\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다)\n    - [라](#라 \"설명\")\n\n## 가\n\n### 나\n\n#### 다\n\n#### 라\n";
+    let lines = "- [가](#가)\n  - [나](#나)\n    - [다](#다)\n    - [라](#라 \"설명\")\n";
+    let same = |name: &str, src: &str, edits: &[Vec<EditCmd>], want: &str| assert_eq!(after(&e, name, src, edits), (want.to_owned(), want.to_owned()), "{name}");
+    let down = told.replace("#### 라", "##### 라");
+    settles(&e, "넷째 수준으로", &down, None, &down);
+    same("다른 제목도 고침", told, &[vec![kind(8, BlockKind::Heading(5))], vec![put(5, 0, "새 ")]], &lines.replace("[가](#가)", "[새 가](#새-가)"));
+    assert_eq!(after(&e, "글도 고침", told, &[vec![kind(8, BlockKind::Heading(5)), put(8, 0, "새 ")]]).0, lines.replace("[라](#라 ", "[새 라](#새-라 "));
+    // 셋째 겹보다 깊은 바깥 제목은 함께 담지 않는다.
+    let fifth = format!("글\n\n- [가](#가)\n  - [마](#마 \"설명\")\n- [바](#바)\n\n{heads}");
+    let want = format!("글\n\n- [가](#가)\n  - [나](#나)\n    - [다](#다)\n    - [마](#마 \"설명\")\n- [바](#바)\n\n{heads}");
+    settles(&e, "다섯째 수준", &fifth, None, &want);
+    settles(&e, "얕게 물음", &fifth, Some(1), &want);
+    // 설명을 단 문서의 이름이 맨 바깥이면 그 아래로 두 수준이다.
+    let heads = "# 이름\n\n## 가\n\n### 나\n\n#### 다\n";
+    let named = "- [이름](#이름 \"말\")\n  - [가](#가)\n";
+    for depth in [None, Some(3), Some(4)] {
+        let want = if depth.is_none() { named.to_owned() } else { format!("{named}    - [나](#나)\n") };
+        settles(&e, &format!("문서의 이름 {depth:?}"), &format!("{named}\n{heads}"), depth, &format!("{want}\n{heads}"));
+    }
+}
+
 #[test]
 fn refresh_touches_only_changed_lines() {
     let e = env();
@@ -623,6 +660,48 @@ fn same_named_headings_keep_their_own_descriptions() {
     settles(&e, "하나만 남음", &gone, None, &format!("글\n\n- [개요](#개요 \"둘\")\n- [끝](#끝)\n\n{heads}"));
 }
 
+/// 글이 번호로 끝나는 제목(`개요 1`)의 이름은 이름이 같은 제목들의 번호(`#개요-1`)와 섞인다. 그것이 달라져도 설명은 저마다의 제목을 따라간다.
+#[test]
+fn headings_that_end_in_a_number_keep_their_own_descriptions() {
+    let e = env();
+    let doc = |lines: &[&str], heads: &[&str]| format!("글\n\n{}\n\n{}", lines.join("\n"), heads.iter().map(|h| format!("## {h}\n\n글\n")).collect::<Vec<_>>().join("\n"));
+    let same = |name: &str, src: &str, edits: &[Vec<EditCmd>], want: &[&str]| {
+        let (now, later) = after(&e, name, src, edits);
+        let want: String = want.iter().map(|l| format!("{l}\n")).collect();
+        assert_eq!(now, want, "{name}");
+        assert_eq!(later, want, "{name}: 다시 연 뒤");
+    };
+    let one = ["개요", "개요 1", "개요"];
+    let three = doc(&["- [개요](#개요 \"하나\")", "- [개요 1](#개요-1 \"하나1\")", "- [개요](#개요-2 \"둘\")"], &one);
+    let bare = doc(&["- [개요](#개요)", "- [개요 1](#개요-1 \"하나1\")", "- [개요](#개요-2)"], &one);
+    let bold = doc(&["- [개요](#개요)", "- [**개요 1**](#개요-1)", "- [개요](#개요-2)"], &one);
+    let new = || vec![put(6, 0, "새 ")];
+    same("모두 설명", &three, &[new()], &["- [개요](#개요 \"하나\")", "- [새 개요 1](#새-개요-1 \"하나1\")", "- [개요](#개요-1 \"둘\")"]);
+    same("가운데만 설명", &bare, &[new()], &["- [개요](#개요)", "- [새 개요 1](#새-개요-1 \"하나1\")", "- [개요](#개요-1)"]);
+    same("굵게만", &bold, &[new()], &["- [개요](#개요)", "- **[새 개요 1](#새-개요-1)**", "- [개요](#개요-1)"]);
+    same("뒤에 붙임", &three, &[vec![put(6, 4, "장")]], &["- [개요](#개요 \"하나\")", "- [개요 1장](#개요-1장 \"하나1\")", "- [개요](#개요-1 \"둘\")"]);
+    same("처음 것을 고침", &three, &[vec![put(4, 0, "새 ")]], &["- [새 개요](#새-개요 \"하나\")", "- [개요 1](#개요-1 \"하나1\")", "- [개요](#개요 \"둘\")"]);
+    same("끝의 것을 고침", &three, &[vec![put(8, 0, "새 ")]], &["- [개요](#개요 \"하나\")", "- [개요 1](#개요-1 \"하나1\")", "- [새 개요](#새-개요 \"둘\")"]);
+    same("되돌려 고침", &three, &[new(), vec![toc(0, None, true)], vec![EditCmd::DeleteRange { from: pos(6, 0), to: pos(6, 2) }]], &["- [개요](#개요 \"하나\")", "- [개요 1](#개요-1 \"하나1\")", "- [개요](#개요-2 \"둘\")"]);
+    // 지운 제목의 줄만 사라진다.
+    for (name, edit) in [("본문으로", kind(6, BlockKind::Body)), ("지움", EditCmd::DeleteRange { from: pos(5, 1), to: pos(6, 4) })] {
+        assert_eq!(after(&e, name, &three, &[vec![edit]]).0, "- [개요](#개요 \"하나\")\n- [개요](#개요-1 \"둘\")\n", "{name}");
+    }
+    let four = doc(&["- [붙임](#붙임 \"가\")", "- [붙임 1](#붙임-1 \"나\")", "- [붙임 2](#붙임-2 \"다\")", "- [붙임](#붙임-3 \"라\")"], &["붙임", "붙임 1", "붙임 2", "붙임"]);
+    same("붙임 1", &four, &[vec![put(7, 0, "새 ")]], &["- [붙임](#붙임 \"가\")", "- [새 붙임 1](#새-붙임-1 \"나\")", "- [붙임 2](#붙임-2 \"다\")", "- [붙임](#붙임-1 \"라\")"]);
+    same("붙임 둘 다", &four, &[vec![put(7, 0, "새 ")], vec![put(9, 0, "새 ")]], &["- [붙임](#붙임 \"가\")", "- [새 붙임 1](#새-붙임-1 \"나\")", "- [새 붙임 2](#새-붙임-2 \"다\")", "- [붙임](#붙임-1 \"라\")"]);
+    let table = doc(&["- [표](#표 \"가\")", "- [표 2](#표-2 \"나\")", "- [표](#표-1 \"다\")", "- [표](#표-3 \"라\")"], &["표", "표 2", "표", "표"]);
+    same("표 2", &table, &[vec![put(7, 0, "새 ")]], &["- [표](#표 \"가\")", "- [새 표 2](#새-표-2 \"나\")", "- [표](#표-1 \"다\")", "- [표](#표-2 \"라\")"]);
+    // 앞에 이름이 같은 제목이 새로 와도 그렇다.
+    let two = doc(&["- [개요](#개요 \"하나\")", "- [개요 1](#개요-1 \"하나1\")"], &["개요", "개요 1"]);
+    let (now, _) = after(&e, "앞에 새로 넣음", &two, &[new_head(3, 4, "개요")]);
+    assert_eq!(now, "- [개요](#개요)\n- [개요](#개요-1 \"하나\")\n- [개요 1](#개요-1-1 \"하나1\")\n");
+    // 번호로 끝나는 제목의 줄만 있는 차례.
+    let only = doc(&["- [개요 1](#개요-1 \"하나1\")"], &one);
+    let (now, _) = after(&e, "그 줄만", &only, &[vec![put(4, 0, "새 ")]]);
+    assert_eq!(now, "- [개요](#개요)\n- [새 개요 1](#새-개요-1 \"하나1\")\n- [개요](#개요-1)\n");
+}
+
 /// 줄의 글 앞에서 친 Enter로 생긴 빈 줄을 지울 때, 그 뒤의 줄은 받은 바이트 그대로 남는다.
 #[test]
 fn the_line_after_a_split_off_blank_keeps_its_bytes() {
@@ -1104,7 +1183,7 @@ fn slugs(heads: &[(u8, String)]) -> Vec<String> {
     used
 }
 
-/// 제목들을 `depth`까지 담은 차례. `told`는 설명이 있던 줄이 가리킨 이름들로, 그 제목은 더 깊거나 문서의 이름이어도 남는다.
+/// 제목들을 `depth`까지 담은 차례. `told`는 설명이 있던 줄이 가리킨 이름들로, 그 제목은 더 깊거나 문서의 이름이어도 남는다(셋째 겹까지).
 fn wanted(heads: &[(u8, String)], depth: u8, told: &[&str]) -> Vec<Line> {
     let all: Vec<(u8, String, String)> = heads.iter().zip(slugs(heads)).filter(|(_, s)| !s.is_empty()).map(|((l, t), s)| (*l, label(t), s)).collect();
     let title = all.first().is_some_and(|h| h.0 == 1) && all.iter().filter(|h| h.0 == 1).count() == 1;
@@ -1114,11 +1193,12 @@ fn wanted(heads: &[(u8, String)], depth: u8, told: &[&str]) -> Vec<Line> {
     for (level, text, slug) in all.into_iter().skip(usize::from(title && !named)) {
         path.retain(|p| p.0 < level);
         path.push((level, lines.len()));
-        keep.push(path.len() as u8 <= depth + u8::from(named));
+        keep.push(path.len() as u8 <= (depth + u8::from(named)).min(3));
         if told.contains(&slug.as_str()) {
-            path.iter().for_each(|p| keep[p.1] = true);
+            path.iter().take(3).for_each(|p| keep[p.1] = true);
+            *keep.last_mut().unwrap() = true;
         }
-        lines.push((path.len() as u8, text, format!("#{slug}")));
+        lines.push((path.len().min(3) as u8, text, format!("#{slug}")));
     }
     lines.into_iter().zip(keep).filter(|l| l.1).map(|l| l.0).collect()
 }
