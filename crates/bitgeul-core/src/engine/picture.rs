@@ -621,6 +621,16 @@ fn shift_after_delete(core: &mut DocumentCore, r: &PicRef, end_before: Option<i3
     core.refresh_section_native(r.section as usize).map_err(rhwp_err("그림 지우기: 구역 다시 맞추기"))
 }
 
+/// 개체를 지운 문단에 다른 개체가 남아 있으면 글자를 칠 때와 같은 길로 줄을 다시 잰다. rhwp의 지우기는 그런 문단에서 첫 줄의 높이만 남은 개체에 맞추어, 글이
+/// 지운 개체를 셈한 채 일찍 꺾이고 뒤 줄은 높은 채로 남는다.
+fn measure_rest(core: &mut DocumentCore, r: &PicRef) -> Result<(), EngineError> {
+    let high = |c: &Control| matches!(c, Control::Picture(_) | Control::Shape(_) | Control::Equation(_));
+    if !host_para(core, r.section, r.para, &r.cell).is_some_and(|p| p.controls.iter().any(high)) {
+        return Ok(());
+    }
+    note_make::reflow(core, &TextPos { section: r.section, para: r.para, offset: 0, cell: r.cell.clone() })
+}
+
 /// 배치 바꾸기 속성(계획 "배치 표"). `from`이 글자처럼이고 `to`가 떠 있는 배치면 지금 쪽 위 자리를 오프셋으로 준다
 /// (본문: 쪽 기준, 쪽 개체 목록 네모 x·y px × 75. 칸: 기준은 그대로, 오프셋 0). 오프셋을 준 값을 돌려준다.
 fn placement_props(
@@ -796,6 +806,7 @@ pub(crate) fn exec_cmd(
             if let Err(e) = touch(core, journal, target.section, target.para)
                 .and_then(|()| delete(core, target))
                 .and_then(|()| shift_after_delete(core, target, end_before))
+                .and_then(|()| measure_rest(core, target))
             {
                 core.discard_delete_fragment_native(frag);
                 return Err(e);

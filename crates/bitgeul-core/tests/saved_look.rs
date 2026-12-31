@@ -1532,6 +1532,74 @@ fn a_table_with_a_negative_margin_does_not_stop_the_editor() {
     }
 }
 
+/// 한 문단에 글자처럼 놓은 그림이 여럿일 때 하나를 지운다. 줄이 지운 그림을 셈한 채 남아 화면의 글이 일찍 꺾이고 줄이 높은 채였다. 글자를 칠 때처럼 다시 재어
+/// 줄바꿈과 뒤 문단의 자리가 저장본과 같아야 한다.
+#[test]
+fn deleting_one_of_the_inline_pictures_measures_the_lines_again() {
+    let mut bad = Vec::new();
+    for (format, blank) in blanks() {
+        for size in [(6_000, 6_000), (18_000, 9_000), (3_000, 800)] {
+            // 그림을 놓을 글자 자리(뒤에서부터 넣는다).
+            for (case, places) in [("앞에 둘", vec![0, 0]), ("앞과 가운데", vec![20, 0]), ("셋", vec![40, 20, 0]), ("앞에 셋", vec![0, 0, 0]), ("글 없이 둘", vec![0, 0])] {
+                for gone in 0..places.len() {
+                    for spot in ["본문", "다시 열어", "칸"] {
+                        one_picture_gone(&format!("{format} {size:?} {case} {gone}번 {spot}"), &blank, size, &places, gone, spot, case == "글 없이 둘", &mut bad);
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}곳\n{}", bad.len(), bad.join("\n"));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn one_picture_gone(name: &str, blank: &[u8], size: (u32, u32), places: &[u32], gone: usize, spot: &str, empty: bool, bad: &mut Vec<String>) {
+    let mut d = Doc::open(blank);
+    let line = if empty { "" } else { LONG };
+    d.lines([SHORT, if spot == "칸" { "" } else { line }, SHORT, LONG, SHORT]);
+    let mut head = at(1, 0);
+    if spot == "칸" {
+        d.run(EditCmd::TableCreate { at: at(1, 0), rows: 2, cols: 1 });
+        head.cell = vec![CellStep { control: 0, cell: 0, para: 0 }];
+        if !empty {
+            d.run(EditCmd::InsertText { at: head.clone(), text: LONG.into() });
+        }
+    }
+    let there = |offset: u32| TextPos { offset, ..head.clone() };
+    for place in places {
+        let picture = d.e.put_picture(png_bytes(40, 40)).unwrap().name;
+        d.run(EditCmd::InsertPicture { at: there(*place), name: picture, width: Some(size.0), height: Some(size.1), placement: Placement::Inline });
+    }
+    if spot == "다시 열어" {
+        d = Doc::open(&marked::save(&mut d.e).unwrap());
+    }
+    let lines = |d: &Doc| {
+        let p = &d.e.core_for_test().document().sections[0].paragraphs[1];
+        let p = match p.controls.first() {
+            Some(rhwp::model::control::Control::Table(t)) if spot == "칸" => &t.cells[0].paragraphs[0],
+            _ => p,
+        };
+        (p.line_segs.iter().map(|l| (l.text_start, l.vertical_pos, l.line_height, l.segment_width)).collect::<Vec<_>>(), rows(&d.e))
+    };
+    let before = lines(&d);
+    d.run(EditCmd::DeletePicture { target: PicRef { section: 0, para: 1, cell: head.cell.clone(), control: gone as u32 } });
+    // 칸에서는 글자를 쳐도 1px쯤 어긋나는 데가 있어(반올림) 줄만 본다.
+    if spot != "칸" {
+        d.beside(name, false, bad);
+    }
+    // 글자 하나를 치고 지우면 줄을 새로 잰다. 그림을 지운 뒤의 줄이 그것과 같아야 한다.
+    let after = lines(&d);
+    d.run(EditCmd::InsertText { at: there(0), text: "가".into() });
+    d.run(EditCmd::DeleteRange { from: there(0), to: there(1) });
+    if lines(&d) != after {
+        bad.push(format!("{name}: 새로 잰 줄 {:?}, 지운 뒤 {:?}", lines(&d).0, after.0));
+    }
+    (0..3).for_each(|_| drop(d.e.undo(d.now).unwrap().unwrap()));
+    if lines(&d) != before {
+        bad.push(format!("{name}: 되돌린 줄 {:?}, 지우기 전 {:?}", lines(&d).0, before.0));
+    }
+}
+
 /// 한/글이 줄을 적은 hwp에 표나 글자처럼 놓는 그림을 넣는다. 새로 잰 줄의 표지는 저장본에 남지 않는데, 표지가 있으면 rhwp가 새 표의 칸 높이를 달리 세고
 /// 그림이 든 문단에서는 병합이 줄을 뺀다.
 #[test]
