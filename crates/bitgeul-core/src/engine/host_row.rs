@@ -24,6 +24,7 @@ use super::cell_frames::CellFrames;
 use super::deco;
 use super::edit::{rhwp_err, start_pos};
 use super::error::EngineError;
+use super::flow;
 use super::format::{seg_end, shift_following, Frame};
 use super::journal::{EditJournal, JournalSnapshot, Origin};
 use super::note_make;
@@ -57,6 +58,8 @@ pub(crate) struct Before {
     tall: Vec<Tall>,
     /// 명령이 가리킨 문단들의 줄(`band::keep_own`).
     own: Vec<(TextPos, Frame)>,
+    /// 고칠 구역의 줄마다의 자리(`flow.rs`).
+    flow: Vec<flow::Kept>,
 }
 
 /// 명령들이 가리키는 문단.
@@ -77,6 +80,7 @@ fn stood(core: &DocumentCore, section: u32) -> Vec<Stood> {
 impl Before {
     pub(crate) fn of<'a>(core: &DocumentCore, journal: &EditJournal, reach: &[u32], cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
         let map = journal.snapshot(reach);
+        let flow = reach.iter().filter_map(|s| flow::Kept::of(core, journal, *s)).collect();
         let pages = Pages::of(core, journal, reach, cmds.clone());
         let bands = Beside::of(core, cmds.clone());
         let tall = Tall::of(core, cmds.clone());
@@ -94,7 +98,7 @@ impl Before {
         sections.sort_unstable();
         sections.dedup();
         let stood = sections.into_iter().map(|s| (s, stood(core, s))).collect();
-        Before { map, rows, stood, bands, marks, pages, cells, tall, own }
+        Before { map, rows, stood, bands, marks, pages, cells, tall, own, flow }
     }
 
     /// 이 요청이 시작할 때 이어 넣던 자리.
@@ -111,14 +115,15 @@ impl Before {
             objects: cmds.clone().into_iter().any(|c| is_picture_cmd(c) || note_make::is_note_cmd(c)),
             tables: cmds.clone().into_iter().filter(|c| is_table_cmd(c) && !matches!(c, EditCmd::TableCreate { .. } | EditCmd::TablePasteNew { .. })).map(host_pos).map(|at| (at.section, at.para, None)).collect(),
         };
+        let flow = self.flow.iter().filter_map(|k| k.watch(core)).collect();
         if self.rows.is_empty() {
-            return Watch { own, bands, marks, pages: self.pages.clone(), tall: self.tall.clone(), ..Watch::default() };
+            return Watch { own, bands, marks, pages: self.pages.clone(), tall: self.tall.clone(), flow, ..Watch::default() };
         }
         let reaches = |c: &&EditCmd| !deco::only(c) && (note_make::is_note_cmd(c) || in_table(core, &host_pos(c)));
         let mut cells: Vec<TextPos> = cmds.into_iter().filter(reaches).map(host_pos).collect();
         cells.dedup_by_key(|at| (at.section, at.para));
         let rows = self.rows.iter().filter(|r| cells.iter().any(|at| r.holds(at)));
-        Watch { rows: rows.filter_map(|r| Seen::of(core, r.clone(), None)).collect(), lost: false, bands, marks, pages: self.pages.clone(), tall: self.tall.clone(), own }
+        Watch { rows: rows.filter_map(|r| Seen::of(core, r.clone(), None)).collect(), lost: false, bands, marks, pages: self.pages.clone(), tall: self.tall.clone(), own, flow }
     }
 
     /// 역연산을 모두 한 뒤에 부른다. 적어 둔 값을 그대로 놓으므로 배치 끝에서 맞출 것이 없다.
@@ -173,12 +178,17 @@ impl Before {
                 eprintln!("빛글: 개체가 든 문단의 표지 되돌리기 실패: {e}");
             }
         }
+        for flow in &self.flow {
+            if let Err(e) = flow.put(core) {
+                eprintln!("빛글: 쪽의 자리 되돌리기 실패: {}", e.detail);
+            }
+        }
     }
 }
 
 impl From<JournalSnapshot> for Before {
     fn from(map: JournalSnapshot) -> Before {
-        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), marks: Vec::new(), pages: Pages::default(), cells: CellFrames::default(), tall: Vec::new(), own: Vec::new() }
+        Before { map, rows: Vec::new(), stood: Vec::new(), bands: Vec::new(), marks: Vec::new(), pages: Pages::default(), cells: CellFrames::default(), tall: Vec::new(), own: Vec::new(), flow: Vec::new() }
     }
 }
 
@@ -198,6 +208,8 @@ pub(crate) struct Watch {
     /// 요청이 고칠, 글자처럼 놓인 표가 있는 본문 문단들.
     tall: Vec<Tall>,
     own: Own,
+    /// 배치를 시작하기 전의 줄들(`flow.rs`).
+    flow: Vec<flow::Was>,
 }
 
 /// 요청의 명령이 가리키는 문단들(`band::keep_own`).
@@ -212,10 +224,10 @@ struct Own {
 
 impl Watch {
     /// `at`에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것. `held`는 조합을 시작하기 전의 표들이다.
-    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>) -> Watch {
+    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>, flow: Option<&flow::Kept>) -> Watch {
         let row = HostRow::of(core, at).filter(|_| in_table(core, at));
         let bands = beside.and_then(|b| b.watch(core)).into_iter().collect();
-        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect(), own: Own::default() }
+        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect(), own: Own::default(), flow: flow.and_then(|f| f.watch(core)).into_iter().collect() }
     }
 
     /// 명령을 하기 전에 부른다.
@@ -619,7 +631,7 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     watch.rows.retain(|r| !journal.refolded(r.row.section) && edited(r.row.section));
     let bands = std::mem::take(&mut watch.bands);
     for band in bands.iter().filter(|b| !journal.refolded(b.section())) {
-        match band.settle(core) {
+        match band.settle(core, watch.flow.iter().any(|f| f.section() == band.section())) {
             Ok(changed) => watch.lost |= changed,
             // 글은 이미 들어갔다. 줄만 rhwp가 잰 대로 남는다.
             Err(e) => eprintln!("빛글: 그림 옆 줄 맞추기 실패: {}", e.detail),
@@ -653,6 +665,10 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
         let near: Vec<_> = bands.iter().map(Watched::reach).collect();
         done = like_saved::count_as_saved(core, journal, &own.paras, &near);
     }
+    if done.is_ok() {
+        done = flow::settle(core, journal, &watch.flow);
+    }
+    watch.flow.clear();
     journal.watch = watch;
     done
 }

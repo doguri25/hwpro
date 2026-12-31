@@ -159,7 +159,9 @@ impl DocEngine {
             let mut lines = LinesOut::new(&mut core);
             // 세로 자리는 쪽마다 다시 시작하게 적는다. 손대지 않은 구역과, 쌓인 채 온 줄이 그대로인 구역은 받은 바이트 그대로다.
             let journal = &self.journal;
-            let ours = |s: u32, sec: &Section| journal.section(s).is_some() && journal.piled.get(&s) != Some(&page_lines::print(sec));
+            // 고칠 때마다 되감아 둔 구역(`flow.rs`)은 화면에 보이는 자리 그대로 적는다.
+            let flows = |s: u32| journal.turns.contains_key(&s) && !journal.refolded(s);
+            let ours = |s: u32, sec: &Section| journal.section(s).is_some() && !flows(s) && journal.piled.get(&s) != Some(&page_lines::print(sec));
             let mut paged = PerPage::new(&mut lines, ours);
             let mut spelled = Spelled::new(&mut paged, self.format);
             let mut hidden = TagsHidden::new(&mut spelled, self.format == DocFormat::Hwp);

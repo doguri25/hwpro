@@ -542,7 +542,8 @@ impl Watched {
     }
 
     /// 개체 옆의 줄을 맞춘다. 바꾼 것이 있거나 쪽을 나누어 보았으면 `true`를 돌려준다. 개체나 표를 놓은 뒤면 rhwp가 놓은 줄과 견주어 고른다.
-    pub(super) fn settle(&self, core: &mut DocumentCore) -> Result<bool, EngineError> {
+    /// `flows`는 배치 끝에서 쪽을 다시 정하는 구역인가이다(`flow.rs`).
+    pub(super) fn settle(&self, core: &mut DocumentCore, flows: bool) -> Result<bool, EngineError> {
         let Some(weigh) = self.weigh else { return self.fit(core) };
         let (s, first) = (self.section as usize, self.first as usize);
         let frames = |core: &DocumentCore| core.document().sections[s].paragraphs[first..].iter().map(Frame::of).collect::<Vec<_>>();
@@ -557,8 +558,8 @@ impl Watched {
         let (mine, pages) = (self.clash(core)?, core.page_count());
         put_frames(core, s, first, &theirs)?;
         let rhwp = self.clash(core)?;
-        // 쪽 수가 달라지는 자리에서는 저장본을 다시 열었을 때 쪽이 달리 갈리는 문서가 있다.
-        let as_many = pages == core.page_count();
+        // 쪽 수가 달라지는 자리에서는 저장본을 다시 열었을 때 쪽이 달리 갈리는 문서가 있다. 쪽을 다시 정하는 구역은 쪽마다 되감겨 저장되므로 그렇지 않다.
+        let as_many = flows || pages == core.page_count();
         // 크게 나아지면 한 가지가 조금 더 겹치는 것(그림 끝이 표에 1px 닿는 따위)은 견딘다.
         let give = SLACK.max((rhwp.iter().sum::<f64>() - mine.iter().sum::<f64>()) / 10.0);
         let no_worse = as_many && mine.iter().zip(&rhwp).all(|(a, b)| *a <= b + give);
