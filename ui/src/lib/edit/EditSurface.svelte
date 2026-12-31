@@ -845,12 +845,11 @@
         });
     };
     /**
-     * 되돌린 직후라 표 목록이 아직 옛것이면, 끌기가 칸을 넘었는지 새 목록이 온 뒤 줄의 제 차례에 정한다. 그동안의 끌기는 마지막 점만
-     * 보고, 뒤에 누른 글쇠는 그 뒤에 듣는다. 목록이 끝내 오지 않았는데 끈 두 점이 한 칸(이나 표 밖)이 아니면 글도 고르지 않고
+     * 되돌리거나 줄·칸을 넣은 직후라 표 목록이 아직 옛것이면, 끌기가 칸을 넘었는지 새 목록이 온 뒤 줄의 제 차례에 정한다. 그때까지의
+     * 끌기는 마지막 점만 보고(`awaited`), 뒤에 누른 글쇠는 그 뒤에 듣는다. 목록이 끝내 오지 않았는데 끈 두 점이 한 칸(이나 표 밖)이 아니면 글도 고르지 않고
      * 알린다: 뒤에 누른 Delete가 고르지도 않은 글을 지운다.
      */
     const dragLater = (from: Point, to: PointerIntent) => {
-      if (awaited) return void (awaited.to = to);
       const [ts, ed, mine] = [tables!, editor, (awaited = { to })];
       const n = ts.moment();
       let words = true;
@@ -891,6 +890,7 @@
         footerPress = null;
       }
       dragging = true;
+      if (awaited) return void (awaited.to = i);
       const how = tables?.dragTo(i.page, i.x, i.y);
       if (how && typeof how !== 'string') return dragLater(how, i);
       if (how === 'cells') {

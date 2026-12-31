@@ -510,6 +510,31 @@ describe('줄의 제 차례에 볼 칸 고르기', () => {
     expect(await known).toBe(true);
   });
 
+  test('칸을 넣은 답이 누른 뒤에 와도, 새 목록이 오면 끌어 칸을 고른다', async () => {
+    for (const nested of [false, true]) {
+      const { s } = await sample(nested);
+      const t = s.items.get(0)!.find((x) => x.depth === (nested ? 1 : 0))!;
+      const [from, to] = [center(t.cells[0]), center(t.cells.find((c) => c.row === 1 && c.col === 1)!)];
+      s.press(0, from.x, from.y);
+      expect(s.dragTo(0, from.x + 1, from.y)).toBe('text');
+      const caret = { pos: t.cells[0].start, rect: null };
+      s.follow([{ kind: 'TableInsertCol', table: t.at, col: 0, right: true }], { caret, cells: null, skipped: 0 } as unknown as EditResult);
+      expect(s.dragTo(0, to.x, to.y)).toEqual({ page: 0, ...from });
+      s.reload();
+      await wait();
+      expect([s.stale, s.dragTo(0, to.x, to.y), s.selection?.table]).toEqual([false, 'cells', t.at]);
+      s.clear();
+      // 미뤄 둔 끌기가 칸을 골랐으면, 이어서 누른 칸으로 돌아와도 칸 고르기다.
+      s.press(0, from.x, from.y);
+      s.follow([{ kind: 'TableInsertCol', table: t.at, col: 0, right: true }], { caret, cells: null, skipped: 0 } as unknown as EditResult);
+      const pressed = s.dragTo(0, to.x, to.y) as { page: number; x: number; y: number };
+      s.reload();
+      await wait();
+      expect(s.chooseDrag(s.moment(), pressed, { page: 0, ...to })).toEqual(t.cells[0].start);
+      expect([s.dragTo(0, from.x + 1, from.y), s.selection?.range]).toEqual(['cells', { top: 0, left: 0, bottom: t.cells[0].rowSpan - 1, right: t.cells[0].colSpan - 1 }]);
+    }
+  });
+
   test('표 위에 놓인 글상자를 누르면 칸을 끌어 고르지 않는다', async () => {
     const cells = [0, 1, 2].flatMap((r) => [0, 1].map((c) => box(r, c, r * 20)));
     const item = piece(0, cells, { over: [[150, 5, 80, 10]] });
