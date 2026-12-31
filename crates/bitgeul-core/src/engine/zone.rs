@@ -125,7 +125,7 @@ fn locate<'a>(core: &'a DocumentCore, pos: &TextPos) -> Result<(Zone, &'a [Parag
 }
 
 /// 다단이 있는 구역인가.
-fn has_columns(section: &Section) -> bool {
+pub(super) fn has_columns(section: &Section) -> bool {
     section.paragraphs.iter().flat_map(|p| &p.controls).any(|c| matches!(c, Control::ColumnDef(d) if d.column_count > 1))
 }
 

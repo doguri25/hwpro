@@ -63,6 +63,7 @@ mod memo_change;
 mod memo_make;
 pub(crate) mod note_make;
 pub(crate) mod page_break;
+pub(crate) mod page_lines;
 mod page_fit;
 pub(crate) mod page_number;
 pub(crate) mod page_setup;
@@ -1501,6 +1502,7 @@ impl DocEngine {
             self.journal.flat = (0..b.notes.len() as u32).filter(|s| b.drops_lines(*s)).collect();
             self.journal.lined = like_saved::lined(self.core.document());
             self.journal.came = if self.format == DocFormat::Hwpx { like_saved::came(self.core.document(), &self.journal.lined).into() } else { Default::default() };
+            self.journal.piled = page_lines::piled(&self.core);
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]
