@@ -50,6 +50,23 @@ struct Row {
     sides: (f64, f64),
 }
 
+/// 들어설 줄: 거기 선 자리와, 그 줄의 쪽과 위아래와 좌우.
+struct Line {
+    to: Place,
+    page: u32,
+    top: f64,
+    bottom: f64,
+    sides: (f64, f64),
+}
+
+/// 떠 있는 표가 한 쪽에서 차지하는 곳.
+struct Held {
+    page: u32,
+    top: f64,
+    bottom: f64,
+    sides: (f64, f64),
+}
+
 fn rows(g: &ParaGlyphs) -> Vec<Row> {
     let row = |(index, (left, top, right, bottom))| Some(Row { index, start: g.row_ends(index)?.0, area: g.area_of(index), top, bottom, sides: (left, right) });
     g.rows().enumerate().filter_map(row).collect()
@@ -143,7 +160,7 @@ impl DocEngine {
     /// rhwp가 `from`의 위아래로 준 `to`를 쓰지 않고 `step_in_order`로 정할 것인가.
     pub(super) fn crosses_table(&self, from: &TextPos, to: &TextPos) -> bool {
         if from.cell.is_empty() && to.cell.is_empty() {
-            return !same_para(from, to) && self.hosts_table(from);
+            return self.hosts_table(from) || self.hosts_table(to);
         }
         if same_para(from, to) {
             return false;
@@ -271,13 +288,13 @@ impl Walk<'_> {
         ParaGlyphs::read(tree.as_deref()?, page, at, para)
     }
 
-    /// 문단 `at`에서 `from` 너머의 첫 줄이나 표로 간다. `from`이 없으면 그 문단에 들어서는 것이다. 표와 나란한 줄보다 표가 먼저다.
+    /// 문단 `at`에서 `from` 너머의 첫 줄이나 표로 간다. `from`이 없으면 그 문단에 들어서는 것이다. 글자처럼 놓인 표는 그 줄보다 먼저다.
     fn go_on(&self, at: &TextPos, from: Option<&From>) -> Option<Place> {
         let para = self.doc.para_at(at)?;
         let mut held = tables(para).peekable();
         // 넓힐 때 표는 글과 함께 통째로 지난다. 표만 든 문단에는 한 번 선다.
         if self.extend || held.peek().is_none() {
-            return self.enter_line(at, para, from).map(|(to, ..)| to);
+            return self.enter_line(at, para, from).map(|l| l.to);
         }
         // 글 없이 표만 든 문단에는 서지 않는다. 거기 선 커서는 표의 왼쪽 위나(글자처럼 놓인 표면) 왼쪽 아래에 있다. 아래는 늘 표 속이다.
         let bare = para.text.is_empty();
@@ -294,9 +311,48 @@ impl Walk<'_> {
         if !self.down {
             near.reverse();
         }
-        let first = |edge: &(u32, f64)| line.as_ref().is_none_or(|(_, page, top, bottom)| reached(!self.down, *edge, (*page, if self.down { *bottom - 1.0 } else { *top + 1.0 })));
-        let table = near.iter().filter(|(_, edge)| first(edge)).find_map(|(i, _)| self.enter_table(at, *i));
-        table.or(line.map(|(to, ..)| to))
+        let first = |edge: &(u32, f64)| line.as_ref().is_none_or(|l| reached(!self.down, *edge, (l.page, if self.down { l.bottom - 1.0 } else { l.top + 1.0 })));
+        let mut ahead: Vec<u32> = near.iter().filter(|(_, edge)| first(edge)).map(|(i, _)| *i).collect();
+        // 떠 있는 표 옆에는 글이 흐르거나 다른 표가 놓인다. 나란한 것 가운데서는 가로 자리에 가까운 것으로 간다.
+        let text = line.as_ref().filter(|_| !para.text.trim().is_empty());
+        if let Some(lead) = ahead.first().filter(|_| near.len() > 1 || text.is_some()).and_then(|i| self.float_at(at, *i)) {
+            let along = |page: u32, top: f64, bottom: f64| page == lead.page && top < lead.bottom - 1.0 && lead.top < bottom - 1.0;
+            let held = near.iter().filter_map(|(i, _)| self.float_at(at, *i).filter(|h| along(h.page, h.top, h.bottom)).map(|h| (gap(self.x, h.sides), *i)));
+            let mut beside: Vec<(f64, u32)> = held.collect();
+            beside.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let nearest = beside.first().map_or(f64::MAX, |b| b.0);
+            if text.is_some_and(|l| along(l.page, l.top, l.bottom) && gap(self.x, l.sides) < nearest) {
+                return line.map(|l| l.to);
+            }
+            ahead.retain(|i| beside.iter().all(|(_, b)| b != i));
+            ahead.splice(..0, beside.into_iter().map(|(_, i)| i));
+        }
+        ahead.into_iter().find_map(|i| self.enter_table(at, i)).or(line.map(|l| l.to))
+    }
+
+    /// 떠 있는 표가 가는 쪽의 끝 행이 놓인 쪽에서 차지하는 곳. 글자처럼 놓인 표면 None. 표가 쪽을 넘으면 그 쪽의 남은 곳을 모두 차지한다.
+    fn float_at(&self, host: &TextPos, control: u32) -> Option<Held> {
+        let table = table_of(self.doc.para_at(host)?, control).filter(|t| !t.common.treat_as_char)?;
+        let bounds = |row: u16| {
+            let cells = (0u32..).zip(&table.cells).filter(move |(_, c)| (c.row..c.row + c.row_span.max(1)).contains(&row));
+            cells.filter_map(|(i, _)| self.doc.geo(&inside(host, control, i, 0)).ok()?.and_then(|g| Some((g.rect.page, g.cell_bounds?))))
+        };
+        let last = table.row_count.checked_sub(1)?;
+        let (near, far) = if self.down { (0, last) } else { (last, 0) };
+        let mut held: Option<Held> = None;
+        for (page, (x, y, width, height)) in bounds(near).chain(bounds(far)) {
+            let (left, right, top, bottom) = (f64::from(x), f64::from(x + width), f64::from(y), f64::from(y + height));
+            match &mut held {
+                None => held = Some(Held { page, top, bottom, sides: (left, right) }),
+                Some(h) if h.page == page => {
+                    (h.top, h.bottom) = (h.top.min(top), h.bottom.max(bottom));
+                    h.sides = (h.sides.0.min(left), h.sides.1.max(right));
+                }
+                Some(h) if self.down => h.bottom = f64::MAX,
+                Some(h) => h.top = f64::MIN,
+            }
+        }
+        held
     }
 
     /// 표에서 먼저 만나는 끝(아래로 가면 위 끝)의 쪽과 높이.
@@ -335,8 +391,8 @@ impl Walk<'_> {
         })
     }
 
-    /// 문단 글에서 `from` 너머의 첫(끝) 줄에서 `x`에 가장 가까운 자리와, 그 줄의 쪽과 위아래. 그런 줄이 없으면 None.
-    fn enter_line(&self, at: &TextPos, para: &Paragraph, from: Option<&From>) -> Option<(Place, u32, f64, f64)> {
+    /// 문단 글에서 `from` 너머의 첫(끝) 줄에서 `x`에 가장 가까운 자리. 그런 줄이 없으면 None.
+    fn enter_line(&self, at: &TextPos, para: &Paragraph, from: Option<&From>) -> Option<Line> {
         let len = char_len(&para.text);
         let edge = with_leaf(at, leaf(at), if self.down { 0 } else { len });
         let on = |page: u32, g: &ParaGlyphs| {
@@ -347,7 +403,7 @@ impl Walk<'_> {
             let row = level.into_iter().min_by(|a, b| gap(self.x, a.sides).total_cmp(&gap(self.x, b.sides)))?;
             let offset = whole(&para.text, g.on_line(row.index, self.x)?);
             let rect = g.caret_on(offset, row.index)?.rect;
-            Some(((with_leaf(at, leaf(at), offset), rect), page, row.top, row.bottom))
+            Some(Line { to: (with_leaf(at, leaf(at), offset), rect), page, top: row.top, bottom: row.bottom, sides: row.sides })
         };
         let Some(f) = from else {
             let drawn = self.doc.pages_near(&edge, para).find_map(|page| Some((page, self.read_on(at, para, page)?)));
@@ -370,7 +426,7 @@ impl Walk<'_> {
     }
 
     /// 글자 네모를 읽지 못하는 문단(옛 기호, 세로쓰기 등)의 `enter_line`. 커서 네모는 글 차례로 놓이므로 줄의 처음과 끝을 반씩 좁혀 찾는다.
-    fn enter_unread(&self, at: &TextPos, para: &Paragraph, from: Option<&From>) -> Option<(Place, u32, f64, f64)> {
+    fn enter_unread(&self, at: &TextPos, para: &Paragraph, from: Option<&From>) -> Option<Line> {
         let len = char_len(&para.text);
         let rect = |k: u32| self.doc.geo(&with_leaf(at, leaf(at), k)).ok().flatten().map(|g| g.rect);
         let sides = |r: &CaretRect| (f64::from(r.y), f64::from(r.y + r.height));
@@ -396,6 +452,7 @@ impl Walk<'_> {
         let offset = [right.checked_sub(1), Some(right)].into_iter().flatten().filter(|k| row.contains(k)).min_by(|a, b| far(*a).total_cmp(&far(*b)))?;
         let to = with_leaf(at, leaf(at), whole(&para.text, offset));
         let (top, bottom) = sides(&edge);
-        Some(((to.clone(), rect(to.offset)?), edge.page, top, bottom))
+        let on = rect(to.offset)?;
+        Some(Line { to: (to, on), page: edge.page, top, bottom, sides: (f64::from(on.x), f64::from(on.x)) })
     }
 }

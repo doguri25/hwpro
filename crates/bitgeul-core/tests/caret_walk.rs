@@ -16,6 +16,7 @@ use bitgeul_core::session::DocManager;
 use bitgeul_core::testkit::*;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::{LineSeg, Paragraph};
+use rhwp::model::shape::TextWrap;
 use rhwp::model::table::TablePageBreak;
 use rhwp::DocumentCore;
 
@@ -197,6 +198,29 @@ fn relined(hwpx: bool, f: fn(&mut Vec<LineSeg>)) -> Vec<u8> {
         assert_eq!(lines.len(), 3, "세 줄");
         f(lines);
     })
+}
+
+/// 글과 떠 있는 표가 문단 1에 함께 있는 문서. `beside`면 글이 표의 오른쪽으로 흐르고, 아니면 표가 두 줄 사이에 그려진다.
+fn floating_table(hwpx: bool, beside: bool) -> Vec<u8> {
+    let mut d = DocumentCore::from_bytes(&edit_fixture(EditFixture::Table)).unwrap();
+    d.insert_text_native(0, 1, 0, &"가나다라 마바사아 자차카타 파하. ".repeat(4)).unwrap();
+    clear_synth_lines(&mut d);
+    let sec = &mut d.document_mut().sections[0];
+    sec.raw_stream = None;
+    let p = &mut sec.paragraphs[1];
+    let Control::Table(t) = &mut p.controls[0] else { panic!("표") };
+    if beside {
+        t.common.text_wrap = TextWrap::Square;
+        t.common.width /= 2;
+        t.cells.iter_mut().for_each(|c| c.width /= 2);
+        let wide = t.common.width as i32 + 600;
+        p.line_segs.iter_mut().for_each(|l| (l.column_start, l.segment_width) = (wide, l.segment_width - wide));
+    } else {
+        // 줄 정보가 없으면 rhwp는 표가 달린 줄(여기서는 끝 줄)을 표 아래로 내린다.
+        t.common.allow_overlap = false;
+        p.line_segs.clear();
+    }
+    if hwpx { d.export_hwpx_native() } else { d.export_hwp_native() }.unwrap()
 }
 
 /// `dir`에 견본을 모두 적는다.
@@ -446,5 +470,41 @@ fn short_lines_in_a_cell_are_walked_whatever_the_alignment() {
                 }
             });
         }
+    }
+}
+
+/// 한 문단의 두 줄 사이에 그려진 표로 들어가고, 넓히는 이동은 그 표를 지나 다음 줄로 간다.
+#[test]
+fn a_table_between_two_lines_of_a_paragraph_is_entered() {
+    for (name, hwpx) in [("사이.hwp", false), ("사이.hwpx", true)] {
+        with_bytes(name, &floating_table(hwpx, false), move |e| {
+            // 고치면 줄 정보가 생긴다.
+            e.apply(&[EditCmd::InsertText { at: body(1, 76), text: "끝".into() }], 0).unwrap();
+            let y = |e: &mut DocEngine, at: &TextPos| e.caret_rect(at).unwrap().unwrap().y;
+            let (first, table, last) = (y(e, &body(1, 0)), y(e, &TextPos { cell: vec![CellStep { control: 0, cell: 0, para: 0 }], ..body(1, 0) }), y(e, &body(1, 77)));
+            assert!(first < table && table < last, "{name}: {first} {table} {last}");
+            assert!(!paragraph_of(e.core_for_test(), &body(1, 0)).line_segs.is_empty(), "{name}: 줄 정보");
+            reaches_both_ends(name, e);
+        });
+    }
+}
+
+/// 표 옆으로 글이 흐르면 가로 자리가 가까운 쪽으로 간다.
+#[test]
+fn text_beside_a_table_is_walked_on_its_own_side() {
+    for (name, hwpx) in [("옆.hwp", false), ("옆.hwpx", true)] {
+        with_bytes(name, &floating_table(hwpx, true), move |e| {
+            let lines: Vec<Shown> = shown(e).into_iter().filter(|s| s.para == (0, 1)).collect();
+            assert!(lines.len() >= 4, "{name}: {lines:?}");
+            for (from, m) in [(body(0, 0), Motion::Down), (body(2, 0), Motion::Up)] {
+                for (x, table) in [(200.0, true), (500.0, false)] {
+                    let path = walk(name, e, from.clone(), Some(x), m);
+                    for s in lines.iter().filter(|s| s.what.is_err() == table) {
+                        assert!(passes(&path, s), "{name} {m:?} {x}: 지나지 않음 {s:?}, {path:?}");
+                    }
+                }
+                widens_to_both_ends(name, e, &lines);
+            }
+        });
     }
 }
