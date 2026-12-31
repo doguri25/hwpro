@@ -231,6 +231,12 @@ pub(super) fn body_width(section: &Section) -> i32 {
     body.right - body.left
 }
 
+/// 글자처럼 놓인 표의 위아래 바깥 여백이 음수인 문단인가. rhwp는 이런 문단에 저장된 줄이 없으면(스스로 잰 줄도 그렇다) 쪽을 나누다 멈춘다
+/// (`tac_table_outer_margin_shortfall_px`).
+pub(super) fn fragile(p: &Paragraph) -> bool {
+    p.controls.iter().any(|c| matches!(c, Control::Table(t) if t.common.treat_as_char && i32::from(t.common.margin.top) + i32::from(t.common.margin.bottom) < 0))
+}
+
 /// `first`번 문단과 같은 쪽에 이어진 문단들의 끝(적어도 `last`번까지).
 pub(super) fn flow_end(section: &Section, first: usize, last: usize) -> usize {
     let paras = &section.paragraphs;
@@ -1385,8 +1391,11 @@ enum Cut {
 }
 
 impl Bench {
-    /// `paras`는 구역 `s`의 `first`번부터 놓일 문단들. 단의 너비가 저마다 다르면 재지 않는다.
+    /// `paras`는 구역 `s`의 `first`번부터 놓일 문단들. 단의 너비가 저마다 다르거나 [`fragile`]한 문단이 있으면 재지 않는다.
     pub(super) fn of(core: &DocumentCore, s: usize, first: usize, paras: &[Paragraph]) -> Option<Bench> {
+        if paras.iter().any(fragile) {
+            return None;
+        }
         let doc = core.document();
         let section = doc.sections.get(s)?;
         let columns = |p: &Paragraph| p.controls.iter().rev().find_map(|c| if let Control::ColumnDef(d) = c { Some(d.clone()) } else { None });

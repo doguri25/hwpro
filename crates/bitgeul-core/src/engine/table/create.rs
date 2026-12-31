@@ -226,7 +226,7 @@ fn unline(core: &mut DocumentCore, journal: &EditJournal, r: &TableRef) -> Resul
     const MADE: u32 = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
     let Some(section) = core.document_mut().sections.get_mut(r.section as usize).filter(|_| r.cell.is_empty()) else { return Ok(()) };
     let at = r.para as usize;
-    let made = |p: &Paragraph| !p.line_segs.is_empty() && p.line_segs.iter().all(|l| l.tag & MADE != 0);
+    let made = |p: &Paragraph| !p.line_segs.is_empty() && p.line_segs.iter().all(|l| l.tag & MADE != 0) && !band::fragile(p);
     if !journal.hwpx && journal.signed.contains(&r.section) {
         return Ok(());
     }

@@ -1399,6 +1399,40 @@ fn rules(pages: &[String]) -> Vec<f64> {
     out
 }
 
+/// 글자처럼 놓인 표의 바깥 여백이 음수인 문단은 rhwp가 줄을 스스로 재면 쪽을 나누다 멈춘다. 개체 옆에서 쪽을 넘어간 글에 이어져 있어도 그 문단의 줄은 그대로 둔다.
+#[test]
+fn a_table_with_a_negative_margin_does_not_stop_the_editor() {
+    use rhwp::model::control::Control;
+    let mut d = Doc::open(&blank_bytes(DocFormat::Hwp).unwrap());
+    // 31번부터 하나 건너 표만 있는 문단이다.
+    let bare = |i: usize| i > 30 && i % 2 == 1;
+    d.lines((0..42).map(|i| if bare(i) { "" } else { SHORT }));
+    let mut doc = rhwp::DocumentCore::from_bytes(&marked::save(&mut d.e).unwrap()).unwrap();
+    for para in (0..42).filter(|i| bare(*i)) {
+        doc.create_table_ex_native(0, para, 0, 1, 1, true, Some(&[4_000]), None).unwrap();
+    }
+    for t in doc.document_mut().sections[0].paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+        if let Control::Table(t) = t {
+            (t.common.margin.top, t.common.margin.bottom) = (0, -2);
+            (t.outer_margin_top, t.outer_margin_bottom) = (0, -2);
+            // 개체 머리의 위아래 여백.
+            t.raw_ctrl_data[28..32].copy_from_slice(&[0, 0, 0xFE, 0xFF]);
+        }
+    }
+    clear_synth_lines(&mut doc);
+    let bytes = doc.export_hwp_native().unwrap();
+    for host in [28, 30, 32, 34] {
+        let mut d = Doc::open(&bytes);
+        let table = |c: &Control| matches!(c, Control::Table(t) if t.common.treat_as_char && t.common.margin.bottom < 0);
+        assert!(d.e.core_for_test().document().sections[0].paragraphs[37].controls.iter().any(table), "음수 여백");
+        d.object(host, (9_000, 14_000), false);
+        d.saved(&format!("{host} 그림"));
+        d.run(text(3, 0, LONG));
+        d.saved(&format!("{host} 글"));
+        d.undone(&format!("{host}"), &bytes);
+    }
+}
+
 /// 한/글이 줄을 적은 hwp에 표나 글자처럼 놓는 그림을 넣는다. 새로 잰 줄의 표지는 저장본에 남지 않는데, 표지가 있으면 rhwp가 새 표의 칸 높이를 달리 세고
 /// 그림이 든 문단에서는 병합이 줄을 뺀다.
 #[test]
