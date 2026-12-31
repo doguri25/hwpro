@@ -145,6 +145,11 @@ fn make(place: At, hwpx: bool, paras: &[Para]) -> Vec<u8> {
         for &(offset, obj) in *objs {
             let at = pos(place, i as u32, offset);
             let (name, placement) = match obj {
+                // 둘러싸기 그림이 있는 문단에는 제품의 명령으로 넣는다. rhwp의 함수로 바로 넣으면 줄이 전폭이 되어 글이 그림에 깔린다.
+                Note if place == At::Body && objs.iter().any(|(_, o)| *o == Float) => {
+                    e.apply(&[EditCmd::MakeNote { at, after: None }], 0).expect("각주 넣기");
+                    continue;
+                }
                 Note => {
                     put_note(&mut e, &at);
                     continue;
@@ -437,7 +442,7 @@ fn find_boxes_cover_the_match() {
 /// 조합 중 글자는 누르기 전 커서와 그 뒤 커서 사이에 그려진다(화면은 이 두 커서로 밑줄을 긋는다).
 #[test]
 fn composing_letter_is_between_the_carets() {
-    every(&PAIR, |e, p, text, _, what| {
+    every(&PAIR, |e, p, text, objs, what| {
         for k in [0, 2, chars(text)] {
             let before = caret(e, &at(&p, k));
             e.compose(&at(&p, k), "ㅎ").unwrap();
@@ -445,8 +450,10 @@ fn composing_letter_is_between_the_carets() {
             let after = r.caret.rect.unwrap();
             assert_eq!(r.caret.pos, at(&p, k + 1));
             let g = glyphs(e, &p)[k as usize];
+            // 본문의 둘러싸기 그림이 이 자리에서 줄을 가르면 앞 커서는 왼쪽 조각의 끝에 서고, 글자는 그림(30px) 너머 오른쪽 조각의 처음에 놓인다.
+            let from = if p.cell.is_empty() && objs.contains(&(k, Float)) { g.x0 - 30.0 } else { g.x0 };
             // 영문·숫자 뒤에 한글을 넣으면 앞 글자 폭이 0.5px쯤 바뀐다.
-            assert!((before.x - g.x0).abs() < 1.0 && near(after.x, g.x1), "{what} {k}: {} {} {g:?}", before.x, after.x);
+            assert!((before.x - from).abs() < 1.0 && near(after.x, g.x1), "{what} {k}: {} {} {g:?}", before.x, after.x);
             covers(&e.select(&at(&p, k), &at(&p, k + 1)).unwrap().rects, &[g], what);
             e.compose(&at(&p, k), "").unwrap();
         }
