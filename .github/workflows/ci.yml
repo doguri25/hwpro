@@ -28,6 +28,11 @@ on:
 permissions:
   contents: read
 
+# 시험 실행 파일이 200개를 넘고 저마다 문서 엔진을 통째로 담아, 디버그 정보와 이름표까지 두면 기계의 디스크가 찬다. 떨어진 시험의 말과 줄 번호는 그것 없이도 나온다.
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_DEV_STRIP: symbols
+
 concurrency:
   # 맥 기계를 달리 고른 것끼리는 서로 취소하지 않는다(밀린 것을 둔 채 다른 기계로 한 번 더 걸 수 있다)
   group: ci-${{ github.ref }}-${{ inputs.mac_runner || 'macos-latest' }}
