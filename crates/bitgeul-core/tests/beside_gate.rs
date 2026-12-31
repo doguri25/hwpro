@@ -5,7 +5,8 @@
 //! `BITGEUL_CORPUS_DIR=<폴더> cargo test --release -p bitgeul-core --all-features --test beside_gate -- --ignored --nocapture`
 //!
 //! 환경 변수는 `replace_gate`와 같다. `BITGEUL_GATE_MAX_PAGES`(기본 60)보다 긴 문서는 건너뛴다. 남의 문서이므로 형식과 순번, 숫자만 찍는다.
-//! 자리마다 `R <형식>#<순번> <문단> <일> <결과>` 한 줄을 찍는다(두 판의 결과를 줄마다 견주려고).
+//! 자리마다 `R <형식>#<순번> <문단> <일> <결과>` 한 줄을 찍는다(두 판의 결과를 줄마다 견주려고). `V`로 시작하는 줄에는 본문의 한글 가운데 화면에 그려지지
+//! 않은 것의 수를 고치기 전, 고친 화면, 다시 연 저장본의 차례로 적는다.
 //!
 //! 기준(어기면 실패): 되돌리지 못하는 일과 패닉이 없다. 나머지(저장 거절과 까닭, 되돌린 줄과 저장본이 받은 것과 다름)는 다른 까닭으로
 //! 전부터 있던 문서가 있어 세기만 한다. 옛 판과 줄마다 견주어 새로 생긴 것이 없는지 본다.
@@ -138,6 +139,24 @@ fn drawn_lines(n: &RenderNode, s: usize, out: &mut Vec<Area>) {
         RenderNodeType::Page(_) | RenderNodeType::Body { .. } | RenderNodeType::Column(_) => n.children.iter().for_each(|c| drawn_lines(c, s, out)),
         _ => {}
     }
+}
+
+fn hangul(text: &str) -> i64 {
+    text.chars().filter(|c| ('가'..='힣').contains(c)).count() as i64
+}
+
+/// 구역 `s`의 본문에 적힌 한글 가운데 어느 쪽에도 그려지지 않은 것의 수. 표와 글상자, 머리말과 각주의 글은 세지 않는다.
+fn unseen(e: &DocEngine, s: usize) -> i64 {
+    fn drawn(n: &RenderNode, s: usize) -> i64 {
+        match &n.node_type {
+            RenderNodeType::TextLine(l) if l.section_index != Some(s) => 0,
+            RenderNodeType::TextRun(r) => hangul(&r.text),
+            RenderNodeType::Page(_) | RenderNodeType::Body { .. } | RenderNodeType::Column(_) | RenderNodeType::TextLine(_) => n.children.iter().map(|c| drawn(c, s)).sum(),
+            _ => 0,
+        }
+    }
+    let shown: i64 = (0..e.page_count()).filter_map(|page| e.core_for_test().build_page_render_tree(page).ok()).map(|t| drawn(&t.root, s)).sum();
+    paras(e, s).iter().map(|p| hangul(&p.text)).sum::<i64>() - shown
 }
 
 /// 구역 `s`의 둘러싸기 그림과 도형에 겹쳐 그려진 [표, 글줄, 다른 개체]의 넓이(px²). 글 앞이나 뒤에 두는 개체와 칸 안의 것은 뺀다.
@@ -338,6 +357,7 @@ fn run_doc(o: &[u8], name: &str) -> Out {
             let under = |e: &DocEngine| boxed.iter().map(|(k, b)| covered(paras(e, s), *k, b)).sum::<usize>();
             let before = under(&e);
             let lay = overlaps(&e, s);
+            let hidden = unseen(&e, s);
             let mut n = 0;
             let mut failed = None;
             for cmd in &cmds {
@@ -374,7 +394,12 @@ fn run_doc(o: &[u8], name: &str) -> Out {
                 Ok(Err(_)) => "다시 열지 못함".to_string(),
                 Err(why) => format!("거절:{why}"),
             };
-            let kept = saved.ok().and_then(|r| r.ok()).map_or(lies, |again| overlaps(&again, s));
+            let gone = unseen(&e, s);
+            let (kept, missing) = saved.ok().and_then(|r| r.ok()).map_or((lies, gone), |again| (overlaps(&again, s), unseen(&again, s)));
+            eprintln!("V {name} {s}.{h}.{i} {what}\t{hidden}>{gone}>{missing}");
+            if gone.max(missing) > hidden {
+                out.add(format!("{what} 글자가 사라진 자리"));
+            }
             eprintln!("R {name} {s}.{h}.{i} {what}\t{result}\t이웃 {}/{}\t겹친 줄 {before}>{after}\t넓이 {}", moved.0, moved.1, (0..3).map(|k| format!("{}>{}>{}", lay[k], lies[k], kept[k])).collect::<Vec<_>>().join(" "));
             out.add(format!("{what} {}", result.split(':').next().unwrap_or("")));
             if moved.0 > 0 {
