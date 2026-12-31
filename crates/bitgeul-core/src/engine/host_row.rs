@@ -639,10 +639,10 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     }
     let pages = std::mem::take(&mut watch.pages);
     let mut done = watch.close(core, &mut Ledger(Some(journal)));
-    if done.is_ok() {
-        done = keep_beside(core, journal, &bands);
-    }
     let own = std::mem::take(&mut watch.own);
+    if done.is_ok() {
+        done = keep_beside(core, journal, &bands, &own.paras);
+    }
     if done.is_ok() {
         done = keep_own(core, journal, &own.paras, own.objects).and_then(|()| like_saved::unmark_cells(core, journal, &own.tables));
     }

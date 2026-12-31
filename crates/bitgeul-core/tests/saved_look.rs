@@ -616,6 +616,34 @@ fn a_picture_moved_in_a_partly_lined_hwpx_looks_the_same_when_reopened() {
     }
 }
 
+/// 줄 없는 문단이 섞인 hwpx에서 둘러싸기로 바꾼 그림을 글자처럼 되돌리고 지운다. 이웃에 글자처럼 놓인 그림이 있기도 하다. 그림 뒤 문단의 적히는 자리가 앞
+/// 문단과 어긋나, 다시 열면 그림 높이만큼 더 벌어지거나 쪽이 달리 갈렸다.
+#[test]
+fn a_picture_turned_back_in_a_partly_lined_hwpx_looks_the_same_when_reopened() {
+    for n in [12, 24] {
+        let bytes = received_of(Lined::Some, [LONG; 24].into_iter().take(n), 1_600);
+        for host in [2u32, 5, 6] {
+            for size in [SMALL, BIG] {
+                for near in [None, Some(4u32), Some(7)] {
+                    let name = format!("{n} {host} {size:?} {near:?}");
+                    let mut d = Doc::open(&bytes);
+                    if let Some(near) = near {
+                        d.picture(near, 0, SMALL, Placement::Inline);
+                    }
+                    d.turned(host, size);
+                    let target = d.drawn(host, false);
+                    d.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Inline) });
+                    d.saved(&format!("{name} 글자처럼"));
+                    let target = d.drawn(host, true);
+                    d.run(EditCmd::DeletePicture { target });
+                    d.saved(&format!("{name} 지움"));
+                    d.undone(&name, &bytes);
+                }
+            }
+        }
+    }
+}
+
 /// 줄 없는 문단이 섞인 hwpx에서 둘러싸기 그림 옆에 글을 치면, 옆에 있던 문단이 그림 아래로 밀려나 다시 넓어진다. 그 줄이 적히지 않으면 저장본에 받은 좁은
 /// 줄이 남아 뒤의 글이 밀리고, 쪽 수가 달라져 저장이 거절되었다.
 #[test]
