@@ -487,6 +487,28 @@ fn doc_edit_roundtrip() {
     assert_eq!(ok(&c, "doc_status", json!({ "docId": s.doc_id }))["status"]["revision"], 1);
 }
 
+/// `extend`면 위아래가 표 속으로 들어가지 않고 통째로 지난다. 없으면 지금처럼 들어간다.
+#[test]
+fn doc_move_that_extends_passes_a_table() {
+    let c = core();
+    let s = open(&c, "edit-table.hwp");
+    settled(&c, &s.doc_id);
+    let go = |pos: Value, motion: &str, extend: Value| {
+        let mut args = json!({ "docId": s.doc_id, "pos": pos, "motion": motion, "preferredX": null });
+        if !extend.is_null() {
+            args["extend"] = extend;
+        }
+        ok(&c, "doc_move", args)["pos"].clone()
+    };
+    for extend in [Value::Null, json!(false)] {
+        assert_eq!(go(body(0, 0), "down", extend)["cell"][0]["cell"], 0);
+    }
+    assert_eq!(go(body(0, 0), "down", json!(true)), body(1, 0));
+    assert_eq!(go(body(1, 0), "down", json!(true)), body(2, 0));
+    assert_eq!(go(body(2, 0), "up", json!(true)), body(1, 0));
+    assert_eq!(go(body(1, 0), "up", json!(true)), body(0, 0));
+}
+
 #[test]
 fn doc_edit_refusals() {
     let c = core();

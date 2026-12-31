@@ -350,7 +350,8 @@ fn deletes_object(paras: &[Paragraph], from: &TextPos, to: &TextPos) -> bool {
 /// `touched`(고치는 문단들. 순서대로) 밖의 문단은 도로 비운다. 본문 표의 칸은 rhwp가 열 때 줄을 채운다.
 ///
 /// 글상자는 고친 문단도 줄 없이 받았으면 비운다. rhwp는 글상자의 모든 문단에 줄이 없어야 글 높이를 흐름대로 세고, 하나라도 있으면 줄이
-/// 있는 마지막 문단의 아래 끝까지만 센다. 고친 문단에만 줄이 남으면 가운데·아래로 맞춘 글이 통째로 밀려 상자 밖으로 나간다.
+/// 있는 마지막 문단의 아래 끝까지만 센다. 고친 문단에만 줄이 남으면 가운데·아래로 맞춘 글이 통째로 밀려 상자 밖으로 나간다. hwpx의 글상자 안 표 칸은
+/// 본문 칸과 같이 고친 문단의 줄을 남긴다([`lines_as_saved`]).
 ///
 /// 미주면 `endnote_lines`가 줄을 맞추고, 저장본과 같게 두는 일은 그 뒤에 한다.
 fn with_lines<T>(
@@ -365,7 +366,8 @@ fn with_lines<T>(
     }
     let (old, boxed): (Vec<_>, _) = match place_at(core, at) {
         Some(place @ (Place::MarginCell | Place::Box)) => {
-            (zone::paragraphs(core, at)?.iter().map(|p| p.line_segs.clone()).collect(), matches!(place, Place::Box))
+            let cell = zone::zone_of(core, at) == Ok(Zone::BoxCell) && writes_no_own_lines(core);
+            (zone::paragraphs(core, at)?.iter().map(|p| p.line_segs.clone()).collect(), matches!(place, Place::Box) && !cell)
         }
         _ => return f(core),
     };
@@ -443,6 +445,7 @@ pub(super) fn note_insert(core: &mut DocumentCore, at: &TextPos, text: &str) -> 
 /// - hwpx와, rhwp가 hwpx에서 만들어 그 줄 규칙을 지니는 hwp의 내보내기는 rhwp가 스스로 잰 줄도 쓰지 않는다. 저장본의 그 문단에는 줄이
 ///   없고, 줄이 없는 꼬리말은 아래 맞춤을 다른 띠로 한다(`textHeight`가 아니라 그 쪽 구역의 꼬리말 여백). 줄이 없는 글상자와 그 안의
 ///   표도 다른 높이에 놓인다. 그래서 모형에서도 그 줄을 비운다(그릴 때 rhwp가 같은 줄을 다시 잰다).
+///   글상자 안 표의 칸만은 rhwp가 다시 재지 않아 긴 글이 한 줄로 칸 밖까지 나간다. 그 칸의 줄은 표지를 떼어 파일에도 적는다.
 /// - 줄 배치 표지가 없는 hwp(한/글이 쓴 문서)의 글상자와 미주: 잰 줄은 저장본에 남지만 "스스로 잼"은 rhwp가 열 때 지운다. rhwp는 그 표지에
 ///   따라 글자의 가로 자리를 달리 잡으므로 모형에서도 지운다(표 칸의 `page_fit::settle_pages`와 같다).
 ///
@@ -451,13 +454,22 @@ pub(crate) fn as_saved(core: &mut DocumentCore, at: &TextPos) -> Result<(), Engi
     if is_endnote(core, at) { Ok(()) } else { lines_as_saved(core, at) }
 }
 
-fn lines_as_saved(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
+/// 내보내기가 rhwp가 스스로 잰 줄을 쓰지 않는 문서인가(hwpx와, rhwp가 hwpx에서 만든 hwp).
+fn writes_no_own_lines(core: &DocumentCore) -> bool {
     let doc = core.document();
-    let unsaved = doc.layout_profile().hwpx_container() || doc.hwpx_origin_keeps_source_lines();
+    doc.layout_profile().hwpx_container() || doc.hwpx_origin_keeps_source_lines()
+}
+
+fn lines_as_saved(core: &mut DocumentCore, at: &TextPos) -> Result<(), EngineError> {
+    let unsaved = writes_no_own_lines(core);
+    let doc = core.document();
     let unmarked = !unsaved && (is_box(core, at) || is_endnote(core, at)) && !doc.extra_streams.iter().any(|(n, _)| n == save::LINE_SEG_TAGS);
+    let wrapped = unsaved && zone::zone_of(core, at) == Ok(Zone::BoxCell);
     for p in paras_mut(core, at)? {
         let made = !p.line_segs.is_empty() && p.line_segs.iter().all(|l| l.tag & page_fit::MADE != 0);
-        if p.stored_text_partition_dirty || (unsaved && made) {
+        if made && wrapped && !p.stored_text_partition_dirty {
+            p.line_segs.iter_mut().for_each(|l| l.tag &= !page_fit::MADE);
+        } else if p.stored_text_partition_dirty || (unsaved && made) {
             page_fit::clear_lines(p);
             p.stored_text_partition_dirty = false;
         } else if unmarked {

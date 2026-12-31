@@ -507,8 +507,8 @@ export function createBackend(): AppBackend {
     docCaret: (docId: DocId, pos: TextPos, after?: number) => call<CaretAt | null>('doc_caret', { docId, pos, after }),
     docSelect: (docId: DocId, anchor: TextPos, focus: TextPos) =>
       call<Selection>('doc_select', { docId, anchor, focus }),
-    docMove: (docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null, after?: number) =>
-      call<Moved>('doc_move', { docId, pos, motion, preferredX, after }),
+    docMove: (docId: DocId, pos: TextPos, motion: Motion, preferredX: number | null, after?: number, extend?: boolean) =>
+      call<Moved>('doc_move', { docId, pos, motion, preferredX, after, extend }),
     docText: (docId: DocId, from: TextPos, to: TextPos) => call<string>('doc_text', { docId, from, to }),
     docRevertOriginal: (docId: DocId) => call<DocSummary>('doc_revert_original', { docId }),
     // ---- M3g 지난 모습 ----

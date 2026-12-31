@@ -2001,7 +2001,7 @@ export class EditorSession {
         const vertical = i.motion === 'up' || i.motion === 'down';
         // 커서가 아닌 끝에서 떠나면 기억한 가로 자리는 맞지 않는다.
         const keepX = vertical && samePos(from, here);
-        const m = await this.backend.docMove(this.docId, from, i.motion, keepX ? this.preferredX : null, this.sideOf(from));
+        const m = await this.backend.docMove(this.docId, from, i.motion, keepX ? this.preferredX : null, this.sideOf(from), i.extend || undefined);
         if (this.disposed) return;
         this.preferredX = vertical ? m.preferredX : null;
         const to = this.caretFrom(m.pos, m.rect, m.zone, m.after);

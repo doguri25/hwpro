@@ -163,11 +163,12 @@ pub fn dispatch(core: &Core, name: &str, args: Value) -> Result<Value, CmdError>
         }
         "doc_move" => {
             let a: MoveArgs = parse(args)?;
-            let moved = core
-                .docs
-                .move_from(&a.doc_id, a.pos, a.after, a.motion, a.preferred_x)
-                .map_err(CmdError::new)?;
-            json_short(&moved)
+            let moved = if a.extend {
+                core.docs.extend_from(&a.doc_id, a.pos, a.after, a.motion, a.preferred_x)
+            } else {
+                core.docs.move_from(&a.doc_id, a.pos, a.after, a.motion, a.preferred_x)
+            };
+            json_short(&moved.map_err(CmdError::new)?)
         }
         "doc_slot" => {
             let a: SlotArgs = parse(args)?;

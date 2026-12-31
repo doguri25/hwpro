@@ -587,6 +587,48 @@ for (const ext of ['hwp', 'hwpx']) {
     expect((await reopenTables(request, s.path)).map(shape)).toEqual(before.map(shape));
   });
 
+  test(`${ext}: 칸을 넣은 답이 늦어도 그사이 끈 칸들이 골라진다`, async ({ page, request, theme }) => {
+    const s = await setup(page, request, theme, `tables.${ext}`, `tbl-late-${ext}`);
+    const inner = () => all(request, s).then(innerTable);
+    // 핵심부는 이미 고쳤지만 그 답은 풀어 줄 때 화면에 닿는다.
+    let openUp: (() => void) | null = null;
+    await page.route(/\/cmd\/doc_edit$/, async (route) => {
+      const response = await route.fetch();
+      await new Promise<void>((go) => (openUp = go));
+      await route.fulfill({ response });
+    });
+    const tables = () => page.waitForResponse(/\/cmd\/doc_tables$/);
+    // 답이 놓은 뒤에 오면 옛 표에서 고른 칸이라 푼다.
+    for (const when of ['누르고 끄는 사이', '끄는 중']) {
+      const cols = (await inner()).cols;
+      await clickCell(page, await inner(), 0, 0);
+      await toolBtn(page, '칸 넣기').click();
+      await expect.poll(async () => (await inner()).cols).toBe(cols + 1);
+      await expect.poll(() => openUp !== null).toBe(true);
+      const answer = async () => {
+        const list = tables();
+        openUp!();
+        openUp = null;
+        await list;
+      };
+      const t = await inner();
+      const [a, b] = [await cellPoint(page, t, 0, 0), await cellPoint(page, t, 1, 1)];
+      await page.mouse.move(a.x, a.y);
+      await page.mouse.down();
+      if (when === '누르고 끄는 사이') await answer();
+      await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 4 });
+      if (when === '끄는 중') await answer();
+      await page.mouse.move(b.x, b.y, { steps: 4 });
+      await page.mouse.up();
+      await expect(live(page), when).toHaveText('칸 2줄 2칸 고름');
+      await page.keyboard.press('Escape');
+      await expect(cellSel(page)).toHaveCount(0);
+      // 안쪽 표는 좁아 칸을 자꾸 넣지 못한다.
+      await page.keyboard.press('Control+z');
+      await expect.poll(async () => (await inner()).cols).toBe(cols);
+    }
+  });
+
   test(`${ext}: locked table shows lock line and refuses`, async ({ page, request, theme }) => {
     const s = await setup(page, request, theme, `tables-locked.${ext}`, `tbl-locked-${ext}`);
     const locked = () => all(request, s).then((l) => bodyTable(l, 3));

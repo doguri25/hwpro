@@ -506,10 +506,12 @@ describe('EditorSession', () => {
   });
 
   test('shift move extends selection', async () => {
-    const { s } = setup(['hello', 'world'], 30, () => 0);
+    const { fake, s } = setup(['hello', 'world'], 30, () => 0);
     place(s, 0, 4);
     s.dispatch({ kind: 'move', motion: 'down', extend: true });
     await s.idle();
+    const extend = () => (fake.calls.filter((c) => c.name === 'doc_move').at(-1)?.args as { extend?: boolean }).extend;
+    expect(extend()).toBe(true);
     expect(s.selection?.anchor).toEqual(pos(0, 4));
     expect(s.selection?.focus).toEqual(pos(1, 4));
     expect(s.selection?.rects).toHaveLength(2);
@@ -518,6 +520,9 @@ describe('EditorSession', () => {
     s.dispatch({ kind: 'move', motion: 'left', extend: false });
     await s.idle();
     expect(s.selection).toBeNull();
+    s.dispatch({ kind: 'move', motion: 'down', extend: false });
+    await s.idle();
+    expect(extend()).toBeUndefined();
   });
 
   test('shift click and drag extend from the anchor', async () => {

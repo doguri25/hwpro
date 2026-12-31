@@ -52,11 +52,10 @@ struct Object {
     line: Option<usize>,
 }
 
-/// 커서 하나와 그 줄의 위아래, 줄 번호.
+/// 커서 하나와 그 줄 번호.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Spot {
     pub rect: CaretRect,
-    pub line: (f32, f32),
     pub row: usize,
 }
 
@@ -654,10 +653,8 @@ impl ParaGlyphs {
     }
 
     fn spot(&self, x: f64, g: &Glyph) -> Spot {
-        let l = &self.lines[g.line];
         Spot {
             rect: CaretRect { page: self.page, x: x as f32, y: g.y as f32, height: g.height as f32 },
-            line: (l.top as f32, l.bottom as f32),
             row: g.line,
         }
     }
@@ -754,6 +751,11 @@ impl ParaGlyphs {
     /// 줄마다 (왼쪽, 위, 오른쪽, 아래).
     pub(super) fn rows(&self) -> impl Iterator<Item = (f64, f64, f64, f64)> + '_ {
         self.lines.iter().map(|l| (l.x0, l.top, l.x1, l.bottom))
+    }
+
+    /// 줄 `line`이 놓인 단이나 칸.
+    pub(super) fn area_of(&self, line: usize) -> usize {
+        self.lines[line].area
     }
 
     /// 줄 `line`의 첫 글자 앞과 마지막 글자 뒤의 글 자리. 글이 없는 줄이면 그 빈 자리.

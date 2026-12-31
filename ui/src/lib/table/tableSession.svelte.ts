@@ -367,17 +367,16 @@ export class TableSession {
       return !m.sel || (table && samePicRef(table, m.sel.table)) ? m : table ? { ...m, sel: { ...m.sel, table } } : this.gone(m.n);
     });
     const items = new Map([...this.items].map(([page, list]) => [page, list.map((t) => ({ t, at: to(t.at) }))]));
-    const pressed = this.pressed?.flatMap((h) => {
-      const at = to(h.table.at);
-      return at ? [moveHit(h, at)] : [];
-    });
+    const pressed = this.pressed?.map((h) => ({ h, at: to(h.table.at) }));
     if (!moved) return;
     const was = this.outdated;
     this.doubtItems();
     // 모두 어디로 갔는지 알면 옮긴 목록을 그대로 믿는다.
     this.outdated = was || [...items.values()].some((l) => l.some((x) => !x.at));
     this.items = new Map([...items].map(([page, l]) => [page, l.map(({ t, at }) => (at ? moveTable(t, at) : t))]));
-    this.pressed = pressed ?? null;
+    // 어디로 갔는지 모르는 표를 눌렀으면 새 목록에서 누른 점으로 다시 찾는다(`dragTo`).
+    const hits = pressed?.flatMap(({ h, at }) => (at ? [moveHit(h, at)] : [])) ?? [];
+    this.pressed = pressed && hits.length === pressed.length ? hits : null;
     this.marks = marks;
     this.show();
   }
@@ -696,10 +695,14 @@ export class TableSession {
     return 'cells';
   }
 
-  /** 미뤄 둔 끌기(`dragTo`)를 정한다: 칸을 넘었으면 `n`의 일로 칸들을 고르고 누른 칸의 처음을, 글 끌기거나 아직 모르면 null을 준다. */
+  /**
+   * 미뤄 둔 끌기(`dragTo`)를 정한다: 칸을 넘었으면 `n`의 일로 칸들을 고르고 누른 칸의 처음을, 글 끌기거나 아직 모르면 null을 준다. 아직
+   * 그 끌기(`from`)를 하는 중이면 이어지는 점도 칸 고르기다.
+   */
   chooseDrag(n: number, from: Point, to: Point): TextPos | null {
     const s = this.outdated ? null : this.span(this.under(from), to);
     if (!s || s.one) return null;
+    if (this.start === from) this.cellDrag = true;
     this.asOf(n, () => this.setSel(s.sel, s.start, s.end));
     return s.from.cell.start;
   }

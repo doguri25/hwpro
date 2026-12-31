@@ -59,7 +59,7 @@ pub(crate) enum Job {
     Hit { page: u32, x: f32, y: f32, reply: Reply<Option<Caret>> },
     Caret { pos: TextPos, after: Option<u32>, reply: Reply<Option<CaretAt>> },
     Select { anchor: TextPos, focus: TextPos, reply: Reply<Selection> },
-    Move { pos: TextPos, after: Option<u32>, motion: Motion, preferred_x: Option<f32>, reply: Reply<Moved> },
+    Move { pos: TextPos, after: Option<u32>, motion: Motion, preferred_x: Option<f32>, extend: bool, reply: Reply<Moved> },
     Text { from: TextPos, to: TextPos, reply: Reply<String> },
     /// 찾기(M3b). 조합 칸을 비우거나 기준을 만들다 보기만으로 바뀔 수 있어 편집처럼 상태를 새로 적는다.
     Find { query: String, options: FindOptions, skip: u32, reply: Reply<FindResult> },
@@ -772,9 +772,9 @@ fn serve(id: &str, mut engine: DocEngine, jobs: &Receiver<Job>, shared: &DocShar
             Job::Select { anchor, focus, reply } => {
                 run_job(id, &mut engine, shared, reply, |e| e.select(&anchor, &focus))
             }
-            Job::Move { pos, after, motion, preferred_x, reply } => {
-                run_job(id, &mut engine, shared, reply, |e| e.move_from(&pos, after, motion, preferred_x))
-            }
+            Job::Move { pos, after, motion, preferred_x, extend, reply } => run_job(id, &mut engine, shared, reply, |e| {
+                if extend { e.extend_from(&pos, after, motion, preferred_x) } else { e.move_from(&pos, after, motion, preferred_x) }
+            }),
             Job::Text { from, to, reply } => run_job(id, &mut engine, shared, reply, |e| e.text(&from, &to)),
             Job::Find { query, options, skip, reply } => run_job(id, &mut engine, shared, reply, |e| {
                 let r = e.find_with(&query, &options, skip).map(|mut r| {

@@ -2,7 +2,10 @@
 //! `cargo test -p bitgeul-core --all-features --test new_pages`
 #![cfg(feature = "testkit")]
 
+use std::io::{Cursor, Read, Write};
+
 use bitgeul_core::blank::blank_bytes;
+use bitgeul_core::convert::exchange;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::protocol::{DocFormat, EditCmd, ParaProps, Placement, TextPos};
 use bitgeul_core::testkit::{hwp_fixture, hwpx_fixture, marked, png_bytes};
@@ -120,6 +123,42 @@ fn text_beside_a_picture_opens_as_it_looked() {
             let name = e.put_picture(png_bytes(40, 40)).unwrap().name;
             e.apply(&[EditCmd::InsertPicture { at: at(para, 0), name, width: Some(9_000), height: Some(7_000), placement: Placement::Wrap }], marked::NOW).unwrap();
             same_when_opened_again(&mut e, &what, 0);
+        }
+    }
+}
+
+/// hwpx의 본문에서 적힌 줄을 뺀다(다른 도구가 만든 hwpx가 그렇다).
+fn lineless(file: &[u8]) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(Cursor::new(file)).unwrap();
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        let mut v = Vec::new();
+        f.read_to_end(&mut v).unwrap();
+        if name.ends_with("section0.xml") {
+            let x = String::from_utf8(v).unwrap();
+            let mut parts = x.split("<hp:linesegarray>");
+            let first = parts.next().unwrap().to_owned();
+            v = parts.fold(first, |all, p| all + p.split_once("</hp:linesegarray>").unwrap().1).into_bytes();
+        }
+        w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(&v).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// hwp와 hwpx를 서로 바꾼 것도 같은 쪽, 같은 높이다.
+#[test]
+fn a_converted_document_opens_as_it_looked() {
+    for (from, to) in [(DocFormat::Hwp, DocFormat::Hwpx), (DocFormat::Hwpx, DocFormat::Hwp)] {
+        for (name, paras) in docs() {
+            let lined = marked::save(&mut written(from, &paras)).unwrap();
+            let bare = (from == DocFormat::Hwpx).then(|| ("줄 없음", lineless(&lined)));
+            for (kind, bytes) in std::iter::once(("줄 있음", lined)).chain(bare) {
+                let (mut was, mut now) = (DocEngine::open(&bytes).unwrap(), DocEngine::open(&exchange(&bytes, to).unwrap().bytes).unwrap());
+                assert_eq!((was.pages().len(), places(&mut was)), (now.pages().len(), places(&mut now)), "{from:?} {name} {kind}");
+            }
         }
     }
 }

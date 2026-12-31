@@ -774,6 +774,22 @@ describe('모양 계약', () => {
     expect(sent.map((s) => s.after)).toEqual([undefined, undefined, undefined, 2, 2, 2]);
   });
 
+  test('넓히는 이동은 extend를 싣고, 그냥 이동은 싣지 않는다', async () => {
+    const sent: any[] = [];
+    vi.stubGlobal('fetch', async (_: string, init: { body: string }) => {
+      sent.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({}) };
+    });
+    try {
+      const b = createBackend();
+      await b.docMove('d1', P, 'down', null);
+      await b.docMove('d1', P, 'down', 90, undefined, true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(sent.map((s) => s.extend)).toEqual([undefined, true]);
+  });
+
   test('미주 넣기·지우기(M5 19절)', () => {
     const cmds = (find('edit_cmds.json') as { kind: string }[]).filter((c) => c.kind.endsWith('Endnote')) as any[];
     expect(cmds.map((c) => [c.kind, c.after ?? c.control])).toEqual([['MakeEndnote', undefined], ['MakeEndnote', 2], ['DropEndnote', undefined], ['DropEndnote', 2]]);
