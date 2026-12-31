@@ -415,24 +415,37 @@ impl Marked {
             Ok(overlap(core, self.section, first as u32, last as u32))
         };
         let theirs: Vec<(Frame, bool)> = fresh.iter().map(|i| &section.paragraphs[*i]).map(|p| (Frame::of(p), p.layout_float_band)).collect();
-        // `keep`이면 표지를 둔다. 뗄 때는 개체 옆이라는 것도 저장본을 다시 연 것과 같게 한다([`Frame::stamped`]).
-        let turn = |core: &mut DocumentCore, keep: fn(bool) -> bool| {
+        let tabled: Vec<bool> = fresh.iter().map(|i| by_table(&section.paragraphs, *i) && !fragile(&section.paragraphs[*i])).collect();
+        // `keep`이면 표지를 둔다. 뗄 때는 개체 옆이라는 것도 저장본을 다시 연 것과 같게 한다([`Frame::stamped`]). `bare`이면 표에 딸린 문단의 줄을 비운다.
+        type Keep = fn(bool) -> bool;
+        let turn = |core: &mut DocumentCore, keep: Keep, bare: bool| {
             let paras = &mut core.document_mut().sections[s].paragraphs;
-            fresh.iter().zip(&theirs).for_each(|(i, (t, band))| if keep(*band) { t.put(&mut paras[*i]) } else { t.clone().stamped(false).put(&mut paras[*i]) });
+            for ((i, (t, band)), tabled) in fresh.iter().zip(&theirs).zip(&tabled) {
+                if keep(*band) { t.put(&mut paras[*i]) } else { t.clone().stamped(false).put(&mut paras[*i]) };
+                if bare && *tabled {
+                    paras[*i].line_segs.clear();
+                }
+            }
             core.refresh_section_native(s).map_err(rhwp_err("옆 줄의 표지"))
         };
         let was = clash(core)?.max(self.clash);
-        // 개체 옆의 문단은 하나씩 다시 본다([`keep_beside`]).
-        let ways: [fn(bool) -> bool; 2] = [|_| false, |band| band];
-        for keep in ways {
-            turn(core, keep)?;
+        // 개체 옆의 문단은 하나씩 다시 본다([`keep_beside`]). 표는 rhwp가 스스로 잰 줄이어야 그림 아래로 밀리는데 표지는 저장되지 않으므로, 줄을 비워 다시 열 때도
+        // 스스로 재게 한다(`table/create.rs`의 `unline`과 같다).
+        let ways: [(Keep, bool); 4] = [(|_| false, false), (|_| false, true), (|band| band, true), (|band| band, false)];
+        for (keep, bare) in ways.into_iter().filter(|w| !w.1 || tabled.contains(&true)) {
+            turn(core, keep, bare)?;
             if clash(core)? <= was + SLACK {
                 return Ok(true);
             }
         }
-        turn(core, |_| true)?;
+        turn(core, |_| true, false)?;
         Ok(true)
     }
+}
+
+/// 자리를 차지하는 표가 든 문단이거나 그 바로 뒤의 문단인가.
+fn by_table(paras: &[Paragraph], i: usize) -> bool {
+    paras[i.saturating_sub(1)..=i].iter().any(|p| p.controls.iter().any(|c| matches!(c, Control::Table(t) if !t.common.treat_as_char)))
 }
 
 /// 본문 문단들(`first..=last`)이 놓인 쪽들에서 둘러싸기 개체에 겹쳐 그려진 넓이(px²).

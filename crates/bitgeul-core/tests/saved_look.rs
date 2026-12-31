@@ -162,6 +162,23 @@ impl Doc {
         saved
     }
 
+    /// 표의 금과 글이 저장해 다시 연 것과 같은 자리에 있고, 그림에 깔린 글자가 없는지 본다(`covered`이면 깔린 글자는 세지 않는다). 어긋난 곳은 `bad`에 적는다.
+    fn beside(&mut self, name: &str, covered: bool, bad: &mut Vec<String>) {
+        let saved = match marked::save(&mut self.e) {
+            Ok(saved) => saved,
+            Err(x) => return bad.push(format!("{name}: 저장 거절 {x}")),
+        };
+        let (here, there) = (svgs(&mut self.e), svgs(&mut DocEngine::open(&saved).unwrap()));
+        let hidden = |pages: &[String]| pages.iter().map(|p| under(p).len()).sum::<usize>();
+        let (a, b) = (rules(&here), rules(&there));
+        let near = a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1.0);
+        let (x, y) = (look(&here), look(&there));
+        if x != y || !near || !covered && hidden(&here).max(hidden(&there)) > 3 {
+            let top = |v: &[f64]| v.first().map_or(0, |y| *y as i64);
+            bad.push(format!("{name}: 표 {}→{}, 다른 줄 {}, 깔린 글자 {}→{}", top(&a), top(&b), x.iter().filter(|l| !y.contains(l)).count(), hidden(&here), hidden(&there)));
+        }
+    }
+
     /// 본문의 글자가 모두 화면에 그려졌는지 본다. 번호와 글머리표가 더 그려지므로 한글만 센다.
     fn whole(&mut self, name: &str) {
         assert_eq!(drawn(&mut self.e), written(&self.e), "{name}: 그려진 글자 수와 글의 글자 수");
@@ -1388,6 +1405,88 @@ fn a_table_pasted_into_a_cell_keeps_its_place_when_reopened() {
             let (here, there) = (rules(&svgs(&mut d.e)), rules(&svgs(&mut again)));
             assert!(here.len() == there.len() && here.iter().zip(&there).all(|(a, b)| (a - b).abs() < 1.0), "{name}: 가로 금\n  화면 {here:?}\n  저장본 {there:?}");
             d.undone(&name, &blank);
+        }
+    }
+}
+
+/// 둘러싸기 그림 곁에 표를 놓는다. rhwp는 자기가 잰 줄이라는 표지가 있거나 줄이 없는 문단의 표만 그림 아래로 미는데, 표지는 저장되지 않아 다시 연 hwp에서는 표와
+/// 글이 그림 밑에 깔렸다. 이어서 고치거나 되돌린 뒤도 본다.
+#[test]
+fn a_table_put_beside_a_picture_keeps_its_place_when_reopened() {
+    let mut bad = Vec::new();
+    for (format, blank) in blanks() {
+        for (size, boxed) in [((12_000, 9_000), false), ((15_000, 12_000), false), ((30_000, 6_000), false), ((12_000, 9_000), true)] {
+            for (long, line) in [("짧은", SHORT), ("긴", LONG)] {
+                for para in [3u32, 4, 6, 9] {
+                    for case in ["그림 먼저", "표 먼저", "글자처럼 먼저", "다시 열어"] {
+                        // 글상자는 글자처럼 놓은 것을 바꾸는 길이 그림과 같다.
+                        if boxed && (case == "글자처럼 먼저" || para == 3 || line == LONG) || size.1 != 9_000 && !matches!(para, 4 | 6) {
+                            continue;
+                        }
+                        let name = format!("{format} {size:?} {} {long} 글 {para} {case}", if boxed { "글상자" } else { "그림" });
+                        beside_table(&name, &blank, line, para, (size, boxed), case, &mut bad);
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}곳\n{}", bad.len(), bad.join("\n"));
+}
+
+fn beside_table(name: &str, blank: &[u8], line: &str, para: u32, (size, boxed): ((u32, u32), bool), case: &str, bad: &mut Vec<String>) {
+    let mut d = Doc::open(blank);
+    d.lines((0..20).map(|_| line));
+    let table = EditCmd::TableCreate { at: at(para, 0), rows: 2, cols: 3 };
+    match case {
+        "그림 먼저" => {
+            d.object(3, size, boxed);
+            d.run(table);
+        }
+        "표 먼저" => {
+            d.run(table);
+            d.object(3, size, boxed);
+        }
+        "글자처럼 먼저" => {
+            d.picture(3, 0, size, Placement::Inline);
+            d.run(table);
+            let list = &d.e.core_for_test().document().sections[0].paragraphs;
+            let host = list.iter().position(|p| p.controls.iter().any(|c| matches!(c, rhwp::model::control::Control::Picture(_)))).unwrap() as u32;
+            let target = d.drawn(host, true);
+            d.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Wrap) });
+        }
+        _ => {
+            d.object(3, size, boxed);
+            d = Doc::open(&marked::save(&mut d.e).unwrap());
+            d.run(table);
+        }
+    }
+    let list = &d.e.core_for_test().document().sections[0].paragraphs;
+    let table = list.iter().position(|p| p.controls.iter().any(|c| matches!(c, rhwp::model::control::Control::Table(_)))).unwrap() as u32;
+    // 표가 든 문단에 놓은 그림은 두 형식 모두 화면에서도 표 뒤의 글을 가린다.
+    let together = d.host() == table;
+    let longer = |i: &u32| list.get(*i as usize).is_some_and(|p| p.text.chars().count() > 2);
+    let (above, below) = ((0..table).rev().find(longer), (table + 1..20).find(longer).unwrap());
+    d.beside(name, together, bad);
+    if together || size.1 != 9_000 || !matches!(case, "그림 먼저" | "표 먼저") {
+        return;
+    }
+    let before = rows(&d.e);
+    let steps = [
+        ("표 뒤에 글", text(below, 2, SHORT)),
+        ("표 뒤 엔터", EditCmd::SplitParagraph { at: at(below, 2) }),
+        ("표 앞에 글", text(above.unwrap(), 2, SHORT)),
+        ("맨 앞에 글", text(0, 0, LONG)),
+        ("맨 앞 엔터", EditCmd::SplitParagraph { at: at(1, 2) }),
+        ("옮기기", EditCmd::SetPicture { target: d.object_at(d.host()), width: None, height: None, natural: false, dx: 6_000, dy: 1_500, placement: None }),
+        ("지우기", EditCmd::DeletePicture { target: d.object_at(d.host()) }),
+    ];
+    for (what, cmd) in steps {
+        d.run(cmd);
+        // 개체는 용지에 붙어 있어, 그 위에 글이 늘면 옆 문단과의 자리가 달라진다. 저장본도 같은지만 본다.
+        d.beside(&format!("{name}, {what}"), what.starts_with("맨 앞"), bad);
+        d.e.undo(d.now).unwrap().unwrap();
+        if rows(&d.e) != before {
+            bad.push(format!("{name}, {what}: 되돌린 줄\n{}", apart(&before, &rows(&d.e))));
         }
     }
 }

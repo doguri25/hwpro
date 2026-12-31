@@ -235,10 +235,10 @@ fn unline(core: &mut DocumentCore, journal: &EditJournal, r: &TableRef) -> Resul
     let fresh: Vec<usize> = (at..section.paragraphs.len().min(at + 2)).filter(|i| made(&section.paragraphs[*i])).collect();
     let was = if near { over_pictures(core, r)? } else { 0.0 };
     each_line(core, r, &fresh, |p| if bare { p.line_segs.clear() } else { p.line_segs.iter_mut().for_each(|l| l.tag &= !MADE) })?;
-    // 그림을 비켜 가는 자리에서는 표지가 있어야 rhwp가 표를 그림 아래로 밀 때가 있다. 표지를 떼어 겹치면 도로 붙인다. hwpx에서는
-    // 표지가 달린 줄은 적히지 않으므로 비운다.
+    // 그림을 비켜 가는 자리에서는 rhwp가 스스로 잰 줄이어야 표를 그림 아래로 밀 때가 있다. 표지를 떼어 겹치면 줄을 비워 다시 열 때도 스스로 재게 한다.
+    // 표지는 hwpx에도 hwp에도 저장되지 않는다.
     if near && over_pictures(core, r)? > was + 50.0 {
-        each_line(core, r, &fresh, |p| if journal.hwpx { p.line_segs.clear() } else { p.line_segs.iter_mut().for_each(|l| l.tag |= MADE) })?;
+        each_line(core, r, &fresh, |p| p.line_segs.clear())?;
     }
     Ok(())
 }
