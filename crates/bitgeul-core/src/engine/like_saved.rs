@@ -105,12 +105,13 @@ pub(super) fn lined(doc: &Document) -> BTreeMap<u32, BTreeSet<u32>> {
     (0u32..).zip(&doc.sections).map(|(s, sec)| (s, bare(sec), sec)).filter(|(_, bare, sec)| bare.len() < sec.paragraphs.len()).map(|(s, bare, _)| (s, bare)).collect()
 }
 
-/// 구역마다, 받은 본문 문단의 글과 모양과 개체를 줄인 지문과 그 줄([`EditJournal::came`]).
-pub(super) type Came = BTreeMap<u32, Vec<(u64, Vec<LineSeg>)>>;
+/// 구역마다, 받은 본문 문단의 글과 모양과 개체를 줄인 지문과 그 줄, 줄의 자리에 더하면 받은 자리가 되는 값([`EditJournal::came`]). 마지막 것은 받은
+/// 자리를 따로 지닌 문단에만 있다(`band::on_axis`).
+pub(super) type Came = BTreeMap<u32, Vec<(u64, Vec<LineSeg>, Option<i32>)>>;
 
 /// 줄이 적힌 구역의 [`Came`]. 다시 재어진 것이 줄뿐인 문단에는 저장이 받은 줄을 그대로 둔다. 그런 문단을 가리고 저장본의 모습을 어림하는 데 쓴다.
 pub(super) fn came(doc: &Document, lined: &BTreeMap<u32, BTreeSet<u32>>) -> Came {
-    let of = |p: &Paragraph| (print(p), p.line_segs.clone());
+    let of = |p: &Paragraph| (print(p), p.line_segs.clone(), band::offset(p));
     lined.keys().filter_map(|s| Some((*s, doc.sections.get(*s as usize)?.paragraphs.iter().map(of).collect()))).collect()
 }
 
@@ -203,7 +204,7 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
     // (`preserve/hwpx.rs`의 `graft`), 내보낸 것에도 그 줄을 놓고 본다.
     let came = |i: usize| {
         let Origin::Orig { para, .. } = journal.origin(section, i as u32, &[]) else { return None };
-        let (was, lines) = journal.came.get(&section)?.get(para as usize)?;
+        let (was, lines, _) = journal.came.get(&section)?.get(para as usize)?;
         (*was == print(core.document().sections[s].paragraphs.get(i)?)).then_some((i, lines))
     };
     let kept: Vec<(usize, &Vec<LineSeg>)> = fresh.iter().filter_map(|i| came(*i)).collect();
@@ -286,10 +287,16 @@ pub(super) fn came_bare(journal: &EditJournal, section: u32, i: u32) -> bool {
     matches!(journal.origin(section, i, &[]), Origin::Orig { para, .. } if journal.lined.get(&section).is_none_or(|bare| bare.contains(&para)))
 }
 
+/// 본문 문단 `i`의 줄의 자리에 더하면 받은 자리가 되던 값([`Came`]).
+pub(super) fn came_offset(journal: &EditJournal, section: u32, i: u32) -> Option<i32> {
+    let Origin::Orig { para, .. } = journal.origin(section, i, &[]) else { return None };
+    journal.came.get(&section)?.get(para as usize)?.2
+}
+
 /// 본문 문단 `i`가 받을 때 지녔던 줄. 줄이 적힌 hwpx 구역에서만 안다([`EditJournal::came`]).
 pub(super) fn came_lines(journal: &EditJournal, section: u32, i: u32) -> &[LineSeg] {
     let Origin::Orig { para, .. } = journal.origin(section, i, &[]) else { return &[] };
-    journal.came.get(&section).and_then(|v| v.get(para as usize)).map_or(&[], |(_, lines)| lines)
+    journal.came.get(&section).and_then(|v| v.get(para as usize)).map_or(&[], |(_, lines, _)| lines)
 }
 
 impl Pages {

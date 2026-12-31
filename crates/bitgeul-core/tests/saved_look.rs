@@ -528,6 +528,28 @@ fn a_picture_moved_into_the_text_parts_the_lines_when_reopened_too() {
     }
 }
 
+/// 줄 없는 문단이 섞인 hwpx에서 둘러싸기 그림을 옮긴다. 다시 열면 이웃이 받은 넓은 줄로 그려져 글이 그림에 깔리거나, 그림 뒤의 문단이 앞 문단보다 위의
+/// 자리로 적혀 거기서 새 쪽이 시작되었다.
+#[test]
+fn a_picture_moved_in_a_partly_lined_hwpx_looks_the_same_when_reopened() {
+    let bytes = received_of(Lined::Some, [LONG; 16], 1_600);
+    for host in [1u32, 2, 4, 8] {
+        for size in [SMALL, (12_000, 8_000), BIG] {
+            for by in [None, Some((5_000, 2_000)), Some((12_000, 0)), Some((3_000, 6_000))] {
+                let name = format!("{host} {size:?} {by:?}");
+                let mut d = Doc::open(&bytes);
+                d.turned(host, size);
+                if let Some((dx, dy)) = by {
+                    d.moved(host, dx, dy);
+                }
+                d.clear(&name);
+                d.saved(&name);
+                d.undone(&name, &bytes);
+            }
+        }
+    }
+}
+
 /// 줄 없는 문단이 섞인 hwpx에서 둘러싸기 그림 옆에 글을 치면, 옆에 있던 문단이 그림 아래로 밀려나 다시 넓어진다. 그 줄이 적히지 않으면 저장본에 받은 좁은
 /// 줄이 남아 뒤의 글이 밀리고, 쪽 수가 달라져 저장이 거절되었다.
 #[test]
