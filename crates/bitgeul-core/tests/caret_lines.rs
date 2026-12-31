@@ -490,10 +490,9 @@ fn asking_about_other_places_keeps_the_line() {
 /// 쪽(단)을 넘는 각주와 미주의 줄도 하나씩 지난다. 쪽이 바뀌는 곳의 뒷줄은 다음 쪽의 첫 줄이다.
 #[test]
 fn a_note_over_the_page_is_walked_line_by_line() {
-    let make: [(&str, fn(TextPos) -> EditCmd); 2] =
-        [("각주", |at| EditCmd::MakeNote { at, after: None }), ("미주", |at| EditCmd::MakeEndnote { at, after: None })];
-    for (name, cmd) in make {
-        let mut a = Apart::new(name, &edit_fixture(EditFixture::Plain { pages: 1 }), |e| e.apply(&[cmd(body(0, 1))], 0).expect("만들기").caret.pos, 220);
+    let at = body(0, 1);
+    for (name, cmd) in [("각주", EditCmd::MakeNote { at: at.clone(), after: None }), ("미주", EditCmd::MakeEndnote { at, after: None })] {
+        let mut a = Apart::new(name, &edit_fixture(EditFixture::Plain { pages: 1 }), |e| e.apply(&[cmd], 0).expect("만들기").caret.pos, 220);
         let mut at = (a.at.clone(), None);
         press(&mut a.e, &mut at, Motion::Down);
         let home = press(&mut a.e, &mut at, Motion::LineStart);
