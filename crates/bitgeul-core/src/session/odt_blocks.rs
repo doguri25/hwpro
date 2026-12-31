@@ -1017,7 +1017,19 @@ fn room_for(odt: &OdtDoc, engine: &DocEngine, pos: &TextPos, cmd: &EditCmd) -> R
     if p >= w.rows.len() || pos.offset > w.len(p) {
         return Err(EngineError::bad_position());
     }
-    let k = w.room(p, pos.offset)?;
+    // 테두리는 화면에 그리지 않는다. 테두리를 두른 문단 곁에 난 자리가 그 모양을 이으면 표의 칸마다 상자가 생기므로, 테두리 없는 본문이 있으면 그
+    // 모양으로 둔다. 테두리를 두른 빈 줄(구분선)은 표로 바꾸지 않고 그 아래에 놓는다.
+    let plain = engine.plain_body(p);
+    let boxed = |f: Option<odt::Frame>| f.is_some_and(|f| engine.edged(f.0));
+    let keep = plain.is_some() && matches!(cmd, EditCmd::TableCreate { .. }) && boxed(w.rows[p].frame);
+    let had = w.rows.len();
+    let k = w.room(p, pos.offset, keep)?;
+    let more = w.rows.len() - had;
+    let worn = w.rows[k].frame.or_else(|| k.checked_sub(1).and_then(|b| w.rows[b].frame));
+    if let Some(n) = plain.filter(|_| more > 0 && boxed(worn)).map(|n| if n < k { n } else { n + more }) {
+        w.set(at(None, k, 0), BlockKind::Same(n as u32));
+        w.rows[k].frame = w.rows[n].frame.map(|f| (f.0, false));
+    }
     let (mut out, _) = w.finish()?;
     let mut put = cmd.clone();
     if let EditCmd::TableCreate { at: to, .. } | EditCmd::InsertPicture { at: to, .. } = &mut put {
@@ -1061,12 +1073,12 @@ impl Walk<'_> {
         self.rows[p].block.is_some_and(|b| self.part.locked[b]) || self.rows[p].object().is_some()
     }
 
-    /// 문단 `p`의 `offset` 자리에 빈 본문 문단 하나를 마련하고 그 번호를 준다. 이미 비었으면 그것이다.
-    fn room(&mut self, p: usize, offset: u32) -> Result<usize, EngineError> {
+    /// 문단 `p`의 `offset` 자리에 빈 본문 문단 하나를 마련하고 그 번호를 준다. 이미 비었으면 그것이다(`keep`이면 두고 그 아래에 마련한다).
+    fn room(&mut self, p: usize, offset: u32, keep: bool) -> Result<usize, EngineError> {
         // 쪽 모양을 정하는 첫 문단은 그 자리에 있어야 한다.
         let fixed = p == 0 && self.part.front_fixed;
         let (len, locked) = (self.len(p), self.locked(p));
-        if len == 0 && !locked && !fixed && self.rows[p].level == Rank::Body {
+        if len == 0 && !locked && !fixed && !keep && self.rows[p].level == Rank::Body {
             return Ok(p);
         }
         self.moved = true;
@@ -1328,11 +1340,12 @@ impl Walk<'_> {
         // 뒤 글의 종류와 모양을 따른다: 앞 문단만 두른 테두리처럼 화면에 보이지 않는 것도 남지 않아야 한다. 첫 문단이 자리를 떠날 수 없는 문서면 제 것으로 남는다.
         // 새 쪽에서 시작하던 본문의 모양은 쪽을 나누지 않는 첫 문단에 옮길 수 없다.
         let stays = self.part.front_fixed && self.rows[0].block.is_some();
-        let worn = self.rows[q].frame.filter(|f| !shape && !f.1 && self.rows[q].level == Rank::Body);
+        let worn = self.rows[q].frame.filter(|f| !shape && !f.1 && self.rows[q].level.spot().is_none());
         if self.spot.is_none() && x == 0 && p == 0 && !no_tail && !stays && (!level || worn.is_some()) {
             self.set(self.at(0, 0), if worn.is_some() { BlockKind::Same(q as u32) } else { self.kind(q) });
             self.turn(0, self.rows[q].level.fresh());
-            self.rows[0].frame = worn.or(self.rows[0].frame);
+            // 종류 명령으로 바뀐 모양은 엔진이 고른다. 앞 문단의 옛 모양이 아니다.
+            self.rows[0].frame = worn;
         }
         self.same_level(p, q);
         self.push(cmd, self.at(p, x));

@@ -5,7 +5,7 @@
 mod odt_kit;
 
 use bitgeul_core::engine::DocEngine;
-use bitgeul_core::protocol::{CharProps, DocFormat, EditCmd, ErrorCode, Placement};
+use bitgeul_core::protocol::{CharProps, DocFormat, EditCmd, ErrorCode, Placement, TableRef};
 use bitgeul_core::testkit::{hwp_fixture, hwpx_fixture, make_odt, png_bytes};
 use odt_kit::{at, cell, lens, moved, rows, unlined, Bench, Rng};
 use rhwp::model::control::Control;
@@ -140,6 +140,29 @@ fn mixed_edits_look_like_the_saved_file() {
     }
     println!("{seen}번 고쳐 보았다");
     assert!(bad.is_empty(), "{seen}번 가운데 {}번 어긋났다\n{}", bad.len(), bad.join("\n"));
+}
+
+/// 표 둘레와 칸의 잰 줄을 비우는 것은 원문을 따로 두는 문서(odt와 마크다운)뿐이다. 줄 정보 없는 hwpx에서는 잰 줄이 그대로 남아, 표를 넣고 지운 뒤에도
+/// 앞뒤 문단의 줄 자리가 이어진다.
+#[test]
+fn only_built_documents_drop_the_lines_around_a_table() {
+    for (name, bytes) in docs().iter().filter(|(n, _)| n.ends_with("hwpx")) {
+        let b = Bench::new(name, bytes);
+        b.run(EditCmd::SplitParagraph { at: at(2, 5) });
+        b.run(EditCmd::TableCreate { at: at(3, 0), rows: 3, cols: 2 });
+        let host = b.now(|e| tables(e)[0]);
+        for c in 0..6 {
+            b.run(EditCmd::InsertText { at: cell(host, c, 0, 0), text: "칸".into() });
+        }
+        b.run(EditCmd::TableInsertRow { table: TableRef { section: 0, para: host as u32, cell: vec![], control: 0 }, row: 0, below: true });
+        let (above, cells) = b.now(move |e| {
+            let paras = &e.core_for_test().document().sections[0].paragraphs;
+            let Control::Table(t) = &paras[host].controls[0] else { panic!("표가 없다") };
+            let lined = t.cells.iter().filter(|c| !c.paragraphs[0].text.is_empty() && !c.paragraphs[0].line_segs.is_empty()).count();
+            (paras[host - 1].line_segs.len(), lined)
+        });
+        assert_eq!((above, cells), (1, 6));
+    }
 }
 
 /// 줄 배치를 받은 보통 문서는 위의 고침이 건드리지 않는다: 같은 일을 섞어도 쪽 수가 저장본을 새로 연 것과 같고, 되돌리면 받은 바이트다.

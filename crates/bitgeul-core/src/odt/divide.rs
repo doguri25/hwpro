@@ -168,17 +168,19 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
             None
         } else {
             let next = free.max(now.map_or(0, |c| c + 1))..n;
-            // 첫 문단은 첫 조각에 앉는다. 그 글을 뒤 문단이 그대로 지녔으면(문서 맨 앞에서 Enter) 뒤 문단에 내준다.
+            // 첫 문단은 첫 조각에 앉는다. 그 글을 뒤 문단이 그대로 지녔으면(문서 맨 앞에서 Enter) 뒤 문단에 내준다. 화면의 문단 모양이 첫 조각의 것이
+            // 아니면(첫 줄을 지워 뒤 문단이 올라온 뒤 새로 썼다) 새 문단으로 적는다: 첫 조각에 앉으면 지운 줄의 스타일이 저장본에 남는다.
             let first = j == 0
                 && run.after.is_none()
                 && n > 0
                 && level(0) == want
+                && fits(0)
                 && !(1..run.paras.len()).any(|k| whole(k, 0) && run.paras[k].1 == want);
             // 자기 글이 나온 첫 조각.
             let mut ours = mine.iter().copied().filter(|i| next.contains(i));
             let own = ours.clone().find(|i| fits(*i) && level(*i) == want).or(ours.next().filter(|i| fits(*i) && mine.first() == Some(i)));
-            // 새로 친 제목은 딸릴 제목 조각이 있어야 한다.
-            let head = || next.clone().find(|i| mine.is_empty() && want.heading() && now.map(level) != Some(want) && level(*i) == want);
+            // 새로 친 제목은 딸릴 제목 조각이 있어야 한다. 화면의 모양도 그 조각의 것이어야 한다.
+            let head = || next.clone().find(|i| mine.is_empty() && want.heading() && now.map(level) != Some(want) && level(*i) == want && fits(*i));
             own.filter(|i| level(*i) == want).or(first.then_some(0)).or_else(head)
         };
         free = mine.last().map_or(free, |i| free.max(i + 1));
