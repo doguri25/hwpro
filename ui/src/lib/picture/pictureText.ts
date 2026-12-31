@@ -7,6 +7,8 @@ export const PICTURE_TOO_LARGE_TEXT = '그림이 너무 큽니다. 20MB까지 �
 export const PICTURE_CONVERTING_TEXT = '사진을 바꾸는 중입니다…';
 export const PICTURE_CONVERTED_TEXT = '사진을 넣었습니다.';
 export const PICTURE_SLOW_TEXT = '사진을 30초 안에 바꾸지 못해 넣지 않았습니다.';
+/** 끌던 그림이나 글상자를 놓았는데 그사이 다른 고침이 들어왔다. */
+export const PICTURE_SLIPPED_TEXT = '끄는 동안 문서가 바뀌어 놓은 대로 하지 않았습니다. 다시 끌어 주세요.';
 export const PICTURE_CLOSED_TEXT = '문서 화면이 닫혀 사진을 넣지 못했습니다.';
 export const PICTURE_AWAY_TEXT = '고르는 동안 다른 문서로 옮겨 가 사진을 넣지 않았습니다. 그 문서에서 다시 골라 주세요.';
 export const PICTURE_LOST_TEXT = '고르는 동안 다른 문서에 다녀온 사이 이 문서가 바뀌어 사진을 넣지 않았습니다. 넣을 자리를 누른 뒤 다시 골라 주세요.';

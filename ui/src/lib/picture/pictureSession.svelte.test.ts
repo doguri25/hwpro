@@ -190,6 +190,31 @@ describe('PictureSession', () => {
     });
   }
 
+  // 셋째는 둘째가 아직 기다리는 동안 끈다. 저마다 앞의 것이 놓인 모양에서 이어진다.
+  for (const kind of ['e', 'move'] as const) {
+    test(`every drag in a quick row is kept: ${kind}`, async () => {
+      const { fake, ed, s, ref } = await setup('wrap');
+      s.select(ref);
+      const start = s.selected!;
+      const seen = (r: { left: number; width: number }) => (kind === 'e' ? r.width - start.width : r.left - start.x);
+      fake.setLatency(20);
+      const done: Promise<boolean>[] = [];
+      for (const [i, dx] of [40, -10, 25, 5].entries()) {
+        s.beginDrag(kind, 0, 0, ed.revision, { width: 794, height: 1123 });
+        s.dragTo(dx, 0);
+        expect(seen(s.drag!.rect)).toBeCloseTo([40, 30, 55, 60][i]);
+        done.push(s.endDrag(ed));
+        await wait(i * 7);
+      }
+      expect(await Promise.all(done)).toEqual([true, true, true, true]);
+      fake.setLatency(0);
+      await wait(60);
+      expect(s.drag).toBeNull();
+      expect(editCmds(fake).flat().filter((c) => c.kind === 'SetPicture')).toHaveLength(4);
+      expect(kind === 'e' ? s.selected!.width - start.width : s.selected!.x - start.x).toBeCloseTo(60, 0);
+    });
+  }
+
   test('a second drag is dropped when something else was edited after the first', async () => {
     const { fake, ed, s, ref } = await setup('wrap');
     s.select(ref);
@@ -201,7 +226,9 @@ describe('PictureSession', () => {
     s.beginDrag('e', 0, 0, ed.revision, { width: 794, height: 1123 });
     s.dragTo(-10, 0);
     const typed = ed.applyBatch([{ kind: 'InsertText', at: pos(1, 0), text: '가' }]);
-    await Promise.all([first, s.endDrag(ed), typed]);
+    const second = s.endDrag(ed);
+    await Promise.all([first, typed]);
+    expect([await first, await second]).toEqual([true, false]);
     fake.setLatency(0);
     await wait(60);
     expect(s.drag).toBeNull();

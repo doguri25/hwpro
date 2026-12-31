@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { FakeBackend } from '../backend.fake';
 import { EditorSession } from '../edit/editor.svelte';
@@ -43,10 +43,11 @@ async function setup(placement: Placement, lock: number[] = []) {
   let parentDown = 0;
   parent.addEventListener('pointerdown', () => parentDown++);
   document.body.append(parent);
-  const comp = mount(PictureOverlay, { target: parent, props: { places, session: s, editor: ed } });
+  const lost = vi.fn();
+  const comp = mount(PictureOverlay, { target: parent, props: { places, session: s, editor: ed, onlost: lost } });
   flushSync();
   cleanup.push(() => void unmount(comp));
-  return { fake, ed, s, parent, parentDown: () => parentDown };
+  return { fake, ed, s, parent, lost, parentDown: () => parentDown };
 }
 
 function pointer(target: EventTarget, type: string, x: number, y: number) {
@@ -111,6 +112,20 @@ describe('PictureOverlay', () => {
     expect(sent).toEqual([
       { kind: 'SetPicture', target: it.at, width: 15000, height: 11250, natural: false, dx: 0, dy: 0, placement: null },
     ]);
+  });
+
+  test('a drag that a change in the text overtook is told, not silently undone', async () => {
+    const { parent, s, fake, ed, lost } = await setup('wrap');
+    const it = s.selected!;
+    const se = parent.querySelector<HTMLElement>(`[aria-label="${OVERLAY_TEXT.handles.se}"]`)!;
+    pointer(se, 'pointerdown', it.x + it.width, it.y + it.height);
+    pointer(window, 'pointermove', it.x + it.width + 40, it.y + it.height + 30);
+    await ed.applyBatch([{ kind: 'InsertText', at: { section: 0, para: 0, offset: 0, cell: [] }, text: '가' }]);
+    const before = fake.calls.filter((c) => c.name === 'doc_edit').length;
+    pointer(window, 'pointerup', it.x + it.width + 40, it.y + it.height + 30);
+    await wait();
+    expect(fake.calls.filter((c) => c.name === 'doc_edit')).toHaveLength(before);
+    expect(lost).toHaveBeenCalledTimes(1);
   });
 
   test('body drag moves a floating picture', async () => {

@@ -21,6 +21,7 @@
     edge,
     onexit,
     onlocked,
+    onlost,
     onopenbar,
   }: {
     places: PagePlace[];
@@ -33,6 +34,7 @@
     onexit: () => void;
     /** 잠긴 그림이나 글상자를 새로 골랐을 때 한 번. */
     onlocked?: (why: string) => void;
+    onlost?: ComponentProps<typeof PictureOverlay>['onlost'];
     /** 값을 적어야 하는 일(선의 굵기 따위): 입력 막대에 이 글을 채운다. */
     onopenbar?: (text: string) => void;
   } = $props();
@@ -127,7 +129,7 @@
   }
 </script>
 
-<PictureOverlay {places} {session} {editor} {edge} {labels} />
+<PictureOverlay {places} {session} {editor} {edge} {labels} {onlost} />
 {#if showTool && anchor}
   <ContextTool bind:this={tool} {anchor} {view} label={toolLabel} items={tools.items} sub={tools.sub} {onpick} onexit={leave} />
 {/if}

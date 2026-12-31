@@ -76,7 +76,7 @@
   import { HANJA_BAR, HANJA_TEXT } from '../hanja/hanjaText';
   import { parseBoxLook } from '../picture/boxLook';
   import { noCrop, parseCrop, parseFlip, parseTurn, tooSmall } from '../picture/shape';
-  import { BOX_LOOK_TEXT, BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT, SHAPE_TEXT } from '../picture/pictureText';
+  import { BOX_LOOK_TEXT, BOX_MAKE_TEXT, PICTURE_CLOSED_TEXT, PICTURE_GRID_TEXT, PICTURE_LOST_TEXT, PICTURE_SLIPPED_TEXT, SHAPE_TEXT } from '../picture/pictureText';
   import CharTool from '../format/CharTool.svelte';
   import type { FormatSession } from '../format/formatSession.svelte';
   import type { CharProps } from '../protocol';
@@ -1935,6 +1935,7 @@
           {editor}
           view={viewRect}
           edge={pictureEdge}
+          onlost={() => say(PICTURE_SLIPPED_TEXT)}
           onexit={() => surface?.focusInput()}
           onlocked={say}
           onopenbar={(text) => onopenbar?.(text)}

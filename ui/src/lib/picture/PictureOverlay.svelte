@@ -15,6 +15,7 @@
     editor,
     edge,
     labels = OVERLAY_TEXT,
+    onlost,
   }: {
     places: PagePlace[];
     session: PictureSession;
@@ -23,6 +24,8 @@
     /** 칸 안의 그림이 갈 수 있는 왼쪽과 위의 끝(쪽 px, `cellEdge`). */
     edge?: (it: PicItem) => { left: number; top: number };
     labels?: { handles: Record<Handle, string>; crops?: Record<Handle, string>; locked: string; boxLocked?: string };
+    /** 끄는 동안 문서가 바뀌어 놓은 대로 하지 못했다. */
+    onlost?: () => void;
   } = $props();
 
   /** 손잡이 한 변(px). 종이 글이 아니라 화면 부품이라 확대와 상관없이 같은 크기다. */
@@ -89,7 +92,7 @@
     const onup = (ev: PointerEvent) => {
       onmove(ev);
       finish();
-      void session.endDrag(ed);
+      void session.endDrag(ed).then((done) => done || onlost?.());
     };
     const oncancel = () => {
       finish();

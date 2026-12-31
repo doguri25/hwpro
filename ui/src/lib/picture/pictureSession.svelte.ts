@@ -39,6 +39,7 @@ function onEdge(it: PicItem, x: number, y: number): boolean {
 export type PicReach = 'all' | 'size' | 'drop';
 
 const rectOf = (it: PicItem): Rect => ({ left: it.x, top: it.y, width: it.width, height: it.height });
+const sameRect = (a: Rect, b: Rect): boolean => a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
 
 interface DragStart {
   kind: 'move' | Handle;
@@ -50,6 +51,14 @@ interface DragStart {
   page: Room;
   /** 자르는 중이면 원래 그림이 차지할 네모. */
   whole: Rect | null;
+}
+
+/** 마지막으로 놓은 끌기: 어느 그림을 어느 수정 번호에서 보냈는가. `held`는 앞의 끌기를 기다리느라 아직 보내지 못한 것이 놓인 네모다. */
+interface Put {
+  at: PicRef;
+  revision: number;
+  held: Rect | null;
+  sent: Promise<EditResult | null>;
 }
 
 export class PictureSession {
@@ -81,8 +90,7 @@ export class PictureSession {
   private gen = 0;
   private asking = new Set<number>();
   private start: DragStart | null = null;
-  /** 마지막으로 놓은 끌기의 고침: 어느 그림을 어느 수정 번호에서 보냈는가. */
-  private put: { at: PicRef; revision: number; sent: Promise<EditResult | null> } | null = null;
+  private put: Put | null = null;
   /** 마지막으로 다시 물은 목록이 올 때. */
   private listed: Promise<void> = Promise.resolve();
   /** 90도씩 돌리는 중: 그동안 더 누른 몫. */
@@ -222,7 +230,7 @@ export class PictureSession {
     const it = this.shown;
     if (!it || it.locked || this.reach === 'drop') return;
     if (kind === 'move' && (it.placement === 'inline' || this.plain)) return;
-    const rect = rectOf(it);
+    const rect = (!this.cropping && this.put && samePicRef(this.put.at, it.at) && this.put.held) || rectOf(it);
     this.start = { kind, item: it, rect, x, y, revision: editorRevision, page, whole: this.cropping && kind !== 'move' ? wholeRect(it) : null };
     this.drag = { kind, rect };
   }
@@ -246,45 +254,71 @@ export class PictureSession {
   /**
    * 놓았다. 끌기 시작 때와 수정 번호가 같고 편집 세션이 조용할 때만 SetPicture 하나를 보낸다.
    * 그 사이의 고침이 바로 앞에 놓은 끌기뿐이면 그것이 끝난 뒤에 보낸다. 아니면 보내지 않고 목록을 다시 묻는다(그림 자리가 바뀌었을 수 있다).
+   * 보내지 않았으면 false다.
    */
-  async endDrag(ed: EditorSession): Promise<void> {
+  async endDrag(ed: EditorSession): Promise<boolean> {
     const s = this.start;
     const end = this.drag?.rect;
     this.cancelDrag();
-    if (!s || !end) return;
-    const it = ed.revision === s.revision && ed.quiet ? s.item : await this.afterPut(ed, s, end);
-    if (!it) {
-      this.reload();
-      return;
+    if (!s || !end) return true;
+    const before = this.put;
+    if (ed.revision === s.revision && ed.quiet && !before?.held) {
+      const mine: Put = { at: s.item.at, revision: s.revision, held: null, sent: Promise.resolve(null) };
+      mine.sent = this.release(ed, s, end, s.item, (this.put = mine));
+      await mine.sent;
+      return true;
     }
+    if (!before || (!before.held && before.revision !== s.revision)) {
+      this.reload();
+      return false;
+    }
+    const mine: Put = { at: s.item.at, revision: s.revision, held: end, sent: Promise.resolve(null) };
+    this.put = mine;
+    let lost = false;
+    mine.sent = this.afterPut(ed, s, mine, before).then(async (it) => {
+      mine.held = null;
+      // 제자리에 놓아 보낼 것이 없으면 그 뒤에 끈 것은 앞의 끌기를 잇는다.
+      if (it) return (await this.release(ed, s, end, it, mine)) ?? (sameRect(s.rect, end) ? before.sent : null);
+      lost = true;
+      this.reload();
+      return null;
+    });
+    await mine.sent;
+    return !lost;
+  }
+
+  /** `s`에서 `end`까지 끈 것을 그림 `it`에 보낸다. */
+  private async release(ed: EditorSession, s: DragStart, end: Rect, it: PicItem, mine: Put): Promise<EditResult | null> {
     const cmd = s.whole ? cropCommand({ ...s.item, at: it.at }, end) : toCommand(it.at, s.rect, end, it.placement === 'inline' || !!it.inBox);
-    if (!cmd) return;
+    if (!cmd) return null;
     // 목록이 다시 올 때까지 테가 옛 자리로 튀지 않게 놓은 네모를 먼저 보인다.
     const shape = cmd.kind === 'ShapePicture' && cmd.crop && it.shape ? { shape: { ...it.shape, crop: cmd.crop } } : {};
     const put = { ...it, x: it.x + end.left - s.rect.left, y: it.y + end.top - s.rect.top, width: end.width, height: end.height, ...shape };
     if (this.selected === it) this.selected = put;
     this.items = new Map([...this.items].map(([page, list]) => [page, list.map((o) => (o === it ? put : o))]));
-    const revision = ed.revision;
-    const sent = this.send(ed, cmd);
-    this.put = { at: it.at, revision, sent };
-    await sent;
+    mine.at = it.at;
+    mine.revision = ed.revision;
+    return this.send(ed, cmd);
   }
 
   /**
-   * 앞에 놓은 끌기가 끝나기 전에 같은 그림을 다시 끌었다: 그것이 끝나고 목록이 다시 오면 그 그림의 항목을 준다. 그 사이에 다른 고침이 있었거나
-   * 그림이 끌기 시작한 크기가 아니면 null이다. 기다리는 동안 테는 놓은 네모(`end`)에 둔다.
+   * 앞에 놓은 끌기(`before`)가 끝나기 전에 다시 끌었다: 그것이 끝나고 목록이 다시 오면 그 그림의 항목을 준다. 그 사이에 다른 고침이 있었거나
+   * 그림이 끌기 시작한 크기가 아니면 null이다. 기다리는 동안 테는 놓은 네모에 둔다.
    */
-  private async afterPut(ed: EditorSession, s: DragStart, end: Rect): Promise<PicItem | null> {
-    const put = this.put;
-    if (!put || put.revision !== s.revision || !samePicRef(put.at, s.item.at)) return null;
-    const held = { kind: s.kind, rect: end };
+  private async afterPut(ed: EditorSession, s: DragStart, mine: Put, before: Put): Promise<PicItem | null> {
+    const held = { kind: s.kind, rect: mine.held! };
     this.drag = held;
     try {
-      const r = await put.sent;
+      const r = await before.sent;
+      if (!r) return null;
+      const now = r.picture ?? before.at;
+      // 다른 그림을 끌었으면, 앞의 그림이 제자리의 글에 그대로 달려 있을 때만 이 그림의 순번도 그대로다.
+      if (samePicRef(before.at, s.item.at)) mine.at = now;
+      else if (!samePicRef(now, before.at)) return null;
       await ed.idle();
       await this.listed;
-      if (!r || !ed.quiet || ed.revision !== r.revision) return null;
-      const it = this.findItem(r.picture ?? put.at);
+      if (!ed.quiet || ed.revision !== r.revision) return null;
+      const it = this.findItem(mine.at);
       if (!it || it.locked) return null;
       // 커진 그림은 글에 밀려 조금 옮겨질 수 있다. 자리는 끌기 시작한 곳과의 차이로 보내니 크기만 본다.
       return Math.abs(it.width - s.rect.width) < 1 && Math.abs(it.height - s.rect.height) < 1 ? it : null;
