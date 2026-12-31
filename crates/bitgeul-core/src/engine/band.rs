@@ -33,7 +33,7 @@ use super::error::EngineError;
 use super::format::{seg_advance, seg_end, shift_following, Frame};
 use super::host_row::line_of;
 use super::journal::EditJournal;
-use super::like_saved::{came_bare, came_lined, loses_marks, omitted, writes_lines};
+use super::like_saved::{came_bare, came_lines, loses_marks, omitted, writes_lines};
 use super::note_make;
 use super::place::page_range;
 use crate::protocol::{EditCmd, Placement, TextPos, HU_PER_PX};
@@ -748,8 +748,8 @@ pub(super) fn keep_beside(core: &mut DocumentCore, journal: &EditJournal, bands:
         let Some(sec) = core.document().sections.get(section as usize) else { continue };
         // 이런 구역에서는 rhwp가 받은 줄의 자리가 없는 줄을 적지 않는다(`body_uses_source_line_frames`).
         let axis = journal.hwpx && on_axis(sec);
-        // 줄이 적힌 채 온 문단이 개체 옆을 벗어나 다시 넓어졌으면 그 줄도 적는다. 적지 않으면 저장본에는 받은 좁은 줄이 남는다.
-        let lost = |i: usize, p: &Paragraph| p.layout_float_band && marked(p) || axis && p.source_line_seg_vertical_pos.is_none() && !marked(p) && (dodges(p) || came_lined(journal, section, i as u32));
+        // 받을 때 개체를 비켜 가던 문단이 그 옆을 벗어나 다시 넓어졌으면 그 줄도 적는다. 적지 않으면 저장본에는 받은 좁은 줄이 남는다.
+        let lost = |i: usize, p: &Paragraph| p.layout_float_band && marked(p) || axis && p.source_line_seg_vertical_pos.is_none() && !marked(p) && (dodges(p) || narrow(came_lines(journal, section, i as u32)));
         let found: Vec<usize> = range.filter(|i| sec.paragraphs.get(*i).is_some_and(|p| lost(*i, p))).collect();
         if found.is_empty() {
             continue;
@@ -859,11 +859,15 @@ fn put_lines(core: &mut DocumentCore, section: u32, frames: &[(usize, Frame)]) -
     done.map(drop)
 }
 
-/// 개체를 비켜 좁아진 줄이 있는가.
+/// 개체가 들었거나 개체를 비켜 좁아진 줄이 있는가.
 fn dodges(p: &Paragraph) -> bool {
-    let of = |l: &LineSeg| (l.column_start, l.segment_width);
-    let wide = p.line_segs.iter().map(|l| l.segment_width).max();
-    p.controls.iter().any(floats) || p.line_segs.iter().any(|l| of(l).0 > 0 || Some(of(l).1) != wide)
+    p.controls.iter().any(floats) || narrow(&p.line_segs)
+}
+
+/// 개체를 비켜 좁아진 줄이 있는가.
+fn narrow(lines: &[LineSeg]) -> bool {
+    let wide = lines.iter().map(|l| l.segment_width).max();
+    lines.iter().any(|l| l.column_start > 0 || Some(l.segment_width) != wide)
 }
 
 /// `i`번 문단의 줄에 적힌 자리에 더하면 받은 줄의 자리(`source_line_seg_vertical_pos`)와 같은 셈이 되는 값. 같은 쪽에서 가장 가까운 받은 문단을

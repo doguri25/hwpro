@@ -188,7 +188,7 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
     };
     write(core)?;
     let after = before.and_then(|_| band::clash_near(core, section, from, to));
-    let Some(before) = before.filter(|before| after.is_some_and(|after| band::worse(before, &after))) else { return Ok(()) };
+    let Some((before, after)) = before.zip(after).filter(|(before, after)| band::worse(before, after)) else { return Ok(()) };
     let pages = core.page_count();
     again(core, &|core| {
         was.iter().zip(&mut core.document_mut().sections[s].paragraphs).for_each(|(f, p)| f.put(p));
@@ -202,6 +202,8 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
         (*was == print(core.document().sections[s].paragraphs.get(i)?)).then_some((i, lines))
     };
     let kept: Vec<(usize, &Vec<LineSeg>)> = fresh.iter().filter_map(|i| came(*i)).collect();
+    // 적으면 겹칠 넓이에 견주어 얼마 안 되면 겹치지 않는 것으로 본다.
+    let more = |v: &[f64; 3]| v.iter().zip(&before).map(|(v, b)| (v - b).max(0.0)).sum::<f64>();
     let holds = |mut r: DocumentCore| {
         let put = |r: &mut DocumentCore| {
             for (i, lines) in &kept {
@@ -212,7 +214,7 @@ fn write_lines(core: &mut DocumentCore, journal: &EditJournal, section: u32) -> 
             }
             r.refresh_section_native(s).map(drop).map_err(rhwp_err("저장본의 쪽: 받은 줄"))
         };
-        (kept.is_empty() || again(&mut r, &put).is_ok()) && r.page_count() == pages && band::clash_near(&r, section, from, to).is_some_and(|there| !band::worse(&before, &there))
+        (kept.is_empty() || again(&mut r, &put).is_ok()) && r.page_count() == pages && band::clash_near(&r, section, from, to).is_some_and(|there| more(&there) * 4.0 < more(&after))
     };
     if core.page_count() == pages && core.export_hwpx_native().and_then(|b| DocumentCore::from_bytes(&b)).is_ok_and(holds) {
         return Ok(());
@@ -279,9 +281,10 @@ pub(super) fn came_bare(journal: &EditJournal, section: u32, i: u32) -> bool {
     matches!(journal.origin(section, i, &[]), Origin::Orig { para, .. } if journal.lined.get(&section).is_none_or(|bare| bare.contains(&para)))
 }
 
-/// 본문 문단 `i`가 줄이 적힌 채 온 문단인가.
-pub(super) fn came_lined(journal: &EditJournal, section: u32, i: u32) -> bool {
-    matches!(journal.origin(section, i, &[]), Origin::Orig { para, .. } if journal.lined.get(&section).is_some_and(|bare| !bare.contains(&para)))
+/// 본문 문단 `i`가 받을 때 지녔던 줄. 줄이 적힌 hwpx 구역에서만 안다([`EditJournal::came`]).
+pub(super) fn came_lines(journal: &EditJournal, section: u32, i: u32) -> &[LineSeg] {
+    let Origin::Orig { para, .. } = journal.origin(section, i, &[]) else { return &[] };
+    journal.came.get(&section).and_then(|v| v.get(para as usize)).map_or(&[], |(_, lines)| lines)
 }
 
 impl Pages {
