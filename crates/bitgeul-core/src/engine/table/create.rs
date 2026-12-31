@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use super::{cell_start, resolve, rhwp_refused, run, Guard, TableAt};
 use crate::engine::left_marks;
+use crate::engine::like_saved::writes_lines;
 use crate::engine::look::container_mut;
 use crate::engine::cell;
 use crate::engine::cut_slot;
@@ -124,6 +125,7 @@ pub(super) fn make(
             return Err(e);
         }
     }
+    journal.watch.made(&new_ref);
     let undo = guard.finish(core);
     let caret = match resolve(core, &new_ref) {
         Ok(t) => cell_start(&new_ref, &t.grid, 0, 0),
@@ -218,7 +220,8 @@ fn create(core: &mut DocumentCore, at: &TextPos, rows: u16, cols: u16, widths: &
 /// 새 표의 문단과 그 뒤에 생긴 문단의 줄을 저장해 다시 연 것처럼 둔다.
 ///
 /// 그 줄에는 rhwp가 스스로 잰 줄이라는 표지가 있는데, hwpx에는 그런 줄이 적히지 않아 다시 열면 줄이 없고, hwp에는 표지 없이 적혀 받은 줄로
-/// 읽힌다. rhwp는 자리를 차지하는 표를 셋에서 저마다 다르게 놓으므로, 그대로 두면 이어서 만든 표가 다시 열 때 몇 px 움직인다.
+/// 읽힌다. 새 문단의 줄도 적는 hwpx 구역([`writes_lines`])은 hwp와 같다. rhwp는 자리를 차지하는 표를 셋에서 저마다 다르게 놓으므로, 그대로 두면
+/// 이어서 만든 표가 다시 열 때 몇 px 움직인다.
 fn unline(core: &mut DocumentCore, journal: &EditJournal, r: &TableRef) -> Result<(), EngineError> {
     const MADE: u32 = LineSeg::TAG_IMPLEMENTATION_PROPERTY;
     let Some(section) = core.document_mut().sections.get_mut(r.section as usize).filter(|_| r.cell.is_empty()) else { return Ok(()) };
@@ -227,13 +230,15 @@ fn unline(core: &mut DocumentCore, journal: &EditJournal, r: &TableRef) -> Resul
     if !journal.hwpx && journal.signed.contains(&r.section) {
         return Ok(());
     }
-    let near = !journal.hwpx && band::host_near(&section.paragraphs, at).is_some();
+    let bare = journal.hwpx && !writes_lines(journal, r.section, section);
+    let near = !bare && band::host_near(&section.paragraphs, at).is_some();
     let fresh: Vec<usize> = (at..section.paragraphs.len().min(at + 2)).filter(|i| made(&section.paragraphs[*i])).collect();
     let was = if near { over_pictures(core, r)? } else { 0.0 };
-    each_line(core, r, &fresh, |p| if journal.hwpx { p.line_segs.clear() } else { p.line_segs.iter_mut().for_each(|l| l.tag &= !MADE) })?;
-    // 그림을 비켜 가는 자리에서는 표지가 있어야 rhwp가 표를 그림 아래로 밀 때가 있다. 표지를 떼어 겹치면 도로 붙인다.
+    each_line(core, r, &fresh, |p| if bare { p.line_segs.clear() } else { p.line_segs.iter_mut().for_each(|l| l.tag &= !MADE) })?;
+    // 그림을 비켜 가는 자리에서는 표지가 있어야 rhwp가 표를 그림 아래로 밀 때가 있다. 표지를 떼어 겹치면 도로 붙인다. hwpx에서는
+    // 표지가 달린 줄은 적히지 않으므로 비운다.
     if near && over_pictures(core, r)? > was + 50.0 {
-        each_line(core, r, &fresh, |p| p.line_segs.iter_mut().for_each(|l| l.tag |= MADE))?;
+        each_line(core, r, &fresh, |p| if journal.hwpx { p.line_segs.clear() } else { p.line_segs.iter_mut().for_each(|l| l.tag |= MADE) })?;
     }
     Ok(())
 }

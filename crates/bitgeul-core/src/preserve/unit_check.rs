@@ -78,6 +78,10 @@
 //! 필드의 차례(hwpx만, `check_order`): 받은 파일에서 번호가 하나뿐이고 한 문단에서 시작이 끝보다 앞이던 필드(링크, 누름틀, 메모)는
 //! 병합본에서도 시작과 끝이 하나씩이고 시작이 앞이다. 통째로 없어지는 것은 된다. 받은 파일부터 겹치거나 뒤집힌 필드는 보지 않는다.
 //!
+//! 이름공간(hwpx만, `names_ok`): 토큰열은 접두어와 선언을 보지 않으므로 따로 본다. 원본에 없던 선언은 `hc`(그림과 도형의 안쪽 요소) 하나만, 원본의
+//! 뿌리에 그 접두어도 주소도 없을 때, 원본에 없던 개체의 여는 태그에만 받는다. 병합본의 접두어는 모두 선언된 것이어야 한다(원본부터 선언이 없던
+//! 접두어는 보지 않는다).
+//!
 //! 줄 배치(두 번째 바퀴 N3): O와 병합본의 본문 폭(용지 값에서 따로 셈)이 다르거나 편집 지도가 다시 접었다고 적은 구역에서는,
 //! 최상위 문단과 그 문단에 바로 달린 각주 문단마다 병합본의 줄 배치 = R1의 줄 배치여야 한다(없는 것까지. O에 없던 줄 배치는
 //! 병합본에도 없어도 되고, hwp의 R1에서 온 단위는 병합이 줄 배치를 뺄 수 있다). 다만 hwp에서 rhwp가 스스로 잰 줄(비트 31)은
@@ -2390,6 +2394,60 @@ fn open_zip(b: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>, VerifyFailure> {
     ZipArchive::new(Cursor::new(b)).map_err(|_| BROKEN)
 }
 
+/// 새 개체에 선언해도 되는 이름공간: (선언, 주소). 다시 연 rhwp도 이 접두어로 읽는다.
+const CORE: (&str, &str) = ("xmlns:hc", "http://www.hancom.co.kr/hwpml/2011/core");
+/// 그 이름공간을 쓰는 개체 요소.
+const DRAWN: [&str; 13] =
+    ["pic", "rect", "line", "ellipse", "arc", "polygon", "curve", "connectLine", "container", "equation", "ole", "textart", "video"];
+
+/// 단위 `x`의 이름공간 선언과, 어디에도 선언되지 않은 접두어들. `root`는 구역 뿌리의 선언이다.
+struct Names<'a> {
+    /// (든 요소, 요소, 선언, 주소, 그 선언을 뺀 여는 태그).
+    declared: Vec<(&'a str, &'a str, &'a str, &'a str, String)>,
+    loose: HashSet<&'a str>,
+}
+
+fn names<'a>(x: &'a str, root: &BTreeMap<String, String>) -> Option<Names<'a>> {
+    let mut out = Names { declared: Vec::new(), loose: HashSet::new() };
+    // 열린 요소마다 (이름, 거기 선언된 접두어들).
+    let mut open: Vec<(&str, Vec<&str>)> = Vec::new();
+    for t in &scan_tags(x).ok()? {
+        let name = t.name(x);
+        let attrs: Vec<(&str, &str, Range<usize>)> = attr_spans(x, t).into_iter().map(|(n, v)| Some((x.get(n.clone())?, x.get(v.clone())?, n.start..v.end + 1))).collect::<Option<_>>()?;
+        if t.kind != TagKind::Close {
+            let mut here = Vec::new();
+            for (n, v, at) in attrs.iter().filter(|(n, ..)| *n == "xmlns" || n.starts_with("xmlns:")) {
+                let bare = format!("{}{}", x.get(t.start..at.start)?.trim_end(), x.get(at.end..t.end)?);
+                out.declared.push((open.last().map_or("", |(n, _)| local(n)), local(name), *n, *v, bare));
+                here.push(n.strip_prefix("xmlns:").unwrap_or_default());
+            }
+            open.push((name, here));
+        }
+        let used = std::iter::once(name).chain(attrs.iter().map(|(n, ..)| *n)).filter_map(|n| n.split_once(':')).map(|(p, _)| p);
+        let known = |p: &str| matches!(p, "xml" | "xmlns") || root.contains_key(p) || open.iter().any(|(_, d)| d.contains(&p));
+        out.loose.extend(used.filter(|p| !known(p)));
+        if t.kind != TagKind::Open {
+            open.pop();
+        }
+    }
+    Some(out)
+}
+
+/// 병합본 단위 `x`의 이름공간이 원본 단위 `o`(새 단위면 `None`)에서 새 개체의 `hc` 선언만큼만 달라졌는가.
+fn names_ok(o: Option<&str>, x: &str, root: &BTreeMap<String, String>) -> bool {
+    if o == Some(x) {
+        return true;
+    }
+    let (Some(x), Some(o_names)) = (names(x, root), names(o.unwrap_or_default(), root)) else { return false };
+    let free = !root.contains_key("hc") && root.values().all(|uri| uri != CORE.1);
+    let received = |name: &str, key: &str, uri: &str| o_names.declared.iter().any(|(_, n, k, u, _)| (*n, *k, *u) == (name, key, uri));
+    let fresh = |parent: &str, name: &str, key: &str, uri: &str, bare: &str| {
+        free && (key, uri) == CORE && parent == "run" && DRAWN.contains(&name) && !o.is_some_and(|o| o.contains(bare))
+    };
+    x.declared.iter().all(|(parent, name, key, uri, bare)| received(name, key, uri) || fresh(parent, name, key, uri, bare))
+        && x.loose.is_subset(&o_names.loose)
+}
+
 fn hwpx_sections(
     base: &PreserveBase,
     merged: &[u8],
@@ -2462,6 +2520,14 @@ fn hwpx_sections(
         let (Some(o), Some(x), Some(r)) = (cut_str(&ox, &uo), cut_str(&xx, &ux), cut_str(&rx, &ur)) else {
             return Err(st);
         };
+        let root = root_namespaces(&ox).map_err(|_| st)?;
+        let map = journal.section(section);
+        for (i, x) in x.iter().enumerate() {
+            let from = map.map_or(Some(i), |m| m.get(i).copied().flatten().map(|oi| oi as usize));
+            if !names_ok(from.and_then(|oi| o.get(oi).copied()), x, &root) {
+                return Err(VerifyFailure::Outside { section, unit: u32::try_from(i).unwrap_or(u32::MAX) });
+            }
+        }
         let sec = Sec { was: base.notes.get(k), nop: o.len(), nrp: r.len(), o, x, r };
         let locks = base.locks.get(k).map(Vec::as_slice).unwrap_or(&[]);
         let hashes = base.sections.get(k).map(Vec::as_slice).unwrap_or(&[]);
@@ -2475,6 +2541,42 @@ fn hwpx_sections(
 mod tests {
     use super::super::slot_bit;
     use super::*;
+
+    /// 원본에 없던 이름공간 선언은 새 개체의 `hc` 하나만 받는다.
+    #[test]
+    fn only_a_new_object_may_declare_the_core_names() {
+        let hc = r#" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core""#;
+        let para = |inside: &str| format!(r#"<hp:p id="1"><hp:run charPrIDRef="0">{inside}</hp:run></hp:p>"#);
+        let pic = |id: u32, names: &str| format!(r#"<hp:pic{names} id="{id}"><hc:img binaryItemIDRef="a"/></hp:pic>"#);
+        let root: BTreeMap<String, String> = [("hp".to_string(), "p".to_string())].into();
+        let ok = |o: &str, x: &str| names_ok(Some(o), x, &root);
+        let text = para("<hp:t>가</hp:t>");
+        assert!(ok(&text, &para(&pic(1, hc))) && names_ok(None, &para(&pic(1, hc)), &root));
+        for (what, x) in [
+            ("선언 없음", para(&pic(1, ""))),
+            ("다른 주소", para(&pic(1, r#" xmlns:hc="http://www.hancom.co.kr/hwpml/2016/core""#))),
+            ("다른 접두어", para(&pic(1, r#" xmlns:q="http://www.hancom.co.kr/hwpml/2011/core""#).replace("hc:img", "q:img"))),
+            ("접두어 없는 선언", para(&pic(1, r#" xmlns="http://www.hancom.co.kr/hwpml/2011/core""#).replace("hc:img", "img"))),
+            ("선언 둘", para(&pic(1, &format!(r#"{hc} xmlns:q="u""#)))),
+            ("문단", para(&pic(1, "")).replacen("<hp:p", &format!("<hp:p{hc}"), 1)),
+            ("글", para(&format!("<hp:t{hc}>가</hp:t>"))),
+            ("안쪽 요소", para(&pic(1, "")).replace("<hc:img", &format!("<hc:img{hc}"))),
+        ] {
+            assert!(!ok(&text, &x), "{what}");
+            assert!(!names_ok(None, &x, &root), "새 문단: {what}");
+        }
+        // 받은 개체에는 붙이지 못한다. 받은 선언은 그대로 둔다.
+        let received = para(r#"<hp:rect id="7"></hp:rect>"#);
+        assert!(!ok(&received, &para(&format!(r#"<hp:rect{hc} id="7"></hp:rect>"#))));
+        assert!(ok(&para(&pic(1, hc)), &para(&format!("{}<hp:t>나</hp:t>", pic(1, hc)))));
+        assert!(!ok(&para(&pic(1, hc)), &para(&pic(1, ""))), "받은 선언을 잃음");
+        // 뿌리에 선언이 있으면 새로 적지 않는다. 원본부터 선언이 없던 접두어는 묻지 않는다.
+        for root in [[("hp", "p"), ("hc", "http://www.hancom.co.kr/hwpml/2011/core")], [("hp", "p"), ("ns1", CORE.1)], [("hp", "p"), ("hc", "u")]] {
+            let root = root.map(|(p, u)| (p.to_string(), u.to_string())).into();
+            assert!(!names_ok(Some(&text), &para(&pic(1, hc)), &root));
+        }
+        assert!(ok(&para(&pic(1, "")), &para(&format!("{}<hp:t>나</hp:t>", pic(1, "")))));
+    }
 
     /// 누름틀 하나: (컨트롤 id, 속성, 이름, 명령). 이름은 hwp에서 CTRL_DATA 자식 레코드다.
     #[derive(Clone, Copy)]

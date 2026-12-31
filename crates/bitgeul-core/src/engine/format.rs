@@ -42,7 +42,8 @@ use super::edit::{self, Applied, Undo};
 use super::error::EngineError;
 use super::host_row;
 use super::journal::EditJournal;
-use super::{brush, deco, looks, marks, quick, style, zone, zone_edit};
+use super::page_fit::MADE;
+use super::{brush, deco, like_saved, looks, marks, quick, style, zone, zone_edit};
 use crate::protocol::{
     Align, BlockKind, CharProps, EditCmd, ErrorCode, HeadSet, LineSpacing, ParaProps, TextPos, FIXED_FONTS,
     INDENT_MAX_HU, LEVEL_MAX, LINE_PCT_MAX, MARGIN_MAX_HU, RATIO_MAX, RATIO_MIN, SIZE_MAX_HU,
@@ -164,6 +165,17 @@ impl Frame {
             && self.cell_lines_edited == p.cell_lines_edited
     }
 
+    /// rhwp가 잰 줄이 있는가.
+    pub(super) fn made(&self) -> bool {
+        self.line_segs.iter().any(|l| l.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
+    }
+
+    /// `wide`에서는 줄이 모두 같은 너비인 문단을 여기서는 더 좁혀 놓았는가.
+    pub(super) fn pinches(&self, wide: &Frame) -> bool {
+        let Some(full) = wide.line_segs.first().map(|l| l.segment_width) else { return false };
+        wide.line_segs.iter().all(|l| l.segment_width == full) && self.line_segs.iter().any(|l| l.segment_width + 200 < full)
+    }
+
     pub(super) fn put(&self, p: &mut Paragraph) {
         let f = self.clone();
         p.line_segs = f.line_segs;
@@ -263,16 +275,23 @@ impl Pending {
     /// 입힌 뒤 본문 문단의 줄을 제자리에 둔다. 줄이 그대로면 받은 배치를 건드리지 않는다.
     /// - 스타일을 입히면 rhwp는 그 문단의 줄을 쪽 맨 위(0)에서부터 적고 뒤 문단은 그대로 둔다. 앞에 그림이 있으면 새 쪽으로 읽혀 저장이
     ///   거절된다. 입히기 전 자리로 내리고, 높이가 바뀐 만큼 뒤 문단을 민다.
-    fn settle_lines(&self, core: &mut DocumentCore) {
+    /// - hwp의 병합은 스타일이 바뀐 문단에서 rhwp가 잰 줄을 뺀다(`preserve/hwp.rs`의 `restyled`). 제자리에 둔 줄은 저장본에도 남게 표지를 뗀다.
+    fn settle_lines(&self, core: &mut DocumentCore, hwpx: bool) {
         let top = |p: &Paragraph| p.line_segs.first().map_or(0, |l| l.vertical_pos);
         let Some(sec) = core.document().sections.get(self.section as usize) else { return };
         let was_now = || self.hosts.iter().filter_map(|(para, was)| Some((*para, was, sec.paragraphs.get(*para)?)));
-        let fell = |was: &Paragraph, now: &Paragraph| top(was) > 0 && !now.line_segs.is_empty() && top(now) == 0;
-        let fallen: Vec<(usize, &Paragraph)> = was_now().filter(|(_, was, now)| fell(was, now)).map(|(para, was, _)| (para, was)).collect();
+        // 처음부터 맨 위이던 문단은 뒤 문단이 그대로인가로 안다: 스타일이 아닌 모양은 rhwp가 뒤 문단까지 민다.
+        let stuck = |para: usize, was: &Paragraph, now: &Paragraph| {
+            let next = self.before.get(para + 1).and_then(|f| f.line_segs.first()).zip(sec.paragraphs.get(para + 1));
+            let left = next.is_some_and(|(b, n)| seg_end(was).is_some_and(|end| b.vertical_pos >= end) && (top(n) == b.vertical_pos || top(n) == 0));
+            left && seg_end(was) != seg_end(now)
+        };
+        let fell = |para: usize, was: &Paragraph, now: &Paragraph| !now.line_segs.is_empty() && top(now) == 0 && (top(was) > 0 || stuck(para, was, now));
+        let fallen: Vec<(usize, &Paragraph)> = was_now().filter(|(para, was, now)| fell(*para, was, now)).map(|(para, was, _)| (para, was)).collect();
         let shapes = &core.document().doc_info.para_shapes;
         let gaps = |p: &Paragraph| shapes.get(p.para_shape_id as usize).map(|s| (s.spacing_before, s.spacing_after));
         // 위아래 간격까지 바뀌었으면 rhwp가 앞뒤 문단과 다시 이어야 한다.
-        let again: Vec<usize> = was_now().filter(|(_, was, now)| fell(was, now) && gaps(was) != gaps(now)).map(|(para, ..)| para).collect();
+        let again: Vec<usize> = was_now().filter(|(para, was, now)| fell(*para, was, now) && gaps(was) != gaps(now)).map(|(para, ..)| para).collect();
         if !fallen.is_empty() {
             let paras = &mut core.document_mut().sections[self.section as usize].paragraphs;
             // 뒤에서부터: 뒤 문단들이 새 높이로 이어져 있어야 한꺼번에 밀린다.
@@ -288,8 +307,37 @@ impl Pending {
                 eprintln!("빛글: 줄 자리 되놓기 실패: {e}");
             }
         }
+        let headed: Vec<usize> = {
+            let paras = core.document().sections.get(self.section as usize).map_or(&[][..], |sec| &sec.paragraphs);
+            let fresh = |(para, was): (&usize, &Paragraph)| paras.get(*para).is_some_and(|now| style::renumbered(core, (was.para_shape_id, was.style_id), now));
+            self.hosts.iter().filter(|(para, was)| !again.contains(para) && fresh((para, was))).map(|(para, _)| *para).collect()
+        };
         for para in again {
             edit::remeasure(core, &TextPos { section: self.section, para: para as u32, offset: 0, cell: Vec::new() });
+        }
+        if let Err(e) = style::refold(core, self.section, &headed) {
+            eprintln!("빛글: 번호가 붙은 문단 다시 접기 실패: {}", e.detail);
+        }
+        if !hwpx {
+            self.write_restyled(core);
+        }
+    }
+
+    /// 스타일이 바뀐 본문 문단의 줄에서 "rhwp가 잰 줄" 표지를 뗀다. 떼어도 저장본에 적히지 않을 줄은 둔다.
+    fn write_restyled(&self, core: &mut DocumentCore) {
+        let Some(sec) = core.document_mut().sections.get_mut(self.section as usize) else { return };
+        let mut lines = Vec::new();
+        for (i, p) in sec.paragraphs.iter_mut().enumerate() {
+            if self.hosts.get(&i).is_some_and(|was| was.style_id != p.style_id) && !like_saved::omitted(p) {
+                lines.extend(p.line_segs.iter_mut().filter(|l| l.tag & MADE != 0));
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        lines.into_iter().for_each(|l| l.tag &= !MADE);
+        if let Err(e) = core.refresh_section_native(self.section as usize) {
+            eprintln!("빛글: 스타일을 입힌 문단의 줄 남기기 실패: {e}");
         }
     }
 
@@ -323,6 +371,8 @@ pub(crate) struct Run {
     changed: bool,
     /// 줄을 다시 재지 않고 모형만 바꾼 칸이 있다: 구역을 다시 조판해야 한다.
     redraw: bool,
+    /// 번호가 새로 붙은 칸 문단들. 닫을 때 줄을 다시 접는다([`style::refold_cells`]).
+    headed: Vec<TextPos>,
 }
 
 impl PartialEq for Run {
@@ -339,7 +389,7 @@ impl Run {
             other => journal.put_run(other),
         }
         close(core, journal)?;
-        Ok(Box::new(Run { pending: Pending::begin(core, section)?, layout: Arc::default(), later: Vec::new(), changed: false, redraw: false }))
+        Ok(Box::new(Run { pending: Pending::begin(core, section)?, layout: Arc::default(), later: Vec::new(), changed: false, redraw: false, headed: Vec::new() }))
     }
 }
 
@@ -347,12 +397,25 @@ impl Run {
 pub(crate) fn close(core: &mut DocumentCore, journal: &mut EditJournal) -> Result<(), EngineError> {
     let Some(run) = journal.take_run() else { return Ok(()) };
     let done = if run.redraw { redraw(core, journal, run.pending.section) } else { Ok(()) };
+    refold_cells(core, &run.headed);
     if run.changed {
         let save = LayoutSave { later: run.later, ..run.pending.finish(core) };
         // 이어짐 하나는 한 번만 닫힌다.
         let _ = run.layout.set(save);
     }
     done
+}
+
+/// `was`(입히기 전 값)의 문단 가운데 번호가 새로 붙은 것들.
+fn headed(core: &DocumentCore, was: &[ParaSave]) -> Vec<TextPos> {
+    let fresh = |p: &&ParaSave| paragraph(core, &p.at).is_ok_and(|now| style::renumbered(core, (p.para_shape, p.style), now));
+    was.iter().filter(fresh).map(|p| p.at.clone()).collect()
+}
+
+fn refold_cells(core: &mut DocumentCore, headed: &[TextPos]) {
+    if let Err(e) = style::refold_cells(core, headed) {
+        eprintln!("빛글: 번호가 붙은 칸 다시 접기 실패: {}", e.detail);
+    }
 }
 
 /// 명령 하나가 실패했거나 바꾼 것이 없을 때 되살릴 값.
@@ -1312,7 +1375,7 @@ fn paint(
     run.redraw |= quiet && !body;
     let same = done.and_then(|()| {
         if body && todo.iter().any(|(_, job)| !still(job)) {
-            own.pending(run).into_iter().for_each(|p| p.settle_lines(core));
+            own.pending(run).into_iter().for_each(|p| p.settle_lines(core, journal.hwpx));
         }
         paras.iter().try_fold(true, |same, p| Ok(same && capture(core, &p.at)? == *p))
     });
@@ -1321,6 +1384,9 @@ fn paint(
             run.later.extend_from_slice(paras);
         }
         run.changed = true;
+        if !body {
+            run.headed.extend(headed(core, paras));
+        }
         return Ok(Executed::Changed);
     }
     // 실패했거나(일부 바뀌었을 수 있다), 값은 같지만 rhwp가 줄 배치를 다시 쟀을 수 있다(크기 같은 값 등). 기록하지 않으므로 모형도
@@ -1443,8 +1509,17 @@ pub(crate) fn exec_looks(
         coat.finish(core, end)
     };
     let done = lay(core);
-    if let (Ok(()), Some(p), true) = (&done, &pending, first.cell.is_empty()) {
-        p.settle_lines(core);
+    if let (Ok(()), Some(p)) = (&done, &pending) {
+        if first.cell.is_empty() {
+            p.settle_lines(core, journal.hwpx);
+        } else {
+            let headed = headed(core, &paras);
+            if !headed.is_empty() {
+                // 번호를 정하려고 구역을 다시 짜면 표의 높이를 맞출 표시가 지워진다. 배치 끝에서 되살려 맞춘다.
+                journal.watch.lose();
+                refold_cells(core, &headed);
+            }
+        }
     }
     let layout = pending.map(|p| p.finish(core));
     if let Err(e) = done {

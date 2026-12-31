@@ -19,6 +19,7 @@ use std::sync::Arc;
 use super::build_table::Columns;
 use super::format::Run;
 use super::host_row::{Grown, GrownKey, Watch};
+use super::like_saved::Came;
 use super::page_fit::KeptHeights;
 use super::seam::Seam;
 use crate::preserve::Highest;
@@ -132,6 +133,12 @@ pub struct EditJournal {
     pub(super) highest: Highest,
     /// rhwp가 스스로 잰 줄의 표지가 저장본에도 남는 구역(`PreserveBase::keeps_made_lines`). 이것도 그때 정하고 되돌리지 않는다.
     pub(super) signed: BTreeSet<u32>,
+    /// 줄이 적힌 본문 문단이 있는 구역과, 그 구역에서 줄이 없이 온 문단의 원본 번호(`engine/like_saved.rs`). 이것도 그때 정한다.
+    pub(super) lined: BTreeMap<u32, BTreeSet<u32>>,
+    /// 줄이 적힌 hwpx 구역의 받은 본문 문단들(`like_saved::came`). 이것도 그때 정한다.
+    pub(super) came: Arc<Came>,
+    /// 받은 줄을 rhwp가 버리고 새로 재는 hwpx 구역(`PreserveBase::drops_lines`). 이것도 그때 정한다.
+    pub(super) flat: BTreeSet<u32>,
     /// hwpx 문서인가. 문서를 열 때 정한다.
     pub(super) hwpx: bool,
     /// 구역마다, 본문에 줄 배치를 하나도 받지 않은 hwpx인가(`DocEngine::drop_own_lines`). 문서를 열 때 정하고 되돌리지 않는다.

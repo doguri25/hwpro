@@ -1481,6 +1481,9 @@ impl DocEngine {
             self.journal.set_odd_notes(every.filter(|(s, kind)| !b.notes_open(*s, *kind)));
             self.journal.highest = b.highest;
             self.journal.signed = (0..b.notes.len() as u32).filter(|s| b.keeps_made_lines(*s)).collect();
+            self.journal.flat = (0..b.notes.len() as u32).filter(|s| b.drops_lines(*s)).collect();
+            self.journal.lined = like_saved::lined(self.core.document());
+            self.journal.came = if self.format == DocFormat::Hwpx { like_saved::came(self.core.document(), &self.journal.lined).into() } else { Default::default() };
             self.journal.kept_heights = self.before.kept_heights(b, self.format == DocFormat::Hwpx, &self.guides);
         }
         #[cfg(feature = "testkit")]

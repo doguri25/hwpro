@@ -195,6 +195,11 @@ impl PreserveBase {
         self.pages.get(section as usize).is_some_and(|g| g.made)
     }
 
+    /// 구역 `section`의 받은 줄 배치를 rhwp가 버리고 새로 재는가. 이런 구역에 자리가 있는 줄을 하나라도 적으면 다시 열 때 버리지 않아 모두 한 자리에 겹친다.
+    pub fn drops_lines(&self, section: u32) -> bool {
+        self.pages.get(section as usize).is_some_and(|g| g.flat)
+    }
+
     /// 구역 `section`의 원본 문단 `para`의 잠금. 모르는 번호(구역·문단 밖)는 `&UnitLock::Locked`.
     pub fn unit_lock(&self, section: u32, para: u32) -> &UnitLock {
         let (s, p) = (section as usize, para as usize);
@@ -296,7 +301,8 @@ pub struct PreserveOptions {
     pub layout: LayoutPolicy,
     pub edited_lineseg: EditedLineSeg,
     /// hwp: 문단 스타일이 바뀐 열린 단위(`hwp::restyled`)의 줄 배치(M3d, 기본 `Strip`). rhwp 스타일 적용은 첫 줄 vpos를
-    /// 0으로 되돌리고 bit 31을 켜서 그대로 두면 쪽 수가 달라진다(조사 C3). `Keep`이면 `edited_lineseg` 규칙을 따른다.
+    /// 0으로 되돌리고 bit 31을 켜서 그대로 두면 쪽 수가 달라진다(조사 C3). 그래서 본문 문단에 bit 31이 켜진 줄이 있을 때만
+    /// 쓴다. `Keep`이면 `edited_lineseg` 규칙을 따른다.
     /// hwpx는 보지 않는다.
     pub restyled_lineseg: EditedLineSeg,
     /// hwp: 받은 파일에 줄 배치가 없던 문단에 생긴, rhwp가 스스로 잰 줄을 뺀다(`hwp.rs`의 "없던 줄"). 기본은 두는 것이다.

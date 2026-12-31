@@ -535,7 +535,7 @@ fn merge_section(
                         UnitLock::Open => {
                             report.rewritten += 1;
                             from_o = false;
-                            let how = if opt.restyled_lineseg != EditedLineSeg::Keep && restyled(&o_unit, &r_unit)? {
+                            let how = if opt.restyled_lineseg != EditedLineSeg::Keep && top_made(&r_unit)? && restyled(&o_unit, &r_unit)? {
                                 report.restyled += 1;
                                 opt.restyled_lineseg
                             } else {
@@ -708,6 +708,11 @@ pub(crate) fn restyled(o_unit: &[u8], r_unit: &[u8]) -> Result<bool, PreserveErr
     }
     // 칸 안 스타일만 바뀌고 표가 든 문단의 줄이 받은 그대로면 뺄 까닭이 없다. 빼면 화면과 다르게 쪽이 나뉜다.
     Ok(paired && a.iter().zip(&b).any(differs) && top_lines(o_unit)? != top_lines(r_unit)?)
+}
+
+/// 최상위 문단에 스스로 잰 줄(bit 31)이 있는가.
+fn top_made(unit: &[u8]) -> Result<bool, PreserveError> {
+    Ok(parse_recs(unit)?.iter().any(|r| r.tag == TAG_PARA_LINE_SEG && r.level == 1 && self_laid(&unit[r.body..r.end])))
 }
 
 /// 최상위 문단의 줄 배치 몸들. 스스로 잰 줄의 표지(bit 31)는 빼고 본다: 받은 줄로 읽은 문서에서는 지워져 있다.

@@ -50,6 +50,11 @@ pub const HEADER_XML: &str = "Contents/header.xml";
 pub const CONTENT_HPF: &str = "Contents/content.hpf";
 /// 문단 이름공간(OWPML 2011).
 pub const NS_PARAGRAPH: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
+/// 그림과 도형의 안쪽 요소(`hc:img`, `hc:pt0`)가 쓰는 이름공간.
+const NS_CORE: &str = "http://www.hancom.co.kr/hwpml/2011/core";
+/// `NS_CORE`를 쓰는 개체 요소. 글 묶음(`run`)에 바로 놓인다.
+const DRAWN: [&str; 13] =
+    ["pic", "rect", "line", "ellipse", "arc", "polygon", "curve", "connectLine", "container", "equation", "ole", "textart", "video"];
 /// 묶음 항목 하나를 읽는 상한(zip 폭탄 막이). rhwp가 여는 문서는 이보다 훨씬 작다.
 const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 /// 구역 뿌리 요소를 찾으려고 읽는 앞부분 상한(열 때 검사).
@@ -796,6 +801,7 @@ pub(crate) fn capture(
         o_pkg,
         r_pkg,
         prefixes: BTreeMap::new(),
+        declares: None,
         items: BTreeMap::new(),
         o_digests: None,
         paths: BTreeSet::new(),
@@ -884,6 +890,14 @@ fn unit_verdict(
     }
     // R0' 단위를 저장이 쓰는 꼴(O 접두어·O 항목 id)로 고친 뒤 O와 비교한다(rhwp가 다시 매긴 그림 id 등은 다름이 아니다).
     let Ok(fixed) = fx.fix(r) else { return Ok(Verdict::Locked) };
+    // 뿌리에 없는 접두어를 우리처럼 개체에 선언해 둔 단위만(우리가 저장한 것) 받는다. 달리 선언한 것은 무엇을 가리키는지 견주지 않는다.
+    if fx.declares.is_some() {
+        let tags_r = scan_tags(&fixed)?;
+        let ours = declared(&fixed, &tags_r);
+        if !ours.is_empty() && ours != declared(o, &tags) {
+            return Ok(Verdict::Locked);
+        }
+    }
     let same = same_norm(o, &fixed).unwrap_or(false);
     if !same && !inner {
         return Ok(Verdict::Locked);
@@ -956,6 +970,8 @@ pub(super) struct Fixer<'o, 'r> {
     pub(super) r_pkg: Package,
     /// R1 접두어 → O 접두어(구역마다 다시 정한다).
     pub(super) prefixes: BTreeMap<String, String>,
+    /// 받은 구역의 뿌리에 `NS_CORE`의 접두어가 없을 때(다른 도구가 만든 파일), 그것을 쓰는 개체마다 여는 태그에 선언할 접두어.
+    pub(super) declares: Option<String>,
     /// R1 항목 id → O 항목 id.
     pub(super) items: BTreeMap<String, String>,
     /// O 항목 (id, 바이트 해시), id 순. 처음 쓸 때 만든다.
@@ -998,6 +1014,9 @@ impl Fixer<'_, '_> {
                 self.prefixes.insert(p.clone(), q);
             }
         }
+        // 받은 뿌리는 고치지 않는다. 그 접두어가 받은 뿌리에서 다른 것을 가리키면 쓰지 않는다.
+        let core = r_ns.iter().find(|(p, uri)| *uri == NS_CORE && !self.prefixes.contains_key(*p) && !o_ns.contains_key(*p));
+        self.declares = core.map(|(p, _)| p.clone());
     }
 
     fn prefix_for(&self, p: &str) -> Result<String, PreserveError> {
@@ -1108,11 +1127,32 @@ impl Fixer<'_, '_> {
         }
     }
 
-    /// R1 조각 하나를 O에 맞게 고친다.
+    /// R1 조각 하나를 O에 맞게 고친다. 받은 뿌리에 없는 접두어(`declares`)는 그것을 쓰는 개체의 여는 태그에 선언한다: 문단의 태그에 적으면
+    /// 단위 안만 바꾸는 병합이 개체만 옮길 때 선언을 잃는다.
     pub(super) fn fix(&mut self, f: &str) -> Result<String, PreserveError> {
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        // 열린 요소마다 (이름, 이름이 끝나는 자리, 선언했는가).
+        let mut open: Vec<(&str, usize, bool)> = Vec::new();
+        let declares = self.declares.clone();
         for t in scan_tags(f)? {
-            if let Some(p) = prefix(t.name(f)) {
+            if t.kind != TagKind::Close {
+                open.push((local(t.name(f)), t.name.1, false));
+            }
+            let core = |n: &str| declares.is_some() && prefix(n) == declares.as_deref();
+            if t.kind != TagKind::Close && (core(t.name(f)) || attr_spans(f, &t).iter().any(|(n, _)| core(&f[n.clone()]))) {
+                let k = (1..open.len()).rev().find(|k| open[k - 1].0 == "run").ok_or(PreserveError::Unsupported)?;
+                let (name, end, done) = &mut open[k];
+                if !DRAWN.contains(name) {
+                    return Err(PreserveError::Unsupported);
+                }
+                if !std::mem::replace(done, true) {
+                    edits.push((*end..*end, format!(" xmlns:{}=\"{NS_CORE}\"", declares.as_deref().unwrap_or_default())));
+                }
+            }
+            if t.kind != TagKind::Open {
+                open.pop();
+            }
+            if let Some(p) = prefix(t.name(f)).filter(|p| Some(*p) != declares.as_deref()) {
                 let q = self.prefix_for(p)?;
                 if q != p {
                     edits.push((t.name.0..t.name.0 + p.len(), q));
@@ -1127,7 +1167,7 @@ impl Fixer<'_, '_> {
                 if n == "xmlns" || n.starts_with("xmlns:") {
                     return Err(PreserveError::Unsupported);
                 }
-                if let Some(p) = prefix(n) {
+                if let Some(p) = prefix(n).filter(|p| Some(*p) != declares.as_deref()) {
                     if p != "xml" {
                         let q = self.prefix_for(p)?;
                         if q != p {
@@ -1160,6 +1200,15 @@ impl Fixer<'_, '_> {
         out.push_str(&f[at..]);
         Ok(out)
     }
+}
+
+/// 이름공간 선언마다 (그것이 적힌 요소, 선언, 주소).
+fn declared<'x>(x: &'x str, tags: &[Tag]) -> Vec<(&'x str, &'x str, &'x str)> {
+    let of = |t: &Tag| {
+        let spans = attr_spans(x, t).into_iter().map(|(n, v)| (&x[n], &x[v]));
+        spans.filter(|(n, _)| *n == "xmlns" || n.starts_with("xmlns:")).map(|(n, v)| (local(t.name(x)), n, v)).collect::<Vec<_>>()
+    };
+    tags.iter().filter(|t| t.kind != TagKind::Close).flat_map(of).collect()
 }
 
 /// 빈칸과 XML 주석뿐인지(문단 사이에 두어도 뜻이 없는 것).
@@ -1227,6 +1276,7 @@ pub(crate) fn merge(
         o_pkg,
         r_pkg,
         prefixes: BTreeMap::new(),
+        declares: None,
         items: BTreeMap::new(),
         o_digests: None,
         paths: BTreeSet::new(),
@@ -1556,7 +1606,8 @@ fn merge_section(
 }
 
 /// O 단위의 줄 배치 요소들을 R1 단위의 것(O에 맞게 고친 것)으로 차례로 바꾼다. 수가 다르면(칸을 고쳤다 되돌려 칸 문단에 줄이 생겼다) 최상위 문단의
-/// 것만 바꾼다. 그마저 받은 것으로 두면 위에서 밀린 만큼 자리가 어긋난다. O나 R1의 그 문단에 없으면 `None`.
+/// 것만 바꾼다. 그마저 받은 것으로 두면 위에서 밀린 만큼 자리가 어긋난다. 줄이 없이 온 최상위 문단에 R1이 줄을 적었으면(그림이 옆에 와서 비켜 간
+/// 줄이다) 그것을 넣는다. R1의 그 문단에 없으면 `None`.
 fn graft(
     o: &str,
     o_pfx: &str,
@@ -1564,13 +1615,17 @@ fn graft(
     r_pfx: &str,
     fx: &mut Fixer<'_, '_>,
 ) -> Result<Option<String>, PreserveError> {
-    let so = lineseg_spans(o, &scan_tags(o)?, o_pfx)?;
+    let mut so = lineseg_spans(o, &scan_tags(o)?, o_pfx)?;
     let sr = lineseg_spans(r, &scan_tags(r)?, r_pfx)?;
+    // 최상위 문단의 줄 배치는 단위의 맨 끝, 닫는 태그 바로 앞이다.
+    let last = |x: &str, at: &Range<usize>| x[at.end..].trim().strip_prefix("</").is_some_and(|t| t.find('>') == Some(t.len() - 1));
+    let own = |x: &str, spans: &[Range<usize>]| spans.last().is_some_and(|at| last(x, at));
+    if own(r, &sr) && !own(o, &so) {
+        so.extend(o.rfind("</").map(|end| end..end));
+    }
     let pairs: Vec<_> = if so.len() == sr.len() {
         so.iter().zip(&sr).collect()
     } else {
-        // 최상위 문단의 줄 배치는 단위의 맨 끝, 닫는 태그 바로 앞이다.
-        let last = |x: &str, at: &Range<usize>| x[at.end..].trim().strip_prefix("</").is_some_and(|t| t.find('>') == Some(t.len() - 1));
         so.last().zip(sr.last()).filter(|(a, b)| last(o, a) && last(r, b)).into_iter().collect()
     };
     if pairs.is_empty() {
