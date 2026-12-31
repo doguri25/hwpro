@@ -901,7 +901,7 @@ fn noted(name: &str, blank: &[u8], end: bool, case: &str) {
 fn notes_and_headers_beside_a_picture_do_not_cover_the_text() {
     for format in [DocFormat::Hwp, DocFormat::Hwpx] {
         for header in [false, true] {
-            let bytes = received_with(format, header);
+            let bytes = received_with(format, &format!("{LONG} {LONG}"), header);
             for (note, first) in [(None, true), (Some((2, false)), true), (Some((2, false)), false), (Some((2, true)), true), (Some((2, true)), false), (Some((3, true)), true)] {
                 // 머리말은 첫 문단에 든다.
                 let host = if header { 0 } else { 2 };
@@ -932,15 +932,109 @@ fn notes_and_headers_beside_a_picture_do_not_cover_the_text() {
     }
 }
 
-/// 두 줄이 넘는 문단 열둘에 다른 프로그램이 줄을 적은 문서. `header`면 첫 문단에 머리말이 든다.
-fn received_with(format: DocFormat, header: bool) -> Vec<u8> {
+/// 그림을 단의 오른쪽 끝에 두고, 왼쪽 여백이 있거나 번호가 붙은 이웃을 옆에 둔다. rhwp는 줄이 단의 처음에서 시작하지 않고 너비가 모두 같으면 개체를 비킨 줄로
+/// 보지 않아, 옳게 적은 줄을 전폭으로 그렸다. 줄 없는 문단이 섞인 hwpx에서는 왼쪽부터 시작하는 좁은 줄이 저장본에 적히지 않았다.
+#[test]
+fn an_inset_paragraph_left_of_a_picture_does_not_go_under_it() {
+    let margin = |para| EditCmd::FormatParas { start: at(para, 0), end: at(para, 1), props: ParaProps { margin_left: Some(1_000), ..Default::default() } };
+    let hanging = |para| EditCmd::FormatParas { start: at(para, 0), end: at(para, 1), props: ParaProps { margin_left: Some(1_000), indent: Some(-1_000), ..Default::default() } };
+    let style = |para, style| EditCmd::ApplyStyle { start: at(para, 0), end: at(para, 1), style };
+    let looks = [("여백", margin(3)), ("내어쓰기", hanging(3)), ("개요", style(3, 2)), ("본문", style(3, 1)), ("번호", Head::Number.on(3).unwrap())];
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        for bare in [false, true] {
+            if bare && format == DocFormat::Hwp {
+                continue;
+            }
+            let bytes = received_with(format, LONG, false);
+            let bytes = if bare { without_lines_at(&bytes, 3) } else { bytes };
+            for (case, look) in &looks {
+                for first in [true, false] {
+                    let name = format!("{format:?} 줄 없는 문단 {bare} {case} 먼저 {first}");
+                    let mut d = Doc::open(&bytes);
+                    if first {
+                        d.run(look.clone());
+                    }
+                    d.turned(2, (SMALL.0, 9_000));
+                    d.moved(2, 42_520 - SMALL.0 as i32, 0);
+                    if !first {
+                        d.run(look.clone());
+                    }
+                    d.clear(&name);
+                    d.saved(&name);
+                    d.undone(&name, &bytes);
+                }
+            }
+        }
+    }
+}
+
+/// `para`번 문단의 줄을 뺀 hwpx.
+fn without_lines_at(bytes: &[u8], para: usize) -> Vec<u8> {
+    let mut doc = rhwp::DocumentCore::from_bytes(bytes).unwrap();
+    doc.document_mut().sections[0].paragraphs[para].line_segs.clear();
+    without_entries(&doc.export_hwpx_native().unwrap(), "META-INF/rhwp-hwp5-origin")
+}
+
+/// 글상자를 단의 처음에서 조금 떨어뜨려 놓고 그 오른쪽으로 각주나 미주가 든 이웃을 비키게 한다. rhwp는 단의 끝에 닿는 줄이 글상자의 너비와 맞지 않으면 전폭으로 그렸고,
+/// hwp에서는 화면만 비켜 그렸다.
+#[test]
+fn a_noted_paragraph_right_of_a_moved_box_does_not_go_under_it() {
+    for format in [DocFormat::Hwp, DocFormat::Hwpx] {
+        for bare in [false, true] {
+            if bare && format == DocFormat::Hwp {
+                continue;
+            }
+            let bytes = received_with(format, LONG, false);
+            let bytes = if bare { without_lines_at(&bytes, 3) } else { bytes };
+            for note in [None, Some((true, false)), Some((false, false)), Some((true, true))] {
+                for dx in [1_000, 3_000, 5_000] {
+                    let name = format!("{format:?} 줄 없는 문단 {bare} (먼저, 미주) {note:?} {dx}");
+                    let mut d = Doc::open(&bytes);
+                    let make = note.map(|(_, end)| match end {
+                        true => EditCmd::MakeEndnote { at: at(3, 10), after: None },
+                        false => EditCmd::MakeNote { at: at(3, 10), after: None },
+                    });
+                    let first = note.is_some_and(|(first, _)| first);
+                    if let Some(c) = make.clone().filter(|_| first) {
+                        d.run(c);
+                    }
+                    d.run(EditCmd::InsertBox { at: at(2, 0), width: 17_008, height: 7_087, placement: Placement::Inline });
+                    let shape = |d: &Doc| {
+                        let list = &d.e.core_for_test().document().sections[0].paragraphs[2].controls;
+                        PicRef { section: 0, para: 2, cell: vec![], control: list.iter().position(|c| matches!(c, rhwp::model::control::Control::Shape(_))).unwrap() as u32 }
+                    };
+                    let target = shape(&d);
+                    d.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx: 0, dy: 0, placement: Some(Placement::Wrap) });
+                    let target = shape(&d);
+                    d.run(EditCmd::SetPicture { target, width: None, height: None, natural: false, dx, dy: 0, placement: None });
+                    if let Some(c) = make.filter(|_| !first) {
+                        d.run(c);
+                    }
+                    let hidden = under_boxes(&svgs(&mut d.e)[0]);
+                    assert!(hidden.len() <= 5, "{name}: 글상자에 깔린 글자 {hidden:?}");
+                    d.saved(&name);
+                    d.undone(&name, &bytes);
+                }
+            }
+        }
+    }
+}
+
+/// 빈 글상자(흰 바탕에 검은 테두리)에 겹쳐 그려진 글자들.
+fn under_boxes(svg: &str) -> Vec<(i64, i64)> {
+    let boxes: Vec<[f64; 4]> = tags(svg, "rect").map(|t| t.split('>').next().unwrap_or("").to_owned()).filter(|t| t.contains("fill=\"#ffffff\"") && t.contains("stroke=\"#000000\"")).map(|t| ["x", "y", "width", "height"].map(|k| num(&t, k))).collect();
+    let hit = |x: f64, y: f64| boxes.iter().any(|[px, py, w, h]| x + 3.0 < px + w && x + 9.0 > *px && y - 10.0 < py + h && y > *py);
+    tags(svg, "text").map(|t| (num(&t, "x"), num(&t, "y"))).filter(|(x, y)| hit(*x, *y)).map(|(x, y)| (x as i64, y as i64)).collect()
+}
+
+/// `line`을 담은 문단 열둘에 다른 프로그램이 줄을 적은 문서. `header`면 첫 문단에 머리말이 든다.
+fn received_with(format: DocFormat, line: &str, header: bool) -> Vec<u8> {
     let mut doc = rhwp::DocumentCore::from_bytes(&blank_bytes(format).unwrap()).unwrap();
-    let line = format!("{LONG} {LONG}");
     for i in 0..12 {
         if i > 0 {
-            doc.split_paragraph_native(0, i - 1, len(&line) as usize, None).unwrap();
+            doc.split_paragraph_native(0, i - 1, len(line) as usize, None).unwrap();
         }
-        doc.insert_text_native(0, i, 0, &line).unwrap();
+        doc.insert_text_native(0, i, 0, line).unwrap();
     }
     if header {
         doc.create_header_footer_native(0, true, 0).unwrap();
