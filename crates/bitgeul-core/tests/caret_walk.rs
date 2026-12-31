@@ -248,6 +248,70 @@ fn every_markdown_and_odt_sample_is_walked_from_end_to_end() {
     assert!(walk_samples(&["md", "odt"]) >= 25);
 }
 
+/// 칸의 끝 줄이 짧아도 오른쪽에서 아래로 그 줄에 들고, 위로 되짚는다. 줄의 맨 앞으로 가면 맨 앞에 선다.
+#[test]
+fn a_short_last_line_in_a_cell_is_reached_from_the_right() {
+    for (name, bytes) in [("칸.hwp", edit_fixture(EditFixture::Table)), ("칸.hwpx", edit_fixture_hwpx(EditFixture::Table))] {
+        with_bytes(name, &bytes, move |e| {
+            let put = |e: &mut DocEngine, cmd| e.apply(&[cmd], 0).map(|_| ()).unwrap();
+            put(e, EditCmd::InsertText { at: cell(0), text: "가".repeat(200) });
+            let at = |e: &mut DocEngine, o| e.caret_rect(&cell(o)).unwrap().unwrap();
+            // 접힌 곳의 커서는 앞줄 끝이다.
+            let ends: Vec<u32> = (1..200).filter(|&o| { let (a, b) = (at(e, o), at(e, o + 1)); !level(&a, &b) }).collect();
+            assert!(ends.len() >= 2, "{name} {ends:?}");
+            // 셋째 줄에 한 글자만 남긴다.
+            let len = ends[1] + 1;
+            put(e, EditCmd::DeleteRange { from: cell(len), to: cell(e.core_for_test().document().sections[0].paragraphs[1].controls.iter().find_map(|c| match c {
+                Control::Table(t) => Some(t.cells[2].paragraphs[0].text.chars().count() as u32),
+                _ => None,
+            }).unwrap()) });
+            let right = at(e, ends[0] - 1).x;
+            let down = walk(name, e, cell(ends[0] - 1), Some(right), Motion::Down);
+            let offsets: Vec<u32> = down.iter().take_while(|(p, _)| p.cell == cell(0).cell).map(|(p, _)| p.offset).collect();
+            assert_eq!(offsets, [ends[0] - 1, ends[1] - 1, len], "{name} 아래로");
+            assert!(down.last().unwrap().0.cell.is_empty(), "{name} 표 밖으로");
+            let up = walk(name, e, cell(len), Some(right), Motion::Up);
+            let offsets: Vec<u32> = up.iter().take_while(|(p, _)| p.cell == cell(0).cell).map(|(p, _)| p.offset).collect();
+            assert_eq!(offsets, [len, ends[1] - 1, ends[0] - 1], "{name} 위로");
+            let left = at(e, 0).x;
+            let down = walk(name, e, cell(0), Some(left), Motion::Down);
+            assert_eq!(down[1..3].iter().map(|(p, _)| p.offset).collect::<Vec<_>>(), ends[..2], "{name} 왼쪽 끝");
+        });
+    }
+}
+
+/// 줄마다 길이가 다른 칸의 글을 여러 가로 자리로 오르내려도 줄을 하나씩 지난다. 줄 끝에 서면 접힌 곳이고, 그 줄에 그려진다.
+#[test]
+fn uneven_lines_in_a_cell_are_walked_one_by_one() {
+    for (name, bytes) in [("칸.hwp", edit_fixture(EditFixture::Table)), ("칸.hwpx", edit_fixture_hwpx(EditFixture::Table))] {
+        with_bytes(name, &bytes, move |e| {
+            let text = "가나 다라마바사아자 차카타 파하가나다라마바사 아 자차카타파하 ".repeat(6) + "끝";
+            let len = text.chars().count() as u32;
+            e.apply(&[EditCmd::InsertText { at: cell(0), text }], 0).unwrap();
+            let mut tops: Vec<f32> = Vec::new();
+            for o in 0..=len {
+                let y = e.caret_rect(&cell(o)).unwrap().unwrap().y;
+                if tops.last().is_none_or(|t| y > t + 1.0) {
+                    tops.push(y);
+                }
+            }
+            assert!(tops.len() >= 5, "{name} {tops:?}");
+            let left = e.caret_rect(&cell(0)).unwrap().unwrap().x;
+            for x in (0..60).map(|i| left + 6.0 * i as f32) {
+                for (start, m) in [(cell(0), Motion::Down), (cell(len), Motion::Up)] {
+                    let path = walk(name, e, start, Some(x), m);
+                    let mut seen: Vec<f32> = path.iter().filter(|(p, _)| p.cell == cell(0).cell).map(|(_, r)| r.unwrap().y).collect();
+                    if m == Motion::Up {
+                        seen.reverse();
+                    }
+                    let same = seen.len() == tops.len() && seen.iter().zip(&tops).all(|(a, b)| (a - b).abs() < 2.0);
+                    assert!(same, "{name} {m:?} {x}: {seen:?} 줄 {tops:?}");
+                }
+            }
+        });
+    }
+}
+
 /// 쪽을 넘는 칸의 글도 줄마다 지나고, 커서는 지나는 줄에 그려진다.
 #[test]
 fn a_cell_over_the_page_is_walked_line_by_line() {

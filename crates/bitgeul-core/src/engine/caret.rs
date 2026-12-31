@@ -1011,11 +1011,16 @@ impl DocEngine {
 
     /// 접힌 곳 `pos`가 뒷줄의 처음으로서 갖는 네모. 그 줄의 가로 자리 `x`를 눌러 본다.
     fn after_fold(&self, pos: &TextPos, x: f32) -> Result<Option<CaretRect>, EngineError> {
-        let para = container(&self.core, pos)?.get(leaf(pos) as usize).filter(|p| folds_at(p, pos.offset));
-        let Some(next) = para.and_then(|p| next_boundary(&p.text, pos.offset)) else { return Ok(None) };
+        Ok(self.hit_after_fold(pos, x)?.filter(|c| c.pos == *pos).and_then(|c| c.rect))
+    }
+
+    /// 접힌 곳 `pos`의 뒷줄에서 가로 자리 `x`를 누른 답. 접힌 곳이 아니거나 그 줄의 글이 아니면 None.
+    fn hit_after_fold(&self, pos: &TextPos, x: f32) -> Result<Option<Caret>, EngineError> {
+        let Some(para) = container(&self.core, pos)?.get(leaf(pos) as usize).filter(|p| folds_at(p, pos.offset)) else { return Ok(None) };
+        let Some(next) = next_boundary(&para.text, pos.offset) else { return Ok(None) };
         let Some(below) = self.geo(&with_leaf(pos, leaf(pos), next))?.map(|g| g.rect) else { return Ok(None) };
         let hit = self.body_hit(below.page, x, below.y + below.height / 2.0)?;
-        Ok(hit.filter(|c| c.pos == *pos).and_then(|c| c.rect))
+        Ok(hit.filter(|c| same_para(&c.pos, pos) && c.pos.offset >= pos.offset && !(next..c.pos.offset).any(|o| folds_at(para, o))))
     }
 
     /// `pos`에 선 커서의 네모와 칸 경계. 접힌 곳에서는 화면에 그려진 줄의 것이다.
@@ -1109,9 +1114,34 @@ impl DocEngine {
         if to == *from || self.crosses_table(from, &to) || self.is_unlined(&to) || !self.accepts(&to) {
             return self.step_in_order(pos, down, x);
         }
+        if let Some(fold) = self.fold_missed(from, &to, down) {
+            return match self.hit_after_fold(&fold, m.preferred_x as f32)? {
+                Some(c) => Ok((c.pos, x, c.rect, false)),
+                None => self.step_in_order(pos, down, x),
+            };
+        }
         // 앞 문단의 끝 줄로 올라간 것인데 그 줄의 처음이 접힌 곳이면, rhwp의 네모는 그 앞줄 끝이다.
         let last = if !down && !same_para(&to, pos) { self.after_fold(&to, m.preferred_x as f32)? } else { None };
         Ok((to, x, last.or(m.caret.map(|c| geo_from_native(&c).rect)), false))
+    }
+
+    /// rhwp가 칸의 `from`에서 위아래로 준 `to`가 갈 줄의 맨 앞(접힌 곳)이거나 그 다음 글자이면 그 접힌 곳. 칸에서는 접힌 곳을 앞줄 끝의
+    /// 네모로 재므로, 뒷줄이 짧으면 앞줄 끝에 머물고 뒷줄의 맨 앞으로 갈 것이면 한 글자를 건너뛴다. 갈 줄의 끝인 접힌 곳은 rhwp가 옳다.
+    fn fold_missed(&self, from: &TextPos, to: &TextPos, down: bool) -> Option<TextPos> {
+        let para = container(&self.core, to).ok().filter(|_| !to.cell.is_empty())?.get(leaf(to) as usize)?;
+        // 접힌 곳은 뒷줄로 센다.
+        let line = |o: u32| match para.char_offsets.get(o as usize) {
+            Some(here) => para.line_segs.iter().filter(|l| l.text_start <= *here).count(),
+            None => para.line_segs.len(),
+        };
+        let aim = match (same_para(from, to), down) {
+            (true, true) => line(from.offset) + 1,
+            (true, false) => line(from.offset).checked_sub(1)?,
+            (false, true) => 1,
+            (false, false) => para.line_segs.len(),
+        };
+        let near = [Some(to.offset), prev_boundary(&para.text, to.offset)];
+        near.into_iter().flatten().find(|&o| folds_at(para, o) && line(o) == aim).map(|o| with_leaf(to, leaf(to), o))
     }
 
     fn native_vertical(&self, pos: &TextPos, down: bool, x: Option<f32>) -> Result<NativeVerticalMove, NativeInteractionError> {
