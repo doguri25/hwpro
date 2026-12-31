@@ -574,9 +574,9 @@ fn places_without_endnotes_are_told_before_and_refused() {
     }
 }
 
-/// hwp에서 그림이 든 미주를 지우면 그 묶음도 사라져 뒤 그림의 번호가 당겨진다. 뒤 그림이 잠긴 문단에 있으면 지우기 전에 까닭을 말한다.
+/// hwp에서 그림이 든 미주를 지우면 그 묶음도 사라진다. 저장본이 뒤 그림의 번호를 지키므로 뒤 그림이 잠긴 문단에 있어도 지울 수 있다.
 #[test]
-fn an_endnote_whose_picture_moves_locked_ones_is_told_before() {
+fn an_endnote_with_a_picture_goes_before_a_locked_picture() {
     let made = |locked: bool| {
         let mut core = DocumentCore::from_bytes(&object_fixture(ObjectKind::Picture)).expect("열기");
         put_endnote(&mut core, 5, 1, &["그림 미주"]);
@@ -590,23 +590,20 @@ fn an_endnote_whose_picture_moves_locked_ones_is_told_before() {
         let o = export(core, false);
         if locked { lock_paras(o, false, |i| i == 3) } else { o }
     };
-    for (locked, why) in [(true, Some(NoEndnote::Locked)), (false, None)] {
+    for locked in [true, false] {
         let o = made(locked);
         let mut e = open(&o);
         let c = first(&e, 5);
         let (body, note) = (body(5, 1), inside(&body(5, 1), c, 2));
         // 화면은 번호 뒤에서 지울 때 미주의 처음(번호 앞)으로 묻는다.
         for at in [&note, &TextPos { offset: 0, ..note.clone() }] {
-            assert_eq!(e.format_state(at, at).expect("모양").no_endnote, why, "잠김={locked}: 이 미주를 지울 수 있는가");
+            assert_eq!(e.format_state(at, at).expect("모양").no_endnote, None, "잠김={locked}: 이 미주를 지울 수 있는가");
         }
         assert_eq!(e.format_state(&body, &body).expect("모양").no_endnote, None, "잠김={locked}: 넣기는 된다");
-        let done = e.apply(&[drop_end(note, None)], 0);
-        assert_eq!(done.as_ref().err().map(|e| e.code), why.map(|_| ErrorCode::PartLocked), "잠김={locked}");
-        if done.is_ok() {
-            assert_eq!(list(&e), []);
-            round_trip(&mut e, "그림이 든 미주 지우기");
-            undo(&mut e);
-        }
+        e.apply(&[drop_end(note, None)], 0).unwrap_or_else(|x| panic!("잠김={locked}: {x}"));
+        assert_eq!(list(&e), []);
+        round_trip(&mut e, "그림이 든 미주 지우기");
+        undo(&mut e);
         assert!(save(&mut e) == o, "잠김={locked}: 받은 바이트");
     }
 }

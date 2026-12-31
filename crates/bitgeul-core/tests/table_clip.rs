@@ -453,7 +453,7 @@ fn a_reused_number_is_not_the_same_look() {
     }
 }
 
-/// hwp에서 칸을 덮거나 줄, 칸을 지워 하나뿐인 그림이 사라지면 뒤 그림의 번호가 당겨진다. 뒤 그림이 잠긴 문단에 있으면 저장이 막히기 전에 거절한다.
+/// hwp에서 칸을 덮거나 줄, 칸을 지워 하나뿐인 그림이 사라져도 저장본이 뒤 그림의 번호를 지킨다. 뒤 그림이 잠긴 문단에 있어도 된다.
 #[test]
 fn a_cell_with_the_only_copy_of_a_picture_before_a_locked_one() {
     let mut e = DocEngine::open(&locked_picture_fixture(false)).unwrap();
@@ -476,9 +476,10 @@ fn a_cell_with_the_only_copy_of_a_picture_before_a_locked_one() {
         EditCmd::TableDeleteRows { table: made.clone(), top: 0, bottom: 0 },
         EditCmd::TableDeleteCols { table: made.clone(), left: 0, right: 0 },
     ] {
-        assert_eq!(e.apply(std::slice::from_ref(&cmd), NOW).unwrap_err().code, ErrorCode::PartLocked, "{cmd:?}");
+        round(&mut e, cmd, Some(&made));
+        e.undo(NOW).unwrap().expect("되돌리기");
     }
-    // 그림이 없는 칸은 덮고 지운다.
+    // 그림이 없는 칸도 덮고 지운다.
     go(&mut e, paste(made.clone(), r(0, 1, 0, 1), &blank));
     go(&mut e, EditCmd::TableDeleteRows { table: made, top: 1, bottom: 1 });
 }

@@ -11,8 +11,10 @@
 //! 프로그램이 만든 문서)을 고쳐 쓰면 rhwp가 스스로 잰 줄(bit 31)이 새로 생긴다. 다시 열 때 한/글이 적은 줄로 읽혀, 나머지 문단을 스스로
 //! 재는 문서의 쪽이 갈릴 수 있다. 그 줄을 빼면 받은 파일처럼 여는 프로그램이 잰다. 저장은 먼저 예전대로 줄을 두고, 다시 연 쪽 수가 화면과
 //! 다를 때만 뺀 것을 쓴다(`SaveSnapshot::merged`): 저장되던 문서의 바이트는 바뀌지 않는다.
+//! 지운 그림의 자리(`bin_slots`): R1에서 당겨진 그림 번호를 받은 번호로 되돌린 뒤에 합치고, 지운 그림의 바이트는 저장본에 남기지 않는다.
 //! 갈아 쓸 스트림도 더할 스트림도 없으면 O 바이트를 그대로 돌려준다.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::ops::Range;
@@ -24,6 +26,7 @@ use super::records::{
     header_attr, parse_recs, plain, section_names, self_laid, split_tail, strip_head_line_seg, strip_line_seg, unit_hash, units, Rec, Unit,
     LINE_COUNT_AT, TAG_CTRL_HEADER, TAG_DOCUMENT_PROPERTIES, TAG_LIST_HEADER, TAG_PARA_HEADER, TAG_PARA_LINE_SEG, TAG_PARA_TEXT, TAG_TABLE,
 };
+use super::bin_slots::{vacated, Slots, BLANK};
 use super::locks::{open_heads, open_notes, root_lock};
 use super::note_num::{self, HwpNotes, NoteGates};
 use super::page_def::{self, PageVals};
@@ -272,7 +275,12 @@ pub(crate) fn merge(
     let mut raw_replace: Vec<(&str, Vec<u8>)> = Vec::new();
 
     let o_di = plain(&o, "/DocInfo", comp_o)?;
-    let r_di = plain(&r, "/DocInfo", comp_r)?;
+    let mut r_di = plain(&r, "/DocInfo", comp_r)?;
+    // R1이 받은 문서 정보를 그대로 썼으면 번호도 그대로다(끝에 채움이 붙어 풀지 못하는 것도 있다).
+    let slots = if r_di == o_di { None } else { Slots::of(&base.docinfo_r0, &r_di)? };
+    if let Some(s) = &slots {
+        r_di = s.info(&base.docinfo_r0, &r_di)?;
+    }
     let (di, appended) = merge_docinfo(&o_di, &base.docinfo_r0, &r_di)?;
     report.docinfo_original = di == o_di;
     report.header_appended = appended;
@@ -281,15 +289,22 @@ pub(crate) fn merge(
     }
 
     let (o_tags, r_tags) = (line_seg_tags(&o), line_seg_tags(&r));
+    // 받은 구역들과 저장본의 구역들.
+    let (mut was, mut now): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (Vec::new(), Vec::new());
     let mut new_tags: Vec<[u8; 32]> = Vec::new();
     for (k, name) in o_sections.iter().enumerate() {
         let ob = plain(&o, name, comp_o)?;
-        let rb = plain(&r, name, comp_r)?;
+        let mut rb = plain(&r, name, comp_r)?;
         if ob == rb {
+            now.push(ob.clone());
+            was.push(ob);
             continue;
         }
         let digest = |b: &[u8]| -> [u8; 32] { Sha256::digest(b).into() };
         let (o_auth, r_auth) = (o_tags.contains(&digest(&ob)), r_tags.contains(&digest(&rb)));
+        if let Some(s) = &slots {
+            rb = s.body(&rb)?;
+        }
         let ((o_body, o_tail), (r_body, r_tail)) = (split_tail(&ob)?, split_tail(&rb)?);
         let mut merged = merge_section(
             k as u32,
@@ -329,8 +344,10 @@ pub(crate) fn merge(
             if o_auth && r_auth {
                 new_tags.push(digest(&merged));
             }
-            replace.insert(name.clone(), merged);
+            replace.insert(name.clone(), merged.clone());
         }
+        now.push(merged);
+        was.push(ob);
     }
     // rhwp 줄 배치 표지(`/RhwpLineSegTags`, rhwp `model/line_seg_tags.rs`): rhwp는 구역 레코드 바이트의 해시가
     // 이 스트림에 있을 때만 줄 배치 tag bit 31을 자기 합성 줄 표지로 읽고, 없으면 한/글 저장 줄로 읽어 쪽 나누기가
@@ -370,24 +387,40 @@ pub(crate) fn merge(
     if replace.is_empty() && added.is_empty() {
         return Ok((base.orig.to_vec(), report));
     }
+    // 문서 이력에 든 앞 판의 글은 읽지 않는다. 이력이 있으면 그림을 비우지 않는다.
+    let gone = if o.keys().any(|n| n.starts_with("/DocHistory")) {
+        Vec::new()
+    } else {
+        vacated((&o_di, &was), (replace.get("/DocInfo").unwrap_or(&o_di), &now))
+    };
 
     let io = |e: std::io::Error| perr(format!("CFB 쓰기: {e}"));
     let mut c = cfb::CompoundFile::open(Cursor::new(base.orig.to_vec())).map_err(io)?;
+    // 갈아 쓰거나 없앨 스트림은 먼저 0으로 덮는다. 그러지 않으면 지운 글과 그림의 바이트가 파일의 빈 자리에 남는다.
+    for (name, was) in &o {
+        if replace.contains_key(name) || raw_replace.iter().any(|(n, _)| n == name) || added.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) || gone.iter().any(|v| v.name.eq_ignore_ascii_case(name)) {
+            c.open_stream(name).map_err(io)?.write_all(&vec![0; was.len()]).map_err(io)?;
+        }
+    }
+    let put = |c: &mut cfb::CompoundFile<Cursor<Vec<u8>>>, name: &str, data: &[u8]| c.create_stream(name).and_then(|mut s| s.write_all(data)).map_err(io);
     for (name, body) in &replace {
-        let data = if comp_o { deflate(body) } else { body.clone() };
-        let mut s = c.create_stream(name).map_err(io)?;
-        s.write_all(&data).map_err(io)?;
+        put(&mut c, name, &if comp_o { deflate(body) } else { body.clone() })?;
     }
     for (name, data) in &raw_replace {
-        let mut s = c.create_stream(name).map_err(io)?;
-        s.write_all(data).map_err(io)?;
+        put(&mut c, name, data)?;
+    }
+    for v in gone {
+        let Some(name) = o.keys().find(|n| n.eq_ignore_ascii_case(&v.name)) else { continue };
+        match v.slot {
+            Some(how) => put(&mut c, name, &if how == 1 || how == 0 && comp_o { deflate(BLANK) } else { BLANK.to_vec() })?,
+            None => c.remove_stream(name).map_err(io)?,
+        }
     }
     for (name, data) in added {
         if !c.exists("/BinData") {
             c.create_storage("/BinData").map_err(io)?;
         }
-        let mut s = c.create_stream(name).map_err(io)?;
-        s.write_all(data).map_err(io)?;
+        put(&mut c, name, data)?;
     }
     c.flush().map_err(io)?;
     Ok((c.into_inner().into_inner(), report))
@@ -797,18 +830,68 @@ fn appended_name(k: GroupKey) -> Option<String> {
     }
 }
 
+/// R0'의 레코드마다 짝이 되는 O 레코드의 순번. 차례까지 같으면 제자리끼리다. rhwp는 ID_MAPPINGS 아래를 태그 차례로 모아 다시 쓰므로, 그 아래의
+/// 차례만 다르면 같은 태그의 몇째인지로 짝짓고 짝끼리 바이트가 같아야 한다. 그 밖은 `None`.
+fn placed((o, ro): (&[u8], &[Rec]), (r0, r0r): (&[u8], &[Rec])) -> Option<Vec<usize>> {
+    let same = |a: &Rec, b: &Rec| a.tag == b.tag && a.level == b.level;
+    if ro.len() != r0r.len() {
+        return None;
+    }
+    if ro.iter().zip(r0r).all(|(a, b)| same(a, b)) {
+        return Some((0..ro.len()).collect());
+    }
+    let start = r0r.iter().position(|r| r.tag == TAG_ID_MAPPINGS)? + 1;
+    let end = start + r0r[start..].iter().take_while(|r| r.level == 1).count();
+    let mut used = vec![false; ro.len()];
+    (0..ro.len())
+        .map(|i| {
+            let b = &r0r[i];
+            let k = if (start..end).contains(&i) {
+                (start..end).find(|k| !used[*k] && same(&ro[*k], b)).filter(|k| o[ro[*k].start..ro[*k].end] == r0[b.start..b.end])?
+            } else {
+                Some(i).filter(|k| same(&ro[*k], b))?
+            };
+            used[k] = true;
+            Some(k)
+        })
+        .collect()
+}
+
+/// 레코드 `rec`의 몸.
+fn body_of(rec: &[u8]) -> Option<&[u8]> {
+    match parse_recs(rec).ok()?.as_slice() {
+        [r] => rec.get(r.body..r.end),
+        _ => None,
+    }
+}
+
+/// ID_MAPPINGS 레코드 `o`에서 R0'와 R1이 다른 수만 그 차이만큼 바꾼 것. 받은 파일의 길이(옛 판은 짧다)와 다른 수는 그대로다.
+fn counted(o: &[u8], r0: &[u8], r1: &[u8]) -> Option<Vec<u8>> {
+    let words = |rec: &[u8]| Some(body_of(rec)?.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect::<Vec<_>>());
+    let (r0, r1) = (words(r0)?, words(r1)?);
+    let mut out = o.to_vec();
+    let head = o.len() - body_of(o)?.len();
+    let of = |v: &[u32], i: usize| v.get(i).copied().unwrap_or(0);
+    for i in (0..r0.len().max(r1.len())).filter(|i| of(&r0, *i) != of(&r1, *i)) {
+        let at = out.get_mut(head + i * 4..head + i * 4 + 4)?.first_chunk_mut::<4>()?;
+        *at = u32::from_le_bytes(*at).checked_add(of(&r1, i))?.checked_sub(of(&r0, i))?.to_le_bytes();
+    }
+    Some(out)
+}
+
 /// DocInfo: R1이 O나 R0'와 문서 속성(태그 16)만 다르면 O 그대로(R0'와 먼저 견준다. 끝에 레코드가 아닌 채움이 붙은 O는 한/글도 rhwp도
 /// 열지만 여기서는 풀지 못하므로, 모양이 바뀌지 않았으면 풀지 않고 둔다). 아니면 R1이 R0'에 **덧붙기만** 했어야 한다(M3d):
 /// R0' 레코드를 차례로 걸으며 R1 레코드를 견준다.
-/// - 같은 무리·같은 바이트면 그 자리 O 레코드. ID_MAPPINGS는 바뀌어도 R1 것, 태그 16은 늘 O 것.
+/// - 같은 무리·같은 바이트면 그 자리 O 레코드. 태그 16은 늘 O 것.
 /// - 아니면 R1에만 있는 레코드다. 허용 태그(`DOCINFO_APPEND`)이고, R0'의 같은 무리(FACE_NAME은 언어마다)를 다 지난
 ///   자리이고, 바로 앞 R1 레코드가 같은 무리(무리 끝에 이어 붙음)이거나 R0'에 그 무리가 없고 태그 차례 자리여야 한다.
-/// - 그림 묶음(BIN_DATA) 무리는 그림 넣기·지우기(M3c)가 더하고 빼고 번호를 당기므로 예전처럼 무리 안에서 맞춘다:
-///   같은 레코드는 O, 다른 레코드는 R1.
+/// - 그림 묶음(BIN_DATA) 무리는 무리 안에서 맞춘다: 같은 레코드는 O, 다른 레코드는 R1. R1에서 빠진 자리는 먼저 되돌려 놓았다(`bin_slots`).
+/// - ID_MAPPINGS는 O의 것에서 R0'와 R1이 다른 수만큼만 바꾼다(`counted`).
 /// - 끝에 R0' 레코드가 모두 쓰였어야 하고, 출력 ID_MAPPINGS의 묶음·글꼴·글자 모양·문단 모양 수가 레코드 수와 맞아야 한다. 탭은 덧붙었을 때만
 ///   본다: 받은 파일의 탭 수가 어긋나도 예전처럼 받는다.
 ///
-/// 어기면 `HeaderChanged`. O와 R0'의 레코드 구성(수·태그·level)이 다르면 `HeaderChanged`.
+/// O의 레코드 차례가 rhwp와 다르면(받은 파일의 글머리표가 스타일 뒤에 있는 것 따위) `placed`가 짝을 짓고, 출력은 O의 차례를 지킨다.
+/// 어기면 `HeaderChanged`. O와 R0'의 레코드를 짝지을 수 없어도 `HeaderChanged`.
 /// 돌려주는 둘째 값은 덧붙인 모양 표와 수(`MergeReport::header_appended`, 표 이름 차례).
 fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<(Vec<u8>, Appended), PreserveError> {
     // rhwp는 문서 정보를 건드리지 않은 고침이면 받은 바이트를 그대로 쓴다(끝의 채움까지). 바이트가 같으면 풀어 볼 것이 없다.
@@ -826,16 +909,15 @@ fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<(Vec<u8>, Appended), 
     if same_but_props(o, &ro, r1, &rr) {
         return Ok((o.to_vec(), Vec::new()));
     }
-    if ro.len() != r0r.len() || ro.iter().zip(&r0r).any(|(a, b)| a.tag != b.tag || a.level != b.level) {
-        return Err(PreserveError::HeaderChanged);
-    }
-    let so: Vec<&[u8]> = ro.iter().map(|x| &o[x.start..x.end]).collect();
+    let from = placed((o, &ro), (r0, &r0r)).ok_or(PreserveError::HeaderChanged)?;
+    let so: Vec<&[u8]> = from.iter().map(|k| &o[ro[*k].start..ro[*k].end]).collect();
     let s0: Vec<&[u8]> = r0r.iter().map(|x| &r0[x.start..x.end]).collect();
     let s1: Vec<&[u8]> = rr.iter().map(|x| &r1[x.start..x.end]).collect();
     let (k0, k1) = (group_keys(r0, &r0r), group_keys(r1, &rr));
     let order = |k: &GroupKey| (k.0, k.1);
     let mut appended: BTreeMap<String, u32> = BTreeMap::new();
-    let mut out = Vec::with_capacity(r1.len().max(o.len()));
+    // (O에서 놓일 자리, 레코드). 덧붙은 것은 바로 앞 레코드를 따라간다.
+    let mut out: Vec<(usize, Cow<'_, [u8]>)> = Vec::with_capacity(s1.len());
     let mut i = 0usize;
     let mut k = 0usize;
     while let Some(key) = k1.get(k) {
@@ -844,35 +926,26 @@ fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<(Vec<u8>, Appended), 
             let (i_end, k_end) = (i + bins(&k0[i..]), k + bins(&k1[k..]));
             let al = align(&s0[i..i_end], &s1[k..k_end], BIN_ALIGN_MAX_CELLS).ok_or(PreserveError::HeaderChanged)?;
             for (j, m) in al.iter().enumerate() {
-                out.extend_from_slice(match m {
-                    Some(x) => so[i + x],
-                    None => s1[k + j],
+                out.push(match m {
+                    Some(x) => (from[i + x], so[i + x].into()),
+                    None => (out.last().map_or(0, |l| l.0), s1[k + j].into()),
                 });
             }
             (i, k) = (i_end, k_end);
             continue;
         }
         if k0.get(i) == Some(key) {
-            if s1[k] == s0[i] {
-                out.extend_from_slice(so[i]);
+            let kept: Option<Cow<'_, [u8]>> = match key.0 {
+                _ if s1[k] == s0[i] => Some(so[i].into()),
+                TAG_DOCUMENT_PROPERTIES => Some(so[i].into()),
+                TAG_ID_MAPPINGS => Some(counted(so[i], s0[i], s1[k]).ok_or(PreserveError::HeaderChanged)?.into()),
+                _ => None,
+            };
+            if let Some(rec) = kept {
+                out.push((from[i], rec));
                 i += 1;
                 k += 1;
                 continue;
-            }
-            match key.0 {
-                TAG_DOCUMENT_PROPERTIES => {
-                    out.extend_from_slice(so[i]);
-                    i += 1;
-                    k += 1;
-                    continue;
-                }
-                TAG_ID_MAPPINGS => {
-                    out.extend_from_slice(s1[k]);
-                    i += 1;
-                    k += 1;
-                    continue;
-                }
-                _ => {}
             }
         }
         // R1에만 있는 레코드: 무리 끝에 덧붙었는가.
@@ -893,12 +966,17 @@ fn merge_docinfo(o: &[u8], r0: &[u8], r1: &[u8]) -> Result<(Vec<u8>, Appended), 
         if let Some(name) = appended_name(*key) {
             *appended.entry(name).or_default() += 1;
         }
-        out.extend_from_slice(s1[k]);
+        out.push((out.last().map_or(0, |l| l.0), s1[k].into()));
         k += 1;
     }
     if i != s0.len() {
         return Err(PreserveError::HeaderChanged);
     }
+    out.sort_by_key(|(at, _)| *at);
+    let out = out.into_iter().fold(Vec::with_capacity(r1.len().max(o.len())), |mut v, (_, rec)| {
+        v.extend_from_slice(&rec);
+        v
+    });
     // 출력의 ID_MAPPINGS 수가 레코드 수와 맞는가(덧붙인 무리들).
     let rx = parse_recs(&out)?;
     let idm = idm_counts(&out, &rx).ok_or(PreserveError::HeaderChanged)?;

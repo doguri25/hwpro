@@ -6,6 +6,8 @@
 //! 확신이 서지 않으면(새 구역 스트림, 단위 수 불일치, 레코드 파싱 실패, 머리 정보 변화) 추측하지 않고 거절한다.
 //! rhwp 자체 저장(R1)으로 물러서는 길은 없다. `merge`·`verify`는 파일을 쓰지 않는다(바이트만 돌려준다).
 
+mod bin_items;
+mod bin_slots;
 pub mod hwp;
 pub mod hwpx;
 pub mod hwpx_header;
@@ -24,6 +26,8 @@ pub mod tree;
 mod unit_check;
 mod uncross;
 mod unit_header;
+mod unit_info;
+mod unit_pack;
 mod unguide;
 pub(crate) mod unpen;
 pub mod verify;
@@ -47,7 +51,7 @@ pub(crate) use locks::UnitAt;
 pub use verify::{format_bad_refs, format_expect, format_walk, FormatExpect, picture_walk, project_rows, table_walk, text_walk, verify, CellMap, Side, TableMap, PictureHash, verify_bare_units, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
 pub(crate) use uncross::export_hwpx;
 pub(crate) use unit_check::received_sections;
-pub(crate) use verify::{split_row, verify_with};
+pub(crate) use verify::{looks_alike, split_row, verify_with};
 pub use verify::{box_walk, break_walk, field_walk, layout_expect, look_pages, look_walk, memo_walk, note_bad_refs, note_format_walk, note_walk, open_core, page_walk, para_breaks, slot_walk, table_look_walk, CellLook, TableLook, LayoutExpect, PageLook, BREAK_COLUMN, BREAK_PAGE};
 
 /// 보존 병합의 원본 형식.

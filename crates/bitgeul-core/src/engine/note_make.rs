@@ -452,7 +452,6 @@ pub(super) fn slots_of(p: &Paragraph, kind: NoteKind) -> usize {
         n += usize::from(match h {
             Held::Note(k, _) => k == kind,
             Held::Number(a) => a.number_type == kind.number_type(),
-            Held::Bin(_) => false,
         });
     });
     n
@@ -878,13 +877,9 @@ impl DocEngine {
         })
     }
 
-    /// `no_note`와 같은 물음을 미주에. 미주 안이면 그 안의 그림까지 본다.
+    /// `no_note`와 같은 물음을 미주에.
     pub(crate) fn no_endnote(&self, base: Option<&PreserveBase>, pos: &TextPos) -> Option<NoEndnote> {
-        self.barred(NoteKind::End, base, pos).or_else(|| {
-            // 안에 선 미주를 지우면 잠긴 그림의 번호가 당겨지는가(`change_note`가 거절한다).
-            let (on, i) = pointed(&self.core, NoteKind::End, pos, None).ok()?;
-            self.check_gone(base?, control_at(&self.core, &on, i)?).is_err().then_some(NoEndnote::Locked)
-        })
+        self.barred(NoteKind::End, base, pos)
     }
 
     fn barred(&self, kind: NoteKind, base: Option<&PreserveBase>, pos: &TextPos) -> Option<NoEndnote> {
@@ -910,8 +905,7 @@ impl DocEngine {
             Some(NoEndnote::Numbers) => return Err(EngineError::not_editable()),
         }
         if let Order::Drop { at, control } = order {
-            let (on, i) = pointed(&self.core, kind, at, control)?;
-            self.check_gone(base, control_at(&self.core, &on, i).ok_or_else(EngineError::bad_position)?)?;
+            pointed(&self.core, kind, at, control)?;
         }
         self.injected_failure(0)?;
         let reach = reach(&self.core, kind, s);
@@ -945,14 +939,5 @@ impl DocEngine {
         self.after_change();
         self.pictures.retain(self.history.picture_names());
         Ok(self.edit_result_at(caret, after))
-    }
-
-    /// 지울 각주(미주) 안에 그림이 있으면 뒤 그림 묶음의 번호가 당겨진다(hwp). 그 번호를 쓰는 잠긴 문단이 있으면 `PART_LOCKED`.
-    fn check_gone(&self, base: &PreserveBase, note: &Control) -> Result<(), EngineError> {
-        #[cfg(feature = "testkit")]
-        if self.skip_locks {
-            return Ok(());
-        }
-        self.check_dropped(base, note)
     }
 }

@@ -84,7 +84,7 @@ pub(super) fn crowd(Look { words, objects, .. }: &Look) -> [f64; 3] {
 }
 
 /// `page`쪽에 그려진 구역 `s`의 본문 개체: (문단, 컨트롤) 번호와 상자. 칸, 머리말, 각주 안의 것은 뺀다.
-fn controls(core: &DocumentCore, s: usize, page: u32) -> BTreeMap<(usize, usize), Area> {
+pub(super) fn controls(core: &DocumentCore, s: usize, page: u32) -> BTreeMap<(usize, usize), Area> {
     let list: Value = core.get_page_control_layout_native(page).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
     // 같은 개체의 조각(묶음, 테두리)은 하나로 본다.
     let mut seen: BTreeMap<(usize, usize), Area> = BTreeMap::new();

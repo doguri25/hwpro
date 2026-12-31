@@ -21,6 +21,7 @@ use super::look::{self, Look};
 use super::marks;
 use super::note_make;
 use super::slot;
+use super::spill::{self, Crossed, Spilt};
 use super::tall::Tall;
 use super::zone;
 use super::zone_edit::{self, ParasSave};
@@ -51,6 +52,9 @@ pub(crate) struct Composition {
     pub rest: Option<Rest>,
     /// 받은 여러 쪽 구역일 때 넣기 전의 줄마다의 자리다. 임시 글이 쪽을 넘기면 뒤 쪽의 되감김을 옮긴다(`flow.rs`).
     pub flow: Option<flow::Kept>,
+    /// 넣기 전에 쪽을 넘어가 있던 개체 옆의 글과, 임시 글에 밀려 다시 접은 줄들의 넣기 전 모습(`spill.rs`).
+    pub crossed: Crossed,
+    pub spilt: Vec<Spilt>,
 }
 
 /// 임시 글을 넣기 전의 것(`Composition`의 `saved`와 `runs`).
@@ -150,6 +154,10 @@ impl DocEngine {
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 배치 끝내기 실패: {}", e.detail);
         }
+        let spilt = std::mem::take(&mut self.journal.spilt);
+        if let Some(c) = &mut self.composition {
+            c.spilt = spilt;
+        }
         match result {
             Ok(changed) => {
                 if changed {
@@ -219,11 +227,15 @@ impl DocEngine {
             }
             None => Tall::at(&self.core, at),
         };
+        spill::put(&mut self.core, old.as_ref().map_or(&[], |o| &o.spilt)).map_err(|e| (e, true))?;
         if let Some(held) = old.as_ref().and_then(|o| o.flow.as_ref()) {
             held.put(&mut self.core).map_err(|e| (e, true))?;
         }
         let flow = flow::Kept::of(&self.core, &self.journal, at.section, [cmd]);
-        self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref(), tall.as_ref(), flow.as_ref());
+        // 배치 안에서는 쪽이 옛 임시 글이 있던 때의 것이다. 같은 자리면 처음 넣기 전의 것을 쓴다.
+        let crossed = old.as_ref().filter(|o| o.at == *at).map(|o| o.crossed.clone());
+        let crossed = crossed.unwrap_or_else(|| Crossed::of(&self.core, &self.journal, at.section, at.para as usize));
+        self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref(), tall.as_ref(), flow.as_ref(), crossed.clone());
         self.journal.watch.see(&self.core, cmd);
         let look = look::look_to_type(&self.core, at);
         let rest = Rest::of(&self.core, at);
@@ -232,7 +244,7 @@ impl DocEngine {
             Ok((saved, runs)) => {
                 if !text.is_empty() {
                     let len = text.chars().count() as u32;
-                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, cells, tall, runs, rest, flow });
+                    self.composition = Some(Composition { at: at.clone(), len, text: text.to_string(), after, saved, look, row, beside, cells, tall, runs, rest, flow, crossed, spilt: Vec::new() });
                 }
                 Ok(true)
             }
@@ -285,6 +297,7 @@ impl DocEngine {
             .and_then(|()| old.row.as_ref().map_or(Ok(()), |row| row.put(&mut self.core)))
             .and_then(|()| old.tall.as_ref().map_or(Ok(()), |t| t.put(&mut self.core)))
             .and_then(|()| old.beside.as_ref().map_or(Ok(()), |b| b.put(&mut self.core)))
+            .and_then(|()| spill::put(&mut self.core, &old.spilt))
             .and_then(|()| old.flow.as_ref().map_or(Ok(()), |f| f.put(&mut self.core)));
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 비우기 배치 끝내기 실패: {}", e.detail);

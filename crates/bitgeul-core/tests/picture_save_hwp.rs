@@ -504,8 +504,8 @@ fn delete_each_picture_then_save() {
     assert!(failed.is_empty(), "실패:\n{}", failed.join("\n"));
 }
 
-/// 저장한 파일에서 그림을 지우고 저장한 뒤 다시 열어 다른 그림을 넣어도 저장된다. hwp에서 지운 그림의 바이트는 주인 없는 스트림(`/BinData/BIN0001.png`)으로
-/// 남고 rhwp가 새 그림에 같은 이름을 다시 쓴다. 병합이 있던 바이트를 두어 저장이 거절되었다.
+/// 저장한 파일에서 그림을 지우고 저장한 뒤 다시 열어 다른 그림을 넣어도 저장된다. 앞선 판은 hwp에서 지운 그림의 바이트를 주인 없는 스트림
+/// (`/BinData/BIN0001.png`)으로 남겼고, rhwp가 새 그림에 같은 이름을 다시 쓰면 병합이 있던 바이트를 두어 저장이 거절되었다.
 #[test]
 fn another_picture_after_a_deleted_one_is_saved() {
     let mut failed = Vec::new();
@@ -566,7 +566,10 @@ fn a_picture_stream_in_use_is_never_replaced() {
     let mut e = DocEngine::open(&o).unwrap();
     let last = picture_refs(&e).pop().unwrap();
     e.apply(&[EditCmd::DeletePicture { target: last }], 0).unwrap();
-    let snap = insert(&product_save(&mut e).unwrap());
+    // 마지막 그림의 기록과 스트림이 함께 빠진 자리에 주인 없는 스트림을 둔다.
+    let gone = product_save(&mut e).unwrap();
+    assert!(!cfb_streams(&gone).unwrap().contains_key("/BinData/BIN0005.png"));
+    let snap = insert(&swapped(&gone, "/BinData/BIN0005.png", Some(b"left")));
     let out = merged(&snap, &snap.r1);
     verify_units(&snap.base, &out, &snap.r1, &snap.journal).expect("주인 없던 스트림");
     let bad = swapped(&out, "/BinData/BIN0005.png", Some(b"other"));
