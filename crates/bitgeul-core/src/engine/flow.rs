@@ -296,20 +296,27 @@ fn bent(paras: &[Paragraph], tops: &[i32]) -> Vec<usize> {
 /// 줄의 자리를 옮긴 구역의 쪽을 다시 나누게 한다. 배치 안에서 부른다.
 ///
 /// 구역을 모두 다시 짜고 재면(`refresh_section_native`) 쪽을 나누는 것보다 더 드는 문서가 있다. rhwp는 글을 넣을 때 뒤 문단의 줄을 옮기고도 고친 문단만 다시
-/// 짜므로, 여기서도 `bent`만 다시 짜게 한다. 그것만 하는 공개 명령이 없어 빈 범위의 글자 모양을 바꾸라고 한다: 문서는 달라지지 않는다. 그 명령은 부를 때마다
-/// 문서의 모양을 모두 다시 풀므로, 그 품이 더 들면 구역을 모두 다시 짠다.
+/// 짜므로, 여기서도 `bent`만 다시 짜게 한다. 그것만 하는 공개 명령이 없어, 빈 범위의 글자 모양을 바꾸라고 한다. 그 명령은 부를 때마다 문서의 모양을 모두 다시
+/// 풀므로, 그 품이 더 들면 구역을 모두 다시 짠다.
 fn refresh(core: &mut DocumentCore, section: usize, mut bent: Vec<usize>) -> Result<(), EngineError> {
     let doc = core.document();
     let paras = &doc.sections[section].paragraphs;
-    let typed = |i: &usize| !paras[*i].text.is_empty();
+    let (shapes, all) = (doc.doc_info.char_shapes.len(), doc.doc_info.char_shapes.len() + doc.doc_info.para_shapes.len());
     if bent.is_empty() {
-        bent.extend((0..paras.len()).find(typed));
+        bent.push(0);
     }
-    let shapes = doc.doc_info.char_shapes.len() + doc.doc_info.para_shapes.len();
-    if bent.is_empty() || !bent.iter().all(typed) || bent.len() * (shapes + paras.len() / 8) > paras.len() * 10 {
+    // 없는 모양을 가리키는 글 없는 문단에서는 그 명령이 모양을 새로 만든다.
+    let known = |i: &usize| !paras[*i].text.is_empty() || paras[*i].char_shapes.iter().all(|c| (c.char_shape_id as usize) < shapes);
+    if !bent.iter().all(known) || bent.len() * (all + paras.len() / 8) > paras.len() * 10 {
         return core.refresh_section_native(section).map_err(rhwp_err("쪽 잇기"));
     }
-    bent.into_iter().try_for_each(|i| core.apply_char_format_native(section, i, 0, 0, "{}").map(drop).map_err(rhwp_err("쪽 잇기: 문단 다시 짜기")))
+    for i in bent {
+        // 글 없는 문단에서는 범위가 문단 전체라, 값이 같은 앞 모양의 번호로 바뀔 수 있다. 받은 번호를 되놓는다.
+        let refs = core.document().sections[section].paragraphs[i].char_shapes.clone();
+        core.apply_char_format_native(section, i, 0, 0, "{}").map_err(rhwp_err("쪽 잇기: 문단 다시 짜기"))?;
+        core.document_mut().sections[section].paragraphs[i].char_shapes = refs;
+    }
+    Ok(())
 }
 
 /// 고친 구역 하나. 줄의 번호는 `rows`의 것이다.
