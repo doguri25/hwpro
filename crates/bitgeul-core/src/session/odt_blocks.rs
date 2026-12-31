@@ -1340,11 +1340,12 @@ impl Walk<'_> {
         // 뒤 글의 종류와 모양을 따른다: 앞 문단만 두른 테두리처럼 화면에 보이지 않는 것도 남지 않아야 한다. 첫 문단이 자리를 떠날 수 없는 문서면 제 것으로 남는다.
         // 새 쪽에서 시작하던 본문의 모양은 쪽을 나누지 않는 첫 문단에 옮길 수 없다.
         let stays = self.part.front_fixed && self.rows[0].block.is_some();
-        let worn = self.rows[q].frame.filter(|f| !shape && !f.1 && self.rows[q].level == Rank::Body);
+        let worn = self.rows[q].frame.filter(|f| !shape && !f.1 && self.rows[q].level.spot().is_none());
         if self.spot.is_none() && x == 0 && p == 0 && !no_tail && !stays && (!level || worn.is_some()) {
             self.set(self.at(0, 0), if worn.is_some() { BlockKind::Same(q as u32) } else { self.kind(q) });
             self.turn(0, self.rows[q].level.fresh());
-            self.rows[0].frame = worn.or(self.rows[0].frame);
+            // 종류 명령으로 바뀐 모양은 엔진이 고른다. 앞 문단의 옛 모양이 아니다.
+            self.rows[0].frame = worn;
         }
         self.same_level(p, q);
         self.push(cmd, self.at(p, x));

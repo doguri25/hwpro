@@ -179,8 +179,8 @@ pub(crate) fn divide(map: &OdtMap, run: &Run, out: &mut OdtEdits) -> Vec<Rank> {
             // 자기 글이 나온 첫 조각.
             let mut ours = mine.iter().copied().filter(|i| next.contains(i));
             let own = ours.clone().find(|i| fits(*i) && level(*i) == want).or(ours.next().filter(|i| fits(*i) && mine.first() == Some(i)));
-            // 새로 친 제목은 딸릴 제목 조각이 있어야 한다.
-            let head = || next.clone().find(|i| mine.is_empty() && want.heading() && now.map(level) != Some(want) && level(*i) == want);
+            // 새로 친 제목은 딸릴 제목 조각이 있어야 한다. 화면의 모양도 그 조각의 것이어야 한다.
+            let head = || next.clone().find(|i| mine.is_empty() && want.heading() && now.map(level) != Some(want) && level(*i) == want && fits(*i));
             own.filter(|i| level(*i) == want).or(first.then_some(0)).or_else(head)
         };
         free = mine.last().map_or(free, |i| free.max(i + 1));

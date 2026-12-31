@@ -295,6 +295,7 @@ fn unlike() -> String {
         own("PL", &format!("fo:padding=\"0.05in\" fo:border-left=\"{line}\" fo:border-right=\"none\" fo:border-top=\"none\" fo:border-bottom=\"none\""), ""),
         own("PQ", &format!("fo:break-before=\"page\" fo:padding=\"0in\" fo:border=\"{line}\""), ""),
         own("PS", "fo:background-color=\"#dddddd\"", ""),
+        style("paragraph", "HC", "Heading_20_1", "fo:text-align=\"center\"", ""),
         own("PF", "", "fo:font-weight=\"bold\" style:font-weight-asian=\"bold\""),
     ]
     .concat()
@@ -335,6 +336,30 @@ fn the_first_line_is_rewritten_after_the_title_is_gone() {
     }
 }
 
+/// 문서의 맨 앞부터 다음 제목까지 지우면 그 제목이 제 모양으로 맨 앞에 온다. 같은 수준의 다른 제목이 사이에 있어도 그렇고, 그 뒤에 새로 쓴 제목도 저장된다.
+#[test]
+fn a_heading_comes_up_in_its_own_look() {
+    let other = |s: &str| h(1, s).replace("Heading_20_1", "HC");
+    for (name, doc, q) in [
+        ("바로 다음", p("PC", "업무 협조 요청") + &other("둘째 제목"), 1),
+        ("다른 제목을 건너", p("PC", "업무 협조 요청") + &h(1, "첫 제목") + &other("둘째 제목"), 2),
+        ("제목에서 제목으로", h(1, "첫 제목") + &p("Standard", "글") + &other("둘째 제목"), 2),
+        ("빈 줄에서", p("PC", "") + &h(1, "첫 제목") + &other("둘째 제목"), 2),
+    ] {
+        let b = Bench::new("글.odt", &lo_odt(&unlike(), &(doc + &p("Standard", "본문") + &h(1, "끝 제목"))));
+        b.run(cut((0, 0), (q, 0)));
+        b.same(name);
+        assert!(b.body().contains(&other("둘째 제목")), "{name}: {}", b.body());
+        b.run(cut((0, 0), (0, 5)));
+        b.same(name);
+        b.run(ins(0, 0, "아주 다르게 새로 적은 제목"));
+        b.same(name);
+        b.run(ins(1, 0, "뒤 "));
+        b.same(name);
+        b.back();
+    }
+}
+
 /// 모양이 다른 이웃 문단을 지우고, 합치고, 나누고, 새로 쓰는 일을 마구 섞어도 늘 저장되고, 다시 연 글과 모양이 화면과 같고, 모두 되돌리면 받은
 /// 바이트다. `MIX_ROUNDS`(판 수)와 `MIX_SEED`(첫 씨앗)를 줄 수 있다.
 #[test]
@@ -351,7 +376,8 @@ fn unlike_neighbors_are_cut_joined_and_rewritten() {
             let word = format!("{}{}", words[rng.below(words.len())], ["", " 이어지는 글"][rng.below(2)]);
             let one = p(styles[rng.below(styles.len())], &word);
             body += &match rng.below(12) {
-                0 if i > 0 => h(1, &word),
+                0 => h(1, &word),
+                3 => h(1, &word).replace("Heading_20_1", "HC"),
                 1 => format!("<text:list text:style-name=\"L1\"><text:list-item>{one}</text:list-item></text:list>"),
                 2 if i > 0 => table("T8", &["A3"], &[&[&one]]),
                 _ => one,
@@ -385,7 +411,8 @@ fn unlike_neighbors_are_cut_joined_and_rewritten() {
             if !cmds.is_empty() {
                 match b.m.edit(&b.id, cmds.clone()) {
                     Ok(_) => done += 1,
-                    Err(ErrorCode::BadPosition | ErrorCode::PartLocked | ErrorCode::BadArgs | ErrorCode::NotEditable | ErrorCode::OdtEditUnsupported) => continue,
+                    // 표에 닿은 고침만 거절한다.
+                    Err(ErrorCode::PartLocked) => continue,
                     Err(e) => panic!("씨앗 {seed} {e:?}: {cmds:?}\n{}", log.join("\n")),
                 }
                 log.push(format!("{cmds:?}"));
