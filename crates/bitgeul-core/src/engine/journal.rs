@@ -24,6 +24,7 @@ use super::like_saved::Came;
 use super::page_lines::Piled;
 use super::page_fit::KeptHeights;
 use super::seam::Seam;
+use super::spill::Spilt;
 use crate::preserve::Highest;
 use crate::protocol::{CellStep, DocFormat, LeftOut, TextPos};
 
@@ -127,6 +128,8 @@ pub struct EditJournal {
     unlined: Vec<Unlined>,
     /// 이것도 배치 하나 동안만 쓴다: 고치고 있는, 글자처럼 놓인 표(`engine/host_row.rs`).
     pub(super) watch: Watch,
+    /// 이번 배치 끝에서 쪽을 넘어 다시 접은 줄들의 앞 모습(`engine/spill.rs`). 배치를 끝낸 쪽이 가져간다.
+    pub(super) spilt: Vec<Spilt>,
     /// 저장이 적힌 높이를 지키는 표를 가리는 것. 저장 기준을 만들 때 정하고 되돌리지 않는다.
     pub(super) kept_heights: KeptHeights,
     /// 받은 모양을 입힌 문서에서, 본문이 될 문단이 닮을 본문이 없을 때 쓸 (문단 모양, 글자 모양). 지을 때 정한다.
