@@ -69,6 +69,11 @@ impl Mark {
         }
     }
 
+    /// 원문에 적은 것이 같은지 볼 모양: 화면에 같은 빈칸이라도 줄바꿈이던 것과 친 것은 다르다.
+    fn kept(self) -> Mark {
+        Mark { soft: self.soft, ..self.look() }
+    }
+
     fn flags(self) -> u8 {
         let on = |v: u8, f: u8| if v > 0 { f } else { 0 };
         on(self.bold, BOLD) | on(self.italic, ITALIC) | on(self.strike, STRIKE)
@@ -1045,9 +1050,10 @@ type Change = (Range<usize>, Range<usize>);
 /// 한 줄 안에서 글자의 차이를 이만큼까지 찾는다. 더 다르면 그 줄의 바뀐 곳은 하나로 본다.
 const MAX_CHANGE: usize = 400;
 
-/// 바뀐 곳들을 차례로. 사이에는 같은 글자가 하나는 있다. 줄부터 맞추고, 달라진 줄 안에서 글자를 맞춘다.
+/// 바뀐 곳들을 차례로. 사이에는 같은 글자가 하나는 있다. 줄부터 맞추고, 달라진 줄 안에서 글자를 맞춘다. 줄바꿈이던 빈칸은 친 빈칸과 맞추지 않는다:
+/// 맞추면 친 빈칸이 줄바꿈의 자리를 차지하고 원래 줄바꿈이 새로 적힌다.
 fn changes(was: &[(char, Mark)], now: &[(char, Mark)]) -> Vec<Change> {
-    let same = |a: &(char, Mark), b: &(char, Mark)| a.0 == b.0 && a.1.look() == b.1.look();
+    let same = |a: &(char, Mark), b: &(char, Mark)| a.0 == b.0 && a.1.kept() == b.1.kept();
     // 앞뒤의 같은 글자를 뗀다.
     let trim = |(a, b): Change| {
         let (x, y) = (&was[a.clone()], &now[b.clone()]);
@@ -1075,7 +1081,7 @@ fn changes(was: &[(char, Mark)], now: &[(char, Mark)]) -> Vec<Change> {
         let mut ids: HashMap<Vec<(char, Mark)>, u32> = HashMap::new();
         let mut id = |part: &[(char, Mark)]| {
             let n = ids.len() as u32;
-            *ids.entry(part.iter().map(|(c, m)| (*c, m.look())).collect()).or_insert(n)
+            *ids.entry(part.iter().map(|(c, m)| (*c, m.kept())).collect()).or_insert(n)
         };
         let p: Vec<u32> = x.iter().map(|r| id(&was[r.clone()])).collect();
         let q: Vec<u32> = y.iter().map(|r| id(&now[r.clone()])).collect();
@@ -1090,7 +1096,19 @@ fn changes(was: &[(char, Mark)], now: &[(char, Mark)]) -> Vec<Change> {
         let fine = if a.is_empty() || b.is_empty() { None } else { parts((a.clone(), b.clone()), &|_| true, MAX_CHANGE) };
         fine.unwrap_or_else(|| vec![(a, b)])
     };
-    lines.into_iter().flat_map(inner).filter(|(a, b)| !(a.is_empty() && b.is_empty())).collect()
+    lines.into_iter().flat_map(inner).filter_map(|c| settle(was, now, c)).collect()
+}
+
+/// 바뀐 곳에서 화면에 같은 앞뒤를 뗀다: 줄바꿈을 지우고 그 자리에 친 빈칸은 원문의 줄바꿈 그대로 둔다. 남는 것이 없으면 `None`.
+fn settle(was: &[(char, Mark)], now: &[(char, Mark)], (mut a, mut b): Change) -> Option<Change> {
+    let same = |i: usize, j: usize| was[i].0 == now[j].0 && was[i].1.look() == now[j].1.look();
+    while !a.is_empty() && !b.is_empty() && same(a.start, b.start) {
+        (a.start, b.start) = (a.start + 1, b.start + 1);
+    }
+    while !a.is_empty() && !b.is_empty() && same(a.end - 1, b.end - 1) {
+        (a.end, b.end) = (a.end - 1, b.end - 1);
+    }
+    (!(a.is_empty() && b.is_empty())).then_some((a, b))
 }
 
 /// 이보다 큰 자리(옛 글자 수 × 새 글자 수)에서는 `sparing`을 찾지 않는다.
@@ -1106,7 +1124,7 @@ fn sparing(was: &[(char, Mark)], now: &[(char, Mark)], found: &[Change], odd: im
     if found.len() < 2 || lost(found) == 0 || a.len().saturating_mul(b.len()) > MAX_SPARING {
         return None;
     }
-    let same = |i: usize, j: usize| a[i].0 == b[j].0 && a[i].1.look() == b[j].1.look();
+    let same = |i: usize, j: usize| a[i].0 == b[j].0 && a[i].1.kept() == b[j].1.kept();
     // `best[i][j]`는 `a[i..]`와 `b[j..]`에서 남길 수 있는 가장 큰 무게다.
     let wide = b.len() + 1;
     let mut best = vec![0u32; (a.len() + 1) * wide];
@@ -1137,6 +1155,7 @@ fn sparing(was: &[(char, Mark)], now: &[(char, Mark)], found: &[Change], odd: im
             (c.0.end, c.1.end) = (x + i, y + j);
         }
     }
+    let out: Vec<Change> = out.into_iter().filter_map(|c| settle(was, now, c)).collect();
     (lost(&out) < lost(found)).then_some(out)
 }
 

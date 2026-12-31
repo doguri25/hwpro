@@ -395,6 +395,40 @@ fn lines_between_two_edits_keep_their_bytes() {
     assert_eq!(d.save(), "처음<br>\n둘 &middot; 이<br>\n새 줄<br>\n넷 &middot; 사<br>\n다섯\n");
 }
 
+/// 접어 쓴 문단의 여러 줄에 빈칸이 든 말을 넣어도 원문의 줄 수는 그대로다: 친 빈칸은 빈칸이고 줄바꿈은 제자리에 남는다.
+#[test]
+fn typed_spaces_do_not_become_line_ends() {
+    let e = env();
+    for (head, pad) in [("", ""), ("1. ", "   "), ("- ", "  ")] {
+        // 넣을 (자리, 글)과 그 뒤의 세 줄.
+        let ways: [(&[(u32, &str)], [&str; 3]); 6] = [
+            (&[(2, "바꾼 말")], ["가나바꾼 말", "다라", "마바"]),
+            (&[(2, "바꾼 말"), (9, "바꾼 말")], ["가나바꾼 말", "다라바꾼 말", "마바"]),
+            (&[(2, " 바꾼 말")], ["가나 바꾼 말", "다라", "마바"]),
+            (&[(2, " 바꾼 말"), (10, " 또 넣은 말")], ["가나 바꾼 말", "다라 또 넣은 말", "마바"]),
+            (&[(3, "바꾼 말 "), (9, " 말")], ["가나", "바꾼 말 다 말라", "마바"]),
+            (&[(6, "새 말 "), (3, "새 말 "), (0, "새 말 ")], ["새 말 가나", "새 말 다라", "새 말 마바"]),
+        ];
+        for (puts, want) in ways {
+            let lines = |l: [&str; 3]| format!("{head}{}\n{pad}{}\n{pad}{}\n", l[0], l[1], l[2]);
+            let src = lines(["가나", "다라", "마바"]);
+            let d = e.open(&src);
+            for (at, text) in puts {
+                d.ok(put(0, *at, text));
+            }
+            assert_eq!(d.save(), lines(want), "{puts:?}");
+            while e.m.undo(&d.id).unwrap().is_some() {}
+            assert_eq!(d.save(), src);
+            e.m.close(&d.id).unwrap();
+        }
+    }
+    // 줄바꿈이던 빈칸을 지우고 다시 친 빈칸은 원문의 줄바꿈으로 둔다.
+    let d = e.open("가나\n다라\n");
+    d.ok(del(0, 2, 3));
+    d.ok(put(0, 2, " "));
+    assert_eq!(d.save(), "가나\n다라\n");
+}
+
 /// 새 줄 나눔은 그 문단이나 문서가 쓰는 꼴을 따른다. `<br>`도 그 하나이고, 그 뒤에서 줄을 바꾸는지까지 따른다.
 #[test]
 fn new_breaks_follow_the_document() {
