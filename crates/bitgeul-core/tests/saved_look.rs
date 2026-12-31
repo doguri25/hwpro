@@ -680,6 +680,20 @@ fn a_picture_above_a_paragraph_that_crosses_a_page_keeps_the_pages_when_reopened
     }
 }
 
+/// 줄 없는 문단이 섞인 hwpx에서 쪽을 나눈 문단에 그림을 글자처럼 넣는다. 그 문단부터 받은 자리를 다시 세는데, 뒤 문단의 자리를 앞 쪽의 문단에 이어 적어서 다시
+/// 연 모습이 말없이 달라졌다. 6번에서 나누면 그 문단에 이어 적어야 같고, 15번에서 나누면 받은 자리대로 두어야 같다.
+#[test]
+fn a_picture_in_a_paragraph_that_starts_a_page_keeps_the_pages_when_reopened() {
+    for (turn, size) in [(6, SMALL), (6, BIG), (15, SMALL)] {
+        let bytes = pages_partly_lined(1_640, Some(turn));
+        let name = format!("쪽을 나눈 문단 {turn}의 그림 {size:?}");
+        let mut d = Doc::open(&bytes);
+        d.picture(turn as u32, 0, size, Placement::Inline);
+        d.saved(&name);
+        d.undone(&name, &bytes);
+    }
+}
+
 /// 받은 문서의 앞쪽에 그림을 둘러싸기로 놓았다가 지우거나 글자처럼 되돌려 지우면 처음 화면으로 돌아온다. 지워서 쪽이 주는 자리에서는 그림을 비키던 좁은 줄과
 /// 늘어난 쪽이 남았다.
 #[test]

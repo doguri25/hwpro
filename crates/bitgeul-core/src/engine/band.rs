@@ -821,11 +821,33 @@ pub(super) fn keep_beside(core: &mut DocumentCore, journal: &EditJournal, bands:
         first.entry(at.section).and_modify(|p| *p = at.para.min(*p)).or_insert(at.para);
     }
     for (section, para) in first {
-        if core.document().sections.get(section as usize).is_some_and(on_axis) && rejoin(core, journal, section, para as usize, None) {
-            put_lines(core, section, &[])?;
+        let Some(sec) = core.document().sections.get(section as usize).filter(|sec| on_axis(sec)) else { continue };
+        let was: Vec<(usize, Frame)> = sec.paragraphs.iter().map(Frame::of).enumerate().collect();
+        let turn = next_page(core, section, para as usize).filter(|t| t.1);
+        if !rejoin(core, journal, section, para as usize, None) {
+            continue;
+        }
+        put_lines(core, section, &[])?;
+        // 화면은 그 문단에서 새 쪽을 시작하는데, 이어 적으면 다시 연 rhwp는 새 쪽으로 보지 않는다. 받은 자리대로 둔다.
+        let starts = |core: &DocumentCore, i: usize| i.checked_sub(1).is_some_and(|k| page_range(core, section, k as u32) != page_range(core, section, i as u32));
+        if turn.is_some_and(|(i, _)| starts(core, i)) && next_page(core, section, para as usize).is_some_and(|t| !t.1) {
+            put_lines(core, section, &was)?;
         }
     }
     Ok(())
+}
+
+/// `first`번 뒤에서 처음으로, 받은 자리가 쪽의 처음(0)인 문단. rhwp가 다시 열 때 거기서 새 쪽을 시작하는지도 준다: 앞 쪽의 글이 본문 안에서 끝나야 그렇게 본다
+/// (`source_plain_reset`).
+fn next_page(core: &DocumentCore, section: u32, first: usize) -> Option<(usize, bool)> {
+    let doc = core.document();
+    let sec = &doc.sections[section as usize];
+    let stored = |p: &Paragraph| p.source_line_seg_vertical_pos.as_ref().and_then(|v| v.first().copied().zip(v.last().copied()));
+    let (i, _) = sec.paragraphs.iter().enumerate().skip(first + 1).find(|(_, p)| stored(p).is_some_and(|v| v.0 == 0))?;
+    let before = &sec.paragraphs[i - 1];
+    let end = stored(before)?.1.saturating_add(before.line_segs.last()?.line_height);
+    let (above, below) = body_rows(sec);
+    (!breaks(doc, &sec.paragraphs[i])).then_some((i, end <= below - above))
 }
 
 /// 둘레 `band` 하나의 [`keep_beside`]. 줄을 적으려 한 문단마다, 줄의 자리에 더하면 받은 자리가 되는 값을 돌려준다([`on_axis`]인 구역에서만).
@@ -1051,14 +1073,18 @@ fn rejoin(core: &mut DocumentCore, journal: &EditJournal, section: u32, first: u
         let now = a.vertical_pos.saturating_add(by).saturating_sub(b.vertical_pos);
         Some(Laid { at: i, by: now, end: end.vertical_pos.saturating_add(by).saturating_add(seg_advance(end)), own: Some(now.saturating_sub(by)) })
     };
+    let doc = core.document();
+    // 받을 때부터 쪽을 나눈 문단. 지금 나눈 문단의 받은 자리는 앞 쪽에서 이어진다.
+    let headed = |i: usize| came_lines(journal, section, i as u32).first().zip(came_offset(journal, section, i as u32)).is_some_and(|(l, by)| l.vertical_pos.saturating_add(by) == 0);
+    let apart: Vec<bool> = doc.sections[section as usize].paragraphs.iter().enumerate().map(|(i, p)| breaks(doc, p) && headed(i)).collect();
     let paras = &mut core.document_mut().sections[section as usize].paragraphs;
     let near = found.is_some();
     let (mut prev, mut low, mut changed) = (None::<Laid>, i32::MIN, false);
     let start = (0..first.min(paras.len())).rev().find(|i| laid(*i, &paras[*i], None).is_some()).unwrap_or(0);
     for (i, p) in paras.iter_mut().enumerate().skip(start) {
         let Some(to) = top(p) else { continue };
-        // 새 쪽이나 단에서 자리를 다시 센다.
-        prev = prev.filter(|_| to >= low);
+        // 새 쪽이나 단에서 자리를 다시 센다. 쪽을 나눈 문단은 줄의 자리가 이어져도 받은 자리는 처음부터다.
+        prev = prev.filter(|_| to >= low && !apart[i]);
         let mut fresh = found.as_mut().and_then(|f| f.get_mut(&i));
         if let Some((by, a)) = fresh.as_mut().zip(prev.as_ref()) {
             **by = a.by;
@@ -1086,9 +1112,17 @@ fn rejoin(core: &mut DocumentCore, journal: &EditJournal, section: u32, first: u
             }
         }
         low = p.line_segs.last().map_or(low, |l| l.vertical_pos);
-        prev = laid(i, p, fresh).or(prev).filter(|l| l.at == i || turns(p) == p.line_segs.len());
+        // 쪽을 나눈 문단은 줄이 적히지 않아도 받은 자리가 쪽의 처음이다. 뒤 문단을 거기에 잇는다.
+        let head = || (apart[i] && i > 0).then(|| Laid { at: i, by: to.saturating_neg(), end: seg_end(p).unwrap_or(to).saturating_sub(to), own: None });
+        prev = laid(i, p, fresh).or_else(head).or(prev).filter(|l| l.at == i || turns(p) == p.line_segs.len());
     }
     changed
+}
+
+/// 새 쪽이나 단에서 시작하게 한 문단인가.
+fn breaks(doc: &Document, p: &Paragraph) -> bool {
+    let shape = doc.doc_info.para_shapes.get(usize::from(p.para_shape_id));
+    p.column_type != ColumnBreakType::None || shape.is_some_and(|s| s.attr1 >> 19 & 1 != 0)
 }
 
 /// 다음 쪽이나 단으로 넘어가 자리를 다시 세는 줄의 번호. 없으면 줄의 수다.
@@ -1334,10 +1368,7 @@ impl Bench {
         let section = doc.sections.get(s)?;
         let columns = |p: &Paragraph| p.controls.iter().rev().find_map(|c| if let Control::ColumnDef(d) = c { Some(d.clone()) } else { None });
         let mut column: ColumnDef = section.paragraphs[..first].iter().rev().find_map(columns).unwrap_or_default();
-        let breaks = |p: &Paragraph| {
-            let shape = doc.doc_info.para_shapes.get(usize::from(p.para_shape_id));
-            p.column_type != ColumnBreakType::None || shape.is_some_and(|s| s.attr1 >> 19 & 1 != 0)
-        };
+        let breaks = |p: &Paragraph| breaks(doc, p);
         // 위아래 간격이 있는 문단은 rhwp가 재지 않는다. 자리는 우리가 정하므로 간격 없는 모양으로 바꾸어 잰다.
         let mut shapes = doc.doc_info.para_shapes.clone();
         let mut bare: BTreeMap<u16, u16> = BTreeMap::new();
