@@ -41,6 +41,8 @@ pub(super) struct Turns {
     tail: usize,
     /// 되감겨 적혔지만 쪽의 시작이 아닌 줄.
     soft: BTreeSet<(u32, usize)>,
+    /// 그 가운데 앞 문단과 같은 자리에 적힌 문단과 그 자리. 한/글은 쪽 끝을 넘은 빈 문단들을 다음 쪽으로 넘기지 않고 한자리에 겹쳐 적는다.
+    piled: BTreeMap<u32, i32>,
 }
 
 /// 되감겨 적혔고 rhwp도 쪽을 나누는 줄.
@@ -196,8 +198,10 @@ pub(super) fn received(core: &DocumentCore, starts: &[Vec<Option<Start>>]) -> Re
             turned.insert(i);
             (from, more) = (i, 0);
         }
-        let soft = (0..rows.len()).filter(|i| back(&rows, *i) && !turned.contains(i)).map(|i| (rows[i].para as u32, rows[i].line)).collect();
-        (list.len() > 1).then_some((s, Turns { list, tail: more, soft }))
+        let soft = || (0..rows.len()).filter(|i| back(&rows, *i) && !turned.contains(i)).map(|i| (i, rows[i]));
+        let piled = soft().filter(|(i, r)| r.line == 0 && r.top == rows[i - 1].top).map(|(_, r)| (r.para as u32, r.top)).collect();
+        let soft = soft().map(|(_, r)| (r.para as u32, r.line)).collect();
+        (list.len() > 1).then_some((s, Turns { list, tail: more, soft, piled }))
     })
     .collect()
 }
@@ -277,6 +281,8 @@ struct Flow<'a> {
     at: BTreeMap<usize, usize>,
     /// 사용자가 나눈 쪽의 첫 줄들과 구역의 첫 줄, 구역의 끝.
     walls: Vec<usize>,
+    /// 앞 문단과 같은 자리에 적혀 온 문단의 첫 줄과 그 자리([`Turns::piled`]).
+    piled: BTreeMap<usize, i32>,
     /// 되감겨 있는 줄들. 받은 것도, 우리가 나뉜 쪽에 맞추어 되감은 것도 있다.
     old: BTreeSet<usize>,
     /// 그 가운데 고친 줄들 뒤에서, 고치기 전에도 쪽의 시작이던 줄들. 거기서 쪽이 시작하면 그 뒤는 고치기 전과 같다.
@@ -313,11 +319,12 @@ impl<'a> Flow<'a> {
         }
         let walls: Vec<usize> = (0..rows.len()).filter(|i| is_wall(*i)).chain([rows.len()]).collect();
         let soft = |i: usize| rows[i].top != 0 && origin(rows[i].para).is_some_and(|p| turns.soft.contains(&(p, rows[i].line)));
+        let piled = turns.piled.iter().filter_map(|(p, top)| Some((find(&rows, (*place.get(p)?, 0))?, *top))).collect();
         let old: BTreeSet<usize> = (0..rows.len()).filter(|i| back(&rows, *i) && !soft(*i)).collect();
         // 뒤가 그대로여도, 쪽의 첫 줄들을 지워 그 자리에 온 줄은 고치기 전에 쪽의 시작이 아니었다.
         let stood = old.range(changed.end..).copied().filter(|i| back(was, i + was.len() - rows.len())).collect();
         let (above, below) = body_rows(sec);
-        Flow { section, turns, at, walls, old, stood, body: i64::from(below - above), tried: Cell::new(false), rows }
+        Flow { section, turns, at, walls, piled, old, stood, body: i64::from(below - above), tried: Cell::new(false), rows }
     }
 
     fn settle(&self, core: &mut DocumentCore, changed: &Range<usize>) -> Result<(), EngineError> {
@@ -490,10 +497,13 @@ impl<'a> Flow<'a> {
             if last.is_none() {
                 // 사용자가 나눈 쪽도 처음부터 센다. 되감지 않고 받은 것은 그대로 둔다.
                 by = if i > 0 && turn.is_none_or(|t| t.back) { top().saturating_sub(r.top) } else { 0 };
-            } else if let Some(last) = last.filter(|_| self.old.contains(&i) || turns.contains(&i)) {
+            } else if let Some(last) = last.filter(|last| self.old.contains(&i) || turns.contains(&i) || self.piled.get(&i).is_some_and(|top| top != last)) {
+                // 겹쳐 적힌 문단은 앞 문단이 그 자리를 떠나면 앞 문단에 이어진다.
                 let top = if turns.contains(&i) { top() } else { last.saturating_add(self.rows[i - 1].step).saturating_add(r.gap) };
                 by = top.saturating_sub(r.top);
-            } else if last.is_some() && r.top < self.rows[i - 1].top {
+            } else if let Some(top) = self.piled.get(&i) {
+                by = top.saturating_sub(r.top);
+            } else if r.top < self.rows[i - 1].top {
                 by = 0;
             }
             out.push(r.top.saturating_add(by));

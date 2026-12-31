@@ -8,7 +8,7 @@ use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::engine::DocEngine;
 use bitgeul_core::engine::flow_runs_for_test;
 use bitgeul_core::protocol::{CharProps, DocFormat, EditCmd, LineSpacing, ParaProps, Placement, TextPos};
-use bitgeul_core::testkit::{marked, png_bytes};
+use bitgeul_core::testkit::{cell_note_fixture, e2e_pictures_fixture, endnote_fixture, marked, paged_memo_fixture, paged_table_fixture, png_bytes, zone_fixture};
 use rhwp::DocumentCore;
 
 const WORDS: &str = "가나다라마바사아자차 ";
@@ -260,13 +260,18 @@ fn pages_follow_any_edits() {
 
 /// 한 줄짜리 문단 90개를 한/글이 문단 `turns`마다 쪽을 나누어 적은 문서. rhwp가 나누는 것보다 이르다.
 fn early(format: DocFormat, turns: &[usize]) -> Vec<u8> {
-    let bytes = marked::save(&mut written(format, &vec!["한 줄".into(); 90])).unwrap();
+    lined(format, &vec!["한 줄".into(); 90], |i, top| if turns.contains(&i) { 0 } else { top })
+}
+
+/// 한 줄짜리 문단들의 자리를 `lay`가 정한 문서. `lay`는 문단의 번호와 앞 문단에 이은 자리를 받는다.
+fn lined(format: DocFormat, paras: &[String], lay: impl Fn(usize, i32) -> i32) -> Vec<u8> {
+    let bytes = marked::save(&mut written(format, paras)).unwrap();
     let mut core = DocumentCore::from_bytes(&bytes).unwrap();
     let section = &mut core.document_mut().sections[0];
     section.raw_stream = None;
     let mut top = 0;
     for (i, p) in section.paragraphs.iter_mut().enumerate() {
-        top = if turns.contains(&i) { 0 } else { top };
+        top = lay(i, top);
         p.line_segs[0].vertical_pos = top;
         top += p.line_segs[0].line_height + p.line_segs[0].line_spacing;
     }
@@ -311,12 +316,34 @@ fn a_page_with_room_keeps_the_received_breaks() {
     }
 }
 
+/// 한/글은 쪽 끝을 넘은 빈 문단들을 다음 쪽으로 넘기지 않고 한자리에 겹쳐 적는다. 앞이 줄어 그 문단들이 올라오면 앞 문단에 이어지고, 앞이 그대로면
+/// 겹친 그대로다.
+#[test]
+fn empty_paragraphs_piled_at_a_page_end_follow_the_text() {
+    let paras: Vec<String> = (0..90).map(|i| if (41..44).contains(&i) { String::new() } else { "한 줄".into() }).collect();
+    for format in FORMATS {
+        let first = lined(format, &paras, |i, top| if i == 44 { 0 } else if i == 42 || i == 43 { top - 1600 } else { top });
+        let mut e = DocEngine::open(&first).unwrap();
+        let (start, was) = (places(&mut e), tops(&e));
+        assert_eq!((heads(&mut e)[0], &was[41..45]), (44, &[vec![65600], vec![65600], vec![65600], vec![0]][..]), "{format:?} 처음");
+        e.apply(&[put(3, 0, "가")], marked::NOW).unwrap();
+        assert_eq!(tops(&e), was, "{format:?} 줄이 그대로");
+        e.apply(&[cut((3, 0), (6, 0))], marked::NOW + 90_000).unwrap();
+        assert_eq!((heads(&mut e)[0], &tops(&e)[37..42]), (41, &[vec![59200], vec![60800], vec![62400], vec![64000], vec![0]][..]), "{format:?} 세 줄 뺌");
+        let shown = places(&mut e);
+        reopened(&mut e, &shown, &format!("{format:?} 세 줄 뺌"));
+        undone(&mut e);
+        assert_eq!((places(&mut e), tops(&e)), (start, was), "{format:?} 되돌림");
+        assert!(marked::save(&mut e).unwrap() == first, "{format:?} 되돌린 저장본");
+    }
+}
+
 /// 줄 수가 그대로인 고침에서는 쪽을 더 나누지 않고, 달라져도 몇 번에 그친다.
 #[test]
 fn typing_within_a_line_does_not_lay_pages_again() {
     for format in FORMATS {
         let mut e = DocEngine::open(&early(format, &[36, 72])).unwrap();
-        let mut runs = |e: &mut DocEngine, k: u64, cmd: EditCmd| {
+        let runs = |e: &mut DocEngine, k: u64, cmd: EditCmd| {
             let was = flow_runs_for_test();
             e.apply(&[cmd], marked::NOW + 90_000 * k).unwrap();
             flow_runs_for_test() - was
@@ -374,5 +401,112 @@ fn a_composed_text_moves_the_pages_like_a_typed_one() {
             assert_eq!((places(&mut e), tops(&e)), start, "{format:?} 조합 지움");
             assert!(marked::save(&mut e).unwrap() == first, "{format:?} 저장본");
         }
+    }
+}
+
+/// 견본 앞에 글을 채워 여러 쪽으로 만든 받은 문서.
+fn filled(sample: &[u8]) -> Vec<u8> {
+    let mut e = DocEngine::open(sample).unwrap();
+    for i in 0..70 {
+        let text = WORDS.repeat(i % 3 * 3 + 1);
+        e.apply(&[put(0, 0, &text), split(0, text.chars().count())], marked::NOW).unwrap();
+    }
+    marked::save(&mut e).unwrap()
+}
+
+/// 표(쪽을 넘는 것도), 그림, 글상자, 각주·미주, 메모가 뒤에 있는 문서의 앞을 고쳐도 저장해 다시 연 것이 화면과 같고, 되돌리기와 다시 하기가 맞는다.
+#[test]
+fn pages_with_objects_follow_and_come_back() {
+    for hwpx in [false, true] {
+        let samples = [
+            ("쪽 넘는 표", paged_table_fixture(hwpx, 60)),
+            ("그림", e2e_pictures_fixture(hwpx)),
+            ("글상자와 머리말", zone_fixture(hwpx)),
+            ("미주", endnote_fixture(hwpx, false)),
+            ("칸 각주", cell_note_fixture(hwpx, true)),
+            ("메모", paged_memo_fixture(hwpx)),
+        ];
+        for (name, sample) in samples {
+            let first = filled(&sample);
+            let mut e = DocEngine::open(&first).unwrap();
+            let (start, was) = (places(&mut e), tops(&e));
+            let steps = [
+                vec![split(3, 0); 10],
+                vec![put(3, 0, &WORDS.repeat(30))],
+                vec![EditCmd::FormatChars { start: at(3, 0), end: at(3, 200), props: chars(2000) }],
+                vec![cut((3, 0), (14, 0))],
+                vec![cut((2, 0), (20, 0))],
+                vec![EditCmd::PageBreak { at: at(8, 0), on: true }],
+                vec![split(2, 0); 7],
+            ];
+            for (k, cmds) in steps.iter().enumerate() {
+                let what = format!("hwpx={hwpx} {name} {k}번째");
+                e.apply(cmds, marked::NOW + 90_000 * (k as u64 + 1)).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let shown = places(&mut e);
+                reopened(&mut e, &shown, &what);
+            }
+            let end = (places(&mut e), tops(&e));
+            let n = undone(&mut e);
+            assert_eq!((places(&mut e), tops(&e)), (start, was), "hwpx={hwpx} {name}: 되돌림");
+            assert!(marked::save(&mut e).unwrap() == first, "hwpx={hwpx} {name}: 되돌린 저장본");
+            (0..n).for_each(|_| assert!(e.redo(u64::MAX / 2).unwrap().is_some()));
+            assert_eq!((places(&mut e), tops(&e)), end, "hwpx={hwpx} {name}: 다시 하기");
+        }
+    }
+}
+
+/// 각주를 쓰고 지우기, 모두 바꾸기, 메모, 차례도 뒤 쪽을 옮긴다. 하다가 실패한 요청은 아무것도 옮기지 않는다.
+#[test]
+fn other_ways_to_edit_move_the_pages_too() {
+    for format in FORMATS {
+        let first = marked::save(&mut written(format, &vec![WORDS.repeat(6); 61])).unwrap();
+        let mut e = DocEngine::open(&first).unwrap();
+        let start = (places(&mut e), tops(&e));
+        let mut now = marked::NOW;
+        let mut go = |e: &mut DocEngine, what: &str, cmds: &[EditCmd]| {
+            now += 90_000;
+            let was = places(e);
+            e.apply(cmds, now).unwrap_or_else(|x| panic!("{format:?} {what}: {x:?}"));
+            let shown = places(e);
+            reopened(e, &shown, &format!("{format:?} {what}"));
+            (was, shown)
+        };
+        // 고치다 만 것: 셋째 명령에서 실패한다.
+        e.fail_after_for_test(2);
+        assert!(e.apply(&vec![split(3, 0); 4], marked::NOW).is_err());
+        assert_eq!((places(&mut e), tops(&e)), start, "{format:?} 실패한 요청");
+
+        let (was, now_at) = go(&mut e, "각주", &[EditCmd::MakeNote { at: at(4, 1), after: None }]);
+        assert_ne!(was, now_at, "{format:?} 각주가 줄을 밀지 않음");
+        let control = e.core_for_test().document().sections[0].paragraphs[4].controls.iter().position(|c| matches!(c, rhwp::model::control::Control::Footnote(_))).unwrap() as u32;
+        go(&mut e, "각주의 글", &[EditCmd::InsertTextAfter { at: at(4, 1), control, text: "가".into() }]);
+        let (_, gone) = go(&mut e, "각주 지움", &[EditCmd::DropNote { at: at(4, 1), control: Some(control) }]);
+        assert_eq!(gone, was, "{format:?} 각주를 지운 뒤");
+
+        let swaps: Vec<EditCmd> = (0..61)
+            .rev()
+            // 4번 문단에는 각주 뒤에 넣은 글이 있다.
+            .filter(|p| *p != 4)
+            .map(|p| EditCmd::ReplaceRange { start: at(p, 0), end: at(p, 4), text: WORDS.repeat(5), expect: "가나다라".into() })
+            .collect();
+        let pages = e.pages().len();
+        go(&mut e, "모두 바꾸기", &swaps);
+        assert!(e.pages().len() > pages, "{format:?} 바꾼 글이 쪽을 늘리지 않음");
+        let (was, now_at) = go(&mut e, "메모", &[EditCmd::AddMemo { start: at(5, 0), end: at(5, 3), text: "메모".into(), author: "나".into(), time: None }]);
+        same(&was, &now_at, &format!("{format:?} 메모는 쪽을 옮기지 않는다"));
+
+        let style = e.catalog().unwrap().styles.iter().find(|s| s.name == "개요 1").unwrap().id;
+        go(&mut e, "개요", &[EditCmd::ApplyStyle { start: at(10, 0), end: at(10, 1), style }, EditCmd::ApplyStyle { start: at(50, 0), end: at(50, 1), style }]);
+        go(&mut e, "차례", &[EditCmd::MakeToc { at: at(0, 0), depth: None, refresh: false }]);
+        let toc: Vec<u32> = e.core_for_test().document().sections[0].paragraphs.iter().filter_map(|p| p.text.rsplit_once('\t')?.1.trim().parse().ok()).collect();
+        let on: Vec<u32> = [12, 52].iter().map(|p| e.caret_rect(&at(*p, 0)).unwrap().unwrap().page + 1).collect();
+        assert_eq!(toc, on, "{format:?} 차례의 쪽 번호");
+
+        let end = (places(&mut e), tops(&e));
+        let n = undone(&mut e);
+        assert_eq!((places(&mut e), tops(&e)), start, "{format:?} 되돌림");
+        assert!(marked::save(&mut e).unwrap() == first, "{format:?} 되돌린 저장본");
+        (0..n).for_each(|_| assert!(e.redo(u64::MAX / 2).unwrap().is_some()));
+        assert_eq!((places(&mut e), tops(&e)), end, "{format:?} 다시 하기");
     }
 }
