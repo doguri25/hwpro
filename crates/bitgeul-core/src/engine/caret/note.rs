@@ -186,7 +186,8 @@ impl DocEngine {
 
     /// 각주 자리의 커서 네모.
     pub(super) fn note_rect(&mut self, n: &Note, pos: &TextPos) -> Option<CaretRect> {
-        View::spot(self.note_views(n, &mut Trees::default()).iter(), &after_number(&self.core, pos)).map(|(_, s)| s.rect)
+        let views = self.note_views(n, &mut Trees::default());
+        self.stood(views.iter(), &after_number(&self.core, pos)).map(|(_, s)| s.rect)
     }
 
     /// `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 `n` 안의 번호 뒤 자리다.
@@ -205,12 +206,12 @@ impl DocEngine {
     }
 
     /// 각주나 미주 하나를 읽은 조각들 `views`에서 옮긴다.
-    pub(super) fn moved_in_note(&self, views: &[View], pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
+    pub(super) fn moved_in_note(&mut self, views: &[View], pos: &TextPos, motion: Motion, preferred_x: Option<f32>) -> Result<Moved, EngineError> {
         let pos = &after_number(&self.core, pos);
-        let (to, preferred_x) = self.move_within(views, pos, motion, preferred_x)?;
-        let to = after_number(&self.core, &to);
-        let rect = View::spot(views.iter(), &to).map(|(_, s)| s.rect);
-        Ok(Moved { zone: zone::caret_zone(&self.core, &to), pos: to, rect, preferred_x, after: None })
+        let (to, preferred_x, spot) = self.move_within(views, pos, motion, preferred_x)?;
+        let behind = after_number(&self.core, &to);
+        let spot = if behind == to { spot } else { View::spot(views.iter(), &behind) };
+        Ok(Moved { zone: zone::caret_zone(&self.core, &behind), pos: behind, rect: spot.map(|(_, s)| s.rect), preferred_x, after: None })
     }
 
     /// 쪽 좌표가 각주 영역 밖이면 None, 안이면 그 각주의 글 자리(없으면 `Some(None)`).

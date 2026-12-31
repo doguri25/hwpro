@@ -10,6 +10,7 @@
 //! 글쇠마다 불리므로 문서 전체를 훑지 않는다(물러선 선택 사각형만 4,096자까지 잰다).
 
 mod boxed;
+mod cell;
 mod endnote;
 mod glyphs;
 mod linked;
@@ -422,6 +423,11 @@ fn same_line(a: &CaretRect, b: &CaretRect) -> bool {
     a.page == b.page && (a.y - b.y).abs() < a.height.min(b.height) / 2.0
 }
 
+/// 같은 자리에 선 두 커서가 한곳에 그려졌는가.
+fn same_spot(a: &CaretRect, b: &CaretRect) -> bool {
+    a.page == b.page && (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0
+}
+
 /// 위아래 이동의 답: 자리, 기억할 가로 자리, 그 줄에서 본 커서.
 type Step = (TextPos, Option<f32>, Option<CaretRect>);
 
@@ -604,6 +610,10 @@ impl DocEngine {
     pub fn caret_rect(&mut self, pos: &TextPos) -> Result<Option<CaretRect>, EngineError> {
         self.note_place(pos);
         let rect = self.look_caret(pos)?;
+        // 본문 밖의 글은 `rect_of`가 이미 서 있는 줄을 본다.
+        if caret_zone(&self.core, pos).is_some() {
+            return Ok(rect);
+        }
         Ok(self.seated(pos).filter(|s| rect.is_some_and(|r| !same_line(s, &r))).or(rect))
     }
 
@@ -917,9 +927,7 @@ impl DocEngine {
         para_text(&self.core, pos)?;
         if let Some(m) = Margin::of(&self.core, pos) {
             self.settle();
-            let (to, preferred_x) = self.margin_move(&m, pos, motion, preferred_x)?;
-            let (rect, zone) = (self.margin_rect(&m, &to), caret_zone(&self.core, &to));
-            return Ok(Moved { pos: to, rect, preferred_x, zone, after: None });
+            return self.margin_move(&m, pos, motion, preferred_x);
         }
         if let Some(n) = Note::of(&self.core, pos) {
             self.settle();
@@ -977,13 +985,22 @@ impl DocEngine {
             Some(rect) => Some(rect),
             None => self.look_caret(&to).unwrap_or(None),
         };
-        let rect = self.on_the_line(&to, rect, seen);
-        self.sit(&to, rect);
-        Ok(Moved { pos: to, rect, preferred_x, zone: None, after: None })
+        let on = self.on_the_line(&to, rect, seen);
+        self.sit_moved(&to, on, rect);
+        Ok(Moved { pos: to, rect: on, preferred_x, zone: None, after: None })
     }
 
     fn sit(&mut self, pos: &TextPos, rect: Option<CaretRect>) {
         self.seat = rect.map(|r| (self.revision, pos.clone(), r));
+    }
+
+    /// 옮겨서 `pos`의 `rect`에 섰다. `plain`은 자리만 물었을 때의 네모다. 둘이 같으면 앞서 앉은 다른 자리를 잊지 않는다: 화면은 커서를
+    /// 두고도 그 글의 처음과 끝(각주 띠)이나 곁의 낱말(메모)을 이동으로 묻는다.
+    fn sit_moved(&mut self, pos: &TextPos, rect: Option<CaretRect>, plain: Option<CaretRect>) {
+        let folded = rect.zip(plain).is_some_and(|(r, p)| !same_spot(&r, &p));
+        if folded || self.seat.as_ref().is_some_and(|s| s.1 == *pos) {
+            self.sit(pos, rect);
+        }
     }
 
     /// 커서 `pos`의 네모: `seen`이 접힌 곳의 뒷줄 처음이면 그것, 아니면 `rect`(접힌 곳이면 앞줄 끝이다).
@@ -1084,6 +1101,9 @@ impl DocEngine {
     fn step_vertical(&self, pos: &TextPos, down: bool, preferred_x: Option<f32>) -> Result<Step, EngineError> {
         let preferred_x = preferred_x.filter(|x| x.is_finite()).map(|x| x.max(0.0));
         if self.is_unlined(pos) {
+            if self.near_table(pos, down) {
+                return self.step_by_table(pos, down, preferred_x);
+            }
             let aim = || Some(from_native(self.native_vertical(pos, down, preferred_x).ok()?.position));
             return self.legacy_vertical(pos, down, preferred_x, &aim);
         }
@@ -1093,10 +1113,8 @@ impl DocEngine {
             Ok(m) => {
                 let to = from_native(m.position);
                 let x = Some(m.preferred_x as f32);
-                if to == *from && !pos.cell.is_empty() {
-                    // rhwp는 표의 첫 행 위·마지막 행 아래로 나가지 않고 제자리에 둔다.
-                    // 그때는 물러선 길(아래·위 줄 히트 시험)로 표 밖에 나간다.
-                    return self.legacy_vertical(pos, down, x, &|| None);
+                if self.crosses_table(from, &to) {
+                    return self.step_by_table(pos, down, x);
                 }
                 if !self.accepts(&to) {
                     return Ok((pos.clone(), x, self.drawn(pos)?.map(|g| g.rect)));
@@ -1109,6 +1127,7 @@ impl DocEngine {
                 Ok((to, x, last.or(m.caret.map(|c| geo_from_native(&c).rect))))
             }
             // `pos`는 이미 맞는 자리다. 문단 밖이라는 답은 옮겨 갈 문단에 개체가 있어 자리가 글 길이를 넘은 것이다.
+            Err(_) if self.near_table(pos, down) => self.step_by_table(pos, down, preferred_x),
             Err(_) => self.legacy_vertical(pos, down, preferred_x, &|| None),
         }
     }
@@ -1136,7 +1155,8 @@ impl DocEngine {
     }
 
     /// 물러선 위아래 이동: 지금 줄 바로 아래(위)를 히트 시험하고(같은 줄이 나오면 조금씩 더),
-    /// 쪽 밖이거나 같은 줄·빈 곳뿐이면 다음 쪽 y=1(앞 쪽 y=높이−1)로 한 번 더. `aim`은 줄이 멀리 떨어졌을 때 볼 이웃 문단이나 칸의 자리다.
+    /// 쪽 밖이거나 같은 줄·빈 곳뿐이면 다음 쪽 y=1(앞 쪽 y=높이−1)로 한 번 더. `aim`은 줄이 멀리 떨어졌을 때 볼 이웃 문단의 자리다.
+    /// 본문끼리만 쓴다(표가 얽히면 `step_by_table`).
     fn legacy_vertical(
         &self,
         pos: &TextPos,
@@ -1187,7 +1207,7 @@ impl DocEngine {
                 found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
             }
         }
-        // 옆 칸이 높거나 문단 사이가 넓으면 다음 줄은 더 멀다. 이웃의 첫 줄(끝 줄)을 바로 본다. 쪽을 넘기기 전에는 같은 쪽의 것만이다.
+        // 문단 사이가 넓으면 다음 줄은 더 멀다. 이웃의 첫 줄(끝 줄)을 바로 본다. 쪽을 넘기기 전에는 같은 쪽의 것만이다.
         let far = if found.is_none() { self.far_line(pos, down, aim)? } else { None };
         if let Some(cr) = far.filter(|cr| cr.page == r.page) {
             found = self.body_hit(cr.page, x, cr.y + cr.height / 2.0)?.filter(moved);
@@ -1212,14 +1232,14 @@ impl DocEngine {
         Ok(match found {
             Some(c) if self.accepts(&c.pos) => (c.pos, Some(x), c.rect),
             // 문서의 첫 줄 위와 끝 줄 아래는 문단의 처음과 끝이다(rhwp의 답과 같다).
-            _ => match aim().filter(|to| pos.cell.is_empty() && same_para(to, pos)) {
+            _ => match aim().filter(|to| same_para(to, pos)) {
                 Some(edge) => (edge, Some(x), None),
                 None => (pos.clone(), Some(x), Some(r)),
             },
         })
     }
 
-    /// `aim`이 다른 문단이나 칸이면 그 첫 줄(위로 가면 끝 줄)의 커서.
+    /// `aim`이 다른 문단이면 그 첫 줄(위로 가면 끝 줄)의 커서.
     fn far_line(&self, pos: &TextPos, down: bool, aim: &dyn Fn() -> Option<TextPos>) -> Result<Option<CaretRect>, EngineError> {
         let Some(to) = aim().filter(|to| self.accepts(to) && !same_para(to, pos)) else {
             return Ok(None);

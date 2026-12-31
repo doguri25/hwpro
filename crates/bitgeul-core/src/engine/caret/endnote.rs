@@ -260,7 +260,8 @@ impl DocEngine {
 
     /// 미주 자리의 커서 네모.
     pub(super) fn endnote_rect(&mut self, n: &Endnote, pos: &TextPos) -> Option<CaretRect> {
-        View::spot(self.endnote_views(n, &mut Trees::default()).iter(), &after_number(&self.core, pos)).map(|(_, s)| s.rect)
+        let views = self.endnote_views(n, &mut Trees::default());
+        self.stood(views.iter(), &after_number(&self.core, pos)).map(|(_, s)| s.rect)
     }
 
     /// `[a, b)`(순서는 상관없다) 글자의 네모. 둘 다 `n` 안의 번호 뒤 자리다.

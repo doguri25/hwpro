@@ -233,7 +233,7 @@ pub struct DocEngine {
     catalog: format_state::CatalogCache,
     /// 머리말·꼬리말에 들어온 쪽(`caret/zone.rs`). 본문·칸의 자리를 물으면 비운다.
     zone_page: Option<u32>,
-    /// 누르기와 커서 옮김이 마지막으로 준 자리와 네모(그때의 판). 접힌 곳은 앞줄의 끝이자 뒷줄의 처음이라 자리만으로는 줄을 모른다.
+    /// 마지막으로 누른 자리나 옮겨 가 선 접힌 줄의 처음과 그 네모(그때의 판). 접힌 곳은 앞줄의 끝이자 뒷줄의 처음이라 자리만으로는 줄을 모른다.
     seat: Option<(u64, TextPos, CaretRect)>,
     /// 쪽을 그릴 때 베끼는 표가 있는가(`copies_tables`)와 그 답을 찾은 수정 번호.
     copies: Option<(u64, bool)>,

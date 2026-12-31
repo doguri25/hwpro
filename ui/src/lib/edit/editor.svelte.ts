@@ -1696,20 +1696,13 @@ export class EditorSession {
   }
 
   /**
-   * `at`의 높이에 `pos`가 든 글의 줄이 있으면 그 줄의 끝(`at`이 글 안의 자리 `x`보다 왼쪽이면 처음), 없으면 null. 줄이 접히는 곳의 커서는
-   * 앞줄 끝에 서므로, 누른 답이 그런 줄의 처음이면 그 자리에서 옮기지 않는다(앞줄의 처음이나 끝으로 간다).
+   * `at`의 높이에 `pos`가 든 글의 줄이 있으면 그 줄의 끝(`at`이 글 안의 자리 `x`보다 왼쪽이면 처음), 없으면 null. 줄이 접히는 곳의 자리만으로는
+   * 어느 줄인지 모르지만, 핵심부는 바로 앞에 물은 줄에서 떠난다.
    */
   private async besideLine(pos: TextPos, at: { page: number; x: number; y: number }, x: number): Promise<Caret | null> {
     const on = await this.backend.docHit(this.docId, at.page, x, at.y);
     if (this.disposed || !on || !sameList(on.pos, pos)) return null;
-    const stands = await this.backend.docCaret(this.docId, on.pos);
-    if (this.disposed) return null;
-    const folded = !!stands && !!on.rect && (stands.page !== on.rect.page || Math.abs(stands.y - on.rect.y) > 1);
-    const right = at.x >= x;
-    if (folded && !right) return on;
-    const inside = folded ? (await this.backend.docMove(this.docId, on.pos, 'right', null)).pos : on.pos;
-    if (this.disposed) return null;
-    const m = await this.backend.docMove(this.docId, inside, right ? 'lineEnd' : 'lineStart', null);
+    const m = await this.backend.docMove(this.docId, on.pos, at.x >= x ? 'lineEnd' : 'lineStart', null);
     return this.caretFrom(m.pos, m.rect, m.zone);
   }
 
