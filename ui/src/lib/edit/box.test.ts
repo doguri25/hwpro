@@ -136,23 +136,24 @@ describe('여러 줄을 끌다 상자 옆으로 벗어나면 그 줄까지만 �
   });
 
   test('줄이 접히는 곳의 자리는 앞줄 끝에 서지만, 누른 줄을 따른다', async () => {
-    // 한 문단이 네 글자씩 세 줄로 접힌다. 핵심부처럼 접히는 곳(4와 8)의 커서는 앞줄 끝이고, 누르기만 누른 줄을 안다.
+    // 한 문단이 네 글자씩 세 줄로 접힌다. 접히는 곳(4와 8)의 커서는 앞줄 끝이고, 핵심부는 방금 누르거나 옮겨 간 줄을 안다.
     const { fake, s } = await setup({ ...FOUR, paras: ['가나다라마바사아자차카타'] });
+    let seat = { offset: 0, row: 0 };
     const at = (row: number, col: number) => ({ page: 0, x: X(col) - 1, y: Y(row) - 5, height: FAKE_MODEL.lineHeight });
-    const rowOf = (offset: number) => Math.max(0, Math.ceil(offset / 4) - 1);
-    const rectOf = (offset: number) => at(rowOf(offset), offset - rowOf(offset) * 4);
+    const rowOf = (offset: number) => (seat.offset === offset ? seat.row : Math.max(0, Math.ceil(offset / 4) - 1));
+    const stand = (row: number, offset: number) => ((seat = { offset, row }), at(row, offset - row * 4));
     const [realHit, realMove] = [fake.docHit.bind(fake), fake.docMove.bind(fake)];
     fake.docHit = async (id, page, x, y) => {
       const row = Math.floor((y - BOX.frame.y) / FAKE_MODEL.lineHeight);
       if (x < BOX.frame.x || x >= BOX.frame.x + 200 || row < 0 || row > 2) return realHit(id, page, x, y);
-      const col = Math.min(Math.floor((x - BOX.frame.x) / FAKE_MODEL.charWidth), 4);
-      return { pos: inBox(0, row * 4 + col), rect: at(row, col), zone: 'textBox' };
+      const offset = row * 4 + Math.min(Math.floor((x - BOX.frame.x) / FAKE_MODEL.charWidth), 4);
+      return { pos: inBox(0, offset), rect: stand(row, offset), zone: 'textBox' };
     };
-    fake.docCaret = async (_id, pos) => ({ ...rectOf(pos.offset), zone: 'textBox' }) as Awaited<ReturnType<FakeBackend['docCaret']>>;
+    fake.docCaret = async (_id, { offset }) => ({ ...at(rowOf(offset), offset - rowOf(offset) * 4), zone: 'textBox' }) as Awaited<ReturnType<FakeBackend['docCaret']>>;
     fake.docMove = async (id, pos, motion, x) => {
       const row = rowOf(pos.offset);
-      const to = motion === 'lineStart' ? row * 4 : motion === 'lineEnd' ? row * 4 + 4 : motion === 'right' ? pos.offset + 1 : null;
-      return to === null ? realMove(id, pos, motion, x) : { pos: { ...pos, offset: to }, rect: rectOf(to), preferredX: null, zone: 'textBox' };
+      const to = motion === 'lineStart' ? row * 4 : motion === 'lineEnd' ? row * 4 + 4 : null;
+      return to === null ? realMove(id, pos, motion, x) : { pos: { ...pos, offset: to }, rect: stand(row, to), preferredX: null, zone: 'textBox' };
     };
     const send = async (i: Parameters<EditorSession['dispatch']>[0]) => (s.dispatch(i), s.idle());
     for (const [col, row, x, want] of [
