@@ -346,15 +346,16 @@ fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
             }
             back.push((d.clone(), o.get(c.clone())?));
         }
-        let part = |x: &str, all: &[Range<usize>]| all.iter().map(|r| element(x.get(r.clone())?)).collect::<Option<Vec<El>>>();
-        let bases: Vec<((El, El), (&Range<usize>, &Range<usize>))> =
-            part(o, &o_list.items)?.into_iter().zip(part(r0, &b_list.items)?).zip(o_list.items.iter().zip(&b_list.items)).collect();
+        let base = |(or, br): (&Range<usize>, &Range<usize>)| {
+            let (ot, bt) = (o.get(or.clone())?, r0.get(br.clone())?);
+            Some((element(ot)?, element(bt)?, ot, bt))
+        };
+        let bases: Vec<(El, El, &str, &str)> = o_list.items.iter().zip(&b_list.items).map(base).collect::<Option<_>>()?;
         for (i, r) in extra.iter().enumerate() {
             let (text, asked_text) = (x.get(r.clone())?, r1.get(n_list.items.get(had + i)?.clone())?);
             let (new, asked) = (element(text)?, element(asked_text)?);
             let named = |declaring| names(text, &x_ns, From::Piece, declaring).is_some_and(|n| n.is_subset(&known));
-            let fits = |((oe, be), (or, br)): &((El, El), (&Range<usize>, &Range<usize>))| {
-                let (Some(ot), Some(bt)) = (o.get((*or).clone()), r0.get((*br).clone())) else { return false };
+            let fits = |(oe, be, ot, bt): &(El, El, &str, &str)| {
                 let unread = o_list.item == "paraPr" && unread(ot);
                 let margins = || margin_ok(ot, bt, asked_text, text) == Some(true) && named(margin(text).map(|(r, _)| r));
                 grown(oe, be, &asked, &new, true, unread) && if unread { margins() } else { named(None) }

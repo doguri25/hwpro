@@ -241,8 +241,8 @@ impl DocEngine {
         // 배치 안에서는 쪽이 옛 임시 글이 있던 때의 것이다. 같은 자리면 처음 넣기 전의 것을 쓴다.
         let crossed = old.as_ref().filter(|o| o.at == *at).map(|o| o.crossed.clone());
         let crossed = crossed.unwrap_or_else(|| Crossed::of(&self.core, &self.journal, at.section, at.para as usize));
-        let now = HostRow::in_batch(&self.core, stood.as_ref(), at);
-        self.journal.watch = Watch::at(&self.core, at, now, beside.as_ref(), row.as_ref(), tall.as_ref(), flow.as_ref(), crossed.clone());
+        let now = HostRow::in_batch(&self.core, stood.as_ref(), at).map(|now| (now, row.clone()));
+        self.journal.watch = Watch::at(&self.core, at, now, beside.as_ref(), tall.as_ref(), flow.as_ref(), crossed.clone());
         self.journal.watch.see(&self.core, cmd);
         let look = look::look_to_type(&self.core, at);
         let rest = Rest::of(&self.core, at);

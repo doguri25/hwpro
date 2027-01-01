@@ -236,12 +236,11 @@ struct Own {
 }
 
 impl Watch {
-    /// `at`에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것. `held`는 조합을 시작하기 전의 표들이다.
-    /// `row`는 그 표의 지금이다.
-    pub(crate) fn at(core: &DocumentCore, at: &TextPos, row: Option<HostRow>, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>, flow: Option<&flow::Kept>, crossed: Crossed) -> Watch {
+    /// `at`에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것. `row`는 표의 지금과, 조합을 시작하기 전의 그 표들이다.
+    pub(crate) fn at(core: &DocumentCore, at: &TextPos, row: Option<(HostRow, Option<HostRow>)>, beside: Option<&Beside>, tall: Option<&Tall>, flow: Option<&flow::Kept>, crossed: Crossed) -> Watch {
         let row = row.filter(|_| in_table(core, at));
         let bands = beside.and_then(|b| b.watch(core)).into_iter().collect();
-        Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect(), own: Own::default(), flow: flow.and_then(|f| f.watch(core)).into_iter().collect(), crossed: vec![crossed] }
+        Watch { rows: row.and_then(|(now, held)| Seen::of(core, now, held)).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect(), own: Own::default(), flow: flow.and_then(|f| f.watch(core)).into_iter().collect(), crossed: vec![crossed] }
     }
 
     /// 이 배치가 본문 문단 `para`의 표를 고치는가.
