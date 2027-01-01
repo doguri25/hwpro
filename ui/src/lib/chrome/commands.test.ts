@@ -79,6 +79,8 @@ test('새문서·열기 명령 읽기', () => {
   expect(parseCommand('새문서 pdf')).toEqual({ kind: 'unknown', name: '새문서 pdf' });
   expect(parseCommand('열기')).toEqual({ kind: 'open' });
   expect(parseCommand('/열기')).toEqual({ kind: 'open' });
+  for (const t of ['/파일 열기', '/파일열기', '/문서 열기']) expect(parseCommand(t), t).toEqual({ kind: 'open' });
+  expect(parseCommand('/파일').kind).toBe('unknown');
   expect(parseCommand('열기 무엇')).toEqual({ kind: 'unknown', name: '열기 무엇' });
 });
 

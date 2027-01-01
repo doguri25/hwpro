@@ -95,6 +95,7 @@ jobs:
 
       # 배포하는 앱은 애플 실리콘뿐이다. 이것은 기계를 바로 얻을 수 있는 인텔 맥에서 화면을 보려고 짓는 것이고 어디에도 올리지 않는다.
       - name: 앱 짓기
+        id: build
         working-directory: app
         env:
           APPLE_SIGNING_IDENTITY: '-'
@@ -102,7 +103,12 @@ jobs:
           pnpm -C ui install --frozen-lockfile
           pnpm tauri build --bundles app
 
+      # 입력기를 바꾸기 앞에 본다. 떨어져도 아래의 입력 장면은 찍는다.
+      - name: 파일 열기
+        run: scripts/mac-ime/open.sh "$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" "$RUNNER_TEMP/open"
+
       - name: 진짜 앱 몰기
+        if: always() && steps.build.outcome == 'success'
         run: scripts/mac-ime/drive.sh "$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" "$RUNNER_TEMP/drive"
 
   # 맥의 CUPS는 SOFTWARE가 없으면 LANG을 보지 않고 시스템 언어로 답한다. 앱이 인쇄 명령에 주는 환경으로 영어가 오는지 본다.

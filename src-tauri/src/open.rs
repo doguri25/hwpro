@@ -2,11 +2,12 @@
 //! 화면부는 경로를 보내지 못한다. 경로는 Rust가 받은 것만 `DocManager`로 간다. (그림 경로는 `pictures.rs`가 따로 받는다.)
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use bitgeul_core::commands::Core;
 use bitgeul_core::protocol::{CmdError, DocSummary, ErrorCode, SavedAs, SavedCopy};
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, Wry};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 
 /// 문서가 화면 밖에서 생겼을 때 화면에 알리는 이벤트(페이로드: `DocSummary[]`).
@@ -44,6 +45,45 @@ pub fn open_paths(app: &AppHandle, core: &Core, paths: Vec<PathBuf>) -> Vec<DocS
     opened
 }
 
+/// 떠 있는 파일 창의 수.
+static ASKING: AtomicUsize = AtomicUsize::new(0);
+
+/// 파일 창이 떠 있는가(맥의 메뉴가 본다).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn asking() -> bool {
+    ASKING.load(Ordering::SeqCst) > 0
+}
+
+/// 파일 창을 앱의 창에 붙여 띄우고 답을 기다린다. 붙이지 않으면 우분투에서 앱의 창 뒤로 숨을 수 있고, 떠 있는 동안 앱의 창을 또 누를 수 있다.
+pub fn ask<T>(app: &AppHandle, show: impl FnOnce(FileDialogBuilder<Wry>) -> T) -> T {
+    struct Down;
+    impl Drop for Down {
+        fn drop(&mut self) {
+            ASKING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    ASKING.fetch_add(1, Ordering::SeqCst);
+    let _down = Down;
+    let dialog = app.dialog().file();
+    show(match app.get_webview_window("main") {
+        Some(w) => dialog.set_parent(&w),
+        None => dialog,
+    })
+}
+
+/// 저장할 자리를 묻는다(`dir`에서 시작하고 이름 `name`을 채워 둔다). 취소하면 `None`.
+pub fn ask_save(app: &AppHandle, label: &str, exts: &[&str], name: String, dir: Option<PathBuf>) -> Result<Option<PathBuf>, CmdError> {
+    let picked = ask(app, |d| {
+        let d = d.add_filter(label, exts).set_file_name(name);
+        match dir {
+            Some(dir) => d.set_directory(dir),
+            None => d,
+        }
+        .blocking_save_file()
+    });
+    picked.map(|p| p.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))).transpose()
+}
+
 /// 여는 창의 거르개 묶음(이름, 확장자). 우분투의 창(GTK)은 확장자의 대소문자를 가려 `IMG_0001.JPG`를 감추므로 대문자 꼴을
 /// 함께 넣고, 섞어 쓴 이름(`.Jpg`)도 고를 수 있게 "모든 파일"을 둔다. 맥의 창은 가리지 않으므로 그대로다.
 fn open_filters(label: &str, exts: &[&str], gtk: bool) -> Vec<(String, Vec<String>)> {
@@ -70,7 +110,7 @@ pub async fn open_dialog(
 ) -> Result<Vec<DocSummary>, CmdError> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let picked = filtered(app.dialog().file(), "문서", &["hwp", "hwpx", "hml", "md", "markdown", "odt"]).blocking_pick_files();
+        let picked = ask(&app, |d| filtered(d, "문서", &["hwp", "hwpx", "hml", "md", "markdown", "odt"]).blocking_pick_files());
         let paths: Vec<PathBuf> = picked
             .unwrap_or_default()
             .into_iter()
@@ -106,14 +146,9 @@ pub async fn save_as_dialog(
     tauri::async_runtime::spawn_blocking(move || {
         let (name, dir) = core.docs.save_as_hint(&doc_id).map_err(CmdError::new)?;
         let (label, exts) = save_filter(&name);
-        let mut dialog = app.dialog().file().add_filter(label, exts).set_file_name(name);
-        if let Some(dir) = dir {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(picked) = dialog.blocking_save_file() else {
+        let Some(path) = ask_save(&app, label, exts, name, dir)? else {
             return Ok(None);
         };
-        let path = picked.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
         core.docs.save_as_told(&doc_id, &path).map(Some).map_err(CmdError::new)
     })
     .await
@@ -140,14 +175,9 @@ pub async fn save_copy_dialog(
     tauri::async_runtime::spawn_blocking(move || {
         let (name, dir) = core.docs.save_as_hint(&doc_id).map_err(CmdError::new)?;
         let (label, exts) = save_filter(&name);
-        let mut dialog = app.dialog().file().add_filter(label, exts).set_file_name(copy_name(&name));
-        if let Some(dir) = dir {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(picked) = dialog.blocking_save_file() else {
+        let Some(path) = ask_save(&app, label, exts, copy_name(&name), dir)? else {
             return Ok(None);
         };
-        let path = picked.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
         core.docs.save_copy(&doc_id, &path).map(Some).map_err(CmdError::new)
     })
     .await
@@ -173,14 +203,9 @@ pub async fn save_convert_dialog(
             "odt" => "ODT 문서",
             _ => "한글 문서",
         };
-        let mut dialog = app.dialog().file().add_filter(kind, &[ext.as_str()]).set_file_name(name);
-        if let Some(dir) = dir {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(picked) = dialog.blocking_save_file() else {
+        let Some(path) = ask_save(&app, kind, &[ext.as_str()], name, dir)? else {
             return Ok(None);
         };
-        let path = picked.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
         core.docs.save_converted(&doc_id, ticket, &path).map(Some).map_err(CmdError::new)
     })
     .await
