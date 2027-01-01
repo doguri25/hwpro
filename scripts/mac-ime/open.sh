@@ -81,7 +81,7 @@ for try in 1 2 3; do
   tell 'click menu item "열기…" of menu 1 of menu bar item "파일" of menu bar 1' >/dev/null
   if until_sheets 1 75; then got=1; break; fi
   shot "no-panel-$try"
-  if kill -0 $pid 2>/dev/null; then ok "파일 창을 얻지 못해도 앱이 살아 있음($try번째)"; else bad "파일 창을 얻지 못하자 앱이 꺼짐"; break; fi
+  if kill -0 $pid 2>/dev/null; then ok "파일 창을 얻지 못해도 앱이 살아 있음(${try}번째)"; else bad "파일 창을 얻지 못하자 앱이 꺼짐"; break; fi
 done
 if [ $got = 1 ]; then ok "메뉴의 열기가 파일 창을 띄움"; else bad "메뉴의 열기가 파일 창을 띄우지 않음: $(sheets)"; fi
 shot menu-panel
