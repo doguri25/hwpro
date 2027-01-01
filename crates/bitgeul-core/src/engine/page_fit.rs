@@ -618,11 +618,11 @@ impl DocEngine {
         if touched.is_empty() || !self.adopt_saved_heights(&base, &touched)? {
             return Ok(());
         }
-        recompose(&mut self.core, first)?;
         if drops {
-            return Ok(());
+            return recompose(&mut self.core, first);
         }
-        // 용지로 다시 짜는 것만으로는 눌러 그리던 표를 새 높이로 다시 재지 않는다(`fill_lines`).
+        // 용지로 다시 짜는 것만으로는 눌러 그리던 표를 새 높이로 다시 재지 않는다(`fill_lines`). 구역을 다시 재게 해 두면 배치를 끝낼 때 쪽까지 나뉘므로
+        // 여기서 문서를 한 번 더 짜지 않는다.
         let mut sections: Vec<u32> = self.adopted.iter().map(|a| a.0).collect();
         sections.dedup();
         sections.iter().try_for_each(|s| self.core.refresh_section_native(*s as usize).map_err(rhwp_err("늘인 표 다시 재기")))
