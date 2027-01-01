@@ -35,7 +35,7 @@ use super::host_row::{around, line_of};
 use super::journal::EditJournal;
 use super::like_saved::print;
 use super::page_fit::MADE;
-use super::page_lines::{page_starts, Start};
+use super::page_lines::{Start, Starts};
 use super::zone::has_columns;
 use crate::protocol::{EditCmd, HU_PER_PX};
 
@@ -300,7 +300,7 @@ fn find(rows: &[Row], (para, line): Start) -> Option<usize> {
     rows.binary_search_by_key(&(para, line), |r| (r.para, r.line)).ok()
 }
 
-/// 받은 문서의 쪽 시작들을 적는다. `starts`는 구역마다 쪽의 첫 줄이다([`page_starts`]).
+/// 받은 문서의 쪽 시작들을 적는다. `starts`는 구역마다 쪽의 첫 줄이다([`Starts`]).
 pub(super) fn received(core: &DocumentCore, starts: &[Vec<Option<Start>>]) -> Received {
     let doc = core.document();
     let shapes = &doc.doc_info.para_shapes;
@@ -465,8 +465,8 @@ impl Kept {
     }
 }
 
-/// 배치를 끝낸 뒤에 부른다. `was`는 배치를 시작하기 전의 줄들이다.
-pub(super) fn settle(core: &mut DocumentCore, journal: &EditJournal, was: &[Was]) -> Result<(), EngineError> {
+/// 배치를 끝낸 뒤에 부른다. `was`는 배치를 시작하기 전의 줄들이고, `starts`는 지금의 쪽들이다.
+pub(super) fn settle(core: &mut DocumentCore, journal: &EditJournal, was: &[Was], starts: &Starts) -> Result<(), EngineError> {
     for w in was.iter().filter(|w| !journal.refolded(w.section)) {
         let Some(turns) = journal.turns.get(&w.section) else { continue };
         let section = w.section as usize;
@@ -479,8 +479,11 @@ pub(super) fn settle(core: &mut DocumentCore, journal: &EditJournal, was: &[Was]
             continue;
         }
         match (turns.came(sec, &rows, |para| origin(map, para)), changed) {
-            (Some(own), _) => turns.put(core, section, own)?,
-            (None, Some(changed)) => Flow::new(core, map, section, turns, rows, (&w.rows, &changed)).settle(core, &changed)?,
+            (Some(own), _) => {
+                starts.forget();
+                turns.put(core, section, own)?;
+            }
+            (None, Some(changed)) => Flow::new(core, map, (section, turns, starts), rows, (&w.rows, &changed)).settle(core, &changed)?,
             _ => {}
         }
     }
@@ -558,6 +561,7 @@ type Tries = BTreeMap<(usize, BTreeSet<usize>), Vec<usize>>;
 struct Flow<'a> {
     section: usize,
     turns: &'a Turns,
+    starts: &'a Starts,
     rows: Vec<Row>,
     /// 받은 쪽 시작이 지금도 그 자리에 있는 줄: 줄 → 몇째 시작.
     at: BTreeMap<usize, usize>,
@@ -627,7 +631,7 @@ const MOST: usize = 8;
 const LOOKS: usize = 8;
 
 impl<'a> Flow<'a> {
-    fn new(core: &DocumentCore, map: Option<&[Option<u32>]>, section: usize, turns: &'a Turns, rows: Vec<Row>, (was, changed): (&[Row], &Range<usize>)) -> Flow<'a> {
+    fn new(core: &DocumentCore, map: Option<&[Option<u32>]>, (section, turns, starts): (usize, &'a Turns, &'a Starts), rows: Vec<Row>, (was, changed): (&[Row], &Range<usize>)) -> Flow<'a> {
         let sec = &core.document().sections[section];
         let place: BTreeMap<u32, usize> = (0..sec.paragraphs.len()).filter_map(|i| Some((origin(map, i)?, i))).collect();
         let is_wall = |i: usize| i == 0 || rows[i].hard;
@@ -651,11 +655,11 @@ impl<'a> Flow<'a> {
         let less = tall(&rows) <= tall(was);
         let shape = &sec.section_def.footnote_shape;
         let edge = i64::from(shape.separator_above_margin_hu()) + i64::from(shape.separator_below_margin_hu()) - i64::from(shape.between_notes_margin_hu());
-        Flow { section, turns, at, walls, piled, old, soft, stood, body: i64::from(below - above), edge, less, tried: Cell::new(false), spent: Cell::new(0), known: RefCell::default(), rows }
+        Flow { section, turns, starts, at, walls, piled, old, soft, stood, body: i64::from(below - above), edge, less, tried: Cell::new(false), spent: Cell::new(0), known: RefCell::default(), rows }
     }
 
     fn settle(&self, core: &mut DocumentCore, changed: &Range<usize>) -> Result<(), EngineError> {
-        let before = self.starts(core);
+        let pages = core.page_count();
         for w in self.walls.windows(2) {
             let here = w[0]..w[1];
             if changed.start >= here.end || changed.end < here.start || here.is_empty() {
@@ -670,7 +674,7 @@ impl<'a> Flow<'a> {
                 }
             }
         }
-        self.back_out(core, &before, changed)
+        self.back_out(core, pages, changed)
     }
 
     /// 토막 `here`에서 되감을 줄들을 정한다.
@@ -845,7 +849,7 @@ impl<'a> Flow<'a> {
     }
 
     fn starts(&self, core: &DocumentCore) -> Vec<Option<Start>> {
-        page_starts(core).into_iter().nth(self.section).unwrap_or_default()
+        self.starts.of(core, self.section as u32).starts.clone()
     }
 
     /// 되감은 대로 쪽이 나뉘었는가. rhwp가 그 앞에서 쪽을 더 나누었으면 그곳을 `doubt`에 적는다.
@@ -908,6 +912,7 @@ impl<'a> Flow<'a> {
         }
         #[cfg(feature = "testkit")]
         RUNS_FOR_TEST.with(|c| c.set(c.get() + 1));
+        self.starts.forget();
         self.tried.set(free);
         self.spent.set(self.spent.get() + 1);
         core.begin_batch_native().map_err(rhwp_err("쪽 잇기: 배치"))?;
@@ -954,17 +959,16 @@ impl<'a> Flow<'a> {
     }
 
     /// 다시 정한 쪽이 그대로 둔 것보다 나쁘면 도로 놓는다: 글이 종이 아래로 더 떨어지거나, 바닥을 넘은 글이 줄지도 않았는데(또는 내용이 늘지 않았는데) 쪽이
-    /// 늘었다. `before`는 그대로 두었을 때의 쪽들이다.
-    fn back_out(&self, core: &mut DocumentCore, before: &[Option<Start>], changed: &Range<usize>) -> Result<(), EngineError> {
+    /// 늘었다. `pages`는 그대로 두었을 때의 쪽 수다.
+    fn back_out(&self, core: &mut DocumentCore, pages: u32, changed: &Range<usize>) -> Result<(), EngineError> {
         let was: Vec<i32> = self.rows.iter().map(|r| r.top).collect();
         let now: Vec<i32> = core.document().sections[self.section].paragraphs.iter().flat_map(|p| &p.line_segs).map(|l| l.vertical_pos).collect();
         if now == was {
             return Ok(());
         }
-        let all = page_starts(core);
-        let first: usize = all[..self.section].iter().map(Vec::len).sum();
-        let after = &all[self.section];
-        let more = after.len() > before.len();
+        let all = self.starts.of(core, self.section as u32);
+        let (first, after) = (all.first, &all.starts);
+        let more = core.page_count() > pages;
         let fallen: usize = self.loose(after, &now, changed).into_iter().take(LOOKS).map(|page| below(core, first + page).1).sum();
         if fallen == 0 && !more {
             return Ok(());
@@ -978,7 +982,7 @@ impl<'a> Flow<'a> {
         let still = look(core, after).0;
         let whole = 0..self.rows.len();
         self.place(core, &whole, was, false)?;
-        let (over, low) = look(core, before);
+        let (over, low) = look(core, &self.starts(core));
         if fallen > low || fallen == 0 && (self.less || over <= still) {
             return Ok(());
         }
