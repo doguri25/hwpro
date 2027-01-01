@@ -24,7 +24,7 @@ use super::error::EngineError;
 use super::format::{seg_advance, seg_end, Frame};
 use super::host_row::line_of;
 use super::journal::EditJournal;
-use super::page_lines::{page_starts, Start};
+use super::page_lines::{Start, Starts};
 use super::place::first_page;
 use super::zone::has_columns;
 
@@ -118,8 +118,8 @@ pub(super) fn carried(core: &DocumentCore, s: u32, from: usize, to: usize) -> Op
     let host = (0..from).rev().take(FAR).find(|i| hosts(&paras[*i])).filter(|_| !paras[from..=to].iter().any(hosts))?;
     // 값싼 셈으로 먼저 거른다.
     span(paras, host, (from, 0)).checked_sub(reach_down(&paras[host])?).filter(|d| *d < 0)?;
-    let starts = page_starts(core).into_iter().nth(s as usize)?;
-    let page = |at: Start| starts.iter().skip(1).flatten().rfind(|start| **start <= at).copied();
+    let pages = Starts::default().of(core, s);
+    let page = |at: Start| pages.starts.iter().skip(1).flatten().rfind(|start| **start <= at).copied();
     let home = page((host, anchor(&paras[host])?));
     if page((from, 0)) == home {
         return None;
@@ -181,19 +181,19 @@ impl Turn {
 }
 
 /// 다루는 구역과 그 쪽의 첫 줄들.
-fn section<'a>(core: &'a DocumentCore, journal: &EditJournal, s: u32) -> Option<(&'a Section, Vec<Option<Start>>)> {
+fn section<'a>(core: &'a DocumentCore, journal: &EditJournal, s: u32, starts: &Starts) -> Option<(&'a Section, Vec<Option<Start>>)> {
     let sec = core.document().sections.get(s as usize).filter(|sec| !has_columns(sec) && sec.paragraphs.iter().any(hosts))?;
     if journal.refolded(s) || journal.flat.contains(&s) {
         return None;
     }
-    Some((sec, page_starts(core).into_iter().nth(s as usize)?)).filter(|(_, starts)| starts.len() > 1)
+    Some((sec, starts.of(core, s).starts.clone())).filter(|(_, starts)| starts.len() > 1)
 }
 
 impl Crossed {
     /// `from`번 문단부터 고치기 전에 부른다.
     pub(super) fn of(core: &DocumentCore, journal: &EditJournal, s: u32, from: usize) -> Crossed {
         let mut lines = BTreeMap::new();
-        if let Some((sec, starts)) = section(core, journal, s) {
+        if let Some((sec, starts)) = section(core, journal, s, &Starts::default()) {
             for turn in turns(core, s, &starts) {
                 let paras = &sec.paragraphs;
                 let later = (turn.last + 1..paras.len()).take(FAR).take_while(|k| !hosts(&paras[*k])).map(|k| (k, 0, false));
@@ -210,19 +210,20 @@ impl Crossed {
     }
 }
 
-/// 배치 끝에서 쪽이 나뉜 뒤에 부른다. 줄을 바꾸었으면 `true`다. `bands`가 되돌릴 문단은 따로 적지 않는다.
-pub(super) fn settle(core: &mut DocumentCore, journal: &mut EditJournal, bands: &[Watched], crossed: &[Crossed]) -> Result<bool, EngineError> {
+/// 배치 끝에서 쪽이 나뉜 뒤에 부른다. 줄을 바꾸었으면 `true`다. `bands`가 되돌릴 문단은 따로 적지 않는다. `starts`는 지금의 쪽들이다.
+pub(super) fn settle(core: &mut DocumentCore, journal: &mut EditJournal, bands: &[Watched], crossed: &[Crossed], starts: &Starts) -> Result<bool, EngineError> {
     let mut any = false;
     for c in crossed {
         for _ in 0..ROUNDS {
-            let mut new = narrowed(core, journal, c);
+            let mut new = narrowed(core, journal, c, starts);
             if new.is_empty() {
-                new = widened(core, journal, c);
+                new = widened(core, journal, c, starts);
             }
             if new.is_empty() {
                 break;
             }
             note(core, journal, bands, c.section, &new);
+            starts.forget();
             lay(core, c.section, new)?;
             any = true;
         }
@@ -285,8 +286,8 @@ fn ours(paras: &[Paragraph], turn: &Turn, p: &Paragraph, line: usize, wide: &Par
 }
 
 /// 개체와 다른 쪽에 놓인 좁은 줄을 전폭으로 접은 문단들.
-fn widened(core: &DocumentCore, journal: &EditJournal, c: &Crossed) -> Vec<(usize, Paragraph)> {
-    let Some((sec, starts)) = section(core, journal, c.section) else { return Vec::new() };
+fn widened(core: &DocumentCore, journal: &EditJournal, c: &Crossed, starts: &Starts) -> Vec<(usize, Paragraph)> {
+    let Some((sec, starts)) = section(core, journal, c.section, starts) else { return Vec::new() };
     let axis = journal.hwpx && on_axis(sec);
     let paras = &sec.paragraphs;
     let mut out = Vec::new();
@@ -338,14 +339,14 @@ fn refolded(core: &DocumentCore, s: usize, k: usize, line: usize) -> Option<Para
 }
 
 /// 넘어갔던 줄이 개체 옆으로 돌아온 문단들을 다시 좁게 잰 것.
-fn narrowed(core: &DocumentCore, journal: &EditJournal, c: &Crossed) -> Vec<(usize, Paragraph)> {
+fn narrowed(core: &DocumentCore, journal: &EditJournal, c: &Crossed, starts: &Starts) -> Vec<(usize, Paragraph)> {
     if c.lines.is_empty() {
         return Vec::new();
     }
     // 쪽이 하나로 줄었을 수도 있다.
     let s = c.section as usize;
     let Some(sec) = core.document().sections.get(s).filter(|sec| !has_columns(sec) && !journal.refolded(c.section) && sec.paragraphs.iter().any(hosts)) else { return Vec::new() };
-    let starts: Vec<Start> = page_starts(core).into_iter().nth(s).unwrap_or_default().into_iter().skip(1).flatten().collect();
+    let starts: Vec<Start> = starts.of(core, c.section).starts.iter().skip(1).flatten().copied().collect();
     let axis = journal.hwpx && on_axis(sec);
     let paras = &sec.paragraphs;
     let page = |at: Start| starts.partition_point(|start| *start <= at);

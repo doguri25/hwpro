@@ -30,6 +30,7 @@ use super::journal::{EditJournal, JournalSnapshot, Origin};
 use super::note_make;
 use super::like_saved::{self, Pages};
 use super::page_fit::MADE;
+use super::page_lines::Starts;
 use super::picture::is_picture_cmd;
 use super::seam::Seam;
 use super::spill::{self, Crossed, Spilt};
@@ -675,9 +676,10 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     }
     let near: Vec<u32> = bands.iter().map(Watched::section).collect();
     let crossed = std::mem::take(&mut watch.crossed);
+    let starts = Starts::default();
     // 넘어간 줄을 다시 접으면 뒤 쪽이 달라지고, 쪽을 다시 정하면 넘어간 줄이 달라질 수 있다.
     for round in 0..4 {
-        let turned = done.is_ok() && spill::settle(core, journal, &bands, &crossed).unwrap_or_else(|e| {
+        let turned = done.is_ok() && spill::settle(core, journal, &bands, &crossed, &starts).unwrap_or_else(|e| {
             eprintln!("빛글: 쪽을 넘은 줄 다시 접기 실패: {}", e.detail);
             false
         });
@@ -685,10 +687,11 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
             break;
         }
         if done.is_ok() && own.objects {
+            starts.forget();
             done = like_saved::count_as_saved(core, journal, &own.paras, &near);
         }
         if done.is_ok() {
-            done = flow::settle(core, journal, &watch.flow);
+            done = flow::settle(core, journal, &watch.flow, &starts);
         }
     }
     watch.flow.clear();
