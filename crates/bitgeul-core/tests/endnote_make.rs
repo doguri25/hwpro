@@ -881,7 +881,8 @@ fn saved(o: &[u8], cmd: EditCmd, what: &str) -> (Vec<u8>, MergeReport) {
     let mut e = open(o);
     run(&mut e, cmd);
     let (_, out, report) = merged(&mut e);
-    assert!(round_trip(&mut e, what) == out, "{what}");
+    // 저장한 파일은 여기에 미리보기만 간 것이다.
+    assert!(section(&round_trip(&mut e, what)) == section(&out), "{what}");
     all_back(&mut e, o, what);
     (out, report)
 }

@@ -486,8 +486,9 @@ fn the_product_opens_documents_in_one_place() {
             }
         }
     }
-    // 여는 것 하나와, 거기서 걷기 전의 문서를 다시 읽는 것 하나.
-    assert_eq!(found, ["preserve/verify.rs"; 2], "open_core를 쓴다");
+    found.sort();
+    // 여는 것 하나와, 거기서 걷기 전의 문서를 다시 읽는 것 하나. 미리보기에 적을 글은 안내문이 걷히지 않은 문서에서 읽는다(화면에 쓰지 않는다).
+    assert_eq!(found, ["preserve/preview.rs", "preserve/verify.rs", "preserve/verify.rs"], "open_core를 쓴다");
 }
 
 #[test]

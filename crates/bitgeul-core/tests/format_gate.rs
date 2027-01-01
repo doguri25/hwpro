@@ -225,6 +225,7 @@ fn verify_why(f: &VerifyFailure) -> String {
         VerifyFailure::Slots { .. } => "Slots",
         VerifyFailure::Memos { .. } => "Memos",
         VerifyFailure::Fields { .. } => "Fields",
+        VerifyFailure::Preview { .. } => "Preview",
     }
     .into()
 }

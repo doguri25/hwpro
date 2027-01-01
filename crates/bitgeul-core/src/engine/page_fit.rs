@@ -710,8 +710,8 @@ impl DocEngine {
     /// 시험 저장: 받으면 그 병합본, 받지 않으면 까닭.
     fn try_saving(&mut self) -> Result<Result<Vec<u8>, Refused>, EngineError> {
         let run = |e: &mut DocEngine| {
-            let snap = e.export_for_save()?;
-            Ok(match snap.merged() {
+            let snap = e.export_for_trial()?;
+            Ok(match snap.body() {
                 Ok(bytes) => match snap.check(&bytes) {
                     Ok(_) => Ok(bytes),
                     Err(why) => Err(Refused { why, merged: Some(bytes) }),

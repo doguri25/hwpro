@@ -138,10 +138,10 @@ fn a_memo_is_saved_and_nothing_else_changes() {
             let fresh = if k + 1 == was.len() { vec![n] } else { vec![] };
             assert_eq!(order_now, [order, fresh].concat(), "{what}");
         }
-        // 다른 스트림은 그대로다(문서 정보도: 새 모양이 필요 없다).
+        // 다른 스트림은 그대로다(문서 정보도: 새 모양이 필요 없다). 미리보기는 저장할 때마다 새로 만든다.
         let (a, b) = (cfb_streams(&o).expect("cfb"), cfb_streams(&out).expect("cfb"));
         assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>(), "{what}");
-        for (name, body) in a.iter().filter(|(n, _)| !n.starts_with("/BodyText/") && n.as_str() != "/RhwpLineSegTags") {
+        for (name, body) in a.iter().filter(|(n, _)| !n.starts_with("/BodyText/") && !n.starts_with("/Prv") && n.as_str() != "/RhwpLineSegTags") {
             assert!(b[name] == *body, "{what}: {name} 바뀜");
         }
 

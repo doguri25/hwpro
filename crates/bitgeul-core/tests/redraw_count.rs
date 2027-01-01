@@ -78,6 +78,8 @@ fn check(name: &str, (o, at): (Vec<u8>, TextPos), most: &Most) {
     let mut e = DocEngine::open(&o).expect("열기");
     let page = e.caret_rect(&at).expect("커서").expect("네모").page;
     let near: Vec<u32> = (page.saturating_sub(1)..=page + 1).filter(|p| *p < e.page_count()).collect();
+    // 첫 고침은 저장 기준을 만들며 첫 쪽을 그린다(문서마다 한 번. 화면이 이미 그렸으면 그것을 쓴다).
+    e.ensure_base_for_test().expect("저장 기준");
     let mut over = Vec::new();
     let mut count = |what: String, most: u64, e: &mut DocEngine, f: &mut dyn FnMut(&mut DocEngine)| {
         let (from, start) = (page_tree_builds(), Instant::now());

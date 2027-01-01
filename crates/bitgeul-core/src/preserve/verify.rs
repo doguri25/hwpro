@@ -103,6 +103,8 @@ pub enum VerifyFailure {
     Memos { index: usize },
     /// `index`번째 필드(누름틀과 메모 말고. `field_walk` 순서)의 종류나 시작·끝 자리가 화면과 다름. 필드 수가 다르면 짧은 쪽 길이.
     Fields { index: usize },
+    /// 갈아 쓴 미리보기가 지금 문서의 것이 아니거나, 그 밖의 파일이 함께 바뀜. `what`은 `"글"`·`"그림"`·`"다른 파일"` 가운데 하나다(`preview_check`).
+    Preview { what: &'static str },
 }
 
 pub use super::unit_check::{verify_bare_units, verify_units};

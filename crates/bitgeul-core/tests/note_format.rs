@@ -202,7 +202,7 @@ fn saved_as_shown(e: &mut DocEngine, what: &str) -> Vec<u8> {
 /// 이름과 바이트.
 type Parts = Vec<(String, Vec<u8>)>;
 
-/// 파일의 조각들: 구역 0의 최상위 문단마다 하나씩, 그 밖의 부분마다 하나씩. 문서 머리(모양 표)는 뺀다. 새 모양은 거기 더해진다.
+/// 파일의 조각들: 구역 0의 최상위 문단마다 하나씩, 그 밖의 부분마다 하나씩. 문서 머리(모양 표)는 뺀다. 새 모양은 거기 더해진다. 저장할 때마다 새로 만드는 미리보기도 뺀다.
 fn pieces(file: &[u8]) -> (Vec<Vec<u8>>, Parts) {
     if file.starts_with(b"PK") {
         let section = section_paths(file).expect("구역 경로").remove(0);
@@ -217,7 +217,7 @@ fn pieces(file: &[u8]) -> (Vec<Vec<u8>>, Parts) {
                 let ranges = top_units(&x, &section_prefix(&x).expect("이름 앞머리")).expect("단위");
                 rest.push(("구역 앞뒤".into(), [&x[..ranges[0].start], &x[ranges[ranges.len() - 1].end..]].concat().into_bytes()));
                 units = ranges.into_iter().map(|r| x.as_bytes()[r].to_vec()).collect();
-            } else if !name.ends_with("header.xml") {
+            } else if !name.ends_with("header.xml") && !name.starts_with("Preview/") {
                 rest.push((name, x));
             }
         }
@@ -226,7 +226,7 @@ fn pieces(file: &[u8]) -> (Vec<Vec<u8>>, Parts) {
     let s = cfb_streams(file).expect("CFB");
     let section = plain(&s, "/BodyText/Section0", compressed(&s).expect("압축")).expect("구역");
     let units = unit_slices(&section).expect("단위").into_iter().map(<[u8]>::to_vec).collect();
-    let rest = s.into_iter().filter(|(n, _)| n != "/BodyText/Section0" && n != "/DocInfo").collect();
+    let rest = s.into_iter().filter(|(n, _)| n != "/BodyText/Section0" && n != "/DocInfo" && !n.starts_with("/Prv")).collect();
     (units, rest)
 }
 
@@ -243,7 +243,7 @@ fn without_note(unit: &[u8]) -> Vec<u8> {
     [&unit[..recs[i].start], &unit[after..]].concat()
 }
 
-/// 저장본 `out`은 가운데 각주와 문서 머리 말고는 받은 `o`와 같다.
+/// 저장본 `out`은 가운데 각주와 문서 머리와 미리보기 말고는 받은 `o`와 같다.
 fn outside(o: &[u8], out: &[u8], what: &str) {
     let ((a, rest_a), (b, rest_b)) = (pieces(o), pieces(out));
     assert!(rest_a == rest_b, "{what}: 구역 밖의 부분");

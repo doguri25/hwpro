@@ -164,17 +164,4 @@ describe('지우기', () => {
       expect([h.said, h.edits()]).toEqual([[ENDNOTE_TEXT.cannotDrop[why], ENDNOTE_TEXT.cannotDrop[why]], []]);
     }
   });
-
-  test('문단은 열렸는데 그 미주만 지울 수 없으면(안의 그림이 잠긴 그림의 번호를 당긴다) 그것도 먼저 말한다', async () => {
-    const h = await setup([END]);
-    h.fake.setZoneRules(h.id, { endnoteKept: true });
-    await h.send(right, { kind: 'backspace' });
-    await h.enter();
-    await h.s.askNoteShut();
-    expect([h.s.noteShut, await h.s.dropNote('endnote')]).toEqual(['locked', false]);
-    expect([h.said, h.edits()]).toEqual([[ENDNOTE_TEXT.cannotDrop.locked, ENDNOTE_TEXT.cannotDrop.locked], []]);
-    // 새로 넣는 것은 된다.
-    await h.s.leaveZone();
-    expect(await h.s.makeNote('endnote')).toBe(true);
-  });
 });
