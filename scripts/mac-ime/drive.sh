@@ -18,7 +18,8 @@ pid=$!
 trap 'kill $pid 2>/dev/null || true' EXIT
 "$out/drive" kr.bitgeul.editor "$out" "SNS" "~~S" "gksrmf dlqfurS" "~S" "HS" "ekfk S" "M|S" "rkskekS" "H|gksrmfS" "HM|ErkskS" "A<|ekfkS" "H|C|gksrmfS" \
   "^rk^skS" "HH|ekfkS" "<<<<<<<<<~gksrmfS" "M|H~ekfkS" \
-  "H|gksrmf dlqfurOS" "LS" "gksrmf dlqfur ekfkWrkS" "~S" "sS~S" "H|gksrmf dlqfurWS" "|S" "rkS" "~S" "NS" "~~S" "gksrmfS" "~S" || echo "끝난 값 $?"
+  "H|gksrmf dlqfurOS" "LS" "gksrmf dlqfur ekfkWrkS" "~S" "sS~S" "H|gksrmf dlqfurWS" "|S" "rkS" "~S" "NS" "~~S" "gksrmfS" "~S" \
+  "gksrPF" "EgkS" "~S" || echo "끝난 값 $?"
 echo "#### 앱 기록"; grep -v '^$' "$out/app.log" | tail -40 || true
 for f in "$out"/*.png; do
   sips -s format jpeg -s formatOptions 50 -Z 1000 "$f" --out "${f%.png}.jpg" >/dev/null

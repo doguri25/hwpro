@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod app_menu;
 mod audio;
 mod clipboard;
 #[cfg(target_os = "macos")]
@@ -133,7 +135,10 @@ pub fn run() {
     // 답하지 않는 세션 버스는 GTK·single-instance를 끝없이 기다리게 한다. 스레드가 생기기 전에 본다.
     #[cfg(target_os = "linux")]
     bitgeul_core::env::drop_silent_session_bus();
-    let app = tauri::Builder::default()
+    let app = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let app = app.menu(app_menu::build).on_menu_event(|app, event| app_menu::chosen(app, &event));
+    let app = app
         // single-instance는 다른 플러그인보다 먼저 등록한다(플러그인 문서).
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             // `Core`는 setup에서 만든다. 그 전에 온 두 번째 실행은 창만 앞으로 가져온다.

@@ -69,9 +69,9 @@ test('ctrl+1 and ctrl+2 pick tabs by number, plus button is present', async ({ p
   await page.keyboard.press('Control+2');
   await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
   await expect(pageGlyph(page)).toHaveText('1/1');
-  // '+' 알약은 새 문서(M3f). 문서 열기는 Ctrl/Cmd+O·끌어다 놓기·첫 화면 `문서 열기`로 한다(이 장면은 ?open=으로 연다).
+  // '+' 알약은 새 문서(M3f), 그 옆이 열기다.
   await expect(page.getByRole('button', { name: '새 문서', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '문서 열기', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '문서 열기', exact: true })).toBeVisible();
 });
 
 test('closing with the pill x button removes the tab', async ({ page, theme }) => {
@@ -91,11 +91,11 @@ test('many long names stay inside the window', async ({ page, request, theme }) 
   for (let i = 0; i < 9; i++) files.push(await workCopy(request, 'edit-table.hwpx', `현장 체험학습 안전 점검표 작성 요령과 서식-${i}`));
   await openDocs(page, theme, files, { effects: 'plain' });
   await expect(tabs(page)).toHaveCount(9);
-  // 고른 탭이 바뀌어도(이름이 다 보이는 탭이 옮겨 가도) 탭과 +는 모두 창 안에 있고 누를 수 있다.
+  // 고른 탭이 바뀌어도(이름이 다 보이는 탭이 옮겨 가도) 탭과 +와 열기는 모두 창 안에 있고 누를 수 있다.
   for (const n of [1, 9]) {
     await page.keyboard.press(`Control+${n}`);
     await expect(tabs(page).nth(n - 1)).toHaveAttribute('aria-selected', 'true');
-    for (const el of [...(await tabs(page).all()), page.getByRole('button', { name: '새 문서', exact: true })]) await expect(el).toBeInViewport({ ratio: 1 });
+    for (const el of [...(await tabs(page).all()), page.getByRole('button', { name: '새 문서', exact: true }), page.getByRole('button', { name: '문서 열기', exact: true })]) await expect(el).toBeInViewport({ ratio: 1 });
   }
   await tabs(page).nth(4).click();
   await expect(tabs(page).nth(4)).toHaveAttribute('aria-selected', 'true');

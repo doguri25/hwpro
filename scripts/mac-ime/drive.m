@@ -1,6 +1,6 @@
 // 맥에서 진짜 앱을 몬다: 두벌식 입력기를 고르고, 떠 있는 앱의 창에 시스템 글쇠와 마우스를 넣고, 장면마다 창을 찍는다.
 // 사용법: drive <앱 묶음 이름> <그림 폴더> <글쇠 줄>...   (drive.sh가 부른다)
-// 글쇠 줄은 probe.m과 같다. 더 있는 것: 'N' = Cmd+N, 'A' = Cmd+A, 'E' = Esc, 'O' = Option+지우기, 'L' = Cmd+지우기, 'W' = Option+←, 'S' = 찍기, '~' = 3초 쉬기.
+// 글쇠 줄은 probe.m과 같다. 더 있는 것: 'N' = Cmd+N, 'A' = Cmd+A, 'E' = Esc, 'O' = Option+지우기, 'L' = Cmd+지우기, 'W' = Option+←, 'P' = Cmd+O, 'S' = 창 찍기, 'F' = 화면 찍기, '~' = 3초 쉬기.
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
 
@@ -103,15 +103,16 @@ int main(int argc, char **argv) {
                 else if (*c == 'O') press(51, kCGEventFlagMaskAlternate), rest(0.3);
                 else if (*c == 'L') press(51, kCGEventFlagMaskCommand), rest(0.3);
                 else if (*c == 'W') press(123, kCGEventFlagMaskAlternate | kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn), rest(0.3);
+                else if (*c == 'P') press(31, kCGEventFlagMaskCommand), rest(2.5);
                 else if (*c == 'H') hold(51);
                 else if (*c == '|') rest(0.8);
                 else if (*c == '~') rest(3);
                 else if (*c == 'M' || *c == 'C') click(paper, *c == 'M');
-                else if (*c == 'S') {
+                else if (*c == 'S' || *c == 'F') {
                     rest(0.8);
                     uint32_t id = window(app.processIdentifier, &box);
                     NSString *file = [NSString stringWithFormat:@"%s/%02d.png", argv[2], ++shot];
-                    NSTask *t = [NSTask launchedTaskWithLaunchPath:@"/usr/sbin/screencapture" arguments:@[ @"-x", @"-o", [NSString stringWithFormat:@"-l%u", id], file ]];
+                    NSTask *t = [NSTask launchedTaskWithLaunchPath:@"/usr/sbin/screencapture" arguments:*c == 'F' ? @[ @"-x", file ] : @[ @"-x", @"-o", [NSString stringWithFormat:@"-l%u", id], file ]];
                     [t waitUntilExit];
                     say([NSString stringWithFormat:@"찍음 %02d (%d)", shot, t.terminationStatus]);
                 }

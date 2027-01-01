@@ -35,6 +35,17 @@ describe('DocPills 새 문서', () => {
     expect(calls).toBe(1);
   });
 
+  test("'열기'는 글로 보이고, 누르면 바로 onopen을 부른다", () => {
+    let calls = 0;
+    const root = setup({ onopen: () => calls++, openKeys: 'Cmd+O' });
+    const open = button(root, '문서 열기')!;
+    expect(open.textContent?.trim()).toBe('열기');
+    expect(open.title).toBe('문서 열기 (Cmd+O)');
+    open.click();
+    flushSync();
+    expect(calls).toBe(1);
+  });
+
   test('닫기 카드에 받은 단추 글을 쓴다(이름 정하기·버리기)', () => {
     const closeAsk = {
       id: 'a',

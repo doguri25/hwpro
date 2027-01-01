@@ -143,6 +143,24 @@ describe('HistoryFan(화면)', () => {
     expect(v.ex.handleKey(new KeyboardEvent('keydown', { key: 'a' }))).toBe(false);
   });
 
+  it('초점이 다른 카드에 있으면 Enter·Space·Tab은 그 카드의 것이고, Esc는 부채를 닫는다', async () => {
+    const { fan, nowMs } = await makeFan(3);
+    await fan.openFan();
+    const v = view(fan, nowMs);
+    await settle();
+    const other = document.createElement('button');
+    document.body.append(other);
+    cleanup.push(() => other.remove());
+    other.focus();
+    for (const key of ['Enter', ' ', 'Tab', 'ArrowLeft']) {
+      const e = new KeyboardEvent('keydown', { key, cancelable: true });
+      expect([key, v.ex.handleKey(e), e.defaultPrevented]).toEqual([key, false, false]);
+    }
+    expect(document.activeElement).toBe(other);
+    expect(v.ex.handleKey(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))).toBe(true);
+    expect(v.closes()).toBe(1);
+  });
+
   it('고르면 그 종이 아래에 이 모습으로 돌아가기·닫기 두 단추만, Tab은 그 사이와 부채를 돈다', async () => {
     const { fan, nowMs } = await makeFan(3);
     await fan.openFan();

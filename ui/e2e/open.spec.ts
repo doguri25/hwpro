@@ -49,6 +49,20 @@ test('opens a file with a Korean name', async ({ page, theme }) => {
   await expect(pageGlyph(page)).toHaveText('1/1');
 });
 
+test('the open button stays beside the tabs and asks for a file', async ({ page, theme }) => {
+  await openDocs(page, theme, ['four-pages.hwpx'], { effects: 'plain' });
+  await expect(screenState(page)).toHaveAttribute('data-state', 'ready');
+  // 브라우저에는 파일 창이 없어 그렇다고 알린다: 단추, 글쇠, 명령이 모두 같은 길로 간다.
+  const told = page.getByText('파일 선택 창은 앱에서만 열립니다.');
+  const open = page.getByRole('button', { name: '문서 열기', exact: true });
+  await expect(open).toHaveText('열기');
+  await open.click();
+  await expect(told).toBeVisible();
+  await expect(tabs(page)).toHaveCount(1);
+  // 고르지 않고 닫으면 종이로 돌아온다: 바로 이어 칠 수 있다.
+  await expect(page.getByRole('textbox', { name: '문서 편집' })).toBeFocused();
+});
+
 test('no document shows the welcome screen', async ({ page, theme }) => {
   await page.goto(`/?theme=${theme}&effects=plain`);
   await expect(screenState(page)).toHaveAttribute('data-state', 'empty');
