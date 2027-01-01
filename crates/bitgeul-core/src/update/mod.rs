@@ -274,6 +274,7 @@ impl State {
 }
 
 type Listener = Box<dyn Fn(&UpdateStatus) + Send + Sync>;
+type BeforeSwap = Box<dyn Fn() + Send + Sync>;
 
 /// 업데이트 상태(`CoreConfig::updater`). 확인·받기는 한 번에 하나.
 #[derive(Default)]
@@ -282,6 +283,7 @@ pub struct Updater {
     /// `installing`이나 `moving`이 바뀌면 깨운다.
     changed: Condvar,
     listener: Mutex<Option<Listener>>,
+    before_swap: Mutex<Option<BeforeSwap>>,
 }
 
 impl std::fmt::Debug for Updater {
@@ -308,6 +310,17 @@ impl Updater {
     /// 안에서 이 모듈의 함수를 부르지 않는다(알림 차례를 지키려고 잠금을 쥔 채 부른다).
     pub fn set_listener(&self, f: impl Fn(&UpdateStatus) + Send + Sync + 'static) {
         *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+    }
+
+    /// 켜 둔 앱을 새 판으로 바꾸기 바로 앞에 할 일을 정한다([`install`]이 부르고, 끌 때는 부르지 않는다).
+    pub fn set_before_swap(&self, f: impl Fn() + Send + Sync + 'static) {
+        *self.before_swap.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+    }
+
+    fn before_swap(&self) {
+        if let Some(f) = &*self.before_swap.lock().unwrap_or_else(|e| e.into_inner()) {
+            f();
+        }
     }
 
     /// 지금 상태를 알린다. 잠금 안에서 상태를 읽으므로 알림은 바뀐 차례대로 간다.
@@ -718,7 +731,12 @@ pub fn install(cfg: &CoreConfig, docs: &DocManager) -> Result<UpdateStatus, Erro
         (offer, hold)
     };
     cfg.updater.notify(cfg);
-    let res = if docs.flush_all(FLUSH_WAIT) { place(cfg, u, &offer) } else { Err(ErrorCode::UpdateFailed) };
+    let res = if docs.flush_all(FLUSH_WAIT) {
+        cfg.updater.before_swap();
+        place(cfg, u, &offer)
+    } else {
+        Err(ErrorCode::UpdateFailed)
+    };
     if res.is_ok() && remember_open_docs(cfg, docs).is_err() {
         eprintln!("빛글: 다시 켠 뒤 열 문서 목록을 남기지 못함");
     }

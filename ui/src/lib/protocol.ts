@@ -59,7 +59,7 @@ export const ERROR_CODES = [
   // AI를 끈 기록이 가득 찼거나 깨져서 모든 문서를 막았음.
   'AI_OFF_FULL', 'AI_OFF_UNREAD',
   // 다른 형식으로 저장: 바꾸지 못했음, 살펴본 뒤 문서를 고쳤음.
-  'CONVERT_FAILED', 'CONVERT_STALE', 'MD_PICTURE_UNSAVED', 'NO_HEADINGS', 'NO_TOC',
+  'CONVERT_FAILED', 'CONVERT_STALE', 'MD_PICTURE_UNSAVED', 'NO_HEADINGS', 'NO_TOC', 'NO_FILE_PANEL',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export interface CmdError { code: ErrorCode; message: string }
