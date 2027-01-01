@@ -7,7 +7,8 @@ use std::sync::Arc;
 use bitgeul_core::commands::{Core, PdfExported};
 use bitgeul_core::protocol::{CmdError, ErrorCode};
 use tauri::{AppHandle, State};
-use tauri_plugin_dialog::DialogExt;
+
+use crate::open::ask_save;
 
 /// 대화 상자가 처음 채울 이름: 문서 이름의 확장자(`.hwp`·`.hwpx`)를 `.pdf`로 바꾼다. 확장자가 없으면 `.pdf`를 붙인다.
 pub fn pdf_file_name(doc_name: &str) -> String {
@@ -49,14 +50,9 @@ pub async fn pdf_save_dialog(
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let (name, dir) = core.docs.save_as_hint(&doc_id).map_err(CmdError::new)?;
-        let mut dialog = app.dialog().file().add_filter("PDF", &["pdf"]).set_file_name(pdf_file_name(&name));
-        if let Some(dir) = dir {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(picked) = dialog.blocking_save_file() else {
+        let Some(path) = ask_save(&app, "PDF", &["pdf"], pdf_file_name(&name), dir)? else {
             return Ok(None);
         };
-        let path = picked.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))?;
         export_to(&core, &doc_id, &path, range.as_deref().filter(|r| !r.trim().is_empty())).map(Some)
     })
     .await

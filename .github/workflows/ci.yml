@@ -136,15 +136,19 @@ jobs:
       - name: deb 설치·실행·열기·제거 확인
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y xvfb imagemagick xdotool dbus dbus-x11 libglib2.0-bin shared-mime-info
+          sudo apt-get install -y xvfb imagemagick xdotool x11-utils dbus dbus-x11 libglib2.0-bin shared-mime-info
           scripts/check-deb.sh target/release/bundle/deb/*.deb target/fixtures/four-pages.hwpx
+          # 진짜 앱의 파일 창으로 문서를 열고, 바로 친 글이 저장되는지.
+          scripts/check-open.sh target/release/bitgeul target/fixtures/four-pages.hwpx target/check-deb/open
 
       - name: 앱 창 그림 올리기
         if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4
         with:
           name: app-open-shot
-          path: target/check-deb/app-open.png
+          path: |
+            target/check-deb/app-open.png
+            target/check-deb/open/*.png
           if-no-files-found: ignore
 
       # 맨 끝에 둔다: 린트가 걸려도 위의 시험·빌드 결과는 그대로 남는다

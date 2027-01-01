@@ -125,7 +125,7 @@ export function parseCommand(text: string): BarCommand {
     const shape = /^(자르기|돌리기|뒤집기)(?:\s+([\s\S]*))?$/.exec(rest);
     return shape ? { kind: shape[1] === '자르기' ? 'pictureCrop' : shape[1] === '돌리기' ? 'pictureTurn' : 'pictureFlip', arg: shape[2] ?? '' } : { kind: 'picture' };
   }
-  // 새문서는 인자 없음(hwpx) 또는 `hwp`·`hwpx`·`md`(`마크다운`)·`odt`만 받는다. 새마크다운·새odt는 `/새문서 md`·`/새문서 odt`와 같고 인자가 없다. 열기는 인자를 받지 않는다.
+  // 새문서는 인자 없음(hwpx) 또는 `hwp`·`hwpx`·`md`(`마크다운`)·`odt`만 받는다. 새마크다운·새odt는 `/새문서 md`·`/새문서 odt`와 같고 인자가 없다. 열기(`/파일 열기`·`/문서 열기`도 같다)는 인자를 받지 않는다.
   if (name === '새문서') {
     const f = rest.toLowerCase();
     if (f === '' || f === 'hwpx') return { kind: 'newDoc', format: 'hwpx' };
@@ -137,6 +137,7 @@ export function parseCommand(text: string): BarCommand {
   if (name === '새마크다운') return rest === '' ? { kind: 'newDoc', format: 'md' } : { kind: 'unknown', name: t };
   if (name.toLowerCase() === '새odt') return rest === '' ? { kind: 'newDoc', format: 'odt' } : { kind: 'unknown', name: t };
   if (name === '열기') return rest === '' ? { kind: 'open' } : { kind: 'unknown', name: t };
+  if (/^(?:파일|문서)\s*열기$/.test(t)) return { kind: 'open' };
   if (name === COPY_TEXT.commandName) return rest === '' ? { kind: 'copy' } : { kind: 'unknown', name: t };
   // 기록 부채 펼치기. 인자를 받지 않는다.
   if (name === HISTORY_TEXT.commandName) return rest === '' ? { kind: 'history' } : { kind: 'unknown', name: t };
@@ -176,7 +177,7 @@ export function docCommandItems(opts: { mac?: boolean } = {}): CommandItem[] {
   const mac = opts.mac ?? false;
   return [
     { id: 'newDoc', name: '새문서', hint: NEW_DOC_TEXT.commandHint, keys: mac ? 'Cmd+N' : 'Ctrl+N' },
-    { id: 'open', name: '열기', hint: NEW_DOC_TEXT.openCommandHint, keys: mac ? 'Cmd+O' : 'Ctrl+O' },
+    { id: 'open', name: '열기', alias: '파일 열기', hint: NEW_DOC_TEXT.openCommandHint, keys: mac ? 'Cmd+O' : 'Ctrl+O' },
   ];
 }
 

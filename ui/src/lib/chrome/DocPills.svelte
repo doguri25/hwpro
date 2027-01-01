@@ -20,7 +20,7 @@
   import PageThumb from './PageThumb.svelte';
   import { NEW_DOC_TEXT } from './newDocText';
 
-  // 문서 알약 줄: 탭 구실을 한다. 상태는 갖지 않고, 고르기·닫기·새 문서 만들기('+')를 알린다.
+  // 문서 알약 줄: 탭 구실을 한다. 상태는 갖지 않고, 고르기·닫기·새 문서 만들기('+')·파일 열기를 알린다.
   
   let {
     docs,
@@ -28,6 +28,8 @@
     onselect,
     onclose,
     onnew,
+    onopen,
+    openKeys,
     onrevert,
     onsaveas,
     oncopy,
@@ -47,6 +49,10 @@
     onselect?: (id: string) => void;
     onclose?: (id: string) => void;
     onnew?: () => void;
+    /** 주면 "+" 옆에 "열기"를 보인다: 누르면 파일 고르는 창이 바로 뜬다. */
+    onopen?: () => void;
+    /** 열기 단추에 마우스를 올렸을 때 이름 뒤에 적을 글쇠. */
+    openKeys?: string;
     onrevert?: (id: string) => void | Promise<void>;
     onsaveas?: (id: string) => void | Promise<void>;
     oncopy?: (id: string) => void | Promise<void>;
@@ -217,8 +223,12 @@
     {#if docs.length > 1 || alwaysNew}<button class="pill glass plus" aria-label={NEW_DOC_TEXT.pillAria} onclick={() => onnew?.()}>
       <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
     </button>{/if}
+    {#if onopen}<button class="pill glass plus openfile" aria-label={NEW_DOC_TEXT.openPillAria} title={openKeys ? `${NEW_DOC_TEXT.openPillAria} (${openKeys})` : NEW_DOC_TEXT.openPillAria} onclick={() => onopen?.()}>
+      <svg viewBox="0 0 16 14" width="15" height="13" aria-hidden="true"><path d="M1.2 11.6V2.6a1.2 1.2 0 0 1 1.2-1.2h3l1.5 1.7h5a1.2 1.2 0 0 1 1.2 1.2v1M1.2 11.6l1.9-5.1a1.2 1.2 0 0 1 1.1-.8h9.4a.9.9 0 0 1 .8 1.2l-1.5 4.5a1.2 1.2 0 0 1-1.1.8H2a.8.8 0 0 1-.8-.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /></svg>
+      <span>{NEW_DOC_TEXT.openPill}</span>
+    </button>{/if}
   </div>
-  {#if hint && docs.length > 1}<span class="hint">{hint}</span>{/if}
+  {#if hint && docs.length > 1}<span class="hint">&#8203;<span>{hint}</span></span>{/if}
 
 </div>
 
@@ -321,9 +331,12 @@
     box-shadow: var(--glass-shadow);
     color: var(--text);
   }
+  .openfile { width: auto; flex: none; grid-auto-flow: column; gap: 7px; padding: 0 15px 0 13px; font-size: 13px; font-weight: 700; white-space: nowrap; }
   .plus:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  .hint { font-size: 12px; color: var(--sub); white-space: nowrap; flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* 자리가 모자라면 글 덩어리가 통째로 아랫줄로 넘어가 보이지 않는다: 한두 글자만 남은 안내는 알아볼 수 없다. */
+  .hint { font-size: 12px; line-height: 18px; height: 18px; color: var(--sub); flex: 0 1000 auto; min-width: 0; overflow: hidden; }
+  .hint span { display: inline-block; white-space: nowrap; }
 
   .preview {
     position: absolute;
