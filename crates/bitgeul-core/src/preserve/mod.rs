@@ -18,6 +18,9 @@ mod memo_tail;
 mod new_memo;
 pub mod note_num;
 pub mod page_def;
+pub(crate) mod preview;
+mod preview_check;
+mod preview_draw;
 pub mod records;
 pub mod shape_use;
 pub(crate) mod slot_bit;
@@ -48,6 +51,8 @@ pub use locks::{
     CaptureOptions, CellLock, CtrlShape, InnerUnit, ModelShape, Need, ParaLock, ParaShape, TableLock, UnitLock,
 };
 pub(crate) use locks::UnitAt;
+pub use preview::FirstPage;
+pub use preview_check::verify_preview;
 pub use verify::{format_bad_refs, format_expect, format_walk, FormatExpect, picture_walk, project_rows, table_walk, text_walk, verify, CellMap, Side, TableMap, PictureHash, verify_bare_units, verify_units, VerifyFailure, VerifyReport, VERIFY_SLOT};
 pub(crate) use uncross::export_hwpx;
 pub(crate) use unit_check::received_sections;

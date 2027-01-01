@@ -1002,7 +1002,9 @@ fn save_one(
         Dest::SaveAs { target, expect } => (target.clone(), expect.clone()),
     };
 
-    let bytes = match snap.merged() {
+    // 그 사이 더 고쳤으면 곧 다시 저장한다. 첫 쪽의 그림은 그때 그린다.
+    let more = doc.lock().revision > snap.revision;
+    let bytes = match if more { snap.merged() } else { snap.merged_and_drawn() } {
         Ok(bytes) => bytes,
         Err(e) => {
             eprintln!("빛글: {e}");

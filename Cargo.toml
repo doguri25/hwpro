@@ -31,3 +31,10 @@ opt-level = 2
 
 [profile.dev.package.sha2]
 opt-level = 2
+
+# 저장할 때 첫 쪽을 그리며 글꼴을 읽는 둘(`preserve/preview_draw.rs`). 최적화하지 않으면 글이 많은 쪽 한 장에 15초가 들고, 이 둘만 하면 1.5초다.
+[profile.dev.package.ttf-parser]
+opt-level = 2
+
+[profile.dev.package.rustybuzz]
+opt-level = 2

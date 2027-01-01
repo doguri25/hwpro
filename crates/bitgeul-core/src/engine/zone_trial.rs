@@ -64,8 +64,8 @@ impl DocEngine {
     /// `None`.
     pub(super) fn saved_and_opened<T>(&mut self, see: impl FnOnce(&mut DocumentCore, &mut DocumentCore) -> T) -> Option<T> {
         let run = |e: &mut DocEngine| -> Result<Option<T>, EngineError> {
-            let snap = e.export_for_save()?;
-            let Ok(bytes) = snap.merged() else { return Ok(None) };
+            let snap = e.export_for_trial()?;
+            let Ok(bytes) = snap.body() else { return Ok(None) };
             let mut seen = None;
             let sound = snap.check_with(&bytes, |saved| seen = Some(see(&mut e.core, saved))).is_ok();
             Ok(seen.filter(|_| sound))

@@ -1910,9 +1910,9 @@ struct NewEntry {
 }
 
 /// O 항목을 순서·압축 그대로 옮기고 `replace`에 든 항목만 새로 쓰고 `gone`은 뺀 뒤, `extra`를 끝에 더한다.
-fn write_zip(
+fn write_zip<B: AsRef<[u8]>>(
     oz: &mut Zip<'_>,
-    replace: &BTreeMap<String, String>,
+    replace: &BTreeMap<String, B>,
     gone: &BTreeSet<String>,
     extra: &[NewEntry],
 ) -> Result<Vec<u8>, PreserveError> {
@@ -1927,6 +1927,7 @@ fn write_zip(
         }
         match replace.get(&name).or_else(|| replace.get(&format!("./{name}"))) {
             Some(data) => {
+                let data = data.as_ref();
                 let mut opts = SimpleFileOptions::default().compression_method(f.compression());
                 if let Some(t) = f.last_modified() {
                     opts = opts.last_modified_time(t);
@@ -1939,7 +1940,7 @@ fn write_zip(
                 }
                 drop(f);
                 zw.start_file(name, opts).map_err(zerr)?;
-                zw.write_all(data.as_bytes()).map_err(|e| perr(format!("zip 쓰기: {e}")))?;
+                zw.write_all(data).map_err(|e| perr(format!("zip 쓰기: {e}")))?;
                 done += 1;
             }
             None => zw.raw_copy_file(f).map_err(zerr)?,
@@ -1961,6 +1962,18 @@ fn write_zip(
     }
     zw.set_raw_comment(oz.comment().into()).map_err(zerr)?;
     Ok(zw.finish().map_err(zerr)?.into_inner())
+}
+
+/// 묶음 `file`에서 이름이 `head`로 시작하는 파일들.
+pub(super) fn files_under(file: &[u8], head: &str) -> Result<Vec<(String, Vec<u8>)>, PreserveError> {
+    let mut z = open_zip(file)?;
+    let names: Vec<String> = (0..z.len()).filter_map(|i| Some(z.by_index_raw(i).ok()?.name().ok()?.into_owned())).filter(|n| n.starts_with(head)).collect();
+    names.into_iter().map(|n| read_entry(&mut z, &n).map(|v| (n, v))).collect()
+}
+
+/// 묶음 `file`에서 `new`의 파일만 갈아 쓴 것.
+pub(super) fn swap_files(file: &[u8], new: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, PreserveError> {
+    write_zip(&mut open_zip(file)?, new, &BTreeSet::new(), &[])
 }
 
 #[cfg(test)]

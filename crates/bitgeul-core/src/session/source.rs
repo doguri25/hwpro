@@ -717,7 +717,7 @@ impl SaveBody {
         let mut beside = md_pics::Beside::default();
         let bytes = match self {
             SaveBody::Hancom(snap) => {
-                let bytes = snap.merged().map_err(|e| {
+                let bytes = snap.merged_and_drawn().map_err(|e| {
                     eprintln!("빛글: {e}");
                     e.reason()
                 })?;

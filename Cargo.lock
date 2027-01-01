@@ -461,6 +461,7 @@ dependencies = [
  "image",
  "libc",
  "pulldown-cmark",
+ "resvg 0.47.0",
  "rhwp",
  "semver",
  "serde",

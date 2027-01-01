@@ -18,6 +18,8 @@ sha2 = "0.11"
 unicode-segmentation = "1"
 # M3c 그림 넣기: 그림 머리(형식·픽셀 크기) 읽기와 화면부가 보내는 base64 풀기. 둘 다 rhwp가 쓰는 판이라 잠금 파일에 있다.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+# 미리보기 그림: 첫 쪽의 SVG를 점으로 그린다. rhwp가 PDF와 그림 때문에 같은 판을 늘 끌어오므로 새로 짓거나 실리는 것이 없다(MIT OR Apache-2.0).
+resvg = { version = "0.47", default-features = false, features = ["text", "raster-images", "system-fonts", "memmap-fonts"] }
 base64 = "0.23"
 # 첫 바퀴 C1 마크다운 원문 지도: 이벤트마다 바이트 범위를 주는 파서(MIT). 실행 파일·HTML 기능은 끄고 GFM 옵션은 코드에서 켠다.
 pulldown-cmark = { version = "0.13.6", default-features = false }

@@ -208,7 +208,7 @@ pub(crate) fn received_sections(base: &PreserveBase, merged: &[u8], r1: &[u8], p
 }
 
 /// 구역마다의 바이트(hwp는 푼 레코드, hwpx는 XML).
-fn bodies(format: BaseFormat, file: &[u8]) -> Option<Vec<Vec<u8>>> {
+pub(super) fn bodies(format: BaseFormat, file: &[u8]) -> Option<Vec<Vec<u8>>> {
     match format {
         BaseFormat::Hwp => {
             let s = cfb_streams(file).ok()?;
