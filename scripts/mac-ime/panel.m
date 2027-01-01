@@ -17,24 +17,26 @@ int main(int argc, const char **argv) {
     w.title = @"probe"; w.releasedWhenClosed = NO;
     [w makeKeyAndOrderFront:nil];
     [app activateIgnoringOtherApps:YES];
-    // 인자가 있으면 그 파일이 생길 때까지 파일 창을 한 번도 부르지 않는다(켠 뒤 묶음이 바뀐 앱).
-    NSString *flag = argc > 1 ? @(argv[1]) : nil;
-    [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *tm) {
-      if (flag && ![NSFileManager.defaultManager fileExistsAtPath:flag]) return;
-      [tm invalidate];
-      @autoreleasepool { ask(@"첫 번째(버림)"); }
-      @autoreleasepool { ask(@"바로 이어 둘째(버림)"); }
-      NSSavePanel *s;
-      NSDate *t = [NSDate date]; s = [NSSavePanel savePanel];
-      printf("  저장 창: %s, %.2f초\n", s ? "있음" : "비어 있음", -t.timeIntervalSinceNow);
-      NSOpenPanel *p = ask(@"띄울 것");
-      if (p) [p beginSheetModalForWindow:w completionHandler:^(NSModalResponse r) {}];
-      dispatch_after(dispatch_time(0, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        printf("  5초 뒤 보임: %s\n", p.visible ? "예" : "아니오"); fflush(stdout);
-        if (flag) system("screencapture -x /tmp/panel-first-after-swap.png");
-        exit(0);
-      });
-    }];
+    // 인자: 기다릴 파일, 깨우는 법(none, wake, hold), 바뀐 뒤 기다릴 초.
+    NSString *flag = @(argv[1]), *how = @(argv[2]); double wait = atof(argv[3]);
+    static id held;
+    dispatch_after(dispatch_time(0, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      if ([how isEqual:@"wake"]) { @autoreleasepool { ask(@"바꾸기 앞에 깨움"); } }
+      if ([how isEqual:@"hold"]) { held = ask(@"바꾸기 앞에 깨워 쥐고 있음"); }
+      if ([how isEqual:@"save"]) { @autoreleasepool { NSSavePanel *s = [NSSavePanel savePanel]; printf("  저장 창으로 깨움: %s\n", s ? "있음" : "비어 있음"); } }
+      [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *tm) {
+        if (![NSFileManager.defaultManager fileExistsAtPath:flag]) return;
+        [tm invalidate];
+        dispatch_after(dispatch_time(0, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+          printf("  바뀐 뒤 %.0f초\n", wait);
+          NSDate *t = [NSDate date]; NSSavePanel *s = [NSSavePanel savePanel];
+          printf("  저장 창: %s, %.2f초\n", s ? "있음" : "비어 있음", -t.timeIntervalSinceNow);
+          NSOpenPanel *p = ask(@"여는 창");
+          if (p) [p beginSheetModalForWindow:w completionHandler:^(NSModalResponse r) {}];
+          dispatch_after(dispatch_time(0, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ printf("  4초 뒤 보임: %s\n", p.visible ? "예" : "아니오"); fflush(stdout); exit(0); });
+        });
+      }];
+    });
     [app run];
   }
 }
