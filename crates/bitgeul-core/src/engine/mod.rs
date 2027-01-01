@@ -1492,7 +1492,8 @@ impl DocEngine {
             DocFormat::Hwpx => BaseFormat::Hwpx,
             DocFormat::Hwp3 | DocFormat::Hml | DocFormat::Markdown | DocFormat::Odt => return Err(EngineError::not_editable()),
         };
-        self.save_slot.first = self.render_svg(0).ok().map(|svg| save::look_hash(&svg));
+        let looks: Option<Vec<_>> = (0..self.page_count().min(2)).map(|p| self.render_svg(p).ok().map(|svg| save::look_hash(&svg))).collect();
+        self.save_slot.first = looks.unwrap_or_default();
         let counts = [NoteKind::Foot, NoteKind::End].map(|kind| (kind, note_make::counts(&self.core, kind)));
         let r0 = base::capture_r0(&mut self.core, self.format)?;
         // 순번 짝을 지을 모형은 단위 안 병합이 켜졌을 때만 센다(꺼졌으면 `Inner`가 생기지 않으니 헛일이다).

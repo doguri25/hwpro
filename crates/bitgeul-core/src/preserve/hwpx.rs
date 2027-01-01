@@ -1964,11 +1964,11 @@ fn write_zip<B: AsRef<[u8]>>(
     Ok(zw.finish().map_err(zerr)?.into_inner())
 }
 
-/// 묶음 `file`에서 이름이 `head`로 시작하는 파일들.
-pub(super) fn files_under(file: &[u8], head: &str) -> Result<Vec<(String, Vec<u8>)>, PreserveError> {
+/// 묶음 `file`에서 이름이 `head`로 시작하는 첫 파일.
+pub(super) fn file_under(file: &[u8], head: &str) -> Result<Option<(String, Vec<u8>)>, PreserveError> {
     let mut z = open_zip(file)?;
-    let names: Vec<String> = (0..z.len()).filter_map(|i| Some(z.by_index_raw(i).ok()?.name().ok()?.into_owned())).filter(|n| n.starts_with(head)).collect();
-    names.into_iter().map(|n| read_entry(&mut z, &n).map(|v| (n, v))).collect()
+    let name = (0..z.len()).filter_map(|i| Some(z.by_index_raw(i).ok()?.name().ok()?.into_owned())).find(|n| n.starts_with(head));
+    name.map(|n| read_entry(&mut z, &n).map(|v| (n, v))).transpose()
 }
 
 /// 묶음 `file`에서 `new`의 파일만 갈아 쓴 것.

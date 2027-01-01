@@ -2,8 +2,9 @@
 //!
 //! - 미리보기의 글과 그림 말고는 묶음의 모든 파일(hwp는 스트림)이 차례와 바이트까지 그대로다. 없던 것이 생기거나 있던 것이 없어지지 않는다.
 //! - 글의 낱말은 모두 지금 구역들의 글에 있다. 구역의 바이트에서 직접 읽은 글이다. 한도(1023자)를 넘지 않는다.
-//! - 그림은 첫 쪽이 그대로면 받은 바이트다. 아니면 받은 것과 형식과 크기가 같고 끝까지 풀리는 다른 그림이다. 받은 것을 읽을 수 없었으면 724×1024의
+//! - 그림은 두기로 했으면 받은 바이트다. 아니면 받은 것과 형식과 크기가 같고 끝까지 풀리는 다른 그림이다. 받은 그림이 그림이 아니었으면 724×1024의
 //!   PNG다.
+//! - 묶음에서 꺼낼 수 없는 글은 받은 바이트 그대로다.
 
 use std::io::{Cursor, Read};
 
@@ -16,8 +17,8 @@ const TEXT: VerifyFailure = VerifyFailure::Preview { what: "글" };
 const PICTURE: VerifyFailure = VerifyFailure::Preview { what: "그림" };
 const REST: VerifyFailure = VerifyFailure::Preview { what: "다른 파일" };
 
-/// 병합본 `before`의 미리보기를 간 것이 `after`인가. `same_page`는 첫 쪽의 모습이 받은 때와 같은가다.
-pub fn verify_preview(format: BaseFormat, before: &[u8], after: &[u8], same_page: bool) -> Result<(), VerifyFailure> {
+/// 병합본 `before`의 미리보기를 간 것이 `after`인가. `kept`는 받은 그림을 그대로 두었는가다.
+pub fn verify_preview(format: BaseFormat, before: &[u8], after: &[u8], kept: bool) -> Result<(), VerifyFailure> {
     let (was, now) = (parts(format, before).ok_or(REST)?, parts(format, after).ok_or(REST)?);
     if was.len() != now.len() {
         return Err(REST);
@@ -27,6 +28,7 @@ pub fn verify_preview(format: BaseFormat, before: &[u8], after: &[u8], same_page
             return Err(REST);
         }
         match a.0.as_str() {
+            "/PrvText" | "Preview/PrvText.txt" if a.1 == b.1 && whole(format, before, i, a).is_none() => {}
             "/PrvText" | "Preview/PrvText.txt" => {
                 let text = whole(format, after, i, b).and_then(|v| decode(format, &v)).ok_or(TEXT)?;
                 let here = bodies(format, after).and_then(|v| v.iter().map(|s| spoken(format, s)).collect::<Option<String>>()).ok_or(TEXT)?;
@@ -36,7 +38,7 @@ pub fn verify_preview(format: BaseFormat, before: &[u8], after: &[u8], same_page
                 }
             }
             n if n == "/PrvImage" || n.starts_with("Preview/PrvImage.") => {
-                let ok = if same_page {
+                let ok = if kept {
                     a.1 == b.1
                 } else {
                     whole(format, before, i, a).zip(whole(format, after, i, b)).is_some_and(|(a, b)| redrawn(&a, &b))

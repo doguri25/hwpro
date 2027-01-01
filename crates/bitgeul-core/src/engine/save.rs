@@ -6,8 +6,8 @@
 //! hwp 내보내기(R1)는 기준보다 뒤에 덧붙은 꼬리 모양 가운데 쓰이지 않는 것을 잠시 뗀 문서로 한다(M3d,
 //! `preserve::shape_use::TrimGuard`). 내보낸 뒤 도로 붙이므로 살아 있는 모형·되돌리기 기록은 그대로다.
 //!
-//! 저장본의 미리보기(글과 첫 쪽의 그림)는 규칙 "미리보기"(`preserve/preview.rs`)로 갈아 쓴다. 첫 쪽이 받은 때와 같은지는 기준을 만들 때 그린 쪽과
-//! 견주어 안다.
+//! 저장본의 미리보기(글과 첫 쪽의 그림)는 규칙 "미리보기"(`preserve/preview.rs`)로 갈아 쓴다. 1·2쪽이 받은 때와 같은지는 기준을 만들 때 그린 쪽과
+//! 견주어 안다. 미리보기는 저장을 막지 않는다.
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -45,7 +45,7 @@ pub struct SaveSnapshot {
     /// 검증용 글자·문단 모양 값(`preserve::format_expect`: 문단마다 한 줄과 범위 밖 참조 수).
     pub shapes: FormatExpect,
     pub format: DocFormat,
-    /// 첫 쪽이 받은 때와 같은가. 시험 저장(`export_for_trial`)이면 모른다.
+    /// 미리보기에 그릴 첫 쪽. 시험 저장(`export_for_trial`)이면 모른다.
     pub first: FirstPage,
     /// 미리보기에 적을 글(`preview::text_of`).
     opening: String,
@@ -84,12 +84,12 @@ impl fmt::Display for Refusal {
 
 /// 저장이 하는 일 가운데 파일을 만지지 않는 두 단계. 저장 스레드와, 용지를 바꾼 뒤의 시험 저장(`page_fit`)이 함께 쓴다.
 impl SaveSnapshot {
-    /// [`Self::body`]의 미리보기를 지금 문서의 것으로 간 것. 첫 쪽이 달라졌으면 그림은 흰 그림이다.
+    /// [`Self::body`]의 미리보기를 지금 문서의 것으로 간 것. 그림은 그리지 않는다: 1·2쪽이 받은 때와 같으면 받은 그림이고 아니면 흰 그림이다.
     pub fn merged(&self) -> Result<Vec<u8>, Refusal> {
         self.previewed(None)
     }
 
-    /// `merged`와 같고, 달라진 첫 쪽을 그려 넣는다(한 장에 0.1초쯤). 파일로 쓸 것에 쓴다.
+    /// `merged`와 같고, 지금 첫 쪽을 그려 넣는다(한 장에 0.1초쯤). 파일로 쓸 것에 쓴다.
     pub fn merged_and_drawn(&self) -> Result<Vec<u8>, Refusal> {
         self.previewed(Some(&self.drawn))
     }
@@ -101,7 +101,7 @@ impl SaveSnapshot {
         }
         // 한/글은 빈 누름틀의 안내문도 적는다. 그것은 저장본을 읽어야 보인다.
         let opening = self.shapes.layout.slots.is_empty().then_some(self.opening.as_str());
-        with_preview(self.base.format, body, opening, &self.first, drawn)
+        Ok(with_preview(self.base.format, body, opening, &self.first, drawn))
     }
 
     /// 병합하고 단위 검사까지 한 병합본. 단위 검사는 단위 안 병합이 고친 곳 밖을 건드리지 않았는지 한 번 더 본다.
@@ -149,30 +149,35 @@ impl SaveSnapshot {
     }
 }
 
-/// 묶음 `body`의 미리보기를 글 `opening`과 첫 쪽 `first`로 갈고 확인한 것(규칙 "미리보기"). `drawn`이 없으면 그림은 흰 그림이다.
+/// 묶음 `body`의 미리보기를 글 `opening`과 첫 쪽 `first`로 갈고 확인한 것(규칙 "미리보기"). `drawn`이 없으면 그림을 그리지 않는다.
 ///
-/// 확인이 글을 받지 않으면 묶음을 읽어 다시 만들고, 그것도 받지 않으면 비운다: 지운 글이 남지 않으면 되므로 저장을 막지 않는다.
-pub(crate) fn with_preview(format: BaseFormat, body: Vec<u8>, opening: Option<&str>, first: &FirstPage, drawn: Option<&Drawn>) -> Result<Vec<u8>, Refusal> {
-    let renew = |text: &str| match preview::renew(format, &body, text, first, drawn).map_err(Refusal::Merge)? {
+/// 미리보기는 저장을 막지 않는다. 확인을 지나지 못하면 글을 묶음에서 읽어 다시 만들고, 다음에는 글을 비우고, 다음에는 그림도 흰 그림으로 한다.
+/// 그것도 안 되면 이미 확인된 `body`를 그대로 쓴다.
+pub(crate) fn with_preview(format: BaseFormat, body: Vec<u8>, opening: Option<&str>, first: &FirstPage, drawn: Option<&Drawn>) -> Vec<u8> {
+    let renew = |text: &str, first: &FirstPage| match preview::renew(format, &body, text, first, drawn).map_err(Refusal::Merge)? {
         Some((new, same)) => preserve::verify_preview(format, &body, &new, same).map(|_| Some(new)).map_err(Refusal::Units),
         None => Ok(None),
     };
-    let mut done = opening.map(renew);
-    for text in [preview::opening_in, |_: &[u8]| Some(preview::BLANK.to_owned())] {
-        if done.as_ref().is_none_or(|d| matches!(d, Err(Refusal::Units(VerifyFailure::Preview { what: "글" })))) {
-            done = text(&body).map(|t| renew(&t)).or(done);
+    let done = opening
+        .and_then(|t| renew(t, first).ok())
+        .or_else(|| preview::opening_in(&body).and_then(|t| renew(&t, first).ok()))
+        .or_else(|| renew(preview::BLANK, first).ok())
+        .map_or_else(|| renew(preview::BLANK, &FirstPage::default()), Ok);
+    match done {
+        Ok(new) => new.unwrap_or(body),
+        Err(e) => {
+            eprintln!("빛글: 미리보기를 갈지 못해 받은 그대로 저장함: {e}");
+            body
         }
     }
-    let new = done.unwrap_or(Ok(None))?;
-    Ok(new.unwrap_or(body))
 }
 
 /// 문서가 저장 사이에 들고 있는 것.
 #[derive(Debug, Default)]
 pub(crate) struct SaveSlot {
     base: Option<Arc<PreserveBase>>,
-    /// 받은 문서의 첫 쪽(SVG의 해시). 그리지 못했으면 없다.
-    pub(super) first: Option<[u8; 32]>,
+    /// 받은 문서의 1쪽과 2쪽(SVG의 해시). 하나라도 그리지 못했으면 비었다.
+    pub(super) first: Vec<[u8; 32]>,
     drawn: Drawn,
 }
 
@@ -190,12 +195,11 @@ impl DocEngine {
     /// 저장 한 벌. 처음이면 R0'로 병합 기준을 만든다.
     pub fn export_for_save(&mut self) -> Result<SaveSnapshot, EngineError> {
         let mut snap = self.export_for_trial()?;
-        let now = self.render_svg(0).ok();
-        snap.first = match now {
-            Some(svg) if self.save_slot.first == Some(look_hash(&svg)) => FirstPage::Same,
-            Some(svg) => FirstPage::Changed(svg),
-            None => FirstPage::Unknown,
-        };
+        let was = self.save_slot.first.clone();
+        let same = !was.is_empty()
+            && was.len() == self.pages.len().min(2)
+            && (0..).zip(&was).all(|(page, hash)| self.render_svg(page).is_ok_and(|svg| look_hash(&svg) == *hash));
+        snap.first = FirstPage { svg: self.render_svg(0).ok(), same };
         Ok(snap)
     }
 
@@ -242,7 +246,7 @@ impl DocEngine {
             pictures: picture_walk(&core),
             shapes,
             format: self.format,
-            first: FirstPage::Unknown,
+            first: FirstPage::default(),
             opening: preview::text_of(core.document()),
             drawn: self.save_slot.drawn.clone(),
         })
