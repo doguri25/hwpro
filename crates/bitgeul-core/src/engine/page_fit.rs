@@ -32,24 +32,26 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
 use rhwp::model::control::Control;
-use rhwp::model::document::Document;
-use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::document::{Document, Section};
+use rhwp::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use rhwp::model::shape::{TextWrap, VertRelTo};
 use rhwp::model::style::ParaShape;
 use rhwp::model::table::{Cell, Table};
 use rhwp::model::Padding;
 use rhwp::DocumentCore;
 
+use super::band::{common, stand_in};
 use super::edit::rhwp_err;
 use super::error::EngineError;
 use super::format::{seg_end, Frame};
+use super::host_row::{around, inline, line_of, ROUNDING};
 use super::journal::Origin;
 use super::save::Refusal;
 use super::slot::{self, Bare, ReceivedLooks};
 use super::table::height::set_total;
 use super::DocEngine;
 use crate::preserve::{look_walk, looks_alike, open_core, PreserveBase, UnitLock, VerifyFailure};
-use crate::protocol::{CellStep, DocFormat, ErrorCode};
+use crate::protocol::{CellStep, DocFormat, ErrorCode, HU_PER_PX};
 
 /// rhwp가 스스로 잰 줄의 표지(줄 속성의 비트 31).
 pub(super) const MADE: u32 = 0x8000_0000;
@@ -403,6 +405,12 @@ fn heights(p: &mut Paragraph, f: &mut impl FnMut(&mut u32)) {
     }
 }
 
+/// `heights` 차례로 적어 둔 높이를 놓는다.
+pub(super) fn put_heights(p: &mut Paragraph, high: &[u32]) {
+    let mut high = high.iter();
+    heights(p, &mut |h| *h = high.next().copied().unwrap_or(*h));
+}
+
 /// 칸 글을 다시 짠 표가 있는가(rhwp가 내보낼 때 높이를 다시 재는 표, `has_reflowed_cell_text`와 같은 판정).
 fn has_reflowed_cells(p: &Paragraph) -> bool {
     let made = |p: &Paragraph| p.layout_space_metrics.iter().zip(&p.line_segs).any(|((at, _), l)| *at == l.text_start);
@@ -443,6 +451,22 @@ fn recompose(core: &mut DocumentCore, section: u32) -> Result<(), EngineError> {
         Ok(r) => r.map(drop).map_err(|e| EngineError::edit_failed(format!("화면 맞추기: {e}"))),
         Err(_) => Err(EngineError::edit_failed("화면 맞추기 중 패닉")),
     }
+}
+
+/// 줄 배치가 적히지 않은 문단 `p`에 저장본을 열 때 놓일 줄. 그 문단만 든 작은 문서를 본문 폭을 바꾸어 다시 접는다. 지금 줄과 다르게 나뉘면(옆의 개체
+/// 따위) `None`.
+pub(super) fn lines_on_open(core: &DocumentCore, s: usize, p: &Paragraph) -> Option<Vec<LineSeg>> {
+    let doc = core.document();
+    let mut section_def = doc.sections.get(s)?.section_def.clone();
+    let right = section_def.page_def.margin_right;
+    section_def.page_def.margin_right = right + HU_PER_PX;
+    let refold = || {
+        let mut small = stand_in(doc, vec![Section { section_def, paragraphs: vec![p.clone()], ..Section::default() }]);
+        small.set_page_def_native(0, &format!("{{\"marginRight\":{right}}}")).ok()?;
+        Some(std::mem::take(&mut small.document_mut().sections.first_mut()?.paragraphs.first_mut()?.line_segs))
+    };
+    let fresh = catch_unwind(AssertUnwindSafe(refold)).ok().flatten()?;
+    (!fresh.is_empty() && p.line_segs.iter().map(|l| l.text_start).eq(fresh.iter().map(|l| l.text_start))).then_some(fresh)
 }
 
 /// 구역의 문단마다(그 문단의 각주까지) 줄의 틀.
@@ -591,10 +615,17 @@ impl DocEngine {
         if changed || !touched.is_empty() {
             recompose(&mut self.core, first)?;
         }
-        match !touched.is_empty() && self.adopt_saved_heights(&base, &touched)? {
-            true => recompose(&mut self.core, first),
-            false => Ok(()),
+        if touched.is_empty() || !self.adopt_saved_heights(&base, &touched)? {
+            return Ok(());
         }
+        recompose(&mut self.core, first)?;
+        if drops {
+            return Ok(());
+        }
+        // 용지로 다시 짜는 것만으로는 눌러 그리던 표를 새 높이로 다시 재지 않는다(`fill_lines`).
+        let mut sections: Vec<u32> = self.adopted.iter().map(|a| a.0).collect();
+        sections.dedup();
+        sections.iter().try_for_each(|s| self.core.refresh_section_native(*s as usize).map_err(rhwp_err("늘인 표 다시 재기")))
     }
 
     /// 줄 배치를 하나도 받지 않은 hwpx 구역(odt와 마크다운도 그렇다)에서, 고치며 생긴 줄을 저장본처럼 비운다. rhwp가 문단을 나누며 잰
@@ -687,7 +718,49 @@ impl DocEngine {
                 self.adopted.push((i, k, old));
             }
         }
+        if self.measured_on_open() {
+            touched.iter().for_each(|&(i, k)| self.fill_lines(i, k));
+        }
         Ok(!self.adopted.is_empty())
+    }
+
+    /// 칸 글을 고친, 글자처럼 놓인 표를 다시 열 때 그 줄이 지닐 높이까지 늘인다. rhwp는 글이 적힌 높이를 조금 넘는 표는 다른 줄의 빈 자리를 빼앗아 적힌
+    /// 높이에 눌러 그리는데, 줄이 적히지 않은 문단의 줄은 누르지 않은 높이로 잰다. 그대로 두면 줄만 자라고 표는 그 안에 눌려 떠 있는다. 저장이 적힌
+    /// 높이를 지키는 표와, 줄을 다른 개체와 나눠 쓰는 표는 둔다.
+    fn fill_lines(&mut self, section: u32, para: u32) {
+        let (s, k) = (section as usize, para as usize);
+        let Some(p) = self.core.document().sections.get(s).and_then(|s| s.paragraphs.get(k)) else { return };
+        let orig = self.orig(section, para);
+        let free = |control: usize, t: &Table| t.caption.is_none() && !orig.is_some_and(|o| self.journal.kept_heights.holds(section, o, control, t));
+        let tables: Vec<usize> = p.controls.iter().enumerate().filter_map(|(c, t)| inline(t).filter(|t| free(c, t)).map(|_| c)).collect();
+        if tables.is_empty() {
+            return;
+        }
+        // 이 배치가 고치지 않은 표의 줄은 앞 배치가 이미 맞추어 두었다.
+        let fresh = self.journal.watch.sees(section, para).then(|| lines_on_open(&self.core, s, p)).flatten();
+        let lines = fresh.as_ref().unwrap_or(&p.line_segs);
+        let rows: Vec<Option<usize>> = (0..p.controls.len()).map(|c| common(&p.controls[c]).filter(|o| o.treat_as_char).and_then(|_| line_of(p, c))).collect();
+        let high = |c: usize| {
+            let t = inline(&p.controls[c])?;
+            let row = rows[c].filter(|r| rows.iter().filter(|x| **x == Some(*r)).count() == 1)?;
+            let high = i64::from(lines.get(row)?.text_height) - around(t);
+            (high > i64::from(t.common.height) + ROUNDING).then_some((c, u32::try_from(high).ok()?))
+        };
+        let grown: Vec<(usize, u32)> = tables.into_iter().filter_map(high).collect();
+        if grown.is_empty() {
+            return;
+        }
+        let Some(p) = self.core.document_mut().sections.get_mut(s).and_then(|s| s.paragraphs.get_mut(k)) else { return };
+        if !self.adopted.iter().any(|(s, p, _)| (*s, *p) == (section, para)) {
+            let mut old = Vec::new();
+            heights(p, &mut |h| old.push(*h));
+            self.adopted.push((section, para, old));
+        }
+        for (c, high) in grown {
+            if let Some(Control::Table(t)) = p.controls.get_mut(c) {
+                t.common.height = high;
+            }
+        }
     }
 
     /// 화면에 옮겨 둔 표 높이를 도로 놓는다(파일 머리 3). 배치를 시작할 때마다 부른다.
@@ -695,8 +768,7 @@ impl DocEngine {
         for (i, k, old) in std::mem::take(&mut self.adopted) {
             let paras = self.core.document_mut().sections.get_mut(i as usize).map(|s| &mut s.paragraphs);
             if let Some(p) = paras.and_then(|v| v.get_mut(k as usize)) {
-                let mut old = old.into_iter();
-                heights(p, &mut |h| *h = old.next().unwrap_or(*h));
+                put_heights(p, &old);
                 self.heights_released = true;
             }
         }

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use rhwp::model::control::Control;
 use rhwp::model::document::{Document, Section};
-use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use rhwp::model::provenance::SourceFormat;
 use rhwp::model::table::{Cell, Table};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
@@ -29,7 +29,7 @@ use super::format::{seg_end, shift_following, Frame};
 use super::journal::{EditJournal, JournalSnapshot, Origin};
 use super::note_make;
 use super::like_saved::{self, Pages};
-use super::page_fit::MADE;
+use super::page_fit::{lines_on_open, put_heights, Adopted, MADE};
 use super::picture::is_picture_cmd;
 use super::seam::Seam;
 use super::spill::{self, Crossed, Spilt};
@@ -82,7 +82,8 @@ fn stood(core: &DocumentCore, section: u32) -> Vec<Stood> {
 }
 
 impl Before {
-    pub(crate) fn of<'a>(core: &DocumentCore, journal: &EditJournal, reach: &[u32], cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
+    /// `adopted`는 다시 접은 구역의 표에 옮겨 둔 높이를 놓기 전의 값이다(`page_fit`).
+    pub(crate) fn of<'a>(core: &DocumentCore, journal: &EditJournal, adopted: &[Adopted], reach: &[u32], cmds: impl IntoIterator<Item = &'a EditCmd> + Clone) -> Before {
         let map = journal.snapshot(reach);
         let flow = reach.iter().filter_map(|s| flow::Kept::of(core, journal, *s, cmds.clone())).collect();
         let pages = Pages::of(core, journal, reach, cmds.clone());
@@ -97,7 +98,7 @@ impl Before {
         let crossed = reach.iter().filter_map(|s| Some(Crossed::of(core, journal, *s, first(*s)?))).collect();
         for pos in cmds.into_iter().map(host_pos) {
             if !rows.iter().rev().any(|r| r.holds(&pos)) {
-                rows.extend(HostRow::of(core, &pos));
+                rows.extend(HostRow::before_batch(core, journal, adopted, &pos));
             }
         }
         let mut sections: Vec<u32> = rows.iter().map(|r| r.section).collect();
@@ -236,10 +237,16 @@ struct Own {
 
 impl Watch {
     /// `at`에 글을 넣거나 거기서 빼는 배치(조합)가 지켜볼 것. `held`는 조합을 시작하기 전의 표들이다.
-    pub(crate) fn at(core: &DocumentCore, at: &TextPos, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>, flow: Option<&flow::Kept>, crossed: Crossed) -> Watch {
-        let row = HostRow::of(core, at).filter(|_| in_table(core, at));
+    /// `row`는 그 표의 지금이다.
+    pub(crate) fn at(core: &DocumentCore, at: &TextPos, row: Option<HostRow>, beside: Option<&Beside>, held: Option<&HostRow>, tall: Option<&Tall>, flow: Option<&flow::Kept>, crossed: Crossed) -> Watch {
+        let row = row.filter(|_| in_table(core, at));
         let bands = beside.and_then(|b| b.watch(core)).into_iter().collect();
         Watch { rows: row.and_then(|r| Seen::of(core, r, held.cloned())).into_iter().collect(), lost: false, bands, marks: Vec::new(), pages: Pages::default(), tall: tall.cloned().into_iter().collect(), own: Own::default(), flow: flow.and_then(|f| f.watch(core)).into_iter().collect(), crossed: vec![crossed] }
+    }
+
+    /// 이 배치가 본문 문단 `para`의 표를 고치는가.
+    pub(super) fn sees(&self, section: u32, para: u32) -> bool {
+        self.rows.iter().any(|r| (r.row.section, r.row.para) == (section, para))
     }
 
     /// 명령을 하기 전에 부른다.
@@ -470,7 +477,7 @@ impl Seen {
 }
 
 /// rhwp가 같다고 보는 두 높이의 차이(HWPUNIT).
-const ROUNDING: i64 = 10;
+pub(super) const ROUNDING: i64 = 10;
 
 /// `p`번 문단이 놓인 쪽의 첫 문단과, 그 쪽에서 자라도 되는 만큼(HWPUNIT). 뒤에 받은 쪽 경계가 없으면 `None`이다.
 ///
@@ -640,7 +647,10 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     // 용지를 바꿔 다시 접은 구역은 `page_fit`이 저장본과 맞춘다. 원본 바이트가 남은 구역은 고친 것이 없다(할 일 없던 명령). 다시 짜면
     // 바이트만 잃어 rhwp가 본문의 자리를 다른 규칙으로 놓는다(`DocEngine::begin_batch`).
     let edited = |s: u32| core.document().sections.get(s as usize).is_some_and(|sec| sec.raw_stream.is_none());
-    watch.rows.retain(|r| !journal.refolded(r.row.section) && edited(r.row.section));
+    watch.rows.retain(|r| edited(r.row.section));
+    let (refolded, rows) = std::mem::take(&mut watch.rows).into_iter().partition(|r| journal.refolded(r.row.section));
+    watch.rows = rows;
+    let refolded = follow_refolded(core, refolded);
     let bands = std::mem::take(&mut watch.bands);
     for band in bands.iter().filter(|b| !journal.refolded(b.section())) {
         match band.settle(core, watch.flow.iter().any(|f| f.section() == band.section())) {
@@ -663,6 +673,10 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     }
     let pages = std::mem::take(&mut watch.pages);
     let mut done = watch.close(core, &mut Ledger(Some(journal)));
+    match refolded {
+        Ok(rows) => watch.rows.extend(rows),
+        Err(e) => done = done.and(Err(e)),
+    }
     let own = std::mem::take(&mut watch.own);
     if done.is_ok() {
         done = keep_beside(core, journal, &bands, &own.paras);
@@ -696,6 +710,17 @@ pub(crate) fn finish(core: &mut DocumentCore, journal: &mut EditJournal) -> Resu
     done
 }
 
+/// 다시 접은 구역의 표들(`rows`)이 놓인 줄과 뒤 문단을 다시 열 때 잴 줄에 맞춘다. 배치 안에서 부른다. 돌려주는 것은 맞춘 뒤의 것이다.
+///
+/// 다시 접은 줄은 모두 rhwp가 잰 것이라 rhwp는 옮기지 않는다. hwpx에는 그 줄이 적히지 않아 다시 열 때 자란 표에 맞춰 놓인다. 그 밖의 문서는
+/// `page_fit`이 줄을 비우므로 옮길 것이 없다. 높이는 `page_fit`이 이미 저장이 적을 것으로 옮겨 두었다.
+fn follow_refolded(core: &mut DocumentCore, rows: Vec<Seen>) -> Result<Vec<Seen>, EngineError> {
+    let mut moved: Vec<u32> = rows.iter().filter(|r| r.row.reopen(core).unwrap_or_else(|| r.row.follow(core))).map(|r| r.row.section).collect();
+    moved.dedup();
+    moved.iter().try_for_each(|s| core.refresh_section_native(*s as usize).map(drop).map_err(rhwp_err("표를 따라 줄 옮기기")))?;
+    Ok(rows.into_iter().filter_map(|r| Seen::of(core, r.row.now(core)?, r.held)).collect())
+}
+
 /// 글자처럼 놓인 표를 품은 최상위 문단 하나의 줄 배치와 표마다의 높이.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HostRow {
@@ -704,7 +729,19 @@ pub(crate) struct HostRow {
     /// 문단의 개체 수.
     controls: usize,
     frame: Frame,
+    /// 줄이 맞춰져 있는 높이.
     tables: Vec<Height>,
+    settled: Settled,
+}
+
+/// 표의 높이를 누가 정하는가.
+#[derive(Debug, Clone, PartialEq)]
+enum Settled {
+    /// 고칠 때마다 여기서 정한다.
+    Here,
+    /// 다시 접은 구역이라 배치를 끝낼 때마다 `page_fit`이 저장이 적을 높이를 옮겨 두고, 배치를 시작할 때 도로 놓는다. 옮기지 않은 표와 칸의
+    /// 높이(옮긴 것이 있을 때만).
+    OnSaving(Option<Vec<u32>>),
 }
 
 /// 문단의 `control`번 표에 적힌 높이. hwp는 개체 머리(`raw`)에도 같은 값이 있다.
@@ -800,7 +837,24 @@ impl HostRow {
     }
 
     fn seen(section: u32, para: u32, p: &Paragraph) -> HostRow {
-        HostRow { section, para, controls: p.controls.len(), frame: Frame::of(p), tables: heights(p) }
+        HostRow { section, para, controls: p.controls.len(), frame: Frame::of(p), tables: heights(p), settled: Settled::Here }
+    }
+
+    /// 배치를 시작하기 전에 본다. 다시 접은 구역에서는 그때의 높이에 줄이 맞아 있다.
+    pub(crate) fn before_batch(core: &DocumentCore, journal: &EditJournal, adopted: &[Adopted], pos: &TextPos) -> Option<HostRow> {
+        let row = HostRow::of(core, pos)?;
+        let settled = match journal.refolded(row.section) {
+            true => Settled::OnSaving(adopted.iter().find(|(s, p, _)| (*s, *p) == (row.section, row.para)).map(|a| a.2.clone())),
+            false => Settled::Here,
+        };
+        Some(HostRow { settled, ..row })
+    }
+
+    /// 배치 안에서 `pos`의 표를 본다. 다시 접은 구역이면 줄이 맞춰져 있는 높이는 배치를 시작하기 전에 본 `stood`의 것이다.
+    pub(crate) fn in_batch(core: &DocumentCore, stood: Option<&HostRow>, pos: &TextPos) -> Option<HostRow> {
+        let row = HostRow::of(core, pos)?;
+        let stood = stood.filter(|s| s.holds(pos) && s.controls == row.controls && s.settled != Settled::Here);
+        Some(stood.map(|s| HostRow { tables: s.tables.clone(), settled: s.settled.clone(), ..row.clone() }).unwrap_or(row))
     }
 
     fn live<'a>(&self, core: &'a DocumentCore) -> Option<&'a Paragraph> {
@@ -814,7 +868,7 @@ impl HostRow {
 
     /// 같은 문단의 지금 값.
     fn now(&self, core: &DocumentCore) -> Option<HostRow> {
-        self.live(core).map(|p| HostRow::seen(self.section, self.para, p))
+        self.live(core).map(|p| HostRow { settled: self.settled.clone(), ..HostRow::seen(self.section, self.para, p) })
     }
 
     /// 본문의 표 `table`이 글자처럼 놓였을 때.
@@ -834,10 +888,35 @@ impl HostRow {
         }
     }
 
+    /// 저장본에 줄이 적히지 않는 문단의 줄을 다시 열 때 잴 높이로 두고 뒤 문단을 민다. 표에 적힌 높이를 따라가는 것([`HostRow::follow`])으로는
+    /// 모자란다: 적힌 높이에 눌러 그리는 표의 줄도 다시 열 때는 누르지 않은 높이로 잰다. 옮긴 것이 있으면 참, 잴 수 없으면 `None`.
+    fn reopen(&self, core: &mut DocumentCore) -> Option<bool> {
+        let live = self.live(core).filter(|p| p.controls.len() == self.controls && unsaved(core.document(), p))?;
+        let fresh = lines_on_open(core, self.section as usize, live)?;
+        let size = |l: &LineSeg| (l.line_height, l.text_height, l.baseline_distance, l.line_spacing);
+        if live.line_segs.iter().map(size).eq(fresh.iter().map(size)) {
+            return Some(false);
+        }
+        let (live, rest) = core.document_mut().sections.get_mut(self.section as usize)?.paragraphs.get_mut(self.para as usize..)?.split_first_mut()?;
+        let was = seg_end(live);
+        let mut by = 0;
+        for (k, (l, new)) in live.line_segs.iter_mut().zip(&fresh).enumerate() {
+            l.vertical_pos += by;
+            if let Some(y) = live.source_line_seg_vertical_pos.as_mut().and_then(|v| v.get_mut(k)) {
+                *y += by;
+            }
+            by += new.line_height + new.line_spacing - l.line_height - l.line_spacing;
+            (l.line_height, l.text_height, l.baseline_distance, l.line_spacing) = size(new);
+        }
+        let n = shift_following(rest, was, seg_end(live));
+        rest[..n].iter_mut().for_each(|p| p.stored_flow_shifted = true);
+        Some(true)
+    }
+
     /// 표의 높이만 바뀌고 표가 놓인 줄은 그대로면 줄과 뒤 문단을 그 높이에 맞춘다. 칸에 그림을 넣거나 그림의 크기를 바꿀 때가 그렇다.
     /// 줄이 표의 높이와 어긋나 있으면 `tac_host_rows`는 그 표를 맞추지 않는다. 받을 때부터 어긋난 줄은 건드리지 않는다. 한 줄에 여럿이
-    /// 놓였으면 가장 높은 것에 맞춘다.
-    fn follow(&self, core: &mut DocumentCore) {
+    /// 놓였으면 가장 높은 것에 맞춘다. 옮긴 것이 있으면 참.
+    fn follow(&self, core: &mut DocumentCore) -> bool {
         // 문단에 개체가 끼거나 빠졌으면 번호로 표를 짝지을 수 없다.
         let same = |p: &Paragraph| p.controls.len() == self.controls;
         let tallest = |p: &Paragraph, row: usize| {
@@ -854,11 +933,11 @@ impl HostRow {
             left.into_iter().map(|(row, band)| (row, band, tallest(p, row) - band)).filter(|m| m.2 != 0).collect::<Vec<_>>()
         };
         if self.live(core).is_none_or(|p| moved(p).is_empty()) {
-            return;
+            return false;
         }
         let sec = core.document_mut().sections.get_mut(self.section as usize);
         let paras = sec.and_then(|s| s.paragraphs.get_mut(self.para as usize..));
-        let Some((live, rest)) = paras.and_then(<[_]>::split_first_mut) else { return };
+        let Some((live, rest)) = paras.and_then(<[_]>::split_first_mut) else { return false };
         let was = seg_end(live);
         for (row, band, delta) in moved(live) {
             let base = i64::from(live.line_segs[row].baseline_distance) * i64::from(band + delta) + i64::from(band) / 2;
@@ -871,6 +950,7 @@ impl HostRow {
         }
         let n = shift_following(rest, was, seg_end(live));
         rest[..n].iter_mut().for_each(|p| p.stored_flow_shifted = true);
+        true
     }
 
     /// 이 문단을 "고친 문단"으로 다시 표시한다. rhwp에서 지워진 표시를 되살리는 공개된 길은 문단을 끼우거나 뺄 때뿐이라 바로 뒤에 빈
@@ -895,7 +975,8 @@ impl HostRow {
     pub(crate) fn put(&self, core: &mut DocumentCore) -> Result<(), EngineError> {
         let (s, p) = (self.section as usize, self.para as usize);
         let live = core.document().sections.get(s).and_then(|sec| sec.paragraphs.get(p)).ok_or_else(EngineError::bad_position)?;
-        if heights(live) == self.tables {
+        // 다시 접은 구역에서는 높이가 배치를 시작할 때 이미 제자리로 갔어도 줄은 자란 표에 맞아 있다.
+        if heights(live) == self.tables && (self.settled == Settled::Here || self.frame.same(live)) {
             return Ok(());
         }
         let sec = core.document_mut().sections.get_mut(s).ok_or_else(EngineError::bad_position)?;
@@ -908,6 +989,9 @@ impl HostRow {
             };
             t.common.height = saved.height;
             t.raw_ctrl_data.clone_from(&saved.raw);
+        }
+        if let Settled::OnSaving(Some(high)) = &self.settled {
+            put_heights(live, high);
         }
         let was = seg_end(live);
         self.frame.put(live);
