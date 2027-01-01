@@ -1,145 +1,21 @@
 name: 맥 한글 입력 기록
 
-# 맥의 진짜 두벌식 입력기가 웹뷰에 글을 넣는 순서를 적는다(scripts/mac-ime). 손으로만 돌린다. 저장소의 비밀은 쓰지 않는다.
+# 이 가지에서만: 맥에서 파일 창을 얻지 못하는 조건을 잰다(scripts/mac-ime/panel.sh). 저장소의 비밀은 쓰지 않는다.
 on:
   workflow_dispatch:
-    inputs:
-      app_ref:
-        description: 비우면 웹뷰의 사건을 적는다. 태그·가지·커밋을 주면 그 소스로 앱을 지어 진짜 앱을 몰고 화면을 찍는다.
-        default: ''
 
 permissions:
   contents: read
 
 jobs:
-  record:
-    name: ${{ matrix.os }}
-    if: ${{ inputs.app_ref == '' }}
+  panel:
+    name: 파일 창 ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15-intel, macos-26-intel, macos-26]
     steps:
       - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      # 앱의 진짜 화면을 크로미움 시험과 같은 길(개발 서버 + vite)로 띄운다.
-      - name: 화면과 개발 서버
-        run: |
-          pnpm -C ui install --frozen-lockfile
-          cargo build -p bitgeul-devserver
-          BITGEUL_DATA_DIR="$RUNNER_TEMP/data" nohup ./target/debug/bitgeul-devserver >"$RUNNER_TEMP/dev.log" 2>&1 &
-          nohup pnpm -C ui dev >"$RUNNER_TEMP/vite.log" 2>&1 &
-          for i in $(seq 60); do curl -sf -o /dev/null http://127.0.0.1:5173/ && break; sleep 1; done
-
-      - name: 입력 기록
-        env:
-          PROBE_APP_URL: http://127.0.0.1:5173/?effects=plain
-        run: scripts/mac-ime/run.sh "$RUNNER_TEMP/ime"
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: mac-ime-${{ matrix.os }}
-          path: ${{ runner.temp }}/ime/*.log
-          retention-days: 14
-
-  app:
-    name: 진짜 앱 ${{ matrix.os }}
-    if: ${{ inputs.app_ref != '' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-26-intel]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.app_ref }}
-          path: app
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: app/ui/pnpm-lock.yaml
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: app
-          key: drive
-
-      # 배포하는 앱은 애플 실리콘뿐이다. 이것은 기계를 바로 얻을 수 있는 인텔 맥에서 화면을 보려고 짓는 것이고 어디에도 올리지 않는다.
-      - name: 앱 짓기
-        id: build
-        working-directory: app
-        env:
-          APPLE_SIGNING_IDENTITY: '-'
-        run: |
-          pnpm -C ui install --frozen-lockfile
-          pnpm tauri build --bundles app
-
-      # 입력기를 바꾸기 앞에 본다. 떨어져도 아래의 입력 장면은 찍는다.
-      - name: 파일 열기
-        run: scripts/mac-ime/open.sh "$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" "$RUNNER_TEMP/open"
-
-      - name: 진짜 앱 몰기
-        if: always() && steps.build.outcome == 'success'
-        run: scripts/mac-ime/drive.sh "$(ls -d app/target/release/bundle/macos/*.app | head -n 1)" "$RUNNER_TEMP/drive"
-
-  # 맥의 CUPS는 SOFTWARE가 없으면 LANG을 보지 않고 시스템 언어로 답한다. 앱이 인쇄 명령에 주는 환경으로 영어가 오는지 본다.
-  print-lang:
-    name: 한국어 맥의 lpstat ${{ matrix.os }}
-    if: ${{ inputs.app_ref == '' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-26-intel, macos-26]
-    steps:
-      - name: 시스템 언어를 한국어로, 시험 프린터 등록, 두 환경의 답 비교
-        run: |
-          set -uo pipefail
-          sudo defaults write /Library/Preferences/.GlobalPreferences AppleLanguages -array ko-KR
-          defaults write -g AppleLanguages -array ko-KR
-          # 받는 곳은 아무도 듣지 않는 주소(버림 포트). 일감은 보내지 않는다.
-          if ! sudo lpadmin -p bitgeul_test -E -v socket://127.0.0.1:9 2>"$RUNNER_TEMP/lpadmin.err"; then
-            echo "프린터를 등록하지 못해 확인을 건너뜁니다: $(cat "$RUNNER_TEMP/lpadmin.err")" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          echo "--- LANG=C lpstat -p -d"
-          env -i PATH="$PATH" HOME="$HOME" LANG=C lpstat -p -d || true
-          echo "--- SOFTWARE= LANG=C lpstat -p -d"
-          out=$(env -i PATH="$PATH" HOME="$HOME" SOFTWARE= LANG=C lpstat -p -d)
-          status=$?
-          printf '%s\n' "$out"
-          sudo lpadmin -x bitgeul_test || true
-          if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^printer '; then
-            echo "::error::SOFTWARE를 비워 두어도 lpstat 답이 'printer '로 시작하지 않습니다"
-            exit 1
-          fi
+      - run: scripts/mac-ime/panel.sh
