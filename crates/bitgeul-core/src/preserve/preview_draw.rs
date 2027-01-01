@@ -80,5 +80,5 @@ pub(super) fn draw(svg: &str, width: u32, height: u32) -> Option<RgbImage> {
     let at = Transform::from_row(sx, 0.0, 0.0, sy, (width as f32 - w * sx) / 2.0, (height as f32 - h * sy) / 2.0);
     resvg::render(&tree, at, &mut canvas.as_mut());
     // 흰 바탕을 다 칠했으니 비치는 점이 없다.
-    RgbImage::from_raw(width, height, canvas.data().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect())
+    RgbImage::from_raw(width, height, canvas.data().as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect())
 }
