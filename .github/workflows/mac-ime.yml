@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel, macos-26]
+        os: [macos-26, macos-15-intel]
     steps:
       - uses: actions/checkout@v4
       - run: scripts/mac-ime/panel.sh

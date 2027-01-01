@@ -12,12 +12,10 @@ make() { # 이름, 서명 인자…
 limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 start=$(date '+%Y-%m-%d %H:%M:%S')
 make hard 1 --options runtime; make soft 1
-echo "== 바로 띄움(강화 런타임)"; limit 200 hard.app/Contents/MacOS/probe; echo "  끝난 값 $?"
-echo "== open으로 띄움(강화 런타임)"; : >a.txt; limit 200 open -n -W --stdout a.txt hard.app; cat a.txt
-echo "== 바로 띄움(강화 런타임 없이)"; limit 200 soft.app/Contents/MacOS/probe; echo "  끝난 값 $?"
-echo "== open으로 띄우고 켠 채로 묶음을 바꿈"; rm -f /tmp/probe-swapped; : >b.txt; open -n --stdout b.txt hard.app --args /tmp/probe-swapped
-sleep 16; mv hard.app old.app; rm -rf old.app; make hard 2 --options runtime; touch /tmp/probe-swapped
-sleep 5; screencapture -x after-swap.png; for i in $(seq 60); do pgrep -x probe >/dev/null || break; sleep 2; done; cat b.txt; pkill -x probe
+echo "== open으로 띄움"; : >a.txt; limit 300 open -n -W --stdout a.txt hard.app; cat a.txt
+echo "== 켠 뒤 한 번도 열지 않은 채 묶음을 바꾸고 처음 엶"; rm -f /tmp/probe-swapped; : >b.txt; open -n --stdout b.txt hard.app --args /tmp/probe-swapped
+sleep 6; mv hard.app old.app; rm -rf old.app; make hard 2 --options runtime; touch /tmp/probe-swapped
+for i in $(seq 150); do pgrep -x probe >/dev/null || break; sleep 2; done; cat b.txt; pkill -x probe
 echo "== 시스템 기록"
 log show --start "$start" --style compact --predicate 'process == "probe" AND (eventMessage CONTAINS[c] "panel" OR eventMessage CONTAINS[c] "view-bridge" OR eventMessage CONTAINS[c] "endpoint")' 2>/dev/null | tail -40 | cut -c1-400
-for f in after-swap.png /tmp/panel-osascript.png; do [ -f "$f" ] || continue; sips -s format jpeg -s formatOptions 45 -Z 900 "$f" --out x.jpg >/dev/null; echo "#### 그림 $(basename "$f" .png).jpg"; base64 -b 1000 -i x.jpg; echo "#### 끝"; done
+for f in /tmp/panel-first-after-swap.png; do [ -f "$f" ] || continue; sips -s format jpeg -s formatOptions 45 -Z 900 "$f" --out x.jpg >/dev/null; echo "#### 그림 $(basename "$f" .png).jpg"; base64 -b 1000 -i x.jpg; echo "#### 끝"; done

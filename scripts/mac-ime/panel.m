@@ -17,26 +17,24 @@ int main(int argc, const char **argv) {
     w.title = @"probe"; w.releasedWhenClosed = NO;
     [w makeKeyAndOrderFront:nil];
     [app activateIgnoringOtherApps:YES];
+    // 인자가 있으면 그 파일이 생길 때까지 파일 창을 한 번도 부르지 않는다(켠 뒤 묶음이 바뀐 앱).
     NSString *flag = argc > 1 ? @(argv[1]) : nil;
-    dispatch_after(dispatch_time(0, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-      __block NSOpenPanel *p = ask(@"첫 번째");
-      dispatch_after(dispatch_time(0, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (!p) p = ask(@"다시");
-        if (p) [p beginSheetModalForWindow:w completionHandler:^(NSModalResponse r) { printf("  닫힘 %ld\n", (long)r); fflush(stdout); }];
-        dispatch_after(dispatch_time(0, 6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-          printf("  6초 뒤 보임: %s, 시트 %s\n", p.visible ? "예" : "아니오", w.attachedSheet ? "있음" : "없음"); fflush(stdout);
-          if (p) [w endSheet:p returnCode:NSModalResponseCancel];
-          if (!flag) exit(0);
-          [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *tm) {
-            if (![NSFileManager.defaultManager fileExistsAtPath:flag]) return;
-            [tm invalidate];
-            if (!ask(@"앱 묶음을 바꾼 뒤")) { sleep(3); ask(@"바꾼 뒤 다시"); }
-            NSTask *o = [NSTask launchedTaskWithLaunchPath:@"/usr/bin/osascript" arguments:@[ @"-e", @"with timeout of 8 seconds", @"-e", @"POSIX path of (choose file with prompt \"probe\")", @"-e", @"end timeout" ]];
-            dispatch_after(dispatch_time(0, 7 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ system("screencapture -x /tmp/panel-osascript.png"); [o terminate]; exit(0); });
-          }];
-        });
+    [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *tm) {
+      if (flag && ![NSFileManager.defaultManager fileExistsAtPath:flag]) return;
+      [tm invalidate];
+      @autoreleasepool { ask(@"첫 번째(버림)"); }
+      @autoreleasepool { ask(@"바로 이어 둘째(버림)"); }
+      NSSavePanel *s;
+      NSDate *t = [NSDate date]; s = [NSSavePanel savePanel];
+      printf("  저장 창: %s, %.2f초\n", s ? "있음" : "비어 있음", -t.timeIntervalSinceNow);
+      NSOpenPanel *p = ask(@"띄울 것");
+      if (p) [p beginSheetModalForWindow:w completionHandler:^(NSModalResponse r) {}];
+      dispatch_after(dispatch_time(0, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        printf("  5초 뒤 보임: %s\n", p.visible ? "예" : "아니오"); fflush(stdout);
+        if (flag) system("screencapture -x /tmp/panel-first-after-swap.png");
+        exit(0);
       });
-    });
+    }];
     [app run];
   }
 }
