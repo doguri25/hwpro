@@ -77,8 +77,62 @@ mod owner {
     }
 }
 
-/// 파일 창을 앱의 창에 붙여 띄우고 답을 기다린다. 붙이지 않으면 우분투에서 앱의 창 뒤로 숨을 수 있다.
-pub fn ask<T>(app: &AppHandle, show: impl FnOnce(FileDialogBuilder<Wry>) -> T) -> T {
+/// 맥에 파일 창을 하나 달라고 해 보고 버린다. 주 스레드가 답할 때까지 `wait`만 기다리며, 창을 받았으면 참.
+///
+/// 파일 창은 앱 밖의 일꾼(`com.apple.appkit.xpc.openAndSavePanelService`)이 그린다. 일꾼을 못 만나면 `+[NSOpenPanel openPanel]`이
+/// 빈 값을 주는데, rfd(0.18)와 objc2-app-kit(0.3.2)은 빈 값이 없다고 보아 주 스레드에서 패닉하고 앱이 꺼진다. 맥 15와 26에서 잰 것:
+/// - 일꾼은 앱이 파일 창을 처음 부를 때 나서고, 60초 안에 나서지 않으면 빈 값이다(느린 기계).
+/// - 일꾼이 나서기 앞에 켜 둔 앱의 묶음이 바뀌면(업데이트) 끌 때까지 빈 값이다. 먼저 나서 있으면 바뀐 뒤에도 된다.
+#[cfg(target_os = "macos")]
+fn try_panel(app: &AppHandle, save: bool, wait: std::time::Duration) -> bool {
+    use objc2::rc::{autoreleasepool, Retained};
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let asked = app.run_on_main_thread(move || {
+        let given = autoreleasepool(|_| {
+            // SAFETY: 주 스레드에서, 인자 없는 두 클래스 메서드를 부른다. 빈 값도 받는다.
+            let panel: Option<Retained<AnyObject>> = unsafe {
+                if save {
+                    msg_send![class!(NSSavePanel), savePanel]
+                } else {
+                    msg_send![class!(NSOpenPanel), openPanel]
+                }
+            };
+            panel.is_some()
+        });
+        let _ = tx.send(given);
+    });
+    asked.is_ok() && rx.recv_timeout(wait).unwrap_or(false)
+}
+
+/// 맥이 파일 창을 내주는가. 띄우기 앞에 본다.
+#[cfg(target_os = "macos")]
+fn panel_given(app: &AppHandle, save: bool) -> bool {
+    try_panel(app, save, std::time::Duration::from_secs(120))
+}
+
+/// 켜 둔 앱을 새 판으로 바꾸기 앞에 파일 창의 일꾼을 깨운다. 바꾼 뒤에도 이름 없는 문서를 저장할 자리를 물어야 한다.
+#[cfg(target_os = "macos")]
+pub fn wake_panels(app: &AppHandle) {
+    if !try_panel(app, true, std::time::Duration::from_secs(20)) {
+        eprintln!("빛글: 바꾸기 앞에 맥의 파일 창을 깨우지 못함");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn panel_given(_app: &AppHandle, _save: bool) -> bool {
+    true
+}
+
+/// 여는 창을 띄우고 답을 기다린다. 맥이 창을 내주지 않으면 `NO_FILE_PANEL`.
+pub fn ask<T>(app: &AppHandle, show: impl FnOnce(FileDialogBuilder<Wry>) -> T) -> Result<T, CmdError> {
+    ask_with(app, false, show)
+}
+
+/// 파일 창을 앱의 창에 붙여 띄운다. 붙이지 않으면 우분투에서 앱의 창 뒤로 숨을 수 있다.
+fn ask_with<T>(app: &AppHandle, save: bool, show: impl FnOnce(FileDialogBuilder<Wry>) -> T) -> Result<T, CmdError> {
     struct Down;
     impl Drop for Down {
         fn drop(&mut self) {
@@ -87,26 +141,29 @@ pub fn ask<T>(app: &AppHandle, show: impl FnOnce(FileDialogBuilder<Wry>) -> T) -
     }
     ASKING.fetch_add(1, Ordering::SeqCst);
     let _down = Down;
+    if !panel_given(app, save) {
+        return Err(CmdError::new(ErrorCode::NoFilePanel));
+    }
     let dialog = app.dialog().file();
     let main = app.get_webview_window("main");
     #[cfg(target_os = "linux")]
     let main = main.map(Owner);
-    show(match main {
+    Ok(show(match main {
         Some(w) => dialog.set_parent(&w),
         None => dialog,
-    })
+    }))
 }
 
 /// 저장할 자리를 묻는다(`dir`에서 시작하고 이름 `name`을 채워 둔다). 취소하면 `None`.
 pub fn ask_save(app: &AppHandle, label: &str, exts: &[&str], name: String, dir: Option<PathBuf>) -> Result<Option<PathBuf>, CmdError> {
-    let picked = ask(app, |d| {
+    let picked = ask_with(app, true, |d| {
         let d = d.add_filter(label, exts).set_file_name(name);
         match dir {
             Some(dir) => d.set_directory(dir),
             None => d,
         }
         .blocking_save_file()
-    });
+    })?;
     picked.map(|p| p.into_path().map_err(|_| CmdError::new(ErrorCode::WriteFailed))).transpose()
 }
 
@@ -136,16 +193,16 @@ pub async fn open_dialog(
 ) -> Result<Vec<DocSummary>, CmdError> {
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let picked = ask(&app, |d| filtered(d, "문서", &["hwp", "hwpx", "hml", "md", "markdown", "odt"]).blocking_pick_files());
+        let picked = ask(&app, |d| filtered(d, "문서", &["hwp", "hwpx", "hml", "md", "markdown", "odt"]).blocking_pick_files())?;
         let paths: Vec<PathBuf> = picked
             .unwrap_or_default()
             .into_iter()
             .filter_map(|f| f.into_path().ok())
             .collect();
-        open_paths_in_core(&core, &paths)
+        Ok(open_paths_in_core(&core, &paths))
     })
     .await
-    .map_err(|_| CmdError::new(ErrorCode::EngineGone))
+    .unwrap_or_else(|_| Err(CmdError::new(ErrorCode::EngineGone)))
 }
 
 /// 저장 대화 상자의 확장자 필터. 지금 이름의 확장자가 마크다운·ODT면 그 형식만 보이게 한다

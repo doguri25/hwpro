@@ -20,8 +20,8 @@ shot() {
   screencapture -x "$f.png" && sips -s format jpeg -s formatOptions 45 -Z 1000 "$f.png" --out "$f.jpg" >/dev/null
 }
 sheets() { tell 'return count of sheets of window 1'; }
-# 파일 창이 하나 뜨거나(1) 없어질 때까지(0) 10초 기다린다.
-until_sheets() { local i; for i in $(seq 40); do [ "$(sheets)" = "$1" ] && return 0; sleep 0.25; done; return 1; }
+# 파일 창이 하나 뜨거나(1) 없어질 때까지(0) 기다린다($2초, 없으면 10초).
+until_sheets() { local end=$((SECONDS + ${2:-10})); while [ $SECONDS -lt $end ]; do [ "$(sheets)" = "$1" ] && return 0; sleep 0.25; done; return 1; }
 # 웹뷰 안에서 이름이 같은 것을 찾는다: $1은 할 일(press, count), $2는 읽어 주는 이름의 앞부분.
 web() {
   osascript -l JavaScript - "$1" "$2" <<'JS' 2>&1
@@ -50,7 +50,8 @@ function run([what, label]) {
 }
 JS
 }
-tabs() { echo "$(web count one.md) $(web count two.md)"; }
+# 문서마다 그 이름의 탭이 있는지(1, 0). 탭 하나에 이름으로 시작하는 단추가 둘이다(탭과 닫기).
+tabs() { local n out=""; for n in one.md two.md; do [ "$(web count $n)" -gt 0 ] 2>/dev/null && out="$out 1" || out="$out 0"; done; echo "${out# }"; }
 until_tabs() { local i now; for i in $(seq 12); do now="$(tabs)"; [ "$now" = "$1" ] && return 0; sleep 0.5; done; echo "  지금: $now"; return 1; }
 # 파일 창에서 경로를 적어 고른다.
 choose() {
@@ -73,8 +74,16 @@ echo "파일 메뉴: $file"
 case "$file" in *"새 문서"*"열기…"*"최근 문서…"*"저장"*"인쇄…"*) ok "파일 메뉴에 열기가 있음" ;; *) bad "파일 메뉴가 다름" ;; esac
 shot welcome
 
-tell 'click menu item "열기…" of menu 1 of menu bar item "파일" of menu bar 1' >/dev/null
-if until_sheets 1; then ok "메뉴의 열기가 파일 창을 띄움"; else bad "메뉴의 열기가 파일 창을 띄우지 않음: $(sheets)"; fi
+# 파일 창을 그리는 시스템 일꾼은 느린 기계에서 늦게 나선다. 맥은 60초까지 기다리다 창을 내주지 않는다(그동안 앱은 멈춰 있다).
+# 그때 앱은 꺼지지 않고 까닭을 말해야 한다. 일꾼이 나선 뒤에는 되므로 세 번까지 해 본다.
+got=0
+for try in 1 2 3; do
+  tell 'click menu item "열기…" of menu 1 of menu bar item "파일" of menu bar 1' >/dev/null
+  if until_sheets 1 75; then got=1; break; fi
+  shot "no-panel-$try"
+  if kill -0 $pid 2>/dev/null; then ok "파일 창을 얻지 못해도 앱이 살아 있음($try번째)"; else bad "파일 창을 얻지 못하자 앱이 꺼짐"; break; fi
+done
+if [ $got = 1 ]; then ok "메뉴의 열기가 파일 창을 띄움"; else bad "메뉴의 열기가 파일 창을 띄우지 않음: $(sheets)"; fi
 shot menu-panel
 choose "$docs/one.md"
 if until_sheets 0 && until_tabs "1 0"; then ok "고른 파일이 탭으로 열림"; else bad "고른 파일이 열리지 않음"; fi
@@ -89,6 +98,7 @@ if until_sheets 0 && until_tabs "1 0"; then ok "파일 창에서 누른 Cmd+W와
 
 tell 'keystroke "o" using command down' >/dev/null
 if until_sheets 1; then ok "Cmd+O가 파일 창을 띄움"; else bad "Cmd+O가 파일 창을 띄우지 않음"; fi
+sleep 2 # 막 나타난 파일 창은 글쇠를 아직 받지 않는다.
 tell 'key code 53' >/dev/null
 until_sheets 0 || bad "Esc로 파일 창이 닫히지 않음"
 sleep 3

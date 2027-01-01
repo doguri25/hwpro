@@ -228,11 +228,14 @@ pub enum ErrorCode {
     NoHeadings,
     /// 새로 고칠 차례가 문서에 없음.
     NoToc,
+    // 파일 창
+    /// 맥이 여는 창이나 저장 창을 내주지 않음(`openPanel`이 비어 옴).
+    NoFilePanel,
 }
 
 impl ErrorCode {
     /// 모든 오류 코드, 선언 순서. 계약 파일(`tests/contract/error_codes.json`)이 이 순서를 쓴다.
-    pub const ALL: [ErrorCode; 91] = [
+    pub const ALL: [ErrorCode; 92] = [
         ErrorCode::NotFound,
         ErrorCode::ReadFailed,
         ErrorCode::TooLarge,
@@ -324,6 +327,7 @@ impl ErrorCode {
         ErrorCode::MdPictureUnsaved,
         ErrorCode::NoHeadings,
         ErrorCode::NoToc,
+        ErrorCode::NoFilePanel,
     ];
 
     /// 선언 순번. 코드를 더하면 이 `match`가 컴파일되지 않아 `ALL`을 함께 고치게 된다.
@@ -420,6 +424,7 @@ impl ErrorCode {
             ErrorCode::MdPictureUnsaved => 88,
             ErrorCode::NoHeadings => 89,
             ErrorCode::NoToc => 90,
+            ErrorCode::NoFilePanel => 91,
         }
     }
 }
@@ -645,6 +650,9 @@ impl CmdError {
                 "차례에 담을 제목이 없습니다. 제목 문단에 '개요 1' 같은 개요 스타일을 먼저 입혀 주세요."
             }
             ErrorCode::NoToc => "새로 고칠 차례가 없습니다. 차례를 넣을 자리에서 /차례를 입력해 주세요.",
+            ErrorCode::NoFilePanel => {
+                "맥이 파일 창을 띄우지 못했습니다. 잠시 뒤 다시 해 보고, 그래도 안 되면 빛글을 껐다 켜 주세요. 문서는 이 창에 끌어다 놓아도 열립니다."
+            }
             ErrorCode::BadArgs | ErrorCode::UnknownCommand | ErrorCode::Forbidden => {
                 let name = serde_json::to_value(code)
                     .ok()

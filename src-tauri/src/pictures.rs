@@ -143,7 +143,7 @@ pub async fn picture_dialog(
     tauri::async_runtime::spawn_blocking(move || {
         // 닫힌 문서에서 창을 띄우지 않는다.
         core.docs.status(&doc_id).map_err(CmdError::new)?;
-        let picked = ask(&app, |d| filtered(d, "그림", &PICKABLE).blocking_pick_files());
+        let picked = ask(&app, |d| filtered(d, "그림", &PICKABLE).blocking_pick_files())?;
         let paths: Vec<PathBuf> =
             picked.unwrap_or_default().into_iter().filter_map(|f| f.into_path().ok()).collect();
         if paths.is_empty() {
