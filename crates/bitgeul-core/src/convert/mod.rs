@@ -243,14 +243,14 @@ fn shown(s: &Shown) -> Result<Converted, EngineError> {
     if dead > 0 {
         notes.push(ConvertNote::Flat { what: ConvertThing::Link, count: dead });
     }
-    Ok(Converted { to: DocFormat::Hwpx, bytes: previewed(now, made.bytes)?, pictures: Vec::new(), notes })
+    Ok(Converted { to: DocFormat::Hwpx, bytes: previewed(now, made.bytes), pictures: Vec::new(), notes })
 }
 
 /// 바꾼 파일 `bytes`의 미리보기를 그것을 연 `now`의 글과 첫 쪽으로 간 것. rhwp가 넣는 것은 빈 문서의 것이거나 받은 파일의 것이다.
-fn previewed(mut now: DocEngine, bytes: Vec<u8>) -> Result<Vec<u8>, EngineError> {
+fn previewed(mut now: DocEngine, bytes: Vec<u8>) -> Vec<u8> {
     let format = if now.format() == DocFormat::Hwpx { BaseFormat::Hwpx } else { BaseFormat::Hwp };
-    let first = now.render_svg(0).map_or(FirstPage::Unknown, FirstPage::Changed);
-    with_preview(format, bytes, None, &first, Some(&Default::default())).map_err(|e| EngineError::new(ErrorCode::ConvertFailed, format!("미리보기: {e}")))
+    let first = FirstPage { svg: now.render_svg(0).ok(), same: false };
+    with_preview(format, bytes, None, &first, Some(&Default::default()))
 }
 
 /// odt에서 화면에 보이지 않아 hwpx로 가지 못하는 것.
@@ -320,7 +320,7 @@ pub fn exchange(bytes: &[u8], to: DocFormat) -> Result<Converted, EngineError> {
     let left = left_behind(bytes, &out);
     let at = notes.iter().position(|n| !matches!(n, ConvertNote::Text { .. } | ConvertNote::Lost { .. })).unwrap_or(notes.len());
     notes.splice(at..at, left.into_iter().map(|what| ConvertNote::Dropped { what }));
-    Ok(Converted { to, bytes: previewed(now, out)?, pictures: Vec::new(), notes })
+    Ok(Converted { to, bytes: previewed(now, out), pictures: Vec::new(), notes })
 }
 
 /// 한글 문서를 마크다운으로 적는다.

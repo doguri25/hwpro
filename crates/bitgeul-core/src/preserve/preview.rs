@@ -1,12 +1,15 @@
 //! 규칙 "미리보기": 고친 문서의 미리보기 글과 그림을 지금 문서의 것으로 갈아 쓴다.
 //!
 //! 한/글은 저장할 때마다 문서 첫머리의 글(hwp `PrvText`, hwpx `Preview/PrvText.txt`)과 첫 쪽의 그림(`PrvImage`)을 새로 만든다. 받은 것을 그대로 두면
-//! 사용자가 지운 글과 사진이 거기 남는다. 그래서 병합본이 받은 바이트와 다르면 글은 늘 다시 만들고, 그림은 첫 쪽의 모습이 받은 때와 달라졌으면
-//! 다시 그린다. 병합과 그 단위 검사(`unit_check`)가 끝난 병합본에서 이 둘만 바꾸므로 그 검사는 전과 같고, 바꾼 것은 `preview_check`가 따로 본다.
+//! 사용자가 지운 글과 사진이 거기 남는다. 그래서 병합본이 받은 바이트와 다르면 글은 늘 다시 만들고 그림은 늘 다시 그린다. 병합과 그 단위
+//! 검사(`unit_check`)가 끝난 병합본에서 이 둘만 바꾸므로 그 검사는 전과 같고, 바꾼 것은 `preview_check`가 따로 본다.
 //!
 //! - 받은 문서에 없는 것은 만들지 않는다.
 //! - 글은 지금 문서에서 만든다. 꼴은 한/글이 저장한 문서와 견주어 정했다([`text_of`]).
-//! - 그림은 받은 형식과 크기를 지킨다([`Frame`]). 그릴 수 없으면 흰 그림이다.
+//! - 그림은 받은 형식과 크기를 지킨다([`Frame`]). 그리지 못했으면 흰 그림이다. 1·2쪽이 모두 받은 때와 같으면 그때만 받은 그림을 둔다(쪽 나누기가
+//!   한/글과 달라 우리 2쪽에 있는 것이 그림에 보일 수 있다).
+//! - 첫 쪽이 그대로여도 그린다. 받은 그림이 이미 낡았을 수 있다: 예전 판이 고친 파일의 그림에는 그때 지운 것이 있다.
+//! - 읽을 수 없는 것은 그대로 둔다. 미리보기는 저장을 막지 않는다.
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
@@ -26,14 +29,13 @@ use super::{hwpx, preview_draw, BaseFormat, PreserveError};
 /// 글의 한도(UTF-16). 넘치면 여기서 자르고, 칸 안에서 잘렸으면 `>` 하나로 닫는다.
 const LIMIT: usize = 1022;
 
-/// 첫 쪽의 모습이 받은 때와 같은가.
+/// 미리보기에 그릴 첫 쪽.
 #[derive(Debug, Clone, Default)]
-pub enum FirstPage {
-    Same,
-    /// 달라졌거나 모른다. 지금 모습의 SVG(그리지 못했으면 `None`).
-    #[default]
-    Unknown,
-    Changed(Arc<str>),
+pub struct FirstPage {
+    /// 지금 첫 쪽의 SVG. 만들지 못했으면 없다.
+    pub svg: Option<Arc<str>>,
+    /// 1쪽과 2쪽이 모두 받은 때와 같은가. 그러면 그리지 못했을 때 받은 그림을 둔다.
+    pub same: bool,
 }
 
 /// 문서가 들고 있는, 마지막으로 그린 그림. 첫 쪽이 그대로인 다음 저장은 다시 그리지 않는다.
@@ -119,7 +121,7 @@ fn hold(last: &Drawn) -> MutexGuard<'_, Drawing> {
 }
 
 /// 병합본 `merged`의 미리보기를 글 `text`와 첫 쪽 `first`로 갈아 쓴 것과, 받은 그림을 그대로 두었는가. 바꿀 것이 없으면 `None`. `last`가 없으면 그림을
-/// 그리지 않고 흰 그림을 넣는다.
+/// 그리지 않는다.
 pub(crate) fn renew(format: BaseFormat, merged: &[u8], text: &str, first: &FirstPage, last: Option<&Drawn>) -> Result<Option<(Vec<u8>, bool)>, PreserveError> {
     let mut new = BTreeMap::new();
     let (held_text, held_picture) = read(format, merged)?;
@@ -132,16 +134,13 @@ pub(crate) fn renew(format: BaseFormat, merged: &[u8], text: &str, first: &First
             new.insert(name, bytes);
         }
     }
-    let mut same = matches!(first, FirstPage::Same);
-    if let Some((name, old)) = held_picture.filter(|_| !same) {
+    let mut kept = true;
+    if let Some((name, old)) = held_picture {
         let frame = Frame::of(&old);
-        let drawn = match (first, last) {
-            (FirstPage::Changed(svg), Some(last)) => frame.drawn(svg, last, preview_draw::WAIT),
-            _ => None,
-        };
+        let drawn = first.svg.as_ref().zip(last).and_then(|(svg, last)| frame.drawn(svg, last, preview_draw::WAIT));
         // 보이지 않는 것만 고쳤으면 우리가 그려 둔 그림과 같다.
-        same = drawn.as_ref() == Some(&old);
-        if !same {
+        kept = drawn.as_ref().map_or(first.same, |d| *d == old);
+        if !kept {
             new.insert(name, drawn.or_else(|| frame.white()).ok_or_else(|| PreserveError::Parse("미리보기 그림 쓰기".into()))?);
         }
     }
@@ -152,7 +151,7 @@ pub(crate) fn renew(format: BaseFormat, merged: &[u8], text: &str, first: &First
         BaseFormat::Hwp => swap_streams(merged, &new).map_err(|e| PreserveError::Parse(format!("미리보기 쓰기: {e}"))),
         BaseFormat::Hwpx => hwpx::swap_files(merged, &new),
     }
-    .map(|file| Some((file, same)))
+    .map(|file| Some((file, kept)))
 }
 
 /// 묶음 `file`을 읽어 만든 글([`text_of`]).
@@ -165,12 +164,16 @@ pub(crate) const BLANK: &str = "\r\n";
 
 type Part = Option<(String, Vec<u8>)>;
 
-/// 묶음이 가진 미리보기 글과 그림(이름, 바이트).
+/// 묶음이 가진 미리보기 글과 그림(이름, 바이트). 읽을 수 없는 것은 없는 것으로 본다.
 fn read(format: BaseFormat, file: &[u8]) -> Result<(Part, Part), PreserveError> {
+    let held = |part: Result<Part, PreserveError>| {
+        part.unwrap_or_else(|e| {
+            eprintln!("빛글: 미리보기를 읽지 못해 받은 그대로 둠: {e}");
+            None
+        })
+    };
     if format == BaseFormat::Hwpx {
-        let mut found = hwpx::files_under(file, "Preview/")?;
-        let mut take = |head: &str| found.iter().position(|(n, _)| n.starts_with(head)).map(|i| found.swap_remove(i));
-        return Ok((take("Preview/PrvText."), take("Preview/PrvImage.")));
+        return Ok((held(hwpx::file_under(file, "Preview/PrvText.")), held(hwpx::file_under(file, "Preview/PrvImage."))));
     }
     let io = |e: std::io::Error| PreserveError::Parse(format!("미리보기 읽기: {e}"));
     let mut c = cfb::CompoundFile::open(Cursor::new(file)).map_err(io)?;
@@ -182,7 +185,7 @@ fn read(format: BaseFormat, file: &[u8]) -> Result<(Part, Part), PreserveError> 
         c.open_stream(name).and_then(|mut s| s.read_to_end(&mut v)).map_err(io)?;
         Ok(Some((name.to_owned(), v)))
     };
-    Ok((take("/PrvText")?, take("/PrvImage")?))
+    Ok((held(take("/PrvText")), held(take("/PrvImage"))))
 }
 
 /// 스트림을 갈아 쓴다. 옛 바이트는 먼저 0으로 덮는다: 그러지 않으면 파일의 빈 자리에 남는다.
@@ -351,5 +354,22 @@ mod tests {
         let p = image::load_from_memory(&bytes).unwrap().to_rgb8();
         assert_eq!((p.dimensions(), p.get_pixel(9, 9).0), ((724, 1024), [255, 0, 0]));
         assert!(draw(Duration::ZERO) == Some(bytes), "그려 둔 것을 쓴다");
+
+        // 늦은 그림 대신 1·2쪽이 그대로면 받은 그림을, 아니면 흰 그림을 넣는다.
+        *hold(&last) = Drawing::Busy;
+        for hwpx in [false, true] {
+            let format = if hwpx { BaseFormat::Hwpx } else { BaseFormat::Hwp };
+            let b = if hwpx { crate::testkit::hwpx_fixture(1) } else { crate::testkit::hwp_fixture(1) };
+            let picture = |b: &[u8]| read(format, b).unwrap().1.unwrap();
+            let (name, _) = picture(&b);
+            let new = BTreeMap::from([(name, crate::testkit::png_bytes(72, 102))]);
+            let b = if hwpx { hwpx::swap_files(&b, &new).unwrap() } else { swap_streams(&b, &new).unwrap() };
+            let late = |same| renew(format, &b, "새 글", &FirstPage { svg: Some(svg.clone()), same }, Some(&last)).unwrap().unwrap();
+            let (file, kept) = late(true);
+            assert!(kept && picture(&file) == picture(&b), "hwpx={hwpx}");
+            let (file, kept) = late(false);
+            let white = image::load_from_memory(&picture(&file).1).unwrap().to_rgb8();
+            assert!(!kept && white.dimensions() == (72, 102) && white.pixels().all(|p| p.0 == [255; 3]), "hwpx={hwpx}");
+        }
     }
 }

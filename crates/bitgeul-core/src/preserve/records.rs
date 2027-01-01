@@ -132,10 +132,15 @@ pub fn cfb_streams(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, PreserveEr
         c.walk().filter(|e| e.is_stream()).map(|e| e.path().to_path_buf()).collect();
     let mut out = BTreeMap::new();
     for p in paths {
-        let mut s = c.open_stream(&p).map_err(|e| parse_err(format!("CFB 스트림 열기: {e}")))?;
+        let name = p.to_string_lossy().replace('\\', "/");
         let mut v = Vec::new();
-        s.read_to_end(&mut v).map_err(|e| parse_err(format!("CFB 스트림 읽기: {e}")))?;
-        out.insert(p.to_string_lossy().replace('\\', "/"), v);
+        let opened = c.open_stream(&p).map_err(|e| parse_err(format!("CFB 스트림 열기: {e}")));
+        match opened.and_then(|mut s| s.read_to_end(&mut v).map_err(|e| parse_err(format!("CFB 스트림 읽기: {e}")))) {
+            // 미리보기는 저장을 막지 않는다. 읽을 수 없으면 없는 것으로 본다.
+            Err(_) if matches!(&*name, "/PrvText" | "/PrvImage") => continue,
+            read => read?,
+        };
+        out.insert(name, v);
     }
     Ok(out)
 }
