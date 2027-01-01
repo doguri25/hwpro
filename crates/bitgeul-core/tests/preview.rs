@@ -198,6 +198,8 @@ fn any_edit_redraws_the_picture() {
     for hwpx in [false, true] {
         let pic = png_bytes(724, 1024);
         let mut e = DocEngine::open(&received(hwpx, &pic)).unwrap();
+        // 한글 글꼴이 없는 기계에서는 한글이 그려지지 않는다.
+        typed(&mut e, 0, &"HWPX ".repeat(12));
         let end = last(&e);
         let name = e.put_picture(png_bytes(60, 40)).unwrap().name;
         apply(&mut e, EditCmd::InsertPicture { at: at(end, 0), name, width: Some(6_000), height: Some(4_000), placement: Placement::Inline });
@@ -437,8 +439,10 @@ fn the_first_page_is_drawn() {
             (ink(&out), ink(&snap.merged().unwrap()))
         };
         wipe(&mut e);
+        // 한글 글꼴이 없는 기계에서는 한글이 그려지지 않는다.
+        typed(&mut e, 0, &"HWPX ".repeat(12));
         let (some, none) = drawn(&mut e);
-        typed(&mut e, 0, &"가나다라마바사".repeat(4));
+        typed(&mut e, 0, &"HWPX ".repeat(12));
         let (more, _) = drawn(&mut e);
         assert!(some > 500 && none == 0 && more > some + 200, "hwpx={hwpx}: {some} {none} {more}");
     }
