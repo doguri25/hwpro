@@ -8,6 +8,9 @@
 //!   외곽선·그림자만 받는다(없으면 그리지 않는다는 뜻뿐이다). 그때는 R1의 자식이 통째로 있어야 한다.
 //! - 늘어난 탭(`tabPr`)은 O와 견주지 않고 R1의 것과 통째로 같아야 한다. 늘어난 것 가운데 끝의 탭은 늘어난
 //!   문단 모양이 가리킨다.
+//! - 문단 모양에 바로 든 여백의 값을 O가 `hc`가 아닌 접두어로 적었으면("읽히지 않는 여백": 한/글과 rhwp는 그 접두어만 읽는다) 그 여백은
+//!   값마다 견주지 않는다. R0'에서 R1로 바뀌지 않았으면 O의 글과 바이트까지 같고, 바뀌었으면 R1의 것과 통째로 같으며 값이 모두 `hc`다.
+//!   그 접두어가 머리의 뿌리에 없으면 여백의 태그에 선언되어 있다. 늘어난 요소 안에서 이름공간을 선언하는 것은 이것뿐이다.
 //! - 글자 모양의 음영이 '없음'으로 바뀐 것은 rhwp의 `#FFFFFFFF`가 아니라 `none`으로 적혀 있어야 한다(rhwp는 둘을 같은 값으로 읽는다).
 //! - 글자 모양의 자식은 O에서 차례가 맞았으면 병합본에서도 정해진 차례다.
 //! - 늘어난 요소의 이름은 O나 R1에 나오는 이름공간의 것이다. R1에서 선언하지 않은 접두어의 이름은 아는 이름에 들지 않는다: rhwp는
@@ -37,6 +40,9 @@ const CHAR_ORDER: [&str; 15] = [
 
 /// 받은 파일에 없으면 '그리지 않음'인 글자 모양 자식.
 const DRAWN: [&str; 4] = ["underline", "strikeout", "outline", "shadow"];
+
+/// 문단 여백의 값을 읽는 접두어와 그 이름공간.
+const MARGIN: (&str, &str) = ("hc", "http://www.hancom.co.kr/hwpml/2011/core");
 
 /// 표 하나: 담는 요소의 이름(글꼴은 언어까지), 수 속성 값의 자리, 요소마다의 자리.
 struct List {
@@ -134,10 +140,12 @@ impl El {
 enum Want<'a> {
     Same(&'a El),
     Grown(&'a El, &'a El, &'a El),
+    /// 읽히지 않는 여백: [`margin_ok`]가 본다.
+    Margin,
 }
 
-/// `x`는 O 요소 `o`에 R0' `b` → R1 `n`의 차이만 입힌 것인가. `root`는 표의 요소인가(번호는 따로 본다).
-fn grown(o: &El, b: &El, n: &El, x: &El, root: bool) -> bool {
+/// `x`는 O 요소 `o`에 R0' `b` → R1 `n`의 차이만 입힌 것인가. `root`는 표의 요소인가(번호는 따로 본다). `unread`면 O의 여백은 읽히지 않는 것이다.
+fn grown(o: &El, b: &El, n: &El, x: &El, root: bool, unread: bool) -> bool {
     if o.name != b.name || b.name != n.name || n.name != x.name || b.text != n.text || x.text != o.text {
         return false;
     }
@@ -156,6 +164,7 @@ fn grown(o: &El, b: &El, n: &El, x: &El, root: bool) -> bool {
     let mut want: BTreeMap<&str, Vec<Want<'_>>> = BTreeMap::new();
     for key in keys {
         let one = match (ok.get(&key), bk.get(&key), nk.get(&key)) {
+            (Some(_), Some(_), Some(_)) if unread && key.0 == "margin" => Want::Margin,
             (Some(o), Some(b), Some(n)) => Want::Grown(o, b, n),
             (Some(o), None, None) => Want::Same(o),
             (None, None, Some(n)) => Want::Same(n),
@@ -172,11 +181,50 @@ fn grown(o: &El, b: &El, n: &El, x: &El, root: bool) -> bool {
             all.iter().enumerate().all(|(i, w)| {
                 have.get(&(*name, i)).is_some_and(|x| match w {
                     Want::Same(e) => e == x,
-                    Want::Grown(o, b, n) => grown(o, b, n, x, false),
+                    Want::Grown(o, b, n) => grown(o, b, n, x, false, false),
+                    Want::Margin => true,
                 })
             })
         })
         && (x.in_order() || !o.in_order())
+}
+
+/// 문단 모양 `x`에 바로 든 여백의 자리와 그 값들의 접두어. 없거나 둘이면 `None`.
+fn margin(x: &str) -> Option<(Range<usize>, Vec<Option<&str>>)> {
+    let mut found: Option<(Range<usize>, Vec<Option<&str>>)> = None;
+    let (mut depth, mut inside) = (0, false);
+    for t in scan_tags(x).ok()? {
+        let name = t.name(x);
+        if t.kind == TagKind::Close {
+            depth -= 1;
+            if depth == 1 && std::mem::take(&mut inside) {
+                found.as_mut()?.0.end = t.end;
+            }
+            continue;
+        }
+        if depth == 1 && local(name) == "margin" {
+            if found.replace((t.start..t.end, Vec::new())).is_some() {
+                return None;
+            }
+            inside = t.kind == TagKind::Open;
+        } else if depth == 2 && inside {
+            found.as_mut()?.1.push(prefix(name));
+        }
+        depth += i32::from(t.kind == TagKind::Open);
+    }
+    found
+}
+
+/// O의 문단 모양 `o`의 여백이 읽히지 않는 것인가.
+fn unread(o: &str) -> bool {
+    margin(o).is_some_and(|(_, values)| values.iter().any(|p| p.is_some_and(|p| p != MARGIN.0)))
+}
+
+/// 읽히지 않는 여백이 있는 문단 모양 `o`에서 늘어난 `x`의 여백이 맞는가(모듈 주석). `b`와 `n`은 R0'와 R1의 것이다.
+fn margin_ok(o: &str, b: &str, n: &str, x: &str) -> Option<bool> {
+    let text = |x: &'_ str| margin(x).and_then(|(r, _)| x.get(r).map(str::to_string));
+    let (b, n) = (element(&text(b)?)?, element(&text(n)?)?);
+    Some(if b == n { text(o)? == text(x)? } else { element(&text(x)?)? == n && margin(x)?.1.iter().all(|p| *p == Some(MARGIN.0)) })
 }
 
 /// 이름을 어디서 모으는가.
@@ -190,20 +238,33 @@ enum From {
     Piece,
 }
 
-/// 글 안 요소들의 (이름공간, 이름). 뿌리의 선언 `ns`로 푼다. 선언하지 않은 접두어가 있으면(`From::Rhwp` 말고) `None`.
-fn names<'a>(x: &'a str, ns: &'a BTreeMap<String, String>, from: From) -> Option<BTreeSet<(&'a str, &'a str)>> {
+/// 글 안 요소들의 (이름공간, 이름). 뿌리의 선언 `ns`로 푼다. 선언하지 않은 접두어가 있으면(`From::Rhwp` 말고) `None`. `declaring`은 뿌리에 없는
+/// [`MARGIN`]을 선언해도 되는 여백의 자리다.
+fn names<'a>(x: &'a str, ns: &'a BTreeMap<String, String>, from: From, declaring: Option<Range<usize>>) -> Option<BTreeSet<(&'a str, &'a str)>> {
     let mut out = BTreeSet::new();
+    let mut declared = false;
     for t in scan_tags(x).ok()? {
         let name = t.name(x);
-        let uri = match prefix(name).map(|p| ns.get(p)) {
-            Some(Some(uri)) => uri.as_str(),
-            Some(None) if from == From::Rhwp => continue,
-            Some(None) => return None,
+        for (n, v) in attr_spans(x, &t) {
+            let n = x.get(n)?;
+            if from == From::Piece && n.starts_with("xmlns") {
+                let here = declaring.as_ref().is_some_and(|r| r.start == t.start) && !ns.contains_key(MARGIN.0);
+                if !here || declared || n.strip_prefix("xmlns:") != Some(MARGIN.0) || x.get(v)? != MARGIN.1 {
+                    return None;
+                }
+                declared = true;
+            }
+        }
+        let within = declared && declaring.as_ref().is_some_and(|r| r.contains(&t.start));
+        let uri = match prefix(name) {
+            Some(p) if within && p == MARGIN.0 => MARGIN.1,
+            Some(p) => match ns.get(p) {
+                Some(uri) => uri.as_str(),
+                None if from == From::Rhwp => continue,
+                None => return None,
+            },
             None => "",
         };
-        if from == From::Piece && attr_spans(x, &t).iter().any(|(n, _)| x.get(n.clone()).is_none_or(|n| n.starts_with("xmlns"))) {
-            return None;
-        }
         out.insert((uri, local(name)));
     }
     Some(out)
@@ -264,8 +325,8 @@ fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
         return Some(false);
     }
     let (o_ns, r_ns, x_ns) = (root_namespaces(o).ok()?, root_namespaces(r1).ok()?, root_namespaces(x).ok()?);
-    let mut known = names(o, &o_ns, From::Received)?;
-    known.extend(names(r1, &r_ns, From::Rhwp)?);
+    let mut known = names(o, &o_ns, From::Received, None)?;
+    known.extend(names(r1, &r_ns, From::Rhwp, None)?);
     // O로 되돌릴 고침(뒤에서부터 입힌다).
     let mut back: Vec<(Range<usize>, &str)> = Vec::new();
     for (o_list, x_list) in lo.iter().zip(&lx) {
@@ -286,14 +347,19 @@ fn check(o: &str, r0: &str, r1: &str, x: &str) -> Option<bool> {
             back.push((d.clone(), o.get(c.clone())?));
         }
         let part = |x: &str, all: &[Range<usize>]| all.iter().map(|r| element(x.get(r.clone())?)).collect::<Option<Vec<El>>>();
-        let bases: Vec<(El, El)> = part(o, &o_list.items)?.into_iter().zip(part(r0, &b_list.items)?).collect();
+        let bases: Vec<((El, El), (&Range<usize>, &Range<usize>))> =
+            part(o, &o_list.items)?.into_iter().zip(part(r0, &b_list.items)?).zip(o_list.items.iter().zip(&b_list.items)).collect();
         for (i, r) in extra.iter().enumerate() {
-            let text = x.get(r.clone())?;
-            let (new, asked) = (element(text)?, element(r1.get(n_list.items.get(had + i)?.clone())?)?);
-            if new.attrs.get("id") != asked.attrs.get("id")
-                || !names(text, &x_ns, From::Piece)?.is_subset(&known)
-                || !if o_list.item == "tabPr" { new == asked } else { bases.iter().any(|(o, b)| grown(o, b, &asked, &new, true)) }
-            {
+            let (text, asked_text) = (x.get(r.clone())?, r1.get(n_list.items.get(had + i)?.clone())?);
+            let (new, asked) = (element(text)?, element(asked_text)?);
+            let named = |declaring| names(text, &x_ns, From::Piece, declaring).is_some_and(|n| n.is_subset(&known));
+            let fits = |((oe, be), (or, br)): &((El, El), (&Range<usize>, &Range<usize>))| {
+                let (Some(ot), Some(bt)) = (o.get((*or).clone()), r0.get((*br).clone())) else { return false };
+                let unread = o_list.item == "paraPr" && unread(ot);
+                let margins = || margin_ok(ot, bt, asked_text, text) == Some(true) && named(margin(text).map(|(r, _)| r));
+                grown(oe, be, &asked, &new, true, unread) && if unread { margins() } else { named(None) }
+            };
+            if new.attrs.get("id") != asked.attrs.get("id") || !if o_list.item == "tabPr" { new == asked && named(None) } else { bases.iter().any(fits) } {
                 return Some(false);
             }
             back.push((r.clone(), ""));
@@ -406,6 +472,56 @@ mod tests {
         ] {
             assert!(!ok(&x), "{what}");
         }
+    }
+
+    /// 여백의 값을 읽히지 않는 접두어로 적은 문단 모양: 바뀐 여백만 R1의 것으로, 읽히는 접두어로 적는다.
+    #[test]
+    fn an_unread_margin_is_written_whole_or_left_alone() {
+        const CORE: &str = "http://www.hancom.co.kr/hwpml/2011/core";
+        let head = |names: &str, items: &[&str]| {
+            format!(r#"<?xml version="1.0"?><hh:head {NS} {names}><hh:paraProperties itemCnt="{}">{}</hh:paraProperties></hh:head>"#, items.len(), items.concat())
+        };
+        let para = |id: u32, align: &str, margin: &str| format!(r#"<hh:paraPr id="{id}"><hh:align horizontal="{align}"/>{margin}</hh:paraPr>"#);
+        let margin = |names: &str, p: &str, indent: i32, left: i32| format!(r#"<hh:margin{names}><{p}:intent value="{indent}"/><{p}:left value="{left}"/></hh:margin>"#);
+        let (ns1, hc) = (format!("xmlns:ns1=\"{CORE}\""), format!(" xmlns:hc=\"{CORE}\""));
+        // 받은 파일의 값은 rhwp가 읽지 않아 R0'에는 0이다.
+        let o0 = para(0, "LEFT", &margin("", "ns1", -500, 3000));
+        let b0 = para(0, "LEFT", &margin("", "hc", 0, 0));
+        let (o, b) = (head(&ns1, &[&o0]), head(&hc, &[&b0]));
+        let asked = |p: &str| head(&hc, &[&b0, p]);
+        let ok = |n: &str, x: &str| header_ok(&o, &b, n, &head(&ns1, &[&o0, x]));
+
+        let moved = asked(&para(1, "LEFT", &margin("", "hc", 0, 2000)));
+        assert!(ok(&moved, &para(1, "LEFT", &margin(&hc, "hc", 0, 2000))));
+        for (what, x) in [
+            ("읽히지 않는 접두어", margin("", "ns1", 0, 2000)),
+            ("읽히지 않던 값이 살아남", margin(&hc, "hc", -500, 2000)),
+            ("다른 값", margin(&hc, "hc", 0, 2100)),
+            ("받은 여백", margin("", "ns1", -500, 3000)),
+            ("선언이 없음", margin("", "hc", 0, 2000)),
+            ("다른 이름공간", margin(" xmlns:hc=\"u\"", "hc", 0, 2000)),
+            ("선언 둘", margin(&format!("{hc} xmlns:q=\"u\""), "hc", 0, 2000)),
+            ("한 값만", margin(&hc, "hc", 0, 2000).replace("hc:left", "ns1:left")),
+            ("값의 태그에 선언", margin("", "hc", 0, 2000).replace("<hc:left", &format!("<hc:left{hc}"))),
+            ("여백 둘", margin(&hc, "hc", 0, 2000).repeat(2)),
+        ] {
+            assert!(!ok(&moved, &para(1, "LEFT", &x)), "{what}");
+        }
+        let elsewhere = para(1, "LEFT", &margin("", "hc", 0, 2000)).replace("<hh:paraPr", &format!("<hh:paraPr{hc}"));
+        assert!(!ok(&moved, &elsewhere), "문단 모양의 태그에 선언");
+
+        // 여백은 그대로 둔 모양: 받은 글이 남는다.
+        let centred = asked(&para(1, "CENTER", &margin("", "hc", 0, 0)));
+        assert!(ok(&centred, &para(1, "CENTER", &margin("", "ns1", -500, 3000))));
+        assert!(!ok(&centred, &para(1, "CENTER", &margin(&hc, "hc", 0, 0))), "바뀌지 않은 여백을 새로 적음");
+        assert!(!ok(&centred, &para(1, "CENTER", &margin(&hc, "hc", -500, 3000))), "읽히지 않던 값이 살아남");
+
+        // 읽히는 접두어로 적은 파일에는 이 규칙이 없다: 값마다 O의 것이고, 선언할 수 없다.
+        let (read, seen) = (para(0, "LEFT", &margin("", "hc", -500, 3000)), head(hc.trim(), &[&para(0, "LEFT", &margin("", "hc", -500, 3000))]));
+        let n = head(hc.trim(), &[&read, &para(1, "LEFT", &margin("", "hc", -500, 2000))]);
+        let ok = |names: &str| header_ok(&seen, &seen, &n, &head(hc.trim(), &[&read, &para(1, "LEFT", &margin(names, "hc", -500, 2000))]));
+        assert!(ok(""));
+        assert!(!ok(&hc), "쓸데없는 선언");
     }
 
     /// 받은 파일의 표 차례가 rhwp와 달라도 이름으로 짝짓는다. 병합본의 차례는 받은 파일과 같아야 한다.

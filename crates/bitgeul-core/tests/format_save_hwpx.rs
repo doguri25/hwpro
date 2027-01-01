@@ -638,3 +638,53 @@ fn a_broken_header_does_not_pass_the_unit_check() {
     let snap = e.export_for_save().expect("내보내기");
     assert_eq!(verify_units(&snap.base, &out, &snap.r1, &snap.journal), Err(VerifyFailure::Header));
 }
+
+/// 머리의 문단 여백을 `switch` 없이, `hc`가 아닌 접두어(`prefix`)로 적은 파일. 한/글과 rhwp는 그 값을 읽지 않는다.
+fn unread_margins(o: &[u8], prefix: &str) -> Vec<u8> {
+    let header = |x: &str| {
+        let (mut out, mut rest) = (String::new(), x);
+        while let Some(a) = rest.find("<hp:switch>") {
+            let b = a + rest[a..].find("</hp:switch>").expect("닫는 태그") + 12;
+            let plain = &rest[a + rest[a..b].find("<hp:default>").expect("기본") + 12..a + rest[a..b].find("</hp:default>").expect("기본")];
+            out += &rest[..a];
+            out += &plain.replace("hc:", &format!("{prefix}:")).replace("left value=\"0\"", "left value=\"3000\"");
+            rest = &rest[b..];
+        }
+        out += rest;
+        // 이름공간을 통째로 다른 접두어로 부르는 파일.
+        if prefix == "ns1" { out.replace("hc:", "ns1:").replace("xmlns:hc=", "xmlns:ns1=") } else { out }
+    };
+    with_entry(&with_entry(o, HEADER, header), "version.xml", |x| {
+        let at = x.find("xmlVersion=\"").expect("판") + 12;
+        format!("{}1.2{}", &x[..at], &x[at + x[at..].find('"').unwrap()..])
+    })
+}
+
+/// 여백의 값을 `hc`가 아닌 접두어로 적은 파일에서 문단의 여백을 바꾸면 새 모양의 여백은 읽히는 접두어로 적힌다. 여백을 그대로 둔 새 모양에는 받은
+/// 글이 남는다(읽히지 않던 값이 살아나지 않는다).
+#[test]
+fn a_new_margin_is_written_where_it_is_read() {
+    for prefix in ["ns1", "hh"] {
+        let o = unread_margins(&format_fixture(true), prefix);
+        let at = |offset| TextPos { section: 0, para: 0, offset, cell: vec![] };
+        // 고친 문단의 왼쪽 여백과 머리에 늘어난 것.
+        let set = |props: ParaProps| {
+            let mut e = open(&o);
+            e.apply(&[EditCmd::FormatParas { start: at(0), end: at(1), props }], 0).unwrap_or_else(|x| panic!("{prefix}: {x:?}"));
+            let now = json(&e.core_for_test().get_para_properties_at_native(0, 0).expect("문단 속성"));
+            let (snap, x, _) = save(&mut e);
+            snap.check(&x).unwrap_or_else(|x| panic!("{prefix}: {x:?}"));
+            assert_eq!(para_props(&x, 0), now, "{prefix}");
+            let (had, has) = (entry(&o, HEADER), entry(&x, HEADER));
+            (now["marginLeft"].as_f64().expect("여백"), element(&has, "paraPr", &count_el(&had, "paraPr").to_string()))
+        };
+        let (left, new) = set(ParaProps { margin_left: Some(2000), ..ParaProps::default() });
+        assert!(left > 0.0, "{prefix}");
+        // 받은 머리에 `hc`가 없으면 여백의 태그에 선언한다.
+        let declared = if prefix == "ns1" { " xmlns:hc=\"http://www.hancom.co.kr/hwpml/2011/core\"" } else { "" };
+        assert!(new.contains(&format!("<hh:margin{declared}><hc:intent value=\"0\" unit=\"HWPUNIT\"/><hc:left value=\"2000\" ")), "{prefix}: {new}");
+        let (left, new) = set(ParaProps { align: Some(Align::Center), ..ParaProps::default() });
+        assert_eq!(left, 0.0, "{prefix}");
+        assert!(new.contains(&format!("<{prefix}:left value=\"3000\"")) && !new.contains("hc:"), "{prefix}: {new}");
+    }
+}

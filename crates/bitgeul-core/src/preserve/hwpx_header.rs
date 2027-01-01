@@ -13,6 +13,8 @@
 //!    그리지 않는다는 뜻뿐이다. 다른 자식(장평, 여백 따위)은 rhwp가 채운 기본값이 받은 파일의 뜻과 같은지 모르므로 만들지 않는다.
 //!    탭(`tabPr`)은 베끼지 않고 R1 것을 통째로 적는다: 속성 둘과 탭 자리뿐이라 rhwp가 모르는 것이 없고, O에는 탭 자리가 없는 빈 꼴만
 //!    있기 쉽다.
+//!    문단 모양(`paraPr`)에 바로 든 여백의 값을 O가 `hc`가 아닌 접두어로 적었으면 한/글과 rhwp는 그 값을 읽지 않는다. 그런 여백은 바뀌지
+//!    않았으면 그대로 베끼고, 바뀌었으면 R1의 여백을 통째로 `hc`로 적는다([`Differ::margin`]).
 //! 3. O 머리 글에서 그 표 마지막 요소 바로 뒤에 끼우고 수 속성을 올린다. R1 조각의 접두어는 O의 같은 URI 접두어로 바꾼다.
 //!    나머지 바이트는 O 그대로다.
 //! 4. 덧붙은 요소 가운데 R1이 쓰는 마지막 것까지만 넣는다(뒤에서 이어져 쓰이지 않는 것은 뺀다). 가운데 쓰이지 않는
@@ -25,7 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::hwpx::{attr_spans, local, read_header, root_namespaces, scan_tags, Tag, TagKind};
+use super::hwpx::{attr_spans, local, prefix, read_header, root_namespaces, scan_tags, Tag, TagKind, NS_CORE};
 
 /// 머리 정보 표(접두어 없는 요소 이름)와 그 담는 요소. 글꼴은 `fontface`마다 따로(`font#{언어}`).
 const TABLES: &[(&str, &str)] = &[
@@ -52,6 +54,9 @@ const FONT_LANGS: &[(&str, &str)] = &[
 
 /// 글자 모양(`charPr`)의 자식 가운데 O에 없어도 새로 끼울 수 있는 것.
 const DRAWN: &[&str] = &["underline", "strikeout", "outline", "shadow"];
+
+/// 문단 여백의 값이 읽히는 접두어. 한/글과 rhwp는 이름공간이 아니라 이 글자를 본다.
+const MARGIN_PREFIX: &str = "hc";
 
 /// 까닭 글이 붙은 거절.
 pub type Why = String;
@@ -392,6 +397,8 @@ struct Differ<'d, 'a> {
     n: &'d Doc<'a>,
     o: &'d Doc<'a>,
     pmap: &'d BTreeMap<String, String>,
+    /// O의 뿌리에서 접두어 `hc`가 가리키는 것.
+    hc: Option<&'d str>,
     /// O 글 기준 고침. `None`이면 값만 센다.
     edits: Option<Vec<(Range<usize>, String)>>,
 }
@@ -433,6 +440,32 @@ impl Differ<'_, '_> {
         let frag = fix_fragment(self.n.text(*nc), self.pmap)?;
         self.push(at..at, frag);
         Ok(())
+    }
+
+    /// O의 여백 `oc`에, 읽히지 않는 접두어로 적은 값이 있는가. 접두어가 없는 것은 읽힌다.
+    fn unread(&self, oc: usize) -> bool {
+        let o = self.o;
+        o.el(oc).children.iter().any(|&c| prefix(o.el(c).tag.name(o.x)).is_some_and(|p| p != MARGIN_PREFIX))
+    }
+
+    /// R1의 여백 `nc`를 읽히는 접두어로 적은 글. O의 뿌리에 그 접두어가 없으면 여백의 태그에 선언한다: 받은 뿌리는 고치지 않는다.
+    fn margin(&self, nc: usize) -> Result<String, Why> {
+        let n = self.n;
+        if n.el(nc).children.iter().any(|&c| prefix(n.el(c).tag.name(n.x)) != Some(MARGIN_PREFIX)) {
+            return Err("여백의 접두어".into());
+        }
+        let mut pmap = self.pmap.clone();
+        pmap.insert(MARGIN_PREFIX.into(), MARGIN_PREFIX.into());
+        let mut frag = fix_fragment(n.text(nc), &pmap)?;
+        match self.hc {
+            Some(NS_CORE) => {}
+            Some(_) => return Err("여백의 접두어가 다른 것을 가리킴".into()),
+            None => {
+                let at = scan_tags(&frag).ok().and_then(|t| Some(t.first()?.name.1)).ok_or("여백")?;
+                frag.insert_str(at, &format!(" xmlns:{MARGIN_PREFIX}=\"{NS_CORE}\""));
+            }
+        }
+        Ok(frag)
     }
 
     /// 차이 수. 고치는 중이면 O 요소 `oi`에 입힌다(`oi`가 없는데 차이가 있으면 거절).
@@ -492,13 +525,18 @@ impl Differ<'_, '_> {
             match bk.get(key) {
                 Some(&bc) => {
                     let oc = ok.get(key).copied();
-                    let c = if oc.is_none() && self.applying() {
-                        // O에 없는 자식: 차이가 없거나, 글자 모양의 그리기 자식이어야 한다.
-                        let mut probe = Differ { b, n, o, pmap: self.pmap, edits: None };
+                    let unread = root && n.name(ni) == "paraPr" && key.0 == "margin" && oc.is_some_and(|oc| self.unread(oc));
+                    let c = if self.applying() && (oc.is_none() || unread) {
+                        let mut probe = Differ { b, n, o, pmap: self.pmap, hc: self.hc, edits: None };
                         let c = probe.diff(bc, *nc, None, false)?;
                         if c > 0 {
-                            match oi {
-                                Some(oi) if root && n.name(ni) == "charPr" && DRAWN.contains(&key.0) => {
+                            match (oi, oc) {
+                                (_, Some(oc)) => {
+                                    let margin = self.margin(*nc)?;
+                                    self.push(o.span(oc), margin);
+                                }
+                                // O에 없는 자식: 차이가 없거나, 글자 모양의 그리기 자식이어야 한다.
+                                (Some(oi), None) if root && n.name(ni) == "charPr" && DRAWN.contains(&key.0) => {
                                     self.plant(oi, &nk, pos, &ok, last_o_end)?;
                                 }
                                 _ => return Err(format!("자식 모양({})", key.0)),
@@ -626,6 +664,7 @@ pub fn augment_header(
     }
 
     let pmap = prefix_map(o, r1)?;
+    let o_ns = root_namespaces(o).map_err(|e| format!("O 이름공간: {e}"))?;
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     let mut appended = Vec::new();
     for (name, new) in &added {
@@ -651,7 +690,7 @@ pub fn augment_header(
             // 가장 가까운 기준(차이 수가 가장 적은 것, 같으면 앞의 것).
             let mut best: Option<(usize, usize)> = None;
             for (pos, &bi) in b.items.iter().enumerate() {
-                let mut c = Differ { b: &d0, n: &d1, o: &od, pmap: &pmap, edits: None };
+                let mut c = Differ { b: &d0, n: &d1, o: &od, pmap: &pmap, hc: None, edits: None };
                 if let Ok(cost) = c.diff(bi, ni, None, true) {
                     if best.is_none_or(|(_, bc)| cost < bc) {
                         best = Some((pos, cost));
@@ -660,7 +699,7 @@ pub fn augment_header(
             }
             let (pos, _) = best.ok_or_else(|| format!("{name} 기준 요소 없음"))?;
             let (bi, oi) = (*b.items.get(pos).ok_or("기준")?, *a.items.get(pos).ok_or("기준")?);
-            let mut c = Differ { b: &d0, n: &d1, o: &od, pmap: &pmap, edits: Some(Vec::new()) };
+            let mut c = Differ { b: &d0, n: &d1, o: &od, pmap: &pmap, hc: o_ns.get(MARGIN_PREFIX).map(String::as_str), edits: Some(Vec::new()) };
             c.diff(bi, ni, Some(oi), true)?;
             let mut el_edits = c.edits.unwrap_or_default();
             let (_, idv, _) = od.attrs(oi).get("id").cloned().ok_or("O 요소에 id 없음")?;
