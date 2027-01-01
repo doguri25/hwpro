@@ -2477,7 +2477,7 @@
         currentId={store.activeId}
         onselect={(id) => { store.activate(id); focusViewSoon(); }}
         onnew={() => void newDoc()}
-        onopen={() => void openDialog()}
+        onopen={() => void openDialog().then(() => focusBack())}
         openKeys={keysFor('Ctrl+O', isMac)}
         onclose={(id) => void requestClose(id)}
         bind:this={pillsView}

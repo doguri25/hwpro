@@ -59,6 +59,8 @@ test('the open button stays beside the tabs and asks for a file', async ({ page,
   await open.click();
   await expect(told).toBeVisible();
   await expect(tabs(page)).toHaveCount(1);
+  // 고르지 않고 닫으면 종이로 돌아온다: 바로 이어 칠 수 있다.
+  await expect(page.getByRole('textbox', { name: '문서 편집' })).toBeFocused();
 });
 
 test('no document shows the welcome screen', async ({ page, theme }) => {
