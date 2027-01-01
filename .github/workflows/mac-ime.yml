@@ -67,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel]
+        os: [macos-26, macos-15-intel, macos-26-intel]
     steps:
       - uses: actions/checkout@v4
 
@@ -93,7 +93,7 @@ jobs:
           workspaces: app
           key: drive
 
-      # 배포하는 앱은 애플 실리콘뿐이다. 이것은 기계를 바로 얻을 수 있는 인텔 맥에서 화면을 보려고 짓는 것이고 어디에도 올리지 않는다.
+      # 배포하는 앱은 애플 실리콘뿐이다. 인텔 맥에서 짓는 것은 기계를 바로 얻을 수 있어 화면을 보려는 것이고, 어디에도 올리지 않는다.
       - name: 앱 짓기
         id: build
         working-directory: app
