@@ -7,6 +7,8 @@
 use std::sync::Arc;
 
 use bitgeul_core::commands::Core;
+use objc2::{sel, MainThreadMarker};
+use objc2_app_kit::NSApplication;
 use tauri::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem as Stock, Submenu, WINDOW_SUBMENU_ID};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -91,14 +93,27 @@ pub fn chosen(app: &AppHandle, event: &MenuEvent) {
         return;
     }
     let id = event.id().as_ref();
+    let main = app.get_webview_window("main");
+    // "빛글에 관하여" 창이 앞에 있으면 닫기는 그 창의 것이다.
+    if id == CLOSE && !main.as_ref().is_some_and(|w| w.is_focused().unwrap_or(true)) {
+        close_front();
+        return;
+    }
     let docs = app.try_state::<Arc<Core>>().map_or(0, |core| core.docs.list().len());
     if id == CLOSE && docs == 0 {
         // 닫을 문서가 없으면 창을 닫는다. 창의 닫기 단추와 같이 끝내기 문지기(exit.rs)를 지난다.
-        if let Some(w) = app.get_webview_window("main") {
+        if let Some(w) = main {
             let _ = w.close();
         }
         return;
     }
     crate::focus_main(app);
     let _ = app.emit(APP_MENU, id);
+}
+
+/// 글쇠를 받고 있는 창이 스스로 닫히게 한다(시스템의 "닫기"와 같다). 그런 창이 없으면 아무 일도 없다.
+fn close_front() {
+    let Some(main) = MainThreadMarker::new() else { return };
+    // SAFETY: `performClose:`는 보낸 이를 받는 `NSWindow`의 메서드이고, 받을 이가 없으면 AppKit이 버린다.
+    unsafe { NSApplication::sharedApplication(main).sendAction_to_from(sel!(performClose:), None, None) };
 }

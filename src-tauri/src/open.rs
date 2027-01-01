@@ -54,7 +54,30 @@ pub fn asking() -> bool {
     ASKING.load(Ordering::SeqCst) > 0
 }
 
-/// 파일 창을 앱의 창에 붙여 띄우고 답을 기다린다. 붙이지 않으면 우분투에서 앱의 창 뒤로 숨을 수 있고, 떠 있는 동안 앱의 창을 또 누를 수 있다.
+/// 파일 창의 주인으로 알려 줄 앱의 창. 창의 화면 연결까지 물으면 X11에서 tao가 물을 때마다 연결을 새로 열고 닫지 않아(tao 0.38
+/// `linux/event_loop.rs`), 파일 창을 이백 번쯤 띄우면 X 서버가 어느 앱의 창도 더 받지 않는다. rfd의 GTK 창은 창만 쓰므로 연결은 비워 준다.
+#[cfg(target_os = "linux")]
+struct Owner(tauri::WebviewWindow);
+
+#[cfg(target_os = "linux")]
+mod owner {
+    use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle, XlibDisplayHandle};
+
+    impl HasWindowHandle for super::Owner {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            self.0.window_handle()
+        }
+    }
+
+    impl HasDisplayHandle for super::Owner {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            // SAFETY: 가리키는 연결이 없다(`None`). 살아 있어야 할 것이 없다.
+            Ok(unsafe { DisplayHandle::borrow_raw(XlibDisplayHandle::new(None, 0).into()) })
+        }
+    }
+}
+
+/// 파일 창을 앱의 창에 붙여 띄우고 답을 기다린다. 붙이지 않으면 우분투에서 앱의 창 뒤로 숨을 수 있다.
 pub fn ask<T>(app: &AppHandle, show: impl FnOnce(FileDialogBuilder<Wry>) -> T) -> T {
     struct Down;
     impl Drop for Down {
@@ -65,7 +88,10 @@ pub fn ask<T>(app: &AppHandle, show: impl FnOnce(FileDialogBuilder<Wry>) -> T) -
     ASKING.fetch_add(1, Ordering::SeqCst);
     let _down = Down;
     let dialog = app.dialog().file();
-    show(match app.get_webview_window("main") {
+    let main = app.get_webview_window("main");
+    #[cfg(target_os = "linux")]
+    let main = main.map(Owner);
+    show(match main {
         Some(w) => dialog.set_parent(&w),
         None => dialog,
     })

@@ -97,6 +97,10 @@ if [ "$(sheets)" = 0 ]; then ok "글쇠 한 번에 파일 창은 하나뿐임"; 
 tell 'keystroke "o" using command down' >/dev/null; until_sheets 1; choose "$docs/two.md"
 if until_sheets 0 && until_tabs "1 1"; then ok "둘째 파일이 새 탭으로 열림"; else bad "둘째 파일이 열리지 않음"; fi
 sleep 1; shot two-tabs
+tell 'click menu item "빛글에 관하여" of menu 1 of menu bar item 2 of menu bar 1' >/dev/null; sleep 1.5
+about="$(tell 'return count of windows')"; shot about
+tell 'keystroke "w" using command down' >/dev/null; sleep 1.5
+if [ "$about" = 2 ] && [ "$(tell 'return count of windows')" = 1 ] && until_tabs "1 1"; then ok "정보 창에서 누른 Cmd+W는 그 창만 닫음"; else bad "정보 창과 Cmd+W: 창 $about → $(tell 'return count of windows')"; fi
 tell 'click menu item "최근 문서…" of menu 1 of menu bar item "파일" of menu bar 1' >/dev/null; sleep 1.5; shot recent
 tell 'key code 53' >/dev/null; sleep 1
 tell 'click menu item "닫기" of menu 1 of menu bar item "파일" of menu bar 1' >/dev/null
