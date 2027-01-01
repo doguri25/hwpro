@@ -77,11 +77,14 @@ mod owner {
     }
 }
 
-/// 맥이 파일 창을 내주는가. 파일 창은 앱 밖의 일꾼(`com.apple.appkit.xpc.openAndSavePanelService`)이 그린다. 그 일꾼이 60초 안에
-/// 나서지 않으면 `+[NSOpenPanel openPanel]`이 빈 값을 주는데(느린 맥 26에서 쟀다), rfd(0.18)와 objc2-app-kit(0.3.2)은 빈 값이 없다고
-/// 보아 주 스레드에서 패닉하고 앱이 꺼진다. 그래서 먼저 하나 만들어 보고, 안 되면 창을 띄우지 않는다.
+/// 맥에 파일 창을 하나 달라고 해 보고 버린다. 주 스레드가 답할 때까지 `wait`만 기다리며, 창을 받았으면 참.
+///
+/// 파일 창은 앱 밖의 일꾼(`com.apple.appkit.xpc.openAndSavePanelService`)이 그린다. 일꾼을 못 만나면 `+[NSOpenPanel openPanel]`이
+/// 빈 값을 주는데, rfd(0.18)와 objc2-app-kit(0.3.2)은 빈 값이 없다고 보아 주 스레드에서 패닉하고 앱이 꺼진다. 맥 15와 26에서 잰 것:
+/// - 일꾼은 앱이 파일 창을 처음 부를 때 나서고, 60초 안에 나서지 않으면 빈 값이다(느린 기계).
+/// - 일꾼이 나서기 앞에 켜 둔 앱의 묶음이 바뀌면(업데이트) 끌 때까지 빈 값이다. 먼저 나서 있으면 바뀐 뒤에도 된다.
 #[cfg(target_os = "macos")]
-fn panel_given(app: &AppHandle, save: bool) -> bool {
+fn try_panel(app: &AppHandle, save: bool, wait: std::time::Duration) -> bool {
     use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
@@ -101,7 +104,21 @@ fn panel_given(app: &AppHandle, save: bool) -> bool {
         });
         let _ = tx.send(given);
     });
-    asked.is_ok() && rx.recv().unwrap_or(false)
+    asked.is_ok() && rx.recv_timeout(wait).unwrap_or(false)
+}
+
+/// 맥이 파일 창을 내주는가. 띄우기 앞에 본다.
+#[cfg(target_os = "macos")]
+fn panel_given(app: &AppHandle, save: bool) -> bool {
+    try_panel(app, save, std::time::Duration::from_secs(120))
+}
+
+/// 켜 둔 앱을 새 판으로 바꾸기 앞에 파일 창의 일꾼을 깨운다. 바꾼 뒤에도 이름 없는 문서를 저장할 자리를 물어야 한다.
+#[cfg(target_os = "macos")]
+pub fn wake_panels(app: &AppHandle) {
+    if !try_panel(app, true, std::time::Duration::from_secs(20)) {
+        eprintln!("빛글: 바꾸기 앞에 맥의 파일 창을 깨우지 못함");
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

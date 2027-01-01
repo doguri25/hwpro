@@ -36,6 +36,11 @@ pub fn start(app: &AppHandle, core: &Arc<Core>) {
     cfg.updater.set_listener(move |s| {
         let _ = handle.emit(UPDATE, s);
     });
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        cfg.updater.set_before_swap(move || crate::open::wake_panels(&handle));
+    }
     let core = core.clone();
     let spawned = std::thread::Builder::new().name("update-timer".into()).spawn(move || {
         std::thread::sleep(FIRST_CHECK);

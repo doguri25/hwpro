@@ -705,6 +705,30 @@ fn mac_hands_the_key_to_the_new_version_right_after_the_swap() {
     }
 }
 
+/// 켜 둔 채 바꿀 때는 앱이 바꾸기 앞에 할 일을 한다(맥의 파일 창 일꾼을 깨운다). 그때 제자리에는 아직 옛 판이 있다.
+/// 끌 때는 파일 창을 더 띄우지 않으므로 하지 않는다.
+#[test]
+fn mac_prepares_before_the_running_app_is_swapped() {
+    let server = mac_server();
+    for quitting in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = make_app(&tmp.path().join("Applications/빛글.app"), "옛 판");
+        let t = env_with(tmp, Some(config(&server, MAC, exe.clone(), "0.1.0")), Arc::new(MacRunner));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (log, at) = (seen.clone(), exe.clone());
+        t.core.config().updater.set_before_swap(move || log.lock().unwrap().push(std::fs::read_to_string(&at).unwrap()));
+        assert_eq!(t.check()["phase"], "ready");
+        assert!(seen.lock().unwrap().is_empty(), "받기만 했다");
+        if quitting {
+            update::install_on_exit(t.core.config(), Duration::ZERO);
+        } else {
+            t.cmd("update_install", json!({})).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "새 판");
+        assert_eq!(*seen.lock().unwrap(), if quitting { vec![] } else { vec!["옛 판".to_owned()] });
+    }
+}
+
 /// 우분투는 암호가 필요하므로 끌 때 하지 않는다.
 #[test]
 fn ubuntu_never_installs_when_quitting() {
