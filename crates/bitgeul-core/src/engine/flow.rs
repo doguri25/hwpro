@@ -437,7 +437,7 @@ impl Kept {
 
     /// 배치를 시작하기 전의 그 구역. 쪽을 잇지 않는 구역이면 없다.
     pub(super) fn watch(&self, core: &DocumentCore) -> Option<Was> {
-        let doc = Some(core.document()).filter(|_| self.flows)?;
+        let doc = self.flows.then_some(core.document())?;
         Some(Was { section: self.section, rows: rows(doc.sections.get(self.section as usize)?, &doc.doc_info.para_shapes) })
     }
 
@@ -551,6 +551,9 @@ fn refresh(core: &mut DocumentCore, section: usize, mut bent: Vec<usize>) -> Res
     Ok(())
 }
 
+/// 나누어 본 것: 토막의 첫 줄과 되감은 줄들 → 그렇게 나뉜 쪽들의 첫 줄.
+type Tries = BTreeMap<(usize, BTreeSet<usize>), Vec<usize>>;
+
 /// 고친 구역 하나. 줄의 번호는 `rows`의 것이다.
 struct Flow<'a> {
     section: usize,
@@ -577,7 +580,7 @@ struct Flow<'a> {
     tried: Cell<bool>,
     /// 이 고침에서 쪽을 나눈 횟수와, 나누어 본 것들([`Flow::trial`]).
     spent: Cell<usize>,
-    known: RefCell<BTreeMap<(usize, BTreeSet<usize>), Vec<usize>>>,
+    known: RefCell<Tries>,
 }
 
 /// 어느 쪽의 끝.
