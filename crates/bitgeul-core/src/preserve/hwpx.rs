@@ -52,7 +52,7 @@ pub const CONTENT_HPF: &str = "Contents/content.hpf";
 /// 문단 이름공간(OWPML 2011).
 pub const NS_PARAGRAPH: &str = "http://www.hancom.co.kr/hwpml/2011/paragraph";
 /// 그림과 도형의 안쪽 요소(`hc:img`, `hc:pt0`)가 쓰는 이름공간.
-const NS_CORE: &str = "http://www.hancom.co.kr/hwpml/2011/core";
+pub(super) const NS_CORE: &str = "http://www.hancom.co.kr/hwpml/2011/core";
 /// `NS_CORE`를 쓰는 개체 요소. 글 묶음(`run`)에 바로 놓인다.
 const DRAWN: [&str; 13] =
     ["pic", "rect", "line", "ellipse", "arc", "polygon", "curve", "connectLine", "container", "equation", "ole", "textart", "video"];

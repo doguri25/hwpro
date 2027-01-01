@@ -664,7 +664,7 @@ impl DocEngine {
         let mut sections: Vec<u32> = cmds.iter().map(|c| edit::start_pos(c).section).collect();
         sections.sort_unstable();
         sections.dedup();
-        let mut before = Before::of(&self.core, &self.journal, &sections, cmds);
+        let mut before = Before::of(&self.core, &self.journal, &self.adopted, &sections, cmds);
         let caret_before = edit::start_pos(first);
         // 새 표·표 지우기는 잠긴 곳이 있는 문서에서 실행 뒤 병합을 돌려 본다(`side_effect_check`). 막히면 이 사본으로
         // 되돌린다(조각 되돌리기는 다른 문단의 부작용을 되살리지 못한다).

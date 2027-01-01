@@ -149,8 +149,9 @@ impl DocEngine {
         }
         let base = self.ensure_base()?;
         self.check_locks(&base, &cmd)?;
+        let stood = HostRow::before_batch(&self.core, &self.journal, &self.adopted, at);
         self.begin_batch()?;
-        let result = self.swap_composition(&cmd, at, after, text);
+        let result = self.swap_composition(&cmd, at, after, text, stood);
         if let Err(e) = self.end_batch() {
             eprintln!("빛글: 조합 배치 끝내기 실패: {}", e.detail);
         }
@@ -178,13 +179,14 @@ impl DocEngine {
     }
 
     /// 배치 안에서 옛 임시 글을 새 글로 바꾼다. 성공하면 문서가 바뀌었는지, 실패하면 오류와
-    /// (되돌리지 못해) 문서가 바뀐 채인지를 돌려준다.
+    /// (되돌리지 못해) 문서가 바뀐 채인지를 돌려준다. `stood`는 배치를 시작하기 전의 그 자리의 표다.
     fn swap_composition(
         &mut self,
         cmd: &EditCmd,
         at: &TextPos,
         after: Option<u32>,
         text: &str,
+        mut stood: Option<HostRow>,
     ) -> Result<bool, (EngineError, bool)> {
         let old = self.composition.clone();
         if let Some(old) = &old {
@@ -208,8 +210,9 @@ impl DocEngine {
                     // 새 글이 다른 칸에 들어간다. rhwp가 견줄 높이를 옛 글이 없는 것으로 새로 잰다.
                     let again = host_row::finish(&mut self.core, &mut self.journal);
                     again.and_then(|()| self.core.begin_batch_native().map(drop).map_err(rhwp_err("조합 배치"))).map_err(|e| (e, true))?;
+                    stood = Some(row).filter(|row| row.holds(at)).or(stood);
                 }
-                HostRow::of(&self.core, at)
+                HostRow::in_batch(&self.core, stood.as_ref(), at)
             }
         };
         // 조합을 이어 가면 옆의 줄은 늘 처음 넣기 전의 것에서 새로 맞춘다.
@@ -238,7 +241,8 @@ impl DocEngine {
         // 배치 안에서는 쪽이 옛 임시 글이 있던 때의 것이다. 같은 자리면 처음 넣기 전의 것을 쓴다.
         let crossed = old.as_ref().filter(|o| o.at == *at).map(|o| o.crossed.clone());
         let crossed = crossed.unwrap_or_else(|| Crossed::of(&self.core, &self.journal, at.section, at.para as usize));
-        self.journal.watch = Watch::at(&self.core, at, beside.as_ref(), row.as_ref(), tall.as_ref(), flow.as_ref(), crossed.clone());
+        let now = HostRow::in_batch(&self.core, stood.as_ref(), at).map(|now| (now, row.clone()));
+        self.journal.watch = Watch::at(&self.core, at, now, beside.as_ref(), tall.as_ref(), flow.as_ref(), crossed.clone());
         self.journal.watch.see(&self.core, cmd);
         let look = look::look_to_type(&self.core, at);
         let rest = Rest::of(&self.core, at);
