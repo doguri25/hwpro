@@ -7,7 +7,7 @@ use std::io::{Cursor, Read, Write};
 use bitgeul_core::blank::blank_bytes;
 use bitgeul_core::convert::convert_to;
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
-use bitgeul_core::preserve::records::cfb_streams;
+use bitgeul_core::preserve::records::{cfb_streams, compressed, deflate, plain};
 use bitgeul_core::preserve::{verify_preview, BaseFormat, FirstPage, VerifyFailure};
 use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 use bitgeul_core::testkit::{form_fixture, gif_bytes, hwp_fixture, hwpx_fixture, jpeg_bytes, png_bytes};
@@ -338,4 +338,23 @@ fn an_empty_slot_shows_its_guide() {
         let now = text(&save(&mut e).1).unwrap();
         assert!(now.starts_with("새 신청서\r\n<이름><이름을 적으세요>\r\n"), "hwpx={hwpx}: {now:?}");
     }
+}
+
+/// 한/글이 `□`로 보이는 반쪽 글자(짝 없는 서로게이트)가 든 hwp도 글을 비우지 않는다.
+#[test]
+fn half_a_letter_does_not_blank_the_text() {
+    let mut e = DocEngine::open(&received(false, &png_bytes(72, 102))).unwrap();
+    typed(&mut e, 1, "홀 ");
+    let b = save(&mut e).1;
+    let s = cfb_streams(&b).unwrap();
+    let packed = compressed(&s).unwrap();
+    let mut body = plain(&s, "/BodyText/Section0", packed).unwrap();
+    let hole = "홀".encode_utf16().next().unwrap().to_le_bytes();
+    let i = body.windows(2).position(|w| w == hole).unwrap();
+    body[i..i + 2].copy_from_slice(&0xdbbf_u16.to_le_bytes());
+    let o = swap(&b, "/BodyText/Section0", Some(&if packed { deflate(&body) } else { body }));
+    let mut e = DocEngine::open(&o).unwrap();
+    wipe(&mut e);
+    let now = text(&save(&mut e).1).unwrap();
+    assert!(now.contains("\r\n□ ") && !now.contains(SECRET), "{now:?}");
 }

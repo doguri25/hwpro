@@ -109,7 +109,8 @@ fn spoken(format: BaseFormat, body: &[u8]) -> Option<String> {
                         }
                     };
                 }
-                out.push_str(&String::from_utf16_lossy(&kept));
+                // 짝 없는 서로게이트는 한/글이 `□`로 보인다.
+                out.extend(char::decode_utf16(kept).map(|c| c.unwrap_or('□')));
             }
         }
         BaseFormat::Hwpx => {
