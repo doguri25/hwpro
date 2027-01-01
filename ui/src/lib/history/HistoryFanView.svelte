@@ -237,6 +237,12 @@
     return !!root && !!a && root.contains(a);
   }
 
+  /** 초점이 부채 밖의 다른 카드나 단추에 있다. 그때의 글쇠는 그것의 몫이다(닫기만 부채가 먼저 받는다). */
+  function elsewhere(): boolean {
+    const a = document.activeElement as HTMLElement | null;
+    return !!a && a !== document.body && a.tabIndex >= 0 && !inside() && !a.closest('.scroller');
+  }
+
   function moveFocus(key: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End') {
     const was = inside();
     fan.move(key);
@@ -263,6 +269,7 @@
    */
   export function handleKey(e: KeyboardEvent): boolean {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (e.key !== 'Escape' && elsewhere()) return false;
     const onButton = (document.activeElement as HTMLElement | null)?.tagName === 'BUTTON' && inside();
     switch (e.key) {
       case 'ArrowLeft':

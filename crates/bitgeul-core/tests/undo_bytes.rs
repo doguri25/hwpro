@@ -1,7 +1,7 @@
 //! 넣고 되돌린 뒤 저장하면 받은 바이트(손대지 않은 구역은 줄 배치도 받은 그대로).
 //! `cargo test -p bitgeul-core --all-features --test undo_bytes`
 //!
-//! rhwp는 고친 문단의 줄 배치를 다시 재고, 되돌리기로 글이 돌아와도 다시 잰 줄 배치를 모형에 남긴다. 그래서 받은
+//! rhwp는 고친 문단의 줄 배치를 다시 재고, 글이 돌아와도 다시 잰 줄 배치를 모형에 남긴다. 그래서 받은
 //! 문서의 줄 배치가 rhwp 계산과 다르면(한/글이 쓴 문서는 대개 그렇다) 넣고 되돌린 구역의 R1 줄 배치가 R0'(열 때)와
 //! 달라진다. 병합이 그 "줄 배치만 다른 단위"에 R1 줄 배치를 이식하면 고친 것이 없는데 받은 바이트와 달라졌다.
 //! 고침: 편집 지도가 손대지 않은 구역은 줄 배치만 다른 단위를 이식하지 않고 O 그대로 둔다(`preserve::untouched_layout`).
@@ -170,7 +170,8 @@ fn section_bytes(b: &[u8], hwpx: bool, k: usize) -> Vec<u8> {
     }
 }
 
-/// 시험 문서가 정말 그 경우인지: 넣고 되돌린 모형을 rhwp로 내보내면 받은 구역과 달라진다(줄 배치를 다시 잼).
+/// 시험 문서가 정말 그 경우인지: rhwp로 글을 넣었다 지우면 글은 그대로인데 다시 잰 줄 배치가 남아, 내보낸 구역이 받은 것과 다르다. 그래도 저장본은 받은
+/// 바이트다. 앱의 되돌리기는 줄 배치까지 받은 대로 놓는다.
 #[test]
 fn fixture_layout_differs_from_rhwp() {
     for hwpx in [false, true] {
@@ -180,10 +181,20 @@ fn fixture_layout_differs_from_rhwp() {
         }
         let mut e = open(&o, hwpx);
         assert_eq!(save(&mut e), o, "hwpx {hwpx}: 고치지 않고 저장");
+        e.ensure_base_for_test().expect("기준");
+        let core = e.core_mut_for_test();
+        core.insert_text_native(0, 0, 0, "가").expect("모형 고치기");
+        core.delete_text_native(0, 0, 0, 1).expect("모형 도로 놓기");
+        let snap = e.export_for_save().unwrap();
+        assert_ne!(section_bytes(&snap.r1, hwpx, 0), section_bytes(&o, hwpx, 0), "hwpx {hwpx}: R1 줄 배치가 달라야 시험이 뜻이 있다");
+        assert!(!snap.journal.is_touched(), "지도는 손대지 않은 상태");
+        assert!(save(&mut e) == o, "hwpx {hwpx}: 줄 배치만 달라진 저장본");
+
+        let mut e = open(&o, hwpx);
         insert(&mut e, body(0, 0), "가", 10_000);
         undo(&mut e, 20_000);
         let snap = e.export_for_save().unwrap();
-        assert_ne!(section_bytes(&snap.r1, hwpx, 0), section_bytes(&o, hwpx, 0), "hwpx {hwpx}: R1 줄 배치가 달라야 시험이 뜻이 있다");
+        assert!(section_bytes(&snap.r1, hwpx, 0) == section_bytes(&o, hwpx, 0), "hwpx {hwpx}: 되돌린 줄 배치");
         assert!(!snap.journal.is_touched(), "되돌린 뒤 지도는 손대지 않은 상태");
     }
 }

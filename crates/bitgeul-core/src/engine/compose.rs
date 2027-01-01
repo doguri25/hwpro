@@ -228,10 +228,13 @@ impl DocEngine {
             None => Tall::at(&self.core, at),
         };
         spill::put(&mut self.core, old.as_ref().map_or(&[], |o| &o.spilt)).map_err(|e| (e, true))?;
-        if let Some(held) = old.as_ref().and_then(|o| o.flow.as_ref()) {
+        // 쪽을 잇지 않는 구역의 줄은 버릴 때만 놓는다. 여기서 구역을 다시 짜면 rhwp가 칸이 자란 만큼 뒤 줄을 옮기지 못한다.
+        let held = old.as_ref().and_then(|o| Some((o.flow.as_ref()?, o.at == *at)));
+        if let Some((held, _)) = held.filter(|(held, _)| held.flows()) {
             held.put(&mut self.core).map_err(|e| (e, true))?;
         }
-        let flow = flow::Kept::of(&self.core, &self.journal, at.section);
+        let first = held.filter(|(held, same)| *same && !held.flows()).map(|(held, _)| held.clone());
+        let flow = first.or_else(|| flow::Kept::of(&self.core, &self.journal, at.section, [cmd]));
         // 배치 안에서는 쪽이 옛 임시 글이 있던 때의 것이다. 같은 자리면 처음 넣기 전의 것을 쓴다.
         let crossed = old.as_ref().filter(|o| o.at == *at).map(|o| o.crossed.clone());
         let crossed = crossed.unwrap_or_else(|| Crossed::of(&self.core, &self.journal, at.section, at.para as usize));

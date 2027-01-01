@@ -116,10 +116,11 @@ pub(super) fn came(doc: &Document, lined: &BTreeMap<u32, BTreeSet<u32>>) -> Came
     lined.keys().filter_map(|s| Some((*s, doc.sections.get(*s as usize)?.paragraphs.iter().map(of).collect()))).collect()
 }
 
-fn print(p: &Paragraph) -> u64 {
+/// 본문 문단의 글과 모양과 개체를 줄인 지문. 앞과 같은 글자 모양이 되풀이되어 적힌 것은 세지 않는다(문단을 나누었다 이으면 생긴다).
+pub(super) fn print(p: &Paragraph) -> u64 {
     let mut h = DefaultHasher::new();
     (&p.text, &p.char_offsets, p.para_shape_id, p.controls.len()).hash(&mut h);
-    p.char_shapes.iter().for_each(|r| (r.start_pos, r.char_shape_id).hash(&mut h));
+    p.char_shapes.chunk_by(|a, b| a.char_shape_id == b.char_shape_id).for_each(|r| (r[0].start_pos, r[0].char_shape_id).hash(&mut h));
     p.controls.iter().for_each(|c| format!("{:?}", band::common(c)).hash(&mut h));
     h.finish()
 }

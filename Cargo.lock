@@ -440,6 +440,7 @@ dependencies = [
  "objc2-av-foundation",
  "objc2-foundation",
  "objc2-uniform-type-identifiers",
+ "raw-window-handle",
  "serde_json",
  "tauri",
  "tauri-build",

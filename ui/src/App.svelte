@@ -14,12 +14,13 @@
   import { ANCHOR_TEXT, BOOKMARK_BAR, DROP_BOOKMARK_BAR, LINK_BAR } from './lib/link/anchorText';
   import { Bookmarks } from './lib/link/bookmarks.svelte';
   import { findSymbols, rememberSymbol, SYMBOL_GRID_TEXT, symbolItems, symbolOfId } from './lib/symbols/symbols';
+  import { menuAction } from './lib/appMenu';
   import { keyAction, keysFor, type KeyAction } from './lib/keys';
   import { keepsNativeMenu } from './lib/nativeMenu';
   import { COPY_TEXT } from './lib/chrome/copyText';
   import { CONVERT_TEXT, convertTo, isOldFormat, type ConvertTarget } from './lib/convert/convertText';
   import type { ConvertDeps } from './lib/convert/convert.svelte';
-  import { cancelExit, confirmExit, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
+  import { cancelExit, confirmExit, onAppMenu, onDragHover, onExitBlocked, onExitSettle, onExitWaiting, onPicturesDropped, openLink, restartApp, type ExitBlocked } from './lib/native';
   import { barCommand, picturesDropped } from './lib/picture/pictureRoutes';
   import { FEATURE_NAMES, docCommandItems, reloadCommandItem, changesCommandItem, copyItem, convertItem, recentItem, painterItems, briefItem, sourceItem, formItem, memoItem, anchorItems, reviewItems, slotItem, historyCommandItems, isFeatureCommand, newMarkdownItem, newOdtItem, pageBreakItem, textBoxItem, boxLookItems, captionItem, tocItem, pictureShapeItems, dropEndnoteItem, dropNoteItem, endnoteItem, marginItems, noteItem, pageNumberItem, pageSetupItem, parseCommand, tableCommandItems, recCommandItems, pagesItem, symbolItem, hanjaItem, aiItems, lookCommandItems, updateCommandItem, zoneToolItems, type FeatureCommand } from './lib/chrome/commands';
   import { refusedIn } from './lib/edit/zoneText';
@@ -2125,7 +2126,11 @@
     say(docId === undefined ? msg : ofDoc(docId, msg), 6000);
   }
 
+  /** 파일 고르는 창이 떠 있다: 단추·글쇠·맥의 메뉴를 거듭 눌러도 하나만 띄운다. */
+  let picking = false;
   async function openDialog() {
+    if (picking) return;
+    picking = true;
     try {
       const before = store.tabs.length;
       await store.openDialog();
@@ -2133,6 +2138,8 @@
       if (!isTauri() && store.tabs.length === before) say('파일 선택 창은 앱에서만 열립니다.');
     } catch (e) {
       onerr(e);
+    } finally {
+      picking = false;
     }
   }
 
@@ -2286,6 +2293,15 @@
     return true;
   }
 
+  /** 맥의 메뉴 막대에서 고른 일: 글쇠와 같은 길. 조합 중인 글은 먼저 확정한다. */
+  function fromMenu(id: string): void {
+    const a = menuAction(id);
+    if (!a) return;
+    void docView?.settle(true);
+    if ('key' in a) run(a.key);
+    else void feature(a.feature);
+  }
+
   function onkeydown(e: KeyboardEvent) {
     // 쪽 보기 스크롤 상자가 초점을 받았을 때 스스로 처리한 키(확대·PageUp/Down)는 다시 하지 않는다.
     if (e.defaultPrevented) return;
@@ -2301,6 +2317,13 @@
         e.preventDefault();
         void docView?.settle(true);
         void newDoc();
+        return;
+      }
+      // 조합 중 Mod+O도 같다.
+      if (a === 'open') {
+        e.preventDefault();
+        void docView?.settle(true);
+        run(a);
         return;
       }
       // 조합 중 Alt+G: 조합 글을 확정해 줄에 넣고 막대를 연다.
@@ -2370,6 +2393,7 @@
     const offPictures = onPicturesDropped((p) => {
       void picturesDropped(p, store.active, backend, docView, (m) => say(m, 5000)).catch(onerr);
     });
+    const offMenu = onAppMenu(fromMenu);
     // 앱 끝내기 전 마무리(Rust가 창이 살아 있을 때 묻는다): 조합 확정·줄 비우기, 숨은 보기와 내려간 세션이 하던 일을 다 하기.
     const offSettle = onExitSettle(() => [() => views.settleForExit()]);
     const offWaiting = onExitWaiting(() => views.owing());
@@ -2399,6 +2423,7 @@
       offDrag();
       offPictures();
       offExit();
+      offMenu();
       offSettle();
       offWaiting();
       offUpdate();
@@ -2452,6 +2477,8 @@
         currentId={store.activeId}
         onselect={(id) => { store.activate(id); focusViewSoon(); }}
         onnew={() => void newDoc()}
+        onopen={() => void openDialog().then(() => void (focusNewId = store.activeId))}
+        openKeys={keysFor('Ctrl+O', isMac)}
         onclose={(id) => void requestClose(id)}
         bind:this={pillsView}
         onrevert={revertOriginal}

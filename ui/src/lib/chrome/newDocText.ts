@@ -2,6 +2,9 @@
 
 export const NEW_DOC_TEXT = {
   pillAria: '새 문서',
+  /** 탭 줄의 열기 단추. 보이는 글은 짧게, 읽어 주는 이름과 떠오르는 글은 길게. */
+  openPill: '열기',
+  openPillAria: '문서 열기',
   welcomeButton: '새 문서',
   pillSaved: '새 문서 · 자동 저장됨',
   closeTitle: '이름을 정하지 않은 문서입니다',

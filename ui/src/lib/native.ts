@@ -3,6 +3,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { APP_MENU } from './appMenu';
 import type { DocSummary, UpdateStatus } from './protocol';
 
 /** Rust가 문서를 만들었을 때(끌어 놓기·실행 인자·두 번째 실행·macOS 열기) 오는 이벤트. */
@@ -119,6 +120,12 @@ function subscribe(start: () => Promise<() => void>): () => void {
 export function onDocsAdded(cb: (docs: DocSummary[]) => void): () => void {
   if (!isTauri()) return () => {};
   return subscribe(() => listen<DocSummary[]>(DOCS_ADDED, (ev) => cb(ev.payload)));
+}
+
+/** 맥의 메뉴 막대에서 우리 일을 골랐을 때 알린다(`appMenu.ts`의 이름). 해제 함수를 돌려준다. */
+export function onAppMenu(cb: (id: string) => void): () => void {
+  if (!isTauri()) return () => {};
+  return subscribe(() => listen<string>(APP_MENU, (ev) => cb(ev.payload)));
 }
 
 /** 파일을 창 위로 끌고 올 때(over=true)와 벗어나거나 놓았을 때(over=false) 알린다. 해제 함수를 돌려준다. */
