@@ -430,6 +430,11 @@ impl Kept {
         Some(Kept { section, flows: journal.turns.contains_key(&section), tops: paras.iter().flat_map(|p| &p.line_segs).map(|l| l.vertical_pos).collect(), own })
     }
 
+    /// 쪽을 잇는 구역인가.
+    pub(super) fn flows(&self) -> bool {
+        self.flows
+    }
+
     /// 배치를 시작하기 전의 그 구역. 쪽을 잇지 않는 구역이면 없다.
     pub(super) fn watch(&self, core: &DocumentCore) -> Option<Was> {
         let doc = Some(core.document()).filter(|_| self.flows)?;
