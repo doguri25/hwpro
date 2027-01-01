@@ -133,9 +133,20 @@ fn lines(sec: &[u8]) -> Vec<(u16, u16, bool)> {
 
 // ---- 받은 그대로 ----
 
-/// 첫 문단의 줄이 rhwp가 재는 것보다 높게 적힌 문서: 그 문단을 고쳤다 되돌리면 줄이 다시 재어져 쪽 수가 준다.
+/// 첫 문단의 줄이 rhwp가 재는 것보다 높게 적힌 문서: 그 줄을 다시 재면 쪽 수가 준다.
 fn tall(hwpx: bool) -> Vec<u8> {
     raised(&if hwpx { hwpx_fixture(1) } else { hwp_fixture(1) }, hwpx, 60_000)
+}
+
+/// 저장할 한 벌. 화면(R1)에서는 구역 0의 첫 문단을 rhwp가 다시 재었다. 되돌리면 쪽 흐름(`engine::flow`)이 줄을 받은 자리로 돌려놓지만,
+/// 다루지 않는 구역(여러 단 등)에서는 rhwp가 다시 잰 채로 남는다.
+fn remeasured(e: &mut DocEngine, hwpx: bool) -> SaveSnapshot {
+    let mut snap = e.export_for_save().expect("내보내기");
+    let mut core = DocumentCore::from_bytes(&snap.r1).expect("열기");
+    core.insert_text_native(0, 0, 0, "가").expect("넣기");
+    core.delete_text_native(0, 0, 0, 1).expect("지우기");
+    snap.r1 = export(&core, hwpx);
+    snap
 }
 
 /// 구역 0의 첫 문단의 줄을 `more`만큼 높인 문서.
@@ -161,7 +172,7 @@ fn undone_edits_save_the_received_file() {
         let o = tall(hwpx);
         let mut e = edited(&o, &insert(at(0, 0), "가"));
         e.undo(0).expect("되돌리기").expect("되돌릴 것");
-        let snap = e.export_for_save().expect("내보내기");
+        let snap = remeasured(&mut e, hwpx);
         let x = snap.merged().expect("병합");
         assert!(x == o, "hwpx={hwpx}: 저장본은 받은 그대로");
         let count = |b: &[u8]| DocEngine::open(b).expect("열기").page_count();
@@ -214,7 +225,7 @@ fn an_undone_section_does_not_hold_back_the_others() {
         e.apply(&[insert(at2(0, 0), "새 글 ")], 0).expect("둘째 구역 고치기");
         e.apply(&[EditCmd::FormatChars { start: at2(1, 0), end: at2(1, 2), props: CharProps { bold: Some(true), ..CharProps::default() } }], 0)
             .expect("둘째 구역 모양");
-        let snap = e.export_for_save().expect("내보내기");
+        let snap = remeasured(&mut e, hwpx);
         let x = snap.merged().unwrap_or_else(|why| panic!("hwpx={hwpx}: {why}"));
         let count = |b: &[u8]| DocEngine::open(b).expect("열기").page_count();
         assert_ne!(count(&snap.r1), count(&x), "hwpx={hwpx}: 시험 준비(되돌린 화면의 쪽 수가 다르다)");
@@ -239,7 +250,7 @@ fn only_the_undone_section_is_let_go() {
         let mut e = edited(&o, &insert(at(0, 0), "가"));
         e.undo(0).expect("되돌리기").expect("되돌릴 것");
         breaks(&mut e, 1);
-        let snap = e.export_for_save().expect("내보내기");
+        let snap = remeasured(&mut e, hwpx);
         let x = snap.merged().expect("병합");
         assert!(snap.check(&x).is_ok(), "hwpx={hwpx}: {:?}", snap.check(&x));
         // 둘째 구역의 쪽 나눔이 빠진 것(받은 파일).
