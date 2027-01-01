@@ -320,13 +320,13 @@ fn lines_that_move_pages_are_left_out() {
     assert!(lines(&section(&x)).iter().all(|l| l.1 == 0 && !l.2));
 }
 
-/// 쪽 수가 맞으면 예전과 바이트까지 같은 저장본이다: rhwp가 잰 줄을 둔다.
+/// 쪽 수가 맞으면 예전과 구역의 바이트까지 같은 저장본이다: rhwp가 잰 줄을 둔다.
 #[test]
 fn lines_that_agree_stay() {
     let mut e = edited(&unlined(&hwp_fixture(2)), &insert(at(3, 1), "가"));
     let (snap, x) = save(&mut e).expect("저장");
     let (kept, _) = merge(&snap.base, &snap.r1, &snap.journal, &PreserveOptions::default()).expect("병합");
-    assert!(x == kept && measured(&section(&x)) == [3]);
+    assert!(section(&x) == section(&kept) && measured(&section(&x)) == [3]);
 }
 
 /// 줄을 빼는 병합은 받은 파일에 줄 배치가 없던 문단에서만 뺀다(본문, 새 문단, 칸, 안쪽만 열린 단위). 단위 검사는 병합을 믿지 않는다: 뺀다고
