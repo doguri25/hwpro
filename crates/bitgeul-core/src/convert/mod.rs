@@ -33,9 +33,10 @@ use rhwp::DocumentCore;
 use crate::engine::bare::{bare, Ties};
 use crate::engine::bare_lists;
 use crate::engine::crop::Seen;
+use crate::engine::save::with_preview;
 use crate::engine::{DocEngine, EngineError, Spelled};
 use crate::odt::scan::{decode_text, local, EvKind, Walker};
-use crate::preserve::{self, field_walk, format_walk, memo_walk, picture_walk, records, slot_walk, unpen};
+use crate::preserve::{self, BaseFormat, FirstPage, field_walk, format_walk, memo_walk, picture_walk, records, slot_walk, unpen};
 use crate::protocol::{ConvertNote, ConvertThing, DocFormat, ErrorCode};
 
 /// 그린 모습을 견줄 때 봐주는 거리(px. 0.4mm쯤).
@@ -242,7 +243,14 @@ fn shown(s: &Shown) -> Result<Converted, EngineError> {
     if dead > 0 {
         notes.push(ConvertNote::Flat { what: ConvertThing::Link, count: dead });
     }
-    Ok(Converted { to: DocFormat::Hwpx, bytes: made.bytes, pictures: Vec::new(), notes })
+    Ok(Converted { to: DocFormat::Hwpx, bytes: previewed(now, made.bytes)?, pictures: Vec::new(), notes })
+}
+
+/// 바꾼 파일 `bytes`의 미리보기를 그것을 연 `now`의 글과 첫 쪽으로 간 것. rhwp가 넣는 것은 빈 문서의 것이거나 받은 파일의 것이다.
+fn previewed(mut now: DocEngine, bytes: Vec<u8>) -> Result<Vec<u8>, EngineError> {
+    let format = if now.format() == DocFormat::Hwpx { BaseFormat::Hwpx } else { BaseFormat::Hwp };
+    let first = now.render_svg(0).map_or(FirstPage::Unknown, FirstPage::Changed);
+    with_preview(format, bytes, None, &first, Some(&Default::default())).map_err(|e| EngineError::new(ErrorCode::ConvertFailed, format!("미리보기: {e}")))
 }
 
 /// odt에서 화면에 보이지 않아 hwpx로 가지 못하는 것.
@@ -312,7 +320,7 @@ pub fn exchange(bytes: &[u8], to: DocFormat) -> Result<Converted, EngineError> {
     let left = left_behind(bytes, &out);
     let at = notes.iter().position(|n| !matches!(n, ConvertNote::Text { .. } | ConvertNote::Lost { .. })).unwrap_or(notes.len());
     notes.splice(at..at, left.into_iter().map(|what| ConvertNote::Dropped { what }));
-    Ok(Converted { to, bytes: out, pictures: Vec::new(), notes })
+    Ok(Converted { to, bytes: previewed(now, out)?, pictures: Vec::new(), notes })
 }
 
 /// 한글 문서를 마크다운으로 적는다.

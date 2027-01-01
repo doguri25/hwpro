@@ -4,10 +4,12 @@
 
 use std::io::{Cursor, Read, Write};
 
+use bitgeul_core::blank::blank_bytes;
+use bitgeul_core::convert::convert_to;
 use bitgeul_core::engine::{DocEngine, SaveSnapshot};
 use bitgeul_core::preserve::records::cfb_streams;
 use bitgeul_core::preserve::{verify_preview, BaseFormat, FirstPage, VerifyFailure};
-use bitgeul_core::protocol::{CellStep, EditCmd, TextPos};
+use bitgeul_core::protocol::{CellStep, DocFormat, EditCmd, TextPos};
 use bitgeul_core::testkit::{form_fixture, gif_bytes, hwp_fixture, hwpx_fixture, jpeg_bytes, png_bytes};
 use image::GenericImageView;
 use rhwp::model::control::Control;
@@ -257,6 +259,24 @@ fn the_text_is_written_the_way_hancom_writes_it() {
 
 fn e_len(e: &DocEngine, para: usize) -> u32 {
     e.core_for_test().document().sections[0].paragraphs[para].text.chars().count() as u32
+}
+
+/// 다른 형식으로 바꾼 파일과 새 문서에도 지금 글이 든다. 받은 미리보기의 옛 글과 옛 그림은 따라가지 않는다.
+#[test]
+fn converted_and_new_files_carry_the_text_of_now() {
+    for hwpx in [false, true] {
+        let pic = png_bytes(72, 102);
+        let o = put_text(&received(hwpx, &pic), "옛 글\r\n");
+        let to = if hwpx { DocFormat::Hwp } else { DocFormat::Hwpx };
+        let made = convert_to(&o, to).unwrap().bytes;
+        let now = text(&made).unwrap();
+        assert!(now.starts_with(SECRET) && !now.contains("옛 글"), "{to:?}: {now:?}");
+        assert!(part(&made, 1).unwrap() != pic, "{to:?}");
+        let format = if hwpx { DocFormat::Hwpx } else { DocFormat::Hwp };
+        let mut e = DocEngine::open(&blank_bytes(format).unwrap()).unwrap();
+        typed(&mut e, 0, "첫 줄");
+        assert_eq!(text(&save(&mut e).1).unwrap(), "첫 줄\r\n", "{format:?}");
+    }
 }
 
 /// 달라진 첫 쪽을 그린 그림에는 지금 글이 있고 지운 글은 없다.
